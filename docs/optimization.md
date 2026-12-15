@@ -23,13 +23,21 @@ tracks addresses, contiguous groups of words, reads and writes. The
 before forwarding a snapshot of a mutable variable. Division and remainder
 preserve runtime traps. Reachability runs again after rewriting.
 
+[Self-tail calls](../compiler/opt/tail.jp) can become parameter updates
+and a loop. The pass can accumulate wrapping i64 sums, products and
+associative bitwise operations. It skips functions taking addresses of
+locals. For a small scalar body with a single recursive call remaining,
+[bounded inlining](../compiler/opt/recursive.jp) expands three levels.
+
 ## x86-64 code generation
 
 [Register allocation](../compiler/opt/registers.jp) extends live ranges
 across loop back edges and reserves callee-saved registers for values
-that span calls. Addressable values and grouped arguments stay in the frame.
+that span calls. A value crossing one call may instead be saved around
+that instruction. Addressable values and grouped arguments stay in the frame.
 [Instruction selection](../compiler/opt/x86.jp) uses immediate operands
-and branches directly on comparison flags when possible.
+and branches directly on comparison flags when possible. Short loop tests can be copied
+to the back edge.
 
 [Loop selection](../compiler/opt/loops.jp) checks for a unit-stride
 counted loop with an independent limit, one accumulator and no other

@@ -1,0 +1,105 @@
+// Replace a self call in return position with a parameter assignment and
+// a back edge. For associative, wrapping i64 operations, carry an extra
+// accumulator so the last recursive call can also become a tail call.
+fn tail_form(s: *Slot, body: *Body, i: *Ins) -> i64 {
+    if i.kind != OP_CALL || i.func != body.func || i.next == null { return 0 }
+    if (i.y > 1 && i.x < body.inputs) || single_def(s + i.dst) != i || s[i.dst].reads != 1 { return 0 }
+    let op = i.next
+    if op.kind == OP_RETURN && op.x == i.dst { return -1 }
+    let k = op.kind
+    if k != OP_ADD && k != OP_MUL && k != OP_XOR && k != OP_OR && k != OP_AND { return 0 }
+    if op.x != i.dst && op.y != i.dst { return 0 }
+    if op.next == null || op.next.kind != OP_RETURN || op.next.x != op.dst { return 0 }
+    if single_def(s + op.dst) != op || s[op.dst].reads != 1 { return 0 }
+    return k
+}
+
+fn tail_strategy(s: *Slot, body: *Body) -> i64 {
+    var strategy = 0
+    var i = body.first
+    while i != null {
+        // Another invocation may have retained an address into this frame.
+        if i.kind == OP_ADDR { return 0 }
+        let k = tail_form(s, body, i)
+        if k > 0 || strategy == 0 { strategy = k }
+        i = i.next
+    }
+    return strategy
+}
+
+fn replace_tails(c: *Compiler, body: *Body, s: *Slot, strategy: i64) {
+    let start = label(c)
+    let end = label(c)
+    start.target = end
+    start.next = body.first
+    body.first = start
+    var acc = body.slots
+    if strategy > 0 {
+        var identity = 0
+        if strategy == OP_MUL { identity = 1 }
+        if strategy == OP_AND { identity = -1 }
+        body.slots = body.slots + 2
+        let init = instruction(c, OP_IMM, acc, identity, 0)
+        init.next = start
+        body.first = init
+    }
+    var link = &start.next
+    while *link != null {
+        let i = *link
+        let k = tail_form(s, body, i)
+        if k == -1 || k == strategy {
+            var ret = i.next
+            if k > 0 {
+                var other = ret.x
+                if other == i.dst { other = ret.y }
+                let update = instruction(c, k, acc, acc, other)
+                *link = update
+                link = &update.next
+                ret = ret.next
+            }
+            // All argument words have already been snapshotted by the call.
+            var arg = 0
+            while arg < body.inputs {
+                let assign_arg = inline_copy(c, arg, i.x + arg)
+                *link = assign_arg
+                link = &assign_arg.next
+                arg = arg + 1
+            }
+            let jump = instruction(c, OP_JUMP, 0, 0, 0)
+            jump.target = start
+            jump.next = ret.next
+            *link = jump
+            link = &jump.next
+        } else {
+            if strategy > 0 && i.kind == OP_RETURN {
+                let finish = instruction(c, strategy, acc + 1, acc, i.x)
+                finish.next = i
+                *link = finish
+                i.x = acc + 1
+            }
+            link = &i.next
+        }
+    }
+    *link = end
+    body.last = end
+}
+
+fn optimize_tails(c: *Compiler, body: *Body) {
+    if body.func.result != c.int_ty || body.slots > 131070 { return }
+    var i = body.first
+    while i != null {
+        if i.kind == OP_CALL && i.func == body.func {
+            let a = arena()
+            let s = analyze(a, body)
+            let strategy = tail_strategy(s, body)
+            if strategy != 0 { replace_tails(c, body, s, strategy) }
+            release(a)
+            if strategy != 0 {
+                simplify(body)
+                expand_recursion(c, body)
+            }
+            return
+        }
+        i = i.next
+    }
+}

@@ -163,6 +163,16 @@ fn x_ins(x: *XCode, i: *Ins) {
         rel32(b, 0x0f84, i.target.label)
     } else if k == OP_RETURN {
         x_return(x, i)
+    } else if k == OP_CALL && i.y == 1 {
+        let result = words(i.func.result)
+        x_read(x, RDI, i.x)
+        if result > 2 { slot_address(b, x.base, R10, i.dst) }
+        rel32(b, 0xe8, i.func.label)
+        if result == 1 { x_write(x, i.dst, RAX) }
+        if result == 2 {
+            slot_store(b, x.base, i.dst, RAX)
+            slot_store(b, x.base, i.dst + 1, RDX)
+        }
     } else {
         if k == OP_LOAD || k == OP_STORE {
             // The bulk-copy path expects its pointer in a frame slot.
@@ -171,7 +181,7 @@ fn x_ins(x: *XCode, i: *Ins) {
         }
         emit_ins(b, x.image, x.base, i)
         if k == OP_SYS || (k == OP_CALL && words(i.func.result) == 1) {
-            x_write(x, i.dst, RAX)
+            if x.s[i.dst].reg != 0 { move_reg(b, x.s[i.dst].reg, RAX) }
         }
     }
 }
@@ -199,10 +209,61 @@ fn optimized_function(c: *Compiler, b: *Buffer, image: *Buffer, f: *Function) {
             x_compare(x, i)
             rel32(b, 0x0f80 + (condition_code(i.kind) ^ 1), i.next.target.label)
             i = i.next
+            i.label = local_label(b)
+            bind(b, i.label)
+        } else if i.kind == OP_JUMP {
+            if !falls_through(i.next, i.target) && !rotate_branch(x, i) { x_ins(x, i) }
         } else {
+            if clobbers(i) { save_live(x, i, false) }
             x_ins(x, i)
+            if clobbers(i) { save_live(x, i, true) }
         }
         i = i.next
     }
     release(a)
+}
+
+// Copy a short test to the back edge. A normal while loop then uses one
+// conditional jump per trip. A short guard with a terminal arm can also
+// branch directly to the continuing arm.
+fn falls_through(from_ins: *Ins, target: *Ins) -> bool {
+    var i = from_ins
+    while i != null && i.kind == OP_LABEL && i.target == null {
+        if i == target { return true }
+        i = i.next
+    }
+    return false
+}
+
+fn rotate_branch(x: *XCode, jump: *Ins) -> bool {
+    let head = jump.target
+    if head.target == null || jump.next != head.target { return false }
+    let cmp = next_op(x, head)
+    if !compare_branch(x, cmp) { return false }
+    let test = cmp.next
+    let code = condition_code(cmp.kind)
+    if test.target == head.target {
+        if test.label == null { return false }
+        x_compare(x, cmp)
+        rel32(x.b, 0x0f80 + code, test.label)
+        return true
+    }
+    var i = test.next
+    var count = 0
+    while i != null && i.kind != OP_JUMP && i.kind != OP_RETURN {
+        if !alu(i.kind) && i.kind != OP_IMM && !(i.kind == OP_COPY && i.y == 1) { return false }
+        count = count + 1
+        if count > 3 { return false }
+        i = i.next
+    }
+    if i == null { return false }
+    x_compare(x, cmp)
+    rel32(x.b, 0x0f80 + (code ^ 1), test.target.label)
+    i = test.next
+    while i.kind != OP_JUMP && i.kind != OP_RETURN {
+        x_ins(x, i)
+        i = i.next
+    }
+    if i.kind == OP_RETURN || !falls_through(jump.next, i.target) { x_ins(x, i) }
+    return true
 }

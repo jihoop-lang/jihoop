@@ -92,6 +92,10 @@ def optimize(tmp, compiler, invoke, cases):
     invoke(compiler, "check", "-march=native", source, status=1, error="requires -O3")
     invoke(compiler, "check", "-O3", "-march=native", "--target", "wasm32", source,
            status=1, error="native x86_64")
+    deep = tmp / "deep.jp"
+    deep.write_text("fn sum(n: i64) -> i64 { if n == 0 { return 0 }; n + sum(n - 1) }\n"
+                    "fn main() -> i64 { if sum(200000) == 20000100000 { 42 } else { 1 } }")
+    invoke(compiler, "run", "-O3", deep, status=42)
     code = tmp / "simplify.jp"
     code.write_text("fn f(x: i64) -> i64 { x * 10 + 2 }\nfn main() -> i64 { f(4) }")
     core = invoke(compiler, "emit-core", "-O3", code, output=None).stdout

@@ -5,7 +5,13 @@ const R11: i64 = 11
 const R12: i64 = 12
 const R15: i64 = 15
 
+struct SavedSlot {
+    pos: i64
+    next: *SavedSlot
+}
+
 struct XCode {
+    spills: *SavedSlot
     b: *Buffer
     image: *Buffer
     s: *Slot
@@ -47,11 +53,35 @@ fn select_register(ends: *i64, begin: i64, across: bool, preferred: i64) -> i64 
     return 0
 }
 
+// Allocate in first-touch order. If pressure is high, evict a value that
+// stays live longer than the incoming interval. Spills are decided before
+// emission, so an evicted slot consistently uses its frame location.
+fn victim(s: *Slot, owners: *i64, slot: *Slot, across: bool) -> i64 {
+    var reg = 0
+    var best = slot.end
+    var r = RBX
+    while r <= R15 {
+        if allocatable(r) && (!across || preserved(r)) {
+            let old = s + owners[r]
+            if old.end > best {
+                best = old.end
+                reg = r
+            }
+        }
+        r = r + 1
+    }
+    return reg
+}
+
 fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     let s = analyze(a, body)
     x.s = s
     let ends = alloc(a, 16 * 8) as *i64
-    let calls = alloc(a, (body.last.position + 2) * 8) as *i64
+    let owners = alloc(a, 16 * 8) as *i64
+    let size = (body.last.position + 2) * 8
+    let calls = alloc(a, size) as *i64
+    let starts = alloc(a, size) as *i64
+    let next_slot = alloc(a, body.slots * 8) as *i64
     var i = body.first
     var count = 0
     while i != null {
@@ -60,27 +90,58 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
         calls[i.position + 1] = count
         i = i.next
     }
-    var n = 0
+    var n = body.slots
+    while n > 0 {
+        n = n - 1
+        let slot = s + n
+        if slot.begin > 0 && scalar(slot) && !known(slot) && (n >= body.inputs || slot.reads != 0) {
+            next_slot[n] = starts[slot.begin]
+            starts[slot.begin] = n + 1
+        }
+    }
+    var begin = 1
+    while begin <= body.last.position + 1 {
+        var node = starts[begin]
+        while node != 0 {
+            n = node - 1
+            let slot = s + n
+            var preferred = 0
+            if n < body.inputs && n < 6 { preferred = argument_register(n) }
+            else if slot.definition != null && slot.definition.kind == OP_COPY {
+                preferred = s[slot.definition.x].reg
+            }
+            let spans = calls[slot.end] - calls[begin]
+            var reg = select_register(ends, begin, spans != 0, preferred)
+            if reg == 0 && spans == 1 { reg = select_register(ends, begin, false, preferred) }
+            if reg == 0 {
+                reg = victim(s, owners, slot, spans > 1)
+                if reg != 0 { s[owners[reg]].reg = 0 }
+            }
+            if reg != 0 {
+                slot.reg = reg
+                owners[reg] = n
+                ends[reg] = slot.end
+            }
+            node = next_slot[n]
+        }
+        begin = begin + 1
+    }
+    n = 0
     var memory = count != 0 || body.inputs > 6
     while n < body.slots {
         let slot = s + n
         if slot.begin != 0 && !known(slot) && (n >= body.inputs || slot.reads != 0) {
-            if scalar(slot) {
-                var preferred = 0
-                if n < body.inputs && n < 6 { preferred = argument_register(n) }
-                else if slot.definition != null && slot.definition.kind == OP_COPY {
-                    preferred = s[slot.definition.x].reg
-                }
-                let across = calls[slot.end] != calls[slot.begin]
-                let reg = select_register(ends, slot.begin, across, preferred)
-                if reg != 0 {
-                    slot.reg = reg
-                    ends[reg] = slot.end
-                    if preserved(reg) { x.saved = x.saved | (1 << reg) }
-                }
+            let reg = slot.reg
+            if reg == 0 { memory = true }
+            else if preserved(reg) {
+                x.saved = x.saved | (1 << reg)
+            } else if calls[slot.end] != calls[slot.begin] {
+                let spill = alloc(a, size_of(SavedSlot)) as *SavedSlot
+                spill.pos = n
+                spill.next = x.spills
+                x.spills = spill
             }
-            if slot.reg == 0 { memory = true }
-            if n < body.inputs && n < 6 && slot.reg != argument_register(n) { memory = true }
+            if n < body.inputs && n < 6 && reg != argument_register(n) { memory = true }
         }
         n = n + 1
     }
@@ -166,5 +227,18 @@ fn x_return(x: *XCode, i: *Ins) {
     } else {
         if !x.frameless { push(x.b, 0xc9) }
         push(x.b, 0xc3)
+    }
+}
+
+fn save_live(x: *XCode, i: *Ins, restore: bool) {
+    var entry = x.spills
+    while entry != null {
+        let slot = x.s + entry.pos
+        let replaced = i.dst == entry.pos && written(i) != 0
+        if !replaced && slot.begin < i.position && slot.end > i.position {
+            if restore { slot_load(x.b, x.base, slot.reg, entry.pos) }
+            else { slot_store(x.b, x.base, entry.pos, slot.reg) }
+        }
+        entry = entry.next
     }
 }
