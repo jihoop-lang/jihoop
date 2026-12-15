@@ -86,7 +86,8 @@ rule does not change the root path supplied on the command line. See
 
 Run `./dev test --cross` with Python 3, Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the
-executable paths. [The suite](../tests/targets.py) runs the same programs
+executable paths. The test driver also looks in `out/` for QEMU when it
+is absent from `PATH`. [The suite](../tests/targets.py) runs the same programs
 on all targets, checks the layout of each architecture, and rebuilds each
 compiler from every host. It compares the resulting bytes separately for
 each target and checks compiler diagnostics.

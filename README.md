@@ -9,8 +9,8 @@ The [compiler](compiler/main.jp) is written in jihoop. Its
 [tinyasm port](compiler/tinyasm/) emits static x86-64 and AArch64 Linux executables.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
 An ordinary build works offline with a shell, gzip and standard Linux
-utilities. The compiler and its output run without a C toolchain, libc,
-LLVM or an installed copy of Jihoo.
+utilities. The Linux compiler and its native output run without a C
+toolchain, libc, LLVM or an installed copy of Jihoo.
 
 ## Get the compiler
 
@@ -79,6 +79,10 @@ Use `-O3` for all three targets. On x86-64 Linux,
 `out/jihoop build -O3 -march=native examples/tree.jp -o out/tree` also
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
+
+[Benchmarks against GCC](docs/benchmarks.md) include all seven workloads,
+the matched sources, individual measurements and instructions for rerunning
+them with `python3 -B bench/run.py`.
 
 ## Build and verify
 

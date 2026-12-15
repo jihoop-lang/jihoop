@@ -99,8 +99,11 @@ checks that a failed build preserves an existing output file.
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.
-The final test rebuilds the compiler twice and compares the compilers,
-example executables and diagnostic output.
+The self-hosting test compares regenerated compilers, example executables
+and diagnostic output. [Optimizer tests](../tests/optimizer.py) include
+register pressure across calls, partial vector lengths, large induction
+ranges and recursion. Use [`./dev test --cross`](targets.md) to repeat
+execution and compiler comparisons across all three targets.
 
 To isolate a single program, use `out/jihoop check FILE.jp` or
 `out/jihoop run FILE.jp`. To inspect the execution boundary, use

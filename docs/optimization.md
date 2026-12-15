@@ -79,4 +79,5 @@ checks both default and optimized builds for all three targets.
 
 Run `python3 -B bench/run.py` on x86-64 Linux to compare the two
 [kernel implementations](../bench/). This optional comparison needs
-Python 3 and a C compiler. The driver and its backends do not invoke GCC.
+Python 3 and a C compiler. The driver and its backends do not invoke GCC. See
+[measurements and methodology](benchmarks.md) for the full data.

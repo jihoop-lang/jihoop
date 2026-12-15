@@ -131,6 +131,51 @@ fn advance{j}(seed: i64, start: i64, end: i64) -> i64 {{
     return "".join(f"{n}\n" for n in expected)
 
 
+def pressure_program(path, seed=71, cases=12):
+    # Preserve many values across a non-inlined call that returns into a
+    # live slot. Exercise shifts, copy cycles and spills on both call paths.
+    rng = random.Random(seed)
+    signed = arithmetic.signed
+    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"',
+              'fn step(x: i64) -> i64 { if x < 0 { x ^ 179 } else { x * 17 - 9 } }']
+    output = []
+    main = ["fn main() {"]
+    for case in range(cases):
+        width = rng.randrange(8, 23)
+        initial = [rng.randrange(-5000, 5000) for _ in range(width)]
+        source.append(f"fn stress{case}(seed: i64) -> i64 {{")
+        source.extend(f"    var x{i} = seed + {v}" for i, v in enumerate(initial))
+        source.extend(["    var i = 0", "    while i < 9 {"])
+        program = []
+        for row in range(width * 2):
+            target, left, right = rng.sample(range(width), 3)
+            op = rng.choice(["+", "-", "*", "^", "&", "|", ">>", "<<"])
+            if row == width:
+                op = "call"
+                source.append(f"        x{target} = step(x{left})")
+            else:
+                source.append(f"        x{target} = x{left} {op} x{right}")
+            program.append((target, left, right, op))
+        source.extend(["        i += 1", "    }", "    " + " ^ ".join(f"x{i}" for i in range(width)), "}"])
+        for arg in [-17, 242]:
+            values = [v + arg for v in initial]
+            for _ in range(9):
+                for target, left, right, op in program:
+                    a, b = values[left], values[right]
+                    values[target] = signed({
+                        "+": a + b, "-": a - b, "*": a * b, "^": a ^ b, "&": a & b, "|": a | b,
+                        ">>": a >> (b & 63), "<<": a << (b & 63),
+                        "call": a ^ 179 if a < 0 else a * 17 - 9,
+                    }[op])
+            result = 0
+            for value in values:
+                result ^= value
+            output.append(result)
+            main.append(f'    print_int(stress{case}({arg})); println("")')
+    path.write_text("\n".join(source + main + ["}"]))
+    return "".join(f"{v}\n" for v in output)
+
+
 def optimize(tmp, compiler, invoke, cases):
     source = tmp / "vectors.jp"
     vectors = vector_program(source)
@@ -141,12 +186,16 @@ def optimize(tmp, compiler, invoke, cases):
     small = affine_program(recurrence, False)
     invoke(compiler, "run", "-O0", recurrence, output=small)
     advanced = affine_program(recurrence, True)
+    pressure = tmp / "pressure.jp"
+    registers = pressure_program(pressure)
+    invoke(compiler, "run", "-O0", pressure, output=registers)
     for mode in modes():
         for path, args, status, output in cases:
             invoke(compiler, "run", *mode, path, "--", *args, status=status, output=output)
         invoke(compiler, "run", *mode, source, output=vectors)
         invoke(compiler, "run", *mode, integer, output=expected)
         invoke(compiler, "run", *mode, recurrence, output=advanced)
+        invoke(compiler, "run", *mode, pressure, output=registers)
     for bad in [("-O0", "-O3"), ("-O1",), ("-O3", "-O3"), ("-march=unknown",)]:
         invoke(compiler, "check", *bad, source, status=2, error="usage:")
     invoke(compiler, "check", "-march=native", source, status=1, error="requires -O3")

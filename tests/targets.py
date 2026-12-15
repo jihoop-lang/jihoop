@@ -17,6 +17,8 @@ NATIVE = platform.machine()
 
 def tool(env, name):
     path = shutil.which(os.environ.get(env, name))
+    if not path and env not in os.environ and env.startswith("QEMU_"):
+        path = shutil.which(f"out/{name}")
     if not path:
         raise SystemExit(f"Set {env} to the path of {name} for cross-target execution")
     return Path(path).absolute()
@@ -57,6 +59,8 @@ def execute(tmp, target, opts):
     tests.append((recurrence, [], 0, optimizer.affine_program(recurrence, bool(opts))))
     vectors = tmp / "vectors.jp"
     tests.append((vectors, [], 0, optimizer.vector_program(vectors)))
+    pressure = tmp / "pressure.jp"
+    tests.append((pressure, [], 0, optimizer.pressure_program(pressure)))
     for path, args, status, output in tests:
         invoke(COMPILER, "build", *opts, path, "--target", target, "-o", program)
         verify(target, program)

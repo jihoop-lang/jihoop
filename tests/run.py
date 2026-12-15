@@ -38,6 +38,7 @@ CASES = [
     ("tests/arena.jp", [], 42, ""),
     ("tests/nested.jp", [], 42, ""),
     ("tests/tail.jp", [], 42, ""),
+    ("tests/effects.jp", [], 42, ""),
     ("tests/pointers.jp", [], 42, ""),
 ]
 FAILURES = {
