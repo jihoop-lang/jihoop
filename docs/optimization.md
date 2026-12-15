@@ -29,6 +29,13 @@ associative bitwise operations. It skips functions taking addresses of
 locals. For a small scalar body with a single recursive call remaining,
 [bounded inlining](../compiler/opt/recursive.jp) expands three levels.
 
+[Affine recurrence evaluation](../compiler/opt/affine.jp) recognizes
+a unit-stride loop with one state variable updated by a constant map
+`x = a * x + b`. If only the final state and counter are observable,
+the pass composes the map by repeated squaring in at most 64 iterations.
+This is exact for wrapping i64 arithmetic. The pass rejects loops with
+other effects, including a checksum that consumes each state.
+
 ## x86-64 code generation
 
 [Register allocation](../compiler/opt/registers.jp) extends live ranges
@@ -45,7 +52,9 @@ visible updates. It can sum unsigned bytes or i64 elements and combine
 two i64 arrays before summing. For byte sums, packed absolute differences
 against zero produce partial sums. Four vector accumulators process
 whole chunks with unaligned loads and the original scalar loop handles
-any tail. The initial accumulator and final loop index remain observable.
+any tail. For i64 products SSE2 and AVX2 use three widening 32-bit
+products, while AVX-512DQ can multiply packed 64-bit values directly.
+The initial accumulator and final loop index remain observable.
 
 | Option | Vector instructions available on x86-64 |
 | --- | --- |

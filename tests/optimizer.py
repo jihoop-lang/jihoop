@@ -76,17 +76,77 @@ fn main() {
     return "".join(f"{n}\n" for n in expected)
 
 
+def affine_program(path, huge):
+    # The large range covers unsigned trip counts up to 2**64 - 1.
+    # Build the expected map by squaring a homogeneous 2x2 matrix.
+    def apply(a, b, value, count):
+        if count < 4096:
+            for _ in range(count):
+                value = arithmetic.signed(value * a + b)
+            return value
+        def mul(u, v):
+            return [[arithmetic.signed(sum(u[r][k] * v[k][c] for k in range(2)))
+                     for c in range(2)] for r in range(2)]
+        power = [[a, b], [0, 1]]
+        result = [[1, 0], [0, 1]]
+        for bit in bin(count)[2:]:
+            result = mul(result, result)
+            if bit == "1":
+                result = mul(result, power)
+        return arithmetic.signed(result[0][0] * value + result[0][1])
+
+    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"']
+    formulas = [
+        ("x * 37 - 91", 37, -91),
+        ("19 - x", -1, 19),
+        ("(x - 23) * -31 + 7", -31, 23 * 31 + 7),
+        ("(x << 3) + 1", 8, 1),
+        ("x + 711", 1, 711),
+        ("-13 * x", -13, 0),
+    ]
+    for j, (expr, _, _) in enumerate(formulas):
+        source.append(f"""
+fn advance{j}(seed: i64, start: i64, end: i64) -> i64 {{
+    var i = start
+    var x = seed
+    while i < end {{
+        x = {expr}
+        i += 1
+    }}
+    x ^ i
+}}""")
+    source.append("fn main() {")
+    bounds = [(9, 3), (1, 1), (-3, -2), (-17, 29), (0, 173), (3, 1027)]
+    if huge:
+        bounds += [(-(1 << 63), (1 << 63) - 1), (-(1 << 62), (1 << 62) + 17)]
+    expected = []
+    rng = random.Random(23)
+    for start, end in bounds:
+        for j, (_, a, b) in enumerate(formulas):
+            seed = rng.randint(-(1 << 63), (1 << 63) - 1)
+            result = apply(a, b, seed, max(0, end - start))
+            expected.append(result ^ max(start, end))
+            source.append(f'    print_int(advance{j}({seed}, {start}, {end})); println("")')
+    path.write_text("\n".join(source) + "\n}\n")
+    return "".join(f"{n}\n" for n in expected)
+
+
 def optimize(tmp, compiler, invoke, cases):
     source = tmp / "vectors.jp"
     vectors = vector_program(source)
     integer = tmp / "optimized-arithmetic.jp"
     expected = arithmetic.program(integer)
     invoke(compiler, "run", "-O0", source, output=vectors)
+    recurrence = tmp / "affine.jp"
+    small = affine_program(recurrence, False)
+    invoke(compiler, "run", "-O0", recurrence, output=small)
+    advanced = affine_program(recurrence, True)
     for mode in modes():
         for path, args, status, output in cases:
             invoke(compiler, "run", *mode, path, "--", *args, status=status, output=output)
         invoke(compiler, "run", *mode, source, output=vectors)
         invoke(compiler, "run", *mode, integer, output=expected)
+        invoke(compiler, "run", *mode, recurrence, output=advanced)
     for bad in [("-O0", "-O3"), ("-O1",), ("-O3", "-O3"), ("-march=unknown",)]:
         invoke(compiler, "check", *bad, source, status=2, error="usage:")
     invoke(compiler, "check", "-march=native", source, status=1, error="requires -O3")
@@ -103,7 +163,7 @@ def optimize(tmp, compiler, invoke, cases):
     code.write_text("fn main() { let a = 1 / 0; let b = -9223372036854775808 % -1 }")
     core = invoke(compiler, "emit-core", "-O3", code, output=None).stdout
     assert b"div " in core and b"mod " in core
-    print(f"{len(list(modes()))} optimized modes passed native tests, arithmetic and {len(vectors.splitlines())} reduction checks")
+    print(f"{len(list(modes()))} optimized modes passed native tests, arithmetic, {len(vectors.splitlines())} reductions and {len(advanced.splitlines())} affine checks")
 
     first, second = tmp / "opt-first", tmp / "opt-second"
     invoke(compiler, "build", "-O3", "compiler/main.jp", "-o", first)

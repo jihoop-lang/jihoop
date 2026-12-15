@@ -15,38 +15,57 @@ struct Counted {
 
 fn local_label(b: *Buffer) -> *Label { return alloc(b.arena, size_of(Label)) as *Label }
 
-fn next_op(x: *XCode, ins: *Ins) -> *Ins {
-    var i = ins.next
-    while i != null && i.kind == OP_IMM && known(x.s + i.dst) { i = i.next }
-    return i
-}
-
-fn transient(x: *XCode, i: *Ins) -> bool {
-    let s = x.s + i.dst
+fn compare_branch(facts: *Slot, i: *Ins) -> bool {
+    if i.kind < OP_EQ || i.kind > OP_GE || i.next == null { return false }
+    if i.next.kind != OP_FALSE || i.next.x != i.dst { return false }
+    let s = facts + i.dst
     return single_def(s) == i && s.reads == 1
 }
 
-fn fixed_value(x: *XCode, slot: i64, n: i64) -> bool {
-    let s = x.s + slot
+fn next_op(facts: *Slot, ins: *Ins) -> *Ins {
+    var i = ins.next
+    while i != null && i.kind == OP_IMM && known(facts + i.dst) { i = i.next }
+    return i
+}
+
+fn transient(facts: *Slot, i: *Ins) -> bool {
+    let s = facts + i.dst
+    return single_def(s) == i && s.reads == 1
+}
+
+fn fixed_value(facts: *Slot, slot: i64, n: i64) -> bool {
+    let s = facts + slot
     return known(s) && s.definition.x == n
 }
 
-fn invariant_slot(x: *XCode, l: *Counted, pos: i64) -> bool {
-    let s = x.s + pos
+fn invariant_slot(facts: *Slot, l: *Counted, pos: i64) -> bool {
+    let s = facts + pos
     if pos == l.index || pos == l.acc || !scalar(s) { return false }
     return s.begin < l.head.position || known(s)
 }
 
-fn counted_tail(x: *XCode, l: *Counted, update: *Ins) -> bool {
-    let acc = x.s + l.acc
+fn counted_tail(facts: *Slot, l: *Counted, update: *Ins) -> bool {
+    let acc = facts + l.acc
     if l.acc == l.index || !scalar(acc) || acc.begin >= l.head.position { return false }
-    if !invariant_slot(x, l, l.limit) { return false }
-    let inc = next_op(x, update)
-    if inc.kind != OP_ADD || inc.dst != l.index || inc.x != l.index || !fixed_value(x, inc.y, 1) {
+    if !invariant_slot(facts, l, l.limit) { return false }
+    let inc = next_op(facts, update)
+    if inc.kind != OP_ADD || inc.dst != l.index || inc.x != l.index || !fixed_value(facts, inc.y, 1) {
         return false
     }
-    let back = next_op(x, inc)
+    let back = next_op(facts, inc)
     return back.kind == OP_JUMP && back.target == l.head && back.next == l.head.target
+}
+
+fn counted_loop(facts: *Slot, head: *Ins, l: *Counted) -> bool {
+    let cmp = next_op(facts, head)
+    if cmp.kind != OP_LT || !compare_branch(facts, cmp) || cmp.next.target != head.target { return false }
+    let idx = facts + cmp.x
+    if !scalar(idx) || idx.begin >= head.position { return false }
+    l.head = head
+    l.index = cmp.x
+    l.limit = cmp.y
+    l.body = next_op(facts, cmp.next)
+    return true
 }
 
 fn array_read(x: *XCode, l: *Counted, first: *Ins) -> *Ins {
@@ -54,14 +73,14 @@ fn array_read(x: *XCode, l: *Counted, first: *Ins) -> *Ins {
     var offset = l.index
     var width = 1
     if first.kind == OP_MUL {
-        if !transient(x, first) || first.x != l.index || !fixed_value(x, first.y, 8) { return null }
+        if !transient(x.s, first) || first.x != l.index || !fixed_value(x.s, first.y, 8) { return null }
         offset = first.dst
         width = 8
-        add = next_op(x, first)
+        add = next_op(x.s, first)
     }
-    if add.kind != OP_ADD || add.y != offset || !transient(x, add) { return null }
-    let read = next_op(x, add)
-    if read.kind != OP_LOAD || read.x != add.dst || read.y != width || !transient(x, read) { return null }
+    if add.kind != OP_ADD || add.y != offset || !transient(x.s, add) { return null }
+    let read = next_op(x.s, add)
+    if read.kind != OP_LOAD || read.x != add.dst || read.y != width || !transient(x.s, read) { return null }
     return read
 }
 
@@ -81,26 +100,25 @@ fn reduction(x: *XCode, l: *Counted) -> bool {
     l.width = first.y
     l.base = x.s[first.x].definition.x
     var term = first.dst
-    var update = next_op(x, first)
+    var update = next_op(x.s, first)
     if l.width == 8 {
         let second = array_read(x, l, update)
         if second != null {
             if second.y != 8 { return false }
             l.other = x.s[second.x].definition.x
-            let combine_op = next_op(x, second)
+            let combine_op = next_op(x.s, second)
             l.op = vector_binary(combine_op.kind)
-            if l.op == 0 || !transient(x, combine_op) { return false }
-            if l.op == 0x40 && x.cpu != CPU_AVX512 { return false }
+            if l.op == 0 || !transient(x.s, combine_op) { return false }
             if combine_op.x != first.dst || combine_op.y != second.dst { return false }
             term = combine_op.dst
-            update = next_op(x, combine_op)
+            update = next_op(x.s, combine_op)
         }
     }
     l.acc = update.dst
     if update.kind != OP_ADD { return false }
     if !(update.x == l.acc && update.y == term) && !(update.y == l.acc && update.x == term) { return false }
-    if !invariant_slot(x, l, l.base) || (l.op != 0 && !invariant_slot(x, l, l.other)) { return false }
-    return counted_tail(x, l, update)
+    if !invariant_slot(x.s, l, l.base) || (l.op != 0 && !invariant_slot(x.s, l, l.other)) { return false }
+    return counted_tail(x.s, l, update)
 }
 
 // Leave the rounded exclusive limit in RCX and the index in RAX.
@@ -145,7 +163,8 @@ fn vector_loop(x: *XCode, l: *Counted) {
             vector_op(b, cpu, 0xf6, 5, 0) // Sum unsigned bytes against zero.
         } else if l.op != 0 {
             vector_load(b, cpu, 6, R11, scale, disp)
-            vector_op(b, cpu, l.op, 5, 6)
+            if l.op == 0x40 { vector_product(b, cpu) }
+            else { vector_op(b, cpu, l.op, 5, 6) }
         }
         vector_op(b, cpu, 0xd4, r, 5)
         r = r + 1
@@ -163,14 +182,6 @@ fn vector_loop(x: *XCode, l: *Counted) {
 }
 
 fn accelerate_loop(x: *XCode, head: *Ins) {
-    let cmp = next_op(x, head)
-    if cmp.kind != OP_LT || !compare_branch(x, cmp) || cmp.next.target != head.target { return }
-    let idx = x.s + cmp.x
-    if !scalar(idx) || idx.begin >= head.position { return }
     var l = zeroed(Counted)
-    l.head = head
-    l.index = cmp.x
-    l.limit = cmp.y
-    l.body = next_op(x, cmp.next)
-    if reduction(x, &l) { vector_loop(x, &l) }
+    if counted_loop(x.s, head, &l) && reduction(x, &l) { vector_loop(x, &l) }
 }

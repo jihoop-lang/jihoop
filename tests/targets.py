@@ -7,6 +7,7 @@ import platform
 import shutil
 import tempfile
 
+import optimizer
 from run import CASES, COMPILER, FAILURES, arithmetic, invoke, verify_image
 
 
@@ -52,6 +53,10 @@ def execute(tmp, target, opts):
     (tmp / "arch.wasm32.jp").write_text("fn arch() -> i64 { 3 }")
     result = {"x86_64": 9, "aarch64": 10, "wasm32": 7}[target]
     tests = CASES + [(arithmetic_case, [], 0, expected), (large, [], 42, ""), (layout, [], result, "")]
+    recurrence = tmp / "affine.jp"
+    tests.append((recurrence, [], 0, optimizer.affine_program(recurrence, bool(opts))))
+    vectors = tmp / "vectors.jp"
+    tests.append((vectors, [], 0, optimizer.vector_program(vectors)))
     for path, args, status, output in tests:
         invoke(COMPILER, "build", *opts, path, "--target", target, "-o", program)
         verify(target, program)

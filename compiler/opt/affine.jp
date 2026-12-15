@@ -1,0 +1,125 @@
+// For a loop whose only effects are advancing i and applying x <- a*x+b,
+// compose that map by binary exponentiation. All operations are modulo
+// 2^64, so regrouping preserves jihoop's wrapping integer semantics.
+struct Affine {
+    factor: i64
+    bias: i64
+}
+
+fn affine_step(s: *Slot, map: *Affine, i: *Ins, term: i64) -> bool {
+    if !alu(i.kind) { return false }
+    if i.kind == OP_SUB && i.y == term && known(s + i.x) {
+        map.factor = -map.factor
+        map.bias = s[i.x].definition.x - map.bias
+        return true
+    }
+    if i.x != term || !known(s + i.y) { return false }
+    let n = s[i.y].definition.x
+    if i.kind == OP_ADD { map.bias = map.bias + n }
+    else if i.kind == OP_SUB { map.bias = map.bias - n }
+    else if i.kind == OP_MUL {
+        map.factor = map.factor * n
+        map.bias = map.bias * n
+    } else if i.kind == OP_SHL {
+        map.factor = map.factor << (n & 63)
+        map.bias = map.bias << (n & 63)
+    } else {
+        return false
+    }
+    return true
+}
+
+fn affine_loop(s: *Slot, l: *Counted, map: *Affine) -> bool {
+    var i = l.body
+    if !alu(i.kind) { return false }
+    l.acc = i.x
+    if i.kind == OP_SUB && known(s + i.x) { l.acc = i.y }
+    map.factor = 1
+    var term = l.acc
+    while affine_step(s, map, i, term) {
+        if i.dst == l.acc { return counted_tail(s, l, i) }
+        if !transient(s, i) { return false }
+        term = i.dst
+        i = next_op(s, i)
+    }
+    return false
+}
+
+fn repeat_map(c: *Compiler, acc: i64, count: i64, map: *Affine) {
+    if map.factor == 0 {
+        emit(c, OP_IMM, acc, map.bias, 0)
+        return
+    }
+    if map.factor == 1 {
+        let delta = binary(c, OP_MUL, count, immediate(c, map.bias))
+        emit(c, OP_ADD, acc, acc, delta)
+        return
+    }
+    let factor = immediate(c, map.factor)
+    let bias = immediate(c, map.bias)
+    let start = label(c)
+    let done = label(c)
+    let skip = label(c)
+    start.target = done
+    add_ins(c, start)
+    branch(c, OP_FALSE, binary(c, OP_NE, count, immediate(c, 0)), done)
+    branch(c, OP_FALSE, binary(c, OP_AND, count, immediate(c, 1)), skip)
+    emit(c, OP_MUL, acc, acc, factor)
+    if map.bias != 0 { emit(c, OP_ADD, acc, acc, bias); }
+    add_ins(c, skip)
+    if map.bias != 0 {
+        let product = binary(c, OP_MUL, factor, bias)
+        emit(c, OP_ADD, bias, product, bias);
+    }
+    emit(c, OP_MUL, factor, factor, factor)
+    // The unsigned trip count can exceed INT64_MAX across the sign boundary.
+    let shifted = binary(c, OP_SHR, count, immediate(c, 1))
+    emit(c, OP_AND, count, shifted, immediate(c, 0x7fffffffffffffff))
+    branch(c, OP_JUMP, 0, start)
+    add_ins(c, done)
+}
+
+fn replace_affine(c: *Compiler, body: *Body, s: *Slot, l: *Counted, map: *Affine) -> *Ins {
+    var saved = c.body
+    let fragment = alloc(c.mem, size_of(Body)) as *Body
+    c.body = fragment
+    fragment.slots = body.slots
+    var limit = l.limit
+    if known(s + limit) { limit = immediate(c, s[limit].definition.x) }
+    let test = binary(c, OP_LT, l.index, limit)
+    branch(c, OP_FALSE, test, l.head.target)
+    let count = binary(c, OP_SUB, limit, l.index)
+    repeat_map(c, l.acc, count, map)
+    copy_slots(c, l.index, limit, 1)
+    fragment.last.next = l.head.target
+    body.slots = fragment.slots
+    c.body = saved
+    return fragment.first
+}
+
+fn optimize_affine(c: *Compiler, body: *Body) {
+    var link = &body.first
+    var edited = false
+    var s: *Slot = null
+    var a: *Arena = null
+    while *link != null && body.slots <= 131040 {
+        let i = *link
+        if i.kind == OP_LABEL && i.target != null {
+            if s == null {
+                a = arena()
+                s = analyze(a, body)
+            }
+            var l = zeroed(Counted)
+            var map = zeroed(Affine)
+            if counted_loop(s, i, &l) && affine_loop(s, &l, &map) {
+                *link = replace_affine(c, body, s, &l, &map)
+                edited = true
+                link = &i.target.next
+                continue
+            }
+        }
+        link = &i.next
+    }
+    if a != null { release(a) }
+    if edited { simplify(body) }
+}

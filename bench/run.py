@@ -18,13 +18,16 @@ WORK = {
     "gcd": 1_000_000,
     "fib": 38,
     "dot": 60_000,
-    "bytes": 16_384,
+    "bytes": 65_536,
+    "stream": 70_000_000,
 }
 NATIVE = ["-O3", "-march=native"]
 
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
+    if platform.machine() != "x86_64":
+        parser.error("this benchmark includes -march=native and requires Linux x86-64")
     parser.add_argument("--cc", default=os.getenv("CC", "gcc"))
     parser.add_argument("--compiler", type=Path, default=Path("out/jihoop"))
     parser.add_argument("--cpu", type=int, help="logical CPU in the allowed affinity mask")
@@ -61,7 +64,7 @@ def run_one(binary, workload, iterations, seed):
     start = time.perf_counter_ns()
     result = subprocess.run(cmd, stdout=subprocess.PIPE, check=True, timeout=120)
     end = time.perf_counter_ns()
-    if not result.stdout.strip().isdigit():
+    if not result.stdout.strip().removeprefix(b"-").isdigit():
         raise RuntimeError(f"{cmd} produced {result.stdout!r}")
     return result.stdout, end - start
 

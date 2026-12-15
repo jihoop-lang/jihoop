@@ -17,6 +17,16 @@ static uint64_t lcg(int64_t n, uint64_t x) {
     return x;
 }
 
+// Consume every state to prevent jump-ahead evaluation of the recurrence.
+static uint64_t stream(int64_t n, uint64_t x) {
+    uint64_t checksum = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        x = x * 1664525 + 1013904223;
+        checksum ^= x;
+    }
+    return checksum;
+}
+
 static uint64_t mix(int64_t n, uint64_t x) {
     for (int64_t i = 0; i < n; ++i) {
         x ^= x << 13;
@@ -104,8 +114,10 @@ int main(int argc, char **argv) {
         case 4: result = fib(n); break;
         case 5: result = dots(n, seed); break;
         case 6: result = bytes(n, seed); break;
+        case 7: result = stream(n, seed); break;
         default: return 2;
     }
-    printf("%" PRIu64 "\n", result & INT64_MAX);
+    int64_t value = result <= INT64_MAX ? (int64_t)result : -1 - (int64_t)(UINT64_MAX - result);
+    printf("%" PRId64 "\n", value);
     return 0;
 }
