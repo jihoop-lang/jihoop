@@ -1,6 +1,6 @@
 # Bootstrap and testing
 
-The development host and target are x86-64 Linux. Run all commands below
+Use x86-64 or AArch64 Linux for native development. Run all commands below
 from the repository root. The driver uses a POSIX shell, common Linux
 utilities, gzip and SHA-256. The optional Jihoo path also uses tar and
 sed. Tests use Python 3 with its standard library.
@@ -15,7 +15,7 @@ out/jihoop run examples/hello.jp -- world
 ```
 
 [dev](../dev) verifies [the checksum](../bootstrap/SHA256SUMS),
-decompresses the bundled jihoop compiler in a private temporary directory
+decompresses the bundled jihoop compiler for the host architecture in a private temporary directory
 and asks it to compile [main.jp](../compiler/main.jp), including its
 dependencies. It publishes the compiler at `out/jihoop`. This path needs
 only the contents of this repository.
@@ -69,12 +69,21 @@ executable. That executable is a working stage 0 compiler. From stage 1
 on, jihoop parses the original sources itself and uses its own native
 backend. The adapter is specific to this source tree.
 
-`verify-seed` also checks that the rebuilt stage 2 executable matches
-the decompressed bundled seed. It is expected to fail when the compiler's
-output has changed since the seed was made. After such a change,
-`./dev bootstrap` and `./dev test` still check the current compiler.
-Keep the shared source subset buildable when changing the compiler and
-the library files it includes.
+On x86-64, [`./dev verify-seed`](../bootstrap/verify) needs the local
+Git history. It extracts each pinned revision to a temporary directory,
+builds the compiler from Jihoo and compares the uncompressed bytes with
+the corresponding seed. This check remains useful as the compiler changes.
+It leaves `out/jihoop` alone.
+
+| Seed | Source | Last build step |
+| --- | --- | --- |
+| x86-64 | `c1acd1a` (v0.1.0) | Native stage 2 |
+| AArch64 | `d97dc2e` (development snapshot) | Cross-build with that revision's x86-64 stage 2 |
+
+The AArch64 snapshot is only a bootstrap input for development. The
+[release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.1.0)
+contains the original x86-64 seed. Keep the shared source subset buildable
+when changing the compiler and the library files it includes.
 
 ## Tests
 

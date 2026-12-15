@@ -70,9 +70,9 @@ one `score` function runs at both stages.
 | `./dev test` | Build and test the compiler and generated programs. Requires Python 3. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
 | `./dev bootstrap --from-jihoo` | Start with Jihoo 0.6.0 instead of the bundled jihoop seed. |
-| `./dev verify-seed` | Reproduce the bundled compiler from the Jihoo route and compare the bytes. |
+| `./dev verify-seed` | Rebuild both pinned seeds from Git history via Jihoo and compare their bytes. |
 
-The last two commands look for the pinned archive in a sibling `../jihoo2`
+The last two commands require x86-64 Linux and look for the pinned archive in a sibling `../jihoo2`
 checkout. See [Bootstrap and testing](docs/bootstrap.md) for alternatives.
 
 ## Scope
