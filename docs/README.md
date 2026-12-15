@@ -1,0 +1,21 @@
+# jihoop documentation
+
+Start with the [quick start](../README.md#try-it).
+
+- [Language guide](language.md) covers syntax, values, pointers, patterns,
+  compile-time execution and specialization.
+- [Compiler and command line](compiler.md) describes the driver, the
+  intermediate instructions and the tinyasm backend.
+- [Bootstrap and testing](bootstrap.md) explains how to rebuild and verify
+  the native compiler, including the independent Jihoo starting point.
+
+## Programs to read
+
+| Source | What to look for |
+| --- | --- |
+| [hello.jp](../examples/hello.jp) | Command-line arguments and byte strings |
+| [tree.jp](../examples/tree.jp) | Recursive sum types with explicit stack storage |
+| [choice.jp](../examples/choice.jp) | One function evaluated at two stages |
+| [fibonacci.jp](../examples/fibonacci.jp) | Recursion in a constant initializer |
+| [option.jp](../examples/option.jp) | Typed pipelines and compile-time callbacks |
+| [compiler/main.jp](../compiler/main.jp) | A complete self-hosted program |

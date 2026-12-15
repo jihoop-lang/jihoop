@@ -1,0 +1,211 @@
+// A template has one compile-time type parameter. Nominal type instances
+// are interned so recursive pointers and repeated calls share one identity.
+fn is_template(f: *Function) -> bool {
+    return f.formal != null || f.callback != null
+}
+
+fn register_func(c: *Compiler, f: *Function) {
+    if c.last_func == null { c.funcs = f } else { c.last_func.next = f }
+    c.last_func = f
+}
+
+fn applied(c: *Compiler, family: *Ty, arg: *Ty) -> *Ty {
+    var it = family.instances
+    while it != null {
+        if it.argument == arg { return it }
+        it = it.sibling
+    }
+    let suffix = join(c.mem, arg.name, ")")
+    let name = join(c.mem, family.name, join(c.mem, "(", suffix))
+    let ty = new_ty(c, name, family.kind, 0)
+    ty.family = family
+    ty.argument = arg
+    ty.sibling = family.instances
+    family.instances = ty
+    return ty
+}
+
+fn type_application(c: *Compiler, site: *Token, family: *Ty) -> *Ty {
+    c.type_depth = c.type_depth + 1
+    if c.type_depth > 64 { error(site, "type argument nesting too deep") }
+    expect(c, "(")
+    let arg = type_ref(c)
+    expect(c, ")")
+    c.type_depth = c.type_depth - 1
+    return applied(c, family, arg)
+}
+
+fn concrete_type(c: *Compiler) -> *Ty {
+    var site = c.tok
+    let ty = type_ref(c)
+    layout(c, ty, site, 0)
+    return ty
+}
+
+fn substitute(c: *Compiler, ty: *Ty, param: *Ty, arg: *Ty) -> *Ty {
+    if ty == param { return arg }
+    if ty.kind == TY_PTR { return pointer(c, substitute(c, ty.base, param, arg)) }
+    if ty.family != null {
+        return applied(c, ty.family, substitute(c, ty.argument, param, arg))
+    }
+    return ty
+}
+
+fn specialize_fields(c: *Compiler, first: *Field, param: *Ty, arg: *Ty) -> *Field {
+    var src = first
+    var head: *Field = null
+    var last: *Field = null
+    while src != null {
+        let f = alloc(c.mem, size_of(Field)) as *Field
+        f.name = src.name
+        f.index = src.index
+        if src.ty != null { f.ty = substitute(c, src.ty, param, arg) }
+        if src.payload != null { f.payload = specialize_fields(c, src.payload, param, arg) }
+        if last == null { head = f } else { last.next = f }
+        last = f
+        src = src.next
+    }
+    return head
+}
+
+// Infer from an ordinary argument, then check every operand against the
+// instantiated signature. A null pointer alone never fixes the type.
+fn infer(pattern: *Ty, got: *Ty, formal: *Ty) -> *Ty {
+    if got.kind == TY_NULL || got.kind == TY_UNIT || got.kind == TY_NEVER { return null }
+    if pattern == formal { return got }
+    if pattern.kind == TY_PTR && got.kind == TY_PTR {
+        return infer(pattern.base, got.base, formal)
+    }
+    if pattern.family != null && pattern.family == got.family {
+        return infer(pattern.argument, got.argument, formal)
+    }
+    return null
+}
+
+fn explicit_type(c: *Compiler) -> bool {
+    var t = c.tok
+    while spelled(t, "*") { t = t.next }
+    if t.kind != TK_NAME { return false }
+    let g = lookup(c, t.text)
+    if g == null || g.ty == null || g.variant != null || g.init != null {
+        if c.formal == null || !equal(t.text, c.formal.name) { return false }
+    }
+    t = t.next
+    if spelled(t, "(") {
+        var depth = 1
+        t = t.next
+        while depth > 0 {
+            if t.kind == TK_EOF { return false }
+            if spelled(t, "(") { depth = depth + 1 }
+            if spelled(t, ")") { depth = depth - 1 }
+            t = t.next
+        }
+    }
+    return spelled(t, ",") || spelled(t, ")")
+}
+
+// A constant can call a later function, which can in turn name a constant.
+// Keep the caller's cursor and bindings separate from this nested request.
+fn resolve(c: *Compiler, f: *Function, g: *Global) {
+    if f != null {
+        if f.code != null || f.lowering { return }
+    } else {
+        if g.value != null { return }
+        if g.evaluating { report(g.token, "cycle evaluating constant ", g.name) }
+    }
+    if c.instance_depth >= 32 { error(c.tok, "definition nesting too deep") }
+    c.instance_depth = c.instance_depth + 1
+    var tok = c.tok
+    var prev = c.prev
+    var body = c.body
+    var formal = c.formal
+    var actual = c.actual
+    var depth = c.depth
+    var expected = c.expected
+    var active = c.active
+    c.active = f
+    c.depth = 0
+    c.expected = null
+    if f != null {
+        c.formal = f.formal
+        c.actual = f.argument
+        f.lowering = true
+        lower_function(c, f)
+        f.lowering = false
+    } else {
+        c.formal = null
+        c.actual = null
+        g.evaluating = true
+        lower_constant(c, g.definition)
+        g.evaluating = false
+    }
+    c.active = active
+    c.expected = expected
+    c.tok = tok
+    c.prev = prev
+    c.body = body
+    c.formal = formal
+    c.actual = actual
+    c.depth = depth
+    c.instance_depth = c.instance_depth - 1
+}
+
+fn bound_function(c: *Compiler, name: *Token) -> *Function {
+    let f = c.active
+    if f != null && f.callback != null && equal(f.callback.name.text, name.text) {
+        return f.bound
+    }
+    return null
+}
+
+fn function_named(c: *Compiler, name: *Token) -> *Function {
+    if lookup_local(c, name.text) != null { return null }
+    let bound = bound_function(c, name)
+    if bound != null { return bound }
+    let g = lookup(c, name.text)
+    if g == null { return null }
+    return g.func
+}
+
+fn check_callback(c: *Compiler, proto: *Function, arg: *Ty, target: *Function, site: *Token) {
+    let signature = proto.callback
+    if signature == null { return }
+    if target == null { report(site, "missing comptime function ", signature.name.text) }
+    var p = signature.args
+    var q = target.args
+    while p != null && q != null {
+        let wanted = substitute(c, p.ty, proto.formal, arg)
+        if wanted != q.ty { bad_type(site, wanted, q.ty) }
+        p = p.next
+        q = q.next
+    }
+    if p != null || q != null { error(site, "wrong number of callback parameters") }
+    let result = substitute(c, signature.result, proto.formal, arg)
+    if result != target.result { bad_type(site, result, target.result) }
+}
+
+fn instance(c: *Compiler, proto: *Function, arg: *Ty, target: *Function, site: *Token) -> *Function {
+    if arg == null && proto.formal != null { report(site, "cannot infer type argument for ", proto.name.text) }
+    var existing = proto.instances
+    while existing != null {
+        if existing.argument == arg && existing.bound == target { return existing }
+        existing = existing.sibling
+    }
+    check_callback(c, proto, arg, target, site)
+    let f = alloc(c.mem, size_of(Function)) as *Function
+    f.name = proto.name
+    f.start = proto.start
+    f.finish = proto.finish
+    f.label = alloc(c.mem, size_of(Label)) as *Label
+    f.formal = proto.formal
+    f.argument = arg
+    f.callback = proto.callback
+    f.bound = target
+    f.args = specialize_fields(c, proto.args, proto.formal, arg)
+    f.result = substitute(c, proto.result, proto.formal, arg)
+    f.sibling = proto.instances
+    proto.instances = f
+    register_func(c, f)
+    resolve(c, f, null)
+    return f
+}

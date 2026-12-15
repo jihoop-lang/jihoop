@@ -1,0 +1,267 @@
+// Declare all names before reading signatures, then lay out every record and
+// sum. A pointer breaks a size dependency, so mutually recursive trees work.
+fn top_level(t: *Token) -> bool {
+    return spelled(t, "fn") || spelled(t, "struct") || spelled(t, "type") || spelled(t, "const")
+}
+
+fn collect(c: *Compiler) {
+    var last: *Item = null
+    while c.tok.kind != TK_EOF {
+        if eat(c, ";") { continue }
+        if !top_level(c.tok) { error(c.tok, "expected fn, struct, type or const") }
+        let item = alloc(c.mem, size_of(Item)) as *Item
+        item.keyword = take(c)
+        let name = identifier(c)
+        let g = symbol(c, name.text, name)
+        item.symbol = g
+        g.definition = item
+        if spelled(item.keyword, "struct") {
+            g.ty = new_ty(c, name.text, TY_RECORD, 0)
+        } else if spelled(item.keyword, "type") {
+            g.ty = new_ty(c, name.text, TY_SUM, 0)
+        }
+        if g.ty != null && eat(c, "(") {
+            let formal = identifier(c)
+            if eat(c, ":") { expect(c, "type") }
+            expect(c, ")")
+            g.ty.formal = new_ty(c, formal.text, TY_PARAM, 0)
+        }
+        var braces = 0
+        var parens = 0
+        while c.tok.kind != TK_EOF {
+            if braces == 0 && parens == 0 && (top_level(c.tok) || spelled(c.tok, ";")) { break }
+            if eat(c, "(") {
+                parens = parens + 1
+            } else if eat(c, ")") {
+                parens = parens - 1
+                if parens < 0 { error(c.prev, "unmatched closing parenthesis") }
+            } else if eat(c, "{") {
+                braces = braces + 1
+            } else if eat(c, "}") {
+                braces = braces - 1
+                if braces < 0 { error(c.prev, "unmatched closing brace") }
+            } else {
+                take(c);
+            }
+        }
+        if parens != 0 { report(name, "unclosed parenthesis in ", name.text) }
+        if braces != 0 { report(name, "unclosed brace in ", name.text) }
+        item.end = c.tok
+        if last == null { c.items = item } else { last.next = item }
+        last = item
+    }
+}
+
+fn separator(c: *Compiler, close: *u8) {
+    if eat(c, ",") || spelled(c.tok, close) || new_line(c) { return }
+    error(c.tok, "expected comma or newline")
+}
+
+fn find_field(head: *Field, name: *u8) -> *Field {
+    var f = head
+    while f != null {
+        if equal(f.name.text, name) { return f }
+        f = f.next
+    }
+    return null
+}
+
+fn fields(c: *Compiler, close: *u8, named: bool, owner: *Function) -> *Field {
+    var head: *Field = null
+    var tail: *Field = null
+    var i = 0
+    while !eat(c, close) {
+        if owner != null && eat(c, "comptime") {
+            let signature = alloc(c.mem, size_of(Function)) as *Function
+            signature.name = identifier(c)
+            if find_field(head, signature.name.text) != null {
+                report(signature.name, "duplicate parameter ", signature.name.text)
+            }
+            expect(c, ":")
+            expect(c, "fn")
+            expect(c, "(")
+            signature.args = fields(c, ")", false, null)
+            signature.result = c.unit
+            if eat(c, "->") { signature.result = type_ref(c) }
+            owner.callback = signature
+            eat(c, ",")
+            expect(c, close)
+            break
+        }
+        let f = alloc(c.mem, size_of(Field)) as *Field
+        f.index = i
+        f.name = c.tok
+        if named {
+            let name = identifier(c)
+            if find_field(head, name.text) != null { report(name, "duplicate field or parameter ", name.text) }
+            expect(c, ":")
+        }
+        f.ty = type_ref(c)
+        if tail == null { head = f } else { tail.next = f }
+        tail = f
+        i = i + 1
+        separator(c, close)
+    }
+    return head
+}
+
+fn variants(c: *Compiler, ty: *Ty) {
+    expect(c, "=")
+    eat(c, "|")
+    var last: *Field = null
+    while true {
+        let name = identifier(c)
+        let v = alloc(c.mem, size_of(Field)) as *Field
+        v.name = name
+        v.index = ty.count
+        ty.count = ty.count + 1
+        if eat(c, "(") {
+            v.payload = fields(c, ")", false, null)
+            if v.payload == null { error(name, "omit () on an empty constructor") }
+        }
+        let g = symbol(c, name.text, name)
+        g.ty = ty
+        g.variant = v
+        if last == null { ty.fields = v } else { last.next = v }
+        last = v
+        if !eat(c, "|") { break }
+    }
+}
+
+fn signatures(c: *Compiler) {
+    var item = c.items
+    while item != null {
+        let g = item.symbol
+        c.tok = g.token.next
+        c.actual = null
+        c.formal = null
+        if g.ty != null && g.ty.formal != null {
+            c.formal = g.ty.formal
+            c.actual = c.formal
+            expect(c, "(")
+            identifier(c)
+            if eat(c, ":") { expect(c, "type") }
+            expect(c, ")")
+        }
+        if spelled(item.keyword, "struct") {
+            expect(c, "{")
+            g.ty.fields = fields(c, "}", true, null)
+        } else if spelled(item.keyword, "type") {
+            variants(c, g.ty)
+        } else if spelled(item.keyword, "const") {
+            if eat(c, ":") { g.ty = type_ref(c) }
+            expect(c, "=")
+            g.init = c.tok
+            c.tok = item.end
+        } else {
+            let f = alloc(c.mem, size_of(Function)) as *Function
+            f.name = g.token
+            f.label = alloc(c.mem, size_of(Label)) as *Label
+            g.func = f
+            expect(c, "(")
+            if spelled(c.tok, "comptime") && c.tok.next.kind == TK_NAME &&
+                spelled(c.tok.next.next, ":") && spelled(c.tok.next.next.next, "type") {
+                take(c)
+                let param = identifier(c)
+                expect(c, ":")
+                expect(c, "type")
+                f.formal = new_ty(c, param.text, TY_PARAM, 0)
+                c.formal = f.formal
+                c.actual = f.formal
+                if !spelled(c.tok, ")") { expect(c, ",") }
+            }
+            f.args = fields(c, ")", true, f)
+            f.result = c.unit
+            if eat(c, "->") { f.result = type_ref(c) }
+            if !spelled(c.tok, "{") { error(c.tok, "expected function body") }
+            f.start = c.tok
+            f.finish = item.end
+            c.tok = item.end
+            if !is_template(f) { register_func(c, f) }
+            if equal(g.name, "main") {
+                if is_template(f) { error(f.name, "main cannot have comptime parameters") }
+                c.entry = f
+            }
+        }
+        if c.tok != item.end { error(c.tok, "unexpected token after declaration") }
+        item = item.next
+    }
+    c.formal = null
+    c.actual = null
+}
+
+fn align_up(n: i64, a: i64) -> i64 { return (n + a - 1) & -a }
+
+fn layout(c: *Compiler, ty: *Ty, token: *Token, depth: i64) {
+    if ty.align != 0 || (ty.kind != TY_RECORD && ty.kind != TY_SUM) { return }
+    if ty.computing { report(token, "recursive value needs a pointer to ", ty.name) }
+    if depth > 128 { error(token, "type nesting too deep") }
+    ty.computing = true
+    if ty.family != null {
+        ty.fields = specialize_fields(c, ty.family.fields, ty.family.formal, ty.argument)
+        ty.count = ty.family.count
+    }
+    var f = ty.fields
+    var size = 0
+    var alignment = 1
+    if ty.kind == TY_RECORD {
+        while f != null {
+            layout(c, f.ty, f.name, depth + 1)
+            if f.ty.has_address { ty.has_address = true }
+            size = align_up(size, f.ty.align)
+            f.offset = size
+            size = size + f.ty.size
+            if f.ty.align > alignment { alignment = f.ty.align }
+            if size > 0x100000 { error(token, "record exceeds 1 MiB") }
+            f = f.next
+        }
+        if size == 0 { size = 1 }
+    } else {
+        alignment = 8
+        size = 8
+        while f != null {
+            var p = f.payload
+            var offset = 8
+            while p != null {
+                layout(c, p.ty, p.name, depth + 1)
+                if p.ty.has_address { ty.has_address = true }
+                p.offset = offset
+                offset = offset + 8 * words(p.ty)
+                if offset > 0x100000 { error(token, "sum exceeds 1 MiB") }
+                p = p.next
+            }
+            if offset > size { size = offset }
+            f = f.next
+        }
+    }
+    ty.size = align_up(size, alignment)
+    ty.align = alignment
+    ty.computing = false
+}
+
+fn declare(c: *Compiler) {
+    collect(c)
+    signatures(c)
+    var item = c.items
+    while item != null {
+        let g = item.symbol
+        if g.ty != null && g.init == null && g.ty.formal == null { layout(c, g.ty, g.token, 0) }
+        if g.func != null && !is_template(g.func) {
+            layout(c, g.func.result, g.token, 0)
+        }
+        if g.init != null && g.ty != null { layout(c, g.ty, g.token, 0) }
+        item = item.next
+    }
+    let main_fn = c.entry
+    if main_fn == null { error(c.src.head, "missing main function") }
+    let args = main_fn.args
+    if args != null {
+        if args.ty != c.int_ty || (args.next != null &&
+            (args.next.ty != pointer(c, pointer(c, c.byte_ty)) || args.next.next != null)) {
+            error(main_fn.name, "main takes (), (argc: i64) or (argc: i64, argv: **u8)")
+        }
+    }
+    if main_fn.result != c.unit && main_fn.result != c.int_ty {
+        error(main_fn.name, "main must return i64 or no value")
+    }
+}

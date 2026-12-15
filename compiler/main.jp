@@ -1,0 +1,126 @@
+include "../lib/io.jp"
+include "../lib/arena.jp"
+
+include "lex.jp"
+include "model.jp"
+include "generic.jp"
+include "decl.jp"
+include "core.jp"
+include "expr.jp"
+include "control.jp"
+include "eval.jp"
+include "tinyasm/encoder.jp"
+include "tinyasm/assembler.jp"
+include "tinyasm/elf.jp"
+include "native.jp"
+
+fn usage(fd: i64) {
+    put(fd, "usage: jihoop build SOURCE.jp -o PROGRAM\n")
+    put(fd, "       jihoop run SOURCE.jp [-- ARG ...]\n")
+    put(fd, "       jihoop check SOURCE.jp\n")
+    put(fd, "       jihoop emit-core SOURCE.jp\n")
+    put(fd, "       jihoop --version\n")
+}
+
+fn output_name(a: *Arena, path: *u8) -> *u8 {
+    let storage = alloc(a, 32)
+    var n = syscall(39)
+    var i = 31
+    while n > 0 {
+        i = i - 1
+        storage[i] = (48 + n % 10) as u8
+        n = n / 10
+    }
+    return join(a, path, join(a, ".tmp.", storage + i))
+}
+
+// Compare device and inode, even when an input was spelled differently.
+// newfstatat returns the x86-64 Linux stat layout (144 bytes).
+fn check_destination(c: *Compiler, path: *u8) {
+    let dst = alloc(c.mem, 144) as *i64
+    let src = alloc(c.mem, 144) as *i64
+    let status = syscall(262, -100, path, dst, 0x100)
+    if status == -2 { return }
+    if status < 0 || (dst[3] & 0xf000) != 0x8000 { fatal("output must be a regular file") }
+    var file = c.src.sources
+    while file != null {
+        if syscall(262, -100, file.path, src, 0) < 0 { fatal("cannot check input file") }
+        if dst[0] == src[0] && dst[1] == src[1] { fatal("output would replace an input file") }
+        file = file.next
+    }
+}
+
+fn save(c: *Compiler, image: *Buffer, path: *u8) {
+    check_destination(c, path)
+    let tmp = output_name(c.mem, path)
+    let fd = syscall(257, -100, tmp, 0xc1, 0o700)
+    if fd < 0 { fatal("cannot create output file") }
+    let ok = write_all(fd, image.data, image.len)
+    let status = syscall(3, fd)
+    if !ok || status != 0 || syscall(82, tmp, path) != 0 {
+        syscall(87, tmp)
+        fatal("cannot write output file")
+    }
+}
+
+// Replace this process with the compiled program. No temporary pathname
+// is needed. The first argument of the program is the source path.
+fn execute(a: *Arena, image: *Buffer, argc: i64, argv: **u8) {
+    let args = alloc(a, 8 * argc) as **u8
+    args[0] = argv[2]
+    var i = 4
+    while i < argc {
+        args[i - 3] = argv[i]
+        i = i + 1
+    }
+    let name: *u8 = "jihoop"
+    let empty: *u8 = ""
+    let fd = syscall(319, name, 1)
+    if fd < 0 || !write_all(fd, image.data, image.len) { fatal("cannot prepare in-memory executable") }
+    syscall(322, fd, empty, args, argv + argc + 1, 0x1000)
+    fatal("cannot run in-memory executable, use build -o PROGRAM")
+}
+
+type Command = Help | Version | Check | Dump | Run | Build(*u8) | Invalid
+
+fn options(argc: i64, argv: **u8) -> Command {
+    if argc == 2 && equal(argv[1], "--help") { return Command.Help }
+    if argc == 2 && equal(argv[1], "--version") { return Command.Version }
+    if argc < 3 { return Command.Invalid }
+    let cmd = argv[1]
+    if equal(cmd, "check") && argc == 3 { return Command.Check }
+    if equal(cmd, "emit-core") && argc == 3 { return Command.Dump }
+    if equal(cmd, "run") && (argc == 3 || equal(argv[3], "--")) { return Command.Run }
+    if equal(cmd, "build") && argc == 5 && equal(argv[3], "-o") { return Command.Build(argv[4]) }
+    return Command.Invalid
+}
+
+fn compile(a: *Arena, path: *u8) -> *Compiler {
+    let c = compiler(a, input(a, path))
+    declare(c)
+    lower(c)
+    reach(c)
+    return c
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let a = arena()
+    var status = 0
+    match options(argc, argv) {
+        Help => usage(1)
+        Version => println("jihoop 0.1.0")
+        Check => { compile(a, argv[2]); }
+        Dump => dump_core(compile(a, argv[2]))
+        Run => execute(a, native(compile(a, argv[2])), argc, argv)
+        Build(path) => {
+            let c = compile(a, argv[2])
+            save(c, native(c), path)
+        }
+        Invalid => {
+            usage(2)
+            status = 2
+        }
+    }
+    release(a)
+    return status
+}

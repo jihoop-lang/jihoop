@@ -1,0 +1,211 @@
+// The first six argument words use the System V integer registers. The
+// remainder go on the stack with 16-byte call alignment. Large results use
+// a caller-provided address in R10, saved across calls in the top frame slot.
+fn argument_register(i: i64) -> i64 {
+    if i == 0 { return RDI }
+    if i == 1 { return RSI }
+    if i == 2 { return RDX }
+    if i == 3 { return RCX }
+    if i == 4 { return R8 }
+    return R9
+}
+
+fn slot_load(b: *Buffer, base: i64, reg: i64, pos: i64) {
+    mem_op(b, 0x8b, reg, RBP, base + pos * 8)
+}
+
+fn slot_store(b: *Buffer, base: i64, pos: i64, reg: i64) {
+    mem_op(b, 0x89, reg, RBP, base + pos * 8)
+}
+
+fn slot_address(b: *Buffer, base: i64, reg: i64, pos: i64) {
+    mem_op(b, 0x8d, reg, RBP, base + pos * 8)
+}
+
+fn transfer(b: *Buffer, count: i64) {
+    mov_imm(b, RCX, count)
+    push(b, 0xf3)
+    push(b, 0xa4)
+}
+
+fn emit_call(b: *Buffer, base: i64, ins: *Ins) {
+    let result = words(ins.func.result)
+    if result > 2 { slot_address(b, base, R10, ins.dst) }
+    var extra = 0
+    if ins.y > 6 {
+        extra = align_up((ins.y - 6) * 8, 16)
+        change_stack(b, -extra)
+    }
+    var i = 0
+    while i < ins.y {
+        if i < 6 {
+            slot_load(b, base, argument_register(i), ins.x + i)
+        } else {
+            slot_load(b, base, RAX, ins.x + i)
+            mem_op(b, 0x89, RAX, RSP, (i - 6) * 8)
+        }
+        i = i + 1
+    }
+    rel32(b, 0xe8, ins.func.label)
+    change_stack(b, extra)
+    if result == 1 || result == 2 { slot_store(b, base, ins.dst, RAX) }
+    if result == 2 { slot_store(b, base, ins.dst + 1, RDX) }
+}
+
+fn emit_syscall(b: *Buffer, base: i64, ins: *Ins) {
+    slot_load(b, base, RAX, ins.x)
+    var i = 1
+    while i < ins.y {
+        var reg = argument_register(i - 1)
+        if i == 4 { reg = R10 }
+        slot_load(b, base, reg, ins.x + i)
+        i = i + 1
+    }
+    push(b, 0x0f)
+    push(b, 0x05)
+    slot_store(b, base, ins.dst, RAX)
+}
+
+fn emit_return(b: *Buffer, base: i64, ins: *Ins) {
+    if ins.y > 2 {
+        slot_address(b, base, RSI, ins.x)
+        mem_op(b, 0x8b, RDI, RBP, -8)
+        transfer(b, ins.y * 8)
+    } else if ins.y > 0 {
+        slot_load(b, base, RAX, ins.x)
+        if ins.y == 2 { slot_load(b, base, RDX, ins.x + 1) }
+    }
+    push(b, 0xc9)
+    push(b, 0xc3)
+}
+
+fn emit_load(b: *Buffer, base: i64, ins: *Ins) {
+    slot_load(b, base, RSI, ins.x)
+    if ins.y == 1 || ins.y == 8 {
+        var op = 0x8b
+        if ins.y == 1 { op = 0x0fb6 }
+        mem_op(b, op, RAX, RSI, 0)
+        slot_store(b, base, ins.dst, RAX)
+    } else {
+        if ins.y % 8 != 0 {
+            mov_imm(b, RAX, 0)
+            slot_store(b, base, ins.dst + ins.y / 8, RAX)
+        }
+        slot_address(b, base, RDI, ins.dst)
+        transfer(b, ins.y)
+    }
+}
+
+fn emit_store(b: *Buffer, base: i64, ins: *Ins) {
+    slot_load(b, base, RDI, ins.x)
+    if ins.y == 1 || ins.y == 8 {
+        var op = 0x89
+        if ins.y == 1 { op = 0x88 }
+        slot_load(b, base, RAX, ins.dst)
+        mem_op(b, op, RAX, RDI, 0)
+    } else {
+        slot_address(b, base, RSI, ins.dst)
+        transfer(b, ins.y)
+    }
+}
+
+fn emit_ins(b: *Buffer, image: *Buffer, base: i64, ins: *Ins) {
+    let k = ins.kind
+    if k == OP_LABEL {
+        bind(b, ins.label)
+    } else if k == OP_IMM {
+        mov_imm(b, RAX, ins.x)
+        slot_store(b, base, ins.dst, RAX)
+    } else if k == OP_STRING {
+        mov_imm(b, RAX, ELF_BASE + image.len)
+        slot_store(b, base, ins.dst, RAX)
+        append(image, ins.token.text, ins.x + 1)
+    } else if k == OP_COPY {
+        if ins.y <= 2 {
+            slot_load(b, base, RAX, ins.x)
+            slot_store(b, base, ins.dst, RAX)
+            if ins.y == 2 {
+                slot_load(b, base, RAX, ins.x + 1)
+                slot_store(b, base, ins.dst + 1, RAX)
+            }
+        } else {
+            slot_address(b, base, RSI, ins.x)
+            slot_address(b, base, RDI, ins.dst)
+            transfer(b, ins.y * 8)
+        }
+    } else if k == OP_ADDR {
+        slot_address(b, base, RAX, ins.x)
+        slot_store(b, base, ins.dst, RAX)
+    } else if k == OP_LOAD {
+        emit_load(b, base, ins)
+    } else if k == OP_STORE {
+        emit_store(b, base, ins)
+    } else if k == OP_JUMP {
+        rel32(b, 0xe9, ins.target.label)
+    } else if k == OP_FALSE {
+        slot_load(b, base, RAX, ins.x)
+        reg_op(b, 0x85, RAX, RAX)
+        rel32(b, 0x0f84, ins.target.label)
+    } else if k == OP_CALL {
+        emit_call(b, base, ins)
+    } else if k == OP_SYS {
+        emit_syscall(b, base, ins)
+    } else if k == OP_RETURN {
+        emit_return(b, base, ins)
+    } else {
+        slot_load(b, base, RAX, ins.x)
+        slot_load(b, base, RCX, ins.y)
+        arithmetic(b, k)
+        slot_store(b, base, ins.dst, RAX)
+    }
+}
+
+fn emit_function(b: *Buffer, image: *Buffer, f: *Function) {
+    bind(b, f.label)
+    let body = f.code
+    var size = body.slots * 8
+    if words(f.result) > 2 { size = size + 8 }
+    let base = -align_up(size, 16)
+    push(b, 0x55)
+    reg_op(b, 0x89, RSP, RBP)
+    change_stack(b, base)
+    if words(f.result) > 2 { mem_op(b, 0x89, R10, RBP, -8) }
+    var i = 0
+    while i < body.inputs {
+        if i < 6 {
+            slot_store(b, base, i, argument_register(i))
+        } else {
+            mem_op(b, 0x8b, RAX, RBP, 16 + 8 * (i - 6))
+            slot_store(b, base, i, RAX)
+        }
+        i = i + 1
+    }
+    var ins = body.first
+    while ins != null {
+        emit_ins(b, image, base, ins)
+        ins = ins.next
+    }
+}
+
+fn native(c: *Compiler) -> *Buffer {
+    let image = new_image(c.mem)
+    let b = buffer(c.mem)
+    mem_op(b, 0x8b, RDI, RSP, 0)
+    mem_op(b, 0x8d, RSI, RSP, 8)
+    rel32(b, 0xe8, c.entry.label)
+    if c.entry.result == c.unit {
+        mov_imm(b, RDI, 0)
+    } else {
+        reg_op(b, 0x89, RAX, RDI)
+    }
+    mov_imm(b, RAX, 60)
+    push(b, 0x0f)
+    push(b, 0x05)
+    var f = c.funcs
+    while f != null {
+        if f.live { emit_function(b, image, f) }
+        f = f.next
+    }
+    finish_image(image, b)
+    return image
+}

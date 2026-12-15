@@ -1,0 +1,126 @@
+// Adapted from jihoo2 compiler/tinyasm/encoder.jh (Apache-2.0).
+// This port encodes the integer register and base+displacement forms used
+// by jihoop. The register number includes the high bit carried by REX.
+const RAX: i64 = 0
+const RCX: i64 = 1
+const RDX: i64 = 2
+const RSP: i64 = 4
+const RBP: i64 = 5
+const RSI: i64 = 6
+const RDI: i64 = 7
+const R8: i64 = 8
+const R9: i64 = 9
+const R10: i64 = 10
+
+fn le(b: *Buffer, bits: i64, size: i64) {
+    var i = 0
+    while i < size {
+        push(b, bits >> (8 * i))
+        i = i + 1
+    }
+}
+
+fn rex(w: bool, r: bool, x: bool, b: bool) -> i64 {
+    return 0x40 | ((w as i64) << 3) | ((r as i64) << 2) | ((x as i64) << 1) | (b as i64)
+}
+
+fn pack_fields(high: i64, middle: i64, low: i64) -> i64 {
+    return (high << 6) | ((middle & 7) << 3) | (low & 7)
+}
+
+fn fits_i8(n: i64) -> bool { return n >= -128 && n <= 127 }
+
+fn encode_memory(b: *Buffer, reg: i64, base: i64, disp: i64) {
+    var mode = 2
+    if disp == 0 && (base & 7) != 5 {
+        mode = 0
+    } else if fits_i8(disp) {
+        mode = 1
+    }
+    push(b, pack_fields(mode, reg, base))
+    if (base & 7) == 4 { push(b, pack_fields(0, 4, base)) }
+    if mode == 1 { push(b, disp) }
+    if mode == 2 { le(b, disp, 4) }
+}
+
+fn mem_op(b: *Buffer, op: i64, reg: i64, base: i64, disp: i64) {
+    push(b, rex(op != 0x88, reg >= 8, false, base >= 8))
+    if op > 255 { push(b, op >> 8) }
+    push(b, op)
+    encode_memory(b, reg, base, disp)
+}
+
+fn reg_op(b: *Buffer, op: i64, reg: i64, rm: i64) {
+    push(b, rex(true, reg >= 8, false, rm >= 8))
+    if op > 255 { push(b, op >> 8) }
+    push(b, op)
+    push(b, pack_fields(3, reg, rm))
+}
+
+fn mov_imm(b: *Buffer, reg: i64, n: i64) {
+    if n >= 0 && n <= 0xffffffff {
+        if reg >= 8 { push(b, 0x41) }
+        push(b, 0xb8 + (reg & 7))
+        le(b, n, 4)
+    } else if n >= -2147483648 && n < 0 {
+        reg_op(b, 0xc7, 0, reg)
+        le(b, n, 4)
+    } else {
+        push(b, rex(true, false, false, reg >= 8))
+        push(b, 0xb8 + (reg & 7))
+        le(b, n, 8)
+    }
+}
+
+fn change_stack(b: *Buffer, bytes: i64) {
+    if bytes == 0 { return }
+    var subcode = 0
+    var magnitude = bytes
+    if bytes < 0 {
+        subcode = 5
+        magnitude = -bytes
+    }
+    if fits_i8(magnitude) {
+        reg_op(b, 0x83, subcode, RSP)
+        push(b, magnitude)
+    } else {
+        reg_op(b, 0x81, subcode, RSP)
+        le(b, magnitude, 4)
+    }
+}
+
+// setcc only changes AL. Zero-extend before the boolean leaves RAX.
+fn set_condition(b: *Buffer, k: i64) {
+    var code = 0x94
+    if k == OP_NE { code = 0x95 }
+    if k == OP_LT { code = 0x9c }
+    if k == OP_LE { code = 0x9e }
+    if k == OP_GT { code = 0x9f }
+    if k == OP_GE { code = 0x9d }
+    reg_op(b, 0x39, RCX, RAX)
+    push(b, 0x0f)
+    push(b, code)
+    push(b, 0xc0)
+    reg_op(b, 0x0fb6, RAX, RAX)
+}
+
+fn arithmetic(b: *Buffer, k: i64) {
+    if k == OP_ADD { reg_op(b, 0x01, RCX, RAX) }
+    else if k == OP_SUB { reg_op(b, 0x29, RCX, RAX) }
+    else if k == OP_MUL { reg_op(b, 0x0faf, RAX, RCX) }
+    else if k == OP_AND { reg_op(b, 0x21, RCX, RAX) }
+    else if k == OP_OR { reg_op(b, 0x09, RCX, RAX) }
+    else if k == OP_XOR { reg_op(b, 0x31, RCX, RAX) }
+    else if k == OP_SHL { reg_op(b, 0xd3, 4, RAX) }
+    else if k == OP_SHR { reg_op(b, 0xd3, 7, RAX) }
+    else if k == OP_DIV || k == OP_MOD {
+        push(b, comptime rex(true, false, false, false))
+        push(b, 0x99)
+        reg_op(b, 0xf7, 7, RCX)
+        if k == OP_MOD { reg_op(b, 0x89, RDX, RAX) }
+    } else if k >= OP_EQ && k <= OP_GE {
+        set_condition(b, k)
+    } else {
+        fatal("unknown arithmetic instruction")
+    }
+}

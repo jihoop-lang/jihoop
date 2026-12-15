@@ -1,0 +1,131 @@
+// Compile-time evaluation uses a separate arena and a bounded interpreter.
+// A call has exactly the same slot layout as a native call. Never execute
+// a host syscall or dereference an address from the source program here.
+struct Evaluation {
+    compiler: *Compiler
+    mem: *Arena
+    fuel: i64
+    site: *Token
+}
+
+fn eval_binary(i: *Ins, x: i64, y: i64) -> i64 {
+    let k = i.kind
+    if k == OP_ADD { return x + y }
+    if k == OP_SUB { return x - y }
+    if k == OP_MUL { return x * y }
+    if k == OP_DIV || k == OP_MOD {
+        if y == 0 { error(i.token, "division by zero in comptime") }
+        if x == -9223372036854775807 - 1 && y == -1 { error(i.token, "division overflow in comptime") }
+        if k == OP_DIV { return x / y }
+        return x % y
+    }
+    if k == OP_AND { return x & y }
+    if k == OP_OR { return x | y }
+    if k == OP_XOR { return x ^ y }
+    if k == OP_SHL { return x << (y & 63) }
+    if k == OP_SHR { return x >> (y & 63) }
+    if k == OP_EQ { return (x == y) as i64 }
+    if k == OP_NE { return (x != y) as i64 }
+    if k == OP_LT { return (x < y) as i64 }
+    if k == OP_LE { return (x <= y) as i64 }
+    if k == OP_GT { return (x > y) as i64 }
+    if k == OP_GE { return (x >= y) as i64 }
+    fatal("unknown instruction in comptime")
+    return 0
+}
+
+fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
+    if depth > 128 { error(e.site, "comptime call depth exceeded") }
+    e.fuel = e.fuel - b.slots
+    if e.fuel < 0 { error(e.site, "comptime budget exceeded") }
+    let frame = alloc(e.mem, b.slots * 8) as *i64
+    var n = 0
+    while n < b.inputs {
+        frame[n] = args[n]
+        n = n + 1
+    }
+    var pc = b.first
+    while pc != null {
+        e.fuel = e.fuel - 1
+        if e.fuel < 0 { error(e.site, "comptime budget exceeded") }
+        var i = pc
+        pc = i.next
+        let k = i.kind
+        if k == OP_IMM {
+            frame[i.dst] = i.x
+        } else if k == OP_COPY {
+            e.fuel = e.fuel - i.y
+            if e.fuel < 0 { error(e.site, "comptime budget exceeded") }
+            n = 0
+            while n < i.y {
+                frame[i.dst + n] = frame[i.x + n]
+                n = n + 1
+            }
+        } else if k == OP_JUMP || k == OP_FALSE {
+            if k == OP_JUMP || frame[i.x] == 0 { pc = i.target }
+        } else if k == OP_CALL {
+            if i.func.code == null { resolve(e.compiler, i.func, null) }
+            if i.func.code == null { report(i.token, "cycle evaluating function ", i.func.name.text) }
+            eval_body(e, i.func.code, frame + i.x, frame + i.dst, depth + 1)
+        } else if k == OP_RETURN {
+            n = 0
+            while n < i.y {
+                out[n] = frame[i.x + n]
+                n = n + 1
+            }
+            return
+        } else if k == OP_SYS {
+            error(i.token, "syscall is unavailable in comptime")
+        } else if k >= OP_ADD && k <= OP_GE {
+            frame[i.dst] = eval_binary(i, frame[i.x], frame[i.y])
+        } else if k != OP_LABEL {
+            error(i.token, "pointer operations are unavailable in comptime")
+        }
+    }
+    fatal("missing return in comptime")
+}
+
+fn constant_words(c: *Compiler, site: *Token, v: *Value) -> *i64 {
+    if v.ty == c.unit || v.ty == c.never || v.ty == c.null_ty || v.ty.has_address {
+        error(site, "comptime needs a constant value without an address")
+    }
+    return_value(c, site, v.ty, v)
+    let result = alloc(c.mem, words(v.ty) * 8) as *i64
+    let mem = arena()
+    let e = alloc(mem, size_of(Evaluation)) as *Evaluation
+    e.compiler = c
+    e.mem = mem
+    e.fuel = 1000000
+    e.site = site
+    eval_body(e, c.body, null, result, 0)
+    release(mem)
+    return result
+}
+
+fn comptime_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
+    var saved = c.body
+    c.body = alloc(c.mem, size_of(Body)) as *Body
+    c.expected = expected
+    let v = expr(c, 10)
+    let values = constant_words(c, t, v)
+    c.body = saved
+    let dst = slots(c, words(v.ty))
+    var i = 0
+    while i < words(v.ty) {
+        emit(c, OP_IMM, dst + i, values[i], 0)
+        i = i + 1
+    }
+    let folded = value(c, v.ty, dst)
+    if v.mode == FITS_BYTE { folded.mode = FITS_BYTE }
+    return folded
+}
+
+fn lower_constant(c: *Compiler, item: *Item) {
+    let g = item.symbol
+    c.body = alloc(c.mem, size_of(Body)) as *Body
+    c.tok = g.init
+    let v = typed_expr(c, g.ty)
+    if c.tok != item.end { error(c.tok, "unexpected token after constant") }
+    if g.ty == null { g.ty = v.ty } else { require_type(g.token, g.ty, v) }
+    g.value = constant_words(c, g.token, v)
+}

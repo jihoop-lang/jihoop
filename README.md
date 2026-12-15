@@ -1,0 +1,85 @@
+# jihoop 0.1.0
+
+jihoop is a small self-hosted language for x86-64 Linux. Its core has
+C-style values, records, raw pointers and direct calls. Sum types, pattern
+matching and compile-time specialization give it an ML-style way to
+organize those values.
+
+The [compiler](compiler/main.jp) is written in jihoop. Its
+[tinyasm port](compiler/tinyasm/) emits static ELF executables directly.
+An ordinary build works offline with a shell, gzip and standard Linux
+utilities. The compiler and its output run without a C toolchain, libc,
+LLVM or an installed copy of Jihoo.
+
+## Get the compiler
+
+The [v0.1.0 release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.1.0)
+includes a ready-to-run Linux x86-64 distribution, the compressed bootstrap
+compiler and SHA-256 checksums. The distribution contains the compiler in
+`bin/`, the source library in `lib/` and the examples in `examples/`.
+From its extracted directory, run `bin/jihoop run examples/option.jp`.
+
+## Try it
+
+Run these commands from the repository root.
+
+```sh
+./dev
+out/jihoop run examples/option.jp
+out/jihoop run examples/option.jp -- one two
+out/jihoop build examples/tree.jp -o out/tree
+out/tree
+```
+
+The two runs print `answer = 42` and `answer = 44`. The tree evaluator
+prints `42`.
+
+Here is [examples/option.jp](examples/option.jp). The pipes pass the
+previous result as the first ordinary argument.
+
+```jihoop
+include "../lib/io.jp"
+include "../lib/option.jp"
+
+fn double(n: i64) -> i64 { n * 2 }
+
+fn main(argc: i64) {
+    let base = comptime { Some(21) |> map(double) |> value_or(0) }
+    let extra = if argc == 1 { Option(i64).None } else { Some(argc - 1) }
+    let label = Some("answer = ") |> value_or("?")
+    print(label)
+    print_int(base + value_or(extra, 0))
+    println("")
+}
+```
+
+[Option and its functions](lib/option.jp) are library code. Run
+`out/jihoop emit-core examples/option.jp` to see `base` become the
+constant `42`. The two runtime calls to `value_or` use separate
+instances for `i64` and `*u8`. In [the choice example](examples/choice.jp),
+one `score` function runs at both stages.
+
+## Build and verify
+
+| Command | What it does |
+| --- | --- |
+| `./dev` | Verify the bundled seed and build `out/jihoop` from source. |
+| `./dev test` | Build and test the compiler and generated programs. Requires Python 3. |
+| `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
+| `./dev bootstrap --from-jihoo` | Start with Jihoo 0.6.0 instead of the bundled jihoop seed. |
+| `./dev verify-seed` | Reproduce the bundled compiler from the Jihoo route and compare the bytes. |
+
+The last two commands look for the pinned archive in a sibling `../jihoo2`
+checkout. See [Bootstrap and testing](docs/bootstrap.md) for alternatives.
+
+## First release scope
+
+This is an experimental compiler. Memory management is explicit, pointers
+are unchecked, and the language has no garbage collector or ownership
+checker. Templates support one type parameter and one named compile-time
+callback. There is no implicit closure allocation, general type inference
+across functions, external linker or C FFI. The syntax and ABI may change.
+
+Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
+or [documentation index](docs/README.md). The code is distributed under
+[Apache-2.0](LICENSE). [NOTICE](NOTICE) identifies the adapted tinyasm files.

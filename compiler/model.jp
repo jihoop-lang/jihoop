@@ -1,0 +1,302 @@
+// One compilation owns its input, declarations, types and lowered functions.
+const TY_UNIT: i64 = 0
+const TY_INT: i64 = 1
+const TY_BYTE: i64 = 2
+const TY_BOOL: i64 = 3
+const TY_PTR: i64 = 4
+const TY_RECORD: i64 = 5
+const TY_SUM: i64 = 6
+const TY_NULL: i64 = 7
+const TY_NEVER: i64 = 8
+const TY_PARAM: i64 = 9
+
+struct Ty {
+    name: *u8
+    kind: i64
+    size: i64
+    align: i64
+    base: *Ty
+    pointer: *Ty
+    fields: *Field
+    count: i64
+    computing: bool
+    has_address: bool
+    formal: *Ty
+    family: *Ty
+    argument: *Ty
+    instances: *Ty
+    sibling: *Ty
+}
+
+struct Field {
+    name: *Token
+    ty: *Ty
+    index: i64
+    offset: i64
+    next: *Field
+    payload: *Field
+}
+
+struct Function {
+    name: *Token
+    pending: *Function
+    args: *Field
+    result: *Ty
+    start: *Token
+    finish: *Token
+    code: *Body
+    live: bool
+    label: *Label
+    next: *Function
+    formal: *Ty
+    argument: *Ty
+    instances: *Function
+    sibling: *Function
+    lowering: bool
+    callback: *Function
+    bound: *Function
+}
+
+struct Global {
+    name: *u8
+    token: *Token
+    ty: *Ty
+    variant: *Field
+    func: *Function
+    init: *Token
+    definition: *Item
+    evaluating: bool
+    value: *i64
+    next: *Global
+}
+
+struct Item {
+    keyword: *Token
+    symbol: *Global
+    end: *Token
+    next: *Item
+}
+
+struct Local {
+    name: *Token
+    ty: *Ty
+    slot: i64
+    writable: bool
+    next: *Local
+}
+
+struct Loop {
+    before: *Ins
+    after: *Ins
+    outer: *Loop
+}
+
+struct Body {
+    func: *Function
+    slots: i64
+    inputs: i64
+    first: *Ins
+    last: *Ins
+    locals: *Local
+    loops: *Loop
+}
+
+struct Ins {
+    kind: i64
+    dst: i64
+    x: i64
+    y: i64
+    token: *Token
+    target: *Ins
+    func: *Function
+    label: *Label
+    next: *Ins
+}
+
+struct Label {
+    bound: bool
+    offset: i64
+    uses: *Fixup
+}
+
+struct Fixup {
+    offset: i64
+    next: *Fixup
+}
+
+struct Compiler {
+    mem: *Arena
+    src: *Input
+    tok: *Token
+    prev: *Token
+    globals: **Global
+    items: *Item
+    funcs: *Function
+    last_func: *Function
+    active: *Function
+    formal: *Ty
+    actual: *Ty
+    expected: *Ty
+    instance_depth: i64
+    type_depth: i64
+    entry: *Function
+    unit: *Ty
+    int_ty: *Ty
+    byte_ty: *Ty
+    bool_ty: *Ty
+    null_ty: *Ty
+    never: *Ty
+    body: *Body
+    depth: i64
+}
+
+fn new_ty(c: *Compiler, name: *u8, kind: i64, size: i64) -> *Ty {
+    let ty = alloc(c.mem, size_of(Ty)) as *Ty
+    ty.name = name
+    ty.kind = kind
+    ty.size = size
+    ty.align = size
+    return ty
+}
+
+fn pointer(c: *Compiler, ty: *Ty) -> *Ty {
+    if ty.pointer == null {
+        let t = new_ty(c, join(c.mem, "*", ty.name), TY_PTR, 8)
+        t.base = ty
+        t.has_address = true
+        ty.pointer = t
+    }
+    return ty.pointer
+}
+
+fn words(ty: *Ty) -> i64 { return (ty.size + 7) / 8 }
+
+fn hash_name(name: *u8) -> i64 {
+    var h = 0
+    var i = 0
+    while name[i] != 0 {
+        h = (h * 33 + name[i] as i64) & 4095
+        i = i + 1
+    }
+    return h
+}
+
+fn lookup(c: *Compiler, name: *u8) -> *Global {
+    var g = c.globals[hash_name(name)]
+    while g != null {
+        if equal(g.name, name) { return g }
+        g = g.next
+    }
+    return null
+}
+
+fn symbol(c: *Compiler, name: *u8, t: *Token) -> *Global {
+    if equal(name, "syscall") || equal(name, "size_of") || equal(name, "zeroed") || equal(name, "align_of") {
+        report(t, "cannot redefine builtin ", name)
+    }
+    if lookup(c, name) != null { report(t, "duplicate declaration of ", name) }
+    let g = alloc(c.mem, size_of(Global)) as *Global
+    g.name = name
+    g.token = t
+    let n = hash_name(name)
+    g.next = c.globals[n]
+    c.globals[n] = g
+    return g
+}
+
+fn builtin_type(c: *Compiler, name: *u8, kind: i64, size: i64) -> *Ty {
+    let g = symbol(c, name, null)
+    g.ty = new_ty(c, name, kind, size)
+    return g.ty
+}
+
+fn compiler(a: *Arena, src: *Input) -> *Compiler {
+    let c = alloc(a, size_of(Compiler)) as *Compiler
+    c.mem = a
+    c.src = src
+    c.tok = src.head
+    c.globals = alloc(a, 4096 * 8) as **Global
+    c.unit = new_ty(c, "()", TY_UNIT, 0)
+    c.int_ty = builtin_type(c, "i64", TY_INT, 8)
+    c.byte_ty = builtin_type(c, "u8", TY_BYTE, 1)
+    c.bool_ty = builtin_type(c, "bool", TY_BOOL, 1)
+    c.null_ty = new_ty(c, "null", TY_NULL, 8)
+    c.never = new_ty(c, "never", TY_NEVER, 0)
+    return c
+}
+
+fn take(c: *Compiler) -> *Token {
+    var t = c.tok
+    if t.kind == TK_EOF { error(t, "unexpected end of file") }
+    c.prev = t
+    c.tok = t.next
+    return t
+}
+
+fn eat(c: *Compiler, what: *u8) -> bool {
+    if !spelled(c.tok, what) { return false }
+    take(c)
+    return true
+}
+
+fn expect(c: *Compiler, what: *u8) {
+    if !eat(c, what) { report(c.tok, "expected ", what) }
+}
+
+fn new_line(c: *Compiler) -> bool {
+    return c.prev.src != c.tok.src || c.prev.line != c.tok.line
+}
+
+fn keyword(t: *Token) -> bool {
+    return spelled(t, "fn") || spelled(t, "type") || spelled(t, "struct") ||
+        spelled(t, "const") || spelled(t, "include") || spelled(t, "comptime") ||
+        spelled(t, "let") || spelled(t, "var") || spelled(t, "return") ||
+        spelled(t, "if") || spelled(t, "else") || spelled(t, "match") ||
+        spelled(t, "while") || spelled(t, "break") || spelled(t, "continue") ||
+        spelled(t, "as") || spelled(t, "true") || spelled(t, "false") || spelled(t, "null")
+}
+
+fn identifier(c: *Compiler) -> *Token {
+    if c.tok.kind != TK_NAME { error(c.tok, "expected a name") }
+    if keyword(c.tok) { report(c.tok, "reserved word cannot be a name: ", c.tok.text) }
+    return take(c)
+}
+
+fn type_ref(c: *Compiler) -> *Ty {
+    var depth = 0
+    while eat(c, "*") {
+        depth = depth + 1
+        if depth > 64 { error(c.tok, "pointer type too deep") }
+    }
+    let t = identifier(c)
+    var ty: *Ty = null
+    if c.formal != null && equal(t.text, c.formal.name) {
+        ty = c.actual
+    } else {
+        let g = lookup(c, t.text)
+        if g == null || g.ty == null || g.variant != null || g.init != null {
+            report(t, "unknown type ", t.text)
+        }
+        ty = g.ty
+        if ty.formal != null { ty = type_application(c, t, ty) }
+    }
+    while depth > 0 {
+        ty = pointer(c, ty)
+        depth = depth - 1
+    }
+    return ty
+}
+
+fn bad_type(t: *Token, wanted: *Ty, got: *Ty) {
+    put(2, t.src.path)
+    put(2, ":")
+    put_int(2, t.line)
+    put(2, ":")
+    put_int(2, t.col)
+    put(2, ": error: expected ")
+    put(2, wanted.name)
+    put(2, ", found ")
+    put(2, got.name)
+    put(2, "\n")
+    exit(1)
+}

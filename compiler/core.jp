@@ -1,0 +1,385 @@
+// Core instructions operate on numbered 64-bit frame slots. Branches refer
+// to label instructions. Calls pass contiguous runs of words by value.
+const OP_LABEL: i64 = 1
+const OP_IMM: i64 = 2
+const OP_STRING: i64 = 3
+const OP_COPY: i64 = 4
+const OP_ADDR: i64 = 5
+const OP_LOAD: i64 = 6
+const OP_STORE: i64 = 7
+const OP_JUMP: i64 = 8
+const OP_FALSE: i64 = 9
+const OP_CALL: i64 = 10
+const OP_SYS: i64 = 11
+const OP_RETURN: i64 = 12
+const OP_ADD: i64 = 13
+const OP_SUB: i64 = 14
+const OP_MUL: i64 = 15
+const OP_DIV: i64 = 16
+const OP_MOD: i64 = 17
+const OP_AND: i64 = 18
+const OP_OR: i64 = 19
+const OP_XOR: i64 = 20
+const OP_SHL: i64 = 21
+const OP_SHR: i64 = 22
+const OP_EQ: i64 = 23
+const OP_NE: i64 = 24
+const OP_LT: i64 = 25
+const OP_LE: i64 = 26
+const OP_GT: i64 = 27
+const OP_GE: i64 = 28
+const OP_BOTH: i64 = 29
+const OP_EITHER: i64 = 30
+
+fn instruction(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
+    let ins = alloc(c.mem, size_of(Ins)) as *Ins
+    ins.kind = k
+    ins.dst = dst
+    ins.x = x
+    ins.y = y
+    ins.token = c.prev
+    return ins
+}
+
+fn add_ins(c: *Compiler, i: *Ins) {
+    let body = c.body
+    if body.last == null { body.first = i } else { body.last.next = i }
+    body.last = i
+}
+
+fn emit(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
+    let i = instruction(c, k, dst, x, y)
+    add_ins(c, i)
+    return i
+}
+
+fn label(c: *Compiler) -> *Ins {
+    let i = instruction(c, OP_LABEL, 0, 0, 0)
+    i.label = alloc(c.mem, size_of(Label)) as *Label
+    return i
+}
+
+fn branch(c: *Compiler, k: i64, condition: i64, to: *Ins) {
+    let i = emit(c, k, 0, condition, 0)
+    i.target = to
+}
+
+fn slots(c: *Compiler, n: i64) -> i64 {
+    var first = c.body.slots
+    c.body.slots = first + n
+    if c.body.slots > 131072 { error(c.prev, "function frame exceeds 1 MiB") }
+    return first
+}
+
+fn immediate(c: *Compiler, n: i64) -> i64 {
+    let dst = slots(c, 1)
+    emit(c, OP_IMM, dst, n, 0)
+    return dst
+}
+
+fn binary(c: *Compiler, k: i64, x: i64, y: i64) -> i64 {
+    let dst = slots(c, 1)
+    emit(c, k, dst, x, y)
+    return dst
+}
+
+fn copy_slots(c: *Compiler, dst: i64, src: i64, count: i64) {
+    if count > 0 && dst != src { emit(c, OP_COPY, dst, src, count) }
+}
+
+const VAL: i64 = 0
+const LOCAL: i64 = 1
+const INDIRECT: i64 = 2
+const FITS_BYTE: i64 = 3
+
+struct Value {
+    ty: *Ty
+    pos: i64
+    mode: i64
+}
+
+fn value(c: *Compiler, ty: *Ty, pos: i64) -> *Value {
+    let v = alloc(c.mem, size_of(Value)) as *Value
+    v.ty = ty
+    v.pos = pos
+    return v
+}
+
+fn literal(c: *Compiler, n: i64) -> *Value {
+    let v = value(c, c.int_ty, immediate(c, n))
+    if n >= 0 && n <= 255 { v.mode = FITS_BYTE }
+    return v
+}
+
+// Snapshot a place before evaluating another expression that can mutate it.
+fn freeze(c: *Compiler, v: *Value) -> *Value {
+    if v.mode == VAL || v.mode == FITS_BYTE { return v }
+    let dst = slots(c, words(v.ty))
+    if v.mode == INDIRECT {
+        emit(c, OP_LOAD, dst, v.pos, v.ty.size);
+    } else {
+        copy_slots(c, dst, v.pos, words(v.ty))
+    }
+    return value(c, v.ty, dst)
+}
+
+fn deref(c: *Compiler, v: *Value, t: *Token) -> *Value {
+    if v.ty.kind != TY_PTR { error(t, "expected a pointer") }
+    layout(c, v.ty.base, t, 0)
+    let result = value(c, v.ty.base, freeze(c, v).pos)
+    result.mode = INDIRECT
+    return result
+}
+
+fn address(c: *Compiler, v: *Value, t: *Token) -> i64 {
+    if v.mode == INDIRECT { return v.pos }
+    if v.mode != LOCAL { error(t, "expected a writable place") }
+    let dst = slots(c, 1)
+    emit(c, OP_ADDR, dst, v.pos, 0)
+    return dst
+}
+
+fn assignable(wanted: *Ty, v: *Value) -> bool {
+    if wanted == v.ty || v.ty.kind == TY_NEVER { return true }
+    if wanted.kind == TY_PTR && v.ty.kind == TY_NULL { return true }
+    return wanted.kind == TY_BYTE && v.mode == FITS_BYTE
+}
+
+fn require_type(t: *Token, ty: *Ty, v: *Value) {
+    if !assignable(ty, v) { bad_type(t, ty, v.ty) }
+}
+
+fn store_value(c: *Compiler, t: *Token, dst: *Value, v: *Value) {
+    if dst.mode != INDIRECT && dst.mode != LOCAL { error(t, "assignment needs a writable place") }
+    require_type(t, dst.ty, v)
+    let src = freeze(c, v)
+    if dst.mode == INDIRECT {
+        emit(c, OP_STORE, src.pos, dst.pos, dst.ty.size);
+    } else {
+        copy_slots(c, dst.pos, src.pos, words(dst.ty))
+    }
+}
+
+fn local(c: *Compiler, name: *Token, ty: *Ty, slot: i64, writable: bool) {
+    let l = alloc(c.mem, size_of(Local)) as *Local
+    l.name = name
+    l.ty = ty
+    l.slot = slot
+    l.writable = writable
+    l.next = c.body.locals
+    c.body.locals = l
+}
+
+fn lookup_local(c: *Compiler, name: *u8) -> *Local {
+    var l = c.body.locals
+    while l != null {
+        if equal(l.name.text, name) { return l }
+        l = l.next
+    }
+    return null
+}
+
+fn operator(t: *Token) -> i64 {
+    if t.kind != TK_PUNCT { return 0 }
+    if spelled(t, "+") { return OP_ADD }
+    if spelled(t, "-") { return OP_SUB }
+    if spelled(t, "*") { return OP_MUL }
+    if spelled(t, "/") { return OP_DIV }
+    if spelled(t, "%") { return OP_MOD }
+    if spelled(t, "&") { return OP_AND }
+    if spelled(t, "|") { return OP_OR }
+    if spelled(t, "^") { return OP_XOR }
+    if spelled(t, "<<") { return OP_SHL }
+    if spelled(t, ">>") { return OP_SHR }
+    if spelled(t, "==") { return OP_EQ }
+    if spelled(t, "!=") { return OP_NE }
+    if spelled(t, "<") { return OP_LT }
+    if spelled(t, "<=") { return OP_LE }
+    if spelled(t, ">") { return OP_GT }
+    if spelled(t, ">=") { return OP_GE }
+    if spelled(t, "&&") { return OP_BOTH }
+    if spelled(t, "||") { return OP_EITHER }
+    return 0
+}
+
+fn precedence(k: i64) -> i64 {
+    if k == OP_EITHER { return 1 }
+    if k == OP_BOTH { return 2 }
+    if k >= OP_EQ && k <= OP_GE { return 3 }
+    if k == OP_OR { return 4 }
+    if k == OP_XOR { return 5 }
+    if k == OP_AND { return 6 }
+    if k == OP_SHL || k == OP_SHR { return 7 }
+    if k == OP_ADD || k == OP_SUB { return 8 }
+    if k == OP_MUL || k == OP_DIV || k == OP_MOD { return 9 }
+    return 0
+}
+
+fn numeric(ty: *Ty) -> bool {
+    return ty.kind == TY_INT || ty.kind == TY_BYTE
+}
+
+fn offset_ptr(c: *Compiler, ptr: *Value, index: *Value, subtract: bool, t: *Token) -> *Value {
+    require_type(t, c.int_ty, index)
+    layout(c, ptr.ty.base, t, 0)
+    let size = ptr.ty.base.size
+    var offset = index.pos
+    if size != 1 { offset = binary(c, OP_MUL, offset, immediate(c, size)) }
+    var k = OP_ADD
+    if subtract { k = OP_SUB }
+    return value(c, ptr.ty, binary(c, k, ptr.pos, offset))
+}
+
+fn combine(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
+    if x.ty.kind == TY_PTR && (k == OP_ADD || k == OP_SUB) {
+        return offset_ptr(c, x, y, k == OP_SUB, op)
+    }
+    if !assignable(x.ty, y) && !assignable(y.ty, x) { bad_type(op, x.ty, y.ty) }
+    var ty = x.ty
+    if x.mode == FITS_BYTE && y.ty == c.byte_ty { ty = y.ty }
+    if k == OP_EQ || k == OP_NE {
+        if !numeric(ty) && ty.kind != TY_PTR && ty.kind != TY_BOOL && ty.kind != TY_NULL {
+            error(op, "equality needs two scalar values")
+        }
+    } else if !numeric(ty) {
+        error(op, "operator requires integer operands")
+    }
+    var dst = binary(c, k, x.pos, y.pos)
+    if k >= OP_EQ && k <= OP_GE {
+        ty = c.bool_ty
+    } else if ty == c.byte_ty {
+        dst = binary(c, OP_AND, dst, immediate(c, 255))
+    }
+    return value(c, ty, dst)
+}
+
+// Only calls remaining after constant evaluation keep a function alive.
+fn reach(c: *Compiler) {
+    var work = c.entry
+    work.live = true
+    while work != null {
+        var i = work.code.first
+        work = work.pending
+        while i != null {
+            if i.kind == OP_CALL && !i.func.live {
+                i.func.live = true
+                i.func.pending = work
+                work = i.func
+            }
+            i = i.next
+        }
+    }
+}
+
+fn opcode(k: i64) -> *u8 {
+    if k == OP_LABEL { return "label" }
+    if k == OP_IMM { return "const" }
+    if k == OP_STRING { return "string" }
+    if k == OP_COPY { return "copy" }
+    if k == OP_ADDR { return "addr" }
+    if k == OP_LOAD { return "load" }
+    if k == OP_STORE { return "store" }
+    if k == OP_JUMP { return "jump" }
+    if k == OP_FALSE { return "unless" }
+    if k == OP_CALL { return "call" }
+    if k == OP_SYS { return "syscall" }
+    if k == OP_RETURN { return "return" }
+    if k == OP_ADD { return "add" }
+    if k == OP_SUB { return "sub" }
+    if k == OP_MUL { return "mul" }
+    if k == OP_DIV { return "div" }
+    if k == OP_MOD { return "mod" }
+    if k == OP_AND { return "and" }
+    if k == OP_OR { return "or" }
+    if k == OP_XOR { return "xor" }
+    if k == OP_SHL { return "shl" }
+    if k == OP_SHR { return "shr" }
+    if k == OP_EQ { return "eq" }
+    if k == OP_NE { return "ne" }
+    if k == OP_LT { return "lt" }
+    if k == OP_LE { return "le" }
+    if k == OP_GT { return "gt" }
+    return "ge"
+}
+
+fn dump_name(f: *Function) {
+    print(f.name.text)
+    if f.argument != null || f.bound != null {
+        print("[")
+        if f.argument != null { print(f.argument.name) }
+        if f.bound != null {
+            if f.argument != null { print(", ") }
+            print(f.bound.name.text)
+        }
+        print("]")
+    }
+}
+
+fn dump_func(f: *Function) {
+    print("fn ")
+    dump_name(f)
+    print(" (")
+    print_int(f.code.inputs)
+    print(" words) -> ")
+    println(f.result.name)
+    var i = f.code.first
+    var n = 0
+    while i != null {
+        if i.kind == OP_LABEL {
+            i.dst = n
+            n = n + 1
+        }
+        i = i.next
+    }
+    i = f.code.first
+    while i != null {
+        let k = i.kind
+        print("  ")
+        if k != OP_RETURN && k != OP_JUMP && k != OP_FALSE && k != OP_LABEL && k != OP_STORE {
+            print("%")
+            print_int(i.dst)
+            print(" = ")
+        }
+        print(opcode(k))
+        if k == OP_LABEL {
+            print(" L")
+            print_int(i.dst)
+        } else if k == OP_IMM || k == OP_STRING {
+            print(" ")
+            print_int(i.x)
+        } else if k == OP_JUMP || k == OP_FALSE {
+            if k == OP_FALSE {
+                print(" %")
+                print_int(i.x)
+            }
+            print(" L")
+            print_int(i.target.dst)
+        } else {
+            if k == OP_CALL {
+                print(" ")
+                dump_name(i.func)
+            }
+            if k == OP_STORE {
+                print(" %")
+                print_int(i.dst)
+            }
+            print(" %")
+            print_int(i.x)
+            if k != OP_ADDR {
+                print(" ")
+                if k >= OP_ADD { print("%") }
+                print_int(i.y)
+            }
+        }
+        println("")
+        i = i.next
+    }
+}
+
+fn dump_core(c: *Compiler) {
+    var f = c.funcs
+    while f != null {
+        if f.live { dump_func(f) }
+        f = f.next
+    }
+}

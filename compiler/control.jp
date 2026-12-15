@@ -1,0 +1,256 @@
+// Join expression results in a fresh slot. A path that has returned or
+// jumped out of the block contributes no value and imposes no result type.
+fn merge(c: *Compiler, t: *Token, prior: *Value, arm: *Value) -> *Value {
+    if arm.ty == c.never { return prior }
+    var result = prior
+    if prior.ty == c.never {
+        result = value(c, arm.ty, slots(c, words(arm.ty)))
+        if arm.mode == FITS_BYTE { result.mode = FITS_BYTE }
+    } else if prior.mode == FITS_BYTE && arm.ty == c.byte_ty {
+        result.ty = c.byte_ty
+        result.mode = VAL
+    } else if prior.ty == c.null_ty && arm.ty.kind == TY_PTR {
+        result.ty = arm.ty
+    } else {
+        require_type(t, prior.ty, arm)
+        if arm.mode != FITS_BYTE { result.mode = VAL }
+    }
+    copy_slots(c, result.pos, freeze(c, arm).pos, words(result.ty))
+    return result
+}
+
+fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
+    let test = freeze(c, expr(c, 1))
+    require_type(t, c.bool_ty, test)
+    let other = label(c)
+    branch(c, OP_FALSE, test.pos, other)
+    let yes = block(c, expected)
+    if !eat(c, "else") {
+        add_ins(c, other)
+        return value(c, c.unit, 0)
+    }
+    let result = merge(c, t, value(c, c.never, 0), yes)
+    let done = label(c)
+    branch(c, OP_JUMP, 0, done)
+    add_ins(c, other)
+    var pos = c.tok
+    var no: *Value = null
+    var hint = expected
+    if hint == null { hint = yes.ty }
+    if eat(c, "if") {
+        // The suffix following the last brace belongs to the whole chain.
+        c.depth = c.depth + 1
+        no = if_expr(c, pos, hint)
+        c.depth = c.depth - 1
+    } else {
+        no = block(c, hint)
+    }
+    let joined = merge(c, pos, result, no)
+    add_ins(c, done)
+    return joined
+}
+
+fn bind_payload(c: *Compiler, subject: *Value, v: *Field) {
+    var p = v.payload
+    if p == null { return }
+    expect(c, "(")
+    var outer = c.body.locals
+    while p != null {
+        let name = identifier(c)
+        if !spelled(name, "_") {
+            var l = c.body.locals
+            while l != outer {
+                if equal(name.text, l.name.text) { report(name, "duplicate binding ", name.text) }
+                l = l.next
+            }
+            local(c, name, p.ty, subject.pos + p.offset / 8, false)
+        }
+        p = p.next
+        if p != null { expect(c, ",") }
+    }
+    expect(c, ")")
+}
+
+fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
+    let subject = freeze(c, expr(c, 1))
+    let ty = subject.ty
+    if ty.kind != TY_SUM { error(t, "match expects a sum type") }
+    expect(c, "{")
+    let seen = alloc(c.mem, ty.count)
+    var count = 0
+    let done = label(c)
+    var result = value(c, c.never, 0)
+    while !eat(c, "}") {
+        var outer = c.body.locals
+        let name = identifier(c)
+        let next = label(c)
+        if count == ty.count { error(name, "unreachable match arm") }
+        if spelled(name, "_") {
+            count = ty.count
+        } else {
+            let v = find_field(ty.fields, name.text)
+            if v == null { report(name, "unknown constructor in pattern: ", name.text) }
+            if seen[v.index] != 0 { report(name, "duplicate pattern for ", name.text) }
+            seen[v.index] = 1
+            count = count + 1
+            let ok = binary(c, OP_EQ, subject.pos, immediate(c, v.index))
+            branch(c, OP_FALSE, ok, next)
+            bind_payload(c, subject, v)
+        }
+        expect(c, "=>")
+        var arm = c.tok
+        var hint = expected
+        if hint == null { hint = result.ty }
+        let output = typed_expr(c, hint)
+        result = merge(c, arm, result, output)
+        branch(c, OP_JUMP, 0, done)
+        add_ins(c, next)
+        c.body.locals = outer
+        separator(c, "}")
+    }
+    if count < ty.count {
+        var missing = ty.fields
+        while seen[missing.index] != 0 { missing = missing.next }
+        report(t, "non-exhaustive match, missing ", missing.name.text)
+    }
+    add_ins(c, done)
+    return result
+}
+
+fn while_loop(c: *Compiler, t: *Token) {
+    let l = alloc(c.mem, size_of(Loop)) as *Loop
+    l.outer = c.body.loops
+    l.before = label(c)
+    l.after = label(c)
+    add_ins(c, l.before)
+    let test = freeze(c, expr(c, 1))
+    require_type(t, c.bool_ty, test)
+    branch(c, OP_FALSE, test.pos, l.after)
+    c.body.loops = l
+    c.depth = c.depth + 1
+    block(c, null)
+    c.depth = c.depth - 1
+    branch(c, OP_JUMP, 0, l.before)
+    add_ins(c, l.after)
+    c.body.loops = l.outer
+}
+
+fn bind_local(c: *Compiler, writable: bool) {
+    let name = identifier(c)
+    var ty: *Ty = null
+    if eat(c, ":") { ty = concrete_type(c) }
+    expect(c, "=")
+    let v = freeze(c, typed_expr(c, ty))
+    if ty == null { ty = v.ty } else { require_type(name, ty, v) }
+    if ty == c.unit || ty == c.never || ty == c.null_ty {
+        error(name, "binding needs a value with a concrete type")
+    }
+    var slot = v.pos
+    if writable {
+        slot = slots(c, words(ty))
+        copy_slots(c, slot, v.pos, words(ty))
+    }
+    local(c, name, ty, slot, writable)
+}
+
+fn return_value(c: *Compiler, start: *Token, ty: *Ty, v: *Value) {
+    if v.ty == c.never { return }
+    require_type(start, ty, v)
+    let x = freeze(c, v)
+    emit(c, OP_RETURN, 0, x.pos, words(ty));
+}
+
+fn statement(c: *Compiler, expected: *Ty) -> *Value {
+    var t = c.tok
+    if eat(c, "let") || eat(c, "var") {
+        bind_local(c, spelled(t, "var"))
+    } else if eat(c, "while") {
+        while_loop(c, t)
+    } else if eat(c, "break") || eat(c, "continue") {
+        let l = c.body.loops
+        if l == null { error(t, "loop control outside a loop") }
+        if spelled(t, "break") { branch(c, OP_JUMP, 0, l.after) } else { branch(c, OP_JUMP, 0, l.before) }
+        return value(c, c.never, 0)
+    } else if eat(c, "return") {
+        if c.body.func == null { error(t, "return outside a function") }
+        var v = value(c, c.unit, 0)
+        if !new_line(c) && !spelled(c.tok, "}") && !spelled(c.tok, ";") { v = typed_expr(c, c.body.func.result) }
+        return_value(c, t, c.body.func.result, v)
+        return value(c, c.never, 0)
+    } else {
+        let dst = typed_expr(c, expected)
+        var op = c.tok
+        if new_line(c) || !(eat(c, "=") || eat(c, "+=") || eat(c, "-=") || eat(c, "*=")) {
+            return dst
+        }
+        if spelled(op, "=") {
+            store_value(c, op, dst, typed_expr(c, dst.ty))
+        } else {
+            var k = OP_ADD
+            if spelled(op, "-=") { k = OP_SUB }
+            if spelled(op, "*=") { k = OP_MUL }
+            let old = freeze(c, dst)
+            let rhs = freeze(c, expr(c, 1))
+            store_value(c, op, dst, combine(c, op, k, old, rhs))
+        }
+    }
+    return value(c, c.unit, 0)
+}
+
+fn block(c: *Compiler, expected: *Ty) -> *Value {
+    expect(c, "{")
+    var saved = c.body.locals
+    var last = value(c, c.unit, 0)
+    var exits = false
+    while !eat(c, "}") {
+        if eat(c, ";") { continue }
+        last = statement(c, expected)
+        if last.ty == c.never { exits = true }
+        if eat(c, ";") {
+            last = value(c, c.unit, 0)
+        } else if !new_line(c) && !spelled(c.tok, "}") {
+            error(c.tok, "expected newline, semicolon or closing brace")
+        }
+    }
+    c.body.locals = saved
+    if exits { return value(c, c.never, 0) }
+    return freeze(c, last)
+}
+
+fn lower_function(c: *Compiler, f: *Function) {
+    let body = alloc(c.mem, size_of(Body)) as *Body
+    body.func = f
+    layout(c, f.result, f.name, 0)
+    c.body = body
+    c.tok = f.start
+    c.prev = f.name
+    var p = f.args
+    while p != null {
+        layout(c, p.ty, p.name, 0)
+        let slot = slots(c, words(p.ty))
+        local(c, p.name, p.ty, slot, false)
+        p = p.next
+    }
+    body.inputs = body.slots
+    let result = block(c, f.result)
+    if c.tok != f.finish { error(c.tok, "extra tokens after function body") }
+    if f.result == c.unit {
+        if result.ty != c.never { emit(c, OP_RETURN, 0, 0, 0); }
+    } else {
+        return_value(c, c.prev, f.result, result)
+    }
+    f.code = body
+}
+
+fn lower(c: *Compiler) {
+    var item = c.items
+    while item != null {
+        let g = item.symbol
+        if g.init != null {
+            resolve(c, null, g)
+        } else if g.func != null && !is_template(g.func) {
+            resolve(c, g.func, null)
+        }
+        item = item.next
+    }
+}

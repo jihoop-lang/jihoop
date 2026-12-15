@@ -1,0 +1,94 @@
+# Compiler and command line
+
+## Driver
+
+The [entry point](../compiler/main.jp) matches a `Command` sum. It
+loads and checks the whole translation unit, then performs the chosen
+action. The paths below are relative to the repository root.
+
+| Example | Effect |
+| --- | --- |
+| `out/jihoop --help` | Show usage. |
+| `out/jihoop --version` | Print the compiler version. |
+| `out/jihoop check examples/tree.jp` | Check declarations, bodies and compile-time expressions. |
+| `out/jihoop emit-core examples/choice.jp` | Print instructions for functions reachable from `main`. |
+| `out/jihoop build examples/hello.jp -o out/hello` | Write a static executable. |
+| `out/jihoop run examples/hello.jp -- world` | Execute the result in the current process. |
+
+`build` writes a temporary file beside the destination, then renames it
+after the write succeeds. It rejects a destination that is an input file.
+`run` uses Linux `memfd_create` and `execveat` and sets `argv[0]` to the
+source path. On systems that disallow execution from memory files, use
+`build` and run the saved binary. The driver reports source and I/O
+failures with status 1 and usage errors with status 2. A successful
+`run` passes through the program's own status.
+
+## From a source file to an executable
+
+1. [lex.jp](../compiler/lex.jp) reads byte strings and tokenizes nested
+   includes. Tokens keep their source positions.
+2. [decl.jp](../compiler/decl.jp) collects names, reads function signatures
+   and computes data layout. [model.jp](../compiler/model.jp) defines the
+   shared types, scopes and symbol tables.
+3. [expr.jp](../compiler/expr.jp) and [control.jp](../compiler/control.jp)
+   check and lower expressions, patterns, statements and blocks.
+   [generic.jp](../compiler/generic.jp) interns concrete types and checks
+   a function for each requested type and named callback.
+4. [core.jp](../compiler/core.jp) defines the instructions and finds the
+   functions still reachable after constant evaluation. [eval.jp](../compiler/eval.jp)
+   executes these instructions in a bounded interpreter for `const` and
+   `comptime`. Both paths share argument layout and control flow.
+5. [native.jp](../compiler/native.jp) selects x86-64 instructions.
+   The [encoder](../compiler/tinyasm/encoder.jp) emits the integer subset
+   of tinyasm. The [assembler](../compiler/tinyasm/assembler.jp) patches
+   relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jp)
+   combines startup, text and constant data in memory.
+
+## Inspect a lowering
+
+Run `out/jihoop emit-core examples/choice.jp`. The source expression
+`comptime score(Some(39))` has become one instruction in `main`, shown
+here with the current slot numbering.
+
+```text
+%1 = const 40
+```
+
+The runtime value `extra` still depends on `argc`. Its tag and payload
+occupy two consecutive words. The remaining call reads both.
+
+```text
+%14 = call score %12 2
+```
+
+A slot is a 64-bit word in a function's frame. A call names its callee,
+the first argument slot and the number of argument words. `copy` and
+`return` also count words. `load` and `store` count bytes. An `unless`
+jumps to a label when its condition is zero. Pattern matching uses
+ordinary tests and branches. A type argument or callback name in square
+brackets identifies a specialization and consumes no argument slots.
+
+## Native representation
+
+- A record uses natural field alignment. A sum starts with a 64-bit tag
+  followed by its largest payload. Payload fields occupy whole words.
+- The first six argument words use the System V integer argument
+  registers. Remaining words go on the stack. Calls keep 16-byte stack
+  alignment. Results of up to two words use RAX and RDX. Larger results
+  use a caller-supplied destination passed in R10. This is an internal ABI.
+- The output is a fixed-address ELF64 executable at `0x400000`. It has a
+  read-only segment for headers and literals, a read-execute segment for
+  code and a non-executable stack declaration. Startup calls `main` and
+  exits via a Linux syscall.
+- There is no external object input, dynamic linker or dependency on a
+  Jihoo runtime. The tinyasm port covers the encoding and fixups needed
+  by this compiler. [NOTICE](../NOTICE) records its origin.
+
+## Current limits
+
+The compiler accepts up to 16 MiB per source file and 48 nested includes.
+Expression depth is limited to 128 and a function's virtual slots occupy
+at most 1 MiB. Native recursion also depends on the process stack.
+The emitter favors straightforward stack slots over register allocation.
+There is no optimizer or debug information. See [the language guide](language.md)
+for the compile-time resource budget and pointer rules.

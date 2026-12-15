@@ -1,0 +1,389 @@
+// Expressions are checked and lowered left-to-right. An operand is frozen
+// before parsing the next one, including arguments of a call.
+struct Arg {
+    t: *Token
+    v: *Value
+    next: *Arg
+}
+
+fn argument(c: *Compiler, t: *Token, v: *Value) -> *Arg {
+    let a = alloc(c.mem, size_of(Arg)) as *Arg
+    a.t = t
+    a.v = freeze(c, v)
+    return a
+}
+
+fn infer_args(formal: *Ty, params: *Field, args: *Arg) -> *Ty {
+    var p = params
+    var arg = args
+    while p != null && arg != null {
+        let actual = infer(p.ty, arg.v.ty, formal)
+        if actual != null { return actual }
+        p = p.next
+        arg = arg.next
+    }
+    return null
+}
+
+fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value) -> *Value {
+    var f = proto
+    var first: *Arg = null
+    var count = 0
+    if piped != null {
+        first = argument(c, name, piped)
+        count = words(piped.ty)
+    }
+    var tail = first
+    var actual: *Ty = null
+    var target: *Function = null
+    var formal: *Field = null
+    if f != null {
+        formal = f.args
+        if piped != null && formal != null { formal = formal.next }
+    }
+    if piped == null || (spelled(c.tok, "(") && !new_line(c)) {
+        expect(c, "(")
+        if f != null && f.formal != null && explicit_type(c) {
+            actual = concrete_type(c)
+            if !spelled(c.tok, ")") { expect(c, ",") }
+        }
+        while !eat(c, ")") {
+            if f != null && f.callback != null && formal == null {
+                let fn_name = identifier(c)
+                target = function_named(c, fn_name)
+                if target == null || is_template(target) {
+                    report(fn_name, "expected a concrete function, found ", fn_name.text)
+                }
+                eat(c, ",")
+                expect(c, ")")
+                break
+            }
+            var start = c.tok
+            var expected: *Ty = null
+            if formal != null {
+                if f.formal == null { expected = formal.ty }
+                else if actual != null { expected = substitute(c, formal.ty, f.formal, actual) }
+                formal = formal.next
+            }
+            let a = argument(c, start, typed_expr(c, expected))
+            if tail == null { first = a } else { tail.next = a }
+            tail = a
+            count = count + words(a.v.ty)
+            separator(c, ")")
+        }
+    }
+    var param: *Field = null
+    var output = c.int_ty
+    var k = OP_SYS
+    if f == null {
+        if count == 0 || count > 7 { error(name, "syscall expects a number and up to six arguments") }
+    } else {
+        if is_template(f) {
+            if f.formal != null && actual == null { actual = infer_args(f.formal, f.args, first) }
+            f = instance(c, f, actual, target, name)
+        }
+        param = f.args
+        output = f.result
+        k = OP_CALL
+    }
+    let base = slots(c, count)
+    var pos = base
+    var arg = first
+    while arg != null {
+        let v = arg.v
+        if f == null {
+            if !numeric(v.ty) && v.ty.kind != TY_PTR { error(arg.t, "expected an integer or pointer in syscall") }
+        } else {
+            if param == null { report(arg.t, "too many arguments to ", name.text) }
+            require_type(arg.t, param.ty, v)
+            param = param.next
+        }
+        let width = words(v.ty)
+        copy_slots(c, pos, v.pos, width)
+        pos = pos + width
+        arg = arg.next
+    }
+    if param != null { report(name, "too few arguments to ", name.text) }
+    let dst = slots(c, words(output))
+    let ins = emit(c, k, dst, base, count)
+    ins.token = name
+    ins.func = f
+    return value(c, output, dst)
+}
+
+fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field) -> *Value {
+    var first: *Arg = null
+    var last: *Arg = null
+    var p = variant.payload
+    if p != null {
+        expect(c, "(")
+        while p != null {
+            var start = c.tok
+            var hint: *Ty = null
+            if family.formal == null { hint = p.ty }
+            let arg = argument(c, start, typed_expr(c, hint))
+            if last == null { first = arg } else { last.next = arg }
+            last = arg
+            p = p.next
+            if p != null { expect(c, ",") }
+        }
+        expect(c, ")")
+    } else if spelled(c.tok, "(") && !new_line(c) {
+        report(name, "constructor takes no payload: ", name.text)
+    }
+    var ty = family
+    p = variant.payload
+    if family.formal != null {
+        let actual = infer_args(family.formal, p, first)
+        if actual == null { report(name, "qualify this constructor with a concrete type: ", name.text) }
+        ty = applied(c, family, actual)
+        layout(c, ty, name, 0)
+        p = find_field(ty.fields, name.text).payload
+    }
+    let dst = slots(c, words(ty))
+    emit(c, OP_IMM, dst, variant.index, 0)
+    var used = 1
+    var arg = first
+    while arg != null {
+        require_type(arg.t, p.ty, arg.v)
+        copy_slots(c, dst + used, arg.v.pos, words(p.ty))
+        used = used + words(p.ty)
+        p = p.next
+        arg = arg.next
+    }
+    while used < words(ty) {
+        emit(c, OP_IMM, dst + used, 0, 0)
+        used = used + 1
+    }
+    return value(c, ty, dst)
+}
+
+fn primitive(c: *Compiler, t: *Token) -> *Value {
+    if spelled(t, "syscall") { return call(c, t, null, null) }
+    if spelled(t, "size_of") || spelled(t, "align_of") || spelled(t, "zeroed") {
+        expect(c, "(")
+        let ty = concrete_type(c)
+        expect(c, ")")
+        if spelled(t, "size_of") { return literal(c, ty.size) }
+        if spelled(t, "align_of") { return literal(c, ty.align) }
+        let dst = slots(c, words(ty))
+        var n = 0
+        while n < words(ty) {
+            emit(c, OP_IMM, dst + n, 0, 0)
+            n = n + 1
+        }
+        return value(c, ty, dst)
+    }
+    return null
+}
+
+fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
+    let l = lookup_local(c, t.text)
+    if l != null {
+        let v = value(c, l.ty, l.slot)
+        if l.writable { v.mode = LOCAL }
+        return v
+    }
+    let bound = bound_function(c, t)
+    if bound != null { return call(c, t, bound, null) }
+    let builtin = primitive(c, t)
+    if builtin != null { return builtin }
+    let g = lookup(c, t.text)
+    if g == null { report(t, "unknown name ", t.text) }
+    if g.func != null { return call(c, t, g.func, null) }
+    if g.variant != null {
+        if expected != null && expected.family == g.ty {
+            layout(c, expected, t, 0)
+            return construct(c, t, expected, find_field(expected.fields, t.text))
+        }
+        return construct(c, t, g.ty, g.variant)
+    }
+    if g.init != null {
+        if g.value == null { resolve(c, null, g) }
+        let dst = slots(c, words(g.ty))
+        var i = 0
+        while i < words(g.ty) {
+            emit(c, OP_IMM, dst + i, g.value[i], 0)
+            i = i + 1
+        }
+        return value(c, g.ty, dst)
+    }
+    if g.ty.kind == TY_SUM {
+        var ty = g.ty
+        if ty.formal != null {
+            ty = type_application(c, t, ty)
+            layout(c, ty, t, 0)
+        }
+        expect(c, ".")
+        let name = identifier(c)
+        let variant = find_field(ty.fields, name.text)
+        if variant == null { report(name, "unknown constructor ", name.text) }
+        return construct(c, name, ty, variant)
+    }
+    report(t, "expected a value, found type ", t.text)
+    return null
+}
+
+fn typed_expr(c: *Compiler, wanted: *Ty) -> *Value {
+    var saved = c.expected
+    c.expected = wanted
+    let v = expr(c, 1)
+    c.expected = saved
+    return v
+}
+
+fn atom(c: *Compiler) -> *Value {
+    var t = c.tok
+    var expected = c.expected
+    c.expected = null
+    if eat(c, "(") {
+        let v = typed_expr(c, expected)
+        expect(c, ")")
+        return v
+    }
+    if eat(c, "true") { return value(c, c.bool_ty, immediate(c, 1)) }
+    if eat(c, "false") { return value(c, c.bool_ty, immediate(c, 0)) }
+    if eat(c, "null") { return value(c, c.null_ty, immediate(c, 0)) }
+    if eat(c, "if") { return if_expr(c, t, expected) }
+    if eat(c, "match") { return match_expr(c, t, expected) }
+    if eat(c, "comptime") { return comptime_expr(c, t, expected) }
+    if spelled(t, "{") { return block(c, expected) }
+    take(c)
+    if t.kind == TK_NUM {
+        if t.number < 0 { error(t, "integer does not fit i64") }
+        return literal(c, t.number)
+    }
+    if t.kind == TK_BYTE { return value(c, c.byte_ty, immediate(c, t.number)) }
+    if t.kind == TK_STR {
+        let dst = slots(c, 1)
+        let i = emit(c, OP_STRING, dst, t.size, 0)
+        i.token = t
+        return value(c, pointer(c, c.byte_ty), dst)
+    }
+    if t.kind == TK_NAME { return named(c, t, expected) }
+    error(t, "expected an expression")
+    return null
+}
+
+fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
+    var obj = input_value
+    if obj.ty.kind == TY_PTR { obj = deref(c, obj, t) }
+    if obj.ty.kind != TY_RECORD { error(t, "expected a record before the field name") }
+    let f = find_field(obj.ty.fields, t.text)
+    if f == null { report(t, "unknown field ", t.text) }
+    var addr = 0
+    if obj.mode == VAL {
+        addr = slots(c, 1)
+        emit(c, OP_ADDR, addr, obj.pos, 0);
+    } else {
+        addr = address(c, obj, t)
+    }
+    if f.offset != 0 { addr = binary(c, OP_ADD, addr, immediate(c, f.offset)) }
+    let v = value(c, f.ty, addr)
+    v.mode = INDIRECT
+    if obj.mode == VAL { return freeze(c, v) }
+    return v
+}
+
+fn unary(c: *Compiler) -> *Value {
+    var t = c.tok
+    if eat(c, "-") || eat(c, "!") || eat(c, "*") || eat(c, "&") || eat(c, "~") {
+        if spelled(t, "-") && c.tok.kind == TK_NUM && c.tok.number < 0 {
+            let magnitude = take(c)
+            return literal(c, magnitude.number)
+        }
+        let v = expr(c, 11)
+        if spelled(t, "&") { return value(c, pointer(c, v.ty), address(c, v, t)) }
+        if spelled(t, "*") { return deref(c, v, t) }
+        let x = freeze(c, v)
+        if spelled(t, "!") {
+            require_type(t, c.bool_ty, x)
+            return value(c, c.bool_ty, binary(c, OP_EQ, x.pos, immediate(c, 0)))
+        }
+        require_type(t, c.int_ty, x)
+        if spelled(t, "~") {
+            return value(c, c.int_ty, binary(c, OP_XOR, x.pos, immediate(c, -1)))
+        }
+        return value(c, c.int_ty, binary(c, OP_SUB, immediate(c, 0), x.pos))
+    }
+    var v = atom(c)
+    while true {
+        if eat(c, ".") {
+            v = select_field(c, v, identifier(c))
+        } else if !new_line(c) && eat(c, "[") {
+            var open = c.prev
+            let base = freeze(c, v)
+            if base.ty.kind != TY_PTR { error(open, "indexing requires a pointer") }
+            let index = freeze(c, expr(c, 1))
+            expect(c, "]")
+            v = deref(c, offset_ptr(c, base, index, false, open), open)
+        } else {
+            break
+        }
+    }
+    return v
+}
+
+fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
+    let from = v.ty
+    if from == ty { return v }
+    if ty.kind == TY_PTR && (from == c.int_ty || from.kind == TY_PTR || from.kind == TY_NULL) {
+        return value(c, ty, v.pos)
+    }
+    if ty == c.int_ty && (from.kind == TY_PTR || from.kind == TY_BYTE || from.kind == TY_BOOL) {
+        return value(c, ty, v.pos)
+    }
+    if ty == c.byte_ty && (from == c.int_ty || from == c.bool_ty) {
+        return value(c, ty, binary(c, OP_AND, v.pos, immediate(c, 255)))
+    }
+    error(t, "invalid scalar cast")
+    return null
+}
+
+fn logical(c: *Compiler, op: *Token, k: i64, left: *Value, prec: i64) -> *Value {
+    require_type(op, c.bool_ty, left)
+    let dst = slots(c, 1)
+    copy_slots(c, dst, left.pos, 1)
+    let done = label(c)
+    var cond = left.pos
+    if k == OP_EITHER { cond = binary(c, OP_EQ, left.pos, immediate(c, 0)) }
+    branch(c, OP_FALSE, cond, done)
+    let right = freeze(c, expr(c, prec + 1))
+    require_type(op, c.bool_ty, right)
+    copy_slots(c, dst, right.pos, 1)
+    add_ins(c, done)
+    return value(c, c.bool_ty, dst)
+}
+
+fn expr(c: *Compiler, minimum: i64) -> *Value {
+    c.depth = c.depth + 1
+    if c.depth > 128 { error(c.tok, "expression nesting too deep") }
+    var left = unary(c)
+    while !new_line(c) {
+        if minimum <= 10 && eat(c, "as") {
+            var pos = c.prev
+            left = cast_value(c, pos, freeze(c, left), concrete_type(c))
+            continue
+        }
+        if minimum == 1 && eat(c, "|>") {
+            let name = identifier(c)
+            let f = function_named(c, name)
+            if f == null { report(name, "expected a function after |> but found ", name.text) }
+            left = call(c, name, f, freeze(c, left))
+            continue
+        }
+        let k = operator(c.tok)
+        let prec = precedence(k)
+        if prec < minimum { break }
+        let op = take(c)
+        let x = freeze(c, left)
+        if k == OP_BOTH || k == OP_EITHER {
+            left = logical(c, op, k, x, prec)
+        } else {
+            let y = freeze(c, expr(c, prec + 1))
+            left = combine(c, op, k, x, y)
+        }
+    }
+    c.depth = c.depth - 1
+    return left
+}

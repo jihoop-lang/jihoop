@@ -1,0 +1,227 @@
+"""Black-box tests for the native compiler. No toolchain on PATH is needed."""
+
+from pathlib import Path
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+import arithmetic
+
+
+COMPILER = Path(sys.argv[1]).resolve()
+ENV = {**os.environ, "PATH": ""}
+CASES = [
+    ("examples/hello.jp", [], 0, "Hello, jihoop!\n"),
+    ("examples/hello.jp", ["지후!"], 0, "Hello, 지후!\n"),
+    ("examples/choice.jp", [], 40, ""),
+    ("examples/choice.jp", ["x"], 42, ""),
+    ("examples/choice.jp", ["x", "y", "z"], 44, ""),
+    ("examples/tree.jp", [], 0, "42\n"),
+    ("examples/fibonacci.jp", [], 0, "55 233\n"),
+    ("examples/option.jp", [], 0, "answer = 42\n"),
+    ("examples/option.jp", ["x"], 0, "answer = 43\n"),
+    ("tests/branches.jp", [], 42, ""),
+    ("tests/context.jp", [], 42, ""),
+    ("tests/callback.jp", [], 42, ""),
+    ("tests/generic.jp", [], 42, ""),
+    ("tests/pipeline.jp", [], 42, ""),
+    ("tests/forward.jp", [], 42, ""),
+    ("tests/loops.jp", [], 42, ""),
+    ("tests/integers.jp", [], 42, ""),
+    ("tests/records.jp", [], 42, ""),
+    ("tests/many_args.jp", [], 42, ""),
+]
+FAILURES = {
+    "tests/missing.jp": ":4:5: error: non-exhaustive match, missing None",
+    "tests/recursive.jp": "recursive value needs a pointer to Expr",
+    "tests/duplicate.jp": "duplicate field or parameter a",
+    "tests/comptime_budget.jp": "comptime budget exceeded",
+    "tests/comptime_depth.jp": "comptime call depth exceeded",
+    "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
+}
+INVALID = [
+    ("fn f(b: bool) -> u8 { if b { 0 } else { 256 } }\nfn main() {}", "expected u8, found i64"),
+    ("fn f(b: bool) -> u8 { if b { 256 } else { 0 } }\nfn main() {}", "expected u8, found i64"),
+    ("fn f(b: bool, n: i64) -> u8 { if b { 1 } else { n } }\nfn main() {}", "expected u8, found i64"),
+    ("fn true() {}\nfn main() {}", "reserved word"),
+    ("fn main() { let return = 1 }", "reserved word"),
+    ("fn syscall() {}\nfn main() {}", "cannot redefine builtin"),
+    ("fn f(x: i64, comptime g: fn(i64) -> i64) -> i64 { g(x) }\nfn main() { f(1) }",
+     "missing comptime function"),
+    ("fn f(x: i64, comptime g: fn(i64) -> i64) -> i64 { g(x) }\nfn main() { f(1, missing) }",
+     "expected a concrete function"),
+    ("fn id(b: bool) -> bool { b }\nfn f(x: i64, comptime g: fn(i64) -> i64) -> i64 { g(x) }\n"
+     "fn main() { f(1, id) }", "expected i64, found bool"),
+    ("fn stop() {}\nfn f(x: i64, comptime g: fn(i64) -> i64) -> i64 { g(x) }\n"
+     "fn main() { f(1, stop) }", "wrong number of callback parameters"),
+    ("const X = Y\nconst Y = X\nfn main() {}", "cycle evaluating constant"),
+    ("fn f() -> i64 { comptime f() }\nfn main() {}", "cycle evaluating function"),
+    ("type Opt(T) = N | S(T)\nfn main() { let n = N }", "qualify this constructor"),
+    ("type Opt(T) = N | S(T)\nfn main() { let n: Opt(i64) = S(true) }", "expected i64, found bool"),
+    ("type Opt(T) = N | S(T)\nfn main() { let n = comptime S(1 as *u8) }", "without an address"),
+    ("fn f(comptime T: type, x: T, y: T) -> T { x }\nfn main() { f(1, false) }", "found bool"),
+    ("fn f(comptime T: type) -> T { zeroed(T) }\nfn main() { f() }", "cannot infer type argument"),
+    ("fn main() { let x = 1 |> missing }", "expected a function after |>"),
+
+    ("fn main() -> i64 { true }", "expected i64, found bool"),
+    ("fn main() { let x = 0; x = 1 }", "writable place"),
+    ("fn main() { let x = 1; let p = &x }", "writable place"),
+    ("fn main() { var x: u8 = 256 }", "expected u8, found i64"),
+    ("fn main() { return 42 }", "expected (), found i64"),
+    ("fn main(x: bool) {}", "main takes"),
+    ("fn f() {}", "missing main"),
+    ("fn main() { 0x10000000000000000 }", "does not fit"),
+    ("fn main() { 9223372036854775808 }", "does not fit"),
+    ("fn main() { -9223372036854775809 }", "does not fit"),
+    ("fn main() { comptime (-9223372036854775808 / -1) }", "division overflow"),
+    ("fn main() { 0b120 }", "invalid digit"),
+    ("fn main() { let x = false || 1 }", "expected bool"),
+    ("fn main(argc: i64) { comptime argc }", "unknown name argc"),
+    ("fn main() { comptime (42 / 0) }", "division by zero"),
+    ("fn main() { comptime { var x = 2; *(&x) } }", "pointer operations"),
+    ("fn main() { let x = foo(42) }", "unknown name foo"),
+    ("fn main() { continue }", "outside a loop"),
+    ("fn main() { let x = 1", "unclosed brace"),
+    ('fn main() { "oops }', "unterminated literal"),
+    ("fn main() { /* never closed", "unterminated block comment"),
+    ("type T = A | B\nfn main() { match A { A => 1, A => 2 } }", "duplicate pattern"),
+    ("type T = A | B\nfn main() { match A { A => 1, B => true } }", "found bool"),
+    ("type T = A | B\nfn main() { match A { _ => 1, B => 2 } }", "unreachable match arm"),
+    ("type T = A(i64)\nfn main() { A(false) }", "found bool"),
+    ("type T = A(i64, i64)\nfn main() { match A(1, 2) { A(x, x) => x } }", "duplicate binding"),
+]
+
+
+def invoke(*args, status=0, output="", error=None):
+    proc = subprocess.run(args, capture_output=True, env=ENV, timeout=15)
+    ok = proc.returncode == status
+    if output is not None:
+        ok &= proc.stdout == output.encode()
+    if error is None:
+        ok &= not proc.stderr
+    else:
+        ok &= error.encode() in proc.stderr
+    if not ok:
+        raise AssertionError(
+            f"{args} expected exit {status}, stdout {output!r}, error {error!r}\n"
+            f"got {proc.returncode}, {proc.stdout[:512]!r}, {proc.stderr[:1024]!r}"
+        )
+    return proc
+
+
+def verify_image(path):
+    image = path.read_bytes()
+    assert image[:7] == b"\x7fELF\x02\x01\x01"
+    assert struct.unpack_from("<HH", image, 16) == (2, 62)
+    entry, offset = struct.unpack_from("<QQ", image, 24)
+    step, count = struct.unpack_from("<HH", image, 54)
+    segments = [struct.unpack_from("<IIQQQQQQ", image, offset + i * step) for i in range(count)]
+    assert [(s[0], s[1]) for s in segments] == [(1, 4), (1, 5), (0x6474E551, 6)]
+    assert entry == segments[1][3]
+    for _, _, pos, addr, _, size, mem, align in segments:
+        assert pos + size <= len(image) and size == mem
+        assert pos % align == addr % align
+    return image
+
+
+def positive(tmp):
+    binary = tmp / "program with spaces"
+    for path, args, status, output in CASES:
+        invoke(COMPILER, "check", path)
+        invoke(COMPILER, "build", path, "-o", binary)
+        verify_image(binary)
+        invoke(binary, *args, status=status, output=output)
+        invoke(COMPILER, "run", path, "--", *args, status=status, output=output)
+    ir = invoke(COMPILER, "emit-core", "examples/choice.jp", output=None).stdout
+    assert b"const 40\n" in ir and ir.count(b"call score ") == 1
+    ir = invoke(COMPILER, "emit-core", "examples/option.jp", output=None).stdout
+    assert b"const 42\n" in ir and b"double" not in ir
+    assert ir.count(b"fn value_or[i64]") == ir.count(b"fn value_or[*u8]") == 1
+    ir = invoke(COMPILER, "emit-core", "tests/callback.jp", output=None).stdout
+    assert b"fn map[i64, twice] (2 words)" in ir and b"call twice " in ir
+    assert b"fn map[i64, inc] (2 words)" in ir and b"call inc " in ir
+    source = tmp / "fold.jp"
+    source.write_text("fn double(x: i64) -> i64 { x * 2 }\nfn main() -> i64 { comptime double(21) }")
+    ir = invoke(COMPILER, "emit-core", source, output=None).stdout
+    assert b"double" not in ir and b"const 42\n" in ir
+    invoke(COMPILER, "run", source, status=42)
+    print(f"{len(CASES)} native and in-memory runs, constant evaluation and dead code passed")
+
+
+def documentation(tmp):
+    fence = chr(96) * 3
+    def snippets(path):
+        source = Path(path).read_text(encoding="utf-8")
+        return re.findall(fence + r"jihoop\n(.*?)" + fence, source, re.S)
+
+    assert snippets("README.md") == [Path("examples/option.jp").read_text()]
+    examples = snippets("docs/language.md")
+    results = [42, 45, 42, 42, 42, 42]
+    assert len(examples) == len(results)
+    (tmp / "lib").symlink_to(Path("lib").resolve(), target_is_directory=True)
+    (tmp / "docs").mkdir()
+    source = tmp / "docs/demo.jp"
+    for code, result in zip(examples, results):
+        source.write_text(code)
+        invoke(COMPILER, "run", source, output=f"{result}\n")
+    print("README sample and all language guide programs passed")
+
+
+def negative(tmp):
+    dest = tmp / "preserved"
+    dest.write_bytes(b"preserve me")
+    source = tmp / "bad.jp"
+    for path, text in FAILURES.items():
+        for cmd in (("check", path), ("build", path, "-o", dest)):
+            invoke(COMPILER, *cmd, status=1, error=text)
+    for src, text in INVALID:
+        source.write_text(src)
+        invoke(COMPILER, "check", source, status=1, error=text)
+    assert dest.read_bytes() == b"preserve me"
+    source.write_text("fn main() {}")
+    alias = tmp / "alias.jp"
+    os.link(source, alias)
+    invoke(COMPILER, "build", source, "-o", alias, status=1, error="replace an input")
+    assert source.read_text() == "fn main() {}"
+    source.write_text('include "bad.jp"\nfn main() {}')
+    invoke(COMPILER, "check", source, status=1, error="cyclic")
+    source.write_text('include "part.jp"\nfn main() {}')
+    (tmp / "part.jp").write_text("fn f() -> i64 { false }")
+    invoke(COMPILER, "check", source, status=1, error="part.jp:1:")
+    invoke(COMPILER, "check", tmp / "missing.jp", status=1, error="missing.jp: cannot open source")
+    for args in ((), ("check",), ("oops", "file"), ("run", "file", "bad"), ("build", "file")):
+        invoke(COMPILER, *args, status=2, error="usage:")
+    print(f"{len(INVALID) + len(FAILURES)} rejected programs, file handling and CLI passed")
+
+
+def self_host(tmp):
+    first, second = tmp / "first", tmp / "second"
+    invoke(COMPILER, "build", "compiler/main.jp", "-o", first)
+    invoke(first, "build", "compiler/main.jp", "-o", second)
+    assert verify_image(first) == verify_image(second)
+    for path, error in FAILURES.items():
+        one = invoke(COMPILER, "check", path, status=1, error=error)
+        two = invoke(second, "check", path, status=1, error=error)
+        assert one.stderr == two.stderr
+    for path in sorted({case[0] for case in CASES}):
+        a, b = tmp / "a", tmp / "b"
+        invoke(COMPILER, "build", path, "-o", a)
+        invoke(second, "build", path, "-o", b)
+        assert a.read_bytes() == b.read_bytes(), path
+    print("self-hosted compiler, example binaries and diagnostics reproduce with PATH empty")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir="out") as folder:
+        root = Path(folder)
+        positive(root)
+        documentation(root)
+        source = root / "arithmetic.jp"
+        expected = arithmetic.program(source)
+        invoke(COMPILER, "run", source, output=expected)
+        print(f"{len(expected.splitlines()) // 2} integer results agree at compile time and runtime with Python")
+        negative(root)
+        self_host(root)
