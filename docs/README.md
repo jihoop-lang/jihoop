@@ -7,6 +7,7 @@ Start with the [quick start](../README.md#try-it).
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
+- [Optimization](optimization.md) describes the shared passes and x86-64 tuning.
 - [Bootstrap and testing](bootstrap.md) explains how to rebuild and verify
   the native compiler, including the independent Jihoo starting point.
 

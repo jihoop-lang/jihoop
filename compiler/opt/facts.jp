@@ -1,0 +1,125 @@
+// Grouped words must stay contiguous in memory. An address escapes as
+// soon as addr takes it, even if all later uses look like scalar copies.
+struct Slot {
+    begin: i64
+    end: i64
+    reads: i64
+    writes: i64
+    definition: *Ins
+    addressable: bool
+    grouped: bool
+    reg: i64
+}
+
+fn scalar(s: *Slot) -> bool { return !s.addressable && !s.grouped }
+
+fn single_def(s: *Slot) -> *Ins {
+    if s.writes == 1 && scalar(s) { return s.definition }
+    return null
+}
+
+fn known(s: *Slot) -> bool {
+    let d = single_def(s)
+    return d != null && d.kind == OP_IMM
+}
+
+fn alu(k: i64) -> bool { return k >= OP_ADD && k <= OP_GE }
+
+fn written(i: *Ins) -> i64 {
+    let k = i.kind
+    if k == OP_LABEL || k == OP_FALSE || k == OP_JUMP || k == OP_STORE || k == OP_RETURN { return 0 }
+    if k == OP_CALL { return words(i.func.result) }
+    if k == OP_COPY { return i.y }
+    if k == OP_LOAD { return (i.y + 7) / 8 }
+    return 1
+}
+
+// Read at position p, write at p + 1. A value live on entry to a loop
+// must survive every back edge, including those from nested loops.
+fn touch(s: *Slot, pos: i64, loop_in: *Loop) {
+    if s.begin == 0 { s.begin = pos }
+    if s.end < pos { s.end = pos }
+    var l = loop_in
+    while l != null && s.begin < l.before.position {
+        if s.end < l.after.position { s.end = l.after.position }
+        l = l.outer
+    }
+}
+
+fn uses_slot(s: *Slot, i: *Ins, l: *Loop) {
+    s.reads = s.reads + 1
+    touch(s, i.position, l)
+}
+
+fn uses_range(s: *Slot, first: i64, count: i64, grouped: bool, i: *Ins, l: *Loop) {
+    var n = 0
+    while n < count {
+        let part = s + first + n
+        uses_slot(part, i, l)
+        if grouped || count > 1 { part.grouped = true }
+        if i.kind == OP_ADDR { part.addressable = true }
+        n = n + 1
+    }
+}
+
+fn collect_uses(s: *Slot, i: *Ins, l: *Loop) {
+    let k = i.kind
+    if alu(k) {
+        uses_slot(s + i.x, i, l)
+        uses_slot(s + i.y, i, l)
+    } else if k == OP_LOAD || k == OP_FALSE {
+        uses_slot(s + i.x, i, l)
+    } else if k == OP_STORE {
+        uses_slot(s + i.x, i, l)
+        uses_range(s, i.dst, (i.y + 7) / 8, i.y != 1 && i.y != 8, i, l)
+    } else if k == OP_COPY || k == OP_RETURN || k == OP_ADDR {
+        uses_range(s, i.x, i.y, false, i, l)
+    } else if k == OP_CALL || k == OP_SYS || k == OP_HOST {
+        uses_range(s, i.x, i.y, true, i, l)
+    }
+    let count = written(i)
+    var n = 0
+    while n < count {
+        let part = s + i.dst + n
+        touch(part, i.position + 1, l)
+        part.writes = part.writes + 1
+        part.definition = i
+        if count > 1 || (k == OP_LOAD && i.y != 1 && i.y != 8) { part.grouped = true }
+        n = n + 1
+    }
+}
+
+fn analyze(a: *Arena, body: *Body) -> *Slot {
+    let s = alloc(a, size_of(Slot) * body.slots) as *Slot
+    var n = 0
+    while n < body.inputs {
+        s[n].begin = 1
+        s[n].end = 1
+        s[n].writes = 1
+        n = n + 1
+    }
+    var i = body.first
+    var pos = 2
+    while i != null {
+        i.position = pos
+        pos = pos + 2
+        i = i.next
+    }
+    i = body.first
+    var l: *Loop = null
+    while i != null {
+        if i.kind == OP_LABEL {
+            if l != null && l.after == i { l = l.outer }
+            if i.target != null {
+                let inner = alloc(a, size_of(Loop)) as *Loop
+                inner.before = i
+                inner.after = i.target
+                inner.outer = l
+                l = inner
+            }
+        }
+        collect_uses(s, i, l)
+        i = i.next
+    }
+    return s
+}

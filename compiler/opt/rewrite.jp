@@ -1,0 +1,163 @@
+// A snapshot of a mutable place can be forwarded only when the source
+// stays unchanged from the copy to the use. Join points end that proof.
+fn unchanged(s: *Slot, slot: i64, from_ins: *Ins, use_ins: *Ins) -> bool {
+    let source = s + slot
+    if !scalar(source) { return false }
+    if source.writes == 1 { return true }
+    var i = from_ins.next
+    var count = 0
+    while i != use_ins {
+        if i == null || count >= 64 || i.kind == OP_LABEL { return false }
+        if i.dst == slot && written(i) != 0 { return false }
+        count = count + 1
+        i = i.next
+    }
+    return true
+}
+
+fn forwarded(s: *Slot, slot: i64, use_ins: *Ins) -> i64 {
+    var pos = slot
+    var limit = 16
+    while limit > 0 {
+        let d = single_def(s + pos)
+        if d == null || d.kind != OP_COPY || !unchanged(s, d.x, d, use_ins) { break }
+        pos = d.x
+        limit = limit - 1
+    }
+    return pos
+}
+
+fn make_immediate(i: *Ins, n: i64) {
+    i.kind = OP_IMM
+    i.x = n
+    i.y = 0
+}
+
+fn make_copy(i: *Ins, slot: i64) {
+    i.kind = OP_COPY
+    i.x = slot
+    i.y = 1
+}
+
+fn commutative(k: i64) -> bool {
+    return k == OP_ADD || k == OP_MUL || k == OP_AND || k == OP_OR || k == OP_XOR || k == OP_EQ || k == OP_NE
+}
+
+fn simplify_operation(s: *Slot, i: *Ins) {
+    let k = i.kind
+    if known(s + i.x) && known(s + i.y) {
+        let x = s[i.x].definition.x
+        let y = s[i.y].definition.x
+        // Preserve runtime traps, even when the result is unused.
+        if k == OP_DIV || k == OP_MOD {
+            if y == 0 || (x == -9223372036854775807 - 1 && y == -1) { return }
+        }
+        make_immediate(i, eval_binary(i, x, y))
+        return
+    }
+    if known(s + i.x) && commutative(k) {
+        var tmp = i.x
+        i.x = i.y
+        i.y = tmp
+    }
+    if known(s + i.y) {
+        let y = s[i.y].definition.x
+        if y == 0 && (k == OP_MUL || k == OP_AND) { make_immediate(i, 0) }
+        else if y == 0 && (k == OP_ADD || k == OP_SUB || k == OP_OR || k == OP_XOR) { make_copy(i, i.x) }
+        else if y == 1 && (k == OP_MUL || k == OP_DIV) { make_copy(i, i.x) }
+        else if y == -1 && k == OP_AND { make_copy(i, i.x) }
+        else if (y & 63) == 0 && (k == OP_SHL || k == OP_SHR) { make_copy(i, i.x) }
+    }
+}
+
+fn propagate(s: *Slot, i: *Ins) -> bool {
+    var k = i.kind
+    var old_x = i.x
+    var old_y = i.y
+    var old_dst = i.dst
+    if alu(k) {
+        i.x = forwarded(s, i.x, i)
+        i.y = forwarded(s, i.y, i)
+        simplify_operation(s, i)
+    } else if k == OP_LOAD || k == OP_STORE || k == OP_FALSE {
+        i.x = forwarded(s, i.x, i)
+        if k == OP_STORE && (i.y == 1 || i.y == 8) { i.dst = forwarded(s, i.dst, i) }
+    } else if (k == OP_COPY || k == OP_RETURN) && i.y == 1 {
+        i.x = forwarded(s, i.x, i)
+        if k == OP_COPY && known(s + i.x) { make_immediate(i, s[i.x].definition.x) }
+    }
+    return i.kind != k || old_x != i.x || old_y != i.y || old_dst != i.dst
+}
+
+fn removable(k: i64) -> bool {
+    if k == OP_IMM || k == OP_STRING || k == OP_COPY || k == OP_ADDR { return true }
+    return alu(k) && k != OP_DIV && k != OP_MOD
+}
+
+fn unused(s: *Slot, i: *Ins) -> bool {
+    if !removable(i.kind) { return false }
+    let count = written(i)
+    var n = 0
+    while n < count {
+        let part = s + i.dst + n
+        if part.addressable || part.reads != 0 { return false }
+        n = n + 1
+    }
+    return true
+}
+
+fn can_merge(s: *Slot, i: *Ins) -> bool {
+    let next = i.next
+    if next == null || next.kind != OP_COPY || next.y != 1 || next.x != i.dst { return false }
+    if written(i) != 1 || next.dst == i.dst { return false }
+    let tmp = s + i.dst
+    return tmp.reads == 1 && single_def(tmp) == i && scalar(s + next.dst)
+}
+
+fn prune(body: *Body, s: *Slot) -> bool {
+    var changed = false
+    var link = &body.first
+    body.last = null
+    while *link != null {
+        let i = *link
+        var drop = unused(s, i)
+        if i.kind == OP_FALSE && known(s + i.x) {
+            if s[i.x].definition.x == 0 { i.kind = OP_JUMP }
+            else { drop = true }
+            changed = true
+        }
+        if i.kind == OP_JUMP && i.next == i.target { drop = true }
+        if drop {
+            *link = i.next
+            changed = true
+        } else {
+            if can_merge(s, i) {
+                i.dst = i.next.dst
+                i.next = i.next.next
+                changed = true
+            }
+            body.last = i
+            link = &i.next
+        }
+    }
+    return changed
+}
+
+fn simplify(body: *Body) {
+    var pass = 0
+    var changed = true
+    while changed && pass < 6 {
+        changed = false
+        let a = arena()
+        let s = analyze(a, body)
+        var i = body.first
+        while i != null {
+            if propagate(s, i) { changed = true }
+            i = i.next
+        }
+        // Recompute reads after forwarding before deleting any producer.
+        if prune(body, analyze(a, body)) { changed = true }
+        release(a)
+        pass = pass + 1
+    }
+}

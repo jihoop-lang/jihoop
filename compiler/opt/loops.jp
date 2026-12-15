@@ -1,0 +1,176 @@
+// Recognize exact counted loops on the optimized Core graph. Every
+// transient we replace must have a single definition and a single use.
+// The scalar loop remains in place to process zero trips and the tail.
+struct Counted {
+    head: *Ins
+    body: *Ins
+    index: i64
+    limit: i64
+    acc: i64
+    base: i64
+    other: i64
+    width: i64
+    op: i64
+}
+
+fn local_label(b: *Buffer) -> *Label { return alloc(b.arena, size_of(Label)) as *Label }
+
+fn next_op(x: *XCode, ins: *Ins) -> *Ins {
+    var i = ins.next
+    while i != null && i.kind == OP_IMM && known(x.s + i.dst) { i = i.next }
+    return i
+}
+
+fn transient(x: *XCode, i: *Ins) -> bool {
+    let s = x.s + i.dst
+    return single_def(s) == i && s.reads == 1
+}
+
+fn fixed_value(x: *XCode, slot: i64, n: i64) -> bool {
+    let s = x.s + slot
+    return known(s) && s.definition.x == n
+}
+
+fn invariant_slot(x: *XCode, l: *Counted, pos: i64) -> bool {
+    let s = x.s + pos
+    if pos == l.index || pos == l.acc || !scalar(s) { return false }
+    return s.begin < l.head.position || known(s)
+}
+
+fn counted_tail(x: *XCode, l: *Counted, update: *Ins) -> bool {
+    let acc = x.s + l.acc
+    if l.acc == l.index || !scalar(acc) || acc.begin >= l.head.position { return false }
+    if !invariant_slot(x, l, l.limit) { return false }
+    let inc = next_op(x, update)
+    if inc.kind != OP_ADD || inc.dst != l.index || inc.x != l.index || !fixed_value(x, inc.y, 1) {
+        return false
+    }
+    let back = next_op(x, inc)
+    return back.kind == OP_JUMP && back.target == l.head && back.next == l.head.target
+}
+
+fn array_read(x: *XCode, l: *Counted, first: *Ins) -> *Ins {
+    var add = first
+    var offset = l.index
+    var width = 1
+    if first.kind == OP_MUL {
+        if !transient(x, first) || first.x != l.index || !fixed_value(x, first.y, 8) { return null }
+        offset = first.dst
+        width = 8
+        add = next_op(x, first)
+    }
+    if add.kind != OP_ADD || add.y != offset || !transient(x, add) { return null }
+    let read = next_op(x, add)
+    if read.kind != OP_LOAD || read.x != add.dst || read.y != width || !transient(x, read) { return null }
+    return read
+}
+
+fn vector_binary(k: i64) -> i64 {
+    if k == OP_MUL { return 0x40 }
+    if k == OP_ADD { return 0xd4 }
+    if k == OP_SUB { return 0xfb }
+    if k == OP_AND { return 0xdb }
+    if k == OP_OR { return 0xeb }
+    if k == OP_XOR { return 0xef }
+    return 0
+}
+
+fn reduction(x: *XCode, l: *Counted) -> bool {
+    let first = array_read(x, l, l.body)
+    if first == null { return false }
+    l.width = first.y
+    l.base = x.s[first.x].definition.x
+    var term = first.dst
+    var update = next_op(x, first)
+    if l.width == 8 {
+        let second = array_read(x, l, update)
+        if second != null {
+            if second.y != 8 { return false }
+            l.other = x.s[second.x].definition.x
+            let combine_op = next_op(x, second)
+            l.op = vector_binary(combine_op.kind)
+            if l.op == 0 || !transient(x, combine_op) { return false }
+            if l.op == 0x40 && x.cpu != CPU_AVX512 { return false }
+            if combine_op.x != first.dst || combine_op.y != second.dst { return false }
+            term = combine_op.dst
+            update = next_op(x, combine_op)
+        }
+    }
+    l.acc = update.dst
+    if update.kind != OP_ADD { return false }
+    if !(update.x == l.acc && update.y == term) && !(update.y == l.acc && update.x == term) { return false }
+    if !invariant_slot(x, l, l.base) || (l.op != 0 && !invariant_slot(x, l, l.other)) { return false }
+    return counted_tail(x, l, update)
+}
+
+// Leave the rounded exclusive limit in RCX and the index in RAX.
+fn full_chunks(x: *XCode, l: *Counted, step: i64, skip: *Label) {
+    let b = x.b
+    x_read(x, RAX, l.index)
+    x_read(x, RCX, l.limit)
+    reg_op(b, 0x39, RCX, RAX)
+    rel32(b, 0x0f8d, skip)
+    reg_op(b, 0x29, RAX, RCX)
+    immediate_op(b, 4, RCX, -step)
+    rel32(b, 0x0f84, skip)
+    reg_op(b, 0x01, RAX, RCX)
+}
+
+fn vector_loop(x: *XCode, l: *Counted) {
+    let b = x.b
+    let cpu = x.cpu
+    let bytes = 16 << cpu
+    let step = 4 * bytes / l.width
+    let skip = local_label(b)
+    let start = local_label(b)
+    full_chunks(x, l, step, skip)
+    x_read(x, RDX, l.base)
+    if l.op != 0 {
+        le(b, 0x5341, 2) // push r11
+        x_read(x, R11, l.other)
+    }
+    var scale = 0
+    if l.width == 8 { scale = 3 }
+    var r = 0
+    while r <= 4 {
+        vector_op(b, cpu, 0xef, r, r)
+        r = r + 1
+    }
+    bind(b, start)
+    r = 1
+    while r <= 4 {
+        let disp = (r - 1) * bytes
+        vector_load(b, cpu, 5, RDX, scale, disp)
+        if l.width == 1 {
+            vector_op(b, cpu, 0xf6, 5, 0) // Sum unsigned bytes against zero.
+        } else if l.op != 0 {
+            vector_load(b, cpu, 6, R11, scale, disp)
+            vector_op(b, cpu, l.op, 5, 6)
+        }
+        vector_op(b, cpu, 0xd4, r, 5)
+        r = r + 1
+    }
+    immediate_op(b, 0, RAX, step)
+    reg_op(b, 0x39, RCX, RAX)
+    rel32(b, 0x0f85, start)
+    vector_finish(b, cpu)
+    if l.op != 0 { le(b, 0x5b41, 2) } // pop r11
+    x_write(x, l.index, RAX)
+    let acc = x_input(x, l.acc, RCX)
+    reg_op(b, 0x01, RDX, acc)
+    x_write(x, l.acc, acc)
+    bind(b, skip)
+}
+
+fn accelerate_loop(x: *XCode, head: *Ins) {
+    let cmp = next_op(x, head)
+    if cmp.kind != OP_LT || !compare_branch(x, cmp) || cmp.next.target != head.target { return }
+    let idx = x.s + cmp.x
+    if !scalar(idx) || idx.begin >= head.position { return }
+    var l = zeroed(Counted)
+    l.head = head
+    l.index = cmp.x
+    l.limit = cmp.y
+    l.body = next_op(x, cmp.next)
+    if reduction(x, &l) { vector_loop(x, &l) }
+}

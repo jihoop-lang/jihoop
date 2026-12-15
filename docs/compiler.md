@@ -93,6 +93,6 @@ brackets identifies a specialization and consumes no argument slots.
 The compiler accepts up to 16 MiB per source file and 48 nested includes.
 Expression depth is limited to 128 and a function's virtual slots occupy
 at most 1 MiB. Native recursion also depends on the process stack.
-The emitter favors straightforward stack slots over register allocation.
-There is no optimizer or debug information. See [the language guide](language.md)
+The default emitter uses stack slots. [Optimization](optimization.md)
+is opt-in. Debug information is unavailable. See [the language guide](language.md)
 for the compile-time resource budget and pointer rules.

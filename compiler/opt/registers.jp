@@ -1,0 +1,170 @@
+// A conservative linear scan for x86-64. RAX, RCX and RDX are scratch
+// registers for division, variable shifts and instructions with spills.
+const RBX: i64 = 3
+const R11: i64 = 11
+const R12: i64 = 12
+const R15: i64 = 15
+
+struct XCode {
+    b: *Buffer
+    image: *Buffer
+    s: *Slot
+    cpu: i64
+    base: i64
+    saved: i64
+    frameless: bool
+}
+
+fn preserved(reg: i64) -> bool { return reg == RBX || reg >= R12 }
+
+fn allocatable(reg: i64) -> bool {
+    return reg == RBX || (reg >= RSI && reg <= R15)
+}
+
+fn clobbers(i: *Ins) -> bool {
+    if i.kind == OP_CALL || i.kind == OP_SYS { return true }
+    if i.kind == OP_COPY && i.y > 2 { return true }
+    return (i.kind == OP_LOAD || i.kind == OP_STORE) && i.y != 1 && i.y != 8
+}
+
+fn select_register(ends: *i64, begin: i64, across: bool, preferred: i64) -> i64 {
+    if allocatable(preferred) && ends[preferred] < begin && (!across || preserved(preferred)) {
+        return preferred
+    }
+    if !across {
+        var r = R11
+        while r >= RSI {
+            if ends[r] < begin { return r }
+            r = r - 1
+        }
+    }
+    if ends[RBX] < begin { return RBX }
+    var r = R12
+    while r <= R15 {
+        if ends[r] < begin { return r }
+        r = r + 1
+    }
+    return 0
+}
+
+fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
+    let s = analyze(a, body)
+    x.s = s
+    let ends = alloc(a, 16 * 8) as *i64
+    let calls = alloc(a, (body.last.position + 2) * 8) as *i64
+    var i = body.first
+    var count = 0
+    while i != null {
+        if clobbers(i) { count = count + 1 }
+        calls[i.position] = count
+        calls[i.position + 1] = count
+        i = i.next
+    }
+    var n = 0
+    var memory = count != 0 || body.inputs > 6
+    while n < body.slots {
+        let slot = s + n
+        if slot.begin != 0 && !known(slot) && (n >= body.inputs || slot.reads != 0) {
+            if scalar(slot) {
+                var preferred = 0
+                if n < body.inputs && n < 6 { preferred = argument_register(n) }
+                else if slot.definition != null && slot.definition.kind == OP_COPY {
+                    preferred = s[slot.definition.x].reg
+                }
+                let across = calls[slot.end] != calls[slot.begin]
+                let reg = select_register(ends, slot.begin, across, preferred)
+                if reg != 0 {
+                    slot.reg = reg
+                    ends[reg] = slot.end
+                    if preserved(reg) { x.saved = x.saved | (1 << reg) }
+                }
+            }
+            if slot.reg == 0 { memory = true }
+            if n < body.inputs && n < 6 && slot.reg != argument_register(n) { memory = true }
+        }
+        n = n + 1
+    }
+    x.frameless = !memory && x.saved == 0 && words(body.func.result) <= 1
+    x.base = -align_up((body.slots + 6) * 8, 16)
+}
+
+fn saved_registers(x: *XCode, restore: bool) {
+    var offset = -16
+    var r = RBX
+    while r <= R15 {
+        if (x.saved & (1 << r)) != 0 {
+            if restore { mem_op(x.b, 0x8b, r, RBP, offset) }
+            else { mem_op(x.b, 0x89, r, RBP, offset) }
+            offset = offset - 8
+        }
+        r = r + 1
+    }
+}
+
+fn x_prologue(x: *XCode, f: *Function) {
+    if x.frameless { return }
+    let b = x.b
+    push(b, 0x55)
+    reg_op(b, 0x89, RSP, RBP)
+    change_stack(b, x.base)
+    if words(f.result) > 2 { mem_op(b, 0x89, R10, RBP, -8) }
+    saved_registers(x, false)
+    // Stage non-identity moves in the frame to handle register cycles.
+    var n = 0
+    while n < f.code.inputs {
+        let slot = x.s + n
+        if slot.reads > 0 {
+            if n < 6 {
+                let src = argument_register(n)
+                if slot.reg != src { slot_store(b, x.base, n, src) }
+            } else {
+                mem_op(b, 0x8b, RAX, RBP, 16 + 8 * (n - 6))
+                slot_store(b, x.base, n, RAX)
+            }
+        }
+        n = n + 1
+    }
+    n = 0
+    while n < f.code.inputs {
+        let reg = x.s[n].reg
+        if reg != 0 && (n >= 6 || reg != argument_register(n)) {
+            slot_load(b, x.base, reg, n)
+        }
+        n = n + 1
+    }
+}
+
+fn move_reg(b: *Buffer, dst: i64, src: i64) {
+    if dst != src { reg_op(b, 0x89, src, dst) }
+}
+
+fn x_read(x: *XCode, reg: i64, pos: i64) {
+    let slot = x.s + pos
+    if slot.reg != 0 { move_reg(x.b, reg, slot.reg) }
+    else if known(slot) { mov_imm(x.b, reg, slot.definition.x) }
+    else { slot_load(x.b, x.base, reg, pos) }
+}
+
+fn x_input(x: *XCode, pos: i64, scratch: i64) -> i64 {
+    let reg = x.s[pos].reg
+    if reg != 0 { return reg }
+    x_read(x, scratch, pos)
+    return scratch
+}
+
+fn x_write(x: *XCode, pos: i64, reg: i64) {
+    let dst = x.s[pos].reg
+    if dst != 0 { move_reg(x.b, dst, reg) }
+    else { slot_store(x.b, x.base, pos, reg) }
+}
+
+fn x_return(x: *XCode, i: *Ins) {
+    if i.y == 1 { x_read(x, RAX, i.x) }
+    if !x.frameless { saved_registers(x, true) }
+    if i.y > 1 {
+        emit_return(x.b, x.base, i)
+    } else {
+        if !x.frameless { push(x.b, 0xc9) }
+        push(x.b, 0xc3)
+    }
+}

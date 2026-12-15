@@ -73,6 +73,13 @@ constant `42`. The two runtime calls to `value_or` use separate
 instances for `i64` and `*u8`. In [the choice example](examples/choice.jp),
 one `score` function runs at both stages.
 
+## Optimized builds
+
+Use `-O3` for all three targets. On x86-64 Linux,
+`out/jihoop build -O3 -march=native examples/tree.jp -o out/tree` also
+allows the compiler to use local vector instructions. The default is
+`-O0`. See [optimization](docs/optimization.md) for portability constraints.
+
 ## Build and verify
 
 | Command | What it does |

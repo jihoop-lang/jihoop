@@ -1,0 +1,208 @@
+// Machine selection for scalar operations. The zero register number in
+// Slot means memory, so RAX doubles as the default result scratch register.
+fn fits_i32(n: i64) -> bool { return n >= -2147483648 && n <= 2147483647 }
+
+fn immediate_op(b: *Buffer, subcode: i64, reg: i64, n: i64) {
+    if fits_i8(n) {
+        reg_op(b, 0x83, subcode, reg)
+        push(b, n)
+    } else {
+        reg_op(b, 0x81, subcode, reg)
+        le(b, n, 4)
+    }
+}
+
+fn condition_code(k: i64) -> i64 {
+    if k == OP_EQ { return 4 }
+    if k == OP_NE { return 5 }
+    if k == OP_LT { return 12 }
+    if k == OP_LE { return 14 }
+    if k == OP_GT { return 15 }
+    return 13
+}
+
+fn x_compare(x: *XCode, i: *Ins) {
+    let left = x_input(x, i.x, RAX)
+    let right = x.s + i.y
+    if known(right) && fits_i32(right.definition.x) {
+        if right.definition.x == 0 { reg_op(x.b, 0x85, left, left) }
+        else { immediate_op(x.b, 7, left, right.definition.x) }
+    } else {
+        reg_op(x.b, 0x39, x_input(x, i.y, RCX), left)
+    }
+}
+
+fn x_math_code(k: i64) -> i64 {
+    if k == OP_ADD { return 0 }
+    if k == OP_OR { return 1 }
+    if k == OP_AND { return 4 }
+    if k == OP_SUB { return 5 }
+    if k == OP_XOR { return 6 }
+    fatal("invalid scalar operation")
+    return 0
+}
+
+fn x_shift(x: *XCode, i: *Ins) {
+    let dst = x.s[i.dst].reg
+    let right = x.s + i.y
+    var subcode = 4
+    if i.kind == OP_SHR { subcode = 7 }
+    if known(right) {
+        x_read(x, dst, i.x)
+        reg_op(x.b, 0xc1, subcode, dst)
+        push(x.b, right.definition.x & 63)
+    } else {
+        x_read(x, RCX, i.y)
+        x_read(x, dst, i.x)
+        reg_op(x.b, 0xd3, subcode, dst)
+    }
+    x_write(x, i.dst, dst)
+}
+
+fn x_binary(x: *XCode, i: *Ins) {
+    var dst = x.s[i.dst].reg
+    var left = i.x
+    var right = i.y
+    if dst != 0 && dst == x.s[right].reg && left != right {
+        if commutative(i.kind) {
+            left = i.y
+            right = i.x
+        } else {
+            dst = RAX
+        }
+    }
+    let b = x.b
+    let slot = x.s + right
+    if known(slot) && fits_i32(slot.definition.x) {
+        let n = slot.definition.x
+        if i.kind == OP_MUL {
+            let src = x_input(x, left, RAX)
+            if fits_i8(n) {
+                reg_op(b, 0x6b, dst, src)
+                push(b, n)
+            } else {
+                reg_op(b, 0x69, dst, src)
+                le(b, n, 4)
+            }
+        } else {
+            x_read(x, dst, left)
+            immediate_op(b, x_math_code(i.kind), dst, n)
+        }
+    } else {
+        x_read(x, dst, left)
+        let src = x_input(x, right, RCX)
+        if i.kind == OP_MUL { reg_op(b, 0x0faf, dst, src) }
+        else { reg_op(b, 1 + 8 * x_math_code(i.kind), src, dst) }
+    }
+    x_write(x, i.dst, dst)
+}
+
+fn x_arithmetic(x: *XCode, i: *Ins) {
+    let k = i.kind
+    if k >= OP_EQ {
+        x_compare(x, i)
+        push(x.b, 0x0f)
+        push(x.b, 0x90 + condition_code(k))
+        push(x.b, 0xc0)
+        let dst = x.s[i.dst].reg
+        reg_op(x.b, 0x0fb6, dst, RAX)
+        x_write(x, i.dst, dst)
+    } else if k == OP_DIV || k == OP_MOD {
+        x_read(x, RAX, i.x)
+        let by = x_input(x, i.y, RCX)
+        push(x.b, 0x48)
+        push(x.b, 0x99)
+        reg_op(x.b, 0xf7, 7, by)
+        if k == OP_DIV { x_write(x, i.dst, RAX) }
+        else { x_write(x, i.dst, RDX) }
+    } else if k == OP_SHL || k == OP_SHR {
+        x_shift(x, i)
+    } else {
+        x_binary(x, i)
+    }
+}
+
+fn x_ins(x: *XCode, i: *Ins) {
+    let b = x.b
+    let k = i.kind
+    if alu(k) {
+        x_arithmetic(x, i)
+    } else if k == OP_IMM || k == OP_STRING {
+        let slot = x.s + i.dst
+        if known(slot) { return }
+        if k == OP_IMM { mov_imm(b, slot.reg, i.x) }
+        else {
+            mov_imm(b, slot.reg, ELF_BASE + x.image.len)
+            append(x.image, i.token.text, i.x + 1)
+        }
+        x_write(x, i.dst, slot.reg)
+    } else if k == OP_COPY && i.y == 1 {
+        let reg = x.s[i.dst].reg
+        if reg == 0 { x_write(x, i.dst, x_input(x, i.x, RAX)) }
+        else { x_read(x, reg, i.x) }
+    } else if k == OP_ADDR {
+        let reg = x.s[i.dst].reg
+        slot_address(b, x.base, reg, i.x)
+        x_write(x, i.dst, reg)
+    } else if k == OP_LOAD && (i.y == 1 || i.y == 8) {
+        let addr = x_input(x, i.x, RCX)
+        let dst = x.s[i.dst].reg
+        var op = 0x8b
+        if i.y == 1 { op = 0x0fb6 }
+        mem_op(b, op, dst, addr, 0)
+        x_write(x, i.dst, dst)
+    } else if k == OP_STORE && (i.y == 1 || i.y == 8) {
+        let addr = x_input(x, i.x, RCX)
+        let reg = x_input(x, i.dst, RAX)
+        var op = 0x89
+        if i.y == 1 { op = 0x88 }
+        mem_op(b, op, reg, addr, 0)
+    } else if k == OP_FALSE {
+        let reg = x_input(x, i.x, RAX)
+        reg_op(b, 0x85, reg, reg)
+        rel32(b, 0x0f84, i.target.label)
+    } else if k == OP_RETURN {
+        x_return(x, i)
+    } else {
+        if k == OP_LOAD || k == OP_STORE {
+            // The bulk-copy path expects its pointer in a frame slot.
+            let ptr = x.s + i.x
+            if ptr.reg != 0 || known(ptr) { slot_store(b, x.base, i.x, x_input(x, i.x, RAX)) }
+        }
+        emit_ins(b, x.image, x.base, i)
+        if k == OP_SYS || (k == OP_CALL && words(i.func.result) == 1) {
+            x_write(x, i.dst, RAX)
+        }
+    }
+}
+
+fn compare_branch(x: *XCode, i: *Ins) -> bool {
+    if i.kind < OP_EQ || i.kind > OP_GE || i.next == null { return false }
+    if i.next.kind != OP_FALSE || i.next.x != i.dst { return false }
+    let s = x.s + i.dst
+    return single_def(s) == i && s.reads == 1
+}
+
+fn optimized_function(c: *Compiler, b: *Buffer, image: *Buffer, f: *Function) {
+    let a = arena()
+    let x = alloc(a, size_of(XCode)) as *XCode
+    x.b = b
+    x.image = image
+    x.cpu = c.cpu
+    allocate_registers(x, a, f.code)
+    bind(b, f.label)
+    x_prologue(x, f)
+    var i = f.code.first
+    while i != null {
+        if i.kind == OP_LABEL && i.target != null { accelerate_loop(x, i) }
+        if compare_branch(x, i) {
+            x_compare(x, i)
+            rel32(b, 0x0f80 + (condition_code(i.kind) ^ 1), i.next.target.label)
+            i = i.next
+        } else {
+            x_ins(x, i)
+        }
+        i = i.next
+    }
+    release(a)
+}

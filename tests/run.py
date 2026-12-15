@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import arithmetic
+import optimizer
 
 
 COMPILER = Path(sys.argv[1]).resolve()
@@ -229,3 +230,4 @@ if __name__ == "__main__":
         print(f"{len(expected.splitlines()) // 2} integer results agree at compile time and runtime with Python")
         negative(root)
         self_host(root)
+        optimizer.optimize(root, COMPILER, invoke, CASES)

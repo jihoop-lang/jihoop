@@ -38,7 +38,7 @@ def verify(target, path):
     return verify_image(path, target)
 
 
-def execute(tmp, target):
+def execute(tmp, target, opts):
     program = tmp / f"program-{target}"
     engine = runner(target)
     arithmetic_case = tmp / "arithmetic.jp"
@@ -53,20 +53,20 @@ def execute(tmp, target):
     result = {"x86_64": 9, "aarch64": 10, "wasm32": 7}[target]
     tests = CASES + [(arithmetic_case, [], 0, expected), (large, [], 42, ""), (layout, [], result, "")]
     for path, args, status, output in tests:
-        invoke(COMPILER, "build", path, "--target", target, "-o", program)
+        invoke(COMPILER, "build", *opts, path, "--target", target, "-o", program)
         verify(target, program)
         invoke(*engine, program, *args, status=status, output=output)
     print(f"{target} passed {len(tests)} runs including target layout and arithmetic")
 
 
-def matrix(tmp):
+def matrix(tmp, opts):
     images = {}
     for target in TARGETS:
         dest = tmp / f"jihoop-{target}"
-        invoke(COMPILER, "build", "--target", target, "compiler/main.jp", "-o", dest)
+        invoke(COMPILER, "build", *opts, "--target", target, "compiler/main.jp", "-o", dest)
         images[target] = verify(target, dest)
     for host in TARGETS:
-        if host != "wasm32":
+        if host != "wasm32" and not opts:
             seed = tmp / f"seed-{host}"
             seed.write_bytes(gzip.decompress(Path(f"bootstrap/jihoop-{host}-linux.gz").read_bytes()))
             seed.chmod(0o700)
@@ -80,10 +80,10 @@ def matrix(tmp):
         dest = tmp / f"rebuilt-{host}"
         for target in (host, *(t for t in TARGETS if t != host)):
             flags = [] if target == host else ["--target", target]
-            invoke(*command, "build", "compiler/main.jp", *flags, "-o", dest)
+            invoke(*command, "build", *opts, "compiler/main.jp", *flags, "-o", dest)
             assert verify(target, dest) == images[target], (host, target)
         for path, msg in FAILURES.items():
-            args = ["check", "--target", "x86_64", path]
+            args = ["check", *opts, "--target", "x86_64", path]
             expected = invoke(COMPILER, *args, status=1, error=msg)
             result = invoke(*command, *args, status=1, error=msg)
             assert result.stderr == expected.stderr, (host, path)
@@ -113,6 +113,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="out") as folder:
         work = Path(os.path.relpath(folder))
         rejection(work)
-        for target in TARGETS:
-            execute(work, target)
-        matrix(work)
+        for options in [(), ("-O3",)]:
+            print(f"Checking {options or 'default'} code generation")
+            for target in TARGETS:
+                execute(work, target, options)
+            matrix(work, options)
