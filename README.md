@@ -1,6 +1,6 @@
-# jihoop 0.1.0
+# jihoop 0.2.0-dev
 
-jihoop is a small self-hosted language for x86-64 Linux. Its core has
+jihoop is a small self-hosted language for x86-64 and AArch64 Linux. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
 matching and compile-time specialization give it an ML-style way to
 organize those values.
@@ -32,7 +32,10 @@ out/tree
 ```
 
 The two runs print `answer = 42` and `answer = 44`. The tree evaluator
-prints `42`.
+prints `42`. The development compiler can also cross-compile from
+x86-64 Linux to AArch64 Linux. Run
+`out/jihoop build --target aarch64 examples/tree.jp -o out/tree.arm64`
+and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
 
 Here is [examples/option.jp](examples/option.jp). The pipes pass the
 previous result as the first ordinary argument.
@@ -72,7 +75,7 @@ one `score` function runs at both stages.
 The last two commands look for the pinned archive in a sibling `../jihoo2`
 checkout. See [Bootstrap and testing](docs/bootstrap.md) for alternatives.
 
-## First release scope
+## Scope
 
 This is an experimental compiler. Memory management is explicit, pointers
 are unchecked, and the language has no garbage collector or ownership

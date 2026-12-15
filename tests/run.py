@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import platform
 import re
 import struct
 import subprocess
@@ -112,10 +113,10 @@ def invoke(*args, status=0, output="", error=None):
     return proc
 
 
-def verify_image(path):
+def verify_image(path, machine=platform.machine()):
     image = path.read_bytes()
     assert image[:7] == b"\x7fELF\x02\x01\x01"
-    assert struct.unpack_from("<HH", image, 16) == (2, 62)
+    assert struct.unpack_from("<HH", image, 16) == (2, {"x86_64": 62, "aarch64": 183}[machine])
     entry, offset = struct.unpack_from("<QQ", image, 24)
     step, count = struct.unpack_from("<HH", image, 54)
     segments = [struct.unpack_from("<IIQQQQQQ", image, offset + i * step) for i in range(count)]
