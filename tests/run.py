@@ -34,6 +34,9 @@ CASES = [
     ("tests/integers.jp", [], 42, ""),
     ("tests/records.jp", [], 42, ""),
     ("tests/many_args.jp", [], 42, ""),
+    ("tests/arena.jp", [], 42, ""),
+    ("tests/nested.jp", [], 42, ""),
+    ("tests/pointers.jp", [], 42, ""),
 ]
 FAILURES = {
     "tests/missing.jp": ":4:5: error: non-exhaustive match, missing None",

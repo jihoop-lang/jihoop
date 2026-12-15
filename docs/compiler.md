@@ -44,6 +44,10 @@ failures with status 1 and usage errors with status 2. A successful
    relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jp)
    combines startup, text and constant data in memory.
 
+   [arm.jp](../compiler/arm.jp) shares the ELF writer and supplies the
+   AArch64 backend. [The Wasm emitter](../compiler/wasm/) consumes the
+   same instructions. See [targets and cross-compilation](targets.md).
+
 ## Inspect a lowering
 
 Run `out/jihoop emit-core examples/choice.jp`. The source expression
@@ -72,7 +76,7 @@ brackets identifies a specialization and consumes no argument slots.
 
 - A record uses natural field alignment. A sum starts with a 64-bit tag
   followed by its largest payload. Payload fields occupy whole words.
-- The first six argument words use the System V integer argument
+- On x86-64 the first six argument words use the System V integer argument
   registers. Remaining words go on the stack. Calls keep 16-byte stack
   alignment. Results of up to two words use RAX and RDX. Larger results
   use a caller-supplied destination passed in R10. This is an internal ABI.

@@ -18,8 +18,8 @@ fn main() {
 }
 ```
 
-`include` reads a file relative to the file that includes it. Absolute
-paths also work. The compiler reads each exact path once and reports
+`include` reads a file relative to the file that includes it. Linux hosts also accept
+absolute paths. The [target](targets.md) can select a sibling file. The compiler reads each exact path once and reports
 cycles. All included declarations share one namespace. The original
 filename, line and byte column stay attached to the tokens.
 
@@ -127,7 +127,7 @@ a record automatically. `&place` takes the address of a writable place.
 `*p` reads or writes through a pointer, `p[i]` indexes it, and `p + n`
 advances by `n` elements.
 
-A string literal is a zero-terminated `*u8` in read-only storage. Source
+A string literal is a zero-terminated `*u8`. Treat its bytes as read-only. Source
 text may contain UTF-8 inside strings. Escapes include `\n`, `\r`, `\t`,
 `\0`, `\\`, `\"`, `\'` and `\xNN`. The helpers in [io.jp](../lib/io.jp)
 stop at the first zero byte.
@@ -137,8 +137,10 @@ alignment and bounds, and only write through pointers to writable storage.
 A local's address expires when the function returns. The compiler uses
 [arena.jp](../lib/arena.jp) for longer-lived data. `arena()` creates an
 arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
-mapping in the arena. The low-level `syscall` builtin accepts a Linux
-x86-64 syscall number and up to six integer or pointer arguments.
+mapping in the arena. On Linux, the low-level `syscall` builtin accepts a
+target-specific syscall number and up to six integer or pointer arguments.
+On wasm32 the library uses WASI imports. Pointers use 8 bytes on both
+Linux targets and 4 bytes on wasm32.
 
 ## Sum types and patterns
 

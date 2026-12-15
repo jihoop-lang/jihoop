@@ -1,12 +1,13 @@
 # jihoop 0.2.0-dev
 
-jihoop is a small self-hosted language for x86-64 and AArch64 Linux. Its core has
+jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
 matching and compile-time specialization give it an ML-style way to
 organize those values.
 
 The [compiler](compiler/main.jp) is written in jihoop. Its
-[tinyasm port](compiler/tinyasm/) emits static ELF executables directly.
+[tinyasm port](compiler/tinyasm/) emits static x86-64 and AArch64 Linux executables.
+The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
 An ordinary build works offline with a shell, gzip and standard Linux
 utilities. The compiler and its output run without a C toolchain, libc,
 LLVM or an installed copy of Jihoo.
@@ -36,6 +37,16 @@ prints `42`. The development compiler can also cross-compile from
 x86-64 Linux to AArch64 Linux. Run
 `out/jihoop build --target aarch64 examples/tree.jp -o out/tree.arm64`
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
+To try WebAssembly, run
+
+```sh
+out/jihoop build --target wasm32 examples/tree.jp -o out/tree.wasm
+node scripts/wasi.cjs out/tree.wasm
+```
+
+See [targets and cross-compilation](docs/targets.md) to run the compiler
+itself under WASI. These targets are available on the development branch.
+The v0.1.0 binaries target x86-64 Linux.
 
 Here is [examples/option.jp](examples/option.jp). The pipes pass the
 previous result as the first ordinary argument.
@@ -68,6 +79,7 @@ one `score` function runs at both stages.
 | --- | --- |
 | `./dev` | Verify the bundled seed and build `out/jihoop` from source. |
 | `./dev test` | Build and test the compiler and generated programs. Requires Python 3. |
+| `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
 | `./dev bootstrap --from-jihoo` | Start with Jihoo 0.6.0 instead of the bundled jihoop seed. |
 | `./dev verify-seed` | Rebuild both pinned seeds from Git history via Jihoo and compare their bytes. |

@@ -1,0 +1,92 @@
+# Targets and cross-compilation
+
+Every development compiler accepts `--target x86_64`, `--target aarch64`
+and `--target wasm32` with `build`, `check` or `emit-core`. The default
+is the compiler's own architecture. `run` executes a native Linux program
+in place. Use `build` for a different target or a WASI module.
+
+| Target | File | Pointer size and alignment | Platform interface |
+| --- | --- | --- | --- |
+| `x86_64` | ELF64 | 8 | Linux x86-64 syscalls |
+| `aarch64` | ELF64 | 8 | Linux AArch64 syscalls |
+| `wasm32` | WebAssembly command module | 4 | WASI Preview 1 and bulk memory |
+
+## Build once for each platform
+
+```sh
+./dev
+out/jihoop build --target x86_64 examples/hello.jp -o out/hello.x86
+out/jihoop build --target aarch64 examples/hello.jp -o out/hello.arm
+out/jihoop build --target wasm32 examples/hello.jp -o out/hello.wasm
+```
+
+On x86-64 Linux with QEMU user-mode emulation and Node.js installed, run
+
+```sh
+out/hello.x86 world
+qemu-aarch64 out/hello.arm world
+node scripts/wasi.cjs out/hello.wasm world
+```
+
+All three print `Hello, world`. Building these artifacts requires only
+jihoop. The emulators and runtime are for executing non-native binaries.
+On AArch64 Linux, execute `out/hello.arm` directly.
+
+## Native code
+
+The Linux backends emit a complete static ELF executable directly.
+AArch64 targets base ARMv8-A, uses a 64 KiB segment alignment and passes
+the first eight words in X0 through X7. Additional words go on the stack.
+Results occupy X0 and X1 or use a caller-provided destination in X8 for
+larger values. See [arm.jp](../compiler/arm.jp) and the
+[AArch64 encoder](../compiler/tinyasm/aarch64.jp). Both Linux backends
+align the stack to 16 bytes at calls. These are internal conventions.
+
+## WebAssembly
+
+[The module writer](../compiler/wasm/module.jp) emits `memory` and
+`_start` exports. Only required WASI functions are imported. The
+[function emitter](../compiler/wasm/function.jp) uses structured blocks
+for forward branches and loops for back edges. Calls use two i32 pointers
+to argument and result words in linear memory. Computation uses i64 words.
+Pointer fields have four-byte storage, pointer casts truncate to 32 bits,
+and conversion to i64 zero-extends the address.
+
+The layout reserves startup space, literal data and an 8 MiB stack with
+a bounds check at function entry. Arguments and arena pages follow it.
+Released pages can be reused within the process. Treat literal storage
+as read-only. Wasm linear memory cannot enforce that rule per segment.
+
+The [Node runner](../scripts/wasi.cjs) uses the standard `node:wasi`
+module. Use a current Node.js with Preview 1 support. The runner takes an
+optional `--dir DIRECTORY` before the module path. This gives trusted
+programs a working directory on descriptor 3. Use relative input and
+output paths in that directory. The runner is intended for trusted code.
+
+```sh
+out/jihoop build --target wasm32 compiler/main.jp -o out/jihoop.wasm
+node scripts/wasi.cjs --dir . out/jihoop.wasm build compiler/main.jp -o out/again.wasm
+cmp out/jihoop.wasm out/again.wasm
+node scripts/wasi.cjs --dir . out/jihoop.wasm build --target aarch64 examples/hello.jp -o out/from-wasm
+chmod +x out/from-wasm
+```
+
+A WASI host may create files without executable permissions. The optional
+`chmod` step is for Linux executables written from inside WASI.
+
+## Source selection and validation
+
+For `include "platform.jp"` the loader tries `platform.ARCH.jp` beside
+the named file, then uses `platform.jp` if that sibling is absent. This
+rule does not change the root path supplied on the command line. See
+[the x86-64 default](../lib/platform.jp),
+[the AArch64 implementation](../lib/platform.aarch64.jp) and
+[the WASI implementation](../lib/platform.wasm32.jp). Use the portable
+[io](../lib/io.jp) and [arena](../lib/arena.jp) helpers in application code.
+
+Run `./dev test --cross` with Python 3, Node and QEMU for the foreign Linux
+architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the
+executable paths. [The suite](../tests/targets.py) runs the same programs
+on all targets, checks the layout of each architecture, and rebuilds each
+compiler from every host. It compares the resulting bytes separately for
+each target and checks compiler diagnostics.

@@ -1,0 +1,195 @@
+// Direct command modules. The first page contains startup scratch space,
+// the arena free list and the beginning of literal data. The downward stack
+// ends at a page boundary. Arguments and heap storage grow above it.
+fn wasm_plan(c: *Compiler) -> *Wasm {
+    let w = alloc(c.mem, size_of(Wasm)) as *Wasm
+    w.data = buffer(c.mem)
+    w.imports = alloc(c.mem, 8 * (WASI_LAST + 1)) as *i64
+    w.imports[WASI_EXIT] = 1
+    if c.entry.code.inputs > 0 {
+        w.imports[WASI_SIZES] = 1
+        w.imports[WASI_ARGS] = 1
+    }
+    var end = WASM_DATA
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            var i = f.code.first
+            while i != null {
+                if i.kind == OP_STRING { end = end + i.x + 1 }
+                if i.kind == OP_HOST {
+                    let id = host_builtin(i.token.text)
+                    if id <= WASI_LAST { w.imports[id] = 1 }
+                }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    if end > 0x40000000 { fatal("Wasm data section too large") }
+    w.low = align_up(end, 65536)
+    w.top = w.low + 8388608
+    var id = 1
+    while id <= WASI_LAST {
+        if w.imports[id] != 0 {
+            w.imports[id] = w.count
+            w.count = w.count + 1
+        } else {
+            w.imports[id] = -1
+        }
+        id = id + 1
+    }
+    f = c.funcs
+    while f != null {
+        if f.live {
+            f.label.offset = w.count + w.functions
+            w.functions = w.functions + 1
+        }
+        f = f.next
+    }
+    return w
+}
+
+fn wasm_signatures(w: *Wasm, image: *Buffer) {
+    let types = buffer(image.arena)
+    let imports = buffer(image.arena)
+    uleb(types, w.count + 2)
+    uleb(imports, w.count)
+    var id = 1
+    while id <= WASI_LAST {
+        if w.imports[id] >= 0 {
+            push(types, 0x60)
+            uleb(types, host_arity(id))
+            var p = 0
+            while p < host_arity(id) {
+                if wide_parameter(id, p) { push(types, 0x7e) }
+                else { push(types, 0x7f) }
+                p = p + 1
+            }
+            if id == WASI_EXIT { push(types, 0) }
+            else { wasm_index(types, 1, 0x7f) }
+            wasm_name(imports, "wasi_snapshot_preview1")
+            wasm_name(imports, host_name(id) + 5)
+            wasm_index(imports, 0, w.imports[id])
+        }
+        id = id + 1
+    }
+    // Internal calls use (i32, i32) -> (), startup uses () -> ().
+    wasm_index(types, 0x60, 2)
+    push(types, 0x7f)
+    push(types, 0x7f)
+    push(types, 0)
+    wasm_index(types, 0x60, 0)
+    push(types, 0)
+    wasm_section(image, 1, types)
+    wasm_section(image, 2, imports)
+    let functions = buffer(image.arena)
+    uleb(functions, w.functions + 1)
+    var n = 0
+    while n < w.functions {
+        uleb(functions, w.count)
+        n = n + 1
+    }
+    uleb(functions, w.count + 1)
+    wasm_section(image, 3, functions)
+}
+
+fn wasm_memory(w: *Wasm, image: *Buffer) {
+    let memory = buffer(image.arena)
+    push(memory, 1)
+    push(memory, 0)
+    uleb(memory, w.top / 65536)
+    wasm_section(image, 5, memory)
+    let globals = buffer(image.arena)
+    push(globals, 1)
+    push(globals, 0x7f)
+    push(globals, 1)
+    wasm_i32(globals, w.top)
+    push(globals, 0x0b)
+    wasm_section(image, 6, globals)
+    let exports = buffer(image.arena)
+    push(exports, 2)
+    wasm_name(exports, "memory")
+    wasm_index(exports, 2, 0)
+    wasm_name(exports, "_start")
+    wasm_index(exports, 0, w.count + w.functions)
+    wasm_section(image, 7, exports)
+}
+
+fn wasm_arguments(w: *Wasm, b: *Buffer, inputs: i64) {
+    wasm_i32(b, 32)
+    wasm_i32(b, 16)
+    wasm_index(b, 0x10, w.imports[WASI_SIZES])
+    wasm_trap_if(b)
+    if inputs == 1 { return }
+    // Include a null argv terminator. Compute the page count in i64.
+    wasm_i32(b, 32)
+    wasm_mem(b, 0x35, 2, 0)
+    wasm_i64(b, 4)
+    push(b, 0x7e)
+    wasm_i32(b, 16)
+    wasm_mem(b, 0x35, 2, 0)
+    push(b, 0x7c)
+    wasm_i64(b, 65535 + 4)
+    push(b, 0x7c)
+    wasm_i64(b, 16)
+    push(b, 0x87)
+    push(b, 0xa7)
+    wasm_index(b, 0x40, 0)
+    wasm_i32(b, -1)
+    push(b, 0x46)
+    wasm_trap_if(b)
+    wasm_i32(b, 40)
+    wasm_i32(b, w.top)
+    wasm_mem(b, 0x36, 2, 0)
+    wasm_i32(b, w.top)
+    wasm_i32(b, 32)
+    wasm_mem(b, 0x28, 2, 0)
+    wasm_i32(b, 4)
+    push(b, 0x6c)
+    wasm_i32(b, w.top + 4)
+    push(b, 0x6a)
+    wasm_index(b, 0x10, w.imports[WASI_ARGS])
+    wasm_trap_if(b)
+}
+
+fn wasm_start(w: *Wasm, code: *Buffer, entry: *Function) {
+    let b = buffer(code.arena)
+    push(b, 0)
+    if entry.code.inputs > 0 { wasm_arguments(w, b, entry.code.inputs) }
+    wasm_i32(b, 32)
+    wasm_i32(b, 48)
+    wasm_index(b, 0x10, entry.label.offset)
+    wasm_i32(b, 48)
+    wasm_mem(b, 0x28, 2, 0)
+    wasm_index(b, 0x10, w.imports[WASI_EXIT])
+    push(b, 0x0b)
+    wasm_bytes(code, b)
+}
+
+fn wasm_image(c: *Compiler) -> *Buffer {
+    let w = wasm_plan(c)
+    let image = buffer(c.mem)
+    le(image, 0x000000016d736100, 8)
+    wasm_signatures(w, image)
+    wasm_memory(w, image)
+    let code = buffer(c.mem)
+    uleb(code, w.functions + 1)
+    var f = c.funcs
+    while f != null {
+        if f.live { wasm_function(w, code, f.code) }
+        f = f.next
+    }
+    wasm_start(w, code, c.entry)
+    wasm_section(image, 10, code)
+    if w.data.len > 0 {
+        let data = buffer(c.mem)
+        push(data, 1)
+        push(data, 0)
+        wasm_i32(data, WASM_DATA)
+        push(data, 0x0b)
+        wasm_bytes(data, w.data)
+        wasm_section(image, 11, data)
+    }
+    return image
+}

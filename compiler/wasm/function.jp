@@ -1,0 +1,232 @@
+// The internal function ABI takes two i32 pointers, one to argument words
+// and one to the result. Local 2 is the base of this invocation's frame.
+const WASM_DATA: i64 = 4096
+
+struct Wasm {
+    data: *Buffer
+    imports: *i64
+    count: i64
+    functions: i64
+    low: i64
+    top: i64
+}
+
+fn wasm_addr(b: *Buffer, slot: i64) {
+    wasm_index(b, 0x20, 2)
+    if slot != 0 {
+        wasm_i32(b, slot * 8)
+        push(b, 0x6a)
+    }
+}
+
+fn wasm_get(b: *Buffer, slot: i64) {
+    wasm_index(b, 0x20, 2)
+    wasm_mem(b, 0x29, 3, slot * 8)
+}
+
+fn wasm_ptr(b: *Buffer, slot: i64) {
+    wasm_get(b, slot)
+    push(b, 0xa7) // i32.wrap_i64
+}
+
+fn wasm_put(b: *Buffer, slot: i64) {
+    wasm_mem(b, 0x37, 3, slot * 8)
+}
+
+fn wasm_load(b: *Buffer, i: *Ins) {
+    if i.y == 1 || i.y == 4 || i.y == 8 {
+        wasm_index(b, 0x20, 2)
+        wasm_ptr(b, i.x)
+        if i.y == 1 { wasm_mem(b, 0x31, 0, 0) }
+        if i.y == 4 { wasm_mem(b, 0x35, 2, 0) }
+        if i.y == 8 { wasm_mem(b, 0x29, 3, 0) }
+        wasm_put(b, i.dst)
+    } else {
+        if i.y % 8 != 0 {
+            wasm_index(b, 0x20, 2)
+            wasm_i64(b, 0)
+            wasm_put(b, i.dst + i.y / 8)
+        }
+        wasm_addr(b, i.dst)
+        wasm_ptr(b, i.x)
+        wasm_copy(b, i.y)
+    }
+}
+
+fn wasm_store(b: *Buffer, i: *Ins) {
+    wasm_ptr(b, i.x)
+    if i.y == 1 || i.y == 4 || i.y == 8 {
+        wasm_get(b, i.dst)
+        if i.y == 1 { wasm_mem(b, 0x3c, 0, 0) }
+        if i.y == 4 { wasm_mem(b, 0x3e, 2, 0) }
+        if i.y == 8 { wasm_mem(b, 0x37, 3, 0) }
+    } else {
+        wasm_addr(b, i.dst)
+        wasm_copy(b, i.y)
+    }
+}
+
+fn wasm_host(w: *Wasm, b: *Buffer, i: *Ins) {
+    let id = host_builtin(i.token.text)
+    var n = 0
+    while n < i.y {
+        wasm_get(b, i.x + n)
+        if !wide_parameter(id, n) { push(b, 0xa7) }
+        n = n + 1
+    }
+    if id == WASM_GROW {
+        wasm_index(b, 0x40, 0)
+        push(b, 0xac) // sign-extend the failure sentinel
+    } else if id == WASM_FILL {
+        wasm_index(b, 0xfc, 11)
+        push(b, 0)
+        wasm_i64(b, 0)
+    } else {
+        wasm_index(b, 0x10, w.imports[id])
+        if id == WASI_EXIT { wasm_i64(b, 0) }
+        else { push(b, 0xad) }
+    }
+}
+
+fn wasm_arithmetic(b: *Buffer, i: *Ins) {
+    if i.kind == OP_MOD {
+        // rem_s alone would silently return zero for MIN % -1.
+        wasm_get(b, i.x)
+        wasm_i64(b, -9223372036854775807 - 1)
+        push(b, 0x51)
+        wasm_get(b, i.y)
+        wasm_i64(b, -1)
+        push(b, 0x51)
+        push(b, 0x71)
+        wasm_trap_if(b)
+    }
+    wasm_get(b, i.x)
+    wasm_get(b, i.y)
+    push(b, wasm_opcode(i.kind))
+    if i.kind >= OP_EQ { push(b, 0xad) }
+}
+
+fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) {
+    let k = i.kind
+    if k == OP_CALL {
+        wasm_addr(b, i.x)
+        wasm_addr(b, i.dst)
+        wasm_index(b, 0x10, i.func.label.offset)
+    } else if k == OP_RETURN {
+        if i.y > 0 {
+            wasm_index(b, 0x20, 1)
+            wasm_addr(b, i.x)
+            wasm_copy(b, i.y * 8)
+        }
+        wasm_index(b, 0x20, 2)
+        wasm_i32(b, frame)
+        push(b, 0x6a)
+        wasm_index(b, 0x24, 0)
+        push(b, 0x0f)
+    } else if k == OP_JUMP || k == OP_FALSE {
+        let distance = depth - i.target.label.offset
+        if k == OP_FALSE {
+            wasm_get(b, i.x)
+            push(b, 0x50) // i64.eqz
+            wasm_index(b, 0x0d, distance)
+        } else {
+            wasm_index(b, 0x0c, distance)
+        }
+    } else if k == OP_LOAD {
+        wasm_load(b, i)
+    } else if k == OP_STORE {
+        wasm_store(b, i)
+    } else if k == OP_COPY && i.y > 1 {
+        wasm_addr(b, i.dst)
+        wasm_addr(b, i.x)
+        wasm_copy(b, i.y * 8)
+    } else {
+        wasm_index(b, 0x20, 2)
+        if k == OP_IMM {
+            wasm_i64(b, i.x)
+        } else if k == OP_STRING {
+            wasm_i64(b, WASM_DATA + w.data.len)
+            append(w.data, i.token.text, i.x + 1)
+        } else if k == OP_COPY {
+            wasm_get(b, i.x)
+        } else if k == OP_ADDR {
+            wasm_addr(b, i.x)
+            push(b, 0xad)
+        } else if k == OP_HOST {
+            wasm_host(w, b, i)
+        } else {
+            wasm_arithmetic(b, i)
+        }
+        wasm_put(b, i.dst)
+    }
+}
+
+// Each region ends at a loop exit or the end of a function. Forward
+// labels close blocks in lexical order. Only loop headers are back edges.
+// A nested region inherits all still-open outer labels, so break and
+// continue can branch across any number of conditionals.
+fn wasm_region(w: *Wasm, b: *Buffer, frame: i64, start: *Ins, end: *Ins, outer: i64) {
+    var i = start
+    var depth = outer
+    while i != end {
+        if i.kind == OP_LABEL {
+            if i.target != null { i = i.target }
+            wasm_index(b, 0x02, 0x40)
+            depth = depth + 1
+        }
+        i = i.next
+    }
+    i = start
+    var level = depth
+    while i != end {
+        if i.kind == OP_LABEL {
+            if i.target != null { i = i.target }
+            i.label.offset = level
+            level = level - 1
+        }
+        i = i.next
+    }
+    i = start
+    while i != end {
+        if i.kind == OP_LABEL {
+            if i.target != null {
+                wasm_index(b, 0x03, 0x40)
+                i.label.offset = depth + 1
+                wasm_region(w, b, frame, i.next, i.target, depth + 1)
+                push(b, 0x0b)
+                i = i.target
+            }
+            push(b, 0x0b)
+            depth = depth - 1
+        } else {
+            wasm_instruction(w, b, frame, depth, i)
+        }
+        i = i.next
+    }
+}
+
+fn wasm_function(w: *Wasm, code: *Buffer, body: *Body) {
+    let b = buffer(code.arena)
+    let frame = align_up(body.slots * 8, 16)
+    push(b, 1)
+    push(b, 1)
+    push(b, 0x7f) // one i32 local
+    wasm_index(b, 0x23, 0)
+    wasm_i32(b, w.low + frame)
+    push(b, 0x49) // i32.lt_u
+    wasm_trap_if(b)
+    wasm_index(b, 0x23, 0)
+    wasm_i32(b, frame)
+    push(b, 0x6b)
+    wasm_index(b, 0x22, 2)
+    wasm_index(b, 0x24, 0)
+    if body.inputs > 0 {
+        wasm_index(b, 0x20, 2)
+        wasm_index(b, 0x20, 0)
+        wasm_copy(b, body.inputs * 8)
+    }
+    wasm_region(w, b, frame, body.first, null, 0)
+    push(b, 0x00) // every valid path has returned
+    push(b, 0x0b)
+    wasm_bytes(code, b)
+}
