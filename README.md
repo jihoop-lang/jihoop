@@ -144,6 +144,15 @@ out/jihoop run examples/grove.jp
 out/jihoop run examples/sheets.jp
 ```
 
+The [algebra library](docs/algebra.md) builds groups, rings and fields
+from dependent pairs. It proves [π₁(S¹) ≅ ℤ](lib/pi1.jp) as a group
+isomorphism and implements [𝔽₂](lib/f2.jp) on booleans.
+
+```sh
+out/jihoop check lib/algebra.jp
+out/jihoop run examples/f2.jp
+```
+
 ## Optimized builds
 
 Use `-O3` for all three targets. On x86-64 Linux,

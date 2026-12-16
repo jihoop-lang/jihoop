@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+import algebra
 import arithmetic
 import cubical
 import families
@@ -42,6 +43,9 @@ CASES = [
     ("examples/sheets.jp", ["blue"], 0, "start    blue\n1 turn   red\n2 turns  blue\n"),
     ("tests/families.jp", [], 42, ""),
     ("tests/families.jp", ["turn"], 2, ""),
+    ("examples/f2.jp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
+    ("tests/algebra.jp", [], 42, ""),
+    ("tests/algebra.jp", ["odd"], 2, ""),
     ("tests/branches.jp", [], 42, ""),
     ("tests/context.jp", [], 42, ""),
     ("tests/callback.jp", [], 42, ""),
@@ -65,6 +69,7 @@ FAILURES = {
     "tests/comptime_budget.jp": "comptime budget exceeded",
     "tests/comptime_depth.jp": "comptime call depth exceeded",
     "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
+    "tests/algebra_bad.jp": "refl endpoints differ (false != true)",
     "tests/cubical_bad.jp": "refl endpoints differ",
     "tests/hit_bad.jp": "constructor boundary mismatch at i0",
     "tests/families_bad.jp": "Vec(Bool, zero) != Vec(Bool, suc(zero))",
@@ -218,7 +223,9 @@ def documentation(tmp):
     assert len(higher) == 4
     indexed = snippets("docs/families.md")
     assert len(indexed) == 4
-    for code in proofs + higher + indexed:
+    groups = snippets("docs/algebra.md")
+    assert len(groups) == 4
+    for code in proofs + higher + indexed + groups:
         source.write_text(code)
         invoke(COMPILER, "check", source)
     print("README sample, language guide programs and cubical proofs passed")
@@ -282,5 +289,6 @@ if __name__ == "__main__":
         cubical.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
+        algebra.run(root, COMPILER, invoke)
         self_host(root)
         optimizer.optimize(root, COMPILER, invoke, CASES)
