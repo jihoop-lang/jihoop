@@ -27,6 +27,14 @@ BAD = [
     ("theorem bad: Path(Bool,fst(loopParity)(concat(loop,base,loop)),true) { refl }",
      "refl endpoints differ"),
     ("theorem bad: Path(Loops,loop,refl) { loopsSet }", "type mismatch"),
+    ("theorem bad: Path(Path(Groups,integerObject,integerObject),changeSign,refl) {refl}",
+     "refl endpoints differ"),
+    ("theorem bad: Path(Int,transport(path i=>fst(changeSign(i)),Above(suc(zero))),Above(suc(zero))) "
+     "{refl}", "refl endpoints differ"),
+    ("theorem bad: Path(Groups, (Int,integerGroup), (Loops,circlePi1)) {circleGroupPath}",
+     "type mismatch"),
+    ("theorem bad: Path(Int,transport(path i=>fst(circleGroupPath(i)),loop),Below(zero)) {refl}",
+     "refl endpoints differ"),
 ]
 
 
@@ -54,6 +62,8 @@ def run(tmp, compiler, invoke):
         value = integer(z)
         odd = str(bool(z % 2)).lower()
         equations.append(f"Int, inverse(integerGroup, {value}), {integer(-z)}")
+        equations.append(f"Int, transport(path i=>fst(changeSign(i)), {value}), {integer(-z)}")
+        equations.append(f"Int, transport(path i=>fst(circleGroupPath(i)), turns({value})), {value}")
         equations.append(f"Bool, fst(loopParity)(turns({value})), {odd}")
         for w in range(-8, 9):
             equations.append(f"Int, mul(integerGroup, {value}, {integer(w)}), {integer(z + w)}")
@@ -65,4 +75,7 @@ def run(tmp, compiler, invoke):
     ir = invoke(compiler, "emit-core", "tests/algebra.jp", output=None).stdout
     assert b"call oddRoute " in ir and ir.count(b"fn ") == 2
     assert all(name not in ir for name in (b"winding", b"loopParity", b"Group", b"F2", b"transport"))
-    print(f"Circle group isomorphism, F2, {len(equations)} signed equations and {len(BAD)} rejections passed")
+    ir = invoke(compiler, "emit-core", "examples/orientation.jp", output=None).stdout
+    assert b"call before " in ir and b"call after " in ir
+    assert all(name not in ir for name in (b"changeSign", b"groupUnivalence", b"circleGroupPath", b"count", b"transport"))
+    print(f"Group univalence, circle, F2, {len(equations)} signed equations and {len(BAD)} rejections passed")

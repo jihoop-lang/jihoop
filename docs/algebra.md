@@ -9,6 +9,7 @@ from the repository root.
 ```sh
 ./dev
 out/jihoop check lib/algebra.jp
+out/jihoop run examples/orientation.jp
 out/jihoop run examples/f2.jp
 ```
 
@@ -85,6 +86,49 @@ This avoids needing a general set truncation. The group operation
 remains path concatenation, and [windingConcat](../lib/winding.jp)
 proves the forward homomorphism law.
 
+## Paths of groups
+
+`Groups` pairs a small type with a group structure on it. The library
+proves [group univalence](../lib/grouppath.jp) for any two such pairs.
+The forward map `pathIso` transports elements along the path of carriers.
+The inverse `groupPath` uses `ua` on the underlying equivalence and
+the homomorphism law to identify the transported multiplication. The
+unit and inverse are determined by multiplication, and the group laws
+are propositions. This gives the path of structures over `ua`.
+
+```jihoop
+include "../lib/pi1.jp"
+
+theorem groupPaths(A: Type, B: Type, G: Group(A), H: Group(B))
+    -> Equiv(Path(Groups, (A, G), (B, H)), GroupIso(A, B, G, H)) {
+    groupUnivalence[A, B](G, H)
+}
+
+theorem carryLoop(p: Loops)
+    -> Path(Int, transport(path i => fst(circleGroupPath(i)), p), winding(p)) {
+    refl
+}
+
+theorem flipOne : Path(Int, transport(path i => fst(changeSign(i)), Above(suc(zero))), Below(zero)) {
+    refl
+}
+```
+
+The two round trips use different facts. For `groupIsoEta`, the two maps
+agree by the forward and backward computation laws for `ua`. For
+`groupEta`, `uaEta` recovers the given path of carriers. On a fixed
+carrier, group structures form a set because they inject into binary
+operations. Thus the path of structures over a given carrier path is
+unique whenever it exists.
+
+The type of **all** groups has nontrivial loops. In the
+[orientation example](../examples/orientation.jp), the automorphism
+`z` ↦ `-z` of the additive group of integers gives the loop `changeSign`.
+Transporting 1 along it gives −1. The proof `signNontrivial` shows
+that a contraction of this loop would imply −1 = 1. Try
+`out/jihoop run examples/orientation.jp -- reverse` to start with
+the reverse trip around the circle.
+
 ## Rings and fields
 
 A [ring](../lib/ring.jp) has an additive abelian group and a
@@ -138,10 +182,19 @@ theorem twiceAround : Path(Bool, oddTurns(concat(loop, base, loop)), false) { re
 Boolean function callable at runtime. Inspect the result with
 `out/jihoop emit-core tests/algebra.jp`.
 
-[CheckAlgebra.agda](../tests/CheckAlgebra.agda) independently transcribes
-the group isomorphism and the two-element field. Run
-`agda --no-libraries CheckAlgebra.agda` in a directory containing the
-four `Check*.agda` files for univalence, HITs, families and algebra.
-The manual translation tests the mathematics in Cubical Agda. The
-jihoop checker and its normalization rules remain part of the trusted
+## Independent check
+
+[CheckAlgebra.agda](../tests/CheckAlgebra.agda) transcribes the circle
+group isomorphism and the two-element field. [CheckGroupPath.agda](../tests/CheckGroupPath.agda)
+imports it and checks both round trips of group univalence and the
+nonconstant sign loop. Run this optional check with Cubical Agda 2.8.0.
+
+```sh
+mkdir -p out/agda
+cp tests/Check*.agda out/agda/
+(cd out/agda && agda --no-libraries --ignore-interfaces CheckGroupPath.agda)
+```
+
+The manual translation checks the mathematical argument. The jihoop
+checker and its normalization rules remain part of the trusted
 implementation.

@@ -128,8 +128,8 @@ also exercise dependent indices and a square in a moving fiber. See
 [the Agda translation](families.md#independent-check) for a separate
 check of the main examples.
 
-[Algebra tests](../tests/algebra.py) compare 475 integer equations
-and loop parities with Python. [Nested recursion tests](../tests/rose.py)
+[Algebra tests](../tests/algebra.py) compare 525 calculations of sums,
+negation, transport and loop parity with Python. [Nested recursion tests](../tests/rose.py)
 fold 120 generated trees in two ways and check 36 Ackermann values.
 The [group and field proofs](../tests/algebra.jp)
 and [nested proofs](../tests/rose.jp) run on all compiler hosts.

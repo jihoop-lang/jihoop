@@ -10,8 +10,8 @@ Start with the [quick start](../README.md#try-it).
   and the equivalence between a torus and a pair of circles.
 - [Mutual and indexed families](families.md) covers simultaneous induction,
   length-indexed vectors, the double cover and indexed identity types.
-- [Groups, rings and fields](algebra.md) covers the fundamental group of
-  the circle, signed integers and the field of two elements.
+- [Groups, rings and fields](algebra.md) covers group univalence, the
+  fundamental group of the circle and the field of two elements.
 - [Nested recursion](nested.md) covers folds and induction over trees
   with children in user-defined containers.
 - [Inductive-inductive types](inductive.md) covers contexts, typed terms
@@ -38,6 +38,7 @@ Start with the [quick start](../README.md#try-it).
 | [winding.jp](../examples/winding.jp) | Signed counts for four loops in the circle |
 | [grove.jp](../examples/grove.jp) | Trees and forests with a size index |
 | [sheets.jp](../examples/sheets.jp) | Transport in an indexed double cover |
+| [orientation.jp](../examples/orientation.jp) | Changing the sign of a winding number along a loop of groups |
 | [f2.jp](../examples/f2.jp) | Addition and multiplication in a checked field |
 | [rose.jp](../examples/rose.jp) | Folding a list of child trees at each node |
 | [context.jp](../examples/context.jp) | Interpreting a function whose result type depends on its input |

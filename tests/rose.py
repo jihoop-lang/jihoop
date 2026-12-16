@@ -127,9 +127,8 @@ def run(tmp, compiler, invoke):
                 proofs.append(f"theorem {op}{j}: Path(Bool,{op}(tree{j}),{str(value).lower()}) {{refl}}")
         src.write_text(DECLS + FOLDS + "\n".join(proofs))
         invoke(compiler, "check", src)
-    src.write_text(f'include "{Path("lib/algebra.jp").resolve()}"\n'
-                   f'include "{Path("lib/families.jp").resolve()}"\n'
-                   f'include "{Path("lib/rose.jp").resolve()}"\n')
+    libraries = ("algebra", "hit", "families", "rose", "ackermann", "inductive")
+    src.write_text("".join(f'include "{Path("lib").resolve()}/{name}.jp"\n' for name in libraries))
     invoke(compiler, "check", src)
     equations = ackermann(src, compiler, invoke)
     print(f"Nested containers, 120 trees with two folds, {equations} Ackermann values and {len(BAD)} rejections passed")

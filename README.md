@@ -101,7 +101,7 @@ one `score` function runs at both stages.
 
 ## Cubical type theory
 
-The development compiler checks `def`, `theorem` and `hit` declarations in
+The development compiler checks `def`, `theorem`, `opaque` and `hit` declarations in
 an experimental dependent type theory. The [cubical library](lib/cubical.jp)
 defines `ua` using `Glue`. The [univalence proof](lib/univalence.jp) checks
 both inverse laws between paths of types and equivalences.
@@ -145,11 +145,14 @@ out/jihoop run examples/sheets.jp
 ```
 
 The [algebra library](docs/algebra.md) builds groups, rings and fields
-from dependent pairs. It proves [π₁(S¹) ≅ ℤ](lib/pi1.jp) as a group
-isomorphism and implements [𝔽₂](lib/f2.jp) on booleans.
+from dependent pairs. [Group univalence](lib/grouppath.jp) identifies
+paths of groups with group isomorphisms. Applying it to
+[π₁(S¹) ≅ ℤ](lib/pi1.jp) gives a path that computes winding numbers.
+The library also implements [𝔽₂](lib/f2.jp) on booleans.
 
 ```sh
 out/jihoop check lib/algebra.jp
+out/jihoop run examples/orientation.jp
 out/jihoop run examples/f2.jp
 ```
 

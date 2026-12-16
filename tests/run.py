@@ -45,6 +45,8 @@ CASES = [
     ("examples/sheets.jp", ["blue"], 0, "start    blue\n1 turn   red\n2 turns  blue\n"),
     ("tests/families.jp", [], 42, ""),
     ("tests/families.jp", ["turn"], 2, ""),
+    ("examples/orientation.jp", [], 0, "one turn     +\nchange sign  -\n"),
+    ("examples/orientation.jp", ["reverse"], 0, "one turn     -\nchange sign  +\n"),
     ("examples/f2.jp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
     ("tests/algebra.jp", [], 42, ""),
     ("tests/algebra.jp", ["odd"], 2, ""),
@@ -230,7 +232,7 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
-                        ("algebra", 4), ("nested", 4), ("inductive", 4)):
+                        ("algebra", 5), ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
         for code in proofs:
