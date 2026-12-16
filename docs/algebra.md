@@ -129,6 +129,39 @@ that a contraction of this loop would imply −1 = 1. Try
 `out/jihoop run examples/orientation.jp -- reverse` to start with
 the reverse trip around the circle.
 
+## Direct products and the fundamental group of the torus
+
+The [direct product](../lib/product.jp) uses `Prod(A, B)`, the
+nondependent pair type. Operations, inverses and their laws act on each
+coordinate. `firstHom` and `secondHom` project out the factors. The
+equivalence `productUniversal` takes a homomorphism into the product to
+its two projections, with `pairHom` as the inverse.
+
+[torusgroup.jp](../lib/torusgroup.jp) proves π₁(T²) ≅ ℤ × ℤ. Project
+a loop along [the splitting of the torus](../lib/torus.jp), then count
+the signed turns in each circle. To invert the map, run the two loops
+of signed turns simultaneously. The round trips show that the two
+integers determine a loop up to a path. This also makes the loop space
+a set, so `loopGroup` applies directly.
+
+```jihoop
+include "../lib/torusgroup.jp"
+
+def route : TorusLoops { concat(concat(lon, origin, lon), origin, sym(lat)) }
+
+theorem location : Path(Lattice, transport(path i => fst(torusGroupPath(i)), route),
+    (Above(suc(suc(zero))), Below(zero))) { refl }
+
+theorem commute : Path(TorusLoops, concat(lon, origin, lat), concat(lat, origin, lon)) {
+    sameWinding(concat(lon, origin, lat), concat(lat, origin, lon), refl)
+}
+```
+
+Run `out/jihoop run examples/torus.jp` to see `(2, -1)` for this route
+and `(0, 0)` for a trip around the boundary of a square.
+[CheckTorusGroup.agda](../tests/CheckTorusGroup.agda) checks the
+isomorphism and transport computation independently.
+
 ## Rings and fields
 
 A [ring](../lib/ring.jp) has an additive abelian group and a

@@ -17,6 +17,7 @@ import hit
 import inductive
 import optimizer
 import rose
+import torusgroup
 
 
 COMPILER = Path(sys.argv[1]).resolve()
@@ -37,6 +38,9 @@ CASES = [
     ("examples/circle.jp", [], 0, "start    true\n1 turn   false\n2 turns  true\n"),
     ("examples/circle.jp", ["off"], 0, "start    false\n1 turn   true\n2 turns  false\n"),
     ("examples/winding.jp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
+    ("examples/torus.jp", [], 0, "east    (1, 0)\nnorth   (0, 1)\nmixed   (2, -1)\nsquare  (0, 0)\n"),
+    ("tests/torusgroup.jp", [], 42, ""),
+    ("tests/torusgroup.jp", ["reverse"], 2, ""),
     ("tests/hit.jp", [], 42, ""),
     ("tests/hit.jp", ["turn"], 2, ""),
     ("examples/grove.jp", [], 0, "before   mixed\nswapped  mixed\npainted  green\n"),
@@ -232,7 +236,7 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
-                        ("algebra", 5), ("nested", 4), ("inductive", 4)):
+                        ("algebra", 6), ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
         for code in proofs:
@@ -300,6 +304,7 @@ if __name__ == "__main__":
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
+        torusgroup.run(root, COMPILER, invoke)
         rose.run(root, COMPILER, invoke)
         inductive.run(root, COMPILER, invoke)
         self_host(root)

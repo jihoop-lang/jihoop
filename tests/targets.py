@@ -89,7 +89,7 @@ def matrix(tmp, opts):
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
         for library, program in (
             ("univalence", "cubical"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
-            ("rose", "rose"), ("inductive", "inductive"),
+            ("torusgroup", "torusgroup"), ("rose", "rose"), ("inductive", "inductive"),
         ):
             invoke(*command, "check", f"lib/{library}.jp")
             sample = tmp / program

@@ -7,6 +7,7 @@ import CheckHit
 import CheckFamilies
 import CheckAlgebra
 import CheckGroupPath
+import CheckTorusGroup
 import CheckRose
 import CheckAckermann
 import CheckInductive

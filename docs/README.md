@@ -36,6 +36,7 @@ Start with the [quick start](../README.md#try-it).
 | [univalence.jp](../examples/univalence.jp) | Transport between two different runtime representations |
 | [circle.jp](../examples/circle.jp) | A double cover that exchanges two values on each turn |
 | [winding.jp](../examples/winding.jp) | Signed counts for four loops in the circle |
+| [torus.jp](../examples/torus.jp) | Two winding numbers from a path of groups |
 | [grove.jp](../examples/grove.jp) | Trees and forests with a size index |
 | [sheets.jp](../examples/sheets.jp) | Transport in an indexed double cover |
 | [orientation.jp](../examples/orientation.jp) | Changing the sign of a winding number along a loop of groups |

@@ -129,7 +129,9 @@ also exercise dependent indices and a square in a moving fiber. See
 check of the main examples.
 
 [Algebra tests](../tests/algebra.py) compare 525 calculations of sums,
-negation, transport and loop parity with Python. [Nested recursion tests](../tests/rose.py)
+negation, transport and loop parity with Python. [Torus tests](../tests/torusgroup.py)
+compare both coordinates of 169 walks with independent signed counts.
+[Nested recursion tests](../tests/rose.py)
 fold 120 generated trees in two ways and check 36 Ackermann values.
 The [group and field proofs](../tests/algebra.jp)
 and [nested proofs](../tests/rose.jp) run on all compiler hosts.

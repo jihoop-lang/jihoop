@@ -148,11 +148,14 @@ The [algebra library](docs/algebra.md) builds groups, rings and fields
 from dependent pairs. [Group univalence](lib/grouppath.jp) identifies
 paths of groups with group isomorphisms. Applying it to
 [π₁(S¹) ≅ ℤ](lib/pi1.jp) gives a path that computes winding numbers.
+The [torus proof](lib/torusgroup.jp) uses a direct product to compute
+both winding numbers in π₁(T²) ≅ ℤ × ℤ.
 The library also implements [𝔽₂](lib/f2.jp) on booleans.
 
 ```sh
 out/jihoop check lib/algebra.jp
 out/jihoop run examples/orientation.jp
+out/jihoop run examples/torus.jp
 out/jihoop run examples/f2.jp
 ```
 
