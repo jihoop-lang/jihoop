@@ -92,7 +92,7 @@ def matrix(tmp, opts):
             ("torusgroup", "torusgroup"), ("topology", "topology"), ("abelianization", "eightgroup"),
             ("settrunc", "settrunc"), ("quotgroup", "quotient"), ("winding", "pathfields"),
             ("image", "firstiso"), ("modtwo", "modtwo"), ("yoneda", "yoneda"),
-            ("rose", "rose"), ("inductive", "inductive"),
+            ("kleisli", "monad"), ("rose", "rose"), ("inductive", "inductive"),
         ):
             invoke(*command, "check", f"lib/{library}.jp")
             sample = tmp / program

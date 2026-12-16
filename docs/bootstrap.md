@@ -135,6 +135,11 @@ using the torus proof directly and via the general product theorem.
 [Yoneda tests](../tests/yoneda.py) enumerate all 256 endomaps of the
 four functions on booleans. They compare the four natural ones and
 their composites with the results of the Yoneda equivalence.
+[Monad tests](../tests/monad.py) compare both ways of grouping all 27
+sequences of three button presses with direct execution. They also
+reject violations of naturality and each unit law. A [separate
+example](../tests/monad_bad.jp) satisfies both unit laws but fails
+associativity.
 [Figure eight tests](../tests/eightgroup.py) compare 156 based loops
 with reduced words and torus degrees. They also run the native stack
 on 1,371 words with and without optimization.
@@ -183,7 +188,8 @@ modules. They cover univalence, the circle, torus, mutual and indexed
 families, group univalence, fundamental groups and products, the
 2-sphere, the free group on two generators, the figure eight as a
 pushout, its universal cover and abelianization, the two-element
-field, the Yoneda lemma and full faithfulness, set truncation,
+field, the Yoneda lemma and full faithfulness, Kleisli composition,
+the Writer monad, set truncation,
 set quotients, the first isomorphism theorem for surjections, signed
 parity, nested recursion and inductive-inductive interpretation.
 

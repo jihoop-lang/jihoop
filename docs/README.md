@@ -16,6 +16,8 @@ Start with the [quick start](../README.md#try-it).
 - [Categories and the Yoneda lemma](yoneda.md) reconstructs a natural
   transformation from its value at the identity and proves that the
   Yoneda embedding is fully faithful.
+- [Monads and Kleisli composition](monad.md) derives the laws of `bind`
+  and builds a Writer monad from any monoid.
 - [The figure eight](eight.md) derives its free fundamental group,
   decides equality of loops and computes the map to the torus.
 - [Set truncation and quotients](quotients.md) explains how recursive
@@ -52,6 +54,7 @@ Start with the [quick start](../README.md#try-it).
 | [orientation.jp](../examples/orientation.jp) | Changing the sign of a winding number along a loop of groups |
 | [f2.jp](../examples/f2.jp) | Addition and multiplication in a checked field |
 | [yoneda.jp](../examples/yoneda.jp) | Reconstructing the states of two lamps for every wiring |
+| [monad.jp](../examples/monad.jp) | Combining lamp commands in order with the Writer monad |
 | [rose.jp](../examples/rose.jp) | Folding a list of child trees at each node |
 | [context.jp](../examples/context.jp) | Interpreting a function whose result type depends on its input |
 | [compiler/main.jp](../compiler/main.jp) | A complete self-hosted program |

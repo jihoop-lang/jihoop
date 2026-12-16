@@ -16,6 +16,7 @@ import eightgroup
 import families
 import hit
 import inductive
+import monad
 import optimizer
 import quotient
 import rose
@@ -78,6 +79,14 @@ CASES = [
      "identity    on   off\nswap        off  on\nboth left   on   on\nboth right  off  off\n"),
     ("tests/yoneda.jp", [], 42, ""),
     ("tests/yoneda.jp", ["odd"], 2, ""),
+    ("examples/monad.jp", [], 0,
+     "start off\nbuttons      lamp  flips\non   flip    off   odd\nflip on      on    odd\n"
+     "flip flip    off   even\non   off     off   even\n"),
+    ("examples/monad.jp", ["on"], 0,
+     "start on\nbuttons      lamp  flips\non   flip    off   odd\nflip on      on    odd\n"
+     "flip flip    on    even\non   off     off   even\n"),
+    ("tests/monad.jp", [], 42, ""),
+    ("tests/monad.jp", ["true"], 2, ""),
     ("examples/rose.jp", [], 0, "true labels  even\nall true     even\n"),
     ("examples/rose.jp", ["x"], 0, "true labels  odd\nall true     even\n"),
     ("tests/rose.jp", [], 42, ""),
@@ -114,6 +123,7 @@ FAILURES = {
     "tests/eight_bad.jp": "refl endpoints differ",
     "tests/algebra_bad.jp": "refl endpoints differ (false != true)",
     "tests/yoneda_bad.jp": "refl endpoints differ",
+    "tests/monad_bad.jp": "refl endpoints differ",
     "tests/cubical_bad.jp": "refl endpoints differ",
     "tests/hit_bad.jp": "constructor boundary mismatch at i0",
     "tests/settrunc_bad.jp": "constructor boundary mismatch at i1",
@@ -264,7 +274,7 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("yoneda", 4), ("eight", 7), ("quotients", 8),
+                        ("algebra", 9), ("yoneda", 4), ("monad", 4), ("eight", 7), ("quotients", 8),
                         ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
@@ -275,13 +285,15 @@ def documentation(tmp):
 
 
 def library_imports(tmp):
-    # The order of imports affects normalization costs. The second
-    # order exceeded the budget before groupLine used liftPathP.
+    # These orders exercise normalization of groupLine and fieldUnits
+    # alongside the categories, presheaves and monads.
     orders = (
         ("algebra", "hit", "topology", "abelianization", "wordstack",
-         "families", "rose", "ackermann", "inductive", "yoneda", "groupcategory"),
+         "families", "rose", "ackermann", "inductive", "yoneda", "groupcategory", "writer", "kleisli"),
         ("abelianization", "ackermann", "topology", "rose", "groupcategory",
-         "families", "algebra", "wordstack", "yoneda", "inductive", "hit"),
+         "families", "algebra", "wordstack", "yoneda", "inductive", "hit", "kleisli", "writer"),
+        ("hit", "yoneda", "groupcategory", "inductive", "topology", "families", "algebra",
+         "wordstack", "writer", "kleisli", "ackermann", "rose", "abelianization"),
     )
     source = tmp / "library.jp"
     lib = Path("lib").resolve()
@@ -351,6 +363,7 @@ if __name__ == "__main__":
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
         yoneda.run(root, COMPILER, invoke)
+        monad.run(root, COMPILER, invoke)
         torusgroup.run(root, COMPILER, invoke)
         eightgroup.run(root, COMPILER, invoke)
         quotient.run(root, COMPILER, invoke)

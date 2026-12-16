@@ -173,6 +173,16 @@ out/jihoop check lib/yoneda.jp
 out/jihoop run examples/yoneda.jp
 ```
 
+The [monad library](docs/monad.md) derives the laws of `bind` and
+constructs the Kleisli category from an endofunctor, its unit and
+multiplication, and the three monad laws. The Writer example records
+lamp commands in order and counts flips modulo two.
+
+```sh
+out/jihoop check lib/kleisli.jp
+out/jihoop run examples/monad.jp
+```
+
 The fundamental group of the [figure eight](docs/eight.md) is the
 free group on two generators. [Gluing two circles](lib/wedge.jp) gives
 the same computation. The map to the torus sends the commutator
