@@ -4,7 +4,8 @@ The development compiler can check terms in a small, experimental
 dependent type theory. A path between types can carry a computation.
 Transport along the path built from boolean negation sends `true` to
 `false`, even though both ends of the path are `Bool`. See
-[Higher inductive types](hit.md) to use that computation on a circle.
+[Higher inductive types](hit.md) to use that computation on a circle
+and [indexed families](families.md) to lift the loop to a double cover.
 
 Build from the checkout with `./dev`. Save the following as
 `docs/flip.jp` and run `out/jihoop check docs/flip.jp`. A successful

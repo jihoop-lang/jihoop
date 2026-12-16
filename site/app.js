@@ -101,7 +101,7 @@ function scrollSource() {
 
 function highlight() {
   const text = editor.value
-  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?<kw>\b(?:include|type|fn|def|theorem|hit|with|path|let|var|const|struct|if|else|match|while|return|comptime|as|break|continue)\b)|(?<num>\b(?:[0-9][\w]*|i64|bool|u8|true|false|null|Bool|Type\d*|i0|i1|refl)\b)|(?<fn>\b\w+(?=\())/g
+  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?<kw>\b(?:include|type|fn|def|theorem|hit|mutual|with|path|let|var|const|struct|if|else|match|while|return|comptime|as|break|continue)\b)|(?<num>\b(?:[0-9][\w]*|i64|bool|u8|true|false|null|Bool|Type\d*|i0|i1|refl)\b)|(?<fn>\b\w+(?=\())/g
   const colors = $('#colors')
   colors.replaceChildren()
   let last = 0

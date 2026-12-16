@@ -11,6 +11,7 @@ import tempfile
 
 import arithmetic
 import cubical
+import families
 import hit
 import optimizer
 
@@ -35,6 +36,12 @@ CASES = [
     ("examples/winding.jp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
     ("tests/hit.jp", [], 42, ""),
     ("tests/hit.jp", ["turn"], 2, ""),
+    ("examples/grove.jp", [], 0, "before   mixed\nswapped  mixed\npainted  green\n"),
+    ("examples/grove.jp", ["green"], 0, "before   green\nswapped  green\npainted  green\n"),
+    ("examples/sheets.jp", [], 0, "start    red\n1 turn   blue\n2 turns  red\n"),
+    ("examples/sheets.jp", ["blue"], 0, "start    blue\n1 turn   red\n2 turns  blue\n"),
+    ("tests/families.jp", [], 42, ""),
+    ("tests/families.jp", ["turn"], 2, ""),
     ("tests/branches.jp", [], 42, ""),
     ("tests/context.jp", [], 42, ""),
     ("tests/callback.jp", [], 42, ""),
@@ -60,6 +67,7 @@ FAILURES = {
     "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
     "tests/cubical_bad.jp": "refl endpoints differ",
     "tests/hit_bad.jp": "constructor boundary mismatch at i0",
+    "tests/families_bad.jp": "Vec(Bool, zero) != Vec(Bool, suc(zero))",
 }
 INVALID = [
     ("fn f(b: bool) -> u8 { if b { 0 } else { 256 } }\nfn main() {}", "expected u8, found i64"),
@@ -208,7 +216,9 @@ def documentation(tmp):
     assert len(proofs) == 2
     higher = snippets("docs/hit.md")
     assert len(higher) == 4
-    for code in proofs + higher:
+    indexed = snippets("docs/families.md")
+    assert len(indexed) == 4
+    for code in proofs + higher + indexed:
         source.write_text(code)
         invoke(COMPILER, "check", source)
     print("README sample, language guide programs and cubical proofs passed")
@@ -271,5 +281,6 @@ if __name__ == "__main__":
         negative(root)
         cubical.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
+        families.run(root, COMPILER, invoke)
         self_host(root)
         optimizer.optimize(root, COMPILER, invoke, CASES)

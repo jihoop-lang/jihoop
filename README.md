@@ -132,6 +132,18 @@ out/jihoop run examples/circle.jp
 out/jihoop run examples/winding.jp
 ```
 
+[Mutual and indexed families](docs/families.md) let constructors choose
+their result indices and recurse across types. The [tree and forest
+example](lib/grove.jp) tracks sizes through an exchange path. The
+[double cover](lib/sheets.jp) proves an equivalence between a family
+indexed by the circle and the family built from boolean negation.
+
+```sh
+out/jihoop check lib/families.jp
+out/jihoop run examples/grove.jp
+out/jihoop run examples/sheets.jp
+```
+
 ## Optimized builds
 
 Use `-O3` for all three targets. On x86-64 Linux,

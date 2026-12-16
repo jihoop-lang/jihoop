@@ -1,11 +1,11 @@
-// Check methods in declaration order, even when the user writes them
+// Check methods in dependency order, even when the user writes them
 // in a different order. This makes the earlier methods available for
 // checking all faces of a higher constructor.
 struct HitMatch {
     subject: *Judgment
     result: *Term
-    motive: *Term
-    dependent: bool
+    motives: *Term
+    specialize: bool
     cases: *Term
 }
 
@@ -35,9 +35,9 @@ fn check_method_faces(k: *Kernel, m: *HitMatch, vars: *PatternVar, cell: *Term, 
     while p != null && p.variable.kind == K_DIM {
         let i = p.variable
         k.site = i.name
-        let left = hit_elim(k, k_sub(k, cell, i, k.low), m.cases, m.motive, vars)
+        let left = hit_elim(k, k_sub(k, cell, i, k.low), m.cases, m.motives, vars)
         require_same(k, i.name, k_sub(k, body, i, k.low), left, "constructor boundary mismatch at i0")
-        let right = hit_elim(k, k_sub(k, cell, i, k.high), m.cases, m.motive, vars)
+        let right = hit_elim(k, k_sub(k, cell, i, k.high), m.cases, m.motives, vars)
         require_same(k, i.name, k_sub(k, body, i, k.high), right, "constructor boundary mismatch at i1")
         p = p.next
     }
@@ -46,17 +46,18 @@ fn check_method_faces(k: *Kernel, m: *HitMatch, vars: *PatternVar, cell: *Term, 
 fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
     let k = q.k
     let saved = q.locals
-    var ctor = cell_instance(k, cell, m.subject.ty)
+    var ctor = at_parameters(k, cell.checked, m.subject.ty)
     var vars: *PatternVar = null
     var name = arm.b
     var ih = arm.c
     var input_field = cell.inputs
     while input_field != null {
         if name == null { error(arm.name, "missing constructor field in pattern") }
-        vars = pattern_var(q, vars, name.name, ctor.ty.b)
+        let dom = ctor.ty.b
+        vars = pattern_var(q, vars, name.name, dom)
         ctor = apply_checked(k, ctor, vars.variable)
         if input_field.recursive {
-            if m.motive == null { error(arm.name, "recursive elimination requires an expected result type") }
+            if m.motives == null { error(arm.name, "recursive elimination requires an expected result type") }
             var binder: *Token = null
             if arm.c != null {
                 if ih == null { error(arm.name, "missing induction hypothesis") }
@@ -64,7 +65,7 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
                 ih = ih.next
             }
             let rec = vars
-            vars = pattern_var(q, vars, binder, k_app(k, m.motive, rec.variable))
+            vars = pattern_var(q, vars, binder, k_app(k, motive_at(k, m.motives, dom), rec.variable))
             rec.hypothesis = vars.variable
         }
         name = name.next
@@ -82,10 +83,8 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
     }
     if name != null { error(name.name, "too many constructor pattern arguments") }
     var wanted = m.result
-    if m.dependent {
-        wanted = k_app(k, m.motive, value)
-        restrict_locals(q, m.subject.val, value)
-    }
+    if m.motives != null { wanted = k_app(k, motive_at(k, m.motives, ty), value) }
+    if m.specialize { specialize_method(q, m.subject, ty, value) }
     let body = check_expr(q, arm.a, wanted)
     q.locals = saved
     if m.result == null {
@@ -95,7 +94,7 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
             p = p.next
         }
         m.result = body.ty
-        m.motive = k_lambda(k, k_var(k, null, false), body.ty)
+        m.motives = constant_motives(k, cell.symbol.higher.group, body.ty)
     }
     check_method_faces(k, m, vars, value, body.val)
     var method = body.val
@@ -109,13 +108,15 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
 fn check_hit_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term) -> *Judgment {
     let k = q.k
     if s.c != null { error(s.site, "if requires Bool") }
-    let h = subject.ty.symbol.higher
-    if h.active { error(s.site, "cannot match a higher inductive type under construction") }
-    let arms = alloc(k.mem, h.count * size_of(*Syntax)) as **Syntax
+    let group = subject.ty.symbol.higher.group
+    if group.active { error(s.site, "cannot match a higher inductive type under construction") }
+    let arms = alloc(k.mem, group.constructors * size_of(*Syntax)) as **Syntax
     var arm = s.b
     while arm != null {
         let g = lookup(q.compiler, arm.name.text)
-        if g == null || g.higher != h || g.cell == null { report(arm.name, "unexpected constructor ", arm.name.text) }
+        if g == null || g.cell == null || g.higher.group != group {
+            report(arm.name, "unexpected constructor ", arm.name.text)
+        }
         let n = g.cell.index
         if arms[n] != null { report(arm.name, "duplicate pattern for ", arm.name.text) }
         arms[n] = arm
@@ -124,17 +125,25 @@ fn check_hit_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term) -> 
     let m = alloc(k.mem, size_of(HitMatch)) as *HitMatch
     m.subject = subject
     m.result = wanted
-    m.motive = case_motive(q, s.site, subject.val, wanted)
-    m.dependent = m.motive != null
-    if !m.dependent && wanted != null { m.motive = k_lambda(k, k_var(k, null, false), wanted) }
-    var cell = h.first
+    if s.motives != null {
+        m.motives = explicit_motives(q, s.site, s.motives, subject.ty)
+        m.result = k_app(k, motive_at(k, m.motives, subject.ty), subject.val)
+    } else if wanted != null {
+        let f = inferred_motive(q, s.site, subject, wanted)
+        if f == null { m.motives = constant_motives(k, group, wanted) }
+        else {
+            m.motives = k_named(k, K_MOTIVE, subject.ty.symbol, f, null)
+            m.specialize = true
+        }
+    }
+    var cell = group.methods
     while cell != null {
         let a = arms[cell.index]
         if a == null { report(s.site, "non-exhaustive higher inductive match, missing ", cell.symbol.name) }
         check_method(q, m, cell, a)
-        cell = cell.next
+        cell = cell.next_method
     }
     if m.result == null { error(s.site, "empty elimination requires an expected result type") }
     k.site = s.site
-    return judgment(k, hit_elim(k, subject.val, m.cases, m.motive, null), m.result)
+    return judgment(k, hit_elim(k, subject.val, m.cases, m.motives, null), m.result)
 }

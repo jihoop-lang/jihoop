@@ -1,12 +1,27 @@
-// A higher inductive declaration describes one small type family. Its
-// parameters are explicit leading arguments of every constructor. A cell
-// returns the family itself or an iterated path in that same instance.
+// Members of a simultaneous induction share one parameter telescope and
+// one ordered list of methods. Each has its own index telescope and cells.
+// A single declaration is a group with one member.
+struct HitGroup {
+    first: *Higher
+    last: *Higher
+    members: i64
+    constructors: i64
+    active: bool
+    methods: *Cell
+    last_method: *Cell
+}
+
 struct Higher {
     symbol: *Global
+    group: *HitGroup
+    next: *Higher
     params: *Syntax
+    sort: *Syntax
+    parameters: *CellInput
+    indices: *CellInput
+    independent_indices: bool
+    self: *Term
     first: *Cell
-    count: i64
-    active: bool
     discrete: bool
     checked: *Judgment
 }
@@ -16,6 +31,8 @@ struct Cell {
     fields: *Syntax
     result: *Syntax
     index: i64
+    active: bool
+    next_method: *Cell
     correct_faces: bool
     inputs: *CellInput
     checked: *Judgment
@@ -29,13 +46,20 @@ struct CellInput {
     next: *CellInput
 }
 
-fn higher_signature(c: *Compiler, g: *Global) {
+fn higher_signature(c: *Compiler, g: *Global, mutual: *HitGroup) {
     if cubical_keyword(g.token) { report(g.token, "reserved cubical name ", g.name) }
     let h = alloc(c.mem, size_of(Higher)) as *Higher
     g.higher = h
     h.symbol = g
+    var group = mutual
+    if group == null { group = alloc(c.mem, size_of(HitGroup)) as *HitGroup }
+    h.group = group
+    if group.first == null { group.first = h } else { group.last.next = h }
+    group.last = h
+    group.members += 1
+    if group.members > 128 { error(g.token, "too many mutual higher inductive types") }
     if eat(c, "(") { h.params = pure_args(c, ")", true) }
-    if eat(c, ":") { expect(c, "Type") }
+    if eat(c, ":") { h.sort = pure_expr(c, 1) }
     expect(c, "{")
     var last: *Cell = null
     while !eat(c, "}") {
@@ -46,9 +70,9 @@ fn higher_signature(c: *Compiler, g: *Global) {
         entry.higher = h
         entry.cell = cell
         cell.symbol = entry
-        cell.index = h.count
-        h.count += 1
-        if h.count > 128 { error(name, "too many higher inductive constructors") }
+        cell.index = group.constructors
+        group.constructors += 1
+        if group.constructors > 128 { error(name, "too many higher inductive constructors") }
         if eat(c, "(") { cell.fields = pure_args(c, ")", true) }
         if !eat(c, ":") { expect(c, "->") }
         cell.result = pure_expr(c, 1)
@@ -60,11 +84,25 @@ fn higher_signature(c: *Compiler, g: *Global) {
 
 // Accept direct recursive fields only. Look through normalized types,
 // including the arguments of other type families and both sides of Pi.
-fn mentions_higher(k: *Kernel, t: *Term, h: *Higher) -> bool {
+fn in_group(t: *Term, group: *HitGroup) -> bool {
+    return t.symbol != null && t.symbol.higher != null && t.symbol.higher.group == group
+}
+
+fn mentions_higher(k: *Kernel, t: *Term, group: *HitGroup) -> bool {
     if t == null { return false }
     spend(k)
-    if t.symbol != null && t.symbol.higher == h { return true }
-    return mentions_higher(k, t.a, h) || mentions_higher(k, t.b, h) || mentions_higher(k, t.c, h)
+    if in_group(t, group) { return true }
+    return mentions_higher(k, t.a, group) || mentions_higher(k, t.b, group) || mentions_higher(k, t.c, group)
+}
+
+fn check_dependencies(k: *Kernel, name: *Token, ty: *Term, inputs: *CellInput) {
+    var prior = inputs
+    while prior != null {
+        if prior.recursive && k_free(k, ty, prior.variable) {
+            error(name, "a field or index cannot depend on a recursive field")
+        }
+        prior = prior.next
+    }
 }
 
 fn cell_inputs(q: *Logic, params: *Syntax, self: *Term) -> *CellInput {
@@ -78,17 +116,18 @@ fn cell_inputs(q: *Logic, params: *Syntax, self: *Term) -> *CellInput {
         a.ty = dom.val
         if self != null {
             if dom.ty.n != 0 { error(p.name, "constructor fields must be small types") }
-            a.recursive = k_same(q.k, dom.val, self)
-            if !a.recursive && mentions_higher(q.k, dom.val, self.symbol.higher) {
+            let group = self.symbol.higher.group
+            let entry = lookup(q.compiler, p.name.text)
+            if entry != null && entry.higher != null && entry.higher.group == group &&
+                (entry.cell == null || entry.cell.index < q.cell.index) {
+                report(p.name, "duplicate cubical parameter ", p.name.text)
+            }
+            a.recursive = dom.val.kind == K_HIT && in_group(dom.val, group) &&
+                k_same(q.k, dom.val.a, self.a) && !mentions_higher(q.k, dom.val.b, group)
+            if !a.recursive && mentions_higher(q.k, dom.val, group) {
                 error(p.name, "only direct recursive fields at the declared parameters are allowed")
             }
-            var prior = first
-            while prior != null {
-                if prior.recursive && k_free(q.k, dom.val, prior.variable) {
-                    error(p.name, "a field cannot depend on a recursive field")
-                }
-                prior = prior.next
-            }
+            check_dependencies(q.k, p.name, dom.val, first)
         }
         a.variable = new_local(q, p.name, dom.val)
         if last == null { first = a } else { last.next = a }
@@ -112,8 +151,8 @@ fn abstract_inputs(k: *Kernel, xs: *CellInput, body: *Judgment) -> *Judgment {
 }
 
 // Every generating face must have a computable image under induction.
-// Earlier cells, recursive inputs, and homogeneous boxes built from them
-// all have such images. Arbitrary neutral terms need not have one.
+// Check earlier cells and recursive inputs under homogeneous boxes and
+// index coercions. Arbitrary neutral terms may lack such an image.
 fn check_cell_face(k: *Kernel, cell: *Cell, self: *Term, t: *Term) {
     spend(k)
     if t.kind == K_VAR {
@@ -123,7 +162,12 @@ fn check_cell_face(k: *Kernel, cell: *Cell, self: *Term, t: *Term) {
             arg = arg.next
         }
     }
-    if t.kind == K_HBOX && k_same(k, t.a, self) {
+    if t.kind == K_ICOE && in_group(t.a.a, self.symbol.higher.group) && k_same(k, t.a.a.a, self.a) {
+        cell.correct_faces = true
+        check_cell_face(k, cell, self, t.b)
+        return
+    }
+    if t.kind == K_HBOX && in_group(t.a, self.symbol.higher.group) && k_same(k, t.a.a, self.a) {
         cell.correct_faces = true
         check_cell_face(k, cell, self, t.b)
         var side = t.c
@@ -135,7 +179,8 @@ fn check_cell_face(k: *Kernel, cell: *Cell, self: *Term, t: *Term) {
     }
     var head = t
     while head.kind == K_AT { head = head.a }
-    if head.kind != K_CELL || !k_same(k, head.a, self) || head.symbol.cell.index >= cell.index {
+    if head.kind != K_CELL || !in_group(head, self.symbol.higher.group) ||
+        !k_same(k, head.a.a, self.a) || head.symbol.cell.checked == null {
         error(cell.symbol.token, "a cell boundary must use earlier constructors or recursive inputs")
     }
     var field = head.b
@@ -168,7 +213,13 @@ fn check_cell(q: *Logic, cell: *Cell, self: *Term, params: *CellInput) {
         term = k_at(k, term, i, ty)
         ty = k_sub(k, ty.a, ty.x, i)
     }
-    require_same(k, cell.result.site, ty, self, "constructor must end in the declared higher inductive type")
+    if ty.kind != K_HIT || ty.symbol != self.symbol || !k_same(k, ty.a, self.a) {
+        error(cell.result.site, "constructor must end in the declared higher inductive type at its parameters")
+    }
+    if mentions_higher(k, ty.b, self.symbol.higher.group) {
+        error(cell.result.site, "a result index cannot mention its higher inductive group")
+    }
+    check_dependencies(k, cell.result.site, ty.b, cell.inputs)
     var at = term
     while at.kind == K_AT {
         check_cell_face(k, cell, self, k_sub(k, term, at.b, k.low))
@@ -185,7 +236,7 @@ fn check_cell(q: *Logic, cell: *Cell, self: *Term, params: *CellInput) {
 // the entire declaration. In particular a single point with a loop is
 // never treated as a singleton.
 fn discrete_higher(h: *Higher) -> bool {
-    if h.params != null { return false }
+    if h.params != null || h.indices != null { return false }
     var cell = h.first
     while cell != null {
         var arg = cell.inputs
@@ -202,31 +253,128 @@ fn discrete_higher(h: *Higher) -> bool {
     return true
 }
 
-fn check_higher(q: *Logic, g: *Global) -> *Judgment {
-    let h = g.higher
-    if h.active { report(g.token, "cyclic or forward higher inductive reference to ", g.name) }
-    if h.checked == null {
-        h.active = true
-        let saved = q.locals
-        q.locals = null
-        let params = cell_inputs(q, h.params, null)
-        let self = k_named(q.k, K_HIT, h.symbol, cell_spine(q.k, params), null)
-        let ty = judgment(q.k, self, universe(q.k, 0))
-        h.checked = abstract_inputs(q.k, params, ty)
-        // Only this local scope sees the type and earlier cells while
-        // the declaration is open. Checking another global clears it.
-        if assumption(q, h.symbol.token) != null { error(h.symbol.token, "a parameter shadows its type") }
-        assume(q, h.symbol.token, h.checked)
+// Check headers before making any member available. Parameters are
+// uniform in recursive calls. Indices are arguments of the type former
+// only, and may be different at each recursive field and each result.
+fn check_header(q: *Logic, h: *Higher) -> *Term {
+    let k = q.k
+    h.parameters = cell_inputs(q, h.params, null)
+    var param = h.parameters
+    while param != null {
+        let name = param.variable.name
+        let entry = lookup(q.compiler, name.text)
+        if entry != null && entry.higher != null && entry.higher.group == h.group {
+            error(name, "a parameter shadows a mutual type or constructor")
+        }
+        param = param.next
+    }
+    let params = cell_spine(k, h.parameters)
+    h.self = k_named(k, K_HIT, h.symbol, params, null)
+    var s = h.sort
+    var last: *CellInput = null
+    while s != null && s.kind == S_PI {
+        if s.name != null && assumption(q, s.name) != null {
+            report(s.name, "duplicate higher inductive index ", s.name.text)
+        }
+        let dom = pure_type(q, s.b)
+        if dom.ty.n != 0 { error(s.b.site, "higher inductive indices must have small types") }
+        let a = alloc(k.mem, size_of(CellInput)) as *CellInput
+        a.ty = dom.val
+        a.variable = new_local(q, s.name, dom.val)
+        if last == null { h.indices = a } else { last.next = a }
+        last = a
+        s = s.a
+    }
+    if s != null && (s.kind != S_NAME || !spelled(s.site, "Type")) {
+        error(s.site, "a higher inductive family must end in Type")
+    }
+    // Decide from the declaration, so specializing a parameter never
+    // changes the rule used for transport. Later indices may depend on
+    // earlier ones even when none of them depend on the parameters.
+    h.independent_indices = h.indices != null
+    var index = h.indices
+    while index != null && h.independent_indices {
+        param = h.parameters
+        while param != null {
+            if k_free(k, index.ty, param.variable) { h.independent_indices = false }
+            param = param.next
+        }
+        index = index.next
+    }
+    let sort = universe(k, 0)
+    var applied = h.self
+    if h.indices != null { applied = k_named(k, K_HIT, h.symbol, params, cell_spine(k, h.indices)) }
+    let family = abstract_inputs(k, h.indices, judgment(k, applied, sort))
+    h.checked = abstract_inputs(k, h.parameters, family)
+    if h.group.members == 1 { return null }
+    return abstract_inputs(k, h.parameters, judgment(k, sort, universe(k, 1))).ty
+}
+
+// Visit dependencies before their user. Two paths on different members
+// may each mention a point from the other member. Only an actual cycle
+// between constructor signatures makes this ordering impossible.
+fn visit_cell(parent: *Logic, cell: *Cell) {
+    if cell.checked != null { return }
+    if cell.active { report(cell.symbol.token, "cyclic or forward higher inductive reference to ", cell.symbol.name) }
+    let h = cell.symbol.higher
+    let group = h.group
+    cell.active = true
+    let q = global_scope(parent)
+    q.cell = cell
+    var p = h.parameters
+    while p != null {
+        assume(q, p.variable.name, judgment(q.k, p.variable, p.ty))
+        p = p.next
+    }
+    check_cell(q, cell, h.self, h.parameters)
+    cell.active = false
+    if group.methods == null { group.methods = cell } else { group.last_method.next_method = cell }
+    group.last_method = cell
+}
+
+fn check_group(q: *Logic, group: *HitGroup) {
+    group.active = true
+    var h = group.first
+    var signature: *Term = null
+    while h != null {
+        let params = check_header(global_scope(q), h)
+        if signature != null {
+            require_same(q.k, h.symbol.token, params, signature, "mutual types must share their parameters")
+        }
+        signature = params
+        h = h.next
+    }
+    var discrete = true
+    h = group.first
+    while h != null {
         var cell = h.first
         while cell != null {
-            if assumption(q, cell.symbol.token) != null { error(cell.symbol.token, "a parameter shadows a constructor") }
-            check_cell(q, cell, self, params)
-            assume(q, cell.symbol.token, cell.checked)
+            visit_cell(q, cell)
             cell = cell.next
         }
-        h.discrete = discrete_higher(h)
-        q.locals = saved
-        h.active = false
+        if !discrete_higher(h) { discrete = false }
+        h = h.next
+    }
+    h = group.first
+    while h != null {
+        h.discrete = discrete
+        h = h.next
+    }
+    group.active = false
+}
+
+fn check_higher(q: *Logic, g: *Global) -> *Judgment {
+    let h = g.higher
+    if h.group.active {
+        // Access within a group is local to a constructor signature.
+        // Keep the earlier-constructor rule for standalone declarations.
+        if q.cell == null || q.cell.symbol.higher.group != h.group ||
+            (g.cell != null && h.group.members == 1 && g.cell.checked == null) {
+            report(g.token, "cyclic or forward higher inductive reference to ", g.name)
+        }
+        if g.cell != null { visit_cell(q, g.cell) }
+    } else if h.checked == null {
+        check_group(q, h.group)
     }
     if g.cell != null { return g.cell.checked }
     return h.checked

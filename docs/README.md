@@ -8,6 +8,8 @@ Start with the [quick start](../README.md#try-it).
   equivalences, computational univalence and the boundary with native code.
 - [Higher inductive types](hit.md) covers cells, induction, winding numbers,
   and the equivalence between a torus and a pair of circles.
+- [Mutual and indexed families](families.md) covers simultaneous induction,
+  length-indexed vectors, the double cover and indexed identity types.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.

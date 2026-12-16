@@ -121,6 +121,13 @@ numbers with 126 independent signed counts. See the optional
 [Cubical Agda check](hit.md#independent-check) for the mathematical
 argument.
 
+[Family tests](../tests/families.py) generate mutually recursive groups
+of up to 16 types and compare 120 transports of labels and indices with
+independent signed counts. The [family proofs](../tests/families.jp)
+also exercise dependent indices and a square in a moving fiber. See
+[the Agda translation](families.md#independent-check) for a separate
+check of the main examples.
+
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.

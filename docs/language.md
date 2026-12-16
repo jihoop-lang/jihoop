@@ -31,8 +31,8 @@ the exit status. A `main` without a result type exits with zero.
 
 The rules below apply to ordinary `fn`, `const`, `type` and `struct`
 declarations. In the development compiler, [cubical declarations](cubical.md)
-use `def`, `theorem` and [`hit`](hit.md) in the same files, with a separate
-type checker.
+use `def`, `theorem`, [`hit`](hit.md) and [`mutual` blocks](families.md)
+in the same files, with a separate type checker.
 
 - Identifiers use ASCII letters, digits and underscores, starting with a
   letter or underscore. Line comments start with `//`. Block comments use

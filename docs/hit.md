@@ -4,6 +4,8 @@ A `hit` declaration can introduce points, paths between points, squares
 between paths, and cells of higher dimension. Use ordinary cubical
 `match` to define functions on these constructors. The checker verifies
 that their cases agree on every face.
+For families with varying indices or several types that recurse into
+each other, see [Mutual and indexed families](families.md).
 
 Build from this checkout with `./dev`. The following commands check the
 library and run two programs.
@@ -152,14 +154,16 @@ of a span.
 - Declarations live in `Type`. Constructor fields are small. Each
   constructor returns the declared family at its original parameters,
   possibly under nested `Path` and `PathP` types. Fields may depend on
-  earlier nonrecursive fields. Recursive fields must have the family
-  itself as their type. Nested, mutual and indexed recursion are outside
-  this fragment. The checker accepts up to 128 constructors per declaration.
-- A boundary can use earlier constructors, recursive inputs and
-  homogeneous compositions of such terms. All constructors require a
-  method, including the paths. Method order is arbitrary. Bind each
+  earlier nonrecursive fields. A direct recursive field can use the
+  family or a member of its [mutual block](families.md) at new indices.
+  The checker accepts up to 128 constructors per group.
+- A boundary can use earlier constructors, recursive inputs, formal
+  index coercions and homogeneous compositions of such terms. In a
+  mutual block the checker orders constructors by dependency. All
+  constructors require a method, including the paths. Method order is arbitrary. Bind each
   field, then one dimension per path layer. Use `_` for unused binders.
-  An empty match or a recursive first method needs an expected result type.
+  An empty match or a recursive first method needs an expected result
+  type or a `return` clause.
 - [Elimination](../compiler/cubical/eliminate.jp) computes on open cells
   and on homogeneous boxes. To eliminate a box, it maps the base and
   sides, then composes in the motive along the original filler.
