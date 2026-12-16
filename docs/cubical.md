@@ -3,7 +3,8 @@
 The development compiler can check terms in a small, experimental
 dependent type theory. A path between types can carry a computation.
 Transport along the path built from boolean negation sends `true` to
-`false`, even though both ends of the path are `Bool`.
+`false`, even though both ends of the path are `Bool`. See
+[Higher inductive types](hit.md) to use that computation on a circle.
 
 Build from the checkout with `./dev`. Save the following as
 `docs/flip.jp` and run `out/jihoop check docs/flip.jp`. A successful
@@ -111,7 +112,8 @@ expression optionally preceded by immutable `let` bindings. Annotations
 on local bindings are optional. Boolean `if` and exhaustive `match`
 support finite elimination. To prove a result that depends on the value
 being matched, match a variable before introducing further arguments
-whose types depend on it.
+whose types depend on it. A [`hit` declaration](hit.md) also supports
+induction with hypotheses for direct recursive fields.
 
 Bracketed parameters can be inferred from the type of the first ordinary
 argument. This works for exposed types and the endpoints of paths. Use
@@ -200,8 +202,8 @@ cp tests/CheckUa.agda out/agda/
 - Names for runtime functions, constants, pointers, raw memory, layout
   queries, system calls and `comptime` are unavailable inside logical
   terms. The logical fragment permits booleans and nongeneric, payload-free
-  sums with up to 128 constructors. No general recursion or user-defined
-  inductive families are supported.
+  sums with up to 128 constructors, along with user-defined higher
+  inductive types. General recursive calls remain unavailable.
 - The runtime can call a `def` whose arguments and result are finite
   data. Wrap a polymorphic or higher-order operation in a concrete
   definition first. A `theorem` has no callable runtime entry. Its

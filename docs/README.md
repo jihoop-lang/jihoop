@@ -6,6 +6,8 @@ Start with the [quick start](../README.md#try-it).
   compile-time execution and specialization.
 - [Cubical programs and proofs](cubical.md) covers dependent types, paths,
   equivalences, computational univalence and the boundary with native code.
+- [Higher inductive types](hit.md) covers cells, induction, winding numbers,
+  and the equivalence between a torus and a pair of circles.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
@@ -24,4 +26,6 @@ Start with the [quick start](../README.md#try-it).
 | [fibonacci.jp](../examples/fibonacci.jp) | Recursion in a constant initializer |
 | [option.jp](../examples/option.jp) | Typed pipelines and compile-time callbacks |
 | [univalence.jp](../examples/univalence.jp) | Transport between two different runtime representations |
+| [circle.jp](../examples/circle.jp) | A double cover that exchanges two values on each turn |
+| [winding.jp](../examples/winding.jp) | Signed counts for four loops in the circle |
 | [compiler/main.jp](../compiler/main.jp) | A complete self-hosted program |

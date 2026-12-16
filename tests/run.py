@@ -11,6 +11,7 @@ import tempfile
 
 import arithmetic
 import cubical
+import hit
 import optimizer
 
 
@@ -29,6 +30,11 @@ CASES = [
     ("examples/univalence.jp", [], 0, "Off\nfalse\n"),
     ("examples/univalence.jp", ["on"], 0, "On\ntrue\n"),
     ("tests/cubical.jp", [], 42, ""),
+    ("examples/circle.jp", [], 0, "start    true\n1 turn   false\n2 turns  true\n"),
+    ("examples/circle.jp", ["off"], 0, "start    false\n1 turn   true\n2 turns  false\n"),
+    ("examples/winding.jp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
+    ("tests/hit.jp", [], 42, ""),
+    ("tests/hit.jp", ["turn"], 2, ""),
     ("tests/branches.jp", [], 42, ""),
     ("tests/context.jp", [], 42, ""),
     ("tests/callback.jp", [], 42, ""),
@@ -53,6 +59,7 @@ FAILURES = {
     "tests/comptime_depth.jp": "comptime call depth exceeded",
     "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
     "tests/cubical_bad.jp": "refl endpoints differ",
+    "tests/hit_bad.jp": "constructor boundary mismatch at i0",
 }
 INVALID = [
     ("fn f(b: bool) -> u8 { if b { 0 } else { 256 } }\nfn main() {}", "expected u8, found i64"),
@@ -199,7 +206,9 @@ def documentation(tmp):
         invoke(COMPILER, "run", source, output=f"{result}\n")
     proofs = snippets("docs/cubical.md")
     assert len(proofs) == 2
-    for code in proofs:
+    higher = snippets("docs/hit.md")
+    assert len(higher) == 4
+    for code in proofs + higher:
         source.write_text(code)
         invoke(COMPILER, "check", source)
     print("README sample, language guide programs and cubical proofs passed")
@@ -261,5 +270,6 @@ if __name__ == "__main__":
         print(f"{len(expected.splitlines()) // 2} integer results agree at compile time and runtime with Python")
         negative(root)
         cubical.run(root, COMPILER, invoke)
+        hit.run(root, COMPILER, invoke)
         self_host(root)
         optimizer.optimize(root, COMPILER, invoke, CASES)

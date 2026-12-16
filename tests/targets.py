@@ -87,10 +87,11 @@ def matrix(tmp, opts):
             invoke(*runner(host), first, "build", "compiler/main.jp", "-o", second)
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
-        invoke(*command, "check", "lib/univalence.jp")
-        sample = tmp / "univalence"
-        invoke(*command, "build", *opts, "tests/cubical.jp", "-o", sample)
-        invoke(*runner(host), sample, status=42)
+        for library, program in (("univalence", "cubical"), ("hit", "hit")):
+            invoke(*command, "check", f"lib/{library}.jp")
+            sample = tmp / program
+            invoke(*command, "build", *opts, f"tests/{program}.jp", "-o", sample)
+            invoke(*runner(host), sample, status=42)
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"
         for target in (host, *(t for t in TARGETS if t != host)):

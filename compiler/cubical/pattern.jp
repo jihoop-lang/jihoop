@@ -1,0 +1,140 @@
+// Check methods in declaration order, even when the user writes them
+// in a different order. This makes the earlier methods available for
+// checking all faces of a higher constructor.
+struct HitMatch {
+    subject: *Judgment
+    result: *Term
+    motive: *Term
+    dependent: bool
+    cases: *Term
+}
+
+struct PatternVar {
+    variable: *Term
+    hypothesis: *Term
+    next: *PatternVar
+}
+
+fn pattern_var(q: *Logic, vars: *PatternVar, name: *Token, ty: *Term) -> *PatternVar {
+    if name != null && !spelled(name, "_") {
+        var v = vars
+        while v != null {
+            let prior = v.variable.name
+            if prior != null && equal(name.text, prior.text) { report(name, "duplicate pattern variable ", name.text) }
+            v = v.next
+        }
+    }
+    let p = alloc(q.k.mem, size_of(PatternVar)) as *PatternVar
+    p.variable = new_local(q, name, ty)
+    p.next = vars
+    return p
+}
+
+fn check_method_faces(k: *Kernel, m: *HitMatch, vars: *PatternVar, cell: *Term, body: *Term) {
+    var p = vars
+    while p != null && p.variable.kind == K_DIM {
+        let i = p.variable
+        k.site = i.name
+        let left = hit_elim(k, k_sub(k, cell, i, k.low), m.cases, m.motive, vars)
+        require_same(k, i.name, k_sub(k, body, i, k.low), left, "constructor boundary mismatch at i0")
+        let right = hit_elim(k, k_sub(k, cell, i, k.high), m.cases, m.motive, vars)
+        require_same(k, i.name, k_sub(k, body, i, k.high), right, "constructor boundary mismatch at i1")
+        p = p.next
+    }
+}
+
+fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
+    let k = q.k
+    let saved = q.locals
+    var ctor = cell_instance(k, cell, m.subject.ty)
+    var vars: *PatternVar = null
+    var name = arm.b
+    var ih = arm.c
+    var input_field = cell.inputs
+    while input_field != null {
+        if name == null { error(arm.name, "missing constructor field in pattern") }
+        vars = pattern_var(q, vars, name.name, ctor.ty.b)
+        ctor = apply_checked(k, ctor, vars.variable)
+        if input_field.recursive {
+            if m.motive == null { error(arm.name, "recursive elimination requires an expected result type") }
+            var binder: *Token = null
+            if arm.c != null {
+                if ih == null { error(arm.name, "missing induction hypothesis") }
+                binder = ih.name
+                ih = ih.next
+            }
+            let rec = vars
+            vars = pattern_var(q, vars, binder, k_app(k, m.motive, rec.variable))
+            rec.hypothesis = vars.variable
+        }
+        name = name.next
+        input_field = input_field.next
+    }
+    if ih != null { error(ih.name, "unexpected induction hypothesis") }
+    var value = ctor.val
+    var ty = ctor.ty
+    while ty.kind == K_PATH {
+        if name == null { error(arm.name, "missing dimension in constructor pattern") }
+        vars = pattern_var(q, vars, name.name, null)
+        value = k_at(k, value, vars.variable, ty)
+        ty = k_sub(k, ty.a, ty.x, vars.variable)
+        name = name.next
+    }
+    if name != null { error(name.name, "too many constructor pattern arguments") }
+    var wanted = m.result
+    if m.dependent {
+        wanted = k_app(k, m.motive, value)
+        restrict_locals(q, m.subject.val, value)
+    }
+    let body = check_expr(q, arm.a, wanted)
+    q.locals = saved
+    if m.result == null {
+        var p = vars
+        while p != null {
+            if k_free(k, body.ty, p.variable) { error(arm.name, "match result depends on a pattern variable") }
+            p = p.next
+        }
+        m.result = body.ty
+        m.motive = k_lambda(k, k_var(k, null, false), body.ty)
+    }
+    check_method_faces(k, m, vars, value, body.val)
+    var method = body.val
+    while vars != null {
+        method = k_bind(k, K_METHOD, vars.variable, method, null, null)
+        vars = vars.next
+    }
+    m.cases = k_named(k, K_CLAUSE, cell.symbol, method, m.cases)
+}
+
+fn check_hit_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term) -> *Judgment {
+    let k = q.k
+    if s.c != null { error(s.site, "if requires Bool") }
+    let h = subject.ty.symbol.higher
+    if h.active { error(s.site, "cannot match a higher inductive type under construction") }
+    let arms = alloc(k.mem, h.count * size_of(*Syntax)) as **Syntax
+    var arm = s.b
+    while arm != null {
+        let g = lookup(q.compiler, arm.name.text)
+        if g == null || g.higher != h || g.cell == null { report(arm.name, "unexpected constructor ", arm.name.text) }
+        let n = g.cell.index
+        if arms[n] != null { report(arm.name, "duplicate pattern for ", arm.name.text) }
+        arms[n] = arm
+        arm = arm.next
+    }
+    let m = alloc(k.mem, size_of(HitMatch)) as *HitMatch
+    m.subject = subject
+    m.result = wanted
+    m.motive = case_motive(q, s.site, subject.val, wanted)
+    m.dependent = m.motive != null
+    if !m.dependent && wanted != null { m.motive = k_lambda(k, k_var(k, null, false), wanted) }
+    var cell = h.first
+    while cell != null {
+        let a = arms[cell.index]
+        if a == null { report(s.site, "non-exhaustive higher inductive match, missing ", cell.symbol.name) }
+        check_method(q, m, cell, a)
+        cell = cell.next
+    }
+    if m.result == null { error(s.site, "empty elimination requires an expected result type") }
+    k.site = s.site
+    return judgment(k, hit_elim(k, subject.val, m.cases, m.motive, null), m.result)
+}

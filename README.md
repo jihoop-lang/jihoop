@@ -101,8 +101,8 @@ one `score` function runs at both stages.
 
 ## Cubical type theory
 
-The development compiler checks `def` and `theorem` declarations in an
-experimental, nonrecursive fragment. The [cubical library](lib/cubical.jp)
+The development compiler checks `def`, `theorem` and `hit` declarations in
+an experimental dependent type theory. The [cubical library](lib/cubical.jp)
 defines `ua` using `Glue`. The [univalence proof](lib/univalence.jp) checks
 both inverse laws between paths of types and equivalences.
 
@@ -119,6 +119,18 @@ The [example](examples/univalence.jp) transports a boolean to a switch
 with reversed tags, prints `On`, then transports it back and prints
 `true`. See [Cubical programs and proofs](docs/cubical.md) for the rules,
 the trust assumptions and the limits of computation.
+
+Define [higher inductive types](docs/hit.md) with points, paths and
+higher cells. The [circle proof](lib/winding.jp) constructs an equivalence
+between loops and signed integers and proves that concatenation adds
+winding numbers. The [torus proof](lib/torus.jp) identifies the torus
+with a pair of circles.
+
+```sh
+out/jihoop check lib/hit.jp
+out/jihoop run examples/circle.jp
+out/jihoop run examples/winding.jp
+```
 
 ## Optimized builds
 

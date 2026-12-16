@@ -1,0 +1,233 @@
+// A higher inductive declaration describes one small type family. Its
+// parameters are explicit leading arguments of every constructor. A cell
+// returns the family itself or an iterated path in that same instance.
+struct Higher {
+    symbol: *Global
+    params: *Syntax
+    first: *Cell
+    count: i64
+    active: bool
+    discrete: bool
+    checked: *Judgment
+}
+
+struct Cell {
+    symbol: *Global
+    fields: *Syntax
+    result: *Syntax
+    index: i64
+    correct_faces: bool
+    inputs: *CellInput
+    checked: *Judgment
+    next: *Cell
+}
+
+struct CellInput {
+    variable: *Term
+    ty: *Term
+    recursive: bool
+    next: *CellInput
+}
+
+fn higher_signature(c: *Compiler, g: *Global) {
+    if cubical_keyword(g.token) { report(g.token, "reserved cubical name ", g.name) }
+    let h = alloc(c.mem, size_of(Higher)) as *Higher
+    g.higher = h
+    h.symbol = g
+    if eat(c, "(") { h.params = pure_args(c, ")", true) }
+    if eat(c, ":") { expect(c, "Type") }
+    expect(c, "{")
+    var last: *Cell = null
+    while !eat(c, "}") {
+        let name = identifier(c)
+        if cubical_keyword(name) { report(name, "reserved cubical name ", name.text) }
+        let entry = symbol(c, name.text, name)
+        let cell = alloc(c.mem, size_of(Cell)) as *Cell
+        entry.higher = h
+        entry.cell = cell
+        cell.symbol = entry
+        cell.index = h.count
+        h.count += 1
+        if h.count > 128 { error(name, "too many higher inductive constructors") }
+        if eat(c, "(") { cell.fields = pure_args(c, ")", true) }
+        if !eat(c, ":") { expect(c, "->") }
+        cell.result = pure_expr(c, 1)
+        if last == null { h.first = cell } else { last.next = cell }
+        last = cell
+        separator(c, "}")
+    }
+}
+
+// Accept direct recursive fields only. Look through normalized types,
+// including the arguments of other type families and both sides of Pi.
+fn mentions_higher(k: *Kernel, t: *Term, h: *Higher) -> bool {
+    if t == null { return false }
+    spend(k)
+    if t.symbol != null && t.symbol.higher == h { return true }
+    return mentions_higher(k, t.a, h) || mentions_higher(k, t.b, h) || mentions_higher(k, t.c, h)
+}
+
+fn cell_inputs(q: *Logic, params: *Syntax, self: *Term) -> *CellInput {
+    var first: *CellInput = null
+    var last: *CellInput = null
+    var p = params
+    while p != null {
+        if assumption(q, p.name) != null { report(p.name, "duplicate cubical parameter ", p.name.text) }
+        let a = alloc(q.k.mem, size_of(CellInput)) as *CellInput
+        let dom = pure_type(q, p.a)
+        a.ty = dom.val
+        if self != null {
+            if dom.ty.n != 0 { error(p.name, "constructor fields must be small types") }
+            a.recursive = k_same(q.k, dom.val, self)
+            if !a.recursive && mentions_higher(q.k, dom.val, self.symbol.higher) {
+                error(p.name, "only direct recursive fields at the declared parameters are allowed")
+            }
+            var prior = first
+            while prior != null {
+                if prior.recursive && k_free(q.k, dom.val, prior.variable) {
+                    error(p.name, "a field cannot depend on a recursive field")
+                }
+                prior = prior.next
+            }
+        }
+        a.variable = new_local(q, p.name, dom.val)
+        if last == null { first = a } else { last.next = a }
+        last = a
+        p = p.next
+    }
+    return first
+}
+
+fn cell_spine(k: *Kernel, xs: *CellInput) -> *Term {
+    if xs == null { return null }
+    var kind = K_FIELD
+    if xs.recursive { kind = K_REC_FIELD }
+    return k_node(k, kind, xs.variable, cell_spine(k, xs.next), null)
+}
+
+fn abstract_inputs(k: *Kernel, xs: *CellInput, body: *Judgment) -> *Judgment {
+    if xs == null { return body }
+    let rest = abstract_inputs(k, xs.next, body)
+    return judgment(k, k_lambda(k, xs.variable, rest.val), k_pi(k, xs.variable, xs.ty, rest.ty))
+}
+
+// Every generating face must have a computable image under induction.
+// Earlier cells, recursive inputs, and homogeneous boxes built from them
+// all have such images. Arbitrary neutral terms need not have one.
+fn check_cell_face(k: *Kernel, cell: *Cell, self: *Term, t: *Term) {
+    spend(k)
+    if t.kind == K_VAR {
+        var arg = cell.inputs
+        while arg != null {
+            if arg.recursive && t == arg.variable { return }
+            arg = arg.next
+        }
+    }
+    if t.kind == K_HBOX && k_same(k, t.a, self) {
+        cell.correct_faces = true
+        check_cell_face(k, cell, self, t.b)
+        var side = t.c
+        while side != null {
+            check_cell_face(k, cell, self, side.b.a)
+            side = side.c
+        }
+        return
+    }
+    var head = t
+    while head.kind == K_AT { head = head.a }
+    if head.kind != K_CELL || !k_same(k, head.a, self) || head.symbol.cell.index >= cell.index {
+        error(cell.symbol.token, "a cell boundary must use earlier constructors or recursive inputs")
+    }
+    var field = head.b
+    if head.symbol.cell.correct_faces { cell.correct_faces = true }
+    while field != null {
+        // Projecting a field commutes with transport of the telescope.
+        // A parameter or a computed expression may vary independently.
+        var input_field = cell.inputs
+        while input_field != null && input_field.variable != field.a { input_field = input_field.next }
+        if input_field == null || input_field.recursive != (field.kind == K_REC_FIELD) {
+            cell.correct_faces = true
+        }
+        if field.kind == K_REC_FIELD { check_cell_face(k, cell, self, field.a) }
+        field = field.b
+    }
+}
+
+fn check_cell(q: *Logic, cell: *Cell, self: *Term, params: *CellInput) {
+    let k = q.k
+    let saved = q.locals
+    cell.inputs = cell_inputs(q, cell.fields, self)
+    let result = pure_type(q, cell.result).val
+    let value = k_named(k, K_CELL, cell.symbol, self, cell_spine(k, cell.inputs))
+    // Apply the whole cube to fresh dimensions. Each face is now a term
+    // of the HIT, including the inner faces of a dependent square.
+    var ty = result
+    var term = value
+    while ty.kind == K_PATH {
+        let i = k_var(k, null, true)
+        term = k_at(k, term, i, ty)
+        ty = k_sub(k, ty.a, ty.x, i)
+    }
+    require_same(k, cell.result.site, ty, self, "constructor must end in the declared higher inductive type")
+    var at = term
+    while at.kind == K_AT {
+        check_cell_face(k, cell, self, k_sub(k, term, at.b, k.low))
+        check_cell_face(k, cell, self, k_sub(k, term, at.b, k.high))
+        at = at.a
+    }
+    q.locals = saved
+    let ctor = abstract_inputs(k, cell.inputs, judgment(k, value, result))
+    cell.checked = abstract_inputs(k, params, ctor)
+}
+
+// A closed point-only declaration whose fields are themselves discrete
+// uses the same constant-box rule as finite data. Decide this once for
+// the entire declaration. In particular a single point with a loop is
+// never treated as a singleton.
+fn discrete_higher(h: *Higher) -> bool {
+    if h.params != null { return false }
+    var cell = h.first
+    while cell != null {
+        var arg = cell.inputs
+        var ty = cell.checked.ty
+        while arg != null {
+            if !arg.recursive && arg.ty.kind != K_DATA &&
+                !(arg.ty.kind == K_HIT && arg.ty.symbol.higher.discrete) { return false }
+            arg = arg.next
+            ty = ty.a
+        }
+        if ty.kind != K_HIT { return false }
+        cell = cell.next
+    }
+    return true
+}
+
+fn check_higher(q: *Logic, g: *Global) -> *Judgment {
+    let h = g.higher
+    if h.active { report(g.token, "cyclic or forward higher inductive reference to ", g.name) }
+    if h.checked == null {
+        h.active = true
+        let saved = q.locals
+        q.locals = null
+        let params = cell_inputs(q, h.params, null)
+        let self = k_named(q.k, K_HIT, h.symbol, cell_spine(q.k, params), null)
+        let ty = judgment(q.k, self, universe(q.k, 0))
+        h.checked = abstract_inputs(q.k, params, ty)
+        // Only this local scope sees the type and earlier cells while
+        // the declaration is open. Checking another global clears it.
+        if assumption(q, h.symbol.token) != null { error(h.symbol.token, "a parameter shadows its type") }
+        assume(q, h.symbol.token, h.checked)
+        var cell = h.first
+        while cell != null {
+            if assumption(q, cell.symbol.token) != null { error(cell.symbol.token, "a parameter shadows a constructor") }
+            check_cell(q, cell, self, params)
+            assume(q, cell.symbol.token, cell.checked)
+            cell = cell.next
+        }
+        h.discrete = discrete_higher(h)
+        q.locals = saved
+        h.active = false
+    }
+    if g.cell != null { return g.cell.checked }
+    return h.checked
+}

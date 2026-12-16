@@ -37,6 +37,10 @@ failures with status 1 and usage errors with status 2. A successful
    [definition.jp](../compiler/cubical/definition.jp) checks the complete
    dependency graph, including unused declarations, before ordinary
    functions can call any checked definitions.
+   [Higher inductive declarations](../compiler/cubical/higher.jp)
+   introduce constructors in order. The [pattern checker](../compiler/cubical/pattern.jp)
+   compares the method for each cell against the earlier methods on
+   both faces of every dimension.
 3. [expr.jp](../compiler/expr.jp) and [control.jp](../compiler/control.jp)
    check and lower expressions, patterns, statements and blocks.
    [generic.jp](../compiler/generic.jp) interns concrete types and checks

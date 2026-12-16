@@ -114,6 +114,13 @@ proofs, and exercise invalid terms. The cross-target suite checks the
 univalence proof and compiles the [cubical program](../tests/cubical.jp)
 on every compiler host.
 
+[Higher inductive tests](../tests/hit.py) generate cubes through
+dimension five, check all their coordinate projections and reject
+reversed axes on the top cells. They also compare computed winding
+numbers with 126 independent signed counts. See the optional
+[Cubical Agda check](hit.md#independent-check) for the mathematical
+argument.
+
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.
