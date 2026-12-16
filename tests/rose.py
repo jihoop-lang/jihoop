@@ -83,6 +83,30 @@ def random_tree(rng, depth):
     return f"branch({xs})", parity
 
 
+def ackermann(src, compiler, invoke):
+    # Reference recurrence uses Python's general recursion. In jihoop
+    # the outer induction produces a function and the inner one a Nat.
+    def ack(m, n):
+        if m == 0:
+            return n + 1
+        return ack(m - 1, 1 if n == 0 else ack(m, n - 1))
+
+    def nat(n):
+        return "suc(" * n + "zero" + ")" * n
+
+    prefix = f'include "{Path("lib/ackermann.jp").resolve()}"\n'
+    code = [prefix]
+    for m, stop in enumerate((10, 10, 10, 5, 1)):
+        for n in range(stop):
+            term = f"ack({nat(m)}, {nat(n)})"
+            code.append(f"theorem a{m}b{n}: Path(Nat, {term}, {nat(ack(m, n))}) {{ refl }}")
+    src.write_text("\n".join(code))
+    invoke(compiler, "check", src)
+    src.write_text(prefix + f"def large: Nat {{ ack({nat(3)}, {nat(5)}) }}")
+    invoke(compiler, "check", src, status=1, error="cubical term too deep")
+    return len(code) - 1
+
+
 def run(tmp, compiler, invoke):
     src = tmp / "rose.jp"
     invoke(compiler, "check", "lib/rose.jp")
@@ -107,4 +131,5 @@ def run(tmp, compiler, invoke):
                    f'include "{Path("lib/families.jp").resolve()}"\n'
                    f'include "{Path("lib/rose.jp").resolve()}"\n')
     invoke(compiler, "check", src)
-    print(f"Nested containers, 120 trees with two folds and {len(BAD)} rejections passed")
+    equations = ackermann(src, compiler, invoke)
+    print(f"Nested containers, 120 trees with two folds, {equations} Ackermann values and {len(BAD)} rejections passed")

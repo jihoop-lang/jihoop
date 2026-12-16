@@ -101,6 +101,38 @@ At a node, `p` is a path from the mapped list of children back to the
 original list. Applying the constructor along that path gives the
 result. The two paths at `cons` recover the head and the tail together.
 
+## Nested function calls
+
+There is a second use of nested recursion. In the Ackermann equation
+`A(m+1,n+1) = A(m,A(m+1,n))`, the result of one recursive call is
+the input of another. The outer natural number induction below builds
+the function for an entire row. The inner induction iterates the
+previous row, starting at its value on one.
+
+```jihoop
+include "../lib/integer.jp"
+
+def ack(m: Nat) -> Nat -> Nat {
+    match m {
+        zero => fn n => suc(n)
+        suc(_) with (prev) => fn n => match n {
+            zero => prev(suc(zero))
+            suc(_) with (result) => prev(result)
+        }
+    }
+}
+
+theorem step(m: Nat, n: Nat) -> Path(Nat, ack(suc(m), suc(n)), ack(m, ack(suc(m), n))) {
+    refl
+}
+```
+
+[ackermann.jp](../lib/ackermann.jp) proves the three defining equations
+and closed formulas through `A(3,n) + 3 = 2^(n+3)`. The theorem holds
+for arbitrary `n`. Computing a specific unary numeral still consumes
+space. The checker reduces `A(3,4)` to 125, while `A(3,5)` would exceed
+its [normal form depth limit](cubical.md#scope-and-trust).
+
 ## Scope and checking
 
 - The [checker](../compiler/cubical/nested.jp) examines normalized

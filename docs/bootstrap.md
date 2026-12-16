@@ -130,7 +130,8 @@ check of the main examples.
 
 [Algebra tests](../tests/algebra.py) compare 475 integer equations
 and loop parities with Python. [Nested recursion tests](../tests/rose.py)
-fold 120 generated trees in two ways. The [group and field proofs](../tests/algebra.jp)
+fold 120 generated trees in two ways and check 36 Ackermann values.
+The [group and field proofs](../tests/algebra.jp)
 and [nested proofs](../tests/rose.jp) run on all compiler hosts.
 
 [Inductive-inductive tests](../tests/inductive.py) check variable
