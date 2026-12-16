@@ -10,6 +10,7 @@ import CheckGroupPath
 import CheckTorusGroup
 import CheckSetTrunc
 import CheckFundamental
+import CheckFreeGroup
 import CheckQuotient
 import CheckFirstIso
 import CheckModTwo
