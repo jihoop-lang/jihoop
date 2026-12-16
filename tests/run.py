@@ -102,8 +102,8 @@ INVALID = [
 ]
 
 
-def invoke(*args, status=0, output="", error=None):
-    proc = subprocess.run(args, capture_output=True, env=ENV, timeout=15)
+def invoke(*args, status=0, output="", error=None, stdin=None):
+    proc = subprocess.run(args, input=stdin, capture_output=True, env=ENV, timeout=15)
     ok = proc.returncode == status
     if output is not None:
         ok &= proc.stdout == output.encode()
@@ -156,6 +156,24 @@ def positive(tmp):
     assert b"double" not in ir and b"const 42\n" in ir
     invoke(COMPILER, "run", source, status=42)
     print(f"{len(CASES)} native and in-memory runs, constant evaluation and dead code passed")
+
+
+def tokens(tmp):
+    source = tmp / "tokens.jp"
+    # Include a seven-byte name and two longer names with the same prefix.
+    source.write_bytes(
+        b'fn main() -> i64 {\r\n\tlet prefix7 = 20 // }\r\n'
+        b'let prefix7A = 21; let prefix7B = 22; let s = ")}"\n'
+        b"if (prefix7A << 1) >= 42 && s[0] == ')' { prefix7 + prefix7B } else { 0 }\n}"
+    )
+    for flags in ((), ("-O3",)):
+        invoke(COMPILER, "run", *flags, source, status=42)
+    for keyword in ("fn type struct const include comptime let var return if else match "
+                    "while break continue as true false null").split():
+        source.write_bytes(f"fn main() {{\r\n\tlet {keyword} = 1\r\n}}".encode())
+        invoke(COMPILER, "check", source, status=1,
+               error=f":2:6: error: reserved word cannot be a name: {keyword}")
+    print("short and long token spellings, reserved names and source locations passed")
 
 
 def documentation(tmp):
@@ -225,6 +243,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="out") as folder:
         root = Path(folder)
         positive(root)
+        tokens(root)
         documentation(root)
         source = root / "arithmetic.jp"
         expected = arithmetic.program(source)

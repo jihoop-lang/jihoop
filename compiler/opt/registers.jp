@@ -11,6 +11,11 @@ struct SavedSlot {
 }
 
 struct XCode {
+    moves: *Move
+    move_count: i64
+    live: *i64
+    promoted: *i64
+    restore_at: *Ins
     spills: *SavedSlot
     b: *Buffer
     image: *Buffer
@@ -73,20 +78,46 @@ fn victim(s: *Slot, owners: *i64, slot: *Slot, across: bool) -> i64 {
     return reg
 }
 
+// Large immediates need a separate movabs. Keep reused ones in registers
+// when their definitions dominate the loop. A literal in the loop itself
+// may also be used by the vector preheader or a rotated test.
+fn register_candidate(slot: *Slot) -> bool {
+    if !scalar(slot) { return false }
+    if !known(slot) { return true }
+    return !slot.loop_def && slot.reads > 1 && !fits_i32(slot.definition.x)
+}
+
+// A tail call can write a call result straight into an unused parameter.
+// That result still needs a destination even when the original argument
+// need not be loaded on entry.
+fn needs_location(slot: *Slot, pos: i64, inputs: i64) -> bool {
+    return slot.begin != 0 && (pos >= inputs || slot.reads != 0 || slot.writes > 1)
+}
+
 fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     let s = analyze(a, body)
     x.s = s
+    x.moves = alloc(a, 7 * size_of(Move)) as *Move
+    let hints = alloc(a, body.slots * 8) as *i64
     let ends = alloc(a, 16 * 8) as *i64
     let owners = alloc(a, 16 * 8) as *i64
-    let size = (body.last.position + 2) * 8
+    let size = (body.last.position + 3) * 8
     let calls = alloc(a, size) as *i64
     let starts = alloc(a, size) as *i64
     let next_slot = alloc(a, body.slots * 8) as *i64
     var i = body.first
     var count = 0
     while i != null {
-        if clobbers(i) { count = count + 1 }
+        if i.kind == OP_CALL {
+            var arg = 0
+            while arg < i.y && arg < 6 {
+                if s[i.x + arg].end == i.position { hints[i.x + arg] = argument_register(arg) }
+                arg += 1
+            }
+        }
+        // Operands are read before the call clobbers the caller's registers.
         calls[i.position] = count
+        if clobbers(i) { count = count + 1 }
         calls[i.position + 1] = count
         i = i.next
     }
@@ -94,7 +125,7 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     while n > 0 {
         n = n - 1
         let slot = s + n
-        if slot.begin > 0 && scalar(slot) && !known(slot) && (n >= body.inputs || slot.reads != 0) {
+        if needs_location(slot, n, body.inputs) && register_candidate(slot) {
             next_slot[n] = starts[slot.begin]
             starts[slot.begin] = n + 1
         }
@@ -102,18 +133,19 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     var begin = 1
     while begin <= body.last.position + 1 {
         var node = starts[begin]
+        starts[begin] = 0
         while node != 0 {
             n = node - 1
             let slot = s + n
-            var preferred = 0
+            var preferred = hints[n]
             if n < body.inputs && n < 6 { preferred = argument_register(n) }
-            else if slot.definition != null && slot.definition.kind == OP_COPY {
+            else if !allocatable(preferred) && slot.definition != null && slot.definition.kind == OP_COPY {
                 preferred = s[slot.definition.x].reg
             }
             let spans = calls[slot.end] - calls[begin]
             var reg = select_register(ends, begin, spans != 0, preferred)
             if reg == 0 && spans == 1 { reg = select_register(ends, begin, false, preferred) }
-            if reg == 0 {
+            if reg == 0 && !known(slot) {
                 reg = victim(s, owners, slot, spans > 1)
                 if reg != 0 { s[owners[reg]].reg = 0 }
             }
@@ -126,27 +158,49 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
         }
         begin = begin + 1
     }
+    // Reuse the now-empty bucket heads for register liveness events.
+    x.live = starts
+    x.promoted = alloc(a, 16 * 8) as *i64
+    // Assign consecutive frame positions to the words that actually
+    // need storage. Scanning in slot order keeps each aggregate intact.
     n = 0
-    var memory = count != 0 || body.inputs > 6
+    var memory = 0
+    var saved = 0
     while n < body.slots {
         let slot = s + n
-        if slot.begin != 0 && !known(slot) && (n >= body.inputs || slot.reads != 0) {
+        if needs_location(slot, n, body.inputs) && (slot.reg != 0 || !known(slot)) {
             let reg = slot.reg
-            if reg == 0 { memory = true }
-            else if preserved(reg) {
+            var store = reg == 0
+            if reg != 0 {
+                x.live[slot.begin] = x.live[slot.begin] ^ (1 << reg)
+                x.live[slot.end + 1] = x.live[slot.end + 1] ^ (1 << reg)
+            }
+            if preserved(reg) {
+                if (x.saved & (1 << reg)) == 0 { saved += 1 }
                 x.saved = x.saved | (1 << reg)
-            } else if calls[slot.end] != calls[slot.begin] {
+            } else if reg != 0 && calls[slot.end] != calls[slot.begin] {
                 let spill = alloc(a, size_of(SavedSlot)) as *SavedSlot
                 spill.pos = n
                 spill.next = x.spills
                 x.spills = spill
+                store = true
             }
-            if n < body.inputs && n < 6 && reg != argument_register(n) { memory = true }
+            if store {
+                slot.frame = memory
+                memory += 1
+            }
         }
         n = n + 1
     }
-    x.frameless = !memory && x.saved == 0 && words(body.func.result) <= 1
-    x.base = -align_up((body.slots + 6) * 8, 16)
+    x.frameless = memory == 0 && count == 0 && body.inputs <= 6 && saved == 0 && words(body.func.result) <= 1
+    // Callee-saved registers start at -16, below the hidden result word.
+    if saved != 0 || words(body.func.result) > 2 { saved += 1 }
+    x.base = -align_up((memory + saved) * 8, 16)
+    var pos = 1
+    while pos <= body.last.position + 1 {
+        x.live[pos] = x.live[pos] ^ x.live[pos - 1]
+        pos += 1
+    }
 }
 
 fn saved_registers(x: *XCode, restore: bool) {
@@ -163,36 +217,15 @@ fn saved_registers(x: *XCode, restore: bool) {
 }
 
 fn x_prologue(x: *XCode, f: *Function) {
-    if x.frameless { return }
-    let b = x.b
-    push(b, 0x55)
-    reg_op(b, 0x89, RSP, RBP)
-    change_stack(b, x.base)
-    if words(f.result) > 2 { mem_op(b, 0x89, R10, RBP, -8) }
-    saved_registers(x, false)
-    // Stage non-identity moves in the frame to handle register cycles.
-    var n = 0
-    while n < f.code.inputs {
-        let slot = x.s + n
-        if slot.reads > 0 {
-            if n < 6 {
-                let src = argument_register(n)
-                if slot.reg != src { slot_store(b, x.base, n, src) }
-            } else {
-                mem_op(b, 0x8b, RAX, RBP, 16 + 8 * (n - 6))
-                slot_store(b, x.base, n, RAX)
-            }
-        }
-        n = n + 1
+    if !x.frameless {
+        let b = x.b
+        push(b, 0x55)
+        reg_op(b, 0x89, RSP, RBP)
+        change_stack(b, x.base)
+        if words(f.result) > 2 { mem_op(b, 0x89, R10, RBP, -8) }
+        saved_registers(x, false)
     }
-    n = 0
-    while n < f.code.inputs {
-        let reg = x.s[n].reg
-        if reg != 0 && (n >= 6 || reg != argument_register(n)) {
-            slot_load(b, x.base, reg, n)
-        }
-        n = n + 1
-    }
+    x_arguments(x, f.code.inputs)
 }
 
 fn move_reg(b: *Buffer, dst: i64, src: i64) {
@@ -203,7 +236,7 @@ fn x_read(x: *XCode, reg: i64, pos: i64) {
     let slot = x.s + pos
     if slot.reg != 0 { move_reg(x.b, reg, slot.reg) }
     else if known(slot) { mov_imm(x.b, reg, slot.definition.x) }
-    else { slot_load(x.b, x.base, reg, pos) }
+    else { slot_load(x.b, x.base, reg, slot.frame) }
 }
 
 fn x_input(x: *XCode, pos: i64, scratch: i64) -> i64 {
@@ -216,14 +249,14 @@ fn x_input(x: *XCode, pos: i64, scratch: i64) -> i64 {
 fn x_write(x: *XCode, pos: i64, reg: i64) {
     let dst = x.s[pos].reg
     if dst != 0 { move_reg(x.b, dst, reg) }
-    else { slot_store(x.b, x.base, pos, reg) }
+    else { slot_store(x.b, x.base, x.s[pos].frame, reg) }
 }
 
 fn x_return(x: *XCode, i: *Ins) {
     if i.y == 1 { x_read(x, RAX, i.x) }
     if !x.frameless { saved_registers(x, true) }
     if i.y > 1 {
-        emit_return(x.b, x.base, i)
+        emit_return(x.b, x.base, x.s[i.x].frame, i.y)
     } else {
         if !x.frameless { push(x.b, 0xc9) }
         push(x.b, 0xc3)
@@ -236,9 +269,75 @@ fn save_live(x: *XCode, i: *Ins, restore: bool) {
         let slot = x.s + entry.pos
         let replaced = i.dst == entry.pos && written(i) != 0
         if !replaced && slot.begin < i.position && slot.end > i.position {
-            if restore { slot_load(x.b, x.base, slot.reg, entry.pos) }
-            else { slot_store(x.b, x.base, entry.pos, slot.reg) }
+            if restore { slot_load(x.b, x.base, slot.reg, slot.frame) }
+            else { slot_store(x.b, x.base, slot.frame, slot.reg) }
         }
         entry = entry.next
     }
+}
+
+// A long interval spanning calls elsewhere in the function can spill
+// even when a loop has free registers. Borrow only registers that are
+// free for the whole interval, including instructions that define a
+// temporary without reading it. Large literals can also be hoisted.
+fn promote_value(x: *XCode, pos: i64, head: *Ins, free: i64) -> i64 {
+    let slot = x.s + pos
+    if free == 0 || slot.reg != 0 || !scalar(slot) { return free }
+    if known(slot) {
+        if fits_i32(slot.definition.x) { return free }
+    } else if slot.begin >= head.position { return free }
+    var r = RBX
+    while (free & (1 << r)) == 0 { r += 1 }
+    x_read(x, r, pos)
+    slot.reg = r
+    x.promoted[r] = pos + 1
+    x.restore_at = head.target
+    return free ^ (1 << r)
+}
+
+fn promote_loop(x: *XCode, l: *Counted) {
+    let head = l.head
+    if head.label.incoming != 1 || head.target.label.incoming != 1 { return }
+    let test = next_op(x.s, head).next
+    var i = test.next
+    while i != head.target && i.kind != OP_JUMP {
+        let k = i.kind
+        if !alu(k) && k != OP_IMM && k != OP_COPY && k != OP_LOAD && k != OP_STORE { return }
+        if clobbers(i) || (k == OP_COPY && i.y != 1) { return }
+        i = i.next
+    }
+    if i.kind != OP_JUMP || i.target != head || i.next != head.target { return }
+    // RSI through R11, plus any callee-saved registers in the prologue.
+    var free = 0xfc0 | x.saved
+    var p = head.position
+    while p < head.target.position && free != 0 {
+        free = free & (-1 ^ x.live[p])
+        p += 1
+    }
+    i = head.next
+    while i != head.target && free != 0 {
+        let k = i.kind
+        if alu(k) || k == OP_COPY || k == OP_LOAD || k == OP_STORE {
+            free = promote_value(x, i.x, head, free)
+            if alu(k) { free = promote_value(x, i.y, head, free) }
+            if k == OP_STORE { free = promote_value(x, i.dst, head, free) }
+        }
+        i = i.next
+    }
+}
+
+fn restore_promoted(x: *XCode) {
+    var r = RBX
+    while r <= R15 {
+        if x.promoted[r] != 0 {
+            let slot = x.s + x.promoted[r] - 1
+            slot.reg = 0
+            if slot.writes > 1 && slot.end > x.restore_at.position {
+                slot_store(x.b, x.base, slot.frame, r)
+            }
+            x.promoted[r] = 0
+        }
+        r += 1
+    }
+    x.restore_at = null
 }

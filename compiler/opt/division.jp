@@ -1,0 +1,149 @@
+// For positive, non-power-of-two d, choose m = ceil(2^(64+s) / d).
+// Requiring m*d - 2^(64+s) <= 2^(s+1) keeps the error below 1/d
+// for every positive i64. For negative inputs the final +1 corrects
+// downward rounding, including the equality case at INT64_MIN.
+// Generate the reciprocal by long division using only wrapping i64.
+struct Reciprocal {
+    multiplier: i64
+    shift: i64
+}
+
+fn reciprocal(d: i64, k: i64) -> Reciprocal {
+    var r = zeroed(Reciprocal)
+    r.shift = k
+    var remainder = 1 << k
+    var quotient = 0
+    var i = 0
+    while i < 64 {
+        if i == 63 && d - remainder <= (1 << k) {
+            r.shift = k - 1
+            break
+        }
+        quotient = quotient << 1
+        remainder = remainder << 1
+        // The shifted remainder is an unsigned value below 2*d.
+        if remainder < 0 || remainder >= d {
+            remainder -= d
+            quotient += 1
+        }
+        i += 1
+    }
+    r.multiplier = quotient + 1
+    while r.shift > 0 && (r.multiplier & 1) == 0 {
+        r.multiplier = (r.multiplier >> 1) & 0x7fffffffffffffff
+        r.shift -= 1
+    }
+    r
+}
+
+fn shift_imm(b: *Buffer, code: i64, reg: i64, count: i64) {
+    if count == 0 { return }
+    if count == 1 { reg_op(b, 0xd1, code, reg) }
+    else {
+        reg_op(b, 0xc1, code, reg)
+        push(b, count)
+    }
+}
+
+// Return the quotient in RAX and, when requested, the remainder in RDX.
+// The caller keeps the original dividend available throughout.
+fn divide_constant(b: *Buffer, src: i64, divisor: i64, need_rem: bool) {
+    var d = divisor
+    if d < 0 { d = -d }
+    var k = 0
+    var n = d
+    while n > 1 {
+        n = n >> 1
+        k += 1
+    }
+    if d < 0 { k = 63 } // magnitude of INT64_MIN
+    if (d & (d - 1)) == 0 {
+        move_reg(b, RAX, src)
+        if k != 0 {
+            le(b, 0x9948, 2) // cqo
+            shift_imm(b, 5, RDX, 64 - k)
+            reg_op(b, 0x01, RDX, RAX)
+            shift_imm(b, 7, RAX, k)
+        }
+    } else {
+        let r = reciprocal(d, k)
+        mov_imm(b, RAX, r.multiplier)
+        reg_op(b, 0xf7, 5, src) // signed high product in RDX
+        if r.multiplier < 0 { reg_op(b, 0x01, src, RDX) }
+        shift_imm(b, 7, RDX, r.shift)
+        move_reg(b, RAX, src)
+        shift_imm(b, 5, RAX, 63)
+        reg_op(b, 0x01, RDX, RAX)
+    }
+    if need_rem {
+        scale_word(b, RDX, RAX, -d, RDX)
+        reg_op(b, 0x01, src, RDX)
+    }
+    if divisor < 0 { reg_op(b, 0xf7, 3, RAX) }
+}
+
+fn x_divide(x: *XCode, i: *Ins, pair: bool) {
+    let by = x.s + i.y
+    // Keep idiv for both possible traps, even when the result is dead.
+    if known(by) && by.definition.x != 0 && by.definition.x != -1 {
+        divide_constant(x.b, x_input(x, i.x, RCX), by.definition.x, pair || i.kind == OP_MOD)
+    } else {
+        x_read(x, RAX, i.x)
+        let reg = x_input(x, i.y, RCX)
+        le(x.b, 0x9948, 2)
+        reg_op(x.b, 0xf7, 7, reg)
+    }
+    if i.kind == OP_DIV { x_write(x, i.dst, RAX) }
+    else { x_write(x, i.dst, RDX) }
+}
+
+// For q = x/d and r = x%d, a*q + b*r = (a-b*d)*q + b*x.
+// This lets b*x run in parallel with the division. Only consume a
+// single-use pair followed by a constant scale and an add or subtract.
+fn scaled_pair(x: *XCode, i: *Ins, j: *Ins) -> *Ins {
+    let s = x.s
+    if !known(s + i.y) || !transient(s, i) || !transient(s, j) { return null }
+    let d = s[i.y].definition.x
+    if d == 0 || d == -1 { return null }
+    let mul = next_emitted(x, j)
+    if mul == null || mul.kind != OP_MUL || !transient(s, mul) || !known(s + mul.y) { return null }
+    let add = mul.next
+    if add == null || (add.kind != OP_ADD && add.kind != OP_SUB) { return null }
+    var other = i
+    if mul.x == i.dst { other = j }
+    else if mul.x != j.dst { return null }
+    var a = s[mul.y].definition.x
+    var b = 1
+    if add.x == mul.dst && add.y == other.dst {
+        if add.kind == OP_SUB { b = -b }
+    } else if add.y == mul.dst && add.x == other.dst {
+        if add.kind == OP_SUB { a = -a }
+    } else { return null }
+    if other.kind == OP_DIV {
+        let tmp = a
+        a = b
+        b = tmp
+    }
+    let src = x_input(x, i.x, RCX)
+    divide_constant(x.b, src, d, false)
+    scale_word(x.b, RDX, src, b, RDX)
+    scale_word(x.b, RAX, RAX, a - b * d, RCX)
+    reg_op(x.b, 0x01, RDX, RAX)
+    x_write(x, add.dst, RAX)
+    return add
+}
+
+// Both operands must still denote exactly the same values. Do not
+// skip even a literal if the allocator chose to cache it in a register.
+fn divide_pair(x: *XCode, i: *Ins) -> *Ins {
+    if i.dst == i.x || i.dst == i.y { return null }
+    let j = next_emitted(x, i)
+    if j == null || j.x != i.x || (j.kind != OP_DIV && j.kind != OP_MOD) || j.kind == i.kind { return null }
+    if j.y != i.y && (!known(x.s + i.y) || !fixed_value(x.s, j.y, x.s[i.y].definition.x)) { return null }
+    let scaled = scaled_pair(x, i, j)
+    if scaled != null { return scaled }
+    x_divide(x, i, true)
+    if j.kind == OP_DIV { x_write(x, j.dst, RAX) }
+    else { x_write(x, j.dst, RDX) }
+    return j
+}

@@ -1,0 +1,251 @@
+// Leave the rounded exclusive limit in RCX and the index in RAX.
+fn full_chunks(x: *XCode, l: *Counted, step: i64, skip: *Label) {
+    let b = x.b
+    x_read(x, RAX, l.index)
+    x_read(x, RCX, l.limit)
+    reg_op(b, 0x39, RCX, RAX)
+    rel32(b, 0x0f8d, skip)
+    reg_op(b, 0x29, RAX, RCX)
+    immediate_op(b, 4, RCX, -step)
+    rel32(b, 0x0f84, skip)
+    reg_op(b, 0x01, RAX, RCX)
+}
+
+fn vector_pair(b: *Buffer, cpu: i64, op: i64, disp: i64) {
+    vector_load(b, cpu, 5, RDX, 3, disp)
+    if cpu == CPU_AVX512 || (cpu == CPU_AVX2 && op != OP_MUL) {
+        vector_memory_op(b, cpu, vector_binary(op), 5, 5, R11, disp)
+    } else {
+        vector_load(b, cpu, 6, R11, 3, disp)
+        if op == OP_MUL { vector_product(b, cpu) }
+        else { vector_op(b, cpu, vector_binary(op), 5, 6) }
+    }
+}
+
+fn vector_loop(x: *XCode, l: *Counted) {
+    let b = x.b
+    let cpu = x.cpu
+    let bytes = 16 << cpu
+    let step = 4 * bytes / l.width
+    let skip = local_label(b)
+    let start = local_label(b)
+    full_chunks(x, l, step, skip)
+    let compare = l.op >= OP_EQ
+    if compare {
+        x_read(x, RDX, l.other)
+        broadcast_word(b, cpu, 0)
+        if cpu == CPU_AVX512 {
+            mov_imm(b, RDX, 1)
+            broadcast_word(b, cpu, 6)
+        } else if cpu == CPU_AVX2 {
+            vector_op(b, cpu, 0x76, 6, 6) // all ones
+        }
+    }
+    x_read(x, RDX, l.base)
+    if l.op != 0 && !compare {
+        le(b, 0x5341, 2) // push r11
+        x_read(x, R11, l.other)
+    }
+    var scale = 0
+    if l.width == 8 { scale = 3 }
+    var r = 1
+    if l.width == 1 { r = 0 }
+    while r <= 4 {
+        vector_op(b, cpu, 0xef, r, r)
+        r = r + 1
+    }
+    bind(b, start)
+    r = 1
+    while r <= 4 {
+        let disp = (r - 1) * bytes
+        if compare {
+            count_lanes(b, cpu, l.op, r, disp)
+        } else if cpu >= CPU_AVX2 && l.width == 8 && l.op == 0 {
+            vector_memory_op(b, cpu, 0xd4, r, r, RDX, disp)
+        } else {
+            if l.op != 0 {
+                vector_pair(b, cpu, l.op, disp)
+            } else if cpu >= CPU_AVX2 {
+                vector_memory_op(b, cpu, 0xf6, 5, 0, RDX, disp)
+            } else {
+                vector_load(b, cpu, 5, RDX, scale, disp)
+                if l.width == 1 { vector_op(b, cpu, 0xf6, 5, 0) }
+            }
+            vector_op(b, cpu, 0xd4, r, 5)
+        }
+        r = r + 1
+    }
+    immediate_op(b, 0, RAX, step)
+    reg_op(b, 0x39, RCX, RAX)
+    rel32(b, 0x0f85, start)
+    vector_finish(b, cpu)
+    if l.op != 0 && !compare { le(b, 0x5b41, 2) } // pop r11
+    x_write(x, l.index, RAX)
+    let acc = x_input(x, l.acc, RCX)
+    reg_op(b, 0x01, RDX, acc)
+    x_write(x, l.acc, acc)
+    bind(b, skip)
+}
+
+fn vector_update(x: *XCode, l: *Counted) {
+    let b = x.b
+    let cpu = x.cpu
+    let bytes = 16 << cpu
+    let step = 4 * bytes / 8
+    let skip = local_label(b)
+    let start = local_label(b)
+    // Forward traversal is safe if the store is to the same element,
+    // behind the source, or at least a full group ahead. Check the
+    // unsigned distance minus one to cover the first two cases as well.
+    x_read(x, RAX, l.base)
+    x_read(x, RCX, l.other)
+    reg_op(b, 0x29, RCX, RAX)
+    immediate_op(b, 5, RAX, 1)
+    immediate_op(b, 7, RAX, step * 8 - 1)
+    rel32(b, 0x0f82, skip)
+    full_chunks(x, l, step, skip)
+    if l.factor >= 0 {
+        x_read(x, RDX, l.factor)
+        broadcast_word(b, cpu, 6)
+    }
+    x_read(x, RDX, l.base)
+    le(b, 0x5341, 2) // push r11
+    x_read(x, R11, l.other)
+    bind(b, start)
+    var disp = 0
+    while disp < step * 8 {
+        if l.factor >= 0 && cpu == CPU_AVX512 && commutative(l.op) {
+            vector_memory_op(b, cpu, 0x40, 5, 6, R11, disp)
+            vector_memory_op(b, cpu, vector_binary(l.op), 5, 5, RDX, disp)
+            vector_store(b, cpu, 5, RDX, disp)
+        } else if l.factor >= 0 {
+            vector_load(b, cpu, 5, R11, 3, disp)
+            vector_product(b, cpu)
+            vector_load(b, cpu, 1, RDX, 3, disp)
+            vector_op(b, cpu, vector_binary(l.op), 1, 5)
+            vector_store(b, cpu, 1, RDX, disp)
+        } else {
+            vector_pair(b, cpu, l.op, disp)
+            vector_store(b, cpu, 5, RDX, disp)
+        }
+        disp = disp + bytes
+    }
+    immediate_op(b, 0, RAX, step)
+    reg_op(b, 0x39, RCX, RAX)
+    rel32(b, 0x0f85, start)
+    if cpu >= CPU_AVX2 { le(b, 0x77f8c5, 3) } // vzeroupper
+    le(b, 0x5b41, 2) // pop r11
+    x_write(x, l.index, RAX)
+    bind(b, skip)
+}
+
+// REP MOVS advances by one original element at a time. This matters for
+// overlapping ranges where a memcpy or a reversed copy would be wrong.
+// The ABI leaves the direction flag clear. Preserve allocated registers.
+fn repeated_store(x: *XCode, l: *Counted) {
+    let b = x.b
+    x_read(x, RAX, l.index)
+    x_read(x, RCX, l.limit)
+    reg_op(b, 0x39, RCX, RAX)
+    rel32(b, 0x0f8d, l.head.target.label)
+    reg_op(b, 0x29, RAX, RCX)
+    // Keep short transfers scalar to avoid the fixed REP setup cost.
+    immediate_op(b, 7, RCX, 32)
+    rel32(b, 0x0f82, l.head.label)
+    var scale = 0
+    if l.width == 8 { scale = 3 }
+    var op = 0xaa // stosb
+    push(b, 0x57) // save rdi
+    x_read(x, RDX, l.base)
+    indexed_mem(b, 0x8d, RDX, RDX, RAX, scale)
+    if l.op == OP_LOAD {
+        op = 0xa4 // movsb
+        push(b, 0x56)
+        x_read(x, RSI, l.other)
+        indexed_mem(b, 0x8d, RSI, RSI, RAX, scale)
+    } else {
+        x_read(x, RAX, l.other)
+    }
+    move_reg(b, RDI, RDX)
+    push(b, 0xf3)
+    if l.width == 8 { push(b, 0x48); op += 1 }
+    push(b, op)
+    if l.op == OP_LOAD { push(b, 0x5e) }
+    push(b, 0x5f)
+    x_write(x, l.index, x_input(x, l.limit, RCX))
+    rel32(b, 0xe9, l.head.target.label)
+}
+
+fn accelerate_loop(x: *XCode, head: *Ins) {
+    var l = zeroed(Counted)
+    if counted_loop(x.s, head, &l) {
+        promote_loop(x, &l)
+        if reduction(x.s, &l, false) {
+            vector_loop(x, &l)
+        } else if array_update(x.s, &l, false) {
+            vector_update(x, &l)
+        } else if array_transfer(x.s, &l) {
+            repeated_store(x, &l)
+        } else if x.cpu == CPU_AVX512 {
+            vector_stream(x, &l)
+        }
+    } else { binary_gcd(x, head) }
+}
+
+// Match only the complete Euclidean step (a,b) <- (b,a%b). In
+// particular the remainder must not escape and the zero test must
+// check the divisor. Both loop-carried words are observable on exit.
+fn binary_gcd(x: *XCode, head: *Ins) {
+    let s = x.s
+    let cmp = next_op(s, head)
+    if cmp.kind != OP_NE || !compare_branch(s, cmp) || !fixed_value(s, cmp.y, 0) { return }
+    if cmp.next.target != head.target { return }
+    let rem = cmp.next.next
+    if rem.kind != OP_MOD || rem.y != cmp.x || !transient(s, rem) { return }
+    let left = rem.next
+    if left.kind != OP_COPY || left.dst != rem.x || left.x != rem.y || left.y != 1 { return }
+    let right = left.next
+    if right.kind != OP_COPY || right.dst != rem.y || right.x != rem.dst || right.y != 1 { return }
+    let jump = right.next
+    if jump.kind != OP_JUMP || jump.target != head || jump.next != head.target { return }
+    let u = s[rem.x].reg
+    let v = s[rem.y].reg
+    if u == 0 || v == 0 || u == v { return }
+
+    // Negative operands have signed remainder semantics (including
+    // MIN % -1 trapping). They and zeros take the original scalar loop.
+    let b = x.b
+    reg_op(b, 0x85, u, u)
+    rel32(b, 0x0f8e, head.label)
+    reg_op(b, 0x85, v, v)
+    rel32(b, 0x0f8e, head.label)
+    move_reg(b, RDX, u)
+    reg_op(b, 0x09, v, RDX)
+    reg_op(b, 0x0fbc, RDX, RDX) // bsf, common power of two
+    reg_op(b, 0x0fbc, RCX, u)
+    reg_op(b, 0xd3, 5, u)
+    reg_op(b, 0x0fbc, RCX, v)
+    reg_op(b, 0xd3, 5, v)
+    let start = local_label(b)
+    let done = local_label(b)
+    reg_op(b, 0x39, u, v)
+    rel32(b, 0x0f84, done)
+    bind(b, start)
+    // For unequal odd inputs, keep the smaller and the odd part of
+    // their difference. d and -d have the same trailing zero count.
+    move_reg(b, RAX, u)
+    reg_op(b, 0x29, v, RAX)
+    reg_op(b, 0x0f47, u, v) // cmova u,v
+    reg_op(b, 0x0fbc, RCX, RAX)
+    move_reg(b, v, RAX)
+    reg_op(b, 0xf7, 3, v)
+    reg_op(b, 0x0f48, v, RAX) // cmovs v,rax
+    reg_op(b, 0xd3, 5, v)
+    reg_op(b, 0x39, u, v)
+    rel32(b, 0x0f85, start)
+    bind(b, done)
+    move_reg(b, RCX, RDX)
+    reg_op(b, 0xd3, 4, u)
+    reg_op(b, 0x31, v, v)
+    rel32(b, 0xe9, head.target.label)
+}

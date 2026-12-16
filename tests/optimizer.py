@@ -1,10 +1,12 @@
 """Check optimization semantics with independent integer and memory oracles."""
 
 from pathlib import Path
+import operator
 import platform
 import random
 
 import arithmetic
+import reductions
 
 
 def modes():
@@ -18,6 +20,48 @@ def modes():
         yield ("-O3", "-march=x86-64-v3")
         if all({"avx512f", "avx512bw", "avx512dq"} <= f for f in flags):
             yield ("-O3", "-march=x86-64-v4")
+
+
+def recurrence_program(path, large):
+    # Different guards, return shapes, lags, operations and thresholds.
+    # The base case of guarded(7) is reached only at n=1. Speculating
+    # f(0) or evaluating it in the compiler would divide by zero.
+    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"', """
+fn guarded(n: i64) -> i64 {
+    if n < 2 { return 30 / n }
+    guarded(n - 2) + guarded(n - 2)
+}
+fn weighted(n: i64) -> i64 {
+    if n <= 4 { (n * n) ^ 61 } else { n + weighted(n - 2) * weighted(n - 3) }
+}
+fn sparse(n: i64) -> i64 {
+    if n < -5 { return n * n - 9 }
+    let a = sparse(n + -2)
+    var b = sparse(n - 1)
+    b -= a
+    b + n
+}
+fn distant(n: i64) -> i64 {
+    if n < 9223372036854775799 { return n }
+    distant(n - 8) ^ distant(n - 1) ^ distant(n - 3)
+}
+fn main() {
+    print_int(guarded(7)); println("")
+"""]
+    expected = [240]
+    for name, start, width, base, step in [
+        ("weighted", 5, 3, lambda n: n * n ^ 61, lambda n, v: n + v[-2] * v[-3]),
+        ("sparse", -5, 2, lambda n: n * n - 9, lambda n, v: v[-1] - v[-2] + n),
+        ("distant", 2**63 - 9, 8, lambda n: n, lambda n, v: v[-8] ^ v[-1] ^ v[-3]),
+    ]:
+        values = [arithmetic.signed(base(n)) for n in range(start - width, start)]
+        for d in range(2049 if large and name != "distant" else 9):
+            values.append(arithmetic.signed(step(start + d, values)))
+        for d in [-width, -1, 0, 1, 7, len(values) - width - 1]:
+            source.append(f'    print_int({name}({start + d})); println("")')
+            expected.append(values[d + width])
+    path.write_text("\n".join(source) + "\n}\n")
+    return "".join(f"{n}\n" for n in expected)
 
 
 def vector_program(path):
@@ -78,22 +122,25 @@ fn main() {
 
 def affine_program(path, huge):
     # The large range covers unsigned trip counts up to 2**64 - 1.
-    # Build the expected map by squaring a homogeneous 2x2 matrix.
+    # Square a homogeneous matrix that advances both the final state
+    # and the sum of all intermediate states.
     def apply(a, b, value, count):
         if count < 4096:
+            total = 0
             for _ in range(count):
                 value = arithmetic.signed(value * a + b)
-            return value
+                total += value
+            return value, arithmetic.signed(total)
         def mul(u, v):
-            return [[arithmetic.signed(sum(u[r][k] * v[k][c] for k in range(2)))
-                     for c in range(2)] for r in range(2)]
-        power = [[a, b], [0, 1]]
-        result = [[1, 0], [0, 1]]
+            return [[arithmetic.signed(sum(u[r][k] * v[k][c] for k in range(3)))
+                     for c in range(3)] for r in range(3)]
+        power = [[a, 0, b], [a, 1, b], [0, 0, 1]]
+        result = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
         for bit in bin(count)[2:]:
             result = mul(result, result)
             if bit == "1":
                 result = mul(result, power)
-        return arithmetic.signed(result[0][0] * value + result[0][1])
+        return tuple(arithmetic.signed(row[0] * value + row[2]) for row in result[:2])
 
     source = ['include "' + str(Path("lib/io.jp").resolve()) + '"']
     formulas = [
@@ -115,19 +162,208 @@ fn advance{j}(seed: i64, start: i64, end: i64) -> i64 {{
     }}
     x ^ i
 }}""")
-    source.append("fn main() {")
+    runtime = [
+        ("x = a * x + b", lambda a, b: (a, b)),
+        ("x = x * a - b", lambda a, b: (a, -b)),
+        ("x *= a; x += a", lambda a, b: (a, a)),
+        ("x = b + x * 17", lambda a, b: (17, b)),
+        ("x *= a", lambda a, b: (a, 0)),
+    ]
+    for j, (update, _) in enumerate(runtime):
+        source.append(f"""
+fn dynamic{j}(seed: i64, start: i64, end: i64, a: i64, b: i64) {{
+    var x = seed
+    var i = start
+    var total = 91
+    while i < end {{
+        {update}
+        total += x
+        i += 1
+    }}
+    print_int(x); println("")
+    print_int(total); println("")
+    print_int(i); println("")
+    print_int(a ^ b); println("")
+}}""")
+    progressions = [
+        ("total += i", lambda n, s, v: s),
+        ("total -= i * -13 + 51", lambda n, s, v: 13 * s - 51 * n),
+        ("total = (19 - (i << 4)) + total", lambda n, s, v: 19 * n - 16 * s),
+        ("total += value", lambda n, s, v: n * v),
+    ]
+    for j, (update, _) in enumerate(progressions):
+        source.append(f"""
+fn series{j}(value: i64, start: i64, end: i64) -> i64 {{
+    var total = -71
+    var i = start
+    while i < end {{
+        {update}
+        i += 1
+    }}
+    total ^ i
+}}""")
+    # Only additive folds support the extended jump-ahead formula.
+    # Observe the final state, checksum and index independently.
+    folds = [
+        ("^", operator.xor, 1664525, 1013904223),
+        ("+", operator.add, -13, 29),
+        ("&", operator.and_, 1, 77),
+        ("|", operator.or_, -1, 97),
+        ("*", operator.mul, 123456789012345, -702),
+        ("+", operator.add, 1, 37),
+        ("+", operator.add, -5347960211872607731, 0),
+    ]
+    for j, (op, _, a, b) in enumerate(folds):
+        source.append(f"""
+fn fold{j}(seed: i64, start: i64, end: i64) {{
+    var x = seed
+    var i = start
+    var total = -119
+    while i < end {{
+        x = x * {a} + {b}
+        total = x {op} total
+        i += 1
+    }}
+    print_int(x); println("")
+    print_int(total); println("")
+    print_int(i); println("")
+}}""")
     bounds = [(9, 3), (1, 1), (-3, -2), (-17, 29), (0, 173), (3, 1027)]
     if huge:
-        bounds += [(-(1 << 63), (1 << 63) - 1), (-(1 << 62), (1 << 62) + 17)]
+        bounds += [(-(1 << 63), (1 << 63) - 1), (-(1 << 62), (1 << 62) + 17),
+                   (-(1 << 63), 0)]
+    # Leave the seed dynamic while making both bounds literal. The
+    # update is split across two statements that write the same state.
+    for j, (start, end) in enumerate(bounds):
+        source.append(f"""
+fn fixed_map{j}(seed: i64) -> i64 {{
+    var x = seed
+    var total = 183
+    var i = {start}
+    while i < {end} {{
+        x *= 53
+        x -= 193
+        total += x
+        i += 1
+    }}
+    total ^ x ^ i
+}}""")
+    source.append("fn main() {")
     expected = []
     rng = random.Random(23)
-    for start, end in bounds:
+    for k, (start, end) in enumerate(bounds):
+        n = max(0, end - start)
+        seed = rng.randrange(-(1 << 63), 1 << 63)
+        x, total = apply(53, -193, seed, n)
+        expected.append(arithmetic.signed(total + 183) ^ x ^ max(start, end))
+        source.append(f'    print_int(fixed_map{k}({seed})); println("")')
+        for j, (_, params) in enumerate(runtime):
+            a = [0, 1, -1, 37, -(1 << 63), (1 << 63) - 1][(k + j) % 6]
+            b = -(1 << 63) if k == 3 else seed ^ 79
+            factor, bias = params(a, b)
+            x, total = apply(factor, bias, seed, n)
+            source.append(f'    dynamic{j}({seed}, {start}, {end}, {a}, {b})')
+            expected.extend([x, arithmetic.signed(total + 91), max(start, end), a ^ b])
+        indices = n * (start + end - 1) // 2
+        for j, (_, delta) in enumerate(progressions):
+            value = rng.randrange(-(1 << 63), 1 << 63)
+            expected.append(arithmetic.signed(-71 + delta(n, indices, value)) ^ max(start, end))
+            source.append(f'    print_int(series{j}({value}, {start}, {end})); println("")')
         for j, (_, a, b) in enumerate(formulas):
             seed = rng.randint(-(1 << 63), (1 << 63) - 1)
-            result = apply(a, b, seed, max(0, end - start))
+            result, _ = apply(a, b, seed, n)
             expected.append(result ^ max(start, end))
             source.append(f'    print_int(advance{j}({seed}, {start}, {end})); println("")')
+        if n >= 4096:
+            for j, (op, _, a, b) in enumerate(folds):
+                if op == "+":
+                    seed = rng.randrange(-(1 << 63), 1 << 63)
+                    x, total = apply(a, b, seed, n)
+                    expected.extend([x, arithmetic.signed(total - 119), end])
+                    source.append(f'    fold{j}({seed}, {start}, {end})')
+    for count in [-7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 31, 512, 1026]:
+        start = rng.choice([-11, 0, -(1 << 63) + 7, (1 << 63) - 1027])
+        end = start + count
+        for j, (_, op, a, b) in enumerate(folds):
+            seed = x = rng.randrange(-(1 << 63), 1 << 63) | 1
+            total = -119
+            for _ in range(count):
+                x = arithmetic.signed(x * a + b)
+                total = arithmetic.signed(op(total, x))
+            expected.extend([x, total, max(start, end)])
+            source.append(f'    fold{j}({seed}, {start}, {end})')
     path.write_text("\n".join(source) + "\n}\n")
+    return "".join(f"{n}\n" for n in expected)
+
+
+def bit_program(path, huge):
+    # Reference the large jumps by squaring the actual 64x64 matrices.
+    # This never computes a polynomial or assumes the map is invertible.
+    signed = arithmetic.signed
+    mask = (1 << 64) - 1
+    cases = [
+        (["x ^ (x << 13)", "x ^ ((x & 0x7fffffffffffffff) >> 7)", "x ^ (x << 17)"],
+         [lambda x: x ^ (x << 13), lambda x: x ^ ((x & (mask >> 1)) >> 7),
+          lambda x: x ^ (x << 17)]),
+        (["x ^ (x >> 59)", "x ^ (x << 5)"],
+         [lambda x: x ^ (x >> 59), lambda x: x ^ (x << 5)]),
+        (["x & 0x7654321000012345"], [lambda x: x & 0x7654321000012345]),
+        (["x >> -1"], [lambda x: x >> 63]),
+        (["x ^ (x >> 1)", "x << 3"], [lambda x: x ^ (x >> 1), lambda x: x << 3]),
+        (["x ^ x"], [lambda x: 0]),
+    ]
+    def apply(matrix, x):
+        result = 0
+        for j, col in enumerate(matrix):
+            if x & (1 << j):
+                result ^= col
+        return result
+
+    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"']
+    main = ["fn main() {"]
+    rng = random.Random(691)
+    expected = []
+    bounds = [(7, 1), (3, 3), (-5, -4), (1, 256), (0, 256), (13, 270),
+              (-230, 281), (-230, 282), (0, 1025), (-17, 4096)]
+    if huge:
+        bounds += [(-(1 << 63), (1 << 63) - 1), (-(1 << 62), (1 << 62) + 769)]
+    for j, (body, steps) in enumerate(cases):
+        def step(x):
+            for op in steps:
+                x = signed(op(x))
+            return x
+
+        source.extend([f"fn transform{j}(seed: i64, start: i64, end: i64) -> i64 {{",
+                       "    var x = seed", "    var i = start", "    while i < end {"])
+        source.extend(f"        x = {expr}" for expr in body)
+        source.extend(["        i += 1", "    }", "    x ^ i", "}"])
+        matrices = [[step(signed(1 << k)) for k in range(64)]]
+        for start, end in bounds:
+            x = seed = rng.randrange(-(1 << 63), 1 << 63)
+            count = end - start
+            if count <= 8192:
+                for _ in range(count):
+                    x = step(x)
+            else:
+                for k in range(count.bit_length()):
+                    if k >= len(matrices):
+                        a = matrices[-1]
+                        matrices.append([apply(a, col) for col in a])
+                    if count & (1 << k):
+                        x = apply(matrices[k], x)
+            expected.append(x ^ max(start, end))
+            main.append(f'    print_int(transform{j}({seed}, {start}, {end})); println("")')
+            # Include compile-time trip counts on both sides of the
+            # threshold and across the entire signed range.
+            if j == 0 and (count in (255, 256, 4113) or count == mask):
+                name = f"fixed{count}"
+                source.extend([f"fn {name}(seed: i64) -> i64 {{",
+                               "    var x = seed", f"    var i = {start}", f"    while i < {end} {{"])
+                source.extend(f"        x = {expr}" for expr in body)
+                source.extend(["        i += 1", "    }", "    x ^ i", "}"])
+                expected.append(expected[-1])
+                main.append(f'    print_int({name}({seed})); println("")')
+    path.write_text("\n".join(source + main + ["}"]))
     return "".join(f"{n}\n" for n in expected)
 
 
@@ -145,12 +381,16 @@ def pressure_program(path, seed=71, cases=12):
         initial = [rng.randrange(-5000, 5000) for _ in range(width)]
         source.append(f"fn stress{case}(seed: i64) -> i64 {{")
         source.extend(f"    var x{i} = seed + {v}" for i, v in enumerate(initial))
+        # Calls outside the loop can force long-lived inputs to spill,
+        # leaving registers free to borrow in the loop itself.
+        if case % 2:
+            source.extend(["    x0 = step(x0)", "    x0 = step(x0)"])
         source.extend(["    var i = 0", "    while i < 9 {"])
         program = []
         for row in range(width * 2):
             target, left, right = rng.sample(range(width), 3)
             op = rng.choice(["+", "-", "*", "^", "&", "|", ">>", "<<"])
-            if row == width:
+            if row == width and case % 2 == 0:
                 op = "call"
                 source.append(f"        x{target} = step(x{left})")
             else:
@@ -159,6 +399,10 @@ def pressure_program(path, seed=71, cases=12):
         source.extend(["        i += 1", "    }", "    " + " ^ ".join(f"x{i}" for i in range(width)), "}"])
         for arg in [-17, 242]:
             values = [v + arg for v in initial]
+            if case % 2:
+                for _ in range(2):
+                    a = values[0]
+                    values[0] = signed(a ^ 179 if a < 0 else a * 17 - 9)
             for _ in range(9):
                 for target, left, right, op in program:
                     a, b = values[left], values[right]
@@ -176,26 +420,83 @@ def pressure_program(path, seed=71, cases=12):
     return "".join(f"{v}\n" for v in output)
 
 
+def generated(tmp, large):
+    """Share the same arithmetic oracles across all hosts and targets."""
+    programs = {
+        "arithmetic": arithmetic.program,
+        "euclid": arithmetic.gcd_program,
+        "divisions": arithmetic.division_program,
+        "vectors": vector_program,
+        "affine": lambda path: affine_program(path, large),
+        "recursion": lambda path: recurrence_program(path, large),
+        "bitloop": lambda path: bit_program(path, large),
+        "scans": reductions.program,
+        "periodic": lambda path: reductions.periodic(path, large),
+        "feedback": lambda path: reductions.feedback(path, large),
+        "array-updates": reductions.vectors,
+        "pressure": pressure_program,
+    }
+    return {tmp / (name + ".jp"): generate(tmp / (name + ".jp"))
+            for name, generate in programs.items()}
+
+
+def check_transforms(tmp, compiler, invoke):
+    def function(core, name):
+        return core.split(b"fn " + name + b" ")[1].split(b"\nfn ")[0]
+
+    core = invoke(compiler, "emit-core", "-O3", tmp / "recursion.jp", output=None).stdout
+    for name in (b"weighted", b"sparse", b"distant"):
+        body = function(core, name)
+        assert b"call " not in body and b"jump " in body
+    core = invoke(compiler, "emit-core", "-O3", tmp / "bitloop.jp", output=None).stdout
+    assert b"string " in function(core, b"transform0")
+    assert b" = lt " in function(core, b"fixed255")
+    for count in (256, 4113, 2**64 - 1):
+        body = function(core, f"fixed{count}".encode())
+        assert b"string " not in body and b" = lt " not in body
+    core = invoke(compiler, "emit-core", "-O3", tmp / "affine.jp", output=None).stdout
+    assert b"jump " not in function(core, b"fixed_map5")
+    assert b"jump " not in function(core, b"series0")
+    core = invoke(compiler, "emit-core", "-O3", tmp / "array-updates.jp", output=None).stdout
+    # The optimized path has a final call to apply all pending scales.
+    for case in range(4):
+        body = function(core, f"repeat{case}".encode())
+        assert body.count(b"call scale") == (1 if case == 3 else 2)
+
+
 def optimize(tmp, compiler, invoke, cases):
-    source = tmp / "vectors.jp"
-    vectors = vector_program(source)
-    integer = tmp / "optimized-arithmetic.jp"
-    expected = arithmetic.program(integer)
-    invoke(compiler, "run", "-O0", source, output=vectors)
-    recurrence = tmp / "affine.jp"
-    small = affine_program(recurrence, False)
-    invoke(compiler, "run", "-O0", recurrence, output=small)
-    advanced = affine_program(recurrence, True)
-    pressure = tmp / "pressure.jp"
-    registers = pressure_program(pressure)
-    invoke(compiler, "run", "-O0", pressure, output=registers)
-    for mode in modes():
+    for path, expected in generated(tmp, False).items():
+        invoke(compiler, "run", "-O0", path, output=expected)
+    programs = generated(tmp, True)
+    check_transforms(tmp, compiler, invoke)
+    settings = list(modes())
+    # A tail call writes the result of a call directly to an unread
+    # parameter. Dereference a caller local on return to check its frame.
+    ignored = tmp / "ignored.jp"
+    ignored.write_text(f'include "{Path("lib/io.jp").resolve()}"\n' + """
+fn next_char() -> i64 {
+    var c: u8 = 0
+    if os_read(0, &c, 1) > 0 { return c as i64 }
+    0
+}
+fn skip(ignored: i64) -> i64 {
+    if next_char() == 0 { return 42 }
+    skip(next_char())
+}
+fn main(argc: i64) -> i64 {
+    var n = argc
+    let p = &n
+    let v = skip(argc)
+    v + *p - 1
+}""")
+    invoke(compiler, "run", "-O0", ignored, stdin=b"abc", status=42)
+    for mode in settings:
+        invoke(compiler, "run", *mode, ignored, stdin=b"abc", status=42)
         for path, args, status, output in cases:
             invoke(compiler, "run", *mode, path, "--", *args, status=status, output=output)
-        invoke(compiler, "run", *mode, source, output=vectors)
-        invoke(compiler, "run", *mode, integer, output=expected)
-        invoke(compiler, "run", *mode, recurrence, output=advanced)
-        invoke(compiler, "run", *mode, pressure, output=registers)
+        for path, expected in programs.items():
+            invoke(compiler, "run", *mode, path, output=expected)
+    source = tmp / "vectors.jp"
     for bad in [("-O0", "-O3"), ("-O1",), ("-O3", "-O3"), ("-march=unknown",)]:
         invoke(compiler, "check", *bad, source, status=2, error="usage:")
     invoke(compiler, "check", "-march=native", source, status=1, error="requires -O3")
@@ -212,12 +513,16 @@ def optimize(tmp, compiler, invoke, cases):
     code.write_text("fn main() { let a = 1 / 0; let b = -9223372036854775808 % -1 }")
     core = invoke(compiler, "emit-core", "-O3", code, output=None).stdout
     assert b"div " in core and b"mod " in core
-    print(f"{len(list(modes()))} optimized modes passed native tests, arithmetic, {len(vectors.splitlines())} reductions and {len(advanced.splitlines())} affine checks")
+    results = sum(len(output.splitlines()) for output in programs.values())
+    print(f"{len(settings)} optimized modes passed native tests and {results} generated results each")
 
     first, second = tmp / "opt-first", tmp / "opt-second"
-    invoke(compiler, "build", "-O3", "compiler/main.jp", "-o", first)
-    invoke(first, "build", "-O3", "compiler/main.jp", "-o", second)
-    assert first.read_bytes() == second.read_bytes()
+    for mode in settings:
+        if len(mode) > 1 and "-march=native" not in mode:
+            continue
+        invoke(compiler, "build", *mode, "compiler/main.jp", "-o", first)
+        invoke(first, "build", *mode, "compiler/main.jp", "-o", second)
+        assert first.read_bytes() == second.read_bytes()
     invoke(first, "build", "compiler/main.jp", "-o", first)
     invoke(compiler, "build", "compiler/main.jp", "-o", second)
     assert first.read_bytes() == second.read_bytes()

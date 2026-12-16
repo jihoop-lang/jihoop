@@ -1,0 +1,236 @@
+// An index masked to p low bits repeats every 2^p steps. A straight
+// line of wrapping arithmetic before the mask also has this property.
+// After the mask, even a read-only function of the index is periodic.
+fn read_only_call(body: *Body) -> bool {
+    var i = body.first
+    while i != null {
+        let k = i.kind
+        if k == OP_ADDR || k == OP_STORE || k == OP_CALL || k == OP_SYS || k == OP_HOST { return false }
+        i = i.next
+    }
+    return true
+}
+
+struct Period {
+    mix: *Ins
+    update: *Ins
+    factor: i64
+    low: i64
+    phase: *Ins
+    // Core slots used by the new loop.
+    limit: i64
+    n: i64
+    copies: i64
+    initial: i64
+    stop: i64
+    end: i64
+    prefix: i64
+    size: i64
+    power: i64
+}
+
+// Accept an additive or XOR reduction, optionally followed by a
+// constant multiply. In the latter case XOR must affect only low bits.
+fn period_fold(s: *Slot, l: *Counted, p: *Period, prior: *Ins, update: *Ins) -> bool {
+    l.acc = update.dst
+    if !counted_tail(s, l, update) { return false }
+    p.update = update
+    var mix = update
+    if update.kind == OP_MUL {
+        if prior == null || prior.dst != update.x || !transient(s, prior) || !known(s + update.y) {
+            return false
+        }
+        p.factor = s[update.y].definition.x
+        mix = prior
+    }
+    if mix.kind != OP_ADD && mix.kind != OP_SUB && mix.kind != OP_XOR { return false }
+    var input = mix.y
+    if mix.x != l.acc {
+        if mix.y != l.acc || mix.kind == OP_SUB { return false }
+        input = mix.x
+    }
+    if input == l.acc || input == l.index { return false }
+    if mix != update && mix.kind == OP_XOR {
+        let d = single_def(s + input)
+        if d == null { return false }
+        if d.kind == OP_LOAD && d.y == 1 { p.low = 255 }
+        else if d.kind == OP_AND && known(s + d.y) {
+            p.low = s[d.y].definition.x
+            if p.low <= 0 || (p.low & (p.low + 1)) != 0 { return false }
+        } else { return false }
+    }
+    p.mix = mix
+    return true
+}
+
+fn periodic_update(s: *Slot, l: *Counted, p: *Period) -> bool {
+    var i = l.body
+    var prior: *Ins = null
+    while i != null {
+        let k = i.kind
+        if !alu(k) && k != OP_LOAD && k != OP_COPY && k != OP_CALL { return false }
+        if written(i) != 1 { return false }
+        if s[i.dst].begin < l.head.position {
+            return period_fold(s, l, p, prior, i)
+        }
+        if single_def(s + i.dst) != i || s[i.dst].end >= l.head.target.position { return false }
+        prior = i
+        i = next_op(s, i)
+    }
+    return false
+}
+
+// Require a single chain from the unmasked index to the mask. Its
+// intermediates have no other uses. The rest of the body cannot read
+// either the unmasked index or the running sum.
+fn period_bits(s: *Slot, l: *Counted, update: *Ins) -> i64 {
+    var i = l.body
+    var term = l.index
+    while i != update && i.kind != OP_AND {
+        let k = i.kind
+        if k != OP_ADD && k != OP_SUB && k != OP_MUL && k != OP_SHL && k != OP_OR && k != OP_XOR {
+            return 0
+        }
+        if !transient(s, i) { return 0 }
+        if i.x == term {
+            if !invariant_slot(s, l, i.y) { return 0 }
+        } else if k == OP_SHL || i.y != term || !invariant_slot(s, l, i.x) { return 0 }
+        term = i.dst
+        i = next_op(s, i)
+    }
+    if i.kind != OP_AND || i.x != term || !known(s + i.y) { return 0 }
+    var mask = s[i.y].definition.x
+    if mask <= 0 || mask > 0x3fffffffffffffff { return 0 }
+    var bits = 0
+    while mask != 0 {
+        mask = mask >> 1
+        bits += 1
+    }
+    i = next_op(s, i)
+    while i != update {
+        if i.kind == OP_CALL {
+            if i.x <= l.index && l.index < i.x + i.y { return 0 }
+            if i.x <= l.acc && l.acc < i.x + i.y { return 0 }
+            if !read_only_call(i.func.code) { return 0 }
+        } else {
+            if i.x == l.index || i.x == l.acc { return 0 }
+            if alu(i.kind) && (i.y == l.index || i.y == l.acc) { return 0 }
+        }
+        i = next_op(s, i)
+    }
+    return bits
+}
+
+// For n = q*L+r, save the prefix after r terms, finish the same
+// period of L terms and add its contribution q times. At most L terms
+// are evaluated, including when the final period would be incomplete.
+fn finish_reduction(c: *Compiler, l: *Counted, p: *Period) {
+    let combine = label(c)
+    branch(c, OP_FALSE, binary(c, OP_NE, p.stop, p.end), combine)
+    copy_slots(c, p.prefix, l.acc, 1)
+    copy_slots(c, p.stop, p.end, 1)
+    branch(c, OP_JUMP, 0, p.phase)
+    add_ins(c, combine)
+    if p.mix.kind == OP_XOR {
+        let odd = binary(c, OP_AND, p.copies, immediate(c, 1))
+        let mask = binary(c, OP_SUB, immediate(c, 0), odd)
+        let delta = binary(c, OP_XOR, l.acc, p.initial)
+        emit(c, OP_XOR, l.acc, p.prefix, binary(c, OP_AND, delta, mask))
+    } else {
+        let delta = binary(c, OP_SUB, l.acc, p.initial)
+        emit(c, OP_ADD, l.acc, p.prefix, binary(c, OP_MUL, delta, p.copies))
+    }
+    copy_slots(c, l.index, p.limit, 1)
+}
+
+// Complete the first period, skip equivalent periods, then finish the
+// scalar tail. If x and y agree on the low bits, XOR by an input that
+// fits in those bits preserves y-x. After a period of L steps with
+// multiplier a, their difference is a^L*(y-x). This gives an affine
+// map on the whole congruence class, provided the low bits return to
+// their initial value. Otherwise double L or finish the original loop.
+fn finish_feedback(c: *Compiler, l: *Counted, p: *Period) {
+    let tail = label(c)
+    if p.low != 0 {
+        let skip = label(c)
+        let diff = binary(c, OP_XOR, l.acc, p.initial)
+        branch(c, OP_FALSE, binary(c, OP_AND, diff, immediate(c, p.low)), skip)
+        branch(c, OP_FALSE, binary(c, OP_GE, p.copies, immediate(c, 4)), tail)
+        emit(c, OP_SHR, p.copies, p.copies, immediate(c, 1))
+        emit(c, OP_MUL, p.power, p.power, p.power)
+        emit(c, OP_ADD, p.stop, p.stop, p.size)
+        emit(c, OP_ADD, p.size, p.size, p.size)
+        branch(c, OP_JUMP, 0, p.phase)
+        add_ins(c, skip)
+    }
+    let one = immediate(c, 1)
+    emit(c, OP_SUB, p.copies, p.copies, one)
+    let bias = binary(c, OP_SUB, l.acc, binary(c, OP_MUL, p.initial, p.power))
+    power_map(c, l.acc, p.copies, p.power, bias, -1, true)
+    let rest = binary(c, OP_AND, p.n, binary(c, OP_SUB, p.size, one))
+    emit(c, OP_SUB, l.index, p.limit, rest)
+    add_ins(c, tail)
+    copy_slots(c, p.stop, p.limit, 1)
+    branch(c, OP_JUMP, 0, p.phase)
+}
+
+fn replace_periodic(c: *Compiler, body: *Body, s: *Slot, l: *Counted) -> *Ins {
+    var p = zeroed(Period)
+    if body.slots > MAX_SLOTS - 64 || !periodic_update(s, l, &p) { return null }
+    let bits = period_bits(s, l, p.mix)
+    if bits == 0 { return null }
+    // On wasm32 every array index includes a pointer truncation. Leave
+    // those ordinary scans available for the incremental reduction pass.
+    if bits == 32 && c.target == WASM32 { return null }
+    let cmp = next_op(s, l.head)
+    let exit_loop = l.head.target
+    let saved = c.body
+    let fragment = loop_fragment(c, body)
+    let limit = loop_input(c, s, l.limit)
+    branch(c, OP_FALSE, binary(c, OP_LT, l.index, limit), exit_loop)
+    let n = binary(c, OP_SUB, limit, l.index)
+    let shifted = binary(c, OP_SHR, n, immediate(c, bits))
+    let copies = binary(c, OP_AND, shifted, immediate(c, (1 << (64 - bits)) - 1))
+    p.limit = limit
+    p.n = n
+    p.copies = copies
+    p.initial = slots(c, 1)
+    copy_slots(c, p.initial, l.acc, 1)
+    if p.update == p.mix {
+        p.end = binary(c, OP_ADD, l.index, immediate(c, 1 << bits))
+        let rest = binary(c, OP_AND, n, immediate(c, (1 << bits) - 1))
+        p.stop = binary(c, OP_ADD, l.index, rest)
+        p.prefix = slots(c, 1)
+        copy_slots(c, p.prefix, l.acc, 1)
+    } else {
+        var k = 0
+        while k < bits { p.factor *= p.factor; k += 1 }
+        p.power = immediate(c, p.factor)
+        p.size = immediate(c, 1 << bits)
+        p.stop = slots(c, 1)
+        copy_slots(c, p.stop, limit, 1)
+        // A forward branch must land before the loop header so that
+        // its target is an enclosing block when lowered to WebAssembly.
+        let ready = label(c)
+        branch(c, OP_FALSE, binary(c, OP_GE, copies, immediate(c, 2)), ready)
+        emit(c, OP_ADD, p.stop, l.index, p.size)
+        add_ins(c, ready)
+    }
+    // Nest the original loop in a new loop and change only its limit.
+    p.phase = label(c)
+    let done = label(c)
+    p.phase.target = exit_loop
+    add_ins(c, p.phase)
+    p.phase.next = l.head
+    cmp.y = p.stop
+    cmp.next.target = done
+    l.head.target = done
+    let back = next_op(s, next_op(s, p.update))
+    back.next = done
+    fragment.last = done
+    branch(c, OP_FALSE, binary(c, OP_NE, p.stop, limit), exit_loop)
+    if p.update == p.mix { finish_reduction(c, l, &p) }
+    else { finish_feedback(c, l, &p) }
+    fragment.last.next = exit_loop
+    return finish_fragment(c, body, saved)
+}

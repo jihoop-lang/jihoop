@@ -80,9 +80,11 @@ Use `-O3` for all three targets. On x86-64 Linux,
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
 
-[Benchmarks against GCC](docs/benchmarks.md) include all seven workloads,
-the matched sources, individual measurements and instructions for rerunning
-them with `python3 -B bench/run.py`.
+[Benchmarks against GCC](docs/benchmarks.md) cover the seven original
+kernels and ten additional measurements, including inputs with and
+without repeating windows. Run `python3 -B bench/run.py` and
+`python3 -B bench/run.py --suite throughput` to compare a local build.
+Both suites check the output of every timed process.
 
 ## Build and verify
 

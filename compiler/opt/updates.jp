@@ -1,0 +1,144 @@
+// Across repeated x[j] += y[j]*scale calls on disjoint vectors, the
+// changes add modulo 2^64. Accumulate the scales and apply them once.
+// One scalar read from x per iteration can see the pending change
+// without materializing the entire vector.
+struct Update {
+    site: **Ins
+    read: *Ins
+    left: i64
+    right: i64
+    length: i64
+    scale: i64
+    op: i64
+}
+
+// Only whole words relative to x are eligible. An out-of-range read
+// must not straddle the boundary of the deferred update.
+fn whole_word(s: *Slot, read: *Ins, base: i64, narrow: bool) -> bool {
+    if read.y != 8 || single_def(s + read.dst) != read { return false }
+    if read.x == base { return true }
+    var add = single_def(s + read.x)
+    if narrow && add != null && add.kind == OP_AND && fixed_value(s, add.y, 0xffffffff) {
+        add = single_def(s + add.x)
+    }
+    if add == null || add.kind != OP_ADD || add.x != base { return false }
+    let offset = single_def(s + add.y)
+    if offset == null { return false }
+    if offset.kind == OP_IMM { return (offset.x & 7) == 0 }
+    return offset.kind == OP_MUL && fixed_value(s, offset.y, 8)
+}
+
+fn repeated_update(c: *Compiler, a: *Arena, s: *Slot, outer: *Counted, u: *Update) -> bool {
+    let head = outer.head
+    let test = next_op(s, head).next
+    var link = &test.next
+    while (*link).kind != OP_CALL {
+        let i = *link
+        let k = i.kind
+        if k == OP_LOAD {
+            if u.read != null { return false }
+            u.read = i
+        } else if k == OP_DIV || k == OP_MOD || (!alu(k) && k != OP_COPY && k != OP_IMM) {
+            return false
+        }
+        if written(i) != 1 || !scalar(s + i.dst) { return false }
+        link = &i.next
+    }
+    let site = *link
+    outer.acc = -1
+    if site.y != 4 || site.func.result != c.unit || !unit_stride_tail(s, outer, site) { return false }
+    var inner = zeroed(Counted)
+    let facts = scan_body(a, site.func.code, &inner)
+    if facts == null || !array_update(facts, &inner, c.target == WASM32) { return false }
+    if inner.op != OP_ADD && inner.op != OP_SUB { return false }
+    let scale = inner.factor
+    if scale < 0 || scale >= site.y || inner.base >= site.y || inner.other >= site.y { return false }
+    if scale == inner.base || scale == inner.other || scale == inner.limit { return false }
+    u.site = link
+    u.scale = site.x + scale
+    if single_def(s + u.scale) == null || s[u.scale].reads != 1 { return false }
+    u.left = scan_argument(s, head, site.x + inner.base)
+    u.right = scan_argument(s, head, site.x + inner.other)
+    u.length = scan_argument(s, head, site.x + inner.limit)
+    if u.left < 0 || u.right < 0 || u.length < 0 || u.left == u.right { return false }
+    u.op = inner.op
+    return u.read == null || whole_word(s, u.read, u.left, c.target == WASM32)
+}
+
+fn defer_updates(c: *Compiler, body: *Body, s: *Slot, l: *Counted, u: *Update) -> *Ins {
+    let saved = c.body
+    let fragment = loop_fragment(c, body)
+    let head = l.head
+    let exit_loop = head.target
+    let ready = immediate(c, 0)
+    let sum = immediate(c, 0)
+    let left = loop_input(c, s, u.left)
+    let right = loop_input(c, s, u.right)
+    let n = loop_input(c, s, u.length)
+    let zero = immediate(c, 0)
+    let size = binary(c, OP_MUL, n, immediate(c, 8))
+    let positive = binary(c, OP_GT, n, zero)
+    var bounded = binary(c, OP_LE, n, immediate(c, 0x7fffffffffffffff / 8))
+    if c.target == WASM32 {
+        // Pointer arithmetic wraps at 32 bits. Both half-open ranges
+        // must fit in the linear address space without wrapping.
+        let last = binary(c, OP_SUB, immediate(c, 0x100000000), size)
+        let fits = binary(c, OP_AND, binary(c, OP_LE, left, last), binary(c, OP_LE, right, last))
+        bounded = binary(c, OP_AND, bounded, fits)
+    }
+    let gap = binary(c, OP_SUB, left, right)
+    let before = binary(c, OP_LE, gap, binary(c, OP_SUB, zero, size))
+    let after = binary(c, OP_GE, gap, size)
+    let disjoint = binary(c, OP_AND, binary(c, OP_AND, positive, bounded), binary(c, OP_OR, before, after))
+    let init = fragment.first
+    fragment.last.next = head
+    fragment.last = null
+
+    // Run the first call normally, including all of its memory accesses.
+    // Overlap or an unrepresentable byte range keeps this path active.
+    let site = *u.site
+    let normal = label(c)
+    let resume = label(c)
+    branch(c, OP_FALSE, ready, normal)
+    emit(c, OP_ADD, sum, sum, u.scale)
+    branch(c, OP_JUMP, 0, resume)
+    add_ins(c, normal)
+    let next = site.next
+    add_ins(c, site)
+    copy_slots(c, ready, disjoint, 1)
+    add_ins(c, resume)
+    fragment.last.next = next
+    *u.site = fragment.first
+    fragment.last = null
+
+    if u.read != null {
+        let read = u.read
+        let skip = label(c)
+        branch(c, OP_FALSE, sum, skip)
+        let off = binary(c, OP_SUB, read.x, left)
+        branch(c, OP_FALSE, binary(c, OP_GE, off, zero), skip)
+        branch(c, OP_FALSE, binary(c, OP_LT, off, size), skip)
+        let y = slots(c, 1)
+        emit(c, OP_LOAD, y, binary(c, OP_ADD, right, off), 8)
+        emit(c, u.op, read.dst, read.dst, binary(c, OP_MUL, y, sum))
+        add_ins(c, skip)
+        fragment.last.next = read.next
+        read.next = fragment.first
+        fragment.last = null
+    }
+
+    // A nonzero sum implies that all argument snapshots have been set.
+    let done = label(c)
+    let back = next_op(s, next_op(s, resume))
+    back.next = done
+    head.target = done
+    next_op(s, head).next.target = done
+    add_ins(c, done)
+    branch(c, OP_FALSE, sum, exit_loop)
+    copy_slots(c, u.scale, sum, 1)
+    let flush = emit(c, OP_CALL, site.dst, site.x, site.y)
+    flush.func = site.func
+    fragment.last.next = exit_loop
+    finish_fragment(c, body, saved)
+    return init
+}

@@ -1,0 +1,122 @@
+// A pure f(n) with a straight-line base case and several calls f(n-d)
+// can be evaluated bottom up. Keep just the last max(d) values. Filling
+// gaps may evaluate extra terms, so even a potentially trapping operation
+// disqualifies the recurrence.
+fn pure_scalar(i: *Ins) -> bool {
+    if i.dst == 0 { return false }
+    if i.kind == OP_IMM || (i.kind == OP_COPY && i.y == 1) { return true }
+    return alu(i.kind) && i.kind != OP_DIV && i.kind != OP_MOD
+}
+
+fn distance(s: *Slot, call_site: *Ins) -> i64 {
+    let arg = single_def(s + call_site.x)
+    if arg == null || arg.x != 0 { return 0 }
+    if arg.kind != OP_SUB && arg.kind != OP_ADD { return 0 }
+    if !known(s + arg.y) { return 0 }
+    let n = s[arg.y].definition.x
+    if arg.kind == OP_ADD { return -n }
+    return n
+}
+
+// The guard and both arms have already been checked for purity.
+fn initial_term(values: *i64, from_ins: *Ins, end: *Ins, result: i64, n: i64) -> i64 {
+    values[0] = n
+    var i = from_ins
+    while i != end {
+        if i.kind == OP_IMM { values[i.dst] = i.x }
+        else if i.kind == OP_COPY { values[i.dst] = values[i.x] }
+        else if alu(i.kind) { values[i.dst] = eval_binary(i, values[i.x], values[i.y]) }
+        i = i.next
+    }
+    return values[result]
+}
+
+fn tabulate(c: *Compiler, a: *Arena, body: *Body, s: *Slot) -> bool {
+    if body.inputs != 1 || body.func.args.ty != c.int_ty || body.slots > 128 { return false }
+    var test = body.first
+    while test.kind == OP_IMM { test = test.next }
+    if test.kind != OP_LT && test.kind != OP_LE { return false }
+    if test.x != 0 || !known(s + test.y) || !compare_branch(s, test) { return false }
+    var first = s[test.y].definition.x
+    if test.kind == OP_LE { first = first + 1 }
+    let recursive = test.next.target
+    var base = test.next.next
+    while base != null && pure_scalar(base) { base = base.next }
+    if base == null || base.next != recursive { return false }
+    let finish = body.last
+    if finish.kind != OP_RETURN { return false }
+    // Accept both an early return and a value-producing if/else.
+    var end = finish
+    if base.kind == OP_JUMP {
+        end = base.target
+        if end.next != finish { return false }
+    } else if base.kind != OP_RETURN {
+        return false
+    }
+    var width = 0
+    var calls = 0
+    var i = recursive.next
+    while i != end {
+        if i == null { return false }
+        if i.kind == OP_CALL && i.func == body.func {
+            let d = distance(s, i)
+            if d < 1 || d > 8 { return false }
+            if d > width { width = d }
+            calls = calls + 1
+        } else if !pure_scalar(i) { return false }
+        i = i.next
+    }
+    // Subtracting a lag must decrease the argument without wrapping.
+    if calls < 2 || first < -9223372036854775808 + width { return false }
+    if base.kind == OP_JUMP {
+        base.kind = OP_RETURN
+        base.x = finish.x
+        base.y = 1
+        base.target = null
+    }
+    var saved = c.body
+    c.body = body
+    let values = alloc(a, body.slots * 8) as *i64
+    i = recursive.next
+    body.last = recursive
+    let history = slots(c, width)
+    var j = 0
+    while j < width {
+        let term = initial_term(values, body.first, base, base.x, first - width + j)
+        emit(c, OP_IMM, history + j, term, 0)
+        j = j + 1
+    }
+    // Test before advancing, so the loop can also finish at INT64_MAX.
+    let pos = immediate(c, first - 1)
+    let head = label(c)
+    let done = label(c)
+    head.target = done
+    add_ins(c, head)
+    branch(c, OP_FALSE, binary(c, OP_LT, pos, 0), done)
+    emit(c, OP_ADD, pos, pos, immediate(c, 1))
+    while i != end {
+        if i.kind == OP_CALL {
+            copy_slots(c, i.dst, history + width - distance(s, i), 1)
+        } else {
+            var x = i.x
+            var y = i.y
+            if i.kind != OP_IMM && x == 0 { x = pos }
+            if alu(i.kind) && y == 0 { y = pos }
+            emit(c, i.kind, i.dst, x, y);
+        }
+        i = i.next
+    }
+    j = 1
+    while j < width {
+        copy_slots(c, history + j - 1, history + j, 1)
+        j = j + 1
+    }
+    var result = finish.x
+    if result == 0 { result = pos }
+    copy_slots(c, history + width - 1, result, 1)
+    branch(c, OP_JUMP, 0, head)
+    add_ins(c, done)
+    emit(c, OP_RETURN, 0, history + width - 1, 1)
+    c.body = saved
+    return true
+}

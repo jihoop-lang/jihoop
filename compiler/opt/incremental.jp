@@ -1,0 +1,170 @@
+// Maintain a sum across calls when the caller changes one element per
+// iteration. Inspect both sides of the call. A match on the callee alone
+// would say nothing about intervening writes or changes to its arguments.
+struct Scan {
+    store: *Ins
+    read: *Ins
+    site: **Ins
+    left: i64
+    right: i64
+    length: i64
+    width: i64
+    op: i64
+    reversed: bool
+}
+
+// Both reductions and elementwise updates require a complete scan
+// starting at zero, with no effects before or after the loop.
+fn scan_body(a: *Arena, body: *Body, l: *Counted) -> *Slot {
+    if body.slots > 128 || body.inputs < 2 || body.last.kind != OP_RETURN { return null }
+    var head = body.first
+    while head.kind == OP_IMM { head = head.next }
+    if head.kind != OP_LABEL || head.target == null || head.target.next != body.last { return null }
+    let s = analyze(a, body)
+    if !counted_loop(s, head, l) || l.index < body.inputs || l.limit >= body.inputs { return null }
+    var i = body.first
+    var zero = false
+    while i != head {
+        if i.dst < body.inputs { return null }
+        if i.dst == l.index { zero = i.x == 0 }
+        i = i.next
+    }
+    if !zero { return null }
+    return s
+}
+
+fn scan_function(a: *Arena, body: *Body, l: *Counted, narrow: bool) -> bool {
+    let s = scan_body(a, body, l)
+    if s == null || !reduction(s, l, narrow) { return false }
+    if l.op >= OP_EQ || body.last.x != l.acc || l.acc < body.inputs { return false }
+    return l.base < body.inputs && (l.op == 0 || l.other < body.inputs)
+}
+
+// The argument words are snapshots. Require a literal or a copy of a
+// scalar with a unique definition before entry to the outer loop.
+fn scan_argument(s: *Slot, head: *Ins, arg: i64) -> i64 {
+    let slot = s + arg
+    if !scalar(slot) || slot.writes != 1 || slot.definition == null { return -1 }
+    let d = slot.definition
+    if d.kind == OP_IMM { return arg }
+    if d.kind != OP_COPY || d.y != 1 { return -1 }
+    let src = s + d.x
+    if !scalar(src) || src.writes != 1 || src.begin >= head.position { return -1 }
+    return d.x
+}
+
+fn scan_loop(c: *Compiler, a: *Arena, s: *Slot, outer: *Counted, scan: *Scan) -> bool {
+    let head = outer.head
+    let test = next_op(s, head).next
+    var link = &test.next
+    while *link != null && (*link).kind != OP_JUMP {
+        let i = *link
+        let k = i.kind
+        if k == OP_STORE {
+            if scan.store != null || scan.site != null { return false }
+            scan.store = i
+        } else {
+            if written(i) != 1 || s[i.dst].addressable { return false }
+            if k == OP_CALL {
+                if scan.site != null || scan.store == null || i.func.result != c.int_ty { return false }
+                scan.site = link
+            } else if !alu(k) && k != OP_IMM && k != OP_LOAD && k != OP_COPY {
+                return false
+            }
+        }
+        link = &i.next
+    }
+    if scan.site == null || *link == null || (*link).target != head || (*link).next != head.target { return false }
+    let call_site = *scan.site
+    var l = zeroed(Counted)
+    if !scan_function(a, call_site.func.code, &l, c.target == WASM32) { return false }
+    scan.op = l.op
+    scan.width = l.width
+    scan.left = scan_argument(s, head, call_site.x + l.base)
+    scan.length = scan_argument(s, head, call_site.x + l.limit)
+    if scan.left < 0 || scan.length < 0 || scan.store.y != l.width { return false }
+    if l.op != 0 {
+        scan.right = scan_argument(s, head, call_site.x + l.other)
+        if scan.right < 0 || scan.left == scan.right { return false }
+    }
+    // Reuse a load already performed by the program. Never introduce a
+    // speculative read of a destination, even on the first iteration.
+    var addr = single_def(s + scan.store.x)
+    if addr == null { return false }
+    if c.target == WASM32 && addr.kind == OP_AND { addr = single_def(s + addr.x) }
+    if addr == null || addr.kind != OP_ADD { return false }
+    if addr.x != scan.left {
+        if l.op == 0 || addr.x != scan.right { return false }
+        scan.reversed = true
+        scan.right = scan.left
+        scan.left = addr.x
+    }
+    var i = outer.body
+    while i != scan.store {
+        if i.kind == OP_LOAD && i.x == scan.store.x && i.y == l.width && single_def(s + i.dst) == i {
+            scan.read = i
+        }
+        i = i.next
+    }
+    return scan.read != null
+}
+
+fn scan_term(c: *Compiler, scan: *Scan, value_slot: i64, other: i64) -> i64 {
+    if scan.op == 0 { return value_slot }
+    if scan.reversed { return binary(c, scan.op, other, value_slot) }
+    return binary(c, scan.op, value_slot, other)
+}
+
+fn maintain_sum(c: *Compiler, body: *Body, head: *Ins, scan: *Scan) -> *Ins {
+    let saved = c.body
+    let fragment = loop_fragment(c, body)
+    let ready = immediate(c, 0)
+    let sum = immediate(c, 0)
+    let init = fragment.first
+    fragment.last.next = head
+    fragment.last = null
+    let call_site = *scan.site
+    let reset = label(c)
+    let done = label(c)
+    branch(c, OP_FALSE, ready, reset)
+    let zero = immediate(c, 0)
+    let addr = scan.store.x
+    let off = binary(c, OP_SUB, addr, scan.left)
+    let size = binary(c, OP_MUL, scan.length, immediate(c, scan.width))
+    branch(c, OP_FALSE, binary(c, OP_GT, scan.length, zero), reset)
+    branch(c, OP_FALSE, binary(c, OP_GE, off, zero), reset)
+    branch(c, OP_FALSE, binary(c, OP_LT, off, size), reset)
+    if scan.width > 1 {
+        let bound = immediate(c, 0x7fffffffffffffff / scan.width)
+        branch(c, OP_FALSE, binary(c, OP_LE, scan.length, bound), reset)
+        let low = binary(c, OP_AND, off, immediate(c, scan.width - 1))
+        branch(c, OP_FALSE, binary(c, OP_EQ, low, zero), reset)
+    }
+    var other = 0
+    if scan.op != 0 {
+        // A store that overlaps the other range could change two terms.
+        // Also use the original scan for a partial overlap at either end.
+        let gap = binary(c, OP_SUB, addr, scan.right)
+        let before = binary(c, OP_LE, gap, immediate(c, -scan.width))
+        let after = binary(c, OP_GE, gap, size)
+        branch(c, OP_FALSE, binary(c, OP_OR, before, after), reset)
+        other = slots(c, 1)
+        emit(c, OP_LOAD, other, binary(c, OP_ADD, scan.right, off), scan.width);
+    }
+    let current = slots(c, 1)
+    emit(c, OP_LOAD, current, addr, scan.width)
+    let old = scan_term(c, scan, scan.read.dst, other)
+    let new = scan_term(c, scan, current, other)
+    emit(c, OP_ADD, sum, sum, binary(c, OP_SUB, new, old))
+    branch(c, OP_JUMP, 0, done)
+    add_ins(c, reset)
+    let compute = emit(c, OP_CALL, sum, call_site.x, call_site.y)
+    compute.func = call_site.func
+    emit(c, OP_IMM, ready, 1, 0)
+    add_ins(c, done)
+    copy_slots(c, call_site.dst, sum, 1)
+    fragment.last.next = call_site.next
+    *scan.site = fragment.first
+    finish_fragment(c, body, saved)
+    return init
+}

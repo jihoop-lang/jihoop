@@ -52,13 +52,16 @@ fn emit_call(b: *Buffer, base: i64, ins: *Ins) {
     if result == 2 { slot_store(b, base, ins.dst + 1, RDX) }
 }
 
+fn syscall_register(n: i64) -> i64 {
+    if n == 0 { return RAX }
+    if n == 4 { return R10 }
+    return argument_register(n - 1)
+}
+
 fn emit_syscall(b: *Buffer, base: i64, ins: *Ins) {
-    slot_load(b, base, RAX, ins.x)
-    var i = 1
+    var i = 0
     while i < ins.y {
-        var reg = argument_register(i - 1)
-        if i == 4 { reg = R10 }
-        slot_load(b, base, reg, ins.x + i)
+        slot_load(b, base, syscall_register(i), ins.x + i)
         i = i + 1
     }
     push(b, 0x0f)
@@ -66,17 +69,42 @@ fn emit_syscall(b: *Buffer, base: i64, ins: *Ins) {
     slot_store(b, base, ins.dst, RAX)
 }
 
-fn emit_return(b: *Buffer, base: i64, ins: *Ins) {
-    if ins.y > 2 {
-        slot_address(b, base, RSI, ins.x)
+fn emit_return(b: *Buffer, base: i64, src: i64, count: i64) {
+    if count > 2 {
+        slot_address(b, base, RSI, src)
         mem_op(b, 0x8b, RDI, RBP, -8)
-        transfer(b, ins.y * 8)
-    } else if ins.y > 0 {
-        slot_load(b, base, RAX, ins.x)
-        if ins.y == 2 { slot_load(b, base, RDX, ins.x + 1) }
+        transfer(b, count * 8)
+    } else if count > 0 {
+        slot_load(b, base, RAX, src)
+        if count == 2 { slot_load(b, base, RDX, src + 1) }
     }
     push(b, 0xc9)
     push(b, 0xc3)
+}
+
+fn emit_copy(b: *Buffer, base: i64, dst: i64, src: i64, count: i64) {
+    if count <= 2 {
+        slot_load(b, base, RAX, src)
+        slot_store(b, base, dst, RAX)
+        if count == 2 {
+            slot_load(b, base, RAX, src + 1)
+            slot_store(b, base, dst + 1, RAX)
+        }
+    } else {
+        slot_address(b, base, RSI, src)
+        slot_address(b, base, RDI, dst)
+        transfer(b, count * 8)
+    }
+}
+
+// RSI holds the source address. Clear padding in a partial final word.
+fn bulk_load(b: *Buffer, base: i64, dst: i64, size: i64) {
+    if size % 8 != 0 {
+        mov_imm(b, RAX, 0)
+        slot_store(b, base, dst + size / 8, RAX)
+    }
+    slot_address(b, base, RDI, dst)
+    transfer(b, size)
 }
 
 fn emit_load(b: *Buffer, base: i64, ins: *Ins) {
@@ -87,12 +115,7 @@ fn emit_load(b: *Buffer, base: i64, ins: *Ins) {
         mem_op(b, op, RAX, RSI, 0)
         slot_store(b, base, ins.dst, RAX)
     } else {
-        if ins.y % 8 != 0 {
-            mov_imm(b, RAX, 0)
-            slot_store(b, base, ins.dst + ins.y / 8, RAX)
-        }
-        slot_address(b, base, RDI, ins.dst)
-        transfer(b, ins.y)
+        bulk_load(b, base, ins.dst, ins.y)
     }
 }
 
@@ -121,18 +144,7 @@ fn emit_ins(b: *Buffer, image: *Buffer, base: i64, ins: *Ins) {
         slot_store(b, base, ins.dst, RAX)
         append(image, ins.token.text, ins.x + 1)
     } else if k == OP_COPY {
-        if ins.y <= 2 {
-            slot_load(b, base, RAX, ins.x)
-            slot_store(b, base, ins.dst, RAX)
-            if ins.y == 2 {
-                slot_load(b, base, RAX, ins.x + 1)
-                slot_store(b, base, ins.dst + 1, RAX)
-            }
-        } else {
-            slot_address(b, base, RSI, ins.x)
-            slot_address(b, base, RDI, ins.dst)
-            transfer(b, ins.y * 8)
-        }
+        emit_copy(b, base, ins.dst, ins.x, ins.y)
     } else if k == OP_ADDR {
         slot_address(b, base, RAX, ins.x)
         slot_store(b, base, ins.dst, RAX)
@@ -151,7 +163,7 @@ fn emit_ins(b: *Buffer, image: *Buffer, base: i64, ins: *Ins) {
     } else if k == OP_SYS {
         emit_syscall(b, base, ins)
     } else if k == OP_RETURN {
-        emit_return(b, base, ins)
+        emit_return(b, base, ins.x, ins.y)
     } else {
         slot_load(b, base, RAX, ins.x)
         slot_load(b, base, RCX, ins.y)
@@ -201,14 +213,17 @@ fn native(c: *Compiler) -> *Buffer {
     mov_imm(b, RAX, 60)
     push(b, 0x0f)
     push(b, 0x05)
+    var work: *Arena = null
+    if c.optimize { work = arena() }
     var f = c.funcs
     while f != null {
         if f.live {
-            if c.optimize { optimized_function(c, b, image, f) }
+            if c.optimize { optimized_function(c, work, b, image, f) }
             else { emit_function(b, image, f) }
         }
         f = f.next
     }
+    if work != null { release(work) }
     finish_image(image, b, 62)
     return image
 }

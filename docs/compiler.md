@@ -26,7 +26,9 @@ failures with status 1 and usage errors with status 2. A successful
 ## From a source file to an executable
 
 1. [lex.jp](../compiler/lex.jp) reads byte strings and tokenizes nested
-   includes. Tokens keep their source positions.
+   includes. Tokens keep their source positions. Names and punctuation
+   of up to seven bytes share storage with the numeric field of the
+   token. The eighth byte leaves room for the zero terminator.
 2. [decl.jp](../compiler/decl.jp) collects names, reads function signatures
    and computes data layout. [model.jp](../compiler/model.jp) defines the
    shared types, scopes and symbol tables.
@@ -38,7 +40,13 @@ failures with status 1 and usage errors with status 2. A successful
    functions still reachable after constant evaluation. [eval.jp](../compiler/eval.jp)
    executes these instructions in a bounded interpreter for `const` and
    `comptime`. Both paths share argument layout and control flow.
-5. [native.jp](../compiler/native.jp) selects x86-64 instructions.
+5. With `-O3`, the [Core optimizer](optimization.md) rewrites reachable
+   functions, analyzes loops and recomputes reachability. It reuses a
+   [scratch arena](../lib/arena.jp) for slot analysis. Resetting the
+   arena releases extra blocks and zeroes the used part of the first
+   block. The x86-64 backend uses a separate arena for each build and
+   resets it between functions.
+6. [native.jp](../compiler/native.jp) selects x86-64 instructions.
    The [encoder](../compiler/tinyasm/encoder.jp) emits the integer subset
    of tinyasm. The [assembler](../compiler/tinyasm/assembler.jp) patches
    relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jp)
@@ -65,7 +73,8 @@ occupy two consecutive words. The remaining call reads both.
 %14 = call score %12 2
 ```
 
-A slot is a 64-bit word in a function's frame. A call names its callee,
+A slot is a virtual 64-bit word. The optimized x86-64 backend can keep
+it in a register or assign it a compact frame position. A call names its callee,
 the first argument slot and the number of argument words. `copy` and
 `return` also count words. `load` and `store` count bytes. An `unless`
 jumps to a label when its condition is zero. Pattern matching uses

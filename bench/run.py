@@ -1,10 +1,12 @@
 """Compile once, check every result, time whole processes on one logical CPU."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -13,47 +15,89 @@ import time
 
 # Arguments are supplied at runtime to both executables, including lengths.
 WORK = {
-    "lcg": 70_000_000,
-    "mix": 40_000_000,
-    "gcd": 1_000_000,
-    "fib": 38,
-    "dot": 60_000,
-    "bytes": 65_536,
-    "stream": 70_000_000,
+    "lcg": (1, 70_000_000),
+    "mix": (2, 40_000_000),
+    "gcd": (3, 1_000_000),
+    "fib": (4, 38),
+    "dot": (5, 60_000),
+    "bytes": (6, 65_536),
+    "stream": (7, 70_000_000),
 }
+THROUGHPUT = {
+    "dotwin": (1, 60_000),
+    # Same ID as dotwin. Visit every window exactly once, so no
+    # complete cycle can be reused.
+    "dotonce": (1, 8_192),
+    "bytewin": (2, 32_768),
+    "above": (3, 32_768),
+    "axpy": (4, 50_000),
+    "axpyshift": (9, 50_000),
+    "fnv": (5, 40_000_000),
+    "fnvshift": (8, 40_000_000),
+    "divmod": (6, 15_000_000),
+    "search": (7, 1_000_000),
+}
+SUITES = {"kernels": WORK, "throughput": THROUGHPUT}
 NATIVE = ["-O3", "-march=native"]
+
+
+def compiler_path(value):
+    path = Path(value)
+    if path.is_file():
+        return path if path.parent != Path(".") else path.resolve()
+    exe = shutil.which(value)
+    if not exe:
+        raise argparse.ArgumentTypeError(f"cannot find compiler {value}")
+    return Path(exe)
 
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    if platform.machine() != "x86_64":
-        parser.error("this benchmark includes -march=native and requires Linux x86-64")
     parser.add_argument("--cc", default=os.getenv("CC", "gcc"))
-    parser.add_argument("--compiler", type=Path, default=Path("out/jihoop"))
+    parser.add_argument("--compiler", type=compiler_path, default="out/jihoop")
+    parser.add_argument("--baseline", type=compiler_path, help="compare an earlier native compiler in place of -O0")
+    parser.add_argument("--suite", choices=SUITES, default="kernels")
     parser.add_argument("--cpu", type=int, help="logical CPU in the allowed affinity mask")
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--seed", type=int, default=424242)
     parser.add_argument("--quick", action="store_true", help="smaller inputs for smoke tests")
-    parser.add_argument("--only", choices=list(WORK), nargs="+")
+    parser.add_argument("--only", choices=[*WORK, *THROUGHPUT], nargs="+")
     parser.add_argument("--json", type=Path, help="save individual samples and machine details")
     args = parser.parse_args()
+    if args.only and not set(args.only) <= SUITES[args.suite].keys():
+        parser.error(f"choose workloads from the {args.suite} suite")
     if args.repeats < 1 or not 1 <= args.seed < 2**31:
         parser.error("use positive repeats and a seed between 1 and 2147483647")
-    cpus = sorted(os.sched_getaffinity(0))
-    if args.cpu is None:
-        args.cpu = cpus[len(cpus) // 3]
-    if args.cpu not in cpus:
-        parser.error(f"choose an allowed CPU from {cpus}")
+    args.cpu = pin_cpu(parser, args.cpu)
     return args
 
 
+def pin_cpu(parser, cpu):
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        parser.error("this benchmark includes -march=native and requires Linux x86-64")
+    cpus = sorted(os.sched_getaffinity(0))
+    if cpu is None:
+        cpu = cpus[len(cpus) // 3]
+    if cpu not in cpus:
+        parser.error(f"choose an allowed CPU from {cpus}")
+    os.sched_setaffinity(0, {cpu})
+    return cpu
+
+
+def cpu_model():
+    return next((s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines()
+                 if s.startswith("model name")), platform.machine())
+
+
 def compile_variants(args, folder):
-    variants = {
-        "C": [args.cc, *NATIVE, "bench/kernels.c"],
-        "default": [str(args.compiler), "build", "bench/kernels.jp"],
-        "O3": [str(args.compiler), "build", "-O3", "bench/kernels.jp"],
-        "native": [str(args.compiler), "build", *NATIVE, "bench/kernels.jp"],
-    }
+    source = f"bench/{args.suite}.jp"
+    variants = {"C": [args.cc, *NATIVE, f"bench/{args.suite}.c"]}
+    if args.baseline:
+        variants["previous"] = [str(args.baseline), "build", *NATIVE, source]
+    else:
+        variants["default"] = [str(args.compiler), "build", source]
+    variants["O3"] = [str(args.compiler), "build", "-O3", source]
+    variants["native"] = [str(args.compiler), "build", *NATIVE, source]
     for name, command in variants.items():
         subprocess.run([*command, "-o", folder / name], check=True)
     return variants
@@ -89,7 +133,11 @@ def measure(folder, variants, index, n, args):
                 raise ValueError(f"incorrect timed result from {name} for case {index}")
             samples[name].append(ns)
     times = {name: statistics.median(ns) / 1e6 for name, ns in samples.items()}
-    return {"n": n, "checksum": int(expected), "samples_ns": samples, "median_ms": times}
+    return {"id": index, "n": n, "checksum": int(expected), "samples_ns": samples, "median_ms": times}
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def version(exe):
@@ -98,22 +146,29 @@ def version(exe):
 
 def main():
     args = arguments()
-    model = next((s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines()
-                  if s.startswith("model name")), platform.machine())
-    os.sched_setaffinity(0, {args.cpu})
+    model = cpu_model()
     with tempfile.TemporaryDirectory(dir="out") as temporary:
         folder = Path(temporary)
         variants = compile_variants(args, folder)
         report = {
             "model": model, "cpu": args.cpu, "arch": platform.machine(),
+            "suite": args.suite,
             "cc": version(args.cc), "compiler": version(args.compiler),
             "variants": variants, "seed": args.seed, "repeats": args.repeats,
+            "compiler_sha256": sha256(args.compiler),
+            "source_sha256": {str(p): sha256(p) for p in
+                              (Path(f"bench/{args.suite}.c"), Path(f"bench/{args.suite}.jp"))},
+            "binary_sha256": {name: sha256(folder / name) for name in variants},
             "quick": args.quick, "results": {},
         }
+        if args.baseline:
+            report["baseline"] = version(args.baseline)
+            report["baseline_sha256"] = sha256(args.baseline)
         print(f"{model}, CPU {args.cpu}, {report['cc']}, {report['compiler']}", flush=True)
         print(f"{args.repeats} rotated trials, median milliseconds, C and native use -O3 -march=native")
-        print("workload        n         C   default        O3    native  C/native", flush=True)
-        for index, (name, n) in enumerate(WORK.items(), start=1):
+        headings = "".join(f"{name:>10}" for name in variants)
+        print(f"workload        n{headings}  C/native", flush=True)
+        for name, (index, n) in SUITES[args.suite].items():
             if args.only and name not in args.only:
                 continue
             if args.quick:

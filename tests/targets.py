@@ -8,7 +8,7 @@ import shutil
 import tempfile
 
 import optimizer
-from run import CASES, COMPILER, FAILURES, arithmetic, invoke, verify_image
+from run import CASES, COMPILER, FAILURES, invoke, verify_image
 
 
 TARGETS = ("x86_64", "aarch64", "wasm32")
@@ -41,11 +41,9 @@ def verify(target, path):
     return verify_image(path, target)
 
 
-def execute(tmp, target, opts):
+def execute(tmp, target, opts, programs):
     program = tmp / f"program-{target}"
     engine = runner(target)
-    arithmetic_case = tmp / "arithmetic.jp"
-    expected = arithmetic.program(arithmetic_case)
     large = tmp / "large.jp"
     large.write_text("fn main() -> i64 {\nvar x = 42\n" + "x += 1\n" * 1800 + "x - 1800\n}")
     layout = tmp / "layout.jp"
@@ -54,13 +52,8 @@ def execute(tmp, target, opts):
     (tmp / "arch.aarch64.jp").write_text("fn arch() -> i64 { 2 }")
     (tmp / "arch.wasm32.jp").write_text("fn arch() -> i64 { 3 }")
     result = {"x86_64": 9, "aarch64": 10, "wasm32": 7}[target]
-    tests = CASES + [(arithmetic_case, [], 0, expected), (large, [], 42, ""), (layout, [], result, "")]
-    recurrence = tmp / "affine.jp"
-    tests.append((recurrence, [], 0, optimizer.affine_program(recurrence, bool(opts))))
-    vectors = tmp / "vectors.jp"
-    tests.append((vectors, [], 0, optimizer.vector_program(vectors)))
-    pressure = tmp / "pressure.jp"
-    tests.append((pressure, [], 0, optimizer.pressure_program(pressure)))
+    tests = CASES + [(large, [], 42, ""), (layout, [], result, "")]
+    tests.extend((path, [], 0, expected) for path, expected in programs.items())
     for path, args, status, output in tests:
         invoke(COMPILER, "build", *opts, path, "--target", target, "-o", program)
         verify(target, program)
@@ -74,6 +67,15 @@ def matrix(tmp, opts):
         dest = tmp / f"jihoop-{target}"
         invoke(COMPILER, "build", *opts, "--target", target, "compiler/main.jp", "-o", dest)
         images[target] = verify(target, dest)
+    # Cross-compile the SIMD code paths even on machines that cannot
+    # execute these instructions. Compare the generated ELF bytes only.
+    vector_images = {}
+    if opts:
+        for source in ("bench/kernels.jp", "bench/throughput.jp"):
+            args = ("build", *opts, "--target", "x86_64", "-march=x86-64-v4", source)
+            dest = tmp / "vector-image"
+            invoke(COMPILER, *args, "-o", dest)
+            vector_images[args] = verify("x86_64", dest)
     for host in TARGETS:
         if host != "wasm32" and not opts:
             seed = tmp / f"seed-{host}"
@@ -91,6 +93,9 @@ def matrix(tmp, opts):
             flags = [] if target == host else ["--target", target]
             invoke(*command, "build", *opts, "compiler/main.jp", *flags, "-o", dest)
             assert verify(target, dest) == images[target], (host, target)
+        for args, expected in vector_images.items():
+            invoke(*command, *args, "-o", dest)
+            assert verify("x86_64", dest) == expected, (host, args)
         for path, msg in FAILURES.items():
             args = ["check", *opts, "--target", "x86_64", path]
             expected = invoke(COMPILER, *args, status=1, error=msg)
@@ -124,6 +129,7 @@ if __name__ == "__main__":
         rejection(work)
         for options in [(), ("-O3",)]:
             print(f"Checking {options or 'default'} code generation")
+            programs = optimizer.generated(work, bool(options))
             for target in TARGETS:
-                execute(work, target, options)
+                execute(work, target, options, programs)
             matrix(work, options)

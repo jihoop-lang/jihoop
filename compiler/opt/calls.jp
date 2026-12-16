@@ -1,0 +1,114 @@
+// Argument snapshots may live in registers, slots or immediates. Resolve
+// simultaneous moves only after all expressions have been evaluated.
+// RAX can break a cycle for calls, RCX for Linux system calls.
+struct Move {
+    dst: i64
+    src: i64
+    pos: i64
+}
+
+fn queue_move(x: *XCode, dst: i64, src: i64, pos: i64) {
+    if dst == src { return }
+    let item = x.moves + x.move_count
+    item.dst = dst
+    item.src = src
+    item.pos = pos
+    x.move_count += 1
+}
+
+fn parallel_moves(x: *XCode, scratch: i64) {
+    let moves = x.moves
+    while x.move_count > 0 {
+        var used = 0
+        var i = 0
+        while i < x.move_count {
+            let src = moves[i].src
+            if src >= 0 { used = used | (1 << src) }
+            i += 1
+        }
+        i = 0
+        while i < x.move_count && (used & (1 << moves[i].dst)) != 0 { i += 1 }
+        if i == x.move_count {
+            // All destinations are distinct, so the remaining sources
+            // must be a permutation of these same registers.
+            move_reg(x.b, scratch, moves[0].src)
+            moves[0].src = scratch
+        } else {
+            let item = moves + i
+            if item.src < 0 { x_read(x, item.dst, item.pos) }
+            else { move_reg(x.b, item.dst, item.src) }
+            x.move_count -= 1
+            if i != x.move_count { moves[i] = moves[x.move_count] }
+        }
+    }
+}
+
+fn x_arguments(x: *XCode, count: i64) {
+    var n = 0
+    while n < count && n < 6 {
+        let slot = x.s + n
+        if slot.reads > 0 {
+            let src = argument_register(n)
+            if slot.reg == 0 { slot_store(x.b, x.base, slot.frame, src) }
+            else { queue_move(x, slot.reg, src, n) }
+        }
+        n += 1
+    }
+    parallel_moves(x, RAX)
+    // Stack arguments cannot overwrite a pending register source now.
+    while n < count {
+        let slot = x.s + n
+        if slot.reads > 0 {
+            mem_op(x.b, 0x8b, slot.reg, RBP, 16 + 8 * (n - 6))
+            if slot.reg == 0 { slot_store(x.b, x.base, slot.frame, RAX) }
+        }
+        n += 1
+    }
+}
+
+fn move_argument(x: *XCode, reg: i64, pos: i64) {
+    var src = x.s[pos].reg
+    if src == 0 { src = -1 }
+    queue_move(x, reg, src, pos)
+}
+
+fn x_syscall(x: *XCode, i: *Ins) {
+    var n = 0
+    while n < i.y {
+        move_argument(x, syscall_register(n), i.x + n)
+        n += 1
+    }
+    parallel_moves(x, RCX)
+    le(x.b, 0x050f, 2)
+    x_write(x, i.dst, RAX)
+}
+
+fn x_call(x: *XCode, i: *Ins) {
+    let b = x.b
+    var extra = 0
+    if i.y > 6 {
+        extra = align_up((i.y - 6) * 8, 16)
+        change_stack(b, -extra)
+    }
+    var n = 0
+    while n < i.y {
+        let pos = i.x + n
+        if n < 6 {
+            move_argument(x, argument_register(n), pos)
+        } else {
+            let src = x_input(x, pos, RAX)
+            mem_op(b, 0x89, src, RSP, (n - 6) * 8)
+        }
+        n += 1
+    }
+    parallel_moves(x, RAX)
+    let result = words(i.func.result)
+    if result > 2 { slot_address(b, x.base, R10, x.s[i.dst].frame) }
+    rel32(b, 0xe8, i.func.label)
+    change_stack(b, extra)
+    if result == 1 { x_write(x, i.dst, RAX) }
+    if result == 2 {
+        slot_store(b, x.base, x.s[i.dst].frame, RAX)
+        slot_store(b, x.base, x.s[i.dst + 1].frame, RDX)
+    }
+}

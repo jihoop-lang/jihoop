@@ -1,0 +1,233 @@
+// Constant shifts, constant masks and XOR form affine maps on the 64
+// bits of a word. If zero maps to zero the map T is linear over GF(2).
+// A jump polynomial describes T^n as an XOR of at most 64 ordinary steps.
+const MAX_BIT_OPS: i64 = 16
+
+struct Polynomial {
+    top: i64
+    bits: i64
+}
+
+fn bit_source(s: *Slot, l: *Counted, slot: i64, use_ins: *Ins) -> bool {
+    if slot == l.acc || known(s + slot) { return true }
+    let d = single_def(s + slot)
+    return d != null && d.position >= l.body.position && d.position < use_ins.position
+}
+
+fn bit_update(s: *Slot, l: *Counted) -> *Ins {
+    var i = l.body
+    if !alu(i.kind) { return null }
+    l.acc = i.x
+    var n = 0
+    while n < MAX_BIT_OPS {
+        let k = i.kind
+        if k != OP_XOR && k != OP_AND && k != OP_OR && k != OP_SHL && k != OP_SHR { return null }
+        if !bit_source(s, l, i.x, i) { return null }
+        if !known(s + i.y) && (k != OP_XOR || !bit_source(s, l, i.y, i)) { return null }
+        if i.dst == l.acc {
+            if counted_tail(s, l, i) { return i }
+        } else if single_def(s + i.dst) != i || s[i.dst].end >= l.head.target.position {
+            return null
+        }
+        i = next_op(s, i)
+        n = n + 1
+    }
+    return null
+}
+
+fn bit_step(s: *Slot, l: *Counted, last: *Ins, values: *i64, word: i64) -> i64 {
+    values[l.acc] = word
+    var i = l.body
+    while true {
+        if known(s + i.x) { values[i.x] = s[i.x].definition.x }
+        if known(s + i.y) { values[i.y] = s[i.y].definition.x }
+        values[i.dst] = eval_binary(i, values[i.x], values[i.y])
+        if i == last { return values[l.acc] }
+        i = next_op(s, i)
+    }
+    return 0
+}
+
+// Eliminate the matrices I,T,...,T^64 as 4096-bit vectors. Track the
+// powers used in each row operation. A zero row proves a relation for
+// every input word, including when T is singular or has a short period.
+fn bit_relation(a: *Arena, s: *Slot, l: *Counted, last: *Ins, values: *i64) -> *Polynomial {
+    if bit_step(s, l, last, values, 0) != 0 { return null }
+    let pivots = alloc(a, 4096 * size_of(*i64)) as **i64
+    let power = alloc(a, 64 * 8) as *i64
+    var degree = 0
+    while degree <= 64 {
+        // Word 64 holds the lower powers in this combination. At degree
+        // 64 the leading term is implicit and needs no bit of its own.
+        let row = alloc(a, 65 * 8) as *i64
+        if degree < 64 { row[64] = 1 << degree }
+        var j = 0
+        while j < 64 {
+            if degree == 0 { power[j] = 1 << j }
+            else { power[j] = bit_step(s, l, last, values, power[j]) }
+            row[j] = power[j]
+            j = j + 1
+        }
+        j = 0
+        while j < 64 {
+            if row[j] == 0 { j = j + 1; continue }
+            var bit = 0
+            while (row[j] & (1 << bit)) == 0 { bit = bit + 1 }
+            let index = j * 64 + bit
+            let prior = pivots[index]
+            if prior == null { pivots[index] = row; break }
+            var k = j
+            while k <= 64 {
+                row[k] = row[k] ^ prior[k]
+                k = k + 1
+            }
+        }
+        if j == 64 {
+            let relation = alloc(a, size_of(Polynomial)) as *Polynomial
+            relation.top = 1 << (degree - 1)
+            relation.bits = row[64]
+            if degree < 64 { relation.bits = relation.bits ^ (1 << degree) }
+            return relation
+        }
+        degree = degree + 1
+    }
+    return null
+}
+
+fn shift_polynomial(p: *Polynomial, n: i64) -> i64 {
+    if (n & p.top) == 0 { return n << 1 }
+    return ((n ^ p.top) << 1) ^ p.bits
+}
+
+fn square_polynomial(p: *Polynomial, n: i64) -> i64 {
+    // In characteristic two the cross terms cancel.
+    var term = 1
+    var result = 0
+    var i = 0
+    while i < 64 {
+        if (n & (1 << i)) != 0 { result = result ^ term }
+        term = shift_polynomial(p, shift_polynomial(p, term))
+        i = i + 1
+    }
+    return result
+}
+
+// Store the polynomials for T^(2^8) through T^(2^63) in the ordinary
+// read-only literal pool. All supported hosts and targets are little-endian.
+fn jump_table(c: *Compiler, p: *Polynomial) -> i64 {
+    let literal = alloc(c.mem, size_of(Token)) as *Token
+    literal.kind = TK_STR
+    literal.size = 56 * 8
+    literal.text = alloc(c.mem, literal.size + 1)
+    let data = literal.text as *i64
+    var bits = shift_polynomial(p, 1)
+    var j = 0
+    while j < 64 {
+        if j >= 8 { data[j - 8] = bits }
+        bits = square_polynomial(p, bits)
+        j = j + 1
+    }
+    let table = slots(c, 1)
+    let ins = emit(c, OP_STRING, table, literal.size, 0)
+    ins.token = literal
+    return table
+}
+
+// A known trip count needs just one polynomial and no runtime table.
+fn fixed_jump(p: *Polynomial, count: i64) -> i64 {
+    var bits = 1
+    var k = 64
+    while k > 0 {
+        k -= 1
+        bits = square_polynomial(p, bits)
+        if (count & (1 << k)) != 0 { bits = shift_polynomial(p, bits) }
+    }
+    return bits
+}
+
+fn apply_polynomial(c: *Compiler, s: *Slot, l: *Counted, last: *Ins, remap: *i64, mask: i64) {
+    let result = immediate(c, 0)
+    let head = label(c)
+    let done = label(c)
+    head.target = done
+    add_ins(c, head)
+    branch(c, OP_FALSE, binary(c, OP_NE, mask, immediate(c, 0)), done)
+    let bit = binary(c, OP_AND, mask, immediate(c, 1))
+    let select = binary(c, OP_SUB, immediate(c, 0), bit)
+    emit(c, OP_XOR, result, result, binary(c, OP_AND, select, l.acc))
+    // Clone a single proven step with fresh temporaries. The scalar loop
+    // remains untouched for short inputs and any partial last group.
+    remap[l.acc] = l.acc
+    var i = l.body
+    while true {
+        if known(s + i.x) { remap[i.x] = immediate(c, s[i.x].definition.x) }
+        if known(s + i.y) { remap[i.y] = immediate(c, s[i.y].definition.x) }
+        if i.dst != l.acc { remap[i.dst] = slots(c, 1) }
+        emit(c, i.kind, remap[i.dst], remap[i.x], remap[i.y])
+        if i == last { break }
+        i = next_op(s, i)
+    }
+    let shifted = binary(c, OP_SHR, mask, immediate(c, 1))
+    emit(c, OP_AND, mask, shifted, immediate(c, 0x7fffffffffffffff))
+    branch(c, OP_JUMP, 0, head)
+    add_ins(c, done)
+    copy_slots(c, l.acc, result, 1)
+}
+
+fn dynamic_jump(c: *Compiler, s: *Slot, l: *Counted, last: *Ins, scratch: *i64,
+                p: *Polynomial, limit: i64) {
+    branch(c, OP_FALSE, binary(c, OP_LT, l.index, limit), l.head.target)
+    let count = binary(c, OP_SUB, limit, l.index)
+    let shifted = binary(c, OP_SHR, count, immediate(c, 8))
+    let groups = binary(c, OP_AND, shifted, immediate(c, 0x00ffffffffffffff))
+    let table = jump_table(c, p)
+    let head = label(c)
+    let done = label(c)
+    let skip = label(c)
+    head.target = done
+    add_ins(c, head)
+    branch(c, OP_FALSE, binary(c, OP_NE, groups, immediate(c, 0)), done)
+    branch(c, OP_FALSE, binary(c, OP_AND, groups, immediate(c, 1)), skip)
+    let mask = slots(c, 1)
+    emit(c, OP_LOAD, mask, table, 8)
+    apply_polynomial(c, s, l, last, scratch, mask)
+    add_ins(c, skip)
+    emit(c, OP_SHR, groups, groups, immediate(c, 1))
+    emit(c, OP_ADD, table, table, immediate(c, 8))
+    branch(c, OP_JUMP, 0, head)
+    add_ins(c, done)
+    emit(c, OP_ADD, l.index, l.index, binary(c, OP_AND, count, immediate(c, -256)))
+}
+
+fn replace_bits(c: *Compiler, body: *Body, s: *Slot, l: *Counted, previous: *Ins) -> *Ins {
+    let last = bit_update(s, l)
+    // Allow two constants and one new destination for each cloned op.
+    if last == null || body.slots + 32 + 3 * MAX_BIT_OPS > MAX_SLOTS { return null }
+    let fixed = literal_bounds(s, l, previous)
+    var count = 0
+    if fixed {
+        let end = s[l.limit].definition.x
+        count = end - previous.x
+        if previous.x >= end || (count & -256) == 0 { return null }
+    }
+    // Discard the elimination rows after each candidate. A function may
+    // have many such loops, but it never needs two matrices at once.
+    let a = arena()
+    let scratch = alloc(a, body.slots * 8) as *i64
+    let p = bit_relation(a, s, l, last, scratch)
+    if p == null { release(a); return null }
+    let saved = c.body
+    let fragment = loop_fragment(c, body)
+    let limit = loop_input(c, s, l.limit)
+    if fixed {
+        let mask = immediate(c, fixed_jump(p, count))
+        apply_polynomial(c, s, l, last, scratch, mask)
+        copy_slots(c, l.index, limit, 1)
+        fragment.last.next = l.head.target
+    } else {
+        dynamic_jump(c, s, l, last, scratch, p, limit)
+        fragment.last.next = l.head
+    }
+    release(a)
+    return finish_fragment(c, body, saved)
+}

@@ -43,6 +43,15 @@ fn commutative(k: i64) -> bool {
     return k == OP_ADD || k == OP_MUL || k == OP_AND || k == OP_OR || k == OP_XOR || k == OP_EQ || k == OP_NE
 }
 
+fn opposite(k: i64) -> i64 {
+    if k == OP_EQ { return OP_NE }
+    if k == OP_NE { return OP_EQ }
+    if k == OP_LT { return OP_GE }
+    if k == OP_GE { return OP_LT }
+    if k == OP_LE { return OP_GT }
+    return OP_LE
+}
+
 fn simplify_operation(s: *Slot, i: *Ins) {
     let k = i.kind
     if known(s + i.x) && known(s + i.y) {
@@ -62,9 +71,21 @@ fn simplify_operation(s: *Slot, i: *Ins) {
     }
     if known(s + i.y) {
         let y = s[i.y].definition.x
-        if y == 0 && (k == OP_MUL || k == OP_AND) { make_immediate(i, 0) }
+        if y == 0 && k == OP_EQ {
+            // The operands of the original comparison can be mutable.
+            // Allow only the zero literal between it and the negation.
+            let cmp = single_def(s + i.x)
+            let zero = s[i.y].definition
+            if cmp != null && cmp.kind >= OP_EQ && cmp.kind <= OP_GE && s[i.x].reads == 1 &&
+                (cmp.next == i || (cmp.next == zero && zero.next == i)) {
+                i.kind = opposite(cmp.kind)
+                i.x = cmp.x
+                i.y = cmp.y
+            }
+        } else if y == 0 && (k == OP_MUL || k == OP_AND) { make_immediate(i, 0) }
         else if y == 0 && (k == OP_ADD || k == OP_SUB || k == OP_OR || k == OP_XOR) { make_copy(i, i.x) }
         else if y == 1 && (k == OP_MUL || k == OP_DIV) { make_copy(i, i.x) }
+        else if y == 1 && k == OP_MOD { make_immediate(i, 0) }
         else if y == -1 && k == OP_AND { make_copy(i, i.x) }
         else if (y & 63) == 0 && (k == OP_SHL || k == OP_SHR) { make_copy(i, i.x) }
     }
@@ -114,6 +135,47 @@ fn can_merge(s: *Slot, i: *Ins) -> bool {
     return tmp.reads == 1 && single_def(tmp) == i && scalar(s + next.dst)
 }
 
+// Recognize "unless value" and "unless !value". If the latter test
+// moves across a label, its two temporaries must have no other users.
+fn truth_test(s: *Slot, first: *Ins, pos: i64) -> *Ins {
+    if first == null { return null }
+    if first.kind == OP_FALSE && first.x == pos { return first }
+    if first.kind != OP_IMM || first.x != 0 || !transient(s, first) { return null }
+    let cmp = first.next
+    if cmp == null || cmp.kind != OP_EQ || cmp.x != pos || cmp.y != first.dst { return null }
+    if !compare_branch(s, cmp) { return null }
+    return cmp.next
+}
+
+// logical() copies the left value before branching around the right
+// expression. When only a test reads the joined result, branch directly
+// to its outcome. The right expression still runs on exactly one path.
+fn thread_condition(s: *Slot, copy: *Ins) -> bool {
+    if copy.y != 1 { return false }
+    let result = s + copy.dst
+    if result.writes != 2 || result.reads != 1 || !scalar(result) { return false }
+    let first = truth_test(s, copy.next, copy.x)
+    if first == null { return false }
+    let join_point = first.target
+    if join_point.target != null || join_point.label.incoming != 1 { return false }
+    let right = result.definition
+    if right == null || right.position <= first.position || right.next != join_point { return false }
+    let last = truth_test(s, join_point.next, copy.dst)
+    if last == null { return false }
+    // Two equal test polarities short-circuit to the false destination.
+    // Otherwise the existing join becomes the true destination.
+    let same = (first == copy.next) == (last == join_point.next)
+    right.next = join_point.next
+    if same {
+        first.target = last.target
+        last.target.label.incoming += 1
+    } else {
+        join_point.next = last.next
+        last.next = join_point
+    }
+    return true
+}
+
 fn prune(body: *Body, s: *Slot) -> bool {
     var changed = false
     var link = &body.first
@@ -121,6 +183,7 @@ fn prune(body: *Body, s: *Slot) -> bool {
     while *link != null {
         let i = *link
         var drop = unused(s, i)
+        if i.kind == OP_COPY && !drop { drop = thread_condition(s, i) }
         if i.kind == OP_FALSE && known(s + i.x) {
             if s[i.x].definition.x == 0 { i.kind = OP_JUMP }
             else { drop = true }
@@ -143,21 +206,22 @@ fn prune(body: *Body, s: *Slot) -> bool {
     return changed
 }
 
-fn simplify(body: *Body) {
+fn simplify(a: *Arena, body: *Body) {
     var pass = 0
     var changed = true
     while changed && pass < 6 {
         changed = false
-        let a = arena()
-        let s = analyze(a, body)
+        reset_arena(a)
+        var s = analyze(a, body)
         var i = body.first
         while i != null {
             if propagate(s, i) { changed = true }
             i = i.next
         }
-        // Recompute reads after forwarding before deleting any producer.
-        if prune(body, analyze(a, body)) { changed = true }
-        release(a)
+        // Forwarding can change read counts. On a stable pass the same
+        // analysis also suffices for pruning.
+        if changed { s = analyze(a, body) }
+        if prune(body, s) { changed = true }
         pass = pass + 1
     }
 }

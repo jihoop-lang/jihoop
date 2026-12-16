@@ -1,0 +1,89 @@
+// The scalar transformation in affine.jp uses four independent chains.
+// Packed qword multiply lets us use four vectors of eight chains each.
+// Vector 1 holds the fold, vectors 2..5 the states, 6..7 the jump map.
+fn broadcast_map(b: *Buffer, factor: i64, bias: i64) {
+    mov_imm(b, RDX, factor)
+    broadcast_word(b, CPU_AVX512, 6)
+    mov_imm(b, RDX, bias)
+    broadcast_word(b, CPU_AVX512, 7)
+}
+
+fn seed_vectors(x: *XCode, state: i64, map: *Affine) {
+    let b = x.b
+    var factor = 1
+    var bias = 0
+    let table = ELF_BASE + x.image.len
+    var i = 0
+    while i < 8 {
+        factor *= map.factor
+        le(x.image, factor, 8)
+        i += 1
+    }
+    i = 0
+    while i < 8 {
+        bias = bias * map.factor + map.bias
+        le(x.image, bias, 8)
+        i += 1
+    }
+    // Broadcast the input and apply T^1 to T^8 to its eight lanes.
+    x_read(x, RDX, state)
+    broadcast_word(b, CPU_AVX512, 2)
+    vector_literal(b, 2, 0x40, table)
+    vector_literal(b, 2, 0xd4, table + 64)
+    // Apply T^8 three times to fill out the first 32 states.
+    broadcast_map(b, factor, bias)
+    i = 3
+    while i <= 5 {
+        vector_alu(b, CPU_AVX512, 0x40, i, i - 1, 6)
+        vector_op(b, CPU_AVX512, 0xd4, i, 7)
+        i += 1
+    }
+    let square = factor * factor
+    broadcast_map(b, square * square, bias * (factor + 1) * (square + 1))
+}
+
+fn vector_stream(x: *XCode, l: *Counted) {
+    var map = zeroed(Affine)
+    let update = affine_update(x.s, l, &map)
+    if update == null { return }
+    let fold = next_op(x.s, update)
+    if fold.kind == OP_MUL || !stream_fold(x.s, l, fold) { return }
+    let b = x.b
+    let skip = local_label(b)
+    let start = local_label(b)
+    let finish = local_label(b)
+    full_chunks(x, l, 32, skip)
+    seed_vectors(x, l.acc, &map)
+    if fold.kind == OP_AND {
+        mov_imm(b, RDX, -1)
+        broadcast_word(b, CPU_AVX512, 1)
+    } else {
+        vector_op(b, CPU_AVX512, 0xef, 1, 1)
+    }
+    let op = vector_binary(fold.kind)
+    bind(b, start)
+    var r = 2
+    while r <= 5 {
+        vector_op(b, CPU_AVX512, op, 1, r)
+        r += 1
+    }
+    immediate_op(b, 0, RAX, 32)
+    reg_op(b, 0x39, RCX, RAX)
+    rel32(b, 0x0f84, finish)
+    r = 2
+    while r <= 5 {
+        vector_op(b, CPU_AVX512, 0x40, r, 6)
+        if map.bias != 0 { vector_op(b, CPU_AVX512, 0xd4, r, 7) }
+        r += 1
+    }
+    rel32(b, 0xe9, start)
+    bind(b, finish)
+    last_lane(b, 5)
+    x_write(x, l.acc, RDX)
+    x_write(x, l.index, RAX)
+    horizontal(b, CPU_AVX512, op)
+    let dst = x_input(x, fold.dst, RCX)
+    reg_op(b, 1 + 8 * x_math_code(fold.kind), RDX, dst)
+    x_write(x, fold.dst, dst)
+    bind(b, skip)
+}
