@@ -90,6 +90,12 @@ INVALID = [
      "path i => p(i & ~i), refl(x)) { refl }", "refl endpoints differ"),
     ("theorem bad(A: Type, x: A, y: A, p: Path(A, x, y)) -> Path(Path(A, y, y),"
      "path i => p(i | ~i), refl(y)) { refl }", "refl endpoints differ"),
+    ("theorem bad(A:Type,x:A,p:Path(Path(A,x,x),refl(x),refl(x))) "
+     "-> Path(Path(Path(A,x,x),refl(x),refl(x)),path i=> path j=>p(j,i),p) {refl}", "refl endpoints differ"),
+    ("theorem bad(A:Type,x:A,f:Path(A,x,x)->Bool) "
+     "-> Path(Path(A,x,x)->Bool,fn p=>f(path i=>p(~i)),f) {refl}", "refl endpoints differ"),
+    ("theorem bad(A:Type,x:A,p:Sigma(a:Path(A,x,x),Path(A,x,x))) "
+     "-> Path(Sigma(a:Path(A,x,x),Path(A,x,x)),(path i=>fst(p)(~i),snd(p)),p){refl}", "refl endpoints differ"),
     ("theorem bad : Path(Bool, true, false) { refl }\nfn main() {}", "refl endpoints differ"),
     ("fn main() { involution(true) }", "theorem is only available"),
     ("fn main() { ua(flip) }", "runtime def requires"),

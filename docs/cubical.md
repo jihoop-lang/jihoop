@@ -113,8 +113,13 @@ expression optionally preceded by immutable `let` bindings. Annotations
 on local bindings are optional. Boolean `if` and exhaustive `match`
 support finite elimination. To prove a result that depends on the value
 being matched, match a variable before introducing further arguments
-whose types depend on it. A [`hit` declaration](hit.md) also supports
-induction with hypotheses for direct recursive fields.
+whose types depend on it. A [`hit` declaration](hit.md) supports
+induction over [nested fields](nested.md) and simultaneous induction
+over [inductive-inductive families](inductive.md).
+
+Path eta identifies `path i => p(i)` with `p` when `i` is fresh for
+`p`. The rule applies inside higher paths, so `path i => path j =>
+s(i, j)` agrees with `s` by reflexivity. The order of the axes matters.
 
 Bracketed parameters can be inferred from the type of the first ordinary
 argument. This works for exposed types and the endpoints of paths. Use
