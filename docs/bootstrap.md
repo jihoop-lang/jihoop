@@ -70,20 +70,32 @@ on, jihoop parses the original sources itself and uses its own native
 backend. The adapter is specific to this source tree.
 
 On x86-64, [`./dev verify-seed`](../bootstrap/verify) needs the local
-Git history. It extracts each pinned revision to a temporary directory,
-builds the compiler from Jihoo and compares the uncompressed bytes with
-the corresponding seed. This check remains useful as the compiler changes.
-It leaves `out/jihoop` alone.
+Git history. Both 0.2.0 seeds come from the compiler and library at
+[15ec1fc](https://github.com/jihoop-lang/jihoop/commit/15ec1fc93c3f7b106c0a01eecaa3521be9dea9e1).
+The verifier extracts those sources into a temporary directory, starts
+from Jihoo and uses stage 2 to build both Linux compilers with `-O3`
+and an explicit target. It compares each output with the decompressed
+seed and leaves `out/jihoop` alone. Keep the shared source subset
+buildable when changing the compiler and the library files it includes.
 
-| Seed | Source | Last build step |
-| --- | --- | --- |
-| x86-64 | `c1acd1a` (v0.1.0) | Native stage 2 |
-| AArch64 | `d97dc2e` (development snapshot) | Cross-build with that revision's x86-64 stage 2 |
+## Reproducing the release
 
-The AArch64 snapshot is only a bootstrap input for development. The
-[release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.1.0)
-contains the original x86-64 seed. Keep the shared source subset buildable
-when changing the compiler and the library files it includes.
+The [0.2.0 distributions](https://github.com/jihoop-lang/jihoop/releases/tag/v0.2.0)
+use `-O3` with the baseline instruction set for each target. The Linux
+compilers in `bin/` match the uncompressed bootstrap seeds. To reproduce
+the downloads from a Git checkout at the release tag, run the
+[packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
+
+```sh
+./scripts/package
+cd out/release-0.2.0
+sha256sum -c SHA256SUMS
+```
+
+The script packages the committed files at `HEAD`. It verifies the
+native binaries against the seeds, normalizes archive order, timestamps,
+permissions and ownership, and writes the checksums alongside the three
+distributions, two compressed seeds and standalone WASI module.
 
 ## Tests
 
