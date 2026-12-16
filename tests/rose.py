@@ -136,7 +136,7 @@ def run(tmp, compiler, invoke):
         src.write_text(DECLS + FOLDS + "\n".join(proofs))
         invoke(compiler, "check", src)
     libraries = ("algebra", "hit", "families", "rose", "ackermann", "inductive",
-                 "torusgroup", "image", "modtwo")
+                 "topology", "image", "modtwo")
     src.write_text("".join(f'include "{Path("lib").resolve()}/{name}.jp"\n' for name in libraries))
     invoke(compiler, "check", src)
     equations = ackermann(src, compiler, invoke)

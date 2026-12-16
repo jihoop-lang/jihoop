@@ -23,24 +23,29 @@ def path(rng, steps):
 
 def run(tmp, compiler, invoke):
     source = tmp / "torusgroup.jp"
-    prefix = f'include "{Path("lib/torusgroup.jp").resolve()}"\n'
+    prefix = f'include "{Path("lib/topology.jp").resolve()}"\n'
     rng = random.Random(991028)
     checks = []
     for i in range(169):
         walk, x, y = path(rng, i % 13)
         actual = f"transport(path j => fst(torusGroupPath(j)),{walk})"
-        checks.append(f"theorem r{i}: Path(Lattice,{actual},({integer(x)},{integer(y)})) {{refl}}\n")
+        by_product = f"pairedWinding(loopClass(Torus,origin,{walk}))"
+        expect = f"({integer(x)},{integer(y)})"
+        checks.append(f"theorem r{i}: Path(Lattice,{actual},{expect}) {{refl}}\n"
+                      f"theorem s{i}: Path(Lattice,{by_product},{expect}) {{refl}}\n")
     for i in range(0, len(checks), 26):
         source.write_text(prefix + "".join(checks[i:i + 26]))
         invoke(compiler, "check", source)
 
     for claim in ("TorusLoops,lon,lat", "Lattice,torusWinding(lon),torusWinding(lat)",
                   "Lattice,torusWinding(sym(lat)),(intZero,Above(suc(zero)))",
-                  "Lattice,torusWinding(concat(lon,origin,lat)),(intZero,intZero)"):
+                  "Lattice,torusWinding(concat(lon,origin,lat)),(intZero,intZero)",
+                  "Pi1(Circle,base),loopClass(Circle,base,loop),loopClass(Circle,base,refl)",
+                  "Lattice,pairedWinding(loopClass(Torus,origin,lat)),(Above(suc(zero)),intZero)"):
         source.write_text(prefix + f"theorem bad: Path({claim}) {{refl}}\n")
         invoke(compiler, "check", source, status=1, error="refl endpoints differ")
 
     ir = invoke(compiler, "emit-core", "examples/torus.jp", output=None).stdout
     assert b"call longitude " in ir and b"call latitude " in ir
     assert all(name not in ir for name in (b"torusGroupPath", b"journey", b"splitTorus", b"transport"))
-    print(f"Torus group, {len(checks)} signed walks and 4 rejections passed")
+    print(f"Torus group, {len(checks)} signed walks by two routes and 6 rejections passed")

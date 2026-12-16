@@ -11,7 +11,8 @@ Start with the [quick start](../README.md#try-it).
 - [Mutual and indexed families](families.md) covers simultaneous induction,
   length-indexed vectors, the double cover and indexed identity types.
 - [Groups, rings and fields](algebra.md) covers group univalence, the
-  fundamental group of the circle and the field of two elements.
+  fundamental groups of the circle, torus and sphere, and the field
+  of two elements.
 - [Set truncation and quotients](quotients.md) explains how recursive
   path fields identify parallel paths, how to descend operations to
   classes and why ℤ/2ℤ is isomorphic to the additive group of 𝔽₂.

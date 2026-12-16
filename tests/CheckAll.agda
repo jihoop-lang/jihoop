@@ -9,6 +9,7 @@ import CheckAlgebra
 import CheckGroupPath
 import CheckTorusGroup
 import CheckSetTrunc
+import CheckFundamental
 import CheckQuotient
 import CheckFirstIso
 import CheckModTwo

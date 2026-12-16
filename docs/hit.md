@@ -116,6 +116,10 @@ Try returning `loop(j)` in the last case. The four corners still map to
 `torusEquiv` proves the equivalence with a pair of circles, and
 `torusPath` turns that equivalence into a path of types.
 
+The [2-sphere](../lib/sphere.jp) illustrates a square whose four edges
+are constant. Comparing [the two fundamental groups](algebra.md#fundamental-groups-of-arbitrary-pointed-types)
+gives ℤ × ℤ for the torus and the trivial group for the sphere.
+
 ## Parameters and induction hypotheses
 
 Parameters are explicit leading arguments of the constructors. Patterns

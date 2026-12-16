@@ -165,6 +165,68 @@ and `(0, 0)` for a trip around the boundary of a square.
 [CheckTorusGroup.agda](../tests/CheckTorusGroup.agda) checks the
 isomorphism and transport computation independently.
 
+## Fundamental groups of arbitrary pointed types
+
+For any small type A and point x, [fundamentalGroup](../lib/fundamental.jp)
+uses `Pi1(A, x) = SetTrunc(Path(A, x, x))`. The elements are homotopy
+classes of loops. Multiplication concatenates representatives and
+inversion reverses them. [Set truncation](quotients.md) makes each
+group law a proposition, so induction on representatives suffices
+even when the loops have higher paths.
+
+```jihoop
+include "../lib/fundamental.jp"
+
+theorem multiply(A: Type, x: A, p: Path(A, x, x), q: Path(A, x, x))
+    -> Path(Pi1(A, x),
+        mul(fundamentalGroup(A, x), loopClass(A, x, p), loopClass(A, x, q)),
+        loopClass(A, x, concat(p, x, q))) { refl }
+```
+
+A map f from A to B induces `pi1Hom(f, x)` at x and f(x). The proofs
+`pi1Id` and `pi1Compose` show that this construction preserves identity
+and composition. When the loop space is a set, `forgetTruncation` is
+an isomorphism to the earlier `loopGroup`.
+
+[pi1Product](../lib/pi1product.jp) proves π₁(A × B) ≅ π₁(A) × π₁(B).
+It uses the two induced projections in one direction and pairs loops
+pointwise in the other. In [topology.jp](../lib/topology.jp),
+`torusProductAgreement` proves that applying this theorem after
+splitting the torus gives the same two signed winding numbers on every
+class. For example, a trip along the diagonal wraps around both
+directions once.
+
+```jihoop
+include "../lib/topology.jp"
+
+def diagonal(x: Circle) -> Torus { pairTorus(x, x) }
+
+theorem degrees : Path(Lattice,
+    pairedWinding(pi1Map(diagonal, base, loopClass(Circle, base, loop))),
+    (Above(suc(zero)), Above(suc(zero)))) { refl }
+```
+
+The [2-sphere](../lib/sphere.jp) has one point and one square with
+constant boundary. The family of set-truncated paths from its pole
+has a section given by the constant path at the pole. Set-valued
+induction fills the square. Path induction followed by induction on
+classes shows that every class agrees with the section. At the pole
+this gives [π₁(S²) ≅ 1](../lib/spheregroup.jp).
+
+```jihoop
+include "../lib/spheregroup.jp"
+
+theorem allClasses(t: Pi1(Sphere, pole))
+    -> Path(Pi1(Sphere, pole), loopClass(Sphere, pole, refl), t) {
+    snd(sphereConnected(pole))(t)
+}
+```
+
+This statement concerns **classes** of loops. It gives no contraction
+of S². [CheckFundamental.agda](../tests/CheckFundamental.agda) checks
+the group construction, induced maps, products and the sphere argument
+independently.
+
 ## Rings and fields
 
 A [ring](../lib/ring.jp) has an additive abelian group and a
