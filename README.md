@@ -5,6 +5,9 @@ C-style values, records, raw pointers and direct calls. Sum types, pattern
 matching and compile-time specialization give it an ML-style way to
 organize those values.
 
+[Try jihoop in your browser](https://jihoop-lang.github.io/jihoop/#playground)
+or [download the compiler](#get-the-compiler).
+
 The [compiler](compiler/main.jp) is written in jihoop. Its
 [tinyasm port](compiler/tinyasm/) emits static x86-64 and AArch64 Linux executables.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.

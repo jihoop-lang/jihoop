@@ -1,5 +1,11 @@
 # jihoop website
 
+The [public website](https://jihoop-lang.github.io/jihoop/) runs on GitHub
+Pages. The [Pages workflow](../.github/workflows/pages.yml) builds the site
+when its inputs change on `main`, runs the first example with the WebAssembly
+compiler and publishes `out/jihoop-site/dist/`. Keep asset and worker URLs
+relative so the site works under `/jihoop/`.
+
 Build and preview from the repository root on Linux with Python 3 installed.
 
 ```sh
