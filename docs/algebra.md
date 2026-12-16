@@ -13,6 +13,11 @@ out/jihoop run examples/orientation.jp
 out/jihoop run examples/f2.jp
 ```
 
+Import [algebra.jp](../lib/algebra.jp) for the group, ring, field and
+quotient libraries. [topology.jp](../lib/topology.jp) includes the
+general fundamental group and the three space computations. Import
+individual modules when only part of a library is needed.
+
 The definitions use dependent pairs, functions and paths in the
 [cubical fragment](cubical.md). Each snippet below is a separate file.
 Save one in `docs/demo.jp` and run `out/jihoop check docs/demo.jp`.

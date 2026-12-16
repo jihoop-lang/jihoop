@@ -9,6 +9,11 @@ built from this checkout.
 out/jihoop check docs/demo.jp
 ```
 
+For a single import, [hit.jp](../lib/hit.jp) includes set truncation
+and set quotients. [algebra.jp](../lib/algebra.jp) includes quotient
+groups, the first isomorphism theorem and signed parity. The examples
+below use smaller modules to keep their dependencies clear.
+
 ## Set truncation
 
 [Propositional truncation](../lib/truncation.jp) gives a path between

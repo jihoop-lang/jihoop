@@ -261,6 +261,14 @@ def documentation(tmp):
     print("README sample, language guide programs and cubical proofs passed")
 
 
+def library_imports(tmp):
+    # Keep the entry points usable together within one normalization budget.
+    modules = ("algebra", "hit", "topology", "families", "rose", "ackermann", "inductive")
+    source = tmp / "library.jp"
+    source.write_text("".join(f'include "{Path("lib").resolve()}/{name}.jp"\n' for name in modules))
+    invoke(COMPILER, "check", source)
+
+
 def negative(tmp):
     dest = tmp / "preserved"
     dest.write_bytes(b"preserve me")
@@ -311,6 +319,7 @@ if __name__ == "__main__":
         positive(root)
         tokens(root)
         documentation(root)
+        library_imports(root)
         source = root / "arithmetic.jp"
         expected = arithmetic.program(source)
         invoke(COMPILER, "run", source, output=expected)
