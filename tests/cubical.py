@@ -14,6 +14,20 @@ def flip : Equiv(Bool, Bool) { equiv(neg, neg, involution, involution) }
 """
 
 INVALID = [
+    ("opaque claim : Path(Bool, false, true)", "expected {"),
+    ("opaque unused : Path(Bool, false, true) { refl }", "refl endpoints differ"),
+    ("hit D { build(f:Neg):D } opaque Neg:Type {D -> Bool}", "cyclic or forward"),
+    ("opaque bad : Bool { bad }", "recursive cubical declaration"),
+    ("opaque first : Bool { second } def second : Bool { first }", "recursive cubical declaration"),
+    ("opaque bad : Type { Type }", "cubical type mismatch"),
+    ("opaque hidden : Bool { true } theorem bad: Path(Bool,hidden,true) {refl}", "hidden != true"),
+    ("opaque x : Bool { true } opaque y : Bool { true } theorem bad: Path(Bool,x,y) {refl}", "x != y"),
+    ("opaque f(x:Bool)->Bool {x} theorem bad: Path(Bool,f(false),f(true)) {refl}", "refl endpoints differ"),
+    ("opaque p:Path(Bool,true,true) {refl} theorem bad:Path(Path(Bool,true,true),p,refl){refl}",
+     "refl endpoints differ"),
+    ("opaque hidden:Type {Bool} def bad:hidden {true}", "type mismatch"),
+    ("opaque val:Bool {true} fn main() { val() }", "opaque is only available"),
+    ("opaque val:Bool {true} def test:Bool {val} fn main() { test() }", "does not reduce to finite data"),
     ("theorem bad : Path(Bool, false, true) { refl }", "refl endpoints differ"),
     ("theorem bad : Path(Bool, false, true) { path i => false }", "boundary mismatch at i1"),
     ("theorem bad : Path(Bool, false, true) { path i => true }", "boundary mismatch at i0"),
@@ -192,7 +206,7 @@ def run(tmp, compiler, invoke):
         invoke(compiler, "check", path)
         invoke(compiler, "build", path, "-o", tmp / "unused", status=1, error="missing main")
     src = tmp / "logic.jp"
-    src.write_text("const def = 42\nconst theorem = def\nfn main() -> i64 { theorem }")
+    src.write_text("const def = 42\nconst theorem = def\nconst opaque = theorem\nfn main() -> i64 { opaque }")
     invoke(compiler, "run", src, status=42)
     prefix = 'include "' + str(Path("lib/cubical.jp").resolve()) + '"\n'
     src.write_text(prefix + permutation_program())
@@ -213,7 +227,8 @@ def run(tmp, compiler, invoke):
         assert name not in ir
     program = "fn main() -> i64 { 42 }"
     paths = [tmp / "plain", tmp / "with-proof"]
-    for text, binary in zip((program, prefix + NEGATION + program), paths):
+    sealed = "opaque p(x:Bool)->Path(Bool,neg(neg(x)),x) { involution(x) }\n"
+    for text, binary in zip((program, prefix + NEGATION + sealed + program), paths):
         src.write_text(text)
         invoke(compiler, "build", src, "-o", binary)
     assert paths[0].read_bytes() == paths[1].read_bytes()

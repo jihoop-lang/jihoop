@@ -36,7 +36,10 @@ failures with status 1 and usage errors with status 2. A successful
    [Cubical declarations](cubical.md) keep their own syntax trees.
    [definition.jp](../compiler/cubical/definition.jp) checks the complete
    dependency graph, including unused declarations, before ordinary
-   functions can call any checked definitions.
+   functions can call any checked definitions. For an `opaque`
+   declaration the checker first checks the body against its type,
+   then gives later references a neutral value identified by the global
+   symbol. The normalizer can still use the type to reduce path endpoints.
    [Normal forms](../compiler/cubical/term.jp) cache exact sets of free
    variables in sparse 64-bit blocks. Substitution skips a shared proof
    as soon as its set excludes the variable. A binder removes its ID

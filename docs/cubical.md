@@ -107,7 +107,7 @@ The generated program needs no interpreter for paths.
 | `Equiv(A, B)` | A dependent pair of a map and the two inverse witnesses described above. |
 | `transport(p, x)` | Move `x` from the first end of a path of types to the second. |
 
-Both `def` and `theorem` require a result type and a body. Definitions
+`def`, `theorem` and `opaque` require a result type and a body. Definitions
 can appear in any order. Cycles are rejected. Bodies contain a single
 expression optionally preceded by immutable `let` bindings. Annotations
 on local bindings are optional. Boolean `if` and exhaustive `match`
@@ -134,11 +134,23 @@ theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
     refl
 }
 
-theorem pointwise(A: Type, B: Type, f: A -> B, g: A -> B,
+opaque pointwise(A: Type, B: Type, f: A -> B, g: A -> B,
     h: (x: A) -> Path(B, f(x), g(x))) -> Path(A -> B, f, g) {
     path i => fn x => h(x)(i)
 }
+
+theorem rightEnd(A: Type, B: Type, f: A -> B, g: A -> B,
+    h: (x: A) -> Path(B, f(x), g(x))) -> Path(A -> B, pointwise(A, B, f, g, h, i1), g) {
+    refl
+}
 ```
+
+Use `opaque` for lemmas whose statements suffice in later proofs. The
+checker verifies the body, then keeps the name and its type for future
+uses. This saves the cost of expanding a large proof at every call.
+Here the endpoint `i1` computes to `g` because `g` appears in the type
+of `pointwise`. At a variable dimension the body stays hidden. To let
+later computations use the body, declare the lemma with `theorem`.
 
 ## Dimensions and composition
 
@@ -212,8 +224,9 @@ cp tests/CheckUa.agda out/agda/
   inductive types. General recursive calls remain unavailable.
 - The runtime can call a `def` whose arguments and result are finite
   data. Wrap a polymorphic or higher-order operation in a concrete
-  definition first. A `theorem` has no callable runtime entry. Its
-  computational content can still affect normalization of a `def`.
+  definition first. Only `def` has a callable runtime entry. If a
+  returned bit depends on the hidden body of an `opaque` declaration,
+  lowering fails because the bit cannot be computed.
 - Composition computes on finite data, functions, pairs, paths and
   transport along the gluing line. General universe boxes and other
   unresolved compositions can remain symbolic. Checking may reject an
