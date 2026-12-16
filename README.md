@@ -277,11 +277,10 @@ Both suites check the output of every timed process.
 | `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
 | `./dev test --agda` | Check the [independent translations](docs/bootstrap.md#independent-mathematical-checks) with Cubical Agda. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
-| `./dev bootstrap --from-jihoo` | Start with Jihoo 0.6.0 instead of the bundled jihoop seed. |
-| `./dev verify-seed` | Rebuild both pinned seeds from Git history via Jihoo and compare their bytes. |
+| `./dev verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |
 
-The last two commands require x86-64 Linux and look for the pinned archive in a sibling `../jihoo2`
-checkout. See [Bootstrap and testing](docs/bootstrap.md) for alternatives.
+Seed verification needs a Git checkout with the pinned source history.
+See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 ## Scope
 

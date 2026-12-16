@@ -2,8 +2,7 @@
 
 Use x86-64 or AArch64 Linux for native development. Run all commands below
 from the repository root. The driver uses a POSIX shell, common Linux
-utilities, gzip and SHA-256. The optional Jihoo path also uses tar and
-sed. Tests use Python 3 with its standard library.
+utilities, gzip and SHA-256. Tests use Python 3 with its standard library.
 
 ## Offline build
 
@@ -44,43 +43,30 @@ assembler or linker. A passing comparison establishes reproducibility
 for these inputs. It does not establish the correctness of every program
 or the provenance of the starting executable.
 
-## Building from the Jihoo source subset
+## Verifying the Linux seeds
 
-The repository includes a second way to start the process. This route
-does not execute the bundled jihoop binary. It uses the pinned Linux
-x86-64 archive from Jihoo 0.6.0. With jihoo2 as a sibling checkout, run
+Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
+local Git history. The [verifier](../bootstrap/verify) extracts the
+compiler, library, driver and bootstrap files at
+[20fb405](https://github.com/jihoop-lang/jihoop/commit/20fb4059467ae0eaf8fc321667f46ea917c16d9f).
+That commit contains the 0.3.0 compiler source and the two 0.2.0 jihoop
+seeds. The verifier runs the previous release's host seed in a temporary
+directory and compares stages 2 and 3. Stage 2 then builds both Linux
+compilers with `-O3` and explicit targets.
 
-```sh
-./dev bootstrap --from-jihoo
-./dev verify-seed
-```
+The rebuilt bytes must match the decompressed 0.3.0 seeds exactly. The
+verifier leaves `out/jihoop` alone. It works offline in a checkout with
+the pinned commit. For an extracted release archive, use `./dev bootstrap`
+to check the local build without Git history.
 
-For another checkout, set `JIHOO2=/absolute/path/to/jihoo2`. Alternatively,
-set `JIHOO=/absolute/path/to/jihoo` to use an existing Jihoo compiler
-with its standard library. An explicit `JIHOO` bypasses the archive check.
-
-[bootstrap/from-jihoo](../bootstrap/from-jihoo) is a source adapter for
-the compiler's common subset. It concatenates the includes in
-`compiler/main.jp`, translates the one-line command sum to a Jihoo enum,
-marks pointer-using functions unsafe and adapts the process entry
-signature. The pure `rex` helper remains safe so Jihoo can evaluate it
-at compile time. Jihoo builds this temporary source as a freestanding
-executable. That executable is a working stage 0 compiler. From stage 1
-on, jihoop parses the original sources itself and uses its own native
-backend. The adapter is specific to this source tree.
-
-On x86-64, [`./dev verify-seed`](../bootstrap/verify) needs the local
-Git history. Both 0.2.0 seeds come from the compiler and library at
-[15ec1fc](https://github.com/jihoop-lang/jihoop/commit/15ec1fc93c3f7b106c0a01eecaa3521be9dea9e1).
-The verifier extracts those sources into a temporary directory, starts
-from Jihoo and uses stage 2 to build both Linux compilers with `-O3`
-and an explicit target. It compares each output with the decompressed
-seed and leaves `out/jihoop` alone. Keep the shared source subset
-buildable when changing the compiler and the library files it includes.
+The optional [historical adapter](../bootstrap/from-jihoo) is available
+separately as `./dev bootstrap --from-jihoo` on x86-64 Linux. It uses
+Jihoo 0.6.0 from a sibling `../jihoo2` checkout or the path in `JIHOO2`.
+Set `JIHOO` to supply an existing compiler with its standard library.
 
 ## Reproducing the release
 
-The [0.2.0 distributions](https://github.com/jihoop-lang/jihoop/releases/tag/v0.2.0)
+The [0.3.0 distributions](https://github.com/jihoop-lang/jihoop/releases/tag/v0.3.0)
 use `-O3` with the baseline instruction set for each target. The Linux
 compilers in `bin/` match the uncompressed bootstrap seeds. To reproduce
 the downloads from a Git checkout at the release tag, run the
@@ -88,7 +74,7 @@ the downloads from a Git checkout at the release tag, run the
 
 ```sh
 ./scripts/package
-cd out/release-0.2.0
+cd out/release-0.3.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -107,6 +93,9 @@ distributions, two compressed seeds and standalone WASI module.
 programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
+[Documentation tests](../tests/docs.py) compare terminal output with each
+Markdown file. A local test double for `curl` exercises the first download,
+offline search and recovery from failed updates.
 
 [Cubical tests](../tests/cubical.py) check transport in both directions
 for all permutations of three points, compare binaries with and without
