@@ -13,6 +13,8 @@ Start with the [quick start](../README.md#try-it).
 - [Groups, rings and fields](algebra.md) covers group univalence, the
   fundamental groups of the circle, torus and sphere, and the field
   of two elements.
+- [The figure eight](eight.md) derives its free fundamental group,
+  decides equality of loops and computes the map to the torus.
 - [Set truncation and quotients](quotients.md) explains how recursive
   path fields identify parallel paths, how to descend operations to
   classes and why ℤ/2ℤ is isomorphic to the additive group of 𝔽₂.
@@ -41,6 +43,7 @@ Start with the [quick start](../README.md#try-it).
 | [circle.jp](../examples/circle.jp) | A double cover that exchanges two values on each turn |
 | [winding.jp](../examples/winding.jp) | Signed counts for four loops in the circle |
 | [torus.jp](../examples/torus.jp) | Two winding numbers from a path of groups |
+| [eight.jp](../examples/eight.jp) | Reducing words with a cancellation table computed from paths |
 | [grove.jp](../examples/grove.jp) | Trees and forests with a size index |
 | [sheets.jp](../examples/sheets.jp) | Transport in an indexed double cover |
 | [orientation.jp](../examples/orientation.jp) | Changing the sign of a winding number along a loop of groups |

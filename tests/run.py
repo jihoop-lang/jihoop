@@ -12,6 +12,7 @@ import tempfile
 import algebra
 import arithmetic
 import cubical
+import eightgroup
 import families
 import hit
 import inductive
@@ -40,6 +41,10 @@ CASES = [
     ("examples/circle.jp", ["off"], 0, "start    false\n1 turn   true\n2 turns  false\n"),
     ("examples/winding.jp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
     ("examples/torus.jp", [], 0, "east    (1, 0)\nnorth   (0, 1)\nmixed   (2, -1)\nsquare  (0, 0)\n"),
+    ("examples/eight.jp", [], 0, "ab -> ab\nba -> ba\nabBA -> 1\nabAB -> abAB\naBbAba -> ba\n"),
+    ("examples/eight.jp", ["", "Aa", "Bba", "aabA"], 0, " -> 1\nAa -> 1\nBba -> a\naabA -> aabA\n"),
+    ("tests/eightgroup.jp", [], 42, ""),
+    ("tests/eightgroup.jp", ["swap"], 2, ""),
     ("tests/torusgroup.jp", [], 42, ""),
     ("tests/torusgroup.jp", ["reverse"], 2, ""),
     ("tests/topology.jp", [], 42, ""),
@@ -101,6 +106,7 @@ FAILURES = {
     "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
     "tests/inductive_bad.jp": "Ty(emptyCtx) != Ty(extend(emptyCtx, bitTy(emptyCtx)))",
     "tests/rose_bad.jp": "nested parameter must occur as a whole field",
+    "tests/eight_bad.jp": "refl endpoints differ",
     "tests/algebra_bad.jp": "refl endpoints differ (false != true)",
     "tests/cubical_bad.jp": "refl endpoints differ",
     "tests/hit_bad.jp": "constructor boundary mismatch at i0",
@@ -252,7 +258,8 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("quotients", 8), ("nested", 4), ("inductive", 4)):
+                        ("algebra", 9), ("eight", 7), ("quotients", 8),
+                        ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
         for code in proofs:
@@ -263,7 +270,8 @@ def documentation(tmp):
 
 def library_imports(tmp):
     # Keep the entry points usable together within one normalization budget.
-    modules = ("algebra", "hit", "topology", "families", "rose", "ackermann", "inductive")
+    modules = ("algebra", "hit", "topology", "abelianization", "wordstack",
+               "families", "rose", "ackermann", "inductive")
     source = tmp / "library.jp"
     source.write_text("".join(f'include "{Path("lib").resolve()}/{name}.jp"\n' for name in modules))
     invoke(COMPILER, "check", source)
@@ -330,6 +338,7 @@ if __name__ == "__main__":
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
         torusgroup.run(root, COMPILER, invoke)
+        eightgroup.run(root, COMPILER, invoke)
         quotient.run(root, COMPILER, invoke)
         rose.run(root, COMPILER, invoke)
         inductive.run(root, COMPILER, invoke)

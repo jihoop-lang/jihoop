@@ -162,6 +162,17 @@ out/jihoop run examples/torus.jp
 out/jihoop run examples/f2.jp
 ```
 
+The fundamental group of the [figure eight](docs/eight.md) is the
+free group on two generators. [Gluing two circles](lib/wedge.jp) gives
+the same computation. The map to the torus sends the commutator
+`abAB` to zero and realizes [abelianization](lib/abelianization.jp).
+In the example, uppercase letters traverse loops backwards.
+
+```sh
+out/jihoop check lib/eightgroup.jp
+out/jihoop run examples/eight.jp -- ab ba abBA abAB
+```
+
 [Set truncation and quotients](docs/quotients.md) use recursive path
 fields to identify parallel paths. The [quotient group](lib/quotgroup.jp)
 has a projection and a universal property for homomorphisms.

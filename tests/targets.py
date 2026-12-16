@@ -89,7 +89,7 @@ def matrix(tmp, opts):
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
         for library, program in (
             ("univalence", "cubical"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
-            ("torusgroup", "torusgroup"), ("topology", "topology"),
+            ("torusgroup", "torusgroup"), ("topology", "topology"), ("abelianization", "eightgroup"),
             ("settrunc", "settrunc"), ("quotgroup", "quotient"), ("winding", "pathfields"),
             ("image", "firstiso"), ("modtwo", "modtwo"),
             ("rose", "rose"), ("inductive", "inductive"),

@@ -151,7 +151,9 @@ Returning `u` at both ends would lose the second condition.
 See [propositional truncation](../lib/truncation.jp) for the dependent
 version, [suspension](../lib/suspension.jp) for a family of meridians,
 and [pushouts](../lib/pushout.jp) for endpoints that depend on the maps
-of a span.
+of a span. [Gluing two circles](eight.md#gluing-two-actual-circles)
+uses the pushout to recover the figure eight and computes its
+fundamental group.
 
 ## Computation and scope
 

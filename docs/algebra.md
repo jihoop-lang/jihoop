@@ -15,8 +15,9 @@ out/jihoop run examples/f2.jp
 
 Import [algebra.jp](../lib/algebra.jp) for the group, ring, field and
 quotient libraries. [topology.jp](../lib/topology.jp) includes the
-general fundamental group and the three space computations. Import
-individual modules when only part of a library is needed.
+general fundamental group and computations for the circle, torus,
+sphere and figure eight. Import individual modules when only part
+of a library is needed.
 
 The definitions use dependent pairs, functions and paths in the
 [cubical fragment](cubical.md). Each snippet below is a separate file.
@@ -231,6 +232,15 @@ This statement concerns **classes** of loops. It gives no contraction
 of S². [CheckFundamental.agda](../tests/CheckFundamental.agda) checks
 the group construction, induced maps, products and the sphere argument
 independently.
+
+## A nonabelian fundamental group
+
+The [figure eight](eight.md) has two loops meeting at a point.
+Its fundamental group is the [free group](../lib/freegroup.jp) on
+two generators. `eightUniversal` identifies homomorphisms out of
+this group with arbitrary pairs of elements of the target group.
+The [map to the torus](../lib/abelianization.jp) records both winding
+numbers and is universal for homomorphisms to abelian groups.
 
 ## Rings and fields
 

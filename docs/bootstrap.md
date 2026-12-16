@@ -132,6 +132,9 @@ check of the main examples.
 negation, transport and loop parity with Python. [Torus tests](../tests/torusgroup.py)
 compare both coordinates of 169 walks with independent signed counts,
 using the torus proof directly and via the general product theorem.
+[Figure eight tests](../tests/eightgroup.py) compare 156 based loops
+with reduced words and torus degrees. They also run the native stack
+on 1,371 words with and without optimization.
 [Quotient tests](../tests/quotient.py) check 588 equations for signed
 division, residues, sums and witnesses of equality of classes.
 [Nested recursion tests](../tests/rose.py)
@@ -175,7 +178,9 @@ The driver copies the modules into a fresh temporary directory, checks
 interfaces. The files use `--safe --cubical` and Agda's built-in
 modules. They cover univalence, the circle, torus, mutual and indexed
 families, group univalence, fundamental groups and products, the
-2-sphere, the two-element field, set truncation,
+2-sphere, the free group on two generators, the figure eight as a
+pushout, its universal cover and abelianization, the two-element
+field, set truncation,
 set quotients, the first isomorphism theorem for surjections, signed
 parity, nested recursion and inductive-inductive interpretation.
 
