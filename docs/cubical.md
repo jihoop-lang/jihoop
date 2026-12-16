@@ -165,7 +165,10 @@ Dimensions cannot be inspected by an ordinary `if`.
   The checker restricts the context to the face, checks each side
   against the base at `i0`, and compares sides on every overlap.
 - `hcomp(T, base, i => { ... })` uses a fixed type. On a specified face
-  the result reduces to the corresponding side at `i1`.
+  the result reduces to the corresponding side at `i1`. At a
+  [higher inductive type](hit.md#computation-and-scope) with parameters,
+  `hcomp` builds a homogeneous box directly. A general `comp` can retain
+  transports of the base and sides, even at a constant family.
 - `transp(p, r, x)` is transport with a constant side on `r = i1`.
   The type family must be constant there. The case `r = i0` is
   `transport(p, x)`.

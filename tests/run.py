@@ -46,6 +46,8 @@ CASES = [
     ("tests/topology.jp", ["reverse"], 2, ""),
     ("tests/settrunc.jp", [], 42, ""),
     ("tests/settrunc.jp", ["x"], 2, ""),
+    ("tests/pathfields.jp", [], 42, ""),
+    ("tests/pathfields.jp", ["x"], 2, ""),
     ("tests/quotient.jp", [], 42, ""),
     ("tests/quotient.jp", ["x"], 2, ""),
     ("tests/firstiso.jp", [], 42, ""),

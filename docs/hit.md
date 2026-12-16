@@ -172,8 +172,13 @@ of a span.
   An empty match or a recursive first method needs an expected result
   type or a `return` clause.
 - [Elimination](../compiler/cubical/eliminate.jp) computes on open cells
-  and on homogeneous boxes. To eliminate a box, it maps the base and
-  sides, then composes in the motive along the original filler.
+  and on homogeneous boxes. A recursor maps the base and sides and
+  forms an `hcomp` in its fixed target. A dependent eliminator uses
+  `comp` in its motive along the original filler. The checker records
+  the choice when checking the match. Specializing the motive of an
+  existing dependent eliminator to a constant preserves its `comp` rule.
+  See the [path field tests](../tests/pathfields.jp) for both orders
+  of specialization and a cube whose faces use a composite path.
 - [Composition](../compiler/cubical/hitbox.jp) moves fields along changing
   parameters in dependency order. Faces that involve computed endpoints
   can require a correcting box. The rules follow

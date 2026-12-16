@@ -12,6 +12,20 @@ TRUNC = """hit Mere(A: Type) {
 }
 """
 INVALID = [
+    # Fixed composition specializes directly to a homogeneous box.
+    # General composition over the same family can retain a transport.
+    ("def fixed(A: Type, x: A) -> A { hcomp(A,x,i=>{}) } "
+     "theorem bad(A: Type, x: Mere(A)) -> Path(Mere(A),fixed(Mere(A),x),comp(i=>Mere(A),x,{})) {refl}",
+     "refl endpoints differ"),
+    ("theorem bad(x:Ring) -> Path(Ring,hcomp(Ring,x,i=>{}),x) {refl}", "refl endpoints differ"),
+    # After specializing the family, one of these eliminators computes
+    # by hcomp on a box and the other by comp. Their neutral forms must
+    # therefore stay distinct before the scrutinee is substituted.
+    ("def rec(A:Type,x:A,t:Ring)->A { match t {pt=>x,spin(i)=>x} } "
+     "def ind(P:Ring->Type,x:P(pt),l:PathP(path i=>P(spin(i)),x,x),t:Ring)->P(t) "
+     "{ match t {pt=>x,spin(i)=>l(i)} } "
+     "theorem bad(A:Type,x:A,t:Ring)->Path(A,rec(A,x,t),ind(fn _=>A,x,refl,t)) {refl}",
+     "refl endpoints differ"),
     ("hit Wrong { c: Bool }", "constructor must end"),
     ("hit Wrong { c: Path(Bool, true, true) }", "constructor must end"),
     ("hit Wrong { c: Wrong -> Wrong }", "constructor must end"),
@@ -33,6 +47,12 @@ INVALID = [
     ("hit Wrong { c(x:Wrong,y:Wrong,b:Bool,p:Path(Wrong,if b{x}else{y},x)):Wrong }",
      "recursive path endpoints"),
     ("hit Wrong { c(x:Wrong,p:Path(Wrong,x,x)->Bool):Wrong }", "only direct recursive fields"),
+    ("hit Wrong : Bool -> Type { c(b:Bool,x:Wrong(b),p:Path(Wrong(b),x,x)):Wrong(b) }",
+     "a recursive path field requires a single unindexed family"),
+    ("mutual { hit Left { l(x:Right,p:Path(Right,x,x)):Left } hit Right { r:Right } }",
+     "a recursive path field requires a single unindexed family"),
+    ("hit Wrong(A:Type) { b:Wrong(A), c(p:Path(Wrong(Bool),b(Bool),b(Bool))):Wrong(A) }",
+     "recursive path fields must use the declared parameters"),
     ("hit Wrong { c(x:Wrong,p:Path(Wrong,x,x),q:Path(Path(Wrong,x,x),p,p)):Wrong }",
      "only direct recursive fields"),
     ("hit Wrong(A:Type) { c(x:Wrong(A),p:Path(Wrong(Bool),x,x)):Wrong(A) }", "type mismatch"),
@@ -195,7 +215,8 @@ theorem distinct: Path(Bool, noLeaves(t25), false) { refl }
 
 
 def run(tmp, compiler, invoke):
-    for lib in ("circle", "integer", "winding", "suspension", "truncation", "pushout", "torus", "hit"):
+    for lib in ("circle", "integer", "winding", "suspension", "truncation", "pushout", "torus", "sphere",
+                "settrunc", "quotient", "hit"):
         invoke(compiler, "check", "lib/" + lib + ".jp")
     source = tmp / "hit.jp"
     source.write_text("const hit = 42\nfn main() -> i64 { hit }")

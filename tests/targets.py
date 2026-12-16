@@ -90,7 +90,7 @@ def matrix(tmp, opts):
         for library, program in (
             ("univalence", "cubical"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
             ("torusgroup", "torusgroup"), ("topology", "topology"),
-            ("settrunc", "settrunc"), ("quotgroup", "quotient"),
+            ("settrunc", "settrunc"), ("quotgroup", "quotient"), ("winding", "pathfields"),
             ("image", "firstiso"), ("modtwo", "modtwo"),
             ("rose", "rose"), ("inductive", "inductive"),
         ):
