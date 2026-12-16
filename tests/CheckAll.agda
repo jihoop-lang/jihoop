@@ -10,6 +10,8 @@ import CheckGroupPath
 import CheckTorusGroup
 import CheckSetTrunc
 import CheckQuotient
+import CheckFirstIso
+import CheckModTwo
 import CheckRose
 import CheckAckermann
 import CheckInductive

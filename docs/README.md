@@ -13,7 +13,8 @@ Start with the [quick start](../README.md#try-it).
 - [Groups, rings and fields](algebra.md) covers group univalence, the
   fundamental group of the circle and the field of two elements.
 - [Set truncation and quotients](quotients.md) explains how recursive
-  path fields identify parallel paths and how to eliminate into sets.
+  path fields identify parallel paths, how to descend operations to
+  classes and why ℤ/2ℤ is isomorphic to the additive group of 𝔽₂.
 - [Nested recursion](nested.md) covers folds and induction over trees
   with children in user-defined containers.
 - [Inductive-inductive types](inductive.md) covers contexts, typed terms

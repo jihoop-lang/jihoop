@@ -17,6 +17,9 @@ The definitions use dependent pairs, functions and paths in the
 [cubical fragment](cubical.md). Each snippet below is a separate file.
 Save one in `docs/demo.jp` and run `out/jihoop check docs/demo.jp`.
 
+For the quotient by a normal subgroup, G / ker f ≅ im f and the
+example ℤ/2ℤ ≅ (𝔽₂, +), see [Set truncation and quotients](quotients.md).
+
 ## Groups on a fixed carrier
 
 `Group(A)` packages operations and proofs on the type `A`. The group

@@ -90,6 +90,7 @@ def matrix(tmp, opts):
         for library, program in (
             ("univalence", "cubical"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
             ("torusgroup", "torusgroup"), ("settrunc", "settrunc"), ("quotgroup", "quotient"),
+            ("image", "firstiso"), ("modtwo", "modtwo"),
             ("rose", "rose"), ("inductive", "inductive"),
         ):
             invoke(*command, "check", f"lib/{library}.jp")

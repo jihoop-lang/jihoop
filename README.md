@@ -162,10 +162,14 @@ out/jihoop run examples/f2.jp
 [Set truncation and quotients](docs/quotients.md) use recursive path
 fields to identify parallel paths. The [quotient group](lib/quotgroup.jp)
 has a projection and a universal property for homomorphisms.
+The [first isomorphism theorem](lib/image.jp) identifies G / ker f
+with the image of f. [Signed parity](lib/modtwo.jp) applies it to
+prove ℤ/2ℤ ≅ (𝔽₂, +).
 
 ```sh
 out/jihoop check lib/settrunc.jp
-out/jihoop check lib/quotgroup.jp
+out/jihoop check lib/image.jp
+out/jihoop run examples/modtwo.jp
 ```
 
 [Nested recursion](docs/nested.md) lets a node store its children in

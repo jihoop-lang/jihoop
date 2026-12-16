@@ -131,6 +131,8 @@ check of the main examples.
 [Algebra tests](../tests/algebra.py) compare 525 calculations of sums,
 negation, transport and loop parity with Python. [Torus tests](../tests/torusgroup.py)
 compare both coordinates of 169 walks with independent signed counts.
+[Quotient tests](../tests/quotient.py) check 588 equations for signed
+division, residues, sums and witnesses of equality of classes.
 [Nested recursion tests](../tests/rose.py)
 fold 120 generated trees in two ways and check 36 Ackermann values.
 The [group and field proofs](../tests/algebra.jp)
@@ -172,7 +174,8 @@ The driver copies the modules into a fresh temporary directory, checks
 interfaces. The files use `--safe --cubical` and Agda's built-in
 modules. They cover univalence, the circle, torus, mutual and indexed
 families, group univalence, the two-element field, set truncation,
-set quotients, nested recursion and inductive-inductive interpretation.
+set quotients, the first isomorphism theorem for surjections, signed
+parity, nested recursion and inductive-inductive interpretation.
 
 These are hand translations of the arguments. The jihoop checker,
 its computation rules and the generated binaries remain unverified.

@@ -159,3 +159,103 @@ representative for each class.
 `quotHom` descends a compatible homomorphism. `quotHomExt` gives
 uniqueness by agreement on the classes. `quotGroupUniversal` combines
 them into an equivalence of types including the homomorphism proofs.
+
+## When do two classes agree?
+
+[Effectiveness](../lib/effective.jp) gives the converse of `relate`
+when `R` is a proposition-valued equivalence relation. Fix `a` and
+consider the predicate `R(a, -)`. Symmetry and transitivity give maps in
+both directions between the propositions for any two related inputs.
+Univalence turns these maps into a path. The type of small propositions
+is a set in `Type1`, so the predicate descends to the quotient.
+Transporting reflexivity along a path of classes now gives `R(a, b)`.
+
+```jihoop
+include "../lib/effective.jp"
+
+theorem recoverRelation(A: Type, R: A -> A -> Type, E: EquivalenceRel(A, R),
+    a: A, b: A, p: Path(Quotient(A, R), classOf(A, R, a), classOf(A, R, b))) -> R(a, b) {
+    fst(quotientPath[A](R, E, a, b))(p)
+}
+```
+
+For a general relation, a path of classes can also arise from a chain
+of witnesses. The extra hypotheses on `quotientPath` matter.
+
+## Normal subgroups and the first isomorphism theorem
+
+A [subgroup](../lib/subgroup.jp) is a proposition-valued predicate
+containing the unit and closed under multiplication and inversion.
+`Normal` adds closure under conjugation. For any subgroup,
+[cosetPath](../lib/cosets.jp) characterizes equality of left cosets
+by membership of x⁻¹y. Left multiplication leaves this difference
+unchanged. Right multiplication by z conjugates it by z⁻¹. Normality
+therefore allows multiplication to descend to the cosets.
+
+For a homomorphism f from G to H, [kernelNormal](../lib/groupkernel.jp)
+proves that the elements mapping to the identity form a normal
+subgroup. Conversely, `projectionKernel` recovers the defining
+predicate of a normal subgroup from the kernel of its projection.
+
+[First isomorphism](../lib/firstiso.jp) sends the class of x to f(x).
+Equality of the two images implies x⁻¹y is in the kernel, proving
+injectivity on classes. The fibers of this induced map are propositions.
+For a surjection, a merely inhabited fiber of f now suffices to produce
+the unique inverse class.
+
+```jihoop
+include "../lib/firstiso.jp"
+
+theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
+    h: GroupHom(A, B, G, H), onto: Surjective(A, B, fst(h)), a: A)
+    -> Path(B, fst(fst(firstIso[A, B](G, H, h, onto)))(
+        coset(G, Kernel[A, B](G, H, h), a)), fst(h)(a)) { refl }
+```
+
+For an arbitrary homomorphism, [firstIsoImage](../lib/image.jp)
+proves G / ker f ≅ im f. Membership in the image is the propositional
+truncation of the fiber. The [diagonal test](../tests/firstiso.jp)
+takes b to (b, b) in the product of two copies of the additive group of
+𝔽₂. It proves that (true, false) is outside the image and checks the
+isomorphism with the image.
+
+## Integers modulo two
+
+[Signed division](../lib/halves.jp) reconstructs every integer x as
+2k or 2k + 1. For example, −3 = 2(−2) + 1. The proof that halving
+undoes doubling gives uniqueness of the witness k.
+[modtwo.jp](../lib/modtwo.jp) identifies the even subgroup with the
+image of doubling and with the kernel of parity. It proves the group
+isomorphism ℤ/2ℤ ≅ (𝔽₂, +).
+
+```jihoop
+include "../lib/modtwo.jp"
+
+def m3 : Int { Below(suc(suc(zero))) }
+def p5 : Int { Above(suc(suc(suc(suc(suc(zero)))))) }
+
+theorem agree : Path(ModTwo, modTwo(m3), modTwo(p5)) {
+    fromDouble(m3, p5, (down(p5), refl))
+}
+
+theorem readClass(x: Int)
+    -> Path(Bool, transport(path i => fst(modTwoPath(i)), modTwo(x)), oddInt(x)) { refl }
+```
+
+The proof of `agree` supplies 4 as the half of 5 − (−3). For arbitrary
+integers, `modTwoEquality(x, y)` gives an equivalence between a path
+of classes and a pair consisting of k and a proof that 2k = y − x.
+Identifying distinct representatives can require an explicit proof.
+For example, `refl` alone cannot identify the classes of 0 and 2.
+
+```sh
+out/jihoop check lib/image.jp
+out/jihoop run examples/modtwo.jp
+```
+
+[CheckFirstIso.agda](../tests/CheckFirstIso.agda) independently checks
+the surjective theorem using the kernel relation directly.
+[CheckModTwo.agda](../tests/CheckModTwo.agda) checks signed parity,
+the division witness and transport along the resulting group path.
+Run [the optional Agda checks](bootstrap.md#independent-mathematical-checks)
+to verify these hand translations.

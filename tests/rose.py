@@ -135,7 +135,8 @@ def run(tmp, compiler, invoke):
                 proofs.append(f"theorem {op}{j}: Path(Bool,{op}(tree{j}),{str(value).lower()}) {{refl}}")
         src.write_text(DECLS + FOLDS + "\n".join(proofs))
         invoke(compiler, "check", src)
-    libraries = ("algebra", "hit", "families", "rose", "ackermann", "inductive")
+    libraries = ("algebra", "hit", "families", "rose", "ackermann", "inductive",
+                 "torusgroup", "image", "modtwo")
     src.write_text("".join(f'include "{Path("lib").resolve()}/{name}.jp"\n' for name in libraries))
     invoke(compiler, "check", src)
     equations = ackermann(src, compiler, invoke)

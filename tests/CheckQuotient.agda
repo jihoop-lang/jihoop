@@ -78,3 +78,44 @@ byEquality {A} = f , ((g , (λ x i → l i x)) , (g , (λ x i → r i x)))
   l = ext squash _ _ (λ _ → refl)
   r : (λ x → f (g x)) ≡ (λ x → x)
   r = ST.ext ST.squash _ _ (λ _ → refl)
+
+-- Decode equality of classes when the relation is a propositional
+-- equivalence relation.
+open import CheckUa using (typePathExt; transport; ua)
+open import CheckGroupPath using (totalPathExt)
+
+Props : Set₁
+Props = Σ Set IsProp
+
+isPropProp : IsProp (IsProp A)
+isPropProp h k i x y = propSet h x y (h x y) (k x y) i
+
+propsSet : (x y : Props) (p q : x ≡ y) → p ≡ q
+propsSet x y p q =
+  totalPathExt IsProp (λ _ → propSet isPropProp) p q
+    (typePathExt (λ i → fst (p i)) (λ i → fst (q i)) (λ a → snd y _ _))
+
+propExt : (x y : Props) → (fst x → fst y) → (fst y → fst x) → x ≡ y
+propExt x y f g i = ua w i , propLine (λ j → IsProp (ua w j)) (snd x) (snd y) isPropProp i
+  where
+  w : Equiv (fst x) (fst y)
+  w = f , ((g , (λ a → snd x (g (f a)) a)) , (g , (λ b → snd y (f (g b)) b)))
+
+predicate : {R : A → A → Set} → (P : A → Props) →
+            ((x y : A) → R x y → P x ≡ P y) → Quot R → Props
+predicate P h [ a ] = P a
+predicate P h (relate x y r i) = h x y r i
+predicate P h (squash x y p q i j) = propsSet (predicate P h x) (predicate P h y)
+    (λ r → predicate P h (p r)) (λ r → predicate P h (q r)) i j
+
+effective : (R : A → A → Set) → ((x y : A) → IsProp (R x y)) →
+            ((x : A) → R x x) → ((x y : A) → R x y → R y x) →
+            ((x y z : A) → R x y → R y z → R x z) →
+            (a b : A) → PathP (λ _ → Quot R) [ a ] [ b ] → R a b
+effective {A} R prop self rev join a b p = transport (λ i → fst (D (p i))) (self a)
+  where
+  P : A → Props
+  P x = R a x , prop a x
+  D : Quot R → Props
+  D = predicate P (λ x y r → propExt (P x) (P y)
+                    (λ u → join a x y u r) (λ v → join a y x v (rev x y r)))
