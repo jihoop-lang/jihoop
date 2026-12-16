@@ -10,6 +10,10 @@ Start with the [quick start](../README.md#try-it).
   and the equivalence between a torus and a pair of circles.
 - [Mutual and indexed families](families.md) covers simultaneous induction,
   length-indexed vectors, the double cover and indexed identity types.
+- [Groups, rings and fields](algebra.md) covers the fundamental group of
+  the circle, signed integers and the field of two elements.
+- [Nested recursion](nested.md) covers folds and induction over trees
+  with children in user-defined containers.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
@@ -30,4 +34,8 @@ Start with the [quick start](../README.md#try-it).
 | [univalence.jp](../examples/univalence.jp) | Transport between two different runtime representations |
 | [circle.jp](../examples/circle.jp) | A double cover that exchanges two values on each turn |
 | [winding.jp](../examples/winding.jp) | Signed counts for four loops in the circle |
+| [grove.jp](../examples/grove.jp) | Trees and forests with a size index |
+| [sheets.jp](../examples/sheets.jp) | Transport in an indexed double cover |
+| [f2.jp](../examples/f2.jp) | Addition and multiplication in a checked field |
+| [rose.jp](../examples/rose.jp) | Folding a list of child trees at each node |
 | [compiler/main.jp](../compiler/main.jp) | A complete self-hosted program |

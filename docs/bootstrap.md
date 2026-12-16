@@ -128,6 +128,11 @@ also exercise dependent indices and a square in a moving fiber. See
 [the Agda translation](families.md#independent-check) for a separate
 check of the main examples.
 
+[Algebra tests](../tests/algebra.py) compare 475 integer equations
+and loop parities with Python. [Nested recursion tests](../tests/rose.py)
+fold 120 generated trees in two ways. The [group and field proofs](../tests/algebra.jp)
+and [nested proofs](../tests/rose.jp) run on all compiler hosts.
+
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.

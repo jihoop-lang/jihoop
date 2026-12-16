@@ -3,6 +3,9 @@
 // checking all faces of a higher constructor.
 struct HitMatch {
     subject: *Judgment
+    root: *Term
+    start: *Term
+    lift: bool
     result: *Term
     motives: *Term
     specialize: bool
@@ -12,6 +15,7 @@ struct HitMatch {
 struct PatternVar {
     variable: *Term
     hypothesis: *Term
+    slot: *Term
     next: *PatternVar
 }
 
@@ -43,10 +47,16 @@ fn check_method_faces(k: *Kernel, m: *HitMatch, vars: *PatternVar, cell: *Term, 
     }
 }
 
-fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
+fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax, n: *Nested) {
     let k = q.k
     let saved = q.locals
-    var ctor = at_parameters(k, cell.checked, m.subject.ty)
+    var ty_head = m.root
+    var slot: *Term = null
+    if n != null {
+        ty_head = nested_instance(k, m.root, n)
+        slot = n.slot
+    }
+    var ctor = at_parameters(k, cell.checked, ty_head)
     var vars: *PatternVar = null
     var name = arm.b
     var ih = arm.c
@@ -56,7 +66,7 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
         let dom = ctor.ty.b
         vars = pattern_var(q, vars, name.name, dom)
         ctor = apply_checked(k, ctor, vars.variable)
-        if input_field.recursive {
+        if rec_input(n, input_field) && (input_field.nested == null || m.lift) {
             if m.motives == null { error(arm.name, "recursive elimination requires an expected result type") }
             var binder: *Token = null
             if arm.c != null {
@@ -65,7 +75,9 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
                 ih = ih.next
             }
             let rec = vars
-            vars = pattern_var(q, vars, binder, k_app(k, motive_at(k, m.motives, dom), rec.variable))
+            rec.slot = rec_slot(n, input_field)
+            let motive = motive_at(k, focus(k, m.motives, rec.slot), dom)
+            vars = pattern_var(q, vars, binder, k_app(k, motive, rec.variable))
             rec.hypothesis = vars.variable
         }
         name = name.next
@@ -83,11 +95,11 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
     }
     if name != null { error(name.name, "too many constructor pattern arguments") }
     var wanted = m.result
-    if m.motives != null { wanted = k_app(k, motive_at(k, m.motives, ty), value) }
+    if m.motives != null { wanted = k_app(k, motive_at(k, focus(k, m.motives, slot), ty), value) }
     if m.specialize { specialize_method(q, m.subject, ty, value) }
     let body = check_expr(q, arm.a, wanted)
     q.locals = saved
-    if m.result == null {
+    if m.motives == null {
         var p = vars
         while p != null {
             if k_free(k, body.ty, p.variable) { error(arm.name, "match result depends on a pattern variable") }
@@ -95,39 +107,79 @@ fn check_method(q: *Logic, m: *HitMatch, cell: *Cell, arm: *Syntax) {
         }
         m.result = body.ty
         m.motives = constant_motives(k, cell.symbol.higher.group, body.ty)
+        if m.lift { nested_methods(q, arm.name, m, null) }
     }
     check_method_faces(k, m, vars, value, body.val)
     var method = body.val
     while vars != null {
-        method = k_bind(k, K_METHOD, vars.variable, method, null, null)
+        var kind = K_METHOD
+        if vars.hypothesis != null { kind = K_REC_METHOD }
+        method = k_bind(k, kind, vars.variable, method, vars.slot, null)
         vars = vars.next
     }
-    m.cases = k_named(k, K_CLAUSE, cell.symbol, method, m.cases)
+    m.cases = k_scoped(k, K_CLAUSE, cell.symbol, method, m.cases, slot)
+}
+
+// Cases for the main group keep the declaration's constructor numbers.
+// Each extra container uses a separate table with its own numbering.
+fn method_table(q: *Logic, s: *Syntax, group: *HitGroup) -> **Syntax {
+    let arms = alloc(q.k.mem, group.constructors * size_of(*Syntax)) as **Syntax
+    var arm = s.b
+    while arm != null {
+        let g = lookup(q.compiler, arm.name.text)
+        if g.higher.group == group {
+            let n = g.cell.index
+            if arms[n] != null { report(arm.name, "duplicate pattern for ", arm.name.text) }
+            arms[n] = arm
+        }
+        arm = arm.next
+    }
+    return arms
+}
+
+fn check_methods(q: *Logic, s: *Syntax, m: *HitMatch, group: *HitGroup, n: *Nested) {
+    let arms = method_table(q, s, group)
+    var cell = group.methods
+    while cell != null {
+        let a = arms[cell.index]
+        if a == null { report(s.site, "non-exhaustive higher inductive match, missing ", cell.symbol.name) }
+        check_method(q, m, cell, a, n)
+        cell = cell.next_method
+    }
 }
 
 fn check_hit_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term) -> *Judgment {
     let k = q.k
     if s.c != null { error(s.site, "if requires Bool") }
-    let group = subject.ty.symbol.higher.group
-    if group.active { error(s.site, "cannot match a higher inductive type under construction") }
-    let arms = alloc(k.mem, group.constructors * size_of(*Syntax)) as **Syntax
-    var arm = s.b
-    while arm != null {
-        let g = lookup(q.compiler, arm.name.text)
-        if g == null || g.cell == null || g.higher.group != group {
-            report(arm.name, "unexpected constructor ", arm.name.text)
-        }
-        let n = g.cell.index
-        if arms[n] != null { report(arm.name, "duplicate pattern for ", arm.name.text) }
-        arms[n] = arm
-        arm = arm.next
+    if subject.ty.symbol.higher.group.active {
+        error(s.site, "cannot match a higher inductive type under construction")
     }
     let m = alloc(k.mem, size_of(HitMatch)) as *HitMatch
     m.subject = subject
+    m.root = subject.ty
     m.result = wanted
+    if s.motives != null { nested_start(q, m, s.motives) }
+    let group = m.root.symbol.higher.group
+    // A plain case split needs no map on the nested container. In
+    // particular, its result may be a universe or depend on the value.
+    m.lift = m.start != null
+    var arm = s.b
+    while arm != null {
+        let g = lookup(q.compiler, arm.name.text)
+        if g == null || g.cell == null || (g.higher.group != group &&
+            nested_clause(q, group, g.higher, s.motives) == null) {
+            report(arm.name, "unexpected constructor ", arm.name.text)
+        }
+        if group.nested != null && (arm.c != null || g.higher.group != group) { m.lift = true }
+        arm = arm.next
+    }
     if s.motives != null {
-        m.motives = explicit_motives(q, s.site, s.motives, subject.ty)
-        m.result = k_app(k, motive_at(k, m.motives, subject.ty), subject.val)
+        m.motives = explicit_motives(q, s.site, s.motives, m.root)
+        arm = s.motives
+        while arm != null {
+            if lookup(q.compiler, arm.name.text).higher.group != group { m.lift = true }
+            arm = arm.next
+        }
     } else if wanted != null {
         let f = inferred_motive(q, s.site, subject, wanted)
         if f == null { m.motives = constant_motives(k, group, wanted) }
@@ -136,14 +188,13 @@ fn check_hit_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term) -> 
             m.specialize = true
         }
     }
-    var cell = group.methods
-    while cell != null {
-        let a = arms[cell.index]
-        if a == null { report(s.site, "non-exhaustive higher inductive match, missing ", cell.symbol.name) }
-        check_method(q, m, cell, a)
-        cell = cell.next_method
+    if m.lift && m.motives != null { nested_methods(q, s.site, m, s) }
+    check_methods(q, s, m, group, null)
+    k.site = s.site
+    if s.motives != null {
+        m.motives = focus(k, m.motives, m.start)
+        m.result = k_app(k, motive_at(k, m.motives, subject.ty), subject.val)
     }
     if m.result == null { error(s.site, "empty elimination requires an expected result type") }
-    k.site = s.site
     return judgment(k, hit_elim(k, subject.val, m.cases, m.motives, null), m.result)
 }

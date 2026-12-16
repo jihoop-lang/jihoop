@@ -175,9 +175,8 @@ from such an equality.
 - Direct recursive fields can use any member at the original parameters.
   Their indices can refer to earlier nonrecursive fields. Result indices
   can also vary with cell dimensions. Index types must be available
-  before any member is defined. Nested recursion, inductive-inductive
-  definitions and dependence of indices on recursive fields are outside
-  this fragment. A group can contain up to 128 types and 128 total
+  before any member is defined. See [nested recursion](nested.md)
+  for recursive fields under user-defined containers. A group can contain up to 128 types and 128 total
   constructors, subject to the [checker limits](cubical.md#scope-and-trust).
 - A match checks all methods, including at a fixed index. It does not
   discard cases by unifying indices. In particular, fixing both endpoints

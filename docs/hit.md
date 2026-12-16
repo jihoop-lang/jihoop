@@ -156,7 +156,8 @@ of a span.
   possibly under nested `Path` and `PathP` types. Fields may depend on
   earlier nonrecursive fields. A direct recursive field can use the
   family or a member of its [mutual block](families.md) at new indices.
-  The checker accepts up to 128 constructors per group.
+  [Nested recursion](nested.md) also supports fields like
+  `List(Tree(A))`. The checker accepts up to 128 constructors per group.
 - A boundary can use earlier constructors, recursive inputs, formal
   index coercions and homogeneous compositions of such terms. In a
   mutual block the checker orders constructors by dependency. All

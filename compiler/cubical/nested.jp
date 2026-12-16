@@ -1,0 +1,338 @@
+// A nested field such as List(Tree(A)) is an auxiliary member of
+// Tree's simultaneous induction. The List type and constructors keep
+// their original identities. Slots distinguish different applications
+// of the same container, even in List(List(Tree(A))).
+struct Nested {
+    slot: *Term
+    ty: *Term
+    params: *NestedParam
+    next: *Nested
+}
+
+// Only the parameters containing members of the inductive group change.
+// A null inner slot denotes a direct member of that group.
+struct NestedParam {
+    variable: *Term
+    inner: *Nested
+    next: *NestedParam
+}
+
+fn nested_param(n: *Nested, x: *Term) -> *NestedParam {
+    if n == null { return null }
+    var p = n.params
+    while p != null {
+        if p.variable == x { return p }
+        p = p.next
+    }
+    return null
+}
+
+fn rec_input(n: *Nested, input: *CellInput) -> bool {
+    return input.recursive || nested_param(n, input.ty) != null
+}
+
+fn rec_target(n: *Nested, input: *CellInput) -> *Nested {
+    if n == null { return input.nested }
+    if input.recursive { return n }
+    return nested_param(n, input.ty).inner
+}
+
+fn rec_slot(n: *Nested, input: *CellInput) -> *Term {
+    let target = rec_target(n, input)
+    if target == null { return null }
+    return target.slot
+}
+
+// Check the generic declaration, before substituting actual parameters.
+// Each selected parameter must occur as a whole field. The other field
+// types and the indices must be unchanged when those fields are mapped.
+fn independent_nested(k: *Kernel, site: *Token, n: *Nested, ty: *Term, inputs: *CellInput) {
+    var p = n.params
+    while p != null {
+        if k_free(k, ty, p.variable) { error(site, "nested parameter must occur as a whole field") }
+        p = p.next
+    }
+    var f = inputs
+    while f != null {
+        if rec_input(n, f) && k_free(k, ty, f.variable) {
+            error(site, "a nested container cannot depend on a mapped field")
+        }
+        f = f.next
+    }
+}
+
+fn check_container(k: *Kernel, site: *Token, n: *Nested) {
+    let h = n.ty.symbol.higher
+    var p = h.parameters
+    while p != null {
+        independent_nested(k, site, n, p.ty, null)
+        p = p.next
+    }
+    p = h.indices
+    while p != null {
+        independent_nested(k, site, n, p.ty, null)
+        p = p.next
+    }
+    var cell = h.first
+    while cell != null {
+        var ty = cell.checked.ty
+        while ty.kind == K_PI { ty = ty.a }
+        if ty.kind != K_HIT { error(site, "a nested container must have only point constructors") }
+        var f = cell.inputs
+        while f != null {
+            if f.recursive { independent_nested(k, site, n, f.ty.b, cell.inputs) }
+            else if nested_param(n, f.ty) == null { independent_nested(k, site, n, f.ty, cell.inputs) }
+            f = f.next
+        }
+        independent_nested(k, site, n, ty.b, cell.inputs)
+        cell = cell.next
+    }
+}
+
+// Canonical parameters are those of the first member. Slot matching is
+// decided once here, never by comparing types after specialization.
+fn rename_params(k: *Kernel, t: *Term, from: *CellInput, args: *Term) -> *Term {
+    var value = t
+    var p = from
+    var arg = args
+    while p != null {
+        value = k_sub(k, value, p.variable, arg.a)
+        p = p.next
+        arg = arg.b
+    }
+    return value
+}
+
+fn register_nested(k: *Kernel, site: *Token, group: *HitGroup, ty: *Term) -> *Nested {
+    if ty.kind != K_HIT || mentions_higher(k, ty.b, group) {
+        error(site, "only direct recursive fields and strictly positive nested containers are allowed")
+    }
+    if in_group(ty, group) {
+        if !k_same(k, ty.a, group.first.self.a) {
+            error(site, "only direct recursive fields at the declared parameters are allowed")
+        }
+        return null
+    }
+    let h = ty.symbol.higher
+    if h.group.active || h.group.members != 1 || h.group.nested != null {
+        error(site, "a nested container must be a separate ordinary inductive family")
+    }
+    var prior = group.nested
+    while prior != null {
+        if prior.ty.symbol == ty.symbol && k_same(k, prior.ty.a, ty.a) { return prior }
+        prior = prior.next
+    }
+    let n = alloc(k.mem, size_of(Nested)) as *Nested
+    n.ty = k_named(k, K_HIT, ty.symbol, ty.a, null)
+    var arg = ty.a
+    var p = h.parameters
+    while arg != null {
+        if mentions_higher(k, arg.a, group) {
+            if p.ty.kind != K_UNIV || p.ty.n != 0 { error(site, "a nested parameter must have type Type") }
+            let entry = alloc(k.mem, size_of(NestedParam)) as *NestedParam
+            entry.variable = p.variable
+            entry.inner = register_nested(k, site, group, arg.a)
+            entry.next = n.params
+            n.params = entry
+        }
+        p = p.next
+        arg = arg.b
+    }
+    check_container(k, site, n)
+    group.slots += 1
+    if group.slots > 128 { error(site, "too many nested container applications") }
+    n.slot = k_node(k, K_SLOT, null, null, null)
+    n.slot.n = group.slots
+    if group.nested == null { group.nested = n } else { group.last_nested.next = n }
+    group.last_nested = n
+    return n
+}
+
+fn nested_input(q: *Logic, site: *Token, ty: *Term, inputs: *CellInput) -> *Nested {
+    let h = q.cell.symbol.higher
+    if ty.kind == K_HIT && !in_group(ty, h.group) {
+        var f = inputs
+        while f != null {
+            if k_free(q.k, ty.a, f.variable) {
+                error(site, "nested parameters cannot depend on a constructor field")
+            }
+            f = f.next
+        }
+    }
+    let root = h.group.first.self
+    let canonical = rename_params(q.k, ty, h.parameters, root.a)
+    return register_nested(q.k, site, h.group, canonical)
+}
+
+fn nested_instance(k: *Kernel, root: *Term, n: *Nested) -> *Term {
+    return rename_params(k, n.ty, root.symbol.higher.group.first.parameters, root.a)
+}
+
+// Faces can construct a container from smaller inputs. Follow exactly
+// the fields that its auxiliary induction will visit. A neutral element
+// obtained from an arbitrary function has no available hypothesis.
+fn nested_face(k: *Kernel, cell: *Cell, self: *Term, n: *Nested, v: *Term) {
+    spend(k)
+    if n == null {
+        check_cell_face(k, cell, self, v)
+        return
+    }
+    if v.kind == K_VAR {
+        var input = cell.inputs
+        while input != null {
+            if input.variable == v && input.nested == n { return }
+            input = input.next
+        }
+    }
+    if v.kind != K_CELL || v.a.symbol != n.ty.symbol || !k_same(k, v.a.a, nested_instance(k, self, n).a) {
+        error(cell.symbol.token, "a nested boundary must use container constructors or recursive inputs")
+    }
+    cell.correct_faces = true
+    var f = v.symbol.cell.inputs
+    var arg = v.b
+    while f != null {
+        if rec_input(n, f) { nested_face(k, cell, self, rec_target(n, f), arg.a) }
+        f = f.next
+        arg = arg.b
+    }
+}
+
+// For a fold returning B, the default hypothesis for List(Tree) is
+// List(B). The positivity check guarantees that the original constructor
+// still accepts each untouched field and the images of all mapped fields.
+fn mapped_params(q: *Logic, site: *Token, m: *HitMatch, n: *Nested,
+    param: *CellInput, arg: *Term) -> *Term {
+    if arg == null { return null }
+    let k = q.k
+    var value = arg.a
+    let change = nested_param(n, param.variable)
+    if change != null {
+        var slot: *Term = null
+        if change.inner != null { slot = change.inner.slot }
+        let motives = focus(k, m.motives, slot)
+        let f = motive_at(k, motives, value)
+        if f.kind != K_LAM || k_free(k, f.a, f.x) || known_level(q, f.a) != 0 {
+            report(site, "supply a match return clause and methods for nested ", n.ty.symbol.name)
+        }
+        value = f.a
+    }
+    let rest = mapped_params(q, site, m, n, param.next, arg.b)
+    return k_node(k, K_FIELD, value, rest, null)
+}
+
+fn mapped_motive(k: *Kernel, ty: *Judgment) -> *Term {
+    let x = k_var(k, null, false)
+    if ty.ty.kind == K_PI { return k_lambda(k, x, mapped_motive(k, apply_checked(k, ty, x))) }
+    return k_lambda(k, x, ty.val)
+}
+
+fn mapped_method(k: *Kernel, n: *Nested, field: *CellInput, ctor: *Term) -> *Term {
+    if field == null { return ctor }
+    let x = k_var(k, null, false)
+    if rec_input(n, field) {
+        let ih = k_var(k, null, false)
+        let rest = mapped_method(k, n, field.next, k_app(k, ctor, ih))
+        let method = k_bind(k, K_METHOD, ih, rest, null, null)
+        return k_bind(k, K_REC_METHOD, x, method, rec_slot(n, field), null)
+    }
+    let rest = mapped_method(k, n, field.next, k_app(k, ctor, x))
+    return k_bind(k, K_METHOD, x, rest, null, null)
+}
+
+// Recover the outer parameters when an induction starts at the
+// auxiliary family. Compare the complete parameter spine afterwards.
+fn nested_origin(n: *Nested, ty: *Term) -> *Term {
+    if ty.kind != K_HIT || ty.symbol != n.ty.symbol { return null }
+    var p = ty.symbol.higher.parameters
+    var arg = ty.a
+    var template = n.ty.a
+    while p != null {
+        let mapped = nested_param(n, p.variable)
+        if mapped != null {
+            if mapped.inner != null { return nested_origin(mapped.inner, arg.a) }
+            if arg.a.kind != K_HIT || arg.a.symbol != template.a.symbol { return null }
+            return arg.a
+        }
+        arg = arg.b
+        template = template.b
+        p = p.next
+    }
+    return null
+}
+
+fn nested_start(q: *Logic, m: *HitMatch, arms: *Syntax) {
+    let ty = m.subject.ty
+    var arm = arms
+    while arm != null {
+        let g = lookup(q.compiler, arm.name.text)
+        if g != null && g.cell == null && g.higher != null &&
+            g.higher.group != ty.symbol.higher.group && !g.higher.group.active {
+            var n = g.higher.group.nested
+            while n != null {
+                let root = nested_origin(n, ty)
+                if root != null && k_same(q.k, ty.a, nested_instance(q.k, root, n).a) {
+                    m.root = root
+                    m.start = n.slot
+                    return
+                }
+                n = n.next
+            }
+        }
+        arm = arm.next
+    }
+}
+
+fn nested_clause(q: *Logic, group: *HitGroup, h: *Higher, arms: *Syntax) -> *Syntax {
+    var arm = arms
+    var result: *Syntax = null
+    while arm != null {
+        if equal(arm.name.text, h.symbol.name) {
+            if result != null { report(arm.name, "duplicate motive for ", h.symbol.name) }
+            result = arm
+        }
+        arm = arm.next
+    }
+    if result == null { return null }
+    var n = group.nested
+    var found = false
+    while n != null {
+        spend(q.k)
+        if n.ty.symbol == h.symbol {
+            if found { report(result.name, "ambiguous nested motive for ", h.symbol.name) }
+            found = true
+        }
+        n = n.next
+    }
+    if !found { return null }
+    return result
+}
+
+fn nested_methods(q: *Logic, site: *Token, m: *HitMatch, s: *Syntax) {
+    let k = q.k
+    let group = m.root.symbol.higher.group
+    var n = group.nested
+    while n != null {
+        let ty = nested_instance(k, m.root, n)
+        let h = ty.symbol.higher
+        var clause: *Syntax = null
+        if s != null { clause = nested_clause(q, group, h, s.motives) }
+        if clause != null {
+            let f = explicit_motive(q, clause, h, ty)
+            m.motives = k_scoped(k, K_MOTIVE, h.symbol, f, m.motives, n.slot)
+            check_methods(q, s, m, h.group, n)
+        } else {
+            let params = mapped_params(q, site, m, n, h.parameters, ty.a)
+            let target = k_named(k, K_HIT, h.symbol, params, null)
+            let f = mapped_motive(k, at_parameters(k, h.checked, target))
+            m.motives = k_scoped(k, K_MOTIVE, h.symbol, f, m.motives, n.slot)
+            var cell = h.first
+            while cell != null {
+                let ctor = at_parameters(k, cell.checked, target)
+                let method = mapped_method(k, n, cell.inputs, ctor.val)
+                m.cases = k_scoped(k, K_CLAUSE, cell.symbol, method, m.cases, n.slot)
+                cell = cell.next
+            }
+        }
+        n = n.next
+    }
+}

@@ -43,6 +43,9 @@ failures with status 1 and usage errors with status 2. A successful
    from the body before the checker adds the other children.
    [Higher inductive declarations](../compiler/cubical/higher.jp)
    register type formers and check constructors in dependency order.
+   [Nested induction](../compiler/cubical/nested.jp) checks each
+   container parameter and assigns a separate set of methods to each
+   application containing a recursive type.
    The [motive checker](../compiler/cubical/motive.jp) assigns a result
    family to each member of a mutual block. The
    [pattern checker](../compiler/cubical/pattern.jp) compares methods

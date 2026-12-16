@@ -153,6 +153,15 @@ out/jihoop check lib/algebra.jp
 out/jihoop run examples/f2.jp
 ```
 
+[Nested recursion](docs/nested.md) lets a node store its children in
+a user-defined list. The [rose tree library](lib/rose.jp) proves that
+mapping labels preserves identity and composition.
+
+```sh
+out/jihoop check lib/rose.jp
+out/jihoop run examples/rose.jp -- odd
+```
+
 ## Optimized builds
 
 Use `-O3` for all three targets. On x86-64 Linux,
