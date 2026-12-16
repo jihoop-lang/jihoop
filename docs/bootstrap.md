@@ -108,6 +108,12 @@ programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
 
+[Cubical tests](../tests/cubical.py) check transport in both directions
+for all permutations of three points, compare binaries with and without
+proofs, and exercise invalid terms. The cross-target suite checks the
+univalence proof and compiles the [cubical program](../tests/cubical.jp)
+on every compiler host.
+
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.

@@ -1,0 +1,115 @@
+// Bridge from checked, first-order finite functions to ordinary Core.
+// All interaction with layouts and slots is on this side of the checker.
+struct FiniteInput {
+    variable: *Term
+    pos: i64
+    ty: *Ty
+    next: *FiniteInput
+}
+
+fn finite_code(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
+    let k = c.kernel
+    spend(k)
+    if t.kind == K_TAG { return immediate(c, t.n) }
+    var it = inputs
+    while it != null {
+        if t == it.variable { return it.pos }
+        it = it.next
+    }
+    // Elimination from a neutral function or a type family can get stuck
+    // until an argument is known. Split just one remaining dependency.
+    var arms: *Term = null
+    var count = 0
+    var subject = 0
+    var split: *FiniteInput = null
+    if t.kind == K_CASE {
+        subject = finite_code(c, inputs, t.a)
+        arms = t.b
+        var arm = arms
+        while arm != null {
+            count += 1
+            arm = arm.b
+        }
+    } else {
+        split = inputs
+        while split != null && !k_free(k, t, split.variable) { split = split.next }
+        if split == null { error(c.prev, "cubical result does not reduce to finite data") }
+        subject = split.pos
+        count = finite_size(split.ty)
+    }
+    let result = slots(c, 1)
+    let done = label(c)
+    var n = 0
+    while n < count {
+        let other = label(c)
+        if n + 1 < count {
+            let test = binary(c, OP_EQ, subject, immediate(c, n))
+            branch(c, OP_FALSE, test, other)
+        }
+        var body: *Term = null
+        if split == null {
+            body = arms.a
+            arms = arms.b
+        } else {
+            body = k_sub(k, t, split.variable, k_tag(k, split.ty, n))
+        }
+        copy_slots(c, result, finite_code(c, inputs, body), 1)
+        if n + 1 < count {
+            branch(c, OP_JUMP, 0, done)
+            add_ins(c, other)
+        }
+        n += 1
+    }
+    add_ins(c, done)
+    return result
+}
+
+// Materialize a function only if the program actually calls it. Pure
+// libraries and higher paths do not need a runtime representation.
+fn runtime_def(c: *Compiler, g: *Global, site: *Token) -> *Function {
+    if g.func != null { return g.func }
+    let d = g.logic
+    if d.proof { report(site, "theorem is only available in cubical terms: ", g.name) }
+    let saved = c.body
+    let prev = c.prev
+    let f = alloc(c.mem, size_of(Function)) as *Function
+    f.name = g.token
+    f.label = alloc(c.mem, size_of(Label)) as *Label
+    f.code = alloc(c.mem, size_of(Body)) as *Body
+    f.code.func = f
+    c.body = f.code
+    c.prev = g.token
+    let k = c.kernel
+    k.site = site
+    var inputs: *FiniteInput = null
+    var last: *Field = null
+    var ty = d.checked.ty
+    var body = d.checked.val
+    while ty.kind == K_PI && ty.b.kind == K_DATA {
+        let param = alloc(c.mem, size_of(Field)) as *Field
+        param.name = g.token
+        if ty.x.name != null { param.name = ty.x.name }
+        param.index = slots(c, 1)
+        param.ty = ty.b.data
+        if last == null { f.args = param } else { last.next = param }
+        last = param
+        let arg = alloc(c.mem, size_of(FiniteInput)) as *FiniteInput
+        arg.pos = param.index
+        arg.ty = param.ty
+        arg.variable = k_var(k, param.name, false)
+        arg.next = inputs
+        inputs = arg
+        body = k_app(k, body, arg.variable)
+        ty = k_sub(k, ty.a, ty.x, arg.variable)
+    }
+    if ty.kind != K_DATA { report(site, "runtime def requires only Bool or nullary enum types: ", g.name) }
+    f.code.inputs = f.code.slots
+    f.result = ty.data
+    let pos = finite_code(c, inputs, body)
+    emit(c, OP_RETURN, 0, pos, 1)
+    c.body = saved
+    c.prev = prev
+    register_func(c, f)
+    g.func = f
+    return f
+}

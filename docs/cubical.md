@@ -1,0 +1,221 @@
+# Cubical programs and proofs
+
+The development compiler can check terms in a small, experimental
+dependent type theory. A path between types can carry a computation.
+Transport along the path built from boolean negation sends `true` to
+`false`, even though both ends of the path are `Bool`.
+
+Build from the checkout with `./dev`. Save the following as
+`docs/flip.jp` and run `out/jihoop check docs/flip.jp`. A successful
+check exits with status 0. No `main` is needed for a file containing
+cubical declarations.
+
+```jihoop
+include "../lib/univalence.jp"
+
+def neg(x: Bool) -> Bool { !x }
+
+theorem twice(x: Bool) -> Path(Bool, neg(neg(x)), x) {
+    if x { refl } else { refl }
+}
+
+def flip : Equiv(Bool, Bool) { equiv(neg, neg, twice, twice) }
+
+def toggle(x: Bool) -> Bool { transport(ua(flip), x) }
+
+theorem computes : Path(Bool, toggle(true), false) { refl }
+
+def flippedTwice : Path(Type, Bool, Bool) { concatTypes(ua(flip), Bool, ua(flip)) }
+
+theorem orderTwo : Path(Path(Type, Bool, Bool), flippedTwice, refl(Bool)) {
+    typePathExt(flippedTwice, refl(Bool), twice)
+}
+```
+
+Try changing `false` in `computes` to `true`. Both endpoints are computed
+before checking `refl`, so the compiler reports `false != true`.
+Replacing `neg` with a constant also fails, this time in the proof of
+`twice`. The compiler checks every logical declaration, even an unused one.
+
+The flip path differs from the constant path. Transporting `true` along
+them gives different answers. The theorem `orderTwo` proves that doing
+the flip twice gives the constant path, up to a path between paths.
+It uses `typePathExt` to reduce that question to `twice`, the proof that
+the two transports agree on every input.
+
+## From an equivalence to an executable
+
+An equivalence between `A` and `B` gives a function `f` from `A` to `B`,
+a left inverse with a proof of `g(f(x)) = x`, and a right inverse with
+a proof of `f(h(y)) = y`. The two inverses can differ. The helper
+`equiv(f, g, left, right)` uses the same function for both. The compiler
+checks the proofs for variables of the specified types. It never infers
+an equivalence just because two types have the same number of constructors.
+
+The definition in [lib/cubical.jp](../lib/cubical.jp) is ordinary source.
+
+```text
+def ua[A: Type, B: Type](e: Equiv(A, B)) -> Path(Type, A, B) {
+    path i => Glue(i, A, B, e)
+}
+```
+
+The type at `i0` is `A`, the type at `i1` is `B`, and the intermediate
+type remembers `e`. Transport across this line first maps the input
+through `fst(e)` and then transports within the target. In a fixed finite
+type that last transport reduces to the identity. For general types
+the library proves the computation rule as a path in `uaBeta`.
+`backwards(ua(e), y)` uses the right inverse in the reverse direction.
+The checker has no rule keyed to the name `ua`.
+
+For paths `p` from `A` to `B` and `q` from `B` to `C`, use
+`concatTypes(p, C, q)`. The two ends of the composition box determine
+how to transport across it. For instance, transporting a boolean along
+`concatTypes(ua(flip), Bool, ua(flip))` negates it twice.
+
+The [switch example](../examples/univalence.jp) uses `Bool` and
+`type Switch = On | Off`. A boolean occupies one byte in storage and
+a switch occupies eight. The tags also run in opposite directions.
+Transport converts the value using the checked map. This is why a
+path of types does not license a pointer cast or a conclusion about
+their sizes.
+
+```sh
+out/jihoop run examples/univalence.jp
+out/jihoop run -O3 examples/univalence.jp -- on
+out/jihoop emit-core examples/univalence.jp
+```
+
+The first invocation prints `Off` and `false`, the second `On` and
+`true`. The last shows the branches for `toSwitch` and `toBool`.
+The generated program needs no interpreter for paths.
+
+## Writing terms
+
+| Form | Meaning |
+| --- | --- |
+| `Type`, `Type1`, `Type2` | Predicative universes. `Type` is `Type0` and belongs to `Type1`. Levels must match exactly. |
+| `Bool`, `bool` | The boolean type, shared with ordinary functions. |
+| `(x: A) -> B`, `A -> B` | A dependent function and its nondependent shorthand. Arrows associate to the right. |
+| `fn x => t`, `fn (x: A) => t` | A lambda checked against an expected function type, or one with an explicit domain. |
+| `Sigma(x: A, B)` | A dependent pair. Check `(x, y)` against a pair type and use `fst(p)` and `snd(p)` to project. |
+| `Path(A, x, y)` | A path in a single type. `refl` checks definitionally equal endpoints. `refl(x)` infers a constant path. |
+| `PathP(p, x, y)` | A dependent path over a path of types `p`. The endpoints live in `p(i0)` and `p(i1)`. |
+| `path i => t`, `p(i)` | Abstract a dimension or apply a path to a dimension. The checker evaluates both ends of an abstraction. |
+| `Equiv(A, B)` | A dependent pair of a map and the two inverse witnesses described above. |
+| `transport(p, x)` | Move `x` from the first end of a path of types to the second. |
+
+Both `def` and `theorem` require a result type and a body. Definitions
+can appear in any order. Cycles are rejected. Bodies contain a single
+expression optionally preceded by immutable `let` bindings. Annotations
+on local bindings are optional. Boolean `if` and exhaustive `match`
+support finite elimination. To prove a result that depends on the value
+being matched, match a variable before introducing further arguments
+whose types depend on it.
+
+Bracketed parameters can be inferred from the type of the first ordinary
+argument. This works for exposed types and the endpoints of paths. Use
+explicit arguments, as in `ua[Bool, Bool](flip)`, when inference cannot
+recover them. Calls are curried, so `f(a, b)` and `f(a)(b)` agree.
+
+```jihoop
+include "../lib/cubical.jp"
+
+theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
+    -> Path(Path(A, x, y), sym(sym(p)), p) {
+    refl
+}
+
+theorem pointwise(A: Type, B: Type, f: A -> B, g: A -> B,
+    h: (x: A) -> Path(B, f(x), g(x))) -> Path(A -> B, f, g) {
+    path i => fn x => h(x)(i)
+}
+```
+
+## Dimensions and composition
+
+Dimension expressions use `i0`, `i1`, bound dimensions, reversal `~i`,
+meet `i & j`, and join `i | j`. They form a free De Morgan algebra.
+For example, `~(~i)` reduces to `i`, but `i | ~i` need not be `i1`.
+Dimensions cannot be inspected by an ordinary `if`.
+
+- `comp(i => T, base, { r = i0 => u, r = i1 => v })` composes from
+  `T[i0/i]` to `T[i1/i]`. The dimension `i` scopes over the family
+  and sides. Each face names an outer dimension at one endpoint.
+  The checker restricts the context to the face, checks each side
+  against the base at `i0`, and compares sides on every overlap.
+- `hcomp(T, base, i => { ... })` uses a fixed type. On a specified face
+  the result reduces to the corresponding side at `i1`.
+- `transp(p, r, x)` is transport with a constant side on `r = i1`.
+  The type family must be constant there. The case `r = i0` is
+  `transport(p, x)`.
+- `Glue(i, A, B, e)` specializes gluing to the two ends of a dimension
+  with equivalence `e` at zero and the identity at one.
+  `glue(i, A, B, e, x, y)` requires `fst(e)(x)` and `y` to agree
+  on the zero face. `unglue(i, A, B, e, t)` projects to `B`.
+  See `uaLine` and `uaProject` in the library.
+
+## What the proof establishes
+
+Run `out/jihoop check lib/univalence.jp`. The theorem `univalence` checks
+the following statement for any two small types.
+
+```text
+theorem univalence(A: Type, B: Type) -> Equiv(Path(Type, A, B), Equiv(A, B))
+```
+
+[The proof](../lib/univalence.jp) uses `pathToEquiv` as the forward map
+and `ua` as both inverses. `uaRight` promotes pointwise computation to a
+path between whole equivalences by showing that inverse witnesses form
+a proposition. `uaEta` proves the other direction by filling squares.
+The argument uses the primitive composition and gluing rules of this
+compiler. There is no proof placeholder, axiom declaration, or automatic
+identification of arbitrary paths.
+
+### Independent check of the argument
+
+[CheckUa.agda](../tests/CheckUa.agda) is a manual translation of the
+two inverse laws and the boolean example. It proves that the two
+inverse witnesses give the contractible fibers required by Agda's
+`Glue`. The module enables `--safe` and `--cubical` and uses only
+Agda's built-in modules. This checks the mathematics separately from
+jihoop. The translation and the implementation of the checker remain
+unverified.
+
+This optional check was tested with Agda 2.8.0. Run it from the project
+root to keep generated Agda files in `out/`.
+
+```sh
+mkdir -p out/agda
+cp tests/CheckUa.agda out/agda/
+(cd out/agda && agda --no-libraries --ignore-interfaces CheckUa.agda)
+```
+
+## Scope and trust
+
+- This is an experimental checker. Its implementation, metatheory,
+  normalization and code generation have no machine-checked correctness
+  proof. Checking the library establishes what this checker accepts under
+  its rules. A proof about a logical function does not certify machine code.
+- Names for runtime functions, constants, pointers, raw memory, layout
+  queries, system calls and `comptime` are unavailable inside logical
+  terms. The logical fragment permits booleans and nongeneric, payload-free
+  sums with up to 128 constructors. No general recursion or user-defined
+  inductive families are supported.
+- The runtime can call a `def` whose arguments and result are finite
+  data. Wrap a polymorphic or higher-order operation in a concrete
+  definition first. A `theorem` has no callable runtime entry. Its
+  computational content can still affect normalization of a `def`.
+- Composition computes on finite data, functions, pairs, paths and
+  transport along the gluing line. General universe boxes and other
+  unresolved compositions can remain symbolic. Checking may reject an
+  equality it cannot reduce, or lowering may reject a result it cannot
+  turn into finite data. This is a subset of cubical type theory.
+- Per translation unit the kernel limits normalization to four million
+  units of work and caps normal forms at depth 256. Exceeding a limit
+  stops checking with an error.
+
+For the underlying constructions, see
+[Cohen, Coquand, Huber and Mörtberg, sections 4–7](https://arxiv.org/abs/1611.02108),
+[bi-invertible maps in the HoTT book, section 4.3](https://hott.github.io/book/hott-a4-15-ge428abf.pdf#page=142)
+and [Cubical Agda's account of transport and Glue](https://agda.readthedocs.io/en/stable/language/cubical.html).

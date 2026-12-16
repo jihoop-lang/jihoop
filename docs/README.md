@@ -4,6 +4,8 @@ Start with the [quick start](../README.md#try-it).
 
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.
+- [Cubical programs and proofs](cubical.md) covers dependent types, paths,
+  equivalences, computational univalence and the boundary with native code.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
@@ -21,4 +23,5 @@ Start with the [quick start](../README.md#try-it).
 | [choice.jp](../examples/choice.jp) | One function evaluated at two stages |
 | [fibonacci.jp](../examples/fibonacci.jp) | Recursion in a constant initializer |
 | [option.jp](../examples/option.jp) | Typed pipelines and compile-time callbacks |
+| [univalence.jp](../examples/univalence.jp) | Transport between two different runtime representations |
 | [compiler/main.jp](../compiler/main.jp) | A complete self-hosted program |

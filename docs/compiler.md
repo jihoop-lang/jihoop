@@ -11,6 +11,7 @@ action. The paths below are relative to the repository root.
 | `out/jihoop --help` | Show usage. |
 | `out/jihoop --version` | Print the compiler version. |
 | `out/jihoop check examples/tree.jp` | Check declarations, bodies and compile-time expressions. |
+| `out/jihoop check lib/univalence.jp` | Check a cubical library without a runtime entry point. |
 | `out/jihoop emit-core examples/choice.jp` | Print instructions for functions reachable from `main`. |
 | `out/jihoop build examples/hello.jp -o out/hello` | Write a static executable. |
 | `out/jihoop run examples/hello.jp -- world` | Execute the result in the current process. |
@@ -32,10 +33,16 @@ failures with status 1 and usage errors with status 2. A successful
 2. [decl.jp](../compiler/decl.jp) collects names, reads function signatures
    and computes data layout. [model.jp](../compiler/model.jp) defines the
    shared types, scopes and symbol tables.
+   [Cubical declarations](cubical.md) keep their own syntax trees.
+   [definition.jp](../compiler/cubical/definition.jp) checks the complete
+   dependency graph, including unused declarations, before ordinary
+   functions can call any checked definitions.
 3. [expr.jp](../compiler/expr.jp) and [control.jp](../compiler/control.jp)
    check and lower expressions, patterns, statements and blocks.
    [generic.jp](../compiler/generic.jp) interns concrete types and checks
    a function for each requested type and named callback.
+   [cubical/lower.jp](../compiler/cubical/lower.jp) emits ordinary Core
+   instructions for calls to finite, first-order `def` functions.
 4. [core.jp](../compiler/core.jp) defines the instructions and finds the
    functions still reachable after constant evaluation. [eval.jp](../compiler/eval.jp)
    executes these instructions in a bounded interpreter for `const` and

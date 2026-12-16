@@ -1,0 +1,189 @@
+"""Test the logical fragment with proof-only units and ordinary programs."""
+
+from itertools import permutations
+from pathlib import Path
+import random
+
+
+NEGATION = """
+def neg(x: Bool) -> Bool { !x }
+theorem involution(x: Bool) -> Path(Bool, neg(neg(x)), x) {
+    if x { refl } else { refl }
+}
+def flip : Equiv(Bool, Bool) { equiv(neg, neg, involution, involution) }
+"""
+
+INVALID = [
+    ("theorem bad : Path(Bool, false, true) { refl }", "refl endpoints differ"),
+    ("theorem bad : Path(Bool, false, true) { path i => false }", "boundary mismatch at i1"),
+    ("theorem bad : Path(Bool, false, true) { path i => true }", "boundary mismatch at i0"),
+    ("theorem bad : Path(Bool, false, true) { path i => i }", "dimension is not"),
+    ("theorem bad : Path(Bool, false, true) { path i => if i { true } else { false } }",
+     "dimension is not"),
+    ("theorem bad : Path(Bool, false, true) { unknown }", "unknown cubical name"),
+    ("theorem bad : Path(Bool, false, true) { bad }", "recursive cubical declaration"),
+    ("def first : Bool { second } def second : Bool { first }", "recursive cubical declaration"),
+    ("def loop(x: Bool) -> Bool { loop(x) }", "recursive cubical declaration"),
+    ("def bad : Type { Type }", "cubical type mismatch"),
+    ("def bad : Type1 { Type1 }", "cubical type mismatch"),
+    ("def bad : Type { (T: Type) -> T }", "cubical type mismatch"),
+    ("def bad : Type { Path(Type, Bool, Bool) }", "cubical type mismatch"),
+    ("def bad : true { true }", "expected a type in a universe"),
+    ("def bad(A: Type) -> A { A }", "cubical type mismatch"),
+    ("def bad(A: Type) -> A { zeroed(A) }", "runtime name"),
+    ("def bad(A: Type) -> Bool { size_of(A) }", "runtime name"),
+    ("def bad(A: Type) -> Bool { align_of(A) }", "runtime name"),
+    ("def bad : Bool { syscall(false) }", "runtime name"),
+    ("const FLAG = true\ndef bad : Bool { FLAG }", "runtime name"),
+    ("fn spin() -> bool { spin() }\ndef bad : Bool { spin() }", "runtime name"),
+    ("type Box = Mk(bool)\ndef bad(x: Box) -> Bool { true }", "runtime name"),
+    ("def bad : Bool { fst(true) }", "projection requires a Sigma"),
+    ("def bad : Sigma(x: Bool, Path(Bool, x, true)) { (false, refl) }", "refl endpoints differ"),
+    ("def bad : Bool { match true { false => true } }", "non-exhaustive cubical match"),
+    ("def bad : Bool { match true { false => true, false => false } }", "duplicate pattern"),
+    ("def bad : Bool { if true { true } else { Type } }", "cubical type mismatch"),
+    ("def bad : Bool { transport(true, false) }", "expected a path of types"),
+    ("def bad : Bool { transport(refl(Bool), Type) }", "cubical type mismatch"),
+    ("def bad : Bool { transport(refl(Bool), true, false) }", "wrong number of arguments"),
+    ("def bad : Bool { refl(true)(false) }", "expected a dimension"),
+    ("def bad : Bool { refl(true)(i) }", "expected a dimension"),
+    ("def bad : PathP(refl(true), false, false) { refl }", "expected a path of types"),
+    ("def bad : Bool { true() }", "missing cubical argument"),
+    ("def bad[A: Type](x: A) -> A { x } def liar : Type { bad(Bool) }", "cannot infer"),
+    ("def bad[A: Type](x: A) -> A { x } def liar : Type { bad[Type](Bool) }", "type mismatch"),
+    ("def bad(x: Bool, x: Bool) -> Bool { x }", "duplicate cubical parameter"),
+    ("def Type[A: Type](x: A) -> A { x }", "reserved cubical name"),
+    ("def bad : Bool { ua(true) }", "cannot infer"),
+    ("def bad : Path(Type, Bool, Bool) { path i => Glue(i, Bool, Bool, true) }", "type mismatch"),
+    ("type One = Point\ndef inject(x: One) -> Bool { true }\ndef retract(x: Bool) -> One { Point }\n"
+     "def bad : Equiv(One, Bool) { equiv(inject, retract, fn x => match x { Point => refl }, "
+     "fn y => if y { refl } else { refl }) }", "refl endpoints differ (true != false)"),
+    ("def bad : Equiv(Bool, Bool) { (neg, ((neg, involution), (neg, fn x => refl))) }",
+     "refl endpoints differ"),
+    ("def bad : Path(Type, Bool, Bool) { path i => Glue(i, Bool, Bool, (neg, neg)) }",
+     "cubical type mismatch"),
+    ("def bad : Equiv(Bool, Bool) { equiv(neg, neg, involution, fn b => refl(false)) }",
+     "cubical type mismatch"),
+    ("def bad : Path(Type, Bool, Type) { path i => Bool }", "type mismatch"),
+    ("def bad : Path(Type, Bool, Bool) { path i => Glue(i, Bool, Type, true) }",
+     "same universe"),
+    ("def bad : Bool { transp(ua(flip), i1, true) }", "family must be constant"),
+    ("def bad : Bool { glue(i0, Bool, Bool, flip, true, true) }", "glue boundary mismatch"),
+    ("def bad : PathP(ua(flip), true, true) { path i => glue(i, Bool, Bool, flip, true, true) }",
+     "glue boundary mismatch"),
+    ("def bad : Bool { unglue(i0, Bool, Bool, flip, Bool) }", "cubical type mismatch"),
+    ("def bad : Bool { transport(ua(flip), false)(i0) }", "expected a function or a path"),
+    ("theorem bad : Path(Bool, transport(ua(flip), true), true) { refl }",
+     "refl endpoints differ"),
+    ("theorem bad : Path(Path(Type, Bool, Bool), ua(flip), refl(Bool)) { refl }",
+     "refl endpoints differ"),
+    ("theorem bad : PathP(ua(flip), true, true) { refl }", "constant path family"),
+    ("theorem bad : PathP(ua(flip), true, true) { path i => true }", "type mismatch"),
+    ("theorem bad : Path(Bool, transport(concatTypes(ua(flip), Bool, ua(flip)), true), false) { refl }",
+     "refl endpoints differ (true != false)"),
+    ("theorem bad : Path(Bool, false, true) { path i => hcomp(Bool, false, j => { i = i1 => true }) }",
+     "side disagrees with base"),
+    ("def bad : Bool { hcomp(Bool, true, j => { j = i0 => true }) }", "outer dimension"),
+    ("theorem bad(A: Type, x: A, y: A, p: Path(A, x, y)) -> Path(A, x, y) {"
+     "path i => hcomp(A, x, j => { i = i1 => x, i = i1 => p(j) }) }", "disagree on overlap"),
+    ("theorem bad(A: Type, x: A, y: A, p: Path(A, x, y)) -> Path(Path(A, x, x),"
+     "path i => p(i & ~i), refl(x)) { refl }", "refl endpoints differ"),
+    ("theorem bad(A: Type, x: A, y: A, p: Path(A, x, y)) -> Path(Path(A, y, y),"
+     "path i => p(i | ~i), refl(y)) { refl }", "refl endpoints differ"),
+    ("theorem bad : Path(Bool, true, false) { refl }\nfn main() {}", "refl endpoints differ"),
+    ("fn main() { involution(true) }", "theorem is only available"),
+    ("fn main() { ua(flip) }", "runtime def requires"),
+    ("fn main() { zeroed(Path) }", "unknown type"),
+]
+
+
+def permutation_program():
+    # Exercise both orientations on every permutation of a three-point type.
+    values = ("One", "Two", "Three")
+    code = ["type Digit = One | Two | Three"]
+    for i, perm in enumerate(permutations(values)):
+        inv = [values[perm.index(k)] for k in values]
+        for name, table in [(f"f{i}", perm), (f"g{i}", inv)]:
+            arms = ", ".join(f"{x} => {y}" for x, y in zip(values, table))
+            code.append(f"def {name}(x: Digit) -> Digit {{ match x {{ {arms} }} }}")
+        proof = "fn x => match x { Three => refl, Two => refl, One => refl }"
+        code.append(f"def e{i} : Equiv(Digit, Digit) {{ equiv(f{i}, g{i}, {proof}, {proof}) }}")
+        for x, y in zip(values, perm):
+            code.extend([
+                f"theorem fw{i}{x} : Path(Digit, transport(ua(e{i}), {x}), {y}) {{ refl }}",
+                f"theorem bw{i}{x} : Path(Digit, backwards(ua(e{i}), {y}), {x}) {{ refl }}",
+            ])
+    return "\n".join(code)
+
+
+def dimensions(src, compiler, invoke):
+    # Truth tables in the free distributive lattice on i,j,k,~i,~j,~k.
+    # Each of the 64 bits represents an independent literal assignment.
+    rng = random.Random(1689)
+    table = {x: sum(((n >> i) & 1) << n for n in range(64)) for i, x in enumerate("ijkIJK")}
+
+    def formula(depth):
+        if depth == 0 or rng.random() < 0.2:
+            x = rng.choice("ijk")
+            return x, table[x], table[x.upper()]
+        a, u, v = formula(depth - 1)
+        if rng.random() < 0.25:
+            return f"~({a})", v, u
+        b, x, y = formula(depth - 1)
+        if rng.random() < 0.5:
+            return f"({a} & {b})", u & x, v | y
+        return f"({a} | {b})", u | x, v & y
+
+    by_value = {}
+    for _ in range(5000):
+        text, bits, _ = formula(5)
+        by_value.setdefault(bits, []).append(text)
+    header = """theorem dm(A: Type, x: A, y: A, p: Path(A, x, y))
+    -> Path(Path(Path(A,x,x), refl(x), refl(x)), refl(refl(x)), refl(refl(x))) {
+    path i => path j => path k => {
+"""
+
+    def compare(pairs, **expected):
+        checks = [f"let _: Path(A, p({a}), p({b})) = refl" for a, b in pairs]
+        src.write_text(header + "\n".join(checks) + "\nx\n}\n}\n")
+        invoke(compiler, "check", src, **expected)
+
+    equal = [rng.sample(group, 2) for group in by_value.values() if len(group) > 1]
+    for i in range(0, len(equal), 30):
+        compare(equal[i:i + 30])
+    keys = list(by_value)
+    for _ in range(48):
+        a, b = rng.sample(keys, 2)
+        compare([(by_value[a][0], by_value[b][0])], status=1, error="refl endpoints differ")
+
+
+def run(tmp, compiler, invoke):
+    for path in ("lib/cubical.jp", "lib/univalence.jp"):
+        invoke(compiler, "check", path)
+        invoke(compiler, "build", path, "-o", tmp / "unused", status=1, error="missing main")
+    src = tmp / "logic.jp"
+    src.write_text("const def = 42\nconst theorem = def\nfn main() -> i64 { theorem }")
+    invoke(compiler, "run", src, status=42)
+    prefix = 'include "' + str(Path("lib/cubical.jp").resolve()) + '"\n'
+    src.write_text(prefix + permutation_program())
+    invoke(compiler, "check", src)
+    for snippet, message in INVALID:
+        src.write_text(prefix + NEGATION + snippet + "\n")
+        try:
+            invoke(compiler, "check", src, status=1, error=message)
+        except AssertionError as exc:
+            raise AssertionError(snippet) from exc
+    dimensions(src, compiler, invoke)
+    # Pure code normalizes before lowering. An unused proof leaves no trace
+    # in either the instruction stream or the executable.
+    ir = invoke(compiler, "emit-core", "examples/univalence.jp", output=None).stdout
+    assert b"call toSwitch " in ir and b"call toBool " in ir
+    for name in (b"ua", b"encode", b"decode", b"transport", b"equiv"):
+        assert name not in ir
+    program = "fn main() -> i64 { 42 }"
+    paths = [tmp / "plain", tmp / "with-proof"]
+    for text, binary in zip((program, prefix + NEGATION + program), paths):
+        src.write_text(text)
+        invoke(compiler, "build", src, "-o", binary)
+    assert paths[0].read_bytes() == paths[1].read_bytes()
+    print(f"Cubical univalence, all 6 permutations, runtime erasure and {len(INVALID)} rejections passed")

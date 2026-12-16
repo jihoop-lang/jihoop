@@ -1,0 +1,132 @@
+// Infer bracketed parameters from the first ordinary argument when its
+// type exposes them structurally. Never guess the sort of a neutral type
+// or treat Type as an element of itself.
+fn exposed_type(k: *Kernel, pattern: *Term, actual: *Term, x: *Term) -> *Term {
+    if pattern == x { return actual }
+    if pattern.kind != actual.kind || !k_free(k, pattern, x) { return null }
+    spend(k)
+    if pattern.kind == K_PI || pattern.kind == K_SIGMA {
+        let first = exposed_type(k, pattern.b, actual.b, x)
+        if first != null { return first }
+    }
+    if pattern.kind == K_PATH || pattern.kind == K_PI || pattern.kind == K_SIGMA {
+        let candidate = exposed_type(k, pattern.a, actual.a, x)
+        if candidate != null && !k_free(k, candidate, actual.x) { return candidate }
+    }
+    return null
+}
+
+fn known_level(q: *Logic, t: *Term) -> i64 {
+    spend(q.k)
+    if t.kind == K_DATA { return 0 }
+    if t.kind == K_UNIV { return t.n + 1 }
+    if t.kind == K_AT && t.c.a.kind == K_UNIV { return t.c.a.n }
+    if t.kind == K_VAR {
+        var it = q.locals
+        while it != null {
+            if it.term.val == t && it.term.ty != null && it.term.ty.kind == K_UNIV { return it.term.ty.n }
+            it = it.next
+        }
+    }
+    if t.kind == K_PI || t.kind == K_SIGMA {
+        let a = known_level(q, t.b)
+        let b = known_level(q, t.a)
+        if a >= 0 && b >= 0 { return higher(a, b) }
+    }
+    if t.kind == K_PATH && !k_free(q.k, t.a, t.x) { return known_level(q, t.a) }
+    return -1
+}
+
+fn apply_checked(k: *Kernel, f: *Judgment, arg: *Term) -> *Judgment {
+    let result = k_sub(k, f.ty.a, f.ty.x, arg)
+    return judgment(k, k_app(k, f.val, arg), result)
+}
+
+fn implicit_value(q: *Logic, param: *Term, pattern: *Term, actual: *Term) -> *Term {
+    // The types of the endpoints are available directly from the path.
+    if pattern.kind == K_PATH && actual.kind == K_PATH &&
+        (pattern.b == param.x || pattern.c == param.x) {
+        var end = q.k.low
+        var value = actual.b
+        if pattern.b != param.x {
+            end = q.k.high
+            value = actual.c
+        }
+        let ty = k_sub(q.k, actual.a, actual.x, end)
+        if k_same(q.k, ty, param.b) { return value }
+        return null
+    }
+    if param.b.kind != K_UNIV { return null }
+    let ty = exposed_type(q.k, pattern, actual, param.x)
+    if ty == null || known_level(q, ty) != param.b.n { return null }
+    return ty
+}
+
+fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -> *Judgment {
+    let k = q.k
+    var f = fn_val
+    var param = defn.hidden
+    var arg = s.c
+    if arg != null {
+        while param != null && arg != null {
+            let t = check_expr(q, arg, f.ty.b)
+            f = apply_checked(k, f, t.val)
+            param = param.next
+            arg = arg.next
+        }
+        if param != null || arg != null { error(s.site, "wrong number of explicit type arguments") }
+        return f
+    }
+    if s.b == null { error(s.site, "missing argument for type inference") }
+    let first = check_expr(q, s.b, null)
+    while param != null {
+        var signature = f.ty
+        var it = param
+        while it != null {
+            signature = signature.a
+            it = it.next
+        }
+        let candidate = implicit_value(q, f.ty, signature.b, first.ty)
+        if candidate == null {
+            report(s.site, "cannot infer type argument, use brackets for ", param.name.text)
+        }
+        f = apply_checked(k, f, candidate)
+        param = param.next
+    }
+    require_same(k, s.b.site, f.ty.b, first.ty, "cubical argument type mismatch")
+    return apply_checked(k, f, first.val)
+}
+
+fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
+    let k = q.k
+    var defn: *Definition = null
+    if s.a.kind == S_NAME && assumption(q, s.site) == null {
+        let prim = check_primitive(q, s)
+        if prim != null { return prim }
+        let g = lookup(q.compiler, s.site.text)
+        if g != null { defn = g.logic }
+    }
+    var f = check_expr(q, s.a, null)
+    var arg = s.b
+    if defn != null && defn.hidden != null {
+        f = apply_implicit(q, s, defn, f)
+        if s.c == null { arg = arg.next }
+    } else if s.c != null {
+        error(s.site, "unexpected type arguments")
+    }
+    if s.b == null && (defn == null || defn.params != null) { error(s.site, "missing cubical argument") }
+    while arg != null {
+        let ty = f.ty
+        if ty.kind == K_PI {
+            let operand = check_expr(q, arg, ty.b)
+            f = apply_checked(k, f, operand.val)
+        } else if ty.kind == K_PATH {
+            let r = pure_dimension(q, arg)
+            f = judgment(k, k_at(k, f.val, r, ty), k_sub(k, ty.a, ty.x, r))
+        } else {
+            error(arg.site, "expected a function or a path")
+        }
+        arg = arg.next
+    }
+    return f
+}

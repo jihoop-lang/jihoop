@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import arithmetic
+import cubical
 import optimizer
 
 
@@ -25,6 +26,9 @@ CASES = [
     ("examples/fibonacci.jp", [], 0, "55 233\n"),
     ("examples/option.jp", [], 0, "answer = 42\n"),
     ("examples/option.jp", ["x"], 0, "answer = 43\n"),
+    ("examples/univalence.jp", [], 0, "Off\nfalse\n"),
+    ("examples/univalence.jp", ["on"], 0, "On\ntrue\n"),
+    ("tests/cubical.jp", [], 42, ""),
     ("tests/branches.jp", [], 42, ""),
     ("tests/context.jp", [], 42, ""),
     ("tests/callback.jp", [], 42, ""),
@@ -48,6 +52,7 @@ FAILURES = {
     "tests/comptime_budget.jp": "comptime budget exceeded",
     "tests/comptime_depth.jp": "comptime call depth exceeded",
     "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
+    "tests/cubical_bad.jp": "refl endpoints differ",
 }
 INVALID = [
     ("fn f(b: bool) -> u8 { if b { 0 } else { 256 } }\nfn main() {}", "expected u8, found i64"),
@@ -192,7 +197,12 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
-    print("README sample and all language guide programs passed")
+    proofs = snippets("docs/cubical.md")
+    assert len(proofs) == 2
+    for code in proofs:
+        source.write_text(code)
+        invoke(COMPILER, "check", source)
+    print("README sample, language guide programs and cubical proofs passed")
 
 
 def negative(tmp):
@@ -250,5 +260,6 @@ if __name__ == "__main__":
         invoke(COMPILER, "run", source, output=expected)
         print(f"{len(expected.splitlines()) // 2} integer results agree at compile time and runtime with Python")
         negative(root)
+        cubical.run(root, COMPILER, invoke)
         self_host(root)
         optimizer.optimize(root, COMPILER, invoke, CASES)

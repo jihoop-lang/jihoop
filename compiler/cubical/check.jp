@@ -1,0 +1,285 @@
+// Bidirectional checking. Only the expression checker constructs judgments.
+// Types are terms too. A dimension is scoped separately from ordinary terms
+// and has no type in a universe.
+struct Judgment {
+    val: *Term
+    ty: *Term
+}
+
+struct Assumption {
+    name: *Token
+    term: *Judgment
+    next: *Assumption
+}
+
+struct Logic {
+    compiler: *Compiler
+    k: *Kernel
+    locals: *Assumption
+    depth: i64
+}
+
+struct Definition {
+    params: *Syntax
+    hidden: *Syntax
+    result: *Syntax
+    body: *Syntax
+    checked: *Judgment
+    active: bool
+    proof: bool
+}
+
+fn judgment(k: *Kernel, val: *Term, ty: *Term) -> *Judgment {
+    let j = alloc(k.mem, size_of(Judgment)) as *Judgment
+    j.val = val
+    j.ty = ty
+    return j
+}
+
+fn assumption(q: *Logic, name: *Token) -> *Judgment {
+    var it = q.locals
+    while it != null {
+        if equal(it.name.text, name.text) { return it.term }
+        it = it.next
+    }
+    return null
+}
+
+fn universe_name(site: *Token) -> i64 {
+    if site.size < 4 || site.size > 6 || site.text[0] != 'T' || site.text[1] != 'y' ||
+        site.text[2] != 'p' || site.text[3] != 'e' { return -1 }
+    var level = 0
+    var i = 4
+    while i < site.size {
+        let n = digit(site.text[i] as i64)
+        if n > 9 { return -1 }
+        level = level * 10 + n
+        i += 1
+    }
+    return level
+}
+
+fn cubical_keyword(t: *Token) -> bool {
+    return universe_name(t) >= 0 || spelled(t, "Bool") || spelled(t, "i0") || spelled(t, "i1") ||
+        spelled(t, "path") || spelled(t, "Path") || spelled(t, "PathP") || spelled(t, "refl") ||
+        spelled(t, "Sigma") || spelled(t, "fst") || spelled(t, "snd") || spelled(t, "Equiv") ||
+        spelled(t, "comp") || spelled(t, "hcomp") || spelled(t, "transp") || spelled(t, "transport") ||
+        spelled(t, "Glue") || spelled(t, "glue") || spelled(t, "unglue")
+}
+
+fn assume(q: *Logic, name: *Token, j: *Judgment) {
+    if name == null || spelled(name, "_") { return }
+    if cubical_keyword(name) { report(name, "reserved cubical name ", name.text) }
+    let a = alloc(q.k.mem, size_of(Assumption)) as *Assumption
+    a.term = j
+    a.name = name
+    a.next = q.locals
+    q.locals = a
+}
+
+fn new_local(q: *Logic, name: *Token, ty: *Term) -> *Term {
+    let x = k_var(q.k, name, ty == null)
+    assume(q, name, judgment(q.k, x, ty))
+    return x
+}
+
+fn require_same(k: *Kernel, site: *Token, a: *Term, b: *Term, message: *u8) {
+    if !k_same(k, a, b) {
+        error_prefix(site)
+        put(2, message)
+        put(2, " (")
+        print_term(a, 4)
+        put(2, " != ")
+        print_term(b, 4)
+        put(2, ")\n")
+        exit(1)
+    }
+}
+
+fn higher(a: i64, b: i64) -> i64 {
+    if a > b { return a }
+    return b
+}
+
+fn pure_type(q: *Logic, s: *Syntax) -> *Judgment {
+    let t = check_expr(q, s, null)
+    if t.ty.kind != K_UNIV { error(s.site, "expected a type in a universe") }
+    return t
+}
+
+fn pure_dimension(q: *Logic, s: *Syntax) -> *Term {
+    let k = q.k
+    spend(k)
+    if s.kind == S_NAME {
+        if spelled(s.site, "i0") { return k.low }
+        if spelled(s.site, "i1") { return k.high }
+        let local_dim = assumption(q, s.site)
+        if local_dim != null && local_dim.ty == null { return local_dim.val }
+    }
+    if s.kind == S_OP {
+        q.depth += 1
+        if q.depth > 128 { error(s.site, "dimension expression too deep") }
+        let x = pure_dimension(q, s.a)
+        var result: *Term = null
+        if spelled(s.site, "~") { result = dim_not(k, x) }
+        if spelled(s.site, "&") { result = dim_meet(k, x, pure_dimension(q, s.b)) }
+        if spelled(s.site, "|") { result = dim_join(k, x, pure_dimension(q, s.b)) }
+        q.depth -= 1
+        if result != null { return result }
+    }
+    error(s.site, "expected a dimension")
+    return null
+}
+
+fn logical_data(ty: *Ty) -> bool {
+    if ty == null { return false }
+    if ty.kind == TY_BOOL { return true }
+    if ty.kind != TY_SUM || ty.formal != null || ty.count > 128 { return false }
+    var v = ty.fields
+    while v != null {
+        if v.payload != null { return false }
+        v = v.next
+    }
+    return true
+}
+
+fn pure_name(q: *Logic, site: *Token, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let local_name = assumption(q, site)
+    if local_name != null {
+        if local_name.ty == null { error(site, "a dimension is not an ordinary value") }
+        return local_name
+    }
+    let c = q.compiler
+    if spelled(site, "true") || spelled(site, "false") {
+        let tag = spelled(site, "true") as i64
+        return judgment(k, k_tag(k, c.bool_ty, tag), k_data(k, c.bool_ty))
+    }
+    if spelled(site, "refl") {
+        if wanted == null || wanted.kind != K_PATH { error(site, "refl needs an expected path type") }
+        if k_free(k, wanted.a, wanted.x) { error(site, "refl needs a constant path family") }
+        require_same(k, site, wanted.b, wanted.c, "refl endpoints differ")
+        return judgment(k, k_line(k, k_var(k, null, true), wanted.b), wanted)
+    }
+    if spelled(site, "Bool") { return judgment(k, k_data(k, c.bool_ty), universe(k, 0)) }
+    let level = universe_name(site)
+    if level >= 0 { return judgment(k, universe(k, level), universe(k, level + 1)) }
+    let g = lookup(c, site.text)
+    if g != null && g.logic != null { return check_definition(q, g) }
+    if g != null && g.init == null && logical_data(g.ty) {
+        let ty = k_data(k, g.ty)
+        if g.variant != null { return judgment(k, k_tag(k, g.ty, g.variant.index), ty) }
+        return judgment(k, ty, universe(k, 0))
+    }
+    if g != null || spelled(site, "size_of") || spelled(site, "align_of") ||
+        spelled(site, "zeroed") || spelled(site, "syscall") {
+        report(site, "runtime name is unavailable in a cubical term: ", site.text)
+    }
+    report(site, "unknown cubical name ", site.text)
+    return null
+}
+
+fn check_binder(q: *Logic, s: *Syntax) -> *Judgment {
+    let k = q.k
+    let dom = pure_type(q, s.b)
+    let saved = q.locals
+    let x = new_local(q, s.name, dom.val)
+    let cod = pure_type(q, s.a)
+    q.locals = saved
+    var tag = K_PI
+    if s.kind == S_SIGMA { tag = K_SIGMA }
+    let level = higher(dom.ty.n, cod.ty.n)
+    return judgment(k, k_bind(k, tag, x, cod.val, dom.val, null), universe(k, level))
+}
+
+fn check_lambda(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let k = q.k
+    var dom: *Term = null
+    if wanted != null {
+        if wanted.kind != K_PI { error(s.site, "lambda requires a function type") }
+        dom = wanted.b
+    }
+    if s.b != null {
+        let annotation = pure_type(q, s.b).val
+        if dom != null { require_same(k, s.site, dom, annotation, "lambda domain mismatch") }
+        dom = annotation
+    }
+    if dom == null { error(s.site, "cannot infer lambda domain, use fn (x: A) => ...") }
+    var saved = q.locals
+    let x = new_local(q, s.name, dom)
+    var cod: *Term = null
+    if wanted != null { cod = k_sub(k, wanted.a, wanted.x, x) }
+    let result = check_expr(q, s.a, cod)
+    q.locals = saved
+    return judgment(k, k_lambda(k, x, result.val), k_pi(k, x, dom, result.ty))
+}
+
+fn check_line(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let saved = q.locals
+    let i = new_local(q, s.name, null)
+    var family: *Term = null
+    if wanted != null {
+        if wanted.kind != K_PATH { error(s.site, "path abstraction requires a path type") }
+        family = k_sub(k, wanted.a, wanted.x, i)
+    }
+    let body = check_expr(q, s.a, family)
+    q.locals = saved
+    let left = k_sub(k, body.val, i, k.low)
+    let right = k_sub(k, body.val, i, k.high)
+    var ty = wanted
+    if ty != null {
+        require_same(k, s.site, left, ty.b, "path boundary mismatch at i0")
+        require_same(k, s.site, right, ty.c, "path boundary mismatch at i1")
+    } else {
+        ty = k_bind(k, K_PATH, i, body.ty, left, right)
+    }
+    return judgment(k, k_line(k, i, body.val), ty)
+}
+
+fn infer_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let k = q.k
+    if s.kind == S_NAME { return pure_name(q, s.site, wanted) }
+    if s.kind == S_PI || s.kind == S_SIGMA { return check_binder(q, s) }
+    if s.kind == S_LAMBDA { return check_lambda(q, s, wanted) }
+    if s.kind == S_LINE { return check_line(q, s, wanted) }
+    if s.kind == S_PAIR {
+        if wanted == null || wanted.kind != K_SIGMA { error(s.site, "pair requires a Sigma type") }
+        let first = check_expr(q, s.a, wanted.b)
+        let second = check_expr(q, s.b, k_sub(k, wanted.a, wanted.x, first.val))
+        return judgment(k, k_pair(k, first.val, second.val), wanted)
+    }
+    if s.kind == S_LET {
+        var annotation: *Term = null
+        if s.a != null { annotation = pure_type(q, s.a).val }
+        let v = check_expr(q, s.b, annotation)
+        let saved = q.locals
+        assume(q, s.name, v)
+        let result = check_expr(q, s.c, wanted)
+        q.locals = saved
+        return result
+    }
+    if s.kind == S_CASE { return check_cases(q, s, wanted) }
+    if s.kind == S_COMP { return check_box(q, s) }
+    if s.kind == S_OP && spelled(s.site, "!") {
+        let ty = q.compiler.bool_ty
+        let value = check_expr(q, s.a, k_data(k, ty))
+        let no = k_node(k, K_BRANCH, k_tag(k, ty, 0), null, null)
+        let arms = k_node(k, K_BRANCH, k_tag(k, ty, 1), no, null)
+        return judgment(k, k_case(k, value.val, arms, null), value.ty)
+    }
+    if s.kind == S_CALL { return check_application(q, s) }
+    error(s.site, "expected an ordinary term, found a dimension expression")
+    return null
+}
+
+fn check_expr(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    q.depth += 1
+    if q.depth > 192 { error(s.site, "cubical expression or dependency chain too deep") }
+    q.k.site = s.site
+    let result = infer_expr(q, s, wanted)
+    q.k.site = s.site
+    if wanted != null { require_same(q.k, s.site, result.ty, wanted, "cubical type mismatch") }
+    q.depth -= 1
+    return result
+}

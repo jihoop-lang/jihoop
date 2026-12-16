@@ -1,0 +1,262 @@
+// Normal forms for the logical fragment. Variables have nominal identity,
+// independent of their spelling. A binder scopes over a only. For Pi and
+// Sigma, a is the dependent result and b the domain. For Path, a is the
+// family and b and c are its endpoints.
+const K_VAR = 1
+const K_UNIV = 2
+const K_DATA = 3
+const K_TAG = 4
+const K_CASE = 5
+const K_BRANCH = 6
+const K_PI = 7
+const K_LAM = 8
+const K_APP = 9
+const K_SIGMA = 10
+const K_PAIR = 11
+const K_FST = 12
+const K_SND = 13
+const K_DIM = 14
+const K_LOW = 15
+const K_HIGH = 16
+const K_REV = 17
+const K_MEET = 18
+const K_JOIN = 19
+const K_PATH = 20
+const K_LINE = 21
+const K_AT = 22
+const K_GLUE = 23
+const K_PACK = 24
+const K_UNGLUE = 25
+const K_COMP = 26
+const K_SIDE = 27
+
+struct Term {
+    kind: i64
+    height: i64
+    n: i64
+    data: *Ty
+    name: *Token
+    x: *Term
+    a: *Term
+    b: *Term
+    c: *Term
+    // Cached queries over this immutable node. The term graph shares both
+    // declarations and subexpressions introduced by beta reduction.
+    tested: *Term
+    occurs: bool
+    replacing: *Term
+    replacement: *Term
+    reduced: *Term
+}
+
+struct Kernel {
+    mem: *Arena
+    site: *Token
+    fuel: i64
+    serial: i64
+    low: *Term
+    high: *Term
+}
+
+fn spend(k: *Kernel) {
+    k.fuel -= 1
+    if k.fuel < 0 { error(k.site, "cubical normalization budget exceeded") }
+}
+
+fn k_node(k: *Kernel, tag: i64, a: *Term, b: *Term, c: *Term) -> *Term {
+    spend(k)
+    let t = alloc(k.mem, size_of(Term)) as *Term
+    t.kind = tag
+    t.a = a
+    t.b = b
+    t.c = c
+    var height = 0
+    if a != null { height = a.height }
+    if b != null && b.height > height { height = b.height }
+    if c != null && c.height > height { height = c.height }
+    if height >= 256 { error(k.site, "cubical term too deep") }
+    t.height = height + 1
+    return t
+}
+
+fn new_kernel(mem: *Arena, site: *Token) -> *Kernel {
+    let k = alloc(mem, size_of(Kernel)) as *Kernel
+    k.mem = mem
+    k.site = site
+    k.fuel = 4000000
+    k.low = k_node(k, K_LOW, null, null, null)
+    k.high = k_node(k, K_HIGH, null, null, null)
+    return k
+}
+
+fn k_var(k: *Kernel, name: *Token, dim: bool) -> *Term {
+    var kind = K_VAR
+    if dim { kind = K_DIM }
+    let t = k_node(k, kind, null, null, null)
+    k.serial += 1
+    t.n = k.serial
+    t.name = name
+    return t
+}
+
+fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
+    let t = k_node(k, tag, a, b, c)
+    t.x = x
+    return t
+}
+
+fn universe(k: *Kernel, level: i64) -> *Term {
+    let t = k_node(k, K_UNIV, null, null, null)
+    t.n = level
+    return t
+}
+
+fn k_data(k: *Kernel, ty: *Ty) -> *Term {
+    let t = k_node(k, K_DATA, null, null, null)
+    t.data = ty
+    return t
+}
+
+fn k_tag(k: *Kernel, ty: *Ty, index: i64) -> *Term {
+    let t = k_node(k, K_TAG, null, null, null)
+    t.data = ty
+    t.n = index
+    return t
+}
+
+fn k_free(k: *Kernel, t: *Term, x: *Term) -> bool {
+    if t == null { return false }
+    if t == x { return true }
+    if t.height == 1 { return false }
+    if t.tested == x { return t.occurs }
+    spend(k)
+    let found = (t.x != x && k_free(k, t.a, x)) || k_free(k, t.b, x) || k_free(k, t.c, x)
+    t.tested = x
+    t.occurs = found
+    return found
+}
+
+fn k_pi(k: *Kernel, x: *Term, dom: *Term, cod: *Term) -> *Term {
+    return k_bind(k, K_PI, x, cod, dom, null)
+}
+
+fn k_pair(k: *Kernel, a: *Term, b: *Term) -> *Term {
+    if a.kind == K_FST && b.kind == K_SND && k_same(k, a.a, b.a) { return a.a }
+    return k_node(k, K_PAIR, a, b, null)
+}
+
+fn k_proj(k: *Kernel, tag: i64, p: *Term) -> *Term {
+    if p.kind == K_PAIR {
+        if tag == K_FST { return p.a }
+        return p.b
+    }
+    return k_node(k, tag, p, null, null)
+}
+
+fn k_app(k: *Kernel, f: *Term, arg: *Term) -> *Term {
+    if f.kind == K_LAM { return k_sub(k, f.a, f.x, arg) }
+    return k_node(k, K_APP, f, arg, null)
+}
+
+fn k_lambda(k: *Kernel, x: *Term, body: *Term) -> *Term {
+    let t = k_eta_line(k, body)
+    if t.kind == K_APP && t.b == x && !k_free(k, t.a, x) { return t.a }
+    return k_bind(k, K_LAM, x, body, null, null)
+}
+
+// Lines also represent the dimension-bound family and sides of a composition.
+// Keep the binder even for eta expansions so these internal uses stay simple.
+fn k_line(k: *Kernel, i: *Term, body: *Term) -> *Term {
+    return k_bind(k, K_LINE, i, body, null, null)
+}
+
+fn k_at(k: *Kernel, p: *Term, r: *Term, ty: *Term) -> *Term {
+    if p.kind == K_LINE { return k_sub(k, p.a, p.x, r) }
+    if r == k.low { return ty.b }
+    if r == k.high { return ty.c }
+    return k_node(k, K_AT, p, r, ty)
+}
+
+fn k_case(k: *Kernel, subject: *Term, arms: *Term, motive: *Term) -> *Term {
+    if subject.kind == K_TAG {
+        var arm = arms
+        var n = subject.n
+        while n > 0 {
+            arm = arm.b
+            n -= 1
+        }
+        return arm.a
+    }
+    return k_node(k, K_CASE, subject, arms, motive)
+}
+
+fn k_eta_line(k: *Kernel, t: *Term) -> *Term {
+    if t.kind == K_LINE && t.a.kind == K_AT && t.a.b == t.x && !k_free(k, t.a.a, t.x) {
+        return t.a.a
+    }
+    return t
+}
+
+// Alpha conversion uses a common fresh variable. In particular dimension
+// renaming goes back through the interval normalizer to restore ordering.
+fn k_same(k: *Kernel, left: *Term, right: *Term) -> bool {
+    if left == right { return true }
+    if left == null || right == null { return false }
+    spend(k)
+    let l = k_eta_line(k, left)
+    let r = k_eta_line(k, right)
+    if l == r { return true }
+    if l.kind != r.kind || l.n != r.n || l.data != r.data { return false }
+    if l.kind == K_VAR || l.kind == K_DIM { return false }
+    if !k_same(k, l.b, r.b) || !k_same(k, l.c, r.c) { return false }
+    if l.x == r.x { return k_same(k, l.a, r.a) }
+    let v = k_var(k, null, l.x.kind == K_DIM)
+    return k_same(k, k_sub(k, l.a, l.x, v), k_sub(k, r.a, r.x, v))
+}
+
+// Normalizing substitution. Each eliminator is reconsidered when its
+// operands change, including dimensions and types in open computations.
+fn k_sub(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
+    if t == null || x == v { return t }
+    if t == x { return v }
+    if t.height == 1 { return t }
+    if t.replacing == x && t.replacement == v { return t.reduced }
+    if !k_free(k, t, x) { return t }
+    let result = rebuild(k, t, x, v)
+    t.replacing = x
+    t.replacement = v
+    t.reduced = result
+    return result
+}
+
+fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
+    spend(k)
+    var binder = t.x
+    var a = t.a
+    if binder != x {
+        if binder != null && k_free(k, v, binder) {
+            binder = k_var(k, binder.name, binder.kind == K_DIM)
+            a = k_sub(k, a, t.x, binder)
+        }
+        a = k_sub(k, a, x, v)
+    }
+    let b = k_sub(k, t.b, x, v)
+    let c = k_sub(k, t.c, x, v)
+    if a == t.a && b == t.b && c == t.c && binder == t.x { return t }
+    let tag = t.kind
+    if tag == K_APP { return k_app(k, a, b) }
+    if tag == K_LAM { return k_lambda(k, binder, a) }
+    if tag == K_AT { return k_at(k, a, b, c) }
+    if tag == K_PAIR { return k_pair(k, a, b) }
+    if tag == K_FST || tag == K_SND { return k_proj(k, tag, a) }
+    if tag == K_CASE { return k_case(k, a, b, c) }
+    if tag == K_REV { return dim_not(k, a) }
+    if tag == K_MEET { return dim_meet(k, a, b) }
+    if tag == K_JOIN { return dim_join(k, a, b) }
+    if tag == K_GLUE { return glue_type(k, a, b, c) }
+    if tag == K_PACK { return glue_term(k, a, b, c) }
+    if tag == K_UNGLUE { return unglue_term(k, a, b, c) }
+    if tag == K_SIDE { return add_side(k, a, b, c) }
+    if tag == K_COMP { return compose(k, a, b, c) }
+    return k_bind(k, tag, binder, a, b, c)
+}

@@ -99,6 +99,27 @@ constant `42`. The two runtime calls to `value_or` use separate
 instances for `i64` and `*u8`. In [the choice example](examples/choice.jp),
 one `score` function runs at both stages.
 
+## Cubical type theory
+
+The development compiler checks `def` and `theorem` declarations in an
+experimental, nonrecursive fragment. The [cubical library](lib/cubical.jp)
+defines `ua` using `Glue`. The [univalence proof](lib/univalence.jp) checks
+both inverse laws between paths of types and equivalences.
+
+Build from this checkout to try it. The published 0.2.0 binaries predate
+these features.
+
+```sh
+./dev
+out/jihoop check lib/univalence.jp
+out/jihoop run examples/univalence.jp -- on
+```
+
+The [example](examples/univalence.jp) transports a boolean to a switch
+with reversed tags, prints `On`, then transports it back and prints
+`true`. See [Cubical programs and proofs](docs/cubical.md) for the rules,
+the trust assumptions and the limits of computation.
+
 ## Optimized builds
 
 Use `-O3` for all three targets. On x86-64 Linux,
