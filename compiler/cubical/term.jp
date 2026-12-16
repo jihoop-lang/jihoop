@@ -41,6 +41,14 @@ const K_HTRANS = 36
 const K_MOTIVE = 37
 const K_ICOE = 38
 
+// Exact sets of free variable IDs. Sparse 64-bit blocks in descending
+// order share tails across the graph. Closed terms use a null pointer.
+struct FreeVars {
+    block: i64
+    bits: i64
+    next: *FreeVars
+}
+
 struct Term {
     kind: i64
     height: i64
@@ -54,8 +62,7 @@ struct Term {
     c: *Term
     // Cached queries over this immutable node. The term graph shares both
     // declarations and subexpressions introduced by beta reduction.
-    tested: *Term
-    occurs: bool
+    free: *FreeVars
     replacing: *Term
     replacement: *Term
     reduced: *Term
@@ -76,7 +83,50 @@ fn spend(k: *Kernel) {
     if k.fuel < 0 { error(k.site, "cubical normalization budget exceeded") }
 }
 
+fn free_cons(k: *Kernel, block: i64, bits: i64, rest: *FreeVars) -> *FreeVars {
+    let v = alloc(k.mem, size_of(FreeVars)) as *FreeVars
+    v.block = block
+    v.bits = bits
+    v.next = rest
+    return v
+}
+
+fn free_union(k: *Kernel, l: *FreeVars, r: *FreeVars) -> *FreeVars {
+    if l == null || l == r { return r }
+    if r == null { return l }
+    if l.block < r.block { return free_union(k, r, l) }
+    spend(k)
+    var bits = l.bits
+    var tail = r
+    if l.block == r.block {
+        bits = bits | r.bits
+        tail = r.next
+    }
+    let rest = free_union(k, l.next, tail)
+    if bits == l.bits && rest == l.next { return l }
+    if l.block == r.block && bits == r.bits && rest == r.next { return r }
+    return free_cons(k, l.block, bits, rest)
+}
+
+fn free_remove(k: *Kernel, l: *FreeVars, id: i64) -> *FreeVars {
+    if l == null || id / 64 > l.block { return l }
+    spend(k)
+    if l.block == id / 64 {
+        let bits = l.bits & ~(1 << (id & 63))
+        if bits == 0 { return l.next }
+        if bits == l.bits { return l }
+        return free_cons(k, l.block, bits, l.next)
+    }
+    let rest = free_remove(k, l.next, id)
+    if rest == l.next { return l }
+    return free_cons(k, l.block, l.bits, rest)
+}
+
 fn k_node(k: *Kernel, tag: i64, a: *Term, b: *Term, c: *Term) -> *Term {
+    return k_bind(k, tag, null, a, b, c)
+}
+
+fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
     spend(k)
     let t = alloc(k.mem, size_of(Term)) as *Term
     t.kind = tag
@@ -89,6 +139,11 @@ fn k_node(k: *Kernel, tag: i64, a: *Term, b: *Term, c: *Term) -> *Term {
     if c != null && c.height > height { height = c.height }
     if height >= 256 { error(k.site, "cubical term too deep") }
     t.height = height + 1
+    t.x = x
+    if a != null { t.free = a.free }
+    if x != null { t.free = free_remove(k, t.free, x.n) }
+    if b != null { t.free = free_union(k, t.free, b.free) }
+    if c != null { t.free = free_union(k, t.free, c.free) }
     return t
 }
 
@@ -108,13 +163,8 @@ fn k_var(k: *Kernel, name: *Token, dim: bool) -> *Term {
     let t = k_node(k, kind, null, null, null)
     k.serial += 1
     t.n = k.serial
+    t.free = free_cons(k, t.n / 64, 1 << (t.n & 63), null)
     t.name = name
-    return t
-}
-
-fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
-    let t = k_node(k, tag, a, b, c)
-    t.x = x
     return t
 }
 
@@ -147,14 +197,12 @@ fn k_tag(k: *Kernel, ty: *Ty, index: i64) -> *Term {
 
 fn k_free(k: *Kernel, t: *Term, x: *Term) -> bool {
     if t == null { return false }
-    if t == x { return true }
-    if t.height == 1 { return false }
-    if t.tested == x { return t.occurs }
-    spend(k)
-    let found = (t.x != x && k_free(k, t.a, x)) || k_free(k, t.b, x) || k_free(k, t.c, x)
-    t.tested = x
-    t.occurs = found
-    return found
+    var it = t.free
+    while it != null && it.block > x.n / 64 {
+        spend(k)
+        it = it.next
+    }
+    return it != null && it.block == x.n / 64 && (it.bits & (1 << (x.n & 63))) != 0
 }
 
 fn k_pi(k: *Kernel, x: *Term, dom: *Term, cod: *Term) -> *Term {

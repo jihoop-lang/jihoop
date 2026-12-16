@@ -37,6 +37,10 @@ failures with status 1 and usage errors with status 2. A successful
    [definition.jp](../compiler/cubical/definition.jp) checks the complete
    dependency graph, including unused declarations, before ordinary
    functions can call any checked definitions.
+   [Normal forms](../compiler/cubical/term.jp) cache exact sets of free
+   variables in sparse 64-bit blocks. Substitution skips a shared proof
+   as soon as its set excludes the variable. A binder removes its ID
+   from the body before the checker adds the other children.
    [Higher inductive declarations](../compiler/cubical/higher.jp)
    register type formers and check constructors in dependency order.
    The [motive checker](../compiler/cubical/motive.jp) assigns a result

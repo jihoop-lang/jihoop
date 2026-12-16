@@ -157,6 +157,30 @@ def dimensions(src, compiler, invoke):
         compare([(by_value[a][0], by_value[b][0])], status=1, error="refl endpoints differ")
 
 
+def scopes(src, compiler, invoke):
+    # Force simultaneous free variables in three distinct 64-bit blocks.
+    # The lambda shadows x0, but the let binding still refers to the outer x0.
+    count = 128
+    parameters = ", ".join(f"x{i}: Bool" for i in range(count))
+    used = (0, 1, 62, 63, 64, 65, 126, 127)
+    body = "false"
+    for i in reversed(used):
+        body = f"if x{i} {{ true }} else {{ {body} }}"
+    program = [f"def anyOf({parameters}) -> Bool -> Bool {{",
+               f"    let selected = {body}",
+               "    fn x0 => if x0 { selected } else { false }", "}"]
+    for index in (*used, 2, 66, -1):
+        values = ", ".join("true" if i == index else "false" for i in range(count))
+        expected = "true" if index in used else "false"
+        for arg, result in [("true", expected), ("false", "false")]:
+            program.append(f"theorem t{index + 1}{arg}: Path(Bool, anyOf({values})({arg}), {result}) {{ refl }}")
+    src.write_text("\n".join(program))
+    invoke(compiler, "check", src)
+    program.append(f"theorem wrong: Path(Bool, anyOf({values})(true), true) {{ refl }}")
+    src.write_text("\n".join(program))
+    invoke(compiler, "check", src, status=1, error="refl endpoints differ")
+
+
 def run(tmp, compiler, invoke):
     for path in ("lib/cubical.jp", "lib/univalence.jp"):
         invoke(compiler, "check", path)
@@ -174,6 +198,7 @@ def run(tmp, compiler, invoke):
         except AssertionError as exc:
             raise AssertionError(snippet) from exc
     dimensions(src, compiler, invoke)
+    scopes(src, compiler, invoke)
     # Pure code normalizes before lowering. An unused proof leaves no trace
     # in either the instruction stream or the executable.
     ir = invoke(compiler, "emit-core", "examples/univalence.jp", output=None).stdout
