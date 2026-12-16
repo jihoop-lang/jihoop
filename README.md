@@ -195,6 +195,7 @@ Both suites check the output of every timed process.
 | `./dev` | Verify the bundled seed and build `out/jihoop` from source. |
 | `./dev test` | Build and test the compiler and generated programs. Requires Python 3. |
 | `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
+| `./dev test --agda` | Check the [independent translations](docs/bootstrap.md#independent-mathematical-checks) with Cubical Agda. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
 | `./dev bootstrap --from-jihoo` | Start with Jihoo 0.6.0 instead of the bundled jihoop seed. |
 | `./dev verify-seed` | Rebuild both pinned seeds from Git history via Jihoo and compare their bytes. |

@@ -187,13 +187,8 @@ Boolean function callable at runtime. Inspect the result with
 [CheckAlgebra.agda](../tests/CheckAlgebra.agda) transcribes the circle
 group isomorphism and the two-element field. [CheckGroupPath.agda](../tests/CheckGroupPath.agda)
 imports it and checks both round trips of group univalence and the
-nonconstant sign loop. Run this optional check with Cubical Agda 2.8.0.
-
-```sh
-mkdir -p out/agda
-cp tests/Check*.agda out/agda/
-(cd out/agda && agda --no-libraries --ignore-interfaces CheckGroupPath.agda)
-```
+nonconstant sign loop. Run [`./dev test --agda`](bootstrap.md#independent-mathematical-checks)
+with Cubical Agda 2.8.0.
 
 The manual translation checks the mathematical argument. The jihoop
 checker and its normalization rules remain part of the trusted

@@ -160,8 +160,9 @@ its [normal form depth limit](cubical.md#scope-and-trust).
   inside `T(A)` remain outside the fragment.
 
 [CheckRose.agda](../tests/CheckRose.agda) transcribes the identity and
-composition proofs, and the example with a path constructor. Check it
-alongside [CheckUa.agda](../tests/CheckUa.agda) with
-`agda --no-libraries CheckRose.agda`. This independently checks those
-arguments in Cubical Agda. It leaves the implementation of the jihoop
+composition proofs and the example with a path constructor.
+[CheckAckermann.agda](../tests/CheckAckermann.agda) checks all three
+equations and the first three nonzero rows. Run both with
+[`./dev test --agda`](bootstrap.md#independent-mathematical-checks).
+These independent checks leave the implementation of the jihoop
 checker in the trusted base.

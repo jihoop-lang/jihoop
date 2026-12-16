@@ -147,8 +147,8 @@ the image of the index at that position. Here this computes a swap.
   limits](cubical.md#scope-and-trust) apply. There is no facility for
   arbitrary mutually recursive definitions.
 - [CheckInductive.agda](../tests/CheckInductive.agda) independently
-  transcribes both examples. Place it alongside [CheckUa.agda](../tests/CheckUa.agda)
-  and run `agda --no-libraries CheckInductive.agda`. The application
+  transcribes both examples. Run
+  [`./dev test --agda`](bootstrap.md#independent-mathematical-checks). The application
   rule for the interpretation holds by reflexivity in both systems.
   In Cubical Agda 2.8.0, transport of an arbitrary state can stay
   neutral. The translation proves `rideAny` by following the prefix

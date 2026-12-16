@@ -1,0 +1,12 @@
+{-# OPTIONS --safe --cubical #-}
+-- Check the independent mathematical transcriptions in one invocation.
+module CheckAll where
+
+import CheckUa
+import CheckHit
+import CheckFamilies
+import CheckAlgebra
+import CheckGroupPath
+import CheckRose
+import CheckAckermann
+import CheckInductive
