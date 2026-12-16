@@ -46,6 +46,14 @@ BAD = [
      "ambiguous nested motive"),
     ("hit T { point(xs:L(T)):T, curl(xs:L(T)):Path(T,point(xs),point(xs)) } "
      "def bad(t:T)->Bool {match t {point(_)=>true,curl(_,_)=>false}}", "boundary mismatch"),
+    ("mutual { hit X { take(xs:L(X),ys:L(Y)):X } hit Y { from(x:X):Y } } "
+     "def bad(x:X)->L(Bool) {match x return {X(_)=>L(Bool),Y(_)=>Bool} "
+     "{take(_,_) with(xs,ys)=>xs,from(_)=>true}}", "type mismatch"),
+    ("mutual { hit X { take(xs:L(X),ys:L(Y)):X, twist(xs:L(X),ys:L(Y)):"
+     "Path(X,take(xs,ys),take(xs,ys)) } hit Y { from(x:X):Y } } "
+     "def bad(x:X)->L(Bool) {match x return {X(_)=>L(Bool),Y(_)=>Bool} "
+     "{take(_,_) with(xs,ys)=>ys,twist(_,_,_) with(xs,ys)=>empty(Bool),from(_)=>true}}",
+     "boundary mismatch"),
 ]
 
 FOLDS = """
