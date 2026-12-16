@@ -77,3 +77,85 @@ dimension within the [checker limits](cubical.md#scope-and-trust).
 See the [Cubical Agda definition of set truncation](https://agda.github.io/cubical/Cubical.HITs.SetTruncation.Base.html)
 and [the independent checks](../tests/CheckSetTrunc.agda) for the
 construction and its induction principle.
+
+## Set quotients
+
+For a small relation `R : A -> A -> Type`, [Quotient](../lib/quotient.jp)
+has three constructors. `classOf` forms a class, `relate` gives a path
+for each witness of the relation, and `squashQ` identifies parallel
+paths. This works even when the given relation is neither symmetric
+nor transitive. Paths can be reversed and concatenated.
+
+A map from the representatives to a set descends precisely when it
+identifies related representatives. For example, forget the second bit
+of a pair after identifying pairs whose first bits agree.
+
+```jihoop
+include "../lib/quotient.jp"
+
+def Bits : Type { Sigma(x: Bool, Bool) }
+def sameFirst(a: Bits, b: Bits) -> Type { Path(Bool, fst(a), fst(b)) }
+def readFirst : Quotient(Bits, sameFirst) -> Bool {
+    quotRec[Bits, Bool](sameFirst, boolSet, fn a => fst(a), fn a => fn b => fn p => p)
+}
+
+theorem readPair(x: Bool, y: Bool) ->
+    Path(Bool, readFirst(classOf(Bits, sameFirst, (x, y))), x) { refl }
+```
+
+Using `snd` here would require a path between the second bits. The
+first bits may agree even when the second bits differ. See the
+[negative test](../tests/quotient_bad.jp) for a boundary the checker
+rejects.
+
+`quotientUniversal` proves the equivalence between functions on the
+quotient and pairs of functions on representatives with proofs of
+compatibility. Both the values and the witnesses compute on their
+constructors. `quotInd` handles dependent families of sets. For a
+family of propositions, `quotProp` fills the relation and square
+cases automatically.
+
+[Quotienting by equality](../lib/quotient.jp) recovers set truncation.
+Even when `A` has higher paths, both composites are the identity by
+induction on representatives.
+
+```jihoop
+include "../lib/quotient.jp"
+
+theorem samePoints(A: Type, a: A)
+    -> Path(SetTrunc(A), fst(quotientByEquality(A))(classOf(A, eqRel(A), a)), inc0(A, a)) {
+    refl
+}
+```
+
+See the [Cubical Agda definition](https://agda.github.io/cubical/Cubical.HITs.SetQuotients.Base.html)
+and [CheckQuotient.agda](../tests/CheckQuotient.agda) for an independent
+check of the induction rules and the two equivalences.
+
+## Quotient groups
+
+In [quotgroup.jp](../lib/quotgroup.jp), `Stable(A, G, R)` packages
+three operations on witnesses of `R`. Multiplying on either side and
+taking inverses must preserve the relation. The projection `classHom`
+then preserves multiplication by computation.
+
+```jihoop
+include "../lib/quotgroup.jp"
+
+theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
+    C: Stable(A, G, R), x: A, y: A)
+    -> Path(Quotient(A, R),
+        mul(quotGroup(G, R, C), classOf(A, R, x), classOf(A, R, y)),
+        classOf(A, R, mul(G, x, y))) { refl }
+```
+
+`quotRec2` descends the product one argument at a time.
+[Surjectivity](../lib/surjection.jp) means that every fiber is
+inhabited up to propositional truncation. `classOnto` proves this for
+the projection. Because the group laws are propositions, we can
+[check them on representatives](../lib/descent.jp) without choosing a
+representative for each class.
+
+`quotHom` descends a compatible homomorphism. `quotHomExt` gives
+uniqueness by agreement on the classes. `quotGroupUniversal` combines
+them into an equivalence of types including the homomorphism proofs.

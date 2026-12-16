@@ -9,6 +9,7 @@ import CheckAlgebra
 import CheckGroupPath
 import CheckTorusGroup
 import CheckSetTrunc
+import CheckQuotient
 import CheckRose
 import CheckAckermann
 import CheckInductive

@@ -43,6 +43,8 @@ CASES = [
     ("tests/torusgroup.jp", ["reverse"], 2, ""),
     ("tests/settrunc.jp", [], 42, ""),
     ("tests/settrunc.jp", ["x"], 2, ""),
+    ("tests/quotient.jp", [], 42, ""),
+    ("tests/quotient.jp", ["x"], 2, ""),
     ("tests/hit.jp", [], 42, ""),
     ("tests/hit.jp", ["turn"], 2, ""),
     ("examples/grove.jp", [], 0, "before   mixed\nswapped  mixed\npainted  green\n"),
@@ -93,6 +95,7 @@ FAILURES = {
     "tests/cubical_bad.jp": "refl endpoints differ",
     "tests/hit_bad.jp": "constructor boundary mismatch at i0",
     "tests/settrunc_bad.jp": "constructor boundary mismatch at i1",
+    "tests/quotient_bad.jp": "constructor boundary mismatch at i1 (a != b)",
     "tests/families_bad.jp": "Vec(Bool, zero) != Vec(Bool, suc(zero))",
 }
 INVALID = [
@@ -239,7 +242,7 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
-                        ("algebra", 6), ("quotients", 2), ("nested", 4), ("inductive", 4)):
+                        ("algebra", 6), ("quotients", 5), ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
         for code in proofs:

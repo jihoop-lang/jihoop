@@ -159,6 +159,15 @@ out/jihoop run examples/torus.jp
 out/jihoop run examples/f2.jp
 ```
 
+[Set truncation and quotients](docs/quotients.md) use recursive path
+fields to identify parallel paths. The [quotient group](lib/quotgroup.jp)
+has a projection and a universal property for homomorphisms.
+
+```sh
+out/jihoop check lib/settrunc.jp
+out/jihoop check lib/quotgroup.jp
+```
+
 [Nested recursion](docs/nested.md) lets a node store its children in
 a user-defined list. The [rose tree library](lib/rose.jp) proves that
 mapping labels preserves identity and composition.

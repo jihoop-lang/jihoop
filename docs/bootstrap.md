@@ -171,8 +171,8 @@ The driver copies the modules into a fresh temporary directory, checks
 [CheckAll.agda](../tests/CheckAll.agda) and removes the generated
 interfaces. The files use `--safe --cubical` and Agda's built-in
 modules. They cover univalence, the circle, torus, mutual and indexed
-families, group univalence, the two-element field, nested recursion
-and inductive-inductive interpretation.
+families, group univalence, the two-element field, set truncation,
+set quotients, nested recursion and inductive-inductive interpretation.
 
 These are hand translations of the arguments. The jihoop checker,
 its computation rules and the generated binaries remain unverified.
