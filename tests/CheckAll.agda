@@ -13,6 +13,7 @@ import CheckFundamental
 import CheckFreeGroup
 import CheckEight
 import CheckWedge
+import CheckAbelianization
 import CheckQuotient
 import CheckFirstIso
 import CheckModTwo
