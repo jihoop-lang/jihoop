@@ -12,6 +12,7 @@ import tempfile
 import algebra
 import arithmetic
 import cubical
+import docs
 import eightgroup
 import families
 import hit
@@ -188,8 +189,8 @@ INVALID = [
 ]
 
 
-def invoke(*args, status=0, output="", error=None, stdin=None):
-    proc = subprocess.run(args, input=stdin, capture_output=True, env=ENV, timeout=15)
+def invoke(*args, status=0, output="", error=None, stdin=None, env=ENV, cwd=None):
+    proc = subprocess.run(args, input=stdin, capture_output=True, env=env, cwd=cwd, timeout=15)
     ok = proc.returncode == status
     if output is not None:
         ok &= proc.stdout == output.encode()
@@ -356,6 +357,7 @@ if __name__ == "__main__":
         root = Path(folder)
         positive(root)
         tokens(root)
+        docs.run(root, COMPILER, invoke)
         documentation(root)
         library_imports(root)
         source = root / "arithmetic.jp"

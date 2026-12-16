@@ -7,6 +7,7 @@ import platform
 import shutil
 import tempfile
 
+import docs
 import optimizer
 from run import CASES, COMPILER, FAILURES, invoke, verify_image
 
@@ -87,6 +88,12 @@ def matrix(tmp, opts):
             invoke(*runner(host), first, "build", "compiler/main.jp", "-o", second)
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
+        docs.check_reader(command, invoke)
+        if host == "wasm32":
+            invoke(*command, "doc", "--update", status=1, error="requires Linux")
+        else:
+            with tempfile.TemporaryDirectory(dir=tmp) as folder:
+                docs.downloads(Path(folder), command[-1], invoke, runner(host))
         for library, program in (
             ("univalence", "cubical"), ("f2", "tactics"), ("hit", "hit"),
             ("families", "families"), ("algebra", "algebra"),

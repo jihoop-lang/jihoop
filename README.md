@@ -99,6 +99,27 @@ constant `42`. The two runtime calls to `value_or` use separate
 instances for `i64` and `*u8`. In [the choice example](examples/choice.jp),
 one `score` function runs at both stages.
 
+## Read the docs in a terminal
+
+Build the development compiler with `./dev` to try these commands. The
+published 0.2.0 binaries predate the documentation reader.
+
+```sh
+out/jihoop doc
+out/jihoop doc language
+out/jihoop search Kleisli
+out/jihoop doc monad
+```
+
+`doc` lists the pages in reading order. Use the name in the left column
+to print a page. If you only know a term, `search` shows the command to
+open each matching page.
+
+The reader uses the checkout's [Markdown files](docs/README.md) offline.
+On Linux, a standalone binary downloads the manual with `curl` on first
+use and keeps it for offline reading and search. Run `jihoop doc --update`
+to refresh the [downloaded copy](docs/compiler.md#terminal-documentation).
+
 ## Cubical type theory
 
 The development compiler checks `def`, `theorem`, `opaque` and `hit` declarations in

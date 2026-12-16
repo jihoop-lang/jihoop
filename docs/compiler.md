@@ -2,14 +2,17 @@
 
 ## Driver
 
-The [entry point](../compiler/main.jp) matches a `Command` sum. It
-loads and checks the whole translation unit, then performs the chosen
-action. The paths below are relative to the repository root.
+The [entry point](../compiler/main.jp) matches a `Command` sum. Compilation
+commands load and check the whole translation unit before performing the
+chosen action. The paths below are relative to the repository root.
 
 | Example | Effect |
 | --- | --- |
 | `out/jihoop --help` | Show usage. |
 | `out/jihoop --version` | Print the compiler version. |
+| `out/jihoop doc` | List documentation pages in reading order. |
+| `out/jihoop doc language` | Print the language guide. |
+| `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
 | `out/jihoop check examples/tree.jp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check lib/univalence.jp` | Check a cubical library without a runtime entry point. |
 | `out/jihoop emit-core examples/choice.jp` | Print instructions for functions reachable from `main`. |
@@ -23,6 +26,48 @@ source path. On systems that disallow execution from memory files, use
 `build` and run the saved binary. The driver reports source and I/O
 failures with status 1 and usage errors with status 2. A successful
 `run` passes through the program's own status.
+
+## Terminal documentation
+
+Run `out/jihoop doc` to see the short names from the
+[documentation index](README.md). Pass a name, a Markdown filename or
+a quoted title from the list. These commands print the same page.
+
+```sh
+out/jihoop doc tactics
+out/jihoop doc tactics.md
+out/jihoop doc "Proof tactics"
+```
+
+The [reader](../compiler/docs.jp) writes the original Markdown to standard
+output. For long pages, try `out/jihoop doc language | less`. Use
+`out/jihoop doc README` to see the full index and the examples table.
+
+`out/jihoop search sum types` searches for one literal phrase, including
+across line wraps. ASCII letters match either case. Symbols such as
+`π₁` and compiler options such as `-O3` work too. Each matching page
+appears once with a command to open it. Matches in headings take priority
+over body text. A matching line includes its line number. An unknown page
+or an empty result returns status 1. A missing search term returns 2.
+
+On Linux, the reader looks first in `JIHOOP_DOCS` when set. Point it at
+a directory containing `README.md` and the linked pages. Otherwise the
+reader looks for `../docs/` relative to the executable, so the compiler in
+`out/` or `bin/` can use the accompanying files from any working directory.
+
+If the executable is installed alone, the first `doc` or `search` uses
+`curl` on `PATH` to download the index and all its pages from
+[the main branch](https://github.com/jihoop-lang/jihoop/tree/main/docs).
+Search terms stay local. The [cache](../compiler/doc_cache.jp) lives at
+`$XDG_CACHE_HOME/jihoop/docs-v1` or `$HOME/.cache/jihoop/docs-v1`.
+Subsequent reads and searches work offline. Run `jihoop doc --update` to
+refresh the cache. A failed download leaves the previous copy intact.
+Local Markdown files always take precedence and the update leaves them
+untouched.
+
+On WASI, preopen the checkout or distribution containing `docs/` with
+`node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`.
+The WASI reader uses only those local files.
 
 ## From a source file to an executable
 
