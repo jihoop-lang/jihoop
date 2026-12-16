@@ -16,9 +16,12 @@ reporting convention makes no claim of statistical significance.
 
 - GCC native uses GCC 16.2.1. Previous native uses jihoop at
   [83aa9bd](https://github.com/jihoop-lang/jihoop/commit/83aa9bd2a5483ed9c1fdd9a6180c5d0ea9bdd284).
-- The two current columns use jihoop 0.2.0-dev with portable x86-64
-  `-O3` and with `-O3 -march=native`. All jihoop variants compile the
-  same benchmark and library sources in the current tree.
+- The two jihoop columns use portable x86-64 `-O3` and
+  `-O3 -march=native`. The measurements used the 0.2.0 development
+  build at [3ef13a0](https://github.com/jihoop-lang/jihoop/commit/3ef13a066ac5a913316d8ae99251b4b04da70476).
+  All jihoop variants compiled the same benchmark and library sources.
+  The released x86-64 compiler reproduced all four measured jihoop
+  `-O3` and native benchmark binaries byte for byte on this host.
 - The [optimization notes](optimization.md) describe the transformations,
   their preconditions and the scalar fallbacks.
 

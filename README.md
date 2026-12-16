@@ -1,4 +1,4 @@
-# jihoop 0.2.0-dev
+# jihoop 0.2.0
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -14,11 +14,35 @@ toolchain, libc, LLVM or an installed copy of Jihoo.
 
 ## Get the compiler
 
-The [v0.1.0 release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.1.0)
-includes a ready-to-run Linux x86-64 distribution, the compressed bootstrap
-compiler and SHA-256 checksums. The distribution contains the compiler in
-`bin/`, the source library in `lib/` and the examples in `examples/`.
-From its extracted directory, run `bin/jihoop run examples/option.jp`.
+Download a [jihoop 0.2.0 release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.2.0)
+for the system that will run the compiler. Each compiler builds programs
+for all three targets. The archives include the library, examples,
+documentation and compiler source.
+
+| Host | Download | Compiler |
+| --- | --- | --- |
+| Linux x86-64 | [x86_64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/jihoop-v0.2.0-x86_64-linux.tar.gz) | `bin/jihoop` |
+| Linux AArch64 | [aarch64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/jihoop-v0.2.0-aarch64-linux.tar.gz) | `bin/jihoop` |
+| WASI Preview 1 | [wasm32-wasi.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/jihoop-v0.2.0-wasm32-wasi.tar.gz) | `bin/jihoop.wasm` |
+
+Download [SHA256SUMS](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/SHA256SUMS)
+beside your archive. On Linux, verify it and run the example.
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf "jihoop-v0.2.0-$(uname -m)-linux.tar.gz"
+cd "jihoop-v0.2.0-$(uname -m)-linux"
+bin/jihoop --version
+bin/jihoop run -O3 examples/option.jp
+```
+
+For WASI, extract the WASI archive and run these commands from the
+extracted directory with Node.js. Both examples print `answer = 42`.
+
+```sh
+node scripts/wasi.cjs --dir . bin/jihoop.wasm build -O3 examples/option.jp -o option.wasm
+node scripts/wasi.cjs option.wasm
+```
 
 ## Try it
 
@@ -33,7 +57,7 @@ out/tree
 ```
 
 The two runs print `answer = 42` and `answer = 44`. The tree evaluator
-prints `42`. The development compiler can also cross-compile from
+prints `42`. The compiler can also cross-compile from
 x86-64 Linux to AArch64 Linux. Run
 `out/jihoop build --target aarch64 examples/tree.jp -o out/tree.arm64`
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
@@ -45,8 +69,7 @@ node scripts/wasi.cjs out/tree.wasm
 ```
 
 See [targets and cross-compilation](docs/targets.md) to run the compiler
-itself under WASI. These targets are available on the development branch.
-The v0.1.0 binaries target x86-64 Linux.
+itself under WASI.
 
 Here is [examples/option.jp](examples/option.jp). The pipes pass the
 previous result as the first ordinary argument.
