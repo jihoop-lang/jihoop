@@ -20,6 +20,7 @@ import optimizer
 import quotient
 import rose
 import torusgroup
+import yoneda
 
 
 COMPILER = Path(sys.argv[1]).resolve()
@@ -73,6 +74,10 @@ CASES = [
     ("examples/f2.jp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
     ("tests/algebra.jp", [], 42, ""),
     ("tests/algebra.jp", ["odd"], 2, ""),
+    ("examples/yoneda.jp", [], 0,
+     "identity    on   off\nswap        off  on\nboth left   on   on\nboth right  off  off\n"),
+    ("tests/yoneda.jp", [], 42, ""),
+    ("tests/yoneda.jp", ["odd"], 2, ""),
     ("examples/rose.jp", [], 0, "true labels  even\nall true     even\n"),
     ("examples/rose.jp", ["x"], 0, "true labels  odd\nall true     even\n"),
     ("tests/rose.jp", [], 42, ""),
@@ -108,6 +113,7 @@ FAILURES = {
     "tests/rose_bad.jp": "nested parameter must occur as a whole field",
     "tests/eight_bad.jp": "refl endpoints differ",
     "tests/algebra_bad.jp": "refl endpoints differ (false != true)",
+    "tests/yoneda_bad.jp": "refl endpoints differ",
     "tests/cubical_bad.jp": "refl endpoints differ",
     "tests/hit_bad.jp": "constructor boundary mismatch at i0",
     "tests/settrunc_bad.jp": "constructor boundary mismatch at i1",
@@ -258,7 +264,7 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("eight", 7), ("quotients", 8),
+                        ("algebra", 9), ("yoneda", 4), ("eight", 7), ("quotients", 8),
                         ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
@@ -269,12 +275,19 @@ def documentation(tmp):
 
 
 def library_imports(tmp):
-    # Keep the entry points usable together within one normalization budget.
-    modules = ("algebra", "hit", "topology", "abelianization", "wordstack",
-               "families", "rose", "ackermann", "inductive")
+    # The order of imports affects normalization costs. The second
+    # order exceeded the budget before groupLine used liftPathP.
+    orders = (
+        ("algebra", "hit", "topology", "abelianization", "wordstack",
+         "families", "rose", "ackermann", "inductive", "yoneda", "groupcategory"),
+        ("abelianization", "ackermann", "topology", "rose", "groupcategory",
+         "families", "algebra", "wordstack", "yoneda", "inductive", "hit"),
+    )
     source = tmp / "library.jp"
-    source.write_text("".join(f'include "{Path("lib").resolve()}/{name}.jp"\n' for name in modules))
-    invoke(COMPILER, "check", source)
+    lib = Path("lib").resolve()
+    for modules in orders:
+        source.write_text("".join(f'include "{lib}/{name}.jp"\n' for name in modules))
+        invoke(COMPILER, "check", source)
 
 
 def negative(tmp):
@@ -337,6 +350,7 @@ if __name__ == "__main__":
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
+        yoneda.run(root, COMPILER, invoke)
         torusgroup.run(root, COMPILER, invoke)
         eightgroup.run(root, COMPILER, invoke)
         quotient.run(root, COMPILER, invoke)

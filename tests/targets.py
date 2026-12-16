@@ -91,7 +91,7 @@ def matrix(tmp, opts):
             ("univalence", "cubical"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
             ("torusgroup", "torusgroup"), ("topology", "topology"), ("abelianization", "eightgroup"),
             ("settrunc", "settrunc"), ("quotgroup", "quotient"), ("winding", "pathfields"),
-            ("image", "firstiso"), ("modtwo", "modtwo"),
+            ("image", "firstiso"), ("modtwo", "modtwo"), ("yoneda", "yoneda"),
             ("rose", "rose"), ("inductive", "inductive"),
         ):
             invoke(*command, "check", f"lib/{library}.jp")

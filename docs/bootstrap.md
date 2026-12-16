@@ -132,6 +132,9 @@ check of the main examples.
 negation, transport and loop parity with Python. [Torus tests](../tests/torusgroup.py)
 compare both coordinates of 169 walks with independent signed counts,
 using the torus proof directly and via the general product theorem.
+[Yoneda tests](../tests/yoneda.py) enumerate all 256 endomaps of the
+four functions on booleans. They compare the four natural ones and
+their composites with the results of the Yoneda equivalence.
 [Figure eight tests](../tests/eightgroup.py) compare 156 based loops
 with reduced words and torus degrees. They also run the native stack
 on 1,371 words with and without optimization.
@@ -180,7 +183,7 @@ modules. They cover univalence, the circle, torus, mutual and indexed
 families, group univalence, fundamental groups and products, the
 2-sphere, the free group on two generators, the figure eight as a
 pushout, its universal cover and abelianization, the two-element
-field, set truncation,
+field, the Yoneda lemma and full faithfulness, set truncation,
 set quotients, the first isomorphism theorem for surjections, signed
 parity, nested recursion and inductive-inductive interpretation.
 

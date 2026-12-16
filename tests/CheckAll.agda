@@ -6,6 +6,7 @@ import CheckUa
 import CheckHit
 import CheckFamilies
 import CheckAlgebra
+import CheckYoneda
 import CheckGroupPath
 import CheckTorusGroup
 import CheckSetTrunc

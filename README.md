@@ -162,6 +162,17 @@ out/jihoop run examples/torus.jp
 out/jihoop run examples/f2.jp
 ```
 
+The [category theory library](docs/yoneda.md) proves the
+[Yoneda lemma](lib/yoneda.jp) for small categories and set-valued
+presheaves. Evaluating a natural transformation from Hom(−, a) to P at
+the identity of a gives an element of P(a). The example uses this one
+value to recover the states of two lamps under every possible wiring.
+
+```sh
+out/jihoop check lib/yoneda.jp
+out/jihoop run examples/yoneda.jp
+```
+
 The fundamental group of the [figure eight](docs/eight.md) is the
 free group on two generators. [Gluing two circles](lib/wedge.jp) gives
 the same computation. The map to the torus sends the commutator

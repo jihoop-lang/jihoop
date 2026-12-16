@@ -71,6 +71,11 @@ preservation of multiplication for every pair of inputs. The proofs
 both round-trip laws. [makeGroupIso](../lib/hom.jp) derives the inverse
 homomorphism law from the forward law and the two round trips.
 
+[groupcategory.jp](../lib/groupcategory.jp) uses `idHom`, `composeHom`
+and `homExt` to make a category from any small family of groups.
+The [Yoneda example](yoneda.md#the-yoneda-embedding) applies this to
+the parity homomorphism from ℤ to the additive group of 𝔽₂.
+
 ```jihoop
 include "../lib/pi1.jp"
 
