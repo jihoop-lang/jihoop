@@ -133,4 +133,4 @@ across functions, external linker or C FFI. The syntax and ABI may change.
 
 Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
 or [documentation index](docs/README.md). The code is distributed under
-[Apache-2.0](LICENSE). [NOTICE](NOTICE) identifies the adapted tinyasm files.
+[Apache-2.0](LICENSE).

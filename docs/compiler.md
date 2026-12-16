@@ -94,8 +94,16 @@ brackets identifies a specialization and consumes no argument slots.
   code and a non-executable stack declaration. Startup calls `main` and
   exits via a Linux syscall.
 - There is no external object input, dynamic linker or dependency on a
-  Jihoo runtime. The tinyasm port covers the encoding and fixups needed
-  by this compiler. [NOTICE](../NOTICE) records its origin.
+  Jihoo runtime.
+
+## The tinyasm port
+
+The x86-64 and AArch64 encoders, relative branch fixups and ELF writer
+in [compiler/tinyasm](../compiler/tinyasm/) were adapted from
+[tinyasm in jihoo2 at revision `9cb46cd`](https://github.com/jihoo-language/jihoo2/tree/9cb46cd1654b53e3ae7744c67ab705a79566efc9/compiler/tinyasm).
+The port emits a smaller set of instructions directly into a byte buffer,
+tracks branch targets with label objects and shares one ELF writer across
+both Linux targets. The bundled bootstrap compilers include this port.
 
 ## Current limits
 

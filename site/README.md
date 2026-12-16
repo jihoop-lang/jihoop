@@ -1,0 +1,29 @@
+# jihoop website
+
+Build and preview from the repository root on Linux with Python 3 installed.
+
+```sh
+./site/build
+python3 -m http.server --bind 127.0.0.1 --directory out/jihoop-site/dist 4177
+```
+
+Open [the local site](http://127.0.0.1:4177/). The entire contents of
+`out/jihoop-site/dist/` can also be hosted on a static server. Serve the
+files over HTTP so the browser can load the worker and compiler.
+
+The build uses the bundled seed to compile jihoop for WebAssembly.
+It reads the version from `bootstrap/VERSION`, packages the library and
+examples, and uses a shorter hello program for the editor. Rerun the
+build after changes. The playground runs entirely in a dedicated browser
+worker with a temporary in-memory filesystem, a ten-second timeout and a
+64 KiB output limit. Ctrl+Enter or Cmd+Enter runs the current source.
+
+Space Grotesk and JetBrains Mono are bundled under their respective
+Open Font Licenses in `assets/`. The [meadow illustration](assets/meadow.webp)
+was generated with the built-in imagegen tool using the following prompt.
+
+> Use case: illustration-story
+> Asset type: wide 3:1 panoramic pixel art background illustration for a programming language homepage, full bleed to the edges. Landscape panorama ideally 3:1. Artwork ONLY, no typography.
+> An extraordinarily charming and beautifully art directed handcrafted 16-bit indie game pixel art panorama of an alpine meadow on a warm clear spring day. On the RIGHT side at x=75%, a wonderfully cute BIG chubby snow white rabbit with tall upright ears, pink inner ears, tiny black eyes, blush, wearing a bright vermilion red scarf fluttering to the right, sitting in the grass in 3/4 left profile happily typing at a little beige vintage 1980s all-in-one desktop CRT computer and keyboard to its left. Computer screen is dark teal with a small mint pixel >_ terminal prompt facing the rabbit. Clean appealing readable sprites with bold dark navy pixel contours. Rabbit and retro computer together are THE focal point and occupy the right middle third. Bunny ears reach y=28% and paws at y=76%. Do not crop them.
+> Behind them, layers of gorgeous turquoise, sage and forest teal mountains and pine forests, tall dark pine silhouettes framing the very RIGHT edge, a few fluffy ivory pixel clouds with peach shadows, some little white and yellow daisies, a few tiny red flowers in the grassy hill, exquisite sunlit detail. An airy friendly, joyful scene.
+> COMPOSITION CRITICAL: Left HALF of the panorama must be very empty pale warm ivory #fff8e8 flat SKY almost all the way down for text to be overlaid later. All mountains, scenery, trees, clouds and subjects are clustered right. Silhouettes of mountains step down to the lower left as they recede, fading to pale seafoam. Very low grassy meadow edge sweeps across the full bottom edge, on the left it occupies ONLY the bottom 8 percent, gently slopes up to the right under the character. Continuous landscape. Sky is very pale warm cream, no gradients. No sun. Color palette rich greens, deep midnight blue-green, warm yellow-green highlights, pops of orange-red. Real chunky square pixels, pixel-perfect hard jagged pixel steps, crisp clusters of pixels, limited palette SNES. No blurry edges, no smooth vector, no 3D. No panels, NO words, lettering, logos, UI or watermark.
