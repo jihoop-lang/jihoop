@@ -8,6 +8,7 @@ import CheckFamilies
 import CheckAlgebra
 import CheckGroupPath
 import CheckTorusGroup
+import CheckSetTrunc
 import CheckRose
 import CheckAckermann
 import CheckInductive

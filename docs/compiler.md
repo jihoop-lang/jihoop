@@ -46,6 +46,10 @@ failures with status 1 and usage errors with status 2. A successful
    from the body before the checker adds the other children.
    [Higher inductive declarations](../compiler/cubical/higher.jp)
    register type formers and check constructors in dependency order.
+   A recursive path field stores its instantiated path type on the
+   field spine. The [eliminator](../compiler/cubical/eliminate.jp) maps
+   the path pointwise under a fresh dimension. Transport uses path
+   composition to respect the already moved endpoints.
    [Nested induction](../compiler/cubical/nested.jp) checks each
    container parameter and assigns a separate set of methods to each
    application containing a recursive type.

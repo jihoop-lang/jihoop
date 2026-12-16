@@ -12,6 +12,8 @@ Start with the [quick start](../README.md#try-it).
   length-indexed vectors, the double cover and indexed identity types.
 - [Groups, rings and fields](algebra.md) covers group univalence, the
   fundamental group of the circle and the field of two elements.
+- [Set truncation and quotients](quotients.md) explains how recursive
+  path fields identify parallel paths and how to eliminate into sets.
 - [Nested recursion](nested.md) covers folds and induction over trees
   with children in user-defined containers.
 - [Inductive-inductive types](inductive.md) covers contexts, typed terms

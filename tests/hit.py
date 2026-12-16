@@ -27,7 +27,28 @@ INVALID = [
     ("hit Wrong { c(f: Wrong -> Bool): Wrong }", "only direct recursive fields"),
     ("hit Wrong { c(f: Bool -> Wrong): Wrong }", "only direct recursive fields"),
     ("hit Wrong { c(v: Sigma(x: Bool, Wrong)): Wrong }", "only direct recursive fields"),
-    ("hit Wrong { c(x: Wrong, p: Path(Wrong, x, x)): Wrong }", "only direct recursive fields"),
+    # A path between earlier recursive fields is supported. Arbitrary
+    # endpoints, dependencies on the path, and negative uses still fail.
+    ("hit Wrong { b:Wrong, c(x:Wrong,p:Path(Wrong,x,b)):Wrong }", "recursive path endpoints"),
+    ("hit Wrong { c(x:Wrong,y:Wrong,b:Bool,p:Path(Wrong,if b{x}else{y},x)):Wrong }",
+     "recursive path endpoints"),
+    ("hit Wrong { c(x:Wrong,p:Path(Wrong,x,x)->Bool):Wrong }", "only direct recursive fields"),
+    ("hit Wrong { c(x:Wrong,p:Path(Wrong,x,x),q:Path(Path(Wrong,x,x),p,p)):Wrong }",
+     "only direct recursive fields"),
+    ("hit Wrong(A:Type) { c(x:Wrong(A),p:Path(Wrong(Bool),x,x)):Wrong(A) }", "type mismatch"),
+    ("hit Wrong { c(x:Wrong,p:Path(Wrong,x,x)):Wrong, d(x:Wrong,p:Path(Wrong,x,x),b:Bool):"
+     "Path(Wrong,c(x,if b {p} else {refl}),x) }", "a cell boundary"),
+    ("hit Store(A:Type) { put(x:A):Store(A), keep(t:Store(A),p:Path(Store(A),t,t)):Store(A) } "
+     "hit Wrong { c(xs:Store(Wrong)):Wrong }", "a nested container cannot have recursive path"),
+    ("hit T { t:T, pin(x:T,y:T,p:Path(T,x,y)):Path(T,x,y) } "
+     "def bad(x:T)->T {match x {t=>t,pin(_,_,_,i) with(a,b,q)=>q(~i)}}", "boundary mismatch at i0"),
+    ("hit T { t:T, pin(x:T,y:T,p:Path(T,x,y)):Path(T,x,y) } "
+     "def bad(x:T)->T {match x {t=>t,pin(_,_,_,i) with(a,b)=>a}}", "missing induction hypothesis"),
+    ("hit T { t:T, pin(x:T,y:T,p:Path(T,x,y)):Path(T,x,y) } "
+     "def bad(x:T)->T {match x {t=>t,pin(_,_,_,i) with(a,b,q)=>q}}", "type mismatch"),
+    ("hit T { t:T, sq(x:T,y:T,p:Path(T,x,y),q:Path(T,x,y)):Path(Path(T,x,y),p,q) } "
+     "def bad(x:T)->T {match x {t=>t,sq(_,_,_,_,i,j) with(a,b,h,k)=>sq(a,b,k,h,i,j)}}",
+     "boundary mismatch at i0"),
     ("hit Wrong(A: Type) { c(x: Wrong(Bool)): Wrong(A) }", "only direct recursive fields"),
     ("def Bad(A: Type) -> Type { A -> Bool }\nhit Wrong { c(f: Bad(Wrong)): Wrong }",
      "only direct recursive fields"),
