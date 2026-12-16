@@ -32,7 +32,7 @@ BAD = [
     ("mutual { hit T(U:Type) {} hit U(X:Type) {} }", "a parameter shadows"),
     ("mutual { hit T(p:Type) {} hit U(X:Type) { p:U(X) } }", "a parameter shadows"),
     ("mutual { hit T { p: U } hit U {} }", "constructor must end"),
-    ("mutual { hit T {} hit U : T -> Type {} }", "cyclic"),
+    ("mutual { hit U : T -> Type {} hit T {} }", "cyclic"),
     ("mutual { hit T(X:U) {} hit U(X:Bool) {} }", "cyclic"),
     ("mutual { hit T { p(w:U -> Bool): T } hit U { q(z:T): U } }", "only direct recursive"),
     ("mutual { hit T { p(w:Bool -> U): T } hit U { q(z:T): U } }", "only direct recursive"),

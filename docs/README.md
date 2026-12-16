@@ -14,6 +14,8 @@ Start with the [quick start](../README.md#try-it).
   the circle, signed integers and the field of two elements.
 - [Nested recursion](nested.md) covers folds and induction over trees
   with children in user-defined containers.
+- [Inductive-inductive types](inductive.md) covers contexts, typed terms
+  and interpretation of one family over another.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
@@ -38,4 +40,5 @@ Start with the [quick start](../README.md#try-it).
 | [sheets.jp](../examples/sheets.jp) | Transport in an indexed double cover |
 | [f2.jp](../examples/f2.jp) | Addition and multiplication in a checked field |
 | [rose.jp](../examples/rose.jp) | Folding a list of child trees at each node |
+| [context.jp](../examples/context.jp) | Interpreting a function whose result type depends on its input |
 | [compiler/main.jp](../compiler/main.jp) | A complete self-hosted program |

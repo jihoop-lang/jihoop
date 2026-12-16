@@ -133,6 +133,12 @@ and loop parities with Python. [Nested recursion tests](../tests/rose.py)
 fold 120 generated trees in two ways. The [group and field proofs](../tests/algebra.jp)
 and [nested proofs](../tests/rose.jp) run on all compiler hosts.
 
+[Inductive-inductive tests](../tests/inductive.py) check variable
+lookup in every bit environment through five bindings and generate
+up to thirteen families indexed by earlier members of a single block.
+[The example proofs](../tests/inductive.jp) also test moving indices,
+parameter transport and nested recursion.
+
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.

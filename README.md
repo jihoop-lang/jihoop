@@ -162,6 +162,16 @@ out/jihoop check lib/rose.jp
 out/jihoop run examples/rose.jp -- odd
 ```
 
+[Inductive-inductive types](docs/inductive.md) let a family depend on
+another member of the same block. The [typed syntax](lib/context.jp)
+defines contexts, types and terms together and interprets dependent
+function application.
+
+```sh
+out/jihoop check lib/inductive.jp
+out/jihoop run examples/context.jp
+```
+
 ## Optimized builds
 
 Use `-O3` for all three targets. On x86-64 Linux,

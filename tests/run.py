@@ -14,6 +14,7 @@ import arithmetic
 import cubical
 import families
 import hit
+import inductive
 import optimizer
 import rose
 
@@ -51,6 +52,10 @@ CASES = [
     ("examples/rose.jp", ["x"], 0, "true labels  odd\nall true     even\n"),
     ("tests/rose.jp", [], 42, ""),
     ("tests/rose.jp", ["x"], 2, ""),
+    ("examples/context.jp", [], 0, "choose(true)      true\nchoose(false)(x)  false\n"),
+    ("examples/context.jp", ["x"], 0, "choose(true)      true\nchoose(false)(x)  true\n"),
+    ("tests/inductive.jp", [], 42, ""),
+    ("tests/inductive.jp", ["x"], 2, ""),
     ("tests/branches.jp", [], 42, ""),
     ("tests/context.jp", [], 42, ""),
     ("tests/callback.jp", [], 42, ""),
@@ -74,6 +79,7 @@ FAILURES = {
     "tests/comptime_budget.jp": "comptime budget exceeded",
     "tests/comptime_depth.jp": "comptime call depth exceeded",
     "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
+    "tests/inductive_bad.jp": "Ty(emptyCtx) != Ty(extend(emptyCtx, bitTy(emptyCtx)))",
     "tests/rose_bad.jp": "nested parameter must occur as a whole field",
     "tests/algebra_bad.jp": "refl endpoints differ (false != true)",
     "tests/cubical_bad.jp": "refl endpoints differ",
@@ -223,19 +229,13 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
-    proofs = snippets("docs/cubical.md")
-    assert len(proofs) == 2
-    higher = snippets("docs/hit.md")
-    assert len(higher) == 4
-    indexed = snippets("docs/families.md")
-    assert len(indexed) == 4
-    groups = snippets("docs/algebra.md")
-    assert len(groups) == 4
-    nested = snippets("docs/nested.md")
-    assert len(nested) == 3
-    for code in proofs + higher + indexed + groups + nested:
-        source.write_text(code)
-        invoke(COMPILER, "check", source)
+    for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
+                        ("algebra", 4), ("nested", 3), ("inductive", 4)):
+        proofs = snippets(f"docs/{name}.md")
+        assert len(proofs) == count, name
+        for code in proofs:
+            source.write_text(code)
+            invoke(COMPILER, "check", source)
     print("README sample, language guide programs and cubical proofs passed")
 
 
@@ -299,5 +299,6 @@ if __name__ == "__main__":
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
         rose.run(root, COMPILER, invoke)
+        inductive.run(root, COMPILER, invoke)
         self_host(root)
         optimizer.optimize(root, COMPILER, invoke, CASES)

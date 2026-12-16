@@ -46,6 +46,9 @@ failures with status 1 and usage errors with status 2. A successful
    [Nested induction](../compiler/cubical/nested.jp) checks each
    container parameter and assigns a separate set of methods to each
    application containing a recursive type.
+   [Inductive indices](../compiler/cubical/inductive.jp) can use earlier
+   families. Their images are computed from hypotheses and previously
+   checked methods when instantiating a dependent motive.
    The [motive checker](../compiler/cubical/motive.jp) assigns a result
    family to each member of a mutual block. The
    [pattern checker](../compiler/cubical/pattern.jp) compares methods
