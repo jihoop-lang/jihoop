@@ -11,6 +11,8 @@ import CheckTorusGroup
 import CheckSetTrunc
 import CheckFundamental
 import CheckFreeGroup
+import CheckEight
+import CheckWedge
 import CheckQuotient
 import CheckFirstIso
 import CheckModTwo
