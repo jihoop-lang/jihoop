@@ -1,4 +1,4 @@
-# jihoop 0.2.0
+# jihoop 0.3.0
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -13,28 +13,31 @@ The [compiler](compiler/main.jp) is written in jihoop. Its
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
 An ordinary build works offline with a shell, gzip and standard Linux
 utilities. The Linux compiler and its native output run without a C
-toolchain, libc, LLVM or an installed copy of Jihoo.
+toolchain, libc or LLVM.
+
+Version 0.3.0 adds [cubical programs and proofs](#cubical-type-theory),
+[proof tactics](docs/tactics.md) and a [terminal documentation reader](#read-the-docs-in-a-terminal).
 
 ## Get the compiler
 
-Download a [jihoop 0.2.0 release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.2.0)
+Download a [jihoop 0.3.0 release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.3.0)
 for the system that will run the compiler. Each compiler builds programs
 for all three targets. The archives include the library, examples,
 documentation and compiler source.
 
 | Host | Download | Compiler |
 | --- | --- | --- |
-| Linux x86-64 | [x86_64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/jihoop-v0.2.0-x86_64-linux.tar.gz) | `bin/jihoop` |
-| Linux AArch64 | [aarch64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/jihoop-v0.2.0-aarch64-linux.tar.gz) | `bin/jihoop` |
-| WASI Preview 1 | [wasm32-wasi.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/jihoop-v0.2.0-wasm32-wasi.tar.gz) | `bin/jihoop.wasm` |
+| Linux x86-64 | [x86_64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.3.0/jihoop-v0.3.0-x86_64-linux.tar.gz) | `bin/jihoop` |
+| Linux AArch64 | [aarch64-linux.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.3.0/jihoop-v0.3.0-aarch64-linux.tar.gz) | `bin/jihoop` |
+| WASI Preview 1 | [wasm32-wasi.tar.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.3.0/jihoop-v0.3.0-wasm32-wasi.tar.gz) | `bin/jihoop.wasm` |
 
-Download [SHA256SUMS](https://github.com/jihoop-lang/jihoop/releases/download/v0.2.0/SHA256SUMS)
+Download [SHA256SUMS](https://github.com/jihoop-lang/jihoop/releases/download/v0.3.0/SHA256SUMS)
 beside your archive. On Linux, verify it and run the example.
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf "jihoop-v0.2.0-$(uname -m)-linux.tar.gz"
-cd "jihoop-v0.2.0-$(uname -m)-linux"
+tar -xzf "jihoop-v0.3.0-$(uname -m)-linux.tar.gz"
+cd "jihoop-v0.3.0-$(uname -m)-linux"
 bin/jihoop --version
 bin/jihoop run -O3 examples/option.jp
 ```
@@ -101,8 +104,8 @@ one `score` function runs at both stages.
 
 ## Read the docs in a terminal
 
-Build the development compiler with `./dev` to try these commands. The
-published 0.2.0 binaries predate the documentation reader.
+Use `bin/jihoop` in an extracted Linux archive or `out/jihoop` after
+building from source with `./dev`.
 
 ```sh
 out/jihoop doc
@@ -115,20 +118,18 @@ out/jihoop doc monad
 to print a page. If you only know a term, `search` shows the command to
 open each matching page.
 
-The reader uses the checkout's [Markdown files](docs/README.md) offline.
+The release archives and source checkout include the
+[Markdown files](docs/README.md) for offline reading.
 On Linux, a standalone binary downloads the manual with `curl` on first
 use and keeps it for offline reading and search. Run `jihoop doc --update`
 to refresh the [downloaded copy](docs/compiler.md#terminal-documentation).
 
 ## Cubical type theory
 
-The development compiler checks `def`, `theorem`, `opaque` and `hit` declarations in
+The compiler checks `def`, `theorem`, `opaque` and `hit` declarations in
 an experimental dependent type theory. The [cubical library](lib/cubical.jp)
 defines `ua` using `Glue`. The [univalence proof](lib/univalence.jp) checks
 both inverse laws between paths of types and equivalences.
-
-Build from this checkout to try it. The published 0.2.0 binaries predate
-these features.
 
 ```sh
 ./dev

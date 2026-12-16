@@ -20,7 +20,7 @@ reporting convention makes no claim of statistical significance.
   `-O3 -march=native`. The measurements used the 0.2.0 development
   build at [3ef13a0](https://github.com/jihoop-lang/jihoop/commit/3ef13a066ac5a913316d8ae99251b4b04da70476).
   All jihoop variants compiled the same benchmark and library sources.
-  The released x86-64 compiler reproduced all four measured jihoop
+  The 0.2.0 x86-64 compiler reproduced all four measured jihoop
   `-O3` and native benchmark binaries byte for byte on this host.
 - The [optimization notes](optimization.md) describe the transformations,
   their preconditions and the scalar fallbacks.

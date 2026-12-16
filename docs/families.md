@@ -5,8 +5,7 @@ several families refer to each other. The two features work together.
 In [grove.jp](../lib/grove.jp), a tree contains a forest, a forest can
 contain trees, and both types track the number of nodes.
 
-Build the development compiler and run the examples from the repository
-root.
+Build the compiler and run the examples from the repository root.
 
 ```sh
 ./dev

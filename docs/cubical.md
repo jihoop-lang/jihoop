@@ -1,6 +1,6 @@
 # Cubical programs and proofs
 
-The development compiler can check terms in a small, experimental
+jihoop checks terms in a small, experimental
 dependent type theory. A path between types can carry a computation.
 Transport along the path built from boolean negation sends `true` to
 `false`, even though both ends of the path are `Bool`. See

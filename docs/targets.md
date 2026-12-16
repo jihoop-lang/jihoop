@@ -1,6 +1,6 @@
 # Targets and cross-compilation
 
-Each jihoop 0.2.0 compiler accepts `--target x86_64`, `--target aarch64`
+Each jihoop 0.3.0 compiler accepts `--target x86_64`, `--target aarch64`
 and `--target wasm32` with `build`, `check` or `emit-core`. The default
 is the compiler's own architecture. `run` executes a native Linux program
 in place. Use `build` for a different target or a WASI module.

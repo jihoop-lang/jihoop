@@ -1,9 +1,10 @@
 # jihoop documentation
 
 Start with the [quick start](../README.md#try-it).
-In a development build, use `out/jihoop doc` for the contents,
+After `./dev`, use `out/jihoop doc` for the contents,
 `out/jihoop doc language` to read the first page, or
 `out/jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
+In the Linux release archives, use `bin/jihoop` for the same commands.
 
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.

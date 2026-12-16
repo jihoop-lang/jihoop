@@ -19,7 +19,7 @@ theorem twiceAsTerm : (x: Bool) -> Path(Bool, !(!x), x) {
 theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
 ```
 
-Build the development compiler with `./dev`. Each example on this page
+Build the compiler with `./dev`. Each example on this page
 can go in its own `docs/demo.jp` file. Run `out/jihoop check docs/demo.jp`.
 For an executable example, run `out/jihoop run examples/tactics.jp`.
 
