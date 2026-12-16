@@ -12,6 +12,10 @@ const S_CASE = 9
 const S_BIND = 10
 const S_COMP = 11
 const S_LET = 12
+const S_BY = 13
+const S_GOAL = 14
+const S_TACTIC = 15
+const S_TABLE = 16
 
 struct Syntax {
     kind: i64
@@ -41,9 +45,9 @@ fn pure_args(c: *Compiler, close: *u8, params: bool) -> *Syntax {
             item = syntax(c, S_BIND, c.tok)
             item.name = identifier(c)
             expect(c, ":")
-            item.a = pure_expr(c, 1)
+            item.a = pure_expr(c)
         } else {
-            item = pure_expr(c, 1)
+            item = pure_expr(c)
         }
         if last == null { head = item } else { last.next = item }
         last = item
@@ -54,24 +58,29 @@ fn pure_args(c: *Compiler, close: *u8, params: bool) -> *Syntax {
     return head
 }
 
+fn pure_let(c: *Compiler, site: *Token) -> *Syntax {
+    let s = syntax(c, S_LET, site)
+    s.name = identifier(c)
+    if eat(c, ":") { s.a = pure_expr(c) }
+    expect(c, "=")
+    s.b = pure_expr(c)
+    return s
+}
+
 fn pure_block(c: *Compiler) -> *Syntax {
     expect(c, "{")
     var first: *Syntax = null
     var last: *Syntax = null
     var count = 0
     while eat(c, "let") {
-        let s = syntax(c, S_LET, c.prev)
-        s.name = identifier(c)
-        if eat(c, ":") { s.a = pure_expr(c, 1) }
-        expect(c, "=")
-        s.b = pure_expr(c, 1)
+        let s = pure_let(c, c.prev)
         if !eat(c, ";") && !new_line(c) { error(c.tok, "expected semicolon or newline") }
         if last == null { first = s } else { last.c = s }
         last = s
         count += 1
         if count > 128 { error(s.site, "too many cubical bindings") }
     }
-    let result = pure_expr(c, 1)
+    let result = pure_expr(c)
     expect(c, "}")
     if first == null { return result }
     last.c = result
@@ -93,7 +102,7 @@ fn pattern_names(c: *Compiler) -> *Syntax {
     return first
 }
 
-fn pure_cases(c: *Compiler, faces: bool) -> *Syntax {
+fn pure_cases(c: *Compiler, mode: i64) -> *Syntax {
     expect(c, "{")
     var head: *Syntax = null
     var last: *Syntax = null
@@ -101,7 +110,7 @@ fn pure_cases(c: *Compiler, faces: bool) -> *Syntax {
         let s = syntax(c, S_BIND, c.tok)
         if c.tok.kind != TK_NAME { error(c.tok, "expected a constructor or dimension") }
         s.name = take(c)
-        if faces {
+        if mode == S_COMP {
             expect(c, "=")
             if !spelled(c.tok, "i0") && !spelled(c.tok, "i1") { error(c.tok, "expected i0 or i1") }
             s.b = syntax(c, S_NAME, take(c))
@@ -110,12 +119,28 @@ fn pure_cases(c: *Compiler, faces: bool) -> *Syntax {
             if eat(c, "with") { s.c = pattern_names(c) }
         }
         expect(c, "=>")
-        s.a = pure_expr(c, 1)
+        if mode == S_BY { s.a = tactic_block(c, c.tok) }
+        else { s.a = pure_expr(c) }
         if last == null { head = s } else { last.next = s }
         last = s
         separator(c, "}")
     }
     return head
+}
+
+fn pure_match(c: *Compiler, site: *Token, mode: i64) -> *Syntax {
+    let s = syntax(c, S_CASE, site)
+    s.a = pure_until(c, 1, true)
+    if eat(c, "return") {
+        s.motives = pure_cases(c, S_CASE)
+        if s.motives == null { error(c.prev, "empty match return clause") }
+    } else if mode == S_BY && !spelled(c.tok, "{") {
+        // The short form of cases replays the remaining steps.
+        s.kind = S_TACTIC
+        return s
+    }
+    s.b = pure_cases(c, mode)
+    return s
 }
 
 fn pure_comp(c: *Compiler, site: *Token) -> *Syntax {
@@ -125,26 +150,28 @@ fn pure_comp(c: *Compiler, site: *Token) -> *Syntax {
         s.name = identifier(c)
         expect(c, "=>")
     }
-    s.a = pure_expr(c, 1)
+    s.a = pure_expr(c)
     expect(c, ",")
-    s.b = pure_expr(c, 1)
+    s.b = pure_expr(c)
     expect(c, ",")
     if spelled(site, "hcomp") {
         s.name = identifier(c)
         expect(c, "=>")
     }
-    s.c = pure_cases(c, true)
+    s.c = pure_cases(c, S_COMP)
     expect(c, ")")
     return s
 }
 
-fn pure_atom(c: *Compiler) -> *Syntax {
+fn pure_atom(c: *Compiler, before_block: bool) -> *Syntax {
     let t = c.tok
+    // A result type or scrutinee may still be a variable named by.
+    if !before_block && spelled(t, "by") && spelled(t.next, "{") { return tactic_block(c, take(c)) }
     if eat(c, "path") {
         let s = syntax(c, S_LINE, t)
         s.name = identifier(c)
         expect(c, "=>")
-        s.a = pure_expr(c, 1)
+        s.a = pure_until(c, 1, before_block)
         return s
     }
     if eat(c, "fn") {
@@ -152,13 +179,13 @@ fn pure_atom(c: *Compiler) -> *Syntax {
         if eat(c, "(") {
             s.name = identifier(c)
             expect(c, ":")
-            s.b = pure_expr(c, 1)
+            s.b = pure_expr(c)
             expect(c, ")")
         } else {
             s.name = identifier(c)
         }
         expect(c, "=>")
-        s.a = pure_expr(c, 1)
+        s.a = pure_until(c, 1, before_block)
         return s
     }
     if eat(c, "Sigma") {
@@ -166,9 +193,9 @@ fn pure_atom(c: *Compiler) -> *Syntax {
         expect(c, "(")
         s.name = identifier(c)
         expect(c, ":")
-        s.b = pure_expr(c, 1)
+        s.b = pure_expr(c)
         expect(c, ",")
-        s.a = pure_expr(c, 1)
+        s.a = pure_expr(c)
         expect(c, ")")
         return s
     }
@@ -177,36 +204,27 @@ fn pure_atom(c: *Compiler) -> *Syntax {
             let s = syntax(c, S_PI, t)
             s.name = identifier(c)
             expect(c, ":")
-            s.b = pure_expr(c, 1)
+            s.b = pure_expr(c)
             expect(c, ")")
             expect(c, "->")
-            s.a = pure_expr(c, 1)
+            s.a = pure_until(c, 1, before_block)
             return s
         }
-        let x = pure_expr(c, 1)
+        let x = pure_expr(c)
         if eat(c, ",") {
             let pair = syntax(c, S_PAIR, t)
             pair.a = x
-            pair.b = pure_expr(c, 1)
+            pair.b = pure_expr(c)
             expect(c, ")")
             return pair
         }
         expect(c, ")")
         return x
     }
-    if eat(c, "match") {
-        let s = syntax(c, S_CASE, t)
-        s.a = pure_expr(c, 1)
-        if eat(c, "return") {
-            s.motives = pure_cases(c, false)
-            if s.motives == null { error(c.prev, "empty match return clause") }
-        }
-        s.b = pure_cases(c, false)
-        return s
-    }
+    if eat(c, "match") { return pure_match(c, t, S_CASE) }
     if eat(c, "if") {
         let s = syntax(c, S_CASE, t)
-        s.a = pure_expr(c, 1)
+        s.a = pure_until(c, 1, true)
         s.b = pure_block(c)
         expect(c, "else")
         s.c = pure_block(c)
@@ -215,7 +233,7 @@ fn pure_atom(c: *Compiler) -> *Syntax {
     if eat(c, "comp") || eat(c, "hcomp") { return pure_comp(c, t) }
     if eat(c, "~") || eat(c, "!") {
         let s = syntax(c, S_OP, t)
-        s.a = pure_expr(c, 4)
+        s.a = pure_until(c, 4, before_block)
         return s
     }
     if spelled(t, "{") { return pure_block(c) }
@@ -223,10 +241,12 @@ fn pure_atom(c: *Compiler) -> *Syntax {
     return syntax(c, S_NAME, take(c))
 }
 
-fn pure_expr(c: *Compiler, min_prec: i64) -> *Syntax {
+fn pure_expr(c: *Compiler) -> *Syntax { return pure_until(c, 1, false) }
+
+fn pure_until(c: *Compiler, min_prec: i64, before_block: bool) -> *Syntax {
     c.depth += 1
     if c.depth > 128 { error(c.tok, "cubical expression too deep") }
-    var left = pure_atom(c)
+    var left = pure_atom(c, before_block)
     while true {
         if spelled(c.tok, "(") || spelled(c.tok, "[") {
             let s = syntax(c, S_CALL, left.site)
@@ -241,14 +261,14 @@ fn pure_expr(c: *Compiler, min_prec: i64) -> *Syntax {
         } else if min_prec <= 1 && eat(c, "->") {
             let s = syntax(c, S_PI, c.prev)
             s.b = left
-            s.a = pure_expr(c, 1)
+            s.a = pure_until(c, 1, before_block)
             left = s
         } else if (min_prec <= 2 && spelled(c.tok, "|")) || (min_prec <= 3 && spelled(c.tok, "&")) {
             let s = syntax(c, S_OP, take(c))
             s.a = left
             var prec = 3
             if spelled(s.site, "&") { prec = 4 }
-            s.b = pure_expr(c, prec)
+            s.b = pure_until(c, prec, before_block)
             left = s
         } else {
             break

@@ -114,6 +114,11 @@ proofs, and exercise invalid terms. The cross-target suite checks the
 univalence proof and compiles the [cubical program](../tests/cubical.jp)
 on every compiler host.
 
+[Tactic tests](../tests/tactics.py) compare associativity and commutativity
+for all 16 binary operations on booleans against Python, including the
+inputs printed for failed proofs. The [cross-target program](../tests/tactics.jp)
+computes with paths built by `rw` and `trans`.
+
 [Higher inductive tests](../tests/hit.py) generate cubes through
 dimension five, check all their coordinate projections and reject
 reversed axes on the top cells. They also compare computed winding

@@ -20,6 +20,7 @@ import monad
 import optimizer
 import quotient
 import rose
+import tactics
 import torusgroup
 import yoneda
 
@@ -39,6 +40,9 @@ CASES = [
     ("examples/univalence.jp", [], 0, "Off\nfalse\n"),
     ("examples/univalence.jp", ["on"], 0, "On\ntrue\n"),
     ("tests/cubical.jp", [], 42, ""),
+    ("examples/tactics.jp", [], 0, "red -> green -> amber -> red\n"),
+    ("tests/tactics.jp", [], 42, ""),
+    ("tests/tactics.jp", ["true"], 2, ""),
     ("examples/circle.jp", [], 0, "start    true\n1 turn   false\n2 turns  true\n"),
     ("examples/circle.jp", ["off"], 0, "start    false\n1 turn   true\n2 turns  false\n"),
     ("examples/winding.jp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
@@ -125,6 +129,7 @@ FAILURES = {
     "tests/yoneda_bad.jp": "refl endpoints differ",
     "tests/monad_bad.jp": "refl endpoints differ",
     "tests/cubical_bad.jp": "refl endpoints differ",
+    "tests/tactics_bad.jp": "b : Bool = false\n  goal: Path(Bool, false, true)",
     "tests/hit_bad.jp": "constructor boundary mismatch at i0",
     "tests/settrunc_bad.jp": "constructor boundary mismatch at i1",
     "tests/quotient_bad.jp": "constructor boundary mismatch at i1 (a != b)",
@@ -273,7 +278,7 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
-    for name, count in (("cubical", 2), ("hit", 4), ("families", 4),
+    for name, count in (("cubical", 2), ("tactics", 5), ("hit", 4), ("families", 4),
                         ("algebra", 9), ("yoneda", 4), ("monad", 4), ("eight", 7), ("quotients", 8),
                         ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
@@ -359,6 +364,7 @@ if __name__ == "__main__":
         print(f"{len(expected.splitlines()) // 2} integer results agree at compile time and runtime with Python")
         negative(root)
         cubical.run(root, COMPILER, invoke)
+        tactics.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)

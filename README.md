@@ -120,6 +120,13 @@ with reversed tags, prints `On`, then transports it back and prints
 `true`. See [Cubical programs and proofs](docs/cubical.md) for the rules,
 the trust assumptions and the limits of computation.
 
+[Proof tactics](docs/tactics.md) let you introduce arguments, split
+cases and rewrite along paths inside `by { ... }`. The
+[traffic light example](examples/tactics.jp) proves that three ticks
+bring every light back to its starting color. Run it with
+`out/jihoop run examples/tactics.jp`. Remove one tick in `threeTicks`
+to see which input breaks the proof.
+
 Define [higher inductive types](docs/hit.md) with points, paths and
 higher cells. The [circle proof](lib/winding.jp) constructs an equivalence
 between loops and signed integers and proves that concatenation adds

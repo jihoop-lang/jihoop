@@ -6,6 +6,8 @@ Start with the [quick start](../README.md#try-it).
   compile-time execution and specialization.
 - [Cubical programs and proofs](cubical.md) covers dependent types, paths,
   equivalences, computational univalence and the boundary with native code.
+- [Proof tactics](tactics.md) introduces `by` blocks, subgoals, finite
+  case analysis, induction and rewriting along paths.
 - [Higher inductive types](hit.md) covers cells, induction, winding numbers,
   and the equivalence between a torus and a pair of circles.
 - [Mutual and indexed families](families.md) covers simultaneous induction,
@@ -45,6 +47,7 @@ Start with the [quick start](../README.md#try-it).
 | [fibonacci.jp](../examples/fibonacci.jp) | Recursion in a constant initializer |
 | [option.jp](../examples/option.jp) | Typed pipelines and compile-time callbacks |
 | [univalence.jp](../examples/univalence.jp) | Transport between two different runtime representations |
+| [tactics.jp](../examples/tactics.jp) | Proving that a traffic light returns to its starting color after three ticks |
 | [circle.jp](../examples/circle.jp) | A double cover that exchanges two values on each turn |
 | [winding.jp](../examples/winding.jp) | Signed counts for four loops in the circle |
 | [torus.jp](../examples/torus.jp) | Two winding numbers from a path of groups |

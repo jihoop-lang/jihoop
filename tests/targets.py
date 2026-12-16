@@ -88,7 +88,8 @@ def matrix(tmp, opts):
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
         for library, program in (
-            ("univalence", "cubical"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
+            ("univalence", "cubical"), ("f2", "tactics"), ("hit", "hit"),
+            ("families", "families"), ("algebra", "algebra"),
             ("torusgroup", "torusgroup"), ("topology", "topology"), ("abelianization", "eightgroup"),
             ("settrunc", "settrunc"), ("quotgroup", "quotient"), ("winding", "pathfields"),
             ("image", "firstiso"), ("modtwo", "modtwo"), ("yoneda", "yoneda"),

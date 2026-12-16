@@ -106,10 +106,12 @@ The generated program needs no interpreter for paths.
 | `path i => t`, `p(i)` | Abstract a dimension or apply a path to a dimension. The checker evaluates both ends of an abstraction. |
 | `Equiv(A, B)` | A dependent pair of a map and the two inverse witnesses described above. |
 | `transport(p, x)` | Move `x` from the first end of a path of types to the second. |
+| [`by { ... }`](tactics.md) | Build a term with proof tactics wherever the checker knows the expected type. |
 
 `def`, `theorem` and `opaque` require a result type and a body. Definitions
-can appear in any order. Cycles are rejected. Bodies contain a single
-expression optionally preceded by immutable `let` bindings. Annotations
+can appear in any order. Cycles are rejected. A body can be a
+[tactic block](tactics.md) or a single expression in braces optionally
+preceded by immutable `let` bindings. Annotations
 on local bindings are optional. Boolean `if` and exhaustive `match`
 support finite elimination. To prove a result that depends on the value
 being matched, match a variable before introducing further arguments

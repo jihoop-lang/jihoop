@@ -101,18 +101,31 @@ function scrollSource() {
   $('#colors').scrollLeft = editor.scrollLeft
 }
 
+// Match tactics only at the start of a step. The separator belongs to
+// the source text, so only the named part of a match gets a color.
+const tokens = new RegExp([
+  /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)/,
+  /(?<str>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/,
+  /(?<kw>\b(?:include|type|fn|def|theorem|opaque|hit|mutual|with|path|let|var|const|struct|if|else|match|while|return|comptime|as|break|continue|by(?=\s*\{)|via(?=\s+\w+\s*=>))\b)/,
+  /[{;\n][ \t]*(?<step>intro|exact|assumption|apply|split|constructor|exists|cases|decide|symm|trans|funext|rw)\b/,
+  /(?<num>\b(?:[0-9][\w]*|i64|bool|u8|true|false|null|Bool|Type\d*|i0|i1|refl|rfl)\b)/,
+  /(?<fn>\b\w+(?=\())/
+].map(pattern => pattern.source).join('|'), 'g')
+
 function highlight() {
   const text = editor.value
-  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?<kw>\b(?:include|type|fn|def|theorem|opaque|hit|mutual|with|path|let|var|const|struct|if|else|match|while|return|comptime|as|break|continue)\b)|(?<num>\b(?:[0-9][\w]*|i64|bool|u8|true|false|null|Bool|Type\d*|i0|i1|refl)\b)|(?<fn>\b\w+(?=\())/g
   const colors = $('#colors')
   colors.replaceChildren()
   let last = 0
   for (const match of text.matchAll(tokens)) {
+    const kind = Object.keys(match.groups).find(name => match.groups[name] !== undefined)
+    const token = match.groups[kind]
     const span = document.createElement('span')
-    span.className = Object.keys(match.groups).find(name => match.groups[name] !== undefined)
-    span.textContent = match[0]
-    colors.append(text.slice(last, match.index), span)
-    last = match.index + match[0].length
+    span.className = kind === 'step' ? 'kw' : kind
+    span.textContent = token
+    const end = match.index + match[0].length
+    colors.append(text.slice(last, end - token.length), span)
+    last = end
   }
   colors.append(text.slice(last) + '\n')
   $('#lines').textContent = text.split('\n').map((_, i) => i + 1).join('\n')

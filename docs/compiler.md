@@ -40,6 +40,12 @@ failures with status 1 and usage errors with status 2. A successful
    declaration the checker first checks the body against its type,
    then gives later references a neutral value identified by the global
    symbol. The normalizer can still use the type to reduce path endpoints.
+   [Proof tactics](../compiler/cubical/tactic.jp) use the expected type
+   as their goal. Each `by` block has its own cursor over the steps.
+   The checker visits dependent arguments in order and starts a fresh
+   cursor in each branch of a finite split. [Path tactics](../compiler/cubical/path_tactic.jp)
+   generate path abstractions and composition boxes. [Rewriting](../compiler/cubical/rewrite.jp)
+   checks the proposed family as a path of types before transport.
    [Normal forms](../compiler/cubical/term.jp) cache exact sets of free
    variables in sparse 64-bit blocks. Substitution skips a shared proof
    as soon as its set excludes the variable. A binder removes its ID
