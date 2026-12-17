@@ -26,6 +26,8 @@ Save one in `demo.jhp` and run `jihoop check demo.jhp`.
 
 For the quotient by a normal subgroup, G / ker f ≅ im f and the
 example ℤ/2ℤ ≅ (𝔽₂, +), see [Set truncation and quotients](quotients.md).
+For ring homomorphisms, ideals, localization and the spectrum of a ring,
+see [Algebraic geometry and schemes](geometry.md).
 
 ## Groups on a fixed carrier
 

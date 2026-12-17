@@ -26,6 +26,8 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
 - [Groups, rings and fields](algebra.md) covers group univalence, the
   fundamental groups of the circle, torus and sphere, and the field
   of two elements.
+- [Algebraic geometry and schemes](geometry.md) builds the Zariski
+  spectrum, local rings, the structure sheaf, affine charts and morphisms.
 - [Categories and the Yoneda lemma](yoneda.md) reconstructs a natural
   transformation from its value at the identity and proves that the
   Yoneda embedding is fully faithful.
@@ -71,6 +73,7 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
 | [sheets.jhp](../examples/sheets.jhp) | Transport in an indexed double cover |
 | [orientation.jhp](../examples/orientation.jhp) | Changing the sign of a winding number along a loop of groups |
 | [f2.jhp](../examples/f2.jhp) | Addition and multiplication in a checked field |
+| [scheme.jhp](../examples/scheme.jhp) | Gluing functions on the two charts of Spec(𝔽₂ × 𝔽₂) |
 | [yoneda.jhp](../examples/yoneda.jhp) | Reconstructing the states of two lamps for every wiring |
 | [monad.jhp](../examples/monad.jhp) | Combining lamp commands in order with the Writer monad |
 | [rose.jhp](../examples/rose.jhp) | Folding a list of child trees at each node |

@@ -102,6 +102,7 @@ esac
     assert cli("--version") == f"jihoop {VERSION}\n".encode()
     assert cli("doc", "language") == Path("docs/language.md").read_bytes()
     assert cli("doc", "math") == Path("docs/math.md").read_bytes()
+    assert cli("doc", "geometry") == Path("docs/geometry.md").read_bytes()
     assert cli("doc", "releases") == Path("docs/releases.md").read_bytes()
     assert cli("search", "Kleisli").startswith(b"jihoop doc monad ")
     # Resolve the newly installed library from outside the checkout.
@@ -111,6 +112,9 @@ esac
     cli("check", "--lib", "--offline", binary.parents[1] / "lib/result.jhp")
     (home / "yoneda.jhp").write_bytes(Path("examples/yoneda.jhp").read_bytes())
     assert cli("run", "--offline", "yoneda.jhp").startswith(b"identity    on   off\n")
+    (home / "scheme.jhp").write_bytes(Path("examples/scheme.jhp").read_bytes())
+    assert cli("run", "--offline", "scheme.jhp").endswith(b"(1,1)   {L, R}  (1,1)\n")
+    cli("check", "--offline", binary.parents[1] / "lib/math/geometry.jhp")
     cli("init", "hello")
     assert cli("run", "--offline", cwd=home / "hello") == b"Hello, jihoop!\n"
     cli("build", "--offline", "--target", "wasm32", cwd=home / "hello")

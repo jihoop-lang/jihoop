@@ -148,6 +148,7 @@ def matrix(tmp, opts):
         for library, program in (
             ("foundations/univalence", "cubical"), ("foundations/cubical", "kernel"),
             ("algebra/f2", "tactics"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
+            ("geometry", "scheme"),
             ("topology/torusgroup", "torusgroup"), ("topology", "topology"),
             ("topology/abelianization", "eightgroup"), ("foundations/settrunc", "settrunc"),
             ("algebra/quotgroup", "quotient"), ("topology/winding", "pathfields"),

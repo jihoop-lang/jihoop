@@ -252,6 +252,17 @@ out/jihoop run examples/torus.jhp
 out/jihoop run examples/f2.jhp
 ```
 
+The [algebraic geometry library](docs/geometry.md) builds spectra from
+commutative rings, localizes at their points and glues regular functions.
+It constructs [schemes](lib/math/geometry/scheme.jhp), open subschemes
+and morphisms. The [two-point example](examples/scheme.jhp) glues a
+section on Spec(𝔽₂ × 𝔽₂) and reads it back on each chart.
+
+```sh
+out/jihoop check lib/math/geometry.jhp
+out/jihoop run examples/scheme.jhp
+```
+
 The [category theory library](docs/yoneda.md) proves the
 [Yoneda lemma](lib/math/category/yoneda.jhp) for small categories and set-valued
 presheaves. Evaluating a natural transformation from Hom(−, a) to P at

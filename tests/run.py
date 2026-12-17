@@ -15,6 +15,7 @@ import cubical
 import docs
 import eightgroup
 import families
+import geometry
 import hit
 import inductive
 import kernel
@@ -85,6 +86,11 @@ CASES = [
     ("examples/f2.jhp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
     ("tests/algebra.jhp", [], 42, ""),
     ("tests/algebra.jhp", ["odd"], 2, ""),
+    ("examples/scheme.jhp", [], 0,
+     "Spec(F2 x F2)\na       D(a)    glue(L,R)\n(0,0)   {}      (0,0)\n"
+     "(1,0)   {L}     (1,0)\n(0,1)   {R}     (0,1)\n(1,1)   {L, R}  (1,1)\n"),
+    ("tests/scheme.jhp", [], 42, ""),
+    ("tests/scheme.jhp", ["right"], 2, ""),
     ("examples/yoneda.jhp", [], 0,
      "identity    on   off\nswap        off  on\nboth left   on   on\nboth right  off  off\n"),
     ("tests/yoneda.jhp", [], 42, ""),
@@ -138,6 +144,7 @@ FAILURES = {
     "tests/rose_bad.jhp": "nested parameter must occur as a whole field",
     "tests/eight_bad.jhp": "refl endpoints differ",
     "tests/algebra_bad.jhp": "refl endpoints differ (false != true)",
+    "tests/scheme_bad.jhp": "refl endpoints differ (false != true)",
     "tests/yoneda_bad.jhp": "refl endpoints differ",
     "tests/monad_bad.jhp": "refl endpoints differ",
     "tests/cubical_bad.jhp": "refl endpoints differ",
@@ -368,8 +375,8 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("math", 2), ("cubical", 3), ("tactics", 5), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("yoneda", 4), ("monad", 4), ("eight", 7), ("quotients", 8),
-                        ("nested", 4), ("inductive", 4)):
+                        ("algebra", 9), ("geometry", 8), ("yoneda", 4), ("monad", 4), ("eight", 7),
+                        ("quotients", 8), ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
         for code in proofs:
@@ -380,10 +387,17 @@ def documentation(tmp):
 
 def library_imports(tmp):
     # Every module must work without a previous include supplying its dependencies.
-    for path in sorted(Path("lib/math").rglob("*.jhp")):
+    modules = sorted(Path("lib/math").rglob("*.jhp"))
+    for path in modules:
         invoke(COMPILER, "check", path)
 
     source = tmp / "library.jhp"
+    # All subjects share one namespace. Import everything under the
+    # default work limit in both orders to catch collisions and missing dependencies.
+    for order in (modules, reversed(modules)):
+        source.write_text("".join(f'include "@std/{p.relative_to("lib")}"\n' for p in order))
+        invoke(COMPILER, "check", source)
+
     # Algebra does not pull in the circle. Abelianization needs the
     # figure eight and torus, leaving Sphere and Wedge free for clients.
     source.write_text('include "@std/math/algebra.jhp"\nhit Circle { base: Circle }\n'
@@ -486,6 +500,7 @@ if __name__ == "__main__":
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
+        geometry.run(root, COMPILER, invoke)
         yoneda.run(root, COMPILER, invoke)
         monad.run(root, COMPILER, invoke)
         torusgroup.run(root, COMPILER, invoke)

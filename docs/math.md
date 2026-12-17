@@ -21,11 +21,14 @@ theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 | [Foundations](../lib/math/foundations/) | `@std/math/foundations/cubical.jhp` | [Paths and univalence](cubical.md), [quotients](quotients.md) |
 | [Data](../lib/math/data/) | `@std/math/data/integer.jhp` | [Vectors](families.md), [lists](nested.md), [typed syntax](inductive.md) |
 | [Algebra](../lib/math/algebra/) | `@std/math/algebra/group.jhp` | [Groups, rings and fields](algebra.md), [quotient groups](quotients.md) |
+| [Algebraic geometry](../lib/math/geometry/) | `@std/math/geometry.jhp` | [Ideals, spectra and schemes](geometry.md) |
 | [Topology](../lib/math/topology/) | `@std/math/topology/winding.jhp` | [The circle and torus](hit.md), [the figure eight](eight.md) |
 | [Category theory](../lib/math/category/) | `@std/math/category/yoneda.jhp` | [Presheaves](yoneda.md), [monads](monad.md) |
 
 Use `@std/math/algebra.jhp` for the group, ring, field and quotient
-libraries together. Use `@std/math/topology.jhp` for fundamental groups
+libraries together. The collection `@std/math/commutative.jhp` supplies
+ring homomorphisms, ideals, quotient rings and localization. It is
+included by `@std/math/geometry.jhp`. Use `@std/math/topology.jhp` for fundamental groups
 and their computations. The collections `@std/math/hit.jhp`,
 `@std/math/families.jhp` and `@std/math/inductive.jhp` group examples
 by the type of inductive definition they use.

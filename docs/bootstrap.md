@@ -161,6 +161,13 @@ check of the main examples.
 negation, transport and loop parity with Python. [Torus tests](../tests/torusgroup.py)
 compare both coordinates of 169 walks with independent signed counts,
 using the torus proof directly and via the general product theorem.
+[Geometry tests](../tests/geometry.py) enumerate all 16 subsets of
+𝔽₂ × 𝔽₂ to find its primes and compare 98 computations of basic opens,
+fractions, chart pullbacks and arithmetic on glued sections.
+They repeat the enumeration for the dual numbers, which have just
+one prime, and check 36 computations of section arithmetic and residues.
+The [scheme client](../tests/scheme.jhp) also checks a quotient map,
+localization at zero divisors and an open subscheme on all three hosts.
 [Yoneda tests](../tests/yoneda.py) enumerate all 256 endomaps of the
 four functions on booleans. They compare the four natural ones and
 their composites with the results of the Yoneda equivalence.
@@ -218,7 +225,8 @@ modules. They cover univalence, the circle, torus, mutual and indexed
 families, group univalence, fundamental groups and products, the
 2-sphere, the free group on two generators, the figure eight as a
 pushout, its universal cover and abelianization, the two-element
-field, the Yoneda lemma and full faithfulness, Kleisli composition,
+field, [the two-point spectrum and its stalks](geometry.md#independent-check),
+the Yoneda lemma and full faithfulness, Kleisli composition,
 the Writer monad, set truncation,
 set quotients, the first isomorphism theorem for surjections, signed
 parity, nested recursion and inductive-inductive interpretation.
