@@ -263,6 +263,16 @@ out/jihoop check lib/math/geometry.jhp
 out/jihoop run examples/scheme.jhp
 ```
 
+The [derived self-intersection](docs/derived.md) computes the
+simplicial ring of a point intersected with itself over 𝔽₂[ε]/(ε²).
+Its ordinary truncation is Spec(𝔽₂) and its additive homotopy groups
+are isomorphic to 𝔽₂ in every degree.
+
+```sh
+out/jihoop check lib/math/derived.jhp
+out/jihoop run examples/derived.jhp
+```
+
 The [category theory library](docs/yoneda.md) proves the
 [Yoneda lemma](lib/math/category/yoneda.jhp) for small categories and set-valued
 presheaves. Evaluating a natural transformation from Hom(−, a) to P at

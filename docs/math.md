@@ -22,6 +22,7 @@ theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 | [Data](../lib/math/data/) | `@std/math/data/integer.jhp` | [Vectors](families.md), [lists](nested.md), [typed syntax](inductive.md) |
 | [Algebra](../lib/math/algebra/) | `@std/math/algebra/group.jhp` | [Groups, rings and fields](algebra.md), [quotient groups](quotients.md) |
 | [Algebraic geometry](../lib/math/geometry/) | `@std/math/geometry.jhp` | [Ideals, spectra and schemes](geometry.md) |
+| [Derived algebraic geometry](../lib/math/derived/) | `@std/math/derived.jhp` | [A derived self-intersection](derived.md) |
 | [Topology](../lib/math/topology/) | `@std/math/topology/winding.jhp` | [The circle and torus](hit.md), [the figure eight](eight.md) |
 | [Category theory](../lib/math/category/) | `@std/math/category/yoneda.jhp` | [Presheaves](yoneda.md), [monads](monad.md) |
 
@@ -43,3 +44,9 @@ include "@std/math/topology/loopparity.jhp"
 
 theorem oneTurnIsOdd : Path(Bool, fst(loopParity)(loop), true) { refl }
 ```
+
+The [total work limit](compiler.md#cubical-work-limits) includes imports.
+Each of `@std/math/geometry.jhp` and `@std/math/derived.jhp` fits the
+default limit on its own. If `proof.jhp` needs both full collections,
+run `jihoop check --cubical-total 32000000 proof.jhp` to give that
+invocation more room.

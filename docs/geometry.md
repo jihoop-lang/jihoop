@@ -331,6 +331,11 @@ back along the residue map Spec(𝔽₂) → Spec(𝔽₂[ε]/(ε²)) gives zero
 as checked by `infinitesimalResidue`. This explains why the structure
 sheaf records germ values in local rings even on a space with one point.
 
+The [derived self-intersection](derived.md) computes what happens
+when we intersect this point with itself over the dual numbers.
+Its ordinary truncation has one point, and its ring of functions
+has a nonzero homotopy group in every positive degree.
+
 ## Scope and checks
 
 The library uses points. It assumes neither a supply of prime ideals

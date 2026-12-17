@@ -8,6 +8,7 @@ import CheckHit
 import CheckFamilies
 import CheckAlgebra
 import CheckGeometry
+import CheckDerived
 import CheckYoneda
 import CheckMonad
 import CheckGroupPath

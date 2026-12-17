@@ -7,8 +7,8 @@ standalone modules.
 
 The [mathematics library](math/) groups definitions and proofs by
 [foundations](math/foundations/), [data](math/data/), [algebra](math/algebra/),
-[algebraic geometry](math/geometry/), [topology](math/topology/) and
-[category theory](math/category/).
+[algebraic geometry](math/geometry/), [derived algebraic geometry](math/derived/),
+[topology](math/topology/) and [category theory](math/category/).
 See [the module guide](../docs/math.md) or run `jihoop doc math`.
 
 Use relative paths between modules so the library also works when

@@ -159,6 +159,9 @@ def matrix(tmp, opts):
             sample = tmp / program
             invoke(*command, "build", *opts, f"tests/{program}.jhp", "-o", sample)
             invoke(*runner(host), sample, status=42)
+        # The executable samples three degrees. Check the complete
+        # all-degree resolution and sheaf proof with each host as well.
+        invoke(*command, "check", "--offline", "lib/math/derived.jhp")
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"
         for target in (host, *(t for t in TARGETS if t != host)):

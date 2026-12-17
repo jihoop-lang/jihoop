@@ -12,6 +12,7 @@ import tempfile
 import algebra
 import arithmetic
 import cubical
+import derived
 import docs
 import eightgroup
 import families
@@ -91,6 +92,7 @@ CASES = [
      "(1,0)   {L}     (1,0)\n(0,1)   {R}     (0,1)\n(1,1)   {L, R}  (1,1)\n"),
     ("tests/scheme.jhp", [], 42, ""),
     ("tests/scheme.jhp", ["right"], 2, ""),
+    ("examples/derived.jhp", [], 0, derived.OUTPUT),
     ("examples/yoneda.jhp", [], 0,
      "identity    on   off\nswap        off  on\nboth left   on   on\nboth right  off  off\n"),
     ("tests/yoneda.jhp", [], 42, ""),
@@ -375,7 +377,7 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("math", 2), ("cubical", 3), ("tactics", 5), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("geometry", 8), ("yoneda", 4), ("monad", 4), ("eight", 7),
+                        ("algebra", 9), ("geometry", 8), ("derived", 3), ("yoneda", 4), ("monad", 4), ("eight", 7),
                         ("quotients", 8), ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
@@ -386,17 +388,17 @@ def documentation(tmp):
 
 
 def library_imports(tmp):
-    # Every module must work without a previous include supplying its dependencies.
+    # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/math").rglob("*.jhp"))
     for path in modules:
         invoke(COMPILER, "check", path)
 
     source = tmp / "library.jhp"
-    # All subjects share one namespace. Import everything under the
-    # default work limit in both orders to catch collisions and missing dependencies.
+    # All subjects share one namespace. Give only the two whole-library
+    # checks extra total work to catch name collisions and order dependencies.
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'include "@std/{p.relative_to("lib")}"\n' for p in order))
-        invoke(COMPILER, "check", source)
+        invoke(COMPILER, "check", "--cubical-total", "32000000", source)
 
     # Algebra does not pull in the circle. Abelianization needs the
     # figure eight and torus, leaving Sphere and Wedge free for clients.
@@ -501,6 +503,7 @@ if __name__ == "__main__":
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
         geometry.run(root, COMPILER, invoke)
+        derived.run(root, COMPILER, invoke)
         yoneda.run(root, COMPILER, invoke)
         monad.run(root, COMPILER, invoke)
         torusgroup.run(root, COMPILER, invoke)

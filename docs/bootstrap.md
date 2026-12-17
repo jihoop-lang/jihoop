@@ -112,6 +112,10 @@ python3 -B tests/release.py out/release-0.6.0
 programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
+Each module under `lib/math/` is checked on its own with the default
+limits. Two additional checks load all modules together in opposite
+orders to catch name collisions and order dependencies. Only these
+two checks use `--cubical-total 32000000`.
 [Documentation tests](../tests/docs.py) compare terminal output with each
 Markdown file and check that missing pages never trigger downloads.
 Run `./site/build` and `python3 -B tests/install.py` to test the
@@ -166,6 +170,8 @@ using the torus proof directly and via the general product theorem.
 fractions, chart pullbacks and arithmetic on glued sections.
 They repeat the enumeration for the dual numbers, which have just
 one prime, and check 36 computations of section arithmetic and residues.
+The [derived self-intersection tests](../tests/derived.py) check
+96 face and degeneracy calculations and a class in degree 100.
 The [scheme client](../tests/scheme.jhp) also checks a quotient map,
 localization at zero divisors and an open subscheme on all three hosts.
 [Yoneda tests](../tests/yoneda.py) enumerate all 256 endomaps of the
@@ -226,6 +232,7 @@ families, group univalence, fundamental groups and products, the
 2-sphere, the free group on two generators, the figure eight as a
 pushout, its universal cover and abelianization, the two-element
 field, [the two-point spectrum and its stalks](geometry.md#independent-check),
+[the normalized bar complex](derived.md#checking-and-computation),
 the Yoneda lemma and full faithfulness, Kleisli composition,
 the Writer monad, set truncation,
 set quotients, the first isomorphism theorem for surjections, signed
