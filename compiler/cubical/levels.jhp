@@ -1,0 +1,163 @@
+// Type at level max(c, u+i, v+j, ...). The numeric floor c includes
+// every offset (parameters range over naturals). Each variable occurs
+// once, in increasing ID order. Ordinary term equality then suffices.
+// Only a K_UNIV can contain these K_LEVEL lists.
+fn level_entry(k: *Kernel, x: *Term, offset: i64, rest: *Term) -> *Term {
+    let t = k_node(k, K_LEVEL, x, rest, null)
+    t.n = offset
+    return t
+}
+
+fn level_sort(k: *Kernel, floor: i64, entries: *Term) -> *Term {
+    if entries == null { return universe(k, floor) }
+    let t = k_node(k, K_UNIV, entries, null, null)
+    t.n = floor
+    return t
+}
+
+fn small_sort(t: *Term) -> bool {
+    return t != null && t.kind == K_UNIV && t.n == 0 && t.a == null
+}
+
+// A variable with offset c already accounts for the constant c.
+fn show_floor(t: *Term) -> bool {
+    var p = t.a
+    while p != null {
+        if p.n == t.n { return false }
+        p = p.b
+    }
+    return true
+}
+
+fn merge_levels(k: *Kernel, a: *Term, b: *Term) -> *Term {
+    if a == null || a == b { return b }
+    if b == null { return a }
+    if b.a.n < a.a.n { return merge_levels(k, b, a) }
+    spend(k)
+    var offset = a.n
+    var tail = b
+    if a.a == b.a {
+        offset = higher(offset, b.n)
+        tail = b.b
+    }
+    let rest = merge_levels(k, a.b, tail)
+    if offset == a.n && rest == a.b { return a }
+    if a.a == b.a && offset == b.n && rest == b.b { return b }
+    return level_entry(k, a.a, offset, rest)
+}
+
+fn max_sort(k: *Kernel, a: *Term, b: *Term) -> *Term {
+    if a == b || (b.a == null && a.n >= b.n) { return a }
+    if a.a == null && b.n >= a.n { return b }
+    let floor = higher(a.n, b.n)
+    let entries = merge_levels(k, a.a, b.a)
+    if entries == a.a && floor == a.n { return a }
+    if entries == b.a && floor == b.n { return b }
+    return level_sort(k, floor, entries)
+}
+
+fn shift_entries(k: *Kernel, t: *Term, offset: i64) -> *Term {
+    if t == null { return null }
+    return level_entry(k, t.a, t.n + offset, shift_entries(k, t.b, offset))
+}
+
+fn shift_sort(k: *Kernel, t: *Term, offset: i64) -> *Term {
+    if offset == 0 { return t }
+    if offset > 0x7fffffffffffffff - t.n { error(k.site, "universe level overflow") }
+    return level_sort(k, t.n + offset, shift_entries(k, t.a, offset))
+}
+
+// k_sub has already established that x occurs. Copy only the prefix
+// before x and keep the sorted tail shared.
+fn remove_level(k: *Kernel, entry: *Term, x: *Term, offset: *i64) -> *Term {
+    if entry.a == x {
+        *offset = entry.n
+        return entry.b
+    }
+    return level_entry(k, entry.a, entry.n, remove_level(k, entry.b, x, offset))
+}
+
+// If x occurs as x+i, merge the shifted replacement with the remaining
+// entries just once. Retaining the old floor is valid since v+i >= i.
+fn substitute_level(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
+    var offset = 0
+    let rest = remove_level(k, t.a, x, &offset)
+    let arg = shift_sort(k, v, offset)
+    if rest == null && arg.n >= t.n { return arg }
+    return max_sort(k, level_sort(k, t.n, rest), arg)
+}
+
+// Level variables are fresh per declaration and never enter the
+// ordinary context. The checked term can only refer to them in sorts
+// or in the level arguments of an opaque head.
+struct UniverseParam {
+    name: *Token
+    sort: *Term
+    next: *UniverseParam
+}
+
+fn universe_params(c: *Compiler, s: *Syntax) -> *UniverseParam {
+    if s == null { return null }
+    let p = alloc(c.mem, size_of(UniverseParam)) as *UniverseParam
+    p.name = s.site
+    p.next = universe_params(c, s.next)
+    return p
+}
+
+fn bind_universes(k: *Kernel, p: *UniverseParam) -> *Term {
+    if p == null { return null }
+    let x = k_var(k, p.name, false)
+    p.sort = level_sort(k, 0, level_entry(k, x, 0, null))
+    return k_node(k, K_FIELD, p.sort, bind_universes(k, p.next), null)
+}
+
+fn check_level(q: *Logic, s: *Syntax) -> *Term {
+    let k = q.k
+    spend(k)
+    var sort: *Term = null
+    if s.a != null {
+        sort = check_level(q, s.a)
+        var it = s.a.next
+        while it != null {
+            sort = max_sort(k, sort, check_level(q, it))
+            it = it.next
+        }
+    } else if s.site.kind == TK_NUM {
+        sort = universe(k, s.site.number)
+    } else {
+        var p = q.universes
+        while p != null && !equal(s.site.text, p.name.text) { p = p.next }
+        if p == null { report(s.site, "unknown universe parameter ", s.site.text) }
+        sort = p.sort
+    }
+    if s.name == null { return sort }
+    return shift_sort(k, sort, s.name.number)
+}
+
+fn level_arguments(q: *Logic, p: *UniverseParam, s: *Syntax, explicit: bool) -> *Term {
+    if explicit && (p == null) != (s == null) { error(q.k.site, "wrong number of universe arguments") }
+    if p == null { return null }
+    var arg: *Term = null
+    var rest: *Syntax = null
+    if explicit {
+        arg = check_level(q, s)
+        rest = s.next
+    } else {
+        arg = universe(q.k, 0)
+    }
+    return k_node(q.k, K_FIELD, arg, level_arguments(q, p.next, rest, explicit), null)
+}
+
+// Recursive references are rejected before specialization. Consequently
+// none of the caller's level arguments contains a callee parameter.
+fn specialize_levels(k: *Kernel, t: *Term, params: *UniverseParam, args: *Term) -> *Term {
+    var result = t
+    var p = params
+    var a = args
+    while p != null {
+        result = k_sub(k, result, p.sort.a.a, a.a)
+        p = p.next
+        a = a.b
+    }
+    return result
+}

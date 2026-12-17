@@ -31,7 +31,8 @@ see [Algebraic geometry and schemes](geometry.md).
 
 ## Groups on a fixed carrier
 
-`Group(A)` packages operations and proofs on the type `A`. The group
+`Group(A)` packages operations and proofs on the type `A` at any
+[universe level](cubical.md#universe-parameters). The group
 argument selects the operation, so multiple structures can share a
 carrier. For the integers, `mul` is addition and `inverse` is negation.
 
@@ -59,23 +60,32 @@ additive monoid. [group.jhp](../lib/math/algebra/group.jhp) supplies constructor
 | `Group(A)` | An inverse function and its left and right laws |
 | `AbelianGroup(A)` | Commutativity |
 
-[sets.jhp](../lib/math/foundations/sets.jhp) defines `IsSet(A)` to mean any two paths with
-the same endpoints are equal. [intgroup.jhp](../lib/math/algebra/intgroup.jhp) proves
-this for signed integers by normalizing paths. Its `intInd` starts at
-zero and steps in both directions. Commutation with the two steps lets
-us prove associativity by showing each addition map is a translation.
+[monoid.jhp](../lib/math/algebra/monoid.jhp) supplies the first two
+layers and the projections `monoidSet`, `productAssoc`, `identityLeft`
+and `identityRight`. [sets.jhp](../lib/math/foundations/sets.jhp)
+defines `IsSet(A)` to mean any two paths with the same endpoints are
+equal. [intset.jhp](../lib/math/data/intset.jhp) proves this for signed
+integers by normalizing paths. [intInd](../lib/math/data/integer.jhp)
+starts at zero and steps in both directions. Commutation with the two
+steps lets [intgroup.jhp](../lib/math/algebra/intgroup.jhp) prove
+associativity by showing each addition map is a translation.
 
 ## Homomorphisms and isomorphisms
 
-`GroupHom(A, B, G, H)` pairs a function with a path witnessing
-preservation of multiplication for every pair of inputs. The proofs
+[GroupHom](../lib/math/algebra/grouphom.jhp) pairs a function with a path witnessing
+preservation of multiplication for every pair of inputs. This is an
+instance of [PreservesOp](../lib/math/algebra/operation.jhp). The
+proofs for composites and inverses also apply to both ring operations.
 `homUnit` and `homInverse` derive the other two laws by cancellation.
 `GroupIso(A, B, G, H)` contains homomorphisms in both directions and
 both round-trip laws. [makeGroupIso](../lib/math/algebra/hom.jhp) derives the inverse
 homomorphism law from the forward law and the two round trips.
 
-[groupcategory.jhp](../lib/math/category/groupcategory.jhp) uses `idHom`, `composeHom`
-and `homExt` to make a category from any small family of groups.
+[groupCategory](../lib/math/category/groupcategory.jhp) and
+[ringCategory](../lib/math/category/ringcategory.jhp) both use
+[structuredCategory](../lib/math/category/structured.jhp). The input
+specifies what a function must preserve, why preservation is a
+proposition and how it behaves under identity and composition.
 The [Yoneda example](yoneda.md#the-yoneda-embedding) applies this to
 the parity homomorphism from ℤ to the additive group of 𝔽₂.
 
@@ -258,6 +268,16 @@ included. `makeCommRing` uses commutativity of multiplication to derive
 right distributivity from the left law. Multiplying on either side
 gives an additive homomorphism, so the earlier results also prove that
 multiplication preserves zero and negation.
+
+[ringFromLaws](../lib/math/algebra/commlaws.jhp) builds a commutative
+ring from operations, a set proof, associativity, commutativity, left
+identities, left additive inverses and left distributivity. For
+[sections](../lib/math/geometry/sectionring.jhp) it derives the remaining
+laws and passes them to `ringFromEvidence`. [Localization](../lib/math/algebra/localization.jhp)
+already has the complete laws and uses `ringFromEvidence` directly.
+[RingHom](../lib/math/algebra/ringhom.jhp) allows different universes
+for its two carriers. Its additive part is a `GroupHom`, so `mapZero`
+and `mapNeg` follow from `homUnit` and `homInverse`.
 
 A [field](../lib/math/algebra/field.jhp) adds a proof that one differs from zero and
 a witness for the reciprocal of each nonzero element.

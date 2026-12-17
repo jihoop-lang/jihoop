@@ -165,12 +165,19 @@ them into an equivalence of types including the homomorphism proofs.
 when `R` is a proposition-valued equivalence relation. Fix `a` and
 consider the predicate `R(a, -)`. Symmetry and transitivity give maps in
 both directions between the propositions for any two related inputs.
-Univalence turns these maps into a path. The type of small propositions
-is a set in `Type1`, so the predicate descends to the quotient.
+Univalence turns these maps into a path. The type `Props` of small
+propositions is a set in `Type1`. The usual quotient recursor works
+with a target at any [universe level](cubical.md#universe-parameters),
+so `quotPredicate` applies `quotRec.{1}[A, Props]` to descend the
+predicate to the quotient.
 Transporting reflexivity along a path of classes now gives `R(a, b)`.
 
 ```jihoop
 include "@std/math/foundations/effective.jhp"
+
+theorem descendAtClass[A: Type](R: A -> A -> Type, P: A -> Props,
+    h: Respects.{1}(A, Props, R, P), a: A)
+    -> Path(Props, quotRec.{1}[A, Props](R, propsSet, P, h, classOf(A, R, a)), P(a)) { refl }
 
 theorem recoverRelation(A: Type, R: A -> A -> Type, E: EquivalenceRel(A, R),
     a: A, b: A, p: Path(Quotient(A, R), classOf(A, R, a), classOf(A, R, b))) -> R(a, b) {

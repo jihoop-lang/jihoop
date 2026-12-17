@@ -8,6 +8,7 @@ open import Agda.Primitive.Cubical
 open import Agda.Builtin.Cubical.Path using (_≡_; PathP)
 open import Agda.Builtin.Sigma
 open import Agda.Builtin.Bool
+open import Agda.Builtin.Unit renaming (⊤ to One; tt to star)
 open import CheckUa using (refl; transport; ua; uaLine; uaProject; flip; neg; twice)
 
 mutual
@@ -35,8 +36,11 @@ mutual
     appTm : (g : Ctx) (a : Ty g) (b : Ty (extend g a)) →
             Tm g (piTy g a b) → (u : Tm g a) → Tm g (substTy g a b u)
 
-data EnvUnit : Set where
-  startEnv : EnvUnit
+EnvUnit : Set
+EnvUnit = One
+
+startEnv : EnvUnit
+startEnv = star
 
 select : Set → Set → Bool → Set
 select A B true = A

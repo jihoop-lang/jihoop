@@ -147,7 +147,8 @@ def matrix(tmp, opts):
                 docs.local_manual(Path(folder), command[-1], invoke, runner(host))
         for library, program in (
             ("foundations/univalence", "cubical"), ("foundations/cubical", "kernel"),
-            ("algebra/f2", "tactics"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
+            ("foundations/sets", "levels"), ("algebra/f2", "tactics"), ("hit", "hit"),
+            ("families", "families"), ("algebra", "algebra"),
             ("geometry", "scheme"),
             ("topology/torusgroup", "torusgroup"), ("topology", "topology"),
             ("topology/abelianization", "eightgroup"), ("foundations/settrunc", "settrunc"),
@@ -162,6 +163,7 @@ def matrix(tmp, opts):
         # The executable samples three degrees. Check the complete
         # all-degree resolution and sheaf proof with each host as well.
         invoke(*command, "check", "--offline", "lib/math/derived.jhp")
+        invoke(*command, "check", "--offline", "tests/math.jhp")
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"
         for target in (host, *(t for t in TARGETS if t != host)):

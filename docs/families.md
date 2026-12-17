@@ -25,7 +25,7 @@ with `jihoop check demo.jhp`.
 ## Parameters and indices
 
 ```jihoop
-include "@std/math/data/integer.jhp"
+include "@std/math/data/nat.jhp"
 
 hit Vec(A: Type) : Nat -> Type {
     nil: Vec(A, zero)

@@ -50,6 +50,8 @@ by `bit(empty)` gives a type error. It is one binding short.
 ```jihoop
 include "@std/math/data/context.jhp"
 
+theorem emptyMeaning : Path(Type, Env(emptyCtx), One) { refl }
+
 theorem contextMeaning(g: Ctx, a: Ty(g))
     -> Path(Type, Env(extend(g, a)), Sigma(env: Env(g), El(a, env))) { refl }
 
@@ -61,6 +63,12 @@ theorem functionMeaning(g: Ctx, a: Ty(g), b: Ty(extend(g, a)), env: Env(g))
 terms of type `a` in context `g`. This is a small object language with
 booleans, dependent functions, weakening and explicit substitution.
 The three interpretations use the same simultaneous induction.
+
+The empty environment is the [unit type](../lib/math/foundations/unit.jhp).
+`EnvUnit` and `startEnv` are transparent aliases of `One` and `star`.
+A parameter-free `def` whose body directly names an inductive type or
+constructor can also name it in a return clause or pattern. Coverage
+counts the original and its alias as the same branch.
 
 | Return clause | Interpretation |
 | --- | --- |

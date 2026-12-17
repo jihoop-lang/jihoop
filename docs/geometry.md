@@ -186,8 +186,29 @@ is a unique possible germ value there. This lets
 [glueSections](../lib/math/geometry/gluing.jhp) construct a section
 without choosing a preferred index. `sheafEquiv` pairs `restrictCover`
 with gluing and proves both round trips using `glueRestricts` and
-`glueUnique`. [sectionRingLaws](../lib/math/geometry/sectionring.jhp)
-gives commutative ring laws on the possibly large type of sections.
+`glueUnique`.
+
+[openCategory](../lib/math/geometry/presheaf.jhp) has opens as objects
+and inclusions as arrows. `sectionPresheaf` uses the same restriction
+maps as the sheaf, so the [Yoneda lemma](yoneda.md) applies directly.
+
+```jihoop
+include "@std/math/geometry/presheaf.jhp"
+include "@std/math/category/yoneda.jhp"
+
+theorem sectionsAt(T: Space, H: Sheaf(T), U: Open(T))
+    -> Equiv(NatTrans.{1, 1, 1}(openCategory(T), representable(openCategory(T), U),
+        sectionPresheaf(T, H)), Section(T, H, U)) {
+    yoneda(openCategory(T), U, sectionPresheaf(T, H))
+}
+```
+
+For a sheaf of rings, [sectionRing](../lib/math/geometry/sectionring.jhp)
+gives a `CommRing` on every type of sections. `restrictRingHom` preserves
+the ring operations, and `sectionEvaluation` maps a section into a stalk.
+[ringPresheaf](../lib/math/geometry/ringpresheaf.jhp) packages the same
+restrictions into a functor from the opposite of `openCategory(T)` to
+`ringCategory.{1}`.
 
 ## Schemes and open subschemes
 
@@ -247,7 +268,11 @@ A [morphism](../lib/math/geometry/morphism.jhp) is continuous on points
 and pulls germs back by local ring homomorphisms preserving regular
 sections. `pullRingMap` and `pullRestrict` give compatibility with the
 ring operations and restriction. Identities and associativity hold as
-paths of whole morphisms. [Spec is contravariant](../lib/math/geometry/specfunctor.jhp).
+paths of whole morphisms. [schemeCategory](../lib/math/geometry/schemecategory.jhp)
+uses these laws. [specFunctor](../lib/math/geometry/specfunctor.jhp)
+sends a small ring to its affine scheme and reverses arrows.
+`globalSectionsFunctor` sends a scheme to its ring of global sections
+in `Type1`, also reversing arrows.
 
 ```jihoop
 include "@std/math/geometry.jhp"
@@ -258,15 +283,17 @@ def inducedSchemeMap[A: Type, B: Type](C: CommRing(A), D: CommRing(B), h: RingHo
 }
 
 theorem intoAffine[A: Type](C: CommRing(A), X: Scheme)
-    -> Equiv(SchemeMorphism(X, affineScheme(C)), Coordinates(C, fst(X))) {
+    -> Equiv(SchemeMorphism(X, affineScheme(C)),
+        RingHom(A, GlobalSections(X), C, globalRing(fst(X)))) {
     affineUniversal(C, fst(X))
 }
 ```
 
-[Coordinates](../lib/math/geometry/coordinates.jhp) are maps from `A`
-to the global sections of `X` preserving addition, multiplication and
-one at every point. [globalLaws and globalMap](../lib/math/geometry/global.jhp)
-convert between pointwise equations and equations of whole sections.
+[Coordinates](../lib/math/geometry/coordinates.jhp) is the type of ring
+homomorphisms on the right. `makeCoordinates` turns pointwise proofs
+into equations of whole sections. `evaluateAt` composes a homomorphism
+with evaluation at a point. [globalLaws and globalMap](../lib/math/geometry/global.jhp)
+extract and supply the proofs of the ring laws on global sections.
 The canonical ring map `globalElement(C)` sends `a` to `a/1`.
 [affineUniversal](../lib/math/geometry/affineuniversal.jhp) works for
 any locally ringed source. One direction pulls back the canonical

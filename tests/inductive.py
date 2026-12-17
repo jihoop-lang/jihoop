@@ -58,6 +58,12 @@ LIB_BAD = [
     ("def bad: Tm(emptyCtx,bitTy(emptyCtx)) {newest(emptyCtx,bitTy(emptyCtx))}", "type mismatch"),
     ("def bad: Tm(emptyCtx,bitTy(emptyCtx)) {idTm(bitTy(emptyCtx))}", "type mismatch"),
     ("def bad(g:Ctx,a:Ty(g),u:Tm(g,a))->El(a,startEnv) {evalTm(u,startEnv)}", "type mismatch"),
+    ("def bad(u:EnvUnit)->Bool {match u {startEnv=>true, star=>false}}", "duplicate pattern"),
+    ("def bad(u:One)->Bool {match u return {EnvUnit(_)=>Bool,One(_)=>Bool} {star=>true}}",
+     "duplicate motive"),
+    ("opaque hidden : One {star} def bad(u:One)->Bool {match u {hidden=>true}}", "unexpected constructor"),
+    ("hit Bit {on:Bit,off:Bit} def lit : Bit {on} def bad(b:Bit)->Bool {match b {lit=>true}}",
+     "non-exhaustive"),
     ("def bad(g:Ctx,a:Ty(g),b:Ty(g),u:Tm(g,a),env:Env(g))->El(b,env) {evalTm(u,env)}", "type mismatch"),
     ("def bad(g:Ctx)->Type {match g return {Ctx(_)=>Type, Ty(_,_) with(E)=>E->Type,"
      " Tm(_,_,_) with(E)=>E} {}}", "missing inductive index"),

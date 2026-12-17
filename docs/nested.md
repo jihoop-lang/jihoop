@@ -110,7 +110,7 @@ the function for an entire row. The inner induction iterates the
 previous row, starting at its value on one.
 
 ```jihoop
-include "@std/math/data/integer.jhp"
+include "@std/math/data/nat.jhp"
 
 def ack(m: Nat) -> Nat -> Nat {
     match m {

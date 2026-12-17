@@ -33,8 +33,9 @@ and run `jihoop check demo.jhp`.
 
 ## Arrows and restriction
 
-[Category(O)](../lib/math/category/category.jhp) describes a small category with objects
-of type `O`. The hom-types are sets. The object type can have higher
+[Category.{o, h}(O)](../lib/math/category/category.jhp) describes a category with
+`O` in `Type.{o}` and hom-sets in `Type.{h}`. Write `Category(O)` when
+both levels are zero. The object type can have higher
 paths, and there is no requirement that isomorphisms correspond to paths
 of objects. In the terminology of homotopy type theory this is a
 precategory.
@@ -43,13 +44,21 @@ For `f : x → y` and `g : y → z`, `compose(C, x, y, z, f, g)` means
 `g ∘ f`. The paths `idThen`, `thenId` and `catAssoc` express the category
 laws in that order of arguments. [Functor](../lib/math/category/functor.jhp) packages
 an object map, an arrow map and proofs that identities and composition
-are preserved.
+are preserved. `Functor.{a, u, b, v}` takes the two levels of the source,
+then those of the target. `FunctorOn` fixes the object map first.
 
-A [presheaf](../lib/math/category/presheaf.jhp) assigns a small set `sections(C, P, x)`
-to each object. An arrow `f : x → y` acts backwards by restriction.
+A [presheaf](../lib/math/category/presheaf.jhp) assigns a set `sections(C, P, x)`
+to each object. The third level in `Presheaf.{o, h, v}(C)` specifies the
+universe of those sets. An arrow `f : x → y` acts backwards by restriction.
 Writing this operation as `P(f)`, we have `P(g ∘ f) = P(f) ∘ P(g)`.
 For the representable presheaf `Y(a) = Hom(−, a)`, restriction takes
 `h : y → a` to `h ∘ f : x → a`.
+
+`setValued` presents a presheaf as a functor from `opCategory(C)` to
+`allSets`. `fromSetFunctor` recovers the pointwise laws by applying each
+path of functions to a section. `asTransformation` and `asNatTrans` do
+the same for natural transformations. The inverse laws in
+`presheafEquiv` and `natTransEquiv` all hold by computation.
 
 ```jihoop
 include "@std/math/category/yoneda.jhp"
@@ -127,10 +136,24 @@ postcomposition by `g`. The resulting equivalence `yonedaHom` and the
 functor `yonedaEmbedding` share this arrow map. `yonedaFullyFaithful`
 proves it has both inverse laws at every pair of objects.
 
-The type of all presheaves lives in `Type1`. To stay within small
-categories, `presheafCategory` takes a small family of presheaves as its
-objects and admits all natural transformations between them. The
-embedding uses the family indexed by `a ↦ Y(a)`.
+`presheafCategory` takes a family of presheaves and admits all natural
+transformations between them. `yonedaEmbedding` uses the family indexed
+by `a ↦ Y(a)`. The same action on arrows gives `yonedaFunctor` into
+`allPresheaves`, whose objects are the presheaves themselves. For a
+small category the latter has objects in `Type1` and arrows in `Type`.
+
+```jihoop
+include "@std/math/category/yoneda.jhp"
+
+theorem embedding[O: Type](C: Category(O))
+    -> FullyFaithful.{0, 0, 1, 0}[O, Presheaf(C)](C, allPresheaves(C), yonedaFunctor(C)) {
+    yonedaFunctorFullyFaithful(C)
+}
+```
+
+More generally, `yoneda(C, a, P)` takes a presheaf with values in the
+same universe as the hom-sets. See the [example for sections](geometry.md#from-basic-opens-to-a-sheaf)
+where all three levels are one.
 
 For example, take the [group category](../lib/math/category/groupcategory.jhp) on the
 integers and the additive group of the field of two elements. Signed

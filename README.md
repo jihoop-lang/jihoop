@@ -191,6 +191,9 @@ an experimental dependent type theory. The
 [cubical library](lib/math/foundations/cubical.jhp) defines `ua` using
 `Glue`. The [univalence proof](lib/math/foundations/univalence.jhp)
 checks both inverse laws between paths of types and equivalences.
+[Universe parameters](docs/cubical.md#universe-parameters) let one
+definition work at several levels. For example, the same `RingHom`
+describes maps between small rings and maps into a ring of sections.
 
 ```sh
 ./dev

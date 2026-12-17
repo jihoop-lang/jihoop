@@ -64,6 +64,13 @@ the value in the table. The first face sets t₁ to zero, inner faces
 identify adjacent variables and degeneracies insert a gap. Identity
 and composition hold for all operators.
 
+[SimplicialRing](../lib/math/derived/simplicial.jhp) fixes a family of
+carriers `X`. It stores a commutative ring in every degree and a
+`FunctorOn` from `simplexOpposite` to [ringCategory](../lib/math/category/ringcategory.jhp).
+Use `simplicialFunctor` to get the full functor. Its arrow map is `act`.
+`actId` and `actCompose` evaluate the two functor laws at an element.
+A `SimplicialHom` is a natural transformation of these functors.
+
 For example, write an element of B₂ as a + bt₂ + ct₁ + dt₁t₂.
 Its three faces are a + bt, a + (b+c)t and a + ct. The first two
 vanish precisely when a, b and c vanish. The last face then kills
@@ -155,6 +162,22 @@ constructs a simplicial commutative ring sheaf on the space Spec(𝔽₂).
 In each degree it uses the [locally constant sheaf](../lib/math/derived/sheaf.jhp)
 with stalk Bₙ. Every simplex operator acts by unital ring maps on
 sections and commutes with restriction.
+
+[simplicialSections](../lib/math/derived/sections.jhp) assembles those
+maps on each open into a `SimplicialRing.{1}`. Its elements are sections
+in `Type1`. The same definition at level zero describes the stalks.
+Restriction between opens gives a natural transformation, so it
+commutes with every face and degeneracy.
+
+```jihoop
+include "@std/math/derived/sections.jhp"
+
+def restrictDiagram(T: Space, W: SimplicialSheaf(T), U: Open(T), V: Open(T), v: SubOpen(T, V, U))
+    -> SimplicialHom.{1}[sectionFamily(T, W, U), sectionFamily(T, W, V)](
+        simplicialSections(T, W, U), simplicialSections(T, W, V)) {
+    simplicialRestriction(T, W, U, V, v)
+}
+```
 
 [Evaluation at the unique point](../lib/math/derived/structure.jhp)
 identifies the global sections in each degree with Bₙ, compatibly

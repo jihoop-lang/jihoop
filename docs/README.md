@@ -15,7 +15,8 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
   Git dependencies, `@std`, the lock file and offline builds.
 - [Mathematics library](math.md) groups the modules under `@std/math/`
   by subject and shows how to check proofs that use them.
-- [Cubical programs and proofs](cubical.md) covers dependent types, paths,
+- [Cubical programs and proofs](cubical.md) covers dependent types,
+  [universe parameters](cubical.md#universe-parameters), paths,
   equivalences, computational univalence and the boundary with native code.
 - [Proof tactics](tactics.md) introduces `by` blocks, subgoals, finite
   case analysis, induction and rewriting along paths.

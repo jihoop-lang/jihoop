@@ -37,16 +37,16 @@ fn exposed_type(k: *Kernel, pattern: *Term, actual: *Term, x: *Term) -> *Term {
 // An open match can itself be a type, for example Color(x) in the
 // double cover. Its result sort is known if every motive returns the
 // same universe after exactly the index binders and the value binder.
-fn motive_level(k: *Kernel, motives: *Term) -> i64 {
+fn motive_level(k: *Kernel, motives: *Term) -> *Term {
     var m = motives
     if m.kind == K_FOCUS { m = m.b }
-    var level = -1
+    var level: *Term = null
     while m != null {
         spend(k)
         let f = motive_binder(m.symbol.higher, m.a)
-        if f == null || f.a.kind != K_UNIV { return -1 }
-        if level != -1 && level != f.a.n { return -1 }
-        level = f.a.n
+        if f == null || f.a.kind != K_UNIV { return null }
+        if level != null && !k_same(k, level, f.a) { return null }
+        level = f.a
         m = m.b
     }
     return level
@@ -59,7 +59,7 @@ const LEVEL_SLOTS = 512
 struct LevelEntry {
     scope: i64
     term: *Term
-    level: i64
+    level: *Term
 }
 
 struct LevelBinder {
@@ -87,7 +87,10 @@ fn neutral_type(q: *Logic, t: *Term, scope: *LevelBinder) -> *Term {
             it = it.next
         }
     }
-    if t.kind == K_OPAQUE { return t.symbol.logic.checked.ty }
+    if t.kind == K_OPAQUE {
+        let d = t.symbol.logic
+        return specialize_levels(k, d.checked.ty, d.universes, t.a)
+    }
     if t.kind == K_AT { return k_sub(k, t.c.a, t.c.x, t.b) }
     if t.kind == K_COMP { return line_body(k, t.a, k.high) }
     if t.kind == K_HCOMP || t.kind == K_UBOX || t.kind == K_CAP { return t.a }
@@ -107,7 +110,7 @@ fn neutral_type(q: *Logic, t: *Term, scope: *LevelBinder) -> *Term {
 
 // Repeated subtypes of a Pi, Sigma or finite match can form a shared
 // graph. Drop unused inner binders before looking up an exact match.
-fn level_in(q: *Logic, t: *Term, scope: *LevelBinder) -> i64 {
+fn level_in(q: *Logic, t: *Term, scope: *LevelBinder) -> *Term {
     let k = q.k
     var env = scope
     while env.variable != null && !k_free(k, t, env.variable) { env = env.outer }
@@ -120,14 +123,14 @@ fn level_in(q: *Logic, t: *Term, scope: *LevelBinder) -> i64 {
     return level
 }
 
-fn compute_level(q: *Logic, t: *Term, scope: *LevelBinder) -> i64 {
+fn compute_level(q: *Logic, t: *Term, scope: *LevelBinder) -> *Term {
     spend(q.k)
-    if t.kind == K_DATA || t.kind == K_HIT { return 0 }
+    if t.kind == K_DATA || t.kind == K_HIT { return universe(q.k, 0) }
     if t.kind == K_ELIM { return motive_level(q.k, t.c) }
-    if t.kind == K_UNIV { return t.n + 1 }
+    if t.kind == K_UNIV { return shift_sort(q.k, t, 1) }
     if t.kind == K_PI || t.kind == K_SIGMA {
         let a = level_in(q, t.b, scope)
-        if a < 0 { return -1 }
+        if a == null { return null }
         var binder = zeroed(LevelBinder)
         q.k.level_serial += 1
         binder.id = q.k.level_serial
@@ -135,28 +138,28 @@ fn compute_level(q: *Logic, t: *Term, scope: *LevelBinder) -> i64 {
         binder.domain = t.b
         binder.outer = scope
         let b = level_in(q, t.a, &binder)
-        if b < 0 { return -1 }
-        return higher(a, b)
+        if b == null { return null }
+        return max_sort(q.k, a, b)
     }
     if t.kind == K_PATH { return level_in(q, t.a, scope) }
     if t.kind == K_GLUE { return level_in(q, k_proj(q.k, K_SND, t.c), scope) }
     if t.kind == K_CASE && t.c == null {
         var arm = t.b
-        var level = -1
+        var level: *Term = null
         while arm != null {
             let n = level_in(q, arm.a, scope)
-            if n < 0 || (level >= 0 && level != n) { return -1 }
+            if n == null || (level != null && !k_same(q.k, level, n)) { return null }
             level = n
             arm = arm.b
         }
         return level
     }
     let ty = neutral_type(q, t, scope)
-    if ty != null && ty.kind == K_UNIV { return ty.n }
-    return -1
+    if ty != null && ty.kind == K_UNIV { return ty }
+    return null
 }
 
-fn known_level(q: *Logic, t: *Term) -> i64 {
+fn known_level(q: *Logic, t: *Term) -> *Term {
     var root = zeroed(LevelBinder)
     q.k.level_serial += 1
     root.id = q.k.level_serial
@@ -196,54 +199,129 @@ fn hit_argument(k: *Kernel, param: *Term, pattern: *Term, actual: *Term) -> *Ter
     return null
 }
 
+// A path supplies both endpoints with their respective types. For a
+// type exposed structurally, recover its sort from the checked context.
+fn implicit_candidate(q: *Logic, param: *Term, pattern: *Term, actual: *Term) -> *Judgment {
+    if pattern.kind == K_PATH && actual.kind == K_PATH {
+        if pattern.b == param.x { return judgment(q.k, actual.b, k_sub(q.k, actual.a, actual.x, q.k.low)) }
+        if pattern.c == param.x { return judgment(q.k, actual.c, k_sub(q.k, actual.a, actual.x, q.k.high)) }
+    }
+    if param.b.kind != K_UNIV { return null }
+    let ty = exposed_type(q.k, pattern, actual, param.x)
+    if ty == null { return null }
+    let level = known_level(q, ty)
+    if level == null { return null }
+    return judgment(q.k, ty, level)
+}
+
 fn implicit_value(q: *Logic, param: *Term, pattern: *Term, actual: *Term) -> *Term {
     if pattern.kind == K_HIT {
         let candidate = hit_argument(q.k, param, pattern, actual)
         if candidate != null { return candidate }
     }
-    // The types of the endpoints are available directly from the path.
-    if pattern.kind == K_PATH && actual.kind == K_PATH &&
-        (pattern.b == param.x || pattern.c == param.x) {
-        var end = q.k.low
-        var value = actual.b
-        if pattern.b != param.x {
-            end = q.k.high
-            value = actual.c
-        }
-        let ty = k_sub(q.k, actual.a, actual.x, end)
-        if k_same(q.k, ty, param.b) { return value }
-        return null
+    let arg = implicit_candidate(q, param, pattern, actual)
+    if arg == null || !k_same(q.k, arg.ty, param.b) { return null }
+    return arg.val
+}
+
+// Explicit operands can synthesize a prefix of independent type
+// parameters (A: Type.{u}, B: Type.{v}, ...), one per level in order.
+fn level_prefix(k: *Kernel, d: *Definition, args: *Syntax) -> bool {
+    if d.universes == null { return false }
+    var p = d.universes
+    var arg = args
+    var ty = d.checked.ty
+    while p != null {
+        if arg == null || ty.kind != K_PI || !k_same(k, ty.b, p.sort) { return false }
+        p = p.next
+        arg = arg.next
+        ty = ty.a
     }
-    if param.b.kind != K_UNIV { return null }
-    let ty = exposed_type(q.k, pattern, actual, param.x)
-    if ty == null || known_level(q, ty) != param.b.n { return null }
-    return ty
+    return true
+}
+
+// An explicit type prefix can be synthesized before the remaining
+// arguments. Keep its values in c so each expression is checked once.
+fn explicit_prefix(q: *Logic, p: *UniverseParam, arg: *Syntax) -> *Term {
+    if p == null { return null }
+    let t = pure_type(q, arg)
+    return k_node(q.k, K_FIELD, t.ty, explicit_prefix(q, p.next, arg.next), t.val)
+}
+
+// Read a directly exposed sort, e.g. Type.{h} in the first field
+// O -> O -> Type.{h} of a category. Follow just one branch at each
+// binder. We never invert a successor or solve an equation in maxima.
+fn exposed_sort(k: *Kernel, sort: *Term, pattern: *Term, actual: *Term) -> *Term {
+    let x = sort.a.a
+    var left = pattern
+    var right = actual
+    while left.kind == right.kind && k_free(k, left, x) {
+        spend(k)
+        if left.kind == K_UNIV && k_same(k, left, sort) { return right }
+        if left.kind != K_PI && left.kind != K_SIGMA && left.kind != K_PATH { return null }
+        if left.kind != K_PATH && k_free(k, left.b, x) {
+            left = left.b
+            right = right.b
+        } else {
+            left = left.a
+            right = right.a
+        }
+    }
+    return null
+}
+
+// With omitted brackets, a level can come from the type of a hidden
+// argument or from the first ordinary domain itself. These are only
+// proposals. Check every candidate and the entire instantiated domain.
+fn inferred_levels(q: *Logic, p: *UniverseParam, ty: *Term, hidden: *Syntax,
+    pattern: *Term, actual: *Term) -> *Term {
+    var param = hidden
+    var f = ty
+    var level: *Term = null
+    while param != null {
+        if k_same(q.k, f.b, p.sort) {
+            let arg = implicit_candidate(q, f, pattern, actual)
+            if arg != null && arg.ty.kind == K_UNIV {
+                level = arg.ty
+                break
+            }
+        }
+        param = param.next
+        f = f.a
+    }
+    if level == null { level = exposed_sort(q.k, p.sort, pattern, actual) }
+    if level == null { return null }
+    var rest: *Term = null
+    if p.next != null {
+        rest = inferred_levels(q, p.next, ty, hidden, pattern, actual)
+        if rest == null { return null }
+    }
+    return k_node(q.k, K_FIELD, level, rest, null)
+}
+
+fn after_hidden(ty: *Term, params: *Syntax) -> *Term {
+    var result = ty
+    var it = params
+    while it != null {
+        result = result.a
+        it = it.next
+    }
+    return result
 }
 
 fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -> *Judgment {
     let k = q.k
     var f = fn_val
     var param = defn.hidden
-    var arg = s.c
-    if arg != null {
-        while param != null && arg != null {
-            let t = check_expr(q, arg, f.ty.b)
-            f = apply_checked(k, f, t.val)
-            param = param.next
-            arg = arg.next
-        }
-        if param != null || arg != null { error(s.site, "wrong number of explicit type arguments") }
-        return f
-    }
     if s.b == null { error(s.site, "missing argument for type inference") }
     let first = check_expr(q, s.b, null)
+    if s.a.a == null && defn.universes != null {
+        let formal = defn.checked.ty
+        let levels = inferred_levels(q, defn.universes, formal, param, after_hidden(formal, param).b, first.ty)
+        if levels != null { f = instantiate(k, defn, levels) }
+    }
     while param != null {
-        var signature = f.ty
-        var it = param
-        while it != null {
-            signature = signature.a
-            it = it.next
-        }
+        let signature = after_hidden(f.ty, param)
         let candidate = implicit_value(q, f.ty, signature.b, first.ty)
         if candidate == null {
             report(s.site, "cannot infer type argument, use brackets for ", param.name.text)
@@ -255,27 +333,22 @@ fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -
     return apply_checked(k, f, first.val)
 }
 
-fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
+fn apply_arguments(q: *Logic, head: *Judgment, args: *Syntax, infer: *Definition) -> *Judgment {
     let k = q.k
-    var defn: *Definition = null
-    if s.a.kind == S_NAME && assumption(q, s.site) == null {
-        let prim = check_primitive(q, s)
-        if prim != null { return prim }
-        let g = lookup(q.compiler, s.site.text)
-        if g != null { defn = g.logic }
+    var f = head
+    var arg = args
+    var types: *Term = null
+    if infer != null && level_prefix(k, infer, args) {
+        types = explicit_prefix(q, infer.universes, args)
+        f = instantiate(k, infer, types)
     }
-    var f = check_expr(q, s.a, null)
-    var arg = s.b
-    if defn != null && defn.hidden != null {
-        f = apply_implicit(q, s, defn, f)
-        if s.c == null { arg = arg.next }
-    } else if s.c != null {
-        error(s.site, "unexpected type arguments")
-    }
-    if s.b == null && (defn == null || defn.params != null) { error(s.site, "missing cubical argument") }
     while arg != null {
         let ty = f.ty
-        if ty.kind == K_PI {
+        if types != null {
+            require_same(k, arg.site, ty.b, types.a, "cubical argument type mismatch")
+            f = apply_checked(k, f, types.c)
+            types = types.b
+        } else if ty.kind == K_PI {
             let operand = check_expr(q, arg, ty.b)
             f = apply_checked(k, f, operand.val)
         } else if ty.kind == K_PATH {
@@ -287,6 +360,42 @@ fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
         arg = arg.next
     }
     return f
+}
+
+fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
+    var defn: *Definition = null
+    if s.a.kind == S_NAME && assumption(q, s.site) == null {
+        if s.a.a == null {
+            let prim = check_primitive(q, s)
+            if prim != null { return prim }
+        }
+        let g = lookup(q.compiler, s.site.text)
+        if g != null { defn = g.logic }
+    }
+    var f = check_expr(q, s.a, null)
+    var arg = s.b
+    var infer: *Definition = null
+    if s.a.a == null { infer = defn }
+    if defn != null && defn.hidden != null {
+        if s.c == null {
+            f = apply_implicit(q, s, defn, f)
+            arg = arg.next
+        } else {
+            var param = defn.hidden
+            var supplied = s.c
+            while param != null && supplied != null {
+                param = param.next
+                supplied = supplied.next
+            }
+            if param != null || supplied != null { error(s.site, "wrong number of explicit type arguments") }
+            f = apply_arguments(q, f, s.c, infer)
+        }
+        infer = null
+    } else if s.c != null {
+        error(s.site, "unexpected type arguments")
+    }
+    if s.b == null && (defn == null || defn.params != null) { error(s.site, "missing cubical argument") }
+    return apply_arguments(q, f, arg, infer)
 }
 
 // Align the ends of two telescopes. For (x: A) -> Bool -> A against
@@ -315,13 +424,14 @@ fn applied_head(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     let g = lookup(q.compiler, s.site.text)
     if g == null || g.logic == null || g.logic.hidden == null || k_same(q.k, f.ty, wanted) { return f }
     var param = g.logic.hidden
+    if s.a == null && g.logic.universes != null {
+        let formal = g.logic.checked.ty
+        let pattern = apply_conclusion(after_hidden(formal, param), wanted)
+        let levels = inferred_levels(q, g.logic.universes, formal, param, pattern, wanted)
+        if levels != null { f = instantiate(q.k, g.logic, levels) }
+    }
     while param != null {
-        var result = f.ty
-        var p = param
-        while p != null {
-            result = result.a
-            p = p.next
-        }
+        let result = after_hidden(f.ty, param)
         let partial = apply_conclusion(result, wanted)
         var arg = implicit_value(q, f.ty, partial, wanted)
         // A bare result parameter can itself stand for a function. Keep

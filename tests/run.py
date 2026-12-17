@@ -48,6 +48,8 @@ CASES = [
     ("tests/cubical.jhp", [], 42, ""),
     ("tests/kernel.jhp", [], 42, ""),
     ("tests/kernel.jhp", ["other"], 0, ""),
+    ("tests/levels.jhp", [], 42, ""),
+    ("tests/levels.jhp", ["other"], 0, ""),
     ("examples/tactics.jhp", [], 0, "red -> green -> amber -> red\n"),
     ("tests/tactics.jhp", [], 42, ""),
     ("tests/tactics.jhp", ["true"], 2, ""),
@@ -136,6 +138,7 @@ CASES = [
     ("tests/pointers.jhp", [], 42, ""),
 ]
 FAILURES = {
+    "tests/levels_bad.jhp": "universe argument 2 (Type.{v} != Type.{u})",
     "tests/missing.jhp": ":4:5: error: non-exhaustive match, missing None",
     "tests/recursive.jhp": "recursive value needs a pointer to Expr",
     "tests/duplicate.jhp": "duplicate field or parameter a",
@@ -376,8 +379,8 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
-    for name, count in (("math", 2), ("cubical", 3), ("tactics", 5), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("geometry", 8), ("derived", 3), ("yoneda", 4), ("monad", 4), ("eight", 7),
+    for name, count in (("math", 3), ("cubical", 4), ("tactics", 5), ("hit", 4), ("families", 4),
+                        ("algebra", 9), ("geometry", 9), ("derived", 4), ("yoneda", 5), ("monad", 4), ("eight", 7),
                         ("quotients", 8), ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
@@ -388,6 +391,7 @@ def documentation(tmp):
 
 
 def library_imports(tmp):
+    invoke(COMPILER, "check", "--offline", "tests/math.jhp")
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/math").rglob("*.jhp"))
     for path in modules:
@@ -399,6 +403,23 @@ def library_imports(tmp):
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'include "@std/{p.relative_to("lib")}"\n' for p in order))
         invoke(COMPILER, "check", "--cubical-total", "32000000", source)
+
+    # Writer, vectors and spaces need products, naturals and sets. Their
+    # clients can still supply their own group, integers and univalence.
+    source.write_text('include "@std/math/category/writer.jhp"\n'
+                      'include "@std/math/data/vector.jhp"\n'
+                      'include "@std/math/geometry/space.jhp"\n'
+                      'def Group : Type {Bool}\ndef Int : Type {Bool}\ndef univalence : Bool {true}\n'
+                      'theorem firstLog : Path(Type, Written(One, Bool, suc(zero)), Prod(One, Bool)) {refl}\n')
+    invoke(COMPILER, "check", "--offline", source)
+
+    # Ring diagrams use the group homomorphism laws without loading
+    # the isomorphism library or the proof of univalence.
+    source.write_text('include "@std/math/derived/simplicial.jhp"\n'
+                      'def GroupIso : Type {Bool}\ndef univalence : Bool {true}\n'
+                      'def underlying[A: Type](C: CommRing(A)) -> GroupHom(A, A, additive(fst(C)), '
+                      'additive(fst(C))) {addHom[A, A](C, C, idRingHom(C))}\n')
+    invoke(COMPILER, "check", "--offline", source)
 
     # Algebra does not pull in the circle. Abelianization needs the
     # figure eight and torus, leaving Sphere and Wedge free for clients.

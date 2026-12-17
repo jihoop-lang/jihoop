@@ -147,7 +147,15 @@ The WASI reader uses only those local files.
    functions can call any checked definitions. For an `opaque`
    declaration the checker first checks the body against its type,
    then gives later references a neutral value identified by the global
-   symbol. The normalizer can still use the type to reduce path endpoints.
+   symbol and its universe arguments. The normalizer can still use the
+   type to reduce path endpoints.
+   [Universe parameters](../compiler/cubical/levels.jhp) are fresh for
+   each declaration. A sort stores a numeric lower bound and one offset
+   per variable in increasing ID order. Taking a maximum merges lists,
+   keeping the larger offset for each variable. Substitution shifts and
+   merges the replacement so ordinary conversion compares canonical
+   forms. [Argument inference](../compiler/cubical/apply.jhp) checks
+   candidate levels against the instantiated signature.
    [Proof tactics](../compiler/cubical/tactic.jhp) elaborate a script into
    syntax, giving each branch of a split its own cursor. [Proof replay](../compiler/cubical/proof.jhp)
    starts from the original assumptions and checks the resulting syntax
@@ -159,7 +167,9 @@ The WASI reader uses only those local files.
    as soon as its set excludes the variable. A binder removes its ID
    from the body before the checker adds the other children. A shared,
    bounded table caches substitutions by the original term, variable
-   and replacement. Conversion reuses a binder when it is fresh on the other side. A bounded cache
+   and replacement. Repeated neutral applications and projections share
+   nodes when the operation and operands match exactly. Conversion reuses
+   a binder when it is fresh on the other side. A bounded cache
    records successful comparisons by exact term pairs. A collision only
    evicts an entry. On failure, the checker records the path to the first
    differing subterm during that comparison.

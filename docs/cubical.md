@@ -57,7 +57,7 @@ The definition in [cubical.jhp](../lib/math/foundations/cubical.jhp)
 is ordinary source.
 
 ```text
-def ua[A: Type, B: Type](e: Equiv(A, B)) -> Path(Type, A, B) {
+def ua.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A, B)) -> Path(Type.{u}, A, B) {
     path i => Glue(i, A, B, e)
 }
 ```
@@ -130,7 +130,8 @@ when `F: Bool -> Type`. For `d: Sigma(A: Type, A)` it can infer `fst(d)`
 from `snd(d)`. The inferred type must belong to the requested universe,
 and the complete instantiated argument type must match. Use explicit
 arguments, as in `ua[Bool, Bool](flip)`, when inference cannot recover
-them. Calls are curried, so `f(a, b)` and `f(a)(b)` agree.
+them. Once the levels and bracketed parameters are fixed, calls are
+curried, so `f(a, b)` and `f(a)(b)` agree.
 
 ```jihoop
 include "@std/math/foundations/cubical.jhp"
@@ -157,6 +158,45 @@ uses. This saves the cost of expanding a large proof at every call.
 Here the endpoint `i1` computes to `g` because `g` appears in the type
 of `pointwise`. At a variable dimension the body stays hidden. To let
 later computations use the body, declare the lemma with `theorem`.
+
+## Universe parameters
+
+Write `.{u}` after the name of a `def`, `theorem` or `opaque` declaration
+to check it once at an arbitrary universe level. Levels are natural
+numbers. `Type.{0}` is `Type`, and `Type.{u}` belongs to `Type.{u+1}`.
+There is no implicit lifting between universes.
+
+```jihoop
+def keep.{u}[A: Type.{u}](x: A) -> A { x }
+
+def maps.{u, v}(A: Type.{u}, B: Type.{v}) -> Type.{max(u, v)} { A -> B }
+
+theorem keepType : Path(Type, keep(Bool), keep.{1}[Type](Bool)) { refl }
+theorem mixedMaps : Path(Type1, maps(Bool, Type), Bool -> Type) { refl }
+```
+
+Use a number, a parameter or `max` of two or more levels, optionally
+followed by a numeric offset. For instance, `Type.{max(u, v)+1}` and
+`Type.{max(v+1, u+1)}` agree by computation. The types on both sides of
+`Glue` must be in the same universe. The domain and codomain of a
+function can have different levels.
+
+An explicit list such as `maps.{0, 1}` supplies all levels in order.
+When omitted, the checker can read them from an initial sequence of type
+arguments, one per level as in `maps`. With omitted brackets it can use
+the type of the first ordinary argument. For `keep(Bool)` this recovers
+`A = Type` and `u = 1`. It can also read a sort directly from a field,
+as in the hom-types of [a category](yoneda.md#arrows-and-restriction).
+The checker then verifies the entire argument type. The `apply` tactic
+can use the conclusion of a lemma and the goal in the same way.
+
+The checker does not solve equations involving `max`. If it cannot
+recover a full list, the levels default to zero. A bare name used as
+a value and calls from runtime code also use level zero by default.
+Specialize a name explicitly to pass a higher-level instance as a value
+or to apply it in stages, as in `maps.{1, 0}(Type)(Bool)`.
+Levels are separate from term arguments and are erased at runtime.
+[Inductive families](families.md) still have small fibers and end in `Type`.
 
 ## Dimensions and composition
 
@@ -218,11 +258,11 @@ translation of the construction, separate from the compiler code.
 
 ## What the proof establishes
 
-Run `out/jihoop check lib/math/foundations/univalence.jhp`. The theorem `univalence` checks
-the following statement for any two small types.
+Run `out/jihoop check lib/math/foundations/univalence.jhp`. The theorem
+`univalence` applies to any two types in the same universe.
 
 ```text
-theorem univalence(A: Type, B: Type) -> Equiv(Path(Type, A, B), Equiv(A, B))
+theorem univalence.{u}(A: Type.{u}, B: Type.{u}) -> Equiv(Path(Type.{u}, A, B), Equiv(A, B))
 ```
 
 [The proof](../lib/math/foundations/univalence.jhp) uses `pathToEquiv` as the forward map

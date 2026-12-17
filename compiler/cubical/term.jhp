@@ -48,6 +48,7 @@ const K_HCOMP = 43
 const K_FIXED_MOTIVE = 44
 const K_UBOX = 45
 const K_CAP = 46
+const K_LEVEL = 47
 
 // Exact sets of free variable IDs. Sparse 64-bit blocks in descending
 // order share tails across the graph. Closed terms use a null pointer.
@@ -79,8 +80,10 @@ struct Term {
 // executions, which would otherwise change the normalization budget.
 const EQUALITY_BITS = 12
 const EQUALITY_SLOTS = 1 << EQUALITY_BITS
-const SUBSTITUTION_BITS = 13
+const SUBSTITUTION_BITS = 14
 const SUBSTITUTION_SLOTS = 1 << SUBSTITUTION_BITS
+const SPINE_BITS = 13
+const SPINE_SLOTS = 1 << SPINE_BITS
 
 struct EqualPair {
     left: *Term
@@ -105,9 +108,11 @@ struct Kernel {
     serial: i64
     low: *Term
     high: *Term
+    small: *Term
     counts: CubicalCounters
     equal_pairs: *EqualPair
     substitutions: *Substitution
+    spines: **Term
     level_serial: i64
     levels: *LevelEntry
 }
@@ -193,6 +198,7 @@ fn new_kernel(mem: *Arena, site: *Token, limits: *CubicalOptions) -> *Kernel {
     k.limits = limits
     k.equal_pairs = alloc(mem, EQUALITY_SLOTS * size_of(EqualPair)) as *EqualPair
     k.substitutions = alloc(mem, SUBSTITUTION_SLOTS * size_of(Substitution)) as *Substitution
+    k.spines = alloc(mem, SPINE_SLOTS * size_of(*Term)) as **Term
     k.levels = alloc(mem, LEVEL_SLOTS * size_of(LevelEntry)) as *LevelEntry
     // The two shared endpoints are setup, outside any declaration.
     k.low = fresh_term(k, K_LOW)
@@ -213,8 +219,10 @@ fn k_var(k: *Kernel, name: *Token, dim: bool) -> *Term {
 }
 
 fn universe(k: *Kernel, level: i64) -> *Term {
+    if level == 0 && k.small != null { return k.small }
     let t = k_node(k, K_UNIV, null, null, null)
     t.n = level
+    if level == 0 { k.small = t }
     return t
 }
 
@@ -264,17 +272,31 @@ fn k_pair(k: *Kernel, a: *Term, b: *Term) -> *Term {
     return k_node(k, K_PAIR, a, b, null)
 }
 
+// Reuse exact neutral applications and projections. Repeating a chain
+// of projections otherwise gives even the same argument a new node ID,
+// defeating the substitution cache for large dependent structures.
+fn neutral_spine(k: *Kernel, tag: i64, head: *Term, arg: *Term) -> *Term {
+    var hash = head.node_id * 2654435761 + tag * 2246822519
+    if arg != null { hash += arg.node_id * 3266489917 }
+    let index = (hash >> (32 - SPINE_BITS)) & (SPINE_SLOTS - 1)
+    let prev = k.spines[index]
+    if prev != null && prev.kind == tag && prev.a == head && prev.b == arg { return prev }
+    let t = k_node(k, tag, head, arg, null)
+    k.spines[index] = t
+    return t
+}
+
 fn k_proj(k: *Kernel, tag: i64, p: *Term) -> *Term {
     if p.kind == K_PAIR {
         if tag == K_FST { return p.a }
         return p.b
     }
-    return k_node(k, tag, p, null, null)
+    return neutral_spine(k, tag, p, null)
 }
 
 fn k_app(k: *Kernel, f: *Term, arg: *Term) -> *Term {
     if f.kind == K_LAM { return k_sub(k, f.a, f.x, arg) }
-    return k_node(k, K_APP, f, arg, null)
+    return neutral_spine(k, K_APP, f, arg)
 }
 
 fn k_lambda(k: *Kernel, x: *Term, body: *Term) -> *Term {
@@ -390,7 +412,9 @@ fn compare_terms(k: *Kernel, left: *Term, right: *Term, d: *Difference) -> bool 
         }
         b = k_sub(k, b, r.x, v)
     }
-    if !compare_terms(k, a, b, d) { return different_child(k, d, l, 1) }
+    if l.kind == K_UNIV {
+        if !k_same(k, a, b) { return different(d, l, r) }
+    } else if !compare_terms(k, a, b, d) { return different_child(k, d, l, 1) }
     if !domain && !compare_terms(k, l.b, r.b, d) { return different_child(k, d, l, 2) }
     if !compare_terms(k, l.c, r.c, d) { return different_child(k, d, l, 3) }
     // Record success only after checking all children and the binder body.
@@ -423,6 +447,7 @@ fn k_sub(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
 
 fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     spend(k)
+    if t.kind == K_UNIV { return substitute_level(k, t, x, v) }
     var binder = t.x
     var a = t.a
     if binder != x {

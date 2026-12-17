@@ -53,6 +53,74 @@ opaque bigFamily(b: Bool) -> Type1 { Type }
         invoke(compiler, "check", "--cubical-budget", "1000", src)
 
 
+def polymorphism(src, compiler, invoke):
+    # Compare substitution in a symbolic maximum with a numerical oracle.
+    # This permutes, merges and shifts parameters before specializing them.
+    lines = [
+        "def level.{a,b,c} : Type.{max(a+2,b+1,c,4)+1} { Type.{max(4,c,b+1,a+2)} }",
+        "def joined.{u,v} : Type.{max(v+3,u+2,4)+1} { level.{v+1,max(u,v)+1,u} }",
+    ]
+    for u in range(7):
+        for v in range(7):
+            result = max((v + 1) + 2, max(u, v) + 1 + 1, u, 4)
+            lines.append(f"theorem t{u}{v} : Path(Type{result + 1}, joined.{{{u},{v}}}, Type{result}) {{refl}}")
+    src.write_text("\n".join(lines))
+    invoke(compiler, "check", src)
+
+    prelude = """def keep.{u}[A:Type.{u}](x:A) -> A {x}
+opaque mark.{u} : Bool {true}
+def plain : Bool {false}
+"""
+    for code, message in [
+        # Check all declarations at arbitrary levels, even if never used.
+        ("def bad.{u} : Type.{u} {Bool}", "type mismatch"),
+        ("def bad.{u,v}(A:Type.{u}) -> Type.{v} {A}", "type mismatch"),
+        ("def bad.{u} : Type.{u} {Type.{u}}", "type mismatch"),
+        ("def bad : Type {keep.{0}(Bool)}", "cannot infer type argument"),
+        ("def bad : Type {keep.{0}[Type](Bool)}", "type mismatch"),
+        ("def same.{u}(A:Type.{u},B:Type.{u}) -> Type.{u} {B} def bad : Type {same(Bool,Type)}",
+         "type mismatch"),
+        ("def same.{u}[A:Type.{u},B:Type.{u}](x:A) -> A {x} def bad : Bool {same[Bool,Type](true)}",
+         "type mismatch"),
+        ("def pair.{u,v}[A:Type.{u}](p:Sigma(B:A -> Type.{v}, A)) -> A {snd(p)} "
+         "def bad(p:Sigma(B:Bool -> Type1, Type)) -> Bool {pair(p)}", "argument type mismatch"),
+        ("def bar.{u,v}[A:Type.{u}](p:A -> Type.{max(u,v)}) -> A -> Type.{max(u,v)} {p} "
+         "def bad(p:Bool -> Type1) -> Bool -> Type1 {bar(p)}", "argument type mismatch"),
+        ("def bad.{u}(A:Type.{u},x:A) -> A {keep.{0}(x)}", "cannot infer type argument"),
+        ("def bad.{u,v}(A:Type.{u},x:A) -> A {keep.{v}(x)}", "cannot infer type argument"),
+        ("def bad.{u,v}(A:Type.{u},x:A) -> A by {apply keep.{v}; exact x}", "cannot infer from goal"),
+        ("def bad.{u,v}(A:Type.{u},B:Type.{v},e:Equiv(A,B)) -> Type.{v} {Glue(i1,A,B,e)}",
+         "Glue endpoints must be in the same universe"),
+        ("theorem bad : Path(Bool,mark.{0},mark.{1}) {refl}", "refl endpoints differ"),
+        ("theorem bad.{u,v} : Path(Bool,mark.{u},mark.{v}) {refl}", "refl endpoints differ"),
+        ("theorem bad.{u} : Path(Bool,mark.{max(u,1)},mark.{u}) {refl}", "refl endpoints differ"),
+        ("def bad : Bool {keep.{0,0}(true)}", "wrong number of universe arguments"),
+        ("def two.{u,v} : Bool {true} def bad : Bool {two.{0}}", "wrong number of universe arguments"),
+        ("def bad : Bool {plain.{0}}", "wrong number of universe arguments"),
+        ("def bad : Type {Bool.{0}}", "unexpected universe arguments"),
+        ("def bad : Type {Type.{0,1}}", "Type takes one universe level"),
+        ("def bad.{u,u} : Bool {true}", "duplicate universe parameter"),
+        ("def bad.{" + ",".join(f"u{i}" for i in range(129)) + "} : Bool {true}",
+         "too many universe arguments"),
+        ("def bad : Type.{" + "max(0," * 129 + "0" + ")" * 129 + "} {Bool}",
+         "universe expression too deep"),
+        ("def bad.{_} : Bool {true}", "expected a universe parameter name"),
+        ("def bad(x:Bool) -> Bool {x.{0}}", "local name cannot take universe arguments"),
+        ("def bad(x:Bool) -> Type.{x} {Bool}", "unknown universe parameter x"),
+        ("def bad : Type.{u} {Bool}", "unknown universe parameter u"),
+        ("def bad : Type.{max(0)} {Bool}", "max requires at least two"),
+        ("def bad : Type.{-1} {Bool}", "expected a nonnegative universe level"),
+        ("def bad : Type.{9223372036854775807} {Bool}", "universe level overflow"),
+        ("def up.{u} : Type.{u+1} {Type.{u}} def bad : Type {up.{9223372036854775807}}",
+         "universe level overflow"),
+        ("def bad.{u} : Bool {bad.{u+1}}", "recursive cubical declaration"),
+        ("hit Bad : Type.{1} {}", "family must end in Type"),
+        ("hit X : Type.{0} {} def bad : Type {X.{0}}", "unexpected universe arguments"),
+    ]:
+        src.write_text(prelude + code)
+        invoke(compiler, "check", src, status=1, error=message)
+
+
 def diagnostics(src, compiler, invoke):
     cases = [
         ("theorem t(x: Bool) -> Path(Bool, if x {true} else {false}, if x {false} else {true}) {refl}",
@@ -206,7 +274,7 @@ def conversions(tmp, compiler, invoke):
     for tiny in (False, True):
         if tiny:
             for file, constants in [
-                ("term", {"EQUALITY_BITS": 0, "SUBSTITUTION_BITS": 0}),
+                ("term", {"EQUALITY_BITS": 0, "SUBSTITUTION_BITS": 0, "SPINE_BITS": 0}),
                 ("apply", {"LEVEL_SLOTS": 1}),
             ]:
                 original = root / f"cubical/{file}.jhp"
@@ -221,6 +289,8 @@ def conversions(tmp, compiler, invoke):
         invoke(compiler, "build", main, "-o", checker)
         invoke(checker, output="32400 pairs\n36864 pairs\n36864 pairs\n")
         invoke(checker, "check", "tests/kernel.jhp")
+        invoke(checker, "check", "tests/levels.jhp")
+        invoke(checker, "check", "tests/levels_bad.jhp", status=1, error="universe argument 2")
         invoke(checker, "check", "tests/kernel_bad.jhp", status=1, error="branch Second (true != false)")
 
 
@@ -269,8 +339,9 @@ def run(tmp, compiler, invoke):
     budgets(src, compiler, invoke)
     commands(tmp, compiler, invoke)
     levels(src, compiler, invoke)
+    polymorphism(src, compiler, invoke)
     diagnostics(src, compiler, invoke)
     universe_boxes(src, compiler, invoke)
     conversions(tmp, compiler, invoke)
     replay(tmp, src, compiler, invoke)
-    print("Cubical budgets, implicit types, conversion diagnostics, universe boxes and proof replay passed")
+    print("Cubical budgets, implicit types, universe parameters, conversion diagnostics, universe boxes and proof replay passed")
