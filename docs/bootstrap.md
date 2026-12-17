@@ -48,13 +48,13 @@ or the provenance of the starting executable.
 Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, driver and bootstrap files at
-[a2c72f2](https://github.com/jihoop-lang/jihoop/commit/a2c72f26753fb19bf0c693cc0d703df2191699ce).
-That commit contains the 0.4.1 compiler source and the two 0.4.0 jihoop
+[f535af2](https://github.com/jihoop-lang/jihoop/commit/f535af2c2ce652f2cacc66fe5eada7b888cbb569).
+That commit contains the 0.5.0 compiler source and the two 0.4.1 jihoop
 seeds. The verifier runs the previous release's host seed in a temporary
 directory and compares stages 2 and 3. Stage 2 then builds both Linux
 compilers with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.4.1 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.5.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -65,14 +65,14 @@ Set `JIHOO` to supply an existing compiler with its standard library.
 
 ## Reproducing the release
 
-The [0.4.1 compilers](https://github.com/jihoop-lang/jihoop/releases/tag/v0.4.1)
+The [0.5.0 compilers](https://github.com/jihoop-lang/jihoop/releases/tag/v0.5.0)
 use `-O3` with the baseline instruction set for each target. To reproduce
 the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.4.1
+cd out/release-0.5.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -99,7 +99,7 @@ with a fresh build and checks for embedded library sources.
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.4.1
+python3 -B tests/release.py out/release-0.5.0
 ```
 
 ## Tests
