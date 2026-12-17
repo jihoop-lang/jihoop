@@ -19,12 +19,6 @@ decompresses the bundled host compiler and uses it to compile
 [main.jhp](../compiler/main.jhp). The driver publishes the result at
 `out/jihoop`. This path needs only the contents of this repository.
 
-The 0.3.0 seed can read `.jhp` files but only selects target-specific
-siblings for `.jp` includes. On AArch64 the first build places
-`platform.aarch64.jhp` at `lib/platform.jhp` in a temporary copy of the
-sources. Later stages select the [target files](targets.md#source-selection-and-validation)
-directly from the checkout.
-
 ## Reproducing the compiler
 
 ```sh
@@ -54,16 +48,17 @@ or the provenance of the starting executable.
 Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, driver and bootstrap files at
-[20fb405](https://github.com/jihoop-lang/jihoop/commit/20fb4059467ae0eaf8fc321667f46ea917c16d9f).
-That commit contains the 0.3.0 compiler source and the two 0.2.0 jihoop
+[1273cfe](https://github.com/jihoop-lang/jihoop/commit/1273cfefea5f424a40622d73090f5942c010fd59).
+That commit contains the 0.4.0 compiler source and the two 0.3.0 jihoop
 seeds. The verifier runs the previous release's host seed in a temporary
 directory and compares stages 2 and 3. Stage 2 then builds both Linux
 compilers with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.3.0 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.4.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
-the pinned commit. For an extracted release archive, use `./dev bootstrap`
-to check the local build without Git history.
+the pinned commit. The pinned [first build](https://github.com/jihoop-lang/jihoop/blob/1273cfefea5f424a40622d73090f5942c010fd59/bootstrap/stage1)
+selects the AArch64 platform file explicitly because the 0.3.0 seed
+only recognized target-specific siblings with the old `.jp` extension.
 
 The optional [historical adapter](../bootstrap/from-jihoo) is available
 separately as `./dev bootstrap --from-jihoo` on x86-64 Linux. It uses
@@ -72,22 +67,41 @@ Set `JIHOO` to supply an existing compiler with its standard library.
 
 ## Reproducing the release
 
-The [0.3.0 distributions](https://github.com/jihoop-lang/jihoop/releases/tag/v0.3.0)
-use `-O3` with the baseline instruction set for each target. The Linux
-compilers in `bin/` match the uncompressed bootstrap seeds. To reproduce
-the downloads from a Git checkout at the release tag, run the
+The [0.4.0 compilers](https://github.com/jihoop-lang/jihoop/releases/tag/v0.4.0)
+use `-O3` with the baseline instruction set for each target. To reproduce
+the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.3.0
+cd out/release-0.4.0
 sha256sum -c SHA256SUMS
 ```
 
-The script packages the committed files at `HEAD`. It verifies the
-native binaries against the seeds, normalizes archive order, timestamps,
-permissions and ownership, and writes the checksums alongside the three
-distributions, two compressed seeds and standalone WASI module.
+The script builds from the committed inputs at `HEAD` in a temporary
+directory. Each Linux compiler must match its decompressed seed byte for
+byte. Publish only these four files.
+
+| File | Contents |
+| --- | --- |
+| `jihoop-x86_64-linux.gz` | One gzip-compressed x86-64 executable |
+| `jihoop-aarch64-linux.gz` | One gzip-compressed AArch64 executable |
+| `jihoop.wasm` | One WASI Preview 1 command module |
+| `SHA256SUMS` | SHA-256 digests of the three downloads |
+
+Keep the [standard library](packages.md#standard-library), examples and
+manual in the repository. The compiler reads library files from disk.
+GitHub provides the source links for the tag automatically.
+
+To [check a release directory](../tests/release.py) before publishing
+or after downloading all four files, run these commands from the checkout
+root. The test verifies the file list and checksums, compares each compiler
+with a fresh build and checks for embedded library sources.
+
+```sh
+./dev
+python3 -B tests/release.py out/release-0.4.0
+```
 
 ## Tests
 
