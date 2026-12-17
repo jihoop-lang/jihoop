@@ -1,4 +1,4 @@
-# jihoop 0.4.1
+# jihoop 0.5.0
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -15,13 +15,9 @@ An ordinary build works offline with a shell, gzip and standard Linux
 utilities. The Linux compiler and its native output run without a C
 toolchain, libc or LLVM.
 
-Version 0.4.1 fixes pipeline type inference, shows the offending line on
-errors and adds `jihoop check --lib` for ordinary libraries. See the
-[release notes](docs/releases.md).
-
-Version 0.4.0 added [projects and packages](#projects-and-packages), including
-local dependencies, pinned Git revisions and offline builds. Source files
-now use **`.jhp`**. Existing `.jp` dependencies still work.
+Version 0.5.0 adds multiple type parameters, [Result](lib/result.jhp) and
+record fields in compile-time calculations. See the [release notes](docs/releases.md).
+Source files use **`.jhp`**. Existing `.jp` dependencies still work.
 
 ## Get the compiler
 
@@ -130,6 +126,11 @@ fn main(argc: i64) {
 constant `42`. The two runtime calls to `value_or` use separate
 instances for `i64` and `*u8`. In [the choice example](examples/choice.jhp),
 one `score` function runs at both stages.
+
+Run `out/jihoop run examples/result.jhp` to try a [fallible pipeline](examples/result.jhp).
+It parses a digit, divides 84 by the result and describes the quotient.
+An invalid digit and a zero divisor each carry their own error through
+the remaining calls.
 
 ## Projects and packages
 
@@ -338,7 +339,7 @@ See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 This is an experimental compiler. Memory management is explicit, pointers
 are unchecked, and the language has no garbage collector or ownership
-checker. Templates support one type parameter and one named compile-time
+checker. Templates support multiple type parameters and one named compile-time
 callback. There is no implicit closure allocation, general type inference
 across functions, external linker or C FFI. The syntax and ABI may change.
 

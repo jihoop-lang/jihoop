@@ -206,9 +206,29 @@ The compiler evaluates `const` initializers and explicit `comptime`
 expressions. Use parentheses or a block to include a whole calculation.
 The example computes `base` as 40 and then reads `argc` at runtime.
 
-Evaluation uses the same lowered instructions as native code. Local
-bindings inside the calculation, loops, recursive calls and matches are
-available. The expression cannot read its enclosing function's runtime
+Local bindings inside the calculation, loops, recursive calls and matches
+are available. You can read and write fields of local records, including
+nested records. The following calculation returns a record by value.
+
+```jihoop
+include "@std/io.jhp"
+
+struct Pair(A, B) { first: A, second: B }
+
+const DATA = comptime {
+    var p = zeroed(Pair(i64, u8))
+    p.first = 40
+    p.second = 2
+    p
+}
+
+fn main() {
+    print_int(DATA.first + DATA.second as i64)
+    println("")
+}
+```
+
+The expression cannot read its enclosing function's runtime
 locals. System calls, string addresses and memory operations through
 pointers are unavailable. The result must contain no pointer types.
 Each evaluation has a budget of one million units for instructions,
@@ -232,19 +252,50 @@ fn main() {
 ```
 
 The declaration `type Option(T) = None | Some(T)` defines a family of sum
-types. Records also accept one type parameter. `Some(21)` gives
+types. Records and sums can have several type parameters. Type applications
+supply them in order, as in `Pair(i64, u8)`. `Some(21)` gives
 `Option(i64)`. A payload-free constructor may use an expected type, as
 in `let x: Option(i64) = None`, or a qualifier such as `Option(i64).None`.
 
-A generic function can take a leading `comptime T: type`. The compiler
-infers `T` from ordinary arguments or accepts an explicit first type
-argument, for example `value_or(i64, None, 0)`. It checks the body for
-each concrete instance used. An unused template's body is not type-checked.
+A generic function can start with several parameters such as
+`comptime T: type, comptime U: type`. You can supply a leading prefix of
+the type arguments explicitly. For example, `map(i64, Some(21), double)`
+leaves the output type to inference. The compiler uses ordinary arguments
+in order, then the signature of the final named callback. An expected
+result type can fill remaining gaps. A bare `null` gives no type information.
+Type-checking the body happens once for each concrete instance used.
 
-The last parameter may be a named function, such as
-`comptime f: fn(T) -> T` in [map](../lib/option.jhp). Pass a concrete
-function with the matching signature. The compiler specializes by type
-and function identity, and emits a direct call. Callbacks carry no
-runtime environment. This version of `map` preserves the element type.
-The [callback tests](../tests/callback.jhp) also pass a two-argument
-function and forward a callback through another function.
+The last parameter may be a named function. In [map](../lib/option.jhp)
+the parameter `comptime f: fn(T) -> U` can change the element type. Pass a
+concrete function with the matching signature. The compiler specializes
+by all type arguments and function identity, and emits a direct call.
+Callbacks carry no runtime environment. The [callback tests](../tests/callback.jhp)
+also pass a two-argument function and forward a callback through another
+function.
+
+## Returning a value or an error
+
+[Result](../lib/result.jhp) defines `type Result(T, E) = Ok(T) | Err(E)`.
+An annotation on a variable, argument or function result can supply both
+types. In isolation, `Ok(42)` leaves the error type unknown. Use a
+qualified constructor such as `Result(i64, u8).Ok(42)` in that case.
+
+```jihoop
+include "@std/io.jhp"
+include "@std/result.jhp"
+
+fn even(n: i64) -> bool { n % 2 == 0 }
+
+fn main() {
+    let value: Result(i64, *u8) = Ok(42)
+    let parity = value |> map_ok(even)
+    if result_or(parity, false) { println("42") }
+}
+```
+
+Here `parity` has type `Result(bool, *u8)`. The callback runs only on a
+success. Use `map_err` to transform an error, or `and_then` to call another
+function that can fail with the same error type. Use `is_ok` and `is_err`
+for a boolean test. `result_or` takes an eagerly evaluated fallback.
+The [division example](../examples/result.jhp) handles both paths with
+a match.

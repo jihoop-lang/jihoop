@@ -420,10 +420,47 @@ def pressure_program(path, seed=71, cases=12):
     return "".join(f"{v}\n" for v in output)
 
 
+def record_program(path):
+    # Copy a packed record at every byte offset within a word. Include
+    # widths on both sides of the one- and two-word ABI boundaries.
+    widths = (1, 2, 3, 4, 7, 8, 9, 15, 16, 17)
+    src = [f'include "{Path("lib/io.jhp").resolve()}"',
+           'struct Frame(P, T) { prefix: P, data: T, tail: u8 }']
+    for n in sorted(set(range(1, 9)) | set(widths)):
+        fields = ", ".join(f"b{i}: u8" for i in range(n))
+        src.append(f"struct Bytes{n} {{ {fields} }}")
+    main = ["fn main(argc: i64) {"]
+    output = []
+    for offset in range(1, 9):
+        for n in widths:
+            func = f"test_{offset}_{n}"
+            src.extend([f"fn {func}(seed: i64) -> i64 {{",
+                        f"    var frame = zeroed(Frame(Bytes{offset}, Bytes{n}))",
+                        f"    frame.prefix.b{offset - 1} = 123",
+                        "    frame.tail = 231",
+                        f"    var data = zeroed(Bytes{n})"])
+            for i in range(n):
+                src.append(f"    data.b{i} = (seed + {i * 31}) as u8")
+            src.extend(["    frame.data = data", "    let saved = frame.data",
+                        "    frame.data.b0 = 0", "    data.b0 = 0",
+                        f"    var h = frame.prefix.b{offset - 1} as i64"])
+            value = 123
+            for i in range(n):
+                src.append(f"    h = h * 257 + saved.b{i} as i64")
+                value = arithmetic.signed(value * 257 + (1 + i * 31) % 256)
+            src.extend(["    h * 257 + frame.tail as i64", "}"])
+            for expr in (f"comptime {func}(1)", f"{func}(argc)"):
+                main.append(f'    print_int({expr}); println("")')
+                output.append(arithmetic.signed(value * 257 + 231))
+    path.write_text("\n".join(src + main + ["}"]))
+    return "".join(f"{n}\n" for n in output)
+
+
 def generated(tmp, large):
     """Share the same arithmetic oracles across all hosts and targets."""
     programs = {
         "arithmetic": arithmetic.program,
+        "record-layouts": record_program,
         "euclid": arithmetic.gcd_program,
         "divisions": arithmetic.division_program,
         "vectors": vector_program,

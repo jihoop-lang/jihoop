@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.5.0
+
+- [Multiple type parameters](language.md#types-and-functions-as-compile-time-arguments)
+  work in functions, records and sums. Existing single-parameter code
+  continues to work. `emit-core` shows all inferred type arguments.
+- [Option.map](../lib/option.jhp) accepts a callback that changes the
+  element type. The new [Result library](language.md#returning-a-value-or-an-error)
+  includes operations for chaining successes and transforming errors.
+- [Compile-time execution](language.md#compile-time-execution) supports
+  reading and updating record fields. Pointer dereferences, system calls
+  and pointer-containing results remain unavailable.
+
 ## 0.4.1
 
 - A pipeline and the corresponding direct call now use the same context

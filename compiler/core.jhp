@@ -33,6 +33,10 @@ const OP_GE: i64 = 28
 const OP_BOTH: i64 = 29
 const OP_EITHER: i64 = 30
 const OP_HOST: i64 = 31
+// Direct record fields have a byte offset in a known frame, never a
+// program-supplied address. Lower partial words after constant evaluation.
+const OP_EXTRACT: i64 = 32
+const OP_INSERT: i64 = 33
 
 fn instruction(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
     let ins = alloc(c.mem, size_of(Ins)) as *Ins
@@ -94,11 +98,14 @@ const VAL: i64 = 0
 const LOCAL: i64 = 1
 const INDIRECT: i64 = 2
 const FITS_BYTE: i64 = 3
+const FIELD: i64 = 4
 
 struct Value {
     ty: *Ty
     pos: i64
     mode: i64
+    offset: i64
+    span: i64
 }
 
 fn value(c: *Compiler, ty: *Ty, pos: i64) -> *Value {
@@ -114,12 +121,27 @@ fn literal(c: *Compiler, n: i64) -> *Value {
     return v
 }
 
+fn transfer_field(c: *Compiler, v: *Value, slot: i64, write: bool) {
+    let at_byte = v.pos * 8 + v.offset
+    if (at_byte & 7) == 0 && (v.ty.size & 7) == 0 {
+        if write { copy_slots(c, at_byte / 8, slot, words(v.ty)) }
+        else { copy_slots(c, slot, at_byte / 8, words(v.ty)) }
+    } else {
+        var k = OP_EXTRACT
+        if write { k = OP_INSERT }
+        emit(c, k, slot, at_byte, v.ty.size)
+        c.body.partial_fields = true
+    }
+}
+
 // Snapshot a place before evaluating another expression that can mutate it.
 fn freeze(c: *Compiler, v: *Value) -> *Value {
     if v.mode == VAL || v.mode == FITS_BYTE { return v }
     let dst = slots(c, words(v.ty))
     if v.mode == INDIRECT {
         emit(c, OP_LOAD, dst, v.pos, v.ty.size);
+    } else if v.mode == FIELD {
+        transfer_field(c, v, dst, false)
     } else {
         copy_slots(c, dst, v.pos, words(v.ty))
     }
@@ -136,6 +158,12 @@ fn deref(c: *Compiler, v: *Value, t: *Token) -> *Value {
 
 fn address(c: *Compiler, v: *Value, t: *Token) -> i64 {
     if v.mode == INDIRECT { return v.pos }
+    if v.mode == FIELD {
+        let base = slots(c, 1)
+        emit(c, OP_ADDR, base, v.pos, v.span)
+        if v.offset == 0 { return base }
+        return binary(c, OP_ADD, base, immediate(c, v.offset))
+    }
     if v.mode != LOCAL { error(t, "expected a writable place") }
     let dst = slots(c, 1)
     emit(c, OP_ADDR, dst, v.pos, words(v.ty))
@@ -153,11 +181,13 @@ fn require_type(t: *Token, ty: *Ty, v: *Value) {
 }
 
 fn store_value(c: *Compiler, t: *Token, dst: *Value, v: *Value) {
-    if dst.mode != INDIRECT && dst.mode != LOCAL { error(t, "assignment needs a writable place") }
+    if dst.mode != INDIRECT && dst.mode != LOCAL && dst.mode != FIELD { error(t, "assignment needs a writable place") }
     require_type(t, dst.ty, v)
     let src = freeze(c, v)
     if dst.mode == INDIRECT {
         emit(c, OP_STORE, src.pos, dst.pos, dst.ty.size);
+    } else if dst.mode == FIELD {
+        transfer_field(c, dst, src.pos, true)
     } else {
         copy_slots(c, dst.pos, src.pos, words(dst.ty))
     }
@@ -267,11 +297,41 @@ fn combine(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
     return value(c, ty, dst)
 }
 
+// Backends already implement exact-size loads and stores. Restrict the
+// addressable range to the words touched by each partial field access.
+fn lower_fields(c: *Compiler, body: *Body) {
+    let saved = c.body
+    let prev = c.prev
+    c.body = body
+    var i = body.first
+    body.first = null
+    body.last = null
+    while i != null {
+        let next = i.next
+        i.next = null
+        if i.kind == OP_EXTRACT || i.kind == OP_INSERT {
+            c.prev = i.token
+            let offset = i.x & 7
+            let base = slots(c, 1)
+            emit(c, OP_ADDR, base, i.x / 8, (offset + i.y + 7) / 8)
+            i.x = base
+            if offset != 0 { i.x = binary(c, OP_ADD, base, immediate(c, offset)) }
+            if i.kind == OP_EXTRACT { i.kind = OP_LOAD } else { i.kind = OP_STORE }
+        }
+        add_ins(c, i)
+        i = next
+    }
+    body.partial_fields = false
+    c.body = saved
+    c.prev = prev
+}
+
 // Only calls remaining after constant evaluation keep a function alive.
 fn reach(c: *Compiler) {
     var work = c.entry
     work.live = true
     while work != null {
+        if work.code.partial_fields { lower_fields(c, work.code) }
         var i = work.code.first
         work = work.pending
         while i != null {
@@ -319,11 +379,15 @@ fn opcode(k: i64) -> *u8 {
 
 fn dump_name(f: *Function) {
     print(f.name.text)
-    if f.argument != null || f.bound != null {
+    if f.type_args != null || f.bound != null {
         print("[")
-        if f.argument != null { print(f.argument.name) }
+        var a = f.type_args
+        while a != null {
+            print(a.ty.name)
+            if a.next != null || f.bound != null { print(", ") }
+            a = a.next
+        }
         if f.bound != null {
-            if f.argument != null { print(", ") }
             print(f.bound.name.text)
         }
         print("]")

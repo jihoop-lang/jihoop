@@ -57,6 +57,7 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
 | [choice.jhp](../examples/choice.jhp) | One function evaluated at two stages |
 | [fibonacci.jhp](../examples/fibonacci.jhp) | Recursion in a constant initializer |
 | [option.jhp](../examples/option.jhp) | Typed pipelines and compile-time callbacks |
+| [result.jhp](../examples/result.jhp) | Chaining fallible functions with different result types |
 | [univalence.jhp](../examples/univalence.jhp) | Transport between two different runtime representations |
 | [tactics.jhp](../examples/tactics.jhp) | Proving that a traffic light returns to its starting color after three ticks |
 | [circle.jhp](../examples/circle.jhp) | A double cover that exchanges two values on each turn |

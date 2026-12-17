@@ -1,7 +1,7 @@
-// A template has one compile-time type parameter. Nominal type instances
-// are interned so recursive pointers and repeated calls share one identity.
+// Type and function instances are interned by the ordered vector of
+// arguments. Distinct formal parameters may have the same concrete type.
 fn is_template(f: *Function) -> bool {
-    return f.formal != null || f.callback != null
+    return f.params != null || f.callback != null
 }
 
 fn register_func(c: *Compiler, f: *Function) {
@@ -9,99 +9,217 @@ fn register_func(c: *Compiler, f: *Function) {
     c.last_func = f
 }
 
-fn applied(c: *Compiler, family: *Ty, arg: *Ty) -> *Ty {
+fn bound_type(bindings: *TypeBinding, name: *u8) -> *Ty {
+    var a = bindings
+    while a != null {
+        if equal(a.param.name, name) { return a.ty }
+        a = a.next
+    }
+    return null
+}
+
+fn type_parameters(c: *Compiler, function: bool) -> *TypeBinding {
+    var head: *TypeBinding = null
+    var link = &head
+    while !spelled(c.tok, ")") {
+        if function {
+            let t = c.tok
+            if !spelled(t, "comptime") || t.next.kind != TK_NAME ||
+                !spelled(t.next.next, ":") || !spelled(t.next.next.next, "type") { break }
+            take(c)
+        }
+        let name = identifier(c)
+        if bound_type(head, name.text) != null { report(name, "duplicate type parameter ", name.text) }
+        if eat(c, ":") { expect(c, "type") }
+        let a = alloc(c.mem, size_of(TypeBinding)) as *TypeBinding
+        a.param = new_ty(c, name.text, TY_PARAM, 0)
+        a.ty = a.param
+        *link = a
+        link = &a.next
+        separator(c, ")")
+    }
+    if !function && head == null { error(c.tok, "expected a type parameter") }
+    return head
+}
+
+fn fresh_args(c: *Compiler, params: *TypeBinding) -> *TypeBinding {
+    var p = params
+    var head: *TypeBinding = null
+    var link = &head
+    while p != null {
+        let a = alloc(c.mem, size_of(TypeBinding)) as *TypeBinding
+        a.param = p.param
+        *link = a
+        link = &a.next
+        p = p.next
+    }
+    return head
+}
+
+fn same_args(left: *TypeBinding, right: *TypeBinding) -> bool {
+    var a = left
+    var b = right
+    while a != null && b != null {
+        if a.ty != b.ty { return false }
+        a = a.next
+        b = b.next
+    }
+    return a == null && b == null
+}
+
+fn applied(c: *Compiler, family: *Ty, args: *TypeBinding) -> *Ty {
     var it = family.instances
     while it != null {
-        if it.argument == arg { return it }
+        if same_args(it.type_args, args) { return it }
         it = it.sibling
     }
-    let suffix = join(c.mem, arg.name, ")")
-    let name = join(c.mem, family.name, join(c.mem, "(", suffix))
-    let ty = new_ty(c, name, family.kind, 0)
+    let name = buffer(c.mem)
+    append(name, family.name, length(family.name))
+    push(name, '(' as i64)
+    var a = args
+    while a != null {
+        if a.ty == null { report(c.prev, "missing type argument ", a.param.name) }
+        append(name, a.ty.name, length(a.ty.name))
+        if name.len > 0x100000 { error(c.prev, "expanded type name exceeds 1 MiB") }
+        if a.next != null { append(name, ", ", 2) }
+        a = a.next
+    }
+    push(name, ')' as i64)
+    push(name, 0)
+    let ty = new_ty(c, name.data, family.kind, 0)
     ty.family = family
-    ty.argument = arg
+    ty.type_args = args
     ty.sibling = family.instances
     family.instances = ty
     return ty
 }
 
 fn type_application(c: *Compiler, site: *Token, family: *Ty) -> *Ty {
-    c.type_depth = c.type_depth + 1
+    c.type_depth += 1
     if c.type_depth > 64 { error(site, "type argument nesting too deep") }
     expect(c, "(")
-    let arg = type_ref(c)
-    expect(c, ")")
-    c.type_depth = c.type_depth - 1
-    return applied(c, family, arg)
+    let args = fresh_args(c, family.params)
+    var a = args
+    while !eat(c, ")") {
+        if a == null { report(c.tok, "too many type arguments for ", family.name) }
+        a.ty = type_ref(c)
+        a = a.next
+        separator(c, ")")
+    }
+    if a != null { report(site, "too few type arguments for ", family.name) }
+    c.type_depth -= 1
+    return applied(c, family, args)
 }
 
 fn concrete_type(c: *Compiler) -> *Ty {
-    var site = c.tok
+    let site = c.tok
     let ty = type_ref(c)
     layout(c, ty, site, 0)
     return ty
 }
 
-fn substitute(c: *Compiler, ty: *Ty, param: *Ty, arg: *Ty) -> *Ty {
-    if ty == param { return arg }
-    if ty.kind == TY_PTR { return pointer(c, substitute(c, ty.base, param, arg)) }
+// A null result means that this part of a signature still depends on
+// unresolved parameters. Never intern an incomplete type application.
+fn substitute(c: *Compiler, ty: *Ty, args: *TypeBinding) -> *Ty {
+    if args == null { return ty }
+    if ty.kind == TY_PARAM {
+        var a = args
+        while a != null {
+            if ty == a.param { return a.ty }
+            a = a.next
+        }
+        return ty
+    }
+    if ty.kind == TY_PTR {
+        let base = substitute(c, ty.base, args)
+        if base == null { return null }
+        return pointer(c, base)
+    }
     if ty.family != null {
-        return applied(c, ty.family, substitute(c, ty.argument, param, arg))
+        let concrete = fresh_args(c, ty.family.params)
+        var p = ty.type_args
+        var a = concrete
+        while p != null {
+            a.ty = substitute(c, p.ty, args)
+            if a.ty == null { return null }
+            a = a.next
+            p = p.next
+        }
+        return applied(c, ty.family, concrete)
     }
     return ty
 }
 
-fn specialize_fields(c: *Compiler, first: *Field, param: *Ty, arg: *Ty) -> *Field {
+fn specialize_fields(c: *Compiler, first: *Field, args: *TypeBinding) -> *Field {
     var src = first
     var head: *Field = null
-    var last: *Field = null
+    var link = &head
     while src != null {
         let f = alloc(c.mem, size_of(Field)) as *Field
         f.name = src.name
         f.index = src.index
-        if src.ty != null { f.ty = substitute(c, src.ty, param, arg) }
-        if src.payload != null { f.payload = specialize_fields(c, src.payload, param, arg) }
-        if last == null { head = f } else { last.next = f }
-        last = f
+        if src.ty != null { f.ty = substitute(c, src.ty, args) }
+        if src.payload != null { f.payload = specialize_fields(c, src.payload, args) }
+        *link = f
+        link = &f.next
         src = src.next
     }
     return head
 }
 
-// Infer from an ordinary argument, then check every operand against the
-// instantiated signature. A null pointer alone never fixes the type.
-fn infer(pattern: *Ty, got: *Ty, formal: *Ty) -> *Ty {
-    if got.kind == TY_NULL || got.kind == TY_UNIT || got.kind == TY_NEVER { return null }
-    if pattern == formal { return got }
-    if pattern.kind == TY_PTR && got.kind == TY_PTR {
-        return infer(pattern.base, got.base, formal)
+// Collect evidence in argument order. The final concrete signature checks
+// every occurrence, including repeated parameters and integer literals.
+fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
+    if args == null || got == null || got.kind == TY_NULL || got.kind == TY_UNIT || got.kind == TY_NEVER { return }
+    if pattern.kind == TY_PARAM {
+        var a = args
+        while a != null {
+            if a.param == pattern {
+                if a.ty == null { a.ty = got }
+                return
+            }
+            a = a.next
+        }
+    } else if pattern.kind == TY_PTR && got.kind == TY_PTR {
+        infer(args, pattern.base, got.base)
+    } else if pattern.family != null && pattern.family == got.family {
+        var p = pattern.type_args
+        var q = got.type_args
+        while p != null {
+            infer(args, p.ty, q.ty)
+            p = p.next
+            q = q.next
+        }
     }
-    if pattern.family != null && pattern.family == got.family {
-        return infer(pattern.argument, got.argument, formal)
-    }
-    return null
 }
 
 fn explicit_type(c: *Compiler) -> bool {
     var t = c.tok
     while spelled(t, "*") { t = t.next }
-    if t.kind != TK_NAME { return false }
+    if t.kind != TK_NAME || lookup_local(c, t.text) != null { return false }
     let g = lookup(c, t.text)
     if g == null || g.ty == null || g.variant != null || g.init != null {
-        if c.formal == null || !equal(t.text, c.formal.name) { return false }
+        if bound_type(c.bindings, t.text) == null { return false }
     }
-    t = t.next
-    if spelled(t, "(") {
-        var depth = 1
-        t = t.next
-        while depth > 0 {
-            if t.kind == TK_EOF { return false }
-            if spelled(t, "(") { depth = depth + 1 }
-            if spelled(t, ")") { depth = depth - 1 }
-            t = t.next
-        }
+    if spelled(t.next, "(") {
+        if t.next.close == null { return false }
+        t = t.next.close
     }
-    return spelled(t, ",") || spelled(t, ")")
+    let after = t.next
+    return spelled(after, ",") || spelled(after, ")") ||
+        (!spelled(after, ".") && after.line != t.line)
+}
+
+// A function may receive a leading prefix of explicit types. Infer the
+// remaining arguments from values and a concrete callback signature.
+fn read_types(c: *Compiler, args: *TypeBinding) {
+    var a = args
+    while a != null && explicit_type(c) {
+        a.ty = concrete_type(c)
+        a = a.next
+        separator(c, ")")
+    }
+    if args != null && a == null && explicit_type(c) { error(c.tok, "too many explicit type arguments") }
 }
 
 // A constant can call a later function, which can in turn name a constant.
@@ -118,8 +236,7 @@ fn resolve(c: *Compiler, f: *Function, g: *Global) {
     var tok = c.tok
     var prev = c.prev
     var body = c.body
-    var formal = c.formal
-    var actual = c.actual
+    let bindings = c.bindings
     var depth = c.depth
     var expected = c.expected
     var active = c.active
@@ -127,14 +244,12 @@ fn resolve(c: *Compiler, f: *Function, g: *Global) {
     c.depth = 0
     c.expected = null
     if f != null {
-        c.formal = f.formal
-        c.actual = f.argument
+        c.bindings = f.type_args
         f.lowering = true
         lower_function(c, f)
         f.lowering = false
     } else {
-        c.formal = null
-        c.actual = null
+        c.bindings = null
         g.evaluating = true
         lower_constant(c, g.definition)
         g.evaluating = false
@@ -144,8 +259,7 @@ fn resolve(c: *Compiler, f: *Function, g: *Global) {
     c.tok = tok
     c.prev = prev
     c.body = body
-    c.formal = formal
-    c.actual = actual
+    c.bindings = bindings
     c.depth = depth
     c.instance_depth = c.instance_depth - 1
 }
@@ -168,42 +282,56 @@ fn function_named(c: *Compiler, name: *Token) -> *Function {
     return g.func
 }
 
-fn check_callback(c: *Compiler, proto: *Function, arg: *Ty, target: *Function, site: *Token) {
-    let signature = proto.callback
+fn infer_callback(args: *TypeBinding, signature: *Function, target: *Function, site: *Token) {
     if signature == null { return }
     if target == null { report(site, "missing comptime function ", signature.name.text) }
     var p = signature.args
     var q = target.args
     while p != null && q != null {
-        let wanted = substitute(c, p.ty, proto.formal, arg)
-        if wanted != q.ty { bad_type(site, wanted, q.ty) }
+        infer(args, p.ty, q.ty)
         p = p.next
         q = q.next
     }
     if p != null || q != null { error(site, "wrong number of callback parameters") }
-    let result = substitute(c, signature.result, proto.formal, arg)
+    infer(args, signature.result, target.result)
+}
+
+fn check_callback(c: *Compiler, signature: *Function, args: *TypeBinding, target: *Function, site: *Token) {
+    if signature == null { return }
+    var p = signature.args
+    var q = target.args
+    while p != null {
+        let wanted = substitute(c, p.ty, args)
+        if wanted != q.ty { bad_type(site, wanted, q.ty) }
+        p = p.next
+        q = q.next
+    }
+    let result = substitute(c, signature.result, args)
     if result != target.result { bad_type(site, result, target.result) }
 }
 
-fn instance(c: *Compiler, proto: *Function, arg: *Ty, target: *Function, site: *Token) -> *Function {
-    if arg == null && proto.formal != null { report(site, "cannot infer type argument for ", proto.name.text) }
+fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, target: *Function, site: *Token) -> *Function {
+    var a = args
+    while a != null {
+        if a.ty == null { report(site, "cannot infer type argument ", a.param.name) }
+        a = a.next
+    }
     var existing = proto.instances
     while existing != null {
-        if existing.argument == arg && existing.bound == target { return existing }
+        if same_args(existing.type_args, args) && existing.bound == target { return existing }
         existing = existing.sibling
     }
-    check_callback(c, proto, arg, target, site)
+    check_callback(c, proto.callback, args, target, site)
     let f = alloc(c.mem, size_of(Function)) as *Function
     f.name = proto.name
     f.start = proto.start
     f.finish = proto.finish
     f.label = alloc(c.mem, size_of(Label)) as *Label
-    f.formal = proto.formal
-    f.argument = arg
+    f.type_args = args
     f.callback = proto.callback
     f.bound = target
-    f.args = specialize_fields(c, proto.args, proto.formal, arg)
-    f.result = substitute(c, proto.result, proto.formal, arg)
+    f.args = specialize_fields(c, proto.args, args)
+    f.result = substitute(c, proto.result, args)
     f.sibling = proto.instances
     proto.instances = f
     register_func(c, f)

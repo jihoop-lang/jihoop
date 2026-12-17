@@ -87,6 +87,13 @@ def matrix(tmp, opts):
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
         invoke(*command, "check", "--lib", "--offline", "examples/packages/arithmetic/double.jhp")
+        # Exercise specialization and compile-time record access on each
+        # host as well as running the cross-compiled results on each target.
+        for source in ("multi", "record_eval", "pipe_types"):
+            dest = tmp / source
+            invoke(*command, "build", *opts, f"tests/{source}.jhp", "-o", dest,
+                   env={"PATH": "", "JIHOOP_LIB": "lib"})
+            invoke(*runner(host), dest, status=42)
         docs.check_reader(command, invoke)
         with tempfile.TemporaryDirectory(dir=tmp) as folder:
             packages.cross(Path(os.path.relpath(folder)), command, invoke, host, runner(host), COMPILER)

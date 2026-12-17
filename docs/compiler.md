@@ -136,14 +136,18 @@ The WASI reader uses only those local files.
    indices through transport and elimination.
 3. [expr.jhp](../compiler/expr.jhp) and [control.jhp](../compiler/control.jhp)
    check and lower expressions, patterns, statements and blocks.
-   [generic.jhp](../compiler/generic.jhp) interns concrete types and checks
-   a function for each requested type and named callback.
+   [generic.jhp](../compiler/generic.jhp) interns applications by family
+   and ordered type arguments. A function instance also records its
+   named callback. Recursive references share the same instance.
    [cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
    instructions for calls to finite, first-order `def` functions.
 4. [core.jhp](../compiler/core.jhp) defines the instructions and finds the
    functions still reachable after constant evaluation. [eval.jhp](../compiler/eval.jhp)
    executes these instructions in a bounded interpreter for `const` and
    `comptime`. Both paths share argument layout and control flow.
+   Whole-word fields use slot copies. Smaller or unaligned fields use
+   fixed byte offsets in the interpreter frame. After constant evaluation
+   those accesses become exact-size loads and stores for runtime code.
 5. With `-O3`, the [Core optimizer](optimization.md) rewrites reachable
    functions, analyzes loops and recomputes reachability. It reuses a
    [scratch arena](../lib/arena.jhp) for slot analysis. Resetting the
@@ -212,6 +216,8 @@ both Linux targets. The bundled bootstrap compilers include this port.
 ## Current limits
 
 The compiler accepts up to 16 MiB per source file and 48 nested includes.
+Type arguments can nest 64 levels deep. An expanded type application
+name is limited to 1 MiB.
 Expression depth is limited to 128 and a function's virtual slots occupy
 at most 1 MiB. Native recursion also depends on the process stack.
 The default emitter uses stack slots. [Optimization](optimization.md)

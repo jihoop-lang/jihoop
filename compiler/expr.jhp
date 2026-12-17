@@ -13,19 +13,7 @@ fn argument(c: *Compiler, t: *Token, v: *Value) -> *Arg {
     return a
 }
 
-fn infer_args(formal: *Ty, params: *Field, args: *Arg) -> *Ty {
-    var p = params
-    var arg = args
-    while p != null && arg != null {
-        let actual = infer(p.ty, arg.v.ty, formal)
-        if actual != null { return actual }
-        p = p.next
-        arg = arg.next
-    }
-    return null
-}
-
-fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value) -> *Value {
+fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty) -> *Value {
     var f = proto
     var first: *Arg = null
     var count = 0
@@ -34,22 +22,28 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value) -> *Value {
         count = words(piped.ty)
     }
     var tail = first
-    var actual: *Ty = null
+    var types: *TypeBinding = null
+    var site = name
     var target: *Function = null
     var formal: *Field = null
     if f != null {
         formal = f.args
-        if piped != null && formal != null { formal = formal.next }
+        types = fresh_args(c, f.params)
     }
-    if piped == null || (spelled(c.tok, "(") && !new_line(c)) {
+    let parens = piped == null || (spelled(c.tok, "(") && !new_line(c))
+    if parens {
         expect(c, "(")
-        if f != null && f.formal != null && explicit_type(c) {
-            actual = concrete_type(c)
-            if !spelled(c.tok, ")") { expect(c, ",") }
-        }
+        if types != null { read_types(c, types) }
+    }
+    if piped != null && formal != null {
+        infer(types, formal.ty, piped.ty)
+        formal = formal.next
+    }
+    if parens {
         while !eat(c, ")") {
             if f != null && f.callback != null && formal == null {
                 let fn_name = identifier(c)
+                site = fn_name
                 target = function_named(c, fn_name)
                 if target == null || is_template(target) {
                     report(fn_name, "expected a concrete function, found ", fn_name.text)
@@ -60,12 +54,12 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value) -> *Value {
             }
             var start = c.tok
             var expected: *Ty = null
+            if formal != null { expected = substitute(c, formal.ty, types) }
+            let a = argument(c, start, typed_expr(c, expected))
             if formal != null {
-                if f.formal == null { expected = formal.ty }
-                else if actual != null { expected = substitute(c, formal.ty, f.formal, actual) }
+                infer(types, formal.ty, a.v.ty)
                 formal = formal.next
             }
-            let a = argument(c, start, typed_expr(c, expected))
             if tail == null { first = a } else { tail.next = a }
             tail = a
             count = count + words(a.v.ty)
@@ -85,9 +79,16 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value) -> *Value {
             error(name, "syscall expects a number and up to six arguments")
         }
     } else {
+        if formal != null { report(name, "too few arguments to ", name.text) }
         if is_template(f) {
-            if f.formal != null && actual == null { actual = infer_args(f.formal, f.args, first) }
-            f = instance(c, f, actual, target, name)
+            infer_callback(types, f.callback, target, site)
+            // A destination can determine a parameter absent from the
+            // arguments. It cannot change an inference already made.
+            if c.tok.kind == TK_EOF || new_line(c) || spelled(c.tok, ")") || spelled(c.tok, ",") ||
+                spelled(c.tok, "}") || spelled(c.tok, ";") || spelled(c.tok, "]") {
+                infer(types, f.result, expected_result)
+            }
+            f = instance(c, f, types, target, site)
         }
         param = f.args
         output = f.result
@@ -110,7 +111,6 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value) -> *Value {
         pos = pos + width
         arg = arg.next
     }
-    if param != null { report(name, "too few arguments to ", name.text) }
     let dst = slots(c, words(output))
     let ins = emit(c, k, dst, base, count)
     ins.token = name
@@ -122,13 +122,14 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field) -> *Value
     var first: *Arg = null
     var last: *Arg = null
     var p = variant.payload
+    let types = fresh_args(c, family.params)
     if p != null {
         expect(c, "(")
         while p != null {
             var start = c.tok
-            var hint: *Ty = null
-            if family.formal == null { hint = p.ty }
+            let hint = substitute(c, p.ty, types)
             let arg = argument(c, start, typed_expr(c, hint))
+            infer(types, p.ty, arg.v.ty)
             if last == null { first = arg } else { last.next = arg }
             last = arg
             p = p.next
@@ -140,10 +141,13 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field) -> *Value
     }
     var ty = family
     p = variant.payload
-    if family.formal != null {
-        let actual = infer_args(family.formal, p, first)
-        if actual == null { report(name, "qualify this constructor with a concrete type: ", name.text) }
-        ty = applied(c, family, actual)
+    if types != null {
+        var a = types
+        while a != null {
+            if a.ty == null { report(name, "qualify this constructor with a concrete type, cannot infer ", a.param.name) }
+            a = a.next
+        }
+        ty = applied(c, family, types)
         layout(c, ty, name, 0)
         p = find_field(ty.fields, name.text).payload
     }
@@ -166,8 +170,8 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field) -> *Value
 }
 
 fn primitive(c: *Compiler, t: *Token) -> *Value {
-    if c.target == WASM32 && host_builtin(t.text) != 0 { return call(c, t, null, null) }
-    if spelled(t, "syscall") { return call(c, t, null, null) }
+    if c.target == WASM32 && host_builtin(t.text) != 0 { return call(c, t, null, null, null) }
+    if spelled(t, "syscall") { return call(c, t, null, null, null) }
     if spelled(t, "size_of") || spelled(t, "align_of") || spelled(t, "zeroed") {
         expect(c, "(")
         let ty = concrete_type(c)
@@ -193,14 +197,14 @@ fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         return v
     }
     let bound = bound_function(c, t)
-    if bound != null { return call(c, t, bound, null) }
+    if bound != null { return call(c, t, bound, null, expected) }
     let builtin = primitive(c, t)
     if builtin != null { return builtin }
     let g = lookup(c, t.text)
     if g == null { report(t, "unknown name ", t.text) }
     if g.higher != null { report(t, "higher inductive name is only available in cubical terms: ", g.name) }
-    if g.logic != null { return call(c, t, runtime_def(c, g, t), null) }
-    if g.func != null { return call(c, t, g.func, null) }
+    if g.logic != null { return call(c, t, runtime_def(c, g, t), null, expected) }
+    if g.func != null { return call(c, t, g.func, null, expected) }
     if g.variant != null {
         if expected != null && expected.family == g.ty {
             layout(c, expected, t, 0)
@@ -220,7 +224,7 @@ fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     }
     if g.ty.kind == TY_SUM {
         var ty = g.ty
-        if ty.formal != null {
+        if ty.params != null {
             ty = type_application(c, t, ty)
             layout(c, ty, t, 0)
         }
@@ -277,19 +281,18 @@ fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
         if name.kind != TK_NAME { return null }
         let f = function_named(c, name)
         if f == null || f.args == null { return null }
-        if f.formal == null { return f.args.ty }
+        if f.params == null { return f.args.ty }
         let open = name.next
-        if !spelled(open, "(") || name.line != open.line || name.src != open.src { return null }
-        let saved = c.tok
-        let prev = c.prev
-        c.tok = open.next
-        var hint: *Ty = null
-        if explicit_type(c) {
-            hint = substitute(c, f.args.ty, f.formal, concrete_type(c))
+        let types = fresh_args(c, f.params)
+        if spelled(open, "(") && name.line == open.line && name.src == open.src {
+            let saved = c.tok
+            let prev = c.prev
+            c.tok = open.next
+            read_types(c, types)
+            c.tok = saved
+            c.prev = prev
         }
-        c.tok = saved
-        c.prev = prev
-        return hint
+        return substitute(c, f.args.ty, types)
     }
     return wanted
 }
@@ -341,16 +344,16 @@ fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
     if obj.ty.kind != TY_RECORD { error(t, "expected a record before the field name") }
     let f = find_field(obj.ty.fields, t.text)
     if f == null { report(t, "unknown field ", t.text) }
-    var addr = 0
-    if obj.mode == VAL {
-        addr = slots(c, 1)
-        emit(c, OP_ADDR, addr, obj.pos, words(obj.ty));
-    } else {
-        addr = address(c, obj, t)
+    let v = value(c, f.ty, obj.pos)
+    if obj.mode == INDIRECT {
+        if f.offset != 0 { v.pos = binary(c, OP_ADD, obj.pos, immediate(c, f.offset)) }
+        v.mode = INDIRECT
+        return v
     }
-    if f.offset != 0 { addr = binary(c, OP_ADD, addr, immediate(c, f.offset)) }
-    let v = value(c, f.ty, addr)
-    v.mode = INDIRECT
+    v.mode = FIELD
+    v.offset = obj.offset + f.offset
+    v.span = words(obj.ty)
+    if obj.mode == FIELD { v.span = obj.span }
     if obj.mode == VAL { return freeze(c, v) }
     return v
 }
@@ -428,6 +431,7 @@ fn logical(c: *Compiler, op: *Token, k: i64, left: *Value, prec: i64) -> *Value 
 fn expr(c: *Compiler, minimum: i64) -> *Value {
     c.depth = c.depth + 1
     if c.depth > 128 { error(c.tok, "expression nesting too deep") }
+    let result_hint = c.expected
     if minimum == 1 && (c.tok.kind == TK_NAME || c.tok.close != null) {
         c.expected = operand_hint(c, c.expected)
     }
@@ -442,7 +446,7 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
             let name = identifier(c)
             let f = function_named(c, name)
             if f == null { report(name, "expected a function after |> but found ", name.text) }
-            left = call(c, name, f, freeze(c, left))
+            left = call(c, name, f, freeze(c, left), result_hint)
             continue
         }
         let k = operator(c.tok)

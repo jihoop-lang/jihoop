@@ -39,6 +39,7 @@ CASES = [
     ("examples/fibonacci.jhp", [], 0, "55 233\n"),
     ("examples/option.jhp", [], 0, "answer = 42\n"),
     ("examples/option.jhp", ["x"], 0, "answer = 43\n"),
+    ("examples/result.jhp", [], 0, "the answer\ncannot divide by zero\nexpected a digit\n"),
     ("examples/univalence.jhp", [], 0, "Off\nfalse\n"),
     ("examples/univalence.jhp", ["on"], 0, "On\ntrue\n"),
     ("tests/cubical.jhp", [], 42, ""),
@@ -105,6 +106,8 @@ CASES = [
     ("tests/context.jhp", [], 42, ""),
     ("tests/callback.jhp", [], 42, ""),
     ("tests/generic.jhp", [], 42, ""),
+    ("tests/multi.jhp", [], 42, ""),
+    ("tests/record_eval.jhp", [], 42, ""),
     ("tests/pipeline.jhp", [], 42, ""),
     ("tests/pipe_types.jhp", [], 42, ""),
     ("tests/forward.jhp", [], 42, ""),
@@ -160,6 +163,27 @@ INVALID = [
     ("type Opt(T) = N | S(T)\nfn main() { let n = comptime S(1 as *u8) }", "without an address"),
     ("fn f(comptime T: type, x: T, y: T) -> T { x }\nfn main() { f(1, false) }", "found bool"),
     ("fn f(comptime T: type) -> T { zeroed(T) }\nfn main() { f() }", "cannot infer type argument"),
+    ("type V(A,A) = Both(A,A)\nfn main() {}", "duplicate type parameter A"),
+    ("fn f(comptime T: type, comptime T: type) {}\nfn main() {}", "duplicate type parameter T"),
+    ("fn f(comptime T: type, T: i64) {}\nfn main() {}", "duplicate parameter T"),
+    ("struct P(A,B) { x:A, y:B }\nfn main() { zeroed(P(i64)) }", "too few type arguments for P"),
+    ("type V(A,B) = One(A)\nfn main() { zeroed(V(i64,u8,bool)) }", "too many type arguments for V"),
+    ("type V(A,B) = One(A)\nfn main() { One(42) }", "cannot infer B"),
+    ("type V(A,B) = One(A)\nfn main() { let v: V(bool,i64) = One(42) }", "expected bool, found i64"),
+    ("type V(A,B) = Both(A,B)\nfn f(comptime T:type, v:V(T,T)) {}\n"
+     "fn main() { f(Both(1,true)) }", "expected V(i64, i64), found V(i64, bool)"),
+    ("fn f(comptime A:type, comptime B:type, x:A) -> B { zeroed(B) }\n"
+     "fn main() { f(2) }", "cannot infer type argument B"),
+    ("fn f(comptime A:type, x:A) {}\nfn main() { f(i64, u8, 4) }", "too many explicit type arguments"),
+    ('include "@std/option.jhp"\nfn neg(b:bool) -> bool { !b }\n'
+     'fn main() { Some(42) |> map(neg) }', "expected i64, found bool"),
+    ('include "@std/option.jhp"\nfn neg(b:bool) -> bool { !b }\n'
+     'fn main() { map(bool, u8, Some(true), neg) }', "expected u8, found bool"),
+    ('include "@std/result.jhp"\nfn main() { comptime Result(i64, *u8).Ok(1) }', "without an address"),
+    ("struct S { n:i64 }\nfn main() { let s = zeroed(S); s.n = 1 }", "writable place"),
+    ("struct S { n:i64 }\nfn main() { comptime { var s = zeroed(S); let p = &s.n; 1 } }",
+     "pointer operations"),
+    ("struct S { n:u8 }\nfn main() { comptime { let p = 1 as *S; p.n } }", "pointer operations"),
     ("fn main() { let x = 1 |> missing }", "expected a function after |>"),
 
     ("fn main() -> i64 { true }", "expected i64, found bool"),
@@ -237,8 +261,13 @@ def positive(tmp):
     assert b"const 42\n" in ir and b"double" not in ir
     assert ir.count(b"fn value_or[i64]") == ir.count(b"fn value_or[*u8]") == 1
     ir = invoke(COMPILER, "emit-core", "tests/callback.jhp", output=None).stdout
-    assert b"fn map[i64, twice] (2 words)" in ir and b"call twice " in ir
-    assert b"fn map[i64, inc] (2 words)" in ir and b"call inc " in ir
+    assert b"fn map[i64, i64, twice] (2 words)" in ir and b"call twice " in ir
+    assert b"fn map[i64, i64, inc] (2 words)" in ir and b"call inc " in ir
+    ir = invoke(COMPILER, "emit-core", "tests/multi.jhp", output=None).stdout
+    for types in (b"i64, bool", b"bool, i64"):
+        assert ir.count(b"fn pair[" + types + b"]") == 1
+    assert ir.count(b"fn map[i64, bool, even] (2 words)") == 1
+    assert b"fn map_err[bool, Issue, u8, issue_code]" in ir
     source = tmp / "fold.jhp"
     source.write_text("fn double(x: i64) -> i64 { x * 2 }\nfn main() -> i64 { comptime double(21) }")
     ir = invoke(COMPILER, "emit-core", source, output=None).stdout
@@ -313,7 +342,7 @@ def documentation(tmp):
 
     assert snippets("README.md") == [Path("examples/option.jhp").read_text()]
     examples = snippets("docs/language.md")
-    results = [42, 45, 42, 42, 42, 42]
+    results = [42, 45, 42, 42, 42, 42, 42, 42]
     assert len(examples) == len(results)
     source = tmp / "demo.jhp"
     for code, result in zip(examples, results):
