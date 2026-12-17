@@ -26,7 +26,7 @@ def recurrence_program(path, large):
     # Different guards, return shapes, lags, operations and thresholds.
     # The base case of guarded(7) is reached only at n=1. Speculating
     # f(0) or evaluating it in the compiler would divide by zero.
-    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"', """
+    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"', """
 fn guarded(n: i64) -> i64 {
     if n < 2 { return 30 / n }
     guarded(n - 2) + guarded(n - 2)
@@ -68,8 +68,8 @@ def vector_program(path):
     # Include starts at odd byte offsets, empty ranges, tails on both sides
     # of vector thresholds and large products with low-64-bit wrapping.
     signed = arithmetic.signed
-    header = ['include "' + str(Path("lib/io.jp").resolve()) + '"',
-              'include "' + str(Path("lib/arena.jp").resolve()) + '"']
+    header = ['include "' + str(Path("lib/io.jhp").resolve()) + '"',
+              'include "' + str(Path("lib/arena.jhp").resolve()) + '"']
     ops = [
         ("a[i] as i64", lambda a, x, y: a),
         ("x[i]", lambda a, x, y: x),
@@ -142,7 +142,7 @@ def affine_program(path, huge):
                 result = mul(result, power)
         return tuple(arithmetic.signed(row[0] * value + row[2]) for row in result[:2])
 
-    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"']
+    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"']
     formulas = [
         ("x * 37 - 91", 37, -91),
         ("19 - x", -1, 19),
@@ -319,7 +319,7 @@ def bit_program(path, huge):
                 result ^= col
         return result
 
-    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"']
+    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"']
     main = ["fn main() {"]
     rng = random.Random(691)
     expected = []
@@ -372,7 +372,7 @@ def pressure_program(path, seed=71, cases=12):
     # live slot. Exercise shifts, copy cycles and spills on both call paths.
     rng = random.Random(seed)
     signed = arithmetic.signed
-    source = ['include "' + str(Path("lib/io.jp").resolve()) + '"',
+    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"',
               'fn step(x: i64) -> i64 { if x < 0 { x ^ 179 } else { x * 17 - 9 } }']
     output = []
     main = ["fn main() {"]
@@ -436,7 +436,7 @@ def generated(tmp, large):
         "array-updates": reductions.vectors,
         "pressure": pressure_program,
     }
-    return {tmp / (name + ".jp"): generate(tmp / (name + ".jp"))
+    return {tmp / (name + ".jhp"): generate(tmp / (name + ".jhp"))
             for name, generate in programs.items()}
 
 
@@ -444,20 +444,20 @@ def check_transforms(tmp, compiler, invoke):
     def function(core, name):
         return core.split(b"fn " + name + b" ")[1].split(b"\nfn ")[0]
 
-    core = invoke(compiler, "emit-core", "-O3", tmp / "recursion.jp", output=None).stdout
+    core = invoke(compiler, "emit-core", "-O3", tmp / "recursion.jhp", output=None).stdout
     for name in (b"weighted", b"sparse", b"distant"):
         body = function(core, name)
         assert b"call " not in body and b"jump " in body
-    core = invoke(compiler, "emit-core", "-O3", tmp / "bitloop.jp", output=None).stdout
+    core = invoke(compiler, "emit-core", "-O3", tmp / "bitloop.jhp", output=None).stdout
     assert b"string " in function(core, b"transform0")
     assert b" = lt " in function(core, b"fixed255")
     for count in (256, 4113, 2**64 - 1):
         body = function(core, f"fixed{count}".encode())
         assert b"string " not in body and b" = lt " not in body
-    core = invoke(compiler, "emit-core", "-O3", tmp / "affine.jp", output=None).stdout
+    core = invoke(compiler, "emit-core", "-O3", tmp / "affine.jhp", output=None).stdout
     assert b"jump " not in function(core, b"fixed_map5")
     assert b"jump " not in function(core, b"series0")
-    core = invoke(compiler, "emit-core", "-O3", tmp / "array-updates.jp", output=None).stdout
+    core = invoke(compiler, "emit-core", "-O3", tmp / "array-updates.jhp", output=None).stdout
     # The optimized path has a final call to apply all pending scales.
     for case in range(4):
         body = function(core, f"repeat{case}".encode())
@@ -472,8 +472,8 @@ def optimize(tmp, compiler, invoke, cases):
     settings = list(modes())
     # A tail call writes the result of a call directly to an unread
     # parameter. Dereference a caller local on return to check its frame.
-    ignored = tmp / "ignored.jp"
-    ignored.write_text(f'include "{Path("lib/io.jp").resolve()}"\n' + """
+    ignored = tmp / "ignored.jhp"
+    ignored.write_text(f'include "{Path("lib/io.jhp").resolve()}"\n' + """
 fn next_char() -> i64 {
     var c: u8 = 0
     if os_read(0, &c, 1) > 0 { return c as i64 }
@@ -496,17 +496,17 @@ fn main(argc: i64) -> i64 {
             invoke(compiler, "run", *mode, path, "--", *args, status=status, output=output)
         for path, expected in programs.items():
             invoke(compiler, "run", *mode, path, output=expected)
-    source = tmp / "vectors.jp"
+    source = tmp / "vectors.jhp"
     for bad in [("-O0", "-O3"), ("-O1",), ("-O3", "-O3"), ("-march=unknown",)]:
         invoke(compiler, "check", *bad, source, status=2, error="usage:")
     invoke(compiler, "check", "-march=native", source, status=1, error="requires -O3")
     invoke(compiler, "check", "-O3", "-march=native", "--target", "wasm32", source,
            status=1, error="native x86_64")
-    deep = tmp / "deep.jp"
+    deep = tmp / "deep.jhp"
     deep.write_text("fn sum(n: i64) -> i64 { if n == 0 { return 0 }; n + sum(n - 1) }\n"
                     "fn main() -> i64 { if sum(200000) == 20000100000 { 42 } else { 1 } }")
     invoke(compiler, "run", "-O3", deep, status=42)
-    code = tmp / "simplify.jp"
+    code = tmp / "simplify.jhp"
     code.write_text("fn f(x: i64) -> i64 { x * 10 + 2 }\nfn main() -> i64 { f(4) }")
     core = invoke(compiler, "emit-core", "-O3", code, output=None).stdout
     assert b"const 42\n" in core and b"call f" not in core and b"fn f " not in core
@@ -520,10 +520,10 @@ fn main(argc: i64) -> i64 {
     for mode in settings:
         if len(mode) > 1 and "-march=native" not in mode:
             continue
-        invoke(compiler, "build", *mode, "compiler/main.jp", "-o", first)
-        invoke(first, "build", *mode, "compiler/main.jp", "-o", second)
+        invoke(compiler, "build", *mode, "compiler/main.jhp", "-o", first)
+        invoke(first, "build", *mode, "compiler/main.jhp", "-o", second)
         assert first.read_bytes() == second.read_bytes()
-    invoke(first, "build", "compiler/main.jp", "-o", first)
-    invoke(compiler, "build", "compiler/main.jp", "-o", second)
+    invoke(first, "build", "compiler/main.jhp", "-o", first)
+    invoke(compiler, "build", "compiler/main.jhp", "-o", second)
     assert first.read_bytes() == second.read_bytes()
     print("the optimized compiler reproduces both optimized and default builds")

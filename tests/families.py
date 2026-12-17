@@ -194,12 +194,12 @@ def redeem[x: Circle](v: Ticket(Int, x)) -> Cover(x) { match v { issue(z) => z }
 
 def run(tmp, compiler, invoke):
     for lib in ("identity", "idloops", "vector", "grove", "sheets", "families"):
-        invoke(compiler, "check", "lib/" + lib + ".jp")
-    src = tmp / "families.jp"
+        invoke(compiler, "check", "lib/" + lib + ".jhp")
+    src = tmp / "families.jhp"
     src.write_text("type mutual = First | Last\nfn value() -> mutual { Last }\n"
                    "fn main() -> i64 { match value() { First => 0, Last => 42 } }")
     invoke(compiler, "run", src, status=42)
-    include = 'include "' + str(Path("lib/families.jp").resolve()) + '"\n'
+    include = 'include "' + str(Path("lib/families.jhp").resolve()) + '"\n'
     for prefix, cases in ((PAIR + FIBER, BAD), (include, LIB_BAD)):
         for snippet, message in cases:
             src.write_text(prefix + snippet + "\n")
@@ -215,20 +215,20 @@ def run(tmp, compiler, invoke):
         invoke(compiler, "check", src, status=1, error="constructor boundary mismatch")
         rejected += 1
     header, checks = moves()
-    winding = 'include "' + str(Path("lib/winding.jp").resolve()) + '"\n'
+    winding = 'include "' + str(Path("lib/winding.jhp").resolve()) + '"\n'
     for offset in range(0, len(checks), 8):
         src.write_text(winding + header + "\n".join(checks[offset:offset + 8]))
         invoke(compiler, "check", src)
     # Keep every corner of the indexed square unchanged but exchange
     # the axes in the interior. An open edge must detect the mistake.
-    square = Path("tests/families.jp").read_text()
+    square = Path("tests/families.jhp").read_text()
     wrong = square.replace("panel(_, i, j) => loop(j)", "panel(_, i, j) => loop(i)")
     assert square != wrong
     src.write_text(wrong.replace("../lib/", str(Path("lib").resolve()) + "/"))
     invoke(compiler, "check", src, status=1, error="boundary mismatch at i0 (loop(i) != base)")
     rejected += 1
     for name in ("grove", "sheets"):
-        ir = invoke(compiler, "emit-core", f"examples/{name}.jp", output=None).stdout
+        ir = invoke(compiler, "emit-core", f"examples/{name}.jhp", output=None).stdout
         for symbol in (b"Tree", b"Forest", b"Sheet", b"transport", b"match ", b"uaLine"):
             assert symbol not in ir
     print(f"{len(checks)} indexed transports, mutual cycles up to 16 types and {rejected} rejections passed")

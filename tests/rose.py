@@ -102,7 +102,7 @@ def ackermann(src, compiler, invoke):
     def nat(n):
         return "suc(" * n + "zero" + ")" * n
 
-    prefix = f'include "{Path("lib/ackermann.jp").resolve()}"\n'
+    prefix = f'include "{Path("lib/ackermann.jhp").resolve()}"\n'
     code = [prefix]
     for m, stop in enumerate((10, 10, 10, 5, 1)):
         for n in range(stop):
@@ -116,8 +116,8 @@ def ackermann(src, compiler, invoke):
 
 
 def run(tmp, compiler, invoke):
-    src = tmp / "rose.jp"
-    invoke(compiler, "check", "lib/rose.jp")
+    src = tmp / "rose.jhp"
+    invoke(compiler, "check", "lib/rose.jhp")
     for snippet, message in BAD:
         src.write_text(DECLS + snippet + "\n")
         try:

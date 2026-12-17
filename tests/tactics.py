@@ -178,7 +178,7 @@ theorem right(x: Bool, y: Bool, p: Path(Bool, x, y))
 
 
 def run(tmp, compiler, invoke):
-    src = tmp / "tactics.jp"
+    src = tmp / "tactics.jhp"
     src.write_text(VALID)
     invoke(compiler, "check", src)
     for code, message in INVALID:
@@ -199,7 +199,7 @@ def run(tmp, compiler, invoke):
         invoke(compiler, "build", src, "-o", dest)
         outputs.append(dest.read_bytes())
     assert outputs[0] == outputs[1]
-    ir = invoke(compiler, "emit-core", Path("tests/tactics.jp"), output=None).stdout
+    ir = invoke(compiler, "emit-core", Path("tests/tactics.jhp"), output=None).stdout
     assert b"call toggle " in ir and b"call twice " in ir
     assert all(name not in ir for name in (b"move", b"flip", b"transport", b"cancel"))
     print(f"Proof tactics, 32 finite laws, 64 rewrites, runtime erasure and {len(INVALID)} rejections passed")

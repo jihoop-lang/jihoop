@@ -27,8 +27,9 @@ reporting convention makes no claim of statistical significance.
 
 ## Original kernels
 
-The [jihoop](../bench/kernels.jp) and [C](../bench/kernels.c) sources
-are unchanged from the previous revision. See the [24-round measurements](../bench/results/ryzen-5-7600-gcc16-kernels.json)
+The [jihoop](../bench/kernels.jhp) and [C](../bench/kernels.c) sources
+use the same algorithms as the measured revision. The reports retain the
+original `.jp` paths and source hashes. See the [24-round measurements](../bench/results/ryzen-5-7600-gcc16-kernels.json)
 and the [historical 12-round run](../bench/results/ryzen-5-7600-gcc16.json).
 
 | Workload | Input | GCC native | Previous native | jihoop `-O3` | jihoop native | GCC / jihoop native |
@@ -57,7 +58,7 @@ and the [historical 12-round run](../bench/results/ryzen-5-7600-gcc16.json).
 
 ## Additional measurements
 
-The [jihoop](../bench/throughput.jp) and [C](../bench/throughput.c)
+The [jihoop](../bench/throughput.jhp) and [C](../bench/throughput.c)
 sources include controls for repeating inputs. Both programs start
 their three buffers on 64-byte boundaries. See the [individual samples
 and checksums](../bench/results/ryzen-5-7600-gcc16-throughput.json).

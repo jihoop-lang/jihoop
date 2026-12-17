@@ -1,20 +1,20 @@
 # Categories and the Yoneda lemma
 
 A natural transformation from `Hom(−, a)` to a presheaf `P` is determined
-by what it does to the identity of `a`. The [Yoneda lemma](../lib/yoneda.jp)
+by what it does to the identity of `a`. The [Yoneda lemma](../lib/yoneda.jhp)
 gives an equivalence
 
 ```text
 Nat(Hom(−, a), P) ≃ P(a).
 ```
 
-Check the proof and run the [two-lamp example](../examples/yoneda.jp)
+Check the proof and run the [two-lamp example](../examples/yoneda.jhp)
 from the repository root.
 
 ```sh
 ./dev
-out/jihoop check lib/yoneda.jp
-out/jihoop run examples/yoneda.jp
+out/jihoop check lib/yoneda.jhp
+out/jihoop run examples/yoneda.jhp
 ```
 
 ```text
@@ -28,12 +28,12 @@ There are two sockets. A wiring assigns each lamp to a socket.
 The program saves the two states seen with the identity wiring, then
 uses the inverse of the equivalence to compute all four rows.
 
-Each jihoop snippet below stands alone. Save one as `docs/demo.jp`
-and run `out/jihoop check docs/demo.jp`.
+Each jihoop snippet below stands alone. Save one as `docs/demo.jhp`
+and run `out/jihoop check docs/demo.jhp`.
 
 ## Arrows and restriction
 
-[Category(O)](../lib/category.jp) describes a small category with objects
+[Category(O)](../lib/category.jhp) describes a small category with objects
 of type `O`. The hom-types are sets. The object type can have higher
 paths, and there is no requirement that isomorphisms correspond to paths
 of objects. In the terminology of homotopy type theory this is a
@@ -41,18 +41,18 @@ precategory.
 
 For `f : x → y` and `g : y → z`, `compose(C, x, y, z, f, g)` means
 `g ∘ f`. The paths `idThen`, `thenId` and `catAssoc` express the category
-laws in that order of arguments. [Functor](../lib/functor.jp) packages
+laws in that order of arguments. [Functor](../lib/functor.jhp) packages
 an object map, an arrow map and proofs that identities and composition
 are preserved.
 
-A [presheaf](../lib/presheaf.jp) assigns a small set `sections(C, P, x)`
+A [presheaf](../lib/presheaf.jhp) assigns a small set `sections(C, P, x)`
 to each object. An arrow `f : x → y` acts backwards by restriction.
 Writing this operation as `P(f)`, we have `P(g ∘ f) = P(f) ∘ P(g)`.
 For the representable presheaf `Y(a) = Hom(−, a)`, restriction takes
 `h : y → a` to `h ∘ f : x → a`.
 
 ```jihoop
-include "../lib/yoneda.jp"
+include "../lib/yoneda.jhp"
 
 theorem precompose[O: Type](C: Category(O), x: O, y: O, a: O,
     f: Hom(C, x, y), h: Hom(C, y, a))
@@ -69,7 +69,7 @@ A value `t : NatTrans(C, Y(a), P)` pairs the component functions
 from the composition law for restriction.
 
 ```jihoop
-include "../lib/yoneda.jp"
+include "../lib/yoneda.jhp"
 
 theorem classify[O: Type](C: Category(O), a: O, P: Presheaf(C))
     -> Equiv(NatTrans(C, representable(C, a), P), sections(C, P, a)) {
@@ -107,9 +107,9 @@ identity. The constant left wiring separates the two choices.
 Here is a proof that the second rule cannot be natural.
 
 ```jihoop
-include "../lib/yoneda.jp"
-include "../lib/contractible.jp"
-include "../lib/decidable.jp"
+include "../lib/yoneda.jhp"
+include "../lib/contractible.jhp"
+include "../lib/decidable.jhp"
 
 def C : Category(One) { setCategory[One](fn x => Bool, fn x => boolSet) }
 def Y : Presheaf(C) { representable(C, star) }
@@ -132,14 +132,14 @@ categories, `presheafCategory` takes a small family of presheaves as its
 objects and admits all natural transformations between them. The
 embedding uses the family indexed by `a ↦ Y(a)`.
 
-For example, take the [group category](../lib/groupcategory.jp) on the
+For example, take the [group category](../lib/groupcategory.jhp) on the
 integers and the additive group of the field of two elements. Signed
 parity gives a natural transformation between their representables.
 
 ```jihoop
-include "../lib/yoneda.jp"
-include "../lib/groupcategory.jp"
-include "../lib/parity.jp"
+include "../lib/yoneda.jhp"
+include "../lib/groupcategory.jhp"
+include "../lib/parity.jhp"
 
 type Index = Z | Bit
 def A(x: Index) -> Type { match x { Z => Int, Bit => Bool } }
@@ -154,7 +154,7 @@ theorem readBack(z: Int) -> Path(Bool, fst(yonedaEval(C, Z, representable(C, Bit
     oddInt(z)) { refl }
 ```
 
-The [jihoop tests](../tests/yoneda.jp) also restrict predicates along
+The [jihoop tests](../tests/yoneda.jhp) also restrict predicates along
 this homomorphism. [CheckYoneda.agda](../tests/CheckYoneda.agda) proves
 the two inverse laws, naturality and full faithfulness independently
 in safe Cubical Agda. See [independent checks](bootstrap.md#independent-mathematical-checks)

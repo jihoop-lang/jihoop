@@ -1,0 +1,160 @@
+// Never run Git in an existing checkout, even during an update.
+fn git_environment(a: *Arena, env: **u8) -> **u8 {
+    var count = 0
+    while env[count] != null { count += 1 }
+    let result = alloc(a, (count + 6) * size_of(*u8)) as **u8
+    var n = 0
+    var i = 0
+    while i < count {
+        if !starts_with(env[i], "GIT_") {
+            result[n] = env[i]
+            n += 1
+        }
+        i += 1
+    }
+    result[n] = "GIT_CONFIG_NOSYSTEM=1"
+    result[n + 1] = "GIT_CONFIG_GLOBAL=/dev/null"
+    result[n + 2] = "GIT_ATTR_NOSYSTEM=1"
+    result[n + 3] = "GIT_TERMINAL_PROMPT=0"
+    result[n + 4] = "GIT_ALLOW_PROTOCOL=https:file"
+    return result
+}
+
+fn run_git(a: *Arena, env: **u8, args: **u8, fd: i64) -> bool {
+    return linux_run(a, linux_env(env, "PATH="), env, args, fd, "downloading dependencies requires git on PATH")
+}
+
+// Prefer the peeled commit of an annotated tag. Match full names because
+// ls-remote patterns also accept suffixes of longer reference names.
+fn advertised_id(data: *u8, ref: *u8, peeled: *u8) -> *u8 {
+    if data == null { return null }
+    var id: *u8 = null
+    var i = 0
+    while data[i] != 0 {
+        let hash = data + i
+        while data[i] != 0 && data[i] != 9 { i += 1 }
+        if data[i] == 0 { return null }
+        data[i] = 0
+        if !valid_commit(hash) { return null }
+        i += 1
+        let name = data + i
+        while data[i] != 0 && data[i] != 10 { i += 1 }
+        if data[i] == 0 { return null }
+        data[i] = 0
+        if peeled != null && equal(name, peeled) { return hash }
+        if equal(name, ref) { id = hash }
+        i += 1
+    }
+    return id
+}
+
+// Ask for the ID before downloading objects. This selects the correct
+// object format, and an update to the same commit reuses the checkout.
+fn remote_id(a: *Arena, env: **u8, cache: *u8, url: *u8, ref: *u8) -> *u8 {
+    let args = alloc(a, 10 * size_of(*u8)) as **u8
+    args[0] = "git"
+    args[1] = "-C"
+    args[2] = "/"
+    args[3] = "ls-remote"
+    args[4] = "--exit-code"
+    args[5] = "--"
+    args[6] = url
+    args[7] = ref
+    if starts_with(ref, "refs/tags/") { args[8] = join(a, ref, "^{}") }
+    let path = output_name(a, file_at(a, cache, "refs"))
+    let fd = os_create_private(path)
+    if fd < 0 { fatal("cannot stage Git references") }
+    let ok = run_git(a, env, args, fd)
+    var data: *u8 = null
+    if os_close(fd) == 0 && ok { data = read_text_file(a, path) }
+    os_unlink(path)
+    return advertised_id(data, ref, args[8])
+}
+
+fn git_command(a: *Arena, env: **u8, dir: *u8, cmd: *u8, url: *u8, ref: *u8) -> bool {
+    let args = alloc(a, 16 * size_of(*u8)) as **u8
+    args[0] = "git"
+    args[1] = "-C"
+    args[2] = dir
+    args[3] = "-c"
+    args[4] = "core.symlinks=false"
+    args[5] = "-c"
+    args[6] = "core.hooksPath=/dev/null"
+    args[7] = cmd
+    args[8] = "--quiet"
+    if equal(cmd, "init") {
+        args[9] = "--template="
+        if length(ref) == 64 { args[10] = "--object-format=sha256" }
+    } else if equal(cmd, "fetch") {
+        args[9] = "--no-recurse-submodules"
+        args[10] = "--no-tags"
+        args[11] = "--depth=1"
+        args[12] = "--"
+        args[13] = url
+        args[14] = ref
+    } else {
+        args[9] = "--detach"
+        args[10] = "FETCH_HEAD"
+    }
+    return run_git(a, env, args, 1)
+}
+
+// This only receives the private temporary directory just created below.
+// Never remove an old checkout or a path supplied by the manifest.
+fn discard_stage(a: *Arena, env: **u8, stage: *u8) {
+    let args = alloc(a, 5 * size_of(*u8)) as **u8
+    args[0] = "rm"
+    args[1] = "-rf"
+    args[2] = "--"
+    args[3] = stage
+    if !linux_run(a, "/usr/bin:/bin", env, args, 1, "cannot clean up dependency staging directory") {
+        put(2, "jihoop: could not remove temporary checkout ")
+        put(2, stage)
+        put(2, "\n")
+    }
+}
+
+fn fetch_git(pr: *Project, owner: *Package, d: *Dependency, commit: *u8) -> *u8 {
+    let a = pr.mem
+    var url = d.location
+    if url[0] == '.' { url = file_at(a, owner.dir, url) }
+    var ref: *u8 = "HEAD"
+    if commit != null {
+        ref = commit
+    } else if equal(d.selector, "tag") {
+        ref = join(a, "refs/tags/", d.reference)
+    } else if equal(d.selector, "branch") {
+        ref = join(a, "refs/heads/", d.reference)
+    }
+    make_dir(a, file_at(a, pr.root.dir, ".jihoop"))
+    let cache = cache_dir(pr)
+    make_dir(a, cache)
+    put(2, "jihoop: fetching ")
+    put(2, d.name)
+    put(2, "\n")
+    let env = git_environment(a, pr.env)
+    var expected = commit
+    if expected == null {
+        expected = remote_id(a, env, cache, url, ref)
+        if expected == null { report(d.site, "cannot fetch Git dependency ", d.name) }
+        if cached_package(pr, expected) != null { return expected }
+    }
+    let stage = output_name(a, file_at(a, cache, "fetch"))
+    if os_mkdir(stage) != 0 { error(d.site, "cannot create temporary checkout") }
+    let ok = git_command(a, env, stage, "init", url, expected) &&
+        git_command(a, env, stage, "fetch", url, ref) &&
+        git_command(a, env, stage, "checkout", url, ref)
+    var id: *u8 = null
+    if ok { id = checkout_id(a, stage) }
+    if id == null || !equal(expected, id) {
+        discard_stage(a, env, stage)
+        report(d.site, "cannot fetch Git dependency ", d.name)
+    }
+    let dest = file_at(a, cache, id)
+    if os_rename(stage, dest) != 0 {
+        // The same commit may have been fetched by another process or alias.
+        discard_stage(a, env, stage)
+        if cached_package(pr, id) == null { error(d.site, "cannot publish Git checkout") }
+    }
+    return id
+}

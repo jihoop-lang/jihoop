@@ -7,18 +7,18 @@ must then be valid in the extended context.
 
 ```sh
 ./dev
-out/jihoop check lib/inductive.jp
-out/jihoop run examples/context.jp
-out/jihoop run examples/context.jp -- x
+out/jihoop check lib/inductive.jhp
+out/jihoop run examples/context.jhp
+out/jihoop run examples/context.jhp -- x
 ```
 
-The [example](../examples/context.jp) interprets a typed term that
+The [example](../examples/context.jhp) interprets a typed term that
 selects a bit or a function according to its input. The first line
 prints `true`. The second line applies the selected function to a bit
 provided by the command line.
 
-Each snippet below can be saved separately in `docs/demo.jp` and checked
-with `out/jihoop check docs/demo.jp`.
+Each snippet below can be saved separately in `docs/demo.jhp` and checked
+with `out/jihoop check docs/demo.jhp`.
 
 ## Forming contexts and types
 
@@ -48,7 +48,7 @@ by `bit(empty)` gives a type error. It is one binding short.
 ## Interpreting the indices
 
 ```jihoop
-include "../lib/context.jp"
+include "../lib/context.jhp"
 
 theorem contextMeaning(g: Ctx, a: Ty(g))
     -> Path(Type, Env(extend(g, a)), Sigma(env: Env(g), El(a, env))) { refl }
@@ -57,7 +57,7 @@ theorem functionMeaning(g: Ctx, a: Ty(g), b: Ty(extend(g, a)), env: Env(g))
     -> Path(Type, El(piTy(g, a, b), env), (x: El(a, env)) -> El(b, (env, x))) { refl }
 ```
 
-[context.jp](../lib/context.jp) adds a third family `Tm(g, a)` for
+[context.jhp](../lib/context.jhp) adds a third family `Tm(g, a)` for
 terms of type `a` in context `g`. This is a small object language with
 booleans, dependent functions, weakening and explicit substitution.
 The three interpretations use the same simultaneous induction.
@@ -108,12 +108,12 @@ theorem oneBit : Path(Type, environments(snoc(nil, boolean(nil))), Sigma(env: On
 ## Higher cells
 
 A path in the indexing type can change the interpretation of a fiber.
-In [world.jp](../lib/world.jp), `spin` is a loop at `hub` and its image
+In [world.jhp](../lib/world.jhp), `spin` is a loop at `hub` and its image
 is `ua(colorSwap)`. The type `State(w)` is indexed by the world that
 is being built. The constructor `shift(w, s)` in turn uses a state.
 
 ```jihoop
-include "../lib/world.jp"
+include "../lib/world.jhp"
 
 theorem change(s: State(hub)) -> Path(Bool, readState(ride(s)), !readState(s)) {
     refl
@@ -125,7 +125,7 @@ theorem higherIndex(w: World, s: State(w))
 }
 ```
 
-The [index coercion rule](../compiler/cubical/index.jp) transports
+The [index coercion rule](../compiler/cubical/index.jhp) transports
 the base result through the motive. At each position the motive sees
 the image of the index at that position. Here this computes a swap.
 

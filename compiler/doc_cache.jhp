@@ -1,0 +1,130 @@
+include "linux.jhp"
+
+fn doc_local(a: *Arena, env: **u8) -> *DocPage {
+    let dir = linux_env(env, "JIHOOP_DOCS=")
+    if dir != null { return doc_directory(a, dir, true) }
+    let path = beside_compiler(a, "docs")
+    if path == null { return null }
+    return doc_directory(a, path, false)
+}
+
+fn doc_cache_path(a: *Arena, env: **u8) -> *u8 {
+    var base = linux_env(env, "XDG_CACHE_HOME=")
+    if base == null || base[0] != '/' {
+        let home = linux_env(env, "HOME=")
+        if home == null || home[0] != '/' {
+            fatal("set XDG_CACHE_HOME or HOME to cache documentation, or point JIHOOP_DOCS at docs/")
+        }
+        base = join(a, home, "/.cache")
+    }
+    return join(a, base, "/jihoop/docs-v1")
+}
+
+fn doc_mkdirs(path: *u8) {
+    var i = 1
+    while path[i] != 0 {
+        if path[i] == '/' {
+            path[i] = 0
+            let status = os_mkdir(path)
+            path[i] = '/'
+            if status != 0 && status != -17 { fatal("cannot create documentation cache directory") }
+        }
+        i += 1
+    }
+}
+
+// Each curl transfer ends with an ASCII record separator. Splitting in
+// memory leaves the Markdown unchanged and allows one atomic cache rename.
+fn doc_record(cursor: **u8) -> *u8 {
+    let text = *cursor
+    var i = 0
+    while text[i] != 0 && text[i] != 30 { i += 1 }
+    if text[i] != 30 || !starts_with(text, "# ") { return null }
+    text[i] = 0
+    *cursor = text + i + 1
+    return text
+}
+
+fn doc_unpack(a: *Arena, path: *u8, index_only: bool) -> *DocPage {
+    var data = read_text_file(a, path)
+    if data == null { return null }
+    let docs = doc_index(a, doc_record(&data))
+    if docs == null { return null }
+    if !index_only {
+        var page = docs.next
+        while page != null {
+            page.text = doc_record(&data)
+            if page.text == null { return null }
+            page = page.next
+        }
+    }
+    if data[0] != 0 { return null }
+    return docs
+}
+
+// Run curl directly, without a shell or curlrc. Only the validated filenames
+// from the index go into the URL list. No search or doc argument is sent.
+fn doc_fetch(a: *Arena, env: **u8, fd: i64, pages: *DocPage) -> bool {
+    var count = 0
+    var page = pages
+    while page != null { count += 1; page = page.next }
+    let args = alloc(a, (count + 11) * size_of(*u8)) as **u8
+    args[0] = "curl"
+    args[1] = "-q"
+    args[2] = "-fsS"
+    args[3] = "--fail-early"
+    args[4] = "--max-time"
+    args[5] = "15"
+    args[6] = "--max-filesize"
+    args[7] = "1048576"
+    args[8] = "--write-out"
+    args[9] = "\x1e"
+    let base: *u8 = "https://raw.githubusercontent.com/jihoop-lang/jihoop/main/docs/"
+    var i = 10
+    page = pages
+    while page != null {
+        args[i] = join(a, base, join(a, page.name, ".md"))
+        i += 1
+        page = page.next
+    }
+    return linux_run(a, linux_env(env, "PATH="), env, args, fd, "downloading documentation requires curl on PATH")
+}
+
+fn load_docs(a: *Arena, argc: i64, argv: **u8, update: bool) -> *DocPage {
+    let env = argv + argc + 1
+    if !update {
+        let local = doc_local(a, env)
+        if local != null { return local }
+    }
+    let path = doc_cache_path(a, env)
+    if !update {
+        let cached = doc_unpack(a, path, false)
+        if cached != null { return cached }
+    }
+
+    doc_mkdirs(path)
+    let tmp = output_name(a, path)
+    let fd = os_create_private(tmp)
+    if fd < 0 { fatal("cannot create temporary documentation cache") }
+    put(2, "jihoop: downloading documentation from GitHub...\n")
+    var index = zeroed(DocPage)
+    index.name = "README"
+    var docs: *DocPage = null
+    if doc_fetch(a, env, fd, &index) {
+        docs = doc_unpack(a, tmp, true)
+    }
+    if docs != null && doc_fetch(a, env, fd, docs.next) {
+        docs = doc_unpack(a, tmp, false)
+    } else {
+        docs = null
+    }
+    let status = os_close(fd)
+    if docs == null || status != 0 || os_rename(tmp, path) != 0 {
+        os_unlink(tmp)
+        fatal("cannot cache documentation. Retry 'jihoop doc --update' or point JIHOOP_DOCS at docs/")
+    }
+    put(2, "jihoop: saved documentation to ")
+    put(2, path)
+    put(2, "\n")
+    return docs
+}

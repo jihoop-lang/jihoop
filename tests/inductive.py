@@ -123,8 +123,8 @@ def tower(n):
 
 
 def run(tmp, compiler, invoke):
-    src = tmp / "inductive.jp"
-    prefix = f'include "{Path("lib/inductive.jp").resolve()}"\n'
+    src = tmp / "inductive.jhp"
+    prefix = f'include "{Path("lib/inductive.jhp").resolve()}"\n'
     for code, failures in (("", BAD), (PAIR, PAIR_BAD), (prefix, LIB_BAD)):
         for snippet, message in failures:
             src.write_text(code + snippet + "\n")
@@ -140,7 +140,7 @@ def run(tmp, compiler, invoke):
     for n in (1, 2, 4, 8, 12):
         src.write_text(tower(n))
         invoke(compiler, "check", src)
-    ir = invoke(compiler, "emit-core", "examples/context.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "examples/context.jhp", output=None).stdout
     assert b"call asFunction " in ir
     for name in (b"evalTm", b"Env", b"Tm", b"El", b"Ty"):
         assert name not in ir

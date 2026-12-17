@@ -45,14 +45,14 @@ BAD = (
 
 def run(tmp, compiler, invoke):
     lib = Path("lib").resolve()
-    prefix = f'''include "{lib}/yoneda.jp"
-include "{lib}/contractible.jp"
+    prefix = f'''include "{lib}/yoneda.jhp"
+include "{lib}/contractible.jhp"
 def C : Category(One) {{ setCategory[One](fn x => Bool, fn x => boolSet) }}
 def Y : Presheaf(C) {{ representable(C, star) }}
 def e : Equiv(NatTrans(C,Y,Y), Bool -> Bool) {{ yoneda(C, star, Y) }}
 def neg(b: Bool) -> Bool {{ !b }}
 '''
-    source = tmp / "yoneda.jp"
+    source = tmp / "yoneda.jhp"
     tables = list(transformations())
     assert len(tables) == len(ARROWS) and {t[IDENTITY] for t in tables} == set(ARROWS)
     definitions = []
@@ -77,7 +77,7 @@ def neg(b: Bool) -> Bool {{ !b }}
         source.write_text(prefix + snippet + "\n")
         invoke(compiler, "check", source, status=1, error=error)
 
-    ir = invoke(compiler, "emit-core", "examples/yoneda.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "examples/yoneda.jhp", output=None).stdout
     assert b"call lit " in ir
     assert all(name not in ir for name in (b"yoneda", b"NatTrans", b"representable", b"lights", b"restrict"))
     print(f"Yoneda, {len(tables)} natural tables among 256, {len(checks)} equations and {len(BAD)} rejections passed")

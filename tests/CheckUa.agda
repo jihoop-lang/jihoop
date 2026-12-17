@@ -1,6 +1,6 @@
 {-# OPTIONS --safe --cubical #-}
 -- Optional, standalone cross-check of the mathematical argument in
--- lib/cubical.jp and lib/univalence.jp. This is a manual translation.
+-- lib/cubical.jhp and lib/univalence.jhp. This is a manual translation.
 -- It does not check the implementation of the jihoop kernel.
 module CheckUa where
 
@@ -118,7 +118,7 @@ backTransport p y j =
 pathToEquiv : {A B : Set} → A ≡ B → Equiv A B
 pathToEquiv p = transport p , ((backwards p , transportBack p) , (backwards p , backTransport p))
 
--- The general argument from lib/univalence.jp.
+-- The general argument from lib/univalence.jhp.
 IsProp : Set → Set
 IsProp A = (x y : A) → x ≡ y
 

@@ -202,13 +202,13 @@ def scopes(src, compiler, invoke):
 
 
 def run(tmp, compiler, invoke):
-    for path in ("lib/cubical.jp", "lib/univalence.jp"):
+    for path in ("lib/cubical.jhp", "lib/univalence.jhp"):
         invoke(compiler, "check", path)
         invoke(compiler, "build", path, "-o", tmp / "unused", status=1, error="missing main")
-    src = tmp / "logic.jp"
+    src = tmp / "logic.jhp"
     src.write_text("const def = 42\nconst theorem = def\nconst opaque = theorem\nfn main() -> i64 { opaque }")
     invoke(compiler, "run", src, status=42)
-    prefix = 'include "' + str(Path("lib/cubical.jp").resolve()) + '"\n'
+    prefix = 'include "' + str(Path("lib/cubical.jhp").resolve()) + '"\n'
     src.write_text(prefix + permutation_program())
     invoke(compiler, "check", src)
     for snippet, message in INVALID:
@@ -221,7 +221,7 @@ def run(tmp, compiler, invoke):
     scopes(src, compiler, invoke)
     # Pure code normalizes before lowering. An unused proof leaves no trace
     # in either the instruction stream or the executable.
-    ir = invoke(compiler, "emit-core", "examples/univalence.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "examples/univalence.jhp", output=None).stdout
     assert b"call toSwitch " in ir and b"call toBool " in ir
     for name in (b"ua", b"encode", b"decode", b"transport", b"equiv"):
         assert name not in ir

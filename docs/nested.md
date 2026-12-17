@@ -1,27 +1,27 @@
 # Nested recursion
 
 Each node of a rose tree has a label and a list of children. The list
-is an ordinary [user-defined type](../lib/list.jp). Changing the tree
+is an ordinary [user-defined type](../lib/list.jhp). Changing the tree
 label type also changes the element type of its child lists.
 
 ```sh
 ./dev
-out/jihoop check lib/rose.jp
-out/jihoop run examples/rose.jp
-out/jihoop run examples/rose.jp -- odd
+out/jihoop check lib/rose.jhp
+out/jihoop run examples/rose.jhp
+out/jihoop run examples/rose.jhp -- odd
 ```
 
-The [example](../examples/rose.jp) counts true labels modulo two. Its
+The [example](../examples/rose.jhp) counts true labels modulo two. Its
 last label depends on the command line. Setting every label to true
 gives even parity either way, since the tree has four nodes.
 
-Each snippet below can be checked separately as `docs/demo.jp` with
-`out/jihoop check docs/demo.jp`.
+Each snippet below can be checked separately as `docs/demo.jhp` with
+`out/jihoop check docs/demo.jhp`.
 
 ## The default fold
 
 ```jihoop
-include "../lib/list.jp"
+include "../lib/list.jhp"
 
 hit Tree(A: Type) {
     node(label: A, children: List(Tree(A))): Tree(A)
@@ -54,7 +54,7 @@ induction hypotheses needs no traversal.
 ## Starting from either type
 
 ```jihoop
-include "../lib/rose.jp"
+include "../lib/rose.jhp"
 
 def forestSize[A: Type](xs: List(Rose(A))) -> Nat {
     match xs return { Rose(_) => Nat, List(_) => Nat } {
@@ -78,12 +78,12 @@ traversal, returning the list of sizes.
 
 ## Dependent induction
 
-[roseMap](../lib/rose.jp) maps a function over a tree. Its companion
+[roseMap](../lib/rose.jhp) maps a function over a tree. Its companion
 `rosesMap` starts the same induction on a list. To prove that mapping
 the identity fixes every tree, state the law for both types.
 
 ```jihoop
-include "../lib/rose.jp"
+include "../lib/rose.jhp"
 
 theorem mapId[A: Type](t: Rose(A)) -> Path(Rose(A), roseMap(t, A, fn x => x), t) {
     match t return {
@@ -110,7 +110,7 @@ the function for an entire row. The inner induction iterates the
 previous row, starting at its value on one.
 
 ```jihoop
-include "../lib/integer.jp"
+include "../lib/integer.jhp"
 
 def ack(m: Nat) -> Nat -> Nat {
     match m {
@@ -127,7 +127,7 @@ theorem step(m: Nat, n: Nat) -> Path(Nat, ack(suc(m), suc(n)), ack(m, ack(suc(m)
 }
 ```
 
-[ackermann.jp](../lib/ackermann.jp) proves the three defining equations
+[ackermann.jhp](../lib/ackermann.jhp) proves the three defining equations
 and closed formulas through `A(3,n) + 3 = 2^(n+3)`. The theorem holds
 for arbitrary `n`. Computing a specific unary numeral still consumes
 space. The checker reduces `A(3,4)` to 125, while `A(3,5)` would exceed
@@ -135,7 +135,7 @@ its [normal form depth limit](cubical.md#scope-and-trust).
 
 ## Scope and checking
 
-- The [checker](../compiler/cubical/nested.jp) examines normalized
+- The [checker](../compiler/cubical/nested.jhp) examines normalized
   constructor types before substituting the container's parameters.
   Each parameter carrying recursion has type `Type` and can appear as
   a whole field, or as a uniform parameter of a recursive container
@@ -152,7 +152,7 @@ its [normal form depth limit](cubical.md#scope-and-trust).
 - The outer type may be mutual or higher inductive. Its recursive
   occurrences use the group's original parameters. A generating face
   can build a nested argument from its container constructors and
-  recursive inputs. [tests/rose.jp](../tests/rose.jp) checks an example
+  recursive inputs. [tests/rose.jhp](../tests/rose.jhp) checks an example
   where one endpoint adds a child to a list. It also exercises
   transport, indexed children and two different mutual result types.
 - This is structural recursion on constructor fields. Recursive calls

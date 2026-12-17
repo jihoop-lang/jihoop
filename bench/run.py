@@ -90,7 +90,7 @@ def cpu_model():
 
 
 def compile_variants(args, folder):
-    source = f"bench/{args.suite}.jp"
+    source = f"bench/{args.suite}.jhp"
     variants = {"C": [args.cc, *NATIVE, f"bench/{args.suite}.c"]}
     if args.baseline:
         variants["previous"] = [str(args.baseline), "build", *NATIVE, source]
@@ -157,7 +157,7 @@ def main():
             "variants": variants, "seed": args.seed, "repeats": args.repeats,
             "compiler_sha256": sha256(args.compiler),
             "source_sha256": {str(p): sha256(p) for p in
-                              (Path(f"bench/{args.suite}.c"), Path(f"bench/{args.suite}.jp"))},
+                              (Path(f"bench/{args.suite}.c"), Path(f"bench/{args.suite}.jhp"))},
             "binary_sha256": {name: sha256(folder / name) for name in variants},
             "quick": args.quick, "results": {},
         }

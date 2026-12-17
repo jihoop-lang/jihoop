@@ -56,9 +56,9 @@ BAD = (
 
 
 def run(tmp, compiler, invoke):
-    source = tmp / "eightgroup.jp"
+    source = tmp / "eightgroup.jhp"
     lib = Path("lib").resolve()
-    header = f'include "{lib}/abelianization.jp"\ninclude "{lib}/wordstack.jp"\n'
+    header = f'include "{lib}/abelianization.jhp"\ninclude "{lib}/wordstack.jhp"\n'
     rng = random.Random(914307)
     checks = []
     for i in range(156):
@@ -84,7 +84,7 @@ def run(tmp, compiler, invoke):
         source.write_text(header + bad + "\n")
         invoke(compiler, "check", source, status=1, error="refl endpoints differ")
 
-    example = "examples/eight.jp"
+    example = "examples/eight.jhp"
     ir = invoke(compiler, "emit-core", example, output=None).stdout
     assert b"call cancels " in ir
     assert all(name not in ir for name in (b"readLoop", b"spell", b"transport", b"stackCorrect", b"decideLetter"))

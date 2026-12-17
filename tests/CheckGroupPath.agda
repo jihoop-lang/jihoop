@@ -1,5 +1,5 @@
 {-# OPTIONS --safe --cubical #-}
--- Manual check of lib/grouppath.jp using Agda's record transport.
+-- Manual check of lib/grouppath.jhp using Agda's record transport.
 module CheckGroupPath where
 
 open import Agda.Primitive.Cubical

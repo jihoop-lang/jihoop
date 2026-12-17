@@ -61,21 +61,13 @@ $('#language').onclick = () => {
 
 function install() {
   const host = $('#host').value
-  const name = 'jihoop-' + $('.version').textContent + '-' + host
-  const archive = $('#archive')
-  archive.href = new URL(name + '.tar.gz', archive.href)
-  const commands = [
-    'sha256sum --ignore-missing -c SHA256SUMS',
-    'tar -xzf ' + name + '.tar.gz',
-    'cd ' + name
-  ]
-  if (host === 'wasm32-wasi') {
-    commands.push('node scripts/wasi.cjs --dir . bin/jihoop.wasm build -O3 examples/option.jp -o option.wasm',
-      'node scripts/wasi.cjs option.wasm')
-  } else {
-    commands.push('bin/jihoop --version', 'bin/jihoop run -O3 examples/option.jp')
-  }
-  $('#commands').textContent = commands.join('\n')
+  const wasi = host === 'wasm32-wasi'
+  const file = wasi ? 'jihoop.wasm' : 'jihoop-' + host + '.gz'
+  $('#compiler-download').href = new URL(file, $('#checksums').href)
+  const commands = ['sha256sum --ignore-missing -c SHA256SUMS']
+  if (wasi) commands.push('wasmtime jihoop.wasm --version')
+  else commands.push('gzip -dc ' + file + ' > jihoop', 'chmod +x jihoop', './jihoop --version')
+  $('#commands').textContent = commands.join(' &&\n')
 }
 $('#host').onchange = install
 let language = navigator.language.startsWith('ko') ? 'ko' : 'en'
@@ -174,7 +166,7 @@ function select(button) {
   if (!sources) return
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
   if (button) moreExamples.value = ''
-  const filename = (button?.dataset.file ?? moreExamples.value) + '.jp'
+  const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
   current = 'examples/' + filename
   $('#filename').textContent = filename
   editor.value = drafts.get(current) ?? sources[current].trimEnd()

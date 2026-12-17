@@ -1,0 +1,103 @@
+// Directory names have no trailing slash, except for the filesystem root.
+fn dir_name(a: *Arena, path: *u8) -> *u8 {
+    var n = length(path)
+    while n > 1 && path[n - 1] == '/' { n -= 1 }
+    while n > 0 && path[n - 1] != '/' { n -= 1 }
+    if n == 0 { return "." }
+    while n > 1 && path[n - 1] == '/' { n -= 1 }
+    return substring(a, path, n)
+}
+
+fn file_at(a: *Arena, dir: *u8, name: *u8) -> *u8 {
+    if name[0] == '/' || equal(dir, ".") { return name }
+    if equal(dir, "/") { return join(a, "/", name) }
+    return join(a, dir, join(a, "/", name))
+}
+
+// Within a Git checkout or a WASI preopen, allow ../ between sibling
+// directories, stopping at the root. Git checks out links as plain files.
+fn path_below(a: *Arena, root: *u8, dir: *u8, path: *u8) -> *u8 {
+    if path[0] == '/' { return null }
+    var result = dir
+    var i = 0
+    while path[i] != 0 {
+        let start = i
+        while path[i] != 0 && path[i] != '/' { i += 1 }
+        let part = substring(a, path + start, i - start)
+        if path[i] != 0 { i += 1 }
+        if part[0] == 0 || equal(part, ".") { continue }
+        if equal(part, "..") {
+            if equal(result, root) { return null }
+            result = dir_name(a, result)
+        } else {
+            result = file_at(a, result, part)
+        }
+    }
+    return result
+}
+
+fn starts_with(s: *u8, prefix: *u8) -> bool {
+    var i = 0
+    while prefix[i] != 0 {
+        if prefix[i] != s[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn append_text(b: *Buffer, s: *u8) {
+    append(b, s, length(s))
+}
+
+const REGULAR_FILE: i64 = 0x8000
+const DIRECTORY: i64 = 0x4000
+
+// Inspect the final component without following a link. Only ENOENT means
+// "absent". In particular, do not silently skip an unreadable manifest.
+fn file_kind(a: *Arena, path: *u8) -> i64 {
+    let stat = alloc(a, 144) as *i64
+    let status = os_stat(path, stat, 0x100)
+    if status == -2 { return 0 }
+    if status < 0 { fatal(join(a, "cannot inspect ", path)) }
+    let kind = stat[3] & 0xf000
+    if kind == 0 { return -1 }
+    return kind
+}
+
+fn regular_file(a: *Arena, path: *u8) -> bool {
+    let kind = file_kind(a, path)
+    if kind == 0 { return false }
+    if kind != REGULAR_FILE { fatal(join(a, "expected a regular file at ", path)) }
+    return true
+}
+
+// The byte following a complete read is zeroed by the arena. Reject
+// partial files and control bytes other than whitespace and the record
+// separator used in the terminal documentation cache.
+fn read_text_file(a: *Arena, path: *u8) -> *u8 {
+    let stat = alloc(a, 144) as *i64
+    if os_stat(path, stat, 0) != 0 || (stat[3] & 0xf000) != 0x8000 { return null }
+    let fd = os_open(path)
+    if fd < 0 { return null }
+    let b = buffer(a)
+    while true {
+        reserve(b, 4096)
+        let n = os_read(fd, b.data + b.len, 4096)
+        if n == -4 { continue }
+        if n <= 0 || b.len + n > 0x800000 {
+            os_close(fd)
+            if n != 0 { return null }
+            break
+        }
+        b.len += n
+    }
+    var i = 0
+    while i < b.len {
+        let ch = b.data[i]
+        if ch < 32 && ch != 10 && ch != 9 && ch != 13 && ch != 30 { return null }
+        if ch == 13 && b.data[i + 1] != 10 { return null }
+        if ch == 127 { return null }
+        i += 1
+    }
+    return b.data
+}

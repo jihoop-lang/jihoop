@@ -2,16 +2,16 @@
 
 A family can have a different type at each index. A mutual block lets
 several families refer to each other. The two features work together.
-In [grove.jp](../lib/grove.jp), a tree contains a forest, a forest can
+In [grove.jhp](../lib/grove.jhp), a tree contains a forest, a forest can
 contain trees, and both types track the number of nodes.
 
 Build the compiler and run the examples from the repository root.
 
 ```sh
 ./dev
-out/jihoop check lib/families.jp
-out/jihoop run examples/grove.jp
-out/jihoop run examples/sheets.jp
+out/jihoop check lib/families.jhp
+out/jihoop run examples/grove.jhp
+out/jihoop run examples/sheets.jhp
 ```
 
 The grove prints `mixed`, `mixed`, `green`. Exchanging two leaves
@@ -19,13 +19,13 @@ preserves the color check. Repainting the tree makes it green.
 The double cover prints `red`, `blue`, `red` after zero, one and two
 turns. Add `-- blue` to start on the other sheet.
 
-Each snippet below can be saved separately in `docs/demo.jp` and checked
-with `out/jihoop check docs/demo.jp`.
+Each snippet below can be saved separately in `docs/demo.jhp` and checked
+with `out/jihoop check docs/demo.jhp`.
 
 ## Parameters and indices
 
 ```jihoop
-include "../lib/integer.jp"
+include "../lib/integer.jhp"
 
 hit Vec(A: Type) : Nat -> Type {
     nil: Vec(A, zero)
@@ -61,7 +61,7 @@ For a single family, the checker can infer a dependent motive from the
 expected type when the subject and its indices are distinct variables.
 Generalizing the indices must preserve the parameters and the types of
 other local hypotheses. Use `return` for more complicated cases. The
-[vector library](../lib/vector.jp) contains both forms, including a
+[vector library](../lib/vector.jhp) contains both forms, including a
 `vecHead` operation whose argument must have length `suc(n)`.
 
 ## Simultaneous induction
@@ -110,13 +110,13 @@ higher cell must agree with the methods of its boundary on all faces.
 
 ## Combining the features
 
-The [tree and forest family](../lib/grove.jp) has a root loop and a
+The [tree and forest family](../lib/grove.jhp) has a root loop and a
 path exchanging adjacent trees of equal size. The result of the match
 below is a tree at the original size. The recursive hypothesis for its
 children is a forest at the smaller size.
 
 ```jihoop
-include "../lib/grove.jp"
+include "../lib/grove.jhp"
 
 def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
     match t return { Tree(k, _) => Tree(Bool, k), Forest(k, _) => Forest(Bool, k) } {
@@ -129,19 +129,19 @@ def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
 }
 ```
 
-The [executable](../examples/grove.jp) checks all the labels. Its
+The [executable](../examples/grove.jhp) checks all the labels. Its
 `swapTrees` method uses a path proving that the order of the two boolean
 tests does not change the result.
 
 ## Moving an index along a path
 
-The [double cover](../lib/sheets.jp) declares `Sheet : Circle -> Type`.
+The [double cover](../lib/sheets.jhp) declares `Sheet : Circle -> Type`.
 Its points `red` and `blue` lie over `base`. Its path `rise` has type
 `PathP(path i => Sheet(loop(i)), red, blue)`. The other path `fall`
 also lies over `loop`, with the endpoints exchanged.
 
 ```jihoop
-include "../lib/sheets.jp"
+include "../lib/sheets.jhp"
 
 def lap(z: Sheet(base)) -> Sheet(base) {
     transport(path i => Sheet(loop(i)), z)
@@ -157,9 +157,9 @@ The path between the points of `Sheet` uses the inverse law. The library
 proves `sheetEquiv(x) : Equiv(Sheet(x), Color(x))` over every point of
 the circle.
 
-Another example is the [indexed identity type](../lib/identity.jp).
+Another example is the [indexed identity type](../lib/identity.jhp).
 Its constructor `same(A, x)` lives at index `x`. Induction proves that
-`Id(A, x, y)` is equivalent to `Path(A, x, y)`. The [loop application](../lib/idloops.jp)
+`Id(A, x, y)` is equivalent to `Path(A, x, y)`. The [loop application](../lib/idloops.jhp)
 identifies `Id(Circle, base, base)` with the integers. An equality of
 `pathToId(loop)` and `same(Circle, base)` would equate one turn with
 zero. The theorem `idDistinct` derives an element of any small type
@@ -181,9 +181,9 @@ from such an equality.
 - A match checks all methods, including at a fixed index. It does not
   discard cases by unifying indices. In particular, fixing both endpoints
   of `Id` cannot justify an induction that identifies every loop with
-  `same`. The [motive checker](../compiler/cubical/motive.jp) keeps
+  `same`. The [motive checker](../compiler/cubical/motive.jhp) keeps
   repeated indices and parameters fixed during inference.
-- An [index coercion](../compiler/cubical/index.jp) retains the line of
+- An [index coercion](../compiler/cubical/index.jhp) retains the line of
   indices. Induction on it transports the result along the corresponding
   line of motives. If index types are independent of the parameters,
   the checker can move the parameters first and then replay the index

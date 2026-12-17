@@ -1,0 +1,242 @@
+// Manifests and locks use the language's comments, strings and diagnostics.
+// They describe data only. No part of a manifest is compiled or executed.
+struct Package {
+    dir: *u8
+    prefix: *u8
+    source: *Source
+    name: *u8
+    version: *u8
+    entry: *u8
+    deps: *Dependency
+    checkout: *u8
+    visiting: bool
+    next: *Package
+}
+
+struct Dependency {
+    site: *Token
+    name: *u8
+    git: bool
+    location: *u8
+    selector: *u8
+    reference: *u8
+    resolved: *Package
+    start: i64
+    end: i64
+    next: *Dependency
+}
+
+struct Reader {
+    mem: *Arena
+    source: *Source
+    tok: *Token
+    start: i64
+    end: i64
+}
+
+fn read_next(r: *Reader) {
+    r.end = r.source.pos
+    skip_space(r.mem, r.source)
+    r.start = r.source.pos
+    r.tok = lex(r.mem, r.source)
+}
+
+fn reader(a: *Arena, s: *Source) -> *Reader {
+    let r = alloc(a, size_of(Reader)) as *Reader
+    r.mem = a
+    r.source = s
+    read_next(r)
+    return r
+}
+
+fn require_word(r: *Reader, word: *u8) {
+    if !spelled(r.tok, word) { report(r.tok, "expected ", word) }
+    read_next(r)
+}
+
+fn plain_text(s: *u8) -> bool {
+    if s[0] == 0 { return false }
+    var i = 0
+    while s[i] != 0 {
+        if s[i] < 32 || s[i] == 127 { return false }
+        i += 1
+    }
+    return true
+}
+
+fn read_string(r: *Reader) -> *u8 {
+    let t = r.tok
+    if t.kind != TK_STR || t.size != length(t.text) || !plain_text(t.text) {
+        error(t, "expected a nonempty string without control characters")
+    }
+    read_next(r)
+    return t.text
+}
+
+fn quote_string(b: *Buffer, s: *u8) {
+    push(b, 34)
+    var i = 0
+    while s[i] != 0 {
+        if s[i] == '"' || s[i] == '\\' { push(b, 92) }
+        push(b, s[i] as i64)
+        i += 1
+    }
+    push(b, 34)
+}
+
+// Package names also serve as output file names. Aliases are used only
+// after @, so a hyphen never conflicts with the subtraction operator.
+fn name_char(ch: i64) -> bool {
+    return letter(ch) || (ch >= 48 && ch <= 57) || ch == 45
+}
+
+fn package_name(s: *u8) -> bool {
+    var i = 0
+    while s[i] != 0 {
+        if !name_char(s[i] as i64) { return false }
+        i += 1
+    }
+    return i > 0 && i <= 128 && s[0] != '-'
+}
+
+fn valid_alias(s: *u8) -> bool {
+    return package_name(s) && letter(s[0] as i64) && !equal(s, "std")
+}
+
+fn valid_commit(s: *u8) -> bool {
+    var i = 0
+    while s[i] != 0 {
+        if digit(s[i] as i64) > 15 || (s[i] >= 'A' && s[i] <= 'F') { return false }
+        i += 1
+    }
+    return i == 40 || i == 64
+}
+
+// Reject refspec syntax. The transport always receives a fully qualified
+// branch or tag, a full commit ID, or the literal HEAD.
+fn valid_ref(s: *u8) -> bool {
+    if s[0] == '-' || s[0] == '/' { return false }
+    var i = 0
+    while s[i] != 0 {
+        let c = s[i]
+        if !name_char(c as i64) && c != '.' && c != '/' && c != '+' { return false }
+        if c == '.' && (i == 0 || s[i - 1] == '/' || s[i - 1] == '.') { return false }
+        if c == '/' && s[i - 1] == '/' { return false }
+        i += 1
+    }
+    return i > 0 && s[i - 1] != '/' && s[i - 1] != '.'
+}
+
+fn git_location(s: *u8) -> bool {
+    if starts_with(s, "https://") || starts_with(s, "file:///") { return s[8] != 0 }
+    return s[0] == '/' || starts_with(s, "./") || starts_with(s, "../")
+}
+
+fn read_git(r: *Reader, d: *Dependency) {
+    d.git = true
+    require_word(r, "git")
+    let site = r.tok
+    d.location = read_string(r)
+    if !git_location(d.location) {
+        error(site, "expected an https:// URL, file:/// URL or local Git path starting with /, ./ or ../")
+    }
+    d.selector = ""
+    d.reference = ""
+    if spelled(r.tok, "tag") || spelled(r.tok, "branch") || spelled(r.tok, "rev") {
+        d.selector = r.tok.text
+        read_next(r)
+        let ref = r.tok
+        d.reference = read_string(r)
+        if equal(d.selector, "rev") {
+            if !valid_commit(d.reference) { error(ref, "rev requires a full lowercase Git commit ID") }
+        } else if !valid_ref(d.reference) {
+            error(ref, "invalid Git tag or branch")
+        }
+    }
+}
+
+fn dependency(p: *Package, name: *u8) -> *Dependency {
+    var d = p.deps
+    while d != null {
+        if equal(d.name, name) { return d }
+        d = d.next
+    }
+    return null
+}
+
+fn read_dep(r: *Reader, p: *Package) -> *Dependency {
+    let d = alloc(r.mem, size_of(Dependency)) as *Dependency
+    d.start = r.start
+    require_word(r, "dep")
+    d.site = r.tok
+    let s = r.source
+    if r.tok.kind != TK_NAME { error(d.site, "expected a dependency name") }
+    while s.pos < s.len && name_char(at(s)) { s.pos += 1 }
+    d.name = substring(r.mem, s.data + r.start, s.pos - r.start)
+    if !valid_alias(d.name) { error(d.site, "invalid dependency name (std is reserved)") }
+    if dependency(p, d.name) != null { report(d.site, "duplicate dependency ", d.name) }
+    read_next(r)
+    if spelled(r.tok, "path") {
+        read_next(r)
+        d.location = read_string(r)
+    } else if spelled(r.tok, "git") {
+        read_git(r, d)
+    } else {
+        error(r.tok, "expected path or git")
+    }
+    if spelled(r.tok, ";") { read_next(r) }
+    d.end = r.end
+    return d
+}
+
+fn read_package(r: *Reader, p: *Package) {
+    if p.name != null { error(r.tok, "duplicate package declaration") }
+    require_word(r, "package")
+    let name = r.tok
+    p.name = read_string(r)
+    if !package_name(p.name) { error(name, "invalid package name") }
+    require_word(r, "{")
+    while !spelled(r.tok, "}") {
+        if spelled(r.tok, "version") {
+            if p.version != null { error(r.tok, "duplicate version") }
+            read_next(r)
+            p.version = read_string(r)
+        } else if spelled(r.tok, "entry") {
+            if p.entry != null { error(r.tok, "duplicate entry") }
+            read_next(r)
+            let site = r.tok
+            p.entry = read_string(r)
+            if !package_file(p.entry) { error(site, "expected an entry path inside the package") }
+        } else {
+            error(r.tok, "expected version, entry or }")
+        }
+        if spelled(r.tok, ";") { read_next(r) }
+    }
+    read_next(r)
+}
+
+// A dependency may be a plain directory of .jhp files. Only a project
+// command without a source file needs an entry point.
+fn parse_manifest(a: *Arena, dir: *u8, s: *Source) -> *Package {
+    let p = alloc(a, size_of(Package)) as *Package
+    p.dir = dir
+    p.source = s
+    if s != null {
+        let r = reader(a, s)
+        var link = &p.deps
+        while r.tok.kind != TK_EOF {
+            if spelled(r.tok, "package") {
+                read_package(r, p)
+            } else if spelled(r.tok, "dep") {
+                let d = read_dep(r, p)
+                *link = d
+                link = &d.next
+            } else {
+                error(r.tok, "expected package or dep")
+            }
+        }
+    }
+    if p.name == null { p.name = "app" }
+    if p.entry == null { p.entry = "src/main.jhp" }
+    return p
+}

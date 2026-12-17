@@ -1,6 +1,5 @@
 """Execute programs and rebuild every compiler on each supported host."""
 
-import gzip
 import os
 from pathlib import Path
 import platform
@@ -9,6 +8,7 @@ import tempfile
 
 import docs
 import optimizer
+import packages
 from run import CASES, COMPILER, FAILURES, invoke, verify_image
 
 
@@ -45,13 +45,13 @@ def verify(target, path):
 def execute(tmp, target, opts, programs):
     program = tmp / f"program-{target}"
     engine = runner(target)
-    large = tmp / "large.jp"
+    large = tmp / "large.jhp"
     large.write_text("fn main() -> i64 {\nvar x = 42\n" + "x += 1\n" * 1800 + "x - 1800\n}")
-    layout = tmp / "layout.jp"
-    layout.write_text('include "arch.jp"\nfn main() -> i64 { size_of(*u8) + arch() }')
-    (tmp / "arch.jp").write_text("fn arch() -> i64 { 1 }")
-    (tmp / "arch.aarch64.jp").write_text("fn arch() -> i64 { 2 }")
-    (tmp / "arch.wasm32.jp").write_text("fn arch() -> i64 { 3 }")
+    layout = tmp / "layout.jhp"
+    layout.write_text('include "arch.jhp"\nfn main() -> i64 { size_of(*u8) + arch() }')
+    (tmp / "arch.jhp").write_text("fn arch() -> i64 { 1 }")
+    (tmp / "arch.aarch64.jhp").write_text("fn arch() -> i64 { 2 }")
+    (tmp / "arch.wasm32.jhp").write_text("fn arch() -> i64 { 3 }")
     result = {"x86_64": 9, "aarch64": 10, "wasm32": 7}[target]
     tests = CASES + [(large, [], 42, ""), (layout, [], result, "")]
     tests.extend((path, [], 0, expected) for path, expected in programs.items())
@@ -66,29 +66,29 @@ def matrix(tmp, opts):
     images = {}
     for target in TARGETS:
         dest = tmp / f"jihoop-{target}"
-        invoke(COMPILER, "build", *opts, "--target", target, "compiler/main.jp", "-o", dest)
+        invoke(COMPILER, "build", *opts, "--target", target, "compiler/main.jhp", "-o", dest)
         images[target] = verify(target, dest)
     # Cross-compile the SIMD code paths even on machines that cannot
     # execute these instructions. Compare the generated ELF bytes only.
     vector_images = {}
     if opts:
-        for source in ("bench/kernels.jp", "bench/throughput.jp"):
+        for source in ("bench/kernels.jhp", "bench/throughput.jhp"):
             args = ("build", *opts, "--target", "x86_64", "-march=x86-64-v4", source)
             dest = tmp / "vector-image"
             invoke(COMPILER, *args, "-o", dest)
             vector_images[args] = verify("x86_64", dest)
     for host in TARGETS:
         if host != "wasm32" and not opts:
-            seed = tmp / f"seed-{host}"
-            seed.write_bytes(gzip.decompress(Path(f"bootstrap/jihoop-{host}-linux.gz").read_bytes()))
-            seed.chmod(0o700)
-            first = tmp / f"stage1-{host}"
-            invoke(*runner(host), seed, "build", "compiler/main.jp", "-o", first)
+            work = tmp / f"bootstrap-{host}"
+            work.mkdir()
+            invoke("bootstrap/stage1", host, work, *runner(host), env=os.environ)
             second = tmp / f"stage2-{host}"
-            invoke(*runner(host), first, "build", "compiler/main.jp", "-o", second)
+            invoke(*runner(host), work / "stage1", "build", "compiler/main.jhp", "-o", second)
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
         docs.check_reader(command, invoke)
+        with tempfile.TemporaryDirectory(dir=tmp) as folder:
+            packages.cross(Path(os.path.relpath(folder)), command, invoke, host, runner(host), COMPILER)
         if host == "wasm32":
             invoke(*command, "doc", "--update", status=1, error="requires Linux")
         else:
@@ -102,15 +102,15 @@ def matrix(tmp, opts):
             ("image", "firstiso"), ("modtwo", "modtwo"), ("yoneda", "yoneda"),
             ("kleisli", "monad"), ("rose", "rose"), ("inductive", "inductive"),
         ):
-            invoke(*command, "check", f"lib/{library}.jp")
+            invoke(*command, "check", f"lib/{library}.jhp")
             sample = tmp / program
-            invoke(*command, "build", *opts, f"tests/{program}.jp", "-o", sample)
+            invoke(*command, "build", *opts, f"tests/{program}.jhp", "-o", sample)
             invoke(*runner(host), sample, status=42)
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"
         for target in (host, *(t for t in TARGETS if t != host)):
             flags = [] if target == host else ["--target", target]
-            invoke(*command, "build", *opts, "compiler/main.jp", *flags, "-o", dest)
+            invoke(*command, "build", *opts, "compiler/main.jhp", *flags, "-o", dest)
             assert verify(target, dest) == images[target], (host, target)
         for args, expected in vector_images.items():
             invoke(*command, *args, "-o", dest)
@@ -120,7 +120,7 @@ def matrix(tmp, opts):
             expected = invoke(COMPILER, *args, status=1, error=msg)
             result = invoke(*command, *args, status=1, error=msg)
             assert result.stderr == expected.stderr, (host, path)
-        alias = tmp / f"alias-{host}.jp"
+        alias = tmp / f"alias-{host}.jhp"
         alias.write_text("fn main() {}")
         invoke(*command, "build", alias, "-o", alias, status=1, error="replace an input")
         assert alias.read_text() == "fn main() {}"
@@ -128,14 +128,14 @@ def matrix(tmp, opts):
 
 
 def rejection(tmp):
-    invoke(COMPILER, "check", "--target", "invalid", "a.jp", status=1, error="unknown target")
-    invoke(COMPILER, "run", "--target", "wasm32", "a.jp", status=1, error="native Linux target")
+    invoke(COMPILER, "check", "--target", "invalid", "a.jhp", status=1, error="unknown target")
+    invoke(COMPILER, "run", "--target", "wasm32", "a.jhp", status=1, error="native Linux target")
     for expression, message in [
         ("syscall(1)", "syscall is unavailable on wasm32"),
         ("wasi_fd_write(1)", "wrong number of arguments"),
         ("comptime wasm_memory_grow(1)", "host calls are unavailable in comptime"),
     ]:
-        source = tmp / "invalid.jp"
+        source = tmp / "invalid.jhp"
         source.write_text("fn main() { " + expression + " }")
         invoke(COMPILER, "check", "--target", "wasm32", source, status=1, error=message)
 

@@ -11,11 +11,17 @@ import time
 from run import NATIVE, cpu_model, pin_cpu, sha256
 
 
+def compiler_source(root):
+    # Historical benchmark revisions used the original extension.
+    source = root / "compiler/main.jhp"
+    return source if source.is_file() else source.with_suffix(".jp")
+
+
 def compilers(previous, folder):
     images = {}
     for name, root in [("previous", previous), ("current", Path("."))]:
         compiler = root / "out/jihoop"
-        build = ["build", *NATIVE, root / "compiler/main.jp", "-o"]
+        build = ["build", *NATIVE, compiler_source(root), "-o"]
         binary = folder / name
         subprocess.run([compiler, *build, binary], check=True)
         # Verify that this optimized compiler reproduces itself before timing.
@@ -61,7 +67,7 @@ def main():
     if args.repeats < 1:
         parser.error("use positive repeats")
     cpu = pin_cpu(parser, args.cpu)
-    source = args.previous / "compiler/main.jp"
+    source = compiler_source(args.previous)
     with tempfile.TemporaryDirectory(dir="out") as temporary:
         folder = Path(temporary)
         report = {"model": cpu_model(), "cpu": cpu, "source": str(source),

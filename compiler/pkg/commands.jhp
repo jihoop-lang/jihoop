@@ -1,0 +1,145 @@
+fn package_command(cmd: *u8) -> bool {
+    return equal(cmd, "init") || equal(cmd, "add") || equal(cmd, "remove") ||
+        equal(cmd, "fetch") || equal(cmd, "update")
+}
+
+fn package_usage(fd: i64) {
+    put(fd, "       jihoop init [DIRECTORY]\n")
+    put(fd, "       jihoop add NAME path DIRECTORY\n")
+    put(fd, "       jihoop add NAME git URL [tag TAG | branch BRANCH | rev COMMIT]\n")
+    put(fd, "       jihoop remove NAME\n")
+    put(fd, "       jihoop fetch [--offline]\n")
+    put(fd, "       jihoop update [NAME]\n")
+}
+
+fn cli_word(arg: *u8) -> *u8 {
+    if starts_with(arg, "--") { return arg + 2 }
+    return arg
+}
+
+fn valid_add(n: i64, args: **u8) -> bool {
+    if n != 3 && n != 5 { return false }
+    if !valid_alias(args[0]) || !plain_text(args[2]) { return false }
+    let kind = cli_word(args[1])
+    if equal(kind, "path") { return n == 3 }
+    if !equal(kind, "git") { return false }
+    if n == 3 { return true }
+    let sel = cli_word(args[3])
+    return (equal(sel, "branch") || equal(sel, "tag") || equal(sel, "rev")) && plain_text(args[4])
+}
+
+fn add_line(a: *Arena, s: *Source, n: i64, args: **u8) -> *Buffer {
+    let b = buffer(a)
+    append(b, s.data, s.len)
+    var eol: *u8 = "\n"
+    if b.len >= 2 && b.data[b.len - 2] == 13 && b.data[b.len - 1] == 10 { eol = "\r\n" }
+    if b.len > 0 && b.data[b.len - 1] != 10 { append_text(b, eol) }
+    append_text(b, "dep ")
+    append_text(b, args[0])
+    var i = 1
+    while i < n {
+        push(b, 32)
+        append_text(b, cli_word(args[i]))
+        push(b, 32)
+        quote_string(b, args[i + 1])
+        i += 2
+    }
+    append_text(b, eol)
+    return b
+}
+
+// Remove just the declaration. Drop indentation and the line ending when
+// the rest of this line is blank, preserving unrelated comments and bytes.
+fn remove_line(a: *Arena, s: *Source, d: *Dependency) -> *Buffer {
+    let b = buffer(a)
+    var start = d.start
+    var end = d.end
+    while start > 0 && (s.data[start - 1] == 32 || s.data[start - 1] == 9) { start -= 1 }
+    while end < s.len && (s.data[end] == 32 || s.data[end] == 9 || s.data[end] == 13) { end += 1 }
+    if (start == 0 || s.data[start - 1] == 10) && (end == s.len || s.data[end] == 10) {
+        if end < s.len { end += 1 }
+    } else {
+        start = d.start
+        end = d.end
+    }
+    append(b, s.data, start)
+    append(b, s.data + end, s.len - end)
+    return b
+}
+
+// Removal also works if the remote or the directory being removed is gone.
+fn prune_lock(pr: *Project, name: *u8) {
+    read_lock(pr)
+    let prefix = join(pr.mem, name, "/")
+    var link = &pr.pins
+    var pin = pr.previous
+    while pin != null {
+        if !equal(pin.key, name) && !starts_with(pin.key, prefix) {
+            *link = pin
+            link = &pin.next
+        }
+        pin = pin.next
+    }
+    *link = null
+}
+
+fn manage_packages(a: *Arena, argc: i64, argv: **u8) -> i64 {
+    let cmd = argv[1]
+    let args = argv + 2
+    var n = argc - 2
+    if n == 1 && equal(args[0], "--help") {
+        package_usage(1)
+        println("Use 'jihoop doc packages' for manifests, package includes and the lock file.")
+        return 0
+    }
+    let fetch = equal(cmd, "fetch")
+    let offline = n > 0 && equal(args[n - 1], "--offline") && fetch
+    if offline { n -= 1 }
+    if (equal(cmd, "init") && (n > 1 || (n == 1 && (args[0][0] == '-' || args[0][0] == 0)))) ||
+        (equal(cmd, "add") && !valid_add(n, args)) ||
+        (equal(cmd, "remove") && (n != 1 || !valid_alias(args[0]))) ||
+        (fetch && n != 0) ||
+        (equal(cmd, "update") && (n > 1 || (n == 1 && !valid_alias(args[0])))) {
+        put(2, "usage:\n")
+        package_usage(2)
+        return 2
+    }
+    if HOST_TARGET == WASM32 && !fetch { fatal("changing packages requires Linux") }
+    if equal(cmd, "init") {
+        if n == 0 { init_project(a, ".") } else { init_project(a, args[0]) }
+        return 0
+    }
+    let pr = project_for(a, argv + argc + 1, null, offline)
+    let root = pr.root
+    if root == null { fatal("no jihoop.jihoop found. Run 'jihoop init' to create a project") }
+    var edit: *Buffer = null
+    if equal(cmd, "add") {
+        edit = add_line(a, root.source, n, args)
+        if edit.len > 0x1000000 { fatal("jihoop.jihoop exceeds 16 MiB") }
+        reserve(edit, 1)
+        let s = alloc(a, size_of(Source)) as *Source
+        s.path = root.source.path
+        s.data = edit.data
+        s.len = edit.len
+        s.line = 1
+        pr.root = parse_manifest(a, root.dir, s)
+    } else if equal(cmd, "remove") {
+        let d = dependency(root, args[0])
+        if d == null { fatal(join(a, "undeclared dependency ", args[0])) }
+        edit = remove_line(a, root.source, d)
+        prune_lock(pr, d.name)
+        save_project(pr, edit, format_lock(pr))
+        return 0
+    } else if equal(cmd, "update") {
+        pr.update = true
+        if n == 1 {
+            let d = dependency(root, args[0])
+            if d == null { fatal(join(a, "undeclared dependency ", args[0])) }
+            if !d.git { fatal("path dependencies already use the local files") }
+            pr.selected = d.name
+        }
+    }
+    resolve_project(pr)
+    save_project(pr, edit, format_lock(pr))
+    return 0
+}

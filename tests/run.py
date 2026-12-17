@@ -19,6 +19,7 @@ import hit
 import inductive
 import monad
 import optimizer
+import packages
 import quotient
 import rose
 import tactics
@@ -29,112 +30,112 @@ import yoneda
 COMPILER = Path(sys.argv[1]).resolve()
 ENV = {**os.environ, "PATH": ""}
 CASES = [
-    ("examples/hello.jp", [], 0, "Hello, jihoop!\n"),
-    ("examples/hello.jp", ["지후!"], 0, "Hello, 지후!\n"),
-    ("examples/choice.jp", [], 40, ""),
-    ("examples/choice.jp", ["x"], 42, ""),
-    ("examples/choice.jp", ["x", "y", "z"], 44, ""),
-    ("examples/tree.jp", [], 0, "42\n"),
-    ("examples/fibonacci.jp", [], 0, "55 233\n"),
-    ("examples/option.jp", [], 0, "answer = 42\n"),
-    ("examples/option.jp", ["x"], 0, "answer = 43\n"),
-    ("examples/univalence.jp", [], 0, "Off\nfalse\n"),
-    ("examples/univalence.jp", ["on"], 0, "On\ntrue\n"),
-    ("tests/cubical.jp", [], 42, ""),
-    ("examples/tactics.jp", [], 0, "red -> green -> amber -> red\n"),
-    ("tests/tactics.jp", [], 42, ""),
-    ("tests/tactics.jp", ["true"], 2, ""),
-    ("examples/circle.jp", [], 0, "start    true\n1 turn   false\n2 turns  true\n"),
-    ("examples/circle.jp", ["off"], 0, "start    false\n1 turn   true\n2 turns  false\n"),
-    ("examples/winding.jp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
-    ("examples/torus.jp", [], 0, "east    (1, 0)\nnorth   (0, 1)\nmixed   (2, -1)\nsquare  (0, 0)\n"),
-    ("examples/eight.jp", [], 0, "ab -> ab\nba -> ba\nabBA -> 1\nabAB -> abAB\naBbAba -> ba\n"),
-    ("examples/eight.jp", ["", "Aa", "Bba", "aabA"], 0, " -> 1\nAa -> 1\nBba -> a\naabA -> aabA\n"),
-    ("tests/eightgroup.jp", [], 42, ""),
-    ("tests/eightgroup.jp", ["swap"], 2, ""),
-    ("tests/torusgroup.jp", [], 42, ""),
-    ("tests/torusgroup.jp", ["reverse"], 2, ""),
-    ("tests/topology.jp", [], 42, ""),
-    ("tests/topology.jp", ["reverse"], 2, ""),
-    ("tests/settrunc.jp", [], 42, ""),
-    ("tests/settrunc.jp", ["x"], 2, ""),
-    ("tests/pathfields.jp", [], 42, ""),
-    ("tests/pathfields.jp", ["x"], 2, ""),
-    ("tests/quotient.jp", [], 42, ""),
-    ("tests/quotient.jp", ["x"], 2, ""),
-    ("tests/firstiso.jp", [], 42, ""),
-    ("tests/firstiso.jp", ["x"], 2, ""),
-    ("tests/modtwo.jp", [], 42, ""),
-    ("tests/modtwo.jp", ["x"], 2, ""),
-    ("examples/modtwo.jp", [], 0, "[-3]        1\n[5]         1\n[-3] + [5]  0\n[5] + [2]   1\n"),
-    ("tests/hit.jp", [], 42, ""),
-    ("tests/hit.jp", ["turn"], 2, ""),
-    ("examples/grove.jp", [], 0, "before   mixed\nswapped  mixed\npainted  green\n"),
-    ("examples/grove.jp", ["green"], 0, "before   green\nswapped  green\npainted  green\n"),
-    ("examples/sheets.jp", [], 0, "start    red\n1 turn   blue\n2 turns  red\n"),
-    ("examples/sheets.jp", ["blue"], 0, "start    blue\n1 turn   red\n2 turns  blue\n"),
-    ("tests/families.jp", [], 42, ""),
-    ("tests/families.jp", ["turn"], 2, ""),
-    ("examples/orientation.jp", [], 0, "one turn     +\nchange sign  -\n"),
-    ("examples/orientation.jp", ["reverse"], 0, "one turn     -\nchange sign  +\n"),
-    ("examples/f2.jp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
-    ("tests/algebra.jp", [], 42, ""),
-    ("tests/algebra.jp", ["odd"], 2, ""),
-    ("examples/yoneda.jp", [], 0,
+    ("examples/hello.jhp", [], 0, "Hello, jihoop!\n"),
+    ("examples/hello.jhp", ["지후!"], 0, "Hello, 지후!\n"),
+    ("examples/choice.jhp", [], 40, ""),
+    ("examples/choice.jhp", ["x"], 42, ""),
+    ("examples/choice.jhp", ["x", "y", "z"], 44, ""),
+    ("examples/tree.jhp", [], 0, "42\n"),
+    ("examples/fibonacci.jhp", [], 0, "55 233\n"),
+    ("examples/option.jhp", [], 0, "answer = 42\n"),
+    ("examples/option.jhp", ["x"], 0, "answer = 43\n"),
+    ("examples/univalence.jhp", [], 0, "Off\nfalse\n"),
+    ("examples/univalence.jhp", ["on"], 0, "On\ntrue\n"),
+    ("tests/cubical.jhp", [], 42, ""),
+    ("examples/tactics.jhp", [], 0, "red -> green -> amber -> red\n"),
+    ("tests/tactics.jhp", [], 42, ""),
+    ("tests/tactics.jhp", ["true"], 2, ""),
+    ("examples/circle.jhp", [], 0, "start    true\n1 turn   false\n2 turns  true\n"),
+    ("examples/circle.jhp", ["off"], 0, "start    false\n1 turn   true\n2 turns  false\n"),
+    ("examples/winding.jhp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
+    ("examples/torus.jhp", [], 0, "east    (1, 0)\nnorth   (0, 1)\nmixed   (2, -1)\nsquare  (0, 0)\n"),
+    ("examples/eight.jhp", [], 0, "ab -> ab\nba -> ba\nabBA -> 1\nabAB -> abAB\naBbAba -> ba\n"),
+    ("examples/eight.jhp", ["", "Aa", "Bba", "aabA"], 0, " -> 1\nAa -> 1\nBba -> a\naabA -> aabA\n"),
+    ("tests/eightgroup.jhp", [], 42, ""),
+    ("tests/eightgroup.jhp", ["swap"], 2, ""),
+    ("tests/torusgroup.jhp", [], 42, ""),
+    ("tests/torusgroup.jhp", ["reverse"], 2, ""),
+    ("tests/topology.jhp", [], 42, ""),
+    ("tests/topology.jhp", ["reverse"], 2, ""),
+    ("tests/settrunc.jhp", [], 42, ""),
+    ("tests/settrunc.jhp", ["x"], 2, ""),
+    ("tests/pathfields.jhp", [], 42, ""),
+    ("tests/pathfields.jhp", ["x"], 2, ""),
+    ("tests/quotient.jhp", [], 42, ""),
+    ("tests/quotient.jhp", ["x"], 2, ""),
+    ("tests/firstiso.jhp", [], 42, ""),
+    ("tests/firstiso.jhp", ["x"], 2, ""),
+    ("tests/modtwo.jhp", [], 42, ""),
+    ("tests/modtwo.jhp", ["x"], 2, ""),
+    ("examples/modtwo.jhp", [], 0, "[-3]        1\n[5]         1\n[-3] + [5]  0\n[5] + [2]   1\n"),
+    ("tests/hit.jhp", [], 42, ""),
+    ("tests/hit.jhp", ["turn"], 2, ""),
+    ("examples/grove.jhp", [], 0, "before   mixed\nswapped  mixed\npainted  green\n"),
+    ("examples/grove.jhp", ["green"], 0, "before   green\nswapped  green\npainted  green\n"),
+    ("examples/sheets.jhp", [], 0, "start    red\n1 turn   blue\n2 turns  red\n"),
+    ("examples/sheets.jhp", ["blue"], 0, "start    blue\n1 turn   red\n2 turns  blue\n"),
+    ("tests/families.jhp", [], 42, ""),
+    ("tests/families.jhp", ["turn"], 2, ""),
+    ("examples/orientation.jhp", [], 0, "one turn     +\nchange sign  -\n"),
+    ("examples/orientation.jhp", ["reverse"], 0, "one turn     -\nchange sign  +\n"),
+    ("examples/f2.jhp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
+    ("tests/algebra.jhp", [], 42, ""),
+    ("tests/algebra.jhp", ["odd"], 2, ""),
+    ("examples/yoneda.jhp", [], 0,
      "identity    on   off\nswap        off  on\nboth left   on   on\nboth right  off  off\n"),
-    ("tests/yoneda.jp", [], 42, ""),
-    ("tests/yoneda.jp", ["odd"], 2, ""),
-    ("examples/monad.jp", [], 0,
+    ("tests/yoneda.jhp", [], 42, ""),
+    ("tests/yoneda.jhp", ["odd"], 2, ""),
+    ("examples/monad.jhp", [], 0,
      "start off\nbuttons      lamp  flips\non   flip    off   odd\nflip on      on    odd\n"
      "flip flip    off   even\non   off     off   even\n"),
-    ("examples/monad.jp", ["on"], 0,
+    ("examples/monad.jhp", ["on"], 0,
      "start on\nbuttons      lamp  flips\non   flip    off   odd\nflip on      on    odd\n"
      "flip flip    on    even\non   off     off   even\n"),
-    ("tests/monad.jp", [], 42, ""),
-    ("tests/monad.jp", ["true"], 2, ""),
-    ("examples/rose.jp", [], 0, "true labels  even\nall true     even\n"),
-    ("examples/rose.jp", ["x"], 0, "true labels  odd\nall true     even\n"),
-    ("tests/rose.jp", [], 42, ""),
-    ("tests/rose.jp", ["x"], 2, ""),
-    ("examples/context.jp", [], 0, "choose(true)      true\nchoose(false)(x)  false\n"),
-    ("examples/context.jp", ["x"], 0, "choose(true)      true\nchoose(false)(x)  true\n"),
-    ("tests/inductive.jp", [], 42, ""),
-    ("tests/inductive.jp", ["x"], 2, ""),
-    ("tests/branches.jp", [], 42, ""),
-    ("tests/context.jp", [], 42, ""),
-    ("tests/callback.jp", [], 42, ""),
-    ("tests/generic.jp", [], 42, ""),
-    ("tests/pipeline.jp", [], 42, ""),
-    ("tests/forward.jp", [], 42, ""),
-    ("tests/loops.jp", [], 42, ""),
-    ("tests/integers.jp", [], 42, ""),
-    ("tests/records.jp", [], 42, ""),
-    ("tests/many_args.jp", [], 42, ""),
-    ("tests/arena.jp", [], 42, ""),
-    ("tests/nested.jp", [], 42, ""),
-    ("tests/tail.jp", [], 42, ""),
-    ("tests/effects.jp", [], 42, ""),
-    ("tests/pointers.jp", [], 42, ""),
+    ("tests/monad.jhp", [], 42, ""),
+    ("tests/monad.jhp", ["true"], 2, ""),
+    ("examples/rose.jhp", [], 0, "true labels  even\nall true     even\n"),
+    ("examples/rose.jhp", ["x"], 0, "true labels  odd\nall true     even\n"),
+    ("tests/rose.jhp", [], 42, ""),
+    ("tests/rose.jhp", ["x"], 2, ""),
+    ("examples/context.jhp", [], 0, "choose(true)      true\nchoose(false)(x)  false\n"),
+    ("examples/context.jhp", ["x"], 0, "choose(true)      true\nchoose(false)(x)  true\n"),
+    ("tests/inductive.jhp", [], 42, ""),
+    ("tests/inductive.jhp", ["x"], 2, ""),
+    ("tests/branches.jhp", [], 42, ""),
+    ("tests/context.jhp", [], 42, ""),
+    ("tests/callback.jhp", [], 42, ""),
+    ("tests/generic.jhp", [], 42, ""),
+    ("tests/pipeline.jhp", [], 42, ""),
+    ("tests/forward.jhp", [], 42, ""),
+    ("tests/loops.jhp", [], 42, ""),
+    ("tests/integers.jhp", [], 42, ""),
+    ("tests/records.jhp", [], 42, ""),
+    ("tests/many_args.jhp", [], 42, ""),
+    ("tests/arena.jhp", [], 42, ""),
+    ("tests/nested.jhp", [], 42, ""),
+    ("tests/tail.jhp", [], 42, ""),
+    ("tests/effects.jhp", [], 42, ""),
+    ("tests/pointers.jhp", [], 42, ""),
 ]
 FAILURES = {
-    "tests/missing.jp": ":4:5: error: non-exhaustive match, missing None",
-    "tests/recursive.jp": "recursive value needs a pointer to Expr",
-    "tests/duplicate.jp": "duplicate field or parameter a",
-    "tests/comptime_budget.jp": "comptime budget exceeded",
-    "tests/comptime_depth.jp": "comptime call depth exceeded",
-    "tests/comptime_syscall.jp": "syscall is unavailable in comptime",
-    "tests/inductive_bad.jp": "Ty(emptyCtx) != Ty(extend(emptyCtx, bitTy(emptyCtx)))",
-    "tests/rose_bad.jp": "nested parameter must occur as a whole field",
-    "tests/eight_bad.jp": "refl endpoints differ",
-    "tests/algebra_bad.jp": "refl endpoints differ (false != true)",
-    "tests/yoneda_bad.jp": "refl endpoints differ",
-    "tests/monad_bad.jp": "refl endpoints differ",
-    "tests/cubical_bad.jp": "refl endpoints differ",
-    "tests/tactics_bad.jp": "b : Bool = false\n  goal: Path(Bool, false, true)",
-    "tests/hit_bad.jp": "constructor boundary mismatch at i0",
-    "tests/settrunc_bad.jp": "constructor boundary mismatch at i1",
-    "tests/quotient_bad.jp": "constructor boundary mismatch at i1 (a != b)",
-    "tests/families_bad.jp": "Vec(Bool, zero) != Vec(Bool, suc(zero))",
+    "tests/missing.jhp": ":4:5: error: non-exhaustive match, missing None",
+    "tests/recursive.jhp": "recursive value needs a pointer to Expr",
+    "tests/duplicate.jhp": "duplicate field or parameter a",
+    "tests/comptime_budget.jhp": "comptime budget exceeded",
+    "tests/comptime_depth.jhp": "comptime call depth exceeded",
+    "tests/comptime_syscall.jhp": "syscall is unavailable in comptime",
+    "tests/inductive_bad.jhp": "Ty(emptyCtx) != Ty(extend(emptyCtx, bitTy(emptyCtx)))",
+    "tests/rose_bad.jhp": "nested parameter must occur as a whole field",
+    "tests/eight_bad.jhp": "refl endpoints differ",
+    "tests/algebra_bad.jhp": "refl endpoints differ (false != true)",
+    "tests/yoneda_bad.jhp": "refl endpoints differ",
+    "tests/monad_bad.jhp": "refl endpoints differ",
+    "tests/cubical_bad.jhp": "refl endpoints differ",
+    "tests/tactics_bad.jhp": "b : Bool = false\n  goal: Path(Bool, false, true)",
+    "tests/hit_bad.jhp": "constructor boundary mismatch at i0",
+    "tests/settrunc_bad.jhp": "constructor boundary mismatch at i1",
+    "tests/quotient_bad.jhp": "constructor boundary mismatch at i1 (a != b)",
+    "tests/families_bad.jhp": "Vec(Bool, zero) != Vec(Bool, suc(zero))",
 }
 INVALID = [
     ("fn f(b: bool) -> u8 { if b { 0 } else { 256 } }\nfn main() {}", "expected u8, found i64"),
@@ -229,15 +230,15 @@ def positive(tmp):
         verify_image(binary)
         invoke(binary, *args, status=status, output=output)
         invoke(COMPILER, "run", path, "--", *args, status=status, output=output)
-    ir = invoke(COMPILER, "emit-core", "examples/choice.jp", output=None).stdout
+    ir = invoke(COMPILER, "emit-core", "examples/choice.jhp", output=None).stdout
     assert b"const 40\n" in ir and ir.count(b"call score ") == 1
-    ir = invoke(COMPILER, "emit-core", "examples/option.jp", output=None).stdout
+    ir = invoke(COMPILER, "emit-core", "examples/option.jhp", output=None).stdout
     assert b"const 42\n" in ir and b"double" not in ir
     assert ir.count(b"fn value_or[i64]") == ir.count(b"fn value_or[*u8]") == 1
-    ir = invoke(COMPILER, "emit-core", "tests/callback.jp", output=None).stdout
+    ir = invoke(COMPILER, "emit-core", "tests/callback.jhp", output=None).stdout
     assert b"fn map[i64, twice] (2 words)" in ir and b"call twice " in ir
     assert b"fn map[i64, inc] (2 words)" in ir and b"call inc " in ir
-    source = tmp / "fold.jp"
+    source = tmp / "fold.jhp"
     source.write_text("fn double(x: i64) -> i64 { x * 2 }\nfn main() -> i64 { comptime double(21) }")
     ir = invoke(COMPILER, "emit-core", source, output=None).stdout
     assert b"double" not in ir and b"const 42\n" in ir
@@ -246,7 +247,7 @@ def positive(tmp):
 
 
 def tokens(tmp):
-    source = tmp / "tokens.jp"
+    source = tmp / "tokens.jhp"
     # Include a seven-byte name and two longer names with the same prefix.
     source.write_bytes(
         b'fn main() -> i64 {\r\n\tlet prefix7 = 20 // }\r\n'
@@ -263,19 +264,35 @@ def tokens(tmp):
     print("short and long token spellings, reserved names and source locations passed")
 
 
+def source_paths(tmp):
+    help_text = invoke(COMPILER, "--help", output=None).stdout
+    assert b"SOURCE.jhp" in help_text and b"SOURCE.jp" not in help_text
+    # A new project and a pinned library can use the same stem. Select
+    # siblings with the requested extension and leave the root path exact.
+    host = platform.machine()
+    source = tmp / "entry.jhp"
+    source.write_text('include "part.one.jhp"\ninclude "part.one.jp"\n'
+                      'fn main() -> i64 { current() + previous() }')
+    (tmp / f"entry.{host}.jhp").write_text("fn main() {}")
+    for ext, name, value in [("jhp", "current", 40), ("jp", "previous", 2)]:
+        (tmp / f"part.one.{ext}").write_text(f"fn {name}() -> i64 {{ 0 }}")
+        (tmp / f"part.one.{host}.{ext}").write_text(f"fn {name}() -> i64 {{ {value} }}")
+    invoke(COMPILER, "run", source, status=42)
+
+
 def documentation(tmp):
     fence = chr(96) * 3
     def snippets(path):
         source = Path(path).read_text(encoding="utf-8")
         return re.findall(fence + r"jihoop\n(.*?)" + fence, source, re.S)
 
-    assert snippets("README.md") == [Path("examples/option.jp").read_text()]
+    assert snippets("README.md") == [Path("examples/option.jhp").read_text()]
     examples = snippets("docs/language.md")
     results = [42, 45, 42, 42, 42, 42]
     assert len(examples) == len(results)
     (tmp / "lib").symlink_to(Path("lib").resolve(), target_is_directory=True)
     (tmp / "docs").mkdir()
-    source = tmp / "docs/demo.jp"
+    source = tmp / "docs/demo.jhp"
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
@@ -301,17 +318,17 @@ def library_imports(tmp):
         ("hit", "yoneda", "groupcategory", "inductive", "topology", "families", "algebra",
          "wordstack", "writer", "kleisli", "ackermann", "rose", "abelianization"),
     )
-    source = tmp / "library.jp"
+    source = tmp / "library.jhp"
     lib = Path("lib").resolve()
     for modules in orders:
-        source.write_text("".join(f'include "{lib}/{name}.jp"\n' for name in modules))
+        source.write_text("".join(f'include "{lib}/{name}.jhp"\n' for name in modules))
         invoke(COMPILER, "check", source)
 
 
 def negative(tmp):
     dest = tmp / "preserved"
     dest.write_bytes(b"preserve me")
-    source = tmp / "bad.jp"
+    source = tmp / "bad.jhp"
     for path, text in FAILURES.items():
         for cmd in (("check", path), ("build", path, "-o", dest)):
             invoke(COMPILER, *cmd, status=1, error=text)
@@ -320,16 +337,16 @@ def negative(tmp):
         invoke(COMPILER, "check", source, status=1, error=text)
     assert dest.read_bytes() == b"preserve me"
     source.write_text("fn main() {}")
-    alias = tmp / "alias.jp"
+    alias = tmp / "alias.jhp"
     os.link(source, alias)
     invoke(COMPILER, "build", source, "-o", alias, status=1, error="replace an input")
     assert source.read_text() == "fn main() {}"
-    source.write_text('include "bad.jp"\nfn main() {}')
+    source.write_text('include "bad.jhp"\nfn main() {}')
     invoke(COMPILER, "check", source, status=1, error="cyclic")
-    source.write_text('include "part.jp"\nfn main() {}')
-    (tmp / "part.jp").write_text("fn f() -> i64 { false }")
-    invoke(COMPILER, "check", source, status=1, error="part.jp:1:")
-    invoke(COMPILER, "check", tmp / "missing.jp", status=1, error="missing.jp: cannot open source")
+    source.write_text('include "part.jhp"\nfn main() {}')
+    (tmp / "part.jhp").write_text("fn f() -> i64 { false }")
+    invoke(COMPILER, "check", source, status=1, error="part.jhp:1:")
+    invoke(COMPILER, "check", tmp / "missing.jhp", status=1, error="missing.jhp: cannot open source")
     for args in ((), ("check",), ("oops", "file"), ("run", "file", "bad"), ("build", "file")):
         invoke(COMPILER, *args, status=2, error="usage:")
     print(f"{len(INVALID) + len(FAILURES)} rejected programs, file handling and CLI passed")
@@ -337,8 +354,8 @@ def negative(tmp):
 
 def self_host(tmp):
     first, second = tmp / "first", tmp / "second"
-    invoke(COMPILER, "build", "compiler/main.jp", "-o", first)
-    invoke(first, "build", "compiler/main.jp", "-o", second)
+    invoke(COMPILER, "build", "compiler/main.jhp", "-o", first)
+    invoke(first, "build", "compiler/main.jhp", "-o", second)
     assert verify_image(first) == verify_image(second)
     for path, error in FAILURES.items():
         one = invoke(COMPILER, "check", path, status=1, error=error)
@@ -357,10 +374,12 @@ if __name__ == "__main__":
         root = Path(folder)
         positive(root)
         tokens(root)
+        source_paths(root)
         docs.run(root, COMPILER, invoke)
+        packages.run(root, COMPILER, invoke)
         documentation(root)
         library_imports(root)
-        source = root / "arithmetic.jp"
+        source = root / "arithmetic.jhp"
         expected = arithmetic.program(source)
         invoke(COMPILER, "run", source, output=expected)
         print(f"{len(expected.splitlines()) // 2} integer results agree at compile time and runtime with Python")

@@ -1,13 +1,14 @@
 # Language guide
 
-Save any complete example on this page as `docs/demo.jp` and run
-`out/jihoop run docs/demo.jp` from the repository root. Run `./dev` first
+jihoop source files use the `.jhp` extension.
+Save any complete example on this page as `docs/demo.jhp` and run
+`out/jihoop run docs/demo.jhp` from the repository root. Run `./dev` first
 to prepare the compiler.
 
 ## A first program
 
 ```jihoop
-include "../lib/io.jp"
+include "../lib/io.jhp"
 
 fn square(x: i64) -> i64 { x * x }
 
@@ -18,9 +19,12 @@ fn main() {
 }
 ```
 
-`include` reads a file relative to the file that includes it. Linux hosts also accept
-absolute paths. The [target](targets.md) can select a sibling file. The compiler reads each exact path once and reports
-cycles. All included declarations share one namespace. The original
+`include` reads a file relative to the file that includes it. Linux hosts
+also accept absolute paths. Use `include "@std/io.jhp"` for the standard
+library or `include "@math/double.jhp"` for a [package dependency](packages.md).
+The [target](targets.md) can select a sibling file. The compiler reads
+each source once, using file identity where available, and reports cycles.
+All included declarations share one namespace. The original
 filename, line and byte column stay attached to the tokens.
 
 The entry point can take no arguments, `argc: i64`, or `argc: i64, argv: **u8`.
@@ -51,7 +55,7 @@ in the same files, with a separate type checker.
   `while` supports `break` and `continue`.
 
 ```jihoop
-include "../lib/io.jp"
+include "../lib/io.jhp"
 
 fn sum(n: i64) -> i64 {
     var total = 0
@@ -109,7 +113,7 @@ evaluated from left to right. `&&` and `||` short-circuit. A pipeline
 ## Records and memory
 
 ```jihoop
-include "../lib/io.jp"
+include "../lib/io.jhp"
 
 struct Point { x: i64, y: i64 }
 
@@ -134,13 +138,13 @@ advances by `n` elements.
 
 A string literal is a zero-terminated `*u8`. Treat its bytes as read-only. Source
 text may contain UTF-8 inside strings. Escapes include `\n`, `\r`, `\t`,
-`\0`, `\\`, `\"`, `\'` and `\xNN`. The helpers in [io.jp](../lib/io.jp)
+`\0`, `\\`, `\"`, `\'` and `\xNN`. The helpers in [io.jhp](../lib/io.jhp)
 stop at the first zero byte.
 
 **Pointers are unchecked.** A program must keep pointees alive, respect
 alignment and bounds, and only write through pointers to writable storage.
 A local's address expires when the function returns. The compiler uses
-[arena.jp](../lib/arena.jp) for longer-lived data. `arena()` creates an
+[arena.jhp](../lib/arena.jhp) for longer-lived data. `arena()` creates an
 arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
 mapping in the arena. On Linux, the low-level `syscall` builtin accepts a
 target-specific syscall number and up to six integer or pointer arguments.
@@ -150,7 +154,7 @@ Linux targets and 4 bytes on wasm32.
 ## Sum types and patterns
 
 ```jihoop
-include "../lib/io.jp"
+include "../lib/io.jhp"
 
 type Token = End | Number(i64) | Pair(i64, i64)
 
@@ -170,7 +174,7 @@ fn main() {
 
 A constructor creates an ordinary value with a tag and enough inline space
 for the largest payload. No allocation is implicit. Use explicit pointers
-for recursive data as in [tree.jp](../examples/tree.jp).
+for recursive data as in [tree.jhp](../examples/tree.jhp).
 
 A `match` evaluates the subject once. The compiler checks constructor
 names, payload arity, duplicate bindings, result types and coverage. The
@@ -181,7 +185,7 @@ global namespace, so choose distinct names across types.
 ## Compile-time execution
 
 ```jihoop
-include "../lib/io.jp"
+include "../lib/io.jhp"
 
 const SIX = 2 * 3
 
@@ -210,8 +214,8 @@ dependencies between constants or unfinished function bodies are errors.
 ## Types and functions as compile-time arguments
 
 ```jihoop
-include "../lib/io.jp"
-include "../lib/option.jp"
+include "../lib/io.jhp"
+include "../lib/option.jhp"
 
 fn double(n: i64) -> i64 { n * 2 }
 
@@ -234,9 +238,9 @@ argument, for example `value_or(i64, None, 0)`. It checks the body for
 each concrete instance used. An unused template's body is not type-checked.
 
 The last parameter may be a named function, such as
-`comptime f: fn(T) -> T` in [map](../lib/option.jp). Pass a concrete
+`comptime f: fn(T) -> T` in [map](../lib/option.jhp). Pass a concrete
 function with the matching signature. The compiler specializes by type
 and function identity, and emits a direct call. Callbacks carry no
 runtime environment. This version of `map` preserves the element type.
-The [callback tests](../tests/callback.jp) also pass a two-argument
+The [callback tests](../tests/callback.jhp) also pass a two-argument
 function and forward a callback through another function.

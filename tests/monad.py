@@ -14,8 +14,8 @@ def execute(keys, lamp):
 
 
 def run(tmp, compiler, invoke):
-    source = tmp / "monad.jp"
-    example = Path("examples/monad.jp").resolve()
+    source = tmp / "monad.jhp"
+    example = Path("examples/monad.jhp").resolve()
     definitions = [f'include "{example}"', """
 def chain : Hom(panel, zero, zero) -> Hom(panel, zero, zero) -> Hom(panel, zero, zero) {
     compose(panel, zero, zero, zero)
@@ -40,8 +40,8 @@ def chain : Hom(panel, zero, zero) -> Hom(panel, zero, zero) -> Hom(panel, zero,
     # Dropping the inner log violates the left unit law. Dropping the
     # outer log violates the right one. Both projections are natural.
     lib = Path("lib").resolve()
-    prefix = f'''include "{lib}/writer.jp"
-include "{lib}/f2.jp"
+    prefix = f'''include "{lib}/writer.jhp"
+include "{lib}/f2.jhp"
 def C : Category(Nat) {{ writerCategory[Bool, Bool](f2Mul, boolSet) }}
 def T : Endofunctor(C) {{ writerFunctor[Bool, Bool](f2Mul, boolSet) }}
 '''
@@ -55,7 +55,7 @@ def T : Endofunctor(C) {{ writerFunctor[Bool, Bool](f2Mul, boolSet) }}
         invoke(compiler, "check", source, status=1, error="refl endpoints differ")
 
     # Negation does not commute with every function on Bool.
-    source.write_text(f'include "{lib}/functor.jp"\n' + """
+    source.write_text(f'include "{lib}/functor.jhp"\n' + """
 def C : Category(Bool) { setCategory[Bool](fn x => Bool, fn x => boolSet) }
 def bad : Transformation[Bool, Bool](C, C, idFunctor(C), idFunctor(C)) {
     (fn x => fn b => !b, fn x => fn y => fn f => refl)

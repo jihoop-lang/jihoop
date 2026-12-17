@@ -9,15 +9,21 @@ utilities, gzip and SHA-256. Tests use Python 3 with its standard library.
 ```sh
 ./dev
 out/jihoop --version
-out/jihoop check compiler/main.jp
-out/jihoop run examples/hello.jp -- world
+out/jihoop check compiler/main.jhp
+out/jihoop run examples/hello.jhp -- world
 ```
 
-[dev](../dev) verifies [the checksum](../bootstrap/SHA256SUMS),
-decompresses the bundled jihoop compiler for the host architecture in a private temporary directory
-and asks it to compile [main.jp](../compiler/main.jp), including its
-dependencies. It publishes the compiler at `out/jihoop`. This path needs
-only the contents of this repository.
+[dev](../dev) runs the [first build](../bootstrap/stage1) in a private
+temporary directory. The script verifies [the checksums](../bootstrap/SHA256SUMS),
+decompresses the bundled host compiler and uses it to compile
+[main.jhp](../compiler/main.jhp). The driver publishes the result at
+`out/jihoop`. This path needs only the contents of this repository.
+
+The 0.3.0 seed can read `.jhp` files but only selects target-specific
+siblings for `.jp` includes. On AArch64 the first build places
+`platform.aarch64.jhp` at `lib/platform.jhp` in a temporary copy of the
+sources. Later stages select the [target files](targets.md#source-selection-and-validation)
+directly from the checkout.
 
 ## Reproducing the compiler
 
@@ -27,7 +33,7 @@ cmp out/jihoop out/stage3
 sha256sum out/stage1 out/jihoop out/stage3
 ```
 
-All three builds use exactly the same `.jp` source tree.
+All three builds compile the same `.jhp` sources for the host.
 
 | Stage | Built by | Output after a passing comparison |
 | --- | --- | --- |
@@ -96,16 +102,20 @@ checks that a failed build preserves an existing output file.
 [Documentation tests](../tests/docs.py) compare terminal output with each
 Markdown file. A local test double for `curl` exercises the first download,
 offline search and recovery from failed updates.
+[Package tests](../tests/packages.py) cover project discovery, source aliases,
+manifest edits and offline resolution. When Git is on `PATH`, disposable
+local repositories exercise first downloads, moving tags, pinned commits
+and failed updates. These tests use no network.
 
 [Cubical tests](../tests/cubical.py) check transport in both directions
 for all permutations of three points, compare binaries with and without
 proofs, and exercise invalid terms. The cross-target suite checks the
-univalence proof and compiles the [cubical program](../tests/cubical.jp)
+univalence proof and compiles the [cubical program](../tests/cubical.jhp)
 on every compiler host.
 
 [Tactic tests](../tests/tactics.py) compare associativity and commutativity
 for all 16 binary operations on booleans against Python, including the
-inputs printed for failed proofs. The [cross-target program](../tests/tactics.jp)
+inputs printed for failed proofs. The [cross-target program](../tests/tactics.jhp)
 computes with paths built by `rw` and `trans`.
 
 [Higher inductive tests](../tests/hit.py) generate cubes through
@@ -117,7 +127,7 @@ argument.
 
 [Family tests](../tests/families.py) generate mutually recursive groups
 of up to 16 types and compare 120 transports of labels and indices with
-independent signed counts. The [family proofs](../tests/families.jp)
+independent signed counts. The [family proofs](../tests/families.jhp)
 also exercise dependent indices and a square in a moving fiber. See
 [the Agda translation](families.md#independent-check) for a separate
 check of the main examples.
@@ -132,7 +142,7 @@ their composites with the results of the Yoneda equivalence.
 [Monad tests](../tests/monad.py) compare both ways of grouping all 27
 sequences of three button presses with direct execution. They also
 reject violations of naturality and each unit law. A [separate
-example](../tests/monad_bad.jp) satisfies both unit laws but fails
+example](../tests/monad_bad.jhp) satisfies both unit laws but fails
 associativity.
 [Figure eight tests](../tests/eightgroup.py) compare 156 based loops
 with reduced words and torus degrees. They also run the native stack
@@ -141,13 +151,13 @@ on 1,371 words with and without optimization.
 division, residues, sums and witnesses of equality of classes.
 [Nested recursion tests](../tests/rose.py)
 fold 120 generated trees in two ways and check 36 Ackermann values.
-The [group and field proofs](../tests/algebra.jp)
-and [nested proofs](../tests/rose.jp) run on all compiler hosts.
+The [group and field proofs](../tests/algebra.jhp)
+and [nested proofs](../tests/rose.jhp) run on all compiler hosts.
 
 [Inductive-inductive tests](../tests/inductive.py) check variable
 lookup in every bit environment through five bindings and generate
 up to thirteen families indexed by earlier members of a single block.
-[The example proofs](../tests/inductive.jp) also test moving indices,
+[The example proofs](../tests/inductive.jhp) also test moving indices,
 parameter transport and nested recursion.
 
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
@@ -162,9 +172,9 @@ Use [`./dev test --cross`](targets.md) to repeat execution and compiler
 comparisons across all three targets, including byte comparisons of
 explicit x86-64-v4 builds generated by the optimized compilers.
 
-To isolate a single program, use `out/jihoop check FILE.jp` or
-`out/jihoop run FILE.jp`. To inspect the execution boundary, use
-`out/jihoop emit-core FILE.jp`.
+To isolate a single program, use `out/jihoop check FILE.jhp` or
+`out/jihoop run FILE.jhp`. To inspect the execution boundary, use
+`out/jihoop emit-core FILE.jhp`.
 
 ## Independent mathematical checks
 

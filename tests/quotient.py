@@ -30,8 +30,8 @@ BAD = (
 
 
 def run(tmp, compiler, invoke):
-    src = tmp / "quotient.jp"
-    prefix = f'include "{Path("lib/modtwo.jp").resolve()}"\n'
+    src = tmp / "quotient.jhp"
+    prefix = f'include "{Path("lib/modtwo.jhp").resolve()}"\n'
     for snippet, message in BAD:
         src.write_text(prefix + snippet + "\n")
         try:
@@ -63,7 +63,7 @@ def run(tmp, compiler, invoke):
         src.write_text(prefix + "".join(f"theorem t{i}: Path({eq}) {{refl}}\n" for i, eq in enumerate(block)))
         invoke(compiler, "check", src)
 
-    ir = invoke(compiler, "emit-core", "examples/modtwo.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "examples/modtwo.jhp", output=None).stdout
     assert b"call residue " in ir
     assert all(name not in ir for name in (b"modTwo", b"quotRec", b"transport", b"firstIso", b"squashQ"))
     print(f"Quotient groups, {len(equations)} signed equations and {len(BAD)} rejections passed")

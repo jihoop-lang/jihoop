@@ -4,10 +4,12 @@ Start with the [quick start](../README.md#try-it).
 After `./dev`, use `out/jihoop doc` for the contents,
 `out/jihoop doc language` to read the first page, or
 `out/jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
-In the Linux release archives, use `bin/jihoop` for the same commands.
+With the standalone Linux download, use `./jihoop` for the same commands.
 
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.
+- [Projects and packages](packages.md) explains `jihoop.jihoop`, local and
+  Git dependencies, `@std`, the lock file and offline builds.
 - [Cubical programs and proofs](cubical.md) covers dependent types, paths,
   equivalences, computational univalence and the boundary with native code.
 - [Proof tactics](tactics.md) introduces `by` blocks, subgoals, finite
@@ -45,23 +47,24 @@ In the Linux release archives, use `bin/jihoop` for the same commands.
 
 | Source | What to look for |
 | --- | --- |
-| [hello.jp](../examples/hello.jp) | Command-line arguments and byte strings |
-| [tree.jp](../examples/tree.jp) | Recursive sum types with explicit stack storage |
-| [choice.jp](../examples/choice.jp) | One function evaluated at two stages |
-| [fibonacci.jp](../examples/fibonacci.jp) | Recursion in a constant initializer |
-| [option.jp](../examples/option.jp) | Typed pipelines and compile-time callbacks |
-| [univalence.jp](../examples/univalence.jp) | Transport between two different runtime representations |
-| [tactics.jp](../examples/tactics.jp) | Proving that a traffic light returns to its starting color after three ticks |
-| [circle.jp](../examples/circle.jp) | A double cover that exchanges two values on each turn |
-| [winding.jp](../examples/winding.jp) | Signed counts for four loops in the circle |
-| [torus.jp](../examples/torus.jp) | Two winding numbers from a path of groups |
-| [eight.jp](../examples/eight.jp) | Reducing words with a cancellation table computed from paths |
-| [grove.jp](../examples/grove.jp) | Trees and forests with a size index |
-| [sheets.jp](../examples/sheets.jp) | Transport in an indexed double cover |
-| [orientation.jp](../examples/orientation.jp) | Changing the sign of a winding number along a loop of groups |
-| [f2.jp](../examples/f2.jp) | Addition and multiplication in a checked field |
-| [yoneda.jp](../examples/yoneda.jp) | Reconstructing the states of two lamps for every wiring |
-| [monad.jp](../examples/monad.jp) | Combining lamp commands in order with the Writer monad |
-| [rose.jp](../examples/rose.jp) | Folding a list of child trees at each node |
-| [context.jp](../examples/context.jp) | Interpreting a function whose result type depends on its input |
-| [compiler/main.jp](../compiler/main.jp) | A complete self-hosted program |
+| [hello.jhp](../examples/hello.jhp) | Command-line arguments and byte strings |
+| [packages](../examples/packages/jihoop.jihoop) | An application using a local library and `@std` |
+| [tree.jhp](../examples/tree.jhp) | Recursive sum types with explicit stack storage |
+| [choice.jhp](../examples/choice.jhp) | One function evaluated at two stages |
+| [fibonacci.jhp](../examples/fibonacci.jhp) | Recursion in a constant initializer |
+| [option.jhp](../examples/option.jhp) | Typed pipelines and compile-time callbacks |
+| [univalence.jhp](../examples/univalence.jhp) | Transport between two different runtime representations |
+| [tactics.jhp](../examples/tactics.jhp) | Proving that a traffic light returns to its starting color after three ticks |
+| [circle.jhp](../examples/circle.jhp) | A double cover that exchanges two values on each turn |
+| [winding.jhp](../examples/winding.jhp) | Signed counts for four loops in the circle |
+| [torus.jhp](../examples/torus.jhp) | Two winding numbers from a path of groups |
+| [eight.jhp](../examples/eight.jhp) | Reducing words with a cancellation table computed from paths |
+| [grove.jhp](../examples/grove.jhp) | Trees and forests with a size index |
+| [sheets.jhp](../examples/sheets.jhp) | Transport in an indexed double cover |
+| [orientation.jhp](../examples/orientation.jhp) | Changing the sign of a winding number along a loop of groups |
+| [f2.jhp](../examples/f2.jhp) | Addition and multiplication in a checked field |
+| [yoneda.jhp](../examples/yoneda.jhp) | Reconstructing the states of two lamps for every wiring |
+| [monad.jhp](../examples/monad.jhp) | Combining lamp commands in order with the Writer monad |
+| [rose.jhp](../examples/rose.jhp) | Folding a list of child trees at each node |
+| [context.jhp](../examples/context.jhp) | Interpreting a function whose result type depends on its input |
+| [compiler/main.jhp](../compiler/main.jhp) | A complete self-hosted program |

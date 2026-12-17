@@ -2,7 +2,7 @@
 
 ## Driver
 
-The [entry point](../compiler/main.jp) matches a `Command` sum. Compilation
+The [entry point](../compiler/main.jhp) matches a `Command` sum. Compilation
 commands load and check the whole translation unit before performing the
 chosen action. The paths below are relative to the repository root.
 
@@ -13,11 +13,18 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop doc` | List documentation pages in reading order. |
 | `out/jihoop doc language` | Print the language guide. |
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
-| `out/jihoop check examples/tree.jp` | Check declarations, bodies and compile-time expressions. |
-| `out/jihoop check lib/univalence.jp` | Check a cubical library without a runtime entry point. |
-| `out/jihoop emit-core examples/choice.jp` | Print instructions for functions reachable from `main`. |
-| `out/jihoop build examples/hello.jp -o out/hello` | Write a static executable. |
-| `out/jihoop run examples/hello.jp -- world` | Execute the result in the current process. |
+| `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
+| `out/jihoop check lib/univalence.jhp` | Check a cubical library without a runtime entry point. |
+| `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from `main`. |
+| `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
+| `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
+| `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
+
+For [projects and packages](packages.md), omit the source argument to use
+the entry declared in `jihoop.jihoop`. The [package resolver](../compiler/pkg/resolve.jhp)
+loads manifests and the project lock before reading the source. Use
+`--offline` to prohibit Git downloads, or `jihoop fetch` to prepare them
+in advance. A project build can omit `-o` as well.
 
 `build` writes a temporary file beside the destination, then renames it
 after the write succeeds. It rejects a destination that is an input file.
@@ -39,7 +46,7 @@ out/jihoop doc tactics.md
 out/jihoop doc "Proof tactics"
 ```
 
-The [reader](../compiler/docs.jp) writes the original Markdown to standard
+The [reader](../compiler/docs.jhp) writes the original Markdown to standard
 output. For long pages, try `out/jihoop doc language | less`. Use
 `out/jihoop doc README` to see the full index and the examples table.
 
@@ -58,90 +65,90 @@ reader looks for `../docs/` relative to the executable, so the compiler in
 If the executable is installed alone, the first `doc` or `search` uses
 `curl` on `PATH` to download the index and all its pages from
 [the main branch](https://github.com/jihoop-lang/jihoop/tree/main/docs).
-Search terms stay local. The [cache](../compiler/doc_cache.jp) lives at
+Search terms stay local. The [cache](../compiler/doc_cache.jhp) lives at
 `$XDG_CACHE_HOME/jihoop/docs-v1` or `$HOME/.cache/jihoop/docs-v1`.
 Subsequent reads and searches work offline. Run `jihoop doc --update` to
 refresh the cache. A failed download leaves the previous copy intact.
 Local Markdown files always take precedence and the update leaves them
 untouched.
 
-On WASI, preopen the checkout or distribution containing `docs/` with
+On WASI, preopen a directory containing `docs/` with
 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`.
 The WASI reader uses only those local files.
 
 ## From a source file to an executable
 
-1. [lex.jp](../compiler/lex.jp) reads byte strings and tokenizes nested
+1. [lex.jhp](../compiler/lex.jhp) reads byte strings and tokenizes nested
    includes. Tokens keep their source positions. Names and punctuation
    of up to seven bytes share storage with the numeric field of the
    token. The eighth byte leaves room for the zero terminator.
-2. [decl.jp](../compiler/decl.jp) collects names, reads function signatures
-   and computes data layout. [model.jp](../compiler/model.jp) defines the
+2. [decl.jhp](../compiler/decl.jhp) collects names, reads function signatures
+   and computes data layout. [model.jhp](../compiler/model.jhp) defines the
    shared types, scopes and symbol tables.
    [Cubical declarations](cubical.md) keep their own syntax trees.
-   [definition.jp](../compiler/cubical/definition.jp) checks the complete
+   [definition.jhp](../compiler/cubical/definition.jhp) checks the complete
    dependency graph, including unused declarations, before ordinary
    functions can call any checked definitions. For an `opaque`
    declaration the checker first checks the body against its type,
    then gives later references a neutral value identified by the global
    symbol. The normalizer can still use the type to reduce path endpoints.
-   [Proof tactics](../compiler/cubical/tactic.jp) use the expected type
+   [Proof tactics](../compiler/cubical/tactic.jhp) use the expected type
    as their goal. Each `by` block has its own cursor over the steps.
    The checker visits dependent arguments in order and starts a fresh
-   cursor in each branch of a finite split. [Path tactics](../compiler/cubical/path_tactic.jp)
-   generate path abstractions and composition boxes. [Rewriting](../compiler/cubical/rewrite.jp)
+   cursor in each branch of a finite split. [Path tactics](../compiler/cubical/path_tactic.jhp)
+   generate path abstractions and composition boxes. [Rewriting](../compiler/cubical/rewrite.jhp)
    checks the proposed family as a path of types before transport.
-   [Normal forms](../compiler/cubical/term.jp) cache exact sets of free
+   [Normal forms](../compiler/cubical/term.jhp) cache exact sets of free
    variables in sparse 64-bit blocks. Substitution skips a shared proof
    as soon as its set excludes the variable. A binder removes its ID
    from the body before the checker adds the other children.
-   [Higher inductive declarations](../compiler/cubical/higher.jp)
+   [Higher inductive declarations](../compiler/cubical/higher.jhp)
    register type formers and check constructors in dependency order.
    A recursive path field stores its instantiated path type on the
-   field spine. The [eliminator](../compiler/cubical/eliminate.jp) maps
+   field spine. The [eliminator](../compiler/cubical/eliminate.jhp) maps
    the path pointwise under a fresh dimension. Transport uses path
    composition to respect the already moved endpoints.
-   [Nested induction](../compiler/cubical/nested.jp) checks each
+   [Nested induction](../compiler/cubical/nested.jhp) checks each
    container parameter and assigns a separate set of methods to each
    application containing a recursive type.
-   [Inductive indices](../compiler/cubical/inductive.jp) can use earlier
+   [Inductive indices](../compiler/cubical/inductive.jhp) can use earlier
    families. Their images are computed from hypotheses and previously
    checked methods when instantiating a dependent motive.
-   The [motive checker](../compiler/cubical/motive.jp) assigns a result
+   The [motive checker](../compiler/cubical/motive.jhp) assigns a result
    family to each member of a mutual block. The
-   [pattern checker](../compiler/cubical/pattern.jp) compares methods
+   [pattern checker](../compiler/cubical/pattern.jhp) compares methods
    on both faces of every dimension.
-   [Index coercions](../compiler/cubical/index.jp) carry the line of
+   [Index coercions](../compiler/cubical/index.jhp) carry the line of
    indices through transport and elimination.
-3. [expr.jp](../compiler/expr.jp) and [control.jp](../compiler/control.jp)
+3. [expr.jhp](../compiler/expr.jhp) and [control.jhp](../compiler/control.jhp)
    check and lower expressions, patterns, statements and blocks.
-   [generic.jp](../compiler/generic.jp) interns concrete types and checks
+   [generic.jhp](../compiler/generic.jhp) interns concrete types and checks
    a function for each requested type and named callback.
-   [cubical/lower.jp](../compiler/cubical/lower.jp) emits ordinary Core
+   [cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
    instructions for calls to finite, first-order `def` functions.
-4. [core.jp](../compiler/core.jp) defines the instructions and finds the
-   functions still reachable after constant evaluation. [eval.jp](../compiler/eval.jp)
+4. [core.jhp](../compiler/core.jhp) defines the instructions and finds the
+   functions still reachable after constant evaluation. [eval.jhp](../compiler/eval.jhp)
    executes these instructions in a bounded interpreter for `const` and
    `comptime`. Both paths share argument layout and control flow.
 5. With `-O3`, the [Core optimizer](optimization.md) rewrites reachable
    functions, analyzes loops and recomputes reachability. It reuses a
-   [scratch arena](../lib/arena.jp) for slot analysis. Resetting the
+   [scratch arena](../lib/arena.jhp) for slot analysis. Resetting the
    arena releases extra blocks and zeroes the used part of the first
    block. The x86-64 backend uses a separate arena for each build and
    resets it between functions.
-6. [native.jp](../compiler/native.jp) selects x86-64 instructions.
-   The [encoder](../compiler/tinyasm/encoder.jp) emits the integer subset
-   of tinyasm. The [assembler](../compiler/tinyasm/assembler.jp) patches
-   relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jp)
+6. [native.jhp](../compiler/native.jhp) selects x86-64 instructions.
+   The [encoder](../compiler/tinyasm/encoder.jhp) emits the integer subset
+   of tinyasm. The [assembler](../compiler/tinyasm/assembler.jhp) patches
+   relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jhp)
    combines startup, text and constant data in memory.
 
-   [arm.jp](../compiler/arm.jp) shares the ELF writer and supplies the
+   [arm.jhp](../compiler/arm.jhp) shares the ELF writer and supplies the
    AArch64 backend. [The Wasm emitter](../compiler/wasm/) consumes the
    same instructions. See [targets and cross-compilation](targets.md).
 
 ## Inspect a lowering
 
-Run `out/jihoop emit-core examples/choice.jp`. The source expression
+Run `out/jihoop emit-core examples/choice.jhp`. The source expression
 `comptime score(Some(39))` has become one instruction in `main`, shown
 here with the current slot numbering.
 

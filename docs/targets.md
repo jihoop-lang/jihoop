@@ -1,6 +1,6 @@
 # Targets and cross-compilation
 
-Each jihoop 0.3.0 compiler accepts `--target x86_64`, `--target aarch64`
+Each jihoop compiler accepts `--target x86_64`, `--target aarch64`
 and `--target wasm32` with `build`, `check` or `emit-core`. The default
 is the compiler's own architecture. `run` executes a native Linux program
 in place. Use `build` for a different target or a WASI module.
@@ -15,9 +15,9 @@ in place. Use `build` for a different target or a WASI module.
 
 ```sh
 ./dev
-out/jihoop build --target x86_64 examples/hello.jp -o out/hello.x86
-out/jihoop build --target aarch64 examples/hello.jp -o out/hello.arm
-out/jihoop build --target wasm32 examples/hello.jp -o out/hello.wasm
+out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
+out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
 ```
 
 On x86-64 Linux with QEMU user-mode emulation and Node.js installed, run
@@ -38,15 +38,15 @@ The Linux backends emit a complete static ELF executable directly.
 AArch64 targets base ARMv8-A, uses a 64 KiB segment alignment and passes
 the first eight words in X0 through X7. Additional words go on the stack.
 Results occupy X0 and X1 or use a caller-provided destination in X8 for
-larger values. See [arm.jp](../compiler/arm.jp) and the
-[AArch64 encoder](../compiler/tinyasm/aarch64.jp). Both Linux backends
+larger values. See [arm.jhp](../compiler/arm.jhp) and the
+[AArch64 encoder](../compiler/tinyasm/aarch64.jhp). Both Linux backends
 align the stack to 16 bytes at calls. These are internal conventions.
 
 ## WebAssembly
 
-[The module writer](../compiler/wasm/module.jp) emits `memory` and
+[The module writer](../compiler/wasm/module.jhp) emits `memory` and
 `_start` exports. Only required WASI functions are imported. The
-[function emitter](../compiler/wasm/function.jp) uses structured blocks
+[function emitter](../compiler/wasm/function.jhp) uses structured blocks
 for forward branches and loops for back edges. Calls use two i32 pointers
 to argument and result words in linear memory. Computation uses i64 words.
 Pointer fields have four-byte storage, pointer casts truncate to 32 bits,
@@ -64,10 +64,10 @@ programs a working directory on descriptor 3. Use relative input and
 output paths in that directory. The runner is intended for trusted code.
 
 ```sh
-out/jihoop build --target wasm32 compiler/main.jp -o out/jihoop.wasm
-node scripts/wasi.cjs --dir . out/jihoop.wasm build compiler/main.jp -o out/again.wasm
+out/jihoop build --target wasm32 compiler/main.jhp -o out/jihoop.wasm
+node scripts/wasi.cjs --dir . out/jihoop.wasm build compiler/main.jhp -o out/again.wasm
 cmp out/jihoop.wasm out/again.wasm
-node scripts/wasi.cjs --dir . out/jihoop.wasm build --target aarch64 examples/hello.jp -o out/from-wasm
+node scripts/wasi.cjs --dir . out/jihoop.wasm build --target aarch64 examples/hello.jhp -o out/from-wasm
 chmod +x out/from-wasm
 ```
 
@@ -76,13 +76,17 @@ A WASI host may create files without executable permissions. The optional
 
 ## Source selection and validation
 
-For `include "platform.jp"` the loader tries `platform.ARCH.jp` beside
-the named file, then uses `platform.jp` if that sibling is absent. This
+For `include "platform.jhp"` the loader tries `platform.ARCH.jhp` beside
+the named file, then uses `platform.jhp` if that sibling is absent. This
 rule does not change the root path supplied on the command line. See
-[the x86-64 default](../lib/platform.jp),
-[the AArch64 implementation](../lib/platform.aarch64.jp) and
-[the WASI implementation](../lib/platform.wasm32.jp). Use the portable
-[io](../lib/io.jp) and [arena](../lib/arena.jp) helpers in application code.
+[the x86-64 default](../lib/platform.jhp),
+[the AArch64 implementation](../lib/platform.aarch64.jhp) and
+[the WASI implementation](../lib/platform.wasm32.jhp). Use the portable
+[io](../lib/io.jhp) and [arena](../lib/arena.jhp) helpers in application code.
+
+For a dependency that still uses `.jp`, the same rule selects
+`platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
+extension in the include path even when both versions exist.
 
 Run `./dev test --cross` with Python 3, Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the

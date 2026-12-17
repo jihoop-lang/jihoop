@@ -217,8 +217,8 @@ theorem distinct: Path(Bool, noLeaves(t25), false) { refl }
 def run(tmp, compiler, invoke):
     for lib in ("circle", "integer", "winding", "suspension", "truncation", "pushout", "torus", "sphere",
                 "settrunc", "quotient", "hit"):
-        invoke(compiler, "check", "lib/" + lib + ".jp")
-    source = tmp / "hit.jp"
+        invoke(compiler, "check", "lib/" + lib + ".jhp")
+    source = tmp / "hit.jhp"
     source.write_text("const hit = 42\nfn main() -> i64 { hit }")
     invoke(compiler, "run", source, status=42)
     source.write_text(shared_tree())
@@ -237,7 +237,7 @@ def run(tmp, compiler, invoke):
             source.write_text(cube(n, i))
             invoke(compiler, "check", source, status=1, error="constructor boundary mismatch")
             rejected += 1
-    include = 'include "' + str(Path("lib/winding.jp").resolve()) + '"\n'
+    include = 'include "' + str(Path("lib/winding.jhp").resolve()) + '"\n'
     checks = [f"theorem w{i}: {eq} {{ refl }}" for i, eq in enumerate(words())]
     for i in range(0, len(checks), 12):
         source.write_text(include + "\n".join(checks[i:i + 12]))
@@ -245,7 +245,7 @@ def run(tmp, compiler, invoke):
     source.write_text(include + "theorem wrong: Path(Int, winding(sym(loop)), Above(zero)) { refl }")
     invoke(compiler, "check", source, status=1, error="Below(zero) != Above(zero)")
     rejected += 1
-    ir = invoke(compiler, "emit-core", "examples/winding.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "examples/winding.jhp", output=None).stdout
     assert b"call count " in ir and b"fn count " in ir
     for name in (b"loopSpace", b"Cover", b"transport", b"winding", b"Circle"):
         assert name not in ir

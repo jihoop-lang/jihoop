@@ -8,12 +8,12 @@ Transport along the path built from boolean negation sends `true` to
 and [indexed families](families.md) to lift the loop to a double cover.
 
 Build from the checkout with `./dev`. Save the following as
-`docs/flip.jp` and run `out/jihoop check docs/flip.jp`. A successful
+`docs/flip.jhp` and run `out/jihoop check docs/flip.jhp`. A successful
 check exits with status 0. No `main` is needed for a file containing
 cubical declarations.
 
 ```jihoop
-include "../lib/univalence.jp"
+include "../lib/univalence.jhp"
 
 def neg(x: Bool) -> Bool { !x }
 
@@ -54,7 +54,7 @@ a proof of `f(h(y)) = y`. The two inverses can differ. The helper
 checks the proofs for variables of the specified types. It never infers
 an equivalence just because two types have the same number of constructors.
 
-The definition in [lib/cubical.jp](../lib/cubical.jp) is ordinary source.
+The definition in [lib/cubical.jhp](../lib/cubical.jhp) is ordinary source.
 
 ```text
 def ua[A: Type, B: Type](e: Equiv(A, B)) -> Path(Type, A, B) {
@@ -75,7 +75,7 @@ For paths `p` from `A` to `B` and `q` from `B` to `C`, use
 how to transport across it. For instance, transporting a boolean along
 `concatTypes(ua(flip), Bool, ua(flip))` negates it twice.
 
-The [switch example](../examples/univalence.jp) uses `Bool` and
+The [switch example](../examples/univalence.jhp) uses `Bool` and
 `type Switch = On | Off`. A boolean occupies one byte in storage and
 a switch occupies eight. The tags also run in opposite directions.
 Transport converts the value using the checked map. This is why a
@@ -83,9 +83,9 @@ path of types does not license a pointer cast or a conclusion about
 their sizes.
 
 ```sh
-out/jihoop run examples/univalence.jp
-out/jihoop run -O3 examples/univalence.jp -- on
-out/jihoop emit-core examples/univalence.jp
+out/jihoop run examples/univalence.jhp
+out/jihoop run -O3 examples/univalence.jhp -- on
+out/jihoop emit-core examples/univalence.jhp
 ```
 
 The first invocation prints `Off` and `false`, the second `On` and
@@ -129,7 +129,7 @@ explicit arguments, as in `ua[Bool, Bool](flip)`, when inference cannot
 recover them. Calls are curried, so `f(a, b)` and `f(a)(b)` agree.
 
 ```jihoop
-include "../lib/cubical.jp"
+include "../lib/cubical.jhp"
 
 theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
     -> Path(Path(A, x, y), sym(sym(p)), p) {
@@ -182,14 +182,14 @@ Dimensions cannot be inspected by an ordinary `if`.
 
 ## What the proof establishes
 
-Run `out/jihoop check lib/univalence.jp`. The theorem `univalence` checks
+Run `out/jihoop check lib/univalence.jhp`. The theorem `univalence` checks
 the following statement for any two small types.
 
 ```text
 theorem univalence(A: Type, B: Type) -> Equiv(Path(Type, A, B), Equiv(A, B))
 ```
 
-[The proof](../lib/univalence.jp) uses `pathToEquiv` as the forward map
+[The proof](../lib/univalence.jhp) uses `pathToEquiv` as the forward map
 and `ua` as both inverses. `uaRight` promotes pointwise computation to a
 path between whole equivalences by showing that inverse witnesses form
 a proposition. `uaEta` proves the other direction by filling squares.

@@ -18,8 +18,9 @@ Open [the local site](http://127.0.0.1:4177/). The entire contents of
 files over HTTP so the browser can load the worker and compiler.
 
 The build uses the bundled seed to compile jihoop for WebAssembly.
-It reads the version from `bootstrap/VERSION`, packages the library and
-examples, and uses a shorter hello program for the editor. Rerun the
+It reads the version from `bootstrap/VERSION` for the compiler download
+links. The playground loads `lib.json` and `examples.json` separately from
+`jihoop.wasm` and uses a shorter hello program for the editor. Rerun the
 build after changes. The playground runs entirely in a dedicated browser
 worker with a temporary in-memory filesystem, a ten-second timeout and a
 64 KiB output limit. Ctrl+Enter or Cmd+Enter runs the current source.

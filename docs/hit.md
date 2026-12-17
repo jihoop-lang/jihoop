@@ -11,9 +11,9 @@ Build from this checkout with `./dev`. The following commands check the
 library and run two programs.
 
 ```sh
-out/jihoop check lib/hit.jp
-out/jihoop run examples/circle.jp
-out/jihoop run examples/winding.jp
+out/jihoop check lib/hit.jhp
+out/jihoop run examples/circle.jhp
+out/jihoop run examples/winding.jhp
 ```
 
 The first program prints `true`, `false`, `true` as it travels around the
@@ -22,10 +22,10 @@ circle twice. The second computes signed winding numbers for four loops.
 ## Define a circle
 
 Save each example in this guide as a separate file under `docs/` and run
-`out/jihoop check docs/demo.jp` with the corresponding filename.
+`out/jihoop check docs/demo.jhp` with the corresponding filename.
 
 ```jihoop
-include "../lib/cubical.jp"
+include "../lib/cubical.jhp"
 
 hit Circle {
     base: Circle
@@ -49,18 +49,18 @@ In a dependent match the expected result can refer to the scrutinee
 variable. The checker specializes that result to each constructor and
 checks the body. If later arguments depend on the variable, move them
 into the result function before matching. See
-[circleInd](../lib/circle.jp) for the dependent elimination principle.
+[circleInd](../lib/circle.jhp) for the dependent elimination principle.
 
 ## Winding numbers
 
 A type family on the circle can assign an equivalence to the loop.
-The [double cover](../examples/circle.jp) uses boolean negation.
-The [integer cover](../lib/winding.jp) assigns the successor equivalence
-on [signed integers](../lib/integer.jp) using `ua`. Following the loop
+The [double cover](../examples/circle.jhp) uses boolean negation.
+The [integer cover](../lib/winding.jhp) assigns the successor equivalence
+on [signed integers](../lib/integer.jhp) using `ua`. Following the loop
 forwards adds one, and following it backwards subtracts one.
 
 ```jihoop
-include "../lib/winding.jp"
+include "../lib/winding.jhp"
 
 theorem one : Path(Int, transport(loopSpace, loop), Above(suc(zero))) { refl }
 theorem minusOne : Path(Int, winding(sym(loop)), Below(zero)) { refl }
@@ -73,7 +73,7 @@ theorem roundTrip(p: Loops) -> Path(Loops, turns(winding(p)), p) {
 
 `Above(n)` represents the nonnegative integer `n`, and `Below(n)`
 represents `-(n+1)`. These are logical constructors. They have no
-machine integer width. The [executable](../examples/winding.jp) converts
+machine integer width. The [executable](../examples/winding.jhp) converts
 the result to a finite tag before passing it to ordinary `fn` code.
 
 The library proves `Equiv(Loops, Int)`, where `Loops` is
@@ -96,7 +96,7 @@ The torus has a point, two loops and a square. The type of its last
 constructor specifies all four edges.
 
 ```jihoop
-include "../lib/torus.jp"
+include "../lib/torus.jhp"
 
 def first(t: Torus) -> Circle {
     match t {
@@ -108,7 +108,7 @@ def first(t: Torus) -> Circle {
 }
 ```
 
-In [the declaration](../lib/torus.jp), `tile` has type
+In [the declaration](../lib/torus.jhp), `tile` has type
 `PathP(path i => Path(Torus, lon(i), lon(i)), lat, lat)`. Fixing
 `i` at either end gives `lat(j)`. Fixing `j` gives `lon(i)`.
 Try returning `loop(j)` in the last case. The four corners still map to
@@ -116,7 +116,7 @@ Try returning `loop(j)` in the last case. The four corners still map to
 `torusEquiv` proves the equivalence with a pair of circles, and
 `torusPath` turns that equivalence into a path of types.
 
-The [2-sphere](../lib/sphere.jp) illustrates a square whose four edges
+The [2-sphere](../lib/sphere.jhp) illustrates a square whose four edges
 are constant. Comparing [the two fundamental groups](algebra.md#fundamental-groups-of-arbitrary-pointed-types)
 gives ℤ × ℤ for the torus and the trivial group for the sphere.
 
@@ -127,7 +127,7 @@ bind only fields and dimensions. Each recursive field contributes one
 induction hypothesis, in field order, available with `with (...)`.
 
 ```jihoop
-include "../lib/univalence.jp"
+include "../lib/univalence.jhp"
 
 hit Mere(A: Type) {
     wrap(x: A): Mere(A)
@@ -148,9 +148,9 @@ endpoint the method must return `u`, and at the right endpoint it must
 return `v`. The proof that `B` is a proposition supplies that path.
 Returning `u` at both ends would lose the second condition.
 
-See [propositional truncation](../lib/truncation.jp) for the dependent
-version, [suspension](../lib/suspension.jp) for a family of meridians,
-and [pushouts](../lib/pushout.jp) for endpoints that depend on the maps
+See [propositional truncation](../lib/truncation.jhp) for the dependent
+version, [suspension](../lib/suspension.jhp) for a family of meridians,
+and [pushouts](../lib/pushout.jhp) for endpoints that depend on the maps
 of a span. [Gluing two circles](eight.md#gluing-two-actual-circles)
 uses the pushout to recover the figure eight and computes its
 fundamental group.
@@ -173,15 +173,15 @@ fundamental group.
   field, then one dimension per path layer. Use `_` for unused binders.
   An empty match or a recursive first method needs an expected result
   type or a `return` clause.
-- [Elimination](../compiler/cubical/eliminate.jp) computes on open cells
+- [Elimination](../compiler/cubical/eliminate.jhp) computes on open cells
   and on homogeneous boxes. A recursor maps the base and sides and
   forms an `hcomp` in its fixed target. A dependent eliminator uses
   `comp` in its motive along the original filler. The checker records
   the choice when checking the match. Specializing the motive of an
   existing dependent eliminator to a constant preserves its `comp` rule.
-  See the [path field tests](../tests/pathfields.jp) for both orders
+  See the [path field tests](../tests/pathfields.jhp) for both orders
   of specialization and a cube whose faces use a composite path.
-- [Composition](../compiler/cubical/hitbox.jp) moves fields along changing
+- [Composition](../compiler/cubical/hitbox.jhp) moves fields along changing
   parameters in dependency order. Faces that involve computed endpoints
   can require a correcting box. The rules follow
   [Coquand, Huber and Mörtberg, sections 3.2–3.4](https://arxiv.org/abs/1802.01170).

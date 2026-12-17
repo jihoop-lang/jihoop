@@ -1,5 +1,5 @@
 {-# OPTIONS --safe --cubical #-}
--- The two nested inductions and closed formulas of lib/ackermann.jp.
+-- The two nested inductions and closed formulas of lib/ackermann.jhp.
 module CheckAckermann where
 
 open import Agda.Builtin.Cubical.Path using (_≡_)

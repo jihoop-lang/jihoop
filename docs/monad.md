@@ -1,16 +1,16 @@
 # Monads and Kleisli composition
 
-The [Writer example](../examples/monad.jp) returns two things from each
+The [Writer example](../examples/monad.jhp) returns two things from each
 button press. The value tracks whether the number of flips is odd.
 The log is a command to run on a lamp. Try it with the lamp initially
 off, then on.
 
 ```sh
 ./dev
-out/jihoop check lib/monad.jp
-out/jihoop check lib/kleisli.jp
-out/jihoop run examples/monad.jp
-out/jihoop run examples/monad.jp -- on
+out/jihoop check lib/monad.jhp
+out/jihoop check lib/kleisli.jhp
+out/jihoop run examples/monad.jhp
+out/jihoop run examples/monad.jhp -- on
 ```
 
 The first run prints
@@ -29,13 +29,13 @@ turning the lamp on and then flipping it leaves it off, while flipping
 it and then turning it on leaves it on. Two flips restore the initial
 state, so the third row changes when you pass an argument.
 
-Each jihoop snippet below stands alone. Save one as `docs/demo.jp` and
-run `out/jihoop check docs/demo.jp`.
+Each jihoop snippet below stands alone. Save one as `docs/demo.jhp` and
+run `out/jihoop check docs/demo.jhp`.
 
 ## A unit and a multiplication
 
 For a [small category](yoneda.md#arrows-and-restriction) `C`,
-[Monad(C)](../lib/monad.jp) packages an endofunctor `T : C → C`, two
+[Monad(C)](../lib/monad.jhp) packages an endofunctor `T : C → C`, two
 natural transformations and three laws. The unit `η : Id ⇒ T` puts a
 value into one layer of `T`. Multiplication `μ : T ∘ T ⇒ T` flattens two
 layers into one. The components at `x` are `eta(C, M, x)` and
@@ -48,13 +48,13 @@ T(f) ∘ ηₓ = ηᵧ ∘ f
 T(f) ∘ μₓ = μᵧ ∘ T(T(f)).
 ```
 
-[Transformation](../lib/functor.jp) pairs a family of components with
+[Transformation](../lib/functor.jhp) pairs a family of components with
 its naturality proof. Here is the first square. In jihoop,
 `compose(C, x, y, z, f, g)` takes the arrows in travel order, so it
 means `g ∘ f`.
 
 ```jihoop
-include "../lib/monad.jp"
+include "../lib/monad.jhp"
 
 theorem unitSquare[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, y))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -78,7 +78,7 @@ The two unit proofs use the category's identity law. Both sides of the
 associativity equation are the very same composite.
 
 ```jihoop
-include "../lib/monad.jp"
+include "../lib/monad.jhp"
 
 theorem trivialUnit[O: Type](C: Category(O), x: O)
     -> Path(Hom(C, x, x), eta(C, identityMonad(C), x), catId(C, x)) { refl }
@@ -86,7 +86,7 @@ theorem trivialUnit[O: Type](C: Category(O), x: O)
 
 ## From multiplication to bind
 
-For a computation `f : x → T y`, its [Kleisli extension](../lib/kleisli.jp)
+For a computation `f : x → T y`, its [Kleisli extension](../lib/kleisli.jhp)
 `bind(C, M, x, y, f)` is the arrow `f* = μᵧ ∘ T(f) : T x → T y`.
 Mapping `f` gives a second layer. Multiplication combines the layers.
 
@@ -108,7 +108,7 @@ prove the category laws. For example, the following path inserts an
 identity computation before `f`.
 
 ```jihoop
-include "../lib/kleisli.jp"
+include "../lib/kleisli.jhp"
 
 theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, monadObj(C, M, y)))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -120,7 +120,7 @@ theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, mon
 ## Writer for any monoid
 
 Take a [monoid](algebra.md) of logs `W` with product `·` and identity
-`e`, and a set `A` of values. [Writer](../lib/writer.jp) uses a small
+`e`, and a set `A` of values. [Writer](../lib/writer.jhp) uses a small
 category indexed by natural numbers. Its objects are the sets
 `A`, `W × A`, `W × (W × A)`, and so on, with all functions between
 them. Moving to the next index adds a log. This family stays closed
@@ -143,9 +143,9 @@ every step succeeded. A failed step leaves the combined log false
 even if the next step succeeds.
 
 ```jihoop
-include "../lib/kleisli.jp"
-include "../lib/writer.jp"
-include "../lib/f2.jp"
+include "../lib/kleisli.jhp"
+include "../lib/writer.jhp"
+include "../lib/f2.jhp"
 
 def C : Category(Nat) { writerCategory[Bool, Bool](f2Mul, boolSet) }
 def M : Monad(C) { writerMonad[Bool, Bool](f2Mul, boolSet) }
@@ -155,8 +155,8 @@ theorem remember(b: Bool) -> Path(Prod(Bool, Bool),
     bind(C, M, zero, zero, step, (false, b)), (false, !b)) { refl }
 ```
 
-The [jihoop tests](../tests/monad.jp) project the three monad laws
-back to equations on logs. A [counterexample](../tests/monad_bad.jp)
+The [jihoop tests](../tests/monad.jhp) project the three monad laws
+back to equations on logs. A [counterexample](../tests/monad_bad.jhp)
 shows why two unit laws alone do not suffice. [CheckMonad.agda](../tests/CheckMonad.agda)
 independently checks Kleisli composition and Writer in safe Cubical
 Agda. See [independent checks](bootstrap.md#independent-mathematical-checks)

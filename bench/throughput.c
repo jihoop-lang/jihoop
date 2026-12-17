@@ -1,4 +1,4 @@
-// Matched to throughput.jp. All supplied inputs fit the signed loop
+// Matched to throughput.jhp. All supplied inputs fit the signed loop
 // counters. Use unsigned arithmetic for products and wrapping checksums.
 #include <inttypes.h>
 #include <stdint.h>

@@ -22,8 +22,8 @@ def path(rng, steps):
 
 
 def run(tmp, compiler, invoke):
-    source = tmp / "torusgroup.jp"
-    prefix = f'include "{Path("lib/topology.jp").resolve()}"\n'
+    source = tmp / "torusgroup.jhp"
+    prefix = f'include "{Path("lib/topology.jhp").resolve()}"\n'
     rng = random.Random(991028)
     checks = []
     for i in range(169):
@@ -45,7 +45,7 @@ def run(tmp, compiler, invoke):
         source.write_text(prefix + f"theorem bad: Path({claim}) {{refl}}\n")
         invoke(compiler, "check", source, status=1, error="refl endpoints differ")
 
-    ir = invoke(compiler, "emit-core", "examples/torus.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "examples/torus.jhp", output=None).stdout
     assert b"call longitude " in ir and b"call latitude " in ir
     assert all(name not in ir for name in (b"torusGroupPath", b"journey", b"splitTorus", b"transport"))
     print(f"Torus group, {len(checks)} signed walks by two routes and 6 rejections passed")

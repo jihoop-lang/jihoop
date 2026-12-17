@@ -45,10 +45,10 @@ def integer(z):
 
 
 def run(tmp, compiler, invoke):
-    src = tmp / "algebra.jp"
+    src = tmp / "algebra.jhp"
     lib = Path("lib").resolve()
-    prefix = f'include "{lib}/algebra.jp"\n'
-    src.write_text(prefix + f'include "{lib}/families.jp"\ninclude "{lib}/hit.jp"\n')
+    prefix = f'include "{lib}/algebra.jhp"\n'
+    src.write_text(prefix + f'include "{lib}/families.jhp"\ninclude "{lib}/hit.jhp"\n')
     invoke(compiler, "check", src)
     for snippet, message in BAD:
         src.write_text(prefix + snippet + "\n")
@@ -72,10 +72,10 @@ def run(tmp, compiler, invoke):
         src.write_text(prefix + "".join(f"theorem t{i}: Path({eq}) {{ refl }}\n" for i, eq in enumerate(block)))
         invoke(compiler, "check", src)
 
-    ir = invoke(compiler, "emit-core", "tests/algebra.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "tests/algebra.jhp", output=None).stdout
     assert b"call oddRoute " in ir and ir.count(b"fn ") == 2
     assert all(name not in ir for name in (b"winding", b"loopParity", b"Group", b"F2", b"transport"))
-    ir = invoke(compiler, "emit-core", "examples/orientation.jp", output=None).stdout
+    ir = invoke(compiler, "emit-core", "examples/orientation.jhp", output=None).stdout
     assert b"call before " in ir and b"call after " in ir
     assert all(name not in ir for name in (b"changeSign", b"groupUnivalence", b"circleGroupPath", b"count", b"transport"))
     print(f"Group univalence, circle, F2, {len(equations)} signed equations and {len(BAD)} rejections passed")

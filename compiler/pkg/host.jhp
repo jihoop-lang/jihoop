@@ -1,0 +1,129 @@
+include "git.jhp"
+
+// Resolve the starting directory once. In particular, an invocation from
+// project/src/ must still see project/jihoop.jihoop.
+fn project_directory(a: *Arena, dir: *u8) -> *u8 {
+    let stat = alloc(a, 144) as *i64
+    if os_stat(dir, stat, 0) != 0 || (stat[3] & 0xf000) != DIRECTORY { return null }
+    let fd = os_open(dir)
+    if fd < 0 { return null }
+    let path = linux_link(a, join(a, "/proc/self/fd/", decimal_text(a, fd)))
+    os_close(fd)
+    if path == null { return dir }
+    return path
+}
+
+fn standard_library(pr: *Project) -> *u8 {
+    let dir = linux_env(pr.env, "JIHOOP_LIB=")
+    if dir != null { return dir }
+    let lib = beside_compiler(pr.mem, "lib")
+    if lib == null { fatal("set JIHOOP_LIB to the directory containing io.jhp") }
+    return lib
+}
+
+fn make_dir(a: *Arena, dir: *u8) {
+    let status = os_mkdir(dir)
+    if status == 0 { return }
+    if status != -17 || file_kind(a, dir) != DIRECTORY {
+        fatal(join(a, "cannot create directory ", dir))
+    }
+}
+
+fn project_output(a: *Arena, p: *Package, target: i64) -> *u8 {
+    let dir = file_at(a, p.dir, "out")
+    make_dir(a, dir)
+    let path = file_at(a, dir, p.name)
+    if target == WASM32 { return join(a, path, ".wasm") }
+    return path
+}
+
+fn new_file(path: *u8, data: *u8, size: i64) -> bool {
+    let fd = os_create_private(path)
+    if fd < 0 { return false }
+    let ok = write_all(fd, data, size)
+    if os_close(fd) == 0 && ok { return true }
+    os_unlink(path)
+    return false
+}
+
+fn init_file(a: *Arena, path: *u8, text: *u8) {
+    if !new_file(path, text, length(text)) { fatal(join(a, "cannot create ", path)) }
+}
+
+fn init_project(a: *Arena, dir: *u8) {
+    if !equal(dir, ".") { make_dir(a, dir) }
+    let root = project_directory(a, dir)
+    if root == null { fatal("cannot open project directory") }
+    let path = file_at(a, root, "jihoop.jihoop")
+    if file_kind(a, path) != 0 { fatal("jihoop.jihoop already exists") }
+    var n = length(root)
+    while n > 0 && root[n - 1] != '/' { n -= 1 }
+    var name = root + n
+    if !package_name(name) { name = "app" }
+    make_dir(a, file_at(a, root, "src"))
+    let entry = file_at(a, root, "src/main.jhp")
+    if !regular_file(a, entry) {
+        init_file(a, entry, "include \"@std/io.jhp\"\n\nfn main() {\n    println(\"Hello, jihoop!\")\n}\n")
+    }
+    let ignore = file_at(a, root, ".gitignore")
+    if file_kind(a, ignore) == 0 { init_file(a, ignore, "/.jihoop/\n/out/\n") }
+    let tail: *u8 = "\" {\n    version \"0.1.0\"\n    entry \"src/main.jhp\"\n}\n"
+    init_file(a, path, join(a, "package \"", join(a, name, tail)))
+    print("Created ")
+    println(path)
+}
+
+fn same_bytes(s: *Source, data: *u8, len: i64) -> bool {
+    if s.len != len { return false }
+    var i = 0
+    while i < len && s.data[i] == data[i] { i += 1 }
+    return i == len
+}
+
+// Do not overwrite an edit made while Git was running. Two concurrent
+// fetches that resolve to the same lock can both succeed.
+fn needs_write(a: *Arena, path: *u8, before: *Source, desired: *Buffer) -> bool {
+    if regular_file(a, path) {
+        let now = read_source(a, path)
+        if desired != null && same_bytes(now, desired.data, desired.len) { return false }
+        if before != null && same_bytes(now, before.data, before.len) { return desired != null }
+    } else if before == null {
+        return desired != null
+    }
+    fatal(join(a, "file changed during package resolution, retry the command: ", path))
+    return false
+}
+
+// Only serialize publication. Read and resolve the graph before taking
+// the directory lock, then stage both files before either atomic rename.
+fn save_project(pr: *Project, edit: *Buffer, pins: *Buffer) {
+    if edit == null && pins == null { return }
+    let a = pr.mem
+    let fd = os_open(pr.root.dir)
+    if fd < 0 || os_lock_exclusive(fd) != 0 { fatal("cannot lock project directory") }
+    let path = pr.manifest.path
+    let tmp = output_name(a, path)
+    let locked = file_at(a, pr.root.dir, "jihoop.lock")
+    let tmp_lock = output_name(a, locked)
+    var manifest = edit
+    var lock = pins
+    if !needs_write(a, path, pr.manifest, edit) { manifest = null }
+    if !needs_write(a, locked, pr.lock, pins) { lock = null }
+    if manifest != null && !new_file(tmp, manifest.data, manifest.len) {
+        fatal("cannot stage jihoop.jihoop")
+    }
+    if lock != null && !new_file(tmp_lock, lock.data, lock.len) {
+        if manifest != null { os_unlink(tmp) }
+        fatal("cannot stage jihoop.lock")
+    }
+    if manifest != null && os_rename(tmp, path) != 0 {
+        os_unlink(tmp)
+        if lock != null { os_unlink(tmp_lock) }
+        fatal("cannot replace jihoop.jihoop")
+    }
+    if lock != null && os_rename(tmp_lock, locked) != 0 {
+        os_unlink(tmp_lock)
+        fatal("cannot replace jihoop.lock")
+    }
+    os_close(fd)
+}

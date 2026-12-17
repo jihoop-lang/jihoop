@@ -1,4 +1,4 @@
-// Matched to kernels.jp. Use unsigned arithmetic for wrapping operations.
+// Matched to kernels.jhp. Use unsigned arithmetic for wrapping operations.
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
