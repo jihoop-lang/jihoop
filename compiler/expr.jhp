@@ -13,6 +13,72 @@ fn argument(c: *Compiler, t: *Token, v: *Value) -> *Arg {
     return a
 }
 
+fn ends_expression(end: *Token) -> bool {
+    let t = end.next
+    return t == null || t.kind == TK_EOF || end.line != t.line || end.src != t.src ||
+        spelled(t, ")") || spelled(t, ",") || spelled(t, "}") || spelled(t, ";") || spelled(t, "]")
+}
+
+// The last argument of a callback-taking function is a name. Skip nested
+// groups without evaluating any of the ordinary arguments.
+fn last_argument(open: *Token) -> *Token {
+    var t = open.next
+    var last: *Token = null
+    while t != null && t != open.close && t.kind != TK_EOF {
+        if t.close != null { t = t.close }
+        if !spelled(t, ",") { last = t }
+        t = t.next
+    }
+    return last
+}
+
+// A constructor such as Ok(42) supplies T but says nothing about E.
+// Save evidence from the callback and destination separately so that
+// it can fill holes without changing an inferred payload type.
+fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
+                 name: *Token, open: *Token, result: *Ty) -> *Ty {
+    let exact = substitute(c, pattern, types)
+    if exact != null || pattern.kind != TY_SUM || pattern.family == null { return exact }
+    let extra = fresh_args(c, f.params)
+    var known_arg = types
+    var copy = extra
+    while known_arg != null {
+        copy.ty = known_arg.ty
+        known_arg = known_arg.next
+        copy = copy.next
+    }
+    var end = name
+    if open != null && open.close != null {
+        end = open.close
+        if f.callback != null {
+            let token = last_argument(open)
+            if token != null && token.kind == TK_NAME {
+                let target = function_named(c, token)
+                if target != null && !is_template(target) {
+                    infer_callback(extra, f.callback, target, token)
+                }
+            }
+        }
+    }
+    if ends_expression(end) { infer(extra, f.result, result) }
+    let hints = fresh_args(c, pattern.family.params)
+    var a = hints
+    var p = pattern.type_args
+    var any = false
+    while a != null {
+        a.ty = substitute(c, p.ty, types)
+        if a.ty == null { a.fallback = substitute(c, p.ty, extra) }
+        if a.ty != null || a.fallback != null { any = true }
+        a = a.next
+        p = p.next
+    }
+    if !any { return null }
+    let hint = new_ty(c, pattern.family.name, TY_HINT, 0)
+    hint.family = pattern.family
+    hint.type_args = hints
+    return hint
+}
+
 fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty) -> *Value {
     var f = proto
     var first: *Arg = null
@@ -31,6 +97,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
         types = fresh_args(c, f.params)
     }
     let parens = piped == null || (spelled(c.tok, "(") && !new_line(c))
+    let open = c.tok
     if parens {
         expect(c, "(")
         if types != null { read_types(c, types) }
@@ -54,7 +121,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
             }
             var start = c.tok
             var expected: *Ty = null
-            if formal != null { expected = substitute(c, formal.ty, types) }
+            if formal != null { expected = argument_hint(c, f, formal.ty, types, name, open, expected_result) }
             let a = argument(c, start, typed_expr(c, expected))
             if formal != null {
                 infer(types, formal.ty, a.v.ty)
@@ -84,10 +151,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
             infer_callback(types, f.callback, target, site)
             // A destination can determine a parameter absent from the
             // arguments. It cannot change an inference already made.
-            if c.tok.kind == TK_EOF || new_line(c) || spelled(c.tok, ")") || spelled(c.tok, ",") ||
-                spelled(c.tok, "}") || spelled(c.tok, ";") || spelled(c.tok, "]") {
-                infer(types, f.result, expected_result)
-            }
+            if ends_expression(c.prev) { infer(types, f.result, expected_result) }
             f = instance(c, f, types, target, site)
         }
         param = f.args
@@ -118,11 +182,19 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
     return value(c, output, dst)
 }
 
-fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field) -> *Value {
+fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: *TypeBinding) -> *Value {
     var first: *Arg = null
     var last: *Arg = null
     var p = variant.payload
     let types = fresh_args(c, family.params)
+    var binding = types
+    var hint_arg = context
+    while hint_arg != null {
+        binding.ty = hint_arg.ty
+        binding.fallback = hint_arg.fallback
+        binding = binding.next
+        hint_arg = hint_arg.next
+    }
     if p != null {
         expect(c, "(")
         while p != null {
@@ -144,6 +216,8 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field) -> *Value
     if types != null {
         var a = types
         while a != null {
+            if a.ty == null { a.ty = a.fallback }
+            a.fallback = null
             if a.ty == null { report(name, "qualify this constructor with a concrete type, cannot infer ", a.param.name) }
             a = a.next
         }
@@ -207,10 +281,11 @@ fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     if g.func != null { return call(c, t, g.func, null, expected) }
     if g.variant != null {
         if expected != null && expected.family == g.ty {
+            if expected.kind == TY_HINT { return construct(c, t, g.ty, g.variant, expected.type_args) }
             layout(c, expected, t, 0)
-            return construct(c, t, expected, find_field(expected.fields, t.text))
+            return construct(c, t, expected, find_field(expected.fields, t.text), null)
         }
-        return construct(c, t, g.ty, g.variant)
+        return construct(c, t, g.ty, g.variant, null)
     }
     if g.init != null {
         if g.value == null { resolve(c, null, g) }
@@ -232,7 +307,7 @@ fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         let name = identifier(c)
         let variant = find_field(ty.fields, name.text)
         if variant == null { report(name, "unknown constructor ", name.text) }
-        return construct(c, name, ty, variant)
+        return construct(c, name, ty, variant, null)
     }
     report(t, "expected a value, found type ", t.text)
     return null
@@ -282,7 +357,7 @@ fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
         let f = function_named(c, name)
         if f == null || f.args == null { return null }
         if f.params == null { return f.args.ty }
-        let open = name.next
+        var open = name.next
         let types = fresh_args(c, f.params)
         if spelled(open, "(") && name.line == open.line && name.src == open.src {
             let saved = c.tok
@@ -291,8 +366,8 @@ fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
             read_types(c, types)
             c.tok = saved
             c.prev = prev
-        }
-        return substitute(c, f.args.ty, types)
+        } else { open = null }
+        return argument_hint(c, f, f.args.ty, types, name, open, wanted)
     }
     return wanted
 }

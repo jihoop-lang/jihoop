@@ -107,11 +107,14 @@ CASES = [
     ("tests/callback.jhp", [], 42, ""),
     ("tests/generic.jhp", [], 42, ""),
     ("tests/multi.jhp", [], 42, ""),
+    ("tests/constructor_hints.jhp", [], 42, ""),
     ("tests/record_eval.jhp", [], 42, ""),
     ("tests/pipeline.jhp", [], 42, ""),
     ("tests/pipe_types.jhp", [], 42, ""),
     ("tests/forward.jhp", [], 42, ""),
     ("tests/loops.jhp", [], 42, ""),
+    ("tests/unreachable.jhp", [], 42, ""),
+    ("tests/unreachable.jhp", ["nine"], 52, ""),
     ("tests/integers.jhp", [], 42, ""),
     ("tests/records.jhp", [], 42, ""),
     ("tests/many_args.jhp", [], 42, ""),
@@ -180,6 +183,12 @@ INVALID = [
     ('include "@std/option.jhp"\nfn neg(b:bool) -> bool { !b }\n'
      'fn main() { map(bool, u8, Some(true), neg) }', "expected u8, found bool"),
     ('include "@std/result.jhp"\nfn main() { comptime Result(i64, *u8).Ok(1) }', "without an address"),
+    ('include "@std/result.jhp"\nfn even(n:i64)->bool { n%2 == 0 }\n'
+     'fn main() { let r = Ok(42) |> map_ok(even) }', "cannot infer E"),
+    ('include "@std/option.jhp"\nfn id(comptime T:type,x:Option(T))->Option(T){x}\n'
+     'fn main() { let n: Option(u8) = Some(42) |> id }', "expected Option(u8), found Option(i64)"),
+    ('include "@std/option.jhp"\nfn id(comptime T:type,x:Option(T))->Option(T){x}\n'
+     'fn main() { let n: Option(u8) = id(Some(42)) }', "expected Option(u8), found Option(i64)"),
     ("struct S { n:i64 }\nfn main() { let s = zeroed(S); s.n = 1 }", "writable place"),
     ("struct S { n:i64 }\nfn main() { comptime { var s = zeroed(S); let p = &s.n; 1 } }",
      "pointer operations"),
@@ -323,6 +332,12 @@ def check_libraries(tmp):
     src.write_text("const X = 10 / (2 - 2)")
     invoke(COMPILER, "check", "--lib", src, status=1,
            error=":1:14: error: division by zero in comptime\n  | const X = 10 / (2 - 2)\n  |              ^")
+    for text, width in [("지후", 4), ("你好", 4), ("e\u0301", 1), ("🐇", 2)]:
+        prefix = f'fn f() {{ let s = "{text}"; '
+        src.write_text(prefix + "missing }")
+        diagnostic = invoke(COMPILER, "check", "--lib", src, status=1,
+                            error=f":1:{len(prefix.encode()) + 1}: error: unknown name missing")
+        assert diagnostic.stderr.splitlines()[-1] == b"  | " + b" " * (len(prefix) - len(text) + width) + b"^"
     src.write_text("fn f() { " + " " * 256 + "missing" + " " * 256 + "}")
     msg = invoke(COMPILER, "check", "--lib", src, status=1, error="unknown name missing").stderr
     assert len(msg) < 512 and b"  | ..." in msg and msg.endswith(b"^\n")

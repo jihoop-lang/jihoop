@@ -3,7 +3,10 @@
 import os
 from pathlib import Path
 import platform
+import resource
 import shutil
+import signal
+import subprocess
 import tempfile
 
 import docs
@@ -46,20 +49,52 @@ def execute(tmp, target, opts, programs):
     program = tmp / f"program-{target}"
     engine = runner(target)
     large = tmp / "large.jhp"
-    large.write_text("fn main() -> i64 {\nvar x = 42\n" + "x += 1\n" * 1800 + "x - 1800\n}")
+    large.write_text("fn main(argc: i64) -> i64 {\nvar x = 42\nif argc == 1 {\n"
+                     + "x += 1\n" * 2400 + "x -= 2400\n}\nx\n}")
     layout = tmp / "layout.jhp"
     layout.write_text('include "arch.jhp"\nfn main() -> i64 { size_of(*u8) + arch() }')
     (tmp / "arch.jhp").write_text("fn arch() -> i64 { 1 }")
     (tmp / "arch.aarch64.jhp").write_text("fn arch() -> i64 { 2 }")
     (tmp / "arch.wasm32.jhp").write_text("fn arch() -> i64 { 3 }")
     result = {"x86_64": 9, "aarch64": 10, "wasm32": 7}[target]
-    tests = CASES + [(large, [], 42, ""), (layout, [], result, "")]
+    tests = CASES + [(large, [], 42, ""), (large, ["skip"], 42, ""), (layout, [], result, "")]
     tests.extend((path, [], 0, expected) for path, expected in programs.items())
     for path, args, status, output in tests:
         invoke(COMPILER, "build", *opts, path, "--target", target, "-o", program)
         verify(target, program)
         invoke(*engine, program, *args, status=status, output=output)
     print(f"{target} passed {len(tests)} runs including target layout and arithmetic")
+
+
+def traps(tmp, target):
+    # Each result is unused. Optimizing the expression must preserve the
+    # trap, including signed remainder overflow on both ARM64 and Wasm.
+    src = tmp / "traps.jhp"
+    src.write_text("""fn main(argc: i64) -> i64 {
+    let min = -9223372036854775808
+    if argc == 1 { let a = 42 / (argc - 1) }
+    if argc == 2 { let b = 42 % 0 }
+    if argc == 3 { let c = min / (2 - argc) }
+    if argc == 4 { let d = min % -1 }
+    42
+}""")
+    binary = tmp / f"trap-{target}"
+    invoke(COMPILER, "build", "-O3", "--target", target, src, "-o", binary)
+    engine = runner(target)
+    invoke(*engine, binary, "a", "b", "c", "d", status=42)
+
+    def disable_core():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    for extra in range(4):
+        proc = subprocess.run([*engine, binary, *(["x"] * extra)], capture_output=True,
+                              timeout=15, preexec_fn=disable_core)
+        if target == "wasm32":
+            assert proc.returncode == 1 and b"RuntimeError" in proc.stderr, proc
+        else:
+            trap = signal.SIGTRAP if target == "aarch64" else signal.SIGFPE
+            assert proc.returncode in (-trap, 128 + trap), proc
+    print(f"{target} retained all four division and remainder traps")
 
 
 def matrix(tmp, opts):
@@ -89,7 +124,7 @@ def matrix(tmp, opts):
         invoke(*command, "check", "--lib", "--offline", "examples/packages/arithmetic/double.jhp")
         # Exercise specialization and compile-time record access on each
         # host as well as running the cross-compiled results on each target.
-        for source in ("multi", "record_eval", "pipe_types"):
+        for source in ("multi", "record_eval", "pipe_types", "constructor_hints"):
             dest = tmp / source
             invoke(*command, "build", *opts, f"tests/{source}.jhp", "-o", dest,
                    env={"PATH": "", "JIHOOP_LIB": "lib"})
@@ -152,6 +187,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="out") as folder:
         work = Path(os.path.relpath(folder))
         rejection(work)
+        for target in TARGETS:
+            traps(work, target)
         for options in [(), ("-O3",)]:
             print(f"Checking {options or 'default'} code generation")
             programs = optimizer.generated(work, bool(options))

@@ -41,6 +41,9 @@ Results occupy X0 and X1 or use a caller-provided destination in X8 for
 larger values. See [arm.jhp](../compiler/arm.jhp) and the
 [AArch64 encoder](../compiler/tinyasm/aarch64.jhp). Both Linux backends
 align the stack to 16 bytes at calls. These are internal conventions.
+At `-O3`, [AArch64 register allocation](optimization.md#aarch64-code-generation)
+keeps short-lived values in X13 through X16 and longer-lived values in
+preserved registers or the frame.
 
 ## WebAssembly
 
@@ -52,8 +55,11 @@ to argument and result words in linear memory. Computation uses i64 words.
 Pointer fields have four-byte storage, pointer casts truncate to 32 bits,
 and conversion to i64 zero-extends the address.
 
-The layout reserves startup space, literal data and an 8 MiB stack with
-a bounds check at function entry. Arguments and arena pages follow it.
+The layout reserves startup space, literal data and an 8 MiB stack.
+Functions check the bound before allocating a frame. At `-O3`,
+[reusable locals](optimization.md#webassembly-code-generation) can hold
+all intermediate values in a scalar leaf, avoiding that allocation.
+Arguments and arena pages follow the stack.
 Released pages can be reused within the process. Treat literal storage
 as read-only. Wasm linear memory cannot enforce that rule per segment.
 

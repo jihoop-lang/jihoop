@@ -179,7 +179,8 @@ values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.
 The self-hosting test compares regenerated compilers, example executables
 and diagnostic output. [Optimizer tests](../tests/optimizer.py) include
-register pressure across calls, partial vector lengths, large induction
+register pressure across calls, 153 simultaneously live scalars, packed
+record fields, dead branches, partial vector lengths, large induction
 ranges and recursion. [Reduction tests](../tests/reductions.py) check
 aliasing, changed elements, periodic inputs and loop-carried state.
 Use [`./dev test --cross`](targets.md) to repeat execution and compiler

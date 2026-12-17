@@ -1,5 +1,25 @@
 # Release notes
 
+## 0.6.0
+
+- `-O3` follows branches after constant folding and removes unreachable
+  instructions. Calls, strings and WASI imports used only on dead paths
+  disappear from the executable. Reachable division and remainder still
+  trap on zero and signed overflow.
+- [AArch64](optimization.md#aarch64-code-generation) allocates registers
+  for scalars, saves only the preserved registers a function uses and
+  combines comparisons with branches. [WebAssembly](optimization.md#webassembly-code-generation)
+  reuses i64 locals and skips stack updates in functions without a frame.
+  See the [size comparison](optimization.md#code-size) for measurements.
+- [Constructor inference](language.md#returning-a-value-or-an-error) uses
+  a callback and result annotation to fill missing type arguments.
+  For example, `None |> map(even)` can infer the input of `even`.
+  Direct calls and pipelines still infer payload types first.
+- Diagnostic carets account for wide characters such as Hangul and
+  common combining marks. The header retains its one-based byte column.
+- The [independent Jihoo bootstrap](bootstrap.md#verifying-the-linux-seeds)
+  works again after renaming package variables that used a Jihoo keyword.
+
 ## 0.5.0
 
 - [Multiple type parameters](language.md#types-and-functions-as-compile-time-arguments)

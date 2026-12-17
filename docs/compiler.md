@@ -43,7 +43,9 @@ instantiated. Plain `check` continues to accept proof libraries without
 
 Source errors start with the file, line and one-based byte column.
 The compiler prints a bounded excerpt of the original source line and
-marks the offending token with a caret. For example, running
+marks the offending token with a caret. It preserves tabs and estimates
+the terminal width of wide characters and combining marks. Complex
+emoji sequences can display differently across terminals. For example, running
 `out/jihoop check tests/missing.jhp` reports
 
 ```text
@@ -139,6 +141,9 @@ The WASI reader uses only those local files.
    [generic.jhp](../compiler/generic.jhp) interns applications by family
    and ordered type arguments. A function instance also records its
    named callback. Recursive references share the same instance.
+   A partial sum type can guide a constructor while checking an argument.
+   The compiler fills missing parameters from the callback and result
+   after inferring the payload, then interns the complete type.
    [cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
    instructions for calls to finite, first-order `def` functions.
 4. [core.jhp](../compiler/core.jhp) defines the instructions and finds the
@@ -152,8 +157,8 @@ The WASI reader uses only those local files.
    functions, analyzes loops and recomputes reachability. It reuses a
    [scratch arena](../lib/arena.jhp) for slot analysis. Resetting the
    arena releases extra blocks and zeroes the used part of the first
-   block. The x86-64 backend uses a separate arena for each build and
-   resets it between functions.
+   block. Each backend uses a separate arena for the build and resets
+   it between functions.
 6. [native.jhp](../compiler/native.jhp) selects x86-64 instructions.
    The [encoder](../compiler/tinyasm/encoder.jhp) emits the integer subset
    of tinyasm. The [assembler](../compiler/tinyasm/assembler.jhp) patches
@@ -181,8 +186,8 @@ occupy two consecutive words. The remaining call reads both.
 %14 = call score %12 2
 ```
 
-A slot is a virtual 64-bit word. The optimized x86-64 backend can keep
-it in a register or assign it a compact frame position. A call names its callee,
+A slot is a virtual 64-bit word. Optimized code can keep it in a native
+register, a Wasm local or a compact frame position. A call names its callee,
 the first argument slot and the number of argument words. `copy` and
 `return` also count words. `load` and `store` count bytes. An `unless`
 jumps to a label when its condition is zero. Pattern matching uses

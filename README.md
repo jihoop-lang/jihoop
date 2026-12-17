@@ -1,4 +1,4 @@
-# jihoop 0.5.0
+# jihoop 0.6.0
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -15,8 +15,10 @@ An ordinary build works offline with a shell, gzip and standard Linux
 utilities. The Linux compiler and its native output run without a C
 toolchain, libc or LLVM.
 
-Version 0.5.0 adds multiple type parameters, [Result](lib/result.jhp) and
-record fields in compile-time calculations. See the [release notes](docs/releases.md).
+Version 0.6.0 removes unreachable code with `-O3`, keeps scalar values in
+ARM64 registers and Wasm locals, and infers missing constructor types in
+[Result](lib/result.jhp) and [Option](lib/option.jhp) pipelines.
+See the [release notes](docs/releases.md).
 Source files use **`.jhp`**. Existing `.jp` dependencies still work.
 
 ## Get the compiler
@@ -314,6 +316,8 @@ Use `-O3` for all three targets. On x86-64 Linux,
 `out/jihoop build -O3 -march=native examples/tree.jhp -o out/tree` also
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
+The [code size comparison](docs/optimization.md#code-size) measures the
+same programs with the 0.5.0 and 0.6.0 compilers.
 
 [Benchmarks against GCC](docs/benchmarks.md) cover the seven original
 kernels and ten additional measurements, including inputs with and

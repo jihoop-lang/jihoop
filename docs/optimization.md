@@ -27,7 +27,12 @@ with their destinations and removes unused calculations. [Slot analysis](../comp
 tracks addresses, contiguous groups of words, reads and writes. The
 [rewriter](../compiler/opt/rewrite.jhp) checks for intervening writes
 before forwarding a snapshot of a mutable variable. Division and remainder
-preserve runtime traps. Reachability runs again after rewriting.
+preserve runtime traps. After folding a conditional, the compiler follows
+the surviving branches from the function entry. It drops unreachable
+instructions and labels, retaining the closing label of each live loop
+for Wasm's structured control flow. It then recomputes which functions
+are reachable from `main`. A print call inside `if false` can therefore
+disappear together with its string and the WASI import it needed.
 
 A short-circuit expression used only as a condition can branch straight
 to the outcome determined by its left operand. The right operand still
@@ -150,14 +155,64 @@ reads the intersection of the flags reported by `/proc/cpuinfo` and falls
 back to SSE2 if detection fails. Explicit CPU levels also work when
 cross-compiling. Generated binaries have no runtime CPU dispatch. Choose
 an instruction set supported by the machines that will run them.
-AArch64 and wasm32 currently use the shared passes with `-O3`.
+
+## AArch64 code generation
+
+The [allocator](../compiler/opt/locations.jhp) scans scalar lifetimes in
+first-use order. X13 through X16 are available between calls. A value
+needed after a call can use X19 through X28 or a stack slot. Allocation
+finishes before emission, so a spilled value has one frame position
+throughout its lifetime. Values with an address and groups of words
+used in a single copy keep their memory layout.
+
+The [emitter](../compiler/arm.jhp) saves and restores just the preserved
+registers in use, in pairs when possible. A scalar leaf can omit the
+frame. Small constants can become instruction operands. A comparison
+used only by the following branch can feed it directly. Large functions
+use a conditional skip over a long branch to reach distant labels.
+
+## WebAssembly code generation
+
+The same allocator assigns reusable i64 locals with one-byte indices.
+The [emitter](../compiler/wasm/function.jhp) combines an adjacent
+`local.set` and `local.get` of the same value into `local.tee`. A comparison
+can feed `br_if` as an i32. A scalar return writes straight to the result
+pointer. Calls keep argument and result words contiguous in memory.
+Frames contain the words that still need memory, including spilled live
+values. A function with no frame leaves the stack pointer untouched.
+
+## Code size
+
+Both compilers built the same 0.6.0 source tree and library using `-O3`.
+The ARM64 columns count executable segment bytes, excluding the ELF
+headers, strings and 64 KiB page padding. The Wasm columns count complete
+uncompressed module bytes. These measurements describe size only.
+
+| Input | ARM64 0.5.0 | ARM64 0.6.0 | Wasm 0.5.0 | Wasm 0.6.0 |
+| --- | ---: | ---: | ---: | ---: |
+| `examples/result.jhp` | 1,976 | 1,184 | 2,887 | 1,915 |
+| `bench/kernels.jhp` | 8,896 | 4,164 | 12,938 | 6,421 |
+| `bench/throughput.jhp` | 9,936 | 4,412 | 14,018 | 6,500 |
+| `compiler/main.jhp` | 773,548 | 292,660 | 897,183 | 454,989 |
+
+Run the [comparison](../bench/code_size.py) from a 0.6.0 checkout
+with the 0.5.0 tag available locally. It uses the previous Linux seed
+as the first compiler and `out/jihoop` as the second.
+
+```sh
+./dev
+git show "v0.5.0:bootstrap/jihoop-$(uname -m)-linux.gz" | gzip -dc > out/jihoop-0.5.0
+chmod +x out/jihoop-0.5.0
+python3 -B bench/code_size.py out/jihoop-0.5.0
+```
 
 ## Validation
 
 `./dev test` checks the interpreter and generated programs against
 independent Python results and rebuilds the compiler with optimization.
 `./dev test --cross` checks default and optimized builds for all three
-targets and compares the AVX-512 code generated on each host.
+targets, verifies division and remainder traps and compares the AVX-512
+code generated on each host.
 
 See [measurements and methodology](benchmarks.md) for the optional
 comparison with optimized C and the self-hosted compiler benchmark.

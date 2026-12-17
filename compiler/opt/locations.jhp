@@ -1,0 +1,148 @@
+// ARM64 uses X13..X16 between calls and X19..X28 across calls.
+// Wasm has two pointer parameters and a frame base, followed by i64
+// locals. Keep their indices small enough for one-byte LEB128 operands.
+struct Locations {
+    slots: *Slot
+    memory: i64
+    saved: i64
+    locals: i64
+    calls: i64
+    near: bool
+}
+
+fn frame_word(p: *Locations, n: i64) -> i64 {
+    if p.slots == null { return n }
+    return p.slots[n].frame
+}
+
+fn assigned(p: *Locations, n: i64) -> i64 {
+    if p.slots == null { return 0 }
+    return p.slots[n].reg
+}
+
+fn slot_literal(p: *Locations, n: i64) -> bool {
+    return p.slots != null && known(p.slots + n)
+}
+
+// Scan by first use. Under pressure, keep the interval that ends sooner.
+// A displaced value goes to the frame for its entire lifetime.
+fn place_slot(ends: *i64, owners: **Slot, slot: *Slot, wasm: bool, across: bool) {
+    var reg = 13
+    var limit = 28
+    if wasm {
+        reg = 3
+        limit = 127
+    } else if across { reg = 19 }
+    var best = 0
+    var last = slot.end
+    while reg <= limit {
+        if !wasm && reg == 17 { reg = 19 }
+        if ends[reg] < slot.begin {
+            best = reg
+            break
+        }
+        if ends[reg] > last {
+            best = reg
+            last = ends[reg]
+        }
+        reg += 1
+    }
+    if best != 0 {
+        if ends[best] >= slot.begin { owners[best].reg = 0 }
+        slot.reg = best
+        owners[best] = slot
+        ends[best] = slot.end
+    }
+}
+
+fn locations(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Locations {
+    reset_arena(a)
+    let p = alloc(a, size_of(Locations)) as *Locations
+    if !optimize {
+        p.memory = body.slots
+        return p
+    }
+    let s = analyze_layout(a, body, wasm)
+    p.slots = s
+    let size = (body.last.position + 2) * 8
+    var calls: *i64 = null
+    let starts = alloc(a, size) as *i64
+    let next_slot = alloc(a, body.slots * 8) as *i64
+    let ends = alloc(a, 128 * 8) as *i64
+    let owners = alloc(a, 128 * size_of(*Slot)) as **Slot
+    // Large input lists use one memory.copy. Retain unused words as
+    // well, since the operands of a bulk copy must stay consecutive.
+    var bulk = 0
+    if wasm && body.inputs > 8 {
+        bulk = body.inputs
+        var word = 0
+        while word < bulk {
+            s[word].grouped = true
+            word += 1
+        }
+    }
+    if !wasm {
+        calls = alloc(a, size) as *i64
+        // Bound the emitted ARM instruction count, allowing for spills,
+        // copies, the prologue and the maximum number of saved registers.
+        var bound = 64 + body.inputs * 8
+        var i = body.first
+        while i != null {
+            calls[i.position] = p.calls
+            bound += 64
+            if i.kind == OP_CALL || i.kind == OP_SYS {
+                p.calls += 1
+                bound += i.y * 8
+            }
+            calls[i.position + 1] = p.calls
+            i = i.next
+        }
+        p.near = bound < 262144
+    }
+    var n = body.slots
+    while n > 0 {
+        n -= 1
+        let slot = s + n
+        if needs_location(slot, n, body.inputs) && scalar(slot) && !known(slot) {
+            next_slot[n] = starts[slot.begin]
+            starts[slot.begin] = n + 1
+        }
+    }
+    var pos = 1
+    while pos <= body.last.position + 1 {
+        var node = starts[pos]
+        while node != 0 {
+            let slot = s + node - 1
+            place_slot(ends, owners, slot, wasm, !wasm && calls[slot.end] != calls[pos])
+            node = next_slot[node - 1]
+        }
+        pos += 1
+    }
+    n = 0
+    while n < body.slots {
+        let slot = s + n
+        if n < bulk || needs_location(slot, n, body.inputs) {
+            let r = slot.reg
+            if r == 0 {
+                if !known(slot) {
+                    slot.frame = p.memory
+                    p.memory += 1
+                }
+            } else if wasm {
+                if r - 2 > p.locals { p.locals = r - 2 }
+            } else if r >= 19 {
+                p.saved = p.saved | (1 << r)
+            }
+        }
+        n += 1
+    }
+    return p
+}
+
+fn may_equal(p: *Locations, slot: i64, value: i64) -> bool {
+    return !slot_literal(p, slot) || p.slots[slot].definition.x == value
+}
+
+fn may_overflow(p: *Locations, i: *Ins) -> bool {
+    return may_equal(p, i.y, -1) && may_equal(p, i.x, -9223372036854775807 - 1)
+}

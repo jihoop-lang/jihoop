@@ -111,8 +111,8 @@ Binary operators associate to the left. Operands and arguments are
 evaluated from left to right. `&&` and `||` short-circuit. A pipeline
 `x |> f(y) |> g` calls `g(f(x, y))` and evaluates `x` once.
 The first parameter of `f` provides the expected type of `x`, just as
-in an ordinary call. A result annotation on the entire pipeline cannot
-change the inferred type of `x`.
+in an ordinary call. The result annotation can fill a missing type
+argument. It cannot change an already inferred payload type.
 
 ## Records and memory
 
@@ -262,7 +262,10 @@ A generic function can start with several parameters such as
 the type arguments explicitly. For example, `map(i64, Some(21), double)`
 leaves the output type to inference. The compiler uses ordinary arguments
 in order, then the signature of the final named callback. An expected
-result type can fill remaining gaps. A bare `null` gives no type information.
+result type can fill remaining gaps. For a constructor argument, the
+callback can supply a type missing from the payload. For example, if
+`even` takes an `i64` and returns a `bool`, both `map(None, even)` and
+`None |> map(even)` give `Option(bool)`. A bare `null` gives no type information.
 Type-checking the body happens once for each concrete instance used.
 
 The last parameter may be a named function. In [map](../lib/option.jhp)
@@ -287,13 +290,15 @@ include "@std/result.jhp"
 fn even(n: i64) -> bool { n % 2 == 0 }
 
 fn main() {
-    let value: Result(i64, *u8) = Ok(42)
-    let parity = value |> map_ok(even)
+    let parity: Result(bool, *u8) = Ok(42) |> map_ok(even)
     if result_or(parity, false) { println("42") }
 }
 ```
 
-Here `parity` has type `Result(bool, *u8)`. The callback runs only on a
+Here `42` determines the input type `i64`, `even` returns `bool` and the
+annotation supplies the missing error type `*u8`. The direct call
+`map_ok(Ok(42), even)` works with the same annotation. Removing it
+leaves the error type unknown. The callback runs only on a
 success. Use `map_err` to transform an error, or `and_then` to call another
 function that can fail with the same error type. Use `is_ok` and `is_err`
 for a boolean test. `result_or` takes an eagerly evaluated fallback.

@@ -15,6 +15,13 @@ struct Slot {
 
 fn scalar(s: *Slot) -> bool { return !s.addressable && !s.grouped }
 
+// A tail call can write a call result straight into an unused parameter.
+// That result still needs a destination even when the original argument
+// need not be loaded on entry.
+fn needs_location(slot: *Slot, pos: i64, inputs: i64) -> bool {
+    return slot.begin != 0 && (pos >= inputs || slot.reads != 0 || slot.writes > 1)
+}
+
 fn single_def(s: *Slot) -> *Ins {
     if s.writes == 1 && scalar(s) { return s.definition }
     return null
@@ -58,13 +65,19 @@ fn uses_range(s: *Slot, first: i64, count: i64, grouped: bool, i: *Ins, l: *Loop
     while n < count {
         let part = s + first + n
         uses_slot(part, i, l)
-        if grouped || (count > 1 && i.kind != OP_CALL && i.kind != OP_SYS) { part.grouped = true }
+        if grouped { part.grouped = true }
         if i.kind == OP_ADDR { part.addressable = true }
         n = n + 1
     }
 }
 
-fn collect_uses(s: *Slot, i: *Ins, l: *Loop) {
+// The Wasm emitter has a scalar load/store for four-byte pointers.
+// Its internal calls use pointers to contiguous argument and result words.
+fn bulk_access(bytes: i64, wasm: bool) -> bool {
+    return bytes != 1 && bytes != 8 && !(wasm && bytes == 4)
+}
+
+fn collect_uses(s: *Slot, i: *Ins, l: *Loop, wasm: bool) {
     let k = i.kind
     if alu(k) {
         uses_slot(s + i.x, i, l)
@@ -73,11 +86,11 @@ fn collect_uses(s: *Slot, i: *Ins, l: *Loop) {
         uses_slot(s + i.x, i, l)
     } else if k == OP_STORE {
         uses_slot(s + i.x, i, l)
-        uses_range(s, i.dst, (i.y + 7) / 8, i.y != 1 && i.y != 8, i, l)
+        uses_range(s, i.dst, (i.y + 7) / 8, bulk_access(i.y, wasm), i, l)
     } else if k == OP_COPY || k == OP_RETURN || k == OP_ADDR {
-        uses_range(s, i.x, i.y, false, i, l)
+        uses_range(s, i.x, i.y, i.y > 1, i, l)
     } else if k == OP_CALL || k == OP_SYS || k == OP_HOST {
-        uses_range(s, i.x, i.y, k == OP_HOST, i, l)
+        uses_range(s, i.x, i.y, wasm && k == OP_CALL, i, l)
     }
     let count = written(i)
     var n = 0
@@ -87,12 +100,18 @@ fn collect_uses(s: *Slot, i: *Ins, l: *Loop) {
         part.writes = part.writes + 1
         part.definition = i
         if l != null { part.loop_def = true }
-        if count > 1 || (k == OP_LOAD && i.y != 1 && i.y != 8) { part.grouped = true }
+        if count > 1 || (wasm && k == OP_CALL) || (k == OP_LOAD && bulk_access(i.y, wasm)) {
+            part.grouped = true
+        }
         n = n + 1
     }
 }
 
 fn analyze(a: *Arena, body: *Body) -> *Slot {
+    return analyze_layout(a, body, false)
+}
+
+fn analyze_layout(a: *Arena, body: *Body, wasm: bool) -> *Slot {
     let s = alloc(a, size_of(Slot) * body.slots) as *Slot
     var n = 0
     while n < body.inputs {
@@ -123,7 +142,7 @@ fn analyze(a: *Arena, body: *Body) -> *Slot {
                 l = inner
             }
         }
-        collect_uses(s, i, l)
+        collect_uses(s, i, l, wasm)
         i = i.next
     }
     return s

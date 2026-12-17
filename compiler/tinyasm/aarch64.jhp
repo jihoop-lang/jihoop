@@ -1,5 +1,5 @@
 // ARMv8-A integer encodings adapted from jihoo2 compiler/tinyasm/aarch64.jh.
-// X9 through X17 are scratch registers. X18 is reserved for the platform.
+// X9..X12 and X17 are scratch registers. X18 is platform-reserved.
 const SP: i64 = 31
 const FP: i64 = 29
 
@@ -7,6 +7,10 @@ fn arm_word(b: *Buffer, word: i64) { le(b, word, 4) }
 
 fn arm_rrr(b: *Buffer, op: i64, dst: i64, left: i64, right: i64) {
     arm_word(b, op | (right << 16) | (left << 5) | dst)
+}
+
+fn arm_move(b: *Buffer, dst: i64, src: i64) {
+    if dst != src { arm_rrr(b, 0xaa000000, dst, 31, src) }
 }
 
 fn arm_imm(b: *Buffer, dst: i64, n: i64) {
@@ -80,9 +84,16 @@ fn arm_copy(b: *Buffer, bytes: i64) {
 
 fn arm_patch(b: *Buffer, site: i64, dest: i64) {
     let disp = (dest - site) / 4
-    if disp < -33554432 || disp >= 33554432 { fatal("AArch64 branch out of range") }
-    let opcode_bits = (b.data[site + 3] as i64 & 0xfc) << 24
-    let word = opcode_bits | (disp & 0x03ffffff)
+    let high = b.data[site + 3] as i64
+    var word = 0
+    if high == 0x54 || high == 0xb4 || high == 0xb5 {
+        // B.cond, CBZ and CBNZ keep the predicate or register in bits 0..4.
+        if disp < -262144 || disp >= 262144 { fatal("AArch64 conditional branch out of range") }
+        word = (high << 24) | ((disp & 0x7ffff) << 5) | (b.data[site] as i64 & 31)
+    } else {
+        if disp < -33554432 || disp >= 33554432 { fatal("AArch64 branch out of range") }
+        word = ((high & 0xfc) << 24) | (disp & 0x03ffffff)
+    }
     var i = 0
     while i < 4 {
         b.data[site + i] = (word >> (8 * i)) as u8
@@ -124,35 +135,45 @@ fn arm_condition(k: i64) -> i64 {
     return 13
 }
 
-fn arm_arithmetic(b: *Buffer, k: i64) {
-    if k == OP_ADD { arm_rrr(b, 0x8b000000, 9, 9, 10) }
-    else if k == OP_SUB { arm_rrr(b, 0xcb000000, 9, 9, 10) }
-    else if k == OP_MUL { arm_rrr(b, 0x9b007c00, 9, 9, 10) }
-    else if k == OP_AND { arm_rrr(b, 0x8a000000, 9, 9, 10) }
-    else if k == OP_OR { arm_rrr(b, 0xaa000000, 9, 9, 10) }
-    else if k == OP_XOR { arm_rrr(b, 0xca000000, 9, 9, 10) }
-    else if k == OP_SHL { arm_rrr(b, 0x9ac02000, 9, 9, 10) }
-    else if k == OP_SHR { arm_rrr(b, 0x9ac02800, 9, 9, 10) }
-    else if k == OP_DIV || k == OP_MOD {
-        // SDIV returns a value on both exceptional inputs. Trap explicitly.
-        arm_word(b, 0xb500004a) // cbnz x10, +8
+fn arm_shift(b: *Buffer, dst: i64, src: i64, left: bool, amount: i64) {
+    let n = amount & 63
+    if left {
+        arm_word(b, 0xd3400000 | ((-n & 63) << 16) | ((63 - n) << 10) | (src << 5) | dst)
+    } else {
+        arm_word(b, 0x9340fc00 | (n << 16) | (src << 5) | dst)
+    }
+}
+
+fn arm_divide(b: *Buffer, k: i64, dst: i64, x: i64, y: i64, check_zero: bool, check_min: bool) {
+    // SDIV never traps. Both DIV and MOD must trap on zero and MIN / -1.
+    if check_zero {
+        arm_word(b, 0xb5000040 | y) // cbnz y, +8
         arm_word(b, 0xd4200000)
-        arm_word(b, 0xb100055f) // cmn x10, #1
+    }
+    if check_min {
+        arm_word(b, 0xb100041f | (y << 5)) // cmn y, #1
         arm_word(b, 0x540000a1) // b.ne +20
         arm_word(b, 0xd2f0000b) // movz x11, #0x8000, lsl #48
-        arm_rrr(b, 0xeb000000, 31, 9, 11)
+        arm_rrr(b, 0xeb000000, 31, x, 11)
         arm_word(b, 0x54000041)
         arm_word(b, 0xd4200000)
-        if k == OP_DIV {
-            arm_rrr(b, 0x9ac00c00, 9, 9, 10)
-        } else {
-            arm_rrr(b, 0x9ac00c00, 11, 9, 10)
-            arm_rrr(b, 0x9b008000 | (9 << 10), 9, 11, 10)
-        }
-    } else if k >= OP_EQ && k <= OP_GE {
-        arm_rrr(b, 0xeb000000, 31, 9, 10)
-        arm_word(b, 0x9a9f07e0 | ((arm_condition(k) ^ 1) << 12) | 9)
-    } else {
-        fatal("unknown AArch64 arithmetic instruction")
     }
+    if k == OP_DIV {
+        arm_rrr(b, 0x9ac00c00, dst, x, y)
+    } else {
+        arm_rrr(b, 0x9ac00c00, 11, x, y)
+        arm_rrr(b, 0x9b008000 | (x << 10), dst, 11, y)
+    }
+}
+
+fn arm_arithmetic(b: *Buffer, k: i64, dst: i64, x: i64, y: i64) {
+    if k == OP_ADD { arm_rrr(b, 0x8b000000, dst, x, y) }
+    else if k == OP_SUB { arm_rrr(b, 0xcb000000, dst, x, y) }
+    else if k == OP_MUL { arm_rrr(b, 0x9b007c00, dst, x, y) }
+    else if k == OP_AND { arm_rrr(b, 0x8a000000, dst, x, y) }
+    else if k == OP_OR { arm_rrr(b, 0xaa000000, dst, x, y) }
+    else if k == OP_XOR { arm_rrr(b, 0xca000000, dst, x, y) }
+    else if k == OP_SHL { arm_rrr(b, 0x9ac02000, dst, x, y) }
+    else if k == OP_SHR { arm_rrr(b, 0x9ac02800, dst, x, y) }
+    else { fatal("unknown AArch64 arithmetic instruction") }
 }

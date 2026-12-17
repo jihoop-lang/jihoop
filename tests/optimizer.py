@@ -420,6 +420,43 @@ def pressure_program(path, seed=71, cases=12):
     return "".join(f"{v}\n" for v in output)
 
 
+def wide_program(path):
+    # More live scalars than the ARM register pool or the Wasm local
+    # budget. Cross an eleven-word call with an unused middle argument,
+    # a three-word return, and several long-lived values on both sides.
+    width = 153
+    lines = [f'include "{Path("lib/io.jhp").resolve()}"', """
+struct Scores { low: i64, mid: i64, high: i64 }
+fn score(a: i64, b: i64, c: i64, d: i64, skipped: i64, e: i64, f: i64,
+         g: i64, h: i64, i: i64, j: i64) -> Scores {
+    var r = zeroed(Scores)
+    r.low = (a * b) ^ c
+    r.mid = (d - e) * f + g
+    r.high = (h ^ i) + j
+    r
+}
+fn mix(seed: i64) -> i64 {"""]
+    indices = [9, 77, 3, 14, 81, 0, 5, 22, 8, 152, 96]
+    for n in range(width):
+        lines.append(f"    let v{n} = (seed + {n}) * {n + 7}")
+    lines.append("    let r = score(" + ", ".join(f"v{n}" for n in indices) + ")")
+    lines.append("    var x = (r.low + r.mid) ^ r.high")
+    for n in reversed(range(width)):
+        lines.append(f"    x = (x * 17) ^ v{n}")
+    lines.extend(["    x", "}", "fn main() {"])
+    expected = []
+    for seed in [-37, 0, 123456, (1 << 63) - 4]:
+        values = [arithmetic.signed((seed + n) * (n + 7)) for n in range(width)]
+        a, b, c, d, _, e, f, g, h, i, j = [values[n] for n in indices]
+        x = ((a * b ^ c) + (d - e) * f + g) ^ ((h ^ i) + j)
+        for v in reversed(values):
+            x = arithmetic.signed(x * 17 ^ v)
+        expected.append(x)
+        lines.append(f'    print_int(mix({seed})); println("")')
+    path.write_text("\n".join(lines + ["}"]))
+    return "".join(f"{n}\n" for n in expected)
+
+
 def record_program(path):
     # Copy a packed record at every byte offset within a word. Include
     # widths on both sides of the one- and two-word ABI boundaries.
@@ -472,6 +509,7 @@ def generated(tmp, large):
         "feedback": lambda path: reductions.feedback(path, large),
         "array-updates": reductions.vectors,
         "pressure": pressure_program,
+        "wide": wide_program,
     }
     return {tmp / (name + ".jhp"): generate(tmp / (name + ".jhp"))
             for name, generate in programs.items()}
@@ -480,6 +518,36 @@ def generated(tmp, large):
 def check_transforms(tmp, compiler, invoke):
     def function(core, name):
         return core.split(b"fn " + name + b" ")[1].split(b"\nfn ")[0]
+
+    source = "tests/unreachable.jhp"
+    core = invoke(compiler, "emit-core", "-O3", source, output=None).stdout
+    assert b"trace" not in core and b"div " not in core
+    for target in ("x86_64", "aarch64", "wasm32"):
+        program = tmp / ("pruned-" + target)
+        for mode in ("-O0", "-O3"):
+            invoke(compiler, "build", mode, source, "--target", target, "-o", program)
+            image = program.read_bytes()
+            assert (b"UNREACHABLE-TRACE" in image) == (mode == "-O0")
+            if target == "wasm32":
+                assert (b"fd_write" in image) == (mode == "-O0")
+
+    # A scalar leaf needs neither a saved ARM frame nor a write to
+    # Wasm's stack-pointer global. Check the same source in both modes.
+    leaf = tmp / "leaf.jhp"
+    leaf.write_text("""
+fn main(argc: i64) -> i64 {
+    let x = ((argc + 2) * 4) >> 1
+    if x < 7 { x + 36 } else { x - 3 }
+}
+""")
+    for target, frame_setup in [("aarch64", bytes.fromhex("fd7bbfa9")), ("wasm32", b"\x24\x00")]:
+        image = tmp / ("leaf-" + target)
+        invoke(compiler, "build", "-O0", leaf, "--target", target, "-o", image)
+        plain = image.read_bytes()
+        invoke(compiler, "build", "-O3", leaf, "--target", target, "-o", image)
+        optimized = image.read_bytes()
+        assert frame_setup in plain and frame_setup not in optimized, target
+        assert len(optimized) < len(plain), target
 
     core = invoke(compiler, "emit-core", "-O3", tmp / "recursion.jhp", output=None).stdout
     for name in (b"weighted", b"sparse", b"distant"):
