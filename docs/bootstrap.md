@@ -122,10 +122,21 @@ local repositories exercise first downloads, moving tags, pinned commits
 and failed updates. These tests use no network.
 
 [Cubical tests](../tests/cubical.py) check transport in both directions
-for all permutations of three points, compare binaries with and without
-proofs, and exercise invalid terms. The cross-target suite checks the
+for all permutations of three points and all 216 combinations of two
+sides and a base. They also compare binaries with and without proofs
+and exercise invalid terms. The cross-target suite checks the
 univalence proof and compiles the [cubical program](../tests/cubical.jhp)
 on every compiler host.
+
+[Kernel tests](../tests/kernel.py) check work limits at their exact
+boundaries, implicit universe levels, conversion diagnostics and
+one-sided universe boxes. A [conversion probe](../tests/kernel_terms.jhp)
+compares 106,128 pairs of terms against de Bruijn indices, once with
+normal cache sizes and once with a single slot per cache. A temporary
+compiler deliberately alters proofs after elaboration to test replay.
+Each host builds the
+[kernel program](../tests/kernel.jhp) and must report identical work
+and cache counts.
 
 [Tactic tests](../tests/tactics.py) compare associativity and commutativity
 for all 16 binary operations on booleans against Python, including the

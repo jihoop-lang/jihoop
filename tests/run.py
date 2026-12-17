@@ -17,6 +17,7 @@ import eightgroup
 import families
 import hit
 import inductive
+import kernel
 import monad
 import optimizer
 import packages
@@ -43,6 +44,8 @@ CASES = [
     ("examples/univalence.jhp", [], 0, "Off\nfalse\n"),
     ("examples/univalence.jhp", ["on"], 0, "On\ntrue\n"),
     ("tests/cubical.jhp", [], 42, ""),
+    ("tests/kernel.jhp", [], 42, ""),
+    ("tests/kernel.jhp", ["other"], 0, ""),
     ("examples/tactics.jhp", [], 0, "red -> green -> amber -> red\n"),
     ("tests/tactics.jhp", [], 42, ""),
     ("tests/tactics.jhp", ["true"], 2, ""),
@@ -138,6 +141,7 @@ FAILURES = {
     "tests/yoneda_bad.jhp": "refl endpoints differ",
     "tests/monad_bad.jhp": "refl endpoints differ",
     "tests/cubical_bad.jhp": "refl endpoints differ",
+    "tests/kernel_bad.jhp": "first difference at branch Second (true != false)",
     "tests/tactics_bad.jhp": "b : Bool = false\n  goal: Path(Bool, false, true)",
     "tests/hit_bad.jhp": "constructor boundary mismatch at i0",
     "tests/settrunc_bad.jhp": "constructor boundary mismatch at i1",
@@ -363,7 +367,7 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
-    for name, count in (("cubical", 2), ("tactics", 5), ("hit", 4), ("families", 4),
+    for name, count in (("cubical", 3), ("tactics", 5), ("hit", 4), ("families", 4),
                         ("algebra", 9), ("yoneda", 4), ("monad", 4), ("eight", 7), ("quotients", 8),
                         ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
@@ -387,9 +391,14 @@ def library_imports(tmp):
     )
     source = tmp / "library.jhp"
     lib = Path("lib").resolve()
+    client = Path("tests/yoneda.jhp").resolve()
     for modules in orders:
-        source.write_text("".join(f'include "{lib}/{name}.jhp"\n' for name in modules))
+        imports = "".join(f'include "{lib}/{name}.jhp"\n' for name in modules)
+        source.write_text(imports)
         invoke(COMPILER, "check", source)
+        # Leave room for a client under the old whole-unit limit in every order.
+        source.write_text(imports + f'include "{client}"\n')
+        invoke(COMPILER, "check", "--cubical-total", "4000000", source)
 
 
 def negative(tmp):
@@ -456,6 +465,7 @@ if __name__ == "__main__":
         print(f"{len(expected.splitlines()) // 2} integer results agree at compile time and runtime with Python")
         negative(root)
         cubical.run(root, COMPILER, invoke)
+        kernel.run(root, COMPILER, invoke)
         tactics.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)

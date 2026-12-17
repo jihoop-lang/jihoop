@@ -166,7 +166,17 @@ directly with `via z => T(z)`. The checker verifies the family at an
 open dimension and compares its endpoint with the original goal.
 For `move` the resulting term is `transport(path i => F(p(i)), v)`.
 
-All these steps use the [cubical checker](cubical.md). The compiler
-rejects unfinished proofs and extra steps even in unused declarations.
-Tactic scripts run during checking. A finite `def` can compute with the
-result, as in the [traffic light program](../examples/tactics.jhp).
+## Proof checking
+
+The compiler uses the goals to build a proof expression. Each branch of
+`cases` or `decide` gets its own expression. Once an outer `by` block
+finishes, the [cubical checker](cubical.md) checks the entire expression
+again in the original context, including nested proofs. It reconstructs
+implicit arguments and checks dependent operands in order. Replay rejects
+unresolved goals and scripts. The compiler rejects extra steps even in
+unused declarations.
+
+Only the result of this second check is used by later declarations and
+runtime lowering. A finite `def` can compute with it, as in the
+[traffic light program](../examples/tactics.jhp). The
+[work report](compiler.md#cubical-work-limits) counts completed replays.

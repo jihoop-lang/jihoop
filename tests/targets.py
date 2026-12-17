@@ -129,6 +129,16 @@ def matrix(tmp, opts):
             invoke(*command, "build", *opts, f"tests/{source}.jhp", "-o", dest,
                    env={"PATH": "", "JIHOOP_LIB": "lib"})
             invoke(*runner(host), dest, status=42)
+        # Work and cache counters depend on term construction order. They
+        # must be independent of host addresses, word size and optimization.
+        for args, status, message in [
+            (("--cubical-stats", "--cubical-budget", "50000", "--cubical-total", "100000"), 0, "replayed="),
+            (("--cubical-budget", "2"), 1, "cubical normalization budget exceeded"),
+        ]:
+            flags = ("check", *args, "tests/kernel.jhp")
+            expected = invoke(COMPILER, *flags, status=status, error=message)
+            actual = invoke(*command, *flags, status=status, error=message)
+            assert expected.stderr == actual.stderr, host
         docs.check_reader(command, invoke)
         with tempfile.TemporaryDirectory(dir=tmp) as folder:
             packages.cross(Path(os.path.relpath(folder)), command, invoke, host, runner(host), COMPILER)
@@ -136,7 +146,7 @@ def matrix(tmp, opts):
             with tempfile.TemporaryDirectory(dir=tmp) as folder:
                 docs.local_manual(Path(folder), command[-1], invoke, runner(host))
         for library, program in (
-            ("univalence", "cubical"), ("f2", "tactics"), ("hit", "hit"),
+            ("univalence", "cubical"), ("cubical", "kernel"), ("f2", "tactics"), ("hit", "hit"),
             ("families", "families"), ("algebra", "algebra"),
             ("torusgroup", "torusgroup"), ("topology", "topology"), ("abelianization", "eightgroup"),
             ("settrunc", "settrunc"), ("quotgroup", "quotient"), ("winding", "pathfields"),

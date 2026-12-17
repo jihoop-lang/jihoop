@@ -16,6 +16,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check --lib lib/option.jhp` | Check a library without requiring a `main` function. |
 | `out/jihoop check lib/univalence.jhp` | Check a cubical library without a runtime entry point. |
+| `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from `main`. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
 | `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
@@ -53,6 +54,45 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
   |     match x {
   |     ^
 ```
+
+## Cubical work limits
+
+`check`, `build`, `run` and `emit-core` accept the following options.
+Normal output still goes to standard output. Pass options to `run` before
+the `--` that separates program arguments.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--cubical-stats` | off | Print a row on completion of each declaration or lowering step and a summary after lowering. |
+| `--cubical-budget N` | 4000000 | Limit work per definition, theorem, opaque declaration, type header, constructor or runtime lowering. |
+| `--cubical-total N` | 16000000 | Limit combined work across the translation unit, including imports and lowering. |
+
+Limits take a positive decimal integer up to 9223372036854775807.
+A dependency gets its own allowance. The caller resumes with its remaining
+allowance, and the total charges both exactly once. Drafting and replaying
+a proof share the declaration's allowance. When a limit runs out the error
+names the phase, declaration and option that stopped the check.
+
+```sh
+out/jihoop check --cubical-stats lib/yoneda.jhp
+out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.jhp
+```
+
+Each row gives the phase, name, counters and source location. Work
+counts kernel operations such as allocating terms, substituting and
+comparing normal forms. Counts can change with compiler versions and
+import order.
+
+| Counter | Meaning |
+| --- | --- |
+| `work` | Units charged to this declaration or phase. |
+| `nodes` | Terms created. The total includes the two initial interval endpoints. |
+| `equality_hits` | Successful comparisons reused from the cache. |
+| `substitution_hits` | Substitutions reused from the cache. |
+| `replayed` | Independently checked outer proof scripts. Nested steps belong to the enclosing proof. |
+
+The final row sums the counters. A program without logical declarations
+uses no kernel and reports zeros.
 
 ## Terminal documentation
 
@@ -108,16 +148,24 @@ The WASI reader uses only those local files.
    declaration the checker first checks the body against its type,
    then gives later references a neutral value identified by the global
    symbol. The normalizer can still use the type to reduce path endpoints.
-   [Proof tactics](../compiler/cubical/tactic.jhp) use the expected type
-   as their goal. Each `by` block has its own cursor over the steps.
-   The checker visits dependent arguments in order and starts a fresh
-   cursor in each branch of a finite split. [Path tactics](../compiler/cubical/path_tactic.jhp)
-   generate path abstractions and composition boxes. [Rewriting](../compiler/cubical/rewrite.jhp)
-   checks the proposed family as a path of types before transport.
+   [Proof tactics](../compiler/cubical/tactic.jhp) elaborate a script into
+   syntax, giving each branch of a split its own cursor. [Proof replay](../compiler/cubical/proof.jhp)
+   starts from the original assumptions and checks the resulting syntax
+   against the original goal. Path proofs expand to checked abstractions
+   and composition boxes. [Rewriting](../compiler/cubical/rewrite.jhp)
+   constructs a transport whose family and argument are checked again.
    [Normal forms](../compiler/cubical/term.jhp) cache exact sets of free
    variables in sparse 64-bit blocks. Substitution skips a shared proof
    as soon as its set excludes the variable. A binder removes its ID
-   from the body before the checker adds the other children.
+   from the body before the checker adds the other children. A shared,
+   bounded table caches substitutions by the original term, variable
+   and replacement. Conversion reuses a binder when it is fresh on the other side. A bounded cache
+   records successful comparisons by exact term pairs. A collision only
+   evicts an entry. On failure, the checker records the path to the first
+   differing subterm during that comparison.
+   [Universe composition](../compiler/cubical/universe.jhp) keeps the
+   side families of a box so transport can project to the base and
+   recover the prescribed faces after substitution.
    [Higher inductive declarations](../compiler/cubical/higher.jhp)
    register type formers and check constructors in dependency order.
    A recursive path field stores its instantiated path type on the

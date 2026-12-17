@@ -1,6 +1,6 @@
 """Test the logical fragment with proof-only units and ordinary programs."""
 
-from itertools import permutations
+from itertools import permutations, product
 from pathlib import Path
 import random
 
@@ -120,8 +120,19 @@ INVALID = [
 def permutation_program():
     # Exercise both orientations on every permutation of a three-point type.
     values = ("One", "Two", "Three")
-    code = ["type Digit = One | Two | Three"]
-    for i, perm in enumerate(permutations(values)):
+    code = ["""type Digit = One | Two | Three
+def upper(p: Path(Type, Digit, Digit)) -> Path(Type, Digit, Digit) {
+    path i => hcomp(Type, Digit, j => { i = i1 => p(j) })
+}
+def lower(p: Path(Type, Digit, Digit)) -> Path(Type, Digit, Digit) {
+    path i => comp(j => Type, Digit, { i = i0 => p(j) })
+}
+def cross(l: Path(Type, Digit, Digit), b: Path(Type, Digit, Digit), r: Path(Type, Digit, Digit))
+    -> Path(Type, Digit, Digit) {
+    path i => hcomp(Type, b(i), j => { i = i0 => l(j), i = i1 => r(j) })
+}"""]
+    tables = list(permutations(values))
+    for i, perm in enumerate(tables):
         inv = [values[perm.index(k)] for k in values]
         for name, table in [(f"f{i}", perm), (f"g{i}", inv)]:
             arms = ", ".join(f"{x} => {y}" for x, y in zip(values, table))
@@ -132,6 +143,19 @@ def permutation_program():
             code.extend([
                 f"theorem fw{i}{x} : Path(Digit, transport(ua(e{i}), {x}), {y}) {{ refl }}",
                 f"theorem bw{i}{x} : Path(Digit, backwards(ua(e{i}), {y}), {x}) {{ refl }}",
+                f"theorem up{i}{x} : Path(Digit, transport(upper(ua(e{i})), {x}), {y}) {{ refl }}",
+                f"theorem dn{i}{x} : Path(Digit, transport(lower(ua(e{i})), {y}), {x}) {{ refl }}",
+            ])
+    # All 216 choices for the two sides and base, including noncommuting
+    # permutations. Starting at left(x) must end at right(base(x)).
+    for left, base, right in product(range(len(tables)), repeat=3):
+        name = f"box{left}{base}{right}"
+        code.append(f"def {name}: Path(Type,Digit,Digit) {{ cross(ua(e{left}),ua(e{base}),ua(e{right})) }}")
+        for x, mid in zip(tables[left], tables[base]):
+            y = tables[right][values.index(mid)]
+            code.extend([
+                f"theorem {name}Up{x}: Path(Digit, transport({name}, {x}), {y}) {{ refl }}",
+                f"theorem {name}Dn{x}: Path(Digit, backwards({name}, {y}), {x}) {{ refl }}",
             ])
     return "\n".join(code)
 
@@ -201,6 +225,33 @@ def scopes(src, compiler, invoke):
     invoke(compiler, "check", src, status=1, error="refl endpoints differ")
 
 
+def shared_terms(src, compiler, invoke):
+    # Both graphs unfold to the same depth-22 tree. Different widths
+    # force a shared node to be compared with several distinct partners.
+    lines = ["hit Tree { leaf(b: Bool): Tree, fork(l: Tree, r: Tree): Tree }"]
+    for prefix, width in (("a", 2), ("b", 3)):
+        for i in range(width):
+            lines.append(f"def {prefix}0_{i}: Tree {{ leaf(true) }}")
+        for depth in range(1, 23):
+            prev = f"{prefix}{depth - 1}_"
+            for i in range(width):
+                left = prev + str(2 * i % width)
+                right = prev + str((2 * i + 1) % width)
+                lines.append(f"def {prefix}{depth}_{i}: Tree {{ fork({left}, {right}) }}")
+    program = "\n".join(lines) + """
+theorem sameTrees: Path(Tree, a22_0, b22_0) { refl }
+theorem renamed: Path(Bool -> Bool -> Bool, fn x => fn y => x, fn a => fn b => a) { refl }
+theorem axes(A: Type, x: A, p: Path(A, x, x)) -> Path(PathP(path r => Path(A, x, p(r)), refl(x), p),
+    path i => path j => p(i & j), path s => path t => p(t & s)) { refl }
+"""
+    src.write_text(program)
+    invoke(compiler, "check", src)
+    for equation in ("Tree, a22_0, fork(leaf(false), b21_1)",
+                     "Bool -> Bool -> Bool, fn x => fn y => x, fn a => fn a => a"):
+        src.write_text(program + f"theorem wrong: Path({equation}) {{ refl }}\n")
+        invoke(compiler, "check", src, status=1, error="refl endpoints differ")
+
+
 def run(tmp, compiler, invoke):
     for path in ("lib/cubical.jhp", "lib/univalence.jhp"):
         invoke(compiler, "check", path)
@@ -219,6 +270,7 @@ def run(tmp, compiler, invoke):
             raise AssertionError(snippet) from exc
     dimensions(src, compiler, invoke)
     scopes(src, compiler, invoke)
+    shared_terms(src, compiler, invoke)
     # Pure code normalizes before lowering. An unused proof leaves no trace
     # in either the instruction stream or the executable.
     ir = invoke(compiler, "emit-core", "examples/univalence.jhp", output=None).stdout
@@ -232,4 +284,4 @@ def run(tmp, compiler, invoke):
         src.write_text(text)
         invoke(compiler, "build", src, "-o", binary)
     assert paths[0].read_bytes() == paths[1].read_bytes()
-    print(f"Cubical univalence, all 6 permutations, runtime erasure and {len(INVALID)} rejections passed")
+    print(f"Cubical univalence, 6 permutations, 216 universe boxes, runtime erasure and {len(INVALID)} rejections passed")

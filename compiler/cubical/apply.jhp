@@ -52,27 +52,115 @@ fn motive_level(k: *Kernel, motives: *Term) -> i64 {
     return level
 }
 
-fn known_level(q: *Logic, t: *Term) -> i64 {
+// A fresh ID per query and per nested scope prevents a cached level
+// from escaping a binder or a context restricted to a different face.
+const LEVEL_SLOTS = 512
+
+struct LevelEntry {
+    scope: i64
+    term: *Term
+    level: i64
+}
+
+struct LevelBinder {
+    id: i64
+    variable: *Term
+    domain: *Term
+    outer: *LevelBinder
+}
+
+// Follow the type of an already checked neutral spine. In particular
+// F(x) has the instantiated codomain of F, and snd(d) can depend on
+// fst(d). There is no default universe for an unknown head.
+fn neutral_type(q: *Logic, t: *Term, scope: *LevelBinder) -> *Term {
+    let k = q.k
+    spend(k)
+    if t.kind == K_VAR {
+        var binder = scope
+        while binder != null {
+            if binder.variable == t { return binder.domain }
+            binder = binder.outer
+        }
+        var it = q.locals
+        while it != null {
+            if it.term.val == t { return it.term.ty }
+            it = it.next
+        }
+    }
+    if t.kind == K_OPAQUE { return t.symbol.logic.checked.ty }
+    if t.kind == K_AT { return k_sub(k, t.c.a, t.c.x, t.b) }
+    if t.kind == K_COMP { return line_body(k, t.a, k.high) }
+    if t.kind == K_HCOMP || t.kind == K_UBOX || t.kind == K_CAP { return t.a }
+    if t.kind == K_CASE && t.c != null { return k_app(k, t.c, t.a) }
+    if t.kind == K_APP {
+        let f = neutral_type(q, t.a, scope)
+        if f != null && f.kind == K_PI { return k_sub(k, f.a, f.x, t.b) }
+    }
+    if t.kind == K_FST || t.kind == K_SND {
+        let p = neutral_type(q, t.a, scope)
+        if p == null || p.kind != K_SIGMA { return null }
+        if t.kind == K_FST { return p.b }
+        return k_sub(k, p.a, p.x, k_proj(k, K_FST, t.a))
+    }
+    return null
+}
+
+// Repeated subtypes of a Pi, Sigma or finite match can form a shared
+// graph. Drop unused inner binders before looking up an exact match.
+fn level_in(q: *Logic, t: *Term, scope: *LevelBinder) -> i64 {
+    let k = q.k
+    var env = scope
+    while env.variable != null && !k_free(k, t, env.variable) { env = env.outer }
+    let entry = k.levels + (t.node_id & (LEVEL_SLOTS - 1))
+    if entry.scope == env.id && entry.term == t { return entry.level }
+    let level = compute_level(q, t, env)
+    entry.scope = env.id
+    entry.term = t
+    entry.level = level
+    return level
+}
+
+fn compute_level(q: *Logic, t: *Term, scope: *LevelBinder) -> i64 {
     spend(q.k)
     if t.kind == K_DATA || t.kind == K_HIT { return 0 }
     if t.kind == K_ELIM { return motive_level(q.k, t.c) }
     if t.kind == K_UNIV { return t.n + 1 }
-    if t.kind == K_OPAQUE && t.symbol.logic.checked.ty.kind == K_UNIV { return t.symbol.logic.checked.ty.n }
-    if t.kind == K_AT && t.c.a.kind == K_UNIV { return t.c.a.n }
-    if t.kind == K_VAR {
-        var it = q.locals
-        while it != null {
-            if it.term.val == t && it.term.ty != null && it.term.ty.kind == K_UNIV { return it.term.ty.n }
-            it = it.next
-        }
-    }
     if t.kind == K_PI || t.kind == K_SIGMA {
-        let a = known_level(q, t.b)
-        let b = known_level(q, t.a)
-        if a >= 0 && b >= 0 { return higher(a, b) }
+        let a = level_in(q, t.b, scope)
+        if a < 0 { return -1 }
+        var binder = zeroed(LevelBinder)
+        q.k.level_serial += 1
+        binder.id = q.k.level_serial
+        binder.variable = t.x
+        binder.domain = t.b
+        binder.outer = scope
+        let b = level_in(q, t.a, &binder)
+        if b < 0 { return -1 }
+        return higher(a, b)
     }
-    if t.kind == K_PATH && !k_free(q.k, t.a, t.x) { return known_level(q, t.a) }
+    if t.kind == K_PATH { return level_in(q, t.a, scope) }
+    if t.kind == K_GLUE { return level_in(q, k_proj(q.k, K_SND, t.c), scope) }
+    if t.kind == K_CASE && t.c == null {
+        var arm = t.b
+        var level = -1
+        while arm != null {
+            let n = level_in(q, arm.a, scope)
+            if n < 0 || (level >= 0 && level != n) { return -1 }
+            level = n
+            arm = arm.b
+        }
+        return level
+    }
+    let ty = neutral_type(q, t, scope)
+    if ty != null && ty.kind == K_UNIV { return ty.n }
     return -1
+}
+
+fn known_level(q: *Logic, t: *Term) -> i64 {
+    var root = zeroed(LevelBinder)
+    q.k.level_serial += 1
+    root.id = q.k.level_serial
+    return compute_level(q, t, &root)
 }
 
 fn apply_checked(k: *Kernel, f: *Judgment, arg: *Term) -> *Judgment {
@@ -196,6 +284,73 @@ fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
         } else {
             error(arg.site, "expected a function or a path")
         }
+        arg = arg.next
+    }
+    return f
+}
+
+// Align the ends of two telescopes. For (x: A) -> Bool -> A against
+// Bool -> Color the conclusion to match is Bool -> A.
+fn apply_conclusion(ty: *Term, wanted: *Term) -> *Term {
+    var left = ty
+    var right = wanted
+    while left.kind == K_PI && right.kind == K_PI {
+        left = left.a
+        right = right.a
+    }
+    var result = ty
+    while left.kind == K_PI {
+        result = result.a
+        left = left.a
+    }
+    return result
+}
+
+// A bare lemma has no first argument to infer its bracketed parameters
+// from. Match its conclusion against the goal using the same typed
+// candidates as ordinary calls. All remaining arguments are explicit.
+fn applied_head(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    var f = check_expr(q, s, null)
+    if s.kind != S_NAME || assumption(q, s.site) != null { return f }
+    let g = lookup(q.compiler, s.site.text)
+    if g == null || g.logic == null || g.logic.hidden == null || k_same(q.k, f.ty, wanted) { return f }
+    var param = g.logic.hidden
+    while param != null {
+        var result = f.ty
+        var p = param
+        while p != null {
+            result = result.a
+            p = p.next
+        }
+        let partial = apply_conclusion(result, wanted)
+        var arg = implicit_value(q, f.ty, partial, wanted)
+        // A bare result parameter can itself stand for a function. Keep
+        // a matching partial application (e.g. ident : Bool -> Bool),
+        // then try the whole goal when instantiating the final parameter.
+        if partial.kind == K_PI && param.next == null {
+            var end = partial
+            while end.kind == K_PI { end = end.a }
+            if end == f.ty.x && (arg == null || !k_same(q.k, k_sub(q.k, partial, end, arg), wanted)) {
+                arg = implicit_value(q, f.ty, end, wanted)
+            }
+        }
+        if arg == null { report(s.site, "cannot infer from goal, supply an argument for ", param.name.text) }
+        f = apply_checked(q.k, f, arg)
+        param = param.next
+    }
+    return f
+}
+
+// Reconstruct the implicit arguments from the goal, then type every
+// explicit operand using the result of the preceding application.
+fn check_spine(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    if wanted == null { error(s.site, "expected a result type for the application") }
+    var f = applied_head(q, s.a, wanted)
+    var arg = s.b
+    while arg != null {
+        if f.ty.kind != K_PI { error(arg.site, "expected a function") }
+        let operand = check_expr(q, arg, f.ty.b)
+        f = apply_checked(q.k, f, operand.val)
         arg = arg.next
     }
     return f

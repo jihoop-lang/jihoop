@@ -3,6 +3,7 @@
 module CheckAll where
 
 import CheckUa
+import CheckUniverse
 import CheckHit
 import CheckFamilies
 import CheckAlgebra

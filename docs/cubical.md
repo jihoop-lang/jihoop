@@ -123,9 +123,13 @@ Path eta identifies `path i => p(i)` with `p` when `i` is fresh for
 s(i, j)` agrees with `s` by reflexivity. The order of the axes matters.
 
 Bracketed parameters can be inferred from the type of the first ordinary
-argument. This works for exposed types and the endpoints of paths. Use
-explicit arguments, as in `ua[Bool, Bool](flip)`, when inference cannot
-recover them. Calls are curried, so `f(a, b)` and `f(a)(b)` agree.
+argument. This works for exposed types and the endpoints of paths. For
+a parameter `[T: Type]`, the checker can infer `T = F(b)` from `x: F(b)`
+when `F: Bool -> Type`. For `d: Sigma(A: Type, A)` it can infer `fst(d)`
+from `snd(d)`. The inferred type must belong to the requested universe,
+and the complete instantiated argument type must match. Use explicit
+arguments, as in `ua[Bool, Bool](flip)`, when inference cannot recover
+them. Calls are curried, so `f(a, b)` and `f(a)(b)` agree.
 
 ```jihoop
 include "@std/cubical.jhp"
@@ -178,6 +182,38 @@ Dimensions cannot be inspected by an ordinary `if`.
   `glue(i, A, B, e, x, y)` requires `fst(e)(x)` and `y` to agree
   on the zero face. `unglue(i, A, B, e, t)` projects to `B`.
   See `uaLine` and `uaProject` in the library.
+
+### Boxes of types
+
+A composition in `Type` or a higher universe records the paths of types
+on its faces. An empty box reduces to its base. A selected face reduces
+to its endpoint. A loop can still act nontrivially even when both ends
+are the same type.
+
+For `p: Path(Type, A, B)` the following line starts at `A` and ends at
+`B`. At the starting end the only face disappears.
+
+```jihoop
+def rising[A: Type, B: Type](p: Path(Type, A, B)) -> Path(Type, A, B) {
+    path i => hcomp(Type, A, j => { i = i1 => p(j) })
+}
+
+theorem rise[A: Type, B: Type](p: Path(Type, A, B), x: A)
+    -> Path(B, transport(rising(p), x), transport(p, transport(refl(A), x))) { refl }
+```
+
+In general the computation goes down the starting face in reverse, across
+the base, then up the target face. A missing face needs no traversal.
+For an arbitrary `A`, transport along `refl(A)` can still be symbolic.
+The [kernel examples](../tests/kernel.jhp) cover additional prescribed
+sides and faces that span the entire composition. A partially specified
+target stays open until dimension substitution selects or removes its
+remaining faces.
+
+[CheckUniverse.agda](../tests/CheckUniverse.agda) independently checks
+the square used for a spanning face. It verifies the endpoints and the
+intersection with a prescribed side in Cubical Agda. This is a manual
+translation of the construction, separate from the compiler code.
 
 ## What the proof establishes
 
@@ -232,13 +268,15 @@ cp tests/CheckUa.agda out/agda/
   returned bit depends on the hidden body of an `opaque` declaration,
   lowering fails because the bit cannot be computed.
 - Composition computes on finite data, functions, pairs, paths and
-  transport along the gluing line. General universe boxes and other
-  unresolved compositions can remain symbolic. Checking may reject an
-  equality it cannot reduce, or lowering may reject a result it cannot
-  turn into finite data. This is a subset of cubical type theory.
-- Per translation unit the kernel limits normalization to four million
-  units of work and caps normal forms at depth 256. Exceeding a limit
-  stops checking with an error.
+  [boxes of types](#boxes-of-types). The gluing line supports transport
+  between its ends. Open projections and compositions can remain symbolic.
+  Checking may reject an equality it cannot reduce, or lowering may reject
+  a result it cannot turn into finite data.
+- The kernel caps normal forms at depth 256 and defaults to four million
+  work units per declaration and sixteen million for the translation
+  unit. See [work limits and statistics](compiler.md#cubical-work-limits).
+  For a failed conversion the checker shows the first differing branch,
+  face or other subterm when the outer terms hide the difference.
 
 For the underlying constructions, see
 [Cohen, Coquand, Huber and Mörtberg, sections 4–7](https://arxiv.org/abs/1611.02108),

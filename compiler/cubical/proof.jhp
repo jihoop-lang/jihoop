@@ -1,0 +1,128 @@
+// A top-level script hands only syntax back to the checker. Replay starts
+// from the original assumptions and expected type. It cannot solve a hole,
+// run a tactic, or read a judgment computed during elaboration.
+const PROOF_DRAFT = 1
+const PROOF_REPLAY = 2
+
+fn check_script(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    if q.proof_mode == PROOF_REPLAY { error(s.site, "unresolved tactic in proof term") }
+    if wanted == null { error(s.site, "by block needs an expected type") }
+    if q.proof_mode == PROOF_DRAFT {
+        if s.kind == S_GOAL { return solve_goal(q, s, wanted) }
+        return solve_block(q, s, wanted)
+    }
+    if s.kind != S_BY { error(s.site, "unexpected proof hole") }
+    var draft = *q
+    draft.proof_mode = PROOF_DRAFT
+    let proof = elaborate_script(&draft, s, wanted)
+    var replay = *q
+    replay.proof_mode = PROOF_REPLAY
+    let checked = check_expr(&replay, proof, wanted)
+    q.k.counts.replayed += 1
+    return checked
+}
+
+fn proof_token(q: *Logic, site: *Token, text: *u8) -> *Token {
+    let name = alloc(q.k.mem, size_of(Token)) as *Token
+    name.src = site.src
+    name.line = site.line
+    name.col = site.col
+    name.line_start = site.line_start
+    name.kind = TK_NAME
+    name.text = text
+    name.size = length(text)
+    return name
+}
+
+// Build ordinary path abstractions using already checked local proofs.
+// The generated names contain '$', which cannot occur in source names.
+// Install them only after solving the subgoals, then restore the scope.
+fn proof_call(q: *Logic, name: *Token, arg: *Syntax) -> *Syntax {
+    let call = syntax(q.compiler, S_CALL, name)
+    call.a = syntax(q.compiler, S_NAME, name)
+    call.b = arg
+    return call
+}
+
+fn proof_at(q: *Logic, name: *Token, dim: *Token, reverse: bool) -> *Syntax {
+    let r = syntax(q.compiler, S_NAME, dim)
+    if !reverse { return proof_call(q, name, r) }
+    let op = syntax(q.compiler, S_OP, proof_token(q, dim, "~"))
+    op.a = r
+    return proof_call(q, name, op)
+}
+
+// The pointwise goal may depend on the argument. Even a path of
+// functions with varying codomain is fine if the domain stays fixed.
+fn pointwise_goal(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let f = wanted.a
+    if f.kind != K_PI || k_free(k, f.b, wanted.x) {
+        goal_error(q, s.site, wanted, "funext needs a path of functions with a fixed domain")
+    }
+    let x = k_var(k, s.name, false)
+    let fiber = k_sub(k, f.a, f.x, x)
+    let path_ty = k_bind(k, K_PATH, wanted.x, fiber, k_app(k, wanted.b, x), k_app(k, wanted.c, x))
+    let body = syntax(q.compiler, S_LAMBDA, s.site)
+    body.name = s.name
+    body.a = s.a
+    return check_expr(q, body, k_pi(k, x, f.b, path_ty))
+}
+
+// path i => hcomp(_, p(i), j => { i = i0 => p(i0), i = i1 => q(j) })
+fn concat_box(q: *Logic, i: *Token, p: *Token, right: *Token) -> *Syntax {
+    let c = q.compiler
+    let box = syntax(c, S_COMP, proof_token(q, i, "hcomp"))
+    box.name = proof_token(q, i, "$j")
+    box.b = proof_at(q, p, i, false)
+    let start = syntax(c, S_BIND, i)
+    start.name = i
+    start.b = syntax(c, S_NAME, proof_token(q, i, "i0"))
+    start.a = proof_at(q, p, start.b.site, false)
+    let end = syntax(c, S_BIND, i)
+    end.name = i
+    end.b = syntax(c, S_NAME, proof_token(q, i, "i1"))
+    end.a = proof_at(q, right, box.name, false)
+    start.next = end
+    box.c = start
+    return box
+}
+
+fn check_path_proof(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let t = s.site
+    if wanted == null { error(t, "expected a path type") }
+    if wanted.kind != K_PATH { goal_error(q, t, wanted, "expected a path goal") }
+    let k = q.k
+    let c = q.compiler
+    let saved = q.locals
+    let line = syntax(c, S_LINE, t)
+    line.name = proof_token(q, t, "$i")
+    let p = proof_token(q, t, "$p")
+    if s.kind == S_REVERSE {
+        let i = k_var(k, null, true)
+        let family = k_sub(k, wanted.a, wanted.x, dim_not(k, i))
+        let reversed = k_bind(k, K_PATH, i, family, wanted.c, wanted.b)
+        assume(q, p, check_expr(q, s.a, reversed))
+        line.a = proof_at(q, p, line.name, true)
+    } else if s.kind == S_POINTWISE {
+        assume(q, p, pointwise_goal(q, s, wanted))
+        let body = syntax(c, S_LAMBDA, t)
+        body.name = proof_token(q, t, "$x")
+        let arg = syntax(c, S_NAME, body.name)
+        arg.next = syntax(c, S_NAME, line.name)
+        body.a = proof_call(q, p, arg)
+        line.a = body
+    } else {
+        if k_free(k, wanted.a, wanted.x) { goal_error(q, t, wanted, "trans needs a constant path family") }
+        let mid = check_expr(q, s.c, wanted.a).val
+        let left = check_expr(q, s.a, k_bind(k, K_PATH, wanted.x, wanted.a, wanted.b, mid))
+        let right = check_expr(q, s.b, k_bind(k, K_PATH, wanted.x, wanted.a, mid, wanted.c))
+        let r = proof_token(q, t, "$q")
+        assume(q, p, left)
+        assume(q, r, right)
+        line.a = concat_box(q, line.name, p, r)
+    }
+    let result = check_expr(q, line, wanted)
+    q.locals = saved
+    return result
+}

@@ -56,133 +56,6 @@ fn tactic_block(c: *Compiler, site: *Token) -> *Syntax {
     return block
 }
 
-// Respect shadowing and keep the compiler's private binders out of
-// assumption search and the local context shown to the user.
-fn visible_assumption(q: *Logic, a: *Assumption) -> bool {
-    return a.name.text[0] != '$' && named_assumption(q, a.name) == a
-}
-
-fn goal_error(q: *Logic, site: *Token, wanted: *Term, message: *u8) {
-    error_prefix(site)
-    put(2, message)
-    put(2, "\n")
-    var it = q.locals
-    while it != null {
-        if visible_assumption(q, it) {
-            put(2, "  ")
-            put(2, it.name.text)
-            put(2, " : ")
-            if it.term.ty == null { put(2, "dimension") }
-            else { print_term(it.term.ty, 4) }
-            if it.term.val.kind == K_TAG {
-                put(2, " = ")
-                print_term(it.term.val, 1)
-            }
-            put(2, "\n")
-        }
-        it = it.next
-    }
-    put(2, "  goal: ")
-    print_term(wanted, 6)
-    put(2, "\n")
-    finish_error(site)
-}
-
-fn check_script(q: *Logic, block: *Syntax, wanted: *Term) -> *Judgment {
-    if wanted == null { error(block.site, "by block needs an expected type") }
-    let goal = syntax(q.compiler, S_GOAL, block.site)
-    goal.a = block.a
-    goal.name = block.name
-    let result = check_expr(q, goal, wanted)
-    if goal.a != null { error(goal.a.site, "no goals left for this tactic") }
-    return result
-}
-
-// Align the ends of two telescopes. For (x: A) -> Bool -> A against
-// Bool -> Color the conclusion to match is Bool -> A.
-fn apply_conclusion(ty: *Term, wanted: *Term) -> *Term {
-    var left = ty
-    var right = wanted
-    while left.kind == K_PI && right.kind == K_PI {
-        left = left.a
-        right = right.a
-    }
-    var result = ty
-    while left.kind == K_PI {
-        result = result.a
-        left = left.a
-    }
-    return result
-}
-
-// A bare lemma has no first argument to infer its bracketed parameters
-// from. Match its conclusion against the goal using the same typed
-// candidates as ordinary calls. All remaining arguments are explicit.
-fn apply_lemma(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
-    var f = check_expr(q, s, null)
-    if s.kind != S_NAME || assumption(q, s.site) != null { return f }
-    let g = lookup(q.compiler, s.site.text)
-    if g == null || g.logic == null || g.logic.hidden == null || k_same(q.k, f.ty, wanted) { return f }
-    var param = g.logic.hidden
-    while param != null {
-        var result = f.ty
-        var p = param
-        while p != null {
-            result = result.a
-            p = p.next
-        }
-        let arg = implicit_value(q, f.ty, apply_conclusion(result, wanted), wanted)
-        if arg == null { report(s.site, "cannot infer from goal, supply an argument for ", param.name.text) }
-        f = apply_checked(q.k, f, arg)
-        param = param.next
-    }
-    return f
-}
-
-// Consume argument goals from left to right. A later domain can depend
-// on the actual proof of an earlier goal. Stop also at a partial application
-// when the goal is itself a function.
-fn tactic_apply(q: *Logic, step: *Syntax, goal: *Syntax, wanted: *Term) -> *Judgment {
-    let k = q.k
-    var f = apply_lemma(q, step.a, wanted)
-    while f.ty.kind == K_PI {
-        if k_same(k, f.ty, wanted) { return f }
-        if f.ty.a.kind != K_PI && !k_free(k, f.ty.a, f.ty.x) {
-            require_same(k, step.site, f.ty.a, wanted, "apply result mismatch")
-        }
-        let arg = check_expr(q, goal, f.ty.b)
-        f = apply_checked(k, f, arg.val)
-    }
-    require_same(k, step.site, f.ty, wanted, "apply result mismatch")
-    return f
-}
-
-// With no explicit alternatives, replay the remaining script in every
-// branch. Use the ordinary match checker for specialization and coverage.
-fn tactic_cases(q: *Logic, step: *Syntax, goal: *Syntax, wanted: *Term) -> *Judgment {
-    let subject = check_expr(q, step.a, null)
-    if subject.ty.kind != K_DATA {
-        goal_error(q, step.site, wanted, "cases needs a finite type or explicit branches")
-    }
-    let rest = syntax(q.compiler, S_BY, step.site)
-    rest.a = goal.a
-    rest.name = goal.name
-    goal.a = null
-    return check_finite_cases(q, step, subject, wanted, rest)
-}
-
-fn tactic_token(q: *Logic, site: *Token, text: *u8) -> *Token {
-    let name = alloc(q.k.mem, size_of(Token)) as *Token
-    name.src = site.src
-    name.line = site.line
-    name.col = site.col
-    name.line_start = site.line_start
-    name.kind = TK_NAME
-    name.text = text
-    name.size = length(text)
-    return name
-}
-
 struct TacticBinder {
     variable: *Term
     name: *Token
@@ -195,7 +68,7 @@ fn fresh_binder(q: *Logic, site: *Token, x: *Term, outer: *TacticBinder) -> *Tok
     var text: *u8 = "x"
     if x.kind == K_DIM { text = "i" }
     if x.name != null && x.name.text[0] != '$' && !spelled(x.name, "_") { text = x.name.text }
-    let name = tactic_token(q, site, text)
+    let name = proof_token(q, site, text)
     while true {
         var it = outer
         while it != null && !equal(it.name.text, name.text) { it = it.next }
@@ -206,89 +79,215 @@ fn fresh_binder(q: *Logic, site: *Token, x: *Term, outer: *TacticBinder) -> *Tok
     return name
 }
 
+// Copy only the selected step, keeping the original step lists immutable.
+// In particular a nested block in a repeated case script is expanded in
+// the scope of that branch. Siblings of the step belong to its cursor.
+fn copy_operands(q: *Logic, first: *Syntax, depth: i64) -> *Syntax {
+    var it = first
+    var head: *Syntax = null
+    var last: *Syntax = null
+    while it != null {
+        let item = copy_expression(q, it, depth)
+        if last == null { head = item } else { last.next = item }
+        last = item
+        it = it.next
+    }
+    return head
+}
+
+fn copy_expression(q: *Logic, s: *Syntax, depth: i64) -> *Syntax {
+    if depth > 192 { error(s.site, "cubical expression or dependency chain too deep") }
+    spend(q.k)
+    let result = syntax(q.compiler, s.kind, s.site)
+    result.name = s.name
+    if s.kind == S_BY {
+        result.a = s.a
+    } else {
+        result.a = copy_operands(q, s.a, depth + 1)
+        result.b = copy_operands(q, s.b, depth + 1)
+        result.c = copy_operands(q, s.c, depth + 1)
+        result.motives = copy_operands(q, s.motives, depth + 1)
+    }
+    return result
+}
+
+fn proof_hole(q: *Logic, cursor: *Syntax) -> *Syntax {
+    let hole = syntax(q.compiler, S_GOAL, cursor.site)
+    hole.a = cursor
+    return hole
+}
+
+fn fill_hole(hole: *Syntax, proof: *Syntax) {
+    let next = hole.next
+    *hole = *proof
+    hole.next = next
+}
+
+fn solve_block(q: *Logic, block: *Syntax, wanted: *Term) -> *Judgment {
+    let cursor = syntax(q.compiler, S_TACTIC, block.site)
+    cursor.a = block.a
+    cursor.name = block.name
+    let hole = proof_hole(q, cursor)
+    let result = check_expr(q, hole, wanted)
+    if cursor.a != null { error(cursor.a.site, "no goals left for this tactic") }
+    fill_hole(block, hole)
+    return result
+}
+
+fn elaborate_script(q: *Logic, block: *Syntax, wanted: *Term) -> *Syntax {
+    let proof = copy_expression(q, block, 0)
+    solve_block(q, proof, wanted)
+    return proof
+}
+
+// Choose the number of explicit operands using the provisional types of
+// earlier arguments. The resulting spine stores only their expressions.
+fn tactic_apply(q: *Logic, step: *Syntax, cursor: *Syntax, hole: *Syntax, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let s = syntax(q.compiler, S_SPINE, step.site)
+    s.a = step.a
+    var last: *Syntax = null
+    var f = applied_head(q, s.a, wanted)
+    while f.ty.kind == K_PI && !k_same(k, f.ty, wanted) {
+        if f.ty.a.kind != K_PI && !k_free(k, f.ty.a, f.ty.x) {
+            require_same(k, step.site, f.ty.a, wanted, "apply result mismatch")
+        }
+        let arg = proof_hole(q, cursor)
+        let value = check_expr(q, arg, f.ty.b)
+        if last == null { s.b = arg } else { last.next = arg }
+        last = arg
+        f = apply_checked(k, f, value.val)
+    }
+    require_same(k, step.site, f.ty, wanted, "apply result mismatch")
+    fill_hole(hole, s)
+    return f
+}
+
+fn case_table(q: *Logic, site: *Token, subject: *Syntax, ty: *Ty, script: *Syntax) -> *Syntax {
+    let s = syntax(q.compiler, S_TABLE, site)
+    s.a = subject
+    var n = finite_size(ty)
+    while n > 0 {
+        let branch = copy_expression(q, script, 0)
+        branch.next = s.b
+        s.b = branch
+        n -= 1
+    }
+    return s
+}
+
+fn tactic_cases(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let subject = check_expr(q, step.a, null)
+    if subject.ty.kind != K_DATA {
+        goal_error(q, step.site, wanted, "cases needs a finite type or explicit branches")
+    }
+    let rest = syntax(q.compiler, S_BY, step.site)
+    rest.a = cursor.a
+    rest.name = cursor.name
+    cursor.a = null
+    return case_table(q, step.site, step.a, subject.ty.data, rest)
+}
+
 // Prove finite equations by introducing arguments and specializing only
 // variables still present in the goal. Every leaf must check by refl.
-fn tactic_decide(q: *Logic, step: *Syntax, wanted: *Term) -> *Judgment {
+fn tactic_decide(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     let k = q.k
     let t = step.site
     let again = syntax(q.compiler, S_BY, t)
-    again.a = syntax(q.compiler, S_TACTIC, t)
+    again.a = step
     again.name = t
     if wanted.kind == K_PI && wanted.b.kind == K_DATA {
         let s = syntax(q.compiler, S_LAMBDA, t)
         s.name = fresh_binder(q, t, wanted.x, null)
         s.a = again
-        return check_expr(q, s, wanted)
+        return s
     }
     if wanted.kind != K_PATH && wanted.kind != K_CASE {
         goal_error(q, t, wanted, "decide needs an equation with finite inputs")
     }
     if wanted.kind == K_PATH && !k_free(k, wanted.a, wanted.x) && k_same(k, wanted.b, wanted.c) {
-        return check_refl(k, t, wanted)
+        return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
     }
-    var subject: *Judgment = null
+    var subject: *Assumption = null
     var it = q.locals
     while it != null {
         let j = it.term
         if j.ty != null && j.ty.kind == K_DATA && j.val.kind == K_VAR &&
-            k_free(k, wanted, j.val) && visible_assumption(q, it) { subject = j }
+            k_free(k, wanted, j.val) && visible_assumption(q, it) { subject = it }
         it = it.next
     }
     if subject == null { goal_error(q, t, wanted, "decide could not close this case by refl") }
-    return check_finite_cases(q, step, subject, wanted, again)
+    let name = syntax(q.compiler, S_NAME, subject.name)
+    return case_table(q, t, name, subject.term.ty.data, again)
 }
 
-fn check_tactic(q: *Logic, goal: *Syntax, wanted: *Term) -> *Judgment {
-    let step = goal.a
-    if step == null { goal_error(q, goal.name, wanted, "unsolved goal") }
-    goal.a = step.next
+fn expand_step(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
     let t = step.site
     let c = q.compiler
-    q.k.site = t
-    if step.kind == S_BY || step.kind == S_CASE { return check_expr(q, step, wanted) }
+    if step.kind == S_BY || step.kind == S_CASE { return step }
     if step.kind == S_LET {
-        let s = syntax(c, S_LET, t)
-        s.name = step.name
-        s.a = step.a
-        s.b = step.b
-        s.c = goal
-        return check_expr(q, s, wanted)
+        step.c = proof_hole(q, cursor)
+        return step
     }
     if spelled(t, "intro") {
         let s = syntax(c, S_LAMBDA, t)
         if wanted.kind == K_PATH { s.kind = S_LINE }
         else if wanted.kind != K_PI { goal_error(q, t, wanted, "intro needs a function or path goal") }
         s.name = step.name
-        s.a = goal
-        return check_expr(q, s, wanted)
+        s.a = proof_hole(q, cursor)
+        return s
     }
-    if spelled(t, "exact") { return check_expr(q, step.a, wanted) }
-    if spelled(t, "refl") || spelled(t, "rfl") { return check_refl(q.k, t, wanted) }
+    if spelled(t, "exact") { return step.a }
+    if spelled(t, "refl") || spelled(t, "rfl") { return syntax(c, S_NAME, proof_token(q, t, "refl")) }
     if spelled(t, "assumption") {
         var it = q.locals
         while it != null {
             if k_same(q.k, it.term.ty, wanted) && visible_assumption(q, it) {
-                return pure_name(q, it.name, wanted)
+                return syntax(c, S_NAME, it.name)
             }
             it = it.next
         }
         goal_error(q, t, wanted, "no matching assumption")
     }
-    if spelled(t, "apply") { return tactic_apply(q, step, goal, wanted) }
-    if spelled(t, "rw") { return tactic_rewrite(q, step, goal, wanted) }
-    if spelled(t, "cases") { return tactic_cases(q, step, goal, wanted) }
+    if spelled(t, "rw") { return tactic_rewrite(q, step, cursor, wanted) }
+    if spelled(t, "cases") { return tactic_cases(q, step, cursor, wanted) }
     if spelled(t, "decide") { return tactic_decide(q, step, wanted) }
     if spelled(t, "symm") || spelled(t, "trans") || spelled(t, "funext") {
-        return path_tactic(q, step, goal, wanted)
+        let s = syntax(c, S_REVERSE, t)
+        s.a = proof_hole(q, cursor)
+        if spelled(t, "trans") {
+            s.kind = S_CONCAT
+            s.b = proof_hole(q, cursor)
+            s.c = step.a
+        }
+        if spelled(t, "funext") {
+            s.kind = S_POINTWISE
+            s.name = step.name
+        }
+        return s
     }
     if spelled(t, "split") || spelled(t, "constructor") || spelled(t, "exists") {
         if wanted.kind != K_SIGMA { goal_error(q, t, wanted, "expected a Sigma goal") }
         let s = syntax(c, S_PAIR, t)
-        s.a = goal
-        if step.a != null { s.a = step.a }
-        s.b = goal
-        return check_expr(q, s, wanted)
+        if step.a != null { s.a = step.a } else { s.a = proof_hole(q, cursor) }
+        s.b = proof_hole(q, cursor)
+        return s
     }
     error(t, "unknown tactic")
     return null
+}
+
+fn solve_goal(q: *Logic, hole: *Syntax, wanted: *Term) -> *Judgment {
+    let cursor = hole.a
+    if cursor.a == null { goal_error(q, cursor.name, wanted, "unsolved goal") }
+    q.k.site = cursor.a.site
+    let step = copy_expression(q, cursor.a, 0)
+    cursor.a = cursor.a.next
+    if step.kind == S_TACTIC && spelled(step.site, "apply") {
+        return tactic_apply(q, step, cursor, hole, wanted)
+    }
+    let proof = expand_step(q, step, cursor, wanted)
+    let result = check_expr(q, proof, wanted)
+    fill_hole(hole, proof)
+    return result
 }

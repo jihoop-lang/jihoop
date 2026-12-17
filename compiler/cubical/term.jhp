@@ -46,6 +46,8 @@ const K_REC_METHOD = 41
 const K_OPAQUE = 42
 const K_HCOMP = 43
 const K_FIXED_MOTIVE = 44
+const K_UBOX = 45
+const K_CAP = 46
 
 // Exact sets of free variable IDs. Sparse 64-bit blocks in descending
 // order share tails across the graph. Closed terms use a null pointer.
@@ -56,6 +58,7 @@ struct FreeVars {
 }
 
 struct Term {
+    node_id: i64
     kind: i64
     height: i64
     n: i64
@@ -69,24 +72,44 @@ struct Term {
     // Cached queries over this immutable node. The term graph shares both
     // declarations and subexpressions introduced by beta reduction.
     free: *FreeVars
-    replacing: *Term
-    replacement: *Term
-    reduced: *Term
     induction: *Induction
+}
+
+// Use construction order for the cache index. Addresses vary between
+// executions, which would otherwise change the normalization budget.
+const EQUALITY_BITS = 12
+const EQUALITY_SLOTS = 1 << EQUALITY_BITS
+const SUBSTITUTION_BITS = 13
+const SUBSTITUTION_SLOTS = 1 << SUBSTITUTION_BITS
+
+struct EqualPair {
+    left: *Term
+    right: *Term
+}
+
+// Share a bounded table across the graph. A term may be used with
+// several substitutions, and closed terms need no cache fields at all.
+struct Substitution {
+    source: *Term
+    variable: *Term
+    value: *Term
+    result: *Term
 }
 
 struct Kernel {
     mem: *Arena
     site: *Token
-    fuel: i64
+    limits: *CubicalOptions
+    work: CubicalWork
+    remaining: i64
     serial: i64
     low: *Term
     high: *Term
-}
-
-fn spend(k: *Kernel) {
-    k.fuel -= 1
-    if k.fuel < 0 { error(k.site, "cubical normalization budget exceeded") }
+    counts: CubicalCounters
+    equal_pairs: *EqualPair
+    substitutions: *Substitution
+    level_serial: i64
+    levels: *LevelEntry
 }
 
 fn free_cons(k: *Kernel, block: i64, bits: i64, rest: *FreeVars) -> *FreeVars {
@@ -132,10 +155,18 @@ fn k_node(k: *Kernel, tag: i64, a: *Term, b: *Term, c: *Term) -> *Term {
     return k_bind(k, tag, null, a, b, c)
 }
 
+fn fresh_term(k: *Kernel, tag: i64) -> *Term {
+    let t = alloc(k.mem, size_of(Term)) as *Term
+    k.counts.nodes += 1
+    t.node_id = k.counts.nodes
+    t.kind = tag
+    t.height = 1
+    return t
+}
+
 fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
     spend(k)
-    let t = alloc(k.mem, size_of(Term)) as *Term
-    t.kind = tag
+    let t = fresh_term(k, tag)
     t.a = a
     t.b = b
     t.c = c
@@ -153,13 +184,20 @@ fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term
     return t
 }
 
-fn new_kernel(mem: *Arena, site: *Token) -> *Kernel {
+fn new_kernel(mem: *Arena, site: *Token, limits: *CubicalOptions) -> *Kernel {
     let k = alloc(mem, size_of(Kernel)) as *Kernel
     k.mem = mem
     k.site = site
-    k.fuel = 4000000
-    k.low = k_node(k, K_LOW, null, null, null)
-    k.high = k_node(k, K_HIGH, null, null, null)
+    if limits.budget == 0 { limits.budget = DEFAULT_CUBICAL_BUDGET }
+    if limits.total == 0 { limits.total = DEFAULT_CUBICAL_TOTAL }
+    k.limits = limits
+    k.equal_pairs = alloc(mem, EQUALITY_SLOTS * size_of(EqualPair)) as *EqualPair
+    k.substitutions = alloc(mem, SUBSTITUTION_SLOTS * size_of(Substitution)) as *Substitution
+    k.levels = alloc(mem, LEVEL_SLOTS * size_of(LevelEntry)) as *LevelEntry
+    // The two shared endpoints are setup, outside any declaration.
+    k.low = fresh_term(k, K_LOW)
+    k.high = fresh_term(k, K_HIGH)
+    k.remaining = limits.total
     return k
 }
 
@@ -258,7 +296,7 @@ fn k_at(k: *Kernel, p: *Term, r: *Term, ty: *Term) -> *Term {
     return k_node(k, K_AT, p, r, ty)
 }
 
-fn k_case(k: *Kernel, subject: *Term, arms: *Term, motive: *Term) -> *Term {
+fn k_case(k: *Kernel, subject: *Term, arms: *Term, motive: *Term, data: *Ty) -> *Term {
     if subject.kind == K_TAG {
         var arm = arms
         var n = subject.n
@@ -268,7 +306,9 @@ fn k_case(k: *Kernel, subject: *Term, arms: *Term, motive: *Term) -> *Term {
         }
         return arm.a
     }
-    return k_node(k, K_CASE, subject, arms, motive)
+    let t = k_node(k, K_CASE, subject, arms, motive)
+    t.data = data
+    return t
 }
 
 fn k_eta_line(k: *Kernel, t: *Term) -> *Term {
@@ -280,21 +320,83 @@ fn k_eta_line(k: *Kernel, t: *Term) -> *Term {
     return t
 }
 
-// Alpha conversion uses a common fresh variable. In particular dimension
-// renaming goes back through the interval normalizer to restore ordering.
+// Record a failing comparison as it unwinds. Speculative tests (including
+// eta contraction during substitution) pass null and never add a step.
+struct Difference {
+    left: *Term
+    right: *Term
+    steps: *DifferenceStep
+}
+
+struct DifferenceStep {
+    parent: *Term
+    child: i64
+    next: *DifferenceStep
+}
+
+fn different(d: *Difference, l: *Term, r: *Term) -> bool {
+    if d != null {
+        d.left = l
+        d.right = r
+    }
+    return false
+}
+
+fn different_child(k: *Kernel, d: *Difference, parent: *Term, child: i64) -> bool {
+    if d != null {
+        let step = alloc(k.mem, size_of(DifferenceStep)) as *DifferenceStep
+        step.parent = parent
+        step.child = child
+        step.next = d.steps
+        d.steps = step
+    }
+    return false
+}
+
 fn k_same(k: *Kernel, left: *Term, right: *Term) -> bool {
+    return compare_terms(k, left, right, null)
+}
+
+fn compare_terms(k: *Kernel, left: *Term, right: *Term, d: *Difference) -> bool {
     if left == right { return true }
-    if left == null || right == null { return false }
+    if left == null || right == null { return different(d, left, right) }
+    // A collision evicts the old pair. Only exact matches skip traversal.
+    let hash = left.node_id * 2654435761 + right.node_id * 2246822519
+    let index = (hash >> (32 - EQUALITY_BITS)) & (EQUALITY_SLOTS - 1)
+    let pair = k.equal_pairs + index
+    if pair.left == left && pair.right == right {
+        k.counts.equal_hits += 1
+        return true
+    }
     spend(k)
     let l = k_eta_line(k, left)
     let r = k_eta_line(k, right)
     if l == r { return true }
-    if l.kind != r.kind || l.n != r.n || l.data != r.data || l.symbol != r.symbol { return false }
-    if l.kind == K_VAR || l.kind == K_DIM { return false }
-    if !k_same(k, l.b, r.b) || !k_same(k, l.c, r.c) { return false }
-    if l.x == r.x { return k_same(k, l.a, r.a) }
-    let v = k_var(k, null, l.x.kind == K_DIM)
-    return k_same(k, k_sub(k, l.a, l.x, v), k_sub(k, r.a, r.x, v))
+    if l.kind != r.kind || l.n != r.n || l.data != r.data || l.symbol != r.symbol ||
+        l.kind == K_VAR || l.kind == K_DIM { return different(d, l, r) }
+    // Use source order for pairs, arguments and case lists. A dependent
+    // binder's domain precedes its body.
+    let domain = l.kind == K_PI || l.kind == K_SIGMA
+    if domain && !compare_terms(k, l.b, r.b, d) { return different_child(k, d, l, 2) }
+    var a = l.a
+    var b = r.a
+    if l.x != r.x {
+        // When the left binder is already free on the right, rename both
+        // to a fresh variable. Substitution keeps dimensions canonical.
+        var v = l.x
+        if k_free(k, b, v) {
+            v = k_var(k, l.x.name, l.x.kind == K_DIM)
+            a = k_sub(k, a, l.x, v)
+        }
+        b = k_sub(k, b, r.x, v)
+    }
+    if !compare_terms(k, a, b, d) { return different_child(k, d, l, 1) }
+    if !domain && !compare_terms(k, l.b, r.b, d) { return different_child(k, d, l, 2) }
+    if !compare_terms(k, l.c, r.c, d) { return different_child(k, d, l, 3) }
+    // Record success only after checking all children and the binder body.
+    pair.left = left
+    pair.right = right
+    return true
 }
 
 // Normalizing substitution. Each eliminator is reconsidered when its
@@ -302,13 +404,20 @@ fn k_same(k: *Kernel, left: *Term, right: *Term) -> bool {
 fn k_sub(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     if t == null || x == v { return t }
     if t == x { return v }
-    if t.height == 1 { return t }
-    if t.replacing == x && t.replacement == v { return t.reduced }
+    if t.free == null || t.height == 1 { return t }
+    let hash = t.node_id * 2654435761 + x.node_id * 2246822519 + v.node_id * 3266489917
+    let index = (hash >> (32 - SUBSTITUTION_BITS)) & (SUBSTITUTION_SLOTS - 1)
+    let slot = k.substitutions + index
+    if slot.source == t && slot.variable == x && slot.value == v {
+        k.counts.substitution_hits += 1
+        return slot.result
+    }
     if !k_free(k, t, x) { return t }
     let result = rebuild(k, t, x, v)
-    t.replacing = x
-    t.replacement = v
-    t.reduced = result
+    slot.source = t
+    slot.variable = x
+    slot.value = v
+    slot.result = result
     return result
 }
 
@@ -332,7 +441,7 @@ fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     if tag == K_AT { return k_at(k, a, b, c) }
     if tag == K_PAIR { return k_pair(k, a, b) }
     if tag == K_FST || tag == K_SND { return k_proj(k, tag, a) }
-    if tag == K_CASE { return k_case(k, a, b, c) }
+    if tag == K_CASE { return k_case(k, a, b, c, t.data) }
     if tag == K_REV { return dim_not(k, a) }
     if tag == K_MEET { return dim_meet(k, a, b) }
     if tag == K_JOIN { return dim_join(k, a, b) }
@@ -341,6 +450,8 @@ fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     if tag == K_UNGLUE { return unglue_term(k, a, b, c) }
     if tag == K_SIDE { return add_side(k, a, b, c) }
     if tag == K_COMP { return compose(k, a, b, c) }
+    if tag == K_UBOX { return universe_box(k, a, b, c) }
+    if tag == K_CAP { return universe_cap(k, a, b, c) }
     if tag == K_HCOMP { return fixed_compose(k, a, b, c) }
     if tag == K_ELIM { return hit_elim(k, a, b, c, null) }
     if tag == K_HBOX { return hit_box(k, a, b, c) }
