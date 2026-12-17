@@ -26,7 +26,7 @@ function translate(language) {
   for (const [selector, en, ko] of [
     ['#restore', 'Reset example', '예제 초기화'],
     ['[data-copy=editor]', 'Copy code', '코드 복사'],
-    ['[data-copy=commands]', 'Copy commands', '명령어 복사'],
+    ['[data-copy=commands]', 'Copy install command', '설치 명령어 복사'],
     ['#menu', 'Menu', '메뉴']
   ]) {
     const el = $(selector)
@@ -36,7 +36,6 @@ function translate(language) {
   $('#examples').ariaLabel = t('Examples', '예제')
   moreExamples.ariaLabel = t('More examples', '예제 더 보기')
   controls()
-  install()
 }
 
 function menu(open) {
@@ -59,17 +58,6 @@ $('#language').onclick = () => {
   try { localStorage.setItem('jihoop-lang', language) } catch {}
 }
 
-function install() {
-  const host = $('#host').value
-  const wasi = host === 'wasm32-wasi'
-  const file = wasi ? 'jihoop.wasm' : 'jihoop-' + host + '.gz'
-  $('#compiler-download').href = new URL(file, $('#checksums').href)
-  const commands = ['sha256sum --ignore-missing -c SHA256SUMS']
-  if (wasi) commands.push('wasmtime jihoop.wasm --version')
-  else commands.push('gzip -dc ' + file + ' > jihoop', 'chmod +x jihoop', './jihoop --version')
-  $('#commands').textContent = commands.join(' &&\n')
-}
-$('#host').onchange = install
 let language = navigator.language.startsWith('ko') ? 'ko' : 'en'
 try { language = localStorage.getItem('jihoop-lang') || language } catch {}
 translate(language)

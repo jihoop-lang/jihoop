@@ -6,7 +6,7 @@ matching and compile-time specialization give it an ML-style way to
 organize those values.
 
 [Try jihoop in your browser](https://jihoop-lang.github.io/jihoop/#playground)
-or [download the compiler](#get-the-compiler).
+or [install jihoop](#get-the-compiler).
 
 The [compiler](compiler/main.jhp) is written in jihoop. Its
 [tinyasm port](compiler/tinyasm/) emits static x86-64 and AArch64 Linux executables.
@@ -21,37 +21,56 @@ now use **`.jhp`**. Existing `.jp` dependencies still work.
 
 ## Get the compiler
 
-Choose a [0.4.0 compiler](https://github.com/jihoop-lang/jihoop/releases/tag/v0.4.0)
-for the system that will run it. Each download contains one compiler
-that builds for all three targets.
-
-| Host | Download |
-| --- | --- |
-| Linux x86-64 | [jihoop-x86_64-linux.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.4.0/jihoop-x86_64-linux.gz) |
-| Linux AArch64 | [jihoop-aarch64-linux.gz](https://github.com/jihoop-lang/jihoop/releases/download/v0.4.0/jihoop-aarch64-linux.gz) |
-| WASI Preview 1 | [jihoop.wasm](https://github.com/jihoop-lang/jihoop/releases/download/v0.4.0/jihoop.wasm) |
-
-Save [SHA256SUMS](https://github.com/jihoop-lang/jihoop/releases/download/v0.4.0/SHA256SUMS)
-and your download in an empty directory. On Linux, run
+On **Linux x86-64 or AArch64**, install the compiler, standard library and
+manual together. The [installer](https://jihoop-lang.github.io/jihoop/install.sh)
+selects the host architecture and checks the archive's SHA-256 digest
+before unpacking it.
 
 ```sh
-sha256sum --ignore-missing -c SHA256SUMS &&
-gzip -dc "jihoop-$(uname -m)-linux.gz" > jihoop &&
-chmod +x jihoop &&
-./jihoop --version
+curl -fsSL https://jihoop-lang.github.io/jihoop/install.sh | sh
 ```
 
-For WASI, use [Wasmtime](https://docs.wasmtime.dev/cli-options.html#run)
-or the [Node.js runner](docs/targets.md#webassembly) in a checkout.
+The website builds all three components from the same revision of `main`.
+The installer links `~/.local/bin/jihoop` to the installation under
+`~/.local/share/jihoop/`. It leaves your shell configuration alone.
+If needed, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to
+your shell profile. You can now start a project and read the manual offline.
 
 ```sh
-sha256sum --ignore-missing -c SHA256SUMS &&
-wasmtime jihoop.wasm --version
+jihoop init hello
+cd hello
+jihoop run
+jihoop doc language
+jihoop search Kleisli
 ```
 
-Both commands print `jihoop 0.4.0`. The compiler can build self-contained
-programs immediately. For `@std` imports, including the starter program
-created by `jihoop init`, [get the standard library separately](docs/packages.md#standard-library).
+The program prints `Hello, jihoop!`. Rerun the installer to update the
+compiler, library and manual together. To inspect the script first or pick
+a different location, download it and run `sh install.sh --prefix "$HOME/tools"`.
+That puts the command in `$HOME/tools/bin/`. If an unrelated `jihoop` already
+exists there, the installer leaves it in place. To uninstall, remove the
+`bin/jihoop` link and the builds under `share/jihoop/` in that prefix.
+
+### Manual installation and WASI
+
+Get an archive and `SHA256SUMS` from
+[Manual downloads](https://jihoop-lang.github.io/jihoop/#install).
+Save them in an empty directory and run
+`sha256sum --ignore-missing -c SHA256SUMS` before extracting the archive.
+Keep `bin/`, `lib/` and `docs/` together. Each compiler builds for all
+three targets.
+
+On Linux, add the extracted `bin/` directory to your `PATH`. For WASI
+Preview 1, run [Wasmtime](https://docs.wasmtime.dev/cli-options.html#run)
+from the extracted directory with access to the library and manual.
+
+```sh
+wasmtime --dir . bin/jihoop.wasm doc language
+```
+
+The [Node.js runner](docs/targets.md#webassembly) also works in a checkout.
+The [0.4.0 GitHub release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.4.0)
+contains compiler-only downloads for users who supply their own files.
 
 ## Try it
 
@@ -87,8 +106,8 @@ Here is [examples/option.jhp](examples/option.jhp). The pipes pass the
 previous result as the first ordinary argument.
 
 ```jihoop
-include "../lib/io.jhp"
-include "../lib/option.jhp"
+include "@std/io.jhp"
+include "@std/option.jhp"
 
 fn double(n: i64) -> i64 { n * 2 }
 
@@ -135,24 +154,22 @@ Run `jihoop doc packages` for the full walkthrough.
 
 ## Read the docs in a terminal
 
-Use `./jihoop` with the Linux download or `out/jihoop` after building
-from source with `./dev`.
+Run `jihoop` after installation or `out/jihoop` after building from source.
 
 ```sh
-out/jihoop doc
-out/jihoop doc language
-out/jihoop search Kleisli
-out/jihoop doc monad
+jihoop doc
+jihoop doc language
+jihoop search Kleisli
+jihoop doc monad
 ```
 
 `doc` lists the pages in reading order. Use the name in the left column
 to print a page. If you only know a term, `search` shows the command to
 open each matching page.
 
-The source checkout includes the [Markdown files](docs/README.md) for offline reading.
-On Linux, a standalone binary downloads the manual with `curl` on first
-use and keeps it for offline reading and search. Run `jihoop doc --update`
-to refresh the [downloaded copy](docs/compiler.md#terminal-documentation).
+Both commands read the [local Markdown files](docs/README.md) from the
+first run. See [terminal documentation](docs/compiler.md#terminal-documentation)
+to use another copy of the manual.
 
 ## Cubical type theory
 

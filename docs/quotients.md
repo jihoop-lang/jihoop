@@ -1,13 +1,7 @@
 # Set truncation and quotients
 
-Both constructions use the ordinary higher inductive syntax. You can
-check each example in a separate `docs/demo.jhp` with the compiler
-built from this checkout.
-
-```sh
-./dev
-out/jihoop check docs/demo.jhp
-```
+Both constructions use the ordinary higher inductive syntax. Save each
+example separately as `demo.jhp` and run `jihoop check demo.jhp`.
 
 For a single import, [hit.jhp](../lib/hit.jhp) includes set truncation
 and set quotients. [algebra.jhp](../lib/algebra.jhp) includes quotient
@@ -23,7 +17,7 @@ remain distinct in `SetTrunc(Bool)`. A function out of the truncation
 can recover the original bit.
 
 ```jihoop
-include "../lib/settrunc.jhp"
+include "@std/settrunc.jhp"
 
 def recover(t: SetTrunc(Bool)) -> Bool {
     setTruncRec[Bool, Bool](fn b => b, boolSet, t)
@@ -49,7 +43,7 @@ A constructor can take paths between its earlier direct recursive
 fields. This example spells out the computation on the square.
 
 ```jihoop
-include "../lib/settrunc.jhp"
+include "@std/settrunc.jhp"
 
 def mapOut[A: Type, B: Type](f: A -> B, s: IsSet(B), t: SetTrunc(A)) -> B {
     match t {
@@ -96,7 +90,7 @@ identifies related representatives. For example, forget the second bit
 of a pair after identifying pairs whose first bits agree.
 
 ```jihoop
-include "../lib/quotient.jhp"
+include "@std/quotient.jhp"
 
 def Bits : Type { Sigma(x: Bool, Bool) }
 def sameFirst(a: Bits, b: Bits) -> Type { Path(Bool, fst(a), fst(b)) }
@@ -125,7 +119,7 @@ Even when `A` has higher paths, both composites are the identity by
 induction on representatives.
 
 ```jihoop
-include "../lib/quotient.jhp"
+include "@std/quotient.jhp"
 
 theorem samePoints(A: Type, a: A)
     -> Path(SetTrunc(A), fst(quotientByEquality(A))(classOf(A, eqRel(A), a)), inc0(A, a)) {
@@ -145,7 +139,7 @@ taking inverses must preserve the relation. The projection `classHom`
 then preserves multiplication by computation.
 
 ```jihoop
-include "../lib/quotgroup.jhp"
+include "@std/quotgroup.jhp"
 
 theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
     C: Stable(A, G, R), x: A, y: A)
@@ -176,7 +170,7 @@ is a set in `Type1`, so the predicate descends to the quotient.
 Transporting reflexivity along a path of classes now gives `R(a, b)`.
 
 ```jihoop
-include "../lib/effective.jhp"
+include "@std/effective.jhp"
 
 theorem recoverRelation(A: Type, R: A -> A -> Type, E: EquivalenceRel(A, R),
     a: A, b: A, p: Path(Quotient(A, R), classOf(A, R, a), classOf(A, R, b))) -> R(a, b) {
@@ -209,7 +203,7 @@ For a surjection, a merely inhabited fiber of f now suffices to produce
 the unique inverse class.
 
 ```jihoop
-include "../lib/firstiso.jhp"
+include "@std/firstiso.jhp"
 
 theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
     h: GroupHom(A, B, G, H), onto: Surjective(A, B, fst(h)), a: A)
@@ -234,7 +228,7 @@ image of doubling and with the kernel of parity. It proves the group
 isomorphism ℤ/2ℤ ≅ (𝔽₂, +).
 
 ```jihoop
-include "../lib/modtwo.jhp"
+include "@std/modtwo.jhp"
 
 def m3 : Int { Below(suc(suc(zero))) }
 def p5 : Int { Above(suc(suc(suc(suc(suc(zero)))))) }

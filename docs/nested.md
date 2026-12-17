@@ -15,13 +15,13 @@ The [example](../examples/rose.jhp) counts true labels modulo two. Its
 last label depends on the command line. Setting every label to true
 gives even parity either way, since the tree has four nodes.
 
-Each snippet below can be checked separately as `docs/demo.jhp` with
-`out/jihoop check docs/demo.jhp`.
+Each snippet below can be checked separately as `demo.jhp` with
+`jihoop check demo.jhp`.
 
 ## The default fold
 
 ```jihoop
-include "../lib/list.jhp"
+include "@std/list.jhp"
 
 hit Tree(A: Type) {
     node(label: A, children: List(Tree(A))): Tree(A)
@@ -54,7 +54,7 @@ induction hypotheses needs no traversal.
 ## Starting from either type
 
 ```jihoop
-include "../lib/rose.jhp"
+include "@std/rose.jhp"
 
 def forestSize[A: Type](xs: List(Rose(A))) -> Nat {
     match xs return { Rose(_) => Nat, List(_) => Nat } {
@@ -83,7 +83,7 @@ traversal, returning the list of sizes.
 the identity fixes every tree, state the law for both types.
 
 ```jihoop
-include "../lib/rose.jhp"
+include "@std/rose.jhp"
 
 theorem mapId[A: Type](t: Rose(A)) -> Path(Rose(A), roseMap(t, A, fn x => x), t) {
     match t return {
@@ -110,7 +110,7 @@ the function for an entire row. The inner induction iterates the
 previous row, starting at its value on one.
 
 ```jihoop
-include "../lib/integer.jhp"
+include "@std/integer.jhp"
 
 def ack(m: Nat) -> Nat -> Nat {
     match m {

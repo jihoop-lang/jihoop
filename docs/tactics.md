@@ -19,9 +19,8 @@ theorem twiceAsTerm : (x: Bool) -> Path(Bool, !(!x), x) {
 theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
 ```
 
-Build the compiler with `./dev`. Each example on this page
-can go in its own `docs/demo.jhp` file. Run `out/jihoop check docs/demo.jhp`.
-For an executable example, run `out/jihoop run examples/tactics.jhp`.
+Save any example on this page as `demo.jhp` and run `jihoop check demo.jhp`.
+From a source checkout, try `out/jihoop run examples/tactics.jhp` after `./dev`.
 
 Remove `refl` from `twice` and check again. At the closing brace the
 compiler prints the first unfinished goal and the locals in scope.
@@ -85,7 +84,7 @@ write the patterns explicitly. This also supports the `return` clauses
 and induction hypotheses of [higher inductive matches](hit.md).
 
 ```jihoop
-include "../lib/integer.jhp"
+include "@std/integer.jhp"
 
 theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
     cases n {
@@ -140,7 +139,7 @@ Use `rw <- p` for the opposite direction. A rewrite leaves the new
 goal for the next tactic, even when `refl` suffices.
 
 ```jihoop
-include "../lib/group.jhp"
+include "@std/group.jhp"
 
 theorem cancel(A: Type, G: Group(A), x: A, y: A, z: A,
     p: Path(A, mul(G, x, y), mul(G, x, z))) -> Path(A, y, z) by {

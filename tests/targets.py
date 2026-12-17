@@ -89,11 +89,9 @@ def matrix(tmp, opts):
         docs.check_reader(command, invoke)
         with tempfile.TemporaryDirectory(dir=tmp) as folder:
             packages.cross(Path(os.path.relpath(folder)), command, invoke, host, runner(host), COMPILER)
-        if host == "wasm32":
-            invoke(*command, "doc", "--update", status=1, error="requires Linux")
-        else:
+        if host != "wasm32":
             with tempfile.TemporaryDirectory(dir=tmp) as folder:
-                docs.downloads(Path(folder), command[-1], invoke, runner(host))
+                docs.local_manual(Path(folder), command[-1], invoke, runner(host))
         for library, program in (
             ("univalence", "cubical"), ("f2", "tactics"), ("hit", "hit"),
             ("families", "families"), ("algebra", "algebra"),

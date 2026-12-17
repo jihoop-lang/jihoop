@@ -36,41 +36,37 @@ failures with status 1 and usage errors with status 2. A successful
 
 ## Terminal documentation
 
-Run `out/jihoop doc` to see the short names from the
+Run `jihoop doc` to see the short names from the
 [documentation index](README.md). Pass a name, a Markdown filename or
 a quoted title from the list. These commands print the same page.
 
 ```sh
-out/jihoop doc tactics
-out/jihoop doc tactics.md
-out/jihoop doc "Proof tactics"
+jihoop doc tactics
+jihoop doc tactics.md
+jihoop doc "Proof tactics"
 ```
 
 The [reader](../compiler/docs.jhp) writes the original Markdown to standard
-output. For long pages, try `out/jihoop doc language | less`. Use
-`out/jihoop doc README` to see the full index and the examples table.
+output. For long pages, try `jihoop doc language | less`. Use
+`jihoop doc README` to see the full index and the examples table.
 
-`out/jihoop search sum types` searches for one literal phrase, including
+`jihoop search sum types` searches for one literal phrase, including
 across line wraps. ASCII letters match either case. Symbols such as
 `π₁` and compiler options such as `-O3` work too. Each matching page
 appears once with a command to open it. Matches in headings take priority
 over body text. A matching line includes its line number. An unknown page
 or an empty result returns status 1. A missing search term returns 2.
 
-On Linux, the reader looks first in `JIHOOP_DOCS` when set. Point it at
-a directory containing `README.md` and the linked pages. Otherwise the
-reader looks for `../docs/` relative to the executable, so the compiler in
-`out/` or `bin/` can use the accompanying files from any working directory.
+Both commands work offline, including on first use. They read local files
+and never download or cache pages. On Linux, the [installer](https://jihoop-lang.github.io/jihoop/#install)
+provides the manual alongside the compiler and standard library. Rerun
+it to update all three together.
 
-If the executable is installed alone, the first `doc` or `search` uses
-`curl` on `PATH` to download the index and all its pages from
-[the main branch](https://github.com/jihoop-lang/jihoop/tree/main/docs).
-Search terms stay local. The [cache](../compiler/doc_cache.jhp) lives at
-`$XDG_CACHE_HOME/jihoop/docs-v1` or `$HOME/.cache/jihoop/docs-v1`.
-Subsequent reads and searches work offline. Run `jihoop doc --update` to
-refresh the cache. A failed download leaves the previous copy intact.
-Local Markdown files always take precedence and the update leaves them
-untouched.
+By default, the reader finds `../docs/` relative to the executable in
+`bin/` or `out/`, even through a symbolic link. Set `JIHOOP_DOCS` to use
+a different directory containing `README.md` and its linked pages. An
+unreadable index produces an error with its path. A missing page leaves
+the table of contents and other pages available.
 
 On WASI, preopen a directory containing `docs/` with
 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`.

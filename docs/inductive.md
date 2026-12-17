@@ -17,8 +17,8 @@ selects a bit or a function according to its input. The first line
 prints `true`. The second line applies the selected function to a bit
 provided by the command line.
 
-Each snippet below can be saved separately in `docs/demo.jhp` and checked
-with `out/jihoop check docs/demo.jhp`.
+Each snippet below can be saved separately in `demo.jhp` and checked
+with `jihoop check demo.jhp`.
 
 ## Forming contexts and types
 
@@ -48,7 +48,7 @@ by `bit(empty)` gives a type error. It is one binding short.
 ## Interpreting the indices
 
 ```jihoop
-include "../lib/context.jhp"
+include "@std/context.jhp"
 
 theorem contextMeaning(g: Ctx, a: Ty(g))
     -> Path(Type, Env(extend(g, a)), Sigma(env: Env(g), El(a, env))) { refl }
@@ -113,7 +113,7 @@ is `ua(colorSwap)`. The type `State(w)` is indexed by the world that
 is being built. The constructor `shift(w, s)` in turn uses a state.
 
 ```jihoop
-include "../lib/world.jhp"
+include "@std/world.jhp"
 
 theorem change(s: State(hub)) -> Path(Bool, readState(ride(s)), !readState(s)) {
     refl

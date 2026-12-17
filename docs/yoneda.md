@@ -28,8 +28,8 @@ There are two sockets. A wiring assigns each lamp to a socket.
 The program saves the two states seen with the identity wiring, then
 uses the inverse of the equivalence to compute all four rows.
 
-Each jihoop snippet below stands alone. Save one as `docs/demo.jhp`
-and run `out/jihoop check docs/demo.jhp`.
+Each jihoop snippet below stands alone. Save one as `demo.jhp`
+and run `jihoop check demo.jhp`.
 
 ## Arrows and restriction
 
@@ -52,7 +52,7 @@ For the representable presheaf `Y(a) = Hom(−, a)`, restriction takes
 `h : y → a` to `h ∘ f : x → a`.
 
 ```jihoop
-include "../lib/yoneda.jhp"
+include "@std/yoneda.jhp"
 
 theorem precompose[O: Type](C: Category(O), x: O, y: O, a: O,
     f: Hom(C, x, y), h: Hom(C, y, a))
@@ -69,7 +69,7 @@ A value `t : NatTrans(C, Y(a), P)` pairs the component functions
 from the composition law for restriction.
 
 ```jihoop
-include "../lib/yoneda.jhp"
+include "@std/yoneda.jhp"
 
 theorem classify[O: Type](C: Category(O), a: O, P: Presheaf(C))
     -> Equiv(NatTrans(C, representable(C, a), P), sections(C, P, a)) {
@@ -107,9 +107,9 @@ identity. The constant left wiring separates the two choices.
 Here is a proof that the second rule cannot be natural.
 
 ```jihoop
-include "../lib/yoneda.jhp"
-include "../lib/contractible.jhp"
-include "../lib/decidable.jhp"
+include "@std/yoneda.jhp"
+include "@std/contractible.jhp"
+include "@std/decidable.jhp"
 
 def C : Category(One) { setCategory[One](fn x => Bool, fn x => boolSet) }
 def Y : Presheaf(C) { representable(C, star) }
@@ -137,9 +137,9 @@ integers and the additive group of the field of two elements. Signed
 parity gives a natural transformation between their representables.
 
 ```jihoop
-include "../lib/yoneda.jhp"
-include "../lib/groupcategory.jhp"
-include "../lib/parity.jhp"
+include "@std/yoneda.jhp"
+include "@std/groupcategory.jhp"
+include "@std/parity.jhp"
 
 type Index = Z | Bit
 def A(x: Index) -> Type { match x { Z => Int, Bit => Bool } }

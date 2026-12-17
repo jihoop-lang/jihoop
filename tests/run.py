@@ -290,9 +290,7 @@ def documentation(tmp):
     examples = snippets("docs/language.md")
     results = [42, 45, 42, 42, 42, 42]
     assert len(examples) == len(results)
-    (tmp / "lib").symlink_to(Path("lib").resolve(), target_is_directory=True)
-    (tmp / "docs").mkdir()
-    source = tmp / "docs/demo.jhp"
+    source = tmp / "demo.jhp"
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
@@ -353,7 +351,10 @@ def negative(tmp):
 
 
 def self_host(tmp):
-    first, second = tmp / "first", tmp / "second"
+    # Give the rebuilt compiler the installed layout for @std in examples.
+    (tmp / "bin").mkdir()
+    (tmp / "lib").symlink_to(Path("lib").resolve(), target_is_directory=True)
+    first, second = tmp / "first", tmp / "bin/second"
     invoke(COMPILER, "build", "compiler/main.jhp", "-o", first)
     invoke(first, "build", "compiler/main.jhp", "-o", second)
     assert verify_image(first) == verify_image(second)

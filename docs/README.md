@@ -1,10 +1,13 @@
 # jihoop documentation
 
-Start with the [quick start](../README.md#try-it).
-After `./dev`, use `out/jihoop doc` for the contents,
-`out/jihoop doc language` to read the first page, or
-`out/jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
-With the standalone Linux download, use `./jihoop` for the same commands.
+Start with [your first project](packages.md#start-an-application).
+Use `jihoop doc` for the contents, `jihoop doc language` to read the
+first page, or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
+The manual and standard library are included in the
+[installation](https://jihoop-lang.github.io/jihoop/#install).
+
+You can copy a code block with `@std` imports into any directory.
+Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
 
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.

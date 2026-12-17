@@ -21,11 +21,10 @@ circle twice. The second computes signed winding numbers for four loops.
 
 ## Define a circle
 
-Save each example in this guide as a separate file under `docs/` and run
-`out/jihoop check docs/demo.jhp` with the corresponding filename.
+Save each example separately as `demo.jhp` and run `jihoop check demo.jhp`.
 
 ```jihoop
-include "../lib/cubical.jhp"
+include "@std/cubical.jhp"
 
 hit Circle {
     base: Circle
@@ -60,7 +59,7 @@ on [signed integers](../lib/integer.jhp) using `ua`. Following the loop
 forwards adds one, and following it backwards subtracts one.
 
 ```jihoop
-include "../lib/winding.jhp"
+include "@std/winding.jhp"
 
 theorem one : Path(Int, transport(loopSpace, loop), Above(suc(zero))) { refl }
 theorem minusOne : Path(Int, winding(sym(loop)), Below(zero)) { refl }
@@ -96,7 +95,7 @@ The torus has a point, two loops and a square. The type of its last
 constructor specifies all four edges.
 
 ```jihoop
-include "../lib/torus.jhp"
+include "@std/torus.jhp"
 
 def first(t: Torus) -> Circle {
     match t {
@@ -127,7 +126,7 @@ bind only fields and dimensions. Each recursive field contributes one
 induction hypothesis, in field order, available with `with (...)`.
 
 ```jihoop
-include "../lib/univalence.jhp"
+include "@std/univalence.jhp"
 
 hit Mere(A: Type) {
     wrap(x: A): Mere(A)

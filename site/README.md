@@ -2,14 +2,16 @@
 
 The [public website](https://jihoop-lang.github.io/jihoop/) runs on GitHub
 Pages. The [Pages workflow](../.github/workflows/pages.yml) builds the site
-when its inputs change on `main`, runs the first example with the WebAssembly
-compiler and publishes `out/jihoop-site/dist/`. Keep asset and worker URLs
-relative so the site works under `/jihoop/`.
+when its inputs change on `main`, tests an installation, runs the first
+example with the WebAssembly compiler and publishes `out/jihoop-site/dist/`.
+Keep asset and worker URLs relative so the site works under `/jihoop/`.
 
-Build and preview from the repository root on Linux with Python 3 installed.
+Build and preview from the repository root on Linux with Python 3, GNU tar
+and gzip installed.
 
 ```sh
 ./site/build
+python3 -B tests/install.py
 python3 -m http.server --bind 127.0.0.1 --directory out/jihoop-site/dist 4177
 ```
 
@@ -17,9 +19,22 @@ Open [the local site](http://127.0.0.1:4177/). The entire contents of
 `out/jihoop-site/dist/` can also be hosted on a static server. Serve the
 files over HTTP so the browser can load the worker and compiler.
 
-The build uses the bundled seed to compile jihoop for WebAssembly.
-It reads the version from `bootstrap/VERSION` for the compiler download
-links. The playground loads `lib.json` and `examples.json` separately from
+## Installation files
+
+The build compiles all three hosts with `-O3` and packages each compiler
+with `lib/`, `docs/` and the license in `downloads/`. It checks the
+compiler version against `bootstrap/VERSION`, normalizes archive metadata
+and writes `downloads/SHA256SUMS`. The generated `install.sh` contains the
+Linux digests. The [source template](install.sh) needs the build step.
+
+The command shown on the page and the installer use the public HTTPS site.
+The [installation test](../tests/install.py) substitutes a local `curl` that
+reads the built files. It checks both architectures, the installed manual,
+an offline starter project, failed updates and unrelated files in `bin/`.
+
+## Playground
+
+The playground loads `lib.json` and `examples.json` separately from
 `jihoop.wasm` and uses a shorter hello program for the editor. Rerun the
 build after changes. The playground runs entirely in a dedicated browser
 worker with a temporary in-memory filesystem, a ten-second timeout and a

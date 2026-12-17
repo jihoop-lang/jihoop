@@ -29,8 +29,8 @@ turning the lamp on and then flipping it leaves it off, while flipping
 it and then turning it on leaves it on. Two flips restore the initial
 state, so the third row changes when you pass an argument.
 
-Each jihoop snippet below stands alone. Save one as `docs/demo.jhp` and
-run `out/jihoop check docs/demo.jhp`.
+Each jihoop snippet below stands alone. Save one as `demo.jhp` and
+run `jihoop check demo.jhp`.
 
 ## A unit and a multiplication
 
@@ -54,7 +54,7 @@ its naturality proof. Here is the first square. In jihoop,
 means `g ∘ f`.
 
 ```jihoop
-include "../lib/monad.jhp"
+include "@std/monad.jhp"
 
 theorem unitSquare[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, y))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -78,7 +78,7 @@ The two unit proofs use the category's identity law. Both sides of the
 associativity equation are the very same composite.
 
 ```jihoop
-include "../lib/monad.jhp"
+include "@std/monad.jhp"
 
 theorem trivialUnit[O: Type](C: Category(O), x: O)
     -> Path(Hom(C, x, x), eta(C, identityMonad(C), x), catId(C, x)) { refl }
@@ -108,7 +108,7 @@ prove the category laws. For example, the following path inserts an
 identity computation before `f`.
 
 ```jihoop
-include "../lib/kleisli.jhp"
+include "@std/kleisli.jhp"
 
 theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, monadObj(C, M, y)))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -143,9 +143,9 @@ every step succeeded. A failed step leaves the combined log false
 even if the next step succeeds.
 
 ```jihoop
-include "../lib/kleisli.jhp"
-include "../lib/writer.jhp"
-include "../lib/f2.jhp"
+include "@std/kleisli.jhp"
+include "@std/writer.jhp"
+include "@std/f2.jhp"
 
 def C : Category(Nat) { writerCategory[Bool, Bool](f2Mul, boolSet) }
 def M : Monad(C) { writerMonad[Bool, Bool](f2Mul, boolSet) }

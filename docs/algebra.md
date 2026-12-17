@@ -21,7 +21,7 @@ of a library is needed.
 
 The definitions use dependent pairs, functions and paths in the
 [cubical fragment](cubical.md). Each snippet below is a separate file.
-Save one in `docs/demo.jhp` and run `out/jihoop check docs/demo.jhp`.
+Save one in `demo.jhp` and run `jihoop check demo.jhp`.
 
 For the quotient by a normal subgroup, G / ker f ≅ im f and the
 example ℤ/2ℤ ≅ (𝔽₂, +), see [Set truncation and quotients](quotients.md).
@@ -33,7 +33,7 @@ argument selects the operation, so multiple structures can share a
 carrier. For the integers, `mul` is addition and `inverse` is negation.
 
 ```jihoop
-include "../lib/intgroup.jhp"
+include "@std/intgroup.jhp"
 
 theorem undoShift(x: Int, y: Int) -> Path(Int, addInt(negInt(x), addInt(x, y)), y) {
     undoLeft(integerGroup, x, y)
@@ -77,7 +77,7 @@ The [Yoneda example](yoneda.md#the-yoneda-embedding) applies this to
 the parity homomorphism from ℤ to the additive group of 𝔽₂.
 
 ```jihoop
-include "../lib/pi1.jhp"
+include "@std/pi1.jhp"
 
 def windingIso : GroupIso(Loops, Int, circlePi1, integerGroup) { circlePi1Iso }
 
@@ -111,7 +111,7 @@ unit and inverse are determined by multiplication, and the group laws
 are propositions. This gives the path of structures over `ua`.
 
 ```jihoop
-include "../lib/pi1.jhp"
+include "@std/pi1.jhp"
 
 theorem groupPaths(A: Type, B: Type, G: Group(A), H: Group(B))
     -> Equiv(Path(Groups, (A, G), (B, H)), GroupIso(A, B, G, H)) {
@@ -159,7 +159,7 @@ integers determine a loop up to a path. This also makes the loop space
 a set, so `loopGroup` applies directly.
 
 ```jihoop
-include "../lib/torusgroup.jhp"
+include "@std/torusgroup.jhp"
 
 def route : TorusLoops { concat(concat(lon, origin, lon), origin, sym(lat)) }
 
@@ -186,7 +186,7 @@ group law a proposition, so induction on representatives suffices
 even when the loops have higher paths.
 
 ```jihoop
-include "../lib/fundamental.jhp"
+include "@std/fundamental.jhp"
 
 theorem multiply(A: Type, x: A, p: Path(A, x, x), q: Path(A, x, x))
     -> Path(Pi1(A, x),
@@ -208,7 +208,7 @@ class. For example, a trip along the diagonal wraps around both
 directions once.
 
 ```jihoop
-include "../lib/topology.jhp"
+include "@std/topology.jhp"
 
 def diagonal(x: Circle) -> Torus { pairTorus(x, x) }
 
@@ -225,7 +225,7 @@ classes shows that every class agrees with the section. At the pole
 this gives [π₁(S²) ≅ 1](../lib/spheregroup.jhp).
 
 ```jihoop
-include "../lib/spheregroup.jhp"
+include "@std/spheregroup.jhp"
 
 theorem allClasses(t: Pi1(Sphere, pole))
     -> Path(Pi1(Sphere, pole), loopClass(Sphere, pole, refl), t) {
@@ -263,7 +263,7 @@ type. `fieldUnits(F)` proves that the subtype of nonzero elements is
 an abelian group under multiplication.
 
 ```jihoop
-include "../lib/f2.jhp"
+include "@std/f2.jhp"
 
 theorem oneOverOne : Path(Bool, reciprocal(F2, true, trueNonzero), true) { refl }
 
@@ -283,7 +283,7 @@ two. The proof in the second projection holds for open loops as well
 as the closed loops that compute by reflexivity.
 
 ```jihoop
-include "../lib/algebra.jhp"
+include "@std/algebra.jhp"
 
 def oddTurns(p: Loops) -> Bool { fst(loopParity)(p) }
 

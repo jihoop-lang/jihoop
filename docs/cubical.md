@@ -7,13 +7,12 @@ Transport along the path built from boolean negation sends `true` to
 [Higher inductive types](hit.md) to use that computation on a circle
 and [indexed families](families.md) to lift the loop to a double cover.
 
-Build from the checkout with `./dev`. Save the following as
-`docs/flip.jhp` and run `out/jihoop check docs/flip.jhp`. A successful
+Save the following as `flip.jhp` and run `jihoop check flip.jhp`. A successful
 check exits with status 0. No `main` is needed for a file containing
 cubical declarations.
 
 ```jihoop
-include "../lib/univalence.jhp"
+include "@std/univalence.jhp"
 
 def neg(x: Bool) -> Bool { !x }
 
@@ -129,7 +128,7 @@ explicit arguments, as in `ua[Bool, Bool](flip)`, when inference cannot
 recover them. Calls are curried, so `f(a, b)` and `f(a)(b)` agree.
 
 ```jihoop
-include "../lib/cubical.jhp"
+include "@std/cubical.jhp"
 
 theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
     -> Path(Path(A, x, y), sym(sym(p)), p) {

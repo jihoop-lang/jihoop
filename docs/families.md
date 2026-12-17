@@ -19,13 +19,13 @@ preserves the color check. Repainting the tree makes it green.
 The double cover prints `red`, `blue`, `red` after zero, one and two
 turns. Add `-- blue` to start on the other sheet.
 
-Each snippet below can be saved separately in `docs/demo.jhp` and checked
-with `out/jihoop check docs/demo.jhp`.
+Each snippet below can be saved separately in `demo.jhp` and checked
+with `jihoop check demo.jhp`.
 
 ## Parameters and indices
 
 ```jihoop
-include "../lib/integer.jhp"
+include "@std/integer.jhp"
 
 hit Vec(A: Type) : Nat -> Type {
     nil: Vec(A, zero)
@@ -116,7 +116,7 @@ below is a tree at the original size. The recursive hypothesis for its
 children is a forest at the smaller size.
 
 ```jihoop
-include "../lib/grove.jhp"
+include "@std/grove.jhp"
 
 def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
     match t return { Tree(k, _) => Tree(Bool, k), Forest(k, _) => Forest(Bool, k) } {
@@ -141,7 +141,7 @@ Its points `red` and `blue` lie over `base`. Its path `rise` has type
 also lies over `loop`, with the endpoints exchanged.
 
 ```jihoop
-include "../lib/sheets.jhp"
+include "@std/sheets.jhp"
 
 def lap(z: Sheet(base)) -> Sheet(base) {
     transport(path i => Sheet(loop(i)), z)

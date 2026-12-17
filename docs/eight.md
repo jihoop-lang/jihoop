@@ -30,8 +30,8 @@ In `abBA` the middle pair cancels, leaving `aA`, which also cancels.
 The commutator `abAB` has no adjacent inverse pair. Both words have
 zero total winding in each circle.
 
-Each jihoop block below is a separate file in `docs/`. The test suite
-checks all of them.
+Save any jihoop block below as `demo.jhp` and run `jihoop check demo.jhp`.
+The test suite checks all of them.
 
 ## Words and the group law
 
@@ -47,7 +47,7 @@ Decidable equality of spellings implies sethood by
 of words.
 
 ```jihoop
-include "../lib/freegroup.jhp"
+include "@std/freegroup.jhp"
 
 def walk : Spelling { snoc(snoc(snoc(blank, PosA), PosB), NegB) }
 
@@ -80,7 +80,7 @@ permutation that pushes its letter into a path of types. Transporting the empty 
 a loop. Drawing a word traces its letters from left to right.
 
 ```jihoop
-include "../lib/eightcover.jhp"
+include "@std/eightcover.jhp"
 
 def route : EightLoops { concat(loopA, crossing, sym(loopB)) }
 
@@ -105,7 +105,7 @@ and lifting each decoded path contracts the total space of the cover
 to the empty word at the crossing.
 
 ```jihoop
-include "../lib/eightcover.jhp"
+include "@std/eightcover.jhp"
 
 theorem totalSpace : IsContr(Sigma(t: FigureEight, EightCover(t))) {
     universalCoverContr
@@ -123,7 +123,7 @@ The proof `readLoopConcat` identifies path concatenation with word
 multiplication. Group univalence then gives `eightGroupPath`.
 
 ```jihoop
-include "../lib/eightgroup.jhp"
+include "@std/eightgroup.jhp"
 
 def result : GroupIso(Pi1(FigureEight, crossing), Word,
     fundamentalGroup(FigureEight, crossing), freeGroup) { eightPi1Iso }
@@ -153,7 +153,7 @@ multiplication is preserved. The same statement for reduced words
 alone is [freeUniversal](../lib/freegroup.jhp).
 
 ```jihoop
-include "../lib/eightgroup.jhp"
+include "@std/eightgroup.jhp"
 
 def allMaps[A: Type](G: Group(A))
     -> Equiv(GroupHom(EightPi1, A, eightGroup, G), Prod(A, A)) {
@@ -178,7 +178,7 @@ fix the chosen left basepoint, so they also induce inverse maps on
 fundamental groups.
 
 ```jihoop
-include "../lib/wedge.jhp"
+include "@std/wedge.jhp"
 
 def sameSpace : Equiv(Wedge, FigureEight) { wedgeEquiv }
 
@@ -200,7 +200,7 @@ numbers and sends the commutator to zero. `countLetters` identifies
 these degrees with the sum of the signed letters for every class.
 
 ```jihoop
-include "../lib/abelianization.jhp"
+include "@std/abelianization.jhp"
 
 theorem beforeFilling
     : Path(EightPi1, loopClass(FigureEight, crossing, eightCommutator), unit(eightGroup)) -> Empty {

@@ -1,14 +1,14 @@
 # Language guide
 
-jihoop source files use the `.jhp` extension.
-Save any complete example on this page as `docs/demo.jhp` and run
-`out/jihoop run docs/demo.jhp` from the repository root. Run `./dev` first
-to prepare the compiler.
+jihoop source files use the `.jhp` extension. Save any complete example
+on this page as `demo.jhp` and run `jihoop run demo.jhp`. The first
+program prints `42`. The [standard library](packages.md#standard-library)
+comes with the installation.
 
 ## A first program
 
 ```jihoop
-include "../lib/io.jhp"
+include "@std/io.jhp"
 
 fn square(x: i64) -> i64 { x * x }
 
@@ -19,9 +19,10 @@ fn main() {
 }
 ```
 
-`include` reads a file relative to the file that includes it. Linux hosts
-also accept absolute paths. Use `include "@std/io.jhp"` for the standard
-library or `include "@math/double.jhp"` for a [package dependency](packages.md).
+`include "@std/io.jhp"` reads the installed I/O library. An alias such as
+`@math/double.jhp` selects a [package dependency](packages.md).
+Relative paths start beside the file that includes them. Linux hosts
+also accept absolute paths.
 The [target](targets.md) can select a sibling file. The compiler reads
 each source once, using file identity where available, and reports cycles.
 All included declarations share one namespace. The original
@@ -55,7 +56,7 @@ in the same files, with a separate type checker.
   `while` supports `break` and `continue`.
 
 ```jihoop
-include "../lib/io.jhp"
+include "@std/io.jhp"
 
 fn sum(n: i64) -> i64 {
     var total = 0
@@ -113,7 +114,7 @@ evaluated from left to right. `&&` and `||` short-circuit. A pipeline
 ## Records and memory
 
 ```jihoop
-include "../lib/io.jhp"
+include "@std/io.jhp"
 
 struct Point { x: i64, y: i64 }
 
@@ -154,7 +155,7 @@ Linux targets and 4 bytes on wasm32.
 ## Sum types and patterns
 
 ```jihoop
-include "../lib/io.jhp"
+include "@std/io.jhp"
 
 type Token = End | Number(i64) | Pair(i64, i64)
 
@@ -185,7 +186,7 @@ global namespace, so choose distinct names across types.
 ## Compile-time execution
 
 ```jihoop
-include "../lib/io.jhp"
+include "@std/io.jhp"
 
 const SIX = 2 * 3
 
@@ -214,8 +215,8 @@ dependencies between constants or unfinished function bodies are errors.
 ## Types and functions as compile-time arguments
 
 ```jihoop
-include "../lib/io.jhp"
-include "../lib/option.jhp"
+include "@std/io.jhp"
+include "@std/option.jhp"
 
 fn double(n: i64) -> i64 { n * 2 }
 

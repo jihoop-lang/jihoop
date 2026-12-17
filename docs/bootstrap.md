@@ -89,9 +89,10 @@ byte. Publish only these four files.
 | `jihoop.wasm` | One WASI Preview 1 command module |
 | `SHA256SUMS` | SHA-256 digests of the three downloads |
 
-Keep the [standard library](packages.md#standard-library), examples and
-manual in the repository. The compiler reads library files from disk.
-GitHub provides the source links for the tag automatically.
+These are the compiler-only release artifacts. The [website build](../site/build)
+separately packages the compiler, [standard library](packages.md#standard-library),
+manual and license from one checkout. For a working installation, use
+the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
 To [check a release directory](../tests/release.py) before publishing
 or after downloading all four files, run these commands from the checkout
@@ -114,8 +115,9 @@ programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
 [Documentation tests](../tests/docs.py) compare terminal output with each
-Markdown file. A local test double for `curl` exercises the first download,
-offline search and recovery from failed updates.
+Markdown file and check that missing pages never trigger downloads.
+Run `./site/build` and `python3 -B tests/install.py` to test the
+[installer](../site/install.sh) in a temporary home with local downloads.
 [Package tests](../tests/packages.py) cover project discovery, source aliases,
 manifest edits and offline resolution. When Git is on `PATH`, disposable
 local repositories exercise first downloads, moving tags, pinned commits

@@ -5,31 +5,31 @@ source file can still be compiled without a project or any libraries.
 
 ## Standard library
 
-The compiler reads `@std` imports from files on disk. If you built it with
-`./dev`, the checkout already has [the library](../lib/). From the
-repository root, add the compiler to your path.
+The [Linux installer](https://jihoop-lang.github.io/jihoop/#install)
+includes the standard library and the manual. Once `jihoop` is on
+`PATH`, `include "@std/io.jhp"` works in any project or standalone file.
+You can skip straight to [your first application](#start-an-application).
+
+If you built from source with `./dev`, use the [library](../lib/) and
+manual in the checkout. From the repository root, run
 
 ```sh
 export PATH="$PWD/out:$PATH"
 ```
 
-If you downloaded just the executable, the starter project below needs
-`@std/io.jhp`. From the directory containing `jihoop`, use a sparse
-checkout to get the matching library and set its location.
+Linux finds `../lib/` and `../docs/` relative to the real executable,
+including when invoked through a symbolic link. For a manual installation,
+keep the three directories together. If you already have a compiler on
+its own, point it at a matching checkout with
 
 ```sh
-export PATH="$PWD:$PATH"
-git clone --depth 1 --filter=blob:none --sparse --branch v0.4.0 \
-  https://github.com/jihoop-lang/jihoop.git jihoop-std
-git -C jihoop-std sparse-checkout set lib
-export JIHOOP_LIB="$PWD/jihoop-std/lib"
+export JIHOOP_LIB="$PWD/lib"
+export JIHOOP_DOCS="$PWD/docs"
 ```
 
-You can reuse this directory across projects. On Linux, `JIHOOP_LIB`
-overrides the default `../lib/` relative to the executable. For example,
-`bin/jihoop` finds `lib/io.jhp` under the same installation prefix.
-The compiler never downloads the standard library. See [WASI](#wasi-compiler)
-for the directory to preopen on that host.
+These settings take precedence over the installed files. Unset them
+to return to the defaults. The compiler reads the standard library from
+disk. See [WASI](#wasi-compiler) for the directory to preopen on that host.
 
 ## Start an application
 
