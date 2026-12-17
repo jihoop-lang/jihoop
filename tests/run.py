@@ -95,6 +95,7 @@ CASES = [
     ("tests/scheme.jhp", [], 42, ""),
     ("tests/scheme.jhp", ["right"], 2, ""),
     ("examples/derived.jhp", [], 0, derived.OUTPUT),
+    ("examples/shift.jhp", [], 0, derived.SHIFT_OUTPUT),
     ("examples/yoneda.jhp", [], 0,
      "identity    on   off\nswap        off  on\nboth left   on   on\nboth right  off  off\n"),
     ("tests/yoneda.jhp", [], 42, ""),
@@ -380,7 +381,7 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for name, count in (("math", 3), ("cubical", 4), ("tactics", 5), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("geometry", 9), ("derived", 4), ("yoneda", 5), ("monad", 4), ("eight", 7),
+                        ("algebra", 9), ("geometry", 9), ("derived", 15), ("yoneda", 5), ("monad", 4), ("eight", 7),
                         ("quotients", 8), ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
         assert len(proofs) == count, name
@@ -402,7 +403,7 @@ def library_imports(tmp):
     # checks extra total work to catch name collisions and order dependencies.
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'include "@std/{p.relative_to("lib")}"\n' for p in order))
-        invoke(COMPILER, "check", "--cubical-total", "32000000", source)
+        invoke(COMPILER, "check", "--cubical-total", "64000000", source)
 
     # Writer, vectors and spaces need products, naturals and sets. Their
     # clients can still supply their own group, integers and univalence.

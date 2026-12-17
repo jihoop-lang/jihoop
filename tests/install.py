@@ -118,7 +118,10 @@ esac
     cli("check", "--offline", binary.parents[1] / "lib/math/geometry.jhp")
     (home / "derived.jhp").write_bytes(Path("examples/derived.jhp").read_bytes())
     assert cli("run", "--offline", "derived.jhp").endswith(b"2   e             0           0    1\n")
-    cli("check", "--offline", binary.parents[1] / "lib/math/derived.jhp")
+    (home / "shift.jhp").write_bytes(Path("examples/shift.jhp").read_bytes())
+    assert b"(1,0)    0      1\n(0,1)    0      0\n" in cli("run", "--offline", "shift.jhp")
+    for module in ("derived", "derived/core", "derived/spec"):
+        cli("check", "--offline", binary.parents[1] / f"lib/math/{module}.jhp")
     cli("init", "hello")
     assert cli("run", "--offline", cwd=home / "hello") == b"Hello, jihoop!\n"
     cli("build", "--offline", "--target", "wasm32", cwd=home / "hello")

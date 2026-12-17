@@ -29,8 +29,9 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
   of two elements.
 - [Algebraic geometry and schemes](geometry.md) builds the Zariski
   spectrum, local rings, the structure sheaf, affine charts and morphisms.
-- [A derived self-intersection](derived.md) computes all homotopy groups
-  of a point intersected with itself over the dual numbers.
+- [Derived algebraic geometry](derived.md) constructs homotopy modules,
+  simplicial structure sheaves and resolved tensor products. Examples
+  include a square-zero extension and a derived self-intersection.
 - [Categories and the Yoneda lemma](yoneda.md) reconstructs a natural
   transformation from its value at the identity and proves that the
   Yoneda embedding is fully faithful.
@@ -77,6 +78,7 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
 | [orientation.jhp](../examples/orientation.jhp) | Changing the sign of a winding number along a loop of groups |
 | [f2.jhp](../examples/f2.jhp) | Addition and multiplication in a checked field |
 | [scheme.jhp](../examples/scheme.jhp) | Gluing functions on the two charts of Spec(𝔽₂ × 𝔽₂) |
+| [shift.jhp](../examples/shift.jhp) | The action of two idempotents on π₁ of a square-zero extension |
 | [derived.jhp](../examples/derived.jhp) | The differential and homotopy classes of a derived self-intersection |
 | [yoneda.jhp](../examples/yoneda.jhp) | Reconstructing the states of two lamps for every wiring |
 | [monad.jhp](../examples/monad.jhp) | Combining lamp commands in order with the Writer monad |

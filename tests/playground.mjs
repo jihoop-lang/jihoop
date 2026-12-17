@@ -18,6 +18,7 @@ for (const [name, source] of Object.entries(examples)) {
   assert.equal(result.status, name === 'examples/choice.jhp' ? 40 : 0, name)
   if (name === 'mixed.jhp') assert.match(result.output, /^identity    on   off\n/)
   if (name === 'examples/derived.jhp') assert.match(result.output, /2 +e +0 +0 +1\n$/)
+  if (name === 'examples/shift.jhp') assert.match(result.output, /\(1,0\) +0 +1\n\(0,1\) +0 +0\n/)
   if (name === 'examples/scheme.jhp') assert.match(result.output, /\(1,1\)   \{L, R\}  \(1,1\)\n$/)
 }
 console.log('Playground examples and mixed library paths passed')

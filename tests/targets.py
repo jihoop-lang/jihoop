@@ -160,9 +160,10 @@ def matrix(tmp, opts):
             sample = tmp / program
             invoke(*command, "build", *opts, f"tests/{program}.jhp", "-o", sample)
             invoke(*runner(host), sample, status=42)
-        # The executable samples three degrees. Check the complete
-        # all-degree resolution and sheaf proof with each host as well.
-        invoke(*command, "check", "--offline", "lib/math/derived.jhp")
+        # Exercise the algebra, classical truncation, structure sheaf
+        # and all-degree self-intersection proof with each host.
+        for library in ("derived/core", "derived/affine", "derived/spec", "derived"):
+            invoke(*command, "check", "--offline", f"lib/math/{library}.jhp")
         invoke(*command, "check", "--offline", "tests/math.jhp")
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"

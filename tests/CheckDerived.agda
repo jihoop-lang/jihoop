@@ -1,6 +1,6 @@
 {-# OPTIONS --safe --cubical #-}
--- Independent check of the normalized bar calculation. Work directly
--- with faces on pairs of coefficients instead of substituting cuts.
+-- Independent checks of the normalized bar and the shifted ideal.
+-- Use faces on pairs of coefficients and explicit vertex coordinates.
 module CheckDerived where
 
 open import Agda.Builtin.Bool
@@ -9,7 +9,7 @@ open import Agda.Builtin.Sigma
 open import Agda.Builtin.Unit
 open import Agda.Builtin.Cubical.Path using (_≡_)
 open import CheckUa using (refl; Equiv)
-open import CheckAlgebra using (_∙_; sym; cong; xor; xorComm; Empty; nontrivial)
+open import CheckAlgebra using (_∙_; sym; cong; xor; xorComm; and; Empty; nontrivial)
 open import CheckFamilies using (boolSet)
 open import CheckQuotient using (Quot; [_]; squash; rec; indProp)
 
@@ -155,3 +155,70 @@ module Homology (n : Nat) where
 
   distinct : [ true ] ≡ [ false ] → Empty
   distinct p = nontrivial (cong get p)
+
+-- Independent coordinates for the square-zero ideal of A ⊕ M[1].
+-- In dimension n omit the last vertex, whose value is fixed at zero.
+-- The first two faces both preserve this basepoint when n ≥ 2.
+module Shift (M : Set) (z : M) where
+  V : Nat → Set
+  V n = Fin n → M
+
+  d₀ : (n : Nat) → V (suc n) → V n
+  d₀ n f i = f (next i)
+
+  d₁ : (n : Nat) → V (suc (suc n)) → V (suc n)
+  d₁ n f first = f first
+  d₁ n f (next i) = f (next (next i))
+
+  vanish : (n : Nat) (f : V (suc (suc n))) →
+    d₀ (suc n) f ≡ (λ _ → z) → d₁ n f ≡ (λ _ → z) → f ≡ (λ _ → z)
+  vanish n f p q t first = q t first
+  vanish n f p q t (next i) = p t i
+
+  read : V 1 → M
+  read f = f first
+
+  write : M → V 1
+  write x _ = x
+
+  back : (f : V 1) → write (read f) ≡ f
+  back f t first = f first
+
+  degree-one : Equiv (V 1) M
+  degree-one = read , ((write , back) , (write , λ _ → refl))
+
+-- In the two-point example the remaining face of a triangle changes
+-- basepoint, so its value at vertex 0 is f(0) - f(1).
+module TwoPoints where
+  open Shift Bool false
+
+  boundary : V 2 → Bool
+  boundary f = xor (f first) (f (next first))
+
+  Related : Bool → Bool → Set
+  Related a b = Σ (V 2) (λ f → Σ (d₀ 1 f ≡ (λ _ → false)) (λ _ →
+    Σ (d₁ 0 f ≡ (λ _ → false)) (λ _ → xor a (boundary f) ≡ b)))
+
+  respects : (a b : Bool) → Related a b → a ≡ b
+  respects a b (f , p , q , h) =
+    xorComm false a ∙ cong (xor a) (sym (cong boundary (vanish 0 f p q))) ∙ h
+
+  H = Quot Related
+
+  get : H → Bool
+  get = rec boolSet (λ x → x) respects
+
+  round-trip : (x : H) → [ get x ] ≡ x
+  round-trip = indProp (λ x → [ get x ] ≡ x) (λ x → squash _ _) (λ _ → refl)
+
+  result : Equiv H Bool
+  result = get , (([_] , round-trip) , ([_] , λ _ → refl))
+
+  act : Pair Bool → H → H
+  act e x = [ and (fst e) (get x) ]
+
+  left : (x : H) → act (true , false) x ≡ x
+  left = round-trip
+
+  right : (x : H) → act (false , true) x ≡ [ false ]
+  right x = refl

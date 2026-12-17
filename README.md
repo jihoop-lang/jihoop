@@ -266,13 +266,19 @@ out/jihoop check lib/math/geometry.jhp
 out/jihoop run examples/scheme.jhp
 ```
 
-The [derived self-intersection](docs/derived.md) computes the
-simplicial ring of a point intersected with itself over 𝔽₂[ε]/(ε²).
-Its ordinary truncation is Spec(𝔽₂) and its additive homotopy groups
-are isomorphic to 𝔽₂ in every degree.
+The [derived algebraic geometry library](docs/derived.md) builds
+affine presentations from simplicial commutative rings. It constructs
+the ring π₀, its modules πₙ and a simplicial sheaf on Spec(π₀).
+The [two-point example](examples/shift.jhp) computes the action of
+𝔽₂ × 𝔽₂ on π₁ of a square-zero extension. In the
+[derived self-intersection](docs/derived.md#a-derived-self-intersection)
+over 𝔽₂[ε]/(ε²), a copy of 𝔽₂ survives in every degree.
 
 ```sh
+out/jihoop check lib/math/derived/core.jhp
+out/jihoop check lib/math/derived/spec.jhp
 out/jihoop check lib/math/derived.jhp
+out/jihoop run examples/shift.jhp
 out/jihoop run examples/derived.jhp
 ```
 

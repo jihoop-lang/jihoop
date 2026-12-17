@@ -22,13 +22,14 @@ theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 | [Data](../lib/math/data/) | `@std/math/data/integer.jhp` | [Vectors](families.md), [lists](nested.md), [typed syntax](inductive.md) |
 | [Algebra](../lib/math/algebra/) | `@std/math/algebra/group.jhp` | [Groups, rings and fields](algebra.md), [quotient groups](quotients.md) |
 | [Algebraic geometry](../lib/math/geometry/) | `@std/math/geometry.jhp` | [Ideals, spectra and schemes](geometry.md) |
-| [Derived algebraic geometry](../lib/math/derived/) | `@std/math/derived.jhp` | [A derived self-intersection](derived.md) |
+| [Derived algebraic geometry](../lib/math/derived/) | `@std/math/derived/core.jhp` | [Derived affines, homotopy and examples](derived.md) |
 | [Topology](../lib/math/topology/) | `@std/math/topology/winding.jhp` | [The circle and torus](hit.md), [the figure eight](eight.md) |
 | [Category theory](../lib/math/category/) | `@std/math/category/yoneda.jhp` | [Presheaves](yoneda.md), [monads](monad.md) |
 
 Use `@std/math/algebra.jhp` for the group, ring, field and quotient
 libraries together. The collection `@std/math/commutative.jhp` supplies
-ring homomorphisms, ideals, quotient rings and localization. It is
+ring homomorphisms, modules, split square-zero extensions, ideals,
+quotient rings and localization. It is
 included by `@std/math/geometry.jhp`. Use `@std/math/topology.jhp` for fundamental groups
 and their computations. The collections `@std/math/hit.jhp`,
 `@std/math/families.jhp` and `@std/math/inductive.jhp` group examples
@@ -46,10 +47,14 @@ theorem oneTurnIsOdd : Path(Bool, fst(loopParity)(loop), true) { refl }
 ```
 
 The [total work limit](compiler.md#cubical-work-limits) includes imports.
-Each of `@std/math/geometry.jhp` and `@std/math/derived.jhp` fits the
-default limit on its own. If `proof.jhp` needs both full collections,
-run `jihoop check --cubical-total 32000000 proof.jhp` to give that
-invocation more room.
+Each of `@std/math/geometry.jhp`, `@std/math/derived/core.jhp`,
+`@std/math/derived/spec.jhp` and `@std/math/derived.jhp` fits the
+default limit on its own. The last file includes the complete derived
+self-intersection. For individual constructions see the
+[derived import guide](derived.md#choose-an-import). If `proof.jhp`
+needs both `geometry.jhp` and `derived.jhp`, run
+`jihoop check --cubical-total 32000000 proof.jhp` to give that invocation
+more room.
 
 ## Reuse a construction
 
@@ -67,6 +72,8 @@ and [intset.jhp](../lib/math/data/intset.jhp) follow the same split.
 | Binary operations and their preservation | [algebra/operation](../lib/math/algebra/operation.jhp) | Group and ring homomorphisms |
 | Associativity, identity and their laws | [algebra/monoid](../lib/math/algebra/monoid.jhp) | Writer, groups and rings |
 | Group homomorphisms | [algebra/grouphom](../lib/math/algebra/grouphom.jhp) | Ring maps and group isomorphisms |
+| Modules and linear maps | [algebra/module](../lib/math/algebra/module.jhp) | Square-zero extensions and the π₀ action on πₙ |
+| Linear isomorphisms | [algebra/moduleiso](../lib/math/algebra/moduleiso.jhp) | Coordinates on the homotopy modules of derived affines |
 | A commutative ring from operations and laws | [algebra/commlaws](../lib/math/algebra/commlaws.jhp) | Localization and rings of sections |
 | A category of structure-preserving maps | [category/structured](../lib/math/category/structured.jhp) | Groups and rings |
 | A diagram of rings | [category/ringcategory](../lib/math/category/ringcategory.jhp) | Simplicial rings and restriction of sections |
