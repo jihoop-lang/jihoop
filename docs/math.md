@@ -40,20 +40,3 @@ include "@std/math/topology/loopparity.jhp"
 
 theorem oneTurnIsOdd : Path(Bool, fst(loopParity)(loop), true) { refl }
 ```
-
-## Existing programs
-
-The original paths still work. A file such as `@std/group.jhp` includes
-the implementation at `@std/math/algebra/group.jhp`. Both paths may
-appear in the same program. The compiler reads the implementation once.
-
-When switching to the new paths, check for definitions that your code
-previously obtained through another module.
-
-- The original `parity.jhp`, `halves.jhp`, `modtwo.jhp` and `algebra.jhp`
-  included the circle computation. Add `@std/math/topology/loopparity.jhp`
-  for `loopParity`. For group univalence alone, use
-  `@std/math/algebra/grouppath.jhp`.
-- The original `abelianization.jhp` included the full topology collection.
-  For proofs using the wedge or sphere alongside abelianization, add
-  `@std/math/topology/wedge.jhp` or `@std/math/topology/spheregroup.jhp`.

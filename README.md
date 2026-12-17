@@ -184,8 +184,7 @@ to use another copy of the manual.
 The [mathematics library](docs/math.md) ships with the compiler. Use
 `include "@std/math/algebra/group.jhp"` for groups or
 `include "@std/math/category/yoneda.jhp"` for the Yoneda lemma.
-Run `jihoop doc math` for the module guide. Existing flat paths such
-as `@std/group.jhp` still work.
+Run `jihoop doc math` for the module guide.
 
 The compiler checks `def`, `theorem`, `opaque` and `hit` declarations in
 an experimental dependent type theory. The

@@ -8,8 +8,8 @@ globalThis.fetch = async name => new Response(read(name))
 await import('../out/jihoop-site/dist/worker.js')
 
 const examples = JSON.parse(read('examples.json'))
-// Both paths reach the same declarations, including through ../foundations/.
-examples['mixed.jhp'] = 'include "@std/yoneda.jhp"\n' + examples['examples/yoneda.jhp']
+// The category modules also reach sets.jhp via ../foundations/.
+examples['mixed.jhp'] = 'include "@std/math/foundations/sets.jhp"\n' + examples['examples/yoneda.jhp']
 for (const [name, source] of Object.entries(examples)) {
   let result
   globalThis.postMessage = message => { result = message }

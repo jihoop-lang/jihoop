@@ -109,8 +109,8 @@ esac
     assert cli("run", "-O3", "--offline", "result.jhp") == (
         b"the answer\ncannot divide by zero\nexpected a digit\n")
     cli("check", "--lib", "--offline", binary.parents[1] / "lib/result.jhp")
-    (home / "math.jhp").write_text('include "@std/yoneda.jhp"\n' + Path("examples/yoneda.jhp").read_text())
-    assert cli("run", "--offline", "math.jhp").startswith(b"identity    on   off\n")
+    (home / "yoneda.jhp").write_bytes(Path("examples/yoneda.jhp").read_bytes())
+    assert cli("run", "--offline", "yoneda.jhp").startswith(b"identity    on   off\n")
     cli("init", "hello")
     assert cli("run", "--offline", cwd=home / "hello") == b"Hello, jihoop!\n"
     cli("build", "--offline", "--target", "wasm32", cwd=home / "hello")

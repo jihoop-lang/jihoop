@@ -145,17 +145,16 @@ def matrix(tmp, opts):
         if host != "wasm32":
             with tempfile.TemporaryDirectory(dir=tmp) as folder:
                 docs.local_manual(Path(folder), command[-1], invoke, runner(host))
-        # Check the compatibility paths on each host, then build clients
-        # that import the implementations directly under lib/math/.
         for library, program in (
-            ("univalence", "cubical"), ("cubical", "kernel"), ("f2", "tactics"), ("hit", "hit"),
-            ("families", "families"), ("algebra", "algebra"),
-            ("torusgroup", "torusgroup"), ("topology", "topology"), ("abelianization", "eightgroup"),
-            ("settrunc", "settrunc"), ("quotgroup", "quotient"), ("winding", "pathfields"),
-            ("image", "firstiso"), ("modtwo", "modtwo"), ("yoneda", "yoneda"),
-            ("kleisli", "monad"), ("rose", "rose"), ("inductive", "inductive"),
+            ("foundations/univalence", "cubical"), ("foundations/cubical", "kernel"),
+            ("algebra/f2", "tactics"), ("hit", "hit"), ("families", "families"), ("algebra", "algebra"),
+            ("topology/torusgroup", "torusgroup"), ("topology", "topology"),
+            ("topology/abelianization", "eightgroup"), ("foundations/settrunc", "settrunc"),
+            ("algebra/quotgroup", "quotient"), ("topology/winding", "pathfields"),
+            ("algebra/image", "firstiso"), ("algebra/modtwo", "modtwo"), ("category/yoneda", "yoneda"),
+            ("category/kleisli", "monad"), ("data/rose", "rose"), ("inductive", "inductive"),
         ):
-            invoke(*command, "check", f"lib/{library}.jhp")
+            invoke(*command, "check", f"lib/math/{library}.jhp")
             sample = tmp / program
             invoke(*command, "build", *opts, f"tests/{program}.jhp", "-o", sample)
             invoke(*runner(host), sample, status=42)

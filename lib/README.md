@@ -10,6 +10,5 @@ The [mathematics library](math/) groups definitions and proofs by
 [topology](math/topology/) and [category theory](math/category/).
 See [the module guide](../docs/math.md) or run `jihoop doc math`.
 
-The remaining top-level `.jhp` files preserve earlier include paths.
-Edit the implementations in `math/`. Use relative paths between modules
-so the library also works when loaded from a dependency checkout.
+Use relative paths between modules so the library also works when
+loaded from a dependency checkout.

@@ -13,8 +13,8 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
   compile-time execution and specialization.
 - [Projects and packages](packages.md) explains `jihoop.jihoop`, local and
   Git dependencies, `@std`, the lock file and offline builds.
-- [Mathematics library](math.md) lists the modules under `@std/math/`
-  and explains how to use them alongside the original include paths.
+- [Mathematics library](math.md) groups the modules under `@std/math/`
+  by subject and shows how to check proofs that use them.
 - [Cubical programs and proofs](cubical.md) covers dependent types, paths,
   equivalences, computational univalence and the boundary with native code.
 - [Proof tactics](tactics.md) introduces `by` blocks, subgoals, finite

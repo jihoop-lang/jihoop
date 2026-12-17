@@ -384,41 +384,32 @@ def library_imports(tmp):
         invoke(COMPILER, "check", path)
 
     source = tmp / "library.jhp"
-    # Algebra clients can define their own Circle. The old paths also
-    # supplied the circle, winding numbers and their parity map.
+    # Algebra does not pull in the circle. Abelianization needs the
+    # figure eight and torus, leaving Sphere and Wedge free for clients.
     source.write_text('include "@std/math/algebra.jhp"\nhit Circle { base: Circle }\n'
                       'theorem oddOne : Path(Bool, oddInt(up(intZero)), true) { refl }\n')
     invoke(COMPILER, "check", source)
-    for name in ("parity", "halves", "modtwo", "algebra"):
-        source.write_text(f'include "@std/{name}.jhp"\ninclude "@std/math/algebra/parity.jhp"\n'
-                          'theorem oddLoop : Path(Bool, fst(loopParity)(loop), true) { refl }\n')
-        invoke(COMPILER, "check", source)
-
-    # Only the original abelianization entry point imports the entire
-    # topology collection, including the sphere and wedge.
     source.write_text('include "@std/math/topology/abelianization.jhp"\n'
-                      'hit Sphere { pole: Sphere }\ndef Wedge : Type { Bool }\n')
-    invoke(COMPILER, "check", source)
-    source.write_text('include "@std/abelianization.jhp"\n'
-                      'def fromWedge(w: Wedge) -> Sphere { pole }\n'
+                      'hit Sphere { pole: Sphere }\ndef Wedge : Type { Bool }\n'
                       'theorem degree : Path(Lattice, fst(eightDegrees)(classA), eastDegree) { refl }\n')
     invoke(COMPILER, "check", source)
 
-    # Mix the original paths with a client using math/ paths. These orders
-    # exercise normalization of groupLine and fieldUnits alongside the
-    # categories, presheaves and monads.
+    # These orders exercise normalization of groupLine and fieldUnits
+    # alongside the categories, presheaves and monads.
     orders = (
-        ("algebra", "hit", "topology", "abelianization", "wordstack",
-         "families", "rose", "ackermann", "inductive", "yoneda", "groupcategory", "writer", "kleisli"),
-        ("abelianization", "ackermann", "topology", "rose", "groupcategory",
-         "families", "algebra", "wordstack", "yoneda", "inductive", "hit", "kleisli", "writer"),
-        ("hit", "yoneda", "groupcategory", "inductive", "topology", "families", "algebra",
-         "wordstack", "writer", "kleisli", "ackermann", "rose", "abelianization"),
+        ("algebra", "topology/loopparity", "hit", "topology", "topology/abelianization",
+         "topology/wordstack", "families", "data/rose", "data/ackermann", "inductive",
+         "category/yoneda", "category/groupcategory", "category/writer", "category/kleisli"),
+        ("topology/abelianization", "data/ackermann", "topology", "data/rose", "category/groupcategory",
+         "families", "algebra", "topology/loopparity", "topology/wordstack", "category/yoneda",
+         "inductive", "hit", "category/kleisli", "category/writer"),
+        ("hit", "category/yoneda", "category/groupcategory", "inductive", "topology", "families",
+         "algebra", "topology/loopparity", "topology/wordstack", "category/writer", "category/kleisli",
+         "data/ackermann", "data/rose", "topology/abelianization"),
     )
-    lib = Path("lib").resolve()
     client = Path("tests/yoneda.jhp").resolve()
     for modules in orders:
-        imports = "".join(f'include "{lib}/{name}.jhp"\n' for name in modules)
+        imports = "".join(f'include "@std/math/{name}.jhp"\n' for name in modules)
         source.write_text(imports)
         invoke(COMPILER, "check", source)
         # Leave room for a client under the old whole-unit limit in every order.
