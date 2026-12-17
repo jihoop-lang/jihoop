@@ -15,7 +15,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check --lib lib/option.jhp` | Check a library without requiring a `main` function. |
-| `out/jihoop check lib/univalence.jhp` | Check a cubical library without a runtime entry point. |
+| `out/jihoop check lib/math/foundations/univalence.jhp` | Check a cubical library without a runtime entry point. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from `main`. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
@@ -74,7 +74,7 @@ a proof share the declaration's allowance. When a limit runs out the error
 names the phase, declaration and option that stopped the check.
 
 ```sh
-out/jihoop check --cubical-stats lib/yoneda.jhp
+out/jihoop check --cubical-stats lib/math/category/yoneda.jhp
 out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.jhp
 ```
 

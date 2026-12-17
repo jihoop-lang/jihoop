@@ -181,14 +181,21 @@ to use another copy of the manual.
 
 ## Cubical type theory
 
+The [mathematics library](docs/math.md) ships with the compiler. Use
+`include "@std/math/algebra/group.jhp"` for groups or
+`include "@std/math/category/yoneda.jhp"` for the Yoneda lemma.
+Run `jihoop doc math` for the module guide. Existing flat paths such
+as `@std/group.jhp` still work.
+
 The compiler checks `def`, `theorem`, `opaque` and `hit` declarations in
-an experimental dependent type theory. The [cubical library](lib/cubical.jhp)
-defines `ua` using `Glue`. The [univalence proof](lib/univalence.jhp) checks
-both inverse laws between paths of types and equivalences.
+an experimental dependent type theory. The
+[cubical library](lib/math/foundations/cubical.jhp) defines `ua` using
+`Glue`. The [univalence proof](lib/math/foundations/univalence.jhp)
+checks both inverse laws between paths of types and equivalences.
 
 ```sh
 ./dev
-out/jihoop check lib/univalence.jhp
+out/jihoop check lib/math/foundations/univalence.jhp
 out/jihoop run examples/univalence.jhp -- on
 ```
 
@@ -205,55 +212,55 @@ bring every light back to its starting color. Run it with
 to see which input breaks the proof.
 
 Define [higher inductive types](docs/hit.md) with points, paths and
-higher cells. The [circle proof](lib/winding.jhp) constructs an equivalence
+higher cells. The [circle proof](lib/math/topology/winding.jhp) constructs an equivalence
 between loops and signed integers and proves that concatenation adds
-winding numbers. The [torus proof](lib/torus.jhp) identifies the torus
+winding numbers. The [torus proof](lib/math/topology/torus.jhp) identifies the torus
 with a pair of circles.
 
 ```sh
-out/jihoop check lib/hit.jhp
+out/jihoop check lib/math/hit.jhp
 out/jihoop run examples/circle.jhp
 out/jihoop run examples/winding.jhp
 ```
 
 [Mutual and indexed families](docs/families.md) let constructors choose
 their result indices and recurse across types. The [tree and forest
-example](lib/grove.jhp) tracks sizes through an exchange path. The
-[double cover](lib/sheets.jhp) proves an equivalence between a family
+example](lib/math/data/grove.jhp) tracks sizes through an exchange path. The
+[double cover](lib/math/topology/sheets.jhp) proves an equivalence between a family
 indexed by the circle and the family built from boolean negation.
 
 ```sh
-out/jihoop check lib/families.jhp
+out/jihoop check lib/math/families.jhp
 out/jihoop run examples/grove.jhp
 out/jihoop run examples/sheets.jhp
 ```
 
 The [algebra library](docs/algebra.md) builds groups, rings and fields
-from dependent pairs. [Group univalence](lib/grouppath.jhp) identifies
+from dependent pairs. [Group univalence](lib/math/algebra/grouppath.jhp) identifies
 paths of groups with group isomorphisms. Applying it to
-[π₁(S¹) ≅ ℤ](lib/pi1.jhp) gives a path that computes winding numbers.
-The [torus proof](lib/torusgroup.jhp) uses a direct product to compute
+[π₁(S¹) ≅ ℤ](lib/math/topology/pi1.jhp) gives a path that computes winding numbers.
+The [torus proof](lib/math/topology/torusgroup.jhp) uses a direct product to compute
 both winding numbers in π₁(T²) ≅ ℤ × ℤ.
-The [general construction](lib/topology.jhp) uses set-truncated loops,
+The [general construction](lib/math/topology.jhp) uses set-truncated loops,
 preserves products and gives π₁(S²) ≅ 1.
-The library also implements [𝔽₂](lib/f2.jhp) on booleans.
+The library also implements [𝔽₂](lib/math/algebra/f2.jhp) on booleans.
 
 ```sh
-out/jihoop check lib/algebra.jhp
-out/jihoop check lib/topology.jhp
+out/jihoop check lib/math/algebra.jhp
+out/jihoop check lib/math/topology.jhp
 out/jihoop run examples/orientation.jhp
 out/jihoop run examples/torus.jhp
 out/jihoop run examples/f2.jhp
 ```
 
 The [category theory library](docs/yoneda.md) proves the
-[Yoneda lemma](lib/yoneda.jhp) for small categories and set-valued
+[Yoneda lemma](lib/math/category/yoneda.jhp) for small categories and set-valued
 presheaves. Evaluating a natural transformation from Hom(−, a) to P at
 the identity of a gives an element of P(a). The example uses this one
 value to recover the states of two lamps under every possible wiring.
 
 ```sh
-out/jihoop check lib/yoneda.jhp
+out/jihoop check lib/math/category/yoneda.jhp
 out/jihoop run examples/yoneda.jhp
 ```
 
@@ -263,50 +270,50 @@ multiplication, and the three monad laws. The Writer example records
 lamp commands in order and counts flips modulo two.
 
 ```sh
-out/jihoop check lib/kleisli.jhp
+out/jihoop check lib/math/category/kleisli.jhp
 out/jihoop run examples/monad.jhp
 ```
 
 The fundamental group of the [figure eight](docs/eight.md) is the
-free group on two generators. [Gluing two circles](lib/wedge.jhp) gives
+free group on two generators. [Gluing two circles](lib/math/topology/wedge.jhp) gives
 the same computation. The map to the torus sends the commutator
-`abAB` to zero and realizes [abelianization](lib/abelianization.jhp).
+`abAB` to zero and realizes [abelianization](lib/math/topology/abelianization.jhp).
 In the example, uppercase letters traverse loops backwards.
 
 ```sh
-out/jihoop check lib/eightgroup.jhp
+out/jihoop check lib/math/topology/eightgroup.jhp
 out/jihoop run examples/eight.jhp -- ab ba abBA abAB
 ```
 
 [Set truncation and quotients](docs/quotients.md) use recursive path
-fields to identify parallel paths. The [quotient group](lib/quotgroup.jhp)
+fields to identify parallel paths. The [quotient group](lib/math/algebra/quotgroup.jhp)
 has a projection and a universal property for homomorphisms.
-The [first isomorphism theorem](lib/image.jhp) identifies G / ker f
-with the image of f. [Signed parity](lib/modtwo.jhp) applies it to
+The [first isomorphism theorem](lib/math/algebra/image.jhp) identifies G / ker f
+with the image of f. [Signed parity](lib/math/algebra/modtwo.jhp) applies it to
 prove ℤ/2ℤ ≅ (𝔽₂, +).
 
 ```sh
-out/jihoop check lib/settrunc.jhp
-out/jihoop check lib/image.jhp
+out/jihoop check lib/math/foundations/settrunc.jhp
+out/jihoop check lib/math/algebra/image.jhp
 out/jihoop run examples/modtwo.jhp
 ```
 
 [Nested recursion](docs/nested.md) lets a node store its children in
-a user-defined list. The [rose tree library](lib/rose.jhp) proves that
+a user-defined list. The [rose tree library](lib/math/data/rose.jhp) proves that
 mapping labels preserves identity and composition.
 
 ```sh
-out/jihoop check lib/rose.jhp
+out/jihoop check lib/math/data/rose.jhp
 out/jihoop run examples/rose.jhp -- odd
 ```
 
 [Inductive-inductive types](docs/inductive.md) let a family depend on
-another member of the same block. The [typed syntax](lib/context.jhp)
+another member of the same block. The [typed syntax](lib/math/data/context.jhp)
 defines contexts, types and terms together and interprets dependent
 function application.
 
 ```sh
-out/jihoop check lib/inductive.jhp
+out/jihoop check lib/math/inductive.jhp
 out/jihoop run examples/context.jhp
 ```
 

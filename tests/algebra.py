@@ -46,8 +46,8 @@ def integer(z):
 
 def run(tmp, compiler, invoke):
     src = tmp / "algebra.jhp"
-    lib = Path("lib").resolve()
-    prefix = f'include "{lib}/algebra.jhp"\n'
+    lib = Path("lib/math").resolve()
+    prefix = f'include "{lib}/algebra.jhp"\ninclude "{lib}/topology/loopparity.jhp"\n'
     src.write_text(prefix + f'include "{lib}/families.jhp"\ninclude "{lib}/hit.jhp"\n')
     invoke(compiler, "check", src)
     for snippet, message in BAD:

@@ -7,8 +7,8 @@ off, then on.
 
 ```sh
 ./dev
-out/jihoop check lib/monad.jhp
-out/jihoop check lib/kleisli.jhp
+out/jihoop check lib/math/category/monad.jhp
+out/jihoop check lib/math/category/kleisli.jhp
 out/jihoop run examples/monad.jhp
 out/jihoop run examples/monad.jhp -- on
 ```
@@ -35,7 +35,7 @@ run `jihoop check demo.jhp`.
 ## A unit and a multiplication
 
 For a [small category](yoneda.md#arrows-and-restriction) `C`,
-[Monad(C)](../lib/monad.jhp) packages an endofunctor `T : C → C`, two
+[Monad(C)](../lib/math/category/monad.jhp) packages an endofunctor `T : C → C`, two
 natural transformations and three laws. The unit `η : Id ⇒ T` puts a
 value into one layer of `T`. Multiplication `μ : T ∘ T ⇒ T` flattens two
 layers into one. The components at `x` are `eta(C, M, x)` and
@@ -48,13 +48,13 @@ T(f) ∘ ηₓ = ηᵧ ∘ f
 T(f) ∘ μₓ = μᵧ ∘ T(T(f)).
 ```
 
-[Transformation](../lib/functor.jhp) pairs a family of components with
+[Transformation](../lib/math/category/functor.jhp) pairs a family of components with
 its naturality proof. Here is the first square. In jihoop,
 `compose(C, x, y, z, f, g)` takes the arrows in travel order, so it
 means `g ∘ f`.
 
 ```jihoop
-include "@std/monad.jhp"
+include "@std/math/category/monad.jhp"
 
 theorem unitSquare[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, y))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -78,7 +78,7 @@ The two unit proofs use the category's identity law. Both sides of the
 associativity equation are the very same composite.
 
 ```jihoop
-include "@std/monad.jhp"
+include "@std/math/category/monad.jhp"
 
 theorem trivialUnit[O: Type](C: Category(O), x: O)
     -> Path(Hom(C, x, x), eta(C, identityMonad(C), x), catId(C, x)) { refl }
@@ -86,7 +86,7 @@ theorem trivialUnit[O: Type](C: Category(O), x: O)
 
 ## From multiplication to bind
 
-For a computation `f : x → T y`, its [Kleisli extension](../lib/kleisli.jhp)
+For a computation `f : x → T y`, its [Kleisli extension](../lib/math/category/kleisli.jhp)
 `bind(C, M, x, y, f)` is the arrow `f* = μᵧ ∘ T(f) : T x → T y`.
 Mapping `f` gives a second layer. Multiplication combines the layers.
 
@@ -108,7 +108,7 @@ prove the category laws. For example, the following path inserts an
 identity computation before `f`.
 
 ```jihoop
-include "@std/kleisli.jhp"
+include "@std/math/category/kleisli.jhp"
 
 theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, monadObj(C, M, y)))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -120,7 +120,7 @@ theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, mon
 ## Writer for any monoid
 
 Take a [monoid](algebra.md) of logs `W` with product `·` and identity
-`e`, and a set `A` of values. [Writer](../lib/writer.jhp) uses a small
+`e`, and a set `A` of values. [Writer](../lib/math/category/writer.jhp) uses a small
 category indexed by natural numbers. Its objects are the sets
 `A`, `W × A`, `W × (W × A)`, and so on, with all functions between
 them. Moving to the next index adds a log. This family stays closed
@@ -143,9 +143,9 @@ every step succeeded. A failed step leaves the combined log false
 even if the next step succeeds.
 
 ```jihoop
-include "@std/kleisli.jhp"
-include "@std/writer.jhp"
-include "@std/f2.jhp"
+include "@std/math/category/kleisli.jhp"
+include "@std/math/category/writer.jhp"
+include "@std/math/algebra/f2.jhp"
 
 def C : Category(Nat) { writerCategory[Bool, Bool](f2Mul, boolSet) }
 def M : Monad(C) { writerMonad[Bool, Bool](f2Mul, boolSet) }

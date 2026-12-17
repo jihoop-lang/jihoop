@@ -31,7 +31,7 @@ BAD = (
 
 def run(tmp, compiler, invoke):
     src = tmp / "quotient.jhp"
-    prefix = f'include "{Path("lib/modtwo.jhp").resolve()}"\n'
+    prefix = f'include "{Path("lib/math/algebra/modtwo.jhp").resolve()}"\n'
     for snippet, message in BAD:
         src.write_text(prefix + snippet + "\n")
         try:

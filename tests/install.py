@@ -1,6 +1,7 @@
 """Install from the built Pages files in a disposable home, without a network."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -17,6 +18,8 @@ INSTALL = "curl -fsSL https://jihoop-lang.github.io/jihoop/install.sh | sh"
 def check_archives():
     html = (SITE / "index.html").read_text()
     script = (SITE / "install.sh").read_text()
+    library = sorted(Path("lib").rglob("*.jhp"))
+    assert json.loads((SITE / "lib.json").read_text()) == {str(p): p.read_text() for p in library}
     assert INSTALL in html.replace("<wbr>", "") and 'href="install.sh"' in html
     assert 'href="downloads/SHA256SUMS"' in html
     sums = []
@@ -27,7 +30,7 @@ def check_archives():
         digest = hashlib.sha256(file.read_bytes()).hexdigest()
         sums.append(f"{digest}  {file.name}\n")
         with tarfile.open(file) as archive:
-            for path in [Path("LICENSE"), *Path("docs").glob("*.md"), *Path("lib").glob("*.jhp")]:
+            for path in [Path("LICENSE"), *Path("docs").glob("*.md"), *library]:
                 assert archive.extractfile(f"{name}/{path}").read() == path.read_bytes(), path
             if host == "wasm32-wasi":
                 assert archive.extractfile(f"{name}/bin/jihoop.wasm").read() == (SITE / "jihoop.wasm").read_bytes()
@@ -98,6 +101,7 @@ esac
 
     assert cli("--version") == f"jihoop {VERSION}\n".encode()
     assert cli("doc", "language") == Path("docs/language.md").read_bytes()
+    assert cli("doc", "math") == Path("docs/math.md").read_bytes()
     assert cli("doc", "releases") == Path("docs/releases.md").read_bytes()
     assert cli("search", "Kleisli").startswith(b"jihoop doc monad ")
     # Resolve the newly installed library from outside the checkout.
@@ -105,6 +109,8 @@ esac
     assert cli("run", "-O3", "--offline", "result.jhp") == (
         b"the answer\ncannot divide by zero\nexpected a digit\n")
     cli("check", "--lib", "--offline", binary.parents[1] / "lib/result.jhp")
+    (home / "math.jhp").write_text('include "@std/yoneda.jhp"\n' + Path("examples/yoneda.jhp").read_text())
+    assert cli("run", "--offline", "math.jhp").startswith(b"identity    on   off\n")
     cli("init", "hello")
     assert cli("run", "--offline", cwd=home / "hello") == b"Hello, jihoop!\n"
     cli("build", "--offline", "--target", "wasm32", cwd=home / "hello")

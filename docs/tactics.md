@@ -84,7 +84,7 @@ write the patterns explicitly. This also supports the `return` clauses
 and induction hypotheses of [higher inductive matches](hit.md).
 
 ```jihoop
-include "@std/integer.jhp"
+include "@std/math/data/integer.jhp"
 
 theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
     cases n {
@@ -126,7 +126,7 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 ```
 
 - `trans y` splits a path in a fixed type at `y`. It composes the two
-  paths with the same box as [`concat`](../lib/cubical.jhp).
+  paths with the same box as [`concat`](../lib/math/foundations/cubical.jhp).
 - `symm` reverses the goal. For `PathP` it also reverses the family.
 - `funext x` turns a path of functions into a pointwise path at a fresh
   argument `x`. The domain must be fixed. The codomain may depend on
@@ -139,7 +139,7 @@ Use `rw <- p` for the opposite direction. A rewrite leaves the new
 goal for the next tactic, even when `refl` suffices.
 
 ```jihoop
-include "@std/group.jhp"
+include "@std/math/algebra/group.jhp"
 
 theorem cancel(A: Type, G: Group(A), x: A, y: A, z: A,
     p: Path(A, mul(G, x, y), mul(G, x, z))) -> Path(A, y, z) by {

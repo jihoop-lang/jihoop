@@ -124,7 +124,7 @@ def tower(n):
 
 def run(tmp, compiler, invoke):
     src = tmp / "inductive.jhp"
-    prefix = f'include "{Path("lib/inductive.jhp").resolve()}"\n'
+    prefix = f'include "{Path("lib/math/inductive.jhp").resolve()}"\n'
     for code, failures in (("", BAD), (PAIR, PAIR_BAD), (prefix, LIB_BAD)):
         for snippet, message in failures:
             src.write_text(code + snippet + "\n")

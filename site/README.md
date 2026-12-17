@@ -2,16 +2,17 @@
 
 The [public website](https://jihoop-lang.github.io/jihoop/) runs on GitHub
 Pages. The [Pages workflow](../.github/workflows/pages.yml) builds the site
-when its inputs change on `main`, tests an installation, runs the first
-example with the WebAssembly compiler and publishes `out/jihoop-site/dist/`.
+when its inputs change on `main`, tests an installation, runs the playground
+examples with the WebAssembly compiler and publishes `out/jihoop-site/dist/`.
 Keep asset and worker URLs relative so the site works under `/jihoop/`.
 
 Build and preview from the repository root on Linux with Python 3, GNU tar
-and gzip installed.
+and gzip installed. The playground test also uses Node.js.
 
 ```sh
 ./site/build
 python3 -B tests/install.py
+node tests/playground.mjs
 python3 -m http.server --bind 127.0.0.1 --directory out/jihoop-site/dist 4177
 ```
 
@@ -35,8 +36,10 @@ an offline starter project, failed updates and unrelated files in `bin/`.
 ## Playground
 
 The playground loads `lib.json` and `examples.json` separately from
-`jihoop.wasm` and uses a shorter hello program for the editor. Rerun the
-build after changes. The playground runs entirely in a dedicated browser
+`jihoop.wasm` and uses a shorter hello program for the editor. The library
+keeps the same paths as the archives, including all of `lib/math/`.
+Rerun the build after changes. The [Node test](../tests/playground.mjs)
+runs the built worker against these files. The playground runs in a browser
 worker with a temporary in-memory filesystem, a ten-second timeout and a
 64 KiB output limit. Ctrl+Enter or Cmd+Enter runs the current source.
 

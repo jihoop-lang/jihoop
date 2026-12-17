@@ -45,8 +45,8 @@ BAD = (
 
 def run(tmp, compiler, invoke):
     lib = Path("lib").resolve()
-    prefix = f'''include "{lib}/yoneda.jhp"
-include "{lib}/contractible.jhp"
+    prefix = f'''include "{lib}/math/category/yoneda.jhp"
+include "{lib}/math/foundations/contractible.jhp"
 def C : Category(One) {{ setCategory[One](fn x => Bool, fn x => boolSet) }}
 def Y : Presheaf(C) {{ representable(C, star) }}
 def e : Equiv(NatTrans(C,Y,Y), Bool -> Bool) {{ yoneda(C, star, Y) }}

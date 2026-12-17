@@ -8,6 +8,8 @@ source file can still be compiled without a project or any libraries.
 The [Linux installer](https://jihoop-lang.github.io/jihoop/#install)
 includes the standard library and the manual. Once `jihoop` is on
 `PATH`, `include "@std/io.jhp"` works in any project or standalone file.
+The [mathematics library](math.md) is included under `@std/math/`.
+Run `jihoop doc math` to find the modules for each subject.
 You can skip straight to [your first application](#start-an-application).
 
 If you built from source with `./dev`, use the [library](../lib/) and

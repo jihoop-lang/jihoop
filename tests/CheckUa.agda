@@ -1,7 +1,7 @@
 {-# OPTIONS --safe --cubical #-}
--- Optional, standalone cross-check of the mathematical argument in
--- lib/cubical.jhp and lib/univalence.jhp. This is a manual translation.
--- It does not check the implementation of the jihoop kernel.
+-- Manual translation of lib/math/foundations/cubical.jhp and
+-- lib/math/foundations/univalence.jhp. This cross-check covers the
+-- mathematical argument. It does not check the jihoop kernel.
 module CheckUa where
 
 open import Agda.Primitive using (_⊔_)
@@ -118,7 +118,7 @@ backTransport p y j =
 pathToEquiv : {A B : Set} → A ≡ B → Equiv A B
 pathToEquiv p = transport p , ((backwards p , transportBack p) , (backwards p , backTransport p))
 
--- The general argument from lib/univalence.jhp.
+-- The general argument from lib/math/foundations/univalence.jhp.
 IsProp : Set → Set
 IsProp A = (x y : A) → x ≡ y
 

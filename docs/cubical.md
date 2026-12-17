@@ -12,7 +12,7 @@ check exits with status 0. No `main` is needed for a file containing
 cubical declarations.
 
 ```jihoop
-include "@std/univalence.jhp"
+include "@std/math/foundations/univalence.jhp"
 
 def neg(x: Bool) -> Bool { !x }
 
@@ -53,7 +53,8 @@ a proof of `f(h(y)) = y`. The two inverses can differ. The helper
 checks the proofs for variables of the specified types. It never infers
 an equivalence just because two types have the same number of constructors.
 
-The definition in [lib/cubical.jhp](../lib/cubical.jhp) is ordinary source.
+The definition in [cubical.jhp](../lib/math/foundations/cubical.jhp)
+is ordinary source.
 
 ```text
 def ua[A: Type, B: Type](e: Equiv(A, B)) -> Path(Type, A, B) {
@@ -132,7 +133,7 @@ arguments, as in `ua[Bool, Bool](flip)`, when inference cannot recover
 them. Calls are curried, so `f(a, b)` and `f(a)(b)` agree.
 
 ```jihoop
-include "@std/cubical.jhp"
+include "@std/math/foundations/cubical.jhp"
 
 theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
     -> Path(Path(A, x, y), sym(sym(p)), p) {
@@ -217,14 +218,14 @@ translation of the construction, separate from the compiler code.
 
 ## What the proof establishes
 
-Run `out/jihoop check lib/univalence.jhp`. The theorem `univalence` checks
+Run `out/jihoop check lib/math/foundations/univalence.jhp`. The theorem `univalence` checks
 the following statement for any two small types.
 
 ```text
 theorem univalence(A: Type, B: Type) -> Equiv(Path(Type, A, B), Equiv(A, B))
 ```
 
-[The proof](../lib/univalence.jhp) uses `pathToEquiv` as the forward map
+[The proof](../lib/math/foundations/univalence.jhp) uses `pathToEquiv` as the forward map
 and `ua` as both inverses. `uaRight` promotes pointwise computation to a
 path between whole equivalences by showing that inverse witnesses form
 a proposition. `uaEta` proves the other direction by filling squares.

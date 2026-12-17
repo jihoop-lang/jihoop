@@ -57,7 +57,7 @@ BAD = (
 
 def run(tmp, compiler, invoke):
     source = tmp / "eightgroup.jhp"
-    lib = Path("lib").resolve()
+    lib = Path("lib/math/topology").resolve()
     header = f'include "{lib}/abelianization.jhp"\ninclude "{lib}/wordstack.jhp"\n'
     rng = random.Random(914307)
     checks = []

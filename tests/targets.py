@@ -145,6 +145,8 @@ def matrix(tmp, opts):
         if host != "wasm32":
             with tempfile.TemporaryDirectory(dir=tmp) as folder:
                 docs.local_manual(Path(folder), command[-1], invoke, runner(host))
+        # Check the compatibility paths on each host, then build clients
+        # that import the implementations directly under lib/math/.
         for library, program in (
             ("univalence", "cubical"), ("cubical", "kernel"), ("f2", "tactics"), ("hit", "hit"),
             ("families", "families"), ("algebra", "algebra"),

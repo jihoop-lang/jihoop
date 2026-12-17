@@ -6,6 +6,7 @@ const exited = Symbol('exit')
 function execute(module, args, files, write) {
   const argv = args.map(arg => encoder.encode(arg + '\0'))
   const handles = new Map()
+  const inodes = new Map()
   let next = 4, status = 0
   const memory = () => instance.exports.memory.buffer
   const bytes = (at, n) => new Uint8Array(memory(), at, n)
@@ -47,7 +48,11 @@ function execute(module, args, files, write) {
     path_filestat_get(dir, flags, at, n, dest) {
       const file = files.get(path(at, n))
       if (!file) return 44
+      // The compiler can reach one source via @std and several relative paths.
+      // Give each in-memory file a nonzero WASI inode for include deduplication.
+      if (!inodes.has(file)) inodes.set(file, inodes.size + 1)
       bytes(dest, 64).fill(0)
+      set(dest + 8, inodes.get(file))
       set(dest + 16, 4)
       set(dest + 32, file.length)
       return 0

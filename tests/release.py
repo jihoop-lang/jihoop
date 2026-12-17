@@ -29,7 +29,7 @@ def check(folder):
             subprocess.run(["out/jihoop", "build", "-O3", "--target", target,
                             "compiler/main.jhp", "-o", rebuilt], check=True)
             assert image == rebuilt.read_bytes(), f"{name} differs from the compiler output"
-            for source in Path("lib").glob("*.jhp"):
+            for source in Path("lib").rglob("*.jhp"):
                 assert source.read_bytes() not in image, f"{name} embeds {source}"
     assert (folder / "SHA256SUMS").read_text() == "".join(sums), "incorrect SHA256SUMS"
     print("Release contains only three reproducible compilers and SHA256SUMS")

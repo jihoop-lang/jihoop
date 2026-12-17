@@ -3,21 +3,21 @@
 Both constructions use the ordinary higher inductive syntax. Save each
 example separately as `demo.jhp` and run `jihoop check demo.jhp`.
 
-For a single import, [hit.jhp](../lib/hit.jhp) includes set truncation
-and set quotients. [algebra.jhp](../lib/algebra.jhp) includes quotient
+For a single import, [hit.jhp](../lib/math/hit.jhp) includes set truncation
+and set quotients. [algebra.jhp](../lib/math/algebra.jhp) includes quotient
 groups, the first isomorphism theorem and signed parity. The examples
 below use smaller modules to keep their dependencies clear.
 
 ## Set truncation
 
-[Propositional truncation](../lib/truncation.jhp) gives a path between
-any two points. [Set truncation](../lib/settrunc.jhp) gives a path between
+[Propositional truncation](../lib/math/foundations/truncation.jhp) gives a path between
+any two points. [Set truncation](../lib/math/foundations/settrunc.jhp) gives a path between
 any two paths with the same endpoints. For instance, `true` and `false`
 remain distinct in `SetTrunc(Bool)`. A function out of the truncation
 can recover the original bit.
 
 ```jihoop
-include "@std/settrunc.jhp"
+include "@std/math/foundations/settrunc.jhp"
 
 def recover(t: SetTrunc(Bool)) -> Bool {
     setTruncRec[Bool, Bool](fn b => b, boolSet, t)
@@ -43,7 +43,7 @@ A constructor can take paths between its earlier direct recursive
 fields. This example spells out the computation on the square.
 
 ```jihoop
-include "@std/settrunc.jhp"
+include "@std/math/foundations/settrunc.jhp"
 
 def mapOut[A: Type, B: Type](f: A -> B, s: IsSet(B), t: SetTrunc(A)) -> B {
     match t {
@@ -79,7 +79,7 @@ construction and its induction principle.
 
 ## Set quotients
 
-For a small relation `R : A -> A -> Type`, [Quotient](../lib/quotient.jhp)
+For a small relation `R : A -> A -> Type`, [Quotient](../lib/math/foundations/quotient.jhp)
 has three constructors. `classOf` forms a class, `relate` gives a path
 for each witness of the relation, and `squashQ` identifies parallel
 paths. This works even when the given relation is neither symmetric
@@ -90,7 +90,7 @@ identifies related representatives. For example, forget the second bit
 of a pair after identifying pairs whose first bits agree.
 
 ```jihoop
-include "@std/quotient.jhp"
+include "@std/math/foundations/quotient.jhp"
 
 def Bits : Type { Sigma(x: Bool, Bool) }
 def sameFirst(a: Bits, b: Bits) -> Type { Path(Bool, fst(a), fst(b)) }
@@ -114,12 +114,12 @@ constructors. `quotInd` handles dependent families of sets. For a
 family of propositions, `quotProp` fills the relation and square
 cases automatically.
 
-[Quotienting by equality](../lib/quotient.jhp) recovers set truncation.
+[Quotienting by equality](../lib/math/foundations/quotient.jhp) recovers set truncation.
 Even when `A` has higher paths, both composites are the identity by
 induction on representatives.
 
 ```jihoop
-include "@std/quotient.jhp"
+include "@std/math/foundations/quotient.jhp"
 
 theorem samePoints(A: Type, a: A)
     -> Path(SetTrunc(A), fst(quotientByEquality(A))(classOf(A, eqRel(A), a)), inc0(A, a)) {
@@ -133,13 +133,13 @@ check of the induction rules and the two equivalences.
 
 ## Quotient groups
 
-In [quotgroup.jhp](../lib/quotgroup.jhp), `Stable(A, G, R)` packages
+In [quotgroup.jhp](../lib/math/algebra/quotgroup.jhp), `Stable(A, G, R)` packages
 three operations on witnesses of `R`. Multiplying on either side and
 taking inverses must preserve the relation. The projection `classHom`
 then preserves multiplication by computation.
 
 ```jihoop
-include "@std/quotgroup.jhp"
+include "@std/math/algebra/quotgroup.jhp"
 
 theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
     C: Stable(A, G, R), x: A, y: A)
@@ -149,10 +149,10 @@ theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
 ```
 
 `quotRec2` descends the product one argument at a time.
-[Surjectivity](../lib/surjection.jhp) means that every fiber is
+[Surjectivity](../lib/math/foundations/surjection.jhp) means that every fiber is
 inhabited up to propositional truncation. `classOnto` proves this for
 the projection. Because the group laws are propositions, we can
-[check them on representatives](../lib/descent.jhp) without choosing a
+[check them on representatives](../lib/math/algebra/descent.jhp) without choosing a
 representative for each class.
 
 `quotHom` descends a compatible homomorphism. `quotHomExt` gives
@@ -161,7 +161,7 @@ them into an equivalence of types including the homomorphism proofs.
 
 ## When do two classes agree?
 
-[Effectiveness](../lib/effective.jhp) gives the converse of `relate`
+[Effectiveness](../lib/math/foundations/effective.jhp) gives the converse of `relate`
 when `R` is a proposition-valued equivalence relation. Fix `a` and
 consider the predicate `R(a, -)`. Symmetry and transitivity give maps in
 both directions between the propositions for any two related inputs.
@@ -170,7 +170,7 @@ is a set in `Type1`, so the predicate descends to the quotient.
 Transporting reflexivity along a path of classes now gives `R(a, b)`.
 
 ```jihoop
-include "@std/effective.jhp"
+include "@std/math/foundations/effective.jhp"
 
 theorem recoverRelation(A: Type, R: A -> A -> Type, E: EquivalenceRel(A, R),
     a: A, b: A, p: Path(Quotient(A, R), classOf(A, R, a), classOf(A, R, b))) -> R(a, b) {
@@ -183,27 +183,27 @@ of witnesses. The extra hypotheses on `quotientPath` matter.
 
 ## Normal subgroups and the first isomorphism theorem
 
-A [subgroup](../lib/subgroup.jhp) is a proposition-valued predicate
+A [subgroup](../lib/math/algebra/subgroup.jhp) is a proposition-valued predicate
 containing the unit and closed under multiplication and inversion.
 `Normal` adds closure under conjugation. For any subgroup,
-[cosetPath](../lib/cosets.jhp) characterizes equality of left cosets
+[cosetPath](../lib/math/algebra/cosets.jhp) characterizes equality of left cosets
 by membership of x⁻¹y. Left multiplication leaves this difference
 unchanged. Right multiplication by z conjugates it by z⁻¹. Normality
 therefore allows multiplication to descend to the cosets.
 
-For a homomorphism f from G to H, [kernelNormal](../lib/groupkernel.jhp)
+For a homomorphism f from G to H, [kernelNormal](../lib/math/algebra/groupkernel.jhp)
 proves that the elements mapping to the identity form a normal
 subgroup. Conversely, `projectionKernel` recovers the defining
 predicate of a normal subgroup from the kernel of its projection.
 
-[First isomorphism](../lib/firstiso.jhp) sends the class of x to f(x).
+[First isomorphism](../lib/math/algebra/firstiso.jhp) sends the class of x to f(x).
 Equality of the two images implies x⁻¹y is in the kernel, proving
 injectivity on classes. The fibers of this induced map are propositions.
 For a surjection, a merely inhabited fiber of f now suffices to produce
 the unique inverse class.
 
 ```jihoop
-include "@std/firstiso.jhp"
+include "@std/math/algebra/firstiso.jhp"
 
 theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
     h: GroupHom(A, B, G, H), onto: Surjective(A, B, fst(h)), a: A)
@@ -211,7 +211,7 @@ theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
         coset(G, Kernel[A, B](G, H, h), a)), fst(h)(a)) { refl }
 ```
 
-For an arbitrary homomorphism, [firstIsoImage](../lib/image.jhp)
+For an arbitrary homomorphism, [firstIsoImage](../lib/math/algebra/image.jhp)
 proves G / ker f ≅ im f. Membership in the image is the propositional
 truncation of the fiber. The [diagonal test](../tests/firstiso.jhp)
 takes b to (b, b) in the product of two copies of the additive group of
@@ -220,15 +220,15 @@ isomorphism with the image.
 
 ## Integers modulo two
 
-[Signed division](../lib/halves.jhp) reconstructs every integer x as
+[Signed division](../lib/math/algebra/halves.jhp) reconstructs every integer x as
 2k or 2k + 1. For example, −3 = 2(−2) + 1. The proof that halving
 undoes doubling gives uniqueness of the witness k.
-[modtwo.jhp](../lib/modtwo.jhp) identifies the even subgroup with the
+[modtwo.jhp](../lib/math/algebra/modtwo.jhp) identifies the even subgroup with the
 image of doubling and with the kernel of parity. It proves the group
 isomorphism ℤ/2ℤ ≅ (𝔽₂, +).
 
 ```jihoop
-include "@std/modtwo.jhp"
+include "@std/math/algebra/modtwo.jhp"
 
 def m3 : Int { Below(suc(suc(zero))) }
 def p5 : Int { Above(suc(suc(suc(suc(suc(zero)))))) }
@@ -248,7 +248,7 @@ Identifying distinct representatives can require an explicit proof.
 For example, `refl` alone cannot identify the classes of 0 and 2.
 
 ```sh
-out/jihoop check lib/image.jhp
+out/jihoop check lib/math/algebra/image.jhp
 out/jihoop run examples/modtwo.jhp
 ```
 

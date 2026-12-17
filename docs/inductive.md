@@ -7,7 +7,7 @@ must then be valid in the extended context.
 
 ```sh
 ./dev
-out/jihoop check lib/inductive.jhp
+out/jihoop check lib/math/inductive.jhp
 out/jihoop run examples/context.jhp
 out/jihoop run examples/context.jhp -- x
 ```
@@ -48,7 +48,7 @@ by `bit(empty)` gives a type error. It is one binding short.
 ## Interpreting the indices
 
 ```jihoop
-include "@std/context.jhp"
+include "@std/math/data/context.jhp"
 
 theorem contextMeaning(g: Ctx, a: Ty(g))
     -> Path(Type, Env(extend(g, a)), Sigma(env: Env(g), El(a, env))) { refl }
@@ -57,7 +57,7 @@ theorem functionMeaning(g: Ctx, a: Ty(g), b: Ty(extend(g, a)), env: Env(g))
     -> Path(Type, El(piTy(g, a, b), env), (x: El(a, env)) -> El(b, (env, x))) { refl }
 ```
 
-[context.jhp](../lib/context.jhp) adds a third family `Tm(g, a)` for
+[context.jhp](../lib/math/data/context.jhp) adds a third family `Tm(g, a)` for
 terms of type `a` in context `g`. This is a small object language with
 booleans, dependent functions, weakening and explicit substitution.
 The three interpretations use the same simultaneous induction.
@@ -108,12 +108,12 @@ theorem oneBit : Path(Type, environments(snoc(nil, boolean(nil))), Sigma(env: On
 ## Higher cells
 
 A path in the indexing type can change the interpretation of a fiber.
-In [world.jhp](../lib/world.jhp), `spin` is a loop at `hub` and its image
+In [world.jhp](../lib/math/topology/world.jhp), `spin` is a loop at `hub` and its image
 is `ua(colorSwap)`. The type `State(w)` is indexed by the world that
 is being built. The constructor `shift(w, s)` in turn uses a state.
 
 ```jihoop
-include "@std/world.jhp"
+include "@std/math/topology/world.jhp"
 
 theorem change(s: State(hub)) -> Path(Bool, readState(ride(s)), !readState(s)) {
     refl

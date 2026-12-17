@@ -367,7 +367,7 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
-    for name, count in (("cubical", 3), ("tactics", 5), ("hit", 4), ("families", 4),
+    for name, count in (("math", 2), ("cubical", 3), ("tactics", 5), ("hit", 4), ("families", 4),
                         ("algebra", 9), ("yoneda", 4), ("monad", 4), ("eight", 7), ("quotients", 8),
                         ("nested", 4), ("inductive", 4)):
         proofs = snippets(f"docs/{name}.md")
@@ -379,8 +379,34 @@ def documentation(tmp):
 
 
 def library_imports(tmp):
-    # These orders exercise normalization of groupLine and fieldUnits
-    # alongside the categories, presheaves and monads.
+    # Every module must work without a previous include supplying its dependencies.
+    for path in sorted(Path("lib/math").rglob("*.jhp")):
+        invoke(COMPILER, "check", path)
+
+    source = tmp / "library.jhp"
+    # Algebra clients can define their own Circle. The old paths also
+    # supplied the circle, winding numbers and their parity map.
+    source.write_text('include "@std/math/algebra.jhp"\nhit Circle { base: Circle }\n'
+                      'theorem oddOne : Path(Bool, oddInt(up(intZero)), true) { refl }\n')
+    invoke(COMPILER, "check", source)
+    for name in ("parity", "halves", "modtwo", "algebra"):
+        source.write_text(f'include "@std/{name}.jhp"\ninclude "@std/math/algebra/parity.jhp"\n'
+                          'theorem oddLoop : Path(Bool, fst(loopParity)(loop), true) { refl }\n')
+        invoke(COMPILER, "check", source)
+
+    # Only the original abelianization entry point imports the entire
+    # topology collection, including the sphere and wedge.
+    source.write_text('include "@std/math/topology/abelianization.jhp"\n'
+                      'hit Sphere { pole: Sphere }\ndef Wedge : Type { Bool }\n')
+    invoke(COMPILER, "check", source)
+    source.write_text('include "@std/abelianization.jhp"\n'
+                      'def fromWedge(w: Wedge) -> Sphere { pole }\n'
+                      'theorem degree : Path(Lattice, fst(eightDegrees)(classA), eastDegree) { refl }\n')
+    invoke(COMPILER, "check", source)
+
+    # Mix the original paths with a client using math/ paths. These orders
+    # exercise normalization of groupLine and fieldUnits alongside the
+    # categories, presheaves and monads.
     orders = (
         ("algebra", "hit", "topology", "abelianization", "wordstack",
          "families", "rose", "ackermann", "inductive", "yoneda", "groupcategory", "writer", "kleisli"),
@@ -389,7 +415,6 @@ def library_imports(tmp):
         ("hit", "yoneda", "groupcategory", "inductive", "topology", "families", "algebra",
          "wordstack", "writer", "kleisli", "ackermann", "rose", "abelianization"),
     )
-    source = tmp / "library.jhp"
     lib = Path("lib").resolve()
     client = Path("tests/yoneda.jhp").resolve()
     for modules in orders:

@@ -23,7 +23,7 @@ def path(rng, steps):
 
 def run(tmp, compiler, invoke):
     source = tmp / "torusgroup.jhp"
-    prefix = f'include "{Path("lib/topology.jhp").resolve()}"\n'
+    prefix = f'include "{Path("lib/math/topology.jhp").resolve()}"\n'
     rng = random.Random(991028)
     checks = []
     for i in range(169):

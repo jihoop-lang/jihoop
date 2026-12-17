@@ -2,7 +2,7 @@
 
 The two circles share one point. Start there, travel around the first
 circle, then around the second. Reversing the order gives a different
-loop class. The [proof](../lib/eightgroup.jhp) identifies π₁(S¹ ∨ S¹)
+loop class. The [proof](../lib/math/topology/eightgroup.jhp) identifies π₁(S¹ ∨ S¹)
 with the free group on two generators. It also decides whether two
 based loops represent the same class.
 
@@ -14,7 +14,7 @@ Lowercase `a` and `b` denote the two forward loops. Uppercase `A` and
 
 ```sh
 ./dev
-out/jihoop check lib/eightgroup.jhp
+out/jihoop check lib/math/topology/eightgroup.jhp
 out/jihoop run examples/eight.jhp -- ab ba abBA abAB aBbAba
 ```
 
@@ -35,19 +35,19 @@ The test suite checks all of them.
 
 ## Words and the group law
 
-[Spelling](../lib/word.jhp) is built from `blank` and `snoc`. The last
+[Spelling](../lib/math/algebra/word.jhp) is built from `blank` and `snoc`. The last
 letter is immediately available. Pushing a letter pops the last one
 if it is the inverse, and appends the new one otherwise.
 
 A `Word` pairs a spelling with a proof of `Reduced`. At each step the
 prefix must be reduced and pushing the last letter must keep it.
 Decidable equality of spellings implies sethood by
-[Hedberg's theorem](../lib/decidable.jhp). Hence any two proofs of
+[Hedberg's theorem](../lib/math/foundations/decidable.jhp). Hence any two proofs of
 `Reduced` agree, and `wordExt` lifts equality of spellings to equality
 of words.
 
 ```jihoop
-include "@std/freegroup.jhp"
+include "@std/math/algebra/freegroup.jhp"
 
 def walk : Spelling { snoc(snoc(snoc(blank, PosA), PosB), NegB) }
 
@@ -73,14 +73,14 @@ in any group proves that evaluating words preserves products.
 
 ## Reading and drawing paths
 
-[FigureEight](../lib/eight.jhp) has one point `crossing` and two loops
-`loopA` and `loopB`. The family [EightCover](../lib/eightcover.jhp)
+[FigureEight](../lib/math/topology/eight.jhp) has one point `crossing` and two loops
+`loopA` and `loopB`. The family [EightCover](../lib/math/topology/eightcover.jhp)
 has fiber `Word` at `crossing`. Along each loop, `ua` turns the
 permutation that pushes its letter into a path of types. Transporting the empty word reads
 a loop. Drawing a word traces its letters from left to right.
 
 ```jihoop
-include "@std/eightcover.jhp"
+include "@std/math/topology/eightcover.jhp"
 
 def route : EightLoops { concat(loopA, crossing, sym(loopB)) }
 
@@ -105,7 +105,7 @@ and lifting each decoded path contracts the total space of the cover
 to the empty word at the crossing.
 
 ```jihoop
-include "@std/eightcover.jhp"
+include "@std/math/topology/eightcover.jhp"
 
 theorem totalSpace : IsContr(Sigma(t: FigureEight, EightCover(t))) {
     universalCoverContr
@@ -117,13 +117,13 @@ theorem allPathSpaces(x: FigureEight, y: FigureEight)
 
 ## From loops to the fundamental group
 
-The [general definition](../lib/fundamental.jhp) takes the set truncation
+The [general definition](../lib/math/topology/fundamental.jhp) takes the set truncation
 of the loop space. Here `eightLoopsSet` lets us forget that truncation.
 The proof `readLoopConcat` identifies path concatenation with word
 multiplication. Group univalence then gives `eightGroupPath`.
 
 ```jihoop
-include "@std/eightgroup.jhp"
+include "@std/math/topology/eightgroup.jhp"
 
 def result : GroupIso(Pi1(FigureEight, crossing), Word,
     fundamentalGroup(FigureEight, crossing), freeGroup) { eightPi1Iso }
@@ -150,10 +150,10 @@ For **any** group G, evaluation at the two loop classes gives an
 equivalence Hom(π₁(S¹ ∨ S¹), G) ≃ G × G. The inverse extends a pair
 by evaluating words. Its inverse laws include the proof that
 multiplication is preserved. The same statement for reduced words
-alone is [freeUniversal](../lib/freegroup.jhp).
+alone is [freeUniversal](../lib/math/algebra/freegroup.jhp).
 
 ```jihoop
-include "@std/eightgroup.jhp"
+include "@std/math/topology/eightgroup.jhp"
 
 def allMaps[A: Type](G: Group(A))
     -> Equiv(GroupHom(EightPi1, A, eightGroup, G), Prod(A, A)) {
@@ -170,7 +170,7 @@ theorem swapped : Path(Word, fst(swap)(mul(eightGroup, classA, classB)),
 
 ## Gluing two actual circles
 
-[Wedge](../lib/wedge.jhp) uses the pushout of two basepoint inclusions
+[Wedge](../lib/math/topology/wedge.jhp) uses the pushout of two basepoint inclusions
 from `One` to `Circle`. Collapsing the joining path gives the
 two-loop presentation. In the other direction, `slideRight` moves
 the basepoint of the right loop along that path. The two homotopies
@@ -178,7 +178,7 @@ fix the chosen left basepoint, so they also induce inverse maps on
 fundamental groups.
 
 ```jihoop
-include "@std/wedge.jhp"
+include "@std/math/topology/wedge.jhp"
 
 def sameSpace : Equiv(Wedge, FigureEight) { wedgeEquiv }
 
@@ -193,14 +193,14 @@ theorem rightGenerator : Path(Word,
 
 ## Filling the square
 
-[attachSquare](../lib/abelianization.jhp) sends the two loops to the
+[attachSquare](../lib/math/topology/abelianization.jhp) sends the two loops to the
 longitude and latitude of the torus. The torus square makes them
 commute. The induced map `eightDegrees` records their signed winding
 numbers and sends the commutator to zero. `countLetters` identifies
 these degrees with the sum of the signed letters for every class.
 
 ```jihoop
-include "@std/abelianization.jhp"
+include "@std/math/topology/abelianization.jhp"
 
 theorem beforeFilling
     : Path(EightPi1, loopClass(FigureEight, crossing, eightCommutator), unit(eightGroup)) -> Empty {
@@ -232,7 +232,7 @@ Agreement at both generators proves the factorization, and
 
 ## What is checked
 
-[stackCorrect](../lib/wordstack.jhp) proves that folding the finite
+[stackCorrect](../lib/math/topology/wordstack.jhp) proves that folding the finite
 two-letter cancellation table gives the same spelling as `normalize`.
 The [example](../examples/eight.jhp) calls this table from a native byte
 stack. Its parsing, memory accesses and machine code are tested

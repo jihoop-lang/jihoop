@@ -193,13 +193,11 @@ def redeem[x: Circle](v: Ticket(Int, x)) -> Cover(x) { match v { issue(z) => z }
 
 
 def run(tmp, compiler, invoke):
-    for lib in ("identity", "idloops", "vector", "grove", "sheets", "families"):
-        invoke(compiler, "check", "lib/" + lib + ".jhp")
     src = tmp / "families.jhp"
     src.write_text("type mutual = First | Last\nfn value() -> mutual { Last }\n"
                    "fn main() -> i64 { match value() { First => 0, Last => 42 } }")
     invoke(compiler, "run", src, status=42)
-    include = 'include "' + str(Path("lib/families.jhp").resolve()) + '"\n'
+    include = 'include "' + str(Path("lib/math/families.jhp").resolve()) + '"\n'
     for prefix, cases in ((PAIR + FIBER, BAD), (include, LIB_BAD)):
         for snippet, message in cases:
             src.write_text(prefix + snippet + "\n")
@@ -215,7 +213,7 @@ def run(tmp, compiler, invoke):
         invoke(compiler, "check", src, status=1, error="constructor boundary mismatch")
         rejected += 1
     header, checks = moves()
-    winding = 'include "' + str(Path("lib/winding.jhp").resolve()) + '"\n'
+    winding = 'include "' + str(Path("lib/math/topology/winding.jhp").resolve()) + '"\n'
     for offset in range(0, len(checks), 8):
         src.write_text(winding + header + "\n".join(checks[offset:offset + 8]))
         invoke(compiler, "check", src)

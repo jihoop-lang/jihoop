@@ -215,9 +215,6 @@ theorem distinct: Path(Bool, noLeaves(t25), false) { refl }
 
 
 def run(tmp, compiler, invoke):
-    for lib in ("circle", "integer", "winding", "suspension", "truncation", "pushout", "torus", "sphere",
-                "settrunc", "quotient", "hit"):
-        invoke(compiler, "check", "lib/" + lib + ".jhp")
     source = tmp / "hit.jhp"
     source.write_text("const hit = 42\nfn main() -> i64 { hit }")
     invoke(compiler, "run", source, status=42)
@@ -237,7 +234,7 @@ def run(tmp, compiler, invoke):
             source.write_text(cube(n, i))
             invoke(compiler, "check", source, status=1, error="constructor boundary mismatch")
             rejected += 1
-    include = 'include "' + str(Path("lib/winding.jhp").resolve()) + '"\n'
+    include = 'include "' + str(Path("lib/math/topology/winding.jhp").resolve()) + '"\n'
     checks = [f"theorem w{i}: {eq} {{ refl }}" for i, eq in enumerate(words())]
     for i in range(0, len(checks), 12):
         source.write_text(include + "\n".join(checks[i:i + 12]))

@@ -2,14 +2,14 @@
 
 A family can have a different type at each index. A mutual block lets
 several families refer to each other. The two features work together.
-In [grove.jhp](../lib/grove.jhp), a tree contains a forest, a forest can
+In [grove.jhp](../lib/math/data/grove.jhp), a tree contains a forest, a forest can
 contain trees, and both types track the number of nodes.
 
 Build the compiler and run the examples from the repository root.
 
 ```sh
 ./dev
-out/jihoop check lib/families.jhp
+out/jihoop check lib/math/families.jhp
 out/jihoop run examples/grove.jhp
 out/jihoop run examples/sheets.jhp
 ```
@@ -25,7 +25,7 @@ with `jihoop check demo.jhp`.
 ## Parameters and indices
 
 ```jihoop
-include "@std/integer.jhp"
+include "@std/math/data/integer.jhp"
 
 hit Vec(A: Type) : Nat -> Type {
     nil: Vec(A, zero)
@@ -61,7 +61,7 @@ For a single family, the checker can infer a dependent motive from the
 expected type when the subject and its indices are distinct variables.
 Generalizing the indices must preserve the parameters and the types of
 other local hypotheses. Use `return` for more complicated cases. The
-[vector library](../lib/vector.jhp) contains both forms, including a
+[vector library](../lib/math/data/vector.jhp) contains both forms, including a
 `vecHead` operation whose argument must have length `suc(n)`.
 
 ## Simultaneous induction
@@ -110,13 +110,13 @@ higher cell must agree with the methods of its boundary on all faces.
 
 ## Combining the features
 
-The [tree and forest family](../lib/grove.jhp) has a root loop and a
+The [tree and forest family](../lib/math/data/grove.jhp) has a root loop and a
 path exchanging adjacent trees of equal size. The result of the match
 below is a tree at the original size. The recursive hypothesis for its
 children is a forest at the smaller size.
 
 ```jihoop
-include "@std/grove.jhp"
+include "@std/math/data/grove.jhp"
 
 def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
     match t return { Tree(k, _) => Tree(Bool, k), Forest(k, _) => Forest(Bool, k) } {
@@ -135,13 +135,13 @@ tests does not change the result.
 
 ## Moving an index along a path
 
-The [double cover](../lib/sheets.jhp) declares `Sheet : Circle -> Type`.
+The [double cover](../lib/math/topology/sheets.jhp) declares `Sheet : Circle -> Type`.
 Its points `red` and `blue` lie over `base`. Its path `rise` has type
 `PathP(path i => Sheet(loop(i)), red, blue)`. The other path `fall`
 also lies over `loop`, with the endpoints exchanged.
 
 ```jihoop
-include "@std/sheets.jhp"
+include "@std/math/topology/sheets.jhp"
 
 def lap(z: Sheet(base)) -> Sheet(base) {
     transport(path i => Sheet(loop(i)), z)
@@ -157,9 +157,9 @@ The path between the points of `Sheet` uses the inverse law. The library
 proves `sheetEquiv(x) : Equiv(Sheet(x), Color(x))` over every point of
 the circle.
 
-Another example is the [indexed identity type](../lib/identity.jhp).
+Another example is the [indexed identity type](../lib/math/foundations/identity.jhp).
 Its constructor `same(A, x)` lives at index `x`. Induction proves that
-`Id(A, x, y)` is equivalent to `Path(A, x, y)`. The [loop application](../lib/idloops.jhp)
+`Id(A, x, y)` is equivalent to `Path(A, x, y)`. The [loop application](../lib/math/topology/idloops.jhp)
 identifies `Id(Circle, base, base)` with the integers. An equality of
 `pathToId(loop)` and `same(Circle, base)` would equate one turn with
 zero. The theorem `idDistinct` derives an element of any small type

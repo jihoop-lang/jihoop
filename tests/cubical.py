@@ -253,13 +253,13 @@ theorem axes(A: Type, x: A, p: Path(A, x, x)) -> Path(PathP(path r => Path(A, x,
 
 
 def run(tmp, compiler, invoke):
-    for path in ("lib/cubical.jhp", "lib/univalence.jhp"):
+    for path in ("lib/math/foundations/cubical.jhp", "lib/math/foundations/univalence.jhp"):
         invoke(compiler, "check", path)
         invoke(compiler, "build", path, "-o", tmp / "unused", status=1, error="missing main")
     src = tmp / "logic.jhp"
     src.write_text("const def = 42\nconst theorem = def\nconst opaque = theorem\nfn main() -> i64 { opaque }")
     invoke(compiler, "run", src, status=42)
-    prefix = 'include "' + str(Path("lib/cubical.jhp").resolve()) + '"\n'
+    prefix = 'include "' + str(Path("lib/math/foundations/cubical.jhp").resolve()) + '"\n'
     src.write_text(prefix + permutation_program())
     invoke(compiler, "check", src)
     for snippet, message in INVALID:

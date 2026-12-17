@@ -8,13 +8,14 @@ from the repository root.
 
 ```sh
 ./dev
-out/jihoop check lib/algebra.jhp
+out/jihoop check lib/math/algebra.jhp
+out/jihoop check lib/math/topology/loopparity.jhp
 out/jihoop run examples/orientation.jhp
 out/jihoop run examples/f2.jhp
 ```
 
-Import [algebra.jhp](../lib/algebra.jhp) for the group, ring, field and
-quotient libraries. [topology.jhp](../lib/topology.jhp) includes the
+Import [algebra.jhp](../lib/math/algebra.jhp) for the group, ring, field and
+quotient libraries. [topology.jhp](../lib/math/topology.jhp) includes the
 general fundamental group and computations for the circle, torus,
 sphere and figure eight. Import individual modules when only part
 of a library is needed.
@@ -33,7 +34,7 @@ argument selects the operation, so multiple structures can share a
 carrier. For the integers, `mul` is addition and `inverse` is negation.
 
 ```jihoop
-include "@std/intgroup.jhp"
+include "@std/math/algebra/intgroup.jhp"
 
 theorem undoShift(x: Int, y: Int) -> Path(Int, addInt(negInt(x), addInt(x, y)), y) {
     undoLeft(integerGroup, x, y)
@@ -46,7 +47,7 @@ theorem minusOne : Path(Int, inverse(integerGroup, Above(suc(zero))), Below(zero
 
 The first projection forgets one layer of structure. For example,
 `fst(integerAbelian)` is `integerGroup`, and `fst(integerGroup)` is its
-additive monoid. [group.jhp](../lib/group.jhp) supplies constructors
+additive monoid. [group.jhp](../lib/math/algebra/group.jhp) supplies constructors
 `makeMonoid` and `makeGroup` and both cancellation laws.
 
 | Structure | Data and laws added at this layer |
@@ -56,8 +57,8 @@ additive monoid. [group.jhp](../lib/group.jhp) supplies constructors
 | `Group(A)` | An inverse function and its left and right laws |
 | `AbelianGroup(A)` | Commutativity |
 
-[sets.jhp](../lib/sets.jhp) defines `IsSet(A)` to mean any two paths with
-the same endpoints are equal. [intgroup.jhp](../lib/intgroup.jhp) proves
+[sets.jhp](../lib/math/foundations/sets.jhp) defines `IsSet(A)` to mean any two paths with
+the same endpoints are equal. [intgroup.jhp](../lib/math/algebra/intgroup.jhp) proves
 this for signed integers by normalizing paths. Its `intInd` starts at
 zero and steps in both directions. Commutation with the two steps lets
 us prove associativity by showing each addition map is a translation.
@@ -68,16 +69,16 @@ us prove associativity by showing each addition map is a translation.
 preservation of multiplication for every pair of inputs. The proofs
 `homUnit` and `homInverse` derive the other two laws by cancellation.
 `GroupIso(A, B, G, H)` contains homomorphisms in both directions and
-both round-trip laws. [makeGroupIso](../lib/hom.jhp) derives the inverse
+both round-trip laws. [makeGroupIso](../lib/math/algebra/hom.jhp) derives the inverse
 homomorphism law from the forward law and the two round trips.
 
-[groupcategory.jhp](../lib/groupcategory.jhp) uses `idHom`, `composeHom`
+[groupcategory.jhp](../lib/math/category/groupcategory.jhp) uses `idHom`, `composeHom`
 and `homExt` to make a category from any small family of groups.
 The [Yoneda example](yoneda.md#the-yoneda-embedding) applies this to
 the parity homomorphism from ℤ to the additive group of 𝔽₂.
 
 ```jihoop
-include "@std/pi1.jhp"
+include "@std/math/topology/pi1.jhp"
 
 def windingIso : GroupIso(Loops, Int, circlePi1, integerGroup) { circlePi1Iso }
 
@@ -91,19 +92,19 @@ theorem twoTurns(x: Int, y: Int)
 }
 ```
 
-[loopgroup.jhp](../lib/loopgroup.jhp) proves the unit, inverse and
+[loopgroup.jhp](../lib/math/topology/loopgroup.jhp) proves the unit, inverse and
 associativity laws of path concatenation. To form a group directly on
 loops at a point, `loopGroup` requires a proof that this loop space is
-a set. [pi1.jhp](../lib/pi1.jhp) obtains that proof for the circle by
-transporting `intSet` backwards along [loopSpace](../lib/winding.jhp).
+a set. [pi1.jhp](../lib/math/topology/pi1.jhp) obtains that proof for the circle by
+transporting `intSet` backwards along [loopSpace](../lib/math/topology/winding.jhp).
 This avoids needing a general set truncation. The group operation
-remains path concatenation, and [windingConcat](../lib/winding.jhp)
+remains path concatenation, and [windingConcat](../lib/math/topology/winding.jhp)
 proves the forward homomorphism law.
 
 ## Paths of groups
 
 `Groups` pairs a small type with a group structure on it. The library
-proves [group univalence](../lib/grouppath.jhp) for any two such pairs.
+proves [group univalence](../lib/math/algebra/grouppath.jhp) for any two such pairs.
 The forward map `pathIso` transports elements along the path of carriers.
 The inverse `groupPath` uses `ua` on the underlying equivalence and
 the homomorphism law to identify the transported multiplication. The
@@ -111,7 +112,7 @@ unit and inverse are determined by multiplication, and the group laws
 are propositions. This gives the path of structures over `ua`.
 
 ```jihoop
-include "@std/pi1.jhp"
+include "@std/math/topology/pi1.jhp"
 
 theorem groupPaths(A: Type, B: Type, G: Group(A), H: Group(B))
     -> Equiv(Path(Groups, (A, G), (B, H)), GroupIso(A, B, G, H)) {
@@ -145,21 +146,21 @@ the reverse trip around the circle.
 
 ## Direct products and the fundamental group of the torus
 
-The [direct product](../lib/product.jhp) uses `Prod(A, B)`, the
+The [direct product](../lib/math/algebra/product.jhp) uses `Prod(A, B)`, the
 nondependent pair type. Operations, inverses and their laws act on each
 coordinate. `firstHom` and `secondHom` project out the factors. The
 equivalence `productUniversal` takes a homomorphism into the product to
 its two projections, with `pairHom` as the inverse.
 
-[torusgroup.jhp](../lib/torusgroup.jhp) proves π₁(T²) ≅ ℤ × ℤ. Project
-a loop along [the splitting of the torus](../lib/torus.jhp), then count
+[torusgroup.jhp](../lib/math/topology/torusgroup.jhp) proves π₁(T²) ≅ ℤ × ℤ. Project
+a loop along [the splitting of the torus](../lib/math/topology/torus.jhp), then count
 the signed turns in each circle. To invert the map, run the two loops
 of signed turns simultaneously. The round trips show that the two
 integers determine a loop up to a path. This also makes the loop space
 a set, so `loopGroup` applies directly.
 
 ```jihoop
-include "@std/torusgroup.jhp"
+include "@std/math/topology/torusgroup.jhp"
 
 def route : TorusLoops { concat(concat(lon, origin, lon), origin, sym(lat)) }
 
@@ -178,7 +179,7 @@ isomorphism and transport computation independently.
 
 ## Fundamental groups of arbitrary pointed types
 
-For any small type A and point x, [fundamentalGroup](../lib/fundamental.jhp)
+For any small type A and point x, [fundamentalGroup](../lib/math/topology/fundamental.jhp)
 uses `Pi1(A, x) = SetTrunc(Path(A, x, x))`. The elements are homotopy
 classes of loops. Multiplication concatenates representatives and
 inversion reverses them. [Set truncation](quotients.md) makes each
@@ -186,7 +187,7 @@ group law a proposition, so induction on representatives suffices
 even when the loops have higher paths.
 
 ```jihoop
-include "@std/fundamental.jhp"
+include "@std/math/topology/fundamental.jhp"
 
 theorem multiply(A: Type, x: A, p: Path(A, x, x), q: Path(A, x, x))
     -> Path(Pi1(A, x),
@@ -199,16 +200,16 @@ A map f from A to B induces `pi1Hom(f, x)` at x and f(x). The proofs
 and composition. When the loop space is a set, `forgetTruncation` is
 an isomorphism to the earlier `loopGroup`.
 
-[pi1Product](../lib/pi1product.jhp) proves π₁(A × B) ≅ π₁(A) × π₁(B).
+[pi1Product](../lib/math/topology/pi1product.jhp) proves π₁(A × B) ≅ π₁(A) × π₁(B).
 It uses the two induced projections in one direction and pairs loops
-pointwise in the other. In [topology.jhp](../lib/topology.jhp),
+pointwise in the other. In [torusproduct.jhp](../lib/math/topology/torusproduct.jhp),
 `torusProductAgreement` proves that applying this theorem after
 splitting the torus gives the same two signed winding numbers on every
 class. For example, a trip along the diagonal wraps around both
 directions once.
 
 ```jihoop
-include "@std/topology.jhp"
+include "@std/math/topology/torusproduct.jhp"
 
 def diagonal(x: Circle) -> Torus { pairTorus(x, x) }
 
@@ -217,15 +218,15 @@ theorem degrees : Path(Lattice,
     (Above(suc(zero)), Above(suc(zero)))) { refl }
 ```
 
-The [2-sphere](../lib/sphere.jhp) has one point and one square with
+The [2-sphere](../lib/math/topology/sphere.jhp) has one point and one square with
 constant boundary. The family of set-truncated paths from its pole
 has a section given by the constant path at the pole. Set-valued
 induction fills the square. Path induction followed by induction on
 classes shows that every class agrees with the section. At the pole
-this gives [π₁(S²) ≅ 1](../lib/spheregroup.jhp).
+this gives [π₁(S²) ≅ 1](../lib/math/topology/spheregroup.jhp).
 
 ```jihoop
-include "@std/spheregroup.jhp"
+include "@std/math/topology/spheregroup.jhp"
 
 theorem allClasses(t: Pi1(Sphere, pole))
     -> Path(Pi1(Sphere, pole), loopClass(Sphere, pole, refl), t) {
@@ -241,29 +242,29 @@ independently.
 ## A nonabelian fundamental group
 
 The [figure eight](eight.md) has two loops meeting at a point.
-Its fundamental group is the [free group](../lib/freegroup.jhp) on
+Its fundamental group is the [free group](../lib/math/algebra/freegroup.jhp) on
 two generators. `eightUniversal` identifies homomorphisms out of
 this group with arbitrary pairs of elements of the target group.
-The [map to the torus](../lib/abelianization.jhp) records both winding
+The [map to the torus](../lib/math/topology/abelianization.jhp) records both winding
 numbers and is universal for homomorphisms to abelian groups.
 
 ## Rings and fields
 
-A [ring](../lib/ring.jhp) has an additive abelian group and a
+A [ring](../lib/math/algebra/ring.jhp) has an additive abelian group and a
 multiplicative monoid on the same type. Both distributive laws are
 included. `makeCommRing` uses commutativity of multiplication to derive
 right distributivity from the left law. Multiplying on either side
 gives an additive homomorphism, so the earlier results also prove that
 multiplication preserves zero and negation.
 
-A [field](../lib/field.jhp) adds a proof that one differs from zero and
+A [field](../lib/math/algebra/field.jhp) adds a proof that one differs from zero and
 a witness for the reciprocal of each nonzero element.
 `Nonzero(R, x)` takes a path from `x` to zero to a member of the empty
 type. `fieldUnits(F)` proves that the subtype of nonzero elements is
 an abelian group under multiplication.
 
 ```jihoop
-include "@std/f2.jhp"
+include "@std/math/algebra/f2.jhp"
 
 theorem oneOverOne : Path(Bool, reciprocal(F2, true, trueNonzero), true) { refl }
 
@@ -272,18 +273,20 @@ theorem double(x: Bool) -> Path(Bool, plus(fieldRing(F2), x, x), false) {
 }
 ```
 
-In [𝔽₂](../lib/f2.jhp) zero is `false`, one is `true`, addition is XOR
+In [𝔽₂](../lib/math/algebra/f2.jhp) zero is `false`, one is `true`, addition is XOR
 and multiplication is AND. Passing `false` in place of `true` in
 `oneOverOne` fails because `trueNonzero` proves the wrong proposition.
 
 ## From loops to a bit
 
-[parity.jhp](../lib/parity.jhp) composes winding with reduction modulo
-two. The proof in the second projection holds for open loops as well
-as the closed loops that compute by reflexivity.
+[parity.jhp](../lib/math/algebra/parity.jhp) defines the homomorphism
+`parityHom` from the integers to the additive group of 𝔽₂.
+[loopparity.jhp](../lib/math/topology/loopparity.jhp) composes it with
+the winding number. The proof in the second projection holds for open
+loops as well as the closed loops that compute by reflexivity.
 
 ```jihoop
-include "@std/algebra.jhp"
+include "@std/math/topology/loopparity.jhp"
 
 def oddTurns(p: Loops) -> Bool { fst(loopParity)(p) }
 
