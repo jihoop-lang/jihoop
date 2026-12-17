@@ -14,6 +14,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop doc language` | Print the language guide. |
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
+| `out/jihoop check --lib lib/option.jhp` | Check a library without requiring a `main` function. |
 | `out/jihoop check lib/univalence.jhp` | Check a cubical library without a runtime entry point. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from `main`. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
@@ -33,6 +34,23 @@ source path. On systems that disallow execution from memory files, use
 `build` and run the saved binary. The driver reports source and I/O
 failures with status 1 and usage errors with status 2. A successful
 `run` passes through the program's own status.
+
+`check --lib` accepts a standalone library or the entry in a project.
+It checks ordinary function bodies, constants and proofs. A declared
+`main` still needs a valid signature. Template bodies are checked when
+instantiated. Plain `check` continues to accept proof libraries without
+`main`. The flag is exclusive to `check`.
+
+Source errors start with the file, line and one-based byte column.
+The compiler prints a bounded excerpt of the original source line and
+marks the offending token with a caret. For example, running
+`out/jihoop check tests/missing.jhp` reports
+
+```text
+tests/missing.jhp:4:5: error: non-exhaustive match, missing None
+  |     match x {
+  |     ^
+```
 
 ## Terminal documentation
 

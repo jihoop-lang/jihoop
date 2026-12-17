@@ -45,6 +45,7 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
 - [Benchmarks against GCC](benchmarks.md) lists the measurements and how to reproduce them.
 - [Bootstrap and testing](bootstrap.md) explains how to rebuild and verify
   the native compiler, including the independent Jihoo starting point.
+- [Release notes](releases.md) summarize changes since 0.4.0.
 
 ## Programs to read
 

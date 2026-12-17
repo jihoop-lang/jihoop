@@ -1,4 +1,4 @@
-# jihoop 0.4.0
+# jihoop 0.4.1
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -15,7 +15,11 @@ An ordinary build works offline with a shell, gzip and standard Linux
 utilities. The Linux compiler and its native output run without a C
 toolchain, libc or LLVM.
 
-Version 0.4.0 adds [projects and packages](#projects-and-packages), including
+Version 0.4.1 fixes pipeline type inference, shows the offending line on
+errors and adds `jihoop check --lib` for ordinary libraries. See the
+[release notes](docs/releases.md).
+
+Version 0.4.0 added [projects and packages](#projects-and-packages), including
 local dependencies, pinned Git revisions and offline builds. Source files
 now use **`.jhp`**. Existing `.jp` dependencies still work.
 
@@ -69,8 +73,8 @@ wasmtime --dir . bin/jihoop.wasm doc language
 ```
 
 The [Node.js runner](docs/targets.md#webassembly) also works in a checkout.
-The [0.4.0 GitHub release](https://github.com/jihoop-lang/jihoop/releases/tag/v0.4.0)
-contains compiler-only downloads for users who supply their own files.
+The [compiler-only archives](docs/bootstrap.md#reproducing-the-release)
+are for users who supply their own files.
 
 ## Try it
 
@@ -134,6 +138,7 @@ or start an application.
 
 ```sh
 out/jihoop run --offline examples/packages/src/main.jhp
+out/jihoop check --lib examples/packages/arithmetic/double.jhp
 export PATH="$PWD/out:$PATH"
 jihoop init hello
 cd hello

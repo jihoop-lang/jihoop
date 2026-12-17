@@ -132,7 +132,7 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field) -> *Value
             if last == null { first = arg } else { last.next = arg }
             last = arg
             p = p.next
-            if p != null { expect(c, ",") }
+            separator(c, ")")
         }
         expect(c, ")")
     } else if spelled(c.tok, "(") && !new_line(c) {
@@ -232,6 +232,66 @@ fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     }
     report(t, "expected a value, found type ", t.text)
     return null
+}
+
+// Find the end of a context-sensitive operand without lowering it. In a
+// conditional the test can itself start with a block, if or match.
+fn operand_end(start: *Token, depth: i64) -> *Token {
+    if depth > 128 { error(start, "expression nesting too deep") }
+    var t = start
+    while spelled(t, "comptime") { t = t.next }
+    if t.close != null { return t.close }
+    if t.kind != TK_NAME { return t }
+    if !spelled(t, "if") && !spelled(t, "match") {
+        if spelled(t.next, "(") && t.next.close != null { return t.next.close }
+        return t
+    }
+    var next = t.next
+    var operand = true
+    while next.kind != TK_EOF {
+        if spelled(next, "{") && !operand {
+            if next.close == null { return next }
+            let end = next.close
+            if spelled(t, "if") && spelled(end.next, "else") {
+                return operand_end(end.next.next, depth + 1)
+            }
+            return end
+        }
+        if spelled(next, "}") || spelled(next, ";") { return next }
+        let last = operand_end(next, depth + 1)
+        if last.kind == TK_EOF { return last }
+        operand = operator(last) != 0 || spelled(last, "!") || spelled(last, "~")
+        next = last.next
+    }
+    return next
+}
+
+// In x |> f(y), contextual typing of x comes from f's first ordinary
+// parameter, exactly as in f(x, y). The result context belongs to the
+// entire pipeline. Looking ahead must not evaluate x or any argument.
+fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
+    let end = operand_end(c.tok, 0)
+    let pipe = end.next
+    if pipe != null && spelled(pipe, "|>") && pipe.src == end.src && pipe.line == end.line {
+        let name = pipe.next
+        if name.kind != TK_NAME { return null }
+        let f = function_named(c, name)
+        if f == null || f.args == null { return null }
+        if f.formal == null { return f.args.ty }
+        let open = name.next
+        if !spelled(open, "(") || name.line != open.line || name.src != open.src { return null }
+        let saved = c.tok
+        let prev = c.prev
+        c.tok = open.next
+        var hint: *Ty = null
+        if explicit_type(c) {
+            hint = substitute(c, f.args.ty, f.formal, concrete_type(c))
+        }
+        c.tok = saved
+        c.prev = prev
+        return hint
+    }
+    return wanted
 }
 
 fn typed_expr(c: *Compiler, wanted: *Ty) -> *Value {
@@ -368,6 +428,9 @@ fn logical(c: *Compiler, op: *Token, k: i64, left: *Value, prec: i64) -> *Value 
 fn expr(c: *Compiler, minimum: i64) -> *Value {
     c.depth = c.depth + 1
     if c.depth > 128 { error(c.tok, "expression nesting too deep") }
+    if minimum == 1 && (c.tok.kind == TK_NAME || c.tok.close != null) {
+        c.expected = operand_hint(c, c.expected)
+    }
     var left = unary(c)
     while !new_line(c) {
         if minimum <= 10 && eat(c, "as") {

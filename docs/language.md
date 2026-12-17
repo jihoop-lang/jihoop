@@ -110,6 +110,9 @@ call, indexing, field access
 Binary operators associate to the left. Operands and arguments are
 evaluated from left to right. `&&` and `||` short-circuit. A pipeline
 `x |> f(y) |> g` calls `g(f(x, y))` and evaluates `x` once.
+The first parameter of `f` provides the expected type of `x`, just as
+in an ordinary call. A result annotation on the entire pipeline cannot
+change the inferred type of `x`.
 
 ## Records and memory
 

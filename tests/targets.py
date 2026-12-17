@@ -86,6 +86,7 @@ def matrix(tmp, opts):
             invoke(*runner(host), work / "stage1", "build", "compiler/main.jhp", "-o", second)
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
+        invoke(*command, "check", "--lib", "--offline", "examples/packages/arithmetic/double.jhp")
         docs.check_reader(command, invoke)
         with tempfile.TemporaryDirectory(dir=tmp) as folder:
             packages.cross(Path(os.path.relpath(folder)), command, invoke, host, runner(host), COMPILER)

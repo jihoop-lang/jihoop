@@ -106,6 +106,7 @@ CASES = [
     ("tests/callback.jhp", [], 42, ""),
     ("tests/generic.jhp", [], 42, ""),
     ("tests/pipeline.jhp", [], 42, ""),
+    ("tests/pipe_types.jhp", [], 42, ""),
     ("tests/forward.jhp", [], 42, ""),
     ("tests/loops.jhp", [], 42, ""),
     ("tests/integers.jhp", [], 42, ""),
@@ -280,6 +281,30 @@ def source_paths(tmp):
     invoke(COMPILER, "run", source, status=42)
 
 
+def check_libraries(tmp):
+    for src in ["lib/option.jhp", "examples/packages/arithmetic/double.jhp"]:
+        invoke(COMPILER, "check", "--lib", "--offline", src)
+        invoke(COMPILER, "check", src, status=1, error="missing main function")
+    src = tmp / "standalone.jhp"
+    src.write_text("fn main(x: bool) {}")
+    invoke(COMPILER, "check", "--lib", src, status=1, error="main takes")
+    src.write_bytes(b"fn f() -> i64 {\r\n\ttrue\r\n}\r\n")
+    invoke(COMPILER, "check", "--lib", src, status=1,
+           error=":2:2: error: expected i64, found bool\n  | \ttrue\n  | \t^\n")
+    src.write_text("const X = 10 / (2 - 2)")
+    invoke(COMPILER, "check", "--lib", src, status=1,
+           error=":1:14: error: division by zero in comptime\n  | const X = 10 / (2 - 2)\n  |              ^")
+    src.write_text("fn f() { " + " " * 256 + "missing" + " " * 256 + "}")
+    msg = invoke(COMPILER, "check", "--lib", src, status=1, error="unknown name missing").stderr
+    assert len(msg) < 512 and b"  | ..." in msg and msg.endswith(b"^\n")
+    for cmd in ["build", "run", "emit-core"]:
+        invoke(COMPILER, cmd, "--lib", src, status=2, error="usage:")
+    invoke(COMPILER, "check", "--lib", "--lib", src, status=2, error="usage:")
+    src.write_text("type V = Pair(i64, i64)\nfn main() -> i64 { match Pair(20\n22,) { Pair(x\ny,) => x+y } }")
+    invoke(COMPILER, "run", src, status=42)
+    print("Library checks, source excerpts, error locations and constructor separators passed")
+
+
 def documentation(tmp):
     fence = chr(96) * 3
     def snippets(path):
@@ -376,6 +401,7 @@ if __name__ == "__main__":
         positive(root)
         tokens(root)
         source_paths(root)
+        check_libraries(root)
         docs.run(root, COMPILER, invoke)
         packages.run(root, COMPILER, invoke)
         documentation(root)

@@ -1,6 +1,6 @@
 # Projects and packages
 
-Use [jihoop 0.4.0](../README.md#get-the-compiler) on Linux. A single
+Use [jihoop](../README.md#get-the-compiler) on Linux. A single
 source file can still be compiled without a project or any libraries.
 
 ## Standard library
@@ -89,6 +89,7 @@ From the `hello` directory, create a library and give it a local alias.
 ```sh
 mkdir arithmetic
 echo 'fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
+jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
 
