@@ -44,6 +44,39 @@ ARMv8-A를 대상으로 세그먼트를 64 KiB에 맞추고 첫 여덟 워드를
 `-O3`에서 [AArch64 레지스터 할당기](optimization.md#aarch64-코드-생성)는 수명이
 짧은 값을 X13부터 X16에, 오래 유지하는 값을 보존 레지스터나 프레임에 둡니다.
 
+## 리눅스 프로세스 진입점
+
+ELF 진입 주소는 `_start`를 가리킵니다. 기본적으로 컴파일러가
+[libjihoop의 시작 코드](../../lib/libjihoop/crt.jhp)를 소스 형태로 연결합니다.
+이 코드는 `main`이 요청한 인자를 전달하고 반환된 `i64` 값으로 종료합니다.
+반환값이 없으면 종료 상태는 0입니다. 컴파일러만 설치해도 이 작은 런타임이
+포함됩니다. libc나 별도의 링커는 필요 없습니다.
+
+`fn _start()` 또는 `fn _start(stack: *i64)`를 정의하면 그 함수에서 실행을
+시작합니다. 이때 `main`을 생략해도 되고 다른 함수처럼 직접 호출해도 됩니다.
+`stack`은 컴파일러가 지역 변수 공간을 확보하기 전의 리눅스 초기 스택을
+가리킵니다. `stack[0]`에서 `argc`를 읽고 `(stack + 1) as **u8`로 `argv`를
+얻습니다. 프로그램 이름과 인자 뒤에는 `argv[argc] == null`인 자리가 있고
+그 뒤로 환경 변수 포인터가 이어집니다.
+
+```text
+include "@std/libjihoop.jhp"
+
+fn _start(stack: *i64) {
+    let argv = (stack + 1) as **u8
+    if stack[0] > 1 { println(argv[1]) }
+    exit(0)
+}
+```
+
+`_start`는 커널에서만 진입할 수 있으며 복귀 주소와 반환값이 없습니다.
+`exit(status)`로 프로세스를 종료하세요. `return`을 실행하거나 함수 끝에
+도달하면 트랩이 발생합니다. [네이티브 예제](../../examples/native/start.jhp)는
+[인라인 어셈블리](language.md#인라인-어셈블리)도 사용합니다.
+`out/jihoop run examples/native/start.jhp -- answer`를 실행하면
+`answer = 42`가 출력됩니다. wasm32에서는 `main`을 정의하면 WASI 백엔드가
+`_start`를 만들어 내보냅니다.
+
 ## WebAssembly
 
 [모듈 작성기](../../compiler/wasm/module.jhp)는 `memory`와 `_start`를 내보냅니다.

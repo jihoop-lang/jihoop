@@ -45,6 +45,38 @@ At `-O3`, [AArch64 register allocation](optimization.md#aarch64-code-generation)
 keeps short-lived values in X13 through X16 and longer-lived values in
 preserved registers or the frame.
 
+## Linux process entry
+
+The ELF entry address points to `_start`. By default the compiler links
+[libjihoop's startup code](../lib/libjihoop/crt.jhp) from source. It
+passes the arguments requested by `main` and exits with its `i64` result
+or zero for a function without a result. A compiler-only installation
+includes this small runtime. Neither libc nor a separate linker is required.
+
+Defining `fn _start()` or `fn _start(stack: *i64)` selects your own entry.
+You can omit `main` or call it like any other function. The stack argument
+points at the original Linux stack, before the compiler reserves local
+storage. Read `argc` from `stack[0]` and obtain `argv` with
+`(stack + 1) as **u8`. After the program name and arguments comes
+`argv[argc] == null`, followed by the environment pointers.
+
+```text
+include "@std/libjihoop.jhp"
+
+fn _start(stack: *i64) {
+    let argv = (stack + 1) as **u8
+    if stack[0] > 1 { println(argv[1]) }
+    exit(0)
+}
+```
+
+Only the kernel can enter `_start`. It has no return address or result.
+Use `exit(status)` to terminate. Returning or reaching the end traps.
+The [native example](../examples/native/start.jhp) also uses
+[inline assembly](language.md#inline-assembly). Running
+`out/jihoop run examples/native/start.jhp -- answer` prints `answer = 42`.
+On wasm32, define `main` and let the WASI backend supply the exported `_start`.
+
 ## WebAssembly
 
 [The module writer](../compiler/wasm/module.jhp) emits `memory` and

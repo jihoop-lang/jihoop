@@ -9,6 +9,7 @@ import signal
 import subprocess
 import tempfile
 
+import assembly
 import docs
 import optimizer
 import packages
@@ -48,6 +49,8 @@ def verify(target, path):
 def execute(tmp, target, opts, programs):
     program = tmp / f"program-{target}"
     engine = runner(target)
+    if target != "wasm32":
+        assembly.native(tmp, COMPILER, invoke, verify_image, target, engine, opts)
     large = tmp / "large.jhp"
     large.write_text("fn main(argc: i64) -> i64 {\nvar x = 42\nif argc == 1 {\n"
                      + "x += 1\n" * 2400 + "x -= 2400\n}\nx\n}")
@@ -99,10 +102,15 @@ def traps(tmp, target):
 
 def matrix(tmp, opts):
     images = {}
+    starts = {}
     for target in TARGETS:
         dest = tmp / f"jihoop-{target}"
         invoke(COMPILER, "build", *opts, "--target", target, "compiler/main.jhp", "-o", dest)
         images[target] = verify(target, dest)
+        if target != "wasm32":
+            dest = tmp / f"start-{target}"
+            invoke(COMPILER, "build", *opts, "--target", target, "examples/native/start.jhp", "-o", dest)
+            starts[target] = verify(target, dest)
     # Cross-compile the SIMD code paths even on machines that cannot
     # execute these instructions. Compare the generated ELF bytes only.
     vector_images = {}
@@ -122,6 +130,14 @@ def matrix(tmp, opts):
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
         invoke(*command, "check", "--lib", "--offline", "examples/packages/arithmetic/double.jhp")
+        invoke(*command, "check", "--lib", "--offline", "lib/libjihoop.jhp")
+        invoke(*command, "check", "--lib", "--offline", "lib/libjihoop/crt.jhp")
+        for target, expected in starts.items():
+            invoke(*command, "check", "--target", target, "--lib", "--offline", "lib/libjihoop/linux.jhp")
+            dest = tmp / f"entry-{host}-{target}"
+            invoke(*command, "build", *opts, "--target", target, "examples/native/start.jhp", "-o", dest,
+                   env={"PATH": "", "JIHOOP_LIB": "lib"})
+            assert verify(target, dest) == expected, (host, target)
         # Exercise specialization and compile-time record access on each
         # host as well as running the cross-compiled results on each target.
         for source in ("multi", "record_eval", "pipe_types", "constructor_hints"):

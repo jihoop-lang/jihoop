@@ -2,7 +2,7 @@
 
 Use x86-64 or AArch64 Linux for native development. Run all commands below
 from the repository root. The driver uses a POSIX shell, common Linux
-utilities, gzip and SHA-256. Tests use Python 3 with its standard library.
+utilities including awk, gzip and SHA-256. Tests use Python 3 with its standard library.
 
 ## Offline build
 
@@ -15,8 +15,12 @@ out/jihoop run examples/hello.jhp -- world
 
 [dev](../dev) runs the [first build](../bootstrap/stage1) in a private
 temporary directory. The script verifies [the checksums](../bootstrap/SHA256SUMS),
-decompresses the bundled host compiler and uses it to compile
-[main.jhp](../compiler/main.jhp). The driver publishes the result at
+decompresses the bundled host compiler and builds a temporary compiler.
+The 0.6.0 seed predates inline assembly and raw strings. The
+[bootstrap adapter](../bootstrap/bridge) quotes the multiline strings
+and supplies the seed's system calls in a private source copy. The
+temporary compiler builds [main.jhp](../compiler/main.jhp) directly
+from the checkout using libjihoop. The driver publishes that build at
 `out/jihoop`. This path needs only the contents of this repository.
 
 ## Reproducing the compiler
@@ -32,7 +36,8 @@ All three builds compile the same `.jhp` sources for the host.
 | Stage | Built by | Output after a passing comparison |
 | --- | --- | --- |
 | 0 | Bundled seed, verified and unpacked locally | Temporary file |
-| 1 | Stage 0 | `out/stage1` |
+| Bridge | Stage 0 with adapted sources | Temporary file |
+| 1 | Bridge | `out/stage1` |
 | 2 | Stage 1 | `out/jihoop` |
 | 3 | Stage 2 | `out/stage3` |
 

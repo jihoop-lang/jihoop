@@ -28,9 +28,10 @@ each source once, using file identity where available, and reports cycles.
 All included declarations share one namespace. The original
 filename, line and byte column stay attached to the tokens.
 
-The entry point can take no arguments, `argc: i64`, or `argc: i64, argv: **u8`.
+The `main` function can take no arguments, `argc: i64`, or `argc: i64, argv: **u8`.
 The argument count includes the program name. A returned `i64` becomes
 the exit status. A `main` without a result type exits with zero.
+Linux programs can also [define their own `_start`](targets.md#linux-process-entry).
 
 ## Names, values and expressions
 
@@ -142,18 +143,66 @@ advances by `n` elements.
 
 A string literal is a zero-terminated `*u8`. Treat its bytes as read-only. Source
 text may contain UTF-8 inside strings. Escapes include `\n`, `\r`, `\t`,
-`\0`, `\\`, `\"`, `\'` and `\xNN`. The helpers in [io.jhp](../lib/io.jhp)
-stop at the first zero byte.
+`\0`, `\\`, `\"`, `\'` and `\xNN`. A pair of backticks delimits a raw string
+that preserves newlines and backslashes. The next backtick ends it.
+The helpers in [io.jhp](../lib/io.jhp) stop at the first zero byte.
 
 **Pointers are unchecked.** A program must keep pointees alive, respect
 alignment and bounds, and only write through pointers to writable storage.
 A local's address expires when the function returns. The compiler uses
 [arena.jhp](../lib/arena.jhp) for longer-lived data. `arena()` creates an
 arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
-mapping in the arena. On Linux, the low-level `syscall` builtin accepts a
-target-specific syscall number and up to six integer or pointer arguments.
-On wasm32 the library uses WASI imports. Pointers use 8 bytes on both
-Linux targets and 4 bytes on wasm32.
+mapping in the arena. Pointers use 8 bytes on both Linux targets and
+4 bytes on wasm32.
+
+## Inline assembly
+
+A native `asm` expression names its input registers, gives a sequence of
+instructions and optionally selects one result register. This x86-64
+function doubles its argument.
+
+```text
+fn twice(n: i64) -> i64 {
+    asm {
+        in rax = n
+        add rax, rax
+        out rax
+    }
+}
+```
+
+The [AArch64 version](../examples/native/double.aarch64.jhp) uses
+`in x1 = n`, `add x0, x1, x1` and `out x0`. Use a target-specific
+[include](targets.md) when building for both architectures.
+
+- Each `in` takes an `i64`, `u8`, `bool` or pointer expression. The compiler
+  evaluates and copies inputs once from left to right before loading the
+  registers together. Each register can have one input.
+- Separate instructions with newlines or semicolons. Explicit register
+  reads require a preceding input or write. Use a final `out` for an
+  `i64` result. Omitting it gives the block no value.
+- The compiler treats every block as having side effects, including
+  possible memory writes. The caller is responsible for addresses and
+  the operating system's register conventions. Labels, jumps, function
+  calls and stack manipulation are unavailable.
+
+| Target | Registers | Instructions |
+| --- | --- | --- |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause syscall ud2` |
+| AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str nop yield svc brk` |
+
+Operands are 64 bits. Use `mov rax, [rdi]` or `ldr x0, [x1]` for a load,
+and `mov [rdi], rax` or `str x0, [x1]` for a store. An immediate shift
+count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
+`syscall` overwrites `rcx` and `r11`. The block must define them again
+before reading them. Inline assembly is unavailable in `comptime` and
+on wasm32.
+
+`include "@std/libjihoop.jhp"` provides I/O and allocation on all targets.
+The [Linux wrappers](../lib/libjihoop/linux.jhp) use the target's
+[assembly routine](../lib/libjihoop/crt.jhp). Existing Linux calls to
+`syscall(number, ...)` use the same routine, accepting up to six integer
+or pointer arguments and filling missing words with zero. Wasm uses WASI.
 
 ## Sum types and patterns
 

@@ -1,5 +1,31 @@
 # Release notes
 
+## 0.7.0
+
+- Linux programs get a default `_start` from [libjihoop](../lib/README.md).
+  It calls `main` and passes the result to `exit`. To take control of
+  process startup, define [your own `_start`](targets.md#linux-process-entry)
+  and call `exit(status)`. Returning from `_start` traps. WebAssembly
+  programs continue to use `main` and WASI.
+- [Inline assembly](language.md#inline-assembly) supports explicit register
+  inputs, a small instruction set and an optional output on x86-64 and
+  AArch64. The [native example](../examples/native/start.jhp) reads the
+  initial stack and runs an `asm` block on either architecture. The existing
+  `syscall(number, ...)` syntax now uses libjihoop. Backticks delimit raw
+  strings that can span lines.
+- **Migration.** Rename identifiers called `asm` and any ordinary function
+  named `_start`. Update the 72 former top-level math includes to their
+  [subject paths](math.md). For instance, `@std/group.jhp` moved to
+  `@std/math/algebra/group.jhp`.
+- The cubical checker rechecks elaborated proofs. The library now covers
+  [schemes and morphisms](geometry.md) and [derived affines](derived.md).
+  The [English and Korean manuals](https://jihoop-lang.github.io/jihoop/docs/)
+  include runnable examples.
+- The [benchmarks](benchmarks.md) compare 17 workloads with GCC and
+  report compiler times, process startup and Linux calls at both
+  optimization levels. The [raw samples](../bench/results/0.7.0/) include
+  checksums for the measured binaries.
+
 ## 0.6.0
 
 - `-O3` follows branches after constant folding and removes unreachable

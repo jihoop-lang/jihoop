@@ -1,0 +1,133 @@
+// An asm block is one effectful Core instruction. Only its input
+// expressions are jihoop code. Snapshot them before loading any register.
+const MAX_ASM_INPUTS: i64 = 13
+
+struct Assembly {
+    inputs: *i64
+    names: **Token
+    first: *Token
+    output: i64
+    code: *Buffer
+    defined: i64
+}
+
+fn asm_register(c: *Compiler) -> i64 {
+    let t = take(c)
+    if t.kind != TK_NAME { error(t, "expected an asm register") }
+    if c.target == X86_64 {
+        if spelled(t, "rax") { return RAX }
+        if spelled(t, "rcx") { return RCX }
+        if spelled(t, "rdx") { return RDX }
+        if spelled(t, "rsi") { return RSI }
+        if spelled(t, "rdi") { return RDI }
+        if spelled(t, "r8") { return R8 }
+        if spelled(t, "r9") { return R9 }
+        if spelled(t, "r10") { return R10 }
+        if spelled(t, "r11") { return R11 }
+        report(t, "invalid x86_64 asm register: ", t.text)
+    }
+    // Keep clear of the allocator's X13..X16 and frame scratch X17.
+    if t.text[0] == 'x' {
+        if t.size == 2 && digit(t.text[1] as i64) < 10 { return digit(t.text[1] as i64) }
+        if t.size == 3 && t.text[1] == '1' && digit(t.text[2] as i64) < 3 {
+            return 10 + digit(t.text[2] as i64)
+        }
+    }
+    report(t, "invalid aarch64 asm register: ", t.text)
+    return 0
+}
+
+fn asm_read(c: *Compiler, a: *Assembly) -> i64 {
+    let reg = asm_register(c)
+    if (a.defined & (1 << reg)) == 0 { report(c.prev, "undefined asm register: ", c.prev.text) }
+    return reg
+}
+
+fn asm_separator(c: *Compiler) {
+    if eat(c, ";") || spelled(c.tok, "}") || new_line(c) { return }
+    error(c.tok, "expected newline, semicolon or closing brace in asm")
+}
+
+fn inline_assembly(c: *Compiler, site: *Token) -> *Value {
+    if c.target == WASM32 { error(site, "asm is unavailable on wasm32") }
+    expect(c, "{")
+    let a = alloc(c.mem, size_of(Assembly)) as *Assembly
+    a.inputs = alloc(c.mem, MAX_ASM_INPUTS * 8) as *i64
+    a.names = alloc(c.mem, MAX_ASM_INPUTS * size_of(*Token)) as **Token
+    a.output = -1
+    a.code = buffer(c.mem)
+    var args: *Arg = null
+    var link = &args
+    var count = 0
+    while eat(c, "in") {
+        let reg = asm_register(c)
+        if (a.defined & (1 << reg)) != 0 { report(c.prev, "duplicate asm input: ", c.prev.text) }
+        a.defined = a.defined | (1 << reg)
+        a.names[count] = c.prev
+        a.inputs[count] = reg
+        expect(c, "=")
+        let t = c.tok
+        let arg = argument(c, t, typed_expr(c, null))
+        let ty = arg.v.ty
+        if !numeric(ty) && ty != c.bool_ty && ty.kind != TY_PTR {
+            error(t, "asm input must be an integer, boolean or pointer")
+        }
+        *link = arg
+        link = &arg.next
+        count += 1
+        asm_separator(c)
+    }
+    a.first = c.tok
+    while !spelled(c.tok, "}") && !spelled(c.tok, "out") {
+        let op = take(c)
+        if spelled(op, "in") { error(op, "asm inputs must precede instructions") }
+        if c.target == X86_64 { x86_asm_instruction(c, a, op) }
+        else { arm_asm_instruction(c, a, op) }
+        asm_separator(c)
+    }
+    if a.code.len == 0 { error(site, "asm requires an instruction") }
+    var ty = c.unit
+    if eat(c, "out") {
+        a.output = asm_read(c, a)
+        ty = c.int_ty
+        eat(c, ";")
+        if !spelled(c.tok, "}") { error(c.tok, "asm accepts one final out register") }
+    }
+    expect(c, "}")
+    let base = slots(c, count)
+    var pos = base
+    while args != null {
+        copy_slots(c, pos, args.v.pos, 1)
+        pos += 1
+        args = args.next
+    }
+    let dst = slots(c, words(ty))
+    let i = emit(c, OP_ASM, dst, base, count)
+    i.assembly = a
+    i.token = site
+    return value(c, ty, dst)
+}
+
+fn dump_assembly(i: *Ins) {
+    let open = i.token.next
+    var n = 0
+    print(" {")
+    while n < i.y {
+        print(" in ")
+        print(i.assembly.names[n].text)
+        print(" = %")
+        print_int(i.x + n)
+        print(";")
+        n += 1
+    }
+    var t = i.assembly.first
+    var space = true
+    while t != open.close {
+        if space && !spelled(t, ",") && !spelled(t, ";") && !spelled(t, "]") { print(" ") }
+        print(t.text)
+        space = !spelled(t, "[") && !spelled(t, "#") && !spelled(t, "-")
+        if t.line != t.next.line && t.next != open.close && !spelled(t, ";") { print(";") }
+        t = t.next
+    }
+    print(" }")
+}

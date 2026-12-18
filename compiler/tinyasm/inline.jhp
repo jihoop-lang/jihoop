@@ -1,0 +1,156 @@
+// The inline assembler accepts straight-line integer instructions. It uses
+// the same encoders as ordinary code and never invokes a host assembler.
+fn asm_immediate(c: *Compiler) -> i64 {
+    if c.target == AARCH64 { eat(c, "#") }
+    let negative = eat(c, "-")
+    let t = take(c)
+    if t.kind != TK_NUM { error(t, "expected an integer literal in asm") }
+    if negative { return -t.number }
+    if t.number < 0 { error(t, "integer does not fit i64") }
+    return t.number
+}
+
+fn asm_unsigned(c: *Compiler, max: i64) -> i64 {
+    let n = asm_immediate(c)
+    if n < 0 || n > max { error(c.prev, "asm immediate out of range") }
+    return n
+}
+
+fn asm_alu(op: *Token, arm: bool) -> i64 {
+    if spelled(op, "add") { return OP_ADD }
+    if spelled(op, "sub") { return OP_SUB }
+    if spelled(op, "and") { return OP_AND }
+    if arm {
+        if spelled(op, "orr") { return OP_OR }
+        if spelled(op, "eor") { return OP_XOR }
+        if spelled(op, "mul") { return OP_MUL }
+        if spelled(op, "lsl") { return OP_SHL }
+        if spelled(op, "asr") { return OP_SHR }
+        report(op, "unsupported aarch64 asm instruction: ", op.text)
+    } else {
+        if spelled(op, "or") { return OP_OR }
+        if spelled(op, "xor") { return OP_XOR }
+        if spelled(op, "imul") { return OP_MUL }
+        if spelled(op, "shl") { return OP_SHL }
+        if spelled(op, "sar") { return OP_SHR }
+        report(op, "unsupported x86_64 asm instruction: ", op.text)
+    }
+    return 0
+}
+
+fn x86_asm_mov(c: *Compiler, a: *Assembly) {
+    let b = a.code
+    if eat(c, "[") {
+        let addr = asm_read(c, a)
+        expect(c, "]")
+        expect(c, ",")
+        mem_op(b, 0x89, asm_read(c, a), addr, 0)
+        return
+    }
+    let dst = asm_register(c)
+    expect(c, ",")
+    if eat(c, "[") {
+        let addr = asm_read(c, a)
+        expect(c, "]")
+        mem_op(b, 0x8b, dst, addr, 0)
+    } else if c.tok.kind == TK_NAME {
+        reg_op(b, 0x89, asm_read(c, a), dst)
+    } else { mov_imm(b, dst, asm_immediate(c)) }
+    a.defined = a.defined | (1 << dst)
+}
+
+fn x86_asm_instruction(c: *Compiler, a: *Assembly, op: *Token) {
+    let b = a.code
+    if spelled(op, "nop") { push(b, 0x90) }
+    else if spelled(op, "pause") { le(b, 0x90f3, 2) }
+    else if spelled(op, "ud2") { le(b, 0x0b0f, 2) }
+    else if spelled(op, "syscall") {
+        le(b, 0x050f, 2)
+        // SYSCALL overwrites RCX and R11 with the return IP and flags.
+        a.defined = (a.defined | (1 << RAX)) & (-1 ^ ((1 << RCX) | (1 << R11)))
+    } else if spelled(op, "mov") {
+        x86_asm_mov(c, a)
+    } else if spelled(op, "neg") || spelled(op, "not") {
+        var code = 2
+        if spelled(op, "neg") { code = 3 }
+        reg_op(b, 0xf7, code, asm_read(c, a))
+    } else {
+        let k = asm_alu(op, false)
+        let dst = asm_register(c)
+        let name = c.prev
+        expect(c, ",")
+        // xor rax, rax is a definition, even without an input.
+        if k == OP_XOR && spelled(c.tok, name.text) {
+            take(c)
+            reg_op(b, 0x31, dst, dst)
+            a.defined = a.defined | (1 << dst)
+            return
+        }
+        if (a.defined & (1 << dst)) == 0 { report(name, "undefined asm register: ", name.text) }
+        if k == OP_SHL || k == OP_SHR {
+            var code = 4
+            if k == OP_SHR { code = 7 }
+            reg_op(b, 0xc1, code, dst)
+            push(b, asm_unsigned(c, 63))
+        } else if k == OP_MUL {
+            reg_op(b, 0x0faf, dst, asm_read(c, a))
+        } else if c.tok.kind == TK_NAME {
+            reg_op(b, 1 + x_math_code(k) * 8, asm_read(c, a), dst)
+        } else {
+            let n = asm_immediate(c)
+            if !fits_i32(n) { error(c.prev, "asm immediate out of range") }
+            immediate_op(b, x_math_code(k), dst, n)
+        }
+    }
+}
+
+fn arm_asm_instruction(c: *Compiler, a: *Assembly, op: *Token) {
+    let b = a.code
+    if spelled(op, "nop") { arm_word(b, 0xd503201f); return }
+    if spelled(op, "yield") { arm_word(b, 0xd503203f); return }
+    if spelled(op, "brk") { arm_word(b, 0xd4200000 | (asm_unsigned(c, 65535) << 5)); return }
+    if spelled(op, "svc") {
+        arm_word(b, 0xd4000001 | (asm_unsigned(c, 65535) << 5))
+        a.defined = a.defined | 1
+        return
+    }
+    if spelled(op, "str") {
+        let src = asm_read(c, a)
+        expect(c, ",")
+        expect(c, "[")
+        arm_mem(b, false, 8, src, asm_read(c, a), 0)
+        expect(c, "]")
+        return
+    }
+    var k = 0
+    if !spelled(op, "mov") && !spelled(op, "ldr") && !spelled(op, "neg") && !spelled(op, "mvn") {
+        k = asm_alu(op, true)
+    }
+    let dst = asm_register(c)
+    expect(c, ",")
+    if spelled(op, "mov") {
+        if c.tok.kind == TK_NAME { arm_rrr(b, 0xaa000000, dst, 31, asm_read(c, a)) }
+        else { arm_imm(b, dst, asm_immediate(c)) }
+    } else if spelled(op, "ldr") {
+        expect(c, "[")
+        arm_mem(b, true, 8, dst, asm_read(c, a), 0)
+        expect(c, "]")
+    } else if spelled(op, "neg") {
+        arm_rrr(b, 0xcb000000, dst, 31, asm_read(c, a))
+    } else if spelled(op, "mvn") {
+        arm_rrr(b, 0xaa200000, dst, 31, asm_read(c, a))
+    } else {
+        let x = asm_read(c, a)
+        expect(c, ",")
+        if c.tok.kind == TK_NAME {
+            arm_arithmetic(b, k, dst, x, asm_read(c, a))
+        } else if k == OP_ADD || k == OP_SUB {
+            var code = 0x91000000
+            if k == OP_SUB { code = 0xd1000000 }
+            arm_word(b, code | (asm_unsigned(c, 4095) << 10) | (x << 5) | dst)
+        } else if k == OP_SHL || k == OP_SHR {
+            arm_shift(b, dst, x, k == OP_SHL, asm_unsigned(c, 63))
+        } else { error(c.tok, "expected an asm register") }
+    }
+    a.defined = a.defined | (1 << dst)
+}

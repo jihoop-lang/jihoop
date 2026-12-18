@@ -17,7 +17,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check --lib lib/option.jhp` | Check a library without requiring a `main` function. |
 | `out/jihoop check lib/math/foundations/univalence.jhp` | Check a cubical library without a runtime entry point. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
-| `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from `main`. |
+| `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
 | `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
@@ -38,7 +38,7 @@ failures with status 1 and usage errors with status 2. A successful
 
 `check --lib` accepts a standalone library or the entry in a project.
 It checks ordinary function bodies, constants and proofs. A declared
-`main` still needs a valid signature. Template bodies are checked when
+entry point still needs a valid signature. Template bodies are checked when
 instantiated. Plain `check` continues to accept proof libraries without
 `main`. The flag is exclusive to `check`.
 
@@ -250,7 +250,16 @@ it between functions.
 The [encoder](../compiler/tinyasm/encoder.jhp) emits the integer subset
 of tinyasm. The [assembler](../compiler/tinyasm/assembler.jhp) patches
 relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jhp)
-combines startup, text and constant data in memory.
+combines text and constant data in memory.
+
+[Entry selection](../compiler/entry.jhp) prefers a user-defined Linux
+`_start`. Otherwise it adds [libjihoop's startup function](../lib/libjihoop/crt.jhp)
+for the signature of `main`. The ordinary parser, type checker and optimizer
+process this source alongside the application. [Inline assembly](../compiler/asm.jhp)
+becomes one effectful Core instruction with a range of input slots and an
+optional result. The [instruction encoder](../compiler/tinyasm/inline.jhp)
+checks register operands and emits target bytes. The backend places the
+inputs in their registers and copies out the selected result.
 
 [arm.jhp](../compiler/arm.jhp) shares the ELF writer and supplies the
 AArch64 backend. [The Wasm emitter](../compiler/wasm/) consumes the
@@ -291,8 +300,9 @@ brackets identifies a specialization and consumes no argument slots.
   use a caller-supplied destination passed in R10. This is an internal ABI.
 - The output is a fixed-address ELF64 executable at `0x400000`. It has a
   read-only segment for headers and literals, a read-execute segment for
-  code and a non-executable stack declaration. Startup calls `main` and
-  exits via a Linux syscall.
+  code and a non-executable stack declaration. [`_start`](targets.md#linux-process-entry)
+  begins the executable segment. It receives the initial stack pointer
+  on request and has no caller to return to.
 - There is no external object input, dynamic linker or dependency on a
   Jihoo runtime.
 

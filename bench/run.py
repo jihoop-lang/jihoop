@@ -55,7 +55,10 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default=os.getenv("CC", "gcc"))
     parser.add_argument("--compiler", type=compiler_path, default="out/jihoop")
-    parser.add_argument("--baseline", type=compiler_path, help="compare an earlier native compiler in place of -O0")
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--baseline", type=compiler_path, help="compare an earlier compiler on the current tree")
+    baseline.add_argument("--baseline-root", type=Path, help="use a bootstrapped tree with its own library")
+    parser.add_argument("--pair", choices=["native", "O3"], help="time only the two jihoop revisions, alternating order")
     parser.add_argument("--suite", choices=SUITES, default="kernels")
     parser.add_argument("--cpu", type=int, help="logical CPU in the allowed affinity mask")
     parser.add_argument("--repeats", type=int, default=7)
@@ -68,6 +71,17 @@ def arguments():
         parser.error(f"choose workloads from the {args.suite} suite")
     if args.repeats < 1 or not 1 <= args.seed < 2**31:
         parser.error("use positive repeats and a seed between 1 and 2147483647")
+    args.source = Path(f"bench/{args.suite}.jhp")
+    args.previous_source = args.source
+    if args.baseline_root:
+        args.baseline = args.baseline_root / "out/jihoop"
+        args.previous_source = args.baseline_root / args.source
+        if not args.baseline.is_file() or not args.previous_source.is_file():
+            parser.error("the baseline tree must contain out/jihoop and the selected benchmark")
+        if sha256(args.previous_source) != sha256(args.source):
+            parser.error("the baseline and current benchmark sources differ")
+    if args.pair and not args.baseline:
+        parser.error("--pair requires --baseline or --baseline-root")
     args.cpu = pin_cpu(parser, args.cpu)
     return args
 
@@ -90,14 +104,17 @@ def cpu_model():
 
 
 def compile_variants(args, folder):
-    source = f"bench/{args.suite}.jhp"
+    source = str(args.source)
     variants = {"C": [args.cc, *NATIVE, f"bench/{args.suite}.c"]}
     if args.baseline:
-        variants["previous"] = [str(args.baseline), "build", *NATIVE, source]
+        flags = ["-O3"] if args.pair == "O3" else NATIVE
+        variants["previous"] = [str(args.baseline), "build", *flags, str(args.previous_source)]
     else:
         variants["default"] = [str(args.compiler), "build", source]
-    variants["O3"] = [str(args.compiler), "build", "-O3", source]
-    variants["native"] = [str(args.compiler), "build", *NATIVE, source]
+    if args.pair != "native":
+        variants["O3"] = [str(args.compiler), "build", "-O3", source]
+    if args.pair != "O3":
+        variants["native"] = [str(args.compiler), "build", *NATIVE, source]
     for name, command in variants.items():
         subprocess.run([*command, "-o", folder / name], check=True)
     return variants
@@ -113,25 +130,26 @@ def run_one(binary, workload, iterations, seed):
     return result.stdout, end - start
 
 
-def measure(folder, variants, index, n, args):
-    samples = {variant: [] for variant in variants}
-    names = list(variants)
+def measure(folder, variants, names, index, n, args):
+    samples = {name: [] for name in names}
     # Verify distinct, untimed inputs before warming up on the measured one.
     for count, seed in [(0, 37), (3, args.seed + 1), (17, 12345), (n, args.seed)]:
         expected = None
-        for name in names:
+        for name in variants:
             output, _ = run_one(folder / name, index, count, seed)
             if expected is None:
                 expected = output
             if output != expected:
                 raise ValueError(f"{name} case {index} with {count}, {seed} gave {output!r}, expected {expected!r}")
-    for trial in range(args.repeats):
+    # For paired timings the final correctness check warmed up A, B. Warm up B, A too.
+    for trial in range(-1 if args.pair else 0, args.repeats):
         offset = trial % len(names)
         for name in names[offset:] + names[:offset]:
             output, ns = run_one(folder / name, index, n, args.seed)
             if output != expected:
                 raise ValueError(f"incorrect timed result from {name} for case {index}")
-            samples[name].append(ns)
+            if trial >= 0:
+                samples[name].append(ns)
     times = {name: statistics.median(ns) / 1e6 for name, ns in samples.items()}
     return {"id": index, "n": n, "checksum": int(expected), "samples_ns": samples, "median_ms": times}
 
@@ -164,20 +182,24 @@ def main():
         if args.baseline:
             report["baseline"] = version(args.baseline)
             report["baseline_sha256"] = sha256(args.baseline)
+        if args.pair:
+            report["pair"] = args.pair
+        names = ["previous", args.pair] if args.pair else list(variants)
+        numerator, denominator = ("previous", args.pair) if args.pair else ("C", "native")
         print(f"{model}, CPU {args.cpu}, {report['cc']}, {report['compiler']}", flush=True)
         print(f"{args.repeats} rotated trials, median milliseconds, C and native use -O3 -march=native")
-        headings = "".join(f"{name:>10}" for name in variants)
-        print(f"workload        n{headings}  C/native", flush=True)
+        headings = "".join(f"{name:>10}" for name in names)
+        print(f"workload        n{headings}  {numerator}/{denominator}", flush=True)
         for name, (index, n) in SUITES[args.suite].items():
             if args.only and name not in args.only:
                 continue
             if args.quick:
                 n = 24 if name == "fib" else max(1, n // 64)
-            result = measure(folder, variants, index, n, args)
+            result = measure(folder, variants, names, index, n, args)
             report["results"][name] = result
             times = result["median_ms"]
             row = "".join(f"{ms:10.3f}" for ms in times.values())
-            print(f"{name:<8} {n:8d}{row} {times['C'] / times['native']:8.3f}x", flush=True)
+            print(f"{name:<8} {n:8d}{row} {times[numerator] / times[denominator]:8.3f}x", flush=True)
         if args.json:
             args.json.write_text(json.dumps(report, indent=2) + "\n")
 

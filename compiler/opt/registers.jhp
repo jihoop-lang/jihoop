@@ -24,6 +24,7 @@ struct XCode {
     base: i64
     saved: i64
     frameless: bool
+    startup: bool
 }
 
 fn preserved(reg: i64) -> bool { return reg == RBX || reg >= R12 }
@@ -33,7 +34,7 @@ fn allocatable(reg: i64) -> bool {
 }
 
 fn clobbers(i: *Ins) -> bool {
-    if i.kind == OP_CALL || i.kind == OP_SYS { return true }
+    if i.kind == OP_CALL || i.kind == OP_ASM { return true }
     if i.kind == OP_COPY && i.y > 2 { return true }
     return (i.kind == OP_LOAD || i.kind == OP_STORE) && i.y != 1 && i.y != 8
 }
@@ -90,7 +91,7 @@ fn register_candidate(slot: *Slot) -> bool {
 fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     let s = analyze(a, body)
     x.s = s
-    x.moves = alloc(a, 7 * size_of(Move)) as *Move
+    x.moves = alloc(a, MAX_ASM_INPUTS * size_of(Move)) as *Move
     let hints = alloc(a, body.slots * 8) as *i64
     let ends = alloc(a, 16 * 8) as *i64
     let owners = alloc(a, 16 * 8) as *i64
@@ -100,11 +101,19 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     let next_slot = alloc(a, body.slots * 8) as *i64
     var i = body.first
     var count = 0
+    var calls_function = false
     while i != null {
         if i.kind == OP_CALL {
+            calls_function = true
             var arg = 0
             while arg < i.y && arg < 6 {
                 if s[i.x + arg].end == i.position { hints[i.x + arg] = argument_register(arg) }
+                arg += 1
+            }
+        } else if i.kind == OP_ASM {
+            var arg = 0
+            while arg < i.y {
+                if s[i.x + arg].end == i.position { hints[i.x + arg] = i.assembly.inputs[arg] }
                 arg += 1
             }
         }
@@ -185,7 +194,10 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
         }
         n = n + 1
     }
-    x.frameless = memory == 0 && count == 0 && body.inputs <= 6 && saved == 0 && words(body.func.result) <= 1
+    // No caller needs the preserved registers at process entry.
+    x.startup = body.func.startup
+    if x.startup { saved = 0; x.saved = 0 }
+    x.frameless = memory == 0 && (!calls_function || x.startup) && body.inputs <= 6 && saved == 0 && words(body.func.result) <= 1
     // Callee-saved registers start at -16, below the hidden result word.
     if saved != 0 || words(body.func.result) > 2 { saved += 1 }
     x.base = -align_up((memory + saved) * 8, 16)
@@ -210,14 +222,8 @@ fn saved_registers(x: *XCode, restore: bool) {
 }
 
 fn x_prologue(x: *XCode, f: *Function) {
-    if !x.frameless {
-        let b = x.b
-        push(b, 0x55)
-        reg_op(b, 0x89, RSP, RBP)
-        change_stack(b, x.base)
-        if words(f.result) > 2 { mem_op(b, 0x89, R10, RBP, -8) }
-        saved_registers(x, false)
-    }
+    x_frame_start(x.b, f, x.base, x.frameless)
+    if x.saved != 0 { saved_registers(x, false) }
     x_arguments(x, f.code.inputs)
 }
 
@@ -246,6 +252,7 @@ fn x_write(x: *XCode, pos: i64, reg: i64) {
 }
 
 fn x_return(x: *XCode, i: *Ins) {
+    if x.startup { le(x.b, 0x0b0f, 2); return } // ud2
     if i.y == 1 { x_read(x, RAX, i.x) }
     if !x.frameless { saved_registers(x, true) }
     if i.y > 1 {

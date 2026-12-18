@@ -1,0 +1,87 @@
+// The ELF entry receives the untouched initial stack pointer. Only
+// libjihoop knows how to turn that into a call of the user's main.
+fn main_arity(c: *Compiler, main_fn: *Function) -> i64 {
+    if is_template(main_fn) { error(main_fn.name, "main cannot have comptime parameters") }
+    if main_fn.result != c.unit && main_fn.result != c.int_ty {
+        error(main_fn.name, "main must return i64 or no value")
+    }
+    let args = main_fn.args
+    if args == null { return 0 }
+    if args.ty == c.int_ty {
+        if args.next == null { return 1 }
+        if args.next.ty == pointer(c, pointer(c, c.byte_ty)) && args.next.next == null { return 2 }
+    }
+    error(main_fn.name, "main takes (), (argc: i64) or (argc: i64, argv: **u8)")
+    return 0
+}
+
+// Use the ordinary parser and lowering pipeline. These definitions have
+// no file dependency at install time, and reachability drops unused ones.
+fn link_runtime(c: *Compiler, text: *u8) {
+    let s = alloc(c.mem, size_of(Source)) as *Source
+    s.path = "<libjihoop>"
+    s.builtin = true
+    s.line = 1
+    s.data = text
+    s.len = length(text)
+    var link = &c.tok
+    while true {
+        let t = lex(c.mem, s)
+        *link = t
+        if t.kind == TK_EOF { break }
+        link = &t.next
+    }
+    let items = c.items
+    c.items = null
+    collect(c)
+    signatures(c)
+    var last = c.items
+    while last.next != null { last = last.next }
+    last.next = items
+}
+
+fn select_entry(c: *Compiler, optional: bool) {
+    let main_symbol = lookup(c, "main")
+    let start = lookup(c, "_start")
+    var main_fn: *Function = null
+    if main_symbol != null { main_fn = main_symbol.func }
+    if c.target == WASM32 {
+        if start != null && start.func != null { error(start.token, "custom _start is unavailable on wasm32") }
+        if main_fn == null && !optional { error(c.src.head, "missing main function") }
+        if main_fn != null { main_arity(c, main_fn) }
+        c.entry = main_fn
+        return
+    }
+    var runtime = libjihoop_x86_64()
+    if c.target == AARCH64 { runtime = libjihoop_aarch64() }
+    if start != null {
+        let f = start.func
+        if f == null || is_template(f) || f.result != c.unit ||
+            (f.args != null && (f.args.next != null || f.args.ty != pointer(c, c.int_ty))) {
+            error(start.token, "expected fn _start() or fn _start(stack: *i64) without a result")
+        }
+    } else if main_fn != null {
+        let arity = main_arity(c, main_fn)
+        runtime = join(c.mem, runtime, libjihoop_start(arity, main_fn.result != c.unit))
+    } else if !optional {
+        error(c.src.head, "missing main function or _start")
+    }
+    link_runtime(c, runtime)
+    let entry = lookup(c, "_start")
+    if entry != null {
+        c.entry = entry.func
+        c.entry.startup = true
+    }
+}
+
+// The ELF entry is the beginning of the text segment. Move the selected
+// function only after optimization, leaving source order intact for Core.
+fn entry_first(c: *Compiler) {
+    if c.funcs == c.entry { return }
+    var prior = c.funcs
+    while prior.next != c.entry { prior = prior.next }
+    prior.next = c.entry.next
+    if c.last_func == c.entry { c.last_func = prior }
+    c.entry.next = c.funcs
+    c.funcs = c.entry
+}

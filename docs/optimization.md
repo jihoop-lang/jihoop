@@ -31,7 +31,7 @@ preserve runtime traps. After folding a conditional, the compiler follows
 the surviving branches from the function entry. It drops unreachable
 instructions and labels, retaining the closing label of each live loop
 for Wasm's structured control flow. It then recomputes which functions
-are reachable from `main`. A print call inside `if false` can therefore
+are reachable from the entry point. A print call inside `if false` can therefore
 disappear together with its string and the WASI import it needed.
 
 A short-circuit expression used only as a condition can branch straight
@@ -114,7 +114,9 @@ spill around the call. In a straight-line loop without calls, a register
 free for the entire loop can hold a spilled value or a large literal.
 The frame contains only necessary storage, keeping
 addressable values and groups of words contiguous. [Argument moves](../compiler/opt/calls.jhp)
-handle register cycles, stack arguments, Linux syscalls and large returns.
+handle register cycles, stack arguments, fixed `asm` inputs and large returns.
+An `asm` block can overwrite all its permitted registers. The allocator
+keeps live values across the block in preserved registers or frame slots.
 
 [Instruction selection](../compiler/opt/x86.jhp) folds scaled array indices
 and field displacements into memory operands. It can copy a short test to
@@ -182,6 +184,10 @@ Frames contain the words that still need memory, including spilled live
 values. A function with no frame leaves the stack pointer untouched.
 
 ## Code size
+
+For 0.7.0, see the [empty Linux program](benchmarks.md#linux-runtime)
+and [compiler sizes](benchmarks.md#compiler-performance). The following
+table records the earlier backend changes in 0.6.0.
 
 Both compilers built the same 0.6.0 source tree and library using `-O3`.
 The ARM64 columns count executable segment bytes, excluding the ELF

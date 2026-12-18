@@ -1,4 +1,4 @@
-# jihoop 0.6.0
+# jihoop 0.7.0
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -17,10 +17,16 @@ An ordinary build works offline with a shell, gzip and standard Linux
 utilities. The Linux compiler and its native output run without a C
 toolchain, libc or LLVM.
 
-Version 0.6.0 removes unreachable code with `-O3`, keeps scalar values in
-ARM64 registers and Wasm locals, and infers missing constructor types in
-[Result](lib/result.jhp) and [Option](lib/option.jhp) pipelines.
-See the [release notes](docs/releases.md).
+On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
+`main` and exits with its result. Its Linux interface uses native
+[`asm` blocks](docs/language.md#inline-assembly). You can also
+[write your own entry point](examples/native/start.jhp). After `./dev`,
+run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
+
+Version 0.7.0 also organizes the [mathematics library](docs/math.md) under
+`@std/math/` and adds [algebraic geometry](docs/geometry.md) and
+[derived affines](docs/derived.md). See the [release notes](docs/releases.md)
+for changes to include paths and reserved names.
 Source files use **`.jhp`**. Existing `.jp` dependencies still work.
 
 ## Get the compiler
@@ -360,14 +366,13 @@ Use `-O3` for all three targets. On x86-64 Linux,
 `out/jihoop build -O3 -march=native examples/tree.jhp -o out/tree` also
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
-The [code size comparison](docs/optimization.md#code-size) measures the
-same programs with the 0.5.0 and 0.6.0 compilers.
 
-[Benchmarks against GCC](docs/benchmarks.md) cover the seven original
-kernels and ten additional measurements, including inputs with and
-without repeating windows. Run `python3 -B bench/run.py` and
-`python3 -B bench/run.py --suite throughput` to compare a local build.
-Both suites check the output of every timed process.
+The [0.7.0 benchmarks](docs/benchmarks.md) compare 17 integer workloads
+with optimized GCC and measure the effect of libjihoop on
+[Linux calls and startup](docs/benchmarks.md#linux-runtime) and
+[compiler performance](docs/benchmarks.md#compiler-performance).
+Run `python3 -B bench/run.py` and `python3 -B bench/run.py --suite throughput`
+to compare a local build. Both suites check every timed result.
 
 ## Build and verify
 

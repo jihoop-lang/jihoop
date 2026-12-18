@@ -17,7 +17,7 @@
 | `out/jihoop check --lib lib/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
 | `out/jihoop check lib/math/foundations/univalence.jhp` | 런타임 진입점이 없는 큐비컬 라이브러리를 검사합니다. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
-| `out/jihoop emit-core examples/choice.jhp` | `main`에서 도달 가능한 함수들의 명령어를 출력합니다. |
+| `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |
 | `out/jihoop run examples/hello.jhp -- world` | 현재 프로세스에서 결과를 실행합니다. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | 로컬 의존성을 찾아 프로젝트를 실행합니다. |
@@ -35,7 +35,7 @@
 오류는 2입니다. `run`이 성공하면 실행한 프로그램의 종료 상태를 그대로 전달합니다.
 
 `check --lib`는 단일 라이브러리나 프로젝트 진입점을 받습니다. 일반 함수 본문,
-상수와 증명을 검사합니다. `main`을 선언했다면 시그니처가 유효해야 합니다. 템플릿
+상수와 증명을 검사합니다. 진입점을 선언했다면 시그니처가 유효해야 합니다. 템플릿
 본문은 인스턴스화할 때 검사합니다. `check`만 써도 `main` 없는 증명 라이브러리를
 검사할 수 있습니다. `--lib`는 `check`에서만 사용할 수 있습니다.
 
@@ -230,8 +230,17 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 [native.jhp](../../compiler/native.jhp)가 x86-64 명령어를 선택합니다.
 [인코더](../../compiler/tinyasm/encoder.jhp)는 tinyasm의 정수 명령어 부분집합을
 출력합니다. [어셈블러](../../compiler/tinyasm/assembler.jhp)는 상대 호출과 분기를
-수정합니다. [ELF 작성기](../../compiler/tinyasm/elf.jhp)는 시작 코드, 텍스트와
+수정합니다. [ELF 작성기](../../compiler/tinyasm/elf.jhp)는 텍스트와
 상수 데이터를 메모리에서 합칩니다.
+
+리눅스 [진입점 선택 코드](../../compiler/entry.jhp)는 사용자가 정의한 `_start`를
+우선합니다. 없으면 `main`의 시그니처에 맞는
+[libjihoop 시작 함수](../../lib/libjihoop/crt.jhp)를 추가합니다. 일반 파서,
+타입 검사기와 최적화기가 이 소스를 프로그램과 함께 처리합니다.
+[인라인 어셈블리](../../compiler/asm.jhp)는 부수 효과가 있는 Core 명령어
+하나가 됩니다. 입력 슬롯 범위와 선택적인 결과 슬롯을 가집니다.
+[명령어 인코더](../../compiler/tinyasm/inline.jhp)는 레지스터 피연산자를 검사하고
+타깃 기계어를 만듭니다. 백엔드는 입력을 레지스터에 배치하고 지정된 결과를 복사합니다.
 
 [arm.jhp](../../compiler/arm.jhp)는 ELF 작성기를 공유하며 AArch64 백엔드를
 제공합니다. [Wasm 생성기](../../compiler/wasm/)도 같은 중간 명령어를 받습니다.
@@ -271,8 +280,9 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
   RAX와 RDX를 쓰고 더 크면 호출자가 R10으로 전달한 목적지를 씁니다. 내부
   ABI입니다.
 - 출력은 `0x400000`에 고정된 ELF64 실행 파일입니다. 헤더와 리터럴용 읽기 전용
-  세그먼트, 코드용 읽기·실행 세그먼트와 실행 불가능한 스택 선언이 있습니다. 시작
-  코드는 `main`을 호출하고 리눅스 시스템 호출로 종료합니다.
+  세그먼트, 코드용 읽기·실행 세그먼트와 실행 불가능한 스택 선언이 있습니다.
+  실행 세그먼트의 시작에는 [`_start`](targets.md#리눅스-프로세스-진입점)가
+  있습니다. 요청하면 초기 스택 포인터를 받으며 복귀할 호출자는 없습니다.
 - 외부 오브젝트 입력, 동적 링커나 Jihoo 런타임 의존성이 없습니다.
 
 ## tinyasm 이식

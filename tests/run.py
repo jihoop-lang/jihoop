@@ -11,6 +11,7 @@ import tempfile
 
 import algebra
 import arithmetic
+import assembly
 import cubical
 import derived
 import docs
@@ -312,8 +313,16 @@ def tokens(tmp):
     )
     for flags in ((), ("-O3",)):
         invoke(COMPILER, "run", *flags, source, status=42)
+    source.write_text('include "@std/io.jhp"\nfn main() { print(`first\\n\n"second"`) }')
+    invoke(COMPILER, "run", source, output='first\\n\n"second"')
+    source.write_text("fn main() -> i64 { `abc\n*`[4] as i64 }")
+    invoke(COMPILER, "run", source, status=42)
+    source.write_text("fn main() -> i64 { let s = `one\ntwo` 42 }")
+    invoke(COMPILER, "check", source, status=1, error=":2:6: error: expected newline")
+    source.write_text("fn main() { let s = `missing\n}")
+    invoke(COMPILER, "check", source, status=1, error=":1:21: error: unterminated raw string")
     for keyword in ("fn type struct const include comptime let var return if else match "
-                    "while break continue as true false null").split():
+                    "while break continue as true false null asm").split():
         source.write_bytes(f"fn main() {{\r\n\tlet {keyword} = 1\r\n}}".encode())
         invoke(COMPILER, "check", source, status=1,
                error=f":2:6: error: reserved word cannot be a name: {keyword}")
@@ -518,6 +527,9 @@ if __name__ == "__main__":
         positive(root)
         tokens(root)
         source_paths(root)
+        assembly.rejection(root, COMPILER, invoke)
+        for opts in ((), ("-O3",)):
+            assembly.native(root, COMPILER, invoke, verify_image, platform.machine(), [], opts)
         check_libraries(root)
         docs.run(root, COMPILER, invoke)
         packages.run(root, COMPILER, invoke)

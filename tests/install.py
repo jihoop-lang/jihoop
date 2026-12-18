@@ -110,6 +110,10 @@ esac
     assert cli("doc", "첫 프로그램과 증명", JIHOOP_DOCS=korean) == Path("docs/ko/start.md").read_bytes()
     assert cli("search", "요네다 보조정리", JIHOOP_DOCS=korean).startswith(b"jihoop doc yoneda ")
     # Resolve the newly installed library from outside the checkout.
+    for source in Path("examples/native").glob("*.jhp"):
+        (home / source.name).write_bytes(source.read_bytes())
+    assert cli("run", "--offline", "-O3", "start.jhp", "--", "answer") == b"answer = 42\n"
+    cli("check", "--lib", "--offline", binary.parents[1] / "lib/libjihoop.jhp")
     (home / "result.jhp").write_bytes(Path("examples/result.jhp").read_bytes())
     assert cli("run", "-O3", "--offline", "result.jhp") == (
         b"the answer\ncannot divide by zero\nexpected a digit\n")

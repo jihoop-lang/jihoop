@@ -52,21 +52,19 @@ fn emit_call(b: *Buffer, base: i64, ins: *Ins) {
     if result == 2 { slot_store(b, base, ins.dst + 1, RDX) }
 }
 
-fn syscall_register(n: i64) -> i64 {
-    if n == 0 { return RAX }
-    if n == 4 { return R10 }
-    return argument_register(n - 1)
-}
-
-fn emit_syscall(b: *Buffer, base: i64, ins: *Ins) {
-    var i = 0
-    while i < ins.y {
-        slot_load(b, base, syscall_register(i), ins.x + i)
-        i = i + 1
+fn emit_assembly(b: *Buffer, base: i64, x: *XCode, i: *Ins) {
+    let a = i.assembly
+    var n = 0
+    while n < i.y {
+        if x == null { slot_load(b, base, a.inputs[n], i.x + n) }
+        else { move_argument(x, a.inputs[n], i.x + n) }
+        n += 1
     }
-    push(b, 0x0f)
-    push(b, 0x05)
-    slot_store(b, base, ins.dst, RAX)
+    if x != null { parallel_moves(x) }
+    append(b, a.code.data, a.code.len)
+    if a.output < 0 { return }
+    if x == null { slot_store(b, base, i.dst, a.output) }
+    else { x_write(x, i.dst, a.output) }
 }
 
 fn emit_return(b: *Buffer, base: i64, src: i64, count: i64) {
@@ -160,8 +158,8 @@ fn emit_ins(b: *Buffer, image: *Buffer, base: i64, ins: *Ins) {
         rel32(b, 0x0f84, ins.target.label)
     } else if k == OP_CALL {
         emit_call(b, base, ins)
-    } else if k == OP_SYS {
-        emit_syscall(b, base, ins)
+    } else if k == OP_ASM {
+        emit_assembly(b, base, null, ins)
     } else if k == OP_RETURN {
         emit_return(b, base, ins.x, ins.y)
     } else {
@@ -172,16 +170,24 @@ fn emit_ins(b: *Buffer, image: *Buffer, base: i64, ins: *Ins) {
     }
 }
 
+// The kernel enters _start with an aligned stack and no return address.
+// Capture its original pointer before reserving space for local values.
+fn x_frame_start(b: *Buffer, f: *Function, base: i64, frameless: bool) {
+    if f.startup && f.code.inputs != 0 { reg_op(b, 0x89, RSP, RDI) }
+    if frameless { return }
+    if !f.startup { push(b, 0x55) }
+    reg_op(b, 0x89, RSP, RBP)
+    change_stack(b, base)
+    if words(f.result) > 2 { mem_op(b, 0x89, R10, RBP, -8) }
+}
+
 fn emit_function(b: *Buffer, image: *Buffer, f: *Function) {
     bind(b, f.label)
     let body = f.code
     var size = body.slots * 8
     if words(f.result) > 2 { size = size + 8 }
     let base = -align_up(size, 16)
-    push(b, 0x55)
-    reg_op(b, 0x89, RSP, RBP)
-    change_stack(b, base)
-    if words(f.result) > 2 { mem_op(b, 0x89, R10, RBP, -8) }
+    x_frame_start(b, f, base, false)
     var i = 0
     while i < body.inputs {
         if i < 6 {
@@ -194,7 +200,8 @@ fn emit_function(b: *Buffer, image: *Buffer, f: *Function) {
     }
     var ins = body.first
     while ins != null {
-        emit_ins(b, image, base, ins)
+        if f.startup && ins.kind == OP_RETURN { le(b, 0x0b0f, 2) }
+        else { emit_ins(b, image, base, ins) }
         ins = ins.next
     }
 }
@@ -202,17 +209,6 @@ fn emit_function(b: *Buffer, image: *Buffer, f: *Function) {
 fn native(c: *Compiler) -> *Buffer {
     let image = new_image(c.mem)
     let b = buffer(c.mem)
-    mem_op(b, 0x8b, RDI, RSP, 0)
-    mem_op(b, 0x8d, RSI, RSP, 8)
-    rel32(b, 0xe8, c.entry.label)
-    if c.entry.result == c.unit {
-        mov_imm(b, RDI, 0)
-    } else {
-        reg_op(b, 0x89, RAX, RDI)
-    }
-    mov_imm(b, RAX, 60)
-    push(b, 0x0f)
-    push(b, 0x05)
     var work: *Arena = null
     if c.optimize { work = arena() }
     var f = c.funcs

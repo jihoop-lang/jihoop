@@ -15,7 +15,7 @@ fn argument(c: *Compiler, t: *Token, v: *Value) -> *Arg {
 
 fn ends_expression(end: *Token) -> bool {
     let t = end.next
-    return t == null || t.kind == TK_EOF || end.line != t.line || end.src != t.src ||
+    return t == null || t.kind == TK_EOF || !same_line(end, t) ||
         spelled(t, ")") || spelled(t, ",") || spelled(t, "}") || spelled(t, ";") || spelled(t, "]")
 }
 
@@ -81,6 +81,7 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
 
 fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty) -> *Value {
     var f = proto
+    if f != null && f.startup { error(name, "_start can only be entered by the kernel") }
     var first: *Arg = null
     var count = 0
     if piped != null {
@@ -135,15 +136,19 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
     }
     var param: *Field = null
     var output = c.int_ty
-    var k = OP_SYS
+    var k = OP_CALL
     if f == null {
         if c.target == WASM32 {
             let id = host_builtin(name.text)
             if id == 0 { error(name, "syscall is unavailable on wasm32") }
             if count != host_arity(id) { report(name, "wrong number of arguments to ", name.text) }
             k = OP_HOST
-        } else if count == 0 || count > 7 {
-            error(name, "syscall expects a number and up to six arguments")
+        } else {
+            // Source compatibility with syscall(number, ...). The actual
+            // calling convention belongs to libjihoop's asm block.
+            if count == 0 || count > 7 { error(name, "syscall expects a number and up to six arguments") }
+            f = lookup(c, "__jihoop_syscall6").func
+            count = 7
         }
     } else {
         if formal != null { report(name, "too few arguments to ", name.text) }
@@ -156,14 +161,13 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
         }
         param = f.args
         output = f.result
-        k = OP_CALL
     }
     let base = slots(c, count)
     var pos = base
     var arg = first
     while arg != null {
         let v = arg.v
-        if f == null {
+        if proto == null {
             if !numeric(v.ty) && v.ty.kind != TY_PTR { error(arg.t, "expected an integer or pointer in host call") }
         } else {
             if param == null { report(arg.t, "too many arguments to ", name.text) }
@@ -174,6 +178,10 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
         copy_slots(c, pos, v.pos, width)
         pos = pos + width
         arg = arg.next
+    }
+    while pos < base + count {
+        emit(c, OP_IMM, pos, 0, 0)
+        pos += 1
     }
     let dst = slots(c, words(output))
     let ins = emit(c, k, dst, base, count)
@@ -321,6 +329,7 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
     while spelled(t, "comptime") { t = t.next }
     if t.close != null { return t.close }
     if t.kind != TK_NAME { return t }
+    if spelled(t, "asm") && spelled(t.next, "{") && t.next.close != null { return t.next.close }
     if !spelled(t, "if") && !spelled(t, "match") {
         if spelled(t.next, "(") && t.next.close != null { return t.next.close }
         return t
@@ -351,7 +360,7 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
 fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
     let end = operand_end(c.tok, 0)
     let pipe = end.next
-    if pipe != null && spelled(pipe, "|>") && pipe.src == end.src && pipe.line == end.line {
+    if pipe != null && spelled(pipe, "|>") && same_line(end, pipe) {
         let name = pipe.next
         if name.kind != TK_NAME { return null }
         let f = function_named(c, name)
@@ -359,7 +368,7 @@ fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
         if f.params == null { return f.args.ty }
         var open = name.next
         let types = fresh_args(c, f.params)
-        if spelled(open, "(") && name.line == open.line && name.src == open.src {
+        if spelled(open, "(") && same_line(name, open) {
             let saved = c.tok
             let prev = c.prev
             c.tok = open.next
@@ -394,6 +403,7 @@ fn atom(c: *Compiler) -> *Value {
     if eat(c, "null") { return value(c, c.null_ty, immediate(c, 0)) }
     if eat(c, "if") { return if_expr(c, t, expected) }
     if eat(c, "match") { return match_expr(c, t, expected) }
+    if eat(c, "asm") { return inline_assembly(c, t) }
     if eat(c, "comptime") { return comptime_expr(c, t, expected) }
     if spelled(t, "{") { return block(c, expected) }
     take(c)

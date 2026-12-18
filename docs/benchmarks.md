@@ -1,11 +1,16 @@
 # Comparing generated code with optimized C
 
-On an AMD Ryzen 5 7600, the ratio of GCC time to jihoop time exceeded
-1.03 on all seven original kernels and seven of ten additional measurements.
-The other three were within 3% of parity. Both compilers used
-`-O3 -march=native`. These measurements cover specific integer workloads
-on one x86-64 Linux host. Several large gains come from doing less work
-when the compiler can prove that the result is unchanged.
+On 18 December 2026 we ran 17 integer workloads on one AMD Ryzen 5 7600
+under x86-64 Linux. On CPU 4 with `-O3 -march=native`, GCC took over 1.03
+times as long as jihoop 0.7.0 on 14 workloads. Three controls were within 3% of
+parity. The largest ratios come from doing less work when the optimizer
+can prove that the result is unchanged.
+
+[Comparing just the two jihoop builds](#effect-of-libjihoop), the sum of
+the native medians grew by 0.14% on CPU 4. [Linux calls](#linux-runtime)
+took less time with optimization and more with the default build.
+[Compiling a fixed source tree](#compiler-performance) with `build -O3`
+also took longer.
 
 ## Reading the tables
 
@@ -14,33 +19,27 @@ The last column divides the two native times before rounding. A value
 above 1 favors jihoop. We treat ratios within 3% of 1 as close. This
 reporting convention makes no claim of statistical significance.
 
-- GCC native uses GCC 16.2.1. Previous native uses jihoop at
-  [83aa9bd](https://github.com/jihoop-lang/jihoop/commit/83aa9bd2a5483ed9c1fdd9a6180c5d0ea9bdd284).
-- The two jihoop columns use portable x86-64 `-O3` and
-  `-O3 -march=native`. The measurements used the 0.2.0 development
-  build at [3ef13a0](https://github.com/jihoop-lang/jihoop/commit/3ef13a066ac5a913316d8ae99251b4b04da70476).
-  All jihoop variants compiled the same benchmark and library sources.
-  The 0.2.0 x86-64 compiler reproduced all four measured jihoop
-  `-O3` and native benchmark binaries byte for byte on this host.
-- The [optimization notes](optimization.md) describe the transformations,
-  their preconditions and the scalar fallbacks.
+- GCC is 16.2.1. Previous is [65e0576](https://github.com/jihoop-lang/jihoop/commit/65e05764f79e12310dedc63ef0d3362e5ee3139a), the last revision before
+  libjihoop. Its version string is 0.6.0. The `v0.6.0` release also produced
+  byte-identical benchmark programs for both suites at both settings.
+- Native means `-O3 -march=native`. The `-O3` column uses portable x86-64.
+  Each compiler uses its own library and the same benchmark source.
+  The [optimization notes](optimization.md) explain the transformations.
 
 ## Original kernels
 
-The [jihoop](../bench/kernels.jhp) and [C](../bench/kernels.c) sources
-use the same algorithms as the measured revision. The reports retain the
-original `.jp` paths and source hashes. See the [24-round measurements](../bench/results/ryzen-5-7600-gcc16-kernels.json)
-and the [historical 12-round run](../bench/results/ryzen-5-7600-gcc16.json).
+Compare the [jihoop](../bench/kernels.jhp) and [C](../bench/kernels.c)
+implementations or inspect the [24 rounds](../bench/results/0.7.0/kernels-cpu4.json).
 
-| Workload | Input | GCC native | Previous native | jihoop `-O3` | jihoop native | GCC / jihoop native |
+| Workload | Input | GCC native | Previous native | 0.7.0 `-O3` | 0.7.0 native | GCC / 0.7.0 native |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lcg` | 70,000,000 | 55.049 | 0.172 | 0.170 | 0.166 | 331.433× |
-| `mix` | 40,000,000 | 55.046 | 54.843 | 0.170 | 0.166 | 330.715× |
-| `gcd` | 1,000,000 | 32.726 | 32.404 | 17.263 | 17.255 | 1.897× |
-| `fib` | 38 | 33.849 | 47.219 | 0.169 | 0.164 | 205.879× |
-| `dot` | 60,000 | 25.089 | 24.240 | 0.319 | 0.317 | 79.173× |
-| `bytes` | 65,536 | 143.965 | 10.220 | 0.271 | 0.267 | 538.992× |
-| `stream` | 70,000,000 | 55.748 | 55.175 | 20.691 | 3.666 | 15.207× |
+| `lcg` | 70,000,000 | 55.149 | 0.211 | 0.175 | 0.171 | 322.032× |
+| `mix` | 40,000,000 | 55.142 | 0.230 | 0.176 | 0.172 | 320.368× |
+| `gcd` | 1,000,000 | 32.840 | 17.326 | 17.349 | 17.493 | 1.877× |
+| `fib` | 38 | 33.948 | 0.179 | 0.171 | 0.170 | 199.883× |
+| `dot` | 60,000 | 25.146 | 0.327 | 0.320 | 0.322 | 78.000× |
+| `bytes` | 65,536 | 145.413 | 0.357 | 0.282 | 0.281 | 516.963× |
+| `stream` | 70,000,000 | 56.341 | 3.754 | 20.877 | 3.702 | 15.219× |
 
 - `lcg` returns only a generator's final state. `mix` returns the result
   of repeated shifts, masks and XORs. The optimizer composes the updates
@@ -61,20 +60,20 @@ and the [historical 12-round run](../bench/results/ryzen-5-7600-gcc16.json).
 The [jihoop](../bench/throughput.jhp) and [C](../bench/throughput.c)
 sources include controls for repeating inputs. Both programs start
 their three buffers on 64-byte boundaries. See the [individual samples
-and checksums](../bench/results/ryzen-5-7600-gcc16-throughput.json).
+and checksums](../bench/results/0.7.0/throughput-cpu4.json).
 
-| Workload | Input | GCC native | Previous native | jihoop `-O3` | jihoop native | GCC / jihoop native |
+| Workload | Input | GCC native | Previous native | 0.7.0 `-O3` | 0.7.0 native | GCC / 0.7.0 native |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dotwin` | 60,000 | 24.730 | 25.131 | 8.288 | 3.717 | 6.654× |
-| `dotonce` | 8,192 | 3.816 | 3.748 | 8.295 | 3.721 | 1.026× |
-| `bytewin` | 32,768 | 72.317 | 6.418 | 9.710 | 6.258 | 11.556× |
-| `above` | 32,768 | 15.250 | 121.995 | 48.447 | 14.068 | 1.084× |
-| `axpy` | 50,000 | 20.321 | 122.746 | 0.401 | 0.395 | 51.434× |
-| `axpyshift` | 50,000 | 20.747 | 122.696 | 49.480 | 20.704 | 1.002× |
-| `fnv` | 40,000,000 | 31.754 | 31.602 | 0.407 | 0.404 | 78.550× |
-| `fnvshift` | 40,000,000 | 31.750 | 31.602 | 31.597 | 31.596 | 1.005× |
-| `divmod` | 15,000,000 | 54.960 | 76.210 | 32.991 | 32.573 | 1.687× |
-| `search` | 1,000,000 | 52.005 | 58.330 | 19.907 | 19.898 | 2.614× |
+| `dotwin` | 60,000 | 24.797 | 3.731 | 8.303 | 3.726 | 6.655× |
+| `dotonce` | 8,192 | 3.837 | 3.724 | 8.303 | 3.730 | 1.029× |
+| `bytewin` | 32,768 | 73.401 | 6.625 | 9.756 | 6.353 | 11.553× |
+| `above` | 32,768 | 15.384 | 13.634 | 49.233 | 14.153 | 1.087× |
+| `axpy` | 50,000 | 20.381 | 0.406 | 0.401 | 0.399 | 51.070× |
+| `axpyshift` | 50,000 | 20.945 | 20.718 | 49.620 | 20.743 | 1.010× |
+| `fnv` | 40,000,000 | 31.862 | 0.430 | 0.419 | 0.416 | 76.669× |
+| `fnvshift` | 40,000,000 | 31.929 | 31.699 | 31.677 | 31.660 | 1.008× |
+| `divmod` | 15,000,000 | 55.449 | 33.175 | 32.681 | 32.663 | 1.698× |
+| `search` | 1,000,000 | 52.162 | 20.001 | 19.991 | 19.954 | 2.614× |
 
 - `dotwin` and `dotonce` run exactly the same code. The offset of each
   4,096-word dot product is `(37 * i + seed) & 8191`. The longer run can
@@ -112,60 +111,120 @@ The tables use CPU 4, seed 424242 and GCC 16.2.1 (Red Hat
 over 24 rounds, giving each variant six turns in each position. JSON
 reports include build flags, SHA-256 hashes and all samples in nanoseconds.
 
-Repeating the [original kernels](../bench/results/ryzen-5-7600-gcc16-kernels-cpu2.json)
-and [additional measurements](../bench/results/ryzen-5-7600-gcc16-throughput-cpu2.json)
-on CPU 2 with seed 20261216 for 12 rounds put the same 14 cases above
-1.03 and the same three controls within 3% of parity.
-Other CPUs, working sets and inputs can change the results. These tables
-make no performance claims for AArch64 or Wasm.
+On CPU 2 with seed 20261216, 12 rounds of the
+[original kernels](../bench/results/0.7.0/kernels-cpu2.json) and
+[additional measurements](../bench/results/0.7.0/throughput-cpu2.json)
+put `dotonce` at 1.033×, just above the cutoff. The other 16 classifications
+held. Changing both CPU and input prevents isolating the cause of this
+small difference. No AArch64 or Wasm timings were collected.
+
+## Effect of libjihoop
+
+The [paired trials](../bench/results/0.7.0/) alternate the previous and
+current binaries in AB, BA order after two warmup pairs. GCC still checks
+the output before timing. Each row sums the 17 medians in milliseconds,
+so longer workloads carry more weight. Change is current time divided
+by previous time, minus one. Positive values mean more time.
+
+| Flags | CPU | Seed | Trials | Previous (ms) | 0.7.0 (ms) | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `-O3 -march=native` | 4 | 424242 | 48 | 155.384 | 155.595 | +0.136% |
+| `-O3 -march=native` | 2 | 20261216 | 24 | 156.563 | 156.639 | +0.049% |
+| `-O3` | 4 | 424242 | 24 | 248.843 | 248.922 | +0.032% |
+| `-O3` | 2 | 20261216 | 12 | 247.686 | 247.696 | +0.004% |
+
+All 17 native medians changed by less than 2% on each CPU. Sub-millisecond
+cases are sensitive to process startup and scheduling. The four-way
+comparison above has a different run order and its own samples.
+
+## Linux runtime
+
+[The runtime benchmark](../bench/runtime.py) uses the library functions
+`os_id`, `os_write`, `os_map` and `os_unmap`. The two runs used
+[24 pairs on CPU 4](../bench/results/0.7.0/runtime-cpu4.json) and
+[12 pairs on CPU 2](../bench/results/0.7.0/runtime-cpu2.json).
+Times are medians per operation. Native uses `-O3 -march=native`.
+
+| Build | Operation | Unit | CPU 4 before | CPU 4 after | Change | CPU 2 before | CPU 2 after | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `native` | process | µs | 81.37 | 81.53 | +0.19% | 69.71 | 67.37 | -3.36% |
+| `native` | `getpid` | ns | 229.05 | 214.76 | -6.24% | 234.17 | 218.73 | -6.59% |
+| `native` | write 1 byte | ns | 272.61 | 259.27 | -4.89% | 277.36 | 264.58 | -4.61% |
+| `native` | map and unmap 4 KiB | ns | 1,886.67 | 1,852.32 | -1.82% | 1,937.05 | 1,903.55 | -1.73% |
+| `-O0` | process | µs | 66.62 | 67.24 | +0.92% | 70.17 | 71.20 | +1.47% |
+| `-O0` | `getpid` | ns | 230.01 | 246.79 | +7.29% | 235.44 | 252.06 | +7.06% |
+| `-O0` | write 1 byte | ns | 277.15 | 294.83 | +6.38% | 280.70 | 297.21 | +5.88% |
+| `-O0` | map and unmap 4 KiB | ns | 1,896.73 | 1,933.16 | +1.92% | 1,958.76 | 1,994.96 | +1.85% |
+
+- The process row averages 64 launches of an empty `main` per sample,
+  including `posix_spawn` and `waitpid`. It cannot isolate `_start`.
+  The executable ELF segment of this program at portable `-O3` shrank from
+  30 to 16 bytes on x86-64 and from 28 to 20 bytes on AArch64.
+- Each sample checks 500,000 process IDs or single-byte writes to
+  `/dev/null`, or maps and unmaps 4 KiB 16,384 times. These figures
+  include the loop and process overhead. They say little about disk I/O.
+- At `-O3 -march=native` the compiler inlines the system call into the
+  loop. The default build makes an extra call to `__jihoop_syscall6`.
+  The change in cost for `getpid` and `write` reverses sign between builds.
 
 ## Compiler performance
 
-[The self-hosting benchmark](../bench/selfhost.py) builds each compiler
-from its own sources with `-O3 -march=native` and verifies a byte-identical
-self-build. Both optimized compilers then process the same source tree
-from `83aa9bd`, including its original library. After one warmup the
-runner alternates their order for 24 trials on CPU 4. The times below
-exclude building the compilers and checking output hashes.
+[The compiler benchmark](../bench/selfhost.py) builds each compiler
+with `-O3 -march=native` and verifies a byte-identical self-build.
+Each pair processes the same source and library from the earlier revision.
+The first three rows compare releases on the [v0.6.0 tree](../bench/results/0.7.0/selfhost-v0.6.0-cpu4.json).
+The last three use the [tree immediately before libjihoop](../bench/results/0.7.0/selfhost-cpu4.json).
+The runner alternates order after one warmup. Median times on CPU 4
+cover 24 trials and exclude output verification.
 
-| Command | Previous | Current | Previous / current | Output bytes, previous → current |
-| --- | ---: | ---: | ---: | ---: |
-| `check` | 10.217 | 6.843 | 1.493× | — |
-| `build` | 15.368 | 10.806 | 1.422× | 440,278 → 440,278 |
-| `build -O3` | 31.629 | 13.617 | 2.323× | 185,501 → 100,463 |
+| Baseline and input | Command | Previous (ms) | 0.7.0 (ms) | CPU 4 change | CPU 2 change | Output bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `v0.6.0` | `check` | 22.678 | 23.234 | +2.45% | +1.12% | — |
+| `v0.6.0` | `build` | 31.445 | 31.691 | +0.78% | +1.47% | 1,284,236 → 1,282,746 |
+| `v0.6.0` | `build -O3` | 43.857 | 45.171 | +3.00% | +4.46% | 293,856 → 292,668 |
+| `65e0576` | `check` | 24.067 | 25.365 | +5.39% | -1.15% | — |
+| `65e0576` | `build` | 33.234 | 33.970 | +2.22% | +1.00% | 1,379,864 → 1,378,374 |
+| `65e0576` | `build -O3` | 46.777 | 48.368 | +3.40% | +4.62% | 315,650 → 314,474 |
 
-The default build produced identical binaries across versions. Building
-the fixed source with portable `-O3` took 57% less time and produced
-a 46% smaller executable. See the [compiler measurements](../bench/results/ryzen-5-7600-selfhost.json)
-for per-run times and output hashes.
+On CPU 2, 12 trials also showed longer `build -O3` times for
+[the release comparison](../bench/results/0.7.0/selfhost-v0.6.0-cpu2.json) and
+[the runtime comparison](../bench/results/0.7.0/selfhost-cpu2.json).
+The optimized compilers themselves occupied 292,668 bytes at v0.6.0,
+314,474 at `65e0576` and 328,305 at 0.7.0. These sizes include their
+own sources' changes. The output column above uses fixed inputs.
 
 ## Reproduce
 
-Use Linux x86-64 with Python 3 and GCC. The quick runs below use the
-current default build (`-O0`) in place of the previous compiler.
+Use a 0.7.0 checkout with Git history, Python 3 and GCC on x86-64 Linux.
+Choose an allowed logical CPU. The older tree supplies its own library
+because its compiler predates `asm`. The runner verifies matching benchmark
+sources before timing. The [raw reports](../bench/results/0.7.0/) include
+all samples. [Earlier measurements](../bench/results/) remain available.
 
 ```sh
 ./dev bootstrap
-python3 -B bench/run.py --quick
-python3 -B bench/run.py --suite throughput --quick
-```
-
-For the comparison above, extract the earlier compiler in an empty
-directory. Choose an allowed logical CPU or omit `--cpu` for automatic
-selection.
-
-```sh
-mkdir -p out/perf/pristine
-git archive 83aa9bd dev compiler lib bootstrap | tar -x -C out/perf/pristine
-(cd out/perf/pristine && ./dev bootstrap)
+prev=out/perf/previous-0.7.0
+tag=out/perf/tag-0.6.0
+mkdir -p "$prev" "$tag"
+git archive 65e0576 dev compiler lib bootstrap bench | tar -xf - -C "$prev"
+git archive v0.6.0 dev compiler lib bootstrap bench | tar -xf - -C "$tag"
+(cd "$prev" && ./dev bootstrap)
+(cd "$tag" && ./dev bootstrap)
 for suite in kernels throughput; do
-    python3 -B bench/run.py --suite "$suite" --cpu 4 --repeats 24 --seed 424242 \
-        --baseline out/perf/pristine/out/jihoop --json "out/$suite.json"
+    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+        --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"
+    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+        --cpu 4 --repeats 48 --seed 424242 --pair native --json "out/$suite-native.json"
+    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+        --cpu 4 --repeats 24 --seed 424242 --pair O3 --json "out/$suite-O3.json"
 done
-python3 -B bench/selfhost.py out/perf/pristine --cpu 4 --repeats 24 --json out/selfhost.json
+python3 -B bench/runtime.py "$prev" --cpu 4 --repeats 24 --json out/runtime.json
+python3 -B bench/selfhost.py "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
+python3 -B bench/selfhost.py "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
 ```
 
-For the second run use `--cpu 2 --repeats 12 --seed 20261216` with
-`bench/run.py`. Use `--cc` for another C compiler or
-`--suite throughput --only dotwin dotonce` to compare just the two
-dot product inputs.
+For CPU 2 use `--cpu 2`, halve all repeat counts and use seed 20261216
+for `bench/run.py`. Use distinct output names to keep both sets. To try
+just the current compiler, run `python3 -B bench/run.py --quick` or add
+`--suite throughput`. Quick runs use smaller inputs and replace the
+earlier compiler with the default `-O0` build.

@@ -63,17 +63,6 @@ fn arm_call(a: *ArmCode, ins: *Ins) {
     if result == 2 { arm_write(a, ins.dst + 1, 1) }
 }
 
-fn arm_syscall(a: *ArmCode, ins: *Ins) {
-    arm_read(a, 8, ins.x, 0)
-    var i = 1
-    while i < ins.y {
-        arm_read(a, i - 1, ins.x + i, 0)
-        i += 1
-    }
-    arm_word(a.b, 0xd4000001)
-    arm_write(a, ins.dst, 0)
-}
-
 // Pair consecutive saved words whenever the signed scaled offset fits.
 fn arm_saved(a: *ArmCode, restore: bool) {
     var pos = a.save_at
@@ -253,8 +242,15 @@ fn arm_ins(a: *ArmCode, i: *Ins) {
         arm_test(a, 0xb4000000 | arm_input(a, i.x, 9), i.target.label)
     } else if k == OP_CALL {
         arm_call(a, i)
-    } else if k == OP_SYS {
-        arm_syscall(a, i)
+    } else if k == OP_ASM {
+        let block_code = i.assembly
+        var n = 0
+        while n < i.y {
+            arm_read(a, block_code.inputs[n], i.x + n, 0)
+            n += 1
+        }
+        append(b, block_code.code.data, block_code.code.len)
+        if block_code.output >= 0 { arm_write(a, i.dst, block_code.output) }
     } else if k == OP_RETURN {
         arm_return(a, i)
     } else if k >= OP_EQ && k <= OP_GE {
@@ -271,6 +267,10 @@ fn arm_function(a: *ArmCode, f: *Function) {
     arm_bind(b, f.label)
     let body = f.code
     let p = a.loc
+    if f.startup {
+        if body.inputs != 0 { arm_addr(b, 0, SP, 0) }
+        p.saved = 0
+    }
     let indirect = words(f.result) > 2
     a.save_at = p.memory
     if indirect { a.save_at += 1 }
@@ -280,7 +280,8 @@ fn arm_function(a: *ArmCode, f: *Function) {
         mask = mask & (mask - 1)
         size += 8
     }
-    a.framed = p.slots == null || size != 0 || body.inputs > 8 || p.calls != 0
+    // _start never returns to a caller, so BL need not preserve its LR.
+    a.framed = p.slots == null || size != 0 || body.inputs > 8 || (p.calls != 0 && !f.startup)
     if a.framed {
         arm_word(b, 0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
         arm_addr(b, FP, SP, 0)
@@ -302,7 +303,9 @@ fn arm_function(a: *ArmCode, f: *Function) {
     }
     var ins = body.first
     while ins != null {
-        if p.slots != null && compare_branch(p.slots, ins) {
+        if f.startup && ins.kind == OP_RETURN {
+            arm_word(b, 0xd4200000) // brk #0
+        } else if p.slots != null && compare_branch(p.slots, ins) {
             arm_compare(a, ins, true)
             ins = ins.next
         } else if ins.kind == OP_ADD && arm_fold_address(a, ins) {
@@ -319,12 +322,6 @@ fn arm_image(c: *Compiler) -> *Buffer {
     a.image = new_image(c.mem)
     let b = buffer(c.mem)
     a.b = b
-    arm_load(b, 0, 0)
-    arm_addr(b, 1, SP, 8)
-    arm_branch(b, 0x94000000, c.entry.label)
-    if c.entry.result == c.unit { arm_imm(b, 0, 0) }
-    arm_imm(b, 8, 93)
-    arm_word(b, 0xd4000001)
     let work = arena()
     var f = c.funcs
     while f != null {

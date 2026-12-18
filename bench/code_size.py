@@ -1,4 +1,4 @@
-"""Compare optimized ARM64 text segments and complete Wasm modules on identical input."""
+"""Compare optimized ELF text segments and complete Wasm modules on identical input."""
 
 import argparse
 import os
@@ -20,7 +20,8 @@ def measure(compiler, source, target, dest):
         assert data.startswith(b"\0asm\1\0\0\0")
         return len(data)
     # Exclude ELF headers, literal data and the padding to a 64 KiB page.
-    assert data[:4] == b"\x7fELF" and struct.unpack_from("<H", data, 18)[0] == 183
+    machine = {"aarch64": 183, "x86_64": 62}[target]
+    assert data[:4] == b"\x7fELF" and struct.unpack_from("<H", data, 18)[0] == machine
     offset = struct.unpack_from("<Q", data, 32)[0]
     step, count = struct.unpack_from("<HH", data, 54)
     segments = [struct.unpack_from("<IIQQQQQQ", data, offset + i * step) for i in range(count)]

@@ -73,7 +73,9 @@ def run(tmp, compiler, invoke):
         invoke(compiler, "check", src)
 
     ir = invoke(compiler, "emit-core", "tests/algebra.jhp", output=None).stdout
-    assert b"call oddRoute " in ir and ir.count(b"fn ") == 2
+    functions = {line.split()[1] for line in ir.splitlines() if line.startswith(b"fn ")}
+    assert b"call oddRoute " in ir
+    assert functions == {b"main", b"oddRoute", b"_start", b"__jihoop_exit"}
     assert all(name not in ir for name in (b"winding", b"loopParity", b"Group", b"F2", b"transport"))
     ir = invoke(compiler, "emit-core", "examples/orientation.jhp", output=None).stdout
     assert b"call before " in ir and b"call after " in ir
