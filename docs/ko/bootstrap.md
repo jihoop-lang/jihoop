@@ -46,16 +46,16 @@ sha256sum out/stage1 out/jihoop out/stage3
 
 Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 `./dev verify-seed`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
-[1b58576](https://github.com/jihoop-lang/jihoop/commit/1b585764e88a3ed12b62f5a79b07707bb78fdfc6)에서
-컴파일러, 라이브러리, 드라이버와 부트스트랩 파일을 꺼냅니다. 이 커밋에는 0.7.0
-컴파일러 소스와 0.6.0 jihoop 시드 두 개가 있습니다. 이전 시드에는 원시 문자열과
-`asm`이 없어 [어댑터](../../bootstrap/bridge)가 awk로 임시 소스를 준비합니다.
-검증 스크립트는 이 소스로 임시 컴파일러를 만든 뒤 원본 소스를 빌드해 2단계와
-3단계를 비교합니다.
-그다음 2단계 컴파일러가 `-O3`와 명시적인 타깃으로 리눅스 컴파일러 두 개를
-빌드합니다.
+[53b732e](https://github.com/jihoop-lang/jihoop/commit/53b732e612db1290e68b86347705ebebd61a0979)에서
+컴파일러, 라이브러리, 드라이버와 부트스트랩 파일을 꺼냅니다. 이 커밋에는
+0.8.0 컴파일러 소스와 0.7.0 리눅스 시드 두 개가 있습니다.
+[해당 커밋의 어댑터](https://github.com/jihoop-lang/jihoop/blob/53b732e612db1290e68b86347705ebebd61a0979/bootstrap/bridge)가
+이전 파서로 빌드할 수 있도록 컴파일러와 라이브러리의 임시 사본을 준비합니다.
+1단계 컴파일러부터는 모듈 문법을 쓰는 원본 소스를 읽습니다. 검증 스크립트가
+2단계와 3단계를 비교한 뒤 2단계 컴파일러에 `-O3`와 명시적인 타깃을 지정해
+리눅스 컴파일러 두 개를 빌드합니다.
 
-다시 빌드한 바이트는 압축을 푼 0.7.0 시드와 정확히 일치해야 합니다. 검증
+다시 빌드한 바이트는 압축을 푼 0.8.0 시드와 정확히 일치해야 합니다. 검증
 스크립트는 `out/jihoop`을 그대로 둡니다. 고정된 커밋이 로컬에 있으면 오프라인으로
 동작합니다.
 
@@ -66,14 +66,14 @@ Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 
 ## 릴리스 재현하기
 
-[0.7.0 컴파일러](https://github.com/jihoop-lang/jihoop/releases/tag/v0.7.0)는 각
-타깃의 기본 명령어 집합과 `-O3`를 사용합니다. 릴리스 태그에서 내려받을 파일들을
+0.8.0 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
+릴리스 태그에서 내려받을 파일들을
 재현하려면 Git, GNU tar와 gzip이 있는 리눅스에서
 [패키징 스크립트](../../scripts/package)를 실행하세요.
 
 ```sh
 ./scripts/package
-cd out/release-0.7.0
+cd out/release-0.8.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -89,7 +89,7 @@ sha256sum -c SHA256SUMS
 | `SHA256SUMS` | 세 파일의 SHA-256 다이제스트 |
 
 이 릴리스 파일에는 컴파일러만 들어 있습니다. [웹사이트 빌드](../../site/build)는
-같은 체크아웃에서 컴파일러, [표준 라이브러리](packages.md#설치된-라이브러리), 문서와
+같은 체크아웃에서 컴파일러, [라이브러리 세 개](packages.md#설치된-라이브러리), 문서와
 라이선스를 별도로 묶습니다. 바로 사용할 수 있게 설치하려면
 [설치 프로그램이나 전체 아카이브](https://jihoop-lang.github.io/jihoop/#install)를
 사용하세요.
@@ -101,7 +101,7 @@ sha256sum -c SHA256SUMS
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.7.0
+python3 -B tests/release.py out/release-0.8.0
 ```
 
 ## 테스트

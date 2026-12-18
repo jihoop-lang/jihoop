@@ -48,15 +48,15 @@ or the provenance of the starting executable.
 Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, driver and bootstrap files at
-[1b58576](https://github.com/jihoop-lang/jihoop/commit/1b585764e88a3ed12b62f5a79b07707bb78fdfc6).
-That commit contains the 0.7.0 compiler source and the two 0.6.0 jihoop
-seeds. Those seeds predate raw strings and `asm`. The
-[adapter](../bootstrap/bridge) uses awk to prepare temporary sources for
-a compiler that can read the original files. The verifier then builds the
-unmodified sources and compares stages 2 and 3. Stage 2 builds both Linux
-compilers with `-O3` and explicit targets.
+[53b732e](https://github.com/jihoop-lang/jihoop/commit/53b732e612db1290e68b86347705ebebd61a0979).
+That commit contains the 0.8.0 compiler source and both 0.7.0 Linux
+seeds. The [adapter at that revision](https://github.com/jihoop-lang/jihoop/blob/53b732e612db1290e68b86347705ebebd61a0979/bootstrap/bridge)
+prepares a temporary copy of the compiler and its libraries for the
+old parser. Stage 1 reads the original module sources. The verifier
+compares stages 2 and 3, then uses stage 2 to build both Linux compilers
+with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.7.0 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.8.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -67,14 +67,14 @@ Set `JIHOO` to supply an existing compiler with its standard library.
 
 ## Reproducing the release
 
-The [0.7.0 compilers](https://github.com/jihoop-lang/jihoop/releases/tag/v0.7.0)
-use `-O3` with the baseline instruction set for each target. To reproduce
+The 0.8.0 compilers use `-O3` with the baseline instruction set for each
+target. To reproduce
 the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.7.0
+cd out/release-0.8.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -90,7 +90,7 @@ byte. Publish only these four files.
 | `SHA256SUMS` | SHA-256 digests of the three downloads |
 
 These are the compiler-only release artifacts. The [website build](../site/build)
-separately packages the compiler, [standard library](packages.md#installed-libraries),
+separately packages the compiler, [three libraries](packages.md#installed-libraries),
 manual and license from one checkout. For a working installation, use
 the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
@@ -101,7 +101,7 @@ with a fresh build and checks for embedded library sources.
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.7.0
+python3 -B tests/release.py out/release-0.8.0
 ```
 
 ## Tests
