@@ -25,6 +25,7 @@ for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/derived.jhp') assert.match(result.output, /2 +e +0 +0 +1\n$/)
   if (name === 'examples/shift.jhp') assert.match(result.output, /\(1,0\) +0 +1\n\(0,1\) +0 +0\n/)
   if (name === 'examples/scheme.jhp') assert.match(result.output, /\(1,1\)   \{L, R\}  \(1,1\)\n$/)
+  if (name === 'examples/cardinal.jhp') assert.match(result.output, /diagonal  0100\nmissing   1011\n$/)
 }
 console.log('Playground examples and mixed library paths passed')
 
@@ -43,6 +44,7 @@ function lessons(dir, file) {
 const outputs = {
   'start.md': ['green', 'red -> green -> amber -> red'],
   'language.md': ['42', '45', '42', '42', '42', '42', '42', '42'],
+  'cardinal.md': ['10'],
   'api.md': ['yes'],
   'packages.md': ['42', '42']
 }

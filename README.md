@@ -251,6 +251,18 @@ out/jihoop run examples/grove.jhp
 out/jihoop run examples/sheets.jhp
 ```
 
+The [transfinite cardinal library](docs/cardinal.md) proves that the natural
+numbers can enumerate pairs of naturals and that no list exhausts the
+binary sequences. It constructs Hartogs successors, iterates alephs and
+beths through countable limits, and makes classical hypotheses explicit.
+The [diagonal example](examples/cardinal.jhp) accepts a square of bits
+and prints a row missing from it.
+
+```sh
+out/jihoop check lib/math/cardinal.jhp
+out/jihoop run examples/cardinal.jhp -- 010 100 110
+```
+
 The [algebra library](docs/algebra.md) builds groups, rings and fields
 from dependent pairs. [Group univalence](lib/math/algebra/grouppath.jhp) identifies
 paths of groups with group isomorphisms. Applying it to

@@ -112,6 +112,7 @@ def verify_language(pages, language, folder, sources, modules):
     assert found == all_headings and len(index) == len(found), found ^ all_headings
     assert any(e["heading"] == "yonedaBeta" for e in index)
     for chapter, labels in (("start", "Red —tick→ Green —tick→ Amber —tick→ Red"),
+                            ("cardinal", "ℵ₀ —cardSucc→ ℵ₁ —cardSucc→ ℵ₂"),
                             ("monad", "x —η(x)→ T(x) —T(f)→ T(y)"),
                             ("hit", "origin —lat→ origin —lon→ origin"),
                             ("nested", "true true false bit")):

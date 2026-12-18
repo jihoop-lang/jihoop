@@ -26,6 +26,7 @@ with its [derived self-intersection](derived.md#a-derived-self-intersection).
 | --- | --- | --- |
 | [Foundations](../lib/math/foundations/) | `@std/math/foundations/cubical.jhp` | [Paths and univalence](cubical.md), [quotients](quotients.md) |
 | [Data](../lib/math/data/) | `@std/math/data/integer.jhp` | [Vectors](families.md), [lists](nested.md), [typed syntax](inductive.md) |
+| [Cardinals](../lib/math/cardinal/) | `@std/math/cardinal.jhp` | [Countability, alephs, beths and limits](cardinal.md) |
 | [Algebra](../lib/math/algebra/) | `@std/math/algebra/group.jhp` | [Groups, rings and fields](algebra.md), [quotient groups](quotients.md) |
 | [Algebraic geometry](../lib/math/geometry/) | `@std/math/geometry.jhp` | [Ideals, spectra and schemes](geometry.md) |
 | [Derived algebraic geometry](../lib/math/derived/) | `@std/math/derived/core.jhp` | [Derived affines, homotopy and examples](derived.md) |

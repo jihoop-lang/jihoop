@@ -48,6 +48,8 @@ jihoop search 요네다
 ## 수학
 
 - [수학 라이브러리](math.md)에서 `@std/math/`의 모듈을 주제별로 찾고 증명을 검사합니다.
+- [초한기수](cardinal.md)에서는 자연수 순서쌍에 번호를 매기고 목록에서 빠지는
+  수열을 만든 뒤 알레프와 베트 계열을 반복 극한까지 비교합니다.
 - [군, 환, 체](algebra.md)에서는 군의 유니밸런스, 원과 토러스와 구의 기본군,
   원소가 두 개인 체를 다룹니다.
 - [8자 공간](eight.md)에서는 기본군이 자유군임을 보이고 루프의 동등성을 판정하며
@@ -95,6 +97,7 @@ jihoop search 요네다
 | [f2.jhp](../../examples/f2.jhp) | 증명된 체의 덧셈과 곱셈 |
 | [scheme.jhp](../../examples/scheme.jhp) | Spec(𝔽₂ × 𝔽₂)의 두 차트에서 함수 붙이기 |
 | [shift.jhp](../../examples/shift.jhp) | 두 멱등원이 제곱 영 확장의 π₁에 작용하는 방식 |
+| [cardinal.jhp](../../examples/cardinal.jhp) | 대각선의 비트를 뒤집어 표에 없는 행 만들기 |
 | [derived.jhp](../../examples/derived.jhp) | 유도 자기교차의 미분과 호모토피류 |
 | [yoneda.jhp](../../examples/yoneda.jhp) | 모든 배선에서 두 전등의 상태 복원하기 |
 | [monad.jhp](../../examples/monad.jhp) | Writer 모나드로 전등 명령을 순서대로 합치기 |

@@ -20,7 +20,8 @@ uses WASI. The compiler links reachable definitions from source. No
 separate archive, external assembler or C runtime is required.
 
 The [mathematics library](math/) groups definitions and proofs by
-[foundations](math/foundations/), [data](math/data/), [algebra](math/algebra/),
+[foundations](math/foundations/), [data](math/data/), [cardinals](math/cardinal/),
+[algebra](math/algebra/),
 [algebraic geometry](math/geometry/), [derived algebraic geometry](math/derived/),
 [topology](math/topology/) and [category theory](math/category/).
 See [the module guide](../docs/math.md) or run `jihoop doc math`.

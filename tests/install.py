@@ -102,6 +102,7 @@ esac
     assert cli("--version") == f"jihoop {VERSION}\n".encode()
     assert cli("doc", "language") == Path("docs/language.md").read_bytes()
     assert cli("doc", "math") == Path("docs/math.md").read_bytes()
+    assert cli("doc", "cardinal") == Path("docs/cardinal.md").read_bytes()
     assert cli("doc", "geometry") == Path("docs/geometry.md").read_bytes()
     assert cli("doc", "derived") == Path("docs/derived.md").read_bytes()
     assert cli("doc", "releases") == Path("docs/releases.md").read_bytes()
@@ -112,6 +113,7 @@ esac
     # The offline reader should preserve paths and find the explanation
     # before the diagram name or proof declaration.
     for name, query, explanation, translation in (
+            ("cardinal", "cardSucc", "Hartogs construction", "하르톡스 구성"),
             ("monad", "unitSquare", "both paths", "두 합성이"),
             ("hit", "tile", "horizontal edges", "가로 두 변"),
             ("nested", "exampleTree", "two children", "자식이 둘")):
@@ -130,6 +132,10 @@ esac
     cli("check", "--lib", "--offline", binary.parents[1] / "lib/result.jhp")
     (home / "yoneda.jhp").write_bytes(Path("examples/yoneda.jhp").read_bytes())
     assert cli("run", "--offline", "yoneda.jhp").startswith(b"identity    on   off\n")
+    (home / "cardinal.jhp").write_bytes(Path("examples/cardinal.jhp").read_bytes())
+    assert cli("run", "--offline", "cardinal.jhp", "--", "010", "100", "110").endswith(
+        b"diagonal  000\nmissing   111\n")
+    cli("check", "--offline", binary.parents[1] / "lib/math/cardinal.jhp")
     (home / "scheme.jhp").write_bytes(Path("examples/scheme.jhp").read_bytes())
     assert cli("run", "--offline", "scheme.jhp").endswith(b"(1,1)   {L, R}  (1,1)\n")
     cli("check", "--offline", binary.parents[1] / "lib/math/geometry.jhp")

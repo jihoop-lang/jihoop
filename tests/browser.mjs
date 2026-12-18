@@ -66,6 +66,14 @@ try {
   assert.equal(await first.locator('.folio-output').innerText(), 'Stopped.')
   console.log('Lazy loading, edit, run, reset, copy, check, diagnostics and stop passed')
 
+  await visit('docs/cardinal/')
+  assert.equal(await activate(first), '10')
+  assert.match(await activate(find('[data-mode=check]').last()), /Type check passed/)
+  await visit('?example=cardinal#playground')
+  await p.waitForFunction(() => document.querySelector('#status')?.textContent === 'exit 0')
+  assert.match(await find('#output').innerText(), /missing +1011/)
+  console.log('Cardinal diagonal, iterated limit and playground example passed')
+
   await visit('docs/start/#check-every-starting-color')
   await find('.theme').click()
   await find('.folio-locale').click()
@@ -137,7 +145,8 @@ try {
   assert.equal(await plain.locator('.folio-block[data-mode=check] code').count(), 5)
   assert(await plain.locator('.folio-menu nav').isVisible())
   assert(await plain.locator('.theme').isHidden())
-  for (const [chapter, kind] of [['start', 'flow'], ['monad', 'square'], ['hit', 'square'], ['nested', 'tree']]) {
+  for (const [chapter, kind] of [['start', 'flow'], ['cardinal', 'flow'], ['monad', 'square'],
+                                 ['hit', 'square'], ['nested', 'tree']]) {
     await plain.goto(base + 'docs/ko/' + chapter + '/')
     await plain.evaluate(() => document.fonts.ready)
     const diagram = plain.locator('.folio-diagram')

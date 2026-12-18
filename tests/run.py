@@ -12,6 +12,7 @@ import tempfile
 import algebra
 import arithmetic
 import assembly
+import cardinal
 import cubical
 import derived
 import docs
@@ -90,6 +91,10 @@ CASES = [
     ("examples/f2.jhp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
     ("tests/algebra.jhp", [], 42, ""),
     ("tests/algebra.jhp", ["odd"], 2, ""),
+    ("examples/cardinal.jhp", [], 0, cardinal.display(cardinal.DEFAULT)),
+    ("examples/cardinal.jhp", ["01", "11"], 0, cardinal.display(("01", "11"))),
+    ("tests/cardinal.jhp", [], 42, ""),
+    ("tests/cardinal.jhp", ["right"], 2, ""),
     ("examples/scheme.jhp", [], 0,
      "Spec(F2 x F2)\na       D(a)    glue(L,R)\n(0,0)   {}      (0,0)\n"
      "(1,0)   {L}     (1,0)\n(0,1)   {R}     (0,1)\n(1,1)   {L, R}  (1,1)\n"),
@@ -151,6 +156,7 @@ FAILURES = {
     "tests/rose_bad.jhp": "nested parameter must occur as a whole field",
     "tests/eight_bad.jhp": "refl endpoints differ",
     "tests/algebra_bad.jhp": "refl endpoints differ (false != true)",
+    "tests/cardinal_bad.jhp": "refl endpoints differ (false != true)",
     "tests/scheme_bad.jhp": "refl endpoints differ (false != true)",
     "tests/yoneda_bad.jhp": "refl endpoints differ",
     "tests/monad_bad.jhp": "refl endpoints differ",
@@ -377,9 +383,9 @@ def check_libraries(tmp):
 
 def documentation(tmp):
     fence = chr(96) * 3
-    def snippets(path):
+    def snippets(path, mode=r"(?: run| check)?"):
         source = Path(path).read_text(encoding="utf-8")
-        return re.findall(fence + r"jihoop(?: run| check)?\n(.*?)" + fence, source, re.S)
+        return re.findall(fence + "jihoop" + mode + r"\n(.*?)" + fence, source, re.S)
 
     assert snippets("README.md") == [Path("examples/option.jhp").read_text()]
     examples = snippets("docs/language.md")
@@ -399,10 +405,13 @@ def documentation(tmp):
     reference, = snippets("docs/api.md")
     source.write_text(reference)
     invoke(COMPILER, "run", source, output="yes\n")
+    program, = snippets("docs/cardinal.md", " run")
+    source.write_text(program)
+    invoke(COMPILER, "run", source, output="10\n")
     for name, count in (("math", 3), ("cubical", 4), ("tactics", 5), ("hit", 4), ("families", 4),
-                        ("algebra", 9), ("geometry", 9), ("derived", 15), ("yoneda", 5), ("monad", 4), ("eight", 7),
-                        ("quotients", 8), ("nested", 4), ("inductive", 4)):
-        proofs = snippets(f"docs/{name}.md")
+                        ("cardinal", 10), ("algebra", 9), ("geometry", 9), ("derived", 15), ("yoneda", 5),
+                        ("monad", 4), ("eight", 7), ("quotients", 8), ("nested", 4), ("inductive", 4)):
+        proofs = snippets(f"docs/{name}.md", " check")
         assert len(proofs) == count, name
         for code in proofs:
             source.write_text(code)
@@ -546,6 +555,7 @@ if __name__ == "__main__":
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
         algebra.run(root, COMPILER, invoke)
+        cardinal.run(root, COMPILER, invoke)
         geometry.run(root, COMPILER, invoke)
         derived.run(root, COMPILER, invoke)
         yoneda.run(root, COMPILER, invoke)

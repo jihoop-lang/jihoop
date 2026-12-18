@@ -165,6 +165,12 @@ check of the main examples.
 negation, transport and loop parity with Python. [Torus tests](../tests/torusgroup.py)
 compare both coordinates of 169 walks with independent signed counts,
 using the torus proof directly and via the general product theorem.
+[Cardinal tests](../tests/cardinal.py) check pairing, interleaving and
+natural number comparisons, exercise inequalities between finite stages
+and run the diagonal program on all 530 binary squares of sides one to
+three. The [client](../tests/cardinal.jhp) also checks iterated limits
+and the hypotheses of classical results.
+
 [Geometry tests](../tests/geometry.py) enumerate all 16 subsets of
 𝔽₂ × 𝔽₂ to find its primes and compare 98 computations of basic opens,
 fractions, chart pullbacks and arithmetic on glued sections.
@@ -254,7 +260,9 @@ pushout, its universal cover and abelianization, the two-element
 field, [the two-point spectrum and its stalks](geometry.md#independent-check),
 [the normalized bar and shifted module](derived.md#checking-and-computation),
 the Yoneda lemma and full faithfulness, Kleisli composition,
-the Writer monad, set truncation,
+the Writer monad, [cardinal equality, countable bijections and
+diagonals](../tests/CheckCardinal.agda), [induction and the diagonal
+on order types](../tests/CheckHartogs.agda), set truncation,
 set quotients, the first isomorphism theorem for surjections, signed
 parity, nested recursion and inductive-inductive interpretation.
 

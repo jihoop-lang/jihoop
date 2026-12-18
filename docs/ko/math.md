@@ -25,6 +25,7 @@ theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 | --- | --- | --- |
 | [기초](../../lib/math/foundations/) | `@std/math/foundations/cubical.jhp` | [경로와 유니밸런스](cubical.md), [몫](quotients.md) |
 | [자료형](../../lib/math/data/) | `@std/math/data/integer.jhp` | [벡터](families.md), [리스트](nested.md), [타입이 있는 구문](inductive.md) |
+| [기수](../../lib/math/cardinal/) | `@std/math/cardinal.jhp` | [가산성, 알레프, 베트와 극한](cardinal.md) |
 | [대수학](../../lib/math/algebra/) | `@std/math/algebra/group.jhp` | [군, 환, 체](algebra.md), [몫군](quotients.md) |
 | [대수기하학](../../lib/math/geometry/) | `@std/math/geometry.jhp` | [아이디얼, 스펙트럼과 스킴](geometry.md) |
 | [유도 대수기하학](../../lib/math/derived/) | `@std/math/derived/core.jhp` | [유도 아핀, 호모토피와 예제](derived.md) |

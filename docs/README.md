@@ -41,6 +41,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
 
 - [Mathematics library](math.md) groups the modules under `@std/math/`
   by subject and shows how to check proofs that use them.
+- [Transfinite cardinals](cardinal.md) numbers pairs of naturals, constructs a
+  missing sequence, and compares aleph and beth numbers through iterated limits.
 - [Groups, rings and fields](algebra.md) covers group univalence, the
   fundamental groups of the circle, torus and sphere, and the field
   of two elements.
@@ -93,6 +95,7 @@ with `./dev` or `out/jihoop` assume a source checkout.
 | [f2.jhp](../examples/f2.jhp) | Addition and multiplication in a checked field |
 | [scheme.jhp](../examples/scheme.jhp) | Gluing functions on the two charts of Spec(𝔽₂ × 𝔽₂) |
 | [shift.jhp](../examples/shift.jhp) | The action of two idempotents on π₁ of a square-zero extension |
+| [cardinal.jhp](../examples/cardinal.jhp) | Flipping diagonal bits to construct a missing row |
 | [derived.jhp](../examples/derived.jhp) | The differential and homotopy classes of a derived self-intersection |
 | [yoneda.jhp](../examples/yoneda.jhp) | Reconstructing the states of two lamps for every wiring |
 | [monad.jhp](../examples/monad.jhp) | Combining lamp commands in order with the Writer monad |

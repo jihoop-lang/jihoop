@@ -21,6 +21,8 @@ import CheckWedge
 import CheckAbelianization
 import CheckQuotient
 import CheckFirstIso
+import CheckCardinal
+import CheckHartogs
 import CheckModTwo
 import CheckRose
 import CheckAckermann
