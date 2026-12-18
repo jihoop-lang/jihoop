@@ -1,7 +1,7 @@
 # 부트스트랩과 테스트
 
 네이티브 개발 환경은 x86-64 또는 AArch64 리눅스입니다. 아래 명령은 모두 저장소
-최상위에서 실행하세요. 드라이버는 POSIX 셸, awk 등 리눅스 유틸리티, gzip과
+최상위에서 실행하세요. 드라이버는 POSIX 셸, 일반적인 리눅스 유틸리티, gzip과
 SHA-256을 사용합니다. 테스트에는 Python 3과 표준 라이브러리가 필요합니다.
 
 ## 오프라인 빌드
@@ -15,11 +15,8 @@ out/jihoop run examples/hello.jhp -- world
 
 [dev](../../dev)는 비공개 임시 디렉터리에서 [첫 빌드](../../bootstrap/stage1)를
 실행합니다. 스크립트는 [체크섬](../../bootstrap/SHA256SUMS)을 확인하고 함께 제공된
-호스트 컴파일러의 압축을 푼 뒤 임시 컴파일러를 만듭니다. 0.6.0 시드에는 인라인
-어셈블리와 원시 문자열이 없습니다. [부트스트랩 어댑터](../../bootstrap/bridge)는
-임시 소스 사본에서 여러 줄 문자열을 이스케이프하고 시드의 시스템 호출을 연결합니다.
-임시 컴파일러가 저장소의 [main.jhp](../../compiler/main.jhp)를 libjihoop과 함께
-빌드합니다. 드라이버가 결과를 `out/jihoop`에 놓습니다. 이 경로에는 이 저장소의
+호스트 컴파일러의 압축을 푼 뒤 이를 사용해 [main.jhp](../../compiler/main.jhp)를
+컴파일합니다. 드라이버가 결과를 `out/jihoop`에 놓습니다. 이 경로에는 이 저장소의
 내용만 있으면 됩니다.
 
 ## 컴파일러 재현하기
@@ -35,8 +32,7 @@ sha256sum out/stage1 out/jihoop out/stage3
 | 단계 | 빌드에 사용한 컴파일러 | 비교 통과 후 출력 |
 | --- | --- | --- |
 | 0 | 로컬에서 검증하고 압축을 푼 시드 | 임시 파일 |
-| 임시 컴파일러 | 0단계와 변환한 소스 | 임시 파일 |
-| 1 | 임시 컴파일러 | `out/stage1` |
+| 1 | 0단계 | `out/stage1` |
 | 2 | 1단계 | `out/jihoop` |
 | 3 | 2단계 | `out/stage3` |
 
@@ -50,14 +46,16 @@ sha256sum out/stage1 out/jihoop out/stage3
 
 Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 `./dev verify-seed`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
-[2b417cb](https://github.com/jihoop-lang/jihoop/commit/2b417cb19f159aafd5078786b203def294d86b10)에서
-컴파일러, 라이브러리, 드라이버와 부트스트랩 파일을 꺼냅니다. 이 커밋에는 0.6.0
-컴파일러 소스와 0.5.0 jihoop 시드 두 개가 있습니다. 검증 스크립트는 임시
-디렉터리에서 이전 릴리스의 호스트 시드를 실행하고 2단계와 3단계를 비교합니다.
+[1b58576](https://github.com/jihoop-lang/jihoop/commit/1b585764e88a3ed12b62f5a79b07707bb78fdfc6)에서
+컴파일러, 라이브러리, 드라이버와 부트스트랩 파일을 꺼냅니다. 이 커밋에는 0.7.0
+컴파일러 소스와 0.6.0 jihoop 시드 두 개가 있습니다. 이전 시드에는 원시 문자열과
+`asm`이 없어 [어댑터](../../bootstrap/bridge)가 awk로 임시 소스를 준비합니다.
+검증 스크립트는 이 소스로 임시 컴파일러를 만든 뒤 원본 소스를 빌드해 2단계와
+3단계를 비교합니다.
 그다음 2단계 컴파일러가 `-O3`와 명시적인 타깃으로 리눅스 컴파일러 두 개를
 빌드합니다.
 
-다시 빌드한 바이트는 압축을 푼 0.6.0 시드와 정확히 일치해야 합니다. 검증
+다시 빌드한 바이트는 압축을 푼 0.7.0 시드와 정확히 일치해야 합니다. 검증
 스크립트는 `out/jihoop`을 그대로 둡니다. 고정된 커밋이 로컬에 있으면 오프라인으로
 동작합니다.
 
@@ -68,14 +66,14 @@ Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 
 ## 릴리스 재현하기
 
-[0.6.0 컴파일러](https://github.com/jihoop-lang/jihoop/releases/tag/v0.6.0)는 각
+[0.7.0 컴파일러](https://github.com/jihoop-lang/jihoop/releases/tag/v0.7.0)는 각
 타깃의 기본 명령어 집합과 `-O3`를 사용합니다. 릴리스 태그에서 내려받을 파일들을
 재현하려면 Git, GNU tar와 gzip이 있는 리눅스에서
 [패키징 스크립트](../../scripts/package)를 실행하세요.
 
 ```sh
 ./scripts/package
-cd out/release-0.6.0
+cd out/release-0.7.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -103,7 +101,7 @@ sha256sum -c SHA256SUMS
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.6.0
+python3 -B tests/release.py out/release-0.7.0
 ```
 
 ## 테스트

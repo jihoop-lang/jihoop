@@ -2,7 +2,7 @@
 
 Use x86-64 or AArch64 Linux for native development. Run all commands below
 from the repository root. The driver uses a POSIX shell, common Linux
-utilities including awk, gzip and SHA-256. Tests use Python 3 with its standard library.
+utilities, gzip and SHA-256. Tests use Python 3 with its standard library.
 
 ## Offline build
 
@@ -15,12 +15,8 @@ out/jihoop run examples/hello.jhp -- world
 
 [dev](../dev) runs the [first build](../bootstrap/stage1) in a private
 temporary directory. The script verifies [the checksums](../bootstrap/SHA256SUMS),
-decompresses the bundled host compiler and builds a temporary compiler.
-The 0.6.0 seed predates inline assembly and raw strings. The
-[bootstrap adapter](../bootstrap/bridge) quotes the multiline strings
-and supplies the seed's system calls in a private source copy. The
-temporary compiler builds [main.jhp](../compiler/main.jhp) directly
-from the checkout using libjihoop. The driver publishes that build at
+decompresses the bundled host compiler and uses it to compile
+[main.jhp](../compiler/main.jhp). The driver publishes the result at
 `out/jihoop`. This path needs only the contents of this repository.
 
 ## Reproducing the compiler
@@ -36,8 +32,7 @@ All three builds compile the same `.jhp` sources for the host.
 | Stage | Built by | Output after a passing comparison |
 | --- | --- | --- |
 | 0 | Bundled seed, verified and unpacked locally | Temporary file |
-| Bridge | Stage 0 with adapted sources | Temporary file |
-| 1 | Bridge | `out/stage1` |
+| 1 | Stage 0 | `out/stage1` |
 | 2 | Stage 1 | `out/jihoop` |
 | 3 | Stage 2 | `out/stage3` |
 
@@ -53,13 +48,15 @@ or the provenance of the starting executable.
 Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, driver and bootstrap files at
-[2b417cb](https://github.com/jihoop-lang/jihoop/commit/2b417cb19f159aafd5078786b203def294d86b10).
-That commit contains the 0.6.0 compiler source and the two 0.5.0 jihoop
-seeds. The verifier runs the previous release's host seed in a temporary
-directory and compares stages 2 and 3. Stage 2 then builds both Linux
+[1b58576](https://github.com/jihoop-lang/jihoop/commit/1b585764e88a3ed12b62f5a79b07707bb78fdfc6).
+That commit contains the 0.7.0 compiler source and the two 0.6.0 jihoop
+seeds. Those seeds predate raw strings and `asm`. The
+[adapter](../bootstrap/bridge) uses awk to prepare temporary sources for
+a compiler that can read the original files. The verifier then builds the
+unmodified sources and compares stages 2 and 3. Stage 2 builds both Linux
 compilers with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.6.0 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.7.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -70,14 +67,14 @@ Set `JIHOO` to supply an existing compiler with its standard library.
 
 ## Reproducing the release
 
-The [0.6.0 compilers](https://github.com/jihoop-lang/jihoop/releases/tag/v0.6.0)
+The [0.7.0 compilers](https://github.com/jihoop-lang/jihoop/releases/tag/v0.7.0)
 use `-O3` with the baseline instruction set for each target. To reproduce
 the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.6.0
+cd out/release-0.7.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -104,7 +101,7 @@ with a fresh build and checks for embedded library sources.
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.6.0
+python3 -B tests/release.py out/release-0.7.0
 ```
 
 ## Tests
