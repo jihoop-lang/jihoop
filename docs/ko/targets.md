@@ -1,0 +1,98 @@
+# 타깃과 교차 컴파일
+
+모든 jihoop 컴파일러에서 `build`, `check`와 `emit-core`에 `--target x86_64`,
+`--target aarch64`, `--target wasm32`를 지정할 수 있습니다. 기본값은 컴파일러
+자신의 아키텍처입니다. `run`은 네이티브 리눅스 프로그램을 현재 프로세스에서
+실행합니다. 다른 타깃이나 WASI 모듈에는 `build`를 쓰세요.
+
+| 타깃 | 파일 | 포인터 크기와 정렬 | 플랫폼 인터페이스 |
+| --- | --- | --- | --- |
+| `x86_64` | ELF64 | 8 | 리눅스 x86-64 시스템 호출 |
+| `aarch64` | ELF64 | 8 | 리눅스 AArch64 시스템 호출 |
+| `wasm32` | WebAssembly 명령 모듈 | 4 | WASI Preview 1과 대량 메모리 연산 |
+
+## 플랫폼별로 빌드하기
+
+```sh
+./dev
+out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
+out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
+```
+
+QEMU 사용자 모드 에뮬레이터와 Node.js가 설치된 x86-64 리눅스에서 다음과 같이 실행합니다.
+
+```sh
+out/hello.x86 world
+qemu-aarch64 out/hello.arm world
+node scripts/wasi.cjs out/hello.wasm world
+```
+
+세 명령 모두 `Hello, world`를 출력합니다. 빌드에는 jihoop만 있으면 됩니다.
+에뮬레이터와 런타임은 다른 타깃의 바이너리를 실행할 때 씁니다. AArch64
+리눅스에서는 `out/hello.arm`을 직접 실행합니다.
+
+## 네이티브 코드
+
+리눅스 백엔드는 완성된 정적 ELF 실행 파일을 직접 출력합니다. AArch64는 기본
+ARMv8-A를 대상으로 세그먼트를 64 KiB에 맞추고 첫 여덟 워드를 X0부터 X7까지의
+레지스터로 전달합니다. 나머지 워드는 스택에 놓습니다. 결과에는 X0과 X1을 사용하고
+더 큰 값에는 호출자가 X8로 전달한 목적지를 사용합니다.
+[arm.jhp](../../compiler/arm.jhp)와
+[AArch64 인코더](../../compiler/tinyasm/aarch64.jhp)를 참고하세요. 두 리눅스
+백엔드 모두 호출 시 스택을 16바이트에 정렬합니다. 이 규약은 내부용입니다.
+`-O3`에서 [AArch64 레지스터 할당기](optimization.md#aarch64-코드-생성)는 수명이
+짧은 값을 X13부터 X16에, 오래 유지하는 값을 보존 레지스터나 프레임에 둡니다.
+
+## WebAssembly
+
+[모듈 작성기](../../compiler/wasm/module.jhp)는 `memory`와 `_start`를 내보냅니다.
+필요한 WASI 함수만 가져옵니다. [함수 생성기](../../compiler/wasm/function.jhp)는
+순방향 분기에 구조화된 블록을, 되돌아가는 간선에 루프를 씁니다. 호출에는 선형
+메모리의 인자와 결과 워드를 가리키는 두 개의 i32 포인터를 씁니다. 계산은 i64
+워드로 합니다. 포인터 필드는 4바이트를 차지하며 포인터로 캐스팅하면 32비트에서
+잘리고 i64로 바꾸면 주소를 0으로 확장합니다.
+
+메모리 배치에는 시작 공간, 리터럴 데이터와 8 MiB 스택이 예약됩니다. 함수는
+프레임을 할당하기 전에 경계를 검사합니다. `-O3`에서는 스칼라 리프 함수의 모든
+중간값을 [재사용 가능한 지역 변수](optimization.md#webassembly-코드-생성)에 담아
+이 할당을 피할 수 있습니다. 스택 뒤에는 인자와 아레나 페이지가 있습니다. 해제한
+페이지는 프로세스 안에서 다시 쓸 수 있습니다. 리터럴 저장소는 읽기 전용으로
+다루세요. Wasm 선형 메모리에서는 세그먼트마다 이 규칙을 강제할 수 없습니다.
+
+[Node 실행기](../../scripts/wasi.cjs)는 표준 `node:wasi` 모듈을 씁니다. Preview
+1을 지원하는 최신 Node.js를 사용하세요. 실행기는 모듈 경로 앞에 선택적으로
+`--dir DIRECTORY`를 받습니다. 이 옵션으로 신뢰하는 프로그램에 파일 디스크립터 3을
+통해 작업 디렉터리를 줍니다. 그 안에서 상대 경로로 입력과 출력을 지정하세요. 이
+실행기는 신뢰하는 코드에 사용합니다.
+
+```sh
+out/jihoop build --target wasm32 compiler/main.jhp -o out/jihoop.wasm
+node scripts/wasi.cjs --dir . out/jihoop.wasm build compiler/main.jhp -o out/again.wasm
+cmp out/jihoop.wasm out/again.wasm
+node scripts/wasi.cjs --dir . out/jihoop.wasm build --target aarch64 examples/hello.jhp -o out/from-wasm
+chmod +x out/from-wasm
+```
+
+WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WASI 안에서 만든 리눅스
+실행 파일에는 필요에 따라 `chmod`를 실행합니다.
+
+## 소스 선택과 검증
+
+`include "platform.jhp"`를 만나면 로더는 같은 디렉터리의 `platform.ARCH.jhp`를
+먼저 찾고 그 파일이 없으면 `platform.jhp`를 사용합니다. 명령줄에 지정한 루트
+경로에는 이 규칙을 적용하지 않습니다. [x86-64 기본 구현](../../lib/platform.jhp),
+[AArch64 구현](../../lib/platform.aarch64.jhp)과
+[WASI 구현](../../lib/platform.wasm32.jhp)을 참고하세요. 애플리케이션 코드에는
+이식 가능한 [io](../../lib/io.jhp)와 [arena](../../lib/arena.jhp) 도우미를 쓰세요.
+
+아직 `.jp`를 쓰는 의존성에서도 같은 규칙으로 `include "platform.jp"`에 대해
+`platform.ARCH.jp`를 선택합니다. 두 버전이 모두 있어도 로더는 가져올 경로의
+확장자를 유지합니다.
+
+Python 3, Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `./dev test --cross`를
+실행하세요. 실행 파일 경로는 `NODE`, `QEMU_AARCH64`, `QEMU_X86_64`로 지정할 수
+있습니다. `PATH`에 QEMU가 없으면 테스트 드라이버가 `out/`도 확인합니다.
+[테스트 모음](../../tests/targets.py)은 모든 타깃에서 같은 프로그램을 실행하고
+아키텍처별 메모리 배치를 확인하며 각 호스트에서 모든 컴파일러를 다시 빌드합니다.
+각 타깃의 결과 바이트를 따로 비교하고 컴파일러 진단도 검사합니다.

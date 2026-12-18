@@ -5,7 +5,11 @@ construct. Each step either supplies that term or breaks the goal into
 smaller ones. For example, to prove that negating a boolean twice gives
 the original value, name the input and check both possible values.
 
-```jihoop
+$$
+\forall x : \mathrm{Bool},\qquad \neg(\neg x) = x
+$$
+
+```jihoop check
 theorem twice : (x: Bool) -> Path(Bool, !(!x), x) by {
     intro x
     cases x
@@ -38,7 +42,7 @@ value is a tactic block. Separate steps with newlines or semicolons.
 Each step works on the first pending goal. Braces around a subproof
 require it to finish exactly one goal.
 
-```jihoop
+```jihoop check
 theorem choose(A: Type, x: A) -> Sigma(y: A, Path(A, x, y)) by {
     split
     { exact x }
@@ -83,7 +87,7 @@ the split inside one subgoal. For different proofs in each branch,
 write the patterns explicitly. This also supports the `return` clauses
 and induction hypotheses of [higher inductive matches](hit.md).
 
-```jihoop
+```jihoop check
 include "@std/math/data/integer.jhp"
 
 theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
@@ -110,7 +114,7 @@ The number of cases can grow exponentially. The usual
 
 ## Paths
 
-```jihoop
+```jihoop check
 theorem meet(A: Type, x: A, y: A, z: A, p: Path(A, x, y), q: Path(A, z, y))
     -> Path(A, x, z) by {
     trans y
@@ -138,7 +142,7 @@ Given `p: Path(A, x, y)`, `rw p` changes a goal `T(x)` to `T(y)`.
 Use `rw <- p` for the opposite direction. A rewrite leaves the new
 goal for the next tactic, even when `refl` suffices.
 
-```jihoop
+```jihoop check
 include "@std/math/algebra/group.jhp"
 
 theorem cancel(A: Type, G: Group(A), x: A, y: A, z: A,

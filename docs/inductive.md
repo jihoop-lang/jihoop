@@ -22,7 +22,7 @@ with `jihoop check demo.jhp`.
 
 ## Forming contexts and types
 
-```jihoop
+```jihoop check
 mutual {
     hit Ctx {
         empty: Ctx
@@ -47,7 +47,7 @@ by `bit(empty)` gives a type error. It is one binding short.
 
 ## Interpreting the indices
 
-```jihoop
+```jihoop check
 include "@std/math/data/context.jhp"
 
 theorem emptyMeaning : Path(Type, Env(emptyCtx), One) { refl }
@@ -86,7 +86,7 @@ Here is a complete two-family interpretation. For `arrow`, the result
 `B` takes an environment extended with a value of `A`. That domain is
 computed by the `snoc` method at the index of the codomain.
 
-```jihoop
+```jihoop check
 hit One { star: One }
 mutual {
     hit Con {
@@ -120,7 +120,7 @@ In [world.jhp](../lib/math/topology/world.jhp), `spin` is a loop at `hub` and it
 is `ua(colorSwap)`. The type `State(w)` is indexed by the world that
 is being built. The constructor `shift(w, s)` in turn uses a state.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/world.jhp"
 
 theorem change(s: State(hub)) -> Path(Bool, readState(ride(s)), !readState(s)) {

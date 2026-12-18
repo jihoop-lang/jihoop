@@ -1,19 +1,24 @@
 // Exercise the playground's in-memory WASI filesystem using the built assets.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 const read = name => readFileSync('out/jihoop-site/dist/' + name)
 globalThis.self = globalThis
 globalThis.fetch = async name => new Response(read(name))
 await import('../out/jihoop-site/dist/worker.js')
 
+async function compile(data) {
+  let result
+  globalThis.postMessage = message => { result = message }
+  await self.onmessage({data})
+  return result
+}
+
 const examples = JSON.parse(read('examples.json'))
 // The category modules also reach sets.jhp via ../foundations/.
 examples['mixed.jhp'] = 'include "@std/math/foundations/sets.jhp"\n' + examples['examples/yoneda.jhp']
 for (const [name, source] of Object.entries(examples)) {
-  let result
-  globalThis.postMessage = message => { result = message }
-  await self.onmessage({ data: { name, source } })
+  const result = await compile({name, source})
   assert.equal(result.error, 0, name + '\n' + result.output)
   assert.equal(result.status, name === 'examples/choice.jhp' ? 40 : 0, name)
   if (name === 'mixed.jhp') assert.match(result.output, /^identity    on   off\n/)
@@ -22,3 +27,55 @@ for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/scheme.jhp') assert.match(result.output, /\(1,1\)   \{L, R\}  \(1,1\)\n$/)
 }
 console.log('Playground examples and mixed library paths passed')
+
+// Feed the actual page contents to the same worker as a reader. An example
+// should keep its mode, project and exact source in both translations.
+const entities = {'&amp;': '&', '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>'}
+function lessons(dir, file) {
+  const url = dir + (file === 'README.md' ? '' : file.slice(0, -3) + '/') + 'index.html'
+  const markup = read(url).toString()
+  const blocks = /<div class="folio-block" data-lang="jihoop"(?: data-project="(\w+)")? data-mode="(run|check)"><pre><code class="language-jihoop">([^<]*)<\/code><\/pre><\/div>/g
+  return Array.from(markup.matchAll(blocks), ([,project,mode,html]) => ({
+    project, mode, source: html.replace(/&(?:amp|quot|#39|lt|gt);/g, key => entities[key])
+  }))
+}
+
+const outputs = {
+  'start.md': ['green', 'red -> green -> amber -> red'],
+  'language.md': ['42', '45', '42', '42', '42', '42', '42', '42'],
+  'api.md': ['yes'],
+  'packages.md': ['42', '42']
+}
+let runs = 0, checks = 0
+for (const file of readdirSync('docs').filter(name => name.endsWith('.md'))) {
+  const markdown = readFileSync('docs/' + file, 'utf8')
+  const blocks = lessons('docs/', file)
+  const fences = /^```jihoop (run|check)(?: project=(\w+))?\n([\s\S]*?)^```$/gm
+  assert.equal((markdown.match(/^```jihoop/gm) || []).length, blocks.length, file)
+  assert.deepEqual(blocks, Array.from(markdown.matchAll(fences),
+    ([,mode,project,source]) => ({mode,project,source})), file)
+  assert.deepEqual(lessons('docs/ko/', file), blocks, 'ko/' + file)
+  const actual = []
+  for (const [i, block] of blocks.entries()) {
+    const result = await compile(block)
+    const label = file + ' #' + (i + 1) + '\n' + result.output
+    assert.equal(result.error, 0, label)
+    if (block.mode === 'run') {
+      runs++
+      assert.equal(result.status, 0, label)
+      actual.push(result.output.trimEnd())
+    } else {
+      checks++
+      assert.equal(result.status, null, label)
+      assert.equal(result.output, '', label)
+    }
+  }
+  assert.deepEqual(actual, outputs[file] || [], file)
+}
+const proof = lessons('docs/', 'start.md')[1]
+const unfinished = await compile({...proof, source: proof.source.replace('    refl', '')})
+assert.ok(unfinished.error)
+assert.match(unfinished.output, /unsolved goal/)
+const excessive = await compile({source: 'include "@std/io.jhp"\nfn main() { while true { println("a lot of output") } }'})
+assert.match(excessive.output, /Output exceeded 64 KiB/)
+console.log(runs, 'programs and', checks, 'proof blocks passed in both manuals')

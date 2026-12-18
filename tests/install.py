@@ -30,7 +30,7 @@ def check_archives():
         digest = hashlib.sha256(file.read_bytes()).hexdigest()
         sums.append(f"{digest}  {file.name}\n")
         with tarfile.open(file) as archive:
-            for path in [Path("LICENSE"), *Path("docs").glob("*.md"), *library]:
+            for path in [Path("LICENSE"), *Path("docs").rglob("*.md"), *library]:
                 assert archive.extractfile(f"{name}/{path}").read() == path.read_bytes(), path
             if host == "wasm32-wasi":
                 assert archive.extractfile(f"{name}/bin/jihoop.wasm").read() == (SITE / "jihoop.wasm").read_bytes()
@@ -96,8 +96,8 @@ esac
         assert list(binary.parents[2].iterdir()) == [binary.parents[1]]
 
     # Only the installed compiler is on PATH. No checkout, cache or overrides.
-    def cli(*args, cwd=home):
-        return subprocess.check_output(["jihoop", *args], cwd=cwd, env={"PATH": str(link.parent)}, timeout=15)
+    def cli(*args, cwd=home, **settings):
+        return subprocess.check_output(["jihoop", *args], cwd=cwd, env={"PATH": str(link.parent), **settings}, timeout=15)
 
     assert cli("--version") == f"jihoop {VERSION}\n".encode()
     assert cli("doc", "language") == Path("docs/language.md").read_bytes()
@@ -106,6 +106,9 @@ esac
     assert cli("doc", "derived") == Path("docs/derived.md").read_bytes()
     assert cli("doc", "releases") == Path("docs/releases.md").read_bytes()
     assert cli("search", "Kleisli").startswith(b"jihoop doc monad ")
+    korean = binary.parents[1] / "docs/ko"
+    assert cli("doc", "첫 프로그램과 증명", JIHOOP_DOCS=korean) == Path("docs/ko/start.md").read_bytes()
+    assert cli("search", "요네다 보조정리", JIHOOP_DOCS=korean).startswith(b"jihoop doc yoneda ")
     # Resolve the newly installed library from outside the checkout.
     (home / "result.jhp").write_bytes(Path("examples/result.jhp").read_bytes())
     assert cli("run", "-O3", "--offline", "result.jhp") == (

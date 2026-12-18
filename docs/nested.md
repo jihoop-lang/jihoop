@@ -20,7 +20,7 @@ Each snippet below can be checked separately as `demo.jhp` with
 
 ## The default fold
 
-```jihoop
+```jihoop check
 include "@std/math/data/list.jhp"
 
 hit Tree(A: Type) {
@@ -53,7 +53,7 @@ induction hypotheses needs no traversal.
 
 ## Starting from either type
 
-```jihoop
+```jihoop check
 include "@std/math/data/rose.jhp"
 
 def forestSize[A: Type](xs: List(Rose(A))) -> Nat {
@@ -82,7 +82,7 @@ traversal, returning the list of sizes.
 `rosesMap` starts the same induction on a list. To prove that mapping
 the identity fixes every tree, state the law for both types.
 
-```jihoop
+```jihoop check
 include "@std/math/data/rose.jhp"
 
 theorem mapId[A: Type](t: Rose(A)) -> Path(Rose(A), roseMap(t, A, fn x => x), t) {
@@ -109,7 +109,7 @@ the input of another. The outer natural number induction below builds
 the function for an entire row. The inner induction iterates the
 previous row, starting at its value on one.
 
-```jihoop
+```jihoop check
 include "@std/math/data/nat.jhp"
 
 def ack(m: Nat) -> Nat -> Nat {

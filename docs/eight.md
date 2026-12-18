@@ -6,6 +6,10 @@ loop class. The [proof](../lib/math/topology/eightgroup.jhp) identifies π₁(S�
 with the free group on two generators. It also decides whether two
 based loops represent the same class.
 
+$$
+\pi_1(S^1\vee S^1)\cong F(a,b),\qquad ab\ne ba.
+$$
+
 ## Try a word
 
 Lowercase `a` and `b` denote the two forward loops. Uppercase `A` and
@@ -46,7 +50,7 @@ Decidable equality of spellings implies sethood by
 `Reduced` agree, and `wordExt` lifts equality of spellings to equality
 of words.
 
-```jihoop
+```jihoop check
 include "@std/math/algebra/freegroup.jhp"
 
 def walk : Spelling { snoc(snoc(snoc(blank, PosA), PosB), NegB) }
@@ -79,7 +83,7 @@ has fiber `Word` at `crossing`. Along each loop, `ua` turns the
 permutation that pushes its letter into a path of types. Transporting the empty word reads
 a loop. Drawing a word traces its letters from left to right.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/eightcover.jhp"
 
 def route : EightLoops { concat(loopA, crossing, sym(loopB)) }
@@ -104,7 +108,7 @@ extends to all endpoints in `eightBasedEquiv`. Every fiber is a set,
 and lifting each decoded path contracts the total space of the cover
 to the empty word at the crossing.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/eightcover.jhp"
 
 theorem totalSpace : IsContr(Sigma(t: FigureEight, EightCover(t))) {
@@ -122,7 +126,7 @@ of the loop space. Here `eightLoopsSet` lets us forget that truncation.
 The proof `readLoopConcat` identifies path concatenation with word
 multiplication. Group univalence then gives `eightGroupPath`.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/eightgroup.jhp"
 
 def result : GroupIso(Pi1(FigureEight, crossing), Word,
@@ -152,7 +156,7 @@ by evaluating words. Its inverse laws include the proof that
 multiplication is preserved. The same statement for reduced words
 alone is [freeUniversal](../lib/math/algebra/freegroup.jhp).
 
-```jihoop
+```jihoop check
 include "@std/math/topology/eightgroup.jhp"
 
 def allMaps[A: Type](G: Group(A))
@@ -177,7 +181,7 @@ the basepoint of the right loop along that path. The two homotopies
 fix the chosen left basepoint, so they also induce inverse maps on
 fundamental groups.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/wedge.jhp"
 
 def sameSpace : Equiv(Wedge, FigureEight) { wedgeEquiv }
@@ -199,7 +203,7 @@ commute. The induced map `eightDegrees` records their signed winding
 numbers and sends the commutator to zero. `countLetters` identifies
 these degrees with the sum of the signed letters for every class.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/abelianization.jhp"
 
 theorem beforeFilling

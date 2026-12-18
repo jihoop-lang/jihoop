@@ -98,7 +98,7 @@ jihoop add math path arithmetic
 This appends `dep math path "arithmetic"` to `jihoop.jihoop`. Replace
 `src/main.jhp` with the following program and run `jihoop run`.
 
-```jihoop
+```jihoop run project=local
 include "@std/io.jhp"
 include "@math/double.jhp"
 
@@ -138,7 +138,7 @@ dep release git "https://github.com/jihoop-lang/jihoop.git" tag "v0.3.0"
 Now `src/main.jhp` can use the pinned library. This tag predates the
 change to `.jhp`, so use the original name `option.jp` from the dependency.
 
-```jihoop
+```jihoop run project=release
 include "@std/io.jhp"
 include "@release/lib/option.jp"
 

@@ -6,7 +6,9 @@ Start with a simplicial commutative ring S. Its ring of components
 objects, the induced maps and a simplicial structure sheaf on the
 ordinary scheme.
 
-Two examples illustrate the extra information in the higher groups.
+The classical scheme sees $\pi_0(S)$. Higher groups can distinguish
+two presentations even when the classical schemes agree. Compare the
+following examples.
 
 | Presentation | π₀ | π₁ | πₙ for n ≥ 2 |
 | --- | --- | --- | --- |
@@ -75,7 +77,7 @@ X₁ ⇉ X₀. If a smaller ring C with a map X₀ → C already satisfies
 `ComponentsRing`, use `componentsIdentify` to identify the quotient with
 C. The proof needs no section of the map X₀ → C.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/core.jhp"
 
 theorem multiplyVertices[X: Nat -> Type](S: SimplicialRing(X), a: X(zero), b: X(zero))
@@ -93,7 +95,7 @@ A map from S to a constant ring factors uniquely through π₀(S).
 [Vertex independence](../lib/math/derived/discrete.jhp) proves this
 for all simplex operators. The universal map is `truncationHom`.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/reflection.jhp"
 
 theorem discreteTarget[X: Nat -> Type, B: Type](S: SimplicialRing(X), D: CommRing(B))
@@ -125,7 +127,7 @@ This condition is preserved in both directions by weak equivalences.
 The [truncation criterion](../lib/math/derived/comparison.jhp) identifies
 it with the assertion that S → const π₀(S) is a weak equivalence.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/comparison.jhp"
 
 theorem discardHigher[X: Nat -> Type](S: SimplicialRing(X), d: DiscreteRing[X](S)) ->
@@ -143,8 +145,13 @@ out a weak equivalence for that map.
 
 ## A module in degree one
 
-The [split extension](../lib/math/algebra/trivialextension.jhp)
-multiplies (a,x) and (b,y) as (ab, ay + bx). The product of two pure
+The [split extension](../lib/math/algebra/trivialextension.jhp) uses
+
+$$
+(a,x)\cdot(b,y) = (ab,\,ay+bx).
+$$
+
+The product of two pure
 module elements is zero. In [squareZeroShift](../lib/math/derived/shift.jhp)
 use the module of functions from the n+1 vertices to M, modulo constant
 functions. Each representative vanishes at the last vertex. A simplex
@@ -162,7 +169,7 @@ operator pulls the function back and subtracts its new base value.
   into a simplicial ring map. Its induced map on π₁ computes to the
   original linear map by `shiftCoordinateBeta`.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/shiftaction.jhp"
 
 theorem actOnGenerator[A: Type, M: Type](C: CommRing(A), V: Module(A, M, C), a: A, x: M)
@@ -189,7 +196,7 @@ e        e*[0]  e*[1]
 Here is the corresponding simplicial sheaf on the
 [two-point scheme](geometry.md).
 
-```jihoop
+```jihoop check
 include "@std/math/derived/shiftspec.jhp"
 include "@std/math/geometry/twopoints.jhp"
 
@@ -211,7 +218,7 @@ uses the functor π₀ followed contravariantly by Spec.
 weak equivalence. On constant rings, `discreteTruncation` recovers
 the original affine scheme.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/affine.jhp"
 
 def truncateMap(P: AffinePresentation, Q: AffinePresentation,
@@ -229,7 +236,7 @@ truncation of the presentation. The checker treats this isomorphism
 as opaque. The first projection still computes, even when you
 specialize the coefficient ring.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/classicaliso.jhp"
 include "@std/math/derived/shift.jhp"
 include "@std/math/geometry/twopoints.jhp"
@@ -259,7 +266,7 @@ computes π₀ as A[1/h(a)] for any component presentation h : X₀ → A.
 A strict map factors through the localization as soon as it sends a
 to a unit in degree zero.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/principal.jhp"
 
 def factorOnOpen[X: Nat -> Type, Y: Nat -> Type](S: SimplicialRing(X), a: X(zero),
@@ -286,7 +293,7 @@ these stalks into a simplicial sheaf. In degree n use the inverse
 image of the ordinary structure sheaf on Spec(Xₙ). An operator h
 takes a local fraction b/s to h(b)/h(s).
 
-```jihoop
+```jihoop check
 include "@std/math/derived/spec.jhp"
 
 def sectionsOf(P: AffinePresentation, U: Open(schemeSpace(classicalAffine(P))))
@@ -319,7 +326,7 @@ ring. The proof tests the pushout against constant rings.
 [The unit example](../lib/math/derived/unit.jhp) uses P = const R
 with rank one in every degree.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/unit.jhp"
 
 theorem ordinaryUnit[R: Type, B: Type](C: CommRing(R), D: CommRing(B), k: RingHom(R, B, C, D))
@@ -339,7 +346,8 @@ example.
 
 ## A derived self-intersection
 
-Let k = 𝔽₂ and R = k[ε]/(ε²). The map R → k sends ε to zero. On
+Let $k=\mathbb F_2$ and $R=k[\varepsilon]/(\varepsilon^2)$.
+The map $R\to k$ sends $\varepsilon$ to zero. On
 schemes this gives [a point in the dual numbers](geometry.md#a-point-with-a-nonzero-nilpotent).
 Intersect the point with itself over Spec(R).
 
@@ -348,7 +356,17 @@ Intersect the point with itself over Spec(R).
   of components is k, and πₙ(B) is isomorphic to k as a k-module
   for **every** natural number n, including zero.
 
-Check the complete example from the repository root.
+In terms of rings of functions, the difference is
+
+$$
+\begin{aligned}
+k\otimes_R k &\cong k,\\
+\pi_n\!\left(k\otimes_R^{\mathbb L} k\right) &\cong k \qquad (n \ge 0).
+\end{aligned}
+$$
+
+[Run the computation](https://jihoop-lang.github.io/jihoop/?example=derived#playground)
+or check the complete example from the repository root.
 
 ```sh
 out/jihoop check --offline lib/math/derived.jhp
@@ -369,7 +387,7 @@ two columns send each coefficient through the quotient in degree n
 and read it back. The table samples three degrees. The following
 [theorem](../lib/math/derived/point.jhp) takes n as an argument.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/point.jhp"
 
 theorem allDegrees(n: Nat)
@@ -386,7 +404,7 @@ The coefficients in degree zero act by ordinary multiplication on
 the top coefficient in each degree. The [linear isomorphism](../lib/math/derived/barlinear.jhp)
 uses the same quotient and coordinate maps as `barHomotopy`.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/barlinear.jhp"
 include "@std/math/algebra/f2.jhp"
 
@@ -435,6 +453,12 @@ the remaining term dt₁t₂.
 In degree n, intersect the kernels of d₀ through dₙ₋₁. In degree zero
 take the whole additive group. The [Moore differential](../lib/math/derived/moore.jhp)
 is the last face. Its square vanishes by the simplicial identities.
+
+$$
+N_n(B)=\bigcap_{0\le i<n}\ker(d_i),\qquad
+\partial_n=d_n|_{N_n(B)}\quad(n\ge 1).
+$$
+
 The [usual sign convention](https://stacks.math.columbia.edu/tag/0194)
 multiplies this face by (−1)ⁿ. This leaves kernels and images unchanged
 and agrees with our formula in characteristic two.
@@ -462,7 +486,7 @@ coefficient by multiplication by the high endpoint.
 
 ### What the model certifies
 
-```jihoop
+```jihoop check
 include "@std/math/derived.jhp"
 
 theorem resolved : ResolvedSquare[DualF2, Bool, fst(derivedPoint)](
@@ -523,7 +547,7 @@ in `Type1`. The same definition at level zero describes the stalks.
 Restriction between opens gives a natural transformation, so it
 commutes with every face and degeneracy.
 
-```jihoop
+```jihoop check
 include "@std/math/derived/sections.jhp"
 
 def restrictDiagram(T: Space, W: SimplicialSheaf(T), U: Open(T), V: Open(T), v: SubOpen(T, V, U))
@@ -543,7 +567,7 @@ and computes all its additive homotopy groups.
 
 ### Ordinary truncation of the point
 
-```jihoop
+```jihoop check
 include "@std/math/derived/ordinary.jhp"
 
 theorem onePoint : Sigma(p: Points(fst(fst(ordinaryPoint))),

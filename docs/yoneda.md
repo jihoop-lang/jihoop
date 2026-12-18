@@ -4,9 +4,15 @@ A natural transformation from `Hom(−, a)` to a presheaf `P` is determined
 by what it does to the identity of `a`. The [Yoneda lemma](../lib/math/category/yoneda.jhp)
 gives an equivalence
 
-```text
-Nat(Hom(−, a), P) ≃ P(a).
-```
+$$
+\operatorname{Nat}(\operatorname{Hom}(-,a),P)
+\simeq P(a).
+$$
+
+The forward map evaluates a transformation $\alpha$ at $\mathrm{id}_a$.
+The inverse takes $u\in P(a)$ and sends each arrow $f:x\to a$ to
+$P(f)(u)$. Try [changing the wiring](https://jihoop-lang.github.io/jihoop/?example=yoneda#playground)
+and watch the two lamps change places.
 
 Check the proof and run the [two-lamp example](../examples/yoneda.jhp)
 from the repository root.
@@ -60,7 +66,7 @@ path of functions to a section. `asTransformation` and `asNatTrans` do
 the same for natural transformations. The inverse laws in
 `presheafEquiv` and `natTransEquiv` all hold by computation.
 
-```jihoop
+```jihoop check
 include "@std/math/category/yoneda.jhp"
 
 theorem precompose[O: Type](C: Category(O), x: O, y: O, a: O,
@@ -71,13 +77,22 @@ theorem precompose[O: Type](C: Category(O), x: O, y: O, a: O,
 
 ## Recovering every component
 
+For a transformation $t$ and a section $u$, the two maps are
+
+$$
+\begin{aligned}
+\operatorname{eval}(t) &= t_a(\mathrm{id}_a),\\
+\operatorname{lift}(u)_x(f) &= P(f)(u).
+\end{aligned}
+$$
+
 A value `t : NatTrans(C, Y(a), P)` pairs the component functions
 `fst(t)` with a naturality proof `snd(t)`. The forward map
 `yonedaEval` returns `tₐ(idₐ)`. For a section `u : P(a)`, the inverse
 `yonedaLift` sends `f : x → a` to `P(f)(u)`. Its naturality follows
 from the composition law for restriction.
 
-```jihoop
+```jihoop check
 include "@std/math/category/yoneda.jhp"
 
 theorem classify[O: Type](C: Category(O), a: O, P: Presheaf(C))
@@ -115,7 +130,7 @@ In the example, the category has one object and all functions
 identity. The constant left wiring separates the two choices.
 Here is a proof that the second rule cannot be natural.
 
-```jihoop
+```jihoop check
 include "@std/math/category/yoneda.jhp"
 include "@std/math/foundations/contractible.jhp"
 include "@std/math/foundations/decidable.jhp"
@@ -142,7 +157,7 @@ by `a ↦ Y(a)`. The same action on arrows gives `yonedaFunctor` into
 `allPresheaves`, whose objects are the presheaves themselves. For a
 small category the latter has objects in `Type1` and arrows in `Type`.
 
-```jihoop
+```jihoop check
 include "@std/math/category/yoneda.jhp"
 
 theorem embedding[O: Type](C: Category(O))
@@ -159,7 +174,7 @@ For example, take the [group category](../lib/math/category/groupcategory.jhp) o
 integers and the additive group of the field of two elements. Signed
 parity gives a natural transformation between their representables.
 
-```jihoop
+```jihoop check
 include "@std/math/category/yoneda.jhp"
 include "@std/math/category/groupcategory.jhp"
 include "@std/math/algebra/parity.jhp"

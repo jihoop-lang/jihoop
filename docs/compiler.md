@@ -128,104 +128,133 @@ a different directory containing `README.md` and its linked pages. An
 unreadable index produces an error with its path. A missing page leaves
 the table of contents and other pages available.
 
+For the Korean manual in a Linux source checkout, run
+`JIHOOP_DOCS=docs/ko out/jihoop doc start`. The [Korean index](https://jihoop-lang.github.io/jihoop/docs/ko/)
+also shows how to use the installed files.
+
 On WASI, preopen a directory containing `docs/` with
 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`.
 The WASI reader uses only those local files.
 
 ## From a source file to an executable
 
-1. [lex.jhp](../compiler/lex.jhp) reads byte strings and tokenizes nested
-   includes. Tokens keep their source positions. Names and punctuation
-   of up to seven bytes share storage with the numeric field of the
-   token. The eighth byte leaves room for the zero terminator.
-2. [decl.jhp](../compiler/decl.jhp) collects names, reads function signatures
-   and computes data layout. [model.jhp](../compiler/model.jhp) defines the
-   shared types, scopes and symbol tables.
-   [Cubical declarations](cubical.md) keep their own syntax trees.
-   [definition.jhp](../compiler/cubical/definition.jhp) checks the complete
-   dependency graph, including unused declarations, before ordinary
-   functions can call any checked definitions. For an `opaque`
-   declaration the checker first checks the body against its type,
-   then gives later references a neutral value identified by the global
-   symbol and its universe arguments. The normalizer can still use the
-   type to reduce path endpoints.
-   [Universe parameters](../compiler/cubical/levels.jhp) are fresh for
-   each declaration. A sort stores a numeric lower bound and one offset
-   per variable in increasing ID order. Taking a maximum merges lists,
-   keeping the larger offset for each variable. Substitution shifts and
-   merges the replacement so ordinary conversion compares canonical
-   forms. [Argument inference](../compiler/cubical/apply.jhp) checks
-   candidate levels against the instantiated signature.
-   [Proof tactics](../compiler/cubical/tactic.jhp) elaborate a script into
-   syntax, giving each branch of a split its own cursor. [Proof replay](../compiler/cubical/proof.jhp)
-   starts from the original assumptions and checks the resulting syntax
-   against the original goal. Path proofs expand to checked abstractions
-   and composition boxes. [Rewriting](../compiler/cubical/rewrite.jhp)
-   constructs a transport whose family and argument are checked again.
-   [Normal forms](../compiler/cubical/term.jhp) cache exact sets of free
-   variables in sparse 64-bit blocks. Substitution skips a shared proof
-   as soon as its set excludes the variable. A binder removes its ID
-   from the body before the checker adds the other children. A shared,
-   bounded table caches substitutions by the original term, variable
-   and replacement. Repeated neutral applications and projections share
-   nodes when the operation and operands match exactly. Conversion reuses
-   a binder when it is fresh on the other side. A bounded cache
-   records successful comparisons by exact term pairs. A collision only
-   evicts an entry. On failure, the checker records the path to the first
-   differing subterm during that comparison.
-   [Universe composition](../compiler/cubical/universe.jhp) keeps the
-   side families of a box so transport can project to the base and
-   recover the prescribed faces after substitution.
-   [Higher inductive declarations](../compiler/cubical/higher.jhp)
-   register type formers and check constructors in dependency order.
-   A recursive path field stores its instantiated path type on the
-   field spine. The [eliminator](../compiler/cubical/eliminate.jhp) maps
-   the path pointwise under a fresh dimension. Transport uses path
-   composition to respect the already moved endpoints.
-   [Nested induction](../compiler/cubical/nested.jhp) checks each
-   container parameter and assigns a separate set of methods to each
-   application containing a recursive type.
-   [Inductive indices](../compiler/cubical/inductive.jhp) can use earlier
-   families. Their images are computed from hypotheses and previously
-   checked methods when instantiating a dependent motive.
-   The [motive checker](../compiler/cubical/motive.jhp) assigns a result
-   family to each member of a mutual block. The
-   [pattern checker](../compiler/cubical/pattern.jhp) compares methods
-   on both faces of every dimension.
-   [Index coercions](../compiler/cubical/index.jhp) carry the line of
-   indices through transport and elimination.
-3. [expr.jhp](../compiler/expr.jhp) and [control.jhp](../compiler/control.jhp)
-   check and lower expressions, patterns, statements and blocks.
-   [generic.jhp](../compiler/generic.jhp) interns applications by family
-   and ordered type arguments. A function instance also records its
-   named callback. Recursive references share the same instance.
-   A partial sum type can guide a constructor while checking an argument.
-   The compiler fills missing parameters from the callback and result
-   after inferring the payload, then interns the complete type.
-   [cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
-   instructions for calls to finite, first-order `def` functions.
-4. [core.jhp](../compiler/core.jhp) defines the instructions and finds the
-   functions still reachable after constant evaluation. [eval.jhp](../compiler/eval.jhp)
-   executes these instructions in a bounded interpreter for `const` and
-   `comptime`. Both paths share argument layout and control flow.
-   Whole-word fields use slot copies. Smaller or unaligned fields use
-   fixed byte offsets in the interpreter frame. After constant evaluation
-   those accesses become exact-size loads and stores for runtime code.
-5. With `-O3`, the [Core optimizer](optimization.md) rewrites reachable
-   functions, analyzes loops and recomputes reachability. It reuses a
-   [scratch arena](../lib/arena.jhp) for slot analysis. Resetting the
-   arena releases extra blocks and zeroes the used part of the first
-   block. Each backend uses a separate arena for the build and resets
-   it between functions.
-6. [native.jhp](../compiler/native.jhp) selects x86-64 instructions.
-   The [encoder](../compiler/tinyasm/encoder.jhp) emits the integer subset
-   of tinyasm. The [assembler](../compiler/tinyasm/assembler.jhp) patches
-   relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jhp)
-   combines startup, text and constant data in memory.
+### 1. Tokenize the source
 
-   [arm.jhp](../compiler/arm.jhp) shares the ELF writer and supplies the
-   AArch64 backend. [The Wasm emitter](../compiler/wasm/) consumes the
-   same instructions. See [targets and cross-compilation](targets.md).
+[lex.jhp](../compiler/lex.jhp) reads byte strings and tokenizes nested
+includes. Tokens keep their source positions. Names and punctuation
+of up to seven bytes share storage with the numeric field of the
+token. The eighth byte leaves room for the zero terminator.
+
+### 2. Read declarations and check proofs
+
+[decl.jhp](../compiler/decl.jhp) collects names, reads function signatures
+and computes data layout. [model.jhp](../compiler/model.jhp) defines the
+shared types, scopes and symbol tables.
+
+[Cubical declarations](cubical.md) keep their own syntax trees.
+[definition.jhp](../compiler/cubical/definition.jhp) checks the complete
+dependency graph, including unused declarations, before ordinary
+functions can call any checked definitions. For an `opaque`
+declaration the checker first checks the body against its type,
+then gives later references a neutral value identified by the global
+symbol and its universe arguments. The normalizer can still use the
+type to reduce path endpoints.
+
+[Universe parameters](../compiler/cubical/levels.jhp) are fresh for
+each declaration. A sort stores a numeric lower bound and one offset
+per variable in increasing ID order. Taking a maximum merges lists,
+keeping the larger offset for each variable. Substitution shifts and
+merges the replacement so ordinary conversion compares canonical
+forms. [Argument inference](../compiler/cubical/apply.jhp) checks
+candidate levels against the instantiated signature.
+
+[Proof tactics](../compiler/cubical/tactic.jhp) elaborate a script into
+syntax, giving each branch of a split its own cursor. [Proof replay](../compiler/cubical/proof.jhp)
+starts from the original assumptions and checks the resulting syntax
+against the original goal. Path proofs expand to checked abstractions
+and composition boxes. [Rewriting](../compiler/cubical/rewrite.jhp)
+constructs a transport whose family and argument are checked again.
+
+[Normal forms](../compiler/cubical/term.jhp) cache exact sets of free
+variables in sparse 64-bit blocks. Substitution skips a shared proof
+as soon as its set excludes the variable. A binder removes its ID
+from the body before the checker adds the other children. A shared,
+bounded table caches substitutions by the original term, variable
+and replacement. Repeated neutral applications and projections share
+nodes when the operation and operands match exactly. Conversion reuses
+a binder when it is fresh on the other side. A bounded cache
+records successful comparisons by exact term pairs. A collision only
+evicts an entry. On failure, the checker records the path to the first
+differing subterm during that comparison.
+
+[Universe composition](../compiler/cubical/universe.jhp) keeps the
+side families of a box so transport can project to the base and
+recover the prescribed faces after substitution.
+
+[Higher inductive declarations](../compiler/cubical/higher.jhp)
+register type formers and check constructors in dependency order.
+A recursive path field stores its instantiated path type on the
+field spine. The [eliminator](../compiler/cubical/eliminate.jhp) maps
+the path pointwise under a fresh dimension. Transport uses path
+composition to respect the already moved endpoints.
+
+[Nested induction](../compiler/cubical/nested.jhp) checks each
+container parameter and assigns a separate set of methods to each
+application containing a recursive type.
+[Inductive indices](../compiler/cubical/inductive.jhp) can use earlier
+families. Their images are computed from hypotheses and previously
+checked methods when instantiating a dependent motive.
+
+The [motive checker](../compiler/cubical/motive.jhp) assigns a result
+family to each member of a mutual block. The
+[pattern checker](../compiler/cubical/pattern.jhp) compares methods
+on both faces of every dimension.
+[Index coercions](../compiler/cubical/index.jhp) carry the line of
+indices through transport and elimination.
+
+### 3. Lower expressions
+
+[expr.jhp](../compiler/expr.jhp) and [control.jhp](../compiler/control.jhp)
+check and lower expressions, patterns, statements and blocks.
+[generic.jhp](../compiler/generic.jhp) interns applications by family
+and ordered type arguments. A function instance also records its
+named callback. Recursive references share the same instance.
+A partial sum type can guide a constructor while checking an argument.
+The compiler fills missing parameters from the callback and result
+after inferring the payload, then interns the complete type.
+[cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
+instructions for calls to finite, first-order `def` functions.
+
+### 4. Evaluate constants
+
+[core.jhp](../compiler/core.jhp) defines the instructions and finds the
+functions still reachable after constant evaluation. [eval.jhp](../compiler/eval.jhp)
+executes these instructions in a bounded interpreter for `const` and
+`comptime`. Both paths share argument layout and control flow.
+Whole-word fields use slot copies. Smaller or unaligned fields use
+fixed byte offsets in the interpreter frame. After constant evaluation
+those accesses become exact-size loads and stores for runtime code.
+
+### 5. Optimize Core
+
+With `-O3`, the [Core optimizer](optimization.md) rewrites reachable
+functions, analyzes loops and recomputes reachability. It reuses a
+[scratch arena](../lib/arena.jhp) for slot analysis. Resetting the
+arena releases extra blocks and zeroes the used part of the first
+block. Each backend uses a separate arena for the build and resets
+it between functions.
+
+### 6. Emit machine code or WebAssembly
+
+[native.jhp](../compiler/native.jhp) selects x86-64 instructions.
+The [encoder](../compiler/tinyasm/encoder.jhp) emits the integer subset
+of tinyasm. The [assembler](../compiler/tinyasm/assembler.jhp) patches
+relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jhp)
+combines startup, text and constant data in memory.
+
+[arm.jhp](../compiler/arm.jhp) shares the ELF writer and supplies the
+AArch64 backend. [The Wasm emitter](../compiler/wasm/) consumes the
+same instructions. See [targets and cross-compilation](targets.md).
 
 ## Inspect a lowering
 

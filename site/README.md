@@ -1,50 +1,102 @@
 # jihoop website
 
-The [public website](https://jihoop-lang.github.io/jihoop/) runs on GitHub
-Pages. The [Pages workflow](../.github/workflows/pages.yml) builds the site
-when its inputs change on `main`, tests an installation, runs the playground
-examples with the WebAssembly compiler and publishes `out/jihoop-site/dist/`.
-Keep asset and worker URLs relative so the site works under `/jihoop/`.
+The [public website](https://jihoop-lang.github.io/jihoop/) includes the
+[English manual](https://jihoop-lang.github.io/jihoop/docs/), the
+[Korean manual](https://jihoop-lang.github.io/jihoop/docs/ko/), the
+playground and the downloadable compiler. [Folio](https://github.com/jihoop-lang/folio),
+a static site generator written in jihoop, builds the homepage, both manuals,
+the standard library reference and the search indexes.
 
-Build and preview from the repository root on Linux with Python 3, GNU tar
-and gzip installed. The playground test also uses Node.js.
+## Build and preview
+
+In the repository root on Linux x86-64 or AArch64, use Git, Python 3,
+GNU tar, gzip and a current Node.js. The first build fetches Folio and a
+historical library for the package tutorial. The site uses bundled fonts,
+scripts and KaTeX, so the build needs no npm install.
 
 ```sh
 ./site/build
+python3 -B tests/site.py
 python3 -B tests/install.py
 node tests/playground.mjs
 python3 -m http.server --bind 127.0.0.1 --directory out/jihoop-site/dist 4177
 ```
 
-Open [the local site](http://127.0.0.1:4177/). The entire contents of
-`out/jihoop-site/dist/` can also be hosted on a static server. Serve the
-files over HTTP so the browser can load the worker and compiler.
+Open [the preview](http://127.0.0.1:4177/). Rerun `./site/build` after edits.
+Serve the entire `out/jihoop-site/dist/` directory over HTTP so the browser
+can load the compiler and worker. The [Pages workflow](../.github/workflows/pages.yml)
+tests and publishes this directory on changes to its inputs on `main`.
+Keep asset and worker URLs relative for the `/jihoop/` prefix.
+
+The [builder](builder/) includes Folio as a jihoop package. To develop
+against a sibling checkout, run `FOLIO_DIR=../folio ./site/build`. To
+upgrade the site after publishing Folio, run the following commands and
+commit the updated [lock file](builder/jihoop.lock) with the site changes.
+
+```sh
+(cd site/builder && ../../out/jihoop update folio)
+./site/build
+```
+
+## Write a chapter
+
+- Add matching files in [docs](../docs/) and [docs/ko](../docs/ko/).
+  Start with one `# Title`. List the files under `## Group` headings in
+  each `README.md` using `- [Title](name.md)` for the sidebar, reading
+  order and `jihoop doc`. Keep sections in the same order for the language
+  switch. Link to other chapters with `[text](name.md#section)`.
+- Use `$…$` for inline LaTeX and `$$` on separate lines for display math.
+  The build checks the expressions with KaTeX and emits HTML and MathML.
+  Text, math, code and navigation remain available without JavaScript.
+- Mark self-contained examples with `jihoop run` for programs and
+  `jihoop check` for proofs. Keep code and math identical in both languages.
+  Use `jihoop run project=local` or `project=release` for the two package
+  lessons. Their additional files come from `projects.json`.
+- Change [folio.toml](folio.toml), the [layouts](layouts/) or the
+  [public assets](public/) for site-wide changes. Folio generates the API
+  directory from [lib](../lib/) and appends it to each `api.md`. Search
+  loads the current language's index on demand with `/` or Ctrl+K.
+
+The [site test](../tests/site.py) checks internal links, translated
+anchors, math, library source locations and search coverage. The
+[worker test](../tests/playground.mjs) compares the rendered examples to
+the Markdown, runs them through the WebAssembly compiler and checks their
+output. The homepage and documentation share a browser worker with an
+in-memory filesystem, a ten-second timeout and a 64 KiB output limit.
+Ctrl+Enter or Cmd+Enter runs or checks the current example.
+
+## Optional browser test
+
+With the preview running, exercise editing, search, language switching,
+mobile navigation and reading without JavaScript in Chrome. In another
+terminal, install Playwright Core under the ignored `out/` directory.
+
+```sh
+npm install --prefix out/browser --no-save playwright-core@1.66.0
+NODE_PATH="$PWD/out/browser/node_modules" node tests/browser.mjs
+```
+
+Set `CHROME` to the executable path for another Chromium browser. Set
+`BASE=https://jihoop-lang.github.io/jihoop/` to check the published site.
 
 ## Installation files
 
 The build compiles all three hosts with `-O3` and packages each compiler
-with `lib/`, `docs/` and the license in `downloads/`. It checks the
+with `lib/`, both manuals and the license in `downloads/`. It checks the
 compiler version against `bootstrap/VERSION`, normalizes archive metadata
 and writes `downloads/SHA256SUMS`. The generated `install.sh` contains the
 Linux digests. The [source template](install.sh) needs the build step.
 
 The command shown on the page and the installer use the public HTTPS site.
 The [installation test](../tests/install.py) substitutes a local `curl` that
-reads the built files. It checks both architectures, the installed manual,
+reads the built files. It checks both architectures, the installed manuals,
 an offline starter project, failed updates and unrelated files in `bin/`.
 
-## Playground
+## Credits
 
-The playground loads `lib.json` and `examples.json` separately from
-`jihoop.wasm` and uses a shorter hello program for the editor. The library
-keeps the same paths as the archives, including all of `lib/math/`.
-Rerun the build after changes. The [Node test](../tests/playground.mjs)
-runs the built worker against these files. The playground runs in a browser
-worker with a temporary in-memory filesystem, a ten-second timeout and a
-64 KiB output limit. Ctrl+Enter or Cmd+Enter runs the current source.
-
-Space Grotesk and JetBrains Mono are bundled under their respective
-Open Font Licenses in `assets/`. The [meadow illustration](assets/meadow.webp)
+Space Grotesk, JetBrains Mono and Inter are bundled under their respective
+Open Font Licenses in [public/assets](public/assets/).
+The [meadow illustration](public/assets/meadow.webp)
 was generated with the built-in imagegen tool using the following prompt.
 
 > Use case: illustration-story

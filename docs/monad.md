@@ -43,17 +43,19 @@ layers into one. The components at `x` are `eta(C, M, x)` and
 
 For every arrow `f : x → y`, naturality gives
 
-```text
-T(f) ∘ ηₓ = ηᵧ ∘ f
-T(f) ∘ μₓ = μᵧ ∘ T(T(f)).
-```
+$$
+\begin{aligned}
+T(f)\circ\eta_x &= \eta_y\circ f,\\
+T(f)\circ\mu_x &= \mu_y\circ T(T(f)).
+\end{aligned}
+$$
 
 [Transformation](../lib/math/category/functor.jhp) pairs a family of components with
 its naturality proof. Here is the first square. In jihoop,
 `compose(C, x, y, z, f, g)` takes the arrows in travel order, so it
 means `g ∘ f`.
 
-```jihoop
+```jihoop check
 include "@std/math/category/monad.jhp"
 
 theorem unitSquare[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, y))
@@ -77,7 +79,7 @@ For the identity monad, both transformations have identity components.
 The two unit proofs use the category's identity law. Both sides of the
 associativity equation are the very same composite.
 
-```jihoop
+```jihoop check
 include "@std/math/category/monad.jhp"
 
 theorem trivialUnit[O: Type](C: Category(O), x: O)
@@ -107,7 +109,7 @@ composing `f` followed by `g` gives `g* ∘ f`. The three extension laws
 prove the category laws. For example, the following path inserts an
 identity computation before `f`.
 
-```jihoop
+```jihoop check
 include "@std/math/category/kleisli.jhp"
 
 theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, monadObj(C, M, y)))
@@ -126,12 +128,16 @@ category indexed by natural numbers. Its objects are the sets
 them. Moving to the next index adds a log. This family stays closed
 under `T` without needing a small type of all sets.
 
-```text
-T(f)(w, a)     = (w, f(a))
-η(a)           = (e, a)
-μ(u, (v, a))   = (u · v, a)
-bind(f)(u, a)  = (u · v, b)    when f(a) = (v, b).
-```
+When $f(a)=(v,b)$ the operations are given by
+
+$$
+\begin{aligned}
+T(g)(w,a) &= (w,g(a)),\\
+\eta(a) &= (e,a),\\
+\mu(u,(v,a)) &= (u\cdot v,a),\\
+\operatorname{bind}(f)(u,a) &= (u\cdot v,b).
+\end{aligned}
+$$
 
 The monad proofs apply the two unit laws and associativity of the
 monoid to the log, keeping the value fixed. The outer log comes first.
@@ -142,7 +148,7 @@ Here is another choice. Use Boolean conjunction to record whether
 every step succeeded. A failed step leaves the combined log false
 even if the next step succeeds.
 
-```jihoop
+```jihoop check
 include "@std/math/category/kleisli.jhp"
 include "@std/math/category/writer.jhp"
 include "@std/math/algebra/f2.jhp"

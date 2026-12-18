@@ -5,18 +5,23 @@ const run = $('#run')
 const examples = document.querySelectorAll('#examples button')
 const moreExamples = $('#more-examples')
 const drafts = new Map()
-let sources, current, worker, timeout, korean
+const runner = FolioJihoop.runner('worker.js')
+const guides = [...document.querySelectorAll('a[href^="docs/"]')].map(link => [link, link.getAttribute('href')])
+let sources, current, running, korean
 
 const t = (en, ko) => korean ? ko : en
 
 function controls() {
-  $('#run use').setAttribute('href', worker ? '#stop' : '#play')
-  $('#run span').textContent = worker ? t('Stop', '중지') : t('Run', '실행')
+  $('#run use').setAttribute('href', running ? '#stop' : '#play')
+  $('#run span').textContent = running ? t('Stop', '중지') : t('Run', '실행')
 }
 
 function translate(language) {
   korean = language === 'ko'
   document.documentElement.lang = language
+  for (const [link, path] of guides) {
+    link.href = t(path, link.dataset.koHref || path.replace('docs/', 'docs/ko/'))
+  }
   document.querySelectorAll('[data-ko]').forEach(el => {
     el.dataset.en ??= el.textContent
     el.textContent = t(el.dataset.en, el.dataset.ko)
@@ -81,42 +86,16 @@ function scrollSource() {
   $('#colors').scrollLeft = editor.scrollLeft
 }
 
-// Match tactics only at the start of a step. The separator belongs to
-// the source text, so only the named part of a match gets a color.
-const tokens = new RegExp([
-  /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)/,
-  /(?<str>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/,
-  /(?<kw>\b(?:include|type|fn|def|theorem|opaque|hit|mutual|with|path|let|var|const|struct|if|else|match|while|return|comptime|as|break|continue|by(?=\s*\{)|via(?=\s+\w+\s*=>))\b)/,
-  /[{;\n][ \t]*(?<step>intro|exact|assumption|apply|split|constructor|exists|cases|decide|symm|trans|funext|rw)\b/,
-  /(?<num>\b(?:[0-9][\w]*|i64|bool|u8|true|false|null|Bool|Type\d*|i0|i1|refl|rfl)\b)/,
-  /(?<fn>\b\w+(?=\())/
-].map(pattern => pattern.source).join('|'), 'g')
-
 function highlight() {
   const text = editor.value
-  const colors = $('#colors')
-  colors.replaceChildren()
-  let last = 0
-  for (const match of text.matchAll(tokens)) {
-    const kind = Object.keys(match.groups).find(name => match.groups[name] !== undefined)
-    const token = match.groups[kind]
-    const span = document.createElement('span')
-    span.className = kind === 'step' ? 'kw' : kind
-    span.textContent = token
-    const end = match.index + match[0].length
-    colors.append(text.slice(last, end - token.length), span)
-    last = end
-  }
-  colors.append(text.slice(last) + '\n')
+  FolioJihoop.highlight(text + '\n', $('#colors'))
   $('#lines').textContent = text.split('\n').map((_, i) => i + 1).join('\n')
   scrollSource()
 }
 editor.onscroll = scrollSource
 
 function finish(message, status = '', error = false) {
-  clearTimeout(timeout)
-  worker?.terminate()
-  worker = null
+  running = false
   controls()
   output.textContent = message
   output.classList.toggle('error', Boolean(error))
@@ -124,18 +103,16 @@ function finish(message, status = '', error = false) {
 }
 
 function execute() {
-  if (worker) return finish(t('Stopped.', '중지했습니다.'))
+  if (running) return runner.stop()
   finish(t('Compiling…', '컴파일 중…'))
-  const job = worker = new Worker('worker.js')
+  running = true
   controls()
-  job.onmessage = ({data}) => {
-    if (worker !== job) return
+  runner.start({source: editor.value, name: current}, data => {
+    if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
+    if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
     const status = data.status == null ? '' : 'exit ' + data.status
-    finish(data.output, status, data.error || data.status)
-  }
-  job.onerror = e => finish(e.message || t('Could not start the compiler.', '컴파일러를 시작할 수 없어요.'), '', true)
-  timeout = setTimeout(() => finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true), 10000)
-  job.postMessage({source: editor.value, name: current})
+    finish(data.output || (data.error ? t('Could not start the compiler.', '컴파일러를 시작할 수 없어요.') : ''), status, data.error || data.status)
+  })
 }
 run.onclick = execute
 editor.onkeydown = e => {
@@ -145,6 +122,7 @@ editor.onkeydown = e => {
   }
 }
 editor.oninput = () => {
+  runner.stop()
   drafts.set(current, editor.value)
   highlight()
   finish(t('Run to see the new output.', '실행하면 결과가 표시됩니다.'))
@@ -152,6 +130,7 @@ editor.oninput = () => {
 
 function select(button) {
   if (!sources) return
+  runner.stop()
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
   if (button) moreExamples.value = ''
   const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
@@ -173,5 +152,12 @@ $('#restore').onclick = () => {
 fetch('examples.json').then(r => r.json()).then(files => {
   sources = files
   editor.disabled = run.disabled = moreExamples.disabled = false
-  select(examples[0])
+  const requested = new URLSearchParams(location.search).get('example')
+  const option = [...moreExamples.options].find(o => o.value === requested && !o.disabled)
+  if (option) {
+    moreExamples.value = option.value
+    select()
+  } else {
+    select([...examples].find(b => b.dataset.file === requested) || examples[0])
+  }
 }).catch(() => finish(t('Could not load examples. Reload to retry.', '예제를 불러올 수 없어요. 새로고침해 주세요.'), '', true))

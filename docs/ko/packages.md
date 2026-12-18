@@ -1,0 +1,238 @@
+# 프로젝트와 패키지
+
+리눅스에서 [jihoop](../../README.md#get-the-compiler)을 사용해 봅시다.
+소스 파일 하나는 프로젝트나 라이브러리가 없어도 컴파일할 수 있습니다.
+
+## 표준 라이브러리
+
+[리눅스 설치 프로그램](https://jihoop-lang.github.io/jihoop/#install)은
+표준 라이브러리와 설명서를 함께 설치합니다. `PATH`에서 `jihoop`을 찾을
+수 있으면 어느 프로젝트나 단일 파일에서든 `include "@std/io.jhp"`가
+동작합니다. [수학 라이브러리](math.md)는 `@std/math/`에 있습니다.
+주제별 모듈은 `jihoop doc math`에서 찾을 수 있습니다.
+바로 [첫 애플리케이션](#애플리케이션-만들기)부터 시작해도 됩니다.
+
+`./dev`로 빌드했다면 저장소 안의 [라이브러리](../../lib/)와 설명서를
+사용하세요. 저장소 최상위 디렉터리에서 다음을 실행합니다.
+
+```sh
+export PATH="$PWD/out:$PATH"
+```
+
+리눅스에서는 심볼릭 링크를 통해 실행하더라도 실제 실행 파일을 기준으로
+`../lib/`와 `../docs/`를 찾습니다. 수동으로 설치할 때는 세 디렉터리를
+함께 두세요. 컴파일러만 있다면 다음처럼 버전이 맞는 저장소를 가리키면 됩니다.
+
+```sh
+export JIHOOP_LIB="$PWD/lib"
+export JIHOOP_DOCS="$PWD/docs"
+```
+
+이 설정은 설치된 파일보다 우선합니다. 환경 변수를 해제하면 기본값으로
+돌아갑니다. 컴파일러는 디스크에서 표준 라이브러리를 읽습니다.
+[WASI](#wasi-컴파일러)에서는 필요한 디렉터리를 미리 열어야 합니다.
+
+## 애플리케이션 만들기
+
+```sh
+jihoop init hello
+cd hello
+jihoop run
+jihoop build
+out/hello
+```
+
+두 번 모두 `Hello, jihoop!`가 출력됩니다. 현재 디렉터리에서 시작하려면
+`jihoop init`의 디렉터리 인자를 생략하세요. 기존 `src/main.jhp`와
+`.gitignore`는 그대로 두고, `jihoop.jihoop`이 이미 있으면 덮어쓰지
+않습니다. 새 `.gitignore`는 `/.jihoop/`와 `/out/`을 제외합니다.
+기존 파일이 있으면 이 두 줄을 직접 추가하세요.
+
+생성되는 [매니페스트](../../compiler/pkg/manifest.jhp)는 다음과 같습니다.
+
+```text
+package "hello" {
+    version "0.1.0"
+    entry "src/main.jhp"
+}
+```
+
+컴파일러는 선언, 큰따옴표로 감싼 문자열, jihoop 주석을 읽습니다.
+매니페스트에는 실행문이나 설치 스크립트가 없습니다. `package` 블록은
+통째로 생략할 수 있습니다. 기본 이름은 `app`, 기본 진입점은
+`src/main.jhp`입니다. 버전은 정보를 제공하며 의존성 선택에는 관여하지
+않습니다. 진입점은 프로젝트 디렉터리를 기준으로 한 상대 경로여야 합니다.
+의존성은 블록 바깥에 선언합니다.
+
+`run`, `build`, `check`, `emit-core`에서 소스 인자를 생략하면 현재
+디렉터리부터 상위 디렉터리로 올라가며 가장 가까운 `jihoop.jihoop`을
+찾습니다. 파일을 지정하면 그 파일의 디렉터리에서 탐색을 시작합니다.
+매니페스트가 없어도 단독 소스 파일은 사용할 수 있습니다.
+
+```sh
+jihoop check
+jihoop emit-core
+jihoop run -- one two
+jihoop build -O3
+jihoop build --target wasm32
+jihoop build --target aarch64 -o hello.arm64
+```
+
+리눅스에서 기본 출력은 프로젝트 아래 `out/NAME`입니다. WebAssembly에는
+`.wasm` 확장자가 붙습니다. `-o`로 작업 디렉터리를 기준으로 다른 위치를
+지정할 수 있습니다. `build`에 소스 파일을 직접 지정할 때는 `-o`도 필요합니다.
+
+## 로컬 라이브러리 사용하기
+
+`hello` 디렉터리에서 라이브러리를 만들고 별칭을 지정합니다.
+
+```sh
+mkdir arithmetic
+echo 'fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
+jihoop check --lib arithmetic/double.jhp
+jihoop add math path arithmetic
+```
+
+`jihoop.jihoop`에 `dep math path "arithmetic"`이 추가됩니다.
+`src/main.jhp`를 아래 프로그램으로 바꾸고 `jihoop run`을 실행하세요.
+웹에서는 예제에 필요한 파일을 미리 준비해 두었습니다.
+
+```jihoop run project=local
+include "@std/io.jhp"
+include "@math/double.jhp"
+
+fn main() {
+    print_int(double(21))
+    println("")
+}
+```
+
+결과는 `42`입니다. 저장소의 [완성된 예제](../../examples/packages/jihoop.jihoop)는
+최상위 디렉터리에서 `out/jihoop run --offline examples/packages/src/main.jhp`로
+실행할 수 있습니다. 경로 의존성은 원래 위치에서 읽으므로 수정한 내용은
+다음 실행에 바로 반영됩니다. 하위 디렉터리에서 `add`를 실행하더라도 상대
+의존성 경로는 선언이 들어 있는 매니페스트의 위치를 기준으로 해석합니다.
+
+별칭은 ASCII 영문자나 밑줄로 시작하고 이후에는 숫자와 하이픈도 쓸 수
+있습니다. 패키지 이름은 숫자로도 시작할 수 있습니다. 둘 다 128바이트
+이내여야 합니다. `std`는 [표준 라이브러리](#표준-라이브러리) 전용
+별칭입니다. `@std`는 단독 파일에서도 쓸 수 있습니다.
+
+## Git에서 라이브러리 가져오기
+
+이번에는 공개 jihoop 저장소를 라이브러리로 사용합니다.
+네트워크에 연결하고 `PATH`에서 Git을 실행할 수 있는 환경에서
+`hello` 프로젝트 안에서 다음을 실행하세요.
+
+```sh
+jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.3.0
+```
+
+또는 `jihoop.jihoop`에 직접 선언을 추가하세요.
+
+```text
+dep release git "https://github.com/jihoop-lang/jihoop.git" tag "v0.3.0"
+```
+
+이제 `src/main.jhp`에서 해당 버전의 라이브러리를 사용할 수 있습니다.
+이 태그는 확장자가 `.jhp`로 바뀌기 전이므로 원래 파일 이름인
+`option.jp`를 씁니다.
+
+```jihoop run project=release
+include "@std/io.jhp"
+include "@release/lib/option.jp"
+
+fn main() {
+    print_int(Some(42) |> value_or(0))
+    println("")
+}
+```
+
+`jihoop run`은 의존성을 해석하고 없는 소스를 내려받은 뒤 `42`를
+출력합니다. 웹에서는 잠금 파일에 기록된 소스를 사용합니다. 의존성만
+미리 준비하려면 `jihoop fetch`를 실행하세요. `check`, `build`,
+`emit-core`도 같은 방식으로 의존성을 해석합니다. 선언된 의존성 그래프
+전체를 검사하지만 `include`로 요청한 파일의 선언만 프로그램에 들어갑니다.
+
+| Git 선택자 | 처음 가져올 때 결정되는 커밋 |
+| --- | --- |
+| `tag "v0.3.0"` | 태그가 가리키는 커밋 |
+| `branch "main"` | 브랜치의 최신 커밋 |
+| `rev "8ec2ef5f58777e12af9d0fc7c7fb890568c47b19"` | 지정한 커밋 |
+| 생략 | 원격 저장소의 기본 `HEAD` |
+
+`rev`에는 소문자 16진수 40자리 또는 64자리의 전체 커밋 ID를 쓰세요.
+[Git 클라이언트](../../compiler/pkg/git.jhp)는 공개 HTTPS URL, 절대
+`file:///` URL과 `/`, `./`, `../`로 시작하는 로컬 저장소 경로를
+지원합니다. Git을 실행할 때 입력을 요청하지 않고 전역 설정, 시스템 설정,
+체크아웃 훅, 재귀적인 서브모듈 다운로드도 사용하지 않습니다. Git 의존성도
+HTTPS 의존성을 가져올 수 있습니다. 이때 경로 의존성과 상대 경로로
+가져오는 파일은 자신의 체크아웃 안에 있어야 합니다.
+
+## 빌드 재현하기
+
+**`jihoop.jihoop`과 `jihoop.lock`을 함께 커밋하세요.** Git 의존성을
+처음 해석할 때 각 요청의 전체 커밋 ID가 잠금 파일에 기록됩니다. 다음에
+새로 체크아웃해도 태그나 브랜치가 옮겨진 것과 관계없이 그 커밋을 사용합니다.
+원격 저장소에서 더 이상 해당 커밋을 제공하지 않으면 다운로드에 실패합니다.
+로컬 경로 의존성은 디스크의 파일을 사용하므로 따로 배포해야 합니다.
+
+```sh
+jihoop fetch
+jihoop run --offline
+jihoop build --offline -O3
+jihoop update release
+jihoop remove release
+```
+
+| 명령 | 동작 |
+| --- | --- |
+| `jihoop add NAME path DIR` | 소스 디렉터리를 추가합니다. |
+| `jihoop add NAME git URL [tag TAG]` | Git 의존성을 추가하고 가져옵니다. 위의 다른 선택자도 쓸 수 있습니다. |
+| `jihoop fetch` | 컴파일하지 않고 의존성 그래프를 해석합니다. |
+| `jihoop update NAME` | 직접 선언한 Git 의존성 하나를 갱신합니다. |
+| `jihoop update` | 모든 Git 의존성을 갱신합니다. `rev`로 고정한 커밋은 유지됩니다. |
+| `jihoop remove NAME` | 선언과 잠금 항목을 지웁니다. 소스와 캐시는 유지합니다. |
+
+캐시는 `.jihoop/deps/COMMIT/`에 있습니다. 다시 만들 수 있는 디렉터리이므로
+안의 파일을 직접 수정하지 마세요. 캐시가 있으면 분리된 Git HEAD를 확인하고
+작업 트리의 내용을 신뢰합니다. 이때는 Git 실행 파일이 필요 없습니다.
+다운로드에 실패해도 기존 체크아웃과 잠금 파일은 그대로입니다. 깨진 캐시를
+다시 만들려면 `.jihoop/`을 다른 곳으로 옮기고 `jihoop fetch`를 실행하세요.
+
+`fetch`, `check`, `build`, `emit-core`, `run`에 `--offline`을 붙이면 Git
+다운로드를 막습니다. 고정된 커밋이나 체크아웃이 없으면 오류가 납니다.
+이 옵션은 패키지 해석 단계에만 적용됩니다. 빌드하거나 실행하기 전에
+프로젝트의 의존성을 검토하세요.
+
+## 파일 가져오기와 타깃 선택
+
+`@math/double.jhp`는 `math`가 가리키는 디렉터리에서 시작합니다.
+라이브러리도 `jihoop.jihoop`으로 의존성을 선언할 수 있습니다.
+그 소스의 별칭은 해당 라이브러리의 매니페스트를 따릅니다. 패키지 사이의
+순환은 오류입니다. 단순한 소스 디렉터리에는 매니페스트가 필요 없습니다.
+
+상대 경로는 여전히 `include`를 적은 파일을 기준으로 합니다.
+`@math/double.jhp`는 [타깃별 규칙](targets.md#소스-선택과-검증)에
+따라 `double.ARCH.jhp`를 먼저 찾습니다. 별칭은 파일만 선택합니다.
+모든 선언은 한 이름 공간을 공유하므로 다른 라이브러리끼리도 같은 전역
+이름을 정의하면 충돌합니다.
+
+## WASI 컴파일러
+
+리눅스 컴파일러는 어느 타깃의 의존성이든 가져올 수 있습니다.
+WASI 컴파일러는 오프라인으로 동작합니다. 리눅스에서 `jihoop fetch`로
+캐시를 준비한 뒤 프로젝트, 잠금 파일과 캐시, `@std`를 위한 `lib/`가
+들어 있는 디렉터리를 미리 열어 두세요. 이 디렉터리가 프로젝트 탐색의
+경계입니다. 저장소 최상위 디렉터리에서 [Node 실행기](targets.md#webassembly)를
+사용하는 예입니다.
+
+```sh
+out/jihoop build --target wasm32 compiler/main.jhp -o out/jihoop.wasm
+node scripts/wasi.cjs --dir . out/jihoop.wasm build examples/packages/src/main.jhp -o out/answer.wasm
+node scripts/wasi.cjs out/answer.wasm
+```
+
+WASI 호스트에서는 `fetch --offline`으로 준비한 의존성을 확인합니다.
+`init`, `add`, `remove`, `update`, `run`은 리눅스에서 사용하세요.
+WASI에서 `-o`를 생략한 프로젝트 빌드 결과는 매니페스트 옆에 생성됩니다.

@@ -370,7 +370,7 @@ def documentation(tmp):
     fence = chr(96) * 3
     def snippets(path):
         source = Path(path).read_text(encoding="utf-8")
-        return re.findall(fence + r"jihoop\n(.*?)" + fence, source, re.S)
+        return re.findall(fence + r"jihoop(?: run| check)?\n(.*?)" + fence, source, re.S)
 
     assert snippets("README.md") == [Path("examples/option.jhp").read_text()]
     examples = snippets("docs/language.md")
@@ -380,6 +380,16 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
+    first, proof, final = snippets("docs/start.md")
+    source.write_text(first)
+    invoke(COMPILER, "run", source, output="green\n")
+    source.write_text(proof)
+    invoke(COMPILER, "check", source)
+    source.write_text(final)
+    invoke(COMPILER, "run", source, output="red -> green -> amber -> red\n")
+    reference, = snippets("docs/api.md")
+    source.write_text(reference)
+    invoke(COMPILER, "run", source, output="yes\n")
     for name, count in (("math", 3), ("cubical", 4), ("tactics", 5), ("hit", 4), ("families", 4),
                         ("algebra", 9), ("geometry", 9), ("derived", 15), ("yoneda", 5), ("monad", 4), ("eight", 7),
                         ("quotients", 8), ("nested", 4), ("inductive", 4)):
@@ -388,7 +398,7 @@ def documentation(tmp):
         for code in proofs:
             source.write_text(code)
             invoke(COMPILER, "check", source)
-    print("README sample, language guide programs and cubical proofs passed")
+    print("README, tutorial, language guide, API and cubical proofs passed")
 
 
 def library_imports(tmp):

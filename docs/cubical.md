@@ -11,7 +11,7 @@ Save the following as `flip.jhp` and run `jihoop check flip.jhp`. A successful
 check exits with status 0. No `main` is needed for a file containing
 cubical declarations.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/univalence.jhp"
 
 def neg(x: Bool) -> Bool { !x }
@@ -45,6 +45,14 @@ It uses `typePathExt` to reduce that question to `twice`, the proof that
 the two transports agree on every input.
 
 ## From an equivalence to an executable
+
+For an equivalence $e : A \simeq B$, univalence supplies a path of types.
+Transport computes the forward map, written $e_1$ here.
+
+$$
+\operatorname{ua}(e):A=_{\mathcal U} B,\qquad
+\operatorname{transport}(\operatorname{ua}(e),x)=e_1(x).
+$$
 
 An equivalence between `A` and `B` gives a function `f` from `A` to `B`,
 a left inverse with a proof of `g(f(x)) = x`, and a right inverse with
@@ -133,7 +141,7 @@ arguments, as in `ua[Bool, Bool](flip)`, when inference cannot recover
 them. Once the levels and bracketed parameters are fixed, calls are
 curried, so `f(a, b)` and `f(a)(b)` agree.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/cubical.jhp"
 
 theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
@@ -166,7 +174,7 @@ to check it once at an arbitrary universe level. Levels are natural
 numbers. `Type.{0}` is `Type`, and `Type.{u}` belongs to `Type.{u+1}`.
 There is no implicit lifting between universes.
 
-```jihoop
+```jihoop check
 def keep.{u}[A: Type.{u}](x: A) -> A { x }
 
 def maps.{u, v}(A: Type.{u}, B: Type.{v}) -> Type.{max(u, v)} { A -> B }
@@ -234,7 +242,7 @@ are the same type.
 For `p: Path(Type, A, B)` the following line starts at `A` and ends at
 `B`. At the starting end the only face disappears.
 
-```jihoop
+```jihoop check
 def rising[A: Type, B: Type](p: Path(Type, A, B)) -> Path(Type, A, B) {
     path i => hcomp(Type, A, j => { i = i1 => p(j) })
 }

@@ -16,7 +16,7 @@ any two paths with the same endpoints. For instance, `true` and `false`
 remain distinct in `SetTrunc(Bool)`. A function out of the truncation
 can recover the original bit.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/settrunc.jhp"
 
 def recover(t: SetTrunc(Bool)) -> Bool {
@@ -42,7 +42,7 @@ forward map restricts to representatives. The inverse extends by
 A constructor can take paths between its earlier direct recursive
 fields. This example spells out the computation on the square.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/settrunc.jhp"
 
 def mapOut[A: Type, B: Type](f: A -> B, s: IsSet(B), t: SetTrunc(A)) -> B {
@@ -89,7 +89,7 @@ A map from the representatives to a set descends precisely when it
 identifies related representatives. For example, forget the second bit
 of a pair after identifying pairs whose first bits agree.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/quotient.jhp"
 
 def Bits : Type { Sigma(x: Bool, Bool) }
@@ -118,7 +118,7 @@ cases automatically.
 Even when `A` has higher paths, both composites are the identity by
 induction on representatives.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/quotient.jhp"
 
 theorem samePoints(A: Type, a: A)
@@ -138,7 +138,7 @@ three operations on witnesses of `R`. Multiplying on either side and
 taking inverses must preserve the relation. The projection `classHom`
 then preserves multiplication by computation.
 
-```jihoop
+```jihoop check
 include "@std/math/algebra/quotgroup.jhp"
 
 theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
@@ -172,7 +172,7 @@ so `quotPredicate` applies `quotRec.{1}[A, Props]` to descend the
 predicate to the quotient.
 Transporting reflexivity along a path of classes now gives `R(a, b)`.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/effective.jhp"
 
 theorem descendAtClass[A: Type](R: A -> A -> Type, P: A -> Props,
@@ -209,7 +209,7 @@ injectivity on classes. The fibers of this induced map are propositions.
 For a surjection, a merely inhabited fiber of f now suffices to produce
 the unique inverse class.
 
-```jihoop
+```jihoop check
 include "@std/math/algebra/firstiso.jhp"
 
 theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
@@ -219,7 +219,7 @@ theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
 ```
 
 For an arbitrary homomorphism, [firstIsoImage](../lib/math/algebra/image.jhp)
-proves G / ker f ≅ im f. Membership in the image is the propositional
+proves $G/\ker f \cong \operatorname{im} f$. Membership in the image is the propositional
 truncation of the fiber. The [diagonal test](../tests/firstiso.jhp)
 takes b to (b, b) in the product of two copies of the additive group of
 𝔽₂. It proves that (true, false) is outside the image and checks the
@@ -232,9 +232,13 @@ isomorphism with the image.
 undoes doubling gives uniqueness of the witness k.
 [modtwo.jhp](../lib/math/algebra/modtwo.jhp) identifies the even subgroup with the
 image of doubling and with the kernel of parity. It proves the group
-isomorphism ℤ/2ℤ ≅ (𝔽₂, +).
+isomorphism
 
-```jihoop
+$$
+\mathbb Z/2\mathbb Z \cong (\mathbb F_2,+).
+$$
+
+```jihoop check
 include "@std/math/algebra/modtwo.jhp"
 
 def m3 : Int { Below(suc(suc(zero))) }

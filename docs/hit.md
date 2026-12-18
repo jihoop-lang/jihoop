@@ -23,7 +23,7 @@ circle twice. The second computes signed winding numbers for four loops.
 
 Save each example separately as `demo.jhp` and run `jihoop check demo.jhp`.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/cubical.jhp"
 
 hit Circle {
@@ -52,13 +52,20 @@ into the result function before matching. See
 
 ## Winding numbers
 
+A full turn in one direction contributes $1$, a turn in the other
+direction contributes $-1$. Concatenation adds these contributions.
+
+$$
+\operatorname{wind}(p\cdot q)=\operatorname{wind}(p)+\operatorname{wind}(q).
+$$
+
 A type family on the circle can assign an equivalence to the loop.
 The [double cover](../examples/circle.jhp) uses boolean negation.
 The [integer cover](../lib/math/topology/winding.jhp) assigns the successor equivalence
 on [signed integers](../lib/math/data/integer.jhp) using `ua`. Following the loop
 forwards adds one, and following it backwards subtracts one.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/winding.jhp"
 
 theorem one : Path(Int, transport(loopSpace, loop), Above(suc(zero))) { refl }
@@ -94,7 +101,7 @@ the [encode–decode argument of Licata and Shulman](https://arxiv.org/abs/1301.
 The torus has a point, two loops and a square. The type of its last
 constructor specifies all four edges.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/torus.jhp"
 
 def first(t: Torus) -> Circle {
@@ -125,7 +132,7 @@ Parameters are explicit leading arguments of the constructors. Patterns
 bind only fields and dimensions. Each recursive field contributes one
 induction hypothesis, in field order, available with `with (...)`.
 
-```jihoop
+```jihoop check
 include "@std/math/foundations/univalence.jhp"
 
 hit Mere(A: Type) {

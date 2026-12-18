@@ -1,22 +1,38 @@
 #!/bin/sh
-# Build the playground and complete installations from the same checkout.
+# Build the documentation, playground and complete installations together.
 set -eu
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 umask 022
-dest=out/jihoop-site/dist
-mkdir -p "$dest"
-work=$(mktemp -d out/jihoop-site/build.XXXXXXXX)
+base=out/jihoop-site
+mkdir -p "$base"
+work=$(mktemp -d "$base/build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
+dest="$work/dist"
+mkdir "$dest"
 ./dev
 version=$(cat bootstrap/VERSION)
 test "$(out/jihoop --version)" = "jihoop $version"
+
+# Use the committed Folio dependency. Override with a local source checkout
+# when developing the two projects together.
+if [ -n "${FOLIO_DIR:-}" ]; then
+    folio=$FOLIO_DIR
+    out/jihoop build --offline -O3 "$folio/src/main.jhp" -o "$work/folio"
+else
+    test -s site/builder/jihoop.lock
+    (cd site/builder && ../../out/jihoop fetch)
+    out/jihoop build --offline -O3 site/builder/main.jhp -o "$work/folio"
+    rev=$(awk -F'"' '/^pin "folio" / {print $(NF-1)}' site/builder/jihoop.lock)
+    folio=site/builder/.jihoop/deps/$rev
+fi
+(cd site/projects/release && ../../../out/jihoop fetch)
 out/jihoop build -O3 --target wasm32 compiler/main.jhp -o "$dest/jihoop.wasm"
 chmod 644 "$dest/jihoop.wasm"
 
 # Keep bin/, lib/ and docs/ together, including for manual installs.
-mkdir "$work/downloads"
+mkdir "$dest/downloads"
 for arch in x86_64 aarch64 wasm32; do
     host=$arch-linux
     if [ "$arch" = wasm32 ]; then host=wasm32-wasi; fi
@@ -24,7 +40,7 @@ for arch in x86_64 aarch64 wasm32; do
     root="$work/$name"
     mkdir -p "$root/bin" "$root/docs"
     find lib -type f -name '*.jhp' -exec cp --parents -t "$root" {} +
-    cp docs/*.md "$root/docs/"
+    find docs -type f -name '*.md' -exec cp --parents -t "$root" {} +
     cp LICENSE "$root/"
     if [ "$arch" = wasm32 ]; then
         cp "$dest/jihoop.wasm" "$root/bin/"
@@ -33,13 +49,9 @@ for arch in x86_64 aarch64 wasm32; do
     fi
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
         --mode='u=rwX,go=rX' --format=gnu -cf "$work/bundle.tar" -C "$work" "$name"
-    gzip -n -9 -c "$work/bundle.tar" > "$work/downloads/$name.tar.gz"
+    gzip -n -9 -c "$work/bundle.tar" > "$dest/downloads/$name.tar.gz"
 done
-(cd "$work/downloads" && sha256sum *.tar.gz > SHA256SUMS)
-mkdir -p "$dest/downloads"
-cp "$work/downloads/"* "$dest/downloads/"
-cp -R site/assets "$dest/"
-cp site/*.html site/*.css site/*.js "$dest/"
+(cd "$dest/downloads" && sha256sum *.tar.gz > SHA256SUMS)
 cp LICENSE "$dest/LICENSE.txt"
 python3 - "$dest" <<'PY'
 import json
@@ -48,8 +60,6 @@ from pathlib import Path
 
 dest = Path(sys.argv[1])
 version = Path("bootstrap/VERSION").read_text().strip()
-html = dest / "index.html"
-html.write_text(html.read_text().replace("@VERSION@", version))
 checksums = (dest / "downloads/SHA256SUMS").read_text().splitlines()
 digests = {name: digest for digest, name in (line.split() for line in checksums)}
 installer = Path("site/install.sh").read_text().replace("@VERSION@", version)
@@ -62,5 +72,23 @@ for name, pattern in [("lib", "**/*.jhp"), ("examples", "*.jhp")]:
     if name == "examples":
         files["examples/hello.jhp"] = Path("site/hello.jhp").read_text()
     (dest / (name + ".json")).write_text(json.dumps(files, ensure_ascii=False))
+
+# Both package lessons run offline. Only the requested library file and
+# checkout identity are needed from the historical dependency.
+def files_in(root, names):
+    return {name: (root / name).read_text() for name in names}
+
+local = files_in(Path("examples/packages"), ["jihoop.jihoop", "arithmetic/double.jhp"])
+old = Path("site/projects/release")
+release = files_in(old, ["jihoop.jihoop", "jihoop.lock"])
+rev = release["jihoop.lock"].split(' commit "')[-1].split('"')[0]
+prefix = f".jihoop/deps/{rev}/"
+release.update(files_in(old, [prefix + ".git/HEAD", prefix + "lib/option.jp"]))
+(dest / "projects.json").write_text(json.dumps({"local": local, "release": release}))
 PY
-echo "Built $dest"
+
+"$work/folio" build site/folio.toml --runtime "$folio/runtime" --out "$dest" --release "$version"
+node "$folio/runtime/typeset.cjs" "$dest"
+if [ -d "$base/dist" ]; then mv "$base/dist" "$work/previous"; fi
+mv "$dest" "$base/dist"
+echo "Built $base/dist"

@@ -1,0 +1,180 @@
+# 증명 전술
+
+`by` 블록은 구성하려는 항의 타입을 목표로 두고 시작합니다.
+각 단계에서는 그 항을 직접 제시하거나 목표를 더 작은 목표들로 나눕니다.
+예를 들어 불리언을 두 번 부정하면 원래 값이 나온다는 것을 증명하려면
+입력에 이름을 붙이고 두 가지 값을 각각 검사하면 됩니다.
+
+$$
+\forall x : \mathrm{Bool},\qquad \neg(\neg x) = x
+$$
+
+```jihoop check
+theorem twice : (x: Bool) -> Path(Bool, !(!x), x) by {
+    intro x
+    cases x
+    refl
+}
+
+theorem twiceAsTerm : (x: Bool) -> Path(Bool, !(!x), x) {
+    fn x => if x { refl } else { refl }
+}
+
+theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
+```
+
+이 페이지의 예제는 하나씩 `demo.jhp`로 저장하고 `jihoop check demo.jhp`로
+검사할 수 있습니다. 저장소에서는 `./dev`를 실행한 뒤
+`out/jihoop run examples/tactics.jhp`도 실행해 보세요.
+
+`twice`에서 `refl`을 지우고 다시 검사하세요. 컴파일러가 닫는 중괄호
+위치에서 아직 해결하지 않은 첫 목표와 현재 범위의 지역 변수를 보여 줍니다.
+
+```text
+  x : Bool = true
+  goal: Path(Bool, true, true)
+```
+
+## 블록과 하위 목표
+
+`by { ... }`는 `def`, `theorem`, `opaque`의 본문이나 기대 타입이 있는
+식 안에 쓸 수 있습니다. `let`에 전술 블록의 값을 바인딩할 때는 타입을
+적으세요. 단계는 줄바꿈이나 세미콜론으로 구분합니다. 각 단계는 대기 중인
+첫 목표를 다룹니다. 하위 증명을 중괄호로 묶으면 그 안에서 정확히 한
+목표를 완성해야 합니다.
+
+```jihoop check
+theorem choose(A: Type, x: A) -> Sigma(y: A, Path(A, x, y)) by {
+    split
+    { exact x }
+    { refl }
+}
+
+theorem applyTwice(A: Type, f: A -> A) -> A -> A by {
+    intro x
+    let first: A = by { apply f; exact x }
+    apply f
+    assumption
+}
+```
+
+`choose`의 첫 목표는 `A`입니다. 여기서 `x`를 선택하면 두 번째 목표는
+`Path(A, x, x)`가 됩니다. 전체 증명을 `by { exists x; refl }`로 줄일 수도
+있습니다. `applyTwice`의 `assumption`은 현재 보이는 `A` 타입 지역 변수
+중 가장 최근에 도입한 `first`를 선택합니다.
+
+| 전술 | 동작 |
+| --- | --- |
+| `intro x y` | 이름마다 인자 하나를 도입합니다. 경로 목표에서는 이름이 차원을 나타내며 양 끝을 검사합니다. |
+| `exact t` | 일반 큐비컬 식 `t`가 목표 타입을 갖는지 검사합니다. |
+| `assumption` | 목표와 정의적으로 같은 타입을 가진 지역 변수 중 가장 최근의 것을 사용합니다. |
+| `refl` 또는 `rfl` | 경로의 타입족이 상수이고 양 끝이 계산으로 일치하는지 검사합니다. |
+| `let x: T = t` | 현재 증명의 나머지에서 사용할 중간 결과에 이름을 붙입니다. `t`의 타입을 추론할 수 있으면 타입 표기를 생략할 수 있습니다. |
+| `apply f` | 결과가 목표 타입이 될 때까지 빠진 함수 인자를 순서대로 하위 목표로 만듭니다. |
+| `split` 또는 `constructor` | `Sigma`의 두 필드를 순서대로 증명합니다. |
+| `exists t` | 첫 필드로 `t`를 사용하고 두 번째 필드로 넘어갑니다. |
+
+보조정리의 이름만 주면 `apply`는 결론에서 대괄호 매개변수를 추론합니다.
+`apply equiv(f, g)`처럼 부분 적용하거나 `apply equiv[A, B](f, g)`처럼
+매개변수를 직접 적을 수 있습니다. 일반 인자를 순서대로 검사하므로 앞에서
+제시한 값이 다음 인자의 타입을 결정할 수 있습니다.
+
+## 경우 분석과 귀납법
+
+`Bool`과 페이로드가 없는 합 타입에 `cases x`를 쓰면 각 생성자에 대해
+현재 블록의 나머지를 따로 실행합니다. 한 하위 목표 안에서만 분기하려면
+`{ cases x; refl }`로 묶으세요. 분기마다 다른 증명을 쓰려면 패턴을
+명시합니다. [고차 귀납 패턴 매칭](hit.md)의 `return` 절과 귀납 가설도
+쓸 수 있습니다.
+
+```jihoop check
+include "@std/math/data/integer.jhp"
+
+theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
+    cases n {
+        zero => { refl }
+        suc(k) with (ih) => { rw ih; refl }
+    }
+}
+```
+
+후속자 분기에서 `ih`는 `Path(Nat, plusNat(k, zero), k)`를 증명합니다.
+`suc` 안에서 다시 쓰면 양 끝이 모두 `suc(k)`가 됩니다. 일반 패턴 매칭
+검사기가 빠진 경우, 의존 인자, 고차 생성자의 경계를 검사합니다. 어떤
+변수에 의존하는 인자를 도입하기 전에 그 변수부터 분기하세요.
+
+`decide`는 유한한 입력을 도입하고 `refl`을 시도한 뒤 식에 남아 있는
+유한 변수를 분기합니다. 해결할 수 없는 첫 분기에서 멈춥니다.
+[신호등 예제](../../examples/tactics.jhp)는 이 전술로 세 단계의 순환을
+검사합니다. 정리를 두 단계로 바꾸면 반례인 `Amber`와 서로 다른 두 끝
+`Green`, `Amber`를 볼 수 있습니다. 경우의 수는 지수적으로 늘어날 수 있어
+일반적인 [검사 한도](cubical.md#적용-범위와-신뢰)가 적용됩니다.
+
+## 경로
+
+```jihoop check
+theorem meet(A: Type, x: A, y: A, z: A, p: Path(A, x, y), q: Path(A, z, y))
+    -> Path(A, x, z) by {
+    trans y
+    { exact p }
+    { symm; exact q }
+}
+
+theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
+    h: (x: A) -> Path(B(x), f(x), g(x))) -> Path((x: A) -> B(x), f, g) by {
+    funext x
+    exact h(x)
+}
+```
+
+- `trans y`는 고정된 타입 안의 경로를 `y`에서 나눕니다. 두 경로는
+  [`concat`](../../lib/math/foundations/cubical.jhp)과 같은 상자를 사용해 합성합니다.
+- `symm`은 목표의 방향을 뒤집습니다. `PathP`에서는 타입족도 뒤집습니다.
+- `funext x`는 함수 사이의 경로를 새 인자 `x`에서의 점별 경로로 바꿉니다.
+  정의역은 고정되어야 합니다. 공역은 인자와 경로 차원에 의존할 수 있습니다.
+
+## 다시 쓰기
+
+`p: Path(A, x, y)`가 있을 때 `rw p`는 목표 `T(x)`를 `T(y)`로 바꿉니다.
+반대 방향은 `rw <- p`입니다. `refl`만으로 끝낼 수 있더라도 다시 쓰기
+단계는 새 목표를 다음 전술에 넘깁니다.
+
+```jihoop check
+include "@std/math/algebra/group.jhp"
+
+theorem cancel(A: Type, G: Group(A), x: A, y: A, z: A,
+    p: Path(A, mul(G, x, y), mul(G, x, z))) -> Path(A, y, z) by {
+    rw <- undoLeft(G, x, y)
+    rw p
+    exact undoLeft(G, x, z)
+}
+
+def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
+    -> F(y) by {
+    rw <- p via z => F(z)
+    exact v
+}
+```
+
+`cancel`의 첫 단계는 `y`를 `x⁻¹ · (x · y)`로 펼칩니다. 두 번째는
+곱 안의 `x · y`를 `x · z`로 바꿉니다. 마지막 단계에서 `x`를 소거합니다.
+
+자동 다시 쓰기는 정규화된 목표에서 일치하는 끝점을 모두 찾습니다. 함수 적용,
+사영, 생성자, 유한 패턴 매칭, 일반 경로 타입 등을 다시 구성할 수 있습니다.
+특정 위치만 바꾸거나 더 복잡한 타입족을 다룰 때는 `via z => T(z)`로
+타입을 직접 지정하세요. 검사기는 열린 차원에서 타입족을 검사하고 그 끝점을
+원래 목표와 비교합니다. `move`에서 얻는 항은 `transport(path i => F(p(i)), v)`입니다.
+
+## 증명 검사
+
+컴파일러는 목표를 이용해 증명 식을 만듭니다. `cases`와 `decide`의 각
+분기에는 자체 식이 생깁니다. 가장 바깥 `by` 블록이 끝나면 [큐비컬 검사기](cubical.md)가
+원래 문맥에서 중첩 증명까지 포함한 전체 식을 다시 검사합니다. 암묵적 인자를
+복원하고 의존 피연산자를 순서대로 검사합니다. 이 단계에서 미해결 목표나
+전술 스크립트가 남아 있으면 실패합니다. 사용하지 않는 선언에 불필요한
+단계가 들어가도 오류입니다.
+
+이후 선언과 런타임 코드 생성에는 두 번째 검사를 마친 결과만 사용합니다.
+[신호등 프로그램](../../examples/tactics.jhp)처럼 유한한 `def`에서 이
+결과로 계산할 수 있습니다. [작업량 보고서](compiler.md#큐비컬-작업량-한도)에
+완료한 재검사 횟수가 표시됩니다.

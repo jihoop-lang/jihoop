@@ -5,7 +5,9 @@ C-style values, records, raw pointers and direct calls. Sum types, pattern
 matching and compile-time specialization give it an ML-style way to
 organize those values.
 
-[Try jihoop in your browser](https://jihoop-lang.github.io/jihoop/#playground)
+Read the manual in [English](https://jihoop-lang.github.io/jihoop/docs/)
+or [한국어](https://jihoop-lang.github.io/jihoop/docs/ko/),
+[try jihoop in your browser](https://jihoop-lang.github.io/jihoop/#playground)
 or [install jihoop](#get-the-compiler).
 
 The [compiler](compiler/main.jhp) is written in jihoop. Its
@@ -161,6 +163,12 @@ prepare the cache and `jihoop run --offline` to use it without Git.
 Run `jihoop doc packages` for the full walkthrough.
 
 ## Read the docs in a terminal
+
+The [interactive manual](https://jihoop-lang.github.io/jihoop/docs/start/)
+and `jihoop doc` use the same Markdown files. On the web, run a program
+or edit a proof and check it with the WebAssembly compiler. The
+[website](site/README.md) is built with [Folio](https://github.com/jihoop-lang/folio),
+a static site generator written in jihoop.
 
 Run `jihoop` after installation or `out/jihoop` after building from source.
 

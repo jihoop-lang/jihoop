@@ -114,5 +114,15 @@ def run(tmp, compiler, invoke):
     invoke(compiler, "doc", "language", env={"PATH": ""}, cwd=tmp,
            output=Path("docs/language.md").read_text())
     check_reader([compiler], invoke)
+    env = {"PATH": "", "JIHOOP_DOCS": "docs/ko"}
+    toc = invoke(compiler, "doc", env=env, output=None).stdout.decode()
+    assert toc.startswith("jihoop 문서\n") and "jihoop search 검색어" in toc
+    index = Path("docs/ko/README.md").read_text()
+    entries = re.findall(r"^- \[(.+?)\]\(([^)]+)\.md\)", index, re.M)
+    assert {name for _, name in entries} | {"README"} == {p.stem for p in Path("docs").glob("*.md")}
+    for title, name in entries:
+        invoke(compiler, "doc", title, env=env, output=Path(f"docs/ko/{name}.md").read_text())
+    hit = invoke(compiler, "search", "요네다 보조정리", env=env, output=None).stdout
+    assert hit.startswith(b"jihoop doc yoneda ")
     local_manual(tmp, compiler, invoke)
     print("offline documentation, search and local overrides passed")

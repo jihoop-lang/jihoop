@@ -8,13 +8,19 @@ paths for programs with a `main` function.
 Save this proof as `odd.jhp` and run `jihoop check odd.jhp`. The parity
 module supplies signed integers and reduction modulo two.
 
-```jihoop
+```jihoop check
 include "@std/math/algebra/parity.jhp"
 
 theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 ```
 
 ## Find a module
+
+For a first proof, start with [Boolean negation](tactics.md). If you
+already know groups, follow [winding numbers](hit.md#winding-numbers) into
+[fundamental groups](algebra.md). For geometry, compare the
+[point with a nilpotent](geometry.md#a-point-with-a-nonzero-nilpotent)
+with its [derived self-intersection](derived.md#a-derived-self-intersection).
 
 | Subject | Example include path | Further reading |
 | --- | --- | --- |
@@ -40,7 +46,7 @@ keeps the set of names and proofs to check smaller. For example, the
 proof above needs no facts about circles. To compute the parity of a
 loop's winding number, use the module that combines both subjects.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/loopparity.jhp"
 
 theorem oneTurnIsOdd : Path(Bool, fst(loopParity)(loop), true) { refl }
@@ -83,7 +89,7 @@ For example, a ring of sections lives in `Type1`. At each point a germ
 lives in `Type`. The general theorem `mapZero` about ring homomorphisms
 applies directly to evaluation between them.
 
-```jihoop
+```jihoop check
 include "@std/math/geometry/sectionring.jhp"
 
 theorem evaluateZero(T: Space, O: RingSheaf(T), U: Open(T), x: Points(T), u: fst(U)(x))

@@ -1,7 +1,13 @@
 # Groups, rings and fields
 
-The signed winding number gives a group isomorphism π₁(S¹) ≅ ℤ. Reducing
-it modulo two tells whether a loop goes around the circle an odd number
+The signed winding number identifies the fundamental group π₁(S¹)
+with the integers.
+
+$$
+\operatorname{wind} : \pi_1(S^1)\overset{\cong}{\longrightarrow}\mathbb Z
+$$
+
+Reducing it modulo two tells whether a loop goes around the circle an odd number
 of times. Both operations preserve the group law. Check their proofs and
 print the addition and multiplication tables of the two-element field
 from the repository root.
@@ -36,7 +42,7 @@ see [Algebraic geometry and schemes](geometry.md).
 argument selects the operation, so multiple structures can share a
 carrier. For the integers, `mul` is addition and `inverse` is negation.
 
-```jihoop
+```jihoop check
 include "@std/math/algebra/intgroup.jhp"
 
 theorem undoShift(x: Int, y: Int) -> Path(Int, addInt(negInt(x), addInt(x, y)), y) {
@@ -89,7 +95,7 @@ proposition and how it behaves under identity and composition.
 The [Yoneda example](yoneda.md#the-yoneda-embedding) applies this to
 the parity homomorphism from ℤ to the additive group of 𝔽₂.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/pi1.jhp"
 
 def windingIso : GroupIso(Loops, Int, circlePi1, integerGroup) { circlePi1Iso }
@@ -123,7 +129,7 @@ the homomorphism law to identify the transported multiplication. The
 unit and inverse are determined by multiplication, and the group laws
 are propositions. This gives the path of structures over `ua`.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/pi1.jhp"
 
 theorem groupPaths(A: Type, B: Type, G: Group(A), H: Group(B))
@@ -164,14 +170,20 @@ coordinate. `firstHom` and `secondHom` project out the factors. The
 equivalence `productUniversal` takes a homomorphism into the product to
 its two projections, with `pairHom` as the inverse.
 
-[torusgroup.jhp](../lib/math/topology/torusgroup.jhp) proves π₁(T²) ≅ ℤ × ℤ. Project
+[torusgroup.jhp](../lib/math/topology/torusgroup.jhp) proves
+
+$$
+\pi_1(T^2)\cong \pi_1(S^1)\times\pi_1(S^1)\cong\mathbb Z\times\mathbb Z.
+$$
+
+Project
 a loop along [the splitting of the torus](../lib/math/topology/torus.jhp), then count
 the signed turns in each circle. To invert the map, run the two loops
 of signed turns simultaneously. The round trips show that the two
 integers determine a loop up to a path. This also makes the loop space
 a set, so `loopGroup` applies directly.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/torusgroup.jhp"
 
 def route : TorusLoops { concat(concat(lon, origin, lon), origin, sym(lat)) }
@@ -198,7 +210,7 @@ inversion reverses them. [Set truncation](quotients.md) makes each
 group law a proposition, so induction on representatives suffices
 even when the loops have higher paths.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/fundamental.jhp"
 
 theorem multiply(A: Type, x: A, p: Path(A, x, x), q: Path(A, x, x))
@@ -220,7 +232,7 @@ splitting the torus gives the same two signed winding numbers on every
 class. For example, a trip along the diagonal wraps around both
 directions once.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/torusproduct.jhp"
 
 def diagonal(x: Circle) -> Torus { pairTorus(x, x) }
@@ -237,7 +249,7 @@ induction fills the square. Path induction followed by induction on
 classes shows that every class agrees with the section. At the pole
 this gives [π₁(S²) ≅ 1](../lib/math/topology/spheregroup.jhp).
 
-```jihoop
+```jihoop check
 include "@std/math/topology/spheregroup.jhp"
 
 theorem allClasses(t: Pi1(Sphere, pole))
@@ -285,7 +297,7 @@ a witness for the reciprocal of each nonzero element.
 type. `fieldUnits(F)` proves that the subtype of nonzero elements is
 an abelian group under multiplication.
 
-```jihoop
+```jihoop check
 include "@std/math/algebra/f2.jhp"
 
 theorem oneOverOne : Path(Bool, reciprocal(F2, true, trueNonzero), true) { refl }
@@ -307,7 +319,7 @@ and multiplication is AND. Passing `false` in place of `true` in
 the winding number. The proof in the second projection holds for open
 loops as well as the closed loops that compute by reflexivity.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/loopparity.jhp"
 
 def oddTurns(p: Loops) -> Bool { fst(loopParity)(p) }

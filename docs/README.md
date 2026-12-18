@@ -1,20 +1,25 @@
 # jihoop documentation
 
-Start with [your first project](packages.md#start-an-application).
-Use `jihoop doc` for the contents, `jihoop doc language` to read the
-first page, or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
-The manual and standard library are included in the
-[installation](https://jihoop-lang.github.io/jihoop/#install).
+[Start with a traffic light](start.md). Write a program, change a transition
+and ask the compiler to check that three ticks bring you back to the start.
+The examples run in your browser. You can also [install jihoop](https://jihoop-lang.github.io/jihoop/#install)
+and follow along in a terminal.
 
-You can copy a code block with `@std` imports into any directory.
-Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
+Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
+or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
+Examples that import `@std` use the installed library. Commands beginning
+with `./dev` or `out/jihoop` assume a source checkout.
 
+## First steps
+
+- [Your first program and proof](start.md) checks a traffic light from every starting color.
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.
 - [Projects and packages](packages.md) explains `jihoop.jihoop`, local and
   Git dependencies, `@std`, the lock file and offline builds.
-- [Mathematics library](math.md) groups the modules under `@std/math/`
-  by subject and shows how to check proofs that use them.
+
+## Types and proofs
+
 - [Cubical programs and proofs](cubical.md) covers dependent types,
   [universe parameters](cubical.md#universe-parameters), paths,
   equivalences, computational univalence and the boundary with native code.
@@ -24,28 +29,37 @@ Commands beginning with `./dev` or `out/jihoop` assume a source checkout.
   and the equivalence between a torus and a pair of circles.
 - [Mutual and indexed families](families.md) covers simultaneous induction,
   length-indexed vectors, the double cover and indexed identity types.
+- [Nested recursion](nested.md) covers folds and induction over trees
+  with children in user-defined containers.
+- [Inductive-inductive types](inductive.md) covers contexts, typed terms
+  and interpretation of one family over another.
+- [Set truncation and quotients](quotients.md) explains how recursive
+  path fields identify parallel paths, how to descend operations to
+  classes and why ℤ/2ℤ is isomorphic to the additive group of 𝔽₂.
+
+## Mathematics
+
+- [Mathematics library](math.md) groups the modules under `@std/math/`
+  by subject and shows how to check proofs that use them.
 - [Groups, rings and fields](algebra.md) covers group univalence, the
   fundamental groups of the circle, torus and sphere, and the field
   of two elements.
-- [Algebraic geometry and schemes](geometry.md) builds the Zariski
-  spectrum, local rings, the structure sheaf, affine charts and morphisms.
-- [Derived algebraic geometry](derived.md) constructs homotopy modules,
-  simplicial structure sheaves and resolved tensor products. Examples
-  include a square-zero extension and a derived self-intersection.
+- [The figure eight](eight.md) derives its free fundamental group,
+  decides equality of loops and computes the map to the torus.
 - [Categories and the Yoneda lemma](yoneda.md) reconstructs a natural
   transformation from its value at the identity and proves that the
   Yoneda embedding is fully faithful.
 - [Monads and Kleisli composition](monad.md) derives the laws of `bind`
   and builds a Writer monad from any monoid.
-- [The figure eight](eight.md) derives its free fundamental group,
-  decides equality of loops and computes the map to the torus.
-- [Set truncation and quotients](quotients.md) explains how recursive
-  path fields identify parallel paths, how to descend operations to
-  classes and why ℤ/2ℤ is isomorphic to the additive group of 𝔽₂.
-- [Nested recursion](nested.md) covers folds and induction over trees
-  with children in user-defined containers.
-- [Inductive-inductive types](inductive.md) covers contexts, typed terms
-  and interpretation of one family over another.
+- [Algebraic geometry and schemes](geometry.md) builds the Zariski
+  spectrum, local rings, the structure sheaf, affine charts and morphisms.
+- [Derived algebraic geometry](derived.md) constructs homotopy modules,
+  simplicial structure sheaves and resolved tensor products. Examples
+  include a square-zero extension and a derived self-intersection.
+
+## Compiler and tools
+
+- [Standard library reference](api.md) lists module imports, declarations and their source locations.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.

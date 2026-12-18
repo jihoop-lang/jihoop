@@ -27,7 +27,7 @@ overlap. The last column evaluates the glued section at both points.
 Each `jihoop` block below is a separate file. Save one as `demo.jhp` and
 run `jihoop check demo.jhp`. The imports work with an offline installation.
 
-```jihoop
+```jihoop check
 include "@std/math/geometry/twocharts.jhp"
 
 theorem pointLabels : Equiv(Spec(twoRing), Bool) { twoPoints }
@@ -50,7 +50,7 @@ sections. Only `readBoth` reduces directly on two Boolean inputs.
 and localizations. `C : CommRing(A)` gives the ring structure on `A`.
 Use `fst(C)` when an operation takes a ring without a commutativity proof.
 
-```jihoop
+```jihoop check
 include "@std/math/commutative.jhp"
 
 theorem killed[A: Type](C: CommRing(A), P: A -> Type, I: Ideal(C, P), x: A)
@@ -100,7 +100,7 @@ membership of a sum implies membership of at least one summand.
 [Or](../lib/math/foundations/disjunction.jhp) is a propositionally
 truncated sum.
 
-```jihoop
+```jihoop check
 include "@std/math/geometry/prime.jhp"
 
 theorem productOpen[A: Type](C: CommRing(A), f: A, g: A)
@@ -144,7 +144,12 @@ each of its points. `unionOpen` takes a small family of opens.
 indices and `D(f)` as basis opens. `closedLocus` expresses `V(I)` by
 negating membership in the union of the `D(f)` for `f` in `I`.
 
-```jihoop
+$$
+D(f)\cap D(g)=D(fg),\qquad
+V(I)=\operatorname{Spec}(C)\setminus\bigcup_{f\in I}D(f).
+$$
+
+```jihoop check
 include "@std/math/geometry/structure.jhp"
 
 def regularFraction[A: Type](C: CommRing(A), a: A, s: A)
@@ -192,7 +197,7 @@ with gluing and proves both round trips using `glueRestricts` and
 and inclusions as arrows. `sectionPresheaf` uses the same restriction
 maps as the sheaf, so the [Yoneda lemma](yoneda.md) applies directly.
 
-```jihoop
+```jihoop check
 include "@std/math/geometry/presheaf.jhp"
 include "@std/math/category/yoneda.jhp"
 
@@ -220,7 +225,7 @@ equivalences on stalks. An affine chart is an open immersion from
 locally ringed space with an affine neighborhood at every point.
 `schemeFromAtlas` accepts an explicit choice of chart at each point.
 
-```jihoop
+```jihoop check
 include "@std/math/geometry/openscheme.jhp"
 
 def basicScheme[A: Type](C: CommRing(A), f: A) -> Scheme {
@@ -274,7 +279,7 @@ sends a small ring to its affine scheme and reverses arrows.
 `globalSectionsFunctor` sends a scheme to its ring of global sections
 in `Type1`, also reversing arrows.
 
-```jihoop
+```jihoop check
 include "@std/math/geometry.jhp"
 
 def inducedSchemeMap[A: Type, B: Type](C: CommRing(A), D: CommRing(B), h: RingHom(A, B, C, D))
@@ -312,7 +317,7 @@ at units leaves the ring unchanged, so evaluating that germ gives
 an inverse to `globalElement(C)`. This proves the equivalence for
 [any local ring](../lib/math/geometry/localspec.jhp).
 
-```jihoop
+```jihoop check
 include "@std/math/geometry/localspec.jhp"
 include "@std/math/geometry/global.jhp"
 
@@ -330,12 +335,12 @@ theorem localOperations[A: Type](C: CommRing(A), l: IsLocal(C))
 ## A point with a nonzero nilpotent
 
 Change the multiplication on the same four pairs. Interpret `(a,b)`
-as a + bε with ε² = 0. In the [dual numbers](../lib/math/algebra/dual.jhp)
+as $a+b\varepsilon$ with $\varepsilon^2=0$. In the [dual numbers](../lib/math/algebra/dual.jhp)
 over 𝔽₂, squaring gives `(a,0)`. If a is 0 the element is nilpotent
 and belongs to no denominator filter. If a is 1 it is a unit. Thus
 the [spectrum](../lib/math/geometry/fatpoint.jhp) has exactly one point.
 
-```jihoop
+```jihoop check
 include "@std/math/geometry/fatpoint.jhp"
 
 theorem onePoint(p: Spec(dualRing)) -> Path(Spec(dualRing), originDual, p) {

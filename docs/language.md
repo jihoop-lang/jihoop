@@ -7,7 +7,7 @@ comes with the installation.
 
 ## A first program
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 
 fn square(x: i64) -> i64 { x * x }
@@ -55,7 +55,7 @@ in the same files, with a separate type checker.
   the same type. A missing `else` gives the expression no value.
   `while` supports `break` and `continue`.
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 
 fn sum(n: i64) -> i64 {
@@ -116,7 +116,7 @@ argument. It cannot change an already inferred payload type.
 
 ## Records and memory
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 
 struct Point { x: i64, y: i64 }
@@ -157,7 +157,7 @@ Linux targets and 4 bytes on wasm32.
 
 ## Sum types and patterns
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 
 type Token = End | Number(i64) | Pair(i64, i64)
@@ -188,7 +188,7 @@ global namespace, so choose distinct names across types.
 
 ## Compile-time execution
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 
 const SIX = 2 * 3
@@ -210,7 +210,7 @@ Local bindings inside the calculation, loops, recursive calls and matches
 are available. You can read and write fields of local records, including
 nested records. The following calculation returns a record by value.
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 
 struct Pair(A, B) { first: A, second: B }
@@ -237,7 +237,7 @@ dependencies between constants or unfinished function bodies are errors.
 
 ## Types and functions as compile-time arguments
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 include "@std/option.jhp"
 
@@ -283,7 +283,7 @@ An annotation on a variable, argument or function result can supply both
 types. In isolation, `Ok(42)` leaves the error type unknown. Use a
 qualified constructor such as `Result(i64, u8).Ok(42)` in that case.
 
-```jihoop
+```jihoop run
 include "@std/io.jhp"
 include "@std/result.jhp"
 

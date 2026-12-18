@@ -24,7 +24,7 @@ with `jihoop check demo.jhp`.
 
 ## Parameters and indices
 
-```jihoop
+```jihoop check
 include "@std/math/data/nat.jhp"
 
 hit Vec(A: Type) : Nat -> Type {
@@ -66,7 +66,7 @@ other local hypotheses. Use `return` for more complicated cases. The
 
 ## Simultaneous induction
 
-```jihoop
+```jihoop check
 mutual {
     hit Left {
         start: Left
@@ -115,7 +115,7 @@ path exchanging adjacent trees of equal size. The result of the match
 below is a tree at the original size. The recursive hypothesis for its
 children is a forest at the smaller size.
 
-```jihoop
+```jihoop check
 include "@std/math/data/grove.jhp"
 
 def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
@@ -140,7 +140,7 @@ Its points `red` and `blue` lie over `base`. Its path `rise` has type
 `PathP(path i => Sheet(loop(i)), red, blue)`. The other path `fall`
 also lies over `loop`, with the endpoints exchanged.
 
-```jihoop
+```jihoop check
 include "@std/math/topology/sheets.jhp"
 
 def lap(z: Sheet(base)) -> Sheet(base) {
