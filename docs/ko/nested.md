@@ -12,8 +12,19 @@ out/jihoop run examples/rose.jhp -- odd
 ```
 
 [예제](../../examples/rose.jhp)는 참인 라벨 수를 2로 나눈 나머지를 계산합니다.
-마지막 라벨은 명령줄에 따라 달라집니다. 노드가 네 개이므로 모든 라벨을 참으로
-바꾸면 어느 쪽이든 짝수가 됩니다.
+`exampleTree`의 루트에는 라벨이 각각 `true`와 `false`인 자식이 둘 있습니다.
+둘째 자식에만 라벨이 `bit`인 자식이 하나 있습니다.
+
+```diagram tree
+true
+  true
+  false
+    bit
+```
+
+인자 없이 실행하면 `bit`가 거짓이라 참인 라벨이 두 개입니다. `odd`를 넘기면
+`bit`가 참이 되어 세 개로 늘어납니다. 노드 네 개의 라벨을 모두 참으로 바꾸면
+어느 쪽이든 짝수가 됩니다.
 
 아래 예제는 하나씩 `demo.jhp`로 저장하고 `jihoop check demo.jhp`로 검사할 수 있습니다.
 

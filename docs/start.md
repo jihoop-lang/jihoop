@@ -36,8 +36,14 @@ also be evaluated while checking a proof.
 
 ## Check every starting color
 
-One run tells us what happens at one input. We want the following rule
-for every light $x$.
+Starting at `Red`, three calls to `tick` complete one cycle.
+
+```diagram flow
+Red --tick--> Green --tick--> Amber --tick--> Red
+```
+
+This trace covers one starting color. We want the following rule for
+every light $x$.
 
 $$
 \forall x : \mathrm{Light},\qquad

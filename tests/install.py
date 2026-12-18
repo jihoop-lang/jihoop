@@ -109,6 +109,16 @@ esac
     korean = binary.parents[1] / "docs/ko"
     assert cli("doc", "첫 프로그램과 증명", JIHOOP_DOCS=korean) == Path("docs/ko/start.md").read_bytes()
     assert cli("search", "요네다 보조정리", JIHOOP_DOCS=korean).startswith(b"jihoop doc yoneda ")
+    # The offline reader should preserve paths and find the explanation
+    # before the diagram name or proof declaration.
+    for name, query, explanation, translation in (
+            ("monad", "unitSquare", "both paths", "두 합성이"),
+            ("hit", "tile", "horizontal edges", "가로 두 변"),
+            ("nested", "exampleTree", "two children", "자식이 둘")):
+        assert cli("doc", name) == Path(f"docs/{name}.md").read_bytes()
+        assert cli("doc", name, JIHOOP_DOCS=korean) == Path(f"docs/ko/{name}.md").read_bytes()
+        assert explanation.encode() in cli("search", query).splitlines()[1]
+        assert translation.encode() in cli("search", query, JIHOOP_DOCS=korean).splitlines()[1]
     # Resolve the newly installed library from outside the checkout.
     for source in Path("examples/native").glob("*.jhp"):
         (home / source.name).write_bytes(source.read_bytes())

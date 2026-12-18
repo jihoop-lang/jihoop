@@ -38,8 +38,14 @@ fn main() { println(name(tick(Red))) }
 
 ## 모든 출발 색에서 확인하기
 
-한 번 실행하면 한 가지 입력에 대한 결과를 알 수 있습니다.
-우리가 확인할 규칙은 모든 색 $x$에 대해 성립해야 합니다.
+`Red`에서 시작해 `tick`을 세 번 적용하면 한 바퀴를 돕니다.
+
+```diagram flow
+Red --tick--> Green --tick--> Amber --tick--> Red
+```
+
+여기서는 빨간불에서 출발했습니다. 우리가 확인할 규칙은 모든 출발 색 $x$에
+대해 성립해야 합니다.
 
 $$
 \forall x : \mathrm{Light},\qquad

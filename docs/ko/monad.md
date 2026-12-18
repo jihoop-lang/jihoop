@@ -48,8 +48,16 @@ T(f)\circ\mu_x &= \mu_y\circ T(T(f)).
 $$
 
 [Transformation](../../lib/math/category/functor.jhp)은 성분들의 모임과 자연성
-증명을 쌍으로 묶습니다. 첫 번째 가환 사각형을 확인해 봅시다. jihoop의
-`compose(C, x, y, z, f, g)`는 사상을 적용 순서대로 받으므로 `g ∘ f`를 뜻합니다.
+증명을 쌍으로 묶습니다. 첫 번째 식은 단위의 가환 사각형을 나타냅니다.
+`unitSquare`는 `x`에서 `T(y)`로 가는 두 합성이 같음을 보입니다.
+
+```diagram square
+x --η(x)--> T(x) --T(f)--> T(y)
+x --f--> y --η(y)--> T(y)
+```
+
+각 경로를 따라가는 순서가 `compose`의 인자 순서입니다. jihoop에서
+`compose(C, x, y, z, f, g)`는 `g ∘ f`를 뜻합니다.
 
 ```jihoop check
 include "@std/math/category/monad.jhp"

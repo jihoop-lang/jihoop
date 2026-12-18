@@ -48,6 +48,13 @@ commit the updated [lock file](builder/jihoop.lock) with the site changes.
 - Use `$…$` for inline LaTeX and `$$` on separate lines for display math.
   The build checks the expressions with KaTeX and emits HTML and MathML.
   Text, math, code and navigation remain available without JavaScript.
+- Write [Folio diagrams](https://github.com/jihoop-lang/folio#diagrams)
+  as paths or indented trees. See the [traffic light](../docs/start.md)
+  for `diagram flow`, the [unit](../docs/monad.md) and [torus](../docs/hit.md)
+  for `diagram square`, and the [rose tree](../docs/nested.md) for
+  `diagram tree`. Put a short explanation with the searchable name on
+  one line before the block. The offline reader prints the paths as written
+  and `jihoop search` can show that line before the example code.
 - Mark self-contained examples with `jihoop run` for programs and
   `jihoop check` for proofs. Keep code and math identical in both languages.
   Use `jihoop run project=local` or `project=release` for the two package
@@ -58,7 +65,7 @@ commit the updated [lock file](builder/jihoop.lock) with the site changes.
   loads the current language's index on demand with `/` or Ctrl+K.
 
 The [site test](../tests/site.py) checks internal links, translated
-anchors, math, library source locations and search coverage. The
+anchors, diagrams, math, library source locations and search coverage. The
 [worker test](../tests/playground.mjs) compares the rendered examples to
 the Markdown, runs them through the WebAssembly compiler and checks their
 output. The homepage and documentation share a browser worker with an

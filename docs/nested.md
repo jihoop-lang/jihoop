@@ -11,9 +11,20 @@ out/jihoop run examples/rose.jhp
 out/jihoop run examples/rose.jhp -- odd
 ```
 
-The [example](../examples/rose.jhp) counts true labels modulo two. Its
-last label depends on the command line. Setting every label to true
-gives even parity either way, since the tree has four nodes.
+The [example](../examples/rose.jhp) counts true labels modulo two.
+The root of `exampleTree` has two children, labeled `true` and `false`.
+Only the second has a child of its own, labeled `bit`.
+
+```diagram tree
+true
+  true
+  false
+    bit
+```
+
+Without arguments, `bit` is false and two labels are true. Passing `odd`
+makes `bit` true, bringing the count to three. Painting all four nodes
+true gives even parity either way.
 
 Each snippet below can be checked separately as `demo.jhp` with
 `jihoop check demo.jhp`.

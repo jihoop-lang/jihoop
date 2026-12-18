@@ -51,9 +51,16 @@ T(f)\circ\mu_x &= \mu_y\circ T(T(f)).
 $$
 
 [Transformation](../lib/math/category/functor.jhp) pairs a family of components with
-its naturality proof. Here is the first square. In jihoop,
-`compose(C, x, y, z, f, g)` takes the arrows in travel order, so it
-means `g ∘ f`.
+its naturality proof. The first equation gives the square for the unit.
+`unitSquare` proves that both paths from `x` to `T(y)` give the same arrow.
+
+```diagram square
+x --η(x)--> T(x) --T(f)--> T(y)
+x --f--> y --η(y)--> T(y)
+```
+
+Read each path in the order of the arguments to `compose`. In jihoop,
+`compose(C, x, y, z, f, g)` means `g ∘ f`.
 
 ```jihoop check
 include "@std/math/category/monad.jhp"

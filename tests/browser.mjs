@@ -36,6 +36,7 @@ try {
   await visit('docs/start/')
   assert.equal(await find('.katex').count(), 2)
   assert.equal(await find('textarea').count(), 3)
+  assert.equal(await find('.folio-flow').evaluate(el => getComputedStyle(el).flexDirection), 'row')
   assert(!requests.some(path => /jihoop\.wasm|lib\.json|worker\.js|katex\.min\.js|search\.json/.test(path)))
   const first = find('[data-mode=run]').first()
   const code = first.locator('textarea')
@@ -136,8 +137,24 @@ try {
   assert.equal(await plain.locator('.folio-block[data-mode=check] code').count(), 5)
   assert(await plain.locator('.folio-menu nav').isVisible())
   assert(await plain.locator('.theme').isHidden())
+  for (const [chapter, kind] of [['start', 'flow'], ['monad', 'square'], ['hit', 'square'], ['nested', 'tree']]) {
+    await plain.goto(base + 'docs/ko/' + chapter + '/')
+    await plain.evaluate(() => document.fonts.ready)
+    const diagram = plain.locator('.folio-diagram')
+    assert(await diagram.locator('.folio-' + kind).isVisible(), chapter)
+    assert(await diagram.evaluate(el => el.scrollWidth <= el.clientWidth), chapter)
+    if (kind === 'flow') {
+      assert.equal(await diagram.locator('.folio-flow').evaluate(el => getComputedStyle(el).flexDirection), 'column')
+    } else if (kind === 'square') {
+      assert.match(await diagram.getAttribute('aria-label'), /시작점/)
+      assert.equal(await diagram.locator('.folio-arrow').count(), 4)
+    } else {
+      assert.equal(await diagram.locator('li').count(), 4)
+      assert.equal(await diagram.locator('li li li > span').innerText(), 'bit')
+    }
+  }
   assert.deepEqual(errors, [])
-  console.log('Static reading, proofs, math and navigation work without JavaScript')
+  console.log('Static reading, diagrams, proofs, math and navigation work without JavaScript')
 } finally {
   if (errors.length) console.log('Browser errors', errors)
   await browser.close()

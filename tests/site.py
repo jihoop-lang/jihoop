@@ -19,6 +19,7 @@ class Page(HTMLParser):
         self.ids = set()
         self.links = []
         self.headings = []
+        self.diagrams = []
         self.lines = []
         self.alternate = None
         self.source = None
@@ -31,6 +32,7 @@ class Page(HTMLParser):
         self.formulas = [unescape(s) for s in re.findall(
             r'<annotation encoding="application/x-tex">([^<]*)</annotation>', html)]
         assert len(self.formulas) == html.count('class="folio-math"'), path
+        assert len(self.diagrams) == html.count('class="folio-diagram"'), path
 
     def handle_starttag(self, tag, pairs):
         a = dict(pairs)
@@ -47,6 +49,10 @@ class Page(HTMLParser):
             self.alternate = (a["hreflang"], urljoin(self.url, a["href"]), a["data-sections"].split())
         if a.get("class") == "folio-source":
             self.lines.append(a["href"])
+        if a.get("class") == "folio-diagram":
+            assert a.get("role") in ("img", "group") and a.get("aria-label"), self.url
+        if a.get("class") in ("folio-square", "folio-flow", "folio-tree"):
+            self.diagrams.append(a["class"].removeprefix("folio-"))
         for attr in ("src", "href", "data-ko-href"):
             if attr in a:
                 self.links.append(urljoin(self.url, a[attr]))
@@ -91,16 +97,25 @@ def verify_language(pages, language, folder, sources, modules):
             # Source links include the line of each declaration, including
             # indented HITs inside mutual blocks. Lambdas are not declarations.
             assert page.lines == modules[src], (page.url, page.lines, modules[src])
+        else:
+            kinds = re.findall(r"^```diagram (\w+)", src.read_text(), re.M)
+            assert page.diagrams == kinds, (page.url, page.diagrams, kinds)
         lang, url, sections = page.alternate
         other = pages[url]
         assert other.lang == lang != language and other.source == name, page.url
         assert sections == other.headings and len(sections) == len(page.headings), page.url
         assert page.formulas == other.formulas, page.url
+        assert page.diagrams == other.diagrams, page.url
         all_headings.update(page.url + "#" + h for h in page.headings)
     index = json.loads((SITE / folder / "search.json").read_text())
     found = {urljoin(base, e["url"]) for e in index}
     assert found == all_headings and len(index) == len(found), found ^ all_headings
     assert any(e["heading"] == "yonedaBeta" for e in index)
+    for chapter, labels in (("start", "Red —tick→ Green —tick→ Amber —tick→ Red"),
+                            ("monad", "x —η(x)→ T(x) —T(f)→ T(y)"),
+                            ("hit", "origin —lat→ origin —lon→ origin"),
+                            ("nested", "true true false bit")):
+        assert any(e["url"].startswith(chapter + "/#") and labels in e["text"] for e in index), (base, chapter)
     print(language, len(index), "search targets and", len(sources), "chapters passed")
 
 
@@ -130,7 +145,8 @@ def main():
     assert counts[0] == counts[1] and len(pages) == 2 * (len(counts[0]) + len(modules)) + 1
     math = sum(len(p.formulas) for p in pages.values())
     assert math > 0
-    print(len(pages), "pages,", links, "links,", math, "formulas,", len(modules),
+    diagrams = sum(len(p.diagrams) for p in pages.values())
+    print(len(pages), "pages,", links, "links,", math, "formulas,", diagrams, "diagrams,", len(modules),
           "modules and", sum(map(len, modules.values())), "declarations passed")
 
 
