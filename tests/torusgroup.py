@@ -1,6 +1,5 @@
 """Compare winding in both coordinates with a signed count of steps."""
 
-from pathlib import Path
 import random
 
 from algebra import integer
@@ -23,7 +22,7 @@ def path(rng, steps):
 
 def run(tmp, compiler, invoke):
     source = tmp / "torusgroup.jhp"
-    prefix = f'include "{Path("lib/math/topology.jhp").resolve()}"\n'
+    prefix = 'import "@libmath/topology.jhp" *\n'
     rng = random.Random(991028)
     checks = []
     for i in range(169):

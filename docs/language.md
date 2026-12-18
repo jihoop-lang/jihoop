@@ -2,13 +2,13 @@
 
 jihoop source files use the `.jhp` extension. Save any complete example
 on this page as `demo.jhp` and run `jihoop run demo.jhp`. The first
-program prints `42`. The [standard library](packages.md#standard-library)
+program prints `42`. The [standard library](packages.md#installed-libraries)
 comes with the installation.
 
 ## A first program
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 fn square(x: i64) -> i64 { x * x }
 
@@ -19,14 +19,17 @@ fn main() {
 }
 ```
 
-`include "@std/io.jhp"` reads the installed I/O library. An alias such as
-`@math/double.jhp` selects a [package dependency](packages.md).
-Relative paths start beside the file that includes them. Linux hosts
-also accept absolute paths.
-The [target](targets.md) can select a sibling file. The compiler reads
-each source once, using file identity where available, and reports cycles.
-All included declarations share one namespace. The original
-filename, line and byte column stay attached to the tokens.
+The first line brings two public functions into this module.
+With `import "@std/io.jhp" as io` you would call `io.print_int` and
+`io.println` instead. Every module has its own scope. Use `pub` to
+expose a declaration and `pub import` to forward an imported name.
+See [modules and visibility](modules.md) for examples.
+
+A [package alias](packages.md) such as `@math` selects a directory.
+Relative paths start beside the file that mentions them. Linux hosts
+also accept absolute paths. The [target](targets.md) can select a
+sibling file. The compiler reads each source once, reports cycles and
+keeps the original filename, line and byte column for diagnostics.
 
 The `main` function can take no arguments, `argc: i64`, or `argc: i64, argv: **u8`.
 The argument count includes the program name. A returned `i64` becomes
@@ -57,7 +60,7 @@ in the same files, with a separate type checker.
   `while` supports `break` and `continue`.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 fn sum(n: i64) -> i64 {
     var total = 0
@@ -118,7 +121,7 @@ argument. It cannot change an already inferred payload type.
 ## Records and memory
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 struct Point { x: i64, y: i64 }
 
@@ -145,12 +148,12 @@ A string literal is a zero-terminated `*u8`. Treat its bytes as read-only. Sourc
 text may contain UTF-8 inside strings. Escapes include `\n`, `\r`, `\t`,
 `\0`, `\\`, `\"`, `\'` and `\xNN`. A pair of backticks delimits a raw string
 that preserves newlines and backslashes. The next backtick ends it.
-The helpers in [io.jhp](../lib/io.jhp) stop at the first zero byte.
+The helpers in [io.jhp](../lib/std/io.jhp) stop at the first zero byte.
 
 **Pointers are unchecked.** A program must keep pointees alive, respect
 alignment and bounds, and only write through pointers to writable storage.
 A local's address expires when the function returns. The compiler uses
-[arena.jhp](../lib/arena.jhp) for longer-lived data. `arena()` creates an
+[arena.jhp](../lib/std/arena.jhp) for longer-lived data. `arena()` creates an
 arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
 mapping in the arena. Pointers use 8 bytes on both Linux targets and
 4 bytes on wasm32.
@@ -173,7 +176,7 @@ fn twice(n: i64) -> i64 {
 
 The [AArch64 version](../examples/native/double.aarch64.jhp) uses
 `in x1 = n`, `add x0, x1, x1` and `out x0`. Use a target-specific
-[include](targets.md) when building for both architectures.
+[source file](targets.md) when building for both architectures.
 
 - Each `in` takes an `i64`, `u8`, `bool` or pointer expression. The compiler
   evaluates and copies inputs once from left to right before loading the
@@ -198,7 +201,7 @@ count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
 before reading them. Inline assembly is unavailable in `comptime` and
 on wasm32.
 
-`include "@std/libjihoop.jhp"` provides I/O and allocation on all targets.
+`import "@std/prelude.jhp" *` provides I/O and allocation on all targets.
 The [Linux wrappers](../lib/libjihoop/linux.jhp) use the target's
 [assembly routine](../lib/libjihoop/crt.jhp). Existing Linux calls to
 `syscall(number, ...)` use the same routine, accepting up to six integer
@@ -207,7 +210,7 @@ or pointer arguments and filling missing words with zero. Wasm uses WASI.
 ## Sum types and patterns
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 type Token = End | Number(i64) | Pair(i64, i64)
 
@@ -232,13 +235,14 @@ for recursive data as in [tree.jhp](../examples/tree.jhp).
 A `match` evaluates the subject once. The compiler checks constructor
 names, payload arity, duplicate bindings, result types and coverage. The
 pattern `_` handles remaining constructors. A payload binding can also
-be `_`. Use a second match for a nested sum. Constructors occupy the
-global namespace, so choose distinct names across types.
+be `_`. Use a second match for a nested sum. Constructors share the
+scope of their defining module. Use `opt.Some(n)` in a pattern when
+you import the Option module as `opt`.
 
 ## Compile-time execution
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 const SIX = 2 * 3
 
@@ -260,7 +264,7 @@ are available. You can read and write fields of local records, including
 nested records. The following calculation returns a record by value.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 struct Pair(A, B) { first: A, second: B }
 
@@ -287,8 +291,8 @@ dependencies between constants or unfinished function bodies are errors.
 ## Types and functions as compile-time arguments
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/option.jhp"
+import "@std/io.jhp" { print_int, println }
+import "@std/option.jhp" { Option, Some, map, value_or }
 
 fn double(n: i64) -> i64 { n * 2 }
 
@@ -317,7 +321,7 @@ callback can supply a type missing from the payload. For example, if
 `None |> map(even)` give `Option(bool)`. A bare `null` gives no type information.
 Type-checking the body happens once for each concrete instance used.
 
-The last parameter may be a named function. In [map](../lib/option.jhp)
+The last parameter may be a named function. In [map](../lib/std/option.jhp)
 the parameter `comptime f: fn(T) -> U` can change the element type. Pass a
 concrete function with the matching signature. The compiler specializes
 by all type arguments and function identity, and emits a direct call.
@@ -327,14 +331,14 @@ function.
 
 ## Returning a value or an error
 
-[Result](../lib/result.jhp) defines `type Result(T, E) = Ok(T) | Err(E)`.
+[Result](../lib/std/result.jhp) defines `type Result(T, E) = Ok(T) | Err(E)`.
 An annotation on a variable, argument or function result can supply both
 types. In isolation, `Ok(42)` leaves the error type unknown. Use a
 qualified constructor such as `Result(i64, u8).Ok(42)` in that case.
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/result.jhp"
+import "@std/io.jhp" { println }
+import "@std/result.jhp" { Ok, Result, map_ok, result_or }
 
 fn even(n: i64) -> bool { n % 2 == 0 }
 

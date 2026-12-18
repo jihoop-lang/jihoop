@@ -3,13 +3,21 @@
 리눅스에서 [jihoop](../../README.md#get-the-compiler)을 사용해 봅시다.
 소스 파일 하나는 프로젝트나 라이브러리가 없어도 컴파일할 수 있습니다.
 
-## 표준 라이브러리
+## 설치된 라이브러리
 
 [리눅스 설치 프로그램](https://jihoop-lang.github.io/jihoop/#install)은
-표준 라이브러리와 설명서를 함께 설치합니다. `PATH`에서 `jihoop`을 찾을
-수 있으면 어느 프로젝트나 단일 파일에서든 `include "@std/io.jhp"`가
-동작합니다. [수학 라이브러리](math.md)는 `@std/math/`에 있습니다.
-주제별 모듈은 `jihoop doc math`에서 찾을 수 있습니다.
+컴파일러, 설명서와 라이브러리 세 개를 설치합니다. `lib/` 아래의 각 디렉터리에
+가져오기 경로의 첫 부분이 대응합니다.
+
+| 디렉터리 | 예제 | 내용 |
+| --- | --- | --- |
+| `lib/std/` | `import "@std/io.jhp" as io` | 이식 가능한 함수와 레코드, Option과 Result |
+| `lib/libmath/` | `import "@libmath/algebra/group.jhp" as group` | 수학 구조와 증명 |
+| `lib/libjihoop/` | `import "@libjihoop/platform.jhp" as os` | 런타임과 타깃별 연산 |
+
+세 라이브러리는 단일 파일에서도 프로젝트에서도 쓸 수 있습니다. 문법은
+[모듈과 공개 범위](modules.md), 증명 예제는 [수학 라이브러리](math.md)를
+참고하세요. 주제별 모듈은 `jihoop doc math`에서 찾을 수 있습니다.
 바로 [첫 애플리케이션](#애플리케이션-만들기)부터 시작해도 됩니다.
 
 `./dev`로 빌드했다면 저장소 안의 [라이브러리](../../lib/)와 설명서를
@@ -29,7 +37,8 @@ export JIHOOP_DOCS="$PWD/docs"
 ```
 
 이 설정은 설치된 파일보다 우선합니다. 환경 변수를 해제하면 기본값으로
-돌아갑니다. 컴파일러는 디스크에서 표준 라이브러리를 읽습니다.
+돌아갑니다. `JIHOOP_LIB`는 `std/`, `libmath/`와 `libjihoop/`를 담은
+디렉터리를 가리킵니다.
 [WASI](#wasi-컴파일러)에서는 필요한 디렉터리를 미리 열어야 합니다.
 
 ## 애플리케이션 만들기
@@ -88,7 +97,7 @@ jihoop build --target aarch64 -o hello.arm64
 
 ```sh
 mkdir arithmetic
-echo 'fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
+echo 'pub fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
 jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
@@ -98,11 +107,11 @@ jihoop add math path arithmetic
 웹에서는 예제에 필요한 파일을 미리 준비해 두었습니다.
 
 ```jihoop run project=local
-include "@std/io.jhp"
-include "@math/double.jhp"
+import "@std/io.jhp" { print_int, println }
+import "@math/double.jhp" as arithmetic
 
 fn main() {
-    print_int(double(21))
+    print_int(arithmetic.double(21))
     println("")
 }
 ```
@@ -115,7 +124,7 @@ fn main() {
 
 별칭은 ASCII 영문자나 밑줄로 시작하고 이후에는 숫자와 하이픈도 쓸 수
 있습니다. 패키지 이름은 숫자로도 시작할 수 있습니다. 둘 다 128바이트
-이내여야 합니다. `std`는 [표준 라이브러리](#표준-라이브러리) 전용
+이내여야 합니다. `std`는 [표준 라이브러리](#설치된-라이브러리) 전용
 별칭입니다. `@std`는 단독 파일에서도 쓸 수 있습니다.
 
 ## Git에서 라이브러리 가져오기
@@ -135,11 +144,11 @@ dep release git "https://github.com/jihoop-lang/jihoop.git" tag "v0.3.0"
 ```
 
 이제 `src/main.jhp`에서 해당 버전의 라이브러리를 사용할 수 있습니다.
-이 태그는 확장자가 `.jhp`로 바뀌기 전이므로 원래 파일 이름인
-`option.jp`를 씁니다.
+이 태그는 `.jhp` 확장자와 모듈 문법이 생기기 전 버전입니다. `option.jp`에는
+공개 선언이 없으므로 애플리케이션의 비공개 조각으로 포함합니다.
 
 ```jihoop run project=release
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 include "@release/lib/option.jp"
 
 fn main() {
@@ -152,7 +161,8 @@ fn main() {
 출력합니다. 웹에서는 잠금 파일에 기록된 소스를 사용합니다. 의존성만
 미리 준비하려면 `jihoop fetch`를 실행하세요. `check`, `build`,
 `emit-core`도 같은 방식으로 의존성을 해석합니다. 선언된 의존성 그래프
-전체를 검사하지만 `include`로 요청한 파일의 선언만 프로그램에 들어갑니다.
+전체를 검사하지만 `import`와 `include`로 도달한 파일의 선언만 프로그램에
+들어갑니다.
 
 | Git 선택자 | 처음 가져올 때 결정되는 커밋 |
 | --- | --- |
@@ -212,17 +222,22 @@ jihoop remove release
 그 소스의 별칭은 해당 라이브러리의 매니페스트를 따릅니다. 패키지 사이의
 순환은 오류입니다. 단순한 소스 디렉터리에는 매니페스트가 필요 없습니다.
 
-상대 경로는 여전히 `include`를 적은 파일을 기준으로 합니다.
-`@math/double.jhp`는 [타깃별 규칙](targets.md#소스-선택과-검증)에
-따라 `double.ARCH.jhp`를 먼저 찾습니다. 별칭은 파일만 선택합니다.
-모든 선언은 한 이름 공간을 공유하므로 다른 라이브러리끼리도 같은 전역
-이름을 정의하면 충돌합니다.
+`@name/file.jhp`를 해석할 때는 해당 파일을 가져오는 패키지가 선언한 의존성을
+먼저 찾습니다. 별칭이 없으면 설치 경로에서 `lib/name/file.jhp`를 찾습니다.
+이 방식으로 프로젝트에서 다른 버전의 `libmath`를 지정할 수 있습니다. 설치된
+라이브러리 내부에서 파일을 가져올 때는 애플리케이션의 별칭을 쓰지 않습니다.
+`std`는 예약된 별칭입니다. 상대 경로는 구문이 적힌 파일을 기준으로 합니다.
+
+`import`와 `include`는 모두 [타깃별 규칙](targets.md#소스-선택과-검증)에 따라
+`@math/double.jhp`에서 `double.ARCH.jhp`를 먼저 찾습니다. 예제의 경로에서
+`math`는 디렉터리를 고르고 `as arithmetic`은 현재 범위에서 모듈에 이름을
+붙입니다. 모듈마다 다른 별칭을 고를 수 있습니다.
 
 ## WASI 컴파일러
 
 리눅스 컴파일러는 어느 타깃의 의존성이든 가져올 수 있습니다.
 WASI 컴파일러는 오프라인으로 동작합니다. 리눅스에서 `jihoop fetch`로
-캐시를 준비한 뒤 프로젝트, 잠금 파일과 캐시, `@std`를 위한 `lib/`가
+캐시를 준비한 뒤 프로젝트, 잠금 파일과 캐시, 설치한 라이브러리를 위한 `lib/`가
 들어 있는 디렉터리를 미리 열어 두세요. 이 디렉터리가 프로젝트 탐색의
 경계입니다. 저장소 최상위 디렉터리에서 [Node 실행기](targets.md#webassembly)를
 사용하는 예입니다.

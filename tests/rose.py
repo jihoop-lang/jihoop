@@ -1,6 +1,5 @@
 """Check nested induction on user-defined containers, with independent folds."""
 
-from pathlib import Path
 import random
 
 
@@ -102,7 +101,7 @@ def ackermann(src, compiler, invoke):
     def nat(n):
         return "suc(" * n + "zero" + ")" * n
 
-    prefix = f'include "{Path("lib/math/data/ackermann.jhp").resolve()}"\n'
+    prefix = 'import "@libmath/data.jhp" *\n'
     code = [prefix]
     for m, stop in enumerate((10, 10, 10, 5, 1)):
         for n in range(stop):
@@ -117,7 +116,7 @@ def ackermann(src, compiler, invoke):
 
 def run(tmp, compiler, invoke):
     src = tmp / "rose.jhp"
-    invoke(compiler, "check", "lib/math/data/rose.jhp")
+    invoke(compiler, "check", "lib/libmath/data/rose.jhp")
     for snippet, message in BAD:
         src.write_text(DECLS + snippet + "\n")
         try:

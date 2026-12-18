@@ -2,14 +2,14 @@
 
 자연수 두 개로 만든 순서쌍에는 하나도 빠짐없이 번호를 붙일 수 있습니다.
 그렇다면 0과 1로 이루어진 모든 무한 수열에도 자연수로 번호를 붙일 수 있을까요?
-[기수 라이브러리](../../lib/math/cardinal.jhp)는 순서쌍을 열거하는 방법을 증명하고,
+[기수 라이브러리](../../lib/libmath/cardinal.jhp)는 순서쌍을 열거하는 방법을 증명하고,
 무한 이진 수열의 목록을 어떻게 만들어도 그 목록에서 빠지는 수열을 구성합니다.
 
 저장소에서 [대각선 예제](../../examples/cardinal.jhp)를 실행해 보세요.
 
 ```sh
 ./dev
-out/jihoop check lib/math/cardinal.jhp
+out/jihoop check lib/libmath/cardinal.jhp
 out/jihoop run examples/cardinal.jhp -- 010 100 110
 ```
 
@@ -39,12 +39,16 @@ $$
 \operatorname{pair}(x,y) = x + \frac{(x+y)(x+y+1)}{2}
 $$
 
-[순서쌍 증명](../../lib/math/cardinal/pairing.jhp)은 이 식으로 매긴 번호와
+[순서쌍 증명](../../lib/libmath/cardinal/pairing.jhp)은 이 식으로 매긴 번호와
 대각선을 따라 걸으며 얻은 순서쌍을 비교합니다. `pairUnpair`와
 `unpairPair`는 어느 방향으로 왕복하든 원래 입력으로 돌아옴을 증명합니다.
 
 ```jihoop check
-include "@std/math/cardinal/countable.jhp"
+import "@libmath/cardinal/arithmetic.jhp" { cardAdd, cardMul }
+import "@libmath/cardinal/countable.jhp" { CountablyInfinite, aleph0, aleph0Add, aleph0Mul }
+import "@libmath/cardinal/pairing.jhp" { pairNat, unpairNat, unpairPair }
+import "@libmath/data/nat.jhp" { Nat, suc, zero }
+import "@libmath/foundations/product.jhp" { Prod }
 
 theorem secondDiagonal : Path(Prod(Nat, Nat),
     unpairNat(suc(suc(suc(zero)))), (zero, suc(suc(zero)))) { refl }
@@ -58,7 +62,7 @@ theorem twoLists : CountablyInfinite(cardAdd(aleph0, aleph0)) { aleph0Add }
 theorem allPairs : CountablyInfinite(cardMul(aleph0, aleph0)) { aleph0Mul }
 ```
 
-`finiteCard(n)`은 [자리가 정확히 n개인 타입](../../lib/math/data/slots.jhp)의
+`finiteCard(n)`은 [자리가 정확히 n개인 타입](../../lib/libmath/data/slots.jhp)의
 크기입니다. `finiteLTAleph0(n)`은 $n<\aleph_0$을 증명합니다.
 $\aleph_0$에 유한 기수를 더하거나, 양의 유한 기수를 곱하거나, 양의 유한
 기수를 지수로 거듭제곱해도 크기가 같습니다. 지수가 0일 때는 주의해야
@@ -74,7 +78,9 @@ $\aleph_0$에 유한 기수를 더하거나, 양의 유한 기수를 곱하거�
 존재만 기록하므로 여기서 특정 전단사를 꺼낼 수는 없습니다.
 
 ```jihoop check
-include "@std/math/cardinal/basic.jhp"
+import "@libmath/cardinal/basic.jhp" { Cardinal, cardPath, cardinalEquality, cardinality }
+import "@libmath/category/category.jhp" { SetObject }
+import "@libmath/foundations/truncation.jhp" { Trunc }
 
 theorem fromBijection(X: SetObject, Y: SetObject, e: Equiv(fst(X), fst(Y)))
     -> Path(Cardinal, cardinality(X), cardinality(Y)) {
@@ -91,7 +97,7 @@ theorem fromSize(X: SetObject, Y: SetObject,
 어떤 전단사가 쓰였는지 잊는다는 생각은
 [호모토피 타입 이론 교재의 10.2절](https://homotopytypetheory.org/wp-content/uploads/2013/03/hott-online-611-ga1a258c.pdf#page=358)에서도
 살펴볼 수 있습니다. 여기서 `SetObject`는 `Type1`에 속해 `SetTrunc`에
-넣을 수 없습니다. [구현](../../lib/math/cardinal/basic.jhp)에서는 작은 명제를
+넣을 수 없습니다. [구현](../../lib/libmath/cardinal/basic.jhp)에서는 작은 명제를
 값으로 갖는 모든 질문에 대해 집합이 주는 답을 기록합니다. 그중 하나가
 어떤 집합과 `X` 사이에 동치가 존재하는지 묻는 질문입니다. `fromSize`의
 증명은 바로 이 질문을 이용합니다. `Cardinal`은 `Type2`에 속하며
@@ -127,7 +133,14 @@ $x=\aleph_0$, `DedekindInfinite(x)`는 $\aleph_0\le x$를 뜻합니다.
 무한 집합에는 항상 자연수 집합에서 출발하는 단사가 있습니다.
 
 ```jihoop check
-include "@std/math/cardinal/infinity.jhp"
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/finiteorder.jhp" { FiniteCardinal }
+import "@libmath/cardinal/infinity.jhp" { aleph0Least }
+import "@libmath/cardinal/order.jhp" { CardLE }
+import "@libmath/cardinal/successor.jhp" { WellOrderable }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem leastInfinite(em: ExcludedMiddle, x: Cardinal,
     w: WellOrderable(x), infinite: FiniteCardinal(x) -> Empty) -> CardLE(aleph0, x) {
@@ -142,7 +155,11 @@ theorem leastInfinite(em: ExcludedMiddle, x: Cardinal,
 같다고 가정한 뒤 그 행의 번호를 양쪽에 대입해 모순을 이끌어 냅니다.
 
 ```jihoop check
-include "@std/math/cardinal/continuum.jhp"
+import "@libmath/cardinal/cantor.jhp" { CardOnto, cantorDiagonal, diagonalMisses }
+import "@libmath/cardinal/continuum.jhp" { continuum, continuumNotEnumerable }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/data/nat.jhp" { Nat }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem missed(rows: Nat -> Nat -> Bool, n: Nat)
     -> Path(Nat -> Bool, rows(n), cantorDiagonal(rows)) -> Empty {
@@ -159,8 +176,8 @@ theorem noList : CardOnto(aleph0, continuum) -> Empty {
 어디서 달라지는지 살펴보세요.
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/math/cardinal/cantor.jhp"
+import "@std/io.jhp" { print, println }
+import "@libmath/cardinal/cantor.jhp" { cantorDiagonal }
 
 def bitAt(r: Bool, c: Bool) -> Bool { if r { true } else { c } }
 
@@ -189,12 +206,12 @@ $\mathfrak c^2=\mathfrak c$와 $\mathfrak c^{\aleph_0}=\mathfrak c$를
 
 [하르톡스 정리](https://people.maths.ox.ac.uk/bays/teaching/b1set/B1.2.pdf#page=30)에서
 찾는 것은 주어진 집합으로 가는 단사가 없는 최소 순서수입니다.
-[정렬 코드](../../lib/math/cardinal/ordercode.jhp)는 소속 여부를 판정할 수 있는
+[정렬 코드](../../lib/libmath/cardinal/ordercode.jhp)는 소속 여부를 판정할 수 있는
 부분집합 위의 정렬 순서를 나타냅니다. 양방향으로 순서를 보존하는 엄격한
 증가 함수가 있으면 두 코드를 몫에서 동일시합니다. 이 몫에서 원래 집합으로
 가는 단사가 있다면, 각 원소 앞의 시작 구간을 이용해 몫의 정렬 순서에서 자기
 자신으로 가면서 치역에 엄격한 상계가 있는 증가 함수를 얻게 됩니다.
-[하르톡스 증명](../../lib/math/cardinal/hartogs.jhp)은 이게 불가능함을 보이고
+[하르톡스 증명](../../lib/libmath/cardinal/hartogs.jhp)은 이게 불가능함을 보이고
 최소성까지 증명합니다.
 
 `ExcludedMiddle`은 작은 명제에 대한 배중률입니다. 이 가정 아래
@@ -209,7 +226,16 @@ $\beth_1=\mathfrak c$는 정의만으로 성립합니다. `bethDistinct`는 고�
 받아 단사의 존재와 부재까지 증명합니다.
 
 ```jihoop check
-include "@std/math/cardinal/growth.jhp"
+import "@libmath/cardinal/aleph.jhp" { aleph, aleph1, aleph1Least }
+import "@libmath/cardinal/basic.jhp" { Cardinal, cardinality }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/beth.jhp" { beth, bethDistinct }
+import "@libmath/cardinal/countable.jhp" { AtMostCountable, aleph0 }
+import "@libmath/cardinal/growth.jhp" { alephLT }
+import "@libmath/cardinal/order.jhp" { CardLE, CardLT }
+import "@libmath/cardinal/wellorder.jhp" { WellOrdered }
+import "@libmath/data/nat.jhp" { Nat, suc, zero }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem leastUncountable(em: ExcludedMiddle, W: WellOrdered,
     uncountable: AtMostCountable(cardinality(fst(W))) -> Empty)
@@ -234,7 +260,7 @@ theorem nextPower(n: Nat) -> Path(Cardinal, beth(n), beth(suc(n))) -> Empty {
 받는 함수를 순서쌍 위의 함수로 바꿉니다. `cardPowMonoExponent`는 단사를
 따라 함수를 확장할 때 밑이 양수라는 증명과 배중률을 사용합니다.
 
-배중률을 주면 [슈뢰더–베른슈타인 증명](../../lib/math/cardinal/bernstein.jhp)이
+배중률을 주면 [슈뢰더–베른슈타인 증명](../../lib/libmath/cardinal/bernstein.jhp)이
 양방향의 단사로 동치를 만듭니다.
 [마르틴 에스카르도의 논법](https://homotopytypetheory.org/2020/01/26/the-cantor-schroder-bernstein-theorem-for-%E2%88%9E-groupoids/)을
 이용해 어느 점에 정방향 단사를 적용하고 어느 점에서 반대 방향 단사를
@@ -242,11 +268,14 @@ theorem nextPower(n: Nat) -> Path(Cardinal, beth(n), beth(suc(n))) -> Empty {
 
 정렬 가능한 두 무한 기수의 합과 곱은 둘 중 큰 기수와 같습니다.
 `infiniteAddMax`와 `infiniteMulMax`가 이 두 등식을 증명합니다.
-[제곱 법칙](../../lib/math/cardinal/square.jhp)의 핵심은 순서쌍에서 더 큰
+[제곱 법칙](../../lib/libmath/cardinal/square.jhp)의 핵심은 순서쌍에서 더 큰
 좌표를 먼저 비교하고, 그 값이 같으면 사전식으로 비교하는 것입니다.
 
 ```jihoop check
-include "@std/math/cardinal.jhp"
+import "@libmath/cardinal.jhp" {
+    Cardinal, ExcludedMiddle, Nat, aleph, aleph0, aleph1, alephInfinite, alephOrdered, cardAdd,
+    cardPow, cardTwo, infiniteAdd, selfPower, suc, zero
+}
 
 theorem addCountable(em: ExcludedMiddle)
     -> Path(Cardinal, cardAdd(aleph1, aleph0), aleph1) {
@@ -269,7 +298,13 @@ theorem allEndomaps(em: ExcludedMiddle, n: Nat)
 가정이 추가로 필요합니다.
 
 ```jihoop check
-include "@std/math/cardinal/hypothesis.jhp"
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/continuum.jhp" { continuum }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/hypothesis.jhp" { ContinuumHypothesis, chNoIntermediate }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem noGapUnderCH(em: ExcludedMiddle, ch: ContinuumHypothesis,
     x: Cardinal, lo: CardLT(aleph0, x), hi: CardLT(x, continuum)) -> Empty {
@@ -304,14 +339,23 @@ $$
 단사들과 단계 번호를 곱해도 커지지 않는 상계가 이미 있다면
 `bethOmegaBound`를 바로 쓸 수 있습니다.
 
-[쾨니히의 대각선 논법](../../lib/math/cardinal/koenig.jhp)은 각 좌표에서
+[쾨니히의 대각선 논법](../../lib/libmath/cardinal/koenig.jhp)은 각 좌표에서
 함수의 상에 속하지 않는 값을 찾는 방법을 받습니다. 좌표 $n$에서
 번호가 $n$인 모든 행을 피하면 전체 표에 없는 수열 하나를 얻게 됩니다.
 베트 극한에서는 바로 다음 단계의 이진 술어를 이용해 빠진 값을 구성합니다.
 여기에는 배중률이 필요 없습니다.
 
 ```jihoop check
-include "@std/math/cardinal/orderedkoenig.jhp"
+import "@libmath/cardinal/aleph.jhp" { alephOmega }
+import "@libmath/cardinal/arithmetic.jhp" { cardPow }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/beth.jhp" { bethOmega }
+import "@libmath/cardinal/cantor.jhp" { CardOnto }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/koenig.jhp" { bethOmegaNoEnumeration }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/cardinal/orderedkoenig.jhp" { alephOmegaPowLT }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem missingAtLimit : CardOnto(bethOmega, cardPow(bethOmega, aleph0)) -> Empty {
     bethOmegaNoEnumeration
@@ -345,7 +389,13 @@ $x<\beth_\omega$이면 $x<\beth_n$인 단계를 찾을 수 있으므로
 $2^x\le\beth_{n+1}<\beth_\omega$가 성립합니다.
 
 ```jihoop check
-include "@std/math/cardinal/stronglimit.jhp"
+import "@libmath/cardinal/arithmetic.jhp" { cardPow, cardTwo }
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/beth.jhp" { bethOmega }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/cardinal/stronglimit.jhp" { bethOmegaStrongLimit }
+import "@libmath/cardinal/successor.jhp" { WellOrderable }
 
 theorem belowBethLimit(em: ExcludedMiddle, w: WellOrderable(bethOmega),
     x: Cardinal, h: CardLT(x, bethOmega)) -> CardLT(cardPow(cardTwo, x), bethOmega) {
@@ -362,7 +412,15 @@ theorem belowBethLimit(em: ExcludedMiddle, w: WellOrderable(bethOmega),
 `bethSeries(x, k, n)`은 다음 극한에 이르기 전의 각 항을 나타냅니다.
 
 ```jihoop check
-include "@std/math/cardinal/hierarchy.jhp"
+import "@libmath/cardinal/aleph.jhp" { alephOmega }
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/hierarchy.jhp" { alephAdvance, alephSeriesLT }
+import "@libmath/cardinal/natorder.jhp" { omegaOrder }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/cardinal/successor.jhp" { cardSucc, orderedSize }
+import "@libmath/data/nat.jhp" { suc, zero }
 
 theorem omegaPlusOne : Path(Cardinal,
     alephAdvance(alephOmega, zero), cardSucc(alephOmega)) { refl }
@@ -381,19 +439,19 @@ $1$만큼 나아가면 지수는 $\omega+1$이 됩니다. 이 연산들을 유�
 
 ## 모듈과 검증
 
-전체를 불러오려면 `@std/math/cardinal.jhp`를 쓰세요. 아래 경로는
-`@std/math/cardinal/`을 기준으로 합니다.
+전체를 불러오려면 `@libmath/cardinal.jhp`를 쓰세요. 아래 경로는
+`@libmath/cardinal/`을 기준으로 합니다.
 
 | 모듈 | 제공하는 내용 |
 | --- | --- |
-| [basic.jhp](../../lib/math/cardinal/basic.jhp), [order.jhp](../../lib/math/cardinal/order.jhp) | 기수, 동등성과 비교 |
-| [laws.jhp](../../lib/math/cardinal/laws.jhp), [power.jhp](../../lib/math/cardinal/power.jhp), [exponent.jhp](../../lib/math/cardinal/exponent.jhp) | 산술과 단조성 |
-| [finitearithmetic.jhp](../../lib/math/cardinal/finitearithmetic.jhp), [infinity.jhp](../../lib/math/cardinal/infinity.jhp) | 유한 기수의 산술, 비둘기집 원리와 첫 무한 기수 |
-| [countable.jhp](../../lib/math/cardinal/countable.jhp), [sequences.jhp](../../lib/math/cardinal/sequences.jhp) | 가산성, 칸토어 공간과 베르 공간 |
-| [successor.jhp](../../lib/math/cardinal/successor.jhp), [maximum.jhp](../../lib/math/cardinal/maximum.jhp) | 따름기수, 비교, 무한 기수의 산술 |
-| [growth.jhp](../../lib/math/cardinal/growth.jhp), [hypothesis.jhp](../../lib/math/cardinal/hypothesis.jhp) | 알레프와 베트 계열, 연속체 가설과 일반화 연속체 가설 |
-| [stronglimit.jhp](../../lib/math/cardinal/stronglimit.jhp) | 공종 수열, 극한 기수와 강극한 기수 |
-| [hierarchy.jhp](../../lib/math/cardinal/hierarchy.jhp), [orderedkoenig.jhp](../../lib/math/cardinal/orderedkoenig.jhp) | 반복 극한과 상계, 쾨니히 부등식 |
+| [basic.jhp](../../lib/libmath/cardinal/basic.jhp), [order.jhp](../../lib/libmath/cardinal/order.jhp) | 기수, 동등성과 비교 |
+| [laws.jhp](../../lib/libmath/cardinal/laws.jhp), [power.jhp](../../lib/libmath/cardinal/power.jhp), [exponent.jhp](../../lib/libmath/cardinal/exponent.jhp) | 산술과 단조성 |
+| [finitearithmetic.jhp](../../lib/libmath/cardinal/finitearithmetic.jhp), [infinity.jhp](../../lib/libmath/cardinal/infinity.jhp) | 유한 기수의 산술, 비둘기집 원리와 첫 무한 기수 |
+| [countable.jhp](../../lib/libmath/cardinal/countable.jhp), [sequences.jhp](../../lib/libmath/cardinal/sequences.jhp) | 가산성, 칸토어 공간과 베르 공간 |
+| [successor.jhp](../../lib/libmath/cardinal/successor.jhp), [maximum.jhp](../../lib/libmath/cardinal/maximum.jhp) | 따름기수, 비교, 무한 기수의 산술 |
+| [growth.jhp](../../lib/libmath/cardinal/growth.jhp), [hypothesis.jhp](../../lib/libmath/cardinal/hypothesis.jhp) | 알레프와 베트 계열, 연속체 가설과 일반화 연속체 가설 |
+| [stronglimit.jhp](../../lib/libmath/cardinal/stronglimit.jhp) | 공종 수열, 극한 기수와 강극한 기수 |
+| [hierarchy.jhp](../../lib/libmath/cardinal/hierarchy.jhp), [orderedkoenig.jhp](../../lib/libmath/cardinal/orderedkoenig.jhp) | 반복 극한과 상계, 쾨니히 부등식 |
 
 [사용 예제](../../tests/cardinal.jhp)는 라이브러리가 제공하는 연산으로 증명을
 작성합니다. [유한 계산 테스트](../../tests/cardinal.py)는 별도로 대각선을 따라가며

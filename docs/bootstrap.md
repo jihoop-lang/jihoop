@@ -90,7 +90,7 @@ byte. Publish only these four files.
 | `SHA256SUMS` | SHA-256 digests of the three downloads |
 
 These are the compiler-only release artifacts. The [website build](../site/build)
-separately packages the compiler, [standard library](packages.md#standard-library),
+separately packages the compiler, [standard library](packages.md#installed-libraries),
 manual and license from one checkout. For a working installation, use
 the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
@@ -114,10 +114,12 @@ python3 -B tests/release.py out/release-0.7.0
 programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
-Each module under `lib/math/` is checked on its own with the default
+Each module under `lib/libmath/` is checked on its own with the default
 limits. Two additional checks load all modules together in opposite
 orders to catch name collisions and order dependencies. Only these
 two checks use `--cubical-total 64000000`.
+[Module tests](../tests/modules.py) check private names, aliases, re-exports,
+entry points, source identity and independent library installations.
 [Documentation tests](../tests/docs.py) compare terminal output with each
 Markdown file and check that missing pages never trigger downloads.
 [Package tests](../tests/packages.py) cover project discovery, source aliases,

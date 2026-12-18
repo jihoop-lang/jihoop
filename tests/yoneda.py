@@ -1,7 +1,6 @@
 """Enumerate natural endomorphisms of the presheaf represented by Bool."""
 
 from itertools import product
-from pathlib import Path
 
 
 # An arrow is a pair of outputs, one for each input.
@@ -44,13 +43,13 @@ BAD = (
 
 
 def run(tmp, compiler, invoke):
-    lib = Path("lib").resolve()
-    prefix = f'''include "{lib}/math/category/yoneda.jhp"
-include "{lib}/math/foundations/contractible.jhp"
-def C : Category(One) {{ setCategory[One](fn x => Bool, fn x => boolSet) }}
-def Y : Presheaf(C) {{ representable(C, star) }}
-def e : Equiv(NatTrans(C,Y,Y), Bool -> Bool) {{ yoneda(C, star, Y) }}
-def neg(b: Bool) -> Bool {{ !b }}
+    prefix = '''import "@libmath/category.jhp" *
+import "@libmath/foundations/unit.jhp" *
+import "@libmath/foundations/sets.jhp" *
+def C : Category(One) { setCategory[One](fn x => Bool, fn x => boolSet) }
+def Y : Presheaf(C) { representable(C, star) }
+def e : Equiv(NatTrans(C,Y,Y), Bool -> Bool) { yoneda(C, star, Y) }
+def neg(b: Bool) -> Bool { !b }
 '''
     source = tmp / "yoneda.jhp"
     tables = list(transformations())

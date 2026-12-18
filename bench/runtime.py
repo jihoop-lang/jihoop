@@ -23,11 +23,15 @@ CASES = {
 }
 
 
-def program(case):
+def program(case, root):
     count, body = CASES[case]
     if case == "startup":
         return body + "\n"
-    return f'''include "@std/io.jhp"
+    # Use the interface provided by each checkout. Pre-0.8 io.jhp
+    # included the platform functions directly.
+    header = ('import "@libjihoop/platform.jhp" *' if (root / "lib/libjihoop/platform.jhp").is_file()
+              else 'include "@std/io.jhp"')
+    return f'''{header}
 fn main() -> i64 {{
     var i = 0
     while i < {count} {{
@@ -52,9 +56,10 @@ def run_batch(exe, batch, actions):
 
 def measure(folder, roots, flags, case, repeats, actions):
     source = folder / "runtime.jhp"
-    source.write_text(program(case))
+    sources = {name: program(case, root) for name, root in roots.items()}
     binaries = {}
     for name, root in roots.items():
+        source.write_text(sources[name])
         binary = folder / name
         env = dict(os.environ, JIHOOP_LIB=str((root / "lib").resolve()))
         subprocess.run([root / "out/jihoop", "build", *flags, source, "-o", binary], check=True, env=env)
@@ -69,7 +74,8 @@ def measure(folder, roots, flags, case, repeats, actions):
             if trial >= 0:
                 samples[name].append(elapsed)
     return {
-        "source": source.read_text(), "flags": flags, "n": count, "batch": batch,
+        "source": sources["current"], "previous_source": sources["previous"],
+        "flags": flags, "n": count, "batch": batch,
         "binary_sha256": {name: sha256(path) for name, path in binaries.items()},
         "samples_ns": samples,
         "median_ns_per_op": {name: statistics.median(ns) / count for name, ns in samples.items()},
@@ -93,7 +99,7 @@ def main():
         folder = Path(temporary)
         actions = [(os.POSIX_SPAWN_DUP2, sink.fileno(), 1)]
         empty = folder / "empty.jhp"
-        empty.write_text(program("startup"))
+        empty.write_text(program("startup", Path(".")))
         for name, root in roots.items():
             compiler = root / "out/jihoop"
             sizes = {target: code_bytes(compiler, empty, target, folder / "elf")

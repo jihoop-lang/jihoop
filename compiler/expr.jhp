@@ -21,14 +21,20 @@ fn ends_expression(end: *Token) -> bool {
 
 // The last argument of a callback-taking function is a name. Skip nested
 // groups without evaluating any of the ordinary arguments.
-fn last_argument(open: *Token) -> *Token {
+fn last_argument(c: *Compiler, open: *Token) -> *Token {
     var t = open.next
     var last: *Token = null
     while t != null && t != open.close && t.kind != TK_EOF {
         if t.close != null { t = t.close }
         if !spelled(t, ",") { last = t }
+        // Remember both pieces of a qualified callback. Newlines can
+        // separate arguments as well as commas.
+        if t.kind == TK_NAME && spelled(t.next, ".") && t.next.next.kind == TK_NAME {
+            t = t.next.next
+        }
         t = t.next
     }
+    if last != null && last.kind == TK_NAME { return function_token(c, last, false) }
     return last
 }
 
@@ -51,7 +57,7 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     if open != null && open.close != null {
         end = open.close
         if f.callback != null {
-            let token = last_argument(open)
+            let token = last_argument(c, open)
             if token != null && token.kind == TK_NAME {
                 let target = function_named(c, token)
                 if target != null && !is_template(target) {
@@ -110,7 +116,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
     if parens {
         while !eat(c, ")") {
             if f != null && f.callback != null && formal == null {
-                let fn_name = identifier(c)
+                let fn_name = function_token(c, identifier(c), true)
                 site = fn_name
                 target = function_named(c, fn_name)
                 if target == null || is_template(target) {
@@ -147,7 +153,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
             // Source compatibility with syscall(number, ...). The actual
             // calling convention belongs to libjihoop's asm block.
             if count == 0 || count > 7 { error(name, "syscall expects a number and up to six arguments") }
-            f = lookup(c, "__jihoop_syscall6").func
+            f = binding(c.runtime, "__jihoop_syscall6").global.func
             count = 7
         }
     } else {
@@ -231,7 +237,7 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
         }
         ty = applied(c, family, types)
         layout(c, ty, name, 0)
-        p = find_field(ty.fields, name.text).payload
+        p = find_field(ty.fields, variant.name.text).payload
     }
     let dst = slots(c, words(ty))
     emit(c, OP_IMM, dst, variant.index, 0)
@@ -271,18 +277,21 @@ fn primitive(c: *Compiler, t: *Token) -> *Value {
     return null
 }
 
-fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
-    let l = lookup_local(c, t.text)
+fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
+    let l = lookup_local(c, first.text)
     if l != null {
         let v = value(c, l.ty, l.slot)
         if l.writable { v.mode = LOCAL }
         return v
     }
-    let bound = bound_function(c, t)
-    if bound != null { return call(c, t, bound, null, expected) }
-    let builtin = primitive(c, t)
-    if builtin != null { return builtin }
-    let g = lookup(c, t.text)
+    let bound = bound_function(c, first)
+    if bound != null { return call(c, first, bound, null, expected) }
+    let t = reference(c, first)
+    if t.resolved == null {
+        let builtin = primitive(c, t)
+        if builtin != null { return builtin }
+    }
+    let g = lookup(c, t)
     if g == null { report(t, "unknown name ", t.text) }
     if g.higher != null { report(t, "higher inductive name is only available in cubical terms: ", g.name) }
     if g.logic != null { return call(c, t, runtime_def(c, g, t), null, expected) }
@@ -291,7 +300,7 @@ fn named(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         if expected != null && expected.family == g.ty {
             if expected.kind == TY_HINT { return construct(c, t, g.ty, g.variant, expected.type_args) }
             layout(c, expected, t, 0)
-            return construct(c, t, expected, find_field(expected.fields, t.text), null)
+            return construct(c, t, expected, find_field(expected.fields, g.variant.name.text), null)
         }
         return construct(c, t, g.ty, g.variant, null)
     }
@@ -331,6 +340,7 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
     if t.kind != TK_NAME { return t }
     if spelled(t, "asm") && spelled(t.next, "{") && t.next.close != null { return t.next.close }
     if !spelled(t, "if") && !spelled(t, "match") {
+        while spelled(t.next, ".") && t.next.next.kind == TK_NAME { t = t.next.next }
         if spelled(t.next, "(") && t.next.close != null { return t.next.close }
         return t
     }
@@ -361,8 +371,8 @@ fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
     let end = operand_end(c.tok, 0)
     let pipe = end.next
     if pipe != null && spelled(pipe, "|>") && same_line(end, pipe) {
-        let name = pipe.next
-        if name.kind != TK_NAME { return null }
+        if pipe.next.kind != TK_NAME { return null }
+        let name = function_token(c, pipe.next, false)
         let f = function_named(c, name)
         if f == null || f.args == null { return null }
         if f.params == null { return f.args.ty }
@@ -528,7 +538,7 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
             continue
         }
         if minimum == 1 && eat(c, "|>") {
-            let name = identifier(c)
+            let name = function_token(c, identifier(c), true)
             let f = function_named(c, name)
             if f == null { report(name, "expected a function after |> but found ", name.text) }
             left = call(c, name, f, freeze(c, left), result_hint)

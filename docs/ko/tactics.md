@@ -88,7 +88,7 @@ theorem applyTwice(A: Type, f: A -> A) -> A -> A by {
 쓸 수 있습니다.
 
 ```jihoop check
-include "@std/math/data/integer.jhp"
+import "@libmath/data/nat.jhp" { Nat, plusNat, suc, zero }
 
 theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
     cases n {
@@ -128,7 +128,7 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 ```
 
 - `trans y`는 고정된 타입 안의 경로를 `y`에서 나눕니다. 두 경로는
-  [`concat`](../../lib/math/foundations/cubical.jhp)과 같은 상자를 사용해 합성합니다.
+  [`concat`](../../lib/libmath/foundations/cubical.jhp)과 같은 상자를 사용해 합성합니다.
 - `symm`은 목표의 방향을 뒤집습니다. `PathP`에서는 타입족도 뒤집습니다.
 - `funext x`는 함수 사이의 경로를 새 인자 `x`에서의 점별 경로로 바꿉니다.
   정의역은 고정되어야 합니다. 공역은 인자와 경로 차원에 의존할 수 있습니다.
@@ -140,7 +140,7 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 단계는 새 목표를 다음 전술에 넘깁니다.
 
 ```jihoop check
-include "@std/math/algebra/group.jhp"
+import "@libmath/algebra/group.jhp" { Group, mul, undoLeft }
 
 theorem cancel(A: Type, G: Group(A), x: A, y: A, z: A,
     p: Path(A, mul(G, x, y), mul(G, x, z))) -> Path(A, y, z) by {

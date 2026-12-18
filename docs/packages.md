@@ -3,13 +3,21 @@
 Use [jihoop](../README.md#get-the-compiler) on Linux. A single
 source file can still be compiled without a project or any libraries.
 
-## Standard library
+## Installed libraries
 
 The [Linux installer](https://jihoop-lang.github.io/jihoop/#install)
-includes the standard library and the manual. Once `jihoop` is on
-`PATH`, `include "@std/io.jhp"` works in any project or standalone file.
-The [mathematics library](math.md) is included under `@std/math/`.
-Run `jihoop doc math` to find the modules for each subject.
+ships three libraries alongside the compiler and manual. Each directory
+inside `lib/` has its own import prefix.
+
+| Directory | Example | Contents |
+| --- | --- | --- |
+| `lib/std/` | `import "@std/io.jhp" as io` | Portable functions, records, Option and Result |
+| `lib/libmath/` | `import "@libmath/algebra/group.jhp" as group` | Mathematical structures and proofs |
+| `lib/libjihoop/` | `import "@libjihoop/platform.jhp" as os` | Runtime and target-specific operations |
+
+All three work in standalone files and projects. See [modules and
+visibility](modules.md) for the syntax and [mathematics](math.md) for
+proof examples. Run `jihoop doc math` to find the modules for each subject.
 You can skip straight to [your first application](#start-an-application).
 
 If you built from source with `./dev`, use the [library](../lib/) and
@@ -30,8 +38,8 @@ export JIHOOP_DOCS="$PWD/docs"
 ```
 
 These settings take precedence over the installed files. Unset them
-to return to the defaults. The compiler reads the standard library from
-disk. See [WASI](#wasi-compiler) for the directory to preopen on that host.
+to return to the defaults. `JIHOOP_LIB` points to the directory containing
+`std/`, `libmath/` and `libjihoop/`. See [WASI](#wasi-compiler) for the directory to preopen on that host.
 
 ## Start an application
 
@@ -90,7 +98,7 @@ From the `hello` directory, create a library and give it a local alias.
 
 ```sh
 mkdir arithmetic
-echo 'fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
+echo 'pub fn double(n: i64) -> i64 { n * 2 }' > arithmetic/double.jhp
 jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
@@ -99,11 +107,11 @@ This appends `dep math path "arithmetic"` to `jihoop.jihoop`. Replace
 `src/main.jhp` with the following program and run `jihoop run`.
 
 ```jihoop run project=local
-include "@std/io.jhp"
-include "@math/double.jhp"
+import "@std/io.jhp" { print_int, println }
+import "@math/double.jhp" as arithmetic
 
 fn main() {
-    print_int(double(21))
+    print_int(arithmetic.double(21))
     println("")
 }
 ```
@@ -118,7 +126,7 @@ declaring manifest, including when `add` runs in a subdirectory.
 An alias starts with an ASCII letter or underscore and may also contain
 digits and hyphens. Package names may additionally start with a digit.
 Both are limited to 128 bytes. The alias `std` is reserved for the
-[standard library](#standard-library). `@std` also works for a standalone file.
+[standard library](#installed-libraries).
 
 ## Get a library from Git
 
@@ -136,10 +144,11 @@ dep release git "https://github.com/jihoop-lang/jihoop.git" tag "v0.3.0"
 ```
 
 Now `src/main.jhp` can use the pinned library. This tag predates the
-change to `.jhp`, so use the original name `option.jp` from the dependency.
+change to `.jhp` and the module system. Its `option.jp` declares no public
+names. Include it as a private fragment of the application.
 
 ```jihoop run project=release
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 include "@release/lib/option.jp"
 
 fn main() {
@@ -151,8 +160,8 @@ fn main() {
 `jihoop run` resolves the dependencies, fetches missing checkouts and
 prints `42`. Use `jihoop fetch` to prepare the dependencies separately.
 `check`, `build` and `emit-core` perform the same resolution. The compiler
-checks the entire declared dependency graph. Only files requested by
-`include` contribute declarations to a program.
+checks the entire declared dependency graph. Only files reached through
+`import` or `include` contribute declarations to a program.
 
 | Git selector | What the first fetch resolves |
 | --- | --- |
@@ -167,7 +176,7 @@ absolute `file:///` URLs and local Git repositories with paths starting
 with `/`, `./` or `../`. It runs Git without prompting, global or system
 Git configuration, checkout hooks or recursive submodule downloads.
 A Git dependency may itself fetch HTTPS dependencies. Its path
-dependencies and relative includes must stay inside its checkout.
+dependencies, relative imports and includes must stay inside its checkout.
 
 ## Reproduce a build
 
@@ -206,25 +215,32 @@ Git downloads. A missing pin or checkout produces a diagnostic. The flag
 only affects package resolution. Review a project's dependencies before
 building or running its code.
 
-## Include rules and target selection
+## Resolving paths and selecting a target
 
 `@math/double.jhp` starts at the directory named by `math`. A library can
 have its own `jihoop.jihoop` for dependencies. Aliases in its source
 refer to that library's manifest. Cycles between packages are errors.
 A plain directory of source files needs no manifest.
 
-Relative includes still start beside the including file. An include
-such as `@math/double.jhp` tries `double.ARCH.jhp` first, following the
-[usual target rule](targets.md#source-selection-and-validation).
-Aliases only select files. All declarations still share one namespace,
-so two different libraries defining the same global name conflict.
+To resolve `@name/file.jhp` the compiler first checks the importing
+package's declared dependencies, then looks for `lib/name/file.jhp`
+in the installation. This lets a project pin a different `libmath`.
+Installed files resolve their own imports independently of the application's
+aliases. `std` is reserved. Relative paths start beside the source file
+containing the directive.
+
+Both `import` and `include` try `double.ARCH.jhp` first for
+`@math/double.jhp`, following the [target rule](targets.md#source-selection-and-validation).
+The `math` in the path selects a directory. The `as arithmetic` in the
+example names a module in the current scope. Other modules can choose
+different aliases.
 
 ## WASI compiler
 
 A Linux compiler can fetch dependencies for any target. The WASI
 compiler runs offline. Prepare the cache with `jihoop fetch` on Linux
 and preopen a directory containing the project, its lock and cache,
-and `lib/` for `@std`. The preopen bounds the search for a project.
+and `lib/` for the installed libraries. The preopen bounds the search for a project.
 With the [Node runner](targets.md#webassembly), from the checkout root,
 
 ```sh

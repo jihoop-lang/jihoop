@@ -2,13 +2,13 @@
 
 jihoop 소스 파일의 확장자는 `.jhp`입니다. 이 페이지의 프로그램을 하나씩
 `demo.jhp`로 저장하고 `jihoop run demo.jhp`를 실행해 보세요.
-첫 프로그램의 출력은 `42`입니다. [표준 라이브러리](packages.md#표준-라이브러리)는
+첫 프로그램의 출력은 `42`입니다. [표준 라이브러리](packages.md#설치된-라이브러리)는
 컴파일러와 함께 설치됩니다.
 
 ## 첫 프로그램
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 fn square(x: i64) -> i64 { x * x }
 
@@ -19,14 +19,16 @@ fn main() {
 }
 ```
 
-`include "@std/io.jhp"`는 설치된 입출력 라이브러리를 읽습니다.
-`@math/double.jhp`처럼 별칭으로 [패키지 의존성](packages.md)을 지정할 수도
-있습니다. 상대 경로의 기준은 `include`가 들어 있는 파일의 디렉터리입니다.
-리눅스에서는 절대 경로도 쓸 수 있습니다. [타깃](targets.md)에 따라 같은
-디렉터리의 다른 파일을 고르기도 합니다. 컴파일러는 가능한 경우 파일의
-식별 정보를 이용해 같은 소스를 한 번만 읽고 순환 참조를 보고합니다.
-가져온 선언은 모두 한 이름 공간에 들어갑니다. 토큰에는 원래 파일 이름과
-줄 번호, 바이트 단위의 열 번호가 남습니다.
+첫 줄은 공개된 함수 두 개를 현재 모듈로 가져옵니다. `import "@std/io.jhp" as io`로
+가져오면 `io.print_int`와 `io.println`으로 호출합니다. 모듈마다 이름 공간이
+있습니다. 선언을 공개하려면 `pub`을, 가져온 이름을 다시 공개하려면
+`pub import`를 씁니다. [모듈과 공개 범위](modules.md)에서 예제를 살펴보세요.
+
+`@math` 같은 [패키지 별칭](packages.md)은 디렉터리를 지정합니다. 상대 경로는
+그 경로가 적힌 파일의 디렉터리를 기준으로 합니다. 리눅스에서는 절대 경로도
+쓸 수 있습니다. [타깃](targets.md)에 따라 같은 디렉터리의 다른 파일을
+고르기도 합니다. 컴파일러는 같은 소스를 한 번만 읽고 순환 참조를 보고합니다.
+토큰에는 원래 파일 이름과 줄 번호, 바이트 단위의 열 번호가 남습니다.
 
 `main`의 매개변수는 생략하거나 `argc: i64` 또는 `argc: i64, argv: **u8`로
 지정할 수 있습니다. 인자 개수에는 프로그램 이름도 포함됩니다. 반환한
@@ -54,7 +56,7 @@ fn main() {
   `else`를 생략하면 식의 값이 없습니다. `while`은 `break`와 `continue`를 지원합니다.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 fn sum(n: i64) -> i64 {
     var total = 0
@@ -115,7 +117,7 @@ call, indexing, field access
 ## 레코드와 메모리
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 struct Point { x: i64, y: i64 }
 
@@ -141,11 +143,11 @@ fn main() {
 다루세요. 문자열 안에는 UTF-8을 쓸 수 있습니다. 이스케이프에는
 `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\xNN`이 있습니다.
 백틱으로 감싼 원시 문자열은 줄바꿈과 역슬래시를 그대로 보존하며 다음 백틱에서 끝납니다.
-[io.jhp](../../lib/io.jhp)의 함수들은 첫 0 바이트에서 멈춥니다.
+[io.jhp](../../lib/std/io.jhp)의 함수들은 첫 0 바이트에서 멈춥니다.
 
 **포인터는 검사하지 않습니다.** 대상의 수명, 정렬, 범위를 지키고 쓰기
 가능한 공간에만 기록해야 합니다. 지역 변수의 주소는 함수가 반환하면
-무효가 됩니다. 컴파일러는 더 오래 쓸 데이터를 위해 [arena.jhp](../../lib/arena.jhp)를
+무효가 됩니다. 컴파일러는 더 오래 쓸 데이터를 위해 [arena.jhp](../../lib/std/arena.jhp)를
 사용합니다. `arena()`로 아레나를 만들고 `alloc(a, n)`으로 0으로 초기화한
 메모리를 확보하며 `release(a)`로 모든 매핑을 해제합니다.
 
@@ -193,7 +195,7 @@ fn twice(n: i64) -> i64 {
 다시 값을 쓴 뒤에 읽어야 합니다. `comptime`과 wasm32에서는 인라인
 어셈블리를 쓸 수 없습니다.
 
-`include "@std/libjihoop.jhp"`로 모든 타깃에서 입출력과 메모리 할당을
+`import "@std/prelude.jhp" *`로 모든 타깃에서 입출력과 메모리 할당을
 사용할 수 있습니다. [리눅스 함수](../../lib/libjihoop/linux.jhp)는
 [타깃별 어셈블리 코드](../../lib/libjihoop/crt.jhp)를 호출합니다. 기존의
 `syscall(number, ...)`도 이 코드를 거칩니다. 번호 뒤에 정수나 포인터 인자를
@@ -202,7 +204,7 @@ fn twice(n: i64) -> i64 {
 ## 합 타입과 패턴
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 type Token = End | Number(i64) | Pair(i64, i64)
 
@@ -227,13 +229,13 @@ fn main() {
 `match`는 대상을 한 번만 평가합니다. 컴파일러는 생성자 이름과 인자 수,
 바인딩 중복, 결과 타입, 빠진 경우를 검사합니다. `_` 패턴은 나머지 생성자를
 처리합니다. 페이로드를 사용하지 않을 때도 `_`로 받을 수 있습니다.
-중첩된 합 타입은 `match`를 한 번 더 사용합니다. 생성자는 전역 이름 공간을
-공유하므로 서로 다른 타입에도 구별되는 이름을 붙이세요.
+중첩된 합 타입은 `match`를 한 번 더 사용합니다. 생성자는 정의한 모듈 안에서 이름을
+공유합니다. Option 모듈을 `opt`로 가져왔다면 패턴에 `opt.Some(n)`을 쓸 수 있습니다.
 
 ## 컴파일 타임 실행
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 const SIX = 2 * 3
 
@@ -255,7 +257,7 @@ fn main(argc: i64) {
 다음 계산은 레코드를 값으로 돌려줍니다.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print_int, println }
 
 struct Pair(A, B) { first: A, second: B }
 
@@ -281,8 +283,8 @@ fn main() {
 ## 타입과 함수를 인자로 전달하기
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/option.jhp"
+import "@std/io.jhp" { print_int, println }
+import "@std/option.jhp" { Option, Some, map, value_or }
 
 fn double(n: i64) -> i64 { n * 2 }
 
@@ -313,7 +315,7 @@ fn main() {
 본문의 타입을 한 번 검사합니다.
 
 마지막 매개변수로 이름 있는 함수를 받을 수 있습니다.
-[map](../../lib/option.jhp)의 `comptime f: fn(T) -> U`는 원소 타입을
+[map](../../lib/std/option.jhp)의 `comptime f: fn(T) -> U`는 원소 타입을
 바꿀 수 있습니다. 시그니처가 맞는 함수를 넘기면 컴파일러가 모든 타입
 인자와 함수의 정체성에 따라 특수화한 뒤 직접 호출을 생성합니다.
 콜백은 런타임 환경을 담지 않습니다. [콜백 테스트](../../tests/callback.jhp)에는
@@ -321,14 +323,14 @@ fn main() {
 
 ## 값 또는 오류 반환하기
 
-[Result](../../lib/result.jhp)는 `type Result(T, E) = Ok(T) | Err(E)`를
+[Result](../../lib/std/result.jhp)는 `type Result(T, E) = Ok(T) | Err(E)`를
 정의합니다. 변수, 인자, 함수 결과의 타입 표기로 두 타입을 지정할 수 있습니다.
 `Ok(42)`만 쓰면 오류 타입이 정해지지 않습니다. 이때는 `Result(i64, u8).Ok(42)`처럼
 생성자 앞에 타입을 명시하세요.
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/result.jhp"
+import "@std/io.jhp" { println }
+import "@std/result.jhp" { Ok, Result, map_ok, result_or }
 
 fn even(n: i64) -> bool { n % 2 == 0 }
 

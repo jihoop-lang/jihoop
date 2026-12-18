@@ -129,8 +129,10 @@ def matrix(tmp, opts):
             invoke(*runner(host), work / "stage1", "build", "compiler/main.jhp", "-o", second)
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
+        if host == "wasm32":
+            invoke(tool("NODE", "node"), "--no-warnings", "tests/module_identity.mjs", command[-1])
         invoke(*command, "check", "--lib", "--offline", "examples/packages/arithmetic/double.jhp")
-        invoke(*command, "check", "--lib", "--offline", "lib/libjihoop.jhp")
+        invoke(*command, "check", "--lib", "--offline", "lib/std/prelude.jhp")
         invoke(*command, "check", "--lib", "--offline", "lib/libjihoop/crt.jhp")
         for target, expected in starts.items():
             invoke(*command, "check", "--target", target, "--lib", "--offline", "lib/libjihoop/linux.jhp")
@@ -140,7 +142,7 @@ def matrix(tmp, opts):
             assert verify(target, dest) == expected, (host, target)
         # Exercise specialization and compile-time record access on each
         # host as well as running the cross-compiled results on each target.
-        for source in ("multi", "record_eval", "pipe_types", "constructor_hints"):
+        for source in ("modules", "multi", "record_eval", "pipe_types", "constructor_hints"):
             dest = tmp / source
             invoke(*command, "build", *opts, f"tests/{source}.jhp", "-o", dest,
                    env={"PATH": "", "JIHOOP_LIB": "lib"})
@@ -172,14 +174,14 @@ def matrix(tmp, opts):
             ("algebra/image", "firstiso"), ("algebra/modtwo", "modtwo"), ("category/yoneda", "yoneda"),
             ("category/kleisli", "monad"), ("data/rose", "rose"), ("inductive", "inductive"),
         ):
-            invoke(*command, "check", f"lib/math/{library}.jhp")
+            invoke(*command, "check", f"lib/libmath/{library}.jhp")
             sample = tmp / program
             invoke(*command, "build", *opts, f"tests/{program}.jhp", "-o", sample)
             invoke(*runner(host), sample, status=42)
         # Exercise the algebra, classical truncation, structure sheaf
         # and all-degree self-intersection proof with each host.
         for library in ("derived/core", "derived/affine", "derived/spec", "derived"):
-            invoke(*command, "check", "--offline", f"lib/math/{library}.jhp")
+            invoke(*command, "check", "--offline", f"lib/libmath/{library}.jhp")
         invoke(*command, "check", "--offline", "tests/math.jhp")
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"

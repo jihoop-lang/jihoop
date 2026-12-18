@@ -7,7 +7,7 @@ and follow along in a terminal.
 
 Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
 or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
-Examples that import `@std` use the installed library. Commands beginning
+Examples use the installed libraries `@std`, `@libmath` and `@libjihoop`. Commands beginning
 with `./dev` or `out/jihoop` assume a source checkout.
 
 ## First steps
@@ -15,6 +15,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
 - [Your first program and proof](start.md) checks a traffic light from every starting color.
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.
+- [Modules and visibility](modules.md) explains imports, aliases, public
+  interfaces and private implementation files.
 - [Projects and packages](packages.md) explains `jihoop.jihoop`, local and
   Git dependencies, `@std`, the lock file and offline builds.
 
@@ -39,7 +41,7 @@ with `./dev` or `out/jihoop` assume a source checkout.
 
 ## Mathematics
 
-- [Mathematics library](math.md) groups the modules under `@std/math/`
+- [Mathematics library](math.md) groups the modules under `@libmath/`
   by subject and shows how to check proofs that use them.
 - [Transfinite cardinals](cardinal.md) numbers pairs of naturals, constructs a
   missing sequence, and compares aleph and beth numbers through iterated limits.
@@ -61,7 +63,7 @@ with `./dev` or `out/jihoop` assume a source checkout.
 
 ## Compiler and tools
 
-- [Standard library reference](api.md) lists module imports, declarations and their source locations.
+- [Library reference](api.md) lists module imports, declarations and their source locations.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
@@ -77,6 +79,7 @@ with `./dev` or `out/jihoop` assume a source checkout.
 | Source | What to look for |
 | --- | --- |
 | [hello.jhp](../examples/hello.jhp) | Command-line arguments and byte strings |
+| [modules](../examples/modules/main.jhp) | Two functions named `bytes` with different scales |
 | [packages](../examples/packages/jihoop.jihoop) | An application using a local library and `@std` |
 | [tree.jhp](../examples/tree.jhp) | Recursive sum types with explicit stack storage |
 | [choice.jhp](../examples/choice.jhp) | One function evaluated at two stages |

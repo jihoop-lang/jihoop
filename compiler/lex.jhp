@@ -8,12 +8,14 @@ const TK_PUNCT: i64 = 5
 
 struct Source {
     path: *u8
+    key: *u8
     data: *u8
     len: i64
     pos: i64
     line: i64
     start: i64
     next: *Source
+    scope: *Module
     active: bool
     builtin: bool
     device: i64
@@ -31,6 +33,8 @@ struct Token {
     number: i64
     next: *Token
     close: *Token
+    // A qualified reference denotes the same declaration through every alias.
+    resolved: *Global
 }
 
 struct Input {
@@ -38,8 +42,9 @@ struct Input {
     mem: *Arena
     project: *Project
     sources: *Source
-    head: *Token
-    tail: *Token
+    root: *Module
+    modules: *Module
+    last: *Module
 }
 
 fn error_prefix(t: *Token) {
@@ -140,6 +145,9 @@ fn report(t: *Token, message: *u8, detail: *u8) {
 fn error(t: *Token, message: *u8) { report(t, message, "") }
 
 fn spelled(t: *Token, word: *u8) -> bool {
+    // A member such as m.refl is a resolved declaration, even when its
+    // spelling would denote a contextual keyword without the qualifier.
+    if t.resolved != null { return false }
     if t.kind != TK_NAME && t.kind != TK_PUNCT { return false }
     if t.text[0] != word[0] { return false }
     if word[1] == 0 { return t.size == 1 }
@@ -386,96 +394,4 @@ fn lex(a: *Arena, s: *Source) -> *Token {
         t.text = substring(a, s.data + start, t.size)
     }
     return t
-}
-
-fn include_path(src: *Input, owner: **Package, path: *u8, name: *Token) -> *u8 {
-    if name.kind != TK_STR || name.size == 0 || length(name.text) != name.size {
-        error(name, "expected a nonempty include path")
-    }
-    if name.text[0] == '@' { return package_include(src.project, owner, name) }
-    let dir = dir_name(src.mem, path)
-    if *owner != null && (*owner).checkout != null {
-        let file = path_below(src.mem, (*owner).checkout, dir, name.text)
-        if file == null { error(name, "include must stay inside its Git checkout") }
-        return file
-    }
-    return file_at(src.mem, dir, name.text)
-}
-
-// Look for a per-target implementation beside the portable include.
-// The root path is always exact. Only a missing sibling permits fallback.
-fn select_include(src: *Input, path: *u8) -> *u8 {
-    var dot = length(path)
-    while dot > 0 && path[dot] != '.' { dot -= 1 }
-    let ext = path + dot
-    // Dependencies pinned to 0.3.0 still need their own platform.ARCH.jp.
-    if !equal(ext, ".jhp") && !equal(ext, ".jp") { return path }
-    let prefix = substring(src.mem, path, dot + 1)
-    let variant = join(src.mem, prefix, join(src.mem, arch_name(src.target), ext))
-    let fd = os_open(variant)
-    if fd == -2 { return path }
-    if fd < 0 { fatal("cannot inspect target include") }
-    os_close(fd)
-    return variant
-}
-
-fn load(src: *Input, owner: *Package, path: *u8, site: *Token, depth: i64) {
-    if depth > 48 { fatal("too many levels of source inclusion") }
-    // A dependency may be reached by a package alias and a relative path.
-    // Some in-memory WASI hosts report zero for every inode.
-    let stat = alloc(src.mem, 144) as *i64
-    let status = os_stat(path, stat, 0)
-    if site != null && site.text[0] == '@' && (status != 0 || (stat[3] & 0xf000) != REGULAR_FILE) {
-        if starts_with(site.text, "@std/") {
-            if HOST_TARGET == WASM32 { report(site, "preopen lib/ to use ", site.text) }
-            report(site, "standard library file unavailable. Install from https://jihoop-lang.github.io/jihoop/#install or set JIHOOP_LIB to use ", site.text)
-        }
-        report(site, "cannot open package file ", site.text)
-    }
-    let known = status == 0 && stat[1] != 0
-    var prior = src.sources
-    while prior != null {
-        if equal(path, prior.path) || (known && prior.device == stat[0] && prior.inode == stat[1]) {
-            if prior.active { fatal("cyclic source inclusion") }
-            return
-        }
-        prior = prior.next
-    }
-    let s = read_source(src.mem, path)
-    if known {
-        s.device = stat[0]
-        s.inode = stat[1]
-    }
-    s.next = src.sources
-    src.sources = s
-    s.active = true
-    var braces = 0
-    while true {
-        let t = lex(src.mem, s)
-        if t.kind == TK_EOF && depth != 0 { break }
-        if braces == 0 && spelled(t, "include") {
-            let name = lex(src.mem, s)
-            var child = owner
-            let file = include_path(src, &child, path, name)
-            load(src, child, select_include(src, file), name, depth + 1)
-            continue
-        }
-        if t.kind == TK_PUNCT {
-            if t.text[0] == '{' { braces += 1 }
-            if t.text[0] == '}' { braces -= 1 }
-        }
-        if src.tail == null { src.head = t } else { src.tail.next = t }
-        src.tail = t
-        if t.kind == TK_EOF { break }
-    }
-    s.active = false
-}
-
-fn input(a: *Arena, path: *u8, target: i64, project: *Project) -> *Input {
-    let src = alloc(a, size_of(Input)) as *Input
-    src.mem = a
-    src.target = target
-    src.project = project
-    load(src, project.root, path, null, 0)
-    return src
 }

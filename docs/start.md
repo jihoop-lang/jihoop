@@ -14,7 +14,7 @@ What comes after red? Run this program, then change `tick(Red)` to
 `tick(Amber)` on the last line.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { println }
 
 type Light = Red | Green | Amber
 
@@ -86,7 +86,7 @@ For a small finite domain, `decide` can check all the cases. This time
 the program and the theorem use the very same `tick`.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print, println }
 
 type Light = Red | Green | Amber
 

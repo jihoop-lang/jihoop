@@ -6,8 +6,8 @@
 
 ```sh
 ./dev
-out/jihoop check lib/math/category/monad.jhp
-out/jihoop check lib/math/category/kleisli.jhp
+out/jihoop check lib/libmath/category/monad.jhp
+out/jihoop check lib/libmath/category/kleisli.jhp
 out/jihoop run examples/monad.jhp
 out/jihoop run examples/monad.jhp -- on
 ```
@@ -33,7 +33,7 @@ on   off     off   even
 ## 단위와 곱
 
 [작은 범주](yoneda.md#화살표와-제한) `C`에서
-[Monad(C)](../../lib/math/category/monad.jhp)는 자기 함자 `T : C → C`, 두
+[Monad(C)](../../lib/libmath/category/monad.jhp)는 자기 함자 `T : C → C`, 두
 자연변환과 세 가지 법칙을 한데 묶습니다. 단위 `η : Id ⇒ T`는 값을 `T` 한 겹으로
 감쌉니다. 곱 `μ : T ∘ T ⇒ T`는 두 겹을 한 겹으로 합칩니다. `x`에서의 성분은 각각
 `eta(C, M, x)`와 `mu(C, M, x)`입니다.
@@ -47,7 +47,7 @@ T(f)\circ\mu_x &= \mu_y\circ T(T(f)).
 \end{aligned}
 $$
 
-[Transformation](../../lib/math/category/functor.jhp)은 성분들의 모임과 자연성
+[Transformation](../../lib/libmath/category/functor.jhp)은 성분들의 모임과 자연성
 증명을 쌍으로 묶습니다. 첫 번째 식은 단위의 가환 사각형을 나타냅니다.
 `unitSquare`는 `x`에서 `T(y)`로 가는 두 합성이 같음을 보입니다.
 
@@ -60,7 +60,8 @@ x --f--> y --η(y)--> T(y)
 `compose(C, x, y, z, f, g)`는 `g ∘ f`를 뜻합니다.
 
 ```jihoop check
-include "@std/math/category/monad.jhp"
+import "@libmath/category/category.jhp" { Category, Hom, compose }
+import "@libmath/category/monad.jhp" { Monad, eta, monadMap, monadObj, monadUnit }
 
 theorem unitSquare[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, y))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -83,7 +84,8 @@ theorem unitSquare[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x
 법칙으로 증명합니다. 결합 법칙의 양변은 처음부터 같은 합성입니다.
 
 ```jihoop check
-include "@std/math/category/monad.jhp"
+import "@libmath/category/category.jhp" { Category, Hom, catId }
+import "@libmath/category/monad.jhp" { eta, identityMonad }
 
 theorem trivialUnit[O: Type](C: Category(O), x: O)
     -> Path(Hom(C, x, x), eta(C, identityMonad(C), x), catId(C, x)) { refl }
@@ -91,7 +93,7 @@ theorem trivialUnit[O: Type](C: Category(O), x: O)
 
 ## 곱에서 bind로
 
-계산 `f : x → T y`의 [클라이슬리 확장](../../lib/math/category/kleisli.jhp)
+계산 `f : x → T y`의 [클라이슬리 확장](../../lib/libmath/category/kleisli.jhp)
 `bind(C, M, x, y, f)`는 사상 `f* = μᵧ ∘ T(f) : T x → T y`입니다. `f`에 함자를
 적용하면 한 겹이 더 생기고 곱으로 두 겹을 합칩니다.
 
@@ -112,7 +114,9 @@ theorem trivialUnit[O: Type](C: Category(O), x: O)
 넣어도 결과가 같음을 보입니다.
 
 ```jihoop check
-include "@std/math/category/kleisli.jhp"
+import "@libmath/category/category.jhp" { Category, Hom, compose }
+import "@libmath/category/kleisli.jhp" { kleisli, unitBind }
+import "@libmath/category/monad.jhp" { Monad, eta, monadObj }
 
 theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, monadObj(C, M, y)))
     -> Path(Hom(C, x, monadObj(C, M, y)),
@@ -124,7 +128,7 @@ theorem start[O: Type](C: Category(O), M: Monad(C), x: O, y: O, f: Hom(C, x, mon
 ## 임의의 모노이드로 만드는 Writer
 
 곱 `·`와 항등원 `e`가 있는 로그의 [모노이드](algebra.md) `W`와 값의 집합 `A`를
-택합니다. [Writer](../../lib/math/category/writer.jhp)는 자연수를 인덱스로 하는
+택합니다. [Writer](../../lib/libmath/category/writer.jhp)는 자연수를 인덱스로 하는
 작은 범주를 사용합니다. 대상은 집합 `A`, `W × A`, `W × (W × A)` 등이고 사상은 이들
 사이의 모든 함수입니다. 다음 인덱스로 가면 로그가 하나 늘어납니다. 이 타입족은
 `T`에 대해 닫혀 있으며 모든 집합을 담는 작은 타입이 필요하지 않습니다.
@@ -149,9 +153,14 @@ $$
 단계가 성공하더라도 합친 로그는 거짓입니다.
 
 ```jihoop check
-include "@std/math/category/kleisli.jhp"
-include "@std/math/category/writer.jhp"
-include "@std/math/algebra/f2.jhp"
+import "@libmath/algebra/f2.jhp" { f2Mul }
+import "@libmath/category/category.jhp" { Category }
+import "@libmath/category/kleisli.jhp" { bind }
+import "@libmath/category/monad.jhp" { Monad }
+import "@libmath/category/writer.jhp" { writerCategory, writerMonad }
+import "@libmath/data/nat.jhp" { Nat, zero }
+import "@libmath/foundations/product.jhp" { Prod }
+import "@libmath/foundations/sets.jhp" { boolSet }
 
 def C : Category(Nat) { writerCategory[Bool, Bool](f2Mul, boolSet) }
 def M : Monad(C) { writerMonad[Bool, Bool](f2Mul, boolSet) }

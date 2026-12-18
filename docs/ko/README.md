@@ -16,14 +16,15 @@ jihoop doc start
 jihoop search 요네다
 ```
 
-`unset JIHOOP_DOCS`로 기본 영문 문서로 돌아갑니다. `@std`를 가져오는
-예제는 설치한 표준 라이브러리를 사용합니다. `./dev`나 `out/jihoop`으로
+`unset JIHOOP_DOCS`로 기본 영문 문서로 돌아갑니다. 예제는 설치한
+`@std`, `@libmath`, `@libjihoop` 라이브러리를 사용합니다. `./dev`나 `out/jihoop`으로
 시작하는 명령은 저장소를 내려받은 디렉터리에서 실행하세요.
 
 ## 첫걸음
 
 - [첫 프로그램과 증명](start.md)에서 신호등이 어느 색에서 출발하든 규칙을 지키는지 검사합니다.
 - [언어 가이드](language.md)에서 문법, 값, 포인터, 패턴, 컴파일 타임 실행과 특수화를 익힙니다.
+- [모듈과 공개 범위](modules.md)에서 가져오기, 별칭, 공개할 이름과 내부 구현 파일을 다룹니다.
 - [프로젝트와 패키지](packages.md)에서 `jihoop.jihoop`, 로컬 및 Git 의존성,
   `@std`, 잠금 파일과 오프라인 빌드를 다룹니다.
 
@@ -47,7 +48,7 @@ jihoop search 요네다
 
 ## 수학
 
-- [수학 라이브러리](math.md)에서 `@std/math/`의 모듈을 주제별로 찾고 증명을 검사합니다.
+- [수학 라이브러리](math.md)에서 `@libmath/`의 모듈을 주제별로 찾고 증명을 검사합니다.
 - [초한기수](cardinal.md)에서는 자연수 순서쌍에 번호를 매기고 목록에서 빠지는
   수열을 만든 뒤 알레프와 베트 계열을 반복 극한까지 비교합니다.
 - [군, 환, 체](algebra.md)에서는 군의 유니밸런스, 원과 토러스와 구의 기본군,
@@ -65,7 +66,7 @@ jihoop search 요네다
 
 ## 컴파일러와 도구
 
-- [표준 라이브러리 레퍼런스](api.md)에서 모듈의 의존성, 선언과 소스 위치를 찾습니다.
+- [라이브러리 레퍼런스](api.md)에서 모듈의 의존성, 선언과 소스 위치를 찾습니다.
 - [컴파일러와 명령줄](compiler.md)에서는 드라이버, 중간 명령어와 tinyasm 백엔드를 설명합니다.
 - [타깃과 교차 컴파일](targets.md)에서는 리눅스와 WASI, 호스트 간 테스트를 다룹니다.
 - [최적화](optimization.md)에서는 공통 최적화, 타깃별 코드 생성과 코드 크기를 살펴봅니다.
@@ -79,6 +80,7 @@ jihoop search 요네다
 | 소스 | 살펴볼 내용 |
 | --- | --- |
 | [hello.jhp](../../examples/hello.jhp) | 명령줄 인자와 바이트 문자열 |
+| [modules](../../examples/modules/main.jhp) | 단위가 다른 두 모듈의 `bytes` 함수 함께 쓰기 |
 | [packages](../../examples/packages/jihoop.jihoop) | 로컬 라이브러리와 `@std`를 사용하는 앱 |
 | [tree.jhp](../../examples/tree.jhp) | 스택에 직접 저장하는 재귀 합 타입 |
 | [choice.jhp](../../examples/choice.jhp) | 컴파일 타임과 런타임에 같은 함수 실행 |

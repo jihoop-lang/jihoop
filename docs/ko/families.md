@@ -1,7 +1,7 @@
 # 상호 귀납과 인덱스가 있는 고차 귀납 타입
 
 타입족은 인덱스마다 서로 다른 타입을 줄 수 있습니다. 상호 귀납 블록에서는 여러
-타입족이 서로를 참조할 수 있습니다. [grove.jhp](../../lib/math/data/grove.jhp)는
+타입족이 서로를 참조할 수 있습니다. [grove.jhp](../../lib/libmath/data/grove.jhp)는
 두 기능을 함께 씁니다. 나무는 숲을 담고 숲은 나무를 담을 수 있으며 둘 다 노드 수를
 추적합니다.
 
@@ -9,7 +9,7 @@
 
 ```sh
 ./dev
-out/jihoop check lib/math/families.jhp
+out/jihoop check lib/libmath/families.jhp
 out/jihoop run examples/grove.jhp
 out/jihoop run examples/sheets.jhp
 ```
@@ -24,7 +24,7 @@ out/jihoop run examples/sheets.jhp
 ## 매개변수와 인덱스
 
 ```jihoop check
-include "@std/math/data/nat.jhp"
+import "@libmath/data/nat.jhp" { Nat, suc, zero }
 
 hit Vec(A: Type) : Nat -> Type {
     nil: Vec(A, zero)
@@ -57,7 +57,7 @@ theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
 단일 타입족에서 대상과 인덱스가 모두 서로 다른 변수이면 검사기가 기대 타입에서
 의존적인 동기를 추론할 수 있습니다. 인덱스를 일반화할 때는 매개변수와 다른 지역
 가설의 타입이 보존되어야 합니다. 더 복잡한 경우에는 `return`을 쓰세요.
-[벡터 라이브러리](../../lib/math/data/vector.jhp)에 두 가지 형식이 모두 있으며
+[벡터 라이브러리](../../lib/libmath/data/vector.jhp)에 두 가지 형식이 모두 있으며
 인자의 길이가 꼭 `suc(n)`이어야 하는 `vecHead` 연산도 있습니다.
 
 ## 동시 귀납법
@@ -104,12 +104,13 @@ theorem copyEdge : Path(Path(Left, start, toLeft(end)), path i => copy(leftEdge(
 
 ## 두 기능 결합하기
 
-[나무와 숲의 타입족](../../lib/math/data/grove.jhp)에는 루트에서의 루프와 크기가
+[나무와 숲의 타입족](../../lib/libmath/data/grove.jhp)에는 루트에서의 루프와 크기가
 같은 이웃 나무를 맞바꾸는 경로가 있습니다. 아래 매칭의 결과는 원래 크기의
 나무입니다. 자식들에 대한 재귀 가설은 더 작은 크기의 숲입니다.
 
 ```jihoop check
-include "@std/math/data/grove.jhp"
+import "@libmath/data/grove.jhp" { Forest, Tree, bare, grow, node, swapTrees, twist }
+import "@libmath/data/nat.jhp" { Nat }
 
 def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
     match t return { Tree(k, _) => Tree(Bool, k), Forest(k, _) => Forest(Bool, k) } {
@@ -128,13 +129,15 @@ def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
 
 ## 경로를 따라 인덱스 옮기기
 
-[이중 덮개](../../lib/math/topology/sheets.jhp)는 `Sheet : Circle -> Type`을
+[이중 덮개](../../lib/libmath/topology/sheets.jhp)는 `Sheet : Circle -> Type`을
 선언합니다. 두 점 `red`와 `blue`는 `base` 위에 있습니다. 경로 `rise`의 타입은
 `PathP(path i => Sheet(loop(i)), red, blue)`입니다. 다른 경로 `fall`도 `loop` 위에
 있으며 양 끝점이 뒤바뀌어 있습니다.
 
 ```jihoop check
-include "@std/math/topology/sheets.jhp"
+import "@libmath/foundations/cubical.jhp" { sym }
+import "@libmath/topology/circle.jhp" { base, loop }
+import "@libmath/topology/sheets.jhp" { Sheet, blue, dye, red, undyeDye }
 
 def lap(z: Sheet(base)) -> Sheet(base) {
     transport(path i => Sheet(loop(i)), z)
@@ -150,10 +153,10 @@ theorem lifted : Path(Sheet(base), lap(red), blue) { sym(undyeDye(lap(red))) }
 `sheetEquiv(x) : Equiv(Sheet(x), Color(x))`를 증명합니다.
 
 다른 예는
-[인덱스가 있는 동일성 타입](../../lib/math/foundations/identity.jhp)입니다. 생성자
+[인덱스가 있는 동일성 타입](../../lib/libmath/foundations/identity.jhp)입니다. 생성자
 `same(A, x)`는 인덱스 `x`에 있습니다. 귀납법으로 `Id(A, x, y)`가 `Path(A, x, y)`와
 동치임을 증명합니다.
-[루프에 적용한 예제](../../lib/math/topology/idloops.jhp)에서는
+[루프에 적용한 예제](../../lib/libmath/topology/idloops.jhp)에서는
 `Id(Circle, base, base)`를 정수와 동일시합니다. `pathToId(loop)`와
 `same(Circle, base)`가 같다면 한 바퀴와 0바퀴가 같아집니다. `idDistinct` 정리는
 그런 등식에서 임의의 작은 타입의 원소를 이끌어 냅니다.

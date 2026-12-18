@@ -21,40 +21,40 @@ A-가군이어도 됩니다. 첫 행의 π₁ ≅ M과 둘째 행의 πₙ ≅ A
 `out/jihoop check --offline FILE.jhp`로 검사합니다.
 
 ```sh
-out/jihoop check --offline lib/math/derived/core.jhp
-out/jihoop check --offline lib/math/derived/spec.jhp
+out/jihoop check --offline lib/libmath/derived/core.jhp
+out/jihoop check --offline lib/libmath/derived/spec.jhp
 out/jihoop run --offline examples/shift.jhp
 out/jihoop run --offline examples/derived.jhp
 ```
 
 ## 불러올 모듈 선택하기
 
-표에 있는 파일 이름 앞에 `@std/math/derived/`를 붙이세요.
-[core.jhp](../../lib/math/derived/core.jhp)는 표현의 대수적 구조, 호모토피 가군,
+표에 있는 파일 이름 앞에 `@libmath/derived/`를 붙이세요.
+[core.jhp](../../lib/libmath/derived/core.jhp)는 표현의 대수적 구조, 호모토피 가군,
 약한 동치와 분해를 이용한 텐서곱을 모아 둔 파일입니다. 기존의
-`@std/math/derived.jhp`에는 자기교차 증명 전체와 일반적인 성분환, 고전적 아핀
+`@libmath/derived.jhp`에는 자기교차 증명 전체와 일반적인 성분환, 고전적 아핀
 구성이 들어 있습니다.
 
 | 파일 | 용도 |
 | --- | --- |
-| [maps.jhp](../../lib/math/derived/maps.jhp) | 아핀 표현을 만들고 엄밀한 사상 합성하기 |
-| [reflection.jhp](../../lib/math/derived/reflection.jhp) | π₀를 계산하고 이산환으로 가는 사상 만들기 |
-| [pilinear.jhp](../../lib/math/derived/pilinear.jhp) | `piModule`, `mapPiLinear`와 호모토피 함자 사용하기 |
-| [comparison.jhp](../../lib/math/derived/comparison.jhp) | 약한 동치 증명과 셋 중 둘 성질 적용하기 |
-| [resolvedpi.jhp](../../lib/math/derived/resolvedpi.jhp) | 분해 모형에서 통상적인 텐서곱 복원하기 |
-| [classicaliso.jhp](../../lib/math/derived/classicaliso.jhp) | 고전적 절단을 주어진 아핀 스킴과 동일시하기 |
-| [affine.jhp](../../lib/math/derived/affine.jhp) | 고전적 절단 함자로 스킴의 사상 얻기 |
-| [principal.jhp](../../lib/math/derived/principal.jhp) | 꼭짓점을 가역으로 만들고 그 결과의 π₀ 계산하기 |
-| [spec.jhp](../../lib/math/derived/spec.jhp) | Spec(π₀) 위의 구조층 구성하기 |
-| [shiftaction.jhp](../../lib/math/derived/shiftaction.jhp) | A ⊕ M[1]의 π₁ 위에 작용하는 π₀ 계산하기 |
-| [shiftlinear.jhp](../../lib/math/derived/shiftlinear.jhp) | π₁을 원래 가군 M과 동일시하기 |
-| [shiftspec.jhp](../../lib/math/derived/shiftspec.jhp) | Spec(A) 위에 A ⊕ M[1] 구현하기 |
-| [barlinear.jhp](../../lib/math/derived/barlinear.jhp) | 자기교차의 πₙ을 A-가군으로서 A와 동일시하기 |
+| [maps.jhp](../../lib/libmath/derived/maps.jhp) | 아핀 표현을 만들고 엄밀한 사상 합성하기 |
+| [reflection.jhp](../../lib/libmath/derived/reflection.jhp) | π₀를 계산하고 이산환으로 가는 사상 만들기 |
+| [pilinear.jhp](../../lib/libmath/derived/pilinear.jhp) | `piModule`, `mapPiLinear`와 호모토피 함자 사용하기 |
+| [comparison.jhp](../../lib/libmath/derived/comparison.jhp) | 약한 동치 증명과 셋 중 둘 성질 적용하기 |
+| [resolvedpi.jhp](../../lib/libmath/derived/resolvedpi.jhp) | 분해 모형에서 통상적인 텐서곱 복원하기 |
+| [classicaliso.jhp](../../lib/libmath/derived/classicaliso.jhp) | 고전적 절단을 주어진 아핀 스킴과 동일시하기 |
+| [affine.jhp](../../lib/libmath/derived/affine.jhp) | 고전적 절단 함자로 스킴의 사상 얻기 |
+| [principal.jhp](../../lib/libmath/derived/principal.jhp) | 꼭짓점을 가역으로 만들고 그 결과의 π₀ 계산하기 |
+| [spec.jhp](../../lib/libmath/derived/spec.jhp) | Spec(π₀) 위의 구조층 구성하기 |
+| [shiftaction.jhp](../../lib/libmath/derived/shiftaction.jhp) | A ⊕ M[1]의 π₁ 위에 작용하는 π₀ 계산하기 |
+| [shiftlinear.jhp](../../lib/libmath/derived/shiftlinear.jhp) | π₁을 원래 가군 M과 동일시하기 |
+| [shiftspec.jhp](../../lib/libmath/derived/shiftspec.jhp) | Spec(A) 위에 A ⊕ M[1] 구현하기 |
+| [barlinear.jhp](../../lib/libmath/derived/barlinear.jhp) | 자기교차의 πₙ을 A-가군으로서 A와 동일시하기 |
 
 ## 표현과 호모토피
 
 `AffinePresentation`은 타입족 `X : Nat -> Type`과 X 위의
-[단체환](../../lib/math/derived/simplicial.jhp) `S`의 쌍입니다.
+[단체환](../../lib/libmath/derived/simplicial.jhp) `S`의 쌍입니다.
 `affinePresentationCategory`에서 사상 P → Q는 Q의 함수환에서 P의 함수환으로 가는
 엄밀한 단체환 사상입니다. 통상적인 환 C에는 `discreteAffine(C)`를 씁니다.
 상수환에서 S로 가는 사상은 X₀로 가는 사상으로 결정된다는 것을 `mapsFromConstant`가
@@ -66,7 +66,7 @@ out/jihoop run --offline examples/derived.jhp
 `mapPi`는 실제로 이 몫에 유도되는 사상을 사용합니다. `piFunctor(n)`은 모든
 차수에서 항등사상과 합성을 보존합니다.
 
-[환 π₀](../../lib/math/derived/pizero.jhp)의 바탕 타입은
+[환 π₀](../../lib/libmath/derived/pizero.jhp)의 바탕 타입은
 `SimplicialPi[X](S, zero)`입니다. 곱셈은 꼭짓점의 동치류에서 계산됩니다.
 `piZeroComponents`는 두 면 X₁ ⇉ X₀에 대한 쌍대동등자의 보편 성질을 증명합니다.
 사상 X₀ → C를 갖춘 더 작은 환 C가 이미 `ComponentsRing`을 만족한다면
@@ -74,7 +74,10 @@ out/jihoop run --offline examples/derived.jhp
 필요하지 않습니다.
 
 ```jihoop check
-include "@std/math/derived/core.jhp"
+import "@libmath/derived/core.jhp" {
+    AffinePresentation, Module, Nat, SimplicialPi, SimplicialRing, piCarrier, piModule,
+    piZeroObject, piZeroRing, suc, times, vertexClass, zero
+}
 
 theorem multiplyVertices[X: Nat -> Type](S: SimplicialRing(X), a: X(zero), b: X(zero))
     -> Path(SimplicialPi[X](S, zero),
@@ -88,11 +91,19 @@ def higherModule(P: AffinePresentation, n: Nat)
 ```
 
 S에서 상수환으로 가는 사상은 π₀(S)를 통해 유일하게 분해됩니다.
-[꼭짓점 선택과의 독립성](../../lib/math/derived/discrete.jhp)이 모든 단체 연산자에
+[꼭짓점 선택과의 독립성](../../lib/libmath/derived/discrete.jhp)이 모든 단체 연산자에
 대해 이를 증명합니다. 보편 사상은 `truncationHom`입니다.
 
 ```jihoop check
-include "@std/math/derived/reflection.jhp"
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/algebra/ringhom.jhp" { RingHom }
+import "@libmath/data/nat.jhp" { Nat, zero }
+import "@libmath/derived/discrete.jhp" { mapsToConstant }
+import "@libmath/derived/pi.jhp" { SimplicialPi }
+import "@libmath/derived/pizero.jhp" { piZeroComponents, piZeroRing, vertexHom }
+import "@libmath/derived/simplicial.jhp" {
+    SimplicialHom, SimplicialRing, constantFamily, constantRing
+}
 
 theorem discreteTarget[X: Nat -> Type, B: Type](S: SimplicialRing(X), D: CommRing(B))
     -> Equiv(RingHom(SimplicialPi[X](S, zero), B, piZeroRing[X](S), D),
@@ -102,26 +113,32 @@ theorem discreteTarget[X: Nat -> Type, B: Type](S: SimplicialRing(X), D: CommRin
 }
 ```
 
-[가군 작용](../../lib/math/derived/pimodule.jhp)은 n-순환에 꼭짓점의 상수 n-단체를
+[가군 작용](../../lib/libmath/derived/pimodule.jhp)은 n-순환에 꼭짓점의 상수 n-단체를
 곱합니다. 왜 이 작용이 꼭짓점의 동치류에만 의존하는지 살펴봅시다. b − a가 변 z의
-경계라고 합시다. 순환 x에 대해 [각기둥](../../lib/math/derived/prism.jhp)은 x의
+경계라고 합시다. 순환 x에 대해 [각기둥](../../lib/libmath/derived/prism.jhp)은 x의
 퇴화와 z의 복사본을 곱한 항 n+1개에 번갈아 부호를 붙여 더합니다. 이웃한 면은
 상쇄되고 마지막 면은 (b − a)x입니다. 따라서 ax와 bx가 같은 동치류를 줍니다.
 `piActionZero`는 0차에서 곱셈을 복원합니다. 사상 f에 대해 `mapPiLinear`는
 `mapPiZero`를 따라 스칼라를 제한한 뒤의 선형성을 줍니다. 계수 사상 A → X₀가 있으면
 `piOver`로 A가 X₀ → π₀(S)를 통해 작용하게 할 수 있습니다. `PiModuleIso`는 이
 가군을 통상적인 A-가군과 비교합니다.
-[순방향과 역방향 사상](../../lib/math/algebra/moduleiso.jhp)은 모두 선형입니다.
+[순방향과 역방향 사상](../../lib/libmath/algebra/moduleiso.jhp)은 모두 선형입니다.
 
-[약한 동치](../../lib/math/derived/weak.jhp)는 f가 **모든** 차수에서 유도하는
+[약한 동치](../../lib/libmath/derived/weak.jhp)는 f가 **모든** 차수에서 유도하는
 사상에 역함수가 있을 것을 요구합니다. 라이브러리는 항등, 합성과 양쪽 소거 법칙을
 증명합니다. `DiscreteRing[X](S)`는 양의 차수의 각 호모토피군이 수축 가능하다는
 조건입니다. 약한 동치는 이 조건을 양방향으로 보존합니다.
-[절단 판정 기준](../../lib/math/derived/comparison.jhp)은 이 조건을 S → const
+[절단 판정 기준](../../lib/libmath/derived/comparison.jhp)은 이 조건을 S → const
 π₀(S)가 약한 동치라는 명제와 동일시합니다.
 
 ```jihoop check
-include "@std/math/derived/comparison.jhp"
+import "@libmath/data/nat.jhp" { Nat, zero }
+import "@libmath/derived/comparison.jhp" { DiscreteRing, truncationCriterion }
+import "@libmath/derived/pi.jhp" { SimplicialPi }
+import "@libmath/derived/pimap.jhp" { WeakEquivalence }
+import "@libmath/derived/pizero.jhp" { piZeroRing }
+import "@libmath/derived/reflection.jhp" { truncationHom }
+import "@libmath/derived/simplicial.jhp" { SimplicialRing, constantFamily, constantRing }
 
 theorem discardHigher[X: Nat -> Type](S: SimplicialRing(X), d: DiscreteRing[X](S)) ->
     WeakEquivalence[X, constantFamily(SimplicialPi[X](S, zero))](
@@ -130,38 +147,40 @@ theorem discardHigher[X: Nat -> Type](S: SimplicialRing(X), d: DiscreteRing[X](S
 }
 ```
 
-예를 들어 [augmentationWeak](../../lib/math/derived/resolutionmaps.jhp)는 바
+예를 들어 [augmentationWeak](../../lib/libmath/derived/resolutionmaps.jhp)는 바
 분해의 확대 사상이 약한 동치임을 증명합니다. 잉여 사상을 따라 분해의 밑을 바꾸면
 π₀ 위에 동형을 유도하는 사상을 얻습니다. 𝔽₂에서 `pullResolutionNotWeak`는 π₁을
 이용해 이 사상이 약한 동치일 가능성을 배제합니다.
 
 ## 1차에 놓인 가군
 
-[분할 확장](../../lib/math/algebra/trivialextension.jhp)은 다음 연산을 씁니다.
+[분할 확장](../../lib/libmath/algebra/trivialextension.jhp)은 다음 연산을 씁니다.
 
 $$
 (a,x)\cdot(b,y) = (ab,\,ay+bx).
 $$
 
 순수한 가군 원소 두 개의 곱은 0입니다.
-[squareZeroShift](../../lib/math/derived/shift.jhp)에서는 n+1개 꼭짓점에서 M으로
+[squareZeroShift](../../lib/libmath/derived/shift.jhp)에서는 n+1개 꼭짓점에서 M으로
 가는 함수의 가군을 상수 함수로 나눕니다. 마지막 꼭짓점에서 0이 되는 대표원을
 택합니다. 단체 연산자는 함수를 당겨 온 뒤 새로운 기점에서의 값을 뺍니다.
 
 - `shiftComponents`는 성분환을 A와 동일시합니다.
-- [shiftHomotopy](../../lib/math/derived/shiftone.jhp)는 한 변의 자유로운 값을
+- [shiftHomotopy](../../lib/libmath/derived/shiftone.jhp)는 한 변의 자유로운 값을
   읽고 π₁ ≅ M의 두 역법칙을 줍니다.
-- [shiftModuleIso](../../lib/math/derived/shiftlinear.jhp)는 이 동형이 스칼라
+- [shiftModuleIso](../../lib/libmath/derived/shiftlinear.jhp)는 이 동형이 스칼라
   작용을 보존함을 증명합니다. 계수 사상은 a를 (a,0)으로 보냅니다.
-- [shiftHigher](../../lib/math/derived/shiftnormal.jhp)는 n ≥ 2에서 πₙ이 수축
+- [shiftHigher](../../lib/libmath/derived/shiftnormal.jhp)는 n ≥ 2에서 πₙ이 수축
   가능함을 보입니다. 처음 두 면이 모든 꼭짓점을 덮고 기점을 유지하므로 정규화한
   사슬이 이미 0입니다.
-- [shiftMap](../../lib/math/derived/shiftmap.jhp)은 선형 사상 M → N을 단체환
+- [shiftMap](../../lib/libmath/derived/shiftmap.jhp)은 선형 사상 M → N을 단체환
   사상으로 바꿉니다. `shiftCoordinateBeta`에 의해 π₁에 유도되는 사상은 원래의 선형
   사상으로 계산됩니다.
 
 ```jihoop check
-include "@std/math/derived/shiftaction.jhp"
+import "@libmath/algebra/module.jhp" { Module, scalar }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/derived/shiftaction.jhp" { shiftScalar, shiftScalarBeta }
 
 theorem actOnGenerator[A: Type, M: Type](C: CommRing(A), V: Module(A, M, C), a: A, x: M)
     -> Path(M, shiftScalar[A, M](C, V, a, x), scalar[A, M](C, V, a, x)) {
@@ -186,8 +205,12 @@ e        e*[0]  e*[1]
 [두 점 스킴](geometry.md) 위에서 이에 대응하는 단체층은 다음과 같습니다.
 
 ```jihoop check
-include "@std/math/derived/shiftspec.jhp"
-include "@std/math/geometry/twopoints.jhp"
+import "@libmath/algebra/f2.jhp" { f2CommRing }
+import "@libmath/algebra/module.jhp" { Module, regularModule, restrictScalars }
+import "@libmath/derived/realization.jhp" { SimplicialStructure }
+import "@libmath/derived/shiftspec.jhp" { shiftedStructure }
+import "@libmath/geometry/scheme.jhp" { affineScheme }
+import "@libmath/geometry/twopoints.jhp" { F2Pair, coordinateHom, twoRing }
 
 def onFirstPoint : Module(F2Pair, Bool, twoRing) {
     restrictScalars[F2Pair, Bool, Bool](twoRing, f2CommRing, coordinateHom(false), regularModule(f2CommRing))
@@ -200,13 +223,16 @@ def twoPointStructure : SimplicialStructure(affineScheme(twoRing)) {
 
 ## 절단과 국소환
 
-[고전적 절단](../../lib/math/derived/affine.jhp)은 P를 `classicalAffine(P)`로
+[고전적 절단](../../lib/libmath/derived/affine.jhp)은 P를 `classicalAffine(P)`로
 보내고 화살표를 스킴의 사상으로 보냅니다. 증명은 함자 π₀에 이어 반변 함자 Spec을
 사용합니다. `classicalWeakIso`는 임의의 약한 동치에 대해 역방향 스킴 사상을
 구성합니다. 상수환에서 `discreteTruncation`은 원래 아핀 스킴을 복원합니다.
 
 ```jihoop check
-include "@std/math/derived/affine.jhp"
+import "@libmath/derived/affine.jhp" { classicalMap }
+import "@libmath/derived/classical.jhp" { classicalAffine }
+import "@libmath/derived/simplicial.jhp" { AffinePresentation, SimplicialHom }
+import "@libmath/geometry/scheme.jhp" { SchemeMorphism }
 
 def truncateMap(P: AffinePresentation, Q: AffinePresentation,
     f: SimplicialHom[fst(Q), fst(P)](snd(Q), snd(P)))
@@ -216,15 +242,23 @@ def truncateMap(P: AffinePresentation, Q: AffinePresentation,
 ```
 
 이미 π₀의 더 작은 표현을 알고 있다면
-[`affineWithComponents`](../../lib/math/derived/classicaliso.jhp)를 쓰세요. 첫
+[`affineWithComponents`](../../lib/libmath/derived/classicaliso.jhp)를 쓰세요. 첫
 사영은 주어진 표현이고 둘째는 지정된 스킴에서 그 표현의 고전적 절단으로 가는 스킴
 동형입니다. 검사기는 이 동형을 불투명하게 취급합니다. 계수환을 특수화해도 첫
 사영은 여전히 계산됩니다.
 
 ```jihoop check
-include "@std/math/derived/classicaliso.jhp"
-include "@std/math/derived/shift.jhp"
-include "@std/math/geometry/twopoints.jhp"
+import "@libmath/algebra/f2.jhp" { f2CommRing }
+import "@libmath/algebra/module.jhp" { Module, regularModule, restrictScalars }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/data/nat.jhp" { zero }
+import "@libmath/derived/classicaliso.jhp" { AffineWithTruncation, affineWithComponents }
+import "@libmath/derived/shift.jhp" {
+    ShiftRing, shiftComponents, shiftProjection, shiftedAffine, squareZeroShift
+}
+import "@libmath/derived/simplicial.jhp" { AffinePresentation }
+import "@libmath/geometry/scheme.jhp" { affineScheme }
+import "@libmath/geometry/twopoints.jhp" { F2Pair, coordinateHom, twoRing }
 
 def shiftedModel[A: Type, M: Type](C: CommRing(A), V: Module(A, M, C)) ->
     AffineWithTruncation(affineScheme(C)) {
@@ -245,13 +279,17 @@ theorem samePresentation : Path(AffinePresentation, fst(withTwoPoints),
 ```
 
 기저 열린집합 D(f)에 대해 f를 대표하는 꼭짓점 a를 고릅니다.
-[주 국소화](../../lib/math/derived/principal.jhp)는 각 차수에서 a의 상수 단체를
+[주 국소화](../../lib/libmath/derived/principal.jhp)는 각 차수에서 a의 상수 단체를
 가역으로 만듭니다. `principalComponents`는 임의의 성분환 표현 h : X₀ → A에 대해
 π₀를 A[1/h(a)]로 계산합니다. 엄밀한 사상이 0차에서 a를 가역원으로 보내면 이
 국소화를 통해 분해됩니다.
 
 ```jihoop check
-include "@std/math/derived/principal.jhp"
+import "@libmath/algebra/localring.jhp" { IsUnit }
+import "@libmath/data/nat.jhp" { Nat, zero }
+import "@libmath/derived/locuniversal.jhp" { liftSimplicial }
+import "@libmath/derived/principal.jhp" { invertsVertex, principalAffine, principalDen }
+import "@libmath/derived/simplicial.jhp" { SimplicialHom, SimplicialRing }
 
 def factorOnOpen[X: Nat -> Type, Y: Nat -> Type](S: SimplicialRing(X), a: X(zero),
     T: SimplicialRing(Y), f: SimplicialHom[X, Y](S, T),
@@ -261,21 +299,26 @@ def factorOnOpen[X: Nat -> Type, Y: Nat -> Type](S: SimplicialRing(X), a: X(zero
 }
 ```
 
-더 일반적으로 [SimplicialDen](../../lib/math/derived/localization.jhp)은 차수마다
+더 일반적으로 [SimplicialDen](../../lib/libmath/derived/localization.jhp)은 차수마다
 모든 연산자가 보존하는 곱셈 집합을 지정합니다. `liftSimplicialBeta`가 분해를,
 `localDiagramExt`가 유일성을 증명합니다.
-[localizedComponents](../../lib/math/derived/loccomponents.jhp)에는 0차 분모가
+[localizedComponents](../../lib/libmath/derived/loccomponents.jhp)에는 0차 분모가
 목표의 분모로 가고 목표의 각 분모에 원상이 존재한다는 조건도 필요합니다.
 
-Spec(A)의 점 p에 대해 [simplicialStalk](../../lib/math/derived/stalks.jhp)는 확대
+Spec(A)의 점 p에 대해 [simplicialStalk](../../lib/libmath/derived/stalks.jhp)는 확대
 사상 S → const A를 따라 소 필터를 당겨 옵니다. 그 결과 모든 차수에서 국소환을
 얻습니다. A = π₀(S)인 표준 확대 사상에서는 이들의 성분환이 통상적인 국소환
-Aₚ입니다. [derivedSpec](../../lib/math/derived/spec.jhp)은 이 줄기들로 단체층을
+Aₚ입니다. [derivedSpec](../../lib/libmath/derived/spec.jhp)은 이 줄기들로 단체층을
 만듭니다. n차에서는 Spec(Xₙ) 위의 통상적인 구조층의 역상을 씁니다. 연산자 h는 국소
 분수 b/s를 h(b)/h(s)로 보냅니다.
 
 ```jihoop check
-include "@std/math/derived/spec.jhp"
+import "@libmath/derived/classical.jhp" { classicalAffine }
+import "@libmath/derived/sections.jhp" { sectionFamily, simplicialSections }
+import "@libmath/derived/simplicial.jhp" { AffinePresentation, SimplicialRing }
+import "@libmath/derived/spec.jhp" { derivedSpec }
+import "@libmath/geometry/scheme.jhp" { schemeSpace }
+import "@libmath/geometry/space.jhp" { Open }
 
 def sectionsOf(P: AffinePresentation, U: Open(schemeSpace(classicalAffine(P))))
     -> SimplicialRing.{1}(sectionFamily(schemeSpace(classicalAffine(P)), fst(derivedSpec(P)), U)) {
@@ -293,20 +336,28 @@ def sectionsOf(P: AffinePresentation, U: Open(schemeSpace(classicalAffine(P))))
 
 ## 분해를 이용한 텐서곱
 
-R → A와 R → B에 대해 [ResolvedTensor](../../lib/math/derived/resolved.jhp)는 단체
+R → A와 R → B에 대해 [ResolvedTensor](../../lib/libmath/derived/resolved.jhp)는 단체
 R-대수 구조를 가지며 각 차수에서 유한 자유 R-가군인 지정된 분해 P → A와 P ← R →
 B의 엄밀한 푸시아웃 T를 기록합니다. 차수별 기저 원소 수이 있으면
 `standardBasis`를, 이름이 있고 유한하게 열거할 수 있는 인덱스에는 `FiniteBasis`를
-쓰세요. [바 구성의 인덱스](../../lib/math/derived/ranks.jhp)는 크기가 2ⁿ입니다.
+쓰세요. [바 구성의 인덱스](../../lib/libmath/derived/ranks.jhp)는 크기가 2ⁿ입니다.
 
-[resolvedPiZero](../../lib/math/derived/resolvedpi.jhp)는 π₀(T)가 통상적인 텐서곱
+[resolvedPiZero](../../lib/libmath/derived/resolvedpi.jhp)는 π₀(T)가 통상적인 텐서곱
 A ⊗_R B임을 보입니다. 두 환 사상과 가환 사각형, 임의의 가환환으로 가는 유일한
 분해를 제공합니다. 증명은 상수환에 대해 푸시아웃의 성질을 검사합니다.
-[단위 예제](../../lib/math/derived/unit.jhp)에서는 P = const R로 두며 모든
+[단위 예제](../../lib/libmath/derived/unit.jhp)에서는 P = const R로 두며 모든
 차수에서 기저 원소가 하나입니다.
 
 ```jihoop check
-include "@std/math/derived/unit.jhp"
+import "@libmath/algebra/pushout.jhp" { RingTensor }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/algebra/ringhom.jhp" { RingHom, idRingHom }
+import "@libmath/data/nat.jhp" { zero }
+import "@libmath/derived/pi.jhp" { SimplicialPi }
+import "@libmath/derived/pizero.jhp" { piZeroRing }
+import "@libmath/derived/resolvedpi.jhp" { resolvedPiZero }
+import "@libmath/derived/simplicial.jhp" { constantFamily, constantRing }
+import "@libmath/derived/unit.jhp" { tensorUnit, unitBasis }
 
 theorem ordinaryUnit[R: Type, B: Type](C: CommRing(R), D: CommRing(B), k: RingHom(R, B, C, D))
     -> RingTensor[R, R, B, SimplicialPi[constantFamily(B)](constantRing(D), zero)](
@@ -316,7 +367,7 @@ theorem ordinaryUnit[R: Type, B: Type](C: CommRing(R), D: CommRing(B), k: RingHo
 }
 ```
 
-R = A[ε]/(ε²)일 때 [이원수 모형](../../lib/math/derived/model.jhp)은 임의의 오른쪽
+R = A[ε]/(ε²)일 때 [이원수 모형](../../lib/libmath/derived/model.jhp)은 임의의 오른쪽
 사상 h : R → B를 받습니다. `dualBaseChange`의 끝점은 h(ε)입니다. 정규화한 미분은
 이 끝점을 곱하는 연산이므로 0이 아닐 수도 있습니다. B = R로 두고 h를 항등사상으로
 택하면 원래 분해를 복원합니다. B = A로 두고 h를 잉여 사상으로 택하면 다음 예제를
@@ -346,7 +397,7 @@ $$
 저장소 최상위 디렉터리에서 예제 전체를 검사하세요.
 
 ```sh
-out/jihoop check --offline lib/math/derived.jhp
+out/jihoop check --offline lib/libmath/derived.jhp
 out/jihoop run --offline examples/derived.jhp
 ```
 
@@ -361,10 +412,16 @@ n   d_(n+1)(1)    over F2     [0]  [1]
 [예제](../../examples/derived.jhp)는 밑 바꾸기 전후에 n+1차 생성자에서 n차로
 들어오는 미분을 읽습니다. 마지막 두 열에서는 각 계수를 n차의 몫으로 보냈다가 다시
 읽습니다. 표는 세 차수를 표본으로 보여 줍니다. 다음
-[정리](../../lib/math/derived/point.jhp)는 n을 인자로 받습니다.
+[정리](../../lib/libmath/derived/point.jhp)는 n을 인자로 받습니다.
 
 ```jihoop check
-include "@std/math/derived/point.jhp"
+import "@libmath/algebra/f2.jhp" { f2Add }
+import "@libmath/algebra/hom.jhp" { GroupIso }
+import "@libmath/data/nat.jhp" { Nat }
+import "@libmath/derived/pi.jhp" { simplicialPiGroup }
+import "@libmath/derived/point.jhp" { PointPi, pointClass, pointDistinct, pointHomotopy }
+import "@libmath/derived/truncation.jhp" { derivedPoint }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem allDegrees(n: Nat)
     -> GroupIso(PointPi(n), Bool, simplicialPiGroup[fst(derivedPoint)](snd(derivedPoint), n), fst(f2Add)) {
@@ -377,12 +434,19 @@ theorem oneSurvives(n: Nat) -> Path(PointPi(n), pointClass(n, true), pointClass(
 ```
 
 0차의 계수는 각 차수의 최고차항 계수에 통상적인 곱셈으로 작용합니다.
-[선형 동형](../../lib/math/derived/barlinear.jhp)은 `barHomotopy`와 같은 몫 사상과
+[선형 동형](../../lib/libmath/derived/barlinear.jhp)은 `barHomotopy`와 같은 몫 사상과
 좌표 사상을 씁니다.
 
 ```jihoop check
-include "@std/math/derived/barlinear.jhp"
-include "@std/math/algebra/f2.jhp"
+import "@libmath/algebra/f2.jhp" { f2CommRing }
+import "@libmath/algebra/module.jhp" { regularModule }
+import "@libmath/algebra/ringhom.jhp" { idRingHom }
+import "@libmath/data/nat.jhp" { Nat }
+import "@libmath/derived/bar.jhp" { simplicialBar }
+import "@libmath/derived/barlinear.jhp" { barModuleIso }
+import "@libmath/derived/operators.jhp" { zeroRoot }
+import "@libmath/derived/pimodule.jhp" { PiModuleIso }
+import "@libmath/derived/power.jhp" { Bar }
 
 theorem regularInEveryDegree(n: Nat) ->
     PiModuleIso[Bool, Bar(Bool), Bool](f2CommRing, simplicialBar(f2CommRing, zeroRoot(f2CommRing)),
@@ -394,7 +458,7 @@ theorem regularInEveryDegree(n: Nat) ->
 ### 단체환
 
 이 구성은 임의의 작은 가환환 A 위에서 동작합니다. R = A[ε]/(ε²)로 씁니다.
-[이원수 확장](../../lib/math/algebra/dualextension.jhp)은 a + bε을 쌍으로
+[이원수 확장](../../lib/libmath/algebra/dualextension.jhp)은 a + bε을 쌍으로
 나타냅니다. 이를 반복하면 각 차수에서 두 환을 얻습니다.
 
 | 환 | n차 | 마지막 면에서의 마지막 변수 |
@@ -405,15 +469,15 @@ theorem regularInEveryDegree(n: Nat) ->
 n-단체에는 내부 절단점 n개와 끝점 두 개가 있습니다. 꼭짓점 사이의 단조 사상은
 역상을 통해 절단점에 작용합니다.
 [Δᵒᵖ를 구간으로 기술하는 방법](https://www.math.uchicago.edu/~may/IMA/Incoming/Joyal/1NoteJan2007.pdf#page=89)에서
-[인덱스 범주](../../lib/math/derived/simplex.jhp)를 얻습니다.
-[치환](../../lib/math/derived/operators.jhp)은 내부 절단점을 변수로, 아래 끝점을
+[인덱스 범주](../../lib/libmath/derived/simplex.jhp)를 얻습니다.
+[치환](../../lib/libmath/derived/operators.jhp)은 내부 절단점을 변수로, 아래 끝점을
 0으로, 위 끝점을 표의 값으로 보냅니다. 첫 면은 t₁을 0으로 두고 내부 면은 이웃한
 변수를 동일시하며 퇴화는 빈자리를 하나 넣습니다. 항등과 합성 법칙은 모든 연산자에
 대해 성립합니다.
 
-[SimplicialRing](../../lib/math/derived/simplicial.jhp)은 바탕 타입족 `X`를
+[SimplicialRing](../../lib/libmath/derived/simplicial.jhp)은 바탕 타입족 `X`를
 고정합니다. 각 차수의 가환환과 `simplexOpposite`에서
-[ringCategory](../../lib/math/category/ringcategory.jhp)로 가는 `FunctorOn`을
+[ringCategory](../../lib/libmath/category/ringcategory.jhp)로 가는 `FunctorOn`을
 저장합니다. 함자 전체를 얻으려면 `simplicialFunctor`를 씁니다. 사상에 대한 작용은
 `act`입니다. `actId`와 `actCompose`는 원소에서 두 함자 법칙을 평가합니다.
 `SimplicialHom`은 이 함자들 사이의 자연변환입니다.
@@ -425,7 +489,7 @@ a + ct입니다. 처음 두 면이 0일 필요충분조건은 a, b, c가 모두 
 ### 무어 정규화
 
 n차에서는 d₀부터 dₙ₋₁까지의 핵의 교집합을 취합니다. 0차에서는 덧셈군 전체를
-취합니다. [무어 미분](../../lib/math/derived/moore.jhp)은 마지막 면입니다. 단체
+취합니다. [무어 미분](../../lib/libmath/derived/moore.jhp)은 마지막 면입니다. 단체
 항등식에 의해 제곱이 0입니다.
 
 $$
@@ -437,27 +501,29 @@ $$
 곱합니다. 이렇게 해도 핵과 상은 그대로이며 표수가 2이면 이 문서의 공식과
 일치합니다.
 
-[정규형](../../lib/math/derived/normal.jhp)은 귀납법으로 얻습니다. 쌍 (x,y)의 첫
+[정규형](../../lib/libmath/derived/normal.jhp)은 귀납법으로 얻습니다. 쌍 (x,y)의 첫
 면이 0인 경우는 정확히 x = 0일 때입니다. (0,y)에서 나머지 핵 조건은 y에 대한
 조건으로 줄어듭니다. 따라서 정규화한 군은 각 차수에서 기저 원소 t₁⋯tₙ을 하나 갖고
-0차에서는 빈 곱을 씁니다. [마지막 면](../../lib/math/derived/differential.jhp)은
+0차에서는 빈 곱을 씁니다. [마지막 면](../../lib/libmath/derived/differential.jhp)은
 이 계수에 위 끝점을 곱합니다.
 
 1. P에서 미분은 (a,b)를 (0,a)로 보냅니다. 모든 순환 (0,b)는 (b,0)으로 들어 올릴 수
    있으며 확대 사상 R → A의 핵에서도 마찬가지입니다. 이로써
-   [완전성](../../lib/math/derived/resolution.jhp)을 증명합니다.
+   [완전성](../../lib/libmath/derived/resolution.jhp)을 증명합니다.
 2. R 위에서 A와 텐서곱하면 미분이 모두 0이 됩니다.
-   [텐서곱 계산](../../lib/math/derived/tensor.jhp)은 기저 원소가 하나인 자유 가군
+   [텐서곱 계산](../../lib/libmath/derived/tensor.jhp)은 기저 원소가 하나인 자유 가군
    위에서 균형 사상의 보편 성질과 순수 텐서에 대한 미분의 작용을 검사합니다.
-3. [호몰로지](../../lib/math/derived/homology.jhp)는 순환군을 들어오는 사상의
+3. [호몰로지](../../lib/libmath/derived/homology.jhp)는 순환군을 들어오는 사상의
    상으로 나눈 몫입니다. 상에는 명제 절단을 사용합니다.
-   [동형](../../lib/math/derived/groups.jhp)은 최고차항 계수를 읽고 이 몫에서 두
+   [동형](../../lib/libmath/derived/groups.jhp)은 최고차항 계수를 읽고 이 몫에서 두
    역법칙과 가법성을 증명합니다.
 
 ### 모형이 보장하는 것
 
 ```jihoop check
-include "@std/math/derived.jhp"
+import "@libmath/derived.jhp" {
+    DualF2, ResolvedSquare, derivedPoint, dualResidue, dualRing, f2CommRing, pointModel
+}
 
 theorem resolved : ResolvedSquare[DualF2, Bool, fst(derivedPoint)](
     dualRing, f2CommRing, dualResidue, snd(derivedPoint)) {
@@ -465,13 +531,13 @@ theorem resolved : ResolvedSquare[DualF2, Bool, fst(derivedPoint)](
 }
 ```
 
-[ResolvedSquare](../../lib/math/derived/model.jhp)는 확대 사상이 있는 단체 R-대수
+[ResolvedSquare](../../lib/libmath/derived/model.jhp)는 확대 사상이 있는 단체 R-대수
 P → A와 n차에서 n개 비트로 인덱스를 붙인 명시적인
-[자유 가군 좌표](../../lib/math/derived/free.jhp)를 묶습니다.
-[확대 사상](../../lib/math/derived/augmentation.jhp)은 1차의 두 면에 대한 환의
+[자유 가군 좌표](../../lib/libmath/derived/free.jhp)를 묶습니다.
+[확대 사상](../../lib/libmath/derived/augmentation.jhp)은 1차의 두 면에 대한 환의
 쌍대동등자와 0차 호몰로지 몫 위의 동형을 유도합니다.
-[P의 모든 고차 호모토피군](../../lib/math/derived/exact.jhp)은 수축 가능합니다.
-같은 잉여 사상 R → A를 사용해 [푸시아웃](../../lib/math/derived/pushout.jhp) P ⊗_R
+[P의 모든 고차 호모토피군](../../lib/libmath/derived/exact.jhp)은 수축 가능합니다.
+같은 잉여 사상 R → A를 사용해 [푸시아웃](../../lib/libmath/derived/pushout.jhp) P ⊗_R
 A를 만듭니다. 보편 성질은 임의의 단체 가환환에 대해 성립합니다.
 
 이를 유도 아핀 올곱으로 해석할 때는 표준적인
@@ -503,18 +569,21 @@ A를 만듭니다. 보편 성질은 임의의 단체 가환환에 대해 성립�
 
 ### 점에서의 구조층
 
-[주정리](../../lib/math/derived.jhp) `derivedSelfIntersection`은 공간 Spec(𝔽₂)
+[주정리](../../lib/libmath/derived.jhp) `derivedSelfIntersection`은 공간 Spec(𝔽₂)
 위에 단체 가환환의 층을 구성합니다. 각 차수에서는 줄기가 Bₙ인
-[국소 상수층](../../lib/math/derived/sheaf.jhp)을 사용합니다. 모든 단체 연산자는
+[국소 상수층](../../lib/libmath/derived/sheaf.jhp)을 사용합니다. 모든 단체 연산자는
 단면 위에서 단위원을 보존하는 환 사상으로 작용하며 제한과 가환합니다.
 
-[simplicialSections](../../lib/math/derived/sections.jhp)는 각 열린집합 위에서 이
+[simplicialSections](../../lib/libmath/derived/sections.jhp)는 각 열린집합 위에서 이
 사상들을 `SimplicialRing.{1}`으로 묶습니다. 그 원소는 `Type1`의 단면입니다. 수준
 0에서의 같은 정의가 줄기를 기술합니다. 열린집합 사이의 제한은 자연변환을 주므로
 모든 면 및 퇴화와 가환합니다.
 
 ```jihoop check
-include "@std/math/derived/sections.jhp"
+import "@libmath/derived/sections.jhp" { sectionFamily, simplicialRestriction, simplicialSections }
+import "@libmath/derived/sheaf.jhp" { SimplicialSheaf }
+import "@libmath/derived/simplicial.jhp" { SimplicialHom }
+import "@libmath/geometry/space.jhp" { Open, Space, SubOpen }
 
 def restrictDiagram(T: Space, W: SimplicialSheaf(T), U: Open(T), V: Open(T), v: SubOpen(T, V, U))
     -> SimplicialHom.{1}[sectionFamily(T, W, U), sectionFamily(T, W, V)](
@@ -523,7 +592,7 @@ def restrictDiagram(T: Space, W: SimplicialSheaf(T), U: Open(T), V: Open(T), v: 
 }
 ```
 
-[유일한 점에서의 값매김](../../lib/math/derived/structure.jhp)은 모든 연산자와
+[유일한 점에서의 값매김](../../lib/libmath/derived/structure.jhp)은 모든 연산자와
 양립하며 각 차수의 전역 단면을 Bₙ과 동일시합니다. 0차의 사상은 b를 b/1로 보냅니다.
 정칙 단면을 정칙 단면으로 보내며 통상적인 구조층의 각 줄기가 성분환임을 보입니다.
 같은 정리는 단체 줄기를 분해로 얻은 텐서 제곱과 동일시하고 그 덧셈 호모토피군을
@@ -532,7 +601,8 @@ def restrictDiagram(T: Space, W: SimplicialSheaf(T), U: Open(T), V: Open(T), v: 
 ### 점의 통상적인 절단
 
 ```jihoop check
-include "@std/math/derived/ordinary.jhp"
+import "@libmath/derived/ordinary.jhp" { ordinaryPoint, singlePoint }
+import "@libmath/geometry/space.jhp" { Points }
 
 theorem onePoint : Sigma(p: Points(fst(fst(ordinaryPoint))),
     (q: Points(fst(fst(ordinaryPoint)))) -> Path(Points(fst(fst(ordinaryPoint))), p, q)) {
@@ -540,19 +610,19 @@ theorem onePoint : Sigma(p: Points(fst(fst(ordinaryPoint))),
 }
 ```
 
-쌍대동등자의 성질에 의해 B의 [성분환](../../lib/math/derived/truncation.jhp)은
+쌍대동등자의 성질에 의해 B의 [성분환](../../lib/libmath/derived/truncation.jhp)은
 A입니다. 𝔽₂에서 꼭짓점 위의 사상은 `pointPiZero`에 의해 호몰로지 계산과
 일치합니다. 정리 `pointTruncation`은 `ordinaryPoint`의 실제 구조층을 사용합니다.
-[통상적인 자기교차](../../lib/math/derived/ordinary.jhp)는 양쪽 사영이 모두
+[통상적인 자기교차](../../lib/libmath/derived/ordinary.jhp)는 양쪽 사영이 모두
 항등사상인 스킴 당김의 보편 성질을 갖습니다. Spec(𝔽₂)로 가는 사상은 0과 1에서
 일치하므로 모든 줄기에서 일치합니다. `pointNotDiscrete`는 양의 차수의 호모토피가
 어떤 상수환의 것과도 동치일 수 없음을 보입니다.
 
 ## 검사와 계산
 
-자기교차 증명 전체에는 `@std/math/derived.jhp`를 쓰세요. 더 작게 불러오려면 분해와
-푸시아웃은 `@std/math/derived/model.jhp`, 호모토피군은
-`@std/math/derived/point.jhp`, 스킴 비교는 `@std/math/derived/ordinary.jhp`를
+자기교차 증명 전체에는 `@libmath/derived.jhp`를 쓰세요. 더 작게 불러오려면 분해와
+푸시아웃은 `@libmath/derived/model.jhp`, 호모토피군은
+`@libmath/derived/point.jhp`, 스킴 비교는 `@libmath/derived/ordinary.jhp`를
 사용합니다. 위 모듈은 각각 단독으로 [기본 검사 한도](compiler.md) 안에서 검사할 수
 있습니다. 큰 예제를 합치면 전체 한도를 높여야 할 수 있습니다.
 [모듈 찾기](math.md#모듈-찾기)를 참고하세요.
@@ -562,11 +632,11 @@ A입니다. 𝔽₂에서 꼭짓점 위의 사상은 `pointPiZero`에 의해 호
 하나의 기본 한도인 400만 작업 단위를 넘었습니다. 차수를 하나 높일 때마다 펼친 환의
 계수 개수가 두 배가 됩니다.
 
-이 계산에는 [`classCoordinate(n, b)`](../../lib/math/derived/point.jhp)를
+이 계산에는 [`classCoordinate(n, b)`](../../lib/libmath/derived/point.jhp)를
 사용하세요. n이 아직 변수일 때 같은 사상들을 합성하므로 검사기가 중간 환을 펼치기
 전에 합성을 단순화할 수 있습니다. 이렇게 하면 n = 100에서도 임의의 b에 대해
 `refl`이 동작합니다.
-`out/jihoop check --offline --cubical-stats lib/math/derived.jhp`로 증명의 선언별
+`out/jihoop check --offline --cubical-stats lib/libmath/derived.jhp`로 증명의 선언별
 비용을 확인하세요.
 
 [회귀 테스트](../../tests/derived.py)는 바 치환 96개, 100차에서의 왕복, 제곱 영

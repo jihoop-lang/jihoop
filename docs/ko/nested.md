@@ -1,12 +1,12 @@
 # 중첩 재귀
 
 다분기 트리의 각 노드에는 라벨과 자식 리스트가 있습니다. 이 리스트도 평범한
-[사용자 정의 타입](../../lib/math/data/list.jhp)입니다. 트리 라벨의 타입을 바꾸면
+[사용자 정의 타입](../../lib/libmath/data/list.jhp)입니다. 트리 라벨의 타입을 바꾸면
 자식 리스트의 원소 타입도 달라집니다.
 
 ```sh
 ./dev
-out/jihoop check lib/math/data/rose.jhp
+out/jihoop check lib/libmath/data/rose.jhp
 out/jihoop run examples/rose.jhp
 out/jihoop run examples/rose.jhp -- odd
 ```
@@ -31,7 +31,7 @@ true
 ## 기본 접기
 
 ```jihoop check
-include "@std/math/data/list.jhp"
+import "@libmath/data/list.jhp" { List, foldRight, nil }
 
 hit Tree(A: Type) {
     node(label: A, children: List(Tree(A))): Tree(A)
@@ -62,7 +62,9 @@ theorem leafColor : Path(Bool, allGreen(node(Bool, true, nil(Tree(Bool)))), true
 ## 어느 타입에서든 시작하기
 
 ```jihoop check
-include "@std/math/data/rose.jhp"
+import "@libmath/data/list.jhp" { List, cons, nil }
+import "@libmath/data/nat.jhp" { Nat, plusNat, suc, zero }
+import "@libmath/data/rose.jhp" { Rose, rose, roseLeaf }
 
 def forestSize[A: Type](xs: List(Rose(A))) -> Nat {
     match xs return { Rose(_) => Nat, List(_) => Nat } {
@@ -84,12 +86,13 @@ theorem sizePair(x: Bool, y: Bool) -> Path(Nat,
 
 ## 의존 귀납법
 
-[roseMap](../../lib/math/data/rose.jhp)은 트리의 모든 라벨에 함수를 적용합니다.
+[roseMap](../../lib/libmath/data/rose.jhp)은 트리의 모든 라벨에 함수를 적용합니다.
 짝을 이루는 `rosesMap`은 같은 귀납법을 리스트에서 시작합니다. 항등함수를 적용하면
 모든 트리가 그대로임을 증명하려면 두 타입 모두에 대한 법칙을 적습니다.
 
 ```jihoop check
-include "@std/math/data/rose.jhp"
+import "@libmath/data/list.jhp" { List, cons, nil }
+import "@libmath/data/rose.jhp" { Rose, rose, roseMap, rosesMap }
 
 theorem mapId[A: Type](t: Rose(A)) -> Path(Rose(A), roseMap(t, A, fn x => x), t) {
     match t return {
@@ -115,7 +118,7 @@ theorem mapId[A: Type](t: Rose(A)) -> Path(Rose(A), roseMap(t, A, fn x => x), t)
 귀납법은 이전 행의 1에서의 값부터 시작해 이전 행의 함수를 반복 적용합니다.
 
 ```jihoop check
-include "@std/math/data/nat.jhp"
+import "@libmath/data/nat.jhp" { Nat, suc, zero }
 
 def ack(m: Nat) -> Nat -> Nat {
     match m {
@@ -132,7 +135,7 @@ theorem step(m: Nat, n: Nat) -> Path(Nat, ack(suc(m), suc(n)), ack(m, ack(suc(m)
 }
 ```
 
-[ackermann.jhp](../../lib/math/data/ackermann.jhp)는 정의에 쓰이는 세 방정식과
+[ackermann.jhp](../../lib/libmath/data/ackermann.jhp)는 정의에 쓰이는 세 방정식과
 `A(3,n) + 3 = 2^(n+3)`까지의 닫힌 형태의 공식을 증명합니다. 정리는 임의의 `n`에
 대해 성립합니다. 구체적인 단항 표기 수를 계산하려면 여전히 공간이 필요합니다.
 검사기는 `A(3,4)`를 125로 줄일 수 있지만 `A(3,5)`는

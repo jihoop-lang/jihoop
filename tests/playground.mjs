@@ -16,7 +16,7 @@ async function compile(data) {
 
 const examples = JSON.parse(read('examples.json'))
 // The category modules also reach sets.jhp via ../foundations/.
-examples['mixed.jhp'] = 'include "@std/math/foundations/sets.jhp"\n' + examples['examples/yoneda.jhp']
+examples['mixed.jhp'] = 'import "@libmath/foundations/sets.jhp" *\n' + examples['examples/yoneda.jhp']
 for (const [name, source] of Object.entries(examples)) {
   const result = await compile({name, source})
   assert.equal(result.error, 0, name + '\n' + result.output)
@@ -46,6 +46,7 @@ const outputs = {
   'language.md': ['42', '45', '42', '42', '42', '42', '42', '42'],
   'cardinal.md': ['10'],
   'api.md': ['yes'],
+  'modules.md': ['42'],
   'packages.md': ['42', '42']
 }
 let runs = 0, checks = 0
@@ -78,6 +79,6 @@ const proof = lessons('docs/', 'start.md')[1]
 const unfinished = await compile({...proof, source: proof.source.replace('    refl', '')})
 assert.ok(unfinished.error)
 assert.match(unfinished.output, /unsolved goal/)
-const excessive = await compile({source: 'include "@std/io.jhp"\nfn main() { while true { println("a lot of output") } }'})
+const excessive = await compile({source: 'import "@std/io.jhp" *\nfn main() { while true { println("a lot of output") } }'})
 assert.match(excessive.output, /Output exceeded 64 KiB/)
 console.log(runs, 'programs and', checks, 'proof blocks passed in both manuals')

@@ -1,7 +1,6 @@
 """Compare cubical transport, word reduction, torus degrees and the native stack."""
 
 from itertools import product
-from pathlib import Path
 import random
 
 from algebra import integer
@@ -57,8 +56,9 @@ BAD = (
 
 def run(tmp, compiler, invoke):
     source = tmp / "eightgroup.jhp"
-    lib = Path("lib/math/topology").resolve()
-    header = f'include "{lib}/abelianization.jhp"\ninclude "{lib}/wordstack.jhp"\n'
+    header = ('import "@libmath/topology.jhp" *\n'
+              'import "@libmath/topology/abelianization.jhp" *\n'
+              'import "@libmath/topology/wordstack.jhp" *\n')
     rng = random.Random(914307)
     checks = []
     for i in range(156):

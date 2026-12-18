@@ -19,7 +19,7 @@ def check_computations(source, compiler, invoke):
     # Generate the enumeration by walking diagonals, independent of the
     # triangular-number formula used for the forward map.
     pairs = [(i, d - i) for d in range(10) for i in range(d + 1)]
-    lines = ['include "@std/math/cardinal.jhp"', 'def n0 : Nat { zero }']
+    lines = ['import "@libmath/cardinal.jhp" *', 'def n0 : Nat { zero }']
     lines.extend(f"def n{i} : Nat {{ suc(n{i-1}) }}" for i in range(1, len(pairs)))
     checks = []
     for rank, (x, y) in enumerate(pairs):
@@ -89,7 +89,7 @@ BAD = (
     ('hypothesis', 'theorem bad(em: ExcludedMiddle, gch: GCHForWellOrders) '
      '-> Path(Cardinal, bethOmega, alephOmega) { gchBethAlephOmega(em, gch) }', 'type mismatch'),
     # Neither CH nor an inverse function follows by reflexivity or projection.
-    ('aleph', 'include "@std/math/cardinal/continuum.jhp"\n'
+    ('aleph', 'import "@libmath/cardinal/continuum.jhp" *\n'
      'theorem bad : Path(Cardinal, aleph1, continuum) { refl }', 'refl endpoints differ'),
     ('basic', 'def bad(X: SetObject, Y: SetObject, p: Path(Cardinal, cardinality(X), cardinality(Y))) '
      '-> Equiv(fst(X), fst(Y)) { fst(cardinalEquality(X, Y))(p) }', 'type mismatch'),
@@ -100,7 +100,7 @@ def run(tmp, compiler, invoke):
     source = tmp / "cardinal.jhp"
     count, comparisons = check_computations(source, compiler, invoke)
     for name, body, error in BAD:
-        source.write_text(f'include "@std/math/cardinal/{name}.jhp"\n{body}\n')
+        source.write_text(f'import "@libmath/cardinal.jhp" *\nimport "@libmath/cardinal/{name}.jhp" *\n{body}\n')
         invoke(compiler, "check", source, status=1, error=error)
 
     example = Path("examples/cardinal.jhp")

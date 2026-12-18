@@ -1,4 +1,4 @@
-# jihoop 0.7.0
+# jihoop 0.8.0
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -23,15 +23,16 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `./dev`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-Version 0.7.0 also organizes the [mathematics library](docs/math.md) under
-`@std/math/` and adds [algebraic geometry](docs/geometry.md) and
-[derived affines](docs/derived.md). See the [release notes](docs/releases.md)
-for changes to include paths and reserved names.
-Source files use **`.jhp`**. Existing `.jp` dependencies still work.
+Version 0.8.0 introduces [modules](docs/modules.md). Each file can
+publish its own interface with `pub`. Import a module under an alias,
+select names or re-export them. The [libraries](lib/README.md) have
+separate roots for portable code (`@std`), mathematics (`@libmath`)
+and the runtime (`@libjihoop`). See the [migration notes](docs/releases.md)
+before building a 0.7 project.
 
 ## Get the compiler
 
-On **Linux x86-64 or AArch64**, install the compiler, standard library and
+On **Linux x86-64 or AArch64**, install the compiler, libraries and
 manual together. The [installer](https://jihoop-lang.github.io/jihoop/install.sh)
 selects the host architecture and checks the archive's SHA-256 digest
 before unpacking it.
@@ -51,11 +52,12 @@ jihoop init hello
 cd hello
 jihoop run
 jihoop doc language
+jihoop doc modules
 jihoop search Kleisli
 ```
 
 The program prints `Hello, jihoop!`. Rerun the installer to update the
-compiler, library and manual together. To inspect the script first or pick
+compiler, libraries and manual together. To inspect the script first or pick
 a different location, download it and run `sh install.sh --prefix "$HOME/tools"`.
 That puts the command in `$HOME/tools/bin/`. If an unrelated `jihoop` already
 exists there, the installer leaves it in place. To uninstall, remove the
@@ -85,7 +87,7 @@ are for users who supply their own files.
 ## Try it
 
 Run these commands from the repository root. If you're moving an existing
-project to `.jhp`, rename its sources and update their `include` paths,
+project to `.jhp`, rename its sources and update their source paths,
 the manifest entry and any build commands. Keep the original filenames
 when including files from older dependencies.
 
@@ -93,6 +95,7 @@ when including files from older dependencies.
 ./dev
 out/jihoop run examples/option.jhp
 out/jihoop run examples/option.jhp -- one two
+out/jihoop run examples/modules/main.jhp
 out/jihoop build examples/tree.jhp -o out/tree
 out/tree
 ```
@@ -116,22 +119,22 @@ Here is [examples/option.jhp](examples/option.jhp). The pipes pass the
 previous result as the first ordinary argument.
 
 ```jihoop
-include "@std/io.jhp"
-include "@std/option.jhp"
+import "@std/io.jhp" { print, print_int, println }
+import "@std/option.jhp" as opt
 
 fn double(n: i64) -> i64 { n * 2 }
 
 fn main(argc: i64) {
-    let base = comptime { Some(21) |> map(double) |> value_or(0) }
-    let extra = if argc == 1 { Option(i64).None } else { Some(argc - 1) }
-    let label = Some("answer = ") |> value_or("?")
+    let base = comptime { opt.Some(21) |> opt.map(double) |> opt.value_or(0) }
+    let extra = if argc == 1 { opt.Option(i64).None } else { opt.Some(argc - 1) }
+    let label = opt.Some("answer = ") |> opt.value_or("?")
     print(label)
-    print_int(base + value_or(extra, 0))
+    print_int(base + opt.value_or(extra, 0))
     println("")
 }
 ```
 
-[Option and its functions](lib/option.jhp) are library code. Run
+[Option and its functions](lib/std/option.jhp) are library code. Run
 `out/jihoop emit-core examples/option.jhp` to see `base` become the
 constant `42`. The two runtime calls to `value_or` use separate
 instances for `i64` and `*u8`. In [the choice example](examples/choice.jhp),
@@ -160,8 +163,10 @@ jihoop build
 The example prints `42`. The new application prints `Hello, jihoop!`
 and builds to `out/hello`. Its [jihoop.jihoop manifest](docs/packages.md)
 sets the entry point and can declare local directories and Git dependencies.
-Use `include "@std/io.jhp"` for the standard library. For a dependency named
-`math`, use `include "@math/double.jhp"`.
+To call `io.println` use `import "@std/io.jhp" as io`. For the dependency
+`math` use `import "@math/double.jhp" as arithmetic` and call
+`arithmetic.double(21)`. The [module example](examples/modules/) uses
+two libraries that each export a function named `bytes`.
 
 The first build fetches missing Git dependencies and pins their commits in
 `jihoop.lock`. Commit the lock with the manifest. Use `jihoop fetch` to
@@ -196,14 +201,14 @@ to use another copy of the manual.
 ## Cubical type theory
 
 The [mathematics library](docs/math.md) ships with the compiler. Use
-`include "@std/math/algebra/group.jhp"` for groups or
-`include "@std/math/category/yoneda.jhp"` for the Yoneda lemma.
+`import "@libmath/algebra/group.jhp" as group` for groups or
+`import "@libmath/category/yoneda.jhp" { yoneda }` for the Yoneda lemma.
 Run `jihoop doc math` for the module guide.
 
 The compiler checks `def`, `theorem`, `opaque` and `hit` declarations in
 an experimental dependent type theory. The
-[cubical library](lib/math/foundations/cubical.jhp) defines `ua` using
-`Glue`. The [univalence proof](lib/math/foundations/univalence.jhp)
+[cubical library](lib/libmath/foundations/cubical.jhp) defines `ua` using
+`Glue`. The [univalence proof](lib/libmath/foundations/univalence.jhp)
 checks both inverse laws between paths of types and equivalences.
 [Universe parameters](docs/cubical.md#universe-parameters) let one
 definition work at several levels. For example, the same `RingHom`
@@ -211,7 +216,7 @@ describes maps between small rings and maps into a ring of sections.
 
 ```sh
 ./dev
-out/jihoop check lib/math/foundations/univalence.jhp
+out/jihoop check lib/libmath/foundations/univalence.jhp
 out/jihoop run examples/univalence.jhp -- on
 ```
 
@@ -228,25 +233,25 @@ bring every light back to its starting color. Run it with
 to see which input breaks the proof.
 
 Define [higher inductive types](docs/hit.md) with points, paths and
-higher cells. The [circle proof](lib/math/topology/winding.jhp) constructs an equivalence
+higher cells. The [circle proof](lib/libmath/topology/winding.jhp) constructs an equivalence
 between loops and signed integers and proves that concatenation adds
-winding numbers. The [torus proof](lib/math/topology/torus.jhp) identifies the torus
+winding numbers. The [torus proof](lib/libmath/topology/torus.jhp) identifies the torus
 with a pair of circles.
 
 ```sh
-out/jihoop check lib/math/hit.jhp
+out/jihoop check lib/libmath/hit.jhp
 out/jihoop run examples/circle.jhp
 out/jihoop run examples/winding.jhp
 ```
 
 [Mutual and indexed families](docs/families.md) let constructors choose
 their result indices and recurse across types. The [tree and forest
-example](lib/math/data/grove.jhp) tracks sizes through an exchange path. The
-[double cover](lib/math/topology/sheets.jhp) proves an equivalence between a family
+example](lib/libmath/data/grove.jhp) tracks sizes through an exchange path. The
+[double cover](lib/libmath/topology/sheets.jhp) proves an equivalence between a family
 indexed by the circle and the family built from boolean negation.
 
 ```sh
-out/jihoop check lib/math/families.jhp
+out/jihoop check lib/libmath/families.jhp
 out/jihoop run examples/grove.jhp
 out/jihoop run examples/sheets.jhp
 ```
@@ -259,23 +264,23 @@ The [diagonal example](examples/cardinal.jhp) accepts a square of bits
 and prints a row missing from it.
 
 ```sh
-out/jihoop check lib/math/cardinal.jhp
+out/jihoop check lib/libmath/cardinal.jhp
 out/jihoop run examples/cardinal.jhp -- 010 100 110
 ```
 
 The [algebra library](docs/algebra.md) builds groups, rings and fields
-from dependent pairs. [Group univalence](lib/math/algebra/grouppath.jhp) identifies
+from dependent pairs. [Group univalence](lib/libmath/algebra/grouppath.jhp) identifies
 paths of groups with group isomorphisms. Applying it to
-[π₁(S¹) ≅ ℤ](lib/math/topology/pi1.jhp) gives a path that computes winding numbers.
-The [torus proof](lib/math/topology/torusgroup.jhp) uses a direct product to compute
+[π₁(S¹) ≅ ℤ](lib/libmath/topology/pi1.jhp) gives a path that computes winding numbers.
+The [torus proof](lib/libmath/topology/torusgroup.jhp) uses a direct product to compute
 both winding numbers in π₁(T²) ≅ ℤ × ℤ.
-The [general construction](lib/math/topology.jhp) uses set-truncated loops,
+The [general construction](lib/libmath/topology.jhp) uses set-truncated loops,
 preserves products and gives π₁(S²) ≅ 1.
-The library also implements [𝔽₂](lib/math/algebra/f2.jhp) on booleans.
+The library also implements [𝔽₂](lib/libmath/algebra/f2.jhp) on booleans.
 
 ```sh
-out/jihoop check lib/math/algebra.jhp
-out/jihoop check lib/math/topology.jhp
+out/jihoop check lib/libmath/algebra.jhp
+out/jihoop check lib/libmath/topology.jhp
 out/jihoop run examples/orientation.jhp
 out/jihoop run examples/torus.jhp
 out/jihoop run examples/f2.jhp
@@ -283,12 +288,12 @@ out/jihoop run examples/f2.jhp
 
 The [algebraic geometry library](docs/geometry.md) builds spectra from
 commutative rings, localizes at their points and glues regular functions.
-It constructs [schemes](lib/math/geometry/scheme.jhp), open subschemes
+It constructs [schemes](lib/libmath/geometry/scheme.jhp), open subschemes
 and morphisms. The [two-point example](examples/scheme.jhp) glues a
 section on Spec(𝔽₂ × 𝔽₂) and reads it back on each chart.
 
 ```sh
-out/jihoop check lib/math/geometry.jhp
+out/jihoop check lib/libmath/geometry.jhp
 out/jihoop run examples/scheme.jhp
 ```
 
@@ -301,21 +306,21 @@ The [two-point example](examples/shift.jhp) computes the action of
 over 𝔽₂[ε]/(ε²), a copy of 𝔽₂ survives in every degree.
 
 ```sh
-out/jihoop check lib/math/derived/core.jhp
-out/jihoop check lib/math/derived/spec.jhp
-out/jihoop check lib/math/derived.jhp
+out/jihoop check lib/libmath/derived/core.jhp
+out/jihoop check lib/libmath/derived/spec.jhp
+out/jihoop check lib/libmath/derived.jhp
 out/jihoop run examples/shift.jhp
 out/jihoop run examples/derived.jhp
 ```
 
 The [category theory library](docs/yoneda.md) proves the
-[Yoneda lemma](lib/math/category/yoneda.jhp) for small categories and set-valued
+[Yoneda lemma](lib/libmath/category/yoneda.jhp) for small categories and set-valued
 presheaves. Evaluating a natural transformation from Hom(−, a) to P at
 the identity of a gives an element of P(a). The example uses this one
 value to recover the states of two lamps under every possible wiring.
 
 ```sh
-out/jihoop check lib/math/category/yoneda.jhp
+out/jihoop check lib/libmath/category/yoneda.jhp
 out/jihoop run examples/yoneda.jhp
 ```
 
@@ -325,50 +330,50 @@ multiplication, and the three monad laws. The Writer example records
 lamp commands in order and counts flips modulo two.
 
 ```sh
-out/jihoop check lib/math/category/kleisli.jhp
+out/jihoop check lib/libmath/category/kleisli.jhp
 out/jihoop run examples/monad.jhp
 ```
 
 The fundamental group of the [figure eight](docs/eight.md) is the
-free group on two generators. [Gluing two circles](lib/math/topology/wedge.jhp) gives
+free group on two generators. [Gluing two circles](lib/libmath/topology/wedge.jhp) gives
 the same computation. The map to the torus sends the commutator
-`abAB` to zero and realizes [abelianization](lib/math/topology/abelianization.jhp).
+`abAB` to zero and realizes [abelianization](lib/libmath/topology/abelianization.jhp).
 In the example, uppercase letters traverse loops backwards.
 
 ```sh
-out/jihoop check lib/math/topology/eightgroup.jhp
+out/jihoop check lib/libmath/topology/eightgroup.jhp
 out/jihoop run examples/eight.jhp -- ab ba abBA abAB
 ```
 
 [Set truncation and quotients](docs/quotients.md) use recursive path
-fields to identify parallel paths. The [quotient group](lib/math/algebra/quotgroup.jhp)
+fields to identify parallel paths. The [quotient group](lib/libmath/algebra/quotgroup.jhp)
 has a projection and a universal property for homomorphisms.
-The [first isomorphism theorem](lib/math/algebra/image.jhp) identifies G / ker f
-with the image of f. [Signed parity](lib/math/algebra/modtwo.jhp) applies it to
+The [first isomorphism theorem](lib/libmath/algebra/image.jhp) identifies G / ker f
+with the image of f. [Signed parity](lib/libmath/algebra/modtwo.jhp) applies it to
 prove ℤ/2ℤ ≅ (𝔽₂, +).
 
 ```sh
-out/jihoop check lib/math/foundations/settrunc.jhp
-out/jihoop check lib/math/algebra/image.jhp
+out/jihoop check lib/libmath/foundations/settrunc.jhp
+out/jihoop check lib/libmath/algebra/image.jhp
 out/jihoop run examples/modtwo.jhp
 ```
 
 [Nested recursion](docs/nested.md) lets a node store its children in
-a user-defined list. The [rose tree library](lib/math/data/rose.jhp) proves that
+a user-defined list. The [rose tree library](lib/libmath/data/rose.jhp) proves that
 mapping labels preserves identity and composition.
 
 ```sh
-out/jihoop check lib/math/data/rose.jhp
+out/jihoop check lib/libmath/data/rose.jhp
 out/jihoop run examples/rose.jhp -- odd
 ```
 
 [Inductive-inductive types](docs/inductive.md) let a family depend on
-another member of the same block. The [typed syntax](lib/math/data/context.jhp)
+another member of the same block. The [typed syntax](lib/libmath/data/context.jhp)
 defines contexts, types and terms together and interprets dependent
 function application.
 
 ```sh
-out/jihoop check lib/math/inductive.jhp
+out/jihoop check lib/libmath/inductive.jhp
 out/jihoop run examples/context.jhp
 ```
 

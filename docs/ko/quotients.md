@@ -3,21 +3,22 @@
 두 구성 모두 일반적인 고차 귀납 구문으로 씁니다. 각 예제를 따로 `demo.jhp`로
 저장하고 `jihoop check demo.jhp`를 실행하세요.
 
-한 번에 불러오려면 집합 절단과 집합 몫에는 [hit.jhp](../../lib/math/hit.jhp)를,
+한 번에 불러오려면 집합 절단과 집합 몫에는 [hit.jhp](../../lib/libmath/hit.jhp)를,
 몫군, 제1동형정리와 부호 있는 정수의 홀짝성에는
-[algebra.jhp](../../lib/math/algebra.jhp)를 사용하세요. 아래 예제에서는 의존
+[algebra.jhp](../../lib/libmath/algebra.jhp)를 사용하세요. 아래 예제에서는 의존
 관계가 잘 드러나도록 더 작은 모듈을 씁니다.
 
 ## 집합 절단
 
-[명제 절단](../../lib/math/foundations/truncation.jhp)은 임의의 두 점을 잇는
-경로를 줍니다. [집합 절단](../../lib/math/foundations/settrunc.jhp)은 끝점이 같은
+[명제 절단](../../lib/libmath/foundations/truncation.jhp)은 임의의 두 점을 잇는
+경로를 줍니다. [집합 절단](../../lib/libmath/foundations/settrunc.jhp)은 끝점이 같은
 임의의 두 경로 사이의 경로를 줍니다. 예를 들어 `SetTrunc(Bool)` 안에서 `true`와
 `false`는 여전히 구별됩니다. 절단에서 나가는 함수로 원래 비트를 복원할 수
 있습니다.
 
 ```jihoop check
-include "@std/math/foundations/settrunc.jhp"
+import "@libmath/foundations/sets.jhp" { boolSet }
+import "@libmath/foundations/settrunc.jhp" { SetTrunc, inc0, setTruncRec, squash0 }
 
 def recover(t: SetTrunc(Bool)) -> Bool {
     setTruncRec[Bool, Bool](fn b => b, boolSet, t)
@@ -42,7 +43,8 @@ theorem collapseLoop(x: SetTrunc(Bool), p: Path(SetTrunc(Bool), x, x))
 정사각형에서의 계산을 직접 적습니다.
 
 ```jihoop check
-include "@std/math/foundations/settrunc.jhp"
+import "@libmath/foundations/sets.jhp" { IsSet }
+import "@libmath/foundations/settrunc.jhp" { SetTrunc, inc0, squash0 }
 
 def mapOut[A: Type, B: Type](f: A -> B, s: IsSet(B), t: SetTrunc(A)) -> B {
     match t {
@@ -75,7 +77,7 @@ def mapOut[A: Type, B: Type](f: A -> B, s: IsSet(B), t: SetTrunc(A)) -> B {
 ## 집합 몫
 
 작은 관계 `R : A -> A -> Type`에 대한
-[Quotient](../../lib/math/foundations/quotient.jhp)에는 생성자가 세 개 있습니다.
+[Quotient](../../lib/libmath/foundations/quotient.jhp)에는 생성자가 세 개 있습니다.
 `classOf`는 동치류를 만들고, `relate`는 관계를 증명하는 증거마다 경로를 주며,
 `squashQ`는 평행한 경로를 동일시합니다. 경로는 뒤집거나 이을 수 있으므로 주어진
 관계가 대칭적이지도 추이적이지도 않아도 됩니다.
@@ -85,7 +87,8 @@ def mapOut[A: Type, B: Type](f: A -> B, s: IsSet(B), t: SetTrunc(A)) -> B {
 뒤 둘째 비트를 잊어 봅시다.
 
 ```jihoop check
-include "@std/math/foundations/quotient.jhp"
+import "@libmath/foundations/quotient.jhp" { Quotient, classOf, quotRec }
+import "@libmath/foundations/sets.jhp" { boolSet }
 
 def Bits : Type { Sigma(x: Bool, Bool) }
 def sameFirst(a: Bits, b: Bits) -> Type { Path(Bool, fst(a), fst(b)) }
@@ -106,12 +109,13 @@ theorem readPair(x: Bool, y: Bool) ->
 의존적인 집합족을 다룹니다. 명제족이라면 `quotProp`이 관계와 정사각형의 경우를
 자동으로 채웁니다.
 
-[같다는 관계로 몫을 취하면](../../lib/math/foundations/quotient.jhp) 집합 절단을
+[같다는 관계로 몫을 취하면](../../lib/libmath/foundations/quotient.jhp) 집합 절단을
 복원합니다. `A`에 고차 경로가 있더라도 대표원에 대한 귀납법으로 두 합성이 모두
 항등함수임을 보입니다.
 
 ```jihoop check
-include "@std/math/foundations/quotient.jhp"
+import "@libmath/foundations/quotient.jhp" { classOf, eqRel, quotientByEquality }
+import "@libmath/foundations/settrunc.jhp" { SetTrunc, inc0 }
 
 theorem samePoints(A: Type, a: A)
     -> Path(SetTrunc(A), fst(quotientByEquality(A))(classOf(A, eqRel(A), a)), inc0(A, a)) {
@@ -125,13 +129,15 @@ theorem samePoints(A: Type, a: A)
 
 ## 몫군
 
-[quotgroup.jhp](../../lib/math/algebra/quotgroup.jhp)의 `Stable(A, G, R)`은 `R`의
+[quotgroup.jhp](../../lib/libmath/algebra/quotgroup.jhp)의 `Stable(A, G, R)`은 `R`의
 증거에 적용할 세 연산을 묶습니다. 왼쪽에서 곱하기, 오른쪽에서 곱하기와 역원
 취하기가 관계를 보존해야 합니다. 그러면 사영 `classHom`이 곱을 보존한다는 사실은
 계산으로 성립합니다.
 
 ```jihoop check
-include "@std/math/algebra/quotgroup.jhp"
+import "@libmath/algebra/group.jhp" { Group, mul }
+import "@libmath/algebra/quotgroup.jhp" { Stable, quotGroup }
+import "@libmath/foundations/quotient.jhp" { Quotient, classOf }
 
 theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
     C: Stable(A, G, R), x: A, y: A)
@@ -141,10 +147,10 @@ theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
 ```
 
 `quotRec2`는 인자를 하나씩 처리해 몫 위에 곱을 정의합니다.
-[전사성](../../lib/math/foundations/surjection.jhp)은 각 올을 명제 절단하면 원소가
+[전사성](../../lib/libmath/foundations/surjection.jhp)은 각 올을 명제 절단하면 원소가
 있다는 뜻입니다. `classOnto`는 사영에 대해 이를 증명합니다. 군의 법칙은 명제이므로
 각 동치류에서 대표원을 하나씩 고르지 않고도
-[대표원 위에서 검사](../../lib/math/algebra/descent.jhp)할 수 있습니다.
+[대표원 위에서 검사](../../lib/libmath/algebra/descent.jhp)할 수 있습니다.
 
 `quotHom`은 관계와 양립하는 준동형을 몫 위에 정의합니다. `quotHomExt`는
 동치류에서의 일치로 유일성을 보장합니다. `quotGroupUniversal`은 이를 합쳐
@@ -153,7 +159,7 @@ theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
 ## 두 동치류는 언제 같을까?
 
 `R`이 명제에 값을 갖는 동치 관계일 때
-[유효성](../../lib/math/foundations/effective.jhp)은 `relate`의 역을 줍니다. `a`를
+[유효성](../../lib/libmath/foundations/effective.jhp)은 `relate`의 역을 줍니다. `a`를
 고정하고 술어 `R(a, -)`를 생각합시다. 관계가 있는 두 입력에 대해 대칭성과
 추이성으로 두 명제 사이의 양방향 사상을 얻습니다. 유니밸런스는 이 사상들을 경로로
 바꿉니다. 작은 명제들의 타입 `Props`는 `Type1`에 속하는 집합입니다. 보통의 몫
@@ -162,7 +168,8 @@ theorem classProduct(A: Type, G: Group(A), R: A -> A -> Type,
 정의합니다. 이제 동치류 사이의 경로를 따라 반사성을 운반하면 `R(a, b)`를 얻습니다.
 
 ```jihoop check
-include "@std/math/foundations/effective.jhp"
+import "@libmath/foundations/effective.jhp" { EquivalenceRel, Props, propsSet, quotientPath }
+import "@libmath/foundations/quotient.jhp" { Quotient, Respects, classOf, quotRec }
 
 theorem descendAtClass[A: Type](R: A -> A -> Type, P: A -> Props,
     h: Respects.{1}(A, Props, R, P), a: A)
@@ -179,25 +186,30 @@ theorem recoverRelation(A: Type, R: A -> A -> Type, E: EquivalenceRel(A, R),
 
 ## 정규부분군과 제1동형정리
 
-[부분군](../../lib/math/algebra/subgroup.jhp)은 항등원을 포함하고 곱과 역원에 대해
+[부분군](../../lib/libmath/algebra/subgroup.jhp)은 항등원을 포함하고 곱과 역원에 대해
 닫힌 명제 값 술어입니다. `Normal`은 켤레에 대해서도 닫혀 있다는 조건을 추가합니다.
-임의의 부분군에 대해 [cosetPath](../../lib/math/algebra/cosets.jhp)는 왼쪽
+임의의 부분군에 대해 [cosetPath](../../lib/libmath/algebra/cosets.jhp)는 왼쪽
 잉여류가 같은지 여부를 x⁻¹y의 소속 여부로 특징짓습니다. 왼쪽에서 곱하면 이 차이는
 그대로입니다. 오른쪽에서 z를 곱하면 z⁻¹에 의한 켤레가 됩니다. 따라서 정규성이
 있으면 잉여류 위에 곱을 정의할 수 있습니다.
 
 G에서 H로 가는 준동형 f에 대해
-[kernelNormal](../../lib/math/algebra/groupkernel.jhp)은 항등원으로 가는 원소들이
+[kernelNormal](../../lib/libmath/algebra/groupkernel.jhp)은 항등원으로 가는 원소들이
 정규부분군을 이룸을 증명합니다. 반대로 `projectionKernel`은 정규부분군의 사영의
 핵에서 그 부분군을 정의한 술어를 복원합니다.
 
-[제1동형정리](../../lib/math/algebra/firstiso.jhp)의 사상은 x의 동치류를 f(x)로
+[제1동형정리](../../lib/libmath/algebra/firstiso.jhp)의 사상은 x의 동치류를 f(x)로
 보냅니다. 두 상이 같으면 x⁻¹y는 핵에 속하므로 동치류 위에서 단사입니다. 이 유도
 사상의 올은 명제입니다. 전사인 경우에는 f의 올에 원소가 존재한다는 사실만으로
 유일한 역상인 동치류를 얻을 수 있습니다.
 
 ```jihoop check
-include "@std/math/algebra/firstiso.jhp"
+import "@libmath/algebra/cosets.jhp" { coset }
+import "@libmath/algebra/firstiso.jhp" { firstIso }
+import "@libmath/algebra/group.jhp" { Group }
+import "@libmath/algebra/grouphom.jhp" { GroupHom }
+import "@libmath/algebra/groupkernel.jhp" { Kernel }
+import "@libmath/foundations/surjection.jhp" { Surjective }
 
 theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
     h: GroupHom(A, B, G, H), onto: Surjective(A, B, fst(h)), a: A)
@@ -205,7 +217,7 @@ theorem onRepresentative(A: Type, B: Type, G: Group(A), H: Group(B),
         coset(G, Kernel[A, B](G, H, h), a)), fst(h)(a)) { refl }
 ```
 
-임의의 준동형에 대해 [firstIsoImage](../../lib/math/algebra/image.jhp)는
+임의의 준동형에 대해 [firstIsoImage](../../lib/libmath/algebra/image.jhp)는
 $G/\ker f \cong \operatorname{im} f$를 증명합니다. 상에 속한다는 것은 올의 명제
 절단으로 정의합니다. [대각선 테스트](../../tests/firstiso.jhp)는 b를 𝔽₂의 덧셈군
 두 개의 곱에서 (b, b)로 보냅니다. (true, false)가 상에 속하지 않음을 증명하고
@@ -213,10 +225,10 @@ $G/\ker f \cong \operatorname{im} f$를 증명합니다. 상에 속한다는 것
 
 ## 2를 법으로 하는 정수
 
-[부호 있는 나눗셈](../../lib/math/algebra/halves.jhp)은 모든 정수 x를 2k 또는 2k +
+[부호 있는 나눗셈](../../lib/libmath/algebra/halves.jhp)은 모든 정수 x를 2k 또는 2k +
 1로 복원합니다. 예를 들어 −3 = 2(−2) + 1입니다. 두 배 한 뒤 반으로 나누면 원래
 수가 된다는 증명으로 k의 유일성을 얻습니다.
-[modtwo.jhp](../../lib/math/algebra/modtwo.jhp)는 짝수 부분군을 두 배 사상의 상 및
+[modtwo.jhp](../../lib/libmath/algebra/modtwo.jhp)는 짝수 부분군을 두 배 사상의 상 및
 홀짝성 사상의 핵과 동일시합니다. 그리고 다음 군 동형을 증명합니다.
 
 $$
@@ -224,7 +236,10 @@ $$
 $$
 
 ```jihoop check
-include "@std/math/algebra/modtwo.jhp"
+import "@libmath/algebra/modtwo.jhp" { ModTwo, fromDouble, modTwo, modTwoPath }
+import "@libmath/algebra/parity.jhp" { oddInt }
+import "@libmath/data/integer.jhp" { Above, Below, Int, down }
+import "@libmath/data/nat.jhp" { suc, zero }
 
 def m3 : Int { Below(suc(suc(zero))) }
 def p5 : Int { Above(suc(suc(suc(suc(suc(zero)))))) }
@@ -243,7 +258,7 @@ theorem readClass(x: Int)
 예를 들어 `refl`만으로는 0과 2의 동치류를 동일시할 수 없습니다.
 
 ```sh
-out/jihoop check lib/math/algebra/image.jhp
+out/jihoop check lib/libmath/algebra/image.jhp
 out/jihoop run examples/modtwo.jhp
 ```
 

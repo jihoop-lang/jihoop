@@ -1,6 +1,5 @@
 """Test descent, signed division and the isomorphism on actual classes."""
 
-from pathlib import Path
 
 from algebra import integer
 
@@ -31,7 +30,7 @@ BAD = (
 
 def run(tmp, compiler, invoke):
     src = tmp / "quotient.jhp"
-    prefix = f'include "{Path("lib/math/algebra/modtwo.jhp").resolve()}"\n'
+    prefix = 'import "@libmath/algebra.jhp" *\n'
     for snippet, message in BAD:
         src.write_text(prefix + snippet + "\n")
         try:

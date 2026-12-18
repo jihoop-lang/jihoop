@@ -183,11 +183,12 @@ def native(tmp, compiler, invoke, verify, target, engine, opts):
                            ("n: i64, v: **u8", "v[n - 1][0] as i64")]:
         build(f"fn main({params}) -> i64 {{ {result} }}", args=("*",))
         build(f"fn main({params}) {{ {result} }}", status=0, args=("*",))
-    build('''include "@std/libjihoop.jhp"
+    build('''import "@std/io.jhp" { exit }
 fn main(ok: bool) -> i64 { if ok { 42 } else { 1 } }
 fn _start() { exit(main(true)) }
 ''')
-    build('''include "@std/libjihoop.jhp"
+    build('''import "@std/io.jhp" { exit, println }
+import "@std/bytes.jhp" { equal }
 fn main() -> i64 { println("unused"); 99 }
 fn _start(stack: *i64) {
     let argv = (stack + 1) as **u8
@@ -207,7 +208,8 @@ fn _start(stack: *i64) {
     core = invoke(compiler, "emit-core", *flags, source, output=None).stdout
     assert core.count(b"fn ") == 1 and b"fn _start (0 words)" in core
 
-    build('''include "@std/libjihoop.jhp"
+    build('''import "@libjihoop/linux.jhp" { os_close, os_id, os_unmap }
+import "@libjihoop/numbers.jhp" { LINUX_NR_GETPID, LINUX_NR_MMAP, LINUX_NR_WRITE }
 fn main() -> i64 {
     if syscall(LINUX_NR_GETPID) != os_id() { return 1 }
     if syscall(LINUX_NR_WRITE, 1, "ok", 2) != 2 { return 2 }

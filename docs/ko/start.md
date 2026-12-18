@@ -15,7 +15,7 @@
 `tick(Red)`를 `tick(Amber)`로 바꿔 보세요.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { println }
 
 type Light = Red | Green | Amber
 
@@ -87,7 +87,7 @@ theorem threeTicks : (x: Light) ->
 이번에는 정리와 프로그램이 같은 `tick`을 사용합니다.
 
 ```jihoop run
-include "@std/io.jhp"
+import "@std/io.jhp" { print, println }
 
 type Light = Red | Green | Amber
 

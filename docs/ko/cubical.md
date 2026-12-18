@@ -10,7 +10,8 @@ jihoop은 실험적인 소규모 의존 타입 이론에서 항을 검사합니�
 종료 상태는 0입니다. 큐비컬 선언이 있는 파일에는 `main`이 없어도 됩니다.
 
 ```jihoop check
-include "@std/math/foundations/univalence.jhp"
+import "@libmath/foundations/cubical.jhp" { concatTypes, equiv, ua }
+import "@libmath/foundations/univalence.jhp" { typePathExt }
 
 def neg(x: Bool) -> Bool { !x }
 
@@ -57,7 +58,7 @@ $$
 컴파일러는 명시한 타입의 변수에 대해 증명을 검사합니다. 두 타입의 생성자 수가
 같다는 이유만으로 동치를 추론하지 않습니다.
 
-[cubical.jhp](../../lib/math/foundations/cubical.jhp)의 정의는 일반 소스 코드입니다.
+[cubical.jhp](../../lib/libmath/foundations/cubical.jhp)의 정의는 일반 소스 코드입니다.
 
 ```text
 def ua.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A, B)) -> Path(Type.{u}, A, B) {
@@ -130,7 +131,7 @@ out/jihoop emit-core examples/univalence.jhp
 매개변수가 정해지면 호출은 커리되므로 `f(a, b)`와 `f(a)(b)`가 일치합니다.
 
 ```jihoop check
-include "@std/math/foundations/cubical.jhp"
+import "@libmath/foundations/cubical.jhp" { sym }
 
 theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
     -> Path(Path(A, x, y), sym(sym(p)), p) {
@@ -240,14 +241,14 @@ theorem rise[A: Type, B: Type](p: Path(Type, A, B), x: A)
 
 ## 증명이 보장하는 것
 
-`out/jihoop check lib/math/foundations/univalence.jhp`를 실행하세요. 정리
+`out/jihoop check lib/libmath/foundations/univalence.jhp`를 실행하세요. 정리
 `univalence`는 같은 우주의 임의의 두 타입에 적용됩니다.
 
 ```text
 theorem univalence.{u}(A: Type.{u}, B: Type.{u}) -> Equiv(Path(Type.{u}, A, B), Equiv(A, B))
 ```
 
-[증명](../../lib/math/foundations/univalence.jhp)은 `pathToEquiv`를 순방향
+[증명](../../lib/libmath/foundations/univalence.jhp)은 `pathToEquiv`를 순방향
 사상으로, `ua`를 양쪽 역함수로 사용합니다. `uaRight`는 역함수의 증거가 명제를
 이룸을 보여 점별 계산을 동치 전체 사이의 경로로 확장합니다. `uaEta`는 정사각형을
 채워 반대 방향을 증명합니다. 이 논증은 컴파일러의 기본 합성 및 붙이기 규칙을

@@ -1,15 +1,16 @@
-# 표준 라이브러리 레퍼런스
+# 라이브러리 레퍼런스
 
 찾는 선언의 이름을 검색하거나 아래에서 모듈을 선택하세요.
-각 모듈 페이지에는 그 파일이 직접 가져오는 모듈과 그 안에 작성한 선언이
-나옵니다. 이름 옆의 소스 링크를 누르면 구현이 시작되는 줄로 이동합니다.
+각 모듈 페이지에는 그 파일이 직접 가져오는 모듈과 공개한 선언이 나옵니다.
+가져온 모듈 옆의 `pub`은 [다시 공개한 이름](modules.md#공개할-이름-정하기)이
+있다는 표시입니다. 이름 옆의 소스 링크를 누르면 구현이 시작되는 줄로 이동합니다.
 
 ## 선언 읽기
 
-[option.jhp](../../lib/option.jhp)의 `map` 타입을 살펴봅시다.
+[option.jhp](../../lib/std/option.jhp)의 `map` 타입을 살펴봅시다.
 
 ```text
-fn map(comptime T: type, comptime U: type, x: Option(T), comptime f: fn(T) -> U) -> Option(U)
+pub fn map(comptime T: type, comptime U: type, x: Option(T), comptime f: fn(T) -> U) -> Option(U)
 ```
 
 입력에는 `T`가, 출력에는 `U`가 들어갑니다. `T`를 받아 `U`를 돌려주는
@@ -17,8 +18,8 @@ fn map(comptime T: type, comptime U: type, x: Option(T), comptime f: fn(T) -> U)
 아래 예제에서는 정수를 불리언으로 변환합니다.
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/option.jhp"
+import "@std/io.jhp" { println }
+import "@std/option.jhp" { None, Some, map, value_or }
 
 fn positive(n: i64) -> bool { n > 0 }
 

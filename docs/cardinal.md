@@ -1,7 +1,7 @@
 # Transfinite cardinals
 
 The naturals can number all pairs of naturals. Can they number every
-infinite sequence of bits? [The cardinal library](../lib/math/cardinal.jhp)
+infinite sequence of bits? [The cardinal library](../lib/libmath/cardinal.jhp)
 proves that the first enumeration works and constructs a sequence
 missing from any proposed second enumeration.
 
@@ -9,7 +9,7 @@ From a source checkout, try the [diagonal program](../examples/cardinal.jhp).
 
 ```sh
 ./dev
-out/jihoop check lib/math/cardinal.jhp
+out/jihoop check lib/libmath/cardinal.jhp
 out/jihoop run examples/cardinal.jhp -- 010 100 110
 ```
 
@@ -39,12 +39,16 @@ $$
 \operatorname{pair}(x,y) = x + \frac{(x+y)(x+y+1)}{2}
 $$
 
-[The pairing proof](../lib/math/cardinal/pairing.jhp) checks the
+[The pairing proof](../lib/libmath/cardinal/pairing.jhp) checks the
 formula against a walk along diagonals. `pairUnpair` and `unpairPair`
 prove both round trips for arbitrary inputs.
 
 ```jihoop check
-include "@std/math/cardinal/countable.jhp"
+import "@libmath/cardinal/arithmetic.jhp" { cardAdd, cardMul }
+import "@libmath/cardinal/countable.jhp" { CountablyInfinite, aleph0, aleph0Add, aleph0Mul }
+import "@libmath/cardinal/pairing.jhp" { pairNat, unpairNat, unpairPair }
+import "@libmath/data/nat.jhp" { Nat, suc, zero }
+import "@libmath/foundations/product.jhp" { Prod }
 
 theorem secondDiagonal : Path(Prod(Nat, Nat),
     unpairNat(suc(suc(suc(zero)))), (zero, suc(suc(zero)))) { refl }
@@ -58,7 +62,7 @@ theorem twoLists : CountablyInfinite(cardAdd(aleph0, aleph0)) { aleph0Add }
 theorem allPairs : CountablyInfinite(cardMul(aleph0, aleph0)) { aleph0Mul }
 ```
 
-`finiteCard(n)` counts [a type with exactly n slots](../lib/math/data/slots.jhp).
+`finiteCard(n)` counts [a type with exactly n slots](../lib/libmath/data/slots.jhp).
 `finiteLTAleph0(n)` proves $n<\aleph_0$. Adding a finite set, multiplying
 by a positive finite size, or raising to a positive finite power preserves
 $\aleph_0$. The zero cases matter. Every size to the zeroth power
@@ -74,7 +78,9 @@ Write `cardinality(X)` for its size, or `card(A, s)` if `s` proves
 forgets the particular bijection.
 
 ```jihoop check
-include "@std/math/cardinal/basic.jhp"
+import "@libmath/cardinal/basic.jhp" { Cardinal, cardPath, cardinalEquality, cardinality }
+import "@libmath/category/category.jhp" { SetObject }
+import "@libmath/foundations/truncation.jhp" { Trunc }
 
 theorem fromBijection(X: SetObject, Y: SetObject, e: Equiv(fst(X), fst(Y)))
     -> Path(Cardinal, cardinality(X), cardinality(Y)) {
@@ -91,7 +97,7 @@ theorem fromSize(X: SetObject, Y: SetObject,
 The idea of forgetting the particular bijection appears in
 [the HoTT book, section 10.2](https://homotopytypetheory.org/wp-content/uploads/2013/03/hott-online-611-ga1a258c.pdf#page=358).
 Here `SetObject` lives in `Type1`, too large for `SetTrunc`. The
-[implementation](../lib/math/cardinal/basic.jhp) records the answers
+[implementation](../lib/libmath/cardinal/basic.jhp) records the answers
 a set gives to all small proposition-valued questions about sets.
 One such question asks whether the set is merely equivalent to `X`.
 This is the question used in `fromSize`. `Cardinal` lives in `Type2`,
@@ -129,7 +135,14 @@ until both injections exist finds the exact finite size. In particular,
 every infinite well-orderable set admits an injection from the naturals.
 
 ```jihoop check
-include "@std/math/cardinal/infinity.jhp"
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/finiteorder.jhp" { FiniteCardinal }
+import "@libmath/cardinal/infinity.jhp" { aleph0Least }
+import "@libmath/cardinal/order.jhp" { CardLE }
+import "@libmath/cardinal/successor.jhp" { WellOrderable }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem leastInfinite(em: ExcludedMiddle, x: Cardinal,
     w: WellOrderable(x), infinite: FiniteCardinal(x) -> Empty) -> CardLE(aleph0, x) {
@@ -145,7 +158,11 @@ Let `rows` be a table indexed by `A` in both directions. The predicate
 the alleged equality at that row's index.
 
 ```jihoop check
-include "@std/math/cardinal/continuum.jhp"
+import "@libmath/cardinal/cantor.jhp" { CardOnto, cantorDiagonal, diagonalMisses }
+import "@libmath/cardinal/continuum.jhp" { continuum, continuumNotEnumerable }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/data/nat.jhp" { Nat }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem missed(rows: Nat -> Nat -> Bool, n: Nat)
     -> Path(Nat -> Bool, rows(n), cantorDiagonal(rows)) -> Empty {
@@ -162,8 +179,8 @@ the second. The table contains `01` and `11`. Change `bitAt` and
 compare the printed result with the new rows.
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/math/cardinal/cantor.jhp"
+import "@std/io.jhp" { print, println }
+import "@libmath/cardinal/cantor.jhp" { cantorDiagonal }
 
 def bitAt(r: Bool, c: Bool) -> Bool { if r { true } else { c } }
 
@@ -193,11 +210,11 @@ For alephs, `cardSucc` uses the Hartogs construction to reach the next well-orde
 
 [Hartogs' theorem](https://people.maths.ox.ac.uk/bays/teaching/b1set/B1.2.pdf#page=30)
 looks for the least ordinal that does not inject into a given set.
-[Order codes](../lib/math/cardinal/ordercode.jhp) describe well-orders
+[Order codes](../lib/libmath/cardinal/ordercode.jhp) describe well-orders
 on decidable subsets of the set. The quotient identifies codes with
 increasing maps in both directions. If the quotient injected back into
 the original set, its own proper initial segments would give a bounded
-increasing map from its well-order to itself. [The proof](../lib/math/cardinal/hartogs.jhp)
+increasing map from its well-order to itself. [The proof](../lib/libmath/cardinal/hartogs.jhp)
 rules this out and proves minimality.
 
 `ExcludedMiddle` decides small propositions. Given it,
@@ -211,7 +228,16 @@ hypothesis. `bethStep` proves the stronger injection comparison with
 excluded middle.
 
 ```jihoop check
-include "@std/math/cardinal/growth.jhp"
+import "@libmath/cardinal/aleph.jhp" { aleph, aleph1, aleph1Least }
+import "@libmath/cardinal/basic.jhp" { Cardinal, cardinality }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/beth.jhp" { beth, bethDistinct }
+import "@libmath/cardinal/countable.jhp" { AtMostCountable, aleph0 }
+import "@libmath/cardinal/growth.jhp" { alephLT }
+import "@libmath/cardinal/order.jhp" { CardLE, CardLT }
+import "@libmath/cardinal/wellorder.jhp" { WellOrdered }
+import "@libmath/data/nat.jhp" { Nat, suc, zero }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem leastUncountable(em: ExcludedMiddle, W: WellOrdered,
     uncountable: AtMostCountable(cardinality(fst(W))) -> Empty)
@@ -237,7 +263,7 @@ turns a function of two arguments into one on pairs.
 `cardPowMonoExponent` takes a positive base and excluded middle
 to extend a function along an injection.
 
-With excluded middle, [the Schröder–Bernstein proof](../lib/math/cardinal/bernstein.jhp)
+With excluded middle, [the Schröder–Bernstein proof](../lib/libmath/cardinal/bernstein.jhp)
 turns injections in both directions into an equivalence. It uses
 [Martín Escardó's argument](https://homotopytypetheory.org/2020/01/26/the-cantor-schroder-bernstein-theorem-for-%E2%88%9E-groupoids/)
 to decide which points to send along the forward injection and which
@@ -246,11 +272,14 @@ equality of sizes.
 
 For two infinite well-orderable sizes, `infiniteAddMax` and
 `infiniteMulMax` identify the sum and product with their maximum.
-The key step in [the square law](../lib/math/cardinal/square.jhp) orders
+The key step in [the square law](../lib/libmath/cardinal/square.jhp) orders
 pairs by their larger coordinate, then breaks ties lexicographically.
 
 ```jihoop check
-include "@std/math/cardinal.jhp"
+import "@libmath/cardinal.jhp" {
+    Cardinal, ExcludedMiddle, Nat, aleph, aleph0, aleph1, alephInfinite, alephOrdered, cardAdd,
+    cardPow, cardTwo, infiniteAdd, selfPower, suc, zero
+}
 
 theorem addCountable(em: ExcludedMiddle)
     -> Path(Cardinal, cardAdd(aleph1, aleph0), aleph1) {
@@ -272,7 +301,13 @@ middle, a proof would rule out every intermediate size. The converse
 in `chFromGap` also asks for a well-ordering of the binary sequences.
 
 ```jihoop check
-include "@std/math/cardinal/hypothesis.jhp"
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/continuum.jhp" { continuum }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/hypothesis.jhp" { ContinuumHypothesis, chNoIntermediate }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem noGapUnderCH(em: ExcludedMiddle, ch: ContinuumHypothesis,
     x: Cardinal, lo: CardLT(aleph0, x), hi: CardLT(x, continuum)) -> Empty {
@@ -307,14 +342,23 @@ the stages have no supplied well-orders. The proof asks for
 `CountableChoice` to choose injections simultaneously. With actual
 injections and a bound absorbing the tags, use `bethOmegaBound` directly.
 
-[König's diagonal argument](../lib/math/cardinal/koenig.jhp) takes
+[König's diagonal argument](../lib/libmath/cardinal/koenig.jhp) takes
 a way of escaping each coordinate map. Applying it at coordinate $n$
 to all rows tagged $n$ gives one sequence missing from the whole table.
 For the beth limit, the missing entry is a binary predicate from the
 next stage. This needs no excluded middle.
 
 ```jihoop check
-include "@std/math/cardinal/orderedkoenig.jhp"
+import "@libmath/cardinal/aleph.jhp" { alephOmega }
+import "@libmath/cardinal/arithmetic.jhp" { cardPow }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/beth.jhp" { bethOmega }
+import "@libmath/cardinal/cantor.jhp" { CardOnto }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/koenig.jhp" { bethOmegaNoEnumeration }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/cardinal/orderedkoenig.jhp" { alephOmegaPowLT }
+import "@libmath/foundations/empty.jhp" { Empty }
 
 theorem missingAtLimit : CardOnto(bethOmega, cardPow(bethOmega, aleph0)) -> Empty {
     bethOmegaNoEnumeration
@@ -347,7 +391,13 @@ countable choice. Given $x<\beth_\omega$, find a stage with
 $x<\beth_n$. Then $2^x\le\beth_{n+1}<\beth_\omega$.
 
 ```jihoop check
-include "@std/math/cardinal/stronglimit.jhp"
+import "@libmath/cardinal/arithmetic.jhp" { cardPow, cardTwo }
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/beth.jhp" { bethOmega }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/cardinal/stronglimit.jhp" { bethOmegaStrongLimit }
+import "@libmath/cardinal/successor.jhp" { WellOrderable }
 
 theorem belowBethLimit(em: ExcludedMiddle, w: WellOrderable(bethOmega),
     x: Cardinal, h: CardLT(x, bethOmega)) -> CardLT(cardPow(cardTwo, x), bethOmega) {
@@ -364,7 +414,15 @@ the preceding operation countably many times. `alephSeries(x, k, n)`
 and `bethSeries(x, k, n)` give the terms before the next limit.
 
 ```jihoop check
-include "@std/math/cardinal/hierarchy.jhp"
+import "@libmath/cardinal/aleph.jhp" { alephOmega }
+import "@libmath/cardinal/basic.jhp" { Cardinal }
+import "@libmath/cardinal/bernstein.jhp" { ExcludedMiddle }
+import "@libmath/cardinal/countable.jhp" { aleph0 }
+import "@libmath/cardinal/hierarchy.jhp" { alephAdvance, alephSeriesLT }
+import "@libmath/cardinal/natorder.jhp" { omegaOrder }
+import "@libmath/cardinal/order.jhp" { CardLT }
+import "@libmath/cardinal/successor.jhp" { cardSucc, orderedSize }
+import "@libmath/data/nat.jhp" { suc, zero }
 
 theorem omegaPlusOne : Path(Cardinal,
     alephAdvance(alephOmega, zero), cardSucc(alephOmega)) { refl }
@@ -383,19 +441,19 @@ equality of arbitrary cardinals.
 
 ## Imports and checks
 
-Use `@std/math/cardinal.jhp` for the collection. The following paths
-are relative to `@std/math/cardinal/`.
+Use `@libmath/cardinal.jhp` for the collection. The following paths
+are relative to `@libmath/cardinal/`.
 
 | Module | What it provides |
 | --- | --- |
-| [basic.jhp](../lib/math/cardinal/basic.jhp), [order.jhp](../lib/math/cardinal/order.jhp) | Sizes, equality and comparisons |
-| [laws.jhp](../lib/math/cardinal/laws.jhp), [power.jhp](../lib/math/cardinal/power.jhp), [exponent.jhp](../lib/math/cardinal/exponent.jhp) | Arithmetic and monotonicity |
-| [finitearithmetic.jhp](../lib/math/cardinal/finitearithmetic.jhp), [infinity.jhp](../lib/math/cardinal/infinity.jhp) | Finite arithmetic, pigeonhole principle and the least infinite size |
-| [countable.jhp](../lib/math/cardinal/countable.jhp), [sequences.jhp](../lib/math/cardinal/sequences.jhp) | Countability, Cantor and Baire spaces |
-| [successor.jhp](../lib/math/cardinal/successor.jhp), [maximum.jhp](../lib/math/cardinal/maximum.jhp) | Successors, comparison and infinite arithmetic |
-| [growth.jhp](../lib/math/cardinal/growth.jhp), [hypothesis.jhp](../lib/math/cardinal/hypothesis.jhp) | Aleph and beth sequences, CH and GCH |
-| [stronglimit.jhp](../lib/math/cardinal/stronglimit.jhp) | Cofinal sequences, limit and strong limit cardinals |
-| [hierarchy.jhp](../lib/math/cardinal/hierarchy.jhp), [orderedkoenig.jhp](../lib/math/cardinal/orderedkoenig.jhp) | Iterated limits, their bounds and König's inequality |
+| [basic.jhp](../lib/libmath/cardinal/basic.jhp), [order.jhp](../lib/libmath/cardinal/order.jhp) | Sizes, equality and comparisons |
+| [laws.jhp](../lib/libmath/cardinal/laws.jhp), [power.jhp](../lib/libmath/cardinal/power.jhp), [exponent.jhp](../lib/libmath/cardinal/exponent.jhp) | Arithmetic and monotonicity |
+| [finitearithmetic.jhp](../lib/libmath/cardinal/finitearithmetic.jhp), [infinity.jhp](../lib/libmath/cardinal/infinity.jhp) | Finite arithmetic, pigeonhole principle and the least infinite size |
+| [countable.jhp](../lib/libmath/cardinal/countable.jhp), [sequences.jhp](../lib/libmath/cardinal/sequences.jhp) | Countability, Cantor and Baire spaces |
+| [successor.jhp](../lib/libmath/cardinal/successor.jhp), [maximum.jhp](../lib/libmath/cardinal/maximum.jhp) | Successors, comparison and infinite arithmetic |
+| [growth.jhp](../lib/libmath/cardinal/growth.jhp), [hypothesis.jhp](../lib/libmath/cardinal/hypothesis.jhp) | Aleph and beth sequences, CH and GCH |
+| [stronglimit.jhp](../lib/libmath/cardinal/stronglimit.jhp) | Cofinal sequences, limit and strong limit cardinals |
+| [hierarchy.jhp](../lib/libmath/cardinal/hierarchy.jhp), [orderedkoenig.jhp](../lib/libmath/cardinal/orderedkoenig.jhp) | Iterated limits, their bounds and König's inequality |
 
 [Client proofs](../tests/cardinal.jhp) exercise the public operations.
 [Finite checks](../tests/cardinal.py) compare the enumerations with an

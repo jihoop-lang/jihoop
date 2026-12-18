@@ -1,15 +1,17 @@
 # 수학 라이브러리
 
-[표준 라이브러리](packages.md#표준-라이브러리)의 `@std/math/` 아래에 수학 모듈이
-있습니다. 설치하면 단일 파일과 프로젝트 모두 오프라인에서 쓸 수 있습니다. 브라우저
+`@libmath`는 컴파일러와 함께 [설치하는 라이브러리](packages.md#설치된-라이브러리) 중
+하나로 수학 구조와 증명을 모아 둡니다. 설치하면 단일 파일과 프로젝트 모두 오프라인에서 쓸 수 있습니다. 브라우저
 플레이그라운드에서 `main` 함수가 있는 프로그램을 실행할 때도 같은 경로를
 사용합니다.
 
-이 증명을 `odd.jhp`로 저장하고 `jihoop check odd.jhp`를 실행해 보세요. 홀짝성을
-다루는 모듈에 부호 있는 정수와 2로 나눈 나머지 연산이 들어 있습니다.
+이 증명을 `odd.jhp`로 저장하고 `jihoop check odd.jhp`를 실행해 보세요. 첫 줄은
+홀짝성을 판정하는 연산을, 다음 두 줄은 정수와 자연수의 생성자를 가져옵니다.
 
 ```jihoop check
-include "@std/math/algebra/parity.jhp"
+import "@libmath/algebra/parity.jhp" { oddInt }
+import "@libmath/data/integer.jhp" { Below }
+import "@libmath/data/nat.jhp" { zero }
 
 theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 ```
@@ -23,35 +25,38 @@ theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 
 | 주제 | 불러올 경로의 예 | 더 읽을 내용 |
 | --- | --- | --- |
-| [기초](../../lib/math/foundations/) | `@std/math/foundations/cubical.jhp` | [경로와 유니밸런스](cubical.md), [몫](quotients.md) |
-| [자료형](../../lib/math/data/) | `@std/math/data/integer.jhp` | [벡터](families.md), [리스트](nested.md), [타입이 있는 구문](inductive.md) |
-| [기수](../../lib/math/cardinal/) | `@std/math/cardinal.jhp` | [가산성, 알레프, 베트와 극한](cardinal.md) |
-| [대수학](../../lib/math/algebra/) | `@std/math/algebra/group.jhp` | [군, 환, 체](algebra.md), [몫군](quotients.md) |
-| [대수기하학](../../lib/math/geometry/) | `@std/math/geometry.jhp` | [아이디얼, 스펙트럼과 스킴](geometry.md) |
-| [유도 대수기하학](../../lib/math/derived/) | `@std/math/derived/core.jhp` | [유도 아핀, 호모토피와 예제](derived.md) |
-| [위상수학](../../lib/math/topology/) | `@std/math/topology/winding.jhp` | [원과 토러스](hit.md), [8자 공간](eight.md) |
-| [범주론](../../lib/math/category/) | `@std/math/category/yoneda.jhp` | [전층](yoneda.md), [모나드](monad.md) |
+| [기초](../../lib/libmath/foundations/) | `@libmath/foundations/cubical.jhp` | [경로와 유니밸런스](cubical.md), [몫](quotients.md) |
+| [자료형](../../lib/libmath/data/) | `@libmath/data/integer.jhp` | [벡터](families.md), [리스트](nested.md), [타입이 있는 구문](inductive.md) |
+| [기수](../../lib/libmath/cardinal/) | `@libmath/cardinal.jhp` | [가산성, 알레프, 베트와 극한](cardinal.md) |
+| [대수학](../../lib/libmath/algebra/) | `@libmath/algebra/group.jhp` | [군, 환, 체](algebra.md), [몫군](quotients.md) |
+| [대수기하학](../../lib/libmath/geometry/) | `@libmath/geometry.jhp` | [아이디얼, 스펙트럼과 스킴](geometry.md) |
+| [유도 대수기하학](../../lib/libmath/derived/) | `@libmath/derived/core.jhp` | [유도 아핀, 호모토피와 예제](derived.md) |
+| [위상수학](../../lib/libmath/topology/) | `@libmath/topology/winding.jhp` | [원과 토러스](hit.md), [8자 공간](eight.md) |
+| [범주론](../../lib/libmath/category/) | `@libmath/category/yoneda.jhp` | [전층](yoneda.md), [모나드](monad.md) |
 
-군, 환, 체와 몫 라이브러리를 함께 쓰려면 `@std/math/algebra.jhp`를 불러오세요.
-`@std/math/commutative.jhp`에는 환 준동형, 가군, 분할 제곱 영 확장, 아이디얼,
-몫환과 국소화가 들어 있습니다. `@std/math/geometry.jhp`에서도 이 모듈을
-불러옵니다. 기본군과 그 계산에는 `@std/math/topology.jhp`를 쓰세요.
-`@std/math/hit.jhp`, `@std/math/families.jhp`, `@std/math/inductive.jhp`는 예제를
+군, 환, 체와 몫 라이브러리를 함께 쓰려면 `@libmath/algebra.jhp`를 불러오세요.
+`@libmath/commutative.jhp`에는 환 준동형, 가군, 분할 제곱 영 확장, 아이디얼,
+몫환과 국소화가 들어 있습니다. `@libmath/geometry.jhp`에서도 이 모듈을
+불러옵니다. 기본군과 그 계산에는 `@libmath/topology.jhp`를 쓰세요.
+`@libmath/hit.jhp`, `@libmath/families.jhp`, `@libmath/inductive.jhp`는 예제를
 귀납적 정의의 종류별로 묶습니다.
 
-불러오는 파일은 모두 하나의 이름 공간을 공유합니다. 필요한 모듈만 지정하면 이름과
-검사할 증명의 수를 줄일 수 있습니다. 위 증명에는 원에 대한 지식이 필요하지
-않습니다. 반면 루프 감김수의 홀짝성을 계산하려면 두 주제를 결합한 모듈을 쓰세요.
+기초, 자료형, 범주론에는 각각 `@libmath/foundations.jhp`, `@libmath/data.jhp`,
+`@libmath/category.jhp`를 씁니다. 이 파일들은 각 분야의 선언을
+[다시 공개](modules.md#공개할-이름-정하기)합니다. 개별 모듈을 가져오면
+그 모듈의 공개 이름을 쓸 수 있고 검사하는 증명도 줄어듭니다. 루프 감김수의
+홀짝성을 계산하려면 루프와 그 위에 작용하는 연산을 각각 가져옵니다.
 
 ```jihoop check
-include "@std/math/topology/loopparity.jhp"
+import "@libmath/topology/circle.jhp" { loop }
+import "@libmath/topology/loopparity.jhp" { loopParity }
 
 theorem oneTurnIsOdd : Path(Bool, fst(loopParity)(loop), true) { refl }
 ```
 
 [전체 작업량 한도](compiler.md#큐비컬-작업량-한도)는 불러온 모듈에도 적용됩니다.
-`@std/math/geometry.jhp`, `@std/math/derived/core.jhp`,
-`@std/math/derived/spec.jhp`, `@std/math/derived.jhp`는 각각 단독으로 기본 한도
+`@libmath/geometry.jhp`, `@libmath/derived/core.jhp`,
+`@libmath/derived/spec.jhp`, `@libmath/derived.jhp`는 각각 단독으로 기본 한도
 안에서 검사할 수 있습니다. 마지막 파일에는 유도 자기교차의 전체 구성이 들어
 있습니다. 개별 구성은
 [유도 대수기하학 모듈 선택](derived.md#불러올-모듈-선택하기)을 참고하세요.
@@ -62,31 +67,36 @@ theorem oneTurnIsOdd : Path(Bool, fst(loopParity)(loop), true) { refl }
 ## 기존 구성 활용하기
 
 개념을 정의하는 모듈을 선택하세요. 예를 들어 자연수에 관한 증명에는
-[nat.jhp](../../lib/math/data/nat.jhp)를 불러오면 됩니다.
-[natset.jhp](../../lib/math/data/natset.jhp)는 같은 두 수를 잇는 두 경로가
-일치한다는 증명을 추가합니다. [integer.jhp](../../lib/math/data/integer.jhp)와
-[intset.jhp](../../lib/math/data/intset.jhp)도 같은 방식으로 나뉩니다.
+[nat.jhp](../../lib/libmath/data/nat.jhp)를 불러오면 됩니다.
+[natset.jhp](../../lib/libmath/data/natset.jhp)는 같은 두 수를 잇는 두 경로가
+일치한다는 증명을 추가합니다. [integer.jhp](../../lib/libmath/data/integer.jhp)와
+[intset.jhp](../../lib/libmath/data/intset.jhp)도 같은 방식으로 나뉩니다.
 
 | 필요한 것 | 시작할 모듈 | 활용 예 |
 | --- | --- | --- |
-| `One`과 `star` | [foundations/unit](../../lib/math/foundations/unit.jhp) | 빈 환경과 전체 열린집합 |
-| `IsProp`, `IsSet`과 부분 타입 | [foundations/sets](../../lib/math/foundations/sets.jhp) | 구조, 단면과 사상 집합 |
-| 집합의 곱 | [foundations/product](../../lib/math/foundations/product.jhp) | Writer와 군의 직접곱 |
-| 이항 연산과 그 보존 | [algebra/operation](../../lib/math/algebra/operation.jhp) | 군과 환의 준동형 |
-| 결합 법칙과 항등원 법칙 | [algebra/monoid](../../lib/math/algebra/monoid.jhp) | Writer, 군과 환 |
-| 군 준동형 | [algebra/grouphom](../../lib/math/algebra/grouphom.jhp) | 환 사상과 군 동형 |
-| 가군과 선형 사상 | [algebra/module](../../lib/math/algebra/module.jhp) | 제곱 영 확장과 π₀의 πₙ 위 작용 |
-| 선형 동형 | [algebra/moduleiso](../../lib/math/algebra/moduleiso.jhp) | 유도 아핀의 호모토피 가군에 주는 좌표 |
-| 연산과 법칙으로 만든 가환환 | [algebra/commlaws](../../lib/math/algebra/commlaws.jhp) | 국소화와 단면환 |
-| 구조를 보존하는 사상의 범주 | [category/structured](../../lib/math/category/structured.jhp) | 군과 환 |
-| 환의 도표 | [category/ringcategory](../../lib/math/category/ringcategory.jhp) | 단체환과 단면의 제한 |
+| `One`과 `star` | [foundations/unit](../../lib/libmath/foundations/unit.jhp) | 빈 환경과 전체 열린집합 |
+| `IsProp`, `IsSet`과 부분 타입 | [foundations/sets](../../lib/libmath/foundations/sets.jhp) | 구조, 단면과 사상 집합 |
+| 집합의 곱 | [foundations/product](../../lib/libmath/foundations/product.jhp) | Writer와 군의 직접곱 |
+| 이항 연산과 그 보존 | [algebra/operation](../../lib/libmath/algebra/operation.jhp) | 군과 환의 준동형 |
+| 결합 법칙과 항등원 법칙 | [algebra/monoid](../../lib/libmath/algebra/monoid.jhp) | Writer, 군과 환 |
+| 군 준동형 | [algebra/grouphom](../../lib/libmath/algebra/grouphom.jhp) | 환 사상과 군 동형 |
+| 가군과 선형 사상 | [algebra/module](../../lib/libmath/algebra/module.jhp) | 제곱 영 확장과 π₀의 πₙ 위 작용 |
+| 선형 동형 | [algebra/moduleiso](../../lib/libmath/algebra/moduleiso.jhp) | 유도 아핀의 호모토피 가군에 주는 좌표 |
+| 연산과 법칙으로 만든 가환환 | [algebra/commlaws](../../lib/libmath/algebra/commlaws.jhp) | 국소화와 단면환 |
+| 구조를 보존하는 사상의 범주 | [category/structured](../../lib/libmath/category/structured.jhp) | 군과 환 |
+| 환의 도표 | [category/ringcategory](../../lib/libmath/category/ringcategory.jhp) | 단체환과 단면의 제한 |
 
 하나의 정의를 여러 [우주 수준](cubical.md#우주-매개변수)에서 쓸 수 있습니다. 예를
 들어 단면환은 `Type1`에 있고 각 점의 싹은 `Type`에 있습니다. 환 준동형에 대한 일반
 정리 `mapZero`를 둘 사이의 값매김에 바로 적용할 수 있습니다.
 
 ```jihoop check
-include "@std/math/geometry/sectionring.jhp"
+import "@libmath/algebra/ring.jhp" { ringZero }
+import "@libmath/algebra/ringhom.jhp" { mapZero }
+import "@libmath/geometry/ringsheaf.jhp" { RingSections, RingSheaf, ringsAt, sectionZero }
+import "@libmath/geometry/sectionring.jhp" { sectionEvaluation, sectionRing }
+import "@libmath/geometry/sheaf.jhp" { fiber }
+import "@libmath/geometry/space.jhp" { Open, Points, Space }
 
 theorem evaluateZero(T: Space, O: RingSheaf(T), U: Open(T), x: Points(T), u: fst(U)(x))
     -> Path(fiber(T, fst(O), x), fst(sectionZero(T, O, U))(x, u), ringZero(fst(ringsAt(T, O, x)))) {
@@ -102,8 +112,8 @@ theorem evaluateZero(T: Space, O: RingSheaf(T), U: Open(T), x: Points(T), u: fst
 - 직접 쓰는 모듈을 명시하세요. 예를 들어 벡터를 다루면서 `Int`를 쓰려면
   `data/integer.jhp`를, Writer에서 군의 곱을 쓰려면 `algebra/product.jhp`를,
   집합에서 유니밸런스 정리를 쓰려면 `foundations/univalence.jhp`를 추가합니다. 세
-  경로는 모두 `@std/math/`로 시작합니다. `GroupIso`에는
-  `@std/math/algebra/hom.jhp`가 필요합니다.
+  경로는 모두 `@libmath/`로 시작합니다. `GroupIso`에는
+  `@libmath/algebra/hom.jhp`가 필요합니다.
 - `propLine`, `homUnit`, `homInverse` 등 일부 증명은 이제 불투명합니다. 경로의
   끝점은 여전히 계산됩니다. 가변 차원에서 본문을 펼치던 증명은 명시된 경로를
   사용하세요.

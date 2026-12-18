@@ -1,6 +1,5 @@
 """Compare compiled and interpreted operations with Python integer arithmetic."""
 
-from pathlib import Path
 import random
 
 
@@ -13,7 +12,7 @@ def quotient(a, b):
 
 
 def gcd_program(path):
-    source = [f'include "{Path("lib/io.jhp").resolve()}"', """
+    source = ['import "@std/io.jhp" *', """
 fn euclid(x: i64, y: i64) -> i64 {
     var a = x
     var b = y
@@ -50,7 +49,7 @@ def program(path):
         (7, 7), (1 << 44, -(1 << 33)), (-(1 << 47), -(1 << 63)),
         (0x123456789ABCDEF, 0x1234567), (-10001, 333), (42, 11),
     ]
-    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"']
+    source = ['import "@std/io.jhp" *']
     source.append('fn show(x: i64) { print_int(x); println("") }')
     expected = []
     for index, (a, b) in enumerate(pairs):
@@ -95,7 +94,7 @@ def division_program(path):
             multiple = quotient(a, d) * d
             inputs.extend(x for x in (multiple - 1, multiple, multiple + 1) if low <= x <= high)
     inputs = sorted(set(inputs + [rng.randint(low, high) for _ in range(37)]))
-    source = [f'include "{Path("lib/io.jhp").resolve()}"',
+    source = ['import "@std/io.jhp" *',
               "fn digest(x: i64) -> i64 {", "    var h = 7"]
     for i, d in enumerate(divisors):
         pair = [f"    let q{i} = x / {d}", f"    let r{i} = x % {d}"]

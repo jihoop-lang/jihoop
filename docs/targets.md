@@ -61,7 +61,7 @@ storage. Read `argc` from `stack[0]` and obtain `argv` with
 `argv[argc] == null`, followed by the environment pointers.
 
 ```text
-include "@std/libjihoop.jhp"
+import "@std/io.jhp" { exit, println }
 
 fn _start(stack: *i64) {
     let argv = (stack + 1) as **u8
@@ -114,17 +114,18 @@ A WASI host may create files without executable permissions. The optional
 
 ## Source selection and validation
 
-For `include "platform.jhp"` the loader tries `platform.ARCH.jhp` beside
-the named file, then uses `platform.jhp` if that sibling is absent. This
+For `import "platform.jhp" as os` the loader first tries
+`platform.ARCH.jhp` beside the named file, then uses `platform.jhp`
+if that sibling is absent. The same rule applies to `include`. This
 rule does not change the root path supplied on the command line. See
-[the x86-64 default](../lib/platform.jhp),
-[the AArch64 implementation](../lib/platform.aarch64.jhp) and
-[the WASI implementation](../lib/platform.wasm32.jhp). Use the portable
-[io](../lib/io.jhp) and [arena](../lib/arena.jhp) helpers in application code.
+[the x86-64 default](../lib/libjihoop/platform.jhp),
+[the AArch64 implementation](../lib/libjihoop/platform.aarch64.jhp) and
+[the WASI implementation](../lib/libjihoop/platform.wasm32.jhp). Use the portable
+[io](../lib/std/io.jhp) and [arena](../lib/std/arena.jhp) helpers in application code.
 
 For a dependency that still uses `.jp`, the same rule selects
 `platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
-extension in the include path even when both versions exist.
+extension in the source path even when both versions exist.
 
 Run `./dev test --cross` with Python 3, Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the

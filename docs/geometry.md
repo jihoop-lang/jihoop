@@ -6,7 +6,7 @@ different value on each point. The [example](../examples/scheme.jhp)
 glues the two values and pulls the result back along both chart maps.
 
 ```sh
-out/jihoop check lib/math/geometry.jhp
+out/jihoop check lib/libmath/geometry.jhp
 out/jihoop run examples/scheme.jhp
 ```
 
@@ -28,7 +28,10 @@ Each `jihoop` block below is a separate file. Save one as `demo.jhp` and
 run `jihoop check demo.jhp`. The imports work with an offline installation.
 
 ```jihoop check
-include "@std/math/geometry/twocharts.jhp"
+import "@libmath/geometry/scheme.jhp" { GlobalSections }
+import "@libmath/geometry/spectrum.jhp" { Spec }
+import "@libmath/geometry/twopoints.jhp" { F2Pair, twoPoints, twoRing }
+import "@libmath/geometry/twosections.jhp" { glueBits, readGlobal, twoGlobalSections, twoScheme }
 
 theorem pointLabels : Equiv(Spec(twoRing), Bool) { twoPoints }
 
@@ -45,13 +48,16 @@ sections. Only `readBoth` reduces directly on two Boolean inputs.
 
 ## Ideals and localization
 
-[commutative.jhp](../lib/math/commutative.jhp) extends the
+[commutative.jhp](../lib/libmath/commutative.jhp) extends the
 [ring library](algebra.md) with unital maps, ideals, products, quotients
 and localizations. `C : CommRing(A)` gives the ring structure on `A`.
 Use `fst(C)` when an operation takes a ring without a commutativity proof.
 
 ```jihoop check
-include "@std/math/commutative.jhp"
+import "@libmath/commutative.jhp" {
+    CommRing, Ideal, IsUnit, QuotRing, awayHom, awayRing, awayUnit, residue, residueKernel,
+    ringZero
+}
 
 theorem killed[A: Type](C: CommRing(A), P: A -> Type, I: Ideal(C, P), x: A)
     -> Equiv(Path(QuotRing(C, P), residue(C, P, x),
@@ -65,23 +71,23 @@ theorem invert[A: Type](C: CommRing(A), f: A)
 }
 ```
 
-* An [ideal](../lib/math/algebra/ideal.jhp) is an additive subgroup
+* An [ideal](../lib/libmath/algebra/ideal.jhp) is an additive subgroup
   closed under multiplication by ring elements. `prePrime` pulls a
   prime ideal back along a ring homomorphism.
-* [Quotient rings](../lib/math/algebra/quotring.jhp) use additive
+* [Quotient rings](../lib/libmath/algebra/quotring.jhp) use additive
   cosets. `liftResidue` descends a homomorphism killing the ideal.
   `residueExt` proves uniqueness by comparing maps on representatives.
-* A [fraction](../lib/math/algebra/fraction.jhp) is a numerator paired
+* A [fraction](../lib/libmath/algebra/fraction.jhp) is a numerator paired
   with an allowed denominator. Two representatives agree when they
   admit a common expansion, multiplying each numerator and denominator
   by the same allowed factor on that side. The factors on the two sides
   can differ. `fractionEffective` recovers mere existence of such an
   expansion from an equality in the quotient.
-* [Localization](../lib/math/algebra/localization.jhp) constructs the
-  ring and inverts every denominator. [liftLocalization](../lib/math/algebra/loclift.jhp)
+* [Localization](../lib/libmath/algebra/localization.jhp) constructs the
+  ring and inverts every denominator. [liftLocalization](../lib/libmath/algebra/loclift.jhp)
   extends a homomorphism that inverts them. `locLiftBeta` and
   `localizationExt` give the computation and uniqueness laws.
-  [Away(C, f)](../lib/math/algebra/away.jhp) uses the powers of `f`.
+  [Away(C, f)](../lib/libmath/algebra/away.jhp) uses the powers of `f`.
 
 For example, multiplying both entries of (0,1)/1 by (1,0) gives
 (0,0)/(1,0). This is a valid expansion in the left stalk. Cancelling
@@ -91,17 +97,20 @@ For example, multiplying both entries of (0,1)/1 by (1,0) gives
 
 ## Points and the role of excluded middle
 
-A [point](../lib/math/geometry/spectrum.jhp) `p : Spec(C)` consists of
+A [point](../lib/libmath/geometry/spectrum.jhp) `p : Spec(C)` consists of
 a predicate `S = fst(p)` and a proof of `PrimeFilter(C, S)`. Think of
 `S(f)` as positive evidence that `f` is available as a denominator
 at `p`. The laws say that membership is a proposition, 1 belongs,
 0 is excluded, a product belongs exactly when both factors do, and
 membership of a sum implies membership of at least one summand.
-[Or](../lib/math/foundations/disjunction.jhp) is a propositionally
+[Or](../lib/libmath/foundations/disjunction.jhp) is a propositionally
 truncated sum.
 
 ```jihoop check
-include "@std/math/geometry/prime.jhp"
+import "@libmath/algebra/ring.jhp" { CommRing, times }
+import "@libmath/foundations/product.jhp" { Prod }
+import "@libmath/geometry/prime.jhp" { DecidablePoints, DecidablePrimes, primeCorrespondence }
+import "@libmath/geometry/spectrum.jhp" { Spec, basicOpen, basicOpenMul }
 
 theorem productOpen[A: Type](C: CommRing(A), f: A, g: A)
     -> Path(Spec(C) -> Type, basicOpen(C, times(fst(C), f, g)),
@@ -121,7 +130,7 @@ construction of the multiplicative system `outsidePrime` work
 constructively. The extra step occurs when setting `S(f) = ¬ P(f)`.
 From `¬ P(f+g)` we can exclude simultaneous membership of `f` and `g`.
 Producing `¬ P(f) ∨ ¬ P(g)` requires more information in general.
-[Outside the ideal](../lib/math/geometry/prime.jhp), `outsideSum`
+[Outside the ideal](../lib/libmath/geometry/prime.jhp), `outsideSum`
 takes a decision about `P(f)` alone. If `f` belongs, `g` must be outside.
 Otherwise the first alternative holds.
 
@@ -130,17 +139,17 @@ Otherwise the first alternative holds.
 point's filter. `vanishingPrime` proves primality given decidable
 filter membership. `primeCorrespondence` checks both round trips,
 including the decision data. No global excluded middle is assumed.
-For a [field](../lib/math/geometry/fieldspec.jhp) any two points
+For a [field](../lib/libmath/geometry/fieldspec.jhp) any two points
 coincide, since every nonzero element is a unit. A test for zero
 suffices for the local sum law and thus for constructing a point.
 
 ## From basic opens to a sheaf
 
-[Space](../lib/math/geometry/space.jhp) has a set of points in `Type1`,
+[Space](../lib/libmath/geometry/space.jhp) has a set of points in `Type1`,
 a small basis with a top element and binary intersections, and small
 membership propositions. An open contains a basic neighborhood of
 each of its points. `unionOpen` takes a small family of opens.
-[zariski(C)](../lib/math/geometry/zariski.jhp) uses ring elements as
+[zariski(C)](../lib/libmath/geometry/zariski.jhp) uses ring elements as
 indices and `D(f)` as basis opens. `closedLocus` expresses `V(I)` by
 negating membership in the union of the `D(f)` for `f` in `I`.
 
@@ -150,7 +159,15 @@ V(I)=\operatorname{Spec}(C)\setminus\bigcup_{f\in I}D(f).
 $$
 
 ```jihoop check
-include "@std/math/geometry/structure.jhp"
+import "@libmath/algebra/localring.jhp" { IsLocal }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/geometry/gluing.jhp" { MatchingFamily, sheafEquiv }
+import "@libmath/geometry/sheaf.jhp" { Section, Sheaf }
+import "@libmath/geometry/space.jhp" { Open, OpenCover, Space }
+import "@libmath/geometry/spectrum.jhp" { Spec }
+import "@libmath/geometry/stalk.jhp" { stalkLocal, stalkRing }
+import "@libmath/geometry/structure.jhp" { RegularFunctions, fractionSection }
+import "@libmath/geometry/zariski.jhp" { distinguished }
 
 def regularFraction[A: Type](C: CommRing(A), a: A, s: A)
     -> RegularFunctions(C, distinguished(C, s)) {
@@ -169,37 +186,40 @@ theorem fromPieces(T: Space, H: Sheaf(T), U: Open(T), I: Type,
 }
 ```
 
-The [stalk](../lib/math/geometry/stalk.jhp) at `p` localizes at
+The [stalk](../lib/libmath/geometry/stalk.jhp) at `p` localizes at
 `pointDen(C, p)`. A fraction is a unit exactly when its numerator
 belongs to the filter. This gives `stalkLocal` using the sum law.
-[Local rings](../lib/math/algebra/localring.jhp) require 1 ≠ 0 and the
+[Local rings](../lib/libmath/algebra/localring.jhp) require 1 ≠ 0 and the
 law that a unit sum has a unit summand.
 
-A [sheaf](../lib/math/geometry/sheaf.jhp) is presented by sets of germ
+A [sheaf](../lib/libmath/geometry/sheaf.jhp) is presented by sets of germ
 values and a small collection of formulas on opens. Every germ has a
 representative. Equality of representatives at a point persists on a
 neighborhood. A section on `U` assigns a germ at each point of `U` and
-locally agrees with one formula. [sameGerm](../lib/math/geometry/germs.jhp)
+locally agrees with one formula. [sameGerm](../lib/libmath/geometry/germs.jhp)
 and `germValue` compare germ equality with local agreement of sections.
-The [structure sheaf](../lib/math/geometry/structure.jhp) uses formulas
+The [structure sheaf](../lib/libmath/geometry/structure.jhp) uses formulas
 `a/s` on `D(s)`. A common expansion of fractions at a point supplies the
 denominators needed for their equality on a neighborhood.
 
-[OpenCover](../lib/math/geometry/space.jhp) requires mere existence of
+[OpenCover](../lib/libmath/geometry/space.jhp) requires mere existence of
 a covering index at each point. For compatible local sections there
 is a unique possible germ value there. This lets
-[glueSections](../lib/math/geometry/gluing.jhp) construct a section
+[glueSections](../lib/libmath/geometry/gluing.jhp) construct a section
 without choosing a preferred index. `sheafEquiv` pairs `restrictCover`
 with gluing and proves both round trips using `glueRestricts` and
 `glueUnique`.
 
-[openCategory](../lib/math/geometry/presheaf.jhp) has opens as objects
+[openCategory](../lib/libmath/geometry/presheaf.jhp) has opens as objects
 and inclusions as arrows. `sectionPresheaf` uses the same restriction
 maps as the sheaf, so the [Yoneda lemma](yoneda.md) applies directly.
 
 ```jihoop check
-include "@std/math/geometry/presheaf.jhp"
-include "@std/math/category/yoneda.jhp"
+import "@libmath/category/presheaf.jhp" { NatTrans }
+import "@libmath/category/yoneda.jhp" { representable, yoneda }
+import "@libmath/geometry/presheaf.jhp" { openCategory, sectionPresheaf }
+import "@libmath/geometry/sheaf.jhp" { Section, Sheaf }
+import "@libmath/geometry/space.jhp" { Open, Space }
 
 theorem sectionsAt(T: Space, H: Sheaf(T), U: Open(T))
     -> Equiv(NatTrans.{1, 1, 1}(openCategory(T), representable(openCategory(T), U),
@@ -208,25 +228,35 @@ theorem sectionsAt(T: Space, H: Sheaf(T), U: Open(T))
 }
 ```
 
-For a sheaf of rings, [sectionRing](../lib/math/geometry/sectionring.jhp)
+For a sheaf of rings, [sectionRing](../lib/libmath/geometry/sectionring.jhp)
 gives a `CommRing` on every type of sections. `restrictRingHom` preserves
 the ring operations, and `sectionEvaluation` maps a section into a stalk.
-[ringPresheaf](../lib/math/geometry/ringpresheaf.jhp) packages the same
+[ringPresheaf](../lib/libmath/geometry/ringpresheaf.jhp) packages the same
 restrictions into a functor from the opposite of `openCategory(T)` to
 `ringCategory.{1}`.
 
 ## Schemes and open subschemes
 
-A [locally ringed space](../lib/math/geometry/ringsheaf.jhp) carries a
-sheaf of rings with local stalks. An [open immersion](../lib/math/geometry/immersion.jhp)
+A [locally ringed space](../lib/libmath/geometry/ringsheaf.jhp) carries a
+sheaf of rings with local stalks. An [open immersion](../lib/libmath/geometry/immersion.jhp)
 is a morphism that is injective and open on points and induces
 equivalences on stalks. An affine chart is an open immersion from
-`affineSpace(C)`. A [scheme](../lib/math/geometry/scheme.jhp) is a
+`affineSpace(C)`. A [scheme](../lib/libmath/geometry/scheme.jhp) is a
 locally ringed space with an affine neighborhood at every point.
 `schemeFromAtlas` accepts an explicit choice of chart at each point.
 
 ```jihoop check
-include "@std/math/geometry/openscheme.jhp"
+import "@libmath/algebra/away.jhp" { awayRing }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/geometry/isomorphism.jhp" { SchemeIso }
+import "@libmath/geometry/openscheme.jhp" {
+    MapsInto, distinguishedAffine, openScheme, openUniversal, principalIso
+}
+import "@libmath/geometry/scheme.jhp" {
+    IsAffine, Scheme, SchemeMorphism, affineScheme, schemeSpace
+}
+import "@libmath/geometry/space.jhp" { Open }
+import "@libmath/geometry/zariski.jhp" { distinguished }
 
 def basicScheme[A: Type](C: CommRing(A), f: A) -> Scheme {
     openScheme(affineScheme(C), distinguished(C, f))
@@ -248,19 +278,19 @@ theorem mapsToOpen(X: Scheme, Y: Scheme, U: Open(schemeSpace(Y)))
 }
 ```
 
-[principalChart](../lib/math/geometry/principal.jhp) gives an open
-immersion from Spec(A[1/f]) with image D(f). Its [map on points](../lib/math/geometry/awaypoint.jhp)
+[principalChart](../lib/libmath/geometry/principal.jhp) gives an open
+immersion from Spec(A[1/f]) with image D(f). Its [map on points](../lib/libmath/geometry/awaypoint.jhp)
 extends a point of D(f) by mapping the localization into that point's
-local ring. The [maps on stalks](../lib/math/geometry/awaystalk.jhp)
-have inverses. [affineBasis](../lib/math/geometry/openscheme.jhp)
+local ring. The [maps on stalks](../lib/libmath/geometry/awaystalk.jhp)
+have inverses. [affineBasis](../lib/libmath/geometry/openscheme.jhp)
 refines a chart by such a principal open inside any specified open
 neighborhood. This proves that `openScheme(X, U)` is a scheme.
 `openSections` identifies its global sections with sections on `U`.
 
-The inverse in [immersionIso](../lib/math/geometry/isomorphism.jhp)
+The inverse in [immersionIso](../lib/libmath/geometry/isomorphism.jhp)
 uses surjectivity onto the specified open. It takes the unique preimage
-of a point and inverts the [maps on stalks](../lib/math/geometry/inversestalk.jhp).
-To check regularity, [reflectRegular](../lib/math/geometry/reflection.jhp)
+of a point and inverts the [maps on stalks](../lib/libmath/geometry/inversestalk.jhp).
+To check regularity, [reflectRegular](../lib/libmath/geometry/reflection.jhp)
 compares a candidate section with a local representative of its germ
 after pullback. An open map sends the resulting neighborhood to an open
 neighborhood, and injectivity on stalks reflects equality there.
@@ -269,18 +299,21 @@ neighborhood, and injectivity on stalks reflects equality there.
 
 ## Morphisms and global sections
 
-A [morphism](../lib/math/geometry/morphism.jhp) is continuous on points
+A [morphism](../lib/libmath/geometry/morphism.jhp) is continuous on points
 and pulls germs back by local ring homomorphisms preserving regular
 sections. `pullRingMap` and `pullRestrict` give compatibility with the
 ring operations and restriction. Identities and associativity hold as
-paths of whole morphisms. [schemeCategory](../lib/math/geometry/schemecategory.jhp)
-uses these laws. [specFunctor](../lib/math/geometry/specfunctor.jhp)
+paths of whole morphisms. [schemeCategory](../lib/libmath/geometry/schemecategory.jhp)
+uses these laws. [specFunctor](../lib/libmath/geometry/specfunctor.jhp)
 sends a small ring to its affine scheme and reverses arrows.
 `globalSectionsFunctor` sends a scheme to its ring of global sections
 in `Type1`, also reversing arrows.
 
 ```jihoop check
-include "@std/math/geometry.jhp"
+import "@libmath/geometry.jhp" {
+    CommRing, GlobalSections, RingHom, Scheme, SchemeMorphism, affineMap, affineScheme,
+    affineUniversal, globalRing
+}
 
 def inducedSchemeMap[A: Type, B: Type](C: CommRing(A), D: CommRing(B), h: RingHom(A, B, C, D))
     -> SchemeMorphism(affineScheme(D), affineScheme(C)) {
@@ -294,17 +327,17 @@ theorem intoAffine[A: Type](C: CommRing(A), X: Scheme)
 }
 ```
 
-[Coordinates](../lib/math/geometry/coordinates.jhp) is the type of ring
+[Coordinates](../lib/libmath/geometry/coordinates.jhp) is the type of ring
 homomorphisms on the right. `makeCoordinates` turns pointwise proofs
 into equations of whole sections. `evaluateAt` composes a homomorphism
-with evaluation at a point. [globalLaws and globalMap](../lib/math/geometry/global.jhp)
+with evaluation at a point. [globalLaws and globalMap](../lib/libmath/geometry/global.jhp)
 extract and supply the proofs of the ring laws on global sections.
 The canonical ring map `globalElement(C)` sends `a` to `a/1`.
-[affineUniversal](../lib/math/geometry/affineuniversal.jhp) works for
+[affineUniversal](../lib/libmath/geometry/affineuniversal.jhp) works for
 any locally ringed source. One direction pulls back the canonical
 sections. In the other, the inverse image of the units of each stalk
-gives a point of Spec(A). [Openness of the unit locus](../lib/math/geometry/unitopen.jhp)
-gives continuity, and [localization](../lib/math/geometry/coordinatepull.jhp)
+gives a point of Spec(A). [Openness of the unit locus](../lib/libmath/geometry/unitopen.jhp)
+gives continuity, and [localization](../lib/libmath/geometry/coordinatepull.jhp)
 produces the map on stalks.
 
 ## Recovering a local ring
@@ -315,11 +348,15 @@ every neighborhood of the point is the entire space. Two global
 sections with equal germs there must agree everywhere. Localizing
 at units leaves the ring unchanged, so evaluating that germ gives
 an inverse to `globalElement(C)`. This proves the equivalence for
-[any local ring](../lib/math/geometry/localspec.jhp).
+[any local ring](../lib/libmath/geometry/localspec.jhp).
 
 ```jihoop check
-include "@std/math/geometry/localspec.jhp"
-include "@std/math/geometry/global.jhp"
+import "@libmath/algebra/localring.jhp" { IsLocal }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/geometry/affine.jhp" { affineSpace }
+import "@libmath/geometry/global.jhp" { GlobalLaws, globalElementLaws }
+import "@libmath/geometry/localspec.jhp" { localGlobalSections }
+import "@libmath/geometry/scheme.jhp" { GlobalSections, affineScheme }
 
 theorem localRecovery[A: Type](C: CommRing(A), l: IsLocal(C))
     -> Equiv(A, GlobalSections(affineScheme(C))) {
@@ -335,13 +372,24 @@ theorem localOperations[A: Type](C: CommRing(A), l: IsLocal(C))
 ## A point with a nonzero nilpotent
 
 Change the multiplication on the same four pairs. Interpret `(a,b)`
-as $a+b\varepsilon$ with $\varepsilon^2=0$. In the [dual numbers](../lib/math/algebra/dual.jhp)
+as $a+b\varepsilon$ with $\varepsilon^2=0$. In the [dual numbers](../lib/libmath/algebra/dual.jhp)
 over 𝔽₂, squaring gives `(a,0)`. If a is 0 the element is nilpotent
 and belongs to no denominator filter. If a is 1 it is a unit. Thus
-the [spectrum](../lib/math/geometry/fatpoint.jhp) has exactly one point.
+the [spectrum](../lib/libmath/geometry/fatpoint.jhp) has exactly one point.
 
 ```jihoop check
-include "@std/math/geometry/fatpoint.jhp"
+import "@libmath/algebra/dual.jhp" { dualRing }
+import "@libmath/foundations/empty.jhp" { Empty }
+import "@libmath/geometry/affine.jhp" { structureRingSheaf }
+import "@libmath/geometry/fatpoint.jhp" {
+    fatPoint, fatZero, infinitesimal, infinitesimalNonzero, infinitesimalSquare, onlyDualPoint,
+    originDual
+}
+import "@libmath/geometry/ringsheaf.jhp" { sectionMul }
+import "@libmath/geometry/scheme.jhp" { GlobalSections }
+import "@libmath/geometry/space.jhp" { whole }
+import "@libmath/geometry/spectrum.jhp" { Spec }
+import "@libmath/geometry/zariski.jhp" { zariski }
 
 theorem onePoint(p: Spec(dualRing)) -> Path(Spec(dualRing), originDual, p) {
     onlyDualPoint(p)
@@ -376,13 +424,13 @@ nor a choice function on open covers. In `Near`, `Regular` and
 is encoded by elimination into any **small proposition**. These
 interfaces do not extract a chosen witness or assume resizing.
 
-For [the two points](../lib/math/geometry/twopoints.jhp), the
+For [the two points](../lib/libmath/geometry/twopoints.jhp), the
 idempotents (1,0) and (0,1) add to 1 and multiply to 0. Their opens
 cover and are disjoint. Each point therefore has a unique label,
 and `twoDiscrete` proves every small subset is open.
-[twoStalks and twoGlobalSections](../lib/math/geometry/twosections.jhp)
+[twoStalks and twoGlobalSections](../lib/libmath/geometry/twosections.jhp)
 identify both stalks with 𝔽₂ and the global sections with 𝔽₂ × 𝔽₂.
-[The two charts](../lib/math/geometry/twocharts.jhp) come from the
+[The two charts](../lib/libmath/geometry/twocharts.jhp) come from the
 projections. Neither chart covers the space on its own.
 
 For arbitrary `A` this development does not assert that

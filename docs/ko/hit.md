@@ -9,7 +9,7 @@
 저장소에서 `./dev`로 빌드합니다. 다음 명령은 라이브러리를 검사하고 프로그램 두 개를 실행합니다.
 
 ```sh
-out/jihoop check lib/math/hit.jhp
+out/jihoop check lib/libmath/hit.jhp
 out/jihoop run examples/circle.jhp
 out/jihoop run examples/winding.jhp
 ```
@@ -22,8 +22,6 @@ out/jihoop run examples/winding.jhp
 각 예제를 `demo.jhp`로 따로 저장하고 `jihoop check demo.jhp`를 실행하세요.
 
 ```jihoop check
-include "@std/math/foundations/cubical.jhp"
-
 hit Circle {
     base: Circle
     loop: Path(Circle, base, base)
@@ -45,7 +43,7 @@ theorem reverseTwice(x: Circle) -> Path(Circle, reverse(reverse(x)), x) {
 의존 매칭에서는 기대 결과가 매칭 대상 변수를 참조할 수 있습니다. 검사기는 각
 생성자에 맞게 결과를 특수화하고 본문을 검사합니다. 뒤에 오는 인자가 그 변수에
 의존한다면 매칭 전에 그 인자들을 결과 함수 안으로 옮기세요. 의존 제거 원리는
-[circleInd](../../lib/math/topology/circle.jhp)를 참고하세요.
+[circleInd](../../lib/libmath/topology/circle.jhp)를 참고하세요.
 
 ## 감김수
 
@@ -58,12 +56,16 @@ $$
 
 원 위의 타입족은 루프에 동치를 대응시킬 수 있습니다.
 [이중 덮개](../../examples/circle.jhp)는 불 값의 부정을 씁니다.
-[정수 덮개](../../lib/math/topology/winding.jhp)는 `ua`를 사용해
-[부호 있는 정수](../../lib/math/data/integer.jhp) 위에서 다음 정수로 가는 동치를
+[정수 덮개](../../lib/libmath/topology/winding.jhp)는 `ua`를 사용해
+[부호 있는 정수](../../lib/libmath/data/integer.jhp) 위에서 다음 정수로 가는 동치를
 대응시킵니다. 루프를 앞으로 따라가면 1을 더하고 뒤로 따라가면 1을 뺍니다.
 
 ```jihoop check
-include "@std/math/topology/winding.jhp"
+import "@libmath/data/integer.jhp" { Above, Below, Int }
+import "@libmath/data/nat.jhp" { suc, zero }
+import "@libmath/foundations/cubical.jhp" { concat, sym }
+import "@libmath/topology/circle.jhp" { base, loop }
+import "@libmath/topology/winding.jhp" { Loops, decodeEncode, loopSpace, turns, winding }
 
 theorem one : Path(Int, transport(loopSpace, loop), Above(suc(zero))) { refl }
 theorem minusOne : Path(Int, winding(sym(loop)), Below(zero)) { refl }
@@ -108,7 +110,8 @@ origin --lat--> origin --lon--> origin
 `base`에 머무릅니다.
 
 ```jihoop check
-include "@std/math/topology/torus.jhp"
+import "@libmath/topology/circle.jhp" { Circle, base, loop }
+import "@libmath/topology/torus.jhp" { Torus, lat, lon, origin, tile }
 
 def first(t: Torus) -> Circle {
     match t {
@@ -120,14 +123,14 @@ def first(t: Torus) -> Circle {
 }
 ```
 
-[선언](../../lib/math/topology/torus.jhp)에서 `tile`의 타입은
+[선언](../../lib/libmath/topology/torus.jhp)에서 `tile`의 타입은
 `PathP(path i => Path(Torus, lon(i), lon(i)), lat, lat)`입니다. `i`를 어느 끝에
 고정해도 `lat(j)`를 얻습니다. `j`를 고정하면 `lon(i)`를 얻습니다. 마지막 경우에
 `loop(j)`를 반환해 보세요. 네 꼭짓점은 여전히 `base`로 가지만 열린 변에서 일치하지
 않아 검사기가 이 사상을 거부합니다. `torusEquiv`는 두 원의 곱과 동치임을 증명하고
 `torusPath`는 이 동치를 타입 사이의 경로로 바꿉니다.
 
-[2차원 구면](../../lib/math/topology/sphere.jhp)은 네 변이 모두 상수인 정사각형의
+[2차원 구면](../../lib/libmath/topology/sphere.jhp)은 네 변이 모두 상수인 정사각형의
 예입니다. [두 기본군](algebra.md#기점이-있는-임의의-타입의-기본군)을 비교하면
 토러스에서는 ℤ × ℤ를, 구면에서는 자명군을 얻습니다.
 
@@ -138,7 +141,7 @@ def first(t: Torus) -> Circle {
 있습니다.
 
 ```jihoop check
-include "@std/math/foundations/univalence.jhp"
+import "@libmath/foundations/proposition.jhp" { IsProp }
 
 hit Mere(A: Type) {
     wrap(x: A): Mere(A)
@@ -158,9 +161,9 @@ def lift[A: Type, B: Type](f: A -> B, proof: IsProp(B), t: Mere(A)) -> B {
 반환해야 합니다. `B`가 명제라는 증명이 이 경로를 줍니다. 양쪽 끝에서 `u`만
 반환하면 두 번째 조건을 놓치게 됩니다.
 
-의존 버전은 [명제 절단](../../lib/math/foundations/truncation.jhp), 자오선의
-타입족은 [현수](../../lib/math/foundations/suspension.jhp), 스팬의 사상에 따라
-끝점이 달라지는 경우는 [푸시아웃](../../lib/math/foundations/pushout.jhp)을
+의존 버전은 [명제 절단](../../lib/libmath/foundations/truncation.jhp), 자오선의
+타입족은 [현수](../../lib/libmath/foundations/suspension.jhp), 스팬의 사상에 따라
+끝점이 달라지는 경우는 [푸시아웃](../../lib/libmath/foundations/pushout.jhp)을
 참고하세요. [두 원 붙이기](eight.md#실제-원-두-개-붙이기)에서는 푸시아웃으로 8자
 공간을 복원하고 그 기본군을 계산합니다.
 

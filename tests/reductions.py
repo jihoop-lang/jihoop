@@ -1,14 +1,13 @@
 """Compare repeated reductions with a fresh Python sum on every iteration."""
 
-from pathlib import Path
 import operator
 
 from arithmetic import signed
 
 
 def program(path):
-    source = [f'include "{Path("lib/io.jhp").resolve()}"',
-              f'include "{Path("lib/arena.jhp").resolve()}"']
+    source = ['import "@std/io.jhp" *',
+              'import "@std/arena.jhp" *']
     main = ["""fn main() {
     let mem = arena()
     let data = alloc(mem, 384 * 8) as *i64
@@ -79,8 +78,8 @@ fn reduce{k}(x: *{ty}, y: *{ty}, n: i64) -> i64 {{
 
 def vectors(path):
     """Check every predicate and forward dependencies at vector boundaries."""
-    source = [f'include "{Path("lib/io.jhp").resolve()}"',
-              f'include "{Path("lib/arena.jhp").resolve()}"', """
+    source = ['import "@std/io.jhp" *',
+              'import "@std/arena.jhp" *', """
 fn checksum(p: *i64, end: i64) -> i64 {
     var h = end
     var i = 0
@@ -203,8 +202,8 @@ fn repeat{k}(x: *i64, y: *i64, n: i64, rounds: i64) -> i64 {{
 
 def periodic(path, huge):
     """Check masked index sums, including skipped cycles and partial periods."""
-    source = [f'include "{Path("lib/io.jhp").resolve()}"',
-              f'include "{Path("lib/arena.jhp").resolve()}"', """
+    source = ['import "@std/io.jhp" *',
+              'import "@std/arena.jhp" *', """
 fn term(p: *i64, i: i64) -> i64 {
     if i < 0 { return 0 }
     p[i] ^ (p[i + 1] >> 7)
@@ -300,8 +299,8 @@ fn cycle_{name}(p: *i64, start: i64, end: i64, seed: i64) -> i64 {{
 
 def feedback(path, huge):
     """Exercise repeated low bits, longer cycles and the scalar fallback."""
-    source = [f'include "{Path("lib/io.jhp").resolve()}"',
-              f'include "{Path("lib/arena.jhp").resolve()}"']
+    source = ['import "@std/io.jhp" *',
+              'import "@std/arena.jhp" *']
     main = ["""fn main() {
     let mem = arena()
     let data = alloc(mem, 32)

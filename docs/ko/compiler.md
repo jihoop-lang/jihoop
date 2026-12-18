@@ -14,8 +14,8 @@
 | `out/jihoop doc language` | 언어 가이드를 출력합니다. |
 | `out/jihoop search sum types` | 영문 문서에서 “sum types”가 든 페이지를 찾습니다. |
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
-| `out/jihoop check --lib lib/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
-| `out/jihoop check lib/math/foundations/univalence.jhp` | 런타임 진입점이 없는 큐비컬 라이브러리를 검사합니다. |
+| `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
+| `out/jihoop check lib/libmath/foundations/univalence.jhp` | 런타임 진입점이 없는 큐비컬 라이브러리를 검사합니다. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |
@@ -69,7 +69,7 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 공유합니다. 한도를 소진하면 검사 중단 단계, 선언과 관련 옵션이 오류에 표시됩니다.
 
 ```sh
-out/jihoop check --cubical-stats lib/math/category/yoneda.jhp
+out/jihoop check --cubical-stats lib/libmath/category/yoneda.jhp
 out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.jhp
 ```
 
@@ -137,10 +137,15 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 토큰의 숫자 필드와 저장 공간을 공유합니다. 여덟 번째 바이트에는 끝을 표시하는 0을
 넣을 수 있습니다.
 
+[modules.jhp](../../compiler/modules.jhp)가 가져오기 의존 그래프를 만듭니다.
+모듈마다 토큰열과 이름 표가 있습니다. `include`는 현재 토큰열에 비공개
+조각을 붙입니다. `import`는 별도 모듈을 가리키며, 선택한 공개 이름이나
+모듈 별칭을 등록합니다. 다시 공개해도 원래 선언을 가리킵니다.
+
 ### 2. 선언 읽기와 증명 검사
 
-[decl.jhp](../../compiler/decl.jhp)는 이름을 모으고 함수 시그니처를 읽어 데이터
-배치를 계산합니다. [model.jhp](../../compiler/model.jhp)는 공통 타입, 범위와
+[decl.jhp](../../compiler/decl.jhp)는 의존 모듈을 먼저 처리합니다. 각 모듈에서
+선언을 모은 다음 함수 시그니처를 읽고 데이터 배치를 계산합니다. [model.jhp](../../compiler/model.jhp)는 공통 타입, 범위와
 기호표를 정의합니다.
 
 [큐비컬 선언](cubical.md)은 별도의 구문 트리를 유지합니다.
@@ -221,7 +226,7 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 
 `-O3`에서는 [Core 최적화기](optimization.md)가 도달 가능한 함수를 다시 쓰고 루프를
 분석하며 도달 가능성을 다시 계산합니다. 슬롯 분석에는
-[임시 아레나](../../lib/arena.jhp)를 재사용합니다. 아레나를 초기화하면 추가 블록을
+[임시 아레나](../../lib/std/arena.jhp)를 재사용합니다. 아레나를 초기화하면 추가 블록을
 해제하고 첫 블록에서 사용한 부분을 0으로 채웁니다. 각 백엔드는 빌드용 아레나를
 별도로 사용하며 함수 사이에서 초기화합니다.
 

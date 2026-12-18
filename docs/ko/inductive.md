@@ -6,7 +6,7 @@
 
 ```sh
 ./dev
-out/jihoop check lib/math/inductive.jhp
+out/jihoop check lib/libmath/inductive.jhp
 out/jihoop run examples/context.jhp
 out/jihoop run examples/context.jhp -- x
 ```
@@ -45,7 +45,8 @@ def booleanFunction : Ty(empty) {
 ## 인덱스 해석하기
 
 ```jihoop check
-include "@std/math/data/context.jhp"
+import "@libmath/data/context.jhp" { Ctx, El, Env, Ty, emptyCtx, extend, piTy }
+import "@libmath/foundations/unit.jhp" { One }
 
 theorem emptyMeaning : Path(Type, Env(emptyCtx), One) { refl }
 
@@ -56,11 +57,11 @@ theorem functionMeaning(g: Ctx, a: Ty(g), b: Ty(extend(g, a)), env: Env(g))
     -> Path(Type, El(piTy(g, a, b), env), (x: El(a, env)) -> El(b, (env, x))) { refl }
 ```
 
-[context.jhp](../../lib/math/data/context.jhp)는 문맥 `g`에서 타입이 `a`인 항을
+[context.jhp](../../lib/libmath/data/context.jhp)는 문맥 `g`에서 타입이 `a`인 항을
 위해 세 번째 타입족 `Tm(g, a)`를 추가합니다. 불 값, 의존 함수, 약화와 명시적
 치환이 있는 작은 대상 언어입니다. 세 해석에 모두 같은 동시 귀납법을 씁니다.
 
-빈 환경은 [단위 타입](../../lib/math/foundations/unit.jhp)입니다. `EnvUnit`과
+빈 환경은 [단위 타입](../../lib/libmath/foundations/unit.jhp)입니다. `EnvUnit`과
 `startEnv`는 각각 `One`과 `star`의 투명한 별칭입니다. 매개변수가 없는 `def`의
 본문이 귀납 타입이나 생성자의 이름을 직접 가리키면 반환 절이나 패턴에서도 별칭으로
 쓸 수 있습니다. 모든 경우를 다뤘는지 검사할 때 원래 이름과 별칭은 같은 분기로
@@ -110,12 +111,12 @@ theorem oneBit : Path(Type, environments(snoc(nil, boolean(nil))), Sigma(env: On
 ## 고차 셀
 
 인덱스 타입의 경로는 올의 해석을 바꿀 수 있습니다.
-[world.jhp](../../lib/math/topology/world.jhp)의 `spin`은 `hub`에서의 루프이고 그
+[world.jhp](../../lib/libmath/topology/world.jhp)의 `spin`은 `hub`에서의 루프이고 그
 상은 `ua(colorSwap)`입니다. 타입 `State(w)`의 인덱스는 지금 만들고 있는
 세계입니다. 한편 생성자 `shift(w, s)`는 상태를 사용합니다.
 
 ```jihoop check
-include "@std/math/topology/world.jhp"
+import "@libmath/topology/world.jhp" { Fiber, State, World, hub, readState, ride, shift }
 
 theorem change(s: State(hub)) -> Path(Bool, readState(ride(s)), !readState(s)) {
     refl

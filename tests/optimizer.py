@@ -26,7 +26,7 @@ def recurrence_program(path, large):
     # Different guards, return shapes, lags, operations and thresholds.
     # The base case of guarded(7) is reached only at n=1. Speculating
     # f(0) or evaluating it in the compiler would divide by zero.
-    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"', """
+    source = ['import "@std/io.jhp" *', """
 fn guarded(n: i64) -> i64 {
     if n < 2 { return 30 / n }
     guarded(n - 2) + guarded(n - 2)
@@ -68,8 +68,8 @@ def vector_program(path):
     # Include starts at odd byte offsets, empty ranges, tails on both sides
     # of vector thresholds and large products with low-64-bit wrapping.
     signed = arithmetic.signed
-    header = ['include "' + str(Path("lib/io.jhp").resolve()) + '"',
-              'include "' + str(Path("lib/arena.jhp").resolve()) + '"']
+    header = ['import "@std/io.jhp" *',
+              'import "@std/arena.jhp" *']
     ops = [
         ("a[i] as i64", lambda a, x, y: a),
         ("x[i]", lambda a, x, y: x),
@@ -142,7 +142,7 @@ def affine_program(path, huge):
                 result = mul(result, power)
         return tuple(arithmetic.signed(row[0] * value + row[2]) for row in result[:2])
 
-    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"']
+    source = ['import "@std/io.jhp" *']
     formulas = [
         ("x * 37 - 91", 37, -91),
         ("19 - x", -1, 19),
@@ -319,7 +319,7 @@ def bit_program(path, huge):
                 result ^= col
         return result
 
-    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"']
+    source = ['import "@std/io.jhp" *']
     main = ["fn main() {"]
     rng = random.Random(691)
     expected = []
@@ -372,7 +372,7 @@ def pressure_program(path, seed=71, cases=12):
     # live slot. Exercise shifts, copy cycles and spills on both call paths.
     rng = random.Random(seed)
     signed = arithmetic.signed
-    source = ['include "' + str(Path("lib/io.jhp").resolve()) + '"',
+    source = ['import "@std/io.jhp" *',
               'fn step(x: i64) -> i64 { if x < 0 { x ^ 179 } else { x * 17 - 9 } }']
     output = []
     main = ["fn main() {"]
@@ -425,7 +425,7 @@ def wide_program(path):
     # budget. Cross an eleven-word call with an unused middle argument,
     # a three-word return, and several long-lived values on both sides.
     width = 153
-    lines = [f'include "{Path("lib/io.jhp").resolve()}"', """
+    lines = ['import "@std/io.jhp" *', """
 struct Scores { low: i64, mid: i64, high: i64 }
 fn score(a: i64, b: i64, c: i64, d: i64, skipped: i64, e: i64, f: i64,
          g: i64, h: i64, i: i64, j: i64) -> Scores {
@@ -461,7 +461,7 @@ def record_program(path):
     # Copy a packed record at every byte offset within a word. Include
     # widths on both sides of the one- and two-word ABI boundaries.
     widths = (1, 2, 3, 4, 7, 8, 9, 15, 16, 17)
-    src = [f'include "{Path("lib/io.jhp").resolve()}"',
+    src = ['import "@std/io.jhp" *',
            'struct Frame(P, T) { prefix: P, data: T, tail: u8 }']
     for n in sorted(set(range(1, 9)) | set(widths)):
         fields = ", ".join(f"b{i}: u8" for i in range(n))
@@ -578,7 +578,7 @@ def optimize(tmp, compiler, invoke, cases):
     # A tail call writes the result of a call directly to an unread
     # parameter. Dereference a caller local on return to check its frame.
     ignored = tmp / "ignored.jhp"
-    ignored.write_text(f'include "{Path("lib/io.jhp").resolve()}"\n' + """
+    ignored.write_text('import "@libjihoop/platform.jhp" { os_read }\n' + """
 fn next_char() -> i64 {
     var c: u8 = 0
     if os_read(0, &c, 1) > 0 { return c as i64 }

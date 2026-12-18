@@ -40,8 +40,17 @@ def before(i: SimplexOp(oneN, zero)) -> Dual(DualF2) -> DualF2 {
 # Vertices 0, 1, 2 have cuts (high, high), (low, high), (low, low).
 # Test the square-zero summand in normalized vertex coordinates.
 SHIFT = """
-include "@std/math/derived/shift.jhp"
-include "@std/math/algebra/f2.jhp"
+import "@libmath/algebra/f2.jhp" *
+import "@libmath/algebra/module.jhp" *
+import "@libmath/algebra/ring.jhp" *
+import "@libmath/data/nat.jhp" *
+import "@libmath/data/slots.jhp" *
+import "@libmath/derived/interval.jhp" *
+import "@libmath/derived/shift.jhp" *
+import "@libmath/derived/simplex.jhp" *
+import "@libmath/derived/simplicial.jhp" *
+import "@libmath/foundations/empty.jhp" *
+import "@libmath/foundations/product.jhp" *
 
 def oneN : Nat { suc(zero) }
 def twoN : Nat { suc(oneN) }
@@ -73,8 +82,10 @@ def prodValues(x: X(twoN), y: X(twoN)) -> Prod(Bool, Bool) {
 """
 
 SHIFT_MAP = """
-include "@std/math/derived/shiftmap.jhp"
-include "@std/math/geometry/twopoints.jhp"
+import "@libmath/algebra/f2.jhp" *
+import "@libmath/algebra/module.jhp" *
+import "@libmath/derived/shiftmap.jhp" *
+import "@libmath/geometry/twopoints.jhp" *
 
 def atPoint(p: Bool, e: F2Pair, x: Bool) -> Bool {
     let V = restrictScalars[F2Pair, Bool, Bool](twoRing, f2CommRing, coordinateHom(p), regularModule(f2CommRing))
@@ -83,8 +94,9 @@ def atPoint(p: Bool, e: F2Pair, x: Bool) -> Bool {
 """
 
 BAR_ACTION = """
-include "@std/math/derived/barlinear.jhp"
-include "@std/math/algebra/f2.jhp"
+import "@libmath/algebra/f2.jhp" *
+import "@libmath/data/nat.jhp" *
+import "@libmath/derived/barlinear.jhp" *
 """
 
 
@@ -147,7 +159,19 @@ def bar_scalars():
 
 def run(tmp, compiler, invoke):
     source = tmp / "derived.jhp"
-    prefix = 'include "@std/math/derived/bar.jhp"\ninclude "@std/math/algebra/dual.jhp"\n'
+    prefix = """import "@libmath/algebra/dual.jhp" *
+import "@libmath/algebra/dualextension.jhp" *
+import "@libmath/algebra/f2.jhp" *
+import "@libmath/data/nat.jhp" *
+import "@libmath/data/slots.jhp" *
+import "@libmath/derived/bar.jhp" *
+import "@libmath/derived/interval.jhp" *
+import "@libmath/derived/operators.jhp" *
+import "@libmath/derived/power.jhp" *
+import "@libmath/derived/simplex.jhp" *
+import "@libmath/derived/simplicial.jhp" *
+import "@libmath/foundations/empty.jhp" *
+"""
     cases = list(substitutions())
     shift = list(shifted())
     maps = list(induced())
@@ -161,7 +185,7 @@ def run(tmp, compiler, invoke):
 
     # Specialize after composing the maps. This should compute without
     # constructing the full degree-100 tower of ring structures.
-    point = 'include "@std/math/derived/point.jhp"\n'
+    point = 'import "@libmath/data/nat.jhp" *\nimport "@libmath/derived/point.jhp" *\n'
     high = "suc(" * 100 + "zero" + ")" * 100
     source.write_text(point + f"theorem high(b: Bool) -> Path(Bool, classCoordinate({high}, b), b) {{ refl }}")
     invoke(compiler, "check", "--offline", source)

@@ -14,8 +14,8 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop doc language` | Print the language guide. |
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
-| `out/jihoop check --lib lib/option.jhp` | Check a library without requiring a `main` function. |
-| `out/jihoop check lib/math/foundations/univalence.jhp` | Check a cubical library without a runtime entry point. |
+| `out/jihoop check --lib lib/std/option.jhp` | Check a library without requiring a `main` function. |
+| `out/jihoop check lib/libmath/foundations/univalence.jhp` | Check a cubical library without a runtime entry point. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
@@ -74,7 +74,7 @@ a proof share the declaration's allowance. When a limit runs out the error
 names the phase, declaration and option that stopped the check.
 
 ```sh
-out/jihoop check --cubical-stats lib/math/category/yoneda.jhp
+out/jihoop check --cubical-stats lib/libmath/category/yoneda.jhp
 out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.jhp
 ```
 
@@ -140,15 +140,22 @@ The WASI reader uses only those local files.
 
 ### 1. Tokenize the source
 
-[lex.jhp](../compiler/lex.jhp) reads byte strings and tokenizes nested
-includes. Tokens keep their source positions. Names and punctuation
+[lex.jhp](../compiler/lex.jhp) reads byte strings and tokenizes each
+source. Tokens keep their source positions. Names and punctuation
 of up to seven bytes share storage with the numeric field of the
 token. The eighth byte leaves room for the zero terminator.
 
+[modules.jhp](../compiler/modules.jhp) builds the import graph. Each
+module owns a token stream and a table of names. An `include` joins a
+private fragment to the current stream. An `import` points to a separate
+module and binds its selected exports or a module alias. Re-exports keep
+the original declaration identity.
+
 ### 2. Read declarations and check proofs
 
-[decl.jhp](../compiler/decl.jhp) collects names, reads function signatures
-and computes data layout. [model.jhp](../compiler/model.jhp) defines the
+[decl.jhp](../compiler/decl.jhp) processes dependencies before their
+clients. It collects local declarations before reading signatures, then
+computes data layout. [model.jhp](../compiler/model.jhp) defines the
 shared types, scopes and symbol tables.
 
 [Cubical declarations](cubical.md) keep their own syntax trees.
@@ -239,7 +246,7 @@ those accesses become exact-size loads and stores for runtime code.
 
 With `-O3`, the [Core optimizer](optimization.md) rewrites reachable
 functions, analyzes loops and recomputes reachability. It reuses a
-[scratch arena](../lib/arena.jhp) for slot analysis. Resetting the
+[scratch arena](../lib/std/arena.jhp) for slot analysis. Resetting the
 arena releases extra blocks and zeroes the used part of the first
 block. Each backend uses a separate arena for the build and resets
 it between functions.
@@ -317,7 +324,7 @@ both Linux targets. The bundled bootstrap compilers include this port.
 
 ## Current limits
 
-The compiler accepts up to 16 MiB per source file and 48 nested includes.
+The compiler accepts up to 16 MiB per source file and 48 nested imports or includes.
 Type arguments can nest 64 levels deep. An expanded type application
 name is limited to 1 MiB.
 Expression depth is limited to 128 and a function's virtual slots occupy

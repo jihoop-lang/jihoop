@@ -101,6 +101,7 @@ esac
 
     assert cli("--version") == f"jihoop {VERSION}\n".encode()
     assert cli("doc", "language") == Path("docs/language.md").read_bytes()
+    assert cli("doc", "modules") == Path("docs/modules.md").read_bytes()
     assert cli("doc", "math") == Path("docs/math.md").read_bytes()
     assert cli("doc", "cardinal") == Path("docs/cardinal.md").read_bytes()
     assert cli("doc", "geometry") == Path("docs/geometry.md").read_bytes()
@@ -125,26 +126,26 @@ esac
     for source in Path("examples/native").glob("*.jhp"):
         (home / source.name).write_bytes(source.read_bytes())
     assert cli("run", "--offline", "-O3", "start.jhp", "--", "answer") == b"answer = 42\n"
-    cli("check", "--lib", "--offline", binary.parents[1] / "lib/libjihoop.jhp")
+    cli("check", "--lib", "--offline", binary.parents[1] / "lib/std/prelude.jhp")
     (home / "result.jhp").write_bytes(Path("examples/result.jhp").read_bytes())
     assert cli("run", "-O3", "--offline", "result.jhp") == (
         b"the answer\ncannot divide by zero\nexpected a digit\n")
-    cli("check", "--lib", "--offline", binary.parents[1] / "lib/result.jhp")
+    cli("check", "--lib", "--offline", binary.parents[1] / "lib/std/result.jhp")
     (home / "yoneda.jhp").write_bytes(Path("examples/yoneda.jhp").read_bytes())
     assert cli("run", "--offline", "yoneda.jhp").startswith(b"identity    on   off\n")
     (home / "cardinal.jhp").write_bytes(Path("examples/cardinal.jhp").read_bytes())
     assert cli("run", "--offline", "cardinal.jhp", "--", "010", "100", "110").endswith(
         b"diagonal  000\nmissing   111\n")
-    cli("check", "--offline", binary.parents[1] / "lib/math/cardinal.jhp")
+    cli("check", "--offline", binary.parents[1] / "lib/libmath/cardinal.jhp")
     (home / "scheme.jhp").write_bytes(Path("examples/scheme.jhp").read_bytes())
     assert cli("run", "--offline", "scheme.jhp").endswith(b"(1,1)   {L, R}  (1,1)\n")
-    cli("check", "--offline", binary.parents[1] / "lib/math/geometry.jhp")
+    cli("check", "--offline", binary.parents[1] / "lib/libmath/geometry.jhp")
     (home / "derived.jhp").write_bytes(Path("examples/derived.jhp").read_bytes())
     assert cli("run", "--offline", "derived.jhp").endswith(b"2   e             0           0    1\n")
     (home / "shift.jhp").write_bytes(Path("examples/shift.jhp").read_bytes())
     assert b"(1,0)    0      1\n(0,1)    0      0\n" in cli("run", "--offline", "shift.jhp")
     for module in ("derived", "derived/core", "derived/spec"):
-        cli("check", "--offline", binary.parents[1] / f"lib/math/{module}.jhp")
+        cli("check", "--offline", binary.parents[1] / f"lib/libmath/{module}.jhp")
     cli("init", "hello")
     assert cli("run", "--offline", cwd=home / "hello") == b"Hello, jihoop!\n"
     cli("build", "--offline", "--target", "wasm32", cwd=home / "hello")

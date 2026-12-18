@@ -1,12 +1,12 @@
 # Nested recursion
 
 Each node of a rose tree has a label and a list of children. The list
-is an ordinary [user-defined type](../lib/math/data/list.jhp). Changing the tree
+is an ordinary [user-defined type](../lib/libmath/data/list.jhp). Changing the tree
 label type also changes the element type of its child lists.
 
 ```sh
 ./dev
-out/jihoop check lib/math/data/rose.jhp
+out/jihoop check lib/libmath/data/rose.jhp
 out/jihoop run examples/rose.jhp
 out/jihoop run examples/rose.jhp -- odd
 ```
@@ -32,7 +32,7 @@ Each snippet below can be checked separately as `demo.jhp` with
 ## The default fold
 
 ```jihoop check
-include "@std/math/data/list.jhp"
+import "@libmath/data/list.jhp" { List, foldRight, nil }
 
 hit Tree(A: Type) {
     node(label: A, children: List(Tree(A))): Tree(A)
@@ -65,7 +65,9 @@ induction hypotheses needs no traversal.
 ## Starting from either type
 
 ```jihoop check
-include "@std/math/data/rose.jhp"
+import "@libmath/data/list.jhp" { List, cons, nil }
+import "@libmath/data/nat.jhp" { Nat, plusNat, suc, zero }
+import "@libmath/data/rose.jhp" { Rose, rose, roseLeaf }
 
 def forestSize[A: Type](xs: List(Rose(A))) -> Nat {
     match xs return { Rose(_) => Nat, List(_) => Nat } {
@@ -89,12 +91,13 @@ traversal, returning the list of sizes.
 
 ## Dependent induction
 
-[roseMap](../lib/math/data/rose.jhp) maps a function over a tree. Its companion
+[roseMap](../lib/libmath/data/rose.jhp) maps a function over a tree. Its companion
 `rosesMap` starts the same induction on a list. To prove that mapping
 the identity fixes every tree, state the law for both types.
 
 ```jihoop check
-include "@std/math/data/rose.jhp"
+import "@libmath/data/list.jhp" { List, cons, nil }
+import "@libmath/data/rose.jhp" { Rose, rose, roseMap, rosesMap }
 
 theorem mapId[A: Type](t: Rose(A)) -> Path(Rose(A), roseMap(t, A, fn x => x), t) {
     match t return {
@@ -121,7 +124,7 @@ the function for an entire row. The inner induction iterates the
 previous row, starting at its value on one.
 
 ```jihoop check
-include "@std/math/data/nat.jhp"
+import "@libmath/data/nat.jhp" { Nat, suc, zero }
 
 def ack(m: Nat) -> Nat -> Nat {
     match m {
@@ -138,7 +141,7 @@ theorem step(m: Nat, n: Nat) -> Path(Nat, ack(suc(m), suc(n)), ack(m, ack(suc(m)
 }
 ```
 
-[ackermann.jhp](../lib/math/data/ackermann.jhp) proves the three defining equations
+[ackermann.jhp](../lib/libmath/data/ackermann.jhp) proves the three defining equations
 and closed formulas through `A(3,n) + 3 = 2^(n+3)`. The theorem holds
 for arbitrary `n`. Computing a specific unary numeral still consumes
 space. The checker reduces `A(3,4)` to 125, while `A(3,5)` would exceed

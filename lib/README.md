@@ -1,30 +1,31 @@
-# jihoop standard library
+# jihoop libraries
 
-Use `include "@std/libjihoop.jhp"` for the portable runtime. Its
-[entry module](libjihoop.jhp) brings in [I/O](io.jhp) and the
-[arena allocator](arena.jhp). Programs that only need I/O can still use
-`include "@std/io.jhp"`.
-[Option](option.jhp) and [Result](result.jhp) are standalone modules.
+Each directory directly under `lib/` is an installed library.
+`import "@std/io.jhp" as io` loads [std/io.jhp](std/io.jhp) and makes
+`io.println` available in the importing module. Use `jihoop doc modules`
+for [visibility, aliases and re-exports](../docs/modules.md).
 
-On Linux, [crt.jhp](libjihoop/crt.jhp) supplies the default `_start`,
-termination and the raw system call interface for each architecture.
-The compiler carries this small amount of source so even a standalone
-compiler can build a program with only `main`. Applications can
-[supply their own `_start`](../examples/native/start.jhp).
+| Root | Contents |
+| --- | --- |
+| [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
+| [`@libmath`](libmath/) | [Foundations](libmath/foundations.jhp), [data](libmath/data.jhp), [cardinals](libmath/cardinal.jhp), [algebra](libmath/algebra.jhp), [geometry](libmath/geometry.jhp), [derived geometry](libmath/derived.jhp), [topology](libmath/topology.jhp) and [categories](libmath/category.jhp) |
+| [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
-The [Linux wrappers](libjihoop/linux.jhp) use named numbers and layout
-constants from [x86-64](libjihoop/numbers.jhp) or
-[AArch64](libjihoop/numbers.aarch64.jhp).
-Raw failures are negative Linux error numbers. [Wasm](platform.wasm32.jhp)
-uses WASI. The compiler links reachable definitions from source. No
-separate archive, external assembler or C runtime is required.
+Use `import "@std/prelude.jhp" *` to open the whole portable interface.
+For smaller proof dependencies, import a file like
+`@libmath/algebra/group.jhp`. See [the mathematics guide](../docs/math.md)
+or run `jihoop doc math`.
 
-The [mathematics library](math/) groups definitions and proofs by
-[foundations](math/foundations/), [data](math/data/), [cardinals](math/cardinal/),
-[algebra](math/algebra/),
-[algebraic geometry](math/geometry/), [derived algebraic geometry](math/derived/),
-[topology](math/topology/) and [category theory](math/category/).
-See [the module guide](../docs/math.md) or run `jihoop doc math`.
+On Linux the compiler carries the startup code, termination and the raw
+system call interface. Even a standalone compiler can build a program
+with only `main`. Applications can [supply their own entry point](../examples/native/start.jhp).
+The Linux wrappers use [x86-64](libjihoop/numbers.jhp) or
+[AArch64](libjihoop/numbers.aarch64.jhp) constants. Raw failures are
+negative Linux error numbers. The compiler links reachable definitions
+from source. No separate archive, external assembler or C runtime is
+required.
 
-Use relative paths between modules so the library also works when
-loaded from a dependency checkout.
+Use relative imports within a library so it also works in a dependency
+checkout. `JIHOOP_LIB` selects the directory containing the three roots.
+[Package aliases](../docs/packages.md) can pin a different copy of a library
+except for the reserved `std` alias.

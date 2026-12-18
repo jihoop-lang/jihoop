@@ -1,6 +1,5 @@
 """Check simultaneous interpretation of contexts, types and typed terms."""
 
-from pathlib import Path
 from itertools import product
 
 
@@ -130,7 +129,7 @@ def tower(n):
 
 def run(tmp, compiler, invoke):
     src = tmp / "inductive.jhp"
-    prefix = f'include "{Path("lib/math/inductive.jhp").resolve()}"\n'
+    prefix = 'import "@libmath/inductive.jhp" *\n'
     for code, failures in (("", BAD), (PAIR, PAIR_BAD), (prefix, LIB_BAD)):
         for snippet, message in failures:
             src.write_text(code + snippet + "\n")

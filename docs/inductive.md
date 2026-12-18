@@ -7,7 +7,7 @@ must then be valid in the extended context.
 
 ```sh
 ./dev
-out/jihoop check lib/math/inductive.jhp
+out/jihoop check lib/libmath/inductive.jhp
 out/jihoop run examples/context.jhp
 out/jihoop run examples/context.jhp -- x
 ```
@@ -48,7 +48,8 @@ by `bit(empty)` gives a type error. It is one binding short.
 ## Interpreting the indices
 
 ```jihoop check
-include "@std/math/data/context.jhp"
+import "@libmath/data/context.jhp" { Ctx, El, Env, Ty, emptyCtx, extend, piTy }
+import "@libmath/foundations/unit.jhp" { One }
 
 theorem emptyMeaning : Path(Type, Env(emptyCtx), One) { refl }
 
@@ -59,12 +60,12 @@ theorem functionMeaning(g: Ctx, a: Ty(g), b: Ty(extend(g, a)), env: Env(g))
     -> Path(Type, El(piTy(g, a, b), env), (x: El(a, env)) -> El(b, (env, x))) { refl }
 ```
 
-[context.jhp](../lib/math/data/context.jhp) adds a third family `Tm(g, a)` for
+[context.jhp](../lib/libmath/data/context.jhp) adds a third family `Tm(g, a)` for
 terms of type `a` in context `g`. This is a small object language with
 booleans, dependent functions, weakening and explicit substitution.
 The three interpretations use the same simultaneous induction.
 
-The empty environment is the [unit type](../lib/math/foundations/unit.jhp).
+The empty environment is the [unit type](../lib/libmath/foundations/unit.jhp).
 `EnvUnit` and `startEnv` are transparent aliases of `One` and `star`.
 A parameter-free `def` whose body directly names an inductive type or
 constructor can also name it in a return clause or pattern. Coverage
@@ -116,12 +117,12 @@ theorem oneBit : Path(Type, environments(snoc(nil, boolean(nil))), Sigma(env: On
 ## Higher cells
 
 A path in the indexing type can change the interpretation of a fiber.
-In [world.jhp](../lib/math/topology/world.jhp), `spin` is a loop at `hub` and its image
+In [world.jhp](../lib/libmath/topology/world.jhp), `spin` is a loop at `hub` and its image
 is `ua(colorSwap)`. The type `State(w)` is indexed by the world that
 is being built. The constructor `shift(w, s)` in turn uses a state.
 
 ```jihoop check
-include "@std/math/topology/world.jhp"
+import "@libmath/topology/world.jhp" { Fiber, State, World, hub, readState, ride, shift }
 
 theorem change(s: State(hub)) -> Path(Bool, readState(ride(s)), !readState(s)) {
     refl

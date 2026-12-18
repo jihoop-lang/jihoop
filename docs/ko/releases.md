@@ -1,5 +1,36 @@
 # 릴리스 노트
 
+## 0.8.0
+
+- [모듈](modules.md)마다 이름 공간이 생겼습니다. 선언과 가져온 이름은
+  기본적으로 비공개입니다. `pub`으로 공개하고 `pub import`로 다시
+  공개합니다. 모듈에 별칭을 붙이거나, 필요한 이름만 고르거나, `*`로
+  공개 이름 전체를 가져올 수 있습니다. 어떤 경로로 가져와도 같은 타입과
+  증명은 원래 선언을 가리킵니다.
+- [설치된 라이브러리](packages.md#설치된-라이브러리)마다 경로가 나뉩니다.
+  `JIHOOP_LIB`는 `std/`, `libmath/`, `libjihoop/`의 상위 디렉터리를
+  가리킵니다. 프로젝트에서 의존성을 선언해 다른 버전의 `libmath`를 쓸 수
+  있습니다. [라이브러리 레퍼런스](api.md)는 공개한 선언을 보여 줍니다.
+- [초한기수](cardinal.md)에서 가산성, 하르톡스 구성, 알레프와 베트,
+  반복 극한을 다룹니다. 두 언어의 설명서에 검색 가능한 도식과 실행 예제를
+  실었습니다.
+
+### 0.7에서 옮기기
+
+| 기존 코드 | 0.8 코드 |
+| --- | --- |
+| `include "@std/io.jhp"` | `import "@std/io.jhp" { println }` |
+| `include "@std/libjihoop.jhp"` | 이식 가능한 코드에서는 `import "@std/prelude.jhp" *` |
+| `include "@std/math/algebra/group.jhp"` | `import "@libmath/algebra/group.jhp" { Group, mul, unit }` |
+| `include "@std/libjihoop/linux.jhp"` | `import "@libjihoop/linux.jhp" as linux` |
+| `include "@std/platform.jhp"` | `import "@libjihoop/platform.jhp" as os` |
+
+별칭을 붙였다면 `os.os_write`처럼 호출합니다. 간접 의존성을 통해 쓰던 이름은
+직접 가져오세요. 라이브러리 외부에서 쓸 선언에 `pub`을 붙이고, `pub`이나
+`import`라는 식별자는 이름을 바꾸세요. `include`는
+[아키텍처별 어셈블리 예제](../../examples/native/start.jhp)처럼 한 모듈의
+비공개 구현을 나눌 때 씁니다. 프로그램 진입점은 루트 모듈에서 정합니다.
+
 ## 0.7.0
 
 - 리눅스에서는 [libjihoop](../../lib/README.md)이 기본 `_start`를 제공합니다.
@@ -51,7 +82,7 @@
   [여러 타입 매개변수](language.md#타입과-함수를-인자로-전달하기)를 쓸 수
   있습니다. 기존의 단일 매개변수 코드도 그대로 동작합니다. `emit-core`는 추론한
   타입 인자를 모두 표시합니다.
-- [Option.map](../../lib/option.jhp)이 원소 타입을 바꾸는 콜백을 받습니다. 새
+- [Option.map](../../lib/std/option.jhp)이 원소 타입을 바꾸는 콜백을 받습니다. 새
   [Result 라이브러리](language.md#값-또는-오류-반환하기)에는 성공한 연산을 이어
   가거나 오류를 변환하는 기능이 있습니다.
 - [컴파일 타임 실행](language.md#컴파일-타임-실행)에서 레코드 필드를 읽고 수정할

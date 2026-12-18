@@ -22,9 +22,9 @@ def standalone(tmp, compiler, invoke):
     external = {**env, "JIHOOP_LIB": str(Path("lib").resolve())}
     invoke(exe, "run", "--offline", cwd=app, env=external, output="Hello, jihoop!\n")
     # The next invocation reads the file from disk again.
-    (root / "lib").mkdir()
-    io = root / "lib/io.jhp"
-    io.write_text("fn println(s: *u8) { }")
+    (root / "lib/std").mkdir(parents=True)
+    io = root / "lib/std/io.jhp"
+    io.write_text("pub fn println(s: *u8) { }")
     invoke(exe, "run", "--offline", cwd=app, env=env)
     io.unlink()
     invoke(exe, "check", "--offline", cwd=app, env=env, status=1, error="@std/io.jhp")
@@ -40,7 +40,7 @@ def project(tmp, compiler, invoke):
 
     cli("init", app.name, cwd=tmp, output=f"Created {manifest}\n")
     first = manifest.read_bytes(), entry.read_bytes()
-    assert b'package "hello"' in first[0] and b'include "@std/io.jhp"' in first[1]
+    assert b'package "hello"' in first[0] and b'import "@std/io.jhp" as io' in first[1]
     assert b'entry "src/main.jhp"' in first[0]
     assert (app / ".gitignore").read_text() == "/.jihoop/\n/out/\n"
     cli("init", status=1, error="already exists")
@@ -70,22 +70,22 @@ def project(tmp, compiler, invoke):
     manifest.write_bytes(original)
     lib = app / 'some "quoted" path'
     lib.mkdir()
-    (lib / "answer.jhp").write_text("fn answer() -> i64 { 42 }")
+    (lib / "answer.jhp").write_text("pub fn answer() -> i64 { 42 }")
     cli("add", "my-lib", "--path", lib.name, cwd=entry.parent)
     assert manifest.read_bytes() == original + b'dep my-lib path "some \\"quoted\\" path"\r\n'
     cli("add", "my-lib", "path", lib.name, status=1, error="duplicate dependency")
     cli("add", "bad", "path", "missing", status=1, error="cannot open dependency")
-    entry.write_text('include "@my-lib/answer.jhp"\nfn main() -> i64 { answer() }')
+    entry.write_text('import "@my-lib/answer.jhp" { answer }\nfn main() -> i64 { answer() }')
     cli("run", entry, cwd=tmp, status=42)
-    (lib / "answer.jhp").write_text("fn answer() -> i64 { 21 }")
+    (lib / "answer.jhp").write_text("pub fn answer() -> i64 { 21 }")
     cli("run", "--offline", status=21)
-    (lib / "answer.wasm32.jhp").write_text("fn answer() -> i64 { false }")
+    (lib / "answer.wasm32.jhp").write_text("pub fn answer() -> i64 { false }")
     cli("check", "--target", "wasm32", status=1, error="answer.wasm32.jhp:1:")
     cli("fetch", "--offline", cwd=entry.parent)
     cli("remove", "my-lib")
     assert manifest.read_bytes() == original and (lib / "answer.jhp").is_file()
     cli("remove", "my-lib", status=1, error="undeclared dependency")
-    cli("check", status=1, error="main.jhp:1:9: error: undeclared dependency my-lib")
+    cli("check", status=1, error="main.jhp:1:8: error: undeclared dependency my-lib")
     for args in [("add",), ("add", "std", "path", "dir"), ("add", "lib", "git", "x", "tag"),
                  ("remove",), ("fetch", "extra"), ("update", "--offline"), ("init", "a", "b")]:
         cli(*args, status=2, error="usage:")
@@ -99,7 +99,7 @@ def project(tmp, compiler, invoke):
     cli("run", "nested/src/main.jhp", output="Hello, jihoop!\n")
     cli("run", cwd=nested / "src", output="Hello, jihoop!\n")
     standalone = tmp / "standalone.jhp"
-    standalone.write_text('include "@std/io.jhp"\nfn main() { println("standalone") }')
+    standalone.write_text('import "@std/io.jhp" { println }\nfn main() { println("standalone") }')
     cli("run", standalone, output="standalone\n")
     cli("check", standalone, env={"PATH": "", "JIHOOP_LIB": "missing"},
         status=1, error="JIHOOP_LIB to use @std/io.jhp")
@@ -183,9 +183,9 @@ def remote(tmp, object_format="sha1"):
         return git("rev-parse", "HEAD")
 
     git("init", "--quiet", "--template=", "-b", "main")
-    (repo / "src/answer.jhp").write_text('include "../lib/value.jhp"\ninclude "@op/double.jhp"\n'
-                                       'fn answer() -> i64 { double(value()) }')
-    (repo / "lib/double.jhp").write_text("fn double(x: i64) -> i64 { x * 2 }")
+    (repo / "src/answer.jhp").write_text('include "../lib/value.jhp"\nimport "@op/double.jhp" as op\n'
+                                       'pub fn answer() -> i64 { op.double(value()) }')
+    (repo / "lib/double.jhp").write_text("pub fn double(x: i64) -> i64 { x * 2 }")
     (repo / "jihoop.jihoop").write_text('dep op path "lib"')
     first = commit(21)
     git("tag", "-a", "v1", "-m", "release")
@@ -202,7 +202,7 @@ def repositories(tmp, compiler, invoke):
     tag = f'dep math git "{repo.as_uri()}" tag "v1"\n'
     manifest.write_text('package "demo" { entry "main.jhp" }\n' + tag)
     source = app / "main.jhp"
-    source.write_text('include "@math/src/answer.jhp"\nfn main() -> i64 { answer() }')
+    source.write_text('import "@math/src/answer.jhp" { answer }\nfn main() -> i64 { answer() }')
 
     def cli(*args, **kwargs):
         return invoke(compiler, *args, cwd=app, **kwargs)
@@ -244,8 +244,13 @@ def repositories(tmp, compiler, invoke):
     third = commit(9)
     cli("update", "tip", env=online, error="fetching tip")
     assert all(commit_id in lock.read_text() for commit_id in (first, second, third))
-    source.write_text('include "@tip/src/answer.jhp"\nfn main() -> i64 { answer() }')
-    cli("run", status=18)
+    # Three versions of a library, each with the same private helpers and
+    # public answer function, coexist in a single offline build.
+    source.write_text('import "@tip/src/answer.jhp" as tip\n'
+                      'import "@math/src/answer.jhp" as tag\n'
+                      'import "@fixed/src/answer.jhp" as fixed\n'
+                      'fn main() -> i64 { tip.answer() + tag.answer() + fixed.answer() }')
+    cli("run", "--offline", status=18 + 12 + 42)
     before = manifest.read_bytes(), lock.read_bytes()
     cli("add", "missing", "git", str(repo), "tag", "absent", env=online,
         status=1, error="cannot fetch Git dependency")
@@ -267,7 +272,7 @@ def repositories(tmp, compiler, invoke):
     repo.rename(tmp / "offline")
     cli("update", env=online, status=1, error="cannot fetch Git dependency")
     assert before == (manifest.read_bytes(), lock.read_bytes())
-    cli("run", status=18)
+    cli("run", status=18 + 12 + 42)
     cli("remove", "tip")
     assert third not in lock.read_text() and second in lock.read_text() and first in lock.read_text()
     assert (cache / third / "src/answer.jhp").is_file()
@@ -288,12 +293,13 @@ def shared(tmp, compiler, invoke):
     common = tmp / "common"
     common.mkdir()
     (common / "jihoop.jihoop").write_text(f'dep math git "{repo.as_uri()}"')
-    (common / "api.jhp").write_text('include "@math/src/answer.jhp"')
+    (common / "api.jhp").write_text('pub import "@math/src/answer.jhp" *')
     app = tmp / "app"
     app.mkdir()
     (app / "jihoop.jihoop").write_text(
         f'dep a path "../common"\ndep b path "../common"\ndep c git "{repo.as_uri()}"\n')
-    (app / "main.jhp").write_text('include "@b/api.jhp"\nfn main() -> i64 { answer() }')
+    (app / "main.jhp").write_text('import "@b/api.jhp" *\nimport "@c/src/answer.jhp" *\n'
+                                 'fn main() -> i64 { answer() }')
     result = invoke(compiler, "fetch", cwd=app, env=online, error="fetching math")
     assert result.stderr.count(b"fetching") == 1
     lock = app / "jihoop.lock"
@@ -303,8 +309,9 @@ def shared(tmp, compiler, invoke):
     invoke(compiler, "run", "--offline", "main.jhp", cwd=app, status=42)
     # Local paths and includes in a downloaded package stay inside the checkout.
     checkout = app / ".jihoop/deps" / first
-    (checkout / "src/answer.jhp").write_text('include "../../outside.jhp"')
-    invoke(compiler, "check", "main.jhp", cwd=app, status=1, error="inside its Git checkout")
+    for code in ('include "../../outside.jhp"', 'import "../../outside.jhp" as outside'):
+        (checkout / "src/answer.jhp").write_text(code)
+        invoke(compiler, "check", "main.jhp", cwd=app, status=1, error="inside its Git checkout")
     (checkout / "jihoop.jihoop").write_text('dep local path ".."')
     invoke(compiler, "check", "main.jhp", cwd=app, status=1, error="inside its Git checkout")
 
@@ -335,7 +342,7 @@ def cross(tmp, command, invoke, host, runner, native):
     repo, env, _, _, first = remote(tmp.resolve())
     (tmp / "jihoop.jihoop").write_text(f'dep math git "{repo.as_uri()}" tag "v1"\n')
     entry = tmp / "program.jhp"
-    entry.write_text('include "@math/src/answer.jhp"\nfn main() -> i64 { answer() }')
+    entry.write_text('import "@math/src/answer.jhp" as m\nfn main() -> i64 { m.answer() }')
     if host == "wasm32":
         invoke(*command, "check", entry, status=1, error="unavailable offline")
         invoke(native, "fetch", cwd=tmp, env=env, error="fetching math")

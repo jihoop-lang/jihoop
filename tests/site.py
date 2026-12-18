@@ -27,6 +27,10 @@ class Page(HTMLParser):
         html = path.read_text()
         self.feed(html)
         self.close()
+        if self.source and self.source.startswith("lib/"):
+            module_path = "@" + self.source.removeprefix("lib/")
+            assert f"<title>{module_path} · jihoop</title>" in html, self.url
+            assert f'import "{module_path}" *\n' in unescape(html), self.url
         assert "{{" not in re.sub(r"<(code|pre)>.*?</\1>", "", html, flags=re.S), path
         assert "katex.min.js" not in html and "katex-error" not in html, path
         self.formulas = [unescape(s) for s in re.findall(
@@ -111,6 +115,7 @@ def verify_language(pages, language, folder, sources, modules):
     found = {urljoin(base, e["url"]) for e in index}
     assert found == all_headings and len(index) == len(found), found ^ all_headings
     assert any(e["heading"] == "yonedaBeta" for e in index)
+    assert not any(e["heading"] == "write_decimal" for e in index)
     for chapter, labels in (("start", "Red —tick→ Green —tick→ Amber —tick→ Red"),
                             ("cardinal", "ℵ₀ —cardSucc→ ℵ₁ —cardSucc→ ℵ₂"),
                             ("monad", "x —η(x)→ T(x) —T(f)→ T(y)"),
@@ -123,11 +128,16 @@ def verify_language(pages, language, folder, sources, modules):
 def main():
     modules = {}
     for path in sorted(Path("lib").rglob("*.jhp")):
-        modules[path] = [
-            REPO + "blob/main/" + str(path) + "#L" + str(row)
-            for row, line in enumerate(path.read_text().splitlines(), 1)
-            if re.match(r"^(?:(?:def|fn|const|type|struct|opaque|theorem) |\s*hit )", line)
-        ]
+        modules[path] = []
+        mutual = False
+        for row, line in enumerate(path.read_text().splitlines(), 1):
+            if line.startswith("pub mutual "):
+                mutual = True
+            if line.startswith("}"):
+                mutual = False
+            if re.match(r"^pub (?:def|fn|const|type|struct|opaque|theorem|hit) ", line) or (
+                    mutual and line.lstrip().startswith("hit ")):
+                modules[path].append(f"{REPO}blob/main/{path}#L{row}")
     pages = {p.url: p for p in map(Page, SITE.rglob("index.html"))}
     links = 0
     counts = []

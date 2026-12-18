@@ -1,7 +1,5 @@
 """Compute with projected operations, including the composite loop parity map."""
 
-from pathlib import Path
-
 
 BAD = [
     ("def bad: Semigroup(Bool) { (xor2, (boolSet, fn x => fn y => fn z => refl)) }", "refl endpoints differ"),
@@ -46,9 +44,12 @@ def integer(z):
 
 def run(tmp, compiler, invoke):
     src = tmp / "algebra.jhp"
-    lib = Path("lib/math").resolve()
-    prefix = f'include "{lib}/algebra.jhp"\ninclude "{lib}/topology/loopparity.jhp"\n'
-    src.write_text(prefix + f'include "{lib}/families.jhp"\ninclude "{lib}/hit.jhp"\n')
+    prefix = ('import "@libmath/algebra.jhp" *\n'
+              'import "@libmath/topology/loopparity.jhp" *\n'
+              'import "@libmath/topology/circle.jhp" *\n'
+              'import "@libmath/topology/pi1.jhp" *\n'
+              'import "@libmath/topology/winding.jhp" *\n')
+    src.write_text(prefix + 'import "@libmath/families.jhp" *\nimport "@libmath/hit.jhp" *\n')
     invoke(compiler, "check", src)
     for snippet, message in BAD:
         src.write_text(prefix + snippet + "\n")

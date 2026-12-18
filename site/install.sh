@@ -56,7 +56,9 @@ main() {
         tar -xzf "$work/archive" -C "$work"
         mv -T "$work/$name" "$dest"
     fi
-    [ ! -L "$dest" ] && [ -x "$dest/bin/jihoop" ] && [ -f "$dest/lib/io.jhp" ] && [ -f "$dest/docs/README.md" ] ||
+    [ ! -L "$dest" ] && [ -x "$dest/bin/jihoop" ] && [ -f "$dest/lib/std/io.jhp" ] &&
+        [ -f "$dest/lib/libjihoop/platform.jhp" ] && [ -f "$dest/lib/libmath/algebra.jhp" ] &&
+        [ -f "$dest/docs/README.md" ] ||
         die "Incomplete installation. Move $dest aside and run the installer again."
 
     # Publish all three components at once. Never overwrite a file that

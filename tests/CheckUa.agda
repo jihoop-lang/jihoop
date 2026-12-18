@@ -1,6 +1,6 @@
 {-# OPTIONS --safe --cubical #-}
--- Manual translation of lib/math/foundations/cubical.jhp and
--- lib/math/foundations/univalence.jhp. This cross-check covers the
+-- Manual translation of lib/libmath/foundations/cubical.jhp and
+-- lib/libmath/foundations/univalence.jhp. This cross-check covers the
 -- mathematical argument. It does not check the jihoop kernel.
 module CheckUa where
 
@@ -118,7 +118,7 @@ backTransport p y j =
 pathToEquiv : {A B : Set} → A ≡ B → Equiv A B
 pathToEquiv p = transport p , ((backwards p , transportBack p) , (backwards p , backTransport p))
 
--- The general argument from lib/math/foundations/univalence.jhp.
+-- The general argument from lib/libmath/foundations/univalence.jhp.
 IsProp : Set → Set
 IsProp A = (x y : A) → x ≡ y
 

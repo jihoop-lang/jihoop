@@ -1,5 +1,5 @@
 {-# OPTIONS --safe --cubical #-}
--- Manual transcription of the syntax in lib/math/data/context.jhp and its
+-- Manual transcription of the syntax in lib/libmath/data/context.jhp and its
 -- simultaneous interpretation. No postulates or termination overrides.
 module CheckInductive where
 

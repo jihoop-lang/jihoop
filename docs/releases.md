@@ -1,5 +1,37 @@
 # Release notes
 
+## 0.8.0
+
+- [Modules](modules.md) give each file its own names. Declarations and
+  imports are private by default. Use `pub` for the public interface and
+  `pub import` for re-exports. Import a file under a local alias, pick
+  names or open its public interface with `*`. A type or proof keeps its
+  identity across every import path.
+- [Installed libraries](packages.md#installed-libraries) now have separate
+  roots. `JIHOOP_LIB` points at the parent of `std/`, `libmath/` and
+  `libjihoop/`. A declared dependency can override the installed
+  `libmath`. The [library reference](api.md) shows the public interface.
+- [Transfinite cardinals](cardinal.md) covers countability, the Hartogs
+  construction, alephs, beths and iterated limits. The two manuals include
+  searchable diagrams and executable examples.
+
+### Migrating from 0.7
+
+| Old source | 0.8 source |
+| --- | --- |
+| `include "@std/io.jhp"` | `import "@std/io.jhp" { println }` |
+| `include "@std/libjihoop.jhp"` | `import "@std/prelude.jhp" *` for portable code |
+| `include "@std/math/algebra/group.jhp"` | `import "@libmath/algebra/group.jhp" { Group, mul, unit }` |
+| `include "@std/libjihoop/linux.jhp"` | `import "@libjihoop/linux.jhp" as linux` |
+| `include "@std/platform.jhp"` | `import "@libjihoop/platform.jhp" as os` |
+
+Prefix calls with the chosen alias, such as `os.os_write`. Import any
+other names you used through an indirect dependency. Mark your library's
+public declarations with `pub`. Rename identifiers named `pub` or
+`import`. Use `include` for private fragments sharing one module, such
+as the [architecture-specific assembly example](../examples/native/start.jhp).
+Only the root module supplies the program entry point.
+
 ## 0.7.0
 
 - Linux programs get a default `_start` from [libjihoop](../lib/README.md).
@@ -51,7 +83,7 @@
 - [Multiple type parameters](language.md#types-and-functions-as-compile-time-arguments)
   work in functions, records and sums. Existing single-parameter code
   continues to work. `emit-core` shows all inferred type arguments.
-- [Option.map](../lib/option.jhp) accepts a callback that changes the
+- [Option.map](../lib/std/option.jhp) accepts a callback that changes the
   element type. The new [Result library](language.md#returning-a-value-or-an-error)
   includes operations for chaining successes and transforming errors.
 - [Compile-time execution](language.md#compile-time-execution) supports

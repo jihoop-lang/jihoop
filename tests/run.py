@@ -23,6 +23,7 @@ import hit
 import inductive
 import kernel
 import monad
+import modules
 import optimizer
 import packages
 import quotient
@@ -41,6 +42,8 @@ CASES = [
     ("examples/choice.jhp", ["x"], 42, ""),
     ("examples/choice.jhp", ["x", "y", "z"], 44, ""),
     ("examples/tree.jhp", [], 0, "42\n"),
+    ("examples/modules/main.jhp", [], 0, "2 kB = 2000 bytes\n2 KiB = 2048 bytes\n"),
+    ("tests/modules.jhp", [], 42, ""),
     ("examples/fibonacci.jhp", [], 0, "55 233\n"),
     ("examples/option.jhp", [], 0, "answer = 42\n"),
     ("examples/option.jhp", ["x"], 0, "answer = 43\n"),
@@ -145,6 +148,7 @@ CASES = [
     ("tests/pointers.jhp", [], 42, ""),
 ]
 FAILURES = {
+    "tests/modules_bad.jhp": "private module name helper (tests/modules/left.jhp)",
     "tests/levels_bad.jhp": "universe argument 2 (Type.{v} != Type.{u})",
     "tests/missing.jhp": ":4:5: error: non-exhaustive match, missing None",
     "tests/recursive.jhp": "recursive value needs a pointer to Expr",
@@ -202,16 +206,16 @@ INVALID = [
     ("fn f(comptime A:type, comptime B:type, x:A) -> B { zeroed(B) }\n"
      "fn main() { f(2) }", "cannot infer type argument B"),
     ("fn f(comptime A:type, x:A) {}\nfn main() { f(i64, u8, 4) }", "too many explicit type arguments"),
-    ('include "@std/option.jhp"\nfn neg(b:bool) -> bool { !b }\n'
+    ('import "@std/option.jhp" *\nfn neg(b:bool) -> bool { !b }\n'
      'fn main() { Some(42) |> map(neg) }', "expected i64, found bool"),
-    ('include "@std/option.jhp"\nfn neg(b:bool) -> bool { !b }\n'
+    ('import "@std/option.jhp" *\nfn neg(b:bool) -> bool { !b }\n'
      'fn main() { map(bool, u8, Some(true), neg) }', "expected u8, found bool"),
-    ('include "@std/result.jhp"\nfn main() { comptime Result(i64, *u8).Ok(1) }', "without an address"),
-    ('include "@std/result.jhp"\nfn even(n:i64)->bool { n%2 == 0 }\n'
+    ('import "@std/result.jhp" *\nfn main() { comptime Result(i64, *u8).Ok(1) }', "without an address"),
+    ('import "@std/result.jhp" *\nfn even(n:i64)->bool { n%2 == 0 }\n'
      'fn main() { let r = Ok(42) |> map_ok(even) }', "cannot infer E"),
-    ('include "@std/option.jhp"\nfn id(comptime T:type,x:Option(T))->Option(T){x}\n'
+    ('import "@std/option.jhp" *\nfn id(comptime T:type,x:Option(T))->Option(T){x}\n'
      'fn main() { let n: Option(u8) = Some(42) |> id }', "expected Option(u8), found Option(i64)"),
-    ('include "@std/option.jhp"\nfn id(comptime T:type,x:Option(T))->Option(T){x}\n'
+    ('import "@std/option.jhp" *\nfn id(comptime T:type,x:Option(T))->Option(T){x}\n'
      'fn main() { let n: Option(u8) = id(Some(42)) }', "expected Option(u8), found Option(i64)"),
     ("struct S { n:i64 }\nfn main() { let s = zeroed(S); s.n = 1 }", "writable place"),
     ("struct S { n:i64 }\nfn main() { comptime { var s = zeroed(S); let p = &s.n; 1 } }",
@@ -319,7 +323,7 @@ def tokens(tmp):
     )
     for flags in ((), ("-O3",)):
         invoke(COMPILER, "run", *flags, source, status=42)
-    source.write_text('include "@std/io.jhp"\nfn main() { print(`first\\n\n"second"`) }')
+    source.write_text('import "@std/io.jhp" *\nfn main() { print(`first\\n\n"second"`) }')
     invoke(COMPILER, "run", source, output='first\\n\n"second"')
     source.write_text("fn main() -> i64 { `abc\n*`[4] as i64 }")
     invoke(COMPILER, "run", source, status=42)
@@ -327,7 +331,7 @@ def tokens(tmp):
     invoke(COMPILER, "check", source, status=1, error=":2:6: error: expected newline")
     source.write_text("fn main() { let s = `missing\n}")
     invoke(COMPILER, "check", source, status=1, error=":1:21: error: unterminated raw string")
-    for keyword in ("fn type struct const include comptime let var return if else match "
+    for keyword in ("fn type struct const include import pub comptime let var return if else match "
                     "while break continue as true false null asm").split():
         source.write_bytes(f"fn main() {{\r\n\tlet {keyword} = 1\r\n}}".encode())
         invoke(COMPILER, "check", source, status=1,
@@ -352,7 +356,7 @@ def source_paths(tmp):
 
 
 def check_libraries(tmp):
-    for src in ["lib/option.jhp", "examples/packages/arithmetic/double.jhp"]:
+    for src in ["lib/std/option.jhp", "examples/packages/arithmetic/double.jhp"]:
         invoke(COMPILER, "check", "--lib", "--offline", src)
         invoke(COMPILER, "check", src, status=1, error="missing main function")
     src = tmp / "standalone.jhp"
@@ -395,6 +399,12 @@ def documentation(tmp):
     for code, result in zip(examples, results):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
+    for language in ("", "ko/"):
+        program, proof = snippets(f"docs/{language}modules.md")
+        source.write_text(program)
+        invoke(COMPILER, "run", source, output="42\n")
+        source.write_text(proof)
+        invoke(COMPILER, "check", source)
     first, proof, final = snippets("docs/start.md")
     source.write_text(first)
     invoke(COMPILER, "run", source, output="green\n")
@@ -422,29 +432,35 @@ def documentation(tmp):
 def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "tests/math.jhp")
     # Every module must work on its own with the default limits.
-    modules = sorted(Path("lib/math").rglob("*.jhp"))
+    modules = sorted(Path("lib/libmath").rglob("*.jhp"))
     for path in modules:
         invoke(COMPILER, "check", path)
 
     source = tmp / "library.jhp"
-    # All subjects share one namespace. Give only the two whole-library
+    # Open every public name into one scope. Give only the two whole-library
     # checks extra total work to catch name collisions and order dependencies.
     for order in (modules, reversed(modules)):
-        source.write_text("".join(f'include "@std/{p.relative_to("lib")}"\n' for p in order))
+        source.write_text("".join(f'import "@{p.relative_to("lib")}" *\n' for p in order))
         invoke(COMPILER, "check", "--cubical-total", "64000000", source)
 
     # Writer, vectors and spaces need products, naturals and sets. Their
     # clients can still supply their own group, integers and univalence.
-    source.write_text('include "@std/math/category/writer.jhp"\n'
-                      'include "@std/math/data/vector.jhp"\n'
-                      'include "@std/math/geometry/space.jhp"\n'
+    source.write_text('import "@libmath/category/writer.jhp" *\n'
+                      'import "@libmath/data/vector.jhp" *\n'
+                      'import "@libmath/geometry/space.jhp" *\n'
+                      'import "@libmath/data/nat.jhp" *\n'
+                      'import "@libmath/foundations/unit.jhp" *\n'
+                      'import "@libmath/foundations/product.jhp" *\n'
                       'def Group : Type {Bool}\ndef Int : Type {Bool}\ndef univalence : Bool {true}\n'
                       'theorem firstLog : Path(Type, Written(One, Bool, suc(zero)), Prod(One, Bool)) {refl}\n')
     invoke(COMPILER, "check", "--offline", source)
 
     # Ring diagrams use the group homomorphism laws without loading
     # the isomorphism library or the proof of univalence.
-    source.write_text('include "@std/math/derived/simplicial.jhp"\n'
+    source.write_text('import "@libmath/derived/simplicial.jhp" *\n'
+                      'import "@libmath/algebra/grouphom.jhp" *\n'
+                      'import "@libmath/algebra/ring.jhp" *\n'
+                      'import "@libmath/algebra/ringhom.jhp" *\n'
                       'def GroupIso : Type {Bool}\ndef univalence : Bool {true}\n'
                       'def underlying[A: Type](C: CommRing(A)) -> GroupHom(A, A, additive(fst(C)), '
                       'additive(fst(C))) {addHom[A, A](C, C, idRingHom(C))}\n')
@@ -452,10 +468,12 @@ def library_imports(tmp):
 
     # Algebra does not pull in the circle. Abelianization needs the
     # figure eight and torus, leaving Sphere and Wedge free for clients.
-    source.write_text('include "@std/math/algebra.jhp"\nhit Circle { base: Circle }\n'
+    source.write_text('import "@libmath/algebra.jhp" *\nhit Circle { base: Circle }\n'
                       'theorem oddOne : Path(Bool, oddInt(up(intZero)), true) { refl }\n')
     invoke(COMPILER, "check", source)
-    source.write_text('include "@std/math/topology/abelianization.jhp"\n'
+    source.write_text('import "@libmath/topology/abelianization.jhp" *\n'
+                      'import "@libmath/topology/eightgroup.jhp" *\n'
+                      'import "@libmath/topology/torusgroup.jhp" *\n'
                       'hit Sphere { pole: Sphere }\ndef Wedge : Type { Bool }\n'
                       'theorem degree : Path(Lattice, fst(eightDegrees)(classA), eastDegree) { refl }\n')
     invoke(COMPILER, "check", source)
@@ -475,7 +493,7 @@ def library_imports(tmp):
     )
     client = Path("tests/yoneda.jhp").resolve()
     for modules in orders:
-        imports = "".join(f'include "@std/math/{name}.jhp"\n' for name in modules)
+        imports = "".join(f'import "@libmath/{name}.jhp" *\n' for name in modules)
         source.write_text(imports)
         invoke(COMPILER, "check", source)
         # Leave room for a client under the old whole-unit limit in every order.
@@ -542,6 +560,7 @@ if __name__ == "__main__":
         check_libraries(root)
         docs.run(root, COMPILER, invoke)
         packages.run(root, COMPILER, invoke)
+        modules.run(root, COMPILER, invoke)
         documentation(root)
         library_imports(root)
         source = root / "arithmetic.jhp"

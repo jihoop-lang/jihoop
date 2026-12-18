@@ -43,7 +43,11 @@ def pair(x):
     return f"({bit(x & 1)}, {bit(x & 2)})"
 
 
-PREFIX = '''include "@std/math/geometry/twocharts.jhp"
+PREFIX = '''import "@libmath/geometry.jhp" *
+import "@libmath/geometry/twocharts.jhp" *
+import "@libmath/geometry/twopoints.jhp" *
+import "@libmath/geometry/twosections.jhp" *
+import "@libmath/algebra/f2.jhp" *
 def T : Space { zariski(twoRing) }
 def O : RingSheaf(T) { structure(fst(twoScheme)) }
 def V : Open(T) { whole(T) }
@@ -90,8 +94,13 @@ def dual_sections(source, compiler, invoke):
         return ((x & 1) * y) ^ ((y & 1) * (x & 2))
 
     assert list(primes(mul)) == [{0, 2}]
-    prefix = '''include "@std/math/geometry/fatpoint.jhp"
-include "@std/math/geometry/twocharts.jhp"
+    prefix = '''import "@libmath/algebra/dual.jhp" *
+import "@libmath/geometry/fatpoint.jhp" *
+import "@libmath/geometry.jhp" *
+import "@libmath/geometry/twocharts.jhp" *
+import "@libmath/geometry/twopoints.jhp" *
+import "@libmath/geometry/twosections.jhp" *
+import "@libmath/algebra/f2.jhp" *
 def T : Space { zariski(dualRing) }
 def O : RingSheaf(T) { structure(fst(fatPoint)) }
 def V : Open(T) { whole(T) }

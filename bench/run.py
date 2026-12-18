@@ -51,6 +51,15 @@ def compiler_path(value):
     return Path(exe)
 
 
+def workload_source(path):
+    # Allow exactly the library header migration. The actual workloads
+    # must still agree byte for byte with the comparison tree.
+    return path.read_bytes().replace(
+        b'include "../lib/io.jhp"\ninclude "../lib/arena.jhp"\n',
+        b'import "../lib/std/arena.jhp" { alloc, arena, release }\n'
+        b'import "../lib/std/io.jhp" { print_int, println }\n', 1)
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default=os.getenv("CC", "gcc"))
@@ -78,7 +87,7 @@ def arguments():
         args.previous_source = args.baseline_root / args.source
         if not args.baseline.is_file() or not args.previous_source.is_file():
             parser.error("the baseline tree must contain out/jihoop and the selected benchmark")
-        if sha256(args.previous_source) != sha256(args.source):
+        if workload_source(args.previous_source) != workload_source(args.source):
             parser.error("the baseline and current benchmark sources differ")
     if args.pair and not args.baseline:
         parser.error("--pair requires --baseline or --baseline-root")
@@ -182,6 +191,7 @@ def main():
         if args.baseline:
             report["baseline"] = version(args.baseline)
             report["baseline_sha256"] = sha256(args.baseline)
+            report["source_sha256"][str(args.previous_source)] = sha256(args.previous_source)
         if args.pair:
             report["pair"] = args.pair
         names = ["previous", args.pair] if args.pair else list(variants)

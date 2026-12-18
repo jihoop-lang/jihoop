@@ -23,6 +23,7 @@ struct TypeBinding {
 
 struct Ty {
     name: *u8
+    symbol: *Global
     kind: i64
     size: i64
     align: i64
@@ -82,7 +83,9 @@ struct Global {
     cell: *Cell
     evaluating: bool
     value: *i64
-    next: *Global
+    public: bool
+    ambiguous: bool
+    same_hash: *Global
 }
 
 struct Item {
@@ -157,7 +160,9 @@ struct Compiler {
     src: *Input
     tok: *Token
     prev: *Token
-    globals: **Global
+    builtins: *Module
+    runtime: *Module
+    spellings: **Global
     items: *Item
     funcs: *Function
     last_func: *Function
@@ -198,48 +203,20 @@ fn pointer(c: *Compiler, ty: *Ty) -> *Ty {
 
 fn words(ty: *Ty) -> i64 { return (ty.size + 7) / 8 }
 
+fn name_table(a: *Arena) -> **Binding { return alloc(a, 1024 * size_of(*Binding)) as **Binding }
+
 fn hash_name(name: *u8) -> i64 {
     var h = 0
     var i = 0
     while name[i] != 0 {
-        h = (h * 33 + name[i] as i64) & 4095
+        h = (h * 33 + name[i] as i64) & 1023
         i = i + 1
     }
     return h
 }
 
-fn lookup(c: *Compiler, name: *u8) -> *Global {
-    var g = c.globals[hash_name(name)]
-    while g != null {
-        if equal(g.name, name) { return g }
-        g = g.next
-    }
-    return null
-}
-
-fn symbol(c: *Compiler, name: *u8, t: *Token) -> *Global {
-    if c.target == WASM32 && host_builtin(name) != 0 { report(t, "cannot redefine builtin ", name) }
-    if equal(name, "syscall") || equal(name, "size_of") || equal(name, "zeroed") || equal(name, "align_of") {
-        report(t, "cannot redefine builtin ", name)
-    }
-    let prior = lookup(c, name)
-    if prior != null {
-        // The runtime is added after user declarations. Point at the
-        // declaration the programmer can change.
-        if t.src.builtin { report(prior.token, "name reserved by libjihoop: ", name) }
-        report(t, "duplicate declaration of ", name)
-    }
-    let g = alloc(c.mem, size_of(Global)) as *Global
-    g.name = name
-    g.token = t
-    let n = hash_name(name)
-    g.next = c.globals[n]
-    c.globals[n] = g
-    return g
-}
-
 fn builtin_type(c: *Compiler, name: *u8, kind: i64, size: i64) -> *Ty {
-    let g = symbol(c, name, null)
+    let g = symbol(c, name, null, false)
     g.ty = new_ty(c, name, kind, size)
     return g.ty
 }
@@ -251,8 +228,9 @@ fn compiler(a: *Arena, src: *Input) -> *Compiler {
     c.target = src.target
     c.pointer_bytes = 8
     if c.target == WASM32 { c.pointer_bytes = 4 }
-    c.tok = src.head
-    c.globals = alloc(a, 4096 * size_of(*Global)) as **Global
+    c.builtins = alloc(a, size_of(Module)) as *Module
+    c.builtins.names = name_table(a)
+    c.spellings = alloc(a, 1024 * size_of(*Global)) as **Global
     c.unit = new_ty(c, "()", TY_UNIT, 0)
     c.int_ty = builtin_type(c, "i64", TY_INT, 8)
     c.byte_ty = builtin_type(c, "u8", TY_BYTE, 1)
@@ -288,7 +266,7 @@ fn keyword(t: *Token) -> bool {
     let name = t.text
     let n = t.size
     if n == 2 { return equal(name, "fn") || equal(name, "if") || equal(name, "as") }
-    if n == 3 { return equal(name, "let") || equal(name, "var") || equal(name, "asm") }
+    if n == 3 { return equal(name, "pub") || equal(name, "let") || equal(name, "var") || equal(name, "asm") }
     if n == 4 {
         return equal(name, "type") || equal(name, "else") || equal(name, "true") || equal(name, "null")
     }
@@ -296,7 +274,7 @@ fn keyword(t: *Token) -> bool {
         return equal(name, "const") || equal(name, "match") || equal(name, "while") ||
             equal(name, "break") || equal(name, "false")
     }
-    if n == 6 { return equal(name, "struct") || equal(name, "return") }
+    if n == 6 { return equal(name, "import") || equal(name, "struct") || equal(name, "return") }
     if n == 7 { return equal(name, "include") }
     if n == 8 { return equal(name, "comptime") || equal(name, "continue") }
     return false
@@ -314,10 +292,11 @@ fn type_ref(c: *Compiler) -> *Ty {
         depth = depth + 1
         if depth > 64 { error(c.tok, "pointer type too deep") }
     }
-    let t = identifier(c)
-    var ty = bound_type(c.bindings, t.text)
+    let t = reference(c, identifier(c))
+    var ty: *Ty = null
+    if t.resolved == null { ty = bound_type(c.bindings, t.text) }
     if ty == null {
-        let g = lookup(c, t.text)
+        let g = lookup(c, t)
         if g == null || g.ty == null || g.variant != null || g.init != null {
             report(t, "unknown type ", t.text)
         }
@@ -331,12 +310,34 @@ fn type_ref(c: *Compiler) -> *Ty {
     return ty
 }
 
+fn put_type(fd: i64, ty: *Ty) {
+    if ty.kind == TY_HINT { put(fd, ty.name); return }
+    if ty.kind == TY_PTR {
+        put(fd, "*")
+        put_type(fd, ty.base)
+    } else if ty.family != null {
+        put_type(fd, ty.family)
+        put(fd, "(")
+        var a = ty.type_args
+        while a != null {
+            put_type(fd, a.ty)
+            if a.next != null { put(fd, ", ") }
+            a = a.next
+        }
+        put(fd, ")")
+    } else if ty.symbol != null {
+        put_global(fd, ty.symbol)
+    } else {
+        put(fd, ty.name)
+    }
+}
+
 fn bad_type(t: *Token, wanted: *Ty, got: *Ty) {
     error_prefix(t)
     put(2, "expected ")
-    put(2, wanted.name)
+    put_type(2, wanted)
     put(2, ", found ")
-    put(2, got.name)
+    put_type(2, got)
     put(2, "\n")
     finish_error(t)
 }

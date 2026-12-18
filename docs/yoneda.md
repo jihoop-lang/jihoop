@@ -1,7 +1,7 @@
 # Categories and the Yoneda lemma
 
 A natural transformation from `Hom(−, a)` to a presheaf `P` is determined
-by what it does to the identity of `a`. The [Yoneda lemma](../lib/math/category/yoneda.jhp)
+by what it does to the identity of `a`. The [Yoneda lemma](../lib/libmath/category/yoneda.jhp)
 gives an equivalence
 
 $$
@@ -19,7 +19,7 @@ from the repository root.
 
 ```sh
 ./dev
-out/jihoop check lib/math/category/yoneda.jhp
+out/jihoop check lib/libmath/category/yoneda.jhp
 out/jihoop run examples/yoneda.jhp
 ```
 
@@ -39,7 +39,7 @@ and run `jihoop check demo.jhp`.
 
 ## Arrows and restriction
 
-[Category.{o, h}(O)](../lib/math/category/category.jhp) describes a category with
+[Category.{o, h}(O)](../lib/libmath/category/category.jhp) describes a category with
 `O` in `Type.{o}` and hom-sets in `Type.{h}`. Write `Category(O)` when
 both levels are zero. The object type can have higher
 paths, and there is no requirement that isomorphisms correspond to paths
@@ -48,12 +48,12 @@ precategory.
 
 For `f : x → y` and `g : y → z`, `compose(C, x, y, z, f, g)` means
 `g ∘ f`. The paths `idThen`, `thenId` and `catAssoc` express the category
-laws in that order of arguments. [Functor](../lib/math/category/functor.jhp) packages
+laws in that order of arguments. [Functor](../lib/libmath/category/functor.jhp) packages
 an object map, an arrow map and proofs that identities and composition
 are preserved. `Functor.{a, u, b, v}` takes the two levels of the source,
 then those of the target. `FunctorOn` fixes the object map first.
 
-A [presheaf](../lib/math/category/presheaf.jhp) assigns a set `sections(C, P, x)`
+A [presheaf](../lib/libmath/category/presheaf.jhp) assigns a set `sections(C, P, x)`
 to each object. The third level in `Presheaf.{o, h, v}(C)` specifies the
 universe of those sets. An arrow `f : x → y` acts backwards by restriction.
 Writing this operation as `P(f)`, we have `P(g ∘ f) = P(f) ∘ P(g)`.
@@ -67,7 +67,9 @@ the same for natural transformations. The inverse laws in
 `presheafEquiv` and `natTransEquiv` all hold by computation.
 
 ```jihoop check
-include "@std/math/category/yoneda.jhp"
+import "@libmath/category/category.jhp" { Category, Hom, compose }
+import "@libmath/category/presheaf.jhp" { restrict }
+import "@libmath/category/yoneda.jhp" { representable }
 
 theorem precompose[O: Type](C: Category(O), x: O, y: O, a: O,
     f: Hom(C, x, y), h: Hom(C, y, a))
@@ -93,7 +95,9 @@ A value `t : NatTrans(C, Y(a), P)` pairs the component functions
 from the composition law for restriction.
 
 ```jihoop check
-include "@std/math/category/yoneda.jhp"
+import "@libmath/category/category.jhp" { Category, Hom, catId }
+import "@libmath/category/presheaf.jhp" { NatTrans, Presheaf, restrict, sections }
+import "@libmath/category/yoneda.jhp" { representable, yoneda, yonedaEta }
 
 theorem classify[O: Type](C: Category(O), a: O, P: Presheaf(C))
     -> Equiv(NatTrans(C, representable(C, a), P), sections(C, P, a)) {
@@ -131,9 +135,13 @@ identity. The constant left wiring separates the two choices.
 Here is a proof that the second rule cannot be natural.
 
 ```jihoop check
-include "@std/math/category/yoneda.jhp"
-include "@std/math/foundations/contractible.jhp"
-include "@std/math/foundations/decidable.jhp"
+import "@libmath/category/category.jhp" { Category, catId, setCategory }
+import "@libmath/category/presheaf.jhp" { Components, Naturality, Presheaf }
+import "@libmath/category/yoneda.jhp" { representable }
+import "@libmath/foundations/decidable.jhp" { boolApart }
+import "@libmath/foundations/empty.jhp" { Empty }
+import "@libmath/foundations/sets.jhp" { boolSet }
+import "@libmath/foundations/unit.jhp" { One, star }
 
 def C : Category(One) { setCategory[One](fn x => Bool, fn x => boolSet) }
 def Y : Presheaf(C) { representable(C, star) }
@@ -158,7 +166,10 @@ by `a ↦ Y(a)`. The same action on arrows gives `yonedaFunctor` into
 small category the latter has objects in `Type1` and arrows in `Type`.
 
 ```jihoop check
-include "@std/math/category/yoneda.jhp"
+import "@libmath/category/category.jhp" { Category }
+import "@libmath/category/functor.jhp" { FullyFaithful }
+import "@libmath/category/presheaf.jhp" { Presheaf, allPresheaves }
+import "@libmath/category/yoneda.jhp" { yonedaFunctor, yonedaFunctorFullyFaithful }
 
 theorem embedding[O: Type](C: Category(O))
     -> FullyFaithful.{0, 0, 1, 0}[O, Presheaf(C)](C, allPresheaves(C), yonedaFunctor(C)) {
@@ -170,14 +181,20 @@ More generally, `yoneda(C, a, P)` takes a presheaf with values in the
 same universe as the hom-sets. See the [example for sections](geometry.md#from-basic-opens-to-a-sheaf)
 where all three levels are one.
 
-For example, take the [group category](../lib/math/category/groupcategory.jhp) on the
+For example, take the [group category](../lib/libmath/category/groupcategory.jhp) on the
 integers and the additive group of the field of two elements. Signed
 parity gives a natural transformation between their representables.
 
 ```jihoop check
-include "@std/math/category/yoneda.jhp"
-include "@std/math/category/groupcategory.jhp"
-include "@std/math/algebra/parity.jhp"
+import "@libmath/algebra/f2.jhp" { f2Add }
+import "@libmath/algebra/group.jhp" { Group }
+import "@libmath/algebra/intgroup.jhp" { integerGroup }
+import "@libmath/algebra/parity.jhp" { oddInt, parityHom }
+import "@libmath/category/category.jhp" { Category }
+import "@libmath/category/groupcategory.jhp" { groupCategory }
+import "@libmath/category/presheaf.jhp" { NatTrans }
+import "@libmath/category/yoneda.jhp" { representable, yonedaEval, yonedaHom }
+import "@libmath/data/integer.jhp" { Int }
 
 type Index = Z | Bit
 def A(x: Index) -> Type { match x { Z => Int, Bit => Bool } }

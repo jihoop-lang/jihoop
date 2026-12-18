@@ -60,7 +60,7 @@ ELF 진입 주소는 `_start`를 가리킵니다. 기본적으로 컴파일러�
 그 뒤로 환경 변수 포인터가 이어집니다.
 
 ```text
-include "@std/libjihoop.jhp"
+import "@std/io.jhp" { exit, println }
 
 fn _start(stack: *i64) {
     let argv = (stack + 1) as **u8
@@ -112,12 +112,13 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 
 ## 소스 선택과 검증
 
-`include "platform.jhp"`를 만나면 로더는 같은 디렉터리의 `platform.ARCH.jhp`를
-먼저 찾고 그 파일이 없으면 `platform.jhp`를 사용합니다. 명령줄에 지정한 루트
-경로에는 이 규칙을 적용하지 않습니다. [x86-64 기본 구현](../../lib/platform.jhp),
-[AArch64 구현](../../lib/platform.aarch64.jhp)과
-[WASI 구현](../../lib/platform.wasm32.jhp)을 참고하세요. 애플리케이션 코드에는
-이식 가능한 [io](../../lib/io.jhp)와 [arena](../../lib/arena.jhp) 도우미를 쓰세요.
+`import "platform.jhp" as os`를 만나면 로더는 같은 디렉터리의
+`platform.ARCH.jhp`를 먼저 찾고 그 파일이 없으면 `platform.jhp`를 사용합니다.
+`include`에도 같은 규칙을 적용합니다. 명령줄에 지정한 루트
+경로에는 이 규칙을 적용하지 않습니다. [x86-64 기본 구현](../../lib/libjihoop/platform.jhp),
+[AArch64 구현](../../lib/libjihoop/platform.aarch64.jhp)과
+[WASI 구현](../../lib/libjihoop/platform.wasm32.jhp)을 참고하세요. 애플리케이션 코드에는
+이식 가능한 [io](../../lib/std/io.jhp)와 [arena](../../lib/std/arena.jhp) 도우미를 쓰세요.
 
 아직 `.jp`를 쓰는 의존성에서도 같은 규칙으로 `include "platform.jp"`에 대해
 `platform.ARCH.jp`를 선택합니다. 두 버전이 모두 있어도 로더는 가져올 경로의

@@ -5,7 +5,7 @@ The [public website](https://jihoop-lang.github.io/jihoop/) includes the
 [Korean manual](https://jihoop-lang.github.io/jihoop/docs/ko/), the
 playground and the downloadable compiler. [Folio](https://github.com/jihoop-lang/folio),
 a static site generator written in jihoop, builds the homepage, both manuals,
-the standard library reference and the search indexes.
+the library reference and the search indexes.
 
 ## Build and preview
 
@@ -28,7 +28,10 @@ can load the compiler and worker. The [Pages workflow](../.github/workflows/page
 tests and publishes this directory on changes to its inputs on `main`.
 Keep asset and worker URLs relative for the `/jihoop/` prefix.
 
-The [builder](builder/) includes Folio as a jihoop package. To develop
+The [builder](builder/) pins Folio as a jihoop dependency. That revision
+predates `import`. The build applies [a small patch](builder/folio.patch)
+to a temporary copy for library paths, public declarations and syntax
+highlighting. It leaves the pinned checkout intact. To develop
 against a sibling checkout, run `FOLIO_DIR=../folio ./site/build`. To
 upgrade the site after publishing Folio, run the following commands and
 commit the updated [lock file](builder/jihoop.lock) with the site changes.

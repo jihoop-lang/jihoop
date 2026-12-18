@@ -1,15 +1,16 @@
-# Standard library reference
+# Library reference
 
 Search for a declaration by name, or choose a module below. Each module
-lists its direct imports and the declarations written in that file.
+lists its direct imports and public declarations. A `pub` next to an
+import marks a [re-export](modules.md#publish-an-interface).
 The source link beside each name opens the implementation at its first line.
 
 ## Reading a declaration
 
-Consider the type of `map` in [option.jhp](../lib/option.jhp).
+Consider the type of `map` in [option.jhp](../lib/std/option.jhp).
 
 ```text
-fn map(comptime T: type, comptime U: type, x: Option(T), comptime f: fn(T) -> U) -> Option(U)
+pub fn map(comptime T: type, comptime U: type, x: Option(T), comptime f: fn(T) -> U) -> Option(U)
 ```
 
 The input holds a `T` and the output holds a `U`. Supply a function from
@@ -17,8 +18,8 @@ The input holds a `T` and the output holds a `U`. Supply a function from
 Here an integer becomes a Boolean.
 
 ```jihoop run
-include "@std/io.jhp"
-include "@std/option.jhp"
+import "@std/io.jhp" { println }
+import "@std/option.jhp" { None, Some, map, value_or }
 
 fn positive(n: i64) -> bool { n > 0 }
 
