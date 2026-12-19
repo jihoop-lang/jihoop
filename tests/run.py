@@ -481,7 +481,7 @@ def library_imports(tmp):
         "projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap",
         "projectiverecovery", "projectivelocal", "projectivenonaffine",
         "twistsvalues", "twistslinear", "twistsserre", "twistsproduct", "twistsaction",
-        "affinemaps", "affinemapspoints",
+        "affinemaps", "affinemapspoints", "chartsmodel",
     ):
         invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
                f"tests/{name}.jhp", timeout=30)
