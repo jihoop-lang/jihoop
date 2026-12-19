@@ -69,6 +69,25 @@ def plane_output():
     return text
 
 
+def node_output():
+    # Test the equation on actual dual-number lifts of every F2 point.
+    # This uses multiplication in F2[e]/(e²), independently of the Jacobian.
+    mul = multiplication(2)
+    text = ("xy = 0 over F2,  d(xy) = y dx + x dy\n"
+            "point   gradient   tangent vectors          dim\n")
+    pairs = [(i & 1, i >> 1) for i in range(4)]
+    for a, b in pairs:
+        if mul[a][b]:
+            continue
+        lifts = [(u, v) for u, v in pairs if not mul[a + 2 * u][b + 2 * v]]
+        dim = len(lifts).bit_length() - 1
+        assert len(lifts) == 1 << dim
+        vectors = " ".join(f"({u},{v})" for u, v in lifts)
+        text += f"({a},{b})   ({b},{a})      {vectors:26}{dim}\n"
+    return text
+
+
+NODE_OUTPUT = node_output()
 OUTPUT = dual_output()
 PLANE_OUTPUT = plane_output()
 

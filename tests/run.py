@@ -109,6 +109,7 @@ CASES = [
     ("tests/scheme.jhp", [], 42, ""),
     ("tests/scheme.jhp", ["right"], 2, ""),
     ("examples/differential.jhp", [], 0, differential.OUTPUT),
+    ("examples/node.jhp", [], 0, differential.NODE_OUTPUT),
     ("examples/plane.jhp", [], 0, differential.PLANE_OUTPUT),
     ("examples/derived.jhp", [], 0, derived.OUTPUT),
     ("examples/shift.jhp", [], 0, derived.SHIFT_OUTPUT),
@@ -447,7 +448,7 @@ def library_imports(tmp):
     for name in (
         "math", "quotlinear", "extension", "cokernel", "idealproduct", "reduction",
         "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
-        "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian",
+        "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian", "node",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal", "cechcomparison", "cechderham", "cechnested",
         "forms", "exterior", "wedge", "wedgeassoc", "productrule", "derham", "derhamcup", "relatived", "pullback", "pullcomplex", "pullcohomology",
         "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "polyline", "plane",
