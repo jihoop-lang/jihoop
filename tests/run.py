@@ -445,7 +445,7 @@ def documentation(tmp):
 
 def library_imports(tmp):
     for name in ("math", "quotlinear", "extension", "cokernel", "idealproduct", "derivation", "localderivation", "locforms", "regular",
-                 "cohomology", "cohomologymodule", "graded", "dualforms", "dualquotient", "kahler", "forms", "exterior",
+                 "cohomology", "cohomologymodule", "graded", "dualforms", "dualquotient", "dualtable", "kahler", "forms", "exterior",
                  "plane", "pullback", "derham", "transitivity", "epiforms", "pullcomplex", "pullcohomology"):
         invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
     # Every module must work on its own with the default limits.
