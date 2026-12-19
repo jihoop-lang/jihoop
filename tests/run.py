@@ -107,6 +107,9 @@ CASES = [
      "(1,0)   {L}     (1,0)\n(0,1)   {R}     (0,1)\n(1,1)   {L, R}  (1,1)\n"),
     ("tests/scheme.jhp", [], 42, ""),
     ("tests/scheme.jhp", ["right"], 2, ""),
+    ("examples/differential.jhp", [], 0,
+     "B = F2[e]/(e^2),  d(a + be) = b de\nx     dx    [dx]   [x de]\n"
+     "0     0     0      0\n1     0     0      0\ne     de    0      e de\n1+e   de    0      e de\n"),
     ("examples/derived.jhp", [], 0, derived.OUTPUT),
     ("examples/shift.jhp", [], 0, derived.SHIFT_OUTPUT),
     ("examples/yoneda.jhp", [], 0,
@@ -445,6 +448,7 @@ def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "tests/derivation.jhp")
     invoke(COMPILER, "check", "--offline", "tests/localderivation.jhp")
     invoke(COMPILER, "check", "--offline", "tests/cohomology.jhp")
+    invoke(COMPILER, "check", "--offline", "tests/dualforms.jhp")
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/libmath").rglob("*.jhp"))
     for path in modules:
