@@ -462,7 +462,7 @@ def library_imports(tmp):
         "gluespace", "glueuniversal", "gluestalk", "gluegenerators", "gluescheme", "glueidentity", "gluepushout", "glueintersection",
         "gluelocal", "gluecoordinates", "schemeover", "affinepoints", "awaydetection", "affinerecovery", "affineprincipal",
         "separation", "reducedspec", "closedimmersion", "closeduniversal",
-        "projectivescheme", "projectivemarked", "projectiveconstants", "twists",
+        "projectivescheme", "projectivemarked", "projectiveconstants", "twists", "twistsmonomials",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal",
         "cechtotalmap", "cechcomparison", "cechderham", "cechnested", "cechsplit",
         "forms", "exterior", "wedge", "alternating", "exteriorsquare", "wedgeassoc", "productrule",
