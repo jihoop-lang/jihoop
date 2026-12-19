@@ -459,7 +459,8 @@ def library_imports(tmp):
         "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian",
         "node", "inversion", "laurent", "laurentdivision", "laurentsplit", "line", "residue", "linecomparison", "linepage",
         "gluespace", "glueuniversal", "gluestalk", "gluegenerators", "gluescheme", "gluepushout", "glueintersection",
-        "projectivescheme", "projectivemarked",
+        "gluelocal", "gluecoordinates", "schemeover", "affinepoints",
+        "projectivescheme", "projectivemarked", "projectiveconstants",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal",
         "cechtotalmap", "cechcomparison", "cechderham", "cechnested", "cechsplit",
         "forms", "exterior", "wedge", "alternating", "exteriorsquare", "wedgeassoc", "productrule",
@@ -472,9 +473,10 @@ def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "--cubical-total", "48000000",
            "tests/laurentcomparison.jhp", timeout=30)
 
-    # Combine the scheme construction, the glued projection and its sections.
-    invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
-           "tests/projectiveprojection.jhp", timeout=30)
+    # Each joint proof includes the scheme construction and the glued projection.
+    for name in ("projectiveprojection", "projectivepoints"):
+        invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
+               f"tests/{name}.jhp", timeout=30)
 
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/libmath").rglob("*.jhp"))
