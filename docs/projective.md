@@ -279,3 +279,4 @@ their overlap. Identifying the complex with general sheaf
 hypercohomology is a separate comparison. For the classical scheme
 statement see [the Stacks Project on projective space](https://stacks.math.columbia.edu/tag/0FMG).
 For the single-algebra calculation return to [de Rham cohomology](derham.md).
+For the effect of changing the transition function see [twists and duality](twists.md).

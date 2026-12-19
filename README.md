@@ -317,7 +317,8 @@ xy = 0 from the Jacobian. [De Rham cohomology](docs/derham.md) takes
 the quotient of closed forms by exact forms and carries a Hodge
 filtration. On the [projective line](docs/projective.md) the standard
 two-chart complex has a class in total degree two represented by dt/t.
-The residue recovers its coefficient.
+The residue recovers its coefficient. [Twists](docs/twists.md) on the same
+cover give a perfect pairing by extraction of a Laurent coefficient.
 
 ```sh
 out/jihoop run examples/node.jhp

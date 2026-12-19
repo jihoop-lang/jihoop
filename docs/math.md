@@ -43,6 +43,7 @@ with its [derived self-intersection](derived.md#a-derived-self-intersection).
 | [Differential forms](../lib/libmath/derham/) | `@libmath/derham.jhp` | [De Rham cohomology and the Hodge filtration](derham.md) |
 | [Čech cohomology](../lib/libmath/cech/) | `@libmath/cech.jhp` | [Matching sections and total complexes](projective.md) |
 | [The projective line](../lib/libmath/projective/) | `@libmath/projective.jhp` | [Laurent polynomials, forms and residues](projective.md) |
+| [Twists](../lib/libmath/twist/) | `@libmath/twist.jhp` | [Twist cohomology and duality](twists.md) |
 | [Derived algebraic geometry](../lib/libmath/derived/) | `@libmath/derived/core.jhp` | [Derived affines, homotopy and examples](derived.md) |
 | [Topology](../lib/libmath/topology/) | `@libmath/topology/winding.jhp` | [The circle and torus](hit.md), [the figure eight](eight.md) |
 | [Category theory](../lib/libmath/category/) | `@libmath/category/yoneda.jhp` | [Presheaves](yoneda.md), [monads](monad.md) |

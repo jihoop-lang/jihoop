@@ -39,7 +39,7 @@ def check_reader(command, invoke):
                          ("benchmarks against GCC", "benchmarks"), ("Moore normalization", "derived"),
                          ("quotientJacobian", "differential"), ("hodgeFirstPage", "derham"),
                          ("principalSectionEquiv", "affine"), ("glueUniversal", "gluing"),
-                         ("lineSecondPage", "projective"),
+                         ("lineSecondPage", "projective"), ("twistOverlapValue", "twists"),
                          ("optimized C", "benchmarks"), ("π₁(S¹)", "algebra")):
         result = cli("search", query, output=None).stdout.decode()
         assert result.startswith(f"jihoop doc {first} "), result

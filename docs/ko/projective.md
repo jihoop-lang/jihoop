@@ -275,3 +275,4 @@ out/jihoop check --offline --cubical-total 48000000 tests/laurentcomparison.jhp
 스킴에 대한 고전적인 결과는
 [Stacks Project의 사영공간 절](https://stacks.math.columbia.edu/tag/0FMG)을
 참고하세요. 대수 하나에서의 계산은 [드람 코호몰로지](derham.md)에서 다룹니다.
+전이 함수를 바꾸었을 때의 결과는 [꼬임과 쌍대성](twists.md)에서 살펴봅니다.

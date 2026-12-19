@@ -67,6 +67,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
   and exact forms, constructs products and computes the first two pages.
 - [The projective line and Čech cohomology](projective.md) computes the
   Hodge table on two affine charts and reads the top class by its residue.
+- [Twists and residue duality on the projective line](twists.md) computes
+  all twists on the two charts and proves that the pairing is perfect.
 - [Derived algebraic geometry](derived.md) constructs homotopy modules,
   simplicial structure sheaves and resolved tensor products. Examples
   include a square-zero extension and a derived self-intersection.

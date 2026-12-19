@@ -444,7 +444,7 @@ def documentation(tmp):
             invoke(COMPILER, "check", source)
     # The two manuals share the same proof programs. Check each once.
     for name, count in (("affine", 5), ("gluing", 4), ("differential", 5),
-                        ("derham", 5), ("projective", 8)):
+                        ("derham", 5), ("projective", 8), ("twists", 3)):
         proofs = snippets(f"docs/{name}.md", " check")
         assert len(proofs) == count and proofs == snippets(f"docs/ko/{name}.md", " check"), name
         for code in proofs:
