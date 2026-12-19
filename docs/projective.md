@@ -129,6 +129,22 @@ of Laurent coordinates on the overlap. A single
 a version using excluded middle, an order witnessing that $R[t]$ is
 well-ordered and propositional resizing.
 
+### Why the scheme is not affine
+
+Suppose the same coordinate hypotheses hold and $1\ne 0$ in $R$.
+The two inclusions of the affine line pull back every global function
+in the same way, since those functions are constant. Yet the inclusions
+take the origin to the two disjoint marked sections. For an affine
+target, equality on global functions would force equality of the maps.
+[`projectiveNonAffine`](../lib/libmath/projective/nonaffine.jhp) uses
+this contradiction without choosing a prime of the base ring.
+[The test](../tests/projectivenonaffine.jhp) applies the argument to
+the glued scheme.
+
+Changing the rule for comparing chart values changes the space of
+sections. The [line bundle construction](bundles.md) uses the equation
+$x(t)=t^n y(t^{-1})$ and computes the resulting global sections.
+
 ## Comparing sections
 
 For two ordered opens let $f$ and $g$ restrict their sections to the

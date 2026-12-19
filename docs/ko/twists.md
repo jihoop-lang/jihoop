@@ -78,6 +78,22 @@ theorem boundary[R: Type](K: CommRing(R), q: Nat) ->
 [`upperTwistIso`와 `lowerTwistIso`](../../lib/libmath/twist/linear.jhp)는
 코호몰로지의 스칼라 작용에 대해 이 동형이 $R$-선형임을 증명합니다.
 
+## 단면을 곱하기
+
+체흐 코호몰로지의 동치류에 단면을 곱하면 두 꼬임의 지수가 더해지고
+체흐 차수는 그대로입니다. 예를 들어 단면 $(t,1)$은 $\mathcal O(1)$에 속합니다.
+이를 $[u^2]\in H^1(\mathcal O(-3))$에 곱하면
+$[u]\in H^1(\mathcal O(-2))$를 얻습니다. $tu^2=u$이기 때문입니다.
+[단항식 테스트](../../tests/twistsmonomials.jhp)에서는 이 계산과
+0차 동치류 두 개의 곱을 확인합니다.
+
+[`twistAction`](../../lib/libmath/twist/action.jhp)은 복합체 사이의 사상에서
+내려오므로 어느 대표원을 골라도 결과가 같습니다.
+[작용의 법칙](../../tests/twistsaction.jhp)에는 쌍선형성, 단위원의 작용,
+두 단면을 차례로 곱했을 때의 결합 법칙이 포함됩니다.
+[선다발과 전역 단면](bundles.md)에서는 붙여 만든 스킴의 단면을
+0차 동치류로 보내는 방법을 살펴봅니다.
+
 ## 쌍대성이 성립하는 이유
 
 $\mathcal O(m-1)$의 단면과 $\mathcal O(-m-1)$의 1차 동치류를 짝짓습니다.
@@ -121,7 +137,13 @@ theorem partners[R: Type](K: CommRing(R), m: Nat, i: Slot(m)) -> Path(R,
 out/jihoop check --offline --cubical-total 32000000 tests/twistsserre.jhp
 ```
 
+같은 쌍대성을 얻는 다른 방법은 두 동치류를 먼저 곱하고
+[`twistTraceIso`](../../lib/libmath/twist/traceiso.jhp)가 주는 선형 트레이스 사상
+$H^1(\mathcal O(-2))\to R$을 적용하는 것입니다.
+[곱과 쌍대성의 비교](../../tests/twistsproduct.jhp)는 이 등식이 임의의 두
+동치류에 대해 성립함을 증명합니다.
+
 여기서 $H^q$는 위에 표시한 두 차트 도표의 코호몰로지입니다.
-유도 함자로 정의한 층 코호몰로지와 비교하려면 추가 정리가 필요합니다.
+양의 차수에서 유도 함자로 정의한 층 코호몰로지와 비교하려면 추가 정리가 필요합니다.
 고전적인 계산은 [Stacks Project의 사영공간 절](https://stacks.math.columbia.edu/tag/01XS)을
 참고하세요.

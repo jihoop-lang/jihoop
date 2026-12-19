@@ -82,6 +82,21 @@ build a representative for each coefficient block and recover the
 original block. [`upperTwistIso` and `lowerTwistIso`](../lib/libmath/twist/linear.jhp)
 also prove linearity over $R$ using the scalar actions on cohomology.
 
+## Multiplication by a section
+
+Multiplying a section by a Čech class adds the twists and preserves
+the Čech degree. For example, the section $(t,1)$ of $\mathcal O(1)$
+sends $[u^2]\in H^1(\mathcal O(-3))$ to $[u]\in H^1(\mathcal O(-2))$,
+since $tu^2=u$. The [monomial tests](../tests/twistsmonomials.jhp) check
+this calculation and the product of two degree-zero classes.
+
+[`twistAction`](../lib/libmath/twist/action.jhp) descends from a map of
+complexes, so the answer is independent of the chosen representative.
+The [action laws](../tests/twistsaction.jhp) include bilinearity, the
+unit and the effect of two successive multiplications.
+See [Line bundles and global sections](bundles.md) for the map that
+sends a section on the glued scheme to the degree-zero input.
+
 ## Why the pairing is perfect
 
 Pair a section of $\mathcal O(m-1)$ with a degree-one class of
@@ -126,7 +141,12 @@ residue formula together.
 out/jihoop check --offline --cubical-total 32000000 tests/twistsserre.jhp
 ```
 
+Equivalently, multiply the two classes and apply the linear trace
+$H^1(\mathcal O(-2))\to R$ given by [`twistTraceIso`](../lib/libmath/twist/traceiso.jhp).
+[The product comparison](../tests/twistsproduct.jhp) proves equality
+with the pairing on every pair of classes.
+
 Here $H^q$ denotes cohomology of the displayed two-chart diagram.
-A comparison with derived sheaf cohomology would require a further
-theorem. For the classical calculations see
+In positive degrees a comparison with derived sheaf cohomology would
+require a further theorem. For the classical calculations see
 [the Stacks Project on projective space](https://stacks.math.columbia.edu/tag/01XS).
