@@ -478,7 +478,7 @@ def library_imports(tmp):
     # Joint proofs assemble the scheme or compare chart representatives.
     for name in (
         "projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap",
-        "projectiverecovery", "projectivelocal", "twistsvalues", "twistslinear", "twistsserre",
+        "projectiverecovery", "projectivelocal", "twistsvalues", "twistslinear", "twistsserre", "twistsproduct",
         "affinemaps", "affinemapspoints",
     ):
         invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
