@@ -448,7 +448,7 @@ def library_imports(tmp):
     for name in (
         "math", "bilinear", "quotlinear", "extension", "cokernel", "idealproduct", "reduction",
         "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
-        "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian", "node",
+        "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian", "node", "inversion",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal", "cechcomparison", "cechderham", "cechnested",
         "forms", "exterior", "wedge", "alternating", "exteriorsquare", "wedgeassoc", "productrule", "derham", "derhamcup", "relatived", "pullback", "pullcomplex", "pullcohomology",
         "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "polyline", "plane",
