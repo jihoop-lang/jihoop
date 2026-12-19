@@ -443,7 +443,7 @@ def documentation(tmp):
             source.write_text(code)
             invoke(COMPILER, "check", source)
     # The two manuals share the same proof programs. Check each once.
-    for name, count in (("differential", 5),):
+    for name, count in (("differential", 5), ("derham", 5)):
         proofs = snippets(f"docs/{name}.md", " check")
         assert len(proofs) == count and proofs == snippets(f"docs/ko/{name}.md", " check"), name
         for code in proofs:

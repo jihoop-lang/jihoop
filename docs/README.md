@@ -59,6 +59,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
   spectrum, local rings, the structure sheaf, affine charts and morphisms.
 - [Differentials and tangent spaces](differential.md) computes directions
   at a crossing using polynomials, dual numbers and Kähler differentials.
+- [De Rham cohomology and the Hodge filtration](derham.md) compares closed
+  and exact forms, constructs products and computes the first two pages.
 - [Derived algebraic geometry](derived.md) constructs homotopy modules,
   simplicial structure sheaves and resolved tensor products. Examples
   include a square-zero extension and a derived self-intersection.
@@ -101,6 +103,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
 | [f2.jhp](../examples/f2.jhp) | Addition and multiplication in a checked field |
 | [scheme.jhp](../examples/scheme.jhp) | Gluing functions on the two charts of Spec(𝔽₂ × 𝔽₂) |
 | [node.jhp](../examples/node.jhp) | Tangent vectors at the crossing of two lines and on each axis |
+| [differential.jhp](../examples/differential.jhp) | An explicit nonzero first cohomology class over dual numbers |
+| [plane.jhp](../examples/plane.jhp) | Classes of two-forms with two square-zero variables |
 | [shift.jhp](../examples/shift.jhp) | The action of two idempotents on π₁ of a square-zero extension |
 | [cardinal.jhp](../examples/cardinal.jhp) | Flipping diagonal bits to construct a missing row |
 | [derived.jhp](../examples/derived.jhp) | The differential and homotopy classes of a derived self-intersection |
