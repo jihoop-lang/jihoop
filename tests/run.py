@@ -445,7 +445,8 @@ def documentation(tmp):
 
 def library_imports(tmp):
     for name in ("math", "quotlinear", "extension", "derivation", "localderivation", "locforms", "regular",
-                 "cohomology", "graded", "dualforms", "dualquotient", "kahler", "forms", "exterior", "plane"):
+                 "cohomology", "graded", "dualforms", "dualquotient", "kahler", "forms", "exterior",
+                 "plane", "pullback"):
         invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/libmath").rglob("*.jhp"))
