@@ -369,6 +369,10 @@ theorem localOperations[A: Type](C: CommRing(A), l: IsLocal(C))
 }
 ```
 
+For a general ring, [affine recovery](affine.md) describes the
+hypotheses for finding a common numerator. To build a scheme from
+two such charts see [gluing along open immersions](gluing.md).
+
 ## A point with a nonzero nilpotent
 
 Change the multiplication on the same four pairs. Interpret `(a,b)`

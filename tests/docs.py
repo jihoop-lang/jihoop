@@ -38,6 +38,7 @@ def check_reader(command, invoke):
     for query, first in (("Hartogs", "cardinal"), ("Kleisli", "monad"), ("Zariski", "geometry"),
                          ("benchmarks against GCC", "benchmarks"), ("Moore normalization", "derived"),
                          ("quotientJacobian", "differential"), ("hodgeFirstPage", "derham"),
+                         ("principalSectionEquiv", "affine"), ("glueUniversal", "gluing"),
                          ("lineSecondPage", "projective"),
                          ("optimized C", "benchmarks"), ("π₁(S¹)", "algebra")):
         result = cli("search", query, output=None).stdout.decode()

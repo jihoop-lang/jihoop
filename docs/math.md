@@ -32,6 +32,11 @@ with its [derived self-intersection](derived.md#a-derived-self-intersection).
 | [Cardinals](../lib/libmath/cardinal/) | `@libmath/cardinal.jhp` | [Countability, alephs, beths and limits](cardinal.md) |
 | [Algebra](../lib/libmath/algebra/) | `@libmath/algebra/group.jhp` | [Groups, rings and fields](algebra.md), [quotient groups](quotients.md) |
 | [Algebraic geometry](../lib/libmath/geometry/) | `@libmath/geometry.jhp` | [Ideals, spectra and schemes](geometry.md) |
+| [Radicals and reduction](../lib/libmath/reduced.jhp) | `@libmath/reduced.jhp` | [Nilpotents and quotients](affine.md) |
+| [Prime separation](../lib/libmath/descent/) | `@libmath/descent.jhp` | [Detecting a power](affine.md) |
+| [Affine coordinates](../lib/libmath/affine/) | `@libmath/affine.jhp` | [Global and principal sections](affine.md) |
+| [Closed immersions](../lib/libmath/closed/) | `@libmath/closed.jhp` | [Equations and factorization](affine.md) |
+| [Gluing schemes](../lib/libmath/gluing/) | `@libmath/gluing.jhp` | [Two open immersions](gluing.md) |
 | [Polynomial algebras](../lib/libmath/polynomial.jhp) | `@libmath/polynomial.jhp` | [Formal differentiation and substitution](differential.md) |
 | [Kähler differentials](../lib/libmath/differential/) | `@libmath/differential.jhp` | [Derivations, tangent spaces and exact sequences](differential.md) |
 | [Cochain complexes](../lib/libmath/cohomology/) | `@libmath/cohomology.jhp` | [Quotients and filtered complexes](derham.md) |

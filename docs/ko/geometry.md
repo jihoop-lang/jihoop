@@ -355,6 +355,10 @@ theorem localOperations[A: Type](C: CommRing(A), l: IsLocal(C))
 }
 ```
 
+일반적인 환에서 공통 분자를 구하는 데 필요한 가정은 [아핀 좌표 복원하기](affine.md)에서
+다룹니다. 두 차트로 스킴을 만드는 방법은 [열린 몰입을 따라 스킴 붙이기](gluing.md)를
+참고하세요.
+
 ## 0이 아닌 멱영원이 있는 점
 
 같은 네 쌍 위에서 곱셈을 바꿔 봅시다. `(a,b)`를 $a+b\varepsilon$으로 읽고

@@ -30,6 +30,11 @@ theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 | [기수](../../lib/libmath/cardinal/) | `@libmath/cardinal.jhp` | [가산성, 알레프, 베트와 극한](cardinal.md) |
 | [대수학](../../lib/libmath/algebra/) | `@libmath/algebra/group.jhp` | [군, 환, 체](algebra.md), [몫군](quotients.md) |
 | [대수기하학](../../lib/libmath/geometry/) | `@libmath/geometry.jhp` | [아이디얼, 스펙트럼과 스킴](geometry.md) |
+| [근기와 축약](../../lib/libmath/reduced.jhp) | `@libmath/reduced.jhp` | [멱영원과 몫환](affine.md) |
+| [소아이디얼 분리](../../lib/libmath/descent/) | `@libmath/descent.jhp` | [거듭제곱과 영점 집합](affine.md) |
+| [아핀 좌표](../../lib/libmath/affine/) | `@libmath/affine.jhp` | [전역 단면과 기본 열린집합](affine.md) |
+| [닫힌 몰입](../../lib/libmath/closed/) | `@libmath/closed.jhp` | [방정식과 사상의 분해](affine.md) |
+| [스킴 붙이기](../../lib/libmath/gluing/) | `@libmath/gluing.jhp` | [두 열린 몰입의 보편 성질](gluing.md) |
 | [다항식 대수](../../lib/libmath/polynomial.jhp) | `@libmath/polynomial.jhp` | [형식적 미분과 대입](differential.md) |
 | [켈러 미분](../../lib/libmath/differential/) | `@libmath/differential.jhp` | [미분, 접공간과 완전열](differential.md) |
 | [코체인 복합체](../../lib/libmath/cohomology/) | `@libmath/cohomology.jhp` | [몫과 필트레이션을 갖는 복합체](derham.md) |

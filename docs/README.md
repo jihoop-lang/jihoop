@@ -57,6 +57,10 @@ with `./dev` or `out/jihoop` assume a source checkout.
   and builds a Writer monad from any monoid.
 - [Algebraic geometry and schemes](geometry.md) builds the Zariski
   spectrum, local rings, the structure sheaf, affine charts and morphisms.
+- [Recovering affine coordinates](affine.md) recovers functions on
+  distinguished opens and interprets equations as closed subschemes.
+- [Gluing schemes along open immersions](gluing.md) constructs a scheme
+  from two charts, its maps and its ring of global functions.
 - [Differentials and tangent spaces](differential.md) computes directions
   at a crossing using polynomials, dual numbers and Kähler differentials.
 - [De Rham cohomology and the Hodge filtration](derham.md) compares closed

@@ -301,9 +301,14 @@ commutative rings, localizes at their points and glues regular functions.
 It constructs [schemes](lib/libmath/geometry/scheme.jhp), open subschemes
 and morphisms. The [two-point example](examples/scheme.jhp) glues a
 section on Spec(𝔽₂ × 𝔽₂) and reads it back on each chart.
+[Affine recovery](docs/affine.md) identifies functions and equations
+on quotient spectra. [Gluing along open immersions](docs/gluing.md)
+builds schemes with specified charts and proves their universal property.
 
 ```sh
 out/jihoop check lib/libmath/geometry.jhp
+out/jihoop check lib/libmath/affine.jhp
+out/jihoop check lib/libmath/gluing.jhp
 out/jihoop run examples/scheme.jhp
 ```
 
