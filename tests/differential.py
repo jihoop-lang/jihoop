@@ -87,6 +87,20 @@ def node_output():
     return text
 
 
+def projective_output():
+    # In units of dt, the left chart contributes all exponents >= 0.
+    # Since du = -t^(-2) dt the other chart contributes all exponents <= -2.
+    terms = (("dt/t", -1), ("dt", 0), ("du", -2))
+    text = "P^1 over F2,  u = 1/t\noverlap form      class in H^2\n"
+    for bits in range(8):
+        active = [(name, n) for i, (name, n) in enumerate(terms) if bits & (1 << i)]
+        form = " + ".join(name for name, n in active) or "0"
+        boundary = all(n >= 0 or n <= -2 for name, n in active)
+        text += f"{form:18}" + ("0\n" if boundary else "[dt/t]\n")
+    return text
+
+
+PROJECTIVE_OUTPUT = projective_output()
 NODE_OUTPUT = node_output()
 OUTPUT = dual_output()
 PLANE_OUTPUT = plane_output()
