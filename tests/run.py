@@ -473,8 +473,8 @@ def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "--cubical-total", "48000000",
            "tests/laurentcomparison.jhp", timeout=30)
 
-    # Each joint proof includes the scheme construction and the glued projection.
-    for name in ("projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap"):
+    # Joint proofs assemble the projective scheme with its chart theorems.
+    for name in ("projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap", "projectiverecovery"):
         invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
                f"tests/{name}.jhp", timeout=30)
 
