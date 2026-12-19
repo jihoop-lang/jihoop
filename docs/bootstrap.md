@@ -115,7 +115,10 @@ checks that a failed build preserves an existing output file.
 Each module under `lib/libmath/` is checked on its own with the default
 limits. Two additional checks load all modules together in opposite
 orders to catch name collisions and order dependencies. Those checks
-use `--cubical-total 256000000` and a 60-second timeout.
+use `--cubical-total 320000000` and a 60-second timeout.
+Joint checks such as [the reduction of six projective points](../tests/projectivelocal.jhp)
+and [the global functions calculation](../tests/projectiverecovery.jhp) use
+`--cubical-total 32000000` and a 30-second timeout.
 The [projective line comparison](../tests/laurentcomparison.jhp) combines
 the exterior complexes, the chart maps and the Laurent computation in
 one proof. It uses `--cubical-total 48000000` and a 30-second timeout.

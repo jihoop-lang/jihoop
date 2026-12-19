@@ -113,7 +113,10 @@ python3 -B tests/release.py out/release-0.9.0
 `run`을 검사합니다. 빌드에 실패해도 기존 출력 파일을 보존하는지 확인합니다.
 `lib/libmath/` 아래의 모듈을 기본 한도로 하나씩 검사합니다. 추가로 두 차례 모든
 모듈을 서로 반대 순서로 불러와 이름 충돌과 순서 의존성을 찾습니다. 이 두
-검사에는 `--cubical-total 256000000`과 60초 시간 제한을 적용합니다.
+검사에는 `--cubical-total 320000000`과 60초 시간 제한을 적용합니다.
+[사영직선의 여섯 점을 세 점으로 보내는 사상](../../tests/projectivelocal.jhp)과
+[전역 함수의 계산](../../tests/projectiverecovery.jhp)처럼 여러 모듈을 결합한 증명은
+`--cubical-total 32000000`과 30초 시간 제한으로 검사합니다.
 [사영직선 비교 증명](../../tests/laurentcomparison.jhp)은 미분형식 복합체,
 두 좌표의 제한 사상과 로랑 다항식 계산을 한 번에 불러옵니다. 이 검사에는
 `--cubical-total 48000000`과 30초 시간 제한을 적용합니다.
