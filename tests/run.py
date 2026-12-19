@@ -478,7 +478,8 @@ def library_imports(tmp):
     # Joint proofs assemble the scheme or compare chart representatives.
     for name in (
         "projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap",
-        "projectiverecovery", "projectivelocal", "twistsvalues", "twistslinear", "twistsserre", "twistsproduct",
+        "projectiverecovery", "projectivelocal", "projectivenonaffine",
+        "twistsvalues", "twistslinear", "twistsserre", "twistsproduct",
         "affinemaps", "affinemapspoints",
     ):
         invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
@@ -492,9 +493,12 @@ def library_imports(tmp):
     source = tmp / "library.jhp"
     # Open every public name into one scope. Give the two whole-library
     # checks extra total work and time to catch name collisions and order dependencies.
+    # Imported declarations share a single cumulative normalization counter.
+    # Scale only that counter with the number of files in this synthetic input.
+    combined_work = str(500_000 * len(modules))
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'import "@{p.relative_to("lib")}" *\n' for p in order))
-        invoke(COMPILER, "check", "--cubical-total", "320000000", source, timeout=60)
+        invoke(COMPILER, "check", "--cubical-total", combined_work, source, timeout=60)
 
     # Writer, vectors and spaces need products, naturals and sets. Their
     # clients can still supply their own group, integers and univalence.
