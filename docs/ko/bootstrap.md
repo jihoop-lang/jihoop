@@ -121,6 +121,9 @@ python3 -B tests/release.py out/release-0.9.0
 [사영직선 비교 증명](../../tests/laurentcomparison.jhp)은 미분형식 복합체,
 두 좌표의 제한 사상과 로랑 다항식 계산을 한 번에 불러옵니다. 이 검사에는
 `--cubical-total 48000000`과 30초 시간 제한을 적용합니다.
+[선다발의 전역 단면 계산](../../tests/projectivelinebundle.jhp)은 붙여 만든 스킴,
+국소 기저, 좌표 복원과 모든 꼬임의 공식을 함께 불러옵니다. 이 검사에는
+`--cubical-total 64000000`과 같은 30초 시간 제한을 적용합니다.
 [모듈 테스트](../../tests/modules.py)는 비공개 이름, 별칭, 재공개, 진입점,
 블록 범위, 매개변수화된 모듈, 같은 파일의 식별과 라이브러리별 설치를 확인합니다.
 [세션 테스트](../../tests/incremental.py)는 캐시 무효화, 파일 변경 감지와

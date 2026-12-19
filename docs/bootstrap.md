@@ -123,6 +123,10 @@ and [the global functions calculation](../tests/projectiverecovery.jhp) use
 The [projective line comparison](../tests/laurentcomparison.jhp) combines
 the exterior complexes, the chart maps and the Laurent computation in
 one proof. It uses `--cubical-total 48000000` and a 30-second timeout.
+The [line bundle calculation](../tests/projectivelinebundle.jhp) loads
+the glued scheme, local frames, coordinate recovery and the formulas
+for all twists. Its combined limit is `--cubical-total 64000000` with
+the same 30-second timeout.
 [Module tests](../tests/modules.py) check private names, aliases, re-exports,
 block scopes, parameterized modules, entry points, source identity and
 independent library installations. [Session tests](../tests/incremental.py)

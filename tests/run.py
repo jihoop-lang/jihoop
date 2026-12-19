@@ -478,6 +478,11 @@ def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "--cubical-total", "48000000",
            "tests/laurentcomparison.jhp", timeout=30)
 
+    # Compare the actual module sheaf on the glued scheme with the
+    # Laurent calculation in all degrees of the twist.
+    invoke(COMPILER, "check", "--offline", "--cubical-total", "64000000",
+           "tests/projectivelinebundle.jhp", timeout=30)
+
     # Joint proofs assemble the scheme or compare chart representatives.
     for name in (
         "projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap",
