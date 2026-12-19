@@ -460,7 +460,7 @@ def library_imports(tmp):
         "node", "inversion", "laurent", "laurentdivision", "laurentsplit", "line", "residue", "linecomparison", "linepage",
         "gluespace", "glueuniversal", "gluestalk", "gluegenerators", "gluescheme", "glueidentity", "gluepushout", "glueintersection",
         "gluelocal", "gluecoordinates", "schemeover", "affinepoints", "awaydetection", "affinerecovery",
-        "projectivescheme", "projectivemarked", "projectiveconstants",
+        "projectivescheme", "projectivemarked", "projectiveconstants", "twists",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal",
         "cechtotalmap", "cechcomparison", "cechderham", "cechnested", "cechsplit",
         "forms", "exterior", "wedge", "alternating", "exteriorsquare", "wedgeassoc", "productrule",
@@ -473,10 +473,10 @@ def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "--cubical-total", "48000000",
            "tests/laurentcomparison.jhp", timeout=30)
 
-    # Joint proofs assemble the projective scheme with its chart theorems.
+    # Joint proofs assemble the scheme or compare chart representatives.
     for name in (
         "projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap",
-        "projectiverecovery", "projectivelocal",
+        "projectiverecovery", "projectivelocal", "twistsvalues",
     ):
         invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
                f"tests/{name}.jhp", timeout=30)
