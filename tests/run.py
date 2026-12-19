@@ -450,7 +450,7 @@ def library_imports(tmp):
         "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal", "cechcomparison", "cechderham", "cechnested",
         "forms", "exterior", "wedge", "wedgeassoc", "productrule", "derham", "relatived", "pullback", "pullcomplex", "pullcohomology",
-        "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "plane",
+        "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "polyline", "plane",
     ):
         invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
     # Every module must work on its own with the default limits.
