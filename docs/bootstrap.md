@@ -114,8 +114,11 @@ diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
 Each module under `lib/libmath/` is checked on its own with the default
 limits. Two additional checks load all modules together in opposite
-orders to catch name collisions and order dependencies. Only these
-two checks use `--cubical-total 256000000` and a 60-second timeout.
+orders to catch name collisions and order dependencies. Those checks
+use `--cubical-total 256000000` and a 60-second timeout.
+The [projective line comparison](../tests/laurentcomparison.jhp) combines
+the exterior complexes, the chart maps and the Laurent computation in
+one proof. It uses `--cubical-total 48000000` and a 30-second timeout.
 [Module tests](../tests/modules.py) check private names, aliases, re-exports,
 block scopes, parameterized modules, entry points, source identity and
 independent library installations. [Session tests](../tests/incremental.py)

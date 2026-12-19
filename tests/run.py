@@ -458,13 +458,18 @@ def library_imports(tmp):
         "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "polyline", "plane",
     ):
         invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
+    # This joint proof uses the full exterior complexes, their comparison
+    # with the two-term models and the independent Laurent computation.
+    invoke(COMPILER, "check", "--offline", "--cubical-total", "48000000",
+           "tests/laurentcomparison.jhp", timeout=30)
+
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/libmath").rglob("*.jhp"))
     for path in modules:
         invoke(COMPILER, "check", path)
 
     source = tmp / "library.jhp"
-    # Open every public name into one scope. Give only the two whole-library
+    # Open every public name into one scope. Give the two whole-library
     # checks extra total work and time to catch name collisions and order dependencies.
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'import "@{p.relative_to("lib")}" *\n' for p in order))
