@@ -461,7 +461,7 @@ def library_imports(tmp):
         "node", "inversion", "laurent", "laurentdivision", "laurentsplit", "line", "residue", "linecomparison", "linepage",
         "gluespace", "glueuniversal", "gluestalk", "gluegenerators", "gluescheme", "glueidentity", "gluepushout", "glueintersection",
         "gluelocal", "gluecoordinates", "schemeover", "affinepoints", "awaydetection", "affinerecovery", "affineprincipal",
-        "separation", "reducedspec", "closedimmersion", "closeduniversal",
+        "separation", "reducedspec", "closedimmersion", "closeduniversal", "sheaves",
         "projectivescheme", "projectivemarked", "projectiveconstants", "twists", "twistsmonomials",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal",
         "cechtotalmap", "cechcomparison", "cechderham", "cechnested", "cechsplit",
