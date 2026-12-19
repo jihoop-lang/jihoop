@@ -444,12 +444,8 @@ def documentation(tmp):
 
 
 def library_imports(tmp):
-    invoke(COMPILER, "check", "--offline", "tests/math.jhp")
-    invoke(COMPILER, "check", "--offline", "tests/derivation.jhp")
-    invoke(COMPILER, "check", "--offline", "tests/localderivation.jhp")
-    invoke(COMPILER, "check", "--offline", "tests/regular.jhp")
-    invoke(COMPILER, "check", "--offline", "tests/cohomology.jhp")
-    invoke(COMPILER, "check", "--offline", "tests/dualforms.jhp")
+    for name in ("math", "derivation", "localderivation", "regular", "cohomology", "dualforms", "kahler"):
+        invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/libmath").rglob("*.jhp"))
     for path in modules:
