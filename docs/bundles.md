@@ -122,6 +122,30 @@ def compare[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: O
 }
 ```
 
+## Using a Laurent unit
+
+The matching equation makes sense for any Laurent polynomial. To
+construct a line bundle, also supply a proof that the two opens cover
+the space and an inverse for the transition.
+
+```jihoop check
+import "@libmath/line/atlas.jhp" { projectiveTwistBundle }
+import "@libmath/algebra/localring.jhp" { IsUnit }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/charts/rings.jhp" { ProjectiveChartRings }
+import "@libmath/geometry/ringsheaf.jhp" { RingSheaf }
+import "@libmath/geometry/space.jhp" { Open, Space }
+import "@libmath/laurent/core.jhp" { Laurent, laurentRing }
+import "@libmath/sheaves/line.jhp" { LineBundle }
+import "@libmath/line/cover.jhp" { CoversPair }
+
+def fromLaurentUnit[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: Open(T),
+    h: ProjectiveChartRings(K, T, O, V, W), c: CoversPair(T, V, W), a: Laurent(K), u: IsUnit(laurentRing(K), a)) ->
+    LineBundle(T, O) {
+    projectiveTwistBundle(K, T, O, V, W, h, c, a, u)
+}
+```
+
 ## The calculation on the glued scheme
 
 The [standard atlas](../tests/chartsmodel.jhp) uses
@@ -146,7 +170,49 @@ and all powers on the left are nonnegative. Both polynomials vanish.
 
 The table describes equivalences of types. `CoefficientBlock(R, suc(n))`
 stores the ordered coefficients and `One` represents the unique zero
-section. The [joint proof](../tests/projectivelinebundle.jhp) starts
+section. Check the two cases in separate files. First read the coefficient block
+for the twist specified by `upperWeight(K, suc(n))`.
+
+```jihoop check
+import "@libmath/line/nonnegative.jhp" { nonnegativeGlobals }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/charts/rings.jhp" { ProjectiveChartRings }
+import "@libmath/data/nat.jhp" { Nat, suc }
+import "@libmath/geometry/ringsheaf.jhp" { RingSheaf }
+import "@libmath/geometry/space.jhp" { Open, Space }
+import "@libmath/twist/block.jhp" { CoefficientBlock }
+import "@libmath/twist/weight.jhp" { upperWeight }
+import "@libmath/line/projective.jhp" { TwistGlobals }
+
+theorem coefficients[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: Open(T),
+    h: ProjectiveChartRings(K, T, O, V, W), n: Nat) ->
+    Equiv(TwistGlobals(K, T, O, V, W, h, upperWeight(K, suc(n))), CoefficientBlock(R, suc(n))) {
+    nonnegativeGlobals(K, T, O, V, W, h, n)
+}
+```
+
+For `lowerWeight(K, m)` the space of sections is equivalent to a
+type with just one element.
+
+```jihoop check
+import "@libmath/line/negative.jhp" { negativeGlobals }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/charts/rings.jhp" { ProjectiveChartRings }
+import "@libmath/data/nat.jhp" { Nat }
+import "@libmath/foundations/unit.jhp" { One }
+import "@libmath/geometry/ringsheaf.jhp" { RingSheaf }
+import "@libmath/geometry/space.jhp" { Open, Space }
+import "@libmath/twist/weight.jhp" { lowerWeight }
+import "@libmath/line/projective.jhp" { TwistGlobals }
+
+theorem zeroOnly[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: Open(T),
+    h: ProjectiveChartRings(K, T, O, V, W), m: Nat) ->
+    Equiv(TwistGlobals(K, T, O, V, W, h, lowerWeight(K, m)), One) {
+    negativeGlobals(K, T, O, V, W, h, m)
+}
+```
+
+The [joint proof](../tests/projectivelinebundle.jhp) starts
 from `projectiveScheme(K)` and checks both formulas on the module sheaf
 of the constructed bundle. It also checks the degree-zero comparison.
 The positive-degree groups in [the table of twists](twists.md) are for

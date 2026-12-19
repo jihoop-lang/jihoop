@@ -117,6 +117,30 @@ def compare[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: O
 }
 ```
 
+## 가역원에서 선다발 만들기
+
+지금까지 쓴 단면의 일치 조건은 어떤 로랑 다항식을 넣어도 의미가 있습니다.
+선다발을 얻으려면 두 차트가 공간 전체를 덮고 전이 함수가 가역이라는
+증명도 함께 줍니다.
+
+```jihoop check
+import "@libmath/line/atlas.jhp" { projectiveTwistBundle }
+import "@libmath/algebra/localring.jhp" { IsUnit }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/charts/rings.jhp" { ProjectiveChartRings }
+import "@libmath/geometry/ringsheaf.jhp" { RingSheaf }
+import "@libmath/geometry/space.jhp" { Open, Space }
+import "@libmath/laurent/core.jhp" { Laurent, laurentRing }
+import "@libmath/sheaves/line.jhp" { LineBundle }
+import "@libmath/line/cover.jhp" { CoversPair }
+
+def fromLaurentUnit[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: Open(T),
+    h: ProjectiveChartRings(K, T, O, V, W), c: CoversPair(T, V, W), a: Laurent(K), u: IsUnit(laurentRing(K), a)) ->
+    LineBundle(T, O) {
+    projectiveTwistBundle(K, T, O, V, W, h, c, a, u)
+}
+```
+
 ## 붙여 만든 스킴 위의 계산
 
 [표준 차트 구성](../../tests/chartsmodel.jhp)은 $R[t]$에 대한
@@ -140,6 +164,48 @@ $n<0$이면 오른쪽의 지수는 모두 음수이고 왼쪽의 지수는 모�
 
 표는 타입 사이의 동치를 나타냅니다. `CoefficientBlock(R, suc(n))`은
 순서대로 나열한 계수를 저장하고 `One`은 유일한 영 단면을 나타냅니다.
+꼬임의 차수가 0 이상인 경우와 음수인 경우를 별도 파일에서 확인합시다.
+먼저 `upperWeight(K, suc(n))`이 나타내는 꼬임의 계수를 꺼냅니다.
+
+```jihoop check
+import "@libmath/line/nonnegative.jhp" { nonnegativeGlobals }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/charts/rings.jhp" { ProjectiveChartRings }
+import "@libmath/data/nat.jhp" { Nat, suc }
+import "@libmath/geometry/ringsheaf.jhp" { RingSheaf }
+import "@libmath/geometry/space.jhp" { Open, Space }
+import "@libmath/twist/block.jhp" { CoefficientBlock }
+import "@libmath/twist/weight.jhp" { upperWeight }
+import "@libmath/line/projective.jhp" { TwistGlobals }
+
+theorem coefficients[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: Open(T),
+    h: ProjectiveChartRings(K, T, O, V, W), n: Nat) ->
+    Equiv(TwistGlobals(K, T, O, V, W, h, upperWeight(K, suc(n))), CoefficientBlock(R, suc(n))) {
+    nonnegativeGlobals(K, T, O, V, W, h, n)
+}
+```
+
+다음으로 `lowerWeight(K, m)`의 단면 공간이 원소 하나뿐인 타입과
+동치임을 확인합니다.
+
+```jihoop check
+import "@libmath/line/negative.jhp" { negativeGlobals }
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/charts/rings.jhp" { ProjectiveChartRings }
+import "@libmath/data/nat.jhp" { Nat }
+import "@libmath/foundations/unit.jhp" { One }
+import "@libmath/geometry/ringsheaf.jhp" { RingSheaf }
+import "@libmath/geometry/space.jhp" { Open, Space }
+import "@libmath/twist/weight.jhp" { lowerWeight }
+import "@libmath/line/projective.jhp" { TwistGlobals }
+
+theorem zeroOnly[R: Type](K: CommRing(R), T: Space, O: RingSheaf(T), V: Open(T), W: Open(T),
+    h: ProjectiveChartRings(K, T, O, V, W), m: Nat) ->
+    Equiv(TwistGlobals(K, T, O, V, W, h, lowerWeight(K, m)), One) {
+    negativeGlobals(K, T, O, V, W, h, m)
+}
+```
+
 [통합 증명](../../tests/projectivelinebundle.jhp)은 `projectiveScheme(K)`에서
 시작해 실제로 만든 선다발의 가군층에서 두 공식을 확인합니다. 0차 체흐
 코호몰로지와의 대응도 함께 검사합니다. [꼬임의 표](twists.md)에서 양의 차수는
