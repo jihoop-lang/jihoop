@@ -48,15 +48,13 @@ or the provenance of the starting executable.
 Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, driver and bootstrap files at
-[53b732e](https://github.com/jihoop-lang/jihoop/commit/53b732e612db1290e68b86347705ebebd61a0979).
-That commit contains the 0.8.0 compiler source and both 0.7.0 Linux
-seeds. The [adapter at that revision](https://github.com/jihoop-lang/jihoop/blob/53b732e612db1290e68b86347705ebebd61a0979/bootstrap/bridge)
-prepares a temporary copy of the compiler and its libraries for the
-old parser. Stage 1 reads the original module sources. The verifier
+[1e11af6](https://github.com/jihoop-lang/jihoop/commit/1e11af6e8e666a6773b3ce936ae0c95c6d105504).
+That commit contains the 0.9.0 compiler source and both 0.8.0 Linux
+seeds. The previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.8.0 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.9.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -67,14 +65,14 @@ Set `JIHOO` to supply an existing compiler with its standard library.
 
 ## Reproducing the release
 
-The 0.8.0 compilers use `-O3` with the baseline instruction set for each
+The 0.9.0 compilers use `-O3` with the baseline instruction set for each
 target. To reproduce
 the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.8.0
+cd out/release-0.9.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -101,7 +99,7 @@ with a fresh build and checks for embedded library sources.
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.8.0
+python3 -B tests/release.py out/release-0.9.0
 ```
 
 ## Tests
