@@ -446,7 +446,7 @@ def documentation(tmp):
 
 def library_imports(tmp):
     for name in (
-        "math", "quotlinear", "extension", "cokernel", "idealproduct", "reduction",
+        "math", "bilinear", "quotlinear", "extension", "cokernel", "idealproduct", "reduction",
         "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
         "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian", "node",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal", "cechcomparison", "cechderham", "cechnested",
