@@ -41,6 +41,9 @@ theorem minusOneIsOdd : Path(Bool, oddInt(Below(zero)), true) { refl }
 | [미분형식](../../lib/libmath/derham/) | `@libmath/derham.jhp` | [드람 코호몰로지와 호지 필트레이션](derham.md) |
 | [체흐 코호몰로지](../../lib/libmath/cech/) | `@libmath/cech.jhp` | [단면의 일치와 전체 복합체](projective.md) |
 | [사영직선](../../lib/libmath/projective/) | `@libmath/projective.jhp` | [로랑 다항식, 형식과 유수](projective.md) |
+| [가군층](../../lib/libmath/sheaves/) | `@libmath/sheaves.jhp` | [국소 기저와 복원](bundles.md) |
+| [선다발](../../lib/libmath/line/) | `@libmath/line.jhp` | [전이 함수로 붙이기](bundles.md) |
+| [차트 좌표](../../lib/libmath/charts/) | `@libmath/charts.jhp` | [전역 단면과 일치하는 다항식 쌍](bundles.md) |
 | [꼬임](../../lib/libmath/twist/) | `@libmath/twist.jhp` | [꼬임의 체흐 코호몰로지와 쌍대성](twists.md) |
 | [유도 대수기하학](../../lib/libmath/derived/) | `@libmath/derived/core.jhp` | [유도 아핀, 호모토피와 예제](derived.md) |
 | [위상수학](../../lib/libmath/topology/) | `@libmath/topology/winding.jhp` | [원과 토러스](hit.md), [8자 공간](eight.md) |

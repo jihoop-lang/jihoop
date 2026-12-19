@@ -309,6 +309,7 @@ builds schemes with specified charts and proves their universal property.
 out/jihoop check lib/libmath/geometry.jhp
 out/jihoop check lib/libmath/affine.jhp
 out/jihoop check lib/libmath/gluing.jhp
+out/jihoop check lib/libmath/line.jhp
 out/jihoop run examples/scheme.jhp
 ```
 
@@ -319,6 +320,9 @@ filtration. On the [projective line](docs/projective.md) the standard
 two-chart complex has a class in total degree two represented by dt/t.
 The residue recovers its coefficient. [Twists](docs/twists.md) on the same
 cover give a perfect pairing by extraction of a Laurent coefficient.
+[Line bundles](docs/bundles.md) connect this computation to the glued
+scheme. For example, the two coefficients of a section of O(1)
+determine that section on both charts.
 
 ```sh
 out/jihoop run examples/node.jhp

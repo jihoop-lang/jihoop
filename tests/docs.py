@@ -40,6 +40,7 @@ def check_reader(command, invoke):
                          ("quotientJacobian", "differential"), ("hodgeFirstPage", "derham"),
                          ("principalSectionEquiv", "affine"), ("glueUniversal", "gluing"),
                          ("lineSecondPage", "projective"), ("twistOverlapValue", "twists"),
+                         ("framedSheafIso", "bundles"),
                          ("optimized C", "benchmarks"), ("π₁(S¹)", "algebra")):
         result = cli("search", query, output=None).stdout.decode()
         assert result.startswith(f"jihoop doc {first} "), result
