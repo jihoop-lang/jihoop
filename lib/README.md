@@ -12,6 +12,9 @@ for [visibility, aliases and re-exports](../docs/modules.md).
 | [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
 Use `import "@std/prelude.jhp" *` to open the whole portable interface.
+On Linux, import [thread](std/thread.jhp), [atomic](std/atomic.jhp) and
+[terminal](std/terminal.jhp) separately. See [native threads and terminals](../docs/targets.md#threads-and-terminals-on-linux)
+for the lifetime rules and an example.
 For smaller proof dependencies, import a file like
 `@libmath/algebra/group.jhp`. See [the mathematics guide](../docs/math.md)
 or run `jihoop doc math`.

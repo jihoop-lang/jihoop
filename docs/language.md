@@ -192,7 +192,7 @@ The [AArch64 version](../examples/native/double.aarch64.jhp) uses
 | Target | Registers | Instructions |
 | --- | --- | --- |
 | x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause syscall ud2` |
-| AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str nop yield svc brk` |
+| AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
 Operands are 64 bits. Use `mov rax, [rdi]` or `ldr x0, [x1]` for a load,
 and `mov [rdi], rax` or `str x0, [x1]` for a store. An immediate shift

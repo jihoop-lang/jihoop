@@ -11,6 +11,7 @@ import tempfile
 
 import assembly
 import docs
+import native_os
 import optimizer
 import packages
 from run import CASES, COMPILER, FAILURES, invoke, verify_image
@@ -51,6 +52,7 @@ def execute(tmp, target, opts, programs):
     engine = runner(target)
     if target != "wasm32":
         assembly.native(tmp, COMPILER, invoke, verify_image, target, engine, opts)
+        native_os.native(tmp, COMPILER, invoke, target, engine, opts)
     large = tmp / "large.jhp"
     large.write_text("fn main(argc: i64) -> i64 {\nvar x = 42\nif argc == 1 {\n"
                      + "x += 1\n" * 2400 + "x -= 2400\n}\nx\n}")

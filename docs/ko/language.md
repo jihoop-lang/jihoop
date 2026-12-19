@@ -186,7 +186,7 @@ fn twice(n: i64) -> i64 {
 | 타깃 | 레지스터 | 명령어 |
 | --- | --- | --- |
 | x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause syscall ud2` |
-| AArch64 | `x0`부터 `x12`까지 | `mov add sub mul and orr eor lsl asr neg mvn ldr str nop yield svc brk` |
+| AArch64 | `x0`부터 `x12`까지 | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
 피연산자는 64비트입니다. 메모리를 읽을 때는 `mov rax, [rdi]` 또는
 `ldr x0, [x1]`을, 쓸 때는 `mov [rdi], rax` 또는 `str x0, [x1]`을 씁니다.

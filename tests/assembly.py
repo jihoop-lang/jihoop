@@ -19,6 +19,12 @@ def rejection(tmp, compiler, invoke):
         ("x86_64", "fn main() { _start() }", "only be entered by the kernel"),
         ("x86_64", "fn __jihoop_exit() {} fn main() {}", ":1:4: error: name reserved by libjihoop"),
         ("aarch64", "fn __jihoop_syscall6() {} fn _start() {}", ":1:4: error: name reserved by libjihoop"),
+        ("x86_64", "fn __jihoop_clone() {} fn main() {}", "name reserved by libjihoop"),
+        ("x86_64", "fn main() { asm { thread_entry worker, r9 } }", "unsupported x86_64 asm instruction"),
+        ("aarch64", "fn main() { asm { ldar x0, [x1] } }", "undefined asm register"),
+        ("aarch64", "fn main() { asm { stlr x1, [x0] } }", "undefined asm register"),
+        ("aarch64", 'import "@std/thread.jhp" as t\nfn work(x: *u8) {}\n'
+         'fn main() { var h = zeroed(t.Thread); var n = 42; t.spawn(&h, &n, work) }', "expected *i64"),
         ("x86_64", "def bad : Bool { asm }", "runtime name is unavailable in a cubical term: asm"),
         ("x86_64", "fn main() { let asm = 2 }", "reserved word"),
         ("x86_64", "fn main() { asm {} }", "asm requires an instruction"),

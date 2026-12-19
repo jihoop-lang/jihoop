@@ -1,0 +1,62 @@
+// Native Linux threads. A single owner keeps the handle until join.
+// The worker owns its stack. Its typed argument must outlive the worker.
+import "../libjihoop/linux.jhp" { os_map, os_unmap }
+import "../libjihoop/numbers.jhp" { LINUX_NR_MPROTECT, LINUX_NR_GETTID, LINUX_NR_FUTEX }
+import "atomic.jhp" { load_acquire }
+
+pub struct Thread { mapping: *u8 }
+
+// Works with 4, 16 and 64 KiB pages. Keep the kernel's clear_tid word
+// above the stack, independent of the address of the handle itself.
+const GUARD: i64 = 65536
+const MAPPING: i64 = GUARD + 2 * 1024 * 1024
+const SHARED: i64 = 0x100 | 0x200 | 0x400 | 0x800 // VM, FS, FILES, SIGHAND
+const GROUP: i64 = 0x10000 | 0x40000 // THREAD, SYSVSEM
+const TID: i64 = 0x100000 | 0x200000 // PARENT_SETTID, CHILD_CLEARTID
+
+fn tid_word(t: *Thread) -> *i64 { (t.mapping + (MAPPING - 16)) as *i64 }
+
+pub fn id() -> i64 { syscall(LINUX_NR_GETTID) }
+
+// A positive TID means success. A failure leaves the handle unchanged.
+pub fn spawn(comptime T: type, t: *Thread, data: *T, comptime worker: fn(*T)) -> i64 {
+    if t.mapping != null { return -16 }
+    let addr = os_map(MAPPING)
+    if addr < 0 { return addr }
+    let mapping = addr as *u8
+    let status = syscall(LINUX_NR_MPROTECT, mapping, GUARD, 0)
+    if status < 0 {
+        os_unmap(mapping, MAPPING)
+        return status
+    }
+    t.mapping = mapping
+    let tid = tid_word(t)
+    let result = __jihoop_clone(SHARED | GROUP | TID, tid as *u8, tid, data, worker)
+    if result < 0 {
+        os_unmap(mapping, MAPPING)
+        t.mapping = null
+    }
+    return result
+}
+
+pub fn finished(t: *Thread) -> bool {
+    return t.mapping != null && load_acquire(tid_word(t)) == 0
+}
+
+// Linux wakes a shared (not FUTEX_PRIVATE) waiter after clearing the
+// low 32 bits. Retry both interrupted waits and a race with thread exit.
+pub fn join(t: *Thread) -> i64 {
+    if t.mapping == null { return -22 }
+    let word = tid_word(t)
+    let self = id()
+    while true {
+        let tid = load_acquire(word)
+        if tid == 0 { break }
+        if tid == self { return -35 }
+        let result = syscall(LINUX_NR_FUTEX, word, 0, tid, 0)
+        if result < 0 && result != -4 && result != -11 { return result }
+    }
+    os_unmap(t.mapping, MAPPING)
+    t.mapping = null
+    return 0
+}

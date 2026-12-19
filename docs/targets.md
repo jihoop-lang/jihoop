@@ -77,6 +77,50 @@ The [native example](../examples/native/start.jhp) also uses
 `out/jihoop run examples/native/start.jhp -- answer` prints `answer = 42`.
 On wasm32, define `main` and let the WASI backend supply the exported `_start`.
 
+## Threads and terminals on Linux
+
+On x86-64 and AArch64, save this program as `worker.jhp` and run
+`jihoop run worker.jhp`. It prints `42`. The native modules in this
+section are separate from the portable prelude and unavailable on WASI.
+
+```text
+import "@std/thread.jhp" as thread
+import "@std/io.jhp" { print_int, println }
+
+fn double(n: *i64) { *n = *n * 2 }
+
+fn main() -> i64 {
+    var worker = zeroed(thread.Thread)
+    var value = 21
+    if thread.spawn(&worker, &value, double) < 0 { return 1 }
+    if thread.join(&worker) < 0 { return 2 }
+    print_int(value)
+    println("")
+    0
+}
+```
+
+[thread.spawn](../lib/std/thread.jhp) starts a Linux thread with a
+guarded stack and returns its positive thread ID or a negative errno.
+A concrete function receives one typed pointer. Keep the argument alive
+until `join` succeeds. Give each worker its own mutable data and arena.
+For a shared flag use [load_acquire and store_release](../lib/std/atomic.jhp)
+on the same aligned `i64` as in the [handoff test](../tests/threads.jhp).
+
+One owner keeps the handle. Do not copy an active handle or join it
+concurrently. `finished` polls without reclaiming the stack. `join` waits
+for the kernel to clear the thread ID, releases the mapping and returns
+zero or a negative errno. A worker returns to end its thread. Returning
+from `main` or calling `exit` ends the whole process.
+
+[terminal.raw](../lib/std/terminal.jhp) takes a file descriptor and a
+pointer to a zeroed `RawMode`. After success, call `restore` with that
+pointer on every exit path before closing the descriptor. Both return
+zero or a negative errno. Raw mode disables echo, line buffering and
+signal keys. `wait_input(fd, ms)` returns positive when ready, zero on
+timeout or a negative errno. Use `size(fd, &dimensions)` to fill the
+`rows` and `cols` of a `Size`.
+
 ## WebAssembly
 
 [The module writer](../compiler/wasm/module.jhp) emits `memory` and

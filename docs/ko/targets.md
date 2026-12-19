@@ -77,6 +77,49 @@ fn _start(stack: *i64) {
 `answer = 42`가 출력됩니다. wasm32에서는 `main`을 정의하면 WASI 백엔드가
 `_start`를 만들어 내보냅니다.
 
+## 리눅스 스레드와 터미널
+
+x86-64 또는 AArch64에서 다음 코드를 `worker.jhp`로 저장하고
+`jihoop run worker.jhp`를 실행하면 `42`가 나옵니다. 이 절의 네이티브 모듈은
+각각 가져와야 하며 WASI에서는 사용할 수 없습니다.
+
+```text
+import "@std/thread.jhp" as thread
+import "@std/io.jhp" { print_int, println }
+
+fn double(n: *i64) { *n = *n * 2 }
+
+fn main() -> i64 {
+    var worker = zeroed(thread.Thread)
+    var value = 21
+    if thread.spawn(&worker, &value, double) < 0 { return 1 }
+    if thread.join(&worker) < 0 { return 2 }
+    print_int(value)
+    println("")
+    0
+}
+```
+
+[thread.spawn](../../lib/std/thread.jhp)은 보호 영역이 있는 스택에서
+리눅스 스레드를 시작합니다. 성공하면 양수인 스레드 ID를, 실패하면 음수 오류
+번호를 반환합니다. 작업 함수는 타입이 정해진 포인터 하나를 받습니다.
+`join`이 성공할 때까지 인자가 유효해야 합니다. 변경할 데이터와 아레나는
+스레드마다 따로 두세요. 플래그를 공유하려면 [테스트](../../tests/threads.jhp)처럼
+같은 정렬된 `i64`에 [load_acquire와 store_release](../../lib/std/atomic.jhp)를 쓰세요.
+
+핸들은 한 곳에서 관리하세요. 사용 중인 핸들을 복사하거나 동시에 여러 곳에서
+`join`을 호출하면 안 됩니다. `finished`는 종료 여부만 확인합니다.
+`join`은 커널이 스레드 ID를 지울 때까지 기다리고 스택을 해제합니다.
+성공하면 0을, 실패하면 음수 오류 번호를 반환합니다. 작업 함수에서 반환하면
+그 스레드가 끝납니다. `main`에서 반환하거나 `exit`을 호출하면 프로세스 전체가 종료됩니다.
+
+[terminal.raw](../../lib/std/terminal.jhp)에 파일 디스크립터와 0으로 초기화한
+`RawMode`의 포인터를 넘기세요. 성공했다면 어떤 경로로 종료하든 디스크립터를
+닫기 전에 같은 포인터로 `restore`를 호출하세요. 두 함수는 0 또는 음수 오류
+번호를 반환합니다. 원시 모드에서는 입력 반향, 줄 단위 입력과 시그널 키 처리가
+꺼집니다. `wait_input(fd, ms)`는 입력 준비 시 양수, 시간 초과 시 0, 오류 시
+음수를 반환합니다. `size(fd, &dimensions)`로 `Size`의 `rows`와 `cols`를 채울 수 있습니다.
+
 ## WebAssembly
 
 [모듈 작성기](../../compiler/wasm/module.jhp)는 `memory`와 `_start`를 내보냅니다.

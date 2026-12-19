@@ -24,6 +24,7 @@ import inductive
 import kernel
 import monad
 import modules
+import native_os
 import optimizer
 import packages
 import quotient
@@ -557,6 +558,7 @@ if __name__ == "__main__":
         assembly.rejection(root, COMPILER, invoke)
         for opts in ((), ("-O3",)):
             assembly.native(root, COMPILER, invoke, verify_image, platform.machine(), [], opts)
+            native_os.native(root, COMPILER, invoke, platform.machine(), [], opts)
         check_libraries(root)
         docs.run(root, COMPILER, invoke)
         packages.run(root, COMPILER, invoke)
