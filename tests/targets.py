@@ -194,6 +194,11 @@ def matrix(tmp, opts):
         for library in ("derived/core", "derived/affine", "derived/spec", "derived"):
             invoke(*command, "check", "--offline", f"lib/libmath/{library}.jhp")
         invoke(*command, "check", "--offline", "tests/math.jhp")
+        # Check the filtered complex, the two installed frames and the
+        # Laurent coordinate formulas with each host's cubical kernel.
+        for proof in ("hodgepage", "linebundle", "linecharts"):
+            invoke(*command, "check", "--offline", f"tests/{proof}.jhp",
+                   env={"PATH": "", "JIHOOP_LIB": "lib"}, timeout=30)
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"
         for target in (host, *(t for t in TARGETS if t != host)):
