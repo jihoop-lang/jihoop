@@ -449,7 +449,7 @@ def library_imports(tmp):
         "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
         "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal", "cechcomparison", "cechderham", "cechnested",
-        "forms", "exterior", "wedge", "wedgeassoc", "productrule", "derham", "relatived", "pullback", "pullcomplex", "pullcohomology",
+        "forms", "exterior", "wedge", "wedgeassoc", "productrule", "derham", "derhamcup", "relatived", "pullback", "pullcomplex", "pullcohomology",
         "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "polyline", "plane",
     ):
         invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
