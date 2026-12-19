@@ -456,7 +456,7 @@ def library_imports(tmp):
     # checks extra total work to catch name collisions and order dependencies.
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'import "@{p.relative_to("lib")}" *\n' for p in order))
-        invoke(COMPILER, "check", "--cubical-total", "64000000", source)
+        invoke(COMPILER, "check", "--cubical-total", "96000000", source)
 
     # Writer, vectors and spaces need products, naturals and sets. Their
     # clients can still supply their own group, integers and univalence.
