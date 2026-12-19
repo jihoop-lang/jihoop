@@ -447,6 +447,7 @@ def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "tests/math.jhp")
     invoke(COMPILER, "check", "--offline", "tests/derivation.jhp")
     invoke(COMPILER, "check", "--offline", "tests/localderivation.jhp")
+    invoke(COMPILER, "check", "--offline", "tests/regular.jhp")
     invoke(COMPILER, "check", "--offline", "tests/cohomology.jhp")
     invoke(COMPILER, "check", "--offline", "tests/dualforms.jhp")
     # Every module must work on its own with the default limits.
