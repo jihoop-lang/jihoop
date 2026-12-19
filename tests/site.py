@@ -31,10 +31,13 @@ class Page(HTMLParser):
             module_path = "@" + self.source.removeprefix("lib/")
             assert f"<title>{module_path} · jihoop</title>" in html, self.url
             assert f'import "{module_path}" *\n' in unescape(html), self.url
-            if module_path.endswith("/mod.jhp"):
-                aliases = re.findall(r'^pub import "[^"]+" as (\w+)$', Path(self.source).read_text(), re.M)
-                for alias in aliases:
-                    assert f"<code>as {alias}</code>" in html, (self.url, alias)
+            # Re-exports can expose a namespace, a whole interface or a
+            # selection spanning several lines. Preserve that distinction.
+            source = Path(self.source).read_text()
+            exports = re.findall(r'^pub import "[^"]+" (as \w+|\*|\{[^}]+\})', source, re.M)
+            for names in exports:
+                selection = " ".join(names.split())
+                assert f"<code>{selection}</code>" in html, (self.url, selection)
         assert "{{" not in re.sub(r"<(code|pre)>.*?</\1>", "", html, flags=re.S), path
         assert "katex.min.js" not in html and "katex-error" not in html, path
         self.formulas = [unescape(s) for s in re.findall(
@@ -119,6 +122,8 @@ def verify_language(pages, language, folder, sources, modules):
     found = {urljoin(base, e["url"]) for e in index}
     assert found == all_headings and len(index) == len(found), found ^ all_headings
     assert any(e["heading"] == "yonedaBeta" for e in index)
+    assert any(e["heading"] == "selectValue" and e["text"].endswith("if b { A } else { B }") for e in index)
+    assert any(e["heading"] == "@libmath/charts.jhp" and "{ Nat, suc, zero }" in e["text"] for e in index)
     assert not any(e["heading"] == "write_decimal" for e in index)
     for chapter, labels in (("start", "Red —tick→ Green —tick→ Amber —tick→ Red"),
                             ("cardinal", "ℵ₀ —cardSucc→ ℵ₁ —cardSucc→ ℵ₂"),

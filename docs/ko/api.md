@@ -5,6 +5,12 @@
 가져온 모듈 옆의 `pub`은 [다시 공개한 이름](modules.md#공개할-이름-정하기)이
 있다는 표시입니다. 이름 옆의 소스 링크를 누르면 구현이 시작되는 줄로 이동합니다.
 
+예를 들어 [charts.jhp](../../lib/libmath/charts.jhp)는
+[nat.jhp](../../lib/libmath/data/nat.jhp)에서 `{ Nat, suc, zero }`만 다시
+공개합니다. `*`는 해당 모듈의 공개 이름 전체를 뜻합니다.
+[표준 라이브러리의 진입점](../../lib/std/mod.jhp)에 나오는 `as io`처럼
+별칭을 붙이면 그 이름으로 모듈을 사용할 수 있습니다.
+
 ## 선언 읽기
 
 [option.jhp](../../lib/std/option.jhp)의 `map` 타입을 살펴봅시다.

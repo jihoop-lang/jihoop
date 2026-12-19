@@ -120,6 +120,13 @@ try {
   console.log('Locale, translated anchors, theme, keyboard search, API and source links passed')
 
   await p.setViewportSize({width: 390, height: 844})
+  await visit('docs/ko/api/libmath/charts/')
+  const nat = find('.folio-imports li').filter({hasText: '@libmath/data/nat.jhp'})
+  assert(await nat.isVisible())
+  assert.deepEqual(await nat.locator('code').allTextContents(), ['pub', '{ Nat, suc, zero }'])
+  await nat.locator('a').click()
+  await p.waitForURL('**/docs/ko/api/libmath/data/nat/')
+  assert.equal(await find('.folio-block code').first().textContent(), 'import "@libmath/data/nat.jhp" *')
   await visit('docs/ko/derived/')
   assert(await find('.folio-menu nav').isHidden())
   assert(await find('span.folio-math').first().evaluate(node => node.getBoundingClientRect().height < 45))

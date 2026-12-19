@@ -28,13 +28,11 @@ can load the compiler and worker. The [Pages workflow](../.github/workflows/page
 tests and publishes this directory on changes to its inputs on `main`.
 Keep asset and worker URLs relative for the `/jihoop/` prefix.
 
-The [builder](builder/) pins Folio as a jihoop dependency. That revision
-predates `import`. The build applies [a small patch](builder/folio.patch)
-to a temporary copy for library paths, public declarations and syntax
-highlighting. It leaves the pinned checkout intact. To develop
-against a sibling checkout, run `FOLIO_DIR=../folio ./site/build`. To
-upgrade the site after publishing Folio, run the following commands and
-commit the updated [lock file](builder/jihoop.lock) with the site changes.
+The [builder](builder/) pins Folio 0.9.0 as a jihoop dependency. The build
+compiles the pinned source directly and uses its bundled runtime. To test
+a sibling checkout, run `FOLIO_DIR=../folio ./site/build`. After publishing
+Folio, run the following commands and commit the updated
+[lock file](builder/jihoop.lock) with the site changes.
 
 ```sh
 (cd site/builder && ../../out/jihoop update folio)

@@ -5,6 +5,11 @@ lists its direct imports and public declarations. A `pub` next to an
 import marks a [re-export](modules.md#publish-an-interface).
 The source link beside each name opens the implementation at its first line.
 
+For example, [charts.jhp](../lib/libmath/charts.jhp) re-exports just
+`{ Nat, suc, zero }` from [nat.jhp](../lib/libmath/data/nat.jhp). A `*`
+for a module means all its public names. An alias such as `as io` in
+[the standard library root](../lib/std/mod.jhp) exposes a namespace.
+
 ## Reading a declaration
 
 Consider the type of `map` in [option.jhp](../lib/std/option.jhp).
