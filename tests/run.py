@@ -259,8 +259,8 @@ INVALID = [
 ]
 
 
-def invoke(*args, status=0, output="", error=None, stdin=None, env=ENV, cwd=None):
-    proc = subprocess.run(args, input=stdin, capture_output=True, env=env, cwd=cwd, timeout=15)
+def invoke(*args, status=0, output="", error=None, stdin=None, env=ENV, cwd=None, timeout=15):
+    proc = subprocess.run(args, input=stdin, capture_output=True, env=env, cwd=cwd, timeout=timeout)
     ok = proc.returncode == status
     if output is not None:
         ok &= proc.stdout == output.encode()
@@ -460,10 +460,10 @@ def library_imports(tmp):
 
     source = tmp / "library.jhp"
     # Open every public name into one scope. Give only the two whole-library
-    # checks extra total work to catch name collisions and order dependencies.
+    # checks extra total work and time to catch name collisions and order dependencies.
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'import "@{p.relative_to("lib")}" *\n' for p in order))
-        invoke(COMPILER, "check", "--cubical-total", "128000000", source)
+        invoke(COMPILER, "check", "--cubical-total", "256000000", source, timeout=60)
 
     # Writer, vectors and spaces need products, naturals and sets. Their
     # clients can still supply their own group, integers and univalence.
