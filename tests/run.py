@@ -15,6 +15,7 @@ import assembly
 import cardinal
 import cubical
 import derived
+import differential
 import docs
 import eightgroup
 import families
@@ -107,9 +108,8 @@ CASES = [
      "(1,0)   {L}     (1,0)\n(0,1)   {R}     (0,1)\n(1,1)   {L, R}  (1,1)\n"),
     ("tests/scheme.jhp", [], 42, ""),
     ("tests/scheme.jhp", ["right"], 2, ""),
-    ("examples/differential.jhp", [], 0,
-     "B = F2[e]/(e^2),  d(a + be) = b de\nx     dx    [dx]   [x de]\n"
-     "0     0     0      0\n1     0     0      0\ne     de    0      e de\n1+e   de    0      e de\n"),
+    ("examples/differential.jhp", [], 0, differential.OUTPUT),
+    ("examples/plane.jhp", [], 0, differential.PLANE_OUTPUT),
     ("examples/derived.jhp", [], 0, derived.OUTPUT),
     ("examples/shift.jhp", [], 0, derived.SHIFT_OUTPUT),
     ("examples/yoneda.jhp", [], 0,
@@ -595,6 +595,7 @@ if __name__ == "__main__":
         algebra.run(root, COMPILER, invoke)
         cardinal.run(root, COMPILER, invoke)
         geometry.run(root, COMPILER, invoke)
+        differential.run(root, COMPILER, invoke)
         derived.run(root, COMPILER, invoke)
         yoneda.run(root, COMPILER, invoke)
         monad.run(root, COMPILER, invoke)
