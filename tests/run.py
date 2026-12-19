@@ -454,7 +454,7 @@ def documentation(tmp):
 
 def library_imports(tmp):
     for name in (
-        "math", "bilinear", "quotlinear", "extension", "cokernel", "idealproduct", "reduction",
+        "math", "bilinear", "quotlinear", "extension", "cokernel", "idealproduct", "reduction", "radical",
         "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
         "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian",
         "node", "inversion", "laurent", "laurentdivision", "laurentsplit", "line", "residue", "linecomparison", "linepage",
