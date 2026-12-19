@@ -479,7 +479,7 @@ def library_imports(tmp):
     for name in (
         "projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap",
         "projectiverecovery", "projectivelocal", "projectivenonaffine",
-        "twistsvalues", "twistslinear", "twistsserre", "twistsproduct",
+        "twistsvalues", "twistslinear", "twistsserre", "twistsproduct", "twistsaction",
         "affinemaps", "affinemapspoints",
     ):
         invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
