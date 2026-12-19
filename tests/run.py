@@ -459,7 +459,7 @@ def library_imports(tmp):
         "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian",
         "node", "inversion", "laurent", "laurentdivision", "laurentsplit", "line", "residue", "linecomparison", "linepage",
         "gluespace", "glueuniversal", "gluestalk", "gluegenerators", "gluescheme", "gluepushout", "glueintersection",
-        "gluelocal", "gluecoordinates", "schemeover", "affinepoints",
+        "gluelocal", "gluecoordinates", "schemeover", "affinepoints", "awaydetection",
         "projectivescheme", "projectivemarked", "projectiveconstants",
         "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal",
         "cechtotalmap", "cechcomparison", "cechderham", "cechnested", "cechsplit",
