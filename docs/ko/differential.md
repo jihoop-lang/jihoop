@@ -19,7 +19,7 @@ point   gradient   tangent vectors          dim
 ## 한 점에서의 움직임
 
 좌표를 조금 움직인 결과를 $(a+\varepsilon u,b+\varepsilon v)$로 쓰고
-$\varepsilon^2=0$이라는 규칙을 둡니다. 이런 수를 **이중수**라고 합니다.
+$\varepsilon^2=0$이라는 규칙을 둡니다. 이런 수를 **이원수**라고 합니다.
 두 좌표를 곱하면 다음과 같습니다.
 
 $$
@@ -82,7 +82,7 @@ theorem slope[R: Type](K: CommRing(R), a: R, f: Univariate(K))
 }
 ```
 
-`polyJet`은 다항식에 이중수를 대입합니다. 두 번째 정리는
+`polyJet`은 다항식에 이원수를 대입합니다. 두 번째 정리는
 $\varepsilon$의 계수를 $f(a+\varepsilon)$에서 읽어 냅니다.
 `polyTaylor`에서는 움직일 방향도 자유롭게 정할 수 있습니다.
 `derivativePower`와 `derivativeCompose`는 각각 거듭제곱의 미분법과
@@ -194,4 +194,4 @@ $$
 | 열린집합에 제한한 뒤 미분해도 될까요? | [`deriveRestriction`](../../lib/libmath/differential/regular.jhp)이 스펙트럼 위 정칙함수에 대해 증명합니다 |
 
 이제 미분을 여러 개 결합해 [고차 미분형식과 드람 코호몰로지](derham.md)를
-만들 수 있습니다. 분해를 사용한 관련 계산은 [유도대수기하학](derived.md)에서 다룹니다.
+만들 수 있습니다. 분해를 사용한 관련 계산은 [유도 대수기하학](derived.md)에서 다룹니다.

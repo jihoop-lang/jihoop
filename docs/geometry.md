@@ -411,6 +411,12 @@ back along the residue map Spec(𝔽₂) → Spec(𝔽₂[ε]/(ε²)) gives zero
 as checked by `infinitesimalResidue`. This explains why the structure
 sheaf records germ values in local rings even on a space with one point.
 
+The same ε also encodes a [tangent vector](differential.md). Substituting
+a + bε for a coordinate keeps its value a and records the direction b.
+The [de Rham calculation](derham.md) over 𝔽₂ finds a nonzero class
+represented by ε dε. To see a contribution from the overlap of two
+affine charts, see [the projective line](projective.md).
+
 The [derived self-intersection](derived.md#a-derived-self-intersection) computes what happens
 when we intersect this point with itself over the dual numbers.
 Its ordinary truncation has one point, and its ring of functions

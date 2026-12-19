@@ -1,7 +1,7 @@
 # 드람 코호몰로지와 호지 필트레이션
 
 미분값이 0이 아니어도 그 값이 나타내는 동치류는 0일 수 있습니다.
-원소가 두 개인 체 위의 [이중수 예제](../../examples/differential.jhp)를
+원소가 두 개인 체 위의 [이원수 예제](../../examples/differential.jhp)를
 실행해 봅시다. 프로그램은 $\varepsilon$을 `e`로 표시합니다.
 
 ```sh
@@ -137,7 +137,7 @@ theorem multiply[R: Type, A: Type](K: CommRing(R), C: CommRing(A), h: RingHom(R,
 
 ## 세 가지 계산
 
-이중수 환 $B=R[\varepsilon]/(\varepsilon^2)$의 관계식을 미분하면
+이원수 환 $B=R[\varepsilon]/(\varepsilon^2)$의 관계식을 미분하면
 $2\varepsilon\,d\varepsilon=0$입니다. 완전형식으로 나누면 1차 형식의
 상수 계수가 사라집니다. 남은 계수는 2의 배수만큼 달라도 같은 값을 나타냅니다.
 [`dualDeRhamTable`](../../lib/libmath/derham/dualresult.jhp)은 임의의

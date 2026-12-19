@@ -27,6 +27,11 @@ out/jihoop run --offline examples/shift.jhp
 out/jihoop run --offline examples/derived.jhp
 ```
 
+이원수의 다른 쓰임은 [접벡터](differential.md)와 [드람 코호몰로지](derham.md)에서
+볼 수 있습니다. 그곳에서 외미분은 형식의 차수를 올립니다. 여기서 사용하는
+무어 미분은 사슬의 차수를 내립니다. 두 계산은 같은 환에 대해 서로 다른 질문에
+답합니다.
+
 ## 불러올 모듈 선택하기
 
 표에 있는 파일 이름 앞에 `@libmath/derived/`를 붙이세요.

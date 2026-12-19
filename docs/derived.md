@@ -30,6 +30,12 @@ out/jihoop run --offline examples/shift.jhp
 out/jihoop run --offline examples/derived.jhp
 ```
 
+For another use of dual numbers see [tangent vectors](differential.md)
+and [de Rham cohomology](derham.md). There the exterior differential
+raises the form degree. The Moore differential used here lowers the
+chain degree. The two calculations answer different questions about
+the same ring.
+
 ## Choose an import
 
 Use the prefix `@libmath/derived/` for the files in this table.

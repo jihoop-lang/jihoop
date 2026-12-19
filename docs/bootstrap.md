@@ -181,6 +181,11 @@ and the hypotheses of classical results.
 fractions, chart pullbacks and arithmetic on glued sections.
 They repeat the enumeration for the dual numbers, which have just
 one prime, and check 36 computations of section arithmetic and residues.
+[Differential tests](../tests/differential.py) enumerate derivations of
+two finite algebras, compare closed forms and boundaries by enumerating
+cosets, and generate 484 coordinate checks and four rejected claims.
+They compute the expected tangent vectors by multiplying dual numbers
+and the expected projective line residues from the exponents on the two charts.
 The [derived affine tests](../tests/derived.py) check 96 bar substitutions,
 16 scalar actions and a class in degree 100. They compare 92 calculations
 in a square-zero extension with vertex coordinates, and 16 induced maps
@@ -263,6 +268,7 @@ families, group univalence, fundamental groups and products, the
 2-sphere, the free group on two generators, the figure eight as a
 pushout, its universal cover and abelianization, the two-element
 field, [the two-point spectrum and its stalks](geometry.md#independent-check),
+[the universal property of Kähler differentials](../tests/CheckDifferential.agda),
 [the normalized bar and shifted module](derived.md#checking-and-computation),
 the Yoneda lemma and full faithfulness, Kleisli composition,
 the Writer monad, [cardinal equality, countable bijections and

@@ -32,6 +32,12 @@ with its [derived self-intersection](derived.md#a-derived-self-intersection).
 | [Cardinals](../lib/libmath/cardinal/) | `@libmath/cardinal.jhp` | [Countability, alephs, beths and limits](cardinal.md) |
 | [Algebra](../lib/libmath/algebra/) | `@libmath/algebra/group.jhp` | [Groups, rings and fields](algebra.md), [quotient groups](quotients.md) |
 | [Algebraic geometry](../lib/libmath/geometry/) | `@libmath/geometry.jhp` | [Ideals, spectra and schemes](geometry.md) |
+| [Polynomial algebras](../lib/libmath/polynomial.jhp) | `@libmath/polynomial.jhp` | [Formal differentiation and substitution](differential.md) |
+| [Kähler differentials](../lib/libmath/differential/) | `@libmath/differential.jhp` | [Derivations, tangent spaces and exact sequences](differential.md) |
+| [Cochain complexes](../lib/libmath/cohomology/) | `@libmath/cohomology.jhp` | [Quotients and filtered complexes](derham.md) |
+| [Differential forms](../lib/libmath/derham/) | `@libmath/derham.jhp` | [De Rham cohomology and the Hodge filtration](derham.md) |
+| [Čech cohomology](../lib/libmath/cech/) | `@libmath/cech.jhp` | [Matching sections and total complexes](projective.md) |
+| [The projective line](../lib/libmath/projective/) | `@libmath/projective.jhp` | [Laurent polynomials, forms and residues](projective.md) |
 | [Derived algebraic geometry](../lib/libmath/derived/) | `@libmath/derived/core.jhp` | [Derived affines, homotopy and examples](derived.md) |
 | [Topology](../lib/libmath/topology/) | `@libmath/topology/winding.jhp` | [The circle and torus](hit.md), [the figure eight](eight.md) |
 | [Category theory](../lib/libmath/category/) | `@libmath/category/yoneda.jhp` | [Presheaves](yoneda.md), [monads](monad.md) |

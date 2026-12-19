@@ -62,7 +62,7 @@ jihoop search 요네다
 - [대수기하학과 스킴](geometry.md)에서는 자리스키 스펙트럼, 국소환, 구조층, 아핀
   차트와 사상을 구성합니다.
 - [미분과 접공간](differential.md)에서는 교차하는 두 직선의 접벡터를 구하고
-  다항식, 이중수, 켈러 미분과 몫환의 관계를 살펴봅니다.
+  다항식, 이원수, 켈러 미분과 몫환의 관계를 살펴봅니다.
 - [드람 코호몰로지와 호지 필트레이션](derham.md)에서는 닫힌 형식과 완전형식을
   구분하고 외적, 코호몰로지의 곱과 처음 두 페이지를 계산합니다.
 - [사영직선과 체흐 코호몰로지](projective.md)에서는 아핀 차트 두 개에서
@@ -106,7 +106,7 @@ jihoop search 요네다
 | [f2.jhp](../../examples/f2.jhp) | 증명된 체의 덧셈과 곱셈 |
 | [scheme.jhp](../../examples/scheme.jhp) | Spec(𝔽₂ × 𝔽₂)의 두 차트에서 함수 붙이기 |
 | [node.jhp](../../examples/node.jhp) | 두 직선이 만나는 점과 각 축에서 접벡터 구하기 |
-| [differential.jhp](../../examples/differential.jhp) | 이중수 환에서 사라지지 않는 1차 코호몰로지의 생성원 |
+| [differential.jhp](../../examples/differential.jhp) | 이원수 환에서 사라지지 않는 1차 코호몰로지의 생성원 |
 | [plane.jhp](../../examples/plane.jhp) | 두 제곱 영 변수로 만든 2차 형식의 동치류 |
 | [projective.jhp](../../examples/projective.jhp) | 사영직선의 두 좌표에서 유수로 2차 동치류 읽기 |
 | [shift.jhp](../../examples/shift.jhp) | 두 멱등원이 제곱 영 확장의 π₁에 작용하는 방식 |

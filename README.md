@@ -307,6 +307,20 @@ out/jihoop check lib/libmath/geometry.jhp
 out/jihoop run examples/scheme.jhp
 ```
 
+[Differentials](docs/differential.md) compute the tangent space of
+xy = 0 from the Jacobian. [De Rham cohomology](docs/derham.md) takes
+the quotient of closed forms by exact forms and carries a Hodge
+filtration. On the [projective line](docs/projective.md) the standard
+two-chart complex has a class in total degree two represented by dt/t.
+The residue recovers its coefficient.
+
+```sh
+out/jihoop run examples/node.jhp
+out/jihoop run examples/differential.jhp
+out/jihoop run examples/plane.jhp
+out/jihoop run examples/projective.jhp
+```
+
 The [derived algebraic geometry library](docs/derived.md) builds
 affine presentations from simplicial commutative rings. It constructs
 the ring π₀, its modules πₙ and a simplicial sheaf on Spec(π₀).
