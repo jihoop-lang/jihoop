@@ -92,8 +92,8 @@ this calculation and the product of two degree-zero classes.
 
 [`twistAction`](../lib/libmath/twist/action.jhp) descends from a map of
 complexes, so the answer is independent of the chosen representative.
-The [action laws](../tests/twistsaction.jhp) include bilinearity, the
-unit and the effect of two successive multiplications.
+The tests check [bilinearity](../tests/twistsbilinear.jhp) and the
+[unit and associativity laws](../tests/twistsaction.jhp).
 See [Line bundles and global sections](bundles.md) for the map that
 sends a section on the glued scheme to the degree-zero input.
 

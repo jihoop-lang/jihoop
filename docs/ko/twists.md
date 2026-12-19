@@ -89,8 +89,8 @@ $[u]\in H^1(\mathcal O(-2))$를 얻습니다. $tu^2=u$이기 때문입니다.
 
 [`twistAction`](../../lib/libmath/twist/action.jhp)은 복합체 사이의 사상에서
 내려오므로 어느 대표원을 골라도 결과가 같습니다.
-[작용의 법칙](../../tests/twistsaction.jhp)에는 쌍선형성, 단위원의 작용,
-두 단면을 차례로 곱했을 때의 결합 법칙이 포함됩니다.
+테스트는 [쌍선형성](../../tests/twistsbilinear.jhp)과
+[단위원의 작용 및 결합 법칙](../../tests/twistsaction.jhp)을 확인합니다.
 [선다발과 전역 단면](bundles.md)에서는 붙여 만든 스킴의 단면을
 0차 동치류로 보내는 방법을 살펴봅니다.
 
