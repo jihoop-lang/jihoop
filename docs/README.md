@@ -57,6 +57,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
   and builds a Writer monad from any monoid.
 - [Algebraic geometry and schemes](geometry.md) builds the Zariski
   spectrum, local rings, the structure sheaf, affine charts and morphisms.
+- [Differentials and tangent spaces](differential.md) computes directions
+  at a crossing using polynomials, dual numbers and Kähler differentials.
 - [Derived algebraic geometry](derived.md) constructs homotopy modules,
   simplicial structure sheaves and resolved tensor products. Examples
   include a square-zero extension and a derived self-intersection.
@@ -98,6 +100,7 @@ with `./dev` or `out/jihoop` assume a source checkout.
 | [orientation.jhp](../examples/orientation.jhp) | Changing the sign of a winding number along a loop of groups |
 | [f2.jhp](../examples/f2.jhp) | Addition and multiplication in a checked field |
 | [scheme.jhp](../examples/scheme.jhp) | Gluing functions on the two charts of Spec(𝔽₂ × 𝔽₂) |
+| [node.jhp](../examples/node.jhp) | Tangent vectors at the crossing of two lines and on each axis |
 | [shift.jhp](../examples/shift.jhp) | The action of two idempotents on π₁ of a square-zero extension |
 | [cardinal.jhp](../examples/cardinal.jhp) | Flipping diagonal bits to construct a missing row |
 | [derived.jhp](../examples/derived.jhp) | The differential and homotopy classes of a derived self-intersection |

@@ -37,7 +37,7 @@ def check_reader(command, invoke):
     assert cli("search", "  A First  program ", output=None).stdout == hit
     for query, first in (("Hartogs", "cardinal"), ("Kleisli", "monad"), ("Zariski", "geometry"),
                          ("benchmarks against GCC", "benchmarks"), ("Moore normalization", "derived"),
-                         ("optimized C", "benchmarks"), ("π₁(S¹)", "algebra")):
+                         ("quotientJacobian", "differential"), ("optimized C", "benchmarks"), ("π₁(S¹)", "algebra")):
         result = cli("search", query, output=None).stdout.decode()
         assert result.startswith(f"jihoop doc {first} "), result
         assert result.count(f"jihoop doc {first} ") == 1

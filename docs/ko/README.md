@@ -61,6 +61,8 @@ jihoop search 요네다
   모노이드로 Writer 모나드를 만듭니다.
 - [대수기하학과 스킴](geometry.md)에서는 자리스키 스펙트럼, 국소환, 구조층, 아핀
   차트와 사상을 구성합니다.
+- [미분과 접공간](differential.md)에서는 교차하는 두 직선의 접벡터를 구하고
+  다항식, 이중수, 켈러 미분과 몫환의 관계를 살펴봅니다.
 - [유도 대수기하학](derived.md)에서는 호모토피 가군, 단체 구조층과 분해를 이용한
   텐서곱을 구성하고 제곱 영 확장과 유도 자기교차를 살펴봅니다.
 
@@ -99,6 +101,7 @@ jihoop search 요네다
 | [orientation.jhp](../../examples/orientation.jhp) | 군의 루프를 따라 감김수의 부호 바꾸기 |
 | [f2.jhp](../../examples/f2.jhp) | 증명된 체의 덧셈과 곱셈 |
 | [scheme.jhp](../../examples/scheme.jhp) | Spec(𝔽₂ × 𝔽₂)의 두 차트에서 함수 붙이기 |
+| [node.jhp](../../examples/node.jhp) | 두 직선이 만나는 점과 각 축에서 접벡터 구하기 |
 | [shift.jhp](../../examples/shift.jhp) | 두 멱등원이 제곱 영 확장의 π₁에 작용하는 방식 |
 | [cardinal.jhp](../../examples/cardinal.jhp) | 대각선의 비트를 뒤집어 표에 없는 행 만들기 |
 | [derived.jhp](../../examples/derived.jhp) | 유도 자기교차의 미분과 호모토피류 |
