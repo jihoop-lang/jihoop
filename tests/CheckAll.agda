@@ -9,6 +9,7 @@ import CheckFamilies
 import CheckAlgebra
 import CheckGeometry
 import CheckDerived
+import CheckDifferential
 import CheckYoneda
 import CheckMonad
 import CheckGroupPath
