@@ -443,6 +443,7 @@ def documentation(tmp):
 def library_imports(tmp):
     invoke(COMPILER, "check", "--offline", "tests/math.jhp")
     invoke(COMPILER, "check", "--offline", "tests/derivation.jhp")
+    invoke(COMPILER, "check", "--offline", "tests/cohomology.jhp")
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/libmath").rglob("*.jhp"))
     for path in modules:
