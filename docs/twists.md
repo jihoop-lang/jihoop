@@ -7,7 +7,7 @@ bases. The transition between them multiplies by $t^n$.
 
 For example, a section of $\mathcal O(1)$ can be given by $a+bt$ on
 the first chart and $b+au$ on the second. Since $u=t^{-1}$, multiplying
-$b+au$ by $t$ recovers $a+bt$. The two coefficients can be chosen
+$b+au$ by $t$ recovers $a+bt$. The coefficients $a,b$ can be chosen
 independently.
 
 ## Which powers survive?

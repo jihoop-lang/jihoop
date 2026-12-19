@@ -91,8 +91,8 @@ topological space of a scheme also has points such as generic points.
 
 | Test algebra $A$ | Chart coordinates for the maps |
 | --- | --- |
-| [Field with a zero test](../lib/libmath/projective/fieldpoints.jhp) | $[a:1]$ for $a\in A$, plus $[1:0]$ |
-| [Local ring with a unit test](../lib/libmath/projective/localpoints.jhp) | $[a:1]$ for $a\in A$, plus $[1:b]$ for $b\in\mathfrak m_A$ |
+| [Field with a zero test](../lib/libmath/projective/fieldpoints.jhp) | For $a\in A$, take $[a:1]$. Add $[1:0]$. |
+| [Local ring with a unit test](../lib/libmath/projective/localpoints.jhp) | For $a\in A$, take $[a:1]$. For $b\in\mathfrak m_A$, add $[1:b]$. |
 
 A unit $b$ would duplicate the first chart at $a=b^{-1}$.
 Over $\mathbb F_2$ there are three values. Over its dual numbers there

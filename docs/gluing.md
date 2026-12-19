@@ -33,7 +33,7 @@ def underlying(X: Scheme, U: Scheme, j: OpenImmersion(fst(U), fst(X))) ->
 1. The images of $l$ and $r$ cover $S$.
 2. The two maps $lj$ and $rk$ agree as morphisms, including their
    action on stalks.
-3. Whenever two chart points have equal images, a point of $Z$
+3. Whenever two chart points have equal images in $S$, a point of $Z$
    maps to both of them.
 
 The construction uses [two partial coordinates](../lib/libmath/gluing/points.jhp)
@@ -114,8 +114,8 @@ def functions(Z: LocallyRingedSpace, X: LocallyRingedSpace, Y: LocallyRingedSpac
 ```
 
 To compute this ring in coordinates, combine the formula with
-[affine recovery](affine.md). For a map $\operatorname{Spec} A\to S$
-with $A$ local, the image of the closed point lies in a chart. The
+[affine recovery](affine.md). For a local ring $A$ and a map
+$\operatorname{Spec} A\to S$, the image of the closed point lies in a chart. The
 preimage of that chart is the whole spectrum.
 [`byLocalCharts`](../lib/libmath/gluing/localcharts.jhp) therefore lets
 you prove a proposition by treating the two factorizations separately.

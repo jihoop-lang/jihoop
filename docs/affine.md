@@ -15,8 +15,8 @@ with `jihoop check --offline demo.jhp`.
 
 Recall that a point $p$ records possible denominators. Thus $p\in D(f)$
 means that $f$ belongs to the filter. If $f^n$ is in an ideal $I$,
-every point of $D(f)$ has a denominator in $I$. Equivalently, $f$
-vanishes on the zero locus $V(I)$.
+every point of $D(f)$ has a denominator in $I$. In particular, on
+the zero locus $V(I)$ the element $f$ vanishes.
 
 The forward implications, including $V(I)=V(\sqrt I)$, are constructive.
 For the converse with a small ideal predicate, supply excluded middle
@@ -40,8 +40,8 @@ theorem zeros[A: Type](C: CommRing(A), em: ExcludedMiddle, w: WellOrder(A),
 For a section $s$, consider the ideal of $r$ for which $rs$ comes
 from a ring element. The [denominator argument](../lib/libmath/affine/recovery.jhp)
 shows that this ideal meets every point. Applying detection at $f=1$
-puts $1$ in the ideal. A second argument with annihilators proves
-uniqueness of the numerator.
+puts $1$ in the ideal, so $s$ comes from a ring element. An argument
+with annihilators proves uniqueness of this element.
 
 The predicate here involves equality of sections in `Type1`.
 [`RadicalDetection(C)`](../lib/libmath/affine/radical.jhp) quantifies
@@ -103,7 +103,7 @@ over $\mathbb F_2\times\mathbb F_2$. Each projection reads one bit.
 
 ## Equations define a closed subscheme
 
-For an ideal $I$ in $A$, the quotient map induces a closed immersion
+Given a ring $A$ and an ideal $I$, the quotient map induces a closed immersion
 $\operatorname{Spec}(A/I)\to\operatorname{Spec} A$. Its image is $V(I)$,
 with the subspace topology. On stalks it induces surjections.
 A map into $\operatorname{Spec} A$ factors through this closed subscheme

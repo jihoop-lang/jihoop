@@ -55,7 +55,7 @@ theorem positiveDegree[R: Type](K: CommRing(R), n: Nat, q: Nat) ->
 
 `negativeTwist(K, m)`의 매개변수 `m`은 꼬임 $\mathcal O(-m-1)$을
 나타냅니다. $m=0$이면 모든 차수에서 코호몰로지가 사라집니다.
-$m>0$이면 1차에만 $t^{-m},\ldots,t^{-1}$의 계수 $m$개가 남습니다.
+$m>0$이면 1차에만 $m$개의 계수가 남습니다. 바로 $t^{-m},\ldots,t^{-1}$의 계수입니다.
 
 ```jihoop check
 import "@libmath/twist.jhp" *
@@ -89,7 +89,7 @@ $$
 $$
 
 $m=2$인 경우 $x=a+bt$, $w=ct^{-2}+dt^{-1}$로 쓰면 결과는 $ad+bc$입니다.
-일반적으로 $1,t,\ldots,t^{m-1}$과 $t^{-m},\ldots,t^{-1}$의 기저 원소들이
+일반적인 $m$에서는 $1,t,\ldots,t^{m-1}$과 $t^{-m},\ldots,t^{-1}$의 기저 원소들이
 역순으로 짝을 이룹니다. 행렬의 반대각선에는 1이, 나머지 자리에는 0이 들어갑니다.
 어느 밑환에서나 이 행렬은 자기 자신의 역행렬입니다.
 
