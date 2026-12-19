@@ -449,7 +449,7 @@ def library_imports(tmp):
         "math", "bilinear", "quotlinear", "extension", "cokernel", "idealproduct", "reduction",
         "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
         "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian", "node", "inversion", "laurent", "laurentdivision", "laurentsplit",
-        "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal", "cechcomparison", "cechderham", "cechnested", "cechsplit",
+        "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal", "cechtotalmap", "cechcomparison", "cechderham", "cechnested", "cechsplit",
         "forms", "exterior", "wedge", "alternating", "exteriorsquare", "wedgeassoc", "productrule", "derham", "derhamcup", "relatived", "pullback", "pullcomplex", "pullcohomology",
         "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "polyline", "plane",
     ):
