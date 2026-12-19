@@ -61,6 +61,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
   at a crossing using polynomials, dual numbers and Kähler differentials.
 - [De Rham cohomology and the Hodge filtration](derham.md) compares closed
   and exact forms, constructs products and computes the first two pages.
+- [The projective line and Čech cohomology](projective.md) computes the
+  Hodge table on two affine charts and reads the top class by its residue.
 - [Derived algebraic geometry](derived.md) constructs homotopy modules,
   simplicial structure sheaves and resolved tensor products. Examples
   include a square-zero extension and a derived self-intersection.
@@ -105,6 +107,7 @@ with `./dev` or `out/jihoop` assume a source checkout.
 | [node.jhp](../examples/node.jhp) | Tangent vectors at the crossing of two lines and on each axis |
 | [differential.jhp](../examples/differential.jhp) | An explicit nonzero first cohomology class over dual numbers |
 | [plane.jhp](../examples/plane.jhp) | Classes of two-forms with two square-zero variables |
+| [projective.jhp](../examples/projective.jhp) | Residues of overlap forms on the projective line |
 | [shift.jhp](../examples/shift.jhp) | The action of two idempotents on π₁ of a square-zero extension |
 | [cardinal.jhp](../examples/cardinal.jhp) | Flipping diagonal bits to construct a missing row |
 | [derived.jhp](../examples/derived.jhp) | The differential and homotopy classes of a derived self-intersection |
