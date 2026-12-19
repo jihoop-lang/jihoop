@@ -1,0 +1,204 @@
+// The parameters of a family form a dependent telescope. Its variables
+// are shared by the members while they are checked, even for a family
+// with no applications. The final sort is an internal end marker.
+fn module_telescope(q: *Logic, f: *ModuleFamily, params: *Syntax, hidden: bool) -> *Term {
+    if params == null {
+        if hidden { return module_telescope(q, f, f.params, false) }
+        return universe(q.k, 0)
+    }
+    if q.depth > 192 { error(params.site, "module parameter nesting too deep") }
+    q.depth += 1
+    let dom = pure_type(q, params.a).val
+    if assumption(q, params.name) != null || spelled(params.name, "_") {
+        report(params.name, "invalid or duplicate module parameter ", params.name.text)
+    }
+    let x = new_local(q, params.name, dom)
+    let rest = module_telescope(q, f, params.next, hidden)
+    q.depth -= 1
+    return k_pi(q.k, x, dom, rest)
+}
+
+// A module and a member can each bind levels. Keep their parameter lists
+// separate for specialization, sharing the sorts in the lexical context.
+fn module_levels(k: *Kernel, prefix: *UniverseParam, rest: *UniverseParam) -> *UniverseParam {
+    if prefix == null { return rest }
+    var p = rest
+    while p != null {
+        if equal(p.name.text, prefix.name.text) { report(p.name, "duplicate universe parameter ", p.name.text) }
+        p = p.next
+    }
+    let entry = alloc(k.mem, size_of(UniverseParam)) as *UniverseParam
+    *entry = *prefix
+    entry.next = module_levels(k, prefix.next, rest)
+    return entry
+}
+
+fn has_parameter(params: *Syntax, name: *Token) -> bool {
+    var param = params
+    while param != null {
+        if equal(param.name.text, name.text) { return true }
+        param = param.next
+    }
+    return false
+}
+
+fn module_arity(site: *Token, params: *Syntax, args: *Syntax) {
+    var p = params
+    var a = args
+    while p != null && a != null {
+        p = p.next
+        a = a.next
+    }
+    if p != null { report(site, "missing module argument for ", p.name.text) }
+    if a != null { error(a.site, "too many module arguments") }
+}
+
+// Reuse the term checker's implicit argument rules. Inferred candidates
+// must satisfy their own domain and the *whole* first instantiated domain.
+fn module_arguments(q: *Logic, m: *Module) {
+    let call = m.instance
+    let f = call.target.family
+    let k = q.k
+    module_arity(m.name, f.params, call.args)
+    let implicit = f.hidden != null && call.hidden == null
+    var first: *Judgment = null
+    if implicit {
+        if call.args == null { error(m.name, "supply module type arguments in brackets") }
+        first = check_expr(q, call.args, null)
+    } else {
+        module_arity(m.name, f.hidden, call.hidden)
+    }
+    var prefix: *Term = null
+    if call.levels == null && f.universes != null {
+        if implicit {
+            call.sorts = inferred_levels(q, f.universes, f.telescope, f.hidden,
+                after_hidden(f.telescope, f.hidden).b, first.ty)
+        } else {
+            var args = call.hidden
+            if args == null { args = call.args }
+            if level_prefix(k, f.universes, f.telescope, args) {
+                prefix = explicit_prefix(q, f.universes, args)
+                call.sorts = prefix
+            }
+        }
+    }
+    if call.sorts == null {
+        k.site = m.name
+        call.sorts = level_arguments(q, f.universes, call.levels, call.levels != null)
+    }
+    var ty = specialize_levels(k, f.telescope, f.universes, call.sorts)
+    var link = &call.values
+    var hidden = f.hidden
+    var arg = call.hidden
+    if hidden == null { arg = call.args }
+    while ty.kind == K_PI {
+        let entry = alloc(k.mem, size_of(ModuleValue)) as *ModuleValue
+        entry.variable = ty.x
+        if hidden != null && implicit {
+            let pattern = after_hidden(ty, hidden)
+            entry.value = implicit_value(q, ty, pattern.b, first.ty)
+            if entry.value == null {
+                report(m.name, "cannot infer module argument, use brackets for ", hidden.name.text)
+            }
+        } else {
+            if first != null {
+                require_same(k, arg.site, ty.b, first.ty, "module argument type mismatch")
+                entry.value = first.val
+                first = null
+            } else if prefix != null {
+                require_same(k, arg.site, ty.b, prefix.a, "module argument type mismatch")
+                entry.value = prefix.c
+                prefix = prefix.b
+            } else {
+                entry.value = check_expr(q, arg, ty.b).val
+            }
+            arg = arg.next
+        }
+        ty = k_sub(k, ty.a, ty.x, entry.value)
+        *link = entry
+        link = &entry.next
+        if hidden != null {
+            hidden = hidden.next
+            if hidden == null { arg = call.args }
+        }
+    }
+}
+
+fn check_module(q: *Logic, m: *Module) {
+    let f = m.family
+    let call = m.instance
+    if f != null {
+        if f.telescope != null { return }
+        if f.active { report(m.name, "recursive module parameters in ", m.name.text) }
+        f.active = true
+    } else {
+        if call.checked { return }
+        if call.active { report(m.name, "recursive module instance ", m.name.text) }
+        call.active = true
+    }
+    let saved = begin_work(q.k, m.name, "module")
+    let scope = global_scope(q)
+    if f != null {
+        scope.universes = f.universes
+        bind_universes(q.k, f.universes);
+        f.telescope = module_telescope(scope, f, f.hidden, true)
+        f.locals = scope.locals
+        f.active = false
+    } else {
+        check_module(scope, call.target)
+        module_arguments(scope, m)
+        call.checked = true
+        call.active = false
+    }
+    end_work(q.k, saved)
+}
+
+fn specialize_member(q: *Logic, g: *Global, call: *ModuleInstance) -> *Judgment {
+    let d = g.logic
+    let base = d.origin.logic
+    let formal = check_definition(q, d.origin)
+    d.hidden = base.hidden
+    d.params = base.params
+    d.universes = base.universes
+    let levels = call.target.family.universes
+    var ty = specialize_levels(q.k, formal.ty, levels, call.sorts)
+    var val = specialize_levels(q.k, formal.val, levels, call.sorts)
+    var arg = call.values
+    while arg != null {
+        ty = k_sub(q.k, ty, arg.variable, arg.value)
+        val = k_sub(q.k, val, arg.variable, arg.value)
+        arg = arg.next
+    }
+    return judgment(q.k, val, ty)
+}
+
+// Seal one closed, fully explicit head for the entire family. Applying
+// that head to the family arguments distinguishes different instances
+// and lets proof replay reconstruct the very same neutral application.
+fn close_module_type(k: *Kernel, params: *Term, result: *Term) -> *Term {
+    if params.kind != K_PI { return result }
+    return k_pi(k, params.x, params.b, close_module_type(k, params.a, result))
+}
+
+fn sealed_levels(k: *Kernel, p: *UniverseParam) -> *Term {
+    if p == null { return null }
+    return k_node(k, K_FIELD, p.sort, sealed_levels(k, p.next), null)
+}
+
+fn seal_member(q: *Logic, g: *Global, f: *ModuleFamily) -> *Term {
+    let k = q.k
+    let head = alloc(k.mem, size_of(Global)) as *Global
+    *head = *g
+    let d = alloc(k.mem, size_of(Definition)) as *Definition
+    head.logic = d
+    d.universes = q.universes
+    let ty = close_module_type(k, f.telescope, g.logic.checked.ty)
+    var val = k_named(k, K_OPAQUE, head, sealed_levels(k, d.universes), null)
+    d.checked = judgment(k, val, ty)
+    var params = f.telescope
+    while params.kind == K_PI {
+        val = k_app(k, val, params.x)
+        params = params.a
+    }
+    return val
+}

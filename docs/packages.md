@@ -222,6 +222,13 @@ have its own `jihoop.jihoop` for dependencies. Aliases in its source
 refer to that library's manifest. Cycles between packages are errors.
 A plain directory of source files needs no manifest.
 
+`import math.double as arithmetic` selects `@math/double.jhp`. For
+`import math` or `import "@math" as math`, publish the package's interface
+in `mod.jhp` directly under the dependency directory. This is separate
+from the executable entry named in the manifest. A
+[grouped import](modules.md#import-a-package-or-a-file) such as
+`import math { double, other as more }` works without `mod.jhp`.
+
 To resolve `@name/file.jhp` the compiler first checks the importing
 package's declared dependencies, then looks for `lib/name/file.jhp`
 in the installation. This lets a project pin a different `libmath`.

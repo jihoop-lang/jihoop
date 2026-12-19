@@ -5,6 +5,13 @@ Each directory directly under `lib/` is an installed library.
 `io.println` available in the importing module. Use `jihoop doc modules`
 for [visibility, aliases and re-exports](../docs/modules.md).
 
+`import std`, `import libmath` and `import libjihoop` each select the
+library's `mod.jhp`. The [portable root](std/mod.jhp) exposes `std.io`
+and its siblings. The [math root](libmath/mod.jhp) groups foundations,
+data, algebra, category theory and topology. The [runtime root](libjihoop/mod.jhp)
+separates the target platform from startup code. A dotted import like
+`import libmath.data.nat` loads that file and its own dependencies.
+
 | Root | Contents |
 | --- | --- |
 | [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |

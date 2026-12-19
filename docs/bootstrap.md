@@ -38,7 +38,7 @@ All three builds compile the same `.jhp` sources for the host.
 
 The driver compares every byte of stages 2 and 3 before publishing.
 That includes startup instructions, literal data, machine code and ELF
-headers. The compiler itself has no build cache and invokes no external
+headers. Bootstrap uses fresh compiler processes and invokes no external
 assembler or linker. A passing comparison establishes reproducibility
 for these inputs. It does not establish the correctness of every program
 or the provenance of the starting executable.
@@ -119,7 +119,9 @@ limits. Two additional checks load all modules together in opposite
 orders to catch name collisions and order dependencies. Only these
 two checks use `--cubical-total 64000000`.
 [Module tests](../tests/modules.py) check private names, aliases, re-exports,
-entry points, source identity and independent library installations.
+block scopes, parameterized modules, entry points, source identity and
+independent library installations. [Session tests](../tests/incremental.py)
+exercise cache invalidation, live edits and recovery from failed checks.
 [Documentation tests](../tests/docs.py) compare terminal output with each
 Markdown file and check that missing pages never trigger downloads.
 [Package tests](../tests/packages.py) cover project discovery, source aliases,

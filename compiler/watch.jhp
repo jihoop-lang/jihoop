@@ -1,0 +1,154 @@
+import "../lib/libjihoop/numbers.jhp" {
+    LINUX_NR_MMAP, LINUX_NR_GETPPID, LINUX_NR_PRCTL, LINUX_NR_INOTIFY_ADD_WATCH, LINUX_NR_INOTIFY_INIT1
+}
+
+// Watch each parent directory so editor renames and the appearance of a
+// previously absent architecture sibling are both visible. Only matched
+// paths trigger rechecks. A missing parent is watched one level higher.
+const WATCH_CHANGES = 0x8 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800
+
+fn final_component(path: *u8) -> *u8 {
+    var i = length(path)
+    while i > 0 && path[i - 1] != '/' { i -= 1 }
+    return path + i
+}
+
+// The supervisor must see the worker's filter even after a diagnostic
+// terminates that worker. Share only directory numbers and file names.
+// The supervisor reads the list only after wait, never during an update.
+const WATCH_BYTES = 0x100000
+
+fn new_watcher() -> *Watcher {
+    // PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS
+    let base = syscall(LINUX_NR_MMAP, 0, WATCH_BYTES, 3, 0x21, -1, 0)
+    if base < 0 { fatal("cannot allocate file notification table") }
+    let w = base as *Watcher
+    w.fd = syscall(LINUX_NR_INOTIFY_INIT1, 0x80000) // O_CLOEXEC
+    if w.fd < 0 { fatal("cannot initialize file change notifications") }
+    return w
+}
+
+fn watch_name(w: *Watcher, wd: i64, name: *u8) {
+    if w.used > WATCH_BYTES { return }
+    let offset = w.used
+    let n = length(name)
+    w.used += size_of(WatchPath) + align_up(n + 1, 8)
+    // On overflow keep watching and conservatively recheck any event.
+    if w.used > WATCH_BYTES { return }
+    let p = ((w as *u8) + offset) as *WatchPath
+    p.directory = wd
+    p.name = (p as *u8) + size_of(WatchPath)
+    copy_bytes(p.name, name, n + 1)
+    p.next = w.paths
+    w.paths = p
+}
+
+fn watch_parent(w: *Watcher, a: *Arena, path: *u8) {
+    var file = path
+    while true {
+        let dir = dir_name(a, file)
+        let wd = syscall(LINUX_NR_INOTIFY_ADD_WATCH, w.fd, dir as i64, WATCH_CHANGES)
+        if wd >= 0 {
+            watch_name(w, wd, final_component(file))
+            return
+        }
+        if (wd != -2 && wd != -20) || equal(dir, file) {
+            put(2, "jihoop: cannot watch directory ")
+            put(2, dir)
+            put(2, "\n")
+            exit(2)
+        }
+        file = dir
+    }
+}
+
+// A save may replace a link, or replace the file at its destination.
+// Match both names, including a relative link to an as yet missing file.
+fn watch_file(w: *Watcher, a: *Arena, path: *u8) {
+    var file = path
+    var links = 0
+    while true {
+        watch_parent(w, a, file)
+        if links >= 40 || file_kind(a, file) != 0xa000 { return }
+        let target = linux_link(a, file)
+        if target == null { return }
+        file = file_at(a, dir_name(a, file), target)
+        links += 1
+    }
+}
+
+fn relevant_edit(w: *Watcher, wd: i64, name: *u8) -> bool {
+    if wd == 0xffffffff || w.used > WATCH_BYTES { return true } // IN_Q_OVERFLOW or full filter
+    var p = w.paths
+    while p != null {
+        if p.directory == wd && (name[0] == 0 || equal(p.name, name)) { return true }
+        p = p.next
+    }
+    return false
+}
+
+fn wait_edits(w: *Watcher) {
+    let temp = arena()
+    let events = alloc(temp, 16384)
+    var changed = false
+    var batches = 0
+    while true {
+        // Editors may create, fill and rename several files in one save.
+        // Coalesce the burst, with a bound even on busy directories.
+        if changed {
+            var pollfd = w.fd | (1 << 32)
+            let ready = os_poll(&pollfd, 1, 20)
+            if ready == -4 { continue }
+            if ready <= 0 || batches >= 8 { break }
+            batches += 1
+        }
+        let size = os_read(w.fd, events, 16384)
+        if size == -4 { continue }
+        if size <= 0 { fatal("cannot read file change notifications") }
+        var i = 0
+        while i < size {
+            let event = (events + i) as *i64
+            let n = (event[1] >> 32) & 0xffffffff
+            var name: *u8 = ""
+            if n > 0 { name = events + i + 16 }
+            if relevant_edit(w, event[0] & 0xffffffff, name) { changed = true }
+            i += 16 + n
+        }
+    }
+    release(temp)
+}
+
+// Diagnostics terminate the compiler. Keep the session controller outside
+// that process so a bad edit destroys the incomplete graph and a later fix
+// can start cleanly. No child is left running if the controller exits.
+fn check_session(opt: *Options, env: **u8) -> i64 {
+    let parent = os_id()
+    while true {
+        var watch: *Watcher = null
+        if opt.watch { watch = new_watcher() }
+        let pid = os_fork()
+        if pid < 0 { fatal("cannot start incremental checker") }
+        if pid == 0 {
+            // PR_SET_PDEATHSIG, SIGTERM. Check for exit before prctl too.
+            if syscall(LINUX_NR_PRCTL, 1, 15, 0, 0, 0) != 0 || syscall(LINUX_NR_GETPPID) != parent {
+                put(2, "jihoop: cannot start incremental worker\n")
+                exit(2)
+            }
+            exit(check_loop(opt, env, watch))
+        }
+        var status = 0
+        var result = os_wait(pid, &status)
+        while result == -4 { result = os_wait(pid, &status) }
+        if result != pid { fatal("cannot wait for incremental checker") }
+        if status == 0 { return 0 }
+        if status == 512 { return 1 } // Worker setup failed, no edits to wait for.
+        if status != 256 { fatal("incremental checker stopped unexpectedly") }
+        put(2, "jihoop: check failed\n")
+        if !next_check(watch) { return 1 }
+        if watch != null {
+            os_close(watch.fd);
+            os_unmap(watch as *u8, WATCH_BYTES)
+        }
+    }
+    return 0
+}

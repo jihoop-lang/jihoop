@@ -222,6 +222,12 @@ jihoop remove release
 그 소스의 별칭은 해당 라이브러리의 매니페스트를 따릅니다. 패키지 사이의
 순환은 오류입니다. 단순한 소스 디렉터리에는 매니페스트가 필요 없습니다.
 
+`import math.double as arithmetic`은 `@math/double.jhp`를 선택합니다.
+`import math`나 `import "@math" as math`를 지원하려면 의존성 디렉터리 바로
+아래의 `mod.jhp`에서 패키지의 인터페이스를 공개하세요. 매니페스트에 지정한
+실행 진입점과 독립적입니다. `import math { double, other as more }`처럼
+[묶어서 가져올 때](modules.md#패키지와-파일-가져오기)는 `mod.jhp`가 없어도 됩니다.
+
 `@name/file.jhp`를 해석할 때는 해당 파일을 가져오는 패키지가 선언한 의존성을
 먼저 찾습니다. 별칭이 없으면 설치 경로에서 `lib/name/file.jhp`를 찾습니다.
 이 방식으로 프로젝트에서 다른 버전의 `libmath`를 지정할 수 있습니다. 설치된

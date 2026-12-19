@@ -15,8 +15,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
 - [Your first program and proof](start.md) checks a traffic light from every starting color.
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.
-- [Modules and visibility](modules.md) explains imports, aliases, public
-  interfaces and private implementation files.
+- [Modules and visibility](modules.md) explains grouped imports, namespaces,
+  local opens, parameterized modules and private implementation files.
 - [Projects and packages](packages.md) explains `jihoop.jihoop`, local and
   Git dependencies, `@std`, the lock file and offline builds.
 
@@ -80,6 +80,7 @@ with `./dev` or `out/jihoop` assume a source checkout.
 | --- | --- |
 | [hello.jhp](../examples/hello.jhp) | Command-line arguments and byte strings |
 | [modules](../examples/modules/main.jhp) | Two functions named `bytes` with different scales |
+| [groups](../examples/modules/groups.jhp) | Apply one parameterized module to integers and bits |
 | [packages](../examples/packages/jihoop.jihoop) | An application using a local library and `@std` |
 | [tree.jhp](../examples/tree.jhp) | Recursive sum types with explicit stack storage |
 | [choice.jhp](../examples/choice.jhp) | One function evaluated at two stages |

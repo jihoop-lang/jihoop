@@ -8,6 +8,9 @@ include "files.jhp"
 include "resources.jhp"
 include "lex.jhp"
 include "modules.jhp"
+include "namespaces.jhp"
+include "incremental.jhp"
+include "watch.jhp"
 include "docs.jhp"
 include "pkg/manifest.jhp"
 include "pkg/resolve.jhp"
@@ -39,6 +42,7 @@ include "cubical/pattern.jhp"
 include "cubical/primitive.jhp"
 include "cubical/apply.jhp"
 include "cubical/definition.jhp"
+include "cubical/modules.jhp"
 include "cubical/lower.jhp"
 include "generic.jhp"
 include "decl.jhp"
@@ -101,7 +105,7 @@ fn target_id(name: *u8) -> i64 {
 fn usage(fd: i64) {
     put(fd, "usage: jihoop build [--target ARCH] [SOURCE.jhp] [-o PROGRAM]\n")
     put(fd, "       jihoop run [SOURCE.jhp] [-- ARG ...]\n")
-    put(fd, "       jihoop check [--lib] [--target ARCH] [SOURCE.jhp]\n")
+    put(fd, "       jihoop check [--lib] [--incremental | --watch] [--target ARCH] [SOURCE.jhp]\n")
     put(fd, "       jihoop emit-core [--target ARCH] [SOURCE.jhp]\n")
     package_usage(fd)
     put(fd, "       jihoop doc [NAME]\n")
@@ -110,6 +114,7 @@ fn usage(fd: i64) {
     put(fd, "Omit SOURCE.jhp to use the entry in jihoop.jihoop. Building an explicit file requires -o.\n")
     put(fd, "options: --offline, -O0 (default), -O3, -O3 -march=native|x86-64-v3|x86-64-v4 (x86_64)\n")
     put(fd, "cubical: --cubical-stats, --cubical-budget N (per declaration), --cubical-total N (whole unit)\n")
+    put(fd, "check: --incremental rechecks on each input line, --watch on source edits (Linux)\n")
     put(fd, "targets: x86_64, aarch64, wasm32\n")
 }
 
@@ -196,6 +201,9 @@ struct Options {
     optimize: bool
     offline: bool
     library: bool
+    incremental: bool
+    watch: bool
+    prior: *Compiler
     project: *Project
     march: i64
     target: i64
@@ -230,6 +238,10 @@ fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
             opt.offline = true
         } else if equal(arg, "--lib") && equal(cmd, "check") && !opt.library {
             opt.library = true
+        } else if (equal(arg, "--incremental") || equal(arg, "--watch")) &&
+            equal(cmd, "check") && !opt.incremental {
+            opt.incremental = true
+            opt.watch = equal(arg, "--watch")
         } else if equal(arg, "--cubical-stats") && !opt.cubical.stats {
             opt.cubical.stats = true
         } else if equal(arg, "--cubical-budget") && opt.cubical.budget == 0 && i < argc {
@@ -270,15 +282,8 @@ fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
     if opt.march == -1 && (!opt.optimize || HOST_TARGET != X86_64 || opt.target != X86_64) {
         fatal("-march=native requires -O3 and a native x86_64 Linux build")
     }
-    opt.project = project_for(a, argv + argc + 1, opt.path, opt.offline)
-    if opt.path == null {
-        let p = opt.project.root
-        if p == null {
-            put(2, "jihoop: no jihoop.jihoop found. Specify a source file or run 'jihoop init'.\n")
-            return Command.Invalid
-        }
-        opt.path = file_at(a, p.dir, p.entry)
-    }
+    if opt.incremental { return Command.Check }
+    if !prepare_input(a, opt, argv + argc + 1, null) { return Command.Invalid }
     if equal(cmd, "build") { return Command.Build }
     if equal(cmd, "check") { return Command.Check }
     if equal(cmd, "emit-core") { return Command.Dump }
@@ -289,14 +294,32 @@ fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
     return Command.Invalid
 }
 
+fn prepare_input(a: *Arena, opt: *Options, env: **u8, watch: *Watcher) -> bool {
+    opt.project = project_for(a, env, opt.path, opt.offline, watch)
+    if opt.path != null { return true }
+    let p = opt.project.root
+    if p == null {
+        put(2, "jihoop: no jihoop.jihoop found. Specify a source file or run 'jihoop init'.\n")
+        return false
+    }
+    opt.path = file_at(a, p.dir, p.entry)
+    return true
+}
+
 fn compile(a: *Arena, opt: *Options, check_only: bool) -> *Compiler {
     let pr = opt.project
     if pr.root != null {
         resolve_project(pr)
         save_project(pr, null, format_lock(pr))
     }
-    let c = compiler(a, input(a, opt.path, opt.target, pr))
+    let src = input(a, opt.path, opt.target, pr, opt.prior)
+    if opt.prior != null && same_program(src, opt.prior.src) {
+        if opt.cubical.stats { work_summary(null) }
+        return opt.prior
+    }
+    let c = compiler(a, src)
     c.cubical = &opt.cubical
+    if opt.incremental { prepare_cache(c, opt.prior) }
     declare(c, check_only, opt.library)
     lower(c)
     if opt.cubical.stats { work_summary(c.kernel) }
@@ -322,11 +345,14 @@ fn main(argc: i64, argv: **u8) -> i64 {
     var status = 0
     match options(a, opt, argc, argv) {
         Help => usage(1)
-        Version => println("jihoop 0.8.0")
+        Version => println("jihoop 0.9.0")
         Doc => { status = documentation(a, argc, argv) }
         Search => { status = search_docs(a, argc, argv) }
         Packages => { status = manage_packages(a, argc, argv) }
-        Check => { compile(a, opt, true); }
+        Check => {
+            if opt.incremental { status = check_session(opt, argv + argc + 1) }
+            else { compile(a, opt, true); }
+        }
         Dump => dump_core(compile(a, opt, false))
         Run => execute(a, generate(compile(a, opt, false)), argc, argv, opt)
         Build => {

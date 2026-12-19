@@ -24,7 +24,7 @@ jihoop search 요네다
 
 - [첫 프로그램과 증명](start.md)에서 신호등이 어느 색에서 출발하든 규칙을 지키는지 검사합니다.
 - [언어 가이드](language.md)에서 문법, 값, 포인터, 패턴, 컴파일 타임 실행과 특수화를 익힙니다.
-- [모듈과 공개 범위](modules.md)에서 가져오기, 별칭, 공개할 이름과 내부 구현 파일을 다룹니다.
+- [모듈과 공개 범위](modules.md)에서 묶음 가져오기, 이름 공간, 지역 `open`, 매개변수화된 모듈과 비공개 구현 파일을 다룹니다.
 - [프로젝트와 패키지](packages.md)에서 `jihoop.jihoop`, 로컬 및 Git 의존성,
   `@std`, 잠금 파일과 오프라인 빌드를 다룹니다.
 
@@ -81,6 +81,7 @@ jihoop search 요네다
 | --- | --- |
 | [hello.jhp](../../examples/hello.jhp) | 명령줄 인자와 바이트 문자열 |
 | [modules](../../examples/modules/main.jhp) | 단위가 다른 두 모듈의 `bytes` 함수 함께 쓰기 |
+| [groups](../../examples/modules/groups.jhp) | 정수와 비트에 같은 매개변수화된 모듈 적용하기 |
 | [packages](../../examples/packages/jihoop.jihoop) | 로컬 라이브러리와 `@std`를 사용하는 앱 |
 | [tree.jhp](../../examples/tree.jhp) | 스택에 직접 저장하는 재귀 합 타입 |
 | [choice.jhp](../../examples/choice.jhp) | 컴파일 타임과 런타임에 같은 함수 실행 |

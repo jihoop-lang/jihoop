@@ -1,0 +1,251 @@
+// A live check session owns the whole verified graph. No judgments or
+// pointers come from disk. Reload resolution first, including target
+// selection and package aliases. Compare bytes, never mtimes or hashes.
+fn same_input_file(a: *Source, b: *Source) -> bool {
+    if !equal(a.path, b.path) || a.len != b.len { return false }
+    var i = 0
+    while i < a.len && a.data[i] == b.data[i] { i += 1 }
+    return i == a.len
+}
+
+fn cached_origin(m: *Module) -> *Module {
+    if m.reused != null { return m.reused }
+    return m
+}
+
+fn previous_module(src: *Input, s: *Source) -> *Module {
+    var m = src.previous
+    while m != null {
+        if m.cacheable && same_input_file(s, m.source) { return cached_origin(m) }
+        m = m.next
+    }
+    return null
+}
+
+// Re-resolve every edge from the same source under today's package
+// mappings. A hit skips lexing as well as elaboration. A miss goes
+// through the ordinary scanner with fresh, unresolved tokens.
+fn same_imports(src: *Input, owner: *Package, old: *Module, depth: i64) -> bool {
+    var imp = old.imports
+    while imp != null {
+        var child = owner
+        let file = source_path(src, &child, old.source.path, imp.site)
+        let target = load(src, child, select_source(src, file), imp.site, null, depth + 1)
+        if target.reused != cached_origin(imp.target) { return false }
+        imp = imp.next
+    }
+    return true
+}
+
+// Includes can introduce further imports relative to the fragment's
+// directory. Scan them first and compare the entire ordered closure.
+fn same_fragment_module(m: *Module, old: *Module) -> bool {
+    var part = m.parts
+    var prior = old.parts
+    while part != null && prior != null {
+        if !same_input_file(part, prior) { return false }
+        part = part.next_part
+        prior = prior.next_part
+    }
+    if part != null || prior != null { return false }
+    var a = m.imports
+    var b = old.imports
+    while a != null && b != null {
+        if a.target.reused != cached_origin(b.target) { return false }
+        a = a.next
+        b = b.next
+    }
+    return a == null && b == null
+}
+
+// Reuse the completed check, including startup and runtime lowering, only
+// when the entry itself and every resolved dependency still agree. The
+// command's target, budgets and other options are fixed for the session.
+fn same_program(src: *Input, old: *Input) -> bool {
+    if src.target != old.target { return false }
+    if src.root.reused != null { return src.root.reused == cached_origin(old.root) }
+    return same_input_file(src.root.source, old.root.source) && same_fragment_module(src.root, old.root)
+}
+
+fn prepare_cache(c: *Compiler, old: *Compiler) {
+    c.incremental = true
+    c.previous = old
+    if old == null || old.target != c.target { return }
+    // Children precede parents. One changed edge therefore invalidates
+    // all its importers without disturbing independent siblings.
+    var m = c.src.modules
+    while m != null {
+        if m.reused != null { c.reused += 1 }
+        m = m.next
+    }
+    if c.reused != 0 {
+        c.builtins = old.builtins
+        c.unit = old.unit
+        c.int_ty = old.int_ty
+        c.byte_ty = old.byte_ty
+        c.bool_ty = old.bool_ty
+        c.null_ty = old.null_ty
+        c.never = old.never
+    }
+}
+
+// Startup inserts a synthetic binding into the entry module. Keep it
+// and its callers out of the shared graph.
+fn classify_module(m: *Module, items: *Item) {
+    if binding(m, "main") != null || binding(m, "_start") != null { return }
+    var dep = m.imports
+    while dep != null {
+        if !dep.target.cacheable { return }
+        dep = dep.next
+    }
+    m.first_item = items
+    m.last_item = items
+    if items != null {
+        while m.last_item.next != null { m.last_item = m.last_item.next }
+    }
+    m.cacheable = true
+}
+
+// Types are interned by declaration and argument identities. Share the
+// signature, but never a specialization, callback or lowered function
+// from the previous client. A new client may use entirely different types.
+fn reuse_signature(c: *Compiler, old: *Function) -> *Function {
+    let f = alloc(c.mem, size_of(Function)) as *Function
+    f.name = old.name
+    f.args = old.args
+    f.result = old.result
+    f.start = old.start
+    f.finish = old.finish
+    f.params = old.params
+    f.callback = old.callback
+    f.label = alloc(c.mem, size_of(Label)) as *Label
+    if !is_template(f) { register_func(c, f) }
+    return f
+}
+
+fn reuse_module(c: *Compiler, m: *Module) {
+    let prior = m.reused
+    m.cacheable = true
+    m.names = prior.names
+    m.exports = prior.exports
+    // Detach the old consumer list before joining the new source order.
+    c.items = prior.first_item
+    if prior.last_item != null { prior.last_item.next = null }
+    var g = prior.symbols
+    while g != null {
+        // A finite def may have been lowered by the previous client. Its
+        // machine function and diagnostic spelling belong to that client.
+        if g.logic != null { g.func = null }
+        g.ambiguous = false
+        record_spelling(c, g)
+        g = g.next_symbol
+    }
+    var item = c.items
+    while item != null {
+        if item.symbol != null && item.symbol.func != null {
+            item.symbol.func = reuse_signature(c, item.symbol.func)
+        }
+        item = item.next
+    }
+}
+
+fn checking_scope(c: *Compiler, site: *Token) -> *Logic {
+    let q = alloc(c.mem, size_of(Logic)) as *Logic
+    q.compiler = c
+    let k = new_kernel(c.mem, site, c.cubical)
+    if c.reused != 0 && c.previous.kernel != null {
+        let old = c.previous.kernel
+        // Preserve canonical endpoints and allocate fresh IDs above all
+        // retained nodes. Budgets and conversion tables start fresh.
+        k.low = old.low
+        k.high = old.high
+        k.small = old.small
+        k.serial = old.serial
+        k.node_offset = old.node_offset + old.counts.nodes
+    }
+    q.k = k
+    c.kernel = k
+    return q
+}
+
+struct Watcher {
+    fd: i64
+    paths: *WatchPath
+    used: i64
+}
+
+struct WatchPath {
+    directory: i64
+    name: *u8
+    next: *WatchPath
+}
+
+fn next_check(w: *Watcher) -> bool {
+    if w != null { wait_edits(w); return true }
+    var ch = 0
+    while true {
+        let n = os_read(0, (&ch) as *u8, 1)
+        if n == -4 { continue }
+        if n < 0 { fatal("cannot read incremental check request") }
+        if n == 0 { return false }
+        if ch == 10 { return true }
+    }
+    return false
+}
+
+fn session_bytes(a: *Arena) -> i64 {
+    var block = a.head
+    var total = 0
+    while block != null {
+        total += block.size
+        block = block.previous
+    }
+    return total
+}
+
+// A recheck with no edits can release its input buffers immediately.
+// Changed generations can share terms, so reclaim those arenas together.
+fn release_checks(last: *Compiler) {
+    var c = last
+    while c != null {
+        let prior = c.previous
+        release(c.mem)
+        c = prior
+    }
+}
+
+fn check_loop(options: *Options, env: **u8, watch: *Watcher) -> i64 {
+    var prior: *Compiler = null
+    var extra = 0
+    while true {
+        let a = arena()
+        if watch != null { watch.paths = null; watch.used = size_of(Watcher) }
+        var opt = *options
+        opt.prior = prior
+        if !prepare_input(a, &opt, env, watch) { exit(1) }
+        let c = compile(a, &opt, true)
+        var total = 0
+        var m = c.src.modules
+        while m != null { total += 1; m = m.next }
+        put(2, "jihoop: check passed (")
+        put_int(2, total)
+        if total == 1 { put(2, " module, ") } else { put(2, " modules, ") }
+        if c == prior { put_int(2, total) } else { put_int(2, c.reused) }
+        put(2, " reused)\n")
+        let again = next_check(watch)
+        if c == prior {
+            release(a)
+        } else {
+            if prior != null { extra += session_bytes(a) }
+            prior = c
+        }
+        if !again { break }
+        if extra >= 0x8000000 {
+            release_checks(prior)
+            prior = null
+            extra = 0
+        }
+    }
+    release_checks(prior)
+    return 0
+}

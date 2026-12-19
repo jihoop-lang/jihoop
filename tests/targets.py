@@ -11,6 +11,7 @@ import tempfile
 
 import assembly
 import docs
+import incremental
 import native_os
 import optimizer
 import packages
@@ -133,6 +134,14 @@ def matrix(tmp, opts):
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
         if host == "wasm32":
             invoke(tool("NODE", "node"), "--no-warnings", "tests/module_identity.mjs", command[-1])
+            invoke(*command, "check", "--watch", "tests/modules.jhp", status=1, error="--watch requires Linux")
+        else:
+            with tempfile.TemporaryDirectory(dir=tmp) as live:
+                incremental.notifications(Path(live), command)
+        hot = invoke(*command, "check", "--incremental", "--offline", "--cubical-stats", "tests/parameterized.jhp",
+                     stdin=b"\n", env={"PATH": "", "JIHOOP_LIB": "lib"}, error="check passed")
+        assert hot.stderr.count(b"check passed") == 2 and hot.stderr.count(b", 0 reused") == 1
+        assert b"cubical total work=0 nodes=0 " in hot.stderr
         invoke(*command, "check", "--lib", "--offline", "examples/packages/arithmetic/double.jhp")
         invoke(*command, "check", "--lib", "--offline", "lib/std/prelude.jhp")
         invoke(*command, "check", "--lib", "--offline", "lib/libjihoop/crt.jhp")
@@ -144,7 +153,7 @@ def matrix(tmp, opts):
             assert verify(target, dest) == expected, (host, target)
         # Exercise specialization and compile-time record access on each
         # host as well as running the cross-compiled results on each target.
-        for source in ("modules", "multi", "record_eval", "pipe_types", "constructor_hints"):
+        for source in ("modules", "parameterized", "multi", "record_eval", "pipe_types", "constructor_hints"):
             dest = tmp / source
             invoke(*command, "build", *opts, f"tests/{source}.jhp", "-o", dest,
                    env={"PATH": "", "JIHOOP_LIB": "lib"})

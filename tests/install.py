@@ -137,6 +137,10 @@ esac
     assert cli("run", "--offline", "cardinal.jhp", "--", "010", "100", "110").endswith(
         b"diagonal  000\nmissing   111\n")
     cli("check", "--offline", binary.parents[1] / "lib/libmath/cardinal.jhp")
+    (home / "groups.jhp").write_bytes(Path("examples/modules/groups.jhp").read_bytes())
+    assert cli("run", "--offline", "groups.jhp") == b"1 + 1 = 0\n1 + 1 + 1 = 1\n"
+    (home / "root.jhp").write_text('import std\nfn main() { open std.io; println("ok") }')
+    assert cli("run", "--offline", "root.jhp") == b"ok\n"
     (home / "scheme.jhp").write_bytes(Path("examples/scheme.jhp").read_bytes())
     assert cli("run", "--offline", "scheme.jhp").endswith(b"(1,1)   {L, R}  (1,1)\n")
     cli("check", "--offline", binary.parents[1] / "lib/libmath/geometry.jhp")

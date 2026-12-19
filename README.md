@@ -1,4 +1,4 @@
-# jihoop 0.8.0
+# jihoop 0.9.0
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
@@ -23,12 +23,16 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `./dev`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-Version 0.8.0 introduces [modules](docs/modules.md). Each file can
-publish its own interface with `pub`. Import a module under an alias,
-select names or re-export them. The [libraries](lib/README.md) have
-separate roots for portable code (`@std`), mathematics (`@libmath`)
-and the runtime (`@libjihoop`). See the [migration notes](docs/releases.md)
-before building a 0.7 project.
+Version 0.9.0 adds [parameterized modules](docs/modules.md#parameterized-modules).
+The [group example](examples/modules/groups.jhp) proves a law once and
+uses it for both integers and bits. Run `jihoop check --watch examples/modules/groups.jhp`
+on Linux to [check your edits](docs/compiler.md#check-sessions) as you save.
+
+Use `import std.io` for `io.println`, or `import std` for `std.io.println`.
+Inside a block, `open std.io` brings `println` into scope.
+The [libraries](lib/README.md) also include Linux threads, atomic
+operations and raw terminal I/O. See the [release notes](docs/releases.md)
+for examples and upgrade instructions.
 
 ## Get the compiler
 
@@ -96,11 +100,12 @@ when including files from older dependencies.
 out/jihoop run examples/option.jhp
 out/jihoop run examples/option.jhp -- one two
 out/jihoop run examples/modules/main.jhp
+out/jihoop run examples/modules/groups.jhp
 out/jihoop build examples/tree.jhp -o out/tree
 out/tree
 ```
 
-The two runs print `answer = 42` and `answer = 44`. The tree evaluator
+The two Option runs print `answer = 42` and `answer = 44`. The tree evaluator
 prints `42`. The compiler can also cross-compile from
 x86-64 Linux to AArch64 Linux. Run
 `out/jihoop build --target aarch64 examples/tree.jhp -o out/tree.arm64`
@@ -114,6 +119,11 @@ node scripts/wasi.cjs out/tree.wasm
 
 See [targets and cross-compilation](docs/targets.md) to run the compiler
 itself under WASI.
+
+Run `out/jihoop check --watch examples/modules/groups.jhp` on Linux to
+recheck edits and reuse verified dependencies. An editor can also start
+[an incremental session](docs/compiler.md#check-sessions) and request a
+check by sending a newline.
 
 Here is [examples/option.jhp](examples/option.jhp). The pipes pass the
 previous result as the first ordinary argument.

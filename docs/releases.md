@@ -1,5 +1,34 @@
 # Release notes
 
+## 0.9.0
+
+- [Parameterized modules](modules.md#parameterized-modules) share definitions
+  and proofs across structures. The [group example](../examples/modules/groups.jhp)
+  proves a law once for an arbitrary group and uses it for integers and bits.
+  A parameterized module accepts `def`, `theorem` and `opaque` members.
+  Ordinary modules can also contain runtime functions and nested modules.
+- [Imports](modules.md) now support dotted paths, grouped imports and public
+  namespace aliases. Use `import std` to call `std.io.println`, or bring
+  just `println` into a block with `open std.io { println }`.
+- [Check sessions](compiler.md#check-sessions) keep checked modules in memory.
+  On Linux, `jihoop check --watch main.jhp` rechecks edits as you save and
+  keeps watching after an error. With `--incremental`, send a newline on
+  standard input to request another check. On WASI the first error ends
+  the session.
+- [Linux threads and terminals](targets.md#threads-and-terminals-on-linux)
+  provide typed workers with guarded stacks, acquire and release operations
+  and raw terminal I/O. Import `std.thread`, `std.atomic` or `std.terminal`
+  explicitly. The `std` entry point stays portable.
+
+### Upgrading from 0.8
+
+Existing file imports still work. For example, `import "@std/io.jhp" as io`
+and `import std.io` bind the same module. To support `import mylib` in
+clients, add a `mod.jhp` at the root of the `mylib` package and use
+`pub import` to expose its interface. Update the compiler and
+[installed libraries](packages.md#installed-libraries) together to get
+the new entry points for `std`, `libmath` and `libjihoop`.
+
 ## 0.8.0
 
 - [Modules](modules.md) give each file its own names. Declarations and

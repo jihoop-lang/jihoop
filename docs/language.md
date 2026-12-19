@@ -20,7 +20,7 @@ fn main() {
 ```
 
 The first line brings two public functions into this module.
-With `import "@std/io.jhp" as io` you would call `io.print_int` and
+With `import std.io` or `import "@std/io.jhp" as io` you would call `io.print_int` and
 `io.println` instead. Every module has its own scope. Use `pub` to
 expose a declaration and `pub import` to forward an imported name.
 See [modules and visibility](modules.md) for examples.

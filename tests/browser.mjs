@@ -66,6 +66,17 @@ try {
   assert.equal(await first.locator('.folio-output').innerText(), 'Stopped.')
   console.log('Lazy loading, edit, run, reset, copy, check, diagnostics and stop passed')
 
+  await visit('docs/modules/')
+  const groups = find('[data-mode=run]').last()
+  const keywords = await groups.locator('.kw').allTextContents()
+  for (const word of ['pub', 'module', 'import', 'open']) assert(keywords.includes(word), word)
+  assert.equal(await activate(groups), '1 + 1 = 0\n1 + 1 + 1 = 1')
+  const pointed = proof.locator('textarea')
+  assert.match(await activate(proof), /Type check passed/)
+  await pointed.fill((await pointed.inputValue()).replace('Pointed[Bool](true)', 'Pointed(false)'))
+  assert.match(await activate(proof, 'error'), /refl endpoints differ/)
+  console.log('Module highlighting, group instances and opaque member identity passed')
+
   await visit('docs/cardinal/')
   assert.equal(await activate(first), '10')
   assert.match(await activate(find('[data-mode=check]').last()), /Type check passed/)

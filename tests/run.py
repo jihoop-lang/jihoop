@@ -20,6 +20,7 @@ import eightgroup
 import families
 import geometry
 import hit
+import incremental
 import inductive
 import kernel
 import monad
@@ -44,7 +45,9 @@ CASES = [
     ("examples/choice.jhp", ["x", "y", "z"], 44, ""),
     ("examples/tree.jhp", [], 0, "42\n"),
     ("examples/modules/main.jhp", [], 0, "2 kB = 2000 bytes\n2 KiB = 2048 bytes\n"),
+    ("examples/modules/groups.jhp", [], 0, "1 + 1 = 0\n1 + 1 + 1 = 1\n"),
     ("tests/modules.jhp", [], 42, ""),
+    ("tests/parameterized.jhp", [], 42, ""),
     ("examples/fibonacci.jhp", [], 0, "55 233\n"),
     ("examples/option.jhp", [], 0, "answer = 42\n"),
     ("examples/option.jhp", ["x"], 0, "answer = 43\n"),
@@ -401,11 +404,18 @@ def documentation(tmp):
         source.write_text(code)
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for language in ("", "ko/"):
-        program, proof = snippets(f"docs/{language}modules.md")
+        page = f"docs/{language}modules.md"
+        program, groups = snippets(page, " run")
         source.write_text(program)
         invoke(COMPILER, "run", source, output="42\n")
-        source.write_text(proof)
-        invoke(COMPILER, "check", source)
+        assert groups == Path("examples/modules/groups.jhp").read_text()
+        source.write_text(groups)
+        invoke(COMPILER, "run", source, output="1 + 1 = 0\n1 + 1 + 1 = 1\n")
+        proofs = snippets(page, " check")
+        assert len(proofs) == 2
+        for proof in proofs:
+            source.write_text(proof)
+            invoke(COMPILER, "check", source)
     first, proof, final = snippets("docs/start.md")
     source.write_text(first)
     invoke(COMPILER, "run", source, output="green\n")
@@ -563,6 +573,7 @@ if __name__ == "__main__":
         docs.run(root, COMPILER, invoke)
         packages.run(root, COMPILER, invoke)
         modules.run(root, COMPILER, invoke)
+        incremental.run(root, COMPILER, invoke)
         documentation(root)
         library_imports(root)
         source = root / "arithmetic.jhp"

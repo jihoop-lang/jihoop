@@ -1,6 +1,7 @@
 // Declare all names before reading signatures, then lay out every record and
 // sum. A pointer breaks a size dependency, so mutually recursive trees work.
 fn top_level(t: *Token) -> bool {
+    if begins_module(t) { return true }
     // Contextual keywords can still appear in ordinary expressions, e.g.
     // as the final identifier of a constant just before a new declaration.
     if (logical_item(t) || spelled(t, "hit")) && t.next.kind == TK_NAME {
@@ -13,7 +14,17 @@ fn top_level(t: *Token) -> bool {
 }
 
 fn collect(c: *Compiler) {
-    var last: *Item = null
+    collect_items(c, c.tok.src.scope, 0, &c.items);
+    // Every member name, including a later template, is now known.
+    var item = c.items
+    while item != null {
+        if item.space != null && item.space.instance != null { prepare_instance(c, item) }
+        item = item.next
+    }
+}
+
+fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
+    var link = tail
     var group: *HitGroup = null
     var public_group = false
     while c.tok.kind != TK_EOF {
@@ -23,8 +34,16 @@ fn collect(c: *Compiler) {
             public_group = false
             continue
         }
+        if depth > 0 && spelled(c.tok, "}") { break }
         if group != null && !spelled(c.tok, "hit") { error(c.tok, "a mutual block contains hit declarations") }
         let public = public_group || eat(c, "pub")
+        if spelled(c.tok, "import") || spelled(c.tok, "include") {
+            error(c.tok, "import and include belong at file scope")
+        }
+        if begins_open(c) { error(c.tok, "open belongs inside a function, pure expression or tactic block") }
+        if m.family != null && !logical_item(c.tok) {
+            error(c.tok, "a parameterized module contains def, theorem or opaque declarations")
+        }
         if eat(c, "mutual") {
             expect(c, "{")
             if !spelled(c.tok, "hit") { error(c.tok, "expected a hit declaration in mutual block") }
@@ -32,11 +51,17 @@ fn collect(c: *Compiler) {
             public_group = public
             continue
         }
-        if !top_level(c.tok) || spelled(c.tok, "pub") { error(c.tok, "expected fn, struct, type, const, def, theorem, opaque, hit or mutual") }
+        if !top_level(c.tok) || spelled(c.tok, "pub") { error(c.tok, "expected fn, struct, type, const, def, theorem, opaque, hit, mutual or module") }
         let item = alloc(c.mem, size_of(Item)) as *Item
+        *link = item
+        link = &item.next
         item.mutual = group
         item.keyword = take(c)
         let name = identifier(c)
+        if spelled(item.keyword, "module") {
+            link = collect_module(c, item, name, public, depth, link)
+            continue
+        }
         let g = symbol(c, name.text, name, public)
         item.symbol = g
         g.definition = item
@@ -57,7 +82,7 @@ fn collect(c: *Compiler) {
         while c.tok.kind != TK_EOF {
             if braces == 0 && parens == 0 {
                 if top_level(c.tok) || spelled(c.tok, ";") { break }
-                if group != null && spelled(c.tok, "}") { break }
+                if (group != null || depth > 0) && spelled(c.tok, "}") { break }
                 // A function can still have a return type named mutual.
                 if spelled(c.tok, "mutual") && spelled(c.tok.next, "{") &&
                     (spelled(c.prev, "}") || spelled(item.keyword, "type") || spelled(item.keyword, "const")) {
@@ -93,10 +118,9 @@ fn collect(c: *Compiler) {
         if braces != 0 { report(name, "unclosed brace in ", name.text) }
         if open != null { error(open, "unclosed delimiter") }
         item.end = c.tok
-        if last == null { c.items = item } else { last.next = item }
-        last = item
     }
     if group != null { error(c.tok, "unclosed mutual block") }
+    return link
 }
 
 fn separator(c: *Compiler, close: *u8) {
@@ -184,6 +208,11 @@ fn signatures(c: *Compiler) {
         let g = item.symbol
         c.tok = item.signature
         c.bindings = null
+        if item.space != null {
+            module_signature(c, item)
+            item = item.next
+            continue
+        }
         if g.ty != null { c.bindings = g.ty.params }
         if logical_item(item.keyword) {
             logical_signature(c, item)
@@ -220,6 +249,7 @@ fn signatures(c: *Compiler) {
         item = item.next
     }
     c.bindings = null
+    resolve_selections(c)
 }
 
 fn align_up(n: i64, a: i64) -> i64 { return (n + a - 1) & -a }
@@ -276,12 +306,17 @@ fn declare(c: *Compiler, check_only: bool, library: bool) {
     var link = &items
     var m = c.src.modules
     while m != null {
-        m.names = name_table(c.mem)
-        bind_imports(c, m)
-        c.tok = m.head
-        c.items = null
-        collect(c)
-        signatures(c)
+        if m.reused != null {
+            reuse_module(c, m)
+        } else {
+            m.names = name_table(c.mem)
+            bind_imports(c, m)
+            c.tok = m.head
+            c.items = null
+            collect(c)
+            signatures(c)
+            if c.incremental { classify_module(m, c.items) }
+        }
         *link = c.items
         while *link != null { link = &(*link).next }
         m = m.next
@@ -289,6 +324,7 @@ fn declare(c: *Compiler, check_only: bool, library: bool) {
     c.items = items
     var item = c.items
     while item != null {
+        if item.space != null { item = item.next; continue }
         let g = item.symbol
         if g.ty != null && g.init == null && g.ty.params == null { layout(c, g.ty, g.token, 0) }
         if g.func != null && !is_template(g.func) {

@@ -31,6 +31,10 @@ class Page(HTMLParser):
             module_path = "@" + self.source.removeprefix("lib/")
             assert f"<title>{module_path} · jihoop</title>" in html, self.url
             assert f'import "{module_path}" *\n' in unescape(html), self.url
+            if module_path.endswith("/mod.jhp"):
+                aliases = re.findall(r'^pub import "[^"]+" as (\w+)$', Path(self.source).read_text(), re.M)
+                for alias in aliases:
+                    assert f"<code>as {alias}</code>" in html, (self.url, alias)
         assert "{{" not in re.sub(r"<(code|pre)>.*?</\1>", "", html, flags=re.S), path
         assert "katex.min.js" not in html and "katex-error" not in html, path
         self.formulas = [unescape(s) for s in re.findall(

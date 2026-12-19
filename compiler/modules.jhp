@@ -2,12 +2,23 @@
 // streams. Imports are checked in dependency order, at most once per file.
 struct Module {
     source: *Source
+    outer: *Module
+    name: *Token
+    block: *Token
+    family: *ModuleFamily
+    instance: *ModuleInstance
     head: *Token
     tail: *Token
     imports: *Import
     last_import: *Import
     names: **Binding
     exports: *Binding
+    parts: *Source
+    symbols: *Global
+    reused: *Module
+    cacheable: bool
+    first_item: *Item
+    last_item: *Item
     next: *Module
 }
 
@@ -62,6 +73,7 @@ fn select_source(src: *Input, path: *u8) -> *u8 {
     if !equal(ext, ".jhp") && !equal(ext, ".jp") { return path }
     let prefix = substring(src.mem, path, dot + 1)
     let variant = join(src.mem, prefix, join(src.mem, arch_name(src.target), ext))
+    if src.project.watch != null { watch_file(src.project.watch, src.mem, variant) }
     let fd = os_open(variant)
     if fd == -2 { return path }
     if fd < 0 { fatal("cannot inspect target source") }
@@ -74,15 +86,15 @@ fn import_name(t: *Token) -> *Token {
     return t
 }
 
-fn read_import(a: *Arena, s: *Source, name: *Token, public: bool) -> *Import {
-    let imp = alloc(a, size_of(Import)) as *Import
-    imp.site = name
-    imp.public = public
-    let form = lex(a, s)
+// Return the last token consumed, for newline separation in a group.
+fn read_import(a: *Arena, s: *Source, imp: *Import, default_name: *Token) -> *Token {
+    let form = peek_token(a, s)
     if spelled(form, "as") {
-        if public { error(form, "re-export names with pub import and a list or *") }
+        lex(a, s);
         imp.alias = import_name(lex(a, s))
+        return imp.alias
     } else if spelled(form, "{") {
+        lex(a, s);
         var link = &imp.picks
         var t = lex(a, s)
         while !spelled(t, "}") {
@@ -101,13 +113,95 @@ fn read_import(a: *Arena, s: *Source, name: *Token, public: bool) -> *Import {
             t = lex(a, s)
         }
         if imp.picks == null { error(t, "empty import list") }
-    } else if !spelled(form, "*") {
-        error(form, "expected as NAME, { names } or * after import path")
+        return t
+    } else if spelled(form, "*") {
+        return lex(a, s)
+    } else if default_name != null {
+        imp.alias = default_name
+        return imp.alias
     }
+    error(form, "expected as NAME, { names } or * after import path")
+    return null
+}
+
+// Dotted imports expand to exactly one package path each. Keep the source
+// position of the user's spelling, including inside a grouped import.
+fn import_path(a: *Arena, site: *Token, path: *u8) -> *Token {
+    let t = alloc(a, size_of(Token)) as *Token
+    *t = *site
+    t.kind = TK_STR
+    t.text = path
+    t.size = length(path)
+    t.number = 0
+    return t
+}
+
+fn load_import(src: *Input, owner: *Package, s: *Source, depth: i64, public: bool,
+               name: *Token, default_name: *Token) -> *Token {
+    var child = owner
+    let file = source_path(src, &child, s.path, name)
+    let imp = alloc(src.mem, size_of(Import)) as *Import
+    imp.site = name
+    imp.public = public
+    let end = read_import(src.mem, s, imp, default_name)
     let m = s.scope
     if m.last_import == null { m.imports = imp } else { m.last_import.next = imp }
     m.last_import = imp
-    return imp
+    imp.target = load(src, child, select_source(src, file), name, null, depth + 1)
+    return end
+}
+
+fn dotted_import(src: *Input, owner: *Package, s: *Source, depth: i64, public: bool,
+                 root: *Token, grouped: bool) -> *Token {
+    let a = src.mem
+    let path = buffer(a)
+    push(path, '@' as i64)
+    append_text(path, root.text)
+    var last = root
+    if grouped || spelled(peek_token(a, s), ".") {
+        while true {
+            if !grouped || last != root { lex(a, s); }
+            last = import_name(lex(a, s))
+            push(path, '/' as i64)
+            append_text(path, last.text)
+            if !spelled(peek_token(a, s), ".") { break }
+        }
+    } else {
+        append_text(path, "/mod")
+    }
+    append_text(path, ".jhp")
+    push(path, 0)
+    return load_import(src, owner, s, depth, public, import_path(a, last, path.data), last)
+}
+
+fn import_source(src: *Input, owner: *Package, s: *Source, depth: i64, public: bool) {
+    let a = src.mem
+    var name = lex(a, s)
+    if name.kind != TK_NAME {
+        if name.kind == TK_STR && name.text[0] == '@' && name.size == length(name.text) &&
+            (valid_alias(name.text + 1) || equal(name.text, "@std")) {
+            name = import_path(a, name, join(a, name.text, "/mod.jhp"))
+        }
+        load_import(src, owner, s, depth, public, name, null);
+        return
+    }
+    import_name(name);
+    if !spelled(peek_token(a, s), "{") {
+        dotted_import(src, owner, s, depth, public, name, false);
+        return
+    }
+    lex(a, s);
+    if spelled(peek_token(a, s), "}") { error(s.pending, "empty import group") }
+    while true {
+        let end = dotted_import(src, owner, s, depth, public, name, true)
+        let sep = peek_token(a, s)
+        if spelled(sep, ",") { lex(a, s); }
+        else if !spelled(sep, "}") {
+            if sep.kind != TK_NAME || keyword(sep) { error(sep, "expected a module or } in import group") }
+            if same_line(end, sep) { error(sep, "expected comma or newline in import group") }
+        }
+        if spelled(peek_token(a, s), "}") { lex(a, s); break }
+    }
 }
 
 fn append_token(m: *Module, t: *Token) {
@@ -117,6 +211,7 @@ fn append_token(m: *Module, t: *Token) {
 
 fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module, depth: i64) -> *Module {
     if depth > 48 { fatal("too many levels of source inclusion or import") }
+    if src.project.watch != null { watch_file(src.project.watch, src.mem, path) }
     // A dependency may be reached by a package alias and a relative path.
     // Some in-memory WASI hosts report zero for every inode.
     let stat = alloc(src.mem, 144) as *i64
@@ -163,35 +258,56 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
     if m == null {
         m = alloc(src.mem, size_of(Module)) as *Module
         m.source = s
+    } else {
+        s.next_part = m.parts
+        m.parts = s
     }
     s.scope = m
+    var old: *Module = null
+    if fragment == null { old = previous_module(src, s) }
+    if old != null && old.parts == null && same_imports(src, owner, old, depth) {
+        m.reused = old
+        m.head = old.head
+        m.imports = old.imports
+    } else {
+        scan_source(src, owner, s, site, fragment != null, depth)
+        if old != null && old.parts != null && same_fragment_module(m, old) { m.reused = old }
+    }
+    s.active = false
+    if fragment == null {
+        if src.last == null { src.modules = m } else { src.last.next = m }
+        src.last = m
+    }
+    return m
+}
+
+fn scan_source(src: *Input, owner: *Package, s: *Source, site: *Token, fragment: bool, depth: i64) {
+    let m = s.scope
     var braces = 0
     while true {
         var t = lex(src.mem, s)
         if t.kind == TK_EOF {
-            if fragment == null { append_token(m, t) }
+            if !fragment { append_token(m, t) }
             break
         }
         if braces == 0 {
             var modifier: *Token = null
             if spelled(t, "pub") {
-                if fragment != null { error(site, "cannot include a module with public declarations, use import") }
+                if fragment { error(site, "cannot include a module with public declarations, use import") }
                 modifier = t
                 t = lex(src.mem, s)
                 if t.kind == TK_EOF { error(t, "expected a declaration after pub") }
             }
-            if spelled(t, "import") || spelled(t, "include") {
+            if spelled(t, "import") {
+                import_source(src, owner, s, depth, modifier != null)
+                continue
+            }
+            if spelled(t, "include") {
+                if modifier != null { error(t, "use pub import to re-export names") }
                 let name = lex(src.mem, s)
                 var child = owner
-                let file = source_path(src, &child, path, name)
-                let selected = select_source(src, file)
-                if spelled(t, "import") {
-                    let imp = read_import(src.mem, s, name, modifier != null)
-                    imp.target = load(src, child, selected, name, null, depth + 1)
-                } else {
-                    if modifier != null { error(t, "use pub import to re-export names") }
-                    load(src, child, selected, name, m, depth + 1);
-                }
+                let file = source_path(src, &child, s.path, name)
+                load(src, child, select_source(src, file), name, m, depth + 1);
                 continue
             }
             if modifier != null { append_token(m, modifier) }
@@ -202,19 +318,14 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
         }
         append_token(m, t)
     }
-    s.active = false
-    if fragment == null {
-        if src.last == null { src.modules = m } else { src.last.next = m }
-        src.last = m
-    }
-    return m
 }
 
-fn input(a: *Arena, path: *u8, target: i64, project: *Project) -> *Input {
+fn input(a: *Arena, path: *u8, target: i64, project: *Project, prior: *Compiler) -> *Input {
     let src = alloc(a, size_of(Input)) as *Input
     src.mem = a
     src.target = target
     src.project = project
+    if prior != null && prior.target == target { src.previous = prior.src.modules }
     src.root = load(src, project.root, path, null, null, 0)
     return src
 }
@@ -227,6 +338,23 @@ fn binding(m: *Module, name: *u8) -> *Binding {
     while b != null {
         if equal(b.name, name) { return b }
         b = b.next
+    }
+    return null
+}
+
+fn scope_of(t: *Token) -> *Module {
+    if t.scope != null { return t.scope }
+    return t.src.scope
+}
+
+// Lexical lookup can see the enclosing module. Member selection and
+// re-export must use the selected module's own public table exclusively.
+fn visible_name(t: *Token) -> *Binding {
+    var m = scope_of(t)
+    while m != null {
+        let b = binding(m, t.text)
+        if b != null { return b }
+        m = m.outer
     }
     return null
 }
@@ -247,6 +375,13 @@ fn bind_name(c: *Compiler, m: *Module, name: *u8, site: *Token, g: *Global, alia
         }
     }
     var b = binding(m, name)
+    // Multiple opens in one block must agree. A nested block may shadow
+    // its parent. Earlier references retain their own immutable scope.
+    var prior = m.outer
+    while b == null && m.block != null && prior != null && prior.block == m.block {
+        b = binding(prior, name)
+        prior = prior.outer
+    }
     if b != null {
         if b.global != g || b.alias != alias {
             error_prefix(site)
@@ -276,9 +411,10 @@ fn bind_name(c: *Compiler, m: *Module, name: *u8, site: *Token, g: *Global, alia
     }
 }
 
-fn exported_name(m: *Module, t: *Token) -> *Global {
+fn exported_name(m: *Module, t: *Token) -> *Binding {
+    require_instance(m, t)
     let b = binding(m, t.text)
-    if b != null && b.public { return b.global }
+    if b != null && b.public { return b }
     error_prefix(t)
     if b == null { put(2, "module does not export ") }
     else { put(2, "private module name ") }
@@ -290,28 +426,37 @@ fn exported_name(m: *Module, t: *Token) -> *Global {
     return null
 }
 
+// Selective imports and block-local opens obey the same visibility,
+// renaming and duplicate-name rules. A null list selects every export.
+fn bind_exports(c: *Compiler, m: *Module, target: *Module, site: *Token, picks: *Pick, public: bool) {
+    require_instance(target, site)
+    if picks == null {
+        var b = target.exports
+        while b != null {
+            bind_name(c, m, b.name, site, b.global, b.alias, public)
+            b = b.exported
+        }
+        return
+    }
+    var pick = picks
+    while pick != null {
+        let b = exported_name(target, pick.original)
+        let name = pick.local_name
+        if cubical_keyword(name) && b.global != null && !equal(name.text, b.global.name) {
+            report(name, "reserved cubical name ", name.text)
+        }
+        bind_name(c, m, name.text, name, b.global, b.alias, public)
+        pick = pick.next
+    }
+}
+
 fn bind_imports(c: *Compiler, m: *Module) {
     var imp = m.imports
     while imp != null {
         if imp.alias != null {
-            bind_name(c, m, imp.alias.text, imp.alias, null, imp.target, false)
-        } else if imp.picks != null {
-            var pick = imp.picks
-            while pick != null {
-                let g = exported_name(imp.target, pick.original)
-                let name = pick.local_name
-                if cubical_keyword(name) && !equal(name.text, g.name) {
-                    report(name, "reserved cubical name ", name.text)
-                }
-                bind_name(c, m, name.text, name, g, null, imp.public)
-                pick = pick.next
-            }
+            bind_name(c, m, imp.alias.text, imp.alias, null, imp.target, imp.public)
         } else {
-            var b = imp.target.exports
-            while b != null {
-                bind_name(c, m, b.name, imp.site, b.global, null, imp.public)
-                b = b.exported
-            }
+            bind_exports(c, m, imp.target, imp.site, imp.picks, imp.public)
         }
         imp = imp.next
     }
@@ -319,13 +464,13 @@ fn bind_imports(c: *Compiler, m: *Module) {
 
 fn root_symbol(c: *Compiler, name: *u8) -> *Global {
     let b = binding(c.src.root, name)
-    if b == null || b.global == null || b.global.token.src.scope != c.src.root { return null }
+    if b == null || b.global == null || scope_of(b.global.token) != c.src.root { return null }
     return b.global
 }
 
 fn lookup(c: *Compiler, t: *Token) -> *Global {
     if t.resolved != null { return t.resolved }
-    var b = binding(t.src.scope, t.text)
+    var b = visible_name(t)
     if b == null { b = binding(c.builtins, t.text) }
     if b != null { return b.global }
     if c.target != WASM32 && runtime_name(t.text) {
@@ -337,20 +482,29 @@ fn lookup(c: *Compiler, t: *Token) -> *Global {
 // Resolve a module prefix only in a reference position. This leaves field
 // names, type constructors and universe arguments (f.{u}) to their parsers.
 // The final token keeps the file, line and column of the member.
-fn member_name(t: *Token) -> *Token {
+fn member_name(c: *Compiler, t: *Token) -> *Token {
+    if c.scope != null { t.scope = c.scope }
     if t.kind != TK_NAME || !spelled(t.next, ".") || t.next.next.kind != TK_NAME { return t }
-    let b = binding(t.src.scope, t.text)
+    var b = visible_name(t)
     if b == null || b.alias == null { return t }
-    let member = t.next.next
-    member.resolved = exported_name(b.alias, member)
+    var member = t
+    while b.alias != null {
+        if !spelled(member.next, ".") || member.next.next.kind != TK_NAME {
+            report(member, "expected a member of module ", member.text)
+        }
+        member = member.next.next
+        b = exported_name(b.alias, member)
+    }
+    member.resolved = b.global
     return member
 }
 
 fn reference(c: *Compiler, t: *Token) -> *Token {
-    let member = member_name(t)
-    if member != t {
+    let member = member_name(c, t)
+    var part = t
+    while part != member {
         expect(c, ".")
-        take(c)
+        part = take(c)
     }
     return member
 }
@@ -374,14 +528,17 @@ fn record_spelling(c: *Compiler, g: *Global) {
 
 fn put_global(fd: i64, g: *Global) {
     if g.ambiguous {
-        put(fd, g.token.src.path)
+        let m = scope_of(g.token)
+        if m.instance != null { put(fd, m.source.path) }
+        else { put(fd, g.token.src.path) }
         put(fd, "::")
+        put_scope(fd, m)
     }
     put(fd, g.name)
 }
 
 fn put_declaration(fd: i64, t: *Token) {
-    put_global(fd, binding(t.src.scope, t.text).global)
+    put_global(fd, binding(scope_of(t), t.text).global)
 }
 
 fn symbol(c: *Compiler, name: *u8, t: *Token, public: bool) -> *Global {
@@ -390,8 +547,15 @@ fn symbol(c: *Compiler, name: *u8, t: *Token, public: bool) -> *Global {
     g.token = t
     g.public = public
     var m = c.builtins
-    if t != null { m = t.src.scope }
+    if t != null { m = scope_of(t) }
     bind_name(c, m, name, t, g, null, public)
-    if t != null { record_spelling(c, g) }
+    if t != null {
+        record_spelling(c, g)
+        if c.incremental {
+            while m.outer != null { m = m.outer }
+            g.next_symbol = m.symbols
+            m.symbols = g
+        }
+    }
     return g
 }

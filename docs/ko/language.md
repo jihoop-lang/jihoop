@@ -19,7 +19,8 @@ fn main() {
 }
 ```
 
-첫 줄은 공개된 함수 두 개를 현재 모듈로 가져옵니다. `import "@std/io.jhp" as io`로
+첫 줄은 공개된 함수 두 개를 현재 모듈로 가져옵니다. `import std.io` 또는
+`import "@std/io.jhp" as io`로
 가져오면 `io.print_int`와 `io.println`으로 호출합니다. 모듈마다 이름 공간이
 있습니다. 선언을 공개하려면 `pub`을, 가져온 이름을 다시 공개하려면
 `pub import`를 씁니다. [모듈과 공개 범위](modules.md)에서 예제를 살펴보세요.

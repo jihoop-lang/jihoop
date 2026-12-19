@@ -1,0 +1,256 @@
+// Inline modules inherit their enclosing scope. Only the members explicitly
+// marked pub enter the table used by clients. A parameterized module adds a
+// typed context to its members, checked by cubical/modules.jhp.
+struct ModuleFamily {
+    universes: *UniverseParam
+    hidden: *Syntax
+    params: *Syntax
+    telescope: *Term
+    locals: *Assumption
+    active: bool
+}
+
+struct ModuleInstance {
+    target: *Module
+    levels: *Syntax
+    hidden: *Syntax
+    args: *Syntax
+    sorts: *Term
+    values: *ModuleValue
+    active: bool
+    checked: bool
+}
+
+struct ModuleValue {
+    variable: *Term
+    value: *Term
+    next: *ModuleValue
+}
+
+fn begins_module(t: *Token) -> bool {
+    if !spelled(t, "module") || t.next.kind != TK_NAME { return false }
+    let after = t.next.next
+    return spelled(after, "{") || spelled(after, "=") || spelled(after, "(") ||
+        spelled(after, "[") || spelled(after, ".")
+}
+
+fn require_instance(m: *Module, site: *Token) {
+    if m.family != null { report(site, "instantiate parameterized module before using its members: ", m.name.text) }
+}
+
+fn put_scope(fd: i64, m: *Module) {
+    if m.name == null { return }
+    put_scope(fd, m.outer)
+    put(fd, m.name.text)
+    put(fd, "::")
+}
+
+// Skip a header without resolving names. The normal cubical parser reads
+// it in the signature pass, after forward references have been collected.
+fn module_group(c: *Compiler, close: *u8, depth: i64) {
+    if depth > 128 { error(c.tok, "module header too deep") }
+    let start = c.prev
+    while !eat(c, close) {
+        if eat(c, "(") { module_group(c, ")", depth + 1) }
+        else if eat(c, "[") { module_group(c, "]", depth + 1) }
+        else if eat(c, "{") { module_group(c, "}", depth + 1) }
+        else if c.tok.kind == TK_EOF || spelled(c.tok, ")") || spelled(c.tok, "]") || spelled(c.tok, "}") {
+            report(c.tok, "expected ", close)
+        } else { take(c); }
+    }
+    start.close = c.prev
+}
+
+fn collect_module(c: *Compiler, item: *Item, name: *Token, public: bool, depth: i64,
+                  tail: **Item) -> **Item {
+    if depth >= 48 { error(name, "module nesting too deep") }
+    let m = alloc(c.mem, size_of(Module)) as *Module
+    m.name = name
+    m.source = name.src
+    m.outer = scope_of(name)
+    m.names = name_table(c.mem)
+    bind_name(c, m.outer, name.text, name, null, m, public)
+    item.space = m
+    if eat(c, "=") {
+        item.signature = c.tok
+        m.instance = alloc(c.mem, size_of(ModuleInstance)) as *ModuleInstance
+        path_end(c, identifier(c));
+    } else {
+        item.signature = c.tok
+        if !spelled(c.tok, "{") { m.family = alloc(c.mem, size_of(ModuleFamily)) as *ModuleFamily }
+    }
+    if eat(c, ".") { expect(c, "{"); module_group(c, "}", 0) }
+    if eat(c, "[") { module_group(c, "]", 0) }
+    if eat(c, "(") { module_group(c, ")", 0) }
+    else if m.instance != null { error(c.tok, "expected module arguments in parentheses") }
+    item.end = c.tok
+    if m.instance != null { return tail }
+    expect(c, "{")
+    let outer = c.scope
+    c.scope = m
+    let link = collect_items(c, m, depth + 1, tail)
+    if !eat(c, "}") { error(name, "unclosed module body") }
+    c.scope = outer
+    return link
+}
+
+// Give each public member a symbol for its specialized signature. The
+// declaration body and its proof are shared with all other instances.
+fn prepare_instance(c: *Compiler, item: *Item) {
+    let m = item.space
+    c.tok = item.signature
+    let first = identifier(c)
+    let target = selected_module(first, path_end(c, first))
+    if target.family == null { error(item.signature, "expected a parameterized module") }
+    m.instance.target = target
+    item.signature = c.tok
+    var b = target.exports
+    while b != null {
+        let name = alloc(c.mem, size_of(Token)) as *Token
+        *name = *b.site
+        name.scope = m
+        let g = symbol(c, b.name, name, true)
+        g.definition = b.global.definition
+        g.logic = alloc(c.mem, size_of(Definition)) as *Definition
+        g.logic.origin = b.global
+        b = b.exported
+    }
+}
+
+fn module_signature(c: *Compiler, item: *Item) {
+    let m = item.space
+    if m.family != null {
+        let f = m.family
+        f.universes = universe_params(c, universe_args(c, true))
+        if eat(c, "[") {
+            f.hidden = pure_args(c, "]", true)
+            if f.hidden == null { error(c.prev, "empty implicit module parameter list") }
+        }
+        if eat(c, "(") { f.params = pure_args(c, ")", true) }
+    } else if m.instance != null {
+        let call = m.instance
+        call.levels = universe_args(c, false)
+        if eat(c, "[") {
+            call.hidden = pure_args(c, "]", false)
+            if call.hidden == null { error(c.prev, "empty module type argument list") }
+        }
+        expect(c, "(")
+        call.args = pure_args(c, ")", false)
+    }
+    if c.tok != item.end { error(c.tok, "unexpected token in module header") }
+}
+
+// In module paths and pure terms, every dot before a name selects a
+// member. Runtime expressions can also have fields after that prefix.
+fn path_end(c: *Compiler, first: *Token) -> *Token {
+    var name = first
+    while spelled(c.tok, ".") && c.tok.next.kind == TK_NAME {
+        take(c);
+        name = identifier(c)
+    }
+    return name
+}
+
+fn selected_name(first: *Token, last: *Token) -> *Binding {
+    var name = first
+    var b = visible_name(name)
+    if b == null { report(name, "unknown module ", name.text) }
+    while name != last {
+        if b.alias == null { report(name, "expected a module, found ", name.text) }
+        name = name.next.next
+        b = exported_name(b.alias, name)
+    }
+    return b
+}
+
+fn selected_module(first: *Token, last: *Token) -> *Module {
+    let b = selected_name(first, last)
+    if b.alias == null { report(last, "expected a module, found ", last.text) }
+    return b.alias
+}
+
+// Pure signatures, including HIT fields, may refer to constructors
+// declared later in this file. Record the lexical scope now and resolve
+// paths and opens in source order once all export tables are complete.
+struct Selection {
+    first: *Token
+    last: *Token
+    opened: *Module
+    picks: *Pick
+    next: *Selection
+}
+
+fn defer_selection(c: *Compiler, s: *Selection) {
+    if c.last_selection == null { c.selections = s } else { c.last_selection.next = s }
+    c.last_selection = s
+}
+
+fn pure_reference(c: *Compiler, first: *Token) -> *Token {
+    let last = path_end(c, first)
+    if first == last { return first }
+    let s = alloc(c.mem, size_of(Selection)) as *Selection
+    s.first = first
+    s.last = last
+    defer_selection(c, s)
+    return last
+}
+
+fn bind_open(c: *Compiler, s: *Selection) {
+    let target = selected_module(s.first, s.last)
+    bind_exports(c, s.opened, target, s.last, s.picks, false)
+}
+
+fn resolve_selections(c: *Compiler) {
+    var s = c.selections
+    while s != null {
+        if s.opened != null {
+            bind_open(c, s)
+        } else {
+            let b = selected_name(s.first, s.last)
+            if b.alias != null { report(s.last, "expected a member of module ", s.last.text) }
+            s.last.resolved = b.global
+        }
+        s = s.next
+    }
+    c.selections = null
+    c.last_selection = null
+}
+
+// 'open' remains available as a local variable, field or function name.
+fn begins_open(c: *Compiler) -> bool {
+    let t = c.tok
+    return spelled(t, "open") && t.next.kind == TK_NAME && same_line(t, t.next) && !keyword(t.next)
+}
+
+fn open_module(c: *Compiler, block: *Token, deferred: bool) {
+    let site = take(c)
+    let s = alloc(c.mem, size_of(Selection)) as *Selection
+    s.first = identifier(c)
+    s.last = path_end(c, s.first)
+    let m = alloc(c.mem, size_of(Module)) as *Module
+    m.source = site.src
+    m.outer = scope_of(site)
+    m.block = block
+    m.names = name_table(c.mem)
+    s.opened = m
+    if !new_line(c) && eat(c, "{") {
+        if spelled(c.tok, "}") { error(c.tok, "empty open list") }
+        var link = &s.picks
+        while true {
+            let pick = alloc(c.mem, size_of(Pick)) as *Pick
+            pick.original = identifier(c)
+            pick.local_name = pick.original
+            if eat(c, "as") { pick.local_name = identifier(c) }
+            *link = pick
+            link = &pick.next
+            if eat(c, "}") { break }
+            expect(c, ",")
+            if eat(c, "}") { break }
+        }
+    }
+    if !eat(c, ";") && !new_line(c) && !spelled(c.tok, "}") {
+        error(c.tok, "expected semicolon or newline after open")
+    }
+    if deferred { defer_selection(c, s) } else { bind_open(c, s) }
+    c.scope = m
+}

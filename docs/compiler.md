@@ -38,8 +38,9 @@ failures with status 1 and usage errors with status 2. A successful
 
 `check --lib` accepts a standalone library or the entry in a project.
 It checks ordinary function bodies, constants and proofs. A declared
-entry point still needs a valid signature. Template bodies are checked when
-instantiated. Plain `check` continues to accept proof libraries without
+entry point still needs a valid signature. The checker visits every member
+of a parameterized module. It checks a generic runtime function body when
+specialized. Plain `check` continues to accept proof libraries without
 `main`. The flag is exclusive to `check`.
 
 Source errors start with the file, line and one-based byte column.
@@ -55,6 +56,40 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
   |     ^
 ```
 
+## Check sessions
+
+On Linux, `--watch` checks once and listens for changes to sources,
+target-specific siblings, manifests and lock files. Save a change to
+see the next result. Stop the session with Ctrl+C.
+
+```sh
+out/jihoop check --watch --offline examples/modules/groups.jhp
+```
+
+For a tool that controls the timing, `--incremental` checks once and
+checks again for each newline on standard input. EOF ends the session.
+This example checks the same proof twice.
+
+```sh
+printf '\n' | out/jihoop check --incremental --cubical-stats lib/libmath/data/nat.jhp
+```
+
+The [session](../compiler/incremental.jhp) reports module counts on
+standard error. It resolves dependencies again and compares source bytes,
+included fragments and the selected imports. If the entire program is
+unchanged, the checker can return the previous result directly. An edit
+invalidates the changed module and its importers. Other modules can reuse
+signatures, types and checked proofs. On a changed program, the checker
+rebuilds modules binding `main` or `_start` and lowers runtime functions
+again. Work limits and statistics apply to each check's new work.
+
+The cache lives in memory for this process only. To bound retained
+history, the checker starts fresh after retaining another 128 MiB of
+changed inputs and their results.
+On Linux, an error discards the failed worker and the next request
+starts cleanly. On WASI, `--incremental` ends at the first error.
+Use plain `check` for a fresh verification of the entire graph.
+
 ## Cubical work limits
 
 `check`, `build`, `run` and `emit-core` accept the following options.
@@ -64,7 +99,7 @@ the `--` that separates program arguments.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--cubical-stats` | off | Print a row on completion of each declaration or lowering step and a summary after lowering. |
-| `--cubical-budget N` | 4000000 | Limit work per definition, theorem, opaque declaration, type header, constructor or runtime lowering. |
+| `--cubical-budget N` | 4000000 | Limit work per definition, theorem, opaque declaration, type header, constructor, module, member specialization or runtime lowering. |
 | `--cubical-total N` | 16000000 | Limit combined work across the translation unit, including imports and lowering. |
 
 Limits take a positive decimal integer up to 9223372036854775807.
@@ -82,6 +117,12 @@ Each row gives the phase, name, counters and source location. Work
 counts kernel operations such as allocating terms, substituting and
 comparing normal forms. Counts can change with compiler versions and
 import order.
+
+In the [group example](../examples/modules/groups.jhp), the `theorem`
+row for `GroupTheory::squareUnit` checks the general proof. A `specialize`
+row for `Bits::squareUnit` accounts for substituting the arguments of
+that instance. A repeated check of an unchanged program can have zero
+work and zero new nodes.
 
 | Counter | Meaning |
 | --- | --- |
@@ -157,6 +198,13 @@ the original declaration identity.
 clients. It collects local declarations before reading signatures, then
 computes data layout. [model.jhp](../compiler/model.jhp) defines the
 shared types, scopes and symbol tables.
+
+[namespaces.jhp](../compiler/namespaces.jhp) collects inline modules and
+their exported members. The [module checker](../compiler/cubical/modules.jhp)
+checks the parameter types in order and shares that context across the
+body. Applying a module substitutes checked arguments into member types
+and values. An opaque member keeps a neutral head applied to the
+parameters, so distinct arguments remain distinguishable.
 
 [Cubical declarations](cubical.md) keep their own syntax trees.
 [definition.jhp](../compiler/cubical/definition.jhp) checks the complete

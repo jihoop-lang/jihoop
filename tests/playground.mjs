@@ -46,7 +46,7 @@ const outputs = {
   'language.md': ['42', '45', '42', '42', '42', '42', '42', '42'],
   'cardinal.md': ['10'],
   'api.md': ['yes'],
-  'modules.md': ['42'],
+  'modules.md': ['42', '1 + 1 = 0\n1 + 1 + 1 = 1'],
   'packages.md': ['42', '42']
 }
 let runs = 0, checks = 0
