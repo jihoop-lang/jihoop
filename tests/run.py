@@ -444,9 +444,13 @@ def documentation(tmp):
 
 
 def library_imports(tmp):
-    for name in ("math", "quotlinear", "extension", "cokernel", "idealproduct", "reduction", "derivation", "localderivation", "locforms", "regular",
-                 "cohomology", "cohomologymodule", "cech", "cechgluing", "cechrows", "graded", "dualforms", "dualquotient", "dualtable", "kahler", "forms", "exterior",
-                 "plane", "wedge", "pullback", "derham", "hodge", "hodgepage", "hodgeclasses", "relatived", "transitivity", "epiforms", "pullcomplex", "pullcohomology"):
+    for name in (
+        "math", "quotlinear", "extension", "cokernel", "idealproduct", "reduction",
+        "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
+        "cohomology", "cohomologymodule", "graded", "cech", "cechgluing", "cechrows", "cechtotal",
+        "forms", "exterior", "wedge", "derham", "relatived", "pullback", "pullcomplex", "pullcohomology",
+        "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "plane",
+    ):
         invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
     # Every module must work on its own with the default limits.
     modules = sorted(Path("lib/libmath").rglob("*.jhp"))
