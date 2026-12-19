@@ -445,7 +445,7 @@ def documentation(tmp):
 
 def library_imports(tmp):
     for name in ("math", "quotlinear", "extension", "cokernel", "derivation", "localderivation", "locforms", "regular",
-                 "cohomology", "graded", "dualforms", "dualquotient", "kahler", "forms", "exterior",
+                 "cohomology", "cohomologymodule", "graded", "dualforms", "dualquotient", "kahler", "forms", "exterior",
                  "plane", "pullback", "derham", "transitivity", "epiforms", "pullcomplex", "pullcohomology"):
         invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
     # Every module must work on its own with the default limits.
@@ -458,7 +458,7 @@ def library_imports(tmp):
     # checks extra total work to catch name collisions and order dependencies.
     for order in (modules, reversed(modules)):
         source.write_text("".join(f'import "@{p.relative_to("lib")}" *\n' for p in order))
-        invoke(COMPILER, "check", "--cubical-total", "96000000", source)
+        invoke(COMPILER, "check", "--cubical-total", "128000000", source)
 
     # Writer, vectors and spaces need products, naturals and sets. Their
     # clients can still supply their own group, integers and univalence.

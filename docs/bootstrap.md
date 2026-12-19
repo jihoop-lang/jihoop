@@ -115,7 +115,7 @@ checks that a failed build preserves an existing output file.
 Each module under `lib/libmath/` is checked on its own with the default
 limits. Two additional checks load all modules together in opposite
 orders to catch name collisions and order dependencies. Only these
-two checks use `--cubical-total 96000000`.
+two checks use `--cubical-total 128000000`.
 [Module tests](../tests/modules.py) check private names, aliases, re-exports,
 block scopes, parameterized modules, entry points, source identity and
 independent library installations. [Session tests](../tests/incremental.py)
