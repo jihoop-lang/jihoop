@@ -55,6 +55,80 @@ theorem readBack[R: Type](K: CommRing(R), z: LaurentParts(K)) ->
 }
 ```
 
+## The glued scheme
+
+Apply [gluing along open immersions](gluing.md) to the two copies
+of the affine line and their common punctured line. This produces
+a [scheme](../lib/libmath/projective/scheme.jhp) with the two chart maps,
+a proof of their exact intersection, and an affine cover indexed by
+`Bool`. The construction works over every small commutative ring.
+
+```jihoop check
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/geometry/scheme.jhp" { Scheme }
+import "@libmath/gluing/affinecover.jhp" { AffineCover }
+import "@libmath/projective/scheme.jhp" { projectiveCover, projectiveScheme }
+
+def line[R: Type](K: CommRing(R)) -> Scheme { projectiveScheme(K) }
+
+def charts[R: Type](K: CommRing(R)) -> AffineCover(fst(line(K)), Bool) {
+    projectiveCover(K)
+}
+```
+
+Both affine projections agree on the overlap. They give a
+[projection](../lib/libmath/projective/projection.jhp)
+$\mathbb P^1_R\to\operatorname{Spec}R$. Setting the coordinate to zero
+in each chart gives two [disjoint sections](../lib/libmath/projective/marked.jhp),
+zero and infinity. The [chart exchange](../lib/libmath/projective/swap.jhp)
+interchanges them, acts by inversion on the overlap, and squares to the identity.
+
+### Points with values in a ring
+
+An $A$-valued point is a map $\operatorname{Spec}A\to\mathbb P^1_R$
+over the base. The following counts refer to these maps. The underlying
+topological space of a scheme also has points such as generic points.
+
+| Test algebra $A$ | Chart coordinates for the maps |
+| --- | --- |
+| [Field with a zero test](../lib/libmath/projective/fieldpoints.jhp) | $[a:1]$ for $a\in A$, plus $[1:0]$ |
+| [Local ring with a unit test](../lib/libmath/projective/localpoints.jhp) | $[a:1]$ for $a\in A$, plus $[1:b]$ for $b\in\mathfrak m_A$ |
+
+A unit $b$ would duplicate the first chart at $a=b^{-1}$.
+Over $\mathbb F_2$ there are three values. Over its dual numbers there
+are six. Sending $\varepsilon$ to zero leaves exactly two lifts of
+each value, including the two lifts $[1:0]$ and $[1:\varepsilon]$
+of infinity. [The test](../tests/projectivelocal.jhp) proves this by
+identifying each fiber with `Bool`.
+
+### Global functions
+
+If $f(t)=g(t^{-1})$, the Laurent decomposition forces the positive
+and negative parts to vanish. The matching polynomial pairs therefore
+form a ring isomorphic to $R$.
+
+```jihoop check
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/algebra/ringequiv.jhp" { RingEquiv }
+import "@libmath/projective/constants.jhp" { MatchingPolynomials, constantPairEquiv, matchingPolynomialRing }
+
+def constants[R: Type](K: CommRing(R)) ->
+    RingEquiv(R, MatchingPolynomials(K), K, matchingPolynomialRing(K)) {
+    constantPairEquiv(K)
+}
+```
+
+On the scheme, every scalar gives a
+[global section](../lib/libmath/projective/globalscalar.jhp) by pullback.
+To prove $\Gamma(\mathbb P^1_R,\mathcal O)\cong R$,
+[`projectiveGlobal`](../lib/libmath/projective/global.jhp) needs
+recovery of polynomial coordinates on the affine line and injectivity
+of Laurent coordinates on the overlap. A single
+[`RadicalDetection` hypothesis](affine.md) on $R[t]$ supplies both.
+[The complete comparison](../tests/projectiverecovery.jhp) also gives
+a version using excluded middle, an order witnessing that $R[t]$ is
+well-ordered and propositional resizing.
+
 ## Comparing sections
 
 For two ordered opens let $f$ and $g$ restrict their sections to the
@@ -200,8 +274,8 @@ work allowance below. Individual library files use the defaults.
 out/jihoop check --offline --cubical-total 48000000 tests/laurentcomparison.jhp
 ```
 
-The formal calculation covers the standard two-chart diagram. Constructing
-a glued projective scheme and comparing the diagram with general sheaf
-hypercohomology are outside its scope. For the classical scheme statement
-see [the Stacks Project on projective space](https://stacks.math.columbia.edu/tag/0FMG).
+The calculation uses the coordinate rings of these two charts and
+their overlap. Identifying the complex with general sheaf
+hypercohomology is a separate comparison. For the classical scheme
+statement see [the Stacks Project on projective space](https://stacks.math.columbia.edu/tag/0FMG).
 For the single-algebra calculation return to [de Rham cohomology](derham.md).

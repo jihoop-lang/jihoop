@@ -55,6 +55,77 @@ theorem readBack[R: Type](K: CommRing(R), z: LaurentParts(K)) ->
 }
 ```
 
+## 차트를 붙여 얻은 스킴
+
+두 아핀 직선과 원점을 뺀 공통 부분에 [스킴 붙이기](gluing.md)를 적용합니다.
+그 결과는 [스킴](../../lib/libmath/projective/scheme.jhp)과 두 차트 사상,
+교집합이 지정한 부분과 정확히 일치한다는 증명, 그리고 `Bool`을 지표로
+하는 아핀 덮개입니다. 임의의 작은 가환환을 밑환으로 쓸 수 있습니다.
+
+```jihoop check
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/geometry/scheme.jhp" { Scheme }
+import "@libmath/gluing/affinecover.jhp" { AffineCover }
+import "@libmath/projective/scheme.jhp" { projectiveCover, projectiveScheme }
+
+def line[R: Type](K: CommRing(R)) -> Scheme { projectiveScheme(K) }
+
+def charts[R: Type](K: CommRing(R)) -> AffineCover(fst(line(K)), Bool) {
+    projectiveCover(K)
+}
+```
+
+두 차트의 사영은 겹치는 부분에서 일치하므로 하나의
+[사영](../../lib/libmath/projective/projection.jhp)
+$\mathbb P^1_R\to\operatorname{Spec}R$을 줍니다.
+각 차트에서 좌표를 0으로 놓으면 영점과 무한원점이라는
+[서로 만나지 않는 두 단면](../../lib/libmath/projective/marked.jhp)이 생깁니다.
+[차트를 바꾸는 사상](../../lib/libmath/projective/swap.jhp)은 이 두 단면을 서로 바꾸고,
+겹치는 부분에서는 역수를 취합니다. 두 번 적용하면 항등사상이 됩니다.
+
+### 환에 값을 갖는 점
+
+$A$값 점이란 밑공간 위에서 $\operatorname{Spec}A\to\mathbb P^1_R$로 가는
+사상입니다. 아래에서 세는 것은 이런 사상들입니다. 스킴의 밑위상공간에는
+일반점 같은 점도 있습니다.
+
+| 값을 취하는 대수 $A$ | 사상을 나타내는 차트 좌표 |
+| --- | --- |
+| [0인지 판정할 수 있는 체](../../lib/libmath/projective/fieldpoints.jhp) | $a\in A$에 대한 $[a:1]$과 $[1:0]$ |
+| [가역원을 판정할 수 있는 국소환](../../lib/libmath/projective/localpoints.jhp) | $a\in A$에 대한 $[a:1]$과 $b\in\mathfrak m_A$에 대한 $[1:b]$ |
+
+$b$가 가역원이면 첫 차트의 $a=b^{-1}$과 중복되므로 두 번째 차트에서는
+극대 아이디얼에 있는 원소만 셉니다. $\mathbb F_2$값 점은 세 개이고 이원수환에
+값을 갖는 점은 여섯 개입니다. $\varepsilon$을 0으로 보내면 각 점 위에
+정확히 두 점이 있습니다. 무한원점 위의 두 점은 $[1:0]$과
+$[1:\varepsilon]$입니다. [테스트](../../tests/projectivelocal.jhp)에서 사상의
+각 섬유가 `Bool`과 동치임을 증명합니다.
+
+### 전역 함수
+
+$f(t)=g(t^{-1})$이면 로랑 분해의 유일성에 따라 양의 차수와 음의 차수 부분이
+모두 사라집니다. 따라서 일치하는 다항식 쌍이 이루는 환은 $R$과 동형입니다.
+
+```jihoop check
+import "@libmath/algebra/ring.jhp" { CommRing }
+import "@libmath/algebra/ringequiv.jhp" { RingEquiv }
+import "@libmath/projective/constants.jhp" { MatchingPolynomials, constantPairEquiv, matchingPolynomialRing }
+
+def constants[R: Type](K: CommRing(R)) ->
+    RingEquiv(R, MatchingPolynomials(K), K, matchingPolynomialRing(K)) {
+    constantPairEquiv(K)
+}
+```
+
+스킴에서는 모든 스칼라를 당겨 와서
+[전역 단면](../../lib/libmath/projective/globalscalar.jhp)을 만들 수 있습니다.
+[`projectiveGlobal`](../../lib/libmath/projective/global.jhp)로
+$\Gamma(\mathbb P^1_R,\mathcal O)\cong R$을 증명하려면 아핀 직선 위에서
+다항식 좌표를 복원할 수 있고 겹치는 부분에서 로랑 좌표가 단사여야 합니다.
+$R[t]$에 대한 [`RadicalDetection` 가정](affine.md) 하나로 두 조건이 모두
+따라옵니다. [전체 비교 증명](../../tests/projectiverecovery.jhp)에는 배중률,
+$R[t]$의 정렬 순서, 명제 크기 조정을 쓰는 버전도 있습니다.
+
 ## 단면 비교하기
 
 순서가 정해진 두 열린집합에서 겹치는 부분으로 단면을 제한하는 사상을
@@ -199,8 +270,8 @@ theorem middle[R: Type](K: CommRing(R)) ->
 out/jihoop check --offline --cubical-total 48000000 tests/laurentcomparison.jhp
 ```
 
-형식화한 계산의 범위는 표준 차트 두 개와 겹치는 부분으로 만든 도표입니다.
-차트를 붙여 사영 스킴 객체를 구성하거나 이 도표를 일반 층 초코호몰로지와
-비교하는 정리까지 증명하지는 않았습니다. 스킴에 대한 고전적인 결과는
+이 계산은 두 차트와 겹치는 부분의 좌표환을 사용합니다. 이렇게 만든
+복합체와 일반적인 층 초코호몰로지를 비교하는 정리는 별도로 필요합니다.
+스킴에 대한 고전적인 결과는
 [Stacks Project의 사영공간 절](https://stacks.math.columbia.edu/tag/0FMG)을
 참고하세요. 대수 하나에서의 계산은 [드람 코호몰로지](derham.md)에서 다룹니다.
