@@ -40,7 +40,7 @@ def derivations(terms):
 
 DUAL_MAPS = derivations(2)
 PLANE_MAPS = derivations(4)
-D = DUAL_MAPS[1,]
+D = DUAL_MAPS[(1,)]
 X, Y = PLANE_MAPS[1, 0], PLANE_MAPS[0, 1]
 
 
@@ -95,7 +95,7 @@ def check_plane():
     closed_one = {p for p, value in curl.items() if value == 0}
     assert {f for f in ring if X[f] == Y[f] == 0} == {0, 1}
     assert (len(exact_one), len(closed_one), len(set(curl.values()))) == (8, 32, 8)
-    check_coordinates(closed_one, exact_one, lambda p: (bool(p & 2), bool(p & 64)), 4)
+    check_coordinates(closed_one, exact_one, lambda p: (bool(p & 2), bool((p >> 4) & 4)), 4)
     check_coordinates(set(ring), set(curl.values()), lambda f: bool(f & 8), 2)
     assert {f for f in range(4) if not D[f]} == {0, 1}
     check_coordinates(set(range(4)), set(D), lambda f: bool(f & 2), 2)
@@ -251,11 +251,13 @@ def run(tmp, compiler, invoke):
 
     # Reject a zero derivative on the generator, a collapsed H¹ class,
     # a bad product rule, and a forbidden value D(e)=1 over Z/4.
-    bad = [(DUAL, f"theorem bad : Path(Bool, fst(act({pair(1)}, refl, {pair(2)})), false) {{ refl }}"),
-           (DUAL, f"theorem bad : Path(Bool, residue({pair(2)}), false) {{ refl }}"),
-           (PLANE, BAD_PRODUCT),
-           (mod4, f"theorem bad : Allowed({plane(1)}) {{ refl }}")]
-    for definitions, claim in bad:
+    wrong_bit = "refl endpoints differ (true != false)"
+    wrong_relation = f"refl endpoints differ ({plane(8)} != {plane(0)})"
+    bad = [(DUAL, f"theorem bad : Path(Bool, fst(act({pair(1)}, refl, {pair(2)})), false) {{ refl }}", wrong_bit),
+           (DUAL, f"theorem bad : Path(Bool, residue({pair(2)}), false) {{ refl }}", wrong_bit),
+           (PLANE, BAD_PRODUCT, wrong_bit),
+           (mod4, f"theorem bad : Allowed({plane(1)}) {{ refl }}", wrong_relation)]
+    for definitions, claim, error in bad:
         source.write_text(definitions + claim)
-        invoke(compiler, "check", "--offline", source, status=1, error="refl endpoints differ")
+        invoke(compiler, "check", "--offline", source, status=1, error=error)
     print(f"Differentials, {checks} coordinate checks, de Rham dimensions and {len(bad)} rejections passed")
