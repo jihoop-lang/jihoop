@@ -51,12 +51,28 @@ fn sc_scan_head(p: *Script, collection: bool, pair: *bool) -> bool {
     return false
 }
 
-fn sc_clause(p: *Script, head: *ScriptCursor, dict: bool, depth: i64) {
+fn sc_clause(p: *Script, head: *ScriptCursor, mode: i64, depth: i64) {
     let site = p.tok
     sc_expect(p, "for")
     let item = sc_pattern(p)
     sc_expect(p, "in")
     sc_expr(p, 0);
+    // Evaluate the outer iterable immediately in the enclosing scope.
+    // Pass it as the sole (unnamed) argument of a hidden generator.
+    let lazy = mode == SC_YIELD && depth == 1
+    let start_fn = sc_pc(p)
+    let outer_function = p.function
+    let outer_loop = p.loop
+    if lazy {
+        p.function = null
+        p.loop = null
+        sc_scope(p)
+        p.scope.slots = 1
+        sc_emit(p, site, SC_FUNCTION, 0)
+        sc_emit(p, site, SC_FRAME, ((1 | (1 << 16)) << 32) | 1)
+        sc_emit(p, site, SC_BODY, 2)
+        sc_emit(p, site, SC_LOAD, 0)
+    }
     sc_emit(p, site, SC_INT, 0)
     let loop = sc_pc(p)
     sc_emit(p, site, SC_NEXT, 0)
@@ -72,16 +88,19 @@ fn sc_clause(p: *Script, head: *ScriptCursor, dict: bool, depth: i64) {
         sc_emit(p, test, SC_FALSE, 0)
     }
     if spelled(p.tok, "for") {
-        sc_clause(p, head, dict, depth + 1)
+        sc_clause(p, head, mode, depth + 1)
     } else {
         var end = sc_cursor(p)
         sc_restore(p, head)
         sc_expr(p, 0);
-        if dict { sc_expect(p, ":"); sc_expr(p, 0); }
+        if mode == SC_DICT { sc_expect(p, ":"); sc_expr(p, 0); }
         if !spelled(p.tok, "for") { error(p.tok, "expected for in comprehension") }
-        // Each enclosing iterator contributes an iterable and a cursor.
-        let offset = 2 * depth + (if dict { 3 } else { 2 })
-        sc_emit(p, head.tok, SC_GATHER, offset)
+        if mode == SC_YIELD { sc_emit(p, head.tok, SC_YIELD, 0) }
+        else {
+            // Each enclosing iterator contributes an iterable and a cursor.
+            let offset = 2 * depth + (if mode == SC_DICT { 3 } else { 2 })
+            sc_emit(p, head.tok, SC_GATHER, offset)
+        }
         sc_restore(p, &end)
     }
     while skips != null {
@@ -91,9 +110,19 @@ fn sc_clause(p: *Script, head: *ScriptCursor, dict: bool, depth: i64) {
     sc_close(p, site, start, item)
     sc_emit(p, site, SC_JUMP, loop)
     sc_patch(p, loop, sc_pc(p))
+    if lazy {
+        sc_emit(p, site, SC_NULL, 0)
+        sc_emit(p, site, SC_RETURN, S_ANY)
+        sc_patch(p, start_fn, sc_pc(p))
+        p.scope = p.scope.outer
+        p.function = outer_function
+        p.loop = outer_loop
+        sc_emit(p, site, SC_SWAP, 0)
+        sc_emit(p, site, SC_CALL, 1)
+    }
 }
 
-fn sc_comprehension(p: *Script, site: *Token, braces: bool) -> bool {
+fn sc_comprehension(p: *Script, site: *Token, mode: i64) -> bool {
     var head = sc_cursor(p)
     // Discard lookahead tokens before descending into nested expressions.
     // Retaining every scanned prefix would multiply memory by the depth.
@@ -109,9 +138,9 @@ fn sc_comprehension(p: *Script, site: *Token, braces: bool) -> bool {
     } else { sc_restore(p, &head) }
     reset_arena(p.scan)
     if !found { return false }
-    var op = SC_LIST
-    if braces { op = if pair { SC_DICT } else { SC_SET } }
-    sc_emit(p, site, op, 0)
-    sc_clause(p, &head, op == SC_DICT, 1)
+    var op = mode
+    if mode == SC_DICT && !pair { op = SC_SET }
+    if op != SC_YIELD { sc_emit(p, site, op, 0) }
+    sc_clause(p, &head, op, 1)
     return true
 }

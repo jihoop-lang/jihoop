@@ -94,7 +94,7 @@ calculates the total price of a basket. Change the quantities to try it.
 ```jhps
 fn 금액(단가, 수량 = 1) { 단가 * 수량 }
 let 장바구니 = [[1200, 3], [800, 2]]
-let 합계 = sum([금액(가격, 개수) for 가격, 개수 in 장바구니])
+let 합계 = sum(금액(가격, 개수) for 가격, 개수 in 장바구니)
 println("합계 {합계:,}원")
 ```
 
@@ -330,6 +330,12 @@ println(next(stream, "done"))        // done
   early and close files opened by suspended `for line in lines(path)` loops.
   Closing an already finished generator is safe. A generator cannot call
   `next` or `close` on itself while running.
+
+Write `(x * x for x in xs if x > 0)` to build a generator expression.
+The first iterable is evaluated immediately. Filters, nested loops and
+item calculations run as needed. A sole argument can omit the extra
+parentheses, as in `sum(x * x for x in range(1000))`. Keep them for
+`sum((x * x for x in xs), start=10)`.
 
 ## Sets
 
@@ -607,7 +613,7 @@ as strings, including leading zeros. Convert numbers explicitly.
 ```jhps
 import "@std/csv.jhps" { csv_records }
 let rows = csv_records('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
-let total = sum([int(r.quantity) * int(r.price) for r in rows])
+let total = sum(int(r.quantity) * int(r.price) for r in rows)
 println("{total:,}원")  // 9,400원
 ```
 

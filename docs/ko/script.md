@@ -95,7 +95,7 @@ for word in counts {
 ```jhps
 fn 금액(단가, 수량 = 1) { 단가 * 수량 }
 let 장바구니 = [[1200, 3], [800, 2]]
-let 합계 = sum([금액(가격, 개수) for 가격, 개수 in 장바구니])
+let 합계 = sum(금액(가격, 개수) for 가격, 개수 in 장바구니)
 println("합계 {합계:,}원")
 ```
 
@@ -335,6 +335,12 @@ println(next(stream, "done"))        // done
   호출하세요. 멈춰 있던 `for line in lines(path)` 반복문이 연 파일도 닫습니다.
   끝난 생성기를 다시 닫아도 됩니다. 실행 중인 생성기는 자기 자신에 대해
   `next`나 `close`를 호출할 수 없습니다.
+
+`(x * x for x in xs if x > 0)`처럼 생성기 표현식을 쓸 수도 있습니다. 첫 번째
+순회 대상은 즉시 계산하고 조건, 중첩 반복, 항목 계산은 값이 필요할 때 진행합니다.
+함수에 인자를 하나만 줄 때는 `sum(x * x for x in range(1000))`처럼 괄호를 한 겹
+생략할 수 있습니다. 다른 인자도 있다면 `sum((x * x for x in xs), start=10)`처럼
+생성기 표현식을 괄호로 감싸세요.
 
 ## 집합
 
@@ -611,7 +617,7 @@ println(dt.isoformat(start + 90 * 60, offset=540))
 ```jhps
 import "@std/csv.jhps" { csv_records }
 let rows = csv_records('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
-let total = sum([int(r.quantity) * int(r.price) for r in rows])
+let total = sum(int(r.quantity) * int(r.price) for r in rows)
 println("{total:,}원")  // 9,400원
 ```
 
