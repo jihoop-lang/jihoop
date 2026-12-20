@@ -475,6 +475,10 @@ their complements use ASCII rules. Lookaround and backreferences in
 patterns are unsupported. Patterns allow up to 8,192 characters, 64
 captures and 1,000 per repeat bound. Expansion is also limited.
 
+[Analyze request logs](https://jihoop-lang.github.io/jihoop/?example=script/logs.jhps#playground)
+in the playground, or run [the same script](../examples/script/logs.jhps)
+locally with `out/jihoop examples/script/logs.jhps access.log`.
+
 ## Import a module
 
 Save the first file as `scores.jhps` and the second beside it as `main.jhps`.

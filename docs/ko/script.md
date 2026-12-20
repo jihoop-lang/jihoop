@@ -472,6 +472,10 @@ for city, ms in re.findall(`([가-힣]+)\s+(\d+)ms`, line) {
 역참조는 지원하지 않습니다. 패턴은 최대 8,192자, 캡처 그룹은 64개, 반복 횟수
 지정은 1,000까지이며 패턴을 전개한 크기에도 제한이 있습니다.
 
+브라우저에서 [요청 로그 분석](https://jihoop-lang.github.io/jihoop/?example=script/logs.jhps#playground)을
+실행해 보세요. 로컬에서 `out/jihoop examples/script/logs.jhps access.log`를
+실행하면 [같은 예제](../../examples/script/logs.jhps)로 파일을 분석합니다.
+
 ## 모듈 가져오기
 
 첫 파일을 `scores.jhps`로, 두 번째 파일을 같은 디렉터리의 `main.jhps`로 저장하세요.

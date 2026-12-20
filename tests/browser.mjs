@@ -97,7 +97,10 @@ try {
   await find('#more-examples').selectOption('script/sales.jhps')
   await p.waitForFunction(() => document.querySelector('#output').textContent.includes('12,900원'))
   assert.equal(await find('#output').textContent(), '노트, A5  10,500원\n연필  2,400원\n합계  12,900원\n')
-  console.log('Jihoop Script pipeline, edited script, city averages and CSV sales report passed')
+  await find('#more-examples').selectOption('script/logs.jhps')
+  await p.waitForFunction(() => document.querySelector('#output').textContent.includes('36.0ms'))
+  assert.equal(await find('#output').textContent(), '/검색  2건  평균 36.0ms\n/  2건  평균 50.0ms\n오류  503 /\n')
+  console.log('Jihoop Script pipeline, edits, city averages, sales and request logs passed')
 
   await visit('docs/start/#check-every-starting-color')
   await find('.theme').click()
