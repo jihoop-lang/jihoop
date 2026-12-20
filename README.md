@@ -164,13 +164,15 @@ and [word counter](examples/script/count.jhps) after `./dev`.
 
 ```sh
 out/jihoop run examples/script/pipeline.jhps
-out/jihoop run examples/script/count.jhps -- red blue red
+out/jihoop examples/script/count.jhps red blue red
+out/jihoop -c 'println(sum(range(10)))'
 out/jihoop build examples/script/count.jhps -o out/count
 out/count red blue red
 out/jihoop repl
 ```
 
 The first example prints `20`. The counter prints `red 2` and `blue 1`.
+Use `-c` for inline code or `-` to read a script from standard input.
 The [native example](examples/script/native.jhps) passes public `.jhp`
 functions to `filter` and `map`. The [Writer test](tests/monad.jhps) uses
 files and subprocesses to check 324 equations. Both the

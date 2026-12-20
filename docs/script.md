@@ -28,7 +28,26 @@ out/jihoop repl
 Try the same program in the [playground](https://jihoop-lang.github.io/jihoop/?example=script/pipeline.jhps#playground).
 The Linux REPL remembers bindings between entries. Enter `let n = 6`
 and then `n * 7` to see `42`. A block can span several lines.
-Use `:quit` or Ctrl+D to leave. Put imports in a file.
+Use `:quit` or Ctrl+D to leave. The REPL does not accept imports.
+
+For a quick calculation, pass code with `-c`. Use `-` to read the whole
+program from standard input. You can also omit `run` for a `.jhps` file.
+These three commands print `45`, `42` and two word counts.
+
+```sh
+out/jihoop -c 'println(sum(range(10)))'
+printf 'println(6 * 7)\n' | out/jihoop -
+out/jihoop examples/script/count.jhps red blue red
+```
+
+Direct invocation passes subsequent arguments to `args`, including flags.
+An optional initial `--` separates the program from its arguments. With an
+explicit `run`, use `--` before arguments. For executable files on Linux
+with `jihoop` on PATH, use `#!/usr/bin/env jihoop` as the first line.
+
+`check`, `run` and `build` accept both `-c CODE` and `-`. Imports resolve
+relative to the working directory in these modes. `-c` leaves standard input
+available to the script. Diagnostics use `<command>` or `<stdin>`.
 
 ## Bindings and control flow
 
