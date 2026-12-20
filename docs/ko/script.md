@@ -201,6 +201,7 @@ println(json_stringify(means))
 `for`와 `if`를 왼쪽부터 실행하고 조건에 맞는 행에서만 결과 식을 계산합니다.
 반복마다 이름이 새로 만들어집니다. `[x for row in rows for x in row]`로
 중첩된 리스트를 한 단계 펼칠 수 있습니다.
+[플레이그라운드에서 도시별 평균을 계산해 보세요.](https://jihoop-lang.github.io/jihoop/?example=script/averages.jhps#playground)
 
 ## 오류 처리
 

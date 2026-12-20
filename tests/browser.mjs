@@ -91,7 +91,10 @@ try {
   await find('#editor').fill('println("Hello, {6 * 7}!")')
   await find('#run').click()
   await p.waitForFunction(() => document.querySelector('#output').textContent.trim() === 'Hello, 42!')
-  console.log('Jihoop Script example and edited script passed')
+  await find('#more-examples').selectOption('script/averages.jhps')
+  await p.waitForFunction(() => document.querySelector('#output').textContent.includes('19.75'))
+  assert.deepEqual(JSON.parse(await find('#output').textContent()), {서울: 19.75, 부산: 21.75, 제주: null})
+  console.log('Jihoop Script pipeline, edited script and city averages passed')
 
   await visit('docs/start/#check-every-starting-color')
   await find('.theme').click()

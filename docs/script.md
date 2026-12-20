@@ -200,6 +200,7 @@ This prints `{"서울":19.75,"부산":21.75,"제주":null}`. A comprehension run
 the `for` and `if` clauses left to right. Only matching rows evaluate
 the result expression. Each iteration has its own bindings.
 `[x for row in rows for x in row]` flattens one level of lists.
+Try [city averages in the playground](https://jihoop-lang.github.io/jihoop/?example=script/averages.jhps#playground).
 
 ## Recover from an error
 

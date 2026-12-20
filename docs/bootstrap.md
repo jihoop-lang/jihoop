@@ -251,7 +251,9 @@ To isolate a single program, use `out/jihoop check FILE.jhp` or
 The [website](../site/README.md) uses [Folio](https://github.com/jihoop-lang/folio)
 to build the online manual from the same Markdown as the terminal reader.
 The first build fetches the pinned generator and a historical dependency
-for the package lesson. Use Git, Python 3, Node.js, GNU tar and gzip.
+for the package lesson. The build uses Git, Node.js, GNU tar and gzip.
+[Jihoop Script](../site/assets.jhps) generates the installer and playground
+files. The website and installation tests also use Python 3.
 
 ```sh
 ./site/build

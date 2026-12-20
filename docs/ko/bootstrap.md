@@ -237,7 +237,9 @@ x86-64-v4 빌드의 바이트 비교도 포함됩니다.
 [웹사이트](../../site/README.md)는 [Folio](https://github.com/jihoop-lang/folio)를
 사용해 터미널에서 읽는 것과 같은 Markdown으로 온라인 문서를 빌드합니다. 첫 빌드 때
 고정한 웹사이트 생성기와 패키지 수업에 사용할 과거 버전의 의존성을 가져옵니다.
-Git, Python 3, Node.js, GNU tar와 gzip이 필요합니다.
+빌드에 Git, Node.js, GNU tar와 gzip이 필요합니다.
+[Jihoop Script](../../site/assets.jhps)로 설치 스크립트와 플레이그라운드 파일을
+만듭니다. 웹사이트와 설치 테스트에는 Python 3도 사용합니다.
 
 ```sh
 ./site/build
