@@ -92,12 +92,12 @@ sha256sum -c SHA256SUMS
 [설치 프로그램이나 전체 아카이브](https://jihoop-lang.github.io/jihoop/#install)를
 사용하세요.
 
-[릴리스 검사](../../tests/release.py)는 파일 목록과 체크섬을 확인하고 각 컴파일러를
+[릴리스 검사](../../tests/release.jhps)는 파일 목록과 체크섬을 확인하고 각 컴파일러를
 새로 빌드한 결과와 비교합니다. 같은 릴리스 태그에서 실행하세요.
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.9.0
+./tests/release out/release-0.9.0
 ```
 
 ## 테스트
@@ -160,13 +160,13 @@ x86-64-v4 빌드의 바이트 비교도 포함됩니다.
 [웹사이트](../../site/README.md)는 [Folio](https://github.com/jihoop-lang/folio)를
 사용해 터미널에서 읽는 것과 같은 Markdown으로 온라인 문서를 빌드합니다. 첫 빌드 때
 고정한 웹사이트 생성기와 패키지 수업에 사용할 과거 버전의 의존성을 가져옵니다.
-빌드에 Python 3, Git, Node.js, GNU tar와 gzip이 필요합니다.
+빌드에 Jihoop Script, Git, Node.js, GNU tar와 gzip이 필요합니다.
 [사이트 빌드 도구](../../site/assets.jhps)가 설치 프로그램과 플레이그라운드 파일을 만듭니다.
 
 ```sh
 ./site/build
-python3 -B tests/site.py
-python3 -B tests/install.py
+jihoop-script site/builder/test.jhps
+./tests/install
 node tests/playground.mjs
 ```
 

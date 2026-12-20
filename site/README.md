@@ -18,8 +18,8 @@ and [API paths](legacy-api.txt) now maintained in the Script and libmath reposit
 
 ```sh
 ./site/build
-python3 -B tests/site.py
-python3 -B tests/install.py
+jihoop-script site/builder/test.jhps
+./tests/install
 node tests/playground.mjs
 # Install the current Folio CLI with jpm install folio to preview the site.
 FOLIO_PORT=4177 folio serve out/jihoop-site/dist
@@ -63,7 +63,7 @@ Folio, run the following commands and commit the updated
   directory from [lib](../lib/) and appends it to each `api.md`. Search
   loads the current language's index on demand with `/` or Ctrl+K.
 
-The [site test](../tests/site.py) checks internal links, translated
+The [site test](builder/test.jhps) checks internal links, translated
 anchors, math, library source locations and search coverage. The
 [worker test](../tests/playground.mjs) compares the rendered examples to
 the Markdown, runs them through the WebAssembly compiler and checks their
@@ -97,7 +97,7 @@ and writes `downloads/SHA256SUMS`. The generated `install.sh` contains the
 Linux digests. The [source template](install.sh) needs the build step.
 
 The command shown on the page and the installer use the public HTTPS site.
-The [installation test](../tests/install.py) substitutes a local `curl` that
+The [installation test](../tests/install.jhps) substitutes a local `curl` that
 reads the built files. It checks both architectures, the installed manuals,
 an offline starter project, failed updates and unrelated files in `bin/`.
 

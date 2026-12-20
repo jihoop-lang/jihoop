@@ -1,0 +1,142 @@
+// Run the published installer against local artifacts, including failed upgrades.
+import "@std/path.jhps" as path
+let site = path.absolute("out/jihoop-site/dist")
+let tmp = args[0]
+let install = "curl -fsSL https://jihoop-lang.github.io/jihoop/install.sh | sh"
+
+fn checked(argv, options = {}, fail = false) {
+    options.timeout_ms = 15000
+    let proc = run(argv, options)
+    assert((proc.status != 0) == fail, "{argv}: {proc.status} {proc.stderr}")
+    proc.stdout
+}
+fn resolve(link) { checked(["realpath", "-e", link]).trim() }
+
+let version = read_text("bootstrap/VERSION").trim()
+let html = read_text("{site}/index.html")
+let installer = read_text("{site}/install.sh")
+let library = {file: read_text(file) for file in path.glob("lib/**/*.jhp")}
+assert(json_parse(read_text("{site}/lib.json")) == library)
+assert(install in html.replace("<wbr>", "") && 'href="install.sh"' in html)
+assert('href="downloads/SHA256SUMS"' in html)
+var sums = ""
+for host in ["aarch64-linux", "wasm32-wasi", "x86_64-linux"] {
+    let name = "jihoop-v{version}-{host}"
+    let archive = "{name}.tar.gz"
+    assert("href=\"downloads/{archive}\"" in html)
+    let digest = checked(["sha256sum", "{site}/downloads/{archive}"]).split()[0]
+    sums += "{digest}  {archive}\n"
+    checked(["tar", "-xpzf", "{site}/downloads/{archive}", "-C", tmp])
+    let root = "{tmp}/{name}"
+    for file in path.files(root) {
+        assert(!("/lib/libmath/" in file) && !file.ends_with(".jhps") && !("/lib/std/script" in file), file)
+    }
+    for file in ["LICENSE"] + path.glob("docs/**/*.md") {
+        assert(read_bytes("{root}/{file}") == read_bytes(file), file)
+    }
+    for file, data in library.items() { assert(read_text("{root}/{file}") == data, file) }
+    if host == "wasm32-wasi" {
+        assert(read_bytes("{root}/bin/jihoop.wasm") == read_bytes("{site}/jihoop.wasm"))
+    } else {
+        assert(digest in installer)
+        assert(checked(["stat", "-c", "%a", "{root}/bin/jihoop"]).trim() == "755")
+    }
+}
+assert(read_text("{site}/downloads/SHA256SUMS") == sums)
+
+let home = tmp + "/test home"
+let fake = tmp + "/commands"
+mkdir(home)
+mkdir(fake)
+write_text(fake + "/curl", `#!/bin/sh
+set -eu
+if [ "$2" = https://jihoop-lang.github.io/jihoop/install.sh ]; then
+    exec cat "$SITE/install.sh"
+fi
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        https://jihoop-lang.github.io/jihoop/downloads/*) name=${1##*/} ;;
+        -o) shift; output=$1 ;;
+    esac
+    shift
+done
+case ${TRANSFER-ok} in
+    fail) exit 22 ;;
+    corrupt) echo broken > "$output" ;;
+    ok) cp "$SITE/downloads/$name" "$output" ;;
+esac
+`)
+write_text(fake + "/uname", `#!/bin/sh
+if [ "$1" = -m ]; then echo "$ARCH"; else echo Linux; fi
+`)
+checked(["chmod", "755", fake + "/curl", fake + "/uname"])
+let arch = checked(["uname", "-m"]).trim()
+let other = if arch == "x86_64" { "aarch64" } else { "x86_64" }
+fn attempt(prefix = null, machine = arch, transfer = "ok", fail = false) {
+    let settings = {"PATH": fake + ":" + env("PATH"), "HOME": home, "ARCH": machine, "SITE": site, "TRANSFER": transfer}
+    let argv = if prefix == null { ["sh", "-c", install] } else { ["sh", site + "/install.sh", "--prefix", prefix] }
+    checked(argv, {"cwd": tmp, "env": settings}, fail)
+}
+attempt(machine="unsupported", fail=true)
+attempt("relative", fail=true)
+assert(len(listdir(home)) == 0)
+let bin = home + "/.local/bin"
+assert("PATH" in attempt())
+let link = bin + "/jihoop"
+assert(is_link(link))
+let binary = resolve(link)
+let root = path.dirname(path.dirname(binary))
+assert(binary.starts_with(home + "/.local/share/jihoop/"))
+attempt(transfer="fail")
+assert(resolve(link) == binary)
+for failure in ["fail", "corrupt"] {
+    attempt(machine=other, transfer=failure, fail=true)
+    assert(resolve(link) == binary)
+    assert(listdir(path.dirname(root)) == [path.basename(root)])
+}
+
+fn cli(argv, lang = "", dir = home) {
+    let config = {"PATH": bin}
+    if lang != "" { config.JIHOOP_DOCS = root + "/docs/" + lang }
+    checked(["jihoop"] + argv, {"cwd": dir, "env": config})
+}
+assert(cli(["--version"]) == "jihoop {version}\n")
+for name in ["language", "kernel", "modules", "tactics", "hit", "nested", "releases"] {
+    for lang in ["", "ko"] { assert(cli(["doc", name], lang) == read_text("docs/{lang}/{name}.md")) }
+}
+assert(cli(["search", "kernel syntax"]).starts_with("jihoop doc kernel "))
+assert(cli(["doc", "첫 프로그램과 증명"], "ko") == read_text("docs/ko/start.md"))
+assert(cli(["search", "커널 문법"], "ko").starts_with("jihoop doc kernel "))
+for file in path.glob("examples/native/*.jhp") + ["examples/kernel.jhp", "examples/univalence.jhp",
+        "examples/modules/switch.jhp", "examples/result.jhp"] {
+    write_bytes(home + "/" + path.basename(file), read_bytes(file))
+}
+assert(cli(["run", "--offline", "-O3", "start.jhp", "--", "answer"]) == "answer = 42\n")
+for name in ["prelude", "result"] { cli(["check", "--lib", "--offline", "{root}/lib/std/{name}.jhp"]) }
+assert(cli(["run", "-O3", "--offline", "result.jhp"]) == "the answer\ncannot divide by zero\nexpected a digit\n")
+cli(["check", "--offline", "kernel.jhp"])
+assert(cli(["run", "--offline", "switch.jhp"]) == "red\non\n")
+assert(cli(["run", "--offline", "univalence.jhp"]) == "Off\nfalse\n")
+write_text(home + "/root.jhp", 'import std\nfn main() { open std.io; println("ok") }')
+assert(cli(["run", "--offline", "root.jhp"]) == "ok\n")
+cli(["init", "hello"])
+assert(cli(["run", "--offline"], dir=home + "/hello") == "Hello, jihoop!\n")
+cli(["build", "--offline", "--target", "wasm32"], dir=home + "/hello")
+assert(read_bytes(home + "/hello/out/hello.wasm").starts_with(b"\0asm"))
+
+let prefix = tmp + "/other prefix"
+let second = prefix + "/bin/jihoop"
+attempt(prefix, other)
+assert("-{other}-linux" in resolve(second))
+assert(read_bytes(second) != read_bytes(binary))
+attempt(prefix)
+assert(read_bytes(second) == read_bytes(binary))
+unlink(second)
+write_text(second, "my own command")
+attempt(prefix, fail=true)
+assert(read_text(second) == "my own command")
+unlink(second)
+checked(["ln", "-s", "unrelated", second])
+attempt(prefix, fail=true)
+assert(checked(["readlink", second]).trim() == "unrelated")
+println("Website archives, Linux installer, failed upgrades and offline project passed")

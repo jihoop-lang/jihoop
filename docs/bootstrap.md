@@ -92,13 +92,13 @@ separately packages the compiler, [two libraries](packages.md#installed-librarie
 manual and license from one checkout. For a working installation, use
 the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
-The [release check](../tests/release.py) verifies the file list and checksums,
+The [release check](../tests/release.jhps) verifies the file list and checksums,
 compares each compiler with a fresh build and checks for embedded sources.
 Run it from the same release tag.
 
 ```sh
 ./dev
-python3 -B tests/release.py out/release-0.9.0
+./tests/release out/release-0.9.0
 ```
 
 ## Tests
@@ -166,13 +166,13 @@ To isolate a single program, use `out/jihoop check FILE.jhp` or
 The [website](../site/README.md) uses [Folio](https://github.com/jihoop-lang/folio)
 to build the online manual from the same Markdown as the terminal reader.
 The first build fetches the pinned generator and a historical dependency
-for the package lesson. The build uses Python 3, Git, Node.js, GNU tar and gzip.
+for the package lesson. The build uses Jihoop Script, Git, Node.js, GNU tar and gzip.
 [The asset builder](../site/assets.jhps) generates the installer and playground files.
 
 ```sh
 ./site/build
-python3 -B tests/site.py
-python3 -B tests/install.py
+jihoop-script site/builder/test.jhps
+./tests/install
 node tests/playground.mjs
 ```
 
