@@ -104,7 +104,7 @@ explicitly supplies a value.
 
 Optional annotations check values at runtime on initialization,
 reassignment, function entry and return. Types are `any`, `null`,
-`bool`, `int` (also `i64`), `float`, `str` (also `string`), `list`, `dict`,
+`bool`, `int` (also `i64`), `float`, `str` (also `string`), `bytes`, `list`, `dict`,
 `range` and `fn`. Use `type(value)` for a value's type name.
 
 Integers are signed 64-bit values. Addition, subtraction and multiplication
@@ -139,7 +139,7 @@ println(names |> map(s => s[0]) |> join(" / "))  // 지 / A / B
 
 UTF-8 strings count and index Unicode scalar values. Indices begin at
 zero. A negative index counts back from the end. Missing keys and
-out-of-range indices are errors. Dictionary keys can be strings, numbers,
+out-of-range indices are errors. Dictionary keys can be strings, bytes, numbers,
 booleans or `null`. Equal numbers such as `1` and `1.0` refer to the same
 entry. `user.name` reads `user["name"]`.
 
@@ -177,6 +177,34 @@ each key once and preserves the order of ties. The default is ascending.
 ```sh
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
+
+## Binary data
+
+A `bytes` value is an immutable sequence of integers from 0 through 255.
+Use `b"\x00\xff"` or `b'abc'` for literals. Both accept byte escapes and
+treat braces literally. `bytes(text)` encodes UTF-8 and `decode(data)`
+checks UTF-8. `bytes()` is empty, `bytes(n)` gives n zero bytes and
+`bytes([65, 66])` gives `b"AB"`.
+
+```jhps
+let header = b"JH\0" + to_bytes(513, 2, "little")
+println(to_hex(header))                          // 4a48000102
+println(int_from_bytes(header[3:], "little"))   // 513
+println(bytes("지후").decode())                   // 지후
+```
+
+`from_hex("00 FF")` reads hexadecimal pairs with optional whitespace
+between pairs. `to_bytes(n, width, order, signed)` writes one through
+eight bytes. `int_from_bytes(data, order, signed)` reads up to eight
+bytes. Both default to `"big"` byte order and `signed = false`.
+Use `"little"` for least significant byte first and `true` for two's
+complement. Values must fit the chosen width and the Script integer range.
+
+Indexing, iteration, slicing, concatenation and repetition work on bytes.
+`in`, `find` and `count` accept a byte number or another byte sequence.
+`split`, `join`, `replace`, `starts_with` and `ends_with` accept bytes
+with byte separators, prefixes or suffixes. Use `to_hex` or `decode`
+before encoding bytes as JSON.
 
 ## List and dictionary comprehensions
 
@@ -236,6 +264,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)` and `write_text(path, text)` use UTF-8 and paths
   relative to the working directory. A write replaces a regular file
   only after the new contents have been written successfully.
+- `read_bytes(path)` and `write_bytes(path, data)` preserve all bytes.
+  `read_stdin()` reads the remaining input as bytes, and `write_stdout(data)`
+  writes bytes directly. `print(data)` prints the escaped literal.
 - `exists(path)`, `is_file(path)`, `is_dir(path)` and `is_link(path)`
   inspect a path. Only `is_link` checks the link itself. `file_size(path)`
   counts bytes in a regular file. On Linux, `cwd()` returns the current
@@ -248,8 +279,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - On Linux, `env(name, fallback)` reads an environment variable. The
   fallback defaults to `null`. `run(["program", "arg"])` passes an
   argument list directly to the child process and returns a dictionary
-  with `status`, `stdout` and `stderr`. Both streams must be UTF-8.
-  A second argument can be a dictionary. `input` supplies standard input,
+  with `status`, `stdout` and `stderr`. By default it decodes both streams
+  as UTF-8. Pass `{"binary": true}` as the second argument to receive bytes.
+  In the same options dictionary, `input` supplies text or bytes on standard input,
   `cwd` selects the child's working directory and `env` replaces its entire
   environment, including `PATH`. Omitted options inherit the parent's settings.
   For example, `run(["cat"], {"input": "hello"}).stdout` returns `"hello"`.

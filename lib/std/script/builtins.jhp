@@ -36,8 +36,11 @@ fn make_range(m: *Machine, args: *Value, n: i64) -> Value {
 
 fn contains(m: *Machine, seq: Value, item: Value) -> Value {
     if seq.kind == S_RANGE { return boolean(in_range(seq, item)) }
-    if seq.kind == S_STR {
-        if !expect(m, item, S_STR) { return none() }
+    if seq.kind == S_BYTES && item.kind == S_INT {
+        return boolean(find_count(m, seq, item, false).n >= 0)
+    }
+    if seq.kind == S_STR || seq.kind == S_BYTES {
+        if !expect(m, item, seq.kind) { return none() }
         return boolean(find_text(seq.obj, item.obj, 0) >= 0)
     }
     if seq.kind == S_DICT {
@@ -56,12 +59,22 @@ fn contains(m: *Machine, seq: Value, item: Value) -> Value {
 fn find_count(m: *Machine, seq: Value, item: Value, count: bool) -> Value {
     var i = 0
     var matches = 0
-    if seq.kind == S_STR {
-        if !expect(m, item, S_STR) { return none() }
+    if seq.kind == S_BYTES && item.kind == S_INT {
+        if item.n < 0 || item.n > 255 { return fail(m, "byte must be in range 0 to 255") }
+        while i < seq.n {
+            if seq.obj.data[i] as i64 == item.n {
+                if !count { return number(i) }
+                matches += 1
+            }
+            i += 1
+        }
+    } else if seq.kind == S_STR || seq.kind == S_BYTES {
+        if !expect(m, item, seq.kind) { return none() }
         if count && item.obj.len == 0 { return number(seq.n + 1) }
         while i <= seq.obj.len {
             let pos = find_text(seq.obj, item.obj, i)
             if pos < 0 { break }
+            if !count && seq.kind == S_BYTES { return number(pos) }
             if !count { return number(count_chars(seq.obj.data, pos)) }
             matches += 1
             i = pos + item.obj.len
@@ -94,6 +107,11 @@ fn builtin(m: *Machine, name: *u8, args: *Value, n: i64) -> Value {
         return read_line(m)
     }
     if equal(name, "cwd") { return working_directory(m) }
+    if equal(name, "read_stdin") { return contents(m, 0, true) }
+    if equal(name, "bytes") {
+        if n == 0 { return copy_data(m, S_BYTES, "", 0) }
+        return make_bytes(m, args[0])
+    }
     if equal(name, "listdir") {
         if n == 0 { return directory_entries(m, ".") }
         if !expect(m, args[0], S_STR) || !c_string(m, args[0].obj) { return none() }
@@ -103,6 +121,13 @@ fn builtin(m: *Machine, name: *u8, args: *Value, n: i64) -> Value {
     if equal(name, "len") { return number(size(m, a)) }
     if equal(name, "type") { return string(m, type_name(a.kind)) }
     if equal(name, "str") { return stringify(m, a, false) }
+    if equal(name, "decode") || equal(name, "to_hex") || equal(name, "write_stdout") {
+        if !expect(m, a, S_BYTES) { return none() }
+        if equal(name, "decode") { return owned_text(m, a.obj.data, a.obj.len) }
+        if equal(name, "to_hex") { return to_hex(m, a.obj) }
+        if !write_all(1, a.obj.data, a.obj.len) { return fail(m, "cannot write output") }
+        return none()
+    }
     if equal(name, "int") {
         if a.kind == S_INT || a.kind == S_BOOL { return number(a.n) }
         if a.kind == S_FLOAT {
@@ -188,21 +213,38 @@ fn builtin(m: *Machine, name: *u8, args: *Value, n: i64) -> Value {
         return run_process(m, a, options)
     }
     if equal(name, "join") {
-        if !expect(m, a, S_LIST) || !expect(m, args[1], S_STR) { return none() }
+        if !expect(m, a, S_LIST) { return none() }
+        let kind = args[1].kind
+        if kind != S_BYTES && !expect(m, args[1], S_STR) { return none() }
         let sep = args[1].obj
         let b = buffer(m.heap)
         var i = 0
         while i < a.obj.len {
             let item = a.obj.items[i]
-            if !expect(m, item, S_STR) { return none() }
+            if !expect(m, item, kind) { return none() }
             if i != 0 { append(b, sep.data, sep.len) }
             append(b, item.obj.data, item.obj.len)
             i += 1
         }
-        return finish_text(m, b)
+        return finish_data(m, kind, b)
+    }
+    if (equal(name, "split") && n == 2) || equal(name, "replace") ||
+        equal(name, "starts_with") || equal(name, "ends_with") {
+        if a.kind != S_BYTES && !expect(m, a, S_STR) { return none() }
+        if !expect(m, args[1], a.kind) { return none() }
+        let b = args[1].obj
+        if equal(name, "split") { return split_replace(m, a, b, null) }
+        if equal(name, "replace") {
+            if !expect(m, args[2], a.kind) { return none() }
+            return split_replace(m, a, b, args[2].obj)
+        }
+        if b.len > a.obj.len { return boolean(false) }
+        let start = if equal(name, "ends_with") { a.obj.len - b.len } else { 0 }
+        return boolean(bytes_match(a.obj.data + start, b.data, b.len))
     }
     if !expect(m, a, S_STR) { return none() }
     let s = a.obj
+    if equal(name, "from_hex") { return from_hex(m, s) }
     if equal(name, "ord") {
         if a.n != 1 { return fail(m, "ord expects one character") }
         return number(scalar_at(s.data))
@@ -216,23 +258,16 @@ fn builtin(m: *Machine, name: *u8, args: *Value, n: i64) -> Value {
         if n == 2 { fallback = args[1] }
         return environment(m, s, fallback)
     }
-    if equal(name, "read_text") { return read_file(m, s) }
+    if equal(name, "read_text") || equal(name, "read_bytes") {
+        return read_file(m, s, equal(name, "read_bytes"))
+    }
     if equal(name, "exists") || equal(name, "is_dir") || equal(name, "is_file") ||
         equal(name, "is_link") || equal(name, "file_size") { return inspect_path(m, name, s) }
     if equal(name, "mkdir") {
         if !c_string(m, s) { return none() }
         return create_directory(m, s.data)
     }
-    if !expect(m, args[1], S_STR) { return none() }
-    let b = args[1].obj
-    if equal(name, "write_text") { return write_file(m, s, b) }
-    if equal(name, "split") { return split_replace(m, s, b, null) }
-    if equal(name, "replace") {
-        if !expect(m, args[2], S_STR) { return none() }
-        return split_replace(m, s, b, args[2].obj)
-    }
-    if b.len > s.len { return boolean(false) }
-    var start = 0
-    if equal(name, "ends_with") { start = s.len - b.len }
-    return boolean(bytes_match(s.data + start, b.data, b.len))
+    let kind = if equal(name, "write_bytes") { S_BYTES } else { S_STR }
+    if !expect(m, args[1], kind) { return none() }
+    return write_file(m, s, args[1].obj)
 }

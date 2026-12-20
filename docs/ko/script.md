@@ -105,7 +105,7 @@ println(next(2), next(3))  // 12 15
 
 타입 표기는 선택 사항입니다. 타입을 적으면 초기화, 재대입, 함수 호출과 반환
 시점에 값을 검사합니다. `any`, `null`, `bool`, `int`(`i64`), `float`, `str`(`string`),
-`list`, `dict`, `range`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
+`bytes`, `list`, `dict`, `range`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
 확인할 수 있습니다.
 
 정수는 부호 있는 64비트 값입니다. 덧셈·뺄셈·곱셈에서 범위를 넘으면 하위
@@ -140,7 +140,7 @@ println(names |> map(s => s[0]) |> join(" / "))  // 지 / A / B
 
 UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준으로 합니다.
 인덱스는 0부터 시작하고 음수는 끝에서부터 셉니다. 없는 키나 범위를 벗어난
-인덱스에 접근하면 오류가 납니다. 딕셔너리의 키에는 문자열, 숫자, 불리언,
+인덱스에 접근하면 오류가 납니다. 딕셔너리의 키에는 문자열, 바이트열, 숫자, 불리언,
 `null`을 쓸 수 있습니다. `1`과 `1.0`처럼 같은 수는 같은 키로 취급합니다.
 `user.name`은 `user["name"]`을 읽습니다.
 
@@ -178,6 +178,33 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 ```sh
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
+
+## 바이너리 데이터
+
+`bytes`는 0부터 255까지의 정수를 담는 불변 바이트열입니다. `b"\x00\xff"`와
+`b'abc'` 모두 이스케이프를 지원하며 중괄호는 그대로 읽습니다.
+`bytes(text)`는 문자열을 UTF-8로 인코딩하고 `decode(data)`는 UTF-8을
+검사해 문자열로 변환합니다. `bytes()`는 빈 바이트열, `bytes(n)`은 0으로
+채운 n바이트, `bytes([65, 66])`는 `b"AB"`입니다.
+
+```jhps
+let header = b"JH\0" + to_bytes(513, 2, "little")
+println(to_hex(header))                          // 4a48000102
+println(int_from_bytes(header[3:], "little"))   // 513
+println(bytes("지후").decode())                   // 지후
+```
+
+`from_hex("00 FF")`는 두 자리씩 16진수를 읽습니다. 바이트 사이의 공백은
+생략할 수 있습니다. `to_bytes(n, width, order, signed)`는 정수를 1~8바이트에
+담고 `int_from_bytes(data, order, signed)`는 최대 8바이트를 정수로 읽습니다.
+기본값은 빅 엔디언(`"big"`)과 부호 없는 수(`false`)입니다. 하위 바이트부터
+쓰려면 `"little"`을, 2의 보수로 부호를 표현하려면 `true`를 지정하세요.
+값이 정한 바이트 폭이나 스크립트 정수 범위를 넘으면 오류가 납니다.
+
+인덱싱, 순회, 슬라이스, 이어 붙이기, 반복은 바이트 단위로 동작합니다.
+`in`, `find`, `count`는 한 바이트를 나타내는 정수나 바이트열을 찾습니다.
+`split`, `join`, `replace`, `starts_with`, `ends_with`에는 구분자나 찾을 값도
+바이트열로 전달합니다. JSON에 담으려면 `to_hex`나 `decode`로 먼저 변환하세요.
 
 ## 리스트와 딕셔너리 컴프리헨션
 
@@ -237,6 +264,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)`와 `write_text(path, text)`는 UTF-8을 사용합니다. 상대 경로는
   작업 디렉터리를 기준으로 합니다. 쓸 내용을 모두 기록한 뒤에 기존 일반 파일을
   교체합니다.
+- `read_bytes(path)`와 `write_bytes(path, data)`는 바이트를 그대로 읽고 씁니다.
+  `read_stdin()`은 남은 표준 입력을 바이트열로 읽고 `write_stdout(data)`는
+  바이트열을 그대로 출력합니다. `print(data)`는 이스케이프가 든 리터럴을 출력합니다.
 - `exists(path)`, `is_file(path)`, `is_dir(path)`, `is_link(path)`로 경로를
   검사합니다. `is_link`만 심볼릭 링크 자체를 검사합니다. `file_size(path)`는
   일반 파일의 바이트 수를 반환합니다. 리눅스의 `cwd()`는 현재 디렉터리를,
@@ -248,8 +278,9 @@ println(json_stringify({"total": total}))  // {"total":42}
   읽습니다. 직렬화한 숫자를 다시 읽으면 같은 값이 됩니다.
 - 리눅스에서 `env(name, fallback)`은 환경 변수를 읽습니다. 기본값은 `null`입니다.
   `run(["program", "arg"])`은 프로그램에 인자 목록을 직접 전달합니다. 결과는
-  `status`, `stdout`, `stderr`가 든 딕셔너리입니다. 두 출력은 모두 UTF-8이어야 합니다.
-  두 번째 인자로 옵션 딕셔너리를 전달할 수 있습니다. `input`은 표준 입력,
+  `status`, `stdout`, `stderr`가 든 딕셔너리입니다. 기본적으로 두 출력을 UTF-8로
+  읽습니다. 두 번째 인자로 `{"binary": true}`를 전달하면 바이트열로 받습니다.
+  같은 옵션 딕셔너리의 `input`은 표준 입력에 전달할 문자열이나 바이트열,
   `cwd`는 하위 프로세스의 작업 디렉터리, `env`는 `PATH`를 포함한 전체 환경을
   지정합니다. 생략한 옵션은 부모의 설정을 따릅니다.
   `run(["cat"], {"input": "hello"}).stdout`은 `"hello"`를 반환합니다.

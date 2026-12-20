@@ -79,25 +79,35 @@ fn byte_offset(s: *Object, index: i64) -> i64 {
     return pos
 }
 
-fn owned_text(m: *Machine, data: *u8, len: i64) -> Value {
-    var v = container(m, S_STR)
+// Strings and immutable byte strings share a NUL-terminated storage
+// convention. Only conversion to str validates and counts scalars.
+fn owned_data(m: *Machine, kind: i64, data: *u8, len: i64) -> Value {
+    var v = container(m, kind)
     v.obj.data = data
     v.obj.len = len
-    v.n = count_chars(data, len)
+    v.n = if kind == S_STR { count_chars(data, len) } else { len }
     if v.n < 0 { return fail(m, "invalid UTF-8 string") }
     return v
 }
 
+fn owned_text(m: *Machine, data: *u8, len: i64) -> Value { owned_data(m, S_STR, data, len) }
+
+fn copy_data(m: *Machine, kind: i64, data: *u8, len: i64) -> Value {
+    return owned_data(m, kind, substring(m.heap, data, len), len)
+}
+
 fn text(m: *Machine, data: *u8, len: i64) -> Value {
-    return owned_text(m, substring(m.heap, data, len), len)
+    return copy_data(m, S_STR, data, len)
 }
 
 fn string(m: *Machine, data: *u8) -> Value { text(m, data, length(data)) }
 
-fn finish_text(m: *Machine, b: *Buffer) -> Value {
+fn finish_data(m: *Machine, kind: i64, b: *Buffer) -> Value {
     push(b, 0)
-    return owned_text(m, b.data, b.len - 1)
+    return owned_data(m, kind, b.data, b.len - 1)
 }
+
+fn finish_text(m: *Machine, b: *Buffer) -> Value { finish_data(m, S_STR, b) }
 
 fn character(m: *Machine, s: *Object, pos: i64) -> Value {
     return text(m, s.data + pos, width(s.data[pos]))
@@ -134,8 +144,9 @@ fn decimal(b: *Buffer, value: i64) {
     }
 }
 
-fn quoted_text(b: *Buffer, s: *Object) {
+fn quoted_text(b: *Buffer, s: *Object, binary: bool) {
     let hex: *u8 = "0123456789abcdef"
+    if binary { push(b, 98) }
     push(b, 34)
     var i = 0
     while i < s.len {
@@ -143,8 +154,8 @@ fn quoted_text(b: *Buffer, s: *Object) {
         if ch == 10 { literal(b, "\\n") }
         else if ch == 13 { literal(b, "\\r") }
         else if ch == 9 { literal(b, "\\t") }
-        else if ch < 32 {
-            literal(b, "\\u00")
+        else if ch < 32 || (binary && ch >= 127) {
+            if binary { literal(b, "\\x") } else { literal(b, "\\u00") }
             push(b, hex[ch >> 4] as i64)
             push(b, hex[ch & 15] as i64)
         } else {
@@ -169,8 +180,10 @@ fn format_value(m: *Machine, b: *Buffer, v: Value, json: bool, outer: *Seen, dep
     } else if v.kind == S_INT { decimal(b, v.n) }
     else if v.kind == S_FLOAT { write_float(m.floats, b, v.n) }
     else if v.kind == S_STR {
-        if json || outer != null { quoted_text(b, v.obj) }
+        if json || outer != null { quoted_text(b, v.obj, false) }
         else { append(b, v.obj.data, v.obj.len) }
+    } else if v.kind == S_BYTES && !json {
+        quoted_text(b, v.obj, true)
     } else if v.kind == S_LIST || v.kind == S_DICT {
         var p = outer
         while p != null {
@@ -288,7 +301,8 @@ fn find_text(s: *Object, pattern: *Object, start: i64) -> i64 {
     return -1
 }
 
-fn split_replace(m: *Machine, s: *Object, sep: *Object, replacement: *Object) -> Value {
+fn split_replace(m: *Machine, seq: Value, sep: *Object, replacement: *Object) -> Value {
+    let s = seq.obj
     if sep.len == 0 { return fail(m, "separator must not be empty") }
     let parts = container(m, S_LIST)
     let b = buffer(m.heap)
@@ -297,12 +311,12 @@ fn split_replace(m: *Machine, s: *Object, sep: *Object, replacement: *Object) ->
         var end = find_text(s, sep, start)
         if end == -1 { end = s.len }
         if replacement == null {
-            add_item(m, parts.obj, text(m, s.data + start, end - start))
+            add_item(m, parts.obj, copy_data(m, seq.kind, s.data + start, end - start))
         } else { append(b, s.data + start, end - start) }
         if end == s.len { break }
         if replacement != null { append(b, replacement.data, replacement.len) }
         start = end + sep.len
     }
     if replacement == null { return parts }
-    return finish_text(m, b)
+    return finish_data(m, seq.kind, b)
 }
