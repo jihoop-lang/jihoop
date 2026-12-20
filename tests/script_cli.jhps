@@ -1,0 +1,164 @@
+// Black-box tests of the compiler, VM and standalone Script executables.
+// Run in a temporary directory provided by the test driver.
+let compiler = args[0]
+let root = args[1]
+let script = "{root}/program with spaces.jhps"
+let output = "{root}/script program"
+let data = "{root}/한글.txt"
+
+fn expect(cmd, status, stdout, diagnostic) {
+    let result = run(cmd)
+    assert(result.status == status, "{cmd} returned {result.status}: {result.stderr}")
+    assert(result.stdout == stdout, "unexpected stdout: {result.stdout}")
+    if diagnostic == "" {
+        assert(result.stderr == "", result.stderr)
+    } else {
+        assert(contains(result.stderr, diagnostic), "expected {diagnostic} in {result.stderr}")
+    }
+}
+
+write_text(output, "preserve")
+write_text(data, "before")
+let errors = [
+    ["let = 1", "expected a name"],
+    ["let x = missing", "unknown name missing"],
+    ["let x = 1; x = 2", "immutable binding x"],
+    ["let x = 1; var x = 2", "duplicate binding x"],
+    [`fn inc(n) { n + 1 }; inc()`, "wrong number of arguments to inc"],
+    ["println(len(1, 2))", "wrong number of arguments to len"],
+    ["let x: nope = 0", "unknown type nope"],
+    ["break", "require a loop"],
+    [`for n in [1] { fn f() { continue } }`, "require a loop"],
+    ["return 0", "outside a function"],
+    [`fn f(n, n) { n }`, "duplicate binding n"],
+    ["let bad = [1, 2", "expected ]"],
+    ["let n = 9223372036854775808", "does not fit i64"],
+    ['println("{1 + }")', "expected an expression"],
+    ['println("bad)', "unterminated string"],
+    ['println("\\z")', "unknown escape"],
+    ['println("\\xff")', "invalid UTF-8"],
+    ["/* /* */", "unterminated block comment"],
+    ["let x = 1 x", "expected newline"],
+    [`if true { pub fn f() { 0 } }`, "file-level fn"]
+]
+for pair in errors {
+    let before = "write_text({json_stringify(data)}, 'after')\n"
+    write_text(script, before + pair[0])
+    expect([compiler, "check", script], 1, "", pair[1])
+    expect([compiler, "run", script], 1, "", pair[1])
+    expect([compiler, "build", script, "-o", output], 1, "", pair[1])
+}
+assert(read_text(output) == "preserve" && read_text(data) == "before")
+
+let runtime = [
+    ["assert(false, 'wrong')", "assertion failed: wrong"],
+    ["1 / 0", "division by zero"],
+    ["-9223372036854775808 % -1", "division overflow"],
+    ["let x = 1; x()", "expected fn"],
+    ["let f = len; f()", "wrong number of arguments"],
+    [`fn loop() { loop() }; loop()`, "call depth limit"],
+    [`if 1 { 0 }`, "expected bool"],
+    ["true && 1", "expected bool"],
+    ["var x: int = 3; x = false", "expected int"],
+    [`fn f(n: bool) { n }; f(1)`, "expected bool"],
+    [`fn f() -> list { 1 }; f()`, "expected list"],
+    ["[0][-2]", "index out of range"],
+    ["[1][1] = 0", "index out of range"],
+    [`{}['absent']`, "missing dictionary key"],
+    [`{[]: 1}`, "dictionary keys"],
+    ["pop([])", "empty list"],
+    ["range(0, 10, 0)", "step cannot be zero"],
+    ["int('9223372036854775808')", "does not fit i64"],
+    ["split('aa', '')", "must not be empty"],
+    ["json_parse('01')", "trailing data"],
+    ["json_parse('[0,]')", "expected JSON value"],
+    ["json_parse('1.1')", "integer JSON"],
+    ["json_parse('\"\\\\uD800\"')", "invalid JSON escape"],
+    [`let d = {}; d.x = d; json_stringify(d)`, "cyclic JSON"],
+    ["read_text('a\\0b')", "embedded NUL"],
+    ["run([])", "nonempty argument list"]
+]
+for pair in runtime {
+    write_text(script, pair[0])
+    expect([compiler, "check", script], 0, "", "")
+    expect([compiler, "run", script], 1, "", pair[1])
+}
+
+let helper = "{root}/helper.jhps"
+let second = "{root}/second.jhps"
+let native = "{root}/native.jhp"
+write_text(native, `pub fn pick(flag: bool, x: i64) -> i64 { if flag { x } else { 0 } }
+pub fn record() {}
+fn hidden() -> i64 { 42 }
+pub fn pointer(p: *u8) -> i64 { 42 }
+`)
+write_text(helper, `import "native.jhp" { pick as select, record }
+let private = 40
+pub let state = [0]
+pub fn get_value(n) { record(); select(true, private + n) }
+state[0] += 1
+println("init")
+`)
+write_text(second, `import "./helper.jhps" { state }
+pub fn read() { state[0] }`)
+write_text(script, `import "helper.jhps" { get_value as f, state }
+import "second.jhps" { read }
+let private = 0
+state[0] += 1
+println(private, f(2), read(), args[0])
+exit(7)
+`)
+expect([compiler, "check", script], 0, "", "")
+expect([compiler, "run", script, "--", "a; b"], 7, "init\n0 42 2 a; b\n", "")
+for path in [script, helper, second, native] {
+    expect([compiler, "build", script, "-o", path], 1, "", "replace an input")
+}
+expect([compiler, "build", "-O3", script, "-o", output], 0, "", "")
+write_text(script, 'import "helper.jhps" { private }')
+expect([compiler, "check", script], 1, "", "private script name")
+write_text(script, 'import "native.jhp" { hidden }')
+expect([compiler, "check", script], 1, "", "private")
+write_text(script, 'import "native.jhp" { pointer }')
+expect([compiler, "check", script], 1, "", "i64 or bool")
+write_text(script, 'import "native.jhp" { pick }; pick(0, 1)')
+expect([compiler, "run", script], 1, "", "expected bool")
+write_text(script, "import 'native.jhp' {{ pick }}; pick(true)")
+expect([compiler, "check", script], 1, "", "wrong number of arguments to pick")
+write_text(script, 'import "helper.jhps" { f }; f()')
+write_text(helper, 'pub fn f() { 1 / 0 }')
+expect([compiler, "run", script], 1, "", "helper.jhps:1:16: error: division by zero")
+write_text(helper, 'import "second.jhps" { read }')
+expect([compiler, "check", script], 1, "", "cyclic script import")
+
+// The executable still works after all of its inputs have changed.
+write_text(native, "bad")
+expect([output, "a; b"], 7, "init\n0 42 2 a; b\n", "")
+write_text(script, `#!/usr/bin/env -S jihoop run
+let path = args[0]
+write_text(path, "after\n")
+println(read_text(path).trim())
+`)
+expect([compiler, "check", script], 0, "", "")
+assert(read_text(data) == "before")
+expect([compiler, "run", script, "--", data], 0, "after\n", "")
+assert(read_text(data) == "after\n")
+
+// Run the actual manual programs, keeping the examples in both languages
+// in sync. The last three blocks are a library, its client and a native call.
+fn snippets(path) {
+    let parts = read_text(path).split("```jhps\n")
+    let blocks = []
+    for i in range(1, len(parts)) { push(blocks, parts[i].split("```")[0]) }
+    blocks
+}
+let blocks = snippets("docs/script.md")
+assert(len(blocks) == 8 && blocks == snippets("docs/ko/script.md"))
+let answers = ["20\n", "red 2\nblue 1\n", "12 15\n",
+               "Hello, 지후! 2\n지 / A / B\n", '{"total":42}\n', "", "42\n", "20\n"]
+write_text("{root}/math.jhp", read_text("examples/script/math.jhp"))
+for i in range(len(blocks)) {
+    if i == 5 { write_text("{root}/scores.jhps", blocks[i]) }
+    write_text(script, blocks[i])
+    expect([compiler, "run", script, "--", "red", "blue", "red"], 0, answers[i], "")
+}
+println("Script CLI checks passed")

@@ -20,6 +20,8 @@
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |
 | `out/jihoop run examples/hello.jhp -- world` | 현재 프로세스에서 결과를 실행합니다. |
+| `out/jihoop run examples/script/pipeline.jhps` | [Jihoop Script](script.md) 파일을 실행합니다. |
+| `out/jihoop repl` | 리눅스에서 Jihoop Script 대화형 환경을 엽니다. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | 로컬 의존성을 찾아 프로젝트를 실행합니다. |
 
 [프로젝트와 패키지](packages.md)에서는 소스 인자를 생략하면 `jihoop.jihoop`에
@@ -29,7 +31,7 @@
 빌드에서는 `-o`도 생략할 수 있습니다.
 
 `build`는 목적지 옆에 임시 파일을 쓰고 성공하면 이름을 바꿉니다. 입력 파일을
-목적지로 지정할 수 없습니다. `run`은 리눅스의 `memfd_create`와 `execveat`를 쓰며
+목적지로 지정할 수 없습니다. 네이티브 프로그램의 `run`은 리눅스의 `memfd_create`와 `execveat`를 쓰며
 `argv[0]`에 소스 경로를 넣습니다. 메모리 파일에서 실행할 수 없는 시스템에서는
 `build`로 저장한 바이너리를 실행하세요. 소스나 입출력 오류의 종료 상태는 1, 사용법
 오류는 2입니다. `run`이 성공하면 실행한 프로그램의 종료 상태를 그대로 전달합니다.

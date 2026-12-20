@@ -24,7 +24,6 @@ import hit
 import incremental
 import inductive
 import kernel
-import monad
 import modules
 import native_os
 import optimizer
@@ -39,6 +38,11 @@ import yoneda
 COMPILER = Path(sys.argv[1]).resolve()
 ENV = {**os.environ, "PATH": ""}
 CASES = [
+    ("examples/script/hello.jhps", [], 0, "Hello, Jihoo!\nHello, Alice!\nHello, Bob!\n"),
+    ("examples/script/pipeline.jhps", [], 0, "20\n"),
+    ("examples/script/native.jhps", [], 0, "20\n"),
+    ("examples/script/count.jhps", ["봄", "여름", "봄"], 0, "봄 2\n여름 1\n"),
+    ("tests/script.jhps", ["지후", "--test", "a b"], 0, "Script checks passed for 지후\n"),
     ("examples/hello.jhp", [], 0, "Hello, jihoop!\n"),
     ("examples/hello.jhp", ["지후!"], 0, "Hello, 지후!\n"),
     ("examples/choice.jhp", [], 40, ""),
@@ -348,6 +352,32 @@ def tokens(tmp):
     print("short and long token spellings, reserved names and source locations passed")
 
 
+def scripts(tmp):
+    work = tmp / "script"
+    work.mkdir()
+    invoke(COMPILER, "run", "tests/script_cli.jhps", "--", COMPILER, work.resolve(),
+           output="Script CLI checks passed\n")
+    session = b"""var x = 20
+fn add(n) {
+    x += n
+    x
+}
+add(1)
+let broken =
+1 / 0
+let broken = add(21)
+broken
+:quit
+"""
+    repl = invoke(COMPILER, "repl", stdin=session, output="21\n42\n", error="expected an expression")
+    assert b"division by zero" in repl.stderr
+    path = work / "input.jhps"
+    path.write_text('println(env("JHPS_NAME"), input(), input())')
+    invoke(COMPILER, "run", path, env={"PATH": "", "JHPS_NAME": "지후"},
+           stdin=b"hello\r\n", output="지후 hello null\n")
+    print("Jihoop Script diagnostics, modules, standalone builds, input and REPL recovery passed")
+
+
 def source_paths(tmp):
     help_text = invoke(COMPILER, "--help", output=None).stdout
     assert b"SOURCE.jhp" in help_text and b"SOURCE.jp" not in help_text
@@ -617,6 +647,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="out") as folder:
         root = Path(folder)
         positive(root)
+        scripts(root)
         tokens(root)
         source_paths(root)
         assembly.rejection(root, COMPILER, invoke)
@@ -646,7 +677,10 @@ if __name__ == "__main__":
         differential.run(root, COMPILER, invoke)
         derived.run(root, COMPILER, invoke)
         yoneda.run(root, COMPILER, invoke)
-        monad.run(root, COMPILER, invoke)
+        writer = invoke(COMPILER, "run", "tests/monad.jhps", "--", COMPILER,
+                        root / "monad.jhp", Path("examples/monad.jhp").resolve(),
+                        output="Writer, 27 button sequences, 324 equations and 3 rejections passed\n")
+        print(writer.stdout.decode(), end="")
         torusgroup.run(root, COMPILER, invoke)
         eightgroup.run(root, COMPILER, invoke)
         quotient.run(root, COMPILER, invoke)

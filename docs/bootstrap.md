@@ -203,7 +203,7 @@ localization at zero divisors and an open subscheme on all three hosts.
 [Yoneda tests](../tests/yoneda.py) enumerate all 256 endomaps of the
 four functions on booleans. They compare the four natural ones and
 their composites with the results of the Yoneda equivalence.
-[Monad tests](../tests/monad.py) compare both ways of grouping all 27
+[Monad tests in Jihoop Script](../tests/monad.jhps) compare both ways of grouping all 27
 sequences of three button presses with direct execution. They also
 reject violations of naturality and each unit law. A [separate
 example](../tests/monad_bad.jhp) satisfies both unit laws but fails

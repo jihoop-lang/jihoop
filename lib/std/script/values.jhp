@@ -1,0 +1,221 @@
+fn expect(m: *Machine, value: Value, kind: i64) -> bool {
+    if value.kind == kind || (kind == S_FN && value.kind >= S_FN) { return true }
+    let message = join(m.heap, "expected ", type_name(kind))
+    fail(m, join(m.heap, message, join(m.heap, ", got ", type_name(value.kind))));
+    return false
+}
+
+fn grow(m: *Machine, obj: *Object, need: i64) {
+    if need <= obj.cap { return }
+    var cap = 4
+    while cap < need { cap *= 2 }
+    let data = alloc(m.heap, cap * size_of(Value)) as *Value
+    copy_bytes(data as *u8, obj.items as *u8, obj.len * size_of(Value))
+    obj.items = data
+    obj.cap = cap
+}
+
+fn add_item(m: *Machine, obj: *Object, item: Value) {
+    grow(m, obj, obj.len + 1)
+    obj.items[obj.len] = item
+    obj.len += 1
+}
+
+fn bytes_match(a: *u8, b: *u8, size: i64) -> bool {
+    var i = 0
+    while i < size {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn same_scalar(a: Value, b: Value) -> bool {
+    if a.kind != b.kind || a.n != b.n { return false }
+    if a.obj == b.obj { return true }
+    if a.kind == S_STR {
+        return a.obj.len == b.obj.len && bytes_match(a.obj.data, b.obj.data, a.obj.len)
+    }
+    if a.kind == S_RANGE { return a.obj.base == b.obj.base && a.obj.step == b.obj.step }
+    return false
+}
+
+// Each dictionary stores alternating keys and values in insertion order.
+// The index has one slot per value word, so occupancy never exceeds 1/2.
+fn key_hash(key: Value) -> i64 {
+    var h = key.n ^ (key.kind * 65537)
+    if key.kind == S_STR {
+        var i = 0
+        while i < key.obj.len {
+            h = (h * 16777619) ^ (key.obj.data[i] as i64)
+            i += 1
+        }
+    }
+    return h ^ (h >> 16)
+}
+
+fn key_slot(d: *Object, key: Value) -> i64 {
+    var pos = key_hash(key) & (d.cap - 1)
+    while d.index[pos] != 0 {
+        if same_scalar(d.items[d.index[pos] - 1], key) { break }
+        pos = (pos + 1) & (d.cap - 1)
+    }
+    return pos
+}
+
+// The index contains the (odd, nonzero) position of the value.
+fn find_key(d: *Object, key: Value) -> i64 {
+    if d.len == 0 { return 0 }
+    return d.index[key_slot(d, key)]
+}
+
+fn valid_key(m: *Machine, key: Value) -> bool {
+    if key.kind >= S_NULL && key.kind <= S_STR { return true }
+    fail(m, "dictionary keys must be strings, integers, booleans or null");
+    return false
+}
+
+fn set_key(m: *Machine, d: *Object, key: Value, value: Value) {
+    if !valid_key(m, key) { return }
+    let prior = find_key(d, key)
+    if prior != 0 {
+        d.items[prior] = value
+        return
+    }
+    if d.len == d.cap {
+        grow(m, d, d.len + 2)
+        d.index = alloc(m.heap, d.cap * 8) as *i64
+        var i = 0
+        while i < d.len {
+            d.index[key_slot(d, d.items[i])] = i + 1
+            i += 2
+        }
+    }
+    d.index[key_slot(d, key)] = d.len + 1
+    d.items[d.len] = key
+    d.items[d.len + 1] = value
+    d.len += 2
+}
+
+struct Pair { a: *Object, b: *Object, outer: *Pair }
+
+fn same_value(m: *Machine, a: Value, b: Value, outer: *Pair, depth: i64) -> bool {
+    if a.kind != b.kind { return false }
+    if a.kind == S_BUILTIN { return equal(m.pool + a.n, m.pool + b.n) }
+    if a.kind != S_LIST && a.kind != S_DICT { return same_scalar(a, b) }
+    if a.obj == b.obj { return true }
+    if a.obj.len != b.obj.len { return false }
+    var p = outer
+    while p != null {
+        if p.a == a.obj && p.b == b.obj { return true }
+        p = p.outer
+    }
+    if depth > 128 {
+        fail(m, "comparison nested too deeply");
+        return false
+    }
+    var pair = zeroed(Pair)
+    pair.a = a.obj
+    pair.b = b.obj
+    pair.outer = outer
+    var i = 0
+    while i < a.obj.len {
+        var j = i
+        if a.kind == S_DICT {
+            j = find_key(b.obj, a.obj.items[i])
+            if j == 0 { return false }
+            i += 1
+        }
+        if !same_value(m, a.obj.items[i], b.obj.items[j], &pair, depth + 1) { return false }
+        i += 1
+    }
+    return true
+}
+
+fn size(m: *Machine, v: Value) -> i64 {
+    if v.kind == S_STR || v.kind == S_RANGE { return v.n }
+    if v.kind == S_LIST { return v.obj.len }
+    if v.kind == S_DICT { return v.obj.len / 2 }
+    fail(m, "expected a list, dictionary, string or range");
+    return 0
+}
+
+fn position(m: *Machine, seq: Value, key: Value) -> i64 {
+    let n = size(m, seq)
+    if !expect(m, key, S_INT) { return -1 }
+    var i = key.n
+    if i < 0 { i += n }
+    if i < 0 || i >= n { return -1 }
+    return i
+}
+
+fn indexed(m: *Machine, seq: Value, key: Value, fallback: Value) -> Value {
+    if seq.kind == S_DICT {
+        if !valid_key(m, key) { return none() }
+        let k = find_key(seq.obj, key)
+        if k != 0 { return seq.obj.items[k] }
+        if fallback.kind != 0 { return fallback }
+        return fail(m, "missing dictionary key")
+    }
+    let i = position(m, seq, key)
+    if i < 0 {
+        if fallback.kind != 0 { return fallback }
+        return fail(m, "index out of range")
+    }
+    if seq.kind == S_RANGE { return number(seq.obj.base + i * seq.obj.step) }
+    if seq.kind == S_STR { return character(m, seq.obj, byte_offset(seq.obj, i)) }
+    return seq.obj.items[i]
+}
+
+fn assign_index(m: *Machine, seq: Value, key: Value, value: Value) {
+    if seq.kind == S_DICT { set_key(m, seq.obj, key, value); return }
+    if !expect(m, seq, S_LIST) { return }
+    let i = position(m, seq, key)
+    if i < 0 { fail(m, "index out of range"); return }
+    seq.obj.items[i] = value
+}
+
+fn binary_value(m: *Machine, op: *u8, a: Value, b: Value) -> Value {
+    if equal(op, "==") || equal(op, "!=") {
+        return boolean(same_value(m, a, b, null, 0) == (op[0] == '='))
+    }
+    if a.kind == S_STR && b.kind == S_STR && op[0] == '+' {
+        let out = buffer(m.heap)
+        append(out, a.obj.data, a.obj.len)
+        append(out, b.obj.data, b.obj.len)
+        return finish_text(m, out)
+    }
+    if a.kind == S_LIST && b.kind == S_LIST && op[0] == '+' {
+        let out = container(m, S_LIST)
+        grow(m, out.obj, a.obj.len + b.obj.len)
+        var i = 0
+        while i < a.obj.len { add_item(m, out.obj, a.obj.items[i]); i += 1 }
+        i = 0
+        while i < b.obj.len { add_item(m, out.obj, b.obj.items[i]); i += 1 }
+        return out
+    }
+    var x = a.n
+    var y = b.n
+    if a.kind == S_STR && b.kind == S_STR && (op[0] == '<' || op[0] == '>') && op[1] != op[0] {
+        x = compare_text(a.obj, b.obj)
+        y = 0
+    } else if !expect(m, a, S_INT) || !expect(m, b, S_INT) { return none() }
+    if op[0] == '+' { return number(x + y) }
+    if op[0] == '-' { return number(x - y) }
+    if op[0] == '*' { return number(x * y) }
+    if op[0] == '/' || op[0] == '%' {
+        if y == 0 { return fail(m, "division by zero") }
+        if x == -9223372036854775808 && y == -1 { return fail(m, "division overflow") }
+        if op[0] == '/' { return number(x / y) }
+        return number(x % y)
+    }
+    if op[0] == '&' { return number(x & y) }
+    if op[0] == '|' { return number(x | y) }
+    if op[0] == '^' { return number(x ^ y) }
+    if equal(op, "<<") { return number(x << y) }
+    if equal(op, ">>") { return number(x >> y) }
+    if equal(op, "<") { return boolean(x < y) }
+    if equal(op, ">") { return boolean(x > y) }
+    if equal(op, "<=") { return boolean(x <= y) }
+    return boolean(x >= y)
+}

@@ -15,6 +15,8 @@ with `./dev` or `out/jihoop` assume a source checkout.
 - [Your first program and proof](start.md) checks a traffic light from every starting color.
 - [Language guide](language.md) covers syntax, values, pointers, patterns,
   compile-time execution and specialization.
+- [Jihoop Script](script.md) runs dynamic `.jhps` programs, calls Jihoop
+  functions and builds standalone executables.
 - [Modules and visibility](modules.md) explains grouped imports, namespaces,
   local opens, parameterized modules and private implementation files.
 - [Projects and packages](packages.md) explains `jihoop.jihoop`, local and

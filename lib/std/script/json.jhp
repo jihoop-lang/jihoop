@@ -1,0 +1,142 @@
+// The numeric domain of Script is signed i64. Reject fractional and
+// overflowing JSON numbers rather than silently rounding their values.
+struct Json { m: *Machine, data: *u8, pos: i64, end: i64 }
+
+fn skip_space(j: *Json) {
+    while j.pos < j.end && whitespace(j.data[j.pos]) { j.pos += 1 }
+}
+
+fn consume(j: *Json, ch: u8) -> bool {
+    if j.pos == j.end || j.data[j.pos] != ch { return false }
+    j.pos += 1
+    return true
+}
+
+fn code_unit(j: *Json) -> i64 {
+    var n = 0
+    var k = 0
+    while k < 4 {
+        if j.pos == j.end { return -1 }
+        let ch = j.data[j.pos] as i64
+        j.pos += 1
+        n *= 16
+        if ch >= 48 && ch <= 57 { n += ch - 48 }
+        else if ch >= 65 && ch <= 70 { n += ch - 55 }
+        else if ch >= 97 && ch <= 102 { n += ch - 87 }
+        else { return -1 }
+        k += 1
+    }
+    return n
+}
+
+fn unicode_escape(j: *Json, b: *Buffer) -> bool {
+    var cp = code_unit(j)
+    if cp < 0 || (cp >= 0xdc00 && cp <= 0xdfff) { return false }
+    if cp >= 0xd800 && cp <= 0xdbff {
+        if !consume(j, '\\') || !consume(j, 'u') { return false }
+        let lo = code_unit(j)
+        if lo < 0xdc00 || lo > 0xdfff { return false }
+        cp = 0x10000 + (cp - 0xd800) * 1024 + lo - 0xdc00
+    }
+    if cp < 128 { push(b, cp); return true }
+    if cp < 2048 { push(b, 192 | (cp >> 6)) }
+    else {
+        if cp < 65536 { push(b, 224 | (cp >> 12)) }
+        else {
+            push(b, 240 | (cp >> 18))
+            push(b, 128 | ((cp >> 12) & 63))
+        }
+        push(b, 128 | ((cp >> 6) & 63))
+    }
+    push(b, 128 | (cp & 63))
+    return true
+}
+
+fn json_string(j: *Json) -> Value {
+    if !consume(j, '"') { return fail(j.m, "expected JSON string") }
+    let b = buffer(j.m.heap)
+    while j.pos < j.end {
+        let ch = j.data[j.pos]
+        j.pos += 1
+        if ch == '"' { return finish_text(j.m, b) }
+        if ch < 32 { return fail(j.m, "control byte in JSON string") }
+        if ch != '\\' { push(b, ch as i64); continue }
+        if j.pos == j.end { break }
+        let c = j.data[j.pos]
+        j.pos += 1
+        if c == '"' || c == '\\' || c == '/' { push(b, c as i64) }
+        else if c == 'n' { push(b, 10) }
+        else if c == 'r' { push(b, 13) }
+        else if c == 't' { push(b, 9) }
+        else if c == 'b' { push(b, 8) }
+        else if c == 'f' { push(b, 12) }
+        else if c != 'u' || !unicode_escape(j, b) { return fail(j.m, "invalid JSON escape") }
+    }
+    return fail(j.m, "unterminated JSON string")
+}
+
+fn json_word(j: *Json, word: *u8) -> bool {
+    let n = length(word)
+    if j.pos + n > j.end || !bytes_match(j.data + j.pos, word, n) { return false }
+    j.pos += n
+    return true
+}
+
+fn json_value(j: *Json, depth: i64) -> Value {
+    let m = j.m
+    if depth > 128 { return fail(m, "JSON nested too deeply") }
+    skip_space(j)
+    if j.pos == j.end { return fail(m, "expected JSON value") }
+    let ch = j.data[j.pos]
+    if ch == '"' { return json_string(j) }
+    if ch == '[' || ch == '{' {
+        let dict = ch == '{'
+        var end: u8 = ']'
+        var kind = S_LIST
+        if dict { end = '}'; kind = S_DICT }
+        let v = container(m, kind)
+        j.pos += 1
+        skip_space(j)
+        if consume(j, end) { return v }
+        while !m.failed {
+            var key = none()
+            if dict {
+                key = json_string(j)
+                skip_space(j)
+                if !consume(j, ':') { return fail(m, "expected : in JSON object") }
+            }
+            let item = json_value(j, depth + 1)
+            if m.failed { break }
+            if dict { set_key(m, v.obj, key, item) } else { add_item(m, v.obj, item) }
+            skip_space(j)
+            if consume(j, end) { return v }
+            if !consume(j, ',') { return fail(m, "expected comma or end of JSON collection") }
+            skip_space(j)
+        }
+        return none()
+    }
+    if json_word(j, "true") { return boolean(true) }
+    if json_word(j, "false") { return boolean(false) }
+    if json_word(j, "null") { return none() }
+    let start = j.pos
+    consume(j, '-');
+    if !consume(j, '0') {
+        if j.pos == j.end || j.data[j.pos] < '1' || j.data[j.pos] > '9' {
+            return fail(m, "expected JSON value")
+        }
+        while j.pos < j.end && j.data[j.pos] >= '0' && j.data[j.pos] <= '9' { j.pos += 1 }
+    }
+    if consume(j, '.') || consume(j, 'e') || consume(j, 'E') { return fail(m, "expected integer JSON number") }
+    return parse_int(m, j.data + start, j.pos - start)
+}
+
+fn parse_json(m: *Machine, s: *Object) -> Value {
+    var j = zeroed(Json)
+    j.m = m
+    j.data = s.data
+    j.end = s.len
+    let value = json_value(&j, 0)
+    skip_space(&j)
+    if j.pos != j.end { return fail(m, "trailing data after JSON value") }
+    return value
+}

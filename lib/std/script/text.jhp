@@ -1,0 +1,243 @@
+// Strings are valid UTF-8. Keep both the byte length (Object.len) and
+// the number of Unicode scalar values (Value.n), including embedded NUL.
+fn width(ch: u8) -> i64 {
+    if ch < 128 { return 1 }
+    if ch < 224 { return 2 }
+    if ch < 240 { return 3 }
+    return 4
+}
+
+fn count_chars(data: *u8, n: i64) -> i64 {
+    var count = 0
+    var i = 0
+    while i < n {
+        let ch = data[i]
+        let k = width(ch)
+        if k > 1 {
+            if ch < 194 || ch > 244 || i + k > n { return -1 }
+            let b = data[i + 1]
+            if (ch == 224 && b < 160) || (ch == 237 && b >= 160) ||
+                (ch == 240 && b < 144) || (ch == 244 && b >= 144) { return -1 }
+            var j = 1
+            while j < k {
+                if (data[i + j] & 192) != 128 { return -1 }
+                j += 1
+            }
+        }
+        count += 1
+        i += k
+    }
+    return count
+}
+
+fn byte_offset(s: *Object, index: i64) -> i64 {
+    var i = 0
+    var pos = 0
+    while i < index && pos < s.len {
+        pos += width(s.data[pos])
+        i += 1
+    }
+    return pos
+}
+
+fn owned_text(m: *Machine, data: *u8, len: i64) -> Value {
+    var v = container(m, S_STR)
+    v.obj.data = data
+    v.obj.len = len
+    v.n = count_chars(data, len)
+    if v.n < 0 { return fail(m, "invalid UTF-8 string") }
+    return v
+}
+
+fn text(m: *Machine, data: *u8, len: i64) -> Value {
+    return owned_text(m, substring(m.heap, data, len), len)
+}
+
+fn string(m: *Machine, data: *u8) -> Value { text(m, data, length(data)) }
+
+fn finish_text(m: *Machine, b: *Buffer) -> Value {
+    push(b, 0)
+    return owned_text(m, b.data, b.len - 1)
+}
+
+fn character(m: *Machine, s: *Object, pos: i64) -> Value {
+    return text(m, s.data + pos, width(s.data[pos]))
+}
+
+fn compare_text(a: *Object, b: *Object) -> i64 {
+    var i = 0
+    while i < a.len && i < b.len {
+        if a.data[i] != b.data[i] { return (a.data[i] as i64) - (b.data[i] as i64) }
+        i += 1
+    }
+    return a.len - b.len
+}
+
+fn literal(b: *Buffer, s: *u8) { append(b, s, length(s)) }
+
+fn decimal(b: *Buffer, value: i64) {
+    var n = value
+    if n < 0 { push(b, 45) } else { n = -n }
+    let start = b.len
+    while true {
+        push(b, 48 - n % 10)
+        n = n / 10
+        if n == 0 { break }
+    }
+    var i = start
+    var j = b.len - 1
+    while i < j {
+        let ch = b.data[i]
+        b.data[i] = b.data[j]
+        b.data[j] = ch
+        i += 1
+        j -= 1
+    }
+}
+
+fn quoted_text(b: *Buffer, s: *Object) {
+    let hex: *u8 = "0123456789abcdef"
+    push(b, 34)
+    var i = 0
+    while i < s.len {
+        let ch = s.data[i] as i64
+        if ch == 10 { literal(b, "\\n") }
+        else if ch == 13 { literal(b, "\\r") }
+        else if ch == 9 { literal(b, "\\t") }
+        else if ch < 32 {
+            literal(b, "\\u00")
+            push(b, hex[ch >> 4] as i64)
+            push(b, hex[ch & 15] as i64)
+        } else {
+            if ch == 34 || ch == 92 { push(b, 92) }
+            push(b, ch)
+        }
+        i += 1
+    }
+    push(b, 34)
+}
+
+struct Seen { obj: *Object, outer: *Seen }
+
+// Top-level strings print as-is. In collections, quote and escape them.
+// JSON mode additionally rejects cycles, non-string keys and callables.
+fn format_value(m: *Machine, b: *Buffer, v: Value, json: bool, outer: *Seen, depth: i64) {
+    if m.failed { return }
+    if depth > 128 { fail(m, "value nested too deeply"); return }
+    if v.kind == S_NULL { literal(b, "null") }
+    else if v.kind == S_BOOL {
+        if v.n == 0 { literal(b, "false") } else { literal(b, "true") }
+    } else if v.kind == S_INT { decimal(b, v.n) }
+    else if v.kind == S_STR {
+        if json || outer != null { quoted_text(b, v.obj) }
+        else { append(b, v.obj.data, v.obj.len) }
+    } else if v.kind == S_LIST || v.kind == S_DICT {
+        var p = outer
+        while p != null {
+            if p.obj == v.obj {
+                if json { fail(m, "cyclic JSON value"); }
+                else { literal(b, "...") }
+                return
+            }
+            p = p.outer
+        }
+        var seen = zeroed(Seen)
+        seen.obj = v.obj
+        seen.outer = outer
+        let dict = v.kind == S_DICT
+        if dict { push(b, 123) } else { push(b, 91) }
+        var i = 0
+        while i < v.obj.len && !m.failed {
+            if i > 0 {
+                push(b, 44)
+                if !json { push(b, 32) }
+            }
+            if dict {
+                if json && v.obj.items[i].kind != S_STR {
+                    fail(m, "JSON object keys must be strings");
+                    return
+                }
+                format_value(m, b, v.obj.items[i], json, &seen, depth + 1)
+                push(b, 58)
+                if !json { push(b, 32) }
+                i += 1
+            }
+            format_value(m, b, v.obj.items[i], json, &seen, depth + 1)
+            i += 1
+        }
+        if dict { push(b, 125) } else { push(b, 93) }
+    } else if json { fail(m, "value cannot be encoded as JSON"); }
+    else if v.kind == S_RANGE {
+        literal(b, "range(")
+        decimal(b, v.obj.base)
+        literal(b, ", step=")
+        decimal(b, v.obj.step)
+        literal(b, ", len=")
+        decimal(b, v.n)
+        push(b, 41)
+    } else { literal(b, "<fn>") }
+}
+
+fn stringify(m: *Machine, v: Value, json: bool) -> Value {
+    if !json && v.kind == S_STR { return v }
+    let b = buffer(m.heap)
+    format_value(m, b, v, json, null, 0)
+    return finish_text(m, b)
+}
+
+fn parse_int(m: *Machine, data: *u8, n: i64) -> Value {
+    var i = 0
+    let negative = n > 0 && data[0] == '-'
+    if negative || (n > 0 && data[0] == '+') { i += 1 }
+    if i == n { return fail(m, "expected an integer") }
+    var limit = -9223372036854775807
+    if negative { limit -= 1 }
+    var value = 0
+    while i < n {
+        let d = (data[i] as i64) - 48
+        if d < 0 || d > 9 { return fail(m, "expected an integer") }
+        if value < (limit + d) / 10 { return fail(m, "integer does not fit i64") }
+        value = value * 10 - d
+        i += 1
+    }
+    if negative { return number(value) }
+    return number(-value)
+}
+
+fn whitespace(ch: u8) -> bool { ch == 32 || ch == 10 || ch == 13 || ch == 9 }
+
+fn trim(m: *Machine, s: *Object) -> Value {
+    var start = 0
+    var end = s.len
+    while start < end && whitespace(s.data[start]) { start += 1 }
+    while end > start && whitespace(s.data[end - 1]) { end -= 1 }
+    return text(m, s.data + start, end - start)
+}
+
+fn find_text(s: *Object, pattern: *Object, start: i64) -> i64 {
+    var i = start
+    while i + pattern.len <= s.len {
+        if bytes_match(s.data + i, pattern.data, pattern.len) { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn split_replace(m: *Machine, s: *Object, sep: *Object, replacement: *Object) -> Value {
+    if sep.len == 0 { return fail(m, "separator must not be empty") }
+    let parts = container(m, S_LIST)
+    let b = buffer(m.heap)
+    var start = 0
+    while true {
+        var end = find_text(s, sep, start)
+        if end == -1 { end = s.len }
+        if replacement == null {
+            add_item(m, parts.obj, text(m, s.data + start, end - start))
+        } else { append(b, s.data + start, end - start) }
+        if end == s.len { break }
+        if replacement != null { append(b, replacement.data, replacement.len) }
+        start = end + sep.len
+    }
+    if replacement == null { return parts }
+    return finish_text(m, b)
+}

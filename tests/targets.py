@@ -132,6 +132,7 @@ def matrix(tmp, opts):
             invoke(*runner(host), work / "stage1", "build", "compiler/main.jhp", "-o", second)
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
+        invoke(*command, "run", "examples/script/pipeline.jhps", output="20\n")
         if host == "wasm32":
             invoke(tool("NODE", "node"), "--no-warnings", "tests/module_identity.mjs", command[-1])
             invoke(*command, "check", "--watch", "tests/modules.jhp", status=1, error="--watch requires Linux")

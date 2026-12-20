@@ -12,6 +12,10 @@ REPO = "https://github.com/jihoop-lang/jihoop/"
 EXAMPLES = json.loads((SITE / "examples.json").read_text())
 
 
+def example_path(name):
+    return "examples/" + (name if name.endswith(".jhps") else name + ".jhp")
+
+
 class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
@@ -63,7 +67,7 @@ class Page(HTMLParser):
             if attr in a:
                 self.links.append(urljoin(self.url, a[attr]))
         if tag == "button" and "data-file" in a or tag == "option" and a.get("value"):
-            assert "examples/" + (a.get("data-file") or a["value"]) + ".jhp" in EXAMPLES, a
+            assert example_path(a.get("data-file") or a["value"]) in EXAMPLES, a
 
 
 def verify_link(origin, url, pages):
@@ -83,7 +87,7 @@ def verify_link(origin, url, pages):
     if parsed.fragment:
         assert unquote(parsed.fragment) in pages[target].ids, (origin, url)
     for name in parse_qs(parsed.query).get("example", []):
-        assert f"examples/{name}.jhp" in EXAMPLES, (origin, url)
+        assert example_path(name) in EXAMPLES, (origin, url)
 
 
 def verify_language(pages, language, folder, sources, modules):

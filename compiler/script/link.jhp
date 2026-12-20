@@ -1,0 +1,172 @@
+fn sc_import_native(p: *Script, path: *Token, name: *Token, local_name: *Token) {
+    let f = alloc(p.mem, size_of(ScriptNative)) as *ScriptNative
+    f.id = p.count
+    p.count += 1
+    f.path = path
+    f.name = name
+    let b = sc_bind(p, local_name, local_name.text, false, S_FN)
+    b.native = f
+    f.pc = sc_pc(p)
+    sc_emit(p, local_name, SC_NATIVE, f.id)
+    sc_emit(p, local_name, SC_STORE, b.slot)
+    f.next = p.natives
+    p.natives = f
+}
+
+fn sc_module(src: *Input, path: *Token, alias: *u8) -> *Module {
+    var owner = src.project.root
+    let file = source_path(src, &owner, path.src.path, path)
+    let imp = alloc(src.mem, size_of(Import)) as *Import
+    imp.site = path
+    imp.alias = alloc(src.mem, size_of(Token)) as *Token
+    *imp.alias = *path
+    imp.alias.kind = TK_NAME
+    imp.alias.text = alias
+    imp.alias.size = length(alias)
+    imp.target = load(src, owner, select_source(src, file), path, null, 1)
+    imp.next = src.root.imports
+    src.root.imports = imp
+    return imp.target
+}
+
+// Use a synthetic root in memory. Imports still go through the normal
+// module loader, and save() protects the original script and all inputs.
+fn sc_input(a: *Arena, opt: *Options) -> *Input {
+    let p = opt.script
+    let src = alloc(a, size_of(Input)) as *Input
+    src.mem = a
+    src.project = opt.project
+    src.target = opt.target
+    src.script = p
+    src.root = alloc(a, size_of(Module)) as *Module
+    src.root.source = p.source
+    var file = p.files
+    while file != null {
+        let source = file.source
+        source.scope = src.root
+        source.active = true
+        source.next = src.sources
+        src.sources = source
+        file = file.next
+    }
+    sc_module(src, import_path(a, p.tok, "@std/script.jhp"), "rt");
+    var f = p.natives
+    while f != null {
+        f.alias = join(a, "native", decimal_text(a, f.id))
+        f.target = sc_module(src, f.path, f.alias)
+        f = f.next
+    }
+    file = p.files
+    while file != null { file.source.active = false; file = file.next }
+    src.last.next = src.root
+    src.last = src.root
+    return src
+}
+
+fn sc_number(b: *Buffer, n: i64) { append_text(b, decimal_text(b.arena, n)) }
+
+// Imported signatures are known by the time we reach the root. Generate
+// a checked, direct call for each public scalar function. Never interpolate
+// user-provided file paths, string literals or bytecode into Jihoop source.
+fn sc_native_bridge(c: *Compiler, p: *Script, b: *Buffer, f: *ScriptNative) {
+    let g = exported_name(f.target, f.name).global
+    if g == null || g.func == null || is_template(g.func) {
+        error(f.name, "Script imports require an ordinary public function")
+    }
+    let func = g.func
+    append_text(b, "if id == ")
+    sc_number(b, f.id)
+    append_text(b, " {\n")
+    var arg = func.args
+    var count = 0
+    while arg != null {
+        var kind = S_INT
+        if arg.ty == c.bool_ty { kind = S_BOOL }
+        else if arg.ty != c.int_ty { error(f.name, "expected i64 or bool parameters in Script import") }
+        append_text(b, "if !rt.require(m, args[")
+        sc_number(b, count)
+        append_text(b, "], ")
+        sc_number(b, kind)
+        append_text(b, ") { return rt.none() }\n")
+        count += 1
+        arg = arg.next
+    }
+    sc_patch(p, f.pc, (count << 32) | f.id)
+    var use = f.calls
+    while use != null {
+        if use.argc != count { report(use.site, "wrong number of arguments to ", f.name.text) }
+        use = use.next
+    }
+    if func.result == c.int_ty { append_text(b, "return rt.number(") }
+    else if func.result == c.bool_ty { append_text(b, "return rt.boolean(") }
+    else if func.result != c.unit { error(f.name, "expected i64, bool or no result in Script import") }
+    append_text(b, f.alias)
+    append_text(b, ".")
+    append_text(b, f.name.text)
+    append_text(b, "(")
+    arg = func.args
+    count = 0
+    while arg != null {
+        if count != 0 { append_text(b, ", ") }
+        append_text(b, "args[")
+        sc_number(b, count)
+        append_text(b, "].n")
+        if arg.ty == c.bool_ty { append_text(b, " != 0") }
+        count += 1
+        arg = arg.next
+    }
+    if func.result == c.unit { append_text(b, ")\nreturn rt.none()\n}\n") }
+    else { append_text(b, "))\n}\n") }
+}
+
+fn sc_wrapper(c: *Compiler) {
+    let p = c.src.script
+    let b = buffer(c.mem)
+    append_text(b, "fn bridge(m: *rt.Machine, id: i64, args: *rt.Value) -> rt.Value {\n")
+    var f = p.natives
+    while f != null {
+        sc_native_bridge(c, p, b, f)
+        f = f.next
+    }
+    append_text(b, "return rt.none()\n}\nfn main(argc: i64, argv: **u8) -> i64 {\n")
+    append_text(b, "rt.run(\"code\", ")
+    sc_number(b, p.code.len)
+    append_text(b, ", \"pool\", ")
+    sc_number(b, p.scope.slots)
+    append_text(b, ", argc, argv, bridge)\n}\n")
+    push(b, 0)
+    let s = sc_memory(c.mem, "<Jihoop Script>", b.data)
+    s.scope = c.src.root
+    while true {
+        let t = lex(c.mem, s)
+        if t.kind == TK_STR {
+            // All backends copy size + 1 bytes for a string literal.
+            // A Buffer can finish exactly at capacity.
+            let bytes = if equal(t.text, "code") { p.code } else { p.pool }
+            reserve(bytes, 1)
+            bytes.data[bytes.len] = 0
+            t.text = bytes.data
+            t.size = bytes.len
+        }
+        append_token(s.scope, t)
+        if t.kind == TK_EOF { break }
+    }
+}
+
+fn sc_no_native(m: *script_vm.Machine, id: i64, args: *script_vm.Value) -> script_vm.Value {
+    return script_vm.none()
+}
+
+fn sc_program(a: *Arena, path: *u8) -> *Script {
+    let p = new_script(a)
+    sc_source(p, sc_file(p, path, null).source)
+    sc_emit(p, p.tok, SC_END, 0)
+    return p
+}
+
+fn sc_run(opt: *Options, argc: i64, argv: **u8) -> i64 {
+    let p = opt.script
+    let start = opt.first_arg - 1
+    return script_vm.run(p.code.data, p.code.len, p.pool.data, p.scope.slots,
+                         argc - start, argv + start, sc_no_native)
+}

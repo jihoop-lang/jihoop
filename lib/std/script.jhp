@@ -1,0 +1,235 @@
+// Jihoop Script execution engine. The compiler and standalone programs
+// use the same loop. Only the compiler emits instructions.
+import "../libjihoop/platform.jhp" *
+import "arena.jhp" *
+import "bytes.jhp" *
+import "io.jhp" *
+import "script/ops.jhp" *
+
+pub struct Value {
+    kind: i64
+    n: i64
+    obj: *Object
+}
+
+// Strings own their bytes. Arrays, dictionary entries and lexical scopes
+// store values inline. A closure pairs a code index with its defining scope.
+struct Object {
+    parent: *Object
+    data: *u8
+    items: *Value
+    index: *i64
+    len: i64
+    cap: i64
+    base: i64
+    step: i64
+    forwarding: *Object
+    pending: *Object
+}
+
+struct Call {
+    pc: i64
+    base: i64
+    scope: *Object
+}
+
+pub struct Machine {
+    heap: *Arena
+    threshold: i64
+    code: *i64
+    pool: *u8
+    pc: i64
+    stack: *Value
+    top: i64
+    calls: *Call
+    depth: i64
+    scope: *Object
+    globals: *Object
+    env: **u8
+    failed: bool
+    stopped: bool
+    status: i64
+}
+
+const STACK_LIMIT = 65536
+const CALL_LIMIT = 4096
+
+fn location(m: *Machine, pc: i64) {
+    if m.code == null { put(2, "jihoop: arguments"); return }
+    let site = m.code[2 * pc]
+    // Source boundaries are rare. Walk back only when reporting an error.
+    var i = pc
+    while i >= 0 && (m.code[i * 2] & 255) != SC_SOURCE { i -= 1 }
+    if i < 0 { put(2, "<script>") }
+    else { put(2, m.pool + m.code[2 * i + 1]) }
+    put(2, ":")
+    put_int(2, site >> 32)
+    put(2, ":")
+    put_int(2, (site >> 8) & 0xffffff)
+}
+
+fn fail(m: *Machine, reason: *u8) -> Value {
+    if !m.failed {
+        m.failed = true
+        location(m, m.pc - 1)
+        put(2, ": error: ")
+        put(2, reason)
+        put(2, "\n")
+        var i = m.depth
+        while i > 0 && i > m.depth - 8 {
+            i -= 1
+            put(2, "  called from ")
+            location(m, m.calls[i].pc - 1)
+            put(2, "\n")
+        }
+    }
+    return zeroed(Value)
+}
+
+fn scalar(kind: i64, n: i64) -> Value {
+    var v = zeroed(Value)
+    v.kind = kind
+    v.n = n
+    return v
+}
+
+pub fn number(n: i64) -> Value { scalar(S_INT, n) }
+pub fn boolean(b: bool) -> Value { scalar(S_BOOL, b as i64) }
+pub fn none() -> Value { scalar(S_NULL, 0) }
+
+fn object(a: *Arena) -> *Object { alloc(a, size_of(Object)) as *Object }
+
+fn container(m: *Machine, kind: i64) -> Value {
+    var v = scalar(kind, 0)
+    v.obj = object(m.heap)
+    return v
+}
+
+// Collect only between instructions. At those points no transient values
+// live in native locals. Forwarding preserves sharing and cycles, and the
+// explicit work list handles arbitrarily deep container graphs.
+fn move_object(a: *Arena, work: **Object, old: *Object) -> *Object {
+    if old == null { return null }
+    if old.forwarding != null { return old.forwarding }
+    let obj = object(a)
+    *obj = *old
+    old.forwarding = obj
+    obj.pending = *work
+    *work = obj
+    return obj
+}
+
+fn move_values(a: *Arena, work: **Object, items: *Value, n: i64) {
+    var i = 0
+    while i < n {
+        items[i].obj = move_object(a, work, items[i].obj)
+        i += 1
+    }
+}
+
+fn heap_bytes(a: *Arena) -> i64 {
+    var size = 0
+    var b = a.head
+    while b != null {
+        size += b.used
+        b = b.previous
+    }
+    return size
+}
+
+fn collect(m: *Machine) {
+    let a = arena()
+    var work: *Object = null
+    m.globals = move_object(a, &work, m.globals)
+    m.scope = move_object(a, &work, m.scope)
+    move_values(a, &work, m.stack, m.top)
+    var i = 0
+    while i < m.depth {
+        m.calls[i].scope = move_object(a, &work, m.calls[i].scope)
+        i += 1
+    }
+    while work != null {
+        let obj = work
+        work = obj.pending
+        obj.pending = null
+        obj.parent = move_object(a, &work, obj.parent)
+        if obj.data != null { obj.data = substring(a, obj.data, obj.len) }
+        if obj.items != null {
+            let size = obj.cap * size_of(Value)
+            let items = alloc(a, size) as *Value
+            copy_bytes(items as *u8, obj.items as *u8, obj.len * size_of(Value))
+            obj.items = items
+            move_values(a, &work, items, obj.len)
+        }
+        if obj.index != null {
+            let index = alloc(a, obj.cap * 8) as *i64
+            copy_bytes(index as *u8, obj.index as *u8, obj.cap * 8)
+            obj.index = index
+        }
+    }
+    release(m.heap)
+    m.heap = a
+    m.threshold = 0x100000 + heap_bytes(a) * 2
+}
+
+include "script/values.jhp"
+include "script/text.jhp"
+include "script/json.jhp"
+include "script/io.jhp"
+include "script/host.jhp"
+include "script/builtins.jhp"
+include "script/vm.jhp"
+
+pub fn valid_text(data: *u8, len: i64) -> bool { count_chars(data, len) >= 0 }
+
+pub fn machine(a: *Arena, argc: i64, argv: **u8) -> *Machine {
+    let m = alloc(a, size_of(Machine)) as *Machine
+    m.heap = arena()
+    m.threshold = 0x100000
+    m.stack = alloc(a, STACK_LIMIT * size_of(Value)) as *Value
+    m.calls = alloc(a, CALL_LIMIT * size_of(Call)) as *Call
+    m.env = argv + argc + 1
+    m.globals = object(m.heap)
+    let args = container(m, S_LIST)
+    var i = 1
+    while i < argc {
+        add_item(m, args.obj, string(m, argv[i]))
+        if m.failed { exit(1) }
+        i += 1
+    }
+    add_item(m, m.globals, args)
+    return m
+}
+
+pub fn evaluate(m: *Machine, code: *i64, pool: *u8, start: i64, slots: i64,
+                comptime native: fn(*Machine, i64, *Value) -> Value) -> i64 {
+    m.code = code
+    m.pool = pool
+    m.pc = start
+    m.top = 0
+    m.depth = 0
+    m.scope = m.globals
+    m.failed = false
+    grow(m, m.globals, slots)
+    m.globals.len = slots
+    return interpret(m, native)
+}
+
+pub fn require(m: *Machine, value: Value, kind: i64) -> bool { expect(m, value, kind) }
+
+pub fn run(code: *u8, size: i64, pool: *u8, slots: i64, argc: i64, argv: **u8,
+           comptime native: fn(*Machine, i64, *Value) -> Value) -> i64 {
+    let a = arena()
+    let m = machine(a, argc, argv)
+    // The compiler's Buffer is word-aligned. Literal bytes in an ELF or
+    // WASI image can follow an arbitrary number of other string bytes.
+    var words = code as *i64
+    if (code as i64 & 7) != 0 {
+        words = alloc(a, size) as *i64
+        copy_bytes(words as *u8, code, size)
+    }
+    let status = evaluate(m, words, pool, 0, slots, native)
+    release(m.heap)
+    release(a)
+    return status
+}

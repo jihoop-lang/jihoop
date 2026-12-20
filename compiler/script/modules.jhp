@@ -1,0 +1,103 @@
+fn sc_location(p: *Script, site: *Token, source: *Source) {
+    sc_emit(p, site, SC_SOURCE, sc_pool(p, source.path, length(source.path)))
+}
+
+// Each file has a separate lexical name table. File-level bindings occupy
+// distinct slots of the shared global frame, even when two files use the
+// same local names. Emit initialization code at the first import only.
+fn sc_file(p: *Script, path: *u8, site: *Token) -> *ScriptFile {
+    let stat = alloc(p.mem, 144) as *i64
+    let known = os_stat(path, stat, 0) == 0 && stat[1] != 0
+    var key = path
+    if !known && HOST_TARGET == WASM32 {
+        let normalized = path_below(p.mem, ".", ".", path)
+        if normalized != null { key = normalized }
+    }
+    var old = p.files
+    while old != null {
+        let s = old.source
+        if equal(s.key, key) || (known && stat[0] == s.device && stat[1] == s.inode) {
+            if s.active { error(site, "cyclic script import") }
+            return old
+        }
+        old = old.next
+    }
+    let file = alloc(p.mem, size_of(ScriptFile)) as *ScriptFile
+    let s = read_source(p.mem, path)
+    file.source = s
+    s.key = key
+    if known { s.device = stat[0]; s.inode = stat[1] }
+    file.next = p.files
+    p.files = file
+    return file
+}
+
+fn sc_load(p: *Script, path: *Token) -> *ScriptFile {
+    if path.text[0] == '@' { error(path, "use a file path for a .jhps import") }
+    let name = file_at(p.mem, dir_name(p.mem, p.source.path), path.text)
+    let file = sc_file(p, name, path)
+    if file.names != null { return file }
+    if p.depth >= 48 { error(path, "too many levels of script imports") }
+    let scope = p.scope
+    let source = p.source
+    let tok = p.tok
+    let prev = p.prev
+    p.scope = alloc(p.mem, size_of(ScriptScope)) as *ScriptScope
+    p.scope.names = p.prelude
+    p.scope.slots = scope.slots
+    p.depth += 1
+    sc_source(p, file.source)
+    p.depth -= 1
+    file.names = p.scope.names
+    scope.slots = p.scope.slots
+    p.scope = scope
+    p.source = source
+    p.tok = tok
+    p.prev = prev
+    sc_location(p, path, source)
+    return file
+}
+
+fn sc_import_name(p: *Script, file: *ScriptFile, name: *Token, local_name: *Token) {
+    var original = file.names
+    while original != p.prelude {
+        if equal(original.name, name.text) {
+            if !original.public { report(name, "private script name ", name.text) }
+            let b = sc_bind(p, local_name, local_name.text, false, original.annotation)
+            b.arity = original.arity
+            sc_emit(p, name, SC_LOAD, original.slot)
+            sc_emit(p, name, SC_STORE, b.slot)
+            return
+        }
+        original = original.next
+    }
+    report(name, "unknown script export ", name.text)
+}
+
+fn sc_import(p: *Script, site: *Token) {
+    if p.scope.outer != null { error(site, "imports belong at file scope") }
+    if p.repl { error(site, "imports require a script file") }
+    let path = p.tok
+    if path.kind != TK_STR { error(path, "expected a quoted module path") }
+    if path.text == null {
+        p.source.pos -= 1
+        quoted(p.mem, path, p.source, false)
+    }
+    if path.kind != TK_STR || path.size < 5 || path.size != length(path.text) || !plain_text(path.text) {
+        error(path, "expected a .jhp or .jhps module path")
+    }
+    sc_next(p)
+    sc_expect(p, "{")
+    if spelled(p.tok, "}") { error(p.tok, "empty import list") }
+    var file: *ScriptFile = null
+    if script_path(path.text) { file = sc_load(p, path) }
+    else if !equal(path.text + (path.size - 4), ".jhp") { error(path, "expected a .jhp or .jhps module path") }
+    while !sc_eat(p, "}") {
+        let name = sc_name(p)
+        var local_name = name
+        if sc_eat(p, "as") { local_name = sc_name(p) }
+        if file != null { sc_import_name(p, file, name, local_name) }
+        else { sc_import_native(p, path, name, local_name) }
+        if !sc_eat(p, ",") { sc_expect(p, "}"); break }
+    }
+}

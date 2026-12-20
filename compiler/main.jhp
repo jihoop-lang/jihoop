@@ -3,10 +3,19 @@ import "../lib/libjihoop/crt.jhp" { libjihoop_start, libjihoop_x86_64, libjihoop
 import "../lib/std/arena.jhp" *
 import "../lib/std/bytes.jhp" *
 import "../lib/std/io.jhp" *
+import "../lib/std/script.jhp" as script_vm
+import "../lib/std/script/ops.jhp" *
 
 include "files.jhp"
 include "resources.jhp"
 include "lex.jhp"
+include "script/compiler.jhp"
+include "script/expr.jhp"
+include "script/statements.jhp"
+include "script/prelude.jhp"
+include "script/link.jhp"
+include "script/modules.jhp"
+include "script/repl.jhp"
 include "modules.jhp"
 include "namespaces.jhp"
 include "incremental.jhp"
@@ -105,6 +114,10 @@ fn target_id(name: *u8) -> i64 {
 fn usage(fd: i64) {
     put(fd, "usage: jihoop build [--target ARCH] [SOURCE.jhp] [-o PROGRAM]\n")
     put(fd, "       jihoop run [SOURCE.jhp] [-- ARG ...]\n")
+    put(fd, "       jihoop run SCRIPT.jhps [-- ARG ...]\n")
+    put(fd, "       jihoop check SCRIPT.jhps\n")
+    put(fd, "       jihoop build [--target ARCH] SCRIPT.jhps -o PROGRAM\n")
+    put(fd, "       jihoop repl\n")
     put(fd, "       jihoop check [--lib] [--incremental | --watch] [--target ARCH] [SOURCE.jhp]\n")
     put(fd, "       jihoop emit-core [--target ARCH] [SOURCE.jhp]\n")
     package_usage(fd)
@@ -195,7 +208,7 @@ fn execute(a: *Arena, image: *Buffer, argc: i64, argv: **u8, opt: *Options) {
     fatal("cannot run in-memory executable, use build -o PROGRAM")
 }
 
-type Command = Help | Version | Doc | Search | Packages | Check | Dump | Run | Build | Invalid
+type Command = Help | Version | Doc | Search | Packages | Check | Dump | Run | Build | Repl | Invalid
 
 struct Options {
     optimize: bool
@@ -205,6 +218,7 @@ struct Options {
     watch: bool
     prior: *Compiler
     project: *Project
+    script: *Script
     march: i64
     target: i64
     path: *u8
@@ -216,6 +230,7 @@ struct Options {
 fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
     if argc == 2 && equal(argv[1], "--help") { return Command.Help }
     if argc == 2 && equal(argv[1], "--version") { return Command.Version }
+    if argc == 2 && equal(argv[1], "repl") { return Command.Repl }
     if argc >= 2 && equal(argv[1], "doc") { return Command.Doc }
     if argc >= 2 && equal(argv[1], "search") { return Command.Search }
     if argc < 2 { return Command.Invalid }
@@ -282,13 +297,21 @@ fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
     if opt.march == -1 && (!opt.optimize || HOST_TARGET != X86_64 || opt.target != X86_64) {
         fatal("-march=native requires -O3 and a native x86_64 Linux build")
     }
-    if opt.incremental { return Command.Check }
+    if opt.incremental {
+        if script_path(opt.path) { fatal("--incremental and --watch require a .jhp source") }
+        return Command.Check
+    }
     if !prepare_input(a, opt, argv + argc + 1, null) { return Command.Invalid }
+    if script_path(opt.path) {
+        if opt.library { fatal("--lib requires a Jihoop source file") }
+        opt.script = sc_program(a, opt.path)
+    }
     if equal(cmd, "build") { return Command.Build }
     if equal(cmd, "check") { return Command.Check }
     if equal(cmd, "emit-core") { return Command.Dump }
     if equal(cmd, "run") {
-        if opt.target != HOST_TARGET || HOST_TARGET == WASM32 { fatal("run requires a native Linux target, use build") }
+        if opt.target != HOST_TARGET || (HOST_TARGET == WASM32 &&
+            (opt.script == null || opt.script.natives != null)) { fatal("run requires a native Linux target, use build") }
         return Command.Run
     }
     return Command.Invalid
@@ -303,6 +326,10 @@ fn prepare_input(a: *Arena, opt: *Options, env: **u8, watch: *Watcher) -> bool {
         return false
     }
     opt.path = file_at(a, p.dir, p.entry)
+    if opt.incremental && script_path(opt.path) {
+        put(2, "jihoop: --incremental and --watch require a .jhp source\n")
+        exit(2)
+    }
     return true
 }
 
@@ -312,7 +339,8 @@ fn compile(a: *Arena, opt: *Options, check_only: bool) -> *Compiler {
         resolve_project(pr)
         save_project(pr, null, format_lock(pr))
     }
-    let src = input(a, opt.path, opt.target, pr, opt.prior)
+    let src = if opt.script != null { sc_input(a, opt) }
+              else { input(a, opt.path, opt.target, pr, opt.prior) }
     if opt.prior != null && same_program(src, opt.prior.src) {
         if opt.cubical.stats { work_summary(null) }
         return opt.prior
@@ -346,15 +374,19 @@ fn main(argc: i64, argv: **u8) -> i64 {
     match options(a, opt, argc, argv) {
         Help => usage(1)
         Version => println("jihoop 0.9.0")
+        Repl => { status = sc_repl(a, argv) }
         Doc => { status = documentation(a, argc, argv) }
         Search => { status = search_docs(a, argc, argv) }
         Packages => { status = manage_packages(a, argc, argv) }
         Check => {
             if opt.incremental { status = check_session(opt, argv + argc + 1) }
-            else { compile(a, opt, true); }
+            else if opt.script == null || opt.script.natives != null { compile(a, opt, true); }
         }
         Dump => dump_core(compile(a, opt, false))
-        Run => execute(a, generate(compile(a, opt, false)), argc, argv, opt)
+        Run => {
+            if opt.script != null && opt.script.natives == null { status = sc_run(opt, argc, argv) }
+            else { execute(a, generate(compile(a, opt, false)), argc, argv, opt) }
+        }
         Build => {
             let c = compile(a, opt, false)
             if opt.output == null { opt.output = project_output(a, opt.project.root, opt.target) }

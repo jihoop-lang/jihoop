@@ -1,0 +1,218 @@
+fn sc_return(p: *Script, site: *Token) {
+    sc_check(p, site, p.result)
+    sc_emit(p, site, SC_RETURN, 0)
+}
+
+// The closure captures the outer environment. When called, the VM uses
+// the frame header to allocate locals and install the arguments in order.
+fn sc_function(p: *Script, site: *Token, name: *ScriptName, single: *Token, arrow: bool) {
+    sc_nest(p)
+    let outer_loop = p.loop
+    let result = p.result
+    p.loop = null
+    p.result = S_ANY
+    let start = sc_pc(p)
+    sc_emit(p, site, SC_FUNCTION, 0)
+    sc_emit(p, site, SC_FRAME, 0)
+    sc_scope(p)
+    if single != null {
+        sc_bind(p, single, single.text, false, S_ANY);
+    } else {
+        while !sc_eat(p, ")") {
+            let param = sc_name(p)
+            let kind = sc_annotation(p)
+            let b = sc_bind(p, param, param.text, false, kind)
+            if kind != S_ANY {
+                sc_emit(p, param, SC_LOAD, b.slot)
+                sc_check(p, param, kind)
+                sc_emit(p, param, SC_DROP, 0)
+            }
+            if !sc_eat(p, ",") { sc_expect(p, ")"); break }
+        }
+        if sc_eat(p, "->") { p.result = sc_type(p) }
+        if arrow { sc_expect(p, "=>") }
+    }
+    let arity = p.scope.slots
+    if name != null { name.arity = arity | (arity << 16) }
+    if sc_eat(p, "{") {
+        sc_statements(p, true)
+        sc_expect(p, "}")
+    } else {
+        if !arrow { sc_expect(p, "=>") }
+        sc_expr(p, 0);
+    }
+    sc_return(p, site)
+    sc_patch(p, start, sc_pc(p))
+    sc_patch(p, start + 1, (arity << 32) | p.scope.slots)
+    p.scope = p.scope.outer
+    p.result = result
+    p.loop = outer_loop
+    p.depth -= 1
+}
+
+fn sc_block(p: *Script, value: bool, item: *Token) {
+    sc_nest(p)
+    sc_expect(p, "{")
+    let site = p.prev
+    sc_scope(p)
+    let start = sc_pc(p)
+    sc_emit(p, site, SC_ENTER, 0)
+    if item != null {
+        let b = sc_bind(p, item, item.text, false, S_ANY)
+        sc_emit(p, item, SC_STORE, b.slot)
+    }
+    sc_statements(p, value)
+    sc_expect(p, "}")
+    var slots = p.scope.slots
+    // A for-loop body consumes one value provided by SC_NEXT.
+    if item != null { slots = slots | (1 << 32) }
+    sc_patch(p, start, slots)
+    sc_emit(p, site, SC_LEAVE, 0)
+    p.scope = p.scope.outer
+    p.depth -= 1
+}
+
+fn sc_if(p: *Script, site: *Token) {
+    sc_nest(p)
+    sc_expr(p, 0);
+    let branch = sc_pc(p)
+    sc_emit(p, site, SC_FALSE, 0)
+    sc_block(p, true, null)
+    let done = sc_pc(p)
+    sc_emit(p, site, SC_JUMP, 0)
+    sc_patch(p, branch, sc_pc(p))
+    if sc_eat(p, "else") {
+        if sc_eat(p, "if") { sc_if(p, p.prev) }
+        else { sc_block(p, true, null) }
+    } else { sc_emit(p, site, SC_NULL, 0) }
+    sc_patch(p, done, sc_pc(p))
+    p.depth -= 1
+}
+
+fn sc_loop(p: *Script, site: *Token, iterator: bool) {
+    var loop = zeroed(ScriptLoop)
+    loop.outer = p.loop
+    loop.level = p.scope.level
+    loop.iterator = iterator
+    var item: *Token = null
+    if iterator {
+        item = sc_name(p)
+        sc_expect(p, "in")
+        sc_expr(p, 0);
+        sc_emit(p, site, SC_INT, 0)
+    }
+    loop.start = sc_pc(p)
+    if !iterator { sc_expr(p, 0); }
+    let end = sc_pc(p)
+    if iterator { sc_emit(p, site, SC_NEXT, 0) }
+    else { sc_emit(p, site, SC_FALSE, 0) }
+    p.loop = &loop
+    sc_block(p, false, item)
+    sc_emit(p, site, SC_JUMP, loop.start)
+    sc_patch(p, end, sc_pc(p))
+    var fix = loop.breaks
+    while fix != null {
+        sc_patch(p, fix.offset, sc_pc(p))
+        fix = fix.next
+    }
+    p.loop = loop.outer
+}
+
+fn sc_jump(p: *Script, site: *Token) {
+    let loop = p.loop
+    if loop == null { error(site, "break and continue require a loop") }
+    sc_emit(p, site, SC_UNWIND, p.scope.level - loop.level)
+    if spelled(site, "continue") {
+        sc_emit(p, site, SC_JUMP, loop.start)
+        return
+    }
+    if loop.iterator {
+        sc_emit(p, site, SC_DROP, 0)
+        sc_emit(p, site, SC_DROP, 0)
+    }
+    let fix = alloc(p.mem, size_of(Fixup)) as *Fixup
+    fix.next = loop.breaks
+    fix.offset = sc_pc(p)
+    loop.breaks = fix
+    sc_emit(p, site, SC_JUMP, 0)
+}
+
+fn sc_assignment(p: *Script, b: *ScriptName) {
+    let op = sc_take(p)
+    if b == null { error(op, "expected a variable or index before assignment") }
+    let indexed = b.slot == -2
+    if !indexed && !b.writable { report(op, "cannot reassign immutable binding ", b.name) }
+    // The left side has already emitted a load. For plain assignment
+    // discard it. For compound assignment keep both container and key.
+    if spelled(op, "=") { p.code.len -= 16 }
+    else if indexed { p.code.data[p.code.len - 16] = SC_KEEP_INDEX as u8 }
+    sc_expr(p, 0);
+    if !spelled(op, "=") { sc_emit(p, op, SC_BINARY, sc_pool(p, op.text, 1)) }
+    if indexed { sc_emit(p, op, SC_SET_INDEX, 0) }
+    else {
+        sc_check(p, op, b.annotation)
+        sc_emit(p, op, SC_STORE, sc_address(p, b))
+    }
+}
+
+fn sc_ends(p: *Script) -> bool {
+    return p.tok.kind == TK_EOF || spelled(p.tok, "}") || !same_line(p.prev, p.tok)
+}
+
+fn sc_statement(p: *Script) -> bool {
+    let site = p.tok
+    if sc_eat(p, "pub") {
+        if p.scope.outer != null || p.repl || (!spelled(p.tok, "fn") && !spelled(p.tok, "let")) {
+            error(site, "pub requires a file-level fn or let")
+        }
+        sc_statement(p);
+        p.scope.names.public = true
+        return false
+    }
+    if sc_eat(p, "let") || sc_eat(p, "var") {
+        let name = sc_name(p)
+        let kind = sc_annotation(p)
+        sc_expect(p, "=")
+        sc_expr(p, 0);
+        let b = sc_bind(p, name, name.text, spelled(site, "var"), kind)
+        sc_check(p, name, kind)
+        sc_emit(p, name, SC_STORE, b.slot)
+    } else if sc_eat(p, "fn") {
+        let name = sc_name(p)
+        let b = sc_bind(p, name, name.text, false, S_FN)
+        sc_expect(p, "(")
+        sc_function(p, name, b, null, false)
+        sc_emit(p, name, SC_STORE, b.slot)
+    } else if sc_eat(p, "for") { sc_loop(p, site, true) }
+    else if sc_eat(p, "while") { sc_loop(p, site, false) }
+    else if sc_eat(p, "break") || sc_eat(p, "continue") { sc_jump(p, site) }
+    else if sc_eat(p, "return") {
+        if p.result < 0 { error(site, "return outside a function") }
+        if sc_ends(p) || spelled(p.tok, ";") { sc_emit(p, site, SC_NULL, 0) }
+        else { sc_expr(p, 0); }
+        sc_return(p, site)
+    } else if sc_eat(p, "import") { sc_import(p, site) }
+    else {
+        let b = sc_expr(p, 0)
+        let op = p.tok
+        if spelled(op, "=") || spelled(op, "+=") || spelled(op, "-=") || spelled(op, "*=") {
+            sc_assignment(p, b)
+        } else { return true }
+    }
+    return false
+}
+
+fn sc_statements(p: *Script, want_value: bool) {
+    while p.tok.kind != TK_EOF && !spelled(p.tok, "}") {
+        let site = p.tok
+        let yields = sc_statement(p)
+        let discard = sc_eat(p, ";")
+        if !discard && !sc_ends(p) { error(p.tok, "expected newline or ; after statement") }
+        if yields {
+            if !discard && want_value && spelled(p.tok, "}") { return }
+            if !discard && p.repl && p.scope.outer == null { sc_emit(p, site, SC_ECHO, 0) }
+            else { sc_emit(p, site, SC_DROP, 0) }
+        }
+    }
+    if want_value { sc_emit(p, p.tok, SC_NULL, 0) }
+}

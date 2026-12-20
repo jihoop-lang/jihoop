@@ -1,0 +1,213 @@
+# Jihoop Script
+
+Jihoop Script is a dynamically typed language for automation and data
+processing. A `.jhps` file runs from the first line. It can call public
+functions from `.jhp` files. The compiler and runtime are written in
+Jihoop. Build this checkout with `./dev` to get the commands below.
+
+## Run a script
+
+Save this [pipeline](../examples/script/pipeline.jhps) as `demo.jhps`.
+The two even numbers are 2 and 4. Their squares add up to 20.
+
+```jhps
+let result = [1, 2, 3, 4, 5]
+    |> filter(x => x % 2 == 0)
+    |> map(x => x * x)
+    |> sum()
+
+println(result)  // 20
+```
+
+```sh
+out/jihoop check demo.jhps
+out/jihoop run demo.jhps
+out/jihoop repl
+```
+
+Try the same program in the [playground](https://jihoop-lang.github.io/jihoop/?example=script/pipeline.jhps#playground).
+The Linux REPL remembers bindings between entries. Enter `let n = 6`
+and then `n * 7` to see `42`. A block can span several lines.
+Use `:quit` or Ctrl+D to leave. Put imports in a file.
+
+## Bindings and control flow
+
+Use `let` for a fixed binding and `var` for one you can reassign.
+Lists and dictionaries are shared, so a `let` binding still allows edits
+to their contents. The [word counter](../examples/script/count.jhps)
+keeps the order in which words first appear.
+
+```jhps
+let counts = {}
+for word in args {
+    counts[word] = counts.get(word, 0) + 1
+}
+for word in counts {
+    println("{word} {counts[word]}")
+}
+```
+
+`out/jihoop run examples/script/count.jhps -- red blue red` prints
+`red 2` and `blue 1` on separate lines. `args` contains the strings after
+`--`. In a standalone program it contains the arguments after the program
+name.
+
+- End a statement with a newline, a semicolon or a closing brace. Use
+  `//` or nested `/* … */` comments. Identifiers use ASCII letters,
+  digits and underscores and cannot start with a digit.
+- `if` and `while` require booleans. An `if` expression evaluates just
+  the selected branch. A missing branch gives `null`. Use `break` or
+  `continue` in a `while` or `for` loop.
+- `range(stop)` starts at zero. `range(start, stop, step)` excludes the
+  stop value. The step defaults to one and can be negative. A range
+  uses constant space.
+- Operators follow the [Jihoop precedence rules](language.md#scalars-and-operators).
+  `&&` and `||` short-circuit. `=`, `+=`, `-=` and `*=` update variables
+  and indexed elements. `==` compares lists and dictionaries by contents.
+
+## Functions and pipelines
+
+A function returns its final expression or the value passed to `return`.
+A trailing semicolon discards the final value. Declare names before use.
+A named function can call itself. Each block has its own scope.
+
+```jhps
+fn counter(start: int) -> fn {
+    var total = start
+    fn add(n: int) -> int {
+        total += n
+        total
+    }
+    add
+}
+
+let next = counter(10)
+println(next(2), next(3))  // 12 15
+```
+
+`next` retains the same `total` across calls. You can also write
+`x => x * x`, `(x, y) => x + y` or `fn(x) { x * x }`. Both
+`items |> map(f)` and `items.map(f)` call `map(items, f)`. A pipeline
+may start on the next line. The input is evaluated once.
+
+Optional annotations check values at runtime on initialization,
+reassignment, function entry and return. Types are `any`, `null`,
+`bool`, `int` (also `i64`), `str` (also `string`), `list`, `dict`,
+`range` and `fn`. Use `type(value)` for a value's type name.
+
+Integers are signed 64-bit values. Addition, subtraction and multiplication
+wrap. Division truncates toward zero. Division by zero and the smallest
+integer divided by `-1` report errors. Floating-point and arbitrary-precision
+numbers are outside this first version.
+
+## Strings and collections
+
+Double quotes interpolate expressions. Use `{{` and `}}` for literal
+braces. Single quotes allow escapes without interpolation. Backticks
+preserve all characters, including newlines.
+
+```jhps
+let names = ["지후", "Alice", "Bob"]
+let user = {"name": names[0], "last": names[-1]}
+println("Hello, {user.name}! {len(user.name)}")  // Hello, 지후! 2
+println(names |> map(s => s[0]) |> join(" / "))  // 지 / A / B
+```
+
+UTF-8 strings count and index Unicode scalar values. Indices begin at
+zero. A negative index counts back from the end. Missing keys and
+out-of-range indices are errors. Dictionary keys can be strings, integers,
+booleans or `null`. `user.name` reads `user["name"]`.
+
+| Operation | Functions |
+| --- | --- |
+| Inspect or convert | `len(x)`, `type(x)`, `str(x)`, `int(x)`, `get(x, key, fallback)` with default `null`, `contains(x, item)` |
+| Edit a list | `push(list, item)` appends, `pop(list)` removes and returns the last item |
+| Inspect a dictionary | `keys(d)`, `values(d)` in insertion order |
+| Transform | `map(xs, f)`, `filter(xs, f)` and `enumerate(xs)` return lists |
+| Combine | `sum(xs)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| Work with text | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
+
+## Files, JSON and processes
+
+Use `print` or `println` with any number of space-separated values.
+`input(prompt)` reads one line, returning `null` at EOF. The prompt is
+optional. `assert(condition, message)` reports a failure with an optional
+message. `exit(status)` stops with a code from 0 to 255.
+
+```jhps
+let orders = json_parse(`[{"price": 12}, {"price": 30}]`)
+let total = orders |> map(order => order.price) |> sum()
+println(json_stringify({"total": total}))  // {"total":42}
+```
+
+- `read_text(path)` and `write_text(path, text)` use UTF-8 and paths
+  relative to the working directory. A write replaces a regular file
+  only after the new contents have been written successfully.
+- JSON supports strings, integers, booleans, `null`, lists and objects
+  with string keys. Fractional and exponential numbers are rejected.
+- On Linux, `env(name, fallback)` reads an environment variable. The
+  fallback defaults to `null`. `run(["program", "arg"])` passes an
+  argument list directly to the child process and returns a dictionary
+  with `status`, `stdout` and `stderr`. Both streams must be UTF-8.
+- `http_get(url)` uses `curl` on the Linux `PATH` to fetch HTTP or HTTPS
+  text. Other operations do not require curl. For a JSON endpoint use
+  `http_get(url) |> json_parse()`.
+- WASI uses the preopened directory, returns the fallback for `env` and
+  has no subprocess support. On Linux, scripts run with your permissions.
+  Run trusted code.
+
+The [Writer test](../tests/monad.jhps) generates Jihoop source, invokes
+the compiler and checks both successful proofs and expected diagnostics.
+
+## Import a module
+
+Save the first file as `scores.jhps` and the second beside it as `main.jhps`.
+
+```jhps
+let bonus = 2
+pub fn score(n) { n + bonus }
+```
+
+```jhps
+import "scores.jhps" { score as adjust }
+println(adjust(40))
+```
+
+Only `pub fn` and `pub let` are visible to importers. A script module
+runs once at its first import. Paths are relative to the importing file.
+Cycles are errors.
+
+The [native example](../examples/script/native.jhps) uses functions from
+[math.jhp](../examples/script/math.jhp) as callbacks. Plain public Jihoop
+functions can take `i64` and `bool` and return either type or no value.
+A function without a result returns `null` to Script.
+
+```jhps
+import "math.jhp" { square, even }
+
+let numbers = range(1, 6)
+println(numbers |> filter(even) |> map(square) |> sum())
+```
+
+## Check and build
+
+```sh
+out/jihoop build examples/script/count.jhps -o out/count
+out/count red blue red
+out/jihoop build --target wasm32 examples/script/pipeline.jhps -o out/pipeline.wasm
+node scripts/wasi.cjs out/pipeline.wasm
+```
+
+`check` validates syntax, names and known call arities without executing
+the script. Dynamic errors report a file, line and byte column with
+the caller locations. The `--lib`, `--incremental` and `--watch` modes
+apply to `.jhp` files.
+
+`run` compiles a script to bytecode and executes it in the built-in
+[virtual machine](../lib/std/script.jhp). The runtime reclaims unreachable
+objects, including cycles. `build` embeds the same bytecode and runtime
+into one Linux executable or WASI module. The result runs independently
+of the compiler, source files and Python. Building and calling `.jhp`
+functions use the matching installed `@std` sources. A script with
+`.jhp` imports runs through the native build path on Linux. For WASI,
+build it first and run the resulting module.

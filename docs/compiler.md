@@ -20,6 +20,8 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
 | `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
+| `out/jihoop run examples/script/pipeline.jhps` | Run a [Jihoop Script](script.md) file. |
+| `out/jihoop repl` | Start a Jihoop Script session on Linux. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
 
 For [projects and packages](packages.md), omit the source argument to use
@@ -30,7 +32,7 @@ in advance. A project build can omit `-o` as well.
 
 `build` writes a temporary file beside the destination, then renames it
 after the write succeeds. It rejects a destination that is an input file.
-`run` uses Linux `memfd_create` and `execveat` and sets `argv[0]` to the
+`run` for native programs uses Linux `memfd_create` and `execveat` and sets `argv[0]` to the
 source path. On systems that disallow execution from memory files, use
 `build` and run the saved binary. The driver reports source and I/O
 failures with status 1 and usage errors with status 2. A successful

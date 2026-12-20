@@ -84,6 +84,15 @@ try {
   assert.match(await find('#output').innerText(), /missing +1011/)
   console.log('Cardinal diagonal, iterated limit and playground example passed')
 
+  await visit('?example=script/pipeline.jhps#playground')
+  await p.waitForFunction(() => document.querySelector('#status')?.textContent === 'exit 0')
+  assert.equal(await find('#filename').innerText(), 'pipeline.jhps')
+  assert.equal(await find('#output').textContent(), '20\n')
+  await find('#editor').fill('println("Hello, {6 * 7}!")')
+  await find('#run').click()
+  await p.waitForFunction(() => document.querySelector('#output').textContent.trim() === 'Hello, 42!')
+  console.log('Jihoop Script example and edited script passed')
+
   await visit('docs/start/#check-every-starting-color')
   await find('.theme').click()
   await find('.folio-locale').click()

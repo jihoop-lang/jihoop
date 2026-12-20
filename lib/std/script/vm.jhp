@@ -1,0 +1,207 @@
+fn enter(m: *Machine, parent: *Object, count: i64, base: i64) {
+    let scope = object(m.heap)
+    scope.parent = parent
+    scope.base = base
+    grow(m, scope, count)
+    scope.len = count
+    m.scope = scope
+}
+
+fn binding(m: *Machine, operand: i64) -> *Value {
+    var scope = m.scope
+    var hops = operand >> 32
+    while hops > 0 {
+        scope = scope.parent
+        hops -= 1
+    }
+    return scope.items + (operand & 0xffffffff)
+}
+
+fn unary(m: *Machine, op: i64, v: Value) -> Value {
+    if op == 33 {
+        if !expect(m, v, S_BOOL) { return none() }
+        return boolean(v.n == 0)
+    }
+    if !expect(m, v, S_INT) { return none() }
+    if op == 45 { return number(-v.n) }
+    return number(~v.n)
+}
+
+fn make_collection(m: *Machine, dict: bool, count: i64) {
+    var kind = S_LIST
+    if dict { kind = S_DICT }
+    let result = container(m, kind)
+    var i = m.top - count
+    let start = i
+    while i < m.top && !m.failed {
+        if dict {
+            set_key(m, result.obj, m.stack[i], m.stack[i + 1])
+            i += 2
+        } else {
+            add_item(m, result.obj, m.stack[i])
+            i += 1
+        }
+    }
+    m.stack[start] = result
+    m.top = start + 1
+}
+
+// A loop leaves its iterable and cursor on the stack while the body
+// runs. For text the cursor is a byte offset, avoiding quadratic scans.
+fn next_item(m: *Machine, done: i64) {
+    let v = m.stack[m.top - 2]
+    let pos = m.stack + (m.top - 1)
+    var end = size(m, v)
+    if v.kind == S_STR { end = v.obj.len }
+    if pos.n >= end {
+        m.top -= 2
+        m.pc = done
+        return
+    }
+    if v.kind == S_STR {
+        let ch = character(m, v.obj, pos.n)
+        m.stack[m.top] = ch
+        pos.n += ch.obj.len
+    } else {
+        if v.kind == S_DICT { m.stack[m.top] = v.obj.items[2 * pos.n] }
+        else if v.kind == S_RANGE { m.stack[m.top] = number(v.obj.base + v.obj.step * pos.n) }
+        else { m.stack[m.top] = v.obj.items[pos.n] }
+        pos.n += 1
+    }
+    m.top += 1
+}
+
+fn invoke(m: *Machine, argc: i64, comptime native: fn(*Machine, i64, *Value) -> Value) {
+    let start = m.top - argc - 1
+    let fnval = m.stack[start]
+    let args = m.stack + (start + 1)
+    if fnval.kind == S_BUILTIN {
+        m.stack[start] = builtin(m, m.pool + fnval.n, args, argc)
+        m.top = start + 1
+        return
+    }
+    if !expect(m, fnval, S_FN) { return }
+    var info = fnval.n
+    if fnval.kind == S_FN { info = m.code[fnval.n * 2 + 1] }
+    if argc != info >> 32 {
+        fail(m, "wrong number of arguments");
+        return
+    }
+    if fnval.kind == S_NATIVE {
+        m.stack[start] = native(m, info & 0xffffffff, args)
+        m.top = start + 1
+        return
+    }
+    if m.depth >= CALL_LIMIT { fail(m, "call depth limit exceeded"); return }
+    let call = m.calls + m.depth
+    call.pc = m.pc
+    call.base = start
+    call.scope = m.scope
+    m.depth += 1
+    m.top = start
+    m.pc = fnval.n + 1
+    enter(m, fnval.obj, info & 0xffffffff, start)
+    copy_bytes(m.scope.items as *u8, args as *u8, argc * size_of(Value))
+}
+
+fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -> i64 {
+    var block = m.heap.head
+    let stack = m.stack
+    while !m.failed && !m.stopped {
+        if block != m.heap.head {
+            if heap_bytes(m.heap) >= m.threshold { collect(m) }
+            block = m.heap.head
+        }
+        let op = m.code[m.pc * 2] & 255
+        let arg = m.code[m.pc * 2 + 1]
+        m.pc += 1
+        let t = m.top
+        if t >= STACK_LIMIT { fail(m, "value stack limit exceeded"); break }
+        if op == SC_END { break }
+        if op == SC_SOURCE { continue }
+        if op == SC_INT { stack[t] = number(arg); m.top += 1 }
+        else if op == SC_BOOL { stack[t] = boolean(arg != 0); m.top += 1 }
+        else if op == SC_NULL { stack[t] = none(); m.top += 1 }
+        else if op == SC_TEXT {
+            stack[t] = text(m, m.pool + (arg >> 32), arg & 0xffffffff)
+            m.top += 1
+        } else if op == SC_LIST || op == SC_DICT { make_collection(m, op == SC_DICT, arg) }
+        else if op == SC_BUILTIN {
+            stack[t] = scalar(S_BUILTIN, arg)
+            m.top += 1
+        } else if op == SC_NATIVE {
+            stack[t] = scalar(S_NATIVE, arg)
+            m.top += 1
+        } else if op == SC_FUNCTION {
+            stack[t] = scalar(S_FN, m.pc)
+            stack[t].obj = m.scope
+            m.top += 1
+            m.pc = arg
+        } else if op == SC_CALL { invoke(m, arg, native) }
+        else if op == SC_RETURN {
+            m.depth -= 1
+            let call = m.calls + m.depth
+            m.pc = call.pc
+            m.scope = call.scope
+            stack[call.base] = stack[t - 1]
+            m.top = call.base + 1
+        } else if op == SC_ENTER { enter(m, m.scope, arg & 0xffffffff, t - (arg >> 32)) }
+        else if op == SC_LEAVE { m.scope = m.scope.parent }
+        else if op == SC_UNWIND {
+            var levels = arg
+            while levels > 0 {
+                m.top = m.scope.base
+                m.scope = m.scope.parent
+                levels -= 1
+            }
+        } else if op == SC_LOAD {
+            stack[t] = *binding(m, arg)
+            if stack[t].kind == S_ANY { fail(m, "uninitialized binding"); }
+            m.top += 1
+        } else if op == SC_STORE {
+            *binding(m, arg) = stack[t - 1]
+            m.top -= 1
+        } else if op == SC_INDEX || op == SC_KEEP_INDEX {
+            let result = indexed(m, stack[t - 2], stack[t - 1], zeroed(Value))
+            if op == SC_INDEX { m.top -= 2 }
+            stack[m.top] = result
+            m.top += 1
+        } else if op == SC_SET_INDEX {
+            assign_index(m, stack[t - 3], stack[t - 2], stack[t - 1])
+            m.top -= 3
+        } else if op == SC_DROP { m.top -= 1 }
+        else if op == SC_SWAP {
+            let value = stack[t - 1]
+            stack[t - 1] = stack[t - 2]
+            stack[t - 2] = value
+        } else if op == SC_ECHO {
+            if stack[t - 1].kind != S_NULL { print_values(m, stack + (t - 1), 1, true) }
+            m.top -= 1
+        } else if op == SC_JUMP { m.pc = arg }
+        else if op == SC_FALSE || op == SC_AND || op == SC_OR {
+            let value = stack[t - 1]
+            if !expect(m, value, S_BOOL) { break }
+            let jump = (value.n == 0) != (op == SC_OR)
+            if jump { m.pc = arg }
+            if op == SC_FALSE || !jump { m.top -= 1 }
+        } else if op == SC_CHECK { expect(m, stack[t - 1], arg); }
+        else if op == SC_UNARY { stack[t - 1] = unary(m, arg, stack[t - 1]) }
+        else if op == SC_BINARY {
+            stack[t - 2] = binary_value(m, m.pool + arg, stack[t - 2], stack[t - 1])
+            m.top -= 1
+        } else if op == SC_NEXT { next_item(m, arg) }
+        else if op == SC_FORMAT {
+            let b = buffer(m.heap)
+            var i = t - arg
+            while i < t {
+                format_value(m, b, stack[i], false, null, 0)
+                i += 1
+            }
+            m.top = t - arg
+            stack[m.top] = finish_text(m, b)
+            m.top += 1
+        } else { return 1 }
+    }
+    if m.failed { return 1 }
+    return m.status
+}

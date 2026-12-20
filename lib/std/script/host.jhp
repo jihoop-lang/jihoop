@@ -1,0 +1,103 @@
+import "../../libjihoop/numbers.jhp" { LINUX_NR_EXECVE, LINUX_NR_LSEEK }
+
+fn exec_path(path: *u8, argv: **u8, env: **u8) {
+    syscall(LINUX_NR_EXECVE, path, argv, env);
+}
+
+fn rewind(fd: i64) -> bool { syscall(LINUX_NR_LSEEK, fd, 0, 0) == 0 }
+
+fn create_text(path: *u8) -> i64 { os_create_private(path) }
+
+fn env_lookup(env: **u8, key: *u8, size: i64) -> *u8 {
+    var i = 0
+    while env[i] != null {
+        let entry = env[i]
+        var j = 0
+        while j < size && entry[j] != 0 && key[j] == entry[j] { j += 1 }
+        if j == size && entry[j] == '=' { return entry + j + 1 }
+        i += 1
+    }
+    return null
+}
+
+fn environment(m: *Machine, key: *Object, fallback: Value) -> Value {
+    if !c_string(m, key) { return none() }
+    let value = env_lookup(m.env, key.data, key.len)
+    if value == null { return fallback }
+    return string(m, value)
+}
+
+fn child(m: *Machine, argv: **u8, out: i64, err: i64) {
+    if os_dup(out, 1) < 0 || os_dup(err, 2) < 0 { exit(126) }
+    let cmd = argv[0]
+    var i = 0
+    while cmd[i] != 0 && cmd[i] != '/' { i += 1 }
+    if cmd[i] == '/' {
+        exec_path(cmd, argv, m.env)
+    } else {
+        let path = env_lookup(m.env, "PATH", 4)
+        if path != null {
+            i = 0
+            while path[i] != 0 {
+                let start = i
+                while path[i] != 0 && path[i] != ':' { i += 1 }
+                if i > start {
+                    let dir = substring(m.heap, path + start, i - start)
+                    exec_path(join(m.heap, dir, join(m.heap, "/", cmd)), argv, m.env)
+                }
+                if path[i] != 0 { i += 1 }
+            }
+        }
+    }
+    put(2, "cannot execute ")
+    put(2, cmd)
+    put(2, "\n")
+    exit(127)
+}
+
+// Separate anonymous files avoid blocking on full stdout/stderr pipes.
+// No shell is involved, even when an argument contains metacharacters.
+fn run_process(m: *Machine, cmd: Value) -> Value {
+    if !expect(m, cmd, S_LIST) { return none() }
+    let list = cmd.obj
+    if list.len == 0 { return fail(m, "run expects a nonempty argument list") }
+    let argv = alloc(m.heap, (list.len + 1) * size_of(*u8)) as **u8
+    var i = 0
+    while i < list.len {
+        let arg = list.items[i]
+        if !expect(m, arg, S_STR) || !c_string(m, arg.obj) { return none() }
+        argv[i] = arg.obj.data
+        i += 1
+    }
+    let out = os_memfd("stdout")
+    let err = os_memfd("stderr")
+    if out < 3 || err < 3 {
+        if out >= 0 { os_close(out) }
+        if err >= 0 { os_close(err) }
+        return fail(m, "cannot prepare process output")
+    }
+    let pid = os_fork()
+    if pid == 0 { child(m, argv, out, err) }
+    var status = 0
+    var waited = -1
+    if pid > 0 {
+        waited = os_wait(pid, &status)
+        while waited == -4 { waited = os_wait(pid, &status) }
+    }
+    if pid < 0 || waited != pid || !rewind(out) || !rewind(err) {
+        os_close(out)
+        os_close(err)
+        return fail(m, "cannot run child process")
+    }
+    let stdout = contents(m, out)
+    let stderr = contents(m, err)
+    os_close(out)
+    os_close(err)
+    var code = (status >> 8) & 255
+    if (status & 127) != 0 { code = 128 + (status & 127) }
+    let result = container(m, S_DICT)
+    set_key(m, result.obj, string(m, "status"), number(code))
+    set_key(m, result.obj, string(m, "stdout"), stdout)
+    set_key(m, result.obj, string(m, "stderr"), stderr)
+    return result
+}

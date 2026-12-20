@@ -1,0 +1,274 @@
+// Compile directly to stack instructions. There is no evaluation during
+// parsing, so a bad statement anywhere in the file prevents all effects.
+struct Script {
+    mem: *Arena
+    source: *Source
+    tok: *Token
+    prev: *Token
+    code: *Buffer
+    pool: *Buffer
+    scope: *ScriptScope
+    prelude: *ScriptName
+    files: *ScriptFile
+    loop: *ScriptLoop
+    result: i64
+    depth: i64
+    repl: bool
+    natives: *ScriptNative
+    count: i64
+}
+
+struct ScriptScope {
+    outer: *ScriptScope
+    level: i64
+    names: *ScriptName
+    slots: i64
+}
+
+struct ScriptName {
+    name: *u8
+    slot: i64
+    level: i64
+    writable: bool
+    public: bool
+    annotation: i64
+    arity: i64
+    native: *ScriptNative
+    next: *ScriptName
+}
+
+struct ScriptFile {
+    source: *Source
+    names: *ScriptName
+    next: *ScriptFile
+}
+
+struct ScriptLoop {
+    outer: *ScriptLoop
+    level: i64
+    start: i64
+    breaks: *Fixup
+    iterator: bool
+}
+
+struct ScriptNative {
+    id: i64
+    path: *Token
+    name: *Token
+    pc: i64
+    alias: *u8
+    target: *Module
+    calls: *ScriptCall
+    next: *ScriptNative
+}
+
+struct ScriptCall {
+    site: *Token
+    argc: i64
+    next: *ScriptCall
+}
+
+fn script_path(path: *u8) -> bool {
+    if path == null { return false }
+    let n = length(path)
+    return n >= 5 && equal(path + (n - 5), ".jhps")
+}
+
+fn sc_next(p: *Script) {
+    p.prev = p.tok
+    let s = p.source
+    skip_space(p.mem, s)
+    // Leave the body of a quoted string to the interpolation parser.
+    if at(s) == 34 || at(s) == 39 {
+        p.tok = mark(p.mem, s)
+        p.tok.kind = TK_STR
+        p.tok.text = null
+        advance(s)
+    } else {
+        p.tok = lex(p.mem, s)
+    }
+}
+
+fn sc_take(p: *Script) -> *Token {
+    let t = p.tok
+    sc_next(p)
+    return t
+}
+
+fn sc_eat(p: *Script, word: *u8) -> bool {
+    if !spelled(p.tok, word) { return false }
+    sc_next(p)
+    return true
+}
+
+fn sc_expect(p: *Script, word: *u8) {
+    if !sc_eat(p, word) { report(p.tok, "expected ", word) }
+}
+
+fn sc_reserved(t: *Token) -> bool {
+    return spelled(t, "pub") || spelled(t, "fn") || spelled(t, "let") || spelled(t, "var") ||
+        spelled(t, "if") || spelled(t, "else") || spelled(t, "for") ||
+        spelled(t, "in") || spelled(t, "while") || spelled(t, "break") ||
+        spelled(t, "continue") || spelled(t, "return") || spelled(t, "true") ||
+        spelled(t, "false") || spelled(t, "null") || spelled(t, "import")
+}
+
+fn sc_name(p: *Script) -> *Token {
+    if p.tok.kind != TK_NAME || sc_reserved(p.tok) { error(p.tok, "expected a name") }
+    return sc_take(p)
+}
+
+fn sc_nest(p: *Script) {
+    p.depth += 1
+    if p.depth > 128 { error(p.tok, "script nesting too deep") }
+}
+
+fn sc_pc(p: *Script) -> i64 { p.code.len / 16 }
+
+fn sc_emit(p: *Script, site: *Token, op: i64, arg: i64) {
+    let col = site.col & 0xffffff
+    le(p.code, (site.line << 32) | (col << 8) | op, 8)
+    le(p.code, arg, 8)
+}
+
+fn sc_patch(p: *Script, pc: i64, arg: i64) {
+    let words = p.code.data as *i64
+    words[pc * 2 + 1] = arg
+}
+
+fn sc_pool(p: *Script, text: *u8, n: i64) -> i64 {
+    let index = p.pool.len
+    append(p.pool, text, n)
+    push(p.pool, 0)
+    return index
+}
+
+fn sc_text(p: *Script, site: *Token, data: *u8, n: i64) {
+    if !script_vm.valid_text(data, n) { error(site, "invalid UTF-8 string") }
+    sc_emit(p, site, SC_TEXT, (sc_pool(p, data, n) << 32) | n)
+}
+
+fn sc_scope(p: *Script) {
+    let scope = alloc(p.mem, size_of(ScriptScope)) as *ScriptScope
+    scope.outer = p.scope
+    if p.scope != null { scope.level = p.scope.level + 1 }
+    p.scope = scope
+}
+
+fn sc_bind(p: *Script, site: *Token, name: *u8, writable: bool, annotation: i64) -> *ScriptName {
+    let scope = p.scope
+    var prior = scope.names
+    while prior != p.prelude && prior != null {
+        if equal(name, prior.name) { report(site, "duplicate binding ", name) }
+        prior = prior.next
+    }
+    // The REPL releases tokens and block-local names after each input.
+    // Retain just the spelling and slot of a new file-level binding.
+    var a = p.mem
+    var spelling = name
+    if p.repl && scope.outer == null {
+        a = p.code.arena
+        spelling = substring(a, name, length(name))
+    }
+    let b = alloc(a, size_of(ScriptName)) as *ScriptName
+    b.name = spelling
+    b.slot = scope.slots
+    b.level = scope.level
+    b.writable = writable
+    b.annotation = annotation
+    b.arity = -1
+    b.next = scope.names
+    scope.names = b
+    scope.slots += 1
+    return b
+}
+
+fn sc_lookup(p: *Script, site: *Token) -> *ScriptName {
+    var scope = p.scope
+    while scope != null {
+        var b = scope.names
+        while b != null {
+            if equal(b.name, site.text) { return b }
+            b = b.next
+        }
+        scope = scope.outer
+    }
+    let arity = builtin_arity(site.text)
+    if arity < 0 { report(site, "unknown name ", site.text) }
+    let b = alloc(p.mem, size_of(ScriptName)) as *ScriptName
+    b.name = site.text
+    b.arity = arity
+    b.slot = -1
+    return b
+}
+
+fn sc_address(p: *Script, b: *ScriptName) -> i64 {
+    return ((p.scope.level - b.level) << 32) | b.slot
+}
+
+fn sc_reference(p: *Script, site: *Token) -> *ScriptName {
+    let b = sc_lookup(p, site)
+    if b.slot < 0 { sc_emit(p, site, SC_BUILTIN, sc_pool(p, site.text, site.size)) }
+    else { sc_emit(p, site, SC_LOAD, sc_address(p, b)) }
+    return b
+}
+
+fn sc_type(p: *Script) -> i64 {
+    let t = p.tok
+    if t.kind != TK_NAME { error(t, "expected a type") }
+    sc_next(p)
+    if spelled(t, "i64") { return S_INT }
+    if spelled(t, "string") { return S_STR }
+    var k = S_ANY
+    while k <= S_FN {
+        if equal(t.text, type_name(k)) { return k }
+        k += 1
+    }
+    report(t, "unknown type ", t.text)
+    return 0
+}
+
+fn sc_annotation(p: *Script) -> i64 {
+    if sc_eat(p, ":") { return sc_type(p) }
+    return S_ANY
+}
+
+fn sc_check(p: *Script, site: *Token, kind: i64) {
+    if kind != S_ANY { sc_emit(p, site, SC_CHECK, kind) }
+}
+
+fn sc_source(p: *Script, s: *Source) {
+    p.source = s
+    s.active = true
+    p.tok = null
+    if s.len >= 2 && s.data[0] == '#' && s.data[1] == '!' {
+        while s.pos < s.len && at(s) != 10 { advance(s) }
+    }
+    sc_next(p)
+    sc_location(p, p.tok, s)
+    sc_statements(p, false)
+    s.active = false
+    if p.tok.kind != TK_EOF { error(p.tok, "unexpected }") }
+}
+
+fn sc_memory(a: *Arena, path: *u8, text: *u8) -> *Source {
+    let s = alloc(a, size_of(Source)) as *Source
+    s.path = path
+    s.line = 1
+    s.data = text
+    s.len = length(text)
+    return s
+}
+
+fn new_script(a: *Arena) -> *Script {
+    let p = alloc(a, size_of(Script)) as *Script
+    p.mem = a
+    p.code = buffer(a)
+    p.pool = buffer(a)
+    p.result = -1
+    sc_scope(p)
+    sc_bind(p, null, "args", false, S_LIST);
+    sc_source(p, sc_memory(a, "<prelude>", script_prelude()))
+    p.prelude = p.scope.names
+    return p
+}

@@ -133,9 +133,10 @@ function select(button) {
   runner.stop()
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
   if (button) moreExamples.value = ''
-  const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
+  const name = button?.dataset.file ?? moreExamples.value
+  const filename = name.endsWith('.jhps') ? name : name + '.jhp'
   current = 'examples/' + filename
-  $('#filename').textContent = filename
+  $('#filename').textContent = filename.split('/').pop()
   editor.value = drafts.get(current) ?? sources[current].trimEnd()
   editor.scrollTop = editor.scrollLeft = 0
   highlight()

@@ -155,6 +155,28 @@ It parses a digit, divides 84 by the result and describes the quotient.
 An invalid digit and a zero divisor each carry their own error through
 the remaining calls.
 
+## Jihoop Script
+
+The current checkout also runs dynamically typed [Jihoop Script](docs/script.md)
+files (`.jhps`). Start at the top of a file, pass arguments after `--` or
+enter expressions in the Linux REPL. Try the [pipeline](examples/script/pipeline.jhps)
+and [word counter](examples/script/count.jhps) after `./dev`.
+
+```sh
+out/jihoop run examples/script/pipeline.jhps
+out/jihoop run examples/script/count.jhps -- red blue red
+out/jihoop build examples/script/count.jhps -o out/count
+out/count red blue red
+out/jihoop repl
+```
+
+The first example prints `20`. The counter prints `red 2` and `blue 1`.
+The [native example](examples/script/native.jhps) passes public `.jhp`
+functions to `filter` and `map`. The [Writer test](tests/monad.jhps) uses
+files and subprocesses to check 324 equations. Both the
+[compiler](compiler/script/compiler.jhp) and the
+[runtime](lib/std/script.jhp) use Jihoop.
+
 ## Projects and packages
 
 From the checkout root after `./dev`, run the [local package example](examples/packages/)

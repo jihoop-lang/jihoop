@@ -101,6 +101,7 @@ esac
 
     assert cli("--version") == f"jihoop {VERSION}\n".encode()
     assert cli("doc", "language") == Path("docs/language.md").read_bytes()
+    assert cli("doc", "script") == Path("docs/script.md").read_bytes()
     assert cli("doc", "modules") == Path("docs/modules.md").read_bytes()
     assert cli("doc", "math") == Path("docs/math.md").read_bytes()
     assert cli("doc", "cardinal") == Path("docs/cardinal.md").read_bytes()
@@ -122,6 +123,12 @@ esac
         assert explanation.encode() in cli("search", query).splitlines()[1]
         assert translation.encode() in cli("search", query, JIHOOP_DOCS=korean).splitlines()[1]
     # Resolve the newly installed library from outside the checkout.
+    for name in ("math.jhp", "native.jhps", "pipeline.jhps"):
+        (home / name).write_bytes((Path("examples/script") / name).read_bytes())
+    assert cli("run", "--offline", "pipeline.jhps") == b"20\n"
+    assert cli("run", "--offline", "native.jhps") == b"20\n"
+    cli("build", "--offline", "pipeline.jhps", "-o", "pipeline")
+    assert subprocess.check_output([home / "pipeline"], cwd=home, env={"PATH": ""}) == b"20\n"
     for source in Path("examples/native").glob("*.jhp"):
         (home / source.name).write_bytes(source.read_bytes())
     assert cli("run", "--offline", "-O3", "start.jhp", "--", "answer") == b"answer = 42\n"

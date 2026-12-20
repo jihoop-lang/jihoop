@@ -15,6 +15,8 @@ async function compile(data) {
 }
 
 const examples = JSON.parse(read('examples.json'))
+const script = 'examples/script/pipeline.jhps'
+assert.equal(examples[script], readFileSync(script, 'utf8'))
 // The category modules also reach sets.jhp via ../foundations/.
 examples['mixed.jhp'] = 'import "@libmath/foundations/sets.jhp" *\n' + examples['examples/yoneda.jhp']
 for (const [name, source] of Object.entries(examples)) {
@@ -22,6 +24,7 @@ for (const [name, source] of Object.entries(examples)) {
   assert.equal(result.error, 0, name + '\n' + result.output)
   assert.equal(result.status, name === 'examples/choice.jhp' ? 40 : 0, name)
   if (name === 'mixed.jhp') assert.match(result.output, /^identity    on   off\n/)
+  if (name === script) assert.equal(result.output, '20\n')
   if (name === 'examples/derived.jhp') assert.match(result.output, /2 +e +0 +0 +1\n$/)
   if (name === 'examples/shift.jhp') assert.match(result.output, /\(1,0\) +0 +1\n\(0,1\) +0 +0\n/)
   if (name === 'examples/scheme.jhp') assert.match(result.output, /\(1,1\)   \{L, R\}  \(1,1\)\n$/)

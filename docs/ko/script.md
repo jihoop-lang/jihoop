@@ -1,0 +1,213 @@
+# Jihoop Script
+
+Jihoop Script는 자동화와 데이터 처리를 위한 동적 타입 언어입니다. `.jhps` 파일을
+첫 줄부터 실행하며 `.jhp` 파일의 공개 함수를 호출할 수 있습니다. 컴파일러와
+런타임 모두 Jihoop으로 작성했습니다. 저장소 최상위 디렉터리에서 `./dev`로
+빌드하면 아래 명령을 사용할 수 있습니다.
+
+## 스크립트 실행하기
+
+[파이프라인 예제](../../examples/script/pipeline.jhps)를 `demo.jhps`로 저장하세요.
+짝수 2와 4를 골라 각각 제곱한 뒤 더하면 20이 됩니다.
+
+```jhps
+let result = [1, 2, 3, 4, 5]
+    |> filter(x => x % 2 == 0)
+    |> map(x => x * x)
+    |> sum()
+
+println(result)  // 20
+```
+
+```sh
+out/jihoop check demo.jhps
+out/jihoop run demo.jhps
+out/jihoop repl
+```
+
+[플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=script/pipeline.jhps#playground)에서도
+같은 예제를 실행해 볼 수 있습니다. 리눅스의 대화형 환경인 REPL은 앞서 정의한
+변수와 함수를 기억합니다. `let n = 6`을 입력하고 다음 줄에 `n * 7`을 입력하면
+`42`가 나옵니다. 블록은 여러 줄에 걸쳐 입력할 수 있습니다. `:quit`이나
+Ctrl+D로 종료합니다. 모듈을 가져오려면 파일에 코드를 작성하세요.
+
+## 이름과 제어 흐름
+
+한 번만 값을 지정할 이름은 `let`으로, 다시 대입할 변수는 `var`로 선언합니다.
+리스트와 딕셔너리는 여러 변수가 공유할 수 있고 `let`으로 선언해도 내용을
+바꿀 수 있습니다. [단어 세기 예제](../../examples/script/count.jhps)는 단어가
+처음 등장한 순서로 횟수를 출력합니다.
+
+```jhps
+let counts = {}
+for word in args {
+    counts[word] = counts.get(word, 0) + 1
+}
+for word in counts {
+    println("{word} {counts[word]}")
+}
+```
+
+`out/jihoop run examples/script/count.jhps -- red blue red`를 실행하면 첫 줄에
+`red 2`, 다음 줄에 `blue 1`이 나옵니다. `args`는 `--` 뒤에 전달한 문자열
+목록입니다. 단독 실행 파일에서는 프로그램 이름 뒤에 전달한 인자들입니다.
+
+- 줄바꿈, 세미콜론 또는 닫는 중괄호로 문장을 끝냅니다. 주석은 `//` 또는
+  중첩 가능한 `/* … */`로 씁니다. 식별자에는 영문자, 숫자, 밑줄을 쓸 수
+  있으며 첫 글자로 숫자를 쓸 수 없습니다.
+- `if`와 `while`의 조건은 불리언입니다. `if` 식은 선택한 분기만 계산합니다.
+  실행할 분기가 없으면 결과는 `null`입니다. `while`과 `for` 안에서는
+  `break`와 `continue`를 쓸 수 있습니다.
+- `range(stop)`은 0부터 시작합니다. `range(start, stop, step)`은 끝값을
+  포함하지 않습니다. 간격의 기본값은 1이며 음수도 가능합니다. 범위 자체가
+  차지하는 공간은 원소 수와 무관합니다.
+- [Jihoop의 연산자 우선순위](language.md#스칼라와-연산자)를 따릅니다.
+  `&&`와 `||`는 왼쪽 값으로 결과가 정해지면 오른쪽을 계산하지 않습니다.
+  `=`, `+=`, `-=`, `*=`로 변수나 원소를 갱신합니다.
+  `==`는 리스트와 딕셔너리의 내용을 비교합니다.
+
+## 함수와 파이프라인
+
+함수는 마지막 식의 값이나 `return`에 넘긴 값을 반환합니다. 마지막 식 뒤에
+세미콜론을 붙이면 그 값을 버립니다. 이름은 사용하기 전에 선언하세요.
+이름이 있는 함수는 자기 자신을 호출할 수 있습니다. 블록마다 이름의 유효
+범위가 따로 있습니다.
+
+```jhps
+fn counter(start: int) -> fn {
+    var total = start
+    fn add(n: int) -> int {
+        total += n
+        total
+    }
+    add
+}
+
+let next = counter(10)
+println(next(2), next(3))  // 12 15
+```
+
+`next`를 호출할 때마다 같은 `total`을 갱신합니다. 함수는 `x => x * x`,
+`(x, y) => x + y`, `fn(x) { x * x }`로도 쓸 수 있습니다.
+`items |> map(f)`와 `items.map(f)`는 모두 `map(items, f)`를 호출합니다.
+다음 줄에서 `|>`로 이어 쓸 수 있고 입력은 한 번만 계산합니다.
+
+타입 표기는 선택 사항입니다. 타입을 적으면 초기화, 재대입, 함수 호출과 반환
+시점에 값을 검사합니다. `any`, `null`, `bool`, `int`(`i64`), `str`(`string`),
+`list`, `dict`, `range`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
+확인할 수 있습니다.
+
+정수는 부호 있는 64비트 값입니다. 덧셈·뺄셈·곱셈에서 범위를 넘으면 하위
+64비트를 취합니다. 나눗셈은 0을 향해 버립니다. 0으로 나누거나 최솟값을
+`-1`로 나누면 오류가 납니다. 첫 버전에서는 부동소수점과 임의 정밀도 정수를
+지원하지 않습니다.
+
+## 문자열과 자료 구조
+
+큰따옴표 안의 중괄호에는 식을 넣을 수 있습니다. 중괄호 자체는 `{{`와 `}}`로
+씁니다. 작은따옴표 안에서는 이스케이프만 처리합니다. 백틱으로 감싸면 줄바꿈과
+역슬래시까지 그대로 보존합니다.
+
+```jhps
+let names = ["지후", "Alice", "Bob"]
+let user = {"name": names[0], "last": names[-1]}
+println("Hello, {user.name}! {len(user.name)}")  // Hello, 지후! 2
+println(names |> map(s => s[0]) |> join(" / "))  // 지 / A / B
+```
+
+UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준으로 합니다.
+인덱스는 0부터 시작하고 음수는 끝에서부터 셉니다. 없는 키나 범위를 벗어난
+인덱스에 접근하면 오류가 납니다. 딕셔너리의 키에는 문자열, 정수, 불리언,
+`null`을 쓸 수 있습니다. `user.name`은 `user["name"]`을 읽습니다.
+
+| 작업 | 함수 |
+| --- | --- |
+| 조회와 변환 | `len(x)`, `type(x)`, `str(x)`, `int(x)`, `get(x, key, fallback)`, `contains(x, item)`. `fallback`의 기본값은 `null`입니다. |
+| 리스트 변경 | `push(list, item)`은 끝에 추가하고 `pop(list)`은 마지막 원소를 꺼내 반환합니다. |
+| 딕셔너리 조회 | `keys(d)`, `values(d)`는 삽입 순서를 따릅니다. |
+| 변환 | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs)`는 리스트를 반환합니다. |
+| 집계 | `sum(xs)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| 문자열 처리 | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
+
+## 파일과 JSON, 프로세스
+
+`print`와 `println`은 인자를 공백으로 구분해 출력합니다. `input(prompt)`는
+한 줄을 읽고 입력이 끝나면 `null`을 반환합니다. 안내 문구는 생략할 수 있습니다.
+`assert(condition, message)`는 조건이 거짓일 때 오류를 냅니다. 메시지는
+생략할 수 있습니다. `exit(status)`는 0부터 255까지의 종료 코드를 받습니다.
+
+```jhps
+let orders = json_parse(`[{"price": 12}, {"price": 30}]`)
+let total = orders |> map(order => order.price) |> sum()
+println(json_stringify({"total": total}))  // {"total":42}
+```
+
+- `read_text(path)`와 `write_text(path, text)`는 UTF-8을 사용합니다. 상대 경로는
+  작업 디렉터리를 기준으로 합니다. 쓸 내용을 모두 기록한 뒤에 기존 일반 파일을
+  교체합니다.
+- JSON에서는 문자열, 정수, 불리언, `null`, 리스트와 문자열 키를 가진 객체를
+  다룹니다. 소수나 지수 표기를 사용한 숫자는 거부합니다.
+- 리눅스에서 `env(name, fallback)`은 환경 변수를 읽습니다. 기본값은 `null`입니다.
+  `run(["program", "arg"])`은 프로그램에 인자 목록을 직접 전달합니다. 결과는
+  `status`, `stdout`, `stderr`가 든 딕셔너리입니다. 두 출력은 모두 UTF-8이어야 합니다.
+- `http_get(url)`은 리눅스의 `PATH`에서 `curl`을 찾아 HTTP 또는 HTTPS로 텍스트를
+  가져옵니다. 다른 기능에는 curl이 필요하지 않습니다. JSON 응답은
+  `http_get(url) |> json_parse()`로 읽을 수 있습니다.
+- WASI는 미리 열어 둔 디렉터리를 사용하고 `env`의 기본값을 반환합니다.
+  하위 프로세스는 지원하지 않습니다. 리눅스에서는 사용자의 권한으로
+  스크립트를 실행하므로 신뢰하는 코드만 실행하세요.
+
+[Writer 테스트](../../tests/monad.jhps)는 Jihoop 소스를 생성하고 컴파일러를
+호출해 올바른 증명이 통과하는지, 틀린 증명에 예상한 진단이 나오는지 확인합니다.
+
+## 모듈 가져오기
+
+첫 파일을 `scores.jhps`로, 두 번째 파일을 같은 디렉터리의 `main.jhps`로 저장하세요.
+
+```jhps
+let bonus = 2
+pub fn score(n) { n + bonus }
+```
+
+```jhps
+import "scores.jhps" { score as adjust }
+println(adjust(40))
+```
+
+`pub fn`과 `pub let`으로 공개한 이름만 가져올 수 있습니다. 스크립트 모듈은
+처음 가져올 때 한 번 실행합니다. 경로는 가져오는 파일을 기준으로 해석하고
+순환하는 의존 관계는 오류로 처리합니다.
+
+[네이티브 예제](../../examples/script/native.jhps)는 [math.jhp](../../examples/script/math.jhp)의
+함수를 콜백으로 사용합니다. 공개된 일반 Jihoop 함수는 `i64`와 `bool` 인자를
+받고 두 타입 중 하나를 반환할 수 있습니다. 반환값이 없는 함수의 결과는
+Script에서 `null`입니다.
+
+```jhps
+import "math.jhp" { square, even }
+
+let numbers = range(1, 6)
+println(numbers |> filter(even) |> map(square) |> sum())
+```
+
+## 검사와 빌드
+
+```sh
+out/jihoop build examples/script/count.jhps -o out/count
+out/count red blue red
+out/jihoop build --target wasm32 examples/script/pipeline.jhps -o out/pipeline.wasm
+node scripts/wasi.cjs out/pipeline.wasm
+```
+
+`check`는 스크립트를 실행하지 않고 문법과 이름, 확인 가능한 호출의 인자 수를
+검사합니다. 실행 중 오류가 나면 파일과 행, 바이트 단위 열 번호, 호출 위치를
+표시합니다. `--lib`, `--incremental`, `--watch`는 `.jhp`에서 지원합니다.
+
+`run`은 스크립트를 바이트코드로 컴파일해 내장
+[가상 머신](../../lib/std/script.jhp)에서 실행합니다. 런타임은 순환 참조를 포함해
+더 이상 접근할 수 없는 객체를 회수합니다. `build`는 같은 바이트코드와
+런타임을 하나의 리눅스 실행 파일이나 WASI 모듈에 담습니다. 결과물을 실행할
+때는 컴파일러, 소스 파일, Python이 필요하지 않습니다. 빌드하거나 `.jhp`
+함수를 호출할 때는 컴파일러와 함께 설치한 `@std` 소스가 필요합니다.
+리눅스에서는 `.jhp`를 가져오는 스크립트를 네이티브로 빌드해 실행합니다.
+WASI에서는 먼저 빌드한 다음 결과 모듈을 실행하세요.

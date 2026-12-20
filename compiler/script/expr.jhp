@@ -1,0 +1,221 @@
+// Double quotes interpolate expressions, single quotes are literal except
+// for escapes. Backtick strings use the regular Jihoop raw-string lexer.
+fn sc_string(p: *Script) {
+    let t = p.tok
+    if t.text != null {
+        sc_text(p, t, t.text, t.size)
+        sc_next(p)
+        return
+    }
+    let s = p.source
+    let quote = s.data[s.pos - 1]
+    let b = buffer(p.mem)
+    var parts = 0
+    while true {
+        if s.pos == s.len || at(s) == 10 { error(t, "unterminated string") }
+        let ch = s.data[s.pos]
+        advance(s)
+        if ch == quote { break }
+        if ch == '\\' {
+            if at(s) == 123 || at(s) == 125 { push(b, at(s)); advance(s) }
+            else { push(b, escape(t, s)) }
+        } else if quote == '"' && (ch == '{' || ch == '}') {
+            if s.data[s.pos] == ch { push(b, ch as i64); advance(s); continue }
+            if ch == '}' { error(t, "use }} for a literal }") }
+            if b.len > 0 {
+                sc_text(p, t, b.data, b.len)
+                b.len = 0
+                parts += 1
+            }
+            sc_next(p)
+            sc_expr(p, 0);
+            if !spelled(p.tok, "}") { error(p.tok, "expected } after interpolation") }
+            // The source cursor is already past the closing brace.
+            parts += 1
+        } else { push(b, ch as i64) }
+    }
+    let interpolate = parts > 0
+    if b.len != 0 || !interpolate {
+        sc_text(p, t, b.data, b.len)
+        parts += 1
+    }
+    if interpolate { sc_emit(p, t, SC_FORMAT, parts) }
+    t.number = s.line
+    p.tok = t
+    sc_next(p)
+}
+
+fn sc_collection(p: *Script, site: *Token, dict: bool) {
+    var close: *u8 = "]"
+    var op = SC_LIST
+    if dict { close = "}"; op = SC_DICT }
+    var count = 0
+    while !sc_eat(p, close) {
+        sc_expr(p, 0);
+        count += 1
+        if dict {
+            sc_expect(p, ":")
+            sc_expr(p, 0);
+            count += 1
+        }
+        if !sc_eat(p, ",") { sc_expect(p, close); break }
+    }
+    sc_emit(p, site, op, count)
+}
+
+fn sc_call(p: *Script, site: *Token, callee: *ScriptName, initial: i64) {
+    var n = initial
+    if sc_eat(p, "(") {
+        while !sc_eat(p, ")") {
+            sc_expr(p, 0);
+            n += 1
+            if !sc_eat(p, ",") { sc_expect(p, ")"); break }
+        }
+    }
+    if callee != null && callee.arity >= 0 && !accepts(callee.arity, n) {
+        report(site, "wrong number of arguments to ", callee.name)
+    }
+    if callee != null && callee.native != null {
+        // Native signatures are only available after module loading.
+        let use = alloc(p.mem, size_of(ScriptCall)) as *ScriptCall
+        use.site = site
+        use.argc = n
+        use.next = callee.native.calls
+        callee.native.calls = use
+    }
+    sc_emit(p, site, SC_CALL, n)
+}
+
+fn sc_pipeline(p: *Script) {
+    let site = sc_name(p)
+    let callee = sc_reference(p, site)
+    sc_emit(p, site, SC_SWAP, 0)
+    sc_call(p, site, callee, 1)
+}
+
+// Look ahead only over a potential parameter list. The cursor, line and
+// comment state of the real source stay untouched.
+fn sc_lambda_ahead(p: *Script) -> bool {
+    var s = *p.source
+    var t = p.tok
+    while !spelled(t, ")") {
+        if t.kind != TK_NAME { return false }
+        skip_space(p.mem, &s)
+        if at(&s) == 34 || at(&s) == 39 { return false }
+        t = lex(p.mem, &s)
+        if spelled(t, ":") {
+            if lex(p.mem, &s).kind != TK_NAME { return false }
+            t = lex(p.mem, &s)
+        }
+        if spelled(t, ")") { break }
+        if !spelled(t, ",") { return false }
+        t = lex(p.mem, &s)
+    }
+    skip_space(p.mem, &s)
+    return at(&s) == 61 && s.data[s.pos + 1] == '>'
+}
+
+fn sc_primary(p: *Script) -> *ScriptName {
+    let t = p.tok
+    if t.kind == TK_STR { sc_string(p); return null }
+    if t.kind == TK_NUM {
+        if t.number < 0 { error(t, "integer does not fit i64") }
+        sc_next(p)
+        sc_emit(p, t, SC_INT, t.number)
+    } else if sc_eat(p, "true") { sc_emit(p, t, SC_BOOL, 1) }
+    else if sc_eat(p, "false") { sc_emit(p, t, SC_BOOL, 0) }
+    else if sc_eat(p, "null") { sc_emit(p, t, SC_NULL, 0) }
+    else if sc_eat(p, "[") { sc_collection(p, t, false) }
+    else if sc_eat(p, "{") { sc_collection(p, t, true) }
+    else if sc_eat(p, "if") { sc_if(p, t) }
+    else if sc_eat(p, "fn") {
+        sc_expect(p, "(")
+        sc_function(p, t, null, null, false)
+    } else if sc_eat(p, "(") {
+        if sc_lambda_ahead(p) { sc_function(p, t, null, null, true) }
+        else {
+            let result = sc_expr(p, 0)
+            sc_expect(p, ")")
+            return result
+        }
+    } else if sc_eat(p, "-") || sc_eat(p, "!") || sc_eat(p, "~") {
+        if spelled(t, "-") && p.tok.kind == TK_NUM && p.tok.number < 0 {
+            sc_emit(p, t, SC_INT, p.tok.number)
+            sc_next(p)
+        } else {
+            sc_expr(p, 10);
+            sc_emit(p, t, SC_UNARY, t.text[0] as i64)
+        }
+    } else if t.kind == TK_NAME && !sc_reserved(t) {
+        sc_next(p)
+        if sc_eat(p, "=>") { sc_function(p, t, null, t, true) }
+        else { return sc_reference(p, t) }
+    } else { error(t, "expected an expression") }
+    return null
+}
+
+fn sc_postfix(p: *Script) -> *ScriptName {
+    var ref = sc_primary(p)
+    while true {
+        let t = p.tok
+        if spelled(t, "(") && same_line(p.prev, t) {
+            sc_call(p, t, ref, 0)
+            ref = null
+            continue
+        }
+        if spelled(t, "[") && same_line(p.prev, t) {
+            sc_next(p)
+            sc_expr(p, 0);
+            sc_expect(p, "]")
+        } else if sc_eat(p, ".") {
+            let key = sc_name(p)
+            if spelled(p.tok, "(") {
+                let callee = sc_reference(p, key)
+                sc_emit(p, key, SC_SWAP, 0)
+                sc_call(p, key, callee, 1)
+                ref = null
+                continue
+            }
+            sc_text(p, key, key.text, key.size)
+        } else { break }
+        sc_emit(p, t, SC_INDEX, 0)
+        ref = alloc(p.mem, size_of(ScriptName)) as *ScriptName
+        ref.slot = -2
+        ref.arity = -1
+    }
+    return ref
+}
+
+// Return an assignable reference only for a single binding or subscript.
+// Every expression leaves one value on the stack.
+fn sc_expr(p: *Script, minimum: i64) -> *ScriptName {
+    sc_nest(p)
+    var ref = sc_postfix(p)
+    while true {
+        let t = p.tok
+        if minimum == 0 && sc_eat(p, "|>") {
+            sc_pipeline(p)
+            ref = null
+            continue
+        }
+        if !same_line(p.prev, t) { break }
+        let kind = operator(t)
+        let prec = precedence(kind)
+        if prec == 0 || prec < minimum { break }
+        sc_next(p)
+        if kind == OP_BOTH || kind == OP_EITHER {
+            let jump = sc_pc(p)
+            if kind == OP_BOTH { sc_emit(p, t, SC_AND, 0) }
+            else { sc_emit(p, t, SC_OR, 0) }
+            sc_expr(p, prec + 1);
+            sc_check(p, t, S_BOOL)
+            sc_patch(p, jump, sc_pc(p))
+        } else {
+            sc_expr(p, prec + 1);
+            sc_emit(p, t, SC_BINARY, sc_pool(p, t.text, t.size))
+        }
+        ref = null
+    }
+    p.depth -= 1
+    return ref
+}
