@@ -92,6 +92,11 @@ In `let first, ...middle, last = range(5)`, `middle` is a fresh list
 `[1, 2, 3]`. It can also be empty. Use `..._` to skip values without
 building that list. The same syntax works in loops and comprehensions.
 
+With multiple names you can also write `var a, b = 0, 1` and
+`a, b = b, a + b`. Reassignment accepts existing `var` names, `_` and
+one rest binding. The right side runs left to right. Unpacking and all
+type checks finish before the first store, so `a, b = b, a` swaps the values.
+
 - End a statement with a newline, a semicolon or a closing brace. Use
   `//` or nested `/* … */` comments. Identifiers use ASCII letters,
   digits and underscores and cannot start with a digit.

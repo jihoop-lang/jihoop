@@ -102,8 +102,10 @@ fn sc_function(p: *Script, site: *Token, name: *ScriptName, single: *Token, arro
 struct ScriptPattern {
     site: *Token
     kind: i64
+    annotated: bool
     rest: bool
     count: i64
+    target: *ScriptName
     child: *ScriptPattern
     next: *ScriptPattern
 }
@@ -125,6 +127,7 @@ fn sc_pattern_part(p: *Script) -> *ScriptPattern {
         p.depth -= 1
     } else {
         sc_name(p);
+        pat.annotated = spelled(p.tok, ":")
         pat.kind = sc_annotation(p)
         if pat.rest && pat.kind != S_ANY && pat.kind != S_LIST {
             error(pat.site, "rest binding must be a list")
@@ -312,6 +315,55 @@ fn sc_assignment(p: *Script, b: *ScriptName) {
     }
 }
 
+// A multi-name binding accepts one iterable or comma-separated values.
+// Build the entire right side before unpacking it, so swaps read old values.
+fn sc_initializer(p: *Script, pat: *ScriptPattern) {
+    sc_expect(p, "=")
+    sc_expr(p, 0);
+    if pat.child == null { return }
+    var count = 1
+    while sc_eat(p, ",") {
+        sc_expr(p, 0);
+        count += 1
+    }
+    if count > 1 { sc_emit(p, pat.site, SC_LIST, count) }
+}
+
+fn sc_multiple_ahead(p: *Script) -> bool {
+    if spelled(p.tok, "...") { return true }
+    if p.tok.kind != TK_NAME { return false }
+    var look = *p.source
+    skip_space(p.mem, &look)
+    return at(&look) == 44
+}
+
+fn sc_multiple(p: *Script) {
+    let pat = sc_pattern(p)
+    sc_initializer(p, pat)
+    sc_unpack(p, pat)
+    // Check every destination before changing any of the bindings.
+    var child = pat.child
+    var index = 0
+    while child != null {
+        let t = child.site
+        if child.child != null || child.annotated { error(t, "expected an existing variable name") }
+        if !spelled(t, "_") {
+            let b = sc_lookup(p, t)
+            if !b.writable { report(t, "cannot reassign immutable binding ", b.name) }
+            child.target = b
+            if b.annotation != S_ANY { sc_emit(p, t, SC_CHECK, (index << 32) | b.annotation) }
+        }
+        index += 1
+        child = child.next
+    }
+    child = pat.child
+    while child != null {
+        if child.target == null { sc_emit(p, child.site, SC_DROP, 0) }
+        else { sc_emit(p, child.site, SC_STORE, sc_address(p, child.target)) }
+        child = child.next
+    }
+}
+
 fn sc_ends(p: *Script) -> bool {
     return p.tok.kind == TK_EOF || spelled(p.tok, "}") || !same_line(p.prev, p.tok)
 }
@@ -327,8 +379,7 @@ fn sc_statement(p: *Script) -> bool {
     let site = p.tok
     if sc_eat(p, "let") || sc_eat(p, "var") {
         let pat = sc_pattern(p)
-        sc_expect(p, "=")
-        sc_expr(p, 0);
+        sc_initializer(p, pat)
         sc_bind_pattern(p, pat, spelled(site, "var"), public, false)
     } else if sc_eat(p, "fn") {
         let name = sc_name(p)
@@ -349,6 +400,7 @@ fn sc_statement(p: *Script) -> bool {
         sc_expr(p, 0);
         sc_emit(p, site, SC_THROW, 0)
     } else if sc_eat(p, "import") { sc_import(p, site) }
+    else if sc_multiple_ahead(p) { sc_multiple(p) }
     else {
         let b = sc_expr(p, 0)
         let op = p.tok
