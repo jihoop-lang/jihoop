@@ -356,7 +356,12 @@ println(adjust(40))
 
 `pub fn`과 `pub let`으로 공개한 이름만 가져올 수 있습니다. 스크립트 모듈은
 처음 가져올 때 한 번 실행합니다. 경로는 가져오는 파일을 기준으로 해석하고
-순환하는 의존 관계는 오류로 처리합니다.
+순환하는 의존 관계는 오류로 처리합니다. [프로젝트 의존성이나 설치된
+라이브러리](packages.md)에 있는 모듈은 `@name/path.jhps`로 가져옵니다.
+네이티브 함수를 가져올 때도 `@name`은 가져오는 패키지를 기준으로 해석합니다.
+설치된 라이브러리는 `lib/name/` 또는 `$JIHOOP_LIB/name/` 아래에 있습니다.
+프로젝트의 `entry`를 `.jhps` 파일로 설정하면 디렉터리에서 `jihoop run`이나
+`jihoop build`를 바로 쓸 수 있습니다.
 
 [네이티브 예제](../../examples/script/native.jhps)는 [math.jhp](../../examples/script/math.jhp)의
 함수를 콜백으로 사용합니다. 공개된 일반 Jihoop 함수는 `i64`와 `bool` 인자를

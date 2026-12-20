@@ -356,7 +356,12 @@ println(adjust(40))
 
 Only `pub fn` and `pub let` are visible to importers. A script module
 runs once at its first import. Paths are relative to the importing file.
-Cycles are errors.
+Cycles are errors. Use `@name/path.jhps` to load a module from a
+[project dependency or installed library](packages.md). The importing
+package determines the meaning of `@name`, including for native calls.
+An installed library lives under `lib/name/` or `$JIHOOP_LIB/name/`.
+You can set the project's `entry` to a `.jhps` file and use `jihoop run`
+or `jihoop build` from the project directory.
 
 The [native example](../examples/script/native.jhps) uses functions from
 [math.jhp](../examples/script/math.jhp) as callbacks. Plain public Jihoop
