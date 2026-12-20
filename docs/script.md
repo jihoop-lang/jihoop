@@ -121,6 +121,14 @@ An omitted argument evaluates its default at call time and can use earlier
 parameters. A default `[]` creates a fresh list each time. Passing `null`
 explicitly supplies a value.
 
+Write positional arguments first, then use `name=value` in any order.
+For example, `sorted([2, 1, 4], reverse=true)` keeps the default key and
+returns `[4, 2, 1]`. Arguments are evaluated left to right before defaults
+are evaluated in declaration order. An unknown name, duplicate value
+or missing required argument is an error. The compiler checks direct
+calls. Calls through variables are checked at runtime. Native `.jhp`
+functions and variadic builtins such as `println` are positional only.
+
 Optional annotations check values at runtime on initialization,
 reassignment, function entry and return. Types are `any`, `null`,
 `bool`, `int` (also `i64`), `float`, `str` (also `string`), `bytes`, `list`, `dict`,
@@ -208,7 +216,7 @@ Slicing a range produces another constant-space range.
 
 `split(text)` splits on runs of Unicode whitespace. Giving an explicit
 separator keeps empty fields. The [word ranking example](../examples/script/top.jhps)
-reads standard input and uses `sorted(pairs, p => p[1], true)` to rank
+reads standard input and uses `sorted(pairs, key=p => p[1], reverse=true)` to rank
 the pairs by descending frequency. Sorting creates a new list, computes
 each key once and preserves the order of ties. The default is ascending.
 

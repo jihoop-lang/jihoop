@@ -79,12 +79,37 @@ fn unpack(m: *Machine, count: i64) {
     m.top = base + count
 }
 
-fn invoke(m: *Machine, argc: i64, comptime native: fn(*Machine, i64, *Value) -> Value) {
+// Arguments have been evaluated left to right. Fill the requested slots
+// and keep holes zeroed for SC_DEFAULT, including before the last argument.
+fn place_arguments(m: *Machine, params: *u8, arity: i64, args: *Value, spec: i64) -> *Value {
+    let argc = spec & 65535
+    let named = (spec >> 16) & 65535
+    let slots = alloc(m.heap, named * 8) as *i64
+    let problem = keyword_slots(m.heap, params, arity, m.pool + (spec >> 32), argc, named, slots)
+    if problem != null { fail(m, problem); return null }
+    let placed = alloc(m.heap, (arity >> 16) * size_of(Value)) as *Value
+    copy_bytes(placed as *u8, args as *u8, (argc - named) * size_of(Value))
+    var i = 0
+    while i < named {
+        placed[slots[i]] = args[argc - named + i]
+        i += 1
+    }
+    return placed
+}
+
+fn invoke(m: *Machine, spec: i64, comptime native: fn(*Machine, i64, *Value) -> Value) {
+    let argc = spec & 65535
     let start = m.top - argc - 1
     let fnval = m.stack[start]
-    let args = m.stack + (start + 1)
+    var args = m.stack + (start + 1)
     if fnval.kind == S_BUILTIN {
-        m.stack[start] = builtin(m, m.pool + fnval.n, args, argc)
+        let name = m.pool + fnval.n
+        if spec != argc {
+            if !accepts(builtin_arity(name), argc) { fail(m, "wrong number of arguments"); return }
+            args = place_arguments(m, builtin_parameters(name, argc), argc | (argc << 16), args, spec)
+            if m.failed { return }
+        }
+        m.stack[start] = builtin(m, name, args, argc)
         m.top = start + 1
         return
     }
@@ -97,11 +122,19 @@ fn invoke(m: *Machine, argc: i64, comptime native: fn(*Machine, i64, *Value) -> 
         return
     }
     if fnval.kind == S_NATIVE {
+        if spec != argc { fail(m, "native calls accept positional arguments only"); return }
         m.stack[start] = native(m, info & 0xffffffff, args)
         m.top = start + 1
         return
     }
     if m.depth >= CALL_LIMIT { fail(m, "call depth limit exceeded"); return }
+    var supplied = argc
+    if spec != argc {
+        let offset = m.code[(fnval.n - 1) * 2 + 1] >> 32
+        args = place_arguments(m, m.pool + offset, arity, args, spec)
+        if m.failed { return }
+        supplied = arity >> 16
+    }
     let call = m.calls + m.depth
     call.pc = m.pc
     call.base = start
@@ -110,7 +143,7 @@ fn invoke(m: *Machine, argc: i64, comptime native: fn(*Machine, i64, *Value) -> 
     m.top = start
     m.pc = fnval.n + 1
     enter(m, fnval.obj, info & 0xffffffff, start)
-    copy_bytes(m.scope.items as *u8, args as *u8, argc * size_of(Value))
+    copy_bytes(m.scope.items as *u8, args as *u8, supplied * size_of(Value))
 }
 
 fn start_try(m: *Machine, handler: i64) {
@@ -204,7 +237,7 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
             stack[t] = scalar(S_FN, m.pc)
             stack[t].obj = m.scope
             m.top += 1
-            m.pc = arg
+            m.pc = arg & 0xffffffff
         } else if op == SC_CALL { invoke(m, arg, native) }
         else if op == SC_TRY { start_try(m, arg) }
         else if op == SC_END_TRY { m.active -= 1; m.pc = arg }
