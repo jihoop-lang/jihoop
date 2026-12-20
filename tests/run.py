@@ -23,7 +23,6 @@ import modules
 import native_os
 import optimizer
 import packages
-import tactics
 
 
 COMPILER = Path(sys.argv[1]).resolve()
@@ -643,7 +642,6 @@ if __name__ == "__main__":
         negative(root)
         cubical.run(root, COMPILER, invoke)
         kernel.run(root, COMPILER, invoke)
-        tactics.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
         differential.run(root, COMPILER, invoke)

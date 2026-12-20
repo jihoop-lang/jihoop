@@ -169,9 +169,9 @@ Each host builds the
 [kernel program](../tests/kernel.jhp) and must report identical work
 and cache counts.
 
-[Tactic tests](../tests/tactics.py) compare associativity and commutativity
-for all 16 binary operations on booleans against Python, including the
-inputs printed for failed proofs. The [cross-target program](../tests/tactics.jhp)
+[Tactic tests](../tests/tactics.jhps) check associativity and commutativity
+against all 16 truth tables for binary operations on booleans. They also
+check the inputs printed for failed proofs. The [cross-target program](../tests/tactics.jhp)
 computes with paths built by `rw` and `trans`.
 
 [Higher inductive tests](../tests/hit.py) generate cubes through
