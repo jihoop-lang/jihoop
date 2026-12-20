@@ -501,9 +501,16 @@ println("{total:,}원")  // 9,400원
   기본적으로 `"\r\n"`으로 끝냅니다. `null`은 빈 필드로 씁니다. 구분자의
   기본값은 쉼표입니다. 탭으로 구분할 때는 `"\t"`를 쓰세요.
 
-[매출 집계 예제](../../examples/script/sales.jhps)를
-`out/jihoop examples/script/sales.jhps orders.csv`로 실행하거나
-[브라우저에서 예시 데이터로 실행](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground)해 보세요.
+[매출 집계 예제](../../examples/script/sales.jhps)는 파일 여러 개를 받습니다.
+`-`로 표준 입력을 읽을 수 있고 파일을 생략하면
+[브라우저에서 실행하는 예시 데이터](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground)를
+사용합니다. `--top`으로 표시할 상품 수를 제한해도 합계에는 모든 주문이 들어갑니다.
+
+```sh
+out/jihoop examples/script/sales.jhps --top 1 --json
+out/jihoop examples/script/sales.jhps jan.csv feb.csv
+printf 'product,quantity,price\nPen,2,800\n' | out/jihoop examples/script/sales.jhps -
+```
 
 ## 정규식
 

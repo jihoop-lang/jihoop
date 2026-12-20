@@ -502,9 +502,16 @@ println("{total:,}원")  // 9,400원
   each row with `"\r\n"` by default. It writes `null` as an empty field.
   The delimiter defaults to a comma. Use `"\t"` for tab-separated values.
 
-Run the [sales report](../examples/script/sales.jhps) with
-`out/jihoop examples/script/sales.jhps orders.csv` or
-[try its sample data online](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground).
+The [sales report](../examples/script/sales.jhps) takes one or more files,
+or `-` for standard input. With no files it uses the
+[online sample](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground).
+`--top` limits the products shown. The total still covers all orders.
+
+```sh
+out/jihoop examples/script/sales.jhps --top 1 --json
+out/jihoop examples/script/sales.jhps jan.csv feb.csv
+printf 'product,quantity,price\nPen,2,800\n' | out/jihoop examples/script/sales.jhps -
+```
 
 ## Regular expressions
 
