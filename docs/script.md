@@ -450,6 +450,11 @@ import "scores.jhps" { score as adjust }
 println(adjust(40))
 ```
 
+To keep names together, use `import "@std/statistics.jhps" as stats`.
+Then `stats.mean([2, 4])` returns `3.0` and `let f = stats.mean` stores a
+function. A module alias is a namespace resolved at compile time. It must
+be followed by a member name. Use a list of names for native `.jhp` imports.
+
 Only `pub fn` and `pub let` are visible to importers. A script module
 runs once at its first import. Paths are relative to the importing file.
 Cycles are errors. Use `@name/path.jhps` to load a module from a

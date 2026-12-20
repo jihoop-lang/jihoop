@@ -448,6 +448,11 @@ import "scores.jhps" { score as adjust }
 println(adjust(40))
 ```
 
+`import "@std/statistics.jhps" as stats`로 모듈에 별명을 붙일 수 있습니다.
+`stats.mean([2, 4])`는 `3.0`을 반환하고 `let f = stats.mean`은 함수를 저장합니다.
+별명은 컴파일할 때 해석하는 이름공간입니다. 뒤에 점과 멤버 이름을 붙여 쓰세요.
+네이티브 `.jhp` 파일에서 가져올 때는 중괄호에 이름을 나열합니다.
+
 `pub fn`과 `pub let`으로 공개한 이름만 가져올 수 있습니다. 스크립트 모듈은
 처음 가져올 때 한 번 실행합니다. 경로는 가져오는 파일을 기준으로 해석하고
 순환하는 의존 관계는 오류로 처리합니다. [프로젝트 의존성이나 설치된
