@@ -399,6 +399,38 @@ Run `./dev test --script` for a complete example of test automation without
 Python. The [Writer test](../tests/monad.jhps) generates Jihoop source, invokes
 the compiler and checks both successful proofs and expected diagnostics.
 
+## Command-line arguments
+
+Describe the arguments once with [argparse](../lib/std/argparse.jhps).
+`parse` takes a list of strings so a test can supply the arguments directly.
+
+```jhps
+import "@std/argparse.jhps" as cli
+let spec = [
+    cli.flag("json", "j"),
+    cli.option("top", "n", convert=int, default=5, help="Max rows"),
+    cli.positional("file"),
+]
+let opts = cli.parse(spec, ["-jn3", "orders.csv"])
+println(opts.file, opts.top, opts.json)
+```
+
+This prints `orders.csv 3 true`. In a program use `cli.parse_args(spec, prog="report")`
+to read `args`. It prints help and exits with status 0 for `-h` or `--help`.
+For invalid input it prints usage and a diagnostic to standard error and exits
+with status 2. For control over errors, `cli.parse(spec, argv=args)` returns
+`null` on help and throws on invalid arguments. `cli.usage` and `cli.help_text`
+return strings.
+
+- `--top 3`, `--top=3`, `-n 3` and `-n3` are equivalent. Put `--` before
+  filenames starting with a dash. `--output-mode` becomes `opts.output_mode`.
+- Options and positional arguments accept a `convert` function and a list of
+  `choices` checked after conversion. Defaults are used as supplied. An option
+  with `repeat=true` collects all values in a list. Otherwise the last one wins.
+- Positional arguments are required by default. Use `required=false` for
+  optional ones and `many=true` on the last one to collect remaining values.
+  A flag is `false` until supplied.
+
 ## Paths and file discovery
 
 Use `import "@std/path.jhps" as path` for [POSIX paths](../lib/std/path.jhps).

@@ -396,6 +396,38 @@ println(json_stringify({"total": total}))  // {"total":42}
 [Writer 테스트](../../tests/monad.jhps)는 Jihoop 소스를 생성하고 컴파일러를
 호출해 올바른 증명이 통과하는지, 틀린 증명에 예상한 진단이 나오는지 확인합니다.
 
+## 명령줄 인자
+
+[argparse 모듈](../../lib/std/argparse.jhps)로 프로그램이 받는 인자를 정의합니다.
+테스트할 때는 `parse`에 문자열 리스트를 직접 넘길 수 있습니다.
+
+```jhps
+import "@std/argparse.jhps" as cli
+let spec = [
+    cli.flag("json", "j"),
+    cli.option("top", "n", convert=int, default=5, help="Max rows"),
+    cli.positional("file"),
+]
+let opts = cli.parse(spec, ["-jn3", "orders.csv"])
+println(opts.file, opts.top, opts.json)
+```
+
+결과는 `orders.csv 3 true`입니다. 실제 명령줄 인자 `args`를 읽으려면
+`cli.parse_args(spec, prog="report")`를 사용하세요. `-h`나 `--help`를 받으면
+도움말을 출력하고 상태 코드 0으로 종료합니다. 입력이 잘못되면 사용법과
+원인을 표준 오류로 출력하고 상태 코드 2로 종료합니다. 직접 처리하려면
+`cli.parse(spec, argv=args)`를 사용하세요. 도움말 요청에는 `null`을 반환하고
+잘못된 입력에는 오류를 던집니다. `cli.usage`와 `cli.help_text`는 문자열을 반환합니다.
+
+- `--top 3`, `--top=3`, `-n 3`, `-n3`은 같습니다. 파일 이름이 `-`로 시작하면
+  그 앞에 `--`를 넣으세요. `--output-mode`의 값은 `opts.output_mode`로 읽습니다.
+- 옵션과 위치 인자에 변환 함수 `convert`와 변환 후 허용할 값의 목록 `choices`를
+  지정할 수 있습니다. 기본값은 그대로 사용합니다. 옵션에 `repeat=true`를 주면
+  모든 값을 리스트로 모읍니다. 생략하면 마지막 값을 사용합니다.
+- 위치 인자는 기본적으로 필수입니다. 생략을 허용하려면 `required=false`를,
+  마지막 위치 인자에 나머지 값을 모으려면 `many=true`를 지정합니다.
+  플래그의 기본값은 `false`입니다.
+
 ## 경로와 파일 검색
 
 `import "@std/path.jhps" as path`로 [POSIX 경로 모듈](../../lib/std/path.jhps)을

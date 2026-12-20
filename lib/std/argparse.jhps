@@ -1,0 +1,184 @@
+// A specification is a list of positional arguments, options and flags.
+// Parsing never changes the specification, even for repeated options.
+fn field(name, short, positional, flag, required, many, convert, default, choices, help) {
+    assert(name != "" && name.trim() == name && !(name[0] in "-_") &&
+           !("=" in name) && len(name.split()) == 1,
+           "invalid argument name {name}")
+    if short != "" {
+        assert(len(short) == 1 && !(short in "-=.") && short.trim() != "" &&
+               !(short >= "0" && short <= "9"), "invalid short option -{short}")
+    }
+    assert(!many || default == null, "repeated arguments start with an empty list")
+    let key = name.replace("-", "_")
+    let label = if positional { upper(key) } else { "--" + name.replace("_", "-") }
+    {"key": key, "label": label, "short": short, "positional": positional, "flag": flag,
+     "required": required, "many": many, "convert": convert, "default": default,
+     "choices": choices, "help": help}
+}
+
+pub fn positional(name: str, convert: fn = str, required: bool = true, many: bool = false,
+                  default = null, choices = null, help: str = "") {
+    field(name, "", true, false, required, many, convert, default, choices, help)
+}
+
+pub fn option(name: str, short: str = "", convert: fn = str, default = null, choices = null,
+              required: bool = false, repeat: bool = false, help: str = "") {
+    field(name, short, false, false, required, repeat, convert, default, choices, help)
+}
+
+pub fn flag(name: str, short: str = "", help: str = "") {
+    field(name, short, false, true, false, false, str, false, null, help)
+}
+
+fn index(spec) {
+    let options = {}
+    let positional = []
+    let keys = set()
+    var optional = false
+    for item in spec {
+        assert(!(item.key in keys), "duplicate argument {item.key}")
+        keys.add(item.key)
+        if item.positional {
+            assert(len(positional) == 0 || !positional[-1].many, "repeated positional must be last")
+            assert(!optional || !item.required, "required positional after optional positional")
+            if !item.required { optional = true }
+            positional.push(item)
+        } else {
+            assert(item.label != "--help" && item.short != "h", "-h and --help are reserved")
+            options[item.label] = item
+            if item.short != "" {
+                let key = "-" + item.short
+                assert(!(key in options), "duplicate option {key}")
+                options[key] = item
+            }
+        }
+    }
+    [options, positional]
+}
+
+fn label(item) {
+    if item.positional { return item.label + if item.many { "..." } else { "" } }
+    let value = if item.flag { "" } else { " " + upper(item.key) }
+    item.label + value
+}
+
+pub fn usage(spec: list, prog: str = "script") -> str {
+    let words = ["usage:", prog, "[-h]"]
+    for positional in [false, true] {
+        for item in spec {
+            if item.positional != positional { continue }
+            let text = label(item)
+            words.push(if item.required { text } else { "[{text}]" })
+        }
+    }
+    join(words, " ")
+}
+
+pub fn help_text(spec: list, prog: str = "script", description: str = "") -> str {
+    let lines = [usage(spec, prog)]
+    if description != "" { lines.push(description) }
+    lines.push("")
+    lines.push("  -h, --help  Show this help and exit")
+    for item in spec {
+        let short = if item.short != "" { "-{item.short}, " } else { "" }
+        var text = "  {short}{label(item)}"
+        if item.help != "" { text += "  " + item.help }
+        if item.choices != null { text += "  choices: {item.choices}" }
+        if item.default != null && !item.flag { text += "  default: {item.default}" }
+        lines.push(text)
+    }
+    join(lines, "\n")
+}
+
+fn converted(item, text) {
+    let convert = item.convert
+    let value = try { convert(text) } catch err {
+        throw "invalid value for {item.label} ({text}): {err.message}"
+    }
+    if item.choices != null && !(value in item.choices) {
+        throw "expected one of {item.choices} for {item.label}, got {text}"
+    }
+    value
+}
+
+// Recognize negative numbers as positional values. An arbitrary string
+// starting with a dash may follow -- or be attached with --name=value.
+fn is_option(text) {
+    if len(text) < 2 || text[0] != "-" { return false }
+    if text[1] >= "0" && text[1] <= "9" { return false }
+    !(len(text) > 2 && text[1] == "." && text[2] >= "0" && text[2] <= "9")
+}
+
+// A help request returns null. Other invalid input raises a catchable
+// error. parse_args adds the conventional CLI printing and exit codes.
+pub fn parse(spec: list, argv: list = args) {
+    let options, positional = index(spec)
+    let result = {item.key: if item.many { [] } else { item.default } for item in spec}
+    let seen = set()
+    fn store(item, raw) {
+        let value = if item.flag { true } else { converted(item, raw) }
+        if item.many { result[item.key].push(value) }
+        else { result[item.key] = value }
+        seen.add(item.key)
+    }
+    var i = 0
+    var pos = 0
+    var plain = false
+    while i < len(argv) {
+        let token = argv[i]
+        i += 1
+        if !plain && token == "--" { plain = true; continue }
+        if plain || !is_option(token) {
+            if pos >= len(positional) { throw "unexpected argument {token}" }
+            let item = positional[pos]
+            store(item, token)
+            if !item.many { pos += 1 }
+            continue
+        }
+        let long = token[1] == "-"
+        var k = 1
+        while k < len(token) {
+            var name = "-" + token[k]
+            k += 1
+            if long {
+                k = find(token, "=")
+                if k < 0 { k = len(token) }
+                name = token[:k]
+            }
+            if name == "-h" || name == "--help" {
+                if long && k < len(token) { throw "--help takes no value" }
+                return null
+            }
+            if !(name in options) { throw "unknown option {name}" }
+            let item = options[name]
+            if item.flag {
+                if long && k < len(token) { throw "{name} takes no value" }
+                store(item, null)
+                continue
+            }
+            if k < len(token) {
+                if token[k] == "=" { k += 1 }
+                store(item, token[k:])
+            } else {
+                if i == len(argv) || is_option(argv[i]) { throw "missing value for {name}" }
+                store(item, argv[i])
+                i += 1
+            }
+            break
+        }
+    }
+    for item in spec {
+        if item.required && !(item.key in seen) { throw "missing argument {item.label}" }
+    }
+    result
+}
+
+pub fn parse_args(spec: list, prog: str = "script", description: str = "", argv: list = args) -> dict {
+    let result = try { parse(spec, argv) } catch err {
+        eprintln(usage(spec, prog))
+        eprintln("{prog}: {err.message}")
+        exit(2)
+    }
+    if result == null { println(help_text(spec, prog, description)); exit(0) }
+    result
+}
