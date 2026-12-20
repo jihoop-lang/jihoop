@@ -112,10 +112,57 @@ fn invoke(m: *Machine, argc: i64, comptime native: fn(*Machine, i64, *Value) -> 
     copy_bytes(m.scope.items as *u8, args as *u8, argc * size_of(Value))
 }
 
+fn start_try(m: *Machine, handler: i64) {
+    if m.active == CALL_LIMIT { fail(m, "too many active handlers"); return }
+    let h = m.handlers + m.active
+    h.pc = handler
+    h.top = m.top
+    h.depth = m.depth
+    h.scope = m.scope
+    m.active += 1
+}
+
+fn error_site(m: *Machine, pc: i64) -> Value {
+    let pos = m.code[pc * 2]
+    let source = source_file(m, pc)
+    let file = if valid_text(source, length(source)) { string(m, source) } else { none() }
+    let result = container(m, S_DICT)
+    set_key(m, result.obj, string(m, "file"), file)
+    set_key(m, result.obj, string(m, "line"), number(pos >> 32))
+    set_key(m, result.obj, string(m, "column"), number((pos >> 8) & 0xffffff))
+    return result
+}
+
+fn recover(m: *Machine) {
+    m.active -= 1
+    let h = m.handlers + m.active
+    let reason = text(m, m.reason, m.reason_len)
+    let err = error_site(m, m.fault)
+    let trace = container(m, S_LIST)
+    var i = m.depth
+    while i > h.depth && i > m.depth - 8 {
+        i -= 1
+        add_item(m, trace.obj, error_site(m, m.calls[i].pc - 1))
+    }
+    set_key(m, err.obj, string(m, "message"), reason)
+    set_key(m, err.obj, string(m, "trace"), trace)
+    m.failed = false
+    m.reason = null
+    m.scope = h.scope
+    m.depth = h.depth
+    m.pc = h.pc
+    m.stack[h.top] = err
+    m.top = h.top + 1
+}
+
 fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -> i64 {
     var block = m.heap.head
     let stack = m.stack
-    while !m.failed && !m.stopped {
+    while !m.stopped {
+        if m.failed {
+            if m.active == 0 { break }
+            recover(m)
+        }
         if block != m.heap.head {
             if heap_bytes(m.heap) >= m.threshold { collect(m) }
             block = m.heap.head
@@ -124,7 +171,7 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
         let arg = m.code[m.pc * 2 + 1]
         m.pc += 1
         let t = m.top
-        if t >= STACK_LIMIT { fail(m, "value stack limit exceeded"); break }
+        if t >= STACK_LIMIT { fail(m, "value stack limit exceeded"); continue }
         if op == SC_END { break }
         if op == SC_SOURCE { continue }
         if op == SC_INT { stack[t] = number(arg); m.top += 1 }
@@ -146,7 +193,13 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
             m.top += 1
             m.pc = arg
         } else if op == SC_CALL { invoke(m, arg, native) }
-        else if op == SC_RETURN {
+        else if op == SC_TRY { start_try(m, arg) }
+        else if op == SC_END_TRY { m.active -= 1; m.pc = arg }
+        else if op == SC_THROW {
+            let v = stack[t - 1]
+            if expect(m, v, S_STR) { fail_text(m, v.obj.data, v.obj.len); }
+        } else if op == SC_RETURN {
+            while m.active > 0 && m.handlers[m.active - 1].depth == m.depth { m.active -= 1 }
             m.depth -= 1
             let call = m.calls + m.depth
             m.pc = call.pc
@@ -160,6 +213,11 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
             while levels > 0 {
                 m.top = m.scope.base
                 m.scope = m.scope.parent
+                // A break or continue can leave one or more try blocks.
+                if m.active > 0 {
+                    let h = m.handlers + (m.active - 1)
+                    if h.depth == m.depth && h.scope == m.scope { m.active -= 1 }
+                }
                 levels -= 1
             }
         } else if op == SC_LOAD {
@@ -192,12 +250,12 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
             stack[t - 1] = stack[t - 2]
             stack[t - 2] = value
         } else if op == SC_ECHO {
-            if stack[t - 1].kind != S_NULL { print_values(m, stack + (t - 1), 1, true) }
+            if stack[t - 1].kind != S_NULL { print_values(m, 1, stack + (t - 1), 1, true) }
             m.top -= 1
         } else if op == SC_JUMP { m.pc = arg }
         else if op == SC_FALSE || op == SC_AND || op == SC_OR {
             let value = stack[t - 1]
-            if !expect(m, value, S_BOOL) { break }
+            if !expect(m, value, S_BOOL) { continue }
             let jump = (value.n == 0) != (op == SC_OR)
             if jump { m.pc = arg }
             if op == SC_FALSE || !jump { m.top -= 1 }

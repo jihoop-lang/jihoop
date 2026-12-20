@@ -166,10 +166,28 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
 
+## 오류 처리
+
+`try { int(text) } catch err { 0 }`은 정수 변환에 성공하면 그 값을, 실패하면
+0을 반환합니다. 호출한 함수에서 발생한 오류도 처리할 수 있습니다.
+`throw "필드가 없습니다"`로 직접 오류를 발생시킬 수도 있습니다.
+`err` 딕셔너리에는 `message`, `file`, `line`, 바이트 단위 `column`이 들어갑니다.
+`trace`는 최근 호출 위치부터 최대 8개를 담습니다.
+
+오류가 나기 전까지 수행한 변경은 유지됩니다. 문법 오류는 컴파일을 중단하며
+`exit`는 `try` 안에서도 프로그램을 종료합니다.
+[JSON Lines 예제](../../examples/script/jsonl.jhps)는 잘못된 줄을 건너뛰고
+`eprintln`으로 진단을 표준 오류에 보냅니다. 표준 출력에는 최종 결과만 남습니다.
+
+```sh
+printf '%s\n' '{"quantity":12}' 'bad' '{"quantity":30}' | out/jihoop run examples/script/jsonl.jhps
+```
+
 ## 파일과 JSON, 프로세스
 
 `print`와 `println`은 인자를 공백으로 구분해 출력합니다. `input(prompt)`는
 한 줄을 읽고 입력이 끝나면 `null`을 반환합니다. 안내 문구는 생략할 수 있습니다.
+`eprint`와 `eprintln`은 표준 오류로 출력합니다.
 `assert(condition, message)`는 조건이 거짓일 때 오류를 냅니다. 메시지는
 생략할 수 있습니다. `exit(status)`는 0부터 255까지의 종료 코드를 받습니다.
 

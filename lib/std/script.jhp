@@ -33,6 +33,13 @@ struct Call {
     scope: *Object
 }
 
+struct Handler {
+    pc: i64
+    top: i64
+    depth: i64
+    scope: *Object
+}
+
 pub struct Machine {
     heap: *Arena
     threshold: i64
@@ -43,6 +50,11 @@ pub struct Machine {
     top: i64
     calls: *Call
     depth: i64
+    handlers: *Handler
+    active: i64
+    reason: *u8
+    reason_len: i64
+    fault: i64
     scope: *Object
     globals: *Object
     env: **u8
@@ -54,26 +66,38 @@ pub struct Machine {
 const STACK_LIMIT = 65536
 const CALL_LIMIT = 4096
 
-fn location(m: *Machine, pc: i64) {
-    if m.code == null { put(2, "jihoop: arguments"); return }
-    let site = m.code[2 * pc]
+fn source_file(m: *Machine, pc: i64) -> *u8 {
     // Source boundaries are rare. Walk back only when reporting an error.
     var i = pc
     while i >= 0 && (m.code[i * 2] & 255) != SC_SOURCE { i -= 1 }
-    if i < 0 { put(2, "<script>") }
-    else { put(2, m.pool + m.code[2 * i + 1]) }
+    if i < 0 { return "<script>" }
+    return m.pool + m.code[2 * i + 1]
+}
+
+fn location(m: *Machine, pc: i64) {
+    if m.code == null { put(2, "jihoop: arguments"); return }
+    let site = m.code[2 * pc]
+    put(2, source_file(m, pc))
     put(2, ":")
     put_int(2, site >> 32)
     put(2, ":")
     put_int(2, (site >> 8) & 0xffffff)
 }
 
-fn fail(m: *Machine, reason: *u8) -> Value {
+fn fail_text(m: *Machine, reason: *u8, n: i64) -> Value {
     if !m.failed {
         m.failed = true
+        if m.active > 0 {
+            // Finish the instruction before restoring the saved stack.
+            // The interpreter handles the failure before the next GC.
+            m.fault = m.pc - 1
+            m.reason = reason
+            m.reason_len = n
+            return zeroed(Value)
+        }
         location(m, m.pc - 1)
         put(2, ": error: ")
-        put(2, reason)
+        write_all(2, reason, n);
         put(2, "\n")
         var i = m.depth
         while i > 0 && i > m.depth - 8 {
@@ -85,6 +109,8 @@ fn fail(m: *Machine, reason: *u8) -> Value {
     }
     return zeroed(Value)
 }
+
+fn fail(m: *Machine, reason: *u8) -> Value { fail_text(m, reason, length(reason)) }
 
 fn scalar(kind: i64, n: i64) -> Value {
     var v = zeroed(Value)
@@ -148,6 +174,11 @@ fn collect(m: *Machine) {
         m.calls[i].scope = move_object(a, &work, m.calls[i].scope)
         i += 1
     }
+    i = 0
+    while i < m.active {
+        m.handlers[i].scope = move_object(a, &work, m.handlers[i].scope)
+        i += 1
+    }
     while work != null {
         let obj = work
         work = obj.pending
@@ -189,6 +220,7 @@ pub fn machine(a: *Arena, argc: i64, argv: **u8) -> *Machine {
     m.threshold = 0x100000
     m.stack = alloc(a, STACK_LIMIT * size_of(Value)) as *Value
     m.calls = alloc(a, CALL_LIMIT * size_of(Call)) as *Call
+    m.handlers = alloc(a, CALL_LIMIT * size_of(Handler)) as *Handler
     m.env = argv + argc + 1
     m.globals = object(m.heap)
     let args = container(m, S_LIST)
@@ -209,6 +241,7 @@ pub fn evaluate(m: *Machine, code: *i64, pool: *u8, start: i64, slots: i64,
     m.pc = start
     m.top = 0
     m.depth = 0
+    m.active = 0
     m.scope = m.globals
     m.failed = false
     grow(m, m.globals, slots)

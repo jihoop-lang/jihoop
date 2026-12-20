@@ -165,9 +165,27 @@ each key once and preserves the order of ties. The default is ascending.
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
 
+## Recover from an error
+
+`try { int(text) } catch err { 0 }` returns the converted integer or a
+fallback. The catch block also handles errors from called functions.
+Use `throw "missing field"` to signal your own error. The dictionary
+`err` gives the `message`, `file`, `line` and byte `column`. Its `trace`
+lists up to eight call sites, most recent first.
+
+Changes made before the error remain visible. A syntax error stops
+compilation, and `exit` ends the program even inside `try`. The
+[JSON Lines example](../examples/script/jsonl.jhps) sends diagnostics
+to standard error with `eprintln` and writes one result to standard output.
+
+```sh
+printf '%s\n' '{"quantity":12}' 'bad' '{"quantity":30}' | out/jihoop run examples/script/jsonl.jhps
+```
+
 ## Files, JSON and processes
 
 Use `print` or `println` with any number of space-separated values.
+`eprint` and `eprintln` write to standard error.
 `input(prompt)` reads one line, returning `null` at EOF. The prompt is
 optional. `assert(condition, message)` reports a failure with an optional
 message. `exit(status)` stops with a code from 0 to 255.
