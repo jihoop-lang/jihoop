@@ -359,6 +359,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - JSON supports strings, numbers, booleans, `null`, lists and objects
   with string keys. Integers must fit in `i64`. A fraction or exponent
   produces a `float`. Serialization preserves the value on reading it back.
+- Linux clocks return integers in nanoseconds. Use `time_ns()` for time
+  since the Unix epoch and `monotonic_ns()` to measure elapsed time.
+  `sleep_ms(ms)` pauses for 0 through 2,147,483,647 milliseconds.
 - On Linux, `env(name, fallback)` reads an environment variable. The
   fallback defaults to `null`. `env()` returns a copy of all variables as
   a dictionary. Edit it to pass a modified environment to a child.
@@ -370,6 +373,11 @@ println(json_stringify({"total": total}))  // {"total":42}
   `cwd` selects the child's working directory and `env` replaces its entire
   environment, including `PATH`. Omitted options inherit the parent's settings.
   For example, `run(["cat"], {"input": "hello"}).stdout` returns `"hello"`.
+  Add `"timeout_ms": 5000` to limit a command to five seconds. The
+  default is no timeout. A timeout from 1 through 2,147,483,647 ms
+  applies to the direct child. When it expires, `run` terminates that
+  child, waits for it to exit and raises an error that `catch` can handle.
+  Processes started by the child can continue to run.
 - `http_get(url)` uses `curl` on the Linux `PATH` to fetch HTTP or HTTPS
   text. Other operations do not require curl. For a JSON endpoint use
   `http_get(url) |> json_parse()`.

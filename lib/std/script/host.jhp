@@ -1,6 +1,29 @@
 import "../../libjihoop/numbers.jhp" {
     LINUX_NR_EXECVE, LINUX_NR_LSEEK, LINUX_NR_CHDIR, LINUX_NR_GETCWD, LINUX_NR_GETDENTS64,
-    LINUX_NR_UNLINKAT
+    LINUX_NR_UNLINKAT, LINUX_NR_CLOCK_GETTIME, LINUX_NR_WAIT4, LINUX_NR_PIDFD_OPEN, LINUX_NR_KILL
+}
+
+struct ScriptTime { seconds: i64, nanos: i64 }
+
+fn clock_ns(m: *Machine, id: i64) -> Value {
+    var t = zeroed(ScriptTime)
+    if syscall(LINUX_NR_CLOCK_GETTIME, id, &t) != 0 { return fail(m, "cannot read clock") }
+    if t.seconds < 0 || t.seconds > (FP_ABS - t.nanos) / 1000000000 {
+        return fail(m, "clock outside supported range")
+    }
+    return number(t.seconds * 1000000000 + t.nanos)
+}
+
+fn delay_ms(m: *Machine, ms: i64) -> Value {
+    let start = clock_ns(m, 1).n
+    var left = ms
+    while left > 0 && !m.failed {
+        let status = os_poll(null, 0, left)
+        if status == 0 { break }
+        if status != -4 { return fail(m, "cannot sleep") }
+        left = ms - (clock_ns(m, 1).n - start) / 1000000
+    }
+    return none()
 }
 
 fn exec_path(path: *u8, argv: **u8, env: **u8) {
@@ -133,6 +156,7 @@ struct Process {
     input: *Object
     fd: i64
     binary: bool
+    timeout: i64
 }
 
 fn process_options(m: *Machine, p: *Process, options: Value) -> bool {
@@ -153,6 +177,13 @@ fn process_options(m: *Machine, p: *Process, options: Value) -> bool {
         } else if equal(key.obj.data, "binary") {
             if !expect(m, v, S_BOOL) { return false }
             p.binary = v.n != 0
+        } else if equal(key.obj.data, "timeout_ms") {
+            if !expect(m, v, S_INT) { return false }
+            if v.n < 1 || v.n > 2147483647 {
+                fail(m, "timeout_ms must be between 1 and 2147483647")
+                return false
+            }
+            p.timeout = v.n
         } else if equal(key.obj.data, "cwd") {
             if !expect(m, v, S_STR) || !c_string(m, v.obj) { return false }
             p.dir = v.obj.data
@@ -216,6 +247,40 @@ fn child(m: *Machine, p: *Process, argv: **u8, out: i64, err: i64) {
     exit(127)
 }
 
+fn wait_child(pid: i64, status: *i64) -> i64 {
+    var waited = os_wait(pid, status)
+    while waited == -4 { waited = os_wait(pid, status) }
+    return waited
+}
+
+// Poll a pidfd where available. Older kernels can wait in small steps
+// using wait4(WNOHANG). In either case use monotonic elapsed time and
+// reap the child before returning a timeout to Script.
+fn timed_wait(m: *Machine, pid: i64, status: *i64, start: i64, ms: i64) -> i64 {
+    var fd = syscall(LINUX_NR_PIDFD_OPEN, pid, 0)
+    var waited = 0
+    while true {
+        waited = syscall(LINUX_NR_WAIT4, pid, status, 1, 0)
+        if waited == -4 { continue }
+        if waited != 0 { break }
+        let elapsed = clock_ns(m, 1).n - start
+        let left = ms - elapsed / 1000000
+        if left <= 0 || m.failed {
+            syscall(LINUX_NR_KILL, pid, 9);
+            waited = wait_child(pid, status)
+            fail(m, "child process timed out");
+            break
+        }
+        if fd >= 0 {
+            var pollfd = fd | (1 << 32)
+            let ready = os_poll(&pollfd, 1, left)
+            if ready < 0 && ready != -4 { os_close(fd); fd = -1 }
+        } else { os_poll(null, 0, if left > 5 { 5 } else { left }); }
+    }
+    if fd >= 0 { os_close(fd) }
+    return waited
+}
+
 // Separate anonymous files avoid blocking on full stdout/stderr pipes.
 // No shell is involved, even when an argument contains metacharacters.
 fn run_process(m: *Machine, cmd: Value, options: Value) -> Value {
@@ -241,7 +306,9 @@ fn run_process(m: *Machine, cmd: Value, options: Value) -> Value {
     }
     let out = os_memfd("stdout")
     let err = os_memfd("stderr")
-    if out < 3 || err < 3 {
+    var start = 0
+    if p.timeout != 0 { start = clock_ns(m, 1).n }
+    if m.failed || out < 3 || err < 3 {
         if p.fd >= 0 { os_close(p.fd) }
         if out >= 0 { os_close(out) }
         if err >= 0 { os_close(err) }
@@ -253,10 +320,10 @@ fn run_process(m: *Machine, cmd: Value, options: Value) -> Value {
     var status = 0
     var waited = -1
     if pid > 0 {
-        waited = os_wait(pid, &status)
-        while waited == -4 { waited = os_wait(pid, &status) }
+        if p.timeout == 0 { waited = wait_child(pid, &status) }
+        else { waited = timed_wait(m, pid, &status, start, p.timeout) }
     }
-    if pid < 0 || waited != pid || !rewind(out) || !rewind(err) {
+    if m.failed || pid < 0 || waited != pid || !rewind(out) || !rewind(err) {
         os_close(out)
         os_close(err)
         return fail(m, "cannot run child process")
