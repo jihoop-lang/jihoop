@@ -2,7 +2,7 @@
 
 Use x86-64 or AArch64 Linux for native development. Run all commands below
 from the repository root. The driver uses a POSIX shell, common Linux
-utilities, gzip and SHA-256. The full test suite also uses Python 3 with its standard library.
+utilities, gzip and SHA-256. The full test suite also uses Jihoop Script (set `JIHOOP_SCRIPT` to override the executable). The first test run fetches the pinned TUI test helpers with Git. Bootstrap remains offline.
 
 ## Offline build
 
@@ -107,29 +107,29 @@ Run it from the same release tag.
 ./dev test
 ```
 
-[tests/run.py](../tests/run.py) executes the compiler and generated
+[tests/run.jhps](../tests/run.jhps) executes the compiler and generated
 programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
 
-[Module tests](../tests/modules.py) check private names, aliases, re-exports,
+[Module tests](../tests/modules.jhps) check private names, aliases, re-exports,
 block scopes, parameterized modules, entry points, source identity and
-independent library installations. [Session tests](../tests/incremental.py)
+independent library installations. [Session tests](../tests/harness/live.jhps)
 exercise cache invalidation, live edits and recovery from failed checks.
-[Documentation tests](../tests/docs.py) compare terminal output with each
+[Documentation tests](../tests/docs.jhps) compare terminal output with each
 Markdown file and check that missing pages never trigger downloads.
-[Package tests](../tests/packages.py) cover project discovery, source aliases,
+[Package tests](../tests/packages.jhps) cover project discovery, source aliases,
 manifest edits and offline resolution. When Git is on `PATH`, disposable
 local repositories exercise first downloads, moving tags, pinned commits
 and failed updates. These tests use no network.
 
-[Cubical tests](../tests/cubical.py) check transport in both directions
+[Cubical tests](../tests/cubical.jhps) check transport in both directions
 for all permutations of three points and all 216 combinations of two
 sides and a base. They also compare binaries with and without proofs
 and exercise invalid terms. Each compiler host builds the
 [univalence example](../examples/univalence.jhp).
 
-[Kernel tests](../tests/kernel.py) check work limits at their exact
+[Kernel tests](../tests/kernel.jhps) check work limits at their exact
 boundaries, implicit universe levels, conversion diagnostics and
 one-sided universe boxes. A [conversion probe](../tests/kernel_terms.jhp)
 compares 106,128 pairs of terms against de Bruijn indices, once with
@@ -139,19 +139,19 @@ Each host builds the
 [kernel program](../tests/kernel.jhp) and must report identical work
 and cache counts.
 
-[Higher inductive tests](../tests/hit.py) generate cubes up to dimension
-five and check their boundaries and induction rules. [Family tests](../tests/families.py)
+[Higher inductive tests](../tests/hit.jhps) generate cubes up to dimension
+five and check their boundaries and induction rules. [Family tests](../tests/families.jhps)
 check mutual recursion and indices. See the [libmath tests](https://jihoop-lang.github.io/libmath/docs/tests/)
 for the larger mathematical proofs.
 
-[tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
+[tests/vectors/arithmetic.jhp](../tests/vectors/arithmetic.jhp) uses independently calculated reference
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.
 The self-hosting test compares regenerated compilers, example executables
-and diagnostic output. [Optimizer tests](../tests/optimizer.py) include
+and diagnostic output. [Optimizer tests](../tests/optimizer.jhps) include
 register pressure across calls, 153 simultaneously live scalars, packed
 record fields, dead branches, partial vector lengths, large induction
-ranges and recursion. [Reduction tests](../tests/reductions.py) check
+ranges and recursion. [Reduction tests](../tests/vectors/scans.jhp) check
 aliasing, changed elements, periodic inputs and loop-carried state.
 Use [`./dev test --cross`](targets.md) to repeat execution and compiler
 comparisons across all three targets, including byte comparisons of

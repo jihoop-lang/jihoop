@@ -1,0 +1,347 @@
+import "driver.jhps" { tool, mkdirs }
+import "@std/path.jhps" as path
+
+fn standalone(tmp, compiler, invoke) {
+    var root = tmp + "/standalone"
+    mkdirs(root + "/bin")
+    var exe = root + "/bin/jihoop"
+    tool(["cp", compiler, exe])
+    var env = {"PATH": ""}
+    write_text(root + "/answer.jhp", "fn main() -> i64 {{ 6 * 7 }}")
+    invoke([exe, "run", "answer.jhp"], cwd=root, env=env, status=42)
+    invoke([exe, "init", "hello"], cwd=root, env=env, output=null)
+    var app = root + "/hello"
+    invoke([exe, "check"], cwd=app, env=env, status=1, error="JIHOOP_LIB to use @std/io.jhp")
+    assert(!exists(app + "/.jihoop"))
+    var external = {"PATH":"", "JIHOOP_LIB": str(path.absolute("lib"))}
+    invoke([exe, "run", "--offline"], cwd=app, env=external, output="Hello, jihoop!\n")
+    mkdirs(root + "/lib/std")
+    var io = root + "/lib/std/io.jhp"
+    write_text(io, "pub fn println(s: *u8) {{ }}")
+    invoke([exe, "run", "--offline"], cwd=app, env=env)
+    unlink(io)
+    invoke([exe, "check", "--offline"], cwd=app, env=env, status=1, error="@std/io.jhp")
+}
+
+fn project(tmp, compiler, invoke) {
+    var app = tmp + "/hello"
+    var entry = app + "/src/main.jhp"
+    var manifest = app + "/jihoop.jihoop"
+
+    fn cli(args, cwd=app, env={"PATH":""}, status=0, output="", error=null) {
+        return invoke([compiler, ...args], cwd=cwd, env=env, status=status, output=output, error=error)
+    }
+    cli(["init", path.basename(app)], cwd=tmp, output="Created {manifest}\n")
+    var first = [read_bytes(manifest), read_bytes(entry)]
+    assert((b"package \"hello\"" in first[0]) && (b"import \"@std/io.jhp\" as io" in first[1]))
+    assert(b"entry \"src/main.jhp\"" in first[0])
+    assert(read_text(app + "/.gitignore") == "/.jihoop/\n/out/\n")
+    cli(["init"], status=1, error="already exists")
+    assert(first == [read_bytes(manifest), read_bytes(entry)])
+    cli(["run", "--offline"], cwd=path.dirname(entry), output="Hello, jihoop!\n")
+    cli(["check"])
+    assert(b"fn main" in cli(["emit-core"], output=null).stdout)
+    cli(["build", "-O3"], cwd=path.dirname(entry))
+    invoke([app + "/out/hello"], output="Hello, jihoop!\n")
+    cli(["build", "--target", "wasm32"])
+    assert(read_bytes(app + "/out/hello.wasm").starts_with(b"\x00asm"))
+    cli(["build", "-o", manifest], status=1, error="replace an input")
+    assert(!exists(app + "/jihoop.lock") && !exists(app + "/.jihoop"))
+    write_text(manifest, "package \"hello\" {{}}\n")
+    cli(["run"], output="Hello, jihoop!\n")
+    unlink(manifest)
+    write_text(entry, "fn main(argc: i64) -> i64 {{ argc }}")
+    write_text(app + "/.gitignore", "keep me")
+    cli(["init"], output="Created {manifest}\n")
+    cli(["run", "--", "a", "--offline"], status=3)
+    assert(read_text(app + "/.gitignore") == "keep me")
+    var original = b"// hello\r\npackage \"my-app\" { entry \"src/main.jhp\" }\r\n"
+    write_bytes(manifest, original)
+    var lib = app + "/some \"quoted\" path"
+    mkdir(lib)
+    write_text(lib + "/answer.jhp", "pub fn answer() -> i64 {{ 42 }}")
+    cli(["add", "my-lib", "--path", path.basename(lib)], cwd=path.dirname(entry))
+    assert(read_bytes(manifest) == original + b"dep my-lib path \"some \\\"quoted\\\" path\"\r\n")
+    cli(["add", "my-lib", "path", path.basename(lib)], status=1, error="duplicate dependency")
+    cli(["add", "bad", "path", "missing"], status=1, error="cannot open dependency")
+    write_text(entry, "import \"@my-lib/answer.jhp\" {{ answer }}\nfn main() -> i64 {{ answer() }}")
+    cli(["run", entry], cwd=tmp, status=42)
+    write_text(lib + "/answer.jhp", "pub fn answer() -> i64 {{ 21 }}")
+    cli(["run", "--offline"], status=21)
+    write_text(lib + "/answer.wasm32.jhp", "pub fn answer() -> i64 {{ false }}")
+    cli(["check", "--target", "wasm32"], status=1, error="answer.wasm32.jhp:1:")
+    cli(["fetch", "--offline"], cwd=path.dirname(entry))
+    cli(["remove", "my-lib"])
+    assert((read_bytes(manifest) == original) && is_file(lib + "/answer.jhp"))
+    cli(["remove", "my-lib"], status=1, error="undeclared dependency")
+    cli(["check"], status=1, error="main.jhp:1:8: error: undeclared dependency my-lib")
+    for args in [["add"],
+        ["add", "std", "path", "dir"],
+        ["add", "lib", "git", "x", "tag"],
+        ["remove"],
+        ["fetch", "extra"],
+        ["update", "--offline"],
+        ["init", "a", "b"]] {
+        cli([...args], status=2, error="usage:")
+    }
+    for cmd in ["add", "remove", "fetch", "update", "init"] {
+        assert(b"jihoop " + bytes(cmd) in cli([cmd, "--help"], output=null).stdout)
+    }
+    var nested = app + "/nested"
+    cli(["init", "nested"], output="Created {nested}/jihoop.jihoop\n")
+    cli(["run", "nested/src/main.jhp"], output="Hello, jihoop!\n")
+    cli(["run"], cwd=nested + "/src", output="Hello, jihoop!\n")
+    var standalone = tmp + "/standalone.jhp"
+    write_text(standalone, "import \"@std/io.jhp\" {{ println }}\nfn main() {{ println(\"standalone\") }}")
+    cli(["run", standalone], output="standalone\n")
+    cli(["check", standalone], env={"PATH": "", "JIHOOP_LIB": "missing"}, status=1, error="JIHOOP_LIB to use @std/io.jhp")
+    write_text(standalone, "include \"@missing/foo.jhp\"")
+    cli(["check", standalone], status=1, error="requires jihoop.jihoop")
+}
+
+fn graph(tmp, compiler, invoke) {
+    var app = tmp + "/graph"
+    var lib = app + "/lib"
+    var sub = lib + "/sub"
+    mkdirs(sub)
+    var manifest = app + "/jihoop.jihoop"
+    var source = app + "/program.jhp"
+
+    fn cli(args, cwd=app, env={"PATH":""}, status=0, output="", error=null) {
+        return invoke([compiler, ...args], cwd=cwd, env=env, status=status, output=output, error=error)
+    }
+    write_text(manifest, `package "demo" { entry "program.jhp" }
+dep outer path "lib"
+dep nums path "lib/sub"
+`)
+    var child = lib + "/jihoop.jihoop"
+    write_text(child, "dep nums path \"local\"")
+    mkdir(lib + "/local")
+    write_text(lib + "/local/a.jhp", "fn a() -> i64 {{ 20 }}")
+    write_text(sub + "/b.jhp", "fn b() -> i64 {{ 22 }}")
+    write_text(lib + "/both.jhp", "include \"@nums/a.jhp\"\ninclude \"sub/b.jhp\"")
+    write_text(source, `include "@outer/both.jhp"
+include "@nums/b.jhp"
+include "./lib/sub/./b.jhp"
+fn main() -> i64 { a() + b() }`)
+    cli(["run"], status=42)
+    cli(["build", "-o", child], status=1, error="replace an input")
+    write_text(child, "dep back path \"..\"")
+    cli(["check"], status=1, error="cyclic package dependency outer/back")
+    write_text(child, "")
+    write_text(source, "include \"@outer/missing.jhp\"")
+    cli(["check"], status=1, error="program.jhp:1:9: error: cannot open package file @outer/missing.jhp")
+    write_text(source, "include \"./lib/../program.jhp\"")
+    cli(["check"], status=1, error="cyclic source inclusion")
+    for path in ["@", "@nums", "@nums/", "@nums/../lib/a.jhp", "@nums//a.jhp", "@nums/.git/HEAD"] {
+        write_text(source, "include \"{path}\"")
+        cli(["check"], status=1, error="expected @name/path")
+    }
+    for text, diagnostic in [["package \"../x\" {{}}", "invalid package name"],
+        ["package \"x\" {{ entry \"/outside\" }}", "entry path"],
+        ["package \"x\" {{ entry \"a\" entry \"b\" }}", "duplicate entry"],
+        ["package \"x\" {{ bad \"x\" }}", "expected version"],
+        ["package \"one\" {{}} package \"two\" {{}}", "duplicate package"],
+        ["dep std path \".\"", "std is reserved"],
+        ["dep a path \"lib\" dep a path \"elsewhere\"", "duplicate dependency"],
+        ["dep a path \"bad\\0path\"", "nonempty string"],
+        ["dep a git \"ext::bad\"", "expected an https://"],
+        ["dep a git \"https://example.invalid/x\" branch \"--help\"", "invalid Git"],
+        ["dep a git \"https://example.invalid/x\" tag \"a:b\"", "invalid Git"],
+        ["dep a git \"https://example.invalid/x\" rev \"abc\"", "full lowercase"],
+        ["fn main() {{}}", "expected package or dep"]] {
+        write_text(manifest, text)
+        var rejected = cli(["fetch"], status=1, error=diagnostic)
+        assert(b"jihoop.jihoop:1:" in rejected.stderr)
+    }
+    assert(!exists(app + "/.jihoop"))
+}
+
+fn remote(tmp, object_format = "sha1") {
+    var repo = tmp + "/math remote"
+    mkdirs(repo + "/src")
+    mkdir(repo + "/lib")
+    var env = {"PATH": env().PATH, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_DEFAULT_HASH": object_format}
+
+    fn git(...args) {
+        var cmd = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args]
+        let r = run(cmd, {"cwd":repo, "env":env,"timeout_ms":10000})
+        assert(r.status == 0, r.stderr)
+        return r.stdout.trim()
+    }
+
+    fn commit(value) {
+        write_text(repo + "/lib/value.jhp", "fn value() -> i64 {{ {value} }}")
+        git("add", ".")
+        git("commit", "-qm", "value {value}")
+        return git("rev-parse", "HEAD")
+    }
+    git("init", "--quiet", "--template=", "-b", "main")
+    write_text(repo + "/src/answer.jhp", `include "../lib/value.jhp"
+import "@op/double.jhp" as op
+pub fn answer() -> i64 { op.double(value()) }`)
+    write_text(repo + "/lib/double.jhp", "pub fn double(x: i64) -> i64 {{ x * 2 }}")
+    write_text(repo + "/jihoop.jihoop", "dep op path \"lib\"")
+    var first = commit(21)
+    git("tag", "-a", "v1", "-m", "release")
+    return [repo, env, git, commit, first]
+}
+
+fn repositories(tmp, compiler, invoke) {
+    var repo, online, git, commit, first = remote(tmp)
+    let uri = "file://" + repo.replace(" ", "%20")
+    var app = tmp + "/project with spaces"
+    mkdir(app)
+    var manifest = app + "/jihoop.jihoop"
+    var lock = app + "/jihoop.lock"
+    var cache = app + "/.jihoop/deps"
+    var tag = "dep math git \"{uri}\" tag \"v1\"\n"
+    write_text(manifest, "package \"demo\" {{ entry \"main.jhp\" }}\n" + tag)
+    var source = app + "/main.jhp"
+    write_text(source, "import \"@math/src/answer.jhp\" {{ answer }}\nfn main() -> i64 {{ answer() }}")
+
+    fn cli(args, cwd=app, env={"PATH":""}, status=0, output="", error=null) {
+        return invoke([compiler, ...args], cwd=cwd, env=env, status=status, output=output, error=error)
+    }
+    cli(["run", "--offline"], env=online, status=1, error="unavailable offline")
+    assert(!exists(lock) && !exists(cache))
+    cli(["fetch"], status=1, error="requires git on PATH")
+    assert(!exists(lock) && len(listdir(cache)) == 0)
+    cli(["run"], env=online, status=42, error="fetching math")
+    assert(read_text(cache + "/" + first + "/.git/HEAD").trim() == first)
+    assert("pin \"math\" git \"{uri}\" tag \"v1\" commit \"{first}\"" in read_text(lock))
+    var original = read_bytes(lock)
+    var mtime = tool(["stat","-c","%y",lock])
+    cli(["check", "--offline"])
+    cli(["fetch"])
+    cli(["build", "--offline", "-o", "app"])
+    invoke([app + "/app"], status=42)
+    cli(["build", "-o", lock], status=1, error="replace an input")
+    assert(tool(["stat","-c","%y",lock]) == mtime)
+    var second = commit(6)
+    git("tag", "-f", "v1")
+    cli(["run"], env=online, status=42)
+    var old_cache = app + "/saved"
+    tool(["mv",cache,old_cache])
+    cli(["fetch", "--offline"], env=online, status=1, error="unavailable offline")
+    cli(["run"], env=online, status=42, error="fetching math")
+    assert(read_bytes(lock) == original)
+    cli(["update", "math"], env=online, error="fetching math")
+    assert((!(first in read_text(lock))) && (second in read_text(lock)))
+    cli(["run", "--offline"], status=12)
+    cli(["update"], env=online, error="fetching math")
+    assert(set(listdir(cache)) == set([first, second]))
+    cli(["add", "tip", "git", "../math remote", "branch", "main"], env=online, error="fetching tip")
+    cli(["add", "fixed", "--git", str(repo), "--rev", first])
+    var third = commit(9)
+    cli(["update", "tip"], env=online, error="fetching tip")
+    assert(all([commit_id in read_text(lock) for commit_id in [first, second, third]]))
+    write_text(source, `import "@tip/src/answer.jhp" as tip
+import "@math/src/answer.jhp" as tag
+import "@fixed/src/answer.jhp" as fixed
+fn main() -> i64 { tip.answer() + tag.answer() + fixed.answer() }`)
+    cli(["run", "--offline"], status=(18 + 12) + 42)
+    var before = [read_bytes(manifest), read_bytes(lock)]
+    cli(["add", "missing", "git", str(repo), "tag", "absent"], env=online, status=1, error="cannot fetch Git dependency")
+    cli(["add", "missing", "git", str(repo), "rev", "a" * 40], env=online, status=1, error="cannot fetch Git dependency")
+    assert(before == [read_bytes(manifest), read_bytes(lock)])
+    assert(len(path.glob("fetch.tmp.*",cache)) == 0)
+    var tools = tmp + "/tools"
+    mkdir(tools)
+    var wrapper = tools + "/git"
+    write_text(wrapper, `#!/bin/sh
+if [ "$3" = ls-remote ]; then echo "// edit" >> jihoop.jihoop; fi
+exec "$REAL_GIT" "$@"
+`)
+    tool(["chmod","700",wrapper])
+    let editing = {k:v for k,v in online.items()}
+    editing.PATH = tools + ":" + online.PATH
+    editing.REAL_GIT = tool(["sh","-c","command -v git"]).trim()
+    cli(["add", "other", "git", str(repo)], env=editing, status=1, error="file changed")
+    assert((read_bytes(manifest) == before[0] + b"// edit\n") && (read_bytes(lock) == before[1]))
+    before = [read_bytes(manifest), read_bytes(lock)]
+    tool(["mv",repo,tmp + "/offline"])
+    cli(["update"], env=online, status=1, error="cannot fetch Git dependency")
+    assert(before == [read_bytes(manifest), read_bytes(lock)])
+    cli(["run"], status=(18 + 12) + 42)
+    cli(["remove", "tip"])
+    assert((!(third in read_text(lock))) && (second in read_text(lock)) && (first in read_text(lock)))
+    assert(is_file(cache + "/" + third + "/src/answer.jhp"))
+    cli(["remove", "fixed"])
+    var corrupt = read_text(lock).replace(second, "oops")
+    write_text(lock, corrupt)
+    cli(["fetch"], env=online, status=1, error="invalid locked commit")
+    assert(read_text(lock) == corrupt)
+    write_bytes(lock, original)
+    write_text(cache + "/" + first + "/.git/HEAD", second + "\n")
+    cli(["check"], status=1, error="invalid cached checkout")
+}
+
+fn shared(tmp, compiler, invoke) {
+    mkdir(tmp)
+    var repo, online, _, _, first = remote(tmp, "sha256")
+    let uri = "file://" + repo.replace(" ", "%20")
+    var common = tmp + "/common"
+    mkdir(common)
+    write_text(common + "/jihoop.jihoop", "dep math git \"{uri}\"")
+    write_text(common + "/api.jhp", "pub import \"@math/src/answer.jhp\" *")
+    var app = tmp + "/app"
+    mkdir(app)
+    write_text(app + "/jihoop.jihoop", "dep a path \"../common\"\ndep b path \"../common\"\ndep c git \"{uri}\"\n")
+    write_text(app + "/main.jhp", "import \"@b/api.jhp\" *\nimport \"@c/src/answer.jhp\" *\nfn main() -> i64 {{ answer() }}")
+    var result = invoke([compiler, "fetch"], cwd=app, env=online, error="fetching math")
+    assert(result.stderr.count(b"fetching") == 1)
+    var lock = app + "/jihoop.lock"
+    assert(read_text(lock).count(first) == 3)
+    invoke([compiler, "remove", "a"], cwd=app)
+    assert(("\"b/math\"" in read_text(lock)) && (!("\"a/math\"" in read_text(lock))))
+    invoke([compiler, "run", "--offline", "main.jhp"], cwd=app, status=42)
+    var checkout = app + "/.jihoop/deps" + "/" + first
+    for code in ["include \"../../outside.jhp\"", "import \"../../outside.jhp\" as outside"] {
+        write_text(checkout + "/src/answer.jhp", code)
+        invoke([compiler, "check", "main.jhp"], cwd=app, status=1, error="inside its Git checkout")
+    }
+    write_text(checkout + "/jihoop.jihoop", "dep local path \"..\"")
+    invoke([compiler, "check", "main.jhp"], cwd=app, status=1, error="inside its Git checkout")
+}
+
+pub fn verify(tmp, compiler, invoke) {
+    var folder = path.absolute(tmp + "/packages")
+    mkdir(folder)
+    standalone(folder, compiler, invoke)
+    project(folder, compiler, invoke)
+    graph(folder, compiler, invoke)
+    if (run(["git","--version"]).status == 0) {
+        repositories(folder, compiler, invoke)
+        shared(folder + "/shared", compiler, invoke)
+        println("project commands, package scopes, pinned Git checkouts and offline builds passed")
+    } else {
+        println("project commands and package scopes passed (Git unavailable, skipped Git fixtures)")
+    }
+}
+
+pub fn cross(tmp, command, invoke, host, runner, native) {
+    var program = tmp + "/program"
+    invoke([...command, "build", "examples/packages/src/main.jhp", "-o", program], env={"PATH": "", "JIHOOP_LIB": "lib"})
+    invoke([...runner, program], output="42\n")
+    if host == "wasm32" {
+        invoke([...command, "init"], status=1, error="requires Linux")
+    }
+    if !(run(["git","--version"]).status == 0) {
+        return
+    }
+    var repo, env, _, _, first = remote(path.absolute(tmp))
+    let uri = "file://" + repo.replace(" ", "%20")
+    write_text(tmp + "/jihoop.jihoop", "dep math git \"{uri}\" tag \"v1\"\n")
+    var entry = tmp + "/program.jhp"
+    write_text(entry, "import \"@math/src/answer.jhp\" as m\nfn main() -> i64 {{ m.answer() }}")
+    if host == "wasm32" {
+        invoke([...command, "check", entry], status=1, error="unavailable offline")
+        invoke([native, "fetch"], cwd=tmp, env=env, error="fetching math")
+    } else {
+        invoke([...command, "check", entry], env=env, error="fetching math")
+    }
+    assert(first in read_text(tmp + "/jihoop.lock"))
+    invoke([...command, "build", "--offline", entry, "-o", program])
+    invoke([...runner, program], status=42)
+}

@@ -1,0 +1,254 @@
+import "optimizer.jhps" as optimizer
+import "families.jhps" as families
+import "hit.jhps" as hit
+import "kernel.jhps" as kernel
+import "cubical.jhps" as cubical
+import "modules.jhps" as modules
+import "packages.jhps" as packages
+import "docs.jhps" as docs
+import "native_os.jhps" as native_os
+import "assembly.jhps" as assembly
+import "driver.jhps" { compiler as COMPILER, work, invoke, verify_image, machine, link_file, symlink }
+import "cases.jhps" { CASES, FAILURES, INVALID }
+import "@std/path.jhps" as path
+import "@std/re.jhps" as re
+
+fn positive(tmp) {
+    var binary = tmp + "/program with spaces"
+    for path, args, status, output in CASES {
+        invoke([COMPILER, "check", path])
+        invoke([COMPILER, "build", path, "-o", binary])
+        verify_image(binary)
+        invoke([binary, ...args], status=status, output=output)
+        invoke([COMPILER, "run", path, "--", ...args], status=status, output=output)
+    }
+    var ir = invoke([COMPILER, "emit-core", "examples/choice.jhp"], output=null).stdout
+    assert((b"const 40\n" in ir) && (ir.count(b"call score ") == 1))
+    ir = invoke([COMPILER, "emit-core", "examples/option.jhp"], output=null).stdout
+    assert((b"const 42\n" in ir) && (!(b"double" in ir)))
+    assert(ir.count(b"fn value_or[i64]") == ir.count(b"fn value_or[*u8]") && ir.count(b"fn value_or[*u8]") == 1)
+    ir = invoke([COMPILER, "emit-core", "tests/callback.jhp"], output=null).stdout
+    assert((b"fn map[i64, i64, twice] (2 words)" in ir) && (b"call twice " in ir))
+    assert((b"fn map[i64, i64, inc] (2 words)" in ir) && (b"call inc " in ir))
+    ir = invoke([COMPILER, "emit-core", "tests/multi.jhp"], output=null).stdout
+    for types in [b"i64, bool", b"bool, i64"] {
+        assert(ir.count((b"fn pair[" + types) + b"]") == 1)
+    }
+    assert(ir.count(b"fn map[i64, bool, even] (2 words)") == 1)
+    assert(b"fn map_err[bool, Issue, u8, issue_code]" in ir)
+    var source = tmp + "/fold.jhp"
+    write_text(source, "fn double(x: i64) -> i64 {{ x * 2 }}\nfn main() -> i64 {{ comptime double(21) }}")
+    ir = invoke([COMPILER, "emit-core", source], output=null).stdout
+    assert((!(b"double" in ir)) && (b"const 42\n" in ir))
+    invoke([COMPILER, "run", source], status=42)
+    println("{len(CASES)} native and in-memory runs, constant evaluation and dead code passed")
+}
+
+fn tokens(tmp) {
+    var source = tmp + "/tokens.jhp"
+    write_bytes(source, b"fn main() -> i64 {\r\n\tlet prefix7 = 20 // }\r\nlet prefix7A = 21; let prefix7B = 22; let s = \")}\"\nif (prefix7A << 1) >= 42 && s[0] == ')' { prefix7 + prefix7B } else { 0 }\n}")
+    for flags in [[], ["-O3"]] {
+        invoke([COMPILER, "run", ...flags, source], status=42)
+    }
+    write_text(source, "import \"@std/io.jhp\" *\nfn main() {{ print(`first\\n\n\"second\"`) }}")
+    invoke([COMPILER, "run", source], output="first\\n\n\"second\"")
+    write_text(source, "fn main() -> i64 {{ `abc\n*`[4] as i64 }}")
+    invoke([COMPILER, "run", source], status=42)
+    write_text(source, "fn main() -> i64 {{ let s = `one\ntwo` 42 }}")
+    invoke([COMPILER, "check", source], status=1, error=":2:6: error: expected newline")
+    write_text(source, "fn main() {{ let s = `missing\n}}")
+    invoke([COMPILER, "check", source], status=1, error=":1:21: error: unterminated raw string")
+    for keyword in "fn type struct const include import pub comptime let var return if else match while break continue as true false null asm".split() {
+        write_bytes(source, bytes("fn main() {{\r\n\tlet {keyword} = 1\r\n}}"))
+        invoke([COMPILER, "check", source], status=1, error=":2:6: error: reserved word cannot be a name: {keyword}")
+    }
+    println("short and long token spellings, reserved names and source locations passed")
+}
+
+fn source_paths(tmp) {
+    var help_text = invoke([COMPILER, "--help"], output=null).stdout
+    assert((b"SOURCE.jhp" in help_text) && (!(b"SOURCE.jp" in help_text)))
+    var host = machine
+    var source = tmp + "/entry.jhp"
+    write_text(source, `include "part.one.jhp"
+include "part.one.jp"
+fn main() -> i64 { current() + previous() }`)
+    write_text(tmp + "/entry.{host}.jhp", "fn main() {{}}")
+    for ext, name, value in [["jhp", "current", 40], ["jp", "previous", 2]] {
+        write_text(tmp + "/part.one.{ext}", "fn {name}() -> i64 {{ 0 }}")
+        write_text(tmp + "/part.one.{host}.{ext}", "fn {name}() -> i64 {{ {value} }}")
+    }
+    invoke([COMPILER, "run", source], status=42)
+}
+
+fn check_libraries(tmp) {
+    for src in ["lib/std/option.jhp", "examples/packages/arithmetic/double.jhp"] {
+        invoke([COMPILER, "check", "--lib", "--offline", src])
+        invoke([COMPILER, "check", src], status=1, error="missing main function")
+    }
+    var src = tmp + "/standalone.jhp"
+    write_text(src, "fn main(x: bool) {{}}")
+    invoke([COMPILER, "check", "--lib", src], status=1, error="main takes")
+    write_bytes(src, b"fn f() -> i64 {\r\n\ttrue\r\n}\r\n")
+    invoke([COMPILER, "check", "--lib", src], status=1, error=":2:2: error: expected i64, found bool\n  | \ttrue\n  | \t^\n")
+    write_text(src, "const X = 10 / (2 - 2)")
+    invoke([COMPILER, "check", "--lib", src], status=1, error=`:1:14: error: division by zero in comptime
+  | const X = 10 / (2 - 2)
+  |              ^`)
+    for text, width in [["지후", 4], ["你好", 4], ["é", 1], ["🐇", 2]] {
+        var prefix = "fn f() {{ let s = \"{text}\"; "
+        write_text(src, prefix + "missing }}")
+        var diagnostic = invoke([COMPILER, "check", "--lib", src], status=1, error=":1:{len(bytes(prefix)) + 1}: error: unknown name missing")
+        assert(diagnostic.stderr.split(b"\n")[-2] == (b"  | " + (b" " * ((len(prefix) - len(text)) + width))) + b"^")
+    }
+    write_text(src, ((("fn f() {{ " + (" " * 256)) + "missing") + (" " * 256)) + "}}")
+    var msg = invoke([COMPILER, "check", "--lib", src], status=1, error="unknown name missing").stderr
+    assert((len(msg) < 512) && (b"  | ..." in msg) && msg.ends_with(b"^\n"))
+    for cmd in ["build", "run", "emit-core"] {
+        invoke([COMPILER, cmd, "--lib", src], status=2, error="usage:")
+    }
+    invoke([COMPILER, "check", "--lib", "--lib", src], status=2, error="usage:")
+    write_text(src, `type V = Pair(i64, i64)
+fn main() -> i64 { match Pair(20
+22,) { Pair(x
+y,) => x+y } }`)
+    invoke([COMPILER, "run", src], status=42)
+    println("Library checks, source excerpts, error locations and constructor separators passed")
+}
+
+fn documentation(tmp) {
+    var fence = chr(96) * 3
+
+    fn snippets(path, mode = "(?: run| check)?") {
+        var source = read_text(path)
+        return re.findall((((fence + "jihoop") + mode) + "\\n(.*?)") + fence, source, re.S)
+    }
+    assert(snippets("README.md") == [read_text("examples/option.jhp")])
+    var examples = snippets("docs/language.md")
+    var results = [42, 45, 42, 42, 42, 42, 42, 42]
+    assert(len(examples) == len(results))
+    var source = tmp + "/demo.jhp"
+    for code, result in zip(examples, results) {
+        write_text(source, code)
+        invoke([COMPILER, "run", source], output="{result}\n")
+    }
+    for language in ["", "ko/"] {
+        var page = "docs/{language}modules.md"
+        var program, switch = snippets(page, " run")
+        write_text(source, program)
+        invoke([COMPILER, "run", source], output="42\n")
+        assert(switch == read_text("examples/modules/switch.jhp"))
+        write_text(source, switch)
+        invoke([COMPILER, "run", source], output="red\non\n")
+        var proofs = snippets(page, " check")
+        assert(len(proofs) == 2)
+        for proof in proofs {
+            write_text(source, proof)
+            invoke([COMPILER, "check", source])
+        }
+    }
+    var first, proof, final = snippets("docs/start.md")
+    write_text(source, first)
+    invoke([COMPILER, "run", source], output="green\n")
+    write_text(source, proof)
+    invoke([COMPILER, "check", source])
+    write_text(source, final)
+    invoke([COMPILER, "run", source], output="red -> green -> amber -> red\n")
+    var reference = snippets("docs/api.md")[0]
+    write_text(source, reference)
+    invoke([COMPILER, "run", source], output="yes\n")
+    for page in ["kernel", "cubical", "tactics", "hit", "families", "nested", "inductive"] {
+        var proofs = snippets("docs/{page}.md", " check")
+        assert(len(proofs) > 0 && (proofs == snippets("docs/ko/{page}.md", " check")), page)
+        for proof in proofs {
+            write_text(source, proof)
+            invoke([COMPILER, "check", "--offline", source])
+        }
+    }
+    println("README, tutorial, language guide, API and kernel proofs passed")
+}
+
+fn negative(tmp) {
+    var dest = tmp + "/preserved"
+    write_bytes(dest, b"preserve me")
+    var source = tmp + "/bad.jhp"
+    for path, text in FAILURES.items() {
+        for cmd in [["check", path], ["build", path, "-o", dest]] {
+            invoke([COMPILER, ...cmd], status=1, error=text)
+        }
+    }
+    for src, text in INVALID {
+        write_text(source, src)
+        invoke([COMPILER, "check", source], status=1, error=text)
+    }
+    assert(read_bytes(dest) == b"preserve me")
+    write_text(source, "fn main() {{}}")
+    var alias = tmp + "/alias.jhp"
+    link_file(source, alias)
+    invoke([COMPILER, "build", source, "-o", alias], status=1, error="replace an input")
+    assert(read_text(source) == "fn main() {{}}")
+    write_text(source, "include \"bad.jhp\"\nfn main() {{}}")
+    invoke([COMPILER, "check", source], status=1, error="cyclic")
+    write_text(source, "include \"part.jhp\"\nfn main() {{}}")
+    write_text(tmp + "/part.jhp", "fn f() -> i64 {{ false }}")
+    invoke([COMPILER, "check", source], status=1, error="part.jhp:1:")
+    invoke([COMPILER, "check", tmp + "/missing.jhp"], status=1, error="missing.jhp: cannot open source")
+    for args in [[], ["check"], ["oops", "file"], ["run", "file", "bad"], ["build", "file"]] {
+        invoke([COMPILER, ...args], status=2, error="usage:")
+    }
+    for args in [["repl"], ["-c", "1"], ["demo.jhps"], ["run", "demo.jhps"], ["check", "demo.jhps"]] {
+        invoke([COMPILER, ...args], status=1, error="jihoop-script")
+    }
+    println("{len(INVALID) + len(FAILURES)} rejected programs, file handling and CLI passed")
+}
+
+fn self_host(tmp) {
+    mkdir(tmp + "/bin")
+    symlink(path.absolute("lib"), tmp + "/lib")
+    var first, second = [tmp + "/first", tmp + "/bin/second"]
+    invoke([COMPILER, "build", "compiler/main.jhp", "-o", first])
+    invoke([first, "build", "compiler/main.jhp", "-o", second])
+    assert(verify_image(first) == verify_image(second))
+    for path, error in FAILURES.items() {
+        var one = invoke([COMPILER, "check", path], status=1, error=error)
+        var two = invoke([second, "check", path], status=1, error=error)
+        assert(one.stderr == two.stderr)
+    }
+    for path in sorted({case[0] for case in CASES}) {
+        var a, b = [tmp + "/a", tmp + "/b"]
+        invoke([COMPILER, "build", path, "-o", a])
+        invoke([second, "build", path, "-o", b])
+        assert(read_bytes(a) == read_bytes(b), path)
+    }
+    println("self-hosted compiler, example binaries and diagnostics reproduce with PATH empty")
+}
+
+positive(work)
+tokens(work)
+source_paths(work)
+assembly.rejection(work,COMPILER,invoke)
+for opts in [[],["-O3"]] {
+    assembly.native(work,COMPILER,invoke,verify_image,machine,[],opts)
+    native_os.native(work,COMPILER,invoke,machine,[],opts)
+}
+check_libraries(work)
+docs.verify(work,COMPILER,invoke)
+packages.verify(work,COMPILER,invoke)
+modules.verify(work,COMPILER,invoke)
+native_os.live(work,"incremental",[COMPILER])
+for options in [["run","--incremental"],["check","--watch","--incremental"]] {
+    invoke([COMPILER,...options,"tests/modules.jhp"],status=2,error="usage:")
+}
+println("Incremental proof and signature reuse, invalidation, live edits and recovery passed")
+documentation(work)
+let source = work + "/arithmetic.jhp"
+let expected = optimizer.generated(work,false)[source]
+invoke([COMPILER,"run",source],output=expected)
+println("{len(expected.trim().split('\n')) / 2} integer results agree at compile time and runtime")
+negative(work)
+cubical.verify(work,COMPILER,invoke)
+kernel.verify(work,COMPILER,invoke)
+hit.verify(work,COMPILER,invoke)
+families.verify(work,COMPILER,invoke)
+self_host(work)
+optimizer.optimize(work,COMPILER,invoke,CASES)

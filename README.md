@@ -261,7 +261,7 @@ to compare a local build. Both suites check every timed result.
 | Command | What it does |
 | --- | --- |
 | `./dev` | Verify the bundled seed and build `out/jihoop` from source. |
-| `./dev test` | Build and test the compiler and generated programs. Requires Python 3. |
+| `./dev test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
 | `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
 | `./dev test --agda` | Check the [universe construction](docs/bootstrap.md#independent-kernel-check) with Cubical Agda. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |

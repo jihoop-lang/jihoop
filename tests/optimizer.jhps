@@ -1,0 +1,153 @@
+import "driver.jhps" { machine }
+
+fn modes() {
+    let options = [["-O3"]]
+    if machine != "x86_64" { return options }
+    options.push(["-O3", "-march=native"])
+    let flags = [line.split(" ") for line in read_text("/proc/cpuinfo").split("\n") if line.starts_with("flags")]
+    if len(flags)>0 && all(["avx2" in f for f in flags]) {
+        options.push(["-O3", "-march=x86-64-v3"])
+        if all(["avx512f" in f && "avx512bw" in f && "avx512dq" in f for f in flags]) {
+            options.push(["-O3", "-march=x86-64-v4"])
+        }
+    }
+    options
+}
+
+pub fn generated(tmp, large) {
+    let programs = {}
+    for name in ["arithmetic","record-layouts","euclid","divisions","vectors","affine",
+                 "recursion","bitloop","scans","periodic","feedback","array-updates","pressure","wide"] {
+        let extended = large && name in ["affine","recursion","bitloop","periodic","feedback"]
+        let base = (if extended { "tests/vectors/large/" } else { "tests/vectors/" }) + name
+        let source = tmp + "/{name}.jhp"
+        write_bytes(source,read_bytes(base + ".jhp"))
+        programs[source] = read_text(base + ".expected")
+    }
+    programs
+}
+
+fn check_transforms(tmp, compiler, invoke) {
+
+    fn function(core, name) {
+        return core.split((b"fn " + name) + b" ")[1].split(b"\nfn ")[0]
+    }
+    var source = "tests/unreachable.jhp"
+    var core = invoke([compiler, "emit-core", "-O3", source], output=null).stdout
+    assert((!(b"trace" in core)) && (!(b"div " in core)))
+    for target in ["x86_64", "aarch64", "wasm32"] {
+        var program = tmp + "/pruned-" + target
+        for mode in ["-O0", "-O3"] {
+            invoke([compiler, "build", mode, source, "--target", target, "-o", program])
+            var image = read_bytes(program)
+            assert((b"UNREACHABLE-TRACE" in image) == (mode == "-O0"))
+            if target == "wasm32" {
+                assert((b"fd_write" in image) == (mode == "-O0"))
+            }
+        }
+    }
+    var leaf = tmp + "/leaf.jhp"
+    write_text(leaf, `
+fn main(argc: i64) -> i64 {
+    let x = ((argc + 2) * 4) >> 1
+    if x < 7 { x + 36 } else { x - 3 }
+}
+`)
+    for target, frame_setup in [["aarch64", b"\xfd\x7b\xbf\xa9"], ["wasm32", b"$\x00"]] {
+        var image = tmp + "/leaf-" + target
+        invoke([compiler, "build", "-O0", leaf, "--target", target, "-o", image])
+        var plain = read_bytes(image)
+        invoke([compiler, "build", "-O3", leaf, "--target", target, "-o", image])
+        var optimized = read_bytes(image)
+        assert((frame_setup in plain) && (!(frame_setup in optimized)), target)
+        assert(len(optimized) < len(plain), target)
+    }
+    core = invoke([compiler, "emit-core", "-O3", tmp + "/recursion.jhp"], output=null).stdout
+    for name in [b"weighted", b"sparse", b"distant"] {
+        var body = function(core, name)
+        assert((!(b"call " in body)) && (b"jump " in body))
+    }
+    core = invoke([compiler, "emit-core", "-O3", tmp + "/bitloop.jhp"], output=null).stdout
+    assert(b"string " in function(core, b"transform0"))
+    assert(b" = lt " in function(core, b"fixed255"))
+    for count in [256, 4113, "18446744073709551615"] {
+        var body = function(core, bytes("fixed{count}"))
+        assert((!(b"string " in body)) && (!(b" = lt " in body)))
+    }
+    core = invoke([compiler, "emit-core", "-O3", tmp + "/affine.jhp"], output=null).stdout
+    assert(!(b"jump " in function(core, b"fixed_map5")))
+    assert(!(b"jump " in function(core, b"series0")))
+    core = invoke([compiler, "emit-core", "-O3", tmp + "/array-updates.jhp"], output=null).stdout
+    for case in range(4) {
+        var body = function(core, bytes("repeat{case}"))
+        assert(body.count(b"call scale") == if case == 3 { 1 } else { 2 })
+    }
+}
+
+pub fn optimize(tmp, compiler, invoke, cases) {
+    for path, expected in generated(tmp, false).items() {
+        invoke([compiler, "run", "-O0", path], output=expected)
+    }
+    var programs = generated(tmp, true)
+    check_transforms(tmp, compiler, invoke)
+    var settings = modes()
+    var ignored = tmp + "/ignored.jhp"
+    write_text(ignored, "import \"@libjihoop/platform.jhp\" {{ os_read }}\n" + `
+fn next_char() -> i64 {
+    var c: u8 = 0
+    if os_read(0, &c, 1) > 0 { return c as i64 }
+    0
+}
+fn skip(ignored: i64) -> i64 {
+    if next_char() == 0 { return 42 }
+    skip(next_char())
+}
+fn main(argc: i64) -> i64 {
+    var n = argc
+    let p = &n
+    let v = skip(argc)
+    v + *p - 1
+}`)
+    invoke([compiler, "run", "-O0", ignored], stdin=b"abc", status=42)
+    for mode in settings {
+        invoke([compiler, "run", ...mode, ignored], stdin=b"abc", status=42)
+        for path, args, status, output in cases {
+            invoke([compiler, "run", ...mode, path, "--", ...args], status=status, output=output)
+        }
+        for path, expected in programs.items() {
+            invoke([compiler, "run", ...mode, path], output=expected)
+        }
+    }
+    var source = tmp + "/vectors.jhp"
+    for bad in [["-O0", "-O3"], ["-O1"], ["-O3", "-O3"], ["-march=unknown"]] {
+        invoke([compiler, "check", ...bad, source], status=2, error="usage:")
+    }
+    invoke([compiler, "check", "-march=native", source], status=1, error="requires -O3")
+    invoke([compiler, "check", "-O3", "-march=native", "--target", "wasm32", source], status=1, error="native x86_64")
+    var deep = tmp + "/deep.jhp"
+    write_text(deep, `fn sum(n: i64) -> i64 { if n == 0 { return 0 }; n + sum(n - 1) }
+fn main() -> i64 { if sum(200000) == 20000100000 { 42 } else { 1 } }`)
+    invoke([compiler, "run", "-O3", deep], status=42)
+    var code = tmp + "/simplify.jhp"
+    write_text(code, "fn f(x: i64) -> i64 {{ x * 10 + 2 }}\nfn main() -> i64 {{ f(4) }}")
+    var core = invoke([compiler, "emit-core", "-O3", code], output=null).stdout
+    assert((b"const 42\n" in core) && (!(b"call f" in core)) && (!(b"fn f " in core)))
+    write_text(code, "fn main() {{ let a = 1 / 0; let b = -9223372036854775808 % -1 }}")
+    core = invoke([compiler, "emit-core", "-O3", code], output=null).stdout
+    assert((b"div " in core) && (b"mod " in core))
+    var results = sum([len(output.trim().split("\n")) for output in programs.values()])
+    println("{len(settings)} optimized modes passed native tests and {results} generated results each")
+    var first, second = [tmp + "/opt-first", tmp + "/opt-second"]
+    for mode in settings {
+        if (len(mode) > 1) && (!("-march=native" in mode)) {
+            continue
+        }
+        invoke([compiler, "build", ...mode, "compiler/main.jhp", "-o", first])
+        invoke([first, "build", ...mode, "compiler/main.jhp", "-o", second])
+        assert(read_bytes(first) == read_bytes(second))
+    }
+    invoke([first, "build", "compiler/main.jhp", "-o", first])
+    invoke([compiler, "build", "compiler/main.jhp", "-o", second])
+    assert(read_bytes(first) == read_bytes(second))
+    println("the optimized compiler reproduces both optimized and default builds")
+}

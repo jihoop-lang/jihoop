@@ -171,10 +171,10 @@ For a dependency that still uses `.jp`, the same rule selects
 `platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
 extension in the source path even when both versions exist.
 
-Run `./dev test --cross` with Python 3, Node and QEMU for the foreign Linux
+Run `./dev test --cross` with Jihoop Script, Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the
 executable paths. The test driver also looks in `out/` for QEMU when it
-is absent from `PATH`. [The suite](../tests/targets.py) runs the same programs
+is absent from `PATH`. [The suite](../tests/targets.jhps) runs the same programs
 on all targets, checks the layout of each architecture, and rebuilds each
 compiler from every host. It compares the resulting bytes separately for
 each target and checks compiler diagnostics.

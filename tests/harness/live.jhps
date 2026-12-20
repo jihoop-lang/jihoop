@@ -1,0 +1,302 @@
+import "@tui/testing/pty.jhp" { master_fd, slave_fd, resize, modes, worker_pipe,
+    spawn_piped, send_signal, finished, close_fd, receive }
+import "@tui/testing/terminal.jhps" { send, until }
+import "@std/path.jhps" as path
+
+let project = args[1]
+fn tool(command) {
+    let r = run(command)
+    assert(r.status == 0, r.stderr)
+}
+fn link_file(src, dest) { tool(["ln",src,dest]) }
+fn symlink(src, dest) { tool(["ln","-s",src,dest]) }
+fn quote(s) { "'" + s.replace("'", "'\\''") + "'" }
+fn prepare(command, cwd, redirect) {
+    let line = join([quote(item) for item in command]," ")
+    write_text("pty-program", "#!/bin/sh\ncd {quote(cwd)} || exit 125\nexport PATH=''\nexec {line} {redirect}\n")
+    tool(["chmod","700","pty-program"])
+}
+fn wait_child(pid) {
+    let deadline = monotonic_ns() + 5000000000
+    while monotonic_ns() < deadline {
+        let status = finished(pid)
+        if status != -1 { return status }
+        sleep_ms(5)
+    }
+    send_signal(pid,9)
+    assert(false, "child timeout")
+}
+fn terminal(command) {
+    prepare(command,project,"")
+    let master = master_fd()
+    let slave = slave_fd(master)
+    assert(master >= 0 && slave >= 0 && resize(slave,101,37) == 0)
+    let original = [modes(slave,i) for i in range(5)]
+    let pipe = worker_pipe()
+    assert(pipe >= 0)
+    let reader = pipe & 0xffffffff
+    let pid = spawn_piped(slave, pipe >> 32)
+    assert(pid > 0)
+    close_fd(pipe >> 32)
+    try {
+        assert(until(reader,b"ready\n") == b"ready\n")
+        let flags = modes(slave,0)
+        assert(((modes(slave,1) >> 32) & 0x800b) == 0)
+        assert((flags & 0x500) == 0 && ((flags >> 32) & 1) == 0)
+        send(master,b"\x03")
+    } catch err {
+        send_signal(pid,9)
+        wait_child(pid)
+        assert(false, str(err))
+    }
+    assert(wait_child(pid) == 0)
+    assert([modes(slave,i) for i in range(5)] == original)
+    for fd in [master,slave,reader] { close_fd(fd) }
+}
+
+fn session(compiler, extra, interact, watch=false, cwd=project) {
+    let option = if watch { "--watch" } else { "--incremental" }
+    prepare(compiler + ["check",option,"--offline","--cubical-stats"] + extra,cwd,"2>&1 >/dev/null")
+    let input = worker_pipe()
+    let output = worker_pipe()
+    assert(input >= 0 && output >= 0)
+    let reader = output & 0xffffffff
+    let writer = input >> 32
+    let pid = spawn_piped(input & 0xffffffff,output >> 32)
+    assert(pid > 0)
+    close_fd(input & 0xffffffff)
+    close_fd(output >> 32)
+    fn check(message, first=false) {
+        if message == null {
+            assert(watch && receive(reader,100) == -1)
+            return
+        }
+        if !watch && !first { send(writer,b"\n") }
+        let deadline = monotonic_ns() + 10000000000
+        var data = b""
+        while !(b"jihoop: check " in data) || !data.ends_with(b"\n") {
+            let left = int((deadline - monotonic_ns()) / 1000000)
+            assert(left > 0, str(data))
+            let packet = receive(reader,left)
+            assert(packet >= 0, str(data))
+            let raw = to_bytes(packet,8,"little")
+            data += raw[:raw[7]]
+        }
+        let text = data.decode()
+        assert(message in text,text)
+        text
+    }
+    try { interact(check) } catch err {
+        send_signal(pid,9)
+        wait_child(pid)
+        assert(false, str(err))
+    }
+    close_fd(writer)
+    if watch { send_signal(pid,15) }
+    let status = wait_child(pid)
+    close_fd(reader)
+    assert(watch || status == 0)
+}
+
+fn graph(tmp, compiler) {
+    var root = tmp + "/changes"
+    mkdir(root)
+    var part = root + "/part.jhp"
+    write_text(part, "def bit : Bool {{ true }}")
+    write_text(root + "/left.jhp", "include \"part.jhp\"\npub def left : Bool {{ bit }}")
+    var right = root + "/right.jhp"
+    write_text(right, "pub def right : Bool {{ false }}")
+    var api = root + "/api.jhp"
+    write_text(api, "pub import \"left.jhp\" *\npub import \"right.jhp\" *")
+    var entry = root + "/entry.jhp"
+    write_text(entry, "import \"api.jhp\" as api\ntheorem test : Path(Bool, api.left, true) {{ refl }}")
+    session(compiler, [entry, "--target", "wasm32"], fn(check) {
+        check("4 modules, 0 reused", first=true)
+        assert("cubical total work=0 nodes=0 " in check("4 modules, 4 reused"))
+        write_text(entry, read_text(entry) + "\n")
+        var text = check("4 modules, 3 reused")
+        assert(("theorem test" in text) && (!("cubical def " in text)))
+        let stamp = root + "/stamp"
+        tool(["cp","-p",right,stamp])
+        write_text(right, "pub def right : Bool {{ true  }}")
+        tool(["touch","-r",stamp,right])
+        assert(len(read_bytes(right)) == len(read_bytes(stamp)))
+        text = check("4 modules, 1 reused")
+        assert(("def right" in text) && (!("def left" in text)))
+        write_text(part, "def bit : Bool {{ false }}")
+        assert("refl endpoints differ" in check("check failed"))
+        write_text(part, "def bit : Bool {{ true }}")
+        check("4 modules, 0 reused")
+        var override = root + "/right.wasm32.jhp"
+        write_text(override, "pub def right : Bool {{ missing }}")
+        assert("unknown cubical name missing" in check("check failed"))
+        unlink(override)
+        check("4 modules, 0 reused")
+        write_text(api, "pub import \"entry.jhp\" *")
+        assert("cyclic source" in check("check failed"))
+        write_text(api, "pub import \"left.jhp\" *")
+        check("3 modules, 0 reused")
+    })
+}
+
+fn packages(tmp, compiler) {
+    var root = tmp + "/redirect"
+    mkdir(root)
+    for name, bit in [["one", "true"], ["two", "false"]] {
+        mkdir(root + "/" + name)
+        write_text(root + "/" + name + "/mod.jhp", "pub def bit : Bool {{ {bit} }}")
+    }
+    var entry = root + "/entry.jhp"
+    write_text(entry, "import bits\ntheorem checked : Path(Bool, bits.bit, true) {{ refl }}")
+    var manifest = root + "/jihoop.jihoop"
+    write_text(manifest, "dep bits path \"one\"")
+    session(compiler, [entry], fn(check) {
+        check("2 modules, 0 reused", first=true)
+        check("2 modules, 2 reused")
+        write_text(manifest, "dep bits path \"two\"")
+        assert("refl endpoints differ" in check("check failed"))
+        write_text(manifest, "dep bits path \"one\"")
+        check("2 modules, 0 reused")
+    })
+    var project = "package \"demo\" {{ entry \"entry.jhp\" }}\ndep bits path \"one\""
+    write_text(manifest, project)
+    write_text(root + "/other.jhp", "theorem wrong : Path(Bool, true, false) {{ refl }}")
+    var lock = root + "/jihoop.lock"
+    session(compiler, [], fn(check) {
+        check("2 modules, 0 reused")
+        write_text(manifest, project.replace("entry.jhp", "other.jhp"))
+        assert("other.jhp:" in check("check failed"))
+        write_text(manifest, project)
+        check("2 modules, 0 reused")
+        write_text(lock, "lock 2")
+        assert("expected lock version 1" in check("check failed"))
+        unlink(lock)
+        check("2 modules, 0 reused")
+    }, watch=true, cwd=root)
+}
+
+fn identity(tmp, compiler) {
+    var root = tmp + "/identity"
+    mkdir(root)
+    var left = root + "/left.jhp"
+    var right = root + "/right.jhp"
+    write_text(left, "pub module Box(x: Bool) {{ pub opaque item: Bool {{ x }} }}")
+    link_file(left, right)
+    var entry = root + "/entry.jhp"
+    write_text(entry, `import "left.jhp" as left
+import "right.jhp" as right
+module A = left.Box(true)
+module B = right.Box(true)
+theorem same : Path(Bool, A.item, B.item) { refl }
+`)
+    session(compiler, [entry], fn(check) {
+        check("2 modules, 0 reused", first=true)
+        check("2 modules, 2 reused")
+        unlink(right)
+        write_bytes(right, read_bytes(left))
+        assert("refl endpoints differ" in check("check failed"))
+        unlink(right)
+        link_file(left, right)
+        check("2 modules, 0 reused")
+        write_text(root + "/edit", read_text(left) + "\ntheorem bad : Path(Bool, false, true) {{ refl }}")
+        tool(["cp",root + "/edit",left])
+        assert("refl endpoints differ" in check("check failed"))
+        write_text(root + "/edit", read_text(left).split("\n")[0])
+        tool(["cp",root + "/edit",left])
+        check("2 modules, 0 reused")
+    })
+}
+
+fn runtime(tmp, compiler) {
+    var root = tmp + "/runtime"
+    mkdir(root)
+    var lib = root + "/lib.jhp"
+    write_text(lib, `pub module Flag(x: Bool) { pub def value : Bool { x } }
+pub module On = Flag(true)
+pub fn twice(n: i64) -> i64 { n * 2 }
+pub struct Record { item: i64 }
+`)
+    var entry = root + "/entry.jhp"
+    var program = `import "lib.jhp" as lib
+import std.option
+theorem bit : Path(Bool, lib.On.value, true) { refl }
+fn main() -> i64 {
+    open option
+    var v = zeroed(lib.Record)
+    v.item = 21
+    if !lib.On.value() { return 0 }
+    Some(v.item) |> map(lib.twice) |> value_or(0)
+}`
+    write_text(entry, program)
+    session(compiler, [entry, "-O3"], fn(check) {
+        check("3 modules, 0 reused", first=true)
+        assert("cubical total work=0 nodes=0 " in check("3 modules, 3 reused"))
+        write_text(entry, program + "\n")
+        assert("theorem bit" in check("3 modules, 2 reused"))
+        write_text(entry, program.replace("map(lib.twice)", "map(lib.On.value)"))
+        assert("callback" in check("check failed"))
+        write_text(entry, program)
+        check("3 modules, 0 reused")
+        write_text(lib, read_text(lib).replace("Flag(true)", "Flag(false)"))
+        assert("refl endpoints differ" in check("check failed"))
+        write_text(entry, program.replace("value, true", "value, false"))
+        check("3 modules, 0 reused")
+    })
+}
+
+fn notifications(tmp, compiler) {
+    var root = tmp + "/notify"
+    mkdir(root)
+    var entry = root + "/entry.jhp"
+    write_text(entry, "import \"lib.jhp\" as lib\ntheorem test : Path(Bool, lib.bit, true) {{ refl }}")
+    var lib = root + "/lib.jhp"
+    write_text(lib, "pub def bit : Bool {{ true }}")
+    session(compiler, [entry], fn(check) {
+        check("2 modules, 0 reused")
+        write_text(entry, read_text(entry) + "\n")
+        check("2 modules, 1 reused")
+        var replacement = root + "/temp"
+        write_text(replacement, "pub def bit : Bool {{ false }}")
+        tool(["mv",replacement,lib])
+        assert("refl endpoints differ" in check("check failed"))
+        write_text(root + "/unrelated.jhp", "fn unrelated() {{}}")
+        check(null)
+        write_text(lib, "pub def bit : Bool {{ true }}")
+        check("2 modules, 0 reused")
+        unlink(lib)
+        assert("cannot open source" in check("check failed"))
+        var original = root + "/source" + "/original.inc"
+        mkdir(path.dirname(original))
+        write_text(original, "pub def bit : Bool {{ true }}")
+        symlink("source/original.inc",lib)
+        check("2 modules, 0 reused")
+        write_text(original, "pub def bit : Bool {{ false }}")
+        assert("refl endpoints differ" in check("check failed"))
+        write_text(original, "pub def bit : Bool {{ true }}")
+        check("2 modules, 0 reused")
+    }, watch=true)
+    write_text(root + "/jihoop.jihoop", "dep bits path \"local\"")
+    write_text(entry, "import bits\ntheorem t : Path(Bool, bits.bit, true) {{ refl }}")
+    var package = tmp + "/ready"
+    mkdir(package)
+    write_text(package + "/mod.jhp", "pub def bit : Bool {{ true }}")
+    session(compiler, [entry], fn(check) {
+        assert("cannot open dependency directory" in check("check failed"))
+        tool(["mv",package,root + "/local"])
+        check("2 modules, 0 reused")
+    }, watch=true)
+}
+
+let command = args[2:]
+if args[0] == "terminal" {
+    terminal(command)
+} else {
+    let tmp = path.absolute(".")
+    if args[0] == "incremental" {
+        graph(tmp,command)
+        packages(tmp,command)
+        identity(tmp,command)
+        runtime(tmp,command)
+    }
+    notifications(tmp,command)
+}

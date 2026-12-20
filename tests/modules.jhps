@@ -1,0 +1,357 @@
+import "driver.jhps" { link_file, symlink, mkdirs }
+import "@std/path.jhps" as path
+
+fn namespaces(root, compiler, invoke, check) {
+    var entry = root + "/entry.jhp"
+    write_text(root + "/units.jhp", "pub import \"a.jhp\" as a\npub import \"b.jhp\" as b\nimport \"both.jhp\" as hidden\n")
+    write_text(root + "/facade.jhp", "pub import \"units.jhp\" {{ a as first, b }}\npub import std {{ option, result as r }}\n")
+    write_text(root + "/outer.jhp", "pub import \"facade.jhp\" *\n")
+    var base = "import \"outer.jhp\" as x\nimport \"units.jhp\" as units\n"
+    write_text(entry, base + `
+import std
+import "@std" { option as opt }
+import std {
+    bytes { length }
+    io as console,
+}
+theorem same : Path(Bool, x.first.seal, units.a.seal) { refl }
+fn read(x: x.first.Item) -> i64 { x.x }
+fn inc(n: i64) -> i64 { n + 1 }
+fn main() -> i64 {
+    open x { first, b as second }
+    var item = zeroed(units.a.Item)
+    item.x = first.get()
+    let v: std.option.Option(i64) = x.option.Some(read(item)) |> x.option.map(inc)
+    let result: x.r.Result(i64, bool) = x.r.Ok(second.get())
+    if x.r.is_err(result) { return 1 }
+    match v { opt.None => 2, std.option.Some(n) => n + x.b.get() - 1 }
+}
+`)
+    invoke([compiler, "run", entry], status=42)
+    invoke([compiler, "check", "--target", "wasm32", entry])
+    check(`import std
+import libjihoop
+fn main() { std.io.print_int(libjihoop.platform.HOST_TARGET) }
+`)
+    check(`theorem t : Path(N.Color, N.Red, N.Red) { refl }
+def first : N.Nat { N.zero }
+def second : N.Nat { open N; zero }
+def third : N.Nat { open N { zero as z }; z }
+hit Check {
+    mk(p: Path(N.Color, N.Red, N.Red),
+       q: Path(N.Nat, { open N; zero }, { open N { zero as z }; z })) : Check
+}
+module N {
+    pub type Color = Red | Green
+    pub hit Nat { zero: Nat }
+}
+def c: Check { mk(refl, refl) }
+`)
+    check(`fn open(x: i64) -> i64 { x }
+fn module() -> i64 { let open = open(1); open }
+fn main() { module() }
+`)
+    for text, message in [["fn main() {{ x.first.helper() }}", "private module name helper"],
+        ["fn main() {{ units.hidden.sum() }}", "private module name hidden"],
+        ["fn main() {{ x.a.get() }}", "module does not export a"],
+        ["fn main() {{ open x.first; open x.b; get() }}", "duplicate declaration of"],
+        ["fn main() {{ open x.first {{ helper }}; helper() }}", "private module name helper"],
+        ["fn main() {{ open x.first {{}}; get() }}", "empty open list"],
+        ["fn main() {{ open x.first.get; get() }}", "expected a module"],
+        ["fn main() {{ open unknown; get() }}", "unknown module"],
+        ["open x.first", "open belongs inside"],
+        ["module X {{ import std.io }}", "import and include belong at file scope"],
+        ["fn main() {{ if true {{ open x.b; get() }}; get() }}", "unknown name get"],
+        ["fn main() {{ open x.b; other() }} fn other() {{ get() }}", "unknown name get"],
+        ["def t : Bool {{ open x.first; seal }} def u : Bool {{ seal }}", "unknown cubical name seal"],
+        ["import std {{}}", "empty import group"],
+        ["import std {{ io option }}", "expected comma or newline"],
+        ["import std {{ io as out option }}", "expected comma or newline"],
+        ["import std {{ io {{ println }} option }}", "expected comma or newline"],
+        ["import std {{ io", "expected a module or }}"],
+        ["import std.io.", "expected a name in import"]] {
+        check(base + text, message)
+    }
+    write_text(entry, base + `
+def seal : Bool { true }
+theorem binding : Path(Bool, seal, true) {
+    let t = seal
+    open x.first
+    let proof: Path(Bool, t, true) = refl
+    proof
+}
+fn main() -> i64 {
+    open x.first { get }
+    let n = { open x.b; get() }
+    if true { let get = 0; if get != 0 { return 1 } }
+    get() + n
+}
+`)
+    invoke([compiler, "run", entry], status=42)
+}
+
+fn parameterized(root, compiler, invoke, check) {
+    var stats = invoke([compiler, "check", "--cubical-stats", "examples/modules/switch.jhp"], error="cubical total").stderr.decode()
+    assert(stats.count("cubical theorem Switch::initial ") == 1)
+    for instance in ["Signal", "Invert"] {
+        for member in ["read", "initial"] {
+            assert(stats.count("cubical specialize {instance}::{member} ") == 1)
+        }
+    }
+    var source = root + "/entry.jhp"
+    var direct = "def flip(b: Bool) -> Bool {{ if b {{ false }} else {{ true }} }}"
+    var instance = `module Select[A: Type](x: A, y: A) {
+    pub def flip(b: Bool) -> A { if b { x } else { y } }
+    pub theorem law : Path(A, flip(true), x) { refl }
+}
+module Negate = Select(false, true)`
+    for target in ["x86_64", "aarch64", "wasm32"] {
+        for opt in ["-O0", "-O3"] {
+            var binaries = []
+            for code, prefix in [[direct, ""], [instance, "Negate."]] {
+                write_text(source, ((code + "\nfn main() -> i64 {{ if ") + prefix) + "flip(false) {{ 42 }} else {{ 0 }} }}")
+                var binary = root + "/flip"
+                invoke([compiler, "build", opt, "--target", target, source, "-o", binary])
+                binaries.push(read_bytes(binary))
+            }
+            assert(binaries[0] == binaries[1], [target, opt])
+        }
+    }
+    var template = path.absolute("tests/modules/families.jhp")
+    write_text(root + "/exports.jhp", "pub import \"{template}\" as inner\npub import \"{template}\" {{ Choice as Pick }}\npub module Yes = inner.Choice(true)\n")
+    var base = "import \"exports.jhp\" as e\nimport \"exports.jhp\" {{ Pick, Yes }}\n"
+    check(base + `
+module Again = e.Pick(true)
+theorem same : Path(Bool, e.Yes.held, Again.held) { refl }
+theorem law : Path(Bool, Yes.ident(true), true) by { open e.Yes; apply eq2 }
+module Private { pub def ok : Bool { true } }
+def test : Bool { Private.ok }
+`)
+    check(base + `
+module Early = Later(Bool, true)
+module Later(A: Type, x: A) {
+    pub def apply(f: A -> A) -> A { f(x) }
+    pub def copy : A { x }
+}
+theorem ok : Path(Bool, Early.apply(fn b => b), Early.copy) { refl }
+module Identity[A: Type] { pub def id(a: A) -> A { a } }
+module Boolean = Identity[Bool]()
+theorem identity : Path(Bool, Boolean.id(true), true) { refl }
+module U.{u}(A: Type.{u}) { pub def keep(x: A) -> A { x } }
+module T = U(Type)
+theorem large : Path(Type, T.keep(Bool), Bool) { refl }
+`)
+    var patterns = `hit Count { z : Count, s(x: Count): Count }
+module Pattern(v: Bool) {
+    pub def zero: Count { z }
+    pub def succ: Count -> Count { s }
+}
+module P = Pattern(true)
+def isZero(n: Count) -> Bool { match n { P.zero => true, P.succ(k) => false } }
+theorem yes: Path(Bool, isZero(z), true) { refl }
+`
+    check(patterns)
+    check(patterns.replace("Pattern(v:", "Pattern(z:").replace("zero: Count", "zero: Bool"), "unexpected constructor zero")
+    check(`module U.{u,v}[A: Type.{u}, B: Type.{v}](f: A -> B) {
+    pub def app(x: A) -> B { f(x) }
+    pub opaque held: Bool { true }
+}
+def fixed(a: Bool) -> Type { Bool }
+module F = U(fixed)
+module G = U[Bool, Type](fixed)
+theorem a: Path(Type, F.app(false), Bool) { refl }
+theorem b: Path(Bool, F.held, G.held) { refl }
+`)
+    check(`module X.{u}(x: Bool) { pub opaque k: Bool { x } }
+module Small = X.{0}(true)
+module Large = X.{1}(true)
+theorem wrong: Path(Bool, Small.k, Large.k) { refl }
+`, "refl endpoints differ")
+    for code, message in [["def leak : Bool {{ Yes.secret }}", "module does not export secret"],
+        ["def leak : Bool {{ e.inner.Nested.amount }}", "private module name amount"],
+        ["def bad : Bool {{ Pick.elem }}", "instantiate parameterized module"],
+        ["def bad : Bool {{ open e.Pick; elem }}", "instantiate parameterized module"],
+        ["module X = e.Yes(false)", "expected a parameterized module"],
+        ["module X = Pick", "expected module arguments in parentheses"],
+        ["module X = Pick[](true)", "empty module type argument list"],
+        ["module X[] {{}}", "empty implicit module parameter list"],
+        ["module X[A: Type] {{}} module Y = X()", "supply module type arguments"],
+        ["module X[A: Type](x: Bool) {{}} module Y = X(true)", "cannot infer module argument"],
+        ["module X = Pick()", "missing module argument"],
+        ["module X = Pick(true, false)", "too many module arguments"],
+        ["module X = Pick[Bool, Bool](true)", "too many module arguments"],
+        ["module X = Pick[Bool](Bool)", "cubical type mismatch"],
+        ["module X = Pick(undeclared)", "unknown cubical name"],
+        ["module X = Pick(X.elem)", "recursive module instance"],
+        ["module A = Pick(B.elem) module B = Pick(A.elem)", "recursive module instance"],
+        ["module X = Pick.{{0,0}}(true)", "wrong number of universe arguments"],
+        ["module X(a: Bool, a: Bool) {{}}", "duplicate module parameter"],
+        ["module X(x: Bool) {{ pub def leak : Bool {{ y }} }}", "unknown cubical name y"],
+        ["module X(x: Bool) {{ pub def test(x: Bool) -> Bool {{ x }} }}", "duplicate cubical parameter"],
+        ["module X(x: Bool) {{ pub fn f() {{}} }}", "parameterized module contains"],
+        ["module X(x: Bool) {{ theorem lie : Path(Bool, x, false) {{ refl }} }}", "refl endpoints differ"],
+        ["module X(x: Bool) {{ pub def a : Bool {{ b }} def b : Bool {{ a }} }}", "recursive cubical"],
+        ["module X(x: Bool) {{ pub def x0 : Bool {{ x }}", "unclosed module body"],
+        ["module X(x: Bool) {{}} def bad : Bool {{ x }}", "unknown cubical name x"],
+        ["theorem bad : Path(Bool, Yes.held, true) {{ refl }}", "refl endpoints differ"],
+        ["theorem bad : Path(Bool, Yes.held, e.inner.Off.held) {{ refl }}", "refl endpoints differ"],
+        ["module X {{ pub fn main() {{}} }}", "missing main"]] {
+        check(if message == "missing main" { code } else { base + code }, message)
+    }
+}
+
+fn installed(root, compiler, invoke) {
+    var libs = root + "/libs"
+    mkdir(libs)
+    var math = path.absolute(root + "/numbers")
+    mkdirs(math + "/data")
+    write_text(math + "/data/nat.jhp", "pub hit Nat {{ zero: Nat, suc(n: Nat): Nat }}")
+    write_text(math + "/data.jhp", "pub import \"data/nat.jhp\" *")
+    symlink(math, libs + "/math-only")
+    var env = {"PATH": "", "JIHOOP_LIB": str(path.absolute(libs))}
+    var entry = root + "/entry.jhp"
+    write_text(entry, `import "@math-only/data/nat.jhp" as a
+theorem zeroId : Path(a.Nat, a.suc(a.zero), a.suc(a.zero)) { refl }`)
+    invoke([compiler, "check", "--offline", entry], env=env)
+    var manifest = root + "/jihoop.jihoop"
+    write_text(manifest, "dep numbers path \"{math}\"")
+    write_text(entry, read_text(entry) + `
+import "@numbers/data.jhp" as b
+theorem same : Path(b.Nat, a.zero, b.zero) { refl }`)
+    invoke([compiler, "check", "--offline", entry], env=env)
+    mkdir(libs + "/numbers")
+    mkdir(libs + "/extra")
+    write_text(libs + "/numbers/value.jhp", "pub const VALUE = 20")
+    var extra = libs + "/extra/api.jhp"
+    write_text(extra, "pub import \"@numbers/value.jhp\" {{ VALUE as installed }}")
+    mkdir(root + "/local")
+    write_text(root + "/local/value.jhp", "pub const VALUE = 22")
+    write_text(manifest, `package "app" { entry "entry.jhp" }
+dep numbers path "local"
+dep application path "local"`)
+    write_text(entry, `import "@extra/api.jhp" { installed }
+import "@numbers/value.jhp" as m
+fn main() -> i64 { installed + m.VALUE }`)
+    invoke([compiler, "run", "--offline"], status=42, env=env, cwd=root)
+    mkdir(root + "/local/child")
+    write_text(root + "/local/child/value.jhp", "pub const VALUE = 20")
+    write_text(entry, `import numbers { value as a, child.value { VALUE as b } }
+fn main() -> i64 { a.VALUE + b }`)
+    invoke([compiler, "run", "--offline"], status=42, env=env, cwd=root)
+    write_text(entry, `import numbers
+import extra.api
+fn main() -> i64 { numbers.value.VALUE + api.installed }`)
+    invoke([compiler, "check", "--offline"], status=1, error="cannot open package file @numbers/mod.jhp", env=env, cwd=root)
+    write_text(root + "/local/mod.jhp", "pub import \"value.jhp\" as value")
+    invoke([compiler, "run", "--offline"], status=42, env=env, cwd=root)
+    write_text(extra, "pub import \"@application/value.jhp\" {{ VALUE as installed }}")
+    invoke([compiler, "check", "--offline"], status=1, error="missing installed library application", env=env, cwd=root)
+}
+
+pub fn verify(tmp, compiler, invoke) {
+    var root = tmp + "/scopes"
+    mkdir(root)
+    var source = root + "/entry.jhp"
+
+    fn check(code, message = null, ...args) {
+        write_text(source, code)
+        return invoke([compiler, "check", ...args, source], status=if message == null { 0 } else { 1 }, error=message)
+    }
+    var paths = path.absolute("tests/modules/paths.jhp")
+    for client in ["callback", "constructor_hints", "kernel"] {
+        check("import \"{paths}\" as path\ninclude \"{path.absolute("tests" + "/" + client + ".jhp")}\"\ntheorem back(x: Bool, p: Path(Bool,x,x)) -> Path(Bool,x,x) {{ path.sym.{{0}}(p) }}")
+    }
+    check("import \"@std/io.jhp\" *\nfn os_status() {{}} fn main() {{}}", null, "--target", "wasm32")
+    write_text(root + "/names.jhp", "pub type Bool = identical | refl\npub type Type = value")
+    check(`import "names.jhp" as n
+theorem t : Path(n.Bool, n.refl, n.refl) { refl }
+def first : n.Type { n.value }`)
+    var part = root + "/part.jhp"
+    write_text(part, "fn helper() -> i64 {{ n() }}")
+    var first = root + "/a.jhp"
+    write_text(first, `include "part.jhp"
+include "./part.jhp"
+fn n() -> i64 { 20 }
+pub fn get() -> i64 { helper() }
+pub struct Item { x: i64 }
+pub opaque seal : Bool { true }`)
+    write_text(root + "/b.jhp", `pub fn get() -> i64 { 22 }
+pub struct Item { x: i64 }
+pub opaque seal : Bool { true }`)
+    write_text(root + "/both.jhp", `import "a.jhp" { get }
+import "b.jhp" as b
+pub fn sum() -> i64 { get() + b.get() }`)
+    write_text(source, "import \"both.jhp\" *\nfn helper() {{}} fn main() -> i64 {{ sum() }}")
+    invoke([compiler, "run", source], status=42)
+    write_text(root + "/api.jhp", "pub import \"a.jhp\" {{ get as read }}")
+    var direct, indirect = [root + "/direct", root + "/indirect"]
+    write_text(source, "import \"a.jhp\" {{ get }}\nfn main() -> i64 {{ get() }}")
+    invoke([compiler, "build", source, "-o", direct])
+    write_text(source, "import \"api.jhp\" as api\nfn main() -> i64 {{ api.read() }}")
+    invoke([compiler, "build", source, "-o", indirect])
+    assert(read_bytes(direct) == read_bytes(indirect))
+    var calls = `import "@std/bytes.jhp" as m
+fn apply(comptime f: fn(*u8) -> i64) -> i64 { f("ab") }
+fn main() -> i64 { `
+    for expr, message in [["m.length(\"ab\")", "expected a record"],
+        ["apply(m.length)", "expected a concrete function, found m"],
+        ["\"ab\" |> m.length", "expected a function after |> but found m"]] {
+        check(((calls + "let length = 0\n") + expr) + " }}")
+        check(((calls + "let m = 0\n") + expr) + " }}", message)
+    }
+    for code, message in [["import \"a.jhp\" as a\nfn main() {{ a.helper() }}", "private module name helper"],
+        ["import \"a.jhp\" {{ helper }}", "private module name helper"],
+        ["import \"a.jhp\" {{ absent }}", "module does not export absent"],
+        ["import \"a.jhp\" *\nfn main() {{ helper() }}", "unknown name helper"],
+        ["import \"both.jhp\" as m\nfn main() {{ m.get() }}", "private module name get"],
+        ["import \"both.jhp\" *\nfn main() {{ get() }}", "unknown name get"],
+        ["pub import \"both.jhp\" {{ get }}", "private module name get"],
+        ["import \"a.jhp\" as lib\nimport \"b.jhp\" as lib", "duplicate declaration of lib"],
+        ["import \"a.jhp\" {{ get }}\nimport \"b.jhp\" *", "duplicate declaration of get"],
+        ["import \"a.jhp\" as a\nfn a() {{}}", "duplicate declaration of a"],
+        ["import \"a.jhp\" {{ get as size_of }}", "cannot redefine builtin size_of"],
+        ["import \"a.jhp\" {{ get as i64 }}", "duplicate declaration of i64"],
+        ["import \"a.jhp\"", "expected as NAME"],
+        ["import \"\" as a", "nonempty source path"],
+        ["import \"a.jhp\" as pub", "expected a name in import"],
+        ["import \"a.jhp\" {{}}", "empty import list"],
+        ["import \"a.jhp\" {{ get Item }}", "expected , or }}"],
+        ["import \"a.jhp\" {{ get as }}", "expected a name in import"],
+        ["pub include \"part.jhp\"", "use pub import"],
+        ["include \"a.jhp\"", "cannot include a module"],
+        ["import \"a.jhp\" *\ninclude \"part.jhp\"", "belongs to a different module"],
+        ["import \"a.jhp\" *\nimport \"part.jhp\" as p", "cannot import a source fragment"],
+        ["import \"./entry.jhp\" as self", "cyclic source"],
+        ["import \"@std/io.jhp\" {{ length }}", "private module name length"],
+        ["import \"@std/math/algebra.jhp\" *", "standard library file unavailable"],
+        ["import \"@std/libjihoop.jhp\" *", "standard library file unavailable"],
+        ["import \"@std/option.jhp\" as opt\nfn main() {{ let x = Some(5) }}", "unknown name Some"]] {
+        check(code, message)
+    }
+    var base = "import \"a.jhp\" as a\nimport \"b.jhp\" as b\n"
+    for code, name in [["fn main() {{ let v: a.Item = zeroed(b.Item) }}", "Item"],
+        ["theorem unsound : Path(Bool, a.seal, b.seal) {{ refl }}", "seal"]] {
+        var result = check(base + code, "a.jhp::{name}")
+        assert(bytes("b.jhp::{name}") in result.stderr)
+    }
+    var core = invoke([compiler, "emit-core", "tests/modules.jhp"], output=null).stdout
+    for module in ["left", "right"] {
+        assert(bytes("fn tests/modules/{module}.jhp::helper ") in core)
+    }
+    var bad = root + "/bad.jhp"
+    write_text(bad, "pub fn unused() {{ missing() }}")
+    check("import \"bad.jhp\" as bad\nfn missing() {{}} fn main() {{}}", "bad.jhp:1:19: error: unknown name missing")
+    write_text(bad, "import \"entry.jhp\" as e")
+    check("import \"bad.jhp\" as bad", "cyclic source")
+    write_text(bad, "pub fn main() -> i64 {{ 42 }} pub fn _start() -> i64 {{ main() }}")
+    check("import \"bad.jhp\" *", "missing main function")
+    write_text(source, "import \"bad.jhp\" {{ _start }}\nfn main() -> i64 {{ _start() }}")
+    invoke([compiler, "run", source], status=42)
+    invoke([compiler, "check", "--target", "wasm32", source])
+    link_file(first, root + "/same.jhp")
+    check("import \"a.jhp\" *\nimport \"same.jhp\" *\nfn main() {{ get() }}")
+    namespaces(root, compiler, invoke, check)
+    parameterized(root, compiler, invoke, check)
+    installed(root, compiler, invoke)
+    println("Module scopes, private fragments, re-exports, identity and installed libraries passed")
+}

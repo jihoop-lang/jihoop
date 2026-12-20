@@ -1,0 +1,322 @@
+import "@std/path.jhps" as path
+import "@std/re.jhps" as re
+
+fn levels(src, compiler, invoke) {
+    var prelude = `def ident[A: Type](x: A) -> A { x }
+def large[A: Type1](x: A) -> A { x }
+opaque family(b: Bool) -> Type { Bool }
+opaque bigFamily(b: Bool) -> Type1 { Type }
+`
+    var cases = [["F: Bool -> Type, b: Bool", "F(b)", 0],
+        ["F: Bool -> Type1, b: Bool", "F(b)", 1],
+        ["b: Bool", "family(b)", 0],
+        ["b: Bool", "bigFamily(b)", 1],
+        ["d: Sigma(T: Type, T)", "fst(d)", 0],
+        ["d: Sigma(T: Type1, T)", "fst(d)", 1],
+        ["d: Sigma(b: Bool, Type)", "snd(d)", 0],
+        ["d: Sigma(T: Type, T -> Type), v: fst(d)", "snd(d)(v)", 0],
+        ["d: Sigma(T: Type, T -> Type1), v: fst(d)", "snd(d)(v)", 1],
+        ["F: (T: Type) -> T -> Type, b: Bool", "F(Bool, b)", 0],
+        ["b: Bool", "if b {{ Bool }} else {{ family(b) }}", 0],
+        ["b: Bool", "if b {{ Type }} else {{ bigFamily(b) }}", 1],
+        ["F: Bool -> Type", "(b: Bool) -> F(b)", 0],
+        ["b: Bool", "Sigma(T: Type, T)", 1],
+        ["A: Type, B: Type, p: Path(Type, A, B), a: A, b: B", "PathP(p, a, b)", 0],
+        ["A: Type1, B: Type1, p: Path(Type1, A, B), a: A, b: B", "PathP(p, a, b)", 1]]
+    for ctx, ty, level in cases {
+        var good, bad = if level == 0 { ["ident", "large"] } else { ["large", "ident"] }
+        var header = "({ctx}, x: {ty}) -> {ty}"
+        write_text(src, (prelude + "def call{header} {{ {good}(x) }}\n") + "def goal{header} by {{ apply {good}; exact x }}")
+        invoke([compiler, "check", src])
+        write_text(src, prelude + "def wrong{header} {{ {bad}(x) }}")
+        invoke([compiler, "check", src], status=1, error="cannot infer type argument")
+        write_text(src, prelude + "def wrong{header} by {{ apply {bad}; exact x }}")
+        invoke([compiler, "check", src], status=1, error="cannot infer from goal")
+    }
+    for form in ["{{t}} -> {{t}}", "Sigma(x: {{t}}, {{t}})", "if b {{ {{t}} }} else {{ {{t}} }}"] {
+        var lines = [prelude, "def T0(b: Bool) -> Type {{ Bool }}"]
+        for n in range(1, 24) {
+            var body = form.replace("{{t}}", "T{n - 1}(b)")
+            lines.push("def T{n}(b: Bool) -> Type {{ {body} }}")
+        }
+        lines.push("def nested(b: Bool, x: T23(b)) -> T23(b) {{ ident(x) }}")
+        write_text(src, join(lines, "\n"))
+        invoke([compiler, "check", "--cubical-budget", "1000", src])
+    }
+}
+
+fn polymorphism(src, compiler, invoke) {
+    var lines = ["def level.{{a,b,c}} : Type.{{max(a+2,b+1,c,4)+1}} {{ Type.{{max(4,c,b+1,a+2)}} }}",
+        "def joined.{{u,v}} : Type.{{max(v+3,u+2,4)+1}} {{ level.{{v+1,max(u,v)+1,u}} }}"]
+    for u in range(7) {
+        for v in range(7) {
+            var result = max([v+3, max([u,v])+2, u, 4])
+            lines.push("theorem t{u}{v} : Path(Type{result + 1}, joined.{{{u},{v}}}, Type{result}) {{refl}}")
+        }
+    }
+    write_text(src, join(lines, "\n"))
+    invoke([compiler, "check", src])
+    var prelude = `def keep.{u}[A:Type.{u}](x:A) -> A {x}
+opaque mark.{u} : Bool {true}
+def plain : Bool {false}
+`
+    for code, message in [["def bad.{{u}} : Type.{{u}} {{Bool}}", "type mismatch"],
+        ["def bad.{{u,v}}(A:Type.{{u}}) -> Type.{{v}} {{A}}", "type mismatch"],
+        ["def bad.{{u}} : Type.{{u}} {{Type.{{u}}}}", "type mismatch"],
+        ["def bad : Type {{keep.{{0}}(Bool)}}", "cannot infer type argument"],
+        ["def bad : Type {{keep.{{0}}[Type](Bool)}}", "type mismatch"],
+        ["def same.{{u}}(A:Type.{{u}},B:Type.{{u}}) -> Type.{{u}} {{B}} def bad : Type {{same(Bool,Type)}}",
+        "type mismatch"],
+        ["def same.{{u}}[A:Type.{{u}},B:Type.{{u}}](x:A) -> A {{x}} def bad : Bool {{same[Bool,Type](true)}}",
+        "type mismatch"],
+        ["def pair.{{u,v}}[A:Type.{{u}}](p:Sigma(B:A -> Type.{{v}}, A)) -> A {{snd(p)}} def bad(p:Sigma(B:Bool -> Type1, Type)) -> Bool {{pair(p)}}",
+        "argument type mismatch"],
+        ["def bar.{{u,v}}[A:Type.{{u}}](p:A -> Type.{{max(u,v)}}) -> A -> Type.{{max(u,v)}} {{p}} def bad(p:Bool -> Type1) -> Bool -> Type1 {{bar(p)}}",
+        "argument type mismatch"],
+        ["def bad.{{u}}(A:Type.{{u}},x:A) -> A {{keep.{{0}}(x)}}", "cannot infer type argument"],
+        ["def bad.{{u,v}}(A:Type.{{u}},x:A) -> A {{keep.{{v}}(x)}}", "cannot infer type argument"],
+        ["def bad.{{u,v}}(A:Type.{{u}},x:A) -> A by {{apply keep.{{v}}; exact x}}", "cannot infer from goal"],
+        ["def bad.{{u,v}}(A:Type.{{u}},B:Type.{{v}},e:Equiv(A,B)) -> Type.{{v}} {{Glue(i1,A,B,e)}}",
+        "Glue endpoints must be in the same universe"],
+        ["theorem bad : Path(Bool,mark.{{0}},mark.{{1}}) {{refl}}", "refl endpoints differ"],
+        ["theorem bad.{{u,v}} : Path(Bool,mark.{{u}},mark.{{v}}) {{refl}}", "refl endpoints differ"],
+        ["theorem bad.{{u}} : Path(Bool,mark.{{max(u,1)}},mark.{{u}}) {{refl}}", "refl endpoints differ"],
+        ["def bad : Bool {{keep.{{0,0}}(true)}}", "wrong number of universe arguments"],
+        ["def two.{{u,v}} : Bool {{true}} def bad : Bool {{two.{{0}}}}", "wrong number of universe arguments"],
+        ["def bad : Bool {{plain.{{0}}}}", "wrong number of universe arguments"],
+        ["def bad : Type {{Bool.{{0}}}}", "unexpected universe arguments"],
+        ["def bad : Type {{Type.{{0,1}}}}", "Type takes one universe level"],
+        ["def bad.{{u,u}} : Bool {{true}}", "duplicate universe parameter"],
+        [("def bad.{{" + join(["u{i}" for i in range(129)], ",")) + "}} : Bool {{true}}",
+        "too many universe arguments"],
+        [((("def bad : Type.{{" + ("max(0," * 129)) + "0") + (")" * 129)) + "}} {{Bool}}",
+        "universe expression too deep"],
+        ["def bad.{{_}} : Bool {{true}}", "expected a universe parameter name"],
+        ["def bad(x:Bool) -> Bool {{x.{{0}}}}", "local name cannot take universe arguments"],
+        ["def bad(x:Bool) -> Type.{{x}} {{Bool}}", "unknown universe parameter x"],
+        ["def bad : Type.{{u}} {{Bool}}", "unknown universe parameter u"],
+        ["def bad : Type.{{max(0)}} {{Bool}}", "max requires at least two"],
+        ["def bad : Type.{{-1}} {{Bool}}", "expected a nonnegative universe level"],
+        ["def bad : Type.{{9223372036854775807}} {{Bool}}", "universe level overflow"],
+        ["def up.{{u}} : Type.{{u+1}} {{Type.{{u}}}} def bad : Type {{up.{{9223372036854775807}}}}",
+        "universe level overflow"],
+        ["def bad.{{u}} : Bool {{bad.{{u+1}}}}", "recursive cubical declaration"],
+        ["hit Bad : Type.{{1}} {{}}", "family must end in Type"],
+        ["hit X : Type.{{0}} {{}} def bad : Type {{X.{{0}}}}", "unexpected universe arguments"]] {
+        write_text(src, prelude + code)
+        invoke([compiler, "check", src], status=1, error=message)
+    }
+}
+
+fn diagnostics(src, compiler, invoke) {
+    var cases = [["theorem t(x: Bool) -> Path(Bool, if x {{true}} else {{false}}, if x {{false}} else {{true}}) {{refl}}",
+        "branch false (false != true)"],
+        [`type Hue = Red | Blue | Green
+theorem t(x: Hue) -> Path(Bool, match x { Red=>true, Blue=>true, Green=>false }, match x { Green=>true, Blue=>true, Red=>true }) {refl}`,
+        "branch Green (false != true)"],
+        ["theorem t(A:Type, x:A, p:Path(A,x,x)) -> Path(Path(A,x,x), path i=>hcomp(A,x,j=>{{i=i0=>x,i=i1=>p(j)}}), path z=>hcomp(A,x,k=>{{z=i0=>p(k),z=i1=>x}})) {{refl}}",
+        "body / sides / face i = i1 (p != path k => x)"],
+        ["theorem t(f: Bool -> Bool -> Bool) -> Path(Bool -> Bool, fn a=>f(a,true), fn b=>f(b,b)) {{refl}}",
+        "body / argument (true != a)"],
+        ["theorem t(b: Bool) -> Path(Type, (x:Bool) -> Path(Bool,x,true), (y:Bool) -> Path(Bool,y,b)) {{refl}}",
+        "codomain / endpoint i1 (true != b)"],
+        ["hit Two {{ left:Two, right:Two }} theorem t(x:Two) -> Path(Bool, match x {{ left=>true, right=>false }}, match x {{ left=>true, right=>true }}) {{refl}}",
+        "branch right (false != true)"],
+        ["theorem t : Path(Sigma(b: Bool, Bool), (true, false), (true, true)) {{refl}}",
+        "second component (false != true)"]]
+    for code, expected in cases {
+        write_text(src, code)
+        var error = invoke([compiler, "check", src], status=1, error="refl endpoints differ")
+        assert(bytes("first difference at {expected}") in error.stderr, error.stderr)
+    }
+    write_text(src, "theorem t : Path(Bool,true,false) {{refl}}")
+    var plain = invoke([compiler, "check", src], status=1, error="refl endpoints differ (true != false)")
+    assert(!(b"first difference" in plain.stderr))
+}
+
+fn check_counts(report) {
+    var rows = report.decode().trim().split("\n")
+    assert(rows[-1].starts_with("cubical total "))
+    for key in ["work", "nodes", "equality_hits", "substitution_hits", "replayed"] {
+        var values = [int(re.search(" {key}=(\\d+)", row).groups[0]) for row in rows]
+        assert(sum(values[:-1]) + (if key == "nodes" { 2 } else { 0 }) == values[-1], [key, values])
+    }
+}
+
+fn commands(tmp, compiler, invoke) {
+    var src = "tests/kernel.jhp"
+    var stats = ["--cubical-stats", "--cubical-budget", "50000", "--cubical-total", "100000"]
+    var result = invoke([compiler, "check", ...stats, src], error="cubical total")
+    check_counts(result.stderr)
+    assert(b"replayed=5" in result.stderr.split(b"\n")[-2])
+    var normal = invoke([compiler, "emit-core", src], output=null)
+    var printed = invoke([compiler, "emit-core", ...stats, src], output=null, error="cubical total")
+    assert((normal.stdout == printed.stdout) && (printed.stderr == result.stderr))
+    var one, two = [tmp + "/kernel-plain", tmp + "/kernel-counted"]
+    invoke([compiler, "build", src, "-o", one])
+    invoke([compiler, "build", ...stats, src, "-o", two], error="cubical total")
+    assert(read_bytes(one) == read_bytes(two))
+    invoke([compiler, "run", ...stats, src], status=42, error="cubical total")
+    invoke([compiler, "run", src, "--", "--cubical-stats"])
+    var usage = invoke([compiler, "--help"], output=null).stdout
+    assert(all([bytes(flag) in usage for flag in stats if flag.starts_with("--")]))
+    src = tmp + "/deep.jhp"
+    write_text(src, join(["def f{i}(x:Bool) -> Bool by {{ apply f{i + 1}; exact x }}\n" for i in range(30)], "") + "def f30(x:Bool) -> Bool {{ !x }}")
+    var report = invoke([compiler, "check", "--cubical-stats", src], error="cubical total")
+    check_counts(report.stderr)
+    assert(b"replayed=30" in report.stderr.split(b"\n")[-2])
+}
+
+fn budgets(src, compiler, invoke) {
+    write_text(src, `def caller(x: Bool) -> Bool { twice(x) }
+def twice(x: Bool) -> Bool { !(!x) }
+hit End { point: End, line: Path(End, point, point) }
+opaque proof(x: Bool) -> Path(Bool, caller(x), x) by { decide }
+fn main() -> i64 { if caller(true) {42} else {0} }
+`)
+
+    fn profile(...args) {
+        var report = invoke([compiler, "check", "--cubical-stats", ...args, src], error="cubical total")
+        check_counts(report.stderr)
+        var rows = re.findall("^cubical (\\w+) (\\w+) work=(\\d+) .+:\\d+:\\d+$", report.stderr.decode(), re.M)
+        assert([[phase, name] for phase, name, _ in rows] == [["def", "twice"],
+            ["def", "caller"],
+            ["hit", "End"],
+            ["constructor", "point"],
+            ["constructor", "line"],
+            ["opaque", "proof"],
+            ["lower", "caller"]], rows)
+        var costs = [int(cost) for _, _, cost in rows]
+        assert(min(costs) > 0)
+        assert(bytes("cubical total work={sum(costs)} nodes=") in report.stderr)
+        return costs
+    }
+    var costs = profile()
+    assert(sum(costs) > max(costs))
+    assert(profile("--cubical-budget", str(max(costs)), "--cubical-total", str(sum(costs))) == costs)
+    invoke([compiler, "check", "--cubical-budget", str(costs[0] - 1), src], status=1, error="cubical normalization budget exceeded in def twice (--cubical-budget ")
+    invoke([compiler, "check", "--cubical-total", str(sum(costs) - 1), src], status=1, error="cubical normalization budget exceeded in lower caller (--cubical-total ")
+    write_text(src, `def outer(x: Bool) -> Bool { !(!(!(!inner(x)))) }
+def inner(x: Bool) -> Bool { x }
+`)
+    var lines = invoke([compiler, "check", "--cubical-stats", src], error="cubical total").stderr
+    var cost = int(re.search(`def outer work=(\d+)`, lines.decode()).groups[0])
+    invoke([compiler, "check", "--cubical-budget", str(cost - 1), src], status=1, error="budget exceeded in def outer")
+    invoke([compiler, "check", "--cubical-budget", str(cost), src])
+    for option in ["--cubical-total", "--cubical-budget"] {
+        for arg in ["", "0", "-2", "+5", "5x", "9223372036854775808", "9" * 80] {
+            invoke([compiler, "check", option, arg, src], status=1, error="positive decimal integer")
+        }
+        invoke([compiler, "check", option, "9223372036854775807", src])
+        invoke([compiler, "check", option, "20", option, "30", src], status=2, error="usage:")
+        invoke([compiler, "check", src, option], status=2, error="usage:")
+    }
+    invoke([compiler, "check", "--cubical-stats", "--cubical-stats", src], status=2, error="usage:")
+    write_text(src, "fn main() {{}}")
+    invoke([compiler, "check", "--cubical-stats", src], error="cubical total work=0 nodes=0")
+}
+
+fn universe_boxes(src, compiler, invoke) {
+    var base = "include \"{path.absolute("tests/kernel.jhp")}\"\nimport \"{path.absolute("tests/modules/paths.jhp")}\" {{ idEquiv }}\n"
+    for code, message in [["theorem t : Path(Dial, up(First), Third) {{refl}}", "Second != Third"],
+        ["theorem t : Path(Dial, down(First), Second) {{refl}}", "Third != Second"],
+        ["theorem t : Path(Path(Type,Dial,Dial), rising(rotate), refl(Dial)) {{refl}}", "refl endpoints differ"],
+        ["def t : Type {{hcomp(Type, Type, i => {{}})}}", "Type1 != Type"],
+        ["def t : Type1 {{comp(i => Type1, Bool, {{}})}}", "Type != Type1"],
+        ["def t : Path(Type,Dial,Dial) {{path i=>hcomp(Type,Dial,j=>{{i=i1=>Bool}})}}",
+        "composition side disagrees with base"],
+        ["def t : Path(Path(Type,Dial,Dial),rising(rotate),rising(rotate)) {{path t=>path i=>hcomp(Type,Dial,j=>{{i=i1=>rotate(j),t=i1=>Dial}})}}",
+        "composition sides disagree on overlap"],
+        ["theorem t(A:Type, B:Type, p:Path(Type,A,B), x:A) -> Path(B,transport(rising(p),x),transport(p,x)) {{refl}}",
+        "refl endpoints differ"],
+        ["theorem t : Path(Equiv(Dial,Dial),turn,idEquiv(Dial)) {{refl}}", "refl endpoints differ"]] {
+        write_text(src, base + code)
+        invoke([compiler, "check", src], status=1, error=message)
+    }
+}
+
+fn compiler_source(root) {
+    var entry = read_text(root + "/main.jhp")
+    var driver = entry.replace("include \"driver.jhp\"", read_text(root + "/driver.jhp"))
+    return re.sub("^(include|import) \"", "\\1 \"{root}/", driver, flags=re.M)
+}
+
+fn conversions(tmp, compiler, invoke) {
+    var root = path.absolute("compiler")
+    var probe = path.absolute("tests/kernel_terms.jhp")
+    var driver = compiler_source(root).replace("fn main(argc:", "fn checker_main(argc:")
+    var main = tmp + "/conversions.jhp"
+    var checker = tmp + "/conversions"
+    for tiny in [false, true] {
+        if tiny {
+            for file, constants in [["term", {"EQUALITY_BITS": 0, "SUBSTITUTION_BITS": 0, "SPINE_BITS": 0}], ["apply", {"LEVEL_SLOTS": 1}]] {
+                var original = root + "/cubical/{file}.jhp"
+                var source = read_text(original)
+                for key, value in constants.items() {
+                    let rewritten, count = re.subn("const {key} = [0-9]+", "const {key} = {value}", source)
+                    assert(count == 1, key)
+                    source = rewritten
+                }
+                var replacement = tmp + "/{file}.jhp"
+                write_text(replacement, source)
+                driver = driver.replace(str(original), str(path.absolute(replacement)))
+            }
+        }
+        write_text(main, driver + "\ninclude \"{probe}\"\n")
+        invoke([compiler, "build", main, "-o", checker])
+        invoke([checker], output="32400 pairs\n36864 pairs\n36864 pairs\n")
+        invoke([checker, "check", "tests/kernel.jhp"])
+        invoke([checker, "check", "tests/levels.jhp"])
+        invoke([checker, "check", "tests/levels_bad.jhp"], status=1, error="universe argument 2")
+        invoke([checker, "check", "tests/kernel_bad.jhp"], status=1, error="branch Second (true != false)")
+    }
+}
+
+fn replay(tmp, src, compiler, invoke) {
+    var root = path.absolute("compiler")
+    var tactic = read_text(root + "/cubical/tactic.jhp")
+    var altered = tmp + "/tactic.jhp"
+    write_text(altered, tactic.replace("fn elaborate_script(", "fn draft_script(") + `
+fn elaborate_script(q: *Logic, block: *Syntax, wanted: *Term) -> *Syntax {
+    let proof = draft_script(q, block, wanted)
+    let name = q.k.work.owner
+    if spelled(name, "unsolved") { return block }
+    if spelled(name, "missing") { return proof_hole(q, block) }
+    if spelled(name, "wrong") { return syntax(q.compiler, S_NAME, proof_token(q, name, "Type")) }
+    if spelled(name, "changed") { return syntax(q.compiler, S_NAME, proof_token(q, name, "true")) }
+    if spelled(name, "badArg") { proof.b = syntax(q.compiler, S_NAME, proof_token(q, name, "Bool")) }
+    if spelled(name, "badCase") { proof.b.next = block }
+    return proof
+}
+`)
+    var main = tmp + "/driver.jhp"
+    var driver = compiler_source(root)
+    write_text(main, driver.replace("{root}/cubical/tactic.jhp", str(path.absolute(altered))))
+    var checker = tmp + "/replay"
+    invoke([compiler, "build", main, "-o", checker])
+    write_text(src, `def changed : Bool by {exact false}
+theorem rebound : Path(Bool, changed, true) {refl}`)
+    invoke([checker, "check", src, "--cubical-stats"], error="replayed=1")
+    for code, message in [["def unsolved : Bool by {{exact true}}", "unresolved tactic"],
+        ["def missing : Bool by {{exact true}}", "unresolved tactic"],
+        ["def wrong : Bool by {{exact true}}", "Type1 != Bool"],
+        ["def badArg(f: Bool -> Bool) -> Bool by {{apply f; exact true}}", "Type != Bool"],
+        ["def badCase(b: Bool) -> Bool by {{cases b; exact b}}", "unresolved tactic"]] {
+        write_text(src, code)
+        invoke([compiler, "check", src])
+        invoke([checker, "check", src], status=1, error=message)
+    }
+}
+
+pub fn verify(tmp, compiler, invoke) {
+    var src = tmp + "/kernel.jhp"
+    budgets(src, compiler, invoke)
+    commands(tmp, compiler, invoke)
+    levels(src, compiler, invoke)
+    polymorphism(src, compiler, invoke)
+    diagnostics(src, compiler, invoke)
+    universe_boxes(src, compiler, invoke)
+    conversions(tmp, compiler, invoke)
+    replay(tmp, src, compiler, invoke)
+    println("Cubical budgets, implicit types, universe parameters, conversion diagnostics, universe boxes and proof replay passed")
+}

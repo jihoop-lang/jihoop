@@ -1,0 +1,219 @@
+import "driver.jhps" { compiler as COMPILER, work, invoke, verify_image, machine as NATIVE }
+import "cases.jhps" { CASES, FAILURES }
+import "assembly.jhps" as assembly
+import "docs.jhps" as docs
+import "native_os.jhps" as native_os
+import "optimizer.jhps" as optimizer
+import "packages.jhps" as packages
+import "@std/path.jhps" as path
+
+let TARGETS = ["x86_64","aarch64","wasm32"]
+fn tool(key, name) {
+    let r = run(["sh","-c",'command -v "$1"',"which",env(key,name)])
+    if r.status != 0 && !(key in env()) && key.starts_with("QEMU_") && exists("out/"+name) {
+        return path.absolute("out/"+name)
+    }
+    assert(r.status == 0,"Set {key} to the path of {name}")
+    path.absolute(r.stdout.trim())
+}
+fn new_folder(tmp) {
+    let r = run(["mktemp","-d",tmp + "/host.XXXXXXXX"])
+    assert(r.status == 0,r.stderr)
+    r.stdout.trim()
+}
+
+fn runner(target, files = false) {
+    if target == NATIVE {
+        return []
+    }
+    if target == "wasm32" {
+        var command = [tool("NODE", "node"), "--no-warnings", "scripts/wasi.cjs"]
+        return command + (if files { ["--dir", "."] } else { [] })
+    }
+    return [tool("QEMU_" + target.upper(), "qemu-" + target)]
+}
+
+fn verify(target, path) {
+    if target == "wasm32" {
+        var image = read_bytes(path)
+        assert(image.starts_with(b"\x00asm\x01\x00\x00\x00") && (b"wasi_snapshot_preview1" in image))
+        return image
+    }
+    return verify_image(path, target)
+}
+
+fn execute(tmp, target, opts, programs) {
+    var program = tmp + "/program-{target}"
+    var engine = runner(target)
+    if target != "wasm32" {
+        assembly.native(tmp, COMPILER, invoke, verify_image, target, engine, opts)
+        native_os.native(tmp, COMPILER, invoke, target, engine, opts)
+    }
+    var large = tmp + "/large.jhp"
+    write_text(large, ("fn main(argc: i64) -> i64 {{\nvar x = 42\nif argc == 1 {{\n" + ("x += 1\n" * 2400)) + "x -= 2400\n}}\nx\n}}")
+    var layout = tmp + "/layout.jhp"
+    write_text(layout, "include \"arch.jhp\"\nfn main() -> i64 {{ size_of(*u8) + arch() }}")
+    write_text(tmp + "/arch.jhp", "fn arch() -> i64 {{ 1 }}")
+    write_text(tmp + "/arch.aarch64.jhp", "fn arch() -> i64 {{ 2 }}")
+    write_text(tmp + "/arch.wasm32.jhp", "fn arch() -> i64 {{ 3 }}")
+    var result = {"x86_64": 9, "aarch64": 10, "wasm32": 7}[target]
+    var tests = CASES + [[large, [], 42, ""], [large, ["skip"], 42, ""], [layout, [], result, ""]]
+    tests += [[path, [], 0, expected] for path, expected in programs.items()]
+    for path, args, status, output in tests {
+        invoke([COMPILER, "build", ...opts, path, "--target", target, "-o", program])
+        verify(target, program)
+        invoke([...engine, program, ...args], status=status, output=output)
+    }
+    println("{target} passed {len(tests)} runs including target layout and arithmetic")
+}
+
+fn traps(tmp, target) {
+    var src = tmp + "/traps.jhp"
+    write_text(src, `fn main(argc: i64) -> i64 {
+    let min = -9223372036854775808
+    if argc == 1 { let a = 42 / (argc - 1) }
+    if argc == 2 { let b = 42 % 0 }
+    if argc == 3 { let c = min / (2 - argc) }
+    if argc == 4 { let d = min % -1 }
+    42
+}`)
+    var binary = tmp + "/trap-{target}"
+    invoke([COMPILER, "build", "-O3", "--target", target, src, "-o", binary])
+    var engine = runner(target)
+    invoke([...engine, binary, "a", "b", "c", "d"], status=42)
+
+    for extra in range(4) {
+        let proc = run([...engine,binary] + ["x" for i in range(extra)],{"binary":true,"timeout_ms":15000})
+        if target == "wasm32" {
+            assert((proc.status == 1) && (b"RuntimeError" in proc.stderr), proc)
+        } else {
+            var trap = if target == "aarch64" { 5 } else { 8 }
+            assert(proc.status in [-trap, 128 + trap], proc)
+        }
+    }
+    println("{target} retained all four division and remainder traps")
+}
+
+fn matrix(tmp, opts) {
+    var images = {}
+    var starts = {}
+    for target in TARGETS {
+        var dest = tmp + "/jihoop-{target}"
+        invoke([COMPILER, "build", ...opts, "--target", target, "compiler/main.jhp", "-o", dest])
+        images[target] = verify(target, dest)
+        if target != "wasm32" {
+            dest = tmp + "/start-{target}"
+            invoke([COMPILER, "build", ...opts, "--target", target, "examples/native/start.jhp", "-o", dest])
+            starts[target] = verify(target, dest)
+        }
+    }
+    let vector_images = []
+    if len(opts)>0 {
+        for source in ["bench/kernels.jhp", "bench/throughput.jhp"] {
+            var args = ["build", ...opts, "--target", "x86_64", "-march=x86-64-v4", source]
+            var dest = tmp + "/vector-image"
+            invoke([COMPILER, ...args, "-o", dest])
+            vector_images.push([args,verify("x86_64", dest)])
+        }
+    }
+    for host in TARGETS {
+        if (host != "wasm32") && len(opts)==0 {
+            var work = tmp + "/bootstrap-{host}"
+            mkdir(work)
+            invoke(["bootstrap/stage1", host, work, ...runner(host)], env=env())
+            var second = tmp + "/stage2-{host}"
+            invoke([...runner(host), work + "/" + "stage1", "build", "compiler/main.jhp", "-o", second])
+            assert(verify(host, second) == images[host])
+        }
+        var command = [...runner(host, files=true), tmp + "/jihoop-{host}"]
+        if host == "wasm32" {
+            invoke([tool("NODE", "node"), "--no-warnings", "tests/module_identity.mjs", command[-1]])
+            invoke([...command, "check", "--watch", "tests/modules.jhp"], status=1, error="--watch requires Linux")
+        } else {
+            var folder = new_folder(tmp)
+            native_os.live(folder,"watch",[...runner(host),path.absolute(command[-1])])
+        }
+        var hot = invoke([...command, "check", "--incremental", "--offline", "--cubical-stats", "tests/parameterized.jhp"], stdin=b"\n", env={"PATH": "", "JIHOOP_LIB": "lib"}, error="check passed")
+        assert((hot.stderr.count(b"check passed") == 2) && (hot.stderr.count(b", 0 reused") == 1))
+        assert(b"cubical total work=0 nodes=0 " in hot.stderr)
+        invoke([...command, "check", "--lib", "--offline", "examples/packages/arithmetic/double.jhp"])
+        invoke([...command, "check", "--lib", "--offline", "lib/std/prelude.jhp"])
+        invoke([...command, "check", "--lib", "--offline", "lib/libjihoop/crt.jhp"])
+        for target, expected in starts.items() {
+            invoke([...command, "check", "--target", target, "--lib", "--offline", "lib/libjihoop/linux.jhp"])
+            var dest = tmp + "/entry-{host}-{target}"
+            invoke([...command, "build", ...opts, "--target", target, "examples/native/start.jhp", "-o", dest], env={"PATH": "", "JIHOOP_LIB": "lib"})
+            assert(verify(target, dest) == expected, [host, target])
+        }
+        for source in ["modules", "parameterized", "multi", "record_eval", "pipe_types", "constructor_hints"] {
+            var dest = tmp + "/" + source
+            invoke([...command, "build", ...opts, "tests/{source}.jhp", "-o", dest], env={"PATH": "", "JIHOOP_LIB": "lib"})
+            invoke([...runner(host), dest], status=42)
+        }
+        for args, status, message in [[["--cubical-stats", "--cubical-budget", "50000", "--cubical-total", "100000"], 0, "replayed="],
+            [["--cubical-budget", "2"], 1, "cubical normalization budget exceeded"]] {
+            var flags = ["check", ...args, "tests/kernel.jhp"]
+            var expected = invoke([COMPILER, ...flags], status=status, error=message)
+            var actual = invoke([...command, ...flags], status=status, error=message)
+            assert(expected.stderr == actual.stderr, host)
+        }
+        docs.check_reader(command, invoke)
+        var folder = new_folder(tmp)
+        packages.cross(folder, command, invoke, host, runner(host), COMPILER)
+        if host != "wasm32" {
+            folder = new_folder(tmp)
+            docs.local_manual(folder, command[-1], invoke, runner(host))
+        }
+        var proof = tmp + "/univalence"
+        invoke([...command, "build", ...opts, "examples/univalence.jhp", "-o", proof], env={"PATH": "", "JIHOOP_LIB": "lib"})
+        invoke([...runner(host), proof, "on"], output="On\ntrue\n")
+        for program in ["kernel", "levels"] {
+            var sample = tmp + "/" + program
+            invoke([...command, "build", ...opts, "tests/{program}.jhp", "-o", sample])
+            invoke([...runner(host), sample], status=42)
+        }
+        var dest = tmp + "/rebuilt-{host}"
+        for target in [host, ...[t for t in TARGETS if t != host]] {
+            var flags = if target == host { [] } else { ["--target", target] }
+            invoke([...command, "build", ...opts, "compiler/main.jhp", ...flags, "-o", dest])
+            assert(verify(target, dest) == images[target], [host, target])
+        }
+        for args, expected in vector_images {
+            invoke([...command, ...args, "-o", dest])
+            assert(verify("x86_64", dest) == expected, [host, args])
+        }
+        for path, msg in FAILURES.items() {
+            var args = ["check", ...opts, "--target", "x86_64", path]
+            var expected = invoke([COMPILER, ...args], status=1, error=msg)
+            var result = invoke([...command, ...args], status=1, error=msg)
+            assert(result.stderr == expected.stderr, [host, path])
+        }
+        var alias = tmp + "/alias-{host}.jhp"
+        write_text(alias, "fn main() {{}}")
+        invoke([...command, "build", alias, "-o", alias], status=1, error="replace an input")
+        assert(read_text(alias) == "fn main() {{}}")
+        println("{host} reproduced all three compiler images and matched diagnostics")
+    }
+}
+
+fn rejection(tmp) {
+    invoke([COMPILER, "check", "--target", "invalid", "a.jhp"], status=1, error="unknown target")
+    invoke([COMPILER, "run", "--target", "wasm32", "a.jhp"], status=1, error="native Linux target")
+    for expression, message in [["syscall(1)", "syscall is unavailable on wasm32"],
+        ["wasi_fd_write(1)", "wrong number of arguments"],
+        ["comptime wasm_memory_grow(1)", "host calls are unavailable in comptime"]] {
+        var source = tmp + "/invalid.jhp"
+        write_text(source, ("fn main() {{ " + expression) + " }}")
+        invoke([COMPILER, "check", "--target", "wasm32", source], status=1, error=message)
+    }
+}
+
+for target in TARGETS { runner(target) }
+rejection(work)
+for target in TARGETS { traps(work,target) }
+for options in [[],["-O3"]] {
+    println("Checking {options} code generation")
+    let programs = optimizer.generated(work,len(options)>0)
+    for target in TARGETS { execute(work,target,options,programs) }
+    matrix(work,options)
+}
