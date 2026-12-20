@@ -149,6 +149,12 @@ Integers are signed 64-bit values. Addition, subtraction and multiplication
 wrap. Division truncates toward zero. Division by zero and the smallest
 integer divided by `-1` report errors. There are no arbitrary-precision integers.
 
+Use `base ** exponent` or `pow(base, exponent)` with an integer exponent.
+Powers group from the right, so `2 ** 3 ** 2` gives `512` and `-2 ** 2` gives
+`-4`. A nonnegative power of an integer wraps like multiplication. A float
+base or negative exponent gives a float. `0 ** 0` gives `1`, and raising
+zero to a negative power reports division by zero.
+
 Use a decimal point or exponent for a finite binary64 `float`, such as
 `2.5`, `.5` or `6.02e23`. Arithmetic with a float converts an integer operand
 to float. Thus `5 / 2` gives `2`, and `5.0 / 2` gives `2.5`. The remainder

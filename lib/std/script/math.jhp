@@ -1,3 +1,81 @@
+// Multiply two positive significands, allowing a == b. Keep the top
+// seven base-2^30 words. Even after 63 squarings amplify the low bits
+// there are guard digits beyond binary64. Return the discarded scale.
+fn power_product(a: *Wide, b: *Wide, tmp: *i64) -> i64 {
+    var n = a.len + b.len
+    var i = 0
+    while i < n { tmp[i] = 0; i += 1 }
+    i = 0
+    while i < a.len {
+        var carry = 0
+        var j = 0
+        while j < b.len {
+            let digit = tmp[i+j] + a.words[i] * b.words[j] + carry
+            tmp[i+j] = digit & WIDE_MASK
+            carry = digit >> 30
+            j += 1
+        }
+        tmp[i+j] = carry
+        i += 1
+    }
+    if tmp[n-1] == 0 { n -= 1 }
+    let drop = if n > 7 { n - 7 } else { 0 }
+    a.len = n - drop
+    copy_bytes(a.words as *u8, (tmp + drop) as *u8, a.len * 8)
+    return drop * 30
+}
+
+fn power_value(m: *Machine, base: Value, exponent: Value) -> Value {
+    if !expect(m, exponent, S_INT) { return none() }
+    var n = exponent.n
+    if base.kind == S_INT && n >= 0 {
+        var result = 1
+        var factor = base.n
+        while n > 0 {
+            if (n & 1) != 0 { result *= factor }
+            n = n >> 1
+            factor *= factor
+        }
+        return number(result)
+    }
+    if base.kind != S_INT && base.kind != S_FLOAT { return fail(m, "expected a number") }
+    let bits = if base.kind == S_INT { as_float(base.n) } else { base.n }
+    if n == 0 { return scalar(S_FLOAT, 1023 << 52) }
+    if n == 1 { return scalar(S_FLOAT, bits) }
+    if n == 2 { return fp_value(m, fp_multiply(bits, bits)) }
+    let sign = if (n & 1) == 1 { bits & FP_SIGN } else { 0 }
+    if (bits & FP_ABS) == 0 {
+        if n < 0 { return fail(m, "division by zero") }
+        return scalar(S_FLOAT, sign)
+    }
+
+    // Keep the binary scale separate until the final reciprocal.
+    // For example, 2**-1074 is representable but 2.0**1074 overflows.
+    let p = parts(bits)
+    let words = m.floats.words
+    var factor = wide(words, p.mant)
+    var acc = wide(words + 32, 1)
+    var scale = 0
+    if n < 0 { n = -n }
+    // Read the magnitude as bits so the minimum signed exponent works.
+    var i = 63
+    while ((n >> i) & 1) == 0 { i -= 1 }
+    while i >= 0 {
+        scale = 2 * scale + power_product(&acc, &acc, words + 64)
+        if ((n >> i) & 1) != 0 {
+            scale += p.exp - 52 + power_product(&acc, &factor, words + 64)
+        }
+        // All remaining prefixes move farther away from one.
+        if scale > 1100 || scale < -1400 { break }
+        i -= 1
+    }
+    var one = wide(words + 128, 1)
+    let value = if exponent.n < 0 { rounded_ratio(&one, &acc, -scale, false) }
+        else { rounded_ratio(&acc, &one, scale, false) }
+    if value == FP_INVALID { return fail(m, "floating-point overflow") }
+    return scalar(S_FLOAT, sign | value)
+}
+
 // Take the square root of the normalized significand in pairs of bits.
 // The implicit radicand is up to 106 bits. The running remainder fits in
 // one word. If the exponent is odd, shift one bit into the significand.
