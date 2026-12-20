@@ -112,6 +112,9 @@ Each level requires an exact match unless it includes one rest binding.
 In `let first, ...middle, last = range(5)`, `middle` is a fresh list
 `[1, 2, 3]`. It can also be empty. Use `..._` to skip values without
 building that list. The same syntax works in loops and comprehensions.
+For generators and lines, `let first, ..._, last = source` reads to the end
+but keeps only the two requested items. Without a rest binding, an extra
+item raises an error as soon as it is read.
 
 With multiple names you can also write `var a, b = 0, 1` and
 `a, b = b, a + b`. Reassignment accepts existing `var` names, `_` and
@@ -443,9 +446,9 @@ println(json_stringify({"total": total}))  // {"total":42}
   or error. `lines()` reads standard input from its current position. Use
   `lines(path, keepends=true)` or `lines(null, keepends=true)` to preserve line
   endings. By default LF and CRLF are stripped.
-- A `lines` source works in loops, comprehensions and functions such as
-  `any`, `min` and `reduce`. Use `list(lines(path))` when you need all the
-  lines for indexing, `len`, `zip`, unpacking or spread arguments.
+- A `lines` source works in loops, comprehensions, unpacking, spreads and
+  functions such as `any`, `min` and `reduce`. Use `list(lines(path))` when
+  you need all the lines for indexing, `len` or `zip`.
 - `read_bytes(path)` and `write_bytes(path, data)` preserve all bytes.
   `read_stdin()` reads the remaining input as bytes, and `write_stdout(data)`
   writes bytes directly. `print(data)` prints the escaped literal.
