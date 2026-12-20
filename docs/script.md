@@ -88,6 +88,21 @@ for word in counts {
 `--`. In a standalone program it contains the arguments after the program
 name.
 
+Script names can use letters from many writing systems. Here a function
+calculates the total price of a basket. Change the quantities to try it.
+
+```jhps
+fn 금액(단가, 수량 = 1) { 단가 * 수량 }
+let 장바구니 = [[1200, 3], [800, 2]]
+let 합계 = sum([금액(가격, 개수) for 가격, 개수 in 장바구니])
+println("합계 {합계:,}원")
+```
+
+A name starts with `_` or a Unicode 18 `XID_Start` character and continues
+with `XID_Continue` characters, including digits. Default-ignorable code
+points are excluded. Names are case-sensitive and keep their exact Unicode
+spelling without normalization. Native `.jhp` identifiers still use ASCII.
+
 Unpack an iterable with `let name, price = row` or
 `for i, word in enumerate(args) { println(i, word) }`. Brackets allow
 nesting, as in `var [label, [x, y], _] = point`. Inside a pattern `_`
@@ -104,8 +119,7 @@ one rest binding. The right side runs left to right. Unpacking and all
 type checks finish before the first store, so `a, b = b, a` swaps the values.
 
 - End a statement with a newline, a semicolon or a closing brace. Use
-  `//` or nested `/* … */` comments. Identifiers use ASCII letters,
-  digits and underscores and cannot start with a digit.
+  `//` or nested `/* … */` comments.
 - `if` and `while` require booleans. An `if` expression evaluates just
   the selected branch. A missing branch gives `null`. Use `break` or
   `continue` in a `while` or `for` loop.

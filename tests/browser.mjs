@@ -1,5 +1,6 @@
 // Browser smoke test against a local preview or the published Pages site.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
@@ -88,9 +89,11 @@ try {
   await p.waitForFunction(() => document.querySelector('#status')?.textContent === 'exit 0')
   assert.equal(await find('#filename').innerText(), 'pipeline.jhps')
   assert.equal(await find('#output').textContent(), '20\n')
-  await find('#editor').fill('println("Hello, {6 * 7}!")')
+  await find('#editor').fill('fn 두배(값if) { 값if * 2 }\nlet let한글 = 두배(21)\nprintln("Hello, {let한글}!")')
   await find('#run').click()
   await p.waitForFunction(() => document.querySelector('#output').textContent.trim() === 'Hello, 42!')
+  assert.deepEqual(await find('#colors .kw').allTextContents(), ['fn', 'let'])
+  assert.deepEqual(await find('#colors .fn').allTextContents(), ['두배', '두배', 'println'])
   await find('#more-examples').selectOption('script/averages.jhps')
   await p.waitForFunction(() => document.querySelector('#output').textContent.includes('19.75'))
   assert.deepEqual(JSON.parse(await find('#output').textContent()), {서울: 19.75, 부산: 21.75, 제주: null})
@@ -134,7 +137,8 @@ try {
 
   await visit('docs/script/')
   const scriptBlocks = find('.folio-block[data-lang=jhps]')
-  assert.equal(await scriptBlocks.count(), 14)
+  const answers = JSON.parse(readFileSync(new URL('./script_examples.json', import.meta.url), 'utf8'))
+  assert.equal(await scriptBlocks.count(), answers.length)
   assert.equal(await activate(scriptBlocks.first()), '20')
   const words = scriptBlocks.nth(1)
   assert((await words.locator('.kw').allTextContents()).includes('for'))
@@ -143,6 +147,7 @@ try {
   assert.equal(await activate(words), '테스트')
   assert((await words.locator('.kw').allTextContents()).includes('catch'))
   await visit('docs/ko/script/')
+  assert.equal(await activate(scriptBlocks.nth(2)), answers[2].trim())
   assert.equal(await activate(scriptBlocks.nth(-2)), '42')
   assert.equal(await activate(scriptBlocks.last()), '20')
   console.log('Editable Script lessons, highlighting, sample arguments and module imports passed')
