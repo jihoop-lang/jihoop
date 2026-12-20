@@ -1,0 +1,124 @@
+// Strings use scalar indices. Keep a byte cursor between hits, so even
+// a reversed slice walks the UTF-8 input at most twice.
+fn slice_text(m: *Machine, s: *Object, start: i64, step: i64, count: i64) -> Value {
+    var n = count
+    if n == 0 { return string(m, "") }
+    var pos = byte_offset(s, start)
+    if step == 1 {
+        var end = pos
+        while n > 0 { end += width(s.data[end]); n -= 1 }
+        return text(m, s.data + pos, end - pos)
+    }
+    let b = buffer(m.heap)
+    while n > 0 {
+        append(b, s.data + pos, width(s.data[pos]))
+        n -= 1
+        if n == 0 { break }
+        var skip = step
+        while skip > 0 { pos += width(s.data[pos]); skip -= 1 }
+        while skip < 0 {
+            pos -= 1
+            while (s.data[pos] & 192) == 128 { pos -= 1 }
+            skip += 1
+        }
+    }
+    return finish_text(m, b)
+}
+
+fn slice_bound(m: *Machine, value: Value, len: i64, fallback: i64, backwards: bool) -> i64 {
+    if value.kind == S_NULL { return fallback }
+    if !expect(m, value, S_INT) { return 0 }
+    var i = value.n
+    if i < 0 { i += len }
+    let lo = if backwards { -1 } else { 0 }
+    if i < lo { return lo }
+    if i >= len { return len + lo }
+    return i
+}
+
+fn slice_value(m: *Machine, seq: Value, a: Value, b: Value, stride: Value) -> Value {
+    if seq.kind != S_LIST && seq.kind != S_STR && seq.kind != S_RANGE {
+        return fail(m, "slicing requires a list, string or range")
+    }
+    var step = 1
+    if stride.kind != S_NULL {
+        if !expect(m, stride, S_INT) { return none() }
+        step = stride.n
+    }
+    if step == 0 { return fail(m, "slice step cannot be zero") }
+    let len = size(m, seq)
+    let back = step < 0
+    let start = slice_bound(m, a, len, if back { len - 1 } else { 0 }, back)
+    let stop = slice_bound(m, b, len, if back { -1 } else { len }, back)
+    if m.failed { return none() }
+    var n = 0
+    if back && start > stop { n = 1 + (stop - start + 1) / step }
+    if !back && start < stop { n = 1 + (stop - start - 1) / step }
+    if seq.kind == S_STR { return slice_text(m, seq.obj, start, step, n) }
+    if seq.kind == S_RANGE {
+        var r = container(m, S_RANGE)
+        r.n = n
+        r.obj.base = seq.obj.base + start * seq.obj.step
+        r.obj.step = seq.obj.step * step
+        return r
+    }
+    let list = container(m, S_LIST)
+    grow(m, list.obj, n)
+    var i = 0
+    while i < n {
+        add_item(m, list.obj, seq.obj.items[start + i * step])
+        i += 1
+    }
+    return list
+}
+
+fn in_range(seq: Value, item: Value) -> bool {
+    if item.kind != S_INT || seq.n == 0 { return false }
+    let first = seq.obj.base
+    if seq.n == 1 { return item.n == first }
+    let step = seq.obj.step
+    let last = first + (seq.n - 1) * step
+    if step > 0 {
+        if item.n < first || item.n > last { return false }
+    } else if item.n > first || item.n < last { return false }
+    return (item.n - first) % step == 0
+}
+
+// Each list slot holds a Value, so this makes shallow copies. Check
+// capacity before multiplying and let an empty operand short-circuit.
+fn repeat_sequence(m: *Machine, seq: Value, times: Value) -> Value {
+    if !expect(m, times, S_INT) { return none() }
+    let str = seq.kind == S_STR
+    let width = seq.obj.len
+    if width == 0 || times.n <= 0 {
+        if str { return string(m, "") }
+        return container(m, S_LIST)
+    }
+    let limit = if str { 0x3fffffff } else { 0x2000000 }
+    if times.n > limit / width { return fail(m, "repeated sequence is too large") }
+    let total = width * times.n
+    var result = container(m, seq.kind)
+    var src = seq.obj.data
+    var dst: *u8 = null
+    var bytes = width
+    if str {
+        dst = alloc(m.heap, total + 1)
+        result.obj.data = dst
+        result.n = seq.n * times.n
+    } else {
+        grow(m, result.obj, total)
+        src = seq.obj.items as *u8
+        dst = result.obj.items as *u8
+        bytes *= size_of(Value)
+    }
+    result.obj.len = total
+    copy_bytes(dst, src, bytes)
+    var copies = 1
+    while copies < times.n {
+        var take = times.n - copies
+        if take > copies { take = copies }
+        copy_bytes(dst + copies * bytes, dst, take * bytes)
+        copies += take
+    }
+    return result
+}

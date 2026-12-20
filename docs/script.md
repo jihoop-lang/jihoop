@@ -52,6 +52,12 @@ for word in counts {
 `--`. In a standalone program it contains the arguments after the program
 name.
 
+Unpack an iterable with `let name, price = row` or
+`for i, word in enumerate(args) { println(i, word) }`. Brackets allow
+nesting, as in `var [label, [x, y], _] = point`. Each level must have
+exactly as many values as the pattern requests. Inside a pattern
+`_` discards a value. A dictionary yields its keys.
+
 - End a statement with a newline, a semicolon or a closing brace. Use
   `//` or nested `/* … */` comments. Identifiers use ASCII letters,
   digits and underscores and cannot start with a digit.
@@ -117,6 +123,17 @@ UTF-8 strings count and index Unicode scalar values. Indices begin at
 zero. A negative index counts back from the end. Missing keys and
 out-of-range indices are errors. Dictionary keys can be strings, integers,
 booleans or `null`. `user.name` reads `user["name"]`.
+
+Use `item in xs` to test list or range membership, a dictionary key
+or a substring. Repeat strings and lists with `"ab" * 3` or `[0] * 5`.
+Lists share their nested elements when repeated or sliced.
+
+`xs[start:stop:step]` slices a list, string or range. The stop is
+exclusive. Bounds are clipped to the sequence, and omitted bounds extend
+to either end in the direction of the step. The default step is 1 and
+zero is an error. `xs[:3]` takes up to three elements, `xs[1::2]` takes
+alternate elements starting at index 1, and `"지후"[::-1]` gives `"후지"`.
+Slicing a range produces another constant-space range.
 
 | Operation | Functions |
 | --- | --- |

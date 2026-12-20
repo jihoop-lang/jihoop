@@ -50,17 +50,79 @@ fn sc_function(p: *Script, site: *Token, name: *ScriptName, single: *Token, arro
     p.depth -= 1
 }
 
-fn sc_block(p: *Script, value: bool, item: *Token) {
+// Delay binding until after the initializer or iterable. This lets
+// `let a, b = [b, a]` read both values from the enclosing block.
+struct ScriptPattern {
+    site: *Token
+    kind: i64
+    count: i64
+    child: *ScriptPattern
+    next: *ScriptPattern
+}
+
+fn sc_pattern_part(p: *Script) -> *ScriptPattern {
+    let pat = alloc(p.mem, size_of(ScriptPattern)) as *ScriptPattern
+    pat.site = p.tok
+    if sc_eat(p, "[") {
+        sc_nest(p)
+        var link = &pat.child
+        while !sc_eat(p, "]") {
+            *link = sc_pattern_part(p)
+            link = &(*link).next
+            pat.count += 1
+            if !sc_eat(p, ",") { sc_expect(p, "]"); break }
+        }
+        if pat.count == 0 { error(pat.site, "empty binding pattern") }
+        p.depth -= 1
+    } else {
+        sc_name(p);
+        pat.kind = sc_annotation(p)
+    }
+    return pat
+}
+
+fn sc_pattern(p: *Script) -> *ScriptPattern {
+    let first = sc_pattern_part(p)
+    if !spelled(p.tok, ",") { return first }
+    let pat = alloc(p.mem, size_of(ScriptPattern)) as *ScriptPattern
+    pat.site = first.site
+    pat.child = first
+    pat.count = 1
+    var last = first
+    while sc_eat(p, ",") {
+        last.next = sc_pattern_part(p)
+        last = last.next
+        pat.count += 1
+    }
+    return pat
+}
+
+fn sc_bind_pattern(p: *Script, pat: *ScriptPattern, writable: bool, public: bool, nested: bool) {
+    let t = pat.site
+    if pat.child == null {
+        sc_check(p, t, pat.kind)
+        if nested && spelled(t, "_") { sc_emit(p, t, SC_DROP, 0); return }
+        let b = sc_bind(p, t, t.text, writable, pat.kind)
+        b.public = public
+        sc_emit(p, t, SC_STORE, b.slot)
+        return
+    }
+    sc_emit(p, t, SC_UNPACK, pat.count)
+    var child = pat.child
+    while child != null {
+        sc_bind_pattern(p, child, writable, public, true)
+        child = child.next
+    }
+}
+
+fn sc_block(p: *Script, value: bool, item: *ScriptPattern) {
     sc_nest(p)
     sc_expect(p, "{")
     let site = p.prev
     sc_scope(p)
     let start = sc_pc(p)
     sc_emit(p, site, SC_ENTER, 0)
-    if item != null {
-        let b = sc_bind(p, item, item.text, false, S_ANY)
-        sc_emit(p, item, SC_STORE, b.slot)
-    }
+    if item != null { sc_bind_pattern(p, item, false, false, false) }
     sc_statements(p, value)
     sc_expect(p, "}")
     var slots = p.scope.slots
@@ -94,9 +156,9 @@ fn sc_loop(p: *Script, site: *Token, iterator: bool) {
     loop.outer = p.loop
     loop.level = p.scope.level
     loop.iterator = iterator
-    var item: *Token = null
+    var item: *ScriptPattern = null
     if iterator {
-        item = sc_name(p)
+        item = sc_pattern(p)
         sc_expect(p, "in")
         sc_expr(p, 0);
         sc_emit(p, site, SC_INT, 0)
@@ -160,26 +222,22 @@ fn sc_ends(p: *Script) -> bool {
 }
 
 fn sc_statement(p: *Script) -> bool {
-    let site = p.tok
-    if sc_eat(p, "pub") {
+    let public = sc_eat(p, "pub")
+    if public {
         if p.scope.outer != null || p.repl || (!spelled(p.tok, "fn") && !spelled(p.tok, "let")) {
-            error(site, "pub requires a file-level fn or let")
+            error(p.prev, "pub requires a file-level fn or let")
         }
-        sc_statement(p);
-        p.scope.names.public = true
-        return false
     }
+    let site = p.tok
     if sc_eat(p, "let") || sc_eat(p, "var") {
-        let name = sc_name(p)
-        let kind = sc_annotation(p)
+        let pat = sc_pattern(p)
         sc_expect(p, "=")
         sc_expr(p, 0);
-        let b = sc_bind(p, name, name.text, spelled(site, "var"), kind)
-        sc_check(p, name, kind)
-        sc_emit(p, name, SC_STORE, b.slot)
+        sc_bind_pattern(p, pat, spelled(site, "var"), public, false)
     } else if sc_eat(p, "fn") {
         let name = sc_name(p)
         let b = sc_bind(p, name, name.text, false, S_FN)
+        b.public = public
         sc_expect(p, "(")
         sc_function(p, name, b, null, false)
         sc_emit(p, name, SC_STORE, b.slot)
