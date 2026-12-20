@@ -21,7 +21,8 @@ and [API paths](legacy-api.txt) now maintained in the Script and libmath reposit
 python3 -B tests/site.py
 python3 -B tests/install.py
 node tests/playground.mjs
-python3 -m http.server --bind 127.0.0.1 --directory out/jihoop-site/dist 4177
+# Install the current Folio CLI with jpm install folio to preview the site.
+FOLIO_PORT=4177 folio serve out/jihoop-site/dist
 ```
 
 Open [the preview](http://127.0.0.1:4177/). Rerun `./site/build` after edits.

@@ -1,5 +1,7 @@
 # jihoop 0.9.0
 
+[The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
+
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
 C-style values, records, raw pointers and direct calls. Sum types, pattern
 matching and compile-time specialization give it an ML-style way to
