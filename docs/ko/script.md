@@ -396,6 +396,30 @@ println(json_stringify({"total": total}))  // {"total":42}
 [Writer 테스트](../../tests/monad.jhps)는 Jihoop 소스를 생성하고 컴파일러를
 호출해 올바른 증명이 통과하는지, 틀린 증명에 예상한 진단이 나오는지 확인합니다.
 
+## 경로와 파일 검색
+
+`import "@std/path.jhps" as path`로 [POSIX 경로 모듈](../../lib/std/path.jhps)을
+가져옵니다. `path.join("data", "2026", "sales.csv")`는
+`"data/2026/sales.csv"`를 반환합니다. `/`로 시작하는 부분이 나오면 거기서
+다시 시작합니다. `path.normalize`는 심볼릭 링크를 읽지 않고 `.`, `..`과
+중복된 슬래시를 정리합니다.
+
+- `path.dirname`, `path.basename`, `path.stem`, `path.suffix`로 경로의 각
+  부분을 구합니다. `path.splitext("a/b.csv")`는 `["a/b", ".csv"]`를 반환합니다.
+  `path.is_absolute`는 맨 앞의 슬래시를 확인합니다. `path.absolute`와
+  `path.relative(target, start=".")`는 상대 경로를 입력하면 리눅스의 현재
+  작업 디렉터리를 기준으로 해석합니다.
+- 리눅스의 `path.files("src")`는 숨김 파일을 포함한 일반 파일의 경로를
+  반환합니다. 이름순으로 각 디렉터리의 내부까지 살핀 뒤 다음 항목으로
+  넘어갑니다. 한 단계만 보려면 `recursive=false`, 일반 파일로 이어지는 링크도
+  포함하려면 `file_links=true`를 사용합니다. 아래에서 만난 디렉터리 링크는
+  따라가지 않습니다.
+- `path.glob("**/*.jhps", root="lib")`는 `lib` 아래에서 일반 파일을 찾습니다.
+  검색 패턴은 시작 디렉터리에 대한 상대 경로이고 `*`, `?`, `[a-z]`, `[!abc]`를
+  지원합니다. `**`는 여러 단계의 디렉터리에 대응합니다. 숨김 항목은 해당 부분을
+  점으로 시작하거나 `hidden=true`를 지정해야 찾습니다. 두 검색 함수 모두
+  시작 디렉터리를 생략하면 현재 디렉터리에서 찾습니다.
+
 ## 기술 통계
 
 `fsum(numbers, divisor = 1)`은 리스트에 있는 정수와 실수를 정확히 합산한 뒤

@@ -1,0 +1,165 @@
+// POSIX path operations use "/" on every target. Only absolute,
+// relative and directory traversal need a working directory or files.
+import "re.jhps" as re
+
+fn assemble(parts) { join(parts, "/") }
+
+pub fn join(first: str, ...parts) -> str {
+    var path = first
+    for part in parts {
+        assert(type(part) == "str", "expected a string path component")
+        if path == "" || part.starts_with("/") { path = part }
+        else if path.ends_with("/") { path += part }
+        else { path += "/" + part }
+    }
+    path
+}
+
+pub fn is_absolute(path: str) -> bool { path.starts_with("/") }
+
+// Keep exactly two leading slashes distinct, as in POSIX normpath.
+pub fn normalize(path: str) -> str {
+    var prefix = ""
+    if is_absolute(path) {
+        prefix = if path.starts_with("//") && !path.starts_with("///") { "//" } else { "/" }
+    }
+    let parts = []
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if len(parts) > 0 && parts[-1] != ".." { parts.pop(); continue }
+            if prefix != "" { continue }
+        }
+        parts.push(part)
+    }
+    if len(parts) == 0 && prefix == "" { return "." }
+    prefix + assemble(parts)
+}
+
+fn name_start(path) {
+    var i = len(path)
+    while i > 0 && path[i-1] != "/" { i -= 1 }
+    i
+}
+
+pub fn basename(path: str) -> str { path[name_start(path):] }
+
+pub fn dirname(path: str) -> str {
+    let end = name_start(path)
+    var i = end
+    while i > 0 && path[i-1] == "/" { i -= 1 }
+    if i == 0 { path[:end] } else { path[:i] }
+}
+
+// The leading dots of a hidden filename do not introduce a suffix.
+pub fn splitext(path: str) -> list {
+    let start = name_start(path)
+    var i = len(path)
+    while i > start && path[i-1] != "." { i -= 1 }
+    if i > start {
+        for j in range(start, i-1) {
+            if path[j] != "." { return [path[:i-1], path[i-1:]] }
+        }
+    }
+    [path, ""]
+}
+
+pub fn stem(path: str) -> str { splitext(basename(path))[0] }
+pub fn suffix(path: str) -> str { splitext(path)[1] }
+pub fn absolute(path: str) -> str {
+    if is_absolute(path) { return normalize(path) }
+    let root = cwd()
+    assert(is_absolute(root), "resolving a relative path requires Linux")
+    normalize(join(root, path))
+}
+
+pub fn relative(path: str, start: str = ".") -> str {
+    fn parts(s) { [x for x in absolute(s).split("/") if x != "" && x != "."] }
+    let src = parts(start)
+    let dest = parts(path)
+    var i = 0
+    while i < len(src) && i < len(dest) && src[i] == dest[i] { i += 1 }
+    if i == len(src) && i == len(dest) { return "." }
+    assemble([".."] * (len(src) - i) + dest[i:])
+}
+
+// Match a single path component. A frequent suffix or prefix test can
+// use the string primitives directly, even for a very large directory.
+fn wildcard(pattern) {
+    if !("[" in pattern) && !("?" in pattern) {
+        let stars = count(pattern, "*")
+        if stars == 0 { return name => name == pattern }
+        if pattern == "*" { return name => true }
+        if stars == 1 && pattern[0] == "*" { return name => name.ends_with(pattern[1:]) }
+        if stars == 1 && pattern[-1] == "*" { return name => name.starts_with(pattern[:-1]) }
+    }
+    var expr = "\\A"
+    var i = 0
+    while i < len(pattern) {
+        let c = pattern[i]
+        i += 1
+        if c == "*" { expr += ".*" }
+        else if c == "?" { expr += "." }
+        else if c == "[" {
+            let inverted = i < len(pattern) && pattern[i] == "!"
+            let start = i + int(inverted)
+            let stop = find(pattern, "]", start + 1)
+            if stop < 0 { expr += "\\["; continue }
+            let items = pattern[start:stop].replace("\\", "\\\\").replace("^", "\\^")
+            expr += (if inverted { "[^" } else { "[" }) + items + "]"
+            i = stop + 1
+        } else { expr += re.escape(c) }
+    }
+    let test = re.compile(expr + "\\Z", re.S)
+    name => test(name) != null
+}
+
+// A state is the next component to match. A recursive wildcard may
+// consume this entry or advance to the next pattern without consuming it.
+// Sets merge overlapping branches, e.g. **/**/x, before opening a child.
+fn scan(root, parts, hidden, file_links) {
+    assert(is_dir(root), "expected a directory: {root}")
+    let tests = [if p == "**" { null } else { wildcard(p) } for p in parts]
+    let pending = [[root, {0}]]
+    let result = []
+    while len(pending) > 0 {
+        let dir, positions = pending.pop()
+        if positions == null { result.push(dir); continue }
+        let active = set(positions)
+        for start in positions {
+            var i = start
+            while i + 1 < len(parts) && parts[i] == "**" { i += 1; active.add(i) }
+        }
+        for name in sorted(listdir(dir), reverse=true) {
+            let next = set()
+            var accept = false
+            for i in active {
+                if !hidden && name[0] == "." && parts[i][0] != "." { continue }
+                if parts[i] == "**" { next.add(i) }
+                else if !tests[i](name) { continue }
+                else if i + 1 < len(parts) { next.add(i+1) }
+                if i + 1 == len(parts) { accept = true }
+            }
+            if !accept && len(next) == 0 { continue }
+            let path = if dir == "." { name } else { join(dir, name) }
+            let link = is_link(path)
+            if !link && len(next) > 0 && is_dir(path) { pending.push([path, next]) }
+            else if accept && (!link || file_links) && is_file(path) { pending.push([path, null]) }
+        }
+    }
+    result
+}
+
+// The caller selects the root. Walk its regular files in depth-first
+// name order, skipping all directory links encountered below the root.
+pub fn files(root: str = ".", recursive: bool = true, file_links: bool = false) -> list {
+    scan(root, [if recursive { "**" } else { "*" }], true, file_links)
+}
+
+pub fn glob(pattern: str, root: str = ".", hidden: bool = false) -> list {
+    assert(!is_absolute(pattern), "expected a relative glob pattern")
+    let parts = [p for p in pattern.split("/") if p != "" && p != "."]
+    assert(!(".." in parts), "use root to select the glob directory")
+    if len(parts) == 0 || pattern.ends_with("/") { return [] }
+    scan(root, parts, hidden, false)
+}

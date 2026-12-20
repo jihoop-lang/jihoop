@@ -399,6 +399,28 @@ Run `./dev test --script` for a complete example of test automation without
 Python. The [Writer test](../tests/monad.jhps) generates Jihoop source, invokes
 the compiler and checks both successful proofs and expected diagnostics.
 
+## Paths and file discovery
+
+Use `import "@std/path.jhps" as path` for [POSIX paths](../lib/std/path.jhps).
+`path.join("data", "2026", "sales.csv")` gives `"data/2026/sales.csv"`.
+A component beginning with `/` starts a new path. `path.normalize` handles
+`.`, `..` and repeated slashes without looking up symlinks.
+
+- `path.dirname`, `path.basename`, `path.stem` and `path.suffix` separate
+  components. `path.splitext("a/b.csv")` returns `["a/b", ".csv"]`.
+  `path.is_absolute` checks for a leading slash. `path.absolute` and
+  `path.relative(target, start=".")` use the Linux working directory to
+  resolve relative inputs.
+- On Linux `path.files("src")` returns paths to regular files, including
+  hidden files, in depth-first name order. Set `recursive=false` for one
+  level or `file_links=true` to include symlinks to regular files.
+  Links to directories below the root are skipped.
+- `path.glob("**/*.jhps", root="lib")` finds regular files under `lib`.
+  The pattern is relative to the root and supports `*`, `?`, `[a-z]`,
+  `[!abc]` and `**` as a whole component for recursion. Hidden entries
+  need a leading dot in that component or `hidden=true`. Both traversal
+  functions default to the current directory.
+
 ## Descriptive statistics
 
 `fsum(numbers, divisor = 1)` adds a list of integers and floats, then
