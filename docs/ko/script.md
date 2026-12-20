@@ -519,7 +519,6 @@ println("{total:,}원")  // 9,400원
 - `csv_parse(text, delimiter)`는 행을 리스트로 반환합니다. 빈 줄은 `[]`,
   `""`만 든 줄은 `[""]`가 됩니다.
 - `csv_each(text, visit, delimiter)`는 행마다 `visit(row)`를 호출합니다.
-  입력 문자열은 메모리에 두고 결과는 한 행씩 처리할 수 있습니다.
 - `csv_records(text, delimiter)`는 비어 있지 않은 첫 행을 딕셔너리 키로
   사용합니다. 빈 줄은 건너뛰며 열 이름이 비어 있거나 중복되거나 행의 필드
   개수가 다르면 오류가 납니다. `csv_each_record(text, visit, delimiter)`로
@@ -528,6 +527,11 @@ println("{total:,}원")  // 9,400원
 - `csv_stringify(rows, delimiter, ending)`는 필드를 이스케이프하고 각 행을
   기본적으로 `"\r\n"`으로 끝냅니다. `null`은 빈 필드로 씁니다. 구분자의
   기본값은 쉼표입니다. 탭으로 구분할 때는 `"\t"`를 쓰세요.
+
+읽기 함수 네 가지 모두 문자열이나 `lines`를 받습니다. 큰 파일에는
+`csv_each_record(lines(path, keepends=true), visit)`를 사용하세요. 파일
+전체를 메모리에 올리지 않고 한 레코드씩 읽으며 따옴표 안에 있는 CRLF도
+그대로 유지합니다. `lines(path)`로 읽으면 줄바꿈이 LF로 통일됩니다.
 
 [매출 집계 예제](../../examples/script/sales.jhps)는 파일 여러 개를 받습니다.
 `-`로 표준 입력을 읽을 수 있고 파일을 생략하면

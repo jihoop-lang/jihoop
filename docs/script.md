@@ -517,7 +517,6 @@ println("{total:,}원")  // 9,400원
 - `csv_parse(text, delimiter)` returns a list of rows. A blank line is
   `[]`. A row containing only `""` is `[""]`.
 - `csv_each(text, visit, delimiter)` calls `visit(row)` for each row.
-  The input text stays in memory, and rows can be processed one at a time.
 - `csv_records(text, delimiter)` uses the first nonempty row for dictionary
   keys. It skips blank lines and rejects missing or duplicate column names
   and rows with the wrong field count. Use `csv_each_record(text, visit, delimiter)`
@@ -526,6 +525,11 @@ println("{total:,}원")  // 9,400원
 - `csv_stringify(rows, delimiter, ending)` escapes fields and terminates
   each row with `"\r\n"` by default. It writes `null` as an empty field.
   The delimiter defaults to a comma. Use `"\t"` for tab-separated values.
+
+All four readers accept a string or a `lines` source. For large files use
+`csv_each_record(lines(path, keepends=true), visit)` to read one record at
+a time without loading the whole file. This preserves line endings inside
+quoted fields, including CRLF. With `lines(path)` they become LF.
 
 The [sales report](../examples/script/sales.jhps) takes one or more files,
 or `-` for standard input. With no files it uses the
