@@ -1,0 +1,136 @@
+import "common.jhps" { options, temporary, checked, version, sha256, NATIVE, medians, model, save }
+import "@std/path.jhps" as path
+import "@std/re.jhps" as re
+
+let WORK = {
+    "lcg": [1, 70000000],
+    "mix": [2, 40000000],
+    "gcd": [3, 1000000],
+    "fib": [4, 38],
+    "dot": [5, 60000],
+    "bytes": [6, 65536],
+    "stream": [7, 70000000],
+}
+let THROUGHPUT = {
+    "dotwin": [1, 60000],
+    // Same ID as dotwin. Visit every window exactly once, so no
+    // complete cycle can be reused.
+    "dotonce": [1, 8192],
+    "bytewin": [2, 32768],
+    "above": [3, 32768],
+    "axpy": [4, 50000],
+    "axpyshift": [9, 50000],
+    "fnv": [5, 40000000],
+    "fnvshift": [8, 40000000],
+    "divmod": [6, 15000000],
+    "search": [7, 1000000],
+}
+let SUITES = {"kernels": WORK, "throughput": THROUGHPUT}
+
+fn compiler(value) {
+    if is_file(value) { return path.absolute(value) }
+    path.absolute(checked(["sh","-c",'command -v "$1"',"which",value]).trim())
+}
+fn workload(file) {
+    // Only the old library header is allowed to differ.
+    let old = 'include "../lib/io.jhp"\ninclude "../lib/arena.jhp"\n'
+    let current = 'import "../lib/std/arena.jhp" { alloc, arena, release }\nimport "../lib/std/io.jhp" { print_int, println }\n'
+    let text = read_text(file)
+    let i = text.find(old)
+    if i < 0 { return text }
+    text[:i] + current + text[i+len(old):]
+}
+let opts = options({"cc":env("CC","gcc"),"compiler":"out/jihoop","baseline":null,"baseline-root":null,
+    "pair":null,"suite":"kernels","cpu":null,"repeats":7,"seed":424242,"quick":false,"only":[],"json":null},
+    "run.jhps [--suite kernels|throughput] [--quick] [--only NAME ...] [--cpu N] [--seed N] [--repeats N] [--cc EXE] [--compiler EXE] [--baseline EXE|--baseline-root DIR] [--pair native|O3] [--json FILE]")
+opts.seed = int(opts.seed)
+assert(opts.seed >= 1 && opts.seed < 2147483648)
+assert(opts.suite in SUITES && opts.pair in [null,"native","O3"])
+let suite = SUITES[opts.suite]
+for name in opts.only { assert(name in suite,"unknown workload {name}") }
+let source = "bench/{opts.suite}.jhp"
+let c = "bench/{opts.suite}.c"
+var previous = source
+let root = opts["baseline-root"]
+if root != null {
+    assert(opts.baseline == null,"choose only one baseline")
+    opts.baseline = root + "/out/jihoop"
+    previous = root + "/" + source
+    assert(workload(previous) == workload(source),"benchmark sources differ")
+}
+opts.compiler = compiler(opts.compiler)
+let variants = {"C":[opts.cc,...NATIVE,c]}
+if opts.baseline != null {
+    opts.baseline = compiler(opts.baseline)
+    let flags = if opts.pair == "O3" { ["-O3"] } else { NATIVE }
+    variants.previous = [opts.baseline,"build",...flags,previous]
+} else {
+    assert(opts.pair == null,"--pair requires a baseline")
+    variants.default = [opts.compiler,"build",source]
+}
+if opts.pair != "native" { variants.O3 = [opts.compiler,"build","-O3",source] }
+if opts.pair != "O3" { variants.native = [opts.compiler,"build",...NATIVE,source] }
+let paired = opts.pair != null
+let names = if paired { ["previous",opts.pair] } else { variants.keys() }
+let a,b = if paired { names } else { ["C","native"] }
+
+fn measure(dir,index,n) {
+    let samples = {name:[] for name in names}
+    fn one(name,count,seed) {
+        let cmd = [dir+"/"+name,str(index),str(count),str(seed)]
+        let start = monotonic_ns()
+        let r = run(cmd,{"timeout_ms":120000})
+        let elapsed = monotonic_ns()-start
+        assert(r.status==0 && re.search("^-?[0-9]+$",r.stdout.trim()) != null,"{cmd}: {r.stderr}")
+        [r.stdout,elapsed]
+    }
+    var expected = ""
+    for count,seed in [[0,37],[3,opts.seed+1],[17,12345],[n,opts.seed]] {
+        expected = ""
+        for name in variants.keys() {
+            let output,_ = one(name,count,seed)
+            if expected == "" { expected = output }
+            assert(output == expected,"{name}: {output} != {expected}")
+        }
+    }
+    for trial in range(if paired { -1 } else { 0 },opts.repeats) {
+        let offset = (trial + len(names)) % len(names)
+        for name in names[offset:] + names[:offset] {
+            let output,elapsed = one(name,n,opts.seed)
+            assert(output == expected,"incorrect timed result from {name}")
+            if trial >= 0 { samples[name].push(elapsed) }
+        }
+    }
+    return {"id":index,"n":n,"checksum":int(expected.trim()),"samples_ns":samples,"median_ms":medians(samples)}
+}
+
+temporary(fn(dir) {
+    for name,cmd in variants.items() { checked([...cmd,"-o",dir+"/"+name]) }
+    let report = {"model":model(),"cpu":opts.cpu,"arch":"x86_64","suite":opts.suite,
+        "cc":version(opts.cc),"compiler":version(opts.compiler),"variants":variants,"seed":opts.seed,
+        "repeats":opts.repeats,"compiler_sha256":sha256(opts.compiler),
+        "source_sha256":{p:sha256(p) for p in [c,source]},
+        "binary_sha256":{name:sha256(dir+"/"+name) for name in variants.keys()},
+        "quick":opts.quick,"results":{}}
+    if opts.baseline != null {
+        report.baseline = version(opts.baseline)
+        report.baseline_sha256 = sha256(opts.baseline)
+        report.source_sha256[previous] = sha256(previous)
+    }
+    if paired { report.pair = opts.pair }
+    println("{report.model}, CPU {opts.cpu}, {report.cc}, {report.compiler}")
+    println("{opts.repeats} rotated trials, median milliseconds")
+    let headings = join(["{name:>10}" for name in names],"")
+    println("workload        n{headings}  {a}/{b}")
+    for name,spec in suite.items() {
+        if len(opts.only)>0 && !(name in opts.only) { continue }
+        var index,n = spec
+        if opts.quick { n = if name == "fib" { 24 } else { max([1,n/64]) } }
+        let result = measure(dir,index,n)
+        report.results[name] = result
+        let times = result.median_ms
+        let row = join(["{times[key]:10.3f}" for key in names],"")
+        println("{name:<8} {n:8}{row} {times[a]/times[b]:8.3f}x")
+    }
+    save(opts,report)
+})

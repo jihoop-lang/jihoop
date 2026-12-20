@@ -98,7 +98,7 @@ and checksums](../bench/results/0.7.0/throughput-cpu4.json).
 
 ## Procedure
 
-[The runner](../bench/run.py) builds the four binaries once, pins itself
+[The runner](../bench/run.jhps) builds the four binaries once, pins itself
 and its children to one logical CPU, and passes the case number, input
 size and seed at runtime. It checks inputs of size 0, 3 and 17, warms up
 each binary on the measured input, then checks the exact signed 64-bit
@@ -139,7 +139,7 @@ comparison above has a different run order and its own samples.
 
 ## Linux runtime
 
-[The runtime benchmark](../bench/runtime.py) uses the library functions
+[The runtime benchmark](../bench/runtime.jhps) uses the library functions
 `os_id`, `os_write`, `os_map` and `os_unmap`. The two runs used
 [24 pairs on CPU 4](../bench/results/0.7.0/runtime-cpu4.json) and
 [12 pairs on CPU 2](../bench/results/0.7.0/runtime-cpu2.json).
@@ -169,7 +169,7 @@ Times are medians per operation. Native uses `-O3 -march=native`.
 
 ## Compiler performance
 
-[The compiler benchmark](../bench/selfhost.py) builds each compiler
+[The compiler benchmark](../bench/selfhost.jhps) builds each compiler
 with `-O3 -march=native` and verifies a byte-identical self-build.
 Each pair processes the same source and library from the earlier revision.
 The first three rows compare releases on the [v0.6.0 tree](../bench/results/0.7.0/selfhost-v0.6.0-cpu4.json).
@@ -195,7 +195,10 @@ own sources' changes. The output column above uses fixed inputs.
 
 ## Reproduce
 
-Use a 0.7.0 checkout with Git history, Python 3 and GCC on x86-64 Linux.
+Use a current checkout with Git history, Jihoop Script, taskset and GCC on x86-64 Linux.
+The commands below measure the current tree. For the historical results, use the
+original runner at v0.7.0. The current [batch helper](../bench/batch.jhp) uses
+fork, exec and wait, so compare both revisions in the same run.
 Choose an allowed logical CPU. The older tree supplies its own library
 because its compiler predates `asm`. The runner verifies matching benchmark
 sources before timing. The [raw reports](../bench/results/0.7.0/) include
@@ -211,20 +214,20 @@ git archive v0.6.0 dev compiler lib bootstrap bench | tar -xf - -C "$tag"
 (cd "$prev" && ./dev bootstrap)
 (cd "$tag" && ./dev bootstrap)
 for suite in kernels throughput; do
-    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"
-    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 48 --seed 424242 --pair native --json "out/$suite-native.json"
-    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --pair O3 --json "out/$suite-O3.json"
 done
-python3 -B bench/runtime.py "$prev" --cpu 4 --repeats 24 --json out/runtime.json
-python3 -B bench/selfhost.py "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
-python3 -B bench/selfhost.py "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
+jihoop-script bench/runtime.jhps "$prev" --cpu 4 --repeats 24 --json out/runtime.json
+jihoop-script bench/selfhost.jhps "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
+jihoop-script bench/selfhost.jhps "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
 ```
 
 For CPU 2 use `--cpu 2`, halve all repeat counts and use seed 20261216
-for `bench/run.py`. Use distinct output names to keep both sets. To try
-just the current compiler, run `python3 -B bench/run.py --quick` or add
+for `bench/run.jhps`. Use distinct output names to keep both sets. To try
+just the current compiler, run `jihoop-script bench/run.jhps --quick` or add
 `--suite throughput`. Quick runs use smaller inputs and replace the
 earlier compiler with the default `-O0` build.

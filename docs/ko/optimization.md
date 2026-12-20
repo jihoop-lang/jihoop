@@ -188,29 +188,29 @@ Wasm 열은 압축하지 않은 모듈 전체의 바이트 수입니다. 이 측
 | `bench/throughput.jhp` | 9,936 | 4,412 | 14,018 | 6,500 |
 | `compiler/main.jhp` | 773,548 | 292,660 | 897,183 | 454,989 |
 
-현재 소스의 코드 크기는 [코드 크기 비교 도구](../../bench/code_size.py)로
+현재 소스의 코드 크기는 [코드 크기 비교 도구](../../bench/code_size.jhps)로
 측정할 수 있습니다. 현재 소스를 빌드할 수 있는 이전 컴파일러의 실행 파일을
 첫 인자로 전달하세요. 둘째 컴파일러의 기본값은 `out/jihoop`입니다.
 다른 컴파일러와 비교하려면 첫 인자 뒤에 `--current PATH`를 추가하세요.
 
 ```sh
 ./dev
-python3 -B bench/code_size.py path/to/previous/jihoop
+jihoop-script bench/code_size.jhps path/to/previous/jihoop
 ```
 
-위 표를 재현하려면 0.5.0 태그가 로컬에 있는 0.6.0 체크아웃에서 당시
-비교 도구를 실행하세요.
+현재 `bench/common.jhps`와 `bench/code_size.jhps`를 `$HOME/size-tools`에 함께 저장한 뒤
+0.5.0 태그가 로컬에 있는 0.6.0 체크아웃에서 다음을 실행하세요.
 
 ```sh
 ./dev
 git show "v0.5.0:bootstrap/jihoop-$(uname -m)-linux.gz" | gzip -dc > out/jihoop-0.5.0
 chmod +x out/jihoop-0.5.0
-python3 -B bench/code_size.py out/jihoop-0.5.0
+jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
 ```
 
 ## 검증
 
-`./dev test`는 인터프리터와 생성한 프로그램의 결과를 Python으로 별도 계산한 결과와
+`./dev test`는 인터프리터와 생성한 프로그램의 결과를 독립적으로 계산한 결과와
 비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `./dev test --cross`는 세
 타깃의 기본 빌드와 최적화 빌드를 검사하고 나눗셈 및 나머지의 트랩을 검증하며 각
 호스트에서 생성한 AVX-512 코드를 비교합니다.

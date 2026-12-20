@@ -1,0 +1,101 @@
+import "@std/path.jhps" as path
+import "@std/statistics.jhps" { median }
+
+pub let NATIVE = ["-O3","-march=native"]
+pub fn checked(command, environment=env()) {
+    let r = run(command,{"env":environment,"timeout_ms":120000})
+    assert(r.status == 0,"{command}: {r.status} {r.stderr}")
+    r.stdout
+}
+pub fn version(exe) { checked([exe,"--version"]).split("\n")[0] }
+pub fn sha256(file) { checked(["sha256sum",file]).split()[0] }
+pub fn model() {
+    for line in read_text("/proc/cpuinfo").split("\n") {
+        if line.starts_with("model name") { return line.split(":")[1].trim() }
+    }
+    "x86_64"
+}
+fn pin(cpu) {
+    assert(checked(["uname","-sm"]).trim() == "Linux x86_64","requires Linux x86-64")
+    let cpus = []
+    for line in read_text("/proc/self/status").split("\n") {
+        if line.starts_with("Cpus_allowed_list:") {
+            for group in line.split(":")[1].trim().split(",") {
+                let bounds = group.split("-")
+                for n in range(int(bounds[0]),int(bounds[-1])+1) { cpus.push(n) }
+            }
+        }
+    }
+    let chosen = if cpu == null { cpus[len(cpus)/3] } else { int(cpu) }
+    assert(chosen in cpus,"choose an allowed CPU from {cpus}")
+    // Pin this process once, outside all measurements. Children inherit the mask.
+    checked(["sh","-c",'exec taskset -pc "$1" "$PPID"',"pin",str(chosen)])
+    chosen
+}
+
+pub fn options(defaults,usage,previous=false,timed=true) {
+    var pos = 0
+    while pos < len(args) {
+        let key = args[pos]
+        pos += 1
+        if key in ["--help","-h"] { println(usage); exit(0) }
+        if previous && !key.starts_with("-") && !("previous" in defaults) {
+            defaults.previous = path.absolute(key)
+            continue
+        }
+        assert(key.starts_with("--") && key[2:] in defaults,usage)
+        if key == "--quick" { defaults.quick = true; continue }
+        if key == "--only" {
+            let start = pos
+            while pos < len(args) && !args[pos].starts_with("--") { pos += 1 }
+            assert(start < pos,usage)
+            defaults.only = args[start:pos]
+            continue
+        }
+        assert(pos < len(args),usage)
+        defaults[key[2:]] = args[pos]
+        pos += 1
+    }
+    assert(!previous || "previous" in defaults,usage)
+    if timed {
+        defaults.repeats = int(defaults.repeats)
+        assert(defaults.repeats > 0,"use positive repeats")
+        defaults.cpu = pin(defaults.cpu)
+    }
+    defaults
+}
+pub fn temporary(body) {
+    let dir = tempdir("out")
+    fn clean() {
+        for name in listdir(dir) { unlink(dir + "/" + name) }
+        rmdir(dir)
+    }
+    try { body(dir) } catch err { clean(); throw str(err) }
+    clean()
+}
+pub fn save(options,report) {
+    if options.json != null { write_text(options.json,json_stringify(report)+"\n") }
+}
+pub fn medians(samples,scale=1000000.0) {
+    {key:median(ns)/scale for key,ns in samples.items()}
+}
+pub fn code_bytes(compiler,source,target,dest) {
+    let settings = env()
+    settings.JIHOOP_LIB = path.absolute("lib")
+    checked([compiler,"build","-O3","--target",target,source,"-o",dest],settings)
+    let data = read_bytes(dest)
+    if target == "wasm32" {
+        assert(data.starts_with(b"\x00asm\x01\x00\x00\x00"))
+        return len(data)
+    }
+    fn field(i,n) { int_from_bytes(data[i:i+n],"little") }
+    let machine = {"x86_64":62,"aarch64":183}[target]
+    assert(data[:4] == b"\x7fELF" && field(18,2) == machine)
+    let sizes = []
+    for i in range(field(56,2)) {
+        let base = field(32,8) + i * field(54,2)
+        if field(base,4)==1 && (field(base+4,4) & 1)==1 { sizes.push(field(base+32,8)) }
+    }
+    assert(len(sizes)==1)
+    sizes[0]
+}

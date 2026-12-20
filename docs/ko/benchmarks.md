@@ -96,7 +96,7 @@
 
 ## 측정 절차
 
-[실행기](../../bench/run.py)는 바이너리 네 개를 한 번씩 빌드하고 자신과 자식
+[실행기](../../bench/run.jhps)는 바이너리 네 개를 한 번씩 빌드하고 자신과 자식
 프로세스를 논리 CPU 하나에 고정한 뒤 실행 시 사례 번호, 입력 크기와 시드를
 전달합니다. 크기가 0, 3, 17인 입력을 검사하고 측정할 입력으로 각 바이너리를 예열한
 뒤 매번 측정하면서 부호 있는 64비트 출력이 정확한지 확인합니다. C 프로그램에서는
@@ -135,7 +135,7 @@ AArch64와 Wasm의 실행 시간은 측정하지 않았습니다.
 
 ## 리눅스 런타임
 
-[런타임 측정](../../bench/runtime.py)에서는 라이브러리 함수 `os_id`, `os_write`,
+[런타임 측정](../../bench/runtime.jhps)에서는 라이브러리 함수 `os_id`, `os_write`,
 `os_map`과 `os_unmap`을 사용했습니다. [CPU 4에서 24회](../../bench/results/0.7.0/runtime-cpu4.json),
 [CPU 2에서 12회](../../bench/results/0.7.0/runtime-cpu2.json)씩 두 버전을
 번갈아 측정했습니다. 표는 연산당 시간의 중앙값이며 네이티브 설정은
@@ -165,7 +165,7 @@ AArch64와 Wasm의 실행 시간은 측정하지 않았습니다.
 
 ## 컴파일러 성능
 
-[컴파일러 측정](../../bench/selfhost.py)에서는 컴파일러를 각각 `-O3 -march=native`로
+[컴파일러 측정](../../bench/selfhost.jhps)에서는 컴파일러를 각각 `-O3 -march=native`로
 빌드하고 자기 자신을 바이트 단위로 재현하는지 확인합니다. 두 컴파일러가 동일한
 이전 소스와 라이브러리를 처리합니다. 처음 세 행은
 [v0.6.0 트리](../../bench/results/0.7.0/selfhost-v0.6.0-cpu4.json)에서 두 릴리스를,
@@ -190,7 +190,10 @@ v0.6.0에서 292,668바이트, `65e0576`에서 314,474바이트, 0.7.0에서 328
 
 ## 재현하기
 
-Git 이력이 있는 0.7.0 체크아웃과 Python 3, GCC가 있는 x86-64 리눅스에서 허용된
+Git 이력이 있는 최신 체크아웃과 Jihoop Script, taskset, GCC를 사용합니다.
+아래 명령은 현재 트리를 측정합니다. 과거 결과를 재현할 때는 v0.7.0의 실행기를 사용하세요.
+현재 [일괄 측정 도구](../../bench/batch.jhp)는 fork, exec, wait를 사용하므로
+두 버전을 한 번에 비교하세요. x86-64 리눅스에서 허용된
 논리 CPU를 선택하세요. 이전 컴파일러는 `asm`을 지원하지 않아 각 버전의
 라이브러리를 사용합니다. 실행기가 두 벤치마크 소스의 일치를 확인한 뒤 측정합니다.
 [원본 보고서](../../bench/results/0.7.0/)에서 개별 측정값을 볼 수 있고
@@ -206,20 +209,20 @@ git archive v0.6.0 dev compiler lib bootstrap bench | tar -xf - -C "$tag"
 (cd "$prev" && ./dev bootstrap)
 (cd "$tag" && ./dev bootstrap)
 for suite in kernels throughput; do
-    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"
-    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 48 --seed 424242 --pair native --json "out/$suite-native.json"
-    python3 -B bench/run.py --baseline-root "$prev" --suite "$suite" \
+    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --pair O3 --json "out/$suite-O3.json"
 done
-python3 -B bench/runtime.py "$prev" --cpu 4 --repeats 24 --json out/runtime.json
-python3 -B bench/selfhost.py "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
-python3 -B bench/selfhost.py "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
+jihoop-script bench/runtime.jhps "$prev" --cpu 4 --repeats 24 --json out/runtime.json
+jihoop-script bench/selfhost.jhps "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
+jihoop-script bench/selfhost.jhps "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
 ```
 
 두 번째 측정은 `--cpu 2`를 사용하고 모든 반복 수를 절반으로 줄입니다.
-`bench/run.py`의 시드는 20261216입니다. 두 결과를 모두 보관하려면 출력 파일
+`bench/run.jhps`의 시드는 20261216입니다. 두 결과를 모두 보관하려면 출력 파일
 이름을 구분하세요. 현재 컴파일러만 빠르게 시험하려면
-`python3 -B bench/run.py --quick`을 실행하거나 `--suite throughput`을 덧붙이세요.
+`jihoop-script bench/run.jhps --quick`을 실행하거나 `--suite throughput`을 덧붙이세요.
 빠른 측정은 입력 크기를 줄이고 이전 버전 자리에 기본 `-O0` 빌드를 넣습니다.

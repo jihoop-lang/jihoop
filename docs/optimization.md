@@ -201,30 +201,31 @@ uncompressed module bytes. These measurements describe size only.
 | `bench/throughput.jhp` | 9,936 | 4,412 | 14,018 | 6,500 |
 | `compiler/main.jhp` | 773,548 | 292,660 | 897,183 | 454,989 |
 
-Use the [code size comparison](../bench/code_size.py) to measure
+Use the [code size comparison](../bench/code_size.jhps) to measure
 the current sources against a previous compiler that can build them.
 Give its executable as the first argument. The second compiler defaults
 to `out/jihoop`. Pass `--current PATH` after the first argument to override it.
 
 ```sh
 ./dev
-python3 -B bench/code_size.py path/to/previous/jihoop
+jihoop-script bench/code_size.jhps path/to/previous/jihoop
 ```
 
-To reproduce the historical table above, run the original comparison from
+Save the current `bench/common.jhps` and `bench/code_size.jhps` together in
+`$HOME/size-tools`. To measure the historical sources, run the following in
 a 0.6.0 checkout with the 0.5.0 tag available locally.
 
 ```sh
 ./dev
 git show "v0.5.0:bootstrap/jihoop-$(uname -m)-linux.gz" | gzip -dc > out/jihoop-0.5.0
 chmod +x out/jihoop-0.5.0
-python3 -B bench/code_size.py out/jihoop-0.5.0
+jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
 ```
 
 ## Validation
 
 `./dev test` checks the interpreter and generated programs against
-independent Python results and rebuilds the compiler with optimization.
+independently computed reference values and rebuilds the compiler with optimization.
 `./dev test --cross` checks default and optimized builds for all three
 targets, verifies division and remainder traps and compares the AVX-512
 code generated on each host.

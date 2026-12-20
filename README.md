@@ -253,7 +253,7 @@ The [0.7.0 benchmarks](docs/benchmarks.md) compare 17 integer workloads
 with optimized GCC and measure the effect of libjihoop on
 [Linux calls and startup](docs/benchmarks.md#linux-runtime) and
 [compiler performance](docs/benchmarks.md#compiler-performance).
-Run `python3 -B bench/run.py` and `python3 -B bench/run.py --suite throughput`
+Run `jihoop-script bench/run.jhps` and `jihoop-script bench/run.jhps --suite throughput`
 to compare a local build. Both suites check every timed result.
 
 ## Build and verify
