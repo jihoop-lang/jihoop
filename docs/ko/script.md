@@ -98,6 +98,11 @@ println(next(2), next(3))  // 12 15
 `items |> map(f)`와 `items.map(f)`는 모두 `map(items, f)`를 호출합니다.
 다음 줄에서 `|>`로 이어 쓸 수 있고 입력은 한 번만 계산합니다.
 
+뒤쪽 매개변수에는 기본값을 지정할 수 있습니다.
+`fn copy(x, n: int = 2) { [x] * n }`에서 `copy(7)`은 `[7, 7]`을 반환합니다.
+인자를 생략하면 호출 시점에 기본값을 계산합니다. 앞선 매개변수를 참조할 수
+있고 `[]`는 매번 새 리스트를 만듭니다. `null`을 전달하면 그 값을 사용합니다.
+
 타입 표기는 선택 사항입니다. 타입을 적으면 초기화, 재대입, 함수 호출과 반환
 시점에 값을 검사합니다. `any`, `null`, `bool`, `int`(`i64`), `str`(`string`),
 `list`, `dict`, `range`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
@@ -141,10 +146,25 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 | --- | --- |
 | 조회와 변환 | `len(x)`, `type(x)`, `str(x)`, `int(x)`, `get(x, key, fallback)`, `contains(x, item)`. `fallback`의 기본값은 `null`입니다. |
 | 리스트 변경 | `push(list, item)`은 끝에 추가하고 `pop(list)`은 마지막 원소를 꺼내 반환합니다. |
-| 딕셔너리 조회 | `keys(d)`, `values(d)`는 삽입 순서를 따릅니다. |
-| 변환 | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs)`는 리스트를 반환합니다. |
-| 집계 | `sum(xs)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| 딕셔너리 조회 | `keys(d)`, `values(d)`, `items(d)`는 삽입 순서를 따릅니다. `items`는 `[키, 값]` 쌍을 담습니다. |
+| 생성 | `list(xs)`, `dict(pairs)`, `dict(d)`에서 인자를 생략하면 빈 자료 구조를 만듭니다. |
+| 변환 | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs, start = 0)`, `zip(xs, ys, …)`은 리스트를 반환합니다. `zip`은 가장 짧은 입력에 맞춥니다. |
+| 집계 | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| 정렬 | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`에서 키 함수를 생략하면 값 자체를 비교합니다. |
+| 검색 | `find(xs, item)`은 첫 위치 또는 −1, `count(xs, item)`은 리스트의 일치 횟수나 문자열에서 겹치지 않는 일치 횟수를 반환합니다. |
 | 문자열 처리 | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
+| 문자 | `ord(ch)`와 `chr(code)`로 문자와 유니코드 스칼라 값을 변환합니다. `lower(s)`와 `upper(s)`는 ASCII 영문자의 대소문자를 바꿉니다. |
+| 나눗셈 | `floor_div(-7, 3)`은 아래로 내림해 −3을 반환합니다. |
+
+`split(text)`는 연속된 유니코드 공백을 하나의 구분자로 처리합니다. 구분자를
+지정하면 빈 항목도 유지합니다. [단어 빈도 순위 예제](../../examples/script/top.jhps)는
+표준 입력을 읽고 `sorted(pairs, p => p[1], true)`로 빈도가 높은 단어부터
+나열합니다. 정렬은 새 리스트를 만들고 원소마다 키를 한 번만 계산합니다.
+키가 같은 원소의 순서는 유지하며 기본값은 오름차순입니다.
+
+```sh
+printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
+```
 
 ## 파일과 JSON, 프로세스
 

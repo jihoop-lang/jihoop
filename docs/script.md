@@ -96,6 +96,12 @@ println(next(2), next(3))  // 12 15
 `items |> map(f)` and `items.map(f)` call `map(items, f)`. A pipeline
 may start on the next line. The input is evaluated once.
 
+Trailing parameters can have defaults. In
+`fn copy(x, n: int = 2) { [x] * n }`, `copy(7)` returns `[7, 7]`.
+An omitted argument evaluates its default at call time and can use earlier
+parameters. A default `[]` creates a fresh list each time. Passing `null`
+explicitly supplies a value.
+
 Optional annotations check values at runtime on initialization,
 reassignment, function entry and return. Types are `any`, `null`,
 `bool`, `int` (also `i64`), `str` (also `string`), `list`, `dict`,
@@ -139,10 +145,25 @@ Slicing a range produces another constant-space range.
 | --- | --- |
 | Inspect or convert | `len(x)`, `type(x)`, `str(x)`, `int(x)`, `get(x, key, fallback)` with default `null`, `contains(x, item)` |
 | Edit a list | `push(list, item)` appends, `pop(list)` removes and returns the last item |
-| Inspect a dictionary | `keys(d)`, `values(d)` in insertion order |
-| Transform | `map(xs, f)`, `filter(xs, f)` and `enumerate(xs)` return lists |
-| Combine | `sum(xs)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| Inspect a dictionary | `keys(d)`, `values(d)` and `items(d)` in insertion order. Items are `[key, value]` pairs. |
+| Build | `list(xs)`, `dict(pairs)` or `dict(d)`. Omit the argument for an empty collection. |
+| Transform | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs, start = 0)` and `zip(xs, ys, …)` return lists. Zip stops at the shortest input. |
+| Combine | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| Order | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`. Omit the key to compare the values themselves. |
+| Search | `find(xs, item)` gives the first index or −1. `count(xs, item)` counts matches in lists or non-overlapping matches in strings. |
 | Work with text | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
+| Characters | `ord(ch)` and `chr(code)` convert between a character and a Unicode scalar. `lower(s)` and `upper(s)` change ASCII letters. |
+| Division | `floor_div(-7, 3)` rounds down to −3. |
+
+`split(text)` splits on runs of Unicode whitespace. Giving an explicit
+separator keeps empty fields. The [word ranking example](../examples/script/top.jhps)
+reads standard input and uses `sorted(pairs, p => p[1], true)` to rank
+the pairs by descending frequency. Sorting creates a new list, computes
+each key once and preserves the order of ties. The default is ascending.
+
+```sh
+printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
+```
 
 ## Files, JSON and processes
 

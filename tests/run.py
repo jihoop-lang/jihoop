@@ -375,6 +375,8 @@ broken
     path.write_text('println(env("JHPS_NAME"), input(), input())')
     invoke(COMPILER, "run", path, env={"PATH": "", "JHPS_NAME": "지후"},
            stdin=b"hello\r\n", output="지후 hello null\n")
+    invoke(COMPILER, "run", "examples/script/top.jhps", "--", "2",
+           stdin="Blue 봄 BLUE\n봄  봄 여름".encode(), output="봄 3\nblue 2\n")
     print("Jihoop Script diagnostics, modules, standalone builds, input and REPL recovery passed")
 
 
