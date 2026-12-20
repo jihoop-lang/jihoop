@@ -273,6 +273,10 @@ println(json_stringify({"total": total}))  // {"total":42}
   directory, `mkdir(path)` creates one directory and `listdir(path)` lists
   entry names, including hidden files. Omit the path for the current
   directory. Use `sorted(listdir(path))` for reproducible ordering.
+- On Linux, `tempdir(parent)` creates a private directory and returns its
+  path. The parent defaults to the working directory. Remove files and
+  symlinks with `unlink(path)`, then remove an empty directory with
+  `rmdir(path)`. Cleanup is explicit.
 - JSON supports strings, numbers, booleans, `null`, lists and objects
   with string keys. Integers must fit in `i64`. A fraction or exponent
   produces a `float`. Serialization preserves the value on reading it back.
@@ -289,7 +293,7 @@ println(json_stringify({"total": total}))  // {"total":42}
   text. Other operations do not require curl. For a JSON endpoint use
   `http_get(url) |> json_parse()`.
 - WASI uses the preopened directory (`cwd()` returns `"."`), returns the
-  fallback for `env` and has no subprocess, `mkdir` or `listdir` support.
+  fallback for `env` and lacks subprocess and directory management support.
   On Linux, scripts run with your permissions.
   Run trusted code.
 
