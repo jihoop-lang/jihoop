@@ -12,8 +12,8 @@ the library reference and the search indexes.
 In the repository root on Linux x86-64 or AArch64, use Git, GNU tar,
 gzip and a current Node.js. The first build fetches Folio and a
 historical library for the package tutorial. The site uses bundled fonts,
-scripts and KaTeX, so the build needs no npm install. [assets.py](assets.py) generates the installer and playground inputs
-with Python 3. [redirects.py](redirects.py) preserves bookmarks to chapters
+scripts and KaTeX, so the build needs no npm install. [assets.jhps](assets.jhps) generates the installer and playground inputs
+with [Jihoop Script](https://github.com/jihoop-lang/jihoop-script). [redirects.jhps](redirects.jhps) preserves bookmarks to chapters
 and [API paths](legacy-api.txt) now maintained in the Script and libmath repositories.
 
 ```sh

@@ -167,7 +167,7 @@ The [website](../site/README.md) uses [Folio](https://github.com/jihoop-lang/fol
 to build the online manual from the same Markdown as the terminal reader.
 The first build fetches the pinned generator and a historical dependency
 for the package lesson. The build uses Python 3, Git, Node.js, GNU tar and gzip.
-[The asset builder](../site/assets.py) generates the installer and playground files.
+[The asset builder](../site/assets.jhps) generates the installer and playground files.
 
 ```sh
 ./site/build
