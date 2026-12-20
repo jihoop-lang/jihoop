@@ -478,6 +478,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)`와 `write_text(path, text)`는 UTF-8을 사용합니다. 상대 경로는
   작업 디렉터리를 기준으로 합니다. 쓸 내용을 모두 기록한 뒤에 기존 일반 파일을
   교체합니다.
+- `write_text`는 문자열을, `write_bytes`는 바이트열을 내보내는 생성기도 받습니다.
+  각 조각 사이에 구분자를 추가하지 않습니다. 생성기에서 오류가 나거나 잘못된
+  타입의 값을 내보내면 원래 파일을 유지합니다. 빈 생성기는 빈 파일을 씁니다.
 - `for line in lines(path) { println(line) }`은 UTF-8 파일을 한 줄씩 읽습니다.
   반복할 때마다 파일을 새로 열고, 끝까지 읽거나 `break`, `return`, 오류로
   중단하면 닫습니다. `lines()`는 표준 입력의 현재 위치부터 읽습니다. 기본적으로
@@ -672,7 +675,8 @@ println("{total:,}원")  // 9,400원
   기본적으로 `"\r\n"`으로 끝냅니다. `null`은 빈 필드로 씁니다. 구분자의
   기본값은 쉼표입니다. 탭으로 구분할 때는 `"\t"`를 쓰세요.
   `csv_lines(rows, delimiter, ending)`는 줄바꿈까지 포함해 CSV 형식으로
-  변환한 레코드를 하나씩 전달합니다.
+  변환한 레코드를 하나씩 전달합니다. 큰 표도 `write_text("output.csv", csv_lines(rows))`로
+  한 문자열에 모으지 않고 저장할 수 있습니다.
 
 모든 읽기 함수는 문자열, `lines` 또는 한 줄씩 전달하는 생성기를 받습니다.
 큰 파일에는 `csv_dicts(lines(path, keepends=true))`를 사용하세요. 파일

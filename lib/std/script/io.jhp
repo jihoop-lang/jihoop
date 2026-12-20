@@ -197,24 +197,95 @@ fn inspect_path(m: *Machine, name: *u8, path: *Object) -> Value {
 
 // Stage the new contents beside the destination. Never follow a symlink
 // or truncate an existing file if the write fails.
-fn write_file(m: *Machine, path: *Object, value: *Object) -> Value {
-    if !c_string(m, path) { return none() }
+fn stage_file(m: *Machine, path: *Object, temp: **u8) -> i64 {
+    if !c_string(m, path) { return -1 }
     let stat = alloc(m.heap, 144) as *i64
     let status = os_stat(path.data, stat, 0x100)
     if status != -2 && (status != 0 || (stat[3] & 0xf000) != 0x8000) {
-        return fail(m, "write requires a regular file")
+        fail(m, "write requires a regular file");
+        return -1
     }
     let b = buffer(m.heap)
     literal(b, path.data)
     literal(b, ".tmp.")
     decimal(b, os_id())
     push(b, 0)
-    let fd = create_text(b.data)
-    if fd < 0 { return fail(m, join(m.heap, "cannot create ", path.data)) }
-    let ok = write_all(fd, value.data, value.len)
-    if os_close(fd) != 0 || !ok || os_rename(b.data, path.data) != 0 {
-        os_unlink(b.data)
+    *temp = b.data
+    let fd = create_text(*temp)
+    if fd < 0 { fail(m, join(m.heap, "cannot create ", path.data)); }
+    return fd
+}
+
+fn finish_file(m: *Machine, path: *Object, temp: *u8, fd: i64, ok: bool) -> Value {
+    if os_close(fd) != 0 || !ok || os_rename(temp, path.data) != 0 {
+        os_unlink(temp)
         return fail(m, join(m.heap, "cannot write ", path.data))
     }
     return none()
+}
+
+fn write_file(m: *Machine, path: *Object, value: *Object) -> Value {
+    var temp: *u8 = null
+    let fd = stage_file(m, path, &temp)
+    if fd < 0 { return none() }
+    return finish_file(m, path, temp, fd, write_all(fd, value.data, value.len))
+}
+
+// The producer owns one call frame until exhaustion. Keep its target,
+// generator and temporary path on the traced stack and reuse one output
+// buffer at each call depth. Tiny chunks do not need a syscall per item.
+struct StreamWriter {
+    fd: i64
+    data: *u8
+    used: i64
+}
+
+fn flush_stream(w: *StreamWriter) -> bool {
+    let n = w.used
+    w.used = 0
+    return n == 0 || write_all(w.fd, w.data, n)
+}
+
+fn write_part(w: *StreamWriter, chunk: *Object) -> bool {
+    if chunk.len > LINE_BUFFER - w.used && !flush_stream(w) { return false }
+    if chunk.len >= LINE_BUFFER { return write_all(w.fd, chunk.data, chunk.len) }
+    copy_bytes(w.data + w.used, chunk.data, chunk.len)
+    w.used += chunk.len
+    return true
+}
+
+fn abort_stream(m: *Machine, call: *Call) {
+    os_close(call.writer.fd)
+    os_unlink(m.stack[call.base - 1].obj.data)
+}
+
+fn finish_stream(m: *Machine, call: *Call) {
+    let w = call.writer
+    let target = m.stack + (call.base - 3)
+    *target = finish_file(m, target.obj, target[2].obj.data, w.fd, flush_stream(w))
+    m.top = call.base - 2
+}
+
+fn write_stream(m: *Machine, start: i64, path: Value, source: Value, kind: i64) {
+    if !expect(m, path, S_STR) { return }
+    if source.obj.base == 0 {
+        m.stack[start] = write_file(m, path.obj, object(m.heap))
+        m.top = start + 1
+        return
+    }
+    var temp: *u8 = null
+    let fd = stage_file(m, path.obj, &temp)
+    if fd < 0 { return }
+    m.stack[start] = path
+    m.stack[start + 1] = source
+    m.stack[start + 2] = string(m, temp)
+    let call = m.calls + m.depth
+    resume_generator(m, source.obj, -kind)
+    if m.failed { os_close(fd); os_unlink(temp); return }
+    if call.writer == null {
+        call.writer = alloc(m.store, size_of(StreamWriter)) as *StreamWriter
+        call.writer.data = alloc(m.store, LINE_BUFFER)
+    }
+    call.writer.fd = fd
+    call.writer.used = 0
 }

@@ -61,6 +61,13 @@ const readTwo = {name: 'stdin.jhps', source: 'println(input(), len(read_stdin())
 assert.equal((await compile({...readTwo, stdin: '가\r\n' + '🎈'.repeat(4096)})).output, '가 16384\n')
 assert.equal((await compile(readTwo)).output, 'null 0\n')
 assert.match((await compile({...readTwo, argv: ['a\0b']})).output, /NUL/)
+const streamed = await compile({name: 'output.jhps', source: `import "@std/csv.jhps" as csv
+write_text("out.csv", csv.csv_lines(([i, "지후"] for i in range(1000))))
+fn broken() { yield "partial"; throw "failed" }
+try { write_text("out.csv", broken()) } catch e { println(e.message) }
+let first, ..._, last = csv.csv_rows(lines("out.csv"))
+println(first, last)`})
+assert.deepEqual(streamed, {output: 'failed\n["0", "지후"] ["999", "지후"]\n', status: 0, error: 0})
 console.log('Playground arguments, UTF-8 input and isolated runs passed')
 
 // Feed the actual page contents to the same worker as a reader. An example

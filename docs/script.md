@@ -474,6 +474,11 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)` and `write_text(path, text)` use UTF-8 and paths
   relative to the working directory. A write replaces a regular file
   only after the new contents have been written successfully.
+- `write_text` also accepts a generator of strings. `write_bytes` accepts
+  a generator of byte strings. Each chunk is written as given, with no
+  added separators. If the generator raises an error or yields the wrong
+  type, the original file stays in place. An empty generator writes an
+  empty file.
 - `for line in lines(path) { println(line) }` reads one UTF-8 line at a time.
   Each loop opens its own file and closes it on completion, `break`, `return`
   or error. `lines()` reads standard input from its current position. Use
@@ -668,7 +673,8 @@ println("{total:,}원")  // 9,400원
   each row with `"\r\n"` by default. It writes `null` as an empty field.
   The delimiter defaults to a comma. Use `"\t"` for tab-separated values.
   `csv_lines(rows, delimiter, ending)` yields one encoded record at a time,
-  including the specified line ending.
+  including the specified line ending. Use `write_text("output.csv", csv_lines(rows))`
+  to write a large table without assembling a single string.
 
 The readers accept text, a `lines` source or a generator of physical lines.
 For large files, use `csv_dicts(lines(path, keepends=true))`. This preserves
