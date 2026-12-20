@@ -19,15 +19,29 @@ for (const link of document.querySelectorAll('.folio-locale, .folio-brand, .try'
   })
 }
 
-// A few chapters now cover the syntax here and the worked proofs in libmath.
-const chapter = document.body.dataset.page
-const moved = new Set(['families.md', 'hit.md', 'nested.md', 'inductive.md'])
-if (location.hash && (moved.has(chapter) || chapter === 'cubical.md')) {
+// Published bookmarks into chapters shared with the old combined manual.
+function followBookmark() {
   let id
-  try { id = decodeURIComponent(location.hash.slice(1)) } catch {}
-  if (id && !document.getElementById(id)) {
-    const destination = chapter === 'cubical.md' ? 'univalence' : chapter.slice(0, -3)
-    location.replace('https://jihoop-lang.github.io/libmath/docs/' + (ko ? 'ko/' : '') +
-      destination + '/' + location.search + location.hash)
+  try { id = decodeURIComponent(location.hash.slice(1)) } catch { return }
+  if (!id || document.getElementById(id)) return
+  const page = document.body.dataset.page
+  const book = project => 'https://jihoop-lang.github.io/' + project + '/docs/' + (ko ? 'ko/' : '')
+  function move(chapter, project = 'libmath') {
+    location.replace(book(project) + chapter + location.search + location.hash)
+  }
+  if (page === 'README.md') {
+    if (id === (ko ? '타입과-증명' : 'types-and-proofs')) {
+      location.replace(ko ? '#jihoop-커널' : '#jihoop-kernel')
+    } else if (id === (ko ? '수학' : 'mathematics')) move('')
+  } else if (page === 'api.md') {
+    if (id === 'stdscript') move('api/', 'jihoop-script')
+    if (id.startsWith('libmath') || id === (ko ? '증명-찾기' : 'finding-proofs')) move('api/')
+  } else if (page === 'bootstrap.md' && id === (ko ? '독립적인-수학-검증' : 'independent-mathematical-checks')) {
+    move('tests/')
+  } else if (page === 'cubical.md') {
+    move('univalence/')
+  } else if (['families.md', 'hit.md', 'nested.md', 'inductive.md'].includes(page)) {
+    move(page.slice(0, -3) + '/')
   }
 }
+followBookmark()
