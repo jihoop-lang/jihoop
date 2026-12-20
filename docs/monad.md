@@ -54,11 +54,6 @@ $$
 its naturality proof. The first equation gives the square for the unit.
 `unitSquare` proves that both paths from `x` to `T(y)` give the same arrow.
 
-```diagram square
-x --η(x)--> T(x) --T(f)--> T(y)
-x --f--> y --η(y)--> T(y)
-```
-
 Read each path in the order of the arguments to `compose`. In jihoop,
 `compose(C, x, y, z, f, g)` means `g ∘ f`.
 

@@ -204,10 +204,6 @@ With excluded middle every subset has a characteristic function.
 Both sequences start at $\aleph_0$.
 For alephs, `cardSucc` uses the Hartogs construction to reach the next well-orderable size.
 
-```diagram flow
-ℵ₀ --cardSucc--> ℵ₁ --cardSucc--> ℵ₂
-```
-
 [Hartogs' theorem](https://people.maths.ox.ac.uk/bays/teaching/b1set/B1.2.pdf#page=30)
 looks for the least ordinal that does not inject into a given set.
 [Order codes](../lib/libmath/cardinal/ordercode.jhp) describe well-orders

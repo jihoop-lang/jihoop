@@ -104,11 +104,6 @@ The torus has a point, two loops and a square.
 The square `tile` has `lon` on both horizontal edges and `lat` on both vertical edges.
 All four corners are the same point, `origin`.
 
-```diagram square tile
-origin --lon--> origin --lat--> origin
-origin --lat--> origin --lon--> origin
-```
-
 Project onto the first circle. The horizontal edges trace `loop`, while
 the vertical edges stay at `base`.
 

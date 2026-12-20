@@ -101,11 +101,6 @@ theorem roundTrip(p: Loops) -> Path(Loops, turns(winding(p)), p) {
 정사각형 `tile`의 가로 두 변은 `lon`이고 세로 두 변은 `lat`입니다.
 네 꼭짓점은 모두 같은 점 `origin`입니다.
 
-```diagram square tile
-origin --lon--> origin --lat--> origin
-origin --lat--> origin --lon--> origin
-```
-
 첫 번째 원으로 사영해 봅시다. 가로 두 변은 `loop`를 따라가고 세로 두 변은
 `base`에 머무릅니다.
 

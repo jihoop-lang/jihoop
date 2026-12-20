@@ -200,10 +200,6 @@ $\mathfrak c^2=\mathfrak c$와 $\mathfrak c^{\aleph_0}=\mathfrak c$를
 두 계열 모두 $\aleph_0$에서 출발합니다.
 알레프 계열에서 `cardSucc`는 하르톡스 구성을 이용해 다음 정렬 가능한 기수로 나아갑니다.
 
-```diagram flow
-ℵ₀ --cardSucc--> ℵ₁ --cardSucc--> ℵ₂
-```
-
 [하르톡스 정리](https://people.maths.ox.ac.uk/bays/teaching/b1set/B1.2.pdf#page=30)에서
 찾는 것은 주어진 집합으로 가는 단사가 없는 최소 순서수입니다.
 [정렬 코드](../../lib/libmath/cardinal/ordercode.jhp)는 소속 여부를 판정할 수 있는

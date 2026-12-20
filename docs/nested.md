@@ -15,13 +15,6 @@ The [example](../examples/rose.jhp) counts true labels modulo two.
 The root of `exampleTree` has two children, labeled `true` and `false`.
 Only the second has a child of its own, labeled `bit`.
 
-```diagram tree
-true
-  true
-  false
-    bit
-```
-
 Without arguments, `bit` is false and two labels are true. Passing `odd`
 makes `bit` true, bringing the count to three. Painting all four nodes
 true gives even parity either way.

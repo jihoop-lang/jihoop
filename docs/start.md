@@ -38,10 +38,6 @@ also be evaluated while checking a proof.
 
 Starting at `Red`, three calls to `tick` complete one cycle.
 
-```diagram flow
-Red --tick--> Green --tick--> Amber --tick--> Red
-```
-
 This trace covers one starting color. We want the following rule for
 every light $x$.
 

@@ -111,8 +111,7 @@ esac
     korean = binary.parents[1] / "docs/ko"
     assert cli("doc", "첫 프로그램과 증명", JIHOOP_DOCS=korean) == Path("docs/ko/start.md").read_bytes()
     assert cli("search", "요네다 보조정리", JIHOOP_DOCS=korean).startswith(b"jihoop doc yoneda ")
-    # The offline reader should preserve paths and find the explanation
-    # before the diagram name or proof declaration.
+    # Offline search should find the explanation before the example code.
     for name, query, explanation, translation in (
             ("cardinal", "cardSucc", "Hartogs construction", "하르톡스 구성"),
             ("monad", "unitSquare", "both paths", "두 합성이"),

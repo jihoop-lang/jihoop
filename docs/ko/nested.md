@@ -15,13 +15,6 @@ out/jihoop run examples/rose.jhp -- odd
 `exampleTree`의 루트에는 라벨이 각각 `true`와 `false`인 자식이 둘 있습니다.
 둘째 자식에만 라벨이 `bit`인 자식이 하나 있습니다.
 
-```diagram tree
-true
-  true
-  false
-    bit
-```
-
 인자 없이 실행하면 `bit`가 거짓이라 참인 라벨이 두 개입니다. `odd`를 넘기면
 `bit`가 참이 되어 세 개로 늘어납니다. 노드 네 개의 라벨을 모두 참으로 바꾸면
 어느 쪽이든 짝수가 됩니다.
