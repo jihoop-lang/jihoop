@@ -105,7 +105,8 @@ type checks finish before the first store, so `a, b = b, a` swaps the values.
   `continue` in a `while` or `for` loop.
 - `range(stop)` starts at zero. `range(start, stop, step)` excludes the
   stop value. The step defaults to one and can be negative. A range
-  uses constant space.
+  uses constant space. The endpoints, step and number of elements must each
+  fit in a signed 64-bit integer. The distance between the endpoints can be larger.
 - Operators follow the [Jihoop precedence rules](language.md#scalars-and-operators).
   `&&` and `||` short-circuit. `==` compares lists and dictionaries by contents.
 - Assign with `=` or update a variable or indexed element with `+=`, `-=`,
