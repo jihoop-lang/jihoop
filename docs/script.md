@@ -497,7 +497,9 @@ println("{total:,}원")  // 9,400원
   The input text stays in memory, and rows can be processed one at a time.
 - `csv_records(text, delimiter)` uses the first nonempty row for dictionary
   keys. It skips blank lines and rejects missing or duplicate column names
-  and rows with the wrong field count.
+  and rows with the wrong field count. Use `csv_each_record(text, visit, delimiter)`
+  to process these dictionaries one at a time without keeping a list of them.
+  A callback can run before an error in a later row.
 - `csv_stringify(rows, delimiter, ending)` escapes fields and terminates
   each row with `"\r\n"` by default. It writes `null` as an empty field.
   The delimiter defaults to a comma. Use `"\t"` for tab-separated values.
