@@ -70,6 +70,13 @@ output. The homepage and documentation share a browser worker with an
 in-memory filesystem, a ten-second timeout and a 64 KiB output limit.
 Ctrl+Enter or Cmd+Enter runs or checks the current example.
 
+The homepage accepts arguments and standard input for `.jhps` examples.
+Each example keeps its own draft in the page until reset or reload.
+[worker.jhps](worker.jhps) adapts the staged Folio worker to forward those
+values to the compiled program. It checks each replacement against the
+pinned runtime. When changing the Folio revision, rerun the worker test
+and the browser checks below.
+
 ## Optional browser test
 
 With the preview running, exercise editing, search, language switching,

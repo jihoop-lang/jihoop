@@ -19,10 +19,14 @@ const script = 'examples/script/pipeline.jhps'
 const averages = 'examples/script/averages.jhps'
 const sales = 'examples/script/sales.jhps'
 const logs = 'examples/script/logs.jhps'
+const count = 'examples/script/count.jhps'
+const top = 'examples/script/top.jhps'
+const jsonl = 'examples/script/jsonl.jhps'
 assert.equal(examples[script], readFileSync(script, 'utf8'))
 assert.equal(examples[averages], readFileSync(averages, 'utf8'))
 assert.equal(examples[sales], readFileSync(sales, 'utf8'))
 assert.equal(examples[logs], readFileSync(logs, 'utf8'))
+for (const path of [count, top, jsonl]) assert.equal(examples[path], readFileSync(path, 'utf8'))
 // The category modules also reach sets.jhp via ../foundations/.
 examples['mixed.jhp'] = 'import "@libmath/foundations/sets.jhp" *\n' + examples['examples/yoneda.jhp']
 for (const [name, source] of Object.entries(examples)) {
@@ -40,6 +44,23 @@ for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/cardinal.jhp') assert.match(result.output, /diagonal  0100\nmissing   1011\n$/)
 }
 console.log('Playground examples and mixed library paths passed')
+
+// Arguments belong to the program. They must never be compiler options.
+for (const [name, argv, stdin, expected] of [
+  [sales, ['--json', '-n1', '-'], 'product,quantity,price\r\n봄,4,5\r\n가을,2,3\r\n',
+    '{"products":{"봄":20},"total":26}\n'],
+  [count, ['-o', '지 후', '-o'], '', '-o 2\n지 후 1\n'],
+  [top, ['2'], '봄 봄 BLUE\nBlue 봄 여름', '봄 3\nblue 2\n'],
+  [jsonl, [], '{"quantity": 2}\n{"quantity": 40}', '{"total":42,"skipped":0}\n']
+]) {
+  const result = await compile({name, source: examples[name], argv, stdin})
+  assert.deepEqual(result, {output: expected, status: 0, error: 0}, name)
+}
+const readTwo = {name: 'stdin.jhps', source: 'println(input(), len(read_stdin()))'}
+assert.equal((await compile({...readTwo, stdin: '가\r\n' + '🎈'.repeat(4096)})).output, '가 16384\n')
+assert.equal((await compile(readTwo)).output, 'null 0\n')
+assert.match((await compile({...readTwo, argv: ['a\0b']})).output, /NUL/)
+console.log('Playground arguments, UTF-8 input and isolated runs passed')
 
 // Feed the actual page contents to the same worker as a reader. An example
 // should keep its mode, project and exact source in both translations.

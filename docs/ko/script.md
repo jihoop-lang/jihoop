@@ -438,7 +438,12 @@ let opts = cli.parse(spec, ["-jn3", "orders.csv"])
 println(opts.file, opts.top, opts.json)
 ```
 
-결과는 `orders.csv 3 true`입니다. 실제 명령줄 인자 `args`를 읽으려면
+결과는 `orders.csv 3 true`입니다.
+[단어 세기 예제](https://jihoop-lang.github.io/jihoop/?example=script/count.jhps#playground)에서
+**실행 인자와 표준 입력**을 열고 `"a b" c "a b"`를 넣어 보세요. 따옴표 안의
+공백도 한 인자에 포함됩니다. Ctrl+Enter나 Cmd+Enter로 실행합니다.
+
+실제 명령줄 인자 `args`를 읽으려면
 `cli.parse_args(spec, prog="report")`를 사용하세요. `-h`나 `--help`를 받으면
 도움말을 출력하고 상태 코드 0으로 종료합니다. 입력이 잘못되면 사용법과
 원인을 표준 오류로 출력하고 상태 코드 2로 종료합니다. 직접 처리하려면
@@ -537,6 +542,8 @@ println("{total:,}원")  // 9,400원
 `-`로 표준 입력을 읽을 수 있고 파일을 생략하면
 [브라우저에서 실행하는 예시 데이터](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground)를
 사용합니다. `--top`으로 표시할 상품 수를 제한해도 합계에는 모든 주문이 들어갑니다.
+플레이그라운드에서 실행 인자에 `--top 1 --json -`를 넣고 **표준 입력**에
+`product,quantity,price`로 시작하는 CSV를 붙여 넣어 보세요.
 
 ```sh
 out/jihoop examples/script/sales.jhps --top 1 --json

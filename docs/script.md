@@ -438,7 +438,12 @@ let opts = cli.parse(spec, ["-jn3", "orders.csv"])
 println(opts.file, opts.top, opts.json)
 ```
 
-This prints `orders.csv 3 true`. In a program use `cli.parse_args(spec, prog="report")`
+This prints `orders.csv 3 true`. In the
+[word counter](https://jihoop-lang.github.io/jihoop/?example=script/count.jhps#playground),
+open **Arguments and standard input** and try `"a b" c "a b"`. Quotes keep
+spaces within an argument. Ctrl+Enter or Cmd+Enter runs the current script.
+
+In a program use `cli.parse_args(spec, prog="report")`
 to read `args`. It prints help and exits with status 0 for `-h` or `--help`.
 For invalid input it prints usage and a diagnostic to standard error and exits
 with status 2. For control over errors, `cli.parse(spec, argv=args)` returns
@@ -535,6 +540,8 @@ The [sales report](../examples/script/sales.jhps) takes one or more files,
 or `-` for standard input. With no files it uses the
 [online sample](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground).
 `--top` limits the products shown. The total still covers all orders.
+In the playground, set the arguments to `--top 1 --json -` and paste a CSV
+with a `product,quantity,price` header into **Standard input**.
 
 ```sh
 out/jihoop examples/script/sales.jhps --top 1 --json
