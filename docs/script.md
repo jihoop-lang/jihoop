@@ -199,7 +199,7 @@ Slicing a range produces another constant-space range.
 | Transform | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs, start = 0)` and `zip(xs, ys, …)` return lists. Zip stops at the shortest input. |
 | Combine | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
 | Order | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`. Omit the key to compare the values themselves. |
-| Search | `find(xs, item)` gives the first index or −1. `count(xs, item)` counts matches in lists or non-overlapping matches in strings. |
+| Search | `find(xs, item, start = 0)` gives the first index at or after `start`, or −1. Negative starts count from the end. `count(xs, item)` counts matches in lists or non-overlapping matches in strings. |
 | Work with text | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
 | Characters | `ord(ch)` and `chr(code)` convert between a character and a Unicode scalar. `lower(s)` and `upper(s)` change ASCII letters. |
 | Division | `floor_div(-7, 3)` rounds down to −3. |
@@ -339,6 +339,34 @@ println(json_stringify({"total": total}))  // {"total":42}
 Run `./dev test --script` for a complete example of test automation without
 Python. The [Writer test](../tests/monad.jhps) generates Jihoop source, invokes
 the compiler and checks both successful proofs and expected diagnostics.
+
+## Read and write CSV
+
+The [CSV module](../lib/std/csv.jhps) handles quoted commas, doubled quotes,
+embedded line breaks, blank records and empty fields. It keeps field values
+as strings, including leading zeros. Convert numbers explicitly.
+
+```jhps
+import "@std/csv.jhps" { csv_records }
+let rows = csv_records('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
+let total = sum([int(r.quantity) * int(r.price) for r in rows])
+println("{total:,}원")  // 9,400원
+```
+
+- `csv_parse(text, delimiter)` returns a list of rows. A blank line is
+  `[]`. A row containing only `""` is `[""]`.
+- `csv_each(text, visit, delimiter)` calls `visit(row)` for each row.
+  The input text stays in memory, and rows can be processed one at a time.
+- `csv_records(text, delimiter)` uses the first nonempty row for dictionary
+  keys. It skips blank lines and rejects missing or duplicate column names
+  and rows with the wrong field count.
+- `csv_stringify(rows, delimiter, ending)` escapes fields and terminates
+  each row with `"\r\n"` by default. It writes `null` as an empty field.
+  The delimiter defaults to a comma. Use `"\t"` for tab-separated values.
+
+Run the [sales report](../examples/script/sales.jhps) with
+`out/jihoop examples/script/sales.jhps orders.csv` or
+[try its sample data online](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground).
 
 ## Import a module
 

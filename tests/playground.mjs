@@ -17,8 +17,10 @@ async function compile(data) {
 const examples = JSON.parse(read('examples.json'))
 const script = 'examples/script/pipeline.jhps'
 const averages = 'examples/script/averages.jhps'
+const sales = 'examples/script/sales.jhps'
 assert.equal(examples[script], readFileSync(script, 'utf8'))
 assert.equal(examples[averages], readFileSync(averages, 'utf8'))
+assert.equal(examples[sales], readFileSync(sales, 'utf8'))
 // The category modules also reach sets.jhp via ../foundations/.
 examples['mixed.jhp'] = 'import "@libmath/foundations/sets.jhp" *\n' + examples['examples/yoneda.jhp']
 for (const [name, source] of Object.entries(examples)) {
@@ -28,6 +30,7 @@ for (const [name, source] of Object.entries(examples)) {
   if (name === 'mixed.jhp') assert.match(result.output, /^identity    on   off\n/)
   if (name === script) assert.equal(result.output, '20\n')
   if (name === averages) assert.deepEqual(JSON.parse(result.output), {서울: 19.75, 부산: 21.75, 제주: null})
+  if (name === sales) assert.equal(result.output, '노트, A5  10,500원\n연필  2,400원\n합계  12,900원\n')
   if (name === 'examples/derived.jhp') assert.match(result.output, /2 +e +0 +0 +1\n$/)
   if (name === 'examples/shift.jhp') assert.match(result.output, /\(1,0\) +0 +1\n\(0,1\) +0 +0\n/)
   if (name === 'examples/scheme.jhp') assert.match(result.output, /\(1,1\)   \{L, R\}  \(1,1\)\n$/)

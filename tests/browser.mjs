@@ -94,7 +94,10 @@ try {
   await find('#more-examples').selectOption('script/averages.jhps')
   await p.waitForFunction(() => document.querySelector('#output').textContent.includes('19.75'))
   assert.deepEqual(JSON.parse(await find('#output').textContent()), {서울: 19.75, 부산: 21.75, 제주: null})
-  console.log('Jihoop Script pipeline, edited script and city averages passed')
+  await find('#more-examples').selectOption('script/sales.jhps')
+  await p.waitForFunction(() => document.querySelector('#output').textContent.includes('12,900원'))
+  assert.equal(await find('#output').textContent(), '노트, A5  10,500원\n연필  2,400원\n합계  12,900원\n')
+  console.log('Jihoop Script pipeline, edited script, city averages and CSV sales report passed')
 
   await visit('docs/start/#check-every-starting-color')
   await find('.theme').click()

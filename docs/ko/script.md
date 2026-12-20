@@ -201,7 +201,7 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 | 변환 | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs, start = 0)`, `zip(xs, ys, …)`은 리스트를 반환합니다. `zip`은 가장 짧은 입력에 맞춥니다. |
 | 집계 | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
 | 정렬 | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`에서 키 함수를 생략하면 값 자체를 비교합니다. |
-| 검색 | `find(xs, item)`은 첫 위치 또는 −1, `count(xs, item)`은 리스트의 일치 횟수나 문자열에서 겹치지 않는 일치 횟수를 반환합니다. |
+| 검색 | `find(xs, item, start = 0)`은 `start`부터 찾은 첫 위치 또는 −1을 반환합니다. 음수는 끝에서부터 셉니다. `count(xs, item)`은 리스트의 일치 횟수나 문자열에서 겹치지 않는 일치 횟수를 반환합니다. |
 | 문자열 처리 | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
 | 문자 | `ord(ch)`와 `chr(code)`로 문자와 유니코드 스칼라 값을 변환합니다. `lower(s)`와 `upper(s)`는 ASCII 영문자의 대소문자를 바꿉니다. |
 | 나눗셈 | `floor_div(-7, 3)`은 아래로 내림해 −3을 반환합니다. |
@@ -339,6 +339,34 @@ println(json_stringify({"total": total}))  // {"total":42}
 `./dev test --script`로 Python 없이 테스트 자동화를 실행해 볼 수 있습니다.
 [Writer 테스트](../../tests/monad.jhps)는 Jihoop 소스를 생성하고 컴파일러를
 호출해 올바른 증명이 통과하는지, 틀린 증명에 예상한 진단이 나오는지 확인합니다.
+
+## CSV 읽기와 쓰기
+
+[CSV 모듈](../../lib/std/csv.jhps)은 따옴표 안의 쉼표와 줄바꿈, 연속된 두
+따옴표, 빈 행과 빈 필드를 처리합니다. 값은 앞자리의 0까지 문자열로
+보존합니다. 숫자를 계산할 때는 타입을 직접 변환하세요.
+
+```jhps
+import "@std/csv.jhps" { csv_records }
+let rows = csv_records('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
+let total = sum([int(r.quantity) * int(r.price) for r in rows])
+println("{total:,}원")  // 9,400원
+```
+
+- `csv_parse(text, delimiter)`는 행을 리스트로 반환합니다. 빈 줄은 `[]`,
+  `""`만 든 줄은 `[""]`가 됩니다.
+- `csv_each(text, visit, delimiter)`는 행마다 `visit(row)`를 호출합니다.
+  입력 문자열은 메모리에 두고 결과는 한 행씩 처리할 수 있습니다.
+- `csv_records(text, delimiter)`는 비어 있지 않은 첫 행을 딕셔너리 키로
+  사용합니다. 빈 줄은 건너뛰며 열 이름이 비어 있거나 중복되거나 행의 필드
+  개수가 다르면 오류가 납니다.
+- `csv_stringify(rows, delimiter, ending)`는 필드를 이스케이프하고 각 행을
+  기본적으로 `"\r\n"`으로 끝냅니다. `null`은 빈 필드로 씁니다. 구분자의
+  기본값은 쉼표입니다. 탭으로 구분할 때는 `"\t"`를 쓰세요.
+
+[매출 집계 예제](../../examples/script/sales.jhps)를
+`out/jihoop examples/script/sales.jhps orders.csv`로 실행하거나
+[브라우저에서 예시 데이터로 실행](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground)해 보세요.
 
 ## 모듈 가져오기
 

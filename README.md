@@ -173,6 +173,10 @@ out/jihoop repl
 
 The first example prints `20`. The counter prints `red 2` and `blue 1`.
 Use `-c` for inline code or `-` to read a script from standard input.
+The [CSV sales report](examples/script/sales.jhps) groups orders by
+product and formats the totals. [Run the sample in your browser](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground)
+or pass your own file with `product,quantity,price` columns.
+
 The [native example](examples/script/native.jhps) passes public `.jhp`
 functions to `filter` and `map`. The [Writer test](tests/monad.jhps) uses
 files and subprocesses to check 324 equations. Both the

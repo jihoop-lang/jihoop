@@ -18,7 +18,7 @@ INSTALL = "curl -fsSL https://jihoop-lang.github.io/jihoop/install.sh | sh"
 def check_archives():
     html = (SITE / "index.html").read_text()
     script = (SITE / "install.sh").read_text()
-    library = sorted(Path("lib").rglob("*.jhp"))
+    library = sorted(p for p in Path("lib").rglob("*") if p.suffix in (".jhp", ".jhps"))
     assert json.loads((SITE / "lib.json").read_text()) == {str(p): p.read_text() for p in library}
     assert INSTALL in html.replace("<wbr>", "") and 'href="install.sh"' in html
     assert 'href="downloads/SHA256SUMS"' in html
@@ -123,10 +123,12 @@ esac
         assert explanation.encode() in cli("search", query).splitlines()[1]
         assert translation.encode() in cli("search", query, JIHOOP_DOCS=korean).splitlines()[1]
     # Resolve the newly installed library from outside the checkout.
-    for name in ("math.jhp", "native.jhps", "pipeline.jhps"):
+    for name in ("math.jhp", "native.jhps", "pipeline.jhps", "sales.jhps"):
         (home / name).write_bytes((Path("examples/script") / name).read_bytes())
     assert cli("run", "--offline", "pipeline.jhps") == b"20\n"
     assert cli("run", "--offline", "native.jhps") == b"20\n"
+    assert cli("sales.jhps") == "노트, A5  10,500원\n연필  2,400원\n합계  12,900원\n".encode()
+    assert cli("-c", 'import "@std/csv.jhps" { csv_parse }; println(csv_parse("a,42")[0][1])') == b"42\n"
     cli("build", "--offline", "pipeline.jhps", "-o", "pipeline")
     assert subprocess.check_output([home / "pipeline"], cwd=home, env={"PATH": ""}) == b"20\n"
     for source in Path("examples/native").glob("*.jhp"):
