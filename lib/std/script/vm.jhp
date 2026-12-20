@@ -81,6 +81,28 @@ fn unpack(m: *Machine, count: i64) {
     m.top = base + count
 }
 
+// The destination is a private list created by the compiler. Expand
+// immediately so a later argument cannot change the values we observed.
+fn extend_list(m: *Machine, call: bool) {
+    let dest = m.stack[m.top - 2].obj
+    let seq = m.stack[m.top - 1]
+    let count = size(m, seq)
+    if m.failed { return }
+    let limit = if call { STACK_LIMIT - m.top + 1 } else { 0x2000000 }
+    if count > limit - dest.len {
+        fail(m, if call { "too many arguments" } else { "expanded list is too large" });
+        return
+    }
+    grow(m, dest, dest.len + count)
+    var i = 0
+    var pos = 0
+    while i < count {
+        add_item(m, dest, advance_item(m, seq, &pos))
+        i += 1
+    }
+    m.top -= 1
+}
+
 // Arguments have been evaluated left to right. Fill the requested slots
 // and keep holes zeroed for SC_DEFAULT, including before the last argument.
 fn place_arguments(m: *Machine, params: *u8, arity: i64, args: *Value, spec: i64) -> *Value {
@@ -89,7 +111,7 @@ fn place_arguments(m: *Machine, params: *u8, arity: i64, args: *Value, spec: i64
     let slots = alloc(m.heap, named * 8) as *i64
     let problem = keyword_slots(m.heap, params, arity, m.pool + (spec >> 32), argc, named, slots)
     if problem != null { fail(m, problem); return null }
-    let placed = alloc(m.heap, (arity >> 16) * size_of(Value)) as *Value
+    let placed = alloc(m.heap, ((arity >> 16) & 65535) * size_of(Value)) as *Value
     copy_bytes(placed as *u8, args as *u8, (argc - named) * size_of(Value))
     var i = 0
     while i < named {
@@ -118,7 +140,10 @@ fn invoke(m: *Machine, spec: i64, comptime native: fn(*Machine, i64, *Value) -> 
     if !expect(m, fnval, S_FN) { return }
     var info = fnval.n
     if fnval.kind == S_FN { info = m.code[fnval.n * 2 + 1] }
-    let arity = (info >> 32) & 0xffffffff
+    var arity = (info >> 32) & 0xffffffff
+    let fixed = arity >> 16
+    let rest = fnval.kind == S_FN && (m.code[fnval.n * 2] & 255) == SC_REST_FRAME
+    if rest { arity = arity | REST_PARAM }
     if (fnval.kind == S_FN && !accepts(arity, argc)) || (fnval.kind == S_NATIVE && argc != arity) {
         fail(m, "wrong number of arguments");
         return
@@ -131,11 +156,23 @@ fn invoke(m: *Machine, spec: i64, comptime native: fn(*Machine, i64, *Value) -> 
     }
     if m.depth >= CALL_LIMIT { fail(m, "call depth limit exceeded"); return }
     var supplied = argc
+    var extra = none()
+    if rest {
+        extra = container(m, S_LIST)
+        let positional = argc - ((spec >> 16) & 65535)
+        if positional > fixed {
+            let count = positional - fixed
+            grow(m, extra.obj, count)
+            copy_bytes(extra.obj.items as *u8, (args + fixed) as *u8, count * size_of(Value))
+            extra.obj.len = count
+            supplied = fixed
+        }
+    }
     if spec != argc {
         let offset = m.code[(fnval.n - 1) * 2 + 1] >> 32
         args = place_arguments(m, m.pool + offset, arity, args, spec)
         if m.failed { return }
-        supplied = arity >> 16
+        supplied = fixed
     }
     let call = m.calls + m.depth
     call.pc = m.pc
@@ -146,6 +183,7 @@ fn invoke(m: *Machine, spec: i64, comptime native: fn(*Machine, i64, *Value) -> 
     m.pc = fnval.n + 1
     enter(m, fnval.obj, info & 0xffffffff, start)
     copy_bytes(m.scope.items as *u8, args as *u8, supplied * size_of(Value))
+    if rest { m.scope.items[fixed] = extra }
 }
 
 fn start_try(m: *Machine, handler: i64) {
@@ -244,6 +282,14 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
             m.top += 1
             m.pc = arg & 0xffffffff
         } else if op == SC_CALL { invoke(m, arg, native) }
+        else if op == SC_EXTEND { extend_list(m, arg != 0) }
+        else if op == SC_APPLY {
+            let values = stack[t - 1].obj
+            if values.len >= STACK_LIMIT - (t - 1) { fail(m, "too many arguments"); continue }
+            copy_bytes((stack + (t - 1)) as *u8, values.items as *u8, values.len * size_of(Value))
+            m.top = t - 1 + values.len
+            invoke(m, arg | values.len, native)
+        }
         else if op == SC_TRY { start_try(m, arg) }
         else if op == SC_END_TRY { m.active -= 1; m.pc = arg }
         else if op == SC_THROW {

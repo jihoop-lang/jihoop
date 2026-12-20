@@ -132,6 +132,14 @@ An omitted argument evaluates its default at call time and can use earlier
 parameters. A default `[]` creates a fresh list each time. Passing `null`
 explicitly supplies a value.
 
+A final `...rest` parameter collects extra positional arguments in a fresh
+list. For example, `fn total(...xs) { sum(xs) }` accepts any number of
+values. Use `...` in a call or list to expand an iterable. Thus
+`total(1, ...[2, 3])` returns `6` and `[0, ...range(1, 4)]` gives
+`[0, 1, 2, 3]`. Each spread reads its items before the next expression
+runs. Write spreads before named arguments. Calls with spreads check
+their final argument list at runtime.
+
 Write positional arguments first, then use `name=value` in any order.
 For example, `sorted([2, 1, 4], reverse=true)` keeps the default key and
 returns `[4, 2, 1]`. Arguments are evaluated left to right before defaults

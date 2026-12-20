@@ -77,8 +77,17 @@ fn sc_collection(p: *Script, site: *Token, braces: bool) {
         return
     }
     var count = 0
+    var spread = false
     while !sc_eat(p, close) {
+        let dots = p.tok
+        let expand = !braces && sc_eat(p, "...")
+        if expand && !spread {
+            sc_emit(p, site, SC_LIST, count)
+            spread = true
+        }
         sc_expr(p, 0);
+        if expand { sc_emit(p, dots, SC_EXTEND, 0) }
+        else if spread { sc_emit(p, site, SC_GATHER, 2) }
         count += 1
         if braces && count == 1 && !spelled(p.tok, ":") { op = SC_SET }
         if op == SC_DICT {
@@ -88,7 +97,7 @@ fn sc_collection(p: *Script, site: *Token, braces: bool) {
         }
         if !sc_eat(p, ",") { sc_expect(p, close); break }
     }
-    sc_emit(p, site, op, count)
+    if !spread { sc_emit(p, site, op, count) }
 }
 
 fn sc_argument_name(p: *Script) -> bool {
@@ -100,12 +109,15 @@ fn sc_argument_name(p: *Script) -> bool {
 
 fn sc_call(p: *Script, site: *Token, callee: *ScriptName, initial: i64) {
     var n = initial
+    var spread = false
     var names: *Buffer = null
     var named = 0
     if sc_eat(p, "(") {
         while !sc_eat(p, ")") {
             if n == 65535 { error(site, "too many arguments") }
-            if sc_argument_name(p) {
+            let dots = p.tok
+            let expand = sc_eat(p, "...")
+            if !expand && sc_argument_name(p) {
                 let key = sc_name(p)
                 sc_expect(p, "=")
                 if names == null { names = buffer(p.mem) }
@@ -117,26 +129,36 @@ fn sc_call(p: *Script, site: *Token, callee: *ScriptName, initial: i64) {
                 append(names, key.text, key.size + 1)
                 named += 1
             } else if named != 0 { error(p.tok, "positional argument after named argument") }
+            // Until the first spread, ordinary arguments stay on the
+            // value stack. Thereafter gather them into a private list.
+            if expand && !spread {
+                sc_emit(p, site, SC_LIST, n)
+                spread = true
+            }
             sc_expr(p, 0);
+            if expand { sc_emit(p, dots, SC_EXTEND, 1) }
+            else if spread { sc_emit(p, site, SC_GATHER, 2) }
             n += 1
             if !sc_eat(p, ",") { sc_expect(p, ")"); break }
         }
     }
-    if callee != null && callee.arity >= 0 && !accepts(callee.arity, n) {
+    if !spread && callee != null && callee.arity >= 0 && !accepts(callee.arity, n) {
         report(site, "wrong number of arguments to ", callee.name)
     }
     if callee != null && callee.native != null {
         if named != 0 { error(site, "native calls accept positional arguments only") }
         // Native signatures are only available after module loading.
-        let use = alloc(p.mem, size_of(ScriptCall)) as *ScriptCall
-        use.site = site
-        use.argc = n
-        use.next = callee.native.calls
-        callee.native.calls = use
+        if !spread {
+            let use = alloc(p.mem, size_of(ScriptCall)) as *ScriptCall
+            use.site = site
+            use.argc = n
+            use.next = callee.native.calls
+            callee.native.calls = use
+        }
     }
     var offset = 0
     if named != 0 {
-        if callee != null && callee.arity >= 0 {
+        if !spread && callee != null && callee.arity >= 0 {
             var params = p.pool.data + callee.params
             var arity = callee.arity
             if callee.slot < 0 {
@@ -149,7 +171,9 @@ fn sc_call(p: *Script, site: *Token, callee: *ScriptName, initial: i64) {
         offset = p.pool.len
         append(p.pool, names.data, names.len)
     }
-    sc_emit(p, site, SC_CALL, (offset << 32) | (named << 16) | n)
+    let metadata = (offset << 32) | (named << 16)
+    if spread { sc_emit(p, site, SC_APPLY, metadata) }
+    else { sc_emit(p, site, SC_CALL, metadata | n) }
 }
 
 fn sc_pipeline(p: *Script) {
@@ -165,6 +189,9 @@ fn sc_lambda_ahead(p: *Script) -> bool {
     var s = *p.source
     var t = p.tok
     while !spelled(t, ")") {
+        // The first token is from sc_next. Later lookahead tokens come
+        // from the ordinary lexer, which sees three separate dots.
+        if spelled(t, "...") || (spelled(t, ".") && at(&s) == 46 && s.data[s.pos + 1] == '.') { return true }
         if t.kind != TK_NAME { return false }
         skip_space(p.mem, &s)
         if at(&s) == 34 || at(&s) == 39 { return false }
