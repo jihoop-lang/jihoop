@@ -355,29 +355,9 @@ def tokens(tmp):
 def scripts(tmp):
     work = tmp / "script"
     work.mkdir()
-    invoke(COMPILER, "run", "tests/script_cli.jhps", "--", COMPILER, work.resolve(),
-           output="Script CLI checks passed\n")
-    session = b"""var x = 20
-fn add(n) {
-    x += n
-    x
-}
-add(1)
-let broken =
-1 / 0
-let broken = add(21)
-broken
-:quit
-"""
-    repl = invoke(COMPILER, "repl", stdin=session, output="21\n42\n", error="expected an expression")
-    assert b"division by zero" in repl.stderr
-    path = work / "input.jhps"
-    path.write_text('println(env("JHPS_NAME"), input(), input())')
-    invoke(COMPILER, "run", path, env={"PATH": "", "JHPS_NAME": "지후"},
-           stdin=b"hello\r\n", output="지후 hello null\n")
-    invoke(COMPILER, "run", "examples/script/top.jhps", "--", "2",
-           stdin="Blue 봄 BLUE\n봄  봄 여름".encode(), output="봄 3\nblue 2\n")
-    print("Jihoop Script diagnostics, modules, standalone builds, input and REPL recovery passed")
+    suite = invoke(COMPILER, "run", "tests/script_suite.jhps", "--", COMPILER, work.resolve(),
+                   Path.cwd(), output=None, timeout=120)
+    print(suite.stdout.decode(), end="")
 
 
 def source_paths(tmp):
@@ -679,10 +659,6 @@ if __name__ == "__main__":
         differential.run(root, COMPILER, invoke)
         derived.run(root, COMPILER, invoke)
         yoneda.run(root, COMPILER, invoke)
-        writer = invoke(COMPILER, "run", "tests/monad.jhps", "--", COMPILER,
-                        root / "monad.jhp", Path("examples/monad.jhp").resolve(),
-                        output="Writer, 27 button sequences, 324 equations and 3 rejections passed\n")
-        print(writer.stdout.decode(), end="")
         torusgroup.run(root, COMPILER, invoke)
         eightgroup.run(root, COMPILER, invoke)
         quotient.run(root, COMPILER, invoke)

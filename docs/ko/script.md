@@ -187,6 +187,10 @@ println(json_stringify({"total": total}))  // {"total":42}
 - 리눅스에서 `env(name, fallback)`은 환경 변수를 읽습니다. 기본값은 `null`입니다.
   `run(["program", "arg"])`은 프로그램에 인자 목록을 직접 전달합니다. 결과는
   `status`, `stdout`, `stderr`가 든 딕셔너리입니다. 두 출력은 모두 UTF-8이어야 합니다.
+  두 번째 인자로 옵션 딕셔너리를 전달할 수 있습니다. `input`은 표준 입력,
+  `cwd`는 하위 프로세스의 작업 디렉터리, `env`는 `PATH`를 포함한 전체 환경을
+  지정합니다. 생략한 옵션은 부모의 설정을 따릅니다.
+  `run(["cat"], {"input": "hello"}).stdout`은 `"hello"`를 반환합니다.
 - `http_get(url)`은 리눅스의 `PATH`에서 `curl`을 찾아 HTTP 또는 HTTPS로 텍스트를
   가져옵니다. 다른 기능에는 curl이 필요하지 않습니다. JSON 응답은
   `http_get(url) |> json_parse()`로 읽을 수 있습니다.
@@ -194,6 +198,7 @@ println(json_stringify({"total": total}))  // {"total":42}
   하위 프로세스는 지원하지 않습니다. 리눅스에서는 사용자의 권한으로
   스크립트를 실행하므로 신뢰하는 코드만 실행하세요.
 
+`./dev test --script`로 Python 없이 테스트 자동화를 실행해 볼 수 있습니다.
 [Writer 테스트](../../tests/monad.jhps)는 Jihoop 소스를 생성하고 컴파일러를
 호출해 올바른 증명이 통과하는지, 틀린 증명에 예상한 진단이 나오는지 확인합니다.
 

@@ -453,6 +453,7 @@ to compare a local build. Both suites check every timed result.
 | --- | --- |
 | `./dev` | Verify the bundled seed and build `out/jihoop` from source. |
 | `./dev test` | Build and test the compiler and generated programs. Requires Python 3. |
+| `./dev test --script` | Run the [Jihoop Script suite](tests/script_suite.jhps) with an empty PATH. No Python required. |
 | `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
 | `./dev test --agda` | Check the [independent translations](docs/bootstrap.md#independent-mathematical-checks) with Cubical Agda. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |

@@ -2,7 +2,7 @@
 
 네이티브 개발 환경은 x86-64 또는 AArch64 리눅스입니다. 아래 명령은 모두 저장소
 최상위에서 실행하세요. 드라이버는 POSIX 셸, 일반적인 리눅스 유틸리티, gzip과
-SHA-256을 사용합니다. 테스트에는 Python 3과 표준 라이브러리가 필요합니다.
+SHA-256을 사용합니다. 전체 테스트에는 Python 3과 표준 라이브러리가 필요합니다.
 
 ## 오프라인 빌드
 
@@ -103,6 +103,11 @@ python3 -B tests/release.py out/release-0.9.0
 ```
 
 ## 테스트
+
+`./dev test --script`는 컴파일러를 빌드한 다음 빈 `PATH`에서
+[Jihoop Script 테스트](../../tests/script_suite.jhps)를 실행합니다.
+Python 없이 언어와 명령행 도구, REPL, 생성한 증명을 검사할 수 있습니다.
+아래 전체 테스트 명령에도 같은 검사가 포함됩니다.
 
 ```sh
 ./dev test

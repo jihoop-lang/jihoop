@@ -187,6 +187,10 @@ println(json_stringify({"total": total}))  // {"total":42}
   fallback defaults to `null`. `run(["program", "arg"])` passes an
   argument list directly to the child process and returns a dictionary
   with `status`, `stdout` and `stderr`. Both streams must be UTF-8.
+  A second argument can be a dictionary. `input` supplies standard input,
+  `cwd` selects the child's working directory and `env` replaces its entire
+  environment, including `PATH`. Omitted options inherit the parent's settings.
+  For example, `run(["cat"], {"input": "hello"}).stdout` returns `"hello"`.
 - `http_get(url)` uses `curl` on the Linux `PATH` to fetch HTTP or HTTPS
   text. Other operations do not require curl. For a JSON endpoint use
   `http_get(url) |> json_parse()`.
@@ -194,7 +198,8 @@ println(json_stringify({"total": total}))  // {"total":42}
   has no subprocess support. On Linux, scripts run with your permissions.
   Run trusted code.
 
-The [Writer test](../tests/monad.jhps) generates Jihoop source, invokes
+Run `./dev test --script` for a complete example of test automation without
+Python. The [Writer test](../tests/monad.jhps) generates Jihoop source, invokes
 the compiler and checks both successful proofs and expected diagnostics.
 
 ## Import a module

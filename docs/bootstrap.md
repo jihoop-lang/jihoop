@@ -2,7 +2,7 @@
 
 Use x86-64 or AArch64 Linux for native development. Run all commands below
 from the repository root. The driver uses a POSIX shell, common Linux
-utilities, gzip and SHA-256. Tests use Python 3 with its standard library.
+utilities, gzip and SHA-256. The full test suite also uses Python 3 with its standard library.
 
 ## Offline build
 
@@ -103,6 +103,11 @@ python3 -B tests/release.py out/release-0.9.0
 ```
 
 ## Tests
+
+`./dev test --script` builds the compiler and runs the
+[Jihoop Script suite](../tests/script_suite.jhps) with an empty `PATH`.
+This includes the language, CLI, REPL and generated proofs. It works
+without Python. The full test command below includes the same suite.
 
 ```sh
 ./dev test
