@@ -84,9 +84,13 @@ name.
 
 Unpack an iterable with `let name, price = row` or
 `for i, word in enumerate(args) { println(i, word) }`. Brackets allow
-nesting, as in `var [label, [x, y], _] = point`. Each level must have
-exactly as many values as the pattern requests. Inside a pattern
-`_` discards a value. A dictionary yields its keys.
+nesting, as in `var [label, [x, y], _] = point`. Inside a pattern `_`
+discards a value. A dictionary yields its keys.
+
+Each level requires an exact match unless it includes one rest binding.
+In `let first, ...middle, last = range(5)`, `middle` is a fresh list
+`[1, 2, 3]`. It can also be empty. Use `..._` to skip values without
+building that list. The same syntax works in loops and comprehensions.
 
 - End a statement with a newline, a semicolon or a closing brace. Use
   `//` or nested `/* … */` comments. Identifiers use ASCII letters,
