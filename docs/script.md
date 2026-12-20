@@ -298,7 +298,9 @@ println(json_stringify({"total": total}))  // {"total":42}
   with string keys. Integers must fit in `i64`. A fraction or exponent
   produces a `float`. Serialization preserves the value on reading it back.
 - On Linux, `env(name, fallback)` reads an environment variable. The
-  fallback defaults to `null`. `run(["program", "arg"])` passes an
+  fallback defaults to `null`. `env()` returns a copy of all variables as
+  a dictionary. Edit it to pass a modified environment to a child.
+  `run(["program", "arg"])` passes an
   argument list directly to the child process and returns a dictionary
   with `status`, `stdout` and `stderr`. By default it decodes both streams
   as UTF-8. Pass `{"binary": true}` as the second argument to receive bytes.
@@ -310,7 +312,8 @@ println(json_stringify({"total": total}))  // {"total":42}
   text. Other operations do not require curl. For a JSON endpoint use
   `http_get(url) |> json_parse()`.
 - WASI uses the preopened directory (`cwd()` returns `"."`), returns the
-  fallback for `env` and lacks subprocess and directory management support.
+  fallback for `env(name, fallback)` and an empty dictionary for `env()`.
+  Subprocesses and directory management require Linux.
   On Linux, scripts run with your permissions.
   Run trusted code.
 
