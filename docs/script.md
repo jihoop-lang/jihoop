@@ -165,7 +165,7 @@ functions and variadic builtins such as `println` are positional only.
 Optional annotations check values at runtime on initialization,
 reassignment, function entry and return. Types are `any`, `null`,
 `bool`, `int` (also `i64`), `float`, `str` (also `string`), `bytes`, `list`, `dict`, `set`,
-`range` and `fn`. Use `type(value)` for a value's type name.
+`range`, `lines` and `fn`. Use `type(value)` for a value's type name.
 
 Integers are signed 64-bit values. Addition, subtraction and multiplication
 wrap. Division truncates toward zero. Division by zero and the smallest
@@ -246,7 +246,7 @@ Slicing a range produces another constant-space range.
 | Inspect a dictionary | `keys(d)`, `values(d)` and `items(d)` in insertion order. Items are `[key, value]` pairs. |
 | Build | `list(xs)`, `dict(pairs)` or `dict(d)`. Omit the argument for an empty collection. |
 | Transform | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs, start = 0)` and `zip(xs, ys, …)` return lists. Zip stops at the shortest input. |
-| Combine | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| Combine | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)`. Omit the test for a sequence of booleans. |
 | Order | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`. Omit the key to compare the values themselves. |
 | Search | `find(xs, item, start = 0)` gives the first index at or after `start`, or −1. Negative starts count from the end. `count(xs, item)` counts matches in lists or non-overlapping matches in strings. |
 | Work with text | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
@@ -365,6 +365,14 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)` and `write_text(path, text)` use UTF-8 and paths
   relative to the working directory. A write replaces a regular file
   only after the new contents have been written successfully.
+- `for line in lines(path) { println(line) }` reads one UTF-8 line at a time.
+  Each loop opens its own file and closes it on completion, `break`, `return`
+  or error. `lines()` reads standard input from its current position. Use
+  `lines(path, keepends=true)` or `lines(null, keepends=true)` to preserve line
+  endings. By default LF and CRLF are stripped.
+- A `lines` source works in loops, comprehensions and functions such as
+  `any`, `min` and `reduce`. Use `list(lines(path))` when you need all the
+  lines for indexing, `len`, `zip`, unpacking or spread arguments.
 - `read_bytes(path)` and `write_bytes(path, data)` preserve all bytes.
   `read_stdin()` reads the remaining input as bytes, and `write_stdout(data)`
   writes bytes directly. `print(data)` prints the escaped literal.

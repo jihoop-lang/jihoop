@@ -1,4 +1,6 @@
-fn read_line(m: *Machine) -> Value {
+// Never read past one line on stdin. A following input(), child process
+// or REPL submission must still see all unread bytes.
+fn read_line(m: *Machine, keep: bool) -> Value {
     let b = buffer(m.heap)
     while true {
         var ch = 0
@@ -6,10 +8,89 @@ fn read_line(m: *Machine) -> Value {
         if n == -4 { continue }
         if n < 0 { return fail(m, "cannot read standard input") }
         if n == 0 && b.len == 0 { return none() }
-        if n == 0 || ch == 10 { break }
+        if n == 0 { break }
+        if ch == 10 {
+            if keep { push(b, 10) }
+            break
+        }
         push(b, ch)
     }
-    if b.len > 0 && b.data[b.len - 1] == 13 { b.len -= 1 }
+    if !keep && b.len > 0 && b.data[b.len - 1] == 13 { b.len -= 1 }
+    return finish_text(m, b)
+}
+
+// A lines value holds only a path. Each active loop owns a separate file
+// and buffer, keyed by the height of the iterator on the value stack.
+// Reuse buffers between loops and keep no pointers into the moving heap.
+struct LineReader {
+    previous: *LineReader
+    top: i64
+    fd: i64
+    data: *u8
+    pos: i64
+    end: i64
+}
+
+const LINE_BUFFER = 8192
+
+fn close_readers(m: *Machine, top: i64) {
+    while m.readers != null && m.readers.top > top {
+        let r = m.readers
+        m.readers = r.previous
+        os_close(r.fd)
+        r.previous = m.spare
+        m.spare = r
+    }
+}
+
+fn file_line(m: *Machine, path: *Object, keep: bool) -> Value {
+    var r = m.readers
+    if r == null || r.top != m.top {
+        let fd = os_open(path.data)
+        if fd < 0 { return fail(m, join(m.heap, "cannot open ", path.data)) }
+        r = m.spare
+        if r == null {
+            r = alloc(m.store, size_of(LineReader)) as *LineReader
+            r.data = alloc(m.store, LINE_BUFFER)
+        } else { m.spare = r.previous }
+        r.previous = m.readers
+        m.readers = r
+        r.top = m.top
+        r.fd = fd
+        r.pos = 0
+        r.end = 0
+    }
+    var b: *Buffer = null
+    while true {
+        if r.pos == r.end {
+            let n = os_read(r.fd, r.data, LINE_BUFFER)
+            if n == -4 { continue }
+            if n < 0 { return fail(m, join(m.heap, "cannot read ", path.data)) }
+            if n == 0 {
+                if b == null { return none() }
+                break
+            }
+            r.pos = 0
+            r.end = n
+        }
+        let start = r.pos
+        while r.pos < r.end && r.data[r.pos] != 10 { r.pos += 1 }
+        let found = r.pos < r.end
+        var n = r.pos - start
+        if found {
+            r.pos += 1
+            if keep { n += 1 }
+            if b == null {
+                if !keep && n > 0 && r.data[start + n - 1] == 13 { n -= 1 }
+                return text(m, r.data + start, n)
+            }
+        }
+        // Join split UTF-8 sequences before validating the complete line.
+        if b == null { b = buffer(m.heap) }
+        append(b, r.data + start, n)
+        if found { break }
+    }
+    if !keep && b.len > 0 && b.data[b.len - 1] == 13 { b.len -= 1 }
     return finish_text(m, b)
 }
 

@@ -167,7 +167,7 @@ println(next(2), next(3))  // 12 15
 
 타입 표기는 선택 사항입니다. 타입을 적으면 초기화, 재대입, 함수 호출과 반환
 시점에 값을 검사합니다. `any`, `null`, `bool`, `int`(`i64`), `float`, `str`(`string`),
-`bytes`, `list`, `dict`, `set`, `range`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
+`bytes`, `list`, `dict`, `set`, `range`, `lines`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
 확인할 수 있습니다.
 
 정수는 부호 있는 64비트 값입니다. 덧셈·뺄셈·곱셈에서 범위를 넘으면 하위
@@ -249,7 +249,7 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 | 딕셔너리 조회 | `keys(d)`, `values(d)`, `items(d)`는 삽입 순서를 따릅니다. `items`는 `[키, 값]` 쌍을 담습니다. |
 | 생성 | `list(xs)`, `dict(pairs)`, `dict(d)`에서 인자를 생략하면 빈 자료 구조를 만듭니다. |
 | 변환 | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs, start = 0)`, `zip(xs, ys, …)`은 리스트를 반환합니다. `zip`은 가장 짧은 입력에 맞춥니다. |
-| 집계 | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)` |
+| 집계 | `sum(xs, start = 0)`, `reduce(xs, initial, f)`, `any(xs, test)`, `all(xs, test)`. 불리언을 순회할 때는 검사 함수를 생략할 수 있습니다. |
 | 정렬 | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`에서 키 함수를 생략하면 값 자체를 비교합니다. |
 | 검색 | `find(xs, item, start = 0)`은 `start`부터 찾은 첫 위치 또는 −1을 반환합니다. 음수는 끝에서부터 셉니다. `count(xs, item)`은 리스트의 일치 횟수나 문자열에서 겹치지 않는 일치 횟수를 반환합니다. |
 | 문자열 처리 | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
@@ -366,6 +366,14 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)`와 `write_text(path, text)`는 UTF-8을 사용합니다. 상대 경로는
   작업 디렉터리를 기준으로 합니다. 쓸 내용을 모두 기록한 뒤에 기존 일반 파일을
   교체합니다.
+- `for line in lines(path) { println(line) }`은 UTF-8 파일을 한 줄씩 읽습니다.
+  반복할 때마다 파일을 새로 열고, 끝까지 읽거나 `break`, `return`, 오류로
+  중단하면 닫습니다. `lines()`는 표준 입력의 현재 위치부터 읽습니다. 기본적으로
+  LF와 CRLF를 제거합니다. 줄바꿈을 보존하려면 `lines(path, keepends=true)`나
+  `lines(null, keepends=true)`를 쓰세요.
+- `lines`는 반복문, 컴프리헨션, `any`, `min`, `reduce` 등에 바로 쓸 수 있습니다.
+  인덱싱, `len`, `zip`, 여러 이름에 나눠 담기, 인자 펼치기에 쓰려면
+  `list(lines(path))`로 모든 줄을 리스트에 담으세요.
 - `read_bytes(path)`와 `write_bytes(path, data)`는 바이트를 그대로 읽고 씁니다.
   `read_stdin()`은 남은 표준 입력을 바이트열로 읽고 `write_stdout(data)`는
   바이트열을 그대로 출력합니다. `print(data)`는 이스케이프가 든 리터럴을 출력합니다.
