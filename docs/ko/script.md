@@ -542,6 +542,32 @@ println(mean(samples), median(samples), mode(samples), pstdev(samples))  // 5.0 
   `multimode`는 모든 최빈값을 처음 나타난 순서대로 반환합니다. `mode`는
   그중 첫 값을 반환하며 입력이 비어 있으면 오류가 납니다.
 
+## 날짜와 시각
+
+[datetime 모듈](../../lib/std/datetime.jhps)은 1970년 1월 1일 0시 UTC부터
+지난 초를 정수로 나타냅니다. 시차는 UTC보다 빠른 시간을 분 단위로 표시합니다.
+아래 회의는 한국에서 3월 1일에 시작하지만 UTC 기준으로는 2월 29일입니다.
+
+```jhps
+import "@std/datetime.jhps" as dt
+let start = dt.parse_iso("2024-03-01T00:20:00+09:00")
+println(dt.isoformat(start))
+println(dt.isoformat(start + 90 * 60, offset=540))
+```
+
+- `timestamp(year, month, day, hour=0, minute=0, second=0, offset=0)`은 시각을
+  초로 변환합니다. `from_timestamp(seconds, offset=0)`은 이 필드들과
+  `weekday`를 담은 딕셔너리를 반환합니다. 현지 연도는 1부터 9999까지입니다.
+- `parse_iso(text, offset=0)`은 `YYYY-MM-DD`를 읽습니다. 날짜 뒤에 `T` 또는
+  공백을 두고 `HH:MM`이나 `HH:MM:SS`를 붙일 수 있습니다. 시각 뒤에 `Z`나
+  `±HH:MM`을 붙이면 기본 시차보다 우선합니다. `isoformat(seconds, offset=0)`은
+  초와 시차를 포함하며 UTC는 `Z`로 씁니다. 시차의 절댓값은 24시간 미만이어야
+  합니다. 지역 이름으로 지정하는 시간대, 서머타임, 소수 초, 윤초는 지원하지 않습니다.
+- `weekday(year, month, day)`는 월요일(0)부터 일요일(6)까지입니다.
+  `is_leap_year(year)`와 `days_in_month(year, month)`는 그레고리력 규칙을
+  따릅니다. `now()`는 리눅스 시스템 시계를 읽습니다. 나머지 함수는 브라우저에서도
+  실행할 수 있습니다.
+
 ## CSV 읽기와 쓰기
 
 [CSV 모듈](../../lib/std/csv.jhps)은 따옴표 안의 쉼표와 줄바꿈, 연속된 두

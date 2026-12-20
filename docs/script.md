@@ -538,6 +538,32 @@ println(mean(samples), median(samples), mode(samples), pstdev(samples))  // 5.0 
   `multimode` returns every most frequent key in order of first appearance.
   `mode` returns the first one and raises an error on empty input.
 
+## Dates and times
+
+The [datetime module](../lib/std/datetime.jhps) represents instants as whole
+seconds since 1970-01-01 00:00 UTC. The offset is in minutes east of UTC.
+Here a meeting starts on March 1 in Korea and on February 29 in UTC.
+
+```jhps
+import "@std/datetime.jhps" as dt
+let start = dt.parse_iso("2024-03-01T00:20:00+09:00")
+println(dt.isoformat(start))
+println(dt.isoformat(start + 90 * 60, offset=540))
+```
+
+- `timestamp(year, month, day, hour=0, minute=0, second=0, offset=0)`
+  builds a timestamp. `from_timestamp(seconds, offset=0)` returns a dictionary
+  with those fields and `weekday`. The local year must be in 1 through 9999.
+- `parse_iso(text, offset=0)` reads `YYYY-MM-DD`, optionally followed by `T`
+  or a space and `HH:MM` or `HH:MM:SS`. A final `Z` or `±HH:MM` on a time
+  overrides the default offset. `isoformat(seconds, offset=0)` includes
+  seconds and a zone, using `Z` for UTC. The offset must be less than 24 hours
+  in either direction. There are no named time zones, daylight saving
+  adjustments, fractional seconds or leap seconds.
+- `weekday(year, month, day)` counts from Monday (0) to Sunday (6).
+  `is_leap_year(year)` and `days_in_month(year, month)` use Gregorian rules.
+  `now()` reads the Linux clock. All other operations also work in the browser.
+
 ## Read and write CSV
 
 The [CSV module](../lib/std/csv.jhps) handles quoted commas, doubled quotes,
