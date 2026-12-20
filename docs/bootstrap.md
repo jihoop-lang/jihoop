@@ -179,8 +179,8 @@ also exercise dependent indices and a square in a moving fiber. See
 [the Agda translation](families.md#independent-check) for a separate
 check of the main examples.
 
-[Algebra tests](../tests/algebra.py) compare 525 calculations of sums,
-negation, transport and loop parity with Python. [Torus tests](../tests/torusgroup.py)
+[Algebra tests](../tests/algebra.jhps) compare 525 calculations of sums,
+negation, transport and loop parity with Jihoop Script. [Torus tests](../tests/torusgroup.jhps)
 compare both coordinates of 169 walks with independent signed counts,
 using the torus proof directly and via the general product theorem.
 [Cardinal tests](../tests/cardinal.py) check pairing, interleaving and
@@ -205,7 +205,7 @@ in a square-zero extension with vertex coordinates, and 16 induced maps
 on π₁ with the two coordinate projections.
 The [scheme client](../tests/scheme.jhp) also checks a quotient map,
 localization at zero divisors and an open subscheme on all three hosts.
-[Yoneda tests](../tests/yoneda.py) enumerate all 256 endomaps of the
+[Yoneda tests](../tests/yoneda.jhps) enumerate all 256 endomaps of the
 four functions on booleans. They compare the four natural ones and
 their composites with the results of the Yoneda equivalence.
 [Monad tests in Jihoop Script](../tests/monad.jhps) compare both ways of grouping all 27
@@ -213,17 +213,17 @@ sequences of three button presses with direct execution. They also
 reject violations of naturality and each unit law. A [separate
 example](../tests/monad_bad.jhp) satisfies both unit laws but fails
 associativity.
-[Figure eight tests](../tests/eightgroup.py) compare 156 based loops
+[Figure eight tests](../tests/eightgroup.jhps) compare 156 based loops
 with reduced words and torus degrees. They also run the native stack
 on 1,371 words with and without optimization.
-[Quotient tests](../tests/quotient.py) check 588 equations for signed
+[Quotient tests](../tests/quotient.jhps) check 588 equations for signed
 division, residues, sums and witnesses of equality of classes.
-[Nested recursion tests](../tests/rose.py)
+[Nested recursion tests](../tests/rose.jhps)
 fold 120 generated trees in two ways and check 36 Ackermann values.
 The [group and field proofs](../tests/algebra.jhp)
 and [nested proofs](../tests/rose.jhp) run on all compiler hosts.
 
-[Inductive-inductive tests](../tests/inductive.py) check variable
+[Inductive-inductive tests](../tests/inductive.jhps) check variable
 lookup in every bit environment through five bindings and generate
 up to thirteen families indexed by earlier members of a single block.
 [The example proofs](../tests/inductive.jhp) also test moving indices,

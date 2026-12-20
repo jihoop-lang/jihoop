@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 
-import algebra
 import arithmetic
 import assembly
 import cardinal
@@ -17,22 +16,16 @@ import cubical
 import derived
 import differential
 import docs
-import eightgroup
 import families
 import geometry
 import hit
 import incremental
-import inductive
 import kernel
 import modules
 import native_os
 import optimizer
 import packages
-import quotient
-import rose
 import tactics
-import torusgroup
-import yoneda
 
 
 COMPILER = Path(sys.argv[1]).resolve()
@@ -653,16 +646,9 @@ if __name__ == "__main__":
         tactics.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
-        algebra.run(root, COMPILER, invoke)
         cardinal.run(root, COMPILER, invoke)
         geometry.run(root, COMPILER, invoke)
         differential.run(root, COMPILER, invoke)
         derived.run(root, COMPILER, invoke)
-        yoneda.run(root, COMPILER, invoke)
-        torusgroup.run(root, COMPILER, invoke)
-        eightgroup.run(root, COMPILER, invoke)
-        quotient.run(root, COMPILER, invoke)
-        rose.run(root, COMPILER, invoke)
-        inductive.run(root, COMPILER, invoke)
         self_host(root)
         optimizer.optimize(root, COMPILER, invoke, CASES)

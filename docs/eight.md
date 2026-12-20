@@ -285,7 +285,7 @@ Agreement at both generators proves the factorization, and
 two-letter cancellation table gives the same spelling as `normalize`.
 The [example](../examples/eight.jhp) calls this table from a native byte
 stack. Its parsing, memory accesses and machine code are tested
-separately. [The tests](../tests/eightgroup.py) compare the executable
+separately. [The tests](../tests/eightgroup.jhps) compare the executable
 with repeated deletion of inverse pairs and check generated path
 expressions, inverses, decisions and both torus coordinates.
 
