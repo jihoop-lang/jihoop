@@ -188,9 +188,18 @@ Wasm 열은 압축하지 않은 모듈 전체의 바이트 수입니다. 이 측
 | `bench/throughput.jhp` | 9,936 | 4,412 | 14,018 | 6,500 |
 | `compiler/main.jhp` | 773,548 | 292,660 | 897,183 | 454,989 |
 
-0.5.0 태그가 로컬에 있는 0.6.0 체크아웃에서
-[비교 스크립트](../../bench/code_size.py)를 실행하세요. 이전 리눅스 시드를 첫
-컴파일러로, `out/jihoop`을 둘째 컴파일러로 사용합니다.
+현재 소스의 코드 크기는 [Jihoop Script 비교 도구](../../bench/code_size.jhps)로
+측정할 수 있습니다. 현재 소스를 빌드할 수 있는 이전 컴파일러의 실행 파일을
+첫 인자로 전달하세요. 둘째 컴파일러의 기본값은 `out/jihoop`입니다.
+다른 컴파일러와 비교하려면 첫 인자 뒤에 `--current PATH`를 추가하세요.
+
+```sh
+./dev
+out/jihoop run bench/code_size.jhps -- path/to/previous/jihoop
+```
+
+위 표를 재현하려면 0.5.0 태그가 로컬에 있는 0.6.0 체크아웃에서 당시
+비교 도구를 실행하세요.
 
 ```sh
 ./dev

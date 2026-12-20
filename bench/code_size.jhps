@@ -1,0 +1,78 @@
+// Compare optimized ELF text segments and complete Wasm modules on identical input.
+import "../scripts/build_tools.jhps" { with_image }
+
+let sources = ["examples/result.jhp", "bench/kernels.jhp", "bench/throughput.jhp", "compiler/main.jhp"]
+let usage = "usage: jihoop run bench/code_size.jhps -- PREVIOUS [--current PATH]"
+
+fn options(xs) {
+    var previous = null
+    var current = "out/jihoop"
+    var positional = false
+    var i = 0
+    while i < len(xs) {
+        let arg = xs[i]
+        i += 1
+        if !positional && arg == "--" { positional = true; continue }
+        if !positional && arg.starts_with("-") {
+            if arg == "--help" || arg == "-h" {
+                println(usage)
+                println("Compare executable code sizes with an older jihoop compiler.")
+                exit(0)
+            }
+            if arg == "--current" && i < len(xs) { current = xs[i]; i += 1 }
+            else if arg.starts_with("--current=") { current = arg[10:] }
+            else { eprintln(usage); exit(2) }
+        } else if previous == null { previous = arg }
+        else { eprintln(usage); exit(2) }
+    }
+    if previous == null || previous == "" || current == "" { eprintln(usage); exit(2) }
+    [if "/" in path { path } else { "./{path}" } for path in [previous, current]]
+}
+
+let compilers = options(args)
+let environment = env()
+environment.JIHOOP_LIB = "{cwd()}/lib"
+
+fn measure(compiler, source, target, dest) {
+    let result = run([compiler, "build", "-O3", "--target", target, source, "-o", dest],
+                     {"env": environment})
+    assert(result.status == 0, result.stderr)
+    let data = read_bytes(dest)
+    if target == "wasm32" {
+        assert(data.starts_with(b"\0asm\x01\0\0\0"), "invalid Wasm header")
+        return len(data)
+    }
+    // Exclude ELF headers, literal data and the padding to a 64 KiB page.
+    fn field(offset, size) {
+        assert(offset >= 0 && offset <= len(data) - size, "truncated ELF header")
+        int_from_bytes(data[offset:offset + size], "little")
+    }
+    let machine = {"aarch64": 183, "x86_64": 62}[target]
+    assert(data.starts_with(b"\x7fELF\x02\x01") && field(18, 2) == machine, "unexpected ELF target")
+    let offset = field(32, 8)
+    let step = field(54, 2)
+    let count = field(56, 2)
+    assert(step >= 56 && offset <= len(data) - count * step, "invalid program header table")
+    let segments = [offset + i * step for i in range(count)]
+    let sizes = [field(s + 32, 8) for s in segments if field(s, 4) == 1 && (field(s + 4, 4) & 1) != 0]
+    assert(len(sizes) == 1, "expected one executable load segment")
+    sizes[0]
+}
+
+fn compare(dest) {
+    for source in sources {
+        for target in ["aarch64", "wasm32"] {
+            let before, after = [measure(c, source, target, dest) for c in compilers]
+            let change = float(after) / before - 1
+            println("{source:24} {target:9} {before:10,} {after:10,} {change:+8.1%}")
+        }
+    }
+}
+
+for name, exe in zip(["previous", "current"], compilers) {
+    let version = run([exe, "--version"])
+    assert(version.status == 0, version.stderr)
+    println(name, version.stdout.trim())
+}
+println("{'input':24} {'target':9} {'previous':>10} {'current':>10} {'change':>8}")
+with_image(compare)

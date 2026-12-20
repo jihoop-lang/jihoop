@@ -201,9 +201,18 @@ uncompressed module bytes. These measurements describe size only.
 | `bench/throughput.jhp` | 9,936 | 4,412 | 14,018 | 6,500 |
 | `compiler/main.jhp` | 773,548 | 292,660 | 897,183 | 454,989 |
 
-Run the [comparison](../bench/code_size.py) from a 0.6.0 checkout
-with the 0.5.0 tag available locally. It uses the previous Linux seed
-as the first compiler and `out/jihoop` as the second.
+Use the [Jihoop Script comparison](../bench/code_size.jhps) to measure
+the current sources against a previous compiler that can build them.
+Give its executable as the first argument. The second compiler defaults
+to `out/jihoop`. Pass `--current PATH` after the first argument to override it.
+
+```sh
+./dev
+out/jihoop run bench/code_size.jhps -- path/to/previous/jihoop
+```
+
+To reproduce the historical table above, run the original comparison from
+a 0.6.0 checkout with the 0.5.0 tag available locally.
 
 ```sh
 ./dev
