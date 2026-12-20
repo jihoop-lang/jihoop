@@ -177,6 +177,13 @@ Integers are signed 64-bit values. Addition, subtraction and multiplication
 wrap. Division truncates toward zero. Division by zero and the smallest
 integer divided by `-1` report errors. There are no arbitrary-precision integers.
 
+`int(text, base=10)` reads ASCII digits from strings or bytes. Bases 2 through
+36 use `0–9` and `a–z` in either case. For example, `int("AC00", 16)` is
+`44032`. Base 0 recognizes `0b`, `0o` and `0x` prefixes and rejects nonzero
+decimal values with leading zeros. Matching prefixes also work with an explicit
+base. Surrounding ASCII whitespace, a sign and underscores between digits or
+after a prefix are allowed.
+
 Use `base ** exponent` or `pow(base, exponent)` with an integer exponent.
 Powers group from the right, so `2 ** 3 ** 2` gives `512` and `-2 ** 2` gives
 `-4`. A nonnegative power of an integer wraps like multiplication. A float
