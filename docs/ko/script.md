@@ -434,6 +434,44 @@ println("{total:,}원")  // 9,400원
 `out/jihoop examples/script/sales.jhps orders.csv`로 실행하거나
 [브라우저에서 예시 데이터로 실행](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground)해 보세요.
 
+## 정규식
+
+[정규식 모듈](../../lib/std/re.jhps)로 유니코드 문자열을 검색합니다. 백틱으로
+패턴을 감싸면 역슬래시를 그대로 쓸 수 있습니다.
+
+```jhps
+import "@std/re.jhps" as re
+let line = "서울 12ms, 대전 24ms"
+for city, ms in re.findall(`([가-힣]+)\s+(\d+)ms`, line) {
+    println(city, int(ms))
+}
+```
+
+- `re.search(pattern, text)`는 처음 일치한 결과를 반환하며 없으면 `null`을
+  반환합니다. 결과에는 `text`, `start`, `end`, `groups`가 있습니다. 위치는
+  유니코드 스칼라 단위로 0부터 세고 끝 위치는 포함하지 않습니다. 일치하지
+  않은 그룹의 값은 `null`입니다. `start=...`로 검색을 시작할 위치를 정할 수
+  있습니다. `re.match`는 맨 앞부터, `re.fullmatch`는 전체가 일치해야 합니다.
+- `re.finditer`는 서로 겹치지 않는 일치 결과를 리스트로 반환합니다.
+  `re.findall`은 캡처 그룹이 없거나 하나이면 문자열을, 여러 개이면 리스트를
+  모읍니다. 이때 일치하지 않은 그룹은 빈 문자열입니다.
+- `re.split(pattern, text, maxsplit=0)`은 캡처한 구분자도 남깁니다.
+  `re.sub(pattern, repl, text, count=0)`의 `repl`은 일치 결과를 받아 문자열을
+  반환하는 함수 또는 치환 문자열입니다. 첫 그룹은 `\1`이나 `\g<1>`, 일치한
+  전체는 `\g<0>`으로 씁니다. 횟수가 0이면 제한이 없습니다. `re.subn`은
+  `[새 문자열, 치환 횟수]`를 반환합니다.
+- `re.compile(pattern, flags)`로 패턴을 재사용합니다. 결과는 검색 함수이며
+  위 함수들의 패턴 자리에도 쓸 수 있습니다. 옵션은 `|`로 조합합니다.
+  `re.I`는 ASCII 대소문자를 구분하지 않고, `re.M`은 `^`와 `$`로 줄 경계도
+  찾으며, `re.S`는 `.`로 줄바꿈도 찾습니다. `re.escape(text)`는 주어진
+  문자열을 그대로 찾을 수 있도록 특수 문자를 이스케이프합니다.
+
+문자 클래스와 범위, 선택, 그룹, `(?:...)`, `\b`, `\A`, `\Z`, 그리고
+`*`, `+?`, `?`, `{2,4}`처럼 최대 또는 최소 횟수부터 시도하는 반복을 지원합니다.
+`\w`, `\s`, `\d`와 그 여집합은 ASCII를 기준으로 합니다. 전후방 탐색과 패턴 안의
+역참조는 지원하지 않습니다. 패턴은 최대 8,192자, 캡처 그룹은 64개, 반복 횟수
+지정은 1,000까지이며 패턴을 전개한 크기에도 제한이 있습니다.
+
 ## 모듈 가져오기
 
 첫 파일을 `scores.jhps`로, 두 번째 파일을 같은 디렉터리의 `main.jhps`로 저장하세요.

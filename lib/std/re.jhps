@@ -1,0 +1,470 @@
+// Ordered regular expressions on Unicode scalar positions. Character
+// classes \w, \s, \d, their complements, and case folding use ASCII.
+pub let I = 1
+pub let M = 2
+pub let S = 4
+
+fn digit(c) { c >= "0" && c <= "9" }
+fn letter(c) { (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") }
+fn word(c) { c == "_" || digit(c) || letter(c) }
+
+fn char_range(lo, hi, fold) {
+    if lo > hi { throw "regex: reversed character range" }
+    if !fold { return c => lo <= c && c <= hi }
+    fn accepts(c) {
+        (lo <= c && c <= hi) || (lo <= lower(c) && lower(c) <= hi) ||
+            (lo <= upper(c) && upper(c) <= hi)
+    }
+    accepts
+}
+
+fn literal(c, fold) {
+    if fold && letter(c) {
+        let a, b = [lower(c), upper(c)]
+        return x => x == a || x == b
+    }
+    x => x == c
+}
+
+fn single(c, fold) {
+    if fold && letter(c) { return ["char", literal(c, true)] }
+    ["literal", c]
+}
+
+fn category(key) {
+    let k = lower(key)
+    let positive = k == key
+    if k == "w" { return x => word(x) == positive }
+    if k == "d" { return x => digit(x) == positive }
+    x => (x in " \t\n\r\x0b\x0c") == positive
+}
+
+let controls = {"t": "\t", "r": "\r", "n": "\n", "v": "\x0b", "f": "\x0c", "a": "\x07"}
+
+fn parse(pattern, fold, dotall) {
+    let n = len(pattern)
+    if n > 8192 { throw "regex: pattern too long" }
+    var i = 0
+    var groups = 0
+    fn problem(reason) { throw "regex at position {i}: {reason}" }
+    fn at() { if i == n { "" } else { pattern[i] } }
+    fn take() {
+        if i == n { problem("unexpected end of pattern") }
+        i += 1
+        pattern[i-1]
+    }
+    fn eat(c) {
+        if at() != c { return false }
+        i += 1
+        true
+    }
+    fn escaped(c) {
+        if c in controls { return controls[c] }
+        if c == "b" { return "\x08" }
+        if c == "x" || c == "u" {
+            var code = 0
+            for k in range(if c == "x" { 2 } else { 4 }) {
+                let d = find("0123456789abcdef", lower(take()))
+                if d < 0 { problem("invalid hexadecimal escape") }
+                code = code * 16 + d
+            }
+            return chr(code)
+        }
+        if letter(c) || digit(c) { problem("unsupported escape \\{c}") }
+        c
+    }
+    fn class_item() {
+        if !eat("\\") { return take() }
+        let c = take()
+        if c in "wWdDsS" { return category(c) }
+        escaped(c)
+    }
+    fn bracket() {
+        let negate = eat("^")
+        let tests = []
+        while len(tests) == 0 || !eat("]") {
+            if i >= n { problem("unterminated character class") }
+            let a = class_item()
+            if at() == "-" && i + 1 < n && pattern[i+1] != "]" {
+                i += 1
+                let b = class_item()
+                if type(a) != "str" || type(b) != "str" { problem("invalid range endpoint") }
+                tests.push(char_range(a, b, fold))
+            } else if type(a) == "fn" { tests.push(a) }
+            else { tests.push(literal(a, fold)) }
+        }
+        fn matches(c) {
+            for test in tests { if test(c) { return !negate } }
+            negate
+        }
+        matches
+    }
+    fn number() {
+        if !digit(at()) { return null }
+        var count = 0
+        while digit(at()) {
+            count = count * 10 + int(take())
+            if count > 1000 { problem("repeat count exceeds 1000") }
+        }
+        count
+    }
+    fn repetition(atom) {
+        var lo = 0
+        var hi = null
+        if eat("+") { lo = 1 }
+        else if eat("?") { hi = 1 }
+        else if eat('{') {
+            lo = number()
+            if eat(",") {
+                hi = number()
+                if lo == null { lo = 0 }
+            } else {
+                if lo == null { problem("expected a repeat count") }
+                hi = lo
+            }
+            if !eat('}') { problem('expected } after repeat count') }
+            if hi != null && lo > hi { problem("invalid repeat range") }
+        } else if !eat("*") { return atom }
+        if atom[0] == "anchor" { problem("cannot repeat an anchor") }
+        ["repeat", atom, lo, hi, eat("?")]
+    }
+    fn expression(depth) {
+        if depth > 80 { problem("too many nested groups") }
+        let alternatives = []
+        while true {
+            let terms = []
+            while i < n && at() != "|" && at() != ")" {
+                let c = take()
+                var atom = null
+                if c == "(" {
+                    var slot = null
+                    if eat("?") {
+                        if !eat(":") { problem("only (?:...) noncapturing groups are supported after (?") }
+                    } else {
+                        if groups == 64 { problem("too many captures") }
+                        slot = groups
+                        groups += 1
+                    }
+                    let body = expression(depth + 1)
+                    if !eat(")") { problem("unclosed group") }
+                    atom = if slot == null { body } else { ["group", body, slot] }
+                } else if c == "[" { atom = ["char", bracket()] }
+                else if c == "." { atom = ["char", x => dotall || x != "\n"] }
+                else if c == "^" || c == "$" { atom = ["anchor", c] }
+                else if c == "\\" {
+                    let key = take()
+                    if key in "wWdDsS" { atom = ["char", category(key)] }
+                    else if key in "bBAZ" { atom = ["anchor", key] }
+                    else { atom = single(escaped(key), fold) }
+                } else if c in '*+?{' { problem("nothing to repeat") }
+                else { atom = single(c, fold) }
+                terms.push(repetition(atom))
+            }
+            alternatives.push(["sequence", terms])
+            if !eat("|") { break }
+        }
+        if len(alternatives) == 1 { alternatives[0] } else { ["choice", alternatives] }
+    }
+    let tree = expression(0)
+    if i < n { problem("unexpected )") }
+    [tree, groups]
+}
+
+fn nullable(node) {
+    let op = node[0]
+    if op == "sequence" { return all(node[1], nullable) }
+    if op == "choice" { return any(node[1], nullable) }
+    if op == "group" { return nullable(node[1]) }
+    if op == "repeat" { return node[2] == 0 || nullable(node[1]) }
+    op == "anchor"
+}
+
+// Emit from right to left. Each instruction knows its continuation.
+// The first branch of a split wins ties, including for lazy repeats.
+fn program(tree) {
+    let code = [["accept", null, null]]
+    var budget = 16384
+    fn emit(op, operand, next) {
+        if len(code) >= 8192 { throw "regex: expanded pattern too large" }
+        code.push([op, operand, next])
+        len(code) - 1
+    }
+    fn link(node, tail) {
+        budget -= 1
+        if budget < 0 { throw "regex: expanded pattern too large" }
+        let op = node[0]
+        var head = tail
+        if op == "sequence" {
+            for term in node[1][::-1] { head = link(term, head) }
+        } else if op == "choice" {
+            head = link(node[1][-1], tail)
+            for item in node[1][-2::-1] { head = emit("split", link(item, tail), head) }
+        } else if op == "group" {
+            let slot = 2 * node[2] + 1
+            head = emit("save", slot, link(node[1], emit("save", slot + 1, tail)))
+        } else if op == "repeat" {
+            let _, body, lo, hi, lazy = node
+            let guard = nullable(body)
+            for k in range(if hi == null { 1 } else { hi - lo }) {
+                let branch = emit("split", null, tail)
+                var after = if hi == null { branch } else { head }
+                if guard {
+                    after = emit("back", branch, after)
+                    code[branch] = [if lazy { "lazy" } else { "loop" }, link(body, after), tail]
+                } else {
+                    let enter = link(body, after)
+                    code[branch] = if lazy { ["split", tail, enter] } else { ["split", enter, tail] }
+                }
+                head = branch
+            }
+            for k in range(lo) { head = link(body, head) }
+        } else { head = emit(op, node[1], tail) }
+        head
+    }
+    let entry = link(tree, 0)
+    // Before the first choice, literals are mandatory. Skip long runs
+    // of unrelated text with the runtime's substring search.
+    var pc = entry
+    let prefix = []
+    while code[pc][0] in ["literal", "save", "anchor"] {
+        if code[pc][0] == "literal" { prefix.push(code[pc][1]) }
+        pc = code[pc][2]
+    }
+    [code, entry, join(prefix, "")]
+}
+
+fn boundary(kind, text, i, multi) {
+    let n = len(text)
+    if kind == "A" { return i == 0 }
+    if kind == "Z" { return i == n }
+    if kind == "^" { return i == 0 || (multi && text[i-1] == "\n") }
+    if kind == "$" { return i == n || ((multi || i == n-1) && text[i] == "\n") }
+    let before = i > 0 && word(text[i-1])
+    let after = i < n && word(text[i])
+    (before != after) == (kind == "b")
+}
+
+fn result(text, saved, end) {
+    let groups = []
+    for j in range(1, len(saved), 2) {
+        groups.push(if saved[j] == null { null } else { text[saved[j]:saved[j+1]] })
+    }
+    {"text": text[saved[0]:end], "start": saved[0], "end": end, "groups": groups}
+}
+
+// Each position keeps the first thread to reach an instruction. An
+// accepting thread drops only lower-priority alternatives. A longer
+// match can still win if an earlier greedy branch remains in flight.
+fn execute(code, entry, prefix, groups, multi, text, start, anchored, whole, skip_empty) {
+    let seen = [null] * len(code)
+    let guarded = {}
+    let stack = []
+    var active = []
+    var best = null
+    var end = start
+    let n = len(text)
+    var i = start
+    let first = if prefix == "" { null } else { prefix[0] }
+    let blank = [null] * (2 * groups)
+    while i <= n {
+        if !anchored && len(active) == 0 && first != null {
+            i = find(text, prefix, i)
+            if i < 0 { break }
+        }
+        let c = if i < n { text[i] } else { null }
+        if best == null && (!anchored || i == start) && (first == null || c == first) {
+            stack.push([entry, [i] + blank, 0])
+        }
+        for state in active[::-1] { stack.push(state) }
+        active = []
+        while len(stack) > 0 {
+            let pc, captures, guard = stack.pop()
+            let op, arg, next = code[pc]
+            // A nullable loop can reach the same instruction just after
+            // consuming a character and again on its last empty pass.
+            // Track the outermost loop entered since the last character.
+            if guard == 0 || op == "char" || op == "literal" {
+                if seen[pc] == i { continue }
+                seen[pc] = i
+            } else {
+                let key = pc * len(code) + guard
+                if get(guarded, key, null) == i { continue }
+                guarded[key] = i
+            }
+            if op == "literal" {
+                if c == arg { active.push([next, captures, 0]) }
+            } else if op == "char" {
+                if i < n && arg(c) { active.push([next, captures, 0]) }
+            } else if op == "accept" {
+                if (whole && i < n) || (skip_empty && i == start) { continue }
+                best = captures
+                end = i
+                clear(stack)
+            } else if op == "save" {
+                let saved = captures[:]
+                saved[arg] = i
+                stack.push([next, saved, guard])
+            } else if op == "anchor" {
+                if boundary(arg, text, i, multi) { stack.push([next, captures, guard]) }
+            } else if op == "back" {
+                if guard == 0 { stack.push([next, captures, 0]) }
+                else { stack.push([code[arg][2], captures, if guard == arg { 0 } else { guard }]) }
+            } else if op == "lazy" {
+                stack.push([arg, captures, if guard == 0 { pc } else { guard }])
+                stack.push([next, captures, guard])
+            } else {
+                stack.push([next, captures, guard])
+                stack.push([arg, captures, if op == "loop" && guard == 0 { pc } else { guard }])
+            }
+        }
+        if len(active) == 0 && (best != null || anchored) { break }
+        i += 1
+    }
+    if best == null { null } else { result(text, best, end) }
+}
+
+pub fn compile(pattern: str, flags: int = 0) -> fn {
+    if flags < 0 || flags > 7 { throw "regex: invalid flags" }
+    let tree, groups = parse(pattern, (flags & I) != 0, (flags & S) != 0)
+    let code, entry, prefix = program(tree)
+    let multi = (flags & M) != 0
+    fn run(text: str, start: int = 0, anchored = false, whole = false, skip_empty = false) {
+        if start < 0 { throw "regex: negative start" }
+        execute(code, entry, prefix, groups, multi, text, start, anchored, whole, skip_empty)
+    }
+    run
+}
+
+fn matcher(pattern, flags) {
+    if type(pattern) == "str" { return compile(pattern, flags) }
+    if type(pattern) != "fn" || flags != 0 { throw "regex: expected a pattern or compiled matcher" }
+    pattern
+}
+
+pub fn search(pattern, text: str, flags: int = 0, start: int = 0) {
+    matcher(pattern, flags)(text, start)
+}
+
+pub fn match(pattern, text: str, flags: int = 0) {
+    matcher(pattern, flags)(text, 0, true)
+}
+
+pub fn fullmatch(pattern, text: str, flags: int = 0) {
+    matcher(pattern, flags)(text, 0, true, true)
+}
+
+fn each(pattern, text, flags, limit, visit) {
+    if limit < 0 { throw "regex: negative limit" }
+    let run = matcher(pattern, flags)
+    var i = 0
+    var empty = false
+    var count = 0
+    while limit == 0 || count < limit {
+        let hit = run(text, i, false, false, empty)
+        if hit == null { break }
+        if hit.end < i || (empty && hit.end == i) { throw "regex: matcher did not advance" }
+        visit(hit)
+        i = hit.end
+        empty = hit.start == i
+        count += 1
+    }
+    count
+}
+
+pub fn finditer(pattern, text: str, flags: int = 0) -> list {
+    let hits = []
+    each(pattern, text, flags, 0, hit => hits.push(hit))
+    hits
+}
+
+pub fn findall(pattern, text: str, flags: int = 0) -> list {
+    let hits = []
+    fn collect(hit) {
+        if len(hit.groups) == 0 { hits.push(hit.text); return }
+        let values = [if s == null { "" } else { s } for s in hit.groups]
+        hits.push(if len(values) == 1 { values[0] } else { values })
+    }
+    each(pattern, text, flags, 0, collect)
+    hits
+}
+
+pub fn split(pattern, text: str, maxsplit: int = 0, flags: int = 0) -> list {
+    let pieces = []
+    var last = 0
+    fn cut(hit) {
+        pieces.push(text[last:hit.start])
+        for s in hit.groups { pieces.push(s) }
+        last = hit.end
+    }
+    each(pattern, text, flags, maxsplit, cut)
+    pieces.push(text[last:])
+    pieces
+}
+
+// A replacement can be a callback or a template containing numbered
+// references. \g<0> inserts the entire match.
+fn replacement(value) {
+    if type(value) == "fn" { return value }
+    if type(value) != "str" { throw "regex: expected a string or function replacement" }
+    if !("\\" in value) { return hit => value }
+    let parts = []
+    var i = 0
+    while i < len(value) {
+        let c = value[i]
+        i += 1
+        if c != "\\" { parts.push(c); continue }
+        if i == len(value) { throw "regex: incomplete replacement escape" }
+        let key = value[i]
+        i += 1
+        if key == "\\" { parts.push("\\") }
+        else if key in controls { parts.push(controls[key]) }
+        else if key == "g" || digit(key) {
+            if key == "g" {
+                if i == len(value) || value[i] != "<" { throw "regex: expected < after \\g" }
+                i += 1
+            } else { i -= 1 }
+            let start = i
+            while i < len(value) && digit(value[i]) { i += 1 }
+            if start == i { throw "regex: expected a group number" }
+            parts.push(int(value[start:i]))
+            if key == "g" {
+                if i == len(value) || value[i] != ">" { throw "regex: expected > after group number" }
+                i += 1
+            }
+        } else if letter(key) { throw "regex: unknown replacement escape \\{key}" }
+        else { parts.push("\\" + key) }
+    }
+    fn render(hit) {
+        let out = []
+        for part in parts {
+            if type(part) == "str" { out.push(part) }
+            else if part == 0 { out.push(hit.text) }
+            else if part > len(hit.groups) { throw "regex: invalid group reference {part}" }
+            else if hit.groups[part - 1] != null { out.push(hit.groups[part - 1]) }
+        }
+        join(out, "")
+    }
+    render
+}
+
+pub fn subn(pattern, repl, text: str, count: int = 0, flags: int = 0) -> list {
+    let parts = []
+    let render = replacement(repl)
+    var last = 0
+    fn replace_one(hit) {
+        parts.push(text[last:hit.start])
+        parts.push(render(hit))
+        last = hit.end
+    }
+    let changed = each(pattern, text, flags, count, replace_one)
+    parts.push(text[last:])
+    [join(parts, ""), changed]
+}
+
+pub fn sub(pattern, repl, text: str, count: int = 0, flags: int = 0) -> str {
+    subn(pattern, repl, text, count, flags)[0]
+}
+
+pub fn escape(text: str) -> str {
+    join([if c in '.^$*+?{}[]\\|()-' { "\\" + c } else { c } for c in text], "")
+}

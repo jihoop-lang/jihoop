@@ -436,6 +436,45 @@ Run the [sales report](../examples/script/sales.jhps) with
 `out/jihoop examples/script/sales.jhps orders.csv` or
 [try its sample data online](https://jihoop-lang.github.io/jihoop/?example=script/sales.jhps#playground).
 
+## Regular expressions
+
+The [regular expression module](../lib/std/re.jhps) matches Unicode text.
+Use a backtick string to preserve backslashes.
+
+```jhps
+import "@std/re.jhps" as re
+let line = "서울 12ms, 대전 24ms"
+for city, ms in re.findall(`([가-힣]+)\s+(\d+)ms`, line) {
+    println(city, int(ms))
+}
+```
+
+- `re.search(pattern, text)` returns the first match or `null`. A match has
+  `text`, `start`, `end` and `groups`. Positions count Unicode scalars,
+  starting at zero and excluding the end. Unmatched groups are `null`.
+  Pass `start=...` to search from a given position. `re.match` starts at
+  the beginning and `re.fullmatch` requires the entire input.
+- `re.finditer` returns a list of non-overlapping match records.
+  `re.findall` returns strings for zero or one capturing group and lists
+  for multiple groups. Missing captures become empty strings here.
+- `re.split(pattern, text, maxsplit=0)` keeps captured separators.
+  `re.sub(pattern, repl, text, count=0)` accepts a function from a match
+  to a string or a replacement template. Write `\1` or `\g<1>` for a group,
+  `\g<0>` for the whole match. Zero means no limit. `re.subn` returns
+  `[new_text, replacements]`.
+- Use `re.compile(pattern, flags)` to reuse a pattern. The result is a
+  search function that also works as a pattern in the operations above.
+  Combine flags with `|`. `re.I` ignores ASCII case, `re.M` lets `^` and
+  `$` match line boundaries and `re.S` lets `.` match newlines.
+  `re.escape(text)` quotes literal text for a pattern.
+
+Patterns support character classes, ranges, alternatives, groups,
+`(?:...)`, `\b`, `\A`, `\Z`, and greedy or lazy repetitions such as
+`*`, `+?`, `?` and `{2,4}`. The shorthand classes `\w`, `\s`, `\d` and
+their complements use ASCII rules. Lookaround and backreferences in
+patterns are unsupported. Patterns allow up to 8,192 characters, 64
+captures and 1,000 per repeat bound. Expansion is also limited.
+
 ## Import a module
 
 Save the first file as `scores.jhps` and the second beside it as `main.jhps`.
