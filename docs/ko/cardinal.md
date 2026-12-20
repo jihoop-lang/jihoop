@@ -450,7 +450,7 @@ $1$만큼 나아가면 지수는 $\omega+1$이 됩니다. 이 연산들을 유�
 | [hierarchy.jhp](../../lib/libmath/cardinal/hierarchy.jhp), [orderedkoenig.jhp](../../lib/libmath/cardinal/orderedkoenig.jhp) | 반복 극한과 상계, 쾨니히 부등식 |
 
 [사용 예제](../../tests/cardinal.jhp)는 라이브러리가 제공하는 연산으로 증명을
-작성합니다. [유한 계산 테스트](../../tests/cardinal.py)는 별도로 대각선을 따라가며
+작성합니다. [유한 계산 테스트](../../tests/cardinal.jhps)는 별도로 대각선을 따라가며
 열거 순서를 비교하고, 한 변의 길이가 3 이하인 모든 이진 정사각형 표에
 대해 프로그램을 실행합니다. [Cubical Agda로 옮긴 증명](../../tests/CheckCardinal.agda)은
 기수 동등성의 의미, 가산 집합의 두 전단사와 베트 극한까지의 구성적 대각선

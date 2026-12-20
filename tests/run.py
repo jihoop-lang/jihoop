@@ -11,13 +11,11 @@ import tempfile
 
 import arithmetic
 import assembly
-import cardinal
 import cubical
 import derived
 import differential
 import docs
 import families
-import geometry
 import hit
 import incremental
 import kernel
@@ -646,8 +644,6 @@ if __name__ == "__main__":
         tactics.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
-        cardinal.run(root, COMPILER, invoke)
-        geometry.run(root, COMPILER, invoke)
         differential.run(root, COMPILER, invoke)
         derived.run(root, COMPILER, invoke)
         self_host(root)

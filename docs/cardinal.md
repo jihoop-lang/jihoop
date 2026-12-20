@@ -452,7 +452,7 @@ are relative to `@libmath/cardinal/`.
 | [hierarchy.jhp](../lib/libmath/cardinal/hierarchy.jhp), [orderedkoenig.jhp](../lib/libmath/cardinal/orderedkoenig.jhp) | Iterated limits, their bounds and König's inequality |
 
 [Client proofs](../tests/cardinal.jhp) exercise the public operations.
-[Finite checks](../tests/cardinal.py) compare the enumerations with an
+[Finite checks](../tests/cardinal.jhps) compare the enumerations with an
 independent walk and run the program on all binary squares up to side
 three. [A Cubical Agda transcription](../tests/CheckCardinal.agda)
 independently checks the meaning of cardinal equality, both countable

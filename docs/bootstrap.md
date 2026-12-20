@@ -192,13 +192,13 @@ check of the main examples.
 negation, transport and loop parity with Jihoop Script. [Torus tests](../tests/torusgroup.jhps)
 compare both coordinates of 169 walks with independent signed counts,
 using the torus proof directly and via the general product theorem.
-[Cardinal tests](../tests/cardinal.py) check pairing, interleaving and
+[Cardinal tests](../tests/cardinal.jhps) check pairing, interleaving and
 natural number comparisons, exercise inequalities between finite stages
 and run the diagonal program on all 530 binary squares of sides one to
 three. The [client](../tests/cardinal.jhp) also checks iterated limits
 and the hypotheses of classical results.
 
-[Geometry tests](../tests/geometry.py) enumerate all 16 subsets of
+[Geometry tests](../tests/geometry.jhps) enumerate all 16 subsets of
 𝔽₂ × 𝔽₂ to find its primes and compare 98 computations of basic opens,
 fractions, chart pullbacks and arithmetic on glued sections.
 They repeat the enumeration for the dual numbers, which have just
