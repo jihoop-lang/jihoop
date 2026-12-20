@@ -647,14 +647,17 @@ embedded line breaks, blank records and empty fields. It keeps field values
 as strings, including leading zeros. Convert numbers explicitly.
 
 ```jhps
-import "@std/csv.jhps" { csv_records }
-let rows = csv_records('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
+import "@std/csv.jhps" { csv_dicts }
+let rows = csv_dicts('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
 let total = sum(int(r.quantity) * int(r.price) for r in rows)
 println("{total:,}원")  // 9,400원
 ```
 
 - `csv_parse(text, delimiter)` returns a list of rows. A blank line is
   `[]`. A row containing only `""` is `[""]`.
+- `csv_rows(text, delimiter)` yields one row at a time.
+  `csv_dicts(text, delimiter)` does the same for dictionaries. These generators only
+  validate records as they reach them.
 - `csv_each(text, visit, delimiter)` calls `visit(row)` for each row.
 - `csv_records(text, delimiter)` uses the first nonempty row for dictionary
   keys. It skips blank lines and rejects missing or duplicate column names
@@ -664,11 +667,13 @@ println("{total:,}원")  // 9,400원
 - `csv_stringify(rows, delimiter, ending)` escapes fields and terminates
   each row with `"\r\n"` by default. It writes `null` as an empty field.
   The delimiter defaults to a comma. Use `"\t"` for tab-separated values.
+  `csv_lines(rows, delimiter, ending)` yields one encoded record at a time,
+  including the specified line ending.
 
-All four readers accept a string or a `lines` source. For large files use
-`csv_each_record(lines(path, keepends=true), visit)` to read one record at
-a time without loading the whole file. This preserves line endings inside
-quoted fields, including CRLF. With `lines(path)` they become LF.
+The readers accept text, a `lines` source or a generator of physical lines.
+For large files, use `csv_dicts(lines(path, keepends=true))`. This preserves
+line endings inside quoted fields, including CRLF. With `lines(path)` they
+become LF. Call `close(rows)` if you stop early and no longer need the file.
 
 The [sales report](../examples/script/sales.jhps) takes one or more files,
 or `-` for standard input. With no files it uses the

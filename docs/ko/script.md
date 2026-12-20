@@ -652,14 +652,16 @@ println(dt.isoformat(start + 90 * 60, offset=540))
 보존합니다. 숫자를 계산할 때는 타입을 직접 변환하세요.
 
 ```jhps
-import "@std/csv.jhps" { csv_records }
-let rows = csv_records('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
+import "@std/csv.jhps" { csv_dicts }
+let rows = csv_dicts('product,quantity,price\n"노트, A5",2,3500\n연필,3,800')
 let total = sum(int(r.quantity) * int(r.price) for r in rows)
 println("{total:,}원")  // 9,400원
 ```
 
 - `csv_parse(text, delimiter)`는 행을 리스트로 반환합니다. 빈 줄은 `[]`,
   `""`만 든 줄은 `[""]`가 됩니다.
+- `csv_rows(text, delimiter)`는 행을 하나씩 전달하고 `csv_dicts(text, delimiter)`는
+  딕셔너리를 하나씩 전달합니다. 두 생성기 모두 해당 행을 읽을 때 검사합니다.
 - `csv_each(text, visit, delimiter)`는 행마다 `visit(row)`를 호출합니다.
 - `csv_records(text, delimiter)`는 비어 있지 않은 첫 행을 딕셔너리 키로
   사용합니다. 빈 줄은 건너뛰며 열 이름이 비어 있거나 중복되거나 행의 필드
@@ -669,11 +671,14 @@ println("{total:,}원")  // 9,400원
 - `csv_stringify(rows, delimiter, ending)`는 필드를 이스케이프하고 각 행을
   기본적으로 `"\r\n"`으로 끝냅니다. `null`은 빈 필드로 씁니다. 구분자의
   기본값은 쉼표입니다. 탭으로 구분할 때는 `"\t"`를 쓰세요.
+  `csv_lines(rows, delimiter, ending)`는 줄바꿈까지 포함해 CSV 형식으로
+  변환한 레코드를 하나씩 전달합니다.
 
-읽기 함수 네 가지 모두 문자열이나 `lines`를 받습니다. 큰 파일에는
-`csv_each_record(lines(path, keepends=true), visit)`를 사용하세요. 파일
+모든 읽기 함수는 문자열, `lines` 또는 한 줄씩 전달하는 생성기를 받습니다.
+큰 파일에는 `csv_dicts(lines(path, keepends=true))`를 사용하세요. 파일
 전체를 메모리에 올리지 않고 한 레코드씩 읽으며 따옴표 안에 있는 CRLF도
 그대로 유지합니다. `lines(path)`로 읽으면 줄바꿈이 LF로 통일됩니다.
+중간에 읽기를 끝내고 파일이 더 필요 없으면 `close(rows)`로 닫으세요.
 
 [매출 집계 예제](../../examples/script/sales.jhps)는 파일 여러 개를 받습니다.
 `-`로 표준 입력을 읽을 수 있고 파일을 생략하면
