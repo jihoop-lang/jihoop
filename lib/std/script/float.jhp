@@ -1,0 +1,194 @@
+// Finite IEEE binary64 in a Value's integer word. The three backends
+// provide the same wrapping i64 operations, including on bootstrap hosts
+// without any floating-point instructions in the Jihoop language.
+const FP_SIGN = -9223372036854775808
+const FP_ABS = 0x7fffffffffffffff
+const FP_ONE = 0x10000000000000
+const FP_MASK = FP_ONE - 1
+
+// For nonzero x: value = (-1)^sign * mant * 2^(exp - 52).
+// Normalize subnormal inputs so the high bit of mant is always bit 52.
+struct Parts { mant: i64, exp: i64 }
+
+fn parts(bits: i64) -> Parts {
+    var p = zeroed(Parts)
+    let mag = bits & FP_ABS
+    p.mant = mag & FP_MASK
+    p.exp = (mag >> 52) - 1023
+    if p.exp == -1023 {
+        p.exp = -1022
+        if p.mant == 0 { return p }
+        while p.mant < FP_ONE { p.mant *= 2; p.exp -= 1 }
+    } else { p.mant += FP_ONE }
+    return p
+}
+
+// Shift a nonnegative significand, collecting discarded ones in bit 0.
+fn sticky(x: i64, places: i64) -> i64 {
+    if places == 0 { return x }
+    if places >= 63 { return (x != 0) as i64 }
+    let lost = x & ((1 << places) - 1)
+    return (x >> places) | ((lost != 0) as i64)
+}
+
+// Keep three extra bits until after normalization, then round once,
+// nearest with ties to even. A carry may produce the smallest normal.
+fn pack(sign: i64, exp: i64, extended: i64) -> i64 {
+    if extended == 0 { return sign }
+    var e = exp
+    var n = extended
+    while n >= FP_ONE << 4 { n = sticky(n, 1); e += 1 }
+    while n < FP_ONE << 3 { n *= 2; e -= 1 }
+    if e < -1022 { n = sticky(n, -1022 - e); e = -1022 }
+    let rest = n & 7
+    var mant = n >> 3
+    if rest > 4 || (rest == 4 && (mant & 1) != 0) { mant += 1 }
+    if mant == FP_ONE * 2 { mant = FP_ONE; e += 1 }
+    if e > 1023 { return FP_INVALID }
+    return sign | (((e + 1022) << 52) + mant)
+}
+
+fn as_float(n: i64) -> i64 {
+    if n == FP_SIGN { return FP_SIGN | (1086 << 52) }
+    if n < 0 { return pack(FP_SIGN, 55, -n) }
+    return pack(0, 55, n)
+}
+
+fn fp_add(a: i64, b: i64) -> i64 {
+    if (a & FP_ABS) < (b & FP_ABS) { return fp_add(b, a) }
+    if (a & FP_ABS) == 0 { return a & b }
+    if (b & FP_ABS) == 0 { return a }
+    let x = parts(a)
+    let y = parts(b)
+    let right = sticky(y.mant << 3, x.exp - y.exp)
+    var n = x.mant << 3
+    if (a ^ b) < 0 { n -= right } else { n += right }
+    if n == 0 { return 0 }
+    return pack(a & FP_SIGN, x.exp, n)
+}
+
+fn fp_multiply(a: i64, b: i64) -> i64 {
+    let sign = (a ^ b) & FP_SIGN
+    let x = parts(a)
+    let y = parts(b)
+    if x.mant == 0 || y.mant == 0 { return sign }
+    // Multiply in base 2^27. The product has at most 106 bits. Keep
+    // everything above bit 48, plus a sticky bit for the low part.
+    let mask = (1 << 27) - 1
+    let x0 = x.mant & mask
+    let y0 = y.mant & mask
+    let x1 = x.mant >> 27
+    let y1 = y.mant >> 27
+    let lo = x0 * y0
+    let mid = x0 * y1 + x1 * y0 + (lo >> 27)
+    let hi = x1 * y1 + (mid >> 27)
+    var n = (hi << 5) | ((mid & mask) >> 22)
+    if (mid & ((1 << 22) - 1)) != 0 || (lo & mask) != 0 { n = n | 1 }
+    return pack(sign, x.exp + y.exp, n)
+}
+
+fn fp_divide(a: i64, b: i64) -> i64 {
+    let sign = (a ^ b) & FP_SIGN
+    let x = parts(a)
+    let y = parts(b)
+    if y.mant == 0 { return FP_INVALID }
+    if x.mant == 0 { return sign }
+    var rem = x.mant
+    var e = x.exp - y.exp
+    if rem < y.mant { rem *= 2; e -= 1 }
+    var q = 1
+    rem -= y.mant
+    var left = 55
+    while left > 0 {
+        let shift = if left < 9 { left } else { 9 }
+        rem = rem << shift
+        q = (q << shift) | (rem / y.mant)
+        rem = rem % y.mant
+        left -= shift
+    }
+    return pack(sign, e, q | ((rem != 0) as i64))
+}
+
+// Like integer remainder, the result has the sign of the dividend.
+fn fp_remainder(a: i64, b: i64) -> i64 {
+    if (a & FP_ABS) < (b & FP_ABS) { return a }
+    let x = parts(a)
+    let y = parts(b)
+    var rem = x.mant % y.mant
+    var left = x.exp - y.exp
+    while left > 0 && rem != 0 {
+        let shift = if left < 9 { left } else { 9 }
+        rem = (rem << shift) % y.mant
+        left -= shift
+    }
+    return pack(a & FP_SIGN, y.exp, rem << 3)
+}
+
+fn fp_fits(bits: i64) -> bool {
+    return (bits & FP_ABS) < (1086 << 52) || bits == (FP_SIGN | (1086 << 52))
+}
+
+// Caller has checked fp_fits. Values between -1 and 1 truncate to 0.
+fn fp_truncate(bits: i64) -> i64 {
+    let p = parts(bits)
+    if p.exp < 0 { return 0 }
+    var n = p.mant
+    if p.exp < 52 { n = n >> (52 - p.exp) }
+    else { n = n << (p.exp - 52) }
+    if bits < 0 { return -n }
+    return n
+}
+
+fn fp_integral(bits: i64) -> bool {
+    let p = parts(bits)
+    if p.exp >= 52 || p.mant == 0 { return true }
+    if p.exp < 0 { return false }
+    return (p.mant & ((1 << (52 - p.exp)) - 1)) == 0
+}
+
+// Comparing a float and an integer by first rounding the integer loses
+// distinctions past 2^53. Compare the integral part, then the fraction.
+fn fp_compare_int(bits: i64, n: i64) -> i64 {
+    let direction = if bits < 0 { -1 } else { 1 }
+    if !fp_fits(bits) { return direction }
+    let q = fp_truncate(bits)
+    if q < n { return -1 }
+    if q > n { return 1 }
+    if fp_integral(bits) { return 0 }
+    return direction
+}
+
+fn fp_compare(a: Value, b: Value) -> i64 {
+    if a.kind == S_INT { return -fp_compare_int(b.n, a.n) }
+    if b.kind == S_INT { return fp_compare_int(a.n, b.n) }
+    if a.n == b.n || ((a.n | b.n) & FP_ABS) == 0 { return 0 }
+    if (a.n < b.n) != (a.n < 0 && b.n < 0) { return -1 }
+    return 1
+}
+
+fn fp_value(m: *Machine, bits: i64) -> Value {
+    if bits == FP_INVALID { return fail(m, "floating-point overflow") }
+    return scalar(S_FLOAT, bits)
+}
+
+fn float_binary(m: *Machine, op: *u8, a: Value, b: Value) -> Value {
+    if (a.kind != S_INT && a.kind != S_FLOAT) || (b.kind != S_INT && b.kind != S_FLOAT) {
+        return fail(m, "expected a number")
+    }
+    if (op[0] == '<' || op[0] == '>') && op[0] != op[1] {
+        let cmp = fp_compare(a, b)
+        if op[0] == '<' { return boolean(cmp < 0 || (cmp == 0 && op[1] == '=')) }
+        return boolean(cmp > 0 || (cmp == 0 && op[1] == '='))
+    }
+    let x = if a.kind == S_INT { as_float(a.n) } else { a.n }
+    let y = if b.kind == S_INT { as_float(b.n) } else { b.n }
+    if op[0] == '+' { return fp_value(m, fp_add(x, y)) }
+    if op[0] == '-' { return fp_value(m, fp_add(x, y ^ FP_SIGN)) }
+    if op[0] == '*' { return fp_value(m, fp_multiply(x, y)) }
+    if op[0] == '/' || op[0] == '%' {
+        if (y & FP_ABS) == 0 { return fail(m, "division by zero") }
+        if op[0] == '%' { return fp_value(m, fp_remainder(x, y)) }
+        return fp_value(m, fp_divide(x, y))
+    }
+    return fail(m, "bitwise operators require integers")
+}

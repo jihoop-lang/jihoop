@@ -104,13 +104,25 @@ explicitly supplies a value.
 
 Optional annotations check values at runtime on initialization,
 reassignment, function entry and return. Types are `any`, `null`,
-`bool`, `int` (also `i64`), `str` (also `string`), `list`, `dict`,
+`bool`, `int` (also `i64`), `float`, `str` (also `string`), `list`, `dict`,
 `range` and `fn`. Use `type(value)` for a value's type name.
 
 Integers are signed 64-bit values. Addition, subtraction and multiplication
 wrap. Division truncates toward zero. Division by zero and the smallest
-integer divided by `-1` report errors. Floating-point and arbitrary-precision
-numbers are outside this first version.
+integer divided by `-1` report errors. There are no arbitrary-precision integers.
+
+Use a decimal point or exponent for a finite binary64 `float`, such as
+`2.5`, `.5` or `6.02e23`. Arithmetic with a float converts an integer operand
+to float. Thus `5 / 2` gives `2`, and `5.0 / 2` gives `2.5`. The remainder
+has the sign of the dividend. `float("1.25e2")` gives `125.0` and `int(-3.9)`
+gives `-3`. Comparisons keep the full precision of integer operands.
+
+Each result rounds to the nearest binary64 value, breaking ties toward
+an even significand. For example, `0.1 + 0.2` prints
+`0.30000000000000004`. Overflow and division by zero raise errors.
+The [arithmetic](../lib/std/script/float.jhp) and
+[decimal conversion](../lib/std/script/decimal.jhp) use the same
+integer operations on all three targets.
 
 ## Strings and collections
 
@@ -127,8 +139,9 @@ println(names |> map(s => s[0]) |> join(" / "))  // 지 / A / B
 
 UTF-8 strings count and index Unicode scalar values. Indices begin at
 zero. A negative index counts back from the end. Missing keys and
-out-of-range indices are errors. Dictionary keys can be strings, integers,
-booleans or `null`. `user.name` reads `user["name"]`.
+out-of-range indices are errors. Dictionary keys can be strings, numbers,
+booleans or `null`. Equal numbers such as `1` and `1.0` refer to the same
+entry. `user.name` reads `user["name"]`.
 
 Use `item in xs` to test list or range membership, a dictionary key
 or a substring. Repeat strings and lists with `"ab" * 3` or `[0] * 5`.
@@ -199,8 +212,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)` and `write_text(path, text)` use UTF-8 and paths
   relative to the working directory. A write replaces a regular file
   only after the new contents have been written successfully.
-- JSON supports strings, integers, booleans, `null`, lists and objects
-  with string keys. Fractional and exponential numbers are rejected.
+- JSON supports strings, numbers, booleans, `null`, lists and objects
+  with string keys. Integers must fit in `i64`. A fraction or exponent
+  produces a `float`. Serialization preserves the value on reading it back.
 - On Linux, `env(name, fallback)` reads an environment variable. The
   fallback defaults to `null`. `run(["program", "arg"])` passes an
   argument list directly to the child process and returns a dictionary

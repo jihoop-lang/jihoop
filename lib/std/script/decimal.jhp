@@ -1,0 +1,293 @@
+// Little-endian base 2^30. All temporary products fit in signed i64.
+const WIDE_MASK = (1 << 30) - 1
+struct Wide { words: *i64, len: i64 }
+
+fn wide(words: *i64, n: i64) -> Wide {
+    var w = zeroed(Wide)
+    w.words = words
+    w.len = 1
+    words[0] = n & WIDE_MASK
+    if n > WIDE_MASK { words[1] = n >> 30; w.len = 2 }
+    return w
+}
+
+fn wide_copy(to: *Wide, from: *Wide) {
+    to.len = from.len
+    copy_bytes(to.words as *u8, from.words as *u8, from.len * 8)
+}
+
+fn wide_bits(w: *Wide) -> i64 {
+    var n = (w.len - 1) * 30
+    var v = w.words[w.len - 1]
+    while v > 0 { n += 1; v = v >> 1 }
+    return n
+}
+
+fn wide_mul(w: *Wide, factor: i64, add: i64) {
+    var carry = add
+    var i = 0
+    while i < w.len {
+        let v = w.words[i] * factor + carry
+        carry = v >> 30
+        w.words[i] = v & WIDE_MASK
+        i += 1
+    }
+    if carry > 0 { w.words[i] = carry; w.len += 1 }
+}
+
+fn wide_shift(w: *Wide, shift: i64) {
+    let words = shift / 30
+    if words != 0 {
+        var i = w.len
+        while i > 0 { i -= 1; w.words[i + words] = w.words[i] }
+        while i < words { w.words[i] = 0; i += 1 }
+        w.len += words
+    }
+    if shift % 30 != 0 { wide_mul(w, 1 << (shift % 30), 0) }
+}
+
+fn power10(n: i64) -> i64 {
+    var v = 1
+    var i = 0
+    while i < n { v *= 10; i += 1 }
+    return v
+}
+
+fn wide_pow10(w: *Wide, exp: i64) {
+    var left = exp
+    while left >= 9 { wide_mul(w, 1000000000, 0); left -= 9 }
+    if left > 0 { wide_mul(w, power10(left), 0) }
+}
+
+fn wide_compare(a: *Wide, b: *Wide) -> i64 {
+    if a.len != b.len { return a.len - b.len }
+    var i = a.len
+    while i > 0 {
+        i -= 1
+        let delta = a.words[i] - b.words[i]
+        if delta != 0 { return delta }
+    }
+    return 0
+}
+
+// Subtract b from a, where a >= b.
+fn wide_sub(a: *Wide, b: *Wide) {
+    var i = 0
+    var borrow = 0
+    while i < b.len || borrow != 0 {
+        var n = a.words[i] - borrow
+        if i < b.len { n -= b.words[i] }
+        a.words[i] = n & WIDE_MASK
+        borrow = (n < 0) as i64
+        i += 1
+    }
+    while a.len > 1 && a.words[a.len - 1] == 0 { a.len -= 1 }
+}
+
+fn read_significand(s: *FloatScratch, count: i64, exp: i64, tail: bool) -> i64 {
+    // Both integers in this common case are exactly representable.
+    if count <= 15 && exp >= -15 && exp <= 15 {
+        var n = 0
+        var i = 0
+        while i < count { n = n * 10 + (s.digits[i] as i64); i += 1 }
+        if exp < 0 { return fp_divide(as_float(n), as_float(power10(-exp))) }
+        if exp == 0 { return as_float(n) }
+        return fp_multiply(as_float(n), as_float(power10(exp)))
+    }
+
+    // Longer numbers reduce to an exact fraction. After normalization
+    // the denominator is at most 10^1123 * 2, well within 3840 bits.
+    var num = wide(s.words, 0)
+    var den = wide(s.words + 128, 1)
+    var i = 0
+    while i < count {
+        var n = 0
+        var factor = 1
+        while i < count && factor < 1000000000 {
+            n = n * 10 + (s.digits[i] as i64)
+            i += 1
+            factor *= 10
+        }
+        wide_mul(&num, factor, n)
+    }
+    if exp < 0 { wide_pow10(&den, -exp) } else { wide_pow10(&num, exp) }
+    var e = wide_bits(&num) - wide_bits(&den)
+    if e < 0 { wide_shift(&num, -e) } else { wide_shift(&den, e) }
+    if wide_compare(&num, &den) < 0 { wide_mul(&num, 2, 0); e -= 1 }
+    var mant = 0
+    i = 0
+    while i < 56 {
+        mant = mant << 1
+        if wide_compare(&num, &den) >= 0 { wide_sub(&num, &den); mant += 1 }
+        wide_mul(&num, 2, 0)
+        i += 1
+    }
+    if tail || num.len > 1 || num.words[0] != 0 { mant = mant | 1 }
+    return pack(0, e, mant)
+}
+
+fn dec_digit(ch: u8) -> bool { ch >= 48 && ch <= 57 }
+
+// All binary64 rounding midpoints are integer multiples of 2^-1075
+// with at most 54 significant binary bits. They need at most 768
+// significant decimal digits. After 800 digits a sticky bit suffices.
+fn decimal_float(s: *FloatScratch, data: *u8, len: i64) -> i64 {
+    var i = 0
+    var sign = 0
+    if len > 0 && (data[0] == '-' || data[0] == '+') {
+        if data[0] == '-' { sign = FP_SIGN }
+        i = 1
+    }
+    var dot = false
+    var seen = false
+    var count = 0
+    var scale = 0
+    var tail = false
+    while i < len {
+        let c = data[i]
+        if dec_digit(c) {
+            seen = true
+            if dot { scale -= 1 }
+            if count > 0 || c != '0' {
+                if count < 800 { s.digits[count] = ((c as i64) - 48) as u8; count += 1 }
+                else { scale += 1; if c != '0' { tail = true } }
+            }
+        } else if c == '.' && !dot { dot = true }
+        else if c == '_' && i > 0 && i+1 < len && dec_digit(data[i-1]) && dec_digit(data[i+1]) {
+            // Separators must have a digit on each side.
+        } else { break }
+        i += 1
+    }
+    if !seen { return FP_INVALID }
+    if i < len && (data[i] == 'e' || data[i] == 'E') {
+        i += 1
+        var neg = false
+        if i < len && (data[i] == '+' || data[i] == '-') {
+            neg = data[i] == '-'
+            i += 1
+        }
+        if i >= len || !dec_digit(data[i]) { return FP_INVALID }
+        var exponent = 0
+        while i < len {
+            if dec_digit(data[i]) {
+                if exponent < 10000000000 { exponent = exponent * 10 + (data[i] as i64) - 48 }
+            } else if data[i] != '_' || i+1 >= len || !dec_digit(data[i+1]) { return FP_INVALID }
+            i += 1
+        }
+        if neg { scale -= exponent } else { scale += exponent }
+    }
+    if i != len { return FP_INVALID }
+    if count == 0 || scale + count < -323 { return sign }
+    if scale + count > 309 { return FP_INVALID }
+    let bits = read_significand(s, count, scale, tail)
+    if bits == FP_INVALID { return bits }
+    return sign | bits
+}
+
+// Produce the shortest sequence that reads back as the same binary64.
+// All four quantities have the common denominator den. The margins
+// reach halfway to the adjacent values. At a normal power of two the
+// preceding gap can be half as large as the following one.
+fn write_significand(s: *FloatScratch, mag: i64, exponent: *i64) -> i64 {
+    let raw = mag >> 52
+    let mant = if raw == 0 { mag } else { FP_ONE + (mag & FP_MASK) }
+    let shift = if raw == 0 { -1076 } else { raw - 1077 }
+    let narrow = raw > 1 && mant == FP_ONE
+    let even = (mag & 1) == 0
+    var rem = wide(s.words, 4 * mant)
+    var den = wide(s.words + 48, 1)
+    var low = wide(s.words + 96, if narrow { 1 } else { 2 })
+    var high = wide(s.words + 144, 2)
+    var tmp = wide(s.words + 192, 0)
+    if shift < 0 { wide_shift(&den, -shift) }
+    else {
+        wide_shift(&rem, shift)
+        wide_shift(&low, shift)
+        wide_shift(&high, shift)
+    }
+    // Approximate log10(2) by 78913 / 2^18 and correct with integers.
+    var k = (parts(mag).exp * 78913) >> 18
+    if k >= 0 { wide_pow10(&den, k) }
+    else {
+        wide_pow10(&rem, -k)
+        wide_pow10(&low, -k)
+        wide_pow10(&high, -k)
+    }
+    if wide_compare(&rem, &den) < 0 {
+        k -= 1
+        wide_mul(&rem, 10, 0)
+        wide_mul(&low, 10, 0)
+        wide_mul(&high, 10, 0)
+    }
+    wide_copy(&tmp, &den)
+    wide_mul(&tmp, 10, 0)
+    if wide_compare(&rem, &tmp) >= 0 { k += 1; wide_copy(&den, &tmp) }
+
+    var count = 0
+    while true {
+        var digit = 0
+        while wide_compare(&rem, &den) >= 0 {
+            wide_sub(&rem, &den)
+            digit += 1
+        }
+        s.digits[count] = (48 + digit) as u8
+        count += 1
+        wide_copy(&tmp, &den)
+        wide_sub(&tmp, &rem)
+        let down = wide_compare(&rem, &low) < (even as i64)
+        let up = wide_compare(&tmp, &high) < (even as i64)
+        if down || up {
+            let distance = wide_compare(&rem, &tmp)
+            if up && (!down || distance > 0 || (distance == 0 && (digit & 1) != 0)) {
+                while count > 0 && s.digits[count - 1] == '9' { count -= 1 }
+                if count == 0 {
+                    k += 1
+                    count = 1
+                    s.digits[0] = '1'
+                } else {
+                    s.digits[count - 1] = ((s.digits[count - 1] as i64) + 1) as u8
+                }
+            }
+            break
+        }
+        wide_mul(&rem, 10, 0)
+        wide_mul(&low, 10, 0)
+        wide_mul(&high, 10, 0)
+    }
+    *exponent = k
+    return count
+}
+
+fn write_float(s: *FloatScratch, b: *Buffer, bits: i64) {
+    let mag = bits & FP_ABS
+    if bits < 0 { push(b, 45) }
+    if mag == 0 { literal(b, "0.0"); return }
+    // Below 1e16 the shortest form of an integral float uses fixed notation.
+    if mag < 0x4341c37937e08000 && fp_integral(mag) {
+        decimal(b, fp_truncate(mag))
+        literal(b, ".0")
+        return
+    }
+    var k = 0
+    let count = write_significand(s, mag, &k)
+    let data = s.digits
+    if k < -4 || k >= 16 {
+        push(b, data[0] as i64)
+        if count > 1 { push(b, 46); append(b, data + 1, count - 1) }
+        if k < 0 { literal(b, "e-"); k = -k } else { literal(b, "e+") }
+        if k < 10 { push(b, 48) }
+        decimal(b, k)
+    } else if k < 0 {
+        literal(b, "0.")
+        while k < -1 { push(b, 48); k += 1 }
+        append(b, data, count)
+    } else if k + 1 < count {
+        append(b, data, k + 1)
+        push(b, 46)
+        append(b, data + (k + 1), count - k - 1)
+    } else {
+        append(b, data, count)
+        while k + 1 > count { push(b, 48); k -= 1 }
+        literal(b, ".0")
+    }
+}
