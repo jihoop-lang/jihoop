@@ -204,6 +204,8 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 | 검색 | `find(xs, item, start = 0)`은 `start`부터 찾은 첫 위치 또는 −1을 반환합니다. 음수는 끝에서부터 셉니다. `count(xs, item)`은 리스트의 일치 횟수나 문자열에서 겹치지 않는 일치 횟수를 반환합니다. |
 | 문자열 처리 | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
 | 문자 | `ord(ch)`와 `chr(code)`로 문자와 유니코드 스칼라 값을 변환합니다. `lower(s)`와 `upper(s)`는 ASCII 영문자의 대소문자를 바꿉니다. |
+| 수 계산 | `abs(x)`, `sqrt(x)`, `floor(x)`, `ceil(x)`. 제곱근은 실수, 내림과 올림은 정수를 반환합니다. |
+| 반올림 | `round(x)`는 가장 가까운 정수를 반환하며 중간값은 짝수로 반올림합니다. `round(x, digits)`는 입력의 타입을 유지합니다. `round(145, -1)`은 `140`, `round(2.675, 2)`는 `2.67`입니다. |
 | 나눗셈 | `floor_div(-7, 3)`은 아래로 내림해 −3을 반환합니다. |
 
 `split(text)`는 연속된 유니코드 공백을 하나의 구분자로 처리합니다. 구분자를

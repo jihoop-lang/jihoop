@@ -202,6 +202,8 @@ Slicing a range produces another constant-space range.
 | Search | `find(xs, item, start = 0)` gives the first index at or after `start`, or −1. Negative starts count from the end. `count(xs, item)` counts matches in lists or non-overlapping matches in strings. |
 | Work with text | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
 | Characters | `ord(ch)` and `chr(code)` convert between a character and a Unicode scalar. `lower(s)` and `upper(s)` change ASCII letters. |
+| Numbers | `abs(x)`, `sqrt(x)`, `floor(x)`, `ceil(x)`. The square root returns a float. Floor and ceiling return integers. |
+| Rounding | `round(x)` returns the nearest integer, with ties to even. `round(x, digits)` keeps the input type. `round(145, -1)` gives `140`, and `round(2.675, 2)` gives `2.67`. |
 | Division | `floor_div(-7, 3)` rounds down to −3. |
 
 `split(text)` splits on runs of Unicode whitespace. Giving an explicit
