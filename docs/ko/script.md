@@ -349,6 +349,36 @@ println(next(stream, "done"))        // done
 생략할 수 있습니다. 다른 인자도 있다면 `sum((x * x for x in xs), start=10)`처럼
 생성기 표현식을 괄호로 감싸세요.
 
+## 스트림 처리
+
+[itertools 모듈](../../lib/std/itertools.jhps)의 함수는 생성기를 반환합니다.
+아래 예제에서는 계속 수를 세는 생성기에서 짝수 다섯 개만 꺼낸 다음 두 개씩
+묶어서 합계를 출력합니다.
+
+```jhps
+import "@std/itertools.jhps" as it
+let readings = it.count(1) |> it.filter(x => x % 2 == 0) |> it.islice(5)
+for batch in it.batched(readings, 2) { println(batch, sum(batch)) }
+```
+
+- `it.count(start=0, step=1)`은 값을 하나 보낼 때마다 일반 산술 규칙에 따라
+  간격을 더합니다. `it.repeat(value, times)`는 같은 값을 반복합니다.
+  `times`를 생략하면 무한히 반복합니다. `it.chain(a, b, …)`은 여러 입력을 잇습니다.
+- `it.islice(xs, stop)`은 최대 `stop`개를 읽습니다. `it.islice(xs, start, stop, step=1)`은
+  앞의 `start`개를 건너뛰고 `step` 간격으로 고릅니다. 시작과 끝은 음수가 될 수
+  없고 끝 위치는 포함하지 않습니다. 끝을 `null`로 주면 마지막까지 읽습니다.
+  간격은 양수여야 합니다.
+- `it.map(xs, transform)`, `it.filter(xs, keep)`, `it.enumerate(xs, start=0)`,
+  `it.zip(a, b, …)`은 요청이 들어올 때마다 다음 항목을 계산합니다.
+  `it.zip`은 왼쪽 입력부터 차례로 읽고 가장 짧은 입력이 끝나면 멈춥니다.
+- `it.takewhile(xs, test)`는 처음으로 조건이 거짓이 되는 항목까지 읽고 그 앞의
+  항목들만 전달합니다. `it.dropwhile(xs, test)`는 그 앞부분을 건너뛰고 나머지
+  항목을 전달합니다.
+- `it.pairwise(xs)`는 이웃한 두 항목을 짝짓습니다. `it.batched(xs, n)`은 `n`개씩
+  리스트로 묶습니다. `strict=true`이면 마지막 묶음이 짧을 때 오류를 냅니다.
+- `it.accumulate(xs)`는 누적 합계를 전달합니다. `combine`으로 연산을 바꾸거나
+  `initial`을 지정해 항목을 읽기 전에 초깃값을 먼저 받을 수 있습니다.
+
 ## 집합
 
 `{3, 1, 3}`과 `set([1, 3])`은 원소가 같은 집합입니다. 빈 집합은 `set()`으로,

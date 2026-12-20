@@ -344,6 +344,35 @@ item calculations run as needed. A sole argument can omit the extra
 parentheses, as in `sum(x * x for x in range(1000))`. Keep them for
 `sum((x * x for x in xs), start=10)`.
 
+## Processing streams
+
+The [itertools module](../lib/std/itertools.jhps) returns generators. In
+this example the counter can continue indefinitely. Only the first five
+even readings are needed to produce the three batches.
+
+```jhps
+import "@std/itertools.jhps" as it
+let readings = it.count(1) |> it.filter(x => x % 2 == 0) |> it.islice(5)
+for batch in it.batched(readings, 2) { println(batch, sum(batch)) }
+```
+
+- `it.count(start=0, step=1)` adds the step after each value using ordinary
+  Script arithmetic. `it.repeat(value, times)` repeats the same value. Omit
+  `times` to repeat forever. `it.chain(a, b, …)` reads each input in turn.
+- `it.islice(xs, stop)` reads at most `stop` items. Use
+  `it.islice(xs, start, stop, step=1)` to skip a prefix and read items at
+  intervals of `step`. Bounds are nonnegative, the stop is exclusive, and `null`
+  as the stop means no upper bound. The step must be positive.
+- `it.map(xs, transform)`, `it.filter(xs, keep)`, `it.enumerate(xs, start=0)`
+  and `it.zip(a, b, …)` are lazy versions of the list-producing functions.
+  Zip reads inputs from left to right and stops at the shortest.
+- `it.takewhile(xs, test)` yields the matching prefix and consumes the first
+  nonmatch. `it.dropwhile(xs, test)` skips that prefix and yields the rest.
+- `it.pairwise(xs)` yields adjacent pairs. `it.batched(xs, n)` yields lists of
+  up to `n` items. Set `strict=true` to reject a short final batch.
+- `it.accumulate(xs)` yields running totals. Supply `combine` to change the
+  operation or `initial` to yield a starting value before reading any items.
+
 ## Sets
 
 `{3, 1, 3}` and `set([1, 3])` contain the same elements. `set()` creates
