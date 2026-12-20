@@ -63,7 +63,7 @@ available to the script. Diagnostics use `<command>` or `<stdin>`.
 ## Bindings and control flow
 
 Use `let` for a fixed binding and `var` for one you can reassign.
-Lists and dictionaries are shared, so a `let` binding still allows edits
+Lists, dictionaries and sets are shared, so a `let` binding still allows edits
 to their contents. The [word counter](../examples/script/count.jhps)
 keeps the order in which words first appear.
 
@@ -142,7 +142,7 @@ functions and variadic builtins such as `println` are positional only.
 
 Optional annotations check values at runtime on initialization,
 reassignment, function entry and return. Types are `any`, `null`,
-`bool`, `int` (also `i64`), `float`, `str` (also `string`), `bytes`, `list`, `dict`,
+`bool`, `int` (also `i64`), `float`, `str` (also `string`), `bytes`, `list`, `dict`, `set`,
 `range` and `fn`. Use `type(value)` for a value's type name.
 
 Integers are signed 64-bit values. Addition, subtraction and multiplication
@@ -212,7 +212,9 @@ Slicing a range produces another constant-space range.
 | Operation | Functions |
 | --- | --- |
 | Inspect or convert | `len(x)`, `type(x)`, `str(x)`, `int(x)`, `get(x, key, fallback)` with default `null`, `contains(x, item)` |
-| Edit a list | `push(list, item)` appends, `pop(list)` removes and returns the last item |
+| Edit a list | `push(list, item)` appends. `pop(list)` removes and returns the last item, `pop(list, i)` the item at position `i`. |
+| Edit a dictionary | `pop(d, key)` removes the entry and returns its value. A third argument gives a fallback for missing keys. `left \| right` merges into a new dictionary with the right side winning on duplicate keys. |
+| Clear | `clear(xs)` empties a list, set or dictionary in place. |
 | Inspect a dictionary | `keys(d)`, `values(d)` and `items(d)` in insertion order. Items are `[key, value]` pairs. |
 | Build | `list(xs)`, `dict(pairs)` or `dict(d)`. Omit the argument for an empty collection. |
 | Transform | `map(xs, f)`, `filter(xs, f)`, `enumerate(xs, start = 0)` and `zip(xs, ys, …)` return lists. Zip stops at the shortest input. |
@@ -234,6 +236,20 @@ each key once and preserves the order of ties. The default is ascending.
 ```sh
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
+
+## Sets
+
+`{3, 1, 3}` and `set([1, 3])` contain the same elements. `set()` creates
+an empty set, while `{}` creates an empty dictionary. A set accepts the
+same elements as dictionary keys. Iteration follows first insertion order.
+Equality ignores order. `{x % 3 for x in range(10)}` gives `{0, 1, 2}`.
+
+Use `x in a` to test membership, `a | b` for union, `a & b` for intersection,
+`a - b` for difference and `a ^ b` for symmetric difference. `a <= b`
+tests for a subset and `a < b` for a proper subset. `a.add(x)` inserts
+an element. `a.discard(x)` removes it if present. `a.pop()` removes and
+returns the last inserted element. Use `list(a)` before indexing or
+encoding as JSON.
 
 ## Binary data
 
