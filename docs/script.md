@@ -98,8 +98,12 @@ exactly as many values as the pattern requests. Inside a pattern
   stop value. The step defaults to one and can be negative. A range
   uses constant space.
 - Operators follow the [Jihoop precedence rules](language.md#scalars-and-operators).
-  `&&` and `||` short-circuit. `=`, `+=`, `-=` and `*=` update variables
-  and indexed elements. `==` compares lists and dictionaries by contents.
+  `&&` and `||` short-circuit. `==` compares lists and dictionaries by contents.
+- Assign with `=` or update a variable or indexed element with `+=`, `-=`,
+  `*=`, `/=`, `%=`, `**=`, `&=`, `|=`, `^=`, `<<=` or `>>=`. In
+  `xs[index()] **= 2`, `index()` runs once. A compound assignment stores
+  the result of the corresponding binary operator. For example, `d |= extra`
+  binds `d` to a new dictionary and leaves other references to the old one intact.
 
 ## Functions and pipelines
 
