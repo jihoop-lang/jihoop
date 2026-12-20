@@ -277,14 +277,19 @@ Slicing a range produces another constant-space range.
 | Order | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`. Omit the key to compare the values themselves. |
 | Search | `find(xs, item, start = 0)` gives the first index at or after `start`, or −1. Negative starts count from the end. `count(xs, item)` counts matches in lists or non-overlapping matches in strings. |
 | Work with text | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
-| Characters | `ord(ch)` and `chr(code)` convert between a character and a Unicode scalar. `lower(s)` and `upper(s)` change ASCII letters. |
+| Characters | `ord(ch)` and `chr(code)` convert between a character and a Unicode scalar. `lower(s)`, `upper(s)` and `casefold(s)` use Unicode 18. |
 | Numbers | `abs(x)`, `sqrt(x)`, `floor(x)`, `ceil(x)`. The square root returns a float. Floor and ceiling return integers. |
 | Rounding | `round(x)` returns the nearest integer, with ties to even. `round(x, digits)` keeps the input type. `round(145, -1)` gives `140`, and `round(2.675, 2)` gives `2.67`. |
 | Division | `floor_div(-7, 3)` rounds down to −3. |
 
+Case conversion uses the default Unicode rules without locale overrides.
+`"ΟΣ".lower()` produces `"ος"` with a final sigma. For caseless matching,
+compare folded strings. Both `"Straße".casefold()` and `"STRASSE".casefold()`
+give `"strasse"`. These operations do not normalize accents.
+
 `split(text)` splits on runs of Unicode whitespace. Giving an explicit
 separator keeps empty fields. The [word ranking example](../examples/script/top.jhps)
-reads standard input and uses `sorted(pairs, key=p => p[1], reverse=true)` to rank
+folds standard input and uses `sorted(pairs, key=p => p[1], reverse=true)` to rank
 the pairs by descending frequency. Sorting creates a new list, computes
 each key once and preserves the order of ties. The default is ascending.
 

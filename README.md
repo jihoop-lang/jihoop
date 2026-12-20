@@ -484,4 +484,6 @@ across functions, external linker or C FFI. The syntax and ABI may change.
 
 Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
 or [documentation index](docs/README.md). The code is distributed under
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE). The [Unicode tables](lib/std/script/unicode_data.jhp)
+include the Unicode License v3. Their [generator](scripts/unicode.jhps)
+uses Jihoop Script and the Unicode 18.0.0 Character Database.

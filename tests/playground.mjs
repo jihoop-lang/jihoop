@@ -51,6 +51,7 @@ for (const [name, argv, stdin, expected] of [
     '{"products":{"봄":20},"total":26}\n'],
   [count, ['-o', '지 후', '-o'], '', '-o 2\n지 후 1\n'],
   [top, ['2'], '봄 봄 BLUE\nBlue 봄 여름', '봄 3\nblue 2\n'],
+  [top, [], 'Straße STRASSE straße\nΟΣ ος', 'strasse 3\nοσ 2\n'],
   [jsonl, [], '{"quantity": 2}\n{"quantity": 40}', '{"total":42,"skipped":0}\n']
 ]) {
   const result = await compile({name, source: examples[name], argv, stdin})

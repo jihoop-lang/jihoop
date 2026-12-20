@@ -281,14 +281,20 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 | 정렬 | `sorted(xs, key, reverse)`, `min(xs, key)`, `max(xs, key)`에서 키 함수를 생략하면 값 자체를 비교합니다. |
 | 검색 | `find(xs, item, start = 0)`은 `start`부터 찾은 첫 위치 또는 −1을 반환합니다. 음수는 끝에서부터 셉니다. `count(xs, item)`은 리스트의 일치 횟수나 문자열에서 겹치지 않는 일치 횟수를 반환합니다. |
 | 문자열 처리 | `trim(s)`, `split(s, separator)`, `join(parts, separator)`, `replace(s, old, new)`, `starts_with(s, prefix)`, `ends_with(s, suffix)` |
-| 문자 | `ord(ch)`와 `chr(code)`로 문자와 유니코드 스칼라 값을 변환합니다. `lower(s)`와 `upper(s)`는 ASCII 영문자의 대소문자를 바꿉니다. |
+| 문자 | `ord(ch)`와 `chr(code)`로 문자와 유니코드 스칼라 값을 변환합니다. `lower(s)`, `upper(s)`, `casefold(s)`는 유니코드 18을 따릅니다. |
 | 수 계산 | `abs(x)`, `sqrt(x)`, `floor(x)`, `ceil(x)`. 제곱근은 실수, 내림과 올림은 정수를 반환합니다. |
 | 반올림 | `round(x)`는 가장 가까운 정수를 반환하며 중간값은 짝수로 반올림합니다. `round(x, digits)`는 입력의 타입을 유지합니다. `round(145, -1)`은 `140`, `round(2.675, 2)`는 `2.67`입니다. |
 | 나눗셈 | `floor_div(-7, 3)`은 아래로 내림해 −3을 반환합니다. |
 
+대소문자는 언어별 예외 없이 유니코드 기본 규칙에 따라 변환합니다.
+`"ΟΣ".lower()`의 결과는 끝 글자에 어말 시그마를 쓴 `"ος"`입니다. 대소문자를
+구분하지 않고 비교하려면 `casefold()`를 쓰세요. `"Straße".casefold()`와
+`"STRASSE".casefold()`는 모두 `"strasse"`가 됩니다. 이 함수들은 악센트 같은
+결합 문자를 정규화하지 않습니다.
+
 `split(text)`는 연속된 유니코드 공백을 하나의 구분자로 처리합니다. 구분자를
 지정하면 빈 항목도 유지합니다. [단어 빈도 순위 예제](../../examples/script/top.jhps)는
-표준 입력을 읽고 `sorted(pairs, key=p => p[1], reverse=true)`로 빈도가 높은 단어부터
+표준 입력에 `casefold()`를 적용하고 `sorted(pairs, key=p => p[1], reverse=true)`로 빈도가 높은 단어부터
 나열합니다. 정렬은 새 리스트를 만들고 원소마다 키를 한 번만 계산합니다.
 키가 같은 원소의 순서는 유지하며 기본값은 오름차순입니다.
 
