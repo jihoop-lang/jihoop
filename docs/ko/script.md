@@ -342,6 +342,31 @@ println(json_stringify({"total": total}))  // {"total":42}
 [Writer 테스트](../../tests/monad.jhps)는 Jihoop 소스를 생성하고 컴파일러를
 호출해 올바른 증명이 통과하는지, 틀린 증명에 예상한 진단이 나오는지 확인합니다.
 
+## 기술 통계
+
+`fsum(numbers, divisor = 1)`은 리스트에 있는 정수와 실수를 정확히 합산한 뒤
+양의 정수로 나누고, 마지막에 한 번 반올림해 실수로 반환합니다.
+예를 들어 `fsum([1e16, 1, -1e16])`은 `1.0`입니다. 기본 `sum`은 순서대로
+값을 더합니다.
+
+[통계 모듈](../../lib/std/statistics.jhps)은 숫자가 든 리스트를 처리합니다.
+
+```jhps
+import "@std/statistics.jhps" { mean, median, mode, pstdev }
+let samples = [2, 4, 4, 4, 5, 5, 7, 9]
+println(mean(samples), median(samples), mode(samples), pstdev(samples))  // 5.0 4.5 4 2.0
+```
+
+- 평균 `mean`과 중앙값 `median`은 값이 하나 이상 필요합니다. 정수들의
+  평균도 실수로 반환합니다. 값이 홀수 개이면 중앙값은 정렬한 뒤 가운데 값입니다.
+- 표본 분산 `variance`와 표본 표준편차 `stdev`는 값이 두 개 이상 필요하며
+  편차 제곱의 합을 **n − 1**로 나눕니다. 모집단을 다루는 `pvariance`와
+  `pstdev`는 **n**으로 나눕니다. 계산 중에 기준점과 단위를 조정하며,
+  중간 실수 연산에서 반올림 오차가 생길 수 있습니다.
+- `frequencies`는 순회한 값을 키로 삼아 빈도 딕셔너리를 만듭니다.
+  `multimode`는 모든 최빈값을 처음 나타난 순서대로 반환합니다. `mode`는
+  그중 첫 값을 반환하며 입력이 비어 있으면 오류가 납니다.
+
 ## CSV 읽기와 쓰기
 
 [CSV 모듈](../../lib/std/csv.jhps)은 따옴표 안의 쉼표와 줄바꿈, 연속된 두

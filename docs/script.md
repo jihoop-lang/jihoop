@@ -342,6 +342,31 @@ Run `./dev test --script` for a complete example of test automation without
 Python. The [Writer test](../tests/monad.jhps) generates Jihoop source, invokes
 the compiler and checks both successful proofs and expected diagnostics.
 
+## Descriptive statistics
+
+`fsum(numbers, divisor = 1)` adds a list of integers and floats, then
+divides by a positive integer. It accumulates the exact sum and rounds
+the final quotient once to a float. For example, `fsum([1e16, 1, -1e16])`
+returns `1.0`. Ordinary `sum` keeps its sequential arithmetic.
+
+The [statistics module](../lib/std/statistics.jhps) works with numeric lists.
+
+```jhps
+import "@std/statistics.jhps" { mean, median, mode, pstdev }
+let samples = [2, 4, 4, 4, 5, 5, 7, 9]
+println(mean(samples), median(samples), mode(samples), pstdev(samples))  // 5.0 4.5 4 2.0
+```
+
+- `mean` and `median` require at least one value. The mean is a float,
+  even for integers. The median of an odd number of values is the middle value.
+- `variance` and `stdev` use a sample of at least two values and divide
+  the sum of squared deviations by **n − 1**. `pvariance` and `pstdev`
+  use the whole population and divide by **n**. These functions scale and
+  center the data, and intermediate float operations can round.
+- `frequencies` builds a count dictionary for any iterable of valid keys.
+  `multimode` returns every most frequent key in order of first appearance.
+  `mode` returns the first one and raises an error on empty input.
+
 ## Read and write CSV
 
 The [CSV module](../lib/std/csv.jhps) handles quoted commas, doubled quotes,

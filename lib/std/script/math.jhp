@@ -95,3 +95,74 @@ fn math_value(m: *Machine, name: *u8, args: *Value, n: i64) -> Value {
     }
     return number(q)
 }
+
+// All finite inputs are multiples of 2^-1074. Accumulate signed,
+// uncarried base-2^30 digits in that unit. A list can contain at most
+// 2^25 slots, so even the busiest column needs fewer than 56 bits.
+fn add_exact(words: *i64, v: Value) {
+    let sign = if v.n < 0 { -1 } else { 1 }
+    var mag = v.n & FP_ABS
+    var shift = 1074
+    if v.kind == S_FLOAT {
+        shift = mag >> 52
+        if shift > 0 {
+            shift -= 1
+            mag = FP_ONE + (mag & FP_MASK)
+        }
+    } else if v.n == FP_SIGN {
+        mag = 1
+        shift += 63
+    } else if v.n < 0 { mag = -v.n }
+    var at = shift / 30
+    let offset = shift % 30
+    words[at] += sign * ((mag << offset) & WIDE_MASK)
+    mag = mag >> (30 - offset)
+    while mag != 0 {
+        at += 1
+        words[at] += sign * (mag & WIDE_MASK)
+        mag = mag >> 30
+    }
+}
+
+fn exact_sum(m: *Machine, items: Value, divisor: i64) -> Value {
+    if !expect(m, items, S_LIST) { return none() }
+    if divisor < 1 { return fail(m, "fsum divisor must be positive") }
+    // The largest scaled term has 2098 bits. 72 words also cover a
+    // carry of 25 bits and one sign bit after the last addition.
+    var num = wide(m.floats.words, 0)
+    let words = num.words
+    num.len = 72
+    var i = 0
+    while i < num.len { words[i] = 0; i += 1 }
+    i = 0
+    while i < items.obj.len {
+        let v = items.obj.items[i]
+        if v.kind != S_INT && v.kind != S_FLOAT { return fail(m, "fsum expects numbers") }
+        add_exact(words, v)
+        i += 1
+    }
+    i = 0
+    while i + 1 < num.len {
+        words[i + 1] += words[i] >> 30
+        words[i] = words[i] & WIDE_MASK
+        i += 1
+    }
+    var sign = 0
+    if words[num.len - 1] < 0 {
+        sign = FP_SIGN
+        var carry = 0
+        i = 0
+        while i < num.len {
+            let v = carry - words[i]
+            words[i] = v & WIDE_MASK
+            carry = v >> 30
+            i += 1
+        }
+    }
+    while num.len > 1 && words[num.len - 1] == 0 { num.len -= 1 }
+    if num.len == 1 && words[0] == 0 { return scalar(S_FLOAT, 0) }
+    var den = wide(m.floats.words + 128, divisor)
+    let bits = rounded_ratio(&num, &den, -1074, false)
+    if bits == FP_INVALID { return fail(m, "floating-point overflow") }
+    return scalar(S_FLOAT, sign | bits)
+}
