@@ -92,10 +92,19 @@ separately packages the compiler, [three libraries](packages.md#installed-librar
 manual and license from one checkout. For a working installation, use
 the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
-To [check a release directory](../tests/release.py) before publishing
-or after downloading all four files, run these commands from the checkout
-root. The test verifies the file list and checksums, compares each compiler
-with a fresh build and checks for embedded library sources.
+The [release check](../tests/release.jhps) verifies the file list and
+checksums, compares each compiler with a fresh build and checks for
+embedded library sources. Run it from the checkout used to build the
+artifacts. It uses `gzip` and `sha256sum` on Linux. Replace `out/release`
+with the directory containing the four files.
+
+```sh
+./dev
+out/jihoop run tests/release.jhps -- out/release
+```
+
+For the historical 0.9.0 downloads, use the original check from a
+`v0.9.0` checkout.
 
 ```sh
 ./dev
