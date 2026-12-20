@@ -1,0 +1,107 @@
+// A generator stores one suspended Script frame in an ordinary traced
+// object. base is the next instruction (0 closed, -1 running), parent is
+// the lexical scope and step counts saved operands. Any remaining items
+// hold try handlers. No pointers into the VM stack survive a suspension.
+fn end_generator(state: *Object) {
+    state.base = 0
+    state.parent = null
+    state.items = null
+    state.len = 0
+    state.cap = 0
+    state.step = 0
+}
+
+fn close_generator(m: *Machine, v: Value) -> Value {
+    if !expect(m, v, S_GENERATOR) { return none() }
+    if v.obj.base < 0 { return fail(m, "generator is already running") }
+    restore_readers(m, v.obj, 0)
+    end_generator(v.obj)
+    return none()
+}
+
+// A generator interrupted by an uncaught error cannot be resumed. Unlike
+// paused readers, its active readers are still on the normal reader stack.
+fn abandon_generators(m: *Machine, depth: i64) {
+    var i = m.depth
+    while i > depth {
+        i -= 1
+        let call = m.calls + i
+        if call.done != 0 { end_generator(m.stack[call.base - 2].obj) }
+    }
+}
+
+// SC_NEXT leaves the iterable and cursor in place. next() instead leaves
+// the generator and a fallback (S_ANY for an omitted fallback).
+fn exhausted(m: *Machine, base: i64, done: i64) {
+    m.top = base - 2
+    if done > 0 { m.pc = done; return }
+    let fallback = m.stack[base - 1]
+    if fallback.kind == S_ANY { fail(m, "generator exhausted"); return }
+    m.stack[m.top] = fallback
+    m.top += 1
+}
+
+fn resume_generator(m: *Machine, state: *Object, done: i64) {
+    let base = m.top
+    if state.base == 0 { exhausted(m, base, done); return }
+    if state.base < 0 { fail(m, "generator is already running"); return }
+    if m.depth >= CALL_LIMIT { fail(m, "call depth limit exceeded"); return }
+    if state.step >= STACK_LIMIT - base { fail(m, "value stack limit exceeded"); return }
+    if state.len - state.step > CALL_LIMIT - m.active { fail(m, "too many active handlers"); return }
+    let call = m.calls + m.depth
+    call.scope = m.scope
+    call.pc = m.pc
+    call.base = base
+    call.done = done
+    m.depth += 1
+    m.pc = state.base
+    m.scope = state.parent
+    copy_bytes((m.stack + base) as *u8, state.items as *u8, state.step * size_of(Value))
+    m.top += state.step
+    var i = state.step
+    while i < state.len {
+        let saved = state.items[i]
+        let h = m.handlers + m.active
+        h.pc = saved.n >> 32
+        h.top = base + (saved.n & 0xffffffff)
+        h.scope = saved.obj
+        h.depth = m.depth
+        m.active += 1
+        i += 1
+    }
+    restore_readers(m, state, base)
+    state.parent = null
+    state.len = 0
+    state.base = -1
+}
+
+fn suspend_generator(m: *Machine) {
+    let call = m.calls + (m.depth - 1)
+    let base = call.base
+    let state = m.stack[base - 2].obj
+    let value = m.stack[m.top - 1]
+    state.base = m.pc
+    state.parent = m.scope
+    state.step = m.top - 1 - base
+    grow(m, state, state.step)
+    copy_bytes(state.items as *u8, (m.stack + base) as *u8, state.step * size_of(Value))
+    state.len = state.step
+    var first = m.active
+    while first > 0 && m.handlers[first - 1].depth == m.depth { first -= 1 }
+    var i = first
+    while i < m.active {
+        let h = m.handlers + i
+        var saved = number((h.pc << 32) | (h.top - base))
+        saved.obj = h.scope
+        add_item(m, state, saved)
+        i += 1
+    }
+    m.active = first
+    park_readers(m, state, base)
+    m.depth -= 1
+    m.scope = call.scope
+    m.pc = call.pc
+    m.top = if call.done > 0 { base } else { base - 2 }
+    m.stack[m.top] = value
+    m.top += 1
+}

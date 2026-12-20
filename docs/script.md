@@ -185,7 +185,7 @@ functions and variadic builtins such as `println` are positional only.
 Optional annotations check values at runtime on initialization,
 reassignment, function entry and return. Types are `any`, `null`,
 `bool`, `int` (also `i64`), `float`, `str` (also `string`), `bytes`, `list`, `dict`, `set`,
-`range`, `lines` and `fn`. Use `type(value)` for a value's type name.
+`range`, `lines`, `generator` and `fn`. Use `type(value)` for a value's type name.
 
 Integers are signed 64-bit values. Addition, subtraction and multiplication
 wrap. Division truncates toward zero. Division by zero and the smallest
@@ -296,6 +296,40 @@ each key once and preserves the order of ties. The default is ascending.
 ```sh
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
+
+## Generators
+
+A function with `yield` produces a one-pass generator. Calling it checks
+its arguments and evaluates defaults. The first request for an item starts
+the body. Each `yield` pauses the function until the next request.
+
+```jhps
+fn countdown(n: int) -> generator {
+    var i = n
+    while i > 0 {
+        yield i
+        i -= 1
+    }
+    yield null
+}
+
+let stream = countdown(3)
+println(next(stream), next(stream))  // 3 2
+println(list(stream))                // [1, null]
+println(next(stream, "done"))        // done
+```
+
+- `iter(xs)` makes a generator over an iterable, or returns the same generator
+  if given one. `next(g)` raises an error on exhaustion. `next(g, fallback)`
+  returns the fallback then. A yielded `null` is an ordinary item.
+- Use `for`, comprehensions or functions such as `sum` and `any` to consume
+  a generator. A `break` in the caller leaves it ready to resume. Use
+  `list(g)` to collect all remaining items. Avoid this for infinite streams.
+- A bare `return`, the end of the body or an uncaught error finishes the
+  generator. Only `yield` sends items to the caller. Use `close(g)` to stop
+  early and close files opened by suspended `for line in lines(path)` loops.
+  Closing an already finished generator is safe. A generator cannot call
+  `next` or `close` on itself while running.
 
 ## Sets
 

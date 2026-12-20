@@ -1,6 +1,5 @@
 fn sc_return(p: *Script, site: *Token) {
-    sc_check(p, site, p.result)
-    sc_emit(p, site, SC_RETURN, 0)
+    sc_emit(p, site, SC_RETURN, p.function.result)
 }
 
 // Names in a scope form a reversed linked list. Store the parameters
@@ -26,9 +25,10 @@ fn sc_parameters(p: *Script) -> i64 {
 fn sc_function(p: *Script, site: *Token, name: *ScriptName, single: *Token, arrow: bool) {
     sc_nest(p)
     let outer_loop = p.loop
-    let result = p.result
+    let outer_function = p.function
+    var function = zeroed(ScriptFunction)
+    p.function = null
     p.loop = null
-    p.result = S_ANY
     let start = sc_pc(p)
     sc_emit(p, site, SC_FUNCTION, 0)
     sc_emit(p, site, SC_FRAME, 0)
@@ -69,7 +69,7 @@ fn sc_function(p: *Script, site: *Token, name: *ScriptName, single: *Token, arro
             }
             if !sc_eat(p, ",") { sc_expect(p, ")"); break }
         }
-        if sc_eat(p, "->") { p.result = sc_type(p) }
+        if sc_eat(p, "->") { function.result = sc_type(p) }
         if arrow { sc_expect(p, "=>") }
     }
     let fixed = p.scope.slots - (rest as i64)
@@ -81,6 +81,11 @@ fn sc_function(p: *Script, site: *Token, name: *ScriptName, single: *Token, arro
     }
     let params = sc_parameters(p)
     if name != null { name.arity = arity; name.params = params }
+    p.function = &function
+    // A yield anywhere in this body changes the call result. Leave
+    // parameter checks and defaults on the eager side of this boundary.
+    let body = sc_pc(p)
+    sc_emit(p, site, SC_BODY, 0)
     if sc_eat(p, "{") {
         sc_statements(p, true)
         sc_expect(p, "}")
@@ -88,11 +93,20 @@ fn sc_function(p: *Script, site: *Token, name: *ScriptName, single: *Token, arro
         if !arrow { sc_expect(p, "=>") }
         sc_expr(p, 0);
     }
+    if function.generator {
+        if function.result != S_ANY && function.result != S_GENERATOR {
+            error(site, "a function with yield must return a generator")
+        }
+        if function.value_return != null {
+            error(function.value_return, "a generator can only use a bare return")
+        }
+        sc_patch(p, body, 1)
+    }
     sc_return(p, site)
     sc_patch(p, start, (params << 32) | sc_pc(p))
     sc_patch(p, start + 1, (arity << 32) | p.scope.slots)
     p.scope = p.scope.outer
-    p.result = result
+    p.function = outer_function
     p.loop = outer_loop
     p.depth -= 1
 }
@@ -391,11 +405,21 @@ fn sc_statement(p: *Script) -> bool {
     } else if sc_eat(p, "for") { sc_loop(p, site, true) }
     else if sc_eat(p, "while") { sc_loop(p, site, false) }
     else if sc_eat(p, "break") || sc_eat(p, "continue") { sc_jump(p, site) }
-    else if sc_eat(p, "return") {
-        if p.result < 0 { error(site, "return outside a function") }
+    else if sc_eat(p, "return") || sc_eat(p, "yield") {
+        let suspend = spelled(site, "yield")
+        if p.function == null {
+            if suspend { error(site, "yield outside a function") }
+            error(site, "return outside a function")
+        }
         if sc_ends(p) || spelled(p.tok, ";") { sc_emit(p, site, SC_NULL, 0) }
-        else { sc_expr(p, 0); }
-        sc_return(p, site)
+        else {
+            if !suspend { p.function.value_return = site }
+            sc_expr(p, 0);
+        }
+        if suspend {
+            p.function.generator = true
+            sc_emit(p, site, SC_YIELD, 0)
+        } else { sc_return(p, site) }
     } else if sc_eat(p, "throw") {
         sc_expr(p, 0);
         sc_emit(p, site, SC_THROW, 0)

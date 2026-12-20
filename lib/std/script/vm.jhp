@@ -1,7 +1,14 @@
+// Block bases are relative to their call. Suspended generators can move
+// to a different stack height between iterations.
+fn frame_base(m: *Machine) -> i64 {
+    if m.depth == 0 { return 0 }
+    return m.calls[m.depth - 1].base
+}
+
 fn enter(m: *Machine, parent: *Object, count: i64, base: i64) {
     let scope = object(m.heap)
     scope.parent = parent
-    scope.base = base
+    scope.base = base - frame_base(m)
     grow(m, scope, count)
     scope.len = count
     m.scope = scope
@@ -53,6 +60,7 @@ fn make_collection(m: *Machine, op: i64, count: i64) {
 // runs. For text the cursor is a byte offset, avoiding quadratic scans.
 fn next_item(m: *Machine, done: i64) {
     let v = m.stack[m.top - 2]
+    if v.kind == S_GENERATOR { resume_generator(m, v.obj, done); return }
     if v.kind == S_LINES {
         let line = if v.obj == null { read_line(m, v.n != 0) } else { file_line(m, v.obj, v.n != 0) }
         if m.failed { return }
@@ -166,6 +174,15 @@ fn invoke(m: *Machine, spec: i64, comptime native: fn(*Machine, i64, *Value) -> 
             args = place_arguments(m, builtin_parameters(name, argc), argc | (argc << 16), args, spec)
             if m.failed { return }
         }
+        if equal(name, "next") {
+            if !expect(m, args[0], S_GENERATOR) { return }
+            let v = args[0]
+            m.stack[start] = v
+            m.stack[start + 1] = if argc == 2 { args[1] } else { zeroed(Value) }
+            m.top = start + 2
+            resume_generator(m, v.obj, -1)
+            return
+        }
         m.stack[start] = builtin(m, name, args, argc)
         m.top = start + 1
         return
@@ -211,6 +228,7 @@ fn invoke(m: *Machine, spec: i64, comptime native: fn(*Machine, i64, *Value) -> 
     call.pc = m.pc
     call.base = start
     call.scope = m.scope
+    call.done = 0
     m.depth += 1
     m.top = start
     m.pc = fnval.n + 1
@@ -255,6 +273,7 @@ fn recover(m: *Machine) {
     set_key(m, err.obj, string(m, "trace"), trace)
     m.failed = false
     m.reason = null
+    abandon_generators(m, h.depth)
     m.scope = h.scope
     m.depth = h.depth
     m.pc = h.pc
@@ -273,8 +292,8 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
         // A break, return, exception or exhausted iterator drops its
         // cursor. Close the corresponding files before executing more code.
         if m.readers != null && m.readers.top > m.top { close_readers(m, m.top) }
-        if block != m.heap.head {
-            if heap_bytes(m.heap) >= m.threshold { collect(m) }
+        if block != m.heap.head || m.parked_count >= m.reader_limit {
+            if m.parked_count >= m.reader_limit || heap_bytes(m.heap) >= m.threshold { collect(m) }
             block = m.heap.head
         }
         let op = m.code[m.pc * 2] & 255
@@ -331,20 +350,38 @@ fn interpret(m: *Machine, comptime native: fn(*Machine, i64, *Value) -> Value) -
         else if op == SC_THROW {
             let v = stack[t - 1]
             if expect(m, v, S_STR) { fail_text(m, v.obj.data, v.obj.len); }
-        } else if op == SC_RETURN {
-            while m.active > 0 && m.handlers[m.active - 1].depth == m.depth { m.active -= 1 }
+        } else if op == SC_BODY {
+            if arg == 0 { continue }
+            let value = container(m, S_GENERATOR)
+            value.obj.base = m.pc
+            value.obj.parent = m.scope
             m.depth -= 1
             let call = m.calls + m.depth
+            m.scope = call.scope
+            m.pc = call.pc
+            stack[call.base] = value
+            m.top = call.base + 1
+        } else if op == SC_YIELD { suspend_generator(m) }
+        else if op == SC_RETURN {
+            let call = m.calls + (m.depth - 1)
+            if call.done == 0 && arg != S_ANY && !expect(m, stack[t - 1], arg) { continue }
+            while m.active > 0 && m.handlers[m.active - 1].depth == m.depth { m.active -= 1 }
+            m.depth -= 1
             m.pc = call.pc
             m.scope = call.scope
-            stack[call.base] = stack[t - 1]
-            m.top = call.base + 1
+            if call.done != 0 {
+                end_generator(stack[call.base - 2].obj)
+                exhausted(m, call.base, call.done)
+            } else {
+                stack[call.base] = stack[t - 1]
+                m.top = call.base + 1
+            }
         } else if op == SC_ENTER { enter(m, m.scope, arg & 0xffffffff, t - (arg >> 32)) }
         else if op == SC_LEAVE { m.scope = m.scope.parent }
         else if op == SC_UNWIND {
             var levels = arg
             while levels > 0 {
-                m.top = m.scope.base
+                m.top = frame_base(m) + m.scope.base
                 m.scope = m.scope.parent
                 // A break or continue can leave one or more try blocks.
                 if m.active > 0 {

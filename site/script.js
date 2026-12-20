@@ -8,7 +8,7 @@
 
   const keywords = new Set([
     'import', 'pub', 'as', 'fn', 'let', 'var', 'if', 'else', 'while', 'for', 'in',
-    'break', 'continue', 'return', 'try', 'catch', 'throw'
+    'break', 'continue', 'return', 'yield', 'try', 'catch', 'throw'
   ])
   const tokens = new RegExp([
     /(?<comment>^#![^\n]*|\/\/[^\n]*|\/\*[\s\S]*?\*\/)/,

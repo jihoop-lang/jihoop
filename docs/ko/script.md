@@ -188,7 +188,7 @@ println(next(2), next(3))  // 12 15
 
 타입 표기는 선택 사항입니다. 타입을 적으면 초기화, 재대입, 함수 호출과 반환
 시점에 값을 검사합니다. `any`, `null`, `bool`, `int`(`i64`), `float`, `str`(`string`),
-`bytes`, `list`, `dict`, `set`, `range`, `lines`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
+`bytes`, `list`, `dict`, `set`, `range`, `lines`, `generator`, `fn`을 지원합니다. `type(value)`로 값의 타입 이름을
 확인할 수 있습니다.
 
 정수는 부호 있는 64비트 값입니다. 덧셈·뺄셈·곱셈에서 범위를 넘으면 하위
@@ -301,6 +301,40 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 ```sh
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
+
+## 생성기
+
+`yield`가 들어간 함수를 호출하면 한 번만 순회할 수 있는 생성기가 생깁니다.
+호출할 때 인자를 검사하고 기본값을 계산합니다. 첫 항목을 요청하면 본문 실행을
+시작하고, `yield`를 만날 때마다 값을 하나 건넨 뒤 다음 요청까지 멈춥니다.
+
+```jhps
+fn countdown(n: int) -> generator {
+    var i = n
+    while i > 0 {
+        yield i
+        i -= 1
+    }
+    yield null
+}
+
+let stream = countdown(3)
+println(next(stream), next(stream))  // 3 2
+println(list(stream))                // [1, null]
+println(next(stream, "done"))        // done
+```
+
+- `iter(xs)`는 순회 가능한 값에서 생성기를 만듭니다. 이미 생성기라면 그대로
+  반환합니다. 값이 더 없을 때 `next(g)`는 오류를 내고 `next(g, fallback)`은
+  지정한 기본값을 반환합니다. `yield null`도 항목 하나를 건넵니다.
+- `for`, 컴프리헨션, `sum`이나 `any` 같은 함수로 생성기를 순회할 수 있습니다.
+  호출한 쪽에서 `break`로 빠져나와도 나중에 이어서 읽을 수 있습니다.
+  `list(g)`는 남은 항목을 모두 모으므로 무한 생성기에는 쓰지 마세요.
+- 값 없는 `return`, 함수 끝, 처리하지 않은 오류를 만나면 생성기가 끝납니다.
+  호출한 쪽에 항목을 건넬 때는 `yield`를 씁니다. 일찍 끝내려면 `close(g)`를
+  호출하세요. 멈춰 있던 `for line in lines(path)` 반복문이 연 파일도 닫습니다.
+  끝난 생성기를 다시 닫아도 됩니다. 실행 중인 생성기는 자기 자신에 대해
+  `next`나 `close`를 호출할 수 없습니다.
 
 ## 집합
 

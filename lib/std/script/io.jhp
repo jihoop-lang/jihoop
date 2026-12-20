@@ -24,6 +24,7 @@ fn read_line(m: *Machine, keep: bool) -> Value {
 // Reuse buffers between loops and keep no pointers into the moving heap.
 struct LineReader {
     previous: *LineReader
+    owner: *Object // weak, only while a generator is suspended
     top: i64
     fd: i64
     data: *u8
@@ -33,14 +34,68 @@ struct LineReader {
 
 const LINE_BUFFER = 8192
 
+fn recycle_reader(m: *Machine, r: *LineReader) {
+    os_close(r.fd)
+    r.owner = null
+    r.previous = m.spare
+    m.spare = r
+}
+
 fn close_readers(m: *Machine, top: i64) {
     while m.readers != null && m.readers.top > top {
         let r = m.readers
         m.readers = r.previous
-        os_close(r.fd)
-        r.previous = m.spare
-        m.spare = r
+        recycle_reader(m, r)
     }
+}
+
+// Suspension reverses the inner part of the reader stack. Restoring
+// reverses it again, relative to the new caller's stack height.
+fn park_readers(m: *Machine, owner: *Object, base: i64) {
+    while m.readers != null && m.readers.top > base {
+        let r = m.readers
+        m.readers = r.previous
+        r.previous = m.parked
+        m.parked = r
+        m.parked_count += 1
+        r.owner = owner
+        r.top -= base
+    }
+}
+
+// A zero base closes the files instead. A null owner selects every file,
+// including when a child process is about to replace its image.
+fn restore_readers(m: *Machine, owner: *Object, base: i64) {
+    var link = &m.parked
+    while *link != null {
+        let r = *link
+        if owner != null && r.owner != owner { link = &r.previous; continue }
+        *link = r.previous
+        m.parked_count -= 1
+        if base == 0 { recycle_reader(m, r); continue }
+        r.owner = null
+        r.top += base
+        r.previous = m.readers
+        m.readers = r
+    }
+}
+
+// A suspended file must not keep its generator alive. Trigger collection
+// under descriptor pressure even when little memory has been allocated.
+fn sweep_readers(m: *Machine) {
+    var link = &m.parked
+    while *link != null {
+        let r = *link
+        if r.owner.forwarding != null {
+            r.owner = r.owner.forwarding
+            link = &r.previous
+        } else {
+            *link = r.previous
+            m.parked_count -= 1
+            recycle_reader(m, r)
+        }
+    }
+    m.reader_limit = m.parked_count + 8
 }
 
 fn file_line(m: *Machine, path: *Object, keep: bool) -> Value {
