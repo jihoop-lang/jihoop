@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import time
 
-from code_size import measure as code_bytes
 from run import NATIVE, cpu_model, pin_cpu, sha256, version
 
 
@@ -21,6 +20,12 @@ CASES = {
         if m < 0 { return 1 }
         os_unmap(m as *u8, 4096)"""),
 }
+
+
+def code_bytes(compiler, source, target, dest):
+    # Share the ELF reader with bench/code_size.jhps outside the timed runs.
+    script = 'import "bench/image.jhps" { code_bytes }\nprintln(code_bytes(args[0], args[1], args[2], args[3]))'
+    return int(subprocess.check_output(["out/jihoop", "-c", script, compiler, source, target, dest]))
 
 
 def program(case, root):
