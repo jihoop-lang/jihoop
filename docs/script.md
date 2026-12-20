@@ -333,6 +333,10 @@ println(next(stream, "done"))        // done
   early and close files opened by suspended `for line in lines(path)` loops.
   Closing an already finished generator is safe. A generator cannot call
   `next` or `close` on itself while running.
+- `yield from xs` passes along every item from `xs` before continuing.
+  For example, `fn both(a, b) { yield from a; yield from b }` joins two
+  streams. Closing `both(a, b)` during the first stream also closes `a` if
+  it is a generator. A normal `for x in a { yield x }` leaves `a` open.
 
 Write `(x * x for x in xs if x > 0)` to build a generator expression.
 The first iterable is evaluated immediately. Filters, nested loops and

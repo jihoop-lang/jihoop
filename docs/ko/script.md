@@ -338,6 +338,10 @@ println(next(stream, "done"))        // done
   호출하세요. 멈춰 있던 `for line in lines(path)` 반복문이 연 파일도 닫습니다.
   끝난 생성기를 다시 닫아도 됩니다. 실행 중인 생성기는 자기 자신에 대해
   `next`나 `close`를 호출할 수 없습니다.
+- `yield from xs`는 `xs`의 항목을 하나씩 전달한 후 다음 문장으로 넘어갑니다.
+  `fn both(a, b) { yield from a; yield from b }`로 두 입력을 이어 보세요.
+  `a`가 생성기라면 `a`를 읽던 도중 바깥 생성기를 닫을 때 `a`도 함께 닫힙니다.
+  일반 `for x in a { yield x }` 반복문은 `a`를 열어 둡니다.
 
 `(x * x for x in xs if x > 0)`처럼 생성기 표현식을 쓸 수도 있습니다. 첫 번째
 순회 대상은 즉시 계산하고 조건, 중첩 반복, 항목 계산은 값이 필요할 때 진행합니다.

@@ -22,16 +22,19 @@
     if (!target.closest('[data-lang="jhps"]')) return native(text, target)
     const fragment = document.createDocumentFragment()
     let start = 0
+    let previous
     for (const match of text.matchAll(tokens)) {
       const {name} = match.groups
       let kind
       if (name === undefined) kind = match.groups.comment ? 'comment' : match.groups.str ? 'str' : 'num'
-      else if (keywords.has(name)) kind = 'kw'
+      else if (keywords.has(name) || (name === 'from' && previous === 'yield' &&
+               /^[ \t]+$/.test(text.slice(start, match.index)))) kind = 'kw'
       else if (name === 'true' || name === 'false' || name === 'null') kind = 'num'
       else if (text[match.index + name.length] === '(') kind = 'fn'
       else continue
       const span = document.createElement('span')
       span.className = kind
+      previous = match[0]
       span.textContent = match[0]
       fragment.append(text.slice(start, match.index), span)
       start = match.index + match[0].length
