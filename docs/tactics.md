@@ -88,7 +88,11 @@ write the patterns explicitly. This also supports the `return` clauses
 and induction hypotheses of [higher inductive matches](hit.md).
 
 ```jihoop check
-import "@libmath/data/nat.jhp" { Nat, plusNat, suc, zero }
+hit Nat { zero: Nat, suc(n: Nat): Nat }
+
+def plusNat(a: Nat, b: Nat) -> Nat {
+    match a { zero => b, suc(_) with (k) => suc(k) }
+}
 
 theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
     cases n {
@@ -130,7 +134,7 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 ```
 
 - `trans y` splits a path in a fixed type at `y`. It composes the two
-  paths with the same box as [`concat`](../lib/libmath/foundations/cubical.jhp).
+  paths with the same box as [`concat`](https://github.com/jihoop-lang/libmath/blob/main/foundations/cubical.jhp).
 - `symm` reverses the goal. For `PathP` it also reverses the family.
 - `funext x` turns a path of functions into a pointwise path at a fresh
   argument `x`. The domain must be fixed. The codomain may depend on
@@ -143,13 +147,12 @@ Use `rw <- p` for the opposite direction. A rewrite leaves the new
 goal for the next tactic, even when `refl` suffices.
 
 ```jihoop check
-import "@libmath/algebra/group.jhp" { Group, mul, undoLeft }
-
-theorem cancel(A: Type, G: Group(A), x: A, y: A, z: A,
-    p: Path(A, mul(G, x, y), mul(G, x, z))) -> Path(A, y, z) by {
-    rw <- undoLeft(G, x, y)
+theorem cancel(A: Type, f: A -> A, g: A -> A,
+    undo: (a: A) -> Path(A, g(f(a)), a),
+    y: A, z: A, p: Path(A, f(y), f(z))) -> Path(A, y, z) by {
+    rw <- undo(y)
     rw p
-    exact undoLeft(G, x, z)
+    exact undo(z)
 }
 
 def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
@@ -159,8 +162,8 @@ def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
 }
 ```
 
-The first rewrite in `cancel` expands `y` to `x⁻¹ · (x · y)`. The second
-changes `x · y` to `x · z` inside that product. The last step cancels `x`.
+The first rewrite in `cancel` expands `y` to `g(f(y))`. The second changes
+`f(y)` to `f(z)`. The last step closes the goal with `undo(z)`.
 
 Automatic rewriting looks for all matching endpoints in the normalized
 goal. It can reconstruct common forms such as function applications,

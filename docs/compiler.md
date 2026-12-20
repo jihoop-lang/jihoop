@@ -2,8 +2,8 @@
 
 ## Driver
 
-The [entry point](../compiler/main.jhp) matches a `Command` sum. Compilation
-commands load and check the whole translation unit before performing the
+The [entry point](../compiler/main.jhp) matches a `Command` sum. The [driver](../compiler/driver.jhp)
+loads and checks the whole translation unit before performing the
 chosen action. The paths below are relative to the repository root.
 
 | Example | Effect |
@@ -15,13 +15,11 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check --lib lib/std/option.jhp` | Check a library without requiring a `main` function. |
-| `out/jihoop check lib/libmath/foundations/univalence.jhp` | Check a cubical library without a runtime entry point. |
+| `out/jihoop check examples/kernel.jhp` | Check a proof without a runtime entry point. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
 | `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
-| `out/jihoop run examples/script/pipeline.jhps` | Run a [Jihoop Script](script.md) file. |
-| `out/jihoop repl` | Start a Jihoop Script session on Linux. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
 
 For [projects and packages](packages.md), omit the source argument to use
@@ -65,7 +63,7 @@ target-specific siblings, manifests and lock files. Save a change to
 see the next result. Stop the session with Ctrl+C.
 
 ```sh
-out/jihoop check --watch --offline examples/modules/groups.jhp
+out/jihoop check --watch --offline examples/modules/switch.jhp
 ```
 
 For a tool that controls the timing, `--incremental` checks once and
@@ -73,7 +71,7 @@ checks again for each newline on standard input. EOF ends the session.
 This example checks the same proof twice.
 
 ```sh
-printf '\n' | out/jihoop check --incremental --cubical-stats lib/libmath/data/nat.jhp
+printf '\n' | out/jihoop check --incremental --cubical-stats examples/modules/switch.jhp
 ```
 
 The [session](../compiler/incremental.jhp) reports module counts on
@@ -111,7 +109,7 @@ a proof share the declaration's allowance. When a limit runs out the error
 names the phase, declaration and option that stopped the check.
 
 ```sh
-out/jihoop check --cubical-stats lib/libmath/category/yoneda.jhp
+out/jihoop check --cubical-stats examples/modules/switch.jhp
 out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.jhp
 ```
 
@@ -120,9 +118,9 @@ counts kernel operations such as allocating terms, substituting and
 comparing normal forms. Counts can change with compiler versions and
 import order.
 
-In the [group example](../examples/modules/groups.jhp), the `theorem`
-row for `GroupTheory::squareUnit` checks the general proof. A `specialize`
-row for `Bits::squareUnit` accounts for substituting the arguments of
+In the [switch example](../examples/modules/switch.jhp), the `theorem`
+row for `Switch::initial` checks the general proof. A `specialize`
+row for `Signal::initial` accounts for substituting the arguments of
 that instance. A repeated check of an unchanged program can have zero
 work and zero new nodes.
 
@@ -155,7 +153,7 @@ output. For long pages, try `jihoop doc language | less`. Use
 
 `jihoop search sum types` searches for one literal phrase, including
 across line wraps. ASCII letters match either case. Symbols such as
-`π₁` and compiler options such as `-O3` work too. Each matching page
+`|>` and compiler options such as `-O3` work too. Each matching page
 appears once with a command to open it. Matches in headings take priority
 over body text. A matching line includes its line number. An unknown page
 or an empty result returns status 1. A missing search term returns 2.

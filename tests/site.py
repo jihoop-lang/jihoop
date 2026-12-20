@@ -13,7 +13,7 @@ EXAMPLES = json.loads((SITE / "examples.json").read_text())
 
 
 def example_path(name):
-    return "examples/" + (name if name.endswith(".jhps") else name + ".jhp")
+    return f"examples/{name}.jhp"
 
 
 class Page(HTMLParser):
@@ -79,6 +79,9 @@ def verify_link(origin, url, pages):
     if parsed.netloc != urlsplit(BASE).netloc:
         assert parsed.scheme == "https", (origin, url)
         return
+    if url == "https://jihoop-lang.github.io/" or url.startswith(
+            ("https://jihoop-lang.github.io/jihoop-script/", "https://jihoop-lang.github.io/libmath/")):
+        return
     assert url.startswith(BASE), (origin, url)
     target = url.split("#", 1)[0].split("?", 1)[0]
     if target not in pages:
@@ -116,12 +119,10 @@ def verify_language(pages, language, folder, sources, modules):
     index = json.loads((SITE / folder / "search.json").read_text())
     found = {urljoin(base, e["url"]) for e in index}
     assert found == all_headings and len(index) == len(found), found ^ all_headings
-    assert any(e["heading"] == "yonedaBeta" for e in index)
-    assert any(e["heading"] == "selectValue" and e["text"].endswith("if b { A } else { B }") for e in index)
-    assert any(e["heading"] == "@libmath/charts.jhp" and "{ Nat, suc, zero }" in e["text"] for e in index)
+    assert any(e["heading"] == "@std/option.jhp" for e in index)
+    assert not any(e["heading"].startswith(("@libmath/", "@std/script")) for e in index)
     assert not any(e["heading"] == "write_decimal" for e in index)
-    for chapter, name in (("start", "tick"), ("cardinal", "cardSucc"), ("monad", "unitSquare"),
-                          ("hit", "tile"), ("nested", "exampleTree")):
+    for chapter, name in (("start", "tick"), ("kernel", "refl"), ("modules", "open")):
         assert any(e["url"].startswith(chapter + "/#") and f"`{name}`" in e["text"] for e in index), (base, chapter)
     print(language, len(index), "search targets and", len(sources), "chapters passed")
 
@@ -139,7 +140,23 @@ def main():
             if re.match(r"^pub (?:def|fn|const|type|struct|opaque|theorem|hit) ", line) or (
                     mutual and line.lstrip().startswith("hit ")):
                 modules[path].append(f"{REPO}blob/main/{path}#L{row}")
-    pages = {p.url: p for p in map(Page, SITE.rglob("index.html"))}
+    pages = {}
+    redirects = set()
+    for path in SITE.rglob("index.html"):
+        page = Page(path)
+        if page.links and 'name="robots" content="noindex"' in path.read_text():
+            assert len(set(page.links)) == 1
+            url = page.links[0]
+            assert url.startswith(("https://jihoop-lang.github.io/jihoop-script/",
+                                   "https://jihoop-lang.github.io/libmath/"))
+            assert url.endswith(path.parent.relative_to(SITE).as_posix() + "/")
+            redirects.add(page.url)
+        else:
+            pages[page.url] = page
+    for folder in ("docs/", "docs/ko/"):
+        for slug in ("script", "math", "api/libmath/category/yoneda", "api/std/script"):
+            assert BASE + folder + slug + "/" in redirects
+    print(len(redirects), "moved documentation URLs passed")
     links = 0
     counts = []
     for page in pages.values():

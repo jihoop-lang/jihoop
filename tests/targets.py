@@ -132,7 +132,6 @@ def matrix(tmp, opts):
             invoke(*runner(host), work / "stage1", "build", "compiler/main.jhp", "-o", second)
             assert verify(host, second) == images[host]
         command = [*runner(host, files=True), tmp / f"jihoop-{host}"]
-        invoke(*command, "run", "examples/script/pipeline.jhps", output="20\n")
         if host == "wasm32":
             invoke(tool("NODE", "node"), "--no-warnings", "tests/module_identity.mjs", command[-1])
             invoke(*command, "check", "--watch", "tests/modules.jhp", status=1, error="--watch requires Linux")
@@ -175,31 +174,14 @@ def matrix(tmp, opts):
         if host != "wasm32":
             with tempfile.TemporaryDirectory(dir=tmp) as folder:
                 docs.local_manual(Path(folder), command[-1], invoke, runner(host))
-        for library, program in (
-            ("foundations/univalence", "cubical"), ("foundations/cubical", "kernel"),
-            ("foundations/sets", "levels"), ("algebra/f2", "tactics"), ("hit", "hit"),
-            ("families", "families"), ("algebra", "algebra"), ("cardinal", "cardinal"),
-            ("geometry", "scheme"),
-            ("topology/torusgroup", "torusgroup"), ("topology", "topology"),
-            ("topology/abelianization", "eightgroup"), ("foundations/settrunc", "settrunc"),
-            ("algebra/quotgroup", "quotient"), ("topology/winding", "pathfields"),
-            ("algebra/image", "firstiso"), ("algebra/modtwo", "modtwo"), ("category/yoneda", "yoneda"),
-            ("category/kleisli", "monad"), ("data/rose", "rose"), ("inductive", "inductive"),
-        ):
-            invoke(*command, "check", f"lib/libmath/{library}.jhp")
+        proof = tmp / "univalence"
+        invoke(*command, "build", *opts, "examples/univalence.jhp", "-o", proof,
+               env={"PATH": "", "JIHOOP_LIB": "lib"})
+        invoke(*runner(host), proof, "on", output="On\ntrue\n")
+        for program in ("kernel", "levels"):
             sample = tmp / program
             invoke(*command, "build", *opts, f"tests/{program}.jhp", "-o", sample)
             invoke(*runner(host), sample, status=42)
-        # Exercise the algebra, classical truncation, structure sheaf
-        # and all-degree self-intersection proof with each host.
-        for library in ("derived/core", "derived/affine", "derived/spec", "derived"):
-            invoke(*command, "check", "--offline", f"lib/libmath/{library}.jhp")
-        invoke(*command, "check", "--offline", "tests/math.jhp")
-        # Check the filtered complex, the two installed frames and the
-        # Laurent coordinate formulas with each host's cubical kernel.
-        for proof in ("hodgepage", "linebundle", "linecharts"):
-            invoke(*command, "check", "--offline", f"tests/{proof}.jhp",
-                   env={"PATH": "", "JIHOOP_LIB": "lib"}, timeout=30)
         # First build the host compiler with no explicit target.
         dest = tmp / f"rebuilt-{host}"
         for target in (host, *(t for t in TARGETS if t != host)):

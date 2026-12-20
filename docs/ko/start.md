@@ -139,4 +139,4 @@ jihoop build light.jhp -o light
 - [언어 가이드](language.md)에서 함수, 패턴, 메모리 사용법을 익혀 보세요.
 - [증명 전술](tactics.md)에서 목표를 한 단계씩 풀어 보세요.
 - [타입 사이의 경로](cubical.md)에서 증명이 어떻게 계산을 담는지 살펴보세요.
-- [신호등 예제](../../examples/tactics.jhp)에서는 동치와 유니밸런스로 같은 전이를 구성합니다.
+- [신호등 예제](../../examples/tactics.jhp)에서는 `decide`로 세 번의 전이를 한꺼번에 검사합니다.

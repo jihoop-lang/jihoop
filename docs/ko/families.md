@@ -1,30 +1,11 @@
 # 상호 귀납과 인덱스가 있는 고차 귀납 타입
 
-타입족은 인덱스마다 서로 다른 타입을 줄 수 있습니다. 상호 귀납 블록에서는 여러
-타입족이 서로를 참조할 수 있습니다. [grove.jhp](../../lib/libmath/data/grove.jhp)는
-두 기능을 함께 씁니다. 나무는 숲을 담고 숲은 나무를 담을 수 있으며 둘 다 노드 수를
-추적합니다.
-
-저장소 최상위 디렉터리에서 컴파일러를 빌드하고 예제를 실행해 보세요.
-
-```sh
-./dev
-out/jihoop check lib/libmath/families.jhp
-out/jihoop run examples/grove.jhp
-out/jihoop run examples/sheets.jhp
-```
-
-숲 예제는 `mixed`, `mixed`, `green`을 출력합니다. 잎 두 개를 맞바꿔도 색 검사
-결과는 같습니다. 나무를 다시 칠하면 초록색이 됩니다. 이중 덮개 예제는 0바퀴,
-1바퀴, 2바퀴를 돈 뒤 각각 `red`, `blue`, `red`를 출력합니다. 반대쪽 시트에서
-시작하려면 `-- blue`를 붙이세요.
-
-아래 각 예제를 `demo.jhp`로 따로 저장하고 `jihoop check demo.jhp`로 검사할 수 있습니다.
+인덱스가 있는 타입족에서는 생성자에 따라 결과 타입이 달라집니다. `mutual` 블록을 쓰면 여러 타입족이 서로를 참조할 수 있습니다.
 
 ## 매개변수와 인덱스
 
 ```jihoop check
-import "@libmath/data/nat.jhp" { Nat, suc, zero }
+hit Nat { zero: Nat, suc(n: Nat): Nat }
 
 hit Vec(A: Type) : Nat -> Type {
     nil: Vec(A, zero)
@@ -57,8 +38,6 @@ theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
 단일 타입족에서 대상과 인덱스가 모두 서로 다른 변수이면 검사기가 기대 타입에서
 의존적인 동기를 추론할 수 있습니다. 인덱스를 일반화할 때는 매개변수와 다른 지역
 가설의 타입이 보존되어야 합니다. 더 복잡한 경우에는 `return`을 쓰세요.
-[벡터 라이브러리](../../lib/libmath/data/vector.jhp)에 두 가지 형식이 모두 있으며
-인자의 길이가 꼭 `suc(n)`이어야 하는 `vecHead` 연산도 있습니다.
 
 ## 동시 귀납법
 
@@ -102,65 +81,6 @@ theorem copyEdge : Path(Path(Left, start, toLeft(end)), path i => copy(leftEdge(
 들어 `toLeft`는 `Right`에 대한 결과를 받습니다. 경로나 고차 셀의 메서드는 모든
 면에서 경계에 대한 메서드와 일치해야 합니다.
 
-## 두 기능 결합하기
-
-[나무와 숲의 타입족](../../lib/libmath/data/grove.jhp)에는 루트에서의 루프와 크기가
-같은 이웃 나무를 맞바꾸는 경로가 있습니다. 아래 매칭의 결과는 원래 크기의
-나무입니다. 자식들에 대한 재귀 가설은 더 작은 크기의 숲입니다.
-
-```jihoop check
-import "@libmath/data/grove.jhp" { Forest, Tree, bare, grow, node, swapTrees, twist }
-import "@libmath/data/nat.jhp" { Nat }
-
-def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
-    match t return { Tree(k, _) => Tree(Bool, k), Forest(k, _) => Forest(Bool, k) } {
-        node(k, a, _) with (xs) => node(Bool, k, !a, xs)
-        twist(k, a, _, i) with (xs) => twist(Bool, k, !a, xs, i)
-        bare => bare(Bool)
-        grow(k, m, _, _) with (x, xs) => grow(Bool, k, m, x, xs)
-        swapTrees(k, m, _, _, _, i) with (u, v, xs) => swapTrees(Bool, k, m, u, v, xs, i)
-    }
-}
-```
-
-[실행 예제](../../examples/grove.jhp)는 모든 라벨을 검사합니다. `swapTrees`
-메서드에서는 두 불 값의 검사 순서가 결과에 영향을 주지 않음을 증명하는 경로를
-사용합니다.
-
-## 경로를 따라 인덱스 옮기기
-
-[이중 덮개](../../lib/libmath/topology/sheets.jhp)는 `Sheet : Circle -> Type`을
-선언합니다. 두 점 `red`와 `blue`는 `base` 위에 있습니다. 경로 `rise`의 타입은
-`PathP(path i => Sheet(loop(i)), red, blue)`입니다. 다른 경로 `fall`도 `loop` 위에
-있으며 양 끝점이 뒤바뀌어 있습니다.
-
-```jihoop check
-import "@libmath/foundations/cubical.jhp" { sym }
-import "@libmath/topology/circle.jhp" { base, loop }
-import "@libmath/topology/sheets.jhp" { Sheet, blue, dye, red, undyeDye }
-
-def lap(z: Sheet(base)) -> Sheet(base) {
-    transport(path i => Sheet(loop(i)), z)
-}
-
-theorem observed : Path(Bool, dye(lap(red)), false) { refl }
-theorem lifted : Path(Sheet(base), lap(red), blue) { sym(undyeDye(lap(red))) }
-```
-
-함수 `dye`는 불 값의 부정에 `ua`를 적용해 얻은 타입족으로 가는 사상입니다. 이
-예제에서는 관찰할 비트를 직접 계산합니다. `Sheet`의 점 사이의 경로에는 역법칙을
-사용합니다. 라이브러리는 원 위의 각 점에 대해
-`sheetEquiv(x) : Equiv(Sheet(x), Color(x))`를 증명합니다.
-
-다른 예는
-[인덱스가 있는 동일성 타입](../../lib/libmath/foundations/identity.jhp)입니다. 생성자
-`same(A, x)`는 인덱스 `x`에 있습니다. 귀납법으로 `Id(A, x, y)`가 `Path(A, x, y)`와
-동치임을 증명합니다.
-[루프에 적용한 예제](../../lib/libmath/topology/idloops.jhp)에서는
-`Id(Circle, base, base)`를 정수와 동일시합니다. `pathToId(loop)`와
-`same(Circle, base)`가 같다면 한 바퀴와 0바퀴가 같아집니다. `idDistinct` 정리는
-그런 등식에서 임의의 작은 타입의 원소를 이끌어 냅니다.
-
 ## 계산과 적용 범위
 
 - 상호 귀납 그룹의 모든 타입은 매개변수의 타입과 순서가 같습니다. 이름은 달라도
@@ -188,21 +108,4 @@ theorem lifted : Path(Sheet(base), lap(red), blue) { sym(undyeDye(lap(red))) }
   아이디어와 이 프로젝트의 드모르간 구간 및 합성 규칙을 사용합니다. 일부 운반과
   형식적 상자는 기호로 남습니다.
 
-## 독립 검증
-
-[CheckFamilies.agda](../../tests/CheckFamilies.agda)는 상호 귀납으로 정의한 나무와
-숲의 사상 및 항등 법칙, 이중 덮개 동치, 동일성 및 루프에 관한 논증을 손으로 옮긴
-파일입니다. 내장 모듈과 앞선 두 번역만 사용합니다. Agda 2.8.0과 파일에 지정한
-`--safe --cubical` 옵션으로 검사합니다.
-
-```sh
-mkdir -p out/agda
-cp tests/CheckUa.agda tests/CheckHit.agda tests/CheckFamilies.agda out/agda/
-(cd out/agda && agda --no-libraries --ignore-interfaces CheckFamilies.agda)
-```
-
-두 검사기의 계산 규칙은 다를 수 있습니다. 예를 들어 jihoop에서는 `turnColor(z)`를
-`refl`로 증명할 수 있습니다. Agda 2.8.0에서는 `z`가 변수이면 운반이 더 계산되지
-않습니다. 번역에서는 두 점의 경우를 각각 증명하고 역법칙으로 일반적인 결과를
-얻습니다. 이 검사는 수학적 내용에 독립적인 근거를 제공합니다. 번역과 jihoop 검사기
-자체의 정확성은 형식적으로 증명되지 않았습니다.
+[libmath의 타입족 예제](https://jihoop-lang.github.io/libmath/docs/ko/families/)에서는 두 기능을 결합하고 이중 덮개 위에서 인덱스를 옮깁니다.

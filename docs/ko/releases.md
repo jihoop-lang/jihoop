@@ -1,9 +1,21 @@
 # 릴리스 노트
 
+## 소스 트리 변경 사항
+
+`.jhp` 프로그램과 커널 증명은 `jihoop`으로 검사합니다. `.jhps` 파일과 REPL에는
+[Jihoop Script](https://jihoop-lang.github.io/jihoop-script/docs/ko/)의 `jihoop-script` 명령을 사용하세요.
+[libmath](https://jihoop-lang.github.io/libmath/docs/ko/math/)를 사용하는 프로젝트에는 다음과 같이 의존성을 추가하세요.
+기존 `@libmath/` 가져오기 경로를 그대로 쓸 수 있습니다.
+
+```sh
+jihoop add libmath git https://github.com/jihoop-lang/libmath.git branch main
+jihoop fetch
+```
+
 ## 0.9.0
 
 - [매개변수화된 모듈](modules.md#매개변수화된-모듈)로 여러 구조에서 정의와
-  증명을 공유할 수 있습니다. [군 예제](../../examples/modules/groups.jhp)는
+  증명을 공유할 수 있습니다. [군 예제](https://github.com/jihoop-lang/libmath/blob/main/examples/modules/groups.jhp)는
   임의의 군에 대해 법칙을 한 번 증명하고 정수와 비트에 각각 적용합니다.
   매개변수화된 모듈에는 `def`, `theorem`, `opaque`를 선언할 수 있습니다.
   일반 모듈에는 런타임 함수와 중첩 모듈도 넣을 수 있습니다.
@@ -39,7 +51,7 @@
   `JIHOOP_LIB`는 `std/`, `libmath/`, `libjihoop/`의 상위 디렉터리를
   가리킵니다. 프로젝트에서 의존성을 선언해 다른 버전의 `libmath`를 쓸 수
   있습니다. [라이브러리 레퍼런스](api.md)는 공개한 선언을 보여 줍니다.
-- [초한기수](cardinal.md)에서 가산성, 하르톡스 구성, 알레프와 베트,
+- [초한기수](https://jihoop-lang.github.io/libmath/docs/ko/cardinal/)에서 가산성, 하르톡스 구성, 알레프와 베트,
   반복 극한을 다룹니다. 두 언어의 설명서에 검색 가능한 도식과 실행 예제를
   실었습니다.
 
@@ -72,11 +84,11 @@
   읽고 `asm` 블록을 실행합니다. 기존 `syscall(number, ...)` 구문도 libjihoop을
   사용합니다. 백틱으로 감싼 원시 문자열은 여러 줄에 걸쳐 쓸 수 있습니다.
 - **기존 코드 이전** 시 `asm`이라는 식별자와 일반 함수로 쓰던 `_start`의 이름을
-  바꾸세요. 최상위에 있던 수학 모듈 72개의 경로도 [주제별 경로](math.md)로
+  바꾸세요. 최상위에 있던 수학 모듈 72개의 경로도 [주제별 경로](https://jihoop-lang.github.io/libmath/docs/ko/math/)로
   바꿔야 합니다. 예를 들어 `@std/group.jhp`는 `@std/math/algebra/group.jhp`로
   옮겼습니다.
 - 큐비컬 검사기가 정교화한 증명을 다시 검사합니다. 수학 라이브러리에서
-  [스킴과 사상](geometry.md), [유도 아핀](derived.md)을 다룹니다.
+  [스킴과 사상](https://jihoop-lang.github.io/libmath/docs/ko/geometry/), [유도 아핀](https://jihoop-lang.github.io/libmath/docs/ko/derived/)을 다룹니다.
   [한국어와 영어 설명서](https://jihoop-lang.github.io/jihoop/docs/ko/)에서
   예제를 직접 실행할 수 있습니다.
 - [벤치마크](benchmarks.md)에서 17개 작업을 GCC와 비교하고 컴파일 시간,

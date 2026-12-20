@@ -1,0 +1,278 @@
+// Include this file after importing the platform, startup and standard library.
+include "files.jhp"
+include "resources.jhp"
+include "lex.jhp"
+include "modules.jhp"
+include "namespaces.jhp"
+include "incremental.jhp"
+include "watch.jhp"
+include "docs.jhp"
+include "pkg/manifest.jhp"
+include "pkg/resolve.jhp"
+include "pkg/commands.jhp"
+include "pkg/host.jhp"
+include "model.jhp"
+include "cubical/work.jhp"
+include "cubical/term.jhp"
+include "cubical/levels.jhp"
+include "cubical/interval.jhp"
+include "cubical/glue.jhp"
+include "cubical/compose.jhp"
+include "cubical/universe.jhp"
+include "cubical/index.jhp"
+include "cubical/hitbox.jhp"
+include "cubical/eliminate.jhp"
+include "cubical/parse.jhp"
+include "cubical/tactic.jhp"
+include "cubical/proof.jhp"
+include "cubical/rewrite.jhp"
+include "cubical/print.jhp"
+include "cubical/check.jhp"
+include "cubical/boundary.jhp"
+include "cubical/nested.jhp"
+include "cubical/inductive.jhp"
+include "cubical/higher.jhp"
+include "cubical/motive.jhp"
+include "cubical/pattern.jhp"
+include "cubical/primitive.jhp"
+include "cubical/apply.jhp"
+include "cubical/definition.jhp"
+include "cubical/modules.jhp"
+include "cubical/lower.jhp"
+include "generic.jhp"
+include "decl.jhp"
+include "entry.jhp"
+include "core.jhp"
+include "asm.jhp"
+include "expr.jhp"
+include "control.jhp"
+include "eval.jhp"
+include "opt/facts.jhp"
+include "opt/locations.jhp"
+include "opt/cpu.jhp"
+include "opt/rewrite.jhp"
+include "opt/inline.jhp"
+include "opt/recurrence.jhp"
+include "opt/tail.jhp"
+include "opt/recursive.jhp"
+include "tinyasm/encoder.jhp"
+include "tinyasm/assembler.jhp"
+include "tinyasm/inline.jhp"
+include "tinyasm/elf.jhp"
+include "native.jhp"
+include "opt/registers.jhp"
+include "opt/calls.jhp"
+include "opt/x86.jhp"
+include "opt/division.jhp"
+include "tinyasm/simd.jhp"
+include "opt/loops.jhp"
+include "opt/vector.jhp"
+include "opt/stream.jhp"
+include "opt/incremental.jhp"
+include "opt/updates.jhp"
+include "opt/periodic.jhp"
+include "opt/affine.jhp"
+include "opt/bitloop.jhp"
+include "tinyasm/aarch64.jhp"
+include "arm.jhp"
+include "wasm/host.jhp"
+include "wasm/binary.jhp"
+include "wasm/function.jhp"
+include "wasm/module.jhp"
+
+const X86_64: i64 = 1
+const AARCH64: i64 = 2
+const WASM32: i64 = 3
+
+fn arch_name(arch: i64) -> *u8 {
+    if arch == X86_64 { return "x86_64" }
+    if arch == AARCH64 { return "aarch64" }
+    return "wasm32"
+}
+
+fn target_id(name: *u8) -> i64 {
+    if equal(name, "x86_64") { return X86_64 }
+    if equal(name, "aarch64") { return AARCH64 }
+    if equal(name, "wasm32") { return WASM32 }
+    return 0
+}
+
+fn decimal_text(a: *Arena, value: i64) -> *u8 {
+    let storage = alloc(a, 32)
+    var n = value
+    var i = 31
+    while true {
+        i = i - 1
+        storage[i] = (48 + n % 10) as u8
+        n = n / 10
+        if n == 0 { break }
+    }
+    return storage + i
+}
+
+fn output_name(a: *Arena, path: *u8) -> *u8 {
+    return join(a, path, join(a, ".tmp.", decimal_text(a, os_id())))
+}
+
+fn check_input(dst: *i64, src: *i64, path: *u8) {
+    if os_stat(path, src, 0) < 0 { fatal("cannot check input file") }
+    if dst[0] == src[0] && dst[1] == src[1] { fatal("output would replace an input file") }
+}
+
+// Compare device and inode, even when an input was spelled differently.
+// The platform layer reports device, inode and mode at slots 0, 1 and 3.
+fn check_destination(c: *Compiler, path: *u8) {
+    let dst = alloc(c.mem, 144) as *i64
+    let src = alloc(c.mem, 144) as *i64
+    let status = os_stat(path, dst, 0x100)
+    if status == -2 { return }
+    if status < 0 || (dst[3] & 0xf000) != 0x8000 { fatal("output must be a regular file") }
+    var file = c.src.sources
+    while file != null {
+        check_input(dst, src, file.path)
+        file = file.next
+    }
+    let pr = c.src.project
+    var p = pr.packages
+    while p != null {
+        if p.source != null { check_input(dst, src, p.source.path) }
+        p = p.next
+    }
+    if pr.lock != null || pr.pins != null {
+        check_input(dst, src, file_at(c.mem, pr.root.dir, "jihoop.lock"))
+    }
+}
+
+fn save(c: *Compiler, image: *Buffer, path: *u8) {
+    check_destination(c, path)
+    let tmp = output_name(c.mem, path)
+    let fd = os_create(tmp)
+    if fd < 0 { fatal("cannot create output file") }
+    let ok = write_all(fd, image.data, image.len)
+    let status = os_close(fd)
+    if !ok || status != 0 || os_rename(tmp, path) != 0 {
+        os_unlink(tmp)
+        fatal("cannot write output file")
+    }
+}
+
+// Replace this process with the compiled program. No temporary pathname
+// is needed. The first argument of the program is the source path.
+fn execute(a: *Arena, image: *Buffer, argc: i64, argv: **u8, opt: *Options) {
+    let args = alloc(a, size_of(*u8) * argc) as **u8
+    args[0] = opt.path
+    var i = opt.first_arg
+    while i < argc {
+        args[i - opt.first_arg + 1] = argv[i]
+        i = i + 1
+    }
+    let name: *u8 = "jihoop"
+    let empty: *u8 = ""
+    let fd = os_memfd(name)
+    if fd < 0 || !write_all(fd, image.data, image.len) { fatal("cannot prepare in-memory executable") }
+    os_exec(fd, empty, args, argv + argc + 1)
+    fatal("cannot run in-memory executable, use build -o PROGRAM")
+}
+
+struct Options {
+    optimize: bool
+    offline: bool
+    library: bool
+    incremental: bool
+    watch: bool
+    prior: *Compiler
+    project: *Project
+    selected_target: bool
+    selected_level: bool
+    march: i64
+    target: i64
+    path: *u8
+    output: *u8
+    first_arg: i64
+    cubical: CubicalOptions
+}
+
+// The native driver and other front ends use identical target and output flags.
+// Return the next argument index, or -1 for an unknown or repeated flag.
+fn build_flag(opt: *Options, argc: i64, argv: **u8, pos: i64) -> i64 {
+    let arg = argv[pos]
+    var i = pos + 1
+    if equal(arg, "--offline") && !opt.offline {
+        opt.offline = true
+    } else if (equal(arg, "-O0") || equal(arg, "-O3")) && !opt.selected_level {
+        opt.selected_level = true
+        opt.optimize = equal(arg, "-O3")
+    } else if equal(arg, "-march=native") && opt.march == 0 {
+        opt.march = -1
+    } else if equal(arg, "-march=x86-64-v3") && opt.march == 0 {
+        opt.march = CPU_AVX2
+    } else if equal(arg, "-march=x86-64-v4") && opt.march == 0 {
+        opt.march = CPU_AVX512
+    } else if equal(arg, "--target") && !opt.selected_target && i < argc {
+        opt.selected_target = true
+        opt.target = target_id(argv[i])
+        if opt.target == 0 { fatal("unknown target") }
+        i = i + 1
+    } else if equal(arg, "-o") && opt.output == null && i < argc {
+        opt.output = argv[i]
+        i = i + 1
+    } else { return -1 }
+    return i
+}
+
+fn check_target(opt: *Options) {
+    if opt.march > 0 && (!opt.optimize || opt.target != X86_64) {
+        fatal("-march=x86-64-v3/v4 requires -O3 and an x86_64 target")
+    }
+    if opt.march == -1 && (!opt.optimize || HOST_TARGET != X86_64 || opt.target != X86_64) {
+        fatal("-march=native requires -O3 and a native x86_64 Linux build")
+    }
+}
+
+fn prepare_input(a: *Arena, opt: *Options, env: **u8, watch: *Watcher) -> bool {
+    opt.project = project_for(a, env, opt.path, opt.offline, watch)
+    if opt.path == null {
+        let p = opt.project.root
+        if p == null {
+            put(2, "jihoop: no jihoop.jihoop found. Specify a source file or run 'jihoop init'.\n")
+            return false
+        }
+        opt.path = file_at(a, p.dir, p.entry)
+    }
+    return true
+}
+
+fn compile(a: *Arena, opt: *Options, check_only: bool) -> *Compiler {
+    let pr = opt.project
+    prepare_imports(pr)
+    let src = input(a, opt.path, opt.target, pr, opt.prior)
+    if opt.prior != null && same_program(src, opt.prior.src) {
+        if opt.cubical.stats { work_summary(null) }
+        return opt.prior
+    }
+    let c = compiler(a, src)
+    c.cubical = &opt.cubical
+    if opt.incremental { prepare_cache(c, opt.prior) }
+    let imports = declare_imports(c)
+    return finish_compile(c, opt, imports, check_only)
+}
+
+fn finish_compile(c: *Compiler, opt: *Options, imports: *Item, check_only: bool) -> *Compiler {
+    declare(c, imports, check_only, opt.library)
+    lower(c)
+    if opt.cubical.stats { work_summary(c.kernel) }
+    if c.entry == null { return c }
+    reach(c)
+    c.optimize = opt.optimize
+    c.cpu = opt.march
+    if opt.march == -1 { c.cpu = native_cpu(c.mem) }
+    if c.optimize { optimize_core(c) }
+    return c
+}
+
+fn generate(c: *Compiler) -> *Buffer {
+    if c.target == WASM32 { return wasm_image(c) }
+    entry_first(c)
+    if c.target == AARCH64 { return arm_image(c) }
+    return native(c)
+}

@@ -88,23 +88,13 @@ byte. Publish only these four files.
 | `SHA256SUMS` | SHA-256 digests of the three downloads |
 
 These are the compiler-only release artifacts. The [website build](../site/build)
-separately packages the compiler, [three libraries](packages.md#installed-libraries),
+separately packages the compiler, [two libraries](packages.md#installed-libraries),
 manual and license from one checkout. For a working installation, use
 the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
-The [release check](../tests/release.jhps) verifies the file list and
-checksums, compares each compiler with a fresh build and checks for
-embedded library sources. Run it from the checkout used to build the
-artifacts. It uses `gzip` and `sha256sum` on Linux. Replace `out/release`
-with the directory containing the four files.
-
-```sh
-./dev
-out/jihoop run tests/release.jhps -- out/release
-```
-
-For the historical 0.9.0 downloads, use the original check from a
-`v0.9.0` checkout.
+The [release check](../tests/release.py) verifies the file list and checksums,
+compares each compiler with a fresh build and checks for embedded sources.
+Run it from the same release tag.
 
 ```sh
 ./dev
@@ -112,11 +102,6 @@ python3 -B tests/release.py out/release-0.9.0
 ```
 
 ## Tests
-
-`./dev test --script` builds the compiler and runs the
-[Jihoop Script suite](../tests/script_suite.jhps) with an empty `PATH`.
-This includes the language, CLI, REPL and generated proofs. It works
-without Python. The full test command below includes the same suite.
 
 ```sh
 ./dev test
@@ -126,21 +111,7 @@ without Python. The full test command below includes the same suite.
 programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
-Each module under `lib/libmath/` is checked on its own with the default
-limits. Two additional checks load all modules together in opposite
-orders to catch name collisions and order dependencies. Those checks
-use a combined `--cubical-total` of 500,000 times the number of modules
-and a 60-second timeout. The per-declaration limit stays fixed.
-Joint checks such as [the reduction of six projective points](../tests/projectivelocal.jhp)
-and [the global functions calculation](../tests/projectiverecovery.jhp) use
-`--cubical-total 32000000` and a 30-second timeout.
-The [projective line comparison](../tests/laurentcomparison.jhp) combines
-the exterior complexes, the chart maps and the Laurent computation in
-one proof. It uses `--cubical-total 48000000` and a 30-second timeout.
-The [line bundle calculation](../tests/projectivelinebundle.jhp) loads
-the glued scheme, local frames, coordinate recovery and the formulas
-for all twists. Its combined limit is `--cubical-total 64000000` with
-the same 30-second timeout.
+
 [Module tests](../tests/modules.py) check private names, aliases, re-exports,
 block scopes, parameterized modules, entry points, source identity and
 independent library installations. [Session tests](../tests/incremental.py)
@@ -155,9 +126,8 @@ and failed updates. These tests use no network.
 [Cubical tests](../tests/cubical.py) check transport in both directions
 for all permutations of three points and all 216 combinations of two
 sides and a base. They also compare binaries with and without proofs
-and exercise invalid terms. The cross-target suite checks the
-univalence proof and compiles the [cubical program](../tests/cubical.jhp)
-on every compiler host.
+and exercise invalid terms. Each compiler host builds the
+[univalence example](../examples/univalence.jhp).
 
 [Kernel tests](../tests/kernel.py) check work limits at their exact
 boundaries, implicit universe levels, conversion diagnostics and
@@ -169,74 +139,10 @@ Each host builds the
 [kernel program](../tests/kernel.jhp) and must report identical work
 and cache counts.
 
-[Tactic tests](../tests/tactics.jhps) check associativity and commutativity
-against all 16 truth tables for binary operations on booleans. They also
-check the inputs printed for failed proofs. The [cross-target program](../tests/tactics.jhp)
-computes with paths built by `rw` and `trans`.
-
-[Higher inductive tests](../tests/hit.py) generate cubes through
-dimension five, check all their coordinate projections and reject
-reversed axes on the top cells. They also compare computed winding
-numbers with 126 independent signed counts. See the optional
-[Cubical Agda check](hit.md#independent-check) for the mathematical
-argument.
-
-[Family tests](../tests/families.py) generate mutually recursive groups
-of up to 16 types and compare 120 transports of labels and indices with
-independent signed counts. The [family proofs](../tests/families.jhp)
-also exercise dependent indices and a square in a moving fiber. See
-[the Agda translation](families.md#independent-check) for a separate
-check of the main examples.
-
-[Algebra tests](../tests/algebra.jhps) compare 525 calculations of sums,
-negation, transport and loop parity with Jihoop Script. [Torus tests](../tests/torusgroup.jhps)
-compare both coordinates of 169 walks with independent signed counts,
-using the torus proof directly and via the general product theorem.
-[Cardinal tests](../tests/cardinal.jhps) check pairing, interleaving and
-natural number comparisons, exercise inequalities between finite stages
-and run the diagonal program on all 530 binary squares of sides one to
-three. The [client](../tests/cardinal.jhp) also checks iterated limits
-and the hypotheses of classical results.
-
-[Geometry tests](../tests/geometry.jhps) enumerate all 16 subsets of
-𝔽₂ × 𝔽₂ to find its primes and compare 98 computations of basic opens,
-fractions, chart pullbacks and arithmetic on glued sections.
-They repeat the enumeration for the dual numbers, which have just
-one prime, and check 36 computations of section arithmetic and residues.
-[Differential tests](../tests/differential.py) enumerate derivations of
-two finite algebras, compare closed forms and boundaries by enumerating
-cosets, and generate 484 coordinate checks and four rejected claims.
-They compute the expected tangent vectors by multiplying dual numbers
-and the expected projective line residues from the exponents on the two charts.
-The [derived affine tests](../tests/derived.py) check 96 bar substitutions,
-16 scalar actions and a class in degree 100. They compare 92 calculations
-in a square-zero extension with vertex coordinates, and 16 induced maps
-on π₁ with the two coordinate projections.
-The [scheme client](../tests/scheme.jhp) also checks a quotient map,
-localization at zero divisors and an open subscheme on all three hosts.
-[Yoneda tests](../tests/yoneda.jhps) enumerate all 256 endomaps of the
-four functions on booleans. They compare the four natural ones and
-their composites with the results of the Yoneda equivalence.
-[Monad tests in Jihoop Script](../tests/monad.jhps) compare both ways of grouping all 27
-sequences of three button presses with direct execution. They also
-reject violations of naturality and each unit law. A [separate
-example](../tests/monad_bad.jhp) satisfies both unit laws but fails
-associativity.
-[Figure eight tests](../tests/eightgroup.jhps) compare 156 based loops
-with reduced words and torus degrees. They also run the native stack
-on 1,371 words with and without optimization.
-[Quotient tests](../tests/quotient.jhps) check 588 equations for signed
-division, residues, sums and witnesses of equality of classes.
-[Nested recursion tests](../tests/rose.jhps)
-fold 120 generated trees in two ways and check 36 Ackermann values.
-The [group and field proofs](../tests/algebra.jhp)
-and [nested proofs](../tests/rose.jhp) run on all compiler hosts.
-
-[Inductive-inductive tests](../tests/inductive.jhps) check variable
-lookup in every bit environment through five bindings and generate
-up to thirteen families indexed by earlier members of a single block.
-[The example proofs](../tests/inductive.jhp) also test moving indices,
-parameter transport and nested recursion.
+[Higher inductive tests](../tests/hit.py) generate cubes up to dimension
+five and check their boundaries and induction rules. [Family tests](../tests/families.py)
+check mutual recursion and indices. See the [libmath tests](https://jihoop-lang.github.io/libmath/docs/tests/)
+for the larger mathematical proofs.
 
 [tests/arithmetic.py](../tests/arithmetic.py) computes independent expected
 values for arithmetic, shifts, bitwise operations and comparisons. It
@@ -260,9 +166,8 @@ To isolate a single program, use `out/jihoop check FILE.jhp` or
 The [website](../site/README.md) uses [Folio](https://github.com/jihoop-lang/folio)
 to build the online manual from the same Markdown as the terminal reader.
 The first build fetches the pinned generator and a historical dependency
-for the package lesson. The build uses Git, Node.js, GNU tar and gzip.
-[Jihoop Script](../site/assets.jhps) generates the installer and playground
-files. The website and installation tests also use Python 3.
+for the package lesson. The build uses Python 3, Git, Node.js, GNU tar and gzip.
+[The asset builder](../site/assets.py) generates the installer and playground files.
 
 ```sh
 ./site/build
@@ -275,33 +180,7 @@ The checks validate both languages, follow links and search results, test
 the [installer](../site/install.sh) in a temporary home with local downloads
 and run the examples through the WebAssembly worker.
 
-## Independent mathematical checks
+## Independent kernel check
 
-Run the optional translations with Agda 2.8.0 on `PATH`, or set
-`AGDA` to the path to its executable.
-
-```sh
-./dev test --agda
-```
-
-The driver copies the modules into a fresh temporary directory, checks
-[CheckAll.agda](../tests/CheckAll.agda) and removes the generated
-interfaces. The files use `--safe --cubical` and Agda's built-in
-modules. They cover univalence, the circle, torus, mutual and indexed
-families, group univalence, fundamental groups and products, the
-2-sphere, the free group on two generators, the figure eight as a
-pushout, its universal cover and abelianization, the two-element
-field, [the two-point spectrum and its stalks](geometry.md#independent-check),
-[the universal property of Kähler differentials](../tests/CheckDifferential.agda),
-[the normalized bar and shifted module](derived.md#checking-and-computation),
-the Yoneda lemma and full faithfulness, Kleisli composition,
-the Writer monad, [cardinal equality, countable bijections and
-diagonals](../tests/CheckCardinal.agda), [induction and the diagonal
-on order types](../tests/CheckHartogs.agda), set truncation,
-set quotients, the first isomorphism theorem for surjections, signed
-parity, nested recursion and inductive-inductive interpretation.
-
-These are hand translations of the arguments. The jihoop checker,
-its computation rules and the generated binaries remain unverified.
-For a difference in how the two systems compute transport, see the
-[higher cell example](inductive.md#higher-cells).
+`./dev test --agda` checks the [dependent square for universe composition](../tests/CheckUniverse.agda)
+with Cubical Agda. Set `AGDA` to select the executable.

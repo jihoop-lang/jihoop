@@ -309,14 +309,6 @@ def shared(tmp, compiler, invoke):
     invoke(compiler, "run", "--offline", "main.jhp", cwd=app, status=42)
     # Local paths and includes in a downloaded package stay inside the checkout.
     checkout = app / ".jihoop/deps" / first
-    script = checkout / "src/answer.jhps"
-    script.write_text('import "answer.jhp" { answer }\npub fn read() { answer() }')
-    command = 'import "@c/src/answer.jhps" { read }; exit(read())'
-    invoke(compiler, "run", "--offline", "-c", command, cwd=app, status=42)
-    for suffix in ("jhps", "jhp"):
-        script.write_text('import "../../outside.' + suffix + '" { outside }\npub fn read() { outside() }')
-        invoke(compiler, "check", "--offline", "-c", command, cwd=app,
-               status=1, error="inside its Git checkout")
     for code in ('include "../../outside.jhp"', 'import "../../outside.jhp" as outside'):
         (checkout / "src/answer.jhp").write_text(code)
         invoke(compiler, "check", "main.jhp", cwd=app, status=1, error="inside its Git checkout")

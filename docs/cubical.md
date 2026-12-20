@@ -5,33 +5,25 @@ dependent type theory. A path between types can carry a computation.
 Transport along the path built from boolean negation sends `true` to
 `false`, even though both ends of the path are `Bool`. See
 [Higher inductive types](hit.md) to use that computation on a circle
-and [indexed families](families.md) to lift the loop to a double cover.
+and [indexed families](families.md) for motives that depend on an index.
 
 Save the following as `flip.jhp` and run `jihoop check flip.jhp`. A successful
 check exits with status 0. No `main` is needed for a file containing
 cubical declarations.
 
 ```jihoop check
-import "@libmath/foundations/cubical.jhp" { concatTypes, equiv, ua }
-import "@libmath/foundations/univalence.jhp" { typePathExt }
-
 def neg(x: Bool) -> Bool { !x }
 
 theorem twice(x: Bool) -> Path(Bool, neg(neg(x)), x) {
     if x { refl } else { refl }
 }
 
-def flip : Equiv(Bool, Bool) { equiv(neg, neg, twice, twice) }
-
-def toggle(x: Bool) -> Bool { transport(ua(flip), x) }
+def flip : Equiv(Bool, Bool) { (neg, ((neg, twice), (neg, twice))) }
+def line : Path(Type, Bool, Bool) { path i => Glue(i, Bool, Bool, flip) }
+def toggle(x: Bool) -> Bool { transport(line, x) }
 
 theorem computes : Path(Bool, toggle(true), false) { refl }
-
-def flippedTwice : Path(Type, Bool, Bool) { concatTypes(ua(flip), Bool, ua(flip)) }
-
-theorem orderTwo : Path(Path(Type, Bool, Bool), flippedTwice, refl(Bool)) {
-    typePathExt(flippedTwice, refl(Bool), twice)
-}
+theorem returns(x: Bool) -> Path(Bool, toggle(toggle(x)), x) by { cases x; refl }
 ```
 
 Try changing `false` in `computes` to `true`. Both endpoints are computed
@@ -39,11 +31,8 @@ before checking `refl`, so the compiler reports `false != true`.
 Replacing `neg` with a constant also fails, this time in the proof of
 `twice`. The compiler checks every logical declaration, even an unused one.
 
-The flip path differs from the constant path. Transporting `true` along
-them gives different answers. The theorem `orderTwo` proves that doing
-the flip twice gives the constant path, up to a path between paths.
-It uses `typePathExt` to reduce that question to `twice`, the proof that
-the two transports agree on every input.
+`returns` checks the result of toggling twice. For a proof about the paths
+themselves, see [univalence in libmath](https://jihoop-lang.github.io/libmath/docs/univalence/).
 
 ## From an equivalence to an executable
 
@@ -57,13 +46,12 @@ $$
 
 An equivalence between `A` and `B` gives a function `f` from `A` to `B`,
 a left inverse with a proof of `g(f(x)) = x`, and a right inverse with
-a proof of `f(h(y)) = y`. The two inverses can differ. The helper
-`equiv(f, g, left, right)` uses the same function for both. The compiler
+a proof of `f(h(y)) = y`. The two inverses can differ. The example
+above uses the same function for both. The compiler
 checks the proofs for variables of the specified types. It never infers
 an equivalence just because two types have the same number of constructors.
 
-The definition in [cubical.jhp](../lib/libmath/foundations/cubical.jhp)
-is ordinary source.
+Use `Glue` to define a function that turns an equivalence into a path.
 
 ```text
 def ua.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A, B)) -> Path(Type.{u}, A, B) {
@@ -74,15 +62,7 @@ def ua.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A, B)) -> Path(Type.{u}, A, B) {
 The type at `i0` is `A`, the type at `i1` is `B`, and the intermediate
 type remembers `e`. Transport across this line first maps the input
 through `fst(e)` and then transports within the target. In a fixed finite
-type that last transport reduces to the identity. For general types
-the library proves the computation rule as a path in `uaBeta`.
-`backwards(ua(e), y)` uses the right inverse in the reverse direction.
-The checker has no rule keyed to the name `ua`.
-
-For paths `p` from `A` to `B` and `q` from `B` to `C`, use
-`concatTypes(p, C, q)`. The two ends of the composition box determine
-how to transport across it. For instance, transporting a boolean along
-`concatTypes(ua(flip), Bool, ua(flip))` negates it twice.
+type that last transport reduces to the identity. To go in the opposite direction, use `path i => ua(e)(~i)`.
 
 The [switch example](../examples/univalence.jhp) uses `Bool` and
 `type Switch = On | Off`. A boolean occupies one byte in storage and
@@ -143,7 +123,7 @@ them. Once the levels and bracketed parameters are fixed, calls are
 curried, so `f(a, b)` and `f(a)(b)` agree.
 
 ```jihoop check
-import "@libmath/foundations/cubical.jhp" { sym }
+def sym[A: Type, x: A, y: A](p: Path(A, x, y)) -> Path(A, y, x) { path i => p(~i) }
 
 theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
     -> Path(Path(A, x, y), sym(sym(p)), p) {
@@ -195,7 +175,7 @@ When omitted, the checker can read them from an initial sequence of type
 arguments, one per level as in `maps`. With omitted brackets it can use
 the type of the first ordinary argument. For `keep(Bool)` this recovers
 `A = Type` and `u = 1`. It can also read a sort directly from a field,
-as in the hom-types of [a category](yoneda.md#arrows-and-restriction).
+as in the hom-types of [a category](https://jihoop-lang.github.io/libmath/docs/yoneda/#arrows-and-restriction).
 The checker then verifies the entire argument type. The `apply` tactic
 can use the conclusion of a lemma and the goal in the same way.
 
@@ -231,7 +211,7 @@ Dimensions cannot be inspected by an ordinary `if`.
   with equivalence `e` at zero and the identity at one.
   `glue(i, A, B, e, x, y)` requires `fst(e)(x)` and `y` to agree
   on the zero face. `unglue(i, A, B, e, t)` projects to `B`.
-  See `uaLine` and `uaProject` in the library.
+  See the [libmath examples](https://jihoop-lang.github.io/libmath/docs/univalence/) for the inverse laws.
 
 ### Boxes of types
 
@@ -264,42 +244,6 @@ remaining faces.
 the square used for a spanning face. It verifies the endpoints and the
 intersection with a prescribed side in Cubical Agda. This is a manual
 translation of the construction, separate from the compiler code.
-
-## What the proof establishes
-
-Run `out/jihoop check lib/libmath/foundations/univalence.jhp`. The theorem
-`univalence` applies to any two types in the same universe.
-
-```text
-theorem univalence.{u}(A: Type.{u}, B: Type.{u}) -> Equiv(Path(Type.{u}, A, B), Equiv(A, B))
-```
-
-[The proof](../lib/libmath/foundations/univalence.jhp) uses `pathToEquiv` as the forward map
-and `ua` as both inverses. `uaRight` promotes pointwise computation to a
-path between whole equivalences by showing that inverse witnesses form
-a proposition. `uaEta` proves the other direction by filling squares.
-The argument uses the primitive composition and gluing rules of this
-compiler. There is no proof placeholder, axiom declaration, or automatic
-identification of arbitrary paths.
-
-### Independent check of the argument
-
-[CheckUa.agda](../tests/CheckUa.agda) is a manual translation of the
-two inverse laws and the boolean example. It proves that the two
-inverse witnesses give the contractible fibers required by Agda's
-`Glue`. The module enables `--safe` and `--cubical` and uses only
-Agda's built-in modules. This checks the mathematics separately from
-jihoop. The translation and the implementation of the checker remain
-unverified.
-
-This optional check was tested with Agda 2.8.0. Run it from the project
-root to keep generated Agda files in `out/`.
-
-```sh
-mkdir -p out/agda
-cp tests/CheckUa.agda out/agda/
-(cd out/agda && agda --no-libraries --ignore-interfaces CheckUa.agda)
-```
 
 ## Scope and trust
 

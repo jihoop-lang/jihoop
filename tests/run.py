@@ -12,8 +12,6 @@ import tempfile
 import arithmetic
 import assembly
 import cubical
-import derived
-import differential
 import docs
 import families
 import hit
@@ -28,11 +26,7 @@ import packages
 COMPILER = Path(sys.argv[1]).resolve()
 ENV = {**os.environ, "PATH": ""}
 CASES = [
-    ("examples/script/hello.jhps", [], 0, "Hello, Jihoo!\nHello, Alice!\nHello, Bob!\n"),
-    ("examples/script/pipeline.jhps", [], 0, "20\n"),
-    ("examples/script/native.jhps", [], 0, "20\n"),
-    ("examples/script/count.jhps", ["봄", "여름", "봄"], 0, "봄 2\n여름 1\n"),
-    ("tests/script.jhps", ["지후", "--test", "a b"], 0, "Script checks passed for 지후\n"),
+    ("examples/modules/switch.jhp", [], 0, "red\non\n"),
     ("examples/hello.jhp", [], 0, "Hello, jihoop!\n"),
     ("examples/hello.jhp", ["지후!"], 0, "Hello, 지후!\n"),
     ("examples/choice.jhp", [], 40, ""),
@@ -40,7 +34,6 @@ CASES = [
     ("examples/choice.jhp", ["x", "y", "z"], 44, ""),
     ("examples/tree.jhp", [], 0, "42\n"),
     ("examples/modules/main.jhp", [], 0, "2 kB = 2000 bytes\n2 KiB = 2048 bytes\n"),
-    ("examples/modules/groups.jhp", [], 0, "1 + 1 = 0\n1 + 1 + 1 = 1\n"),
     ("tests/modules.jhp", [], 42, ""),
     ("tests/parameterized.jhp", [], 42, ""),
     ("examples/fibonacci.jhp", [], 0, "55 233\n"),
@@ -49,87 +42,11 @@ CASES = [
     ("examples/result.jhp", [], 0, "the answer\ncannot divide by zero\nexpected a digit\n"),
     ("examples/univalence.jhp", [], 0, "Off\nfalse\n"),
     ("examples/univalence.jhp", ["on"], 0, "On\ntrue\n"),
-    ("tests/cubical.jhp", [], 42, ""),
     ("tests/kernel.jhp", [], 42, ""),
     ("tests/kernel.jhp", ["other"], 0, ""),
     ("tests/levels.jhp", [], 42, ""),
     ("tests/levels.jhp", ["other"], 0, ""),
     ("examples/tactics.jhp", [], 0, "red -> green -> amber -> red\n"),
-    ("tests/tactics.jhp", [], 42, ""),
-    ("tests/tactics.jhp", ["true"], 2, ""),
-    ("examples/circle.jhp", [], 0, "start    true\n1 turn   false\n2 turns  true\n"),
-    ("examples/circle.jhp", ["off"], 0, "start    false\n1 turn   true\n2 turns  false\n"),
-    ("examples/winding.jhp", [], 0, "forward    1\nreverse    -1\ntwice      2\nround trip 0\n"),
-    ("examples/torus.jhp", [], 0, "east    (1, 0)\nnorth   (0, 1)\nmixed   (2, -1)\nsquare  (0, 0)\n"),
-    ("examples/eight.jhp", [], 0, "ab -> ab\nba -> ba\nabBA -> 1\nabAB -> abAB\naBbAba -> ba\n"),
-    ("examples/eight.jhp", ["", "Aa", "Bba", "aabA"], 0, " -> 1\nAa -> 1\nBba -> a\naabA -> aabA\n"),
-    ("tests/eightgroup.jhp", [], 42, ""),
-    ("tests/eightgroup.jhp", ["swap"], 2, ""),
-    ("tests/torusgroup.jhp", [], 42, ""),
-    ("tests/torusgroup.jhp", ["reverse"], 2, ""),
-    ("tests/topology.jhp", [], 42, ""),
-    ("tests/topology.jhp", ["reverse"], 2, ""),
-    ("tests/settrunc.jhp", [], 42, ""),
-    ("tests/settrunc.jhp", ["x"], 2, ""),
-    ("tests/pathfields.jhp", [], 42, ""),
-    ("tests/pathfields.jhp", ["x"], 2, ""),
-    ("tests/quotient.jhp", [], 42, ""),
-    ("tests/quotient.jhp", ["x"], 2, ""),
-    ("tests/firstiso.jhp", [], 42, ""),
-    ("tests/firstiso.jhp", ["x"], 2, ""),
-    ("tests/modtwo.jhp", [], 42, ""),
-    ("tests/modtwo.jhp", ["x"], 2, ""),
-    ("examples/modtwo.jhp", [], 0, "[-3]        1\n[5]         1\n[-3] + [5]  0\n[5] + [2]   1\n"),
-    ("tests/hit.jhp", [], 42, ""),
-    ("tests/hit.jhp", ["turn"], 2, ""),
-    ("examples/grove.jhp", [], 0, "before   mixed\nswapped  mixed\npainted  green\n"),
-    ("examples/grove.jhp", ["green"], 0, "before   green\nswapped  green\npainted  green\n"),
-    ("examples/sheets.jhp", [], 0, "start    red\n1 turn   blue\n2 turns  red\n"),
-    ("examples/sheets.jhp", ["blue"], 0, "start    blue\n1 turn   red\n2 turns  blue\n"),
-    ("tests/families.jhp", [], 42, ""),
-    ("tests/families.jhp", ["turn"], 2, ""),
-    ("examples/orientation.jhp", [], 0, "one turn     +\nchange sign  -\n"),
-    ("examples/orientation.jhp", ["reverse"], 0, "one turn     -\nchange sign  +\n"),
-    ("examples/f2.jhp", [], 0, "x y  x+y x*y\n0 0   0   0\n0 1   1   0\n1 0   1   0\n1 1   0   1\n"),
-    ("tests/algebra.jhp", [], 42, ""),
-    ("tests/algebra.jhp", ["odd"], 2, ""),
-    ("examples/cardinal.jhp", [], 0,
-     "row 0     0101\nrow 1     1110\nrow 2     1000\nrow 3     0110\ndiagonal  0100\nmissing   1011\n"),
-    ("examples/cardinal.jhp", ["01", "11"], 0,
-     "row 0     01\nrow 1     11\ndiagonal  01\nmissing   10\n"),
-    ("tests/cardinal.jhp", [], 42, ""),
-    ("tests/cardinal.jhp", ["right"], 2, ""),
-    ("examples/scheme.jhp", [], 0,
-     "Spec(F2 x F2)\na       D(a)    glue(L,R)\n(0,0)   {}      (0,0)\n"
-     "(1,0)   {L}     (1,0)\n(0,1)   {R}     (0,1)\n(1,1)   {L, R}  (1,1)\n"),
-    ("tests/scheme.jhp", [], 42, ""),
-    ("tests/scheme.jhp", ["right"], 2, ""),
-    ("examples/differential.jhp", [], 0, differential.OUTPUT),
-    ("examples/node.jhp", [], 0, differential.NODE_OUTPUT),
-    ("examples/plane.jhp", [], 0, differential.PLANE_OUTPUT),
-    ("examples/projective.jhp", [], 0, differential.PROJECTIVE_OUTPUT),
-    ("examples/derived.jhp", [], 0, derived.OUTPUT),
-    ("examples/shift.jhp", [], 0, derived.SHIFT_OUTPUT),
-    ("examples/yoneda.jhp", [], 0,
-     "identity    on   off\nswap        off  on\nboth left   on   on\nboth right  off  off\n"),
-    ("tests/yoneda.jhp", [], 42, ""),
-    ("tests/yoneda.jhp", ["odd"], 2, ""),
-    ("examples/monad.jhp", [], 0,
-     "start off\nbuttons      lamp  flips\non   flip    off   odd\nflip on      on    odd\n"
-     "flip flip    off   even\non   off     off   even\n"),
-    ("examples/monad.jhp", ["on"], 0,
-     "start on\nbuttons      lamp  flips\non   flip    off   odd\nflip on      on    odd\n"
-     "flip flip    on    even\non   off     off   even\n"),
-    ("tests/monad.jhp", [], 42, ""),
-    ("tests/monad.jhp", ["true"], 2, ""),
-    ("examples/rose.jhp", [], 0, "true labels  even\nall true     even\n"),
-    ("examples/rose.jhp", ["x"], 0, "true labels  odd\nall true     even\n"),
-    ("tests/rose.jhp", [], 42, ""),
-    ("tests/rose.jhp", ["x"], 2, ""),
-    ("examples/context.jhp", [], 0, "choose(true)      true\nchoose(false)(x)  false\n"),
-    ("examples/context.jhp", ["x"], 0, "choose(true)      true\nchoose(false)(x)  true\n"),
-    ("tests/inductive.jhp", [], 42, ""),
-    ("tests/inductive.jhp", ["x"], 2, ""),
     ("tests/branches.jhp", [], 42, ""),
     ("tests/context.jhp", [], 42, ""),
     ("tests/callback.jhp", [], 42, ""),
@@ -161,21 +78,9 @@ FAILURES = {
     "tests/comptime_budget.jhp": "comptime budget exceeded",
     "tests/comptime_depth.jhp": "comptime call depth exceeded",
     "tests/comptime_syscall.jhp": "syscall is unavailable in comptime",
-    "tests/inductive_bad.jhp": "Ty(emptyCtx) != Ty(extend(emptyCtx, bitTy(emptyCtx)))",
     "tests/rose_bad.jhp": "nested parameter must occur as a whole field",
-    "tests/eight_bad.jhp": "refl endpoints differ",
-    "tests/algebra_bad.jhp": "refl endpoints differ (false != true)",
-    "tests/cardinal_bad.jhp": "refl endpoints differ (false != true)",
-    "tests/scheme_bad.jhp": "refl endpoints differ (false != true)",
-    "tests/yoneda_bad.jhp": "refl endpoints differ",
-    "tests/monad_bad.jhp": "refl endpoints differ",
-    "tests/cubical_bad.jhp": "refl endpoints differ",
     "tests/kernel_bad.jhp": "first difference at branch Second (true != false)",
     "tests/tactics_bad.jhp": "b : Bool = false\n  goal: Path(Bool, false, true)",
-    "tests/hit_bad.jhp": "constructor boundary mismatch at i0",
-    "tests/settrunc_bad.jhp": "constructor boundary mismatch at i1",
-    "tests/quotient_bad.jhp": "constructor boundary mismatch at i1 (a != b)",
-    "tests/families_bad.jhp": "Vec(Bool, zero) != Vec(Bool, suc(zero))",
 }
 INVALID = [
     ("fn f(b: bool) -> u8 { if b { 0 } else { 256 } }\nfn main() {}", "expected u8, found i64"),
@@ -344,14 +249,6 @@ def tokens(tmp):
     print("short and long token spellings, reserved names and source locations passed")
 
 
-def scripts(tmp):
-    work = tmp / "script"
-    work.mkdir()
-    suite = invoke(COMPILER, "run", "tests/script_suite.jhps", "--", COMPILER, work.resolve(),
-                   Path.cwd(), output=None, timeout=120)
-    print(suite.stdout.decode(), end="")
-
-
 def source_paths(tmp):
     help_text = invoke(COMPILER, "--help", output=None).stdout
     assert b"SOURCE.jhp" in help_text and b"SOURCE.jp" not in help_text
@@ -414,12 +311,12 @@ def documentation(tmp):
         invoke(COMPILER, "run", source, output=f"{result}\n")
     for language in ("", "ko/"):
         page = f"docs/{language}modules.md"
-        program, groups = snippets(page, " run")
+        program, switch = snippets(page, " run")
         source.write_text(program)
         invoke(COMPILER, "run", source, output="42\n")
-        assert groups == Path("examples/modules/groups.jhp").read_text()
-        source.write_text(groups)
-        invoke(COMPILER, "run", source, output="1 + 1 = 0\n1 + 1 + 1 = 1\n")
+        assert switch == Path("examples/modules/switch.jhp").read_text()
+        source.write_text(switch)
+        invoke(COMPILER, "run", source, output="red\non\n")
         proofs = snippets(page, " check")
         assert len(proofs) == 2
         for proof in proofs:
@@ -435,139 +332,13 @@ def documentation(tmp):
     reference, = snippets("docs/api.md")
     source.write_text(reference)
     invoke(COMPILER, "run", source, output="yes\n")
-    program, = snippets("docs/cardinal.md", " run")
-    source.write_text(program)
-    invoke(COMPILER, "run", source, output="10\n")
-    for name, count in (("math", 3), ("cubical", 4), ("tactics", 5), ("hit", 4), ("families", 4),
-                        ("cardinal", 10), ("algebra", 9), ("geometry", 9), ("derived", 15), ("yoneda", 5),
-                        ("monad", 4), ("eight", 7), ("quotients", 8), ("nested", 4), ("inductive", 4)):
-        proofs = snippets(f"docs/{name}.md", " check")
-        assert len(proofs) == count, name
-        for code in proofs:
-            source.write_text(code)
-            invoke(COMPILER, "check", source)
-    # The two manuals share the same proof programs. Check each once.
-    for name, count in (("affine", 5), ("gluing", 4), ("differential", 5),
-                        ("derham", 5), ("projective", 8), ("bundles", 6), ("twists", 3)):
-        proofs = snippets(f"docs/{name}.md", " check")
-        assert len(proofs) == count and proofs == snippets(f"docs/ko/{name}.md", " check"), name
-        for code in proofs:
-            source.write_text(code)
+    for page in ("kernel", "cubical", "tactics", "hit", "families", "nested", "inductive"):
+        proofs = snippets(f"docs/{page}.md", " check")
+        assert proofs and proofs == snippets(f"docs/ko/{page}.md", " check"), page
+        for proof in proofs:
+            source.write_text(proof)
             invoke(COMPILER, "check", "--offline", source)
-    print("README, tutorial, language guide, API and cubical proofs passed")
-
-
-def library_imports(tmp):
-    for name in (
-        "math", "bilinear", "quotlinear", "extension", "cokernel", "idealproduct", "reduction", "radical",
-        "derivation", "kahler", "localderivation", "locforms", "regular", "transitivity", "epiforms",
-        "quotientderivation", "conormal", "pointtangent", "pointfiber", "polynomial", "hypersurface", "jacobian",
-        "node", "inversion", "laurent", "laurentdivision", "laurentsplit", "line", "residue", "linecomparison", "linepage",
-        "gluespace", "glueuniversal", "gluestalk", "gluegenerators", "gluescheme", "glueidentity", "gluepushout", "glueintersection",
-        "gluelocal", "gluecoordinates", "schemeover", "affinepoints", "awaydetection", "affinerecovery", "affineprincipal",
-        "separation", "reducedspec", "closedimmersion", "closeduniversal",
-        "sheaves", "sheavesdescent", "sheavesframe", "framed", "framedpoints",
-        "linebundle", "linecharts",
-        "charts", "chartsaffine", "chartsprojective",
-        "projectivescheme", "projectivemarked", "projectiveconstants", "twists", "twistsmonomials",
-        "cohomology", "cohomologymodule", "cup", "graded", "cech", "cechgluing", "cechrows", "cechtotal",
-        "cechtotalmap", "cechcomparison", "cechderham", "cechnested", "cechsplit",
-        "forms", "exterior", "wedge", "alternating", "exteriorsquare", "wedgeassoc", "productrule",
-        "derham", "derhamcup", "relatived", "pullback", "pullcomplex", "pullcohomology",
-        "hodge", "hodgepage", "hodgeclasses", "dualforms", "dualquotient", "dualtable", "polyline", "plane",
-    ):
-        invoke(COMPILER, "check", "--offline", f"tests/{name}.jhp")
-    # This joint proof uses the full exterior complexes, their comparison
-    # with the two-term models and the independent Laurent computation.
-    invoke(COMPILER, "check", "--offline", "--cubical-total", "48000000",
-           "tests/laurentcomparison.jhp", timeout=30)
-
-    # Compare the actual module sheaf on the glued scheme with the
-    # Laurent calculation in all degrees of the twist.
-    invoke(COMPILER, "check", "--offline", "--cubical-total", "64000000",
-           "tests/projectivelinebundle.jhp", timeout=30)
-
-    # Joint proofs assemble the scheme or compare chart representatives.
-    for name in (
-        "projectiveprojection", "projectivepoints", "projectiveglobal", "projectiveswap",
-        "projectiverecovery", "projectivelocal", "projectivenonaffine",
-        "twistsvalues", "twistslinear", "twistsserre", "twistsproduct", "twistsbilinear", "twistsaction",
-        "affinemaps", "affinemapspoints", "chartsmodel",
-    ):
-        invoke(COMPILER, "check", "--offline", "--cubical-total", "32000000",
-               f"tests/{name}.jhp", timeout=30)
-
-    # Every module must work on its own with the default limits.
-    modules = sorted(Path("lib/libmath").rglob("*.jhp"))
-    for path in modules:
-        invoke(COMPILER, "check", path)
-
-    source = tmp / "library.jhp"
-    # Open every public name into one scope. Give the two whole-library
-    # checks extra total work and time to catch name collisions and order dependencies.
-    # Imported declarations share a single cumulative normalization counter.
-    # Scale only that counter with the number of files in this synthetic input.
-    combined_work = str(500_000 * len(modules))
-    for order in (modules, reversed(modules)):
-        source.write_text("".join(f'import "@{p.relative_to("lib")}" *\n' for p in order))
-        invoke(COMPILER, "check", "--cubical-total", combined_work, source, timeout=60)
-
-    # Writer, vectors and spaces need products, naturals and sets. Their
-    # clients can still supply their own group, integers and univalence.
-    source.write_text('import "@libmath/category/writer.jhp" *\n'
-                      'import "@libmath/data/vector.jhp" *\n'
-                      'import "@libmath/geometry/space.jhp" *\n'
-                      'import "@libmath/data/nat.jhp" *\n'
-                      'import "@libmath/foundations/unit.jhp" *\n'
-                      'import "@libmath/foundations/product.jhp" *\n'
-                      'def Group : Type {Bool}\ndef Int : Type {Bool}\ndef univalence : Bool {true}\n'
-                      'theorem firstLog : Path(Type, Written(One, Bool, suc(zero)), Prod(One, Bool)) {refl}\n')
-    invoke(COMPILER, "check", "--offline", source)
-
-    # Ring diagrams use the group homomorphism laws without loading
-    # the isomorphism library or the proof of univalence.
-    source.write_text('import "@libmath/derived/simplicial.jhp" *\n'
-                      'import "@libmath/algebra/grouphom.jhp" *\n'
-                      'import "@libmath/algebra/ring.jhp" *\n'
-                      'import "@libmath/algebra/ringhom.jhp" *\n'
-                      'def GroupIso : Type {Bool}\ndef univalence : Bool {true}\n'
-                      'def underlying[A: Type](C: CommRing(A)) -> GroupHom(A, A, additive(fst(C)), '
-                      'additive(fst(C))) {addHom[A, A](C, C, idRingHom(C))}\n')
-    invoke(COMPILER, "check", "--offline", source)
-
-    # Algebra does not pull in the circle. Abelianization needs the
-    # figure eight and torus, leaving Sphere and Wedge free for clients.
-    source.write_text('import "@libmath/algebra.jhp" *\nhit Circle { base: Circle }\n'
-                      'theorem oddOne : Path(Bool, oddInt(up(intZero)), true) { refl }\n')
-    invoke(COMPILER, "check", source)
-    source.write_text('import "@libmath/topology/abelianization.jhp" *\n'
-                      'import "@libmath/topology/eightgroup.jhp" *\n'
-                      'import "@libmath/topology/torusgroup.jhp" *\n'
-                      'hit Sphere { pole: Sphere }\ndef Wedge : Type { Bool }\n'
-                      'theorem degree : Path(Lattice, fst(eightDegrees)(classA), eastDegree) { refl }\n')
-    invoke(COMPILER, "check", source)
-
-    # These orders exercise normalization of groupLine and fieldUnits
-    # alongside the categories, presheaves and monads.
-    orders = (
-        ("algebra", "topology/loopparity", "hit", "topology", "topology/abelianization",
-         "topology/wordstack", "families", "data/rose", "data/ackermann", "inductive",
-         "category/yoneda", "category/groupcategory", "category/writer", "category/kleisli"),
-        ("topology/abelianization", "data/ackermann", "topology", "data/rose", "category/groupcategory",
-         "families", "algebra", "topology/loopparity", "topology/wordstack", "category/yoneda",
-         "inductive", "hit", "category/kleisli", "category/writer"),
-        ("hit", "category/yoneda", "category/groupcategory", "inductive", "topology", "families",
-         "algebra", "topology/loopparity", "topology/wordstack", "category/writer", "category/kleisli",
-         "data/ackermann", "data/rose", "topology/abelianization"),
-    )
-    client = Path("tests/yoneda.jhp").resolve()
-    for modules in orders:
-        imports = "".join(f'import "@libmath/{name}.jhp" *\n' for name in modules)
-        source.write_text(imports)
-        invoke(COMPILER, "check", source)
-        # Leave room for a client under the old whole-unit limit in every order.
-        source.write_text(imports + f'include "{client}"\n')
-        invoke(COMPILER, "check", "--cubical-total", "4000000", source)
+    print("README, tutorial, language guide, API and kernel proofs passed")
 
 
 def negative(tmp):
@@ -594,6 +365,8 @@ def negative(tmp):
     invoke(COMPILER, "check", tmp / "missing.jhp", status=1, error="missing.jhp: cannot open source")
     for args in ((), ("check",), ("oops", "file"), ("run", "file", "bad"), ("build", "file")):
         invoke(COMPILER, *args, status=2, error="usage:")
+    for args in (("repl",), ("-c", "1"), ("demo.jhps",), ("run", "demo.jhps"), ("check", "demo.jhps")):
+        invoke(COMPILER, *args, status=1, error="jihoop-script")
     print(f"{len(INVALID) + len(FAILURES)} rejected programs, file handling and CLI passed")
 
 
@@ -621,7 +394,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="out") as folder:
         root = Path(folder)
         positive(root)
-        scripts(root)
         tokens(root)
         source_paths(root)
         assembly.rejection(root, COMPILER, invoke)
@@ -634,7 +406,6 @@ if __name__ == "__main__":
         modules.run(root, COMPILER, invoke)
         incremental.run(root, COMPILER, invoke)
         documentation(root)
-        library_imports(root)
         source = root / "arithmetic.jhp"
         expected = arithmetic.program(source)
         invoke(COMPILER, "run", source, output=expected)
@@ -644,7 +415,5 @@ if __name__ == "__main__":
         kernel.run(root, COMPILER, invoke)
         hit.run(root, COMPILER, invoke)
         families.run(root, COMPILER, invoke)
-        differential.run(root, COMPILER, invoke)
-        derived.run(root, COMPILER, invoke)
         self_host(root)
         optimizer.optimize(root, COMPILER, invoke, CASES)

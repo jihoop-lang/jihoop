@@ -6,18 +6,16 @@
 ## 설치된 라이브러리
 
 [리눅스 설치 프로그램](https://jihoop-lang.github.io/jihoop/#install)은
-컴파일러, 설명서와 라이브러리 세 개를 설치합니다. `lib/` 아래의 각 디렉터리에
+컴파일러, 설명서와 라이브러리 두 개를 설치합니다. `lib/` 아래의 각 디렉터리에
 가져오기 경로의 첫 부분이 대응합니다.
 
 | 디렉터리 | 예제 | 내용 |
 | --- | --- | --- |
 | `lib/std/` | `import "@std/io.jhp" as io` | 이식 가능한 함수와 레코드, Option과 Result |
-| `lib/libmath/` | `import "@libmath/algebra/group.jhp" as group` | 수학 구조와 증명 |
 | `lib/libjihoop/` | `import "@libjihoop/platform.jhp" as os` | 런타임과 타깃별 연산 |
 
-세 라이브러리는 단일 파일에서도 프로젝트에서도 쓸 수 있습니다. 문법은
-[모듈과 공개 범위](modules.md), 증명 예제는 [수학 라이브러리](math.md)를
-참고하세요. 주제별 모듈은 `jihoop doc math`에서 찾을 수 있습니다.
+두 라이브러리는 단일 파일에서도 프로젝트에서도 쓸 수 있습니다.
+가져오기 문법은 [모듈과 공개 범위](modules.md)를 참고하세요.
 바로 [첫 애플리케이션](#애플리케이션-만들기)부터 시작해도 됩니다.
 
 `./dev`로 빌드했다면 저장소 안의 [라이브러리](../../lib/)와 설명서를
@@ -37,9 +35,17 @@ export JIHOOP_DOCS="$PWD/docs"
 ```
 
 이 설정은 설치된 파일보다 우선합니다. 환경 변수를 해제하면 기본값으로
-돌아갑니다. `JIHOOP_LIB`는 `std/`, `libmath/`와 `libjihoop/`를 담은
+돌아갑니다. `JIHOOP_LIB`는 `std/`와 `libjihoop/`를 담은
 디렉터리를 가리킵니다.
 [WASI](#wasi-컴파일러)에서는 필요한 디렉터리를 미리 열어야 합니다.
+
+수학 라이브러리를 쓰려면 프로젝트 안에서 다음 명령을 실행하세요.
+[libmath 문서](https://jihoop-lang.github.io/libmath/docs/ko/math/)의 예제처럼 `@libmath/` 경로로 가져올 수 있습니다.
+
+```sh
+jihoop add libmath git https://github.com/jihoop-lang/libmath.git branch main
+jihoop fetch
+```
 
 ## 애플리케이션 만들기
 
@@ -230,8 +236,7 @@ jihoop remove release
 
 `@name/file.jhp`를 해석할 때는 해당 파일을 가져오는 패키지가 선언한 의존성을
 먼저 찾습니다. 별칭이 없으면 설치 경로에서 `lib/name/file.jhp`를 찾습니다.
-이 방식으로 프로젝트에서 다른 버전의 `libmath`를 지정할 수 있습니다. 설치된
-라이브러리 내부에서 파일을 가져올 때는 애플리케이션의 별칭을 쓰지 않습니다.
+설치된 라이브러리 내부에서 파일을 가져올 때는 애플리케이션의 별칭을 쓰지 않습니다.
 `std`는 예약된 별칭입니다. 상대 경로는 구문이 적힌 파일을 기준으로 합니다.
 
 `import`와 `include`는 모두 [타깃별 규칙](targets.md#소스-선택과-검증)에 따라

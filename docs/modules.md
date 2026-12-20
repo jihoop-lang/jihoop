@@ -34,10 +34,10 @@ Separate paths with a comma or a newline. Each path can have its own
 alias, name list or `*`.
 
 ```text
-import libmath {
-    algebra.group { Group, mul }
-    data.nat as n
-    foundations.cubical { sym }
+import std {
+    io { println, print_int }
+    option as opt
+    bytes { length }
 }
 ```
 
@@ -141,62 +141,42 @@ can share a dependent context across `def`, `theorem` and `opaque` members.
 Place file imports at the top level. A member can use them directly or
 open one inside its body.
 
-In [groups.jhp](../examples/modules/groups.jhp), `GroupTheory` checks the
-unit law once for an arbitrary group. Instantiating it with the integers
-makes `Integers.square` a doubling operation. In the additive group of
-two elements, doubling either element gives zero.
+In [switch.jhp](../examples/modules/switch.jhp), `Switch` selects one of
+two values. Prove once that an input of `false` picks the second value.
 
 ```jihoop run
 import std.io
-import libmath {
-    algebra.group as group
-    algebra.f2 { f2Add }
-    algebra.intgroup { integerGroup }
-    data.integer { Int, intZero, up }
+
+// A single proof works for either choice of values, at any type.
+module Switch[A: Type](on: A, off: A) {
+    pub def read(b: Bool) -> A { if b { on } else { off } }
+    pub theorem initial : Path(A, read(false), off) { refl }
 }
 
-// The same definitions and unit law work for every group.
-module GroupTheory[A: Type](G: group.Group(A)) {
-    pub def square(x: A) -> A { group.mul(G, x, x) }
+type Color = Red | Green
+module Signal = Switch(Green, Red)
+module Invert = Switch(false, true)
 
-    pub def cube(x: A) -> A {
-        open group { mul }
-        mul(G, square(x), x)
-    }
-
-    pub theorem squareUnit : Path(A, square(group.unit(G)), group.unit(G)) {
-        open group
-        unitMul(G, unit(G))
-    }
-}
-
-module Integers = GroupTheory(integerGroup)
-module Bits = GroupTheory(fst(f2Add))
-
-def twice(x: Int) -> Int { Integers.square(x) }
-theorem twiceZero : Path(Int, twice(intZero), intZero) { Integers.squareUnit }
-theorem twiceOne : Path(Int, twice(up(intZero)), up(up(intZero))) { refl }
-theorem bitZero : Path(Bool, Bits.square(false), false) { Bits.squareUnit }
+theorem stopped : Path(Color, Signal.read(false), Red) { Signal.initial }
+theorem lit : Path(Bool, Invert.read(false), true) { Invert.initial }
 
 fn main() {
-    open Bits
-    io.println(if square(true) { "1 + 1 = 1" } else { "1 + 1 = 0" })
-    io.println(if cube(true) { "1 + 1 + 1 = 1" } else { "1 + 1 + 1 = 0" })
+    open Signal
+    match read(false) { Red => io.println("red"), Green => io.println("green") }
+    io.println(if Invert.read(false) { "on" } else { "off" })
 }
 ```
 
-`twiceZero` and `bitZero` use the same `squareUnit` proof in the two groups.
-`twiceOne` checks that adding one to itself gives two in the integers.
-The program prints `1 + 1 = 0` and `1 + 1 + 1 = 1`. Only public members
-are available through the instance. The checker validates every member,
-including unused proofs, before the program runs. The module itself
-does not produce a runtime object.
+`Signal` and `Invert` share the proof `initial`. One returns colors and
+the other returns booleans. The program prints `red` and `on` on separate
+lines. Only public members are available through an instance. The checker
+checks every member, including unused proofs. The module itself produces
+no runtime object.
 
-The first ordinary argument can determine bracketed parameters, as in
-`GroupTheory(integerGroup)`. Supply them explicitly with
-`GroupTheory[Int](integerGroup)` if inference fails. Module parameters
-can depend on earlier ones. The same universe syntax works on the family
-and on individual members.
+The first ordinary argument in `Switch(Green, Red)` determines the type.
+Supply it explicitly with `Switch[Color](Green, Red)` if inference fails.
+Module parameters can depend on earlier ones. Universe parameters can
+appear on the family and on individual members.
 
 ```jihoop check
 module Pointed.{u}[A: Type.{u}](x: A) {
@@ -221,13 +201,16 @@ another file choose the arguments.
 
 A re-export refers to the original declaration. Importing it twice does
 not create a second type or duplicate the work of checking the proof.
-Here `n.Nat` and the `Nat` exported by `data.jhp` are the same type.
+A module can refer to a type in another module by its qualified name.
 
 ```jihoop check
-import "@libmath/data/nat.jhp" as n
-import "@libmath/data.jhp" { Nat, suc as next }
-
-theorem one : Path(Nat, n.suc(n.zero), next(n.zero)) { refl }
+module Colors {
+    pub type Light = Red | Green
+}
+module Panel {
+    pub def initial : Colors.Light { Colors.Red }
+}
+theorem one : Path(Colors.Light, Panel.initial, Colors.Red) { refl }
 ```
 
 Two independent declarations can have identical spelling and still

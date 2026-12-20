@@ -239,7 +239,7 @@ def inner(x: Bool) -> Bool { x }
 
 def universe_boxes(src, compiler, invoke):
     base = (f'include "{Path("tests/kernel.jhp").resolve()}"\n'
-            'import "@libmath/foundations/cubical.jhp" { idEquiv }\n')
+            f'import "{Path("tests/modules/paths.jhp").resolve()}" {{ idEquiv }}\n')
     for code, message in [
         ("theorem t : Path(Dial, up(First), Third) {refl}", "Second != Third"),
         ("theorem t : Path(Dial, down(First), Second) {refl}", "Third != Second"),
@@ -261,7 +261,9 @@ def universe_boxes(src, compiler, invoke):
 
 
 def compiler_source(root):
-    return re.sub(r'^(include|import) "', rf'\1 "{root}/', (root / "main.jhp").read_text(), flags=re.M)
+    entry = (root / "main.jhp").read_text()
+    driver = entry.replace('include "driver.jhp"', (root / "driver.jhp").read_text())
+    return re.sub(r'^(include|import) "', rf'\1 "{root}/', driver, flags=re.M)
 
 
 def conversions(tmp, compiler, invoke):

@@ -13,16 +13,12 @@ def run(tmp, compiler, invoke):
         source.write_text(code)
         return invoke(compiler, "check", *args, source, status=int(message is not None), error=message)
 
-    # Before modules these combinations failed with duplicate inverse,
-    # identity and product respectively. Exercise the original clients.
-    group = 'import "@libmath/algebra/group.jhp" as group\n'
-    use = ("theorem left[A: Type](G: group.Group(A), x: A) -> "
-           "Path(A, group.mul(G, group.inverse(G, x), x), group.unit(G)) { group.invMul(G, x) }\n")
-    for client in ("callback", "constructor_hints", "cubical"):
-        check(group + f'include "{Path("tests", client + ".jhp").resolve()}"\n' + use)
+    # Exercise name collisions and universes across a qualified proof import.
+    paths = Path("tests/modules/paths.jhp").resolve()
+    for client in ("callback", "constructor_hints", "kernel"):
+        check(f'import "{paths}" as path\ninclude "{Path("tests", client + ".jhp").resolve()}"\n'
+              'theorem back(x: Bool, p: Path(Bool,x,x)) -> Path(Bool,x,x) { path.sym.{0}(p) }')
     check('import "@std/io.jhp" *\nfn os_status() {} fn main() {}', None, "--target", "wasm32")
-    check('import "@libmath/foundations/cubical.jhp" as path\n'
-          'theorem back(x: Bool, p: Path(Bool,x,x)) -> Path(Bool,x,x) { path.sym.{0}(p) }')
     (root / "names.jhp").write_text("pub type Bool = identical | refl\npub type Type = value")
     check('import "names.jhp" as n\n'
           'theorem t : Path(n.Bool, n.refl, n.refl) { refl }\ndef first : n.Type { n.value }')
@@ -142,11 +138,10 @@ def namespaces(root, compiler, invoke, check):
     entry.write_text(base + """
 import std
 import "@std" { option as opt }
-import libmath {
-    data.nat { Nat, zero }
-    foundations.cubical as p,
+import std {
+    bytes { length }
+    io as console,
 }
-theorem one : Path(Nat, zero, zero) { p.sym.{0}(path i => zero) }
 theorem same : Path(Bool, x.first.seal, units.a.seal) { refl }
 fn read(x: x.first.Item) -> i64 { x.x }
 fn inc(n: i64) -> i64 { n + 1 }
@@ -163,9 +158,7 @@ fn main() -> i64 {
     invoke(compiler, "run", entry, status=42)
     invoke(compiler, "check", "--target", "wasm32", entry)
     check("""import std
-import libmath
 import libjihoop
-theorem same : Path(libmath.data.Nat, libmath.data.zero, libmath.data.zero) { refl }
 fn main() { std.io.print_int(libjihoop.platform.HOST_TARGET) }
 """)
     check("""theorem t : Path(N.Color, N.Red, N.Red) { refl }
@@ -229,11 +222,11 @@ fn main() -> i64 {
 
 
 def parameterized(root, compiler, invoke, check):
-    stats = invoke(compiler, "check", "--cubical-stats", "examples/modules/groups.jhp",
+    stats = invoke(compiler, "check", "--cubical-stats", "examples/modules/switch.jhp",
                    error="cubical total").stderr.decode()
-    assert stats.count("cubical theorem GroupTheory::squareUnit ") == 1
-    for instance in ("Bits", "Integers"):
-        for member in ("square", "squareUnit"):
+    assert stats.count("cubical theorem Switch::initial ") == 1
+    for instance in ("Signal", "Invert"):
+        for member in ("read", "initial"):
             assert stats.count(f"cubical specialize {instance}::{member} ") == 1
 
     # Specialization leaves the same machine program as a direct definition.
@@ -343,47 +336,49 @@ theorem wrong: Path(Bool, Small.k, Large.k) { refl }
 
 
 def installed(root, compiler, invoke):
-    # The actual math library works on its own, with no std or runtime
-    # sources. Reach the same Nat via a separate dependency alias.
+    # Reach the same constructors through an installed library and an alias.
     libs = root / "libs"
     libs.mkdir()
-    math = Path("lib/libmath").resolve()
+    math = (root / "numbers").resolve()
+    (math / "data").mkdir(parents=True)
+    (math / "data/nat.jhp").write_text("pub hit Nat { zero: Nat, suc(n: Nat): Nat }")
+    (math / "data.jhp").write_text('pub import "data/nat.jhp" *')
     (libs / "math-only").symlink_to(math, target_is_directory=True)
     env = {"PATH": "", "JIHOOP_LIB": str(libs.resolve())}
     entry = root / "entry.jhp"
     entry.write_text('import "@math-only/data/nat.jhp" as a\n'
-                     'theorem zeroId : Path(a.Nat, a.plusNat(a.zero, a.zero), a.zero) { refl }')
+                     'theorem zeroId : Path(a.Nat, a.suc(a.zero), a.suc(a.zero)) { refl }')
     invoke(compiler, "check", "--offline", entry, env=env)
     manifest = root / "jihoop.jihoop"
-    manifest.write_text(f'dep libmath path "{math}"')
-    entry.write_text(entry.read_text() + '\nimport "@libmath/data.jhp" as b\n'
+    manifest.write_text(f'dep numbers path "{math}"')
+    entry.write_text(entry.read_text() + '\nimport "@numbers/data.jhp" as b\n'
                      'theorem same : Path(b.Nat, a.zero, b.zero) { refl }')
     invoke(compiler, "check", "--offline", entry, env=env)
 
     # Installation layout is generic. A declared dependency wins in its
     # own package. Installed code cannot pick up the app's private aliases.
-    (libs / "libmath").mkdir()
+    (libs / "numbers").mkdir()
     (libs / "extra").mkdir()
-    (libs / "libmath/value.jhp").write_text("pub const VALUE = 20")
+    (libs / "numbers/value.jhp").write_text("pub const VALUE = 20")
     extra = libs / "extra/api.jhp"
-    extra.write_text('pub import "@libmath/value.jhp" { VALUE as installed }')
+    extra.write_text('pub import "@numbers/value.jhp" { VALUE as installed }')
     (root / "local").mkdir()
     (root / "local/value.jhp").write_text("pub const VALUE = 22")
-    manifest.write_text('package "app" { entry "entry.jhp" }\ndep libmath path "local"\n'
+    manifest.write_text('package "app" { entry "entry.jhp" }\ndep numbers path "local"\n'
                         'dep application path "local"')
     entry.write_text('import "@extra/api.jhp" { installed }\n'
-                     'import "@libmath/value.jhp" as m\n'
+                     'import "@numbers/value.jhp" as m\n'
                      'fn main() -> i64 { installed + m.VALUE }')
     invoke(compiler, "run", "--offline", status=42, env=env, cwd=root)
     # A group resolves only the named files. No root module is needed.
     (root / "local/child").mkdir()
     (root / "local/child/value.jhp").write_text("pub const VALUE = 20")
-    entry.write_text('import libmath { value as a, child.value { VALUE as b } }\n'
+    entry.write_text('import numbers { value as a, child.value { VALUE as b } }\n'
                      'fn main() -> i64 { a.VALUE + b }')
     invoke(compiler, "run", "--offline", status=42, env=env, cwd=root)
-    entry.write_text('import libmath\nimport extra.api\n'
-                     'fn main() -> i64 { libmath.value.VALUE + api.installed }')
-    invoke(compiler, "check", "--offline", status=1, error="cannot open package file @libmath/mod.jhp",
+    entry.write_text('import numbers\nimport extra.api\n'
+                     'fn main() -> i64 { numbers.value.VALUE + api.installed }')
+    invoke(compiler, "check", "--offline", status=1, error="cannot open package file @numbers/mod.jhp",
            env=env, cwd=root)
     (root / "local/mod.jhp").write_text('pub import "value.jhp" as value')
     invoke(compiler, "run", "--offline", status=42, env=env, cwd=root)

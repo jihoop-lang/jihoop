@@ -1,17 +1,19 @@
+// Old shared playground links keep their example, language preference and anchor.
+const example = new URLSearchParams(location.search).get('example') || ''
+const mathExamples = new Set(['circle', 'winding', 'torus', 'eight', 'grove', 'sheets',
+  'orientation', 'f2', 'modtwo', 'cardinal', 'scheme', 'node', 'differential', 'plane',
+  'projective', 'derived', 'shift', 'yoneda', 'monad', 'rose', 'context'])
+if (example.startsWith('script/') || mathExamples.has(example)) {
+  const project = mathExamples.has(example) ? 'libmath' : 'jihoop-script'
+  location.replace('https://jihoop-lang.github.io/' + project + '/' + location.search + location.hash)
+}
+
 const $ = selector => document.querySelector(selector)
 const editor = $('#editor')
 const output = $('#output')
 const run = $('#run')
 const examples = document.querySelectorAll('#examples button')
 const moreExamples = $('#more-examples')
-const inputs = $('#script-inputs')
-const argumentsField = $('#script-args')
-const stdin = $('#script-stdin')
-const samples = {
-  'script/count.jhps': {args: '봄 여름 봄'},
-  'script/top.jhps': {args: '2', stdin: 'Blue 봄 BLUE\n봄 봄 여름'},
-  'script/jsonl.jhps': {stdin: '{"quantity": 12}\n{"quantity": 30}'}
-}
 const drafts = new Map()
 const runner = FolioJihoop.runner('worker.js')
 const guides = [...document.querySelectorAll('a[href^="docs/"]')].map(link => [link, link.getAttribute('href')])
@@ -21,7 +23,8 @@ const t = (en, ko) => korean ? ko : en
 
 function controls() {
   $('#run use').setAttribute('href', running ? '#stop' : '#play')
-  $('#run span').textContent = running ? t('Stop', '중지') : t('Run', '실행')
+  $('#run span').textContent = running ? t('Stop', '중지') :
+    current === 'examples/kernel.jhp' ? t('Check', '검사') : t('Run', '실행')
 }
 
 function translate(language) {
@@ -110,62 +113,31 @@ function finish(message, status = '', error = false) {
   $('#status').textContent = status
 }
 
-// Split into literal arguments locally. No shell or variable expansion.
-function parseArguments(text) {
-  const args = []
-  let word = null, quote = '', escaped = false
-  for (const ch of text) {
-    if (escaped) {
-      word += ch
-      escaped = false
-    } else if (ch === '\\' && quote !== "'") {
-      word ??= ''
-      escaped = true
-    } else if (quote) {
-      if (ch === quote) quote = ''
-      else word += ch
-    } else if (ch === '"' || ch === "'") {
-      word ??= ''
-      quote = ch
-    } else if (/\s/.test(ch)) {
-      if (word !== null) args.push(word)
-      word = null
-    } else word = (word ?? '') + ch
-  }
-  if (quote || escaped) return null
-  if (word !== null) args.push(word)
-  return args
-}
-
 function execute() {
   if (running) return runner.stop()
-  const argv = parseArguments(argumentsField.value)
-  if (!argv) {
-    inputs.open = true
-    argumentsField.focus()
-    return finish(t('Check quotes and backslashes in arguments.', '실행 인자의 따옴표와 역슬래시를 확인하세요.'), '', true)
-  }
-  finish(t('Compiling…', '컴파일 중…'))
+  const check = current === 'examples/kernel.jhp'
+  finish(check ? t('Checking…', '검사 중…') : t('Compiling…', '컴파일 중…'))
   running = true
   controls()
-  runner.start({source: editor.value, name: current, argv, stdin: stdin.value}, data => {
+  runner.start({source: editor.value, name: current, mode: check ? 'check' : 'run'}, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
+    if (check && !data.error) return finish(t('✓ Type check passed.', '✓ 타입 검사를 통과했습니다.'))
     const status = data.status == null ? '' : 'exit ' + data.status
     finish(data.output || (data.error ? t('Could not start the compiler.', '컴파일러를 시작할 수 없어요.') : ''), status, data.error || data.status)
   })
 }
 run.onclick = execute
-editor.onkeydown = argumentsField.onkeydown = stdin.onkeydown = e => {
+editor.onkeydown = e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     e.preventDefault()
     execute()
   }
 }
-editor.oninput = argumentsField.oninput = stdin.oninput = e => {
+editor.oninput = () => {
   runner.stop()
-  drafts.set(current, {source: editor.value, args: argumentsField.value, stdin: stdin.value, open: inputs.open})
-  if (e.target === editor) highlight()
+  drafts.set(current, editor.value)
+  highlight()
   finish(t('Run to see the new output.', '실행하면 결과가 표시됩니다.'))
 }
 
@@ -174,18 +146,10 @@ function select(button) {
   runner.stop()
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
   if (button) moreExamples.value = ''
-  const name = button?.dataset.file ?? moreExamples.value
-  const filename = name.endsWith('.jhps') ? name : name + '.jhp'
+  const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
   current = 'examples/' + filename
-  $('#colors').dataset.lang = filename.endsWith('.jhps') ? 'jhps' : 'jihoop'
   $('#filename').textContent = filename.split('/').pop()
-  const state = drafts.get(current) ?? samples[filename] ?? {}
-  editor.value = state.source ?? sources[current].trimEnd()
-  inputs.hidden = !filename.endsWith('.jhps')
-  inputs.open = state.open ?? Boolean(state.args || state.stdin)
-  argumentsField.value = state.args ?? ''
-  stdin.value = state.stdin ?? ''
-  $('#sales-hint').hidden = filename !== 'script/sales.jhps'
+  editor.value = drafts.get(current) ?? sources[current].trimEnd()
   editor.scrollTop = editor.scrollLeft = 0
   highlight()
   finish('')

@@ -57,7 +57,7 @@ main() {
         mv -T "$work/$name" "$dest"
     fi
     [ ! -L "$dest" ] && [ -x "$dest/bin/jihoop" ] && [ -f "$dest/lib/std/io.jhp" ] &&
-        [ -f "$dest/lib/libjihoop/platform.jhp" ] && [ -f "$dest/lib/libmath/algebra.jhp" ] &&
+        [ -f "$dest/lib/libjihoop/platform.jhp" ] && [ -f "$dest/docs/kernel.md" ] &&
         [ -f "$dest/docs/README.md" ] ||
         die "Incomplete installation. Move $dest aside and run the installer again."
 

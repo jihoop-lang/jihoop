@@ -1,9 +1,21 @@
 # Release notes
 
+## Changes since 0.9.0
+
+Use `jihoop` for `.jhp` programs and kernel proofs. For `.jhps` files and the
+REPL, install the `jihoop-script` command from [Jihoop Script](https://jihoop-lang.github.io/jihoop-script/docs/).
+To keep existing `@libmath/` imports, add [libmath](https://jihoop-lang.github.io/libmath/docs/math/)
+to the project once.
+
+```sh
+jihoop add libmath git https://github.com/jihoop-lang/libmath.git branch main
+jihoop fetch
+```
+
 ## 0.9.0
 
 - [Parameterized modules](modules.md#parameterized-modules) share definitions
-  and proofs across structures. The [group example](../examples/modules/groups.jhp)
+  and proofs across structures. The [group example](https://github.com/jihoop-lang/libmath/blob/main/examples/modules/groups.jhp)
   proves a law once for an arbitrary group and uses it for integers and bits.
   A parameterized module accepts `def`, `theorem` and `opaque` members.
   Ordinary modules can also contain runtime functions and nested modules.
@@ -40,7 +52,7 @@ the new entry points for `std`, `libmath` and `libjihoop`.
   roots. `JIHOOP_LIB` points at the parent of `std/`, `libmath/` and
   `libjihoop/`. A declared dependency can override the installed
   `libmath`. The [library reference](api.md) shows the public interface.
-- [Transfinite cardinals](cardinal.md) covers countability, the Hartogs
+- [Transfinite cardinals](https://jihoop-lang.github.io/libmath/docs/cardinal/) covers countability, the Hartogs
   construction, alephs, beths and iterated limits. The two manuals include
   searchable diagrams and executable examples.
 
@@ -76,10 +88,10 @@ Only the root module supplies the program entry point.
   strings that can span lines.
 - **Migration.** Rename identifiers called `asm` and any ordinary function
   named `_start`. Update the 72 former top-level math includes to their
-  [subject paths](math.md). For instance, `@std/group.jhp` moved to
+  [subject paths](https://jihoop-lang.github.io/libmath/docs/math/). For instance, `@std/group.jhp` moved to
   `@std/math/algebra/group.jhp`.
 - The cubical checker rechecks elaborated proofs. The library now covers
-  [schemes and morphisms](geometry.md) and [derived affines](derived.md).
+  [schemes and morphisms](https://jihoop-lang.github.io/libmath/docs/geometry/) and [derived affines](https://jihoop-lang.github.io/libmath/docs/derived/).
   The [English and Korean manuals](https://jihoop-lang.github.io/jihoop/docs/)
   include runnable examples.
 - The [benchmarks](benchmarks.md) compare 17 workloads with GCC and

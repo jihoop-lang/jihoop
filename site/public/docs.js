@@ -18,3 +18,16 @@ for (const link of document.querySelectorAll('.folio-locale, .folio-brand, .try'
     try { localStorage.setItem('jihoop-lang', link.hreflang || root.lang) } catch {}
   })
 }
+
+// A few chapters now cover the syntax here and the worked proofs in libmath.
+const chapter = document.body.dataset.page
+const moved = new Set(['families.md', 'hit.md', 'nested.md', 'inductive.md'])
+if (location.hash && (moved.has(chapter) || chapter === 'cubical.md')) {
+  let id
+  try { id = decodeURIComponent(location.hash.slice(1)) } catch {}
+  if (id && !document.getElementById(id)) {
+    const destination = chapter === 'cubical.md' ? 'univalence' : chapter.slice(0, -3)
+    location.replace('https://jihoop-lang.github.io/libmath/docs/' + (ko ? 'ko/' : '') +
+      destination + '/' + location.search + location.hash)
+  }
+}

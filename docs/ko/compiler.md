@@ -2,7 +2,7 @@
 
 ## 드라이버
 
-[진입점](../../compiler/main.jhp)은 합 타입 `Command`를 매칭합니다. 컴파일 명령은
+[진입점](../../compiler/main.jhp)은 합 타입 `Command`를 매칭합니다. [드라이버](../../compiler/driver.jhp)는
 선택한 동작에 앞서 번역 단위 전체를 불러오고 검사합니다. 아래 경로는 저장소 최상위
 디렉터리를 기준으로 합니다.
 
@@ -15,13 +15,11 @@
 | `out/jihoop search sum types` | 영문 문서에서 “sum types”가 든 페이지를 찾습니다. |
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
-| `out/jihoop check lib/libmath/foundations/univalence.jhp` | 런타임 진입점이 없는 큐비컬 라이브러리를 검사합니다. |
+| `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일를 검사합니다. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |
 | `out/jihoop run examples/hello.jhp -- world` | 현재 프로세스에서 결과를 실행합니다. |
-| `out/jihoop run examples/script/pipeline.jhps` | [Jihoop Script](script.md) 파일을 실행합니다. |
-| `out/jihoop repl` | 리눅스에서 Jihoop Script 대화형 환경을 엽니다. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | 로컬 의존성을 찾아 프로젝트를 실행합니다. |
 
 [프로젝트와 패키지](packages.md)에서는 소스 인자를 생략하면 `jihoop.jihoop`에
@@ -61,7 +59,7 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 검사 결과가 나옵니다. Ctrl+C로 세션을 끝냅니다.
 
 ```sh
-out/jihoop check --watch --offline examples/modules/groups.jhp
+out/jihoop check --watch --offline examples/modules/switch.jhp
 ```
 
 검사 시점을 직접 정하는 도구에는 `--incremental`을 쓰세요. 처음 한 번 검사하고
@@ -69,7 +67,7 @@ out/jihoop check --watch --offline examples/modules/groups.jhp
 아래 명령은 같은 증명을 두 번 검사합니다.
 
 ```sh
-printf '\n' | out/jihoop check --incremental --cubical-stats lib/libmath/data/nat.jhp
+printf '\n' | out/jihoop check --incremental --cubical-stats examples/modules/switch.jhp
 ```
 
 [검사 세션](../../compiler/incremental.jhp)은 모듈 수를 표준 오류로 출력합니다.
@@ -104,7 +102,7 @@ printf '\n' | out/jihoop check --incremental --cubical-stats lib/libmath/data/na
 공유합니다. 한도를 소진하면 검사 중단 단계, 선언과 관련 옵션이 오류에 표시됩니다.
 
 ```sh
-out/jihoop check --cubical-stats lib/libmath/category/yoneda.jhp
+out/jihoop check --cubical-stats examples/modules/switch.jhp
 out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.jhp
 ```
 
@@ -112,8 +110,8 @@ out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.
 정규형 비교 같은 커널 연산을 셉니다. 컴파일러 버전이나 모듈을 불러오는 순서에 따라
 값이 바뀔 수 있습니다.
 
-[군 예제](../../examples/modules/groups.jhp)에서 `GroupTheory::squareUnit`의
-`theorem` 행은 일반적인 증명을 검사한 비용입니다. `Bits::squareUnit`의
+[스위치 예제](../../examples/modules/switch.jhp)에서 `Switch::initial`의
+`theorem` 행은 일반적인 증명을 검사한 비용입니다. `Signal::initial`의
 `specialize` 행은 해당 인스턴스의 인자를 치환한 비용입니다. 프로그램을 수정하지
 않고 다시 검사하면 작업량과 새로 만든 항의 수가 모두 0일 수 있습니다.
 
@@ -145,7 +143,7 @@ jihoop doc "Proof tactics"
 `jihoop doc README`는 전체 색인과 예제 표를 보여 줍니다.
 
 `jihoop search sum types`는 줄이 바뀌어도 하나의 구절을 그대로 검색합니다. ASCII
-영문자는 대소문자를 구분하지 않습니다. `π₁` 같은 기호와 `-O3` 같은 컴파일러 옵션도
+영문자는 대소문자를 구분하지 않습니다. `|>` 같은 기호와 `-O3` 같은 컴파일러 옵션도
 검색됩니다. 일치하는 페이지는 여는 명령과 함께 한 번씩 나타납니다. 본문보다
 제목에서 일치한 결과가 우선이며 일치하는 줄에는 행 번호가 표시됩니다. 알 수 없는
 문서나 검색 결과가 없는 경우는 상태 1, 검색어가 빠지면 2를 반환합니다.

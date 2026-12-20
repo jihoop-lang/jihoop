@@ -6,18 +6,16 @@ source file can still be compiled without a project or any libraries.
 ## Installed libraries
 
 The [Linux installer](https://jihoop-lang.github.io/jihoop/#install)
-ships three libraries alongside the compiler and manual. Each directory
+ships two libraries alongside the compiler and manual. Each directory
 inside `lib/` has its own import prefix.
 
 | Directory | Example | Contents |
 | --- | --- | --- |
 | `lib/std/` | `import "@std/io.jhp" as io` | Portable functions, records, Option and Result |
-| `lib/libmath/` | `import "@libmath/algebra/group.jhp" as group` | Mathematical structures and proofs |
 | `lib/libjihoop/` | `import "@libjihoop/platform.jhp" as os` | Runtime and target-specific operations |
 
-All three work in standalone files and projects. See [modules and
-visibility](modules.md) for the syntax and [mathematics](math.md) for
-proof examples. Run `jihoop doc math` to find the modules for each subject.
+Both work in standalone files and projects. See [modules and
+visibility](modules.md) for the import syntax.
 You can skip straight to [your first application](#start-an-application).
 
 If you built from source with `./dev`, use the [library](../lib/) and
@@ -39,7 +37,15 @@ export JIHOOP_DOCS="$PWD/docs"
 
 These settings take precedence over the installed files. Unset them
 to return to the defaults. `JIHOOP_LIB` points to the directory containing
-`std/`, `libmath/` and `libjihoop/`. See [WASI](#wasi-compiler) for the directory to preopen on that host.
+`std/` and `libjihoop/`. See [WASI](#wasi-compiler) for the directory to preopen on that host.
+
+To use the mathematical library, run these commands inside your project.
+You can then import modules under `@libmath/` as in the [libmath guide](https://jihoop-lang.github.io/libmath/docs/math/).
+
+```sh
+jihoop add libmath git https://github.com/jihoop-lang/libmath.git branch main
+jihoop fetch
+```
 
 ## Start an application
 
@@ -231,7 +237,7 @@ from the executable entry named in the manifest. A
 
 To resolve `@name/file.jhp` the compiler first checks the importing
 package's declared dependencies, then looks for `lib/name/file.jhp`
-in the installation. This lets a project pin a different `libmath`.
+in the installation.
 Installed files resolve their own imports independently of the application's
 aliases. `std` is reserved. Relative paths start beside the source file
 containing the directive.

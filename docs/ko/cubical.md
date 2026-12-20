@@ -3,33 +3,25 @@
 jihoop은 실험적인 소규모 의존 타입 이론에서 항을 검사합니다. 타입 사이의 경로에는
 계산이 담길 수 있습니다. 불 값의 부정으로 만든 경로는 양 끝의 타입이 모두
 `Bool`이지만 이 경로를 따라 `true`를 운반하면 `false`가 됩니다. 원 위에서 이
-계산을 쓰는 방법은 [고차 귀납 타입](hit.md)을, 루프를 이중 덮개로 들어 올리는
-방법은 [인덱스가 있는 타입족](families.md)을 참고하세요.
+계산을 쓰는 방법은 [고차 귀납 타입](hit.md)을, 인덱스에 의존하는 결과 타입은
+[인덱스가 있는 타입족](families.md)을 참고하세요.
 
 다음을 `flip.jhp`로 저장하고 `jihoop check flip.jhp`를 실행하세요. 검사에 성공하면
 종료 상태는 0입니다. 큐비컬 선언이 있는 파일에는 `main`이 없어도 됩니다.
 
 ```jihoop check
-import "@libmath/foundations/cubical.jhp" { concatTypes, equiv, ua }
-import "@libmath/foundations/univalence.jhp" { typePathExt }
-
 def neg(x: Bool) -> Bool { !x }
 
 theorem twice(x: Bool) -> Path(Bool, neg(neg(x)), x) {
     if x { refl } else { refl }
 }
 
-def flip : Equiv(Bool, Bool) { equiv(neg, neg, twice, twice) }
-
-def toggle(x: Bool) -> Bool { transport(ua(flip), x) }
+def flip : Equiv(Bool, Bool) { (neg, ((neg, twice), (neg, twice))) }
+def line : Path(Type, Bool, Bool) { path i => Glue(i, Bool, Bool, flip) }
+def toggle(x: Bool) -> Bool { transport(line, x) }
 
 theorem computes : Path(Bool, toggle(true), false) { refl }
-
-def flippedTwice : Path(Type, Bool, Bool) { concatTypes(ua(flip), Bool, ua(flip)) }
-
-theorem orderTwo : Path(Path(Type, Bool, Bool), flippedTwice, refl(Bool)) {
-    typePathExt(flippedTwice, refl(Bool), twice)
-}
+theorem returns(x: Bool) -> Path(Bool, toggle(toggle(x)), x) by { cases x; refl }
 ```
 
 `computes`에서 `false`를 `true`로 바꿔 보세요. `refl`을 검사하기 전에 두 끝점을
@@ -37,10 +29,8 @@ theorem orderTwo : Path(Path(Type, Bool, Bool), flippedTwice, refl(Bool)) {
 실패하는데 이번에는 `twice`의 증명에서 실패합니다. 컴파일러는 쓰이지 않는 선언도
 포함해 모든 논리 선언을 검사합니다.
 
-뒤집기 경로는 상수 경로와 다릅니다. 두 경로를 따라 `true`를 운반하면 다른 답을
-얻습니다. `orderTwo`는 뒤집기를 두 번 하면 상수 경로가 된다는 것을 경로 사이의
-경로로 증명합니다. `typePathExt`를 사용해 이 문제를 모든 입력에서 두 운반이
-일치한다는 증명 `twice`로 환원합니다.
+`returns`는 `toggle`을 두 번 적용한 결과를 검사합니다. 경로 자체에 대한
+증명은 [libmath의 유니밸런스 증명](https://jihoop-lang.github.io/libmath/docs/ko/univalence/)에서 볼 수 있습니다.
 
 ## 동치에서 실행 파일까지
 
@@ -54,11 +44,11 @@ $$
 
 `A`와 `B`의 동치에는 `A`에서 `B`로 가는 함수 `f`, `g(f(x)) = x`라는 증명을 갖춘
 왼쪽 역함수, `f(h(y)) = y`라는 증명을 갖춘 오른쪽 역함수가 있습니다. 두 역함수는
-달라도 됩니다. 도우미 `equiv(f, g, left, right)`는 양쪽에 같은 함수를 씁니다.
+달라도 됩니다. 위 예제는 양쪽에 같은 함수를 씁니다.
 컴파일러는 명시한 타입의 변수에 대해 증명을 검사합니다. 두 타입의 생성자 수가
 같다는 이유만으로 동치를 추론하지 않습니다.
 
-[cubical.jhp](../../lib/libmath/foundations/cubical.jhp)의 정의는 일반 소스 코드입니다.
+`Glue`를 사용해 동치를 경로로 만드는 함수를 직접 정의할 수 있습니다.
 
 ```text
 def ua.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A, B)) -> Path(Type.{u}, A, B) {
@@ -68,15 +58,7 @@ def ua.{u}[A: Type.{u}, B: Type.{u}](e: Equiv(A, B)) -> Path(Type.{u}, A, B) {
 
 `i0`에서의 타입은 `A`, `i1`에서의 타입은 `B`이고 중간의 타입은 `e`를 기억합니다.
 이 선을 따라 운반할 때는 먼저 입력에 `fst(e)`를 적용한 뒤 목표 타입 안에서
-운반합니다. 고정된 유한 타입에서는 마지막 운반이 항등함수로 줄어듭니다. 일반적인
-타입에 대해서는 라이브러리의 `uaBeta`가 계산 규칙을 경로로 증명합니다.
-`backwards(ua(e), y)`는 역방향으로 갈 때 오른쪽 역함수를 사용합니다. 검사기에
-`ua`라는 이름에만 적용되는 규칙은 없습니다.
-
-`A`에서 `B`로 가는 경로 `p`와 `B`에서 `C`로 가는 경로 `q`는
-`concatTypes(p, C, q)`로 잇습니다. 합성 상자의 양 끝이 운반 방법을 정합니다. 예를
-들어 `concatTypes(ua(flip), Bool, ua(flip))`를 따라 불 값을 운반하면 두 번
-부정합니다.
+운반합니다. 고정된 유한 타입에서는 마지막 운반이 항등함수로 줄어듭니다. 역방향으로 운반할 때는 `path i => ua(e)(~i)`를 씁니다.
 
 [스위치 예제](../../examples/univalence.jhp)는 `Bool`과 `type Switch = On | Off`를
 사용합니다. 불 값은 1바이트, 스위치는 8바이트를 차지합니다. 태그의 순서도
@@ -131,7 +113,7 @@ out/jihoop emit-core examples/univalence.jhp
 매개변수가 정해지면 호출은 커리되므로 `f(a, b)`와 `f(a)(b)`가 일치합니다.
 
 ```jihoop check
-import "@libmath/foundations/cubical.jhp" { sym }
+def sym[A: Type, x: A, y: A](p: Path(A, x, y)) -> Path(A, y, x) { path i => p(~i) }
 
 theorem reverseTwice[A: Type, x: A, y: A](p: Path(A, x, y))
     -> Path(Path(A, x, y), sym(sym(p)), p) {
@@ -178,7 +160,7 @@ theorem mixedMaps : Path(Type1, maps(Bool, Type), Bool -> Type) { refl }
 `maps.{0, 1}`처럼 명시적인 목록을 쓰면 모든 수준을 순서대로 줍니다. 생략하면
 검사기가 `maps`처럼 앞에 나열한 타입 인자에서 수준을 하나씩 읽을 수 있습니다.
 대괄호를 생략하면 첫 일반 인자의 타입도 쓸 수 있습니다. `keep(Bool)`에서는
-`A = Type`과 `u = 1`을 알아냅니다. [범주](yoneda.md#화살표와-제한)의 사상 타입처럼
+`A = Type`과 `u = 1`을 알아냅니다. [범주](https://jihoop-lang.github.io/libmath/docs/ko/yoneda/#화살표와-제한)의 사상 타입처럼
 필드에서 직접 우주를 읽을 수도 있습니다. 그 뒤 인자 타입 전체를 검증합니다.
 `apply` 전술도 같은 방식으로 보조정리의 결론과 목표를 사용할 수 있습니다.
 
@@ -209,7 +191,7 @@ theorem mixedMaps : Path(Type1, maps(Bool, Type), Bool -> Type) { refl }
 - `Glue(i, A, B, e)`는 붙이기를 한 차원의 두 끝에 특수화해 0에서는 동치 `e`를,
   1에서는 항등 동치를 씁니다. `glue(i, A, B, e, x, y)`에서는 `fst(e)(x)`와 `y`가
   0인 면에서 일치해야 합니다. `unglue(i, A, B, e, t)`는 `B`로 사영합니다.
-  라이브러리의 `uaLine`과 `uaProject`를 참고하세요.
+  [libmath 증명](https://jihoop-lang.github.io/libmath/docs/ko/univalence/)도 참고하세요.
 
 ### 타입들의 상자
 
@@ -238,39 +220,6 @@ theorem rise[A: Type, B: Type](p: Path(Type, A, B), x: A)
 [CheckUniverse.agda](../../tests/CheckUniverse.agda)는 합성 전체에 걸친 면에 쓰는
 정사각형을 독립적으로 검사합니다. Cubical Agda로 양 끝점과 지정한 옆면과의
 교집합을 검증합니다. 컴파일러 코드와 별개로 구성을 손으로 옮긴 것입니다.
-
-## 증명이 보장하는 것
-
-`out/jihoop check lib/libmath/foundations/univalence.jhp`를 실행하세요. 정리
-`univalence`는 같은 우주의 임의의 두 타입에 적용됩니다.
-
-```text
-theorem univalence.{u}(A: Type.{u}, B: Type.{u}) -> Equiv(Path(Type.{u}, A, B), Equiv(A, B))
-```
-
-[증명](../../lib/libmath/foundations/univalence.jhp)은 `pathToEquiv`를 순방향
-사상으로, `ua`를 양쪽 역함수로 사용합니다. `uaRight`는 역함수의 증거가 명제를
-이룸을 보여 점별 계산을 동치 전체 사이의 경로로 확장합니다. `uaEta`는 정사각형을
-채워 반대 방향을 증명합니다. 이 논증은 컴파일러의 기본 합성 및 붙이기 규칙을
-사용합니다. 미완성 증명을 허용하는 자리표시자, 공리 선언이나 임의의 경로를
-자동으로 동일시하는 규칙은 없습니다.
-
-### 논증의 독립 검증
-
-[CheckUa.agda](../../tests/CheckUa.agda)는 두 역법칙과 불 값 예제를 손으로 옮긴
-파일입니다. 두 역함수의 증거가 Agda의 `Glue`에 필요한 수축 가능한 올을 준다는 것을
-증명합니다. 모듈은 `--safe`와 `--cubical`을 켜고 Agda 내장 모듈만 씁니다. 이
-방법으로 수학적 내용을 jihoop과 별도로 검사합니다. 번역과 검사기 구현 자체는
-검증되지 않았습니다.
-
-이 선택적 검사는 Agda 2.8.0으로 시험했습니다. 생성한 Agda 파일을 `out/`에 두려면
-프로젝트 최상위에서 실행하세요.
-
-```sh
-mkdir -p out/agda
-cp tests/CheckUa.agda out/agda/
-(cd out/agda && agda --no-libraries --ignore-interfaces CheckUa.agda)
-```
 
 ## 적용 범위와 신뢰
 

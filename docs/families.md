@@ -1,31 +1,11 @@
 # Mutual and indexed higher inductive types
 
-A family can have a different type at each index. A mutual block lets
-several families refer to each other. The two features work together.
-In [grove.jhp](../lib/libmath/data/grove.jhp), a tree contains a forest, a forest can
-contain trees, and both types track the number of nodes.
-
-Build the compiler and run the examples from the repository root.
-
-```sh
-./dev
-out/jihoop check lib/libmath/families.jhp
-out/jihoop run examples/grove.jhp
-out/jihoop run examples/sheets.jhp
-```
-
-The grove prints `mixed`, `mixed`, `green`. Exchanging two leaves
-preserves the color check. Repainting the tree makes it green.
-The double cover prints `red`, `blue`, `red` after zero, one and two
-turns. Add `-- blue` to start on the other sheet.
-
-Each snippet below can be saved separately in `demo.jhp` and checked
-with `jihoop check demo.jhp`.
+An indexed family lets a constructor determine part of the result type. A `mutual` block lets several families refer to one another.
 
 ## Parameters and indices
 
 ```jihoop check
-import "@libmath/data/nat.jhp" { Nat, suc, zero }
+hit Nat { zero: Nat, suc(n: Nat): Nat }
 
 hit Vec(A: Type) : Nat -> Type {
     nil: Vec(A, zero)
@@ -60,9 +40,7 @@ the entire vector.
 For a single family, the checker can infer a dependent motive from the
 expected type when the subject and its indices are distinct variables.
 Generalizing the indices must preserve the parameters and the types of
-other local hypotheses. Use `return` for more complicated cases. The
-[vector library](../lib/libmath/data/vector.jhp) contains both forms, including a
-`vecHead` operation whose argument must have length `suc(n)`.
+other local hypotheses. Use `return` for more complicated cases.
 
 ## Simultaneous induction
 
@@ -108,66 +86,6 @@ The order of clauses and methods is arbitrary. The hypotheses after
 `toLeft` receives the result for a `Right`. Every method for a path or
 higher cell must agree with the methods of its boundary on all faces.
 
-## Combining the features
-
-The [tree and forest family](../lib/libmath/data/grove.jhp) has a root loop and a
-path exchanging adjacent trees of equal size. The result of the match
-below is a tree at the original size. The recursive hypothesis for its
-children is a forest at the smaller size.
-
-```jihoop check
-import "@libmath/data/grove.jhp" { Forest, Tree, bare, grow, node, swapTrees, twist }
-import "@libmath/data/nat.jhp" { Nat }
-
-def invert[n: Nat](t: Tree(Bool, n)) -> Tree(Bool, n) {
-    match t return { Tree(k, _) => Tree(Bool, k), Forest(k, _) => Forest(Bool, k) } {
-        node(k, a, _) with (xs) => node(Bool, k, !a, xs)
-        twist(k, a, _, i) with (xs) => twist(Bool, k, !a, xs, i)
-        bare => bare(Bool)
-        grow(k, m, _, _) with (x, xs) => grow(Bool, k, m, x, xs)
-        swapTrees(k, m, _, _, _, i) with (u, v, xs) => swapTrees(Bool, k, m, u, v, xs, i)
-    }
-}
-```
-
-The [executable](../examples/grove.jhp) checks all the labels. Its
-`swapTrees` method uses a path proving that the order of the two boolean
-tests does not change the result.
-
-## Moving an index along a path
-
-The [double cover](../lib/libmath/topology/sheets.jhp) declares `Sheet : Circle -> Type`.
-Its points `red` and `blue` lie over `base`. Its path `rise` has type
-`PathP(path i => Sheet(loop(i)), red, blue)`. The other path `fall`
-also lies over `loop`, with the endpoints exchanged.
-
-```jihoop check
-import "@libmath/foundations/cubical.jhp" { sym }
-import "@libmath/topology/circle.jhp" { base, loop }
-import "@libmath/topology/sheets.jhp" { Sheet, blue, dye, red, undyeDye }
-
-def lap(z: Sheet(base)) -> Sheet(base) {
-    transport(path i => Sheet(loop(i)), z)
-}
-
-theorem observed : Path(Bool, dye(lap(red)), false) { refl }
-theorem lifted : Path(Sheet(base), lap(red), blue) { sym(undyeDye(lap(red))) }
-```
-
-The function `dye` maps into the family obtained by applying `ua` to
-boolean negation. In this example the observable bit computes directly.
-The path between the points of `Sheet` uses the inverse law. The library
-proves `sheetEquiv(x) : Equiv(Sheet(x), Color(x))` over every point of
-the circle.
-
-Another example is the [indexed identity type](../lib/libmath/foundations/identity.jhp).
-Its constructor `same(A, x)` lives at index `x`. Induction proves that
-`Id(A, x, y)` is equivalent to `Path(A, x, y)`. The [loop application](../lib/libmath/topology/idloops.jhp)
-identifies `Id(Circle, base, base)` with the integers. An equality of
-`pathToId(loop)` and `same(Circle, base)` would equate one turn with
-zero. The theorem `idDistinct` derives an element of any small type
-from such an equality.
-
 ## Computation and scope
 
 - Every member of a mutual group has the same parameter types in the
@@ -196,23 +114,4 @@ from such an equality.
   This implementation uses the project's De Morgan interval and
   composition rules. Some transports and formal boxes remain symbolic.
 
-## Independent check
-
-[CheckFamilies.agda](../tests/CheckFamilies.agda) manually transcribes
-the mutual tree and forest maps and their identity laws, the double
-cover equivalence and the identity and loop arguments. It uses only
-built-in modules and the two earlier translations. Check it with Agda
-2.8.0 and the file's `--safe --cubical` options.
-
-```sh
-mkdir -p out/agda
-cp tests/CheckUa.agda tests/CheckHit.agda tests/CheckFamilies.agda out/agda/
-(cd out/agda && agda --no-libraries --ignore-interfaces CheckFamilies.agda)
-```
-
-The two checkers can have different computation rules. For example,
-jihoop checks `turnColor(z)` by `refl`. In Agda 2.8.0 the transport stays
-open for a variable `z`. The translation proves the two point cases
-and uses the inverse law for the general result. These checks give
-independent evidence for the mathematics. Neither the translation
-nor the jihoop checker has a formal correctness proof.
+[The libmath examples](https://jihoop-lang.github.io/libmath/docs/families/) combine the two features and move indices along paths in a double cover.

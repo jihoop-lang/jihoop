@@ -12,9 +12,9 @@ the library reference and the search indexes.
 In the repository root on Linux x86-64 or AArch64, use Git, GNU tar,
 gzip and a current Node.js. The first build fetches Folio and a
 historical library for the package tutorial. The site uses bundled fonts,
-scripts and KaTeX, so the build needs no npm install. The compiler runs
-[assets.jhps](assets.jhps) to generate the installer and playground
-inputs. The separate validation and local preview commands use Python 3.
+scripts and KaTeX, so the build needs no npm install. [assets.py](assets.py) generates the installer and playground inputs
+with Python 3. [redirects.py](redirects.py) preserves bookmarks to chapters
+and [API paths](legacy-api.txt) now maintained in the Script and libmath repositories.
 
 ```sh
 ./site/build
@@ -57,10 +57,6 @@ Folio, run the following commands and commit the updated
   `jihoop check` for proofs. Keep code and math identical in both languages.
   Use `jihoop run project=local` or `project=release` for the two package
   lessons. Their additional files come from `projects.json`.
-- [script.js](script.js) enables editing, highlighting and execution of
-  `jhps` blocks before Folio sets up the editors. The Script chapter and
-  the browser worker share [expected outputs](../tests/script_examples.json)
-  with the command-line tests. Update them when adding a Script example.
 - Change [folio.toml](folio.toml), the [layouts](layouts/) or the
   [public assets](public/) for site-wide changes. Folio generates the API
   directory from [lib](../lib/) and appends it to each `api.md`. Search
@@ -74,12 +70,8 @@ output. The homepage and documentation share a browser worker with an
 in-memory filesystem, a ten-second timeout and a 64 KiB output limit.
 Ctrl+Enter or Cmd+Enter runs or checks the current example.
 
-The homepage accepts arguments and standard input for `.jhps` examples.
-Each example keeps its own draft in the page until reset or reload.
-[worker.jhps](worker.jhps) adapts the staged Folio worker to forward those
-values to the compiled program. It checks each replacement against the
-pinned runtime. When changing the Folio revision, rerun the worker test
-and the browser checks below.
+Each example keeps a local draft until reset or reload. The kernel
+example uses `check` so it needs no `main`. All other examples run.
 
 ## Optional browser test
 

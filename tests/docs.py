@@ -35,13 +35,11 @@ def check_reader(command, invoke):
     hit = cli("search", "a", "FIRST", "program", output=None).stdout
     assert hit.startswith(b"jihoop doc language ") and b"| ## A first program" in hit
     assert cli("search", "  A First  program ", output=None).stdout == hit
-    for query, first in (("Hartogs", "cardinal"), ("Kleisli", "monad"), ("Zariski", "geometry"),
-                         ("benchmarks against GCC", "benchmarks"), ("Moore normalization", "derived"),
-                         ("quotientJacobian", "differential"), ("hodgeFirstPage", "derham"),
-                         ("principalSectionEquiv", "affine"), ("glueUniversal", "gluing"),
-                         ("lineSecondPage", "projective"), ("twistOverlapValue", "twists"),
-                         ("framedSheafIso", "bundles"),
-                         ("optimized C", "benchmarks"), ("π₁(S¹)", "algebra")):
+    for moved in ("script", "math", "yoneda"):
+        cli("doc", moved, status=1, error="unknown document")
+    for query, first in (("kernel syntax", "kernel"), ("universe parameters", "cubical"),
+                         ("benchmarks against GCC", "benchmarks"), ("optimized C", "benchmarks"),
+                         ("parameterized modules", "modules"), ("nested recursion", "nested")):
         result = cli("search", query, output=None).stdout.decode()
         assert result.startswith(f"jihoop doc {first} "), result
         assert result.count(f"jihoop doc {first} ") == 1
@@ -127,7 +125,7 @@ def run(tmp, compiler, invoke):
     assert {name for _, name in entries} | {"README"} == {p.stem for p in Path("docs").glob("*.md")}
     for title, name in entries:
         invoke(compiler, "doc", title, env=env, output=Path(f"docs/ko/{name}.md").read_text())
-    hit = invoke(compiler, "search", "요네다 보조정리", env=env, output=None).stdout
-    assert hit.startswith(b"jihoop doc yoneda ")
+    hit = invoke(compiler, "search", "커널 문법", env=env, output=None).stdout
+    assert hit.startswith(b"jihoop doc kernel ")
     local_manual(tmp, compiler, invoke)
     print("offline documentation, search and local overrides passed")

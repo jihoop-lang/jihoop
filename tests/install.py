@@ -18,7 +18,7 @@ INSTALL = "curl -fsSL https://jihoop-lang.github.io/jihoop/install.sh | sh"
 def check_archives():
     html = (SITE / "index.html").read_text()
     script = (SITE / "install.sh").read_text()
-    library = sorted(p for p in Path("lib").rglob("*") if p.suffix in (".jhp", ".jhps"))
+    library = sorted(p for p in Path("lib").rglob("*") if p.suffix == ".jhp")
     assert json.loads((SITE / "lib.json").read_text()) == {str(p): p.read_text() for p in library}
     assert INSTALL in html.replace("<wbr>", "") and 'href="install.sh"' in html
     assert 'href="downloads/SHA256SUMS"' in html
@@ -30,6 +30,8 @@ def check_archives():
         digest = hashlib.sha256(file.read_bytes()).hexdigest()
         sums.append(f"{digest}  {file.name}\n")
         with tarfile.open(file) as archive:
+            assert not any("/lib/libmath/" in path or path.endswith(".jhps")
+                           or "/lib/std/script" in path for path in archive.getnames())
             for path in [Path("LICENSE"), *Path("docs").rglob("*.md"), *library]:
                 assert archive.extractfile(f"{name}/{path}").read() == path.read_bytes(), path
             if host == "wasm32-wasi":
@@ -100,37 +102,14 @@ esac
         return subprocess.check_output(["jihoop", *args], cwd=cwd, env={"PATH": str(link.parent), **settings}, timeout=15)
 
     assert cli("--version") == f"jihoop {VERSION}\n".encode()
-    assert cli("doc", "language") == Path("docs/language.md").read_bytes()
-    assert cli("doc", "script") == Path("docs/script.md").read_bytes()
-    assert cli("doc", "modules") == Path("docs/modules.md").read_bytes()
-    assert cli("doc", "math") == Path("docs/math.md").read_bytes()
-    assert cli("doc", "cardinal") == Path("docs/cardinal.md").read_bytes()
-    assert cli("doc", "geometry") == Path("docs/geometry.md").read_bytes()
-    assert cli("doc", "derived") == Path("docs/derived.md").read_bytes()
-    assert cli("doc", "releases") == Path("docs/releases.md").read_bytes()
-    assert cli("search", "Kleisli").startswith(b"jihoop doc monad ")
     korean = binary.parents[1] / "docs/ko"
-    assert cli("doc", "첫 프로그램과 증명", JIHOOP_DOCS=korean) == Path("docs/ko/start.md").read_bytes()
-    assert cli("search", "요네다 보조정리", JIHOOP_DOCS=korean).startswith(b"jihoop doc yoneda ")
-    # Offline search should find the explanation before the example code.
-    for name, query, explanation, translation in (
-            ("cardinal", "cardSucc", "Hartogs construction", "하르톡스 구성"),
-            ("monad", "unitSquare", "both paths", "두 합성이"),
-            ("hit", "tile", "horizontal edges", "가로 두 변"),
-            ("nested", "exampleTree", "two children", "자식이 둘")):
+    for name in ("language", "kernel", "modules", "tactics", "hit", "nested", "releases"):
         assert cli("doc", name) == Path(f"docs/{name}.md").read_bytes()
         assert cli("doc", name, JIHOOP_DOCS=korean) == Path(f"docs/ko/{name}.md").read_bytes()
-        assert explanation.encode() in cli("search", query).splitlines()[1]
-        assert translation.encode() in cli("search", query, JIHOOP_DOCS=korean).splitlines()[1]
+    assert cli("search", "kernel syntax").startswith(b"jihoop doc kernel ")
+    assert cli("doc", "첫 프로그램과 증명", JIHOOP_DOCS=korean) == Path("docs/ko/start.md").read_bytes()
+    assert cli("search", "커널 문법", JIHOOP_DOCS=korean).startswith(b"jihoop doc kernel ")
     # Resolve the newly installed library from outside the checkout.
-    for name in ("math.jhp", "native.jhps", "pipeline.jhps", "sales.jhps"):
-        (home / name).write_bytes((Path("examples/script") / name).read_bytes())
-    assert cli("run", "--offline", "pipeline.jhps") == b"20\n"
-    assert cli("run", "--offline", "native.jhps") == b"20\n"
-    assert cli("sales.jhps") == "노트, A5  10,500원\n연필  2,400원\n합계  12,900원\n".encode()
-    assert cli("-c", 'import "@std/csv.jhps" { csv_parse }; println(csv_parse("a,42")[0][1])') == b"42\n"
-    cli("build", "--offline", "pipeline.jhps", "-o", "pipeline")
-    assert subprocess.check_output([home / "pipeline"], cwd=home, env={"PATH": ""}) == b"20\n"
     for source in Path("examples/native").glob("*.jhp"):
         (home / source.name).write_bytes(source.read_bytes())
     assert cli("run", "--offline", "-O3", "start.jhp", "--", "answer") == b"answer = 42\n"
@@ -139,25 +118,14 @@ esac
     assert cli("run", "-O3", "--offline", "result.jhp") == (
         b"the answer\ncannot divide by zero\nexpected a digit\n")
     cli("check", "--lib", "--offline", binary.parents[1] / "lib/std/result.jhp")
-    (home / "yoneda.jhp").write_bytes(Path("examples/yoneda.jhp").read_bytes())
-    assert cli("run", "--offline", "yoneda.jhp").startswith(b"identity    on   off\n")
-    (home / "cardinal.jhp").write_bytes(Path("examples/cardinal.jhp").read_bytes())
-    assert cli("run", "--offline", "cardinal.jhp", "--", "010", "100", "110").endswith(
-        b"diagonal  000\nmissing   111\n")
-    cli("check", "--offline", binary.parents[1] / "lib/libmath/cardinal.jhp")
-    (home / "groups.jhp").write_bytes(Path("examples/modules/groups.jhp").read_bytes())
-    assert cli("run", "--offline", "groups.jhp") == b"1 + 1 = 0\n1 + 1 + 1 = 1\n"
+    for name in ("kernel", "univalence", "modules/switch"):
+        source = Path(f"examples/{name}.jhp")
+        (home / source.name).write_bytes(source.read_bytes())
+    cli("check", "--offline", "kernel.jhp")
+    assert cli("run", "--offline", "switch.jhp") == b"red\non\n"
+    assert cli("run", "--offline", "univalence.jhp") == b"Off\nfalse\n"
     (home / "root.jhp").write_text('import std\nfn main() { open std.io; println("ok") }')
     assert cli("run", "--offline", "root.jhp") == b"ok\n"
-    (home / "scheme.jhp").write_bytes(Path("examples/scheme.jhp").read_bytes())
-    assert cli("run", "--offline", "scheme.jhp").endswith(b"(1,1)   {L, R}  (1,1)\n")
-    cli("check", "--offline", binary.parents[1] / "lib/libmath/geometry.jhp")
-    (home / "derived.jhp").write_bytes(Path("examples/derived.jhp").read_bytes())
-    assert cli("run", "--offline", "derived.jhp").endswith(b"2   e             0           0    1\n")
-    (home / "shift.jhp").write_bytes(Path("examples/shift.jhp").read_bytes())
-    assert b"(1,0)    0      1\n(0,1)    0      0\n" in cli("run", "--offline", "shift.jhp")
-    for module in ("derived", "derived/core", "derived/spec"):
-        cli("check", "--offline", binary.parents[1] / f"lib/libmath/{module}.jhp")
     cli("init", "hello")
     assert cli("run", "--offline", cwd=home / "hello") == b"Hello, jihoop!\n"
     cli("build", "--offline", "--target", "wasm32", cwd=home / "hello")

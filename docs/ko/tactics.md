@@ -88,7 +88,11 @@ theorem applyTwice(A: Type, f: A -> A) -> A -> A by {
 쓸 수 있습니다.
 
 ```jihoop check
-import "@libmath/data/nat.jhp" { Nat, plusNat, suc, zero }
+hit Nat { zero: Nat, suc(n: Nat): Nat }
+
+def plusNat(a: Nat, b: Nat) -> Nat {
+    match a { zero => b, suc(_) with (k) => suc(k) }
+}
 
 theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
     cases n {
@@ -128,7 +132,7 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 ```
 
 - `trans y`는 고정된 타입 안의 경로를 `y`에서 나눕니다. 두 경로는
-  [`concat`](../../lib/libmath/foundations/cubical.jhp)과 같은 상자를 사용해 합성합니다.
+  [`concat`](https://github.com/jihoop-lang/libmath/blob/main/foundations/cubical.jhp)과 같은 상자를 사용해 합성합니다.
 - `symm`은 목표의 방향을 뒤집습니다. `PathP`에서는 타입족도 뒤집습니다.
 - `funext x`는 함수 사이의 경로를 새 인자 `x`에서의 점별 경로로 바꿉니다.
   정의역은 고정되어야 합니다. 공역은 인자와 경로 차원에 의존할 수 있습니다.
@@ -140,13 +144,12 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 단계는 새 목표를 다음 전술에 넘깁니다.
 
 ```jihoop check
-import "@libmath/algebra/group.jhp" { Group, mul, undoLeft }
-
-theorem cancel(A: Type, G: Group(A), x: A, y: A, z: A,
-    p: Path(A, mul(G, x, y), mul(G, x, z))) -> Path(A, y, z) by {
-    rw <- undoLeft(G, x, y)
+theorem cancel(A: Type, f: A -> A, g: A -> A,
+    undo: (a: A) -> Path(A, g(f(a)), a),
+    y: A, z: A, p: Path(A, f(y), f(z))) -> Path(A, y, z) by {
+    rw <- undo(y)
     rw p
-    exact undoLeft(G, x, z)
+    exact undo(z)
 }
 
 def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
@@ -156,8 +159,8 @@ def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
 }
 ```
 
-`cancel`의 첫 단계는 `y`를 `x⁻¹ · (x · y)`로 펼칩니다. 두 번째는
-곱 안의 `x · y`를 `x · z`로 바꿉니다. 마지막 단계에서 `x`를 소거합니다.
+`cancel`의 첫 단계는 `y`를 `g(f(y))`로 펼칩니다. 두 번째는 `f(y)`를
+`f(z)`로 바꿉니다. 마지막 단계는 `undo(z)`로 목표를 완성합니다.
 
 자동 다시 쓰기는 정규화된 목표에서 일치하는 끝점을 모두 찾습니다. 함수 적용,
 사영, 생성자, 유한 패턴 매칭, 일반 경로 타입 등을 다시 구성할 수 있습니다.

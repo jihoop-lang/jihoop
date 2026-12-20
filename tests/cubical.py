@@ -2,6 +2,7 @@
 
 from itertools import permutations, product
 import random
+from pathlib import Path
 
 
 NEGATION = """
@@ -252,13 +253,13 @@ theorem axes(A: Type, x: A, p: Path(A, x, x)) -> Path(PathP(path r => Path(A, x,
 
 
 def run(tmp, compiler, invoke):
-    for path in ("lib/libmath/foundations/cubical.jhp", "lib/libmath/foundations/univalence.jhp"):
+    for path in ("tests/modules/paths.jhp",):
         invoke(compiler, "check", path)
         invoke(compiler, "build", path, "-o", tmp / "unused", status=1, error="missing main")
     src = tmp / "logic.jhp"
     src.write_text("const def = 42\nconst theorem = def\nconst opaque = theorem\nfn main() -> i64 { opaque }")
     invoke(compiler, "run", src, status=42)
-    prefix = 'import "@libmath/foundations/cubical.jhp" *\n'
+    prefix = f'import "{Path("tests/modules/paths.jhp").resolve()}" *\n'
     src.write_text(prefix + permutation_program())
     invoke(compiler, "check", src)
     for snippet, message in INVALID:

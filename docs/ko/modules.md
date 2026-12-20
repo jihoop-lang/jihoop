@@ -35,10 +35,10 @@ fn main() {
 `*`를 붙일 수 있습니다.
 
 ```text
-import libmath {
-    algebra.group { Group, mul }
-    data.nat as n
-    foundations.cubical { sym }
+import std {
+    io { println, print_int }
+    option as opt
+    bytes { length }
 }
 ```
 
@@ -140,60 +140,41 @@ fn show(n: i64) {
 파일을 가져오는 `import`는 파일 최상위에 둡니다. 멤버 안에서 그 이름을
 직접 쓰거나 본문 안에서 `open`으로 열 수 있습니다.
 
-[groups.jhp](../../examples/modules/groups.jhp)에서는 임의의 군에 대한
-단위원 법칙을 `GroupTheory` 안에서 한 번 검사합니다. 정수의 덧셈군을
-넣으면 `Integers.square`는 정수를 두 배로 만드는 함수가 됩니다. 원소가
-두 개인 덧셈군에서는 어느 원소든 두 번 더하면 0입니다.
+[switch.jhp](../../examples/modules/switch.jhp)의 `Switch`는 두 값 중 하나를 고릅니다.
+불 값이 `false`이면 두 번째 값을 돌려준다는 정리를 한 번만 증명합니다.
 
 ```jihoop run
 import std.io
-import libmath {
-    algebra.group as group
-    algebra.f2 { f2Add }
-    algebra.intgroup { integerGroup }
-    data.integer { Int, intZero, up }
+
+// A single proof works for either choice of values, at any type.
+module Switch[A: Type](on: A, off: A) {
+    pub def read(b: Bool) -> A { if b { on } else { off } }
+    pub theorem initial : Path(A, read(false), off) { refl }
 }
 
-// The same definitions and unit law work for every group.
-module GroupTheory[A: Type](G: group.Group(A)) {
-    pub def square(x: A) -> A { group.mul(G, x, x) }
+type Color = Red | Green
+module Signal = Switch(Green, Red)
+module Invert = Switch(false, true)
 
-    pub def cube(x: A) -> A {
-        open group { mul }
-        mul(G, square(x), x)
-    }
-
-    pub theorem squareUnit : Path(A, square(group.unit(G)), group.unit(G)) {
-        open group
-        unitMul(G, unit(G))
-    }
-}
-
-module Integers = GroupTheory(integerGroup)
-module Bits = GroupTheory(fst(f2Add))
-
-def twice(x: Int) -> Int { Integers.square(x) }
-theorem twiceZero : Path(Int, twice(intZero), intZero) { Integers.squareUnit }
-theorem twiceOne : Path(Int, twice(up(intZero)), up(up(intZero))) { refl }
-theorem bitZero : Path(Bool, Bits.square(false), false) { Bits.squareUnit }
+theorem stopped : Path(Color, Signal.read(false), Red) { Signal.initial }
+theorem lit : Path(Bool, Invert.read(false), true) { Invert.initial }
 
 fn main() {
-    open Bits
-    io.println(if square(true) { "1 + 1 = 1" } else { "1 + 1 = 0" })
-    io.println(if cube(true) { "1 + 1 + 1 = 1" } else { "1 + 1 + 1 = 0" })
+    open Signal
+    match read(false) { Red => io.println("red"), Green => io.println("green") }
+    io.println(if Invert.read(false) { "on" } else { "off" })
 }
 ```
 
-`twiceZero`와 `bitZero`는 같은 증명 `squareUnit`을 두 군에 각각 적용합니다.
-`twiceOne`은 정수에서 1을 두 번 더한 결과가 2임을 확인합니다.
-프로그램은 `1 + 1 = 0`과 `1 + 1 + 1 = 1`을 출력합니다. 인스턴스에서는
-공개한 멤버만 볼 수 있습니다. 실행 전에 사용하지 않은 증명을 포함한 모든
-멤버를 검사합니다. 모듈 자체는 런타임 객체를 만들지 않습니다.
+`Signal`과 `Invert`가 같은 증명 `initial`을 공유합니다. 첫 번째 모듈의 값은 색이고
+두 번째는 불 값입니다. 프로그램은 `red`와 `on`을 한 줄씩 출력합니다.
+인스턴스를 통해 공개한 멤버만 사용할 수 있습니다. 검사기는 쓰이지 않는 증명을
+포함한 모든 멤버를 검사합니다. 모듈 자체는 런타임 객체를 만들지 않습니다.
 
-`GroupTheory(integerGroup)`처럼 첫 번째 일반 인자로 대괄호 안의 매개변수를
-추론할 수 있습니다. 추론이 어려우면 `GroupTheory[Int](integerGroup)`처럼
-직접 지정하세요. 매개변수의 타입은 앞에 나온 매개변수에 의존할 수 있습니다.
-모듈과 개별 멤버에 각각 우주 매개변수를 둘 수 있습니다.
+`Switch(Green, Red)`에서 첫 번째 일반 인자로 타입을 추론합니다.
+`Switch[Color](Green, Red)`처럼 직접 지정할 수도 있습니다. 매개변수의 타입은
+앞서 선언한 매개변수에 의존할 수 있습니다. 모듈과 각 멤버에 우주 매개변수를
+둘 수 있습니다.
 
 ```jihoop check
 module Pointed.{u}[A: Type.{u}](x: A) {
@@ -217,14 +198,16 @@ theorem large : Path(Type, Types.point, Bool) { refl }
 ## 여러 증명에서 한 선언 공유하기
 
 다시 공개해도 원래 선언을 가리킵니다. 같은 선언을 두 경로로 가져와도 타입이
-새로 생기거나 같은 증명을 두 번 검사하지 않습니다. 아래의 `n.Nat`과
-`data.jhp`가 공개하는 `Nat`은 같은 타입입니다.
+새로 생기거나 같은 증명을 두 번 검사하지 않습니다. 모듈 안에서 다른 모듈의 타입을 참조할 수도 있습니다.
 
 ```jihoop check
-import "@libmath/data/nat.jhp" as n
-import "@libmath/data.jhp" { Nat, suc as next }
-
-theorem one : Path(Nat, n.suc(n.zero), next(n.zero)) { refl }
+module Colors {
+    pub type Light = Red | Green
+}
+module Panel {
+    pub def initial : Colors.Light { Colors.Red }
+}
+theorem one : Path(Colors.Light, Panel.initial, Colors.Red) { refl }
 ```
 
 다른 모듈에서 독립적으로 선언한 타입은 이름이 같아도 구별됩니다. 예를 들어

@@ -137,5 +137,5 @@ lesson offline with `jihoop doc start`.
 - Read the [language guide](language.md) for functions, patterns and memory.
 - Try [proof tactics](tactics.md) to work with goals one step at a time.
 - Explore [paths between types](cubical.md) to see how a proof can carry a computation.
-- Open the [traffic light example](../examples/tactics.jhp) to build the
-  same transition using an equivalence and univalence.
+- Open the [traffic light example](../examples/tactics.jhp) to check the
+  three transitions with `decide`.
