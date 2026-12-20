@@ -235,6 +235,12 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)` and `write_text(path, text)` use UTF-8 and paths
   relative to the working directory. A write replaces a regular file
   only after the new contents have been written successfully.
+- `exists(path)`, `is_file(path)`, `is_dir(path)` and `is_link(path)`
+  inspect a path. Only `is_link` checks the link itself. `file_size(path)`
+  counts bytes in a regular file. On Linux, `cwd()` returns the current
+  directory, `mkdir(path)` creates one directory and `listdir(path)` lists
+  entry names, including hidden files. Omit the path for the current
+  directory. Use `sorted(listdir(path))` for reproducible ordering.
 - JSON supports strings, numbers, booleans, `null`, lists and objects
   with string keys. Integers must fit in `i64`. A fraction or exponent
   produces a `float`. Serialization preserves the value on reading it back.
@@ -249,8 +255,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `http_get(url)` uses `curl` on the Linux `PATH` to fetch HTTP or HTTPS
   text. Other operations do not require curl. For a JSON endpoint use
   `http_get(url) |> json_parse()`.
-- WASI uses the preopened directory, returns the fallback for `env` and
-  has no subprocess support. On Linux, scripts run with your permissions.
+- WASI uses the preopened directory (`cwd()` returns `"."`), returns the
+  fallback for `env` and has no subprocess, `mkdir` or `listdir` support.
+  On Linux, scripts run with your permissions.
   Run trusted code.
 
 Run `./dev test --script` for a complete example of test automation without

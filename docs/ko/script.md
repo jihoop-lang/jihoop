@@ -236,6 +236,12 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `read_text(path)`와 `write_text(path, text)`는 UTF-8을 사용합니다. 상대 경로는
   작업 디렉터리를 기준으로 합니다. 쓸 내용을 모두 기록한 뒤에 기존 일반 파일을
   교체합니다.
+- `exists(path)`, `is_file(path)`, `is_dir(path)`, `is_link(path)`로 경로를
+  검사합니다. `is_link`만 심볼릭 링크 자체를 검사합니다. `file_size(path)`는
+  일반 파일의 바이트 수를 반환합니다. 리눅스의 `cwd()`는 현재 디렉터리를,
+  `listdir(path)`는 숨김 파일을 포함한 항목의 이름을 반환합니다. 경로를
+  생략하면 현재 디렉터리를 사용합니다. 항상 같은 순서로 읽으려면
+  `sorted(listdir(path))`를 쓰세요. `mkdir(path)`는 디렉터리 하나를 만듭니다.
 - JSON에서는 문자열, 숫자, 불리언, `null`, 리스트와 문자열 키를 가진 객체를
   다룹니다. 정수는 `i64` 범위에 있어야 합니다. 소수나 지수 표기는 `float`로
   읽습니다. 직렬화한 숫자를 다시 읽으면 같은 값이 됩니다.
@@ -249,8 +255,9 @@ println(json_stringify({"total": total}))  // {"total":42}
 - `http_get(url)`은 리눅스의 `PATH`에서 `curl`을 찾아 HTTP 또는 HTTPS로 텍스트를
   가져옵니다. 다른 기능에는 curl이 필요하지 않습니다. JSON 응답은
   `http_get(url) |> json_parse()`로 읽을 수 있습니다.
-- WASI는 미리 열어 둔 디렉터리를 사용하고 `env`의 기본값을 반환합니다.
-  하위 프로세스는 지원하지 않습니다. 리눅스에서는 사용자의 권한으로
+- WASI는 미리 열어 둔 디렉터리를 사용합니다. `cwd()`는 `"."`을 반환하고
+  `env`는 기본값을 반환합니다. 하위 프로세스, `mkdir`, `listdir`는 지원하지
+  않습니다. 리눅스에서는 사용자의 권한으로
   스크립트를 실행하므로 신뢰하는 코드만 실행하세요.
 
 `./dev test --script`로 Python 없이 테스트 자동화를 실행해 볼 수 있습니다.
