@@ -130,6 +130,23 @@ Double quotes interpolate expressions. Use `{{` and `}}` for literal
 braces. Single quotes allow escapes without interpolation. Backticks
 preserve all characters, including newlines.
 
+Write `"{value:spec}"` or pass a computed spec to `format(value, spec)`.
+For example, `"{0.025:+8.1%}"` gives `"   +2.5%"` and `format(42, "#06x")`
+gives `"0x002a"`.
+
+| Part, in order | Options |
+| --- | --- |
+| Fill and alignment | An optional fill character followed by `<`, `>`, `^` or `=` for left, right, center or padding after the sign and base prefix |
+| Sign and prefix | `+`, `-` or space for the sign, then `#` for a base prefix or a decimal point at zero precision |
+| Width | Optional zero padding and a minimum field width up to 1,000,000. `"{7:04d}"` gives `"0007"`. |
+| Grouping | `,` or `_` every three decimal digits. Use `_` for groups of four in other bases. |
+| Precision | A dot and 0 to 350 digits of precision. For `s`, limit text length. For `f`, `e`, `E` and `%`, set the digits after the decimal point (default 6). |
+| Type | `s` for text, `d`, `x`, `X`, `o`, `b` for integers, `f` for fixed-point, `e` or `E` for scientific notation, `%` for a percentage |
+
+Width and text precision count Unicode scalars. Numeric precision rounds
+the stored value to nearest, with ties to even. Without a type or precision,
+the usual representation is used.
+
 ```jhps
 let names = ["지후", "Alice", "Bob"]
 let user = {"name": names[0], "last": names[-1]}

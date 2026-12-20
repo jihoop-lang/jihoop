@@ -1,0 +1,199 @@
+// Shared by format(value, spec) and the literal spec in "{value:spec}".
+// Width and text precision are Unicode scalar counts.
+struct FormatSpec {
+    fill: *u8
+    width: i64
+    precision: i64
+    align: u8
+    sign: u8
+    kind: u8
+    group: u8
+    alternate: bool
+    zero: bool
+}
+
+fn alignment(c: u8) -> bool { c == '<' || c == '>' || c == '^' || c == '=' }
+
+fn parse_spec(f: *FormatSpec, spec: *u8, n: i64) -> bool {
+    f.precision = -1
+    if n == 0 { return true }
+    var i = 0
+    let k = width(spec[0])
+    if k < n && alignment(spec[k]) {
+        f.fill = spec
+        i = k
+    }
+    if alignment(spec[i]) { f.align = spec[i]; i += 1 }
+    if i < n && (spec[i] == '+' || spec[i] == '-' || spec[i] == ' ') {
+        f.sign = spec[i]
+        i += 1
+    }
+    if i < n && spec[i] == '#' { f.alternate = true; i += 1 }
+    if i < n && spec[i] == '0' { f.zero = true; i += 1 }
+    while i < n && dec_digit(spec[i]) {
+        f.width = f.width * 10 + (spec[i] as i64) - 48
+        if f.width > 1000000 { return false }
+        i += 1
+    }
+    if i < n && (spec[i] == ',' || spec[i] == '_') { f.group = spec[i]; i += 1 }
+    if i < n && spec[i] == '.' {
+        i += 1
+        if i == n || !dec_digit(spec[i]) { return false }
+        f.precision = 0
+        while i < n && dec_digit(spec[i]) {
+            f.precision = f.precision * 10 + (spec[i] as i64) - 48
+            if f.precision > 350 { return false }
+            i += 1
+        }
+    }
+    if i == n { return true }
+    if i + 1 != n { return false }
+    let c = spec[i]
+    f.kind = c
+    return c == 's' || c == 'd' || c == 'x' || c == 'X' || c == 'o' || c == 'b' ||
+           c == 'f' || c == 'e' || c == 'E' || c == '%'
+}
+
+// The leading sign and base prefix are separate from the digits so
+// sign-aware padding can go between them. Keep signed minima negative.
+fn radix_digits(b: *Buffer, n: i64, radix: i64, upper: bool) {
+    var table: *u8 = "0123456789abcdef"
+    if upper { table = "0123456789ABCDEF" }
+    var x = if n > 0 { -n } else { n }
+    while true {
+        push(b, table[-(x % radix)] as i64)
+        x = x / radix
+        if x == 0 { break }
+    }
+    var i = 0
+    while i < b.len / 2 {
+        let tmp = b.data[i]
+        b.data[i] = b.data[b.len - 1 - i]
+        b.data[b.len - 1 - i] = tmp
+        i += 1
+    }
+}
+
+fn decimal_digits(s: *FloatScratch, b: *Buffer, mag: i64, f: *FormatSpec) {
+    let precision = if f.precision < 0 { 6 } else { f.precision }
+    let sci = f.kind == 'e' || f.kind == 'E'
+    var exp = 0
+    var count = 0
+    if mag != 0 { count = write_significand(s, mag, &exp, precision, sci) }
+    let point = if sci { 0 } else { exp }
+    var i = if point > 0 { point } else { 0 }
+    while i >= -precision {
+        if i == -1 { push(b, 46) }
+        let index = point - i
+        if index < 0 || index >= count { push(b, 48) }
+        else { push(b, s.digits[index] as i64) }
+        i -= 1
+    }
+    if precision == 0 && f.alternate { push(b, 46) }
+    if sci {
+        push(b, f.kind as i64)
+        if exp < 0 { push(b, 45); exp = -exp } else { push(b, 43) }
+        if exp < 10 { push(b, 48) }
+        decimal(b, exp)
+    }
+    if f.kind == '%' { push(b, 37) }
+}
+
+fn padding(b: *Buffer, fill: *u8, n: i64) {
+    if n <= 0 { return }
+    let k = width(fill[0])
+    reserve(b, n * k)
+    var i = 0
+    while i < n { append(b, fill, k); i += 1 }
+}
+
+fn grouped(m: *Machine, f: *FormatSpec, b: *Buffer, prefix: i64, chunk: i64) -> *Buffer {
+    var end = 0
+    while end < b.len && (chunk == 4 || dec_digit(b.data[end])) { end += 1 }
+    var count = end
+    if f.align == '=' && f.fill[0] == '0' {
+        let target = f.width - prefix - (b.len - end)
+        while count + (count - 1) / chunk < target { count += 1 }
+    }
+    let out = buffer(m.heap)
+    var i = count
+    while i > 0 {
+        if i != count && i % chunk == 0 { push(out, f.group as i64) }
+        if i > end { push(out, 48) } else { push(out, b.data[end - i] as i64) }
+        i -= 1
+    }
+    append(out, b.data + end, b.len - end)
+    return out
+}
+
+fn formatted(m: *Machine, v: Value, spec: *u8, n: i64) -> Value {
+    if n == 0 { return stringify(m, v, false) }
+    var f = zeroed(FormatSpec)
+    if !parse_spec(&f, spec, n) { return fail(m, "invalid format specifier") }
+    let numeric = v.kind == S_INT || v.kind == S_FLOAT
+    if f.fill == null {
+        if f.zero { f.fill = "0" } else { f.fill = " " }
+    }
+    if f.align == 0 {
+        if !numeric { f.align = '<' }
+        else if f.zero { f.align = '=' }
+        else { f.align = '>' }
+    }
+    let prefix = buffer(m.heap)
+    var body = buffer(m.heap)
+    var chars = 0
+    let c = f.kind
+    if !numeric {
+        if (c != 0 && c != 's') || f.sign != 0 || f.group != 0 || f.align == '=' || f.alternate {
+            return fail(m, "numeric format requires a number")
+        }
+        let value = stringify(m, v, false)
+        if m.failed { return none() }
+        chars = value.n
+        var bytes = value.obj.len
+        if f.precision >= 0 && chars > f.precision {
+            chars = f.precision
+            bytes = byte_offset(value.obj, chars)
+        }
+        append(body, value.obj.data, bytes)
+    } else {
+        if v.n < 0 { push(prefix, 45) }
+        else if f.sign == '+' || f.sign == ' ' { push(prefix, f.sign as i64) }
+        var chunk = 3
+        if c == 'f' || c == 'e' || c == 'E' || c == '%' {
+            var mag = if v.kind == S_INT { as_float(v.n) & FP_ABS } else { v.n & FP_ABS }
+            if c == '%' {
+                mag = fp_multiply(mag, as_float(100))
+                if mag == FP_INVALID { return fail(m, "floating-point overflow") }
+            }
+            decimal_digits(m.floats, body, mag, &f)
+        } else if c == 's' { return fail(m, "string format requires text") }
+        else if f.precision >= 0 { return fail(m, "numeric precision requires f, e, E or %") }
+        else if v.kind == S_FLOAT {
+            if c != 0 { return fail(m, "integer format requires int") }
+            write_float(m.floats, body, v.n & FP_ABS)
+        } else if c == 0 || c == 'd' {
+            radix_digits(body, v.n, 10, false)
+        } else {
+            if f.group == ',' { return fail(m, "use _ to group non-decimal digits") }
+            chunk = 4
+            var radix = 16
+            if c == 'b' { radix = 2 }
+            if c == 'o' { radix = 8 }
+            if f.alternate { push(prefix, 48); push(prefix, c as i64) }
+            radix_digits(body, v.n, radix, c == 'X')
+        }
+        if f.group != 0 { body = grouped(m, &f, body, prefix.len, chunk) }
+        chars = prefix.len + body.len
+    }
+    let result = buffer(m.heap)
+    let extra = f.width - chars
+    if f.align == '>' { padding(result, f.fill, extra) }
+    if f.align == '^' { padding(result, f.fill, extra / 2) }
+    append(result, prefix.data, prefix.len)
+    if f.align == '=' { padding(result, f.fill, extra) }
+    append(result, body.data, body.len)
+    if f.align == '<' { padding(result, f.fill, extra) }
+    if f.align == '^' { padding(result, f.fill, extra - extra / 2) }
+    return finish_text(m, result)
+}
