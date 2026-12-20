@@ -177,6 +177,7 @@ function select(button) {
   const name = button?.dataset.file ?? moreExamples.value
   const filename = name.endsWith('.jhps') ? name : name + '.jhp'
   current = 'examples/' + filename
+  $('#colors').dataset.lang = filename.endsWith('.jhps') ? 'jhps' : 'jihoop'
   $('#filename').textContent = filename.split('/').pop()
   const state = drafts.get(current) ?? samples[filename] ?? {}
   editor.value = state.source ?? sources[current].trimEnd()

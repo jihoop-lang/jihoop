@@ -65,12 +65,29 @@ console.log('Playground arguments, UTF-8 input and isolated runs passed')
 // Feed the actual page contents to the same worker as a reader. An example
 // should keep its mode, project and exact source in both translations.
 const entities = {'&amp;': '&', '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>'}
+const decode = html => html.replace(/&(?:amp|quot|#39|lt|gt);/g, key => entities[key])
+function scriptLessons(dir) {
+  const html = read(dir + 'script/index.html').toString()
+  return Array.from(html.matchAll(/<code class="language-jhps">([^<]*)<\/code>/g), m => decode(m[1]))
+}
+const scripts = scriptLessons('docs/')
+const answers = JSON.parse(readFileSync('tests/script_examples.json', 'utf8'))
+assert.deepEqual(scriptLessons('docs/ko/'), scripts)
+assert.deepEqual(scripts, Array.from(readFileSync('docs/script.md', 'utf8')
+  .matchAll(/^```jhps\n([\s\S]*?)^```$/gm), m => m[1]))
+assert.equal(scripts.length, answers.length)
+for (const [i, source] of scripts.entries()) {
+  const result = await compile({source, mode: 'run', project: 'script'})
+  assert.deepEqual(result, {output: answers[i], status: 0, error: 0}, 'Script #' + (i + 1))
+}
+console.log(scripts.length, 'Jihoop Script lessons passed in both manuals')
+
 function lessons(dir, file) {
   const url = dir + (file === 'README.md' ? '' : file.slice(0, -3) + '/') + 'index.html'
   const markup = read(url).toString()
   const blocks = /<div class="folio-block" data-lang="jihoop"(?: data-project="(\w+)")? data-mode="(run|check)"><pre><code class="language-jihoop">([^<]*)<\/code><\/pre><\/div>/g
   return Array.from(markup.matchAll(blocks), ([,project,mode,html]) => ({
-    project, mode, source: html.replace(/&(?:amp|quot|#39|lt|gt);/g, key => entities[key])
+    project, mode, source: decode(html)
   }))
 }
 

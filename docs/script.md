@@ -5,6 +5,12 @@ processing. A `.jhps` file runs from the first line. It can call public
 functions from `.jhp` files. The compiler and runtime are written in
 Jihoop. Build this checkout with `./dev` to get the commands below.
 
+In the web manual, edit a `jhps` example and press Ctrl+Enter or Cmd+Enter.
+Each example runs in a fresh workspace with the arguments `red blue red`
+and the original `scores.jhps` and `math.jhp` modules. Use the
+[playground](https://jihoop-lang.github.io/jihoop/?example=script/top.jhps#playground)
+to change the arguments or paste standard input.
+
 ## Run a script
 
 Save this [pipeline](../examples/script/pipeline.jhps) as `demo.jhps`.

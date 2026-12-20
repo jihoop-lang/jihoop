@@ -5,6 +5,12 @@ Jihoop Script는 자동화와 데이터 처리를 위한 동적 타입 언어입
 런타임 모두 Jihoop으로 작성했습니다. 저장소 최상위 디렉터리에서 `./dev`로
 빌드하면 아래 명령을 사용할 수 있습니다.
 
+웹 안내서에서는 `jhps` 예제를 고치고 Ctrl+Enter나 Cmd+Enter로 실행해 보세요.
+각 예제는 새 작업 공간에서 실행되며 인자로 `red blue red`를 받습니다.
+`scores.jhps`와 `math.jhp`는 원본을 불러옵니다. 인자를 바꾸거나 표준 입력을
+붙여 넣으려면 [플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=script/top.jhps#playground)를
+사용하세요.
+
 ## 스크립트 실행하기
 
 [파이프라인 예제](../../examples/script/pipeline.jhps)를 `demo.jhps`로 저장하세요.

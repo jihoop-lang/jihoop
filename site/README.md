@@ -57,6 +57,10 @@ Folio, run the following commands and commit the updated
   `jihoop check` for proofs. Keep code and math identical in both languages.
   Use `jihoop run project=local` or `project=release` for the two package
   lessons. Their additional files come from `projects.json`.
+- [script.js](script.js) enables editing, highlighting and execution of
+  `jhps` blocks before Folio sets up the editors. The Script chapter and
+  the browser worker share [expected outputs](../tests/script_examples.json)
+  with the command-line tests. Update them when adding a Script example.
 - Change [folio.toml](folio.toml), the [layouts](layouts/) or the
   [public assets](public/) for site-wide changes. Folio generates the API
   directory from [lib](../lib/) and appends it to each `api.md`. Search
