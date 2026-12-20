@@ -342,7 +342,8 @@ println(json_stringify(means))
 
 오류가 나기 전까지 수행한 변경은 유지됩니다. 문법 오류는 컴파일을 중단하며
 `exit`는 `try` 안에서도 프로그램을 종료합니다.
-[JSON Lines 예제](../../examples/script/jsonl.jhps)는 잘못된 줄을 건너뛰고
+[JSON Lines 예제](../../examples/script/jsonl.jhps)는 파일이나 표준 입력을
+한 줄씩 읽습니다. 잘못된 줄은 건너뛰고
 `eprintln`으로 진단을 표준 오류에 보냅니다. 표준 출력에는 최종 결과만 남습니다.
 
 ```sh

@@ -341,8 +341,9 @@ lists up to eight call sites, most recent first.
 
 Changes made before the error remain visible. A syntax error stops
 compilation, and `exit` ends the program even inside `try`. The
-[JSON Lines example](../examples/script/jsonl.jhps) sends diagnostics
-to standard error with `eprintln` and writes one result to standard output.
+[JSON Lines example](../examples/script/jsonl.jhps) reads one record at a time
+from a file or standard input. It sends diagnostics to standard error with
+`eprintln` and writes one result to standard output.
 
 ```sh
 printf '%s\n' '{"quantity":12}' 'bad' '{"quantity":30}' | out/jihoop run examples/script/jsonl.jhps
