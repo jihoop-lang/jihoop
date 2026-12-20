@@ -1,0 +1,112 @@
+// The element is written before its bindings, but must be compiled
+// inside them. Scan to the first outer "for" without evaluating or
+// resolving names. Interpolated strings use the same scanner recursively.
+struct ScriptCursor {
+    pos: i64
+    line: i64
+    start: i64
+    prev: *Token
+    tok: *Token
+}
+
+fn sc_cursor(p: *Script) -> ScriptCursor {
+    var c = zeroed(ScriptCursor)
+    c.pos = p.source.pos
+    c.line = p.source.line
+    c.start = p.source.start
+    c.prev = p.prev
+    c.tok = p.tok
+    return c
+}
+
+fn sc_restore(p: *Script, c: *ScriptCursor) {
+    p.source.pos = c.pos
+    p.source.line = c.line
+    p.source.start = c.start
+    p.prev = c.prev
+    p.tok = c.tok
+}
+
+fn sc_scan_head(p: *Script, collection: bool) -> bool {
+    var level = 0
+    while p.tok.kind != TK_EOF {
+        let t = p.tok
+        if t.kind == TK_STR {
+            sc_string(p, false)
+            continue
+        }
+        if level == 0 && collection {
+            if spelled(t, "for") { return true }
+            if spelled(t, ",") { return false }
+        }
+        if spelled(t, "(") || spelled(t, "{") || spelled(t, "[") { level += 1 }
+        if spelled(t, ")") || spelled(t, "}") || spelled(t, "]") {
+            if level == 0 { break }
+            level -= 1
+        }
+        sc_next(p)
+    }
+    return false
+}
+
+fn sc_clause(p: *Script, head: *ScriptCursor, dict: bool, depth: i64) {
+    let site = p.tok
+    sc_expect(p, "for")
+    let item = sc_pattern(p)
+    sc_expect(p, "in")
+    sc_expr(p, 0);
+    sc_emit(p, site, SC_INT, 0)
+    let loop = sc_pc(p)
+    sc_emit(p, site, SC_NEXT, 0)
+    let start = sc_open(p, site, item)
+    var skips: *Fixup = null
+    while sc_eat(p, "if") {
+        let test = p.prev
+        sc_expr(p, 0);
+        let f = alloc(p.mem, size_of(Fixup)) as *Fixup
+        f.next = skips
+        f.offset = sc_pc(p)
+        skips = f
+        sc_emit(p, test, SC_FALSE, 0)
+    }
+    if spelled(p.tok, "for") {
+        sc_clause(p, head, dict, depth + 1)
+    } else {
+        var end = sc_cursor(p)
+        sc_restore(p, head)
+        sc_expr(p, 0);
+        if dict { sc_expect(p, ":"); sc_expr(p, 0); }
+        if !spelled(p.tok, "for") { error(p.tok, "expected for in comprehension") }
+        // Each enclosing iterator contributes an iterable and a cursor.
+        let offset = 2 * depth + (if dict { 3 } else { 2 })
+        sc_emit(p, head.tok, SC_GATHER, offset)
+        sc_restore(p, &end)
+    }
+    while skips != null {
+        sc_patch(p, skips.offset, sc_pc(p))
+        skips = skips.next
+    }
+    sc_close(p, site, start, item)
+    sc_emit(p, site, SC_JUMP, loop)
+    sc_patch(p, loop, sc_pc(p))
+}
+
+fn sc_comprehension(p: *Script, site: *Token, dict: bool) -> bool {
+    var head = sc_cursor(p)
+    // Discard lookahead tokens before descending into nested expressions.
+    // Retaining every scanned prefix would multiply memory by the depth.
+    let mem = p.mem
+    p.mem = p.scan
+    let found = sc_scan_head(p, true)
+    p.mem = mem
+    if found {
+        p.source.pos = p.tok.line_start + p.tok.col - 1
+        p.tok = head.prev
+        sc_next(p)
+    } else { sc_restore(p, &head) }
+    reset_arena(p.scan)
+    if !found { return false }
+    sc_emit(p, site, if dict { SC_DICT } else { SC_LIST }, 0)
+    sc_clause(p, &head, dict, 1)
+    return true
+}

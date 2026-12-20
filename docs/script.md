@@ -178,6 +178,29 @@ each key once and preserves the order of ties. The default is ascending.
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
 
+## List and dictionary comprehensions
+
+The [averages example](../examples/script/averages.jhps) skips missing
+readings. A city without any readings keeps a `null` average.
+
+```jhps
+let samples = {"서울": [18.5, null, 21], "부산": [20, 23.5], "제주": []}
+
+fn average(values) {
+    let valid = [x for x in values if x != null]
+    if len(valid) == 0 { return null }
+    sum(valid, 0.0) / len(valid)
+}
+
+let means = {city: average(xs) for city, xs in samples.items()}
+println(json_stringify(means))
+```
+
+This prints `{"서울":19.75,"부산":21.75,"제주":null}`. A comprehension runs
+the `for` and `if` clauses left to right. Only matching rows evaluate
+the result expression. Each iteration has its own bindings.
+`[x for row in rows for x in row]` flattens one level of lists.
+
 ## Recover from an error
 
 `try { int(text) } catch err { 0 }` returns the converted integer or a

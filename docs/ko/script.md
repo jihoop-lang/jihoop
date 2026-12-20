@@ -179,6 +179,29 @@ UTF-8 문자열의 길이와 인덱스는 유니코드 스칼라 값을 기준�
 printf 'Blue 봄 BLUE\n봄 봄 여름\n' | out/jihoop run examples/script/top.jhps -- 2
 ```
 
+## 리스트와 딕셔너리 컴프리헨션
+
+[도시별 평균 예제](../../examples/script/averages.jhps)는 누락된 측정값을
+건너뜁니다. 측정값이 하나도 없는 도시의 평균은 `null`로 둡니다.
+
+```jhps
+let samples = {"서울": [18.5, null, 21], "부산": [20, 23.5], "제주": []}
+
+fn average(values) {
+    let valid = [x for x in values if x != null]
+    if len(valid) == 0 { return null }
+    sum(valid, 0.0) / len(valid)
+}
+
+let means = {city: average(xs) for city, xs in samples.items()}
+println(json_stringify(means))
+```
+
+출력은 `{"서울":19.75,"부산":21.75,"제주":null}`입니다. 컴프리헨션에서는
+`for`와 `if`를 왼쪽부터 실행하고 조건에 맞는 행에서만 결과 식을 계산합니다.
+반복마다 이름이 새로 만들어집니다. `[x for row in rows for x in row]`로
+중첩된 리스트를 한 단계 펼칠 수 있습니다.
+
 ## 오류 처리
 
 `try { int(text) } catch err { 0 }`은 정수 변환에 성공하면 그 값을, 실패하면
