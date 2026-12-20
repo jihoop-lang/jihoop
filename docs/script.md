@@ -28,7 +28,18 @@ out/jihoop repl
 Try the same program in the [playground](https://jihoop-lang.github.io/jihoop/?example=script/pipeline.jhps#playground).
 The Linux REPL remembers bindings between entries. Enter `let n = 6`
 and then `n * 7` to see `42`. A block can span several lines.
-Use `:quit` or Ctrl+D to leave. The REPL does not accept imports.
+Use `:quit` or Ctrl+D to leave. Try importing a Script module and calling
+a function in the same session.
+
+```text
+>>> import "@std/statistics.jhps" { mean }
+>>> mean([1, 2, 3, 4])
+2.5
+```
+
+The REPL resolves relative paths from the working directory and keeps
+each loaded module for the session. Restart it to reload changed files.
+Use `run` or `build` for modules that import native `.jhp` functions.
 
 For a quick calculation, pass code with `-c`. Use `-` to read the whole
 program from standard input. You can also omit `run` for a `.jhps` file.
