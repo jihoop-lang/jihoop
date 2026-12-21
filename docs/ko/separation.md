@@ -1,0 +1,166 @@
+# 분리 논리와 독립 검증기
+
+`.jsl`에는 힙에 대한 명제와 증명 단계를 함께 씁니다. `jihoop prove`가 공간
+자원을 찾아 증명서를 만들면 `jproof`가 기록된 선택을 하나씩 검사합니다.
+두 도구 모두 외부 SMT 솔버가 필요 없습니다. 저장소 루트에서 실행하세요.
+
+```sh
+jbuild build jproof
+out/jihoop prove examples/separation.jsl -o out/logic.jpc
+out/jproof out/logic.jpc
+out/jproof out/logic.jpc examples/separation.jsl
+```
+
+두 번째 검증 명령에 원본을 넘기면 주석과 공백을 제외한 선언과 증명 단계도
+일치하는지 확인합니다. 원본 없이 실행하면 증명서 안에 들어 있는 명제를 검사합니다.
+검증기는 컴파일러를 호출하거나 Core 코드를 불러오지 않습니다. 두 도구는
+[분리 논리 규칙](../../proof/separation.jhp)을 공유합니다.
+
+## 귀납 증명 작성하기
+
+[전체 예제](../../examples/separation.jsl)는 두 리스트 표현의 관계, 프레임 규칙,
+세 자식이 있는 트리 해제와 두 셀 교환을 증명합니다.
+
+```jsl
+// A value and a tail pointer per node. The base case owns no memory.
+predicate Chain {
+    empty = nil;
+    link = cell(_, Chain);
+}
+predicate List {
+    stop = nil;
+    more = cell(_, List);
+}
+predicate Rose {
+    leaf = cell(_);
+    fork = cell(_, Rose, Rose, Rose);
+}
+
+lemma convert(x) requires Chain(x) ensures List(x) {
+    unfold Chain(x) {
+        case empty() { fold List(x) by stop(); }
+        case link(v, t) {
+            induct convert(t);
+            fold List(x) by more(v, t);
+        }
+    }
+}
+
+lemma framed(x, p, v)
+    requires cell(p, v) ** Chain(x)
+    ensures List(x) ** cell(p, v)
+{
+    apply convert(x);
+}
+
+proc dispose(x) requires Rose(x) ensures emp {
+    unfold Rose(x) {
+        case leaf(v) { free cell(x, v); }
+        case fork(v, a, b, c) {
+            free cell(x, v, a, b, c);
+            induct dispose(a);
+            induct dispose(b);
+            induct dispose(c);
+        }
+    }
+}
+
+proc swap(p, q, a, b)
+    requires cell(p, a) ** cell(q, b)
+    ensures cell(p, b) ** cell(q, a)
+{
+    read cell(p, a);
+    alloc tmp = cell(a);
+    write cell(p, a) as cell(p, b);
+    read cell(tmp, a);
+    write cell(q, b) as cell(q, a);
+    free cell(tmp, a);
+}
+```
+
+- `emp`는 빈 힙, `nil(x)`는 빈 힙과 널 주소, `cell(x, a, b)`는 주소 `x`에
+  값 `a`와 `b`가 있는 레코드 하나의 독점 소유권입니다. `**`는 힙을 겹치지
+  않는 부분으로 나눕니다. 필드 `_`는 그 값이 가리키는 자원의 소유권을 요구하지 않습니다.
+- `predicate`는 최소 고정점입니다. 각 생성자는 `nil` 또는 `cell(...)`로
+  정의합니다. 필드에는 앞서 선언한 술어나 자기 자신을 쓸 수 있습니다.
+  자기 자신을 참조하지 않는 기저 생성자가 하나 이상 필요합니다.
+- `unfold`는 선언 순서대로 모든 경우를 증명합니다. 필드 이름은 각 경우에 새로
+  도입합니다. 각 분기가 사후조건 전체를 증명하므로 `unfold`가 블록의 마지막
+  단계입니다. `fold ... by ...`는 해당 레코드와 자식 자원을 소비합니다.
+- `lemma`는 힙을 그대로 두고 명제의 함의를 보입니다. `apply`는 이미 증명된
+  규칙의 사전조건만 소비하고 나머지를 보존합니다. `induct`는 현재 규칙을
+  첫 사전조건의 엄격한 하위 구조에 적용합니다. 다시 접거나 호출로 바뀐 자원에는
+  이 귀납 가정을 쓸 수 없습니다.
+- `proc`는 추상 힙 명령의 사전·사후조건을 검증합니다. `read`, `write`, `free`에는
+  현재 레코드가 필요합니다. `write`는 주소와 필드 수를 유지해야 합니다.
+  `alloc`은 새 이름을 도입합니다. `forget nil(x)`로 널 사실을 버릴 수 있습니다.
+  반환 시 사후조건 밖의 자원이 남으면 실패합니다. `proc`의 명령은 증명 모델에서만
+  실행되며 `.jhp` 함수와 자동으로 연결되지 않습니다.
+
+## 검증된 표준 자료구조
+
+[실행 예제](../../examples/verified_library.jhp)를 `out/jihoop run examples/verified_library.jhp`로
+실행할 수 있습니다. `import std.verified`로 모듈을 선택하면 컴파일러가 각
+`pub verified fn`의 본문을 검증합니다. 필요한 하위 모듈만 가져와도 됩니다.
+
+```jihoop check
+import std.verified as verified
+
+verified fn swap_back(a: i64, b: i64) -> i64
+    ensures result == a
+{
+    var x = a
+    var y = b
+    verified.cell.exchange(&x, &y)
+    verified.cell.exchange(&x, &y)
+}
+
+fn main() -> i64 {
+    var root = verified.tree.insert(null, 5)
+    root = verified.tree.insert(root, 3)
+    root = verified.tree.erase(root, 5)
+    let found = verified.tree.contains(root, 3)
+    verified.tree.drop_tree(root)
+    if found == 1 && swap_back(7, 0) == 7 { 0 } else { 1 }
+}
+```
+
+| 모듈 | 연산과 호출 조건 |
+| --- | --- |
+| [list](../../lib/std/verified/list.jhp) | `push`는 머리 노드를 추가합니다. `pop`은 머리만 해제하고 꼬리를 반환합니다. 빈 리스트에서는 `null`을 반환합니다. `reverse`는 기존 노드를 뒤집습니다. `prepend_reverse`의 두 입력은 분리돼야 합니다. `clear_list`는 값을 0으로 만들고 `drop_list`는 전체를 해제합니다. |
+| [tree](../../lib/std/verified/tree.jhp) | 엄격한 BST에서 `insert`와 `erase`는 갱신된 루트를 반환합니다. `contains`는 트리를 빌려 1 또는 0을 반환합니다. `join_ordered`는 두 트리의 모든 키가 순서대로 분리돼야 합니다. `drop_tree`는 전체를 해제합니다. 일반 트리용 `clear_tree`는 값을 0으로 만들므로 여러 노드의 엄격한 정렬이 깨집니다. |
+| [buffer](../../lib/std/verified/buffer.jhp) | `fill`, `reset`, `insertion_sort`에는 길이가 음수가 아닌 유효한 연속 버퍼의 독점 권한이 필요합니다. |
+| [cell](../../lib/std/verified/cell.jhp) | `exchange`는 서로 다른 두 쓰기 가능한 셀을 교환하고 첫 번째 셀의 새 값을 반환합니다. |
+
+일반 호출자는 사전조건을 직접 지켜야 합니다. 루트를 소비하는 연산 후에는 반드시
+반환된 루트를 사용하세요. 해제할 노드는 [표준 힙](../../lib/std/heap.jhp)의 대응하는
+할당 함수로 만들어야 합니다. [구조적 증명](structural.md)의 적용 범위와 스택·메모리
+가정이 그대로 적용됩니다.
+
+## 증명서와 신뢰 범위
+
+```sh
+out/jihoop check --proof out/collections.jpc examples/verified_library.jhp
+out/jproof out/collections.jpc
+out/jihoop check --heap-proof out/paths.jpc examples/verified_bst.jhp
+out/jproof out/paths.jpc
+```
+
+- `JSEP 1`은 정규화한 증명문, `uses`에 나열된 자원 선택 번호, 규칙 수를 담습니다.
+  번호는 0부터 시작하고 소비한 자리에는 마지막 원소가 들어갑니다. 재검사 시에는
+  해당 위치의 술어와 모든 인자가 일치해야 합니다.
+- `JHEAP 1`은 비어 있지 않은 실행 경로별 소유권 기록입니다. `+`는 새 권한,
+  `?`는 사용, `-`는 이전 또는 해제를 뜻합니다. 경로마다 식별자는 한 번만
+  부여할 수 있고 마지막에 남은 권한이 없어야 합니다.
+- `JPROOF 1`은 힙 기록과 선형 모순 증거를 함께 담습니다. `row w h l ...`는
+  상수항이 `h * 2^32 + l`인 비음수 선형식과 양의 가중치 `w`를 나타냅니다.
+  검증기는 모든 변수의 계수가 상쇄되고 가중합의 상수항이 음수인지 확인합니다.
+
+`.jhp`에서 내보낸 증명서는 안에 있는 의무만 재검사합니다. 소스에서 모든 경로를
+빠짐없이 추출했는지, 귀납 규칙이 올바른지, 생성한 기계어가 정확한지는 독립
+검증기의 보장 범위 밖입니다. 소스와의 대응을 확인하려면 같은 컴파일러와 타깃으로
+다시 내보내 비교하세요. 증명서에는 전자서명이 없습니다.
+
+파일당 최대 8 MiB입니다. 분리 논리에는 최대 32,000개 토큰, 공통 이름 255개
+(내장 4개 포함), 동시에 64개 공간 자원, 레코드당 8개 필드, 규칙당 인자 9개,
+중첩된 경우 분석 48단계의 한도가 있습니다.

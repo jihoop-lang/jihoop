@@ -210,8 +210,8 @@ out/jihoop check --cubical-stats examples/verified_bst.jhp
   rules and the standard heap implementation remain trusted. No reusable
   `certificate(f)` term is generated. Ordinary callers must meet the
   preconditions. Execution assumes sufficient stack and memory.
-- Pointer returns are limited to the structural operations and matching
-  lemmas above. Sorting supports the nested loops with adjacent exchange
+- Pointer returns are limited to checked structural operations, including
+  [stack push and pop](separation.md), and matching lemmas. Sorting supports the nested loops with adjacent exchange
   and excludes calls in the body. Other sorting algorithms, arbitrary
   heap predicate grammars, shared graphs and mutual recursion are outside
   this fragment.

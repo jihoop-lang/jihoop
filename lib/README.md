@@ -16,6 +16,10 @@ its own dependencies.
 | [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [heap objects](std/heap.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
 | [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
+Use `import std.verified as verified` for opt-in [checked collections](std/verified.jhp).
+The [guide](../docs/separation.md) explains ownership, the strict BST
+precondition and how to check exported resource and arithmetic witnesses.
+
 Use `import "@std/prelude.jhp" *` for the common I/O, numeric, arena,
 byte string, Option and Result helpers. [Numbers](std/number.jhp)
 include decimal formatting for floats and full-range unsigned integers.

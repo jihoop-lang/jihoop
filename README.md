@@ -264,6 +264,16 @@ and disjoint pointer permissions. Try the [sorting network](examples/verified_so
 [in-place list reversal](examples/verified_reverse.jhp), [binary search tree updates](examples/verified_bst.jhp)
 and [insertion sort](examples/verified_insertion.jhp) on runtime-sized buffers.
 
+The [separation logic guide](docs/separation.md) shows how to write
+[inductive proofs](examples/separation.jsl), replay certificates in the
+standalone `jproof` checker and use [verified collections](examples/verified_library.jhp).
+
+```sh
+jbuild build jproof
+out/jihoop prove examples/separation.jsl -o out/example.jpc
+out/jproof out/example.jpc examples/separation.jsl
+```
+
 ## Related projects
 
 [Jihoop Script](https://github.com/jihoop-lang/jihoop-script) has its

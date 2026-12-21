@@ -1,0 +1,174 @@
+# Separation logic and standalone replay
+
+A `.jsl` file states heap propositions and gives their proofs. `jihoop prove`
+finds matching resources and emits a certificate. `jproof` checks each
+recorded choice. Neither tool requires an external SMT solver. Run these
+commands from the repository root.
+
+```sh
+jbuild build jproof
+out/jihoop prove examples/separation.jsl -o out/logic.jpc
+out/jproof out/logic.jpc
+out/jproof out/logic.jpc examples/separation.jsl
+```
+
+Passing the source in the second replay command also checks that the
+declarations and proof steps match, ignoring comments and whitespace.
+Without a source, replay checks the statement embedded in the certificate.
+The checker runs independently of the compiler and Core. The two tools
+share the [separation rules](../proof/separation.jhp).
+
+## Write an induction proof
+
+The [complete example](../examples/separation.jsl) converts list
+representations, preserves a frame, releases a ternary tree and swaps cells.
+
+```jsl
+// A value and a tail pointer per node. The base case owns no memory.
+predicate Chain {
+    empty = nil;
+    link = cell(_, Chain);
+}
+predicate List {
+    stop = nil;
+    more = cell(_, List);
+}
+predicate Rose {
+    leaf = cell(_);
+    fork = cell(_, Rose, Rose, Rose);
+}
+
+lemma convert(x) requires Chain(x) ensures List(x) {
+    unfold Chain(x) {
+        case empty() { fold List(x) by stop(); }
+        case link(v, t) {
+            induct convert(t);
+            fold List(x) by more(v, t);
+        }
+    }
+}
+
+lemma framed(x, p, v)
+    requires cell(p, v) ** Chain(x)
+    ensures List(x) ** cell(p, v)
+{
+    apply convert(x);
+}
+
+proc dispose(x) requires Rose(x) ensures emp {
+    unfold Rose(x) {
+        case leaf(v) { free cell(x, v); }
+        case fork(v, a, b, c) {
+            free cell(x, v, a, b, c);
+            induct dispose(a);
+            induct dispose(b);
+            induct dispose(c);
+        }
+    }
+}
+
+proc swap(p, q, a, b)
+    requires cell(p, a) ** cell(q, b)
+    ensures cell(p, b) ** cell(q, a)
+{
+    read cell(p, a);
+    alloc tmp = cell(a);
+    write cell(p, a) as cell(p, b);
+    read cell(tmp, a);
+    write cell(q, b) as cell(q, a);
+    free cell(tmp, a);
+}
+```
+
+- `emp` is the empty heap. `nil(x)` asserts an empty heap and a null
+  address. `cell(x, a, b)` exclusively owns a record at `x` with values
+  `a` and `b`. `**` separates disjoint footprints. An underscore field
+  places no ownership requirement on the stored value.
+- A `predicate` denotes a least fixed point. Constructors use `nil` or
+  `cell(...)`. Fields can name an earlier predicate or the predicate
+  being defined. At least one constructor must avoid self-reference.
+- `unfold` requires every case in declaration order with fresh field
+  names. Each case proves the entire postcondition, so unfolding ends
+  the block. `fold ... by ...` consumes the record and its children.
+- A `lemma` proves entailment without changing the heap. `apply` uses an
+  earlier rule and preserves the unused frame. `induct` uses the current
+  rule on an unchanged strict subheap of the first precondition atom.
+  Refolding or replacing that resource through a call loses this privilege.
+- A `proc` proves a contract for abstract heap commands. `read`, `write`
+  and `free` require the current record. Writes preserve address and width.
+  `alloc` binds a fresh name. `forget nil(x)` discards a null fact.
+  No resources outside the postcondition may remain at return. These
+  commands operate in the proof model. They have no automatic binding
+  to a `.jhp` function.
+
+## Verified standard collections
+
+Run the [client](../examples/verified_library.jhp) with
+`out/jihoop run examples/verified_library.jhp`. Importing `std.verified`
+checks the bodies of its `pub verified fn` declarations. Individual
+submodules can also be imported directly.
+
+```jihoop check
+import std.verified as verified
+
+verified fn swap_back(a: i64, b: i64) -> i64
+    ensures result == a
+{
+    var x = a
+    var y = b
+    verified.cell.exchange(&x, &y)
+    verified.cell.exchange(&x, &y)
+}
+
+fn main() -> i64 {
+    var root = verified.tree.insert(null, 5)
+    root = verified.tree.insert(root, 3)
+    root = verified.tree.erase(root, 5)
+    let found = verified.tree.contains(root, 3)
+    verified.tree.drop_tree(root)
+    if found == 1 && swap_back(7, 0) == 7 { 0 } else { 1 }
+}
+```
+
+| Module | Operations and requirements |
+| --- | --- |
+| [list](../lib/std/verified/list.jhp) | `push` adds a head. `pop` releases the head and returns the tail, or returns `null` for an empty list. `reverse` rewires existing nodes. `prepend_reverse` requires separate inputs. `clear_list` zeros payloads and `drop_list` releases the list. |
+| [tree](../lib/std/verified/tree.jhp) | On a strict BST, `insert` and `erase` return the updated root. `contains` borrows the tree and returns 1 or 0. `join_ordered` requires disjoint trees with all keys of the first below those of the second. `drop_tree` releases the tree. For general trees `clear_tree` zeros values, losing strict ordering on multi-node trees. |
+| [buffer](../lib/std/verified/buffer.jhp) | `fill`, `reset` and `insertion_sort` require exclusive access to a valid contiguous buffer of nonnegative length. |
+| [cell](../lib/std/verified/cell.jhp) | `exchange` swaps two disjoint writable cells and returns the new first value. |
+
+Ordinary callers must uphold preconditions. After a consuming update,
+use the returned root. Allocate nodes with the matching [standard heap](../lib/std/heap.jhp)
+operations. The [structural proof](structural.md) restrictions and
+assumptions on stack and memory still apply.
+
+## Certificate formats and trust
+
+```sh
+out/jihoop check --proof out/collections.jpc examples/verified_library.jhp
+out/jproof out/collections.jpc
+out/jihoop check --heap-proof out/paths.jpc examples/verified_bst.jhp
+out/jproof out/paths.jpc
+```
+
+- `JSEP 1` stores the normalized proof, a `uses` sequence of zero-based
+  resource indices and the rule count. Removal swaps the last resource
+  into the consumed slot. Replay checks the predicate and every argument
+  at each supplied index.
+- `JHEAP 1` records nonempty ownership traces by path. `+` grants a fresh
+  identity, `?` uses it and `-` transfers or releases it. An identity
+  may be granted only once per path. No permissions may remain at exit.
+- `JPROOF 1` combines heap traces and linear contradictions. A
+  `row w h l ...` represents a nonnegative affine expression with constant
+  `h * 2^32 + l` and positive weight `w`. Replay checks that all variable
+  coefficients cancel and that the weighted constant is negative.
+
+For `.jhp` exports the independent checker verifies the included obligations.
+It trusts path coverage, extraction and structural induction rules. Machine
+code correctness is outside the guarantee. To check correspondence with
+source, regenerate using the same compiler and target and compare the files.
+Certificates carry no signature.
+
+Files are limited to 8 MiB. Separation proofs allow 32,000 tokens, 255
+interned names including four built-ins, 64 simultaneous spatial resources,
+eight fields per record, nine parameters per rule and 48 nested case splits.
