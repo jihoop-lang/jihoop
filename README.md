@@ -268,9 +268,11 @@ The [separation logic guide](docs/separation.md) shows how to write
 [inductive proofs](examples/separation.jsl), replay certificates in the
 standalone `jproof` checker and use [verified collections](examples/verified_library.jhp).
 
-Use [proof-carrying commands](docs/pcc.md) to check a straight-line program
-before and after optimization, inspect its inferred ownership proof and
-validate the resulting ELF or WASI file offline.
+Use [proof-carrying commands](docs/pcc.md) to check ownership in straight-line
+code or replay [scalar branches, loops and recursion](examples/pcc_flow.jhp)
+before and after optimization. Validate the resulting ELF or WASI file
+offline. The kernel also checks [balanced insertion](proof/theorems/balance.jhp)
+and a [dispatch compiler model](proof/theorems/dispatch.jhp) by induction.
 
 ```sh
 jbuild build jproof

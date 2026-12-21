@@ -34,7 +34,7 @@ for an affine value. Allocation begins at first address-taking. A read
 preserves ownership, a store replaces the value and returning releases local
 cells. The caller retains the cells lent to a callee.
 
-## What replay establishes
+## Straight-line programs with cells
 
 `--core-proof` saves a `JCORE 1` header line, two byte strings each prefixed
 by an eight-byte little-endian length, then a `JSEP 1` witness. Each string
@@ -69,6 +69,104 @@ These components, their runtime and the platform must be trusted.
 Relating the embedded Core to a particular source file also relies on
 the frontend and extraction step. Replay provides no author authentication
 or guarantee about ordinary builds. Run it explicitly before execution.
+
+## Scalar control flow
+
+[This command](../examples/pcc_flow.jhp) adds two triangular numbers to
+`argc`. It computes one with a loop and one by recursion. With two arguments
+the result is 3 + 6 + 6 = 15. At `-O3` the recursive function becomes a loop.
+
+```sh
+jbuild build jproof
+out/jihoop check -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
+out/jproof out/flow.jpc --show
+out/jihoop build -O3 --pcc examples/pcc_flow.jhp -o out/flow
+out/jproof out/flow
+out/flow a b
+echo $?
+```
+
+```jihoop check
+// Compute the same triangular number twice. At -O3 the compiler
+// converts the recursive call into another loop.
+fn triangle(n: i64) -> i64 {
+    if n == 0 { return 0 }
+    n + triangle(n - 1)
+}
+
+fn main(argc: i64) -> i64 {
+    var k = argc & 7
+    var total = 0
+    while k > 0 {
+        total += k
+        k -= 1
+    }
+    argc + triangle(argc & 7) + total
+}
+```
+
+The compiler automatically chooses `JFLOW 1` for branches, loops and bit
+masks. It writes two length-prefixed Core graphs. Each has a tag of -1,
+a function count and a table starting at main. Each function stores its
+arity, slot count, instruction count and five-word instructions. The fifth
+word is a label position or a callee index. A direct recursive call refers
+back to the same function. Unused fields must be zero. The checker validates
+all edges and slot indices before following any path.
+
+For each residue `r` from 0 to 255, `--show` prints the full return word
+as a function of the unknown quotient `q` where `argc = 256*q + r`.
+Every scalar is affine in `q` modulo 2^64. Coefficients of `q` remain
+multiples of 256, so masking with `& 7`, for example, yields a constant.
+This covers every word, including inputs above 255. Arithmetic supports
+addition, subtraction and multiplication by a per-class constant.
+Comparisons need two per-class constants. A test like `argc == 1` is
+rejected because 1 and 257 share a residue. Masking changes that test's
+meaning. Choose masked inputs only when the algorithm calls for them.
+
+Both graphs must finish and agree on both coefficients for every class.
+Each class has a budget of 32768 steps, 128 nested calls and 65536
+cumulative frame slots per graph. Exhaustion rejects the proof without
+concluding that the program diverges. Each graph allows up to 128
+functions, 8192 instructions per function, 1024 slots per frame and
+512 KiB total. This mode supports scalar `i64` parameters and results.
+It excludes pointers, heap effects and I/O. Cell proofs use `JCORE 1`
+separately.
+
+The dedicated backend stores one status byte per residue. The checker
+replays the graphs, compares the canonical file and independently decodes
+the fixed lookup instructions and table address on all three targets.
+It checks every entry against the derived status. The instruction decoder
+assumes the documented ABI and container layout.
+
+## Unbounded kernel theorems
+
+```sh
+out/jihoop check --offline proof/theorems/balance.jhp
+out/jihoop check --offline proof/theorems/dispatch.jhp
+jbuild test structural-theorems flow-proof
+```
+
+[The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
+height and represents left-leaning red-black trees by 2–3 nodes indexed
+by black height. After erasing indices, `avlHeight` computes ordinary
+height and `blackHeight` quantifies over every root-to-leaf direction
+sequence. The insertion functions preserve these shapes by construction.
+An insertion keeps the index or increases it by one. `rotate` proves
+in-order sequence preservation for arbitrary subtrees. The kernel checks
+these statements without a node bound. They concern functional models.
+The mutable arena implementations below are checked separately. A
+refinement proof relating them, deletion correctness and a general
+membership theorem for insertion remain open.
+
+[The compiler model](../proof/theorems/dispatch.jhp) proves by induction
+that specializing scalar expressions with residue-based tests preserves
+the projected result, assuming each operation commutes with projection.
+A second induction proves that lookup in a generated table returns the
+specified entry at every bit width. `compilerCorrect` composes these
+results. The proof concerns the expression and table model. It assumes
+the arithmetic projection laws and does not formalize the frontend,
+graph interpreter, optimizer, physical byte layout or CPU semantics.
+The concrete checks above validate individual artifacts.
 
 ## Finite collection models
 
