@@ -51,7 +51,7 @@ On x86-64 and AArch64 with glibc 2.34 or newer, run
 `jihoop run examples/native/ffi.jhp` in the checkout. The example looks up
 `strlen` and prints `6 bytes`.
 
-```jihoop
+```text
 import std.ffi
 
 fn main() -> i64 {

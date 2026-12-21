@@ -50,7 +50,7 @@ glibc 2.34 이상이 있는 x86-64와 AArch64에서 저장소의
 `jihoop run examples/native/ffi.jhp`를 실행해 보세요. 이 예제는
 `strlen`의 주소를 찾아 호출하고 `6 bytes`를 출력합니다.
 
-```jihoop
+```text
 import std.ffi
 
 fn main() -> i64 {
