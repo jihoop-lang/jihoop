@@ -1,5 +1,5 @@
 // Never run Git in an existing checkout, even during an update.
-fn git_environment(a: *Arena, env: **u8) -> **u8 {
+fn git_environment(a: *Arena, env: **u8, local_only: bool) -> **u8 {
     var count = 0
     while env[count] != null { count += 1 }
     let result = alloc_array(*u8, a, count + 6)
@@ -16,7 +16,7 @@ fn git_environment(a: *Arena, env: **u8) -> **u8 {
     result[n + 1] = "GIT_CONFIG_GLOBAL=/dev/null"
     result[n + 2] = "GIT_ATTR_NOSYSTEM=1"
     result[n + 3] = "GIT_TERMINAL_PROMPT=0"
-    result[n + 4] = "GIT_ALLOW_PROTOCOL=https:file"
+    result[n + 4] = if local_only { "GIT_ALLOW_PROTOCOL=file" } else { "GIT_ALLOW_PROTOCOL=https:file" }
     return result
 }
 
@@ -114,47 +114,55 @@ fn discard_stage(a: *Arena, env: **u8, stage: *u8) {
     }
 }
 
+fn requested_ref(a: *Arena, d: *Dependency) -> *u8 {
+    if equal(d.selector, "branch") { return join(a, "refs/heads/", d.reference) }
+    if equal(d.selector, "tag") { return join(a, "refs/tags/", d.reference) }
+    if equal(d.selector, "rev") { return d.reference }
+    return "HEAD"
+}
+
+// A checkout becomes visible only after HEAD matches the requested commit.
+// The compiler and the application store use different cache roots.
+fn checkout_git(a: *Arena, env: **u8, cache: *u8, url: *u8, git_ref: *u8, expected: *u8) -> bool {
+    let stage = output_name(a, file_at(a, cache, "fetch"))
+    if os_mkdir(stage) != 0 { return false }
+    let ok = git_command(a, env, stage, "init", url, expected) &&
+        git_command(a, env, stage, "fetch", url, git_ref) &&
+        git_command(a, env, stage, "checkout", url, git_ref)
+    let id = if ok { checkout_id(a, stage) } else { null }
+    if id == null || !equal(expected, id) {
+        discard_stage(a, env, stage)
+        return false
+    }
+    let dest = file_at(a, cache, expected)
+    if os_rename(stage, dest) == 0 { return true }
+    // The same commit may have been fetched by another process or alias.
+    discard_stage(a, env, stage)
+    if file_kind(a, dest) != DIRECTORY { return false }
+    let existing = checkout_id(a, dest)
+    return existing != null && equal(existing, expected)
+}
+
 fn fetch_git(pr: *Project, owner: *Package, d: *Dependency, commit: *u8) -> *u8 {
     let a = pr.mem
-    var url = d.location
+    var url = if d.local != null { d.local } else { d.location }
     if url[0] == '.' { url = file_at(a, owner.dir, url) }
-    var git_ref: *u8 = "HEAD"
-    if commit != null {
-        git_ref = commit
-    } else if equal(d.selector, "tag") {
-        git_ref = join(a, "refs/tags/", d.reference)
-    } else if equal(d.selector, "branch") {
-        git_ref = join(a, "refs/heads/", d.reference)
-    }
+    let git_ref = if commit != null { commit } else { requested_ref(a, d) }
     make_dir(a, file_at(a, pr.root.dir, ".jihoop"))
     let cache = cache_dir(pr)
     make_dir(a, cache)
     put(2, "jihoop: fetching ")
     put(2, d.name)
     put(2, "\n")
-    let env = git_environment(a, pr.env)
+    let env = git_environment(a, pr.env, d.local != null)
     var expected = commit
     if expected == null {
         expected = remote_id(a, env, cache, url, git_ref)
         if expected == null { report(d.site, "cannot fetch Git dependency ", d.name) }
         if cached_package(pr, expected) != null { return expected }
     }
-    let stage = output_name(a, file_at(a, cache, "fetch"))
-    if os_mkdir(stage) != 0 { error(d.site, "cannot create temporary checkout") }
-    let ok = git_command(a, env, stage, "init", url, expected) &&
-        git_command(a, env, stage, "fetch", url, git_ref) &&
-        git_command(a, env, stage, "checkout", url, git_ref)
-    var id: *u8 = null
-    if ok { id = checkout_id(a, stage) }
-    if id == null || !equal(expected, id) {
-        discard_stage(a, env, stage)
+    if !checkout_git(a, env, cache, url, git_ref, expected) {
         report(d.site, "cannot fetch Git dependency ", d.name)
     }
-    let dest = file_at(a, cache, id)
-    if os_rename(stage, dest) != 0 {
-        // The same commit may have been fetched by another process or alias.
-        discard_stage(a, env, stage)
-        if cached_package(pr, id) == null { error(d.site, "cannot publish Git checkout") }
-    }
-    return id
+    return expected
 }

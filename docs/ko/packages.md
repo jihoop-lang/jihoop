@@ -210,6 +210,25 @@ jihoop remove release
 | `jihoop update` | 모든 Git 의존성을 갱신합니다. `rev`로 고정한 커밋은 유지됩니다. |
 | `jihoop remove NAME` | 선언과 잠금 항목을 지웁니다. 소스와 캐시는 유지합니다. |
 
+### 여러 저장소의 변경을 함께 시험하기
+
+Linux에서는 직접 선언한 의존성을 신뢰하는 로컬 Git 저장소에서 가져올 수
+있습니다. 프로젝트 파일과 잠금 파일에는 기존 URL이 유지됩니다.
+
+```sh
+jihoop fetch --local math ../libmath --local tui ../tui
+jihoop update math --local ../libmath
+jihoop build --offline
+```
+
+`fetch --local NAME DIR`은 요청과 일치하는 잠금 항목이나 `rev`에 지정한
+커밋을 가져옵니다. 저장소마다 옵션을 반복할 수 있습니다.
+`update NAME --local DIR`은 선언한 브랜치나 태그, 기본 HEAD를 로컬
+저장소에서 찾아 잠금 항목을 갱신합니다. `rev`는 그대로 유지합니다.
+두 명령 모두 커밋한 내용만 사용합니다. 나머지 Git 의존성은 이미 캐시에
+있어야 하며 원격 다운로드로 재시도하지 않습니다. 다른 사람이 원격에서
+받을 수 있도록 새 커밋을 해당 URL에 올린 다음 잠금 파일을 공유하세요.
+
 캐시는 `.jihoop/deps/COMMIT/`에 있습니다. 다시 만들 수 있는 디렉터리이므로
 안의 파일을 직접 수정하지 마세요. 캐시가 있으면 분리된 Git HEAD를 확인하고
 작업 트리의 내용을 신뢰합니다. 이때는 Git 실행 파일이 필요 없습니다.

@@ -209,6 +209,25 @@ jihoop remove release
 | `jihoop update` | Refresh all Git dependencies. An exact `rev` stays fixed. |
 | `jihoop remove NAME` | Remove the declaration and its lock entries. Source files and caches remain. |
 
+### Testing changes across repositories
+
+On Linux you can use a trusted local Git repository as the source of a
+direct dependency. The manifest and the URL in the lock stay portable.
+
+```sh
+jihoop fetch --local math ../libmath --local tui ../tui
+jihoop update math --local ../libmath
+jihoop build --offline
+```
+
+`fetch --local NAME DIR` uses the exact matching pin or the manifest's
+`rev`. Repeat the option for multiple sources. `update NAME --local DIR`
+resolves the declared branch, tag or HEAD in that repository and refreshes
+the pin. A `rev` remains fixed. Both commands use Git commits, ignoring
+uncommitted files. Other Git dependencies must already be cached. There is
+no remote fallback. Publish new commits to the declared URL before sharing
+the updated lock with someone who will fetch from that URL.
+
 The cache lives in `.jihoop/deps/COMMIT/`. Treat this directory as
 disposable and leave its files unmodified. A warm build checks the
 detached Git HEAD and needs no Git executable. It trusts the cached

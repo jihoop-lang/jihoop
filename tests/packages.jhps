@@ -1,3 +1,4 @@
+import "@std/testing.jhps" { run_checked }
 import "driver.jhps" { tool, mkdirs }
 import "@std/path.jhps" as path
 
@@ -71,6 +72,7 @@ fn project(tmp, compiler, invoke) {
     write_text(lib + "/answer.wasm32.jhp", "pub fn answer() -> i64 {{ false }}")
     cli(["check", "--target", "wasm32"], status=1, error="answer.wasm32.jhp:1:")
     cli(["fetch", "--offline"], cwd=path.dirname(entry))
+    cli(["fetch", "--local", "my-lib", lib], status=1, error="path dependencies")
     cli(["remove", "my-lib"])
     assert((read_bytes(manifest) == original) && is_file(lib + "/answer.jhp"))
     cli(["remove", "my-lib"], status=1, error="undeclared dependency")
@@ -80,6 +82,9 @@ fn project(tmp, compiler, invoke) {
         ["add", "lib", "git", "x", "tag"],
         ["remove"],
         ["fetch", "extra"],
+        ["fetch", "--local", "missing-dir"],
+        ["fetch", "--local", "a", ".", "--offline"],
+        ["update", "math", "--local"],
         ["update", "--offline"],
         ["init", "a", "b"]] {
         cli([...args], status=2, error="usage:")
@@ -165,9 +170,7 @@ fn remote(tmp, object_format = "sha1") {
 
     fn git(...args) {
         var cmd = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args]
-        let r = run(cmd, {"cwd":repo, "env":env,"timeout_ms":10000})
-        assert(r.status == 0, r.stderr)
-        return r.stdout.trim()
+        run_checked(cmd, {"cwd": repo, "env": env, "timeout_ms": 10000}).stdout.trim()
     }
 
     fn commit(value) {
@@ -185,6 +188,53 @@ pub fn answer() -> i64 { op.double(value()) }`)
     var first = commit(21)
     git("tag", "-a", "v1", "-m", "release")
     return [repo, env, git, commit, first]
+}
+
+fn local_sources(tmp, compiler, invoke) {
+    mkdir(tmp)
+    let repo, online, _, commit, first = remote(tmp)
+    let app = tmp + "/app"
+    mkdir(app)
+    let manifest = app + "/jihoop.jihoop"
+    let lock = app + "/jihoop.lock"
+    let cache = app + "/.jihoop/deps"
+    let name = "../math remote"
+    let declared = 'dep math git "file:///unpublished" branch "main"\n'
+    write_text(manifest, declared)
+    write_text(app + "/main.jhp", `import "@math/src/answer.jhp" { answer }
+fn main() -> i64 { answer() }`)
+    fn cli(args, status=0, error=null) {
+        invoke([compiler, ...args], cwd=app, env=online, status=status, error=error)
+    }
+    let local = ["--local", "math", name]
+    cli(["fetch", ...local], 1, "requires a matching pin")
+    cli(["fetch", "--local", "bad", name], 1, "undeclared dependency")
+    cli(["fetch", ...local, ...local], 1, "duplicate local source")
+    assert(!exists(lock) && !exists(cache))
+    cli(["update", "math", "--local", name], error="fetching math")
+    let pinned = read_bytes(lock)
+    assert(bytes(first) in pinned && b"file:///unpublished" in pinned && !(bytes(repo) in pinned))
+    let second = commit(6)
+    write_text(repo + "/lib/value.jhp", "uncommitted work")
+    tool(["mv", cache, app + "/saved"])
+    cli(["fetch", "--local", "math", "."], 1, "cannot fetch Git dependency")
+    assert(read_bytes(lock) == pinned && listdir(cache) == [])
+    cli(["fetch", ...local], error="fetching math")
+    cli(["run", "--offline", "main.jhp"], 42)
+    assert(read_bytes(lock) == pinned && read_text(manifest) == declared)
+    // The available second source must still be opted into explicitly.
+    let uri = "file://" + repo.replace(" ", "%20")
+    write_text(manifest, declared + "dep other git \"{uri}\" rev \"{second}\"\n")
+    cli(["fetch", ...local], 1, "unavailable offline")
+    assert(read_bytes(lock) == pinned)
+    cli(["fetch", ...local, "--local", "other", repo], error="fetching other")
+    let before = read_bytes(lock)
+    cli(["update", "math", "--local", "."], 1, "cannot fetch Git dependency")
+    assert(read_bytes(lock) == before)
+    cli(["update", "math", "--local", repo], error="fetching math")
+    cli(["run", "--offline", "main.jhp"], 12)
+    assert(read_text(lock).count("commit \"{second}\"") == 2 && !(first in read_text(lock)))
+    assert(read_text(repo + "/lib/value.jhp") == "uncommitted work")
 }
 
 fn repositories(tmp, compiler, invoke) {
@@ -312,6 +362,7 @@ pub fn verify(tmp, compiler, invoke) {
     project(folder, compiler, invoke)
     graph(folder, compiler, invoke)
     if (run(["git","--version"]).status == 0) {
+        local_sources(folder + "/local", compiler, invoke)
         repositories(folder, compiler, invoke)
         shared(folder + "/shared", compiler, invoke)
         println("project commands, package scopes, pinned Git checkouts and offline builds passed")
@@ -326,6 +377,7 @@ pub fn cross(tmp, command, invoke, host, runner, native) {
     invoke([...runner, program], output="42\n")
     if host == "wasm32" {
         invoke([...command, "init"], status=1, error="requires Linux")
+        invoke([...command, "fetch", "--local", "x", "."], status=1, error="requires Linux")
     }
     if !(run(["git","--version"]).status == 0) {
         return
