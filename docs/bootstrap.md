@@ -26,6 +26,14 @@ inside another project. Each stage builds with `--offline`.
 
 ## Reproducing the compiler
 
+For routine development, use the ordinary build and focused tests.
+Pushing a tag of the form `vX.Y.Z` matching `bootstrap/VERSION` starts
+[release CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml).
+It runs the regular suite, reproduces both seeds and packages the tagged
+commit. Packaging compares stages 2 and 3. After independent archive
+checks, CI publishes the three compilers and `SHA256SUMS` in a GitHub
+Release. Use the commands below to investigate a failure locally.
+
 ```sh
 jbuild build bootstrap
 cmp out/jihoop out/stage3

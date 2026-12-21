@@ -25,6 +25,14 @@ out/jihoop run examples/hello.jhp -- world
 
 ## 컴파일러 재현하기
 
+평소에는 일반 빌드와 변경한 부분의 테스트만 실행하세요.
+`bootstrap/VERSION`과 일치하는 `vX.Y.Z` 태그를 푸시하면
+[릴리스 CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml)가
+기본 테스트를 실행하고 두 시드를 재현한 뒤 태그가 가리키는 커밋을 패키징합니다.
+패키징 과정에서 2단계와 3단계 결과를 비교합니다. 배포 파일을 별도로 검증한 뒤
+컴파일러 세 개와 `SHA256SUMS`를 GitHub Release에 공개합니다.
+아래 명령은 실패 원인을 로컬에서 조사할 때 사용할 수 있습니다.
+
 ```sh
 jbuild build bootstrap
 cmp out/jihoop out/stage3

@@ -61,25 +61,39 @@ Keep shared helpers in `testing/`. Register every test in the plan, including
 tests that require extra tools. Do not add private test runners.
 
 Use `jbuild test --groups` for an overview, `jbuild test --list` for IDs and
-`jbuild test --show GROUP/CASE` to review the actual test. Check that a new
-case passes alone and with its group. See `../jbuild/README.md` for examples.
+`jbuild test --show GROUP/CASE` to review the actual test. Run each new
+case by ID. Include its group when the surrounding cases are relevant.
+See `../jbuild/README.md` for examples.
 
-## Verify changes across repositories
+## Local verification and CI
 
-- From the workspace root, bootstrap a first binary with `./jbuild/bootstrap`
-  and put `$PWD/jbuild/out` on PATH. Run `jbuild build` to prepare local tools.
-  Use `jbuild -C REPO test` in each affected repository and exercise the
-  consumer. Run `jbuild test installed` to check the installed tools together.
+- Run the smallest checks that exercise the change. Select cases with
+  `jbuild -C REPO test GROUP/CASE` or choose a focused group. Check a relevant
+  consumer when changing shared behavior. For documentation and CI changes,
+  check the affected examples, links or workflow commands.
+- For typing changes, cover accepted and rejected programs. For Script,
+  exercise the affected execution modes and bridge. Keep Jihoop buildable
+  from the bundled seed without Script. Use an ordinary stage 1 build locally.
+- Leave full repository and workspace suites, installation sweeps and
+  unrelated optional checks to CI. Run them locally only on explicit
+  request or when needed to reproduce a specific failure. Reuse valid
+  caches. Do not clear them just to repeat a successful check.
+- Jihoop release CI handles the stage 2/3 comparison, seed reproduction,
+  packaging and archive checks on version tags. Do not repeat these locally
+  before a push or release. Run a relevant step locally only when explicitly
+  requested or debugging that step.
+- Push commits or tags only when authorized. After pushing, report the
+  commit or tag, local checks and an Actions link. Leave CI, deployments
+  and releases running asynchronously. Do not watch, poll, sleep or block
+  on completion unless the user explicitly asks. Distinguish checks that
+  passed locally from remote results that are still unknown.
+
+## Workspace setup
+
+- If needed, run `./jbuild/bootstrap` from the workspace root and put
+  `$PWD/jbuild/out` on PATH. See `.github/CONTRIBUTING.md` for full setup.
 - Edit the source repository. Treat `.jihoop/deps` as a cache. From the
   consumer's manifest directory, `jihoop path NAME` shows the resolved path
   and `jihoop fetch --local NAME DIR` fetches a locked commit. To test a new
   local commit selected by the manifest, use `jihoop update NAME --local DIR`.
   Check that the consumer uses the intended revision.
-- Jihoop must bootstrap from the seed without Script. For compiler changes,
-  run `jbuild -C jihoop build bootstrap` to compare stages 2 and 3. For typing changes,
-  test accepted and rejected programs. For Script, check direct execution,
-  standalone builds and the native bridge.
-- Run `jbuild test` for all regular cases, then `jbuild test jihoop:bootstrap
-  libmath:script :cross :site` for seed, model, cross-target and site checks.
-  Use `jbuild test --all` to include every optional group. See
-  `.github/CONTRIBUTING.md` for prerequisites.
