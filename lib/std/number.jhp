@@ -1,0 +1,167 @@
+// Decimal text for all targets. The returned NUL-terminated strings borrow
+// caller storage. There are no heap allocations or native library calls.
+import "internal/binary.jhp" {
+    Mantissa, Precision, precision, finite, init_magnitude, digit_step,
+    limb_bits, scale_power, magnitude_order, magnitude_sum
+}
+import "bytes.jhp" { IntBuffer, format_int, copy_bytes, length }
+import "io.jhp" { print }
+
+pub struct NumberBuffer { bytes: [32]u8 }
+
+pub fn format_u64(storage: *NumberBuffer, value: u64) -> *u8 {
+    var next = size_of(NumberBuffer) - 1
+    storage.bytes[next] = 0
+    var n = value
+    while true {
+        next -= 1
+        storage.bytes[next] = '0' + (n % 10) as u8
+        if n < 10 { break }
+        n = n / 10
+    }
+    return &storage.bytes[next]
+}
+
+union Single { value: f32, bits: u32 }
+union Double { value: f64, bits: i64 }
+
+struct Digits { bytes: [17]u8, count: i64, exponent: i64 }
+
+// At most 1077 initial binary digits plus normalization and a decimal
+// digit of headroom. A power of ten is multiplied in base 10^9 chunks.
+const WIDTH = 40
+fn scale_decimal(x: *Mantissa, power: i64) {
+    var k = power
+    while k >= 9 { digit_step(x, 1000000000, 0); k -= 9 }
+    var factor = 1
+    while k > 0 { factor *= 10; k -= 1 }
+    if factor != 1 { digit_step(x, factor, 0) }
+}
+
+fn round_up(d: *Digits) {
+    while d.count > 0 && d.bytes[d.count - 1] == '9' { d.count -= 1 }
+    if d.count == 0 {
+        d.bytes[0] = '1'
+        d.count = 1
+        d.exponent += 1
+    } else { d.bytes[d.count - 1] += 1 }
+}
+
+// Keep an exact fraction and the distances to the two rounding boundaries.
+// Stop at the first decimal place where one of the adjacent candidates
+// rounds back to the input. Break exact ties in favor of the even digit.
+fn shortest(p: Precision, bits: i64) -> Digits {
+    let f = finite(p, bits)
+    let even = (f.significand & 1) == 0
+    let power = f.power - 2
+    let asymmetric = f.significand == (1 << p.fraction) && f.power > 1 - p.bias - p.fraction
+    var scratch = zeroed([5][WIDTH]i64)
+    var v = init_magnitude(&scratch[0][0], WIDTH, 4 * f.significand)
+    var s = init_magnitude(&scratch[1][0], WIDTH, 1)
+    var lo = init_magnitude(&scratch[2][0], WIDTH, if asymmetric { 1 } else { 2 })
+    var hi = init_magnitude(&scratch[3][0], WIDTH, 2)
+    var gap = init_magnitude(&scratch[4][0], WIDTH, 0)
+    if power >= 0 {
+        scale_power(&v, power)
+        scale_power(&lo, power)
+        scale_power(&hi, power)
+    } else { scale_power(&s, -power) }
+
+    // A conservative upper estimate using log10(2) ~ 78913 / 262144.
+    // Normalize until 1 <= v / s < 10, using integer comparisons throughout.
+    var out = zeroed(Digits)
+    out.exponent = (((limb_bits(&v) - limb_bits(&s) + 1) * 78913) >> 18) + 1
+    if out.exponent >= 0 { scale_decimal(&s, out.exponent) }
+    else {
+        scale_decimal(&v, -out.exponent)
+        scale_decimal(&lo, -out.exponent)
+        scale_decimal(&hi, -out.exponent)
+    }
+    while magnitude_order(&v, &s) < 0 {
+        digit_step(&v, 10, 0)
+        digit_step(&lo, 10, 0)
+        digit_step(&hi, 10, 0)
+        out.exponent -= 1
+    }
+    while true {
+        var digit = '0'
+        while magnitude_order(&v, &s) >= 0 {
+            magnitude_sum(&v, &s, -1)
+            digit += 1
+        }
+        out.bytes[out.count] = digit
+        out.count += 1
+        gap.len = s.len
+        copy_bytes(gap.data as *u8, s.data as *u8, s.len * 8)
+        magnitude_sum(&gap, &v, -1)
+        let lower = magnitude_order(&v, &lo)
+        let upper = magnitude_order(&gap, &hi)
+        let down = lower < 0 || (even && lower == 0)
+        let up = upper < 0 || (even && upper == 0)
+        if down || up {
+            let side = magnitude_order(&v, &gap)
+            if up && (!down || side > 0 || (side == 0 && (digit & 1) != 0)) { round_up(&out) }
+            return out
+        }
+        digit_step(&v, 10, 0)
+        digit_step(&lo, 10, 0)
+        digit_step(&hi, 10, 0)
+    }
+    return out
+}
+
+fn decimal(storage: *NumberBuffer, p: Precision, raw: i64) -> *u8 {
+    let start = &storage.bytes[0]
+    let bits = raw & ~p.sign
+    var dst = start
+    if bits > p.infinity { copy_bytes(dst, "nan", 4); return start }
+    if (raw & p.sign) != 0 { *dst = '-'; dst += 1 }
+    if bits == p.infinity { copy_bytes(dst, "inf", 4); return start }
+    if bits == 0 { copy_bytes(dst, "0.0", 4); return start }
+    let d = shortest(p, bits)
+    let scientific = d.exponent < -4 || d.exponent >= 16
+    let point = if scientific { 1 } else { d.exponent + 1 }
+    var i = 0
+    if point <= 0 {
+        *dst = '0'
+        dst += 1
+        i = point
+    }
+    while i < d.count || i < point {
+        if i == point { *dst = '.'; dst += 1 }
+        *dst = if i >= 0 && i < d.count { d.bytes[i] } else { '0' }
+        dst += 1
+        i += 1
+    }
+    if scientific {
+        *dst = 'e'
+        var e = zeroed(IntBuffer)
+        let text = format_int(&e, d.exponent)
+        copy_bytes(dst + 1, text, length(text) + 1)
+    } else if point >= d.count { copy_bytes(dst, ".0", 3) }
+    else { *dst = 0 }
+    return start
+}
+
+pub fn format_f32(storage: *NumberBuffer, value: f32) -> *u8 {
+    return decimal(storage, precision(4), (Single { value: value }).bits as i64)
+}
+
+pub fn format_f64(storage: *NumberBuffer, value: f64) -> *u8 {
+    return decimal(storage, precision(8), (Double { value: value }).bits)
+}
+
+pub fn print_u64(value: u64) {
+    var buffer = zeroed(NumberBuffer)
+    print(format_u64(&buffer, value))
+}
+
+pub fn print_f32(value: f32) {
+    var buffer = zeroed(NumberBuffer)
+    print(format_f32(&buffer, value))
+}
+
+pub fn print_f64(value: f64) {
+    var buffer = zeroed(NumberBuffer)
+    print(format_f64(&buffer, value))
+}
