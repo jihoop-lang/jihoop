@@ -1,0 +1,97 @@
+// Array contracts use the same contiguous word order as Core. The law
+// frame holds current arguments, their entry snapshot and the result.
+fn int_array(c: *Compiler, ty: *Ty) -> bool {
+    return ty.kind == TY_ARRAY && ty.base == c.int_ty
+}
+
+fn int_width(c: *Compiler, ty: *Ty, site: *Token) -> i64 {
+    if ty == c.int_ty { return 1 }
+    if int_array(c, ty) && ty.count <= LIN_VARS { return ty.count }
+    error(site, "expected i64 or a fixed array of up to 32 i64 elements")
+    return 0
+}
+
+fn parameter_slot(c: *Compiler, f: *Function, name: *Token) -> i64 {
+    var pos = 0
+    var p = f.args
+    while p != null {
+        if equal(p.name.text, name.text) { return pos }
+        pos += int_width(c, p.ty, p.name)
+        p = p.next
+    }
+    report(name, "unknown integer contract name: ", name.text)
+    return 0
+}
+
+fn formula_slot(scope: *FormulaScope, t: *Token) -> i64 {
+    let c = scope.c
+    var slot = 0
+    var ty: *Ty = null
+    if scope.loop {
+        let l = lookup_local(c, t.text)
+        if l == null { report(t, "expected an i64 local: ", t.text) }
+        slot = l.slot
+        ty = l.ty
+    } else if scope.result && !scope.old && spelled(t, "result") {
+        slot = 2 * scope.law.width
+        ty = scope.f.result
+    } else {
+        slot = parameter_slot(c, scope.f, t)
+        ty = find_field(scope.f.args, t.text).ty
+        if scope.old { slot += scope.law.width }
+    }
+    if ty == c.int_ty { return slot }
+    if !int_array(c, ty) { error(t, "expected an i64 value in contract") }
+    expect(c, "[")
+    let index = take(c)
+    if index.kind != TK_NUM || index.number < 0 || index.number >= ty.count {
+        error(index, "contract index must be a literal within the array")
+    }
+    expect(c, "]")
+    return slot + index.number
+}
+
+fn law_frame(v: *Prover, law: *IntContract, frame: **Linear) -> **Linear {
+    let view = alloc_array(*Linear, v.mem, 2 * law.width + law.outputs)
+    copy_array(*Linear, view, frame, law.width)
+    copy_array(*Linear, view + law.width, frame, law.width)
+    return view
+}
+
+// The guard must be proved before splitting. Otherwise enumerating only
+// valid indices would silently discard the very cases we need to reject.
+fn checked_index(e: *Execution, path: *IntPath, i: *Ins) {
+    let v = e.prover
+    let index = read_int(v, path.frame, i.x)
+    if i.y > LIN_VARS { error(i.token, "symbolic array length exceeds 32") }
+    prove_nonnegative(v, path.facts, index, "array index may be negative")
+    let upper = linear_add(v, linear_number(v, i.y - 1), index, -1)
+    prove_nonnegative(v, path.facts, upper, "array index may exceed bounds")
+    var j = 0
+    while j < i.y {
+        let value = linear_number(v, j)
+        let facts = relation(v, path.facts, OP_EQ, index, value).facts
+        if !inconsistent(v, facts) {
+            let p = enqueue_path(e, path, facts)
+            p.frame[i.x] = value
+        }
+        j += 1
+    }
+}
+
+fn symbolic_transfer(e: *Execution, path: *IntPath, i: *Ins) {
+    let v = e.prover
+    let d = i.dynamic
+    let delta = read_int(v, path.frame, d.slot)
+    if !linear_constant(v, delta) || delta.hi != 0 || delta.lo % 8 != 0 || i.x % 8 != 0 {
+        error(i.token, "unsupported symbolic byte offset")
+    }
+    let slot = (i.x + delta.lo) / 8
+    if slot < d.start || slot >= d.start + d.span || slot >= e.body.slots {
+        error(i.token, "symbolic access outside array storage")
+    }
+    if i.kind == OP_INSERT {
+        if slot < e.body.inputs { error(i.token, "cannot modify an input slot") }
+        path.frame[slot] = read_int(v, path.frame, i.dst)
+    } else { path.frame[i.dst] = read_int(v, path.frame, slot) }
+}

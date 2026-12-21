@@ -10,12 +10,23 @@ struct IntExpr {
     height: i64
 }
 
+struct Ghost {
+    name: *Token
+    value: *IntExpr
+    next: *Ghost
+}
+
 struct IntContract {
+    width: i64
+    outputs: i64
+    ghosts: *Ghost
     requires: *IntExpr
     ensures: *IntExpr
 }
 
 struct FormulaScope {
+    law: *IntContract
+    old: bool
     c: *Compiler
     f: *Function
     loop: bool
@@ -36,22 +47,6 @@ fn int_node(c: *Compiler, t: *Token, op: i64, x: *IntExpr, y: *IntExpr) -> *IntE
     if y.height >= s.height { s.height = y.height + 1 }
     if s.height > 96 { error(t, "integer contract too deep") }
     return s
-}
-
-fn int_slot(scope: *FormulaScope, t: *Token) -> i64 {
-    if scope.loop {
-        let l = lookup_local(scope.c, t.text)
-        if l == null || l.ty != scope.c.int_ty { report(t, "expected an i64 local: ", t.text) }
-        return l.slot
-    }
-    if scope.result && spelled(t, "result") { return -1 }
-    var p = scope.f.args
-    while p != null {
-        if equal(p.name.text, t.text) { return p.index }
-        p = p.next
-    }
-    report(t, "unknown integer contract name: ", t.text)
-    return 0
 }
 
 fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
@@ -84,9 +79,27 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
     } else if t.kind == TK_NUM && t.number >= 0 {
         x = int_node(c, take(c), OP_IMM, null, null)
         x.value = t.number
+    } else if !scope.loop && spelled(t, "old") && spelled(t.next, "(") {
+        take(c)
+        expect(c, "(")
+        let saved = scope.old
+        scope.old = true
+        x = int_expr(scope, 1, depth + 1)
+        scope.old = saved
+        expect(c, ")")
     } else if t.kind == TK_NAME {
-        x = int_node(c, take(c), OP_COPY, null, null)
-        x.value = int_slot(scope, t)
+        take(c)
+        if !scope.loop {
+            var ghost = scope.law.ghosts
+            while ghost != null {
+                if equal(ghost.name.text, t.text) { x = ghost.value; break }
+                ghost = ghost.next
+            }
+        }
+        if x == null {
+            x = int_node(c, t, OP_COPY, null, null)
+            x.value = formula_slot(scope, t)
+        }
     } else { error(t, "expected an i64 contract expression") }
     while true {
         let op = operator(c.tok)
@@ -115,16 +128,36 @@ fn int_clauses(scope: *FormulaScope, keyword: *u8) -> *IntExpr {
 }
 
 fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
+    let contract = alloc_one(IntContract, c.mem)
+    contract.outputs = int_width(c, f.result, f.name)
     var p = f.args
     while p != null {
-        if p.ty != c.int_ty { error(p.name, "symbolic verification requires i64 parameters") }
+        contract.width += int_width(c, p.ty, p.name)
         if spelled(p.name, "result") { error(p.name, "result is reserved in an inline contract") }
         p = p.next
     }
-    let contract = alloc_one(IntContract, c.mem)
     var scope = zeroed(FormulaScope)
     scope.c = c
     scope.f = f
+    scope.law = contract
+    scope.old = true
+    while eat(c, "ghost") {
+        let g = alloc_one(Ghost, c.mem)
+        g.name = identifier(c)
+        if spelled(g.name, "result") || find_field(f.args, g.name.text) != null {
+            error(g.name, "ghost shadows a contract name")
+        }
+        var prior = contract.ghosts
+        while prior != null {
+            if equal(prior.name.text, g.name.text) { error(g.name, "duplicate ghost") }
+            prior = prior.next
+        }
+        expect(c, "=")
+        g.value = int_expr(&scope, 1, 0)
+        g.next = contract.ghosts
+        contract.ghosts = g
+    }
+    scope.old = false
     contract.requires = int_clauses(&scope, "requires")
     scope.result = true
     contract.ensures = int_clauses(&scope, "ensures")

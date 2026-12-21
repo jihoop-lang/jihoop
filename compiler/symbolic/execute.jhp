@@ -15,6 +15,7 @@ struct Execution {
     contract: *IntContract
     todo: *IntPath
     frame_words: i64
+    entry: **Linear
     minimum: *Linear
     maximum: *Linear
 }
@@ -70,7 +71,8 @@ fn check_int_core(e: *Execution) {
         if op == OP_CALL && i.func != null && i.func.contract_item != null &&
             i.func.contract_item.contract.integer != null {
             verify_implementation(e.prover.q, i.func.contract_item)
-        } else if op != OP_LABEL && op != OP_IMM && !(op == OP_COPY && i.y == 1) &&
+        } else if op != OP_LABEL && op != OP_IMM && op != OP_COPY && op != OP_BOUNDS &&
+            !((op == OP_EXTRACT || op == OP_INSERT) && i.dynamic != null && i.y == 8) &&
             op != OP_JUMP && op != OP_FALSE && op != OP_RETURN &&
             op != OP_ADD && op != OP_SUB && op != OP_MUL && !(op >= OP_EQ && op <= OP_GE) {
             report(i.token, "unsupported operation in verified i64 function: ", opcode(op))
@@ -87,7 +89,7 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
     let f = i.func
     if !f.integer_checked { error(i.token, "unchecked integer callee") }
     let law = f.contract_item.contract.integer
-    let args = path.frame + i.x
+    let args = law_frame(v, law, path.frame + i.x)
     if law.requires != null {
         var bad = restrict_formula(v, path.facts, args, null, law.requires, false)
         while bad != null {
@@ -95,7 +97,12 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
             bad = bad.next
         }
     }
-    fresh_integer(e, path, i.dst)
+    var n = 0
+    while n < law.outputs {
+        fresh_integer(e, path, i.dst + n)
+        args[2 * law.width + n] = path.frame[i.dst + n]
+        n += 1
+    }
     let result = path.frame[i.dst]
     var cases = restrict_formula(v, path.facts, args, result, law.ensures, true)
     while cases != null {
@@ -124,7 +131,16 @@ fn execute_path(e: *Execution, path: *IntPath) {
         } else if op == OP_IMM {
             frame[i.dst] = linear_number(v, i.x)
         } else if op == OP_COPY {
-            frame[i.dst] = read_int(v, frame, i.x)
+            var n = 0
+            while n < i.y {
+                frame[i.dst + n] = read_int(v, frame, i.x + n)
+                n += 1
+            }
+        } else if op == OP_BOUNDS {
+            checked_index(e, path, i)
+            return
+        } else if op == OP_INSERT || op == OP_EXTRACT {
+            symbolic_transfer(e, path, i)
         } else if op == OP_JUMP {
             path.pc = i.target
         } else if op == OP_FALSE {
@@ -145,7 +161,10 @@ fn execute_path(e: *Execution, path: *IntPath) {
             return
         } else if op == OP_RETURN {
             let result = read_int(v, frame, i.x)
-            prove_formula(v, path.facts, frame, result, e.contract.ensures, "could not prove integer postcondition")
+            let view = law_frame(v, e.contract, frame)
+            copy_array(*Linear, view + e.contract.width, e.entry, e.contract.width)
+            copy_array(*Linear, view + 2 * e.contract.width, frame + i.x, e.contract.outputs)
+            prove_formula(v, path.facts, view, result, e.contract.ensures, "could not prove integer postcondition")
             return
         } else {
             let a = read_int(v, frame, i.x)
@@ -185,10 +204,11 @@ fn verify_integer(q: *Logic, f: *Function, contract: *IntContract) {
         fresh_integer(e, &initial, slot)
         slot += 1
     }
+    e.entry = law_frame(v, contract, initial.frame)
     if contract.requires == null {
         enqueue_path(e, &initial, initial.facts);
     } else {
-        var cases = restrict_formula(v, initial.facts, initial.frame, null, contract.requires, true)
+        var cases = restrict_formula(v, initial.facts, e.entry, null, contract.requires, true)
         while cases != null {
             if !inconsistent(v, cases.facts) { enqueue_path(e, &initial, cases.facts) }
             cases = cases.next
