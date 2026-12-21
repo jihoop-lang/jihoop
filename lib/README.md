@@ -20,6 +20,9 @@ Use `import std.verified as verified` for opt-in [checked collections](std/verif
 The [guide](../docs/separation.md) explains ownership, the strict BST
 precondition and how to check exported resource and arithmetic witnesses.
 
+[Balanced sets](std/verified/balanced.jhp) and the [four-slot map](std/verified/hashmap.jhp)
+have separate [finite model checks](../docs/pcc.md) with `out/jproof --collections`.
+
 Use `import "@std/prelude.jhp" *` for the common I/O, numeric, arena,
 byte string, Option and Result helpers. [Numbers](std/number.jhp)
 include decimal formatting for floats and full-range unsigned integers.

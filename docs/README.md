@@ -28,6 +28,7 @@ with `jbuild build` or `out/jihoop` assume a source checkout.
 - [Inductive memory proofs](heap.md) covers runtime-sized buffers, allocation, release and recursive heap predicates.
 - [Structural proofs](structural.md) covers recursive predicates, reversal, BST updates, insertion sort and kernel replay.
 - [Separation logic and standalone replay](separation.md) covers proof scripts, certificate formats and verified standard collections.
+- [Proof-carrying commands](pcc.md) covers Core replay, executable checking and finite collection models.
 - [Cubical programs and proofs](cubical.md) covers dependent types,
   [universe parameters](cubical.md#universe-parameters), paths,
   equivalences, computational univalence and the boundary with native code.
