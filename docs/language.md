@@ -86,6 +86,14 @@ fn main() {
 `i64`. An integer literal in range can initialize a `u8`. A single-quoted
 literal such as `'a'` represents one byte.
 
+An `i64` destination accepts a `u8` value directly, including arguments,
+constructor payloads, returns and assignments. For example, `push(b, ' ')`
+appends one space. The conversion preserves values from 0 to 255. It occurs
+after evaluating the expression. For a byte `x` holding 255, `let n: i64 = x + 1`
+stores 0, while `let n: i64 = (x as i64) + 1` stores 256. Mixing variables of
+different integer types in arithmetic still requires a cast. Pointers and
+generic containers keep their exact types.
+
 Addition, subtraction and multiplication wrap. Division truncates toward
 zero. The remainder has the dividend's sign. A zero divisor and the
 division of the smallest `i64` by `-1` trap at runtime and fail during
@@ -172,7 +180,8 @@ import std.io { println }
 fn main() {
     let a = arena()
     let b = buffer(a)
-    append_string(b, "score = ")
+    append_string(b, "score =")
+    push(b, ' ')
     append_int(b, -42)
     println(as_c_string(b))
     release(a)
