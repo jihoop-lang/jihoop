@@ -34,6 +34,12 @@ for Wasm's structured control flow. It then recomputes which functions
 are reachable from the entry point. A print call inside `if false` can therefore
 disappear together with its string and the WASI import it needed.
 
+Small copies between disjoint slot ranges are split into individual words
+before propagation. This lets the compiler put the tag and payload of a sum
+directly in argument registers. The limit is four words on native targets
+and two on Wasm, where larger calls use contiguous memory and `memory.copy`.
+[The copy tests](../tests/copies.jhp) cover aliases, argument order and loops.
+
 A short-circuit expression used only as a condition can branch straight
 to the outcome determined by its left operand. The right operand still
 runs on the same path as before. A result used later keeps its value.
