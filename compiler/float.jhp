@@ -1,6 +1,7 @@
 // Numeric Core keeps raw IEEE bits in the low end of existing slots.
 // Neither the compiler host nor the internal word ABI needs an FPU.
 const CAST_NUMBER = 0
+const SQUARE_ROOT = -1
 
 struct MathOp {
     op: i64
@@ -16,6 +17,17 @@ fn math_value(c: *Compiler, op: i64, source: *Ty, result: *Ty, left: i64, right:
     ins.math.source = source
     ins.math.result = result
     return value(c, result, z)
+}
+
+fn float_root(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
+    expect(c, "(")
+    let v = freeze(c, typed_expr(c, expected))
+    expect(c, ")")
+    let vector = v.ty.kind == TY_VECTOR && v.ty.base.kind == TY_FLOAT
+    if !vector && v.ty.kind != TY_FLOAT { error(site, "float_sqrt expects a float or floating-point vector") }
+    let result = math_value(c, SQUARE_ROOT, v.ty, v.ty, v.pos, v.pos)
+    if vector { c.body.last.kind = OP_VECTOR }
+    return result
 }
 
 fn float_literal(c: *Compiler, site: *Token, hint: *Ty) -> *Value {
@@ -114,9 +126,38 @@ fn float_sum(a: *Arena, p: Precision, x: i64, y: i64) -> i64 {
     return (x & p.sign) | rounded_bits(p, n, mantissa(a, 1), g.power, false)
 }
 
+// A positive nonzero finite input always has a normal root. Shift pairs
+// of bits from the normalized significand into the remainder. Keeping the
+// unconsumed zeros implicit lets even binary64 use only 64-bit words.
+fn root_bits(p: Precision, x: i64) -> i64 {
+    if (x & ~p.sign) == 0 || x == p.infinity { return x }
+    if (x & p.sign) != 0 || x > p.infinity { return quiet_nan(p) }
+    let f = finite(p, x)
+    var sig = f.significand
+    var e = f.power + p.fraction
+    while sig < (1 << p.fraction) { sig *= 2; e -= 1 }
+    if (e & 1) != 0 { sig *= 2; e -= 1 }
+    var root = 0
+    var rest = 0
+    var shift = p.fraction
+    while shift >= -p.fraction {
+        rest *= 4
+        if shift >= 0 { rest += (sig >> shift) & 3 }
+        else if shift == -1 { rest += (sig & 1) * 2 }
+        let next = 4 * root + 1
+        root *= 2
+        if rest >= next { rest -= next; root += 1 }
+        shift -= 2
+    }
+    // The midpoint squared is root^2 + root + 1/4. No integer ties.
+    if rest > root { root += 1 }
+    return ((e / 2 + p.bias - 1) << p.fraction) + root
+}
+
 fn eval_float_op(a: *Arena, m: *MathOp, x: i64, y: i64) -> i64 {
     if m.op == CAST_NUMBER { return eval_number_cast(a, m, x) }
     let p = precision(m.source.size)
+    if m.op == SQUARE_ROOT { return root_bits(p, x) }
     if m.op >= OP_EQ { return float_order(p, m.op, x, y) as i64 }
     let left = x & ~p.sign
     let right = y & ~p.sign
