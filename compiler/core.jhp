@@ -37,6 +37,10 @@ const OP_HOST: i64 = 31
 // program-supplied address. Lower partial words after constant evaluation.
 const OP_EXTRACT: i64 = 32
 const OP_INSERT: i64 = 33
+const OP_BOUNDS: i64 = 34
+const OP_UDIV: i64 = 35
+const OP_UMOD: i64 = 36
+const OP_USHR: i64 = 37
 
 fn instruction(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
     let ins = alloc_one(Ins, c.mem)
@@ -106,6 +110,8 @@ struct Value {
     mode: i64
     offset: i64
     span: i64
+    is_literal: bool
+    number: i64
 }
 
 fn value(c: *Compiler, ty: *Ty, pos: i64) -> *Value {
@@ -117,6 +123,8 @@ fn value(c: *Compiler, ty: *Ty, pos: i64) -> *Value {
 
 fn literal(c: *Compiler, n: i64) -> *Value {
     let v = value(c, c.int_ty, immediate(c, n))
+    v.is_literal = true
+    v.number = n
     if n >= 0 && n <= 255 { v.mode = FITS_BYTE }
     return v
 }
@@ -145,6 +153,7 @@ fn freeze(c: *Compiler, v: *Value) -> *Value {
     } else {
         copy_slots(c, dst, v.pos, words(v.ty))
     }
+    if v.ty.kind == TY_SIGNED { return value(c, v.ty, narrow_word(c, v.ty, dst)) }
     return value(c, v.ty, dst)
 }
 
@@ -173,6 +182,7 @@ fn address(c: *Compiler, v: *Value, t: *Token) -> i64 {
 fn assignable(wanted: *Ty, v: *Value) -> bool {
     if wanted == v.ty || v.ty.kind == TY_NEVER { return true }
     if wanted.kind == TY_PTR && v.ty.kind == TY_NULL { return true }
+    if v.is_literal && fixed_integer(wanted) { return fits_integer(wanted, v.number) }
     return wanted.kind == TY_BYTE && v.mode == FITS_BYTE
 }
 
@@ -262,7 +272,7 @@ fn precedence(k: i64) -> i64 {
 }
 
 fn numeric(ty: *Ty) -> bool {
-    return ty.kind == TY_INT || ty.kind == TY_BYTE
+    return ty.kind == TY_INT || ty.kind == TY_BYTE || fixed_integer(ty)
 }
 
 fn pointer_slot(c: *Compiler, pos: i64) -> i64 {
@@ -285,9 +295,13 @@ fn combine(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
     if x.ty.kind == TY_PTR && (k == OP_ADD || k == OP_SUB) {
         return offset_ptr(c, x, y, k == OP_SUB, op)
     }
-    if !assignable(x.ty, y) && !assignable(y.ty, x) { bad_type(op, x.ty, y.ty) }
+    let shift = k == OP_SHL || k == OP_SHR
+    if !assignable(x.ty, y) && !assignable(y.ty, x) && !(shift && fixed_integer(x.ty) && y.ty == c.int_ty) {
+        bad_type(op, x.ty, y.ty)
+    }
     var ty = x.ty
     if x.mode == FITS_BYTE && y.ty == c.byte_ty { ty = y.ty }
+    if x.is_literal && fixed_integer(y.ty) { ty = y.ty }
     if k == OP_EQ || k == OP_NE {
         if !numeric(ty) && ty.kind != TY_PTR && ty.kind != TY_BOOL && ty.kind != TY_NULL {
             error(op, "equality needs two scalar values")
@@ -295,12 +309,12 @@ fn combine(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
     } else if !numeric(ty) {
         error(op, "operator requires integer operands")
     }
-    var dst = binary(c, k, x.pos, y.pos)
+    var dst = integer_operation(c, k, ty, x.pos, y.pos)
     c.body.last.token = op
     if k >= OP_EQ && k <= OP_GE {
         ty = c.bool_ty
-    } else if ty == c.byte_ty {
-        dst = binary(c, OP_AND, dst, immediate(c, 255))
+    } else {
+        dst = narrow_word(c, ty, dst)
     }
     return value(c, ty, dst)
 }
@@ -357,6 +371,10 @@ fn reach(c: *Compiler) {
 }
 
 fn opcode(k: i64) -> *u8 {
+    if k == OP_BOUNDS { return "bounds" }
+    if k == OP_UDIV { return "udiv" }
+    if k == OP_UMOD { return "umod" }
+    if k == OP_USHR { return "ushr" }
     if k == OP_LABEL { return "label" }
     if k == OP_IMM { return "const" }
     if k == OP_STRING { return "string" }
@@ -464,7 +482,7 @@ fn dump_func(f: *Function) {
             print_int(i.x)
             if k != OP_ADDR {
                 print(" ")
-                if k >= OP_ADD && k <= OP_GE { print("%") }
+                if alu(k) || unsigned_op(k) { print("%") }
                 print_int(i.y)
             }
         }

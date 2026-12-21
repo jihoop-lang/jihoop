@@ -274,15 +274,22 @@ fn record_literal(c: *Compiler, ty: *Ty, site: *Token) -> *Value {
     expect(c, "{")
     let result = zero_value(c, ty)
     let seen = alloc(c.mem, ty.count)
+    var initialized = false
     while !eat(c, "}") {
         let name = identifier(c)
         let f = record_field(ty, name)
         if seen[f.index] != 0 { report(name, "duplicate initializer for field ", name.text) }
+        if ty.overlap && initialized { error(name, "union literal requires exactly one field") }
+        initialized = true
         seen[f.index] = 1
         expect(c, ":")
         let dst = field_place(c, result, f)
         store_value(c, name, dst, typed_expr(c, f.ty))
         separator(c, "}")
+    }
+    if ty.overlap {
+        if !initialized { error(site, "union literal requires exactly one field") }
+        return result
     }
     var f = ty.fields
     while f != null {
@@ -448,6 +455,7 @@ fn atom(c: *Compiler) -> *Value {
         expect(c, ")")
         return v
     }
+    if eat(c, "[") { return array_literal(c, t, expected) }
     if eat(c, "true") { return value(c, c.bool_ty, immediate(c, 1)) }
     if eat(c, "false") { return value(c, c.bool_ty, immediate(c, 0)) }
     if eat(c, "null") { return value(c, c.null_ty, immediate(c, 0)) }
@@ -517,23 +525,29 @@ fn unary(c: *Compiler) -> *Value {
             require_type(t, c.bool_ty, x)
             return value(c, c.bool_ty, binary(c, OP_EQ, x.pos, immediate(c, 0)))
         }
-        require_type(t, c.int_ty, x)
+        if !numeric(x.ty) { bad_type(t, c.int_ty, x.ty) }
         if spelled(t, "~") {
-            return value(c, c.int_ty, binary(c, OP_XOR, x.pos, immediate(c, -1)))
+            let bits = binary(c, OP_XOR, x.pos, immediate(c, -1))
+            return value(c, x.ty, narrow_word(c, x.ty, bits))
         }
-        return value(c, c.int_ty, binary(c, OP_SUB, immediate(c, 0), x.pos))
+        if x.is_literal { return literal(c, -x.number) }
+        let bits = binary(c, OP_SUB, immediate(c, 0), x.pos)
+        return value(c, x.ty, narrow_word(c, x.ty, bits))
     }
     var v = atom(c)
     while true {
         if eat(c, ".") {
             v = select_field(c, v, identifier(c))
         } else if !new_line(c) && eat(c, "[") {
-            var open = c.prev
-            let base = freeze(c, v)
-            if base.ty.kind != TY_PTR { error(open, "indexing requires a pointer") }
-            let index = freeze(c, expr(c, 1))
-            expect(c, "]")
-            v = deref(c, offset_ptr(c, base, index, false, open), open)
+            let open = c.prev
+            if v.ty.kind == TY_ARRAY { v = index_array(c, v, open) }
+            else {
+                let base = freeze(c, v)
+                if base.ty.kind != TY_PTR { error(open, "indexing requires a pointer or array") }
+                let index = freeze(c, expr(c, 1))
+                expect(c, "]")
+                v = deref(c, offset_ptr(c, base, index, false, open), open)
+            }
         } else {
             break
         }
@@ -543,21 +557,14 @@ fn unary(c: *Compiler) -> *Value {
 
 fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
     let from = v.ty
-    if ty.kind == TY_STORAGE && from == c.int_ty {
-        let mask = (1 << (8 * ty.size)) - 1
-        return value(c, ty, binary(c, OP_AND, v.pos, immediate(c, mask)))
-    }
-    if ty == c.int_ty && from.kind == TY_STORAGE { return value(c, ty, v.pos) }
     if from == ty { return v }
+    if numeric(ty) && (numeric(from) || from == c.bool_ty) {
+        return value(c, ty, narrow_word(c, ty, v.pos))
+    }
     if ty.kind == TY_PTR && (from == c.int_ty || from.kind == TY_PTR || from.kind == TY_NULL) {
         return value(c, ty, pointer_slot(c, v.pos))
     }
-    if ty == c.int_ty && (from.kind == TY_PTR || from.kind == TY_BYTE || from.kind == TY_BOOL) {
-        return value(c, ty, v.pos)
-    }
-    if ty == c.byte_ty && (from == c.int_ty || from == c.bool_ty) {
-        return value(c, ty, binary(c, OP_AND, v.pos, immediate(c, 255)))
-    }
+    if ty == c.int_ty && from.kind == TY_PTR { return value(c, ty, v.pos) }
     error(t, "invalid scalar cast")
     return null
 }

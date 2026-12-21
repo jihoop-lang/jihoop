@@ -1,0 +1,107 @@
+// Intern fixed arrays on their element type, like pointers. Defer layout
+// until all record signatures are known, including forward references.
+fn array_type(c: *Compiler, base: *Ty, count: i64, site: *Token) -> *Ty {
+    if count <= 0 || count > 0x100000 { error(site, "array length must be between 1 and 1048576") }
+    var it = base.arrays
+    while it != null {
+        if it.count == count { return it }
+        it = it.sibling
+    }
+    let name = buffer(c.mem)
+    push(name, '[')
+    append_int(name, count)
+    push(name, ']')
+    append_string(name, base.name)
+    let ty = new_ty(c, as_c_string(name), TY_ARRAY, 0)
+    ty.base = base
+    ty.count = count
+    ty.sibling = base.arrays
+    base.arrays = ty
+    return ty
+}
+
+fn array_length(c: *Compiler) -> i64 {
+    if c.tok.kind == TK_NUM { return take(c).number }
+    let site = c.tok
+    if site.kind == TK_NAME {
+        let g = lookup(c, reference(c, identifier(c)))
+        if g != null && g.definition != null && spelled(g.definition.keyword, "const") {
+            // A literal length is available even in a forward reference.
+            var t = g.definition.signature
+            if spelled(t, ":") && spelled(t.next, "i64") { t = t.next.next }
+            if spelled(t, "=") && t.next.kind == TK_NUM && t.next.next == g.definition.end { return t.next.number }
+            if c.body != null && g.init != null {
+                if g.value == null { resolve(c, null, g) }
+                if g.ty == c.int_ty { return g.value[0] }
+            }
+        }
+    }
+    error(site, "expected a fixed array length")
+    return 0
+}
+
+fn element_place(c: *Compiler, obj: *Value, index: i64) -> *Value {
+    // All elements have a layout known to the compiler. Using the same
+    // place as a record field preserves nested writability and comptime.
+    var field = zeroed(Field)
+    field.ty = obj.ty.base
+    field.offset = index * field.ty.size
+    return field_place(c, obj, &field)
+}
+
+fn index_array(c: *Compiler, obj: *Value, site: *Token) -> *Value {
+    let index = freeze(c, expr(c, 1))
+    require_type(site, c.int_ty, index)
+    expect(c, "]")
+    let ty = obj.ty
+    var result: *Value = null
+    if index.is_literal {
+        if index.number < 0 || index.number >= ty.count { error(site, "array index out of bounds") }
+        result = element_place(c, obj, index.number)
+    } else {
+        emit(c, OP_BOUNDS, 0, index.pos, ty.count).token = site
+        var ptr = 0
+        if obj.mode == VAL {
+            ptr = slots(c, 1)
+            emit(c, OP_ADDR, ptr, obj.pos, words(ty));
+        } else { ptr = address(c, obj, site) }
+        let start = value(c, pointer(c, ty.base), ptr)
+        result = deref(c, offset_ptr(c, start, index, false, site), site)
+    }
+    if obj.mode == VAL { return freeze(c, result) }
+    return result
+}
+
+fn array_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
+    var base: *Ty = null
+    var first: *Arg = null
+    var link = &first
+    var n = 0
+    if expected != null && expected.kind == TY_ARRAY { base = expected.base }
+    while !eat(c, "]") {
+        let t = c.tok
+        let a = argument(c, t, typed_expr(c, base))
+        if base == null {
+            base = a.v.ty
+            if base.kind == TY_NULL || base.kind == TY_UNIT || base.kind == TY_NEVER {
+                error(t, "array needs a concrete element type")
+            }
+        }
+        require_value(t, base, a.v)
+        *link = a
+        link = &a.next
+        n += 1
+        separator(c, "]")
+    }
+    if first == null { error(site, "empty array literal") }
+    let ty = array_type(c, base, n, site)
+    layout(c, ty, site, 0)
+    let result = zero_value(c, ty)
+    n = 0
+    while first != null {
+        store_value(c, first.t, element_place(c, result, n), first.v)
+        n += 1
+        first = first.next
+    }
+    return result
+}
