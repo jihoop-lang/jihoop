@@ -54,3 +54,35 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 공부할 때는 [중첩 재귀](nested.md)와 [귀납적 귀납 타입](inductive.md)으로
 이어가세요. [libmath](https://jihoop-lang.github.io/libmath/docs/ko/)는
 이 문법으로 작성한 수학 라이브러리입니다.
+
+## 유한한 정의와 구현 비교하기
+
+`verified fn`으로 실행 함수가 투명한 `def` 명세와 일치하는지 확인합니다.
+매개변수의 타입과 순서, 반환 타입이 일치해야 합니다. 불리언은 함수에서
+`bool`, 명세에서 `Bool`로 씁니다.
+
+```jihoop check
+def invert(x: Bool) -> Bool { !x }
+
+verified fn flip(x: bool) -> bool implements invert {
+    if x { false } else { true }
+}
+```
+
+첫 번째 분기의 값을 `true`로 바꾸면
+`counterexample: flip(true) expected false, got true`라는 반례가 나옵니다.
+`jihoop check --cubical-stats examples/verified.jhp`로
+[신호등과 불리언 예제](../../examples/verified.jhp)의 두 검증 결과를 확인하세요.
+빌드할 때도 최적화 전에 호출되지 않는 함수까지 검사합니다.
+
+- 제네릭이 아닌 함수에서 불리언과 각 생성자에 데이터가 없는 합 타입을
+  지원합니다. 합 타입의 생성자는 최대 128개이며 전체 입력 조합은 1개부터
+  65,536개까지 허용합니다. 인자가 없는 함수의 입력 조합은 1개입니다.
+- Core 명령 중 상수, 슬롯 복사, 동등·부등 비교, 레이블, 분기, 반환을
+  허용합니다. 실행되지 않는 분기에 있는 호출과 포인터 연산도 거부합니다.
+  함수당 모든 입력을 합쳐 Core 평가 비용의 상한은 100만 단위입니다.
+  커널의 작업 한도도 적용됩니다. 한도를 넘으면 검증 미완료로 컴파일을 멈춥니다.
+- 컴파일러가 모든 입력에서 Core 인터프리터의 결과와 커널이 계산한 생성자를
+  비교합니다. Core 변환과 인터프리터, 비교 코드의 정확성을 전제합니다.
+  재사용 가능한 정리를 생성하지 않으며 최적화와 기계어의 정확성은 검증
+  범위에서 제외됩니다. 외부 솔버가 필요 없고 실행 시 검사를 추가하지 않습니다.

@@ -54,3 +54,37 @@ and gluing. For induction, continue with [nested recursion](nested.md)
 and [inductive-inductive types](inductive.md). The separate
 [libmath library](https://jihoop-lang.github.io/libmath/docs/) uses these
 forms to construct mathematical proofs.
+
+## Check an implementation against a finite definition
+
+Use `verified fn` to compare a runtime function with a transparent `def`.
+The parameter types in order and the result type must agree. Write
+`bool` in the function and `Bool` in the specification.
+
+```jihoop check
+def invert(x: Bool) -> Bool { !x }
+
+verified fn flip(x: bool) -> bool implements invert {
+    if x { false } else { true }
+}
+```
+
+Change the first branch to `true` to get
+`counterexample: flip(true) expected false, got true`.
+Run `jihoop check --cubical-stats examples/verified.jhp` to see both
+checks in the [traffic light and Boolean example](../examples/verified.jhp).
+Builds also check unused implementations before optimization.
+
+- Use concrete functions over booleans and payload-free sums with up to
+  128 constructors. The input product must contain 1 to 65,536 tuples.
+  A function with no parameters has one tuple.
+- Core may use constants, slot copies, equality, inequality, labels,
+  branches and returns. Calls and pointer operations fail even in dead
+  branches. All inputs share a budget of one million Core evaluation
+  units per function. Kernel work limits also apply. Exhaustion stops
+  compilation with an incomplete check.
+- For every tuple the compiler compares the Core interpreter's result
+  with the constructor computed by the kernel. This trusts lowering,
+  the interpreter and the comparison. It produces no reusable theorem
+  and makes no claim about optimization or machine code. Verification
+  needs no external solver and adds no runtime checks.
