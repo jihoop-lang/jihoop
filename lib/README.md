@@ -13,7 +13,7 @@ its own dependencies.
 
 | Root | Contents |
 | --- | --- |
-| [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
+| [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [heap objects](std/heap.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
 | [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
 Use `import "@std/prelude.jhp" *` for the common I/O, numeric, arena,

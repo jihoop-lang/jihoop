@@ -257,6 +257,9 @@ to inspect the arithmetic certificates.
 and disjoint pointer permissions. Try the [sorting network](examples/verified_sort.jhp),
 [binary search](examples/verified_search.jhp) and [framed swap](examples/verified_cells.jhp).
 
+[Inductive memory proofs](docs/heap.md) cover [runtime-sized buffers](examples/verified_buffer.jhp),
+[dynamic cells](examples/verified_heap.jhp) and [recursive lists and trees](examples/verified_shapes.jhp).
+
 ## Related projects
 
 [Jihoop Script](https://github.com/jihoop-lang/jihoop-script) has its

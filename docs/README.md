@@ -25,6 +25,7 @@ with `jbuild build` or `out/jihoop` assume a source checkout.
 - [jihoop kernel syntax](kernel.md) introduces declarations, dependent pairs, paths and proofs inside programs.
 - [Symbolic integer verification](symbolic.md) covers signed arithmetic, contracts, loop invariants and termination.
 - [Array and cell verification](memory.md) covers sorting, binary search, ownership and separation logic.
+- [Inductive memory proofs](heap.md) covers runtime-sized buffers, allocation, release and recursive heap predicates.
 - [Cubical programs and proofs](cubical.md) covers dependent types,
   [universe parameters](cubical.md#universe-parameters), paths,
   equivalences, computational univalence and the boundary with native code.
