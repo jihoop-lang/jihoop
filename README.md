@@ -271,7 +271,9 @@ standalone `jproof` checker and use [verified collections](examples/verified_lib
 Use [proof-carrying commands](docs/pcc.md) to check ownership in straight-line
 code or replay [scalar branches, loops and recursion](examples/pcc_flow.jhp)
 before and after optimization. Validate the resulting ELF or WASI file
-offline. The kernel also checks [balanced insertion](proof/theorems/balance.jhp)
+offline. Use [full-word induction](examples/pcc_induction.jhp) to compare
+unary source functions with checked Core and executable code.
+The kernel also checks [balanced insertion](proof/theorems/balance.jhp)
 and a [dispatch compiler model](proof/theorems/dispatch.jhp) by induction.
 
 ```sh
