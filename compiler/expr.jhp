@@ -257,6 +257,41 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
     return value(c, ty, dst)
 }
 
+fn zero_value(c: *Compiler, ty: *Ty) -> *Value {
+    let dst = slots(c, words(ty))
+    var n = 0
+    while n < words(ty) {
+        emit(c, OP_IMM, dst + n, 0, 0)
+        n += 1
+    }
+    return value(c, ty, dst)
+}
+
+// Evaluate in source order. Write each value into a fresh unnameable
+// record before a later initializer can mutate its source. Zero padding
+// exactly as for zeroed(T), including the unused bytes in a partial word.
+fn record_literal(c: *Compiler, ty: *Ty, site: *Token) -> *Value {
+    expect(c, "{")
+    let result = zero_value(c, ty)
+    let seen = alloc(c.mem, ty.count)
+    while !eat(c, "}") {
+        let name = identifier(c)
+        let f = record_field(ty, name)
+        if seen[f.index] != 0 { report(name, "duplicate initializer for field ", name.text) }
+        seen[f.index] = 1
+        expect(c, ":")
+        let dst = field_place(c, result, f)
+        store_value(c, name, dst, typed_expr(c, f.ty))
+        separator(c, "}")
+    }
+    var f = ty.fields
+    while f != null {
+        if seen[f.index] == 0 { report(site, "missing initializer for field ", f.name.text) }
+        f = f.next
+    }
+    return result
+}
+
 fn primitive(c: *Compiler, t: *Token) -> *Value {
     if c.target == WASM32 && host_builtin(t.text) != 0 { return call(c, t, null, null, null) }
     if spelled(t, "syscall") { return call(c, t, null, null, null) }
@@ -266,13 +301,7 @@ fn primitive(c: *Compiler, t: *Token) -> *Value {
         expect(c, ")")
         if spelled(t, "size_of") { return literal(c, ty.size) }
         if spelled(t, "align_of") { return literal(c, ty.align) }
-        let dst = slots(c, words(ty))
-        var n = 0
-        while n < words(ty) {
-            emit(c, OP_IMM, dst + n, 0, 0)
-            n = n + 1
-        }
-        return value(c, ty, dst)
+        return zero_value(c, ty)
     }
     return null
 }
@@ -314,12 +343,13 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
         }
         return value(c, g.ty, dst)
     }
-    if g.ty.kind == TY_SUM {
+    if g.ty.kind == TY_SUM || g.ty.kind == TY_RECORD {
         var ty = g.ty
         if ty.params != null {
             ty = type_application(c, t, ty)
-            layout(c, ty, t, 0)
         }
+        layout(c, ty, t, 0)
+        if ty.kind == TY_RECORD { return record_literal(c, ty, t) }
         expect(c, ".")
         let name = identifier(c)
         let variant = find_field(ty.fields, name.text)
@@ -433,12 +463,13 @@ fn atom(c: *Compiler) -> *Value {
     return null
 }
 
-fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
-    var obj = input_value
-    if obj.ty.kind == TY_PTR { obj = deref(c, obj, t) }
-    if obj.ty.kind != TY_RECORD { error(t, "expected a record before the field name") }
-    let f = find_field(obj.ty.fields, t.text)
+fn record_field(ty: *Ty, t: *Token) -> *Field {
+    let f = find_field(ty.fields, t.text)
     if f == null { report(t, "unknown field ", t.text) }
+    return f
+}
+
+fn field_place(c: *Compiler, obj: *Value, f: *Field) -> *Value {
     let v = value(c, f.ty, obj.pos)
     if obj.mode == INDIRECT {
         if f.offset != 0 { v.pos = binary(c, OP_ADD, obj.pos, immediate(c, f.offset)) }
@@ -449,6 +480,14 @@ fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
     v.offset = obj.offset + f.offset
     v.span = words(obj.ty)
     if obj.mode == FIELD { v.span = obj.span }
+    return v
+}
+
+fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
+    var obj = input_value
+    if obj.ty.kind == TY_PTR { obj = deref(c, obj, t) }
+    if obj.ty.kind != TY_RECORD { error(t, "expected a record before the field name") }
+    let v = field_place(c, obj, record_field(obj.ty, t))
     if obj.mode == VAL { return freeze(c, v) }
     return v
 }

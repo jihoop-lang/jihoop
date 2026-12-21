@@ -132,14 +132,19 @@ struct Point { x: i64, y: i64 }
 fn move_right(p: *Point) { p.x += 1 }
 
 fn main() {
-    var p = zeroed(Point)
-    p.x = 20
+    var p = Point { x: 20, y: 0 }
     let old = p
     move_right(&p)
     print_int(old.x + p.x + 1)
     println("")
 }
 ```
+
+레코드 리터럴에는 각 필드의 이름과 값을 한 번씩 씁니다. 필드 순서는
+자유롭습니다. 각 식은 작성한 순서대로 한 번씩 평가하며, 다음 식을 평가하기
+전에 앞선 값을 복사합니다. 필드 사이는 쉼표나 줄바꿈으로 구분합니다.
+타입 인자가 있으면 `Pair(i64, u8) { first: 40, second: 2 }`처럼 명시합니다.
+필드를 바꾸거나 주소를 얻으려면 리터럴을 `var`에 담으세요.
 
 `zeroed(T)`는 모든 바이트가 0인 값을 만듭니다. 레코드 필드는 자연 정렬을
 지키며 선언 순서로 배치됩니다. `size_of(T)`와 `align_of(T)`의 단위는
@@ -319,9 +324,8 @@ import "@std/io.jhp" { print_int, println }
 struct Pair(A, B) { first: A, second: B }
 
 const DATA = comptime {
-    var p = zeroed(Pair(i64, u8))
-    p.first = 40
-    p.second = 2
+    var p = Pair(i64, u8) { first: 39, second: 2 }
+    p.first += 1
     p
 }
 

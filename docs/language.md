@@ -136,14 +136,20 @@ struct Point { x: i64, y: i64 }
 fn move_right(p: *Point) { p.x += 1 }
 
 fn main() {
-    var p = zeroed(Point)
-    p.x = 20
+    var p = Point { x: 20, y: 0 }
     let old = p
     move_right(&p)
     print_int(old.x + p.x + 1)
     println("")
 }
 ```
+
+A record literal names each field exactly once. You can write the fields in
+any order. Each expression runs once, from left to right, and its value is
+copied before the next expression runs. Separate fields with commas or
+newlines. Give type arguments explicitly, as in
+`Pair(i64, u8) { first: 40, second: 2 }`. A literal is a value. Bind it with
+`var` to update a field or take its address.
 
 `zeroed(T)` returns a value whose bytes are zero. A record lays its fields
 out in declaration order with natural alignment. `size_of(T)` and
@@ -325,9 +331,8 @@ import "@std/io.jhp" { print_int, println }
 struct Pair(A, B) { first: A, second: B }
 
 const DATA = comptime {
-    var p = zeroed(Pair(i64, u8))
-    p.first = 40
-    p.second = 2
+    var p = Pair(i64, u8) { first: 39, second: 2 }
+    p.first += 1
     p
 }
 
