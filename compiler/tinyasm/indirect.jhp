@@ -1,0 +1,140 @@
+// Address-taken functions still use the private word ABI. A c_callback
+// has a separate entry label and converts both directions at the boundary.
+fn target_label(i: *Ins) -> *Label {
+    if i.signature.kind == TY_CFN { return i.func.callback_label }
+    return i.func.label
+}
+
+fn x_function_address(b: *Buffer, i: *Ins) {
+    le(b, 0x8d48, 2)
+    rel32(b, 0x05, target_label(i)) // lea rax, [rip + rel32]
+}
+
+fn x_invoke(b: *Buffer, base: i64, i: *Ins, src: i64, dst: i64) {
+    let abi = i.abi
+    let result = i.signature.base
+    let count = words(result)
+    let extra = align_up(abi.stack * 8, 16)
+    change_stack(b, -extra)
+    var n = 0
+    while n < abi.count {
+        let part = abi.parts + n
+        let pos = src + 1 + n
+        if part.bank == ARG_GPR {
+            slot_load(b, base, argument_register(part.index), pos)
+        } else {
+            slot_load(b, base, RAX, pos)
+            if part.bank == ARG_FP { x_float_move(b, true, part.ty.size, part.index, RAX) }
+            else { mem_op(b, 0x89, RAX, RSP, part.index * 8) }
+        }
+        n += 1
+    }
+    if count > 2 { slot_address(b, base, R10, dst) }
+    slot_load(b, base, R11, src)
+    if i.signature.kind == TY_CFN { mov_imm(b, RAX, abi.floats) }
+    le(b, 0xd3ff41, 3) // call r11
+    change_stack(b, extra)
+    if i.signature.kind == TY_CFN && result.kind == TY_FLOAT { x_float_move(b, false, result.size, 0, RAX) }
+    if count == 1 || count == 2 { slot_store(b, base, dst, RAX) }
+    if count == 2 { slot_store(b, base, dst + 1, RDX) }
+}
+
+fn x_callback(b: *Buffer, f: *Function) {
+    let abi = f.callback_abi
+    bind(b, f.callback_label)
+    push(b, 0x55)
+    reg_op(b, 0x89, RSP, RBP)
+    let space = align_up(abi.count * 8, 16)
+    change_stack(b, -space)
+    var n = 0
+    while n < abi.count {
+        let p = abi.parts + n
+        if p.bank == ARG_GPR { reg_op(b, 0x89, argument_register(p.index), RAX) }
+        else if p.bank == ARG_FP { x_float_move(b, false, p.ty.size, p.index, RAX) }
+        else { mem_op(b, 0x8b, RAX, RBP, 16 + 8 * p.index) }
+        if p.ty.size < 8 {
+            let shift = 64 - p.ty.size * 8
+            reg_op(b, 0xc1, 4, RAX)
+            push(b, shift)
+            reg_op(b, 0xc1, if p.ty.kind == TY_SIGNED { 7 } else { 5 }, RAX)
+            push(b, shift)
+        }
+        mem_op(b, 0x89, RAX, RSP, n * 8)
+        n += 1
+    }
+    // Read register arguments before moving the remaining words down.
+    n = 0
+    while n < abi.count {
+        if n < 6 { mem_op(b, 0x8b, argument_register(n), RSP, n * 8) }
+        else {
+            mem_op(b, 0x8b, RAX, RSP, n * 8)
+            mem_op(b, 0x89, RAX, RSP, (n - 6) * 8)
+        }
+        n += 1
+    }
+    rel32(b, 0xe8, f.label)
+    if f.result.kind == TY_FLOAT { x_float_move(b, true, f.result.size, 0, RAX) }
+    push(b, 0xc9)
+    push(b, 0xc3)
+}
+
+fn arm_invoke(a: *ArmCode, i: *Ins) {
+    let b = a.b
+    let abi = i.abi
+    let result = i.signature.base
+    let count = words(result)
+    if count > 2 { arm_slot_addr(a, 8, i.dst) }
+    let extra = align_up(abi.stack * 8, 16)
+    arm_addr(b, SP, SP, -extra)
+    var n = 0
+    while n < abi.count {
+        let p = abi.parts + n
+        let pos = i.x + 1 + n
+        if p.bank == ARG_GPR { arm_read(a, p.index, pos, extra) }
+        else {
+            arm_read(a, 9, pos, extra)
+            if p.bank == ARG_FP { arm_float_move(b, true, p.ty.size, p.index, 9) }
+            else { arm_store(b, p.index, 9) }
+        }
+        n += 1
+    }
+    arm_read(a, 9, i.x, extra)
+    arm_word(b, 0xd63f0120) // blr x9
+    arm_addr(b, SP, SP, extra)
+    if i.signature.kind == TY_CFN && result.kind == TY_FLOAT { arm_float_move(b, false, result.size, 0, 0) }
+    if count == 1 || count == 2 { arm_write(a, i.dst, 0) }
+    if count == 2 { arm_write(a, i.dst + 1, 1) }
+}
+
+fn arm_callback(b: *Buffer, f: *Function) {
+    let abi = f.callback_abi
+    arm_bind(b, f.callback_label)
+    arm_word(b, 0xa9bf7bfd)
+    arm_addr(b, FP, SP, 0)
+    let space = align_up(abi.count * 8, 16)
+    arm_addr(b, SP, SP, -space)
+    var n = 0
+    while n < abi.count {
+        let p = abi.parts + n
+        if p.bank == ARG_GPR { arm_move(b, 9, p.index) }
+        else if p.bank == ARG_FP { arm_float_move(b, false, p.ty.size, p.index, 9) }
+        else { arm_mem(b, true, 8, 9, FP, 16 + 8 * p.index) }
+        if p.ty.size < 8 {
+            let op = if p.ty.kind == TY_SIGNED { 0x93400129 } else { 0xd3400129 }
+            arm_word(b, op | ((p.ty.size * 8 - 1) << 10)) // sbfx or ubfx
+        }
+        arm_store(b, n, 9)
+        n += 1
+    }
+    n = 0
+    while n < abi.count {
+        if n < 8 { arm_load(b, n, n) }
+        else { arm_load(b, 9, n); arm_store(b, n - 8, 9) }
+        n += 1
+    }
+    arm_branch(b, 0x94000000, f.label)
+    if f.result.kind == TY_FLOAT { arm_float_move(b, true, f.result.size, 0, 0) }
+    arm_addr(b, SP, SP, space)
+    arm_word(b, 0xa8c17bfd)
+    arm_word(b, 0xd65f03c0)
+}

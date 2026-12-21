@@ -1,75 +1,224 @@
-// Lower to an effectful register block so argument snapshots, parallel
-// moves and clobbers share the inline assembly machinery.
+// Function addresses are structurally typed. A Jihoop function passes
+// whole words. A C function uses independent integer and FP registers.
+fn callable_type(ty: *Ty) -> bool { return ty.kind == TY_FN || ty.kind == TY_CFN }
+
+fn c_argument(ty: *Ty) -> bool {
+    return numeric(ty) || ty.kind == TY_FLOAT || ty.kind == TY_BOOL ||
+           ty.kind == TY_PTR || ty.kind == TY_CFN || ty.kind == TY_PARAM
+}
+
+fn same_parameters(first: *Field, second: *Field) -> bool {
+    var p = first
+    var q = second
+    while p != null && q != null {
+        if p.ty != q.ty { return false }
+        p = p.next
+        q = q.next
+    }
+    return p == null && q == null
+}
+
+fn callable(c: *Compiler, params: *Field, result: *Ty, external: bool, site: *Token) -> *Ty {
+    let kind = if external { TY_CFN } else { TY_FN }
+    if external && c.target == WASM32 { error(site, "C calls require native Linux") }
+    if external && result != c.unit && !c_argument(result) {
+        error(site, "C result must be a scalar or pointer")
+    }
+    var it = result.callables
+    while it != null {
+        if it.kind == kind && same_parameters(it.fields, params) { return it }
+        it = it.sibling
+    }
+    let name = buffer(c.mem)
+    if external { push(name, 'c') }
+    append_string(name, "fn(")
+    var p = params
+    var arity = 0
+    while p != null {
+        if external && !c_argument(p.ty) { error(p.name, "pass C records by pointer") }
+        if p != params { append_string(name, ", ") }
+        append_string(name, p.ty.name)
+        if name.len > 0x100000 { error(site, "function type exceeds 1 MiB") }
+        p = p.next
+        arity += 1
+    }
+    push(name, ')')
+    if result != c.unit {
+        append_string(name, " -> ")
+        append_string(name, result.name)
+    }
+    let ty = new_ty(c, as_c_string(name), kind, c.pointer_bytes)
+    ty.fields = params
+    ty.base = result
+    ty.count = arity
+    ty.has_address = true
+    ty.sibling = result.callables
+    result.callables = ty
+    return ty
+}
+
+// Both the caller and a C callback adapter consume this layout. One entry
+// per Jihoop word also covers aggregates in the private calling convention.
+const ARG_GPR = 1
+const ARG_FP = 2
+const ARG_STACK = 3
+struct Placement { bank: i64, index: i64, ty: *Ty }
+struct CallABI { parts: *Placement, count: i64, floats: i64, stack: i64 }
+
+fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
+    let abi = alloc_one(CallABI, c.mem)
+    var p = ty.fields
+    while p != null {
+        layout(c, p.ty, site, 0)
+        abi.count += words(p.ty)
+        if abi.count >= MAX_SLOTS { error(site, "too many argument words") }
+        p = p.next
+    }
+    layout(c, ty.base, site, 0)
+    abi.parts = alloc_array(Placement, c.mem, abi.count)
+    let limit = if c.target == X86_64 { 6 } else { 8 }
+    var gp = 0
+    var n = 0
+    p = ty.fields
+    while p != null {
+        let fp = ty.kind == TY_CFN && p.ty.kind == TY_FLOAT
+        let end = n + words(p.ty)
+        while n < end {
+            let part = abi.parts + n
+            part.ty = p.ty
+            if fp && abi.floats < 8 {
+                part.bank = ARG_FP
+                part.index = abi.floats
+                abi.floats += 1
+            } else if !fp && gp < limit {
+                part.bank = ARG_GPR
+                part.index = gp
+                gp += 1
+            } else {
+                part.bank = ARG_STACK
+                part.index = abi.stack
+                abi.stack += 1
+            }
+            n += 1
+        }
+        p = p.next
+    }
+    return abi
+}
+
+fn function_address(c: *Compiler, f: *Function, external: bool, site: *Token) -> *Value {
+    if f == null || is_template(f) || f.startup { error(site, "expected a concrete non-entry function") }
+    let ty = callable(c, f.args, f.result, external, site)
+    if external && f.callback_label == null {
+        f.callback_label = alloc_one(Label, c.mem)
+        f.callback_abi = call_abi(c, ty, site)
+    }
+    let dst = slots(c, 1)
+    let i = emit(c, OP_FUNCTION, dst, 0, 0)
+    i.func = f
+    i.token = site
+    i.signature = ty
+    return value(c, ty, dst)
+}
+
+// The address and every argument are snapshotted before the next expression
+// can mutate them. Keep the word range contiguous for register shuffling.
+fn indirect_call(c: *Compiler, site: *Token, target: *Value, raw: bool) -> *Value {
+    var ty = target.ty
+    var formal = ty.fields
+    var first: *Arg = null
+    var link = &first
+    var prototype: *Field = null
+    var tail = &prototype
+    var count = 0
+    while !eat(c, ")") {
+        var hint: *Ty = null
+        if !raw {
+            if formal == null { error(c.tok, "too many arguments to function pointer") }
+            hint = formal.ty
+        }
+        let t = c.tok
+        let arg = argument(c, t, typed_expr(c, hint))
+        if raw {
+            if count == 8 { error(t, "c_call accepts at most eight C arguments") }
+            let part = alloc_one(Field, c.mem)
+            part.name = t
+            part.ty = arg.v.ty
+            if part.ty == c.null_ty { part.ty = pointer(c, c.byte_ty) }
+            *tail = part
+            tail = &part.next
+        } else {
+            require_value(t, formal.ty, arg.v)
+            formal = formal.next
+        }
+        *link = arg
+        link = &arg.next
+        count += 1
+        separator(c, ")")
+    }
+    if raw { ty = callable(c, prototype, c.int_ty, true, site) }
+    else if formal != null { error(site, "too few arguments to function pointer") }
+    let abi = call_abi(c, ty, site)
+    let base = slots(c, 1 + abi.count)
+    copy_slots(c, base, target.pos, 1)
+    var pos = base + 1
+    var arg = first
+    var p = ty.fields
+    while arg != null {
+        let width = words(p.ty)
+        if arg.v.ty != c.never { copy_slots(c, pos, arg.v.pos, width) }
+        pos += width
+        arg = arg.next
+        p = p.next
+    }
+    let result = ty.base
+    let dst = slots(c, words(result))
+    let i = emit(c, OP_INVOKE, dst, base, 1 + abi.count)
+    i.abi = abi
+    i.signature = ty
+    i.token = site
+    if ty.kind == TY_CFN && (numeric(result) || result == c.bool_ty) {
+        return value(c, result, narrow_word(c, result, dst))
+    }
+    return value(c, result, dst)
+}
+
 fn foreign(c: *Compiler, site: *Token) -> *Value {
     if c.target == WASM32 { error(site, "C calls require native Linux") }
     expect(c, "(")
+    if spelled(site, "c_callback") {
+        let name = function_token(c, identifier(c), true)
+        expect(c, ")")
+        return function_address(c, function_named(c, name), true, name)
+    }
+    if spelled(site, "c_call") {
+        if spelled(c.tok, ")") { error(site, "missing C function address") }
+        let t = c.tok
+        let target = freeze(c, typed_expr(c, null))
+        let raw = target.ty == pointer(c, c.byte_ty)
+        if !raw && target.ty.kind != TY_CFN { error(t, "expected a C function address (*u8 or cfn)") }
+        separator(c, ")")
+        return indirect_call(c, site, target, raw)
+    }
+    let name = identifier(c)
+    var n = 0
+    while n < 4 && !spelled(name, loader_name(n)) { n += 1 }
+    if n == 4 { error(name, "expected dlopen, dlsym, dlclose or dlerror") }
+    expect(c, ")")
     let a = alloc_one(Assembly, c.mem)
     a.code = buffer(c.mem)
-    var count = 0
-    var base = 0
-    var result = c.int_ty
-    if spelled(site, "c_loader") {
-        a.loader = true
-        let name = identifier(c)
-        var n = 0
-        while n < 4 && !spelled(name, loader_name(n)) { n += 1 }
-        if n == 4 { error(name, "expected dlopen, dlsym, dlclose or dlerror") }
-        let address = ELF_BASE + GOT_OFFSET + 8 * n
-        if c.target == X86_64 {
-            mov_imm(a.code, RAX, address)
-            mem_op(a.code, 0x8b, RAX, RAX, 0)
-        } else {
-            arm_imm(a.code, 0, address)
-            arm_mem(a.code, true, 8, 0, 0, 0)
-        }
-        result = pointer(c, c.byte_ty)
+    a.loader = true
+    let address = ELF_BASE + GOT_OFFSET + 8 * n
+    if c.target == X86_64 {
+        mov_imm(a.code, RAX, address)
+        mem_op(a.code, 0x8b, RAX, RAX, 0)
     } else {
-        a.foreign_call = true
-        let args = alloc_array(*Arg, c.mem, 9)
-        a.inputs = alloc_array(i64, c.mem, 9)
-        while !spelled(c.tok, ")") {
-            if count == 9 { error(c.tok, "c_call accepts at most eight C arguments") }
-            let t = c.tok
-            let arg = argument(c, t, typed_expr(c, null))
-            let ty = arg.v.ty
-            if count == 0 {
-                if ty != pointer(c, c.byte_ty) { error(t, "expected a C function address (*u8)") }
-            } else if !numeric(ty) && ty.kind != TY_PTR &&
-                      ty != c.bool_ty && ty != c.null_ty {
-                error(t, "pass C records by pointer")
-            }
-            args[count] = arg
-            count += 1
-            separator(c, ")")
-        }
-        if count == 0 { error(site, "missing C function address") }
-        base = slots(c, count)
-        var n = 0
-        while n < count {
-            copy_slots(c, base + n, args[n].v.pos, 1)
-            if c.target == X86_64 {
-                if n == 0 { a.inputs[n] = R11 }
-                else if n == 7 { a.inputs[n] = R10 }
-                else if n == 8 { a.inputs[n] = RAX }
-                else { a.inputs[n] = argument_register(n - 1) }
-            } else if n == 0 { a.inputs[n] = 9 }
-            else { a.inputs[n] = n - 1 }
-            n += 1
-        }
-        if c.target == X86_64 {
-            if count >= 8 {
-                push(a.code, 0x50) // arg 8 or padding
-                le(a.code, 0x5241, 2) // push r10
-            }
-            le(a.code, 0xc031, 2) // no vector arguments
-            le(a.code, 0xd3ff41, 3) // call r11
-            if count >= 8 { change_stack(a.code, 16) }
-        } else { arm_word(a.code, 0xd63f0120) } // blr x9
+        arm_imm(a.code, 0, address)
+        arm_mem(a.code, true, 8, 0, 0, 0)
     }
-    expect(c, ")")
     let dst = slots(c, 1)
-    let i = emit(c, OP_ASM, dst, base, count)
+    let i = emit(c, OP_ASM, dst, 0, 0)
     i.assembly = a
     i.token = site
-    return value(c, result, dst)
+    return value(c, pointer(c, c.byte_ty), dst)
 }
