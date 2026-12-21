@@ -7,7 +7,7 @@ changing typing or inference.
 
 Keep the native compiler buildable from the bundled seed without Script. Run
 `./dev bootstrap` and `./dev test`. For target changes also run `./dev test
---cross`. Check `./dev bootstrap --from-jihoo` when the historical toolchain is
-available.
+--cross`. Use the bundled Jihoop seeds for development and release checks.
+Run the historical Jihoo bootstrap only if the user explicitly requests it.
 
 In a sibling checkout, see `../.github/AGENTS.md` for cross-project guidance.
