@@ -38,7 +38,7 @@ Linux programs can also [define their own `_start`](targets.md#linux-process-ent
 
 ## Names, values and expressions
 
-The rules below apply to ordinary `fn`, `const`, `type` and `struct`
+The rules below apply to ordinary `fn`, `const`, `type`, `struct` and `union`
 declarations. [Cubical declarations](cubical.md)
 use `def`, `theorem`, `opaque`, [`hit`](hit.md) and [`mutual` blocks](families.md)
 in the same files, with a separate type checker.
@@ -80,11 +80,21 @@ fn main() {
 
 ### Scalars and operators
 
-`i64` is a signed 64-bit integer. `u8` is an unsigned byte. `bool` is
-`true` or `false`. Decimal, hexadecimal (`0x`), octal (`0o`) and binary
-(`0b`) literals accept underscores between digits. Integers default to
-`i64`. An integer literal in range can initialize a `u8`. A single-quoted
-literal such as `'a'` represents one byte.
+Use the width in the name to choose how much space a number occupies.
+
+| Bytes | Signed | Unsigned | Floating point |
+| --- | --- | --- | --- |
+| 1 | `i8` | `u8` | |
+| 2 | `i16` | `u16` | |
+| 4 | `i32` | `u32` | `f32` |
+| 8 | `i64` | `u64` | `f64` |
+
+`bool` holds `true` or `false`. A single-quoted literal like `'a'`
+represents one byte. Decimal, hexadecimal (`0x`), octal (`0o`) and binary
+(`0b`) integers accept underscores between digits. An integer defaults
+to `i64`. A literal that fits can initialize a narrower type or `u64`.
+Use a suffix to fix its type anywhere, as in `-128i8`, `32u16` or
+`0xffff_ffff_ffff_ffffu64`.
 
 An `i64` destination accepts a `u8` value directly, including arguments,
 constructor payloads, returns and assignments. For example, `push(b, ' ')`
@@ -94,12 +104,37 @@ stores 0, while `let n: i64 = (x as i64) + 1` stores 256. Mixing variables of
 different integer types in arithmetic still requires a cast. Pointers and
 generic containers keep their exact types.
 
-Addition, subtraction and multiplication wrap. Division truncates toward
-zero. The remainder has the dividend's sign. A zero divisor and the
-division of the smallest `i64` by `-1` trap at runtime and fail during
-compile-time evaluation. Shifts use the low six bits of the count.
-Right shift sign-extends `i64`. Use `as` for an explicit scalar conversion,
-such as `300 as u8`, which keeps the low byte.
+Integer addition, subtraction and multiplication wrap at the operand width.
+Division truncates toward zero. The remainder has the dividend's sign.
+Integer division or remainder by zero and the smallest `i64` divided by
+`-1` trap at runtime and fail at compile time. Narrow signed division
+runs in a word and wraps back to its width. Shifts use the low six bits
+of the count. Right shift copies the sign bit for signed values and
+shifts zeros into unsigned values. `as` narrows to the low bits or widens
+according to the source's signedness. For example, `300 as u8` is 44.
+
+### Floating point
+
+A decimal point between digits, an exponent or a suffix makes a floating
+literal. `1.25` and `2e-3` default to IEEE binary64. Use `0.1f32`,
+`1f64` or an expected type such as `let gain: f32 = 0.1`. Decimal input
+rounds directly to the chosen precision, with ties going to even.
+Overflowing literals are errors. Tiny values can round to zero.
+
+Use `+`, `-`, `*`, `/`, comparisons and `float_sqrt(x)` on floats.
+Convert between numeric types with `as`. Arithmetic keeps the same
+precision throughout. Division by zero can produce infinity or NaN.
+Only `!=` is true for a comparison involving NaN. Conversion to `i64`
+or `u64` truncates toward zero, clamps to range and maps NaN to zero.
+A smaller integer destination takes the low bits of the `i64` conversion.
+
+`std.number.print_f32`, `print_f64` and `print_u64` write decimal text.
+The corresponding `format_f32`, `format_f64` and `format_u64` take a
+`*NumberBuffer` first and return a borrowed `*u8`. Finite values use
+enough digits to recover the same bits at the original precision.
+The special spellings are `-0.0`, `inf`, `-inf` and `nan`.
+
+### Precedence
 
 From lowest to highest precedence the operators are
 
@@ -185,6 +220,82 @@ of slots required. Growth rounds up to a power of two, copies the first
 capacity in place. Reacquire pointers to elements after growth. Use
 `copy_array(dst, src, n)` to copy `n` elements of the same type in increasing
 index order. Both ranges must have room for all `n` elements.
+
+## Fixed arrays and unions
+
+`[4]f32` stores four consecutive values, aligned like one `f32`. A length
+is a positive integer literal or a named `i64` constant. In type signatures
+use a constant defined directly by a literal, such as `const N = 4`.
+`[2][3]i16` stores two rows of three integers. Use `zeroed([4]f32)`
+or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment
+and calls copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
+
+Indices are zero-based `i64` values. A literal outside the array is
+a compile error. Other indices are checked before access and trap
+when out of range. These checks cover `(*p)[i]` for a pointer to an
+array. `&a[0]` gives a raw element pointer whose indexing is unchecked.
+Types and the entire virtual frame of one function each have a 1 MiB
+limit. Use an arena and a pointer for large collections.
+
+A `union` gives every field offset zero. Its size is the largest member
+size rounded up to the strictest member alignment. Initialize exactly
+one field in a literal. The remaining bytes start at zero. Writing a
+member updates only its bytes. Reading a different member interprets
+the shared bytes as the new type. There is no tag or validity check.
+Use a sum type and `match` if the program must track the active variant.
+
+## Function pointers and SIMD
+
+The [sample processor](../examples/samples.jhp) places the same four
+samples in an array and a vector. It passes a function at runtime and
+prints `21.0 42.0 63.0 84.0`.
+
+```jihoop run
+import std.io
+import std.number
+
+union Samples { values: [4]f32, lanes: f32x4 }
+
+fn amplify(x: f32x4) -> f32x4 { x * f32x4(1.5) }
+
+fn process(samples: [4]f32, filter: fn(f32x4) -> f32x4) -> [4]f32 {
+    let input = Samples { values: samples }
+    let output = Samples { lanes: filter(input.lanes) }
+    output.values
+}
+
+fn main() {
+    let result = process([14.0, 28.0, 42.0, 56.0], amplify)
+    var i = 0
+    while i < 4 {
+        if i != 0 { io.print(" ") }
+        number.print_f32(result[i])
+        i += 1
+    }
+    io.println("")
+}
+```
+
+A concrete function name or `&amplify` produces a typed function pointer.
+`fn(f32x4) -> f32x4` fixes the parameter and result types. Omit the arrow
+for a function returning no value. You can store a pointer in a record,
+put it in an array, return it or call it with ordinary parentheses.
+Check nullable pointers before calling them. A function pointer carries
+no captured variables. Use [`cfn`](targets.md#calling-c-on-linux) for
+a C calling convention on Linux.
+
+| Lanes | Vector types |
+| --- | --- |
+| 16 | `i8x16`, `u8x16` |
+| 8 | `i16x8`, `u16x8` |
+| 4 | `i32x4`, `u32x4`, `f32x4` |
+| 2 | `i64x2`, `u64x2`, `f64x2` |
+
+A vector occupies 16 bytes with alignment 8. Supply one value to evaluate
+it once and repeat it, or one value per lane in memory order. Index lanes
+like array elements. `+`, `-` and `*` work lane by lane on matching vectors.
+Integer lanes also support `&`, `|` and `^`. Float lanes support `/` and
+`float_sqrt`. The [target notes](optimization.md) cover generated instructions.
 
 ## Building strings
 
@@ -321,8 +432,8 @@ The compiler evaluates `const` initializers and explicit `comptime`
 expressions. Use parentheses or a block to include a whole calculation.
 The example computes `base` as 40 and then reads `argc` at runtime.
 
-Local bindings inside the calculation, loops, recursive calls and matches
-are available. You can read and write fields of local records, including
+The calculation supports local bindings, loops, recursive calls, matches,
+fixed arrays, union fields, floating-point arithmetic and explicit vectors. You can read and write fields of local records, including
 nested records. The following calculation returns a record by value.
 
 ```jihoop run
@@ -344,7 +455,8 @@ fn main() {
 
 The expression cannot read its enclosing function's runtime
 locals. System calls, string addresses and memory operations through
-pointers are unavailable. The result must contain no pointer types.
+pointers are unavailable. Runtime function addresses and indirect calls
+are unavailable as well. The result must contain no pointer types.
 Each evaluation has a budget of one million units for instructions,
 frame slots and copied words, plus a call-depth limit of 128. Cyclic
 dependencies between constants or unfinished function bodies are errors.

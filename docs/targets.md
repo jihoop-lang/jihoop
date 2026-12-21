@@ -47,48 +47,95 @@ preserved registers or the frame.
 
 ## Calling C on Linux
 
-On x86-64 and AArch64 with glibc 2.34 or newer, run
-`jihoop run examples/native/ffi.jhp` in the checkout. The example looks up
-`strlen` and prints `6 bytes`.
+Use `std.ffi` on x86-64 or AArch64 with glibc 2.34 or newer.
+The [scale example](../examples/native/scale.jhp) calls C's
+`double ldexp(double, int)`. Run `jihoop run examples/native/scale.jhp`
+to multiply 5.25 by two cubed and print `42.0`.
 
 ```text
 import std.ffi
+import std.io
+import std.number
+
+fn main() -> i64 {
+    let math = ffi.open("libm.so.6")
+    if math == null { return 1 }
+    let scale = ffi.symbol(math, "ldexp") as cfn(f64, i32) -> f64
+    if scale == null { ffi.close(math); return 2 }
+    let result = scale(5.25, 3)
+    if !ffi.close(math) { return 3 }
+    number.print_f64(result)
+    io.println("")
+    0
+}
+```
+
+`ffi.open` resolves the library immediately. `ffi.symbol` returns a raw
+address. You supply the exact C prototype in the cast. The type checker
+then checks each call. A signature mismatch can corrupt data or terminate
+the process. Check for null before use. `ffi.error()` consumes the loader's
+last diagnostic, which can be null. Copy the string before the next loader
+operation. Keep the handle open while any of its code or data is in use.
+
+When you already have a typed slot, `ffi.bind` gets the signature from
+that slot. A lookup failure clears the slot and returns `false`.
+The [length example](../examples/native/ffi.jhp) prints `6 bytes`.
+
+```text
+import std.ffi
+import std.io
+import std.number
 
 fn main() -> i64 {
     let lib = ffi.open("libc.so.6")
     if lib == null { return 1 }
-    let length = ffi.symbol(lib, "strlen")
-    if length == null { ffi.close(lib); return 2 }
-    let n = c_call(length, "Jihoop")
+    var length: cfn(*u8) -> u64 = null
+    if !ffi.bind(lib, "strlen", &length) { ffi.close(lib); return 2 }
+    let n = length("Jihoop")
     if !ffi.close(lib) { return 3 }
-    if n == 6 { return 0 }
-    return 4
+    number.print_u64(n)
+    io.println(" bytes")
+    return 0
 }
 ```
 
-`ffi.open` loads immediately. Check for null before calling through a
-symbol. `ffi.error()` consumes the loader's last diagnostic, which can be
-null. Copy it before another loader operation. Keep the handle open until
-all calls and uses of library data have finished.
+| C prototype component | Jihoop on Linux |
+| --- | --- |
+| `int8_t`, `int16_t`, `int32_t`, `int64_t` | `i8`, `i16`, `i32`, `i64` |
+| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `u8`, `u16`, `u32`, `u64` |
+| `int`, `size_t`, `_Bool` | `i32`, `u64`, `bool` |
+| `float`, `double`, `void *` | `f32`, `f64`, `*u8` |
+| `void (*)(int)` | `cfn(i32)` |
+| `double (*)(float, int)` | `cfn(f32, i32) -> f64` |
 
-`c_call(address, ...)` is unsafe. Supply a valid `*u8` function address and
-match the C prototype yourself. Pass up to eight integer or pointer arguments.
-The result is the raw integer return register as `i64`. Cast pointers,
-use `ffi.signed32` for C int, mask narrower unsigned results and discard
-the result of a void call. Floating-point arguments and results, aggregates
-by value and callbacks into jihoop are unsupported. The loader uses the
-system ELF interpreter. The normal jihoop entry point and raw Linux exit
-remain in use. Flush buffered C streams explicitly and keep calls on the
-main thread because raw jihoop threads lack libc thread initialization.
-WASI and compile-time evaluation reject C calls.
+The native backends use independent integer and floating-point register
+banks, spilling excess arguments to the stack. To pass a concrete Jihoop
+function to C, use `c_callback(compare)`. This generates an adapter for
+the function's exact signature. See [sorting with qsort](../tests/cfn.jhp).
+An ordinary `fn` value uses Jihoop's internal calling convention.
+Use a pointer to pass arrays, structs, unions and SIMD vectors to C.
+By-value aggregates, variadic signatures and automatic C promotions
+are outside the typed interface.
 
-Pass a record by pointer. Fields have natural alignment and the record
-includes trailing padding. Use `u16` and `u32` for two- and four-byte fields.
-Cast from `i64` to retain the low bits and back to zero-extend for arithmetic.
+`c_call(address, ...)` with a raw `*u8` address retains the eight-argument
+limit and reads the integer return register as `i64`. Use `ffi.signed32`
+for a C int returned this way. Use a typed `cfn` for floating-point results.
+The system ELF interpreter loads the library. Jihoop still uses its own
+entry point and raw Linux exit. Flush buffered C streams explicitly.
+Run libc calls and callbacks on the main thread because raw Jihoop threads
+lack libc thread initialization. WASI and compile-time evaluation reject C calls.
+
+### Checking memory layouts
+
+Fields have natural alignment and a record includes trailing padding.
 For `struct Header { tag: u8, count: u32, data: *u8 }` on Linux,
 `offset_of(Header, count)` is 4, `offset_of(Header, data)` is 8,
-`align_of(Header)` is 8 and `size_of(Header)` is 16. Check these against
-the C header. Packed fields and bit fields require manual handling.
+`align_of(Header)` is 8 and `size_of(Header)` is 16. A fixed array is
+stored inline. Each union member has offset zero. Check the matching C
+header, especially before using packed data, bit fields or vector types
+with stronger alignment. In a checkout with a C compiler, run `./tests/abi`
+after `./dev` to check the [C peer](../tests/abi.c) against its
+[Jihoop client](../tests/abi.jhp) in both directions.
 
 ## Linux process entry
 
@@ -166,6 +213,21 @@ signal keys. `wait_input(fd, ms)` returns positive when ready, zero on
 timeout or a negative errno. Use `size(fd, &dimensions)` to fill the
 `rows` and `cols` of a `Size`.
 
+## Unix sockets and shared memory
+
+`import libjihoop.socket` on Linux. `connect_local(name, size)` opens
+a Unix stream connection and `pair(&fds)` fills a `[2]i32` with two
+connected descriptors. `send`, `send_all` and `receive` use byte counts
+or negative Linux error numbers. To pass one descriptor with the bytes,
+give `send_all` its number as the fourth argument. Use `-1` for none.
+The sender keeps its descriptor. On a positive short `send`, continue
+with `-1`. `receive(fd, bytes, size, &received)` sets `received` to `-1`
+or to a new descriptor that the recipient must close. Excess descriptors
+cause a truncation error and are closed. Both endpoints can use
+`os_resize_file`, `os_map_shared` and `os_unmap` from `libjihoop.linux`
+with a suitable file such as one created by `os_memfd`.
+See the [socket tests](../tests/socket.jhp) for ownership and cleanup.
+
 ## Files and directories
 
 `libjihoop.platform.os_file_info(path, follow)` returns a
@@ -205,7 +267,11 @@ closing. See [the directory test](../tests/directory.jhp).
 `_start` exports. Only required WASI functions are imported. The
 [function emitter](../compiler/wasm/function.jhp) uses structured blocks
 for forward branches and loops for back edges. Calls use two i32 pointers
-to argument and result words in linear memory. Computation uses i64 words.
+to argument and result words in linear memory. Slots hold i64 words.
+Floating-point arithmetic uses native Wasm `f32` and `f64` instructions.
+Converting a float to an integer needs non-trapping conversion support.
+Explicit vector arithmetic needs Wasm SIMD. Function addresses are
+indices into a function table with zero reserved for null.
 Pointer fields have four-byte storage, pointer casts truncate to 32 bits,
 and conversion to i64 zero-extends the address.
 

@@ -46,47 +46,96 @@ ARMv8-A를 대상으로 세그먼트를 64 KiB에 맞추고 첫 여덟 워드를
 
 ## 리눅스에서 C 호출하기
 
-glibc 2.34 이상이 있는 x86-64와 AArch64에서 저장소의
-`jihoop run examples/native/ffi.jhp`를 실행해 보세요. 이 예제는
-`strlen`의 주소를 찾아 호출하고 `6 bytes`를 출력합니다.
+glibc 2.34 이상이 있는 x86-64와 AArch64에서 `std.ffi`를 쓸 수 있습니다.
+[실수 예제](../../examples/native/scale.jhp)는 C의 `double ldexp(double, int)`를
+호출합니다. `jihoop run examples/native/scale.jhp`를 실행하면 5.25에
+2의 세제곱을 곱해 `42.0`을 출력합니다.
 
 ```text
 import std.ffi
+import std.io
+import std.number
+
+fn main() -> i64 {
+    let math = ffi.open("libm.so.6")
+    if math == null { return 1 }
+    let scale = ffi.symbol(math, "ldexp") as cfn(f64, i32) -> f64
+    if scale == null { ffi.close(math); return 2 }
+    let result = scale(5.25, 3)
+    if !ffi.close(math) { return 3 }
+    number.print_f64(result)
+    io.println("")
+    0
+}
+```
+
+`ffi.open`은 라이브러리를 즉시 로드합니다. `ffi.symbol`이 돌려준 주소를
+변환할 때 C 원형에 정확히 맞는 타입을 직접 적어야 합니다. 그다음부터는 타입
+검사기가 각 호출을 검사합니다. 원형이 다르면 데이터가 손상되거나 프로세스가
+종료될 수 있습니다. 호출 전에 널인지 확인하세요. `ffi.error()`는 로더의
+마지막 오류를 읽고 지우며 널을 반환할 수 있습니다. 다음 로더 호출 전에
+문자열을 복사하세요. 라이브러리의 코드나 데이터를 사용하는 동안 핸들을
+열어 두세요.
+
+이미 타입을 정한 변수가 있다면 `ffi.bind`가 그 변수에서 시그니처를
+가져옵니다. 조회가 실패하면 변수를 널로 만들고 `false`를 반환합니다.
+[문자열 길이 예제](../../examples/native/ffi.jhp)는 `6 bytes`를 출력합니다.
+
+```text
+import std.ffi
+import std.io
+import std.number
 
 fn main() -> i64 {
     let lib = ffi.open("libc.so.6")
     if lib == null { return 1 }
-    let length = ffi.symbol(lib, "strlen")
-    if length == null { ffi.close(lib); return 2 }
-    let n = c_call(length, "Jihoop")
+    var length: cfn(*u8) -> u64 = null
+    if !ffi.bind(lib, "strlen", &length) { ffi.close(lib); return 2 }
+    let n = length("Jihoop")
     if !ffi.close(lib) { return 3 }
-    if n == 6 { return 0 }
-    return 4
+    number.print_u64(n)
+    io.println(" bytes")
+    return 0
 }
 ```
 
-`ffi.open`은 라이브러리를 즉시 로드합니다. 심볼을 호출하기 전에 null 여부를
-확인하세요. `ffi.error()`는 로더의 마지막 오류를 읽고 지우며 null을 반환할 수도
-있습니다. 다음 로더 호출 전에 오류 문자열을 복사하세요. 함수 호출과 라이브러리
-데이터 사용이 모두 끝난 뒤 핸들을 닫으세요.
+| C 원형의 구성 요소 | 리눅스에서의 Jihoop 타입 |
+| --- | --- |
+| `int8_t`, `int16_t`, `int32_t`, `int64_t` | `i8`, `i16`, `i32`, `i64` |
+| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `u8`, `u16`, `u32`, `u64` |
+| `int`, `size_t`, `_Bool` | `i32`, `u64`, `bool` |
+| `float`, `double`, `void *` | `f32`, `f64`, `*u8` |
+| `void (*)(int)` | `cfn(i32)` |
+| `double (*)(float, int)` | `cfn(f32, i32) -> f64` |
 
-`c_call(address, ...)`은 유효한 `*u8` 함수 주소를 받아 정수나 포인터 인자를
-최대 여덟 개 전달합니다. 호출자가 C 원형과 인자 타입을 직접 맞춰야 합니다.
-정수 반환 레지스터를 `i64`로 읽으므로 포인터는 캐스팅하고 C int는
-`ffi.signed32`로 변환하세요. 작은 부호 없는 값은 마스크로 필요한 비트만 남기고
-void 결과는 버리세요. 부동소수점 인자와 결과, 구조체 값 전달, jihoop으로의
-콜백은 지원하지 않습니다. 시스템 ELF 인터프리터를 사용하며 진입점과 리눅스
-종료 방식은 그대로입니다. C 스트림 버퍼를 직접 비우세요. jihoop 스레드는 libc
-스레드 초기화를 거치지 않으므로 메인 스레드에서 호출하세요. WASI와 컴파일
-시간 평가에서는 C 호출을 거부합니다.
+네이티브 백엔드는 정수와 부동소수점 인자에 각기 다른 레지스터를 쓰고
+남는 인자를 스택에 둡니다. 구체적인 Jihoop 함수를 C로 전달하려면
+`c_callback(compare)`를 쓰세요. 컴파일러가 해당 시그니처의 호출 규약을
+변환하는 코드를 만듭니다. [qsort 정렬 예제](../../tests/cfn.jhp)를
+참고하세요. 일반 `fn` 값에는 Jihoop의 내부 호출 규약을 사용합니다.
+배열, 구조체, 유니온과 SIMD 벡터는 C에 포인터로 넘기세요. 타입이 지정된
+인터페이스는 복합 타입의 값 전달, 가변 인자 시그니처와 C의 자동 인자 승격을
+지원하지 않습니다.
 
-레코드는 포인터로 넘깁니다. 각 필드는 자연 정렬되며 끝에도 패딩이 붙습니다.
-2바이트와 4바이트 필드에는 `u16`, `u32`를 쓰세요. `i64`에서 변환하면 하위
-비트만 남고 산술 연산을 위해 다시 `i64`로 바꾸면 상위 비트를 0으로 채웁니다.
+`*u8` 주소로 `c_call(address, ...)`을 호출하면 인자를 최대 여덟 개 전달하고
+정수 반환 레지스터를 `i64`로 읽습니다. 이렇게 받은 C int는 `ffi.signed32`로
+변환하세요. 부동소수점 결과에는 타입을 지정한 `cfn`을 쓰세요.
+시스템 ELF 인터프리터가 라이브러리를 로드합니다. Jihoop은 원래의 진입점과
+리눅스 종료 방식을 유지하므로 C 스트림 버퍼를 직접 비워야 합니다. Jihoop
+스레드는 libc 스레드 초기화를 거치지 않으므로 libc 호출과 콜백은 메인
+스레드에서 실행하세요. WASI와 컴파일 타임 평가에서는 C 호출을 거부합니다.
+
+### 메모리 배치 확인
+
+필드는 자연 정렬을 따르고 레코드 끝에도 패딩이 붙습니다.
 리눅스에서 `struct Header { tag: u8, count: u32, data: *u8 }`의
 `offset_of(Header, count)`는 4, `offset_of(Header, data)`는 8,
-`align_of(Header)`는 8, `size_of(Header)`는 16입니다. C 헤더와 대조하세요.
-패킹한 필드나 비트 필드는 직접 처리해야 합니다.
+`align_of(Header)`는 8, `size_of(Header)`는 16입니다. 고정 배열은
+레코드 안에 들어가며 유니온의 각 필드 오프셋은 0입니다. 패킹한 데이터,
+비트 필드, 더 큰 정렬이 필요한 벡터 타입은 특히 C 헤더와 대조하세요.
+C 컴파일러가 있는 환경에서 `./dev`에 이어 `./tests/abi`를 실행하면
+[C 라이브러리](../../tests/abi.c)와 [Jihoop 클라이언트](../../tests/abi.jhp)를
+양방향으로 검사할 수 있습니다.
 
 ## 리눅스 프로세스 진입점
 
@@ -164,6 +213,21 @@ fn main() -> i64 {
 꺼집니다. `wait_input(fd, ms)`는 입력 준비 시 양수, 시간 초과 시 0, 오류 시
 음수를 반환합니다. `size(fd, &dimensions)`로 `Size`의 `rows`와 `cols`를 채울 수 있습니다.
 
+## 유닉스 소켓과 공유 메모리
+
+리눅스에서는 `import libjihoop.socket`을 쓰세요. `connect_local(name, size)`는
+유닉스 스트림 연결을 열고 `pair(&fds)`는 `[2]i32`에 연결된 두 파일
+디스크립터를 넣습니다. `send`, `send_all`과 `receive`는 바이트 수 또는
+음수인 리눅스 오류 번호를 반환합니다. 바이트와 함께 디스크립터 하나를 보낼
+때는 `send_all`의 네 번째 인자로 그 번호를 줍니다. 없으면 `-1`을 줍니다.
+송신자는 원래 디스크립터를 계속 소유합니다. `send`가 일부만 보내고 양수를
+반환하면 다음 호출에서는 `-1`을 쓰세요. `receive(fd, bytes, size, &received)`는
+`received`에 `-1`이나 수신자가 닫아야 하는 새 디스크립터를 씁니다.
+여러 개가 오면 디스크립터를 닫고 잘림 오류를 반환합니다. `os_memfd` 등으로
+만든 파일과 `libjihoop.linux`의 `os_resize_file`, `os_map_shared`,
+`os_unmap`으로 메모리를 공유할 수 있습니다. 소유권과 정리 방법은
+[소켓 테스트](../../tests/socket.jhp)에서 확인하세요.
+
 ## 파일과 디렉터리
 
 `libjihoop.platform.os_file_info(path, follow)`는
@@ -202,8 +266,11 @@ fn main() -> i64 {
 [모듈 작성기](../../compiler/wasm/module.jhp)는 `memory`와 `_start`를 내보냅니다.
 필요한 WASI 함수만 가져옵니다. [함수 생성기](../../compiler/wasm/function.jhp)는
 순방향 분기에 구조화된 블록을, 되돌아가는 간선에 루프를 씁니다. 호출에는 선형
-메모리의 인자와 결과 워드를 가리키는 두 개의 i32 포인터를 씁니다. 계산은 i64
-워드로 합니다. 포인터 필드는 4바이트를 차지하며 포인터로 캐스팅하면 32비트에서
+메모리의 인자와 결과 워드를 가리키는 두 개의 i32 포인터를 씁니다. 슬롯에는 i64
+워드를 저장합니다. 부동소수점 산술에는 Wasm의 `f32`와 `f64` 명령을 씁니다.
+실수를 정수로 변환할 때는 트랩 없는 변환 기능, 명시적 벡터 산술에는 Wasm SIMD
+기능이 필요합니다. 함수 주소는 함수 테이블의 인덱스이며 0은 널입니다.
+포인터 필드는 4바이트를 차지하며 포인터로 캐스팅하면 32비트에서
 잘리고 i64로 바꾸면 주소를 0으로 확장합니다.
 
 메모리 배치에는 시작 공간, 리터럴 데이터와 8 MiB 스택이 예약됩니다. 함수는
