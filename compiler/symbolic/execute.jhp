@@ -1,0 +1,165 @@
+// Execute unoptimized Core on affine values. Branches carry assumptions
+// about the input symbols. A path may be discarded only after replay.
+struct IntPath {
+    frame: **Linear
+    facts: *Fact
+    pc: *Ins
+    next: *IntPath
+}
+
+struct Execution {
+    prover: *Prover
+    body: *Body
+    contract: *IntContract
+    todo: *IntPath
+    frame_words: i64
+    minimum: *Linear
+    maximum: *Linear
+}
+
+fn fresh_integer(e: *Execution, path: *IntPath, slot: i64) {
+    let v = e.prover
+    if v.variables >= LIN_VARS { error(v.site, "too many independent symbolic integers") }
+    let x = linear_number(v, 0)
+    x.coeff[v.variables] = 1
+    v.variables += 1
+    path.frame[slot] = x
+    path.facts = linear_fact(v, linear_add(v, x, e.minimum, -1), path.facts)
+    path.facts = linear_fact(v, linear_add(v, e.maximum, x, -1), path.facts)
+}
+
+fn enqueue_path(e: *Execution, path: *IntPath, facts: *Fact) -> *IntPath {
+    let v = e.prover
+    e.frame_words += e.body.slots
+    if e.frame_words > 1000000 { error(v.site, "symbolic frame budget exceeded") }
+    let p = alloc_one(IntPath, v.mem)
+    *p = *path
+    p.frame = alloc_array(*Linear, v.mem, e.body.slots)
+    copy_array(*Linear, p.frame, path.frame, e.body.slots)
+    p.facts = facts
+    p.next = e.todo
+    e.todo = p
+    return p
+}
+
+fn split_comparison(e: *Execution, path: *IntPath, i: *Ins, truth: bool) {
+    let v = e.prover
+    let a = read_int(v, path.frame, i.x)
+    let b = read_int(v, path.frame, i.y)
+    let op = if truth { i.kind } else { opposite_relation(i.kind) }
+    var cases = relation(v, path.facts, op, a, b)
+    while cases != null {
+        if !inconsistent(v, cases.facts) {
+            let p = enqueue_path(e, path, cases.facts)
+            p.frame[i.dst] = linear_number(v, truth as i64)
+        }
+        cases = cases.next
+    }
+}
+
+fn check_int_core(e: *Execution) {
+    var i = e.body.first
+    while i != null {
+        let op = i.kind
+        if op == OP_LABEL && i.target != null {
+            error(i.token, "verified loop needs invariant and decreases")
+        }
+        if op != OP_LABEL && op != OP_IMM && !(op == OP_COPY && i.y == 1) &&
+            op != OP_JUMP && op != OP_FALSE && op != OP_RETURN &&
+            op != OP_ADD && op != OP_SUB && op != OP_MUL && !(op >= OP_EQ && op <= OP_GE) {
+            report(i.token, "unsupported operation in verified i64 function: ", opcode(op))
+        }
+        i = i.next
+    }
+}
+
+fn execute_path(e: *Execution, path: *IntPath) {
+    let v = e.prover
+    let frame = path.frame
+    while path.pc != null {
+        let i = path.pc
+        path.pc = i.next
+        v.site = i.token
+        v.q.k.site = i.token
+        linear_step(v)
+        let op = i.kind
+        if op == OP_IMM {
+            frame[i.dst] = linear_number(v, i.x)
+        } else if op == OP_COPY {
+            frame[i.dst] = read_int(v, frame, i.x)
+        } else if op == OP_JUMP {
+            path.pc = i.target
+        } else if op == OP_FALSE {
+            let test = read_int(v, frame, i.x)
+            if !linear_constant(v, test) { error(i.token, "expected a symbolic comparison") }
+            if test.hi == 0 && test.lo == 0 { path.pc = i.target }
+        } else if op >= OP_EQ && op <= OP_GE {
+            split_comparison(e, path, i, true)
+            split_comparison(e, path, i, false)
+            return
+        } else if op == OP_RETURN {
+            let result = read_int(v, frame, i.x)
+            prove_formula(v, path.facts, frame, result, e.contract.ensures, "could not prove integer postcondition")
+            return
+        } else if op != OP_LABEL {
+            let a = read_int(v, frame, i.x)
+            let b = read_int(v, frame, i.y)
+            let value = linear_arithmetic(v, op, a, b)
+            // Do not use mathematical addition for the next instruction
+            // until both signed bounds have been established on this path.
+            prove_nonnegative(v, path.facts, linear_add(v, value, e.minimum, -1), "possible i64 underflow")
+            prove_nonnegative(v, path.facts, linear_add(v, e.maximum, value, -1), "possible i64 overflow")
+            frame[i.dst] = value
+        }
+    }
+    error(v.site, "missing return in symbolic verification")
+}
+
+fn verify_integer(q: *Logic, f: *Function, contract: *IntContract) {
+    resolve(q.compiler, f, null)
+    var prover = zeroed(Prover)
+    let v = &prover
+    v.q = q
+    v.mem = arena()
+    v.site = f.name
+    init_gates(v)
+    var exec = zeroed(Execution)
+    let e = &exec
+    e.prover = v
+    e.body = f.code
+    e.contract = contract
+    e.minimum = linear_number(v, -9223372036854775808)
+    e.maximum = linear_number(v, 9223372036854775807)
+    check_int_core(e)
+    var initial = zeroed(IntPath)
+    initial.pc = f.code.first
+    initial.frame = alloc_array(*Linear, v.mem, f.code.slots)
+    var slot = 0
+    while slot < f.code.inputs {
+        fresh_integer(e, &initial, slot)
+        slot += 1
+    }
+    if contract.requires == null {
+        enqueue_path(e, &initial, initial.facts);
+    } else {
+        var cases = restrict_formula(v, initial.facts, initial.frame, null, contract.requires, true)
+        while cases != null {
+            if !inconsistent(v, cases.facts) { enqueue_path(e, &initial, cases.facts) }
+            cases = cases.next
+        }
+        if e.todo == null { error(contract.requires.site, "requires excludes every input") }
+    }
+    while e.todo != null {
+        let path = e.todo
+        e.todo = path.next
+        execute_path(e, path)
+    }
+    if q.k.limits.stats {
+        put(2, "symbolic ")
+        put(2, f.name.text)
+        put(2, " checked linear certificates=")
+        put_int(2, v.proofs)
+        put(2, "\n")
+    }
+    release(v.mem)
+}

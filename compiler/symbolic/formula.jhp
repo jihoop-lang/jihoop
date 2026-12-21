@@ -1,0 +1,122 @@
+// Contracts denote mathematical integers. Only executable Core is subject
+// to i64 overflow checks. Bind names once in their lexical context.
+struct IntExpr {
+    site: *Token
+    op: i64
+    value: i64
+    left: *IntExpr
+    right: *IntExpr
+    predicate: bool
+    height: i64
+}
+
+struct IntContract {
+    requires: *IntExpr
+    ensures: *IntExpr
+}
+
+struct FormulaScope {
+    c: *Compiler
+    f: *Function
+    loop: bool
+    result: bool
+}
+
+fn int_node(c: *Compiler, t: *Token, op: i64, x: *IntExpr, y: *IntExpr) -> *IntExpr {
+    let s = alloc_one(IntExpr, c.mem)
+    s.site = t
+    s.op = op
+    if x == null { return s }
+    s.left = x
+    s.right = y
+    let logical = op == OP_BOTH || op == OP_EITHER
+    if x.predicate != logical || y.predicate != logical { error(t, "wrong operand type in integer contract") }
+    s.predicate = logical || (op >= OP_EQ && op <= OP_GE)
+    s.height = x.height + 1
+    if y.height >= s.height { s.height = y.height + 1 }
+    if s.height > 96 { error(t, "integer contract too deep") }
+    return s
+}
+
+fn int_slot(scope: *FormulaScope, t: *Token) -> i64 {
+    if scope.loop {
+        let l = lookup_local(scope.c, t.text)
+        if l == null || l.ty != scope.c.int_ty { report(t, "expected an i64 local: ", t.text) }
+        return l.slot
+    }
+    if scope.result && spelled(t, "result") { return -1 }
+    var p = scope.f.args
+    while p != null {
+        if equal(p.name.text, t.text) { return p.index }
+        p = p.next
+    }
+    report(t, "unknown integer contract name: ", t.text)
+    return 0
+}
+
+fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
+    let c = scope.c
+    let t = c.tok
+    if depth > 96 { error(t, "integer contract too deep") }
+    var x: *IntExpr = null
+    if eat(c, "(") {
+        x = int_expr(scope, 1, depth + 1)
+        expect(c, ")")
+    } else if eat(c, "-") {
+        if c.tok.kind == TK_NUM && c.tok.number < 0 {
+            x = int_node(c, t, OP_IMM, null, null)
+            x.value = take(c).number
+        } else {
+            let zero = int_node(c, t, OP_IMM, null, null)
+            x = int_node(c, t, OP_SUB, zero, int_expr(scope, 10, depth + 1))
+        }
+    } else if t.kind == TK_NUM && t.number >= 0 {
+        x = int_node(c, take(c), OP_IMM, null, null)
+        x.value = t.number
+    } else if t.kind == TK_NAME {
+        x = int_node(c, take(c), OP_COPY, null, null)
+        x.value = int_slot(scope, t)
+    } else { error(t, "expected an i64 contract expression") }
+    while true {
+        let op = operator(c.tok)
+        let prec = precedence(op)
+        if prec < minimum { break }
+        let token = take(c)
+        if op != OP_ADD && op != OP_SUB && op != OP_MUL && (op < OP_EQ || op > OP_EITHER) {
+            error(token, "unsupported integer contract operator")
+        }
+        let y = int_expr(scope, prec + 1, depth + 1)
+        x = int_node(c, token, op, x, y)
+    }
+    return x
+}
+
+fn int_clauses(scope: *FormulaScope, keyword: *u8) -> *IntExpr {
+    let c = scope.c
+    var all: *IntExpr = null
+    while eat(c, keyword) {
+        let site = c.prev
+        let clause = int_expr(scope, 1, 0)
+        if !clause.predicate { error(site, "integer clause needs a comparison") }
+        if all == null { all = clause } else { all = int_node(c, site, OP_BOTH, all, clause) }
+    }
+    return all
+}
+
+fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
+    var p = f.args
+    while p != null {
+        if p.ty != c.int_ty { error(p.name, "symbolic verification requires i64 parameters") }
+        if spelled(p.name, "result") { error(p.name, "result is reserved in an inline contract") }
+        p = p.next
+    }
+    let contract = alloc_one(IntContract, c.mem)
+    var scope = zeroed(FormulaScope)
+    scope.c = c
+    scope.f = f
+    contract.requires = int_clauses(&scope, "requires")
+    scope.result = true
+    contract.ensures = int_clauses(&scope, "ensures")
+    if contract.ensures == null { error(c.tok, "verified i64 function needs ensures") }
+    return contract
+}
