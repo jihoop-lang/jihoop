@@ -1,0 +1,183 @@
+// A prefix is sorted on [0,i). During insertion the prefix extends
+// through i, with at most one bad edge (j-1,j). The bridge j-1 <= j+1
+// holds whenever both positions exist. Permutation is implicit throughout.
+fn sort_clauses(scope: *FormulaScope) {
+    let c = scope.c
+    let r = scope.law.buffer
+    expect(c, "ensures")
+    expect(c, "sorted")
+    expect(c, "(")
+    if parameter_cell(scope, identifier(c)) != r.slot { error(c.prev, "expected buffer") }
+    expect(c, ")")
+    expect(c, "ensures")
+    expect(c, "permutation")
+    expect(c, "(")
+    if parameter_cell(scope, identifier(c)) != r.slot { error(c.prev, "expected buffer") }
+    expect(c, ",")
+    expect(c, "old")
+    expect(c, "(")
+    if parameter_cell(scope, identifier(c)) != r.slot { error(c.prev, "expected buffer") }
+    expect(c, ")")
+    expect(c, ")")
+    scope.law.sorting = true
+}
+
+fn sort_invariant(scope: *FormulaScope, spec: *IntLoop) {
+    let c = scope.c
+    expect(c, "invariant")
+    spec.inner = eat(c, "inserting")
+    if !spec.inner { expect(c, "prefix") }
+    expect(c, "(")
+    if parameter_cell(scope, identifier(c)) != scope.law.buffer.slot { error(c.prev, "expected buffer") }
+    expect(c, ",")
+    spec.prefix = formula_slot(scope, identifier(c))
+    if spec.inner {
+        expect(c, ",")
+        spec.cursor = formula_slot(scope, identifier(c))
+    }
+    expect(c, ")")
+}
+
+struct Insertion {
+    phase: i64
+    end: *Linear
+    cursor: *Linear
+    left: *Linear
+    right: *Linear
+    first: *Linear
+    second: *Linear
+}
+
+const PREFIX_LOOP = 1
+const INSERT_LOOP = 2
+const EXTENDED = 3
+const SORTED_BUFFER = 4
+const COMPARE_PAIR = 5
+
+fn same_index(e: *Execution, p: *IntPath, x: *Linear, y: *Linear) {
+    let v = e.prover
+    prove_nonnegative(v, p.facts, linear_add(v, x, y, -1), "incorrect insertion frontier")
+    prove_nonnegative(v, p.facts, linear_add(v, y, x, -1), "incorrect insertion frontier")
+}
+
+fn enter_sort(e: *Execution, p: *IntPath, loop: *IntLoop) {
+    let v = e.prover
+    let end = read_int(v, p.frame, loop.prefix)
+    if !loop.inner {
+        if p.sort.phase != 0 { error(loop.site, "expected one prefix loop") }
+        same_index(e, p, end, linear_number(v, 0))
+        return
+    }
+    if p.sort.phase != PREFIX_LOOP { error(loop.site, "insertion needs a sorted prefix") }
+    same_index(e, p, end, p.sort.end)
+    same_index(e, p, read_int(v, p.frame, loop.cursor), end)
+    let n = read_int(v, p.frame, e.contract.buffer.length)
+    prove_nonnegative(v, p.facts, strict_form(v, linear_add(v, n, end, -1)), "prefix already full")
+}
+
+fn assume_sort(e: *Execution, p: *IntPath, loop: *IntLoop) {
+    let v = e.prover
+    let end = read_int(v, p.frame, loop.prefix)
+    if loop.inner {
+        same_index(e, p, end, p.sort.end)
+        p.sort.phase = INSERT_LOOP
+        p.sort.cursor = read_int(v, p.frame, loop.cursor)
+        return
+    }
+    p.sort.phase = PREFIX_LOOP
+    p.sort.end = end
+    prove_nonnegative(v, p.facts, end, "negative sorted prefix")
+    let n = read_int(v, p.frame, e.contract.buffer.length)
+    prove_nonnegative(v, p.facts, linear_add(v, n, end, -1), "prefix exceeds buffer")
+}
+
+fn begin_pair(e: *Execution, p: *IntPath) {
+    let v = e.prover
+    let j = p.sort.cursor
+    prove_nonnegative(v, p.facts, strict_form(v, j), "insertion requires a predecessor")
+    prove_nonnegative(v, p.facts, linear_add(v, p.sort.end, j, -1), "cursor exceeds prefix")
+    p.sort.phase = COMPARE_PAIR
+    fresh_integer(e, p, v.sample)
+    p.sort.left = p.frame[v.sample]
+    p.sort.first = p.sort.left
+    fresh_integer(e, p, v.sample)
+    p.sort.right = p.frame[v.sample]
+    p.sort.second = p.sort.right
+}
+
+fn pair_access(e: *Execution, p: *IntPath, i: *Ins, loc: *Location) {
+    let v = e.prover
+    if p.sort.phase != COMPARE_PAIR || loc.index == null { error(i.token, "expected insertion pair access") }
+    let d = linear_add(v, p.sort.cursor, loc.index, -1)
+    if !linear_constant(v, d) || d.hi != 0 || d.lo > 1 { error(i.token, "expected adjacent cursor positions") }
+    let left = d.lo == 1
+    if i.kind == OP_LOAD {
+        p.frame[i.dst] = if left { p.sort.left } else { p.sort.right }
+    } else {
+        let x = read_int(v, p.frame, i.dst)
+        if left { p.sort.left = x } else { p.sort.right = x }
+    }
+}
+
+fn advance_sort(e: *Execution, p: *IntPath, loop: *IntLoop) {
+    let v = e.prover
+    let end = read_int(v, p.frame, loop.prefix)
+    if !loop.inner {
+        if p.sort.phase != EXTENDED { error(loop.site, "missing insertion step") }
+        same_index(e, p, end, linear_add(v, p.sort.end, linear_number(v, 1), 1))
+        return
+    }
+    if p.sort.phase != COMPARE_PAIR { error(loop.site, "incomplete comparison") }
+    same_index(e, p, end, p.sort.end)
+    same_index(e, p, read_int(v, p.frame, loop.cursor), strict_form(v, p.sort.cursor))
+    let a = p.sort.left
+    let b = p.sort.right
+    // Identity or one transposition. Preserve occurrences even on ties.
+    if !(a == p.sort.first && b == p.sort.second) && !(b == p.sort.first && a == p.sort.second) {
+        error(loop.site, "insertion does not preserve permutation")
+    }
+    prove_nonnegative(v, p.facts, linear_add(v, b, a, -1), "pair may remain out of order")
+}
+
+fn exit_sort(e: *Execution, p: *IntPath, loop: *IntLoop) {
+    let v = e.prover
+    if loop.inner {
+        if p.sort.phase != INSERT_LOOP { error(loop.site, "cannot leave during insertion") }
+        same_index(e, p, p.sort.cursor, linear_number(v, 0))
+        p.sort.phase = EXTENDED
+    } else {
+        if p.sort.phase != PREFIX_LOOP { error(loop.site, "cannot leave during prefix extension") }
+        same_index(e, p, p.sort.end, read_int(v, p.frame, e.contract.buffer.length))
+        p.sort.phase = SORTED_BUFFER
+    }
+}
+
+// For every threshold t map x to [x > t]. This commutes with min/max
+// and reflects order (choose t = y to refute x <= y). Replay the local
+// induction step for all four neighboring bits A B C D. Missing neighbors
+// can be padded by false on the left and true on the right.
+fn bit_le(v: *Prover, a: *Term, b: *Term) -> *Term {
+    return bit_select(v, a, b, v.bits[1])
+}
+
+fn replay_insertion(v: *Prover) {
+    var row = 0
+    while row < 16 {
+        let a = v.bits[row & 1]
+        let b = v.bits[(row >> 1) & 1]
+        let c = v.bits[(row >> 2) & 1]
+        let d = v.bits[row >> 3]
+        let low = bit_select(v, b, c, b)
+        let high = bit_select(v, b, b, c)
+        // A <= B, C <= D and old bridge B <= D imply sorted right
+        // edges and the new bridge A <= max(B,C).
+        var ok = bit_le(v, a, high)
+        ok = bit_select(v, bit_le(v, low, high), ok, v.bits[0])
+        ok = bit_select(v, bit_le(v, high, d), ok, v.bits[0])
+        ok = bit_le(v, bit_le(v, a, b), ok)
+        ok = bit_le(v, bit_le(v, c, d), ok)
+        ok = bit_le(v, bit_le(v, b, d), ok)
+        require_bit(v, ok)
+        row += 1
+    }
+}
