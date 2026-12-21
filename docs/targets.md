@@ -131,8 +131,10 @@ final symbolic link. Compare `kind` with `OS_REGULAR`, `OS_DIRECTORY` or
 type bits in `mode` and reports `uid` as -1.
 
 Linux also provides `os_fd_info(fd)`, `os_millis()` for monotonic time and
-`os_pipe(&pair)` for a close-on-exec pipe. On success the read and write
-descriptors occupy the low and high 32 bits of `pair`.
+`os_pipe(&pair)` for a close-on-exec pipe. Start with `var pair = zeroed(Pipe)`.
+A return value of zero sets `pair.open` and supplies `pair.read_fd` and
+`pair.write_fd`. A negative return value gives the error. Close each end
+separately or use `os_close_pipe(&pair)` while you still own both.
 
 On Linux, [std.directory](../lib/std/directory.jhp) reads one name at a
 time. Call `open_dir(a, path)`, then `next_file(dir)` until it returns

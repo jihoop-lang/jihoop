@@ -131,8 +131,10 @@ fn main() -> i64 {
 
 리눅스에서는 `os_fd_info(fd)`로 열린 파일을 검사하고 `os_millis()`로
 단조 시계의 밀리초 값을 읽습니다. `os_pipe(&pair)`는 exec 시 닫히는 파이프를
-만듭니다. 성공하면 `pair`의 하위 32비트에 읽기용, 상위 32비트에 쓰기용
-파일 디스크립터가 들어갑니다.
+만듭니다. `var pair = zeroed(Pipe)`로 준비하세요. 반환값이 0이면
+`pair.open`이 참이고 `pair.read_fd`로 읽고 `pair.write_fd`로 쓸 수 있습니다.
+오류가 나면 음수를 반환합니다. 각 끝을 따로 닫거나 두 끝을 모두 가지고 있다면
+`os_close_pipe(&pair)`로 함께 닫으세요.
 
 리눅스의 [std.directory](../../lib/std/directory.jhp)는 파일 이름을 하나씩
 읽습니다. `open_dir(a, path)`로 열고 `next_file(dir)`이 `null`을 반환할
