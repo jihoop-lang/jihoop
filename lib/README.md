@@ -17,9 +17,16 @@ its own dependencies.
 | [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
 Use `import "@std/prelude.jhp" *` to open the whole portable interface.
-On Linux, import [thread](std/thread.jhp), [atomic](std/atomic.jhp) and
+On Linux, import [directory](std/directory.jhp), [thread](std/thread.jhp), [atomic](std/atomic.jhp) and
 [terminal](std/terminal.jhp) separately. See [native threads and terminals](../docs/targets.md#threads-and-terminals-on-linux)
 for the lifetime rules and an example.
+
+Use [byte string comparisons](std/bytes.jhp) for NUL-terminated strings.
+[Buffer operations](std/arena.jhp) append strings and integers or borrow a
+NUL-terminated view of the bytes. See [strings and buffers](../docs/language.md#building-strings).
+Read [file metadata](libjihoop/file.jhp) with `platform.os_file_info`.
+See [files and directories](../docs/targets.md#files-and-directories) for
+error handling, link resolution and directory entry lifetimes.
 
 The [libmath package](https://jihoop-lang.github.io/libmath/docs/math/)
 provides mathematical structures and proofs as a Git dependency.

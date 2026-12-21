@@ -156,22 +156,21 @@ fn dotted_import(src: *Input, owner: *Package, s: *Source, depth: i64, public: b
     let a = src.mem
     let path = buffer(a)
     push(path, '@' as i64)
-    append_text(path, root.text)
+    append_string(path, root.text)
     var last = root
     if grouped || spelled(peek_token(a, s), ".") {
         while true {
             if !grouped || last != root { lex(a, s); }
             last = import_name(lex(a, s))
             push(path, '/' as i64)
-            append_text(path, last.text)
+            append_string(path, last.text)
             if !spelled(peek_token(a, s), ".") { break }
         }
     } else {
-        append_text(path, "/mod")
+        append_string(path, "/mod")
     }
-    append_text(path, ".jhp")
-    push(path, 0)
-    return load_import(src, owner, s, depth, public, import_path(a, last, path.data), last)
+    append_string(path, ".jhp")
+    return load_import(src, owner, s, depth, public, import_path(a, last, as_c_string(path)), last)
 }
 
 fn import_source(src: *Input, owner: *Package, s: *Source, depth: i64, public: bool) {
@@ -209,35 +208,42 @@ fn append_token(m: *Module, t: *Token) {
     m.tail = t
 }
 
-fn check_package_source(site: *Token, status: i64, stat: *i64) {
-    if site != null && site.text[0] == '@' && (status != 0 || (stat[3] & 0xf000) != REGULAR_FILE) {
-        if starts_with(site.text, "@std/") {
+// Use the same file identity for native and Script imports. A package alias
+// and a relative path can refer to the same file. Some WASI hosts report
+// zero inodes, so normalize paths there without changing diagnostics.
+fn source_identity(a: *Arena, path: *u8, site: *Token) -> SourceIdentity {
+    let info = os_file_info(path, true)
+    if site != null && site.text[0] == '@' && (info.status != 0 || info.kind != REGULAR_FILE) {
+        if has_prefix(site.text, "@std/") {
             if HOST_TARGET == WASM32 { report(site, "preopen lib/ to use ", site.text) }
             report(site, "standard library file unavailable. Install from https://jihoop-lang.github.io/jihoop/#install or set JIHOOP_LIB to use ", site.text)
         }
         report(site, "cannot open package file ", site.text)
     }
+    var id = zeroed(SourceIdentity)
+    id.key = path
+    if info.status == 0 && info.inode != 0 {
+        id.device = info.device
+        id.inode = info.inode
+    } else if HOST_TARGET == WASM32 {
+        let normalized = path_below(a, ".", ".", path)
+        if normalized != null { id.key = normalized }
+    }
+    return id
+}
+
+fn same_source(left: SourceIdentity, right: SourceIdentity) -> bool {
+    return equal(left.key, right.key) ||
+        (left.inode != 0 && left.device == right.device && left.inode == right.inode)
 }
 
 fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module, depth: i64) -> *Module {
     if depth > 48 { fatal("too many levels of source inclusion or import") }
     if src.project.watch != null { watch_file(src.project.watch, src.mem, path) }
-    // A dependency may be reached by a package alias and a relative path.
-    // Some in-memory WASI hosts report zero for every inode.
-    let stat = alloc(src.mem, 144) as *i64
-    let status = os_stat(path, stat, 0)
-    check_package_source(site, status, stat)
-    let known = status == 0 && stat[1] != 0
-    var key = path
-    if !known && HOST_TARGET == WASM32 {
-        // The same in-memory source may be named through ./ and ../.
-        // Preserve the spelling of the first path in diagnostics.
-        let normalized = path_below(src.mem, ".", ".", path)
-        if normalized != null { key = normalized }
-    }
+    let id = source_identity(src.mem, path, site)
     var prior = src.sources
     while prior != null {
-        if equal(key, prior.key) || (known && prior.device == stat[0] && prior.inode == stat[1]) {
+        if same_source(id, prior.identity) {
             if prior.active { error(site, "cyclic source inclusion or import") }
             if fragment != null && prior.scope != fragment {
                 error(site, "source belongs to a different module, use import")
@@ -250,11 +256,7 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
         prior = prior.next
     }
     let s = read_source(src.mem, path)
-    s.key = key
-    if known {
-        s.device = stat[0]
-        s.inode = stat[1]
-    }
+    s.identity = id
     s.next = src.sources
     src.sources = s
     s.active = true

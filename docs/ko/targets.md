@@ -120,6 +120,28 @@ fn main() -> i64 {
 꺼집니다. `wait_input(fd, ms)`는 입력 준비 시 양수, 시간 초과 시 0, 오류 시
 음수를 반환합니다. `size(fd, &dimensions)`로 `Size`의 `rows`와 `cols`를 채울 수 있습니다.
 
+## 파일과 디렉터리
+
+`libjihoop.platform.os_file_info(path, follow)`는
+[FileInfo](../../lib/libjihoop/file.jhp)를 반환합니다. 먼저 `status`를
+확인하세요. 0은 성공이고 음수는 오류입니다. 마지막 심볼릭 링크 자체를
+보려면 `false`를 넘깁니다. `kind`를 `OS_REGULAR`, `OS_DIRECTORY`,
+`OS_SYMLINK`와 비교할 수 있습니다. WASI에서 inode는 0일 수 있고
+`mode`에는 파일 종류만 들어갑니다. `uid`는 -1입니다.
+
+리눅스에서는 `os_fd_info(fd)`로 열린 파일을 검사하고 `os_millis()`로
+단조 시계의 밀리초 값을 읽습니다. `os_pipe(&pair)`는 exec 시 닫히는 파이프를
+만듭니다. 성공하면 `pair`의 하위 32비트에 읽기용, 상위 32비트에 쓰기용
+파일 디스크립터가 들어갑니다.
+
+리눅스의 [std.directory](../../lib/std/directory.jhp)는 파일 이름을 하나씩
+읽습니다. `open_dir(a, path)`로 열고 `next_file(dir)`이 `null`을 반환할
+때까지 반복하세요. 파일 이름은 다음 호출 전까지 유효하므로 저장하려면
+복사하세요. `.`과 `..`만 건너뛰며 다른 숨김 파일은 파일 시스템 순서대로
+반환합니다. 중간에 멈춰도 `close_dir(dir)`을 호출하세요. 성공하면 0,
+오류가 있으면 열기, 읽기, 닫기 중 처음 발생한 음수 오류를 반환합니다.
+[디렉터리 테스트](../../tests/directory.jhp)에서 사용 예를 볼 수 있습니다.
+
 ## WebAssembly
 
 [모듈 작성기](../../compiler/wasm/module.jhp)는 `memory`와 `_start`를 내보냅니다.

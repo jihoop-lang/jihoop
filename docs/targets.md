@@ -121,6 +121,27 @@ signal keys. `wait_input(fd, ms)` returns positive when ready, zero on
 timeout or a negative errno. Use `size(fd, &dimensions)` to fill the
 `rows` and `cols` of a `Size`.
 
+## Files and directories
+
+`libjihoop.platform.os_file_info(path, follow)` returns a
+[FileInfo](../lib/libjihoop/file.jhp). Check `status` first. Zero means
+success and a negative value indicates an error. Pass `false` to inspect a
+final symbolic link. Compare `kind` with `OS_REGULAR`, `OS_DIRECTORY` or
+`OS_SYMLINK`. A WASI host can report a zero inode. WASI only exposes file
+type bits in `mode` and reports `uid` as -1.
+
+Linux also provides `os_fd_info(fd)`, `os_millis()` for monotonic time and
+`os_pipe(&pair)` for a close-on-exec pipe. On success the read and write
+descriptors occupy the low and high 32 bits of `pair`.
+
+On Linux, [std.directory](../lib/std/directory.jhp) reads one name at a
+time. Call `open_dir(a, path)`, then `next_file(dir)` until it returns
+`null`. The name is borrowed until the next call. Copy it before storing
+it. The iterator skips `.` and `..`, includes other hidden files and
+preserves filesystem order. Call `close_dir(dir)` even on early exit.
+Its result is zero or the first negative error from opening, reading or
+closing. See [the directory test](../tests/directory.jhp).
+
 ## WebAssembly
 
 [The module writer](../compiler/wasm/module.jhp) emits `memory` and

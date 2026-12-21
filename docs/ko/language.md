@@ -154,6 +154,38 @@ fn main() {
 
 포인터 크기는 두 리눅스 타깃에서 8바이트, wasm32에서 4바이트입니다.
 
+## 문자열 만들기
+
+0으로 끝나는 문자열은 `std.bytes`의 `has_prefix`, `has_suffix`, `compare`로
+비교합니다. 빈 접두사와 접미사는 항상 일치합니다. `compare` 결과의 부호는
+바이트를 부호 없는 값으로 비교한 사전 순서를 나타냅니다. `ascii_digit`은
+ASCII 숫자만 판별하고 `ascii_lower`는 ASCII 대문자만 소문자로 바꿉니다.
+
+```jihoop run
+import std.arena *
+import std.io { println }
+
+fn main() {
+    let a = arena()
+    let b = buffer(a)
+    append_string(b, "score = ")
+    append_int(b, -42)
+    println(as_c_string(b))
+    release(a)
+}
+```
+
+이 프로그램은 `score = -42`를 출력합니다. `as_c_string`은 `b.len`을 그대로
+두고 끝에 0을 씁니다. 반환된 포인터는 버퍼를 다시 수정하기 전까지 유효합니다.
+중간에 0이 들어갈 수 있는 바이너리 데이터에는 `append(b, data, count)`와
+`write_all(fd, b.data, b.len)`을 사용하세요. 복사본은
+`substring(a, b.data, b.len)`으로 만듭니다.
+
+`int_string(a, value)`는 아레나에 10진 문자열을 만듭니다. 잠깐 사용할 때는
+`std.bytes.IntBuffer` 지역 변수의 주소를 `format_int`에 넘기세요. 결과는
+그 변수 안을 가리킵니다. 세 정수 변환 함수 모두 부호 있는 64비트 정수의
+전체 범위를 처리합니다.
+
 ## 인라인 어셈블리
 
 네이티브 타깃의 `asm` 식에는 입력 레지스터와 실행할 명령어를 쓰고, 결과를

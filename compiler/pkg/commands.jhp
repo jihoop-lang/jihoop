@@ -13,39 +13,52 @@ fn package_usage(fd: i64) {
 }
 
 fn cli_word(arg: *u8) -> *u8 {
-    if starts_with(arg, "--") { return arg + 2 }
+    if has_prefix(arg, "--") { return arg + 2 }
     return arg
 }
 
-fn valid_add(n: i64, args: **u8) -> bool {
+fn parse_add(n: i64, args: **u8, d: *Dependency) -> bool {
     if n != 3 && n != 5 { return false }
     if !valid_alias(args[0]) || !plain_text(args[2]) { return false }
+    d.location = args[2]
     let kind = cli_word(args[1])
     if equal(kind, "path") { return n == 3 }
     if !equal(kind, "git") { return false }
+    d.git = true
+    d.selector = ""
     if n == 3 { return true }
-    let sel = cli_word(args[3])
-    return (equal(sel, "branch") || equal(sel, "tag") || equal(sel, "rev")) && plain_text(args[4])
+    d.selector = cli_word(args[3])
+    d.reference = args[4]
+    return (equal(d.selector, "branch") || equal(d.selector, "tag") ||
+        equal(d.selector, "rev")) && plain_text(d.reference)
 }
 
-fn add_line(a: *Arena, s: *Source, n: i64, args: **u8) -> *Buffer {
+// Registry clients already have a parsed dependency. Keep quoting, validation,
+// resolution and publication identical for those clients and the CLI.
+fn add_dependency(a: *Arena, env: **u8, name: *u8, d: *Dependency) -> i64 {
+    if HOST_TARGET == WASM32 { fatal("changing packages requires Linux") }
+    if !valid_alias(name) { fatal("invalid dependency name") }
+    let pr = current_project(a, env, false)
+    let s = pr.root.source
     let b = buffer(a)
     append(b, s.data, s.len)
     var eol: *u8 = "\n"
     if b.len >= 2 && b.data[b.len - 2] == 13 && b.data[b.len - 1] == 10 { eol = "\r\n" }
-    if b.len > 0 && b.data[b.len - 1] != 10 { append_text(b, eol) }
-    append_text(b, "dep ")
-    append_text(b, args[0])
-    var i = 1
-    while i < n {
-        push(b, 32)
-        append_text(b, cli_word(args[i]))
-        push(b, 32)
-        quote_string(b, args[i + 1])
-        i += 2
-    }
-    append_text(b, eol)
-    return b
+    if b.len > 0 && b.data[b.len - 1] != 10 { append_string(b, eol) }
+    append_string(b, "dep ")
+    append_string(b, name)
+    write_dependency(b, d)
+    append_string(b, eol)
+    if b.len > 0x1000000 { fatal("jihoop.jihoop exceeds 16 MiB") }
+    let edited = alloc(a, size_of(Source)) as *Source
+    edited.path = s.path
+    edited.data = as_c_string(b)
+    edited.len = b.len
+    edited.line = 1
+    pr.root = parse_manifest(a, pr.root.dir, edited)
+    resolve_project(pr)
+    save_project(pr, b, format_lock(pr))
+    return 0
 }
 
 // Remove just the declaration. Drop indentation and the line ending when
@@ -74,7 +87,7 @@ fn prune_lock(pr: *Project, name: *u8) {
     var link = &pr.pins
     var pin = pr.previous
     while pin != null {
-        if !equal(pin.key, name) && !starts_with(pin.key, prefix) {
+        if !equal(pin.key, name) && !has_prefix(pin.key, prefix) {
             *link = pin
             link = &pin.next
         }
@@ -83,7 +96,13 @@ fn prune_lock(pr: *Project, name: *u8) {
     *link = null
 }
 
-fn manage_packages(a: *Arena, argc: i64, argv: **u8) -> i64 {
+fn current_project(a: *Arena, env: **u8, offline: bool) -> *Project {
+    let pr = project_for(a, env, null, offline, null)
+    if pr.root == null { fatal("no jihoop.jihoop found. Run 'jihoop init' to create a project") }
+    return pr
+}
+
+fn manage_packages(a: *Arena, env: **u8, argc: i64, argv: **u8) -> i64 {
     let cmd = argv[1]
     let args = argv + 2
     var n = argc - 2
@@ -92,11 +111,12 @@ fn manage_packages(a: *Arena, argc: i64, argv: **u8) -> i64 {
         println("Use 'jihoop doc packages' for manifests, package imports and the lock file.")
         return 0
     }
+    var added = zeroed(Dependency)
     let fetch = equal(cmd, "fetch")
     let offline = n > 0 && equal(args[n - 1], "--offline") && fetch
     if offline { n -= 1 }
     if (equal(cmd, "init") && (n > 1 || (n == 1 && (args[0][0] == '-' || args[0][0] == 0)))) ||
-        (equal(cmd, "add") && !valid_add(n, args)) ||
+        (equal(cmd, "add") && !parse_add(n, args, &added)) ||
         (equal(cmd, "remove") && (n != 1 || !valid_alias(args[0]))) ||
         (fetch && n != 0) ||
         (equal(cmd, "update") && (n > 1 || (n == 1 && !valid_alias(args[0])))) {
@@ -109,24 +129,13 @@ fn manage_packages(a: *Arena, argc: i64, argv: **u8) -> i64 {
         if n == 0 { init_project(a, ".") } else { init_project(a, args[0]) }
         return 0
     }
-    let pr = project_for(a, argv + argc + 1, null, offline, null)
+    if equal(cmd, "add") { return add_dependency(a, env, args[0], &added) }
+    let pr = current_project(a, env, offline)
     let root = pr.root
-    if root == null { fatal("no jihoop.jihoop found. Run 'jihoop init' to create a project") }
-    var edit: *Buffer = null
-    if equal(cmd, "add") {
-        edit = add_line(a, root.source, n, args)
-        if edit.len > 0x1000000 { fatal("jihoop.jihoop exceeds 16 MiB") }
-        reserve(edit, 1)
-        let s = alloc(a, size_of(Source)) as *Source
-        s.path = root.source.path
-        s.data = edit.data
-        s.len = edit.len
-        s.line = 1
-        pr.root = parse_manifest(a, root.dir, s)
-    } else if equal(cmd, "remove") {
+    if equal(cmd, "remove") {
         let d = dependency(root, args[0])
         if d == null { fatal(join(a, "undeclared dependency ", args[0])) }
-        edit = remove_line(a, root.source, d)
+        let edit = remove_line(a, root.source, d)
         prune_lock(pr, d.name)
         save_project(pr, edit, format_lock(pr))
         return 0
@@ -140,6 +149,6 @@ fn manage_packages(a: *Arena, argc: i64, argv: **u8) -> i64 {
         }
     }
     resolve_project(pr)
-    save_project(pr, edit, format_lock(pr))
+    save_project(pr, null, format_lock(pr))
     return 0
 }

@@ -158,6 +158,37 @@ arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
 mapping in the arena. Pointers use 8 bytes on both Linux targets and
 4 bytes on wasm32.
 
+## Building strings
+
+Use `std.bytes.has_prefix`, `has_suffix` and `compare` with NUL-terminated
+strings. An empty prefix or suffix always matches. The sign of `compare`
+gives lexicographic order by unsigned byte. `ascii_digit` and `ascii_lower`
+only recognize ASCII digits and uppercase letters respectively.
+
+```jihoop run
+import std.arena *
+import std.io { println }
+
+fn main() {
+    let a = arena()
+    let b = buffer(a)
+    append_string(b, "score = ")
+    append_int(b, -42)
+    println(as_c_string(b))
+    release(a)
+}
+```
+
+The program prints `score = -42`. `as_c_string` borrows the buffer until its
+next mutation. It writes a trailing zero without changing `b.len`. Use
+`append(b, data, count)` and `write_all(fd, b.data, b.len)` for binary data
+that can contain zeros. To keep a copy, use `substring(a, b.data, b.len)`.
+
+`int_string(a, value)` returns an arena-owned decimal string. For a local
+temporary, pass the address of a `std.bytes.IntBuffer` to `format_int`.
+The returned pointer refers to that storage. All three integer helpers
+handle the entire signed 64-bit range.
+
 ## Inline assembly
 
 A native `asm` expression names its input registers, gives a sequence of

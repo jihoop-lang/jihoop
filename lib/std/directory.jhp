@@ -1,0 +1,64 @@
+// Linux getdents64. Keep the buffer in the caller's arena and borrow one
+// name at a time. Copy names that must survive the next call to next_file.
+import "../libjihoop/linux.jhp" { os_close }
+import "../libjihoop/numbers.jhp" { LINUX_NR_OPENAT, LINUX_O_DIRECTORY, LINUX_NR_GETDENTS64 }
+import "arena.jhp" { Arena, alloc }
+
+const CAPACITY = 8192
+
+pub struct Dir {
+    fd: i64
+    error: i64
+    file_type: u8
+    data: *u8
+    at: i64
+    end: i64
+}
+
+pub fn open_dir(a: *Arena, path: *u8) -> *Dir {
+    let d = alloc(a, size_of(Dir)) as *Dir
+    // AT_FDCWD, O_RDONLY | O_DIRECTORY | O_CLOEXEC
+    d.fd = syscall(LINUX_NR_OPENAT, -100, path, LINUX_O_DIRECTORY | 0x80000, 0)
+    if d.fd < 0 { d.error = d.fd }
+    else { d.data = alloc(a, CAPACITY) }
+    return d
+}
+
+// Both Linux targets have the same little-endian linux_dirent64 layout.
+// Skip "." and "..", preserving all other names, including dotfiles.
+// A null result means EOF or a negative errno in d.error.
+pub fn next_file(d: *Dir) -> *u8 {
+    while d.fd >= 0 && d.error == 0 {
+        if d.at == d.end {
+            let n = syscall(LINUX_NR_GETDENTS64, d.fd, d.data, CAPACITY)
+            if n == -4 { continue }
+            if n <= 0 { d.error = n; return null }
+            d.at = 0
+            d.end = n
+        }
+        let left = d.end - d.at
+        if left < 20 { d.error = -5; return null }
+        let row = d.data + d.at
+        let size = row[16] as i64 + (row[17] as i64 << 8)
+        if size < 20 || size > left { d.error = -5; return null }
+        var i = 19
+        while i < size && row[i] != 0 { i += 1 }
+        if i == size || i == 19 { d.error = -5; return null }
+        d.at += size
+        let name = row + 19
+        if name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)) { continue }
+        d.file_type = row[18]
+        return name
+    }
+    return null
+}
+
+// Safe after a failed open and on early exit. Preserve the first error.
+pub fn close_dir(d: *Dir) -> i64 {
+    if d.fd >= 0 {
+        let status = os_close(d.fd)
+        d.fd = -1
+        if d.error == 0 { d.error = status }
+    }
+    return d.error
+}
