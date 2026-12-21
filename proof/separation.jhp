@@ -1,0 +1,481 @@
+// Proof terms for the symbolic-heap fragment. The reader shares the rules
+// with the producer. During replay every spatial match is supplied by the
+// certificate and is checked directly, without proof search or compiler IR.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" *
+import "../lib/std/io.jhp" *
+
+const CELL = 1
+const NIL = 2
+const EMP = 3
+const DATA = 4
+
+struct Clause {
+    name: i64
+    empty: bool
+    fields: [8]i64
+    count: i64
+    next: *Clause
+}
+
+struct Atom {
+    kind: i64
+    arity: i64
+    arg: [9]i64
+    // 1 marks the induction argument, 2 an unchanged strict subheap.
+    origin: i64
+}
+
+struct Heap {
+    count: i64
+    items: [64]Atom
+}
+
+struct Context {
+    bound: [256]bool
+    heap: Heap
+}
+
+struct Rule {
+    name: i64
+    effect: bool
+    params: Atom
+    pre: Heap
+    post: Heap
+}
+
+struct Proof {
+    mem: *Arena
+    words: [256]*u8
+    names: i64
+    defs: [256]*Clause
+    rules: [256]*Rule
+    current: *Rule
+    source: *u8
+    pos: i64
+    line: i64
+    token: *u8
+    body: *Buffer
+    choices: *Buffer
+    witness: *u8
+    count: i64
+    fuel: i64
+}
+
+fn fail(p: *Proof, msg: *u8) {
+    put(2, "separation proof line ")
+    put_int(2, p.line)
+    put(2, ": ")
+    fatal(msg)
+}
+
+fn letter(ch: u8) -> bool {
+    return ch == '_' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+}
+
+fn advance(p: *Proof) {
+    let s = p.source
+    while true {
+        let ch = s[p.pos]
+        if ch == '/' && s[p.pos + 1] == '/' {
+            while s[p.pos] != 0 && s[p.pos] != 10 { p.pos += 1 }
+        } else if ch == ' ' || ch == 9 || ch == 10 || ch == 13 {
+            if ch == 10 { p.line += 1 }
+            p.pos += 1
+        } else { break }
+    }
+    let start = p.pos
+    let ch = s[start]
+    if ch == 0 { p.token = ""; return }
+    if p.fuel <= 0 { fail(p, "proof token limit exceeded") }
+    p.fuel -= 1
+    p.pos += 1
+    if letter(ch) {
+        while letter(s[p.pos]) || ascii_digit(s[p.pos]) { p.pos += 1 }
+    } else if ch == '*' && s[p.pos] == '*' { p.pos += 1 }
+    else if ch != '(' && ch != ')' && ch != '{' && ch != '}' && ch != ';' && ch != '=' && ch != ',' {
+        fail(p, "unexpected character")
+    }
+    if p.pos - start > 80 { fail(p, "identifier too long") }
+    p.token = substring(p.mem, s + start, p.pos - start)
+    if p.body.len > 0 { append_string(p.body, " ") }
+    append_string(p.body, p.token)
+}
+
+fn eat(p: *Proof, s: *u8) -> bool {
+    if !equal(p.token, s) { return false }
+    advance(p)
+    return true
+}
+
+fn expect(p: *Proof, s: *u8) {
+    if !eat(p, s) { fail(p, join(p.mem, "expected ", s)) }
+}
+
+fn name(p: *Proof) -> i64 {
+    if !letter(p.token[0]) { fail(p, "expected identifier") }
+    let s = p.token
+    advance(p)
+    var i = 1
+    while i <= p.names {
+        if equal(p.words[i], s) { return i }
+        i += 1
+    }
+    if i >= 256 { fail(p, "too many names") }
+    p.names = i
+    p.words[i] = s
+    return i
+}
+
+fn declaration(p: *Proof) -> i64 {
+    let id = name(p)
+    if id <= DATA || p.defs[id] != null || p.rules[id] != null { fail(p, "reserved or duplicate declaration") }
+    return id
+}
+
+fn clause(p: *Proof, kind: i64, tag: i64) -> *Clause {
+    var c = p.defs[kind]
+    while c != null && c.name != tag { c = c.next }
+    return c
+}
+
+// Positive least fixed points. Every recursive occurrence is under a
+// freshly separated allocated record. An underscore field owns no child.
+fn predicate(p: *Proof) {
+    let id = declaration(p)
+    expect(p, "{")
+    var tail: *Clause = null
+    var base = false
+    while !eat(p, "}") {
+        let c = alloc_one(Clause, p.mem)
+        c.name = name(p)
+        if clause(p, id, c.name) != null { fail(p, "duplicate constructor") }
+        expect(p, "=")
+        var recursive = false
+        if eat(p, "nil") { c.empty = true }
+        else {
+            expect(p, "cell")
+            expect(p, "(")
+            if !eat(p, ")") {
+                while true {
+                    if c.count >= 8 { fail(p, "too many fields") }
+                    let field = name(p)
+                    if field == id { recursive = true }
+                    else if field != DATA && p.defs[field] == null { fail(p, "unknown child predicate") }
+                    c.fields[c.count] = field
+                    c.count += 1
+                    if !eat(p, ",") { break }
+                }
+                expect(p, ")")
+            }
+        }
+        expect(p, ";")
+        if !recursive { base = true }
+        if tail == null { p.defs[id] = c } else { tail.next = c }
+        tail = c
+    }
+    if !base { fail(p, "recursive predicate needs a base constructor") }
+}
+
+fn variable(p: *Proof, ctx: *Context, fresh: bool) -> i64 {
+    let id = name(p)
+    if fresh {
+        if ctx.bound[id] { fail(p, "binder is not fresh") }
+        ctx.bound[id] = true
+    } else if !ctx.bound[id] { fail(p, "unbound variable") }
+    return id
+}
+
+fn arguments(p: *Proof, ctx: *Context, fresh: bool) -> Atom {
+    var a = zeroed(Atom)
+    expect(p, "(")
+    if !eat(p, ")") {
+        while true {
+            if a.arity >= 9 { fail(p, "too many arguments") }
+            a.arg[a.arity] = variable(p, ctx, fresh)
+            a.arity += 1
+            if !eat(p, ",") { break }
+        }
+        expect(p, ")")
+    }
+    return a
+}
+
+fn atom(p: *Proof, ctx: *Context) -> Atom {
+    let id = name(p)
+    var a = arguments(p, ctx, false)
+    a.kind = id
+    if id != CELL && id != NIL && p.defs[id] == null { fail(p, "unknown spatial atom") }
+    if a.arity == 0 || (id != CELL && a.arity != 1) { fail(p, "invalid spatial arity") }
+    return a
+}
+
+fn add(p: *Proof, h: *Heap, a: Atom) {
+    if h.count >= 64 { fail(p, "spatial context limit exceeded") }
+    var i = 0
+    while i < h.count {
+        let b = &h.items[i]
+        if a.arg[0] == b.arg[0] && (a.kind == CELL || b.kind == CELL) &&
+            a.kind <= NIL && b.kind <= NIL { fail(p, "conflicting cell ownership") }
+        i += 1
+    }
+    h.items[h.count] = a
+    h.count += 1
+}
+
+fn assertion(p: *Proof, ctx: *Context, h: *Heap) {
+    if eat(p, "emp") { return }
+    while true {
+        add(p, h, atom(p, ctx))
+        if !eat(p, "**") { return }
+    }
+}
+
+fn matches(a: Atom, b: *Atom) -> bool {
+    if a.kind != b.kind || a.arity != b.arity { return false }
+    var i = 0
+    while i < a.arity {
+        if a.arg[i] != b.arg[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+// The witness is a sequence of zero-based slots in successive multisets.
+// Removal swaps in the last element, leaving the frame untouched.
+fn take_atom(p: *Proof, h: *Heap, a: Atom) -> i64 {
+    var i = 0
+    if p.witness == null {
+        while i < h.count && !matches(a, &h.items[i]) { i += 1 }
+        if i == h.count { fail(p, "missing spatial resource") }
+    } else {
+        if p.witness[0] != ' ' || !ascii_digit(p.witness[1]) { fail(p, "missing match witness") }
+        p.witness += 1
+        while ascii_digit(p.witness[0]) {
+            i = 10 * i + (p.witness[0] as i64) - 48
+            if i >= 64 { fail(p, "invalid match witness") }
+            p.witness += 1
+        }
+        if i >= h.count || !matches(a, &h.items[i]) { fail(p, "incorrect match witness") }
+    }
+    append_string(p.choices, " ")
+    append_int(p.choices, i)
+    let origin = h.items[i].origin
+    h.count -= 1
+    h.items[i] = h.items[h.count]
+    return origin
+}
+
+fn expand(p: *Proof, h: *Heap, root: Atom, c: *Clause, fields: Atom, opening: bool) {
+    if fields.arity != c.count { fail(p, "wrong constructor arity") }
+    var record = zeroed(Atom)
+    record.kind = if c.empty { NIL } else { CELL }
+    record.arity = 1 + fields.arity
+    record.arg[0] = root.arg[0]
+    var i = 0
+    while i < fields.arity {
+        record.arg[i + 1] = fields.arg[i]
+        i += 1
+    }
+    if opening { add(p, h, record) } else { take_atom(p, h, record); }
+    i = 0
+    while i < fields.arity {
+        if c.fields[i] != DATA {
+            var child = zeroed(Atom)
+            child.kind = c.fields[i]
+            child.arity = 1
+            child.arg[0] = fields.arg[i]
+            if root.origin != 0 { child.origin = 2 }
+            if opening { add(p, h, child) } else { take_atom(p, h, child); }
+        }
+        i += 1
+    }
+}
+
+fn substitute(a: Atom, formals: *Atom, actual: *Atom) -> Atom {
+    var result = a
+    var i = 0
+    while i < a.arity {
+        var j = 0
+        while j < formals.arity && formals.arg[j] != a.arg[i] { j += 1 }
+        if j == formals.arity { fatal("invalid formal parameter") }
+        result.arg[i] = actual.arg[j]
+        i += 1
+    }
+    result.origin = 0
+    return result
+}
+
+fn invoke(p: *Proof, ctx: *Context, induct: bool) {
+    let rule = p.rules[name(p)]
+    if rule == null { fail(p, "unknown rule") }
+    if induct != (rule == p.current) { fail(p, "use induct only for the current rule") }
+    if !p.current.effect && rule.effect { fail(p, "a lemma cannot execute a procedure") }
+    var args = arguments(p, ctx, false)
+    if args.arity != rule.params.arity { fail(p, "wrong rule arity") }
+    if induct && rule.pre.count == 0 { fail(p, "induction needs a decreasing resource") }
+    var i = 0
+    while i < rule.pre.count {
+        let a = substitute(rule.pre.items[i], &rule.params, &args)
+        let origin = take_atom(p, &ctx.heap, a)
+        if induct && i == 0 && origin != 2 { fail(p, "induction requires an unchanged strict child") }
+        i += 1
+    }
+    i = 0
+    while i < rule.post.count {
+        add(p, &ctx.heap, substitute(rule.post.items[i], &rule.params, &args))
+        i += 1
+    }
+}
+
+fn block(p: *Proof, ctx: *Context, depth: i64) {
+    if depth > 48 { fail(p, "case nesting limit exceeded") }
+    expect(p, "{")
+    while !eat(p, "}") {
+        if eat(p, "unfold") {
+            var root = atom(p, ctx)
+            var c = p.defs[root.kind]
+            if c == null { fail(p, "unfold requires a predicate") }
+            root.origin = take_atom(p, &ctx.heap, root)
+            expect(p, "{")
+            while c != null {
+                expect(p, "case")
+                if name(p) != c.name { fail(p, "expected next constructor case") }
+                let branch = alloc_one(Context, p.mem)
+                *branch = *ctx
+                let fields = arguments(p, branch, true)
+                expand(p, &branch.heap, root, c, fields, true)
+                block(p, branch, depth + 1)
+                c = c.next
+            }
+            expect(p, "}")
+            // Each branch proves the entire outstanding goal.
+            expect(p, "}")
+            return
+        }
+        if eat(p, "fold") {
+            let root = atom(p, ctx)
+            expect(p, "by")
+            let c = clause(p, root.kind, name(p))
+            if c == null { fail(p, "unknown constructor") }
+            let fields = arguments(p, ctx, false)
+            expand(p, &ctx.heap, root, c, fields, false)
+            add(p, &ctx.heap, root)
+        } else if eat(p, "apply") { invoke(p, ctx, false) }
+        else if eat(p, "induct") { invoke(p, ctx, true) }
+        else if eat(p, "forget") {
+            let a = atom(p, ctx)
+            if a.kind != NIL { fail(p, "only nil facts may be forgotten") }
+            take_atom(p, &ctx.heap, a);
+        } else {
+            if !p.current.effect { fail(p, "heap operations require proc") }
+            if eat(p, "alloc") {
+                let x = variable(p, ctx, true)
+                expect(p, "=")
+                expect(p, "cell")
+                let fields = arguments(p, ctx, false)
+                if fields.arity > 8 { fail(p, "too many fields") }
+                var a = zeroed(Atom)
+                a.kind = CELL
+                a.arity = fields.arity + 1
+                a.arg[0] = x
+                var i = 0
+                while i < fields.arity {
+                    a.arg[i + 1] = fields.arg[i]
+                    i += 1
+                }
+                add(p, &ctx.heap, a)
+            } else {
+                let op = name(p)
+                let a = atom(p, ctx)
+                if a.kind != CELL { fail(p, "expected cell operation") }
+                take_atom(p, &ctx.heap, a);
+                if equal(p.words[op], "read") { add(p, &ctx.heap, a) }
+                else if equal(p.words[op], "write") {
+                    expect(p, "as")
+                    let b = atom(p, ctx)
+                    if b.kind != CELL || b.arg[0] != a.arg[0] || b.arity != a.arity {
+                        fail(p, "write must preserve address and width")
+                    }
+                    add(p, &ctx.heap, b)
+                } else if !equal(p.words[op], "free") { fail(p, "unknown proof step") }
+            }
+        }
+        expect(p, ";")
+    }
+    var i = 0
+    while i < p.current.post.count {
+        take_atom(p, &ctx.heap, p.current.post.items[i])
+        i += 1
+    }
+    if ctx.heap.count != 0 { fail(p, "unreturned spatial resource") }
+}
+
+fn rule(p: *Proof) {
+    let r = alloc_one(Rule, p.mem)
+    r.effect = eat(p, "proc")
+    if !r.effect { expect(p, "lemma") }
+    r.name = declaration(p)
+    let ctx = alloc_one(Context, p.mem)
+    r.params = arguments(p, ctx, true)
+    expect(p, "requires")
+    assertion(p, ctx, &r.pre)
+    expect(p, "ensures")
+    assertion(p, ctx, &r.post)
+    p.rules[r.name] = r
+    p.current = r
+    ctx.heap = r.pre
+    if ctx.heap.count > 0 && ctx.heap.items[0].kind > DATA { ctx.heap.items[0].origin = 1 }
+    block(p, ctx, 0)
+    p.count += 1
+}
+
+fn run_proof(mem: *Arena, source: *u8, witness: *u8) -> *Proof {
+    let p = alloc_one(Proof, mem)
+    p.mem = mem
+    p.body = buffer(mem)
+    p.choices = buffer(mem)
+    p.witness = witness
+    p.names = DATA
+    p.words[CELL] = "cell"
+    p.words[NIL] = "nil"
+    p.words[EMP] = "emp"
+    p.words[DATA] = "_"
+    p.source = source
+    p.line = 1
+    p.fuel = 32000
+    advance(p)
+    while p.token[0] != 0 {
+        if eat(p, "predicate") { predicate(p) } else { rule(p) }
+    }
+    if p.count == 0 { fail(p, "no proof obligations") }
+    return p
+}
+
+fn encode(p: *Proof) -> *Buffer {
+    let b = buffer(p.mem)
+    append_string(b, "JSEP 1\n")
+    append(b, p.body.data, p.body.len)
+    append_string(b, "\nuses")
+    append(b, p.choices.data, p.choices.len)
+    append_string(b, "\nend ")
+    append_int(b, p.count)
+    append_string(b, "\n")
+    return b
+}
+
+pub fn certify(mem: *Arena, source: *u8) -> *Buffer {
+    return encode(run_proof(mem, source, null))
+}
+
+pub fn replay(mem: *Arena, cert: *u8, expected: *u8) -> i64 {
+    if !has_prefix(cert, "JSEP 1\n") { fatal("invalid separation certificate header") }
+    let body = cert + 7
+    var n = 0
+    while body[n] != 0 && body[n] != 10 { n += 1 }
+    if !has_prefix(body + n, "\nuses") { fatal("missing proof witnesses") }
+    let source = if expected == null { substring(mem, body, n) } else { expected }
+    let p = run_proof(mem, source, body + n + 5)
+    if !equal(as_c_string(encode(p)), cert) { fatal("certificate does not match canonical proof") }
+    return p.count
+}
