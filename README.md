@@ -253,6 +253,10 @@ postconditions, signed overflow, loop invariants and termination without
 an external solver. Run `out/jihoop check --cubical-stats examples/verified_loops.jhp`
 to inspect the arithmetic certificates.
 
+[Array and cell verification](docs/memory.md) covers bounds, snapshots,
+and disjoint pointer permissions. Try the [sorting network](examples/verified_sort.jhp),
+[binary search](examples/verified_search.jhp) and [framed swap](examples/verified_cells.jhp).
+
 ## Related projects
 
 [Jihoop Script](https://github.com/jihoop-lang/jihoop-script) has its

@@ -84,7 +84,7 @@ verified fn count(n: i64) -> i64
    return value is `n`. A `break` leaves with its own path facts. A
    `return` must satisfy the postconditions immediately.
 
-Every verified integer loop needs at least one `invariant` followed by
+A loop can use a [checked unroll bound](memory.md). Induction requires at least one `invariant` followed by
 one `decreases` expression. They can reference in-scope `i64` locals.
 Nested loops have separate measures. The [transfer example](../examples/verified_loops.jhp)
 uses two invariants to prove that moving units preserves a sum.
@@ -117,7 +117,7 @@ machine-code correctness remain outside the guarantee.
 
 - The checker handles linear arithmetic, scalar copies, branches, returns,
   annotated loops and direct acyclic verified calls. It rejects unsupported
-  Core operations such as division, pointer access and unverified calls.
+  Core operations such as nonconstant division, arbitrary pointer arithmetic and unverified calls.
   Products of two symbolic quantities are outside the linear fragment.
 - The search can miss valid integer proofs. For example, rational
   elimination alone cannot exclude `2 * x == 1`. A failed proof need

@@ -1,0 +1,175 @@
+# Array and cell verification
+
+[Symbolic verification](symbolic.md) accepts fixed `[N]i64` arrays as
+by-value parameters and results of a `verified fn`. Each input element
+gets its own symbol. Proofs cover all `i64` inputs satisfying the
+preconditions and require no external SMT solver.
+
+## Indices and entry values
+
+[examples/verified_arrays.jhp](../examples/verified_arrays.jhp)
+
+```jihoop check
+verified fn replace(a: [3]i64, i: i64, x: i64) -> [3]i64
+    ghost first = a[0]
+    requires 0 <= i && i < 3
+    ensures (i != 0 || result[0] == x) && (i == 0 || result[0] == first)
+    ensures (i != 1 || result[1] == x) && (i == 1 || result[1] == old(a[1]))
+    ensures (i != 2 || result[2] == x) && (i == 2 || result[2] == old(a[2]))
+{
+    var copy = a
+    copy[i] = x
+    copy
+}
+
+verified fn get(a: [3]i64, i: i64) -> i64
+    requires 0 <= i && i < 3
+    ensures at_index(a, i, result)
+{
+    a[i]
+}
+```
+
+For both reads and writes the checker first proves `0 <= i` and `i < N`.
+It then splits on feasible positions and reads or updates just that
+element. Change `i < 3` to `i <= 3` to see a possible out-of-bounds access.
+
+Direct subscripts in contracts such as `a[0]` require in-range integer
+literals. `at_index(a, i, x)` means that `i` is in bounds and selects `x`.
+Use `old` to refer to entry values. A `ghost` declaration before the
+preconditions names an entry expression for use only in specifications.
+
+## Sorting and permutations
+
+[examples/verified_sort.jhp](../examples/verified_sort.jhp)
+
+```jihoop check
+// A four-wire sorting network with five compare-exchanges.
+verified fn sort4(a: [4]i64) -> [4]i64
+    ensures sorted(result)
+    ensures permutation(result, old(a))
+{
+    var b = a
+    if b[0] > b[1] { let t = b[0]; b[0] = b[1]; b[1] = t }
+    if b[2] > b[3] { let t = b[2]; b[2] = b[3]; b[3] = t }
+    if b[0] > b[2] { let t = b[0]; b[0] = b[2]; b[2] = t }
+    if b[1] > b[3] { let t = b[1]; b[1] = b[3]; b[3] = t }
+    if b[1] > b[2] { let t = b[1]; b[1] = b[2]; b[2] = t }
+    b
+}
+```
+
+`sorted` checks adjacent elements for nondecreasing order. Returning
+a constant array would satisfy this condition alone. The separate
+`ensures permutation(result, old(a))` clause matches each output on
+each return path to an unused input with the same affine expression.
+This preserves multiplicities. Matching can fail when equality follows
+only from path constraints. Callers can use the ordering guarantee.
+The checker verifies the permutation witness inside the callee only.
+
+## Binary search and termination
+
+[examples/verified_search.jhp](../examples/verified_search.jhp)
+
+```jihoop check
+// Half-open search interval. Every input must exit within three rounds.
+verified fn binary_search(a: [7]i64, key: i64) -> i64
+    requires sorted(a)
+    ensures search_result(a, key, result)
+{
+    var lo = 0
+    var hi = 7
+    while lo < hi unroll 3 {
+        let mid = lo + (hi - lo) / 2
+        let probe = a[mid]
+        if probe == key { return mid }
+        if probe < key { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+
+// The search contract proves that a nonnegative result is in bounds
+// and that reading it gives the requested key.
+verified fn find_or(a: [7]i64, key: i64, fallback: i64) -> i64
+    requires sorted(a)
+    ensures result == key || result == fallback
+{
+    let i = binary_search(a, key)
+    if i < 0 { fallback } else { a[i] }
+}
+```
+
+`search_result(a, key, i)` requires a matching index or `-1` exactly
+when the key is absent. Any matching position works for duplicate keys.
+`find_or` uses this contract to prove both safety and the value of a read.
+
+`unroll k` accepts bounds from 1 to 64. Verification fails if the guard
+can still hold after the last iteration. Try lowering the bound to 2.
+The executable keeps the loop. Midpoint division works when both
+operands are constants on the current path in the unsigned 32-bit range
+and the divisor is positive.
+
+## Cell ownership and separation logic
+
+[examples/verified_cells.jhp](../examples/verified_cells.jhp)
+
+```jihoop check
+verified fn swap_cells(p: *i64, q: *i64) -> i64
+    ghost before = *p
+    requires owns(p) ** owns(q)
+    ensures *p == old(*q)
+    ensures *q == before
+    ensures result == *p
+{
+    let t = *p
+    *p = *q
+    *q = t
+    *p
+}
+
+// The third cell stays in the caller's frame.
+verified fn framed_swap(p: *i64, q: *i64, r: *i64) -> i64
+    requires owns(p) ** owns(q) ** reads(r)
+    ensures *p == old(*q) && *q == old(*p)
+    ensures *r == old(*r) && result == old(*r)
+{
+    swap_cells(p, q)
+    *r
+}
+
+verified fn demo(a: i64, b: i64) -> i64
+    ensures result == b
+{
+    var x = a
+    var y = b
+    var saved = 42
+    framed_swap(&x, &y, &saved)
+    x
+}
+```
+
+Write one spatial precondition after any ghosts and before ordinary
+preconditions. Each `*i64` parameter must designate one initialized,
+aligned cell live throughout the call. `owns` allows reads and writes.
+`reads` allows only reads. Cells joined by `**` must be disjoint,
+even for read-only permissions.
+
+Verified callers can pass incoming cells or take `&x` of a mutable
+`i64` local in the outermost function block. Passing two aliases of the
+same cell to `swap_cells` fails. Permissions return after the call.
+Only writable cells passed to the callee receive fresh values constrained
+by its postconditions. The frame rule preserves `r` across `swap_cells`.
+
+## Scope of the guarantee
+
+- Ordinary callers must meet all preconditions themselves. Permissions
+  have no runtime checks. Pointer returns, arbitrary address arithmetic,
+  allocation, deallocation and recursive heap predicates are unsupported.
+  Use `unroll` for loops with indirect writes or calls with cell contracts.
+- Arrays have at most 32 elements. Each path has at most 32 independent
+  symbols including call results and refreshed cells. Branching can
+  exhaust the work budget sooner.
+- Verification targets unoptimized Core. The kernel replays arithmetic
+  contradictions. The checker trusts lowering, path partitioning,
+  permutation matching and cell permissions. Machine code correctness
+  remains outside the guarantee.

@@ -1,0 +1,168 @@
+# 배열과 메모리 검증
+
+`verified fn`의 [기호 검증](symbolic.md)은 고정 길이 `[N]i64` 배열을 값으로 받고
+반환할 수 있습니다. 원소마다 독립적인 정수 기호를 사용하므로 사전조건을 만족하는
+모든 `i64` 입력을 다룹니다. 외부 SMT 솔버는 필요 없습니다.
+
+## 인덱스와 진입 시점의 값
+
+[examples/verified_arrays.jhp](../../examples/verified_arrays.jhp)
+
+```jihoop check
+verified fn replace(a: [3]i64, i: i64, x: i64) -> [3]i64
+    ghost first = a[0]
+    requires 0 <= i && i < 3
+    ensures (i != 0 || result[0] == x) && (i == 0 || result[0] == first)
+    ensures (i != 1 || result[1] == x) && (i == 1 || result[1] == old(a[1]))
+    ensures (i != 2 || result[2] == x) && (i == 2 || result[2] == old(a[2]))
+{
+    var copy = a
+    copy[i] = x
+    copy
+}
+
+verified fn get(a: [3]i64, i: i64) -> i64
+    requires 0 <= i && i < 3
+    ensures at_index(a, i, result)
+{
+    a[i]
+}
+```
+
+읽기와 쓰기 모두 먼저 `0 <= i`와 `i < N`을 증명합니다. 그다음 가능한 위치마다
+경로를 나눠 해당 원소만 읽거나 갱신합니다. 위에서 `i < 3`을 `i <= 3`으로
+바꾸면 배열 끝을 벗어날 수 있어 검증에 실패합니다.
+
+계약에서 `a[0]`처럼 직접 쓰는 첨자는 범위 안의 정수 리터럴이어야 합니다.
+`at_index(a, i, x)`는 `i`가 유효하고 그 위치의 값이 `x`라는 뜻입니다.
+`old`는 함수 진입 시점의 값을 참조합니다. `requires` 앞의 `ghost`는 진입 시점의
+식에 이름을 붙입니다. 실행 코드에서는 이 이름을 쓸 수 없습니다.
+
+## 정렬과 순열
+
+[examples/verified_sort.jhp](../../examples/verified_sort.jhp)
+
+```jihoop check
+// A four-wire sorting network with five compare-exchanges.
+verified fn sort4(a: [4]i64) -> [4]i64
+    ensures sorted(result)
+    ensures permutation(result, old(a))
+{
+    var b = a
+    if b[0] > b[1] { let t = b[0]; b[0] = b[1]; b[1] = t }
+    if b[2] > b[3] { let t = b[2]; b[2] = b[3]; b[3] = t }
+    if b[0] > b[2] { let t = b[0]; b[0] = b[2]; b[2] = t }
+    if b[1] > b[3] { let t = b[1]; b[1] = b[3]; b[3] = t }
+    if b[1] > b[2] { let t = b[1]; b[1] = b[2]; b[2] = t }
+    b
+}
+```
+
+`sorted`는 이웃한 모든 원소가 비내림차순임을 뜻합니다. 상수 배열을 반환해도
+이 조건만은 만족할 수 있습니다. 별도 절 `ensures permutation(result, old(a))`는
+각 반환 경로에서 출력 원소마다 같은 선형식인 입력 원소를 하나씩 찾아 한 번만
+사용합니다. 따라서 중복 횟수도 보존됩니다. 이 방식은 같은 값임을 경로 조건으로만
+알 수 있는 경우에는 실패할 수 있습니다. 호출자는 정렬 조건을 가져다 쓸 수 있지만
+순열 증거는 정렬 함수 안에서만 검사합니다.
+
+## 이진 탐색과 종료
+
+[examples/verified_search.jhp](../../examples/verified_search.jhp)
+
+```jihoop check
+// Half-open search interval. Every input must exit within three rounds.
+verified fn binary_search(a: [7]i64, key: i64) -> i64
+    requires sorted(a)
+    ensures search_result(a, key, result)
+{
+    var lo = 0
+    var hi = 7
+    while lo < hi unroll 3 {
+        let mid = lo + (hi - lo) / 2
+        let probe = a[mid]
+        if probe == key { return mid }
+        if probe < key { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+
+// The search contract proves that a nonnegative result is in bounds
+// and that reading it gives the requested key.
+verified fn find_or(a: [7]i64, key: i64, fallback: i64) -> i64
+    requires sorted(a)
+    ensures result == key || result == fallback
+{
+    let i = binary_search(a, key)
+    if i < 0 { fallback } else { a[i] }
+}
+```
+
+`search_result(a, key, i)`는 일치하는 위치를 반환하거나, 일치하는 원소가
+하나도 없을 때에만 `-1`을 반환하도록 합니다. 중복된 키는 어느 위치든 허용합니다.
+`find_or`는 이 계약으로 다시 읽는 위치의 안전성과 값을 증명합니다.
+
+`unroll k`는 `1`부터 `64`까지의 상한을 받습니다. 마지막 반복 뒤에도 조건이
+참일 수 있으면 검증에 실패합니다. 위에서 상한을 2로 줄여 확인할 수 있습니다.
+실행 코드는 그대로 반복합니다. 중간 위치 계산의 나눗셈은 경로별로 두 피연산자가
+부호 없는 32비트 범위의 상수이고 제수가 양수일 때 지원합니다.
+
+## 셀 소유권과 분리 논리
+
+[examples/verified_cells.jhp](../../examples/verified_cells.jhp)
+
+```jihoop check
+verified fn swap_cells(p: *i64, q: *i64) -> i64
+    ghost before = *p
+    requires owns(p) ** owns(q)
+    ensures *p == old(*q)
+    ensures *q == before
+    ensures result == *p
+{
+    let t = *p
+    *p = *q
+    *q = t
+    *p
+}
+
+// The third cell stays in the caller's frame.
+verified fn framed_swap(p: *i64, q: *i64, r: *i64) -> i64
+    requires owns(p) ** owns(q) ** reads(r)
+    ensures *p == old(*q) && *q == old(*p)
+    ensures *r == old(*r) && result == old(*r)
+{
+    swap_cells(p, q)
+    *r
+}
+
+verified fn demo(a: i64, b: i64) -> i64
+    ensures result == b
+{
+    var x = a
+    var y = b
+    var saved = 42
+    framed_swap(&x, &y, &saved)
+    x
+}
+```
+
+`ghost` 다음, 일반 사전조건 앞에 공간 사전조건을 한 번 씁니다. 각 `*i64`
+매개변수는 호출 동안 유효하고 정렬 요건을 지키며 초기화된 셀 하나를 가리켜야
+합니다. `owns`는 읽기와 쓰기를, `reads`는 읽기만 허용합니다. `**`로 연결한
+셀들은 읽기 전용이라도 서로 겹칠 수 없습니다.
+
+검증된 호출자는 매개변수로 받은 셀이나 함수 최상위 블록의 `var x: i64`에서
+`&x`로 얻은 셀을 넘깁니다. 같은 셀의 별칭 둘을 `swap_cells`에 넘기면 거부합니다.
+호출 후 권한은 돌아옵니다. 쓰기 가능한 셀만 새 기호로 바꾸고 사후조건으로 값을
+제약합니다. 프레임 규칙에 따라 넘기지 않은 `r`은 그대로입니다.
+
+## 보장 범위
+
+- 일반 함수에서 호출할 때는 호출자가 모든 사전조건을 지켜야 합니다. 런타임에
+  권한을 검사하지 않습니다. 포인터 반환, 임의의 주소 계산, 동적 할당과 해제,
+  재귀적 힙 술어는 지원하지 않습니다. 간접 쓰기나 셀 계약이 있는 호출을 포함한
+  반복문은 `unroll`을 사용하세요.
+- 배열은 최대 32개 원소, 경로당 독립 기호는 최대 32개입니다. 호출 결과와 갱신된
+  셀도 포함합니다. 경로가 많으면 작업량 한도에 먼저 도달할 수 있습니다.
+- 최적화 전 Core를 검증합니다. 산술 모순 증거는 커널로 재검사하며, 소스 변환,
+  경로 분할, 순열 대응과 셀 권한 검사는 컴파일러를 신뢰합니다. 기계어의
+  정확성은 보장 범위 밖입니다.
