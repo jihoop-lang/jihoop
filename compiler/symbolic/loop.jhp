@@ -1,0 +1,106 @@
+// Bind annotations to Core labels and lexical slots during lowering.
+// They have no instruction encoding and do not change executable code.
+struct IntLoop {
+    site: *Token
+    header: *Ins
+    test: *Ins
+    exit: *Ins
+    frontier: i64
+    invariant: *IntExpr
+    measure: *IntExpr
+    next: *IntLoop
+}
+
+// Persistent stack: sibling paths share only the header's immutable rank.
+struct Iteration {
+    loop: *IntLoop
+    rank: *Linear
+    outer: *Iteration
+}
+
+fn loop_contract(c: *Compiler, l: *Loop, site: *Token, frontier: i64) {
+    let f = c.body.func
+    if f == null || f.contract_item == null || f.contract_item.contract.integer == null { return }
+    let spec = alloc_one(IntLoop, c.mem)
+    spec.site = site
+    spec.header = l.before
+    spec.exit = l.after
+    spec.test = c.body.last
+    spec.frontier = frontier
+    var scope = zeroed(FormulaScope)
+    scope.c = c
+    scope.f = f
+    scope.loop = true
+    spec.invariant = int_clauses(&scope, "invariant")
+    if spec.invariant == null { error(site, "verified loop needs invariant") }
+    if !eat(c, "decreases") { error(site, "verified loop needs decreases") }
+    spec.measure = int_expr(&scope, 1, 0)
+    if spec.measure.predicate { error(spec.measure.site, "decreases needs an integer expression") }
+    spec.next = c.body.int_loops
+    c.body.int_loops = spec
+}
+
+fn find_int_loop(e: *Execution, header: *Ins) -> *IntLoop {
+    var loop = e.body.int_loops
+    while loop != null && loop.header != header { loop = loop.next }
+    if loop == null { error(header.token, "missing loop annotations") }
+    return loop
+}
+
+// Every instruction that can change an old slot has one destination.
+// This includes writes inside the condition and in nested loops. Fresh
+// symbols sever the relation with entry values, keeping unmodified facts.
+fn forget_writes(e: *Execution, path: *IntPath, loop: *IntLoop) {
+    let v = e.prover
+    let changed = alloc_array(bool, v.mem, loop.frontier)
+    var i = loop.header.next
+    while i != loop.exit {
+        linear_step(v)
+        if i.kind != OP_JUMP && i.kind != OP_FALSE && i.kind != OP_RETURN && i.kind != OP_LABEL &&
+            i.dst < loop.frontier && !changed[i.dst] {
+            if i.dst < e.body.inputs { error(i.token, "loop writes a function argument") }
+            fresh_integer(e, path, i.dst)
+            changed[i.dst] = true
+        }
+        i = i.next
+    }
+}
+
+fn enter_loop(e: *Execution, path: *IntPath, loop: *IntLoop) {
+    let v = e.prover
+    prove_formula(v, path.facts, path.frame, null, loop.invariant, "loop invariant not established")
+    forget_writes(e, path, loop)
+    var cases = restrict_formula(v, path.facts, path.frame, null, loop.invariant, true)
+    let it = alloc_one(Iteration, v.mem)
+    it.loop = loop
+    it.outer = path.iteration
+    it.rank = formula_value(v, path.frame, null, loop.measure)
+    while cases != null {
+        if !inconsistent(v, cases.facts) {
+            let p = enqueue_path(e, path, cases.facts)
+            p.iteration = it
+        }
+        cases = cases.next
+    }
+}
+
+fn loop_header(e: *Execution, path: *IntPath, header: *Ins) {
+    let v = e.prover
+    let loop = find_int_loop(e, header)
+    let it = path.iteration
+    if it == null || it.loop != loop {
+        var outer = it
+        while outer != null {
+            if outer.loop == loop { error(loop.site, "unsupported jump across loop boundaries") }
+            outer = outer.outer
+        }
+        enter_loop(e, path, loop)
+        return
+    }
+    // Both the fall-through back edge and explicit continue arrive here.
+    prove_formula(v, path.facts, path.frame, null, loop.invariant, "loop invariant not preserved")
+    v.site = loop.measure.site
+    let now = formula_value(v, path.frame, null, loop.measure)
+    let drop = linear_add(v, it.rank, now, -1)
+    prove_nonnegative(v, path.facts, strict_form(v, drop), "loop measure does not strictly decrease")
+}
