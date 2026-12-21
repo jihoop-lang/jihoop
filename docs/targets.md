@@ -136,6 +136,16 @@ A return value of zero sets `pair.open` and supplies `pair.read_fd` and
 `pair.write_fd`. A negative return value gives the error. Close each end
 separately or use `os_close_pipe(&pair)` while you still own both.
 
+`os_wait_fd(fd, POLLIN, ms)` waits for input or EOF. Use `POLLOUT` for
+output. It returns 1 for readiness, 0 for a timeout and a negative error
+for a bad descriptor or a failed call. Negative timeouts wait indefinitely.
+For several descriptors build adjacent `PollFd` entries with
+`poll_fd(fd, events)` and pass the first address and count to
+`os_poll_fds(first, count, ms)`. A descriptor outside the nonnegative
+signed 32-bit range disables that entry. The result counts ready entries
+or reports a negative error. After success, `poll_events(entry)` includes
+the returned mask, which may contain `POLLERR`, `POLLHUP` or `POLLNVAL`.
+
 On Linux, [std.directory](../lib/std/directory.jhp) reads one name at a
 time. Call `open_dir(a, path)`, then `next_file(dir)` until it returns
 `null`. The name is borrowed until the next call. Copy it before storing

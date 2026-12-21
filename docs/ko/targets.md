@@ -136,6 +136,15 @@ fn main() -> i64 {
 오류가 나면 음수를 반환합니다. 각 끝을 따로 닫거나 두 끝을 모두 가지고 있다면
 `os_close_pipe(&pair)`로 함께 닫으세요.
 
+`os_wait_fd(fd, POLLIN, ms)`는 입력이나 EOF를 기다립니다. 쓰기에는
+`POLLOUT`을 사용하세요. 준비되면 1, 시간 초과면 0, 잘못된 파일 번호나
+호출 실패에는 음수 오류를 반환합니다. 대기 시간이 음수면 계속 기다립니다.
+여러 파일을 기다리려면 `poll_fd(fd, events)`로 `PollFd` 항목을 연속해서
+배치하고 `os_poll_fds(first, count, ms)`에 첫 주소와 개수를 전달합니다.
+파일 번호가 0에서 2³¹−1 사이를 벗어나면 그 항목은 건너뜁니다.
+결과는 준비된 항목 수 또는 음수 오류입니다. 성공하면 `poll_events(entry)`로
+각 항목의 결과를 읽습니다. `POLLERR`, `POLLHUP`, `POLLNVAL`도 올 수 있습니다.
+
 리눅스의 [std.directory](../../lib/std/directory.jhp)는 파일 이름을 하나씩
 읽습니다. `open_dir(a, path)`로 열고 `next_file(dir)`이 `null`을 반환할
 때까지 반복하세요. 파일 이름은 다음 호출 전까지 유효하므로 저장하려면
