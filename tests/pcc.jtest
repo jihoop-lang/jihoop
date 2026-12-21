@@ -182,3 +182,84 @@ write_text(args[0], body.replace("if fst(x) {{ snd(t) }} else {{ fst(t) }}", "if
         exec "${bin}" "check" "${tmp}/bad.jhp" status 1 diagnostic "cubical type mismatch"
     }
 }
+
+group inductive-pcc "Check countdown induction independently of execution fuel" {
+    before { needs jproof env "PATH" "" }
+    test both "Prove a loop and recurrence on a full input word" {
+        exec "${bin}" "check" "--core-proof" "${tmp}/cert" "--inductive" "examples/pcc_induction.jhp"
+        exec "out/jproof" "${tmp}/cert" stdout "checked Core result: 6 * argc + 14\n"
+        exec "${bin}" "build" "-O3" "--pcc" "--inductive" "examples/pcc_induction.jhp" "-o" "${tmp}/prog"
+        exec "out/jproof" "${tmp}/prog" stdout "checked executable\nchecked Core result: 6 * argc + 14\n"
+        exec "${tmp}/prog" "a" "b" status 32
+    }
+    test large "Check more iterations than the graph interpreter allows" {
+        write "${tmp}/loop.jhp" "fn main(n:i64)->i64 { var i=n; var a=n; while i != 0 { a += 9; i -= 1 }; a }"
+        exec "${bin}" "check" "--inductive" "--core-proof" "${tmp}/cert" "${tmp}/loop.jhp"
+        exec "out/jproof" "${tmp}/cert" stdout "checked Core result: 10 * argc + 0\n"
+    }
+    test rank "Reject a stalled countdown" {
+        write "${tmp}/loop.jhp" "fn main(n:i64)->i64 { var i=n; while i != 0 { i += 0 }; i }"
+        exec "${bin}" "check" "--inductive" "--core-proof" "${tmp}/cert" "${tmp}/loop.jhp" status 1 diagnostic "invalid induction ranking function"
+    }
+    test nonlinear "Reject a summary matching only the first two values" {
+        write "${tmp}/rec.jhp" "fn main(n:i64)->i64 { if n == 0 { return 1 }; main(n - 1) * 2 }"
+        exec "${bin}" "check" "--inductive" "--core-proof" "${tmp}/cert" "${tmp}/rec.jhp" status 1 diagnostic "recursion has no affine summary"
+    }
+    test recursive "Reject a call on the same argument" {
+        write "${tmp}/rec.jhp" "fn main(n:i64)->i64 { if n == 0 { return 1 }; main(n) + 2 }"
+        exec "${bin}" "check" "--inductive" "--core-proof" "${tmp}/cert" "${tmp}/rec.jhp" status 1 diagnostic "recursion must decrease by one"
+    }
+    test invariant "Reject an accumulator whose delta changes" {
+        write "${tmp}/loop.jhp" "fn main(n:i64)->i64 { var i=n; var a=1; while i != 0 { a *= 2; i -= 1 }; a }"
+        exec "${bin}" "check" "--inductive" "--core-proof" "${tmp}/cert" "${tmp}/loop.jhp" status 1 diagnostic "loop invariant is not inductive"
+    }
+}
+
+group pointer-refinement "Compare mutable tree operations with the indexed kernel model" {
+    before { needs jproof prelude `import "testing/refinement.jhps" as refine` }
+    test rotations "Symbolically replay actual Core stores and prove both rotation laws" {
+        script `refine.rotations(args[0])` "${tmp}"
+    }
+    test inserts "Kernel-check every concrete insertion through eight input nodes" {
+        script `refine.insertions(args[0])` "${tmp}"
+    }
+}
+
+group pipeline-proof "Compare independent source semantics with checked Core and exit code" {
+    before { needs jproof env "PATH" "" }
+    test source "Check whole-word source agreement for a loop and a recursive helper" {
+        exec "${bin}" "build" "--pcc" "--inductive" "-O3" "examples/pcc_induction.jhp" "-o" "${tmp}/prog"
+        exec "out/jproof" "${tmp}/prog" "examples/pcc_induction.jhp" stdout "checked source result\nchecked executable\nchecked Core result: 6 * argc + 14\n"
+        script `write_text(args[0],read_text("examples/pcc_induction.jhp").replace("acc += 3","acc += 259"))` "${tmp}/changed.jhp"
+        exec "out/jproof" "${tmp}/prog" "${tmp}/changed.jhp" status 1 diagnostic "source and Core results differ"
+    }
+    test coefficients "Decode both multi-byte WASI constants and ARM immediates" {
+        write "${tmp}/source.jhp" "fn main(n:i64)->i64 { (n + 1) * 192 - 1 }"
+        exec "${bin}" "build" "--pcc" "--target" "wasm32" "${tmp}/source.jhp" "-o" "${tmp}/wasm"
+        exec "out/jproof" "${tmp}/wasm" "${tmp}/source.jhp" stdout "checked source result\nchecked executable\nchecked Core result: 192 * argc + 191\n"
+        exec "${bin}" "build" "--pcc" "--target" "aarch64" "${tmp}/source.jhp" "-o" "${tmp}/arm"
+        exec "out/jproof" "${tmp}/arm" "${tmp}/source.jhp"
+    }
+    test trailing "Require the whole source file" {
+        write "${tmp}/source.jhp" "fn main(n:i64)->i64 { n }"
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "${tmp}/source.jhp"
+        write "${tmp}/other.jhp" "fn main(n:i64)->i64 { n } fn extra()->i64 { 42 }"
+        exec "out/jproof" "${tmp}/proof" "${tmp}/other.jhp" status 1 diagnostic "source main must be last"
+    }
+    test upward "Prove an increasing counter with an affine trip count" {
+        write "${tmp}/src.jhp" "fn main(n:i64)->i64 { var i=0; var end=n*2+3; var a=7; while i != end { i += 1; a += 5 }; a }"
+        exec "${bin}" "build" "-O3" "--pcc" "--inductive" "${tmp}/src.jhp" "-o" "${tmp}/prog"
+        exec "out/jproof" "${tmp}/prog" "${tmp}/src.jhp" stdout "checked source result\nchecked executable\nchecked Core result: 10 * argc + 22\n"
+        exec "${tmp}/prog" "x" status 42
+    }
+    test forged "Reject an altered optimized loop initializer" {
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "--inductive" "examples/pcc_induction.jhp"
+        script `let data = read_bytes(args[0])
+let start = 24 + data[8] + 256 * data[9]
+var pc = start + 40
+while data[pc] != 2 || data[pc + 16] != 7 { pc += 40 }
+let pos = pc + 16
+write_bytes(args[1], data[:pos] + b"!" + data[pos+1:])` "${tmp}/proof" "${tmp}/bad"
+        exec "out/jproof" "${tmp}/bad" status 1 diagnostic "optimization changed the result"
+    }
+}

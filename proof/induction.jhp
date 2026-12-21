@@ -1,0 +1,210 @@
+// All coefficients are words. A form denotes n*input + t*iteration + b.
+// During a recursive step the second variable is the smaller call's result.
+struct Form { n: i64, t: i64, b: i64, ready: bool }
+struct Derivation {
+    mem: *Arena
+    program: *Program
+    summaries: *Form
+    active: *bool
+    show: bool
+}
+
+fn constant_form(b: i64) -> Form {
+    var r = zeroed(Form)
+    r.ready = true
+    r.b = b
+    r
+}
+
+fn read_form(regs: *Form, i: i64) -> Form {
+    if !regs[i].ready { fatal("induction reads an unconstrained slot") }
+    regs[i]
+}
+
+fn scale(x: Form, k: i64) -> Form {
+    var r = constant_form(k * x.b)
+    r.n = k * x.n
+    r.t = k * x.t
+    r
+}
+
+fn plus(a: Form, b: Form) -> Form {
+    var r = constant_form(a.b + b.b)
+    r.n = a.n + b.n
+    r.t = a.t + b.t
+    r
+}
+
+fn straight(d: *Derivation, id: i64, regs: *Form, start: i64, stop: i64, step: bool) {
+    let f = d.program.blocks + id
+    var pc = start
+    while pc < stop {
+        let i = f.code + 40 * pc
+        let op = number(i)
+        let dst = number(i + 8)
+        let x = number(i + 16)
+        let y = number(i + 24)
+        pc += 1
+        if op == 1 { continue }
+        if op == 2 { regs[dst] = constant_form(x); continue }
+        if op != 4 && op != 10 && (op < 13 || op > 15) { fatal("unsupported induction body") }
+        if op == 10 && y != 1 { fatal("induction needs unary calls") }
+        let a = read_form(regs, x)
+        if op == 4 { regs[dst] = a; continue }
+        if op == 10 {
+            let callee = number(i + 32)
+            if callee == id {
+                if !step || a.n != 1 || a.t != 0 || a.b != -1 { fatal("recursion must decrease by one") }
+                regs[dst] = constant_form(0)
+                regs[dst].t = 1
+            } else {
+                let summary = prove_function(d, callee)
+                regs[dst] = plus(scale(a, summary.n), constant_form(summary.b))
+            }
+            continue
+        }
+        let b = read_form(regs, y)
+        if op == 13 { regs[dst] = plus(a, b) }
+        else if op == 14 { regs[dst] = plus(a, scale(b, -1)) }
+        else if a.n == 0 && a.t == 0 { regs[dst] = scale(b, a.b) }
+        else if b.n == 0 && b.t == 0 { regs[dst] = scale(a, b.b) }
+        else { fatal("nonlinear induction step") }
+    }
+}
+
+fn result(d: *Derivation, id: i64, regs: *Form, start: i64, end: i64, step: bool) -> Form {
+    let f = d.program.blocks + id
+    if end <= start { fatal("missing induction return") }
+    let ret = f.code + (end - 1) * 40
+    if number(ret) != 12 { fatal("expected final induction return") }
+    straight(d, id, regs, start, end - 1, step)
+    read_form(regs, number(ret + 16))
+}
+
+fn guard(f: *Block, regs: *Form, branch: i64, loop: bool) -> Form {
+    let cmp = f.code + (branch - 1) * 40
+    let test = cmp + 40
+    if number(cmp) != (if loop { 24 } else { 23 }) || number(cmp + 8) != number(test + 16) {
+        fatal("induction needs an equality guard")
+    }
+    let a = read_form(regs, number(cmp + 16))
+    let b = read_form(regs, number(cmp + 24))
+    let diff = plus(a, scale(b, -1))
+    if !loop && ((diff.n != 1 && diff.n != -1) || diff.t != 0 || diff.b != 0) { fatal("invalid induction ranking function") }
+    regs[number(cmp + 8)] = constant_form(if loop { 1 } else { 0 })
+    diff
+}
+
+fn iteration(d: *Derivation, id: i64, head: *Form, start: i64, branch: i64, jump: i64, difference: *Form) -> *Form {
+    let f = d.program.blocks + id
+    let regs = alloc_array(Form, d.mem, f.slots)
+    copy_array(Form, regs, head, f.slots)
+    straight(d, id, regs, start, branch - 1, false)
+    *difference = guard(f, regs, branch, true)
+    straight(d, id, regs, branch + 1, jump, false)
+    regs
+}
+
+fn loop_law(d: *Derivation, id: i64, head: *Form, branch: i64, exit_pc: i64) -> Form {
+    let f = d.program.blocks + id
+    let jump = exit_pc - 1
+    let start = number(f.code + jump * 40 + 32)
+    if start >= branch - 1 { fatal("invalid induction back edge") }
+    straight(d, id, head, 0, start, false)
+    // Infer a candidate translation from the first step. Slots without
+    // initial values remain unconstrained at every visit to the header.
+    var diff = zeroed(Form)
+    let first = iteration(d, id, head, start, branch, jump, &diff)
+    var j = 0
+    while j < f.slots {
+        if head[j].ready { head[j].t = first[j].b - head[j].b }
+        j += 1
+    }
+    let next = iteration(d, id, head, start, branch, jump, &diff)
+    // If the comparison gap moves by one in either direction, the
+    // unsigned distance to equality decreases by one on every taken edge.
+    if diff.t != -1 && diff.t != 1 { fatal("invalid induction ranking function") }
+    let distance = scale(diff, -diff.t)
+    j = 0
+    while j < f.slots {
+        if head[j].ready {
+            let a = head[j]
+            let b = next[j]
+            if b.n != a.n || b.t != a.t || b.b != a.b + a.t { fatal("loop invariant is not inductive") }
+            // Substitute the first iteration at which the gap is zero.
+            head[j].n += a.t * distance.n
+            head[j].b += a.t * distance.b
+            head[j].t = 0
+        }
+        j += 1
+    }
+    straight(d, id, head, start, branch - 1, false)
+    head[number(f.code + branch * 40 + 16)] = constant_form(0)
+    if d.show {
+        print("loop: invariant preserved, rank ")
+        print_int(distance.n); print("*n + "); print_int(distance.b); println(" - t")
+    }
+    result(d, id, head, exit_pc, f.length, false)
+}
+
+fn recursion_law(d: *Derivation, id: i64, regs: *Form, branch: i64, target: i64) -> Form {
+    let f = d.program.blocks + id
+    straight(d, id, regs, 0, branch - 1, false)
+    guard(f, regs, branch, false)
+    let base = alloc_array(Form, d.mem, f.slots)
+    copy_array(Form, base, regs, f.slots)
+    base[number(f.code + branch * 40 + 16)] = constant_form(1)
+    let at_zero = result(d, id, base, branch + 1, target, false)
+    let step = result(d, id, regs, target, f.length, true)
+    // F(n) = u*n + v*F(n-1) + w. Solve for F(n) = k*n + b
+    // from n=0,1 and verify both coefficients for every successor.
+    var law = constant_form(at_zero.b)
+    law.n = step.n + step.t * law.b + step.b - law.b
+    if step.n + step.t * law.n != law.n || step.t * (law.b - law.n) + step.b != law.b {
+        fatal("recursion has no affine summary")
+    }
+    if d.show { println("recursion: base and successor checked, rank n") }
+    law
+}
+
+fn prove_function(d: *Derivation, id: i64) -> Form {
+    if d.active[id] { fatal("mutual induction is unsupported") }
+    if d.summaries[id].ready { return d.summaries[id] }
+    d.active[id] = true
+    let f = d.program.blocks + id
+    if f.inputs != 1 { fatal("induction needs one i64 input") }
+    let regs = alloc_array(Form, d.mem, f.slots)
+    regs[0] = constant_form(0)
+    regs[0].n = 1
+    var branch = 0
+    while branch < f.length && number(f.code + branch * 40) != 9 { branch += 1 }
+    var law = zeroed(Form)
+    if branch == f.length { law = result(d, id, regs, 0, f.length, false) }
+    else {
+        let target = number(f.code + branch * 40 + 32)
+        if branch == 0 || target <= branch + 1 { fatal("invalid induction branch") }
+        if number(f.code + (target - 1) * 40) == 8 {
+            law = loop_law(d, id, regs, branch, target)
+        } else {
+            law = recursion_law(d, id, regs, branch, target)
+        }
+    }
+    d.active[id] = false
+    d.summaries[id] = law
+    law
+}
+
+fn induction(mem: *Arena, code: *Buffer, show: bool) -> Affine {
+    var p = graph(code, mem)
+    var d = zeroed(Derivation)
+    d.mem = mem
+    d.program = &p
+    d.summaries = alloc_array(Form, mem, p.count)
+    d.active = alloc_array(bool, mem, p.count)
+    d.show = show
+    let law = prove_function(&d, 0)
+    var value = zeroed(Affine)
+    value.k = law.n
+    value.b = law.b
+    value
+}

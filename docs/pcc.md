@@ -138,6 +138,77 @@ the fixed lookup instructions and table address on all three targets.
 It checks every entry against the derived status. The instruction decoder
 assumes the documented ABI and container layout.
 
+## Full-word induction and source comparison
+
+Use `--inductive` for a counter that may cross many byte boundaries.
+[This example](../examples/pcc_induction.jhp) computes `3*n + 7` twice.
+For three arguments including the program name the exit status is 32.
+
+```sh
+jbuild build jproof
+out/jihoop check -O3 --inductive --core-proof out/count.jpc examples/pcc_induction.jhp
+out/jproof out/count.jpc --show
+out/jihoop build -O3 --pcc --inductive examples/pcc_induction.jhp -o out/count
+out/jproof out/count examples/pcc_induction.jhp
+out/count a b
+echo $?
+```
+
+```jihoop check
+fn count(n: i64) -> i64 {
+    if n == 0 { return 7 }
+    count(n - 1) + 3
+}
+fn main(n: i64) -> i64 {
+    var i = n
+    var acc = 7
+    while i != 0 {
+        i -= 1
+        acc += 3
+    }
+    count(n) + acc
+}
+```
+
+`JINDU 1` carries both Core graphs. The checker reconstructs the proof
+on each side of optimization without running the loop or unfolding a call
+chain. It compares the full 64-bit results. The same graph size limits
+apply. Each function takes one word and returns one word. It may contain
+straight-line code, one loop or one recursive case split. Other calls
+must form an acyclic graph.
+
+* At a loop header, initialized slots have candidate forms
+  `a*n + b*t + c` for input `n` and iteration `t`. The first step suggests
+  `b`. Symbolic execution must prove the invariant at `t+1` for arbitrary
+  `n,t`. A `!=` comparison gap must move by +1 or -1 per iteration.
+  The unsigned distance to equality decreases to zero, including across
+  word wraparound. Substituting the exit iteration gives the result.
+* A recursive definition tests `n == 0` and calls itself only on `n-1`.
+  The checker solves for an affine summary from the base and first
+  successor, then verifies the successor equation coefficient by coefficient.
+  Nonlinear summaries, mutual recursion and unsupported control flow fail.
+  This proof assumes mathematical call frames. It gives no stack-space
+  bound for running the original recursion in an ordinary build.
+
+Passing a source file to `jproof` adds an independent comparison for
+affine results. Supply a well-formed, single-file program with unary
+`i64` functions, helpers before callers and `main` last. The small reader
+supports nonnegative decimal literals up to 2147483647, parentheses,
+addition, subtraction, affine multiplication, local `var` initializers
+and calls to earlier functions. A loop compares a variable with another
+variable or a literal and updates locals by literal increments or decrements.
+The recursive form uses a literal base and adds or subtracts a literal
+from the smaller call. The reader computes the result directly from those
+source rules. It does not type-check arbitrary Jihoop or authenticate files.
+A different source with the same result can pass.
+
+For affine ELF and WASI images, a second decoder checks load addresses,
+instructions and immediate coefficients against the low byte of the
+proved result. Together these checks validate a specific source, Core pair
+and executable under the stated semantics. The independent reader, Core
+rules, decoder and target ABI are trusted. The entire compiler is not
+proved correct by this procedure.
+
 ## Unbounded kernel theorems
 
 ```sh
@@ -154,9 +225,20 @@ sequence. The insertion functions preserve these shapes by construction.
 An insertion keeps the index or increases it by one. `rotate` proves
 in-order sequence preservation for arbitrary subtrees. The kernel checks
 these statements without a node bound. They concern functional models.
-The mutable arena implementations below are checked separately. A
-refinement proof relating them, deletion correctness and a general
-membership theorem for insertion remain open.
+Run `jbuild test pointer-refinement` to relate the two implementations.
+The rotation test reads actual unoptimized Core for both pointer rotations,
+checks the height helpers against their expected bodies and symbolically
+executes field updates with two distinct writable nodes and three disjoint
+framed subtrees. It checks cached heights and passes the resulting shapes
+and in-order laws to the kernel. This assumes the node layout and heights
+that fit in a word.
+
+`out/jproof --refinements` emits 1214 insertion statements for the model
+below. The test appends them in batches to `proof/theorems/balance.jhp`.
+For each concrete insertion, the kernel reduces the functional insertion
+and compares every key, link shape and color with the reified heap.
+This covers inputs through eight nodes. Unbounded refinement of whole
+updates, deletion correctness and a general membership theorem remain open.
 
 [The compiler model](../proof/theorems/dispatch.jhp) proves by induction
 that specializing scalar expressions with residue-based tests preserves
