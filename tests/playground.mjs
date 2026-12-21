@@ -15,6 +15,12 @@ async function compile(data) {
 }
 
 const examples = JSON.parse(read('examples.json'))
+const exampleStatuses = new Map([
+  ['examples/choice.jhp', 40],
+  // With no additional arguments, argc includes only the program name.
+  ['examples/pcc_flow.jhp', 3],
+  ['examples/pcc_induction.jhp', 20],
+])
 for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/kernel.jhp') {
     const proof = await compile({name, source, mode: 'check'})
@@ -23,7 +29,7 @@ for (const [name, source] of Object.entries(examples)) {
   }
   const result = await compile({name, source})
   assert.equal(result.error, 0, name + '\n' + result.output)
-  assert.equal(result.status, name === 'examples/choice.jhp' ? 40 : 0, name)
+  assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
 }
 console.log('Language and kernel examples passed')
 
