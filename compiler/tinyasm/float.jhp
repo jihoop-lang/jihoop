@@ -1,0 +1,161 @@
+// The scalar core hands us RAX and RCX. XMM0..1 are scratch and never
+// hold values across instructions or calls. Only SSE2 is required.
+fn x_float_move(b: *Buffer, to_float: bool, size: i64, vec: i64, reg: i64) {
+    push(b, 0x66)
+    if size == 8 || vec >= 8 || reg >= 8 { push(b, rex(size == 8, vec >= 8, false, reg >= 8)) }
+    push(b, 0x0f)
+    push(b, if to_float { 0x6e } else { 0x7e })
+    push(b, pack_fields(3, vec, reg))
+}
+
+fn x_scalar(b: *Buffer, size: i64, op: i64, dst: i64, src: i64) {
+    push(b, if size == 4 { 0xf3 } else { 0xf2 })
+    if op == 0x2a || op == 0x2c { push(b, 0x48) }
+    push(b, 0x0f)
+    push(b, op)
+    push(b, pack_fields(3, dst, src))
+}
+
+fn x_ucomi(b: *Buffer, size: i64, right: i64) {
+    if size == 8 { push(b, 0x66) }
+    le(b, 0x2e0f, 2)
+    push(b, 0xc0 | right)
+}
+
+fn x_float_limit(b: *Buffer, size: i64, power: i64) {
+    let p = precision(size)
+    mov_imm(b, RCX, (p.bias + power) << p.fraction)
+    x_float_move(b, true, size, 1, RCX)
+    x_ucomi(b, size, 1)
+}
+
+fn x_to_integer(b: *Buffer, size: i64, unsigned: bool) {
+    let ordinary = local_label(b)
+    let done = local_label(b)
+    mov_imm(b, RAX, 0)
+    if unsigned {
+        le(b, 0xc9ef0f66, 4) // pxor xmm1, xmm1
+        x_ucomi(b, size, 1)
+        rel32(b, 0x0f82, done) // unordered or negative
+        x_float_limit(b, size, 64)
+        mov_imm(b, RAX, -1)
+        rel32(b, 0x0f83, done)
+        x_float_limit(b, size, 63)
+        rel32(b, 0x0f82, ordinary)
+        x_scalar(b, size, 0x5c, 0, 1)
+        x_scalar(b, size, 0x2c, RAX, 0)
+        mov_imm(b, RCX, -9223372036854775808)
+        reg_op(b, 0x09, RCX, RAX)
+    } else {
+        x_float_limit(b, size, 63)
+        rel32(b, 0x0f8a, done) // unordered
+        rel32(b, 0x0f82, ordinary)
+        mov_imm(b, RAX, 9223372036854775807)
+    }
+    rel32(b, 0xe9, done)
+    bind(b, ordinary)
+    x_scalar(b, size, 0x2c, RAX, 0)
+    bind(b, done)
+}
+
+fn x_from_integer(b: *Buffer, size: i64, unsigned: bool) {
+    if !unsigned { x_scalar(b, size, 0x2a, 0, RAX); return }
+    let ordinary = local_label(b)
+    let done = local_label(b)
+    reg_op(b, 0x85, RAX, RAX)
+    rel32(b, 0x0f89, ordinary)
+    // Halve large unsigned values, retaining a sticky bit, then double.
+    reg_op(b, 0x89, RAX, RCX)
+    reg_op(b, 0xd1, 5, RAX)
+    immediate_op(b, 4, RCX, 1)
+    reg_op(b, 0x09, RCX, RAX)
+    x_scalar(b, size, 0x2a, 0, RAX)
+    x_scalar(b, size, 0x58, 0, 0)
+    rel32(b, 0xe9, done)
+    bind(b, ordinary)
+    x_scalar(b, size, 0x2a, 0, RAX)
+    bind(b, done)
+}
+
+fn float_opcode(k: i64) -> i64 {
+    if k == OP_ADD { return 0x58 }
+    if k == OP_SUB { return 0x5c }
+    if k == OP_MUL { return 0x59 }
+    return 0x5e
+}
+
+fn x_float(b: *Buffer, m: *MathOp) {
+    let size = m.source.size
+    let k = m.op
+    if m.source.kind != TY_FLOAT {
+        x_from_integer(b, m.result.size, wide_unsigned(m.source))
+    } else {
+        x_float_move(b, true, size, 0, RAX)
+        if k == CAST_NUMBER {
+            if m.result.kind != TY_FLOAT { x_to_integer(b, size, wide_unsigned(m.result)); return }
+            x_scalar(b, size, 0x5a, 0, 0)
+        } else {
+            x_float_move(b, true, size, 1, RCX)
+            if k >= OP_EQ {
+                let swap = (k == OP_GT || k == OP_GE) as i64
+                x_scalar(b, size, 0xc2, swap, 1 - swap)
+                var mode = 0
+                if k == OP_NE { mode = 4 }
+                if k == OP_LT || k == OP_GT { mode = 1 }
+                if k == OP_LE || k == OP_GE { mode = 2 }
+                push(b, mode)
+                x_float_move(b, false, 4, swap, RAX)
+                immediate_op(b, 4, RAX, 1)
+                return
+            }
+            x_scalar(b, size, float_opcode(k), 0, 1)
+        }
+    }
+    x_float_move(b, false, m.result.size, 0, RAX)
+}
+
+fn arm_float_move(b: *Buffer, to_float: bool, size: i64, vec: i64, reg: i64) {
+    var op = if size == 4 { 0x1e260000 } else { 0x9e660000 }
+    if to_float { arm_word(b, op | 0x10000 | (reg << 5) | vec) }
+    else { arm_word(b, op | (vec << 5) | reg) }
+}
+
+fn arm_float(b: *Buffer, m: *MathOp) {
+    let k = m.op
+    var width = 0
+    if m.source.kind != TY_FLOAT {
+        if m.result.size == 8 { width = 0x400000 }
+        if wide_unsigned(m.source) { width = width | 0x10000 }
+        arm_word(b, 0x9e220120 | width) // scvtf or ucvtf from x9
+    } else {
+        if m.source.size == 8 { width = 0x400000 }
+        arm_float_move(b, true, m.source.size, 0, 9)
+        if k == CAST_NUMBER {
+            if m.result.kind != TY_FLOAT {
+                if wide_unsigned(m.result) { width = width | 0x10000 }
+                arm_word(b, 0x9e380009 | width) // fcvtzs or fcvtzu
+                return
+            }
+            arm_word(b, if m.source.size == 4 { 0x1e22c000 } else { 0x1e624000 })
+        } else {
+            arm_float_move(b, true, m.source.size, 1, 10)
+            if k >= OP_EQ {
+                arm_word(b, 0x1e212000 | width) // fcmp
+                var cond = 0
+                if k == OP_NE { cond = 1 }
+                if k == OP_LT { cond = 4 }
+                if k == OP_LE { cond = 9 }
+                if k == OP_GT { cond = 12 }
+                if k == OP_GE { cond = 10 }
+                arm_word(b, 0x9a9f07e9 | ((cond ^ 1) << 12))
+                return
+            }
+            var op = 0x1e210800 // fmul
+            if k == OP_ADD { op = 0x1e212800 }
+            if k == OP_SUB { op = 0x1e213800 }
+            if k == OP_DIV { op = 0x1e211800 }
+            arm_word(b, op | width)
+        }
+    }
+    arm_float_move(b, false, m.result.size, 0, 9)
+}

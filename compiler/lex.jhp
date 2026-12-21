@@ -5,6 +5,8 @@ const TK_NUM: i64 = 2
 const TK_STR: i64 = 3
 const TK_BYTE: i64 = 4
 const TK_PUNCT: i64 = 5
+const TK_FLOAT: i64 = 6
+const TK_SIZED: i64 = 7
 
 fn error_prefix(t: *Token) {
     put(2, t.src.path)
@@ -211,40 +213,92 @@ fn skip_space(a: *Arena, s: *Source) {
     }
 }
 
+// Decimal fractions and exponents are scanned here and rounded at the
+// point of use, once the destination precision is known.
+fn decimal_run(t: *Token, s: *Source) {
+    var any = false
+    while s.pos < s.len {
+        let x = at(s)
+        if digit(x) < 10 { any = true }
+        else if x == 95 && any { any = false }
+        else { break }
+        s.pos += 1
+    }
+    if !any { error(t, "expected a decimal digit") }
+}
+
 fn integer(t: *Token, s: *Source) {
     var base = 10
     if at(s) == 48 {
         if s.data[s.pos + 1] == 120 { base = 16 }
         if s.data[s.pos + 1] == 98 { base = 2 }
         if s.data[s.pos + 1] == 111 { base = 8 }
-        if base != 10 { s.pos = s.pos + 2 }
+        if base != 10 { s.pos += 2 }
     }
-    // Accumulate downwards so the magnitude of the most negative i64 fits.
-    // Its negative token value is only valid just after a unary minus.
-    let least = -9223372036854775807 - 1
+    // The quotient and remainder of UINT64_MAX by each possible base.
+    var high = 1844674407370955161
+    var low = 5
+    if base != 10 {
+        high = 9223372036854775807 / (base / 2)
+        low = base - 1
+    }
     var any = false
     var value = 0
+    var overflow = false
     while s.pos < s.len {
         let x = at(s)
-        if x == 95 && any {
-            any = false
-        } else {
+        if x == 95 && any { any = false }
+        else {
             let d = digit(x)
-            if d >= base {
-                if letter(x) || d < 10 { error(t, "invalid digit in integer") }
-                break
-            }
-            if value < (least + d) / base {
-                error(t, "integer does not fit i64")
-            }
-            value = value * base - d
+            if d >= base { break }
+            if value < 0 || value > high || (value == high && d > low) { overflow = true }
+            value = value * base + d
             any = true
         }
         s.pos += 1
     }
     if !any { error(t, "expected a digit") }
     t.kind = TK_NUM
-    if value == least { t.number = value } else { t.number = -value }
+    if base == 10 {
+        if at(s) == 46 && digit(s.data[s.pos + 1]) < 10 {
+            t.kind = TK_FLOAT
+            s.pos += 1
+            decimal_run(t, s)
+        }
+        if at(s) == 101 || at(s) == 69 {
+            t.kind = TK_FLOAT
+            s.pos += 1
+            if at(s) == 43 || at(s) == 45 { s.pos += 1 }
+            decimal_run(t, s)
+        }
+        if at(s) == 102 {
+            t.kind = TK_FLOAT
+            s.pos += 1
+            if at(s) == 51 && s.data[s.pos + 1] == '2' { t.number = 4 }
+            else if at(s) == 54 && s.data[s.pos + 1] == '4' { t.number = 8 }
+            else { error(t, "invalid float suffix") }
+            s.pos += 2
+        }
+    }
+    if t.kind == TK_NUM {
+        if at(s) == 117 || at(s) == 105 {
+            t.kind = TK_SIZED
+            let signed = at(s) == 105
+            s.pos += 1
+            if at(s) == 56 { s.pos += 1 }
+            else if (at(s) == 49 && s.data[s.pos + 1] == '6') ||
+                    (at(s) == 51 && s.data[s.pos + 1] == '2') ||
+                    (at(s) == 54 && s.data[s.pos + 1] == '4') { s.pos += 2 }
+            else { error(t, "invalid integer suffix") }
+            if overflow || (signed && value < 0 && value != -9223372036854775808) {
+                error(t, "integer does not fit suffix type")
+            }
+        } else if overflow || (value < 0 && value != -9223372036854775808) {
+            error(t, "integer does not fit i64")
+        }
+        t.number = value
+    }
+    if letter(at(s)) || digit(at(s)) < 10 { error(t, "invalid digit in integer or float") }
 }
 
 fn escape(t: *Token, s: *Source) -> i64 {

@@ -1,0 +1,151 @@
+// Numeric Core keeps raw IEEE bits in the low end of existing slots.
+// Neither the compiler host nor the internal word ABI needs an FPU.
+const CAST_NUMBER = 0
+
+struct MathOp {
+    op: i64
+    source: *Ty
+    result: *Ty
+}
+
+fn math_value(c: *Compiler, op: i64, source: *Ty, result: *Ty, left: i64, right: i64) -> *Value {
+    let z = slots(c, words(result))
+    let ins = emit(c, OP_FLOAT, z, left, right)
+    ins.math = alloc_one(MathOp, c.mem)
+    ins.math.op = op
+    ins.math.source = source
+    ins.math.result = result
+    return value(c, result, z)
+}
+
+fn float_literal(c: *Compiler, site: *Token, hint: *Ty) -> *Value {
+    var ty = c.double_ty
+    if site.number == 4 || (site.number == 0 && hint == c.single_ty) { ty = c.single_ty }
+    let a = arena()
+    let fmt = precision(ty.size)
+    let bits = decimal_bits(a, fmt, site.text)
+    release(a)
+    if bits == fmt.infinity { report(site, "float literal out of range for ", ty.name) }
+    return value(c, ty, immediate(c, bits))
+}
+
+struct Finite { significand: i64, power: i64 }
+
+fn finite(p: Precision, bits: i64) -> Finite {
+    let implicit = 1 << p.fraction
+    let exponent = (bits & p.infinity) >> p.fraction
+    let fraction = bits & (implicit - 1)
+    if exponent == 0 {
+        return Finite { significand: fraction, power: 1 - p.bias - p.fraction }
+    }
+    return Finite { significand: implicit + fraction, power: exponent - p.bias - p.fraction }
+}
+
+fn quiet_nan(p: Precision) -> i64 { return p.infinity | (1 << (p.fraction - 1)) }
+
+fn wide_unsigned(ty: *Ty) -> bool { return ty.kind == TY_UNSIGNED && ty.size == 8 }
+
+// Float to word truncates toward zero and saturates at the 64-bit limits.
+// Narrower destinations then use the same reduction as an integer cast.
+fn float_integer(p: Precision, x: i64, unsigned: bool) -> i64 {
+    let negative = (x & p.sign) != 0
+    if (x & ~p.sign) > p.infinity || (negative && unsigned) { return 0 }
+    let f = finite(p, x)
+    if f.power < -p.fraction { return 0 }
+    if f.power >= 63 - p.fraction {
+        if unsigned {
+            if f.power == 63 - p.fraction { return f.significand << f.power }
+            return -1
+        }
+        if negative { return -9223372036854775808 }
+        return 9223372036854775807
+    }
+    var n = f.significand
+    if f.power > 0 { n = n << f.power } else { n = n >> -f.power }
+    if negative { return -n }
+    return n
+}
+
+fn eval_number_cast(a: *Arena, m: *MathOp, x: i64) -> i64 {
+    let p = precision(m.source.size)
+    let q = precision(m.result.size)
+    if m.result.kind != TY_FLOAT { return float_integer(p, x, wide_unsigned(m.result)) }
+    if m.source.kind != TY_FLOAT {
+        var magnitude = x
+        var sign = 0
+        if x < 0 && !wide_unsigned(m.source) { magnitude = -x; sign = q.sign }
+        return sign | rounded_bits(q, mantissa(a, magnitude), mantissa(a, 1), 0, false)
+    }
+    let sign = if (x & p.sign) == 0 { 0 } else { q.sign }
+    if (x & ~p.sign) == p.infinity { return sign | q.infinity }
+    if (x & ~p.sign) > p.infinity { return quiet_nan(q) }
+    let f = finite(p, x)
+    return sign | rounded_bits(q, mantissa(a, f.significand), mantissa(a, 1), f.power, false)
+}
+
+fn float_order(p: Precision, op: i64, x: i64, y: i64) -> bool {
+    if (x & ~p.sign) > p.infinity || (y & ~p.sign) > p.infinity { return op == OP_NE }
+    let left = if (x & p.sign) == 0 { x } else { -(x & ~p.sign) }
+    let right = if (y & p.sign) == 0 { y } else { -(y & ~p.sign) }
+    if op == OP_EQ { return left == right }
+    if op == OP_NE { return left != right }
+    if op == OP_LT { return left < right }
+    if op == OP_LE { return left <= right }
+    if op == OP_GT { return left > right }
+    return left >= right
+}
+
+fn float_sum(a: *Arena, p: Precision, x: i64, y: i64) -> i64 {
+    let left = x & ~p.sign
+    let right = y & ~p.sign
+    if left < right { return float_sum(a, p, y, x) }
+    let same = ((x ^ y) & p.sign) == 0
+    if left == right && !same {
+        if left == p.infinity { return quiet_nan(p) }
+        return 0
+    }
+    if left == p.infinity || right == 0 { return x }
+    let f = finite(p, x)
+    let g = finite(p, y)
+    let n = mantissa(a, f.significand)
+    scale_power(n, f.power - g.power)
+    magnitude_sum(n, mantissa(a, g.significand), if same { 1 } else { -1 })
+    return (x & p.sign) | rounded_bits(p, n, mantissa(a, 1), g.power, false)
+}
+
+fn eval_float_op(a: *Arena, m: *MathOp, x: i64, y: i64) -> i64 {
+    if m.op == CAST_NUMBER { return eval_number_cast(a, m, x) }
+    let p = precision(m.source.size)
+    if m.op >= OP_EQ { return float_order(p, m.op, x, y) as i64 }
+    let left = x & ~p.sign
+    let right = y & ~p.sign
+    if left > p.infinity || right > p.infinity { return quiet_nan(p) }
+    if m.op == OP_ADD { return float_sum(a, p, x, y) }
+    if m.op == OP_SUB { return float_sum(a, p, x, y ^ p.sign) }
+    let sign = (x ^ y) & p.sign
+    let f = finite(p, x)
+    let g = finite(p, y)
+    let n = mantissa(a, f.significand)
+    let d = mantissa(a, g.significand)
+    if m.op == OP_MUL {
+        if left == p.infinity || right == p.infinity {
+            if left == 0 || right == 0 { return quiet_nan(p) }
+            return sign | p.infinity
+        }
+        return sign | rounded_bits(p, magnitude_product(a, n, d), mantissa(a, 1), f.power + g.power, false)
+    }
+    if left == right && (left == 0 || left == p.infinity) { return quiet_nan(p) }
+    if right == 0 || left == p.infinity { return sign | p.infinity }
+    if right == p.infinity { return sign }
+    return sign | rounded_bits(p, n, d, f.power - g.power, false)
+}
+
+fn eval_float(e: *Evaluation, i: *Ins, x: i64, y: i64) -> i64 {
+    // Keep long comptime loops bounded in both work and temporary storage.
+    e.fuel -= 128
+    if e.fuel < 0 { error(i.token, "comptime budget exceeded") }
+    let a = arena()
+    let result = eval_float_op(a, i.math, x, y)
+    release(a)
+    return result
+}
