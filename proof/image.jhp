@@ -1,0 +1,154 @@
+// The only observation of a PCC command is its eight-bit process status.
+// Use a fixed instruction template, including startup and OS interfaces.
+// No linker, dynamic imports beyond WASI, relocations or unverified suffix.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" *
+import "../lib/std/io.jhp" *
+import "core.jhp" { Affine, emit, number, replay }
+
+fn elf(mem: *Arena, arch: i64, k: i64, b: i64) -> *Buffer {
+    let image = buffer(mem)
+    let base = 0x400000
+    let size = 120 + (if arch == 1 { 22 } else { 24 })
+    emit(image, 0x00010102464c457f, 8)
+    emit(image, 0, 8)
+    emit(image, 2, 2)
+    emit(image, if arch == 1 { 62 } else { 183 }, 2)
+    emit(image, 1, 4)
+    emit(image, base + 120, 8)
+    emit(image, 64, 8)
+    emit(image, 0, 8)
+    emit(image, 0, 4)
+    emit(image, 64, 2)
+    emit(image, 56, 2)
+    emit(image, 1, 2)
+    emit(image, 0, 6)
+    emit(image, 1, 4)
+    emit(image, 5, 4)
+    emit(image, 0, 8)
+    emit(image, base, 8)
+    emit(image, base, 8)
+    emit(image, size, 8)
+    emit(image, size, 8)
+    emit(image, 65536, 8)
+    if arch == 1 {
+        emit(image, 0x243c69, 3) // imul edi,[rsp],k
+        emit(image, k, 4)
+        emit(image, 0xc781, 2) // add edi,b
+        emit(image, b, 4)
+        emit(image, 0xe7b8, 5) // exit_group
+        emit(image, 0x0b0f050f, 4)
+    } else {
+        emit(image, 0xb94003e0, 4) // ldr w0,[sp]
+        emit(image, 0x52800001 | (k << 5), 4)
+        emit(image, 0x52800002 | (b << 5), 4)
+        emit(image, 0x1b010800, 4) // madd w0,w0,w1,w2
+        emit(image, 0x52800bc8, 4) // exit_group
+        emit(image, 0xd4000001, 4)
+    }
+    if image.len != size { fatal("invalid PCC template length") }
+    return image
+}
+
+fn leb(b: *Buffer, value: i64) {
+    var n = value
+    while n > 127 { push(b, n | 128); n = n >> 7 }
+    push(b, n)
+}
+
+fn section(image: *Buffer, id: i64, contents: *Buffer) {
+    push(image, id)
+    leb(image, contents.len)
+    append(image, contents.data, contents.len)
+    contents.len = 0
+}
+
+fn name(b: *Buffer, s: *u8) {
+    leb(b, length(s))
+    append_string(b, s)
+}
+
+fn constant(b: *Buffer, n: i64) {
+    push(b, 0x41)
+    if n >= 64 { push(b, n | 128); push(b, n >> 7) }
+    else { push(b, n) }
+}
+
+fn wasm(mem: *Arena, k: i64, b: i64, size: i64) -> *Buffer {
+    let image = buffer(mem)
+    let part = buffer(mem)
+    emit(image, 0x000000016d736100, 8)
+    push(part, 3)
+    emit(part, 0x7f017f7f0260, 6)
+    emit(part, 0x007f0160, 4)
+    emit(part, 0x000060, 3)
+    section(image, 1, part)
+    push(part, 2)
+    name(part, "wasi_snapshot_preview1")
+    name(part, "args_sizes_get")
+    emit(part, 0, 2)
+    name(part, "wasi_snapshot_preview1")
+    name(part, "proc_exit")
+    emit(part, 0x0100, 2)
+    section(image, 2, part)
+    emit(part, 0x0201, 2)
+    section(image, 3, part)
+    emit(part, 0x010001, 3)
+    section(image, 5, part)
+    push(part, 2)
+    name(part, "memory")
+    emit(part, 2, 2)
+    name(part, "_start")
+    emit(part, 0x0200, 2)
+    section(image, 7, part)
+    let code = buffer(mem)
+    push(code, 0)
+    constant(code, 0)
+    constant(code, 4)
+    emit(code, 0x0b0040040010, 6) // if args_sizes_get fails, trap
+    constant(code, 0)
+    emit(code, 0x000228, 3)
+    constant(code, k)
+    push(code, 0x6c)
+    constant(code, b)
+    push(code, 0x6a)
+    constant(code, 255)
+    push(code, 0x71)
+    emit(code, 0x0b0110, 3)
+    push(part, 1)
+    leb(part, code.len)
+    append(part, code.data, code.len)
+    section(image, 10, part)
+    push(image, 0)
+    leb(image, 6 + size + 16)
+    name(image, "proof")
+    return image
+}
+
+pub fn build(mem: *Arena, arch: i64, cert: *Buffer, value: Affine) -> *Buffer {
+    let k = value.k & 255
+    let b = value.b & 255
+    let image = if arch == 3 { wasm(mem, k, b, cert.len) } else { elf(mem, arch, k, b) }
+    append(image, cert.data, cert.len)
+    emit(image, cert.len, 8)
+    push(image, arch)
+    append_string(image, "JPCCv1\n")
+    return image
+}
+
+pub fn verify(mem: *Arena, file: *Buffer, show: bool) -> Affine {
+    if file.len < 16 { fatal("missing PCC footer") }
+    let footer = file.data + (file.len - 16)
+    if !equal_bytes(footer + 9, "JPCCv1\n", 7) { fatal("invalid PCC footer") }
+    let size = number(footer)
+    let arch = footer[8] as i64
+    if arch < 1 || arch > 3 || size <= 0 || size > file.len - 16 { fatal("invalid PCC envelope") }
+    let cert = buffer(mem)
+    append(cert, file.data + (file.len - 16 - size), size)
+    let value = replay(mem, cert.data, size, show)
+    let expected = build(mem, arch, cert, value)
+    if expected.len != file.len || !equal_bytes(expected.data, file.data, file.len) {
+        fatal("executable does not match checked Core")
+    }
+    return value
+}
