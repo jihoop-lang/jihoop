@@ -1,0 +1,129 @@
+import "driver.jhps" { compiler, invoke }
+
+pub fn insertions(tmp) {
+    let model = read_text("proof/theorems/balance.jhp")
+    let laws = invoke(["out/jproof", "--refinements"], output=null).stdout.decode().trim().split("\n")
+    assert(len(laws) == 1214)
+    let src = tmp + "/heaps.jhp"
+    var batch = model
+    for i in range(len(laws)) {
+        assert(laws[i].starts_with("theorem heap{i} : Path(Tree,"))
+        batch += laws[i] + "\n"
+        if i % 64 == 63 || i == len(laws) - 1 {
+            write_text(src, batch)
+            invoke([compiler, "check", "--offline", src])
+            batch = model
+        }
+    }
+}
+
+// The two helpers are trusted only for these precise Core bodies. Changes
+// to the layout, null case, maximum or stores require a new derivation.
+fn helpers(body) {
+    assert(body("height") == [
+        "%1 = const 0", "%2 = eq %0 %1", "unless %2 L0", "%3 = const 0",
+        "return %3 1", "label L0", "%4 = const 24", "%5 = add %0 %4",
+        "%6 = load %5 8", "return %6 1"
+    ])
+    assert(body("refresh") == [
+        "%1 = const 8", "%2 = add %0 %1", "%3 = load %2 8", "%4 = copy %3 1",
+        "%5 = call height %4 1", "%6 = const 16", "%7 = add %0 %6",
+        "%8 = load %7 8", "%9 = copy %8 1", "%10 = call height %9 1",
+        "%11 = const 24", "%12 = add %0 %11", "%13 = const 1", "%14 = gt %5 %10",
+        "unless %14 L0", "%15 = copy %5 1", "jump L1", "label L0",
+        "%15 = copy %10 1", "label L1", "%16 = add %13 %15",
+        "store %16 %12 8", "return %0 1"
+    ])
+}
+
+// Only x and y are writable. a, b, c are framed, arbitrary subtrees.
+// Represent pointers and field addresses separately from immediate offsets.
+fn rotation(body, left) {
+    let h = if left { "x" } else { "y" }
+    let root = if left { "y" } else { "x" }
+    let heap = if left {
+        {"x8":"a", "x16":"y", "y8":"b", "y16":"c"}
+    } else {
+        {"x8":"a", "x16":"b", "y8":"x", "y16":"c"}
+    }
+    let heights = {"a":"height(a)", "b":"height(b)", "c":"height(c)"}
+    fn measure(p) {
+        let l = heights[heap[p + "8"]]
+        let r = heights[heap[p + "16"]]
+        "s(maximum({l},{r}))"
+    }
+    heights[h] = "old"
+    heights[root] = "old"
+    let reg = {"%0":h}
+    var done = false
+    for line in body {
+        assert(!done)
+        let w = line.split(" ")
+        if w[0] == "store" {
+            assert(len(w) == 4 && w[3] == "8")
+            let address = reg[w[2]]
+            let p = reg[w[1]]
+            assert(address in heap && p in heights)
+            heap[address] = p
+        } else if w[0] == "return" {
+            assert(len(w) == 3 && w[2] == "1" && reg[w[1]] == root)
+            done = true
+        } else {
+            assert(w[1] == "=")
+            if w[2] == "const" {
+                assert(len(w) == 4 && w[3] in ["8","16"])
+                reg[w[0]] = w[3]
+            } else if w[2] == "add" {
+                assert(len(w) == 5 && reg[w[3]] in ["x","y"] && reg[w[4]] in ["8","16"])
+                reg[w[0]] = reg[w[3]] + reg[w[4]]
+            } else if w[2] == "copy" {
+                assert(len(w) == 5 && w[4] == "1")
+                reg[w[0]] = reg[w[3]]
+            } else if w[2] == "load" {
+                assert(len(w) == 5 && w[4] == "8")
+                reg[w[0]] = heap[reg[w[3]]]
+            } else {
+                assert(len(w) == 6 && w[2] == "call" && w[3] == "refresh" && w[5] == "1")
+                let p = reg[w[4]]
+                assert(p in ["x","y"])
+                heights[p] = measure(p)
+                reg[w[0]] = p
+            }
+        }
+    }
+    assert(done && heights[h] == measure(h) && heights[root] == measure(root))
+    fn tree(p, depth) {
+        if p in ["a","b","c"] { return p }
+        assert(depth < 2)
+        let l = tree(heap[p + "8"], depth + 1)
+        let r = tree(heap[p + "16"], depth + 1)
+        "node(red{p},{l},{p},{r})"
+    }
+    tree(root, 0)
+}
+
+pub fn rotations(tmp) {
+    let core = invoke([compiler, "emit-core", "-O0", "examples/collections.jhp"], output=null).stdout.decode()
+    fn body(name) {
+        let sections = core.split("fn {name} (1 words) -> ")
+        assert(len(sections) == 2)
+        let lines = sections[1].split_once("\nfn ")[0].trim().split("\n")
+        [line.trim() for line in lines[1:]]
+    }
+    helpers(body)
+    let src = tmp + "/rotation.jhp"
+    var proof = read_text("proof/theorems/balance.jhp")
+    let before = "node(redx,a,x,node(redy,b,y,c))"
+    let after = "node(redy,node(redx,a,x,b),y,c)"
+    for name in ["rotate_left","rotate_right"] {
+        let left = name == "rotate_left"
+        let observed = rotation(body(name), left)
+        let expected = if left { after } else { before }
+        let original = if left { before } else { after }
+        let params = "(a:Tree,b:Tree,c:Tree,x:Nat,y:Nat,redx:Bool,redy:Bool,tail:Keys)"
+        proof += "theorem {name}Shape{params} -> Path(Tree,{observed},{expected}) {{ refl }}\n"
+        proof += "theorem {name}Order{params} -> Path(Keys,inorder({observed},tail),inorder({original},tail)) {{ refl }}\n"
+    }
+    write_text(src, proof)
+    invoke([compiler, "check", "--offline", src])
+}
