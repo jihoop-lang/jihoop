@@ -1,0 +1,217 @@
+# Structural proofs
+
+Specify how the values in [lists, trees and buffers](heap.md) change.
+All examples run without an external SMT solver.
+
+## User-defined recursive predicates
+
+[examples/verified_predicate.jhp](../examples/verified_predicate.jhp)
+
+```jihoop check
+import "@std/heap.jhp" { ListNode, TreeNode, cons, fork_tree, free_list_node, free_tree_node }
+
+verified fn clamp(p: *ListNode) -> i64
+    predicate ByteList(xs) = node(xs, 0 <= value && value <= 255) ** ByteList(xs.next)
+    requires list(p)
+    ensures ByteList(p)
+{
+    if p == null { return 0 }
+    if p.value < 0 { p.value = 0 }
+    if p.value > 255 { p.value = 255 }
+    clamp(p.next)
+}
+
+verified fn clear_negative(p: *TreeNode) -> i64
+    predicate Natural(t) = node(t, value >= 0) ** Natural(t.left) ** Natural(t.right)
+    requires tree(p)
+    ensures Natural(p)
+{
+    if p == null { return 0 }
+    if p.value < 0 { p.value = 0 }
+    clear_negative(p.left)
+    clear_negative(p.right)
+}
+```
+
+Declare one function-local `predicate`. The empty case owns `emp()`.
+In the nonempty case `node` owns the root and constrains its integer
+`value`. The remaining predicates, separated by `**`, must apply once
+to each direct child. Use `next` for a standard list and `left` then
+`right` for a standard tree.
+
+With `requires ByteList(p)` the root guard becomes available after
+the null test. The example starts with `requires list(p)` and no range
+assumption. Both the root and the tail must satisfy the guard at return.
+Across calls the bound expressions must have identical structure,
+regardless of predicate spelling.
+
+## In-place list reversal
+
+[examples/verified_reverse.jhp](../examples/verified_reverse.jhp)
+
+```jihoop check
+import "@std/heap.jhp" { ListNode, cons, free_list_node }
+
+verified fn prepend_reverse(p: *ListNode, acc: *ListNode) -> *ListNode
+    requires list(p) ** list(acc)
+    ensures rev_append(result, p, acc)
+{
+    if p == null { return acc }
+    let tail = p.next
+    p.next = acc
+    prepend_reverse(tail, p)
+}
+
+verified fn reverse(p: *ListNode) -> *ListNode
+    requires list(p)
+    ensures reversed(result, p)
+{
+    prepend_reverse(p, null)
+}
+```
+
+`rev_append(result, p, acc)` specifies the reverse of the original node
+sequence of `p` followed by the original `acc`. Ownership of both inputs
+moves into the result. The empty case returns the accumulator. For head
+`x` and tail `xs` the step uses `reverse(x :: xs) ++ acc` equal to
+`reverse(xs) ++ (x :: acc)`. Save the tail before changing the head link.
+`reversed` uses an empty accumulator. Each node retains its identity and
+payload even when values repeat.
+
+## Binary search trees
+
+[examples/verified_bst.jhp](../examples/verified_bst.jhp)
+
+```jihoop check
+import "@std/heap.jhp" { TreeNode, fork_tree, free_tree_node }
+
+verified fn join_ordered(p: *TreeNode, higher: *TreeNode) -> *TreeNode
+    requires ordered_pair(p, higher)
+    ensures joined(result, p, higher)
+{
+    if p == null { return higher }
+    let right = join_ordered(p.right, higher)
+    let t = fork_tree(p.value, p.left, right)
+    free_tree_node(p)
+    t
+}
+
+verified fn insert(p: *TreeNode, key: i64) -> *TreeNode
+    requires bst(p)
+    ensures inserted(result, p, key)
+{
+    if p == null { return fork_tree(key, null, null) }
+    if key == p.value { return p }
+    let t = if key < p.value {
+        fork_tree(p.value, insert(p.left, key), p.right)
+    } else {
+        fork_tree(p.value, p.left, insert(p.right, key))
+    }
+    free_tree_node(p)
+    t
+}
+
+verified fn erase(p: *TreeNode, key: i64) -> *TreeNode
+    requires bst(p)
+    ensures deleted(result, p, key)
+{
+    if p == null { return null }
+    let t = if key == p.value {
+        join_ordered(p.left, p.right)
+    } else if key < p.value {
+        fork_tree(p.value, erase(p.left, key), p.right)
+    } else {
+        fork_tree(p.value, p.left, erase(p.right, key))
+    }
+    free_tree_node(p)
+    t
+}
+```
+
+`bst(p)` owns a finite tree with every left key strictly below the root
+and every right key strictly above it, recursively. `ordered_pair`
+requires two disjoint BSTs with every key in the first below every key
+in the second. `joined` concatenates their inorder sequences.
+
+`inserted` specifies union with a singleton. `deleted` specifies set
+difference with a singleton. Both require a strictly ordered result.
+Inserting a duplicate or dropping an absent key preserves the key set.
+At equality deletion can join the two children. Otherwise only the
+child interval containing the key justifies recursion. These examples
+rebuild the search path and release its old records. Callers must use
+the returned root.
+
+## Insertion sort for runtime-sized arrays
+
+[examples/verified_insertion.jhp](../examples/verified_insertion.jhp)
+
+```jihoop check
+import "@std/arena.jhp" { arena, alloc_array, release }
+
+verified fn insertion_sort(a: *i64, n: i64) -> i64
+    requires buffer(a, n)
+    ensures sorted(a)
+    ensures permutation(a, old(a))
+    ensures result == n
+{
+    var i = 0
+    while i < n
+        invariant prefix(a, i)
+        invariant 0 <= i && i <= n
+        decreases n - i
+    {
+        var j = i
+        while j > 0
+            invariant inserting(a, i, j)
+            invariant 0 <= j && j <= i
+            decreases j
+        {
+            let left = a[j - 1]
+            let right = a[j]
+            if left > right {
+                a[j - 1] = right
+                a[j] = left
+            }
+            j -= 1
+        }
+        i += 1
+    }
+    i
+}
+```
+
+`prefix(a, i)` means that `[0, i)` is sorted. Inside `inserting(a, i, j)`
+all adjacent pairs in `[0, i]` are ordered except possibly `(j-1, j)`.
+Where both neighbors exist, `a[j-1] <= a[j+1]` also holds. Each step
+orders that pair and decrements `j` by one. At `j == 0` the sorted
+prefix has gained an element.
+
+The step must keep both occurrences or swap them. Change `a[j] = left`
+to `a[j] = right` to break permutation preservation. Induction covers
+every valid `buffer` length, including zero, and checks bounds, overflow,
+termination of both loops and the postconditions.
+
+## Kernel replay and limits
+
+```sh
+out/jihoop check --cubical-stats examples/verified_bst.jhp
+```
+
+- `heap certificates` counts replayed path traces. Kernel Boolean
+  elimination and path equality check freshness, liveness at use,
+  ownership transfer and absence of leftover resources.
+- For BSTs an arbitrary query key falls into one of the order cases
+  relative to the pivot and edit key. With child membership represented
+  by bits, the kernel checks the updated membership and child intervals.
+  Sorting maps four neighboring values to bits above an arbitrary
+  threshold and replays the invariant step in all 16 cases.
+- The verifier follows branches and accesses in unoptimized Core.
+  Lowering, the connection between paths and certificates, induction
+  rules and the standard heap implementation remain trusted. No reusable
+  `certificate(f)` term is generated. Ordinary callers must meet the
+  preconditions. Execution assumes sufficient stack and memory.
+- Pointer returns are limited to the structural operations and matching
+  lemmas above. Sorting supports the nested loops with adjacent exchange
+  and excludes calls in the body. Other sorting algorithms, arbitrary
+  heap predicate grammars, shared graphs and mutual recursion are outside
+  this fragment.

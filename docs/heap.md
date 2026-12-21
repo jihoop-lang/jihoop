@@ -189,8 +189,9 @@ through this module. Allocation failure terminates the program.
 integers per path. Each proof path can track 32 cell allocations and
 28 node constructors. These limits do not bound the depth of an input
 structure. Proofs assume enough stack and memory. Use `unroll` for loops
-with allocation or release. User-defined recursive predicates, shared
-graphs, rewiring and mutual recursion are unsupported.
+with allocation or release. Shared graphs and mutual recursion are unsupported.
+See [structural proofs](structural.md) for recursive payload guards,
+ownership transfers, list rewiring and heap certificate replay.
 
 Proofs target unoptimized Core. The kernel replays arithmetic witnesses.
 The observed-index abstraction, separation rules, lowering, installed

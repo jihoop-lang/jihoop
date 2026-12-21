@@ -1,0 +1,206 @@
+# 구조적 증명
+
+[메모리 귀납 증명](heap.md)의 리스트, 트리와 버퍼에 대해 값이 어떻게 변하는지
+명세합니다. 아래 예제는 모두 외부 SMT 솔버 없이 검사할 수 있습니다.
+
+## 사용자 정의 재귀 술어
+
+[examples/verified_predicate.jhp](../../examples/verified_predicate.jhp)
+
+```jihoop check
+import "@std/heap.jhp" { ListNode, TreeNode, cons, fork_tree, free_list_node, free_tree_node }
+
+verified fn clamp(p: *ListNode) -> i64
+    predicate ByteList(xs) = node(xs, 0 <= value && value <= 255) ** ByteList(xs.next)
+    requires list(p)
+    ensures ByteList(p)
+{
+    if p == null { return 0 }
+    if p.value < 0 { p.value = 0 }
+    if p.value > 255 { p.value = 255 }
+    clamp(p.next)
+}
+
+verified fn clear_negative(p: *TreeNode) -> i64
+    predicate Natural(t) = node(t, value >= 0) ** Natural(t.left) ** Natural(t.right)
+    requires tree(p)
+    ensures Natural(p)
+{
+    if p == null { return 0 }
+    if p.value < 0 { p.value = 0 }
+    clear_negative(p.left)
+    clear_negative(p.right)
+}
+```
+
+함수 안에서 `predicate`로 재귀 술어 하나를 정의합니다. 빈 구조는 `emp()`입니다.
+비어 있지 않으면 `node`가 루트 하나를 소유하고 `value`에 대한 정수 조건을
+부과합니다. `**`로 분리된 나머지 부분은 직접 자식마다 같은 술어를 한 번씩
+적용합니다. 표준 리스트는 `next`, 표준 트리는 `left`와 `right` 순서입니다.
+
+`requires ByteList(p)`로 시작하면 널 검사 후 루트의 범위 조건을 사용할 수
+있습니다. 예제의 `requires list(p)`는 범위에 대한 가정이 없습니다. 반환하려면
+루트와 꼬리 모두 조건을 만족해야 합니다. 두 함수의 술어를 연결할 때는 이름과
+무관하게 바인딩된 조건식의 구조가 같아야 합니다.
+
+## 제자리 리스트 반전
+
+[examples/verified_reverse.jhp](../../examples/verified_reverse.jhp)
+
+```jihoop check
+import "@std/heap.jhp" { ListNode, cons, free_list_node }
+
+verified fn prepend_reverse(p: *ListNode, acc: *ListNode) -> *ListNode
+    requires list(p) ** list(acc)
+    ensures rev_append(result, p, acc)
+{
+    if p == null { return acc }
+    let tail = p.next
+    p.next = acc
+    prepend_reverse(tail, p)
+}
+
+verified fn reverse(p: *ListNode) -> *ListNode
+    requires list(p)
+    ensures reversed(result, p)
+{
+    prepend_reverse(p, null)
+}
+```
+
+`rev_append(result, p, acc)`는 진입 시점의 `p`를 뒤집은 뒤 `acc`를 이어 붙인
+노드열을 뜻합니다. 두 입력의 소유권이 결과로 이동합니다. 빈 경우에는 누산기를
+반환합니다. 머리 노드를 `x`, 꼬리를 `xs`라고 하면 `reverse(x :: xs) ++ acc`는
+`reverse(xs) ++ (x :: acc)`입니다. 먼저 꼬리를 저장하고 머리의 링크만 바꿔서
+이 등식을 구현합니다. `reversed`는 초기 누산기가 빈 경우입니다. 중복 값이 있어도
+각 노드의 주소와 값이 함께 보존됩니다.
+
+## 이진 탐색 트리
+
+[examples/verified_bst.jhp](../../examples/verified_bst.jhp)
+
+```jihoop check
+import "@std/heap.jhp" { TreeNode, fork_tree, free_tree_node }
+
+verified fn join_ordered(p: *TreeNode, higher: *TreeNode) -> *TreeNode
+    requires ordered_pair(p, higher)
+    ensures joined(result, p, higher)
+{
+    if p == null { return higher }
+    let right = join_ordered(p.right, higher)
+    let t = fork_tree(p.value, p.left, right)
+    free_tree_node(p)
+    t
+}
+
+verified fn insert(p: *TreeNode, key: i64) -> *TreeNode
+    requires bst(p)
+    ensures inserted(result, p, key)
+{
+    if p == null { return fork_tree(key, null, null) }
+    if key == p.value { return p }
+    let t = if key < p.value {
+        fork_tree(p.value, insert(p.left, key), p.right)
+    } else {
+        fork_tree(p.value, p.left, insert(p.right, key))
+    }
+    free_tree_node(p)
+    t
+}
+
+verified fn erase(p: *TreeNode, key: i64) -> *TreeNode
+    requires bst(p)
+    ensures deleted(result, p, key)
+{
+    if p == null { return null }
+    let t = if key == p.value {
+        join_ordered(p.left, p.right)
+    } else if key < p.value {
+        fork_tree(p.value, erase(p.left, key), p.right)
+    } else {
+        fork_tree(p.value, p.left, erase(p.right, key))
+    }
+    free_tree_node(p)
+    t
+}
+```
+
+`bst(p)`는 왼쪽의 모든 키가 루트보다 작고 오른쪽의 모든 키가 더 큰 유한 트리의
+독점 소유권입니다. `ordered_pair`는 서로 분리된 두 탐색 트리에서 첫 트리의 모든
+키가 둘째 트리의 모든 키보다 작아야 합니다. `joined`는 두 중위 순회열을 연결합니다.
+
+`inserted`는 키 하나와의 합집합, `deleted`는 키 하나를 뺀 차집합을 뜻합니다.
+두 계약 모두 결과의 엄격한 정렬을 보장합니다. 중복 삽입이나 없는 키 삭제는 키
+집합을 유지합니다. 키가 루트와 같을 때 삭제는 두 자식을 합칠 수 있습니다.
+그 외에는 키가 속할 수 있는 쪽으로만 재귀 호출합니다. 예제는 변경 경로의 노드를
+다시 만들고 기존 노드를 해제합니다. 호출자는 반환된 루트를 사용해야 합니다.
+
+## 임의 길이 삽입 정렬
+
+[examples/verified_insertion.jhp](../../examples/verified_insertion.jhp)
+
+```jihoop check
+import "@std/arena.jhp" { arena, alloc_array, release }
+
+verified fn insertion_sort(a: *i64, n: i64) -> i64
+    requires buffer(a, n)
+    ensures sorted(a)
+    ensures permutation(a, old(a))
+    ensures result == n
+{
+    var i = 0
+    while i < n
+        invariant prefix(a, i)
+        invariant 0 <= i && i <= n
+        decreases n - i
+    {
+        var j = i
+        while j > 0
+            invariant inserting(a, i, j)
+            invariant 0 <= j && j <= i
+            decreases j
+        {
+            let left = a[j - 1]
+            let right = a[j]
+            if left > right {
+                a[j - 1] = right
+                a[j] = left
+            }
+            j -= 1
+        }
+        i += 1
+    }
+    i
+}
+```
+
+`prefix(a, i)`는 `[0, i)`가 정렬됐다는 뜻입니다. `inserting(a, i, j)`에서는
+`[0, i]` 안의 이웃 중 `(j-1, j)`만 순서를 위반할 수 있습니다. 양옆이 모두
+있다면 `a[j-1] <= a[j+1]`도 성립합니다. 매 단계는 그 두 원소를 순서대로
+배치하고 `j`를 하나 줄입니다. `j == 0`이면 한 원소 더 긴 구간이 정렬됩니다.
+
+한 단계에서 기존 두 값을 유지하거나 맞바꾸는지 검사하므로 중복 횟수도
+보존됩니다. `a[j] = left`를 `a[j] = right`로 바꾸면 순열 검증이 실패합니다.
+배열 길이를 나열하지 않습니다. 길이 0을 포함해 `buffer`가 허용하는 모든 길이에
+대해 인덱스 범위, 정수 안전성, 두 반복문의 종료와 사후조건을 검사합니다.
+
+## 커널 재검사와 한계
+
+```sh
+out/jihoop check --cubical-stats examples/verified_bst.jhp
+```
+
+- `heap certificates`는 경로별 소유권 기록을 재검사한 횟수입니다. 커널의
+  불리언 소거와 경로 동등성 검사로 새 자원의 고유성, 사용 시점의 유효성,
+  소유권 이전과 미반환 자원 유무를 검사합니다.
+- 탐색 트리는 임의의 조회 키를 루트 및 변경 키와 비교한 순서별로 나눕니다.
+  자식의 원소 포함 여부를 불리언으로 두고, 갱신 후의 포함 관계와 좌우 경계를
+  커널에서 확인합니다. 정렬에서는 임의의 기준값을 넘는지 여부로 네 이웃 값을
+  표현해 16가지 경우에서 불변식 보존을 재검사합니다.
+- 검증기는 최적화 전 Core에서 실제 분기와 메모리 접근을 따라갑니다. 소스 변환,
+  경로와 증거의 연결, 귀납 규칙 및 표준 힙 구현은 신뢰합니다. 재사용 가능한
+  `certificate(f)` 항은 생성하지 않습니다. 일반 호출자는 사전조건을 지켜야 하고
+  실행에 충분한 메모리와 스택이 필요합니다.
+- 포인터 반환은 위 구조 연산과 그에 맞는 보조 함수에 한정됩니다. 삽입 정렬은
+  위의 이중 반복문과 이웃 비교·교환을 지원하며 내부 함수 호출은 허용하지 않습니다.
+  다른 정렬 알고리즘, 임의의 힙 술어 문법, 공유 그래프와 상호 재귀는 범위 밖입니다.

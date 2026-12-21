@@ -163,8 +163,8 @@ by its postconditions. The frame rule preserves `r` across `swap_cells`.
 ## Scope of the guarantee
 
 - Ordinary callers must meet all preconditions themselves. Permissions
-  have no runtime checks. Verified functions cannot return pointers or
-  perform arbitrary address arithmetic. Use `unroll` for loops with scalar
+  have no runtime checks. Only [structural contracts](structural.md)
+  support returning owned nodes. Arbitrary pointer arithmetic is unsupported. Use `unroll` for loops with scalar
   cell effects. See [inductive memory proofs](heap.md) for buffer loops,
   allocation, release and recursive predicates.
 - By-value arrays have at most 32 elements. Each path has at most 32 independent

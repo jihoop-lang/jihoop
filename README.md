@@ -260,6 +260,10 @@ and disjoint pointer permissions. Try the [sorting network](examples/verified_so
 [Inductive memory proofs](docs/heap.md) cover [runtime-sized buffers](examples/verified_buffer.jhp),
 [dynamic cells](examples/verified_heap.jhp) and [recursive lists and trees](examples/verified_shapes.jhp).
 
+[Structural proofs](docs/structural.md) cover [recursive predicates](examples/verified_predicate.jhp),
+[in-place list reversal](examples/verified_reverse.jhp), [binary search tree updates](examples/verified_bst.jhp)
+and [insertion sort](examples/verified_insertion.jhp) on runtime-sized buffers.
+
 ## Related projects
 
 [Jihoop Script](https://github.com/jihoop-lang/jihoop-script) has its
