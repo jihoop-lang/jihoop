@@ -237,9 +237,16 @@ universe levels and transport between runtime representations.
 
 ```sh
 out/jihoop check examples/kernel.jhp
+out/jihoop check --cubical-stats examples/contracts.jhp
 out/jihoop run examples/tactics.jhp
 out/jihoop run examples/univalence.jhp -- on
 ```
+
+A [verified function](examples/verified.jhp) can implement a finite
+`def` or state an [inline contract](examples/contracts.jhp) with
+`requires` and `ensures`. Reuse the checked equation in a theorem with
+`certificate(f)`. See the [kernel guide](docs/kernel.md) for limits
+and the parts of the compiler this check trusts.
 
 ## Related projects
 

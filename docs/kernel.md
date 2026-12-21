@@ -75,16 +75,53 @@ Run `jihoop check --cubical-stats examples/verified.jhp` to see both
 checks in the [traffic light and Boolean example](../examples/verified.jhp).
 Builds also check unused implementations before optimization.
 
-- Use concrete functions over booleans and payload-free sums with up to
-  128 constructors. The input product must contain 1 to 65,536 tuples.
-  A function with no parameters has one tuple.
+## State and reuse a contract
+
+Instead of naming a separate definition, write one optional `requires`
+and one `ensures`. The postcondition can use `result` for the return value.
+Predicates use cubical expressions. Boolean `!`, finite `==` and `!=`,
+`&&`, then `||` bind in that order, strongest first.
+
+```jihoop check
+verified fn keep(b: bool, x: bool) -> bool
+    requires b
+    ensures result == x
+{
+    if b { x } else { false }
+}
+
+theorem kept(b: Bool, x: Bool) ->
+    Path(Bool, if b { keep(b, x) } else { x }, x) {
+    certificate(keep)(b, x)
+}
+```
+
+In a proof, `keep` denotes a finite model of its body. For an equation
+`ensures L == R` the certificate proves `Path(T, L, R)` pointwise.
+With a guard `P`, the left endpoint becomes `if P { L } else { R }`.
+For a Boolean predicate the right endpoint is `true`.
+For `implements spec` the endpoints are the model and specification
+applied to the same inputs. With no arguments use `certificate(f)` directly.
+
+The [signal example](../examples/contracts.jhp) shows how a verified
+caller uses a branch to establish a callee's precondition. The compiler
+checks each direct Core call reached on an admitted caller input. Ordinary
+callers have no such check. The model still evaluates every input, including
+excluded ones. An empty precondition or a cycle fails verification.
+
+## Limits and trust
+
+- Use up to 64 concrete parameters over booleans and payload-free sums
+  with up to 128 constructors. The input product must contain 1 to 65,536
+  tuples. A function with no parameters has one tuple.
 - Core may use constants, slot copies, equality, inequality, labels,
-  branches and returns. Calls and pointer operations fail even in dead
-  branches. All inputs share a budget of one million Core evaluation
-  units per function. Kernel work limits also apply. Exhaustion stops
-  compilation with an incomplete check.
-- For every tuple the compiler compares the Core interpreter's result
-  with the constructor computed by the kernel. This trusts lowering,
-  the interpreter and the comparison. It produces no reusable theorem
-  and makes no claim about optimization or machine code. Verification
-  needs no external solver and adds no runtime checks.
+  branches, returns and direct calls to verified functions. Unverified
+  calls and pointer operations fail even in dead branches. All inputs
+  share one million Core evaluation units per function. Kernel work and
+  term depth limits also apply. Exhaustion stops compilation.
+- The compiler checks the table of Core results as a finite match,
+  generates a proof with `decide` and checks the proof again without
+  tactics. The proof concerns the model. It trusts Core lowering,
+  evaluation, call checks and the translation to the model and goal.
+  Optimization and machine code are outside this guarantee. No external
+  solver or runtime contract checks are needed.

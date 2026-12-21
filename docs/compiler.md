@@ -99,7 +99,7 @@ the `--` that separates program arguments.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--cubical-stats` | off | Print a row on completion of each declaration or lowering step and a summary after lowering. |
-| `--cubical-budget N` | 4000000 | Limit work per definition, theorem, opaque declaration, type header, constructor, module, member specialization or runtime lowering. |
+| `--cubical-budget N` | 4000000 | Limit work per definition, theorem, opaque declaration, type header, constructor, module, member specialization, function verification or runtime lowering. |
 | `--cubical-total N` | 16000000 | Limit combined work across the translation unit, including imports and lowering. |
 
 Limits take a positive decimal integer up to 9223372036854775807.
@@ -132,7 +132,7 @@ work and zero new nodes.
 | `substitution_hits` | Substitutions reused from the cache. |
 | `replayed` | Independently checked outer proof scripts. Nested steps belong to the enclosing proof. |
 
-The final row sums the counters. A program without logical declarations
+The final row sums the counters. A program without logical declarations or verified functions
 uses no kernel and reports zeros.
 
 ## Terminal documentation
@@ -208,8 +208,8 @@ parameters, so distinct arguments remain distinguishable.
 
 [Cubical declarations](cubical.md) keep their own syntax trees.
 [definition.jhp](../compiler/cubical/definition.jhp) checks the complete
-dependency graph, including unused declarations, before ordinary
-functions can call any checked definitions. For an `opaque`
+dependency graph, including unused declarations. A proof that refers to a
+verified function requests its Core body and certificate on demand. For an `opaque`
 declaration the checker first checks the body against its type,
 then gives later references a neutral value identified by the global
 symbol and its universe arguments. The normalizer can still use the
@@ -279,6 +279,12 @@ The compiler fills missing parameters from the callback and result
 after inferring the payload, then interns the complete type.
 [cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
 instructions for calls to finite, first-order `def` functions.
+
+[Verification](../compiler/cubical/verify.jhp) also runs before optimization
+for every remaining `verified fn`. The [contract checker](../compiler/cubical/contract.jhp)
+builds a pointwise goal. The [certificate generator](../compiler/cubical/certificate.jhp)
+turns the Core results into checked matches and runs `decide` with proof replay.
+Use `--cubical-stats` to see the `verify` phase and its `replayed` count.
 
 ### 4. Evaluate constants
 

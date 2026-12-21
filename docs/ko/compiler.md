@@ -93,7 +93,7 @@ printf '\n' | out/jihoop check --incremental --cubical-stats examples/modules/sw
 | 옵션 | 기본값 | 동작 |
 | --- | --- | --- |
 | `--cubical-stats` | 꺼짐 | 각 선언이나 하위 코드 변환 단계가 끝날 때 한 줄씩 출력하고 변환 후 요약을 표시합니다. |
-| `--cubical-budget N` | 4000000 | 정의, 정리, 불투명 선언, 타입 헤더, 생성자, 모듈, 멤버 특수화 또는 런타임 코드 변환 하나당 작업량을 제한합니다. |
+| `--cubical-budget N` | 4000000 | 정의, 정리, 불투명 선언, 타입 헤더, 생성자, 모듈, 멤버 특수화, 함수 검증 또는 런타임 코드 변환 하나당 작업량을 제한합니다. |
 | `--cubical-total N` | 16000000 | 불러온 파일과 하위 코드 변환을 포함한 번역 단위 전체의 작업량을 제한합니다. |
 
 한도에는 9223372036854775807 이하의 양의 십진 정수를 씁니다. 의존하는 선언에는
@@ -123,7 +123,7 @@ out/jihoop check --cubical-budget 6000000 --cubical-total 24000000 tests/kernel.
 | `substitution_hits` | 캐시에서 재사용한 치환 횟수 |
 | `replayed` | 독립적으로 다시 검사한 바깥 증명 스크립트 수. 중첩된 단계는 이를 포함하는 증명에 속합니다. |
 
-마지막 행은 카운터의 합계입니다. 논리 선언이 없는 프로그램은 커널을 쓰지 않으며
+마지막 행은 카운터의 합계입니다. 논리 선언과 검증 함수가 없는 프로그램은 커널을 쓰지 않으며
 모두 0으로 표시합니다.
 
 ## 터미널에서 문서 읽기
@@ -193,9 +193,8 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 불투명 멤버는 매개변수를 적용한 중립 항으로 남아 서로 다른 인자를 구분합니다.
 
 [큐비컬 선언](cubical.md)은 별도의 구문 트리를 유지합니다.
-[definition.jhp](../../compiler/cubical/definition.jhp)는 일반 함수가 검사된
-정의를 호출할 수 있게 되기 전에 쓰지 않는 선언을 포함해 의존 그래프 전체를
-검사합니다. `opaque` 선언에서는 먼저 본문을 타입과 대조한 뒤 이후 참조에 전역
+[definition.jhp](../../compiler/cubical/definition.jhp)는 쓰지 않는 선언을 포함해 의존 그래프 전체를
+검사합니다. 증명에서 검증 함수를 참조하면 그 시점에 Core 본문과 증명 항을 생성합니다. `opaque` 선언에서는 먼저 본문을 타입과 대조한 뒤 이후 참조에 전역
 기호와 우주 인자로 식별하는 중립 값을 줍니다. 정규화기는 여전히 타입으로 경로의
 끝점을 줄일 수 있습니다.
 
@@ -255,6 +254,12 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 추론한 뒤 콜백과 결과에서 빠진 매개변수를 채우고 완성된 타입을 등록합니다.
 [cubical/lower.jhp](../../compiler/cubical/lower.jhp)는 유한한 일차 `def` 함수
 호출에 일반 Core 명령어를 생성합니다.
+
+아직 검사하지 않은 모든 `verified fn`도 최적화 전에 [검증](../../compiler/cubical/verify.jhp)합니다.
+[계약 검사기](../../compiler/cubical/contract.jhp)가 각 입력에 대해 성립해야 할 명제를 만들면
+[증명 생성기](../../compiler/cubical/certificate.jhp)가 Core 계산 결과를 패턴 매칭 식으로
+변환합니다. 커널이 이 식을 검사하고 `decide`로 만든 증명을 다시 확인합니다.
+`--cubical-stats`에서 `verify` 단계의 `replayed` 횟수를 확인할 수 있습니다.
 
 ### 4. 상수 평가하기
 
