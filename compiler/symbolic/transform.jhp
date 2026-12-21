@@ -81,6 +81,7 @@ struct HeapRewrite {
     empty: bool
     order: i64
     moved: bool
+    recursed: i64
     called: bool
     built: bool
 }
@@ -146,6 +147,7 @@ fn structural_call(s: *HeapRewrite, i: *Ins) -> i64 {
         a != (if s.order < 0 { S_LEFT } else { S_RIGHT }) {
         error(i.token, "recursive argument is not the required strict child")
     }
+    s.recursed = a
     structural_event(s, SPEND_TOKEN, a)
     structural_event(s, GRANT, S_UPDATED)
     return S_UPDATED
@@ -187,6 +189,7 @@ fn structural_return(s: *HeapRewrite, word: i64) {
     if word != want { error(s.e.prover.site, "structural result does not match contract") }
     if word != S_NULL { structural_event(s, SPEND_TOKEN, word) }
     replay_heap(s.e.prover, &s.path)
+    if s.rule >= JOIN_BST { replay_bst(s, word) }
 }
 
 fn structural_path(e: *Execution, empty: bool, order: i64) {
@@ -276,5 +279,67 @@ fn verify_transform(e: *Execution) {
     if e.contract.transform >= INSERT_BST {
         structural_path(e, false, -1)
         structural_path(e, false, 1)
+    }
+}
+
+// Independently replay a BST step pointwise at an arbitrary query key.
+// The pivot has rank 0. The edit key has rank -2, 0 or 2. The other
+// ranks represent every open interval, including the two unbounded ones.
+// Membership in a child is arbitrary within its permitted interval.
+fn member_or(v: *Prover, a: *Term, b: *Term) -> *Term {
+    return bit_select(v, a, v.bits[1], b)
+}
+
+fn edit_member(v: *Prover, rule: i64, old: *Term, matches: *Term) -> *Term {
+    if rule == INSERT_BST { return member_or(v, old, matches) }
+    return bit_select(v, matches, v.bits[0], old)
+}
+
+fn replay_bst(s: *HeapRewrite, result: i64) {
+    let v = s.e.prover
+    let join = s.rule == JOIN_BST
+    var rank = -3
+    while rank <= 3 {
+        var row = 0
+        while row < 4 {
+            linear_step(v)
+            let less = v.bits[(rank < 0) as i64]
+            let more = v.bits[(rank > 0) as i64]
+            let pivot = v.bits[(!s.empty && rank == 0) as i64]
+            let matches = v.bits[(rank == 2 * s.order) as i64]
+            let child = v.bits[row & 1]
+            let none = v.bits[0]
+            var l = none
+            var r = none
+            if !s.empty {
+                l = bit_select(v, less, child, none)
+                r = bit_select(v, more, child, none)
+            }
+            // The higher tree is entirely above the pivot.
+            var other = v.bits[row >> 1]
+            if !s.empty { other = bit_select(v, more, other, none) }
+            let before = member_or(v, l, member_or(v, pivot, r))
+            var expected = edit_member(v, s.rule, before, matches)
+            if join { expected = member_or(v, before, other) }
+            var actual = none
+            if result == S_OTHER { actual = other }
+            if result == S_ROOT { actual = before }
+            if result == S_DONE {
+                if s.empty { actual = matches }
+                else if !s.built { actual = member_or(v, l, r) }
+                else {
+                    if join { r = member_or(v, r, other) }
+                    else if s.recursed == S_LEFT { l = edit_member(v, s.rule, l, matches) }
+                    else { r = edit_member(v, s.rule, r, matches) }
+                    require_bit(v, bit_le(v, l, less))
+                    require_bit(v, bit_le(v, r, more))
+                    actual = member_or(v, l, member_or(v, pivot, r))
+                }
+            }
+            require_bit(v, bit_le(v, actual, expected))
+            require_bit(v, bit_le(v, expected, actual))
+            row += 1
+        }
+        rank += 1
     }
 }
