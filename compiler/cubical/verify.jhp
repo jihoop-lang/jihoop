@@ -1,10 +1,44 @@
-// Compare unoptimized Core with kernel reduction on every input. Keep
-// calls and memory out of the trusted fragment, even in dead branches.
-fn verify_instructions(f: *Function) {
+// The same total table supplies the proof model and direct calls from
+// other verified functions. Only admitted rows promise the postcondition.
+struct VerifiedRow {
+    admitted: bool
+    output: i64
+}
+
+fn verified_call(i: *Ins, args: *i64, enforce: bool) -> i64 {
+    let f = i.func
+    if f.certificate == null { error(i.token, "missing callee certificate") }
+    var row = 0
+    var stride = 1
+    var p = f.args
+    var n = 0
+    while p != null {
+        let size = finite_size(p.ty)
+        if args[n] < 0 || args[n] >= size { error(i.token, "invalid finite argument") }
+        row += args[n] * stride
+        stride *= size
+        p = p.next
+        n += 1
+    }
+    let entry = f.verified_rows + row
+    if enforce && !entry.admitted {
+        error_prefix(i.token)
+        put(2, "precondition failed: ")
+        print_call(f, args)
+        put(2, "\n")
+        finish_error(i.token)
+    }
+    return entry.output
+}
+
+// Reject unverified calls and memory operations even in dead branches.
+fn verify_instructions(q: *Logic, f: *Function) {
     var i = f.code.first
     while i != null {
         let op = i.kind
-        if op != OP_LABEL && op != OP_IMM && op != OP_COPY &&
+        if op == OP_CALL && i.func != null && i.func.contract_item != null {
+            verify_implementation(q, i.func.contract_item)
+        } else if op != OP_LABEL && op != OP_IMM && op != OP_COPY &&
             op != OP_JUMP && op != OP_FALSE && op != OP_RETURN &&
             op != OP_EQ && op != OP_NE {
             report(i.token, "unsupported operation in verified fn: ", opcode(op))
@@ -13,9 +47,7 @@ fn verify_instructions(f: *Function) {
     }
 }
 
-fn verification_failure(f: *Function, args: *i64, ty: *Ty, expected: i64, actual: i64) {
-    error_prefix(f.name)
-    put(2, "counterexample: ")
+fn print_call(f: *Function, args: *i64) {
     put(2, f.name.text)
     put(2, "(")
     var p = f.args
@@ -26,7 +58,14 @@ fn verification_failure(f: *Function, args: *i64, ty: *Ty, expected: i64, actual
         n += 1
         p = p.next
     }
-    put(2, ") expected ")
+    put(2, ")")
+}
+
+fn verification_failure(f: *Function, args: *i64, ty: *Ty, expected: i64, actual: i64) {
+    error_prefix(f.name)
+    put(2, "counterexample: ")
+    print_call(f, args)
+    put(2, " expected ")
     print_tag(ty, expected)
     put(2, ", got ")
     if actual >= 0 && actual < finite_size(ty) { print_tag(ty, actual) }
@@ -46,9 +85,11 @@ fn verify_implementation(parent: *Logic, item: *Item) {
     let work = begin_work(k, f.name, "verify")
     k.site = site
     let q = global_scope(parent)
+    q.depth += 1
+    if q.depth > 192 { error(f.name, "verification dependency chain too deep") }
     let o = check_contract(q, f, item.contract)
     resolve(c, f, null)
-    verify_instructions(f)
+    verify_instructions(q, f)
     // One shared fuel limit bounds execution and frame allocation across
     // the entire product. Exhaustion fails the check without sampling.
     let mem = arena()
@@ -59,7 +100,7 @@ fn verify_implementation(parent: *Logic, item: *Item) {
     e.site = f.name
     e.fuel = 1000000
     let args = alloc_array(i64, mem, f.code.inputs + 1)
-    let outputs = alloc_array(i64, mem, o.count)
+    f.verified_rows = alloc_array(VerifiedRow, c.mem, o.count)
     var row = 0
     var admitted = false
     while row < o.count {
@@ -77,11 +118,6 @@ fn verify_implementation(parent: *Logic, item: *Item) {
             n += 1
             p = p.next
         }
-        var actual = 0
-        eval_body(&e, f.code, args, &actual, 0)
-        if actual < 0 || actual >= finite_size(f.result) { error(f.name, "invalid finite result") }
-        outputs[row] = actual
-        row += 1
         var arg = o.inputs
         while arg != null {
             let tag = k_tag(k, arg.ty, args[arg.pos])
@@ -90,10 +126,15 @@ fn verify_implementation(parent: *Logic, item: *Item) {
             right = k_sub(k, right, arg.variable, tag)
             arg = arg.next
         }
-        if guard != null {
-            if guard.kind != K_TAG { error(site, "requires did not reduce to Bool") }
-            if guard.n == 0 { continue }
-        }
+        if guard != null && guard.kind != K_TAG { error(site, "requires did not reduce to Bool") }
+        let entry = f.verified_rows + row
+        entry.admitted = guard == null || guard.n != 0
+        e.enforce_guard = entry.admitted
+        eval_body(&e, f.code, args, &entry.output, 0)
+        let actual = entry.output
+        if actual < 0 || actual >= finite_size(f.result) { error(f.name, "invalid finite result") }
+        row += 1
+        if !entry.admitted { continue }
         admitted = true
         let result = k_tag(k, f.result, actual)
         left = k_sub(k, left, o.result, result)
@@ -104,7 +145,7 @@ fn verify_implementation(parent: *Logic, item: *Item) {
         if left.n != right.n { verification_failure(f, args, o.ty.data, right.n, left.n) }
     }
     if !admitted { error(site, "requires excludes every input") }
-    certify_model(q, f, outputs, o)
+    certify_model(q, f, o)
     release(mem)
     f.verifying = false
     end_work(k, work)
