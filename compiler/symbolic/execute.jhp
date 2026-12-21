@@ -15,6 +15,7 @@ struct Execution {
     contract: *IntContract
     todo: *IntPath
     frame_words: i64
+    slots: i64
     entry: **Linear
     minimum: *Linear
     maximum: *Linear
@@ -33,12 +34,12 @@ fn fresh_integer(e: *Execution, path: *IntPath, slot: i64) {
 
 fn enqueue_path(e: *Execution, path: *IntPath, facts: *Fact) -> *IntPath {
     let v = e.prover
-    e.frame_words += e.body.slots
+    e.frame_words += e.slots
     if e.frame_words > 1000000 { error(v.site, "symbolic frame budget exceeded") }
     let p = alloc_one(IntPath, v.mem)
     *p = *path
-    p.frame = alloc_array(*Linear, v.mem, e.body.slots)
-    copy_array(*Linear, p.frame, path.frame, e.body.slots)
+    p.frame = alloc_array(*Linear, v.mem, e.slots)
+    copy_array(*Linear, p.frame, path.frame, e.slots)
     p.variables = v.variables
     p.facts = facts
     p.next = e.todo
@@ -72,6 +73,7 @@ fn check_int_core(e: *Execution) {
             i.func.contract_item.contract.integer != null {
             verify_implementation(e.prover.q, i.func.contract_item)
         } else if op != OP_LABEL && op != OP_IMM && op != OP_COPY && op != OP_BOUNDS &&
+            !(op == OP_ADDR && i.y == 1) && !((op == OP_LOAD || op == OP_STORE) && i.y == 8) &&
             !((op == OP_EXTRACT || op == OP_INSERT) && i.dynamic != null && i.y == 8) &&
             op != OP_JUMP && op != OP_FALSE && op != OP_RETURN &&
             op != OP_ADD && op != OP_SUB && op != OP_MUL && op != OP_DIV && !(op >= OP_EQ && op <= OP_GE) {
@@ -89,7 +91,7 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
     let f = i.func
     if !f.integer_checked { error(i.token, "unchecked integer callee") }
     let law = f.contract_item.contract.integer
-    let args = law_frame(v, law, path.frame + i.x)
+    let args = law_frame(v, law, path.frame, i.x)
     if law.requires != null {
         var bad = restrict_formula(v, path.facts, args, null, law.requires, false)
         while bad != null {
@@ -97,6 +99,7 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
             bad = bad.next
         }
     }
+    apply_footprint(e, path, i, args)
     var n = 0
     while n < law.outputs {
         fresh_integer(e, path, i.dst + n)
@@ -136,9 +139,18 @@ fn execute_path(e: *Execution, path: *IntPath) {
         } else if op == OP_COPY {
             var n = 0
             while n < i.y {
-                frame[i.dst + n] = read_int(v, frame, i.x + n)
+                frame[i.dst + n] = read_word(v, frame, i.x + n)
                 n += 1
             }
+        } else if op == OP_ADDR {
+            read_int(v, frame, i.x);
+            frame[i.dst] = location_word(v, i.x, true)
+        } else if op == OP_LOAD {
+            let slot = require_cell(v, frame[i.x], false)
+            frame[i.dst] = read_int(v, frame, slot)
+        } else if op == OP_STORE {
+            let slot = require_cell(v, frame[i.x], true)
+            frame[slot] = read_int(v, frame, i.dst)
         } else if op == OP_BOUNDS {
             checked_index(e, path, i)
             return
@@ -168,7 +180,7 @@ fn execute_path(e: *Execution, path: *IntPath) {
             return
         } else if op == OP_RETURN {
             let result = read_int(v, frame, i.x)
-            let view = law_frame(v, e.contract, frame)
+            let view = law_frame(v, e.contract, frame, 0)
             copy_array(*Linear, view + e.contract.width, e.entry, e.contract.width)
             copy_array(*Linear, view + 2 * e.contract.width, frame + i.x, e.contract.outputs)
             if e.contract.permutation != null { prove_permutation(v, e.contract, view) }
@@ -202,19 +214,26 @@ fn verify_integer(q: *Logic, f: *Function, contract: *IntContract) {
     let e = &exec
     e.prover = v
     e.body = f.code
+    e.slots = f.code.slots + contract.width
     e.contract = contract
     e.minimum = linear_number(v, -9223372036854775808)
     e.maximum = linear_number(v, 9223372036854775807)
     check_int_core(e)
     var initial = zeroed(IntPath)
     initial.pc = f.code.first
-    initial.frame = alloc_array(*Linear, v.mem, f.code.slots)
+    initial.frame = alloc_array(*Linear, v.mem, e.slots)
     var slot = 0
     while slot < f.code.inputs {
-        fresh_integer(e, &initial, slot)
+        let r = resource_at(contract, slot)
+        if r == null { fresh_integer(e, &initial, slot) }
+        else {
+            let cell = f.code.slots + slot
+            fresh_integer(e, &initial, cell)
+            initial.frame[slot] = location_word(v, cell, r.writable)
+        }
         slot += 1
     }
-    e.entry = law_frame(v, contract, initial.frame)
+    e.entry = law_frame(v, contract, initial.frame, 0)
     if contract.requires == null {
         enqueue_path(e, &initial, initial.facts);
     } else {
