@@ -1,0 +1,271 @@
+// Independent interpreter for the call-expanded, straight-line Core
+// fragment. Every scalar denotes k * argc + b in the 64-bit word ring.
+// A pointer is a capability for an initialized slot in a live frame.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" *
+import "../lib/std/io.jhp" *
+import "separation.jhp" as separation
+
+pub struct Affine { k: i64, b: i64 }
+
+struct Word {
+    defined: bool
+    ref: *Word
+    value: Affine
+    cell: i64
+}
+
+struct Machine {
+    mem: *Arena
+    bytes: *u8
+    size: i64
+    pos: i64
+    storage: i64
+    cells: i64
+    values: [9]Affine
+    count: i64
+    steps: *Buffer
+}
+
+pub fn number(data: *u8) -> i64 {
+    var n = 0
+    var i = 0
+    while i < 8 {
+        n = n | (data[i] as i64) << (8 * i)
+        i += 1
+    }
+    return n
+}
+
+pub fn emit(b: *Buffer, n: i64, size: i64) {
+    var i = 0
+    while i < size { push(b, n >> (8 * i)); i += 1 }
+}
+
+fn read(m: *Machine) -> i64 {
+    if m.size - m.pos < 8 { fatal("truncated PCC instruction") }
+    let n = number(m.bytes + m.pos)
+    m.pos += 8
+    return n
+}
+
+fn same(a: Affine, b: Affine) -> bool { return a.k == b.k && a.b == b.b }
+
+fn value_name(m: *Machine, a: Affine) {
+    var j = 0
+    while j < m.count && !same(m.values[j], a) { j += 1 }
+    if j == m.count {
+        if j == 9 { fatal("PCC exceeds nine distinct cell values") }
+        m.values[j] = a
+        m.count += 1
+    }
+    append_string(m.steps, "v")
+    append_int(m.steps, j)
+}
+
+fn cell_atom(m: *Machine, w: *Word) {
+    append_string(m.steps, "cell(x")
+    append_int(m.steps, w.cell)
+    append_string(m.steps, ",")
+    value_name(m, w.value)
+    append_string(m.steps, ")")
+}
+
+fn observe(m: *Machine, w: *Word) {
+    if !w.defined || w.ref != null { fatal("PCC cell must contain a scalar") }
+    if w.cell == 0 {
+        m.cells += 1
+        if m.cells > 64 { fatal("PCC cell limit") }
+        w.cell = m.cells
+        append_string(m.steps, "alloc x")
+        append_int(m.steps, w.cell)
+        append_string(m.steps, " = cell(")
+        value_name(m, w.value)
+        append_string(m.steps, "); ")
+    }
+}
+
+fn get(m: *Machine, w: *Word) -> Word {
+    if !w.defined { fatal("uninitialized PCC slot") }
+    if w.cell != 0 {
+        append_string(m.steps, "read ")
+        cell_atom(m, w)
+        append_string(m.steps, "; ")
+    }
+    var copy = *w
+    copy.cell = 0
+    return copy
+}
+
+fn put_word(m: *Machine, w: *Word, src: Word) {
+    if w.cell == 0 { *w = src; return }
+    if src.ref != null { fatal("PCC pointer escape") }
+    append_string(m.steps, "write ")
+    cell_atom(m, w)
+    append_string(m.steps, " as ")
+    w.value = src.value
+    cell_atom(m, w)
+    append_string(m.steps, "; ")
+}
+
+fn scalar(w: Word) -> Affine {
+    if w.ref != null { fatal("PCC expected scalar") }
+    return w.value
+}
+
+fn index(n: i64, slots: i64) -> i64 {
+    if n < 0 || n >= slots { fatal("invalid PCC slot") }
+    return n
+}
+
+fn execute(m: *Machine, args: *Word, argc: i64, depth: i64) -> Word {
+    if depth > 32 { fatal("PCC call depth exceeded") }
+    let inputs = read(m)
+    let slots = read(m)
+    if slots < 1 || slots > 1024 || inputs < 0 || inputs > slots { fatal("invalid PCC frame") }
+    m.storage += slots
+    if m.storage > 65536 { fatal("PCC frame budget exceeded") }
+    let frame = alloc_array(Word, m.mem, slots)
+    if depth == 0 {
+        if inputs > 1 { fatal("invalid PCC main") }
+        if inputs == 1 { frame[0].defined = true; frame[0].value.k = 1 }
+    } else {
+        if inputs != argc { fatal("invalid PCC call arity") }
+        var j = 0
+        while j < inputs {
+            frame[j] = get(m, args + j)
+            if frame[j].ref != null {
+                var k = 0
+                while k < j {
+                    if frame[k].ref == frame[j].ref { fatal("PCC requires disjoint cell arguments") }
+                    k += 1
+                }
+            }
+            j += 1
+        }
+    }
+    while true {
+        let op = read(m)
+        let dst = read(m)
+        let x = read(m)
+        let y = read(m)
+        var w = zeroed(Word)
+        w.defined = true
+        if op == 12 && y == 1 {
+            let out = get(m, frame + index(x, slots))
+            if out.ref != null { fatal("PCC returned a pointer") }
+            var j = 0
+            while j < slots {
+                if frame[j].cell != 0 {
+                    append_string(m.steps, "free ")
+                    cell_atom(m, frame + j)
+                    append_string(m.steps, "; ")
+                }
+                j += 1
+            }
+            return out
+        }
+        let dest = frame + index(dst, slots)
+        if op == 2 { w.value.b = x }
+        else if op == 4 && y == 1 { w = get(m, frame + index(x, slots)) }
+        else if op == 5 && y == 1 {
+            w.ref = frame + index(x, slots)
+            observe(m, w.ref)
+        } else if (op == 6 || op == 7) && y == 8 {
+            let ptr = get(m, frame + index(x, slots))
+            if ptr.ref == null { fatal("PCC access without a live cell") }
+            if op == 7 { put_word(m, ptr.ref, get(m, dest)); continue }
+            w = get(m, ptr.ref)
+        } else if op == 10 {
+            if x < 0 || x > slots || y < 0 || y > slots - x { fatal("invalid PCC arguments") }
+            w = execute(m, frame + x, y, depth + 1)
+        } else if op >= 13 && op <= 15 {
+            let a = scalar(get(m, frame + index(x, slots)))
+            let b = scalar(get(m, frame + index(y, slots)))
+            if op == 15 {
+                if a.k != 0 && b.k != 0 { fatal("nonlinear PCC multiplication") }
+                w.value.k = a.k * b.b + b.k * a.b
+                w.value.b = a.b * b.b
+            } else {
+                let sign = if op == 13 { 1 } else { -1 }
+                w.value.k = a.k + sign * b.k
+                w.value.b = a.b + sign * b.b
+            }
+        } else { fatal("unsupported PCC instruction or width") }
+        put_word(m, dest, w)
+    }
+    fatal("missing PCC return")
+    return zeroed(Word)
+}
+
+fn derive(mem: *Arena, code: *Buffer, source: *Buffer, label: *u8) -> Affine {
+    var m = zeroed(Machine)
+    m.mem = mem
+    m.bytes = code.data
+    m.size = code.len
+    m.steps = buffer(mem)
+    let out = execute(&m, null, 0, 0)
+    if m.pos != m.size { fatal("trailing PCC instructions") }
+    append_string(source, "proc ")
+    append_string(source, label)
+    append_string(source, "(")
+    var j = 0
+    while j < m.count {
+        if j > 0 { append_string(source, ",") }
+        append_string(source, "v")
+        append_int(source, j)
+        j += 1
+    }
+    append_string(source, ") requires emp ensures emp { ")
+    append(source, m.steps.data, m.steps.len)
+    append_string(source, "}\n")
+    return out.value
+}
+
+fn segment(b: *Buffer, data: *Buffer) {
+    emit(b, data.len, 8)
+    append(b, data.data, data.len)
+}
+
+pub fn certify(mem: *Arena, before: *Buffer, after: *Buffer) -> *Buffer {
+    let source = buffer(mem)
+    let a = derive(mem, before, source, "before")
+    let b = derive(mem, after, source, "after")
+    if !same(a, b) { fatal("PCC optimization changed the result") }
+    let cert = buffer(mem)
+    append_string(cert, "JCORE 1\n")
+    segment(cert, before)
+    segment(cert, after)
+    let sep = separation.certify(mem, as_c_string(source))
+    append(cert, sep.data, sep.len)
+    return cert
+}
+
+fn part(mem: *Arena, data: *u8, size: i64, pos: *i64) -> *Buffer {
+    if size - *pos < 8 { fatal("truncated PCC section") }
+    let n = number(data + *pos)
+    *pos += 8
+    if n < 0 || n > 524352 || n > size - *pos { fatal("invalid PCC section length") }
+    let b = buffer(mem)
+    append(b, data + *pos, n)
+    *pos += n
+    return b
+}
+
+pub fn replay(mem: *Arena, data: *u8, size: i64, show: bool) -> Affine {
+    if size < 8 || !equal_bytes(data, "JCORE 1\n", 8) { fatal("invalid PCC header") }
+    var pos = 8
+    let source = buffer(mem)
+    let a = derive(mem, part(mem, data, size, &pos), source, "before")
+    let b = derive(mem, part(mem, data, size, &pos), source, "after")
+    if !same(a, b) { fatal("PCC optimization changed the result") }
+    var i = pos
+    while i < size {
+        if data[i] == 0 { fatal("zero byte in PCC witness") }
+        i += 1
+    }
+    let witness = substring(mem, data + pos, size - pos)
+    separation.replay(mem, witness, as_c_string(source))
+    if show { print(as_c_string(source)) }
+    return a
+}
