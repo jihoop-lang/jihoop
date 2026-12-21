@@ -1,0 +1,130 @@
+# Symbolic integer verification
+
+A `verified fn` with `i64` parameters and an `i64` return value gets a
+symbolic check before optimization. The compiler follows each branch
+with constraints on the inputs. The check covers all signed 64-bit
+values that satisfy the preconditions. It needs no external solver.
+
+## Specify a maximum
+
+```jihoop check
+verified fn maximum(a: i64, b: i64) -> i64
+    ensures result >= a
+    ensures result >= b
+    ensures result == a || result == b
+{
+    if a > b { a } else { b }
+}
+```
+
+The first two clauses say the return value is an upper bound. The last
+requires it to be one of the arguments. On the first branch the checker
+knows `a > b` and substitutes `a` for `result`. On the other it knows
+`a <= b` and substitutes `b`. Reverse the comparison to see which clause
+the compiler cannot prove.
+
+## Prove arithmetic safe
+
+```jihoop check
+verified fn next(x: i64) -> i64
+    requires x < 9223372036854775807
+    ensures result == x + 1
+    ensures result > x
+{
+    x + 1
+}
+```
+
+Remove `requires` to get `possible i64 overflow`. Contract expressions use
+mathematical integers. Each executed addition, subtraction and multiplication
+in unoptimized Core must stay within the signed range, including intermediate
+results in expressions such as `x + 1 - 1`. Ordinary jihoop arithmetic
+[wraps at the operand width](language.md#scalars-and-operators).
+
+Use zero or more `requires` clauses followed by one or more `ensures`
+clauses. Repeated clauses are conjoined. `result` denotes the returned
+value in a postcondition. Write unsuffixed signed integer literals,
+parameters, parentheses, `+`, `-` and multiplication by a small constant.
+Combine comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) and `true` or
+`false` with `!`, `&&` and `||`.
+
+A verified integer function may directly call another verified integer
+function. The caller must prove the preconditions at the call. It can
+then use the callee's postconditions for a fresh symbolic result. See
+[advance](../examples/integers_verified.jhp) for a call to `next` after
+`maximum`. Ordinary callers must respect preconditions themselves.
+There are no runtime contract checks.
+
+## Verify a loop by induction
+
+```jihoop check
+verified fn count(n: i64) -> i64
+    requires n >= 0
+    ensures result == n
+{
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        decreases n - i
+    {
+        i += 1
+    }
+    i
+}
+```
+
+1. The initial value `0` satisfies the invariant because `n >= 0`.
+2. At an arbitrary iteration the verifier gives each modified slot a
+   fresh signed value and assumes the invariant. With `i < n` it can
+   prove `i + 1 <= n`, so the increment is safe and preserves the invariant.
+3. The mathematical measure `n - i` is nonnegative when the body starts.
+   Each path returning to the header must strictly decrease it. This
+   also applies to `continue`.
+4. A false guard gives `i >= n`. Together with `i <= n` this proves the
+   return value is `n`. A `break` leaves with its own path facts. A
+   `return` must satisfy the postconditions immediately.
+
+Every verified integer loop needs at least one `invariant` followed by
+one `decreases` expression. They can reference in-scope `i64` locals.
+Nested loops have separate measures. The [transfer example](../examples/verified_loops.jhp)
+uses two invariants to prove that moving units preserves a sum.
+
+## Inspect a proof
+
+```sh
+out/jihoop check --cubical-stats examples/verified_loops.jhp
+out/jihoop run examples/integers_verified.jhp
+```
+
+The `symbolic` line counts checked linear certificates. The `replayed`
+field on a cubical row counts tactic scripts separately. The checker
+negates each goal and searches for a contradiction by Fourier–Motzkin
+elimination. For integers, `a > b` means `a - b - 1 >= 0`.
+A certificate gives positive weights on original inequalities whose
+weighted sum has zero coefficients and a negative constant.
+
+[Replay](../compiler/symbolic/reflect.jhp) recomputes that sum using
+the kernel's Boolean case operation and checks the resulting Boolean
+equation by reflexivity. It ignores the searcher's derived coefficients.
+The widths of the bit adders cover the bounded coefficients and total
+weight. This checks arithmetic witnesses. Source lowering, symbolic
+execution, generation of obligations, and encoding the arithmetic check
+are trusted. There is no reusable integer `certificate(f)` term. For
+finite models see the [kernel guide](kernel.md). Optimization and
+machine-code correctness remain outside the guarantee.
+
+## Limits
+
+- The checker handles linear arithmetic, scalar copies, branches, returns,
+  annotated loops and direct acyclic verified calls. It rejects unsupported
+  Core operations such as division, pointer access and unverified calls.
+  Products of two symbolic quantities are outside the linear fragment.
+- The search can miss valid integer proofs. For example, rational
+  elimination alone cannot exclude `2 * x == 1`. A failed proof need
+  not imply a concrete counterexample. The checker rejects preconditions
+  it proves contradictory but does not guarantee a satisfying input.
+- Each path can introduce up to 32 independent integers, counting
+  parameters, modified loop slots and call results. There are separate
+  bounds on search work, frame copies, expression depth, coefficients
+  and proof weights. Exceeding a limit fails verification. The
+  [kernel budgets](compiler.md#cubical-work-limits) also apply.

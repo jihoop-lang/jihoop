@@ -57,6 +57,8 @@ forms to construct mathematical proofs.
 
 ## Check an implementation against a finite definition
 
+For `i64` contracts and loop invariants see [symbolic verification](symbolic.md).
+
 Use `verified fn` to compare a runtime function with a transparent `def`.
 The parameter types in order and the result type must agree. Write
 `bool` in the function and `Bool` in the specification.

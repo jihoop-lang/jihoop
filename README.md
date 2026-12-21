@@ -248,6 +248,11 @@ A [verified function](examples/verified.jhp) can implement a finite
 `certificate(f)`. See the [kernel guide](docs/kernel.md) for limits
 and the parts of the compiler this check trusts.
 
+For `i64` functions, [symbolic verification](docs/symbolic.md) checks
+postconditions, signed overflow, loop invariants and termination without
+an external solver. Run `out/jihoop check --cubical-stats examples/verified_loops.jhp`
+to inspect the arithmetic certificates.
+
 ## Related projects
 
 [Jihoop Script](https://github.com/jihoop-lang/jihoop-script) has its

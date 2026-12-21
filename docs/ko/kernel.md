@@ -57,6 +57,8 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 
 ## 유한한 정의와 구현 비교하기
 
+`i64` 계약과 반복문 불변식은 [정수 프로그램의 기호 검증](symbolic.md)을 참고하세요.
+
 `verified fn`으로 실행 함수가 투명한 `def` 명세와 일치하는지 확인합니다.
 매개변수의 타입과 순서, 반환 타입이 일치해야 합니다. 불리언은 함수에서
 `bool`, 명세에서 `Bool`로 씁니다.
