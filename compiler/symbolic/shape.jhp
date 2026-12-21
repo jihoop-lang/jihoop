@@ -1,0 +1,161 @@
+// A folded predicate owns a finite, acyclic structure. Token 1 is the
+// incoming predicate. Unfold its nonempty case into one record and one
+// or two disjoint, strictly smaller predicates (tokens 2 and 3).
+// Tokens >= 4 are constructor results and cannot justify induction.
+const LIST = 1
+const TREE = 2
+const OPEN_NODE = 3
+const EMPTY_NODE = 4
+const NEW_LIST = 5
+const NEW_TREE = 6
+const DROP_LIST = 7
+const DROP_TREE = 8
+
+fn shape_signature(c: *Compiler, f: *Function, law: *IntContract) {
+    expect(c, "requires")
+    let pred = take(c)
+    let list = spelled(pred, "list")
+    law.shape = if list { LIST } else { TREE }
+    let p = f.args
+    if p == null || p.next != null || p.ty.kind != TY_PTR || p.ty.base.kind != TY_RECORD ||
+        p.ty.base.symbol == null || !heap_runtime(c, p.ty.base.symbol.token) ||
+        !spelled(p.ty.base.symbol.token, if list { "ListNode" } else { "TreeNode" }) ||
+        f.result != c.int_ty || spelled(p.name, "result") {
+        error(pred, "shape requires one matching std heap root and i64 result")
+    }
+    law.width = 1
+    expect(c, "(")
+    expect(c, p.name.text)
+    expect(c, ")")
+    expect(c, "ensures")
+    if eat(c, "emp") {
+        expect(c, "(")
+        law.consume = true
+    } else {
+        expect(c, pred.text)
+        expect(c, "(")
+        expect(c, p.name.text)
+    }
+    expect(c, ")")
+    var scope = zeroed(FormulaScope)
+    scope.c = c
+    scope.f = f
+    scope.result = true
+    scope.law = law
+    law.ensures = int_clauses(&scope, "ensures")
+}
+
+fn node_pointer(v: *Prover, id: i64, edge: i64) -> *Linear {
+    let word = location_word(v, 0, false)
+    word.location.node = id
+    word.location.edge = edge
+    return word
+}
+
+fn node_id(word: *Linear) -> i64 {
+    if word.location == null || word.location.edge != 0 { return 0 }
+    return word.location.node
+}
+
+fn null_word(v: *Prover, word: *Linear) -> bool {
+    return word.location == null && linear_constant(v, word) && word.hi == 0 && word.lo == 0
+}
+
+// Passing a predicate transfers the entire footprint. None of the
+// caller's other tokens change. Consumed aliases cannot be reused.
+fn pass_shape(e: *Execution, p: *IntPath, word: *Linear, kind: i64, consume: bool, recursive: bool) {
+    let v = e.prover
+    let id = node_id(word)
+    if recursive && id != 2 && id != 3 { error(v.site, "recursive call requires a strict child") }
+    if null_word(v, word) { return }
+    if id == 0 || p.nodes[id] != kind { error(v.site, "expected a live disjoint folded predicate") }
+    if consume { p.nodes[id] = 0 }
+}
+
+fn shape_operation(e: *Execution, p: *IntPath, i: *Ins) {
+    let v = e.prover
+    if i.heap_op == NEW_LIST || i.heap_op == NEW_TREE {
+        let kind = if i.heap_op == NEW_LIST { LIST } else { TREE }
+        read_int(v, p.frame, i.x);
+        var n = 1
+        while n <= kind {
+            pass_shape(e, p, read_word(v, p.frame, i.x + n), kind, true, false)
+            n += 1
+        }
+        let id = 4 + p.constructed
+        if id >= LIN_VARS { error(i.token, "constructor proof limit exceeded") }
+        p.constructed += 1
+        p.nodes[id] = kind
+        p.frame[i.dst] = node_pointer(v, id, 0)
+        return
+    }
+    let kind = if i.heap_op == DROP_LIST { LIST } else { TREE }
+    if kind != e.contract.shape || node_id(read_word(v, p.frame, i.x)) != 1 || p.nodes[1] != OPEN_NODE {
+        error(i.token, "release requires a live unfolded node")
+    }
+    p.nodes[1] = 0
+}
+
+fn split_root(e: *Execution, p: *IntPath, i: *Ins) {
+    let v = e.prover
+    var a = read_word(v, p.frame, i.x)
+    var b = read_word(v, p.frame, i.y)
+    if null_word(v, a) { a = b; b = linear_number(v, 0) }
+    if node_id(a) != 1 || !null_word(v, b) || (i.kind != OP_EQ && i.kind != OP_NE) || p.nodes[1] == 0 {
+        error(i.token, "expected live root comparison with null")
+    }
+    let eq = (i.kind == OP_EQ) as i64
+    if p.nodes[1] != OPEN_NODE {
+        let empty = enqueue_path(e, p, p.facts)
+        empty.nodes[1] = EMPTY_NODE
+        empty.frame[i.dst] = linear_number(v, eq)
+    }
+    if p.nodes[1] != EMPTY_NODE {
+        if p.nodes[1] != OPEN_NODE {
+            p.nodes[1] = OPEN_NODE
+            p.nodes[2] = e.contract.shape
+            if e.contract.shape == TREE { p.nodes[3] = TREE }
+            fresh_integer(e, p, e.body.slots)
+        }
+        p.frame[i.dst] = linear_number(v, 1 - eq)
+        enqueue_path(e, p, p.facts);
+    }
+}
+
+fn node_access(e: *Execution, p: *IntPath, i: *Ins, loc: *Location) {
+    let v = e.prover
+    if loc.node != 1 || p.nodes[1] != OPEN_NODE { error(i.token, "node access requires a live non-null root") }
+    if loc.edge != 0 {
+        if i.kind != OP_LOAD || i.y != v.q.compiler.pointer_bytes || loc.edge > e.contract.shape {
+            error(i.token, "recursive links are read-only")
+        }
+        let id = 1 + loc.edge
+        if p.nodes[id] == 0 { error(i.token, "child predicate already consumed") }
+        p.frame[i.dst] = node_pointer(v, id, 0)
+    } else {
+        if i.y != 8 { error(i.token, "invalid node payload width") }
+        if i.kind == OP_LOAD { p.frame[i.dst] = read_int(v, p.frame, e.body.slots) }
+        else { p.frame[e.body.slots] = read_int(v, p.frame, i.dst) }
+    }
+}
+
+fn finish_shapes(e: *Execution, p: *IntPath, site: *Token) {
+    let law = e.contract
+    var id = 1
+    if law.shape != 0 && !law.consume {
+        if p.nodes[1] == OPEN_NODE {
+            id = 2
+            while id <= 1 + law.shape {
+                if p.nodes[id] != law.shape { error(site, "missing child while folding predicate") }
+                id += 1
+            }
+        } else {
+            if p.nodes[1] != law.shape && p.nodes[1] != EMPTY_NODE { error(site, "missing root predicate") }
+            id = 2
+        }
+    }
+    while id < 4 + p.constructed {
+        if p.nodes[id] != 0 && p.nodes[id] != EMPTY_NODE { error(site, "unconsumed heap predicate at return") }
+        id += 1
+    }
+}

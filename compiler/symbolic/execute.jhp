@@ -1,6 +1,8 @@
 // Execute unoptimized Core on affine values. Branches carry assumptions
 // about the input symbols. A path may be discarded only after replay.
 struct IntPath {
+    nodes: [LIN_VARS]i64
+    constructed: i64
     allocations: i64
     variables: i64
     iteration: *Iteration
@@ -77,8 +79,11 @@ fn check_int_core(e: *Execution) {
         } else if op == OP_CALL && i.func != null && i.func.contract_item != null &&
             i.func.contract_item.contract.integer != null {
             if i.func.contract_item.contract.integer.buffer != null { error(i.token, "buffer calls need a separate proof") }
-            verify_implementation(e.prover.q, i.func.contract_item)
+            if i.func != e.body.func || e.contract.shape == 0 {
+                verify_implementation(e.prover.q, i.func.contract_item)
+            }
         } else if i.subscript == 0 && op != OP_LABEL && op != OP_IMM && op != OP_COPY && op != OP_BOUNDS &&
+            !(op == OP_LOAD && e.contract.shape != 0 && i.y == 4) &&
             !(op == OP_ADDR && i.y == 1) && !((op == OP_LOAD || op == OP_STORE) && i.y == 8) &&
             !((op == OP_EXTRACT || op == OP_INSERT) && i.dynamic != null && i.y == 8) &&
             op != OP_JUMP && op != OP_FALSE && op != OP_RETURN &&
@@ -95,8 +100,12 @@ fn check_int_core(e: *Execution) {
 fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
     let v = e.prover
     let f = i.func
-    if !f.integer_checked { error(i.token, "unchecked integer callee") }
     let law = f.contract_item.contract.integer
+    let recursive = f == e.body.func && law.shape != 0
+    if !f.integer_checked && !recursive { error(i.token, "unchecked integer callee") }
+    if law.shape != 0 {
+        pass_shape(e, path, read_word(v, path.frame, i.x), law.shape, law.consume, recursive)
+    }
     let args = law_frame(v, law, path.frame, i.x)
     if law.requires != null {
         var bad = restrict_formula(v, path.facts, args, law.requires, false)
@@ -150,6 +159,14 @@ fn execute_path(e: *Execution, path: *IntPath) {
         } else if op == OP_ADDR {
             read_int(v, frame, i.x);
             frame[i.dst] = location_word(v, i.x, true)
+        } else if i.edge != 0 {
+            if node_id(read_word(v, frame, i.x)) != 1 { error(i.token, "expected root field") }
+            frame[i.dst] = node_pointer(v, 1, i.edge)
+        } else if (op == OP_LOAD || op == OP_STORE) && read_word(v, frame, i.x).location != null &&
+            frame[i.x].location.node != 0 {
+            node_access(e, path, i, frame[i.x].location)
+        } else if op == OP_LOAD && i.y != 8 {
+            error(i.token, "unsupported partial load")
         } else if i.subscript > 0 {
             buffer_address(e, path, i)
         } else if i.subscript < 0 {
@@ -185,6 +202,10 @@ fn execute_path(e: *Execution, path: *IntPath) {
                 prove_nonnegative(v, path.facts, it.rank, "loop measure may be negative")
             }
         } else if op >= OP_EQ && op <= OP_GE {
+            if node_id(read_word(v, frame, i.x)) != 0 || node_id(read_word(v, frame, i.y)) != 0 {
+                split_root(e, path, i)
+                return
+            }
             split_comparison(e, path, i, true)
             split_comparison(e, path, i, false)
             return
@@ -195,6 +216,7 @@ fn execute_path(e: *Execution, path: *IntPath) {
             return
         } else if op == OP_RETURN {
             check_releases(e, path, i.token)
+            finish_shapes(e, path, i.token)
             let view = law_frame(v, e.contract, frame, 0)
             copy_array(*Linear, view + e.contract.width, e.entry, e.contract.width)
             var n = 0
@@ -245,7 +267,10 @@ fn verify_integer(q: *Logic, f: *Function, contract: *IntContract) {
     var slot = 0
     while slot < f.code.inputs {
         let r = resource_at(contract, slot)
-        if r == null { fresh_integer(e, &initial, slot) }
+        if contract.shape != 0 {
+            initial.nodes[1] = contract.shape
+            initial.frame[slot] = node_pointer(v, 1, 0)
+        } else if r == null { fresh_integer(e, &initial, slot) }
         else {
             let cell = f.code.slots + slot
             fresh_integer(e, &initial, cell)
