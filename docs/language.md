@@ -172,6 +172,14 @@ Use `alloc_one(Node, a)` for one zero-filled record in an arena, or
 the 1 GiB allocation limit before multiplying by the target's element size.
 A zero count is valid. Resetting or releasing `a` invalidates both results.
 
+For a growing array, start with a null pointer `data` and zero capacity
+`cap`. Call `reserve_array(a, &data, len, &cap, need)` with the total number
+of slots required. Growth rounds up to a power of two, copies the first
+`len` elements and clears the remaining slots. It updates the pointer and
+capacity in place. Reacquire pointers to elements after growth. Use
+`copy_array(dst, src, n)` to copy `n` elements of the same type in increasing
+index order. Both ranges must have room for all `n` elements.
+
 ## Building strings
 
 Use `std.bytes.has_prefix`, `has_suffix` and `compare` with NUL-terminated
