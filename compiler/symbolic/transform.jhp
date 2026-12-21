@@ -1,0 +1,280 @@
+// Results transfer ownership. A list denotes a sequence of node identities
+// and values. A strict BST denotes its increasing inorder key sequence.
+const REV_ACC = 1
+const REVERSE_LIST = 2
+const JOIN_BST = 3
+const INSERT_BST = 4
+const DELETE_BST = 5
+
+fn transform_signature(c: *Compiler, f: *Function) -> *IntContract {
+    let law = alloc_one(IntContract, c.mem)
+    let p = f.args
+    let ty = f.result
+    if p == null || p.ty != ty || ty.base.kind != TY_RECORD || ty.base.symbol == null ||
+        !heap_runtime(c, ty.base.symbol.token) || spelled(p.name, "result") {
+        error(f.name, "expected a standard heap node root")
+    }
+    let list = spelled(ty.base.symbol.token, "ListNode")
+    if !list && !spelled(ty.base.symbol.token, "TreeNode") { error(f.name, "expected a tree or list root") }
+    let q = p.next
+    let join_pair = !list && q != null && q.ty == ty
+    if q != null && (q.next != null || spelled(q.name, "result") ||
+        q.ty != (if list || join_pair { ty } else { c.int_ty })) {
+        error(f.name, "incorrect structural parameters")
+    }
+    if !list && q == null { error(f.name, "tree operation needs a key or an ordered sibling") }
+    expect(c, "requires")
+    if list { expect(c, "list") }
+    else if join_pair { expect(c, "ordered_pair") }
+    else { expect(c, "bst") }
+    expect(c, "(")
+    expect(c, p.name.text)
+    if join_pair { expect(c, ","); expect(c, q.name.text) }
+    expect(c, ")")
+    if list && q != null {
+        expect(c, "*")
+        expect(c, "*")
+        expect(c, "list")
+        expect(c, "(")
+        expect(c, q.name.text)
+        expect(c, ")")
+    }
+    expect(c, "ensures")
+    if list && q != null { expect(c, "rev_append"); law.transform = REV_ACC }
+    else if list { expect(c, "reversed"); law.transform = REVERSE_LIST }
+    else if join_pair { expect(c, "joined"); law.transform = JOIN_BST }
+    else if eat(c, "inserted") { law.transform = INSERT_BST }
+    else { expect(c, "deleted"); law.transform = DELETE_BST }
+    expect(c, "(")
+    expect(c, "result")
+    expect(c, ",")
+    expect(c, p.name.text)
+    if q != null { expect(c, ","); expect(c, q.name.text) }
+    expect(c, ")")
+    law.width = if q == null { 1 } else { 2 }
+    law.outputs = 1
+    return law
+}
+
+// Abstract Core words. The child symbols range over whole arbitrary
+// disjoint shapes. UPDATED is the induction result for the chosen child.
+const S_NULL = 1
+const S_ROOT = 2
+const S_LEFT = 3
+const S_RIGHT = 4
+const S_OTHER = 5
+const S_UPDATED = 6
+const S_DONE = 7
+const S_KEY = 8
+const S_VALUE = 9
+const S_TRUE = 10
+const S_FALSE = 11
+const S_LINK = 12
+const S_SECOND = 13
+const S_LITERAL = 14
+
+struct HeapRewrite {
+    e: *Execution
+    path: IntPath
+    frame: *i64
+    rule: i64
+    empty: bool
+    order: i64
+    moved: bool
+    called: bool
+    built: bool
+}
+
+fn structural_event(s: *HeapRewrite, op: i64, token: i64) {
+    record_heap(s.e.prover, &s.path, op, token)
+}
+
+fn structural_compare(s: *HeapRewrite, op: i64, a: i64, b: i64) -> bool {
+    if s.rule == REVERSE_LIST { error(s.e.prover.site, "keep the list folded when calling rev_append") }
+    if op == OP_EQ || op == OP_NE {
+        if (a == S_NULL && (b == S_ROOT || b == S_NULL)) || (b == S_NULL && a == S_ROOT) {
+            return (a == b) == (op == OP_EQ)
+        }
+    }
+    if s.rule < INSERT_BST || !((a == S_VALUE && b == S_KEY) || (b == S_VALUE && a == S_KEY)) {
+        error(s.e.prover.site, "expected a root null test or key comparison")
+    }
+    var d = s.order
+    if a == S_VALUE { d = -d }
+    if op == OP_LT { return d < 0 }
+    if op == OP_LE { return d <= 0 }
+    if op == OP_GT { return d > 0 }
+    if op == OP_GE { return d >= 0 }
+    if op == OP_EQ { return d == 0 }
+    return d != 0
+}
+
+// Induction over a strict child, or apply a separately checked lemma.
+// rev(x::xs) ++ ys = rev(xs) ++ (x::ys). In a strict BST trichotomy
+// chooses the only interval where the edited key can occur.
+fn structural_call(s: *HeapRewrite, i: *Ins) -> i64 {
+    let v = s.e.prover
+    let f = i.func
+    let a = s.frame[i.x]
+    let b = s.frame[i.x + 1]
+    if s.called { error(i.token, "only one structural rewrite per path") }
+    s.called = true
+    if f != s.e.body.func {
+        if !symbolic_function(f) { error(i.token, "expected a verified structural lemma") }
+        let lemma = f.contract_item.contract.integer.transform
+        if s.rule == REVERSE_LIST && lemma == REV_ACC && a == S_ROOT && b == S_NULL {
+            structural_event(s, SPEND_TOKEN, S_ROOT)
+        } else if s.rule == DELETE_BST && lemma == JOIN_BST && s.order == 0 && a == S_LEFT && b == S_RIGHT {
+            // All left keys < pivot < all right keys, even for empty children.
+            structural_event(s, SPEND_TOKEN, S_LEFT)
+            structural_event(s, SPEND_TOKEN, S_RIGHT)
+        } else { error(i.token, "structural lemma precondition not established") }
+        verify_implementation(v.q, f.contract_item)
+        structural_event(s, GRANT, S_DONE)
+        return S_DONE
+    }
+    if s.empty { error(i.token, "no smaller input in empty case") }
+    if s.rule == REV_ACC && a == S_LEFT && b == S_ROOT && s.moved {
+        structural_event(s, SPEND_TOKEN, S_LEFT)
+        structural_event(s, SPEND_TOKEN, S_ROOT)
+        structural_event(s, GRANT, S_DONE)
+        return S_DONE
+    }
+    if s.rule == JOIN_BST && a == S_RIGHT && b == S_OTHER {
+        structural_event(s, SPEND_TOKEN, S_OTHER)
+    } else if s.rule < INSERT_BST || b != S_KEY || s.order == 0 ||
+        a != (if s.order < 0 { S_LEFT } else { S_RIGHT }) {
+        error(i.token, "recursive argument is not the required strict child")
+    }
+    structural_event(s, SPEND_TOKEN, a)
+    structural_event(s, GRANT, S_UPDATED)
+    return S_UPDATED
+}
+
+fn structural_fork(s: *HeapRewrite, i: *Ins) {
+    let pivot = s.frame[i.x]
+    let l = s.frame[i.x + 1]
+    let r = s.frame[i.x + 2]
+    if s.built || s.rule < JOIN_BST { error(i.token, "unexpected node constructor") }
+    s.built = true
+    if s.empty {
+        if s.rule != INSERT_BST || pivot != S_KEY || l != S_NULL || r != S_NULL {
+            error(i.token, "expected a singleton containing the inserted key")
+        }
+    } else {
+        let left = s.rule != JOIN_BST && s.order < 0
+        if pivot != S_VALUE || l != (if left { S_UPDATED } else { S_LEFT }) ||
+            r != (if left { S_RIGHT } else { S_UPDATED }) {
+            error(i.token, "cannot prove ordered inorder reconstruction")
+        }
+        structural_event(s, SPEND_TOKEN, l)
+        structural_event(s, SPEND_TOKEN, r)
+    }
+    structural_event(s, GRANT, S_DONE)
+    s.frame[i.dst] = S_DONE
+}
+
+fn structural_return(s: *HeapRewrite, word: i64) {
+    var want = S_DONE
+    if s.empty {
+        if s.rule == REV_ACC || s.rule == JOIN_BST { want = S_OTHER }
+        if s.rule == DELETE_BST { want = S_NULL }
+    } else if s.rule == INSERT_BST && s.order == 0 {
+        want = S_ROOT
+        structural_event(s, SPEND_TOKEN, S_LEFT)
+        structural_event(s, SPEND_TOKEN, S_RIGHT)
+    }
+    if word != want { error(s.e.prover.site, "structural result does not match contract") }
+    if word != S_NULL { structural_event(s, SPEND_TOKEN, word) }
+    replay_heap(s.e.prover, &s.path)
+}
+
+fn structural_path(e: *Execution, empty: bool, order: i64) {
+    let v = e.prover
+    var state = zeroed(HeapRewrite)
+    let s = &state
+    s.e = e
+    s.rule = e.contract.transform
+    s.empty = empty
+    s.order = order
+    let words = alloc_array(i64, v.mem, e.body.slots)
+    s.frame = words
+    words[0] = S_NULL
+    if !empty {
+        words[0] = S_ROOT
+        structural_event(s, GRANT, S_ROOT)
+        if s.rule != REVERSE_LIST { structural_event(s, GRANT, S_LEFT) }
+        if s.rule >= JOIN_BST { structural_event(s, GRANT, S_RIGHT) }
+    }
+    if s.rule == REV_ACC || s.rule == JOIN_BST {
+        words[1] = S_OTHER
+        structural_event(s, GRANT, S_OTHER)
+    } else if s.rule >= INSERT_BST { words[1] = S_KEY }
+    var pc = e.body.first
+    while pc != null {
+        linear_step(v)
+        let i = pc
+        pc = i.next
+        v.site = i.token
+        let op = i.kind
+        if op == OP_LABEL { continue }
+        if op == OP_JUMP { pc = i.target; continue }
+        if op == OP_IMM {
+            words[i.dst] = if i.x == 0 { S_NULL } else { S_LITERAL }
+        } else if op == OP_COPY && i.y == 1 {
+            words[i.dst] = words[i.x]
+        } else if op == OP_FALSE {
+            if words[i.x] == S_FALSE { pc = i.target }
+            else if words[i.x] != S_TRUE { error(i.token, "unsupported structural guard") }
+        } else if op >= OP_EQ && op <= OP_GE {
+            let test = structural_compare(s, op, words[i.x], words[i.y])
+            words[i.dst] = if test { S_TRUE } else { S_FALSE }
+        } else if i.edge != 0 {
+            if words[i.x] != S_ROOT || s.moved || s.rule == REVERSE_LIST { error(i.token, "expected an open root") }
+            words[i.dst] = if i.edge == 1 { S_LINK } else { S_SECOND }
+        } else if op == OP_LOAD {
+            structural_event(s, BORROW, S_ROOT)
+            let addr = words[i.x]
+            if s.moved || s.rule == REVERSE_LIST { error(i.token, "cannot read a folded root") }
+            if addr == S_ROOT && i.y == 8 { words[i.dst] = S_VALUE }
+            else if (addr == S_LINK || addr == S_SECOND) && i.y == v.q.compiler.pointer_bytes {
+                let child = if addr == S_LINK { S_LEFT } else { S_RIGHT }
+                structural_event(s, BORROW, child)
+                words[i.dst] = child
+            } else { error(i.token, "invalid structural load") }
+        } else if op == OP_STORE {
+            if s.rule != REV_ACC || s.moved || words[i.x] != S_LINK || words[i.dst] != S_OTHER ||
+                i.y != v.q.compiler.pointer_bytes { error(i.token, "link must prepend the root to the accumulator") }
+            structural_event(s, BORROW, S_ROOT)
+            structural_event(s, SPEND_TOKEN, S_OTHER)
+            s.moved = true
+        } else if op == OP_CALL {
+            let runtime = heap_operation(v.q.compiler, i.func)
+            if runtime == NEW_TREE { structural_fork(s, i) }
+            else if runtime == DROP_TREE && s.rule >= JOIN_BST && words[i.x] == S_ROOT {
+                structural_event(s, SPEND_TOKEN, S_ROOT)
+            } else if i.y == 2 && symbolic_function(i.func) && i.func.contract_item.contract.integer.transform != 0 {
+                words[i.dst] = structural_call(s, i)
+            } else { error(i.token, "unsupported call in structural proof") }
+        } else if op == OP_RETURN {
+            structural_return(s, words[i.x])
+            return
+        } else { error(i.token, "unsupported structural operation") }
+    }
+    error(v.site, "missing structural return")
+}
+
+fn verify_transform(e: *Execution) {
+    if e.body.int_loops != null { error(e.body.func.name, "use structural recursion for pointer results") }
+    if e.contract.transform == REVERSE_LIST {
+        // Treat the argument as one folded list, possibly empty.
+        structural_path(e, false, 0)
+        return
+    }
+    structural_path(e, true, 0)
+    structural_path(e, false, 0)
+    if e.contract.transform >= INSERT_BST {
+        structural_path(e, false, -1)
+        structural_path(e, false, 1)
+    }
+}
