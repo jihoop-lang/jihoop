@@ -18,6 +18,9 @@ temporary directory. The script verifies [the checksums](../bootstrap/SHA256SUMS
 decompresses the bundled host compiler and uses it to compile
 [main.jhp](../compiler/main.jhp). The driver publishes the result at
 `out/jihoop`. This path needs only the contents of this repository.
+The [compiler manifest](../compiler/jihoop.jihoop) has no dependencies.
+It stops package discovery at the compiler even when the checkout is
+inside another project. Each stage builds with `--offline`.
 
 ## Reproducing the compiler
 

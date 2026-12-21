@@ -17,7 +17,9 @@ out/jihoop run examples/hello.jhp -- world
 실행합니다. 스크립트는 [체크섬](../../bootstrap/SHA256SUMS)을 확인하고 함께 제공된
 호스트 컴파일러의 압축을 푼 뒤 이를 사용해 [main.jhp](../../compiler/main.jhp)를
 컴파일합니다. 드라이버가 결과를 `out/jihoop`에 놓습니다. 이 경로에는 이 저장소의
-내용만 있으면 됩니다.
+내용만 있으면 됩니다. [컴파일러 매니페스트](../../compiler/jihoop.jihoop)에는
+의존성이 없습니다. 다른 프로젝트 안에 내려받아도 상위 프로젝트의 패키지를
+불러오지 않습니다. 모든 단계는 `--offline`으로 빌드합니다.
 
 ## 컴파일러 재현하기
 
