@@ -51,13 +51,13 @@ or the provenance of the starting executable.
 Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, driver and bootstrap files at
-[1e11af6](https://github.com/jihoop-lang/jihoop/commit/1e11af6e8e666a6773b3ce936ae0c95c6d105504).
-That commit contains the 0.9.0 compiler source and both 0.8.0 Linux
+[ae4fc19](https://github.com/jihoop-lang/jihoop/commit/ae4fc195cdc0878f1dcb0b0b02f9405ab22b781b).
+That commit contains the 0.10.0 compiler source and both 0.9.0 Linux
 seeds. The previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.9.0 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.10.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -68,14 +68,14 @@ Set `JIHOO` to supply an existing compiler with its standard library.
 
 ## Reproducing the release
 
-The 0.9.0 compilers use `-O3` with the baseline instruction set for each
+The 0.10.0 compilers use `-O3` with the baseline instruction set for each
 target. To reproduce
 the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.9.0
+cd out/release-0.10.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -101,7 +101,7 @@ Run it from the same release tag.
 
 ```sh
 ./dev
-./tests/release out/release-0.9.0
+./tests/release out/release-0.10.0
 ```
 
 ## Tests
