@@ -1,9 +1,9 @@
-# jihoop 0.10.0
+# jihoop 0.11.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
 jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
-C-style values, records, raw pointers and direct calls. Sum types, pattern
+C-style values, records, fixed arrays, unions and typed function pointers. Sum types, pattern
 matching and compile-time specialization give it an ML-style way to
 organize those values.
 
@@ -24,6 +24,13 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [`asm` blocks](docs/language.md#inline-assembly). You can also
 [write your own entry point](examples/native/start.jhp). After `./dev`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
+
+Version 0.11.0 adds [floating point and fixed-width integers](docs/language.md#scalars-and-operators),
+[fixed arrays and unions](docs/language.md#fixed-arrays-and-unions),
+[function pointers and SIMD](docs/language.md#function-pointers-and-simd)
+and [typed C calls and callbacks](docs/targets.md#calling-c-on-linux).
+Try `out/jihoop run examples/samples.jhp` on Linux or build it for Wasm.
+`out/jihoop run examples/native/scale.jhp` calls `ldexp` from libm.
 
 Version 0.10.0 adds [Linux C calls](docs/targets.md#calling-c-on-linux),
 dynamic symbol lookup and C record layout tools. Try
@@ -267,6 +274,7 @@ to compare a local build. Both suites check every timed result.
 | `./dev` | Verify the bundled seed and build `out/jihoop` from source. |
 | `./dev test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
 | `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
+| `./tests/abi` | After `./dev`, check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
 | `./dev test --agda` | Check the [universe construction](docs/bootstrap.md#independent-kernel-check) with Cubical Agda. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
 | `./dev verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |

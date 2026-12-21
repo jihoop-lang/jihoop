@@ -1,5 +1,27 @@
 # Release notes
 
+## 0.11.0
+
+- [Numbers](language.md#scalars-and-operators) now include `i8`, `i16`,
+  `i32`, `u64`, `f32` and `f64`. Use `float_sqrt` for square roots and
+  `std.number` for decimal output.
+- [Fixed arrays and unions](language.md#fixed-arrays-and-unions) describe
+  inline buffers and overlapping fields. Array indexing checks bounds.
+- [Typed function pointers and explicit SIMD](language.md#function-pointers-and-simd)
+  work on all three targets. Try `jihoop run examples/samples.jhp`.
+- [Linux C calls](targets.md#calling-c-on-linux) accept mixed scalar
+  arguments and floating-point results through `cfn`. Use `std.ffi.bind`
+  for a typed slot and `c_callback` for a Jihoop callback. Pass records
+  by pointer. The raw `c_call` interface remains available.
+- [Library helpers](api.md#numbers-bytes-and-native-code) read bounded
+  files, decode UTF-8, query environment entries, pass file descriptors
+  and map shared files.
+
+Update the compiler, libraries and manual together. Rename declarations
+that collide with the new scalar and vector types, `float_sqrt` or
+`c_callback`. Integer literals default to `i64` and decimal fractions to
+`f64`. A Wasm runtime needs SIMD for programs using vector arithmetic.
+
 ## 0.10.0
 
 [Call shared libraries on Linux](targets.md#calling-c-on-linux) with

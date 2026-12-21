@@ -16,9 +16,14 @@ its own dependencies.
 | [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
 | [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
-Use `import "@std/prelude.jhp" *` to open the whole portable interface.
+Use `import "@std/prelude.jhp" *` for the common I/O, numeric, arena,
+byte string, Option and Result helpers. [Numbers](std/number.jhp)
+include decimal formatting for floats and full-range unsigned integers.
+Import [file](std/file.jhp), [utf8](std/utf8.jhp) and [env](std/env.jhp)
+directly or use their namespaces under `std`.
 On Linux, import [ffi](std/ffi.jhp), [directory](std/directory.jhp), [thread](std/thread.jhp), [atomic](std/atomic.jhp) and
-[terminal](std/terminal.jhp) separately. See [native threads and terminals](../docs/targets.md#threads-and-terminals-on-linux)
+[terminal](std/terminal.jhp) separately. [Unix sockets](libjihoop/socket.jhp)
+are available through `import libjihoop.socket`. See [native threads and terminals](../docs/targets.md#threads-and-terminals-on-linux)
 for the lifetime rules and an example.
 
 Use [byte string comparisons](std/bytes.jhp) for NUL-terminated strings.

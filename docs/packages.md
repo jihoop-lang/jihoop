@@ -14,6 +14,10 @@ inside `lib/` has its own import prefix.
 | `lib/std/` | `import "@std/io.jhp" as io` | Portable functions, records, Option and Result |
 | `lib/libjihoop/` | `import "@libjihoop/platform.jhp" as os` | Runtime and target-specific operations |
 
+Use `import std.number` for decimal formatting or `import std.utf8`
+to decode individual scalars. The [library reference](api.md) also
+covers bounded file reads, environment variables and Linux-specific modules.
+
 Both work in standalone files and projects. See [modules and
 visibility](modules.md) for the import syntax.
 You can skip straight to [your first application](#start-an-application).

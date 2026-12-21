@@ -286,9 +286,17 @@ instructions for calls to finite, first-order `def` functions.
 functions still reachable after constant evaluation. [eval.jhp](../compiler/eval.jhp)
 executes these instructions in a bounded interpreter for `const` and
 `comptime`. Both paths share argument layout and control flow.
-Whole-word fields use slot copies. Smaller or unaligned fields use
-fixed byte offsets in the interpreter frame. After constant evaluation
-those accesses become exact-size loads and stores for runtime code.
+Whole-word fields use slot copies. Smaller fields and indexed elements
+use byte offsets into the interpreter frame. A `bounds` instruction
+checks a dynamic index before computing its offset. After constant
+evaluation these accesses become exact-size loads and stores.
+
+[Decimal conversion](../compiler/precision.jhp) and the
+[float evaluator](../compiler/float.jhp) share integer operations with
+[the standard library](../lib/std/internal/binary.jhp). They round
+directly to binary32 or binary64, including subnormal results. Constant
+SIMD operations evaluate each lane at its declared width. A runtime
+function address or indirect call cannot enter a constant value.
 
 ### 5. Optimize Core
 
@@ -302,8 +310,9 @@ it between functions.
 ### 6. Emit machine code or WebAssembly
 
 [native.jhp](../compiler/native.jhp) selects x86-64 instructions.
-The [encoder](../compiler/tinyasm/encoder.jhp) emits the integer subset
-of tinyasm. The [assembler](../compiler/tinyasm/assembler.jhp) patches
+The [integer encoder](../compiler/tinyasm/encoder.jhp),
+[scalar floating-point encoder](../compiler/tinyasm/float.jhp) and
+[SIMD encoder](../compiler/tinyasm/simd.jhp) emit tinyasm instructions. The [assembler](../compiler/tinyasm/assembler.jhp) patches
 relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jhp)
 combines text and constant data in memory.
 
@@ -345,10 +354,21 @@ jumps to a label when its condition is zero. Pattern matching uses
 ordinary tests and branches. A type argument or callback name in square
 brackets identifies a specialization and consumes no argument slots.
 
+Core `function` takes a typed function address. `invoke` reads the address
+and a contiguous set of argument words. The [call layout](../compiler/foreign.jhp)
+tracks each argument's register class and stack position. The
+[native adapters](../compiler/tinyasm/indirect.jhp) also use it in reverse
+for C callbacks. `float` and `simd` identify their source type and operation
+in the dump. Try `jihoop emit-core examples/samples.jhp`.
+
 ## Native representation
 
 - A record uses natural field alignment. A sum starts with a 64-bit tag
   followed by its largest payload. Payload fields occupy whole words.
+- Array elements follow in memory order. A union's fields share offset
+  zero. Scalars travel in one word, with signed integers sign-extended.
+  A SIMD value uses two words. [C calls](targets.md#calling-c-on-linux)
+  use the platform ABI for each declared scalar type.
 - On x86-64 the first six argument words use the System V integer argument
   registers. Remaining words go on the stack. Calls keep 16-byte stack
   alignment. Results of up to two words use RAX and RDX. Larger results

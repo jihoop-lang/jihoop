@@ -261,10 +261,17 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 [core.jhp](../../compiler/core.jhp)는 명령어를 정의하고 상수 평가 후에도 도달
 가능한 함수를 찾습니다. [eval.jhp](../../compiler/eval.jhp)는 `const`와
 `comptime`을 위해 한도가 있는 인터프리터에서 이 명령어들을 실행합니다. 두 경로는
-인자 배치와 제어 흐름을 공유합니다. 워드 단위 필드에는 슬롯 복사를 씁니다. 더
-작거나 정렬되지 않은 필드는 인터프리터 프레임에서 고정된 바이트 오프셋을
-사용합니다. 상수 평가 뒤에는 이런 접근이 런타임 코드에서 정확한 크기의 읽기와
-쓰기로 바뀝니다.
+인자 배치와 제어 흐름을 공유합니다. 워드 단위 필드에는 슬롯 복사를 씁니다.
+더 작은 필드와 인덱스로 고른 원소에는 인터프리터 프레임 안의 바이트 오프셋을
+씁니다. `bounds` 명령은 오프셋 계산 전에 동적 인덱스를 검사합니다. 상수
+평가 뒤에는 이런 접근이 런타임 코드에서 정확한 크기의 읽기와 쓰기로 바뀝니다.
+
+[10진수 변환기](../../compiler/precision.jhp)와
+[실수 평가기](../../compiler/float.jhp)는
+[표준 라이브러리](../../lib/std/internal/binary.jhp)와 정수 연산을
+공유합니다. 비정규수까지 binary32 또는 binary64로 직접 반올림합니다.
+상수 SIMD 연산은 레인마다 선언한 너비로 계산합니다. 상수 평가에 런타임
+함수 주소나 간접 호출을 쓸 수 없습니다.
 
 ### 5. Core 최적화하기
 
@@ -277,8 +284,9 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 ### 6. 기계어 또는 WebAssembly 출력하기
 
 [native.jhp](../../compiler/native.jhp)가 x86-64 명령어를 선택합니다.
-[인코더](../../compiler/tinyasm/encoder.jhp)는 tinyasm의 정수 명령어 부분집합을
-출력합니다. [어셈블러](../../compiler/tinyasm/assembler.jhp)는 상대 호출과 분기를
+[정수 인코더](../../compiler/tinyasm/encoder.jhp),
+[부동소수점 인코더](../../compiler/tinyasm/float.jhp)와
+[SIMD 인코더](../../compiler/tinyasm/simd.jhp)가 tinyasm 명령어를 출력합니다. [어셈블러](../../compiler/tinyasm/assembler.jhp)는 상대 호출과 분기를
 수정합니다. [ELF 작성기](../../compiler/tinyasm/elf.jhp)는 텍스트와
 상수 데이터를 메모리에서 합칩니다.
 
@@ -319,11 +327,22 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 매칭은 일반 검사와 분기를 사용합니다. 대괄호 안의 타입 인자나 콜백 이름은 특수화를
 식별하며 인자 슬롯을 차지하지 않습니다.
 
+Core의 `function`은 타입이 지정된 함수 주소를 구합니다. `invoke`는 주소와
+연속된 인자 워드를 읽습니다. [호출 배치](../../compiler/foreign.jhp)는 인자별로
+레지스터 종류와 스택 위치를 기록합니다.
+[네이티브 어댑터](../../compiler/tinyasm/indirect.jhp)는 C 콜백을 받을 때
+이 정보를 반대 방향으로 사용합니다. `float`와 `simd`는 출력에 원래의 타입과
+연산이 나옵니다. `jihoop emit-core examples/samples.jhp`로 확인하세요.
+
 ## 네이티브 표현
 
 - 레코드는 각 필드의 자연 정렬을 따릅니다. 합 타입은 64비트 태그로 시작하며 가장
   큰 페이로드를 담을 공간이 뒤따릅니다. 페이로드 필드는 워드 단위로 공간을
   차지합니다.
+- 배열 원소는 메모리에 순서대로 놓이고 유니온 필드는 오프셋 0을 공유합니다.
+  스칼라는 한 워드에 담고 부호 있는 정수는 부호를 확장합니다. SIMD 값은
+  두 워드입니다. [C 호출](targets.md#리눅스에서-c-호출하기)에서는 선언한
+  각 스칼라 타입에 맞춰 플랫폼 ABI를 따릅니다.
 - x86-64에서 첫 여섯 인자 워드는 System V의 정수 인자 레지스터를 씁니다. 나머지는
   스택에 놓습니다. 호출은 16바이트 스택 정렬을 유지합니다. 결과가 두 워드 이하면
   RAX와 RDX를 쓰고 더 크면 호출자가 R10으로 전달한 목적지를 씁니다. 내부

@@ -14,6 +14,10 @@
 | `lib/std/` | `import "@std/io.jhp" as io` | 이식 가능한 함수와 레코드, Option과 Result |
 | `lib/libjihoop/` | `import "@libjihoop/platform.jhp" as os` | 런타임과 타깃별 연산 |
 
+10진수 출력에는 `import std.number`, 유니코드 스칼라 읽기에는
+`import std.utf8`을 씁니다. [라이브러리 레퍼런스](api.md)에서 크기 제한이
+있는 파일 읽기, 환경 변수와 리눅스 전용 모듈도 살펴볼 수 있습니다.
+
 두 라이브러리는 단일 파일에서도 프로젝트에서도 쓸 수 있습니다.
 가져오기 문법은 [모듈과 공개 범위](modules.md)를 참고하세요.
 바로 [첫 애플리케이션](#애플리케이션-만들기)부터 시작해도 됩니다.

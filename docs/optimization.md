@@ -19,6 +19,20 @@ The resulting `out/jihoop-opt` still takes the usual flags for programs
 it builds. The [compiler timings](benchmarks.md#compiler-performance)
 use this configuration.
 
+## Explicit SIMD
+
+[Vector expressions](language.md#function-pointers-and-simd) select
+128-bit operations at both `-O0` and `-O3`. x86-64 uses baseline SSE2,
+AArch64 uses Advanced SIMD (NEON), and wasm32 uses Wasm SIMD. Some
+lane widths require several instructions. For example, the x86-64
+backend assembles a 64-bit integer product from smaller products.
+A vector has 8-byte alignment and the backends allow unaligned transfers.
+Use `jihoop emit-core examples/samples.jhp` to see `simd f32x4 mul`.
+
+The `-march` options below affect x86-64 loop optimization. Explicit
+vectors keep their declared lane count. Checked array and lane indices
+retain their traps even if the program discards the element.
+
 ## Shared passes
 
 The [Core optimizer](../compiler/opt/inline.jhp) inlines small straight-line
