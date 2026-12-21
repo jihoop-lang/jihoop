@@ -1,0 +1,99 @@
+// Linux AF_UNIX stream connections and descriptor passing. All descriptors
+// created or received here are close-on-exec. Return negative errno on error.
+import "numbers.jhp" *
+import "linux.jhp" { os_close }
+
+const LOCAL_STREAM = 1 | 0x80000
+const NO_SIGNAL = 0x4000
+const CMSG_CLOEXEC = 0x40000000
+const RIGHTS_SIZE = 20 // CMSG_LEN(sizeof(int)), excluding tail padding
+
+struct Address { family: u16, name: [108]u8 }
+struct IoVec { data: *u8, length: i64 }
+struct Rights { length: i64, level: i32, kind: i32, fd: i32 }
+struct Message {
+    address: *u8, address_size: u32
+    vectors: *IoVec, count: i64
+    control: *Rights, control_size: i64, flags: i32
+}
+
+// Include the leading zero in the size of an abstract socket name. For a
+// filesystem path, pass its length without the trailing zero.
+pub fn connect_local(name: *u8, size: i64) -> i64 {
+    if name == null || size < 1 || size > 108 { return -22 }
+    var address = Address { family: 1, name: zeroed([108]u8) }
+    var n = 0
+    while n < size {
+        if name[0] != 0 && name[n] == 0 { return -22 }
+        address.name[n] = name[n]
+        n += 1
+    }
+    if name[0] != 0 && size < 108 { n += 1 }
+    let fd = __jihoop_syscall6(LINUX_NR_SOCKET, 1, LOCAL_STREAM, 0, 0, 0, 0)
+    if fd < 0 { return fd }
+    let code = __jihoop_syscall6(LINUX_NR_CONNECT, fd, (&address) as i64, 2 + n, 0, 0, 0)
+    if code < 0 { os_close(fd); return code }
+    return fd
+}
+
+pub fn pair(fds: *[2]i32) -> i64 {
+    return __jihoop_syscall6(LINUX_NR_SOCKETPAIR, 1, LOCAL_STREAM, 0, fds as i64, 0, 0)
+}
+
+// A positive short write has already sent the descriptor. Continue with
+// sent_fd = -1. The sender retains ownership in all cases.
+pub fn send(fd: i64, data: *u8, size: i64, sent_fd: i64) -> i64 {
+    if size < 0 || sent_fd < -1 || sent_fd > 0x7fffffff { return -22 }
+    if sent_fd == -1 {
+        return __jihoop_syscall6(LINUX_NR_SENDTO, fd, data as i64, size, NO_SIGNAL, 0, 0)
+    }
+    if size == 0 { return -22 }
+    var vec = IoVec { data: data, length: size }
+    var rights = Rights { length: RIGHTS_SIZE, level: 1, kind: 1, fd: sent_fd as i32 }
+    var msg = zeroed(Message)
+    msg.vectors = &vec
+    msg.count = 1
+    msg.control = &rights
+    msg.control_size = size_of(Rights)
+    return __jihoop_syscall6(LINUX_NR_SENDMSG, fd, (&msg) as i64, NO_SIGNAL, 0, 0, 0)
+}
+
+pub fn send_all(fd: i64, data: *u8, size: i64, sent_fd: i64) -> i64 {
+    if size <= 0 { return send(fd, data, size, sent_fd) }
+    var n = 0
+    var passed = sent_fd
+    while n < size {
+        let wrote = send(fd, data + n, size - n, passed)
+        if wrote == -4 { continue }
+        if wrote < 0 { return wrote }
+        if wrote == 0 { return -32 }
+        n += wrote
+        passed = -1
+    }
+    return n
+}
+
+// Receive at most one descriptor. More rights are closed by Linux and
+// reported as truncation. The caller owns *received when it is nonnegative.
+pub fn receive(fd: i64, data: *u8, size: i64, received: *i64) -> i64 {
+    if received == null { return -22 }
+    *received = -1
+    if size <= 0 { return -22 }
+    var vec = IoVec { data: data, length: size }
+    var rights = zeroed(Rights)
+    var msg = zeroed(Message)
+    msg.vectors = &vec
+    msg.count = 1
+    msg.control = &rights
+    msg.control_size = RIGHTS_SIZE
+    let n = __jihoop_syscall6(LINUX_NR_RECVMSG, fd, (&msg) as i64, CMSG_CLOEXEC, 0, 0, 0)
+    if n <= 0 { return n }
+    if msg.control_size >= RIGHTS_SIZE && rights.length == RIGHTS_SIZE && rights.level == 1 && rights.kind == 1 {
+        *received = rights.fd as i64
+    }
+    if (msg.flags & 8) != 0 {
+        if *received >= 0 { os_close(*received); *received = -1 }
+        return -90
+    }
+    return n
+}
