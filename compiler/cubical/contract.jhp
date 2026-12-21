@@ -1,0 +1,136 @@
+// A transparent specification is shorthand for an unconditional equation.
+// Inline clauses use the cubical expression parser and a top-level equality.
+struct Contract {
+    site: *Token
+    spec: *Token
+    guard: *Syntax
+    left: *Syntax
+    right: *Syntax
+}
+
+fn contract_signature(c: *Compiler, contract: *Contract) {
+    contract.site = c.tok
+    if eat(c, "implements") {
+        contract.spec = reference(c, identifier(c))
+        return
+    }
+    if eat(c, "requires") { contract.guard = pure_until(c, 1, true) }
+    expect(c, "ensures")
+    contract.left = pure_until(c, 1, true)
+    if eat(c, "==") { contract.right = pure_until(c, 1, true) }
+}
+
+// Inputs are stored in reverse order for closing the telescope. The
+// postcondition is checked with a fresh result, never assumed as a fact.
+struct Obligation {
+    inputs: *FiniteInput
+    count: i64
+    signature: *Term
+    result: *Term
+    guard: *Term
+    left: *Term
+    right: *Term
+    ty: *Term
+}
+
+fn check_contract(q: *Logic, f: *Function, contract: *Contract) -> *Obligation {
+    let k = q.k
+    let o = alloc_one(Obligation, k.mem)
+    o.count = 1
+    var ty: *Term = null
+    if contract.spec != null {
+        let g = lookup(q.compiler, contract.spec)
+        if g == null || g.logic == null || !spelled(g.definition.keyword, "def") {
+            error(contract.spec, "implements requires a transparent def")
+        }
+        let spec = use_definition(q, g, null)
+        ty = spec.ty
+        o.right = spec.val
+    }
+    var p = f.args
+    var n = 0
+    while p != null {
+        if !logical_data(p.ty) || (ty != null && (ty.kind != K_PI || ty.b.kind != K_DATA || ty.b.data != p.ty)) {
+            error(p.name, "verified parameter must match the finite def domain")
+        }
+        if n >= 64 { error(f.name, "too many verified parameters for proof replay") }
+        let size = finite_size(p.ty)
+        if size <= 0 || o.count > 65536 / size {
+            error(contract.site, "verified fn requires 1 to 65536 input combinations")
+        }
+        o.count *= size
+        let arg = alloc_one(FiniteInput, k.mem)
+        arg.ty = p.ty
+        arg.pos = n
+        arg.next = o.inputs
+        o.inputs = arg
+        if ty != null {
+            arg.variable = k_var(k, p.name, false)
+            o.right = k_app(k, o.right, arg.variable)
+            ty = ty.a
+        } else {
+            if spelled(p.name, "result") { error(p.name, "result is reserved in an inline contract") }
+            arg.variable = new_local(q, p.name, k_data(k, p.ty))
+        }
+        n += 1
+        p = p.next
+    }
+    if !logical_data(f.result) || (ty != null && (ty.kind != K_DATA || ty.data != f.result)) {
+        error(contract.site, "verified result or arity differs from finite def")
+    }
+    let result_ty = k_data(k, f.result)
+    o.signature = result_ty
+    var arg = o.inputs
+    while arg != null {
+        o.signature = k_pi(k, arg.variable, k_data(k, arg.ty), o.signature)
+        arg = arg.next
+    }
+    if ty != null {
+        o.ty = result_ty
+        o.result = k_var(k, null, false)
+        o.left = o.result
+        return o
+    }
+    let boolean = k_data(k, q.compiler.bool_ty)
+    if contract.guard != null { o.guard = check_expr(q, contract.guard, boolean).val }
+    o.result = new_local(q, proof_token(q, f.name, "result"), result_ty)
+    if contract.right == null {
+        o.ty = boolean
+        o.left = check_expr(q, contract.left, boolean).val
+        o.right = k_tag(k, boolean.data, 1)
+    } else {
+        let lhs = check_expr(q, contract.left, null)
+        if lhs.ty.kind != K_DATA { error(contract.left.site, "ensures equality needs finite values") }
+        o.ty = lhs.ty
+        o.left = lhs.val
+        o.right = check_expr(q, contract.right, o.ty).val
+    }
+    q.locals = null
+    return o
+}
+
+// The guard is part of the theorem itself. Outside the precondition the
+// endpoints coincide, so the certificate cannot imply an unguarded law.
+fn contract_goal(q: *Logic, o: *Obligation, model: *Term) -> *Term {
+    let k = q.k
+    var value = model
+    var ty = o.signature
+    while ty.kind == K_PI {
+        value = k_app(k, value, ty.x)
+        ty = ty.a
+    }
+    var left = k_sub(k, o.left, o.result, value)
+    let right = k_sub(k, o.right, o.result, value)
+    if o.guard != null {
+        let yes = k_node(k, K_BRANCH, left, null, null)
+        let arms = k_node(k, K_BRANCH, right, yes, null)
+        left = k_case(k, o.guard, arms, null, q.compiler.bool_ty)
+    }
+    var goal = k_bind(k, K_PATH, k_var(k, null, true), o.ty, left, right)
+    var arg = o.inputs
+    while arg != null {
+        goal = k_pi(k, arg.variable, k_data(k, arg.ty), goal)
+        arg = arg.next
+    }
+    return goal
+}

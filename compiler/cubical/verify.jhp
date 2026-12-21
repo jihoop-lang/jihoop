@@ -13,7 +13,7 @@ fn verify_instructions(f: *Function) {
     }
 }
 
-fn verification_failure(f: *Function, args: *i64, expected: i64, actual: i64) {
+fn verification_failure(f: *Function, args: *i64, ty: *Ty, expected: i64, actual: i64) {
     error_prefix(f.name)
     put(2, "counterexample: ")
     put(2, f.name.text)
@@ -27,49 +27,26 @@ fn verification_failure(f: *Function, args: *i64, expected: i64, actual: i64) {
         p = p.next
     }
     put(2, ") expected ")
-    print_tag(f.result, expected)
+    print_tag(ty, expected)
     put(2, ", got ")
-    if actual >= 0 && actual < finite_size(f.result) { print_tag(f.result, actual) }
+    if actual >= 0 && actual < finite_size(ty) { print_tag(ty, actual) }
     else { put_int(2, actual) }
     put(2, "\n")
     finish_error(f.name)
 }
 
-fn verify_implementation(c: *Compiler, item: *Item) {
+fn verify_implementation(parent: *Logic, item: *Item) {
+    let c = parent.compiler
     let f = item.symbol.func
     if f.certificate != null { return }
     if f.verifying || f.lowering { error(f.name, "recursive verification dependency") }
     f.verifying = true
-    let site = item.specification
-    let g = lookup(c, site)
-    if g == null || g.logic == null || !spelled(g.definition.keyword, "def") {
-        error(site, "implements requires a transparent def")
-    }
+    let site = item.contract.site
     let k = c.kernel
     let work = begin_work(k, f.name, "verify")
     k.site = site
-    var q = zeroed(Logic)
-    q.k = k
-    q.compiler = c
-    let spec = use_definition(&q, g, null)
-    var ty = spec.ty
-    var p = f.args
-    var count = 1
-    while p != null {
-        if ty.kind != K_PI || ty.b.kind != K_DATA || ty.b.data != p.ty {
-            error(p.name, "verified parameter must match the finite def domain")
-        }
-        let size = finite_size(p.ty)
-        if size <= 0 || count > 65536 / size {
-            error(site, "verified fn requires 1 to 65536 input combinations")
-        }
-        count *= size
-        ty = ty.a
-        p = p.next
-    }
-    if ty.kind != K_DATA || ty.data != f.result {
-        error(site, "verified result or arity differs from finite def")
-    }
+    let q = global_scope(parent)
+    let o = check_contract(q, f, item.contract)
     resolve(c, f, null)
     verify_instructions(f)
     // One shared fuel limit bounds execution and frame allocation across
@@ -82,40 +59,65 @@ fn verify_implementation(c: *Compiler, item: *Item) {
     e.site = f.name
     e.fuel = 1000000
     let args = alloc_array(i64, mem, f.code.inputs + 1)
-    let outputs = alloc_array(i64, mem, count)
+    let outputs = alloc_array(i64, mem, o.count)
     var row = 0
-    while row < count {
+    var admitted = false
+    while row < o.count {
         spend(k)
-        var value = spec.val
+        var guard = o.guard
+        var left = o.left
+        var right = o.right
         var rest = row
+        var p = f.args
         var n = 0
-        p = f.args
         while p != null {
             let size = finite_size(p.ty)
             args[n] = rest % size
             rest = rest / size
-            value = k_app(k, value, k_tag(k, p.ty, args[n]))
             n += 1
             p = p.next
         }
-        if value.kind != K_TAG { error(site, "specification did not reduce to a constructor") }
         var actual = 0
         eval_body(&e, f.code, args, &actual, 0)
-        if actual != value.n { verification_failure(f, args, value.n, actual) }
+        if actual < 0 || actual >= finite_size(f.result) { error(f.name, "invalid finite result") }
         outputs[row] = actual
         row += 1
+        var arg = o.inputs
+        while arg != null {
+            let tag = k_tag(k, arg.ty, args[arg.pos])
+            guard = k_sub(k, guard, arg.variable, tag)
+            left = k_sub(k, left, arg.variable, tag)
+            right = k_sub(k, right, arg.variable, tag)
+            arg = arg.next
+        }
+        if guard != null {
+            if guard.kind != K_TAG { error(site, "requires did not reduce to Bool") }
+            if guard.n == 0 { continue }
+        }
+        admitted = true
+        let result = k_tag(k, f.result, actual)
+        left = k_sub(k, left, o.result, result)
+        right = k_sub(k, right, o.result, result)
+        if left.kind != K_TAG || right.kind != K_TAG {
+            error(site, "specification did not reduce to a constructor")
+        }
+        if left.n != right.n { verification_failure(f, args, o.ty.data, right.n, left.n) }
     }
-    certify_model(&q, f, outputs, spec)
+    if !admitted { error(site, "requires excludes every input") }
+    certify_model(q, f, outputs, o)
     release(mem)
     f.verifying = false
     end_work(k, work)
 }
 
 fn verify_implementations(c: *Compiler) {
+    var parent = zeroed(Logic)
+    parent.compiler = c
+    parent.k = c.kernel
     var item = c.items
     while item != null {
-        if item.specification != null {
-            verify_implementation(c, item)
+        if item.contract != null {
+            verify_implementation(&parent, item)
         }
         item = item.next
     }
