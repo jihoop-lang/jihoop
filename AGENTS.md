@@ -49,20 +49,37 @@ Look for these opportunities even when the request only mentions the app.
   Check each language's `lib/std` for shared operations, `jihoop/lib/libjihoop`
   for OS interfaces and `jihoop/compiler/pkg` for dependency resolution.
 
+## Write tests for people
+
+Keep the project entry and dependencies in `jihoop.jihoop`. Use `build.jbuild`
+for build targets and named test groups. When a group grows, include an
+explicit `tests/topic.jtest` file. Give each case a stable ID, a short
+behavior description and an observable expectation. Prefer `run` or `exec`
+with separate arguments and expected results. Use `each` and `case` for
+tables, `native` for public Jihoop checks and `script` for stateful checks.
+Keep shared helpers in `testing/`. Register every test in the plan, including
+tests that require extra tools. Do not add private test runners.
+
+Use `jbuild test --groups` for an overview, `jbuild test --list` for IDs and
+`jbuild test --show GROUP/CASE` to review the actual test. Check that a new
+case passes alone and with its group. See `../jbuild/README.md` for examples.
+
 ## Verify changes across repositories
 
-- Run `./.github/dev prepare` at the workspace root to build local tools.
-  Run the affected repositories' tests, usually `./dev test`, and exercise the
-  consumer. Use `./.github/dev test` to check the installed tools together.
+- From the workspace root, bootstrap a first binary with `./jbuild/bootstrap`
+  and put `$PWD/jbuild/out` on PATH. Run `jbuild build` to prepare local tools.
+  Use `jbuild -C REPO test` in each affected repository and exercise the
+  consumer. Run `jbuild test installed` to check the installed tools together.
 - Edit the source repository. Treat `.jihoop/deps` as a cache. From the
   consumer's manifest directory, `jihoop path NAME` shows the resolved path
   and `jihoop fetch --local NAME DIR` fetches a locked commit. To test a new
   local commit selected by the manifest, use `jihoop update NAME --local DIR`.
   Check that the consumer uses the intended revision.
 - Jihoop must bootstrap from the seed without Script. For compiler changes,
-  run `./jihoop/dev bootstrap` and compare stages 2 and 3. For typing changes,
+  run `jbuild -C jihoop build bootstrap` to compare stages 2 and 3. For typing changes,
   test accepted and rejected programs. For Script, check direct execution,
   standalone builds and the native bridge.
-- Run `./.github/dev verify --cross --sites` for full verification. From the
-  workspace root, see `.github/CONTRIBUTING.md` for prerequisites and optional
-  checks.
+- Run `jbuild test` for all regular cases, then `jbuild test jihoop:bootstrap
+  libmath:script :cross :site` for seed, model, cross-target and site checks.
+  Use `jbuild test --all` to include every optional group. See
+  `.github/CONTRIBUTING.md` for prerequisites.

@@ -6,7 +6,7 @@ values in stack slots. Select `-O3` for optimized code. The flags apply to
 locally tuned binary on x86-64 Linux.
 
 ```sh
-./dev
+jbuild build
 out/jihoop emit-core -O0 examples/option.jhp
 out/jihoop emit-core -O3 examples/option.jhp
 out/jihoop build -O3 -march=native bench/kernels.jhp -o out/fast
@@ -227,7 +227,7 @@ Give its executable as the first argument. The second compiler defaults
 to `out/jihoop`. Pass `--current PATH` after the first argument to override it.
 
 ```sh
-./dev
+jbuild build
 jihoop-script bench/code_size.jhps path/to/previous/jihoop
 ```
 
@@ -236,7 +236,7 @@ Save the current `bench/common.jhps` and `bench/code_size.jhps` together in
 a 0.6.0 checkout with the 0.5.0 tag available locally.
 
 ```sh
-./dev
+jbuild build
 git show "v0.5.0:bootstrap/jihoop-$(uname -m)-linux.gz" | gzip -dc > out/jihoop-0.5.0
 chmod +x out/jihoop-0.5.0
 jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
@@ -244,9 +244,9 @@ jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
 
 ## Validation
 
-`./dev test` checks the interpreter and generated programs against
+`jbuild test` checks the interpreter and generated programs against
 independently computed reference values and rebuilds the compiler with optimization.
-`./dev test --cross` checks default and optimized builds for all three
+`jbuild test cross` checks default and optimized builds for all three
 targets, verifies division and remainder traps and compares the AVX-512
 code generated on each host.
 

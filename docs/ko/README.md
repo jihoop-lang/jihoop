@@ -17,7 +17,7 @@ jihoop search 커널
 ```
 
 `unset JIHOOP_DOCS`로 기본 영문 문서로 돌아갑니다. 예제는 설치한
-`@std`, `@libjihoop` 라이브러리를 사용합니다. `./dev`나 `out/jihoop`으로
+`@std`, `@libjihoop` 라이브러리를 사용합니다. `jbuild build`나 `out/jihoop`으로
 시작하는 명령은 저장소를 내려받은 디렉터리에서 실행하세요.
 
 ## 첫걸음

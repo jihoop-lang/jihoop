@@ -14,7 +14,7 @@ in place. Use `build` for a different target or a WASI module.
 ## Build once for each platform
 
 ```sh
-./dev
+jbuild build
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
 out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
@@ -133,8 +133,7 @@ For `struct Header { tag: u8, count: u32, data: *u8 }` on Linux,
 `align_of(Header)` is 8 and `size_of(Header)` is 16. A fixed array is
 stored inline. Each union member has offset zero. Check the matching C
 header, especially before using packed data, bit fields or vector types
-with stronger alignment. In a checkout with a C compiler, run `./tests/abi`
-after `./dev` to check the [C peer](../tests/abi.c) against its
+with stronger alignment. In a checkout with a C compiler, run `jbuild test abi` to check the [C peer](../tests/abi.c) against its
 [Jihoop client](../tests/abi.jhp) in both directions.
 
 ## Linux process entry
@@ -315,10 +314,10 @@ For a dependency that still uses `.jp`, the same rule selects
 `platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
 extension in the source path even when both versions exist.
 
-Run `./dev test --cross` with Jihoop Script, Node and QEMU for the foreign Linux
+Run `jbuild test cross` with Jihoop Script, Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the
 executable paths. The test driver also looks in `out/` for QEMU when it
-is absent from `PATH`. [The suite](../tests/targets.jhps) runs the same programs
+is absent from `PATH`. [The suite](../tests/platforms.jtest) runs the same programs
 on all targets, checks the layout of each architecture, and rebuilds each
 compiler from every host. It compares the resulting bytes separately for
 each target and checks compiler diagnostics.

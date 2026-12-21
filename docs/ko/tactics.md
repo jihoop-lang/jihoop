@@ -24,7 +24,7 @@ theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
 ```
 
 이 페이지의 예제는 하나씩 `demo.jhp`로 저장하고 `jihoop check demo.jhp`로
-검사할 수 있습니다. 저장소에서는 `./dev`를 실행한 뒤
+검사할 수 있습니다. 저장소에서는 `jbuild build`를 실행한 뒤
 `out/jihoop run examples/tactics.jhp`도 실행해 보세요.
 
 `twice`에서 `refl`을 지우고 다시 검사하세요. 컴파일러가 닫는 중괄호

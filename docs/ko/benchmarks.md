@@ -200,14 +200,16 @@ Git 이력이 있는 최신 체크아웃과 Jihoop Script, taskset, GCC를 사�
 [기존 측정 결과](../../bench/results/)도 남아 있습니다.
 
 ```sh
-./dev bootstrap
+jbuild build bootstrap
 prev=out/perf/previous-0.7.0
 tag=out/perf/tag-0.6.0
 mkdir -p "$prev" "$tag"
-git archive 65e0576 dev compiler lib bootstrap bench | tar -xf - -C "$prev"
-git archive v0.6.0 dev compiler lib bootstrap bench | tar -xf - -C "$tag"
-(cd "$prev" && ./dev bootstrap)
-(cd "$tag" && ./dev bootstrap)
+git archive 65e0576 compiler lib bootstrap bench | tar -xf - -C "$prev"
+git archive v0.6.0 compiler lib bootstrap bench | tar -xf - -C "$tag"
+for tree in "$prev" "$tag"; do
+    cp build.jbuild "$tree/"
+    jbuild -C "$tree" build bootstrap
+done
 for suite in kernels throughput; do
     jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"

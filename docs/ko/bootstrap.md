@@ -1,30 +1,32 @@
 # 부트스트랩과 테스트
 
 네이티브 개발 환경은 x86-64 또는 AArch64 리눅스입니다. 아래 명령은 모두 저장소
-최상위에서 실행하세요. 드라이버는 POSIX 셸, 일반적인 리눅스 유틸리티, gzip과
-SHA-256을 사용합니다. 전체 테스트에는 Jihoop Script가 필요합니다. `JIHOOP_SCRIPT`로 실행 파일을 지정할 수 있습니다. 첫 실행 시 Git으로 고정된 TUI 테스트 도구를 가져옵니다. 부트스트랩은 오프라인으로 실행됩니다.
+최상위에서 실행하세요. [jbuild](https://github.com/jihoop-lang/jbuild)를
+`PATH`에 두세요. 두 저장소가 나란히 있으면 `../jbuild/bootstrap`으로
+첫 실행 파일을 만들고 `export PATH="$PWD/../jbuild/out:$PATH"`를 실행합니다.
+컴파일러 빌드에는 POSIX 셸, 일반적인 리눅스 유틸리티, gzip과
+SHA-256이 필요합니다. 전체 테스트에는 Jihoop Script가 필요합니다. `JIHOOP_SCRIPT`로 실행 파일을 지정할 수 있습니다. 첫 실행 시 Git으로 고정된 TUI 테스트 도구를 가져옵니다. 부트스트랩은 오프라인으로 실행됩니다.
 
 ## 오프라인 빌드
 
 ```sh
-./dev
+jbuild build
 out/jihoop --version
 out/jihoop check compiler/main.jhp
 out/jihoop run examples/hello.jhp -- world
 ```
 
-[dev](../../dev)는 비공개 임시 디렉터리에서 [첫 빌드](../../bootstrap/stage1)를
+[build.jbuild](../../build.jbuild)는 비공개 임시 디렉터리에서 [첫 빌드](../../bootstrap/stage1)를
 실행합니다. 스크립트는 [체크섬](../../bootstrap/SHA256SUMS)을 확인하고 함께 제공된
 호스트 컴파일러의 압축을 푼 뒤 이를 사용해 [main.jhp](../../compiler/main.jhp)를
-컴파일합니다. 드라이버가 결과를 `out/jihoop`에 놓습니다. 이 경로에는 이 저장소의
-내용만 있으면 됩니다. [컴파일러 매니페스트](../../compiler/jihoop.jihoop)에는
+컴파일합니다. 드라이버가 결과를 `out/jihoop`에 놓습니다. jbuild를 준비한 뒤에는 이 저장소에 있는 파일만 읽습니다. [컴파일러 매니페스트](../../compiler/jihoop.jihoop)에는
 의존성이 없습니다. 다른 프로젝트 안에 내려받아도 상위 프로젝트의 패키지를
 불러오지 않습니다. 모든 단계는 `--offline`으로 빌드합니다.
 
 ## 컴파일러 재현하기
 
 ```sh
-./dev bootstrap
+jbuild build bootstrap
 cmp out/jihoop out/stage3
 sha256sum out/stage1 out/jihoop out/stage3
 ```
@@ -47,9 +49,9 @@ sha256sum out/stage1 out/jihoop out/stage3
 ## 리눅스 시드 검증하기
 
 Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
-`./dev verify-seed`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
+`jbuild build verify-seed`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
 [072a51c](https://github.com/jihoop-lang/jihoop/commit/072a51c5828d8b2af572b36df179df73d03bf595)에서
-컴파일러, 라이브러리, 드라이버와 부트스트랩 파일을 꺼냅니다. 이 커밋에는
+컴파일러, 라이브러리와 부트스트랩 파일을 꺼내 현재 [빌드 계획](../../build.jbuild)으로 빌드합니다. 이 커밋에는
 0.11.0 컴파일러 소스와 0.10.0 리눅스 시드 두 개가 있습니다. 이전 버전의
 시드로 원본 소스를 바로 컴파일할 수 있습니다. 검증 스크립트가 2단계와
 3단계를 비교한 뒤 2단계 컴파일러에 `-O3`와 명시적인 타깃을 지정해
@@ -89,42 +91,53 @@ sha256sum -c SHA256SUMS
 [설치 프로그램이나 전체 아카이브](https://jihoop-lang.github.io/jihoop/#install)를
 사용하세요.
 
-[릴리스 검사](../../tests/release.jhps)는 파일 목록과 체크섬을 확인하고 각 컴파일러를
+[릴리스 검사](../../testing/release.jhps)는 파일 목록과 체크섬을 확인하고 각 컴파일러를
 새로 빌드한 결과와 비교합니다. 같은 릴리스 태그에서 실행하세요.
 
 ```sh
-./dev
-./tests/release out/release-0.11.0
+jbuild build release -- out/release-0.11.0
 ```
 
 ## 테스트
 
+[빌드 계획](../../build.jbuild)에 주제별 `.jtest` 파일을 등록합니다.
+`--groups`는 묶음과 개수를, `--list`는 각 항목과 파일 위치를 보여줍니다.
+`--show`로 공통 준비 과정, 인자와 기대 결과를 실행 전에 확인하세요.
+
 ```sh
-./dev test
+jbuild test --groups
+jbuild test --list
+jbuild test --show programs/hello-ko
+jbuild test programs/hello-ko
+jbuild test programs
+jbuild test
 ```
 
-[tests/run.jhps](../../tests/run.jhps)는 빈 `PATH`로 컴파일러와 생성된 프로그램을
+인자 없이 실행하면 기본 묶음을 모두 검사합니다. `jbuild test --all`은
+아래에서 설명하는 교차 컴파일, ABI, 시드와 사이트 검사까지 포함합니다.
+
+[tests/programs.jtest](../../tests/programs.jtest)는 빈 `PATH`로 컴파일러와 생성된 프로그램을
 실행합니다. 종료 상태, 표준 출력, 소스 진단, ELF 세그먼트 배치, 직접 실행과
 `run`을 검사합니다. 빌드에 실패해도 기존 출력 파일을 보존하는지 확인합니다.
 
-[모듈 테스트](../../tests/modules.jhps)는 비공개 이름, 별칭, 재공개, 진입점,
+[모듈 테스트](../../tests/compiler.jtest)는 비공개 이름, 별칭, 재공개, 진입점,
 블록 범위, 매개변수화된 모듈, 같은 파일의 식별과 라이브러리별 설치를 확인합니다.
-[세션 테스트](../../tests/harness/live.jhps)는 캐시 무효화, 파일 변경 감지와
+[세션 테스트](../../testing/terminal/live.jhps)는 캐시 무효화, 파일 변경 감지와
 검사 실패 후 복구를 검증합니다.
 
-[문서 테스트](../../tests/docs.jhps)는 터미널 출력을 각 Markdown 파일과 비교하고
+[문서 테스트](../../tests/compiler.jtest)는 터미널 출력을 각 Markdown 파일과 비교하고
 문서가 빠져도 다운로드를 시도하지 않는지 확인합니다.
-[패키지 테스트](../../tests/packages.jhps)는 프로젝트 탐색, 소스 별칭, 매니페스트
+[패키지 테스트](../../tests/compiler.jtest)는 프로젝트 탐색, 소스 별칭, 매니페스트
 편집과 오프라인 의존성 해석을 다룹니다. `PATH`에 Git이 있으면 임시 로컬 저장소로
 최초 다운로드, 태그 이동, 고정한 커밋과 갱신 실패를 시험합니다. 이 테스트들은
 네트워크를 쓰지 않습니다.
 
-[큐비컬 테스트](../../tests/cubical.jhps)는 세 점의 모든 순열 및 두 옆면과 밑면의
+[큐비컬 테스트](../../tests/cubical.jtest)는 세 점의 모든 순열 및 두 옆면과 밑면의
 216가지 조합에 대해 양방향 운반을 검사합니다. 증명이 있는 바이너리와 없는
 바이너리를 비교하고 유효하지 않은 항도 시험합니다. 교차 타깃 테스트는 모든
 컴파일러 호스트에서 [유니밸런스 예제](../../examples/univalence.jhp)를 빌드합니다.
 
-[커널 테스트](../../tests/kernel.jhps)는 작업량 한도의 경계, 암묵적인 우주 수준,
+[커널 테스트](../../tests/proofs.jtest)는 작업량 한도의 경계, 암묵적인 우주 수준,
 변환 진단과 한쪽 면이 있는 우주 상자를 검사합니다.
 [변환 검사 프로그램](../../tests/kernel_terms.jhp)은 106,128쌍의 항을 더브라윈
 인덱스와 대조합니다. 보통 크기의 캐시와 캐시마다 슬롯을 하나만 둔 경우를 각각
@@ -132,19 +145,19 @@ sha256sum -c SHA256SUMS
 각 호스트가 [커널 프로그램](../../tests/kernel.jhp)을 빌드했을 때 작업량과 캐시
 카운트가 일치해야 합니다.
 
-[고차 귀납 테스트](../../tests/hit.jhps)는 5차원까지 초입방체를 생성해 경계와
-귀납법을 확인합니다. [타입족 테스트](../../tests/families.jhps)는 상호 재귀와
+[고차 귀납 테스트](../../tests/hit.jtest)는 5차원까지 초입방체를 생성해 경계와
+귀납법을 확인합니다. [타입족 테스트](../../tests/families.jtest)는 상호 재귀와
 인덱스 처리를 검사합니다. 수학 증명의 종합 검증은
 [libmath 테스트](https://jihoop-lang.github.io/libmath/docs/ko/tests/)에서 다룹니다.
 
 [tests/vectors/arithmetic.jhp](../../tests/vectors/arithmetic.jhp)는 산술, 시프트, 비트 연산과
 비교의 독립적으로 계산한 기댓값을 사용합니다. 네이티브 평가와 명시적인 컴파일 타임 평가를
 모두 확인합니다. 자체 호스팅 테스트는 다시 생성한 컴파일러, 예제 실행 파일과 진단
-출력을 비교합니다. [최적화기 테스트](../../tests/optimizer.jhps)는 호출에 걸친
+출력을 비교합니다. [최적화기 테스트](../../tests/compiler.jtest)는 호출에 걸친
 레지스터 압력, 동시에 살아 있는 스칼라 153개, 조밀하게 배치된 레코드 필드, 죽은
 분기, 벡터 단위로 나누어떨어지지 않는 길이, 큰 귀납 변수 범위와 재귀를 다룹니다.
 [축약 테스트](../../tests/vectors/scans.jhp)는 별칭, 원소 변경, 주기적 입력과 루프
-반복 간에 전달되는 상태를 검사합니다. [`./dev test --cross`](targets.md)로 세
+반복 간에 전달되는 상태를 검사합니다. [`jbuild test cross`](targets.md)로 세
 타깃에서 실행과 컴파일러 비교를 반복하세요. 최적화한 컴파일러로 생성한 명시적
 x86-64-v4 빌드의 바이트 비교도 포함됩니다.
 
@@ -161,10 +174,7 @@ x86-64-v4 빌드의 바이트 비교도 포함됩니다.
 [사이트 빌드 도구](../../site/assets.jhps)가 설치 프로그램과 플레이그라운드 파일을 만듭니다.
 
 ```sh
-./site/build
-jihoop-script site/builder/test.jhps
-./tests/install
-node tests/playground.mjs
+jbuild test site
 ```
 
 두 언어의 문서, 링크와 검색 결과를 확인하고 로컬 다운로드를 이용해 임시 홈

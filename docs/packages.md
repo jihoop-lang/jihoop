@@ -22,7 +22,7 @@ Both work in standalone files and projects. See [modules and
 visibility](modules.md) for the import syntax.
 You can skip straight to [your first application](#start-an-application).
 
-If you built from source with `./dev`, use the [library](../lib/) and
+If you built from source with `jbuild build`, use the [library](../lib/) and
 manual in the checkout. From the repository root, run
 
 ```sh

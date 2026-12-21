@@ -14,7 +14,7 @@
 ## 플랫폼별로 빌드하기
 
 ```sh
-./dev
+jbuild build
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
 out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
@@ -133,7 +133,7 @@ fn main() -> i64 {
 `align_of(Header)`는 8, `size_of(Header)`는 16입니다. 고정 배열은
 레코드 안에 들어가며 유니온의 각 필드 오프셋은 0입니다. 패킹한 데이터,
 비트 필드, 더 큰 정렬이 필요한 벡터 타입은 특히 C 헤더와 대조하세요.
-C 컴파일러가 있는 환경에서 `./dev`에 이어 `./tests/abi`를 실행하면
+C 컴파일러가 있는 환경에서 `jbuild test abi`를 실행하면
 [C 라이브러리](../../tests/abi.c)와 [Jihoop 클라이언트](../../tests/abi.jhp)를
 양방향으로 검사할 수 있습니다.
 
@@ -311,9 +311,9 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 `platform.ARCH.jp`를 선택합니다. 두 버전이 모두 있어도 로더는 가져올 경로의
 확장자를 유지합니다.
 
-Jihoop Script, Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `./dev test --cross`를
+Jihoop Script, Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `jbuild test cross`를
 실행하세요. 실행 파일 경로는 `NODE`, `QEMU_AARCH64`, `QEMU_X86_64`로 지정할 수
 있습니다. `PATH`에 QEMU가 없으면 테스트 드라이버가 `out/`도 확인합니다.
-[테스트 모음](../../tests/targets.jhps)은 모든 타깃에서 같은 프로그램을 실행하고
+[테스트 모음](../../tests/platforms.jtest)은 모든 타깃에서 같은 프로그램을 실행하고
 아키텍처별 메모리 배치를 확인하며 각 호스트에서 모든 컴파일러를 다시 빌드합니다.
 각 타깃의 결과 바이트를 따로 비교하고 컴파일러 진단도 검사합니다.

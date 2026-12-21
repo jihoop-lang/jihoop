@@ -8,7 +8,7 @@ and follow along in a terminal.
 Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
 or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
 Examples use the installed libraries `@std` and `@libjihoop`. Commands beginning
-with `./dev` or `out/jihoop` assume a source checkout.
+with `jbuild build` or `out/jihoop` assume a source checkout.
 
 ## First steps
 

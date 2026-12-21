@@ -1,23 +1,25 @@
 # Bootstrap and testing
 
 Use x86-64 or AArch64 Linux for native development. Run all commands below
-from the repository root. The driver uses a POSIX shell, common Linux
+from the repository root with [jbuild](https://github.com/jihoop-lang/jbuild)
+on `PATH`. With sibling checkouts, run `../jbuild/bootstrap` and then
+`export PATH="$PWD/../jbuild/out:$PATH"`. The build uses a POSIX shell, common Linux
 utilities, gzip and SHA-256. The full test suite also uses Jihoop Script (set `JIHOOP_SCRIPT` to override the executable). The first test run fetches the pinned TUI test helpers with Git. Bootstrap remains offline.
 
 ## Offline build
 
 ```sh
-./dev
+jbuild build
 out/jihoop --version
 out/jihoop check compiler/main.jhp
 out/jihoop run examples/hello.jhp -- world
 ```
 
-[dev](../dev) runs the [first build](../bootstrap/stage1) in a private
+[build.jbuild](../build.jbuild) runs the [first build](../bootstrap/stage1) in a private
 temporary directory. The script verifies [the checksums](../bootstrap/SHA256SUMS),
 decompresses the bundled host compiler and uses it to compile
 [main.jhp](../compiler/main.jhp). The driver publishes the result at
-`out/jihoop`. This path needs only the contents of this repository.
+`out/jihoop`. Once jbuild is available, the build uses only files in this checkout.
 The [compiler manifest](../compiler/jihoop.jihoop) has no dependencies.
 It stops package discovery at the compiler even when the checkout is
 inside another project. Each stage builds with `--offline`.
@@ -25,7 +27,7 @@ inside another project. Each stage builds with `--offline`.
 ## Reproducing the compiler
 
 ```sh
-./dev bootstrap
+jbuild build bootstrap
 cmp out/jihoop out/stage3
 sha256sum out/stage1 out/jihoop out/stage3
 ```
@@ -48,12 +50,12 @@ or the provenance of the starting executable.
 
 ## Verifying the Linux seeds
 
-Run `./dev verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
+Run `jbuild build verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
-compiler, library, driver and bootstrap files at
+compiler, library and bootstrap files at
 [072a51c](https://github.com/jihoop-lang/jihoop/commit/072a51c5828d8b2af572b36df179df73d03bf595).
 That commit contains the 0.11.0 compiler source and both 0.10.0 Linux
-seeds. The previous seeds compile the source directly. The verifier
+seeds. The verifier copies the current [build plan](../build.jbuild) into the archive. The previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
@@ -90,44 +92,56 @@ separately packages the compiler, [two libraries](packages.md#installed-librarie
 manual and license from one checkout. For a working installation, use
 the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
-The [release check](../tests/release.jhps) verifies the file list and checksums,
+The [release check](../testing/release.jhps) verifies the file list and checksums,
 compares each compiler with a fresh build and checks for embedded sources.
 Run it from the same release tag.
 
 ```sh
-./dev
-./tests/release out/release-0.11.0
+jbuild build release -- out/release-0.11.0
 ```
 
 ## Tests
 
+The [plan](../build.jbuild) includes one `.jtest` file per topic.
+`--groups` shows counts, `--list` shows IDs and source locations and
+`--show` prints the shared setup, command, arguments and expected result.
+All three commands work without running the compiler.
+
 ```sh
-./dev test
+jbuild test --groups
+jbuild test --list
+jbuild test --show programs/hello-ko
+jbuild test programs/hello-ko
+jbuild test programs
+jbuild test
 ```
 
-[tests/run.jhps](../tests/run.jhps) executes the compiler and generated
+With no selectors, jbuild runs the regular groups. `jbuild test --all`
+includes the cross-target, ABI, bootstrap and website tests described here.
+
+[tests/programs.jtest](../tests/programs.jtest) executes the compiler and generated
 programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
 
-[Module tests](../tests/modules.jhps) check private names, aliases, re-exports,
+[Module tests](../tests/compiler.jtest) check private names, aliases, re-exports,
 block scopes, parameterized modules, entry points, source identity and
-independent library installations. [Session tests](../tests/harness/live.jhps)
+independent library installations. [Session tests](../testing/terminal/live.jhps)
 exercise cache invalidation, live edits and recovery from failed checks.
-[Documentation tests](../tests/docs.jhps) compare terminal output with each
+[Documentation tests](../tests/compiler.jtest) compare terminal output with each
 Markdown file and check that missing pages never trigger downloads.
-[Package tests](../tests/packages.jhps) cover project discovery, source aliases,
+[Package tests](../tests/compiler.jtest) cover project discovery, source aliases,
 manifest edits and offline resolution. When Git is on `PATH`, disposable
 local repositories exercise first downloads, moving tags, pinned commits
 and failed updates. These tests use no network.
 
-[Cubical tests](../tests/cubical.jhps) check transport in both directions
+[Cubical tests](../tests/cubical.jtest) check transport in both directions
 for all permutations of three points and all 216 combinations of two
 sides and a base. They also compare binaries with and without proofs
 and exercise invalid terms. Each compiler host builds the
 [univalence example](../examples/univalence.jhp).
 
-[Kernel tests](../tests/kernel.jhps) check work limits at their exact
+[Kernel tests](../tests/proofs.jtest) check work limits at their exact
 boundaries, implicit universe levels, conversion diagnostics and
 one-sided universe boxes. A [conversion probe](../tests/kernel_terms.jhp)
 compares 106,128 pairs of terms against de Bruijn indices, once with
@@ -137,8 +151,8 @@ Each host builds the
 [kernel program](../tests/kernel.jhp) and must report identical work
 and cache counts.
 
-[Higher inductive tests](../tests/hit.jhps) generate cubes up to dimension
-five and check their boundaries and induction rules. [Family tests](../tests/families.jhps)
+[Higher inductive tests](../tests/hit.jtest) generate cubes up to dimension
+five and check their boundaries and induction rules. [Family tests](../tests/families.jtest)
 check mutual recursion and indices. See the [libmath tests](https://jihoop-lang.github.io/libmath/docs/tests/)
 for the larger mathematical proofs.
 
@@ -146,12 +160,12 @@ for the larger mathematical proofs.
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.
 The self-hosting test compares regenerated compilers, example executables
-and diagnostic output. [Optimizer tests](../tests/optimizer.jhps) include
+and diagnostic output. [Optimizer tests](../tests/compiler.jtest) include
 register pressure across calls, 153 simultaneously live scalars, packed
 record fields, dead branches, partial vector lengths, large induction
 ranges and recursion. [Reduction tests](../tests/vectors/scans.jhp) check
 aliasing, changed elements, periodic inputs and loop-carried state.
-Use [`./dev test --cross`](targets.md) to repeat execution and compiler
+Use [`jbuild test cross`](targets.md) to repeat execution and compiler
 comparisons across all three targets, including byte comparisons of
 explicit x86-64-v4 builds generated by the optimized compilers.
 
@@ -168,10 +182,7 @@ for the package lesson. The build uses Jihoop Script, Git, Node.js, GNU tar and 
 [The asset builder](../site/assets.jhps) generates the installer and playground files.
 
 ```sh
-./site/build
-jihoop-script site/builder/test.jhps
-./tests/install
-node tests/playground.mjs
+jbuild test site
 ```
 
 The checks validate both languages, follow links and search results, test

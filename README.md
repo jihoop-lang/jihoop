@@ -15,14 +15,14 @@ or [install jihoop](#get-the-compiler).
 The [compiler](compiler/main.jhp) is written in jihoop. Its
 [tinyasm port](compiler/tinyasm/) emits static-by-default x86-64 and AArch64 Linux executables.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
-An ordinary build works offline with a shell, gzip and standard Linux
-utilities. The Linux compiler and ordinary native programs run without a C
+The [jbuild](https://github.com/jihoop-lang/jbuild) plan builds offline with
+a shell, gzip and standard Linux utilities. The Linux compiler and ordinary native programs run without a C
 toolchain, libc or LLVM.
 
 On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 `main` and exits with its result. Its Linux interface uses native
 [`asm` blocks](docs/language.md#inline-assembly). You can also
-[write your own entry point](examples/native/start.jhp). After `./dev`,
+[write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
 Version 0.11.0 adds [floating point and fixed-width integers](docs/language.md#scalars-and-operators),
@@ -104,13 +104,18 @@ are for users who supply their own files.
 
 ## Try it
 
+From the repository root, put [jbuild](https://github.com/jihoop-lang/jbuild)
+on `PATH`. With a sibling `jbuild` checkout, run `../jbuild/bootstrap`, then
+`export PATH="$PWD/../jbuild/out:$PATH"`. The bundled native seed can
+bootstrap both tools without an installed compiler or Script runtime.
+
 Run these commands from the repository root. If you're moving an existing
 project to `.jhp`, rename its sources and update their source paths,
 the manifest entry and any build commands. Keep the original filenames
 when including files from older dependencies.
 
 ```sh
-./dev
+jbuild build
 out/jihoop run examples/option.jhp
 out/jihoop run examples/option.jhp -- one two
 out/jihoop run examples/modules/main.jhp
@@ -171,7 +176,7 @@ the remaining calls.
 
 ## Projects and packages
 
-From the checkout root after `./dev`, run the [local package example](examples/packages/)
+From the checkout root after `jbuild build`, run the [local package example](examples/packages/)
 or start an application.
 
 ```sh
@@ -271,12 +276,16 @@ to compare a local build. Both suites check every timed result.
 
 | Command | What it does |
 | --- | --- |
-| `./dev` | Verify the bundled seed and build `out/jihoop` from source. |
-| `./dev test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
-| `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
-| `./tests/abi` | After `./dev`, check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
-| `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
-| `./dev verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |
+| `jbuild build` | Verify the bundled seed and build `out/jihoop` from source. |
+| `jbuild test --groups` | List the groups, counts and optional checks. |
+| `jbuild test --list programs` | Browse individual program checks with source locations. |
+| `jbuild test --show programs/hello-ko` | Read the command, arguments and expected greeting without running it. |
+| `jbuild test programs/hello-ko` | Run this one case. Use `jbuild test programs` for the group. |
+| `jbuild test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
+| `jbuild test cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
+| `jbuild test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
+| `jbuild build bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
+| `jbuild build verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |
 
 Seed verification needs a Git checkout with the pinned source history.
 See [Bootstrap and testing](docs/bootstrap.md) for the build steps.

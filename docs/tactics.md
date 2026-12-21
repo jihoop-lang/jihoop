@@ -24,7 +24,7 @@ theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
 ```
 
 Save any example on this page as `demo.jhp` and run `jihoop check demo.jhp`.
-From a source checkout, try `out/jihoop run examples/tactics.jhp` after `./dev`.
+From a source checkout, try `out/jihoop run examples/tactics.jhp` after `jbuild build`.
 
 Remove `refl` from `twice` and check again. At the closing brace the
 compiler prints the first unfinished goal and the locals in scope.

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 
-const base = process.env.BASE || 'http://127.0.0.1:4177/'
+const base = process.env.BASE || process.env.FOLIO_URL || 'http://127.0.0.1:4177/'
 const browser = await chromium.launch(process.env.CHROME ? {executablePath: process.env.CHROME} : {channel: 'chrome'})
 const errors = []
 try {

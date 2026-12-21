@@ -17,15 +17,12 @@ with [Jihoop Script](https://github.com/jihoop-lang/jihoop-script). [redirects.j
 and [API paths](legacy-api.txt) now maintained in the Script and libmath repositories.
 
 ```sh
-./site/build
-jihoop-script site/builder/test.jhps
-./tests/install
-node tests/playground.mjs
+jbuild test site
 # Install the current Folio CLI with jpm install folio to preview the site.
 FOLIO_PORT=4177 folio serve out/jihoop-site/dist
 ```
 
-Open [the preview](http://127.0.0.1:4177/). Rerun `./site/build` after edits.
+Open [the preview](http://127.0.0.1:4177/). Rerun `jbuild build site` after edits.
 Serve the entire `out/jihoop-site/dist/` directory over HTTP so the browser
 can load the compiler and worker. The [Pages workflow](../.github/workflows/pages.yml)
 tests and publishes this directory on changes to its inputs on `main`.
@@ -33,13 +30,13 @@ Keep asset and worker URLs relative for the `/jihoop/` prefix.
 
 The [builder](builder/) pins a commit of Folio 0.1.0. The build compiles
 Folio with jihoop 0.11.0 and uses Folio's bundled runtime. To test
-a sibling checkout, run `FOLIO_DIR=../folio ./site/build`. After publishing
+a sibling checkout, run `FOLIO_DIR=../folio jbuild build site`. After publishing
 Folio, run the following commands and commit the updated
 [lock file](builder/jihoop.lock) with the site changes.
 
 ```sh
 (cd site/builder && ../../out/jihoop update folio)
-./site/build
+jbuild build site
 ```
 
 ## Write a chapter
@@ -76,13 +73,15 @@ example uses `check` so it needs no `main`. All other examples run.
 
 ## Optional browser test
 
-With the preview running, exercise editing, search, language switching,
+Use a current Folio CLI to exercise editing, search, language switching,
 mobile navigation and reading without JavaScript in Chrome. In another
 terminal, install Playwright Core under the ignored `out/` directory.
 
+`jbuild test browser` starts a temporary Folio server and closes it when the check finishes.
+
 ```sh
 npm install --prefix out/browser --no-save playwright-core@1.66.0
-NODE_PATH="$PWD/out/browser/node_modules" node tests/browser.mjs
+NODE_PATH="$PWD/out/browser/node_modules" jbuild test browser
 ```
 
 Set `CHROME` to the executable path for another Chromium browser. Set
@@ -97,7 +96,7 @@ and writes `downloads/SHA256SUMS`. The generated `install.sh` contains the
 Linux digests. The [source template](install.sh) needs the build step.
 
 The command shown on the page and the installer use the public HTTPS site.
-The [installation test](../tests/install.jhps) substitutes a local `curl` that
+The [installation test](../testing/install.jhps) substitutes a local `curl` that
 reads the built files. It checks both architectures, the installed manuals,
 an offline starter project, failed updates and unrelated files in `bin/`.
 

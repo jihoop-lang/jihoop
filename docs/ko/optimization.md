@@ -6,7 +6,7 @@
 맞춘 바이너리를 빌드해 보세요.
 
 ```sh
-./dev
+jbuild build
 out/jihoop emit-core -O0 examples/option.jhp
 out/jihoop emit-core -O3 examples/option.jhp
 out/jihoop build -O3 -march=native bench/kernels.jhp -o out/fast
@@ -214,7 +214,7 @@ Wasm 열은 압축하지 않은 모듈 전체의 바이트 수입니다. 이 측
 다른 컴파일러와 비교하려면 첫 인자 뒤에 `--current PATH`를 추가하세요.
 
 ```sh
-./dev
+jbuild build
 jihoop-script bench/code_size.jhps path/to/previous/jihoop
 ```
 
@@ -222,7 +222,7 @@ jihoop-script bench/code_size.jhps path/to/previous/jihoop
 0.5.0 태그가 로컬에 있는 0.6.0 체크아웃에서 다음을 실행하세요.
 
 ```sh
-./dev
+jbuild build
 git show "v0.5.0:bootstrap/jihoop-$(uname -m)-linux.gz" | gzip -dc > out/jihoop-0.5.0
 chmod +x out/jihoop-0.5.0
 jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
@@ -230,8 +230,8 @@ jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
 
 ## 검증
 
-`./dev test`는 인터프리터와 생성한 프로그램의 결과를 독립적으로 계산한 결과와
-비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `./dev test --cross`는 세
+`jbuild test`는 인터프리터와 생성한 프로그램의 결과를 독립적으로 계산한 결과와
+비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `jbuild test cross`는 세
 타깃의 기본 빌드와 최적화 빌드를 검사하고 나눗셈 및 나머지의 트랩을 검증하며 각
 호스트에서 생성한 AVX-512 코드를 비교합니다.
 
