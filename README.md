@@ -275,7 +275,6 @@ to compare a local build. Both suites check every timed result.
 | `./dev test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
 | `./dev test --cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
 | `./tests/abi` | After `./dev`, check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
-| `./dev test --agda` | Check the [universe construction](docs/bootstrap.md#independent-kernel-check) with Cubical Agda. |
 | `./dev bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
 | `./dev verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |
 

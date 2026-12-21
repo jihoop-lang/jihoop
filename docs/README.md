@@ -45,7 +45,7 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
   code generation and code size measurements.
 - [Benchmarks against GCC](benchmarks.md) lists the measurements and how to reproduce them.
 - [Bootstrap and testing](bootstrap.md) explains how to rebuild and verify
-  the native compiler, including the independent Jihoo starting point.
+  the native compiler using the bundled Linux seeds.
 - [Release notes](releases.md) summarize changes since 0.4.0.
 
 ## Programs to read

@@ -381,14 +381,8 @@ in the dump. Try `jihoop emit-core examples/samples.jhp`.
 - Reachable loader operations add the glibc interpreter, a relocation table
   and a loader page protected by GNU RELRO. Other programs stay static.
 
-## The tinyasm port
-
-The x86-64 and AArch64 encoders, relative branch fixups and ELF writer
-in [compiler/tinyasm](../compiler/tinyasm/) were adapted from
-[tinyasm in jihoo2 at revision `9cb46cd`](https://github.com/jihoo-language/jihoo2/tree/9cb46cd1654b53e3ae7744c67ab705a79566efc9/compiler/tinyasm).
-The port emits a smaller set of instructions directly into a byte buffer,
-tracks branch targets with label objects and shares one ELF writer across
-both Linux targets. The bundled bootstrap compilers include this port.
+The integer encoders, branch fixups and ELF writer in [tinyasm](../compiler/tinyasm/)
+are adapted from tinyasm revision `9cb46cd` (Apache-2.0).
 
 ## Current limits
 

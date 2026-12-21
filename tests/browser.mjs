@@ -158,22 +158,14 @@ try {
   await p.waitForURL('**/docs/ko/start/')
   console.log('Mobile navigation, local and pinned Git projects, kernel proof and homepage playground passed')
 
-  // Intercept the other projects so a preview can check bookmarks offline.
+  // Intercept the Script site so a preview can check bookmarks offline.
   const bookmarks = await browser.newPage()
-  await bookmarks.route(/^https:\/\/jihoop-lang\.github\.io\/(libmath|jihoop-script)\//, route =>
+  await bookmarks.route(/^https:\/\/jihoop-lang\.github\.io\/jihoop-script\//, route =>
     route.fulfill({status: 200, contentType: 'text/html', body: 'Moved'}))
   for (const [obsolete, target] of [
-    ['docs/#mathematics', 'libmath/docs/#mathematics'],
-    ['docs/ko/api/#증명-찾기', 'libmath/docs/ko/api/#증명-찾기'],
     ['docs/api/#stdscript', 'jihoop-script/docs/api/#stdscript'],
-    ['docs/ko/api/#libmathgeometry', 'libmath/docs/ko/api/#libmathgeometry'],
-    ['docs/bootstrap/#independent-mathematical-checks', 'libmath/docs/tests/#independent-mathematical-checks'],
-    ['docs/ko/hit/#감김수', 'libmath/docs/ko/hit/#감김수'],
-    ['docs/cubical/#what-the-proof-establishes', 'libmath/docs/univalence/#what-the-proof-establishes'],
     ['docs/ko/script/?from=old#스크립트-실행하기', 'jihoop-script/docs/ko/script/?from=old#스크립트-실행하기'],
-    ['docs/api/libmath/category/yoneda/#yonedabeta', 'libmath/docs/api/libmath/category/yoneda/#yonedabeta'],
     ['?example=script/top.jhps#playground', 'jihoop-script/?example=script/top.jhps#playground'],
-    ['?example=yoneda#playground', 'libmath/?example=yoneda#playground']
   ]) {
     await bookmarks.goto(base + obsolete, {waitUntil: 'commit'})
     await bookmarks.waitForURL(url => decodeURIComponent(url.href) === 'https://jihoop-lang.github.io/' + target)

@@ -59,11 +59,6 @@ Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 스크립트는 `out/jihoop`을 그대로 둡니다. 고정된 커밋이 로컬에 있으면 오프라인으로
 동작합니다.
 
-선택적으로 x86-64 리눅스에서 `./dev bootstrap --from-jihoo`를 실행해
-[이전 경로용 어댑터](../../bootstrap/from-jihoo)를 쓸 수 있습니다. 형제 디렉터리
-`../jihoo2` 또는 `JIHOO2`가 가리키는 경로의 Jihoo 0.6.0을 사용합니다. 표준
-라이브러리가 있는 기존 컴파일러를 사용하려면 `JIHOO`를 지정하세요.
-
 ## 릴리스 재현하기
 
 0.11.0 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
@@ -175,8 +170,3 @@ node tests/playground.mjs
 두 언어의 문서, 링크와 검색 결과를 확인하고 로컬 다운로드를 이용해 임시 홈
 디렉터리에서 [설치 프로그램](../../site/install.sh)을 시험하며 WebAssembly 워커로
 예제를 실행합니다.
-
-## 독립적인 커널 검증
-
-`./dev test --agda`는 [우주 합성의 의존 정사각형](../../tests/CheckUniverse.agda)을
-Cubical Agda로 검사합니다. `AGDA`로 실행 파일 경로를 지정할 수 있습니다.

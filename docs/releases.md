@@ -144,8 +144,6 @@ Only the root module supplies the program entry point.
   Direct calls and pipelines still infer payload types first.
 - Diagnostic carets account for wide characters such as Hangul and
   common combining marks. The header retains its one-based byte column.
-- The [independent Jihoo bootstrap](bootstrap.md#verifying-the-linux-seeds)
-  works again after renaming package variables that used a Jihoo keyword.
 
 ## 0.5.0
 

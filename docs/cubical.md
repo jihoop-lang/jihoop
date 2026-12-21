@@ -240,11 +240,6 @@ sides and faces that span the entire composition. A partially specified
 target stays open until dimension substitution selects or removes its
 remaining faces.
 
-[CheckUniverse.agda](../tests/CheckUniverse.agda) independently checks
-the square used for a spanning face. It verifies the endpoints and the
-intersection with a prescribed side in Cubical Agda. This is a manual
-translation of the construction, separate from the compiler code.
-
 ## Scope and trust
 
 - This is an experimental checker. Its implementation, metatheory,

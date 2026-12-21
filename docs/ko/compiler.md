@@ -354,14 +354,8 @@ Core의 `function`은 타입이 지정된 함수 주소를 구합니다. `invoke
 - 실행 가능한 로더 호출이 있으면 glibc 인터프리터와 재배치 표, GNU RELRO로
   보호되는 로더 페이지를 추가합니다. 나머지 프로그램은 정적으로 빌드합니다.
 
-## tinyasm 이식
-
-[compiler/tinyasm](../../compiler/tinyasm/)의 x86-64 및 AArch64 인코더, 상대 분기
-보정과 ELF 작성기는
-[jihoo2의 `9cb46cd` 리비전에 있는 tinyasm](https://github.com/jihoo-language/jihoo2/tree/9cb46cd1654b53e3ae7744c67ab705a79566efc9/compiler/tinyasm)을
-바탕으로 이식했습니다. 축소된 명령어 집합을 바이트 버퍼로 직접 출력하고 라벨
-객체로 분기 대상을 추적하며 두 리눅스 타깃이 하나의 ELF 작성기를 공유합니다. 함께
-제공되는 부트스트랩 컴파일러에도 이 구현이 들어 있습니다.
+[tinyasm](../../compiler/tinyasm/)의 정수 인코더, 분기 보정 코드와 ELF 작성기는
+tinyasm 리비전 `9cb46cd`(Apache-2.0)를 바탕으로 이식했습니다.
 
 ## 현재 한도
 

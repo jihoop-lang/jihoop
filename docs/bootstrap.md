@@ -61,11 +61,6 @@ The rebuilt bytes must match the decompressed 0.11.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
-The optional [historical adapter](../bootstrap/from-jihoo) is available
-separately as `./dev bootstrap --from-jihoo` on x86-64 Linux. It uses
-Jihoo 0.6.0 from a sibling `../jihoo2` checkout or the path in `JIHOO2`.
-Set `JIHOO` to supply an existing compiler with its standard library.
-
 ## Reproducing the release
 
 The 0.11.0 compilers use `-O3` with the baseline instruction set for each
@@ -182,8 +177,3 @@ node tests/playground.mjs
 The checks validate both languages, follow links and search results, test
 the [installer](../site/install.sh) in a temporary home with local downloads
 and run the examples through the WebAssembly worker.
-
-## Independent kernel check
-
-`./dev test --agda` checks the [dependent square for universe composition](../tests/CheckUniverse.agda)
-with Cubical Agda. Set `AGDA` to select the executable.
