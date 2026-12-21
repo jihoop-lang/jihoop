@@ -33,13 +33,91 @@ fn pcc_body(c: *Compiler, b: *Buffer, f: *Function, depth: i64) {
     error(f.name, "missing PCC return")
 }
 
-fn pcc_snapshot(c: *Compiler) -> *Buffer {
+fn pcc_snapshot(c: *Compiler, force_flow: bool) -> *Buffer {
     let g = root_symbol(c, "main")
     if g == null || g.func == null || g.func.code == null || main_arity(c, g.func) > 1 ||
         (c.target != WASM32 && !c.entry.name.src.builtin) {
         fatal("PCC needs main() or main(argc: i64) and standard startup")
     }
     let b = buffer(c.mem)
+    if flow_graph(c, g.func, b, force_flow) { return b }
     pcc_body(c, b, g.func, 0)
     return b
+}
+
+// Graph certificates use a function table so recursive calls have finite
+// encodings. Discover only callees reachable from the user entry.
+struct Graph { functions: [128]*Function, count: i64 }
+
+fn function_id(graph: *Graph, f: *Function) -> i64 {
+    var j = 0
+    while j < graph.count {
+        if graph.functions[j] == f { return j }
+        j += 1
+    }
+    if j == 128 { fatal("PCC function limit") }
+    graph.functions[j] = f
+    graph.count += 1
+    j
+}
+
+fn position(f: *Function, target: *Ins) -> i64 {
+    var i = f.code.first
+    var pc = 0
+    while i != target {
+        if i == null || pc >= 8192 { error(f.name, "invalid PCC control graph") }
+        pc += 1
+        i = i.next
+    }
+    pc
+}
+
+fn flow_graph(c: *Compiler, entry: *Function, b: *Buffer, force: bool) -> bool {
+    let graph = alloc_one(Graph, c.mem)
+    function_id(graph, entry)
+    var flow = force
+    var j = 0
+    while j < graph.count {
+        let f = graph.functions[j]
+        if f.code == null { error(f.name, "missing PCC body") }
+        var i = f.code.first
+        while i != null {
+            if i.kind == OP_LABEL || i.kind == OP_JUMP || i.kind == OP_FALSE || i.kind == OP_AND { flow = true }
+            if i.kind == OP_CALL { function_id(graph, i.func) }
+            i = i.next
+        }
+        j += 1
+    }
+    if !flow { return false }
+    le(b, -1, 8)
+    le(b, graph.count, 8)
+    j = 0
+    while j < graph.count {
+        let f = graph.functions[j]
+        if f.result != c.int_ty { error(f.name, "PCC flow requires i64 results") }
+        var arg = f.args
+        while arg != null {
+            if arg.ty != c.int_ty { error(arg.name, "PCC flow requires i64 parameters") }
+            arg = arg.next
+        }
+        le(b, f.code.inputs, 8)
+        le(b, f.code.slots, 8)
+        le(b, position(f, null), 8)
+        var i = f.code.first
+        while i != null {
+            let k = i.kind
+            var edge = 0
+            if k == OP_CALL { edge = function_id(graph, i.func) }
+            if k == OP_JUMP || k == OP_FALSE { edge = position(f, i.target) }
+            le(b, k, 8)
+            le(b, i.dst, 8)
+            le(b, i.x, 8)
+            le(b, i.y, 8)
+            le(b, edge, 8)
+            if b.len > 524288 { fatal("PCC graph too large") }
+            i = i.next
+        }
+        j += 1
+    }
+    true
 }

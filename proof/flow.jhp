@@ -1,0 +1,170 @@
+// A residue r denotes every 64-bit input 256*q+r. Each initialized
+// register denotes k*q+b. Only constant guards may select an edge.
+struct Block { inputs: i64, slots: i64, length: i64, code: *u8 }
+struct Program { blocks: *Block, count: i64, fuel: i64, words: i64, mem: *Arena }
+struct Reg { ready: bool, term: Affine }
+
+fn graph(code: *Buffer, mem: *Arena) -> Program {
+    var m = zeroed(Machine)
+    m.bytes = code.data
+    m.size = code.len
+    var p = zeroed(Program)
+    if read(&m) != -1 { fatal("invalid PCC graph tag") }
+    p.count = read(&m)
+    if p.count < 1 || p.count > 128 { fatal("invalid PCC graph size") }
+    p.blocks = alloc_array(Block, mem, p.count)
+    var j = 0
+    while j < p.count {
+        let f = p.blocks + j
+        f.inputs = read(&m)
+        f.slots = read(&m)
+        f.length = read(&m)
+        if f.inputs < 0 || f.inputs > f.slots || f.slots < 1 || f.slots > 1024 ||
+            f.length < 1 || f.length > 8192 || f.length * 40 > m.size - m.pos {
+            fatal("invalid PCC graph frame")
+        }
+        f.code = m.bytes + m.pos
+        m.pos += 40 * f.length
+        j += 1
+    }
+    if m.pos != m.size || p.blocks.inputs > 1 { fatal("invalid PCC graph entry") }
+    j = 0
+    while j < p.count {
+        validate(&p, p.blocks + j)
+        j += 1
+    }
+    p
+}
+
+fn validate(p: *Program, f: *Block) {
+    var pc = 0
+    while pc < f.length {
+        let i = f.code + 40 * pc
+        let op = number(i)
+        let d = number(i + 8)
+        let x = number(i + 16)
+        let y = number(i + 24)
+        let edge = number(i + 32)
+        if op == 8 || op == 9 {
+            if number(f.code + 40 * index(edge, f.length)) != 1 { fatal("PCC jump needs a label") }
+            if op == 9 { index(x, f.slots); }
+        } else if op == 10 {
+            index(d, f.slots)
+            if y != p.blocks[index(edge, p.count)].inputs || x < 0 || x > f.slots - y {
+                fatal("invalid PCC graph arguments")
+            }
+        } else if op == 12 && y == 1 { index(x, f.slots); }
+        else if op == 2 { index(d, f.slots); }
+        else if op == 4 && y == 1 { index(d, f.slots); index(x, f.slots); }
+        else if (op >= 13 && op <= 15) || op == 18 || (op >= 23 && op <= 28) {
+            index(d, f.slots); index(x, f.slots); index(y, f.slots);
+        } else if op != 1 { fatal("unsupported PCC operation in control graph") }
+        pc += 1
+    }
+}
+
+fn term(r: *Reg) -> Affine {
+    if !r.ready { fatal("uninitialized PCC graph slot") }
+    r.term
+}
+
+fn eval_op(op: i64, a: Affine, b: Affine) -> Affine {
+    var v = zeroed(Affine)
+    if op == 13 || op == 14 {
+        let sign = if op == 13 { 1 } else { -1 }
+        v.k = a.k + sign * b.k
+        v.b = a.b + sign * b.b
+    } else if op == 15 {
+        if a.k != 0 && b.k != 0 { fatal("nonlinear PCC multiplication") }
+        v.k = a.k * b.b + b.k * a.b
+        v.b = a.b * b.b
+    } else if op == 18 {
+        if (a.k != 0 || b.k != 0) && !(a.k == 0 && a.b >= 0 && a.b < 256) &&
+            !(b.k == 0 && b.b >= 0 && b.b < 256) { fatal("PCC requires byte mask") }
+        v.b = a.b & b.b
+    } else {
+        if a.k != 0 || b.k != 0 { fatal("unsupported PCC operation: comparison needs bounded operands") }
+        if (op == 23 && a.b == b.b) || (op == 24 && a.b != b.b) ||
+            (op == 25 && a.b < b.b) || (op == 26 && a.b <= b.b) ||
+            (op == 27 && a.b > b.b) || (op == 28 && a.b >= b.b) { v.b = 1 }
+    }
+    v
+}
+
+fn run_graph(p: *Program, id: i64, args: *Reg, depth: i64) -> Affine {
+    if depth > 128 { fatal("PCC recursion limit") }
+    let f = p.blocks + id
+    p.words += f.slots
+    if p.words > 65536 { fatal("PCC flow storage limit") }
+    let regs = alloc_array(Reg, p.mem, f.slots)
+    var j = 0
+    while j < f.inputs {
+        regs[j].term = term(args + j)
+        regs[j].ready = true
+        j += 1
+    }
+    var pc = 0
+    while pc < f.length {
+        if p.fuel == 0 { fatal("PCC flow step limit") }
+        p.fuel -= 1
+        let i = f.code + pc * 40
+        pc += 1
+        let op = number(i)
+        if op == 1 { continue }
+        let d = number(i + 8)
+        let x = number(i + 16)
+        let y = number(i + 24)
+        let edge = number(i + 32)
+        if op == 8 { pc = edge; continue }
+        if op == 9 {
+            let g = term(regs + x)
+            if g.k != 0 { fatal("PCC needs a constant guard per residue") }
+            if g.b == 0 { pc = edge }
+            continue
+        }
+        if op == 12 { return term(regs + x) }
+        var value = zeroed(Affine)
+        if op == 2 { value.b = x }
+        else if op == 4 { value = term(regs + x) }
+        else if op == 10 { value = run_graph(p, edge, regs + x, depth + 1) }
+        else { value = eval_op(op, term(regs + x), term(regs + y)) }
+        regs[d].term = value
+        regs[d].ready = true
+    }
+    fatal("PCC control flow fell off the end")
+    zeroed(Affine)
+}
+
+fn run_case(p: *Program, tmp: *Arena, r: i64) -> Affine {
+    reset_arena(tmp)
+    p.mem = tmp
+    p.fuel = 32768
+    p.words = 0
+    var arg = zeroed(Reg)
+    arg.ready = true
+    arg.term.k = 256
+    arg.term.b = r
+    run_graph(p, 0, &arg, 0)
+}
+
+fn equivalence(mem: *Arena, before: *Buffer, after: *Buffer, show: bool) -> Affine {
+    var a = graph(before, mem)
+    var b = graph(after, mem)
+    let tmp = arena()
+    var out = zeroed(Affine)
+    out.table = alloc_array(u8, mem, 256)
+    var r = 0
+    while r < 256 {
+        let x = run_case(&a, tmp, r)
+        let y = run_case(&b, tmp, r)
+        if !same(x, y) || (x.k & 255) != 0 { fatal("PCC optimization changed the result") }
+        out.table[r] = (x.b & 255) as u8
+        if show {
+            print("argc = 256*q + "); print_int(r)
+            print(" -> "); print_int(x.k); print("*q + "); print_int(x.b); println("")
+        }
+        r += 1
+    }
+    release(tmp)
+    out
+}
