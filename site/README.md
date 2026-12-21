@@ -32,7 +32,7 @@ tests and publishes this directory on changes to its inputs on `main`.
 Keep asset and worker URLs relative for the `/jihoop/` prefix.
 
 The [builder](builder/) pins a commit of Folio 0.1.0. The build compiles
-Folio with jihoop 0.9.0 and uses Folio's bundled runtime. To test
+Folio with jihoop 0.10.0 and uses Folio's bundled runtime. To test
 a sibling checkout, run `FOLIO_DIR=../folio ./site/build`. After publishing
 Folio, run the following commands and commit the updated
 [lock file](builder/jihoop.lock) with the site changes.

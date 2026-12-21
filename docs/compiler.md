@@ -358,8 +358,8 @@ brackets identifies a specialization and consumes no argument slots.
   code and a non-executable stack declaration. [`_start`](targets.md#linux-process-entry)
   begins the executable segment. It receives the initial stack pointer
   on request and has no caller to return to.
-- There is no external object input, dynamic linker or dependency on a
-  Jihoo runtime.
+- Reachable loader operations add the glibc interpreter, a relocation table
+  and a loader page protected by GNU RELRO. Other programs stay static.
 
 ## The tinyasm port
 

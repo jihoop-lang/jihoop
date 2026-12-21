@@ -1,6 +1,12 @@
 # 릴리스 노트
 
-## 소스 트리 변경 사항
+## 0.10.0
+
+[리눅스에서 C 호출하기](targets.md#리눅스에서-c-호출하기)에서 `std.ffi`와
+`c_call`로 공유 라이브러리를 사용하는 방법을 설명합니다. `u16`, `u32`와
+`offset_of`로 C 필드 배치를 확인하세요. 로더를 쓰지 않는 프로그램은 계속
+정적으로 빌드됩니다. 새 내장 이름이나 `c_loader`와 겹치는 선언은 이름을
+바꾸세요. 레코드 리터럴은 각 필드를 이름으로 한 번씩 초기화합니다.
 
 `.jhp` 프로그램과 커널 증명은 `jihoop`으로 검사합니다. `.jhps` 파일과 REPL에는
 [Jihoop Script](https://jihoop-lang.github.io/jihoop-script/docs/ko/)의 `jihoop-script` 명령을 사용하세요.

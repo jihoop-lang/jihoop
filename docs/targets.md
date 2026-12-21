@@ -34,7 +34,7 @@ On AArch64 Linux, execute `out/hello.arm` directly.
 
 ## Native code
 
-The Linux backends emit a complete static ELF executable directly.
+The Linux backends emit a static ELF executable by default.
 AArch64 targets base ARMv8-A, uses a 64 KiB segment alignment and passes
 the first eight words in X0 through X7. Additional words go on the stack.
 Results occupy X0 and X1 or use a caller-provided destination in X8 for
@@ -44,6 +44,51 @@ align the stack to 16 bytes at calls. These are internal conventions.
 At `-O3`, [AArch64 register allocation](optimization.md#aarch64-code-generation)
 keeps short-lived values in X13 through X16 and longer-lived values in
 preserved registers or the frame.
+
+## Calling C on Linux
+
+On x86-64 and AArch64 with glibc 2.34 or newer, run
+`jihoop run examples/native/ffi.jhp` in the checkout. The example looks up
+`strlen` and prints `6 bytes`.
+
+```jihoop
+import std.ffi
+
+fn main() -> i64 {
+    let lib = ffi.open("libc.so.6")
+    if lib == null { return 1 }
+    let length = ffi.symbol(lib, "strlen")
+    if length == null { ffi.close(lib); return 2 }
+    let n = c_call(length, "Jihoop")
+    if !ffi.close(lib) { return 3 }
+    if n == 6 { return 0 }
+    return 4
+}
+```
+
+`ffi.open` loads immediately. Check for null before calling through a
+symbol. `ffi.error()` consumes the loader's last diagnostic, which can be
+null. Copy it before another loader operation. Keep the handle open until
+all calls and uses of library data have finished.
+
+`c_call(address, ...)` is unsafe. Supply a valid `*u8` function address and
+match the C prototype yourself. Pass up to eight integer or pointer arguments.
+The result is the raw integer return register as `i64`. Cast pointers,
+use `ffi.signed32` for C int, mask narrower unsigned results and discard
+the result of a void call. Floating-point arguments and results, aggregates
+by value and callbacks into jihoop are unsupported. The loader uses the
+system ELF interpreter. The normal jihoop entry point and raw Linux exit
+remain in use. Flush buffered C streams explicitly and keep calls on the
+main thread because raw jihoop threads lack libc thread initialization.
+WASI and compile-time evaluation reject C calls.
+
+Pass a record by pointer. Fields have natural alignment and the record
+includes trailing padding. Use `u16` and `u32` for two- and four-byte fields.
+Cast from `i64` to retain the low bits and back to zero-extend for arithmetic.
+For `struct Header { tag: u8, count: u32, data: *u8 }` on Linux,
+`offset_of(Header, count)` is 4, `offset_of(Header, data)` is 8,
+`align_of(Header)` is 8 and `size_of(Header)` is 16. Check these against
+the C header. Packed fields and bit fields require manual handling.
 
 ## Linux process entry
 

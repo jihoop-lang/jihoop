@@ -1,4 +1,4 @@
-# jihoop 0.9.0
+# jihoop 0.10.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -13,10 +13,10 @@ or [한국어](https://jihoop-lang.github.io/jihoop/docs/ko/),
 or [install jihoop](#get-the-compiler).
 
 The [compiler](compiler/main.jhp) is written in jihoop. Its
-[tinyasm port](compiler/tinyasm/) emits static x86-64 and AArch64 Linux executables.
+[tinyasm port](compiler/tinyasm/) emits static-by-default x86-64 and AArch64 Linux executables.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
 An ordinary build works offline with a shell, gzip and standard Linux
-utilities. The Linux compiler and its native output run without a C
+utilities. The Linux compiler and ordinary native programs run without a C
 toolchain, libc or LLVM.
 
 On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
@@ -24,6 +24,10 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [`asm` blocks](docs/language.md#inline-assembly). You can also
 [write your own entry point](examples/native/start.jhp). After `./dev`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
+
+Version 0.10.0 adds [Linux C calls](docs/targets.md#calling-c-on-linux),
+dynamic symbol lookup and C record layout tools. Try
+`out/jihoop run examples/native/ffi.jhp` on glibc 2.34 or later.
 
 Version 0.9.0 adds [parameterized modules](docs/modules.md#parameterized-modules).
 The [switch example](examples/modules/switch.jhp) proves one law for
@@ -276,7 +280,7 @@ This is an experimental compiler. Memory management is explicit, pointers
 are unchecked, and the language has no garbage collector or ownership
 checker. Templates support multiple type parameters and one named compile-time
 callback. There is no implicit closure allocation, general type inference
-across functions, external linker or C FFI. The syntax and ABI may change.
+across functions or external object linker. The syntax and ABI may change.
 
 Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
 or [documentation index](docs/README.md). The code is distributed under

@@ -1,6 +1,12 @@
 # Release notes
 
-## Changes since 0.9.0
+## 0.10.0
+
+[Call shared libraries on Linux](targets.md#calling-c-on-linux) with
+`std.ffi` and `c_call`. Check C field layouts with `u16`, `u32` and `offset_of`.
+Programs without loader calls still build statically. Rename declarations
+that use these new built-in names or `c_loader` before upgrading.
+Named record literals initialize every field exactly once.
 
 Use `jihoop` for `.jhp` programs and kernel proofs. For `.jhps` files and the
 REPL, install the `jihoop-script` command from [Jihoop Script](https://jihoop-lang.github.io/jihoop-script/docs/).

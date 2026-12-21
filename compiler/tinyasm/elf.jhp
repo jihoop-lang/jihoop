@@ -16,14 +16,19 @@ fn segment(b: *Buffer, kind: i64, flags: i64, offset: i64, size: i64, alignment:
     le(b, alignment, 8)
 }
 
-fn new_image(a: *Arena) -> *Buffer {
+fn new_image(a: *Arena, dynamic: bool, page: i64) -> *Buffer {
     let image = buffer(a)
     reserve(image, HEADER_SIZE)
     image.len = HEADER_SIZE
+    if dynamic {
+        // Leave the literal segment nonempty even with no strings.
+        reserve(image, page + 1)
+        image.len = page + 1
+    }
     return image
 }
 
-fn finish_image(image: *Buffer, code: *Buffer, machine: i64) {
+fn finish_image(image: *Buffer, code: *Buffer, machine: i64, dynamic: bool) {
     var page = 4096
     if machine == 183 { page = 65536 }
     var end = image.len
@@ -40,14 +45,122 @@ fn finish_image(image: *Buffer, code: *Buffer, machine: i64) {
     le(image, 0, 4)
     le(image, 64, 2)
     le(image, 56, 2)
-    le(image, 3, 2)
+    if dynamic { le(image, DYNAMIC_HEADERS, 2) } else { le(image, 3, 2) }
     le(image, 0, 6)
-    segment(image, 1, 4, 0, end, page)
+    if dynamic { loader_headers(image, machine, page, end) }
+    else { segment(image, 1, 4, 0, end, page) }
     segment(image, 1, 5, offset, code.len, page)
     segment(image, 0x6474e551, 6, 0, 0, 16)
-    if image.len != HEADER_SIZE { fatal("ELF header size mismatch") }
+    if dynamic && image.len != INTERP_OFFSET { fatal("dynamic header size mismatch") }
+    if !dynamic && image.len != HEADER_SIZE { fatal("ELF header size mismatch") }
     image.len = end
     reserve(image, offset - end)
     image.len = offset
     append(image, code.data, code.len)
+}
+
+// The first page is relocated by ld.so and then protected by GNU_RELRO.
+// Keep literal addresses stable during emission by reserving it up front.
+const DYNAMIC_HEADERS: i64 = 8
+const INTERP_OFFSET: i64 = 64 + DYNAMIC_HEADERS * 56
+const GOT_OFFSET: i64 = INTERP_OFFSET + 64
+const DYNAMIC_OFFSET: i64 = GOT_OFFSET + 4 * 8
+const DYNAMIC_SIZE: i64 = 10 * 16
+
+fn loader_name(n: i64) -> *u8 {
+    if n == 0 { return "dlopen" }
+    if n == 1 { return "dlsym" }
+    if n == 2 { return "dlclose" }
+    return "dlerror"
+}
+
+fn needs_loader(c: *Compiler) -> bool {
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            var i = f.code.first
+            while i != null {
+                if i.kind == OP_ASM && i.assembly.loader { return true }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    return false
+}
+
+fn dynamic_entry(b: *Buffer, tag: i64, value: i64) {
+    le(b, tag, 8)
+    le(b, value, 8)
+}
+
+fn loader_headers(b: *Buffer, machine: i64, page: i64, end: i64) {
+    var path = "/lib64/ld-linux-x86-64.so.2"
+    var relocation = 6 // R_X86_64_GLOB_DAT
+    if machine == 183 {
+        path = "/lib/ld-linux-aarch64.so.1"
+        relocation = 1025 // R_AARCH64_GLOB_DAT
+    }
+    segment(b, 6, 4, 64, DYNAMIC_HEADERS * 56, 8)
+    segment(b, 3, 4, INTERP_OFFSET, length(path) + 1, 1)
+    segment(b, 1, 6, 0, page, page)
+    segment(b, 1, 4, page, end - page, page)
+    segment(b, 2, 6, DYNAMIC_OFFSET, DYNAMIC_SIZE, 8)
+    segment(b, 0x6474e552, 4, 0, page, 1)
+    let resume = b.len
+    b.len = INTERP_OFFSET
+    append_string(b, path)
+    push(b, 0)
+    if b.len > GOT_OFFSET { fatal("interpreter path overlaps GOT") }
+    b.len = DYNAMIC_OFFSET + DYNAMIC_SIZE
+    let strings = b.len
+    push(b, 0)
+    append_string(b, "libc.so.6")
+    push(b, 0)
+    let names = alloc_array(i64, b.arena, 4)
+    var n = 0
+    while n < 4 {
+        names[n] = b.len - strings
+        append_string(b, loader_name(n))
+        push(b, 0)
+        n += 1
+    }
+    let size = b.len - strings
+    b.len = align_up(b.len, 8)
+    let symbols = b.len
+    b.len += 24 // STN_UNDEF
+    n = 0
+    while n < 4 {
+        le(b, names[n], 4)
+        le(b, 0x12, 4) // global function, undefined
+        le(b, 0, 8)
+        le(b, 0, 8)
+        n += 1
+    }
+    let rela = b.len
+    n = 0
+    while n < 4 {
+        le(b, ELF_BASE + GOT_OFFSET + n * 8, 8)
+        le(b, ((n + 1) << 32) | relocation, 8)
+        le(b, 0, 8)
+        n += 1
+    }
+    let hash = b.len
+    le(b, 1, 4) // one empty bucket, no exports
+    le(b, 5, 4)
+    b.len += 24
+    if b.len > page { fatal("dynamic metadata exceeds first page") }
+    b.len = DYNAMIC_OFFSET
+    dynamic_entry(b, 1, 1) // DT_NEEDED
+    dynamic_entry(b, 4, ELF_BASE + hash)
+    dynamic_entry(b, 5, ELF_BASE + strings)
+    dynamic_entry(b, 6, ELF_BASE + symbols)
+    dynamic_entry(b, 10, size)
+    dynamic_entry(b, 11, 24)
+    dynamic_entry(b, 7, ELF_BASE + rela)
+    dynamic_entry(b, 8, 4 * 24)
+    dynamic_entry(b, 9, 24)
+    dynamic_entry(b, 0, 0)
+    if b.len != DYNAMIC_OFFSET + DYNAMIC_SIZE { fatal("dynamic section size mismatch") }
+    b.len = resume
 }

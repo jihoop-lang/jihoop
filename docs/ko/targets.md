@@ -34,7 +34,7 @@ node scripts/wasi.cjs out/hello.wasm world
 
 ## 네이티브 코드
 
-리눅스 백엔드는 완성된 정적 ELF 실행 파일을 직접 출력합니다. AArch64는 기본
+리눅스 백엔드는 기본적으로 정적 ELF 실행 파일을 출력합니다. AArch64는 기본
 ARMv8-A를 대상으로 세그먼트를 64 KiB에 맞추고 첫 여덟 워드를 X0부터 X7까지의
 레지스터로 전달합니다. 나머지 워드는 스택에 놓습니다. 결과에는 X0과 X1을 사용하고
 더 큰 값에는 호출자가 X8로 전달한 목적지를 사용합니다.
@@ -43,6 +43,50 @@ ARMv8-A를 대상으로 세그먼트를 64 KiB에 맞추고 첫 여덟 워드를
 백엔드 모두 호출 시 스택을 16바이트에 정렬합니다. 이 규약은 내부용입니다.
 `-O3`에서 [AArch64 레지스터 할당기](optimization.md#aarch64-코드-생성)는 수명이
 짧은 값을 X13부터 X16에, 오래 유지하는 값을 보존 레지스터나 프레임에 둡니다.
+
+## 리눅스에서 C 호출하기
+
+glibc 2.34 이상이 있는 x86-64와 AArch64에서 저장소의
+`jihoop run examples/native/ffi.jhp`를 실행해 보세요. 이 예제는
+`strlen`의 주소를 찾아 호출하고 `6 bytes`를 출력합니다.
+
+```jihoop
+import std.ffi
+
+fn main() -> i64 {
+    let lib = ffi.open("libc.so.6")
+    if lib == null { return 1 }
+    let length = ffi.symbol(lib, "strlen")
+    if length == null { ffi.close(lib); return 2 }
+    let n = c_call(length, "Jihoop")
+    if !ffi.close(lib) { return 3 }
+    if n == 6 { return 0 }
+    return 4
+}
+```
+
+`ffi.open`은 라이브러리를 즉시 로드합니다. 심볼을 호출하기 전에 null 여부를
+확인하세요. `ffi.error()`는 로더의 마지막 오류를 읽고 지우며 null을 반환할 수도
+있습니다. 다음 로더 호출 전에 오류 문자열을 복사하세요. 함수 호출과 라이브러리
+데이터 사용이 모두 끝난 뒤 핸들을 닫으세요.
+
+`c_call(address, ...)`은 유효한 `*u8` 함수 주소를 받아 정수나 포인터 인자를
+최대 여덟 개 전달합니다. 호출자가 C 원형과 인자 타입을 직접 맞춰야 합니다.
+정수 반환 레지스터를 `i64`로 읽으므로 포인터는 캐스팅하고 C int는
+`ffi.signed32`로 변환하세요. 작은 부호 없는 값은 마스크로 필요한 비트만 남기고
+void 결과는 버리세요. 부동소수점 인자와 결과, 구조체 값 전달, jihoop으로의
+콜백은 지원하지 않습니다. 시스템 ELF 인터프리터를 사용하며 진입점과 리눅스
+종료 방식은 그대로입니다. C 스트림 버퍼를 직접 비우세요. jihoop 스레드는 libc
+스레드 초기화를 거치지 않으므로 메인 스레드에서 호출하세요. WASI와 컴파일
+시간 평가에서는 C 호출을 거부합니다.
+
+레코드는 포인터로 넘깁니다. 각 필드는 자연 정렬되며 끝에도 패딩이 붙습니다.
+2바이트와 4바이트 필드에는 `u16`, `u32`를 쓰세요. `i64`에서 변환하면 하위
+비트만 남고 산술 연산을 위해 다시 `i64`로 바꾸면 상위 비트를 0으로 채웁니다.
+리눅스에서 `struct Header { tag: u8, count: u32, data: *u8 }`의
+`offset_of(Header, count)`는 4, `offset_of(Header, data)`는 8,
+`align_of(Header)`는 8, `size_of(Header)`는 16입니다. C 헤더와 대조하세요.
+패킹한 필드나 비트 필드는 직접 처리해야 합니다.
 
 ## 리눅스 프로세스 진입점
 
