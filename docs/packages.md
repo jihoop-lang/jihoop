@@ -216,6 +216,7 @@ direct dependency. The manifest and the URL in the lock stay portable.
 
 ```sh
 jihoop fetch --local math ../libmath --local tui ../tui
+jihoop path math
 jihoop update math --local ../libmath
 jihoop build --offline
 ```
@@ -227,6 +228,13 @@ the pin. A `rev` remains fixed. Both commands use Git commits, ignoring
 uncommitted files. Other Git dependencies must already be cached. There is
 no remote fallback. Publish new commits to the declared URL before sharing
 the updated lock with someone who will fetch from that URL.
+
+Use `jihoop path NAME` to print the directory of a direct dependency. For
+example, `math=$(jihoop path math)` gets its path without parsing a lock file.
+The command reads only the requested dependency, never downloads anything
+and leaves the manifest and lock untouched. A Git dependency needs a cached
+checkout matching the lock or a fixed `rev`. Linux normally prints an absolute
+path. WASI prints a path relative to the preopened directory.
 
 The cache lives in `.jihoop/deps/COMMIT/`. Treat this directory as
 disposable and leave its files unmodified. A warm build checks the

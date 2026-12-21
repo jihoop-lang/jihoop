@@ -217,6 +217,7 @@ Linux에서는 직접 선언한 의존성을 신뢰하는 로컬 Git 저장소�
 
 ```sh
 jihoop fetch --local math ../libmath --local tui ../tui
+jihoop path math
 jihoop update math --local ../libmath
 jihoop build --offline
 ```
@@ -228,6 +229,13 @@ jihoop build --offline
 두 명령 모두 커밋한 내용만 사용합니다. 나머지 Git 의존성은 이미 캐시에
 있어야 하며 원격 다운로드로 재시도하지 않습니다. 다른 사람이 원격에서
 받을 수 있도록 새 커밋을 해당 URL에 올린 다음 잠금 파일을 공유하세요.
+
+`jihoop path NAME`은 직접 선언한 의존성의 디렉터리를 출력합니다.
+예를 들어 `math=$(jihoop path math)`로 잠금 파일을 직접 해석하지 않고
+경로를 얻을 수 있습니다. 요청한 의존성만 확인하며 다운로드하거나 프로젝트
+파일과 잠금 파일을 변경하지 않습니다. Git 의존성은 잠금 항목이나 고정된
+`rev`와 일치하는 체크아웃이 캐시에 있어야 합니다. Linux에서는 보통 절대
+경로를, WASI에서는 미리 연 디렉터리 기준 상대 경로를 출력합니다.
 
 캐시는 `.jihoop/deps/COMMIT/`에 있습니다. 다시 만들 수 있는 디렉터리이므로
 안의 파일을 직접 수정하지 마세요. 캐시가 있으면 분리된 Git HEAD를 확인하고
