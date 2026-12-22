@@ -49,8 +49,8 @@ for examples and upgrade instructions.
 
 ## Get the compiler
 
-On **Linux x86-64 or AArch64**, install the compiler, libraries and
-manual together. The [installer](https://jihoop-lang.github.io/jihoop/install.sh)
+On **Linux x86-64 or AArch64**, install the compiler, proof checker,
+libraries and manual together. The [installer](https://jihoop-lang.github.io/jihoop/install.sh)
 selects the host architecture and checks the archive's SHA-256 digest
 before unpacking it.
 
@@ -58,8 +58,8 @@ before unpacking it.
 curl -fsSL https://jihoop-lang.github.io/jihoop/install.sh | sh
 ```
 
-The website builds all three components from the same revision of `main`.
-The installer links `~/.local/bin/jihoop` to the installation under
+The website builds all components from the same revision of `main`.
+The installer links `~/.local/bin/jihoop` and `~/.local/bin/jproof` to the installation under
 `~/.local/share/jihoop/`. It leaves your shell configuration alone.
 If needed, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to
 your shell profile. You can now start a project and read the manual offline.
@@ -75,11 +75,13 @@ jihoop search "proof tactics"
 ```
 
 The program prints `Hello, jihoop!`. Rerun the installer to update the
-compiler, libraries and manual together. To inspect the script first or pick
+compiler, checker, libraries and manual together. To inspect the script first or pick
 a different location, download it and run `sh install.sh --prefix "$HOME/tools"`.
-That puts the command in `$HOME/tools/bin/`. If an unrelated `jihoop` already
-exists there, the installer leaves it in place. To uninstall, remove the
-`bin/jihoop` link and the builds under `share/jihoop/` in that prefix.
+That puts both commands in `$HOME/tools/bin/`. An unrelated `jihoop`
+stops installation. An unrelated `jproof` stays in place and the installer
+reports the path of the bundled checker. To uninstall, remove the managed
+`bin/jihoop` and `bin/jproof` links and the builds under `share/jihoop/`
+in that prefix.
 
 ### Manual installation and WASI
 

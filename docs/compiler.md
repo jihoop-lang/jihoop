@@ -161,8 +161,9 @@ or an empty result returns status 1. A missing search term returns 2.
 
 Both commands work offline, including on first use. They read local files
 and never download or cache pages. On Linux, the [installer](https://jihoop-lang.github.io/jihoop/#install)
-provides the manual alongside the compiler and standard library. Rerun
-it to update all three together.
+provides the manual, compiler, standard library and [jproof](pcc.md).
+Rerun it to update them together. It preserves any unrelated `jproof`
+command and prints the path of the bundled checker in that case.
 
 By default, the reader finds `../docs/` relative to the executable in
 `bin/` or `out/`, even through a symbolic link. Set `JIHOOP_DOCS` to use

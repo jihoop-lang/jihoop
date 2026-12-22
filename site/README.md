@@ -97,7 +97,7 @@ Set `CHROME` to the executable path for another Chromium browser. Set
 ## Installation files
 
 The build compiles all three hosts with `-O3` and packages each compiler
-with `lib/`, both manuals and the license in `downloads/`. It checks the
+with `jproof`, `lib/`, both manuals and the license in `downloads/`. It checks the
 compiler version against `bootstrap/VERSION`, normalizes archive metadata
 and writes `downloads/SHA256SUMS`. The generated `install.sh` contains the
 Linux digests. The [source template](install.sh) needs the build step.

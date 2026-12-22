@@ -7,6 +7,18 @@ die() {
     exit 1
 }
 
+# Only replace links owned by this installer. The caller captures the
+# previous target before downloading and verifies it again at publication.
+publish() {
+    if [ -z "$2" ]; then
+        ln -sT "$dest/bin/$1" "$bindir/$1"
+    elif [ "$2" != "$dest/bin/$1" ]; then
+        ln -s "$dest/bin/$1" "$work/$1"
+        [ "$(readlink "$bindir/$1")" = "$2" ] || die "$bindir/$1 changed during installation."
+        mv -Tf "$work/$1" "$bindir/$1"
+    fi
+}
+
 main() {
     case "$#:${1-}" in
         0:) prefix=${HOME:?Set HOME or pass --prefix DIR}/.local ;;
@@ -41,6 +53,16 @@ main() {
         esac
     fi
 
+    checker=$bindir/jproof
+    previous_checker=
+    if [ -e "$checker" ] || [ -L "$checker" ]; then
+        previous_checker=$(readlink "$checker" || true)
+        case "$previous_checker" in
+            "$store"/jihoop-v*/bin/jproof) ;;
+            *) previous_checker=skip ;;
+        esac
+    fi
+
     name=jihoop-v$version-$arch-linux
     dest=$store/$name-$digest
     mkdir -p "$bindir" "$store"
@@ -56,21 +78,20 @@ main() {
         tar -xzf "$work/archive" -C "$work"
         mv -T "$work/$name" "$dest"
     fi
-    [ ! -L "$dest" ] && [ -x "$dest/bin/jihoop" ] && [ -f "$dest/lib/std/io.jhp" ] &&
+    [ ! -L "$dest" ] && [ -x "$dest/bin/jihoop" ] && [ -x "$dest/bin/jproof" ] &&
+        [ -f "$dest/lib/std/io.jhp" ] &&
         [ -f "$dest/lib/libjihoop/platform.jhp" ] && [ -f "$dest/docs/kernel.md" ] &&
         [ -f "$dest/docs/README.md" ] ||
         die "Incomplete installation. Move $dest aside and run the installer again."
 
-    # Publish all three components at once. Never overwrite a file that
-    # appeared while downloading. Leave earlier installations intact.
-    if [ -z "$previous" ]; then
-        ln -sT "$dest/bin/jihoop" "$link"
-    elif [ "$previous" != "$dest/bin/jihoop" ]; then
-        ln -s "$dest/bin/jihoop" "$work/jihoop"
-        [ "$(readlink "$link")" = "$previous" ] || die "$link changed during installation."
-        mv -Tf "$work/jihoop" "$link"
-    fi
+    publish jihoop "$previous"
     echo "Installed jihoop $version at $link"
+    if [ "$previous_checker" = skip ]; then
+        echo "Left $checker untouched. Use $dest/bin/jproof for this version."
+    else
+        publish jproof "$previous_checker"
+        echo "Installed jproof at $checker"
+    fi
     if [ "$(command -v jihoop || true)" != "$link" ]; then
         echo "Put $bindir first on PATH to use this installation."
         if [ "$prefix" = "${HOME-}/.local" ]; then
