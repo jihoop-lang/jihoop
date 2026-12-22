@@ -62,6 +62,27 @@ the default universe levels. A printed term may be abbreviated.
 The selected application goes through the same replay as an explicit proof.
 Use `exact` or `apply` to select a specific lemma.
 
+Search also considers `certificate(f)` for a verified finite function or
+a signed model whose certificate has already been checked. In this example
+`apply?` finds `certificate(next)(n)`. Its precondition becomes a goal and
+`exact?` selects `safe`. Run `jihoop check --goals examples/signed_certificate.jhp`
+to inspect the selected terms.
+
+```jihoop check
+verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+{
+    n + 1
+}
+
+theorem successor(n: Int64, safe: Path(Bool, int_requires(next)(n), true))
+    -> Path(Bool, int_model(next)(n) == n + 1, true) by {
+    apply?
+    exact?
+}
+```
+
 ## Blocks and subgoals
 
 Use `by { ... }` as the body of a `def`, `theorem` or `opaque`, or inside

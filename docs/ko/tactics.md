@@ -62,6 +62,27 @@ printf '14:5\nall\n' | out/jihoop check --incremental --goal-at 13:5 examples/pr
 증명과 같은 방식으로 재검사합니다. 특정 보조정리를 지정하려면 `exact`나
 `apply`를 쓰세요.
 
+검사를 마친 유한 함수나 부호 있는 정수 모델의 `certificate(f)`도 검색합니다.
+이 예제에서 `apply?`는 `certificate(next)(n)`을 찾습니다. 남은 사전조건은
+`exact?`가 지역 가정 `safe`로 증명합니다.
+`jihoop check --goals examples/signed_certificate.jhp`를 실행하면 선택한 항을
+볼 수 있습니다.
+
+```jihoop check
+verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+{
+    n + 1
+}
+
+theorem successor(n: Int64, safe: Path(Bool, int_requires(next)(n), true))
+    -> Path(Bool, int_model(next)(n) == n + 1, true) by {
+    apply?
+    exact?
+}
+```
+
 ## 블록과 하위 목표
 
 `by { ... }`는 `def`, `theorem`, `opaque`의 본문이나 기대 타입이 있는
