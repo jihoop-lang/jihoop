@@ -42,6 +42,8 @@ Use [byte string comparisons](std/bytes.jhp) for NUL-terminated strings.
 [Buffer operations](std/arena.jhp) append strings and integers or borrow a
 NUL-terminated view of the bytes. See [strings and buffers](../docs/language.md#building-strings).
 Read [file metadata](libjihoop/file.jhp) with `platform.os_file_info`.
+On Linux, `platform.os_set_permissions(fd, 0o640)` changes access bits on
+an open file.
 See [files and directories](../docs/targets.md#files-and-directories) for
 error handling, link resolution and directory entry lifetimes.
 

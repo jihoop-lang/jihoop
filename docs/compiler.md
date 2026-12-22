@@ -57,6 +57,30 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
   |     ^
 ```
 
+## Format source
+
+```sh
+jihoop fmt examples/slices.jhp
+jihoop fmt --check examples/slices.jhp examples/verified_search.jhp
+jihoop fmt --write main.jhp
+```
+
+`fmt` prints a single file to standard output. Use `-` for standard input.
+`--check` prints each path that needs formatting and returns 1 if any differ.
+Use `--write` on Linux to replace changed files one by one, preserving the
+Unix access bits. It requires owner-writable regular files with a single
+link and no special mode bits. It refuses symbolic links. The replacement
+gets a new inode. Use the standard output mode if you need to preserve
+extra file metadata.
+
+The [formatter](../compiler/format.jhp) uses four spaces per nesting
+level, adjusts operator spacing, trims trailing spaces on line comments
+and leaves at most one blank line between statements. It preserves literal
+spellings, nested block comments and the line breaks separating tokens.
+It checks delimiters and lexes the result again before writing. Run
+`jihoop check` separately for parsing, type checking and verification.
+Formatting an individual file does not load its imports or fetch packages.
+
 ## Check sessions
 
 On Linux, `--watch` checks once and listens for changes to sources,

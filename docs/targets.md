@@ -236,6 +236,10 @@ final symbolic link. Compare `kind` with `OS_REGULAR`, `OS_DIRECTORY` or
 `OS_SYMLINK`. A WASI host can report a zero inode. WASI only exposes file
 type bits in `mode` and reports `uid` as -1.
 
+Use `os_set_permissions(fd, mode)` on Linux to set the access bits of an
+open file. A mode between `0` and `0o777` is independent of the process
+umask. Success returns zero. Other modes return -22 and WASI returns -38.
+
 Linux also provides `os_fd_info(fd)`, `os_millis()` for monotonic time and
 `os_pipe(&pair)` for a close-on-exec pipe. Start with `var pair = zeroed(Pipe)`.
 A return value of zero sets `pair.open` and supplies `pair.read_fd` and

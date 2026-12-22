@@ -237,6 +237,10 @@ fn main() -> i64 {
 `OS_SYMLINK`와 비교할 수 있습니다. WASI에서 inode는 0일 수 있고
 `mode`에는 파일 종류만 들어갑니다. `uid`는 -1입니다.
 
+리눅스에서 `os_set_permissions(fd, mode)`는 열린 파일의 접근 권한을 지정합니다.
+`0`부터 `0o777`까지의 값을 프로세스의 umask와 관계없이 설정합니다. 성공하면
+0, 범위를 벗어나면 -22를 반환합니다. WASI에서는 -38을 반환합니다.
+
 리눅스에서는 `os_fd_info(fd)`로 열린 파일을 검사하고 `os_millis()`로
 단조 시계의 밀리초 값을 읽습니다. `os_pipe(&pair)`는 exec 시 닫히는 파이프를
 만듭니다. `var pair = zeroed(Pipe)`로 준비하세요. 반환값이 0이면

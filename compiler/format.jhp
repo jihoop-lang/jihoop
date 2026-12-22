@@ -1,0 +1,238 @@
+// Normalize horizontal whitespace and indentation without changing which
+// tokens share a line. A newline can terminate a Jihoop statement or argument.
+struct FormatState {
+    result: *Buffer
+    previous: *Token
+    prefix: bool
+    tight: bool
+    depth: i64
+    delimiters: [256]u8
+    line: i64
+}
+
+fn format_token(a: *Arena, s: *Source) -> *Token {
+    let comment = skip_trivia(a, s, true)
+    if comment != null { return comment }
+    lex(a, s)
+}
+
+fn format_start(t: *Token) -> i64 { t.line_start + t.col - 1 }
+
+fn format_size(t: *Token) -> i64 {
+    let s = t.src
+    let start = format_start(t)
+    var n = s.pos - start
+    if t.kind == TK_COMMENT && s.data[start + 1] == '/' {
+        while n > 2 && (s.data[start + n - 1] == 13 || s.data[start + n - 1] == 9 ||
+            s.data[start + n - 1] == ' ') { n -= 1 }
+    }
+    n
+}
+
+fn format_clause(t: *Token) -> bool {
+    spelled(t, "requires") || spelled(t, "ensures") || spelled(t, "invariant") ||
+        spelled(t, "decreases") || spelled(t, "modifies")
+}
+
+fn format_keyword(t: *Token) -> bool {
+    spelled(t, "if") || spelled(t, "else") || spelled(t, "while") || spelled(t, "match") ||
+        spelled(t, "return") || spelled(t, "with") || spelled(t, "as") ||
+        spelled(t, "comptime") || spelled(t, "exact") || spelled(t, "trans") || format_clause(t)
+}
+
+fn format_operand(t: *Token) -> bool {
+    if t.kind == TK_PUNCT { return spelled(t, ")") || spelled(t, "]") || spelled(t, "}") }
+    t.kind != TK_COMMENT && !format_keyword(t)
+}
+
+fn format_prefix(f: *FormatState, t: *Token, newline: bool) -> bool {
+    if spelled(t, "!") || spelled(t, "~") { return true }
+    if !spelled(t, "-") && !spelled(t, "*") && !spelled(t, "&") { return false }
+    newline || f.previous == null || !format_operand(f.previous) || f.tight
+}
+
+fn format_space(f: *FormatState, t: *Token) -> bool {
+    let p = f.previous
+    if p.kind == TK_COMMENT || t.kind == TK_COMMENT { return true }
+    if p.kind == TK_PUNCT && p.size == 1 && t.kind == TK_PUNCT {
+        let x = p.text[0] as i64
+        let y = t.text[0] as i64
+        if paired(x, y) || (x == 47 && (y == 47 || y == 42)) { return true }
+    }
+    if spelled(t, ")") || spelled(t, "]") || spelled(t, ",") || spelled(t, ":") || spelled(t, ";") {
+        return false
+    }
+    if spelled(t, "}") { return !spelled(p, "{") && !f.tight }
+    if f.prefix || f.tight || spelled(p, "(") || spelled(p, "[") { return false }
+    if spelled(p, ".") || spelled(p, "..") || spelled(t, "..") { return false }
+    if spelled(t, ".") { return p.kind == TK_NUM }
+    if spelled(t, "(") || spelled(t, "[") { return !format_operand(p) }
+    if spelled(p, "]") && t.kind == TK_NAME && !spelled(t, "as") && !format_clause(t) {
+        return false
+    }
+    true
+}
+
+fn format_indent(f: *FormatState, t: *Token) -> i64 {
+    let p = f.previous
+    var depth = f.depth
+    let in_group = depth > 0 && f.delimiters[depth - 1] != '{'
+    if format_clause(t) || spelled(t, "->") ||
+        (!in_group && p != null && (spelled(p, "=>") || spelled(p, "->") || spelled(p, "&&") ||
+        spelled(p, "||") || spelled(p, "=") || spelled(p, "+") || spelled(p, "|"))) {
+        depth += 1
+    }
+    4 * depth
+}
+
+fn format_one(f: *FormatState, t: *Token) {
+    let b = f.result
+    let ch = if t.kind == TK_PUNCT && t.size == 1 { t.text[0] as i64 } else { 0 }
+    let newline = f.line < t.line
+    let unary = format_prefix(f, t, newline)
+    var tight = false
+    if ch == 41 || ch == 93 || ch == 125 {
+        if f.depth == 0 { error(t, "unmatched closing delimiter") }
+        f.depth -= 1
+        let open = f.delimiters[f.depth]
+        if (ch == 41 && open != '(') || (ch == 93 && open != '[' && open != 'T') ||
+            (ch == 125 && open != '{' && open != 'U') { error(t, "mismatched closing delimiter") }
+        if open == 'U' { f.tight = true }
+        tight = open == 'T'
+    }
+    if f.previous != null {
+        if newline {
+            push(b, 10)
+            if t.line - f.line > 1 { push(b, 10) }
+            var n = format_indent(f, t)
+            while n > 0 { push(b, 32); n -= 1 }
+        } else if format_space(f, t) { push(b, 32) }
+    }
+    if ch == 40 || ch == 91 || ch == 123 {
+        if f.depth == 256 { error(t, "formatter nesting limit") }
+        var open = ch as u8
+        let p = f.previous
+        if ch == 123 && p != null && spelled(p, ".") { open = 'U'; tight = true }
+        if ch == 91 && p != null && (spelled(p, ":") || spelled(p, "->") || spelled(p, "as") ||
+            f.tight || (f.prefix && spelled(p, "*"))) { open = 'T' }
+        f.delimiters[f.depth] = open
+        f.depth += 1
+    }
+    let size = format_size(t)
+    if b.len + size > 0xffffff { error(t, "formatted source exceeds 16 MiB") }
+    append(b, t.src.data + format_start(t), size)
+    f.previous = t
+    f.line = t.src.line
+    f.prefix = unary
+    f.tight = tight
+}
+
+// A second lex of both byte streams guards against token fusion and
+// changes to newline-sensitive syntax. Include comments and raw spellings.
+fn verify_format(s: *Source, b: *Buffer) {
+    var original = *s
+    var result = *s
+    result.data = b.data
+    result.len = b.len
+    let scratch = arena()
+    while true {
+        reset_arena(scratch)
+        let left_line = original.line
+        let right_line = result.line
+        let x = format_token(scratch, &original)
+        let y = format_token(scratch, &result)
+        if x.kind == TK_EOF && y.kind == TK_EOF { break }
+        if x.kind != y.kind || format_size(x) != format_size(y) ||
+            (((left_line != x.line) != (right_line != y.line)) && format_start(y) != 0) ||
+            !equal_bytes(original.data + format_start(x), result.data + format_start(y), format_size(x)) {
+            error(x, "formatting would change the token stream")
+        }
+    }
+    release(scratch)
+}
+
+fn formatted(a: *Arena, source: *Source) -> *Buffer {
+    var s = *source
+    var f = zeroed(FormatState)
+    f.result = buffer(a)
+    var older = arena()
+    var newer = arena()
+    while true {
+        reset_arena(older)
+        let t = format_token(older, &s)
+        if t.kind == TK_EOF {
+            if f.depth != 0 { error(t, "unclosed delimiter") }
+            break
+        }
+        format_one(&f, t)
+        let prev = older
+        older = newer
+        newer = prev
+    }
+    release(older)
+    release(newer)
+    if f.result.len != 0 { push(f.result, 10) }
+    reserve(f.result, 2)
+    verify_format(source, f.result)
+    f.result
+}
+
+fn replace_source(a: *Arena, source: *Source, before: FileInfo, result: *Buffer) {
+    let path = source.path
+    let current = os_file_info(path, false)
+    if current.status != 0 || current.device != before.device || current.inode != before.inode ||
+        current.links != 1 || current.mode != before.mode || current.size != source.len {
+        fatal(join(a, "source changed while formatting ", path))
+    }
+    let reread = read_source(a, path)
+    if reread.len != source.len || !equal_bytes(reread.data, source.data, source.len) {
+        fatal(join(a, "source changed while formatting ", path))
+    }
+    publish_file(a, result, path, false, before.mode & 0o777)
+}
+
+fn format_usage() -> i64 {
+    put(2, "usage: jihoop fmt [--check | --write] FILE.jhp...\n")
+    2
+}
+
+fn format_command(argc: i64, argv: **u8) -> i64 {
+    if argc < 3 { return format_usage() }
+    let check = equal(argv[2], "--check")
+    let write = equal(argv[2], "--write")
+    var start = if check || write { 3 } else { 2 }
+    if start >= argc || (!check && !write && argc != 3) { return format_usage() }
+    if write && HOST_TARGET == WASM32 { fatal("fmt --write requires Linux") }
+    var i = start
+    while i < argc {
+        let p = argv[i]
+        if p[0] == '-' {
+            if write || !equal(p, "-") || argc != start + 1 { return format_usage() }
+        } else if !has_suffix(p, ".jhp") { return format_usage() }
+        i += 1
+    }
+    var status = 0
+    while start < argc {
+        let path = argv[start]
+        let a = arena()
+        var before = zeroed(FileInfo)
+        if write {
+            before = os_file_info(path, false)
+            if before.status != 0 || before.kind != OS_REGULAR || before.links != 1 ||
+                (before.mode & 0o7000) != 0 || (before.mode & 0o200) == 0 {
+                fatal(join(a, "fmt --write needs a writable regular file with one link: ", path))
+            }
+        }
+        let src = if equal(path, "-") { read_source_fd(a, "<stdin>", 0) } else { read_source(a, path) }
+        let result = formatted(a, src)
+        if !write && !check {
+            if !write_all(1, result.data, result.len) { fatal("cannot write formatted source") }
+        } else if src.len != result.len || !equal_bytes(src.data, result.data, src.len) {
+            if write { replace_source(a, src, before, result) }
+            else { println(path); status = 1 }
+        }
+        release(a)
+        start += 1
+    }
+    status
+}
