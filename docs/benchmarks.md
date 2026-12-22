@@ -1,4 +1,44 @@
-# Comparing generated code with optimized C
+# Verification and runtime benchmarks
+
+## Binary search in 0.12.0
+
+The [workload](../bench/search.jhp) fills a slice with 65,536 even numbers
+and looks up 262,144 keys, half present and half absent. Each key occurs
+twice. The sum of all returned indices, including `-1` for misses, must be
+4,294,770,688. We compiled the [library function](../lib/std/verified/search.jhp)
+twice, removing only its verification annotations for the control.
+**The two optimized executables matched byte for byte.** The
+`search-replay/erasure` test also checks this on AArch64 and WASI.
+
+On 22 December 2026 we ran the [benchmark](../bench/verification.jhps)
+on x86-64 Linux, pinned to CPU 4 of an AMD Ryzen 5 7600. The table gives
+whole-process medians from [24 trials](../bench/results/0.12.0/search-cpu4.json)
+after two warmups. Trial order alternated. Both checks include the driver
+and its imports. Export includes checking. Replay checks just the 303
+linear proofs in the 32,731-byte certificate.
+
+| Operation | Median |
+| --- | ---: |
+| Check the control | 3.817 ms |
+| Check the verified program | 28.339 ms |
+| Check and export with `--proof` | 29.374 ms |
+| Replay with `jproof` | 1.030 ms |
+| Run the optimized control | 12.797 ms |
+| Run the optimized verified program | 12.748 ms |
+
+The two runtime figures measure the same machine code. Their small
+difference illustrates run-to-run variation. The executable retains
+ordinary slice checks. Callers must still supply sorted input.
+
+With Jihoop Script and its standard library on Linux, choose a CPU
+available to the process and run from the repository root.
+
+```sh
+jbuild build jproof
+jihoop-script bench/verification.jhps --cpu 4 --repeats 24 --json out/search.json
+```
+
+## Comparing 0.7.0 with optimized C
 
 On 18 December 2026 we ran 17 integer workloads on one AMD Ryzen 5 7600
 under x86-64 Linux. On CPU 4 with `-O3 -march=native`, GCC took over 1.03

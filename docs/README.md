@@ -49,7 +49,7 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
 - [Optimization](optimization.md) describes the shared passes, target-specific
   code generation and code size measurements.
-- [Benchmarks against GCC](benchmarks.md) lists the measurements and how to reproduce them.
+- [Benchmarks against GCC](benchmarks.md) includes execution times and a separate study of verification cost.
 - [Bootstrap and testing](bootstrap.md) explains how to rebuild and verify
   the native compiler using the bundled Linux seeds.
 - [Release notes](releases.md) summarize changes since 0.4.0.
