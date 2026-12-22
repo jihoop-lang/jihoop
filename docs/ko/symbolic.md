@@ -130,7 +130,7 @@ verified fn count(n: i64) -> i64
 첫 계약 절 앞에서 `ghost within(x, limit): Prop = 0 <= x && x <= limit`으로
 지역 술어를 정의하면 사후조건에 `within(result, n)`, 반복문에 `within(i, n)`을
 쓸 수 있습니다. 매개변수는 수학적 정수 1~8개입니다. 본문에는 매개변수,
-리터럴, 일반 계약 연산자만 쓸 수 있습니다. 검증할 때 인자를 대입하므로
+리터럴, 앞서 정의한 템플릿, 일반 계약 연산자를 쓸 수 있습니다. 검증할 때 인자를 대입하므로
 실행 시 호출 비용이 없습니다. 선택 사항인 `int`와 `Prop`은 각각 정수식과
 명제인지 검사합니다. `ghost target: int = n`처럼 매개변수가 없으면 기존과
 같이 사전조건과 사후조건에서 진입 시점의 식을 가리킵니다.
@@ -156,6 +156,49 @@ ensures exists(i, 0, 3, result == a[i])
 그대로 적용됩니다.
 
 `ghost bit(y): Prop = exists(i, 0, 2, y == i)`처럼 지역 술어에도 쓸 수 있습니다.
+
+## 슬라이스 구간 양화사
+
+검증한 [lower_bound](../../lib/std/verified/bounds.jhp)는 정렬된 슬라이스에서
+키를 삽입할 수 있는 첫 위치를 찾습니다. 두 사후조건에 따라 키와 같은 값은
+모두 오른쪽에 놓입니다. 반복문의 비교를 `<=`로 바꾸면 왼쪽 구간의 불변식을
+유지할 수 없습니다.
+
+```jihoop check
+import std.verified.bounds { lower_bound }
+
+pub ghost before(x, key): Prop = x < key
+
+verified fn cut(a: []i64, key: i64) -> i64
+    requires sorted(a)
+    ensures forall(i, 0, result, before(a[i], key))
+    ensures forall(i, result, a.len, !before(a[i], key))
+{
+    lower_bound(a, key)
+}
+
+verified fn first(a: []i64) -> i64
+    requires a.len > 0
+    ensures exists(i, 0, a.len, a[i] == result) by 0
+{
+    a[0]
+}
+```
+
+동적 양화사마다 `requires`, `invariant`, `ensures` 중 하나를 별도 절로 씁니다.
+두 경계는 모두 `[0, a.len]`에 있어야 합니다. 위쪽 경계는 구간에서 제외하며
+경계 순서가 뒤집힌 구간은 비어 있습니다. 인덱스는 산술식이나 `a[i]`의 직접
+첨자로 쓸 수 있습니다. 검증기는 임의의 위치 하나를 정해 읽기, 쓰기, 호출을
+거쳐 추적하므로 슬라이스 길이만큼 식을 펼칠 필요가 없습니다.
+[호출 예제](../../examples/verified_lower_bound.jhp)에서는 읽기 전용 슬라이스의
+첨자가 유효함을 확인한 뒤 그 위치에 계약을 다시 적용합니다.
+
+`exists`의 `by`에는 양화사 바깥의 이름으로 인덱스를 지정합니다. 검증기는
+인덱스가 구간에 속하고 그 위치에서 술어가 성립하는지 확인합니다.
+`i == result`처럼 조건 없이 성립해야 하는 등식이 있으면 증인을 추론할 수
+있습니다. 공용 `ghost`는 지역 템플릿과 같은 정수 매개변수를 받고 앞서 선언한
+템플릿을 호출할 수 있습니다. `pub`으로 공개한 뒤 일반 모듈처럼 가져오면 됩니다.
+실행 코드에는 남지 않습니다.
 
 ## 증명 확인하기
 

@@ -9,6 +9,7 @@ struct IntExpr {
     right: *IntExpr
     predicate: bool
     height: i64
+    size: i64
 }
 
 struct Ghost {
@@ -20,6 +21,8 @@ struct Ghost {
 }
 
 struct IntContract {
+    input_points: *IntExpr
+    output_points: *IntExpr
     models: *IntegerModel
     sorting: bool
     ordered: bool
@@ -60,12 +63,15 @@ fn int_node(c: *Compiler, t: *Token, op: i64, x: *IntExpr, y: *IntExpr) -> *IntE
     let s = alloc_one(IntExpr, c.mem)
     s.site = t
     s.op = op
+    s.size = 1
     if x == null { return s }
     s.left = x
     s.right = y
     let logical = op == OP_BOTH || op == OP_EITHER
     if x.predicate != logical || y.predicate != logical { error(t, "wrong operand type in integer contract") }
     s.predicate = logical || (op >= OP_EQ && op <= OP_GE)
+    s.size += x.size + y.size
+    if s.size > 65536 { error(t, "integer contract expansion limit exceeded") }
     s.height = x.height + 1
     if y.height >= s.height { s.height = y.height + 1 }
     if s.height > 96 { error(t, "integer contract too deep") }
@@ -80,6 +86,7 @@ fn negate_formula(c: *Compiler, t: *Token, inner: *IntExpr) -> *IntExpr {
     let x = int_node(c, t, OP_FALSE, null, null)
     x.left = inner
     x.predicate = true
+    x.size += inner.size
     x.height = inner.height + 1
     if x.height > 96 { error(t, "integer contract too deep") }
     return x
@@ -123,11 +130,16 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
     } else if !scope.payload && (spelled(t, "forall") || spelled(t, "exists")) && spelled(t.next, "(") {
         x = finite_quantifier(scope, take(c), depth)
     } else if t.kind == TK_NAME && bound_index(scope, t) != null {
-        x = seq_atom(c, take(c), OP_IMM, bound_index(scope, t).value)
+        let index = bound_index(scope, t)
+        x = seq_atom(c, take(c), if index.dynamic { FORM_WITNESS } else { OP_IMM }, index.value)
     } else if scope.template != null {
         let index = formal_index(scope.template, identifier(c))
-        if index < 0 { error(t, "expected a ghost parameter") }
-        x = seq_atom(c, t, OP_COPY, index)
+        let ghost = named_ghost(scope, t)
+        if ghost != null { x = ghost_call(scope, ghost, depth) }
+        else {
+            if index < 0 { error(t, "expected a ghost parameter") }
+            x = seq_atom(c, t, OP_COPY, index)
+        }
     } else if spelled(t, "sorted") && spelled(t.next, "(") {
         take(c)
         expect(c, "(")
@@ -144,16 +156,15 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
         x = int_expr(scope, 1, depth + 1)
         scope.old = saved
         expect(c, ")")
+    } else if t.kind == TK_NAME && slice_subscript(scope, t) {
+        x = quantified_sample(scope, t)
     } else if t.kind == TK_NAME {
         take(c)
+        let named = named_ghost(scope, t)
+        if named != null { x = ghost_call(scope, named, depth) }
         var ghost = scope.law.ghosts
-        while ghost != null {
-            if equal(ghost.name.text, t.text) {
-                if ghost.arity > 0 && spelled(c.tok, "(") {
-                    x = ghost_call(scope, ghost, depth)
-                } else if !scope.loop && ghost.arity == 0 { x = ghost.value }
-                break
-            }
+        while !scope.loop && x == null && ghost != null {
+            if ghost.arity == 0 && equal(ghost.name.text, t.text) { x = ghost.value }
             ghost = ghost.next
         }
         if x == null {
@@ -184,8 +195,26 @@ fn int_clauses(scope: *FormulaScope, keyword: *u8) -> *IntExpr {
             permutation_clause(scope)
             continue
         }
+        if !scope.loop && !scope.result && spelled(c.tok, "sorted") && buffer_formula(scope, c.tok) {
+            if scope.law.buffer.writable { error(c.tok, "sorted input requires a read-only slice") }
+            take(c)
+            expect(c, "(")
+            buffer_name(scope)
+            expect(c, ")")
+            scope.law.ordered = true
+            continue
+        }
         var clause: *IntExpr = null
-        if spelled(c.tok, "filled") && spelled(c.tok.next, "(") { clause = filled_clause(scope, take(c)) }
+        if slice_quantifier(scope, c.tok) {
+            clause = slice_clause(scope, take(c))
+            if !scope.loop {
+                var points = &scope.law.input_points
+                if scope.result { points = &scope.law.output_points }
+                if *points == null { *points = clause }
+                else { *points = int_node(c, site, OP_BOTH, *points, clause) }
+            }
+        }
+        else if spelled(c.tok, "filled") && spelled(c.tok.next, "(") { clause = filled_clause(scope, take(c)) }
         else if (spelled(c.tok, "search_result") && buffer_formula(scope, c.tok)) ||
             (spelled(c.tok, "search_range") && spelled(c.tok.next, "(")) {
             clause = search_clause(scope, take(c))
@@ -220,7 +249,7 @@ fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
     scope.f = f
     scope.law = contract
     scope.old = true
-    while eat(c, "ghost") { ghost_definition(&scope) }
+    while eat(c, "ghost") { ghost_definition(&scope, null); }
     scope.old = false
     spatial_contract(&scope)
     if contract.buffer != null {
@@ -230,18 +259,10 @@ fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
             g = g.next
         }
     }
-    if spelled(c.tok, "requires") && spelled(c.tok.next, "sorted") && buffer_formula(&scope, c.tok.next) {
-        if contract.buffer.writable { error(c.tok, "sorted input requires a read-only slice") }
-        take(c)
-        take(c)
-        expect(c, "(")
-        buffer_name(&scope)
-        expect(c, ")")
-        contract.ordered = true
-    }
     contract.requires = int_clauses(&scope, "requires")
     scope.result = true
     if spelled(c.tok, "ensures") && spelled(c.tok.next, "sorted") && buffer_formula(&scope, c.tok.next) {
+        if contract.input_points != null { error(c.tok, "slice quantifier conflicts with insertion induction") }
         sort_clauses(&scope)
     }
     contract.ensures = int_clauses(&scope, "ensures")

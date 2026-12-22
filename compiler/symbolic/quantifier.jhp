@@ -1,6 +1,7 @@
 // Expand a finite half-open range in the same lexical scope as its body.
 // A single budget covers nested expansions and repeated empty ranges.
 struct BoundIndex {
+    dynamic: bool
     name: *Token
     value: i64
     outer: *BoundIndex
@@ -67,4 +68,124 @@ fn finite_quantifier(scope: *FormulaScope, t: *Token, depth: i64) -> *IntExpr {
     }
     scope.indices = index.outer
     return all
+}
+
+// Slice quantifiers are complete, positive clauses. Universal closure
+// distributes over repeated clauses, but not through ! or ||.
+fn slice_subscript(scope: *FormulaScope, t: *Token) -> bool {
+    if !spelled(t.next, "[") || scope.law.buffer == null { return false }
+    let p = find_field(scope.f.args, t.text)
+    return p != null && parameter_slot(scope.c, scope.f, t) == scope.law.buffer.slot
+}
+
+fn slice_quantifier(scope: *FormulaScope, t: *Token) -> bool {
+    if scope.law.buffer == null || (!spelled(t, "forall") && !spelled(t, "exists")) ||
+        !spelled(t.next, "(") { return false }
+    // Preserve literal expansion for scalar expressions and fixed
+    // arrays that happen to share the signature with a slice.
+    let end = t.next.close
+    var p = t.next.next
+    if p.kind != TK_NAME || !spelled(p.next, ",") { return true }
+    p = p.next.next
+    var pos = 0
+    while pos < 2 {
+        if p.kind != TK_NUM || p.number < 0 || p.number > LIN_VARS || !spelled(p.next, ",") { return true }
+        p = p.next.next
+        pos += 1
+    }
+    while p != end && p.kind != TK_EOF {
+        if p.kind == TK_NAME && slice_subscript(scope, p) { return true }
+        p = p.next
+    }
+    return end != null && spelled(end.next, "by")
+}
+
+fn quantified_sample(scope: *FormulaScope, t: *Token) -> *IntExpr {
+    let c = scope.c
+    buffer_name(scope)
+    expect(c, "[")
+    let index = identifier(c)
+    let bound = bound_index(scope, index)
+    if bound == null || !bound.dynamic { error(index, "slice subscript requires the dynamic bound index") }
+    expect(c, "]")
+    var slot = scope.law.buffer.slot
+    if scope.loop { slot = -1 }
+    else if scope.old { slot += scope.law.width }
+    return seq_atom(c, t, FORM_SAMPLE, slot)
+}
+
+fn uses_sample(x: *IntExpr) -> bool {
+    if x == null { return false }
+    return x.op == FORM_WITNESS || x.op == FORM_SAMPLE || uses_sample(x.left) || uses_sample(x.right)
+}
+
+// Infer an existential witness only from an unconditional equality with
+// an expression independent of the observed index. Otherwise require by.
+fn named_witness(x: *IntExpr) -> *IntExpr {
+    if x.op == OP_BOTH {
+        let first = named_witness(x.left)
+        if first != null { return first }
+        return named_witness(x.right)
+    }
+    if x.op == OP_EQ {
+        if x.left.op == FORM_WITNESS && !uses_sample(x.right) { return x.right }
+        if x.right.op == FORM_WITNESS && !uses_sample(x.left) { return x.left }
+    }
+    return null
+}
+
+fn slice_clause(scope: *FormulaScope, t: *Token) -> *IntExpr {
+    let c = scope.c
+    if scope.law.sorting { error(t, "slice quantifier conflicts with insertion induction") }
+    expect(c, "(")
+    var index = zeroed(BoundIndex)
+    index.name = identifier(c)
+    index.dynamic = true
+    if spelled(index.name, "result") || find_field(scope.f.args, index.name.text) != null ||
+        (scope.loop && lookup_local(c, index.name.text) != null) {
+        error(index.name, "quantifier shadows a bound name")
+    }
+    expect(c, ",")
+    let lo = int_expr(scope, 1, 0)
+    expect(c, ",")
+    let hi = int_expr(scope, 1, 0)
+    expect(c, ",")
+    scope.indices = &index
+    let body = int_expr(scope, 1, 0)
+    scope.indices = null
+    if !body.predicate { error(t, "quantifier needs a predicate") }
+    expect(c, ")")
+    let zero = seq_atom(c, t, OP_IMM, 0)
+    let n = seq_atom(c, t, OP_COPY, scope.law.buffer.length)
+    let k = seq_atom(c, t, FORM_WITNESS, 0)
+    var claim: *IntExpr = null
+    if spelled(t, "forall") {
+        var outside = int_node(c, t, OP_GE, k, hi)
+        if lo.op != OP_IMM || lo.value != 0 {
+            outside = int_node(c, t, OP_EITHER, int_node(c, t, OP_LT, k, lo), outside)
+        }
+        claim = int_node(c, t, OP_EITHER, outside, body)
+    } else {
+        // The witness is calculated outside the binder. Prove it belongs
+        // to the segment, then check the predicate when k equals it.
+        var w = named_witness(body)
+        if eat(c, "by") { w = int_expr(scope, 1, 0) }
+        if w == null { error(t, "dynamic exists needs a witness with by") }
+        let valid = int_node(c, t, OP_BOTH, int_node(c, t, OP_LE, lo, w), int_node(c, t, OP_LT, w, hi))
+        let hit = int_node(c, t, OP_EITHER, int_node(c, t, OP_NE, k, w), body)
+        claim = int_node(c, t, OP_BOTH, valid, hit)
+    }
+    // Both endpoints are legal slice boundaries. Reversed ranges are
+    // empty. No value at k is assumed when k is outside the interval.
+    var bound = lo
+    while true {
+        if !((bound.op == OP_IMM && bound.value == 0) || (bound.op == OP_COPY && bound.value == n.value)) {
+            let valid = int_node(c, t, OP_BOTH, int_node(c, t, OP_GE, bound, zero), int_node(c, t, OP_LE, bound, n))
+            claim = int_node(c, t, OP_BOTH, valid, claim)
+        }
+        if bound == hi { break }
+        bound = hi
+    }
+    if precedence(operator(c.tok)) > 0 { error(c.tok, "use a separate clause for a slice quantifier") }
+    return claim
 }

@@ -135,7 +135,7 @@ Before the first contract clause, define a local predicate with
 `ghost within(x, limit): Prop = 0 <= x && x <= limit`. Use
 `within(result, n)` in a postcondition or `within(i, n)` in a loop.
 A template takes one to eight mathematical integer arguments. Its body
-can use only its formals, literals and ordinary contract operators.
+can use its formals, literals, earlier templates and ordinary contract operators.
 The checker substitutes arguments at each use. There is no runtime call.
 Optional annotations `int` and `Prop` check integer and predicate results.
 A ghost without parameters, such as `ghost target: int = n`, still names
@@ -163,6 +163,49 @@ including nested expansions. Ordinary formula depth and search limits apply.
 
 A ghost template can also quantify over a range, as in
 `ghost bit(y): Prop = exists(i, 0, 2, y == i)`.
+
+## Quantify over a slice
+
+The verified [lower bound](../lib/std/verified/bounds.jhp) splits a sorted
+slice at the first position where the key can be inserted. Its two
+postconditions put equal elements in the suffix. Changing the comparison
+in the loop to `<=` fails to preserve the prefix invariant.
+
+```jihoop check
+import std.verified.bounds { lower_bound }
+
+pub ghost before(x, key): Prop = x < key
+
+verified fn cut(a: []i64, key: i64) -> i64
+    requires sorted(a)
+    ensures forall(i, 0, result, before(a[i], key))
+    ensures forall(i, result, a.len, !before(a[i], key))
+{
+    lower_bound(a, key)
+}
+
+verified fn first(a: []i64) -> i64
+    requires a.len > 0
+    ensures exists(i, 0, a.len, a[i] == result) by 0
+{
+    a[0]
+}
+```
+
+Use a separate `requires`, `invariant` or `ensures` for each dynamic
+quantifier. Both endpoints must be in `[0, a.len]`. The upper endpoint is
+exclusive and a reversed interval is empty. The index can occur in
+arithmetic and as the direct subscript `a[i]`. The checker tracks one
+arbitrary position across reads, writes and calls. There is no expansion
+by slice length. A caller with an immutable slice can instantiate the
+contract again at a checked read, as in the [caller example](../examples/verified_lower_bound.jhp).
+
+For `exists`, `by` gives an index outside the binder's scope. The checker
+proves membership and the predicate at that index. An unconditional
+conjunct such as `i == result` can supply the witness implicitly.
+A shared `ghost` accepts the same integer parameters as local templates
+and can call previously declared templates. Export it with `pub` and use
+ordinary imports. Ghosts are erased.
 
 ## Inspect a proof
 
