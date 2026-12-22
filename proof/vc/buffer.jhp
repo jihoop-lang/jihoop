@@ -1,0 +1,107 @@
+// A slice contributes two words and one arbitrary observed position.
+// The sample is unconstrained beyond the end. An ordered input gives
+// a comparison with a probe only when both positions are in bounds.
+struct Point {
+    view: View
+    clause: *Expr
+    next: *Point
+}
+
+fn remember(e: *Engine, p: *Path, clause: *Expr, view: View) {
+    if !clause.observed || e.function.writable { return }
+    allocate(e, size_of(Point))
+    let fact = alloc_one(Point, e.mem)
+    fact.view = view
+    fact.clause = clause
+    fact.next = p.points
+    p.points = fact
+}
+
+fn check_index(e: *Engine, p: *Path, x: *Form, n: *Form) {
+    require_bound(e, p.rows, x, "index_lower")
+    require_bound(e, p.rows, decrease(e, sum(e, n, x, -1)), "index_upper")
+}
+
+fn address(e: *Engine, p: *Path, i: *Instruction) {
+    let base = p.frame[i.x]
+    if base == null || !base.pointer { fatal("missing VC buffer base") }
+    if i.op == NARROW {
+        let mask = word(p.frame[i.y])
+        if e.bytes != 4 || base.index == null || !constant(e, mask) || mask.hi != 0 || mask.lo != 4294967295 {
+            fatal("invalid VC pointer narrowing")
+        }
+        p.frame[i.dst] = base
+        return
+    }
+    if base.index != null || e.function.buffer < 0 { fatal("invalid VC buffer offset") }
+    let offset = word(p.frame[i.y])
+    let index = word(p.frame[i.target])
+    check_index(e, p, index, word(p.frame[e.function.extent]))
+    // The supplied index is a hint. The actual byte offset in Core
+    // must equal eight times the checked index on this path.
+    let bytes = scale(e, index, 8)
+    require_bound(e, p.rows, sum(e, offset, bytes, -1), "offset_lower")
+    require_bound(e, p.rows, sum(e, bytes, offset, -1), "offset_upper")
+    let address = form(e)
+    address.pointer = true
+    address.index = index
+    p.frame[i.dst] = address
+}
+
+fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, rows: *Row) {
+    if discharge(e, rows, "access", false) { return }
+    if i.op == STORE {
+        schedule(e, p, rows).sample = result
+        return
+    }
+    var list = branch(e, rows, null)
+    var point = p.points
+    while point != null && list != null {
+        var v = point.view
+        v.index = index
+        v.sample = result
+        v.original = result
+        var next: *Cases = null
+        while list != null {
+            var refined = refine(e, list.rows, &v, point.clause, true, null)
+            while refined != null {
+                if !discharge(e, refined.rows, "instance", false) { next = branch(e, refined.rows, next) }
+                refined = refined.next
+            }
+            list = list.next
+        }
+        list = next
+        point = point.next
+    }
+    while list != null {
+        schedule(e, p, list.rows).frame[i.dst] = result
+        list = list.next
+    }
+}
+
+fn access(e: *Engine, p: *Path, i: *Instruction) {
+    let ptr = p.frame[i.x]
+    if ptr == null || !ptr.pointer || ptr.index == null { fatal("unproved VC address") }
+    let x = ptr.index
+    let k = e.witness
+    let equal = compare(e, p.rows, EQ, k, x, null)
+    let same = if i.op == LOAD { p.sample } else { word(p.frame[i.dst]) }
+    observe(e, p, i, x, same, equal.rows)
+    var other = p.sample
+    if i.op == LOAD { other = fresh(e, p) }
+    if !e.function.ordered {
+        var miss = compare(e, p.rows, NE, k, x, null)
+        while miss != null {
+            observe(e, p, i, x, other, miss.rows)
+            miss = miss.next
+        }
+        return
+    }
+    let n = word(p.frame[e.function.extent])
+    observe(e, p, i, x, other, compare(e, p.rows, GE, k, n, null).rows)
+    let left = compare(e, p.rows, LT, k, x, null)
+    observe(e, p, i, x, other, compare(e, left.rows, LE, p.sample, other, null).rows)
+    let right = compare(e, p.rows, GT, k, x, null)
+    let inside = compare(e, right.rows, LT, k, n, null)
+    observe(e, p, i, x, other, compare(e, inside.rows, GE, p.sample, other, null).rows)
+}

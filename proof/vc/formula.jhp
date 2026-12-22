@@ -1,0 +1,184 @@
+// Mathematical affine expressions use two normalized constant limbs.
+// Pointer capabilities are distinct from even the integer zero.
+struct View {
+    slots: **Form
+    index: *Form
+    sample: *Form
+    original: *Form
+}
+
+struct Cases {
+    rows: *Row
+    next: *Cases
+}
+
+fn form(e: *Engine) -> *Form {
+    charge(e, 1)
+    allocate(e, size_of(Form))
+    alloc_one(Form, e.mem)
+}
+
+fn number(e: *Engine, n: i64) -> *Form {
+    let a = form(e)
+    a.lo = n & 0xffffffff
+    a.hi = (n - a.lo) / BASE
+    a
+}
+
+fn word(a: *Form) -> *Form {
+    if a == null { fatal("uninitialized VC slot") }
+    if a.pointer { fatal("VC pointer used as integer") }
+    a
+}
+
+fn constant(e: *Engine, a: *Form) -> bool {
+    var j = 0
+    while j < e.width {
+        if a.coeff[j] != 0 { return false }
+        j += 1
+    }
+    true
+}
+
+fn small(e: *Engine, a: *Form) -> bool {
+    constant(e, a) && ((a.hi == 0 && a.lo <= COEFFICIENT) ||
+        (a.hi == -1 && a.lo >= BASE - COEFFICIENT))
+}
+
+fn sum(e: *Engine, a: *Form, b: *Form, sign: i64) -> *Form {
+    let z = form(e)
+    let low = a.lo + sign * b.lo
+    z.lo = low & 0xffffffff
+    z.hi = a.hi + sign * b.hi + (low - z.lo) / BASE
+    if z.hi < -HIGH_LIMIT || z.hi > HIGH_LIMIT { fatal("VC constant too large") }
+    var i = 0
+    while i < e.width {
+        let c = a.coeff[i] + sign * b.coeff[i]
+        if c < -COEFFICIENT || c > COEFFICIENT { fatal("VC coefficient too large") }
+        z.coeff[i] = c
+        i += 1
+    }
+    z
+}
+
+fn scale(e: *Engine, x: *Form, n: i64) -> *Form {
+    if n < -COEFFICIENT || n > COEFFICIENT { fatal("VC scale too large") }
+    if n == 1 { return x }
+    let sign = if n < 0 { -1 } else { 1 }
+    var size = n * sign
+    var term = x
+    var z = number(e, 0)
+    while size > 0 {
+        if (size & 1) == 1 { z = sum(e, z, term, sign) }
+        size = size / 2
+        if size != 0 { term = sum(e, term, term, 1) }
+    }
+    z
+}
+
+fn arithmetic(e: *Engine, op: i64, a: *Form, b: *Form) -> *Form {
+    if op == ADD { return sum(e, a, b, 1) }
+    if op == SUB { return sum(e, a, b, -1) }
+    if op != MUL { fatal("unknown VC arithmetic") }
+    if small(e, b) { return scale(e, a, b.hi * BASE + b.lo) }
+    if small(e, a) { return scale(e, b, a.hi * BASE + a.lo) }
+    fatal("nonlinear VC expression")
+    return null
+}
+
+fn value(e: *Engine, v: *View, x: *Expr) -> *Form {
+    charge(e, 1)
+    if x.op == GET { return word(v.slots[x.n]) }
+    if x.op == LIT { return number(e, x.n) }
+    if x.op == INDEX { return word(v.index) }
+    if x.op == CELL { return word(v.sample) }
+    if x.op == OLD_CELL { return word(v.original) }
+    arithmetic(e, x.op, value(e, v, x.left), value(e, v, x.right))
+}
+
+fn assume(e: *Engine, rows: *Row, a: *Form) -> *Row {
+    allocate(e, size_of(Row))
+    let row = alloc_one(Row, e.mem)
+    row.form = word(a)
+    row.next = rows
+    row
+}
+
+fn decrease(e: *Engine, a: *Form) -> *Form {
+    sum(e, a, number(e, 1), -1)
+}
+
+fn require_bound(e: *Engine, rows: *Row, a: *Form, reason: *u8) {
+    let bad = sum(e, number(e, -1), a, -1)
+    discharge(e, assume(e, rows, bad), reason, true);
+}
+
+fn branch(e: *Engine, rows: *Row, next: *Cases) -> *Cases {
+    charge(e, 1)
+    allocate(e, size_of(Cases))
+    let b = alloc_one(Cases, e.mem)
+    b.rows = rows
+    b.next = next
+    b
+}
+
+fn compare(e: *Engine, rows: *Row, op: i64, a: *Form, b: *Form, rest: *Cases) -> *Cases {
+    if op == LT || op == LE || op == GT || op == GE {
+        var diff = if op == LT || op == LE { sum(e, b, a, -1) } else { sum(e, a, b, -1) }
+        if op == LT || op == GT { diff = decrease(e, diff) }
+        return branch(e, assume(e, rows, diff), rest)
+    }
+    let left = sum(e, a, b, -1)
+    let right = sum(e, b, a, -1)
+    if op == EQ { return branch(e, assume(e, assume(e, rows, right), left), rest) }
+    if op != NE { fatal("unknown VC comparison") }
+    let other = branch(e, assume(e, rows, decrease(e, right)), rest)
+    branch(e, assume(e, rows, decrease(e, left)), other)
+}
+
+fn complement(op: i64) -> i64 {
+    if op == EQ { return NE }
+    if op == NE { return EQ }
+    if op == LE { return GT }
+    if op == LT { return GE }
+    if op == GE { return LT }
+    if op == GT { return LE }
+    fatal("unknown VC relation")
+    return 0
+}
+
+// The cases are the complete disjunction. A conjunction refines each
+// left alternative, and a disjunction keeps both alternatives.
+fn refine(e: *Engine, rows: *Row, v: *View, x: *Expr, truth: bool, rest: *Cases) -> *Cases {
+    charge(e, 1)
+    if x.op == AT || x.op == SEARCH { return selection(e, rows, v, x, truth, rest) }
+    if x.op == NOT { return refine(e, rows, v, x.left, !truth, rest) }
+    if x.op == BOTH || x.op == EITHER {
+        if (x.op == BOTH) != truth {
+            let right = refine(e, rows, v, x.right, truth, rest)
+            return refine(e, rows, v, x.left, truth, right)
+        }
+        var first = refine(e, rows, v, x.left, truth, null)
+        var result = rest
+        while first != null {
+            result = refine(e, first.rows, v, x.right, truth, result)
+            first = first.next
+        }
+        return result
+    }
+    let op = if truth { x.op } else { complement(x.op) }
+    compare(e, rows, op, value(e, v, x.left), value(e, v, x.right), rest)
+}
+
+fn prove(e: *Engine, rows: *Row, v: *View, x: *Expr, reason: *u8) {
+    if x.op == BOTH {
+        prove(e, rows, v, x.left, reason)
+        prove(e, rows, v, x.right, reason)
+        return
+    }
+    var bad = refine(e, rows, v, x, false, null)
+    while bad != null {
+        discharge(e, bad.rows, reason, true);
+        bad = bad.next
+    }
+}

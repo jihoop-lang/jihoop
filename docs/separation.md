@@ -142,6 +142,60 @@ use the returned root. Allocate nodes with the matching [standard heap](../lib/s
 operations. The [structural proof](structural.md) restrictions and
 assumptions on stack and memory still apply.
 
+## Reconstruct verification conditions from Core
+
+Use `--vc-proof` to export a program with evidence for the paths through it.
+The [lower bound example](../examples/verified_lower_bound.jhp) includes
+the imported search routine and two callers. Each caller uses a different
+half of the partition to justify a read.
+
+```sh
+jbuild build jproof
+out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
+out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
+out/jproof out/bounds.jvc out/bounds.jvir
+```
+
+Keep the `.jvir` from a trusted build of the intended program. With two
+arguments, `jproof` requires an exact match of the target word size,
+function table, contracts, instructions and loop annotations. With just
+`out/bounds.jvc` it checks the program inside that file. An author could
+substitute a different correct program or weaken its contract. Comparing
+against a separately obtained `.jvir` detects either change.
+
+A `JVC 1` file starts with the Core snapshot through `end-core`. The
+checker symbolically executes every listed function, visiting callees
+before callers. It reconstructs the hypotheses for each branch, checks
+signed arithmetic and access bounds, and proves call guards and return
+conditions. For induction it checks the initial invariant, forgets all
+potential writes and checks preservation and a decreasing nonnegative
+rank on back edges. A slice uses one arbitrary index. A load must also
+prove that its byte offset equals eight times its checked index.
+
+Each `vc` record identifies a serial number, function, instruction,
+purpose and number of terms. Each term selects a reconstructed hypothesis
+by zero-based position and supplies a positive weight and a rounding
+divisor. A branch with zero terms is explored. A required obligation
+with zero terms fails. Removing an obligation and correcting the footer
+counts still fails at the missing position. Verification uses the
+[standalone reader](../proof/vc.jhp) without the compiler or proof search.
+
+The export includes all verified functions in the compilation, including
+imports. It supports affine integer contracts, direct acyclic calls, fixed
+arrays with selection and permutation, and one buffer or slice per
+function. Unsupported contracts, including finite enum models, ownership
+of individual cells, structural heap proofs and insertion sort induction,
+stop the export. Use one output option per check. Incremental sessions and
+`-O3` are excluded. Limits include 128 functions, 8,192 instructions per
+function, 32 independent integers per path, 100,000 queries and 8 MiB per
+file.
+
+The result concerns the exported, unoptimized Core. It relies on faithful
+translation from source, the checker's rules and the stated input and
+memory conditions. It does not authenticate the source or validate a
+generated executable. See [proof-carrying commands](pcc.md) for executable
+checks.
+
 ## Certificate formats and trust
 
 ```sh
@@ -168,7 +222,7 @@ out/jproof out/paths.jpc
   supplies a divisor between 2 and 67108864 directly. Both rules use floor
   rounding on the entire signed constant. Older readers reject new rows.
 
-For `.jhp` exports the independent checker verifies the included obligations.
+For `JHEAP 1` and `JPROOF 1` the checker verifies the included obligations.
 It trusts path coverage, extraction and structural induction rules. Machine
 code correctness is outside the guarantee. To check correspondence with
 source, regenerate using the same compiler and target and compare the files.

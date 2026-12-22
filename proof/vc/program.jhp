@@ -1,0 +1,384 @@
+// A prefix encoding keeps child order and operator arity unambiguous.
+// Parse and type-check the entire graph before consuming any witnesses.
+const LIT = 1
+const GET = 2
+const INDEX = 3
+const CELL = 4
+const OLD_CELL = 5
+const ADD = 6
+const SUB = 7
+const MUL = 8
+const DIV = 9
+const EQ = 10
+const NE = 11
+const LT = 12
+const LE = 13
+const GT = 14
+const GE = 15
+const BOTH = 16
+const EITHER = 17
+const NOT = 18
+const LABEL = 19
+const LOOP = 20
+const COPY = 21
+const JUMP = 22
+const UNLESS = 23
+const CALL = 24
+const RETURN = 25
+const BOUNDS = 26
+const ADDRESS = 27
+const LOAD = 28
+const STORE = 29
+const NARROW = 30
+const EXTRACT = 31
+const INSERT = 32
+const AT = 33
+const SEARCH = 34
+
+struct Expr {
+    op: i64
+    n: i64
+    count: i64
+    left: *Expr
+    right: *Expr
+    predicate: bool
+    observed: bool
+}
+
+struct Instruction {
+    op: i64
+    dst: i64
+    x: i64
+    y: i64
+    target: i64
+    invariant: *Expr
+    measure: *Expr
+    writes: i64
+    start: i64
+    span: i64
+    parent: i64
+}
+
+struct Function {
+    id: i64
+    name: *u8
+    inputs: i64
+    outputs: i64
+    slots: i64
+    length: i64
+    code: *Instruction
+    original: i64
+    buffer: i64
+    extent: i64
+    writable: bool
+    ordered: bool
+    guard: *Expr
+    post: *Expr
+}
+
+fn starts(r: *Reader, s: *u8) -> bool {
+    let n = length(s)
+    return n <= r.size - r.pos && equal_bytes(r.data + r.pos, s, n)
+}
+
+fn expect(r: *Reader, s: *u8) {
+    if !starts(r, s) { fatal("invalid or truncated VC certificate") }
+    r.pos += length(s)
+}
+
+fn token(r: *Reader) -> *u8 {
+    let start = r.pos
+    while r.pos < r.size {
+        let ch = r.data[r.pos]
+        if ch == ' ' || ch == 10 { break }
+        if ch != '_' && !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
+            !(ch >= '0' && ch <= '9') { fatal("invalid VC token") }
+        r.pos += 1
+        if r.pos - start > 256 { fatal("oversized VC token") }
+    }
+    if start == r.pos { fatal("missing VC token") }
+    substring(r.mem, r.data + start, r.pos - start)
+}
+
+// Accumulate negatively so that the signed minimum is representable.
+fn integer(r: *Reader) -> i64 {
+    expect(r, " ")
+    let negative = starts(r, "-")
+    if negative { r.pos += 1 }
+    let start = r.pos
+    var n = 0
+    while r.pos < r.size && ascii_digit(r.data[r.pos]) {
+        let d = (r.data[r.pos] as i64) - 48
+        if n < -922337203685477580 || (n == -922337203685477580 && (d > 8 || (!negative && d > 7))) {
+            fatal("VC integer out of range")
+        }
+        n = 10 * n - d
+        r.pos += 1
+    }
+    if start == r.pos || (negative && n == 0) || (r.pos - start > 1 && r.data[start] == '0') {
+        fatal("invalid VC number")
+    }
+    if negative { return n }
+    -n
+}
+
+fn natural(r: *Reader, max: i64) -> i64 {
+    let n = integer(r)
+    if n < 0 || n > max { fatal("VC value out of range") }
+    n
+}
+
+fn operation(s: *u8) -> i64 {
+    if equal(s, "lit") { return LIT }
+    if equal(s, "add") { return ADD }
+    if equal(s, "sub") { return SUB }
+    if equal(s, "mul") { return MUL }
+    if equal(s, "div") { return DIV }
+    if equal(s, "eq") { return EQ }
+    if equal(s, "ne") { return NE }
+    if equal(s, "lt") { return LT }
+    if equal(s, "le") { return LE }
+    if equal(s, "gt") { return GT }
+    if equal(s, "ge") { return GE }
+    0
+}
+
+fn expression(r: *Reader, f: *Function, slots: i64, post: bool, depth: i64) -> *Expr {
+    r.nodes += 1
+    if depth > 100 || r.nodes > 131072 { fatal("VC expression limit exceeded") }
+    expect(r, " ")
+    let s = token(r)
+    let x = alloc_one(Expr, r.mem)
+    x.op = operation(s)
+    if x.op == LIT { x.n = integer(r); return x }
+    if equal(s, "get") {
+        x.op = GET
+        x.n = natural(r, slots - 1)
+        return x
+    }
+    if equal(s, "index") || equal(s, "cell") || equal(s, "oldcell") {
+        if f.buffer < 0 { fatal("VC sample without a buffer") }
+        x.observed = true
+        x.op = if equal(s, "index") { INDEX } else { CELL }
+        if equal(s, "oldcell") {
+            if !post { fatal("VC entry cell outside postcondition") }
+            x.op = OLD_CELL
+        }
+        return x
+    }
+    if equal(s, "at") || equal(s, "search") {
+        x.op = if equal(s, "at") { AT } else { SEARCH }
+        x.n = natural(r, slots - 1)
+        x.count = natural(r, VARIABLES)
+        if x.count == 0 || x.count + x.n > slots { fatal("invalid VC array predicate") }
+    }
+    if equal(s, "and") { x.op = BOTH }
+    if equal(s, "or") { x.op = EITHER }
+    if equal(s, "not") { x.op = NOT }
+    if x.op == 0 || x.op == DIV { fatal("invalid VC expression") }
+    x.predicate = x.op >= EQ
+    let logical = x.op >= BOTH && x.op <= NOT
+    x.left = expression(r, f, slots, post, depth + 1)
+    if x.left.predicate != logical { fatal("VC formula operand type mismatch") }
+    x.observed = x.left.observed
+    if x.op != NOT {
+        x.right = expression(r, f, slots, post, depth + 1)
+        if x.right.predicate != logical { fatal("VC formula operand type mismatch") }
+        if x.right.observed { x.observed = true }
+    }
+    x
+}
+
+fn predicate(r: *Reader, f: *Function, slots: i64, post: bool) -> *Expr {
+    let x = expression(r, f, slots, post, 0)
+    if !x.predicate { fatal("VC predicate required") }
+    x
+}
+
+fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64) {
+    let ins = f.code + pc
+    let s = token(r)
+    let last = f.slots - 1
+    let op = operation(s)
+    ins.op = op
+    if op == LIT {
+        ins.dst = natural(r, last)
+        ins.x = integer(r)
+        ins.writes = 1
+    } else if op >= ADD && op <= GE {
+        ins.dst = natural(r, last)
+        ins.x = natural(r, last)
+        ins.y = natural(r, last)
+        ins.writes = 1
+    } else if equal(s, "label") {
+        ins.op = LABEL
+    } else if equal(s, "loop") {
+        ins.op = LOOP
+        ins.target = natural(r, f.length - 1)
+        if ins.target <= pc { fatal("invalid VC loop exit") }
+        ins.y = natural(r, 64)
+        if ins.y == 0 {
+            ins.invariant = predicate(r, f, f.slots, false)
+            ins.measure = expression(r, f, f.slots, false, 0)
+            if ins.measure.predicate || ins.measure.observed { fatal("VC rank must be a scalar expression") }
+        }
+    } else if equal(s, "copy") {
+        ins.op = COPY
+        ins.dst = natural(r, last)
+        ins.x = natural(r, last)
+        ins.writes = natural(r, f.slots)
+        if ins.writes == 0 || ins.x + ins.writes > f.slots { fatal("invalid VC copy") }
+    } else if equal(s, "jump") || equal(s, "unless") {
+        ins.op = JUMP
+        if equal(s, "unless") { ins.op = UNLESS; ins.x = natural(r, last) }
+        ins.target = natural(r, f.length - 1)
+    } else if equal(s, "call") {
+        ins.op = CALL
+        ins.target = natural(r, f.id - 1)
+        let callee = all + ins.target
+        ins.dst = natural(r, last)
+        ins.x = natural(r, f.slots)
+        ins.y = natural(r, VARIABLES)
+        if ins.y != callee.inputs || ins.x + ins.y > f.slots { fatal("VC call signature mismatch") }
+        ins.writes = callee.outputs
+    } else if equal(s, "return") {
+        ins.op = RETURN
+        ins.x = natural(r, last)
+        ins.y = natural(r, VARIABLES)
+        if ins.y != f.outputs || ins.x + ins.y > f.slots { fatal("VC return signature mismatch") }
+    } else if equal(s, "bounds") || equal(s, "index") {
+        ins.op = if equal(s, "bounds") { BOUNDS } else { INDEX }
+        ins.x = natural(r, last)
+        ins.y = natural(r, if ins.op == INDEX { last } else { VARIABLES })
+    } else if equal(s, "extract") || equal(s, "insert") {
+        ins.op = if equal(s, "extract") { EXTRACT } else { INSERT }
+        ins.dst = natural(r, last)
+        ins.x = natural(r, last * 8)
+        ins.y = natural(r, last)
+        ins.start = natural(r, last)
+        ins.span = natural(r, VARIABLES)
+        if ins.span < 1 || ins.start + ins.span > f.slots || ins.x % 8 != 0 ||
+            (ins.op == INSERT && ins.start < f.inputs) { fatal("invalid VC array storage") }
+        if ins.op == EXTRACT { ins.writes = 1 }
+    } else if equal(s, "address") {
+        ins.op = ADDRESS
+        ins.dst = natural(r, last)
+        ins.x = natural(r, last)
+        ins.y = natural(r, last)
+        ins.target = natural(r, last)
+        ins.writes = 1
+    } else if equal(s, "narrow") {
+        ins.op = NARROW
+        ins.dst = natural(r, last)
+        ins.x = natural(r, last)
+        ins.y = natural(r, last)
+        ins.writes = 1
+    } else if equal(s, "load") || equal(s, "store") {
+        ins.op = if equal(s, "load") { LOAD } else { STORE }
+        ins.dst = natural(r, last)
+        ins.x = natural(r, last)
+        if ins.op == LOAD { ins.writes = 1 }
+        if f.buffer < 0 || (ins.op == STORE && !f.writable) { fatal("invalid VC buffer permission") }
+    } else { fatal("unsupported VC instruction") }
+    if ins.writes > 0 && (ins.dst < f.inputs || ins.dst + ins.writes > f.slots) {
+        fatal("invalid VC destination")
+    }
+    expect(r, "\n")
+}
+
+fn control_flow(f: *Function) {
+    var stack = zeroed([64]i64)
+    var depth = 0
+    var pc = 0
+    while pc < f.length {
+        if depth > 0 && pc == f.code[stack[depth - 1]].target { depth -= 1 }
+        let i = f.code + pc
+        i.parent = if depth > 0 { stack[depth - 1] } else { -1 }
+        if i.op == LOOP {
+            if depth == 64 || f.code[i.target].op != LABEL ||
+                (depth > 0 && i.target >= f.code[stack[depth - 1]].target) {
+                fatal("invalid VC loop nesting")
+            }
+            stack[depth] = pc
+            depth += 1
+        }
+        if i.op == JUMP || i.op == UNLESS {
+            let to = f.code + i.target
+            if to.op != LABEL && to.op != LOOP { fatal("VC jump needs a label") }
+            if i.target <= pc && (depth == 0 || i.target != stack[depth - 1]) {
+                fatal("VC back edge needs an enclosing loop")
+            }
+            if depth > 0 && i.target > f.code[stack[depth - 1]].target { fatal("VC jump skips loop exit") }
+        }
+        pc += 1
+    }
+    // Reject entries into a loop body from outside its induction scope.
+    pc = 0
+    while pc < f.length {
+        let i = f.code + pc
+        if (i.op == JUMP || i.op == UNLESS) && f.code[i.target].parent > pc {
+            fatal("VC jump enters loop body")
+        }
+        pc += 1
+    }
+}
+
+fn read_program(e: *Engine) {
+    let r = e.reader
+    expect(r, "JVC 1\nword")
+    e.bytes = natural(r, 8)
+    if e.bytes != 4 && e.bytes != 8 { fatal("invalid VC word size") }
+    expect(r, "\nfunctions")
+    let count = natural(r, 128)
+    if count == 0 { fatal("missing VC functions") }
+    e.report.functions = count
+    expect(r, "\n")
+    e.functions = alloc_array(Function, r.mem, count)
+    var id = 0
+    while id < count {
+        let f = e.functions + id
+        expect(r, "function")
+        if natural(r, 127) != id { fatal("incorrect VC function index") }
+        f.id = id
+        expect(r, " ")
+        f.name = token(r)
+        f.inputs = natural(r, VARIABLES)
+        f.outputs = natural(r, VARIABLES)
+        f.slots = natural(r, 4096)
+        f.length = natural(r, 8192)
+        r.instructions += f.length
+        if f.outputs < 1 || f.slots < f.inputs || f.length < 1 || r.instructions > 131072 {
+            fatal("invalid VC function size")
+        }
+        expect(r, "\n")
+        f.buffer = -1
+        if starts(r, "buffer") {
+            expect(r, "buffer")
+            f.buffer = natural(r, f.inputs - 1)
+            f.extent = natural(r, f.inputs - 1)
+            f.writable = natural(r, 1) == 1
+            f.ordered = natural(r, 1) == 1
+            if f.buffer == f.extent || (f.writable && f.ordered) { fatal("invalid VC buffer signature") }
+            expect(r, "\n")
+        }
+        f.original = -1
+        if starts(r, "permutation") {
+            expect(r, "permutation")
+            f.original = natural(r, f.inputs - f.outputs)
+            expect(r, "\n")
+        }
+        expect(r, "requires")
+        if starts(r, " none") { expect(r, " none") }
+        else { f.guard = predicate(r, f, 2 * f.inputs, false) }
+        expect(r, "\nensures")
+        f.post = predicate(r, f, 2 * f.inputs + f.outputs, true)
+        expect(r, "\ncode\n")
+        f.code = alloc_array(Instruction, r.mem, f.length)
+        var pc = 0
+        while pc < f.length { instruction(r, e.functions, f, pc); pc += 1 }
+        expect(r, "endfn\n")
+        control_flow(f)
+        id += 1
+    }
+    expect(r, "end-core\n")
+}

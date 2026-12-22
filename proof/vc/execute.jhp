@@ -1,0 +1,330 @@
+struct Iteration {
+    header: i64
+    rank: *Form
+    scalar: *bool
+    round: i64
+    outer: *Iteration
+}
+
+struct Path {
+    pc: i64
+    width: i64
+    frame: **Form
+    rows: *Row
+    iteration: *Iteration
+    sample: *Form
+    points: *Point
+    next: *Path
+}
+
+fn slots(e: *Engine, n: i64) -> **Form {
+    allocate(e, n * 8)
+    alloc_array(*Form, e.mem, n)
+}
+
+fn fresh(e: *Engine, p: *Path) -> *Form {
+    if e.width == VARIABLES { fatal("too many independent VC variables") }
+    let a = form(e)
+    a.coeff[e.width] = 1
+    e.width += 1
+    p.rows = assume(e, p.rows, sum(e, a, e.minimum, -1))
+    p.rows = assume(e, p.rows, sum(e, e.maximum, a, -1))
+    a
+}
+
+fn schedule(e: *Engine, p: *Path, rows: *Row) -> *Path {
+    charge(e, 1)
+    allocate(e, size_of(Path))
+    let next = alloc_one(Path, e.mem)
+    *next = *p
+    next.rows = rows
+    next.width = e.width
+    next.frame = slots(e, e.function.slots)
+    copy_array(*Form, next.frame, p.frame, e.function.slots)
+    next.next = e.pending
+    e.pending = next
+    next
+}
+
+fn follow(e: *Engine, p: *Path, list: *Cases, reason: *u8) {
+    var branch = list
+    while branch != null {
+        if !discharge(e, branch.rows, reason, false) { schedule(e, p, branch.rows); }
+        branch = branch.next
+    }
+}
+
+fn live_view(e: *Engine, p: *Path) -> View {
+    var v = zeroed(View)
+    v.index = e.witness
+    v.slots = p.frame
+    v.sample = p.sample
+    v
+}
+
+fn argument_view(e: *Engine, p: *Path, f: *Function, base: i64) -> View {
+    var v = live_view(e, p)
+    v.slots = slots(e, f.inputs * 2 + f.outputs)
+    v.original = v.sample
+    var i = 0
+    while i < f.inputs {
+        let a = p.frame[base + i]
+        if i == f.buffer {
+            if a == null || !a.pointer || a.index != null { fatal("VC call needs the original buffer") }
+        } else { word(a); }
+        v.slots[i] = a
+        v.slots[i + f.inputs] = a
+        i += 1
+    }
+    v
+}
+
+fn call(e: *Engine, p: *Path, i: *Instruction) {
+    let f = e.functions + i.target
+    var v = argument_view(e, p, f, i.x)
+    if f.buffer >= 0 {
+        let caller = e.function
+        if caller.buffer < 0 || (f.ordered && !caller.ordered) || (f.writable && !caller.writable) {
+            fatal("incompatible VC buffer permission")
+        }
+        let n = word(v.slots[f.extent])
+        require_bound(e, p.rows, n, "call_nonnegative")
+        require_bound(e, p.rows, sum(e, word(p.frame[caller.extent]), n, -1), "call_extent")
+    }
+    if f.guard != null { prove(e, p.rows, &v, f.guard, "precondition") }
+    if f.writable {
+        p.sample = fresh(e, p)
+        v.sample = p.sample
+    }
+    var n = 0
+    while n < f.outputs {
+        let result = fresh(e, p)
+        p.frame[i.dst + n] = result
+        v.slots[2 * f.inputs + n] = result
+        n += 1
+    }
+    remember(e, p, f.post, v)
+    follow(e, p, refine(e, p.rows, &v, f.post, true, null), "call_result")
+}
+
+// Every possible write, including writes on paths that the compiler
+// could not reach, contributes to the loop's modifies set. Slots without
+// an entry value stay unreadable until definitely assigned.
+fn havoc(e: *Engine, p: *Path, loop: *Instruction) -> *bool {
+    let f = e.function
+    allocate(e, f.slots * size_of(bool))
+    let changed = alloc_array(bool, e.mem, f.slots)
+    var store = false
+    var pc = e.pc + 1
+    while pc < loop.target {
+        let i = f.code + pc
+        charge(e, 1 + i.writes + i.span)
+        if i.op == STORE || (i.op == CALL && e.functions[i.target].writable) { store = true }
+        var pos = if i.op == INSERT { i.start } else { i.dst }
+        let end = pos + (if i.op == INSERT { i.span } else { i.writes })
+        while pos < end {
+            changed[pos] = true
+            pos += 1
+        }
+        pc += 1
+    }
+    if store { p.sample = fresh(e, p) }
+    var j = 0
+    while j < f.slots {
+        if changed[j] && p.frame[j] != null {
+            word(p.frame[j]);
+            p.frame[j] = fresh(e, p)
+        } else { changed[j] = false }
+        j += 1
+    }
+    changed
+}
+
+fn header(e: *Engine, p: *Path, loop: *Instruction) {
+    let prev = p.iteration
+    let back = prev != null && prev.header == e.pc
+    if loop.y > 0 {
+        if back && prev.round >= loop.y {
+            discharge(e, p.rows, "unroll", true);
+            return
+        }
+        allocate(e, size_of(Iteration))
+        let next = alloc_one(Iteration, e.mem)
+        next.header = e.pc
+        next.outer = prev
+        if back { next.round = prev.round + 1; next.outer = prev.outer }
+        schedule(e, p, p.rows).iteration = next
+        return
+    }
+    var current = live_view(e, p)
+    if back {
+        // The abstract header assumes these words are signed integers.
+        // A back edge must not smuggle a buffer capability into a word.
+        var slot = 0
+        while slot < e.function.slots {
+            if prev.scalar[slot] { word(p.frame[slot]); }
+            slot += 1
+        }
+        prove(e, p.rows, &current, loop.invariant, "preservation")
+        let now = value(e, &current, loop.measure)
+        require_bound(e, p.rows, prev.rank, "rank_nonnegative")
+        require_bound(e, p.rows, decrease(e, sum(e, prev.rank, now, -1)), "rank_decrease")
+        return
+    }
+    prove(e, p.rows, &current, loop.invariant, "initialization")
+    let changed = havoc(e, p, loop)
+    current = live_view(e, p)
+    allocate(e, size_of(Iteration))
+    let it = alloc_one(Iteration, e.mem)
+    it.header = e.pc
+    it.scalar = changed
+    it.rank = value(e, &current, loop.measure)
+    it.outer = prev
+    p.iteration = it
+    follow(e, p, refine(e, p.rows, &current, loop.invariant, true, null), "loop_head")
+}
+
+fn comparison(e: *Engine, p: *Path, i: *Instruction, truth: bool) {
+    let op = if truth { i.op } else { complement(i.op) }
+    var list = compare(e, p.rows, op, word(p.frame[i.x]), word(p.frame[i.y]), null)
+    while list != null {
+        if !discharge(e, list.rows, if truth { "true" } else { "false" }, false) {
+            schedule(e, p, list.rows).frame[i.dst] = number(e, truth as i64)
+        }
+        list = list.next
+    }
+}
+
+// The residual inequalities characterize the machine quotient for a
+// nonnegative dividend and a strictly positive constant denominator.
+fn divide(e: *Engine, p: *Path, a: *Form, b: *Form) -> *Form {
+    if !constant(e, b) || b.hi < 0 || b.hi > 2147483647 || (b.hi == 0 && b.lo == 0) {
+        fatal("invalid VC divisor")
+    }
+    let d = b.hi * BASE + b.lo
+    if constant(e, a) && a.hi >= 0 && a.hi <= 2147483647 {
+        return number(e, (a.hi * BASE + a.lo) / d)
+    }
+    if d > COEFFICIENT { fatal("VC divisor too large") }
+    require_bound(e, p.rows, a, "dividend")
+    let quotient = fresh(e, p)
+    let rem = sum(e, a, scale(e, quotient, d), -1)
+    p.rows = assume(e, p.rows, quotient)
+    p.rows = assume(e, p.rows, rem)
+    p.rows = assume(e, p.rows, sum(e, number(e, d - 1), rem, -1))
+    quotient
+}
+
+fn execute(e: *Engine, p: *Path) {
+    let f = e.function
+    let frame = p.frame
+    while p.pc < f.length {
+        charge(e, 1)
+        e.pc = p.pc
+        p.pc += 1
+        let i = f.code + e.pc
+        let op = i.op
+        if op == LABEL {
+            let it = p.iteration
+            if it != null && f.code[it.header].target == e.pc { p.iteration = it.outer }
+        } else if op == LOOP {
+            header(e, p, i)
+            return
+        } else if op == LIT {
+            frame[i.dst] = number(e, i.x)
+        } else if op == COPY {
+            var j = 0
+            while j < i.writes {
+                let x = frame[i.x + j]
+                if x == null { fatal("uninitialized VC copy") }
+                frame[i.dst + j] = x
+                j += 1
+            }
+        } else if op == JUMP { p.pc = i.target }
+        else if op == UNLESS {
+            let test = word(frame[i.x])
+            if !constant(e, test) { fatal("VC branch needs a comparison result") }
+            if test.hi == 0 && test.lo == 0 { p.pc = i.target }
+        } else if op == CALL { call(e, p, i); return }
+        else if op == RETURN {
+            var view = e.entry
+            view.sample = p.sample
+            var j = 0
+            while j < f.outputs {
+                view.slots[2 * f.inputs + j] = word(frame[i.x + j])
+                j += 1
+            }
+            if f.original >= 0 { permutation(e, &view) }
+            prove(e, p.rows, &view, f.post, "postcondition")
+            return
+        } else if op == INDEX {
+            check_index(e, p, word(frame[i.x]), word(frame[i.y]))
+        } else if op == BOUNDS {
+            array_cases(e, p, i)
+            return
+        } else if op == EXTRACT || op == INSERT {
+            transfer(e, p, i)
+        } else if op == ADDRESS || op == NARROW {
+            address(e, p, i)
+        } else if op == LOAD || op == STORE {
+            access(e, p, i)
+            return
+        } else if op >= EQ && op <= GE {
+            comparison(e, p, i, true)
+            comparison(e, p, i, false)
+            return
+        } else {
+            let a = word(frame[i.x])
+            let b = word(frame[i.y])
+            if op == DIV { frame[i.dst] = divide(e, p, a, b) }
+            else {
+                let z = arithmetic(e, op, a, b)
+                require_bound(e, p.rows, sum(e, z, e.minimum, -1), "underflow")
+                require_bound(e, p.rows, sum(e, e.maximum, z, -1), "overflow")
+                frame[i.dst] = z
+            }
+        }
+    }
+    fatal("VC control path falls off the function")
+}
+
+fn verify(e: *Engine) {
+    let f = e.function
+    e.pc = 0
+    e.width = 0
+    e.witness = null
+    e.minimum = number(e, -9223372036854775808)
+    e.maximum = number(e, 9223372036854775807)
+    var start = zeroed(Path)
+    start.frame = slots(e, f.slots)
+    var i = 0
+    while i < f.inputs {
+        if i == f.buffer {
+            start.frame[i] = form(e)
+            start.frame[i].pointer = true
+            start.sample = fresh(e, &start)
+        } else { start.frame[i] = fresh(e, &start) }
+        i += 1
+    }
+    if f.buffer >= 0 {
+        let n = word(start.frame[f.extent])
+        e.witness = fresh(e, &start)
+        let max = number(e, if e.bytes == 4 { 536870911 } else { 1152921504606846975 })
+        start.rows = assume(e, start.rows, n)
+        start.rows = assume(e, start.rows, e.witness)
+        start.rows = assume(e, start.rows, sum(e, max, n, -1))
+    }
+    e.entry = argument_view(e, &start, f, 0)
+    if f.guard == null { schedule(e, &start, start.rows); }
+    else {
+        remember(e, &start, f.guard, e.entry)
+        follow(e, &start, refine(e, start.rows, &e.entry, f.guard, true, null), "entry")
+    }
+    if e.pending == null { fatal("VC precondition excludes every input") }
+    while e.pending != null {
+        let p = e.pending
+        e.pending = p.next
+        e.width = p.width
+        execute(e, p)
+    }
+}

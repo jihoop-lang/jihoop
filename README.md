@@ -269,6 +269,19 @@ postconditions, signed overflow, loop invariants and termination without
 an external solver. Run `out/jihoop check --cubical-stats examples/verified_loops.jhp`
 to inspect the arithmetic certificates.
 
+Use [signed integer certificates](examples/signed_certificate.jhp) in a
+theorem over all guarded inputs. Inspect a tactic with
+`out/jihoop check --goal-at 13:5 examples/proof_search.jhp`.
+To replay [verification conditions](docs/separation.md) independently,
+save the expected Core and check a certificate against it.
+
+```sh
+jbuild build jproof
+out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
+out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
+out/jproof out/bounds.jvc out/bounds.jvir
+```
+
 [Array and cell verification](docs/memory.md) covers bounds, snapshots,
 and disjoint pointer permissions. Try the [sorting network](examples/verified_sort.jhp),
 [binary search](examples/verified_search.jhp) and [framed swap](examples/verified_cells.jhp).

@@ -1,0 +1,253 @@
+// Freeze a typed view of unoptimized Core and its contracts. The VC
+// reader reconstructs paths and hypotheses from this graph on every run.
+fn vc_collect(graph: *Graph, f: *Function, depth: i64) {
+    var id = 0
+    while id < graph.count {
+        if graph.functions[id] == f { return }
+        id += 1
+    }
+    if depth >= 128 { error(f.name, "VC call graph is too deep") }
+    if !symbolic_function(f) || !f.integer_checked || f.code == null {
+        error(f.name, "VC export needs verified integer functions")
+    }
+    let law = f.contract_item.contract.integer
+    if law.shape != 0 || law.transform != 0 || law.sorting ||
+        (law.resources != null && law.buffer == null) || (law.ensures == null && law.permutation == null) {
+        error(f.name, "unsupported spatial contract in VC export")
+    }
+    var i = f.code.first
+    while i != null {
+        if i.heap_op != 0 { error(i.token, "unsupported heap operation in VC export") }
+        if i.kind == OP_CALL {
+            if i.func == null { error(i.token, "VC export needs direct calls") }
+            vc_collect(graph, i.func, depth + 1)
+        }
+        i = i.next
+    }
+    function_id(graph, f)
+}
+
+fn vc_number(b: *Buffer, n: i64) {
+    append_string(b, " ")
+    append_int(b, n)
+}
+
+fn vc_expr(b: *Buffer, law: *IntContract, x: *IntExpr) {
+    let op = x.op
+    if op == OP_IMM || op == OP_COPY {
+        append_string(b, if op == OP_IMM { " lit" } else { " get" })
+        vc_number(b, x.value)
+        return
+    }
+    if op == FORM_INDEX {
+        let search = spelled(x.site, "search_result")
+        append_string(b, if search { " search" } else { " at" })
+        vc_number(b, x.sequence.slot)
+        vc_number(b, x.sequence.count)
+        vc_expr(b, law, if search { x.right } else { x.left })
+        vc_expr(b, law, if search { x.left } else { x.right })
+        return
+    }
+    if op == FORM_WITNESS { append_string(b, " index"); return }
+    if op == FORM_SAMPLE {
+        append_string(b, if x.value >= law.width { " oldcell" } else { " cell" })
+        return
+    }
+    if op == OP_FALSE { append_string(b, " not"); vc_expr(b, law, x.left); return }
+    if op == OP_BOTH { append_string(b, " and") }
+    else if op == OP_EITHER { append_string(b, " or") }
+    else if (op >= OP_ADD && op <= OP_MUL) || (op >= OP_EQ && op <= OP_GE) {
+        append_string(b, " ")
+        append_string(b, opcode(op))
+    } else { error(x.site, "unsupported formula in VC export") }
+    vc_expr(b, law, x.left)
+    vc_expr(b, law, x.right)
+}
+
+fn vc_instruction(b: *Buffer, graph: *Graph, f: *Function, i: *Ins) {
+    let op = i.kind
+    if i.subscript != 0 {
+        if i.subscript > 0 && op == OP_ADD { append_string(b, "address") }
+        else if i.subscript < 0 && op == OP_AND { append_string(b, "narrow") }
+        else { error(i.token, "invalid VC subscript operation") }
+        vc_number(b, i.dst)
+        vc_number(b, i.x)
+        vc_number(b, i.y)
+        if i.subscript > 0 { vc_number(b, i.subscript - 1) }
+    } else if op == OP_LABEL {
+        var loop = f.code.int_loops
+        while loop != null && loop.header != i { loop = loop.next }
+        if loop == null { append_string(b, "label") }
+        else {
+            append_string(b, "loop")
+            vc_number(b, graph_position(f, loop.exit))
+            vc_number(b, loop.limit)
+            if loop.limit == 0 {
+                let law = f.contract_item.contract.integer
+                vc_expr(b, law, loop.invariant)
+                vc_expr(b, law, loop.measure)
+            }
+        }
+    } else if op == OP_JUMP || op == OP_FALSE {
+        append_string(b, opcode(op))
+        if op == OP_FALSE { vc_number(b, i.x) }
+        vc_number(b, graph_position(f, i.target))
+    } else if op == OP_IMM {
+        append_string(b, "lit")
+        vc_number(b, i.dst)
+        vc_number(b, i.x)
+    } else if op == OP_RETURN || op == OP_INDEX || op == OP_BOUNDS {
+        append_string(b, opcode(op))
+        vc_number(b, i.x)
+        vc_number(b, i.y)
+    } else if (op == OP_EXTRACT || op == OP_INSERT) && i.dynamic != null && i.y == 8 {
+        append_string(b, if op == OP_EXTRACT { "extract" } else { "insert" })
+        vc_number(b, i.dst)
+        vc_number(b, i.x)
+        vc_number(b, i.dynamic.slot)
+        vc_number(b, i.dynamic.start)
+        vc_number(b, i.dynamic.span)
+    } else if (op == OP_STORE || op == OP_LOAD) && i.y == 8 {
+        append_string(b, opcode(op))
+        vc_number(b, i.dst)
+        vc_number(b, i.x)
+    } else if op == OP_CALL || op == OP_COPY || (op >= OP_ADD && op <= OP_DIV) ||
+        (op >= OP_EQ && op <= OP_GE) {
+        append_string(b, opcode(op))
+        if op == OP_CALL { vc_number(b, function_id(graph, i.func)) }
+        vc_number(b, i.dst)
+        vc_number(b, i.x)
+        vc_number(b, i.y)
+    } else { error(i.token, "unsupported Core operation in VC export") }
+    append_string(b, "\n")
+}
+
+fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
+    let f = graph.functions[id]
+    let law = f.contract_item.contract.integer
+    append_string(b, "function")
+    vc_number(b, id)
+    append_string(b, " ")
+    append_string(b, f.name.text)
+    vc_number(b, f.code.inputs)
+    vc_number(b, law.outputs)
+    vc_number(b, f.code.slots)
+    vc_number(b, graph_position(f, null))
+    append_string(b, "\n")
+    let r = law.buffer
+    if r != null {
+        append_string(b, "buffer")
+        vc_number(b, r.slot)
+        vc_number(b, r.length)
+        vc_number(b, if r.writable { 1 } else { 0 })
+        vc_number(b, if law.ordered { 1 } else { 0 })
+        append_string(b, "\n")
+    }
+    if law.permutation != null {
+        append_string(b, "permutation")
+        vc_number(b, law.original - law.width)
+        append_string(b, "\n")
+    }
+    append_string(b, "requires")
+    if law.requires == null { append_string(b, " none") }
+    else { vc_expr(b, law, law.requires) }
+    append_string(b, "\nensures")
+    if law.ensures == null { append_string(b, " eq lit 0 lit 0") }
+    else { vc_expr(b, law, law.ensures) }
+    append_string(b, "\ncode\n")
+    var i = f.code.first
+    while i != null {
+        vc_instruction(b, graph, f, i)
+        i = i.next
+    }
+    append_string(b, "endfn\n")
+}
+
+struct VcContext { graph: *Graph, scope: *Logic }
+
+// Search is untrusted. The only information passed back to the checker
+// is a list of row positions, positive weights and rounding divisors.
+fn solve_vc(context: *u8, problem: *vc.Problem) {
+    let state = context as *VcContext
+    let f = state.graph.functions[problem.function]
+    var v = zeroed(Prover)
+    v.function = f
+    v.owner = f.name
+    v.site = f.name
+    v.q = state.scope
+    v.mem = arena()
+    v.variables = problem.width
+    var facts: *Fact = null
+    var link = &facts
+    var source = problem.rows
+    while source != null {
+        let a = alloc_one(Linear, v.mem)
+        a.hi = source.form.hi
+        a.lo = source.form.lo
+        a.coeff = source.form.coeff
+        let row = linear_fact(&v, a, null)
+        *link = row
+        link = &row.next
+        source = source.next
+    }
+    let row = refutation(&v, facts)
+    if row != null {
+        var c = zeroed(Combination)
+        c.facts = facts
+        collect_weights(&v, &c, row, 1)
+        var w = c.weights
+        while w != null {
+            let factor = alloc_one(vc.Factor, problem.mem)
+            var fact = facts
+            while fact != w.fact { factor.index += 1; fact = fact.next }
+            factor.amount = w.amount
+            factor.divisor = if w.grid == 0 { 1 } else { w.grid }
+            factor.next = problem.factors
+            problem.factors = factor
+            w = w.next
+        }
+    } else if problem.required {
+        var i = f.code.first
+        var pc = 0
+        while pc < problem.pc { i = i.next; pc += 1 }
+        report(i.token, "could not discharge independent VC for ", problem.reason)
+    }
+    release(v.mem)
+}
+
+fn vc_artifact(mem: *Arena, c: *Compiler, root: *Function, core_only: bool) -> *Buffer {
+    let graph = alloc_one(Graph, mem)
+    if root != null { vc_collect(graph, root, 0) }
+    else {
+        var item = c.items
+        while item != null {
+            if item.contract != null { vc_collect(graph, item.symbol.func, 0) }
+            item = item.next
+        }
+    }
+    if graph.count == 0 { fatal("no verified integer functions to export") }
+    let core = buffer(mem)
+    append_string(core, "JVC 1\nword")
+    vc_number(core, c.pointer_bytes)
+    append_string(core, "\nfunctions")
+    vc_number(core, graph.count)
+    append_string(core, "\n")
+    var id = 0
+    while id < graph.count {
+        vc_function(core, graph, id)
+        id += 1
+    }
+    append_string(core, "end-core\n")
+    var scope = zeroed(Logic)
+    scope.compiler = c
+    scope.k = c.kernel
+    var context = zeroed(VcContext)
+    context.graph = graph
+    context.scope = &scope
+    let saved = begin_work(scope.k, graph.functions[graph.count - 1].name, "VC replay")
+    let proof = vc.certify(mem, core, &context as *u8, solve_vc)
+    vc.replay(mem, proof.data, proof.len, core);
+    end_work(scope.k, saved)
+    if core_only { return core }
+    proof
+}

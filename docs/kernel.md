@@ -150,11 +150,13 @@ its guard a model application stays unevaluated. The same holds for a
 closed evaluation that exceeds 32,768 Core work units. Verification still
 checks the loop invariant and termination independently of evaluation.
 
-The signed certificate introduces a primitive proof tied to a successfully
-verified scalar Core function. It trusts symbolic verification, the
-translation of the contract and closed Core evaluation. The checker
-validates every use against the exact type of that declaration. Heap
-operations and slice parameters are outside this interface.
+The signed certificate is a primitive proof tied to one scalar declaration.
+After symbolic verification, the compiler reconstructs and replays the
+[Core verification conditions](separation.md) for the function and its
+callees. It issues the proof only on successful replay and checks each use
+against its exact type. This trusts the translation of Core and contracts,
+the replay rules and closed Core evaluation. The interface excludes heap
+operations and slice parameters.
 
 ## Finite projections of integer functions
 
