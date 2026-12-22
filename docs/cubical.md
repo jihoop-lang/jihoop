@@ -112,8 +112,12 @@ Path eta identifies `path i => p(i)` with `p` when `i` is fresh for
 `p`. The rule applies inside higher paths, so `path i => path j =>
 s(i, j)` agrees with `s` by reflexivity. The order of the axes matters.
 
-Bracketed parameters can be inferred from the type of the first ordinary
-argument. This works for exposed types and the endpoints of paths. For
+For each bracketed parameter, the checker uses the first ordinary argument
+whose declared type mentions that parameter. In
+`def second[A: Type, B: Type](x: A, y: B) -> B { y }`, the call
+`second(true, false)` determines `A` from the first argument and `B` from
+the second. Supply both in the same argument list. The checker also
+matches indexed families and the endpoints of paths. For
 a parameter `[T: Type]`, the checker can infer `T = F(b)` from `x: F(b)`
 when `F: Bool -> Type`. For `d: Sigma(A: Type, A)` it can infer `fst(d)`
 from `snd(d)`. The inferred type must belong to the requested universe,

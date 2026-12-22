@@ -6,7 +6,7 @@ fn hit_arguments(k: *Kernel, params: *Term, indices: *Term) -> *Term {
     return k_node(k, K_FIELD, params.a, hit_arguments(k, params.b, indices), null)
 }
 
-// Infer bracketed parameters from the first ordinary argument when its
+// Infer bracketed parameters from an ordinary argument when its
 // type exposes them structurally. Never guess the sort of a neutral type
 // or treat Type as an element of itself.
 fn exposed_type(k: *Kernel, pattern: *Term, actual: *Term, x: *Term) -> *Term {
@@ -309,28 +309,71 @@ fn after_hidden(ty: *Term, params: *Syntax) -> *Term {
     return result
 }
 
+// A later argument may be the first one to mention a hidden parameter.
+// Synthesize only the operands used for inference. Keep skipped arguments
+// (including lambdas) for checking against the instantiated domains.
+struct InferenceInput {
+    syntax: *Syntax
+    checked: *Judgment
+    next: *InferenceInput
+}
+
+fn synthesize_input(q: *Logic, arg: *InferenceInput) -> *Judgment {
+    if arg.checked == null { arg.checked = check_expr(q, arg.syntax, null) }
+    arg.checked
+}
+
 fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -> *Judgment {
     let k = q.k
     var f = fn_val
     var param = defn.hidden
     if s.b == null { error(s.site, "missing argument for type inference") }
-    let first = check_expr(q, s.b, null)
+    var inputs = zeroed(InferenceInput)
+    inputs.syntax = s.b
     if s.a.a == null && defn.universes != null {
+        let first = synthesize_input(q, &inputs)
         let formal = defn.checked.ty
         let levels = inferred_levels(q, defn.universes, formal, param, after_hidden(formal, param).b, first.ty)
         if levels != null { f = instantiate(k, defn, levels) }
     }
     while param != null {
-        let signature = after_hidden(f.ty, param)
-        let candidate = implicit_value(q, f.ty, signature.b, first.ty)
+        var signature = after_hidden(f.ty, param)
+        var arg = &inputs
+        var candidate: *Term = null
+        while signature.kind == K_PI {
+            if k_free(k, signature.b, f.ty.x) {
+                let actual = synthesize_input(q, arg)
+                candidate = implicit_value(q, f.ty, signature.b, actual.ty)
+                break
+            }
+            if arg.syntax.next == null { break }
+            spend(k)
+            if arg.next == null {
+                arg.next = alloc_one(InferenceInput, k.mem)
+                arg.next.syntax = arg.syntax.next
+            }
+            arg = arg.next
+            signature = signature.a
+        }
         if candidate == null {
             report(s.site, "cannot infer type argument, use brackets for ", param.name.text)
         }
         f = apply_checked(k, f, candidate)
         param = param.next
     }
-    require_same(k, s.b.site, f.ty.b, first.ty, "cubical argument type mismatch")
-    return apply_checked(k, f, first.val)
+    // Check the entire prefix in order, substituting each ordinary
+    // operand before comparing the next domain. No inferred type is trusted.
+    var arg = &inputs
+    while true {
+        if f.ty.kind != K_PI { error(arg.syntax.site, "expected a function") }
+        var x = arg.checked
+        if x == null { x = check_expr(q, arg.syntax, f.ty.b) }
+        else { require_same(k, arg.syntax.site, f.ty.b, x.ty, "cubical argument type mismatch") }
+        f = apply_checked(k, f, x.val)
+        if arg.next == null { return apply_arguments(q, f, arg.syntax.next, null) }
+        arg = arg.next
+    }
+    f
 }
 
 fn apply_arguments(q: *Logic, head: *Judgment, args: *Syntax, infer: *Definition) -> *Judgment {
@@ -378,8 +421,7 @@ fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
     if s.a.a == null { infer = defn }
     if defn != null && defn.hidden != null {
         if s.c == null {
-            f = apply_implicit(q, s, defn, f)
-            arg = arg.next
+            return apply_implicit(q, s, defn, f)
         } else {
             var param = defn.hidden
             var supplied = s.c
