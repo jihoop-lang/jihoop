@@ -111,6 +111,51 @@ checks each direct Core call reached on an admitted caller input. Ordinary
 callers have no such check. The model still evaluates every input, including
 excluded ones. An empty precondition or a cycle fails verification.
 
+## Signed integer contracts as theorems
+
+`Int64` is the logical type of signed 64-bit words. Give a verified
+scalar function name to `int_model` to use it at every signed input.
+The [signed certificate example](../examples/signed_certificate.jhp)
+includes a two-argument maximum and a guarded successor.
+
+```jihoop check
+verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+{
+    n + 1
+}
+
+theorem successor(n: Int64, safe: Path(Bool, n < 9223372036854775807, true))
+    -> Path(Bool, int_model(next)(n) == n + 1, true) {
+    certificate(next)(n, safe)
+}
+
+theorem negative: Path(Int64, int_model(next)(-2), -1) { refl }
+```
+
+For inputs `x` and candidate output `y`, `int_requires(f)(x)` and
+`int_spec(f)(x, y)` expose the precondition and postcondition as Boolean
+expressions. List multiple inputs in order. The last argument of
+`certificate(f)` must prove the precondition when present. The conclusion is
+`Path(Bool, int_spec(f)(x, int_model(f)(x)), true)`. Both predicates unfold,
+so a theorem can spell out the comparison it needs. Without a precondition
+the certificate takes just the inputs. A nullary model is a value.
+
+Literals have type `Int64` by default. `int_value(x)` embeds a word in
+`MathInt`. Arithmetic with `+`, `-` and `*` performs this conversion and
+returns a mathematical integer. Comparisons accept either type. The
+normalizer checks up to 64 limbs of 30 bits without wraparound. Outside
+its guard a model application stays unevaluated. The same holds for a
+closed evaluation that exceeds 32,768 Core work units. Verification still
+checks the loop invariant and termination independently of evaluation.
+
+The signed certificate introduces a primitive proof tied to a successfully
+verified scalar Core function. It trusts symbolic verification, the
+translation of the contract and closed Core evaluation. The checker
+validates every use against the exact type of that declaration. Heap
+operations and slice parameters are outside this interface.
+
 ## Finite projections of integer functions
 
 Run `jihoop check examples/verified_quantifiers.jhp` to check the
