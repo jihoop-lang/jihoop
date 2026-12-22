@@ -111,6 +111,27 @@ checks each direct Core call reached on an admitted caller input. Ordinary
 callers have no such check. The model still evaluates every input, including
 excluded ones. An empty precondition or a cycle fails verification.
 
+## Finite projections of integer functions
+
+Run `jihoop check examples/verified_quantifiers.jhp` to check the
+[bit flip theorem](../examples/verified_quantifiers.jhp). For a verified
+`f` of type `i64 -> i64`, choose `T` as `Bool` or a payload-free finite sum
+with 1 to 32 tags. Constructors represent integers in declaration order
+starting at zero. The compiler checks the original symbolic contract first.
+Every tag must satisfy the precondition and its Core result must be a tag
+of the same type. Calls in the body are currently unsupported.
+
+- `int_model(f, T)` maps each input tag to the evaluated output tag.
+- `int_spec(f, T)(x, y)` evaluates the postcondition at input x and candidate
+  output y. It can distinguish multiple allowed outputs.
+- `certificate(f, T)(x)` proves
+  `Path(Bool, int_spec(f, T)(x, int_model(f, T)(x)), true)`.
+
+The kernel rechecks a `decide` proof over the finite tables. Core evaluation
+and translation of the postcondition into a table remain trusted. Only the
+chosen tags are covered by this theorem. The full symbolic verification
+still runs even when the theorem mentions just one tag.
+
 ## Limits and trust
 
 - Use up to 64 concrete parameters over booleans and payload-free sums

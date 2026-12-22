@@ -141,6 +141,29 @@ Optional annotations `int` and `Prop` check integer and predicate results.
 A ghost without parameters, such as `ghost target: int = n`, still names
 an entry expression for preconditions and postconditions.
 
+## Quantify over a fixed range
+
+The [maximum example](../examples/verified_quantifiers.jhp) uses both clauses
+below. The first says the result bounds every element. The second rules out
+returning a larger number absent from the input.
+
+```jihoop
+ensures forall(i, 0, 3, result >= a[i])
+ensures exists(i, 0, 3, result == a[i])
+```
+
+Both forms bind an integer in the body from the lower endpoint inclusive
+to the upper endpoint exclusive. Endpoints are literals from 0 through 32.
+Use the index as an integer or a direct fixed-array subscript. Each expanded
+subscript must be in bounds. The checker expands the body as a conjunction
+or disjunction. Empty ranges give true for `forall` and false for `exists`,
+with one type check at index zero. Nested binders need distinct names.
+A function signature or loop annotation allows 256 body expansions in total,
+including nested expansions. Ordinary formula depth and search limits apply.
+
+A ghost template can also quantify over a range, as in
+`ghost bit(y): Prop = exists(i, 0, 2, y == i)`.
+
 ## Inspect a proof
 
 ```sh
@@ -161,8 +184,9 @@ equation by reflexivity. It ignores the searcher's derived coefficients.
 The widths of the bit adders cover the bounded coefficients and total
 weight. This checks arithmetic witnesses. Source lowering, symbolic
 execution, generation of obligations, and encoding the arithmetic check
-are trusted. There is no reusable integer `certificate(f)` term. For
-finite models see the [kernel guide](kernel.md). Optimization and
+are trusted. For a finite projection of a unary integer function, see
+[`certificate(f, T)`](kernel.md#finite-projections-of-integer-functions).
+There is no unrestricted integer `certificate(f)` term. Optimization and
 machine-code correctness remain outside the guarantee.
 
 ## Limits

@@ -35,7 +35,8 @@ It then splits on feasible positions and reads or updates just that
 element. Change `i < 3` to `i <= 3` to see a possible out-of-bounds access.
 
 Direct subscripts in contracts such as `a[0]` require in-range integer
-literals. `at_index(a, i, x)` means that `i` is in bounds and selects `x`.
+literals or [bound indices](symbolic.md#quantify-over-a-fixed-range).
+`at_index(a, i, x)` means that `i` is in bounds and selects `x`.
 Use `old` to refer to entry values. A `ghost` declaration before the
 preconditions names an entry expression for use only in specifications.
 

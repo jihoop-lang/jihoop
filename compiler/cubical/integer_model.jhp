@@ -1,0 +1,126 @@
+// Project a verified unary integer function onto all tags of a finite
+// type. Keep this cache separate from runtime finite-call certificates.
+struct IntegerModel {
+    domain: *Ty
+    model: *Judgment
+    spec: *Judgment
+    certificate: *Judgment
+    next: *IntegerModel
+}
+
+// All slots are constants. Use the same wide arithmetic as symbolic
+// verification, including strict comparison at signed endpoints.
+fn closed_predicate(v: *Prover, frame: **Linear, x: *IntExpr) -> bool {
+    linear_step(v)
+    if x.op == OP_FALSE { return !closed_predicate(v, frame, x.left) }
+    if x.op == OP_BOTH {
+        return closed_predicate(v, frame, x.left) && closed_predicate(v, frame, x.right)
+    }
+    if x.op == OP_EITHER {
+        return closed_predicate(v, frame, x.left) || closed_predicate(v, frame, x.right)
+    }
+    let a = formula_value(v, frame, x.left)
+    let b = formula_value(v, frame, x.right)
+    var cases = relation(v, null, x.op, a, b)
+    while cases != null {
+        var fact = cases.facts
+        while fact != null && fact.form.hi >= 0 { fact = fact.next }
+        if fact == null { return true }
+        cases = cases.next
+    }
+    return false
+}
+
+fn project_integer(q: *Logic, f: *Function, law: *IntContract, ty: *Ty) -> *IntegerModel {
+    let k = q.k
+    let c = q.compiler
+    let size = finite_size(ty)
+    if size < 1 || size > 32 { error(f.name, "integer model needs 1 to 32 tags") }
+    var ins = f.code.first
+    while ins != null {
+        if ins.kind == OP_CALL { error(ins.token, "integer model does not support calls") }
+        ins = ins.next
+    }
+    var e = zeroed(Evaluation)
+    e.mem = arena()
+    e.compiler = c
+    e.site = f.name
+    e.verifying = true
+    e.fuel = 1000000
+    var v = zeroed(Prover)
+    v.q = q
+    v.mem = e.mem
+    v.site = f.name
+    let frame = alloc_array(*Linear, e.mem, 3)
+    let x = k_var(k, f.args.name, false)
+    let y = k_var(k, null, false)
+    var outputs: *Term = null
+    var rows: *Term = null
+    var i = size
+    while i > 0 {
+        i -= 1
+        frame[0] = linear_number(&v, i)
+        frame[1] = frame[0]
+        if law.requires != null && !closed_predicate(&v, frame, law.requires) {
+            error(f.name, "integer model precondition excludes a tag")
+        }
+        var result = 0
+        eval_body(&e, f.code, &i, &result, 0)
+        if result < 0 || result >= size { error(f.name, "integer model result outside tag range") }
+        outputs = k_node(k, K_BRANCH, k_tag(k, ty, result), outputs, null)
+        var cells: *Term = null
+        var j = size
+        while j > 0 {
+            j -= 1
+            frame[2] = linear_number(&v, j)
+            let ok = closed_predicate(&v, frame, law.ensures)
+            cells = k_node(k, K_BRANCH, k_tag(k, c.bool_ty, ok as i64), cells, null)
+        }
+        rows = k_node(k, K_BRANCH, k_case(k, y, cells, null, ty), rows, null)
+    }
+    release(e.mem)
+
+    let view = alloc_one(IntegerModel, k.mem)
+    view.domain = ty
+    let dom = k_data(k, ty)
+    let boolean = k_data(k, c.bool_ty)
+    let output = k_case(k, x, outputs, null, ty)
+    let post = k_case(k, x, rows, null, ty)
+    view.model = judgment(k, k_lambda(k, x, output), k_pi(k, x, dom, dom))
+    view.spec = judgment(k, k_lambda(k, x, k_lambda(k, y, post)),
+        k_pi(k, x, dom, k_pi(k, y, dom, boolean)))
+    let holds = k_sub(k, post, y, output)
+    let goal = k_bind(k, K_PATH, k_var(k, null, true), boolean, holds, k_tag(k, c.bool_ty, 1))
+    view.certificate = decide_certificate(q, f, k_pi(k, x, dom, goal))
+    view.next = law.models
+    law.models = view
+    return view
+}
+
+fn integer_projection(q: *Logic, s: *Syntax) -> *Judgment {
+    check_arity(s, 2)
+    let name = s.b
+    if name.kind != S_NAME || name.a != null || assumption(q, name.site) != null {
+        error(s.site, "expected a verified integer function name")
+    }
+    let g = lookup(q.compiler, name.site)
+    if g == null || g.definition == null || g.definition.contract == null ||
+        g.definition.contract.integer == null {
+        error(name.site, "expected a verified integer function")
+    }
+    let f = g.func
+    if f.args == null || f.args.next != null || f.args.ty != q.compiler.int_ty ||
+        f.result != q.compiler.int_ty {
+        error(f.name, "integer model needs one i64 input and an i64 result")
+    }
+    let dom = pure_type(q, name.next).val
+    if dom.kind != K_DATA || !logical_data(dom.data) { error(s.site, "expected a finite tag type") }
+    verify_implementation(q, g.definition)
+    let law = g.definition.contract.integer
+    var view = law.models
+    while view != null && view.domain != dom.data { view = view.next }
+    if view == null { view = project_integer(global_scope(q), f, law, dom.data) }
+    if spelled(s.site, "int_model") { return view.model }
+    if spelled(s.site, "int_spec") { return view.spec }
+    return view.certificate
+}
