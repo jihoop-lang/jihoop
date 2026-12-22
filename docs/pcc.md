@@ -246,8 +246,9 @@ proved correct by this procedure.
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
+out/jihoop check --offline proof/theorems/membership.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
-jbuild test structural-theorems flow-proof
+jbuild test structural-theorems tree-insertion tree-errors flow-proof
 ```
 
 [The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
@@ -258,6 +259,15 @@ sequence. The insertion functions preserve these shapes by construction.
 An insertion keeps the index or increases it by one. `rotate` proves
 in-order sequence preservation for arbitrary subtrees. The kernel checks
 these statements without a node bound. They concern functional models.
+[The insertion laws](../proof/theorems/order.jhp) compare the entire
+in-order sequence with a recursive descent that inserts without rotations.
+`insertKeysA` tracks the two repairs passed back by a growing AVL subtree.
+`insertKeysB` covers every position in a 2–3 node and a split at the root.
+Both allow an arbitrary comparator and suffix. With the natural-number
+order, [memberA and memberB](../proof/theorems/membership.jhp) prove
+that the inserted key occurs in the final traversal, including when the
+descent encounters an equal key. Neither proof assumes a size bound.
+
 Run `jbuild test pointer-refinement` to relate the two implementations.
 The rotation test reads actual unoptimized Core for both pointer rotations,
 checks the height helpers against their expected bodies and symbolically
@@ -271,7 +281,8 @@ below. The test appends them in batches to `proof/theorems/balance.jhp`.
 For each concrete insertion, the kernel reduces the functional insertion
 and compares every key, link shape and color with the reified heap.
 This covers inputs through eight nodes. Unbounded refinement of whole
-updates, deletion correctness and a general membership theorem remain open.
+mutable updates, deletion correctness and the behavior of lookup on
+all other keys remain open.
 
 [The compiler model](../proof/theorems/dispatch.jhp) proves by induction
 that specializing scalar expressions with residue-based tests preserves

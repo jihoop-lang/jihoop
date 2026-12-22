@@ -232,8 +232,9 @@ Core 규칙, 명령 해석기와 대상 ABI를 신뢰하며 컴파일러 전체�
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
+out/jihoop check --offline proof/theorems/membership.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
-jbuild test structural-theorems flow-proof
+jbuild test structural-theorems tree-insertion tree-errors flow-proof
 ```
 
 [균형 트리 모델](../../proof/theorems/balance.jhp)은 AVL 트리의 높이와
@@ -243,6 +244,15 @@ jbuild test structural-theorems flow-proof
 검증합니다. 함수형 삽입은 균형을 보존하며 높이 또는 검은 높이를 유지하거나
 1만큼 늘립니다. `rotate`는 임의의 부분 트리를 회전해도 중위 순회 결과가
 같음을 증명합니다. 이 정리에는 노드 수 제한이 없습니다.
+
+[삽입 순서 정리](../../proof/theorems/order.jhp)는 삽입 후 전체 중위 순회
+결과를 회전 없이 삽입 위치를 찾는 재귀 함수와 대조합니다. `insertKeysA`는
+높이가 늘어난 AVL 부분 트리가 돌려주는 두 복구 함수를 추적합니다.
+`insertKeysB`는 2–3 노드의 모든 삽입 위치와 루트 분할을 다룹니다. 두 정리
+모두 임의의 비교 함수와 순회 결과 뒤에 붙는 임의의 목록에 대해 성립합니다.
+자연수 순서를 쓸 때 [memberA와 memberB](../../proof/theorems/membership.jhp)는
+기존에 같은 키가 있는 경우를 포함해 삽입 후 순회 결과에 해당 키가 들어 있음을
+증명합니다. 크기 제한은 없습니다.
 
 `jbuild test pointer-refinement`로 두 구현의 대응을 검사합니다. 회전 검사는
 실제 포인터 회전 두 함수의 최적화 전 Core를 읽고 높이 보조 함수의 본문을
@@ -255,7 +265,7 @@ jbuild test structural-theorems flow-proof
 테스트는 이를 `proof/theorems/balance.jhp`에 나누어 붙입니다. 커널은
 함수형 삽입을 계산하고 실제 힙에서 읽은 모든 키, 연결 구조와 색을 대조합니다.
 입력 노드 8개까지 검사합니다. 임의 크기의 전체 갱신 과정에 대한 대응,
-삭제의 정확성과 삽입 후 원소 관계에 대한 일반 증명은 남아 있습니다.
+삭제의 정확성과 다른 모든 키의 조회 결과에 대한 일반 증명은 남아 있습니다.
 
 [컴파일러 모델](../../proof/theorems/dispatch.jhp)은 각 연산과 하위 비트 추출의
 순서를 바꿔도 결과가 같다는 가정 아래, 나머지로 분기하는 정수 식을 특수화해도
