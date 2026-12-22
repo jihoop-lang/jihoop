@@ -244,6 +244,61 @@ member updates only its bytes. Reading a different member interprets
 the shared bytes as the new type. There is no tag or validity check.
 Use a sum type and `match` if the program must track the active variant.
 
+## Slices
+
+A slice borrows part of an array or another slice. Use `a[lo..hi]` for
+the half-open interval from `lo` up to but excluding `hi`. Either end
+can be omitted. `a[..]` borrows the whole array. The two endpoints are
+evaluated once, left to right. Both endpoints and indices are `i64`.
+An invalid literal array range is a compile error. Dynamic ranges must
+satisfy `0 <= lo <= hi <= length`. Indexing requires `0 <= i < s.len`.
+Violations trap even if the program discards the value.
+
+[This example](../examples/slices.jhp) prints `52`. The write through
+`middle` also changes `xs[1]` to 22.
+
+```jihoop run
+import std.io { print_int, println }
+
+fn sum(xs: []i64) -> i64 {
+    var total = 0
+    var i = 0
+    while i < xs.len {
+        total += xs[i]
+        i += 1
+    }
+    total
+}
+
+fn main() {
+    var xs = [10, 20, 30, 40]
+    let middle = xs[1..3]
+    middle[0] += 2
+    print_int(sum(middle))
+    println("")
+}
+```
+
+A `let` array gives a read-only `[]T`. A writable array gives a
+`[var]T`, which also passes to a `[]T` parameter. A subrange preserves
+the same permissions. A `let` binding fixes the view itself. The view's
+type controls element writes. Reading a pointer element still lets you
+follow the pointer. Both views store a pointer and an aligned length in
+16 bytes on all targets. Passing a slice copies those two words.
+
+Use `slice_from(p, count)` for a writable range at a raw `*T`. The
+compiler checks the byte count against the target limit and permits
+null only at length zero. A writable view exposes its raw pointer as
+`s.data`. You must supply aligned writable storage for all elements and
+keep it alive. Never return a view into a local array or use a view after
+its arena is released or reset. A view cannot track storage moved by a
+growing collection. Reacquire it after growth.
+
+At `-O3` the compiler can remove checks with known valid bounds and the
+redundant check in the unit-step loop above. Compare the `index`
+instructions in `jihoop emit-core examples/slices.jhp` and
+`jihoop emit-core -O3 examples/slices.jhp`.
+
 ## Function pointers and SIMD
 
 The [sample processor](../examples/samples.jhp) places the same four

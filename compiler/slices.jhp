@@ -1,0 +1,114 @@
+// A view is a pointer followed by an aligned i64 element count. The
+// two permissions have the same representation, including on wasm32.
+fn slice_kind(ty: *Ty) -> bool {
+    return ty.kind == TY_SLICE || ty.kind == TY_WRITABLE_SLICE
+}
+
+fn slice_type(c: *Compiler, base: *Ty, writable: bool) -> *Ty {
+    let link = if writable { &base.writable_view } else { &base.view }
+    if *link == null {
+        let name = join(c.mem, if writable { "[var]" } else { "[]" }, base.name)
+        let ty = new_ty(c, name, if writable { TY_WRITABLE_SLICE } else { TY_SLICE }, 16)
+        ty.align = 8
+        ty.has_address = true
+        ty.base = base
+        *link = ty
+    }
+    return *link
+}
+
+fn slice_member(c: *Compiler, obj: *Value, site: *Token) -> *Value {
+    if spelled(site, "len") { return value(c, c.int_ty, obj.pos + 1) }
+    if spelled(site, "data") {
+        if obj.ty.kind != TY_WRITABLE_SLICE { error(site, "raw data requires a writable slice") }
+        return value(c, pointer(c, obj.ty.base), obj.pos)
+    }
+    report(site, "unknown slice member ", site.text)
+    return null
+}
+
+fn pack_slice(c: *Compiler, data: *Value, count: i64, writable: bool) -> *Value {
+    let start = slots(c, 2)
+    copy_slots(c, start, data.pos, 1)
+    copy_slots(c, start + 1, count, 1)
+    return value(c, slice_type(c, data.ty.base, writable), start)
+}
+
+// The caller supplies a live, aligned allocation. Reject lengths whose
+// byte offsets cannot fit the target, and null except at length zero.
+fn slice_from_pointer(c: *Compiler, site: *Token) -> *Value {
+    expect(c, "(")
+    let data = freeze(c, expr(c, 1))
+    if data.ty.kind != TY_PTR { error(site, "slice_from needs a typed pointer") }
+    expect(c, ",")
+    let n = freeze(c, expr(c, 1))
+    require_type(site, c.int_ty, n)
+    expect(c, ")")
+    layout(c, data.ty.base, site, 0)
+    let max_bytes = if c.pointer_bytes == 4 { 4294967295 } else { 9223372036854775807 }
+    let limit = max_bytes / data.ty.base.size
+    if n.is_literal && (n.number < 0 || n.number > limit) { error(site, "invalid slice length") }
+    if !n.is_literal { emit(c, OP_END, 0, n.pos, immediate(c, limit)).token = site }
+    let zero = immediate(c, 0)
+    let missing = binary(c, OP_EQ, data.pos, zero)
+    let nonempty = binary(c, OP_NE, n.pos, zero)
+    emit(c, OP_BOUNDS, 0, binary(c, OP_AND, missing, nonempty), 1).token = site
+    return pack_slice(c, data, n.pos, true)
+}
+
+fn check_endpoint(c: *Compiler, site: *Token, x: *Value, end: *Value) {
+    if x.is_literal && (x.number < 0 || (end.is_literal && x.number > end.number)) {
+        error(site, "slice range out of bounds")
+    }
+    if x.pos == end.pos || (x.is_literal && (x.number == 0 || end.is_literal)) { return }
+    emit(c, OP_END, 0, x.pos, end.pos).token = site
+}
+
+fn subslice(c: *Compiler, obj: *Value, site: *Token, lo: *Value) -> *Value {
+    if obj.ty.kind == TY_VECTOR { error(site, "cannot slice a SIMD vector") }
+    let array = obj.ty.kind == TY_ARRAY
+    let len = if array { literal(c, obj.ty.count) } else { value(c, c.int_ty, obj.pos + 1) }
+    var hi = len
+    if !spelled(c.tok, "]") {
+        hi = freeze(c, expr(c, 1))
+        require_type(site, c.int_ty, hi)
+    }
+    expect(c, "]")
+    check_endpoint(c, site, hi, len)
+    check_endpoint(c, site, lo, hi)
+    var writable = obj.ty.kind == TY_WRITABLE_SLICE
+    var start = obj.pos
+    if array {
+        // Immutable array values already have storage in the current
+        // frame. Borrow it only through a read-only view.
+        writable = obj.mode != VAL
+        var place = *obj
+        if !writable { place.mode = LOCAL }
+        start = address(c, &place, site)
+    }
+    var data = value(c, pointer(c, obj.ty.base), start)
+    var count = hi.pos
+    if !lo.is_literal || lo.number != 0 {
+        data = offset_ptr(c, data, lo, false, site)
+        count = binary(c, OP_SUB, hi.pos, lo.pos)
+    }
+    return pack_slice(c, data, count, writable)
+}
+
+fn subscript(c: *Compiler, input_value: *Value, site: *Token) -> *Value {
+    // Snapshot both words before an endpoint expression can rebind a
+    // variable or change the descriptor through an alias.
+    let view = slice_kind(input_value.ty)
+    let obj = if view { freeze(c, input_value) } else { input_value }
+    let index = if spelled(c.tok, "..") { literal(c, 0) } else { freeze(c, expr(c, 1)) }
+    require_type(site, c.int_ty, index)
+    if eat(c, "..") { return subslice(c, obj, site, index) }
+    expect(c, "]")
+    if !view { return index_array(c, obj, site, index) }
+    if index.is_literal && index.number < 0 { error(site, "slice index out of bounds") }
+    emit(c, OP_INDEX, 0, index.pos, obj.pos + 1).token = site
+    let data = value(c, pointer(c, obj.ty.base), obj.pos)
+    let place = deref(c, offset_ptr(c, data, index, false, site), site)
+    if obj.ty.kind == TY_SLICE { return freeze(c, place) }
+    return place
+}
