@@ -1,0 +1,234 @@
+// GNU and BSD ar share a fixed header and two-byte member alignment.
+// Read member bytes in place. Rebuild the symbol index from the ELF tables.
+struct ArchiveMember {
+    name: *u8
+    header: *u8
+    data: *u8
+    size: i64
+    exports: i64
+    next: *ArchiveMember
+}
+
+struct Archive {
+    first: *ArchiveMember
+    last: *ArchiveMember
+    payload: i64
+    names: i64
+    count: i64
+}
+
+const ARCHIVE_LIMIT = 0x4000000
+
+fn archive_add(a: *Arena, items: *Archive, name: *u8, data: *u8, size: i64, replace: bool) {
+    if !plain_text(name) || length(name) > 0x10000 { fatal("invalid archive member name") }
+    var member: *ArchiveMember = null
+    if replace {
+        member = items.first
+        while member != null && !equal(member.name, name) { member = member.next }
+    }
+    if member == null {
+        items.count += 1
+        if items.count > 65536 { fatal("too many archive members") }
+        items.names += length(name)
+        if items.names > ARCHIVE_LIMIT { fatal("archive names exceed 64 MiB") }
+        member = alloc_one(ArchiveMember, a)
+        member.name = name
+        if items.first == null { items.first = member }
+        else { items.last.next = member }
+        items.last = member
+    }
+    items.payload += size - member.size
+    if items.payload > ARCHIVE_LIMIT { fatal("archive exceeds 64 MiB") }
+    member.data = data
+    member.size = size
+}
+
+fn member_path(a: *Arena, path: *u8, name: *u8) -> *u8 {
+    join(a, path, join(a, "(", join(a, name, ")")))
+}
+
+fn archive_decimal(path: *u8, s: *u8, width: i64) -> i64 {
+    var i = 0
+    var n = 0
+    while i < width && ascii_digit(s[i]) {
+        n = n * 10 + (s[i] as i64 - 48)
+        i += 1
+    }
+    if i == 0 { link_error(path, "missing archive member size") }
+    while i < width && s[i] == 32 { i += 1 }
+    if i != width { link_error(path, "invalid archive member size") }
+    n
+}
+
+fn archive_read(a: *Arena, path: *u8, bytes: *u8, size: i64) -> *Archive {
+    let items = alloc_one(Archive, a)
+    if size < 8 || !equal_bytes(bytes, "!<arch>\n", 8) { link_error(path, "expected a regular ar archive") }
+    var names: *u8 = null
+    var names_size = 0
+    var pos = 8
+    while pos < size {
+        link_range(path, size, pos, 60)
+        let h = bytes + pos
+        if h[58] != 96 || h[59] != 10 { link_error(path, "invalid archive member header") }
+        var length = archive_decimal(path, h + 48, 10)
+        pos += 60
+        link_range(path, size, pos, length)
+        var data = bytes + pos
+        pos += length + length % 2
+        if pos > size { link_error(path, "truncated archive padding") }
+        var end = 16
+        while end > 0 && h[end - 1] == 32 { end -= 1 }
+        var name = substring(a, h, end)
+        if equal(name, "/") || equal(name, "/SYM64/") { continue }
+        if equal(name, "//") { names = data; names_size = length; continue }
+        if has_prefix(name, "#1/") {
+            let n = archive_decimal(path, h + 3, 13)
+            link_range(path, length, 0, n)
+            if n > 0x10000 { link_error(path, "archive member name too long") }
+            name = substring(a, data, n)
+            data = data + n
+            length -= n
+        } else if h[0] == '/' {
+            let start = archive_decimal(path, h + 1, 15)
+            if start >= names_size { link_error(path, "invalid archive name offset") }
+            end = start
+            while end < names_size && names[end] != 10 && names[end] != 0 {
+                if end - start >= 0x10000 { link_error(path, "archive member name too long") }
+                end += 1
+            }
+            if end > start && names[end - 1] == '/' { end -= 1 }
+            name = substring(a, names + start, end - start)
+        } else if end > 0 && name[end - 1] == '/' { name[end - 1] = 0 }
+        if equal(name, "__.SYMDEF") || equal(name, "__.SYMDEF SORTED") { continue }
+        archive_add(a, items, name, data, length, false)
+    }
+    items
+}
+
+fn archive_field(b: *Buffer, text: *u8, width: i64) {
+    let end = b.len + width
+    append_string(b, text)
+    if b.len > end { fatal("archive field is too long") }
+    while b.len < end { push(b, ' ') }
+}
+
+fn archive_member(b: *Buffer, name: *u8, data: *u8, size: i64) {
+    archive_field(b, name, 16)
+    archive_field(b, "0", 12)
+    archive_field(b, "0", 6)
+    archive_field(b, "0", 6)
+    archive_field(b, "644", 8)
+    archive_field(b, int_string(b.arena, size), 10)
+    push(b, 96)
+    push(b, 10)
+    append(b, data, size)
+    if (size & 1) != 0 { push(b, 10) }
+}
+
+// The GNU index uses big-endian 32-bit counts and member header offsets,
+// even for little-endian ELF64 targets.
+fn archive_word(b: *Buffer, n: i64) {
+    push(b, n >> 24)
+    push(b, n >> 16)
+    push(b, n >> 8)
+    push(b, n)
+}
+
+fn archive_build(a: *Arena, path: *u8, items: *Archive) -> *Buffer {
+    let names = buffer(a)
+    let symbols = buffer(a)
+    var linker: *Linker = null
+    var count = 0
+    var m = items.first
+    while m != null {
+        let file = member_path(a, path, m.name)
+        if linker == null {
+            let arm = m.size >= 20 && link_number(m.data + 18, 2) == 183
+            linker = new_linker(a, if arm { AARCH64 } else { X86_64 })
+        }
+        let obj = link_read_object(linker, file, m.data, m.size, true)
+        var i = 1
+        while i < obj.symbol_count {
+            let s = obj.symbols + i
+            if s.global != null && s.index != 0 {
+                append_string(symbols, s.name)
+                push(symbols, 0)
+                m.exports += 1
+                count += 1
+            }
+            i += 1
+        }
+        if length(m.name) > 15 || final_component(m.name) != m.name || has_prefix(m.name, "#1/") {
+            m.header = join(a, "/", int_string(a, names.len))
+            append_string(names, m.name)
+            append_string(names, "/\n")
+        } else { m.header = join(a, m.name, "/") }
+        m = m.next
+    }
+    let index = buffer(a)
+    archive_word(index, count)
+    let index_size = 4 + count * 4 + symbols.len
+    var offset = 8 + 60 + align_up(index_size, 2)
+    if names.len > 0 { offset += 60 + align_up(names.len, 2) }
+    m = items.first
+    while m != null {
+        var i = 0
+        while i < m.exports { archive_word(index, offset); i += 1 }
+        offset += 60 + align_up(m.size, 2)
+        if offset > ARCHIVE_LIMIT { link_error(path, "archive exceeds 64 MiB") }
+        m = m.next
+    }
+    append(index, symbols.data, symbols.len)
+    let out = buffer(a)
+    reserve(out, offset)
+    append_string(out, "!<arch>\n")
+    archive_member(out, "/", index.data, index.len)
+    if names.len > 0 { archive_member(out, "//", names.data, names.len) }
+    m = items.first
+    while m != null {
+        archive_member(out, m.header, m.data, m.size)
+        m = m.next
+    }
+    out
+}
+
+fn archive_file(a: *Arena, path: *u8) -> *Buffer {
+    let data = binary_file.read(a, path, ARCHIVE_LIMIT)
+    if data == null { link_error(path, "cannot read object or archive (limit 64 MiB)") }
+    data
+}
+
+fn archive_command(a: *Arena, argc: i64, argv: **u8) -> i64 {
+    if argc == 3 && equal(argv[2], "--help") { usage(1); return 0 }
+    if argc < 4 { usage(2); return 2 }
+    var mode = argv[2]
+    if mode[0] == '-' { mode += 1 }
+    let list = equal(mode, "t")
+    if (list && argc != 4) || (!list && (!equal(mode, "rcs") || argc < 5)) {
+        usage(2)
+        return 2
+    }
+    let path = argv[3]
+    let existing = regular_file(a, path)
+    var items: *Archive = null
+    if list || existing {
+        let data = archive_file(a, path)
+        items = archive_read(a, path, data.data, data.len)
+    } else { items = alloc_one(Archive, a) }
+    if list {
+        var m = items.first
+        while m != null { println(m.name); m = m.next }
+        return 0
+    }
+    var dst = os_file_info(path, false)
+    var i = 4
+    while i < argc {
+        if existing { check_input(&dst, argv[i]) }
+        let data = archive_file(a, argv[i])
+        archive_add(a, items, final_component(argv[i]), data.data, data.len, true)
+        i += 1
+    }
+    let image = archive_build(a, path, items)
+    write_artifact(a, image, path, false)
+    0
+}
