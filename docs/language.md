@@ -358,6 +358,7 @@ Use `std.bytes.has_prefix`, `has_suffix` and `compare` with NUL-terminated
 strings. An empty prefix or suffix always matches. The sign of `compare`
 gives lexicographic order by unsigned byte. `ascii_digit` and `ascii_lower`
 only recognize ASCII digits and uppercase letters respectively.
+`ascii_space` accepts a space or a byte from 9 through 13.
 `equal_bytes(left, right, count)` compares a fixed number of bytes,
 including any zeros. Both ranges must contain at least `count` bytes.
 

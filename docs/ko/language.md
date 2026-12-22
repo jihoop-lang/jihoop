@@ -353,6 +353,7 @@ fn main() {
 비교합니다. 빈 접두사와 접미사는 항상 일치합니다. `compare` 결과의 부호는
 바이트를 부호 없는 값으로 비교한 사전 순서를 나타냅니다. `ascii_digit`은
 ASCII 숫자만 판별하고 `ascii_lower`는 ASCII 대문자만 소문자로 바꿉니다.
+`ascii_space`는 스페이스 또는 바이트 값이 9부터 13까지인 공백 문자를 판별합니다.
 
 ```jihoop run
 import std.arena *
