@@ -57,6 +57,12 @@ There are no runtime contract checks.
 
 ## Understand a failed proof
 
+Try the [overflow lesson](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)
+in your browser. Choose **Remove the guard** to recheck the example.
+Select the error to jump to the operation, then restore the guard.
+The original lesson also offers a proof file for `jproof verified_increment.jpc`.
+It checks the arithmetic certificates independently of the editor.
+
 Remove the precondition from `next` above. The diagnostic shows one
 input that violates the signed range and a possible restriction.
 

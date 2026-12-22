@@ -24,7 +24,7 @@ const exampleStatuses = new Map([
   ['examples/pcc_array.jhp', 68],
 ])
 for (const [name, source] of Object.entries(examples)) {
-  if (name === 'examples/kernel.jhp') {
+  if (['examples/kernel.jhp', 'examples/binary_search.jhp', 'examples/verified_increment.jhp'].includes(name)) {
     const proof = await compile({name, source, mode: 'check'})
     assert.deepEqual(proof, {output: '', error: 0, status: null})
     continue
@@ -34,6 +34,25 @@ for (const [name, source] of Object.entries(examples)) {
   assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
 }
 console.log('Language and kernel examples passed')
+
+const reports = JSON.parse(read('proofs.json'))
+for (const [file, before, after, diagnostic] of [
+  ['verified_increment', '    requires x < 9223372036854775807\n', '', 'counterexample: increment(x = 9223372036854775807)'],
+  ['binary_search', 'lo = mid + 1', 'lo = mid', 'loop measure does not strictly decrease'],
+]) {
+  const name = 'examples/' + file + '.jhp'
+  const report = reports[name]
+  assert.equal(report.source, examples[name])
+  assert.equal(report.file, 'proofs/' + file + '.jpc')
+  const witness = read(report.file).toString()
+  assert(witness.startsWith('JPROOF 1\n'))
+  assert.equal([...witness.matchAll(/^linear /gm)].length, report.count)
+  const source = examples[name].replace(before, after)
+  const failure = await compile({name, source, mode: 'check'})
+  assert.equal(failure.error, 1, failure.output)
+  assert(failure.output.includes(diagnostic), failure.output)
+}
+console.log('Downloadable proofs, overflow and stalled search diagnostics passed')
 
 // Feed the actual page contents to the same worker as a reader. An example
 // should keep its mode, project and exact source in both translations.

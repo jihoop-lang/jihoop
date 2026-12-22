@@ -54,6 +54,11 @@ verified fn next(x: i64) -> i64
 
 ## 증명 실패 이해하기
 
+브라우저에서 [오버플로 예제](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)를
+열고 **전제 조건 지우기**를 눌러 다시 검사하세요. 오류가 난 줄로 이동한 뒤
+조건을 복원해 보세요. 원본 예제에서는 증명서를 내려받아 편집기와 별도로
+`jproof verified_increment.jpc`로 산술 증명서를 검사할 수 있습니다.
+
 위의 `next`에서 사전조건을 지워 보세요. 부호 있는 정수 범위를 벗어나게 하는
 입력과 이를 제외하는 조건의 예가 표시됩니다.
 

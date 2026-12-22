@@ -21,10 +21,99 @@ let sources, current, running, korean
 
 const t = (en, ko) => korean ? ko : en
 
+// Line links are an editor outline. Only the worker decides whether a
+// check passed. Certificates belong to the exact, shipped example.
+const lessons = {
+  'examples/verified_increment.jhp': {
+    change: text => text.replace(/^    requires .*\n/m, ''),
+    action: ['Remove the guard', '전제 조건 지우기'],
+    repair: ['Restore the guard', '전제 조건 복원']
+  },
+  'examples/binary_search.jhp': {
+    change: text => text.replace('lo = mid + 1', 'lo = mid'),
+    action: ['Try lo = mid', 'lo = mid로 바꾸기'],
+    repair: ['Restore lo = mid + 1', 'lo = mid + 1 복원']
+  }
+}
+const checking = () => current === 'examples/kernel.jhp' || Boolean(lessons[current])
+let reports, checked = false, failedLine = 0
+
+function goToLine(line) {
+  const lines = editor.value.split('\n')
+  if (line < 1 || line > lines.length) return
+  const start = lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0)
+  editor.focus({preventScroll: true})
+  editor.setSelectionRange(start, start + lines[line - 1].length)
+  editor.scrollTop = (line - 1) * parseFloat(getComputedStyle(editor).lineHeight) - editor.clientHeight / 3
+  editor.scrollLeft = 0
+  scrollSource()
+}
+
+function contract() {
+  const lesson = lessons[current]
+  $('#contract').hidden = !lesson
+  $('.ide').classList.toggle('proof', Boolean(lesson))
+  if (!lesson) return
+  const original = sources[current].trimEnd()
+  const modified = lesson.change(original)
+  const pristine = editor.value === original
+  const experiment = $('#experiment')
+  experiment.hidden = !pristine && editor.value !== modified
+  experiment.textContent = t(...(pristine ? lesson.action : lesson.repair))
+  experiment.onclick = () => {
+    editor.value = pristine ? modified : original
+    editor.oninput()
+    if (!pristine) drafts.delete(current)
+    execute()
+  }
+
+  const links = $('#clauses')
+  links.replaceChildren()
+  // Ignore comments and quoted text, preserving line numbers in the outline.
+  const text = editor.value.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"/g,
+    token => token.replace(/[^\n]/g, ' '))
+  text.split('\n').forEach((s, index) => {
+    const clause = s.trim().match(/^(requires|invariant|decreases|ensures)\b/)
+    if (!clause || links.childElementCount >= 32) return
+    const line = index + 1
+    const link = document.createElement('button')
+    link.dataset.line = line
+    link.textContent = clause[1] + ' · ' + line
+    link.title = s.trim()
+    link.ariaLabel = t('Go to line ' + line, line + '행으로 이동') + ', ' + link.title
+    link.classList.toggle('failed', line === failedLine)
+    link.onclick = () => goToLine(line)
+    links.append(link)
+  })
+  const failure = $('#failure')
+  failure.hidden = !failedLine
+  failure.textContent = t('Go to error on line ' + failedLine, failedLine + '행의 오류로 이동')
+  failure.onclick = () => goToLine(failedLine)
+  const report = reports?.[current]
+  const download = $('#certificate')
+  download.hidden = !(checked && report && editor.value === report.source.trimEnd())
+  if (!download.hidden) {
+    download.href = report.file
+    download.querySelector('span').textContent = t('Download proof · ' + report.count + ' linear checks',
+      '증명서 다운로드 · 선형 검증 ' + report.count + '개')
+  } else download.removeAttribute('href')
+}
+
+function clearCheck() {
+  checked = false
+  failedLine = 0
+  contract()
+}
+
+function edited() {
+  return checking() ? t('Check the edited code.', '수정한 코드를 검사해 보세요.') :
+    t('Run to see the new output.', '실행하면 결과가 표시됩니다.')
+}
+
 function controls() {
   $('#run use').setAttribute('href', running ? '#stop' : '#play')
   $('#run span').textContent = running ? t('Stop', '중지') :
-    current === 'examples/kernel.jhp' ? t('Check', '검사') : t('Run', '실행')
+    checking() ? t('Check', '검사') : t('Run', '실행')
 }
 
 function translate(language) {
@@ -51,6 +140,7 @@ function translate(language) {
   editor.ariaLabel = t('jihoop source code', 'jihoop 소스 코드')
   $('#examples').ariaLabel = t('Examples', '예제')
   moreExamples.ariaLabel = t('More examples', '예제 더 보기')
+  contract()
   controls()
 }
 
@@ -115,13 +205,21 @@ function finish(message, status = '', error = false) {
 
 function execute() {
   if (running) return runner.stop()
-  const check = current === 'examples/kernel.jhp'
+  clearCheck()
+  const check = checking()
   finish(check ? t('Checking…', '검사 중…') : t('Compiling…', '컴파일 중…'))
   running = true
   controls()
   runner.start({source: editor.value, name: current, mode: check ? 'check' : 'run'}, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
+    if (lessons[current]) {
+      checked = !data.error
+      const location = data.output?.match(/^([^\n]+):(\d+):\d+: error:/m)
+      if (data.error && location?.[1] === current) failedLine = Number(location[2])
+      contract()
+      if (checked) return finish(t('✓ Check passed.', '✓ 검사를 통과했습니다.'))
+    }
     if (check && !data.error) return finish(t('✓ Type check passed.', '✓ 타입 검사를 통과했습니다.'))
     const status = data.status == null ? '' : 'exit ' + data.status
     finish(data.output || (data.error ? t('Could not start the compiler.', '컴파일러를 시작할 수 없어요.') : ''), status, data.error || data.status)
@@ -138,7 +236,8 @@ editor.oninput = () => {
   runner.stop()
   drafts.set(current, editor.value)
   highlight()
-  finish(t('Run to see the new output.', '실행하면 결과가 표시됩니다.'))
+  clearCheck()
+  finish(edited())
 }
 
 function select(button) {
@@ -152,9 +251,10 @@ function select(button) {
   editor.value = drafts.get(current) ?? sources[current].trimEnd()
   editor.scrollTop = editor.scrollLeft = 0
   highlight()
+  clearCheck()
   finish('')
   if (!drafts.has(current)) execute()
-  else finish(t('Run to see the new output.', '실행하면 결과가 표시됩니다.'))
+  else finish(edited())
 }
 examples.forEach(button => { button.onclick = () => select(button) })
 moreExamples.onchange = () => select()
@@ -174,3 +274,9 @@ fetch('examples.json').then(r => r.json()).then(files => {
     select([...examples].find(b => b.dataset.file === requested) || examples[0])
   }
 }).catch(() => finish(t('Could not load examples. Reload to retry.', '예제를 불러올 수 없어요. 새로고침해 주세요.'), '', true))
+
+// A failed download must leave live checks usable.
+fetch('proofs.json').then(r => r.json()).then(data => {
+  reports = data
+  contract()
+}).catch(() => {})

@@ -111,6 +111,11 @@ and the divisor is positive.
 
 ## Binary search on a slice
 
+Open the [editable binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)
+and choose **Try lo = mid**. When only one element remains, that assignment
+can leave the interval unchanged. Select the highlighted `decreases` clause
+to inspect the failed condition. Restore the update to check it again.
+
 [The standard search](../lib/std/verified/search.jhp) takes a read-only
 [slice](language.md#slices) of any valid length, including zero. Its
 `sorted(a)` precondition allows duplicate keys. The interval shrinks on

@@ -68,8 +68,15 @@ output. The homepage and documentation share a browser worker with an
 in-memory filesystem, a ten-second timeout and a 64 KiB output limit.
 Ctrl+Enter or Cmd+Enter runs or checks the current example.
 
-Each example keeps a local draft until reset or reload. The kernel
-example uses `check` so it needs no `main`. All other examples run.
+Each example keeps a local draft until reset or reload. The kernel,
+[overflow](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)
+and [binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)
+lessons use `check`. Contract buttons select lines in the current edit.
+The experiment button changes one line and runs a fresh check. Only the
+unchanged examples offer a certificate. The build generates both with
+`--proof --target wasm32` and replays them with `jproof`. A downloaded
+`JPROOF 1` checks the arithmetic witnesses. It does not authenticate the
+source file.
 
 ## Optional browser test
 

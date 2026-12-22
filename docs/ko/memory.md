@@ -108,6 +108,11 @@ verified fn find_or(a: [7]i64, key: i64, fallback: i64) -> i64
 
 ## 슬라이스의 이진 탐색
 
+[이진 탐색 예제](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)를
+열고 **lo = mid로 바꾸기**를 누르세요. 원소가 하나 남았을 때 구간이 줄어들지
+않을 수 있습니다. 강조된 `decreases`를 눌러 실패한 조건을 확인하고 갱신식을
+복원해 다시 검사해 보세요.
+
 [표준 라이브러리의 탐색 함수](../../lib/std/verified/search.jhp)는 길이가
 0인 경우를 포함해 유효한 임의 길이의 읽기 전용 [슬라이스](language.md#슬라이스)를
 받습니다. 사전조건 `sorted(a)`는 중복 키를 허용합니다. 반복할 때마다
