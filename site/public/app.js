@@ -12,6 +12,7 @@ const $ = selector => document.querySelector(selector)
 const editor = $('#editor')
 const output = $('#output')
 const run = $('#run')
+const goals = $('#goals')
 const examples = document.querySelectorAll('#examples button')
 const moreExamples = $('#more-examples')
 const drafts = new Map()
@@ -35,7 +36,8 @@ const lessons = {
     repair: ['Restore lo = mid + 1', 'lo = mid + 1 복원']
   }
 }
-const checking = () => current === 'examples/kernel.jhp' || Boolean(lessons[current])
+const proofs = new Set(['examples/kernel.jhp', 'examples/proof_search.jhp', 'examples/equations.jhp'])
+const checking = () => proofs.has(current) || Boolean(lessons[current])
 let reports, checked = false, failedLine = 0
 
 function goToLine(line) {
@@ -111,6 +113,10 @@ function edited() {
 }
 
 function controls() {
+  goals.hidden = !/\bby\s*\{/.test(editor.value)
+  goals.disabled = Boolean(running)
+  goals.title = t('Show goals at the cursor. Shift-click for all steps.',
+    '커서 위치의 목표를 확인합니다. Shift를 누르고 클릭하면 모든 단계가 보입니다.')
   $('#run use').setAttribute('href', running ? '#stop' : '#play')
   $('#run span').textContent = running ? t('Stop', '중지') :
     checking() ? t('Check', '검사') : t('Run', '실행')
@@ -203,16 +209,27 @@ function finish(message, status = '', error = false) {
   $('#status').textContent = status
 }
 
-function execute() {
+function goalPosition(all) {
+  if (all || !editor.selectionStart) return true
+  const prefix = editor.value.slice(0, editor.selectionStart).split('\n')
+  return {line: prefix.length, column: new TextEncoder().encode(prefix.at(-1)).length + 1}
+}
+
+function execute(view = false) {
   if (running) return runner.stop()
   clearCheck()
-  const check = checking()
+  const check = Boolean(view) || checking()
   finish(check ? t('Checking…', '검사 중…') : t('Compiling…', '컴파일 중…'))
   running = true
   controls()
-  runner.start({source: editor.value, name: current, mode: check ? 'check' : 'run'}, data => {
+  runner.start({source: editor.value, name: current, mode: check ? 'check' : 'run', goals: view}, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
+    if (view) {
+      const empty = t('Place the cursor on a tactic or Shift-click Goals for all steps.',
+        '전술에 커서를 놓거나 Shift를 누른 채 목표를 클릭해 모든 단계를 확인하세요.')
+      return finish(data.output || empty, data.error ? '' : t('Checked', '검사 통과'), data.error)
+    }
     if (lessons[current]) {
       checked = !data.error
       const location = data.output?.match(/^([^\n]+):(\d+):\d+: error:/m)
@@ -225,11 +242,12 @@ function execute() {
     finish(data.output || (data.error ? t('Could not start the compiler.', '컴파일러를 시작할 수 없어요.') : ''), status, data.error || data.status)
   })
 }
-run.onclick = execute
+run.onclick = () => execute()
+goals.onclick = event => execute(goalPosition(event.shiftKey))
 editor.onkeydown = e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     e.preventDefault()
-    execute()
+    execute(e.shiftKey && !goals.hidden ? goalPosition(false) : false)
   }
 }
 editor.oninput = () => {
@@ -249,6 +267,7 @@ function select(button) {
   current = 'examples/' + filename
   $('#filename').textContent = filename.split('/').pop()
   editor.value = drafts.get(current) ?? sources[current].trimEnd()
+  editor.setSelectionRange(0, 0)
   editor.scrollTop = editor.scrollLeft = 0
   highlight()
   clearCheck()

@@ -24,7 +24,7 @@ const exampleStatuses = new Map([
   ['examples/pcc_array.jhp', 68],
 ])
 for (const [name, source] of Object.entries(examples)) {
-  if (['examples/kernel.jhp', 'examples/binary_search.jhp', 'examples/verified_increment.jhp'].includes(name)) {
+  if (['examples/kernel.jhp', 'examples/equations.jhp', 'examples/proof_search.jhp', 'examples/binary_search.jhp', 'examples/verified_increment.jhp'].includes(name)) {
     const proof = await compile({name, source, mode: 'check'})
     assert.deepEqual(proof, {output: '', error: 0, status: null})
     continue
@@ -33,7 +33,12 @@ for (const [name, source] of Object.entries(examples)) {
   assert.equal(result.error, 0, name + '\n' + result.output)
   assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
 }
-console.log('Language and kernel examples passed')
+const search = 'examples/proof_search.jhp'
+const view = await compile({mode: 'check', name: search, source: examples[search], goals: {line: 13, column: 5}})
+assert.equal(view.error, 0, view.output)
+assert.match(view.output, /apply mapped[(]x, y[)]/)
+assert.doesNotMatch(view.output, /exact h/)
+console.log('Language, kernel and goal inspection examples passed')
 
 const reports = JSON.parse(read('proofs.json'))
 for (const [file, before, after, diagnostic] of [

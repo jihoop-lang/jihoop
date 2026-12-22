@@ -87,6 +87,22 @@ try {
   await p.waitForFunction(() => document.querySelector('#output').textContent.includes('Type check passed'))
   console.log('Kernel playground, proof failure and reset passed')
 
+  await visit('?example=proof_search#playground')
+  await p.waitForFunction(() => document.querySelector('#output').textContent.includes('Type check passed'))
+  const draft = await find('#editor').inputValue()
+  await find('#editor').evaluate(el => {
+    const pos = el.value.indexOf('apply?')
+    el.setSelectionRange(pos, pos)
+  })
+  await find('#goals').click()
+  await p.waitForFunction(() => document.querySelector('#output').textContent.includes('apply mapped(x, y)'))
+  assert.doesNotMatch(await find('#output').innerText(), /exact h/)
+  await find('#goals').click({modifiers: ['Shift']})
+  await p.waitForFunction(() => document.querySelector('#output').textContent.includes('exact h'))
+  assert.equal(await find('#editor').inputValue(), draft)
+  assert.ok((await find('#colors .kw').allTextContents()).includes('apply?'))
+  console.log('Focused goals, matching lemmas, full traces and draft preservation passed')
+
   await visit('?example=verified_increment#playground')
   const cert = find('#certificate')
   await cert.waitFor()

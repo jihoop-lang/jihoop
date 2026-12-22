@@ -68,6 +68,11 @@ output. The homepage and documentation share a browser worker with an
 in-memory filesystem, a ten-second timeout and a 64 KiB output limit.
 Ctrl+Enter or Cmd+Enter runs or checks the current example.
 
+In [Goals and lemma search](https://jihoop-lang.github.io/jihoop/?example=proof_search#playground),
+place the cursor on a tactic and click **Goals** or press Ctrl+Shift+Enter.
+Shift-click **Goals** for all steps. The worker checks the current draft
+and returns the compiler's proof state and suggestions.
+
 Each example keeps a local draft until reset or reload. The kernel,
 [overflow](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)
 and [binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)

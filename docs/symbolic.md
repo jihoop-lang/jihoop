@@ -147,9 +147,16 @@ The [maximum example](../examples/verified_quantifiers.jhp) uses both clauses
 below. The first says the result bounds every element. The second rules out
 returning a larger number absent from the input.
 
-```jihoop
-ensures forall(i, 0, 3, result >= a[i])
-ensures exists(i, 0, 3, result == a[i])
+```jihoop check
+verified fn max3(a: [3]i64) -> i64
+    ensures forall(i, 0, 3, result >= a[i])
+    ensures exists(i, 0, 3, result == a[i])
+{
+    var m = a[0]
+    if m < a[1] { m = a[1] }
+    if m < a[2] { m = a[2] }
+    m
+}
 ```
 
 Both forms bind an integer in the body from the lower endpoint inclusive

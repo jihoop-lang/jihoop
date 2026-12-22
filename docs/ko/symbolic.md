@@ -141,9 +141,16 @@ verified fn count(n: i64) -> i64
 씁니다. 첫 번째는 반환값이 모든 원소 이상임을, 두 번째는 반환값이 실제
 원소 중 하나임을 뜻합니다.
 
-```jihoop
-ensures forall(i, 0, 3, result >= a[i])
-ensures exists(i, 0, 3, result == a[i])
+```jihoop check
+verified fn max3(a: [3]i64) -> i64
+    ensures forall(i, 0, 3, result >= a[i])
+    ensures exists(i, 0, 3, result == a[i])
+{
+    var m = a[0]
+    if m < a[1] { m = a[1] }
+    if m < a[2] { m = a[2] }
+    m
+}
 ```
 
 두 식 모두 하한 이상, 상한 미만의 정수를 본문에서 사용합니다. 양 끝점에는
