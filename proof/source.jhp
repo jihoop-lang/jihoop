@@ -1,11 +1,13 @@
-// Independent source semantics for unary integer functions. This reader
+// Independent source semantics for affine integer functions. This reader
 // has no compiler imports and never reads the producer's Core slots.
 import "../lib/std/arena.jhp" *
 import "../lib/std/bytes.jhp" *
 import "../lib/std/io.jhp" *
 import "core.jhp" { Affine }
 
-struct Binding { name: *u8, value: Affine }
+// Each basis vector stands for one formal argument, in source order.
+struct Linear { k: [8]i64, b: i64 }
+struct Binding { name: *u8, value: Linear, arity: i64, writable: bool }
 struct Parser {
     mem: *Arena
     rest: *u8
@@ -15,6 +17,7 @@ struct Parser {
     count: i64
     locals: [64]Binding
     used: i64
+    arity: i64
 }
 
 fn letter(c: u8) -> bool {
@@ -78,7 +81,7 @@ fn literal(p: *Parser) -> i64 {
     n
 }
 
-fn bind(p: *Parser, id: *u8, value: Affine) {
+fn bind(p: *Parser, id: *u8, value: Linear, writable: bool) {
     if p.used >= 64 { fatal("source local limit") }
     var j = 0
     while j < p.used {
@@ -87,6 +90,7 @@ fn bind(p: *Parser, id: *u8, value: Affine) {
     }
     p.locals[p.used].name = id
     p.locals[p.used].value = value
+    p.locals[p.used].writable = writable
     p.used += 1
 }
 
@@ -100,9 +104,27 @@ fn local(p: *Parser, id: *u8) -> i64 {
     0
 }
 
-fn atom(p: *Parser, depth: i64) -> Affine {
+fn accumulate(dst: *Linear, src: Linear, factor: i64) {
+    var i = 0
+    while i < 8 {
+        dst.k[i] += src.k[i] * factor
+        i += 1
+    }
+    dst.b += src.b * factor
+}
+
+fn fixed(x: Linear) -> bool {
+    var i = 0
+    while i < 8 {
+        if x.k[i] != 0 { return false }
+        i += 1
+    }
+    true
+}
+
+fn atom(p: *Parser, depth: i64) -> Linear {
     if depth > 64 { fatal("source expression depth") }
-    var v = zeroed(Affine)
+    var v = zeroed(Linear)
     if ascii_digit(p.token[0]) { v.b = literal(p); return v }
     if take(p, "(") {
         v = expr(p, depth + 1)
@@ -111,14 +133,18 @@ fn atom(p: *Parser, depth: i64) -> Affine {
     }
     let id = name(p)
     if !take(p, "(") { return p.locals[local(p, id)].value }
-    let x = expr(p, depth + 1)
-    need(p, ")")
     var i = 0
     while i < p.count {
         if equal(p.functions[i].name, id) {
-            let f = p.functions[i].value
-            v.k = f.k * x.k
-            v.b = f.k * x.b + f.b
+            let f = p.functions[i]
+            v.b = f.value.b
+            var j = 0
+            while j < f.arity {
+                if j > 0 { need(p, ",") }
+                accumulate(&v, expr(p, depth + 1), f.value.k[j])
+                j += 1
+            }
+            need(p, ")")
             return v
         }
         i += 1
@@ -127,24 +153,25 @@ fn atom(p: *Parser, depth: i64) -> Affine {
     v
 }
 
-fn product(p: *Parser, depth: i64) -> Affine {
+fn product(p: *Parser, depth: i64) -> Linear {
     var v = atom(p, depth)
     while take(p, "*") {
         let x = atom(p, depth)
-        if v.k != 0 && x.k != 0 { fatal("nonlinear source term") }
-        v.k = x.k * v.b + v.k * x.b
-        v.b *= x.b
+        var z = zeroed(Linear)
+        if fixed(x) { accumulate(&z, v, x.b) }
+        else if fixed(v) { accumulate(&z, x, v.b) }
+        else { fatal("nonlinear source term") }
+        v = z
     }
     v
 }
 
-fn expr(p: *Parser, depth: i64) -> Affine {
+fn expr(p: *Parser, depth: i64) -> Linear {
     var v = product(p, depth)
     while equal(p.token, "+") || equal(p.token, "-") {
         let sign = if take(p, "+") { 1 } else { need(p, "-"); -1 }
         let x = product(p, depth)
-        v.k += x.k * sign
-        v.b += x.b * sign
+        accumulate(&v, x, sign)
     }
     v
 }
@@ -160,7 +187,7 @@ fn delta(p: *Parser) -> i64 {
 fn countdown(p: *Parser) {
     let index = local(p, name(p))
     need(p, "!=")
-    var bound = zeroed(Affine)
+    var bound = zeroed(Linear)
     var other = -1
     if ascii_digit(p.token[0]) { bound.b = literal(p) }
     else {
@@ -171,43 +198,43 @@ fn countdown(p: *Parser) {
     var changes = zeroed([64]i64)
     while !take(p, "}") {
         let i = local(p, name(p))
-        if i == 0 { fatal("cannot update source parameter") }
+        if !p.locals[i].writable { fatal("cannot update immutable source binding") }
         changes[i] += delta(p)
         if !equal(p.token, "}") { separator(p) }
     }
     let step = changes[index] - (if other < 0 { 0 } else { changes[other] })
     if step != -1 && step != 1 { fatal("invalid source countdown") }
-    var times = zeroed(Affine)
-    times.k = (bound.k - p.locals[index].value.k) * step
-    times.b = (bound.b - p.locals[index].value.b) * step
+    var times = zeroed(Linear)
+    accumulate(&times, bound, step)
+    accumulate(&times, p.locals[index].value, -step)
     var i = 0
     while i < p.used {
-        p.locals[i].value.k += times.k * changes[i]
-        p.locals[i].value.b += times.b * changes[i]
+        accumulate(&p.locals[i].value, times, changes[i])
         i += 1
     }
 }
 
-fn body(p: *Parser, id: *u8, arg: *u8) -> Affine {
-    var v = zeroed(Affine)
+fn body(p: *Parser, id: *u8) -> Linear {
+    var v = zeroed(Linear)
     if take(p, "if") {
+        if p.arity != 1 { fatal("source recursion requires one parameter") }
+        let arg = p.locals[0].name
         need(p, arg); need(p, "=="); need(p, "0"); need(p, "{"); need(p, "return")
         v.b = literal(p)
         take(p, ";"); need(p, "}"); separator(p)
         take(p, "return")
         need(p, id); need(p, "("); need(p, arg); need(p, "-"); need(p, "1"); need(p, ")")
-        if take(p, "+") { v.k = literal(p) }
-        else { need(p, "-"); v.k = -literal(p) }
+        if take(p, "+") { v.k[0] = literal(p) }
+        else { need(p, "-"); v.k[0] = -literal(p) }
         return v
     }
-    p.used = 0
-    v.k = 1
-    bind(p, arg, v)
-    while take(p, "var") {
+    while equal(p.token, "var") || equal(p.token, "let") {
+        let writable = take(p, "var")
+        if !writable { need(p, "let") }
         let key = name(p)
         need(p, "=")
         let init = expr(p, 0)
-        bind(p, key, init)
+        bind(p, key, init, writable)
         separator(p)
     }
     if take(p, "while") { countdown(p); separator(p) }
@@ -229,18 +256,30 @@ pub fn verify(mem: *Arena, source: *u8, expected: Affine) {
             j += 1
         }
         need(p, "(")
-        let arg = name(p)
-        need(p, ":"); need(p, "i64"); need(p, ")"); need(p, "->"); need(p, "i64"); need(p, "{")
-        let v = body(p, id, arg)
+        p.used = 0
+        while !take(p, ")") {
+            if p.used == 8 { fatal("source parameter limit") }
+            if p.used > 0 { need(p, ",") }
+            let arg = name(p)
+            need(p, ":"); need(p, "i64")
+            var basis = zeroed(Linear)
+            basis.k[p.used] = 1
+            bind(p, arg, basis, false)
+        }
+        p.arity = p.used
+        need(p, "->"); need(p, "i64"); need(p, "{")
+        let v = body(p, id)
         take(p, ";"); need(p, "}")
         if equal(id, "main") {
             if p.token[0] != 0 { fatal("source main must be last") }
-            if v.k != expected.k || v.b != expected.b { fatal("source and Core results differ") }
+            if p.arity > 1 { fatal("source main has too many arguments") }
+            if v.k[0] != expected.k || v.b != expected.b { fatal("source and Core results differ") }
             return
         }
         if p.count == 64 { fatal("source function limit") }
         p.functions[p.count].name = id
         p.functions[p.count].value = v
+        p.functions[p.count].arity = p.arity
         p.count += 1
     }
     fatal("expected source main")

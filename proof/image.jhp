@@ -6,10 +6,10 @@ import "../lib/std/bytes.jhp" *
 import "../lib/std/io.jhp" *
 import "core.jhp" { Affine, emit, number, replay }
 
-fn elf(mem: *Arena, arch: i64, k: i64, b: i64, table: *u8) -> *Buffer {
+fn elf(mem: *Arena, arch: i64, k: i64, b: i64, table: *u8, split: bool) -> *Buffer {
     let image = buffer(mem)
     let base = 0x400000
-    let size = if table != null { 140 + 256 } else { 120 + (if arch == 1 { 22 } else { 24 }) }
+    let size = if split { 156 + 512 } else if table != null { 140 + 256 } else { 120 + (if arch == 1 { 22 } else { 24 }) }
     emit(image, 0x00010102464c457f, 8)
     emit(image, 0, 8)
     emit(image, 2, 2)
@@ -31,7 +31,30 @@ fn elf(mem: *Arena, arch: i64, k: i64, b: i64, table: *u8) -> *Buffer {
     emit(image, size, 8)
     emit(image, size, 8)
     emit(image, 65536, 8)
-    if table != null {
+    if split {
+        // Index the second bank exactly when the process argc is >=256.
+        if arch == 1 {
+            append_string(image, "\x8b\x3c\x24\x40\x0f\xb6\xc7") // mov edi,[rsp], movzx eax,dil
+            emit(image, 0x0100ff81, 6) // cmp edi,256
+            emit(image, 0x0572, 2) // jb past the add
+            emit(image, 0x010005, 5) // add eax,256
+            emit(image, 0xb8b60f, 3) // movzx edi,[rax+table]
+            emit(image, base + 156, 4)
+            emit(image, 0xe7b8, 5)
+            emit(image, 0x0b0f050f, 4)
+        } else {
+            emit(image, 0xb94003e0, 4) // ldr w0,[sp]
+            emit(image, 0x12001c02, 4) // and w2,w0,255
+            emit(image, 0x7104001f, 4) // cmp w0,256
+            emit(image, 0x54000043, 4) // b.lo .+8
+            emit(image, 0x11040042, 4) // add w2,w2,256
+            emit(image, 0x10000081, 4) // adr x1,.+16
+            emit(image, 0x38626820, 4) // ldrb w0,[x1,x2]
+            emit(image, 0x52800bc8, 4)
+            emit(image, 0xd4000001, 4)
+        }
+        append(image, table, 512)
+    } else if table != null {
         // Both entry sequences are exactly 20 bytes.
         if arch == 1 {
             emit(image, 0x243cb60f, 4) // movzx edi,byte [rsp]
@@ -90,7 +113,7 @@ fn constant(b: *Buffer, n: i64) {
     else { push(b, n) }
 }
 
-fn wasm(mem: *Arena, k: i64, b: i64, size: i64, table: *u8) -> *Buffer {
+fn wasm(mem: *Arena, k: i64, b: i64, size: i64, table: *u8, split: bool) -> *Buffer {
     let image = buffer(mem)
     let part = buffer(mem)
     emit(image, 0x000000016d736100, 8)
@@ -125,6 +148,14 @@ fn wasm(mem: *Arena, k: i64, b: i64, size: i64, table: *u8) -> *Buffer {
     constant(code, 0)
     if table != null {
         emit(code, 0x00002d, 3) // low byte of argc
+        if split {
+            constant(code, 0)
+            emit(code, 0x000228, 3) // i32.load argc
+            constant(code, 256)
+            push(code, 0x4f) // i32.ge_u
+            constant(code, 8)
+            emit(code, 0x6a74, 2) // shift left, add to the residue
+        }
         emit(code, 0x08002d, 3) // lookup at offset 8
     } else {
         emit(code, 0x000228, 3)
@@ -142,8 +173,9 @@ fn wasm(mem: *Arena, k: i64, b: i64, size: i64, table: *u8) -> *Buffer {
     section(image, 10, part)
     if table != null {
         emit(part, 0x0b08410001, 5) // active data segment at address 8
-        leb(part, 256)
-        append(part, table, 256)
+        let entries = if split { 512 } else { 256 }
+        leb(part, entries)
+        append(part, table, entries)
         section(image, 11, part)
     }
     push(image, 0)
@@ -155,11 +187,12 @@ fn wasm(mem: *Arena, k: i64, b: i64, size: i64, table: *u8) -> *Buffer {
 include "translation.jhp"
 
 pub fn build(mem: *Arena, arch: i64, cert: *Buffer, value: Affine) -> *Buffer {
+    if value.wasm_mask && arch != 3 { fatal("PCC pointer width disagrees with target") }
     let k = value.k & 255
     let b = value.b & 255
-    let image = if arch == 3 { wasm(mem, k, b, cert.len, value.table) } else { elf(mem, arch, k, b, value.table) }
+    let image = if arch == 3 { wasm(mem, k, b, cert.len, value.table, value.split) } else { elf(mem, arch, k, b, value.table, value.split) }
     append(image, cert.data, cert.len)
-    if value.table != null { validate_dispatch(image, arch, value.table) }
+    if value.table != null { validate_dispatch(image, arch, value.table, value.split) }
     else { validate_affine(image, arch, value) }
     emit(image, cert.len, 8)
     push(image, arch)
@@ -181,7 +214,7 @@ pub fn verify(mem: *Arena, file: *Buffer, show: bool) -> Affine {
     if expected.len != file.len || !equal_bytes(expected.data, file.data, file.len) {
         fatal("executable does not match checked Core")
     }
-    if value.table != null { validate_dispatch(file, arch, value.table) }
+    if value.table != null { validate_dispatch(file, arch, value.table, value.split) }
     else { validate_affine(file, arch, value) }
     return value
 }

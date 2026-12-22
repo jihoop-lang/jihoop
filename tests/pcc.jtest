@@ -48,9 +48,13 @@ write_bytes(args[1],data[:offset+1] + b"!" + data[offset+2:])` "${tmp}/prog" "${
         exec "${tmp}/ordinary" "a" status 127
         exec "${tmp}/checked" "a" status 127
     }
-    test branch "Reject a comparison that depends on upper argument bits" {
+    test branch "Keep argument counts 1 and 257 distinct" {
         write "${tmp}/source.jhp" "fn main(n:i64)->i64 { if n == 1 { return 3 }; 4 }"
-        exec "${bin}" "build" "-O3" "--pcc" "${tmp}/source.jhp" "-o" "${tmp}/prog" status 1 diagnostic "unsupported PCC operation"
+        exec "${bin}" "build" "-O3" "--pcc" "${tmp}/source.jhp" "-o" "${tmp}/prog"
+        exec "out/jproof" "${tmp}/prog" stdout "checked executable\nchecked control flow: 256 residue classes with signed argument ranges\n"
+        exec "${tmp}/prog" status 3
+        script `import "@std/testing.jhps" { run_checked }
+run_checked([args[0], ...["x" for _ in range(256)]], {}, 4)` "${tmp}/prog"
     }
     test image "Bind all executable bytes and require a complete footer" {
         exec "${bin}" "build" "--pcc" "-O3" "examples/pcc.jhp" "-o" "${tmp}/prog"
@@ -93,8 +97,54 @@ group collection-models "Enumerate invariant-satisfying states of standard colle
     }
 }
 
-group flow-proof "Check scalar control graphs on all argument residues" {
+group flow-proof "Check control graphs and stack arrays on all argument residues" {
     before { needs jproof env "PATH" "" }
+    test array "Track a dynamic write and pass the array by value" {
+        exec "${bin}" "build" "-O3" "--pcc" "examples/pcc_array.jhp" "-o" "${tmp}/prog"
+        exec "out/jproof" "${tmp}/prog" stdout "checked executable\nchecked control flow: 256 residue classes\n"
+        exec "${tmp}/prog" "a" "b" status 70
+    }
+    test borrow "Replay caller-visible slice stores and a length-checked loop" {
+        exec "${bin}" "build" "-O3" "--pcc" "examples/pcc_slice.jhp" "-o" "${tmp}/prog"
+        exec "out/jproof" "${tmp}/prog" stdout "checked executable\nchecked control flow: 256 residue classes with signed argument ranges\n"
+        exec "${tmp}/prog" "a" "b" status 49
+    }
+    test bounds "Reject an array access failing only for one residue" {
+        write "${tmp}/bad.jhp" "fn main(n:i64)->i64 { let a=[1,2,3]; a[n & 3] }"
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "${tmp}/bad.jhp" status 1 diagnostic "PCC index out of bounds"
+    }
+    test endpoint "Distinguish an empty subrange from a readable element" {
+        write "${tmp}/bad.jhp" "fn main(n:i64)->i64 { let a=[1,2,3]; a[(n & 3)..][0] }"
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "${tmp}/bad.jhp" status 1 diagnostic "PCC index out of bounds"
+    }
+    test span "Reject unaligned, narrowed and out-of-frame forged references" {
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "examples/pcc_array.jhp"
+        script `let data = read_bytes(args[0])
+var pc = 56
+while data[pc] != 5 { pc += 40 }
+let size = pc + 24
+assert(data[size] == 4)
+write_bytes(args[1], data[:size] + b"\xff" + data[size+1:])
+write_bytes(args[2], data[:size] + b"\x01" + data[size+1:])
+while data[pc] != 6 { pc += 40 }
+write_bytes(args[3], data[:pc+24] + b"\x04" + data[pc+25:])` "${tmp}/proof" "${tmp}/large" "${tmp}/small" "${tmp}/narrow"
+        exec "out/jproof" "${tmp}/large" status 1 diagnostic "invalid PCC slot range"
+        exec "out/jproof" "${tmp}/small" status 1 diagnostic "invalid PCC memory access"
+        exec "out/jproof" "${tmp}/narrow" status 1 diagnostic "PCC requires word-sized memory access"
+    }
+    test signed "Compare high words on the negative tail even though argc cannot be negative" {
+        write "${tmp}/src.jhp" "fn main(n:i64)->i64 { if 0 > n { return 91 }; if n <= 255 { return n }; 0 }"
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "${tmp}/src.jhp"
+        script `let data = read_bytes(args[0])
+var pc = 64 + data[8] + data[9] * 256
+while data[pc] != 2 || data[pc+16] != 91 { pc += 40 }
+write_bytes(args[1], data[:pc+17] + b"\x01" + data[pc+18:])` "${tmp}/proof" "${tmp}/altered"
+        exec "out/jproof" "${tmp}/altered" status 1 diagnostic "optimization changed the result"
+    }
+    test wrapping "Refuse a guard whose left side can wrap" {
+        write "${tmp}/src.jhp" "fn main(n:i64)->i64 { if n + 1 > 0 { return 1 }; 0 }"
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "${tmp}/src.jhp" status 1 diagnostic "comparison needs a byte bound"
+    }
     test residues "Run every exit table entry and cross the byte boundary" {
         exec "${bin}" "build" "--pcc" "-O3" "examples/pcc_flow.jhp" "-o" "${tmp}/prog"
         script `import "@std/testing.jhps" { run_checked }
@@ -227,6 +277,25 @@ group pointer-refinement "Compare mutable tree operations with the indexed kerne
 
 group pipeline-proof "Compare independent source semantics with checked Core and exit code" {
     before { needs jproof env "PATH" "" }
+    test helpers "Bind multiple ordered parameters and constant calls to the source" {
+        exec "${bin}" "build" "--pcc" "--inductive" "-O3" "examples/pcc_helpers.jhp" "-o" "${tmp}/prog"
+        exec "out/jproof" "${tmp}/prog" "examples/pcc_helpers.jhp" stdout "checked source result\nchecked executable\nchecked Core result: 7 * argc + 11\n"
+        exec "${tmp}/prog" "x" status 25
+        script `let source = read_text("examples/pcc_helpers.jhp")
+write_text(args[0],source.replace("y * 2", "y * 258"))
+write_text(args[1],source.replace("acc, bias()", "bias(), acc"))
+write_text(args[2],source.replace("acc, bias()", "acc"))` "${tmp}/changed.jhp" "${tmp}/swap.jhp" "${tmp}/few.jhp"
+        exec "out/jproof" "${tmp}/prog" "${tmp}/changed.jhp" status 1 diagnostic "source and Core results differ"
+        exec "out/jproof" "${tmp}/prog" "${tmp}/swap.jhp" status 1 diagnostic "source and Core results differ"
+        exec "out/jproof" "${tmp}/prog" "${tmp}/few.jhp" status 1 diagnostic "source proof expected ,"
+    }
+    test constant "Check a nullary entry and all eight parameter positions" {
+        write "${tmp}/src.jhp" "fn mix(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,h:i64)->i64 { a-b+c-d+e-f+g*h*0 } fn main()->i64 { mix(8,7,6,5,4,3,2,1) }"
+        exec "${bin}" "check" "--core-proof" "${tmp}/proof" "--inductive" "${tmp}/src.jhp"
+        exec "out/jproof" "${tmp}/proof" "${tmp}/src.jhp" status 1 diagnostic "nonlinear source term"
+        write "${tmp}/ok.jhp" "fn mix(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,h:i64)->i64 { a-b+c-d+e-f+g-2*h } fn main()->i64 { mix(8,7,6,5,4,3,2,1) }"
+        exec "out/jproof" "${tmp}/proof" "${tmp}/ok.jhp" stdout "checked source result\nchecked Core result: 0 * argc + 3\n"
+    }
     test source "Check whole-word source agreement for a loop and a recursive helper" {
         exec "${bin}" "build" "--pcc" "--inductive" "-O3" "examples/pcc_induction.jhp" "-o" "${tmp}/prog"
         exec "out/jproof" "${tmp}/prog" "examples/pcc_induction.jhp" stdout "checked source result\nchecked executable\nchecked Core result: 6 * argc + 14\n"

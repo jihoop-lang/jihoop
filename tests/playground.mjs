@@ -20,6 +20,8 @@ const exampleStatuses = new Map([
   // With no additional arguments, argc includes only the program name.
   ['examples/pcc_flow.jhp', 3],
   ['examples/pcc_induction.jhp', 20],
+  ['examples/pcc_helpers.jhp', 18],
+  ['examples/pcc_array.jhp', 68],
 ])
 for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/kernel.jhp') {

@@ -1,8 +1,20 @@
 // A residue r denotes every 64-bit input 256*q+r. Each initialized
 // register denotes k*q+b. Only constant guards may select an edge.
 struct Block { inputs: i64, slots: i64, length: i64, code: *u8 }
-struct Program { blocks: *Block, count: i64, fuel: i64, words: i64, mem: *Arena }
-struct Reg { ready: bool, term: Affine }
+struct Program {
+    blocks: *Block
+    count: i64
+    fuel: i64
+    words: i64
+    mem: *Arena
+    wasm_mask: bool
+    residue: i64
+    band: i64
+    split: bool
+}
+// A reference can only address a bounded run of slots in a live frame.
+// Calls may borrow references. Loads, stores and returns must be scalar.
+struct Reg { ready: bool, term: Affine, base: *Reg, count: i64 }
 
 fn graph(code: *Buffer, mem: *Arena) -> Program {
     var m = zeroed(Machine)
@@ -46,8 +58,10 @@ fn validate(p: *Program, f: *Block) {
         let y = number(i + 24)
         let edge = number(i + 32)
         let control = op == 1 || op == 8 || op == 9
-        if ((control || op == 12) && d != 0) || ((op == 1 || op == 8) && x != 0) ||
-            ((control || op == 2) && y != 0) || (op != 8 && op != 9 && op != 10 && edge != 0) {
+        let check = op == 34 || op == 42 || op == 43
+        let mask = op == 18 && edge == 4
+        if ((control || check || op == 12) && d != 0) || ((op == 1 || op == 8) && x != 0) ||
+            ((control || op == 2) && y != 0) || (op != 8 && op != 9 && op != 10 && !mask && edge != 0) {
             fatal("noncanonical PCC graph operand")
         }
         if op == 8 || op == 9 {
@@ -60,7 +74,21 @@ fn validate(p: *Program, f: *Block) {
             }
         } else if op == 12 && y == 1 { index(x, f.slots); }
         else if op == 2 { index(d, f.slots); }
-        else if op == 4 && y == 1 { index(d, f.slots); index(x, f.slots); }
+        else if op == 4 || op == 5 {
+            index(d, f.slots)
+            index(x, f.slots)
+            if y < 1 || y > f.slots - x || (op == 4 && y > f.slots - d) {
+                fatal("invalid PCC slot range")
+            }
+        } else if op == 6 || op == 7 {
+            index(d, f.slots)
+            index(x, f.slots)
+            if y != 8 { fatal("PCC requires word-sized memory access") }
+        } else if check {
+            index(x, f.slots)
+            if op != 34 { index(y, f.slots); }
+            else if y < 1 { fatal("invalid PCC array length") }
+        }
         else if (op >= 13 && op <= 15) || op == 18 || (op >= 23 && op <= 28) {
             index(d, f.slots); index(x, f.slots); index(y, f.slots);
         } else if op != 1 { fatal("unsupported PCC operation in control graph") }
@@ -68,12 +96,49 @@ fn validate(p: *Program, f: *Block) {
     }
 }
 
+fn initialized(r: *Reg) -> Reg {
+    if !r.ready { fatal("uninitialized PCC graph slot") }
+    *r
+}
+
 fn term(r: *Reg) -> Affine {
     if !r.ready { fatal("uninitialized PCC graph slot") }
+    if r.base != null { fatal("PCC expected a scalar word") }
     r.term
 }
 
-fn eval_op(op: i64, a: Affine, b: Affine) -> Affine {
+fn known(r: *Reg) -> i64 {
+    let v = term(r)
+    if v.k != 0 { fatal("PCC needs a constant index per residue") }
+    v.b
+}
+
+fn cell(r: *Reg) -> *Reg {
+    if !r.ready || r.base == null || r.count < 1 { fatal("invalid PCC memory access") }
+    r.base
+}
+
+fn offset(r: *Reg, bytes: i64) -> Reg {
+    var ref = initialized(r)
+    if bytes < 0 || bytes > ref.count * 8 || (bytes & 7) != 0 { fatal("invalid PCC array offset") }
+    ref.base += bytes / 8
+    ref.count -= bytes / 8
+    ref
+}
+
+// Every comparison of the unmodified argument with a byte constant
+// is constant on each tail. The singleton between the tails uses q=0.
+// Arbitrary affine operands could wrap around, so reject them here.
+fn representative(p: *Program, a: Affine, b: Affine) -> i64 {
+    if a.k == 0 { return a.b }
+    if a.k != 256 || a.b != p.residue || b.k != 0 || b.b < 0 || b.b > 255 {
+        fatal("unsupported PCC operation: comparison needs a byte bound on argc")
+    }
+    p.split = true
+    p.residue + p.band * 256
+}
+
+fn eval_op(p: *Program, op: i64, a: Affine, b: Affine) -> Affine {
     var v = zeroed(Affine)
     if op == 13 || op == 14 {
         let sign = if op == 13 { 1 } else { -1 }
@@ -88,10 +153,11 @@ fn eval_op(op: i64, a: Affine, b: Affine) -> Affine {
             !(b.k == 0 && b.b >= 0 && b.b < 256) { fatal("PCC requires byte mask") }
         v.b = a.b & b.b
     } else {
-        if a.k != 0 || b.k != 0 { fatal("unsupported PCC operation: comparison needs bounded operands") }
-        if (op == 23 && a.b == b.b) || (op == 24 && a.b != b.b) ||
-            (op == 25 && a.b < b.b) || (op == 26 && a.b <= b.b) ||
-            (op == 27 && a.b > b.b) || (op == 28 && a.b >= b.b) { v.b = 1 }
+        let x = representative(p, a, b)
+        let y = representative(p, b, a)
+        if (op == 23 && x == y) || (op == 24 && x != y) ||
+            (op == 25 && x < y) || (op == 26 && x <= y) ||
+            (op == 27 && x > y) || (op == 28 && x >= y) { v.b = 1 }
     }
     v
 }
@@ -104,13 +170,12 @@ fn run_graph(p: *Program, id: i64, args: *Reg, depth: i64) -> Affine {
     let regs = alloc_array(Reg, p.mem, f.slots)
     var j = 0
     while j < f.inputs {
-        regs[j].term = term(args + j)
-        regs[j].ready = true
+        regs[j] = initialized(args + j)
         j += 1
     }
     var pc = 0
     while pc < f.length {
-        if p.fuel == 0 { fatal("PCC flow step limit") }
+        if p.fuel <= 0 { fatal("PCC flow step limit") }
         p.fuel -= 1
         let i = f.code + pc * 40
         pc += 1
@@ -128,28 +193,74 @@ fn run_graph(p: *Program, id: i64, args: *Reg, depth: i64) -> Affine {
             continue
         }
         if op == 12 { return term(regs + x) }
-        var value = zeroed(Affine)
-        if op == 2 { value.b = x }
-        else if op == 4 { value = term(regs + x) }
-        else if op == 10 { value = run_graph(p, edge, regs + x, depth + 1) }
-        else { value = eval_op(op, term(regs + x), term(regs + y)) }
-        regs[d].term = value
-        regs[d].ready = true
+        if op == 4 {
+            p.fuel -= y - 1
+            if p.fuel < 0 { fatal("PCC flow step limit") }
+            j = 0
+            while j < y {
+                regs[d + j] = initialized(regs + x + j)
+                j += 1
+            }
+            continue
+        }
+        if op == 7 {
+            let target = cell(regs + x)
+            term(target)
+            target.term = term(regs + d)
+            continue
+        }
+        if op == 34 || op == 42 || op == 43 {
+            let pos = known(regs + x)
+            let len = if op == 34 { y } else { known(regs + y) }
+            if pos < 0 || pos > len || (op != 43 && pos == len) { fatal("PCC index out of bounds") }
+            continue
+        }
+        var word = zeroed(Reg)
+        word.ready = true
+        if op == 2 { word.term.b = x }
+        else if op == 5 {
+            word.base = regs + x
+            word.count = y
+        } else if op == 6 { word.term = term(cell(regs + x)) }
+        else if op == 10 { word.term = run_graph(p, edge, regs + x, depth + 1) }
+        else if op == 13 && regs[x].base != null { word = offset(regs + x, known(regs + y)) }
+        else if op == 18 && edge == 4 && regs[x].base != null && known(regs + y) == 4294967295 {
+            p.wasm_mask = true
+            word = initialized(regs + x)
+        } else { word.term = eval_op(p, op, term(regs + x), term(regs + y)) }
+        regs[d] = word
     }
     fatal("PCC control flow fell off the end")
     zeroed(Affine)
 }
 
-fn run_case(p: *Program, tmp: *Arena, r: i64) -> Affine {
+fn run_case(p: *Program, tmp: *Arena, r: i64, band: i64) -> Affine {
     reset_arena(tmp)
     p.mem = tmp
     p.fuel = 32768
     p.words = 0
     var arg = zeroed(Reg)
     arg.ready = true
-    arg.term.k = 256
+    p.split = false
+    p.residue = r
+    p.band = band
+    if band != 0 { arg.term.k = 256 }
     arg.term.b = r
     run_graph(p, 0, &arg, 0)
+}
+
+fn compare_case(a: *Program, b: *Program, tmp: *Arena, r: i64, band: i64, show: bool) -> Affine {
+    let x = run_case(a, tmp, r, band)
+    let y = run_case(b, tmp, r, band)
+    if !same(x, y) || (x.k & 255) != 0 { fatal("PCC optimization changed the result") }
+    if show {
+        print("argc = 256*q + "); print_int(r)
+        if band == 0 { print(", q = 0") }
+        else if band < 0 { print(", q < 0") }
+        else if a.split || b.split { print(", q > 0") }
+        print(" -> "); print_int(x.k); print("*q + "); print_int(x.b); println("")
+    }
+    x
 }
 
 fn equivalence(mem: *Arena, before: *Buffer, after: *Buffer, show: bool) -> Affine {
@@ -157,19 +268,25 @@ fn equivalence(mem: *Arena, before: *Buffer, after: *Buffer, show: bool) -> Affi
     var b = graph(after, mem)
     let tmp = arena()
     var out = zeroed(Affine)
-    out.table = alloc_array(u8, mem, 256)
+    out.table = alloc_array(u8, mem, 512)
     var r = 0
     while r < 256 {
-        let x = run_case(&a, tmp, r)
-        let y = run_case(&b, tmp, r)
-        if !same(x, y) || (x.k & 255) != 0 { fatal("PCC optimization changed the result") }
-        out.table[r] = (x.b & 255) as u8
-        if show {
-            print("argc = 256*q + "); print_int(r)
-            print(" -> "); print_int(x.k); print("*q + "); print_int(x.b); println("")
+        // Unless one side encountered an argc comparison, its first
+        // symbolic path already denotes every q, including zero.
+        let x = compare_case(&a, &b, tmp, r, 1, show)
+        out.table[256 + r] = (x.b & 255) as u8
+        out.table[r] = out.table[256 + r]
+        if a.split || b.split {
+            out.split = true
+            let single = compare_case(&a, &b, tmp, r, 0, show)
+            out.table[r] = (single.b & 255) as u8
+            // Negative inputs matter for Core equivalence even though
+            // a process argument count is always nonnegative.
+            compare_case(&a, &b, tmp, r, -1, show)
         }
         r += 1
     }
+    out.wasm_mask = a.wasm_mask || b.wasm_mask
     release(tmp)
     out
 }

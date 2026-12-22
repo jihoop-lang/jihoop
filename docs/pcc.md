@@ -70,7 +70,7 @@ Relating the embedded Core to a particular source file also relies on
 the frontend and extraction step. Replay provides no author authentication
 or guarantee about ordinary builds. Run it explicitly before execution.
 
-## Scalar control flow
+## Control flow and arrays
 
 [This command](../examples/pcc_flow.jhp) adds two triangular numbers to
 `argc`. It computes one with a loop and one by recursion. With two arguments
@@ -105,11 +105,11 @@ fn main(argc: i64) -> i64 {
 }
 ```
 
-The compiler automatically chooses `JFLOW 1` for branches, loops and bit
-masks. It writes two length-prefixed Core graphs. Each has a tag of -1,
+The compiler automatically chooses `JFLOW 1` for branches, loops, bit
+masks and array bounds checks. It writes two length-prefixed Core graphs. Each has a tag of -1,
 a function count and a table starting at main. Each function stores its
 arity, slot count, instruction count and five-word instructions. The fifth
-word is a label position or a callee index. A direct recursive call refers
+word is a label position, a callee index or 4 for a Wasm 32-bit mask. A direct recursive call refers
 back to the same function. Unused fields must be zero. The checker validates
 all edges and slot indices before following any path.
 
@@ -119,20 +119,39 @@ Every scalar is affine in `q` modulo 2^64. Coefficients of `q` remain
 multiples of 256, so masking with `& 7`, for example, yields a constant.
 This covers every word, including inputs above 255. Arithmetic supports
 addition, subtraction and multiplication by a per-class constant.
-Comparisons need two per-class constants. A test like `argc == 1` is
-rejected because 1 and 257 share a residue. Masking changes that test's
-meaning. Choose masked inputs only when the algorithm calls for them.
+Compare two per-class constants or compare the original `argc` with a
+constant from 0 to 255. The latter splits the proof into `q < 0`, `q = 0`
+and `q > 0`, so `argc == 1` distinguishes 1 from 257. Core comparison
+includes negative inputs. Process argument counts are nonnegative, so
+the executable needs only the statuses below 256 and those at or above
+256. Comparisons such as `argc + 1 > 0` can wrap and are rejected.
 
 Both graphs must finish and agree on both coefficients for every class.
 Each class has a budget of 32768 steps, 128 nested calls and 65536
 cumulative frame slots per graph. Exhaustion rejects the proof without
 concluding that the program diverges. Each graph allows up to 128
 functions, 8192 instructions per function, 1024 slots per frame and
-512 KiB total. This mode supports scalar `i64` parameters and results.
-It excludes pointers, heap effects and I/O. Cell proofs use `JCORE 1`
-separately.
+512 KiB total. Bulk copies cost one step per word.
 
-The dedicated backend stores one status byte per residue. The checker
+[An array example](../examples/pcc_array.jhp) updates a dynamic index
+and passes the array by value. [A slice example](../examples/pcc_slice.jhp)
+borrows part of its caller's array and mutates it. Helpers can take `i64`,
+fixed `i64` arrays, `[]i64` and `[var]i64`, and return `i64`. The checker
+tracks each reference's remaining span in a live stack frame. Indices
+must be constant within a class. A one-past reference cannot be read or
+written. References cannot be stored through a pointer or returned.
+Heap effects and I/O are excluded. Separate cell proofs use `JCORE 1`.
+
+```sh
+out/jihoop build -O3 --pcc examples/pcc_slice.jhp -o out/view
+out/jproof out/view --show
+out/view a b
+echo $?
+```
+
+For three arguments the slice sums to 36 and the updated element is 13,
+giving status 49. The dedicated backend stores one status byte per
+residue in each applicable range. The checker
 replays the graphs, compares the canonical file and independently decodes
 the fixed lookup instructions and table address on all three targets.
 It checks every entry against the derived status. The instruction decoder
@@ -173,9 +192,20 @@ fn main(n: i64) -> i64 {
 `JINDU 1` carries both Core graphs. The checker reconstructs the proof
 on each side of optimization without running the loop or unfolding a call
 chain. It compares the full 64-bit results. The same graph size limits
-apply. Each function takes one word and returns one word. It may contain
-straight-line code, one loop or one recursive case split. Other calls
-must form an acyclic graph.
+apply. Each function returns one word. A unary function may contain
+straight-line code, one loop or one recursive case split. Straight-line
+helpers take zero to eight arguments. Substitution at these call sites
+has a cumulative budget of 65536 slots. Symbolic execution allows 262144
+steps. Calls other than self-recursion must form an acyclic graph.
+
+[The helper example](../examples/pcc_helpers.jhp) combines a loop result,
+the original input and the result of a nullary function. These commands
+check the result `7 * argc + 11`.
+
+```sh
+out/jihoop build -O3 --pcc --inductive examples/pcc_helpers.jhp -o out/helpers
+out/jproof out/helpers examples/pcc_helpers.jhp
+```
 
 * At a loop header, initialized slots have candidate forms
   `a*n + b*t + c` for input `n` and iteration `t`. The first step suggests
@@ -191,10 +221,13 @@ must form an acyclic graph.
   bound for running the original recursion in an ordinary build.
 
 Passing a source file to `jproof` adds an independent comparison for
-affine results. Supply a well-formed, single-file program with unary
-`i64` functions, helpers before callers and `main` last. The small reader
+affine results. Supply a well-formed, single-file program with `i64`
+arguments and results. Define helpers with up to eight arguments before
+their callers and place `main` with zero or one argument last. The reader
+derives one coefficient per formal parameter and substitutes the actual
+arguments in order. The small reader
 supports nonnegative decimal literals up to 2147483647, parentheses,
-addition, subtraction, affine multiplication, local `var` initializers
+addition, subtraction, affine multiplication, local `let` and `var` initializers
 and calls to earlier functions. A loop compares a variable with another
 variable or a literal and updates locals by literal increments or decrements.
 The recursive form uses a literal base and adds or subtracts a literal
