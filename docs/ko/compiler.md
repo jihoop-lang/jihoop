@@ -16,6 +16,7 @@
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
 | `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일를 검사합니다. |
+| `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |

@@ -16,6 +16,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check --lib lib/std/option.jhp` | Check a library without requiring a `main` function. |
 | `out/jihoop check examples/kernel.jhp` | Check a proof without a runtime entry point. |
+| `out/jihoop check --explain examples/verified_search.jhp` | Show [symbolic proofs and failing branches](symbolic.md#understand-a-failed-proof) on standard error. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |

@@ -55,6 +55,31 @@ then use the callee's postconditions for a fresh symbolic result. See
 `maximum`. Ordinary callers must respect preconditions themselves.
 There are no runtime contract checks.
 
+## Understand a failed proof
+
+Remove the precondition from `next` above. The diagnostic shows one
+input that violates the signed range and a possible restriction.
+
+```text
+counterexample: next(x = 9223372036854775807)
+to exclude this case, consider requires x < 9223372036854775807
+```
+
+Choose a restriction only if it fits your callers. You can also handle
+the boundary in the body. Run `jihoop check --explain FILE.jhp` to see
+the last 24 guard decisions on a failing symbolic path. A successful
+check reports the number of arithmetic certificates per verified integer
+function and which loops used induction or an unroll bound.
+
+For scalar and fixed-array arguments the checker tries to construct
+integers from the projected bounds and checks every original path
+inequality, including the violated obligation. This bounded diagnostic
+search cannot turn a failed verification into a success. A possible
+state after an inductive loop, an abstract memory read or a call
+summarized by its contract can be unreachable. In those cases, or when
+the search finds no assignment, the message says
+`no concrete counterexample established`.
+
 ## Verify a loop by induction
 
 ```jihoop check

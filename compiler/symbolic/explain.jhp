@@ -1,0 +1,224 @@
+// Diagnostics are downstream of a failed proof. A candidate must
+// satisfy every original inequality, including the negated obligation.
+// No candidate or search decision participates in accepting a proof.
+struct Candidate {
+    value: [LIN_VARS]i64
+    remaining: i64
+    facts: *Fact
+}
+
+// Evaluate the sign in base 2^32, without wrapping the mathematical
+// products into machine words. Each product adds at most 2^57+2^26
+// to the high limb. 32 such terms and LIN_HIGH still fit signed i64.
+fn holds_at(m: *Candidate, row: *Linear, count: i64) -> bool {
+    let mask = LIN_BASE - 1
+    var hi = row.hi
+    var lo = row.lo
+    var i = 0
+    while i < count {
+        let x = m.value[i]
+        let c = row.coeff[i]
+        let part = lo + (x & mask) * c
+        lo = part & mask
+        hi += (x >> 32) * c + (part >> 32)
+        i += 1
+    }
+    hi >= 0
+}
+
+fn in_halfspace(m: *Candidate, rows: *Elimination, col: i64, x: i64) -> bool {
+    m.value[col] = x
+    var row = rows
+    while row != null {
+        m.remaining -= 1
+        if m.remaining <= 0 || !holds_at(m, row.form, col + 1) { return false }
+        row = row.next
+    }
+    true
+}
+
+// Rows with positive coefficients give an increasing predicate, those
+// with negative coefficients a decreasing one. Binary search covers
+// both signed endpoints without ever computing hi-lo.
+fn endpoint(m: *Candidate, rows: *Elimination, col: i64, lower: bool) -> i64 {
+    var lo = -9223372036854775808
+    var hi = 9223372036854775807
+    while lo < hi && m.remaining > 0 {
+        var mid = (lo & hi) + ((lo ^ hi) >> 1)
+        if !lower { mid += (lo ^ hi) & 1 }
+        if in_halfspace(m, rows, col, mid) {
+            if lower { hi = mid } else { lo = mid }
+        } else if lower { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    lo
+}
+
+// Lift the final projection in reverse elimination order. Rational
+// projections can have holes over integers. Try small numbers and both
+// interval boundaries, then decline to report an example if unresolved.
+fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
+    if m.remaining <= 0 { return false }
+    m.remaining -= 1
+    if col == v.variables {
+        var f = m.facts
+        while f != null {
+            m.remaining -= 1
+            if m.remaining <= 0 || !holds_at(m, f.form, col) { return false }
+            f = f.next
+        }
+        return true
+    }
+    if col < v.projection { return false }
+    let lo = endpoint(m, v.positive[col], col, true)
+    let hi = endpoint(m, v.negative[col], col, false)
+    if lo > hi || m.remaining <= 0 { return false }
+    let choices = [0, 1, -1, lo, hi]
+    var i = 0
+    while i < 5 {
+        let n = choices[i]
+        var prior = 0
+        while prior < i && choices[prior] != n { prior += 1 }
+        if prior == i && lo <= n && n <= hi {
+            m.value[col] = n
+            if lift_candidate(v, m, col + 1) { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+struct Decision {
+    site: *Token
+    taken: bool
+    previous: *Decision
+}
+
+fn explaining(v: *Prover) -> bool {
+    let opt = v.q.compiler.cubical
+    opt != null && opt.explain
+}
+
+fn record_decision(v: *Prover, path: *IntPath, site: *Token, taken: bool) {
+    let d = alloc_one(Decision, v.mem)
+    d.site = site
+    d.taken = taken
+    d.previous = path.decisions
+    path.decisions = d
+}
+
+fn show_decisions(d: *Decision, limit: i64) {
+    if d == null { return }
+    if limit == 0 { put(2, "  ...\n"); return }
+    show_decisions(d.previous, limit - 1)
+    put(2, "  guard at ")
+    put_int(2, d.site.line)
+    put(2, ":")
+    put_int(2, d.site.col)
+    put(2, if d.taken { " was true\n" } else { " was false\n" })
+}
+
+fn show_candidate(v: *Prover, m: *Candidate) {
+    put(2, "counterexample: ")
+    put(2, v.owner.text)
+    put(2, "(")
+    var p = v.function.args
+    var slot = 0
+    while p != null {
+        put(2, p.name.text)
+        put(2, " = ")
+        if p.ty.kind == TY_ARRAY {
+            put(2, "[")
+            var i = 0
+            while i < p.ty.count {
+                if i != 0 { put(2, ", ") }
+                put_int(2, m.value[slot + i])
+                i += 1
+            }
+            put(2, "]")
+            slot += p.ty.count
+        } else {
+            put_int(2, m.value[slot])
+            slot += 1
+        }
+        if p.next != null { put(2, ", ") }
+        p = p.next
+    }
+    put(2, ")\n")
+}
+
+fn suggest_bound(v: *Prover, bad: *Linear, message: *u8) {
+    let p = v.function.args
+    if v.variables != 1 || p == null || p.ty != v.q.compiler.int_ty ||
+        (!equal(message, "possible i64 overflow") && !equal(message, "possible i64 underflow")) { return }
+    if bad.hi < -2147483648 || bad.hi > 2147483647 { return }
+    let n = bad.hi * LIN_BASE + bad.lo
+    let upper = bad.coeff[0] == 1
+    if (!upper && bad.coeff[0] != -1) || (upper && n == -9223372036854775808) { return }
+    put(2, "to exclude this case, consider requires ")
+    put(2, p.name.text)
+    put(2, if upper { " < " } else { " > " })
+    put_int(2, if upper { -n } else { n })
+    put(2, "\n")
+}
+
+fn unproved(v: *Prover, site: *Token, facts: *Fact, message: *u8) {
+    error_prefix(site)
+    put(2, message)
+    put(2, "\n")
+    show_excerpt(site)
+    let p = v.current
+    let law = v.function.contract_item.contract.integer
+    var reason: *u8 = null
+    if has_prefix(message, "unsupported") { reason = "unsupported arithmetic" }
+    else if v.heap_base != 0 || law.resources != null || law.shape != 0 || law.transform != 0 {
+        reason = "the proof uses abstract memory"
+    } else if p != null { reason = p.approximation }
+    var m = zeroed(Candidate)
+    m.facts = facts
+    m.remaining = 100000
+    if reason == null && lift_candidate(v, &m, 0) {
+        show_candidate(v, &m)
+        suggest_bound(v, facts.form, message)
+    } else {
+        put(2, "no concrete counterexample established")
+        if reason != null { put(2, " ("); put(2, reason); put(2, ")") }
+        put(2, "\n")
+    }
+    if explaining(v) && p != null {
+        put(2, "verification path in ")
+        put(2, v.owner.text)
+        put(2, "\n")
+        show_decisions(p.decisions, 24)
+        put(2, "  failed obligation at line ")
+        put_int(2, site.line)
+        put(2, "\n")
+    }
+    exit(1)
+}
+
+fn explain_success(e: *Execution) {
+    let v = e.prover
+    put(2, "verified ")
+    put(2, v.owner.text)
+    put(2, " (")
+    put_int(2, v.proofs)
+    put(2, " linear certificates")
+    if v.heap_proofs != 0 {
+        put(2, ", ")
+        put_int(2, v.heap_proofs)
+        put(2, " heap paths")
+    }
+    put(2, ")\n")
+    var loop = e.body.int_loops
+    while loop != null {
+        put(2, "  loop at line ")
+        put_int(2, loop.site.line)
+        if loop.limit == 0 { put(2, " checked by invariant and decreasing measure\n") }
+        else {
+            put(2, " checked with unroll bound ")
+            put_int(2, loop.limit)
+            put(2, "\n")
+        }
+        loop = loop.next
+    }
+}
