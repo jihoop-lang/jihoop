@@ -1,0 +1,479 @@
+// C lvalues stay as places until an operator needs their value. Arrays
+// decay here, never under sizeof, address-of or array initialization.
+fn cc_value(u: *CUnit, v: *Value) -> *Value {
+    let c = u.c
+    let ty = cc_plain(u, v.ty)
+    if ty.kind == TY_ARRAY {
+        var base = ty.base
+        if ty != v.ty { base = cc_const(u, base) }
+        return value(c, pointer(c, base), address(c, v, c.prev))
+    }
+    let frozen = freeze(c, v)
+    if v.mode == LOCAL && ty.size < 8 && ty.kind != TY_SIGNED && ty.kind != TY_RECORD {
+        // A byte store via an alias need not have initialized a whole slot.
+        return value(c, ty, narrow_word(c, ty, frozen.pos))
+    }
+    if ty != frozen.ty { return value(c, ty, frozen.pos) }
+    frozen
+}
+
+fn cc_pointer(ty: *Ty) -> bool { ty.kind == TY_PTR || callable_type(ty) }
+
+fn cc_symbol(c: *Compiler, s: *ObjectSymbol, addend: i64) -> i64 {
+    let pos = slots(c, 1)
+    emit(c, OP_SYMBOL, pos, addend, 0).symbol = s
+    pos
+}
+
+fn cc_null(v: *Value) -> bool { v.is_literal && v.number == 0 }
+
+fn cc_test(u: *CUnit, site: *Token, input: *Value) -> i64 {
+    let c = u.c
+    let v = cc_value(u, input)
+    if v.ty.kind == TY_FLOAT {
+        return math_value(c, OP_NE, v.ty, c.bool_ty, v.pos, immediate(c, 0)).pos
+    }
+    if !cc_integer(u, v.ty) && !cc_pointer(v.ty) { error(site, "expected a C scalar condition") }
+    binary(c, OP_NE, v.pos, immediate(c, 0))
+}
+
+fn cc_compatible(u: *CUnit, a: *Ty, b: *Ty) -> bool {
+    if a == b { return true }
+    if a.kind != TY_PTR || b.kind != TY_PTR { return false }
+    let x = cc_plain(u, a.base)
+    let y = cc_plain(u, b.base)
+    x == y || x == u.c.unit || y == u.c.unit
+}
+
+fn cc_convert(u: *CUnit, site: *Token, input: *Value, dest: *Ty, explicit: bool) -> *Value {
+    let c = u.c
+    let v = cc_value(u, input)
+    let ty = cc_plain(u, dest)
+    if explicit && ty == c.unit { return value(c, c.unit, 0) }
+    let from = v.ty
+    if from == ty { return v }
+    if ty == c.bool_ty { return value(c, ty, cc_test(u, site, v)) }
+    if cc_arithmetic(u, from) && cc_arithmetic(u, ty) {
+        if from == c.bool_ty && ty.kind == TY_FLOAT {
+            return cast_value(c, site, value(c, u.program.integer, v.pos), ty)
+        }
+        return cast_value(c, site, v, ty)
+    }
+    if cc_pointer(ty) && cc_null(v) {
+        let result = value(c, ty, v.pos)
+        // A zero constant cast to void * is still a null pointer constant.
+        result.is_literal = ty.kind == TY_PTR && ty.base == c.unit
+        return result
+    }
+    if ty.kind == TY_PTR && from.kind == TY_PTR && (explicit || cc_compatible(u, ty, from)) {
+        if !explicit && cc_plain(u, ty.base) == ty.base && cc_plain(u, from.base) != from.base {
+            error(site, "C conversion discards const qualifier")
+        }
+        return value(c, ty, v.pos)
+    }
+    if explicit && ty.kind == TY_PTR && cc_integer(u, from) {
+        return value(c, ty, pointer_slot(c, v.pos))
+    }
+    if explicit && numeric(ty) && from.kind == TY_PTR { return value(c, ty, narrow_word(c, ty, v.pos)) }
+    bad_type(site, ty, from)
+    null
+}
+
+fn cc_assign(u: *CUnit, site: *Token, place: *Value, input: *Value) -> *Value {
+    if place.ty.kind == TY_ARRAY || cc_readonly(u, place.ty) {
+        error(site, "assignment needs a modifiable C lvalue")
+    }
+    let v = cc_convert(u, site, input, place.ty, false)
+    store_value(u.c, site, place, v)
+    v
+}
+
+fn cc_offset(u: *CUnit, site: *Token, ptr: *Value, index: *Value, subtract: bool) -> *Value {
+    if ptr.ty.kind != TY_PTR || !cc_integer(u, index.ty) { error(site, "expected C pointer and integer offset") }
+    cc_object(u, ptr.ty.base, site)
+    offset_ptr(u.c, ptr, value(u.c, u.c.int_ty, index.pos), subtract, site)
+}
+
+fn cc_binary(u: *CUnit, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
+    let c = u.c
+    if cc_pointer(x.ty) || cc_pointer(y.ty) {
+        if k == OP_ADD && y.ty.kind == TY_PTR { return cc_offset(u, op, y, x, false) }
+        if k == OP_SUB && x.ty.kind == TY_PTR && y.ty.kind == TY_PTR {
+            let base = cc_plain(u, x.ty.base)
+            if base != cc_plain(u, y.ty.base) { error(op, "incompatible C pointer subtraction") }
+            cc_object(u, base, op)
+            let distance = narrow_word(c, u.program.difference, binary(c, OP_SUB, x.pos, y.pos))
+            return value(c, u.program.difference, binary(c, OP_DIV, distance, immediate(c, base.size)))
+        }
+        if k == OP_ADD || k == OP_SUB { return cc_offset(u, op, x, y, k == OP_SUB) }
+        let equality = k == OP_EQ || k == OP_NE
+        if k < OP_EQ || k > OP_GE || (!equality && (x.ty.kind != TY_PTR || y.ty.kind != TY_PTR)) ||
+            (!cc_compatible(u, x.ty, y.ty) && !(equality && (cc_null(x) || cc_null(y)))) {
+            error(op, "invalid C pointer operands")
+        }
+        return value(c, u.program.integer, integer_operation(c, k, u.program.size, x.pos, y.pos))
+    }
+    var ty = cc_common(u, x.ty, y.ty, op)
+    if k == OP_SHL || k == OP_SHR {
+        if !cc_integer(u, x.ty) || !cc_integer(u, y.ty) { error(op, "expected C integer shift operands") }
+        ty = cc_promote(u, x.ty)
+    }
+    let left = cc_convert(u, op, x, ty, false)
+    let right = cc_convert(u, op, y, ty, false)
+    if ty.kind == TY_FLOAT {
+        if k >= OP_EQ && k <= OP_GE {
+            return math_value(c, k, ty, u.program.integer, left.pos, right.pos)
+        }
+        if k < OP_ADD || k > OP_DIV { error(op, "invalid C floating-point operator") }
+        return math_value(c, k, ty, ty, left.pos, right.pos)
+    }
+    let pos = integer_operation(c, k, ty, left.pos, right.pos)
+    c.body.last.token = op
+    if k >= OP_EQ && k <= OP_GE { return value(c, u.program.integer, pos) }
+    return value(c, ty, narrow_word(c, ty, pos))
+}
+
+fn cc_update(u: *CUnit, site: *Token, place: *Value, prefix: bool) -> *Value {
+    let old = cc_value(u, place)
+    let k = if spelled(site, "++") { OP_ADD } else { OP_SUB }
+    let one = value(u.c, u.program.integer, immediate(u.c, 1))
+    let result = cc_assign(u, site, place, cc_binary(u, site, k, old, one))
+    if prefix { return result }
+    old
+}
+
+fn cc_constant(u: *CUnit) -> i64 {
+    let c = u.c
+    let site = c.tok
+    let saved = c.body
+    c.body = alloc_one(Body, c.mem)
+    let v = cc_value(u, cc_expr(u, 3))
+    if !cc_integer(u, v.ty) { error(site, "expected a C integer constant expression") }
+    let n = constant_words(c, site, v)[0]
+    c.body = saved
+    n
+}
+
+fn cc_string(c: *Compiler) -> *Token {
+    let first = take(c)
+    if c.tok.kind != TK_STR { return first }
+    let b = buffer(c.mem)
+    append(b, first.text, first.size)
+    while c.tok.kind == TK_STR {
+        let t = take(c)
+        append(b, t.text, t.size)
+    }
+    let result = alloc_one(Token, c.mem)
+    *result = *first
+    result.text = as_c_string(b)
+    result.size = b.len
+    result
+}
+
+fn cc_primary(u: *CUnit) -> *Value {
+    let c = u.c
+    let t = c.tok
+    if eat(c, "(") {
+        let v = cc_expr(u, 1)
+        expect(c, ")")
+        return v
+    }
+    if t.kind == TK_NUM || t.kind == TK_BYTE {
+        take(c)
+        let v = literal(c, t.number)
+        v.ty = cc_literal_type(u, t)
+        v.mode = VAL
+        return v
+    }
+    if t.kind == TK_FLOAT { return float_literal(c, take(c), null) }
+    if t.kind == TK_STR {
+        let text = cc_string(c)
+        let ty = array_type(c, c.byte_ty, text.size + 1, text)
+        layout(c, ty, text, 0)
+        var pos = 0
+        if u.initializing && u.unevaluated == 0 {
+            if c.object != null {
+                let offset = object_string(c.object, text.text, text.size)
+                pos = cc_symbol(c, c.object.strings, offset)
+            } else {
+                let offset = static_storage(c, t, ty.size, 1)
+                copy_bytes(c.static_data.data + offset, text.text, text.size)
+                pos = immediate(c, static_address(c, offset))
+            }
+        } else {
+            pos = slots(c, 1)
+            emit(c, OP_STRING, pos, text.size, 0).token = text
+        }
+        let v = value(c, ty, pos)
+        v.mode = INDIRECT
+        return v
+    }
+    if t.kind != TK_NAME { error(t, "expected a C expression") }
+    if eat(c, "__builtin_offsetof") {
+        expect(c, "(")
+        let ty = cc_plain(u, cc_type_name(u))
+        if ty.kind != TY_RECORD { error(t, "offsetof requires a C record") }
+        expect(c, ",")
+        let field = record_field(ty, cc_identifier(c))
+        expect(c, ")")
+        return value(c, u.program.size, immediate(c, field.offset))
+    }
+    cc_identifier(c)
+    let n = cc_lookup(u, t.text)
+    if n == null || n.alias { report(t, "undeclared C identifier ", t.text) }
+    if n.constant {
+        let v = literal(c, n.number)
+        v.ty = n.ty
+        v.mode = VAL
+        return v
+    }
+    if n.object != null {
+        if u.unevaluated == 0 { n.object.used = t }
+        var pos = 0
+        if u.unevaluated != 0 { pos = immediate(c, 0) }
+        else if c.object == null { pos = immediate(c, static_address(c, cc_reserve_object(c, n.object))) }
+        else { pos = cc_symbol(c, n.object.symbol, 0) }
+        let v = value(c, n.ty, pos)
+        v.mode = INDIRECT
+        return v
+    }
+    if c.body.func == null && u.unevaluated == 0 &&
+        !(u.initializing && n.function != null && !spelled(c.tok, "(")) {
+        error(t, "expected a C integer constant expression")
+    }
+    if n.function != null {
+        let fn_decl = n.function
+        if u.unevaluated == 0 { fn_decl.used = t }
+        if eat(c, "(") { return cc_call(u, t, n, null) }
+        if c.object != null {
+            if fn_decl.variadic { error(t, "variadic C function pointers are unsupported") }
+            let ty = callable(c, n.params, n.ty, true, t)
+            return value(c, ty, cc_symbol(c, cc_export(c, fn_decl), 0))
+        }
+        if fn_decl.library { error(t, "cannot take the address of a C runtime builtin") }
+        let address = function_address(c, fn_decl.func, false, t)
+        address.ty = callable(c, n.params, n.ty, false, t)
+        return address
+    }
+    let result = value(c, n.ty, n.slot)
+    result.mode = LOCAL
+    result
+}
+
+fn cc_postfix(u: *CUnit) -> *Value {
+    let c = u.c
+    var v = cc_primary(u)
+    while true {
+        let site = c.tok
+        if eat(c, "[") {
+            let x = cc_value(u, v)
+            let y = cc_value(u, cc_expr(u, 1))
+            expect(c, "]")
+            v = deref(c, cc_binary(u, site, OP_ADD, x, y), site)
+        } else if eat(c, ".") || eat(c, "->") {
+            if spelled(site, "->") {
+                v = cc_value(u, v)
+                if v.ty.kind != TY_PTR { error(site, "expected a pointer to a C record") }
+                cc_object(u, v.ty.base, site)
+                v = deref(c, v, site)
+            }
+            if v.ty.kind != TY_RECORD { error(site, "expected a C record") }
+            let owner = cc_plain(u, v.ty)
+            let field = record_field(owner, cc_identifier(c))
+            let part = field_place(c, v, field)
+            if owner != v.ty { part.ty = cc_const(u, field.ty) }
+            if v.mode == VAL { v = freeze(c, part) } else { v = part }
+        } else if eat(c, "++") || eat(c, "--") {
+            v = cc_update(u, site, v, false)
+        } else if eat(c, "(") {
+            if !callable_type(v.ty) { error(site, "expected a C function pointer") }
+            v = cc_call(u, site, null, cc_value(u, v))
+        } else { break }
+    }
+    v
+}
+
+fn cc_size(u: *CUnit, site: *Token) -> *Value {
+    let c = u.c
+    let alignment = spelled(site, "_Alignof")
+    var ty: *Ty = null
+    if spelled(c.tok, "(") && cc_type_start(u, c.tok.next) {
+        take(c)
+        ty = cc_type_name(u)
+        expect(c, ")")
+    } else {
+        if alignment { error(site, "_Alignof needs a C type name") }
+        let saved = c.body
+        c.body = alloc_one(Body, c.mem)
+        c.body.func = saved.func
+        u.unevaluated += 1
+        ty = cc_expr(u, 14).ty
+        u.unevaluated -= 1
+        c.body = saved
+    }
+    cc_object(u, ty, site)
+    let n = if alignment { ty.align } else { ty.size }
+    value(c, u.program.size, immediate(c, n))
+}
+
+fn cc_unary(u: *CUnit) -> *Value {
+    let c = u.c
+    let t = c.tok
+    if eat(c, "sizeof") || eat(c, "_Alignof") { return cc_size(u, t) }
+    if spelled(t, "(") && cc_type_start(u, t.next) {
+        take(c)
+        let ty = cc_type_name(u)
+        expect(c, ")")
+        return cc_convert(u, t, cc_expr(u, 14), ty, true)
+    }
+    if eat(c, "++") || eat(c, "--") { return cc_update(u, t, cc_expr(u, 14), true) }
+    if eat(c, "&") {
+        let v = cc_expr(u, 14)
+        if callable_type(v.ty) && v.mode == VAL { return v }
+        return value(c, pointer(c, v.ty), address(c, v, t))
+    }
+    if eat(c, "*") {
+        let v = cc_value(u, cc_expr(u, 14))
+        if callable_type(v.ty) { return v }
+        if v.ty.kind != TY_PTR { error(t, "expected a C pointer") }
+        cc_object(u, v.ty.base, t)
+        return deref(c, v, t)
+    }
+    if eat(c, "!") || eat(c, "~") || eat(c, "-") || eat(c, "+") {
+        let v = cc_value(u, cc_expr(u, 14))
+        if spelled(t, "!") {
+            return value(c, u.program.integer, binary(c, OP_EQ, cc_test(u, t, v), immediate(c, 0)))
+        }
+        if !cc_arithmetic(u, v.ty) { error(t, "expected C arithmetic operand") }
+        let ty = cc_promote(u, v.ty)
+        let x = cc_convert(u, t, v, ty, false)
+        if spelled(t, "+") { return x }
+        if ty.kind == TY_FLOAT {
+            if spelled(t, "~") { error(t, "expected C integer operand") }
+            return negate_float(c, x)
+        }
+        var pos = 0
+        if spelled(t, "~") { pos = binary(c, OP_XOR, x.pos, immediate(c, -1)) }
+        else { pos = binary(c, OP_SUB, immediate(c, 0), x.pos) }
+        return value(c, ty, narrow_word(c, ty, pos))
+    }
+    cc_postfix(u)
+}
+
+fn cc_assignment(t: *Token) -> i64 {
+    if t.kind != TK_PUNCT || t.text[t.size - 1] != '=' { return 0 }
+    if t.size == 1 { return OP_COPY }
+    var base = *t
+    base.size -= 1
+    if base.size == 1 && (base.text[0] == '<' || base.text[0] == '>') { return 0 }
+    operator(&base)
+}
+
+fn cc_precedence(k: i64) -> i64 {
+    if k == OP_EITHER { return 4 }
+    if k == OP_BOTH { return 5 }
+    if k == OP_OR { return 6 }
+    if k == OP_XOR { return 7 }
+    if k == OP_AND { return 8 }
+    if k == OP_EQ || k == OP_NE { return 9 }
+    if k >= OP_LT && k <= OP_GE { return 10 }
+    if k == OP_SHL || k == OP_SHR { return 11 }
+    if k == OP_ADD || k == OP_SUB { return 12 }
+    if k == OP_MUL || k == OP_DIV || k == OP_MOD { return 13 }
+    0
+}
+
+fn cc_logical(u: *CUnit, t: *Token, left: *Value, k: i64, prec: i64) -> *Value {
+    let c = u.c
+    let result = slots(c, 1)
+    var test = cc_test(u, t, left)
+    copy_slots(c, result, test, 1)
+    let done = label(c)
+    if k == OP_EITHER { test = binary(c, OP_EQ, test, immediate(c, 0)) }
+    branch(c, OP_FALSE, test, done)
+    let right = cc_expr(u, prec + 1)
+    copy_slots(c, result, cc_test(u, t, right), 1)
+    add_ins(c, done)
+    value(c, u.program.integer, result)
+}
+
+// Only after both arms have types can we emit their usual conversions.
+// Splice the first conversion into its own arm, before the jump to done.
+fn cc_conditional(u: *CUnit, site: *Token, test: *Value) -> *Value {
+    let c = u.c
+    let other = label(c)
+    let done = label(c)
+    branch(c, OP_FALSE, cc_test(u, site, test), other)
+    let yes = cc_value(u, cc_expr(u, 1))
+    expect(c, ":")
+    let split = c.body.last
+    add_ins(c, other)
+    let no = cc_value(u, cc_expr(u, 3))
+    var ty = yes.ty
+    if cc_arithmetic(u, yes.ty) && cc_arithmetic(u, no.ty) {
+        ty = cc_common(u, yes.ty, no.ty, site)
+    } else if yes.ty != no.ty {
+        if cc_pointer(yes.ty) && cc_null(no) { ty = yes.ty }
+        else if cc_pointer(no.ty) && cc_null(yes) { ty = no.ty }
+        else if cc_compatible(u, yes.ty, no.ty) {
+            var base = cc_plain(u, yes.ty.base)
+            if cc_plain(u, no.ty.base) == c.unit { base = c.unit }
+            if cc_plain(u, yes.ty.base) != yes.ty.base || cc_plain(u, no.ty.base) != no.ty.base {
+                base = cc_const(u, base)
+            }
+            ty = pointer(c, base)
+        } else { ty = cc_common(u, yes.ty, no.ty, site) }
+    }
+    let result = slots(c, words(ty))
+    copy_slots(c, result, cc_convert(u, site, no, ty, false).pos, words(ty))
+    let last = c.body.last
+    c.body.last = split
+    copy_slots(c, result, cc_convert(u, site, yes, ty, false).pos, words(ty))
+    branch(c, OP_JUMP, 0, done)
+    c.body.last.next = other
+    c.body.last = last
+    add_ins(c, done)
+    value(c, ty, result)
+}
+
+fn cc_expr(u: *CUnit, minimum: i64) -> *Value {
+    let c = u.c
+    c.depth += 1
+    if c.depth > 128 { error(c.tok, "C expression nesting too deep") }
+    var left = cc_unary(u)
+    while true {
+        let t = c.tok
+        if minimum == 1 && eat(c, ",") {
+            left = cc_value(u, cc_expr(u, 2))
+            continue
+        }
+        if minimum <= 3 && eat(c, "?") {
+            left = cc_conditional(u, t, left)
+            continue
+        }
+        let assignment = cc_assignment(t)
+        if assignment != 0 {
+            if minimum > 2 { break }
+            take(c)
+            var rhs: *Value = null
+            if assignment == OP_COPY { rhs = cc_expr(u, 2) }
+            else {
+                let old = cc_value(u, left)
+                rhs = cc_binary(u, t, assignment, old, cc_value(u, cc_expr(u, 2)))
+            }
+            left = cc_assign(u, t, left, rhs)
+            continue
+        }
+        let k = operator(t)
+        let prec = cc_precedence(k)
+        if prec < minimum { break }
+        take(c)
+        if k == OP_EITHER || k == OP_BOTH { left = cc_logical(u, t, left, k, prec) }
+        else {
+            let x = cc_value(u, left)
+            left = cc_binary(u, t, k, x, cc_value(u, cc_expr(u, prec + 1)))
+        }
+    }
+    c.depth -= 1
+    left
+}

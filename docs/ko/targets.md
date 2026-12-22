@@ -1,6 +1,6 @@
 # 타깃과 교차 컴파일
 
-모든 jihoop 컴파일러에서 `build`, `check`와 `emit-core`에 `--target x86_64`,
+모든 jihoop 컴파일러에서 `build`, `cc`, `check`와 `emit-core`에 `--target x86_64`,
 `--target aarch64`, `--target wasm32`를 지정할 수 있습니다. 기본값은 컴파일러
 자신의 아키텍처입니다. `run`은 네이티브 리눅스 프로그램을 현재 프로세스에서
 실행합니다. 다른 타깃이나 WASI 모듈에는 `build`를 쓰세요.
@@ -45,6 +45,9 @@ ARMv8-A를 대상으로 세그먼트를 64 KiB에 맞추고 첫 여덟 워드를
 짧은 값을 X13부터 X16에, 오래 유지하는 값을 보존 레지스터나 프레임에 둡니다.
 
 ## 리눅스에서 C 호출하기
+
+리눅스나 WASI용으로 jihoop과 C 소스를 함께 빌드하려면 [C 컴파일](c.md)을
+참고하세요. 이 절에서는 이미 빌드된 공유 라이브러리를 다룹니다.
 
 glibc 2.34 이상이 있는 x86-64와 AArch64에서 `std.ffi`를 쓸 수 있습니다.
 [실수 예제](../../examples/native/scale.jhp)는 C의 `double ldexp(double, int)`를

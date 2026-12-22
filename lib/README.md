@@ -11,6 +11,9 @@ The [runtime root](libjihoop/mod.jhp) separates the target platform from
 startup code. A dotted import like `import std.io` loads that file and
 its own dependencies.
 
+[`jihoop cc`](../docs/c.md) uses the bundled [C headers](libjihoop/include/)
+and a [small runtime](libjihoop/c.jhp) built on the same Linux and WASI interfaces.
+
 | Root | Contents |
 | --- | --- |
 | [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [heap objects](std/heap.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |

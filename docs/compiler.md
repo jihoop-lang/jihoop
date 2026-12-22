@@ -20,6 +20,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
+| `out/jihoop cc examples/c/hello.c -o out/hello-c` | [Compile C](c.md) to a native executable. |
 | `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
 
@@ -407,9 +408,10 @@ in the dump. Try `jihoop emit-core examples/samples.jhp`.
   registers. Remaining words go on the stack. Calls keep 16-byte stack
   alignment. Results of up to two words use RAX and RDX. Larger results
   use a caller-supplied destination passed in R10. This is an internal ABI.
-- The output is a fixed-address ELF64 executable at `0x400000`. It has a
-  read-only segment for headers and literals, a read-execute segment for
-  code and a non-executable stack declaration. [`_start`](targets.md#linux-process-entry)
+- The output is a fixed-address ELF64 executable at `0x400000`. Headers
+  and literals are read-only. Programs with C globals or block statics put
+  writable data on separate pages. Code is read-execute and the stack is
+  non-executable. [`_start`](targets.md#linux-process-entry)
   begins the executable segment. It receives the initial stack pointer
   on request and has no caller to return to.
 - Reachable loader operations add the glibc interpreter, a relocation table

@@ -48,6 +48,8 @@ const OP_VECTOR: i64 = 41
 // Unsigned dynamic bounds. OP_END permits the one-past endpoint.
 const OP_INDEX: i64 = 42
 const OP_END: i64 = 43
+// Linker-resolved address. The x operand is the section addend.
+const OP_SYMBOL: i64 = 44
 
 fn instruction(c: *Compiler, k: i64, dst: i64, x: i64, y: i64) -> *Ins {
     let ins = alloc_one(Ins, c.mem)
@@ -87,6 +89,39 @@ fn slots(c: *Compiler, n: i64) -> i64 {
     c.body.slots = first + n
     if c.body.slots > MAX_SLOTS { error(c.prev, "function frame exceeds 1 MiB") }
     return first
+}
+
+// All targets lay out static objects before literals. Their addresses are
+// fixed before optimization, just like the loader slots on native Linux.
+fn static_storage(c: *Compiler, site: *Token, size: i64, alignment: i64) -> i64 {
+    if c.static_data == null { c.static_data = buffer(c.mem) }
+    let data = c.static_data
+    let start = align_up(data.len, alignment)
+    if size > 0x1000000 - start { error(site, "static data exceeds 16 MiB") }
+    reserve(data, start + size - data.len)
+    data.len = start + size
+    start
+}
+
+fn static_address(c: *Compiler, offset: i64) -> i64 {
+    if c.target == WASM32 { return WASM_DATA + offset }
+    ELF_BASE + elf_page(c.target) + offset
+}
+
+// A static function pointer needs the final code offset on Linux or the
+// index in the Wasm function table. Both are known after placing live code.
+fn resolve_static_functions(c: *Compiler, data: *Buffer, start: i64, base: i64) {
+    let end = data.len
+    var ref = c.static_functions
+    while ref != null {
+        data.len = start + ref.offset
+        if data.len < start || data.len > end - c.pointer_bytes || !ref.func.live {
+            fatal("invalid static function address")
+        }
+        le(data, base + ref.func.label.offset, c.pointer_bytes)
+        ref = ref.next
+    }
+    data.len = end
 }
 
 fn immediate(c: *Compiler, n: i64) -> i64 {
@@ -404,7 +439,27 @@ fn lower_fields(c: *Compiler, body: *Body) {
 // A thread entry is a direct call on the child's new stack.
 fn reach(c: *Compiler) {
     var work = c.entry
-    work.live = true
+    if work != null { work.live = true }
+    var ref = c.static_functions
+    while ref != null {
+        if !ref.func.live {
+            ref.func.live = true
+            ref.func.pending = work
+            work = ref.func
+        }
+        ref = ref.next
+    }
+    if c.object != null {
+        var f = c.funcs
+        while f != null {
+            if f.export_symbol != null {
+                f.pending = work
+                f.live = true
+                work = f
+            }
+            f = f.next
+        }
+    }
     while work != null {
         if work.code.partial_fields { lower_fields(c, work.code) }
         var i = work.code.first

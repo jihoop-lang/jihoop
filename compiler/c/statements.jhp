@@ -1,0 +1,209 @@
+struct CControl {
+    after: *Ins
+    resume: *Ins
+    outer: *CControl
+}
+
+struct CCase {
+    number: i64
+    target: *Ins
+    next: *CCase
+}
+
+// Labels in a switch body are forward targets on every backend. Collect
+// them in source order (preserving fallthrough), then insert the dispatch
+// immediately after the single evaluation of the controlling expression.
+fn cc_switch(u: *CUnit, site: *Token) {
+    let c = u.c
+    expect(c, "(")
+    let subject = cc_value(u, cc_expr(u, 1))
+    if !cc_integer(u, subject.ty) { error(site, "switch requires an integer") }
+    let ty = cc_promote(u, subject.ty)
+    expect(c, ")")
+    expect(c, "{")
+    let dispatch = c.body.last
+    var control = zeroed(CControl)
+    control.outer = u.control
+    control.after = label(c)
+    u.control = &control
+    var cases: *CCase = null
+    var otherwise = control.after
+    while !eat(c, "}") {
+        let t = c.tok
+        if eat(c, "case") {
+            var n = cc_constant(u)
+            if ty.size == 4 {
+                if ty.kind == TY_UNSIGNED { n = n & 0xffffffff }
+                else { n = (n << 32) >> 32 }
+            }
+            var p = cases
+            while p != null {
+                if p.number == n { error(t, "duplicate C case value") }
+                p = p.next
+            }
+            expect(c, ":")
+            let item = alloc_one(CCase, c.mem)
+            item.number = n
+            item.target = label(c)
+            item.next = cases
+            cases = item
+            add_ins(c, item.target)
+        } else if eat(c, "default") {
+            if otherwise != control.after { error(t, "duplicate C default label") }
+            expect(c, ":")
+            otherwise = label(c)
+            add_ins(c, otherwise)
+        } else { cc_block_item(u) }
+    }
+    let first = dispatch.next
+    let last = c.body.last
+    c.body.last = dispatch
+    while cases != null {
+        let different = binary(c, OP_NE, subject.pos, immediate(c, cases.number))
+        branch(c, OP_FALSE, different, cases.target)
+        cases = cases.next
+    }
+    branch(c, OP_JUMP, 0, otherwise)
+    if first != null {
+        c.body.last.next = first
+        c.body.last = last
+    }
+    add_ins(c, control.after)
+    u.control = control.outer
+}
+
+fn cc_condition_expr(u: *CUnit) -> i64 {
+    let c = u.c
+    expect(c, "(")
+    let site = c.tok
+    let test = cc_test(u, site, cc_expr(u, 1))
+    expect(c, ")")
+    test
+}
+
+fn cc_if(u: *CUnit) {
+    let c = u.c
+    let other = label(c)
+    branch(c, OP_FALSE, cc_condition_expr(u), other)
+    cc_statement(u)
+    if eat(c, "else") {
+        let done = label(c)
+        branch(c, OP_JUMP, 0, done)
+        add_ins(c, other)
+        cc_statement(u)
+        add_ins(c, done)
+    } else { add_ins(c, other) }
+}
+
+fn cc_block_item(u: *CUnit) {
+    let c = u.c
+    if cc_storage(c.tok) || cc_type_start(u, c.tok) || spelled(c.tok, "_Static_assert") { cc_declaration(u, false) }
+    else { cc_statement(u) }
+}
+
+fn cc_block(u: *CUnit) {
+    expect(u.c, "{")
+    while !eat(u.c, "}") {
+        if u.c.tok.kind == TK_EOF { error(u.c.tok, "expected } at end of C block") }
+        cc_block_item(u)
+    }
+}
+
+fn cc_loop(u: *CUnit, keyword: *Token) {
+    let c = u.c
+    let counting = spelled(keyword, "for")
+    let post = spelled(keyword, "do")
+    if counting {
+        expect(c, "(")
+        if cc_type_start(u, c.tok) || cc_storage(c.tok) { cc_declaration(u, false) }
+        else if !eat(c, ";") { cc_expr(u, 1); expect(c, ";") }
+    }
+    var loop = zeroed(CControl)
+    loop.outer = u.control
+    u.control = &loop
+    let head = label(c)
+    loop.after = label(c)
+    loop.resume = if counting || post { label(c) } else { head }
+    head.target = loop.after
+    add_ins(c, head)
+    var step: *Ins = null
+    var tail: *Ins = null
+    if counting {
+        if !eat(c, ";") {
+            let site = c.tok
+            branch(c, OP_FALSE, cc_test(u, site, cc_expr(u, 1)), loop.after)
+            expect(c, ";")
+        }
+        if !eat(c, ")") {
+            // The step is checked in the for scope, then executed after
+            // the body, including when an inner statement says continue.
+            let last = c.body.last
+            cc_expr(u, 1)
+            expect(c, ")")
+            step = last.next
+            tail = c.body.last
+            last.next = null
+            c.body.last = last
+        }
+    } else if !post {
+        branch(c, OP_FALSE, cc_condition_expr(u), loop.after)
+    }
+    cc_statement(u)
+    if loop.resume != head { add_ins(c, loop.resume) }
+    if step != null {
+        c.body.last.next = step
+        c.body.last = tail
+    }
+    if post {
+        expect(c, "while")
+        branch(c, OP_FALSE, cc_condition_expr(u), loop.after)
+        expect(c, ";")
+    }
+    branch(c, OP_JUMP, 0, head)
+    add_ins(c, loop.after)
+    u.control = loop.outer
+}
+
+fn cc_statement(u: *CUnit) {
+    let c = u.c
+    let site = c.tok
+    u.depth += 1
+    if u.depth > 128 { error(site, "C statement nesting too deep") }
+    if spelled(site, "{") || eat(c, "while") || eat(c, "for") || eat(c, "do") || eat(c, "switch") {
+        let outer = u.outer
+        let outer_tags = u.outer_tags
+        u.outer = u.names
+        u.outer_tags = u.tags
+        if spelled(site, "{") { cc_block(u) }
+        else if spelled(site, "switch") { cc_switch(u, site) }
+        else { cc_loop(u, site) }
+        u.names = u.outer
+        u.outer = outer
+        u.tags = u.outer_tags
+        u.outer_tags = outer_tags
+    } else if eat(c, "if") { cc_if(u) }
+    else if eat(c, "return") {
+        let result = c.body.func.result
+        if eat(c, ";") {
+            if result != c.unit { error(site, "non-void C function must return a value") }
+            emit(c, OP_RETURN, 0, 0, 0);
+        } else {
+            if result == c.unit { error(site, "void C function cannot return a value") }
+            let v = cc_convert(u, site, cc_expr(u, 1), result, false)
+            expect(c, ";")
+            return_value(c, site, result, v)
+        }
+    } else if eat(c, "break") || eat(c, "continue") {
+        var loop = u.control
+        if spelled(site, "continue") {
+            while loop != null && loop.resume == null { loop = loop.outer }
+        }
+        if loop == null { error(site, "C loop control outside a loop") }
+        branch(c, OP_JUMP, 0, if spelled(site, "break") { loop.after } else { loop.resume })
+        expect(c, ";")
+    } else if !eat(c, ";") {
+        cc_expr(u, 1)
+        expect(c, ";")
+    }
+    u.depth -= 1
+}

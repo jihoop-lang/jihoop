@@ -1,7 +1,7 @@
 # Targets and cross-compilation
 
 Each jihoop compiler accepts `--target x86_64`, `--target aarch64`
-and `--target wasm32` with `build`, `check` or `emit-core`. The default
+and `--target wasm32` with `build`, `cc`, `check` or `emit-core`. The default
 is the compiler's own architecture. `run` executes a native Linux program
 in place. Use `build` for a different target or a WASI module.
 
@@ -46,6 +46,9 @@ keeps short-lived values in X13 through X16 and longer-lived values in
 preserved registers or the frame.
 
 ## Calling C on Linux
+
+To compile C source alongside a jihoop program for Linux or WASI,
+see [Compiling C](c.md). This section covers existing shared libraries.
 
 Use `std.ffi` on x86-64 or AArch64 with glibc 2.34 or newer.
 The [scale example](../examples/native/scale.jhp) calls C's

@@ -1,0 +1,413 @@
+// The common type table already has the storage layout and Core operations
+// we need. A C qualifier belongs to a specific level of a pointer chain.
+struct CQualifier { plain: *Ty, qualified: *Ty, next: *CQualifier }
+struct CTag { name: *Token, ty: *Ty, next: *CTag }
+struct CName {
+    name: *Token
+    ty: *Ty
+    function: *CFunction
+    params: *Field
+    object: *CObject
+    alias: bool
+    constant: bool
+    number: i64
+    slot: i64
+    next: *CName
+}
+
+struct CDeclarator {
+    name: *Token
+    ty: *Ty
+    function: bool
+    params: *Field
+    variadic: bool
+    unsized: bool
+}
+
+fn cc_plain(u: *CUnit, ty: *Ty) -> *Ty {
+    var q = u.program.qualified
+    while q != null {
+        if ty == q.qualified { return q.plain }
+        q = q.next
+    }
+    ty
+}
+
+fn cc_const(u: *CUnit, ty: *Ty) -> *Ty {
+    var q = u.program.qualified
+    while q != null {
+        if ty == q.qualified || ty == q.plain { return q.qualified }
+        q = q.next
+    }
+    let a = u.c.mem
+    q = alloc_one(CQualifier, a)
+    q.next = u.program.qualified
+    u.program.qualified = q
+    q.plain = ty
+    q.qualified = alloc_one(Ty, a)
+    *q.qualified = *ty
+    q.qualified.name = join(a, "const ", ty.name)
+    q.qualified.pointer = null
+    q.qualified.arrays = null
+    q.qualified.callables = null
+    q.qualified
+}
+
+fn cc_object(u: *CUnit, ty: *Ty, site: *Token) {
+    let base = cc_plain(u, ty)
+    if base.kind == TY_UNIT { error(site, "expected a non-void C object type") }
+    if base.kind == TY_RECORD && base.fields == null { error(site, "incomplete C record type") }
+    layout(u.c, base, site, 0)
+    if ty != base {
+        ty.size = base.size
+        ty.align = base.align
+        ty.fields = base.fields
+    }
+}
+
+// A record containing a const subobject cannot be assigned as a whole.
+// Pointers terminate this walk, even if their pointee is const.
+fn cc_readonly(u: *CUnit, ty: *Ty) -> bool {
+    if cc_plain(u, ty) != ty { return true }
+    if ty.kind == TY_ARRAY { return cc_readonly(u, ty.base) }
+    if ty.kind == TY_RECORD {
+        var field = ty.fields
+        while field != null {
+            if cc_readonly(u, field.ty) { return true }
+            field = field.next
+        }
+    }
+    false
+}
+
+fn cc_lookup(u: *CUnit, name: *u8) -> *CName {
+    var n = u.names
+    while n != null && !equal(n.name.text, name) { n = n.next }
+    n
+}
+
+fn cc_bind(u: *CUnit, t: *Token, ty: *Ty) -> *CName {
+    var n = u.names
+    while n != u.outer {
+        if equal(n.name.text, t.text) { report(t, "duplicate C declaration of ", t.text) }
+        n = n.next
+    }
+    n = alloc_one(CName, u.c.mem)
+    n.name = t
+    n.ty = ty
+    n.next = u.names
+    u.names = n
+    n
+}
+
+fn cc_type_word(t: *Token) -> bool {
+    spelled(t, "void") || spelled(t, "_Bool") || spelled(t, "char") || spelled(t, "short") ||
+        spelled(t, "int") || spelled(t, "long") || spelled(t, "signed") || spelled(t, "unsigned") ||
+        spelled(t, "float") || spelled(t, "double") || spelled(t, "const") || spelled(t, "struct") ||
+        spelled(t, "union") || spelled(t, "enum")
+}
+
+fn cc_storage(t: *Token) -> bool {
+    spelled(t, "static") || spelled(t, "extern") || spelled(t, "typedef") || spelled(t, "inline") ||
+        spelled(t, "register") || spelled(t, "auto")
+}
+
+fn cc_type_start(u: *CUnit, t: *Token) -> bool {
+    if t.kind != TK_NAME { return false }
+    if cc_type_word(t) { return true }
+    let name = cc_lookup(u, t.text)
+    return name != null && name.alias
+}
+
+fn cc_identifier(c: *Compiler) -> *Token {
+    let t = c.tok
+    if t.kind != TK_NAME { error(t, "expected a C identifier") }
+    if cc_type_word(t) || cc_storage(t) || spelled(t, "if") || spelled(t, "else") || spelled(t, "for") ||
+        spelled(t, "switch") || spelled(t, "case") || spelled(t, "default") || spelled(t, "do") ||
+        spelled(t, "while") || spelled(t, "break") || spelled(t, "return") || spelled(t, "continue") ||
+        spelled(t, "sizeof") || spelled(t, "goto") || spelled(t, "volatile") || spelled(t, "restrict") ||
+        spelled(t, "_Alignof") || spelled(t, "_Atomic") || spelled(t, "_Static_assert") {
+        report(t, "reserved C keyword: ", t.text)
+    }
+    return take(c)
+}
+
+fn cc_word(u: *CUnit, bytes: i64, unsigned: bool) -> *Ty {
+    let c = u.c
+    if bytes == 4 { return if unsigned { u.program.uint } else { u.program.integer } }
+    if bytes == 8 { return if unsigned { binding(c.builtins, "u64").global.ty } else { c.int_ty } }
+    if bytes == 2 { return binding(c.builtins, if unsigned { "u16" } else { "i16" }).global.ty }
+    if unsigned { return c.byte_ty }
+    binding(c.builtins, "i8").global.ty
+}
+
+fn cc_base(u: *CUnit) -> *Ty {
+    let c = u.c
+    let site = c.tok
+    var ty: *Ty = null
+    var signed = false
+    var unsigned = false
+    var short_type = false
+    var longs = 0
+    var integer_type = false
+    var character = false
+    var readonly = false
+    while true {
+        let t = c.tok
+        if eat(c, "const") { readonly = true; continue }
+        if !cc_type_start(u, t) { break }
+        if ty != null { break }
+        if !signed && !unsigned && eat(c, "signed") { signed = true }
+        else if !signed && !unsigned && eat(c, "unsigned") { unsigned = true }
+        else if !character && !short_type && longs == 0 && eat(c, "short") { short_type = true }
+        else if !character && !short_type && longs < 2 && eat(c, "long") { longs += 1 }
+        else if !character && !integer_type && eat(c, "int") { integer_type = true }
+        else if !character && !integer_type && longs == 0 && !short_type && eat(c, "char") { character = true }
+        else if signed || unsigned || short_type || longs != 0 || integer_type || character { break }
+        else if eat(c, "void") { ty = c.unit }
+        else if eat(c, "_Bool") { ty = c.bool_ty }
+        else if eat(c, "float") { ty = c.single_ty }
+        else if eat(c, "double") { ty = c.double_ty }
+        else if eat(c, "struct") || eat(c, "union") || eat(c, "enum") {
+            c.type_depth += 1
+            if c.type_depth > 64 { error(t, "C type nesting too deep") }
+            ty = cc_record(u, t)
+            c.type_depth -= 1
+        } else { ty = cc_lookup(u, take(c).text).ty }
+    }
+    if ty == null {
+        var bytes = 4
+        if short_type { bytes = 2 }
+        else if longs == 1 { bytes = c.pointer_bytes }
+        else if longs == 2 { bytes = 8 }
+        else if character { bytes = 1; unsigned = !signed }
+        else if !integer_type && !signed && !unsigned { error(site, "expected a C type") }
+        ty = cc_word(u, bytes, unsigned)
+    }
+    if readonly { return cc_const(u, ty) }
+    ty
+}
+
+fn cc_record(u: *CUnit, site: *Token) -> *Ty {
+    let c = u.c
+    var name: *Token = null
+    if c.tok.kind == TK_NAME { name = cc_identifier(c) }
+    let enumeration = spelled(site, "enum")
+    let overlap = spelled(site, "union")
+    var ty: *Ty = null
+    if name != null {
+        var tag = u.tags
+        let stop = if spelled(c.tok, "{") || spelled(c.tok, ";") { u.outer_tags } else { null }
+        while tag != stop && !equal(tag.name.text, name.text) { tag = tag.next }
+        if tag == stop { tag = null }
+        if tag == null {
+            tag = alloc_one(CTag, c.mem)
+            tag.name = name
+            tag.next = u.tags
+            u.tags = tag
+            if enumeration { tag.ty = u.program.integer }
+            else {
+                tag.ty = new_ty(c, name.text, TY_RECORD, 0)
+                tag.ty.overlap = overlap
+            }
+        } else if enumeration != (tag.ty == u.program.integer) || tag.ty.overlap != overlap {
+            error(name, "C tag kind does not match its declaration")
+        } else if spelled(c.tok, "{") && (tag.ty.fields != null || enumeration) {
+            report(name, "duplicate C tag definition: ", name.text)
+        }
+        ty = tag.ty
+    } else if !enumeration {
+        ty = new_ty(c, "<anonymous>", TY_RECORD, 0)
+        ty.overlap = overlap
+    }
+    if !eat(c, "{") {
+        if name == null { error(c.tok, "expected C tag or definition") }
+        return ty
+    }
+    if spelled(c.tok, "}") { error(c.tok, "empty C type definition") }
+    if enumeration {
+        var n = 0
+        while !eat(c, "}") {
+            let item = cc_identifier(c)
+            if eat(c, "=") { n = cc_constant(u) }
+            if !fits_integer(u.program.integer, n) { error(item, "C enumerator outside int range") }
+            let binding = cc_bind(u, item, u.program.integer)
+            binding.constant = true
+            binding.number = n
+            n += 1
+            if eat(c, "}") { break }
+            expect(c, ",")
+        }
+        return u.program.integer
+    }
+    var fields: *Field = null
+    var tail = &fields
+    var index = 0
+    while !eat(c, "}") {
+        let base = cc_base(u)
+        while true {
+            let d = cc_declarator(u, base, false, false)
+            if d.unsized || d.function { error(d.name, "expected a fixed-size C field") }
+            if find_field(fields, d.name.text) != null { report(d.name, "duplicate C field ", d.name.text) }
+            cc_object(u, d.ty, d.name)
+            let field = alloc_one(Field, c.mem)
+            field.name = d.name
+            field.ty = d.ty
+            field.index = index
+            index += 1
+            *tail = field
+            tail = &field.next
+            if !eat(c, ",") { break }
+        }
+        expect(c, ";")
+    }
+    ty.fields = fields
+    layout(c, ty, site, 0)
+    ty
+}
+
+fn cc_parameters(u: *CUnit, d: *CDeclarator) {
+    let c = u.c
+    if eat(c, ")") { return }
+    if spelled(c.tok, "void") && spelled(c.tok.next, ")") { take(c); take(c); return }
+    var link = &d.params
+    while true {
+        if eat(c, "...") {
+            d.variadic = true
+            expect(c, ")")
+            break
+        }
+        let site = c.tok
+        let param = cc_declarator(u, cc_base(u), true, true)
+        if param.name != null {
+            var earlier = d.params
+            while earlier != null {
+                if earlier.name != null && equal(earlier.name.text, param.name.text) {
+                    report(param.name, "duplicate C parameter ", param.name.text)
+                }
+                earlier = earlier.next
+            }
+        }
+        let field = alloc_one(Field, c.mem)
+        field.name = param.name
+        field.ty = param.ty
+        cc_object(u, field.ty, site)
+        *link = field
+        link = &field.next
+        if eat(c, ")") { break }
+        expect(c, ",")
+    }
+}
+
+// Read array dimensions outside-in, then build the type inside-out.
+// Parenthesized pointers such as int (*f)(int) bind after the suffix.
+fn cc_dimensions(u: *CUnit, base: *Ty, depth: i64, d: *CDeclarator, param: bool) -> *Ty {
+    let c = u.c
+    if !eat(c, "[") { return base }
+    let site = c.prev
+    if depth > 32 { error(site, "C array nesting too deep") }
+    var n = 0
+    if spelled(c.tok, "]") {
+        if depth != 0 { error(site, "missing inner C array length") }
+        d.unsized = true
+    } else {
+        n = cc_constant(u)
+        if n <= 0 { error(site, "C array length must be positive") }
+    }
+    expect(c, "]")
+    let element = cc_dimensions(u, base, depth + 1, d, param)
+    if depth == 0 && param { d.unsized = false; return pointer(c, element) }
+    cc_object(u, element, site)
+    if n == 0 { return element }
+    let array = array_type(c, element, n, site)
+    layout(c, array, site, 0)
+    array
+}
+
+fn cc_declarator(u: *CUnit, base: *Ty, abstract: bool, param: bool) -> *CDeclarator {
+    let c = u.c
+    let d = alloc_one(CDeclarator, c.mem)
+    d.ty = base
+    c.type_depth += 1
+    if c.type_depth > 64 { error(c.tok, "C declarator nesting too deep") }
+    var pointers = 0
+    while eat(c, "*") {
+        pointers += 1
+        if pointers > 64 { error(c.prev, "C pointer nesting too deep") }
+        d.ty = pointer(c, d.ty)
+        while eat(c, "const") || eat(c, "restrict") {
+            if spelled(c.prev, "const") { d.ty = cc_const(u, d.ty) }
+        }
+    }
+    let indirect = spelled(c.tok, "(") && spelled(c.tok.next, "*")
+    if indirect { take(c); take(c) }
+    if !abstract || c.tok.kind == TK_NAME { d.name = cc_identifier(c) }
+    if indirect { expect(c, ")") }
+    if eat(c, "(") {
+        let site = c.prev
+        cc_parameters(u, d)
+        if indirect || param {
+            if d.variadic { error(site, "variadic C function pointers are unsupported") }
+            d.ty = callable(c, cc_signature(u, d.params), cc_plain(u, d.ty), c.object != null, site)
+        } else { d.function = true }
+    } else {
+        d.ty = cc_dimensions(u, d.ty, 0, d, param && !indirect)
+        if indirect {
+            if d.ty.kind != TY_ARRAY || d.unsized { error(c.prev, "expected C array or function pointer") }
+            d.ty = pointer(c, d.ty)
+        }
+    }
+    c.type_depth -= 1
+    d
+}
+
+fn cc_type_name(u: *CUnit) -> *Ty {
+    let d = cc_declarator(u, cc_base(u), true, false)
+    if d.name != null || d.unsized || d.function { error(u.c.prev, "expected a C type name") }
+    d.ty
+}
+
+fn cc_integer(u: *CUnit, ty: *Ty) -> bool { return numeric(ty) || ty == u.c.bool_ty }
+
+fn cc_arithmetic(u: *CUnit, ty: *Ty) -> bool { return cc_integer(u, ty) || ty.kind == TY_FLOAT }
+
+fn cc_promote(u: *CUnit, ty: *Ty) -> *Ty {
+    if u.preprocessing && cc_integer(u, ty) && ty.size < 8 { return u.c.int_ty }
+    if cc_integer(u, ty) && ty.size < 4 { return u.program.integer }
+    ty
+}
+
+fn cc_common(u: *CUnit, a: *Ty, b: *Ty, site: *Token) -> *Ty {
+    if !cc_arithmetic(u, a) || !cc_arithmetic(u, b) { error(site, "expected C arithmetic operands") }
+    if a == u.c.double_ty || b == u.c.double_ty { return u.c.double_ty }
+    if a == u.c.single_ty || b == u.c.single_ty { return u.c.single_ty }
+    let x = cc_promote(u, a)
+    let y = cc_promote(u, b)
+    if x.size != y.size { return if x.size > y.size { x } else { y } }
+    if x.kind == TY_UNSIGNED { return x }
+    y
+}
+
+fn cc_literal_type(u: *CUnit, t: *Token) -> *Ty {
+    if t.kind == TK_BYTE { return cc_promote(u, u.program.integer) }
+    var suffix = t.size
+    var unsigned = false
+    var longs = 0
+    while suffix > 0 {
+        let ch = ascii_lower(t.text[suffix - 1])
+        if ch == 'u' { unsigned = true }
+        else if ch == 'l' { longs += 1 }
+        else { break }
+        suffix -= 1
+    }
+    let decimal = t.text[0] != '0'
+    let n = t.number
+    // In preprocessing expressions signed and unsigned integers have the
+    // width of intmax_t and uintmax_t, even for a 32-bit target.
+    if !u.preprocessing && (longs == 0 || (longs == 1 && u.c.pointer_bytes == 4)) {
+        if n >= 0 && n <= 0x7fffffff && !unsigned { return u.program.integer }
+        if n >= 0 && n <= 0xffffffff && (unsigned || !decimal) { return u.program.uint }
+    }
+    if decimal && n < 0 && !unsigned { error(t, "decimal C literal exceeds signed long long") }
+    cc_word(u, 8, unsigned || n < 0)
+}

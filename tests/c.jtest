@@ -1,0 +1,351 @@
+group cc "Compile and run C with only Jihoop on PATH" {
+    before { needs build env "PATH" "" }
+    each {
+        exec "${bin}" "check" "${source}"
+        exec "${bin}" "cc" "-O0" "${source}" "-o" "${tmp}/C program"
+        exec "${tmp}/C program" args expect
+        exec "${bin}" "run" "-O3" "${source}" "--" args expect
+    }
+
+    case hello "Pass a default name to printf" "examples/c/hello.c" stdout "Hello, world!\n"
+    case argv "Read a UTF-8 string through char **" "examples/c/hello.c" "세계" stdout "Hello, 세계!\n"
+    case expressions "Check promotions, widths, precedence and short-circuit evaluation" "tests/c/expressions.c" status 42
+    case control "Preserve loop edges, switch fallthrough, recursion and array decay" "tests/c/control.c" status 42
+    case initialize "Infer sparse and multidimensional array bounds and evaluate values once" "tests/c/initialize.c" status 42
+    case storage "Keep global addresses and block statics across calls and page boundaries" "tests/c/storage.c"
+        status 42 stdout "stored 42\n"
+    case callbacks "Call C functions through record members with mixed integer and float arguments" "tests/c/abi.c" status 42
+    case library "Format integer limits, copy bytes and release aligned allocations" "tests/c/library.c"
+        status 42 stdout "Jihoop?\nJihoop 42 A % FF\n-9223372036854775808 18446744073709551615 10 7\n"
+    case kernels "Compile the existing C benchmark and run the dot product" "bench/kernels.c" "5" "12" "7" stdout "12835635848\n"
+    case throughput "Use the benchmark's aligned arrays and uint64 constants" "bench/throughput.c" "5" "12" "7" stdout "5509285868379144083\n"
+}
+
+group cc-driver "C driver, source linking, headers and output protection" {
+    before { needs build }
+    test standalone "Use a.out without a manifest, a standard library or another compiler" {
+        write "${tmp}/jihoop.jihoop" "not a manifest"
+        write "${tmp}/answer.c" `int main(void) { return 6 * 7; }`
+        cwd "${tmp}"
+        env "PATH" ""
+        env "JIHOOP_LIB" "absent"
+        exec "${bin}" "cc" "answer.c"
+        exec "./a.out" status 42
+    }
+    test mixed "Type check and call C from the Jihoop entry at both optimization levels" {
+        env "PATH" ""
+        exec "${bin}" "check" "examples/c/main.jhp" "examples/c/arithmetic.c"
+        exec "${bin}" "build" "examples/c/main.jhp" "examples/c/arithmetic.c" "-o" "${tmp}/mixed"
+        exec "${tmp}/mixed" stdout "42\n"
+        exec "${bin}" "run" "-O3" "examples/c/main.jhp" "examples/c/arithmetic.c" stdout "42\n"
+    }
+    test mixed-strings "Pass Jihoop byte strings to const char pointers and preserve C argument checks" {
+        write "${tmp}/text.c" `#include <string.h>
+int count(const char *s) { return (int)strlen(s); }
+const char *tail(const char *s) { return s + 1; }`
+        write "${tmp}/start.jhp" `import std.io
+fn main() -> i64 {
+    io.println(tail("!Jihoop"))
+    count("*") as i64 + 41
+}`
+        write "${tmp}/bad.jhp" `fn main() { count(42) }`
+        env "PATH" ""
+        exec "${bin}" "run" "${tmp}/start.jhp" "${tmp}/text.c" stdout "Jihoop\n" status 42
+        exec "${bin}" "run" "-O3" "${tmp}/text.c" "${tmp}/start.jhp" stdout "Jihoop\n" status 42
+        exec "${bin}" "check" "${tmp}/bad.jhp" "${tmp}/text.c" status 1 diagnostic "expected *u8"
+    }
+    test callbacks "Initialize function pointers and data references across source files" {
+        env "PATH" ""
+        exec "${bin}" "run" "tests/c/object.c" "tests/c/object_peer.c" status 42
+        exec "${bin}" "run" "-O3" "tests/c/object_peer.c" "tests/c/object.c" status 42
+    }
+    test multi "Resolve prototypes across units while isolating macros and static names" {
+        write "${tmp}/header.h" `#ifndef COMMON_H
+#define COMMON_H
+int other(int);
+#endif`
+        write "${tmp}/a.c" `#include "header.h"
+#include "header.h"
+#define PRIVATE 2
+static int local(void) { return PRIVATE; }
+int main(void) { return local() + other(20); }`
+        write "${tmp}/b.c" `#include "header.h"
+#ifdef PRIVATE
+#error macro leaked into a different unit
+#endif
+static int local(void) { return 20; }
+int other(int n) { return local() + n; }`
+        env "PATH" ""
+        exec "${bin}" "cc" "-fsyntax-only" "${tmp}/a.c"
+        exec "${bin}" "cc" "${tmp}/a.c" "-o" "${tmp}/missing" status 1 diagnostic "undefined C function other"
+        exec "${bin}" "cc" "${tmp}/a.c" "${tmp}/b.c" "-o" "${tmp}/program"
+        exec "${tmp}/program" status 42
+        exec "${bin}" "run" "-O3" "${tmp}/b.c" "${tmp}/a.c" status 42
+    }
+    test shared-record "Compare record fields across headers including recursive pointers" {
+        write "${tmp}/node.h" `typedef struct Node {
+    int value;
+    const struct Node *next;
+} Node;
+extern Node last;
+int sum(const Node *);
+Node leaf(int);`
+        write "${tmp}/use.c" `#include "node.h"
+int main(void) {
+    Node first = leaf(21);
+    first.next = &last;
+    int (*visit)(const Node *) = sum;
+    return visit(&first);
+}`
+        write "${tmp}/tree.c" `#include "node.h"
+Node last = {21, 0};
+Node leaf(int n) { Node node = {n, 0}; return node; }
+int sum(const Node *p) { return p ? p->value + sum(p->next) : 0; }`
+        write "${tmp}/bad.c" `struct Node { float value; const struct Node *next; };
+int sum(const struct Node *p) { return (int)p->value; }`
+        env "PATH" ""
+        exec "${bin}" "run" "${tmp}/use.c" "${tmp}/tree.c" status 42
+        exec "${bin}" "run" "-O3" "${tmp}/tree.c" "${tmp}/use.c" status 42
+        exec "${bin}" "check" "${tmp}/use.c" "${tmp}/bad.c" status 1 diagnostic "conflicting C function type for sum"
+    }
+    test shared-storage "Resolve external objects in either source order and diagnose missing storage" {
+        write "${tmp}/use.c" `extern int answer;
+static int *current = &answer;
+int main(void) { return *current += 2; }`
+        write "${tmp}/storage.c" `int answer = 40;`
+        write "${tmp}/conflict.c" `long long answer = 40;`
+        env "PATH" ""
+        exec "${bin}" "cc" "-fsyntax-only" "${tmp}/use.c"
+        exec "${bin}" "cc" "${tmp}/use.c" "-o" "${tmp}/missing" status 1 diagnostic "undefined C object answer"
+        exec "${bin}" "cc" "${tmp}/use.c" "${tmp}/conflict.c" "-o" "${tmp}/bad" status 1 diagnostic "conflicting C object type"
+        exec "${bin}" "run" "${tmp}/use.c" "${tmp}/storage.c" status 42
+        exec "${bin}" "run" "-O3" "${tmp}/storage.c" "${tmp}/use.c" status 42
+    }
+    test defines "Resolve include directories, macro arguments, line splices and conditionals" {
+        write "${tmp}/local.h" `#define TIMES(x, y) \
+    ((x) * (y))
+#define TWICE(x) TIMES(x, 2)`
+        write "${tmp}/test.c" `#include <local.h>
+#if defined(ANSWER) && ANSWER > 0
+int main(void) { return TWICE((ANSWER + 1) / 2); }
+#else
+#error expected a positive ANSWER
+#endif`
+        env "PATH" ""
+        exec "${bin}" "run" "-I" "${tmp}" "-DANSWER=42" "${tmp}/test.c" status 42
+        exec "${bin}" "check" "-I${tmp}" "-D" "ANSWER=0" "${tmp}/test.c" status 1 diagnostic "#error"
+    }
+    test once "Remember a header by file identity and expand locations at the use site" {
+        write "${tmp}/once.h" `#pragma once
+#define LINE __LINE__
+struct Answer { int n; };`
+        exec "ln" "${tmp}/once.h" "${tmp}/alias.h"
+        write "${tmp}/here.c" `#include "once.h"
+#include "alias.h"
+#if defined(OFF) || !defined(__LINE__)
+#error wrong macro state
+#endif
+#define NUMBER 42
+#define NUMBER 42
+int main(void) {
+    const char *name = __FILE__;
+    return LINE == 10 && name[0] ? NUMBER : 1;
+}`
+        env "PATH" ""
+        exec "${bin}" "run" "-DOFF" "-UOFF" "${tmp}/here.c" status 42
+        exec "${bin}" "check" "-U" "OFF" "-D" "OFF" "${tmp}/here.c" status 1 diagnostic "#error"
+    }
+    test rescan "Rescan function aliases and splice tokens before dropping line comments" {
+        write "${tmp}/aliases.h" `#define ID(x) (x)
+#define APPLY ID
+#define FIRST SECOND
+#define SECOND FIRST
+#define ANS\
+WER 4\
+2`
+        write "${tmp}/splice.c" `#define HEADER "aliases.h"
+#include HEADER
+int main(void) {
+    int FIRST = ANSWER;
+    // continued \
+    return 1;
+    ret\
+urn APPLY(APPLY(FIRST));
+}`
+        write "${tmp}/bad.c" `#define ONE \
+1
+int main(void) {
+return ONE + \
+missing; }`
+        env "PATH" ""
+        exec "${bin}" "run" "${tmp}/splice.c" status 42
+        exec "${bin}" "check" "${tmp}/bad.c" status 1 diagnostic "bad.c:5:1: error: undeclared C identifier missing"
+        write "${tmp}/windows.c" "#define JO\\\r\nIN\\\r\n(x) x\r\nint main(void){return JOIN(4\\\r\n2);}\r\n"
+        exec "${bin}" "run" "${tmp}/windows.c" status 42
+    }
+    test protect "Reject hard links to inputs and headers, keep existing output on failure" {
+        write "${tmp}/answer.h" "#define ANSWER 42\n"
+        write "${tmp}/good.c" `#include "answer.h"
+int main(void) { return ANSWER; }`
+        write "${tmp}/bad.c" `int main(void) { return missing; }`
+        write "${tmp}/old" "previous"
+        exec "ln" "${tmp}/answer.h" "${tmp}/alias"
+        exec "${bin}" "cc" "${tmp}/good.c" "-o" "${tmp}/alias" status 1 diagnostic "replace an input"
+        exec "${bin}" "cc" "${tmp}/good.c" "-o" "${tmp}/good.c" status 1 diagnostic "replace an input"
+        exec "${bin}" "cc" "${tmp}/bad.c" "-o" "${tmp}/old" status 1 diagnostic "bad.c:1:25: error: undeclared C identifier missing"
+        exec "cat" "${tmp}/old" stdout "previous"
+    }
+    test core "Inspect shared instructions for a C call and remainder" {
+        script `import "testing/driver.jhps" { compiler, tool }
+let core = tool([compiler, "emit-core", "examples/c/main.jhp", "examples/c/arithmetic.c"])
+assert("fn gcd (2 words) -> i32" in core && "call gcd " in core && " = mod " in core)`
+    }
+    test input "Count bytes returned by getchar and detect EOF" {
+        write "${tmp}/read.c" `#include <stdio.h>
+int main(void) {
+    int c;
+    while ((c = getchar()) != EOF) if (putchar(c) != c) return 1;
+    return 0;
+}`
+        script `import "testing/driver.jhps" { compiler, invoke }
+invoke([compiler, "run", args[0]], stdin=b"abc\x00\xff", output=b"abc\x00\xff")` "${tmp}/read.c"
+    }
+    test flags "Reject unsupported outputs and incompatible Jihoop flags" {
+        exec "${bin}" "cc" status 2 diagnostic "usage:"
+        exec "${bin}" "cc" "-c" "--target" "wasm32" "examples/c/hello.c" status 1 diagnostic "Linux target"
+        exec "${bin}" "cc" "-c" "-fsyntax-only" "examples/c/hello.c" status 2 diagnostic "usage:"
+        exec "${bin}" "cc" "-c" "examples/c/hello.c" "examples/c/arithmetic.c" status 2 diagnostic "usage:"
+        exec "${bin}" "cc" "-fsyntax-only" "examples/c/hello.c" "-o" "ignored" status 2 diagnostic "usage:"
+        exec "${bin}" "check" "--incremental" "examples/c/hello.c" status 2 diagnostic "usage:"
+        exec "${bin}" "build" "--pcc" "examples/c/hello.c" "-o" "ignored" status 2 diagnostic "usage:"
+    }
+    test object "Emit a Linux relocatable file with a default name and protect input files" {
+        write "${tmp}/lib.c" `extern int next(int);
+extern unsigned char external_data[1048576];
+int answer(void) { return next(external_data[0]); }`
+        cwd "${tmp}"
+        env "PATH" ""
+        exec "${bin}" "cc" "-c" "-fPIC" "${tmp}/lib.c"
+        script `let data = read_bytes(args[0])
+assert(data.starts_with(b"\x7fELF\x02\x01\x01") && data[16] == 1 && data[17] == 0)
+assert(b".rela.text\x00" in data && b"answer\x00" in data && b"next\x00" in data)
+assert(b"external_data\x00" in data && len(data) < 1048576)` "${tmp}/lib.o"
+        exec "${bin}" "cc" "-c" "lib.c" "-o" "lib.c" status 1 diagnostic "replace an input"
+        write "${tmp}/bad.c" `struct Box { int n; }; int unbox(struct Box b) { return b.n; }`
+        exec "${bin}" "cc" "-c" "bad.c" status 1 diagnostic "pass C records by pointer"
+    }
+}
+
+group cc-errors "Reject invalid C before publishing an executable" {
+    before {
+        needs build
+        write "${tmp}/output" "previous"
+    }
+    each {
+        write "${tmp}/test.c" source
+        env "PATH" ""
+        exec "${bin}" "cc" "${tmp}/test.c" "-o" "${tmp}/output" expect
+        env "PATH" "${path}"
+        exec "cat" "${tmp}/output" stdout "previous"
+    }
+
+    case no-entry "Require main when linking C" `int square(int x) { return x*x; }` status 1 diagnostic "missing C main"
+    case signature "Reject a non-int C entry" `long main(void) { return 0; }` status 1 diagnostic "expected int main"
+    case semicolon "Locate the missing terminator on its own line" `int main(void) {
+    return 42
+}` status 1 diagnostic "test.c:3:1: error: expected ;"
+    case literal "Reject malformed octal integers" `int main(void) { return 078; }` status 1 diagnostic "invalid C integer"
+    case overflow "Reject a literal wider than uint64_t" `int main(void) { return 18446744073709551616ull; }` status 1 diagnostic "exceeds 64 bits"
+    case comment "Reject an unfinished comment at its opening token" `int main(void) { /*` status 1 diagnostic "unterminated block comment"
+    case header "Do not search host system directories" `#include <sys/utsname.h>` status 1 diagnostic "C header not found"
+    case macros "Stop at a missing macro argument" `#define ADD(a,b) ((a)+(b))
+int main(void) { return ADD(42); }` status 1 diagnostic "too few macro arguments"
+    case condition "Require a matching endif" `#ifndef MISSING
+int main(void) { return 42; }` status 1 diagnostic "unterminated C preprocessing condition"
+    case redefine "Reject conflicting macro bodies" `#define ANSWER 42
+#define ANSWER 4` status 1 diagnostic "conflicting C macro definition of ANSWER"
+    case function "Require a declaration before a C call" `int main(void) { return unknown(); }` status 1 diagnostic "undeclared C identifier unknown"
+    case conflict "Compare prototypes with definitions" `int f(int); long f(int n) { return n; }` status 1 diagnostic "conflicting C function type"
+    case duplicate "Allow only one function definition" `int f(void) { return 0; } int f(void) { return 1; }` status 1 diagnostic "duplicate C definition"
+    case storage "Allow only one initialized global definition" `int x = 1; int x = 2;` status 1 diagnostic "duplicate C definition"
+    case static-expression "Reject a function call in a static initializer" `int f(void) { return 1; } static int x = f();` status 1 diagnostic "constant expression"
+    case parameters "Reject a missing function argument" `int f(int n) { return n; } int main(void) { return f(); }` status 1 diagnostic "too few arguments"
+    case shadow "Reject a redeclaration in the parameter scope" `int f(int n) { int n = 1; return n; }` status 1 diagnostic "duplicate C declaration of n"
+    case parameter-name "Check duplicate names in a prototype" `int f(int x, int x);` status 1 diagnostic "duplicate C parameter x"
+    case storage-class "Check repeated storage classes" `static static int x;` status 1 diagnostic "more than one C storage class"
+    case inline "Require inline to describe a function" `inline int x;` status 1 diagnostic "inline needs a C function"
+    case incomplete "Reject fields of forward declarations" `struct Node; int f(struct Node *p) { return p->n; }` status 1 diagnostic "incomplete C record"
+    case block "Locate a missing closing brace" `int main(void) {` status 1 diagnostic "expected } at end of C block"
+    case escape "Limit for variables to their enclosing loop" `int main(void) { for (int i = 0; i < 2; i++) {} return i; }` status 1 diagnostic "undeclared C identifier i"
+    case array "Require a constant array bound" `int f(int n) { int a[n]; return 1; }` status 1 diagnostic "C integer constant expression"
+    case length "Reject arrays with zero length" `int main(void) { int a[0]; }` status 1 diagnostic "length must be positive"
+    case initializer "Check array initializer bounds" `int main(void) { int a[2] = {1,2,3}; }` status 1 diagnostic "too many C initializers"
+    case designator "Check explicit array initializer indices" `int a[2] = { [2] = 42 };` status 1 diagnostic "initializer index out of bounds"
+    case negative-index "Reject a negative index before inferring the array length" `int a[] = { [-1] = 42 };` status 1 diagnostic "initializer index out of bounds"
+    case bad-field "Check field designators inside an array" `struct S { int x; }; struct S a[] = { [2].y = 4 };` status 1 diagnostic "unknown field y"
+    case pointer "Reject integer values as addresses" `int main(void) { int *p = 42; return *p; }` status 1 diagnostic "expected *i32"
+    case subtraction "Check pointer types in subtraction" `int main(void) { int i; long long *p; char c; return &i - &c; }` status 1 diagnostic "incompatible C pointer"
+    case const "Reject writes through pointer-to-const" `int main(void) { int x; const int *p = &x; *p = 42; }` status 1 diagnostic "modifiable C lvalue"
+    case const-member "Preserve const members in whole-record assignment" `typedef struct { const int x; } Box;
+int main(void) { Box a = {1}, b = {2}; a = b; }` status 1 diagnostic "modifiable C lvalue"
+    case static-assert "Report a failed static assertion with its message" `_Static_assert(sizeof(int) == 8, "need eight bytes");` status 1 diagnostic "C static assertion failed: need eight bytes"
+    case non-character "Reject string initialization of a boolean array" `int main(void) { _Bool b[3] = "hi"; }` status 1 diagnostic "expected a C array initializer"
+    case discard "Preserve const across pointer conversions" `int main(void) { const int x = 1; int *p = &x; }` status 1 diagnostic "discards const"
+    case field "Reject by-value recursion" `struct Node { struct Node next; };` status 1 diagnostic "incomplete C record"
+    case cases "Compare switch labels after conversion" `int f(unsigned x) { switch(x) { case -1: case 0xffffffffu: return 2; } }` status 1 diagnostic "duplicate C case"
+    case loop "Reject a misplaced continue" `int main(void) { continue; }` status 1 diagnostic "outside a loop"
+    case return-value "Require a value in an explicit int return" `int main(void) { return; }` status 1 diagnostic "must return a value"
+    case format "Check printf argument types before executing the program" `#include <stdio.h>
+int main(void) { printf("%s", 42); }` status 1 diagnostic "%s expects a character pointer"
+    case varargs "Reject unsupported variadic declarations" `int log_values(int n, ...);` status 1 diagnostic "variadic C functions"
+}
+
+group cc-targets "C programs on both Linux targets and WASI using Node and QEMU" optional {
+    before {
+        needs build
+        prelude `import "testing/targets.jhps" as targets
+import "testing/driver.jhps" { work }`
+    }
+    test programs "Run the C examples and mixed entry at both optimization levels" {
+        script `targets.c_programs(work)`
+    }
+    test host "Run a WASI-hosted C compiler and match its Linux objects to native output" {
+        script `targets.c_host(work)`
+    }
+    test reference "Compare all 16 benchmark answers with a system C compiler" {
+        script `targets.c_benchmarks(work)`
+    }
+}
+
+group cc-objects "C object interoperation with native and cross linkers" optional {
+    before {
+        needs build
+        prelude `import "testing/targets.jhps" as targets
+import "testing/driver.jhps" { work }`
+    }
+    test native "Link native C objects with a system C peer and system printf" {
+        script `targets.c_objects(work)`
+    }
+    test variadic "Promote float and narrow integers for the platform's variadic printf" {
+        write "${tmp}/varargs.c" `#include <stdio.h>
+int main(void) {
+    signed char first = -7;
+    unsigned short second = 65535;
+    float half = 0.5f;
+    printf("%d %d %.1f %.1f\n", first, second, half, 42.0 + half);
+    return 42;
+}`
+        script `import "testing/driver.jhps" { compiler, invoke }
+for opt in ["-O0", "-O3"] {
+    invoke([compiler, "cc", "-c", opt, work + "/varargs.c", "-o", work + "/varargs.o"])
+    invoke([env("CC", "cc"), work + "/varargs.o", "-o", work + "/varargs"], env=env())
+    invoke([work + "/varargs"], status=42, output="-7 65535 0.5 42.5\n")
+}`
+    }
+    test shared "Load the Jihoop-compiled C ABI peer as a shared library" {
+        script `targets.c_shared(work)`
+    }
+    test aarch64 "Resolve AArch64 GOT, data and function relocations and run the result" {
+        script `targets.c_arm_objects(work)`
+    }
+}

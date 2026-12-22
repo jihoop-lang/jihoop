@@ -1,0 +1,229 @@
+// C translation units have their own preprocessor and lexical scopes. Only
+// definitions with external linkage can satisfy a different unit's prototype.
+include "lex.jhp"
+include "preprocess.jhp"
+include "types.jhp"
+include "declarations.jhp"
+include "initializer.jhp"
+include "expressions.jhp"
+include "statements.jhp"
+include "calls.jhp"
+
+struct CFile {
+    path: *u8
+    module: *Module
+    names: *CName
+    next: *CFile
+}
+
+struct CFlag { kind: u8, text: *u8, next: *CFlag }
+
+struct COptions {
+    standalone: bool
+    object: bool
+    pic: bool
+    files: *CFile
+    last: *CFile
+    flags: *CFlag
+    last_flag: *CFlag
+}
+
+fn cc_input(a: *Arena, opt: *COptions, path: *u8) {
+    let file = alloc_one(CFile, a)
+    file.path = path
+    if opt.last == null { opt.files = file } else { opt.last.next = file }
+    opt.last = file
+}
+
+fn cc_flag(a: *Arena, opt: *COptions, kind: u8, text: *u8) {
+    let flag = alloc_one(CFlag, a)
+    flag.kind = kind
+    flag.text = text
+    if opt.last_flag == null { opt.flags = flag } else { opt.last_flag.next = flag }
+    opt.last_flag = flag
+}
+
+struct CProgram {
+    c: *Compiler
+    options: *COptions
+    checking: bool
+    sources: *Source
+    runtime_site: *Token
+    runtime: *Module
+    functions: *CFunction
+    objects: *CObject
+    qualified: *CQualifier
+    integer: *Ty
+    uint: *Ty
+    size: *Ty
+    difference: *Ty
+}
+
+struct CUnit {
+    program: *CProgram
+    c: *Compiler
+    module: *Module
+    names: *CName
+    outer: *CName
+    tags: *CTag
+    outer_tags: *CTag
+    depth: i64
+    unevaluated: i64
+    initializing: bool
+    preprocessing: bool
+    control: *CControl
+}
+
+// The ordinary startup machinery expects a word-sized result and argc.
+// These two fixed adapters keep that contract separate from C's 32-bit int.
+fn cc_entry(p: *CProgram) {
+    let c = p.c
+    let m = c.src.root
+    let s = alloc_one(Source, c.mem)
+    s.path = "<C entry>"
+    s.builtin = true
+    s.line = 1
+    s.scope = m
+    m.source = s
+    s.data = ""
+    let entry = cc_external(p, "main")
+    if !p.checking && entry != null && entry.func.code != null {
+        let f = entry.func
+        let imp = alloc_one(Import, c.mem)
+        imp.alias = import_path(c.mem, f.name, "program")
+        imp.site = f.name
+        imp.target = scope_of(f.name)
+        m.imports = imp
+        if f.args == null {
+            s.data = "fn main() -> i64 { program.main() as i64 }"
+        } else {
+            s.data = "fn main(argc: i64, argv: **u8) -> i64 { program.main(argc as i32, argv) as i64 }"
+        }
+    } else if !p.checking {
+        error(p.options.files.module.head, "missing C main function")
+    }
+    s.len = length(s.data)
+    scan_source(c.src, null, s, null, false, 0)
+}
+
+// An explicit .jhp entry sees each public C definition as a typed import.
+// Other Jihoop modules and each C file keep their own private declarations.
+fn cc_import(c: *Compiler, file: *CFile) {
+    let imp = alloc_one(Import, c.mem)
+    imp.site = file.module.head
+    imp.target = file.module
+    imp.next = c.src.root.imports
+    c.src.root.imports = imp
+}
+
+// A Jihoop byte string is *u8. C checks pointed-to const on both sides of
+// every C call. Expose a separate signature to the entry module once that
+// checking is complete, leaving the C signatures and typedefs intact.
+fn cc_import_type(u: *CUnit, ty: *Ty) -> *Ty {
+    if ty.kind == TY_PTR {
+        let base = cc_plain(u, ty.base)
+        if base == u.c.unit { return pointer(u.c, u.c.byte_ty) }
+        return pointer(u.c, base)
+    }
+    ty
+}
+
+fn cc_import_signature(p: *CProgram, f: *Function) {
+    var u = zeroed(CUnit)
+    u.program = p
+    u.c = p.c
+    f.args = cc_signature(&u, f.args)
+    var arg = f.args
+    while arg != null {
+        arg.ty = cc_import_type(&u, arg.ty)
+        arg = arg.next
+    }
+    f.result = cc_import_type(&u, f.result)
+}
+
+fn cc_units(p: *CProgram) {
+    let c = p.c
+    var file = p.options.files
+    while file != null {
+        var u = zeroed(CUnit)
+        u.c = c
+        u.program = p
+        u.module = file.module
+        c.tok = file.module.head
+        while c.tok.kind != TK_EOF { cc_declaration(&u, true) }
+        file.names = u.names
+        if !p.options.standalone { cc_import(c, file) }
+        file = file.next
+    }
+    cc_check_linkage(p)
+    var fn_decl = p.functions
+    while fn_decl != null {
+        if fn_decl.used != null && fn_decl.func.code == null && !fn_decl.library &&
+            ((!p.checking && !p.options.object) || !p.options.standalone || fn_decl.internal) {
+            report(fn_decl.used, "undefined C function ", fn_decl.func.name.text)
+        }
+        if !p.options.standalone && !fn_decl.internal && fn_decl.func.code != null {
+            cc_import_signature(p, fn_decl.func)
+        }
+        fn_decl = fn_decl.next
+    }
+    var obj = p.objects
+    while obj != null {
+        if obj.used != null && obj.definition == null && ((!p.checking && !p.options.object) || !p.options.standalone) {
+            report(obj.used, "undefined C object ", obj.name.text)
+        }
+        obj = obj.next
+    }
+}
+
+fn compile_sources(a: *Arena, opt: *Options, cc: *COptions, checking: bool) -> *Compiler {
+    if cc.files == null { return compile(a, opt, checking) }
+    prepare_imports(opt.project)
+    let src = alloc_one(Input, a)
+    src.mem = a
+    src.target = opt.target
+    src.project = opt.project
+    let c = compiler(a, src)
+    c.cubical = &opt.cubical
+    if cc.object { c.object = new_object(a) }
+    let p = alloc_one(CProgram, a)
+    p.c = c
+    p.checking = checking
+    p.options = cc
+    p.integer = binding(c.builtins, "i32").global.ty
+    p.uint = binding(c.builtins, "u32").global.ty
+    p.size = binding(c.builtins, "u64").global.ty
+    p.difference = c.int_ty
+    if c.target == WASM32 { p.size = p.uint; p.difference = p.integer }
+    var file = cc.files
+    while file != null {
+        file.module = cc_preprocess(p, file.path)
+        file = file.next
+    }
+    if p.runtime_site != null && !cc.object {
+        let site = import_path(a, p.runtime_site, "@libjihoop/c.jhp")
+        var owner: *Package = null
+        p.runtime = load(src, null, package_path(opt.project, &owner, site), site, null, 0)
+    }
+    if cc.standalone {
+        src.root = alloc_one(Module, a)
+        if src.last == null { src.modules = src.root } else { src.last.next = src.root }
+        src.last = src.root
+    } else {
+        src.root = load(src, opt.project.root, opt.path, null, null, 0)
+    }
+    // Include C headers in the same output-alias protection as Jihoop sources.
+    let first = p.sources
+    var last = first
+    while last.next != null { last = last.next }
+    last.next = src.sources
+    src.sources = first
+    let imports = declare_imports(c)
+    cc_units(p)
+    if cc.object { return prepare_code(c, opt) }
+    if cc.standalone {
+        cc_entry(p)
+        if checking { opt.library = true }
+    }
+    return finish_compile(c, opt, imports, checking)
+}

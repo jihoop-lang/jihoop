@@ -1,0 +1,157 @@
+fn cc_character(ty: *Ty) -> bool { numeric(ty) && ty.size == 1 }
+
+// Each brace pair starts a new root. A nested designator or an omitted
+// pair of array braces descends into a subobject. The next undesignated
+// item continues there until that subobject is full.
+struct CCursor {
+    ty: *Ty
+    place: *Value
+    field: *Field
+    index: i64
+    outer: *CCursor
+}
+
+fn cc_cursor(u: *CUnit, ty: *Ty, place: *Value, outer: *CCursor) -> *CCursor {
+    let cursor = alloc_one(CCursor, u.c.mem)
+    cursor.ty = cc_plain(u, ty)
+    cursor.place = place
+    cursor.field = cursor.ty.fields
+    cursor.outer = outer
+    cursor
+}
+
+fn cc_full(cursor: *CCursor) -> bool {
+    if cursor.ty.kind == TY_ARRAY { return cursor.index == cursor.ty.count }
+    if cursor.ty.kind == TY_RECORD { return cursor.field == null }
+    cursor.index != 0
+}
+
+// An unsized array needs its bound before the first slot can be allocated.
+// The measuring pass visits the same designators and skips the values, so
+// a side effect in an initializer is lowered exactly once.
+fn cc_skip_value(c: *Compiler) {
+    var depth = 0
+    let site = c.tok
+    while c.tok.kind != TK_EOF {
+        let t = c.tok
+        if depth == 0 && (spelled(t, ",") || spelled(t, "}")) {
+            if t == site { error(t, "expected a C initializer") }
+            return
+        }
+        if spelled(t, "{") || spelled(t, "(") || spelled(t, "[") || spelled(t, "?") { depth += 1 }
+        if spelled(t, "}") || spelled(t, ")") || spelled(t, "]") || spelled(t, ":") { depth -= 1 }
+        take(c)
+    }
+    error(site, "unterminated C array initializer")
+}
+
+fn cc_list(u: *CUnit, ty: *Ty, place: *Value, depth: i64) -> i64 {
+    let c = u.c
+    let site = c.tok
+    expect(c, "{")
+    let root = cc_cursor(u, ty, place, null)
+    var cursor = root
+    var count = 0
+    while !eat(c, "}") {
+        var designated = spelled(c.tok, ".") || spelled(c.tok, "[")
+        if designated { cursor = root }
+        while cursor.outer != null && cc_full(cursor) { cursor = cursor.outer }
+        while true {
+            let current = cursor.ty
+            let t = c.tok
+            if designated && eat(c, "[") {
+                if current.kind != TY_ARRAY { error(t, "index designator needs a C array") }
+                let index = cc_constant(u)
+                if index < 0 || index >= current.count { error(t, "C initializer index out of bounds") }
+                cursor.index = index
+                expect(c, "]")
+            } else if designated && eat(c, ".") {
+                if current.kind != TY_RECORD { error(t, "field designator needs a C record") }
+                cursor.field = record_field(current, cc_identifier(c))
+            }
+            if cc_full(cursor) { error(t, "too many C initializers") }
+            var child = current
+            var part = cursor.place
+            if current.kind == TY_ARRAY {
+                child = current.base
+                if part != null { part = element_place(c, part, cursor.index) }
+            } else if current.kind == TY_RECORD {
+                let field = cursor.field
+                child = field.ty
+                if part != null { part = field_place(c, part, field) }
+                cursor.field = if current.overlap { null } else { field.next }
+            }
+            cursor.index += 1
+            if cursor == root && cursor.index > count { count = cursor.index }
+            if designated && (spelled(c.tok, ".") || spelled(c.tok, "[")) {
+                cursor = cc_cursor(u, child, part, cursor)
+                continue
+            }
+            if designated { expect(c, "="); designated = false }
+            if child.kind == TY_ARRAY && !spelled(c.tok, "{") &&
+                !(cc_character(child.base) && c.tok.kind == TK_STR) {
+                cursor = cc_cursor(u, child, part, cursor)
+                continue
+            }
+            if part == null { cc_skip_value(c) }
+            else { cc_initialize(u, part, depth + 1) }
+            break
+        }
+        if eat(c, "}") { break }
+        expect(c, ",")
+    }
+    if count == 0 { error(site, "empty C initializer") }
+    count
+}
+
+fn cc_array_count(u: *CUnit, base: *Ty) -> i64 {
+    let c = u.c
+    let start = c.tok
+    if cc_character(base) && (start.kind == TK_STR || (spelled(start, "{") && start.next.kind == TK_STR)) {
+        var t = start
+        if spelled(t, "{") { t = t.next }
+        var count = 1
+        while t.kind == TK_STR { count += t.size; t = t.next }
+        return count
+    }
+    if !spelled(start, "{") { error(start, "missing initializer for unsized C array") }
+    var array = zeroed(Ty)
+    array.kind = TY_ARRAY
+    array.base = base
+    array.count = 0x100000
+    let prev = c.prev
+    var measure = *u
+    let count = cc_list(&measure, &array, null, 0)
+    c.tok = start
+    c.prev = prev
+    count
+}
+
+fn cc_initialize(u: *CUnit, place: *Value, depth: i64) {
+    let c = u.c
+    let site = c.tok
+    let ty = cc_plain(u, place.ty)
+    place.ty = ty
+    if depth > 64 { error(site, "C initializer nesting too deep") }
+    let braced_text = spelled(site, "{") && site.next.kind == TK_STR
+    if ty.kind == TY_ARRAY && cc_character(ty.base) && (site.kind == TK_STR || braced_text) {
+        if braced_text { take(c) }
+        let text = cc_string(c)
+        if braced_text { eat(c, ","); expect(c, "}") }
+        if text.size > ty.count { error(site, "string too long for C array") }
+        var i = 0
+        while i < text.size {
+            let dst = element_place(c, place, i)
+            dst.ty = cc_plain(u, dst.ty)
+            let v = value(c, dst.ty, immediate(c, text.text[i] as i64))
+            store_value(c, site, dst, v)
+            i += 1
+        }
+    } else if spelled(site, "{") {
+        cc_list(u, ty, place, depth);
+    } else {
+        if ty.kind == TY_ARRAY { error(site, "expected a C array initializer list") }
+        let init = cc_convert(u, site, cc_expr(u, 2), ty, false)
+        store_value(c, site, place, init)
+    }
+}

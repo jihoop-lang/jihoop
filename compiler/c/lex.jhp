@@ -1,0 +1,233 @@
+// C and Jihoop share source spans and diagnostics. A separate scanner keeps
+// C comments, integer bases, suffixes and maximal-munch operators local to C.
+// Remove escaped newlines before recognizing comments, tokens or directives.
+// Only a file with a splice needs a second buffer. Its physical cursor walks
+// the original bytes alongside the logical cursor for source diagnostics.
+struct CScanner { source: *Source, raw: *Source, mapped: i64 }
+
+fn cc_splice(s: *Source, pos: i64) -> i64 {
+    if pos >= s.len || s.data[pos] != 92 { return 0 }
+    if s.data[pos + 1] == 10 { return 2 }
+    if s.data[pos + 1] == 13 && s.data[pos + 2] == 10 { return 3 }
+    0
+}
+
+fn cc_scanner(a: *Arena, raw: *Source) -> *CScanner {
+    let scanner = alloc_one(CScanner, a)
+    scanner.raw = raw
+    scanner.source = raw
+    var start = 0
+    var i = 0
+    var b: *Buffer = null
+    while i < raw.len {
+        let n = cc_splice(raw, i)
+        if n == 0 { i += 1; continue }
+        if b == null { b = buffer(a) }
+        append(b, raw.data + start, i - start)
+        i += n
+        start = i
+    }
+    if b != null {
+        append(b, raw.data + start, raw.len - start)
+        let s = alloc_one(Source, a)
+        *s = *raw
+        s.data = as_c_string(b)
+        s.len = b.len
+        scanner.source = s
+    }
+    scanner
+}
+
+fn cc_mark(a: *Arena, input: *CScanner) -> *Token {
+    let raw = input.raw
+    if raw != input.source {
+        while true {
+            let n = cc_splice(raw, raw.pos)
+            if n != 0 { raw.pos += n - 1; advance(raw); continue }
+            if input.mapped == input.source.pos { break }
+            advance(raw)
+            input.mapped += 1
+        }
+    }
+    mark(a, raw)
+}
+
+fn cc_adjacent(left: *Token, right: *Token) -> bool {
+    var pos = left.line_start + left.col - 1
+    var count = left.size
+    while count > 0 {
+        let n = cc_splice(left.src, pos)
+        if n == 0 { pos += 1; count -= 1 } else { pos += n }
+    }
+    while cc_splice(left.src, pos) != 0 { pos += cc_splice(left.src, pos) }
+    pos == right.line_start + right.col - 1
+}
+
+fn cc_space(a: *Arena, input: *CScanner) {
+    let s = input.source
+    while s.pos < s.len {
+        let x = at(s)
+        if x == 32 || (x >= 9 && x <= 13) { advance(s); continue }
+        if x != 47 { break }
+        if s.data[s.pos + 1] == '/' {
+            while s.pos < s.len && at(s) != 10 { s.pos += 1 }
+        } else if s.data[s.pos + 1] == '*' {
+            let t = cc_mark(a, input)
+            s.pos += 2
+            while at(s) != 42 || s.data[s.pos + 1] != '/' {
+                if s.pos == s.len { error(t, "unterminated block comment") }
+                advance(s)
+            }
+            s.pos += 2
+        } else { break }
+    }
+}
+
+fn cc_escape(t: *Token, s: *Source) -> i64 {
+    if s.pos == s.len { error(t, "unfinished escape") }
+    let x = at(s)
+    s.pos += 1
+    if x == 97 { return 7 }
+    if x == 98 { return 8 }
+    if x == 102 { return 12 }
+    if x == 110 { return 10 }
+    if x == 114 { return 13 }
+    if x == 116 { return 9 }
+    if x == 118 { return 11 }
+    if x == 92 || x == 34 || x == 39 || x == 63 { return x }
+    let hex = x == 120
+    if hex || digit(x) < 8 {
+        let base = if hex { 16 } else { 8 }
+        if !hex { s.pos -= 1 }
+        let start = s.pos
+        var n = 0
+        while digit(at(s)) < base && (hex || s.pos - start < 3) {
+            n = n * base + digit(at(s))
+            if n > 255 { error(t, "escape does not fit in one byte") }
+            s.pos += 1
+        }
+        if s.pos == start { error(t, "expected a hexadecimal digit") }
+        return n
+    }
+    error(t, "unknown escape sequence")
+    0
+}
+
+fn cc_quoted(a: *Arena, t: *Token, s: *Source, quote: i64) {
+    let b = buffer(a)
+    s.pos += 1
+    while at(s) != quote {
+        if s.pos >= s.len || at(s) == 10 { error(t, "unterminated C literal") }
+        let x = at(s)
+        s.pos += 1
+        if x == 92 {
+            push(b, cc_escape(t, s))
+        } else { push(b, x) }
+    }
+    s.pos += 1
+    t.kind = TK_STR
+    t.size = b.len
+    t.text = as_c_string(b)
+    if quote == 39 {
+        if t.size != 1 { error(t, "expected a single-byte character constant") }
+        t.kind = TK_BYTE
+        t.number = t.text[0] as i64
+    }
+}
+
+fn cc_number(t: *Token, s: *Source) {
+    let start = s.pos
+    var base = 10
+    if at(s) == 48 && (s.data[s.pos + 1] == 'x' || s.data[s.pos + 1] == 'X') {
+        base = 16
+        s.pos += 2
+    } else {
+        while digit(at(s)) < 10 { s.pos += 1 }
+        if at(s) == 46 || at(s) == 101 || at(s) == 69 {
+            if at(s) == 46 {
+                s.pos += 1
+                while digit(at(s)) < 10 { s.pos += 1 }
+            }
+            if at(s) == 101 || at(s) == 69 {
+                s.pos += 1
+                if at(s) == 45 || at(s) == 43 { s.pos += 1 }
+                if digit(at(s)) >= 10 { error(t, "missing exponent digits") }
+                while digit(at(s)) < 10 { s.pos += 1 }
+            }
+            t.kind = TK_FLOAT
+            t.number = 8
+            t.size = s.pos - start
+            if at(s) == 102 || at(s) == 70 { t.number = 4; s.pos += 1 }
+            if letter(at(s)) || digit(at(s)) < 10 { error(t, "invalid C floating literal") }
+            return
+        }
+        s.pos = start
+        if at(s) == 48 { base = 8 }
+    }
+    let digits = s.pos
+    let limit = 9223372036854775807 / (base / 2)
+    var n = 0
+    while digit(at(s)) < base {
+        let d = digit(at(s))
+        if n < 0 || n > limit || (n == limit && base == 10 && d > 5) {
+            error(t, "C integer literal exceeds 64 bits")
+        }
+        n = n * base + d
+        s.pos += 1
+    }
+    if s.pos == digits { error(t, "missing digits in C integer literal") }
+    let unsigned = (at(s) | 32) == 117
+    if unsigned { s.pos += 1 }
+    if (at(s) | 32) == 108 {
+        let l = at(s)
+        s.pos += 1
+        if at(s) == l { s.pos += 1 }
+        if !unsigned && (at(s) | 32) == 117 { s.pos += 1 }
+    }
+    if letter(at(s)) || digit(at(s)) < 10 || at(s) == 46 { error(t, "invalid C integer literal") }
+    t.kind = TK_NUM
+    t.number = n
+    t.size = s.pos - start
+}
+
+fn cc_punctuation(s: *Source, x: i64) {
+    s.pos += 1
+    let y = at(s)
+    if x == y && (x == 60 || x == 62) {
+        s.pos += 1
+        if at(s) == 61 { s.pos += 1 }
+    } else if x == 46 && y == 46 && s.data[s.pos + 1] == '.' {
+        s.pos += 2
+    } else if (y == 61 && (x == 61 || x == 33 || x == 60 || x == 62 || x == 43 ||
+            x == 45 || x == 42 || x == 47 || x == 37 || x == 38 || x == 94 || x == 124)) ||
+        (x == y && (x == 43 || x == 45 || x == 38 || x == 124 || x == 35)) || (x == 45 && y == 62) {
+        s.pos += 1
+    }
+}
+
+fn cc_lex(a: *Arena, input: *CScanner) -> *Token {
+    let s = input.source
+    cc_space(a, input)
+    let t = cc_mark(a, input)
+    if s.pos == s.len { t.text = "<end of file>"; return t }
+    let start = s.pos
+    let x = at(s)
+    if letter(x) {
+        t.kind = TK_NAME
+        while letter(at(s)) || digit(at(s)) < 10 { s.pos += 1 }
+    } else if digit(x) < 10 || (x == 46 && digit(s.data[s.pos + 1] as i64) < 10) {
+        cc_number(t, s)
+        t.text = substring(a, s.data + start, t.size)
+        return t
+    } else if x == 34 || x == 39 {
+        cc_quoted(a, t, s, x)
+        return t
+    } else {
+        if x < 33 || x > 126 { error(t, "unexpected source byte") }
+        t.kind = TK_PUNCT
+        cc_punctuation(s, x)
+    }
+    t.size = s.pos - start
+    t.text = substring(a, s.data + start, t.size)
+    t
+}

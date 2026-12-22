@@ -1,4 +1,4 @@
-// Independent ABI peer for tests/abi. No C code is linked into Jihoop.
+// Compile with both the system driver and jihoop cc to check the C ABI.
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>

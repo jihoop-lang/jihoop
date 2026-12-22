@@ -1,0 +1,369 @@
+struct CFunction {
+    func: *Function
+    internal: bool
+    library: bool
+    variadic: bool
+    used: *Token
+    next: *CFunction
+}
+
+struct CObject {
+    name: *Token
+    ty: *Ty
+    symbol: *ObjectSymbol
+    offset: i64
+    used: *Token
+    definition: *Token
+    initialized: bool
+    internal: bool
+    next: *CObject
+}
+
+fn cc_external_object(p: *CProgram, name: *u8) -> *CObject {
+    var obj = p.objects
+    while obj != null {
+        if !obj.internal && equal(obj.name.text, name) { return obj }
+        obj = obj.next
+    }
+    null
+}
+
+fn cc_external(p: *CProgram, name: *u8) -> *CFunction {
+    var f = p.functions
+    while f != null {
+        if !f.internal && equal(f.func.name.text, name) { return f }
+        f = f.next
+    }
+    null
+}
+
+fn cc_signature(u: *CUnit, params: *Field) -> *Field {
+    var head: *Field = null
+    var tail = &head
+    var p = params
+    while p != null {
+        let field = alloc_one(Field, u.c.mem)
+        field.name = p.name
+        field.ty = cc_plain(u, p.ty)
+        *tail = field
+        tail = &field.next
+        p = p.next
+    }
+    head
+}
+
+// The public entry follows the native C ABI. Static functions only need an
+// adapter if a C function pointer can escape to a different object.
+fn cc_export(c: *Compiler, decl: *CFunction) -> *ObjectSymbol {
+    let f = decl.func
+    if f.export_symbol == null {
+        let ty = callable(c, f.args, f.result, true, f.name)
+        callback_entry(c, f, ty, f.name)
+        f.export_symbol = object_symbol(c.object, f.name.text, decl.internal, 2)
+    }
+    f.export_symbol
+}
+
+// Each translation unit owns its tags, even when two files include the
+// same header. At the link boundary compare their definitions, remembering
+// pairs already visited through recursive pointers.
+struct CTypePair { a: *Ty, b: *Ty, next: *CTypePair }
+
+fn cc_link_type(u: *CUnit, a: *Ty, b: *Ty, seen: **CTypePair, depth: i64) -> bool {
+    if a == b { return true }
+    if a.kind != b.kind || depth > 128 { return false }
+    let x = cc_plain(u, a)
+    let y = cc_plain(u, b)
+    if (x == a) != (y == b) { return false }
+    if x.kind == TY_PTR || x.kind == TY_ARRAY {
+        return x.count == y.count && cc_link_type(u, x.base, y.base, seen, depth + 1)
+    }
+    if x.kind == TY_RECORD {
+        if x.overlap != y.overlap || !equal(x.name, y.name) { return false }
+        if x.fields == null || y.fields == null { return true }
+    } else if !callable_type(x) { return false }
+    var pair = *seen
+    while pair != null {
+        if pair.a == x && pair.b == y { return true }
+        pair = pair.next
+    }
+    pair = alloc_one(CTypePair, u.c.mem)
+    pair.a = x
+    pair.b = y
+    pair.next = *seen
+    *seen = pair
+    if callable_type(x) && !cc_link_type(u, x.base, y.base, seen, depth + 1) { return false }
+    var f = x.fields
+    var g = y.fields
+    while f != null && g != null {
+        if x.kind == TY_RECORD && !equal(f.name.text, g.name.text) { return false }
+        if !cc_link_type(u, f.ty, g.ty, seen, depth + 1) { return false }
+        f = f.next
+        g = g.next
+    }
+    f == null && g == null
+}
+
+// Check after parsing all files, once forward-declared tags are complete.
+fn cc_check_linkage(p: *CProgram) {
+    var u = zeroed(CUnit)
+    u.c = p.c
+    u.program = p
+    var file = p.options.files
+    while file != null {
+        var n = file.names
+        while n != null {
+            var seen: *CTypePair = null
+            if n.function != null {
+                let f = n.function.func
+                var a = n.params
+                var b = f.args
+                while a != null && b != null && cc_link_type(&u, a.ty, b.ty, &seen, 0) {
+                    a = a.next
+                    b = b.next
+                }
+                if a != null || b != null || !cc_link_type(&u, n.ty, f.result, &seen, 0) {
+                    report(n.name, "conflicting C function type for ", n.name.text)
+                }
+            } else if n.object != null && !cc_link_type(&u, n.ty, n.object.ty, &seen, 0) {
+                report(n.name, "conflicting C object type for ", n.name.text)
+            }
+            n = n.next
+        }
+        file = file.next
+    }
+}
+
+fn cc_function(u: *CUnit, d: *CDeclarator, internal: bool) {
+    let c = u.c
+    let name = d.name
+    let prior = cc_lookup(u, name.text)
+    var decl: *CFunction = null
+    if prior != null {
+        decl = prior.function
+        if decl == null || (internal && !decl.internal) { report(name, "conflicting C declaration of ", name.text) }
+    } else if !internal {
+        if cc_external_object(u.program, name.text) != null { report(name, "conflicting C declaration of ", name.text) }
+        decl = cc_external(u.program, name.text)
+    }
+    let params = cc_signature(u, d.params)
+    let result = cc_plain(u, d.ty)
+    if result != c.unit { cc_object(u, result, name) }
+    if d.variadic && c.object == null && (!name.src.builtin || !spelled(name, "printf")) {
+        error(name, "variadic C functions are unsupported")
+    }
+    if d.variadic && (params == null || internal || !spelled(c.tok, ";")) {
+        error(name, "expected an external variadic C prototype")
+    }
+    if decl == null {
+        decl = alloc_one(CFunction, c.mem)
+        decl.internal = internal
+        decl.library = name.src.builtin
+        decl.variadic = d.variadic
+        decl.next = u.program.functions
+        u.program.functions = decl
+        let f = alloc_one(Function, c.mem)
+        f.name = name
+        f.label = alloc_one(Label, c.mem)
+        f.result = result
+        f.args = params
+        decl.func = f
+    } else if d.variadic != decl.variadic ||
+        (prior != null && (prior.ty != result || !same_parameters(prior.params, params))) {
+        report(name, "conflicting C function type for ", name.text)
+    }
+    if name.src.builtin && !decl.library {
+        if decl.func.code != null || decl.used != null { report(name, "include the C header before using ", name.text) }
+        decl.library = true
+    }
+    if prior == null {
+        let binding = cc_bind(u, name, result)
+        binding.function = decl
+        binding.params = params
+    }
+    if spelled(name, "main") {
+        if internal || result != u.program.integer || (params != null &&
+            (params.ty != u.program.integer || params.next == null || params.next.next != null ||
+                params.next.ty != pointer(c, pointer(c, c.byte_ty)))) {
+            error(name, "expected int main(void) or int main(int, char **)")
+        }
+    }
+    if eat(c, ";") { return }
+    if !spelled(c.tok, "{") { error(c.tok, "expected C function body or ;") }
+    let f = decl.func
+    if f.code != null || decl.library { report(name, "duplicate C definition of ", name.text) }
+    f.name = name
+    f.args = params
+    f.result = result
+    f.start = c.tok
+    f.code = alloc_one(Body, c.mem)
+    f.code.func = f
+    if c.object != null {
+        if !internal { cc_export(c, decl) }
+    } else if !internal && (!u.program.options.standalone || spelled(name, "main")) {
+        symbol(c, name.text, name, true).func = f
+    }
+    register_func(c, f)
+    c.body = f.code
+    let names = u.names
+    let tags = u.tags
+    u.outer = names
+    u.outer_tags = tags
+    var p = d.params
+    while p != null {
+        if p.name == null { error(name, "C function definition needs parameter names") }
+        cc_bind(u, p.name, p.ty).slot = slots(c, words(p.ty))
+        p = p.next
+    }
+    c.body.inputs = c.body.slots
+    cc_block(u)
+    // Falling off main returns zero. End void functions explicitly too, so
+    // no backend ever falls through into the next function's machine code.
+    if c.body.last == null || c.body.last.kind != OP_RETURN {
+        if result == c.unit { emit(c, OP_RETURN, 0, 0, 0); }
+        else {
+            let zero = zero_value(c, result)
+            emit(c, OP_RETURN, 0, zero.pos, words(result));
+        }
+    }
+    f.finish = c.tok
+    c.body = null
+    u.names = names
+    u.tags = tags
+    u.outer = null
+    u.outer_tags = null
+}
+
+// A declaration alone needs no storage. Allocate once when an executable
+// takes its address or a definition supplies the object's contents.
+fn cc_reserve_object(c: *Compiler, obj: *CObject) -> i64 {
+    if obj.offset < 0 { obj.offset = static_storage(c, obj.name, obj.ty.size, obj.ty.align) }
+    obj.offset
+}
+
+// A tentative definition and its later initializer denote one object.
+// Block statics and file statics have private identity even across files
+// that give them the same spelling.
+fn cc_static(u: *CUnit, d: *CDeclarator, top: bool, internal: bool, external: bool, init: bool) {
+    let c = u.c
+    let name = d.name
+    var prior: *CName = null
+    var obj: *CObject = null
+    if top { prior = cc_lookup(u, name.text) }
+    if prior != null {
+        obj = prior.object
+        if obj == null || (internal && !obj.internal) { report(name, "conflicting C declaration of ", name.text) }
+    } else if !internal {
+        if cc_external(u.program, name.text) != null { report(name, "conflicting C declaration of ", name.text) }
+        obj = cc_external_object(u.program, name.text)
+    }
+    if obj == null {
+        obj = alloc_one(CObject, c.mem)
+        obj.name = name
+        obj.ty = d.ty
+        obj.internal = internal
+        obj.offset = -1
+        if c.object != null { obj.symbol = object_symbol(c.object, name.text, internal, 1) }
+        obj.next = u.program.objects
+        u.program.objects = obj
+    } else if (prior != null && prior.ty != d.ty) || obj.ty.size != d.ty.size || obj.ty.align != d.ty.align {
+        report(name, "conflicting C object type for ", name.text)
+    }
+    if !external || init {
+        if obj.definition != null && (scope_of(obj.definition) != u.module || (init && obj.initialized)) {
+            report(name, "duplicate C definition of ", name.text)
+        }
+        obj.definition = name
+        obj.ty = d.ty
+        cc_reserve_object(c, obj)
+        if obj.symbol != null {
+            obj.symbol.section = OBJ_DATA
+            obj.symbol.offset = obj.offset
+            obj.symbol.size = d.ty.size
+        }
+    }
+    if prior == null { cc_bind(u, name, d.ty).object = obj }
+    if !init { return }
+    obj.initialized = true
+    let saved = c.body
+    c.body = alloc_one(Body, c.mem)
+    u.initializing = true
+    let v = zero_value(c, cc_plain(u, d.ty))
+    v.mode = LOCAL
+    cc_initialize(u, v, 0)
+    let data = evaluate_words(c, name, v, obj.offset)
+    copy_bytes(c.static_data.data + obj.offset, data as *u8, d.ty.size)
+    u.initializing = false
+    c.body = saved
+}
+
+fn cc_object_declaration(u: *CUnit, d: *CDeclarator, top: bool, internal: bool, external: bool) {
+    let c = u.c
+    let init = eat(c, "=")
+    if d.unsized {
+        if !init { error(d.name, "missing initializer for unsized C array") }
+        d.ty = array_type(c, d.ty, cc_array_count(u, d.ty), d.name)
+    }
+    cc_object(u, d.ty, d.name)
+    if top || internal {
+        cc_static(u, d, top, internal, external, init)
+        return
+    }
+    let n = cc_bind(u, d.name, d.ty)
+    let ty = cc_plain(u, d.ty)
+    let aggregate = ty.kind == TY_ARRAY || ty.kind == TY_RECORD
+    n.slot = if aggregate && init { zero_value(c, ty).pos } else { slots(c, words(ty)) }
+    if init {
+        let place = value(c, ty, n.slot)
+        place.mode = LOCAL
+        cc_initialize(u, place, 0)
+    }
+}
+
+fn cc_declaration(u: *CUnit, top: bool) {
+    let c = u.c
+    let site = c.tok
+    if eat(c, "_Static_assert") {
+        expect(c, "(")
+        let condition = cc_constant(u)
+        var message: *u8 = "failed"
+        if eat(c, ",") {
+            if c.tok.kind != TK_STR { error(c.tok, "expected a static assertion message") }
+            message = cc_string(c).text
+        }
+        expect(c, ")")
+        expect(c, ";")
+        if condition == 0 { report(site, "C static assertion failed: ", message) }
+        return
+    }
+    var internal = false
+    var alias = false
+    var external = false
+    var inlined = false
+    while cc_storage(c.tok) {
+        if eat(c, "inline") { inlined = true; continue }
+        if internal || alias || external { error(c.tok, "more than one C storage class") }
+        if eat(c, "static") { internal = true }
+        else if eat(c, "typedef") { alias = true }
+        else if eat(c, "extern") { external = true }
+        else { error(c.tok, "unsupported C storage class") }
+    }
+    if !top && external { error(site, "declare external C objects at file scope") }
+    let base = cc_base(u)
+    if !alias && !internal && !external && !inlined &&
+        (base.kind == TY_RECORD || spelled(site, "enum")) && eat(c, ";") { return }
+    while true {
+        let d = cc_declarator(u, base, false, false)
+        if inlined && !d.function { error(d.name, "inline needs a C function") }
+        if alias {
+            if d.function || d.unsized { error(d.name, "unsupported C typedef") }
+            cc_bind(u, d.name, d.ty).alias = true
+        } else if top && d.function {
+            cc_function(u, d, internal)
+            return
+        } else if d.function { error(d.name, "declare C functions at file scope") }
+        else { cc_object_declaration(u, d, top, internal, external) }
+        if !eat(c, ",") { break }
+    }
+    expect(c, ";")
+}

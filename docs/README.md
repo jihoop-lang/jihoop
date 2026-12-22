@@ -46,6 +46,7 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
 - [Library reference](api.md) lists module imports, declarations and their source locations.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
+- [Compiling C](c.md) builds standalone C programs and calls C functions from jihoop.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
 - [Optimization](optimization.md) describes the shared passes, target-specific
   code generation and code size measurements.

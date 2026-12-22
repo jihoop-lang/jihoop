@@ -1,0 +1,243 @@
+// Relocatable ELF64 output uses the normal machine code emitters. Only
+// addresses crossing a section or linkage boundary need linker fixups.
+const OBJ_TEXT = 1
+const OBJ_RODATA = 2
+const OBJ_DATA = 3
+const OBJ_SYMTAB = 6
+const OBJ_STRTAB = 7
+const OBJ_SHSTRTAB = 9
+const OBJ_SECTIONS = 10
+
+struct ObjectSymbol {
+    file: *ElfObject
+    name: *u8
+    local: bool
+    kind: i64
+    section: i64
+    offset: i64
+    size: i64
+    index: i64
+    referenced: bool
+    next: *ObjectSymbol
+}
+
+struct Relocation {
+    section: i64
+    offset: i64
+    kind: i64
+    symbol: *ObjectSymbol
+    addend: i64
+    next: *Relocation
+}
+
+struct ElfObject {
+    mem: *Arena
+    symbols: *ObjectSymbol
+    rodata: *Buffer
+    strings: *ObjectSymbol
+    first: *Relocation
+    last: *Relocation
+}
+
+fn object_symbol(file: *ElfObject, name: *u8, local: bool, kind: i64) -> *ObjectSymbol {
+    let s = alloc_one(ObjectSymbol, file.mem)
+    s.file = file
+    s.name = name
+    s.local = local
+    s.kind = kind
+    s.next = file.symbols
+    file.symbols = s
+    s
+}
+
+fn new_object(a: *Arena) -> *ElfObject {
+    let file = alloc_one(ElfObject, a)
+    file.mem = a
+    file.rodata = buffer(a)
+    file.strings = object_symbol(file, "", true, 3) // STT_SECTION
+    file.strings.section = OBJ_RODATA
+    file
+}
+
+fn object_string(file: *ElfObject, text: *u8, size: i64) -> i64 {
+    let offset = file.rodata.len
+    append(file.rodata, text, size)
+    push(file.rodata, 0)
+    offset
+}
+
+// Optimizations can introduce their own literal tables. Resolve those and
+// user strings together, after the last transformation of the live code.
+fn object_literals(c: *Compiler) {
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            var i = f.code.first
+            while i != null {
+                if i.kind == OP_STRING {
+                    i.kind = OP_SYMBOL
+                    i.symbol = c.object.strings
+                    i.x = object_string(c.object, i.token.text, i.x)
+                }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+}
+
+fn relocate(s: *ObjectSymbol, section: i64, offset: i64, kind: i64, addend: i64) {
+    let file = s.file
+    let r = alloc_one(Relocation, file.mem)
+    r.section = section
+    r.offset = offset
+    r.kind = kind
+    r.symbol = s
+    r.addend = addend
+    s.referenced = true
+    if file.last == null { file.first = r } else { file.last.next = r }
+    file.last = r
+}
+
+// Local addresses are PC-relative. Interposable and undefined symbols
+// go through the GOT so a shared library can keep its code read-only.
+fn x_symbol_address(b: *Buffer, i: *Ins) {
+    if i.symbol.local {
+        le(b, 0x058d48, 3) // lea rax, [rip + disp32]
+        relocate(i.symbol, OBJ_TEXT, b.len, 2, i.x - 4) // R_X86_64_PC32
+    } else {
+        le(b, 0x058b48, 3) // mov rax, [rip + disp32]
+        relocate(i.symbol, OBJ_TEXT, b.len, 9, -4) // R_X86_64_GOTPCREL
+    }
+    le(b, 0, 4)
+}
+
+fn arm_symbol_address(b: *Buffer, i: *Ins) {
+    let offset = b.len
+    arm_word(b, 0x90000009) // adrp x9, page
+    if i.symbol.local {
+        arm_word(b, 0x91000129) // add x9, x9, #lo12
+        relocate(i.symbol, OBJ_TEXT, offset, 275, i.x) // ADR_PREL_PG_HI21
+        relocate(i.symbol, OBJ_TEXT, offset + 4, 277, i.x) // ADD_ABS_LO12_NC
+    } else {
+        arm_word(b, 0xf9400129) // ldr x9, [x9, #lo12]
+        relocate(i.symbol, OBJ_TEXT, offset, 311, 0) // ADR_GOT_PAGE
+        relocate(i.symbol, OBJ_TEXT, offset + 4, 312, 0) // LD64_GOT_LO12_NC
+    }
+}
+
+fn object_entry(f: *Function, end: i64) {
+    if f.export_symbol == null { return }
+    let s = f.export_symbol
+    s.section = OBJ_TEXT
+    s.offset = f.callback_label.offset
+    s.size = end - s.offset
+}
+
+fn elf_name(table: *Buffer, name: *u8) -> i64 {
+    if name[0] == 0 { return 0 }
+    let offset = table.len
+    append_string(table, name)
+    push(table, 0)
+    offset
+}
+
+fn object_symbols(file: *ElfObject, table: *Buffer, names: *Buffer, local: bool) {
+    var s = file.symbols
+    while s != null {
+        if s.local == local && (s.section != 0 || s.referenced) {
+            s.index = table.len / 24
+            le(table, elf_name(names, s.name), 4)
+            push(table, s.kind | (if local { 0 } else { 16 }))
+            push(table, 0)
+            le(table, s.section, 2)
+            le(table, s.offset, 8)
+            le(table, s.size, 8)
+        }
+        s = s.next
+    }
+}
+
+fn object_relocations(file: *ElfObject, section: i64) -> *Buffer {
+    let entries = buffer(file.mem)
+    var r = file.first
+    while r != null {
+        if r.section == section {
+            if r.symbol.index == 0 { fatal("missing relocation symbol") }
+            le(entries, r.offset, 8)
+            le(entries, (r.symbol.index << 32) | r.kind, 8)
+            le(entries, r.addend, 8)
+        }
+        r = r.next
+    }
+    entries
+}
+
+struct SectionTable {
+    image: *Buffer
+    headers: *Buffer
+    names: *Buffer
+}
+
+fn elf_align(b: *Buffer, n: i64) {
+    while b.len % n != 0 { push(b, 0) }
+}
+
+fn object_section(t: *SectionTable, name: *u8, data: *Buffer, kind: i64, flags: i64,
+    alignment: i64, stride: i64, link: i64, info: i64) {
+    let out = t.image
+    let h = t.headers
+    elf_align(out, alignment)
+    le(h, elf_name(t.names, name), 4)
+    le(h, kind, 4)
+    le(h, flags, 8)
+    le(h, 0, 8)
+    le(h, out.len, 8)
+    le(h, if data == null { 0 } else { data.len }, 8)
+    le(h, link, 4)
+    le(h, info, 4)
+    le(h, alignment, 8)
+    le(h, stride, 8)
+    if data != null { append(out, data.data, data.len) }
+}
+
+fn finish_object(c: *Compiler, code: *Buffer, machine: i64) -> *Buffer {
+    let a = c.mem
+    let file = c.object
+    let names = buffer(a)
+    let symbols = buffer(a)
+    push(names, 0)
+    le(symbols, 0, 24) // STN_UNDEF
+    object_symbols(file, symbols, names, true)
+    let first_global = symbols.len / 24
+    object_symbols(file, symbols, names, false)
+
+    var t = zeroed(SectionTable)
+    t.image = buffer(a)
+    t.headers = buffer(a)
+    t.names = buffer(a)
+    push(t.names, 0)
+    le(t.image, 0, 64)
+    le(t.headers, 0, 64) // SHN_UNDEF
+    object_section(&t, ".text", code, 1, 6, 16, 0, 0, 0)
+    object_section(&t, ".rodata", file.rodata, 1, 2, 1, 0, 0, 0)
+    object_section(&t, ".data", c.static_data, 1, 3, 16, 0, 0, 0)
+    object_section(&t, ".rela.text", object_relocations(file, OBJ_TEXT), 4, 64, 8, 24, OBJ_SYMTAB, OBJ_TEXT)
+    object_section(&t, ".rela.data", object_relocations(file, OBJ_DATA), 4, 64, 8, 24, OBJ_SYMTAB, OBJ_DATA)
+    object_section(&t, ".symtab", symbols, 2, 0, 8, 24, OBJ_STRTAB, first_global)
+    object_section(&t, ".strtab", names, 3, 0, 1, 0, 0, 0)
+    object_section(&t, ".note.GNU-stack", null, 1, 0, 1, 0, 0, 0)
+    // The section name table is last so it contains its own name.
+    object_section(&t, ".shstrtab", t.names, 3, 0, 1, 0, 0, 0)
+    let last = t.headers
+    if last.len != OBJ_SECTIONS * 64 { fatal("ELF section count mismatch") }
+
+    let out = t.image
+    elf_align(out, 8)
+    let headers = out.len
+    append(out, last.data, last.len)
+    let end = out.len
+    elf_header(out, machine, 0, 0, headers, OBJ_SECTIONS, OBJ_SHSTRTAB)
+    out.len = end
+    out
+}

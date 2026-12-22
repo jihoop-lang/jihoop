@@ -205,6 +205,23 @@ It parses a digit, divides 84 by the result and describes the quotient.
 An invalid digit and a zero divisor each carry their own error through
 the remaining calls.
 
+## Compile C
+
+The experimental [C front end](compiler/c/) compiles a subset of C directly
+to the same Core as jihoop. Try a standalone program, then call a C function
+from a jihoop entry point.
+
+```sh
+out/jihoop cc examples/c/hello.c -o out/hello-c
+out/hello-c Jihoop
+out/jihoop run examples/c/main.jhp examples/c/arithmetic.c
+```
+
+These print `Hello, Jihoop!` and `42`. The compiler includes small C headers
+and a runtime for Linux and WASI. On Linux, `out/jihoop cc -c examples/c/arithmetic.c -o out/gcd.o`
+emits an ELF object for an existing C build. See [Compiling C](docs/c.md) or
+[C 컴파일](docs/ko/c.md) for cross-compilation, flags and limitations.
+
 ## Projects and packages
 
 From the checkout root after `jbuild build`, run the [local package example](examples/packages/)
@@ -371,6 +388,9 @@ to compare a local build. Both suites check every timed result.
 | `jbuild test --list programs` | Browse individual program checks with source locations. |
 | `jbuild test --show programs/hello-ko` | Read the command, arguments and expected greeting without running it. |
 | `jbuild test programs/hello-ko` | Run this one case. Use `jbuild test programs` for the group. |
+| `jbuild test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |
+| `jbuild test cc-targets` | Run C on all three targets and compare benchmark answers with a system C compiler. Requires Node, QEMU and `cc`. |
+| `jbuild test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
 | `jbuild test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
 | `jbuild test cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
 | `jbuild test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |

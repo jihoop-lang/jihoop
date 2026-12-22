@@ -20,6 +20,7 @@
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |
+| `out/jihoop cc examples/c/hello.c -o out/hello-c` | [C 소스를 컴파일](c.md)해 네이티브 실행 파일을 만듭니다. |
 | `out/jihoop run examples/hello.jhp -- world` | 현재 프로세스에서 결과를 실행합니다. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | 로컬 의존성을 찾아 프로젝트를 실행합니다. |
 
@@ -379,8 +380,9 @@ Core의 `function`은 타입이 지정된 함수 주소를 구합니다. `invoke
   스택에 놓습니다. 호출은 16바이트 스택 정렬을 유지합니다. 결과가 두 워드 이하면
   RAX와 RDX를 쓰고 더 크면 호출자가 R10으로 전달한 목적지를 씁니다. 내부
   ABI입니다.
-- 출력은 `0x400000`에 고정된 ELF64 실행 파일입니다. 헤더와 리터럴용 읽기 전용
-  세그먼트, 코드용 읽기·실행 세그먼트와 실행 불가능한 스택 선언이 있습니다.
+- 출력은 `0x400000`에 고정된 ELF64 실행 파일입니다. 헤더와 리터럴은 읽기 전용입니다.
+  C 전역 변수나 블록 안의 정적 변수가 있으면 쓰기 가능한 데이터를 별도 페이지에
+  둡니다. 코드는 읽고 실행할 수 있으며 스택은 실행할 수 없습니다.
   실행 세그먼트의 시작에는 [`_start`](targets.md#리눅스-프로세스-진입점)가
   있습니다. 요청하면 초기 스택 포인터를 받으며 복귀할 호출자는 없습니다.
 - 실행 가능한 로더 호출이 있으면 glibc 인터프리터와 재배치 표, GNU RELRO로

@@ -1,6 +1,28 @@
-// Direct little-endian ELF64 output without an intermediate object file.
+// Shared little-endian ELF64 header. Executables have a program header
+// table. Relocatable objects have a section table and no process entry.
 const ELF_BASE: i64 = 0x400000
 const HEADER_SIZE: i64 = 64 + 3 * 56
+
+fn elf_header(b: *Buffer, machine: i64, entry: i64, segments: i64,
+    sections_at: i64, sections: i64, names: i64) {
+    b.len = 0
+    le(b, 0x00010102464c457f, 8)
+    le(b, 0, 8)
+    le(b, if segments == 0 { 1 } else { 2 }, 2)
+    le(b, machine, 2)
+    le(b, 1, 4)
+    le(b, entry, 8)
+    le(b, if segments == 0 { 0 } else { 64 }, 8)
+    le(b, sections_at, 8)
+    le(b, 0, 4)
+    le(b, 64, 2)
+    le(b, if segments == 0 { 0 } else { 56 }, 2)
+    le(b, segments, 2)
+    le(b, if sections == 0 { 0 } else { 64 }, 2)
+    le(b, sections, 2)
+    le(b, names, 2)
+    if b.len != 64 { fatal("ELF header size mismatch") }
+}
 
 fn segment(b: *Buffer, kind: i64, flags: i64, offset: i64, size: i64, alignment: i64) {
     var address = ELF_BASE + offset
@@ -15,43 +37,52 @@ fn segment(b: *Buffer, kind: i64, flags: i64, offset: i64, size: i64, alignment:
     le(b, alignment, 8)
 }
 
-fn new_image(a: *Arena, dynamic: bool, page: i64) -> *Buffer {
-    let image = buffer(a)
+fn elf_page(target: i64) -> i64 {
+    if target == AARCH64 { return 65536 }
+    4096
+}
+
+fn literal_offset(c: *Compiler) -> i64 {
+    let page = elf_page(c.target)
+    if c.static_data == null { return page }
+    align_up(page + c.static_data.len, page)
+}
+
+fn new_image(c: *Compiler, dynamic: bool) -> *Buffer {
+    let image = buffer(c.mem)
     reserve(image, HEADER_SIZE)
     image.len = HEADER_SIZE
-    if dynamic {
+    if dynamic || c.static_data != null {
         // Leave the literal segment nonempty even with no strings.
-        reserve(image, page + 1)
-        image.len = page + 1
+        let start = literal_offset(c)
+        reserve(image, start + 1)
+        if c.static_data != null {
+            copy_bytes(image.data + elf_page(c.target), c.static_data.data, c.static_data.len)
+        }
+        image.len = start + 1
     }
     return image
 }
 
-fn finish_image(image: *Buffer, code: *Buffer, machine: i64, dynamic: bool) {
-    var page = 4096
-    if machine == 183 { page = 65536 }
+fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, dynamic: bool) {
+    let page = elf_page(c.target)
+    let literals = literal_offset(c)
+    var headers = 3
+    if dynamic { headers = DYNAMIC_HEADERS }
+    else if c.static_data != null { headers = 5 }
     var end = image.len
     let offset = align_up(end, page)
-    image.len = 0
-    le(image, 0x00010102464c457f, 8)
-    le(image, 0, 8)
-    le(image, 2, 2)
-    le(image, machine, 2)
-    le(image, 1, 4)
-    le(image, ELF_BASE + offset, 8)
-    le(image, 64, 8)
-    le(image, 0, 8)
-    le(image, 0, 4)
-    le(image, 64, 2)
-    le(image, 56, 2)
-    if dynamic { le(image, DYNAMIC_HEADERS, 2) } else { le(image, 3, 2) }
-    le(image, 0, 6)
-    if dynamic { loader_headers(image, machine, page, end) }
-    else { segment(image, 1, 4, 0, end, page) }
+    resolve_static_functions(c, image, page, ELF_BASE + offset)
+    elf_header(image, machine, ELF_BASE + offset, headers, 0, 0, 0)
+    if dynamic { loader_headers(image, machine, page, literals, end) }
+    else if c.static_data != null {
+        segment(image, 1, 4, 0, page, page)
+        segment(image, 1, 6, page, c.static_data.len, page)
+        segment(image, 1, 4, literals, end - literals, page)
+    } else { segment(image, 1, 4, 0, end, page) }
     segment(image, 1, 5, offset, code.len, page)
     segment(image, 0x6474e551, 6, 0, 0, 16)
-    if dynamic && image.len != INTERP_OFFSET { fatal("dynamic header size mismatch") }
-    if !dynamic && image.len != HEADER_SIZE { fatal("ELF header size mismatch") }
+    if image.len != 64 + headers * 56 { fatal("ELF header size mismatch") }
     image.len = end
     reserve(image, offset - end)
     image.len = offset
@@ -93,7 +124,7 @@ fn dynamic_entry(b: *Buffer, tag: i64, value: i64) {
     le(b, value, 8)
 }
 
-fn loader_headers(b: *Buffer, machine: i64, page: i64, end: i64) {
+fn loader_headers(b: *Buffer, machine: i64, page: i64, literals: i64, end: i64) {
     var path: *u8 = "/lib64/ld-linux-x86-64.so.2"
     var relocation = 6 // R_X86_64_GLOB_DAT
     if machine == 183 {
@@ -102,8 +133,9 @@ fn loader_headers(b: *Buffer, machine: i64, page: i64, end: i64) {
     }
     segment(b, 6, 4, 64, DYNAMIC_HEADERS * 56, 8)
     segment(b, 3, 4, INTERP_OFFSET, length(path) + 1, 1)
-    segment(b, 1, 6, 0, page, page)
-    segment(b, 1, 4, page, end - page, page)
+    // GNU_RELRO protects just the loader page. Static objects follow it.
+    segment(b, 1, 6, 0, literals, page)
+    segment(b, 1, 4, literals, end - literals, page)
     segment(b, 2, 6, DYNAMIC_OFFSET, DYNAMIC_SIZE, 8)
     segment(b, 0x6474e552, 4, 0, page, 1)
     let resume = b.len

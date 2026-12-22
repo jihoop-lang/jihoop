@@ -11,9 +11,11 @@ import "../proof/image.jhp" as carrying_image
 
 include "driver.jhp"
 include "format.jhp"
+include "c/driver.jhp"
 
 fn usage(fd: i64) {
     put(fd, "usage: jihoop build [--pcc [--inductive]] [--target ARCH] [SOURCE.jhp] [-o PROGRAM]\n")
+    put(fd, "       jihoop cc [--target ARCH] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [-fsyntax-only | -c] FILE.c ... [-o FILE]\n")
     put(fd, "       jihoop run [SOURCE.jhp] [-- ARG ...]\n")
     put(fd, "       jihoop check [--lib] [--explain] [--incremental | --watch] [--target ARCH] [SOURCE.jhp]\n")
     put(fd, "       jihoop check --core-proof CERTIFICATE [--inductive] [-O3] SOURCE.jhp\n")
@@ -27,6 +29,8 @@ fn usage(fd: i64) {
     put(fd, "       jihoop search TEXT ...\n")
     put(fd, "       jihoop --version\n")
     put(fd, "Omit SOURCE.jhp to use the entry in jihoop.jihoop. Building an explicit file requires -o.\n")
+    put(fd, "C: cc writes a.out by default. Use -c for one Linux object. See jihoop doc c.\n")
+    put(fd, "   build, run, check and emit-core accept .c files, optionally alongside a .jhp entry.\n")
     put(fd, "options: --offline, -O0 (default), -O3, -O3 -march=native|x86-64-v3|x86-64-v4 (x86_64)\n")
     put(fd, "cubical: --cubical-stats, --cubical-budget N (per declaration), --cubical-total N (whole unit)\n")
     put(fd, "check: --goals or --goal-at LINE:COLUMN shows tactic goals, locals and matching lemmas\n")
@@ -41,7 +45,7 @@ fn script_extension(path: *u8) -> bool {
     return has_suffix(path, ".jhps")
 }
 
-fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
+fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Command {
     if argc == 2 && equal(argv[1], "--help") { return Command.Help }
     if argc == 2 && equal(argv[1], "--version") { return Command.Version }
     if argc >= 2 && equal(argv[1], "doc") { return Command.Doc }
@@ -52,8 +56,11 @@ fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
         fatal("use jihoop-script for scripts and the REPL (https://jihoop-lang.github.io/jihoop-script/)")
     }
     if package_command(cmd) { return Command.Packages }
+    let is_cc = equal(cmd, "cc")
+    if is_cc && argc == 3 && equal(argv[2], "--help") { return Command.Help }
+    if is_cc && argc == 3 && equal(argv[2], "--version") { return Command.Version }
     if !equal(cmd, "check") && !equal(cmd, "emit-core") &&
-        !equal(cmd, "run") && !equal(cmd, "build") { return Command.Invalid }
+        !equal(cmd, "run") && !equal(cmd, "build") && !is_cc { return Command.Invalid }
     opt.target = HOST_TARGET
     opt.first_arg = argc
     var i = 2
@@ -104,15 +111,42 @@ fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
         } else if equal(arg, "--cubical-total") && opt.cubical.total == 0 && i < argc {
             opt.cubical.total = cubical_limit(argv[i])
             i += 1
-        } else if opt.path == null && arg[0] != 45 {
+        } else if arg[0] != '-' && has_suffix(arg, ".c") {
+            cc_input(a, cc, arg)
+        } else if is_cc && equal(arg, "-fsyntax-only") && !opt.library {
+            opt.library = true
+        } else if is_cc && equal(arg, "-c") && !cc.object {
+            cc.object = true
+        } else if is_cc && equal(arg, "-fPIC") && !cc.pic {
+            cc.pic = true
+        } else if has_prefix(arg, "-I") || has_prefix(arg, "-D") || has_prefix(arg, "-U") {
+            var part = arg + 2
+            if part[0] == 0 {
+                if i == argc { return Command.Invalid }
+                part = argv[i]
+                i += 1
+            }
+            if part[0] == 0 { return Command.Invalid }
+            cc_flag(a, cc, arg[1], part)
+        } else if !is_cc && opt.path == null && arg[0] != 45 {
             opt.path = arg
         } else {
             i = build_flag(opt, argc, argv, i - 1)
             if i < 0 { return Command.Invalid }
         }
     }
-    if equal(cmd, "build") {
-        if opt.path != null && opt.output == null { return Command.Invalid }
+    if cc.pic && !cc.object { return Command.Invalid }
+    if cc.object {
+        if opt.library || cc.files == null || cc.files.next != null { return Command.Invalid }
+        if opt.target == WASM32 { fatal("cc -c requires an x86_64 or aarch64 Linux target") }
+        if opt.output == null {
+            let base = final_component(cc.files.path)
+            opt.output = join(a, substring(a, base, length(base) - 2), ".o")
+        }
+    } else if is_cc && !opt.library {
+        if opt.output == null { opt.output = "a.out" }
+    } else if equal(cmd, "build") {
+        if (opt.path != null || cc.files != null) && opt.output == null { return Command.Invalid }
     } else if opt.output != null { return Command.Invalid }
     if opt.inductive && !opt.pcc && opt.core_output == null { return Command.Invalid }
     if opt.core_output != null && (opt.proof_output != null || opt.incremental) { return Command.Invalid }
@@ -120,7 +154,19 @@ fn options(a: *Arena, opt: *Options, argc: i64, argv: **u8) -> Command {
     if opt.vc_output != null && (opt.core_output != null || opt.proof_output != null ||
         opt.incremental || opt.optimize) { return Command.Invalid }
     check_target(opt)
-    if !opt.incremental && !prepare_input(a, opt, argv + argc + 1, null) { return Command.Invalid }
+    if cc.files == null && (is_cc || cc.flags != null) { return Command.Invalid }
+    if cc.files != null && (opt.incremental || opt.pcc || opt.core_output != null || opt.proof_output != null ||
+        opt.vc_output != null || opt.cubical.stats || opt.cubical.goals || opt.cubical.explain ||
+        opt.cubical.budget != 0 || opt.cubical.total != 0) { return Command.Invalid }
+    if cc.files != null && opt.path == null {
+        opt.path = cc.files.path
+        opt.project = alloc_one(Project, a)
+        opt.project.mem = a
+        opt.project.env = argv + argc + 1
+        opt.project.offline = true
+        cc.standalone = true
+    } else if !opt.incremental && !prepare_input(a, opt, argv + argc + 1, null) { return Command.Invalid }
+    if is_cc { return if opt.library { Command.Check } else { Command.Build } }
     if opt.path != null && script_extension(opt.path) { fatal("use jihoop-script for .jhps files") }
     if opt.incremental { return Command.Check }
     if equal(cmd, "build") { return Command.Build }
@@ -150,8 +196,9 @@ fn main(argc: i64, argv: **u8) -> i64 {
         return 0
     }
     let opt = alloc_one(Options, a)
+    let cc = alloc_one(COptions, a)
     var status = 0
-    match options(a, opt, argc, argv) {
+    match options(a, opt, cc, argc, argv) {
         Help => usage(1)
         Version => println("jihoop 0.13.0")
         Doc => { status = documentation(a, argc, argv, "jihoop") }
@@ -160,7 +207,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
         Check => {
             if opt.incremental { status = check_session(opt, argv + argc + 1) }
             else {
-                let c = compile(a, opt, true)
+                let c = compile_sources(a, opt, cc, true)
                 if opt.core_output != null {
                     if opt.before_core == null { fatal("PCC requires main") }
                     let cert = carry.certify(a, opt.before_core, opt.after_core, opt.inductive)
@@ -188,14 +235,17 @@ fn main(argc: i64, argv: **u8) -> i64 {
                 }
             }
         }
-        Dump => dump_core(compile(a, opt, false))
+        Dump => dump_core(compile_sources(a, opt, cc, false))
         Run => {
-            execute(a, generate(compile(a, opt, false)), argc, argv, opt)
+            execute(a, generate(compile_sources(a, opt, cc, false)), argc, argv, opt)
         }
         Build => {
-            let c = compile(a, opt, false)
+            let c = compile_sources(a, opt, cc, false)
             if opt.output == null { opt.output = project_output(a, opt.project.root, opt.target) }
-            if opt.pcc {
+            if cc.object {
+                check_destination(c, opt.output)
+                write_artifact(a, generate(c), opt.output, false)
+            } else if opt.pcc {
                 let proof = carry.certify(a, opt.before_core, opt.after_core, opt.inductive)
                 let result = carry.replay(a, proof.data, proof.len, false)
                 save(c, carrying_image.build(a, c.target, proof, result), opt.output)
