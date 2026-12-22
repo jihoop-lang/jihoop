@@ -1,0 +1,196 @@
+// Match a first-order lemma against a checked subterm. Inference is a
+// proposal only. Emit ordinary syntax for every argument and recheck the
+// entire application, rewrite family and proof in the original context.
+const MAX_LEMMA_ARGS = 16
+struct LemmaMatch {
+    count: i64
+    params: [MAX_LEMMA_ARGS]*Term
+    args: [MAX_LEMMA_ARGS]*Term
+}
+
+fn lemma_result(m: *LemmaMatch, ty: *Term) -> *Term {
+    var end = ty
+    while end.kind == K_PI && m.count < MAX_LEMMA_ARGS {
+        m.params[m.count] = end
+        m.count += 1
+        end = end.a
+    }
+    end
+}
+
+fn candidate_type(q: *Logic, x: *Term) -> *Term {
+    if x.kind == K_CELL { return x.a }
+    if x.kind == K_TAG { return k_data(q.k, x.data) }
+    if x.kind == K_ELIM {
+        let m = x.c
+        if m.kind == K_FIXED_MOTIVE && m.b == null && m.symbol.higher.indices == null {
+            return m.a.a
+        }
+    }
+    if x.kind == K_DATA || x.kind == K_HIT || x.kind == K_UNIV ||
+        x.kind == K_PI || x.kind == K_SIGMA || x.kind == K_PATH { return known_level(q, x) }
+    neutral_type(q, x, null)
+}
+
+fn lemma_pattern(k: *Kernel, m: *LemmaMatch, pattern: *Term, actual: *Term) -> bool {
+    if pattern == actual { return true }
+    if pattern == null || actual == null { return false }
+    spend(k)
+    var i = 0
+    var open = false
+    while i < m.count {
+        let v = m.params[i].x
+        if pattern == v {
+            if m.args[i] == null { m.args[i] = actual }
+            return k_same(k, m.args[i], actual)
+        }
+        if k_free(k, pattern, v) { open = true }
+        i += 1
+    }
+    if !open { return k_same(k, pattern, actual) }
+    if pattern.kind != actual.kind || pattern.data != actual.data || pattern.symbol != actual.symbol ||
+        pattern.n != actual.n || pattern.kind == K_VAR || pattern.kind == K_DIM { return false }
+    var body = actual.a
+    if pattern.x != null && pattern.x != actual.x {
+        if k_free(k, body, pattern.x) { return false }
+        body = k_sub(k, body, actual.x, pattern.x)
+    }
+    if !lemma_pattern(k, m, pattern.b, actual.b) || !lemma_pattern(k, m, pattern.c, actual.c) ||
+        !lemma_pattern(k, m, pattern.a, body) { return false }
+    // A variable local to the matched expression cannot escape into
+    // the surrounding context as a lemma argument.
+    if pattern.x != null {
+        i = 0
+        while i < m.count {
+            if k_free(k, m.args[i], pattern.x) { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+// A later argument can expose an earlier type parameter. Require all
+// arguments to be visible and the complete telescope to match in order.
+fn match_lemma(q: *Logic, m: *LemmaMatch, pattern: *Term, x: *Term) -> bool {
+    if m.count == 0 { return k_same(q.k, pattern, x) }
+    var i = 0
+    while i < m.count { m.args[i] = null; i += 1 }
+    if !lemma_pattern(q.k, m, pattern, x) { return false }
+    i = m.count
+    while i > 0 {
+        i -= 1
+        let arg = m.args[i]
+        if arg == null { return false }
+        if arg.kind == K_VAR && (arg.name == null || assumption(q, arg.name) == null ||
+            assumption(q, arg.name).val != arg) { return false }
+        let ty = candidate_type(q, arg)
+        if ty == null || !lemma_pattern(q.k, m, m.params[i].b, ty) { return false }
+    }
+    true
+}
+
+fn lemma_syntax(q: *Logic, site: *Token, lemma: *Syntax, m: *LemmaMatch) -> *Syntax {
+    if m.count == 0 { return lemma }
+    // A local alias exposes even a named theorem's hidden parameters.
+    let alias = syntax(q.compiler, S_LET, site)
+    alias.name = proof_token(q, site, "$rule")
+    alias.b = lemma
+    var args: *Syntax = null
+    var link = &args
+    var i = 0
+    while i < m.count {
+        *link = quote_term(q, site, m.args[i])
+        link = &(*link).next
+        i += 1
+    }
+    alias.c = proof_call(q, alias.name, args)
+    alias
+}
+
+fn find_rewrite(q: *Logic, m: *LemmaMatch, pattern: *Term, t: *Term) -> bool {
+    if t == null { return false }
+    spend(q.k)
+    if match_lemma(q, m, pattern, t) { return true }
+    // Visit applications and values, never the auxiliary tables of an
+    // eliminator or type annotations on a path application.
+    if t.kind == K_ELIM || t.kind == K_AT { return find_rewrite(q, m, pattern, t.a) }
+    if t.kind == K_OPAQUE || t.kind == K_UNIV { return false }
+    return find_rewrite(q, m, pattern, t.a) || find_rewrite(q, m, pattern, t.b) ||
+        find_rewrite(q, m, pattern, t.c)
+}
+
+fn simplify_rule(q: *Logic, t: *Token, wanted: *Term, expr: *Syntax, ty: *Term, reverse: bool) -> *Syntax {
+    var m = zeroed(LemmaMatch)
+    let path = lemma_result(&m, ty)
+    if !constant_equation(q.k, path) { error(expr.site, "simp needs an equation in a fixed type") }
+    if k_same(q.k, path.b, path.c) { return null }
+    let from = if reverse { path.c } else { path.b }
+    if !find_rewrite(q, &m, from, wanted) { return null }
+    let step = syntax(q.compiler, S_TACTIC, t)
+    step.a = lemma_syntax(q, t, expr, &m)
+    if reverse { step.c = syntax(q.compiler, S_OP, t) }
+    step
+}
+
+fn simplify_rules(c: *Compiler, step: *Syntax) {
+    if eat(c, "only") { step.b = syntax(c, S_NAME, c.prev) }
+    if !eat(c, "[") {
+        if step.b != null { error(c.tok, "expected a simp rule list") }
+        return
+    }
+    var link = &step.a
+    var n = 0
+    while !eat(c, "]") {
+        let rule = syntax(c, S_BIND, c.tok)
+        if eat(c, "<") { rule.name = c.prev; expect(c, "-") }
+        rule.a = pure_expr(c)
+        *link = rule
+        link = &rule.next
+        n += 1
+        if n > 32 { error(rule.site, "too many simp rules") }
+        separator(c, "]")
+    }
+}
+
+fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    var rule: *Syntax = null
+    var it = step.a
+    // Type-check supplied rules even if reduction already solves the goal.
+    while it != null {
+        let ty = check_expr(q, it.a, null).ty
+        let next = simplify_rule(q, t, wanted, it.a, ty, it.name != null)
+        if rule == null { rule = next }
+        it = it.next
+    }
+    if constant_equation(q.k, wanted) && k_same(q.k, wanted.b, wanted.c) {
+        return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
+    }
+    if step.b == null {
+        var a = q.locals
+        while a != null {
+            if a.term.ty != null && visible_assumption(q, a) {
+                let name = syntax(q.compiler, S_NAME, a.name)
+                if k_same(q.k, a.term.ty, wanted) { return name }
+                if rule == null && constant_equation(q.k, a.term.ty) {
+                    rule = simplify_rule(q, t, wanted, name, a.term.ty, false)
+                }
+            }
+            a = a.next
+        }
+    }
+    if rule == null {
+        if step.name == null { goal_error(q, t, wanted, "simp made no progress") }
+        return proof_hole(q, cursor)
+    }
+    let count = if step.name == null { 0 } else { step.name.number }
+    if count == 24 { goal_error(q, t, wanted, "simp rewrite limit, check rule orientation") }
+    let again = syntax(q.compiler, S_TACTIC, t)
+    again.a = step.a
+    again.b = step.b
+    again.name = proof_token(q, t, "$simp")
+    again.name.number = count + 1
+    again.next = cursor.a
+    cursor.a = again
+    tactic_rewrite(q, rule, cursor, wanted)
+}

@@ -167,11 +167,46 @@ The first rewrite in `cancel` expands `y` to `g(f(y))`. The second changes
 
 Automatic rewriting looks for all matching endpoints in the normalized
 goal. It can reconstruct common forms such as function applications,
-projections, constructors, finite matches and ordinary path types.
+projections, constructors, finite matches, recursive matches and ordinary
+path types. For a recursive match it reconstructs the motives, patterns and
+induction hypotheses before checking the new family.
 For selected occurrences or a more complex family, give the type
 directly with `via z => T(z)`. The checker verifies the family at an
 open dimension and compares its endpoint with the original goal.
 For `move` the resulting term is `transport(path i => F(p(i)), v)`.
+
+## Equations
+
+```jihoop check
+theorem chain(A: Type, f: A -> A, x: A, y: A, z: A,
+    p: Path(A, x, y), q: Path(A, z, y)) -> Path(A, f(x), f(z)) by {
+    calc {
+        f(x) == f(y) by { congr; exact p }
+        _ == f(z) by { simp only [<- q] }
+    }
+}
+```
+
+Each row of `calc` proves a path in the same fixed type. Use `_` on
+the left to continue from the previous endpoint. A proof can be a term
+such as `by p` or a block. The checker verifies every link and the final
+endpoint. A calculation accepts up to 32 steps.
+
+`congr` generates a subgoal for each differing argument in order.
+It handles a common function, constructor, pair or match on differing
+inputs. It checks the resulting line, including dependent argument types.
+For varying fibers, write the line directly.
+
+`simp [lemma, <- p]` repeatedly rewrites using the listed equations,
+then visible local paths. It closes goals by reflexivity or a matching
+local assumption. `simp only [...]` omits the local rules and assumption
+search. A first-order match can infer up to 16 lemma arguments from an
+endpoint and their types. Give explicit arguments for more complex terms.
+The [recursive example](../examples/equations.jhp) uses
+`simp [plusZeroRight]` to remove two additions of zero. If rewriting
+stops after making progress, continue with the simplified goal.
+Use at most 32 rules and 24 rewrites per invocation. Opposite rules
+can exhaust this limit.
 
 ## Proof checking
 

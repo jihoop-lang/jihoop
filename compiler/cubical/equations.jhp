@@ -1,0 +1,139 @@
+// A calculation elaborates to ordinary binary path composition. Retain
+// each intermediate endpoint in the term so replay checks both uses.
+fn calculation(c: *Compiler, step: *Syntax) {
+    expect(c, "{")
+    var link = &step.a
+    var n = 0
+    while !eat(c, "}") {
+        if n == 32 { error(c.tok, "too many steps in calc") }
+        let row = syntax(c, S_BIND, c.tok)
+        if !eat(c, "_") { row.a = pure_until(c, 5, false) }
+        expect(c, "==")
+        row.b = pure_until(c, 1, true)
+        if !spelled(c.tok, "by") { error(c.tok, "expected by in calc") }
+        if spelled(c.tok.next, "{") { row.c = tactic_block(c, take(c)) }
+        else { take(c); row.c = pure_expr(c) }
+        *link = row
+        link = &row.next
+        n += 1
+        if !eat(c, ";") && !new_line(c) && !spelled(c.tok, "}") {
+            error(c.tok, "expected semicolon or newline between calc steps")
+        }
+    }
+    if n == 0 { error(step.site, "empty calc") }
+}
+
+fn constant_equation(k: *Kernel, goal: *Term) -> bool {
+    goal.kind == K_PATH && !k_free(k, goal.a, goal.x)
+}
+
+fn tactic_calc(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
+    let k = q.k
+    if !constant_equation(k, wanted) { goal_error(q, step.site, wanted, "calc needs a fixed type path") }
+    var row = step.a
+    var start = wanted.b
+    var result: *Syntax = null
+    var link = &result
+    while row != null {
+        if row.a != null {
+            require_same(k, row.site, check_expr(q, row.a, wanted.a).val, start, "calc step starts at the wrong endpoint")
+        }
+        start = check_expr(q, row.b, wanted.a).val
+        if row.next == null {
+            require_same(k, row.b.site, start, wanted.c, "calc ends at the wrong endpoint")
+            *link = row.c
+        } else {
+            let pair = syntax(q.compiler, S_CONCAT, row.site)
+            pair.a = row.c
+            pair.c = row.b
+            *link = pair
+            link = &pair.b
+        }
+        row = row.next
+    }
+    result
+}
+
+// Congruence binds the paths for distinct arguments outside the fresh
+// dimension. Their ordinary annotations and the line are checked twice.
+struct Congruence {
+    cursor: *Syntax
+    line: *Syntax
+    head: *Syntax
+    last: *Syntax
+    count: i64
+}
+
+fn congr_arg(q: *Logic, g: *Congruence, ty: *Term, x: *Term, y: *Term) -> *Syntax {
+    let site = g.line.site
+    if k_same(q.k, x, y) { return quote_term(q, site, x) }
+    if ty == null { error(site, "congr cannot infer argument type") }
+    let name = proof_token(q, site, join(q.k.mem, "$arg", int_string(q.k.mem, g.count)))
+    g.count += 1
+    let value = syntax(q.compiler, S_LET, site)
+    value.name = name
+    let eq = k_bind(q.k, K_PATH, k_var(q.k, null, true), ty, x, y)
+    value.a = quote_term(q, site, eq)
+    value.b = proof_hole(q, g.cursor)
+    if g.last == null { g.head = value } else { g.last.c = value }
+    g.last = value
+    return proof_at(q, name, g.line.name, false)
+}
+
+fn congr_application(q: *Logic, g: *Congruence, x: *Term, y: *Term) -> *Syntax {
+    let k = q.k
+    let t = g.line.site
+    if k_same(k, x, y) { return quote_term(q, t, x) }
+    if x.kind != K_APP || y.kind != K_APP { error(t, "congr needs the same function on both sides") }
+    let s = syntax(q.compiler, S_CALL, t)
+    s.a = congr_application(q, g, x.a, y.a)
+    let f = neutral_type(q, x.a, null)
+    if f == null || f.kind != K_PI { error(t, "congr cannot infer function domain") }
+    s.b = congr_arg(q, g, f.b, x.b, y.b)
+    return s
+}
+
+fn tactic_congr(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    let k = q.k
+    if !constant_equation(k, wanted) { goal_error(q, t, wanted, "congr needs a fixed type path") }
+    let x = wanted.b
+    let y = wanted.c
+    if k_same(k, x, y) { return syntax(q.compiler, S_NAME, proof_token(q, t, "refl")) }
+    var g = zeroed(Congruence)
+    g.line = syntax(q.compiler, S_LINE, t)
+    g.line.name = proof_token(q, t, "$dim")
+    g.cursor = cursor
+    if x.kind == K_APP {
+        g.line.a = congr_application(q, &g, x, y)
+    } else if x.kind == K_CELL && y.kind == K_CELL && x.symbol == y.symbol && k_same(k, x.a, y.a) {
+        var r = zeroed(Rewrite)
+        r.site = t
+        var head = rewrite_global(q, &r, x.symbol)
+        var ty = x.symbol.cell.checked.ty
+        var a = hit_arguments(k, x.a.a, x.b)
+        var b = hit_arguments(k, y.a.a, y.b)
+        while a != null {
+            let call = syntax(q.compiler, S_CALL, t)
+            call.a = head
+            call.b = congr_arg(q, &g, ty.b, a.a, b.a)
+            ty = k_sub(k, ty.a, ty.x, a.a)
+            head = call
+            a = a.b
+            b = b.b
+        }
+        g.line.a = head
+    } else if x.kind == K_PAIR && y.kind == K_PAIR && wanted.a.kind == K_SIGMA {
+        let pair = syntax(q.compiler, S_PAIR, t)
+        pair.a = congr_arg(q, &g, wanted.a.b, x.a, y.a)
+        pair.b = congr_arg(q, &g, k_sub(k, wanted.a.a, wanted.a.x, x.a), x.b, y.b)
+        g.line.a = pair
+    } else if (x.kind == K_ELIM || x.kind == K_CASE) && x.kind == y.kind &&
+        k_same(k, x.b, y.b) && k_same(k, x.c, y.c) {
+        g.line.a = quote_term(q, t, x)
+        g.line.a.a = congr_arg(q, &g, check_expr(q, g.line.a.a, null).ty, x.a, y.a)
+    } else { goal_error(q, t, wanted, "congr needs matching applications, constructors or pairs") }
+    if g.last == null { error(t, "congr found no differing argument") }
+    g.last.c = g.line
+    g.head
+}
