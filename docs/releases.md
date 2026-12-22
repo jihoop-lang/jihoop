@@ -1,5 +1,60 @@
 # Release notes
 
+## 0.13.0
+
+What's the first place you can insert another `2` in `[1, 2, 2, 4]`
+and keep it sorted? The new
+[`lower_bound`](../lib/std/verified/bounds.jhp) returns index `1`, before
+the first equal key. Its contract guarantees that every earlier element
+is smaller and every element from that index onward is at least the key.
+In the [playground](https://jihoop-lang.github.io/jihoop/?example=lower_bound#playground),
+change `a[mid] < key` to `a[mid] <= key` to see which loop invariant fails.
+
+### Reuse a proof
+
+- Write [`forall` and `exists` over slice ranges](symbolic.md#quantify-over-a-slice)
+  and fixed ranges. Share predicates with `pub ghost` and use `infer` to
+  propose a bound and a termination measure for a simple counter loop.
+- Use a verified scalar function's [signed integer contract](kernel.md#signed-integer-contracts-as-theorems)
+  in a theorem. `certificate(f)` covers every `Int64` input satisfying
+  the precondition. If the function has a precondition, pass its proof
+  as the last argument.
+- Inspect [goals and suggested lemmas](tactics.md#inspect-goals-and-search-for-lemmas)
+  with `--goals`, `--goal-at` or the **Goals** button in the
+  [playground](https://jihoop-lang.github.io/jihoop/?example=proof_search#playground).
+  `apply?` and `exact?` can find checked certificates. Use
+  [`calc`, `congr` and `simp`](tactics.md#equations) to prove equations.
+
+Run `out/jihoop check --goals examples/signed_certificate.jhp` to see
+how the proof of `successor` uses the contract of `next`.
+
+### Check a proof independently
+
+From a checkout, check the search routine and its two callers together.
+
+```sh
+jbuild build jproof
+out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
+out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
+out/jproof out/bounds.jvc out/bounds.jvir
+```
+
+`jproof` [reconstructs verification conditions](separation.md#reconstruct-verification-conditions-from-core)
+from the unoptimized Core. It reports `matched expected Core` when the
+proof checks and the program matches the supplied `.jvir`. When checking
+someone else's proof, generate the `.jvir` from a trusted copy of the
+intended program for the same target. Source translation and machine code
+are outside this check.
+
+### Upgrading from 0.12.0
+
+Update the compiler, `jproof`, libraries and manual together with the
+[installer](https://jihoop-lang.github.io/jihoop/#install). Older checkers
+cannot read `.jvc` files or the new [rounding records](separation.md#certificate-formats-and-trust)
+in some `--proof` files. You can continue to use `--proof` for arithmetic
+and heap witnesses. Use `--vc-proof` separately, without `-O3` or an
+incremental session.
+
 ## 0.12.0
 
 Jihoop can now check that binary search terminates and returns a matching

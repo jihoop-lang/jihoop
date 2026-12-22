@@ -1,4 +1,4 @@
-# jihoop 0.12.0
+# jihoop 0.13.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -25,7 +25,22 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-[Version 0.12.0](docs/releases.md) introduces checked
+[Version 0.13.0](docs/releases.md) lets you use [signed integer contracts](docs/kernel.md#signed-integer-contracts-as-theorems)
+in theorems and inspect [proof goals](docs/tactics.md#inspect-goals-and-search-for-lemmas)
+as you edit. Run the example below to see `apply?` choose the certificate
+for `next` and `exact?` prove its precondition.
+
+```sh
+jbuild build
+out/jihoop check --goals examples/signed_certificate.jhp
+```
+
+Try [lower bound in the playground](https://jihoop-lang.github.io/jihoop/?example=lower_bound#playground)
+to see why changing `<` to `<=` skips equal keys. Download the proof and
+expected Core to [recheck the verification conditions](docs/separation.md#reconstruct-verification-conditions-from-core)
+with `jproof`.
+
+Version 0.12.0 introduces checked
 [slices](docs/language.md#slices), verified functions, an independent
 proof checker and [source formatting](docs/compiler.md#format-source).
 Try [binary search in the playground](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)

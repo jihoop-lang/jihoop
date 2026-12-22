@@ -237,10 +237,13 @@ equation by reflexivity. It ignores the searcher's derived coefficients.
 The widths of the bit adders cover the bounded coefficients and total
 weight. This checks arithmetic witnesses. Source lowering, symbolic
 execution, generation of obligations, and encoding the arithmetic check
-are trusted. For a finite projection of a scalar integer function, see
-[`certificate(f, T)`](kernel.md#finite-projections-of-integer-functions).
-There is no unrestricted integer `certificate(f)` term. Optimization and
-machine-code correctness remain outside the guarantee.
+are trusted. To reuse a scalar contract in a theorem, use
+[`certificate(f)`](kernel.md#signed-integer-contracts-as-theorems) for
+signed inputs satisfying the precondition, or
+[`certificate(f, T)`](kernel.md#finite-projections-of-integer-functions)
+for a finite model. The signed form also requires successful replay of
+the [Core verification conditions](separation.md#reconstruct-verification-conditions-from-core).
+Optimization and machine-code correctness remain outside the guarantee.
 
 ## Limits
 

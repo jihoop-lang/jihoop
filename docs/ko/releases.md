@@ -1,5 +1,56 @@
 # 릴리스 노트
 
+## 0.13.0
+
+`[1, 2, 2, 4]`에 정렬 순서를 지키면서 `2`를 하나 더 넣을 수 있는 가장 앞쪽
+위치는 어디일까요? 새로 추가한
+[`lower_bound`](../../lib/std/verified/bounds.jhp)는 첫 번째 `2` 바로 앞인
+인덱스 `1`을 반환합니다. 반환한 위치보다 앞에 있는 원소는 모두 키보다 작고,
+그 위치부터 끝까지의 원소는 모두 키 이상임을 계약으로 증명합니다.
+[플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=lower_bound#playground)에서
+`a[mid] < key`를 `a[mid] <= key`로 바꿔 어느 반복문 불변식이 깨지는지 확인해 보세요.
+
+### 증명 재사용하기
+
+- [슬라이스 구간](symbolic.md#슬라이스-구간-양화사)과 고정 범위에 `forall`과
+  `exists`를 쓸 수 있습니다. `pub ghost`로 술어를 공유하고 단순한 카운터
+  반복문에서 `infer`로 카운터의 범위와 종료 척도를 추론할 수 있습니다.
+- 검증한 스칼라 함수의 [부호 있는 정수 계약](kernel.md#부호-있는-정수-계약을-정리로-사용하기)을
+  정리에서 사용할 수 있습니다. `certificate(f)`는 사전조건을 만족하는 모든
+  `Int64` 입력에 적용됩니다. 사전조건이 있으면 그 증명을 마지막 인자로 넘기세요.
+- `--goals`, `--goal-at` 또는 [플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=proof_search#playground)의
+  **목표** 버튼으로 [목표와 보조정리 후보](tactics.md#목표-확인과-보조정리-검색)를
+  확인하세요. `apply?`와 `exact?`는 이미 검사한 증명서도 찾습니다.
+  [등식 증명](tactics.md#등식-증명)에는 `calc`, `congr`, `simp`를 쓸 수 있습니다.
+
+`out/jihoop check --goals examples/signed_certificate.jhp`를 실행해
+`successor` 정리의 증명에서 `next`의 계약을 어떻게 쓰는지 확인해 보세요.
+
+### 증명 독립적으로 검사하기
+
+저장소 루트에서 탐색 함수와 이 함수를 호출하는 두 함수를 함께 검사하세요.
+
+```sh
+jbuild build jproof
+out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
+out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
+out/jproof out/bounds.jvc out/bounds.jvir
+```
+
+`jproof`는 최적화 전 [Core에서 검증 조건을 재구성](separation.md#core에서-검증-조건-재구성하기)합니다.
+증명 검사를 통과하고 프로그램이 `.jvir`와 일치하면 `matched expected Core`가
+표시됩니다. 다른 사람이 보낸 증명을 검사할 때는 신뢰할 수 있는 소스에서
+같은 타깃으로 `.jvir`를 직접 생성하세요. 소스에서 Core로 변환하는 과정과
+생성된 기계어는 검사 범위 밖입니다.
+
+### 0.12.0에서 올리기
+
+[설치 프로그램](https://jihoop-lang.github.io/jihoop/#install)으로 컴파일러,
+`jproof`, 라이브러리와 설명서를 함께 업데이트하세요. 이전 검증기는 `.jvc`
+파일과 일부 `--proof` 파일의 새 [내림 기록](separation.md#증명서와-신뢰-범위)을
+읽을 수 없습니다. 산술과 힙 증거를 내보낼 때는 계속 `--proof`를 쓸 수 있습니다.
+`--vc-proof`는 `-O3`나 증분 세션 없이 별도로 실행하세요.
+
 ## 0.12.0
 
 이제 정렬된 모든 `i64` 슬라이스에서 이진 탐색이 끝나고, 키가 있으면 일치하는
