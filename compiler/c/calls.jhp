@@ -2,7 +2,7 @@ fn cc_call(u: *CUnit, site: *Token, name: *CName, target: *Value) -> *Value {
     let c = u.c
     let variadic = name != null && name.function.variadic
     let builtin = name != null && name.function.library && !u.program.options.object
-    if variadic && builtin { return cc_printf(u, site, name) }
+    if variadic && builtin { return cc_printf(u, site, name.function, name.params, false) }
     var param: *Field = null
     if target != null { param = target.ty.fields }
     else { param = name.params }
@@ -31,31 +31,35 @@ fn cc_call(u: *CUnit, site: *Token, name: *CName, target: *Value) -> *Value {
     if target != null { return emit_indirect(c, site, target, target.ty, args) }
     let f = name.function.func
     if c.object != null && !name.function.internal && !builtin {
-        // The linker resolves this call. Use the promoted argument types
-        // for the two independent register banks and any stack arguments.
-        var params = name.params
-        if variadic {
-            params = null
-            var link = &params
-            var arg = args
-            while arg != null {
-                let field = alloc_one(Field, c.mem)
-                field.name = arg.t
-                field.ty = arg.v.ty
-                *link = field
-                link = &field.next
-                arg = arg.next
-            }
-        }
-        let sig = callable(c, params, name.ty, true, site)
-        let pos = symbol_address(c, cc_export(c, name.function), 0)
-        return emit_indirect(c, site, value(c, sig, pos), sig, args)
+        return cc_native_call(c, site, name.function, name.params, name.ty, args)
     }
     if name.function.library {
         let result = cc_runtime(u, site, f.name.text, args)
         return cc_convert(u, site, result, f.result, true)
     }
     emit_core_call(c, site, f, args, name.params, name.ty, count, OP_CALL, false)
+}
+
+// Use the promoted argument types for the two independent register banks
+// and any stack arguments. Both source languages use this object ABI.
+fn cc_native_call(c: *Compiler, site: *Token, decl: *CFunction, fixed: *Field, result: *Ty, args: *Arg) -> *Value {
+    var params = fixed
+    if decl.variadic {
+        params = null
+        var link = &params
+        var arg = args
+        while arg != null {
+            let field = alloc_one(Field, c.mem)
+            field.name = arg.t
+            field.ty = arg.v.ty
+            *link = field
+            link = &field.next
+            arg = arg.next
+        }
+    }
+    let sig = callable(c, params, result, true, site)
+    let pos = symbol_address(c, cc_export(c, decl), 0)
+    emit_indirect(c, site, value(c, sig, pos), sig, args)
 }
 
 // Each public header supplies the C-side contract. The word-based runtime
@@ -89,11 +93,40 @@ fn cc_format_fixed(name: *u8) -> i64 {
     0
 }
 
-fn cc_format_arg(u: *CUnit, format: *Token, code: u8, width: i64) -> *Arg {
+struct CFormatCall { program: *CProgram, decl: *CFunction }
+
+fn cc_format_import(c: *Compiler, site: *Token, call: *CFormatCall, piped: *Value) -> *Value {
+    if piped != null { error(site, "variadic C functions require a direct call") }
+    expect(c, "(")
+    var u = zeroed(CUnit)
+    u.c = c
+    u.program = call.program
+    cc_printf(&u, site, call.decl, call.decl.func.args, true)
+}
+
+fn cc_format_type(u: *CUnit, code: u8, width: i64) -> *Ty {
+    if code == 's' || code == 'p' { return pointer(u.c, u.c.byte_ty) }
+    if cformat.floating(code) { return u.c.double_ty }
+    if code == 'c' || code == '*' || width < 4 { return u.program.integer }
+    cc_word(u, width, code != 'd' && code != 'i')
+}
+
+fn cc_format_arg(u: *CUnit, format: *Token, code: u8, width: i64, jihoop: bool) -> *Arg {
     let c = u.c
-    if !eat(c, ",") { error(format, "missing printf argument") }
+    if jihoop { separator(c, ")") }
+    else if !eat(c, ",") { error(format, "missing printf argument") }
     let site = c.tok
-    let input = cc_value(u, cc_expr(u, 2))
+    if spelled(site, ")") { error(format, "missing printf argument") }
+    let expected = cc_format_type(u, code, width)
+    var input: *Value = null
+    if jihoop {
+        input = freeze(c, typed_expr(c, expected))
+        // An unsuffixed Jihoop literal can take its width from the format.
+        if (input.has_range && fixed_integer(expected)) || (input.ty == c.null_ty && code == 'p') {
+            require_type(site, expected, input)
+            input = value(c, expected, input.pos)
+        }
+    } else { input = cc_value(u, cc_expr(u, 2)) }
     let ty = if input.ty == c.single_ty { c.double_ty } else { cc_promote(u, input.ty) }
     if code == 's' {
         if ty.kind != TY_PTR || cc_plain(u, ty.base) != c.byte_ty {
@@ -106,8 +139,6 @@ fn cc_format_arg(u: *CUnit, format: *Token, code: u8, width: i64) -> *Arg {
     } else if cformat.floating(code) {
         if ty != c.double_ty { error(site, "floating printf format expects float or double") }
     } else {
-        let signed = code == 'd' || code == 'i'
-        let expected = if width < 4 { u.program.integer } else { cc_word(u, width, !signed) }
         if ty != expected { error(site, "integer type does not match printf format") }
     }
     argument(c, site, cc_convert(u, site, input, ty, false))
@@ -115,20 +146,27 @@ fn cc_format_arg(u: *CUnit, format: *Token, code: u8, width: i64) -> *Arg {
 
 // Snapshot the arguments in evaluation order. The runtime reads promoted
 // values from a contiguous Core frame on all three targets.
-fn cc_printf(u: *CUnit, site: *Token, name: *CName) -> *Value {
+fn cc_printf(u: *CUnit, site: *Token, decl: *CFunction, params: *Field, jihoop: bool) -> *Value {
     let c = u.c
     var first: *Arg = null
     var tail = &first
-    var param = name.params
+    var param = params
     while param.next != null {
         let t = c.tok
-        *tail = argument(c, t, cc_convert(u, t, cc_expr(u, 2), param.ty, false))
+        if jihoop {
+            let v = freeze(c, typed_expr(c, param.ty))
+            require_value(t, param.ty, v)
+            *tail = argument(c, t, value(c, param.ty, v.pos))
+            separator(c, ")")
+        } else {
+            *tail = argument(c, t, cc_convert(u, t, cc_expr(u, 2), param.ty, false))
+            expect(c, ",")
+        }
         tail = &(*tail).next
-        expect(c, ",")
         param = param.next
     }
     if c.tok.kind != TK_STR { error(c.tok, "printf requires a literal format string") }
-    let format = cc_string(c)
+    let format = if jihoop { take(c) } else { cc_string(c) }
     let pos = slots(c, 1)
     emit(c, OP_STRING, pos, format.size, 0).token = format
     let literal_arg = argument(c, format, value(c, pointer(c, c.byte_ty), pos))
@@ -146,18 +184,22 @@ fn cc_printf(u: *CUnit, site: *Token, name: *CName) -> *Value {
         if spec.code == 0 { error(format, "unsupported printf format") }
         var stars = spec.width_arg as i64 + spec.precision_arg as i64
         while stars > 0 {
-            *link = cc_format_arg(u, format, '*', 4)
+            *link = cc_format_arg(u, format, '*', 4, jihoop)
             link = &(*link).next
             count += 1
             stars -= 1
         }
-        *link = cc_format_arg(u, format, spec.code, spec.bytes)
+        *link = cc_format_arg(u, format, spec.code, spec.bytes, jihoop)
         link = &(*link).next
         count += 1
         i = spec.next
     }
-    if eat(c, ",") { error(c.tok, "extra printf argument") }
+    if eat(c, ",") && (!jihoop || !spelled(c.tok, ")")) { error(c.tok, "extra printf argument") }
     expect(c, ")")
+    if u.program.options.object {
+        literal_arg.next = args
+        return cc_native_call(c, site, decl, params, decl.func.result, first)
+    }
     let data = slots(c, 1)
     if count == 0 { emit(c, OP_IMM, data, 0, 0) }
     else {
@@ -174,5 +216,5 @@ fn cc_printf(u: *CUnit, site: *Token, name: *CName) -> *Value {
     literal_arg.next = argument(c, site, value(c, ptr, data))
     literal_arg.next.next = argument(c, site, value(c, ptr, immediate(c, 0)))
     literal_arg.next.next.next = argument(c, site, literal(c, count))
-    cc_runtime(u, site, name.name.text, first)
+    cc_runtime(u, site, decl.func.name.text, first)
 }
