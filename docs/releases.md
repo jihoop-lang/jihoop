@@ -1,5 +1,59 @@
 # Release notes
 
+## 0.12.0
+
+Jihoop can now check that binary search terminates and returns a matching
+index or reports absence for every sorted `i64` slice, including empty
+slices and duplicate keys. Try [changing the loop in your browser](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground).
+Replacing `lo = mid + 1` with `lo = mid` leaves a one-element interval
+unchanged. The checker reports that the loop measure may fail to decrease.
+
+### What you can check
+
+- A `verified fn` can implement a [finite specification](kernel.md) or
+  state its own `requires` and `ensures` clauses. The [integer checker](symbolic.md)
+  follows branches, proves signed bounds and checks loop invariants and
+  termination. `check --explain` shows the proof or the failing path.
+  A concrete counterexample appears when the checker can validate one.
+- [Slices](language.md#slices) borrow storage with a length. Write
+  `xs[lo..hi]` for a half-open range, `[]T` for a read-only view and
+  `[var]T` for a writable view. [Binary search](memory.md#binary-search-on-a-slice)
+  uses an arbitrary position to prove that every match stays in range.
+  The [benchmark](benchmarks.md) compares the optimized code with and
+  without its verification annotations.
+- [Memory contracts](heap.md) cover buffer contents, cell permissions,
+  allocation and release. [Structural checks](structural.md) cover list
+  reversal, search tree updates and insertion sort. The kernel checks
+  insertion laws for functional AVL and 2–3 trees at arbitrary heights.
+  The comparison with whole mutable insertions covers inputs through eight nodes.
+- Export arithmetic and heap witnesses with `--proof` and check them
+  independently with `jproof`. The separate [`--pcc` backend](pcc.md)
+  checks a restricted set of commands, including branches, helper calls,
+  arrays and slices, and embeds evidence in Linux ELF or WASI files.
+- [Standard library additions](api.md#slices-and-collections) include
+  `std.slice`, `std.vec`, `std.string`, `std.sort` and `std.hashmap`.
+  Use [`jihoop fmt`](compiler.md#format-source) to print formatted source,
+  `--check` to check files or `--write` to update them on Linux.
+
+### Upgrading from 0.11.0
+
+Update the compiler, library and manual together. The [website downloads](https://jihoop-lang.github.io/jihoop/#install)
+include `jproof`. GitHub release assets contain the standalone compilers
+and checksums. Rename uses of `slice_from` that conflict with the new
+built-in. Keep backing storage live and supply a valid allocation when
+constructing a slice from a pointer. Ordinary callers must satisfy
+preconditions such as sorted input. An arithmetic certificate covers
+its recorded obligations, while the symbolic checker supplies the model.
+
+From a source checkout, check the library and its caller together.
+
+```sh
+jbuild build jproof
+out/jihoop check --explain --proof out/search.jpc examples/verified_search.jhp
+out/jproof out/search.jpc
+out/jihoop run -O3 examples/verified_search.jhp
+```
+
 ## 0.11.0
 
 - [Numbers](language.md#scalars-and-operators) now include `i8`, `i16`,

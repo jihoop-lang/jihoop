@@ -19,12 +19,12 @@ linear proofs in the 32,731-byte certificate.
 
 | Operation | Median |
 | --- | ---: |
-| Check the control | 3.817 ms |
-| Check the verified program | 28.339 ms |
-| Check and export with `--proof` | 29.374 ms |
-| Replay with `jproof` | 1.030 ms |
-| Run the optimized control | 12.797 ms |
-| Run the optimized verified program | 12.748 ms |
+| Check the control | 3.690 ms |
+| Check the verified program | 28.034 ms |
+| Check and export with `--proof` | 28.962 ms |
+| Replay with `jproof` | 1.007 ms |
+| Run the optimized control | 12.678 ms |
+| Run the optimized verified program | 12.643 ms |
 
 The two runtime figures measure the same machine code. Their small
 difference illustrates run-to-run variation. The executable retains

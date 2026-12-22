@@ -1,4 +1,4 @@
-# jihoop 0.11.0
+# jihoop 0.12.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -24,6 +24,20 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [`asm` blocks](docs/language.md#inline-assembly). You can also
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
+
+[Version 0.12.0](docs/releases.md) introduces checked
+[slices](docs/language.md#slices), verified functions, an independent
+proof checker and [source formatting](docs/compiler.md#format-source).
+Try [binary search in the playground](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)
+or run the same proof locally. Change `lo = mid + 1` to `lo = mid` in
+[the implementation](lib/std/verified/search.jhp) to see the failed termination check.
+
+```sh
+jbuild build jproof
+out/jihoop check --explain --proof out/search.jpc examples/verified_search.jhp
+out/jproof out/search.jpc
+out/jihoop run -O3 examples/verified_search.jhp
+```
 
 Version 0.11.0 adds [floating point and fixed-width integers](docs/language.md#scalars-and-operators),
 [fixed arrays and unions](docs/language.md#fixed-arrays-and-unions),
@@ -272,9 +286,10 @@ standalone `jproof` checker and use [verified collections](examples/verified_lib
 
 Use [proof-carrying commands](docs/pcc.md) to check ownership in straight-line
 code or replay [scalar branches, loops and recursion](examples/pcc_flow.jhp)
+and [array and slice operations](examples/pcc_slice.jhp)
 before and after optimization. Validate the resulting ELF or WASI file
 offline. Use [full-word induction](examples/pcc_induction.jhp) to compare
-unary source functions with checked Core and executable code.
+source functions with checked Core and executable code.
 The kernel also checks [balanced insertion](proof/theorems/balance.jhp)
 and a [dispatch compiler model](proof/theorems/dispatch.jhp) by induction.
 
@@ -308,7 +323,11 @@ Use `-O3` for all three targets. On x86-64 Linux,
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
 
-The [0.7.0 benchmarks](docs/benchmarks.md) compare 17 integer workloads
+The [0.12.0 binary search benchmark](docs/benchmarks.md#binary-search-in-0120)
+measures checking, certificate replay and execution. The checked and
+unannotated programs produced identical optimized binaries on all three targets.
+
+The [0.7.0 benchmarks](docs/benchmarks.md#comparing-070-with-optimized-c) compare 17 integer workloads
 with optimized GCC and measure the effect of libjihoop on
 [Linux calls and startup](docs/benchmarks.md#linux-runtime) and
 [compiler performance](docs/benchmarks.md#compiler-performance).
