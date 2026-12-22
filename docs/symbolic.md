@@ -198,9 +198,9 @@ machine-code correctness remain outside the guarantee.
   include variable divisors, arbitrary pointer arithmetic and unverified calls.
   Products of two symbolic quantities are outside the linear fragment.
 - Before elimination the checker rounds each source constant down to
-  a multiple of the largest power of two dividing all nonzero variable
-  coefficients. This excludes `2 * x == 1`. The search can still miss
-  integer contradictions such as `3 * x == 1`. A failed proof need
+  a multiple of the greatest common divisor of its variable coefficients.
+  This excludes `3 * x == 1` and `6 * x - 15 * y == -1`. Derived rows
+  are not rounded, so `x + y == 1 && x - y == 0` can still be missed. A failed proof need
   not imply a concrete counterexample. The checker rejects preconditions
   it proves contradictory but does not guarantee a satisfying input.
 - Each path can introduce up to 32 independent integers, counting

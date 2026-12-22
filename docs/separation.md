@@ -164,7 +164,9 @@ out/jproof out/paths.jpc
   coefficients cancel and that the weighted constant is negative.
   A `round k w h l ...` row includes the original numbers. Replay checks
   that every coefficient is divisible by `2^k` for `1 <= k <= 26` and
-  rounds the constant down to that multiple. Older readers reject this row.
+  rounds the constant down to that multiple. A `roundby d w h l ...` row
+  supplies a divisor between 2 and 67108864 directly. Both rules use floor
+  rounding on the entire signed constant. Older readers reject new rows.
 
 For `.jhp` exports the independent checker verifies the included obligations.
 It trusts path coverage, extraction and structural induction rules. Machine
