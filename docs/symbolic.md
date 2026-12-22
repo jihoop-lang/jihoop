@@ -184,7 +184,7 @@ equation by reflexivity. It ignores the searcher's derived coefficients.
 The widths of the bit adders cover the bounded coefficients and total
 weight. This checks arithmetic witnesses. Source lowering, symbolic
 execution, generation of obligations, and encoding the arithmetic check
-are trusted. For a finite projection of a unary integer function, see
+are trusted. For a finite projection of a scalar integer function, see
 [`certificate(f, T)`](kernel.md#finite-projections-of-integer-functions).
 There is no unrestricted integer `certificate(f)` term. Optimization and
 machine-code correctness remain outside the guarantee.

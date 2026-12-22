@@ -1,7 +1,7 @@
-// Project a verified unary integer function onto all tags of a finite
-// type. Keep this cache separate from runtime finite-call certificates.
+// A view is identified by the whole finite input telescope and result.
+// Each selected tuple must satisfy the full verified integer contract.
 struct IntegerModel {
-    domain: *Ty
+    tags: **Ty
     model: *Judgment
     spec: *Judgment
     certificate: *Judgment
@@ -31,19 +31,109 @@ fn closed_predicate(v: *Prover, frame: **Linear, x: *IntExpr) -> bool {
     return false
 }
 
-fn project_integer(q: *Logic, f: *Function, law: *IntContract, ty: *Ty) -> *IntegerModel {
-    let k = q.k
-    let c = q.compiler
-    let size = finite_size(ty)
-    if size < 1 || size > 32 { error(f.name, "integer model needs 1 to 32 tags") }
-    var ins = f.code.first
-    while ins != null {
-        if ins.kind == OP_CALL { error(ins.token, "integer model does not support calls") }
-        ins = ins.next
+fn integer_arity(c: *Compiler, f: *Function) -> i64 {
+    if f.result != c.int_ty { error(f.name, "integer model needs an i64 result") }
+    var n = 0
+    var p = f.args
+    while p != null {
+        if p.ty != c.int_ty { error(p.name, "integer model needs scalar i64 inputs") }
+        n += 1
+        p = p.next
     }
+    n
+}
+
+fn model_frame(v: *Prover, law: *IntContract, args: *i64, site: *Token) -> **Linear {
+    let frame = alloc_array(*Linear, v.mem, 2 * law.width + 1)
+    var i = 0
+    while i < law.width {
+        frame[i] = linear_number(v, args[i])
+        frame[i + law.width] = frame[i]
+        i += 1
+    }
+    if law.requires != null && !closed_predicate(v, frame, law.requires) {
+        error(site, "integer model precondition excludes a tag or call argument")
+    }
+    frame
+}
+
+// Intermediate arguments and results are machine integers, not tags.
+// Share the caller's fuel and recheck each actual callee guard and result.
+fn projected_call(e: *Evaluation, i: *Ins, args: *i64, depth: i64) -> i64 {
+    let f = i.func
+    if f == null || !f.integer_checked || f.contract_item == null || i.heap_op != 0 {
+        error(i.token, "integer model requires a verified integer callee")
+    }
+    let n = integer_arity(e.compiler, f)
+    let law = f.contract_item.contract.integer
+    let frame = model_frame(e.projection, law, args, i.token)
+    var result = 0
+    eval_body(e, f.code, args, &result, depth)
+    frame[2 * n] = linear_number(e.projection, result)
+    if !closed_predicate(e.projection, frame, law.ensures) {
+        error(i.token, "integer callee failed its projected postcondition")
+    }
+    result
+}
+
+struct Projection {
+    eval: *Evaluation
+    f: *Function
+    law: *IntContract
+    tags: **Ty
+    vars: **Term
+    args: *i64
+}
+
+struct ProjectionRow {
+    output: *Term
+    spec: *Term
+}
+
+// Build both nested case trees in one traversal. The last column in
+// the specification indexes candidate outputs, including all permitted
+// alternatives when the postcondition does not determine a unique one.
+fn projection_row(p: *Projection, pos: i64) -> ProjectionRow {
+    let e = p.eval
+    let v = e.projection
+    let k = v.q.k
+    let ty = p.tags[pos]
+    let x = p.vars[pos]
+    let size = finite_size(ty)
+    var row = zeroed(ProjectionRow)
+    if pos == p.law.width {
+        let frame = model_frame(v, p.law, p.args, p.f.name)
+        var result = 0
+        eval_body(e, p.f.code, p.args, &result, 0)
+        if result < 0 || result >= size { error(p.f.name, "integer model result outside tag range") }
+        row.output = k_tag(k, ty, result)
+        var j = size
+        while j > 0 {
+            j -= 1
+            frame[2 * pos] = linear_number(v, j)
+            let ok = closed_predicate(v, frame, p.law.ensures)
+            row.spec = k_node(k, K_BRANCH, k_tag(k, e.compiler.bool_ty, ok as i64), row.spec, null)
+        }
+    } else {
+        var i = size
+        while i > 0 {
+            i -= 1
+            p.args[pos] = i
+            let sub = projection_row(p, pos + 1)
+            row.output = k_node(k, K_BRANCH, sub.output, row.output, null)
+            row.spec = k_node(k, K_BRANCH, sub.spec, row.spec, null)
+        }
+        row.output = k_case(k, x, row.output, null, ty)
+    }
+    row.spec = k_case(k, x, row.spec, null, ty)
+    row
+}
+
+fn project_integer(q: *Logic, f: *Function, law: *IntContract, tags: **Ty) -> *IntegerModel {
+    let k = q.k
     var e = zeroed(Evaluation)
     e.mem = arena()
-    e.compiler = c
+    e.compiler = q.compiler
     e.site = f.name
     e.verifying = true
     e.fuel = 1000000
@@ -51,56 +141,55 @@ fn project_integer(q: *Logic, f: *Function, law: *IntContract, ty: *Ty) -> *Inte
     v.q = q
     v.mem = e.mem
     v.site = f.name
-    let frame = alloc_array(*Linear, e.mem, 3)
-    let x = k_var(k, f.args.name, false)
+    e.projection = &v
+    var p = zeroed(Projection)
+    p.eval = &e
+    p.f = f
+    p.law = law
+    p.tags = tags
+    p.args = alloc_array(i64, e.mem, law.width + 1)
+    p.vars = alloc_array(*Term, e.mem, law.width + 1)
+    var field = f.args
+    var i = 0
+    while field != null {
+        p.vars[i] = k_var(k, field.name, false)
+        field = field.next
+        i += 1
+    }
     let y = k_var(k, null, false)
-    var outputs: *Term = null
-    var rows: *Term = null
-    var i = size
+    p.vars[i] = y
+    let row = projection_row(&p, 0)
+    let boolean = k_data(k, q.compiler.bool_ty)
+    let holds = k_sub(k, row.spec, y, row.output)
+    var goal = k_bind(k, K_PATH, k_var(k, null, true), boolean, holds, k_tag(k, boolean.data, 1))
+    var cod = k_data(k, tags[i])
+    var output = row.output
+    var post = k_lambda(k, y, row.spec)
+    var predicate = k_pi(k, y, cod, boolean)
     while i > 0 {
         i -= 1
-        frame[0] = linear_number(&v, i)
-        frame[1] = frame[0]
-        if law.requires != null && !closed_predicate(&v, frame, law.requires) {
-            error(f.name, "integer model precondition excludes a tag")
-        }
-        var result = 0
-        eval_body(&e, f.code, &i, &result, 0)
-        if result < 0 || result >= size { error(f.name, "integer model result outside tag range") }
-        outputs = k_node(k, K_BRANCH, k_tag(k, ty, result), outputs, null)
-        var cells: *Term = null
-        var j = size
-        while j > 0 {
-            j -= 1
-            frame[2] = linear_number(&v, j)
-            let ok = closed_predicate(&v, frame, law.ensures)
-            cells = k_node(k, K_BRANCH, k_tag(k, c.bool_ty, ok as i64), cells, null)
-        }
-        rows = k_node(k, K_BRANCH, k_case(k, y, cells, null, ty), rows, null)
+        let dom = k_data(k, tags[i])
+        let x = p.vars[i]
+        cod = k_pi(k, x, dom, cod)
+        output = k_lambda(k, x, output)
+        post = k_lambda(k, x, post)
+        predicate = k_pi(k, x, dom, predicate)
+        goal = k_pi(k, x, dom, goal)
     }
     release(e.mem)
-
     let view = alloc_one(IntegerModel, k.mem)
-    view.domain = ty
-    let dom = k_data(k, ty)
-    let boolean = k_data(k, c.bool_ty)
-    let output = k_case(k, x, outputs, null, ty)
-    let post = k_case(k, x, rows, null, ty)
-    view.model = judgment(k, k_lambda(k, x, output), k_pi(k, x, dom, dom))
-    view.spec = judgment(k, k_lambda(k, x, k_lambda(k, y, post)),
-        k_pi(k, x, dom, k_pi(k, y, dom, boolean)))
-    let holds = k_sub(k, post, y, output)
-    let goal = k_bind(k, K_PATH, k_var(k, null, true), boolean, holds, k_tag(k, c.bool_ty, 1))
-    view.certificate = decide_certificate(q, f, k_pi(k, x, dom, goal))
+    view.tags = tags
+    view.model = judgment(k, output, cod)
+    view.spec = judgment(k, post, predicate)
+    view.certificate = decide_certificate(q, f, goal)
     view.next = law.models
     law.models = view
-    return view
+    view
 }
 
 fn integer_projection(q: *Logic, s: *Syntax) -> *Judgment {
-    check_arity(s, 2)
     let name = s.b
-    if name.kind != S_NAME || name.a != null || assumption(q, name.site) != null {
+    if s.c != null || name == null || name.kind != S_NAME || name.a != null || assumption(q, name.site) != null {
         error(s.site, "expected a verified integer function name")
     }
     let g = lookup(q.compiler, name.site)
@@ -109,18 +198,39 @@ fn integer_projection(q: *Logic, s: *Syntax) -> *Judgment {
         error(name.site, "expected a verified integer function")
     }
     let f = g.func
-    if f.args == null || f.args.next != null || f.args.ty != q.compiler.int_ty ||
-        f.result != q.compiler.int_ty {
-        error(f.name, "integer model needs one i64 input and an i64 result")
+    let n = integer_arity(q.compiler, f)
+    if n > 8 { error(name.site, "integer model takes at most eight inputs") }
+    var arg = name.next
+    if arg == null { error(name.site, "missing integer model tag type") }
+    let common = arg.next == null
+    if !common { check_arity(s, n + 2) }
+    let tags = alloc_array(*Ty, q.k.mem, n + 1)
+    var i = 0
+    var count = 1
+    while i <= n {
+        if !common || i == 0 {
+            let dom = pure_type(q, arg).val
+            if dom.kind != K_DATA || !logical_data(dom.data) { error(arg.site, "expected a finite tag type") }
+            tags[i] = dom.data
+            arg = arg.next
+        } else { tags[i] = tags[0] }
+        let size = finite_size(tags[i])
+        if size < 1 || size > 32 { error(name.site, "integer model needs 1 to 32 tags") }
+        count *= size
+        if count > 32768 { error(name.site, "integer model table exceeds 32768 cells") }
+        i += 1
     }
-    let dom = pure_type(q, name.next).val
-    if dom.kind != K_DATA || !logical_data(dom.data) { error(s.site, "expected a finite tag type") }
     verify_implementation(q, g.definition)
     let law = g.definition.contract.integer
     var view = law.models
-    while view != null && view.domain != dom.data { view = view.next }
-    if view == null { view = project_integer(global_scope(q), f, law, dom.data) }
+    while view != null {
+        i = 0
+        while i <= n && view.tags[i] == tags[i] { i += 1 }
+        if i > n { break }
+        view = view.next
+    }
+    if view == null { view = project_integer(global_scope(q), f, law, tags) }
     if spelled(s.site, "int_model") { return view.model }
     if spelled(s.site, "int_spec") { return view.spec }
-    return view.certificate
+    view.certificate
 }

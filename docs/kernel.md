@@ -119,13 +119,23 @@ Run `jihoop check examples/verified_quantifiers.jhp` to check the
 with 1 to 32 tags. Constructors represent integers in declaration order
 starting at zero. The compiler checks the original symbolic contract first.
 Every tag must satisfy the precondition and its Core result must be a tag
-of the same type. Calls in the body are currently unsupported.
+of the same type. Direct calls to other verified scalar integer functions
+can use intermediate values outside that range. Each call shares the
+evaluation budget and checks its own guard and postcondition.
 
 - `int_model(f, T)` maps each input tag to the evaluated output tag.
 - `int_spec(f, T)(x, y)` evaluates the postcondition at input x and candidate
   output y. It can distinguish multiple allowed outputs.
 - `certificate(f, T)(x)` proves
   `Path(Bool, int_spec(f, T)(x, int_model(f, T)(x)), true)`.
+
+For zero to eight scalar inputs, one type sets the domain of every input
+and the result. Alternatively, list all the input types in order followed
+by the result type. For example, the [adder](../examples/verified_composition.jhp)
+uses `int_model(add_bits, Bool, Bool, Sum)` to return one of three tags.
+Pass the same types to `int_spec` and `certificate`. A nullary model is
+a value. The product of all tag counts, including the result, must not
+exceed 32,768. The usual work limits can be reached earlier.
 
 The kernel rechecks a `decide` proof over the finite tables. Core evaluation
 and translation of the postcondition into a table remain trusted. Only the
