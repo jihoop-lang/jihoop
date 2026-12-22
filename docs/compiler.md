@@ -77,6 +77,8 @@ The [formatter](../compiler/format.jhp) uses four spaces per nesting
 level, adjusts operator spacing, trims trailing spaces on line comments
 and leaves at most one blank line between statements. It preserves literal
 spellings, nested block comments and the line breaks separating tokens.
+It indents contract clauses separately from fields such as `invariant: *Expr`
+and keeps pointer array types together in `zeroed([8]*i64)`.
 It checks delimiters and lexes the result again before writing. Run
 `jihoop check` separately for parsing, type checking and verification.
 Formatting an individual file does not load its imports or fetch packages.
