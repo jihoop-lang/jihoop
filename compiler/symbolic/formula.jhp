@@ -12,6 +12,8 @@ struct IntExpr {
 }
 
 struct Ghost {
+    arity: i64
+    params: [8]*Token
     name: *Token
     value: *IntExpr
     next: *Ghost
@@ -41,6 +43,7 @@ struct IntContract {
 }
 
 struct FormulaScope {
+    template: *Ghost
     payload: bool
     law: *IntContract
     old: bool
@@ -66,6 +69,18 @@ fn int_node(c: *Compiler, t: *Token, op: i64, x: *IntExpr, y: *IntExpr) -> *IntE
     return s
 }
 
+include "ghost.jhp"
+
+fn negate_formula(c: *Compiler, t: *Token, inner: *IntExpr) -> *IntExpr {
+    if !inner.predicate { error(t, "expected a predicate after !") }
+    let x = int_node(c, t, OP_FALSE, null, null)
+    x.left = inner
+    x.predicate = true
+    x.height = inner.height + 1
+    if x.height > 96 { error(t, "integer contract too deep") }
+    return x
+}
+
 fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
     let c = scope.c
     let t = c.tok
@@ -77,7 +92,7 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
     } else if eat(c, "(") {
         x = int_expr(scope, 1, depth + 1)
         expect(c, ")")
-    } else if !scope.loop && eat(c, "*") {
+    } else if !scope.loop && scope.template == null && eat(c, "*") {
         if scope.payload { error(t, "expected value in node guard") }
         let slot = parameter_cell(scope, identifier(c))
         if scope.law.buffer != null { error(t, "cannot dereference buffer in contract") }
@@ -85,12 +100,7 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
         x.value = slot
         if scope.old { x.value += scope.law.width }
     } else if eat(c, "!") {
-        let inner = int_expr(scope, 10, depth + 1)
-        if !inner.predicate { error(t, "expected a predicate after !") }
-        x = int_node(c, t, OP_FALSE, null, null)
-        x.left = inner
-        x.predicate = true
-        x.height = inner.height + 1
+        x = negate_formula(c, t, int_expr(scope, 10, depth + 1))
     } else if eat(c, "true") || eat(c, "false") {
         let zero = int_node(c, t, OP_IMM, null, null)
         let op = if spelled(t, "true") { OP_EQ } else { OP_NE }
@@ -106,6 +116,10 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
     } else if t.kind == TK_NUM && t.number >= 0 {
         x = int_node(c, take(c), OP_IMM, null, null)
         x.value = t.number
+    } else if scope.template != null {
+        let index = formal_index(scope.template, identifier(c))
+        if index < 0 { error(t, "expected a ghost parameter") }
+        x = seq_atom(c, t, OP_COPY, index)
     } else if spelled(t, "sorted") && spelled(t.next, "(") {
         take(c)
         expect(c, "(")
@@ -124,12 +138,15 @@ fn int_expr(scope: *FormulaScope, minimum: i64, depth: i64) -> *IntExpr {
         expect(c, ")")
     } else if t.kind == TK_NAME {
         take(c)
-        if !scope.loop {
-            var ghost = scope.law.ghosts
-            while ghost != null {
-                if equal(ghost.name.text, t.text) { x = ghost.value; break }
-                ghost = ghost.next
+        var ghost = scope.law.ghosts
+        while ghost != null {
+            if equal(ghost.name.text, t.text) {
+                if ghost.arity > 0 && spelled(c.tok, "(") {
+                    x = ghost_call(scope, ghost, depth)
+                } else if !scope.loop && ghost.arity == 0 { x = ghost.value }
+                break
             }
+            ghost = ghost.next
         }
         if x == null {
             x = int_node(c, t, OP_COPY, null, null)
@@ -195,25 +212,16 @@ fn integer_signature(c: *Compiler, f: *Function) -> *IntContract {
     scope.f = f
     scope.law = contract
     scope.old = true
-    while eat(c, "ghost") {
-        let g = alloc_one(Ghost, c.mem)
-        g.name = identifier(c)
-        if spelled(g.name, "result") || find_field(f.args, g.name.text) != null {
-            error(g.name, "ghost shadows a contract name")
-        }
-        var prior = contract.ghosts
-        while prior != null {
-            if equal(prior.name.text, g.name.text) { error(g.name, "duplicate ghost") }
-            prior = prior.next
-        }
-        expect(c, "=")
-        g.value = int_expr(&scope, 1, 0)
-        g.next = contract.ghosts
-        contract.ghosts = g
-    }
+    while eat(c, "ghost") { ghost_definition(&scope) }
     scope.old = false
     spatial_contract(&scope)
-    if contract.buffer != null && contract.ghosts != null { error(f.name, "buffer contracts cannot declare ghosts") }
+    if contract.buffer != null {
+        var g = contract.ghosts
+        while g != null {
+            if g.arity == 0 { error(f.name, "buffer contracts cannot declare ghosts with entry values") }
+            g = g.next
+        }
+    }
     if spelled(c.tok, "requires") && spelled(c.tok.next, "sorted") && buffer_formula(&scope, c.tok.next) {
         if contract.buffer.writable { error(c.tok, "sorted input requires a read-only slice") }
         take(c)

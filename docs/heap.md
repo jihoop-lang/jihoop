@@ -53,7 +53,8 @@ Verified callers can pass a shorter prefix at the same base. `reset`
 uses the postcondition of `fill`. The checker can forget the remaining
 suffix after a shorter call and correlations between reads away from
 the observed position. Write `filled` as a separate `invariant` or
-`ensures` clause. Buffer contracts exclude ghosts, other cell parameters
+`ensures` clause. Buffer contracts allow closed ghost templates but exclude
+entry snapshots, other cell parameters
 and taking local addresses. The 32-element limit on by-value arrays
 does not apply here.
 

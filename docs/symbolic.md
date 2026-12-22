@@ -115,10 +115,31 @@ verified fn count(n: i64) -> i64
    return value is `n`. A `break` leaves with its own path facts. A
    `return` must satisfy the postconditions immediately.
 
-A loop can use a [checked unroll bound](memory.md). Induction requires at least one `invariant` followed by
+A loop can use a [checked unroll bound](memory.md). Explicit induction uses at least one `invariant` followed by
 one `decreases` expression. They can reference in-scope `i64` locals.
 Nested loops have separate measures. The [transfer example](../examples/verified_loops.jhp)
 uses two invariants to prove that moving units preserves a sum.
+
+## Infer counter bounds and define local predicates
+
+Try `out/jihoop check --explain examples/verified_counter.jhp`.
+The [counter](../examples/verified_counter.jhp) uses `while i < n infer`.
+This proposes `invariant i <= n` and `decreases n - i`. For `i > n` the
+roles reverse. Each operand must be an in-scope i64 name or a nonnegative
+integer literal. Additional invariants follow `infer`. An explicit
+`decreases` replaces the proposed measure. The checker proves entry,
+preservation and termination as usual. A step of two can overshoot,
+so inference can fail even on a terminating loop.
+
+Before the first contract clause, define a local predicate with
+`ghost within(x, limit): Prop = 0 <= x && x <= limit`. Use
+`within(result, n)` in a postcondition or `within(i, n)` in a loop.
+A template takes one to eight mathematical integer arguments. Its body
+can use only its formals, literals and ordinary contract operators.
+The checker substitutes arguments at each use. There is no runtime call.
+Optional annotations `int` and `Prop` check integer and predicate results.
+A ghost without parameters, such as `ghost target: int = n`, still names
+an entry expression for preconditions and postconditions.
 
 ## Inspect a proof
 
@@ -152,8 +173,10 @@ machine-code correctness remain outside the guarantee.
   [binary search](memory.md#binary-search-on-a-slice). Unsupported operations
   include variable divisors, arbitrary pointer arithmetic and unverified calls.
   Products of two symbolic quantities are outside the linear fragment.
-- The search can miss valid integer proofs. For example, rational
-  elimination alone cannot exclude `2 * x == 1`. A failed proof need
+- Before elimination the checker rounds each source constant down to
+  a multiple of the largest power of two dividing all nonzero variable
+  coefficients. This excludes `2 * x == 1`. The search can still miss
+  integer contradictions such as `3 * x == 1`. A failed proof need
   not imply a concrete counterexample. The checker rejects preconditions
   it proves contradictory but does not guarantee a satisfying input.
 - Each path can introduce up to 32 independent integers, counting
