@@ -156,8 +156,10 @@ out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
 ```
 
-Keep the `.jvir` from a trusted build of the intended program. With two
-arguments, `jproof` requires an exact match of the target word size,
+After ordinary source checks, `--vc-core` validates the graph structure
+without requesting a separate set of arithmetic witnesses. Keep the
+`.jvir` from a trusted build of the intended program. With two arguments,
+`jproof` requires an exact match of the target pointer width,
 function table, contracts, instructions and loop annotations. With just
 `out/bounds.jvc` it checks the program inside that file. An author could
 substitute a different correct program or weaken its contract. Comparing
@@ -171,6 +173,8 @@ conditions. For induction it checks the initial invariant, forgets all
 potential writes and checks preservation and a decreasing nonnegative
 rank on back edges. A slice uses one arbitrary index. A load must also
 prove that its byte offset equals eight times its checked index.
+In a contract, `old(a[i])` denotes the entry sample. It equals `a[i]`
+in a precondition and remains fixed across writes in a postcondition.
 
 Each `vc` record identifies a serial number, function, instruction,
 purpose and number of terms. Each term selects a reconstructed hypothesis
