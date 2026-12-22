@@ -169,7 +169,9 @@ verified fn max3(a: [3]i64) -> i64
 검증한 [lower_bound](../../lib/std/verified/bounds.jhp)는 정렬된 슬라이스에서
 키를 삽입할 수 있는 첫 위치를 찾습니다. 두 사후조건에 따라 키와 같은 값은
 모두 오른쪽에 놓입니다. 반복문의 비교를 `<=`로 바꾸면 왼쪽 구간의 불변식을
-유지할 수 없습니다.
+유지할 수 없습니다. [하한 탐색 실습](https://jihoop-lang.github.io/jihoop/?example=lower_bound#playground)에서
+직접 바꿔 보세요. 원본을 복원하면 [증명서와 기준 Core](separation.md)를 내려받을
+수 있습니다. `jproof lower_bound.jvc lower_bound.jvir`로 두 파일을 검사하세요.
 
 ```jihoop check
 import std.verified.bounds { lower_bound }

@@ -78,10 +78,17 @@ Each example keeps a local draft until reset or reload. The kernel,
 and [binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)
 lessons use `check`. Contract buttons select lines in the current edit.
 The experiment button changes one line and runs a fresh check. Only the
-unchanged examples offer a certificate. The build generates both with
-`--proof --target wasm32` and replays them with `jproof`. A downloaded
-`JPROOF 1` checks the arithmetic witnesses. It does not authenticate the
-source file.
+unchanged examples offer a certificate. The build uses `--proof --target
+wasm32` for the overflow and binary search lessons and replays their
+arithmetic witnesses with `jproof`.
+
+In [Prove lower bound](https://jihoop-lang.github.io/jihoop/?example=lower_bound#playground),
+try `a[mid] <= key` and select the failed invariant. Restore the original
+example to download the proof and expected Core, then run
+`jproof lower_bound.jvc lower_bound.jvir`. The site checks the Wasm32
+program and verifies its [reconstructed conditions](../docs/separation.md).
+The files do not authenticate the source. Keep a separate trusted copy
+of the expected Core when checking a proof from another party.
 
 ## Optional browser test
 

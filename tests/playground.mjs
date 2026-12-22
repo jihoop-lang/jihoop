@@ -24,7 +24,7 @@ const exampleStatuses = new Map([
   ['examples/pcc_array.jhp', 68],
 ])
 for (const [name, source] of Object.entries(examples)) {
-  if (['examples/kernel.jhp', 'examples/equations.jhp', 'examples/proof_search.jhp', 'examples/binary_search.jhp', 'examples/verified_increment.jhp'].includes(name)) {
+  if (['examples/kernel.jhp', 'examples/equations.jhp', 'examples/proof_search.jhp', 'examples/lower_bound.jhp', 'examples/binary_search.jhp', 'examples/verified_increment.jhp'].includes(name)) {
     const proof = await compile({name, source, mode: 'check'})
     assert.deepEqual(proof, {output: '', error: 0, status: null})
     continue
@@ -57,7 +57,26 @@ for (const [file, before, after, diagnostic] of [
   assert.equal(failure.error, 1, failure.output)
   assert(failure.output.includes(diagnostic), failure.output)
 }
-console.log('Downloadable proofs, overflow and stalled search diagnostics passed')
+const bound = 'examples/lower_bound.jhp'
+const report = reports[bound]
+assert.equal(report.source, examples[bound])
+assert.equal(report.file, 'proofs/lower_bound.jvc')
+assert.equal(report.core, 'proofs/lower_bound.jvir')
+const core = read(report.core).toString()
+const boundProof = read(report.file).toString()
+assert(core.startsWith('JVC 1\nword 4\nfunctions 1\n'))
+assert(boundProof.startsWith(core + 'obligations\n'))
+assert.equal(report.count, 346)
+const changed = examples[bound].replace('a[mid] < key', 'a[mid] <= key')
+const broken = await compile({name: bound, source: changed, mode: 'check'})
+assert.equal(broken.error, 1)
+assert.match(broken.output, /loop invariant not preserved/)
+const signed = 'examples/signed_certificate.jhp'
+const hints = await compile({name: signed, source: examples[signed], mode: 'check', goals: true})
+assert.equal(hints.error, 0, hints.output)
+assert.match(hints.output, /apply certificate[(]next[)][(]n[)]/)
+assert.match(hints.output, /exact safe/)
+console.log('Downloadable proofs, lower bound, signed goals and failing contracts passed')
 
 // Feed the actual page contents to the same worker as a reader. An example
 // should keep its mode, project and exact source in both translations.

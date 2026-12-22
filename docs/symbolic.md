@@ -177,6 +177,9 @@ The verified [lower bound](../lib/std/verified/bounds.jhp) splits a sorted
 slice at the first position where the key can be inserted. Its two
 postconditions put equal elements in the suffix. Changing the comparison
 in the loop to `<=` fails to preserve the prefix invariant.
+Try the change in the [lower bound lesson](https://jihoop-lang.github.io/jihoop/?example=lower_bound#playground).
+Restore the original to download its [proof and expected Core](separation.md).
+Check them with `jproof lower_bound.jvc lower_bound.jvir`.
 
 ```jihoop check
 import std.verified.bounds { lower_bound }

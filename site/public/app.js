@@ -30,6 +30,11 @@ const lessons = {
     action: ['Remove the guard', '전제 조건 지우기'],
     repair: ['Restore the guard', '전제 조건 복원']
   },
+  'examples/lower_bound.jhp': {
+    change: text => text.replace('a[mid] < key', 'a[mid] <= key'),
+    action: ['Try a[mid] <= key', 'a[mid] <= key로 바꾸기'],
+    repair: ['Restore a[mid] < key', 'a[mid] < key 복원']
+  },
   'examples/binary_search.jhp': {
     change: text => text.replace('lo = mid + 1', 'lo = mid'),
     action: ['Try lo = mid', 'lo = mid로 바꾸기'],
@@ -55,6 +60,14 @@ function contract() {
   const lesson = lessons[current]
   $('#contract').hidden = !lesson
   $('.ide').classList.toggle('proof', Boolean(lesson))
+  const download = $('#certificate')
+  const core = $('#vc-core')
+  const command = $('#replay-command')
+  for (const link of [download, core]) {
+    link.hidden = true
+    link.removeAttribute('href')
+  }
+  command.hidden = true
   if (!lesson) return
   const original = sources[current].trimEnd()
   const modified = lesson.change(original)
@@ -92,13 +105,21 @@ function contract() {
   failure.textContent = t('Go to error on line ' + failedLine, failedLine + '행의 오류로 이동')
   failure.onclick = () => goToLine(failedLine)
   const report = reports?.[current]
-  const download = $('#certificate')
-  download.hidden = !(checked && report && editor.value === report.source.trimEnd())
-  if (!download.hidden) {
-    download.href = report.file
-    download.querySelector('span').textContent = t('Download proof · ' + report.count + ' linear checks',
+  if (!checked || !report || editor.value !== report.source.trimEnd()) return
+  download.href = report.file
+  download.hidden = false
+  const label = download.querySelector('span')
+  if (report.core) {
+    label.textContent = t('Download proof · ' + report.count + ' obligations',
+      '증명서 다운로드 · 필수 조건 ' + report.count + '개')
+    core.href = report.core
+    core.hidden = false
+    command.textContent = 'jproof ' + report.file.split('/').pop() + ' ' + report.core.split('/').pop()
+    command.hidden = false
+  } else {
+    label.textContent = t('Download proof · ' + report.count + ' linear checks',
       '증명서 다운로드 · 선형 검증 ' + report.count + '개')
-  } else download.removeAttribute('href')
+  }
 }
 
 function clearCheck() {
