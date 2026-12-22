@@ -186,9 +186,12 @@ fn cc_primary(u: *CUnit) -> *Value {
         return v
     }
     if t.kind == TK_FLOAT { return float_literal(c, take(c), null) }
-    if t.kind == TK_STR {
-        let text = cc_string(c)
-        let ty = array_type(c, c.byte_ty, text.size + 1, text)
+    if t.kind == TK_STR || spelled(t, "__func__") {
+        let function_name = t.kind != TK_STR
+        if function_name && c.body.func == null { error(t, "__func__ requires a C function") }
+        let text = if function_name { import_path(c.mem, take(c), c.body.func.name.text) } else { cc_string(c) }
+        let byte = if function_name { cc_const(u, c.byte_ty) } else { c.byte_ty }
+        let ty = array_type(c, byte, text.size + 1, text)
         layout(c, ty, text, 0)
         var pos = 0
         if u.initializing && u.unevaluated == 0 {
@@ -211,12 +214,27 @@ fn cc_primary(u: *CUnit) -> *Value {
     if t.kind != TK_NAME { error(t, "expected a C expression") }
     if eat(c, "__builtin_offsetof") {
         expect(c, "(")
-        let ty = cc_plain(u, cc_type_name(u))
-        if ty.kind != TY_RECORD { error(t, "offsetof requires a C record") }
+        var ty = cc_plain(u, cc_type_name(u))
         expect(c, ",")
-        let field = record_field(ty, cc_identifier(c))
+        var offset = 0
+        while true {
+            if ty.kind != TY_RECORD { error(t, "offsetof requires a C record") }
+            cc_object(u, ty, t)
+            let field = record_field(ty, cc_identifier(c))
+            offset += field.offset
+            ty = cc_plain(u, field.ty)
+            while eat(c, "[") {
+                if ty.kind != TY_ARRAY { error(c.prev, "offsetof index requires a C array") }
+                let index = cc_constant(u)
+                if index < 0 || index >= ty.count { error(c.prev, "offsetof index out of bounds") }
+                expect(c, "]")
+                offset += index * ty.base.size
+                ty = cc_plain(u, ty.base)
+            }
+            if !eat(c, ".") { break }
+        }
         expect(c, ")")
-        return value(c, u.program.size, immediate(c, field.offset))
+        return value(c, u.program.size, immediate(c, offset))
     }
     cc_identifier(c)
     let n = cc_lookup(u, t.text)
@@ -260,9 +278,9 @@ fn cc_primary(u: *CUnit) -> *Value {
     result
 }
 
-fn cc_postfix(u: *CUnit) -> *Value {
+fn cc_postfix(u: *CUnit, initial: *Value) -> *Value {
     let c = u.c
-    var v = cc_primary(u)
+    var v = initial
     while true {
         let site = c.tok
         if eat(c, "[") {
@@ -293,21 +311,59 @@ fn cc_postfix(u: *CUnit) -> *Value {
     v
 }
 
+// An omitted outer array bound is valid when a compound literal supplies
+// the initializer. Infer it before allocating space for the unnamed object.
+fn cc_parenthesized_type(u: *CUnit) -> *Ty {
+    let c = u.c
+    let site = c.tok
+    expect(c, "(")
+    let d = cc_declarator(u, cc_base(u), true, false)
+    if d.name != null || d.function { error(site, "expected a C type name") }
+    expect(c, ")")
+    if d.unsized {
+        if !spelled(c.tok, "{") { error(site, "expected a complete C type name") }
+        return array_type(c, d.ty, cc_array_count(u, d.ty), site)
+    }
+    d.ty
+}
+
+fn cc_compound(u: *CUnit, site: *Token, ty: *Ty) -> *Value {
+    let c = u.c
+    cc_object(u, ty, site)
+    if u.initializing && u.unevaluated == 0 {
+        let offset = static_storage(c, site, ty.size, ty.align)
+        cc_initialize_static(u, site, ty, offset)
+        var pos = 0
+        if c.object != null {
+            let symbol = object_symbol(c.object, ".Lcompound", true, 1)
+            symbol.section = OBJ_DATA
+            symbol.offset = offset
+            symbol.size = ty.size
+            pos = cc_symbol(c, symbol, 0)
+        } else { pos = immediate(c, static_address(c, offset)) }
+        let place = value(c, ty, pos)
+        place.mode = INDIRECT
+        return cc_postfix(u, place)
+    }
+    let place = zero_value(c, cc_plain(u, ty))
+    place.mode = LOCAL
+    cc_initialize(u, place, 0)
+    place.ty = ty
+    cc_postfix(u, place)
+}
+
 fn cc_size(u: *CUnit, site: *Token) -> *Value {
     let c = u.c
     let alignment = spelled(site, "_Alignof")
     var ty: *Ty = null
-    if spelled(c.tok, "(") && cc_type_start(u, c.tok.next) {
-        take(c)
-        ty = cc_type_name(u)
-        expect(c, ")")
-    } else {
-        if alignment { error(site, "_Alignof needs a C type name") }
+    if spelled(c.tok, "(") && cc_type_start(u, c.tok.next) { ty = cc_parenthesized_type(u) }
+    if alignment && ty == null { error(site, "_Alignof needs a C type name") }
+    if ty == null || (!alignment && spelled(c.tok, "{")) {
         let saved = c.body
         c.body = alloc_one(Body, c.mem)
         c.body.func = saved.func
         u.unevaluated += 1
-        ty = cc_expr(u, 14).ty
+        ty = if ty == null { cc_expr(u, 14).ty } else { cc_compound(u, site, ty).ty }
         u.unevaluated -= 1
         c.body = saved
     }
@@ -321,9 +377,8 @@ fn cc_unary(u: *CUnit) -> *Value {
     let t = c.tok
     if eat(c, "sizeof") || eat(c, "_Alignof") { return cc_size(u, t) }
     if spelled(t, "(") && cc_type_start(u, t.next) {
-        take(c)
-        let ty = cc_type_name(u)
-        expect(c, ")")
+        let ty = cc_parenthesized_type(u)
+        if spelled(c.tok, "{") { return cc_compound(u, t, ty) }
         return cc_convert(u, t, cc_expr(u, 14), ty, true)
     }
     if eat(c, "++") || eat(c, "--") { return cc_update(u, t, cc_expr(u, 14), true) }
@@ -357,7 +412,7 @@ fn cc_unary(u: *CUnit) -> *Value {
         else { pos = binary(c, OP_SUB, immediate(c, 0), x.pos) }
         return value(c, ty, narrow_word(c, ty, pos))
     }
-    cc_postfix(u)
+    cc_postfix(u, cc_primary(u))
 }
 
 fn cc_assignment(t: *Token) -> i64 {

@@ -1,15 +1,16 @@
-// Expand tokens, never regenerated source. Each translation unit starts
+// Expand token lists. Only ## scans a joined token. Each translation unit starts
 // with fresh macros. A header and its includer share those definitions.
 struct CMacro {
     name: *Token
     params: *Token
     body: *Token
     function: bool
+    variadic: bool
     active: bool
     next: *CMacro
 }
 
-struct CExpansion { name: *Token, tokens: *Token, next: *CExpansion }
+struct CExpansion { name: *Token, raw: *Token, tokens: *Token, expanded: bool, next: *CExpansion }
 struct CCondition { site: *Token, skip: bool, taken: bool, otherwise: bool, outer: *CCondition }
 struct COnce { id: SourceIdentity, next: *COnce }
 struct CPreprocessor {
@@ -42,7 +43,7 @@ fn cc_same_tokens(first: *Token, second: *Token) -> bool {
     var a = first
     var b = second
     while a != null && b != null {
-        if a.kind != b.kind || a.size != b.size || !equal_bytes(a.text, b.text, a.size) { return false }
+        if a.kind != b.kind || !equal(cc_raw(a), cc_raw(b)) { return false }
         a = a.next
         b = b.next
     }
@@ -64,12 +65,18 @@ fn cc_define(pp: *CPreprocessor, name: *Token, remove: bool) {
     if *link != null { m.next = (*link).next }
     *link = m
     var t = name.next
-    if t != null && spelled(t, "(") && cc_adjacent(name, t) {
+    if t != null && spelled(t, "(") && !cc_separated(t) {
         m.function = true
         t = t.next
         var tail = &m.params
         while t != null && !spelled(t, ")") {
-            if t.kind != TK_NAME { error(t, "expected a C macro parameter") }
+            if spelled(t, "...") {
+                if t.next == null || !spelled(t.next, ")") { error(t, "... must end the macro parameter list") }
+                m.variadic = true
+                t.kind = TK_NAME
+                t.text = "__VA_ARGS__"
+                t.size = length(t.text)
+            } else if t.kind != TK_NAME || spelled(t, "__VA_ARGS__") { error(t, "expected a C macro parameter") }
             var p = m.params
             while p != null {
                 if equal(t.text, p.text) { error(t, "duplicate macro parameter") }
@@ -88,12 +95,20 @@ fn cc_define(pp: *CPreprocessor, name: *Token, remove: bool) {
         t = t.next
     }
     m.body = t
-    if old != null && (old.function != m.function || !cc_same_tokens(old.params, m.params) ||
+    if old != null && (old.function != m.function || old.variadic != m.variadic || !cc_same_tokens(old.params, m.params) ||
         !cc_same_tokens(old.body, m.body)) {
         report(name, "conflicting C macro definition of ", name.text)
     }
     while t != null {
-        if spelled(t, "#") || spelled(t, "##") { error(t, "C macro stringification and token pasting are unsupported") }
+        if spelled(t, "##") && (t == m.body || t.next == null || spelled(t.next, "##")) {
+            error(t, "## requires two macro operands")
+        }
+        if m.function && spelled(t, "#") {
+            var param = m.params
+            while param != null && t.next != null && !spelled(t.next, param.text) { param = param.next }
+            if t.next == null || param == null { error(t, "# requires a macro parameter") }
+        }
+        if !m.variadic && spelled(t, "__VA_ARGS__") { error(t, "__VA_ARGS__ requires a variadic macro") }
         t = t.next
     }
 }
@@ -121,7 +136,7 @@ fn cc_resume(frame: **CRescan, t: *Token) {
     }
 }
 
-fn cc_macro_args(pp: *CPreprocessor, site: *Token, m: *CMacro, cursor: **Token, depth: i64, frame: **CRescan) -> *CExpansion {
+fn cc_macro_args(pp: *CPreprocessor, site: *Token, m: *CMacro, cursor: **Token, frame: **CRescan) -> *CExpansion {
     cc_resume(frame, *cursor)
     var t = (*cursor).next
     var p = m.params
@@ -133,19 +148,19 @@ fn cc_macro_args(pp: *CPreprocessor, site: *Token, m: *CMacro, cursor: **Token, 
         args = arg
         var raw = zeroed(Module)
         var level = 0
+        let rest = m.variadic && p.next == null
         while t != null {
             cc_resume(frame, t)
-            if level == 0 && (spelled(t, ")") || spelled(t, ",")) { break }
+            if level == 0 && (spelled(t, ")") || (!rest && spelled(t, ","))) { break }
             if spelled(t, "(") { level += 1 }
             if spelled(t, ")") { level -= 1 }
             append_token(&raw, cc_clone(pp, t, t))
             t = t.next
         }
-        var expanded = zeroed(Module)
-        cc_expand(pp, raw.head, &expanded, depth + 1)
-        arg.tokens = expanded.head
+        arg.raw = raw.head
         p = p.next
         if p != null {
+            if m.variadic && p.next == null && t != null && spelled(t, ")") { continue }
             if t == null || !spelled(t, ",") { error(site, "too few macro arguments") }
             t = t.next
         }
@@ -155,6 +170,8 @@ fn cc_macro_args(pp: *CPreprocessor, site: *Token, m: *CMacro, cursor: **Token, 
     *cursor = t.next
     return args
 }
+
+include "substitute.jhp"
 
 fn cc_expand(pp: *CPreprocessor, start: *Token, out: *Module, depth: i64) {
     if depth > 64 { fatal("C macro expansion nesting too deep") }
@@ -167,13 +184,7 @@ fn cc_expand(pp: *CPreprocessor, start: *Token, out: *Module, depth: i64) {
         t = t.next
         if cc_location(site) {
             if spelled(site, "__LINE__") { append_token(out, cc_number_token(pp, site, site.line)) }
-            else {
-                let token = cc_clone(pp, site, site)
-                token.kind = TK_STR
-                token.text = site.src.path
-                token.size = length(token.text)
-                append_token(out, token)
-            }
+            else { append_token(out, cc_text_token(pp, site, site.src.path)) }
             continue
         }
         let m = cc_macro(pp, site)
@@ -183,21 +194,9 @@ fn cc_expand(pp: *CPreprocessor, start: *Token, out: *Module, depth: i64) {
             continue
         }
         var args: *CExpansion = null
-        if m.function { args = cc_macro_args(pp, site, m, &t, depth, &frame) }
+        if m.function { args = cc_macro_args(pp, site, m, &t, &frame) }
         var replacement = zeroed(Module)
-        var item = m.body
-        while item != null {
-            var arg = args
-            while arg != null && !spelled(item, arg.name.text) { arg = arg.next }
-            if arg != null {
-                var tok = arg.tokens
-                while tok != null {
-                    append_token(&replacement, cc_clone(pp, tok, tok))
-                    tok = tok.next
-                }
-            } else { append_token(&replacement, cc_clone(pp, item, site)) }
-            item = item.next
-        }
+        cc_replace(pp, m, args, site, &replacement, depth)
         if replacement.head != null {
             let level = alloc_one(CRescan, pp.mem)
             level.outer = frame
@@ -446,11 +445,24 @@ fn cc_preprocess(p: *CProgram, file: *CFile) {
     pp.macros = alloc_array(*CMacro, pp.mem, NAME_BUCKETS)
     pp.budget = 1000000
     cc_predefine(pp, "__JIHOOP__")
+    cc_predefine(pp, "__STDC__")
+    cc_predefine(pp, "__STDC_HOSTED__=0")
+    cc_predefine(pp, "__CHAR_UNSIGNED__")
+    let standard = if p.options.standard == 0 { 201112 } else { p.options.standard }
+    cc_predefine(pp, join(pp.mem, "__STDC_VERSION__=", join(pp.mem, int_string(pp.mem, standard), "L")))
+    if standard >= 201112 {
+        cc_predefine(pp, "__STDC_NO_ATOMICS__")
+        cc_predefine(pp, "__STDC_NO_COMPLEX__")
+        cc_predefine(pp, "__STDC_NO_THREADS__")
+        cc_predefine(pp, "__STDC_NO_VLA__")
+    }
     if p.c.target == WASM32 {
         cc_predefine(pp, "__wasm32__")
+        cc_predefine(pp, "__wasi__")
         cc_predefine(pp, "__SIZEOF_POINTER__=4")
     } else {
         cc_predefine(pp, "__linux__")
+        cc_predefine(pp, "__LP64__")
         cc_predefine(pp, "__SIZEOF_POINTER__=8")
         cc_predefine(pp, if p.c.target == X86_64 { "__x86_64__" } else { "__aarch64__" })
     }

@@ -1,0 +1,105 @@
+// Keep both forms of macro arguments. # and ## use the unexpanded spelling,
+// and ordinary substitutions share one expansion even if used many times.
+fn cc_copy_tokens(pp: *CPreprocessor, tokens: *Token, out: *Module) {
+    var t = tokens
+    while t != null {
+        append_token(out, cc_clone(pp, t, t))
+        t = t.next
+    }
+}
+
+fn cc_argument_tokens(pp: *CPreprocessor, arg: *CExpansion, depth: i64) -> *Token {
+    if !arg.expanded {
+        var raw = zeroed(Module)
+        var expanded = zeroed(Module)
+        cc_copy_tokens(pp, arg.raw, &raw)
+        cc_expand(pp, raw.head, &expanded, depth + 1)
+        arg.tokens = expanded.head
+        arg.expanded = true
+    }
+    arg.tokens
+}
+
+fn cc_text_token(pp: *CPreprocessor, site: *Token, text: *u8) -> *Token {
+    let token = cc_clone(pp, site, site)
+    token.kind = TK_STR
+    token.text = text
+    token.size = length(text)
+    let quoted = buffer(pp.mem)
+    push(quoted, 34)
+    var i = 0
+    while i < token.size {
+        let x = text[i]
+        if x == 34 || x == 92 { push(quoted, 92) }
+        push(quoted, x as i64)
+        i += 1
+    }
+    push(quoted, 34)
+    cc_form(pp.mem, token, as_c_string(quoted), cc_separated(site))
+    token
+}
+
+fn cc_stringify(pp: *CPreprocessor, site: *Token, tokens: *Token) -> *Token {
+    let text = buffer(pp.mem)
+    var t = tokens
+    while t != null {
+        if t != tokens && cc_separated(t) { push(text, ' ') }
+        append_string(text, cc_raw(t))
+        if text.len > 0x100000 { error(site, "C stringification exceeds 1 MiB") }
+        t = t.next
+    }
+    cc_text_token(pp, site, as_c_string(text))
+}
+
+fn cc_paste(pp: *CPreprocessor, site: *Token, left: *Token, right: *Token) {
+    let a = pp.mem
+    let separated = cc_separated(left)
+    let s = alloc_one(Source, a)
+    s.path = site.src.path
+    s.line = site.line
+    s.data = join(a, cc_raw(left), cc_raw(right))
+    s.len = length(s.data)
+    if s.len > 0x100000 { error(site, "pasted C token exceeds 1 MiB") }
+    if has_prefix(s.data, "/*") || has_prefix(s.data, "//") { error(site, "## cannot form a comment") }
+    let scan = cc_scanner(a, s)
+    let merged = cc_lex(a, scan)
+    if merged.kind == TK_EOF || cc_lex(a, scan).kind != TK_EOF {
+        error(site, "## must produce one C token")
+    }
+    *left = *cc_clone(pp, merged, site)
+    cc_form(a, left, cc_raw(merged), separated)
+}
+
+fn cc_replace(pp: *CPreprocessor, m: *CMacro, args: *CExpansion, site: *Token, out: *Module, depth: i64) {
+    var item = m.body
+    var paste = false
+    var empty = false
+    while item != null {
+        if spelled(item, "##") { paste = true; item = item.next; continue }
+        let spaced = cc_separated(item)
+        let stringify = m.function && spelled(item, "#")
+        if stringify { item = item.next }
+        var arg = args
+        while arg != null && !spelled(item, arg.name.text) { arg = arg.next }
+        var piece = zeroed(Module)
+        if stringify { append_token(&piece, cc_stringify(pp, site, arg.raw)) }
+        else if arg == null { append_token(&piece, cc_clone(pp, item, site)) }
+        else if paste || (item.next != null && spelled(item.next, "##")) { cc_copy_tokens(pp, arg.raw, &piece) }
+        else { cc_copy_tokens(pp, cc_argument_tokens(pp, arg, depth), &piece) }
+        if piece.head != null {
+            var first = piece.head
+            if paste && !empty {
+                cc_paste(pp, site, out.tail, first)
+                first = first.next
+            } else { cc_form(pp.mem, first, cc_raw(first), spaced) }
+            if first != null {
+                append_token(out, first)
+                out.tail = piece.tail
+            }
+            empty = false
+        } else if !paste { empty = true }
+        paste = false
+        item = item.next
+    }
+    if out.head != null { cc_form(pp.mem, out.head, cc_raw(out.head), cc_separated(site)) }
+}
