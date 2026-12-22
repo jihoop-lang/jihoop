@@ -105,9 +105,9 @@ when the key is absent. Any matching position works for duplicate keys.
 
 `unroll k` accepts bounds from 1 to 64. Verification fails if the guard
 can still hold after the last iteration. Try lowering the bound to 2.
-The executable keeps the loop. Midpoint division works when both
-operands are constants on the current path in the unsigned 32-bit range
-and the divisor is positive.
+The executable keeps the loop. For constant operands on the current
+path, midpoint division accepts every nonnegative `i64` dividend and
+every positive `i64` divisor.
 
 ## Binary search on a slice
 
@@ -150,7 +150,8 @@ midpoint and positions beyond the slice. Order relates the two elements
 only for valid positions. This proves that discarding either side cannot
 lose a match. Removing `requires sorted(a)` breaks that proof.
 
-For a nonnegative dividend and positive constant divisor `d`, the checker
+For a nonnegative symbolic dividend and constant divisor `d` from 1
+through 67,108,864, the checker
 introduces a quotient `q` with `0 <= dividend - d*q < d`. It checks
 the subtraction, addition, byte offsets and access bounds in the body.
 The kernel replays the linear contradictions. The interpretation of
