@@ -6,9 +6,12 @@
 #include <string.h>
 
 static_assert(CHAR_BIT == 8, "byte strings");
+static size_t (*length)(const char *) = strlen;
 
 int main(void) {
     char data[32] = "abcdef";
+    int (*absolute)(int) = &abs;
+    assert(length == &strlen && length(data) == 6 && absolute(-42) == 42);
     assert(memmove(data + 1, data, 6) == data + 1);
     assert(!strcmp(data, "aabcdef"));
     assert(memmove(data, data + 1, 7) == data);
