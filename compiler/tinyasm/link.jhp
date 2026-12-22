@@ -1,0 +1,218 @@
+// The startup object comes first so that its _start is at text offset zero.
+// Extract archive members only when an allocated section needs a definition.
+// A queue, including newly selected members, also handles cyclic dependencies.
+include "readelf.jhp"
+include "relocate.jhp"
+
+fn new_linker(a: *Arena, target: i64) -> *Linker {
+    let l = alloc_one(Linker, a)
+    l.mem = a
+    l.target = target
+    l.names = alloc_array(*LinkName, a, NAME_BUCKETS)
+    l.text = buffer(a)
+    l.rodata = buffer(a)
+    l.data = buffer(a)
+    l
+}
+
+fn link_define(l: *Linker, s: *LinkSymbol) {
+    let g = s.global
+    let old = g.definition
+    if old == null || (old.weak && !s.weak) {
+        g.definition = s
+        return
+    }
+    if s.weak { return }
+    if old.index == LINK_COMMON {
+        if s.index != LINK_COMMON { g.definition = s; return }
+        if s.size > old.size { old.size = s.size }
+        if s.value > old.value { old.value = s.value }
+    } else if s.index != LINK_COMMON {
+        link_error(s.file.path, join(l.mem, "duplicate definition of ", s.name))
+    }
+}
+
+fn link_activate(l: *Linker, file: *LinkObject, first: bool) {
+    if file.active { return }
+    file.active = true
+    if first { file.next = l.files; l.files = file }
+    else if l.last == null { l.files = file }
+    else { l.last.next = file }
+    if !first || l.last == null { l.last = file }
+    var i = 1
+    while i < file.symbol_count {
+        let s = file.symbols + i
+        if s.global != null && s.index != 0 { link_define(l, s) }
+        i += 1
+    }
+}
+
+fn link_section(target: *LinkSection) -> bool { (target.flags & 2) != 0 }
+
+fn link_place(path: *u8, segment: *Buffer, size: i64, alignment: i64, page: i64) -> i64 {
+    if alignment < 0 || alignment > page || (alignment & (alignment - 1)) != 0 {
+        link_error(path, "unsupported ELF alignment")
+    }
+    if alignment > 1 { elf_align(segment, alignment) }
+    let start = segment.len
+    if size < 0 || size > 0x8000000 - start { link_error(path, "ELF segment exceeds 128 MiB") }
+    reserve(segment, size)
+    segment.len += size
+    start
+}
+
+fn link_select(l: *Linker) {
+    var file = l.files
+    while file != null {
+        var i = 1
+        while i < file.count {
+            let r = file.sections + i
+            i += 1
+            if (r.kind != 4 && r.kind != 9) || !link_section(file.sections + r.info) { continue }
+            if r.kind != 4 || r.stride != 24 || r.size % 24 != 0 || r.link != file.symtab || r.link == 0 {
+                link_error(file.path, "invalid ELF64 RELA table")
+            }
+            l.relocations += r.size / 24
+            if l.relocations > 0x200000 { link_error(file.path, "too many ELF relocations") }
+            var at = 0
+            while at < r.size {
+                let raw = r.bytes + at
+                at += 24
+                let index = link_number(raw + 12, 4)
+                if index >= file.symbol_count { link_error(file.path, "invalid relocation symbol") }
+                let kind = link_number(raw + 8, 4)
+                if kind == 0 { continue }
+                let s = file.symbols + index
+                let g = s.global
+                if g != null && g.definition == null && !s.weak && g.candidate != null {
+                    link_activate(l, g.candidate, false)
+                }
+                if link_uses_got(l.target, kind) && s.got == 0 {
+                    s.got = 1 + link_place(file.path, l.data, 8, 8, elf_page(l.target))
+                }
+            }
+        }
+        file = file.next
+    }
+}
+
+fn link_layout(l: *Linker, c: *Compiler) {
+    let page = elf_page(l.target)
+    var file = l.files
+    while file != null {
+        var i = 1
+        while i < file.count {
+            let s = file.sections + i
+            i += 1
+            if !link_section(s) { continue }
+            if s.kind != 1 && s.kind != 8 && s.kind != 7 && s.kind != 0x70000001 {
+                link_error(file.path, "unsupported allocated ELF section")
+            }
+            if (s.flags & 0xc00) != 0 { link_error(file.path, "TLS and compressed sections are unsupported") }
+            if (s.flags & 5) == 5 { link_error(file.path, "writable executable section") }
+            if (s.flags & 4) != 0 { s.segment = l.text }
+            else if (s.flags & 1) != 0 { s.segment = l.data }
+            else { s.segment = l.rodata }
+            s.offset = link_place(file.path, s.segment, s.size, s.alignment, page)
+            if s.kind != 8 { copy_bytes(s.segment.data + s.offset, s.bytes, s.size) }
+        }
+        i = 1
+        while i < file.symbol_count {
+            let s = file.symbols + i
+            if s.index == LINK_COMMON && s.global != null && s.global.definition == s {
+                s.value = link_place(file.path, l.data, s.size, s.value, page)
+            }
+            i += 1
+        }
+        file = file.next
+    }
+    // Match the page boundaries used by finish_image. Even an empty read-only
+    // section needs a nonempty segment, and the executable always starts last.
+    if l.data.len == 0 { push(l.data, 0) }
+    if l.rodata.len == 0 { push(l.rodata, 0) }
+    c.static_data = l.data
+    let ro = literal_offset(c)
+    let text = align_up(ro + l.rodata.len, page)
+    file = l.files
+    while file != null {
+        var i = 1
+        while i < file.count {
+            let s = file.sections + i
+            let start = if s.segment == l.text { text } else if s.segment == l.data { page } else { ro }
+            s.address = ELF_BASE + start + s.offset
+            i += 1
+        }
+        file = file.next
+    }
+}
+
+fn link_value(l: *Linker, sym: *LinkSymbol) -> i64 {
+    var s = sym
+    if sym.global != null {
+        s = sym.global.definition
+        if s == null {
+            if sym.weak { return 0 }
+            link_error(sym.file.path, join(l.mem, "undefined symbol ", sym.name))
+        }
+        if sym.kind != 0 && s.kind != 0 && sym.kind != s.kind {
+            link_error(sym.file.path, join(l.mem, "incompatible symbol kind for ", sym.name))
+        }
+    }
+    if s.index == LINK_ABSOLUTE { return s.value }
+    if s.index == LINK_COMMON && s.global != null { return ELF_BASE + elf_page(l.target) + s.value }
+    if s.index == 0 && s == s.file.symbols { return 0 }
+    if s.index >= s.file.count || s.file.sections[s.index].segment == null {
+        link_error(s.file.path, "reference to a non-allocated symbol")
+    }
+    s.file.sections[s.index].address + s.value
+}
+
+fn link_apply(l: *Linker) {
+    var file = l.files
+    while file != null {
+        var i = 1
+        while i < file.count {
+            let r = file.sections + i
+            i += 1
+            if r.kind != 4 { continue }
+            let section = file.sections + r.info
+            if section.segment == null { continue }
+            var at = 0
+            while at < r.size {
+                let raw = r.bytes + at
+                at += 24
+                let kind = link_number(raw + 8, 4)
+                if kind == 0 { continue }
+                let offset = link_number(raw, 8)
+                let sym = file.symbols + link_number(raw + 12, 4)
+                let addend = link_number(raw + 16, 8)
+                var value = link_value(l, sym)
+                if link_uses_got(l.target, kind) {
+                    let got = sym.got - 1
+                    link_write(l.data.data + got, value, 8)
+                    value = ELF_BASE + elf_page(l.target) + got
+                }
+                let width = link_width(file.path, l.target, kind)
+                link_range(file.path, section.size, offset, width)
+                let dest = section.segment.data + section.offset + offset
+                let place = section.address + offset
+                if l.target == X86_64 { link_x86(file.path, dest, kind, value + addend, place, width) }
+                else { link_arm(file.path, dest, kind, value + addend, place, width) }
+            }
+        }
+        file = file.next
+    }
+}
+
+fn link_image(l: *Linker, c: *Compiler, startup: *Buffer) -> *Buffer {
+    link_activate(l, link_read_object(l, "<program>", startup.data, startup.len, false), true)
+    link_select(l)
+    link_layout(l, c)
+    link_apply(l)
+    let dynamic = needs_loader(c)
+    let image = new_image(c, dynamic)
+    image.len = literal_offset(c)
+    append(image, l.rodata.data, l.rodata.len)
+    finish_image(c, image, l.text, if c.target == AARCH64 { 183 } else { 62 }, dynamic)
+    image
+}

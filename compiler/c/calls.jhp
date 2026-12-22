@@ -1,7 +1,8 @@
 fn cc_call(u: *CUnit, site: *Token, name: *CName, target: *Value) -> *Value {
     let c = u.c
     let variadic = name != null && name.function.variadic
-    if variadic && c.object == null { return cc_printf(u, site) }
+    let builtin = name != null && name.function.library && !u.program.options.object
+    if variadic && builtin { return cc_printf(u, site, name) }
     var param: *Field = null
     if target != null { param = target.ty.fields }
     else { param = name.params }
@@ -29,7 +30,7 @@ fn cc_call(u: *CUnit, site: *Token, name: *CName, target: *Value) -> *Value {
     if param != null { error(site, "too few arguments to C function") }
     if target != null { return emit_indirect(c, site, target, target.ty, args) }
     let f = name.function.func
-    if c.object != null && !name.function.internal {
+    if c.object != null && !name.function.internal && !builtin {
         // The linker resolves this call. Use the promoted argument types
         // for the two independent register banks and any stack arguments.
         var params = name.params
@@ -81,95 +82,97 @@ fn cc_runtime(u: *CUnit, site: *Token, name: *u8, args: *Arg) -> *Value {
     emit_core_call(c, site, f, args, f.args, f.result, count, OP_CALL, false)
 }
 
-fn cc_print_piece(u: *CUnit, site: *Token, text: *u8, length: i64) -> *Value {
-    let c = u.c
-    let piece = import_path(c.mem, site, substring(c.mem, text, length))
-    let pos = slots(c, 1)
-    emit(c, OP_STRING, pos, length, 0).token = piece
-    let arg = argument(c, site, value(c, pointer(c, c.byte_ty), pos))
-    cc_runtime(u, site, "print_text", arg)
+fn cc_format_fixed(name: *u8) -> i64 {
+    if equal(name, "printf") { return 1 }
+    if equal(name, "sprintf") { return 2 }
+    if equal(name, "snprintf") { return 3 }
+    0
 }
 
-fn cc_print_arg(u: *CUnit, site: *Token, arg: *Arg, code: u8, width: i64) -> *Value {
+fn cc_format_arg(u: *CUnit, format: *Token, code: u8, width: i64) -> *Arg {
     let c = u.c
-    let ty = cc_promote(u, arg.v.ty)
-    if code == 's' && width == 0 {
+    if !eat(c, ",") { error(format, "missing printf argument") }
+    let site = c.tok
+    let input = cc_value(u, cc_expr(u, 2))
+    let ty = if input.ty == c.single_ty { c.double_ty } else { cc_promote(u, input.ty) }
+    if code == 's' {
         if ty.kind != TY_PTR || cc_plain(u, ty.base) != c.byte_ty {
-            error(arg.t, "printf %s expects a character pointer")
+            error(site, "printf %s expects a character pointer")
         }
-        return cc_runtime(u, site, "print_text", arg)
+    } else if code == 'p' {
+        if ty.kind != TY_PTR { error(site, "printf %p expects a pointer") }
+    } else if code == 'c' || code == '*' {
+        if ty != u.program.integer { error(site, "expected int for printf character, width or precision") }
+    } else if cformat.floating(code) {
+        if ty != c.double_ty { error(site, "floating printf format expects float or double") }
+    } else {
+        let signed = code == 'd' || code == 'i'
+        let expected = if width < 4 { u.program.integer } else { cc_word(u, width, !signed) }
+        if ty != expected { error(site, "integer type does not match printf format") }
     }
-    if code == 'c' && width == 0 {
-        if ty != u.program.integer { error(arg.t, "printf %c expects int") }
-        return cc_runtime(u, site, "print_char", arg)
-    }
-    let signed = code == 'd' || code == 'i'
-    if !signed && code != 'u' && code != 'x' && code != 'X' && code != 'o' {
-        error(site, "unsupported printf format")
-    }
-    let bytes = if width != 0 { width } else { 4 }
-    if ty != cc_word(u, bytes, !signed) { error(arg.t, "integer type does not match printf format") }
-    if signed { return cc_runtime(u, site, "print_signed", arg) }
-    if code == 'u' { return cc_runtime(u, site, "print_unsigned", arg) }
-    arg.next = argument(c, site, literal(c, if code == 'o' { 8 } else { 16 }))
-    arg.next.next = argument(c, site, literal(c, (code == 'X') as i64))
-    cc_runtime(u, site, "print_radix", arg)
+    argument(c, site, cc_convert(u, site, input, ty, false))
 }
 
-// Check the literal format at compile time. Snapshot every argument before
-// emitting the first write, so nested calls and string mutations run first.
-fn cc_printf(u: *CUnit, site: *Token) -> *Value {
+// Snapshot the arguments in evaluation order. The runtime reads promoted
+// values from a contiguous Core frame on all three targets.
+fn cc_printf(u: *CUnit, site: *Token, name: *CName) -> *Value {
     let c = u.c
+    var first: *Arg = null
+    var tail = &first
+    var param = name.params
+    while param.next != null {
+        let t = c.tok
+        *tail = argument(c, t, cc_convert(u, t, cc_expr(u, 2), param.ty, false))
+        tail = &(*tail).next
+        expect(c, ",")
+        param = param.next
+    }
     if c.tok.kind != TK_STR { error(c.tok, "printf requires a literal format string") }
     let format = cc_string(c)
+    let pos = slots(c, 1)
+    emit(c, OP_STRING, pos, format.size, 0).token = format
+    let literal_arg = argument(c, format, value(c, pointer(c, c.byte_ty), pos))
+    *tail = literal_arg
     var args: *Arg = null
-    var tail = &args
-    while eat(c, ",") {
-        let t = c.tok
-        let arg = argument(c, t, cc_value(u, cc_expr(u, 2)))
-        *tail = arg
-        tail = &arg.next
-    }
-    expect(c, ")")
-    let failed = label(c)
-    let done = label(c)
-    let total = immediate(c, 0)
-    let text = format.text
+    var link = &args
+    var count = 0
     var i = 0
-    while text[i] != 0 {
-        var piece: *Value = null
-        if text[i] != '%' {
-            let start = i
-            while text[i] != 0 && text[i] != '%' { i += 1 }
-            piece = cc_print_piece(u, format, text + start, i - start)
-        } else if text[i + 1] == '%' {
-            piece = cc_print_piece(u, format, "%", 1)
-            i += 2
-        } else {
-            i += 1
-            var width = 0
-            if text[i] == 'z' { width = c.pointer_bytes; i += 1 }
-            else if text[i] == 'l' {
-                width = c.pointer_bytes
-                i += 1
-                if text[i] == 'l' { width = 8; i += 1 }
-            }
-            if text[i] == 0 { error(format, "unfinished printf format") }
-            if args == null { error(format, "missing printf argument") }
-            let arg = args
-            args = arg.next
-            arg.next = null
-            piece = cc_print_arg(u, format, arg, text[i], width)
-            i += 1
+    while format.text[i] != 0 {
+        let byte = format.text[i]
+        i += 1
+        if byte != '%' { continue }
+        if format.text[i] == '%' { i += 1; continue }
+        let spec = cformat.parse(format.text, i, c.pointer_bytes)
+        if spec.code == 0 { error(format, "unsupported printf format") }
+        var stars = spec.width_arg as i64 + spec.precision_arg as i64
+        while stars > 0 {
+            *link = cc_format_arg(u, format, '*', 4)
+            link = &(*link).next
+            count += 1
+            stars -= 1
         }
-        branch(c, OP_FALSE, binary(c, OP_GE, piece.pos, immediate(c, 0)), failed)
-        emit(c, OP_ADD, total, total, piece.pos)
+        *link = cc_format_arg(u, format, spec.code, spec.bytes)
+        link = &(*link).next
+        count += 1
+        i = spec.next
     }
-    if args != null { error(args.t, "extra printf argument") }
-    branch(c, OP_FALSE, binary(c, OP_LE, total, immediate(c, 2147483647)), failed)
-    branch(c, OP_JUMP, 0, done)
-    add_ins(c, failed)
-    emit(c, OP_IMM, total, -1, 0)
-    add_ins(c, done)
-    value(c, u.program.integer, total)
+    if eat(c, ",") { error(c.tok, "extra printf argument") }
+    expect(c, ")")
+    let data = slots(c, 1)
+    if count == 0 { emit(c, OP_IMM, data, 0, 0) }
+    else {
+        let base = slots(c, count)
+        var offset = 0
+        while args != null {
+            copy_slots(c, base + offset, args.v.pos, 1)
+            args = args.next
+            offset += 1
+        }
+        emit(c, OP_ADDR, data, base, count)
+    }
+    let ptr = pointer(c, c.int_ty)
+    literal_arg.next = argument(c, site, value(c, ptr, data))
+    literal_arg.next.next = argument(c, site, value(c, ptr, immediate(c, 0)))
+    literal_arg.next.next.next = argument(c, site, literal(c, count))
+    cc_runtime(u, site, name.name.text, first)
 }

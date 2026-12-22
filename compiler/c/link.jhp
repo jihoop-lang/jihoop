@@ -1,0 +1,144 @@
+// Link the compiler's own relocatable output and each supplied input using
+// the same ELF reader. The first object includes the Jihoop startup code.
+struct CBinary { path: *u8, next: *CBinary }
+
+fn cc_binary_input(a: *Arena, opt: *COptions, path: *u8) {
+    let file = alloc_one(CBinary, a)
+    file.path = path
+    if opt.last_binary == null { opt.binaries = file } else { opt.last_binary.next = file }
+    opt.last_binary = file
+}
+
+fn cc_needs_runtime(l: *Linker, name: *u8) -> bool {
+    let g = link_name(l, name)
+    g.imported && g.definition == null && g.candidate == null
+}
+
+fn cc_read_binaries(p: *CProgram) {
+    let c = p.c
+    let l = new_linker(c.mem, c.target)
+    p.options.linker = l
+    var file = p.options.binaries
+    while file != null {
+        let path = file.path
+        let data = binary_file.read(c.mem, path, 0x4000000)
+        if data == null { link_error(path, "cannot read object or archive (limit 64 MiB)") }
+        let s = alloc_one(Source, c.mem)
+        s.path = path
+        s.line = 1
+        s.data = ""
+        s.identity = source_identity(c.mem, path, null)
+        s.next = p.sources
+        p.sources = s
+        if has_suffix(path, ".a") { link_archive(l, path, data.data, data.len) }
+        else { link_activate(l, link_read_object(l, path, data.data, data.len, false), false) }
+        file = file.next
+    }
+    // The public exports of c.jhp are the runtime's symbol list. Allow
+    // freestanding links even if the compiler has no library installed.
+    var bucket = 0
+    while bucket < NAME_BUCKETS {
+        var g = l.names[bucket]
+        while g != null {
+            if g.imported && g.definition == null && g.candidate == null && !equal(g.name, "_GLOBAL_OFFSET_TABLE_") {
+                let pr = c.src.project
+                if pr.libraries == null { pr.libraries = resource_dir(c.mem, pr.env, "lib", "JIHOOP_LIB") }
+                if stat_kind(c.mem, file_at(c.mem, pr.libraries, "libjihoop/c.jhp"), true) == REGULAR_FILE {
+                    p.runtime_site = mark(c.mem, p.sources)
+                }
+                return
+            }
+            g = g.next
+        }
+        bucket += 1
+    }
+}
+
+fn cc_link_adapter(p: *CProgram, f: *Function) {
+    let c = p.c
+    var s = f.export_symbol
+    if s == null { s = object_symbol(c.object, f.name.text, false, 2) }
+    // The adapter is private. Only the actual definition in the linked
+    // object provides the public address, even when C takes its address too.
+    f.export_symbol = null
+    f.callback_label = null
+    f.callback_abi = null
+    cc_call_adapter(p, f, s)
+}
+
+// A binary main has no C source signature. Supply the conventional argc and
+// argv. A parameterless C entry ignores both registers on the two Linux ABIs.
+fn cc_link_entry(p: *CProgram) {
+    let c = p.c
+    let l = p.options.linker
+    let main = link_name(l, "main")
+    if !p.options.standalone && main.definition == null { return }
+    var entry = cc_external(p, "main")
+    if entry != null && entry.func.code != null { return }
+    if entry == null {
+        let source = alloc_one(Source, c.mem)
+        source.path = "<linked C entry>"
+        source.line = 1
+        source.data = "main"
+        source.len = 4
+        source.scope = alloc_one(Module, c.mem)
+        source.scope.source = source
+        source.scope.names = name_table(c.mem)
+        let f = alloc_one(Function, c.mem)
+        f.label = alloc_one(Label, c.mem)
+        f.name = lex(c.mem, source)
+        f.result = p.integer
+        f.args = alloc_one(Field, c.mem)
+        f.args.ty = p.integer
+        f.args.next = alloc_one(Field, c.mem)
+        f.args.next.ty = pointer(c, pointer(c, c.byte_ty))
+        entry = alloc_one(CFunction, c.mem)
+        entry.func = f
+        entry.next = p.functions
+        p.functions = entry
+    }
+    cc_link_adapter(p, entry.func)
+}
+
+fn cc_abi_export(c: *Compiler, f: *Function) {
+    if f.export_symbol != null { return }
+    let sig = callable(c, f.args, f.result, true, f.name)
+    callback_entry(c, f, sig, f.name)
+    f.export_symbol = object_symbol(c.object, f.name.text, false, 2)
+}
+
+fn cc_link_exports(p: *CProgram) {
+    let l = p.options.linker
+    if p.peer != null {
+        var b = p.peer.exports
+        while b != null {
+            if b.global != null && b.global.func != null && scope_of(b.global.token) == p.peer &&
+                !is_template(b.global.func) && !b.global.func.startup && link_name(l, b.name).imported {
+                cc_abi_export(p.c, b.global.func)
+                link_name(l, b.name).provided = true
+            }
+            b = b.exported
+        }
+    }
+    if p.runtime != null {
+        var b = p.runtime.exports
+        while b != null {
+            let decl = cc_external(p, b.name)
+            if b.global != null && b.global.func != null && cc_needs_runtime(l, b.name) &&
+                (decl == null || decl.library || decl.func.code == null) &&
+                !link_name(l, b.name).provided {
+                let f = b.global.func
+                cc_abi_export(p.c, f)
+                f.callback_abi.variadic = cc_format_fixed(b.name)
+            }
+            b = b.exported
+        }
+    }
+}
+
+fn cc_generate(c: *Compiler, cc: *COptions) -> *Buffer {
+    if cc.linker == null { return generate(c) }
+    entry_first(c)
+    let object = generate(c)
+    link_image(cc.linker, c, object)
+}

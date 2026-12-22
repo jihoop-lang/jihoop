@@ -1,0 +1,258 @@
+// Read little-endian ET_REL files without relying on the compiler host's
+// alignment or pointer width. Keep the bytes alive until relocation.
+struct LinkObject {
+    path: *u8
+    sections: *LinkSection
+    count: i64
+    symbols: *LinkSymbol
+    symbol_count: i64
+    symtab: i64
+    archive: bool
+    active: bool
+    next: *LinkObject
+}
+
+struct LinkSection {
+    bytes: *u8
+    size: i64
+    kind: i64
+    flags: i64
+    alignment: i64
+    link: i64
+    info: i64
+    stride: i64
+    segment: *Buffer
+    offset: i64
+    address: i64
+}
+
+struct LinkSymbol {
+    file: *LinkObject
+    name: *u8
+    global: *LinkName
+    index: i64
+    kind: i64
+    weak: bool
+    value: i64
+    size: i64
+    got: i64
+}
+
+struct LinkName {
+    name: *u8
+    definition: *LinkSymbol
+    candidate: *LinkObject
+    imported: bool
+    provided: bool
+    next: *LinkName
+}
+
+struct Linker {
+    mem: *Arena
+    target: i64
+    names: **LinkName
+    files: *LinkObject
+    last: *LinkObject
+    text: *Buffer
+    rodata: *Buffer
+    data: *Buffer
+    sections: i64
+    symbols: i64
+    name_bytes: i64
+    relocations: i64
+}
+
+fn link_error(path: *u8, message: *u8) {
+    put(2, path)
+    put(2, ": link error: ")
+    put(2, message)
+    put(2, "\n")
+    exit(1)
+}
+
+fn link_number(p: *u8, width: i64) -> i64 {
+    var bits = 0
+    var i = width
+    while i > 0 {
+        i -= 1
+        bits = (bits << 8) | p[i] as i64
+    }
+    bits
+}
+
+fn link_name(l: *Linker, name: *u8) -> *LinkName {
+    let bucket = hash_name(name)
+    var item = l.names[bucket]
+    while item != null {
+        if equal(item.name, name) { return item }
+        item = item.next
+    }
+    item = alloc_one(LinkName, l.mem)
+    item.name = name
+    item.next = l.names[bucket]
+    l.names[bucket] = item
+    item
+}
+
+fn link_range(path: *u8, size: i64, start: i64, count: i64) {
+    if start < 0 || count < 0 || count > size || start > size - count {
+        link_error(path, "range outside file or section")
+    }
+}
+
+const LINK_ABSOLUTE = 0xfff1
+const LINK_COMMON = 0xfff2
+
+fn link_symbols(l: *Linker, file: *LinkObject) {
+    if file.symtab == 0 { return }
+    let table = file.sections + file.symtab
+    if table.stride != 24 || table.size == 0 || table.size % 24 != 0 || table.link >= file.count {
+        link_error(file.path, "invalid ELF symbol table")
+    }
+    let names = file.sections + table.link
+    if names.kind != 3 || names.size == 0 || names.bytes[names.size - 1] != 0 {
+        link_error(file.path, "invalid ELF string table")
+    }
+    file.symbol_count = table.size / 24
+    l.symbols += file.symbol_count
+    if l.symbols > 0x100000 { link_error(file.path, "too many ELF symbols") }
+    file.symbols = alloc_array(LinkSymbol, l.mem, file.symbol_count)
+    var i = 0
+    while i < file.symbol_count {
+        let raw = table.bytes + 24 * i
+        let s = file.symbols + i
+        let start = link_number(raw, 4)
+        if start >= names.size { link_error(file.path, "invalid ELF symbol name") }
+        s.file = file
+        s.name = names.bytes + start
+        s.index = link_number(raw + 6, 2)
+        s.value = link_number(raw + 8, 8)
+        s.size = link_number(raw + 16, 8)
+        s.kind = raw[4] as i64 & 15
+        let scope = raw[4] as i64 >> 4
+        if i == 0 && (scope != 0 || start != 0 || s.index != 0 || s.size != 0 || s.value != 0 || s.kind != 0) {
+            link_error(file.path, "invalid ELF null symbol")
+        }
+        if scope > 2 { link_error(file.path, "unsupported ELF symbol binding") }
+        s.weak = scope == 2
+        if s.index != 0 && s.index != LINK_ABSOLUTE && s.index != LINK_COMMON {
+            if s.index >= file.count { link_error(file.path, "invalid ELF symbol section") }
+            link_range(file.path, file.sections[s.index].size, s.value, s.size)
+        }
+        if scope != 0 {
+            if s.name[0] == 0 { link_error(file.path, "unnamed nonlocal ELF symbol") }
+            // Several symbols can refer to overlapping parts of one string.
+            l.name_bytes += length(s.name)
+            if l.name_bytes > 0x4000000 { link_error(file.path, "ELF symbol names exceed 64 MiB") }
+            let g = link_name(l, s.name)
+            s.global = g
+            if s.index == 0 { g.imported = true }
+            else if file.archive && g.candidate == null { g.candidate = file }
+        }
+        i += 1
+    }
+}
+
+fn link_read_object(l: *Linker, path: *u8, bytes: *u8, size: i64, archive: bool) -> *LinkObject {
+    if size < 64 || link_number(bytes, 7) != 0x010102464c457f || link_number(bytes + 16, 2) != 1 ||
+        link_number(bytes + 20, 4) != 1 || link_number(bytes + 52, 2) != 64 {
+        link_error(path, "expected a little-endian ELF64 relocatable object")
+    }
+    let machine = if l.target == AARCH64 { 183 } else { 62 }
+    if link_number(bytes + 18, 2) != machine { link_error(path, "ELF machine does not match target") }
+    let first = link_number(bytes + 40, 8)
+    let count = link_number(bytes + 60, 2)
+    if count == 0 || first < 64 || link_number(bytes + 58, 2) != 64 {
+        link_error(path, "invalid ELF section table")
+    }
+    link_range(path, size, first, 64 * count)
+    l.sections += count
+    if l.sections > 0x40000 { link_error(path, "too many ELF sections") }
+    let file = alloc_one(LinkObject, l.mem)
+    file.path = path
+    file.archive = archive
+    file.count = count
+    file.sections = alloc_array(LinkSection, l.mem, count)
+    var i = 1
+    while i < count {
+        let h = bytes + first + i * 64
+        let section = file.sections + i
+        section.kind = link_number(h + 4, 4)
+        section.flags = link_number(h + 8, 8)
+        let start = link_number(h + 24, 8)
+        section.size = link_number(h + 32, 8)
+        section.link = link_number(h + 40, 4)
+        section.info = link_number(h + 44, 4)
+        section.alignment = link_number(h + 48, 8)
+        section.stride = link_number(h + 56, 8)
+        if section.kind != 8 {
+            link_range(path, size, start, section.size)
+            section.bytes = bytes + start
+        } else if section.size < 0 || section.size > 0x8000000 { link_error(path, "invalid ELF BSS size") }
+        if section.kind == 2 {
+            if file.symtab != 0 { link_error(path, "multiple ELF symbol tables") }
+            file.symtab = i
+        }
+        if section.kind == 4 || section.kind == 9 {
+            if section.info == 0 || section.info >= count { link_error(path, "invalid relocation target") }
+        }
+        i += 1
+    }
+    link_symbols(l, file)
+    file
+}
+
+// Unix archives have a fixed header and an even-byte stride. Index the
+// actual ELF definitions, so archives without ranlib tables work too.
+fn archive_decimal(path: *u8, s: *u8, width: i64) -> i64 {
+    var i = 0
+    var n = 0
+    while i < width && ascii_digit(s[i]) {
+        n = n * 10 + (s[i] as i64 - 48)
+        i += 1
+    }
+    if i == 0 { link_error(path, "missing archive member size") }
+    while i < width && s[i] == 32 { i += 1 }
+    if i != width { link_error(path, "invalid archive member size") }
+    n
+}
+
+fn link_archive(l: *Linker, path: *u8, bytes: *u8, size: i64) {
+    if size < 8 || !equal_bytes(bytes, "!<arch>\n", 8) { link_error(path, "expected a regular ar archive") }
+    var names: *u8 = null
+    var names_size = 0
+    var pos = 8
+    while pos < size {
+        link_range(path, size, pos, 60)
+        let h = bytes + pos
+        if h[58] != 96 || h[59] != 10 { link_error(path, "invalid archive member header") }
+        var length = archive_decimal(path, h + 48, 10)
+        pos += 60
+        link_range(path, size, pos, length)
+        var data = bytes + pos
+        pos += length + length % 2
+        if pos > size { link_error(path, "truncated archive padding") }
+        var end = 16
+        while end > 0 && h[end - 1] == 32 { end -= 1 }
+        var name = substring(l.mem, h, end)
+        if equal(name, "/") || equal(name, "/SYM64/") { continue }
+        if equal(name, "//") { names = data; names_size = length; continue }
+        if has_prefix(name, "#1/") {
+            let n = archive_decimal(path, h + 3, 13)
+            link_range(path, length, 0, n)
+            name = substring(l.mem, data, n)
+            data = data + n
+            length -= n
+        } else if h[0] == '/' {
+            let start = archive_decimal(path, h + 1, 15)
+            if start >= names_size { link_error(path, "invalid archive name offset") }
+            end = start
+            while end < names_size && names[end] != 10 && names[end] != 0 { end += 1 }
+            if end > start && names[end - 1] == '/' { end -= 1 }
+            name = substring(l.mem, names + start, end - start)
+        } else if end > 0 && name[end - 1] == '/' { name[end - 1] = 0 }
+        if equal(name, "__.SYMDEF") || equal(name, "__.SYMDEF SORTED") { continue }
+        let member = join(l.mem, path, join(l.mem, "(", join(l.mem, name, ")")))
+        link_read_object(l, member, data, length, true)
+    }
+}

@@ -1,9 +1,11 @@
 import "../lib/libjihoop/platform.jhp" *
+import "../lib/libjihoop/format.jhp" as cformat
 import "../lib/libjihoop/crt.jhp" { libjihoop_start, libjihoop_x86_64, libjihoop_aarch64 }
 import "../lib/std/arena.jhp" *
 import "../lib/std/bytes.jhp" *
 import "../lib/std/io.jhp" *
 import "../lib/std/number.jhp" { print_u64 }
+import "../lib/std/file.jhp" as binary_file
 
 import "../proof/separation.jhp" as separation
 import "../proof/core.jhp" as carry
@@ -16,7 +18,7 @@ include "c/driver.jhp"
 
 fn usage(fd: i64) {
     put(fd, "usage: jihoop build [--pcc [--inductive]] [--target ARCH] [SOURCE.jhp] [-o PROGRAM]\n")
-    put(fd, "       jihoop cc [--target ARCH] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [-fsyntax-only | -c] FILE.c ... [-o FILE]\n")
+    put(fd, "       jihoop cc [--target ARCH] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [-fsyntax-only | -c] FILE.c|.o|.a ... [-o FILE]\n")
     put(fd, "       jihoop translate-c [--target ARCH] [-I DIR] [-D NAME[=VALUE]] [-U NAME] FILE.h\n")
     put(fd, "       jihoop run [SOURCE.jhp] [-- ARG ...]\n")
     put(fd, "       jihoop check [--lib] [--explain] [--incremental | --watch] [--target ARCH] [SOURCE.jhp]\n")
@@ -123,6 +125,8 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
             cc.files.header = true
         } else if !cc.translate && arg[0] != '-' && has_suffix(arg, ".c") {
             cc_input(a, cc, arg)
+        } else if !cc.translate && arg[0] != '-' && (has_suffix(arg, ".o") || has_suffix(arg, ".a")) {
+            cc_binary_input(a, cc, arg)
         } else if is_cc && equal(arg, "-fsyntax-only") && !opt.library {
             opt.library = true
         } else if is_cc && equal(arg, "-c") && !cc.object {
@@ -146,6 +150,11 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
         }
     }
     if project_entry && opt.path != null { return Command.Invalid }
+    let has_c = cc.files != null || cc.binaries != null
+    if cc.binaries != null {
+        if cc.object || (is_cc && opt.library) { return Command.Invalid }
+        if opt.target == WASM32 { fatal("ELF inputs require an x86_64 or aarch64 Linux target") }
+    }
     if cc.translate {
         if cc.object || opt.output != null || opt.library { return Command.Invalid }
         opt.library = true
@@ -161,7 +170,7 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
     } else if is_cc && !opt.library {
         if opt.output == null { opt.output = "a.out" }
     } else if equal(cmd, "build") {
-        if !project_entry && (opt.path != null || cc.files != null) && opt.output == null { return Command.Invalid }
+        if !project_entry && (opt.path != null || has_c) && opt.output == null { return Command.Invalid }
     } else if opt.output != null { return Command.Invalid }
     if opt.inductive && !opt.pcc && opt.core_output == null { return Command.Invalid }
     if opt.core_output != null && (opt.proof_output != null || opt.incremental) { return Command.Invalid }
@@ -169,10 +178,10 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
     if opt.vc_output != null && (opt.core_output != null || opt.proof_output != null ||
         opt.incremental || opt.optimize) { return Command.Invalid }
     check_target(opt)
-    if cc.files == null && is_cc { return Command.Invalid }
-    if (cc.files != null || cc.flags != null) && !cc_compatible_options(opt) { return Command.Invalid }
-    if cc.files != null && opt.path == null && !project_entry {
-        opt.path = cc.files.path
+    if !has_c && is_cc { return Command.Invalid }
+    if (has_c || cc.flags != null) && !cc_compatible_options(opt) { return Command.Invalid }
+    if has_c && opt.path == null && !project_entry {
+        opt.path = if cc.files != null { cc.files.path } else { cc.binaries.path }
         opt.project = alloc_one(Project, a)
         opt.project.mem = a
         opt.project.env = argv + argc + 1
@@ -250,7 +259,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
         }
         Dump => dump_core(compile_sources(a, opt, cc, false))
         Run => {
-            execute(a, generate(compile_sources(a, opt, cc, false)), argc, argv, opt)
+            execute(a, cc_generate(compile_sources(a, opt, cc, false), cc), argc, argv, opt)
         }
         Build => {
             let c = compile_sources(a, opt, cc, false)
@@ -262,7 +271,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
                 let proof = carry.certify(a, opt.before_core, opt.after_core, opt.inductive)
                 let result = carry.replay(a, proof.data, proof.len, false)
                 save(c, carrying_image.build(a, c.target, proof, result), opt.output)
-            } else { save(c, generate(c), opt.output) }
+            } else { save(c, cc_generate(c, cc), opt.output) }
         }
         Invalid => {
             usage(2)

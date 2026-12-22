@@ -1,0 +1,97 @@
+// Apply only relocations whose width and overflow rules are known. The
+// caller validates the destination range before touching any section byte.
+fn link_uses_got(target: i64, kind: i64) -> bool {
+    if target == X86_64 { return kind == 9 || kind == 41 || kind == 42 }
+    kind == 311 || kind == 312 || kind == 309
+}
+
+fn link_width(path: *u8, target: i64, kind: i64) -> i64 {
+    if target == X86_64 {
+        if kind == 1 || kind == 24 { return 8 }
+        if kind == 2 || kind == 4 || kind == 10 || kind == 11 || link_uses_got(target, kind) { return 4 }
+        if kind == 12 || kind == 13 { return 2 }
+        if kind == 14 || kind == 15 { return 1 }
+    } else {
+        if kind == 257 || kind == 260 { return 8 }
+        if kind == 259 || kind == 262 { return 2 }
+        if kind == 258 || kind == 261 || (kind >= 263 && kind <= 269) ||
+            (kind >= 273 && kind <= 280) || (kind >= 282 && kind <= 286) || kind == 299 ||
+            link_uses_got(target, kind) { return 4 }
+    }
+    put(2, path)
+    put(2, ": link error: unsupported ELF relocation ")
+    put_int(2, kind)
+    put(2, "\n")
+    exit(1)
+    0
+}
+
+fn link_write(dest: *u8, n: i64, width: i64) {
+    var i = 0
+    while i < width {
+        dest[i] = (n >> (8 * i)) as u8
+        i += 1
+    }
+}
+
+fn link_signed(path: *u8, n: i64, bits: i64) {
+    let limit = 1 << (bits - 1)
+    if n < -limit || n >= limit { link_error(path, "signed relocation out of range") }
+}
+
+fn link_unsigned(path: *u8, n: i64, bits: i64) {
+    if n < 0 || n >= (1 << bits) { link_error(path, "unsigned relocation out of range") }
+}
+
+fn link_x86(path: *u8, dest: *u8, kind: i64, value: i64, place: i64, width: i64) {
+    var bits = value
+    if kind == 2 || kind == 4 || kind == 13 || kind == 15 || kind == 24 || link_uses_got(X86_64, kind) {
+        bits -= place
+        if width != 8 { link_signed(path, bits, width * 8) }
+    } else if kind == 11 { link_signed(path, bits, 32) }
+    else if width != 8 { link_unsigned(path, bits, width * 8) }
+    link_write(dest, bits, width)
+}
+
+fn link_arm(path: *u8, dest: *u8, kind: i64, value: i64, place: i64, width: i64) {
+    let delta = value - place
+    if kind <= 262 {
+        let bits = if kind >= 260 { delta } else { value }
+        if width < 8 && (bits < -(1 << (width * 8 - 1)) || bits >= (1 << (width * 8))) {
+            link_error(path, "AArch64 data relocation out of range")
+        }
+        link_write(dest, bits, width)
+        return
+    }
+    if (place & 3) != 0 { link_error(path, "misaligned AArch64 instruction") }
+    var ins = link_number(dest, 4)
+    if kind == 282 || kind == 283 {
+        // B and BL have a signed 26-bit instruction displacement.
+        link_signed(path, delta, 28)
+        if (delta & 3) != 0 { link_error(path, "misaligned AArch64 branch") }
+        ins = (ins & 0xfc000000) | ((delta >> 2) & 0x3ffffff)
+    } else if kind == 273 || kind == 279 || kind == 280 || kind == 309 {
+        let width_bits = if kind == 279 { 14 } else { 19 }
+        let mask = (1 << width_bits) - 1
+        link_signed(path, delta, width_bits + 2)
+        if (delta & 3) != 0 { link_error(path, "misaligned AArch64 displacement") }
+        ins = (ins & ~(mask << 5)) | (((delta >> 2) & mask) << 5)
+    } else if kind == 274 || kind == 275 || kind == 276 || kind == 311 {
+        // ADRP always uses a 4 KiB page, independent of ELF segment alignment.
+        let n = if kind == 274 { delta } else { (value >> 12) - (place >> 12) }
+        if kind != 276 { link_signed(path, n, 21) }
+        ins = (ins & ~0x60ffffe0) | ((n & 3) << 29) | (((n >> 2) & 0x7ffff) << 5)
+    } else if kind >= 263 && kind <= 269 {
+        let shift = ((kind - 263) / 2) * 16
+        if (kind & 1) == 1 && shift < 48 { link_unsigned(path, value, shift + 16) }
+        ins = (ins & ~0x1fffe0) | (((value >> shift) & 0xffff) << 5)
+    } else {
+        var shift = 0
+        if kind >= 284 && kind <= 286 { shift = kind - 283 }
+        if kind == 299 { shift = 4 }
+        if kind == 312 { shift = 3 }
+        if (value & ((1 << shift) - 1)) != 0 { link_error(path, "misaligned AArch64 load or store") }
+        ins = (ins & ~0x3ffc00) | (((value & 4095) >> shift) << 10)
+    }
+    link_write(dest, ins, 4)
+}

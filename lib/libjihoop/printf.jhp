@@ -1,0 +1,259 @@
+// Source calls pass a contiguous list of promoted Core arguments. Native
+// variadic entry adapters save the remaining integer registers followed by
+// the eight double registers and pass a pointer to the first stack argument.
+import "format.jhp" as fmt
+import "../std/bytes.jhp" { ascii_lower, copy_bytes, length }
+import "../std/internal/binary.jhp" {
+    precision, finite, init_magnitude, scale_power, decimal_exponent, decimal_digit, digit_step
+}
+import "../std/io.jhp" { write_all }
+
+struct Arguments {
+    words: *i64
+    count: i64
+    doubles: *i64
+    left: i64
+    stack: *i64
+    missing: bool
+}
+
+fn argument(a: *Arguments, floating: bool) -> i64 {
+    if floating && a.stack != null {
+        if a.left != 0 {
+            a.left -= 1
+            a.doubles += 1
+            return a.doubles[-1]
+        }
+    } else if a.count != 0 {
+        a.count -= 1
+        a.words += 1
+        return a.words[-1]
+    }
+    if a.stack == null { a.missing = true; return 0 }
+    a.stack += 1
+    a.stack[-1]
+}
+
+struct Writer { dest: *u8, limit: i64, count: i64, standard: bool }
+
+fn write(w: *Writer, text: *u8, n: i64) -> bool {
+    if n == 0 { return true }
+    if n > 2147483647 - w.count { return false }
+    if w.standard {
+        if !write_all(1, text, n) { return false }
+    } else if w.count < w.limit {
+        let remaining = w.limit - w.count
+        copy_bytes(w.dest + w.count, text, if n > remaining { remaining } else { n })
+    }
+    w.count += n
+    true
+}
+
+fn pad(w: *Writer, byte: u8, count: i64) -> bool {
+    if count <= 0 { return true }
+    var block = zeroed([64]u8)
+    var i = 0
+    while i < 64 && i < count { block[i] = byte; i += 1 }
+    var left = count
+    while left > 0 {
+        let n = if left < 64 { left } else { 64 }
+        if !write(w, &block[0], n) { return false }
+        left -= n
+    }
+    true
+}
+
+// The largest finite double has 309 integer digits. Retain up to 64
+// fractional digits plus the exact remainder used for nearest-even ties.
+struct Decimal { digits: [376]u8, count: i64, exponent: i64 }
+
+fn rounded(d: *Decimal, bits: i64, form: u8, places: i64) {
+    d.digits[0] = '0'
+    d.count = 1
+    if bits == 0 { return }
+    let f = finite(precision(8), bits)
+    var numerator = zeroed([40]i64)
+    var denominator = zeroed([40]i64)
+    var v = init_magnitude(&numerator[0], 40, f.significand)
+    var s = init_magnitude(&denominator[0], 40, 1)
+    if f.power >= 0 { scale_power(&v, f.power) } else { scale_power(&s, -f.power) }
+    let e = decimal_exponent(&v, &s, null, null)
+    var keep = places + 1
+    if form == 'f' { keep += e }
+    if form == 'g' { keep = places }
+    if keep < 0 { return }
+    var i = 0
+    while i < keep {
+        d.digits[i] = decimal_digit(&v, &s)
+        digit_step(&v, 10, 0)
+        i += 1
+    }
+    let next = decimal_digit(&v, &s)
+    if keep != 0 { d.exponent = e; d.count = keep }
+    if next < '5' || (next == '5' && v.len == 0 && (i == 0 || (d.digits[i - 1] & 1) == 0)) { return }
+    while i > 0 && d.digits[i - 1] == '9' {
+        i -= 1
+        d.digits[i] = '0'
+    }
+    if i == 0 {
+        d.digits[0] = '1'
+        d.exponent = e + 1
+        d.count = 1
+    } else { d.digits[i - 1] += 1 }
+}
+
+fn decimal_text(out: *u8, bits: i64, spec: *fmt.Format) -> i64 {
+    let form = ascii_lower(spec.code)
+    let upper = form != spec.code
+    if bits >= 0x7ff0000000000000 {
+        if bits == 0x7ff0000000000000 { copy_bytes(out, if upper { "INF" } else { "inf" }, 3) }
+        else { copy_bytes(out, if upper { "NAN" } else { "nan" }, 3) }
+        spec.zero = false
+        return 3
+    }
+    var places = if spec.precision < 0 { 6 } else { spec.precision }
+    if form == 'g' && places == 0 { places = 1 }
+    var d = zeroed(Decimal)
+    rounded(&d, bits, form, places)
+    let exponent = d.exponent
+    let scientific = form == 'e' || (form == 'g' && (exponent < -4 || exponent >= places))
+    let point = if scientific { 1 } else { exponent + 1 }
+    if form == 'g' {
+        if !spec.alternate {
+            places = d.count
+            while places > 1 && d.digits[places - 1] == '0' { places -= 1 }
+        }
+        places -= point
+    }
+    var pos = 0
+    var i = 0
+    if point <= 0 { out[pos] = '0'; pos += 1; i = point }
+    while i < point { out[pos] = if i < d.count { d.digits[i] } else { '0' }; pos += 1; i += 1 }
+    if places > 0 || spec.alternate { out[pos] = '.'; pos += 1 }
+    while i < point + places {
+        out[pos] = if i >= 0 && i < d.count { d.digits[i] } else { '0' }
+        pos += 1
+        i += 1
+    }
+    if scientific {
+        let e = if exponent < 0 { -exponent } else { exponent }
+        out[pos] = if upper { 'E' } else { 'e' }
+        out[pos + 1] = if exponent < 0 { '-' } else { '+' }
+        pos += 2
+        if e >= 100 { out[pos] = '0' + (e / 100) as u8; pos += 1 }
+        out[pos] = '0' + (e / 10 % 10) as u8
+        out[pos + 1] = '0' + (e % 10) as u8
+        pos += 2
+    }
+    pos
+}
+
+fn field(w: *Writer, spec: *fmt.Format, raw: i64) -> bool {
+    let code = spec.code
+    var storage = zeroed([400]u8)
+    var text = &storage[0]
+    var count = 0
+    var zeros = 0
+    var signed = false
+    var negative = false
+    var prefix: *u8 = ""
+    if code == 's' {
+        text = raw as *u8
+        if text == null { text = "(null)" }
+        while (spec.precision < 0 || count < spec.precision) && text[count] != 0 { count += 1 }
+        spec.zero = false
+    } else if code == 'c' {
+        storage[0] = raw as u8
+        count = 1
+        spec.zero = false
+    } else if fmt.floating(code) {
+        signed = true
+        negative = raw < 0
+        count = decimal_text(text, raw & 0x7fffffffffffffff, spec)
+    } else {
+        signed = code == 'd' || code == 'i'
+        let shift = if code == 'p' { 0 } else { 64 - spec.bytes * 8 }
+        let number = (raw << shift) >> shift
+        negative = signed && number < 0
+        var magnitude = if negative { (-number) as u64 } else { ((raw as u64) << shift) >> shift }
+        var radix: u64 = 10
+        if code == 'x' || code == 'X' || code == 'p' { radix = 16 }
+        if code == 'o' { radix = 8 }
+        if code == 'p' || (spec.alternate && radix == 16 && magnitude != 0) {
+            prefix = if code == 'X' { "0X" } else { "0x" }
+        }
+        let digits = if code == 'X' { "0123456789ABCDEF" } else { "0123456789abcdef" }
+        text += 32
+        if magnitude != 0 || spec.precision != 0 || code == 'p' {
+            while true {
+                text -= 1
+                *text = digits[(magnitude % radix) as i64]
+                count += 1
+                magnitude = magnitude / radix
+                if magnitude == 0 { break }
+            }
+        }
+        if spec.precision > count { zeros = spec.precision - count }
+        if spec.precision >= 0 { spec.zero = false }
+        if code == 'o' && spec.alternate && zeros == 0 && (count == 0 || *text != '0') { zeros = 1 }
+    }
+    if negative { prefix = "-" }
+    else if signed && spec.plus { prefix = "+" }
+    else if signed && spec.space { prefix = " " }
+    let head = length(prefix)
+    let spaces = spec.width - head - zeros - count
+    if !spec.left && !spec.zero && !pad(w, ' ', spaces) { return false }
+    if !write(w, prefix, head) { return false }
+    if !spec.left && spec.zero && spaces > 0 { zeros += spaces }
+    if !pad(w, '0', zeros) || !write(w, text, count) { return false }
+    !spec.left || pad(w, ' ', spaces)
+}
+
+fn render(w: *Writer, format: *u8, words: *i64, stack: *i64, count: i64) -> i32 {
+    var a = Arguments { words: words, count: count, doubles: words + count, left: 8, stack: stack, missing: false }
+    var i = 0
+    while format[i] != 0 {
+        let start = i
+        while format[i] != 0 && format[i] != '%' { i += 1 }
+        if !write(w, format + start, i - start) { return -1 }
+        if format[i] == 0 { break }
+        i += 1
+        if format[i] == '%' {
+            if !write(w, format + i, 1) { return -1 }
+            i += 1
+            continue
+        }
+        var spec = fmt.parse(format, i, size_of(*u8))
+        if spec.code == 0 { return -1 }
+        if spec.width_arg {
+            spec.width = argument(&a, false) as i32 as i64
+            if spec.width < 0 { spec.width = -spec.width; spec.left = true }
+        }
+        if spec.precision_arg { spec.precision = argument(&a, false) as i32 as i64 }
+        let floating = fmt.floating(spec.code)
+        if spec.width > 0x100000 || spec.precision > 0x100000 || (floating && spec.precision > 64) { return -1 }
+        let raw = argument(&a, floating)
+        if a.missing || !field(w, &spec, raw) { return -1 }
+        i = spec.next
+    }
+    w.count as i32
+}
+
+pub fn printf(format: *u8, words: *i64, stack: *i64, count: i64) -> i32 {
+    var w = zeroed(Writer)
+    w.standard = true
+    render(&w, format, words, stack, count)
+}
+
+pub fn snprintf(dest: *u8, capacity: u64, format: *u8, words: *i64, stack: *i64, count: i64) -> i32 {
+    var w = zeroed(Writer)
+    w.dest = dest
+    w.limit = if capacity > 2147483647 { 2147483647 } else { capacity as i64 - 1 }
+    let result = render(&w, format, words, stack, count)
+    if capacity > 0 { dest[if w.count < w.limit { w.count } else { w.limit }] = 0 }
+    result
+}
+
+pub fn sprintf(dest: *u8, format: *u8, words: *i64, stack: *i64, count: i64) -> i32 {
+    snprintf(dest, 2147483647, format, words, stack, count)
+}

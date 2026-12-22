@@ -7,5 +7,7 @@ int putchar(int ch);
 int getchar(void);
 int puts(const char *s);
 int printf(const char *format, ...);
+int sprintf(char *dest, const char *format, ...);
+int snprintf(char *dest, size_t n, const char *format, ...);
 
 #endif
