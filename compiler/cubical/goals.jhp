@@ -1,0 +1,292 @@
+// Suggestions know only visible names and completed judgments. They do
+// not force new declarations, or depend on the theorem being proved.
+struct LemmaHint {
+    name: *Token
+    args: LemmaMatch
+    hidden: i64
+    pending: i64
+    next: *LemmaHint
+}
+
+struct LemmaSearch {
+    q: *Logic
+    site: *Token
+    wanted: *Term
+    remaining: i64
+    first: *LemmaHint
+}
+
+fn offer_hint(search: *LemmaSearch, name: *Token, args: *LemmaMatch, hidden: i64, pending: i64) {
+    var link = &search.first
+    var rank = 0
+    while *link != null && (*link).pending <= pending {
+        if (*link).name.resolved == name.resolved && equal((*link).name.text, name.text) { return }
+        link = &(*link).next
+        rank += 1
+    }
+    if rank >= 6 { return }
+    let h = alloc_one(LemmaHint, search.q.k.mem)
+    h.name = name
+    h.args = *args
+    h.hidden = hidden
+    h.pending = pending
+    h.next = *link
+    *link = h
+    while rank < 6 && *link != null { link = &(*link).next; rank += 1 }
+    *link = null
+}
+
+// A conclusion can infer a prefix of arguments. Leave only a suffix
+// of premises open, so that apply can elaborate them in dependency order.
+fn search_lemma(search: *LemmaSearch, name: *Token, ty: *Term, hidden: i64) {
+    let q = search.q
+    let wanted = search.wanted
+    search.remaining -= 1
+    var m = zeroed(LemmaMatch)
+    if k_same(q.k, ty, wanted) {
+        offer_hint(search, name, &m, 0, 0)
+        return
+    }
+    if ty.kind != K_PI { return }
+    let end = lemma_result(&m, ty)
+    if end.kind == K_PI || !lemma_pattern(q.k, &m, end, wanted) { return }
+    let count = m.count
+    var n = count
+    while n > 0 && m.args[n - 1] == null { n -= 1 }
+    if n < hidden || (end.kind == K_VAR && n < count) { return }
+    var i = n
+    while i > 0 {
+        i -= 1
+        let arg = m.args[i]
+        if arg == null { return }
+        if arg.kind == K_VAR && (arg.name == null || assumption(q, arg.name) == null ||
+            assumption(q, arg.name).val != arg) { return }
+        let domain = candidate_type(q, arg)
+        if domain == null || !lemma_pattern(q.k, &m, m.params[i].b, domain) { return }
+    }
+    // Recheck the instantiated conclusion, including any reductions
+    // under dependent binders. Skip identity applications.
+    var rest = ty
+    i = 0
+    while i < n {
+        rest = k_sub(q.k, rest.a, rest.x, m.args[i])
+        i += 1
+    }
+    if n < count && rest.kind == K_PI && k_same(q.k, rest.b, wanted) { return }
+    while rest.kind == K_PI && i < count { rest = rest.a; i += 1 }
+    if !k_same(q.k, rest, wanted) { return }
+    m.count = n
+    offer_hint(search, name, &m, hidden, count - n)
+}
+
+fn search_binding(search: *LemmaSearch, b: *Binding, prefix: *u8) {
+    let g = b.global
+    if g == null || g.logic == null || g.logic.checked == null || g.logic.active { return }
+    let q = search.q
+    var label = b.name
+    if prefix != null { label = join(q.k.mem, prefix, join(q.k.mem, ".", label)) }
+    let name = proof_token(q, search.site, label)
+    if prefix == null && assumption(q, name) != null { return }
+    name.resolved = g
+    var ty = g.logic.checked.ty
+    if g.logic.universes != null {
+        let levels = level_arguments(q, g.logic.universes, null, false)
+        ty = specialize_levels(q.k, ty, g.logic.universes, levels)
+    }
+    var hidden = 0
+    var p = g.logic.hidden
+    while p != null { hidden += 1; p = p.next }
+    search_lemma(search, name, ty, hidden)
+}
+
+fn lookup_lemmas(q: *Logic, t: *Token, wanted: *Term) -> *LemmaHint {
+    var search = zeroed(LemmaSearch)
+    search.q = q
+    search.site = t
+    search.wanted = wanted
+    search.remaining = 256
+    var local = q.locals
+    while local != null && search.remaining > 0 {
+        if local.term.ty != null && visible_assumption(q, local) {
+            search_lemma(&search, local.name, local.term.ty, 0)
+        }
+        local = local.next
+    }
+    if constant_equation(q.k, wanted) && k_same(q.k, wanted.b, wanted.c) {
+        var m = zeroed(LemmaMatch)
+        offer_hint(&search, proof_token(q, t, "refl"), &m, 0, 0)
+    }
+    var scope = scope_of(t)
+    while scope != null && search.remaining > 0 {
+        var i = 0
+        while i < NAME_BUCKETS && search.remaining > 0 {
+            var b = scope.names[i]
+            while b != null && search.remaining > 0 {
+                spend(q.k)
+                if b.alias == null && (b.global == null || b.global.logic == null) { b = b.next; continue }
+                let token = proof_token(q, t, b.name)
+                if visible_name(token) == b {
+                    if b.alias == null { search_binding(&search, b, null) }
+                    else if b.alias.family == null && assumption(q, token) == null {
+                        var member = b.alias.exports
+                        while member != null && search.remaining > 0 {
+                            search_binding(&search, member, b.name)
+                            member = member.exported
+                        }
+                    }
+                }
+                b = b.next
+            }
+            i += 1
+        }
+        scope = scope.outer
+    }
+    search.first
+}
+
+fn search_step(q: *Logic, step: *Syntax, wanted: *Term) {
+    let h = lookup_lemmas(q, step.site, wanted)
+    if h == null || (spelled(step.site, "exact") && h.pending > 0) {
+        goal_error(q, step.site, wanted, "no matching lemma")
+    }
+    let name = syntax(q.compiler, S_NAME, h.name)
+    step.a = lemma_syntax(q, step.site, name, &h.args)
+    if h.pending == 0 { step.site = proof_token(q, step.site, "exact") }
+}
+
+struct GoalFrame {
+    site: *Token
+    stop: *Token
+    owner: *Token
+    locals: *Assumption
+    wanted: *Term
+    hints: *LemmaHint
+    next: *GoalFrame
+}
+
+fn print_hints(hints: *LemmaHint) {
+    var h = hints
+    while h != null {
+        if h.pending == 0 { put(2, "  exact ") }
+        else { put(2, "  apply ") }
+        put(2, h.name.text)
+        if h.args.count > h.hidden {
+            put(2, "(")
+            var i = h.hidden
+            while i < h.args.count {
+                if i > h.hidden { put(2, ", ") }
+                print_term(h.args.args[i], 4)
+                i += 1
+            }
+            put(2, ")")
+        }
+        if h.pending > 0 {
+            put(2, "  (remaining goals=")
+            put_int(2, h.pending)
+            put(2, ")")
+        }
+        put(2, "\n")
+        h = h.next
+    }
+}
+
+fn goal_column(t: *Token) -> i64 {
+    var i = 1
+    while i < t.col {
+        let ch = t.src.data[t.line_start + i - 1]
+        if ch != ' ' && ch != 9 { return t.col }
+        i += 1
+    }
+    return 1
+}
+
+fn show_goal(frame: *GoalFrame, options: *CubicalOptions) {
+    let t = frame.site
+    if options != null && options.goal_line != 0 {
+        let line = options.goal_line
+        let col = options.goal_col
+        if line < t.line || (line == t.line && col < goal_column(t)) { return }
+        let stop = frame.stop
+        if stop != null && (line > stop.line || (line == stop.line && col >= goal_column(stop))) { return }
+    }
+    put(2, t.src.path)
+    put(2, ":")
+    put_int(2, t.line)
+    put(2, ":")
+    put_int(2, t.col)
+    put(2, " goal in ")
+    put(2, frame.owner.text)
+    put(2, " before ")
+    put(2, t.text)
+    put(2, "\n")
+    var scope = zeroed(Logic)
+    scope.locals = frame.locals
+    print_goal(&scope, frame.wanted)
+    print_hints(frame.hints)
+}
+
+fn trace_goal(q: *Logic, cursor: *Syntax, wanted: *Term, explicit: bool) {
+    let c = q.compiler
+    let opt = q.k.limits
+    if !opt.goals && !explicit { return }
+    let step = cursor.a
+    let site = if step == null { cursor.name } else { step.site }
+    if !explicit && (site.next == null || site.src.scope != c.src.root || (step != null &&
+        ((spelled(site, "simp") && step.name != null) || cursor.name == site))) { return }
+    let frame = alloc_one(GoalFrame, c.mem)
+    frame.site = site
+    frame.owner = q.k.work.owner
+    frame.wanted = wanted
+    frame.locals = q.locals
+    if step != null {
+        frame.stop = cursor.name
+        if step.next != null { frame.stop = step.next.site }
+    } else { frame.stop = site.next }
+    // Inspection has separate normalization caches and fuel. Its terms
+    // are printed only. No judgments from inspection reach proof replay.
+    if c.observer == null {
+        c.observer = new_kernel(c.mem, site, alloc_one(CubicalOptions, c.mem))
+        c.observer.serial = 4294967296
+        c.observer.node_offset = 4294967296
+        c.observer.low = q.k.low
+        c.observer.high = q.k.high
+    }
+    var scope = *q
+    scope.k = c.observer
+    if scope.k.remaining > 100000 {
+        let save = begin_work(scope.k, frame.owner, "lemma search")
+        frame.hints = lookup_lemmas(&scope, site, wanted)
+        end_work(scope.k, save)
+    }
+    if c.last_goal == null { c.goals = frame } else { c.last_goal.next = frame }
+    c.last_goal = frame
+    show_goal(frame, if explicit { null } else { opt })
+}
+
+fn replay_goals(c: *Compiler, opt: *CubicalOptions) {
+    var frame = c.goals
+    while frame != null {
+        show_goal(frame, opt)
+        frame = frame.next
+    }
+}
+
+fn goal_position(opt: *CubicalOptions, pos: *u8) {
+    var i = 0
+    var line = 0
+    var n = 0
+    while pos[i] != 0 {
+        if pos[i] == ':' && line == 0 && n > 0 {
+            line = n
+            n = 0
+        } else {
+            let d = digit(pos[i] as i64)
+            if d > 9 || n > 214748363 { fatal("expected positive LINE:COLUMN") }
+            n = 10 * n + d
+        }
+        i += 1
+    }
+    if line == 0 || n == 0 { fatal("expected positive LINE:COLUMN") }
+    opt.goal_line = line
+    opt.goal_col = n
+}

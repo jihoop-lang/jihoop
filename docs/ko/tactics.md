@@ -35,6 +35,33 @@ theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
   goal: Path(Bool, true, true)
 ```
 
+## 목표 확인과 보조정리 검색
+
+[검색 예제](../../examples/proof_search.jhp)의 13행에서는 두 함수 적용 결과를
+잇는 경로가 필요합니다. 검증기는 `apply mapped(x, y)`를 제안하고 하위 목표가
+하나 남는다고 알려 줍니다. 다음 줄에서는 `exact h`로 목표를 닫을 수 있습니다.
+
+```sh
+out/jihoop check --goals examples/proof_search.jhp
+out/jihoop check --goal-at 13:5 examples/proof_search.jhp
+printf '14:5\nall\n' | out/jihoop check --incremental --goal-at 13:5 examples/proof_search.jhp
+```
+
+`--goals`는 진입 모듈의 각 전술을 실행하기 전의 가정과 목표를 보여 주고
+최대 여섯 가지 후보를 제안합니다. `cases` 뒤에서 한 전술을 공유하면 분기마다
+다른 상태를 보여 줍니다. 행과 바이트 단위 열은 1부터 셉니다. 증분 세션에서
+위치나 `all`을 한 줄에 입력하면 다음에 표시할 범위를 바꿉니다. 빈 줄은 기존
+선택을 유지합니다. 파일이 그대로면 저장해 둔 증명 상태를 다시 씁니다. 블록에
+`trace_state`를 넣으면 명령행 옵션 없이도 해당 목표만 확인할 수 있습니다.
+
+`exact?`는 목표를 닫는 항을 찾습니다. `apply?`는 뒤쪽 전제를 다음 전술에서
+풀도록 남길 수도 있습니다. 검색 대상은 지역 가정과 현재 범위에서 검사를 마친
+선언을 합쳐 최대 256개입니다. 모듈 별칭으로 가져온 선언도 포함합니다.
+매개변수 16개까지 일차 패턴으로 맞추며 우주 수준에는 기본값을 씁니다.
+화면의 항은 일부가 생략될 수 있습니다. 선택된 적용식은 명시적으로 작성한
+증명과 같은 방식으로 재검사합니다. 특정 보조정리를 지정하려면 `exact`나
+`apply`를 쓰세요.
+
 ## 블록과 하위 목표
 
 `by { ... }`는 `def`, `theorem`, `opaque`의 본문이나 기대 타입이 있는

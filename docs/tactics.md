@@ -34,6 +34,34 @@ compiler prints the first unfinished goal and the locals in scope.
   goal: Path(Bool, true, true)
 ```
 
+## Inspect goals and search for lemmas
+
+In the [search example](../examples/proof_search.jhp), line 13 needs a
+path between two applications. The checker suggests `apply mapped(x, y)`
+and shows one remaining goal. On the next line, `exact h` closes it.
+
+```sh
+out/jihoop check --goals examples/proof_search.jhp
+out/jihoop check --goal-at 13:5 examples/proof_search.jhp
+printf '14:5\nall\n' | out/jihoop check --incremental --goal-at 13:5 examples/proof_search.jhp
+```
+
+`--goals` shows the context, target and up to six suggestions before each
+tactic in the entry module. A shared step after `cases` has a separate
+context for every branch. Positions use one-based lines and byte columns.
+In an incremental session, send a position or `all` on a line to select
+the next view. A blank line keeps the selection. Unchanged files reuse
+saved proof states. Insert `trace_state` in a block to inspect a single
+goal even without command-line options.
+
+`exact?` tries a complete term. `apply?` can also leave a trailing list
+of premises for subsequent tactics. Search checks at most 256 local
+assumptions and already checked visible declarations, including qualified
+imports. It uses first-order matching on up to 16 parameters and tries
+the default universe levels. A printed term may be abbreviated.
+The selected application goes through the same replay as an explicit proof.
+Use `exact` or `apply` to select a specific lemma.
+
 ## Blocks and subgoals
 
 Use `by { ... }` as the body of a `def`, `theorem` or `opaque`, or inside
