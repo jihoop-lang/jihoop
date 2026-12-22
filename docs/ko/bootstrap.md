@@ -58,28 +58,27 @@ sha256sum out/stage1 out/jihoop out/stage3
 
 Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 `jbuild build verify-seed`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
-[c25d78f](https://github.com/jihoop-lang/jihoop/commit/c25d78fba829e345d4692f9dd5f6e5a23fffd3fd)에서
+[d6aab18](https://github.com/jihoop-lang/jihoop/commit/d6aab18ded5c5ce2c225736fc5b32d40fa4e9030)에서
 컴파일러, 라이브러리, 증명 소스와 부트스트랩 파일을 꺼내 현재
 [빌드 계획](../../build.jbuild)으로 빌드합니다. 이 커밋에는
-0.12.0 컴파일러 소스와 0.11.0 리눅스 시드 두 개가 있습니다. 이전 버전의
+0.13.0 컴파일러 소스와 0.12.0 리눅스 시드 두 개가 있습니다. 이전 버전의
 시드로 원본 소스를 바로 컴파일할 수 있습니다. 검증 스크립트가 2단계와
 3단계를 비교한 뒤 2단계 컴파일러에 `-O3`와 명시적인 타깃을 지정해
 리눅스 컴파일러 두 개를 빌드합니다.
 
-다시 빌드한 바이트는 압축을 푼 0.12.0 시드와 정확히 일치해야 합니다. 검증
+다시 빌드한 바이트는 압축을 푼 0.13.0 시드와 정확히 일치해야 합니다. 검증
 스크립트는 `out/jihoop`을 그대로 둡니다. 고정된 커밋이 로컬에 있으면 오프라인으로
 동작합니다.
 
 ## 릴리스 재현하기
 
-0.12.0 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
-릴리스 태그에서 내려받을 파일들을
-재현하려면 Git, GNU tar와 gzip이 있는 리눅스에서
+0.13.0 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
+릴리스 태그에서 배포 파일을 재현하려면 Git, GNU tar와 gzip이 있는 리눅스에서
 [패키징 스크립트](../../scripts/package)를 실행하세요.
 
 ```sh
 ./scripts/package
-cd out/release-0.12.0
+cd out/release-0.13.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -104,7 +103,7 @@ sha256sum -c SHA256SUMS
 새로 빌드한 결과와 비교합니다. 같은 릴리스 태그에서 실행하세요.
 
 ```sh
-jbuild build release -- out/release-0.12.0
+jbuild build release -- out/release-0.13.0
 ```
 
 ## 테스트
