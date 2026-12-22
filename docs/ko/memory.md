@@ -67,7 +67,7 @@ verified fn sort4(a: [4]i64) -> [4]i64
 
 ## 이진 탐색과 종료
 
-[examples/verified_search.jhp](../../examples/verified_search.jhp)
+[examples/verified_fixed_search.jhp](../../examples/verified_fixed_search.jhp)
 
 ```jihoop check
 // Half-open search interval. Every input must exit within three rounds.
@@ -105,6 +105,65 @@ verified fn find_or(a: [7]i64, key: i64, fallback: i64) -> i64
 참일 수 있으면 검증에 실패합니다. 위에서 상한을 2로 줄여 확인할 수 있습니다.
 실행 코드는 그대로 반복합니다. 중간 위치 계산의 나눗셈은 경로별로 두 피연산자가
 부호 없는 32비트 범위의 상수이고 제수가 양수일 때 지원합니다.
+
+## 슬라이스의 이진 탐색
+
+[표준 라이브러리의 탐색 함수](../../lib/std/verified/search.jhp)는 길이가
+0인 경우를 포함해 유효한 임의 길이의 읽기 전용 [슬라이스](language.md#슬라이스)를
+받습니다. 사전조건 `sorted(a)`는 중복 키를 허용합니다. 반복할 때마다
+구간이 줄어들므로 반복 횟수의 상한을 지정할 필요가 없습니다.
+
+```jihoop check
+// Any matching index is allowed when a key occurs more than once.
+pub verified fn binary_search(a: []i64, key: i64) -> i64
+    requires sorted(a)
+    ensures search_result(a, key, result)
+{
+    var lo = 0
+    var hi = a.len
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= a.len
+        invariant search_range(a, key, lo, hi)
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let probe = a[mid]
+        if probe == key { return mid }
+        if probe < key { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+```
+
+임의의 음이 아닌 위치 `k`에 대해 `search_range(a, key, lo, hi)`는
+`k < a.len`이고 `a[k] == key`이면 `lo <= k < hi`임을 뜻합니다.
+검사기는 `k`가 중간 위치의 앞, 같은 위치, 뒤에 있는 경우와 슬라이스
+밖에 있는 경우를 나눕니다. 두 위치가 유효할 때만 정렬 순서로 원소를
+비교합니다. 어느 쪽을 버려도 일치하는 키를 잃지 않음을 이렇게 증명합니다.
+`requires sorted(a)`를 지우면 이 증명이 실패합니다.
+
+피제수가 음이 아니고 제수 `d`가 양의 상수이면 검사기는
+`0 <= 피제수 - d*q < d`를 만족하는 몫 `q`를 도입합니다. 본문의 뺄셈,
+덧셈, 바이트 오프셋과 접근 범위를 검사합니다. 커널은 선형 부등식의 모순을
+재검사합니다. 나눗셈, 정렬 순서, 임의 위치의 해석은 기호 검사기를 신뢰합니다.
+
+검증 함수는 `[]i64` 또는 `[var]i64` 매개변수를 하나 받을 수 있습니다.
+표시된 길이만큼 초기화된 유효한 [버퍼](heap.md)를 빌립니다.
+별도 절 `requires sorted(a)`는 읽기 전용 슬라이스에만 쓸 수 있습니다.
+`search_range`와 `search_result`는 각각 부정하지 않은 독립된 절로 씁니다.
+검증된 호출자는 읽기 전용 버퍼에서 반환된 위치에 키가 있다는 사실을
+다시 쓸 수 있습니다. 일반 호출자는 정렬 순서와 저장 공간의 유효성을
+보장하고 동시에 다른 곳에서 내용을 바꾸지 않도록 해야 합니다.
+
+```sh
+out/jihoop check --proof out/search.jpc examples/verified_search.jhp
+out/jproof out/search.jpc
+out/jihoop run -O3 examples/verified_search.jhp
+```
+
+[예제](../../examples/verified_search.jhp)에는 검증된 호출자와 중복 키, 빈 구간,
+아레나에 할당한 원소 4097개의 시험이 있습니다. 산술 증명을 독립적으로
+확인할 검사기는 `jbuild build jproof`로 빌드합니다.
 
 ## 셀 소유권과 분리 논리
 

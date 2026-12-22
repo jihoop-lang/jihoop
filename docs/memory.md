@@ -69,7 +69,7 @@ The checker verifies the permutation witness inside the callee only.
 
 ## Binary search and termination
 
-[examples/verified_search.jhp](../examples/verified_search.jhp)
+[examples/verified_fixed_search.jhp](../examples/verified_fixed_search.jhp)
 
 ```jihoop check
 // Half-open search interval. Every input must exit within three rounds.
@@ -108,6 +108,66 @@ can still hold after the last iteration. Try lowering the bound to 2.
 The executable keeps the loop. Midpoint division works when both
 operands are constants on the current path in the unsigned 32-bit range
 and the divisor is positive.
+
+## Binary search on a slice
+
+[The standard search](../lib/std/verified/search.jhp) takes a read-only
+[slice](language.md#slices) of any valid length, including zero. Its
+`sorted(a)` precondition allows duplicate keys. The interval shrinks on
+every back edge, so no unrolling bound is needed.
+
+```jihoop check
+// Any matching index is allowed when a key occurs more than once.
+pub verified fn binary_search(a: []i64, key: i64) -> i64
+    requires sorted(a)
+    ensures search_result(a, key, result)
+{
+    var lo = 0
+    var hi = a.len
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= a.len
+        invariant search_range(a, key, lo, hi)
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let probe = a[mid]
+        if probe == key { return mid }
+        if probe < key { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+```
+
+For an arbitrary nonnegative position `k`, `search_range(a, key, lo, hi)`
+says that if `k < a.len` and `a[k] == key`, then `lo <= k < hi`.
+At a probe the checker considers positions before, at and after the
+midpoint and positions beyond the slice. Order relates the two elements
+only for valid positions. This proves that discarding either side cannot
+lose a match. Removing `requires sorted(a)` breaks that proof.
+
+For a nonnegative dividend and positive constant divisor `d`, the checker
+introduces a quotient `q` with `0 <= dividend - d*q < d`. It checks
+the subtraction, addition, byte offsets and access bounds in the body.
+The kernel replays the linear contradictions. The interpretation of
+division, order and the quantified position belongs to the symbolic checker.
+
+A verified function can take one `[]i64` or `[var]i64` parameter. It
+borrows a live, initialized [buffer](heap.md#runtime-sized-buffers)
+of the indicated length. Only a read-only slice may have the separate
+`requires sorted(a)` clause. Write `search_range` and `search_result` as
+separate positive clauses. A verified caller can reuse the match at the
+returned index on a read-only buffer. Ordinary callers must ensure order,
+storage validity and freedom from concurrent changes themselves.
+
+```sh
+out/jihoop check --proof out/search.jpc examples/verified_search.jhp
+out/jproof out/search.jpc
+out/jihoop run -O3 examples/verified_search.jhp
+```
+
+[The example](../examples/verified_search.jhp) includes a verified caller
+and tests duplicates, an empty view and a 4097-element arena allocation.
+Build the independent arithmetic checker with `jbuild build jproof`.
 
 ## Cell ownership and separation logic
 

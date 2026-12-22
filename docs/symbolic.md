@@ -116,8 +116,10 @@ machine-code correctness remain outside the guarantee.
 ## Limits
 
 - The checker handles linear arithmetic, scalar copies, branches, returns,
-  annotated loops and direct acyclic verified calls. It rejects unsupported
-  Core operations such as nonconstant division, arbitrary pointer arithmetic and unverified calls.
+  annotated loops and direct acyclic verified calls. It also checks division of
+  nonnegative values by constants from 1 through 67108864, as in
+  [binary search](memory.md#binary-search-on-a-slice). Unsupported operations
+  include variable divisors, arbitrary pointer arithmetic and unverified calls.
   Products of two symbolic quantities are outside the linear fragment.
 - The search can miss valid integer proofs. For example, rational
   elimination alone cannot exclude `2 * x == 1`. A failed proof need
