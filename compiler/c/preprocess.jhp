@@ -14,6 +14,7 @@ struct CCondition { site: *Token, skip: bool, taken: bool, otherwise: bool, oute
 struct COnce { id: SourceIdentity, next: *COnce }
 struct CPreprocessor {
     program: *CProgram
+    checkout: *u8
     mem: *Arena
     module: *Module
     macros: **CMacro
@@ -280,7 +281,11 @@ fn cc_header(pp: *CPreprocessor, s: *Source, site: *Token, depth: i64) {
             error(name, "invalid quoted C header name")
         }
         file = name.text
-        let local_path = file_at(a, dir_name(a, s.path), file)
+        var local_path = file_at(a, dir_name(a, s.path), file)
+        if pp.checkout != null && !s.builtin {
+            local_path = path_below(a, pp.checkout, dir_name(a, s.path), file)
+            if local_path == null { error(name, "C header must stay inside its Git checkout") }
+        }
         if stat_kind(a, local_path, true) == REGULAR_FILE { path = local_path }
     } else if spelled(name, "<") {
         var t = name.next
@@ -295,28 +300,36 @@ fn cc_header(pp: *CPreprocessor, s: *Source, site: *Token, depth: i64) {
         if t == null || t.next != null || b.len == 0 { error(name, "expected <header.h>") }
         file = as_c_string(b)
     } else { error(name, "expected a quoted or angle-bracket C header") }
-    var flag = pp.program.options.flags
+    var system = false
+    path = cc_header_path(pp.program, name, path, file, &system)
+    if depth >= 48 { error(site, "too many levels of C header inclusion") }
+    cc_read(pp, path, system, depth + 1)
+}
+
+fn cc_header_path(p: *CProgram, name: *Token, local_path: *u8, file: *u8, system: *bool) -> *u8 {
+    let a = p.c.mem
+    var path = local_path
+    var flag = p.options.flags
     while path == null && flag != null {
         if flag.kind == 'I' {
-            let candidate = file_at(a, flag.text, file)
-            if stat_kind(a, candidate, true) == REGULAR_FILE { path = candidate }
+            let candidate = path_below(a, flag.text, flag.text, file)
+            if candidate != null && stat_kind(a, candidate, true) == REGULAR_FILE { path = candidate }
         }
         flag = flag.next
     }
-    let system = path == null
-    if system {
-        let pr = pp.program.c.src.project
+    *system = path == null
+    if *system {
+        let pr = p.c.src.project
         if pr.libraries == null { pr.libraries = resource_dir(a, pr.env, "lib", "JIHOOP_LIB") }
         let root = file_at(a, pr.libraries, "libjihoop/include")
         path = path_below(a, root, root, file)
         if path == null || stat_kind(a, path, true) != REGULAR_FILE { report(name, "C header not found: ", file) }
         let leaf = final_component(file)
         if equal(leaf, "stdio.h") || equal(leaf, "string.h") || equal(leaf, "stdlib.h") {
-            pp.program.runtime_site = name
+            p.runtime_site = name
         }
     }
-    if depth >= 48 { error(site, "too many levels of C header inclusion") }
-    cc_read(pp, path, system, depth + 1)
+    path
 }
 
 fn cc_directive(pp: *CPreprocessor, s: *Source, t: *Token, stack: **CCondition, depth: i64) {
@@ -422,28 +435,30 @@ fn cc_command_macro(pp: *CPreprocessor, text: *u8, remove: bool) {
 
 fn cc_predefine(pp: *CPreprocessor, text: *u8) { cc_command_macro(pp, text, false) }
 
-fn cc_preprocess(p: *CProgram, path: *u8) -> *Module {
-    var pp = zeroed(CPreprocessor)
+fn cc_preprocess(p: *CProgram, file: *CFile) {
+    let pp = alloc_one(CPreprocessor, p.c.mem)
+    file.pp = pp
+    pp.checkout = file.checkout
     pp.program = p
     pp.mem = p.c.mem
     pp.module = alloc_one(Module, pp.mem)
     pp.module.names = name_table(pp.mem)
     pp.macros = alloc_array(*CMacro, pp.mem, NAME_BUCKETS)
     pp.budget = 1000000
-    cc_predefine(&pp, "__JIHOOP__")
+    cc_predefine(pp, "__JIHOOP__")
     if p.c.target == WASM32 {
-        cc_predefine(&pp, "__wasm32__")
-        cc_predefine(&pp, "__SIZEOF_POINTER__=4")
+        cc_predefine(pp, "__wasm32__")
+        cc_predefine(pp, "__SIZEOF_POINTER__=4")
     } else {
-        cc_predefine(&pp, "__linux__")
-        cc_predefine(&pp, "__SIZEOF_POINTER__=8")
-        cc_predefine(&pp, if p.c.target == X86_64 { "__x86_64__" } else { "__aarch64__" })
+        cc_predefine(pp, "__linux__")
+        cc_predefine(pp, "__SIZEOF_POINTER__=8")
+        cc_predefine(pp, if p.c.target == X86_64 { "__x86_64__" } else { "__aarch64__" })
     }
     var flag = p.options.flags
     while flag != null {
-        if flag.kind != 'I' { cc_command_macro(&pp, flag.text, flag.kind == 'U') }
+        if flag.kind != 'I' { cc_command_macro(pp, flag.text, flag.kind == 'U') }
         flag = flag.next
     }
-    cc_read(&pp, path, false, 0)
-    pp.module
+    cc_read(pp, file.path, file.system, 0)
+    file.module = pp.module
 }

@@ -1,0 +1,327 @@
+// A header is a module interface, independent of the translation unit
+// providing each function body. Keep C's qualifiers on the original types.
+// The Jihoop view recursively maps void * to *u8 and interns shared records.
+struct CView { original: *Ty, ty: *Ty, next: *CView }
+
+fn cc_import_fields(u: *CUnit, fields: *Field) -> *Field {
+    var head: *Field = null
+    var tail = &head
+    var f = fields
+    while f != null {
+        let field = alloc_one(Field, u.c.mem)
+        *field = *f
+        field.ty = cc_import_type(u, f.ty)
+        *tail = field
+        tail = &field.next
+        f = f.next
+    }
+    head
+}
+
+fn cc_import_type(u: *CUnit, input_ty: *Ty) -> *Ty {
+    let c = u.c
+    let ty = cc_plain(u, input_ty)
+    if ty.kind == TY_PTR {
+        let base = cc_import_type(u, ty.base)
+        return pointer(c, if base == c.unit { c.byte_ty } else { base })
+    }
+    if ty.kind == TY_ARRAY {
+        let array = array_type(c, cc_import_type(u, ty.base), ty.count, c.prev)
+        layout(c, array, c.prev, 0)
+        return array
+    }
+    if callable_type(ty) {
+        return callable(c, cc_import_fields(u, ty.fields), cc_import_type(u, ty.base), ty.kind == TY_CFN, c.prev)
+    }
+    if ty.kind != TY_RECORD { return ty }
+    var view = u.program.views
+    while view != null {
+        let previous = view.original
+        if previous == ty { return view.ty }
+        if previous.fields != null && ty.fields != null {
+            let a = previous.fields.name
+            let b = ty.fields.name
+            if a.line == b.line && a.col == b.col && same_source(a.src.identity, b.src.identity) {
+                var seen: *CTypePair = null
+                if cc_link_type(u, previous, ty, &seen, 0) { return view.ty }
+            }
+        }
+        view = view.next
+    }
+    view = alloc_one(CView, c.mem)
+    view.original = ty
+    view.next = u.program.views
+    u.program.views = view
+    let result = new_ty(c, ty.name, TY_RECORD, 0)
+    view.ty = result
+    result.overlap = ty.overlap
+    result.c_record = true
+    result.fields = cc_import_fields(u, ty.fields)
+    if result.fields != null { layout(c, result, ty.fields.name, 0) }
+    result
+}
+
+fn cc_import_signature(p: *CProgram, decl: *CFunction, args: *Field, result: *Ty) {
+    var u = zeroed(CUnit)
+    u.program = p
+    u.c = p.c
+    decl.func.args = cc_import_fields(&u, args)
+    decl.func.result = cc_import_type(&u, result)
+    decl.exposed = true
+}
+
+fn cc_type_binding(u: *CUnit, name: *Token, original: *Ty) {
+    let ty = cc_import_type(u, original)
+    if ty == u.c.unit { return }
+    let g = symbol(u.c, name.text, name, true)
+    g.ty = ty
+    if ty.kind == TY_RECORD && ty.symbol == null {
+        ty.symbol = g
+        if equal(ty.name, "<anonymous>") { ty.name = name.text }
+    }
+}
+
+fn cc_constant_binding(c: *Compiler, name: *Token, ty: *Ty, n: i64) {
+    let g = symbol(c, name.text, name, true)
+    g.init = name
+    g.ty = ty
+    g.value = alloc_one(i64, c.mem)
+    g.value[0] = n
+}
+
+// Object macros need not be expressions. Only expand standalone constants
+// here. Leave token fragments, declarations and function-like macros to C.
+fn cc_macro_binding(u: *CUnit, pp: *CPreprocessor, m: *CMacro) {
+    let c = u.c
+    if m.function || m.body == null || equal(m.name.src.path, "<command line>") ||
+        binding(u.module, m.name.text) != null || binding(c.builtins, m.name.text) != null { return }
+    var tokens = zeroed(Module)
+    cc_expand(pp, cc_clone(pp, m.name, m.name), &tokens, 0)
+    var t = tokens.head
+    if t == null { return }
+    if t.kind == TK_STR {
+        while t != null && t.kind == TK_STR { t = t.next }
+        if t != null { return }
+        let end = cc_clone(pp, m.name, m.name)
+        end.kind = TK_EOF
+        append_token(&tokens, end)
+        c.tok = tokens.head
+        let g = symbol(c, m.name.text, m.name, true)
+        g.init = cc_string(c)
+        g.ty = pointer(c, c.byte_ty)
+        return
+    }
+    var depth = 0
+    var operand = true
+    while t != null {
+        if spelled(t, "(") && operand { depth += 1 }
+        else if spelled(t, ")") && !operand && depth > 0 { depth -= 1 }
+        else if operand {
+            if t.kind == TK_NUM || t.kind == TK_BYTE { operand = false }
+            else if t.kind == TK_NAME {
+                let n = cc_lookup(u, t.text)
+                if n == null || !n.constant { return }
+                operand = false
+            } else if !spelled(t, "-") && !spelled(t, "+") && !spelled(t, "!") && !spelled(t, "~") { return }
+        } else if t.kind == TK_PUNCT && cc_precedence(operator(t)) != 0 { operand = true }
+        else { return }
+        t = t.next
+    }
+    if depth != 0 || operand { return }
+    let end = cc_clone(pp, m.name, m.name)
+    end.kind = TK_EOF
+    append_token(&tokens, end)
+    c.tok = tokens.head
+    let saved = c.body
+    c.body = alloc_one(Body, c.mem)
+    let v = cc_value(u, cc_expr(u, 3))
+    if c.tok == end && cc_integer(u, v.ty) {
+        cc_constant_binding(c, m.name, v.ty, constant_words(c, m.name, v)[0])
+    }
+    c.body = saved
+}
+
+fn cc_bind_header(p: *CProgram, file: *CFile) {
+    let c = p.c
+    var u = zeroed(CUnit)
+    u.program = p
+    u.c = c
+    u.module = file.module
+    u.names = file.names
+    u.tags = file.tags
+    var n = u.names
+    while n != null {
+        if n.alias { cc_type_binding(&u, n.name, n.ty) }
+        if n.constant { cc_constant_binding(c, n.name, n.ty, n.number) }
+        n = n.next
+    }
+    var tag = u.tags
+    while tag != null {
+        let existing = cc_lookup(&u, tag.name.text)
+        if existing == null { cc_type_binding(&u, tag.name, tag.ty) }
+        else if !existing.alias || existing.ty != tag.ty {
+            let prefix = if tag.ty.overlap { "union_" } else if tag.ty.kind == TY_RECORD { "struct_" } else { "enum_" }
+            let name = import_path(c.mem, tag.name, join(c.mem, prefix, tag.name.text))
+            name.kind = TK_NAME
+            cc_type_binding(&u, name, tag.ty)
+        }
+        tag = tag.next
+    }
+    n = u.names
+    while n != null {
+        let decl = n.function
+        if decl != null && !decl.variadic && (!decl.internal || decl.inlined) {
+            if !decl.exposed { cc_import_signature(p, decl, n.params, n.ty) }
+            symbol(c, n.name.text, n.name, true).func = decl.func
+        }
+        n = n.next
+    }
+    var bucket = 0
+    while bucket < NAME_BUCKETS {
+        var m = file.pp.macros[bucket]
+        while m != null {
+            cc_macro_binding(&u, file.pp, m)
+            m = m.next
+        }
+        bucket += 1
+    }
+}
+
+// The runtime uses u64 for sizes even on WASI. Use the usual C conversion
+// path at the boundary so Jihoop callers see the target header's size_t.
+fn cc_runtime_adapter(p: *CProgram, f: *Function) {
+    let c = p.c
+    var u = zeroed(CUnit)
+    u.program = p
+    u.c = c
+    let body = alloc_one(Body, c.mem)
+    body.func = f
+    f.code = body
+    c.body = body
+    var args: *Arg = null
+    var tail = &args
+    var param = f.args
+    while param != null {
+        let v = value(c, param.ty, slots(c, words(param.ty)))
+        *tail = argument(c, f.name, v)
+        tail = &(*tail).next
+        param = param.next
+    }
+    body.inputs = body.slots
+    let result = cc_runtime(&u, f.name, f.name.text, args)
+    let v = cc_convert(&u, f.name, result, f.result, true)
+    emit(c, OP_RETURN, 0, v.pos, words(f.result))
+    register_func(c, f)
+    c.body = null
+}
+
+// Connect a C prototype to a public Jihoop entry-module definition. Rebind
+// addresses too, so a callback compares equal on either side of the boundary.
+fn cc_redirect(c: *Compiler, from: *Function, to: *Function) {
+    var f = c.funcs
+    while f != null {
+        if f.code != null {
+            var i = f.code.first
+            while i != null {
+                if i.func == from { i.func = to }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    var ref = c.static_functions
+    while ref != null {
+        if ref.func == from { ref.func = to }
+        ref = ref.next
+    }
+    var h = c.src.headers
+    while h != null {
+        let b = binding(h.request.target, from.name.text)
+        if b != null && b.global != null && b.global.func == from { b.global.func = to }
+        h = h.next
+    }
+}
+
+fn cc_resolve_functions(p: *CProgram) {
+    let c = p.c
+    var decl = p.functions
+    while decl != null {
+        let f = decl.func
+        if !decl.internal && f.code == null && !decl.variadic {
+            let b = binding(p.peer, f.name.text)
+            var g: *Global = null
+            if b != null && b.global != null && scope_of(b.global.token) == p.peer { g = b.global }
+            if decl.library && decl.exposed { cc_runtime_adapter(p, f) }
+            else if !decl.library && g != null && g.public && (decl.used != null || decl.exposed) {
+                if g.func == null || is_template(g.func) || g.func.startup ||
+                    f.result != g.func.result || !same_parameters(f.args, g.func.args) {
+                    report(g.token, "incompatible Jihoop definition for C function ", f.name.text)
+                }
+                cc_redirect(c, f, g.func)
+            } else if !decl.library && decl.used != null && !p.checking && !decl.exposed {
+                report(decl.used, "undefined C function ", f.name.text)
+            }
+        }
+        decl = decl.next
+    }
+}
+
+fn cc_translate(p: *CProgram, file: *CFile) {
+    let path = buffer(p.c.mem)
+    let leaf = final_component(file.path)
+    if !plain_text(leaf) { fatal("invalid C header filename") }
+    quote_string(path, leaf)
+    print("// C interface for ")
+    println(arch_name(p.c.target))
+    var b = file.module.exports
+    while b != null {
+        let g = b.global
+        print("// ")
+        if g.func != null {
+            print("fn ")
+            print(b.name)
+            print("(")
+            var param = g.func.args
+            while param != null {
+                put_type(1, param.ty)
+                if param.next != null { print(", ") }
+                param = param.next
+            }
+            print(")")
+            if g.func.result != p.c.unit { print(" -> "); put_type(1, g.func.result) }
+        } else if g.init != null {
+            print("const ")
+            print(b.name)
+            print(": ")
+            put_type(1, g.ty)
+            if g.value != null {
+                print(" = ")
+                if g.ty.kind == TY_UNSIGNED { print_u64(g.value[0] as u64) }
+                else { print_int(g.value[0]) }
+            }
+        } else if g.ty.kind == TY_RECORD {
+            print(if g.ty.overlap { "union " } else { "struct " })
+            print(b.name)
+            print(" { ")
+            var field = g.ty.fields
+            while field != null {
+                print(field.name.text)
+                print(": ")
+                put_type(1, field.ty)
+                print(if field.next != null { ", " } else { " " })
+                field = field.next
+            }
+            print("}")
+        } else {
+            print("type ")
+            print(b.name)
+            print(" = ")
+            put_type(1, g.ty)
+        }
+        println("")
+        b = b.exported
+    }
+    print("pub import ")
+    print(as_c_string(path))
+    println(" *")
+}
