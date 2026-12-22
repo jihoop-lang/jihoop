@@ -16,6 +16,11 @@ its own dependencies.
 | [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [heap objects](std/heap.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
 | [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
+[Slice helpers](std/slice.jhp), [arena vectors](std/vec.jhp),
+[byte strings](std/string.jhp) and [hash maps](std/hashmap.jhp) are available
+through `import std`. Import [std.sort](std/sort.jhp) separately for generic
+heapsort and verified integer algorithms. See the [collection example](../docs/api.md#slices-and-collections).
+
 Use `import std.verified as verified` for opt-in [checked collections](std/verified.jhp).
 The [guide](../docs/separation.md) explains ownership, the strict BST
 precondition and how to check exported resource and arithmetic witnesses.

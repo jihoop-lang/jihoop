@@ -26,6 +26,65 @@ A `*` for a module means all its public names. An alias such as `as io` in
   with `std.ffi` and [send descriptors](targets.md#unix-sockets-and-shared-memory)
   with `libjihoop.socket`.
 
+## Slices and collections
+
+A [slice](language.md#slices) is a view. The examples below use an
+arena to keep the elements alive. [This program](../examples/slice_collections.jhp)
+prints `42`. It borrows a vector after its last push, sorts it, then
+looks up a byte string in a map.
+
+```jihoop run
+import std.arena { arena, release }
+import std.vec
+import std.hashmap as map
+import std.string
+import std.sort
+import std.io { print_int, println }
+import std.option { value_or }
+
+fn main() {
+    let mem = arena()
+    let values = vec.new(i64, mem)
+    vec.append(values, [19, 7, 42, 3][..])
+    vec.push(values, 8)
+    let xs = vec.view(values)
+    sort.insertion_sort(xs)
+
+    let positions = map.new([]u8, i64, mem, string.hash, string.equal)
+    let key = string.trim_ascii(string.from_c("  answer  "))
+    map.put(positions, key, sort.binary_search(xs, 42))
+    let i = value_or(map.get(positions, string.from_c("answer")), -1)
+    if i >= 0 { print_int(xs[i]); println("") }
+    release(mem)
+}
+```
+
+- [`std.slice`](../lib/std/slice.jhp) provides `get`, returning `None` for
+  either invalid end, plus `swap`, `reverse` and a shallow `clone` into an arena.
+- [`std.vec`](../lib/std/vec.jhp) grows with `push` and `append`. `reserve`
+  takes the total desired capacity. `pop` returns an option. `clear` keeps
+  the storage. Reacquire `view` after changing the length or capacity.
+- [`std.string`](../lib/std/string.jhp) works on byte slices. `from_c`
+  borrows a NUL-terminated string. `view` borrows an arena buffer and
+  `append` preserves embedded zeros. `to_c` copies into an arena and
+  returns null on embedded zeros. `trim_ascii` removes ASCII whitespace
+  at the ends. Equality and hashing compare bytes without normalization.
+- Import [`std.sort`](../lib/std/sort.jhp) separately to opt into the
+  [verified insertion sort](structural.md) and [binary search](memory.md#binary-search-on-a-slice)
+  for `i64`. For other types use `by(xs, less)` for in-place heapsort
+  and `lower_bound(xs, key, less)` for the first insertion position.
+  Supply the same strict ordering and keep the searched input sorted.
+- [`std.hashmap`](../lib/std/hashmap.jhp) uses linear probing. Provide
+  functions `fn(K) -> i64` and `fn(K, K) -> bool`. Equal keys must hash
+  alike. `put` returns true on insertion and false on replacement.
+  `get` copies a value into an option. `erase` reports whether a key was
+  removed. A slice key borrows its bytes. Keep those bytes live and
+  unchanged until removal. Use `slice.clone` for temporary keys.
+
+Treat collection metadata as read-only. Arena reset or release invalidates
+the collections and all borrowed storage. The generic map and heapsort
+are tested separately from the verified integer algorithms.
+
 ## Reading a declaration
 
 Consider the type of `map` in [option.jhp](../lib/std/option.jhp).

@@ -25,6 +25,67 @@
 - 리눅스 프로그램은 `std.ffi`로 [C 함수를 불러오고](targets.md#리눅스에서-c-호출하기)
   `libjihoop.socket`으로 [디스크립터를 전달](targets.md#유닉스-소켓과-공유-메모리)할 수 있습니다.
 
+## 슬라이스와 컬렉션
+
+[슬라이스](language.md#슬라이스)는 원소를 빌려 쓰는 뷰입니다.
+[이 프로그램](../../examples/slice_collections.jhp)은 아레나에 원소를 저장하고
+`42`를 출력합니다. 마지막 원소를 추가한 뒤 벡터를 빌려 정렬하고 맵에서
+바이트 문자열을 찾습니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.vec
+import std.hashmap as map
+import std.string
+import std.sort
+import std.io { print_int, println }
+import std.option { value_or }
+
+fn main() {
+    let mem = arena()
+    let values = vec.new(i64, mem)
+    vec.append(values, [19, 7, 42, 3][..])
+    vec.push(values, 8)
+    let xs = vec.view(values)
+    sort.insertion_sort(xs)
+
+    let positions = map.new([]u8, i64, mem, string.hash, string.equal)
+    let key = string.trim_ascii(string.from_c("  answer  "))
+    map.put(positions, key, sort.binary_search(xs, 42))
+    let i = value_or(map.get(positions, string.from_c("answer")), -1)
+    if i >= 0 { print_int(xs[i]); println("") }
+    release(mem)
+}
+```
+
+- [`std.slice`](../../lib/std/slice.jhp)의 `get`은 인덱스가 범위 밖이면
+  `None`을 반환합니다. `swap`, `reverse`와 아레나에 원소를 얕게 복사하는
+  `clone`도 제공합니다.
+- [`std.vec`](../../lib/std/vec.jhp)의 `push`와 `append`는 필요에 따라
+  벡터를 늘립니다. `reserve`에는 필요한 전체 용량을 넘깁니다. `pop`은
+  옵션을 반환하며 `clear`는 저장 공간을 유지합니다. 길이나 용량을 바꾼 뒤에는
+  `view`를 다시 얻으세요.
+- [`std.string`](../../lib/std/string.jhp)은 바이트 슬라이스를 다룹니다.
+  `from_c`는 널로 끝나는 문자열을, `view`는 아레나 버퍼를 빌립니다.
+  `append`는 중간의 0 바이트도 유지합니다. `to_c`는 아레나에 복사하며
+  중간에 0이 있으면 널을 반환합니다. `trim_ascii`는 양 끝의 ASCII 공백을
+  제거합니다. 동등성 비교와 해시는 정규화 없이 바이트를 사용합니다.
+- [`std.sort`](../../lib/std/sort.jhp)를 따로 가져오면 `i64`에 대해
+  [검증된 삽입 정렬](structural.md)과 [이진 탐색](memory.md#슬라이스의-이진-탐색)을
+  사용합니다. 다른 타입은 `by(xs, less)`로 제자리 힙 정렬을 하고
+  `lower_bound(xs, key, less)`로 처음 삽입할 위치를 찾습니다. 검색 대상은
+  같은 비교 함수로 정렬되어 있어야 합니다.
+- [`std.hashmap`](../../lib/std/hashmap.jhp)은 선형 탐사를 사용합니다.
+  `fn(K) -> i64`와 `fn(K, K) -> bool` 함수를 넘기세요. 같은 키는 같은
+  해시를 가져야 합니다. `put`은 새로 넣으면 참, 교체하면 거짓을 반환합니다.
+  `get`은 값을 옵션에 복사하며 `erase`는 키를 지웠는지 알려 줍니다.
+  슬라이스 키는 바이트를 빌리므로 제거할 때까지 보관하고 바꾸지 마세요.
+  수명이 짧은 키는 `slice.clone`으로 복사하세요.
+
+컬렉션의 관리 필드는 읽기 전용으로 다루세요. 아레나를 초기화하거나 해제하면
+컬렉션과 빌린 저장 공간이 모두 무효가 됩니다. 범용 맵과 힙 정렬은 검증된
+정수 알고리즘과 별도로 테스트합니다.
+
 ## 선언 읽기
 
 [option.jhp](../../lib/std/option.jhp)의 `map` 타입을 살펴봅시다.
