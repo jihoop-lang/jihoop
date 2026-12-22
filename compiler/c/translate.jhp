@@ -1,0 +1,140 @@
+// Use a relative import for files saved away from the original header.
+// Standard headers continue to follow the target's installation. A module
+// sent to stdout can be redirected beside the input header.
+fn cc_binding_path(a: *Arena, file: *CFile, output: *u8) -> *u8 {
+    let leaf = final_component(file.path)
+    if file.system || output == null { return leaf }
+    let from = project_directory(a, dir_name(a, output))
+    let to = project_directory(a, dir_name(a, file.path))
+    if from == null || to == null { fatal("cannot locate C binding directory") }
+    let path = buffer(a)
+    var parent = from
+    while !equal(parent, to) {
+        let prefix = file_at(a, parent, "")
+        if has_prefix(to, prefix) {
+            append_string(path, to + length(prefix))
+            push(path, '/')
+            break
+        }
+        if equal(parent, "/") || equal(parent, ".") { fatal("cannot make relative C header path") }
+        append_string(path, "../")
+        parent = dir_name(a, parent)
+    }
+    if path.len == 0 && leaf[0] == '@' { append_string(path, "./") }
+    append_string(path, leaf)
+    as_c_string(path)
+}
+
+fn cc_binding_type(out: *Buffer, ty: *Ty) {
+    if ty.kind == TY_PTR {
+        push(out, '*')
+        cc_binding_type(out, ty.base)
+    } else if ty.kind == TY_ARRAY {
+        push(out, '[')
+        append_int(out, ty.count)
+        push(out, ']')
+        cc_binding_type(out, ty.base)
+    } else if callable_type(ty) {
+        append_string(out, if ty.kind == TY_CFN { "cfn" } else { "fn" })
+        cc_binding_args(out, ty.fields, ty.base)
+    } else if ty.symbol != null { append_string(out, ty.symbol.name) }
+    else { append_string(out, ty.name) }
+}
+
+fn cc_binding_args(out: *Buffer, args: *Field, result: *Ty) {
+    push(out, '(')
+    var param = args
+    while param != null {
+        cc_binding_type(out, param.ty)
+        if param.next != null { append_string(out, ", ") }
+        param = param.next
+    }
+    push(out, ')')
+    if result.kind != TY_UNIT {
+        append_string(out, " -> ")
+        cc_binding_type(out, result)
+    }
+}
+
+fn cc_binding_comment(out: *Buffer, b: *Binding) {
+    let g = b.global
+    if g.func != null {
+        append_string(out, "fn ")
+        append_string(out, b.name)
+        cc_binding_args(out, g.func.args, g.func.result)
+    } else if g.init != null {
+        if g.storage != null { append_string(out, if g.storage.readonly { "extern const " } else { "extern var " }) }
+        else { append_string(out, "const ") }
+        append_string(out, b.name)
+        append_string(out, ": ")
+        cc_binding_type(out, g.ty)
+        if g.value != null {
+            append_string(out, " = ")
+            if g.ty.kind == TY_UNSIGNED {
+                var digits = zeroed(NumberBuffer)
+                append_string(out, format_u64(&digits, g.value[0] as u64))
+            } else { append_int(out, g.value[0]) }
+        } else if g.init.kind == TK_STR && g.init.size == length(g.init.text) && plain_text(g.init.text) {
+            append_string(out, " = ")
+            quote_string(out, g.init.text)
+        }
+    } else if g.ty.kind == TY_RECORD {
+        append_string(out, if g.ty.overlap { "union " } else { "struct " })
+        append_string(out, b.name)
+        if g.ty.fields == null { append_string(out, " (opaque)"); return }
+        append_string(out, " { ")
+        var field = g.ty.fields
+        while field != null {
+            append_string(out, field.name.text)
+            append_string(out, ": ")
+            cc_binding_type(out, field.ty)
+            append_string(out, if field.next != null { ", " } else { " " })
+            field = field.next
+        }
+        push(out, '}')
+    } else {
+        append_string(out, "type ")
+        append_string(out, b.name)
+        append_string(out, " = ")
+        cc_binding_type(out, g.ty)
+    }
+}
+
+// A selective re-export keeps type identity, static inline bodies and
+// target-dependent layouts. Callers can remove or rename individual entries.
+fn cc_translate(p: *CProgram, file: *CFile, output: *u8) {
+    let c = p.c
+    if output != null { check_destination(c, output) }
+    let path = cc_binding_path(c.mem, file, output)
+    if !plain_text(path) { fatal("invalid C header filename") }
+    let out = buffer(c.mem)
+    append_string(out, "// C interface for ")
+    append_string(out, arch_name(c.target))
+    append_string(out, "\npub import ")
+    quote_string(out, path)
+    var b = file.module.exports
+    if b == null { append_string(out, " *\n") }
+    else {
+        append_string(out, " {\n")
+        while b != null {
+            append_string(out, "    // ")
+            cc_binding_comment(out, b)
+            append_string(out, "\n    ")
+            append_string(out, b.name)
+            if keyword(b.global.token) || reserved_builtin(c, b.name) || binding(c.builtins, b.name) != null ||
+                runtime_name(b.name) {
+                var name = join(c.mem, "c_", b.name)
+                while binding(file.module, name) != null { name = join(c.mem, "_", name) }
+                append_string(out, " as ")
+                append_string(out, name)
+            }
+            append_string(out, ",\n")
+            if out.len > 0x1000000 { error(b.site, "C binding module exceeds 16 MiB") }
+            b = b.exported
+        }
+        append_string(out, "}\n")
+    }
+    if output == null {
+        if !write_all(1, out.data, out.len) { fatal("cannot write C bindings") }
+    } else { write_artifact(c.mem, out, output, false) }
+}
