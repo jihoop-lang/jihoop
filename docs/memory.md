@@ -160,7 +160,10 @@ A verified function can take one `[]i64` or `[var]i64` parameter. It
 borrows a live, initialized [buffer](heap.md#runtime-sized-buffers)
 of the indicated length. Only a read-only slice may have the separate
 `requires sorted(a)` clause. Write `search_range` and `search_result` as
-separate positive clauses. A verified caller can reuse the match at the
+separate positive clauses. A fixed array in the same signature still uses
+the fixed-length rules for its own order and search clauses. Insertion
+induction tracks a pair of neighbors and cannot also track an arbitrary
+search position in that buffer. A verified caller can reuse the match at the
 returned index on a read-only buffer. Ordinary callers must ensure order,
 storage validity and freedom from concurrent changes themselves.
 
