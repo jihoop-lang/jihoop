@@ -32,6 +32,7 @@ for (const [name, source] of Object.entries(examples)) {
   const result = await compile({name, source})
   assert.equal(result.error, 0, name + '\n' + result.output)
   assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
+  if (name === 'examples/c_import.jhp') assert.equal(result.output, '42 ms\n')
 }
 const search = 'examples/proof_search.jhp'
 const view = await compile({mode: 'check', name: search, source: examples[search], goals: {line: 13, column: 5}})
@@ -92,6 +93,7 @@ function lessons(dir, file) {
 }
 
 const outputs = {
+  'c.md': ['42 ms'],
   'start.md': ['green', 'red -> green -> amber -> red'],
   'language.md': ['42', '45', '42', '52', '21.0 42.0 63.0 84.0', 'score = -42', '42', '42', '42', '42', '42'],
   'api.md': ['42', 'yes'],

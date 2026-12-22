@@ -15,12 +15,17 @@
 | `out/jihoop search sum types` | 영문 문서에서 “sum types”가 든 페이지를 찾습니다. |
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
-| `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일를 검사합니다. |
+| `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일을 검사합니다. |
 | `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [C 소스를 컴파일](c.md)해 네이티브 실행 파일을 만듭니다. |
+| `out/jihoop cc -E examples/c/arithmetic.c` | 헤더를 포함하고 매크로를 확장한 뒤 C 토큰을 출력합니다. |
+| `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | 편집할 수 있는 [헤더 가져오기](c.md#c-헤더-가져오기) 목록을 만듭니다. |
+| `out/jihoop build -c examples/c/quote.jhp -o out/quote.o` | 공개 함수를 리눅스 ELF 오브젝트로 내보냅니다. |
+| `out/jihoop ar rcs out/libquote.a out/quote.o` | [정적 라이브러리](c.md#정적-라이브러리-만들고-링크하기)를 만들거나 갱신합니다. |
+| `out/jihoop run examples/c/shop.c -Lout -lquote` | 위 라이브러리를 C 프로그램에 링크하고 실행합니다. |
 | `out/jihoop run examples/hello.jhp -- world` | 현재 프로세스에서 결과를 실행합니다. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | 로컬 의존성을 찾아 프로젝트를 실행합니다. |
 

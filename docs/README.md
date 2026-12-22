@@ -46,7 +46,7 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
 - [Library reference](api.md) lists module imports, declarations and their source locations.
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
-- [Compiling C](c.md) builds standalone C programs and calls C functions from jihoop.
+- [Compiling C](c.md) covers header imports, calls in both directions and static libraries.
 - [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
 - [Optimization](optimization.md) describes the shared passes, target-specific
   code generation and code size measurements.
@@ -60,6 +60,8 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
 | Source | What to look for |
 | --- | --- |
 | [hello.jhp](../examples/hello.jhp) | Command-line arguments and byte strings |
+| [c_import.jhp](../examples/c_import.jhp) | Read a hexadecimal number and keep its suffix with C's `strtol` |
+| [shop.c](../examples/c/shop.c) | Pass a C record and a callback to a Jihoop function |
 | [modules](../examples/modules/main.jhp) | Two functions named `bytes` with different scales |
 | [switch](../examples/modules/switch.jhp) | Apply one module to colors and booleans |
 | [kernel.jhp](../examples/kernel.jhp) | Pair a result with a proof about that result |

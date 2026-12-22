@@ -1,15 +1,188 @@
 # Compiling C
 
-`jihoop cc` compiles an experimental subset of C for Linux and WASI.
-The [C front end](../compiler/c/driver.jhp) lowers source to Jihoop Core.
-The same optimizer and backends build both languages. You can compile
-with just jihoop and its libraries, even with an empty `PATH`.
+Jihoop can import a C header, compile C and Jihoop sources together, or
+build a program entirely in C. The [C front end](../compiler/c/driver.jhp)
+lowers a subset of C to Jihoop Core. Both languages use the same
+[optimizer](optimization.md) and backends. Source builds work on x86-64
+Linux, AArch64 Linux and WASI. Linux targets also support ELF objects and
+static libraries. These builds need only jihoop and its libraries.
 
-## Build and run
+From a checkout, run `jbuild build` once. With an installed compiler, use
+`jihoop` in place of `out/jihoop`. Run commands from the repository root.
 
-From a checkout, run `jbuild build` once. With an installed compiler,
-replace `out/jihoop` with `jihoop`. Save this as `hello.c` or use the
-[example in the repository](../examples/c/hello.c).
+## Import a C header
+
+Try [this program](../examples/c_import.jhp) in the
+[playground](https://jihoop-lang.github.io/jihoop/?example=c_import#playground).
+The base `0` tells `strtol` to recognize the hexadecimal prefix. It writes
+a pointer to the remaining text into `rest`. The result is `42 ms`.
+
+```jihoop run
+import "stdlib.h" as c
+import "stdio.h" { printf }
+
+fn main() -> i64 {
+    let text = "0x2a ms"
+    var rest: *u8 = null
+    let value = c.strtol(text, &rest, 0)
+    if rest == text { return 1 }
+    printf("%ld%s\n", value, rest)
+    0
+}
+```
+
+The compiler reads the [bundled declaration](../lib/libjihoop/include/stdlib.h)
+of `strtol`. Its C `long` result is `i64` on Linux and `i32` on WASI.
+The `%ld` conversion in `printf` expects that target's `long`.
+Change `0x2a` to `0x10` and the same program prints `16 ms`.
+
+A local header works the same way. In [main.jhp](../examples/c/main.jhp),
+`c.gcd` gets its signature from [arithmetic.h](../examples/c/arithmetic.h).
+Supply [arithmetic.c](../examples/c/arithmetic.c) when linking.
+
+```text
+import std.io
+import "arithmetic.h" as c
+
+fn main() {
+    io.print_int(c.gcd(84, 126) as i64)
+    io.println("")
+}
+```
+
+```sh
+out/jihoop check examples/c/main.jhp
+out/jihoop run examples/c/main.jhp examples/c/arithmetic.c
+out/jihoop emit-core examples/c/main.jhp examples/c/arithmetic.c
+```
+
+`check` accepts a declaration by itself. `run` prints `42`. Omitting the
+definition from `run` gives an undefined function error. A header with
+its own implementation can run directly. The [JSON example](../examples/c/json/main.jhp)
+imports the unmodified [jsmn 1.1.0 header](https://github.com/zserge/jsmn/blob/v1.1.0/jsmn.h)
+([MIT license](../examples/c/json/jsmn.h)). It uses a fixed array of 32
+tokens and prints the first value in a nonempty object. Try enabling the
+parser's optional parent links. The imported token layout changes with it.
+
+```sh
+out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
+out/jihoop run -O3 -DJSMN_PARENT_LINKS examples/c/json/main.jhp -- '{"text":"안녕"}'
+```
+
+The two results are `42` and `안녕`. A header import has its own macro
+state. Import the same file under different names or
+[re-export](modules.md) selected declarations with
+`pub import "arithmetic.h" { gcd as divisor }`. For a
+[package dependency](packages.md) named `math`, use a path such as
+`import "@math/include/double.h" { twice }`. Pass the same `-I`, `-D`,
+`-U` and target settings when compiling the implementation separately.
+
+## Inspect or edit the interface
+
+`translate-c` lists the available names in a Jihoop module. Comments show
+the target's types and constant values. Edit the list to hide or rename
+entries. The generated `pub import` reads the original header at compile
+time, so keep it available. With `-o`, local imports are relative to the
+output file. Standard headers retain their short names. Standard output
+uses just the header name, suitable for saving beside the header.
+
+```sh
+out/jihoop translate-c --target wasm32 stddef.h
+out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp
+out/jihoop check --lib out/arithmetic.jhp
+```
+
+| C declaration | Jihoop view |
+| --- | --- |
+| `int`, `unsigned int`, `float`, `double` | `i32`, `u32`, `f32`, `f64` |
+| `size_t` | `u64` on Linux and `u32` on WASI |
+| `char *`, `const char *`, `void *` | `*u8`. Treat data reached through a C pointer to const as read-only. |
+| `typedef`, tagged structs and unions | Named types with the C field layout. Pass opaque records by pointer. |
+| Enum members and simple integer or string macros | Constants such as `json.JSMN_OBJECT`. Function-like macros expand in C. |
+| `extern` objects | Shared storage. A const object rejects assignments. |
+| Function prototypes and `static inline` functions | Typed functions. Use a direct call with a literal format for `printf`, `snprintf` and `sprintf`. |
+
+See [bridge.h](../tests/c/bridge.h) and [bridge.jhp](../tests/c/bridge.jhp)
+for a recursive record, union, callback and integer macro used as an array
+bound. When a program imports no C headers, its Jihoop entry module can
+also call external definitions from the supplied C sources by bare name.
+Once you import a header, use its namespace or select names explicitly.
+
+## Call Jihoop from C
+
+A C prototype can resolve to a matching `pub fn` in the Jihoop entry
+module. Define `main` in one language. In [shop.c](../examples/c/shop.c),
+C passes an `Item` and a discount callback to [quote.jhp](../examples/c/quote.jhp).
+The Jihoop function calls back into C to validate the name and applies the
+discount. Both sides read [quote.h](../examples/c/quote.h).
+
+```text
+import "quote.h" as c
+import "string.h" as text
+
+fn valid(name: *u8) -> bool {
+    name != null && text.strlen(name) > 0 && c.valid_name(name) != 0
+}
+
+pub fn quote(item: *c.Item, apply: c.Discount) -> f64 {
+    if !valid(item.name) { return -1.0 }
+    apply((item.count as f64) * (item.price as f64))
+}
+```
+
+```sh
+out/jihoop run examples/c/shop.c examples/c/quote.jhp
+out/jihoop build --target wasm32 examples/c/shop.c examples/c/quote.jhp -o out/shop.wasm
+node scripts/wasi.cjs out/shop.wasm
+```
+
+Both commands that run the program print `Tea: 42.00`. When compiling
+sources together, a C function pointer uses Jihoop's `fn` calling
+convention. For Linux object builds and links that include `.o` or `.a`
+inputs, the imported type becomes [`cfn`](targets.md#calling-c-on-linux).
+Use `c_callback(read)` to pass a concrete Jihoop function in that case.
+Using the typedef `c.Discount` lets the example receive either kind.
+
+## Build and link a static library
+
+On Linux, `build -c` exports concrete public functions defined in the
+Jihoop entry module. `cc -c` compiles one C file. Both produce
+position-independent ELF64 objects without startup code. At the native
+C ABI boundary use scalars and pointers, passing records by pointer.
+
+```sh
+out/jihoop build -c -O3 examples/c/quote.jhp -o out/quote.o
+out/jihoop ar rcs out/libquote.a out/quote.o
+out/jihoop ar t out/libquote.a
+out/jihoop run examples/c/shop.c -Lout -lquote
+out/jihoop cc -c examples/c/arithmetic.c -o out/gcd.o
+out/jihoop run examples/c/main.jhp out/gcd.o
+```
+
+This lists `quote.o` and prints `Tea: 42.00` and `42`. `ar rcs` builds a
+deterministic indexed archive. A member with the same file name replaces
+the previous one. Use one target per archive. The linker loads members as
+symbols are needed. Supply the archive path directly or use `-L DIR -l NAME`
+to search for `libNAME.a` in the specified directories, in order.
+
+To use the host C library, the system C driver can also link these objects
+or archives. This optional example uses `cc` on the host.
+
+```sh
+cc examples/c/shop.c out/libquote.a -o out/host-shop
+out/host-shop
+```
+
+Jihoop also accepts compatible objects made by another compiler. The
+[built-in linker](../compiler/tinyasm/link.jhp) supports a subset of
+little-endian ELF64 relocations on x86-64 and AArch64. It supplies startup
+and the bundled C functions. It does not search for system libraries.
+Use [std.ffi](targets.md#calling-c-on-linux) to open an existing shared
+library on Linux.
+
+## Compile a standalone C program
+
+Save this as `hello.c` or use the [included example](../examples/c/hello.c).
 
 ```c
 #include <stdio.h>
@@ -29,115 +202,66 @@ out/jihoop cc -O3 --target wasm32 examples/c/hello.c -o out/hello-c.wasm
 node scripts/wasi.cjs out/hello-c.wasm Jihoop
 ```
 
-Each program prints `Hello, Jihoop!`. Use `int main(void)` when you do not
-need arguments. Falling off the end of `main` returns zero. `run` forwards
-arguments after `--` and returns the program's exit status on native Linux.
+All three runs print `Hello, Jihoop!`. Use `int main(void)` when you do
+not need arguments. Falling off the end of `main` returns zero. Native
+`run` forwards arguments after `--` and returns the program's exit status.
+Pass multiple `.c` files together. Each keeps its own macros and file-local
+`static` names. Pure C builds skip the project manifest.
+
+## Options and projects
 
 | Option | Effect |
 | --- | --- |
-| `-o FILE` | Write the executable or Wasm module. The default for `cc` is `a.out`. |
-| `--target ARCH` | Select `x86_64`, `aarch64` or `wasm32`. Defaults to the compiler's host. |
-| `-O0`, `-O3` | Use the default unoptimized build or the [shared optimizer](optimization.md). |
-| `-I DIR` | Add a header directory. Repeat to search more directories in order. |
-| `-D NAME`, `-D NAME=VALUE` | Define a macro in each C file. A bare name expands to `1`. |
-| `-U NAME` | Undefine a macro. Definitions and removals take effect in command-line order. |
-| `-fsyntax-only` | Check declarations and bodies without requiring `main` or external definitions. |
-| `-c` | Compile one C file to a position-independent Linux ELF64 object. |
+| `-o FILE` | Choose the output path. `cc` defaults to `a.out` and `cc -c src/math.c` to `math.o`. |
+| `--target ARCH` | Select `x86_64`, `aarch64` or `wasm32`. The compiler defaults to its host. |
+| `-O0`, `-O3` | Use the default unoptimized build or enable optimization. |
+| `-I DIR` | Search after the local directory for quoted includes and before the bundled headers. |
+| `-D NAME`, `-D NAME=VALUE`, `-U NAME` | Define or remove macros in command-line order. A bare definition expands to `1`. |
+| `-std=c99`, `-std=c11`, `-std=c17` | Set C feature macros, including `__STDC_VERSION__`. The default is C11. All three use the same language subset. |
+| `cc -E` | Print expanded tokens for one `.c` or `.h` file, or save them with `-o`. |
+| `cc -fsyntax-only` | Check declarations and bodies without requiring `main` or external definitions. |
+| `-c`, `-fPIC` | Emit a Linux object. Position-independent code is the default for objects. |
+| `--project` | Use the manifest's Jihoop entry alongside explicit C inputs. |
 
-`-Iinclude` and `-DCOUNT=4` also work. Pure C builds skip the project
-manifest. `build`, `check`, `run` and `emit-core` accept C files too.
-For `build` with explicit sources, supply `-o`. Use `check` for a C library
-and `emit-core` to inspect a complete program.
-
-## Share functions across source files
-
-Pass all `.c` files in one command. Each has its own macros and file-local
-`static` names. Put matching prototypes and `extern` declarations in a
-shared header. A quoted include searches beside the including file first.
-Both quote and angle forms search `-I` directories, then the
-[bundled headers](../lib/libjihoop/include/). Host system directories are
-never added automatically.
-
-A single `.jhp` entry can call C functions with external linkage by name.
-The compiler checks calls against their C signatures. In this example,
-[arithmetic.c](../examples/c/arithmetic.c) defines `int gcd(int, int)`.
-[main.jhp](../examples/c/main.jhp) widens its `i32` result for printing.
-
-```text
-import std.io
-
-fn main() {
-    io.print_int(gcd(84, 126) as i64)
-    io.println("")
-}
-```
+`-Iinclude` and `-DCOUNT=4` also work. Quoted includes and header
+imports look beside their source file first. Angle includes start with
+the `-I` directories. Both finish at the [bundled headers](../lib/libjihoop/include/).
+To see the expanded input or run the [mixed project](../examples/c/build.jbuild),
+try these commands from the repository root.
 
 ```sh
+out/jihoop cc -E examples/c/arithmetic.c
 out/jihoop cc -fsyntax-only examples/c/arithmetic.c
-out/jihoop run examples/c/main.jhp examples/c/arithmetic.c
-out/jihoop emit-core examples/c/main.jhp examples/c/arithmetic.c
+(cd examples/c && ../../out/jihoop build --project -O3 arithmetic.c)
+examples/c/out/gcd
+JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
 ```
 
-The program prints `42`. Only the entry module receives the C functions.
-At this boundary `char *`, `const char *` and `void *` appear as `*u8`.
-Jihoop pointers do not preserve the pointed-to `const` qualifier. Treat
-returned pointers to const data as read-only. C code still checks `const`.
-Compiled sources use Jihoop's internal calling convention. To call an
-existing shared library on Linux, use [std.ffi](targets.md#calling-c-on-linux).
+## Language and library limits
 
-## Use an object in another C build
-
-`jihoop cc -c` emits a relocatable object for `x86_64` or `aarch64`. Without
-`-o`, `src/math.c` produces `math.o` in the current directory. The output
-is position-independent by default and accepts `-fPIC`. To try the object
-with your host C library, compile it with jihoop and link it with the
-system C driver.
-
-```sh
-out/jihoop cc -c -O3 examples/c/hello.c -o out/hello-c.o
-cc out/hello-c.o -o out/linked-c
-out/linked-c Jihoop
-```
-
-This also prints `Hello, Jihoop!`. The object provides `main` and references
-`printf`. The final link supplies startup and library functions. External
-functions and function pointers use the platform C ABI. Use scalars and
-pointers at that boundary and pass records by pointer. Calls through
-external variadic prototypes apply the default argument promotions.
-
-Use `jbuild test cc-objects/native cc-objects/shared` for native links and
-callbacks. `jbuild test cc-objects/aarch64` needs the AArch64 GNU assembler
-and linker (`AARCH64_AS` and `AARCH64_LD`) and QEMU on other hosts.
-
-## Language and library
-
-- The preprocessor supports `#include`, `#pragma once`, object and function
-  macros, `#undef`, the `#if` family, `defined` and `#error`. `__FILE__` and
-  `__LINE__` expand at the use site. The compiler defines
-  `__JIHOOP__`, `__SIZEOF_POINTER__` and the target macros `__wasm32__`
-  or `__linux__` with `__x86_64__` or `__aarch64__`.
+- The preprocessor supports includes, `#pragma once`, conditional directives,
+  `#error`, object and function macros, `__VA_ARGS__`, `#` and `##`.
+  Use `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__` and
+  target macros such as `__aarch64__` and `__wasm32__`.
 - Plain `char` is unsigned. `short`, `int` and `long long` have 16, 32 and
   64 bits. `long` and pointers have 64 bits on Linux and 32 bits on WASI.
-  `float` and `double` have 32 and 64 bits.
-- Try fixed arrays, pointers, `struct`, `union`, `enum`, `typedef`,
-  function pointers, recursion, globals, block statics and
-  [designated initializers](../tests/c/initialize.c) such as `int a[] = {[2] = 42};`.
-  Loops, `switch`, short-circuit operators, `sizeof`, `_Alignof` and
-  `_Static_assert` are supported.
-- `stdbool.h`, `stddef.h`, `stdint.h`, `limits.h` and `inttypes.h` provide
-  common types and macros. `stdio.h`, `string.h` and `stdlib.h` expose
-  [unbuffered I/O, byte operations and allocation](../lib/libjihoop/c.jhp).
-  Allocations use individual mappings with a 1 GiB payload limit.
-- The standalone `printf` checks a literal format at compile time. Use `%%`, `%s`, `%c`,
-  `%d`, `%i`, `%u`, `%o`, `%x` or `%X`. Integers also accept `l`, `ll` or
-  `z`. Supply the matching promoted type for each conversion.
-
-## Limits
-
-This is a source compiler for small programs. The headers cover part of
-the C library. Variable-length arrays, bit-fields, user-defined variadic
-functions, token pasting, stringification and assembly are outside this
-subset. Jihoop can write `.o` files but cannot consume `.o` or `.a` inputs.
-C pointer arithmetic and memory accesses are unchecked.
-The verification and incremental checking
-options for jihoop are unavailable with C inputs.
+  Fixed arrays, [designated initializers](../tests/c/initialize.c),
+  [compound literals](../tests/c/compound.c), `goto`, `switch`, `sizeof`,
+  `_Alignof` and `_Static_assert` are supported.
+- The [runtime](../lib/libjihoop/c.jhp) covers unbuffered I/O, memory and
+  string operations, ASCII character classes, integer conversion and
+  assertions. Integer conversions saturate on overflow without setting
+  `errno`. Each allocation uses its own mapping with a 1 GiB payload limit.
+- Jihoop checks [formatted calls](../tests/c/print.jhp) against a literal
+  format, as it does for C sources using the bundled runtime. Use
+  `%%`, `%c`, `%s`, `%p`, `%d`, `%i`, `%u`, `%o`, `%x`,
+  `%X`, `%f`, `%e`, `%g` and their uppercase floating variants. Floating
+  precision is limited to 64. See [format.c](../tests/c/format.c) for
+  flags, width and precision. Use `%d` for `i32`, `%lld` for `i64` and
+  `%zu` for `size_t`. Object compilation applies default argument
+  promotions to external variadic calls.
+- C support is experimental. Variable-length arrays, bit-fields, inline
+  assembly and user-defined variadic functions are outside the subset.
+  Native links exclude TLS, constructors, thin archives and shared objects.
+  C pointer arithmetic and memory accesses are unchecked. Verification
+  and incremental checking options are unavailable with C inputs.

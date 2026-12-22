@@ -1,4 +1,4 @@
-# jihoop 0.13.0
+# jihoop 0.14.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -25,9 +25,21 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-[Version 0.13.0](docs/releases.md) lets you use [signed integer contracts](docs/kernel.md#signed-integer-contracts-as-theorems)
-in theorems and inspect [proof goals](docs/tactics.md#inspect-goals-and-search-for-lemmas)
-as you edit. Run the example below to see `apply?` choose the certificate
+[Version 0.14.0](docs/releases.md) lets you [import a C header](docs/c.md)
+and call its functions from Jihoop. Try [`strtol` in the playground](https://jihoop-lang.github.io/jihoop/?example=c_import#playground)
+or read a JSON value with the unmodified [jsmn header](examples/c/json/jsmn.h).
+
+```sh
+jbuild build
+out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
+```
+
+The parser runs on Linux and WASI. On Linux the compiler can also
+[build and link static libraries](#compile-c) from both languages.
+
+Version 0.13.0 added [signed integer contracts](docs/kernel.md#signed-integer-contracts-as-theorems)
+in theorems and [proof goal inspection](docs/tactics.md#inspect-goals-and-search-for-lemmas).
+Run the example below to see `apply?` choose the certificate
 for `next` and `exact?` prove its precondition.
 
 ```sh
@@ -208,19 +220,31 @@ the remaining calls.
 ## Compile C
 
 The experimental [C front end](compiler/c/) compiles a subset of C directly
-to the same Core as jihoop. Try a standalone program, then call a C function
-from a jihoop entry point.
+to Jihoop Core. Build [hello.c](examples/c/hello.c) on its own, then use
+`import "arithmetic.h" as c` in [main.jhp](examples/c/main.jhp) to call
+`c.gcd` with a checked signature.
 
 ```sh
 out/jihoop cc examples/c/hello.c -o out/hello-c
 out/hello-c Jihoop
+out/jihoop translate-c examples/c/arithmetic.h
 out/jihoop run examples/c/main.jhp examples/c/arithmetic.c
 ```
 
-These print `Hello, Jihoop!` and `42`. The compiler includes small C headers
-and a runtime for Linux and WASI. On Linux, `out/jihoop cc -c examples/c/arithmetic.c -o out/gcd.o`
-emits an ELF object for an existing C build. See [Compiling C](docs/c.md) or
-[C 컴파일](docs/ko/c.md) for cross-compilation, flags and limitations.
+The two programs print `Hello, Jihoop!` and `42`. To call Jihoop from C
+on Linux, put the public function in [quote.jhp](examples/c/quote.jhp)
+into a static library. [shop.c](examples/c/shop.c) passes it a record
+and a discount callback through [quote.h](examples/c/quote.h).
+
+```sh
+out/jihoop build -c -O3 examples/c/quote.jhp -o out/quote.o
+out/jihoop ar rcs out/libquote.a out/quote.o
+out/jihoop run examples/c/shop.c -Lout -lquote
+```
+
+This prints `Tea: 42.00`. The bundled headers, runtime, archiver and
+linker work without a system C toolchain. See [Compiling C](docs/c.md)
+or [C 컴파일](docs/ko/c.md) for cross-compilation, flags and limitations.
 
 ## Projects and packages
 
@@ -389,7 +413,8 @@ to compare a local build. Both suites check every timed result.
 | `jbuild test --show programs/hello-ko` | Read the command, arguments and expected greeting without running it. |
 | `jbuild test programs/hello-ko` | Run this one case. Use `jbuild test programs` for the group. |
 | `jbuild test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |
-| `jbuild test cc-targets` | Run C on all three targets and compare benchmark answers with a system C compiler. Requires Node, QEMU and `cc`. |
+| `jbuild test cc-headers cc-link cc-archives` | Import headers, export functions and link Linux objects and archives. |
+| `jbuild test cc-targets` | Run C on all three targets and compare benchmark answers with a system C compiler. Requires Node, QEMU, `ar` and `cc`. |
 | `jbuild test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
 | `jbuild test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
 | `jbuild test cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |

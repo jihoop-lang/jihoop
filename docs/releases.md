@@ -1,5 +1,50 @@
 # Release notes
 
+## 0.14.0
+
+Jihoop can now [import C headers](c.md#import-a-c-header) and compile
+C and Jihoop in one command. Try `import "stdlib.h" as c` in the
+[playground](https://jihoop-lang.github.io/jihoop/?example=c_import#playground)
+or run the [JSON example](../examples/c/json/main.jhp) from a checkout.
+It imports [jsmn 1.1.0](../examples/c/json/jsmn.h) unchanged. The program
+uses the parser's own structs, enum constants and functions to print `42`.
+
+```sh
+jbuild build
+out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
+```
+
+### Compile for Linux and WASI
+
+- Use `jihoop cc` for C programs or pass `.c` files to `build`, `check`,
+  `run` and `emit-core`. Add `--project` to use the Jihoop entry from
+  [the manifest](../examples/c/jihoop.jihoop).
+- Share a header across modules and call a matching public Jihoop
+  function from C. Use `translate-c` to save an editable list of
+  re-exports with type comments. Keep the header alongside the project.
+- Inspect expanded tokens with `cc -E`. The preprocessor supports variadic
+  macros, stringification and token pasting. The bundled library includes
+  string operations, integer conversion, allocation and formatted output.
+  Call `printf`, `snprintf` and `sprintf` directly from Jihoop with
+  [compile-time format checks](../tests/c/print.jhp).
+
+### Link on Linux
+
+Build a [Jihoop function](../examples/c/quote.jhp) into a static library
+and call it from [C](../examples/c/shop.c). This prints `Tea: 42.00`.
+
+```sh
+out/jihoop build -c -O3 examples/c/quote.jhp -o out/quote.o
+out/jihoop ar rcs out/libquote.a out/quote.o
+out/jihoop run examples/c/shop.c -Lout -lquote
+```
+
+The built-in linker accepts compatible x86-64 or AArch64 ELF objects
+and regular archives. Use `cc -c` to export a C object. Both kinds of
+object can also be linked with a system C driver. Pass records by pointer
+at the native ABI boundary. C support is experimental and covers a
+[subset of C and its library](c.md#language-and-library-limits).
+
 ## 0.13.0
 
 What's the first place you can insert another `2` in `[1, 2, 2, 4]`

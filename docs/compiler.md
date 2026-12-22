@@ -21,6 +21,11 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [Compile C](c.md) to a native executable. |
+| `out/jihoop cc -E examples/c/arithmetic.c` | Print expanded C tokens after includes and macro substitution. |
+| `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | Generate an editable list of [header imports](c.md#import-a-c-header). |
+| `out/jihoop build -c examples/c/quote.jhp -o out/quote.o` | Export public functions as a Linux ELF object. |
+| `out/jihoop ar rcs out/libquote.a out/quote.o` | Create or update a [static library](c.md#build-and-link-a-static-library). |
+| `out/jihoop run examples/c/shop.c -Lout -lquote` | Link that library to a C program and run it. |
 | `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
 

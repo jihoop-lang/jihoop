@@ -47,8 +47,9 @@ preserved registers or the frame.
 
 ## Calling C on Linux
 
-To compile C source alongside a jihoop program for Linux or WASI,
-see [Compiling C](c.md). This section covers existing shared libraries.
+See [Compiling C](c.md) to import a C header, build sources together for
+Linux or WASI, or link Linux objects and archives. This section covers
+existing shared libraries.
 
 Use `std.ffi` on x86-64 or AArch64 with glibc 2.34 or newer.
 The [scale example](../examples/native/scale.jhp) calls C's

@@ -13,6 +13,9 @@ its own dependencies.
 
 [`jihoop cc`](../docs/c.md) uses the bundled [C headers](libjihoop/include/)
 and a [small runtime](libjihoop/c.jhp) built on the same Linux and WASI interfaces.
+Use `import "stdlib.h" as c` to call `c.strtol` directly from Jihoop.
+The [example](../examples/c_import.jhp) prints a number and its unit.
+For the available declarations, run `jihoop translate-c stdlib.h`.
 
 | Root | Contents |
 | --- | --- |

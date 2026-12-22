@@ -1,5 +1,50 @@
 # 릴리스 노트
 
+## 0.14.0
+
+Jihoop에서 [C 헤더를 가져오고](c.md#c-헤더-가져오기) 한 명령으로 C와
+Jihoop 소스를 함께 컴파일할 수 있습니다.
+[플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=c_import#playground)에서
+`import "stdlib.h" as c`를 써 보거나 저장소의
+[JSON 예제](../../examples/c/json/main.jhp)를 실행해 보세요.
+[jsmn 1.1.0](../../examples/c/json/jsmn.h)을 수정 없이 가져와 파서의
+구조체, 열거 상수와 함수를 사용해 `42`를 출력합니다.
+
+```sh
+jbuild build
+out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
+```
+
+### 리눅스와 WASI용 컴파일
+
+- `jihoop cc`로 C 프로그램을 빌드하거나 `build`, `check`, `run`, `emit-core`에
+  `.c` 파일을 넘기세요. `--project`를 추가하면
+  [매니페스트](../../examples/c/jihoop.jihoop)의 Jihoop 진입점을 사용합니다.
+- 여러 모듈에서 헤더를 공유하고 C에서 함수 원형과 맞는 Jihoop 공개 함수를
+  호출할 수 있습니다. `translate-c`로 타입 주석이 달린 재공개 목록을 저장하고
+  편집할 수 있습니다. 원본 헤더도 프로젝트와 함께 보관하세요.
+- `cc -E`로 전처리 결과를 확인하세요. 가변 인자 매크로, 문자열화와 토큰
+  결합을 지원합니다. 기본 라이브러리는 문자열 연산, 정수 변환, 메모리 할당과
+  서식 출력을 제공합니다. Jihoop에서 `printf`, `snprintf`와 `sprintf`를
+  직접 호출하면 [컴파일할 때 서식과 인자를 검사](../../tests/c/print.jhp)합니다.
+
+### 리눅스에서 링크하기
+
+[Jihoop 함수](../../examples/c/quote.jhp)를 정적 라이브러리로 만들어
+[C](../../examples/c/shop.c)에서 호출해 보세요. `Tea: 42.00`이 출력됩니다.
+
+```sh
+out/jihoop build -c -O3 examples/c/quote.jhp -o out/quote.o
+out/jihoop ar rcs out/libquote.a out/quote.o
+out/jihoop run examples/c/shop.c -Lout -lquote
+```
+
+내장 링커는 x86-64와 AArch64용 호환 ELF 오브젝트와 일반 아카이브를 받습니다.
+`cc -c`로 C 오브젝트를 만들 수 있습니다. 두 언어의 오브젝트 모두 시스템 C
+드라이버로도 링크할 수 있습니다. 네이티브 ABI 경계에서 구조체는 포인터로
+넘기세요. C 지원은 실험 단계이며 [C 문법과 라이브러리의 일부](c.md#언어와-라이브러리의-범위)를
+지원합니다.
+
 ## 0.13.0
 
 `[1, 2, 2, 4]`에 정렬 순서를 지키면서 `2`를 하나 더 넣을 수 있는 가장 앞쪽

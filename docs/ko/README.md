@@ -54,7 +54,7 @@ jihoop search 커널
 
 - [라이브러리 레퍼런스](api.md)에서 모듈의 의존성, 선언과 소스 위치를 찾습니다.
 - [컴파일러와 명령줄](compiler.md)에서는 드라이버, 중간 명령어와 tinyasm 백엔드를 설명합니다.
-- [C 컴파일](c.md)에서는 C 프로그램을 빌드하고 jihoop에서 C 함수를 호출합니다.
+- [C 컴파일](c.md)에서는 헤더 가져오기, 두 언어 사이의 양방향 호출과 정적 라이브러리를 다룹니다.
 - [타깃과 교차 컴파일](targets.md)에서는 리눅스와 WASI, 호스트 간 테스트를 다룹니다.
 - [최적화](optimization.md)에서는 공통 최적화, 타깃별 코드 생성과 코드 크기를 살펴봅니다.
 - [GCC와 성능 비교](benchmarks.md)에서 실행 시간과 별도로 측정한 검증 비용을 확인할 수 있습니다.
@@ -67,6 +67,8 @@ jihoop search 커널
 | 소스 | 살펴볼 내용 |
 | --- | --- |
 | [hello.jhp](../../examples/hello.jhp) | 명령줄 인자와 바이트 문자열 |
+| [c_import.jhp](../../examples/c_import.jhp) | C의 `strtol`로 16진수를 읽고 뒤에 남은 문자열 보관하기 |
+| [shop.c](../../examples/c/shop.c) | C 구조체와 콜백을 Jihoop 함수로 넘기기 |
 | [modules](../../examples/modules/main.jhp) | 단위가 다른 두 모듈의 `bytes` 함수 함께 쓰기 |
 | [switch](../../examples/modules/switch.jhp) | 색과 불 값에 같은 모듈 적용하기 |
 | [kernel.jhp](../../examples/kernel.jhp) | 계산 결과와 그 결과에 대한 증명을 의존쌍으로 묶기 |
