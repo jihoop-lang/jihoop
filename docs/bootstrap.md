@@ -60,27 +60,28 @@ or the provenance of the starting executable.
 
 Run `jbuild build verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
-compiler, library and bootstrap files at
-[072a51c](https://github.com/jihoop-lang/jihoop/commit/072a51c5828d8b2af572b36df179df73d03bf595).
-That commit contains the 0.11.0 compiler source and both 0.10.0 Linux
-seeds. The verifier copies the current [build plan](../build.jbuild) into the archive. The previous seeds compile the source directly. The verifier
+compiler, library, proof sources and bootstrap files at
+[c25d78f](https://github.com/jihoop-lang/jihoop/commit/c25d78fba829e345d4692f9dd5f6e5a23fffd3fd).
+That commit contains the 0.12.0 compiler source and both 0.11.0 Linux
+seeds. The verifier copies the current [build plan](../build.jbuild)
+into the archive. The previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.11.0 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.12.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
 ## Reproducing the release
 
-The 0.11.0 compilers use `-O3` with the baseline instruction set for each
+The 0.12.0 compilers use `-O3` with the baseline instruction set for each
 target. To reproduce
 the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.11.0
+cd out/release-0.12.0
 sha256sum -c SHA256SUMS
 ```
 
@@ -105,7 +106,7 @@ compares each compiler with a fresh build and checks for embedded sources.
 Run it from the same release tag.
 
 ```sh
-jbuild build release -- out/release-0.11.0
+jbuild build release -- out/release-0.12.0
 ```
 
 ## Tests
