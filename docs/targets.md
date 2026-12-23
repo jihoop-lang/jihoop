@@ -232,6 +232,20 @@ with space for 1–32 `i64` entries. It returns the byte count and fills
 `count` entries in order. Close each received descriptor. Truncation
 returns a negative error and a count of zero.
 
+For a local server, call `listen_local(name, size, backlog)` with a positive
+backlog. Use a private directory and remove the socket path after closing the
+listener. An existing name is never replaced. The size excludes a trailing
+NUL for paths and includes the leading zero for Linux abstract addresses.
+`accept_local(listener, nonblocking)` returns a close-on-exec connection.
+The flag applies to the accepted connection. Set the listener itself to
+nonblocking mode to get `-11` when no connection is waiting. On a connected
+socket `peer_pid(fd)` returns the peer PID at connection time or a negative error.
+
+`libjihoop.linux.os_duplicate(fd)` creates a close-on-exec copy numbered
+3 or higher. Both handles share a file position. Use
+`os_read_at(fd, data, size, offset)` for a read that leaves it unchanged.
+Check the byte count, including short reads on truncated files.
+
 Use `libjihoop.linux.os_nonblocking(fd, true)` for event-driven reads and
 writes. `os_write_pipe(fd, bytes, size)` returns a short count or a negative
 error such as `-32` when the reader is gone. It suppresses the new SIGPIPE
