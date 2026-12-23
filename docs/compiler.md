@@ -33,7 +33,8 @@ For [projects and packages](packages.md), omit the source argument to use
 the entry declared in `jihoop.jihoop`. The [package resolver](../compiler/pkg/resolve.jhp)
 loads manifests and the project lock before reading the source. Use
 `--offline` to prohibit Git downloads, or `jihoop fetch` to prepare them
-in advance. A project build can omit `-o` as well.
+in advance. The resolver runs Git by its path in `PATH`, so a Git wrapper
+can locate its own files using `$0`. A project build can omit `-o` as well.
 
 `build` writes a temporary file beside the destination, then renames it
 after the write succeeds. It rejects a destination that is an input file.
