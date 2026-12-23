@@ -254,6 +254,17 @@ fn main() -> i64 {
 `os_unmap`으로 메모리를 공유할 수 있습니다. 소유권과 정리 방법은
 [소켓 테스트](../../tests/socket.jhp)에서 확인하세요.
 
+패킷을 다룰 때는 `import std.socket_stream as stream`을 쓰고 0으로 초기화한
+`stream.Stream`에 `stream.attach(arena, &s, fd, capacity)`로 연결된 디스크립터를
+넘기세요. 성공하면 소유권이 넘어갑니다. 디스크립터도 받으려면 읽기 전에
+`s.rights = true`로 설정하세요. 용량은 32바이트에서 16MiB까지입니다.
+`stream.need(&s, n, stream.deadline(ms))`은 n바이트 이상 읽을 수 있으면 1,
+시간이 지나면 0, 실패하면 −1을 반환합니다. `stream.data(&s)`가 가리키는
+앞부분을 다음 작업 전에 읽고 `stream.consume(&s, n)`으로 진행하세요.
+`stream.take_fd(&s)`는 다음 디스크립터의 소유권을 넘기며 없으면 −1을
+반환합니다. 아레나를 해제하기 전에 `stream.close(&s)`로 연결과 남은
+디스크립터를 닫으세요.
+
 ## 파일과 디렉터리
 
 `libjihoop.platform.os_file_info(path, follow)`는

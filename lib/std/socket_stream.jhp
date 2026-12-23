@@ -1,0 +1,88 @@
+// A single reader for a local socket connection. Preserve incomplete
+// packets across timeouts and leave subsequent packets in the input buffer.
+import "../libjihoop/linux.jhp" { os_close, os_read, os_wait_fd, os_millis, POLLIN }
+import "../libjihoop/socket.jhp" as socket
+import "arena.jhp" as mem
+import "bytes.jhp" { copy_bytes }
+
+pub struct Stream {
+    fd: i64, open: bool, failed: bool
+    data: *u8, capacity: i64, first: i64, end: i64
+    rights: bool, fds: [32]i64, count: i64
+}
+
+pub fn attach(a: *mem.Arena, s: *Stream, fd: i64, capacity: i64) -> bool {
+    if a == null || s == null || fd < 0 || capacity < 32 || capacity > 16777216 || s.open { return false }
+    s.fd = fd
+    s.data = mem.alloc(a, capacity)
+    s.capacity = capacity
+    s.open = true
+    true
+}
+
+pub fn close(s: *Stream) {
+    if s == null { return }
+    if s.open { os_close(s.fd) }
+    while s.count > 0 { s.count -= 1; os_close(s.fds[s.count]) }
+    *s = zeroed(Stream)
+}
+
+// Ancillary descriptors arrive in order, potentially before the full packet.
+pub fn take_fd(s: *Stream) -> i64 {
+    if s.count == 0 { return -1 }
+    let fd = s.fds[0]
+    s.count -= 1
+    var i = 0
+    while i < s.count { s.fds[i] = s.fds[i + 1]; i += 1 }
+    fd
+}
+
+pub fn send(s: *Stream, p: *u8, size: i64, fd: i64) -> bool {
+    if !s.open || s.failed { return false }
+    if socket.send_all(s.fd, p, size, fd) != size { s.failed = true }
+    !s.failed
+}
+
+pub fn deadline(ms: i64) -> i64 {
+    if ms < 0 { return -1 }
+    if ms > 2147483647 { return os_millis() + 2147483647 }
+    os_millis() + ms
+}
+
+// 1 means a complete packet, 0 a timeout, -1 a closed or broken stream.
+pub fn need(s: *Stream, size: i64, until: i64) -> i64 {
+    if !s.open || s.failed || size < 0 || size > s.capacity { return -1 }
+    while s.end - s.first < size {
+        var wait = -1
+        if until >= 0 {
+            wait = until - os_millis()
+            if wait < 0 { wait = 0 }
+        }
+        let ready = os_wait_fd(s.fd, POLLIN, wait)
+        if ready == -4 { continue }
+        if ready == 0 { return 0 }
+        if ready < 0 { s.failed = true; return -1 }
+        if s.first + size > s.capacity {
+            copy_bytes(s.data, s.data + s.first, s.end - s.first)
+            s.end -= s.first
+            s.first = 0
+        }
+        var got = 0
+        if s.count == 32 { s.failed = true; return -1 }
+        let n = if s.rights { socket.receive_fds(s.fd, s.data + s.end, s.capacity - s.end, &s.fds[s.count], 32 - s.count, &got) }
+                else { os_read(s.fd, s.data + s.end, s.capacity - s.end) }
+        s.count += got
+        if n == -4 || n == -11 { continue }
+        if n <= 0 { s.failed = true; return -1 }
+        s.end += n
+    }
+    1
+}
+
+pub fn data(s: *Stream) -> *u8 { s.data + s.first }
+
+pub fn consume(s: *Stream, n: i64) {
+    if n < 0 || n > s.end - s.first { s.failed = true; return }
+    s.first += n
+    if s.first == s.end { s.first = 0; s.end = 0 }
+}

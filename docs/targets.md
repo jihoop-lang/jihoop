@@ -255,6 +255,17 @@ Both endpoints can use
 with a suitable file such as one created by `os_memfd`.
 See the [socket tests](../tests/socket.jhp) for ownership and cleanup.
 
+For packet protocols, `import std.socket_stream as stream` and attach a
+connected descriptor with `stream.attach(arena, &s, fd, capacity)` to a
+zeroed `stream.Stream`. A successful call transfers ownership. Set
+`s.rights = true` before reading ancillary descriptors. Use a capacity
+from 32 bytes to 16 MiB. `stream.need(&s, n, stream.deadline(ms))` returns
+1 when at least n bytes are available, 0 on timeout or −1 on failure.
+Read the borrowed prefix at `stream.data(&s)` before the next operation.
+Call `stream.consume(&s, n)` to advance and `stream.take_fd(&s)` to take
+ownership of the next descriptor (−1 if absent). `stream.close(&s)` closes
+the connection and any unclaimed descriptors before you release the arena.
+
 ## Files and directories
 
 `libjihoop.platform.os_file_info(path, follow)` returns a
