@@ -1,5 +1,21 @@
 # Release notes
 
+## 0.14.1
+
+- `jihoop update NAME --local DIR` can reuse a dependency resolved
+  earlier in the same run. For example, adding a component that uses
+  the same `gui` branch as the application now works offline. Other
+  [matching pins](packages.md#testing-changes-across-repositories) stay fixed.
+- The package resolver runs Git by its path in `PATH`. Wrapper scripts
+  can use `$0` to find their own files even when output is redirected.
+- [`std.utf8.encode`](api.md) writes a Unicode scalar into a four-byte
+  buffer. On Linux, [`std.socket_stream`](targets.md#unix-sockets-and-shared-memory)
+  keeps partial messages and received descriptors in order across reads.
+  The Linux library also adds local listeners, nonblocking pipes and
+  reads at a fixed offset that preserve the file position.
+- Source installs through jbuild now include the compiler libraries,
+  offline manuals and license.
+
 ## 0.14.0
 
 Jihoop can now [import C headers](c.md#import-a-c-header) and compile

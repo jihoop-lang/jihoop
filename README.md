@@ -1,4 +1,4 @@
-# jihoop 0.14.0
+# jihoop 0.14.1
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -25,8 +25,13 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-[Version 0.14.0](docs/releases.md) lets you [import a C header](docs/c.md)
-and call its functions from Jihoop. Try [`strtol` in the playground](https://jihoop-lang.github.io/jihoop/?example=c_import#playground)
+[Version 0.14.1](docs/releases.md) fixes Git wrapper execution and
+[local package updates](docs/packages.md#testing-changes-across-repositories)
+with shared dependencies. It also adds UTF-8 encoding and a buffered
+[Unix socket stream](docs/targets.md#unix-sockets-and-shared-memory).
+
+Version 0.14.0 added support for [importing C headers](docs/c.md)
+and calling their functions from Jihoop. Try [`strtol` in the playground](https://jihoop-lang.github.io/jihoop/?example=c_import#playground)
 or read a JSON value with the unmodified [jsmn header](examples/c/json/jsmn.h).
 
 ```sh
