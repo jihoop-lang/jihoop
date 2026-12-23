@@ -18,6 +18,9 @@ A `*` for a module means all its public names. An alias such as `as io` in
 - [`std.utf8.decode`](../lib/std/utf8.jhp) reads one scalar from a
   pointer and a byte count. On malformed input it reports `valid = false`,
   U+FFFD and width 1. Empty input has width 0.
+  `utf8.encode(code, &bytes)` writes one scalar into a `[4]u8` array
+  and returns its byte count without a terminator. Invalid scalars
+  return 0 and leave the array untouched.
 - [`std.env.get`](../lib/std/env.jhp) looks up a borrowed value in a
   null-terminated array of `NAME=value` pointers. On Linux pass
   `argv + argc + 1`. A missing name yields null. An empty value points

@@ -227,7 +227,16 @@ fn main() -> i64 {
 송신자는 원래 디스크립터를 계속 소유합니다. `send`가 일부만 보내고 양수를
 반환하면 다음 호출에서는 `-1`을 쓰세요. `receive(fd, bytes, size, &received)`는
 `received`에 `-1`이나 수신자가 닫아야 하는 새 디스크립터를 씁니다.
-여러 개가 오면 디스크립터를 닫고 잘림 오류를 반환합니다. `os_memfd` 등으로
+여러 개가 오면 디스크립터를 닫고 잘림 오류를 반환합니다. 한 메시지로 여러 개를
+받으려면 `i64` 원소 1~32개를 담을 공간을 준비한 뒤
+`receive_fds(fd, bytes, size, fds, capacity, &count)`를 호출하세요.
+바이트 수를 반환하며 받은 순서대로 `count`개를 채웁니다. 각각 직접 닫으세요.
+잘리면 음수 오류를 반환하고 `count`는 0입니다.
+
+이벤트에 맞춰 읽고 쓰려면 `libjihoop.linux.os_nonblocking(fd, true)`를
+사용하세요. `os_write_pipe(fd, bytes, size)`는 실제로 쓴 바이트 수나
+음수 오류를 반환합니다. 읽는 쪽이 닫히면 `-32`를 반환하며 호출한 스레드에서
+새로 발생한 SIGPIPE를 처리한 뒤 원래 신호 마스크를 복원합니다. `os_memfd` 등으로
 만든 파일과 `libjihoop.linux`의 `os_resize_file`, `os_map_shared`,
 `os_unmap`으로 메모리를 공유할 수 있습니다. 소유권과 정리 방법은
 [소켓 테스트](../../tests/socket.jhp)에서 확인하세요.

@@ -226,7 +226,17 @@ give `send_all` its number as the fourth argument. Use `-1` for none.
 The sender keeps its descriptor. On a positive short `send`, continue
 with `-1`. `receive(fd, bytes, size, &received)` sets `received` to `-1`
 or to a new descriptor that the recipient must close. Excess descriptors
-cause a truncation error and are closed. Both endpoints can use
+cause a truncation error and are closed. For protocols carrying several
+descriptors per message, call `receive_fds(fd, bytes, size, fds, capacity, &count)`
+with space for 1–32 `i64` entries. It returns the byte count and fills
+`count` entries in order. Close each received descriptor. Truncation
+returns a negative error and a count of zero.
+
+Use `libjihoop.linux.os_nonblocking(fd, true)` for event-driven reads and
+writes. `os_write_pipe(fd, bytes, size)` returns a short count or a negative
+error such as `-32` when the reader is gone. It suppresses the new SIGPIPE
+on the calling thread and restores that thread's signal mask.
+Both endpoints can use
 `os_resize_file`, `os_map_shared` and `os_unmap` from `libjihoop.linux`
 with a suitable file such as one created by `os_memfd`.
 See the [socket tests](../tests/socket.jhp) for ownership and cleanup.

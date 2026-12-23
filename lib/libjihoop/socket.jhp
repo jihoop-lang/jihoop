@@ -14,7 +14,7 @@ struct Rights { length: i64, level: i32, kind: i32, fd: i32 }
 struct Message {
     address: *u8, address_size: u32
     vectors: *IoVec, count: i64
-    control: *Rights, control_size: i64, flags: i32
+    control: *u8, control_size: i64, flags: i32
 }
 
 // Include the leading zero in the size of an abstract socket name. For a
@@ -53,7 +53,7 @@ pub fn send(fd: i64, data: *u8, size: i64, sent_fd: i64) -> i64 {
     var msg = zeroed(Message)
     msg.vectors = &vec
     msg.count = 1
-    msg.control = &rights
+    msg.control = (&rights) as *u8
     msg.control_size = size_of(Rights)
     return __jihoop_syscall6(LINUX_NR_SENDMSG, fd, (&msg) as i64, NO_SIGNAL, 0, 0, 0)
 }
@@ -73,27 +73,55 @@ pub fn send_all(fd: i64, data: *u8, size: i64, sent_fd: i64) -> i64 {
     return n
 }
 
+struct Control { length: i64, level: i32, kind: i32 }
+
+// One recvmsg may carry descriptors for several stream records. Return
+// their count separately from the byte count. On truncation, close every
+// received descriptor and leave the caller with no ownership to unwind.
+pub fn receive_fds(fd: i64, data: *u8, size: i64, fds: *i64, capacity: i64, count: *i64) -> i64 {
+    if count == null { return -22 }
+    *count = 0
+    if data == null || size <= 0 || fds == null || capacity < 1 || capacity > 32 { return -22 }
+    var vec = IoVec { data: data, length: size }
+    // Space for 32 rights and a preceding, aligned SCM_CREDENTIALS record.
+    var control = zeroed([22]i64)
+    var msg = zeroed(Message)
+    msg.vectors = &vec
+    msg.count = 1
+    msg.control = (&control) as *u8
+    msg.control_size = size_of([22]i64)
+    let n = __jihoop_syscall6(LINUX_NR_RECVMSG, fd, (&msg) as i64, CMSG_CLOEXEC, 0, 0, 0)
+    if n <= 0 { return n }
+    var lost = (msg.flags & 8) != 0
+    var offset = 0
+    while offset + 16 <= msg.control_size {
+        let c = (msg.control + offset) as *Control
+        if c.length < 16 || c.length > msg.control_size - offset { lost = true; break }
+        if c.level == 1 && c.kind == 1 {
+            let entries = (msg.control + offset + 16) as *i32
+            let total = (c.length - 16) / 4
+            if *count + total > capacity { lost = true }
+            var i = 0
+            while i < total {
+                if lost { os_close(entries[i] as i64); }
+                else { fds[*count] = entries[i] as i64; *count += 1 }
+                i += 1
+            }
+        }
+        offset += (c.length + 7) & -8
+    }
+    if lost {
+        while *count > 0 { *count -= 1; os_close(fds[*count]); fds[*count] = -1 }
+        return -90
+    }
+    n
+}
+
 // Receive at most one descriptor. More rights are closed by Linux and
 // reported as truncation. The caller owns *received when it is nonnegative.
 pub fn receive(fd: i64, data: *u8, size: i64, received: *i64) -> i64 {
     if received == null { return -22 }
     *received = -1
-    if size <= 0 { return -22 }
-    var vec = IoVec { data: data, length: size }
-    var rights = zeroed(Rights)
-    var msg = zeroed(Message)
-    msg.vectors = &vec
-    msg.count = 1
-    msg.control = &rights
-    msg.control_size = RIGHTS_SIZE
-    let n = __jihoop_syscall6(LINUX_NR_RECVMSG, fd, (&msg) as i64, CMSG_CLOEXEC, 0, 0, 0)
-    if n <= 0 { return n }
-    if msg.control_size >= RIGHTS_SIZE && rights.length == RIGHTS_SIZE && rights.level == 1 && rights.kind == 1 {
-        *received = rights.fd as i64
-    }
-    if (msg.flags & 8) != 0 {
-        if *received >= 0 { os_close(*received); *received = -1 }
-        return -90
-    }
-    return n
+    var count = 0
+    receive_fds(fd, data, size, received, 1, &count)
 }
