@@ -258,7 +258,9 @@ The cache lives in `.jihoop/deps/COMMIT/`. Treat this directory as
 disposable and leave its files unmodified. A warm build checks the
 detached Git HEAD and needs no Git executable. It trusts the cached
 working tree. A failed download leaves previous checkouts and the
-published lock intact. To refresh a damaged cache, move `.jihoop/`
+published lock intact. If Git cannot start, Jihoop removes the temporary
+reference file or checkout. Restore Git on `PATH` and retry the command.
+To refresh a damaged cache, move `.jihoop/`
 aside and run `jihoop fetch` again.
 
 `--offline` on `fetch`, `check`, `build`, `emit-core` or `run` prevents
