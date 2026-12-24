@@ -10,6 +10,7 @@ chosen action. The paths below are relative to the repository root.
 | --- | --- |
 | `out/jihoop --help` | Show usage. |
 | `out/jihoop --version` | Print the compiler version. |
+| `out/jihoop lsp` | Start the [language server](#language-server) on standard input and output. |
 | `out/jihoop doc` | List documentation pages in reading order. |
 | `out/jihoop doc language` | Print the language guide. |
 | `out/jihoop search sum types` | Find pages containing the phrase “sum types”. |
@@ -64,6 +65,35 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
   |     match x {
   |     ^
 ```
+
+## Language server
+
+Build the native compiler and configure an [LSP](https://microsoft.github.io/language-server-protocol/) client
+to launch `jihoop lsp --stdio` for `.jhp` files. Use the absolute path to
+`out/jihoop` when running from a checkout. The `--stdio` flag is optional.
+The server accepts local `file:` URIs, full and incremental changes and UTF-16
+positions. A client can request UTF-8 positions during initialization.
+
+Try opening `examples/modules/main.jhp` and jumping from an imported name to
+its definition. Change a name without saving to see the first compiler error.
+Undo the edit to clear it. Checks use unsaved buffers and the project's
+existing dependencies. Run `jihoop fetch` first if dependencies are missing.
+The server checks libraries without requiring `main` and retries private
+`include` fragments from the project entry when needed.
+
+Hover shows declarations, inferred local types and proof goals at tactics.
+The server also provides completion, call signatures, symbols, references,
+document highlights, rename and `jihoop fmt` edits. Workspace symbols cover
+open documents. References also follow their imports. Open the declaration
+and files you want to rename together. The server checks the proposed edit
+and declines it if a known edit requires a closed file or fails to compile.
+Review public API changes in other consumers separately.
+
+For mixed projects use `jihoop-script lsp` for both extensions, or set
+`JIHOOP_SCRIPT` to the path of a matching Script executable when using
+`jihoop lsp` with `.jhps` files. A session holds up to 128 open documents,
+16 MiB per document and 32 MiB of open text in total. Each check has a
+15-second timeout. The WASI build has no stdio server.
 
 ## Format source
 

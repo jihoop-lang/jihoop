@@ -6,6 +6,8 @@ struct SourceIdentity {
 
 struct Source {
     path: *u8
+    index: *facts.Output
+    file_id: i64
     identity: SourceIdentity
     data: *u8
     len: i64
@@ -149,6 +151,7 @@ fn select_source(src: *Input, path: *u8) -> *u8 {
     if !equal(ext, ".jhp") && !equal(ext, ".jp") { return path }
     let prefix = substring(src.mem, path, dot + 1)
     let variant = join(src.mem, prefix, join(src.mem, arch_name(src.target), ext))
+    if src.project.overlay != null && overlay_file(src.project, variant) != null { return variant }
     if src.project.watch != null { watch_file(src.project.watch, src.mem, variant) }
     let fd = os_open(variant)
     if fd == -2 { return path }
@@ -332,7 +335,7 @@ fn same_source(left: SourceIdentity, right: SourceIdentity) -> bool {
 fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module, depth: i64) -> *Module {
     if depth > 48 { fatal("too many levels of source inclusion or import") }
     if src.project.watch != null { watch_file(src.project.watch, src.mem, path) }
-    let id = source_identity(src.mem, path, site)
+    let id = project_identity(src.mem, src.project, path, site)
     var prior = src.sources
     while prior != null {
         if same_source(id, prior.identity) {
@@ -343,11 +346,12 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
             if fragment == null && prior.scope.source != prior {
                 error(site, "cannot import a source fragment, import its module")
             }
+            if fragment != null && prior.index != null { index_include(site, prior, fragment.source) }
             return prior.scope
         }
         prior = prior.next
     }
-    let s = read_source(src.mem, path)
+    let s = project_source(src.mem, src.project, path, site)
     s.identity = id
     s.next = src.sources
     src.sources = s
@@ -357,6 +361,7 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
         m = alloc_one(Module, src.mem)
         m.source = s
     } else {
+        if s.index != null { index_include(site, s, m.source) }
         s.next_part = m.parts
         m.parts = s
     }
@@ -540,10 +545,15 @@ fn exported_name(m: *Module, t: *Token) -> *Binding {
 // renaming and duplicate-name rules. A null list selects every export.
 fn bind_exports(c: *Compiler, m: *Module, target: *Module, site: *Token, picks: *Pick, public: bool) {
     require_instance(target, site)
+    var stop: *Token = null
+    if m.block != null { stop = m.block.close }
     if picks == null {
         var b = target.exports
         while b != null {
             bind_name(c, m, b.name, site, b.global, b.alias, public)
+            if site != null && site.src != null && site.src.index != null && b.global != null {
+                index_import(site, "", b.name, b.global.token, stop)
+            }
             b = b.exported
         }
         return
@@ -556,6 +566,11 @@ fn bind_exports(c: *Compiler, m: *Module, target: *Module, site: *Token, picks: 
             report(name, "reserved cubical name ", name.text)
         }
         bind_name(c, m, name.text, name, b.global, b.alias, public)
+        if name.src.index != null && b.global != null {
+            index_import(name, "", name.text, b.global.token, stop)
+            index_reference(pick.original, b.global.token)
+            if name != pick.original { index_reference(name, b.global.token) }
+        }
         pick = pick.next
     }
 }
@@ -563,8 +578,12 @@ fn bind_exports(c: *Compiler, m: *Module, target: *Module, site: *Token, picks: 
 fn bind_imports(c: *Compiler, m: *Module) {
     var imp = m.imports
     while imp != null {
+        if imp.site != null && imp.site.src != null && imp.site.src.index != null {
+            index_directive(imp.site, imp.target.source)
+        }
         if imp.alias != null {
             bind_name(c, m, imp.alias.text, imp.alias, null, imp.target, imp.public)
+            if index_name(imp.alias) { index_alias(imp.alias, imp.alias.text, imp.target) }
         } else {
             bind_exports(c, m, imp.target, imp.site, imp.picks, imp.public)
         }
@@ -579,10 +598,16 @@ fn root_symbol(c: *Compiler, name: *u8) -> *Global {
 }
 
 fn lookup(c: *Compiler, t: *Token) -> *Global {
-    if t.resolved != null { return t.resolved }
+    if t.resolved != null {
+        index_reference(t, t.resolved.token)
+        return t.resolved
+    }
     var b = visible_name(t)
     if b == null { b = binding(c.builtins, t.text) }
-    if b != null { return b.global }
+    if b != null {
+        if b.global != null { index_reference(t, b.global.token) }
+        return b.global
+    }
     if c.target != WASM32 && runtime_name(t.text) {
         if c.runtime != null {
             let runtime = binding(c.runtime, t.text)
@@ -602,6 +627,7 @@ fn member_name(c: *Compiler, t: *Token) -> *Token {
     if b == null || b.alias == null { return t }
     var member = t
     while b.alias != null {
+        if index_name(member) { index_reference(member, b.site) }
         if !spelled(member.next, ".") || member.next.next.kind != TK_NAME {
             report(member, "expected a member of module ", member.text)
         }

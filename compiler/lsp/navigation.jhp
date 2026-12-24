@@ -1,0 +1,203 @@
+// One point at the cursor and one at the resolved declaration. The
+// definition can be in a different module, file or language.
+struct Selection {
+    site: facts.Span, target: facts.Span, definition: *facts.Record
+}
+
+fn inside(span: facts.Span, at: i64) -> bool {
+    span.start <= at && at < span.start + span.size
+}
+
+fn declaration(f: *File, start: i64) -> *facts.Record {
+    value_or(map.get(f.declarations, start), null)
+}
+
+fn reference_at(head: *Link, at: i64) -> *Link {
+    var l = head
+    while l != null {
+        if inside(l.site, at) { return l }
+        l = l.next
+    }
+    null
+}
+
+fn follow(g: *Graph, start: facts.Span) -> facts.Span {
+    var target = start
+    var depth = 0
+    while depth < 32 && valid(g, target) && target.size > 0 {
+        let f = g.files[target.file]
+        if declaration(f, target.start) != null { break }
+        var next = reference_at(f.refs, target.start)
+        if next == null { next = reference_at(f.directives, target.start) }
+        if next == null { break }
+        target = next.target
+        depth += 1
+    }
+    target
+}
+
+fn selection_at(f: *File, at: i64) -> Selection {
+    var found = zeroed(Selection)
+    if f == null || at < 0 { return found }
+    let g = f.graph
+    var e = f.first
+    while e != null {
+        if inside(e.record.site, at) {
+            found.site = e.record.site
+            found.target = found.site
+            found.definition = &e.record
+            return found
+        }
+        e = e.next
+    }
+    var ref = reference_at(f.refs, at)
+    if ref == null { ref = reference_at(f.directives, at) }
+    if ref != null {
+        found.site = ref.site
+        found.target = follow(g, ref.target)
+        if found.target.size > 0 { found.definition = declaration(g.files[found.target.file], found.target.start) }
+        return found
+    }
+    e = g.builtins
+    while e != null {
+        if e.record.site.file == f.id && inside(e.record.site, at) {
+            found.site = e.record.site
+            found.definition = &e.record
+            return found
+        }
+        e = e.next
+    }
+    found
+}
+
+fn name_byte(c: u8) -> bool {
+    let ch = ascii_lower(c)
+    (ch >= 'a' && ch <= 'z') || ascii_digit(c) || ch == '_' || c >= 128
+}
+
+fn selected(f: *File, at: i64) -> Selection {
+    let s = selection_at(f, at)
+    if s.site.file == 0 && f != null && at > 0 && name_byte(f.text.data[at - 1]) &&
+        (at == f.text.size || !name_byte(f.text.data[at])) { return selection_at(f, at - 1) }
+    s
+}
+
+fn site_range(b: *Buffer, w: *Server, f: *File, s: facts.Span) {
+    wire.range(b, &f.text, s.start, s.start + s.size, w.bytes)
+}
+
+fn location(b: *Buffer, w: *Server, f: *File, s: facts.Span) {
+    append_string(b, "{\"uri\":")
+    json.quote(b, uri_of(w, b.arena, f))
+    append_string(b, ",\"range\":")
+    site_range(b, w, f, s)
+    push(b, 125)
+}
+
+fn doc_comment(b: *Buffer, f: *File, start: i64) {
+    let t = &f.text
+    let line = wire.line_at(t, start)
+    var first = line
+    while first > 0 && line - first < 20 {
+        var i = t.lines[first - 1]
+        let end = wire.line_end(t, first - 1)
+        while i < end && (t.data[i] == ' ' || t.data[i] == 9) { i += 1 }
+        if i + 2 > end || t.data[i] != '/' || t.data[i + 1] != '/' { break }
+        first -= 1
+    }
+    if first == line { return }
+    push(b, 10)
+    while first < line {
+        var i = t.lines[first]
+        let end = wire.line_end(t, first)
+        while i < end && (t.data[i] == ' ' || t.data[i] == 9 || t.data[i] == '/') { i += 1 }
+        push(b, 10)
+        append(b, t.data + i, end - i)
+        first += 1
+    }
+}
+
+fn hover(b: *Buffer, w: *Server, f: *File, selection: *Selection, at: i64) {
+    if f == null { return }
+    var site = selection.site
+    let title = buffer(b.arena)
+    let rec = selection.definition
+    if rec != null {
+        append_string(title, rec.detail)
+        if selection.target.file != 0 && rec.scope == 0 {
+            doc_comment(title, f.graph.files[selection.target.file], selection.target.start)
+        }
+    }
+    var g = f.goals
+    while g != null {
+        let goal = &g.record
+        if inside(goal.site, at) || (title.len == 0 && goal.site.start <= at &&
+            goal.target.file == f.id && at < goal.target.start) {
+            if title.len != 0 { append_string(title, "\n\n") }
+            append_string(title, goal.detail)
+            site = goal.site
+            break
+        }
+        g = g.next
+    }
+    if title.len == 0 { return }
+    append_string(b, "{\"contents\":{\"kind\":\"plaintext\",\"value\":")
+    json.quote_bytes(b, title.data, title.len)
+    append_string(b, "},\"range\":")
+    site_range(b, w, f, site)
+    push(b, 125)
+}
+
+fn matches(name: *u8, query: *u8) -> bool {
+    if query == null || query[0] == 0 { return true }
+    var i = 0
+    while name[i] != 0 {
+        var n = 0
+        while query[n] != 0 && ascii_lower(name[i + n]) == ascii_lower(query[n]) { n += 1 }
+        if query[n] == 0 { return true }
+        i += 1
+    }
+    false
+}
+
+fn symbols(b: *Buffer, w: *Server, f: *File, query: *u8, count: *i64) {
+    if f == null { return }
+    let hierarchical = query == null && w.hierarchical
+    var e = f.first
+    while e != null && *count < 8192 && b.len < 0x800000 {
+        let r = &e.record
+        e = e.next
+        if r.scope != 0 || r.kind == facts.FIELD || r.kind == facts.MEMBER || !matches(r.name, query) { continue }
+        if *count > 0 { push(b, 44) }
+        *count += 1
+        append_string(b, "{\"name\":")
+        json.quote(b, r.name)
+        append_string(b, ",\"kind\":")
+        append_int(b, r.kind)
+        if hierarchical {
+            append_string(b, ",\"detail\":")
+            json.quote(b, r.detail)
+            append_string(b, ",\"selectionRange\":")
+            site_range(b, w, f, r.site)
+            append_string(b, ",\"range\":")
+            var end = r.site.start + r.site.size
+            if r.finish > end && r.finish <= f.text.size { end = r.finish }
+            wire.range(b, &f.text, r.site.start, end, w.bytes)
+        } else {
+            append_string(b, ",\"location\":")
+            location(b, w, f, r.site)
+        }
+        push(b, 125)
+    }
+}
+
+fn workspace_symbols(b: *Buffer, w: *Server, query: *u8) {
+    push(b, 91)
+    var count = 0
+    var i = 0
+    while i < w.count {
+        symbols(b, w, w.documents[i].graph.root, query, &count)
+        i += 1
+    }
+    push(b, 93)
+}

@@ -1,0 +1,208 @@
+// Resolve references by canonical file and declaration byte, including
+// references from another open entry point. Keep aliases spelled as aliases.
+struct Uses {
+    server: *Server, output: *Buffer, file: *File, decl: *facts.Record
+    rename: *u8, highlight: bool, include_decl: bool, count: i64
+    invalid: bool, edited: *Server
+}
+
+fn earlier(left: facts.Span, right: facts.Span) -> bool { left.start < right.start }
+
+fn refers(g: *Graph, link: *Link, target: *File, pos: i64) -> bool {
+    if link.target.file == target.id && link.target.start == pos { return true }
+    // A Script import may be linked in a later native bridge pass.
+    if !has_suffix(g.files[link.target.file].path, ".jhps") { return false }
+    let dest = follow(g, link.target)
+    dest.file == target.id && dest.start == pos
+}
+
+fn use_ranges(u: *Uses, f: *File, def: *File) -> *vec.Vec(facts.Span) {
+    let ranges = vec.new(facts.Span, u.output.arena)
+    let original = u.decl.site
+    if u.include_decl && def == f {
+        vec.push(ranges, original)
+    }
+    var l = f.refs
+    while l != null {
+        if refers(f.graph, l, def, original.start) {
+            let s = l.site
+            let same = s.size == original.size && equal_bytes(f.text.data + s.start, u.decl.name, s.size)
+            if u.rename == null || same { vec.push(ranges, s) }
+        }
+        l = l.next
+    }
+    sort.by(vec.view(ranges), earlier)
+    ranges
+}
+
+fn collision(f: *File, u: *Uses) -> bool {
+    var e = f.first
+    while e != null {
+        let r = &e.record
+        e = e.next
+        if !equal(r.name, u.rename) || r.kind == facts.FIELD { continue }
+        if !equal(f.path, u.file.path) || r.scope == 0 || u.decl.scope == 0 ||
+           (r.site.start < u.decl.scope && u.decl.site.start < r.scope) { return true }
+    }
+    e = f.imports
+    while e != null {
+        if e.record.detail[0] == 0 && equal(e.record.name, u.rename) { return true }
+        e = e.next
+    }
+    false
+}
+
+fn use_file(u: *Uses, f: *File) {
+    if u.invalid { return }
+    let w = u.server
+    let b = u.output
+    let def = find_file(f.graph, u.file.path)
+    if def == null { return }
+    let ranges = use_ranges(u, f, def)
+    if ranges.len == 0 { return }
+    let rename = u.rename != null
+    var copy: *Buffer = null
+    var prev = 0
+    if rename {
+        if !f.graph.complete || find_doc(w, f.path) == null || collision(f, u) { u.invalid = true; return }
+        copy = buffer(b.arena)
+        if u.count != 0 { push(b, 44) }
+        json.quote(b, uri_of(w, b.arena, f))
+        append_string(b, ":[")
+    }
+    var count = 0
+    // Visit source offsets in order. A token can be resolved many times
+    // by type inference and proof search but yields exactly one edit.
+    var i = 0
+    while i < ranges.len {
+        let site = ranges.data[i]
+        let at = site.start
+        i += 1
+        if i > 1 && ranges.data[i - 2].start == at { continue }
+        if u.count >= 32768 || b.len > 0x1000000 { u.invalid = true; return }
+        if count > 0 || (!rename && u.count > 0) { push(b, 44) }
+        if rename || u.highlight {
+            append_string(b, "{\"range\":")
+            site_range(b, w, f, site)
+            if rename {
+                append_string(b, ",\"newText\":")
+                json.quote(b, u.rename)
+                append(copy, f.text.data + prev, at - prev)
+                append_string(copy, u.rename)
+                prev = at + site.size
+            }
+            push(b, 125)
+        } else { location(b, w, f, site) }
+        count += 1
+        u.count += 1
+    }
+    if rename {
+        push(b, 93)
+        append(copy, f.text.data + prev, f.text.size - prev)
+        let d = find_doc(u.edited, f.path)
+        d.text = wire.source(b.arena, as_c_string(copy), copy.len)
+        d.dirty = true
+    }
+}
+
+fn hash_name(s: *u8) -> i64 { strings.hash(strings.from_c(s)) }
+
+fn all_uses(u: *Uses) {
+    let w = u.server
+    let visited = map.new(*u8, bool, u.output.arena, hash_name, equal)
+    var i = 0
+    while i < w.count {
+        let f = w.documents[i].graph.root
+        if f != null && map.put(visited, f.path, true) { use_file(u, f) }
+        i += 1
+    }
+    i = 0
+    while i < w.count {
+        let g = w.documents[i].graph
+        if find_file(g, u.file.path) != null {
+            var j = 1
+            while j <= g.count {
+                let f = g.files[j]
+                if map.put(visited, f.path, true) { use_file(u, f) }
+                j += 1
+            }
+        }
+        i += 1
+    }
+}
+
+fn identifier(name: *u8, script: bool) -> bool {
+    if name == null || name[0] == 0 || ascii_digit(name[0]) || length(name) > 256 { return false }
+    var i = 0
+    while name[i] != 0 {
+        if !name_byte(name[i]) || (!script && name[i] >= 128) { return false }
+        i += 1
+    }
+    true
+}
+
+// Validate a prospective workspace edit using copies of the open text.
+// No disk writes, no mutation of client versions or live analysis.
+fn checked_edit(w: *Server) -> bool {
+    var i = 0
+    var size = 0
+    while i < w.count {
+        size += w.documents[i].text.size
+        if size > MAX_TEXT || w.documents[i].text.size > wire.MAX_SOURCE { return false }
+        i += 1
+    }
+    i = 0
+    while i < w.count {
+        let d = &w.documents[i]
+        if d.dirty {
+            check_document(w, d)
+            let ok = d.graph.complete
+            release(d.graph.mem)
+            d.graph = null
+            if !ok { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8, params: *json.Value) -> i64 {
+    let prepare = equal(method, "textDocument/prepareRename")
+    let rename = equal(method, "textDocument/rename")
+    if hit.definition == null || hit.target.file == 0 {
+        if rename { return -32803 }
+        if !prepare { append_string(b, "[]") }
+        return 0
+    }
+    var u = zeroed(Uses)
+    u.server = w
+    u.file = d.graph.files[hit.target.file]
+    u.output = b
+    u.decl = hit.definition
+    u.highlight = equal(method, "textDocument/documentHighlight")
+    u.include_decl = rename || u.highlight || json.enabled(json.field(params, "context"), "includeDeclaration")
+    if rename || prepare {
+        if !d.graph.complete || find_doc(w, u.file.path) == null || hit.site.size != hit.target.size ||
+           !equal_bytes(d.text.data + hit.site.start, u.decl.name, hit.site.size) {
+            return if prepare { 0 } else { -32803 }
+        }
+        if prepare {
+            site_range(b, w, d.graph.root, hit.site)
+            return 0
+        }
+        u.rename = json.get(params, "newName")
+        if !identifier(u.rename, has_suffix(u.file.path, ".jhps")) { return -32602 }
+        if equal(u.rename, u.decl.name) { append_string(b, "{\"changes\":{}}"); return 0 }
+        u.edited = alloc_one(Server, b.arena)
+        *u.edited = *w
+        append_string(b, "{\"changes\":{")
+    } else { push(b, 91) }
+    if u.highlight { use_file(&u, d.graph.root) }
+    else { all_uses(&u) }
+    if u.invalid { return -32803 }
+    if rename {
+        if u.count == 0 || !checked_edit(u.edited) { return -32803 }
+        append_string(b, "}}")
+    } else { push(b, 93) }
+    0
+}

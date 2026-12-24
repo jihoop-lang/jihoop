@@ -1,0 +1,303 @@
+// The check process is disposable. A syntax/type error still returns all
+// name resolutions reached before the diagnostic, then exits normally for
+// the compiler. Only this process ever sees compiler tokens or symbol tables.
+import "lsp/facts.jhp" as facts
+import "lsp/host.jhp" as editor_host
+
+fn editor_options(a: *Arena, path: *u8, env: **u8, project: bool) -> *Options {
+    let opt = alloc_one(Options, a)
+    opt.path = path
+    opt.target = HOST_TARGET
+    opt.library = true
+    opt.offline = true
+    if !prepare_input(a, opt, env, null) { fatal("expected editor document") }
+    let data = buffer(a)
+    while true {
+        reserve(data, 16384)
+        let n = os_read(0, data.data + data.len, 16384)
+        if n == -4 { continue }
+        if n < 0 || data.len + n > facts.LIMIT { fatal("cannot read editor documents") }
+        if n == 0 { break }
+        data.len += n
+    }
+    var r = facts.reader(data.data, data.len)
+    let index = facts.output(a)
+    var record = zeroed(facts.Record)
+    var count = 0
+    var found = false
+    while facts.next(&r, &record) {
+        count += 1
+        if count > 256 || record.tag != facts.SOURCE || record.name[0] == 0 ||
+           record.site.size > 0x1000000 || length(record.detail) != record.site.size {
+            fatal("invalid editor document")
+        }
+        let s = alloc_one(Source, a)
+        s.index = index
+        s.path = record.name
+        s.line = 1
+        s.data = record.detail
+        s.len = record.site.size
+        s.next = opt.project.overlay
+        opt.project.overlay = s
+        if equal(s.path, path) { found = true }
+    }
+    if r.failed || !found { fatal("missing editor document") }
+    let root = opt.project.root
+    if root != null && has_suffix(root.entry, ".jhp") && has_suffix(path, ".jhp") {
+        let entry = editor_host.canonical(a, file_at(a, root.dir, root.entry))
+        if project { opt.path = entry }
+        else if !equal(entry, path) {
+            var candidate = zeroed(facts.Record)
+            candidate.tag = facts.PROJECT
+            facts.emit(index, &candidate)
+        }
+    }
+    opt
+}
+
+fn overlay_file(pr: *Project, path: *u8) -> *Source {
+    let name = editor_host.canonical(pr.mem, path)
+    var s = pr.overlay
+    while s != null {
+        if equal(s.path, name) || equal(s.path, path) { return s }
+        s = s.next
+    }
+    null
+}
+
+fn project_identity(a: *Arena, pr: *Project, path: *u8, site: *Token) -> SourceIdentity {
+    if pr.overlay != null {
+        let s = overlay_file(pr, path)
+        if s != null { return source_identity(a, s.path, null) }
+    }
+    source_identity(a, path, site)
+}
+
+fn project_source(a: *Arena, pr: *Project, path: *u8, site: *Token) -> *Source {
+    if pr.overlay == null { return read_source(a, path) }
+    let snapshot = overlay_file(pr, path)
+    var s: *Source = null
+    if snapshot != null {
+        s = alloc_one(Source, a)
+        *s = *snapshot
+        s.next = null
+        s.path = path
+    } else {
+        let info = os_file_info(path, true)
+        if info.status != 0 || info.kind != REGULAR_FILE {
+            if site != null { report(site, "cannot open source ", path) }
+            fatal("cannot open editor source")
+        }
+        s = read_source(a, path)
+    }
+    if length(s.data) != s.len { fatal("editor sources must not contain NUL") }
+    s.index = pr.overlay.index
+    s.file_id = facts.add_source(s.index, editor_host.canonical(a, path), s.data, s.len)
+    s
+}
+
+fn index_offset(t: *Token) -> i64 { t.line_start + t.col - 1 }
+
+fn index_span(t: *Token) -> facts.Span {
+    var pos = zeroed(facts.Span)
+    if t == null || t.src == null || t.src.file_id == 0 { return pos }
+    let s = t.src
+    let start = index_offset(t)
+    if start < 0 || start > s.len { return pos }
+    pos.file = s.file_id
+    pos.start = start
+    pos.size = t.size
+    if t.kind == TK_STR && start < s.len {
+        let ch = s.data[start]
+        if ch == 34 || ch == 39 || ch == 96 {
+            var end = start + 1
+            while end < s.len && s.data[end] != ch {
+                if ch != 96 && s.data[end] == 92 && end + 1 < s.len { end += 1 }
+                end += 1
+            }
+            pos.size = end - start + 1
+        } else {
+            // Dotted imports expand into synthetic @alias/path strings.
+            pos.size = 0
+            while start + pos.size < s.len {
+                let c = s.data[start + pos.size]
+                if !letter(c as i64) && !ascii_digit(c) { break }
+                pos.size += 1
+            }
+        }
+    }
+    if pos.size > s.len - start { pos.size = s.len - start }
+    pos
+}
+
+// Exclude invented names from elaboration, startup and generated bridges.
+fn index_name(t: *Token) -> bool {
+    if t == null || t.src == null || t.src.index == null || t.kind != TK_NAME || t.text == null { return false }
+    let i = index_offset(t)
+    i >= 0 && t.size > 0 && i + t.size <= t.src.len && equal_bytes(t.src.data + i, t.text, t.size)
+}
+
+fn index_diagnostic(t: *Token) {
+    if t.src.index == null { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.DIAGNOSTIC
+    r.site = index_span(t)
+    r.finish = editor_host.error_offset()
+    facts.emit(t.src.index, &r)
+    facts.finish(t.src.index)
+}
+
+fn index_goal(site: *Token, stop: *Token, start: i64) {
+    if site.src.index == null { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.GOAL
+    r.site = index_span(site)
+    r.target = index_span(stop)
+    r.scope = start
+    r.finish = editor_host.error_offset()
+    facts.emit(site.src.index, &r)
+}
+
+fn index_reference(t: *Token, decl: *Token) {
+    if !index_name(t) || !index_name(decl) || t == decl { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.REFERENCE
+    r.site = index_span(t)
+    r.target = index_span(decl)
+    if r.site.file == r.target.file && r.site.start == r.target.start { return }
+    facts.emit(t.src.index, &r)
+}
+
+fn index_directive(t: *Token, target: *Source) {
+    if t == null || t.src.index == null || target == null || target.file_id == 0 { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.DIRECTIVE
+    r.site = index_span(t)
+    r.target.file = target.file_id
+    facts.emit(t.src.index, &r)
+}
+
+fn index_include(t: *Token, s: *Source, module_source: *Source) {
+    if t == null || t.src.index == null { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.INCLUDE
+    r.site = index_span(t)
+    r.target.file = s.file_id
+    r.scope = module_source.file_id
+    facts.emit(t.src.index, &r)
+}
+
+// A title is the original signature, with a single space across lines.
+// Source text and local type names come from the front end, never a second
+// lexer in the language server.
+fn index_title(a: *Arena, s: *Source, start: i64, end: i64) -> *u8 {
+    let b = buffer(a)
+    var i = start
+    var gap = false
+    while i < end && i < s.len && i - start < 2048 {
+        let ch = s.data[i]
+        if ascii_space(ch) { gap = true }
+        else {
+            if gap && b.len > 0 { push(b, 32) }
+            push(b, ch as i64)
+            gap = false
+        }
+        i += 1
+    }
+    as_c_string(b)
+}
+
+fn index_declaration(t: *Token, kind: i64, detail: *u8, finish: i64, scope: i64, owner: *Token) {
+    if !index_name(t) { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.DECLARATION
+    r.site = index_span(t)
+    r.kind = kind
+    r.finish = finish
+    r.scope = scope
+    r.name = t.text
+    r.detail = detail
+    r.target = index_span(owner)
+    facts.emit(t.src.index, &r)
+}
+
+fn index_kind(t: *Token) -> i64 {
+    if spelled(t, "struct") || spelled(t, "union") { return facts.STRUCT }
+    if spelled(t, "type") || spelled(t, "hit") { return facts.ENUM }
+    if spelled(t, "const") { return facts.CONSTANT }
+    if spelled(t, "signature") { return facts.INTERFACE }
+    if spelled(t, "module") { return facts.MODULE }
+    facts.FUNCTION
+}
+
+fn index_item(item: *Item, name: *Token, end: *Token) {
+    if !index_name(name) { return }
+    let s = name.src
+    let a = s.index.mem
+    let kind = index_kind(item.keyword)
+    var header = index_offset(name) + name.size
+    var finish = header
+    var t = name.next
+    var body = false
+    while t != null && t != end && t.src == s && t.kind != TK_EOF {
+        if spelled(t, "{") && t.close != null && t.close.next == end { body = true }
+        if spelled(t, "{") && (kind == facts.STRUCT || kind == facts.MODULE) { body = true }
+        finish = index_offset(t) + t.size
+        if !body && t.kind == TK_STR { finish = index_offset(t) + index_span(t).size }
+        if !body { header = finish }
+        t = t.next
+    }
+    let title = index_title(a, s, index_offset(item.keyword), header)
+    var owner: *Token = null
+    if scope_of(name) != null { owner = scope_of(name).name }
+    index_declaration(name, kind, title, finish, 0, owner)
+}
+
+fn index_local(t: *Token, ty: *Ty, writable: bool, end: *Token) {
+    if !index_name(t) { return }
+    let a = t.src.index.mem
+    let label = if writable { "var " } else { "let " }
+    var type_name = ty.name
+    if type_name == null { type_name = "?" }
+    let title = join(a, label, join(a, t.text, join(a, ": ", type_name)))
+    var scope = t.src.len + 1
+    if end != null && end.src == t.src { scope = index_offset(end) }
+    var base = ty
+    while base.kind == TY_PTR { base = base.base }
+    if base.family != null { base = base.family }
+    var owner: *Token = null
+    if base.symbol != null { owner = base.symbol.token }
+    index_declaration(t, facts.VARIABLE, title, 0, scope, owner)
+}
+
+fn index_field(f: *Field, owner: *Token) {
+    if !index_name(f.name) { return }
+    let a = f.name.src.index.mem
+    let name = f.name.text
+    let detail = if f.ty.name == null { name } else { join(a, name, join(a, ": ", f.ty.name)) }
+    index_declaration(f.name, facts.FIELD, detail, 0, if f.hidden { 1 } else { 0 }, owner)
+}
+
+fn index_import(site: *Token, prefix: *u8, name: *u8, target: *Token, stop: *Token) {
+    if site == null || site.src.index == null || !index_name(target) { return }
+    var r = zeroed(facts.Record)
+    r.tag = facts.IMPORT
+    r.site = index_span(site)
+    r.target = index_span(target)
+    r.name = name
+    r.detail = prefix
+    if stop != null && stop.src == site.src { r.scope = index_offset(stop) }
+    facts.emit(site.src.index, &r)
+}
+
+fn index_alias(site: *Token, name: *u8, m: *Module) {
+    if site == null || site.src.index == null || m == null { return }
+    if m.name != null { index_reference(site, m.name) }
+    else { index_directive(site, m.source) }
+    var b = m.exports
+    while b != null {
+        if b.global != null { index_import(site, name, b.name, b.global.token, null) }
+        else if b.alias != null { index_import(site, name, b.name, b.site, null) }
+        b = b.exported
+    }
+}

@@ -1,0 +1,300 @@
+struct Choices {
+    output: *Buffer, prefix: *u8, seen: *map.Map(*u8, bool), count: i64
+}
+
+fn completion_kind(kind: i64) -> i64 {
+    if kind == facts.FUNCTION { return 3 }
+    if kind == facts.STRUCT { return 22 }
+    if kind == facts.MODULE { return 9 }
+    if kind == facts.FIELD { return 5 }
+    if kind == facts.CONSTANT { return 21 }
+    if kind == facts.MEMBER { return 20 }
+    if kind == facts.ENUM { return 13 }
+    if kind == facts.INTERFACE { return 8 }
+    if kind == 0 { return 14 }
+    6
+}
+
+fn offer(c: *Choices, name: *u8, detail: *u8, kind: i64) {
+    let b = c.output
+    if c.count >= 4096 || b.len > 0x800000 || !has_prefix(name, c.prefix) ||
+        !map.put(c.seen, name, true) { return }
+    if c.count > 0 { push(b, 44) }
+    c.count += 1
+    append_string(b, "{\"label\":")
+    json.quote(b, name)
+    append_string(b, ",\"kind\":")
+    append_int(b, completion_kind(kind))
+    if detail != null && detail[0] != 0 {
+        append_string(b, ",\"detail\":")
+        json.quote(b, detail)
+    }
+    push(b, 125)
+}
+
+fn words(c: *Choices, list: *u8) {
+    var i = 0
+    while list[i] != 0 {
+        let start = i
+        while list[i] != 0 && list[i] != ' ' { i += 1 }
+        offer(c, substring(c.output.arena, list + start, i - start), null, 0)
+        if list[i] == ' ' { i += 1 }
+    }
+}
+
+fn word_start(data: *u8, at: i64) -> i64 {
+    var i = at
+    while i > 0 && name_byte(data[i - 1]) { i -= 1 }
+    i
+}
+
+fn before_space(data: *u8, pos: i64) -> i64 {
+    var i = pos
+    while i > 0 && ascii_space(data[i - 1]) { i -= 1 }
+    i
+}
+
+fn visible(r: *facts.Record, at: i64) -> bool {
+    r.scope == 0 || (r.site.start < at && at <= r.scope)
+}
+
+fn local_owner(f: *File, name: *u8, at: i64) -> facts.Span {
+    var e = f.first
+    var owner = zeroed(facts.Span)
+    while e != null {
+        let r = &e.record
+        if equal(r.name, name) && visible(r, at) {
+            if r.kind == facts.VARIABLE { owner = r.target }
+            else if r.kind == facts.ENUM { owner = r.site }
+        }
+        e = e.next
+    }
+    owner
+}
+
+fn complete_file(c: *Choices, f: *File, at: i64, qualifier: *u8) {
+    let qualified = qualifier[0] != 0
+    if qualified {
+        let owner = local_owner(f, qualifier, at)
+        if valid(f.graph, owner) {
+            let type_file = f.graph.files[owner.file]
+            var field = type_file.first
+            while field != null {
+                let r = &field.record
+                if (r.kind == facts.FIELD || r.kind == facts.MEMBER) && r.target.start == owner.start &&
+                   r.target.file == owner.file && (r.scope == 0 || f.module_id == type_file.module_id) {
+                    offer(c, r.name, r.detail, r.kind)
+                }
+                field = field.next
+            }
+            return
+        }
+    } else {
+        // Bindings closest to the cursor take precedence over top-level
+        // declarations, imports and the Script prelude.
+        var locals: *Entry = null
+        var item = f.first
+        while item != null {
+            let r = &item.record
+            if r.scope != 0 && r.kind != facts.FIELD && visible(r, at) { attach(c.output.arena, &locals, r) }
+            item = item.next
+        }
+        while locals != null {
+            let r = &locals.record
+            offer(c, r.name, r.detail, r.kind)
+            locals = locals.next
+        }
+    }
+    var i = 1
+    while i <= f.graph.count && c.count < 4096 {
+        let part = f.graph.files[i]
+        if part.module_id == f.module_id { complete_module(c, f, part, at, qualifier) }
+        i += 1
+    }
+    if qualified { return }
+    var builtin = f.graph.builtins
+    while builtin != null {
+        let r = &builtin.record
+        if r.site.file == 0 { offer(c, r.name, r.detail, r.kind) }
+        builtin = builtin.next
+    }
+}
+
+fn complete_module(c: *Choices, f: *File, part: *File, at: i64, qualifier: *u8) {
+    let qualified = qualifier[0] != 0
+    if !qualified {
+        var item = part.first
+        while item != null {
+            let r = &item.record
+            if r.scope == 0 && r.kind != facts.FIELD && (r.target.file == 0 || r.kind == facts.MEMBER) {
+                offer(c, r.name, r.detail, r.kind)
+            }
+            item = item.next
+        }
+    }
+    var imp = part.imports
+    while imp != null && c.count < 4096 {
+        let r = &imp.record
+        imp = imp.next
+        if (part != f && r.scope != 0) || !visible(r, at) { continue }
+        if !qualified && r.detail[0] != 0 {
+            offer(c, r.detail, "module", facts.MODULE)
+        } else if equal(r.detail, qualifier) && has_prefix(r.name, c.prefix) {
+            let def = declaration(f.graph.files[r.target.file], r.target.start)
+            if def != null { offer(c, r.name, def.detail, def.kind) }
+            else { offer(c, r.name, null, if has_suffix(f.path, ".jhps") { facts.FUNCTION } else { facts.MODULE }) }
+        }
+    }
+}
+
+fn qualifier_at(a: *Arena, data: *u8, start: i64) -> *u8 {
+    let end = before_space(data, start)
+    if end > 0 && data[end - 1] == '.' {
+        let stop = before_space(data, end - 1)
+        let name = word_start(data, stop)
+        return substring(a, data + name, stop - name)
+    }
+    ""
+}
+
+fn completions(b: *Buffer, d: *Document, at: i64) {
+    let data = d.text.data
+    let start = word_start(data, at)
+    let qualifier = qualifier_at(b.arena, data, start)
+    var c = zeroed(Choices)
+    c.output = b
+    c.prefix = substring(b.arena, data + start, at - start)
+    c.seen = map.new(*u8, bool, b.arena, hash_name, equal)
+    push(b, 91)
+    if d.graph.root != null { complete_file(&c, d.graph.root, at, qualifier) }
+    if qualifier[0] == 0 {
+        words(&c, "fn let var pub if else while break continue return true false null import as")
+        if d.script { words(&c, "for in try catch throw yield") }
+        else {
+            words(&c, "const struct union type match module open include signature implements comptime verified requires ensures")
+            words(&c, "def theorem opaque hit by exact apply intro refl Path Type Bool bool i64 i32 u64 u32 u8 f32 f64")
+            words(&c, "zeroed size_of align_of offset_of slice_from")
+        }
+    }
+    push(b, 93)
+}
+
+struct Call {
+    open: i64, arg: i64, close: u8
+}
+
+// Find the innermost call at the cursor even when its ')' is still
+// missing. Do not count commas inside comments, strings or nested groups.
+fn call_at(data: *u8, end: i64) -> Call {
+    var stack = zeroed([128]Call)
+    var depth = 0
+    var comments = 0
+    var quote: u8 = 0
+    var i = 0
+    while i < end {
+        let c = data[i]
+        i += 1
+        if quote != 0 {
+            if c == 92 && quote != 96 && i < end { i += 1 }
+            else if c == quote { quote = 0 }
+        } else if comments > 0 {
+            if i < end && c == '*' && data[i] == '/' { comments -= 1; i += 1 }
+            else if i < end && c == '/' && data[i] == '*' { comments += 1; i += 1 }
+        } else if i < end && c == '/' && data[i] == '/' {
+            while i < end && data[i] != 10 { i += 1 }
+        } else if i < end && c == '/' && data[i] == '*' { comments = 1; i += 1 }
+        else if c == 34 || c == 39 || c == 96 { quote = c }
+        else if c == '(' || c == '[' || c == '{' {
+            if depth == 128 { return zeroed(Call) }
+            let close: u8 = if c == '(' { ')' } else if c == '[' { ']' } else { '}' }
+            stack[depth] = Call { open: i - 1, arg: 0, close: close }
+            depth += 1
+        } else if depth > 0 && stack[depth - 1].close == c { depth -= 1 }
+        else if depth > 0 && c == ',' { stack[depth - 1].arg += 1 }
+    }
+    if depth == 0 || stack[depth - 1].close != ')' { return zeroed(Call) }
+    stack[depth - 1]
+}
+
+// When the closing parenthesis is still missing the compiler may stop
+// before lowering the call. Search the scopes and imports it did resolve.
+fn incomplete_call(a: *Arena, f: *File, end: i64) -> *facts.Record {
+    let data = f.text.data
+    let start = word_start(data, end)
+    if start == end { return null }
+    let name = substring(a, data + start, end - start)
+    let qualifier = qualifier_at(a, data, start)
+    var result: *facts.Record = null
+    if qualifier[0] == 0 {
+        var e = f.first
+        while e != null {
+            if equal(e.record.name, name) && visible(&e.record, end) { result = &e.record }
+            e = e.next
+        }
+        if result != null { return result }
+    }
+    var imp = f.imports
+    while imp != null {
+        let r = &imp.record
+        if equal(r.detail, qualifier) && equal(r.name, name) && visible(r, end) {
+            let target = follow(f.graph, r.target)
+            if valid(f.graph, target) { return declaration(f.graph.files[target.file], target.start) }
+        }
+        imp = imp.next
+    }
+    if qualifier[0] == 0 {
+        var builtin = f.graph.builtins
+        while builtin != null {
+            if builtin.record.site.file == 0 && equal(builtin.record.name, name) { return &builtin.record }
+            builtin = builtin.next
+        }
+    }
+    null
+}
+
+fn signature(b: *Buffer, d: *Document, at: i64) {
+    let f = d.graph.root
+    if f == null { return }
+    let call = call_at(d.text.data, at)
+    let end = before_space(d.text.data, call.open)
+    if end == 0 { return }
+    var hit = selected(f, end - 1)
+    if hit.definition == null { hit.definition = incomplete_call(b.arena, f, end) }
+    if hit.definition == null || hit.definition.kind != facts.FUNCTION { return }
+    let label = hit.definition.detail
+    var i = 0
+    while label[i] != 0 && label[i] != '(' { i += 1 }
+    if label[i] == 0 { return }
+    append_string(b, "{\"signatures\":[{\"label\":")
+    json.quote(b, label)
+    append_string(b, ",\"parameters\":[")
+    i += 1
+    var start = i
+    var count = 0
+    var depth = 0
+    var quote: u8 = 0
+    while label[i] != 0 {
+        let ch = label[i]
+        if quote != 0 {
+            if ch == 92 && quote != 96 && label[i + 1] != 0 { i += 1 }
+            else if ch == quote { quote = 0 }
+        } else if ch == 34 || ch == 39 || ch == 96 { quote = ch }
+        else if depth == 0 && (ch == ',' || ch == ')') {
+            while start < i && ascii_space(label[start]) { start += 1 }
+            if i > start {
+                if count > 0 { push(b, 44) }
+                append_string(b, "{\"label\":")
+                json.quote_bytes(b, label + start, i - start)
+                push(b, 125)
+                count += 1
+            }
+            if ch == ')' { break }
+            start = i + 1
+        } else if ch == '(' || ch == '[' || ch == '{' { depth += 1 }
+        else if ch == ')' || ch == ']' || ch == '}' { depth -= 1 }
+        i += 1
+    }
+    append_string(b, "]}],\"activeSignature\":0,\"activeParameter\":")
+    append_int(b, if call.arg < count { call.arg } else { 0 })
+    push(b, 125)
+}

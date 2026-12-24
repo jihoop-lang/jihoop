@@ -1,0 +1,174 @@
+// Private wire format between the language server and an isolated checker.
+// All offsets refer to the exact UTF-8 snapshot supplied by SOURCE. No
+// pointers or host layout cross the process boundary. Strings are counted.
+import "../../lib/std/arena.jhp" *
+import "../../lib/std/bytes.jhp" { length, equal_bytes }
+import "../../lib/std/io.jhp" { write_all, fatal }
+
+pub const LIMIT = 67108864
+pub const SOURCE = 1
+pub const DECLARATION = 2
+pub const REFERENCE = 3
+pub const IMPORT = 4
+pub const BUILTIN = 5
+pub const DIAGNOSTIC = 6
+pub const GOAL = 7
+pub const SCOPE = 8
+pub const DIRECTIVE = 9
+pub const PROJECT = 10
+pub const INCLUDE = 11
+
+// SymbolKind values used in document and workspace symbols.
+pub const MODULE = 2
+pub const FIELD = 8
+pub const ENUM = 10
+pub const INTERFACE = 11
+pub const FUNCTION = 12
+pub const VARIABLE = 13
+pub const CONSTANT = 14
+pub const MEMBER = 22
+pub const STRUCT = 23
+pub const PARAMETER = 26
+
+pub struct Span { file: i64, start: i64, size: i64 }
+
+pub struct Record {
+    tag: i64, site: Span, target: Span
+    kind: i64, finish: i64, scope: i64
+    name: *u8, detail: *u8
+}
+
+pub struct Output {
+    mem: *Arena, data: *Buffer, files: i64, full: bool
+}
+
+pub struct Reader {
+    data: *u8, size: i64, pos: i64, failed: bool
+}
+
+fn magic() -> *u8 { return "JH-INDEX-1\n" }
+
+pub fn output(a: *Arena) -> *Output {
+    let out = alloc_one(Output, a)
+    out.mem = a
+    out.data = buffer(a)
+    append_string(out.data, magic())
+    out
+}
+
+pub fn reader(data: *u8, size: i64) -> Reader {
+    var r = zeroed(Reader)
+    r.data = data
+    r.size = size
+    r.pos = length(magic())
+    r.failed = size < r.pos || !equal_bytes(data, magic(), r.pos)
+    r
+}
+
+fn put_number(b: *Buffer, n: i64) {
+    push(b, n & 255)
+    push(b, (n >> 8) & 255)
+    push(b, (n >> 16) & 255)
+    push(b, (n >> 24) & 255)
+}
+
+fn get_number(r: *Reader) -> i64 {
+    if r.pos + 4 > r.size { r.failed = true; return 0 }
+    let p = r.data + r.pos
+    r.pos += 4
+    (p[0] as i64) | ((p[1] as i64) << 8) | ((p[2] as i64) << 16) | ((p[3] as i64) << 24)
+}
+
+fn put_span(b: *Buffer, s: Span) {
+    put_number(b, s.file)
+    put_number(b, s.start)
+    put_number(b, s.size)
+}
+
+fn get_span(r: *Reader) -> Span {
+    var s = zeroed(Span)
+    s.file = get_number(r)
+    s.start = get_number(r)
+    s.size = get_number(r)
+    s
+}
+
+fn put_text(b: *Buffer, text: *u8) {
+    let n = if text == null { 0 } else { length(text) }
+    put_number(b, n)
+    if n > 0 { append(b, text, n) }
+    push(b, 0)
+}
+
+fn get_text(r: *Reader) -> *u8 {
+    let n = get_number(r)
+    if r.failed || n >= r.size - r.pos || r.data[r.pos + n] != 0 { r.failed = true; return "" }
+    let s = r.data + r.pos
+    r.pos += n + 1
+    s
+}
+
+pub fn emit(out: *Output, rec: *Record) {
+    if out == null || out.full { return }
+    let b = out.data
+    let old = b.len
+    push(b, rec.tag)
+    put_span(b, rec.site)
+    if rec.tag == SOURCE {
+        put_text(b, rec.name)
+        put_text(b, rec.detail)
+    } else if rec.tag == REFERENCE || rec.tag == DIRECTIVE {
+        put_span(b, rec.target)
+    } else {
+        put_span(b, rec.target)
+        put_number(b, rec.kind)
+        put_number(b, rec.finish)
+        put_number(b, rec.scope)
+        put_text(b, rec.name)
+        put_text(b, rec.detail)
+    }
+    if b.len > LIMIT {
+        b.len = old
+        out.full = true
+    }
+}
+
+pub fn next(r: *Reader, rec: *Record) -> bool {
+    if r.failed || r.pos >= r.size { return false }
+    *rec = zeroed(Record)
+    rec.tag = r.data[r.pos] as i64
+    r.pos += 1
+    rec.site = get_span(r)
+    if rec.tag == SOURCE {
+        rec.name = get_text(r)
+        rec.detail = get_text(r)
+    } else if rec.tag == REFERENCE || rec.tag == DIRECTIVE {
+        rec.target = get_span(r)
+    } else if rec.tag > SOURCE && rec.tag <= INCLUDE {
+        rec.target = get_span(r)
+        rec.kind = get_number(r)
+        rec.finish = get_number(r)
+        rec.scope = get_number(r)
+        rec.name = get_text(r)
+        rec.detail = get_text(r)
+    } else { r.failed = true }
+    !r.failed
+}
+
+pub fn add_source(out: *Output, path: *u8, text: *u8, size: i64) -> i64 {
+    var rec = zeroed(Record)
+    rec.tag = SOURCE
+    out.files += 1
+    rec.site.file = out.files
+    rec.site.size = size
+    rec.name = path
+    rec.detail = text
+    emit(out, &rec)
+    out.files
+}
+
+pub fn finish(out: *Output) {
+    if out == null { return }
+    if out.full { fatal("editor index exceeds 64 MiB") }
+    if !write_all(1, out.data.data, out.data.len) { fatal("cannot return editor index") }
+}

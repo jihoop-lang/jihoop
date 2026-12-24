@@ -211,7 +211,11 @@ out/tree
 ```
 
 The two Option runs print `answer = 42` and `answer = 44`. The tree evaluator
-prints `42`. The compiler can also cross-compile from
+prints `42`. To edit `.jhp` files, set your editor's
+[language server](docs/compiler.md#language-server) command to
+`out/jihoop lsp --stdio` from this build.
+
+The compiler can also cross-compile from
 x86-64 Linux to AArch64 Linux. Run
 `out/jihoop build --target aarch64 examples/tree.jhp -o out/tree.arm64`
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.

@@ -1,0 +1,438 @@
+// An open document owns its text and the most recent check of its import
+// graph separately. Invalidate importers before releasing an old graph.
+const MAX_DOCUMENTS = 128
+const MAX_FILES = 4096
+const MAX_TEXT = 33554432
+
+struct Server {
+    env: **u8, executable: *u8, script: bool
+    phase: i64, bytes: bool, hierarchical: bool, failed: bool
+    documents: [128]Document, count: i64, total: i64
+}
+
+struct Document {
+    mem: *Arena, path: *u8, uri: *u8, text: wire.Text, version: i64
+    script: bool, graph: *Graph, dirty: bool, fragment: bool
+}
+
+struct Graph {
+    mem: *Arena, files: **File, count: i64, root: *File
+    problem: facts.Span, message: *u8, complete: bool, project: bool
+    builtins: *Entry
+}
+
+struct File {
+    graph: *Graph, id: i64, module_id: i64, path: *u8, text: wire.Text
+    declarations: *map.Map(i64, *facts.Record)
+    first: *Entry, last: *Entry, refs: *Link, directives: *Link
+    imports: *Entry, goals: *Entry
+}
+
+fn hash_offset(pos: i64) -> i64 { pos }
+fn same_offset(a: i64, b: i64) -> bool { a == b }
+
+struct Entry {
+    record: facts.Record, next: *Entry
+}
+
+struct Link {
+    site: facts.Span, target: facts.Span, next: *Link
+}
+
+fn find_doc(w: *Server, name: *u8) -> *Document {
+    var i = 0
+    while i < w.count {
+        if equal(w.documents[i].path, name) { return &w.documents[i] }
+        i += 1
+    }
+    null
+}
+
+fn request_path(a: *Arena, uri: *u8) -> *u8 {
+    let name = wire.file_path(a, uri)
+    if name == null { return null }
+    host.canonical(a, name)
+}
+
+fn document(w: *Server, a: *Arena, uri: *u8) -> *Document {
+    if uri == null { return null }
+    var i = 0
+    while i < w.count {
+        if equal(uri, w.documents[i].uri) { return &w.documents[i] }
+        i += 1
+    }
+    let path = request_path(a, uri)
+    if path == null { return null }
+    find_doc(w, path)
+}
+
+fn uri_of(w: *Server, a: *Arena, f: *File) -> *u8 {
+    let d = find_doc(w, f.path)
+    if d != null { return d.uri }
+    wire.file_uri(a, f.path)
+}
+
+fn find_file(g: *Graph, path: *u8) -> *File {
+    if g == null { return null }
+    var i = 1
+    while i <= g.count {
+        if equal(g.files[i].path, path) { return g.files[i] }
+        i += 1
+    }
+    null
+}
+
+fn valid(g: *Graph, s: facts.Span) -> bool {
+    s.file > 0 && s.file <= g.count && s.start + s.size <= g.files[s.file].text.size
+}
+
+fn attach(a: *Arena, head: **Entry, rec: *facts.Record) {
+    let e = alloc_one(Entry, a)
+    e.record = *rec
+    e.next = *head
+    *head = e
+}
+
+fn link(head: **Link, g: *Graph, rec: *facts.Record) {
+    let old = *head
+    if old != null && old.site.start == rec.site.start && old.target.file == rec.target.file &&
+        old.target.start == rec.target.start { return }
+    let l = alloc_one(Link, g.mem)
+    l.site = rec.site
+    l.target = rec.target
+    l.next = old
+    *head = l
+}
+
+fn add_record(g: *Graph, rec: *facts.Record, stderr: *Buffer) -> bool {
+    let a = g.mem
+    let s = rec.site
+    if rec.tag == facts.SOURCE {
+        if g.count == MAX_FILES || s.file != g.count + 1 || length(rec.detail) != s.size ||
+            s.size > wire.MAX_SOURCE || rec.name[0] == 0 { return false }
+        let f = alloc_one(File, a)
+        f.graph = g
+        f.id = s.file
+        f.module_id = s.file
+        f.path = rec.name
+        f.declarations = map.new(i64, *facts.Record, a, hash_offset, same_offset)
+        f.text = wire.source(a, rec.detail, s.size)
+        g.count += 1
+        g.files[g.count] = f
+        return true
+    }
+    if rec.tag == facts.PROJECT { g.project = true; return true }
+    if rec.tag == facts.BUILTIN { attach(a, &g.builtins, rec); return true }
+    if !valid(g, s) { return false }
+    let f = g.files[s.file]
+    if rec.tag == facts.DIAGNOSTIC { g.problem = s; return true }
+    if rec.tag == facts.GOAL {
+        if rec.finish <= stderr.len && rec.scope < rec.finish {
+            rec.detail = substring(a, stderr.data + rec.scope, rec.finish - rec.scope)
+            attach(a, &f.goals, rec)
+        }
+        return true
+    }
+    if rec.tag == facts.DECLARATION {
+        if s.size == 0 || s.size != length(rec.name) || !equal_bytes(f.text.data + s.start, rec.name, s.size) {
+            return false
+        }
+        // Specialization can revisit the same source declaration many
+        // times. Keep the first binding and index it by its byte offset.
+        if declaration(f, s.start) != null { return true }
+        let e = alloc_one(Entry, a)
+        e.record = *rec
+        map.put(f.declarations, s.start, &e.record)
+        if f.last == null { f.first = e } else { f.last.next = e }
+        f.last = e
+        return true
+    }
+    if rec.tag == facts.SCOPE {
+        let decl = declaration(f, s.start)
+        if decl != null { decl.scope = rec.scope }
+        return true
+    }
+    if !valid(g, rec.target) { return false }
+    if rec.tag == facts.REFERENCE { link(&f.refs, g, rec) }
+    else if rec.tag == facts.DIRECTIVE { link(&f.directives, g, rec) }
+    else if rec.tag == facts.INCLUDE {
+        if rec.scope < 1 || rec.scope > g.count { return false }
+        g.files[rec.target.file].module_id = rec.scope
+        link(&f.directives, g, rec)
+    }
+    else if rec.tag == facts.IMPORT { attach(a, &f.imports, rec) }
+    else { return false }
+    true
+}
+
+fn load_index(g: *Graph, result: *process.Result, path: *u8) -> i64 {
+    let stdout = result.stdout
+    let saved = substring(g.mem, stdout.data, stdout.len)
+    var reader = facts.reader(saved, stdout.len)
+    var rec = zeroed(facts.Record)
+    var error_start = 0
+    var count = 0
+    while facts.next(&reader, &rec) {
+        count += 1
+        if count > 1000000 || !add_record(g, &rec, result.stderr) { return -1 }
+        if rec.tag == facts.DIAGNOSTIC && rec.finish < result.stderr.len { error_start = rec.finish }
+    }
+    if reader.failed { return -1 }
+    g.root = find_file(g, path)
+    if g.root == null { return -1 }
+    error_start
+}
+
+fn first_error(a: *Arena, stderr: *Buffer, offset: i64) -> *u8 {
+    let data = stderr.data
+    var start = offset
+    let marker = ": error: "
+    var i = offset
+    while i < stderr.len && data[i] != 10 {
+        if i + 9 <= stderr.len && equal_bytes(data + i, marker, 9) { start = i + 9; break }
+        i += 1
+    }
+    var end = start
+    while end < stderr.len && data[end] != 10 && end - start < 4096 { end += 1 }
+    if end <= start { return "Check failed without a diagnostic" }
+    substring(a, data + start, end - start)
+}
+
+fn snapshot(w: *Server, a: *Arena) -> *Buffer {
+    let input = facts.output(a)
+    var i = 0
+    while i < w.count {
+        let d = &w.documents[i]
+        facts.add_source(input, d.path, d.text.data, d.text.size)
+        i += 1
+    }
+    input.data
+}
+
+fn analyze(w: *Server, d: *Document, project: bool) -> *Graph {
+    let a = arena()
+    let g = alloc_one(Graph, a)
+    g.mem = a
+    g.files = alloc_array(*File, a, MAX_FILES + 1)
+    let tmp = arena()
+    let input = snapshot(w, tmp)
+    var exe = w.executable
+    if d.script && !w.script {
+        exe = env.nonempty(w.env, "JIHOOP_SCRIPT")
+        if exe == null { exe = "jihoop-script" }
+    }
+    let action = if project { "--lsp-project" } else { "--lsp-check" }
+    var args = [exe, action, d.path, null]
+    var cmd = process.command(&args[0], w.env)
+    cmd.timeout_ms = 15000
+    var result = process.capture(tmp, &cmd, input.data, input.len, facts.LIMIT)
+    if result.timed_out { g.message = "Language check timed out" }
+    else if !result.started || result.error != 0 || result.signal != 0 {
+        g.message = if d.script && !w.script { "Cannot start jihoop-script. Set JIHOOP_SCRIPT to a build with LSP support." }
+            else { "Could not complete the compiler check" }
+    } else {
+        let offset = load_index(g, &result, d.path)
+        if offset < 0 && d.script && !w.script && result.code == 2 {
+            g.message = "This jihoop-script does not support LSP. Set JIHOOP_SCRIPT to a newer build."
+        } else if result.code != 0 {
+            g.message = first_error(a, result.stderr, if offset < 0 { 0 } else { offset })
+        } else if offset < 0 { g.message = "Invalid response from compiler check" }
+        else { g.complete = true }
+    }
+    release(tmp)
+    g
+}
+
+// A private include often cannot be checked on its own. Retry from the
+// manifest entry, but accept the result only if the compiler actually
+// included this file. An unrelated broken main must not mask a file error.
+fn check_document(w: *Server, d: *Document) {
+    if d.fragment {
+        let g = analyze(w, d, true)
+        if g.root != null && g.root.module_id != g.root.id { d.graph = g; return }
+        release(g.mem)
+    }
+    let direct = analyze(w, d, false)
+    if !d.fragment && !direct.complete && direct.project {
+        let g = analyze(w, d, true)
+        if g.root != null && g.root.module_id != g.root.id {
+            release(direct.mem)
+            d.graph = g
+            d.fragment = true
+            return
+        }
+        release(g.mem)
+    }
+    d.fragment = false
+    d.graph = direct
+}
+
+fn publish(w: *Server, a: *Arena, d: *Document, clear: bool) {
+    let b = buffer(a)
+    append_string(b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":")
+    json.quote(b, d.uri)
+    if !clear {
+        append_string(b, ",\"version\":")
+        append_int(b, d.version)
+    }
+    append_string(b, ",\"diagnostics\":[")
+    let g = d.graph
+    if !clear && g != null && g.message != null {
+        var start = 0
+        var size = 0
+        var message = g.message
+        let s = g.problem
+        if valid(g, s) {
+            let file = g.files[s.file]
+            if file == g.root {
+                start = s.start
+                size = s.size
+            } else {
+                // A closed dependency is not owned by the client. Point to
+                // the import and retain its real location in the message.
+                let label = buffer(a)
+                append_string(label, file.path)
+                push(label, 58)
+                append_int(label, wire.line_at(&file.text, s.start) + 1)
+                append_string(label, ": ")
+                append_string(label, message)
+                message = as_c_string(label)
+                if g.root != null {
+                    var ref = g.root.directives
+                    while ref != null {
+                        if ref.target.file == s.file { start = ref.site.start; size = ref.site.size; break }
+                        ref = ref.next
+                    }
+                }
+            }
+        }
+        if size == 0 && start < d.text.size { size = utf8.decode(d.text.data + start, d.text.size - start).width }
+        append_string(b, "{\"range\":")
+        wire.range(b, &d.text, start, start + size, w.bytes)
+        append_string(b, ",\"severity\":1,\"source\":")
+        json.quote(b, if d.script { "jihoop-script" } else { "jihoop" })
+        append_string(b, ",\"message\":")
+        json.quote(b, message)
+        push(b, 125)
+    }
+    append_string(b, "]}}")
+    if !wire.send(b) { w.failed = true }
+}
+
+fn invalidate(w: *Server, name: *u8, opened: bool) {
+    var i = 0
+    while i < w.count {
+        let d = &w.documents[i]
+        if name == null || equal(name, d.path) || find_file(d.graph, name) != null ||
+            (opened && d.graph != null && !d.graph.complete) {
+            if d.graph != null { release(d.graph.mem); d.graph = null }
+            d.dirty = true
+        }
+        i += 1
+    }
+}
+
+fn refresh(w: *Server, a: *Arena) {
+    var i = 0
+    while i < w.count && !w.failed {
+        let d = &w.documents[i]
+        if d.dirty {
+            check_document(w, d)
+            publish(w, a, d, false)
+            d.dirty = false
+        }
+        i += 1
+    }
+}
+
+fn replace(w: *Server, d: *Document, uri: *u8, path: *u8, version: i64, data: *u8, size: i64) {
+    let a = arena()
+    let old = d.mem
+    w.total += size - d.text.size
+    d.uri = substring(a, uri, length(uri))
+    d.path = substring(a, path, length(path))
+    d.mem = a
+    d.script = has_suffix(d.path, ".jhps")
+    d.text = wire.source(a, substring(a, data, size), size)
+    d.version = version
+    invalidate(w, d.path, old == null)
+    if old != null { release(old) }
+}
+
+fn opened(w: *Server, a: *Arena, td: *json.Value) {
+    let uri = json.get(td, "uri")
+    let path = request_path(a, uri)
+    let text = json.get(td, "text")
+    let version = json.integer(json.field(td, "version"))
+    if path == null || (!has_suffix(path, ".jhp") && !has_suffix(path, ".jhps")) ||
+       text == null || version == json.INVALID || find_doc(w, path) != null { return }
+    let n = length(text)
+    if w.count >= MAX_DOCUMENTS || w.total + n > MAX_TEXT || n > wire.MAX_SOURCE { return }
+    let d = &w.documents[w.count]
+    w.count += 1
+    replace(w, d, uri, path, version, text, n)
+}
+
+// Each range is interpreted against the previous edit in this batch. A
+// malformed change rolls the whole batch back, including the version.
+fn changed(w: *Server, d: *Document, td: *json.Value, edits: *json.Value) -> bool {
+    let version = json.integer(json.field(td, "version"))
+    if version <= d.version || edits == null || edits.kind != json.ARRAY || edits.first == null { return false }
+    var text = d.text
+    var owner: *Arena = null
+    var edit = edits.first
+    while edit != null {
+        let data = json.get(edit, "text")
+        if data == null { break }
+        let n = length(data)
+        var start = 0
+        var end = text.size
+        let range = json.field(edit, "range")
+        if range != null {
+            start = wire.offset(&text, json.field(range, "start"), w.bytes)
+            end = wire.offset(&text, json.field(range, "end"), w.bytes)
+            if start < 0 || end < start { break }
+        }
+        let size = text.size - end + start + n
+        if size > wire.MAX_SOURCE || w.total - d.text.size + size > MAX_TEXT { break }
+        let a = arena()
+        let bytes = alloc(a, size + 1)
+        copy_bytes(bytes, text.data, start)
+        copy_bytes(bytes + start, data, n)
+        copy_bytes(bytes + start + n, text.data + end, text.size - end)
+        text = wire.source(a, bytes, size)
+        if owner != null { release(owner) }
+        owner = a
+        edit = edit.next
+    }
+    if edit == null { replace(w, d, d.uri, d.path, version, text.data, text.size) }
+    if owner != null { release(owner) }
+    edit == null
+}
+
+fn close_document(w: *Server, a: *Arena, d: *Document) {
+    publish(w, a, d, true)
+    invalidate(w, d.path, false)
+    w.total -= d.text.size
+    release(d.mem)
+    w.count -= 1
+    let last = &w.documents[w.count]
+    if d != last { *d = *last }
+    *last = zeroed(Document)
+}
+
+fn synchronize(w: *Server, a: *Arena, method: *u8, params: *json.Value) {
+    let td = json.field(params, "textDocument")
+    if equal(method, "textDocument/didOpen") { opened(w, a, td) }
+    else if equal(method, "workspace/didChangeWatchedFiles") { invalidate(w, null, false) }
+    else {
+        let d = document(w, a, json.get(td, "uri"))
+        if d == null { return }
+        if equal(method, "textDocument/didClose") { close_document(w, a, d) }
+        else if equal(method, "textDocument/didSave") { invalidate(w, d.path, true) }
+        else if equal(method, "textDocument/didChange") {
+            changed(w, d, td, json.field(params, "contentChanges"))
+        }
+    }
+    refresh(w, a)
+}

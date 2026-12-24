@@ -1,0 +1,152 @@
+// Stdio is reserved for framed JSON-RPC. Checks and formatting use isolated
+// child processes, so fatal compiler errors never terminate this session.
+import "../../lib/std/arena.jhp" *
+import "../../lib/std/bytes.jhp" *
+import "../../lib/std/io.jhp" { put }
+import "../../lib/std/env.jhp" as env
+import "../../lib/std/path.jhp" as path
+import "../../lib/std/process.jhp" as process
+import "../../lib/std/utf8.jhp" as utf8
+import "../../lib/std/string.jhp" as strings
+import "../../lib/std/hashmap.jhp" as map
+import "../../lib/std/option.jhp" { value_or }
+import "../../lib/std/vec.jhp" as vec
+import "../../lib/std/sort.jhp" as sort
+import "json.jhp" as json
+import "protocol.jhp" as wire
+import "host.jhp" as host
+import "facts.jhp" as facts
+
+include "model.jhp"
+include "navigation.jhp"
+include "references.jhp"
+include "completion.jhp"
+include "features.jhp"
+
+fn initialize(w: *Server, b: *Buffer, params: *json.Value) {
+    let caps = json.field(params, "capabilities")
+    let encodings = json.field(json.field(caps, "general"), "positionEncodings")
+    if encodings != null && encodings.kind == json.ARRAY {
+        var e = encodings.first
+        while e != null {
+            let name = json.text(e)
+            if name != null && equal(name, "utf-16") { break }
+            if name != null && equal(name, "utf-8") { w.bytes = true; break }
+            e = e.next
+        }
+    }
+    let doc = json.field(caps, "textDocument")
+    w.hierarchical = json.enabled(json.field(doc, "documentSymbol"), "hierarchicalDocumentSymbolSupport")
+    w.phase = 1
+    append_string(b, "{\"capabilities\":{\"positionEncoding\":")
+    json.quote(b, if w.bytes { "utf-8" } else { "utf-16" })
+    append_string(b, `,"textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}}`)
+    append_string(b, `,"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true`)
+    append_string(b, `,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"documentFormattingProvider":true`)
+    append_string(b, `,"renameProvider":{"prepareProvider":true},"completionProvider":{"triggerCharacters":["."]}`)
+    append_string(b, `,"signatureHelpProvider":{"triggerCharacters":["(",","]}},"serverInfo":{"name":`)
+    json.quote(b, if w.script { "Jihoop Script" } else { "Jihoop" })
+    append_string(b, "}}")
+}
+
+fn reply(w: *Server, a: *Arena, id: *json.Value, result: *Buffer, code: i64, message: *u8) {
+    let b = buffer(a)
+    append_string(b, "{\"jsonrpc\":\"2.0\",\"id\":")
+    if id == null { append_string(b, "null") }
+    else if id.kind == json.STRING { json.quote_bytes(b, id.data, id.size) }
+    else { append_string(b, id.data) }
+    if code != 0 {
+        append_string(b, ",\"error\":{\"code\":")
+        append_int(b, code)
+        append_string(b, ",\"message\":")
+        json.quote(b, message)
+        push(b, 125)
+    } else {
+        append_string(b, ",\"result\":")
+        if result == null || result.len == 0 { append_string(b, "null") }
+        else { append(b, result.data, result.len) }
+    }
+    push(b, 125)
+    if !wire.send(b) { w.failed = true }
+}
+
+fn dispatch(w: *Server, a: *Arena, body: *Buffer) -> i64 {
+    let msg = json.parse(a, body.data, body.len)
+    if msg == null {
+        reply(w, a, null, null, -32700, "Parse error")
+        return -1
+    }
+    let version = json.get(msg, "jsonrpc")
+    let method = json.get(msg, "method")
+    let id = json.field(msg, "id")
+    let params = json.field(msg, "params")
+    if version == null || !equal(version, "2.0") || method == null ||
+        (id != null && id.kind != json.STRING && json.integer(id) == json.INVALID) {
+        reply(w, a, null, null, -32600, "Invalid request")
+        return -1
+    }
+    if id == null {
+        if equal(method, "exit") { return if w.phase == 2 { 0 } else { 1 } }
+        if w.phase == 1 { synchronize(w, a, method, params) }
+        return -1
+    }
+    let result = buffer(a)
+    if w.phase == 0 && !equal(method, "initialize") {
+        reply(w, a, id, null, -32002, "Server not initialized")
+        return -1
+    }
+    if w.phase == 2 || (w.phase != 0 && equal(method, "initialize")) {
+        reply(w, a, id, null, -32600, "Invalid request for this session")
+        return -1
+    }
+    if equal(method, "initialize") {
+        if params == null || params.kind != json.OBJECT {
+            reply(w, a, id, null, -32602, "Expected initialization parameters")
+            return -1
+        }
+        initialize(w, result, params)
+    } else if equal(method, "shutdown") { w.phase = 2 }
+    else {
+        let error = feature(w, result, method, params)
+        if error != 0 {
+            var reason = "Invalid parameters"
+            if error == -32601 { reason = "Method not found" }
+            if error == -32803 { reason = "Cannot apply this operation to the current source" }
+            reply(w, a, id, null, error, reason)
+            return -1
+        }
+    }
+    reply(w, a, id, result, 0, null)
+    -1
+}
+
+pub fn serve(a: *Arena, entries: **u8, script: bool) -> i64 {
+    let w = alloc_one(Server, a)
+    w.env = entries
+    w.executable = path.executable(a)
+    if w.executable == null { put(2, "Cannot locate language server executable\n"); return 1 }
+    w.script = script
+    let reader = alloc_one(wire.Reader, a)
+    let tmp = arena()
+    var status = -1
+    while status < 0 && !w.failed {
+        reset_arena(tmp)
+        let body = wire.receive(tmp, reader)
+        if body == null {
+            status = if reader.failed { 1 } else { 0 }
+            if reader.failed { put(2, "Invalid or truncated LSP frame\n") }
+            break
+        }
+        status = dispatch(w, tmp, body)
+    }
+    release(tmp)
+    var i = 0
+    while i < w.count {
+        let d = &w.documents[i]
+        if d.graph != null { release(d.graph.mem) }
+        release(d.mem)
+        i += 1
+    }
+    if w.failed { return 1 }
+    status
+}

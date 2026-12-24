@@ -1,0 +1,170 @@
+group lsp "Jihoop language server" {
+    test strings "Decode escaped keys and surrogate pairs and reject broken JSON" {
+        native "tests/lsp.jhp" "strings"
+    }
+    test positions "Round trip file URIs and convert UTF-8 or UTF-16 positions across CRLF" {
+        native "tests/lsp.jhp" "positions"
+    }
+    test headers "Refuse duplicate lengths, oversize bodies and truncated frames" {
+        run "lsp" stdin "Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}" status 1 stdout "" diagnostic "Invalid or truncated"
+        run "lsp" stdin "Content-Length: 33554433\r\n\r\n" status 1 stdout "" diagnostic "Invalid or truncated"
+        run "lsp" stdin "Content-Length: 30\r\n\r\n{}" status 1 stdout "" diagnostic "Invalid or truncated"
+    }
+    test lifecycle "Parse partial writes, preserve string IDs and reject requests outside the session" {
+        use lsp_client
+        script `
+            let msgs = l.exchange(bin, [l.request(0, "shutdown"), b"[", l.initialize(),
+                l.request("한\"글", "unknown"), l.initialize(), l.request(4, "shutdown"),
+                l.request(5, "workspace/symbol"), l.request(null, "exit")])
+            assert(msgs[0].error.code == -32002 && msgs[1].error.code == -32700)
+            assert(msgs[2].result.capabilities.textDocumentSync.change == 2)
+            assert(msgs[3].id == "한\"글" && msgs[3].error.code == -32601)
+            assert(msgs[4].error.code == -32600 && msgs[5].result == null && msgs[6].error.code == -32600)
+            let fd, peer = socket_pair()
+            let child = spawn_process([bin, "lsp"], {"stdin_fd": peer, "stdout_fd": peer})
+            fd_close(peer)
+            let data = l.frame(l.initialize())
+            for i in range(len(data)) { write_fd(fd, data[i:i+1]) }
+            var reply = b""
+            while !(b"\r\n\r\n" in reply) { reply += read_fd(fd, 1, 2000) }
+            let n = int(reply[16:-4].decode())
+            var body = b""
+            while len(body) < n { body += read_fd(fd, n - len(body), 2000) }
+            assert(json_parse(body.decode()).id == "init")
+            write_fd(fd, l.frame(l.request(null, "exit")))
+            assert(wait_process(child, 2000) == 1)
+            fd_close(fd)
+        `
+    }
+    test editing "Apply sequential UTF-16 edits atomically, skip stale versions and clear diagnostics" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/%ED%95%9C%20%23.jhp"
+            let line = "fn main() {{ let x = \"😀\"; bad() }}\r\n"
+            let at = line.find("bad") + 1
+            let emoji = line.find("😀")
+            let msgs = l.session(bin, [
+                l.opened(file, line),
+                l.changed(file, 2, [{"range": l.span(0, 0, 0), "text": " "},
+                                    {"range": l.span(0, emoji + 2, emoji + 2), "text": "x"}]),
+                l.changed(file, 3, [{"range": l.span(0, at, at+3), "text": "main"},
+                                    {"range": l.span(0, at+4, at+6), "text": "()"}]),
+                l.changed(file, 2, [{"text": "bad"}]), l.changed(file, 4, [{"text": "fn main() {{}}"}]),
+                l.closed(file), l.query(1, "hover", file, 0, 3)
+            ])
+            let ds = l.diagnostics(msgs, file)
+            assert(len(ds) == 4, str(ds))
+            assert(ds[0].diagnostics[0].range == l.span(0, at, at+3))
+            assert(ds[1].version == 3 && ds[1].diagnostics == [])
+            assert(ds[2].version == 4 && ds[2].diagnostics == [] && ds[3].diagnostics == [])
+            assert(l.result(msgs, 1) == null && !exists(tmp + "/한 #.jhp"))
+            let m = l.session(bin, [l.opened(file, line)], "utf-8")
+            assert(m[0].params.diagnostics[0].range.start.character == at + 2)
+        `
+    }
+    test imports "Follow selective and qualified imports, unsaved dependencies and close-to-disk fallback" {
+        use lsp_client
+        script `
+            let lib = "file://" + tmp + "/math.jhp"
+            let main = "file://" + tmp + "/main.jhp"
+            let saved = "pub fn old() -> i64 {{ 42 }}\n"
+            write_text(tmp + "/math.jhp", saved)
+            let code = "import \"math.jhp\" as m\nimport \"math.jhp\" {{ add as sum }}\nfn main() {{ sum(1, m.add(2, 3)) }}\n"
+            let contents = "// Adds two numbers.\npub fn add(a: i64, b: i64) -> i64 {{ a + b }}\nfn secret() {{}}"
+            let msgs = l.session(bin, [l.opened(lib, contents), l.opened(main, code),
+                l.query(1, "definition", main, 2, 13), l.query(2, "hover", main, 2, 22),
+                l.query(3, "completion", main, 2, 21), l.query(4, "definition", main, 0, 10),
+                l.query(5, "references", lib, 1, 8, {"context": {"includeDeclaration": true}}),
+                l.query(6, "rename", lib, 1, 8, {"newName": "combine"}),
+                l.changed(lib, 2, [{"text": saved}]), l.changed(lib, 3, [{"text": contents}]), l.closed(lib)])
+            assert(l.result(msgs, 1) == {"uri": lib, "range": l.span(1, 7, 10)})
+            assert("Adds two numbers." in l.result(msgs, 2).contents.value)
+            assert([item.label for item in l.result(msgs, 3)] == ["add"])
+            assert(l.result(msgs, 4).uri == lib)
+            let uses = l.result(msgs, 5)
+            assert([x.range.start.character for x in uses if x.uri == main] == [20, 27, 12, 21])
+            assert([x.range for x in uses if x.uri == lib] == [l.span(1, 7, 10)])
+            let changes = l.result(msgs, 6).changes
+            assert(len(changes[main]) == 2 && len(changes[lib]) == 1)
+            let ds = l.diagnostics(msgs, main)
+            assert([len(x.diagnostics) for x in ds] == [0, 1, 0, 1], str(ds))
+            assert(read_text(tmp + "/math.jhp") == saved)
+        `
+    }
+    test scopes "Separate shadowed locals, types, members and comments during navigation and rename" {
+        use lsp_client
+        script `
+            let uri = "file://" + tmp + "/records.jhp"
+            let code = "struct Point {{ x: i64 }}\nfn f(p: Point) -> i64 {{\n    let x = p.x\n    // x\n    if true {{ let x = 1; x }} else {{ x }}\n}}"
+            let msgs = l.session(bin, [l.opened(uri, code), l.query(1, "definition", uri, 2, 14),
+                l.query(2, "documentHighlight", uri, 2, 8), l.query(3, "hover", uri, 2, 8),
+                l.query(4, "definition", uri, 3, 7), l.query(5, "completion", uri, 2, 14),
+                l.query(6, "prepareRename", uri, 2, 8), l.query(7, "rename", uri, 2, 8, {"newName":"result"}),
+                l.query(8, "rename", uri, 2, 8, {"newName":"p"}),
+                l.query(9, "rename", uri, 2, 8, {"newName":"fn"})])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            assert(l.result(msgs, 1).range == l.span(0, 15, 16))
+            assert(len(l.result(msgs, 2)) == 2 && l.result(msgs, 3).contents.value == "let x: i64")
+            assert(l.result(msgs, 4) == null && l.result(msgs, 5)[0].label == "x")
+            assert(l.result(msgs, 6) == l.span(2, 8, 9))
+            assert([e.range.start.line for e in l.result(msgs, 7).changes[uri]] == [2, 4])
+            assert(msgs[-2].error.code == -32803 && msgs[-1].error.code == -32803)
+        `
+    }
+    test tools "Offer public members on an incomplete expression, signature help, symbols and formatting" {
+        use lsp_client
+        script `
+            let uri = "file://" + tmp + "/test.jhp"
+            let source = "import std.io\nfn add(a:i64,b:i64)->i64{{a+b}}\nfn main(){{io.print_int(add(2,add(2,3)))}}"
+            let msgs = l.session(bin, [l.opened(uri, source), l.query(1, "formatting", uri),
+                l.query(2, "documentSymbol", uri), l.request(3, "workspace/symbol", {"query": "ADD"}),
+                l.query(4, "signatureHelp", uri, 2, 29), l.query(5, "definition", uri, 2, 16),
+                l.changed(uri, 2, [{"text": "import std.io\nfn main() {{ io.pr }}"}]),
+                l.query(6, "completion", uri, 1, 17),
+                l.changed(uri, 3, [{"text": "import std.io\nfn main() {{ io.put(1, "}]),
+                l.query(7, "signatureHelp", uri, 1, 22)])
+            assert("fn add(a: i64, b: i64)" in l.result(msgs, 1)[0].newText)
+            assert([s.name for s in l.result(msgs, 2)] == ["add", "main"])
+            assert(l.result(msgs, 3)[0].location.uri == uri)
+            assert(l.result(msgs, 4).activeParameter == 1)
+            assert(l.result(msgs, 5).uri.ends_with("/std/io.jhp"))
+            assert("println" in [item.label for item in l.result(msgs, 6)])
+            assert(l.result(msgs, 7).activeParameter == 1)
+            assert(l.result(msgs, 7).signatures[0].parameters[1].label == "s: *u8")
+        `
+    }
+    test fragment "Resolve private includes from the package entry and keep unrelated errors local" {
+        use lsp_client
+        write "${tmp}/jihoop.jihoop" `package "project" { entry "main.jhp" }`
+        write "${tmp}/main.jhp" "include \"types.jhp\"\ninclude \"part.jhp\"\nfn main() {}\n"
+        write "${tmp}/types.jhp" "struct Name { value: i64 }\n"
+        write "${tmp}/jihoop.lock" "lock 1\n"
+        script `
+            let uri = "file://" + tmp + "/part.jhp"
+            let other = "file://" + tmp + "/other.jhp"
+            let code = "fn get(n: Name) -> i64 {{ n.value }}"
+            let msgs = l.session(bin, [l.opened(uri, code), l.query(1, "definition", uri, 0, 11),
+                l.query(2, "completion", uri, 0, 12), l.changed(uri, 2, [{"text": code.replace("value","wrong")}]),
+                l.opened(other, "fn f() {{ unknown() }}")])
+            let ds = l.diagnostics(msgs, uri)
+            assert(ds[0].diagnostics == [] && "unknown field wrong" in ds[1].diagnostics[0].message)
+            assert(l.result(msgs, 1).uri == "file://" + tmp + "/types.jhp")
+            assert(l.result(msgs, 2)[0].label == "Name")
+            assert("unknown name unknown" in l.diagnostics(msgs, other)[0].diagnostics[0].message)
+            assert(!exists(tmp + "/part.jhp") && read_text(tmp + "/jihoop.lock") == "lock 1\n")
+        `
+    }
+    test goals "Show checked proof goals at tactics without mixing them into diagnostics" {
+        use lsp_client
+        script `
+            let uri = "file://" + tmp + "/proof.jhp"
+            let msgs = l.session(bin, [l.opened(uri, read_text("examples/proof_search.jhp")),
+                l.query(1, "hover", uri, 6, 6), l.query(2, "hover", uri, 7, 6),
+                l.query(3, "definition", uri, 5, 19)])
+            assert(msgs[0].params.diagnostics == [])
+            assert("goal: Path(Bool, wrap(x), wrap(y))" in l.result(msgs, 1).contents.value)
+            assert("exact p" in l.result(msgs, 2).contents.value)
+            assert(l.result(msgs, 3).range == l.span(2, 7, 11))
+        `
+    }
+}

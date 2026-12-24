@@ -1,0 +1,261 @@
+import "../../lib/libjihoop/platform.jhp" { os_read, HOST_TARGET }
+import "../../lib/libjihoop/target.jhp" { WINDOWS }
+import "../../lib/std/arena.jhp" *
+import "../../lib/std/bytes.jhp" *
+import "../../lib/std/utf8.jhp" as utf8
+import "../../lib/std/io.jhp" { write_all }
+import "../../lib/std/path.jhp" as path
+import "json.jhp" as json
+
+pub const MAX_BODY = 33554432
+pub const MAX_SOURCE = 16777216
+
+// Keep unread bytes across requests, including another frame from the
+// same read. A broken header has no reliable boundary for recovery.
+pub struct Reader {
+    data: [16384]u8, pos: i64, count: i64, failed: bool
+}
+
+fn fill(r: *Reader) -> bool {
+    if r.pos < r.count { return true }
+    r.pos = 0
+    r.count = os_read(0, &r.data[0], 16384)
+    while r.count == -4 { r.count = os_read(0, &r.data[0], 16384) }
+    if r.count < 0 { r.failed = true }
+    r.count > 0
+}
+
+fn key(s: *u8, n: i64, name: *u8) -> bool {
+    if length(name) != n { return false }
+    var i = 0
+    while i < n {
+        if ascii_lower(s[i]) != name[i] { return false }
+        i += 1
+    }
+    true
+}
+
+fn headers(data: *u8, n: i64) -> i64 {
+    var i = 0
+    var size = -1
+    while i < n - 2 {
+        let first = i
+        while i < n && data[i] > 32 && data[i] < 127 && data[i] != ':' { i += 1 }
+        if i == first || i >= n || data[i] != ':' { return -1 }
+        let len = key(data + first, i - first, "content-length")
+        let mime = key(data + first, i - first, "content-type")
+        i += 1
+        while i < n && (data[i] == 32 || data[i] == 9) { i += 1 }
+        let start = i
+        while i < n && data[i] >= 32 && data[i] < 127 { i += 1 }
+        if i + 1 >= n || data[i] != 13 || data[i + 1] != 10 { return -1 }
+        var end = i
+        while end > start && data[end - 1] == ' ' { end -= 1 }
+        if len {
+            if size != -1 || end == start { return -1 }
+            size = 0
+            var j = start
+            while j < end {
+                if !ascii_digit(data[j]) { return -1 }
+                size = size * 10 + (data[j] as i64) - 48
+                if size > MAX_BODY { return -1 }
+                j += 1
+            }
+        } else if mime {
+            var j = start
+            while j + 8 <= end {
+                if key(data + j, 8, "charset=") && !key(data + j + 8, end - j - 8, "utf-8") &&
+                    !key(data + j + 8, end - j - 8, "utf8") { return -1 }
+                j += 1
+            }
+        }
+        i += 2
+    }
+    size
+}
+
+pub fn receive(a: *Arena, r: *Reader) -> *Buffer {
+    var header = zeroed([4096]u8)
+    var n = 0
+    while true {
+        if n == 4096 { r.failed = true; return null }
+        if !fill(r) {
+            if n != 0 { r.failed = true }
+            return null
+        }
+        header[n] = r.data[r.pos]
+        r.pos += 1
+        n += 1
+        if n >= 4 && equal_bytes(&header[n - 4], "\r\n\r\n", 4) { break }
+    }
+    let size = headers(&header[0], n)
+    if size < 0 { r.failed = true; return null }
+    let b = buffer(a)
+    reserve(b, size + 1)
+    while b.len < size {
+        if !fill(r) { r.failed = true; return null }
+        var take = r.count - r.pos
+        if take > size - b.len { take = size - b.len }
+        append(b, &r.data[r.pos], take)
+        r.pos += take
+    }
+    b
+}
+
+pub fn send(b: *Buffer) -> bool {
+    let head = buffer(b.arena)
+    append_string(head, "Content-Length: ")
+    append_int(head, b.len)
+    append_string(head, "\r\n\r\n")
+    write_all(1, head.data, head.len) && write_all(1, b.data, b.len)
+}
+
+pub fn file_path(a: *Arena, uri: *u8) -> *u8 {
+    if uri == null || !has_prefix(uri, "file:") { return null }
+    var i = 5
+    if has_prefix(uri + i, "//") {
+        i += 2
+        if has_prefix(uri + i, "localhost/") { i += 9 }
+    }
+    if uri[i] != '/' { return null }
+    if HOST_TARGET == WINDOWS { i += 1 }
+    let b = buffer(a)
+    while uri[i] != 0 {
+        let c = uri[i]
+        if c == '%' {
+            let hi = json.hex(uri[i + 1])
+            if hi < 0 { return null }
+            let lo = json.hex(uri[i + 2])
+            if lo < 0 || hi * 16 + lo == 0 { return null }
+            push(b, hi * 16 + lo)
+            i += 3
+        } else {
+            if c == '?' || c == '#' || c < 32 { return null }
+            push(b, c as i64)
+            i += 1
+        }
+    }
+    let name = as_c_string(b)
+    if path.root_length(name) == 0 { return null }
+    i = 0
+    while i < b.len {
+        let u = utf8.decode(name + i, b.len - i)
+        if !u.valid || u.code < 32 { return null }
+        i += u.width
+    }
+    name
+}
+
+pub fn file_uri(a: *Arena, name: *u8) -> *u8 {
+    let b = buffer(a)
+    append_string(b, if HOST_TARGET == WINDOWS { "file:///" } else { "file://" })
+    let hex = "0123456789ABCDEF"
+    var i = 0
+    while name[i] != 0 {
+        let c = name[i]
+        let lower = ascii_lower(c)
+        if path.separator(c) { push(b, 47) }
+        else if (lower >= 'a' && lower <= 'z') || ascii_digit(c) ||
+            c == '-' || c == '_' || c == '.' || c == '~' || c == ':' { push(b, c as i64) }
+        else {
+            push(b, 37)
+            push(b, hex[(c as i64) >> 4] as i64)
+            push(b, hex[(c as i64) & 15] as i64)
+        }
+        i += 1
+    }
+    as_c_string(b)
+}
+
+// Compiler locations are byte offsets. Only the boundary with the editor
+// uses negotiated character units. A CRLF terminates one line.
+pub struct Text {
+    data: *u8, size: i64, lines: *i64, count: i64
+}
+
+pub fn source(a: *Arena, data: *u8, n: i64) -> Text {
+    var t = zeroed(Text)
+    t.data = data
+    t.size = n
+    var count = 1
+    var i = 0
+    while i < n {
+        if data[i] == 10 || (data[i] == 13 && (i + 1 == n || data[i + 1] != 10)) { count += 1 }
+        i += 1
+    }
+    t.lines = alloc_array(i64, a, count)
+    t.count = count
+    var line = 1
+    i = 0
+    while i < n {
+        if data[i] == 13 && i + 1 < n && data[i + 1] == 10 { i += 1 }
+        if data[i] == 10 || data[i] == 13 { t.lines[line] = i + 1; line += 1 }
+        i += 1
+    }
+    t
+}
+
+pub fn line_at(t: *Text, offset: i64) -> i64 {
+    var lo = 0
+    var hi = t.count
+    while hi - lo > 1 {
+        let middle = (lo + hi) / 2
+        if t.lines[middle] > offset { hi = middle } else { lo = middle }
+    }
+    lo
+}
+
+pub fn line_end(t: *Text, line: i64) -> i64 {
+    if line + 1 >= t.count { return t.size }
+    var end = t.lines[line + 1] - 1
+    if end > t.lines[line] && t.data[end - 1] == 13 { end -= 1 }
+    end
+}
+
+fn units(cp: utf8.Scalar, bytes: bool) -> i64 {
+    if bytes { return cp.width }
+    if cp.code > 65535 { return 2 }
+    1
+}
+
+pub fn offset(t: *Text, pos: *json.Value, bytes: bool) -> i64 {
+    let line = json.integer(json.field(pos, "line"))
+    let ch = json.integer(json.field(pos, "character"))
+    if line < 0 || ch < 0 || line >= t.count { return -1 }
+    var i = t.lines[line]
+    let end = line_end(t, line)
+    var n = 0
+    while i < end && n < ch {
+        let cp = utf8.decode(t.data + i, end - i)
+        n += units(cp, bytes)
+        i += cp.width
+    }
+    if n > ch { return -1 }
+    i
+}
+
+pub fn position(b: *Buffer, t: *Text, at: i64, bytes: bool) {
+    let line = line_at(t, at)
+    let end = line_end(t, line)
+    var i = t.lines[line]
+    var n = 0
+    while i < at && i < end {
+        let cp = utf8.decode(t.data + i, end - i)
+        if i + cp.width > at { break }
+        n += units(cp, bytes)
+        i += cp.width
+    }
+    append_string(b, "{\"line\":")
+    append_int(b, line)
+    append_string(b, ",\"character\":")
+    append_int(b, n)
+    push(b, 125)
+}
+
+pub fn range(b: *Buffer, t: *Text, start: i64, end: i64, bytes: bool) {
+    append_string(b, "{\"start\":")
+    position(b, t, start, bytes)
+    append_string(b, ",\"end\":")
+    position(b, t, end, bytes)
+    push(b, 125)
+}

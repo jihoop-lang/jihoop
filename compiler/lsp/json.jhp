@@ -1,0 +1,264 @@
+// An arena owns one JSON-RPC message. Preserve number spellings and count
+// string bytes separately so an escaped NUL never shortens a path or method.
+import "../../lib/std/arena.jhp" *
+import "../../lib/std/bytes.jhp" *
+import "../../lib/std/utf8.jhp" as utf8
+
+pub const OBJECT = 1
+pub const ARRAY = 2
+pub const STRING = 3
+pub const NUMBER = 4
+pub const BOOLEAN = 5
+pub const NIL = 6
+pub const INVALID = -2147483649
+
+pub struct Value {
+    kind: i64, key: *u8, data: *u8, size: i64
+    first: *Value, next: *Value
+}
+
+struct Parser {
+    mem: *Arena, data: *u8, n: i64, pos: i64, nodes: i64
+}
+
+fn peek(p: *Parser) -> u8 {
+    if p.pos >= p.n { return 0 }
+    p.data[p.pos]
+}
+
+fn take(p: *Parser, c: u8) -> bool {
+    if peek(p) != c { return false }
+    p.pos += 1
+    true
+}
+
+fn space(p: *Parser) {
+    while take(p, 32) || take(p, 9) || take(p, 10) || take(p, 13) {}
+}
+
+pub fn hex(c: u8) -> i64 {
+    if ascii_digit(c) { return (c as i64) - 48 }
+    let low = ascii_lower(c)
+    if low >= 'a' && low <= 'f' { return (low as i64) - 87 }
+    -1
+}
+
+fn unit(p: *Parser) -> i64 {
+    var cp = 0
+    var i = 0
+    while i < 4 {
+        let d = hex(peek(p))
+        if d < 0 { return -1 }
+        cp = cp * 16 + d
+        p.pos += 1
+        i += 1
+    }
+    cp
+}
+
+fn escape(p: *Parser, b: *Buffer) -> bool {
+    let c = peek(p)
+    if c == 0 { return false }
+    p.pos += 1
+    if c == '"' || c == 92 || c == '/' { push(b, c as i64) }
+    else if c == 't' { push(b, 9) }
+    else if c == 'n' { push(b, 10) }
+    else if c == 'r' { push(b, 13) }
+    else if c == 'b' { push(b, 8) }
+    else if c == 'f' { push(b, 12) }
+    else if c == 'u' {
+        var cp = unit(p)
+        if cp >= 0xd800 && cp < 0xdc00 {
+            if !take(p, 92) || !take(p, 'u') { return false }
+            let low = unit(p)
+            if low < 0xdc00 || low >= 0xe000 { return false }
+            cp = 0x10000 + (cp - 0xd800) * 1024 + low - 0xdc00
+        }
+        var encoded = zeroed([4]u8)
+        let n = utf8.encode(cp, &encoded)
+        if n == 0 { return false }
+        append(b, &encoded[0], n)
+    } else { return false }
+    true
+}
+
+fn string(p: *Parser, v: *Value) -> bool {
+    if !take(p, '"') { return false }
+    var start = p.pos
+    var b: *Buffer = null
+    while true {
+        let c = peek(p)
+        if c < 32 { return false }
+        if c == '"' || c == 92 {
+            let n = p.pos - start
+            p.pos += 1
+            if b == null && c == '"' {
+                v.data = substring(p.mem, p.data + start, n)
+                v.size = n
+                return true
+            }
+            if b == null { b = buffer(p.mem) }
+            append(b, p.data + start, n)
+            if c == '"' {
+                v.data = as_c_string(b)
+                v.size = b.len
+                return true
+            }
+            if !escape(p, b) { return false }
+            start = p.pos
+        } else if c >= 128 {
+            let scalar = utf8.decode(p.data + p.pos, p.n - p.pos)
+            if !scalar.valid { return false }
+            p.pos += scalar.width
+        } else { p.pos += 1 }
+    }
+    false
+}
+
+fn digits(p: *Parser) -> bool {
+    let start = p.pos
+    while ascii_digit(peek(p)) { p.pos += 1 }
+    p.pos > start
+}
+
+fn number(p: *Parser) -> bool {
+    take(p, '-')
+    if !take(p, '0') && !digits(p) { return false }
+    if take(p, '.') && !digits(p) { return false }
+    if take(p, 'e') || take(p, 'E') {
+        if !take(p, '-') { take(p, '+'); }
+        return digits(p)
+    }
+    true
+}
+
+fn value(p: *Parser, depth: i64) -> *Value {
+    if depth > 64 || p.nodes >= 131072 { return null }
+    p.nodes += 1
+    let v = alloc_one(Value, p.mem)
+    space(p)
+    let c = peek(p)
+    if c == '{' || c == '[' {
+        p.pos += 1
+        v.kind = if c == '{' { OBJECT } else { ARRAY }
+        let stop: u8 = if c == '{' { '}' } else { ']' }
+        space(p)
+        if take(p, stop) { return v }
+        var link = &v.first
+        while true {
+            var key: *u8 = null
+            if c == '{' {
+                var k = zeroed(Value)
+                if !string(p, &k) || length(k.data) != k.size { return null }
+                key = k.data
+                space(p)
+                if !take(p, ':') { return null }
+            }
+            let child = value(p, depth + 1)
+            if child == null { return null }
+            child.key = key
+            *link = child
+            link = &child.next
+            space(p)
+            if take(p, stop) { return v }
+            if !take(p, ',') { return null }
+            space(p)
+        }
+    } else if c == '"' {
+        v.kind = STRING
+        if !string(p, v) { return null }
+    } else if c == '-' || ascii_digit(c) {
+        let start = p.pos
+        if !number(p) { return null }
+        v.kind = NUMBER
+        v.size = p.pos - start
+        v.data = substring(p.mem, p.data + start, v.size)
+    } else {
+        v.kind = BOOLEAN
+        if c == 'n' { v.data = "null"; v.kind = NIL }
+        else if c == 't' { v.data = "true" }
+        else if c == 'f' { v.data = "false" }
+        else { return null }
+        v.size = length(v.data)
+        if v.size > p.n - p.pos || !equal_bytes(p.data + p.pos, v.data, v.size) { return null }
+        p.pos += v.size
+    }
+    v
+}
+
+pub fn parse(a: *Arena, data: *u8, size: i64) -> *Value {
+    var p = zeroed(Parser)
+    p.mem = a
+    p.data = data
+    p.n = size
+    let root = value(&p, 0)
+    space(&p)
+    if p.pos != size { return null }
+    root
+}
+
+pub fn field(v: *Value, name: *u8) -> *Value {
+    if v == null || v.kind != OBJECT { return null }
+    var it = v.first
+    while it != null {
+        if equal(it.key, name) { return it }
+        it = it.next
+    }
+    null
+}
+
+pub fn text(v: *Value) -> *u8 {
+    if v == null || v.kind != STRING || length(v.data) != v.size { return null }
+    v.data
+}
+
+pub fn get(v: *Value, name: *u8) -> *u8 { text(field(v, name)) }
+
+pub fn enabled(v: *Value, name: *u8) -> bool {
+    let t = field(v, name)
+    t != null && t.kind == BOOLEAN && t.data[0] == 't'
+}
+
+pub fn integer(v: *Value) -> i64 {
+    if v == null || v.kind != NUMBER { return INVALID }
+    let negative = v.data[0] == '-'
+    var i = if negative { 1 } else { 0 }
+    var n = 0
+    while i < v.size {
+        if !ascii_digit(v.data[i]) { return INVALID }
+        n = n * 10 + (v.data[i] as i64) - 48
+        if n > 2147483648 { return INVALID }
+        i += 1
+    }
+    if negative { return -n }
+    if n == 2147483648 { return INVALID }
+    n
+}
+
+pub fn quote_bytes(b: *Buffer, data: *u8, n: i64) {
+    push(b, 34)
+    let digits = "0123456789abcdef"
+    var i = 0
+    while i < n {
+        let c = data[i]
+        if c == '"' || c == 92 { push(b, 92); push(b, c as i64) }
+        else if c == 10 { append_string(b, "\\n") }
+        else if c == 13 { append_string(b, "\\r") }
+        else if c == 9 { append_string(b, "\\t") }
+        else if c < 32 {
+            append_string(b, "\\u00")
+            push(b, digits[(c as i64) >> 4] as i64)
+            push(b, digits[(c as i64) & 15] as i64)
+        } else if c >= 128 {
+            let u = utf8.decode(data + i, n - i)
+            if u.valid { append(b, data + i, u.width) }
+            else { append_string(b, "\\ufffd") }
+            i += u.width
+            continue
+        } else { push(b, c as i64) }
+        i += 1
+    }
+    push(b, 34)
+}
+
+pub fn quote(b: *Buffer, s: *u8) { quote_bytes(b, s, length(s)) }
