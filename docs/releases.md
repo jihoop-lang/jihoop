@@ -1,5 +1,22 @@
 # Release notes
 
+## 0.14.2
+
+- `jihoop cc` can build [jihoop-boot](c.md#build-the-bootstrap-translator)
+  from its original C sources. With both checkouts side by side,
+  `jbuild test cc-boot/translator` builds the translator with `jihoop cc`
+  and the system C compiler, then compares the C they generate for Jihoop
+  byte for byte.
+- C source builds support [variadic functions and streams](c.md#variadic-functions-and-streams).
+  Use `<stdarg.h>` for promoted scalar arguments and `vfprintf` or
+  `vsnprintf` to forward them. Linux programs can open, seek and read
+  files and resolve paths with `realpath`.
+- Standalone C programs reuse memory for allocations up to 1024 bytes.
+  Integer conversions set `errno` to `ERANGE` on overflow.
+- For an [independent check of both Linux seeds](bootstrap.md#independent-seed-comparison)
+  on x86-64 Linux, run `../jihoop-boot/verify .` with a trusted system C
+  compiler. This optional check never runs either seed.
+
 ## 0.14.1
 
 - `jihoop update NAME --local DIR` can reuse a dependency resolved
