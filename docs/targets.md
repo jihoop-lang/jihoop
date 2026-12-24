@@ -315,7 +315,9 @@ For a shared flag use [load_acquire and store_release](../lib/std/atomic.jhp)
 on the same aligned `i64` as in the [handoff test](../tests/threads.jhp).
 
 One owner keeps the handle. Do not copy an active handle or join it
-concurrently. `finished` polls without reclaiming the stack. `join` waits
+concurrently. Use `thread.joinable(&worker)` to check whether the owner
+still needs to join it. This stays true after the worker exits and becomes
+false after a successful join. `finished` polls for completion. `join` waits
 for completion, releases the thread resources and returns
 zero or a negative errno. A worker returns to end its thread. Returning
 from `main` or calling `exit` ends the whole process.
@@ -330,7 +332,15 @@ signal keys. `wait_input(fd, ms)` returns positive when ready, zero on
 timeout or a negative errno. Use `size(fd, &dimensions)` to fill the
 `rows` and `cols` of a `Size`. Use `read_input(fd, buf, size)` with
 at least four bytes of space for a UTF-8 character on a Windows console.
-Redirected input stays byte-oriented.
+Redirected input stays byte-oriented. `mode.active` indicates a pending
+restore and `mode.fd` identifies its descriptor. Leave both fields
+unchanged. The saved native settings are private.
+
+After `wait_input` or `read_input`, use `libjihoop.platform.os_retryable_io(status)`
+to recognize an interrupted wait or a read that would block. Check the
+remaining time and wait for readiness again. The predicate returns false
+for EOF, timeouts, byte counts and permanent errors. This matters on
+macOS, where a read that would block returns `-35` and `-11` means deadlock.
 
 ## Unix sockets and shared memory
 
@@ -411,6 +421,16 @@ Use `os_remove` for files and `os_rmdir` for empty directories.
 A return value of zero sets `pair.open` and supplies `pair.read_fd` and
 `pair.write_fd`. A negative return value gives the error. Close each end
 separately or use `os_close_pipe(&pair)` while you still own both.
+
+To [read an empty pipe without blocking](../tests/nonblocking.jhp),
+call `os_nonblocking(pair.read_fd, true)` through `libjihoop.platform`.
+Pass `false` to restore blocking mode. Both calls return zero on success
+or a negative error. Linux and macOS accept descriptors that support
+nonblocking I/O. Windows requires a pipe handle with permission to
+read and change its mode. An empty nonblocking pipe with a live writer
+returns a retryable error from `os_read` (`-11` on Linux and Windows,
+`-35` on macOS). Once the last writer closes and the buffer is empty,
+a read returns zero.
 
 On Linux, `os_wait_fd(fd, POLLIN, ms)` waits for input or EOF. Use `POLLOUT` for
 output. It returns 1 for readiness, 0 for a timeout and a negative error

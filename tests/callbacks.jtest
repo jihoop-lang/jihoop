@@ -1,0 +1,125 @@
+group callbacks "Specialize several named functions in one call" {
+    before { needs build }
+    test result "Infer both Result parameters from the branches of a fold" {
+        exec "${bin}" "run" "examples/callbacks.jhp" stdout "42\n7\n" stderr ""
+        exec "${bin}" "run" "-O3" "examples/callbacks.jhp" stdout "42\n7\n" stderr ""
+    }
+    test hints "Infer an empty constructor from qualified callbacks in direct and piped calls" {
+        write "${tmp}/main.jhp" `type Pair(A, B) = Empty | Values(A, B)
+module Ops {
+    pub fn twice(x: i64) -> i64 { x * 2 }
+    pub fn bit(x: bool) -> i64 { x as i64 }
+}
+fn score(comptime A: type, comptime B: type, x: Pair(A, B),
+    comptime left: fn(A) -> i64, comptime right: fn(B) -> i64) -> i64 {
+    match x { Empty => 0, Values(a, b) => left(a) + right(b) }
+}
+fn main() -> i64 {
+    if score(Empty, Ops.twice, Ops.bit) != 0 { return 1 }
+    if (Empty |> score(
+        Ops.twice
+        Ops.bit,
+    )) != 0 { return 2 }
+    Values(20 + 1, false) |> score(i64, Ops.twice, Ops.bit)
+}`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+    }
+    test forward "Forward different callbacks through a generic pipeline at either stage" {
+        write "${tmp}/main.jhp" `fn first(x: i64) -> bool { x == 21 }
+fn second(x: bool) -> i64 { if x { 42 } else { 0 } }
+fn chain(comptime A: type, comptime B: type, comptime C: type, x: A,
+    comptime f: fn(A) -> B, comptime g: fn(B) -> C) -> C { x |> f |> g }
+fn forward(comptime T: type, value: T, comptime a: fn(T) -> bool,
+    comptime b: fn(bool) -> T) -> T { value |> chain(a, b) }
+fn main(argc: i64) -> i64 {
+    let n = comptime { forward(21, first, second) }
+    if n != 42 { return 1 }
+    argc + 20 |> forward(first, second)
+}`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+    }
+    test order "Reuse equal specializations and distinguish every callback position" {
+        write "${tmp}/main.jhp" `fn inc(x: i64) -> i64 { x + 1 }
+fn twice(x: i64) -> i64 { x * 2 }
+fn chain(x: i64, comptime a: fn(i64) -> i64, comptime b: fn(i64) -> i64,
+    comptime c: fn(i64) -> i64) -> i64 { c(b(a(x))) }
+fn main() -> i64 {
+    if chain(10, inc, twice, twice) != 44 { return 1 }
+    if chain(10, twice, inc, twice) != 42 { return 2 }
+    if chain(10, twice, twice, inc) != 41 { return 3 }
+    if chain(10, twice, twice, twice) != 80 { return 4 }
+    10 |> chain(twice, inc, twice)
+}`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+        script `import "testing/driver.jhps" { invoke }
+let ir = invoke([args[0], "emit-core", args[1]], output=null).stdout
+assert(ir.count(b"fn chain[") == 4)
+assert(ir.count(b"fn chain[twice, inc, twice] (1 words)") == 1)
+assert(b"call inc " in ir && b"call twice " in ir && !(b"invoke " in ir))` "${bin}" "${tmp}/main.jhp"
+    }
+    test only "Accept a callback-only parameter list with a unit result" {
+        write "${tmp}/main.jhp" `import std.io
+fn a() { io.print("A") }
+fn b() { io.print("B") }
+fn both(comptime first: fn(), comptime second: fn(),) { first(); second() }
+fn main() { both(a, b); both(b, a) }`
+        exec "${bin}" "run" "${tmp}/main.jhp" stdout "ABBA" stderr ""
+    }
+    test targets "Build a two-branch fold for native and WASI callers" {
+        exec "${bin}" "build" "--target" "x86_64" "examples/callbacks.jhp" "-o" "${tmp}/x86"
+        exec "${bin}" "build" "--target" "aarch64" "examples/callbacks.jhp" "-o" "${tmp}/arm"
+        exec "${bin}" "build" "--target" "macos" "examples/callbacks.jhp" "-o" "${tmp}/mac"
+        exec "${bin}" "build" "--target" "windows" "examples/callbacks.jhp" "-o" "${tmp}/win.exe"
+        exec "${bin}" "build" "--target" "wasm32" "examples/callbacks.jhp" "-o" "${tmp}/fold.wasm"
+    }
+}
+
+group callback-errors "Check every compile-time callback parameter and argument" {
+    before { needs build env "PATH" "" }
+    each {
+        write "${tmp}/bad.jhp" source
+        exec "${bin}" "check" "${tmp}/bad.jhp" expect
+    }
+    case duplicate "Reject a repeated callback name"
+        `fn f(comptime a: fn(), comptime a: fn()) {}
+fn main() {}`
+        status 1 diagnostic "duplicate parameter a"
+    case trailing "Reject a value parameter after a callback"
+        `fn f(comptime a: fn(), x: i64) {}
+fn main() {}`
+        status 1 diagnostic "ordinary parameters must precede comptime functions"
+    case missing "Name the omitted second callback"
+        `fn noop() {}
+fn f(comptime a: fn(), comptime b: fn()) {}
+fn main() { f(noop) }`
+        status 1 diagnostic "missing comptime function b"
+    case extra "Reject an extra callback"
+        `fn noop() {}
+fn f(comptime a: fn(), comptime b: fn()) {}
+fn main() { f(noop, noop, noop) }`
+        status 1 diagnostic "too many arguments to f"
+    case local "Do not resolve a shadowing function pointer as a named callback"
+        `fn noop() {}
+fn alias() {}
+fn f(comptime a: fn(), comptime b: fn()) {}
+fn main() { let alias = noop; f(noop, alias) }`
+        status 1 diagnostic "expected a concrete function, found alias"
+    case arity "Reject a second callback that takes an extra argument"
+        `fn noop() {}
+fn one(x: i64) {}
+fn f(comptime a: fn(), comptime b: fn()) {}
+fn main() { f(noop, one) }`
+        status 1 diagnostic "wrong number of callback parameters"
+    case conflict "Require the second callback to accept the first callback's result"
+        `fn get() -> i64 { 0 }
+fn flag(x: bool) {}
+fn f(comptime T: type, comptime a: fn() -> T, comptime b: fn(T)) { b(a()) }
+fn main() { f(get, flag) }`
+        status 1 diagnostic "expected i64, found bool"
+    case result "Check the final callback's return type against an earlier binding"
+        `fn get() -> i64 { 0 }
+fn flag() -> bool { true }
+fn f(comptime T: type, comptime a: fn() -> T, comptime b: fn() -> T) {}
+fn main() { f(get, flag) }`
+        status 1 diagnostic "expected i64, found bool"
+}

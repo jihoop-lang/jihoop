@@ -237,7 +237,16 @@ computes data layout. [model.jhp](../compiler/model.jhp) defines the
 shared types, scopes and symbol tables.
 
 [namespaces.jhp](../compiler/namespaces.jhp) collects inline modules and
-their exported members. The [module checker](../compiler/cubical/modules.jhp)
+their exported members. [signatures.jhp](../compiler/signatures.jhp)
+binds type members to the implementation's public types, substitutes
+them into the required function types and compares the results with
+the actual declarations. Each parameter exposes just the selected names.
+[module_templates.jhp](../compiler/module_templates.jhp) gives each
+application a fresh token stream for resolving names. Lookup follows
+the template's lexical scope. Diagnostics distinguish instances by the
+file that applied the template. Core contains ordinary functions and calls.
+
+The [proof module checker](../compiler/cubical/modules.jhp)
 checks the parameter types in order and shares that context across the
 body. Applying a module substitutes checked arguments into member types
 and values. An opaque member keeps a neutral head applied to the
@@ -309,10 +318,11 @@ indices through transport and elimination.
 [expr.jhp](../compiler/expr.jhp) and [control.jhp](../compiler/control.jhp)
 check and lower expressions, patterns, statements and blocks.
 [generic.jhp](../compiler/generic.jhp) interns applications by family
-and ordered type arguments. A function instance also records its
-named callback. Recursive references share the same instance.
+and ordered type arguments. A function instance also records each
+callback declaration in argument order. Recursive references with the
+same types and callbacks share the instance.
 A partial sum type can guide a constructor while checking an argument.
-The compiler fills missing parameters from the callback and result
+The compiler fills missing parameters from the callbacks and result
 after inferring the payload, then interns the complete type.
 [cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
 instructions for calls to finite, first-order `def` functions.

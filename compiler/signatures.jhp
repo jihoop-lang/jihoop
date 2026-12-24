@@ -1,0 +1,201 @@
+// A signature describes public names. Its type members are parameters
+// until a particular implementation supplies their nominal identities.
+struct ModuleSignature {
+    types: *TypeBinding
+    members: *Field
+}
+
+struct Implementation {
+    site: *Token
+    first: *Token
+    last: *Token
+    target: *Module
+    view: *Module
+    path: *Token
+    end: *Token
+    next: *Implementation
+}
+
+fn begins_signature(t: *Token) -> bool {
+    spelled(t, "signature") && t.next.kind == TK_NAME && same_line(t, t.next) && spelled(t.next.next, "{")
+}
+
+fn begins_implementation(t: *Token) -> bool {
+    spelled(t, "implements") && t.next.kind == TK_NAME && !keyword(t.next) && same_line(t, t.next)
+}
+
+// Collect the check separately from declarations. Resolving the paths
+// later allows a check to precede either the signature or its members.
+fn collect_implementation(c: *Compiler, m: *Module) {
+    take(c)
+    let check = alloc_one(Implementation, c.mem)
+    check.first = identifier(c)
+    check.last = path_end(c, check.first)
+    check.site = check.last
+    check.target = m
+    if eat(c, "for") {
+        check.path = identifier(c)
+        check.end = path_end(c, check.path)
+    }
+    check.next = c.implementations
+    c.implementations = check
+}
+
+// Type members are in scope throughout the signature, including forward
+// references. Parameters and results use the ordinary function type parser.
+fn read_signature(c: *Compiler) -> *ModuleSignature {
+    let result = alloc_one(ModuleSignature, c.mem)
+    expect(c, "{")
+    let end = c.prev.close
+    var types = &result.types
+    var t = c.tok
+    while t != end {
+        if spelled(t, "type") && t.next.kind == TK_NAME {
+            let b = alloc_one(TypeBinding, c.mem)
+            b.param = new_ty(c, t.next.text, TY_PARAM, 0)
+            b.ty = b.param
+            *types = b
+            types = &b.next
+        }
+        if t.close != null { t = t.close }
+        t = t.next
+    }
+    c.bindings = result.types
+    var member = &result.members
+    while !eat(c, "}") {
+        if eat(c, ";") { continue }
+        let kind = take(c)
+        if !spelled(kind, "type") && !spelled(kind, "fn") {
+            error(kind, "expected type or fn in module signature")
+        }
+        let f = alloc_one(Field, c.mem)
+        f.name = identifier(c)
+        if find_field(result.members, f.name.text) != null {
+            report(f.name, "duplicate signature member ", f.name.text)
+        }
+        if spelled(kind, "type") {
+            f.ty = bound_type(result.types, f.name.text)
+        } else {
+            expect(c, "(")
+            let params = fields(c, ")", true, null)
+            var ret = c.unit
+            if eat(c, "->") { ret = type_ref(c) }
+            f.ty = callable(c, params, ret, false, f.name)
+        }
+        *member = f
+        member = &f.next
+    }
+    c.bindings = null
+    return result
+}
+
+fn required_signature(first: *Token, last: *Token) -> *ModuleSignature {
+    if first == last && visible_name(first) == null { report(first, "unknown signature ", first.text) }
+    let b = selected_name(first, last)
+    if b.global == null || b.global.interface == null {
+        report(last, "expected a module signature, found ", last.text)
+    }
+    b.global.interface
+}
+
+fn signature_error(check: *Implementation, name: *u8, reason: *u8) {
+    let m = check.target
+    error_prefix(check.site)
+    put(2, "module ")
+    if m.name == null { put(2, m.source.path) } else { put(2, m.name.text) }
+    put(2, " does not implement ")
+    put(2, check.last.text)
+    put(2, ": ")
+    put(2, reason)
+    put(2, name)
+    put(2, "\n")
+    finish_error(check.site)
+}
+
+fn required_member(check: *Implementation, name: *u8) -> *Global {
+    let b = binding(check.target, name)
+    if b == null { signature_error(check, name, "missing member ") }
+    if !b.public { signature_error(check, name, "private member ") }
+    b.global
+}
+
+// Install only the requested names. The callee cannot accidentally use a
+// platform extension just because a particular argument happens to have it.
+// Check full function types once all forward declarations have signatures.
+fn prepare_signatures(c: *Compiler) {
+    var item = c.items
+    while item != null {
+        if spelled(item.keyword, "signature") {
+            c.tok = item.signature
+            item.symbol.interface = read_signature(c)
+            if c.tok != item.end { error(c.tok, "unexpected token after signature") }
+        }
+        item = item.next
+    }
+    var check = c.implementations
+    while check != null {
+        if check.view != null {
+            require_instance(check.target, check.site)
+            let spec = required_signature(check.first, check.last)
+            var f = spec.members
+            while f != null {
+                let g = required_member(check, f.name.text)
+                if g == null { signature_error(check, f.name.text, "unexpected module for ") }
+                bind_name(c, check.view, f.name.text, f.name, g, null, true)
+                f = f.next
+            }
+        }
+        check = check.next
+    }
+}
+
+fn check_signature(c: *Compiler, check: *Implementation, spec: *ModuleSignature) {
+    require_instance(check.target, check.site)
+    let args = fresh_args(c, spec.types)
+    var a = args
+    while a != null {
+        let name = a.param.name
+        let g = required_member(check, name)
+        if g == null || g.ty == null || g.init != null || g.variant != null || g.ty.params != null {
+            signature_error(check, name, "expected a concrete type for ")
+        }
+        a.ty = g.ty
+        a = a.next
+    }
+    var f = spec.members
+    while f != null {
+        if f.ty.kind == TY_FN {
+            let g = required_member(check, f.name.text)
+            if g == null || g.func == null || is_template(g.func) || g.func.c_format != null {
+                signature_error(check, f.name.text, "expected a concrete function for ")
+            }
+            let expected = substitute(c, f.ty, args)
+            let actual = callable(c, g.func.args, g.func.result, false, g.token)
+            if expected != actual {
+                error_prefix(check.site)
+                put(2, "signature mismatch for ")
+                put(2, check.last.text)
+                put(2, ".")
+                put(2, f.name.text)
+                put(2, ": expected ")
+                put_type(2, expected)
+                put(2, ", found ")
+                put_type(2, actual)
+                put(2, "\n")
+                finish_error(check.site)
+            }
+        }
+        f = f.next
+    }
+}
+
+fn check_implementations(c: *Compiler) {
+    var check = c.implementations
+    while check != null {
+        let spec = required_signature(check.first, check.last)
+        if check.path != null { check.target = selected_module(check.path, check.end) }
+        check_signature(c, check, spec)
+        check = check.next
+    }
+    c.implementations = null
+}

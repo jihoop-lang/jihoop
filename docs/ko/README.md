@@ -25,7 +25,7 @@ jihoop search 커널
 - [첫 프로그램과 증명](start.md)에서 신호등이 어느 색에서 출발하든 규칙을 지키는지 검사합니다.
 - [언어 가이드](language.md)에서 숫자 타입, 고정 배열, 유니온,
   함수 포인터, SIMD, 패턴과 컴파일 타임 실행을 익힙니다.
-- [모듈과 공개 범위](modules.md)에서 묶음 가져오기, 이름 공간, 지역 `open`, 매개변수화된 모듈과 비공개 구현 파일을 다룹니다.
+- [모듈과 공개 범위](modules.md)에서 묶음 가져오기, 이름 공간, 지역 `open`, 시그니처, 매개변수화된 모듈과 비공개 필드를 다룹니다.
 - [프로젝트와 패키지](packages.md)에서 `jihoop.jihoop`, 로컬 및 Git 의존성,
   `@std`, 잠금 파일과 오프라인 빌드를 다룹니다.
 
@@ -70,6 +70,8 @@ jihoop search 커널
 | [c_import.jhp](../../examples/c_import.jhp) | C의 `strtol`로 16진수를 읽고 뒤에 남은 문자열 보관하기 |
 | [shop.c](../../examples/c/shop.c) | C 구조체와 콜백을 Jihoop 함수로 넘기기 |
 | [modules](../../examples/modules/main.jhp) | 단위가 다른 두 모듈의 `bytes` 함수 함께 쓰기 |
+| [reader](../../examples/modules/reader.jhp) | 커서 타입이 서로 다른 두 모듈에 같은 알고리즘 적용하기 |
+| [callbacks](../../examples/callbacks.jhp) | `Result`의 성공과 실패를 처리할 함수 각각 지정하기 |
 | [switch](../../examples/modules/switch.jhp) | 색과 불 값에 같은 모듈 적용하기 |
 | [kernel.jhp](../../examples/kernel.jhp) | 계산 결과와 그 결과에 대한 증명을 의존쌍으로 묶기 |
 | [packages](../../examples/packages/jihoop.jihoop) | 로컬 라이브러리와 `@std`를 사용하는 앱 |

@@ -97,7 +97,7 @@ const outputs = {
   'start.md': ['green', 'red -> green -> amber -> red'],
   'language.md': ['42', '45', '42', '52', '21.0 42.0 63.0 84.0', 'score = -42', '42', '42', '42', '42', '42'],
   'api.md': ['42', 'yes'],
-  'modules.md': ['42', 'red\non'],
+  'modules.md': ['42', '3\n42', 'red\non'],
   'packages.md': ['42', '42']
 }
 let runs = 0, checks = 0

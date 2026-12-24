@@ -1,9 +1,16 @@
 // Declare all names before reading signatures, then lay out every record and
 // sum. A pointer breaks a size dependency, so mutually recursive trees work.
-fn top_level(t: *Token) -> bool {
+fn top_level(t: *Token, prev: *Token) -> bool {
     if spelled(t, "verified") && spelled(t.next, "fn") { return true }
     if spelled(t, "ghost") && t.next.kind == TK_NAME && spelled(t.next.next, "(") { return true }
     if begins_module(t) { return true }
+    if begins_signature(t) || begins_implementation(t) {
+        // After '=' or another operator this is still an operand, as in
+        // 'const value = implements module Next { ... }'.
+        if prev == null { return true }
+        if prev.kind != TK_PUNCT { return !spelled(prev, "as") && !spelled(prev, "comptime") }
+        return spelled(prev, "}") || spelled(prev, ")") || spelled(prev, "]")
+    }
     if spelled(t, "fn") && spelled(t.next, "(") { return false }
     if spelled(t, "union") && t.next.kind == TK_NAME && (spelled(t.next.next, "{") || spelled(t.next.next, "(")) { return true }
     // Contextual keywords can still appear in ordinary expressions, e.g.
@@ -45,8 +52,16 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
             error(c.tok, "import and include belong at file scope")
         }
         if begins_open(c) { error(c.tok, "open belongs inside a function, pure expression or tactic block") }
+        if m.template != null && !spelled(c.tok, "fn") {
+            error(c.tok, "a module with comptime parameters contains fn declarations")
+        }
         if m.family != null && !logical_item(c.tok) {
             error(c.tok, "a parameterized module contains def, theorem or opaque declarations")
+        }
+        if begins_implementation(c.tok) {
+            if public { error(c.tok, "implements is a check and cannot be public") }
+            collect_implementation(c, m)
+            continue
         }
         if eat(c, "mutual") {
             expect(c, "{")
@@ -55,7 +70,9 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
             public_group = public
             continue
         }
-        if !top_level(c.tok) || spelled(c.tok, "pub") { error(c.tok, "expected fn, struct, type, const, def, theorem, opaque, hit, mutual, ghost or module") }
+        if !top_level(c.tok, null) || spelled(c.tok, "pub") {
+            error(c.tok, "expected fn, struct, union, type, const, def, theorem, opaque, hit, mutual, ghost, module, signature or implements declaration")
+        }
         let item = alloc_one(Item, c.mem)
         *link = item
         link = &item.next
@@ -87,9 +104,11 @@ fn collect_items(c: *Compiler, m: *Module, depth: i64, tail: **Item) -> **Item {
         var open: *Token = null
         while c.tok.kind != TK_EOF {
             if braces == 0 && parens == 0 {
-                // A verified signature can have local ghosts before the body.
-                let local_ghost = item.contract != null && spelled(c.tok, "ghost") && !spelled(c.prev, "}")
-                if (!local_ghost && top_level(c.tok)) || spelled(c.tok, ";") { break }
+                // Before a verified body, implements and ghost belong to
+                // the function contract. After it they start declarations.
+                let in_contract = item.contract != null && !spelled(c.prev, "}") &&
+                    (spelled(c.tok, "ghost") || spelled(c.tok, "implements"))
+                if (!in_contract && top_level(c.tok, c.prev)) || spelled(c.tok, ";") { break }
                 if (group != null || depth > 0) && spelled(c.tok, "}") { break }
                 // A function can still have a return type named mutual.
                 if spelled(c.tok, "mutual") && spelled(c.tok.next, "{") &&
@@ -148,27 +167,35 @@ fn find_field(head: *Field, name: *u8) -> *Field {
 fn fields(c: *Compiler, close: *u8, named: bool, owner: *Function) -> *Field {
     var head: *Field = null
     var tail: *Field = null
+    var last_callback: *Field = null
     var i = 0
     while !eat(c, close) {
         if owner != null && eat(c, "comptime") {
-            let signature = alloc_one(Function, c.mem)
-            signature.name = identifier(c)
-            if find_field(head, signature.name.text) != null || bound_type(owner.params, signature.name.text) != null {
-                report(signature.name, "duplicate parameter ", signature.name.text)
+            let name = identifier(c)
+            if find_field(head, name.text) != null || bound_type(owner.params, name.text) != null ||
+                find_field(owner.callbacks, name.text) != null {
+                report(name, "duplicate parameter ", name.text)
             }
             expect(c, ":")
-            expect(c, "fn")
-            expect(c, "(")
-            signature.args = fields(c, ")", false, null)
-            signature.result = c.unit
-            if eat(c, "->") { signature.result = type_ref(c) }
-            owner.callback = signature
-            eat(c, ",")
-            expect(c, close)
-            break
+            if !spelled(c.tok, "fn") { error(c.tok, "expected fn") }
+            let callback = alloc_one(Field, c.mem)
+            callback.name = name
+            callback.ty = type_ref(c)
+            if last_callback == null { owner.callbacks = callback }
+            else { last_callback.next = callback }
+            last_callback = callback
+            separator(c, close)
+            continue
         }
+        if last_callback != null { error(c.tok, "ordinary parameters must precede comptime functions") }
         let f = alloc_one(Field, c.mem)
         f.index = i
+        // A field named "private" is still legal. Only a following name
+        // makes this a visibility modifier on a struct or union member.
+        if named && spelled(c.tok, "private") && equal(close, "}") && c.tok.next.kind == TK_NAME {
+            take(c)
+            f.hidden = true
+        }
         f.name = c.tok
         if named {
             let name = identifier(c)
@@ -211,6 +238,7 @@ fn variants(c: *Compiler, ty: *Ty, public: bool) {
 }
 
 fn signatures(c: *Compiler) {
+    prepare_signatures(c)
     var item = c.items
     while item != null {
         let g = item.symbol
@@ -222,7 +250,9 @@ fn signatures(c: *Compiler) {
             continue
         }
         if g.ty != null { c.bindings = g.ty.params }
-        if logical_item(item.keyword) {
+        if g.interface != null {
+            c.tok = item.end
+        } else if logical_item(item.keyword) {
             logical_signature(c, item)
         } else if spelled(item.keyword, "ghost") {
             var scope = zeroed(FormulaScope)
@@ -341,6 +371,7 @@ fn declare_module(c: *Compiler, m: *Module) {
     c.items = null
     collect(c)
     signatures(c)
+    check_implementations(c)
     if c.incremental { classify_module(m, c.items) }
 }
 

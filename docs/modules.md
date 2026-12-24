@@ -25,7 +25,7 @@ You can use the same syntax with a file next to yours or a
 
 `import std.io` finds `@std/io.jhp` and binds the last component, `io`.
 `import std` finds [@std/mod.jhp](../lib/std/mod.jhp). This entry point
-exports five submodules. Call `std.io.println` or `std.option.map` through
+re-exports portable submodules. Call `std.io.println` or `std.option.map` through
 the root. The quoted spelling `import "@std" as std` selects the same file.
 
 To choose several files without loading a package's entry point, group
@@ -79,11 +79,18 @@ const SCALE = 1000
 pub fn bytes(kB: i64) -> i64 { kB * SCALE }
 ```
 
-`pub` works on `fn`, `const`, `struct`, `type`, `def`, `opaque`,
-`theorem`, `hit` and an entire `mutual` block. A public sum or higher
-inductive type exports its constructors too. Visibility controls names.
-A public record still exposes its fields. The body of a public `opaque`
-declaration stays sealed during conversion.
+Use `pub` on functions, constants, types, modules, signatures and proof
+declarations. You can also publish an entire `mutual` block. A public sum
+or higher inductive type exports its constructors too. The body of a
+public `opaque` declaration stays sealed during conversion.
+
+Fields of a `struct` or `union` are public by default. Mark a field
+`private` to limit its use to the defining module, its included files
+and its nested modules. Clients cannot read, write, take the address
+of, initialize or ask for the offset of that field. Give clients a
+constructor function for records with private fields. They can still
+copy the whole value, use `zeroed(T)` and inspect its size. Field
+visibility leaves the memory layout and raw pointer operations unchanged.
 
 An ordinary import is private to the importing module. A third module,
 `units.jhp`, can explicitly give clients a single interface to both
@@ -132,11 +139,79 @@ module under the same names. Two opens in one block must agree on each
 name they share. Put a selection list on the same line as the module
 name. Use a newline or semicolon before the next expression.
 
+## Module signatures
+
+A `signature` lists the public types and functions that a module must
+provide. In [reader.jhp](../examples/modules/reader.jhp), `Pairs` reads
+twice from any module with a `Cursor` type and a matching `read` function.
+Each implementation chooses its own cursor representation.
+
+```jihoop run
+import std.io
+
+signature Reader {
+    type Cursor
+    fn read(c: *Cursor) -> i64
+}
+
+module Pairs(comptime R: Reader) {
+    pub fn sum(c: *R.Cursor) -> i64 {
+        let first = R.read(c)
+        first + R.read(c)
+    }
+}
+
+module Counter {
+    pub struct Cursor { private n: i64 }
+    pub fn read(c: *Cursor) -> i64 {
+        c.n += 1
+        c.n
+    }
+}
+
+module Repeat {
+    pub struct Cursor { value: i64 }
+    pub fn read(c: *Cursor) -> i64 { c.value }
+}
+
+module Counting = Pairs(Counter)
+module Fixed = Pairs(Repeat)
+
+fn main() {
+    var a = zeroed(Counter.Cursor)
+    var b = Repeat.Cursor { value: 21 }
+    io.print_int(Counting.sum(&a))
+    io.println("")
+    io.print_int(Fixed.sum(&b))
+    io.println("")
+}
+```
+
+The output is `3` and then `42`. The first cursor advances from zero on
+each read. The second returns 21 twice. The compiler checks each argument
+and generates direct calls to the chosen functions.
+
+Use `implements Reader` inside an implementation or `implements Reader for
+Counter` alongside it to check the interface even without an application.
+For example, [std.terminal](../lib/std/terminal.jhp) checks the driver
+selected for each native target. Re-exports count. An implementation may
+provide extra names, but only the listed names are available through
+`R`. Each type member stands for a concrete type with its own identity
+and public fields. Function types must match exactly after substituting
+these types. Generic declarations cannot satisfy a member directly.
+
+Publish the signature and template with `pub signature` and `pub module`.
+A template can take several arguments, as in
+`module Copy(comptime In: Source, comptime Out: Sink)`. Its body contains
+`fn` declarations, including private helpers. Each application checks
+the functions in the scope where the template was defined. Use
+`pub module Counting = Pairs(Counter)` to export an instance.
+
 ## Parameterized modules
 
 A `module` block has its own private names and can read the enclosing
 scope. Use `pub module` to export the namespace. An ordinary block can
-contain nested modules and runtime declarations. A block with parameters
+contain nested modules and runtime declarations. A proof module with parameters
 can share a dependent context across `def`, `theorem` and `opaque` members.
 Place file imports at the top level. A member can use them directly or
 open one inside its body.

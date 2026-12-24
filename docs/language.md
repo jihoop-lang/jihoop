@@ -186,6 +186,10 @@ newlines. Give type arguments explicitly, as in
 `Pair(i64, u8) { first: 40, second: 2 }`. A literal is a value. Bind it with
 `var` to update a field or take its address.
 
+Use [`private` fields](modules.md#publish-an-interface) to keep a
+record or union member inside its defining module. For a complete
+example, see [module signatures](modules.md#module-signatures).
+
 `zeroed(T)` returns a value whose bytes are zero. A record lays its fields
 out in declaration order with natural alignment. `size_of(T)` and
 `align_of(T)` produce byte counts. The dot operator follows a pointer to
@@ -544,20 +548,26 @@ A generic function can start with several parameters such as
 `comptime T: type, comptime U: type`. You can supply a leading prefix of
 the type arguments explicitly. For example, `map(i64, Some(21), double)`
 leaves the output type to inference. The compiler uses ordinary arguments
-in order, then the signature of the final named callback. An expected
-result type can fill remaining gaps. For a constructor argument, the
+in order, then the signatures of the named callbacks in order. An expected
+result type can fill remaining gaps. For a constructor argument, a
 callback can supply a type missing from the payload. For example, if
 `even` takes an `i64` and returns a `bool`, both `map(None, even)` and
 `None |> map(even)` give `Option(bool)`. A bare `null` gives no type information.
 Type-checking the body happens once for each concrete instance used.
 
-The last parameter may be a named function. In [map](../lib/std/option.jhp)
-the parameter `comptime f: fn(T) -> U` can change the element type. Pass a
-concrete function with the matching signature. The compiler specializes
-by all type arguments and function identity, and emits a direct call.
-Callbacks carry no runtime environment. The [callback tests](../tests/callback.jhp)
-also pass a two-argument function and forward a callback through another
-function.
+Declare one or more `comptime` function parameters after the ordinary
+parameters. In [map](../lib/std/option.jhp) the parameter
+`comptime f: fn(T) -> U` can change the element type. Pass the name of a
+concrete function with a matching signature. You can forward that name
+to another function taking a compile-time callback.
+
+In the [fold example](../examples/callbacks.jhp), `fold` takes two callbacks,
+`comptime success: fn(T) -> R` and `comptime failure: fn(E) -> R`.
+`Ok(21) |> fold(twice, fallback)` calls `twice` and returns `42`.
+`fold(Err(true), twice, fallback)` calls `fallback` and returns `7`.
+Both calls share one specialization. The compiler uses the type arguments
+and the identity of each callback in argument order. It emits direct calls
+and passes no runtime arguments for the callbacks.
 
 ## Returning a value or an error
 

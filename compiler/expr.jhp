@@ -19,27 +19,47 @@ fn ends_expression(end: *Token) -> bool {
         spelled(t, ")") || spelled(t, ",") || spelled(t, "}") || spelled(t, ";") || spelled(t, "]")
 }
 
-// The last argument of a callback-taking function is a name. Skip nested
-// groups without evaluating any of the ordinary arguments.
-fn last_argument(c: *Compiler, open: *Token) -> *Token {
+// Only the final names can be callbacks. Keep one token per parameter,
+// skipping whole argument groups and preserving qualified name prefixes.
+// The ordinary parser checks separators and arity when it reaches them.
+fn callback_hints(c: *Compiler, first: *Field, open: *Token, extra: *TypeBinding) {
+    var parameter = first
+    var count = 0
+    while parameter != null {
+        count += 1
+        parameter = parameter.next
+    }
+    let names = alloc_array(*Token, c.mem, count)
     var t = open.next
-    var last: *Token = null
+    var seen = 0
     while t != null && t != open.close && t.kind != TK_EOF {
         if t.close != null { t = t.close }
-        if !spelled(t, ",") { last = t }
-        // Keep the full prefix of a qualified callback. Newlines can
-        // separate arguments as well as commas.
+        if !spelled(t, ",") {
+            names[seen % count] = t
+            seen += 1
+        }
         while t.kind == TK_NAME && spelled(t.next, ".") && t.next.next.kind == TK_NAME {
             t = t.next.next
         }
         t = t.next
     }
-    if last != null && last.kind == TK_NAME { return function_token(c, last, false) }
-    return last
+    if seen < count { return }
+    parameter = first
+    var i = seen - count
+    while parameter != null {
+        let name = names[i % count]
+        if name.kind == TK_NAME {
+            let token = function_token(c, name, false)
+            let target = function_named(c, token)
+            if target != null && !is_template(target) { infer_callback(extra, parameter, target, token) }
+        }
+        parameter = parameter.next
+        i += 1
+    }
 }
 
 // A constructor such as Ok(42) supplies T but says nothing about E.
-// Save evidence from the callback and destination separately so that
+// Save evidence from callbacks and the destination separately so that
 // it can fill holes without changing an inferred payload type.
 fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     name: *Token, open: *Token, result: *Ty) -> *Ty {
@@ -56,15 +76,7 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     var end = name
     if open != null && open.close != null {
         end = open.close
-        if f.callback != null {
-            let token = last_argument(c, open)
-            if token != null && token.kind == TK_NAME {
-                let target = function_named(c, token)
-                if target != null && !is_template(target) {
-                    infer_callback(extra, f.callback, target, token)
-                }
-            }
-        }
+        if f.callbacks != null { callback_hints(c, f.callbacks, open, extra) }
     }
     if ends_expression(end) { infer(extra, f.result, result) }
     let hints = fresh_args(c, pattern.family.params)
@@ -97,11 +109,13 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
     }
     var tail = first
     var types: *TypeBinding = null
-    var site = name
-    var target: *Function = null
+    var callback: *Field = null
+    var bound: *BoundCallback = null
+    var link = &bound
     var formal: *Field = null
     if f != null {
         formal = f.args
+        callback = f.callbacks
         types = fresh_args(c, f.params)
     }
     let parens = piped == null || (spelled(c.tok, "(") && !new_line(c))
@@ -116,16 +130,23 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
     }
     if parens {
         while !eat(c, ")") {
-            if f != null && f.callback != null && formal == null {
+            if f != null && f.callbacks != null && formal == null {
+                if callback == null { report(c.tok, "too many arguments to ", name.text) }
                 let fn_name = function_token(c, identifier(c), true)
-                site = fn_name
-                target = function_named(c, fn_name)
+                let target = function_named(c, fn_name)
                 if target == null || is_template(target) {
                     report(fn_name, "expected a concrete function, found ", fn_name.text)
                 }
-                eat(c, ",")
-                expect(c, ")")
-                break
+                infer_callback(types, callback, target, fn_name)
+                let b = alloc_one(BoundCallback, c.mem)
+                b.parameter = callback
+                b.target = target
+                b.site = fn_name
+                *link = b
+                link = &b.next
+                callback = callback.next
+                separator(c, ")")
+                continue
             }
             var start = c.tok
             var expected: *Ty = null
@@ -161,11 +182,11 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
     } else {
         if formal != null { report(name, "too few arguments to ", name.text) }
         if is_template(f) {
-            infer_callback(types, f.callback, target, site)
+            if callback != null { report(name, "missing comptime function ", callback.name.text) }
             // A destination can determine a parameter absent from the
             // arguments. It cannot change an inference already made.
             if ends_expression(c.prev) { infer(types, f.result, expected_result) }
-            f = instance(c, f, types, target, site)
+            f = instance(c, f, types, bound, name)
         }
         param = f.args
         output = f.result
@@ -303,7 +324,10 @@ fn record_literal(c: *Compiler, ty: *Ty, site: *Token) -> *Value {
     }
     var f = ty.fields
     while f != null {
-        if seen[f.index] == 0 { report(site, "missing initializer for field ", f.name.text) }
+        if seen[f.index] == 0 {
+            if !field_visible(f, site) { error(site, "cannot initialize a record with private fields here") }
+            report(site, "missing initializer for field ", f.name.text)
+        }
         f = f.next
     }
     return result
@@ -375,6 +399,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
     }
     let g = lookup(c, t)
     if g == null { report(t, "unknown name ", t.text) }
+    if g.interface != null { report(t, "expected a value, found signature ", t.text) }
     if g.ghost != null { error(t, "ghost is only available in contracts") }
     if g.higher != null { report(t, "higher inductive name is only available in cubical terms: ", g.name) }
     if g.logic != null { return call(c, t, runtime_def(c, g, t), null, expected) }
@@ -547,9 +572,23 @@ fn field_name(c: *Compiler, ty: *Ty) -> *Token {
     identifier(c)
 }
 
+// Nested modules and local opens retain access to their enclosing module.
+// Re-exporting the type does not change the site that declared the field.
+fn field_visible(f: *Field, site: *Token) -> bool {
+    if !f.hidden { return true }
+    let owner = scope_of(f.name)
+    var m = scope_of(site)
+    while m != null {
+        if m == owner { return true }
+        m = enclosing_module(m)
+    }
+    false
+}
+
 fn record_field(ty: *Ty, t: *Token) -> *Field {
     let f = find_field(ty.fields, t.text)
     if f == null { report(t, "unknown field ", t.text) }
+    if !field_visible(f, t) { report(t, "private field ", t.text) }
     return f
 }
 

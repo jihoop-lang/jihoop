@@ -25,7 +25,7 @@ fn main() {
 
 `import std.io`는 `@std/io.jhp`를 찾아 마지막 부분인 `io`를 모듈 이름으로
 씁니다. `import std`는 [@std/mod.jhp](../../lib/std/mod.jhp)를 가져옵니다.
-이 파일이 공개하는 하위 모듈 다섯 개를 통해 `std.io.println`이나
+이 파일이 공개하는 공통 하위 모듈을 통해 `std.io.println`이나
 `std.option.map`을 호출할 수 있습니다. 따옴표를 쓴
 `import "@std" as std`도 같은 파일을 가리킵니다.
 
@@ -79,11 +79,16 @@ const SCALE = 1000
 pub fn bytes(kB: i64) -> i64 { kB * SCALE }
 ```
 
-`fn`, `const`, `struct`, `type`, `def`, `opaque`, `theorem`, `hit`과
-`mutual` 블록 전체에 `pub`을 붙일 수 있습니다. 합 타입과 고차 귀납 타입을
-공개하면 생성자도 공개됩니다. 공개 범위는 이름에 적용됩니다. 공개한
-레코드의 필드에는 계속 접근할 수 있고 `pub opaque`의 본문은 변환 검사에서
-펼쳐지지 않습니다.
+함수, 상수, 타입, 모듈, 시그니처, 증명 선언과 `mutual` 블록 전체에
+`pub`을 붙일 수 있습니다. 합 타입과 고차 귀납 타입을 공개하면 생성자도
+공개됩니다. `pub opaque`의 본문은 변환 검사에서 펼쳐지지 않습니다.
+
+`struct`와 `union`의 필드는 기본적으로 공개됩니다. 필드 앞에 `private`를
+붙이면 선언한 모듈과 그 모듈이 `include`한 파일, 그 안에 중첩된 모듈에서만
+필드 이름을 쓸 수 있습니다. 외부에서는 그 필드를 읽거나 쓰고, 주소를 얻고,
+초기화하거나 오프셋을 구할 수 없습니다. 비공개 필드가 있는 레코드는
+생성 함수를 제공하세요. 값 전체를 복사하거나 `zeroed(T)`로 만들고 크기를
+구하는 일은 여전히 가능합니다. 메모리 배치와 포인터 연산도 그대로입니다.
 
 보통의 `import`로 가져온 이름은 해당 모듈 안에서만 보입니다. 두 변환을 한
 곳에서 제공하려면 `units.jhp`에서 아래와 같이 다시 공개합니다.
@@ -131,11 +136,78 @@ fn show(n: i64) {
 가리켜야 합니다. 선택 목록은 모듈 이름과 같은 줄에서 시작하세요.
 다음 식과는 줄 바꿈이나 세미콜론으로 구분합니다.
 
+## 모듈 시그니처
+
+`signature`에는 모듈이 공개해야 할 타입과 함수를 적습니다.
+[reader.jhp](../../examples/modules/reader.jhp)의 `Pairs`는 `Cursor` 타입과
+그에 맞는 `read` 함수를 제공하는 모듈을 받아 값을 두 번 읽습니다. 커서의
+내부 구조는 각 구현에서 정합니다.
+
+```jihoop run
+import std.io
+
+signature Reader {
+    type Cursor
+    fn read(c: *Cursor) -> i64
+}
+
+module Pairs(comptime R: Reader) {
+    pub fn sum(c: *R.Cursor) -> i64 {
+        let first = R.read(c)
+        first + R.read(c)
+    }
+}
+
+module Counter {
+    pub struct Cursor { private n: i64 }
+    pub fn read(c: *Cursor) -> i64 {
+        c.n += 1
+        c.n
+    }
+}
+
+module Repeat {
+    pub struct Cursor { value: i64 }
+    pub fn read(c: *Cursor) -> i64 { c.value }
+}
+
+module Counting = Pairs(Counter)
+module Fixed = Pairs(Repeat)
+
+fn main() {
+    var a = zeroed(Counter.Cursor)
+    var b = Repeat.Cursor { value: 21 }
+    io.print_int(Counting.sum(&a))
+    io.println("")
+    io.print_int(Fixed.sum(&b))
+    io.println("")
+}
+```
+
+실행하면 `3`과 `42`가 차례로 나옵니다. 첫 커서는 0에서 시작해 읽을 때마다
+1씩 증가하고, 두 번째 커서는 두 번 모두 21을 돌려줍니다. 컴파일러는 각
+인자를 검사하고 선택한 함수를 직접 호출하는 코드를 만듭니다.
+
+인자로 넘기기 전에도 구현 모듈 안에 `implements Reader`를 쓰거나 바깥에
+`implements Reader for Counter`를 쓰면 시그니처를 검사합니다.
+[std.terminal](../../lib/std/terminal.jhp)도 이 방법으로 네이티브 타깃별
+드라이버를 검사합니다. 다시 공개한 이름도 쓸 수 있습니다. 구현이 다른
+이름을 더 공개하더라도 `R`을 통해서는 시그니처에 적은 이름만 보입니다.
+타입 멤버는 실제 구현의 타입과 그 공개 필드를 그대로 사용합니다. 이 타입을
+대입한 뒤 함수 타입이 정확히 일치해야 합니다. 제네릭 선언을 그대로
+멤버로 제공할 수는 없습니다.
+
+시그니처와 템플릿을 공개하려면 `pub signature`와 `pub module`을 씁니다.
+`module Copy(comptime In: Source, comptime Out: Sink)`처럼 매개변수를
+여러 개 둘 수 있습니다. 본문에는 비공개 보조 함수를 포함해 `fn` 선언을
+둡니다. 컴파일러는 인자를 적용할 때마다 템플릿을 정의한 범위에서 함수를
+검사합니다. 인스턴스를 공개하려면 `pub module Counting = Pairs(Counter)`를 씁니다.
+
 ## 매개변수화된 모듈
 
 `module` 블록은 자체 비공개 이름을 가지며 바깥 범위의 선언을 볼 수 있습니다.
 이름 공간을 공개하려면 `pub module`을 씁니다. 일반 모듈 안에는 다른 모듈이나
-런타임 선언도 둘 수 있습니다. 매개변수가 있는 모듈에서는 `def`, `theorem`,
+런타임 선언도 둘 수 있습니다. 매개변수가 있는 증명 모듈에서는 `def`, `theorem`,
 `opaque`가 공통 매개변수와 그 타입에 대한 가정을 공유합니다.
 파일을 가져오는 `import`는 파일 최상위에 둡니다. 멤버 안에서 그 이름을
 직접 쓰거나 본문 안에서 `open`으로 열 수 있습니다.

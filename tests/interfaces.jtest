@@ -1,0 +1,321 @@
+group interfaces "Module signatures and compile-time module arguments" {
+    before { needs build }
+    test reader "Run two readers with distinct cursor types through the same module" {
+        exec "${bin}" "run" "examples/modules/reader.jhp" stdout "3\n42\n" stderr ""
+        exec "${bin}" "run" "-O3" "examples/modules/reader.jhp" stdout "3\n42\n" stderr ""
+        exec "${bin}" "fmt" "--check" "examples/modules/reader.jhp"
+    }
+    test targets "Compile reader instances for every target" {
+        script `
+            import "@std/testing.jhps" { run_checked }
+            for target in ["x86_64", "aarch64", "macos", "windows", "wasm32"] {
+                let out = env("JBUILD_TMP") + "/" + target
+                run_checked([args[0], "build", "--target", target, "examples/modules/reader.jhp", "-o", out])
+            }
+        ` "${bin}"
+    }
+    test imports "Keep the lexical scope of a template through re-exports and aliases" {
+        write "${tmp}/api.jhp" `pub signature Source { fn read(c: *Cursor) -> i64 type Cursor }
+const bias = 1
+pub module Add(comptime S: Source, comptime T: Source) {
+    fn left(c: *S.Cursor) -> i64 { open S; read(c) }
+    pub fn sum(x: *S.Cursor, y: *T.Cursor) -> i64 { left(x) + T.read(y) + bias }
+}`
+        write "${tmp}/first.jhp" `import "api.jhp" as api
+implements api.Source
+pub struct Cursor { private value: i64 }
+pub fn read(c: *Cursor) -> i64 { c.value + 20 }`
+        write "${tmp}/alias.jhp" `pub import "api.jhp" { Add as Sum, Source as Input }
+pub import "first.jhp" as first`
+        write "${tmp}/main.jhp" `import "alias.jhp" as a
+const bias = 999
+module Answer = a.Sum(a.first, Second)
+implements a.Input for Second
+module Second {
+    pub type Cursor = Value(i64)
+    pub fn read(x: *Cursor) -> i64 { match *x { Value(n) => n } }
+}
+fn main() -> i64 {
+    var c = zeroed(a.first.Cursor)
+    var d = Second.Value(21)
+    Answer.sum(&c, &d)
+}`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+    }
+    test types "Substitute associated types through arrays, slices, callbacks and generic sums" {
+        write "${tmp}/main.jhp" `import std.option
+signature Transform {
+    type Item
+    fn apply(x: [2]*Item, ys: [var]Item, f: fn(Item) -> Item) -> option.Option(Item)
+}
+module Backend {
+    pub struct Item { value: i64 }
+    pub fn apply(pair: [2]*Item, out: [var]Item, next: fn(Item) -> Item) -> option.Option(Item) {
+        option.Some(next(*pair[0]))
+    }
+}
+implements Transform for Backend
+fn main() {}`
+        exec "${bin}" "check" "${tmp}/main.jhp"
+    }
+    test siblings "Validate the selected public exports including renamed functions" {
+        write "${tmp}/main.jhp" `import "device.jhp" as d
+signature Device { fn read() -> i64 }
+implements Device for d
+fn main() {}`
+        write "${tmp}/shared.jhp" `pub fn get() -> i64 { 42 }`
+        write "${tmp}/device.jhp" `pub import "shared.jhp" { get as read }`
+        write "${tmp}/device.windows.jhp" `pub fn read() -> bool { true }`
+        exec "${bin}" "check" "--target" "macos" "${tmp}/main.jhp"
+        exec "${bin}" "check" "--target" "windows" "${tmp}/main.jhp" status 1
+            diagnostic "signature mismatch for Device.read: expected fn() -> i64, found fn() -> bool"
+    }
+    test contextual "Keep signature, implements and private available as ordinary names" {
+        write "${tmp}/main.jhp" `struct Names { private: i64 }
+fn signature(implements: Names) -> i64 { implements.private }
+fn main() -> i64 { signature(Names { private: 42 }) }`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+        write "${tmp}/names.jhp" `const signature = 21
+const a = signature
+mutual { hit A {} hit B {} }
+const implements = 21
+const b = implements module Empty {}
+fn main() -> i64 { a + b }`
+        exec "${bin}" "run" "${tmp}/names.jhp" status 42
+    }
+    test verified "Keep verified function contracts separate from module checks" {
+        write "${tmp}/main.jhp" `signature Switch { fn flip(x: bool) -> bool }
+def invert(x: Bool) : Bool { if x { false } else { true } }
+pub verified fn flip(x: bool) -> bool implements invert { !x }
+implements Switch
+fn main() -> i64 { if flip(false) { 42 } else { 1 } }`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+    }
+    test fields "Use private fields from their owner, its included parts and nested modules" {
+        write "${tmp}/lib.jhp" `pub struct Box(T) { private x: T, extra: i64 }
+include "part.jhp"
+pub module Inner {
+    pub fn get(b: *Box(i64)) -> i64 { b.x + b.extra }
+}
+pub fn put(b: *Box(i64), x: i64) { set(b, x) }`
+        write "${tmp}/part.jhp" `fn set(b: *Box(i64), x: i64) { b.x = x }`
+        write "${tmp}/main.jhp" `import "lib.jhp" as lib
+fn main() -> i64 {
+    open lib
+    var b = zeroed(Box(i64))
+    b.extra = 2
+    put(&b, 40)
+    let copy = b
+    if size_of(Box(i64)) != 16 || offset_of(Box(i64), extra) != 8 { return 1 }
+    Inner.get(&b)
+}`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+    }
+    test core-names "Distinguish callbacks from identically named instances in different files" {
+        write "${tmp}/shared.jhp" `pub signature Source { fn get() -> i64 }
+pub module Producer(comptime S: Source) { pub fn read() -> i64 { S.get() } }`
+        write "${tmp}/left.jhp" `import "shared.jhp" as lib
+module Driver { pub fn get() -> i64 { 20 } }
+pub module View = lib.Producer(Driver)`
+        write "${tmp}/right.jhp" `import "shared.jhp" as lib
+module Driver { pub fn get() -> i64 { 22 } }
+pub module View = lib.Producer(Driver)`
+        write "${tmp}/main.jhp" `import "left.jhp" as a
+import "right.jhp" as b
+fn diff(comptime first: fn() -> i64, comptime second: fn() -> i64) -> i64 {
+    first() - second()
+}
+fn main() -> i64 {
+    if diff(a.View.read, b.View.read) != -2 { return 1 }
+    if diff(b.View.read, a.View.read) != 2 { return 2 }
+    a.View.read() + b.View.read()
+}`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+        script `import "testing/driver.jhps" { invoke }
+let ir = invoke([args[0], "emit-core", args[1]], output=null).stdout
+assert(ir.count(b"fn diff[") == 2)
+assert(b"left.jhp::View::read" in ir && b"right.jhp::View::read" in ir)` "${bin}" "${tmp}/main.jhp"
+    }
+    test direct "Eliminate module checks and generate ordinary direct calls" {
+        write "${tmp}/main.jhp" `signature Inc { fn step(x: i64) -> i64 }
+module Twice(comptime I: Inc) {
+    pub fn run(x: i64) -> i64 { I.step(I.step(x)) }
+}
+module A { pub fn step(x: i64) -> i64 { x + 1 } }
+module B = Twice(A)
+fn main() -> i64 { B.run(40) }`
+        exec "${bin}" "run" "${tmp}/main.jhp" status 42
+        script `import "testing/driver.jhps" { invoke }
+let ir = invoke([args[0], "emit-core", args[1]], output=null).stdout
+assert(ir.count(b"call step ") == 2)
+assert(!(b"invoke " in ir))` "${bin}" "${tmp}/main.jhp"
+    }
+}
+
+group native-fields "Native handles expose only their portable state" {
+    matrix "x86_64" "aarch64" "macos" "windows"
+    before { needs build }
+    test snapshot "Hide OS storage and retain the common descriptor and active flag" {
+        write "${tmp}/good.jhp" `import std.terminal
+fn main() { var m = zeroed(terminal.RawMode); if m.active { terminal.restore(&m) }; m.fd }`
+        write "${tmp}/bad.jhp" `import std.terminal
+fn main() { var m = zeroed(terminal.RawMode); m.saved }`
+        exec "${bin}" "check" "--target" "${variant}" "${tmp}/good.jhp"
+        exec "${bin}" "check" "--target" "${variant}" "${tmp}/bad.jhp" status 1 diagnostic "private field saved"
+    }
+}
+
+group private-fields "Protect fields wherever their names are selected" {
+    before {
+        needs build
+        write "${tmp}/lib.jhp" `pub struct Box(T) { private value: T }
+pub union Cell { private bits: i64, flag: bool }`
+        write "${tmp}/api.jhp" `pub import "lib.jhp" { Box as Wrap, Cell }`
+    }
+    each {
+        write "${tmp}/main.jhp" source
+        exec "${bin}" "check" "${tmp}/main.jhp" expect
+    }
+    case read "Protect fields reached through a re-export and a local open"
+        `import "api.jhp" as api
+fn main() { open api; let b = zeroed(Wrap(i64)); b.value }`
+        status 1 diagnostic "private field value"
+    case write "Reject stores through an automatically dereferenced pointer"
+        `import "api.jhp" as api
+fn put(b: *api.Wrap(i64)) { b.value = 5 }
+fn main() {}`
+        status 1 diagnostic "private field value"
+    case address "Reject taking a private field address"
+        `import "lib.jhp" *
+fn main() { var b = zeroed(Box(bool)); let p = &b.value }`
+        status 1 diagnostic "private field value"
+    case literal "Reject explicitly constructing private state"
+        `import "lib.jhp" *
+fn main() { let b = Box(i64) { value: 42 } }`
+        status 1 diagnostic "private field value"
+    case omitted "Require a constructor or zeroed for private state"
+        `import "lib.jhp" *
+fn main() { let b = Box(i64) {} }`
+        status 1 diagnostic "cannot initialize a record with private fields"
+    case offset "Do not expose the offset of a private union member"
+        `import "api.jhp" *
+fn main() { offset_of(Cell, bits) }`
+        status 1 diagnostic "private field bits"
+    case sibling "A sibling module in the same file is outside the owner"
+        `module A { pub struct S { private x: i64 } }
+module B { fn get(s: A.S) -> i64 { s.x } }
+fn main() {}`
+        status 1 diagnostic "private field x"
+    case specialized "Check access inside a specialized generic function"
+        `import "lib.jhp" *
+fn get(comptime T: type, b: *Box(T)) -> T { b.value }
+fn main() { var b = zeroed(Box(i64)); get(&b) }`
+        status 1 diagnostic "private field value"
+}
+
+group signature-errors "Reject incomplete or incompatible implementations" {
+    before { needs build }
+    each {
+        write "${tmp}/bad.jhp" source
+        exec "${bin}" "check" "--lib" "${tmp}/bad.jhp" expect
+    }
+    case missing "Check unused required functions"
+        `signature Reader { fn read(x: i64) -> i64 }
+implements Reader`
+        status 1 diagnostic "missing member read"
+    case private "Require a public function even from the implementing module"
+        `signature Reader { fn read() }
+fn read() {}
+implements Reader`
+        status 1 diagnostic "private member read"
+    case wrong "Use nominal type identity for like-shaped records"
+        `signature Reader { type State fn read(x: State) }
+pub struct State { n: i64 }
+pub struct Other { n: i64 }
+pub fn read(x: Other) {}
+implements Reader`
+        status 1 diagnostic "signature mismatch for Reader.read"
+    case qualified "Qualify the two different types in a function mismatch"
+        `signature S { type Handle fn get(x: *Handle) }
+module Other { pub struct Handle {} }
+module Driver {
+    pub struct Handle {}
+    pub fn get(x: *Other.Handle) {}
+    implements S
+}`
+        status 1 diagnostic "::Other::Handle"
+    case kind "Reject a function used as an associated type"
+        `signature Store { type Item }
+pub fn Item() {}
+implements Store`
+        status 1 diagnostic "expected a concrete type for Item"
+    case generic "Reject a generic type constructor for a concrete type"
+        `signature Store { type Item }
+pub struct Item(T) { value: T }
+implements Store`
+        status 1 diagnostic "expected a concrete type for Item"
+    case function "Reject an uninstantiated function template"
+        `signature Step { fn next(x: i64) -> i64 }
+pub fn next(comptime T: type, x: T) -> T { x }
+implements Step`
+        status 1 diagnostic "expected a concrete function for next"
+    case duplicate "Reject duplicate member names independent of kind"
+        `signature S { type Value fn Value() }`
+        status 1 diagnostic "duplicate signature member Value"
+    case bad-type "Type-check even an unused signature"
+        `signature S { fn save(state: *Missing) }`
+        status 1 diagnostic "unknown type Missing"
+    case wrong-spec "Reject an ordinary declaration in place of a signature"
+        `struct S {}
+implements S`
+        status 1 diagnostic "expected a module signature"
+    case value "Reject a signature in a value expression"
+        `signature API {}
+fn f() { API }`
+        status 1 diagnostic "expected a value, found signature API"
+    case hidden "Restrict access through a parameter to the declared names"
+        `signature S { fn get() }
+module A { pub fn get() {} pub fn extra() {} }
+module F(comptime X: S) { pub fn wrong() { X.extra() } }
+module B = F(A)`
+        status 1 diagnostic "module does not export extra"
+    case argument "Reject a mismatched argument even when the body does not use it"
+        `signature S { fn get() }
+module A { pub fn get(x: bool) {} }
+module F(comptime X: S) {}
+module B = F(A)`
+        status 1 diagnostic "signature mismatch for S.get"
+    case missing-argument "Name the missing module argument"
+        `signature S {}
+module F(comptime X: S) {}
+module B = F()`
+        status 1 diagnostic "missing module argument for X"
+    case extra-argument "Reject extra module arguments"
+        `signature S {}
+module A {}
+module F(comptime X: S) {}
+module B = F(A, A)`
+        status 1 diagnostic "too many module arguments"
+    case parameter "Reject a duplicate module parameter"
+        `signature S {}
+module F(comptime X: S, comptime X: S) {}`
+        status 1 diagnostic "duplicate module parameter X"
+    case nested "Reject recursive module expansion inside a runtime template"
+        `signature S {}
+module A {}
+module F(comptime X: S) { module Again = F(X) }
+module B = F(A)`
+        status 1 diagnostic "a module with comptime parameters contains fn declarations"
+    case unused "Validate the declarations of a template even without applications"
+        `signature S {}
+module F(comptime X: S) { pub struct State {} }`
+        status 1 diagnostic "a module with comptime parameters contains fn declarations"
+    case unknown "Validate an unapplied template's signature path"
+        `module F(comptime X: Unknown) {}`
+        status 1 diagnostic "unknown signature Unknown"
+    case instance "Require an instance before calling a member of a template"
+        `signature S {}
+module F(comptime X: S) { pub fn get() {} }
+fn test() { F.get() }`
+        status 1 diagnostic "instantiate parameterized module"
+}

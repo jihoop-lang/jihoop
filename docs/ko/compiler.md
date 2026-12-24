@@ -225,7 +225,15 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 기호표를 정의합니다.
 
 [namespaces.jhp](../../compiler/namespaces.jhp)는 파일 안에 선언한 모듈과
-그 공개 멤버를 수집합니다. [모듈 검사기](../../compiler/cubical/modules.jhp)는
+그 공개 멤버를 수집합니다. [signatures.jhp](../../compiler/signatures.jhp)는
+타입 멤버에 구현의 공개 타입을 대입한 뒤 필요한 함수 타입과 실제 선언을
+비교합니다. 매개변수는 시그니처에 적은 이름만 공개합니다.
+[module_templates.jhp](../../compiler/module_templates.jhp)는 모듈에 인자를
+적용할 때마다 별도의 토큰열에서 이름을 해석합니다. 이름은 템플릿을 정의한
+범위에서 찾고, 진단에서는 인자를 적용한 파일에 따라 인스턴스를 구분합니다.
+Core에는 일반 함수와 호출이 남습니다.
+
+[증명 모듈 검사기](../../compiler/cubical/modules.jhp)는
 매개변수의 타입을 순서대로 검사하고 본문 전체에서 그 문맥을 공유합니다.
 모듈에 인자를 적용하면 검사한 인자를 멤버의 타입과 값에 치환합니다.
 불투명 멤버는 매개변수를 적용한 중립 항으로 남아 서로 다른 인자를 구분합니다.
@@ -286,10 +294,11 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 [expr.jhp](../../compiler/expr.jhp)와 [control.jhp](../../compiler/control.jhp)는
 식, 패턴, 문장과 블록을 검사하고 하위 코드로 변환합니다.
 [generic.jhp](../../compiler/generic.jhp)는 타입족과 순서가 있는 타입 인자를
-기준으로 같은 적용을 한 번만 저장합니다. 함수 인스턴스는 이름 있는 콜백도
-기록합니다. 재귀 참조들은 같은 인스턴스를 공유합니다. 인자를 검사할 때 일부만
-알려진 합 타입으로도 생성자 검사를 안내할 수 있습니다. 컴파일러는 페이로드를
-추론한 뒤 콜백과 결과에서 빠진 매개변수를 채우고 완성된 타입을 등록합니다.
+기준으로 같은 적용을 한 번만 저장합니다. 함수 인스턴스는 각 콜백의 선언도
+인자 순서대로 기록합니다. 같은 타입과 콜백을 넘기는 재귀 호출은 인스턴스를
+공유합니다. 인자를 검사할 때 일부만 알려진 합 타입으로도 생성자 검사를
+안내할 수 있습니다. 컴파일러는 페이로드를 추론한 뒤 콜백과 결과에서 빠진
+매개변수를 채우고 완성된 타입을 등록합니다.
 [cubical/lower.jhp](../../compiler/cubical/lower.jhp)는 유한한 일차 `def` 함수
 호출에 일반 Core 명령어를 생성합니다.
 

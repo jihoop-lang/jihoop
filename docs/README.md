@@ -16,7 +16,7 @@ with `jbuild build` or `out/jihoop` assume a source checkout.
 - [Language guide](language.md) covers numeric types, fixed arrays, unions,
   function pointers, SIMD, patterns and compile-time execution.
 - [Modules and visibility](modules.md) explains grouped imports, namespaces,
-  local opens, parameterized modules and private implementation files.
+  local opens, signatures, parameterized modules and private fields.
 - [Projects and packages](packages.md) explains `jihoop.jihoop`, local and
   Git dependencies, `@std`, the lock file and offline builds.
 
@@ -63,6 +63,8 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
 | [c_import.jhp](../examples/c_import.jhp) | Read a hexadecimal number and keep its suffix with C's `strtol` |
 | [shop.c](../examples/c/shop.c) | Pass a C record and a callback to a Jihoop function |
 | [modules](../examples/modules/main.jhp) | Two functions named `bytes` with different scales |
+| [reader](../examples/modules/reader.jhp) | Apply one algorithm to two modules with different cursor types |
+| [callbacks](../examples/callbacks.jhp) | Choose a function for each branch of a `Result` |
 | [switch](../examples/modules/switch.jhp) | Apply one module to colors and booleans |
 | [kernel.jhp](../examples/kernel.jhp) | Pair a result with a proof about that result |
 | [packages](../examples/packages/jihoop.jihoop) | An application using a local library and `@std` |
