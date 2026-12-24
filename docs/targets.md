@@ -47,9 +47,11 @@ Check the archive against the site's `SHA256SUMS`, extract it and open the
 directory containing `bin/`, `lib/`, `docs/` and `LICENSE`. Keep them together
 when moving the installation. For development builds, the
 [Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)
-workflow also provides archives for each revision that passes the native checks.
+workflow provides `jihoop-macos-arm64.tar.gz` and `jihoop-windows-x64.zip`.
+Linux cross-compiles the Apple Silicon tools and checks their embedded
+signatures before packaging. CI runs the Windows tools on Windows.
 
-On Apple Silicon, use the `aarch64-macos.tar.gz` download.
+On Apple Silicon, the website download ends in `aarch64-macos.tar.gz`.
 
 ```sh
 ./bin/jihoop --version
@@ -58,7 +60,7 @@ cd hello
 ../bin/jihoop run
 ```
 
-On Windows x64, use the `x86_64-windows.zip` download and PowerShell.
+On Windows x64, the website download ends in `x86_64-windows.zip`. Use PowerShell.
 
 ```powershell
 .\bin\jihoop.exe --version

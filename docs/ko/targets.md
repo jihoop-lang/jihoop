@@ -47,11 +47,13 @@ node scripts/wasi.cjs out/hello.wasm world
 [직접 설치하기](https://jihoop-lang.github.io/jihoop/#install)에서 운영체제를
 선택하세요. 사이트의 `SHA256SUMS`로 파일을 확인하고 압축을 푼 뒤 `bin/`,
 `lib/`, `docs/`, `LICENSE`가 있는 디렉터리에서 시작합니다. 설치 위치를
-옮길 때도 이 파일들을 함께 두세요. 개발 버전은
+옮길 때도 이 파일들을 함께 두세요. 개발용 압축 파일인
+`jihoop-macos-arm64.tar.gz`와 `jihoop-windows-x64.zip`은
 [Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)에서
-각 운영체제의 실행 검사를 통과한 리비전의 압축 파일을 받을 수 있습니다.
+받을 수 있습니다. CI는 리눅스에서 Apple Silicon용 도구를 교차 컴파일하고
+내장 서명을 확인한 뒤 압축합니다. Windows용 도구는 Windows에서 실행해 검사합니다.
 
-Apple Silicon Mac에서는 이름이 `aarch64-macos.tar.gz`로 끝나는 파일을 사용하세요.
+웹사이트의 Apple Silicon Mac용 파일은 이름이 `aarch64-macos.tar.gz`로 끝납니다.
 
 ```sh
 ./bin/jihoop --version
@@ -60,7 +62,7 @@ cd hello
 ../bin/jihoop run
 ```
 
-Windows x64에서는 이름이 `x86_64-windows.zip`으로 끝나는 파일을 풀고 PowerShell에서 실행하세요.
+웹사이트의 Windows x64용 파일은 이름이 `x86_64-windows.zip`으로 끝납니다. PowerShell에서 실행하세요.
 
 ```powershell
 .\bin\jihoop.exe --version

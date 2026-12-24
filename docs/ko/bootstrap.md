@@ -28,8 +28,10 @@ out/jihoop run examples/hello.jhp -- world
 평소에는 일반 빌드와 변경한 부분의 테스트만 실행하세요.
 `bootstrap/VERSION`과 일치하는 `vX.Y.Z` 태그를 푸시하면
 [릴리스 CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml)가
-기본 테스트를 실행하고 macOS와 Windows에서 최적화한 컴파일러와 증명 검사기를
-다시 빌드합니다. 각 결과는 리눅스에서 교차 빌드한 파일과 일치해야 합니다.
+기본 테스트를 실행하고 리눅스에서 macOS와 Windows용 컴파일러와 증명 검사기를
+최적화해 교차 빌드합니다. 리눅스에서 Apple Silicon 실행 파일과 서명에 들어 있는
+페이지별 해시를 검사합니다. Windows에서는 두 도구를 다시 빌드해 리눅스에서
+교차 빌드한 결과와 바이트 단위로 비교합니다.
 이후 리눅스 시드 두 개를 재현하고 태그가 가리키는 커밋을 패키징하면서
 2단계와 3단계 결과를 비교합니다. 배포 파일을 별도로 검증한 뒤 컴파일러
 다섯 개와 `SHA256SUMS`를 GitHub Release에 공개합니다.
@@ -202,8 +204,11 @@ jbuild test
 반복 간에 전달되는 상태를 검사합니다. [`jbuild test cross`](targets.md)로 두
 리눅스 타깃과 WASI에서 실행과 컴파일러 비교를 반복하세요. 최적화한 컴파일러로 생성한 명시적
 x86-64-v4 빌드의 바이트 비교도 포함됩니다.
-[macOS와 Windows 작업](targets.md#macos와-windows)은 교차 빌드한 도구와
-각 운영체제에서 다시 빌드한 도구를 비교합니다.
+`JIHOOP="$PWD/out/jihoop" jbuild test desktop-tools`로 리눅스에서
+[macOS와 Windows 빌드](targets.md#macos와-windows)를 검사할 수 있습니다.
+[서명 테스트](../../testing/macho.jhp)는 Mach-O 로드 명령을 읽고 서명 범위에
+속한 각 페이지의 SHA-256 해시를 다시 계산합니다. 마지막 페이지가 일부만
+채워진 경우도 확인합니다.
 
 프로그램 하나만 검사하거나 실행하려면 `out/jihoop check FILE.jhp` 또는
 `out/jihoop run FILE.jhp`를 사용하세요. 어느 부분이 실행 코드에 남았는지

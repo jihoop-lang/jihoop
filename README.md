@@ -463,7 +463,7 @@ to compare a local build. Both suites check every timed result.
 | `jbuild test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
 | `jbuild test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
 | `jbuild test desktop` | Cross-compile macOS and Windows programs and check target diagnostics. |
-| `JIHOOP="$PWD/out/jihoop" jbuild test desktop-tools` | Build and inspect both toolchains and check the code signature digest. GitHub Actions runs the binaries on each OS. |
+| `JIHOOP="$PWD/out/jihoop" jbuild test desktop-tools` | Cross-build both toolchains on Linux and verify the Apple Silicon binaries' signed pages. CI also runs the Windows tools on Windows. |
 | `jbuild test cross` | Run both Linux targets and WASI and compare all nine compiler builds. Requires Node and QEMU. |
 | `jbuild test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
 | `jbuild build bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |

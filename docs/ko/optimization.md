@@ -234,7 +234,8 @@ jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
 비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `jbuild test cross`는 두
 리눅스 타깃과 WASI의 기본 빌드와 최적화 빌드를 검사하고 나눗셈 및 나머지의 트랩을 검증하며 각
 호스트에서 생성한 AVX-512 코드를 비교합니다.
-[macOS와 Windows 작업](targets.md#macos와-windows)은 `-O0`과 `-O3`으로 빌드한
+리눅스에서 [macOS와 Windows](targets.md#macos와-windows)용 프로그램을
+`-O0`과 `-O3`으로 교차 컴파일합니다. Windows에서는 두 최적화 수준으로 빌드한
 프로그램을 각각 실행합니다.
 
 최적화한 C와의 선택적 비교 및 자체 호스팅 컴파일러 벤치마크는
