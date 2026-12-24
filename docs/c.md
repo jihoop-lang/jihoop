@@ -100,7 +100,7 @@ out/jihoop check --lib out/arithmetic.jhp
 | `typedef`, tagged structs and unions | Named types with the C field layout. Pass opaque records by pointer. |
 | Enum members and simple integer or string macros | Constants such as `json.JSMN_OBJECT`. Function-like macros expand in C. |
 | `extern` objects | Shared storage. A const object rejects assignments. |
-| Function prototypes and `static inline` functions | Typed functions. Use a direct call with a literal format for `printf`, `snprintf` and `sprintf`. |
+| Function prototypes and `static inline` functions | Typed functions. Use a direct call with a literal format for `printf`, `fprintf`, `snprintf` and `sprintf`. |
 
 See [bridge.h](../tests/c/bridge.h) and [bridge.jhp](../tests/c/bridge.jhp)
 for a recursive record, union, callback and integer macro used as an array
@@ -237,6 +237,48 @@ examples/c/out/gcd
 JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
 ```
 
+## Build the bootstrap translator
+
+With [jihoop-boot](https://github.com/jihoop-lang/jihoop-boot) beside this
+checkout on Linux, build its original C sources together and translate
+the compiler to C.
+
+```sh
+out/jihoop cc -std=c11 -O3 ../jihoop-boot/src/*.c -o out/jihoop-boot
+out/jihoop-boot compiler/main.jhp > out/compiler.c
+jbuild test cc-boot/translator
+```
+
+The optional test also builds the translator with a system C compiler
+and compares the generated C byte for byte. This checks C compatibility.
+For [independent seed verification](bootstrap.md#independent-seed-comparison),
+keep Jihoop out of the initial build and run the standalone verifier with
+a trusted system compiler and the sources matching the candidates.
+
+## Variadic functions and streams
+
+In a source build, include `<stdarg.h>` to define a C function with at
+least one fixed parameter followed by `...`. Pass the last named parameter
+to `va_start`. Read promoted scalar arguments with `va_arg`, requesting
+`int` for narrow integers and `double` for `float`. Match types yourself.
+Use `va_copy` for a second pass and `va_end` for each list.
+[This example](../tests/c/variadic.c) sizes a buffer with `vsnprintf` and
+forwards a copy to a stream. Run `out/jihoop run tests/c/variadic.c` to
+print `42 2.5 text` and exit with status 42.
+
+The bundled runtime supports `vprintf`, `vfprintf` and `vsnprintf` with
+runtime format strings. Direct `printf`-family calls require a literal
+format. The source calling convention stores promoted arguments in Core
+words. User-defined variadic functions and this `va_list` representation
+are limited to source builds, without native object inputs. The `-c`
+driver still accepts external variadic prototypes using the platform ABI.
+
+On Linux, [file streams](../tests/c/streams.c) support `fopen`, `freopen`,
+`fclose`, `fread`, `fseek`, `ftell` and `rewind`. Use `wx` to avoid overwriting
+a file. Output is unbuffered. Inspect status with `ferror` and `feof` and
+reset it with `clearerr`. Linux `realpath(path, NULL)` needs `/proc/self/fd`
+and returns a buffer owned by the caller. Release it with `free`.
+
 ## Language and library limits
 
 - The preprocessor supports includes, `#pragma once`, conditional directives,
@@ -250,8 +292,10 @@ JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
   `_Alignof` and `_Static_assert` are supported.
 - The [runtime](../lib/libjihoop/c.jhp) covers unbuffered I/O, memory and
   string operations, ASCII character classes, integer conversion and
-  assertions. Integer conversions saturate on overflow without setting
-  `errno`. Each allocation uses its own mapping with a 1 GiB payload limit.
+  assertions. Integer conversions saturate and set `errno` to `ERANGE` on
+  overflow. The runtime shares `errno` and stream status across translation
+  units in a process. Standalone C source builds pool allocations of up to
+  1024 bytes in 64 KiB mappings. Individual requests are limited to 1 GiB.
 - Jihoop checks [formatted calls](../tests/c/print.jhp) against a literal
   format, as it does for C sources using the bundled runtime. Use
   `%%`, `%c`, `%s`, `%p`, `%d`, `%i`, `%u`, `%o`, `%x`,
@@ -261,7 +305,7 @@ JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
   `%zu` for `size_t`. Object compilation applies default argument
   promotions to external variadic calls.
 - C support is experimental. Variable-length arrays, bit-fields, inline
-  assembly and user-defined variadic functions are outside the subset.
+  assembly and variadic function pointers are outside the subset.
   Native links exclude TLS, constructors, thin archives and shared objects.
   C pointer arithmetic and memory accesses are unchecked. Verification
   and incremental checking options are unavailable with C inputs.

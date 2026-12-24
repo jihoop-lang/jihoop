@@ -1,0 +1,120 @@
+import "platform.jhp" as os
+import "../std/bytes.jhp" as bytes
+import "cstate.jhp" { Pool, state, single_thread }
+import "cstring.jhp" { memset }
+
+// Small source-only C allocations share 64 KiB mappings. Each size
+// class links just the pages with free slots. The same three header
+// words precede both kinds of allocation, with zero length for a pool.
+const PAGE = 65536
+
+fn attach(page: *Pool) {
+    let head = &state().pools[page.index]
+    page.previous = null
+    page.next = *head
+    if *head != null { (*head).previous = page }
+    *head = page
+}
+
+fn detach(page: *Pool) {
+    if page.previous == null { state().pools[page.index] = page.next }
+    else { page.previous.next = page.next }
+    if page.next != null { page.next.previous = page.previous }
+}
+
+fn full(page: *Pool) -> bool {
+    page.recycled == null && page.used + (16 << page.index) + 32 > PAGE
+}
+
+fn small(n: i64) -> *u8 {
+    var index = 0
+    while (16 << index) < n { index += 1 }
+    var page = state().pools[index]
+    if page == null {
+        let base = os.os_map(PAGE)
+        if base <= 0 { return null }
+        page = base as *Pool
+        page.used = (size_of(Pool) + 15) & -16
+        page.index = index
+        attach(page)
+    }
+    var p = page.recycled
+    if p != null { page.recycled = *(p as **u8) }
+    else {
+        p = (page as *u8) + page.used + 32
+        page.used += (16 << index) + 32
+    }
+    page.live += 1
+    if full(page) { detach(page) }
+    let data = p as *i64
+    data[-3] = n
+    data[-2] = page as i64
+    data[-1] = 0
+    p
+}
+
+fn recycle(page: *Pool, p: *u8) {
+    if full(page) { attach(page) }
+    page.live -= 1
+    if page.live == 0 {
+        detach(page)
+        os.os_unmap(page as *u8, PAGE)
+    } else {
+        *(p as **u8) = page.recycled
+        page.recycled = p
+    }
+}
+
+// Large or over-aligned allocations store the mapping
+// and both lengths before the aligned payload for free and realloc.
+fn allocate(alignment: i64, n: u64) -> *u8 {
+    if n > 0x40000000 || alignment <= 0 || alignment > 0x40000000 ||
+        (alignment & (alignment - 1)) != 0 { return null }
+    let size = n as i64 + 24 + alignment - 1
+    let p = os.os_map(size)
+    if p <= 0 { return null }
+    let data = ((p + 24 + alignment - 1) & -alignment) as *i64
+    data[-3] = n as i64
+    data[-2] = p
+    data[-1] = size
+    data as *u8
+}
+
+pub fn malloc(n: u64) -> *u8 {
+    if single_thread() && n <= 1024 { return small(n as i64) }
+    allocate(16, n)
+}
+
+pub fn aligned_alloc(alignment: u64, n: u64) -> *u8 {
+    if alignment == 0 || n % alignment != 0 { return null }
+    allocate(alignment as i64, n)
+}
+
+pub fn calloc(count: u64, size: u64) -> *u8 {
+    if size != 0 && count > 0x40000000u64 / size { return null }
+    let n = count * size
+    let p = malloc(n)
+    if p != null && single_thread() && n <= 1024 { memset(p, 0, n) }
+    p
+}
+
+pub fn free(p: *u8) {
+    if p != null {
+        let data = p as *i64
+        if data[-1] == 0 { recycle(data[-2] as *Pool, p) }
+        else { os.os_unmap(data[-2] as *u8, data[-1]) }
+    }
+}
+
+pub fn realloc(p: *u8, n: u64) -> *u8 {
+    if p == null { return malloc(n) }
+    if n == 0 { free(p); return null }
+    let data = p as *i64
+    let old = data[-3]
+    if n <= old as u64 { data[-3] = n as i64; return p }
+    let next = malloc(n)
+    if next == null { return null }
+    bytes.copy_bytes(next, p, old)
+    free(p)
+    next
+}

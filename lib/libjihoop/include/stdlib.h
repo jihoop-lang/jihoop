@@ -22,4 +22,7 @@ void *calloc(size_t count, size_t size);
 void *realloc(void *p, size_t n);
 void free(void *p);
 
+#ifdef __linux__
+char *realpath(const char *path, char *resolved);
+#endif
 #endif

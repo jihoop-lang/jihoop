@@ -104,7 +104,7 @@ out/jihoop check --lib out/arithmetic.jhp
 | `typedef`, 태그가 있는 구조체와 공용체 | C의 필드 배치를 유지하는 이름 있는 타입입니다. 내부가 공개되지 않은 구조체는 포인터로 넘기세요. |
 | 열거 상수와 단순한 정수·문자열 매크로 | `json.JSMN_OBJECT` 같은 상수입니다. 함수형 매크로는 C 코드에서 확장됩니다. |
 | `extern` 객체 | 같은 저장 공간을 공유합니다. 상수 객체에 대입하면 오류가 납니다. |
-| 함수 원형과 `static inline` 함수 | 타입이 있는 함수입니다. `printf`, `snprintf`와 `sprintf`는 리터럴 서식 문자열을 넘겨 직접 호출하세요. |
+| 함수 원형과 `static inline` 함수 | 타입이 있는 함수입니다. `printf`, `fprintf`, `snprintf`와 `sprintf`는 리터럴 서식 문자열을 넘겨 직접 호출하세요. |
 
 [bridge.h](../../tests/c/bridge.h)와 [bridge.jhp](../../tests/c/bridge.jhp)에서
 재귀 구조체, 공용체, 콜백과 배열 길이로 쓰는 정수 매크로를 함께 볼 수 있습니다.
@@ -242,6 +242,48 @@ examples/c/out/gcd
 JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
 ```
 
+## 부트스트랩 변환기 빌드하기
+
+리눅스에서 [jihoop-boot](https://github.com/jihoop-lang/jihoop-boot)를 이
+저장소 옆에 두면 원본 C 파일을 한 번에 빌드하고 Jihoop 컴파일러 소스를
+C로 변환할 수 있습니다.
+
+```sh
+out/jihoop cc -std=c11 -O3 ../jihoop-boot/src/*.c -o out/jihoop-boot
+out/jihoop-boot compiler/main.jhp > out/compiler.c
+jbuild test cc-boot/translator
+```
+
+선택 테스트는 시스템 C 컴파일러로도 변환기를 빌드하고 두 변환기가 생성한
+C 코드의 모든 바이트를 비교합니다. 이 테스트는 C 호환성을 확인합니다.
+[독립적인 시드 검증](bootstrap.md#독립적으로-시드-비교하기)에서는 첫 빌드에
+Jihoop이 개입하지 않도록 신뢰할 수 있는 시스템 컴파일러와 검증 대상에
+맞는 소스로 검증 스크립트를 직접 실행하세요.
+
+## 가변 인자 함수와 스트림
+
+소스 빌드에서는 `<stdarg.h>`를 포함하고 고정 매개변수를 하나 이상 쓴 뒤
+`...`를 붙여 가변 인자 함수를 정의할 수 있습니다. `va_start`에는 마지막
+고정 매개변수를 넘기세요. `va_arg`로 읽을 때는 승격된 스칼라 타입을
+호출자가 넘긴 값에 맞춰야 합니다. 폭이 작은 정수는 `int`, `float`는
+`double`로 읽으세요. 두 번 읽으려면 `va_copy`로 복사하고 각 목록마다
+`va_end`를 호출합니다. [예제](../../tests/c/variadic.c)는 `vsnprintf`로
+출력 길이를 구하고 인자 목록을 스트림에 전달합니다.
+`out/jihoop run tests/c/variadic.c`는 `42 2.5 text`를 출력하고 42로 종료합니다.
+
+기본 런타임의 `vprintf`, `vfprintf`, `vsnprintf`는 실행 중에 정해진 서식
+문자열도 받습니다. `printf` 계열을 직접 호출할 때는 리터럴 서식이 필요합니다.
+사용자 정의 가변 인자 함수와 `va_list`는 승격된 인자를 Core 워드에 담으므로
+네이티브 오브젝트를 섞지 않은 소스 빌드에서만 지원합니다. `-c`로 컴파일하면
+외부 가변 인자 함수의 원형에는 플랫폼 ABI를 적용합니다.
+
+리눅스의 [파일 스트림](../../tests/c/streams.c)은 `fopen`, `freopen`, `fclose`,
+`fread`, `fseek`, `ftell`, `rewind`를 지원합니다. 기존 파일을 덮어쓰지
+않으려면 `wx` 모드를 사용하세요. 출력은 버퍼를 쓰지 않습니다. `ferror`와
+`feof`로 상태를 확인하고 `clearerr`로 초기화합니다. 리눅스에서
+`realpath(path, NULL)`은 `/proc/self/fd`를 사용합니다. 반환된 버퍼는
+호출자가 `free`로 해제하세요.
+
 ## 언어와 라이브러리의 범위
 
 - 전처리기는 헤더 포함, `#pragma once`, 조건부 지시문, `#error`,
@@ -255,8 +297,10 @@ JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
   `_Alignof`와 `_Static_assert`를 지원합니다.
 - [런타임](../../lib/libjihoop/c.jhp)은 버퍼 없는 입출력, 메모리와 문자열 연산,
   ASCII 문자 분류, 정수 변환과 단언을 제공합니다. 정수 변환 범위를 넘으면
-  `errno`를 설정하지 않고 경곗값을 반환합니다. 할당마다 별도의 메모리 매핑을
-  쓰며 한 번에 최대 1 GiB를 요청할 수 있습니다.
+  경곗값을 반환하고 `errno`를 `ERANGE`로 설정합니다. 같은 프로세스의 번역
+  단위는 `errno`와 스트림 상태를 공유합니다. C 소스만 빌드할 때 1024바이트
+  이하의 할당은 64 KiB 매핑을 공유합니다. 한 번에 최대 1 GiB를 요청할 수
+  있습니다.
 - Jihoop에서 [서식 출력 함수](../../tests/c/print.jhp)를 호출하거나 기본 런타임을
   쓰는 C 소스를 컴파일하면 리터럴 서식 문자열을 기준으로 인자를 검사합니다.
   `%%`, `%c`, `%s`, `%p`, `%d`, `%i`, `%u`, `%o`, `%x`,
@@ -266,7 +310,7 @@ JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
   `%lld`, `size_t`에는 `%zu`를 쓰세요. 오브젝트로 컴파일할 때
   외부 가변 인자 함수 호출에는 기본 인자 승격을 적용합니다.
 - C 지원은 실험 단계입니다. 가변 길이 배열, 비트 필드, 인라인 어셈블리와
-  사용자 정의 가변 인자 함수는 지원하지 않습니다. 네이티브 링크에서는 TLS,
+  가변 인자 함수 포인터는 지원하지 않습니다. 네이티브 링크에서는 TLS,
   생성자, 얇은 아카이브와 공유 오브젝트를 지원하지 않습니다. C 포인터 연산과
   메모리 접근은 검사하지 않습니다. C 입력과 함께 검증 옵션이나 증분 검사를
   사용할 수 없습니다.
