@@ -28,9 +28,11 @@ out/jihoop run examples/hello.jhp -- world
 평소에는 일반 빌드와 변경한 부분의 테스트만 실행하세요.
 `bootstrap/VERSION`과 일치하는 `vX.Y.Z` 태그를 푸시하면
 [릴리스 CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml)가
-기본 테스트를 실행하고 두 시드를 재현한 뒤 태그가 가리키는 커밋을 패키징합니다.
-패키징 과정에서 2단계와 3단계 결과를 비교합니다. 배포 파일을 별도로 검증한 뒤
-컴파일러 세 개와 `SHA256SUMS`를 GitHub Release에 공개합니다.
+기본 테스트를 실행하고 macOS와 Windows에서 최적화한 컴파일러와 증명 검사기를
+다시 빌드합니다. 각 결과는 리눅스에서 교차 빌드한 파일과 일치해야 합니다.
+이후 리눅스 시드 두 개를 재현하고 태그가 가리키는 커밋을 패키징하면서
+2단계와 3단계 결과를 비교합니다. 배포 파일을 별도로 검증한 뒤 컴파일러
+다섯 개와 `SHA256SUMS`를 GitHub Release에 공개합니다.
 아래 명령은 실패 원인을 로컬에서 조사할 때 사용할 수 있습니다.
 
 ```sh
@@ -102,26 +104,28 @@ Jihoop 소스를 x86-64와 AArch64용으로 각각 `-O3` 빌드한 뒤 압축을
 
 ## 릴리스 재현하기
 
-0.14.2 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
+0.15.0 컴파일러는 각 타깃의 기본 명령어 집합과 `-O3`를 사용합니다.
 릴리스 태그에서 배포 파일을 재현하려면 Git, GNU tar와 gzip이 있는 리눅스에서
 [패키징 스크립트](../../scripts/package)를 실행하세요.
 
 ```sh
 ./scripts/package
-cd out/release-0.14.2
+cd out/release-0.15.0
 sha256sum -c SHA256SUMS
 ```
 
 스크립트는 임시 디렉터리에서 `HEAD`에 커밋된 입력으로 빌드합니다. 각 리눅스
-컴파일러는 압축을 푼 시드와 바이트 단위로 일치해야 합니다. 릴리스로는 아래 네
-파일만 게시합니다.
+컴파일러는 압축을 푼 시드와 바이트 단위로 일치해야 합니다. 릴리스에는
+아래 여섯 파일이 들어 있습니다.
 
 | 파일 | 내용 |
 | --- | --- |
 | `jihoop-x86_64-linux.gz` | gzip으로 압축한 x86-64 실행 파일 |
 | `jihoop-aarch64-linux.gz` | gzip으로 압축한 AArch64 실행 파일 |
+| `jihoop-aarch64-macos.gz` | gzip으로 압축한 Apple Silicon 실행 파일 |
+| `jihoop-x86_64-windows.exe` | Windows x64 실행 파일 |
 | `jihoop.wasm` | WASI Preview 1 명령 모듈 |
-| `SHA256SUMS` | 세 파일의 SHA-256 다이제스트 |
+| `SHA256SUMS` | 다섯 파일의 SHA-256 다이제스트 |
 
 이 릴리스 파일에는 컴파일러만 들어 있습니다. [웹사이트 빌드](../../site/build)는
 같은 체크아웃에서 컴파일러, [라이브러리 두 개](packages.md#설치된-라이브러리), 문서와
@@ -133,7 +137,7 @@ sha256sum -c SHA256SUMS
 새로 빌드한 결과와 비교합니다. 같은 릴리스 태그에서 실행하세요.
 
 ```sh
-jbuild build release -- out/release-0.14.2
+jbuild build release -- out/release-0.15.0
 ```
 
 ## 테스트

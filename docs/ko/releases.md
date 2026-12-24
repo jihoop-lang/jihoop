@@ -1,5 +1,21 @@
 # 릴리스 노트
 
+## 0.15.0
+
+- [Apple Silicon Mac과 Windows x64](targets.md#macos와-windows)에서
+  `jihoop`과 `jproof`를 실행할 수 있습니다.
+  [전체 설치 파일](https://jihoop-lang.github.io/jihoop/#install)에
+  두 도구와 라이브러리, 오프라인 설명서가 들어 있습니다.
+- `--target macos`로 arm64 Mach-O를, `--target windows`로 x64 PE32+를
+  교차 컴파일합니다. 컴파일러가 실행 파일을 직접 만듭니다. 운영체제별로
+  가져올 코드는 같은 이름의 `.macos.jhp`, `.windows.jhp` 파일에 작성하세요.
+- UTF-8 경로와 인자로 프로젝트를 만들고 Git 의존성을 받아 프로그램을
+  실행할 수 있습니다. Windows에서 프로젝트를 빌드하면 `out/NAME.exe`가
+  생성됩니다. `jihoop cc`의 기본 출력은 Windows에서 `a.exe`, macOS에서 `a.out`입니다.
+- [C 소스 빌드](c.md)에서 `long`은 Windows에서 32비트, macOS에서 64비트입니다.
+  두 플랫폼 모두 `std.ffi`로 네이티브 라이브러리와 콜백을 사용할 수 있습니다.
+  ELF 오브젝트 링크, 리눅스 시스템 호출과 `--watch`는 리눅스 전용입니다.
+
 ## 0.14.2
 
 - `jihoop cc`로 [jihoop-boot](c.md#부트스트랩-변환기-빌드하기)의 C 소스를

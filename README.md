@@ -1,11 +1,10 @@
-# jihoop 0.14.2
+# jihoop 0.15.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
 jihoop is a small self-hosted language for Linux, macOS, Windows and WebAssembly.
 Its core has C-style values, records, fixed arrays, unions and typed function
-pointers. Sum types, pattern
-matching and compile-time specialization give it an ML-style way to
+pointers. Sum types, pattern matching and compile-time specialization give it an ML-style way to
 organize those values.
 
 Read the manual in [English](https://jihoop-lang.github.io/jihoop/docs/)
@@ -27,9 +26,14 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-[Version 0.14.2](docs/releases.md) lets `jihoop cc` build the
+[Version 0.15.0](docs/releases.md) brings `jihoop` and `jproof` to
+[Apple Silicon Macs and Windows x64](#macos-and-windows). Use
+`--target macos` or `--target windows` to cross-compile a program.
+On either system, `jihoop run` builds and runs it directly.
+
+Version 0.14.2 added support for building the
 [jihoop-boot translator](docs/c.md#build-the-bootstrap-translator)
-from its original C sources. To [check the Linux seeds independently](docs/bootstrap.md#independent-seed-comparison),
+from its original C sources with `jihoop cc`. To [check the Linux seeds independently](docs/bootstrap.md#independent-seed-comparison),
 build the translator with a trusted system C compiler.
 
 Version 0.14.1 fixed Git wrapper execution and
@@ -138,11 +142,10 @@ in that prefix.
 
 ### macOS and Windows
 
-Open a trusted [Test jihoop run](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)
-for the revision you want. After the native checks pass, download
-`jihoop-macos-arm64.tar.gz` for Apple Silicon or `jihoop-windows-x64.zip`
-for Windows x64. Extract the archive into a new folder, keep `bin/`,
-`lib/` and `docs/` together and add `bin/` to your `PATH`. Run
+Choose **macOS Apple Silicon** or **Windows x64** under
+[Manual downloads](https://jihoop-lang.github.io/jihoop/#install).
+Check the archive against `SHA256SUMS` and extract it. Keep `bin/`,
+`lib/` and `docs/` together and add the extracted `bin/` to your `PATH`. Run
 `jihoop --version`, then try the project commands above.
 
 The [target guide](docs/targets.md) covers the native tools, platform

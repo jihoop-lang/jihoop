@@ -37,14 +37,14 @@ On AArch64 Linux, execute `out/hello.arm` directly.
 
 ## macOS and Windows
 
-For a ready-to-use compiler, select a trusted revision in
+Choose your platform under [Manual downloads](https://jihoop-lang.github.io/jihoop/#install).
+Check the archive against the site's `SHA256SUMS`, extract it and open the
+directory containing `bin/`, `lib/`, `docs/` and `LICENSE`. Keep them together
+when moving the installation. For development builds, the
 [Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)
-and open its artifacts. Each native job publishes its archive after
-rebuilding the compiler and checker and running programs on that OS.
-Extract the archive into a new directory. Keep `bin/`, `lib/`, `docs/`
-and `LICENSE` together. Start in that directory.
+workflow also provides archives for each revision that passes the native checks.
 
-On Apple Silicon, use `jihoop-macos-arm64.tar.gz`.
+On Apple Silicon, use the `aarch64-macos.tar.gz` download.
 
 ```sh
 ./bin/jihoop --version
@@ -53,7 +53,7 @@ cd hello
 ../bin/jihoop run
 ```
 
-On Windows x64, use `jihoop-windows-x64.zip` and PowerShell.
+On Windows x64, use the `x86_64-windows.zip` download and PowerShell.
 
 ```powershell
 .\bin\jihoop.exe --version

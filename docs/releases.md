@@ -1,5 +1,20 @@
 # Release notes
 
+## 0.15.0
+
+- Run `jihoop` and `jproof` on [Apple Silicon Macs and Windows x64](targets.md#macos-and-windows).
+  The [complete downloads](https://jihoop-lang.github.io/jihoop/#install)
+  include both tools, the libraries and the offline manuals.
+- Cross-compile with `--target macos` for arm64 Mach-O or `--target windows`
+  for x64 PE32+. The compiler writes the executable directly. Use
+  `.macos.jhp` and `.windows.jhp` siblings for platform-specific imports.
+- Create projects, resolve Git dependencies and run programs with UTF-8
+  paths and arguments. Windows project builds write `out/NAME.exe`.
+  `jihoop cc` defaults to `a.exe` on Windows and `a.out` on macOS.
+- [C source builds](c.md) use 32-bit `long` on Windows and 64-bit `long`
+  on macOS. `std.ffi` supports native libraries and callbacks on both.
+  ELF object linking, raw Linux system calls and `--watch` remain Linux-only.
+
 ## 0.14.2
 
 - `jihoop cc` can build [jihoop-boot](c.md#build-the-bootstrap-translator)

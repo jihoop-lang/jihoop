@@ -29,10 +29,12 @@ inside another project. Each stage builds with `--offline`.
 For routine development, use the ordinary build and focused tests.
 Pushing a tag of the form `vX.Y.Z` matching `bootstrap/VERSION` starts
 [release CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml).
-It runs the regular suite, reproduces both seeds and packages the tagged
-commit. Packaging compares stages 2 and 3. After independent archive
-checks, CI publishes the three compilers and `SHA256SUMS` in a GitHub
-Release. Use the commands below to investigate a failure locally.
+It runs the regular suite and rebuilds the optimized compiler and checker
+on macOS and Windows. Each native build must match the cross-build from
+Linux. CI then reproduces both Linux seeds and packages the tagged commit.
+Packaging compares stages 2 and 3. After independent archive checks, CI
+publishes five compilers and `SHA256SUMS` in a GitHub Release.
+Use the commands below to investigate a failure locally.
 
 ```sh
 jbuild build bootstrap
@@ -105,26 +107,28 @@ do not require the sibling checkout.
 
 ## Reproducing the release
 
-The 0.14.2 compilers use `-O3` with the baseline instruction set for each
+The 0.15.0 compilers use `-O3` with the baseline instruction set for each
 target. To reproduce the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.14.2
+cd out/release-0.15.0
 sha256sum -c SHA256SUMS
 ```
 
 The script builds from the committed inputs at `HEAD` in a temporary
 directory. Each Linux compiler must match its decompressed seed byte for
-byte. Publish only these four files.
+byte. The release contains these six files.
 
 | File | Contents |
 | --- | --- |
 | `jihoop-x86_64-linux.gz` | One gzip-compressed x86-64 executable |
 | `jihoop-aarch64-linux.gz` | One gzip-compressed AArch64 executable |
+| `jihoop-aarch64-macos.gz` | One gzip-compressed Apple Silicon executable |
+| `jihoop-x86_64-windows.exe` | One Windows x64 executable |
 | `jihoop.wasm` | One WASI Preview 1 command module |
-| `SHA256SUMS` | SHA-256 digests of the three downloads |
+| `SHA256SUMS` | SHA-256 digests of the five downloads |
 
 These are the compiler-only release artifacts. The [website build](../site/build)
 separately packages the compiler, [two libraries](packages.md#installed-libraries),
@@ -136,7 +140,7 @@ compares each compiler with a fresh build and checks for embedded sources.
 Run it from the same release tag.
 
 ```sh
-jbuild build release -- out/release-0.14.2
+jbuild build release -- out/release-0.15.0
 ```
 
 ## Tests

@@ -10,7 +10,7 @@ the library reference and the search indexes.
 ## Build and preview
 
 In the repository root on Linux x86-64 or AArch64, use Git, GNU tar,
-gzip and a current Node.js. The first build fetches Folio and a
+gzip, Info-ZIP (`zip` and `unzip`) and a current Node.js. The first build fetches Folio and a
 historical library for the package tutorial. The site uses bundled fonts,
 scripts and KaTeX, so the build needs no npm install. [assets.jhps](assets.jhps) generates the installer and playground inputs
 with [Jihoop Script](https://github.com/jihoop-lang/jihoop-script). [redirects.jhps](redirects.jhps) preserves bookmarks to chapters
@@ -29,7 +29,7 @@ tests and publishes this directory on changes to its inputs on `main`.
 Keep asset and worker URLs relative for the `/jihoop/` prefix.
 
 The [builder](builder/) pins a commit of Folio 0.1.0. The build compiles
-Folio with jihoop 0.14.2 and uses Folio's bundled runtime. To test
+Folio with jihoop 0.15.0 and uses Folio's bundled runtime. To test
 a sibling checkout, run `FOLIO_DIR=../folio jbuild build site`. After publishing
 Folio, run the following commands and commit the updated
 [lock file](builder/jihoop.lock) with the site changes.
@@ -108,8 +108,10 @@ Set `CHROME` to the executable path for another Chromium browser. Set
 
 ## Installation files
 
-The build compiles all three hosts with `-O3` and packages each compiler
-with `jproof`, `lib/`, both manuals and the license in `downloads/`. It checks the
+The build compiles all five hosts with `-O3` and packages each compiler
+with `jproof`, `lib/`, both manuals and the license in `downloads/`. Windows
+x64 gets a ZIP archive with `.exe` files. Linux, macOS and WASI use gzip-compressed
+tar archives. The build checks the
 compiler version against `bootstrap/VERSION`, normalizes archive metadata
 and writes `downloads/SHA256SUMS`. The generated `install.sh` contains the
 Linux digests. The [source template](install.sh) needs the build step.
