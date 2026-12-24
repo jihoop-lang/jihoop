@@ -70,25 +70,15 @@ pub fn os_millis() -> i64 {
 
 // Linux returns two adjacent 32-bit integers. Expose normal descriptors
 // to callers, including descriptor zero when stdin was closed.
-pub struct Pipe { read_fd: i64, write_fd: i64, open: bool }
+pub import "pipe.jhp" { Pipe }
 
 pub fn os_pipe(pair: *Pipe) -> i64 {
-    var fds = 0
-    let status = __jihoop_syscall6(LINUX_NR_PIPE2, (&fds) as i64, 0x80000, 0, 0, 0, 0)
+    var fds = zeroed([2]i32)
+    let status = __jihoop_syscall6(LINUX_NR_PIPE2, (&fds[0]) as i64, 0x80000, 0, 0, 0, 0)
     pair.open = status == 0
-    pair.read_fd = if pair.open { fds & 0xffffffff } else { -1 }
-    pair.write_fd = if pair.open { fds >> 32 } else { -1 }
+    pair.read_fd = if pair.open { fds[0] as i64 } else { -1 }
+    pair.write_fd = if pair.open { fds[1] as i64 } else { -1 }
     return status
-}
-
-// Use only while the caller still owns both ends.
-pub fn os_close_pipe(pair: *Pipe) {
-    if !pair.open { return }
-    os_close(pair.read_fd)
-    os_close(pair.write_fd)
-    pair.open = false
-    pair.read_fd = -1
-    pair.write_fd = -1
 }
 
 // The raw ABI uses a 32-bit fd and two 16-bit masks per entry.
@@ -153,11 +143,23 @@ pub fn os_seek(fd: i64, offset: i64, origin: i64) -> i64 {
 }
 
 pub fn os_open(path: *u8) -> i64 { return os_open_flags(path, 0, 0) }
+pub fn os_open_private(path: *u8) -> i64 { os_open_flags(path, 0x80000, 0) }
 pub fn os_create(path: *u8) -> i64 { return os_open_flags(path, LINUX_CREATE_NEW, 0o700) }
-pub fn os_create_private(path: *u8) -> i64 { return os_open_flags(path, LINUX_CREATE_NEW, 0o600) }
+pub fn os_create_private(path: *u8) -> i64 { return os_open_flags(path, LINUX_CREATE_NEW | 0x80000, 0o600) }
 
-pub fn os_mkdir(path: *u8) -> i64 {
-    return __jihoop_syscall6(LINUX_NR_MKDIRAT, LINUX_AT_FDCWD, path as i64, 0o700, 0, 0, 0)
+pub fn os_mkdir(path: *u8) -> i64 { os_mkdir_mode(path, 0o700) }
+pub fn os_mkdir_mode(path: *u8, mode: i64) -> i64 {
+    if mode < 0 || mode > 0o777 { return -22 }
+    __jihoop_syscall6(LINUX_NR_MKDIRAT, LINUX_AT_FDCWD, path as i64, mode, 0, 0, 0)
+}
+
+pub fn os_create_mode(path: *u8, mode: i64) -> i64 {
+    if mode < 0 || mode > 0o777 { return -22 }
+    os_open_flags(path, LINUX_CREATE_NEW | 0x80000, mode)
+}
+
+pub fn os_rename_new(src: *u8, dst: *u8) -> i64 {
+    __jihoop_syscall6(LINUX_NR_RENAMEAT2, LINUX_AT_FDCWD, src as i64, LINUX_AT_FDCWD, dst as i64, 1, 0)
 }
 
 pub fn os_lock_exclusive(fd: i64) -> i64 {
@@ -172,9 +174,7 @@ pub fn os_rename(src: *u8, dst: *u8) -> i64 {
     return __jihoop_syscall6(LINUX_NR_RENAMEAT, LINUX_AT_FDCWD, src as i64, LINUX_AT_FDCWD, dst as i64, 0, 0)
 }
 
-pub fn os_unlink(path: *u8) {
-    __jihoop_syscall6(LINUX_NR_UNLINKAT, LINUX_AT_FDCWD, path as i64, 0, 0, 0, 0)
-}
+pub fn os_unlink(path: *u8) { os_remove(path) }
 
 // Reserve the larger of the two Linux stat layouts (144 and 128 bytes).
 // The positions of mode, nlink and uid differ between the two targets.
@@ -195,6 +195,7 @@ fn linux_info(st: *LinuxStat, status: i64) -> FileInfo {
     info.device = st.device
     info.inode = st.inode
     info.size = st.size
+    info.mtime_ns = st.mtime.seconds * 1000000000 + st.mtime.nanos
     if LINUX_STAT_MODE_WORD == 3 {
         info.mode = st.word3 & 0xffffffff
         info.uid = (st.word3 >> 32) & 0xffffffff
@@ -268,3 +269,28 @@ pub fn os_set_permissions(fd: i64, mode: i64) -> i64 {
     if mode < 0 || mode > 0o777 { return -22 }
     __jihoop_syscall6(LINUX_NR_FCHMOD, fd, mode, 0, 0, 0, 0)
 }
+
+pub fn os_remove(path: *u8) -> i64 {
+    __jihoop_syscall6(LINUX_NR_UNLINKAT, LINUX_AT_FDCWD, path as i64, 0, 0, 0, 0)
+}
+
+pub fn os_rmdir(path: *u8) -> i64 {
+    __jihoop_syscall6(LINUX_NR_UNLINKAT, LINUX_AT_FDCWD, path as i64, 0x200, 0, 0, 0)
+}
+
+pub fn os_executable_file(path: *u8) -> bool {
+    os_file_info(path, true).kind == OS_REGULAR &&
+    __jihoop_syscall6(LINUX_NR_FACCESSAT, LINUX_AT_FDCWD, path as i64, 1, 0, 0, 0) == 0
+}
+
+pub fn os_clock_ns(monotonic: bool) -> i64 {
+    var t = zeroed(Timespec)
+    let status = __jihoop_syscall6(LINUX_NR_CLOCK_GETTIME, monotonic as i64, (&t) as i64, 0, 0, 0, 0)
+    if status < 0 { return status }
+    t.seconds * 1000000000 + t.nanos
+}
+
+pub fn os_pause(millis: i64) -> i64 { os_poll(null, 0, millis) }
+
+include "close_pipe.jhp"
+pub fn os_close_pipe(pair: *Pipe) { close_owned_pipe(pair) }

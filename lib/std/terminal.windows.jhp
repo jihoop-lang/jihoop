@@ -1,0 +1,141 @@
+// Windows Console and ConPTY. Keep redirected files and pipes as byte
+// streams. On the console the application speaks VT in UTF-8.
+import "../libjihoop/windows.jhp" { os_read, os_millis, os_pause, win_handle, win_error }
+
+pub struct RawMode {
+    fd: i64, active: bool, input: u32, output: u32
+}
+pub struct Size { rows: i64, cols: i64 }
+
+struct Screen {
+    cols: i16, rows: i16, x: i16, y: i16, attributes: u16
+    left: i16, top: i16, right: i16, bottom: i16, max_cols: i16, max_rows: i16
+}
+
+fn get(fd: i64, mode: *u32) -> bool {
+    let read = __jihoop_import(GetConsoleMode) as cfn(i64, *u32) -> i32
+    fd >= 0 && read(win_handle(fd), mode) != 0
+}
+
+fn set(fd: i64, mode: u32) -> bool {
+    let write = __jihoop_import(SetConsoleMode) as cfn(i64, u32) -> i32
+    write(win_handle(fd), mode) != 0
+}
+
+pub fn is_terminal(fd: i64) -> bool {
+    var mode: u32 = 0
+    get(fd, &mode)
+}
+
+pub fn raw(fd: i64, mode: *RawMode) -> i64 {
+    if mode.active { return -16 }
+    if !get(fd, &mode.input) || !get(1, &mode.output) { return -9 }
+    // Disable processed, line, echo, mouse and Quick Edit input. Enable
+    // extended flags and VT input. WriteConsoleW processes VT output.
+    let input = (mode.input as i64 & -88) | 0x280
+    if !set(fd, input as u32) { return win_error() }
+    if !set(1, (mode.output as i64 | 5) as u32) {
+        let err = win_error()
+        set(fd, mode.input)
+        return err
+    }
+    mode.fd = fd
+    mode.active = true
+    0
+}
+
+pub fn restore(mode: *RawMode) -> i64 {
+    if !mode.active { return 0 }
+    let input = set(mode.fd, mode.input)
+    if !set(1, mode.output) || !input { return -5 }
+    mode.active = false
+    0
+}
+
+pub fn size(fd: i64, result: *Size) -> i64 {
+    let read = __jihoop_import(GetConsoleScreenBufferInfo) as cfn(i64, *Screen) -> i32
+    var screen = zeroed(Screen)
+    let handle = win_handle(if fd == 0 { 1 } else { fd })
+    if read(handle, &screen) == 0 { return win_error() }
+    result.cols = screen.right as i64 - screen.left as i64 + 1
+    result.rows = screen.bottom as i64 - screen.top as i64 + 1
+    0
+}
+
+struct Input {
+    kind: u16, down: i32, repeat: u16, key: u16, scan: u16, ch: u16, state: u32
+}
+
+// Focus, mouse and key-up events also signal the input handle. Discard
+// these before ReadConsoleW, otherwise a timed read could block forever.
+fn console_ready(handle: i64, timeout: i64) -> i64 {
+    let wait = __jihoop_import(WaitForSingleObject) as cfn(i64, u32) -> u32
+    let peek = __jihoop_import(PeekConsoleInputW) as cfn(i64, *Input, u32, *u32) -> i32
+    let consume = __jihoop_import(ReadConsoleInputW) as cfn(i64, *Input, u32, *u32) -> i32
+    let ms = if timeout < 0 { 0xffffffff } else { timeout }
+    let rc = wait(handle, ms as u32)
+    if rc == 258 { return 0 }
+    if rc != 0 { return win_error() }
+    var event = zeroed(Input)
+    var n: u32 = 0
+    if peek(handle, &event, 1, &n) == 0 { return win_error() }
+    if n == 0 { return 0 }
+    if event.kind == 1 && event.down != 0 && (event.ch != 0 ||
+       (event.key >= 33 && event.key <= 46) || (event.key >= 112 && event.key <= 123)) { return 1 }
+    if consume(handle, &event, 1, &n) == 0 { return win_error() }
+    2
+}
+
+pub fn wait_input(fd: i64, millis: i64) -> i64 {
+    let kind = __jihoop_import(GetFileType) as cfn(i64) -> u32
+    let peek = __jihoop_import(PeekNamedPipe) as cfn(i64, *u8, u32, *u32, *u32, *u32) -> i32
+    if fd < 0 { return -9 }
+    let handle = win_handle(fd)
+    let ty = kind(handle)
+    if ty == 0 { return -9 }
+    if ty == 1 { return 1 }
+    let start = os_millis()
+    var left = millis
+    while true {
+        if ty == 3 {
+            var n: u32 = 0
+            if peek(handle, null, 0, null, &n, null) == 0 {
+                let err = win_error()
+                if err == -32 { return 1 }
+                return err
+            }
+            if n > 0 { return 1 }
+            if left == 0 { return 0 }
+            os_pause(if left < 0 || left > 5 { 5 } else { left });
+        } else {
+            let ready = console_ready(handle, if left > 2147483647 { 2147483647 } else { left })
+            if ready != 2 { return ready }
+        }
+        if millis >= 0 {
+            left = millis - (os_millis() - start)
+            if left <= 0 { return 0 }
+        }
+    }
+    0
+}
+
+pub fn read_input(fd: i64, data: *u8, bytes: i64) -> i64 {
+    if !is_terminal(fd) { return os_read(fd, data, bytes) }
+    if bytes <= 0 { return if bytes == 0 { 0 } else { -22 } }
+    let read = __jihoop_import(ReadConsoleW) as cfn(i64, *u16, u32, *u32, *u8) -> i32
+    let convert = __jihoop_import(WideCharToMultiByte) as cfn(u32, u32, *u16, i32, *u8, i32, *u8, *u8) -> i32
+    var wide = zeroed([1025]u16)
+    var count: u32 = 0
+    var capacity = if bytes < 4 { 1 } else { bytes / 4 }
+    if capacity > 1024 { capacity = 1024 }
+    if read(win_handle(fd), &wide[0], capacity as u32, &count, null) == 0 { return win_error() }
+    if count == 0 { return 0 }
+    var n = count as i64
+    if wide[n - 1] >= 0xd800 && wide[n - 1] <= 0xdbff {
+        if read(win_handle(fd), &wide[n], 1, &count, null) == 0 { return win_error() }
+        n += count as i64
+    }
+    let used = convert(65001, 0, &wide[0], n as i32, data, bytes as i32, null, null)
+    if used == 0 { return win_error() }
+    used as i64
+}

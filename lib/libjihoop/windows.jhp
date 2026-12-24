@@ -118,6 +118,7 @@ pub fn win_open(path: *u8, access: i64, share: i64, disposition: i64, flags: i64
 }
 
 pub fn os_open(path: *u8) -> i64 { win_open(path, 0x80000000, 7, 3, 0x02000000) }
+pub fn os_open_private(path: *u8) -> i64 { os_open(path) }
 pub fn os_create(path: *u8) -> i64 { win_open(path, 0x40000000, 0, 1, 0x80) }
 pub fn os_create_private(path: *u8) -> i64 { os_create(path) }
 
@@ -166,21 +167,27 @@ pub fn os_rmdir(path: *u8) -> i64 {
     status
 }
 
-pub fn os_unlink(path: *u8) {
+pub fn os_unlink(path: *u8) { os_remove(path) }
+
+pub fn os_remove(path: *u8) -> i64 {
     let remove = __jihoop_import(DeleteFileW) as cfn(*u16) -> i32
     let wide = win_path(path)
-    if wide == null { return }
-    remove(wide)
+    if wide == null { return -22 }
+    let status = if remove(wide) == 0 { win_error() } else { 0 }
     win_free(wide)
+    status
 }
 
-pub fn os_rename(src: *u8, dst: *u8) -> i64 {
+pub fn os_rename(src: *u8, dst: *u8) -> i64 { move_file(src, dst, 1) }
+pub fn os_rename_new(src: *u8, dst: *u8) -> i64 { move_file(src, dst, 0) }
+
+fn move_file(src: *u8, dst: *u8, flags: u32) -> i64 {
     let move = __jihoop_import(MoveFileExW) as cfn(*u16, *u16, u32) -> i32
     let first = win_path(src)
     if first == null { return -22 }
     let second = win_path(dst)
     if second == null { win_free(first); return -22 }
-    let status = if move(first, second, 1) == 0 { win_error() } else { 0 }
+    let status = if move(first, second, flags) == 0 { win_error() } else { 0 }
     win_free(first)
     win_free(second)
     status
@@ -197,11 +204,21 @@ pub fn os_file_info(path: *u8, follow: bool) -> FileInfo {
     if !follow { flags = flags | 0x00200000 } // open final reparse point itself
     let fd = win_open(path, 0, 7, 3, flags)
     if fd < 0 { info.status = fd; return info }
+    let result = win_info(fd, follow)
+    os_close(fd)
+    result
+}
+
+pub fn os_fd_info(fd: i64) -> FileInfo { win_info(win_handle(fd), false) }
+
+fn win_info(fd: i64, follow: bool) -> FileInfo {
+    var info = zeroed(FileInfo)
     let inspect = __jihoop_import(GetFileInformationByHandle) as cfn(i64, *WinFileInformation) -> i32
     var st = zeroed(WinFileInformation)
     if inspect(fd, &st) == 0 { info.status = win_error() }
-    os_close(fd)
     if info.status != 0 { return info }
+    let ticks = (st.times[5] as i64 << 32) | st.times[4] as i64
+    info.mtime_ns = (ticks - 116444736000000000) * 100
     info.device = st.volume as i64
     info.inode = (st.index_high as i64 << 32) | st.index_low as i64
     info.size = (st.size_high as i64 << 32) | st.size_low as i64
@@ -217,3 +234,51 @@ pub fn os_file_info(path: *u8, follow: bool) -> FileInfo {
 
 // Win32 does not implement POSIX access bits.
 pub fn os_set_permissions(fd: i64, mode: i64) -> i64 { -38 }
+
+pub fn os_executable_file(path: *u8) -> bool { os_file_info(path, true).kind == OS_REGULAR }
+
+pub fn os_clock_ns(monotonic: bool) -> i64 {
+    var value = 0
+    if !monotonic {
+        let read = __jihoop_import(GetSystemTimePreciseAsFileTime) as cfn(*i64)
+        read(&value)
+        return (value - 116444736000000000) * 100
+    }
+    let read = __jihoop_import(QueryPerformanceCounter) as cfn(*i64) -> i32
+    let rate = __jihoop_import(QueryPerformanceFrequency) as cfn(*i64) -> i32
+    var hz = 0
+    if rate(&hz) == 0 || hz <= 0 || read(&value) == 0 { return -5 }
+    value / hz * 1000000000 + value % hz * 1000000000 / hz
+}
+
+pub fn os_millis() -> i64 { os_clock_ns(true) / 1000000 }
+
+pub fn os_pause(millis: i64) -> i64 {
+    let sleep = __jihoop_import(Sleep) as cfn(u32)
+    sleep(millis as u32)
+    0
+}
+
+pub import "pipe.jhp" { Pipe }
+pub fn os_pipe(pair: *Pipe) -> i64 {
+    let create = __jihoop_import(CreatePipe) as cfn(*i64, *i64, *u8, u32) -> i32
+    *pair = zeroed(Pipe)
+    if create(&pair.read_fd, &pair.write_fd, null, 0) == 0 { return win_error() }
+    pair.open = true
+    0
+}
+
+include "close_pipe.jhp"
+pub fn os_close_pipe(pair: *Pipe) { close_owned_pipe(pair) }
+
+
+// Windows inherits directory permissions. CREATE_NEW is still exclusive.
+pub fn os_create_mode(path: *u8, mode: i64) -> i64 {
+    if mode < 0 || mode > 0o777 { return -22 }
+    os_create(path)
+}
+
+pub fn os_mkdir_mode(path: *u8, mode: i64) -> i64 {
+    if mode < 0 || mode > 0o777 { return -22 }
+    os_mkdir(path)
+}

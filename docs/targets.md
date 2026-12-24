@@ -4,13 +4,18 @@ Use `--target` with `build`, `cc`, `check` or `emit-core`. The default is the
 compiler's own operating system and architecture. `run` executes a program
 on the current native host. Use `build` for another target or a WASI module.
 
-| Target | File | Pointer size and alignment | Platform interface |
+| Target (short name) | File | Pointer size and alignment | Platform interface |
 | --- | --- | --- | --- |
-| `x86_64` | ELF64 | 8 | Linux x86-64 syscalls |
-| `aarch64` | ELF64 | 8 | Linux AArch64 syscalls |
-| `macos` | Mach-O arm64 | 8 | Apple Silicon, libSystem |
-| `windows` | PE32+ x64 | 8 | Windows console, Win32 |
-| `wasm32` | WebAssembly command module | 4 | WASI Preview 1 and bulk memory |
+| `x86_64-linux` (`x86_64`) | ELF64 | 8 | Linux x86-64 syscalls |
+| `aarch64-linux` (`aarch64`) | ELF64 | 8 | Linux AArch64 syscalls |
+| `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
+| `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows console, Win32 |
+| `wasm32-wasi` (`wasm32`) | WebAssembly command module | 4 | WASI Preview 1 and bulk memory |
+
+Both names generate the same code. `libjihoop.target.target_id(name)`
+accepts either spelling and returns zero for an unknown target.
+`target_info(id)` gives the qualified `name`, short source file `suffix`,
+`cpu`, `os`, C calling convention `abi`, file `format` and executable `extension`.
 
 ## Build once for each platform
 
@@ -89,8 +94,7 @@ uses `qsort` with both libraries. The C ABI on Windows assigns the first four
 arguments by position and reserves 32 bytes of home space. Apple arm64 packs
 small arguments on the stack at their natural alignment.
 
-Custom `_start`, Linux system calls, `--watch`, Linux threads, terminal and
-Unix socket modules, and ELF object linking remain Linux-specific.
+Custom `_start`, Linux system calls, `--watch`, the Unix socket module, and ELF object linking remain Linux-specific.
 `build --pcc` supports Linux and WASI images. You can check a separate
 proof certificate with `jproof` on every native host.
 
@@ -234,7 +238,51 @@ The [native example](../examples/native/start.jhp) also uses
 `out/jihoop run examples/native/start.jhp -- answer` prints `answer = 42`.
 On wasm32, define `main` and let the WASI backend supply the exported `_start`.
 
-## Threads and terminals on Linux
+## Native processes and paths
+
+Use [`std.process`](../lib/std/process.jhp) on Linux, macOS and Windows.
+Pass the arguments and environment as separate NUL-terminated pointer
+arrays. `command` inherits the three standard streams. `run` waits for the
+child. `capture` takes input bytes and limits each output stream separately.
+Pass `null, 0` to inherit stdin or `"", 0` for EOF.
+
+```text
+import std.arena
+import std.process
+import std.io
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let a = arena.arena()
+    var args = ["jihoop", "--version", null]
+    var cmd = process.command(&args[0], argv + argc + 1)
+    cmd.timeout_ms = 5000
+    let r = process.capture(a, &cmd, "", 0, 4096)
+    if r.error < 0 || r.timed_out { return 1 }
+    io.write_all(1, r.stdout.data, r.stdout.len)
+    arena.release(a)
+    r.code
+}
+```
+
+The executable comes from the child's `PATH` unless `program` or an
+explicit path is supplied. Arguments never pass through a shell. Set `cwd`
+for the child only. `env.with_value(a, env, name, value)` replaces one
+variable or removes it for a null value. `started` distinguishes a launch
+error from an exit code such as 127. A positive `timeout_ms` sets a deadline
+for `run` and `capture` and groups descendants for termination. Set
+`clear_signal_mask` to unblock signals in the child on Unix.
+
+For asynchronous work, pass a zeroed `Child` to `start`. Call `wait`
+with a delay in milliseconds, zero to poll or a negative value to block.
+It returns 1 and consumes the handle on exit, 0 while running or a negative
+error. Always wait after `terminate`. See the [process test](../tests/process.jhp).
+
+`std.path` supplies `base`, `dir`, `join` and `root_length`, including drive
+and UNC roots on Windows. Native hosts also provide `canonical`, `executable`
+and `temp_dir`. Use `std.time.unix_ns()` for timestamps, differences of
+`monotonic_ns()` or `millis()` for durations, and `sleep_ms(delay)` to wait.
+
+## Native threads and terminals
 
 On x86-64 and AArch64, save this program as `worker.jhp` and run
 `jihoop run worker.jhp`. It prints `42`. The native modules in this
@@ -257,8 +305,7 @@ fn main() -> i64 {
 }
 ```
 
-[thread.spawn](../lib/std/thread.jhp) starts a Linux thread with a
-guarded stack and returns its positive thread ID or a negative errno.
+[thread.spawn](../lib/std/thread.jhp) starts a native thread and returns its positive thread ID or a negative errno.
 A concrete function receives one typed pointer. Keep the argument alive
 until `join` succeeds. Give each worker its own mutable data and arena.
 For a shared flag use [load_acquire and store_release](../lib/std/atomic.jhp)
@@ -266,7 +313,7 @@ on the same aligned `i64` as in the [handoff test](../tests/threads.jhp).
 
 One owner keeps the handle. Do not copy an active handle or join it
 concurrently. `finished` polls without reclaiming the stack. `join` waits
-for the kernel to clear the thread ID, releases the mapping and returns
+for completion, releases the thread resources and returns
 zero or a negative errno. A worker returns to end its thread. Returning
 from `main` or calling `exit` ends the whole process.
 
@@ -276,7 +323,9 @@ pointer on every exit path before closing the descriptor. Both return
 zero or a negative errno. Raw mode disables echo, line buffering and
 signal keys. `wait_input(fd, ms)` returns positive when ready, zero on
 timeout or a negative errno. Use `size(fd, &dimensions)` to fill the
-`rows` and `cols` of a `Size`.
+`rows` and `cols` of a `Size`. Use `read_input(fd, buf, size)` with
+at least four bytes of space for a UTF-8 character on a Windows console.
+Redirected input stays byte-oriented.
 
 ## Unix sockets and shared memory
 
@@ -345,13 +394,16 @@ Use `os_set_permissions(fd, mode)` on Linux and macOS to set the access bits of 
 open file. A mode between `0` and `0o777` is independent of the process
 umask. Success returns zero. Other modes return -22. Windows and WASI return -38.
 
-Linux also provides `os_fd_info(fd)`, `os_millis()` for monotonic time and
-`os_pipe(&pair)` for a close-on-exec pipe. Start with `var pair = zeroed(Pipe)`.
+On native hosts, `os_fd_info(fd)` inspects an open file and `mtime_ns`
+records its modification time in nanoseconds since the Unix epoch.
+`os_rename_new(src, dst)` fails if the destination already exists.
+Use `os_remove` for files and `os_rmdir` for empty directories.
+`os_pipe(&pair)` creates a pipe with private handles. Start with `var pair = zeroed(Pipe)`.
 A return value of zero sets `pair.open` and supplies `pair.read_fd` and
 `pair.write_fd`. A negative return value gives the error. Close each end
 separately or use `os_close_pipe(&pair)` while you still own both.
 
-`os_wait_fd(fd, POLLIN, ms)` waits for input or EOF. Use `POLLOUT` for
+On Linux, `os_wait_fd(fd, POLLIN, ms)` waits for input or EOF. Use `POLLOUT` for
 output. It returns 1 for readiness, 0 for a timeout and a negative error
 for a bad descriptor or a failed call. Negative timeouts wait indefinitely.
 For several descriptors build adjacent `PollFd` entries with

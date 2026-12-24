@@ -1,7 +1,10 @@
 // CreateProcessW accepts one mutable command line. Keep the executable
 // separate, quote each argument and never invoke a command interpreter.
-import "../std/arena.jhp" { Arena, Buffer, alloc_array, buffer, push, append_string, as_c_string }
-import "windows.jhp" { win_wide, win_path, win_free, win_handle, win_error, os_close }
+import "../std/arena.jhp" { Arena, Buffer, alloc, int_string, join, alloc_array, buffer, push, append_string, as_c_string }
+import "windows.jhp" { win_wide, win_path, win_free, win_handle, win_error, win_open, os_close, os_id }
+
+import "child_types.jhp" { Command, Child, Exit }
+import "../std/path.jhp" as paths
 
 fn quote(b: *Buffer, s: *u8) {
     push(b, 34)
@@ -25,7 +28,7 @@ fn quote(b: *Buffer, s: *u8) {
 struct Startup {
     size: u32, reserved: *u16, desktop: *u16, title: *u16
     geometry: [7]u32, flags: u32, show: u16, reserved_size: u16, data: *u8
-    input: i64, output: i64, error: i64
+    input: i64, output: i64, error: i64, attributes: *u8
 }
 
 struct Process { handle: i64, thread: i64, id: u32, thread_id: u32 }
@@ -43,19 +46,44 @@ fn close_copy(handle: i64) {
     if handle > 0 { os_close(handle) }
 }
 
-fn start(program: *u16, line: *u16, env: *u16, stdout: i64, child: *Process) -> i64 {
+// STARTUPINFOEXW restricts inheritance to the three stream copies. This
+// matters when two workers launch children at the same time.
+fn create_process(a: *Arena, cmd: *Command, program: *u16, line: *u16, env: *u16,
+                  cwd: *u16, child: *Process) -> i64 {
     let create = __jihoop_import(CreateProcessW) as
         cfn(*u16, *u16, *u8, *u8, i32, u32, *u16, *u16, *Startup, *Process) -> i32
+    let init = __jihoop_import(InitializeProcThreadAttributeList) as cfn(*u8, u32, u32, *i64) -> i32
+    let update = __jihoop_import(UpdateProcThreadAttribute) as cfn(*u8, u32, i64, *i64, i64, *u8, *i64) -> i32
+    let destroy = __jihoop_import(DeleteProcThreadAttributeList) as cfn(*u8)
     var info = zeroed(Startup)
     info.size = size_of(Startup) as u32
     info.flags = 0x100 // STARTF_USESTDHANDLES
-    info.input = inherit(0)
-    info.output = inherit(stdout)
-    info.error = inherit(2)
+    var flags = 0x80400 // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+    if cmd.group || cmd.timeout_ms > 0 { flags = flags | 4 } // CREATE_SUSPENDED until assigned to job
+    info.input = inherit(cmd.stdin)
+    info.output = inherit(cmd.stdout)
+    info.error = inherit(cmd.stderr)
     var status = -9
     if info.input >= 0 && info.output >= 0 && info.error >= 0 {
-        let ok = create(program, line, null, null, 1, 0x400, env, null, &info, child)
-        status = if ok == 0 { win_error() } else { 0 }
+        var handles = zeroed([3]i64)
+        var n = 0
+        if info.input > 0 { handles[n] = info.input; n += 1 }
+        if info.output > 0 { handles[n] = info.output; n += 1 }
+        if info.error > 0 { handles[n] = info.error; n += 1 }
+        var ready = n == 0
+        if n > 0 {
+            var bytes = 0
+            init(null, 1, 0, &bytes)
+            let attrs = alloc(a, bytes)
+            if init(attrs, 1, 0, &bytes) != 0 {
+                info.attributes = attrs
+                ready = update(attrs, 0, 0x20002, &handles[0], n * 8, null, null) != 0
+            }
+        }
+        if ready && create(program, line, null, null, (n > 0) as i32, flags as u32,
+                           env, cwd, &info, child) != 0 { status = 0 }
+        else { status = win_error() }
+        if info.attributes != null { destroy(info.attributes) }
     }
     close_copy(info.input)
     close_copy(info.output)
@@ -108,34 +136,114 @@ fn environment_block(a: *Arena, env: **u8) -> *u16 {
 
 // Passing null for env inherits the exact parent block. Package commands
 // instead supply the filtered Git environment as a null-terminated vector.
-pub fn spawn(a: *Arena, path: *u8, args: **u8, env: **u8, stdout: i64) -> i64 {
+pub fn start(a: *Arena, cmd: *Command, path: *u8, child: *Child) -> i64 {
     let command = buffer(a)
     var i = 0
-    while args[i] != null {
+    while cmd.argv[i] != null {
         if i != 0 { push(command, 32) }
-        quote(command, args[i])
+        quote(command, cmd.argv[i])
         i += 1
     }
     var block: *u16 = null
-    if env != null {
-        block = environment_block(a, env)
+    if cmd.env != null {
+        block = environment_block(a, cmd.env)
         if block == null { return -22 }
+    }
+    var dir: *u16 = null
+    if cmd.cwd != null {
+        dir = win_path(cmd.cwd)
+        if dir == null { return -22 }
     }
     let program = win_path(path)
     let line = win_wide(as_c_string(command), -1)
-    var child = zeroed(Process)
+    var proc = zeroed(Process)
     var status = -22
-    if program != null && line != null { status = start(program, line, block, stdout, &child) }
+    if program != null && line != null { status = create_process(a, cmd, program, line, block, dir, &proc) }
     win_free(program)
     win_free(line)
+    win_free(dir)
     if status < 0 { return status }
-    os_close(child.thread)
-    let wait = __jihoop_import(WaitForSingleObject) as cfn(i64, u32) -> u32
+    var job = 0
+    if cmd.group || cmd.timeout_ms > 0 {
+        let new_job = __jihoop_import(CreateJobObjectW) as cfn(*u8, *u16) -> i64
+        let assign = __jihoop_import(AssignProcessToJobObject) as cfn(i64, i64) -> i32
+        let resume = __jihoop_import(ResumeThread) as cfn(i64) -> u32
+        job = new_job(null, null)
+        if job == 0 || assign(job, proc.handle) == 0 || resume(proc.thread) == 0xffffffff {
+            let err = win_error()
+            let stop = __jihoop_import(TerminateProcess) as cfn(i64, u32) -> i32
+            stop(proc.handle, 126)
+            if job != 0 { os_close(job) }
+            os_close(proc.handle)
+            os_close(proc.thread)
+            return err
+        }
+    }
+    os_close(proc.thread)
+    child.pid = proc.id as i64
+    child.handle = proc.handle
+    child.job = job
+    child.group = job != 0
+    0
+}
+
+pub fn signal(child: *Child, force: bool) -> i64 {
+    let addr = if child.job != 0 { __jihoop_import(TerminateJobObject) } else { __jihoop_import(TerminateProcess) }
+    let terminate = addr as cfn(i64, u32) -> i32
+    let handle = if child.job != 0 { child.job } else { child.handle }
+    if terminate(handle, 137) == 0 { return win_error() }
+    0
+}
+
+pub fn wait(child: *Child, ms: i64, result: *Exit) -> i64 {
+    let wait_one = __jihoop_import(WaitForSingleObject) as cfn(i64, u32) -> u32
     let read_code = __jihoop_import(GetExitCodeProcess) as cfn(i64, *u32) -> i32
+    var left = ms
+    while left >= 0xffffffff {
+        let r = wait_one(child.handle, 0xfffffffe)
+        if r == 0 { left = 0; break }
+        if r != 258 { return win_error() }
+        left -= 0xfffffffe
+    }
+    let timeout = if left < 0 { 0xffffffff } else { left }
+    let ready = wait_one(child.handle, timeout as u32)
+    if ready == 258 { return 0 }
     var code: u32 = 0
-    if wait(child.handle, 0xffffffff) != 0 || read_code(child.handle, &code) == 0 {
-        status = win_error()
-    } else { status = code as i64 }
+    if ready != 0 || read_code(child.handle, &code) == 0 { return win_error() }
+    result.code = code as i64
+    result.signal = 0
     os_close(child.handle)
-    status
+    if child.job != 0 { os_close(child.job) }
+    *child = zeroed(Child)
+    1
+}
+
+pub fn scratch(a: *Arena, env: **u8) -> i64 {
+    let temp = paths.temp_dir(a, env)
+    if temp == null { return -2 }
+    let base = paths.join(a, temp, join(a, "jihoop-stream-", int_string(a, os_id())))
+    var i = 0
+    while i < 128 {
+        let name = join(a, base, join(a, "-", int_string(a, i)))
+        // CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE
+        let fd = win_open(name, 0xc0000000, 0, 1, 0x04000100)
+        if fd != -17 && fd != -13 { return fd }
+        i += 1
+    }
+    -17
+}
+
+pub fn spawn(a: *Arena, path: *u8, args: **u8, env: **u8, stdout: i64) -> i64 {
+    var cmd = zeroed(Command)
+    cmd.argv = args
+    cmd.env = env
+    cmd.stdout = stdout
+    cmd.stderr = 2
+    var child = zeroed(Child)
+    let started = start(a, &cmd, path, &child)
+    if started < 0 { return started }
+    var result = zeroed(Exit)
+    let done = wait(&child, -1, &result)
+    if done < 0 { return done }
+    result.code
 }

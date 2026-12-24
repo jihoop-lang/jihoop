@@ -257,7 +257,7 @@ jihoop fetch
   keeps watching after an error. With `--incremental`, send a newline on
   standard input to request another check. On WASI the first error ends
   the session.
-- [Linux threads and terminals](targets.md#threads-and-terminals-on-linux)
+- [Linux threads and terminals](targets.md#native-threads-and-terminals)
   provide typed workers with guarded stacks, acquire and release operations
   and raw terminal I/O. Import `std.thread`, `std.atomic` or `std.terminal`
   explicitly. The `std` entry point stays portable.

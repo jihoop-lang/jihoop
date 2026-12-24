@@ -28,6 +28,11 @@
 - [리눅스](targets.md#리눅스에서-c-호출하기)와 [macOS 및 Windows](targets.md#macos와-windows)에서
   `std.ffi`로 C 함수를 불러올 수 있습니다. 리눅스에서는 `libjihoop.socket`으로 [디스크립터를 전달](targets.md#유닉스-소켓과-공유-메모리)할 수 있습니다.
 
+- [프로세스와 경로](targets.md#네이티브-프로세스와-경로)에서 `std.process`, `std.path`,
+  `std.time`과 `std.env.with_value` 사용법을 설명합니다.
+- [`std.sha256.hex`](../../lib/std/sha256.jhp)는 `[65]u8`에 소문자 16진수 64자리와
+  마지막 널 바이트를 기록합니다.
+
 ## 슬라이스와 컬렉션
 
 [슬라이스](language.md#슬라이스)는 원소를 빌려 쓰는 뷰입니다.

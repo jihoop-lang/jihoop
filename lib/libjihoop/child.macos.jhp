@@ -1,0 +1,101 @@
+import "child_types.jhp" { Command, Child, Exit }
+import "macos.jhp" { os_close, os_duplicate, os_remove, os_millis, os_pause }
+import "../std/arena.jhp" { Arena }
+import "../std/path.jhp" as paths
+
+fn error_code() -> i64 {
+    let location = __jihoop_import(__error) as cfn() -> *i32
+    -(*location() as i64)
+}
+
+pub fn scratch(a: *Arena, env: **u8) -> i64 {
+    let name = paths.join(a, paths.temp_dir(a, env), "jihoop.XXXXXX")
+    let create = __jihoop_import(mkstemp) as cfn(*u8) -> i32
+    let fd = create(name) as i64
+    if fd < 0 { return error_code() }
+    let unlinked = os_remove(name)
+    let copy = if unlinked < 0 { unlinked } else { os_duplicate(fd) }
+    os_close(fd)
+    copy
+}
+
+// Use file actions for cwd and redirection. The parent never changes
+// directory, even if posix_spawn fails part way through setup.
+pub fn start(a: *Arena, cmd: *Command, path: *u8, child: *Child) -> i64 {
+    let init = __jihoop_import(posix_spawn_file_actions_init) as cfn(*i64) -> i32
+    let chdir = __jihoop_import(posix_spawn_file_actions_addchdir_np) as cfn(*i64, *u8) -> i32
+    let dup = __jihoop_import(posix_spawn_file_actions_adddup2) as cfn(*i64, i32, i32) -> i32
+    let destroy = __jihoop_import(posix_spawn_file_actions_destroy) as cfn(*i64) -> i32
+    let init_attr = __jihoop_import(posix_spawnattr_init) as cfn(*i64) -> i32
+    let flags = __jihoop_import(posix_spawnattr_setflags) as cfn(*i64, i16) -> i32
+    let group = __jihoop_import(posix_spawnattr_setpgroup) as cfn(*i64, i32) -> i32
+    let mask = __jihoop_import(posix_spawnattr_setsigmask) as cfn(*i64, *u32) -> i32
+    let destroy_attr = __jihoop_import(posix_spawnattr_destroy) as cfn(*i64) -> i32
+    let spawn = __jihoop_import(posix_spawn) as cfn(*i32, *u8, *i64, *i64, **u8, **u8) -> i32
+    var actions = 0
+    var attrs = 0
+    var pid: i32 = 0
+    var err = init(&actions)
+    if err != 0 { return -(err as i64) }
+    err = init_attr(&attrs)
+    if err != 0 { destroy(&actions); return -(err as i64) }
+    let isolated = cmd.group || cmd.timeout_ms > 0
+    // POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK
+    var options: i16 = 0
+    if isolated { options = 2; err = group(&attrs, 0) }
+    if err == 0 && cmd.clear_signal_mask {
+        var empty: u32 = 0
+        options = options | 8
+        err = mask(&attrs, &empty)
+    }
+    if err == 0 && options != 0 { err = flags(&attrs, options) }
+    if err == 0 && cmd.cwd != null { err = chdir(&actions, cmd.cwd) }
+    var src = [cmd.stdin, cmd.stdout, cmd.stderr]
+    var copies = zeroed([3]i64)
+    var i = 0
+    while err == 0 && i < 3 {
+        if src[i] != i {
+            copies[i] = os_duplicate(src[i])
+            if copies[i] < 0 { err = (-copies[i]) as i32 }
+            else { err = dup(&actions, copies[i] as i32, i as i32) }
+        }
+        i += 1
+    }
+    if err == 0 { err = spawn(&pid, path, &actions, &attrs, cmd.argv, cmd.env) }
+    destroy_attr(&attrs)
+    destroy(&actions)
+    i = 0
+    while i < 3 {
+        if copies[i] >= 3 { os_close(copies[i]) }
+        i += 1
+    }
+    if err != 0 { return -(err as i64) }
+    child.pid = pid as i64
+    child.group = isolated
+    0
+}
+
+fn wait_raw(pid: i64, raw: *i64, flags: i64) -> i64 {
+    let waitpid = __jihoop_import(waitpid) as cfn(i32, *i32, i32) -> i32
+    while true {
+        let result = waitpid(pid as i32, raw as *i32, flags as i32)
+        if result >= 0 { return result as i64 }
+        let err = error_code()
+        if err != -4 { return err }
+    }
+    -5
+}
+
+fn pause_child(pid: i64, left: i64) { os_pause(if left > 5 { 5 } else { left }) }
+
+pub fn signal(child: *Child, force: bool) -> i64 {
+    let kill = __jihoop_import(kill) as cfn(i32, i32) -> i32
+    let pid = if child.group { -child.pid } else { child.pid }
+    let code: i32 = if force { 9 } else { 15 }
+    if kill(pid as i32, code) < 0 { return error_code() }
+    0
+}
+
+include "wait_unix.jhp"
+
+pub fn wait(child: *Child, ms: i64, result: *Exit) -> i64 { wait_posix(child, ms, result) }

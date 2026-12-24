@@ -40,10 +40,11 @@ include decimal formatting for floats and full-range unsigned integers.
 Import [file](std/file.jhp), [utf8](std/utf8.jhp) and [env](std/env.jhp)
 directly or use their namespaces under `std`.
 On Linux, macOS and Windows, import [ffi](std/ffi.jhp), [directory](std/directory.jhp)
-and [atomic](std/atomic.jhp) separately. Linux also provides [thread](std/thread.jhp)
-and [terminal](std/terminal.jhp). [Unix sockets](libjihoop/socket.jhp)
-are available through `import libjihoop.socket`. See [native threads and terminals](../docs/targets.md#threads-and-terminals-on-linux)
-for the lifetime rules and an example.
+and [atomic](std/atomic.jhp) separately. Use [process](std/process.jhp),
+[path](std/path.jhp) and [time](std/time.jhp) to [run a command](../docs/targets.md#native-processes-and-paths).
+See [native threads and terminals](../docs/targets.md#native-threads-and-terminals)
+for the lifetime rules of [thread](std/thread.jhp) and [terminal](std/terminal.jhp).
+Linux also provides [Unix sockets](libjihoop/socket.jhp) through `import libjihoop.socket`.
 
 Use [byte string comparisons](std/bytes.jhp) for NUL-terminated strings.
 [Buffer operations](std/arena.jhp) append strings and integers or borrow a

@@ -30,6 +30,11 @@ A `*` for a module means all its public names. An alias such as `as io` in
   [send descriptors](targets.md#unix-sockets-and-shared-memory)
   with `libjihoop.socket`.
 
+- See [processes and paths](targets.md#native-processes-and-paths) for `std.process`,
+  `std.path`, `std.time` and `std.env.with_value`.
+- [`std.sha256.hex`](../lib/std/sha256.jhp) fills a `[65]u8` with 64 lowercase
+  hexadecimal digits and a terminating NUL.
+
 ## Slices and collections
 
 A [slice](language.md#slices) is a view. The examples below use an

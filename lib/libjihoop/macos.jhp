@@ -49,6 +49,7 @@ pub fn os_open_flags(path: *u8, flags: i64, mode: i64) -> i64 {
 }
 
 pub fn os_open(path: *u8) -> i64 { os_open_flags(path, 0, 0) }
+pub fn os_open_private(path: *u8) -> i64 { os_open(path) }
 pub fn os_create(path: *u8) -> i64 { os_open_flags(path, 0xa01, 0o700) }
 pub fn os_create_private(path: *u8) -> i64 { os_open_flags(path, 0xa01, 0o600) }
 
@@ -62,9 +63,21 @@ pub fn os_dup(fd: i64, dst: i64) -> i64 {
     result(dup(fd as i32, dst as i32) as i64)
 }
 
-pub fn os_mkdir(path: *u8) -> i64 {
+pub fn os_create_mode(path: *u8, mode: i64) -> i64 {
+    if mode < 0 || mode > 0o777 { return -22 }
+    os_open_flags(path, 0xa01, mode)
+}
+
+pub fn os_rename_new(src: *u8, dst: *u8) -> i64 {
+    let rename = __jihoop_import(renamex_np) as cfn(*u8, *u8, u32) -> i32
+    result(rename(src, dst, 4) as i64) // RENAME_EXCL
+}
+
+pub fn os_mkdir(path: *u8) -> i64 { os_mkdir_mode(path, 0o700) }
+pub fn os_mkdir_mode(path: *u8, mode: i64) -> i64 {
+    if mode < 0 || mode > 0o777 { return -22 }
     let create = __jihoop_import(mkdir) as cfn(*u8, u16) -> i32
-    result(create(path, 0o700) as i64)
+    result(create(path, mode as u16) as i64)
 }
 
 pub fn os_rmdir(path: *u8) -> i64 {
@@ -77,10 +90,7 @@ pub fn os_rename(src: *u8, dst: *u8) -> i64 {
     result(rename(src, dst) as i64)
 }
 
-pub fn os_unlink(path: *u8) {
-    let remove = __jihoop_import(unlink) as cfn(*u8) -> i32
-    remove(path)
-}
+pub fn os_unlink(path: *u8) { os_remove(path) }
 
 pub fn os_set_permissions(fd: i64, mode: i64) -> i64 {
     if mode < 0 || mode > 0o777 { return -22 }
@@ -105,6 +115,23 @@ pub fn os_file_info(path: *u8, follow: bool) -> FileInfo {
     let addr = if follow { __jihoop_import(stat) } else { __jihoop_import(lstat) }
     let inspect = addr as cfn(*u8, *MacStat) -> i32
     if inspect(path, &st) != 0 { info.status = failure(); return info }
+    mac_info(&st)
+}
+
+pub fn os_fd_info(fd: i64) -> FileInfo {
+    let inspect = __jihoop_import(fstat) as cfn(i32, *MacStat) -> i32
+    var st = zeroed(MacStat)
+    if inspect(fd as i32, &st) != 0 {
+        var info = zeroed(FileInfo)
+        info.status = failure()
+        return info
+    }
+    mac_info(&st)
+}
+
+fn mac_info(st: *MacStat) -> FileInfo {
+    var info = zeroed(FileInfo)
+    info.mtime_ns = st.times[2] * 1000000000 + st.times[3]
     info.device = st.device as i64
     info.inode = st.inode
     info.uid = st.uid as i64
@@ -152,3 +179,54 @@ pub fn os_spawn(path: *u8, args: **u8, env: **u8, stdout: i64) -> i64 {
     if signal != 0 { return 128 + signal }
     (status as i64 >> 8) & 255
 }
+
+pub fn os_remove(path: *u8) -> i64 {
+    let remove = __jihoop_import(unlink) as cfn(*u8) -> i32
+    result(remove(path) as i64)
+}
+
+pub fn os_executable_file(path: *u8) -> bool {
+    let check = __jihoop_import(access) as cfn(*u8, i32) -> i32
+    os_file_info(path, true).kind == OS_REGULAR && check(path, 1) == 0
+}
+
+pub fn os_clock_ns(monotonic: bool) -> i64 {
+    let read = __jihoop_import(clock_gettime_nsec_np) as cfn(i32) -> i64
+    if monotonic { return read(6) }
+    read(0)
+}
+
+pub fn os_millis() -> i64 { os_clock_ns(true) / 1000000 }
+
+pub fn os_pause(millis: i64) -> i64 {
+    let poll = __jihoop_import(poll) as cfn(*u8, u32, i32) -> i32
+    result(poll(null, 0, millis as i32) as i64)
+}
+
+// Darwin arm64 variadic arguments start on the stack.
+pub fn os_duplicate(fd: i64) -> i64 {
+    let ctrl = __jihoop_import(fcntl) as cfn(i32, i32, i64, i64, i64, i64, i64, i64, i64) -> i32
+    result(ctrl(fd as i32, 67, 0, 0, 0, 0, 0, 0, 3) as i64)
+}
+
+pub import "pipe.jhp" { Pipe }
+pub fn os_pipe(pair: *Pipe) -> i64 {
+    var fds = zeroed([2]i32)
+    let open = __jihoop_import(pipe) as cfn(*i32) -> i32
+    *pair = zeroed(Pipe)
+    if open(&fds[0]) != 0 { return failure() }
+    pair.read_fd = os_duplicate(fds[0] as i64)
+    pair.write_fd = os_duplicate(fds[1] as i64)
+    os_close(fds[0] as i64)
+    os_close(fds[1] as i64)
+    if pair.read_fd < 0 || pair.write_fd < 0 {
+        if pair.read_fd >= 0 { os_close(pair.read_fd) }
+        if pair.write_fd >= 0 { os_close(pair.write_fd) }
+        return if pair.read_fd < 0 { pair.read_fd } else { pair.write_fd }
+    }
+    pair.open = true
+    0
+}
+
+include "close_pipe.jhp"
+pub fn os_close_pipe(pair: *Pipe) { close_owned_pipe(pair) }

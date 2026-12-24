@@ -100,8 +100,8 @@ on Linux to [check your edits](docs/compiler.md#check-sessions) as you save.
 
 Use `import std.io` for `io.println`, or `import std` for `std.io.println`.
 Inside a block, `open std.io` brings `println` into scope.
-The [libraries](lib/README.md) also include Linux threads, atomic
-operations and raw terminal I/O. See the [release notes](docs/releases.md)
+The [libraries](lib/README.md) include [child processes and paths](docs/targets.md#native-processes-and-paths),
+threads, atomic operations and raw terminal I/O on Linux, macOS and Windows. See the [release notes](docs/releases.md)
 for examples and upgrade instructions.
 
 ## Get the compiler

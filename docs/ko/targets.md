@@ -5,13 +5,19 @@
 `run`은 현재 네이티브 호스트용 프로그램을 실행합니다. 다른 타깃이나 WASI 모듈에는
 `build`를 쓰세요.
 
-| 타깃 | 파일 | 포인터 크기와 정렬 | 플랫폼 인터페이스 |
+| 타깃 (짧은 이름) | 파일 | 포인터 크기와 정렬 | 플랫폼 인터페이스 |
 | --- | --- | --- | --- |
-| `x86_64` | ELF64 | 8 | 리눅스 x86-64 시스템 호출 |
-| `aarch64` | ELF64 | 8 | 리눅스 AArch64 시스템 호출 |
-| `macos` | Mach-O arm64 | 8 | Apple Silicon, libSystem |
-| `windows` | PE32+ x64 | 8 | Windows 콘솔, Win32 |
-| `wasm32` | WebAssembly 명령 모듈 | 4 | WASI Preview 1과 대량 메모리 연산 |
+| `x86_64-linux` (`x86_64`) | ELF64 | 8 | 리눅스 x86-64 시스템 호출 |
+| `aarch64-linux` (`aarch64`) | ELF64 | 8 | 리눅스 AArch64 시스템 호출 |
+| `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
+| `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows 콘솔, Win32 |
+| `wasm32-wasi` (`wasm32`) | WebAssembly 명령 모듈 | 4 | WASI Preview 1과 대량 메모리 연산 |
+
+두 이름으로 같은 코드를 생성합니다. `libjihoop.target.target_id(name)`은
+두 이름을 모두 받아들이며 모르는 이름에는 0을 반환합니다. `target_info(id)`의
+`name`은 전체 이름이고 `suffix`는 소스 파일 선택에 쓰는 짧은 이름입니다.
+`cpu`, `os`, `abi`, `format`, `extension`으로 CPU, 운영체제, C 호출 규약,
+파일 형식과 실행 파일 확장자를 각각 확인할 수 있습니다.
 
 ## 플랫폼별로 빌드하기
 
@@ -91,8 +97,7 @@ SDK나 외부 링커가 필요하지 않습니다.
 Windows C ABI는 처음 네 인자를 위치에 따라 레지스터에 배정하고 스택에 32바이트를
 예약합니다. Apple arm64는 작은 스택 인자를 각 타입의 정렬에 맞춰 배치합니다.
 
-사용자 정의 `_start`, 리눅스 시스템 호출, `--watch`, 리눅스 스레드와 터미널,
-유닉스 소켓 모듈, ELF 오브젝트 링크는 리눅스 전용입니다. `build --pcc`는
+사용자 정의 `_start`, 리눅스 시스템 호출, `--watch`, 유닉스 소켓 모듈, ELF 오브젝트 링크는 리눅스 전용입니다. `build --pcc`는
 리눅스와 WASI 이미지를 지원합니다. 별도 증명 인증서는 모든 네이티브 호스트에서
 `jproof`로 검사할 수 있습니다.
 
@@ -238,7 +243,53 @@ fn _start(stack: *i64) {
 `answer = 42`가 출력됩니다. wasm32에서는 `main`을 정의하면 WASI 백엔드가
 `_start`를 만들어 내보냅니다.
 
-## 리눅스 스레드와 터미널
+## 네이티브 프로세스와 경로
+
+리눅스, macOS, Windows에서 [`std.process`](../../lib/std/process.jhp)를 사용할 수 있습니다.
+인자와 환경 변수는 각각 널로 끝나는 포인터 배열로 넘깁니다. `command`는 기본적으로
+세 표준 스트림을 상속합니다. `run`은 자식이 종료될 때까지 기다립니다. `capture`는
+표준 입력을 바이트로 받고 표준 출력과 오류의 크기를 각각 제한합니다. 입력으로
+`null, 0`을 넘기면 표준 입력을 상속하고 `"", 0`을 넘기면 바로 EOF를 받습니다.
+
+```text
+import std.arena
+import std.process
+import std.io
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let a = arena.arena()
+    var args = ["jihoop", "--version", null]
+    var cmd = process.command(&args[0], argv + argc + 1)
+    cmd.timeout_ms = 5000
+    let r = process.capture(a, &cmd, "", 0, 4096)
+    if r.error < 0 || r.timed_out { return 1 }
+    io.write_all(1, r.stdout.data, r.stdout.len)
+    arena.release(a)
+    r.code
+}
+```
+
+실행 파일은 `program`이나 경로를 직접 지정하지 않으면 자식의 `PATH`에서 찾습니다.
+인자는 셸을 거치지 않습니다. `cwd`는 자식의 작업 디렉터리만 바꿉니다.
+`env.with_value(a, env, name, value)`는 환경 변수 하나를 바꾸고 널 값을 받으면
+그 변수를 뺍니다. `started`로 실행 실패와 종료 코드 127을 구분할 수 있습니다.
+`timeout_ms`가 양수이면 `run`과 `capture`는 시간이 지났을 때 자식과 그 하위
+프로세스를 함께 종료합니다. 유닉스에서 `clear_signal_mask`를 켜면 자식의 시그널
+차단을 해제합니다.
+
+비동기로 실행할 때는 0으로 초기화한 `Child`를 `start`에 넘깁니다. `wait`에는
+밀리초 단위로 대기 시간을 지정합니다. 0이면 즉시 확인하며 음수이면 계속
+기다립니다. 종료했으면 핸들을 정리하고 1을, 실행 중이면 0을, 실패하면 음수를
+반환합니다. `terminate` 다음에도 반드시 `wait`를 호출하세요.
+[프로세스 테스트](../../tests/process.jhp)에서 사용 예를 볼 수 있습니다.
+
+`std.path`의 `base`, `dir`, `join`, `root_length`는 Windows의 드라이브와 UNC
+루트도 처리합니다. 네이티브 호스트에서는 `canonical`, `executable`,
+`temp_dir`도 쓸 수 있습니다. 시각에는 `std.time.unix_ns()`를, 경과 시간에는
+`monotonic_ns()` 또는 `millis()`의 차이를 사용하세요. `sleep_ms(delay)`는
+밀리초 단위로 기다립니다.
+
+## 네이티브 스레드와 터미널
 
 x86-64 또는 AArch64에서 다음 코드를 `worker.jhp`로 저장하고
 `jihoop run worker.jhp`를 실행하면 `42`가 나옵니다. 이 절의 네이티브 모듈은
@@ -261,8 +312,7 @@ fn main() -> i64 {
 }
 ```
 
-[thread.spawn](../../lib/std/thread.jhp)은 보호 영역이 있는 스택에서
-리눅스 스레드를 시작합니다. 성공하면 양수인 스레드 ID를, 실패하면 음수 오류
+[thread.spawn](../../lib/std/thread.jhp)은 네이티브 스레드를 시작합니다. 성공하면 양수인 스레드 ID를, 실패하면 음수 오류
 번호를 반환합니다. 작업 함수는 타입이 정해진 포인터 하나를 받습니다.
 `join`이 성공할 때까지 인자가 유효해야 합니다. 변경할 데이터와 아레나는
 스레드마다 따로 두세요. 플래그를 공유하려면 [테스트](../../tests/threads.jhp)처럼
@@ -270,7 +320,7 @@ fn main() -> i64 {
 
 핸들은 한 곳에서 관리하세요. 사용 중인 핸들을 복사하거나 동시에 여러 곳에서
 `join`을 호출하면 안 됩니다. `finished`는 종료 여부만 확인합니다.
-`join`은 커널이 스레드 ID를 지울 때까지 기다리고 스택을 해제합니다.
+`join`은 스레드 종료를 기다리고 자원을 해제합니다.
 성공하면 0을, 실패하면 음수 오류 번호를 반환합니다. 작업 함수에서 반환하면
 그 스레드가 끝납니다. `main`에서 반환하거나 `exit`을 호출하면 프로세스 전체가 종료됩니다.
 
@@ -280,6 +330,8 @@ fn main() -> i64 {
 번호를 반환합니다. 원시 모드에서는 입력 반향, 줄 단위 입력과 시그널 키 처리가
 꺼집니다. `wait_input(fd, ms)`는 입력 준비 시 양수, 시간 초과 시 0, 오류 시
 음수를 반환합니다. `size(fd, &dimensions)`로 `Size`의 `rows`와 `cols`를 채울 수 있습니다.
+Windows 콘솔에서는 `read_input(fd, buf, size)`로 UTF-8 문자를 읽을 때 버퍼에
+4바이트 이상을 확보하세요. 리디렉션된 입력은 바이트 그대로 읽습니다.
 
 ## 유닉스 소켓과 공유 메모리
 
@@ -345,14 +397,15 @@ Windows에서 `mode`의 하위 비트는 읽기 전용 속성에 따라 `0o444` 
 `0`부터 `0o777`까지의 값을 프로세스의 umask와 관계없이 설정합니다. 성공하면
 0, 범위를 벗어나면 -22를 반환합니다. Windows와 WASI에서는 -38을 반환합니다.
 
-리눅스에서는 `os_fd_info(fd)`로 열린 파일을 검사하고 `os_millis()`로
-단조 시계의 밀리초 값을 읽습니다. `os_pipe(&pair)`는 exec 시 닫히는 파이프를
-만듭니다. `var pair = zeroed(Pipe)`로 준비하세요. 반환값이 0이면
+네이티브 호스트에서 `os_fd_info(fd)`로 열린 파일을 검사합니다. `mtime_ns`는
+유닉스 기준 시각부터 수정 시각까지의 나노초 수입니다. `os_rename_new(src, dst)`는
+대상이 이미 있으면 실패합니다. 파일은 `os_remove`로, 빈 디렉터리는 `os_rmdir`로
+지웁니다. `os_pipe(&pair)`는 자식이 자동 상속하지 않는 파이프를 만듭니다. `var pair = zeroed(Pipe)`로 준비하세요. 반환값이 0이면
 `pair.open`이 참이고 `pair.read_fd`로 읽고 `pair.write_fd`로 쓸 수 있습니다.
 오류가 나면 음수를 반환합니다. 각 끝을 따로 닫거나 두 끝을 모두 가지고 있다면
 `os_close_pipe(&pair)`로 함께 닫으세요.
 
-`os_wait_fd(fd, POLLIN, ms)`는 입력이나 EOF를 기다립니다. 쓰기에는
+리눅스에서 `os_wait_fd(fd, POLLIN, ms)`는 입력이나 EOF를 기다립니다. 쓰기에는
 `POLLOUT`을 사용하세요. 준비되면 1, 시간 초과면 0, 잘못된 파일 번호나
 호출 실패에는 음수 오류를 반환합니다. 대기 시간이 음수면 계속 기다립니다.
 여러 파일을 기다리려면 `poll_fd(fd, events)`로 `PollFd` 항목을 연속해서

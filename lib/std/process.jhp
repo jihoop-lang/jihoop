@@ -1,0 +1,166 @@
+// Start a program with literal arguments, without a shell. argv and env
+// are null-terminated vectors. Set program to override the path separately
+// from argv[0], or leave it null for an explicit search of the child's PATH.
+pub import "../libjihoop/child_types.jhp" { Command, Child, Exit }
+import "../libjihoop/child.jhp" as host
+import "../libjihoop/platform.jhp" as os
+import "../libjihoop/target.jhp" { WINDOWS }
+import "arena.jhp" { Arena, Buffer, buffer, reserve, join, substring }
+import "bytes.jhp" { length, ascii_lower }
+import "path.jhp" as paths
+import "env.jhp" as environment
+import "io.jhp" { write_all }
+
+pub fn command(argv: **u8, env: **u8) -> Command {
+    var c = zeroed(Command)
+    c.argv = argv
+    c.env = env
+    c.stdout = 1
+    c.stderr = 2
+    c
+}
+
+fn candidate(a: *Arena, path: *u8) -> *u8 {
+    if os.HOST_TARGET == WINDOWS {
+        let n = length(path)
+        if n < 4 || path[n - 4] != '.' || ascii_lower(path[n - 3]) != 'e' ||
+           ascii_lower(path[n - 2]) != 'x' || ascii_lower(path[n - 1]) != 'e' {
+            let exe = join(a, path, ".exe")
+            if os.os_executable_file(exe) { return exe }
+        }
+    }
+    if os.os_executable_file(path) { return path }
+    null
+}
+
+// Skip empty PATH entries. In particular, never implicitly search the
+// current directory before PATH on Windows. A relative entry uses cwd.
+pub fn resolve(a: *Arena, cwd: *u8, search: *u8, name: *u8) -> *u8 {
+    if name == null || name[0] == 0 { return null }
+    let root = if cwd == null { "." } else { cwd }
+    if paths.base(name) != name { return candidate(a, paths.join(a, root, name)) }
+    if search == null { return null }
+    let windows = os.HOST_TARGET == WINDOWS
+    let sep: u8 = if windows { 59 } else { 58 }
+    var i = 0
+    while search[i] != 0 {
+        var first = i
+        while search[i] != 0 && search[i] != sep { i += 1 }
+        var last = i
+        if search[i] != 0 { i += 1 }
+        if windows && last - first >= 2 && search[first] == 34 && search[last - 1] == 34 {
+            first += 1
+            last -= 1
+        }
+        if last <= first { continue }
+        let dir = substring(a, search + first, last - first)
+        let path = candidate(a, paths.join(a, paths.join(a, root, dir), name))
+        if path != null { return path }
+    }
+    null
+}
+
+pub fn start(a: *Arena, cmd: *Command, child: *Child) -> i64 {
+    if child.pid != 0 { return -16 }
+    if cmd.argv == null || cmd.argv[0] == null || cmd.env == null ||
+       cmd.stdin < 0 || cmd.stdout < 0 || cmd.stderr < 0 || cmd.timeout_ms < 0 { return -22 }
+    var cwd = cmd.cwd
+    if cwd != null && paths.root_length(cwd) == 0 {
+        cwd = paths.canonical(a, cwd)
+        if cwd == null { return -2 }
+    }
+    var file = cmd.program
+    if file == null { file = resolve(a, cwd, environment.get(cmd.env, "PATH"), cmd.argv[0]) }
+    else if cwd != null { file = paths.join(a, cwd, file) }
+    if file == null { return -2 }
+    host.start(a, cmd, file, child)
+}
+
+// Return 1 and consume the handle on exit, 0 when still running, or a
+// negative error. Use zero to poll or a negative timeout to wait forever.
+pub fn wait(child: *Child, ms: i64, result: *Exit) -> i64 {
+    if child.pid <= 0 { return -22 }
+    host.wait(child, ms, result)
+}
+
+// A grouped command includes descendants. Always wait after terminating.
+pub fn terminate(child: *Child, force: bool) -> i64 {
+    if child.pid <= 0 { return -22 }
+    host.signal(child, force)
+}
+
+pub struct Result {
+    started: bool, timed_out: bool, error: i64, code: i64, signal: i64
+    stdout: *Buffer, stderr: *Buffer
+}
+
+pub fn run(a: *Arena, cmd: *Command) -> Result {
+    var r = zeroed(Result)
+    var child = zeroed(Child)
+    r.error = start(a, cmd, &child)
+    if r.error < 0 { return r }
+    r.started = true
+    var result = zeroed(Exit)
+    let timeout = if cmd.timeout_ms == 0 { -1 } else { cmd.timeout_ms }
+    let done = wait(&child, timeout, &result)
+    if done <= 0 {
+        r.timed_out = done == 0
+        r.error = done
+        terminate(&child, true)
+        let stopped = wait(&child, -1, &result)
+        if stopped < 0 { r.error = stopped }
+    }
+    r.code = result.code
+    r.signal = result.signal
+    r
+}
+
+// Read/write temporary file, automatically removed when closed. Caller
+// owns the descriptor. Independent offsets avoid pipe capacity deadlocks.
+pub fn scratch(a: *Arena, env: **u8) -> i64 { host.scratch(a, env) }
+
+fn contents(a: *Arena, fd: i64, limit: i64) -> *Buffer {
+    let n = os.os_seek(fd, 0, 2)
+    if n < 0 || n > limit || os.os_seek(fd, 0, 0) != 0 { return null }
+    let b = buffer(a)
+    reserve(b, n + 1)
+    while b.len < n {
+        let got = os.os_read(fd, b.data + b.len, n - b.len)
+        if got == -4 { continue }
+        if got <= 0 { return null }
+        b.len += got
+    }
+    b
+}
+
+// Null input inherits cmd.stdin. A non-null, zero-length input gives EOF.
+// The byte limit applies independently to stdout and stderr.
+pub fn capture(a: *Arena, cmd: *Command, input: *u8, size: i64, limit: i64) -> Result {
+    var r = zeroed(Result)
+    r.error = -22
+    if size < 0 || (input == null && size != 0) || limit < 0 || limit > 0x1fffffff { return r }
+    var c = *cmd
+    if input != null {
+        c.stdin = scratch(a, c.env)
+        if c.stdin < 0 { r.error = c.stdin; return r }
+        if !write_all(c.stdin, input, size) || os.os_seek(c.stdin, 0, 0) != 0 {
+            os.os_close(c.stdin)
+            r.error = -5
+            return r
+        }
+    }
+    c.stdout = scratch(a, c.env)
+    c.stderr = scratch(a, c.env)
+    if c.stdout >= 0 && c.stderr >= 0 {
+        r = run(a, &c)
+        if r.started && !r.timed_out && r.error == 0 {
+            r.stdout = contents(a, c.stdout, limit)
+            r.stderr = contents(a, c.stderr, limit)
+            if r.stdout == null || r.stderr == null { r.error = -27 }
+        }
+    } else { r.error = if c.stdout < 0 { c.stdout } else { c.stderr } }
+    if input != null { os.os_close(c.stdin) }
+    if c.stdout >= 0 { os.os_close(c.stdout) }
+    if c.stderr >= 0 { os.os_close(c.stderr) }
+    r
+}

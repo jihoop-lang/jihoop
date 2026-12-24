@@ -1,0 +1,121 @@
+import "child_types.jhp" { Command, Child, Exit }
+import "linux.jhp" *
+import "numbers.jhp" as nr
+import "../std/arena.jhp" { Arena }
+
+// Keep private descriptors above the three standard streams, even when
+// the caller has closed one or more of them.
+fn private_fd(fd: i64) -> i64 {
+    if fd < 0 || fd >= 3 { return fd }
+    let dup = os_duplicate(fd)
+    os_close(fd)
+    dup
+}
+
+pub fn scratch(a: *Arena, env: **u8) -> i64 { private_fd(os_memfd("jihoop-stream")) }
+
+fn launch(cmd: *Command, path: *u8) -> i64 {
+    if cmd.clear_signal_mask {
+        var empty = 0
+        let status = syscall(nr.LINUX_NR_RT_SIGPROCMASK, 2, &empty, 0, 8)
+        if status < 0 { return status }
+    }
+    if cmd.group || cmd.timeout_ms > 0 {
+        let status = syscall(nr.LINUX_NR_SETPGID, 0, 0)
+        if status < 0 { return status }
+    }
+    if cmd.cwd != null {
+        let status = syscall(nr.LINUX_NR_CHDIR, cmd.cwd)
+        if status < 0 { return status }
+    }
+    // Duplicate low numbered sources first, so even swapping stderr
+    // and stdout cannot overwrite the source of the second redirection.
+    var src = [cmd.stdin, cmd.stdout, cmd.stderr]
+    var i = 0
+    while i < 3 {
+        if src[i] == i {
+            // The caller may have opened a close-on-exec file in a
+            // vacant standard slot. Leave an absent stream closed.
+            let flags = syscall(nr.LINUX_NR_FCNTL, i, 1, 0)
+            if flags > 0 {
+                let status = syscall(nr.LINUX_NR_FCNTL, i, 2, 0)
+                if status < 0 { return status }
+            }
+        } else if src[i] < 3 {
+            src[i] = os_duplicate(src[i])
+            if src[i] < 0 { return src[i] }
+        }
+        i += 1
+    }
+    i = 0
+    while i < 3 {
+        if src[i] != i {
+            let result = os_dup(src[i], i)
+            if result < 0 { return result }
+        }
+        i += 1
+    }
+    i = 0
+    while i < 3 {
+        if src[i] >= 3 { os_close(src[i]) }
+        i += 1
+    }
+    syscall(nr.LINUX_NR_EXECVE, path, cmd.argv, cmd.env)
+}
+
+fn wait_raw(pid: i64, raw: *i64, flags: i64) -> i64 {
+    var n = syscall(nr.LINUX_NR_WAIT4, pid, raw, flags, 0)
+    while n == -4 { n = syscall(nr.LINUX_NR_WAIT4, pid, raw, flags, 0) }
+    n
+}
+
+// A close-on-exec pipe reports an exec error separately from exit 127.
+pub fn start(a: *Arena, cmd: *Command, path: *u8, child: *Child) -> i64 {
+    var channel = zeroed(Pipe)
+    let opened = os_pipe(&channel)
+    if opened < 0 { return opened }
+    let out = private_fd(channel.write_fd)
+    if out < 0 { os_close(channel.read_fd); return out }
+    let pid = os_fork()
+    if pid == 0 {
+        os_close(channel.read_fd)
+        var status = launch(cmd, path)
+        while os_write(out, (&status) as *u8, 8) == -4 {}
+        os_exit(126)
+    }
+    os_close(out)
+    if pid < 0 { os_close(channel.read_fd); return pid }
+    var err = 0
+    var n = os_read(channel.read_fd, (&err) as *u8, 8)
+    while n == -4 { n = os_read(channel.read_fd, (&err) as *u8, 8) }
+    os_close(channel.read_fd)
+    if n != 0 {
+        if n < 0 { syscall(nr.LINUX_NR_KILL, pid, 9) }
+        var ignored = 0
+        wait_raw(pid, &ignored, 0)
+        if n == 8 && err < 0 { return err }
+        return -5
+    }
+    child.pid = pid
+    child.group = cmd.group || cmd.timeout_ms > 0
+    0
+}
+
+fn pause_child(pid: i64, left: i64) {
+    let fd = syscall(nr.LINUX_NR_PIDFD_OPEN, pid, 0)
+    if fd >= 0 {
+        let result = os_wait_fd(fd, POLLIN, left)
+        os_close(fd)
+        if result >= 0 || result == -4 { return }
+    }
+    os_pause(if left > 5 { 5 } else { left })
+}
+
+pub fn signal(child: *Child, force: bool) -> i64 {
+    let pid = if child.group { -child.pid } else { child.pid }
+    syscall(nr.LINUX_NR_KILL, pid, if force { 9 } else { 15 })
+}
+
+include "wait_unix.jhp"
+
+pub fn wait(child: *Child, ms: i64, result: *Exit) -> i64 { wait_posix(child, ms, result) }
