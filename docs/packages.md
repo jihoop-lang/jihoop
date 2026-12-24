@@ -43,6 +43,14 @@ These settings take precedence over the installed files. Unset them
 to return to the defaults. `JIHOOP_LIB` points to the directory containing
 `std/` and `libjihoop/`. See [WASI](#wasi-compiler) for the directory to preopen on that host.
 
+On Windows, jpm can link an optional installed library without requiring
+symlink privileges. When `lib/NAME` is missing the compiler reads
+`lib/NAME.path`, a regular file containing one absolute UTF-8 directory
+path with no newline. It follows up to two markers so updating a library
+can change the source directory without rebuilding the tools that use it.
+Project dependencies have priority. The compiler never uses a marker for
+`std` or `libjihoop`.
+
 To use the mathematical library, run these commands inside your project.
 You can then import modules under `@libmath/` as in the [libmath guide](https://jihoop-lang.github.io/libmath/docs/math/).
 

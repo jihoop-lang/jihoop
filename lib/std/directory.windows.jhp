@@ -1,6 +1,8 @@
 import "../libjihoop/windows.jhp" as os
-import "arena.jhp" { Arena, alloc, alloc_one, join }
-import "bytes.jhp" { equal }
+import "arena.jhp" { Arena, alloc, alloc_one, arena, release, join }
+import "bytes.jhp" { equal, length }
+import "path.jhp" as paths
+import "ffi.jhp" as ffi
 
 struct FindData {
     attributes: u32, times: [6]u32, size_high: u32, size_low: u32
@@ -55,4 +57,60 @@ pub fn close_dir(d: *Dir) -> i64 {
         d.fd = -1
     }
     d.error
+}
+
+struct NtName { length: u16, capacity: u16, data: *u16 }
+struct NtObject {
+    length: u32, parent: i64, name: *NtName, flags: u32, security: *u8, quality: *u8
+}
+
+// Some filesystem providers follow a link without reporting a reparse
+// point on the opened handle. Require the exact child of the pinned parent.
+fn verified_child(parent_fd: i64, name: *u8, fd: i64) -> bool {
+    let a = arena()
+    let bytes = 32768 * 3 // maximum UTF-8 bytes for a Windows path
+    let dir = alloc(a, bytes)
+    let path = alloc(a, bytes)
+    let ok = os.win_final_path(parent_fd, dir, bytes) && os.win_final_path(fd, path, bytes) &&
+             equal(path, paths.join(a, dir, name))
+    release(a)
+    ok
+}
+
+// Open one component relative to the previous directory handle, including
+// the reparse point itself. Checking the resulting handle prevents a path
+// swap between validation and use. Reject device names and alternate streams.
+pub fn open_child(parent_fd: i64, name: *u8) -> i64 {
+    if parent_fd < 0 || name == null || !paths.windows_component(name, length(name)) { return -22 }
+    let module = __jihoop_import(GetModuleHandleA) as cfn(*u8) -> *u8
+    let open_file = ffi.symbol(module("ntdll.dll"), "NtOpenFile") as
+        cfn(*i64, u32, *NtObject, *i64, u32, u32) -> i32
+    if open_file == null { return -38 }
+    let wide = os.win_wide(name, -1)
+    if wide == null { return -22 }
+    var n = 0
+    while wide[n] != 0 { n += 1 }
+    if n >= 32767 { os.win_free(wide); return -36 }
+    var part = NtName { length: (n * 2) as u16, capacity: (n * 2 + 2) as u16, data: wide }
+    var obj = zeroed(NtObject)
+    obj.length = size_of(NtObject) as u32
+    obj.parent = parent_fd
+    obj.name = &part
+    obj.flags = 0x40 // OBJ_CASE_INSENSITIVE
+    var status = zeroed([2]i64)
+    var fd = -1
+    // SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_READ_DATA, share read/write/delete.
+    // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+    let result = open_file(&fd, 0x100081, &obj, &status[0], 7, 0x200020)
+    os.win_free(wide)
+    if result != 0 {
+        if result as u32 == 0xc0000034 { return -2 }
+        return -13
+    }
+    let info = os.os_fd_info(fd)
+    if info.status != 0 || info.kind == os.OS_SYMLINK || !verified_child(parent_fd, name, fd) {
+        os.os_close(fd)
+        return -13
+    }
+    fd
 }

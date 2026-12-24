@@ -422,6 +422,12 @@ Windows에서 `mode`의 하위 비트는 읽기 전용 속성에 따라 `0o444` 
 오류가 있으면 열기, 읽기, 닫기 중 처음 발생한 음수 오류를 반환합니다.
 [디렉터리 테스트](../../tests/directory.jhp)에서 사용 예를 볼 수 있습니다.
 
+`std.directory.open_child(parent_fd, name)`는 열린 디렉터리를 기준으로
+심볼릭 링크를 따라가지 않고 경로 요소 하나를 엽니다. 디렉터리 디스크립터는
+`os_open_private`로 얻습니다. `os_fd_info`로 파일 종류를 확인하고 사용한
+디스크립터마다 `os_close`를 호출하세요. 빈 이름, `.`, `..`, 경로 구분자를
+포함한 이름은 허용하지 않습니다.
+
 ## WebAssembly
 
 [모듈 작성기](../../compiler/wasm/module.jhp)는 `memory`와 `_start`를 내보냅니다.

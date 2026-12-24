@@ -43,6 +43,12 @@ export JIHOOP_DOCS="$PWD/docs"
 디렉터리를 가리킵니다.
 [WASI](#wasi-컴파일러)에서는 필요한 디렉터리를 미리 열어야 합니다.
 
+Windows에서 jpm은 심볼릭 링크 권한 없이도 별도로 설치한 라이브러리를 연결할 수
+있습니다. `lib/NAME`이 없으면 컴파일러가 일반 파일 `lib/NAME.path`에서 줄바꿈
+없는 UTF-8 절대 경로 하나를 읽습니다. 최대 두 번까지 경로 파일을 따라가므로
+라이브러리를 업데이트해도 도구를 다시 빌드할 필요가 없습니다. 프로젝트의
+의존성이 우선하고 `std`와 `libjihoop`에는 경로 파일을 사용하지 않습니다.
+
 수학 라이브러리를 쓰려면 프로젝트 안에서 다음 명령을 실행하세요.
 [libmath 문서](https://jihoop-lang.github.io/libmath/docs/ko/math/)의 예제처럼 `@libmath/` 경로로 가져올 수 있습니다.
 

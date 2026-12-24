@@ -421,6 +421,12 @@ preserves filesystem order. Call `close_dir(dir)` even on early exit.
 Its result is zero or the first negative error from opening, reading or
 closing. See [the directory test](../tests/directory.jhp).
 
+Use `std.directory.open_child(parent_fd, name)` to open a single component
+relative to an open directory without following symbolic links. Obtain the
+directory descriptor with `os_open_private`. Check the kind with `os_fd_info`
+and call `os_close` on every descriptor you own. Empty names, `.`, `..` and
+names containing a path separator are invalid.
+
 ## WebAssembly
 
 [The module writer](../compiler/wasm/module.jhp) emits `memory` and
