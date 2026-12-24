@@ -270,7 +270,10 @@ for the child only. `env.with_value(a, env, name, value)` replaces one
 variable or removes it for a null value. `started` distinguishes a launch
 error from an exit code such as 127. A positive `timeout_ms` sets a deadline
 for `run` and `capture` and groups descendants for termination. Set
-`clear_signal_mask` to unblock signals in the child on Unix.
+`clear_signal_mask` to unblock signals in the child on Unix. To hand a
+worker one private descriptor in addition to its streams, set `pass_fd` to
+its number (at least 3). Keep exclusive ownership until `start` returns.
+The child inherits the same number. Leave zero to keep private files closed.
 
 For asynchronous work, pass a zeroed `Child` to `start`. Call `wait`
 with a delay in milliseconds, zero to poll or a negative value to block.
@@ -398,6 +401,10 @@ On native hosts, `os_fd_info(fd)` inspects an open file and `mtime_ns`
 records its modification time in nanoseconds since the Unix epoch.
 `os_rename_new(src, dst)` fails if the destination already exists.
 Use `os_remove` for files and `os_rmdir` for empty directories.
+`os_chdir` changes the working directory for the whole process.
+`os_open_output(path, append)` creates or opens a file, truncating it when
+`append` is false. Save a stream with `os_duplicate(fd)`. Use
+`os_dup(saved, 1)` to restore stdout and close `saved` separately.
 `os_pipe(&pair)` creates a pipe with private handles. Start with `var pair = zeroed(Pipe)`.
 A return value of zero sets `pair.open` and supplies `pair.read_fd` and
 `pair.write_fd`. A negative return value gives the error. Close each end
