@@ -63,14 +63,14 @@ or the provenance of the starting executable.
 Run `jbuild build verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, proof sources and bootstrap files at
-[6c142ac](https://github.com/jihoop-lang/jihoop/commit/6c142ace07258d7a07373295819ee1dad2e6057c).
-That commit contains the 0.14.2 compiler source and both 0.14.1 Linux
+[e3d79ce](https://github.com/jihoop-lang/jihoop/commit/e3d79ce6e708d3cd01f7472533530ccda643e0c8).
+That commit contains the 0.15.0 compiler source and both 0.14.2 Linux
 seeds. The verifier copies the current [build plan](../build.jbuild)
 into the archive. The previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.14.2 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.15.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 

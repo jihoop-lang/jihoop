@@ -60,15 +60,15 @@ sha256sum out/stage1 out/jihoop out/stage3
 
 Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 `jbuild build verify-seed`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
-[6c142ac](https://github.com/jihoop-lang/jihoop/commit/6c142ace07258d7a07373295819ee1dad2e6057c)에서
+[e3d79ce](https://github.com/jihoop-lang/jihoop/commit/e3d79ce6e708d3cd01f7472533530ccda643e0c8)에서
 컴파일러, 라이브러리, 증명 소스와 부트스트랩 파일을 꺼내 현재
 [빌드 계획](../../build.jbuild)으로 빌드합니다. 이 커밋에는
-0.14.2 컴파일러 소스와 0.14.1 리눅스 시드 두 개가 있습니다. 이전 버전의
+0.15.0 컴파일러 소스와 0.14.2 리눅스 시드 두 개가 있습니다. 이전 버전의
 시드로 원본 소스를 바로 컴파일할 수 있습니다. 검증 스크립트가 2단계와
 3단계를 비교한 뒤 2단계 컴파일러에 `-O3`와 명시적인 타깃을 지정해
 리눅스 컴파일러 두 개를 빌드합니다.
 
-다시 빌드한 바이트는 압축을 푼 0.14.2 시드와 정확히 일치해야 합니다. 검증
+다시 빌드한 바이트는 압축을 푼 0.15.0 시드와 정확히 일치해야 합니다. 검증
 스크립트는 `out/jihoop`을 그대로 둡니다. 고정된 커밋이 로컬에 있으면 오프라인으로
 동작합니다.
 
