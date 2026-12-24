@@ -1,5 +1,27 @@
 # Release notes
 
+## 0.16.0
+
+- Write a [module signature](modules.md#module-signatures) with required
+  types and functions. Use `implements` to check a platform driver, or
+  pass a module to `module Pairs(comptime R: Reader)`. Each instance
+  calls its implementation directly.
+- Mark individual [record and union fields](modules.md#publish-an-interface)
+  `private`. Fields remain public by default. Existing code can keep
+  using `private`, `signature` and `implements` as identifiers.
+- Pass several [compile-time callbacks](language.md#types-and-functions-as-compile-time-arguments)
+  after the ordinary arguments. The compiler can infer types from all
+  the callbacks and distinguishes their order when sharing generated code.
+- Use [processes, paths and clocks](targets.md#native-processes-and-paths)
+  on Linux, macOS and Windows. Capture output, set a working directory,
+  or limit the lifetime of a child process. Qualified targets such as
+  `aarch64-macos` and `x86_64-windows` work alongside the short names.
+- Use [threads and terminals](targets.md#native-threads-and-terminals)
+  on all three systems. Migrate code that inspected native storage to
+  `thread.joinable(&task)` and `terminal.RawMode.active`. The saved
+  terminal settings and thread storage are private. Use
+  `os_retryable_io` to recognize a temporary failure on a nonblocking pipe.
+
 ## 0.15.0
 
 - Run `jihoop` and `jproof` on [Apple Silicon Macs and Windows x64](targets.md#macos-and-windows).

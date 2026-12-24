@@ -1,4 +1,4 @@
-# jihoop 0.15.0
+# jihoop 0.16.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -26,7 +26,15 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-[Version 0.15.0](docs/releases.md) brings `jihoop` and `jproof` to
+[Version 0.16.0](docs/releases.md) checks [module signatures](docs/modules.md#module-signatures),
+specializes functions over whole modules and supports private fields and
+[multiple compile-time callbacks](examples/callbacks.jhp). The
+[reader example](examples/modules/reader.jhp) runs one algorithm over two
+different cursor types. Linux, macOS and Windows share APIs for
+[processes, paths, time](docs/targets.md#native-processes-and-paths),
+[threads and terminals](docs/targets.md#native-threads-and-terminals).
+
+Version 0.15.0 brought `jihoop` and `jproof` to
 [Apple Silicon Macs and Windows x64](#macos-and-windows). Use
 `--target macos` or `--target windows` to cross-compile a program.
 On either system, `jihoop run` builds and runs it directly.
@@ -192,6 +200,8 @@ jbuild build
 out/jihoop run examples/option.jhp
 out/jihoop run examples/option.jhp -- one two
 out/jihoop run examples/modules/main.jhp
+out/jihoop run examples/modules/reader.jhp
+out/jihoop run examples/callbacks.jhp
 out/jihoop run examples/modules/switch.jhp
 out/jihoop build examples/tree.jhp -o out/tree
 out/tree
@@ -442,6 +452,8 @@ to compare a local build. Both suites check every timed result.
 | `jbuild test --list programs` | Browse individual program checks with source locations. |
 | `jbuild test --show programs/hello-ko` | Read the command, arguments and expected greeting without running it. |
 | `jbuild test programs/hello-ko` | Run this one case. Use `jbuild test programs` for the group. |
+| `jbuild test interfaces signature-errors private-fields callbacks callback-errors` | Check module contracts, field access and specialization over named functions. |
+| `jbuild test native-os native-fields` | Check target names, child processes, nonblocking I/O and native handle access. |
 | `jbuild test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |
 | `jbuild test cc-headers cc-link cc-archives` | Import headers, export functions and link Linux objects and archives. |
 | `jbuild test cc-targets` | Run C on Linux and WASI and compare benchmark answers with a system C compiler. Requires Node, QEMU, `ar` and `cc`. |
@@ -462,8 +474,8 @@ See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 This is an experimental compiler. Memory management is explicit, pointers
 are unchecked, and the language has no garbage collector or ownership
-checker. Templates support multiple type parameters and one named compile-time
-callback. There is no implicit closure allocation, general type inference
+checker. Templates accept multiple type parameters and named compile-time
+callbacks. There is no implicit closure allocation, general type inference
 across functions or external object linker. The syntax and ABI may change.
 
 Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
