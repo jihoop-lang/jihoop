@@ -72,6 +72,37 @@ The rebuilt bytes must match the decompressed 0.14.1 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
+## Independent seed comparison
+
+On x86-64 Linux, put a reviewed `jihoop-boot` checkout beside `jihoop`.
+Use a system C compiler, a shell, gzip and standard Linux utilities.
+From the Jihoop checkout matching the seeds, run
+
+```sh
+../jihoop-boot/verify .
+CC=clang ../jihoop-boot/verify .
+```
+
+The second command repeats the comparison with Clang if installed.
+The translator reads a temporary copy of `compiler/`, `lib/` and `proof/`.
+The system compiler builds the resulting C. That executable compiles
+the same Jihoop source with `-O3` for x86-64 and AArch64. The verifier
+compares each result with the decompressed seed without running the seed.
+Pass a compiler-only release directory as a second argument to check its
+two compressed Linux files and `jihoop.wasm` instead.
+
+This diverse double-compiling check can detect a change carried only
+by the compiler binary. It assumes reviewed source, a faithful translation
+of the subset used here and a trusted host toolchain. A source change,
+different options or a translation bug can also cause a mismatch.
+The check runs code built from the supplied sources. Use an isolated
+environment when reviewing unfamiliar inputs.
+
+`jbuild build verify-ddc` and the optional `jbuild test ddc/seeds` run the
+same comparison for development. Use the direct shell command to keep
+jbuild itself outside the trust chain. Ordinary builds and release CI
+do not require the sibling checkout.
+
 ## Reproducing the release
 
 The 0.14.1 compilers use `-O3` with the baseline instruction set for each

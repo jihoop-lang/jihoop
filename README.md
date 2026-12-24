@@ -426,8 +426,9 @@ to compare a local build. Both suites check every timed result.
 | `jbuild test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
 | `jbuild build bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
 | `jbuild build verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |
+| `../jihoop-boot/verify .` | Rebuild both Linux seeds independently on x86-64 Linux with a sibling C translator. |
 
-Seed verification needs a Git checkout with the pinned source history.
+`verify-seed` needs a Git checkout with the pinned source history.
 See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 ## Scope
