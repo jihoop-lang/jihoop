@@ -270,10 +270,10 @@ for the child only. `env.with_value(a, env, name, value)` replaces one
 variable or removes it for a null value. `started` distinguishes a launch
 error from an exit code such as 127. A positive `timeout_ms` sets a deadline
 for `run` and `capture` and groups descendants for termination. Set
-`clear_signal_mask` to unblock signals in the child on Unix. To hand a
-worker one private descriptor in addition to its streams, set `pass_fd` to
-its number (at least 3). Keep exclusive ownership until `start` returns.
-The child inherits the same number. Leave zero to keep private files closed.
+`clear_signal_mask` to unblock signals in the child on Unix. On Linux and macOS,
+lower-level shells can use `os_fork()`, `os_execve(path, args, env)` and `os_wait(pid, &status)`
+for POSIX job control. After forking a multithreaded process, use only
+async-signal-safe operations in the child until exec.
 
 For asynchronous work, pass a zeroed `Child` to `start`. Call `wait`
 with a delay in milliseconds, zero to poll or a negative value to block.
@@ -281,7 +281,7 @@ It returns 1 and consumes the handle on exit, 0 while running or a negative
 error. Always wait after `terminate`. See the [process test](../tests/process.jhp).
 
 `std.path` supplies `base`, `dir`, `join` and `root_length`, including drive
-and UNC roots on Windows. Native hosts also provide `canonical`, `executable`
+and UNC roots on Windows. Native hosts also provide `canonical`, `cwd`, `executable`
 and `temp_dir`. Use `std.time.unix_ns()` for timestamps, differences of
 `monotonic_ns()` or `millis()` for durations, and `sleep_ms(delay)` to wait.
 

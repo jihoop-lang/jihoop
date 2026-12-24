@@ -275,9 +275,10 @@ fn main(argc: i64, argv: **u8) -> i64 {
 그 변수를 뺍니다. `started`로 실행 실패와 종료 코드 127을 구분할 수 있습니다.
 `timeout_ms`가 양수이면 `run`과 `capture`는 시간이 지났을 때 자식과 그 하위
 프로세스를 함께 종료합니다. 유닉스에서 `clear_signal_mask`를 켜면 자식의 시그널
-차단을 해제합니다. 표준 스트림 외에 비공개 디스크립터 하나를 넘기려면
-`pass_fd`에 3 이상의 번호를 지정하고 `start`가 반환할 때까지 단독으로 관리하세요.
-자식은 같은 번호로 접근합니다. 기본값 0이면 비공개 디스크립터를 전달하지 않습니다.
+차단을 해제합니다. 리눅스와 macOS에서는 셸의 POSIX 작업 제어를 구현할 때
+`os_fork()`, `os_execve(path, args, env)`와 `os_wait(pid, &status)`를 사용할 수 있습니다. 여러 스레드를
+사용하는 프로세스를 fork했다면 자식에서는 exec 전까지 비동기 시그널에 안전한
+연산만 사용하세요.
 
 비동기로 실행할 때는 0으로 초기화한 `Child`를 `start`에 넘깁니다. `wait`에는
 밀리초 단위로 대기 시간을 지정합니다. 0이면 즉시 확인하며 음수이면 계속
@@ -286,7 +287,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
 [프로세스 테스트](../../tests/process.jhp)에서 사용 예를 볼 수 있습니다.
 
 `std.path`의 `base`, `dir`, `join`, `root_length`는 Windows의 드라이브와 UNC
-루트도 처리합니다. 네이티브 호스트에서는 `canonical`, `executable`,
+루트도 처리합니다. 네이티브 호스트에서는 `canonical`, `cwd`, `executable`,
 `temp_dir`도 쓸 수 있습니다. 시각에는 `std.time.unix_ns()`를, 경과 시간에는
 `monotonic_ns()` 또는 `millis()`의 차이를 사용하세요. `sleep_ms(delay)`는
 밀리초 단위로 기다립니다.
