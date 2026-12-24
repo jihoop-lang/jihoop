@@ -1,5 +1,18 @@
 # Release notes
 
+## 0.17.0
+
+- Run the native [language server](compiler.md#language-server) with
+  `jihoop lsp`. Check unsaved documents and their imports, jump to
+  definitions, find references and inspect types and proof goals.
+- Request completion and signature help while typing. The server also
+  offers symbol search, highlights, checked rename edits and formatting.
+  It reports the first compiler error per check. Open the files you
+  want to rename together.
+- For a shared session across Jihoop and Script, start `jihoop-script lsp`
+  from [Jihoop Script 0.3.0](https://github.com/jihoop-lang/jihoop-script).
+  Use `JIHOOP_SCRIPT` to select that runtime when starting `jihoop lsp` instead.
+
 ## 0.16.1
 
 - [Git dependencies](packages.md) now discard temporary reference files
