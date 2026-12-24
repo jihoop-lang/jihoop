@@ -80,6 +80,8 @@ Undo the edit to clear it. Checks use unsaved buffers and the project's
 existing dependencies. Run `jihoop fetch` first if dependencies are missing.
 The server checks libraries without requiring `main` and retries private
 `include` fragments from the project entry when needed.
+For native projects embedding a `jihoop` source dependency, the server
+uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
 Hover shows declarations, inferred local types and proof goals at tactics.
 The server also provides completion, call signatures, symbols, references,
