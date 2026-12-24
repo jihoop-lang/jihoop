@@ -321,7 +321,9 @@ zero or a negative errno. A worker returns to end its thread. Returning
 from `main` or calling `exit` ends the whole process.
 
 [terminal.raw](../lib/std/terminal.jhp) takes a file descriptor and a
-pointer to a zeroed `RawMode`. After success, call `restore` with that
+pointer to a zeroed `RawMode`. Use `terminal.save(fd, &mode)` to take a
+snapshot without changing the terminal, for example before resuming a
+suspended job. After either call succeeds, call `restore` with that
 pointer on every exit path before closing the descriptor. Both return
 zero or a negative errno. Raw mode disables echo, line buffering and
 signal keys. `wait_input(fd, ms)` returns positive when ready, zero on
