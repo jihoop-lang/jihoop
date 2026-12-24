@@ -61,14 +61,14 @@ or the provenance of the starting executable.
 Run `jbuild build verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, proof sources and bootstrap files at
-[8ace32b](https://github.com/jihoop-lang/jihoop/commit/8ace32be201ebd2f9e4dae744ae467f8be473c6e).
-That commit contains the 0.14.1 compiler source and both 0.14.0 Linux
+[6c142ac](https://github.com/jihoop-lang/jihoop/commit/6c142ace07258d7a07373295819ee1dad2e6057c).
+That commit contains the 0.14.2 compiler source and both 0.14.1 Linux
 seeds. The verifier copies the current [build plan](../build.jbuild)
 into the archive. The previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.14.1 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.14.2 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -105,13 +105,13 @@ do not require the sibling checkout.
 
 ## Reproducing the release
 
-The 0.14.1 compilers use `-O3` with the baseline instruction set for each
+The 0.14.2 compilers use `-O3` with the baseline instruction set for each
 target. To reproduce the downloads from a checkout at the release tag, run the
 [packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
 
 ```sh
 ./scripts/package
-cd out/release-0.14.1
+cd out/release-0.14.2
 sha256sum -c SHA256SUMS
 ```
 
@@ -136,7 +136,7 @@ compares each compiler with a fresh build and checks for embedded sources.
 Run it from the same release tag.
 
 ```sh
-jbuild build release -- out/release-0.14.1
+jbuild build release -- out/release-0.14.2
 ```
 
 ## Tests
