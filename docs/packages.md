@@ -1,6 +1,6 @@
 # Projects and packages
 
-Use [jihoop](../README.md#get-the-compiler) on Linux. A single
+Use [jihoop](../README.md#get-the-compiler) on Linux, macOS or Windows. A single
 source file can still be compiled without a project or any libraries.
 
 ## Installed libraries
@@ -29,8 +29,8 @@ manual in the checkout. From the repository root, run
 export PATH="$PWD/out:$PATH"
 ```
 
-Linux finds `../lib/` and `../docs/` relative to the real executable,
-including when invoked through a symbolic link. For a manual installation,
+Native hosts find `../lib/` and `../docs/` relative to the executable.
+Linux and macOS resolve symbolic links first. For a manual installation,
 keep the three directories together. If you already have a compiler on
 its own, point it at a matching checkout with
 
@@ -97,8 +97,8 @@ jihoop build --target wasm32
 jihoop build --target aarch64 -o hello.arm64
 ```
 
-On Linux, the default output is `out/NAME` under the project directory,
-with a `.wasm` suffix for WebAssembly. Pass `-o` to choose another
+On native hosts, the default output is `out/NAME` under the project directory.
+Windows targets add `.exe` and WebAssembly adds `.wasm`. Pass `-o` to choose another
 location relative to the working directory. As before, an explicit
 source file with `build` also requires `-o`.
 
@@ -215,7 +215,7 @@ jihoop remove release
 
 ### Testing changes across repositories
 
-On Linux you can use a trusted local Git repository as the source of a
+On native hosts you can use a trusted local Git repository as the source of a
 direct dependency. The manifest and the URL in the lock stay portable.
 
 ```sh
@@ -243,7 +243,7 @@ Use `jihoop path NAME` to print the directory of a direct dependency. For
 example, `math=$(jihoop path math)` gets its path without parsing a lock file.
 The command reads only the requested dependency, never downloads anything
 and leaves the manifest and lock untouched. A Git dependency needs a cached
-checkout matching the lock or a fixed `rev`. Linux normally prints an absolute
+checkout matching the lock or a fixed `rev`. A native host normally prints an absolute
 path. WASI prints a path relative to the preopened directory.
 
 The cache lives in `.jihoop/deps/COMMIT/`. Treat this directory as
@@ -287,8 +287,8 @@ different aliases.
 
 ## WASI compiler
 
-A Linux compiler can fetch dependencies for any target. The WASI
-compiler runs offline. Prepare the cache with `jihoop fetch` on Linux
+A native compiler can fetch dependencies for any target. The WASI
+compiler runs offline. Prepare the cache with `jihoop fetch` on a native host
 and preopen a directory containing the project, its lock and cache,
 and `lib/` for the installed libraries. The preopen bounds the search for a project.
 With the [Node runner](targets.md#webassembly), from the checkout root,
@@ -300,5 +300,5 @@ node scripts/wasi.cjs out/answer.wasm
 ```
 
 The WASI host supports `fetch --offline` to check prepared dependencies.
-Use Linux for `init`, `add`, `remove`, `update` and `run`. A WASI-hosted
+Use a native host for `init`, `add`, `remove`, `update` and `run`. A WASI-hosted
 project build without `-o` writes beside the manifest.

@@ -1,0 +1,109 @@
+// This layer is below the arena allocator. Keep temporary UTF-16 storage
+// on the process heap and release it after the corresponding Win32 call.
+fn win_buffer(units: i64) -> *u16 {
+    let heap = __jihoop_import(GetProcessHeap) as cfn() -> i64
+    let allocate = __jihoop_import(HeapAlloc) as cfn(i64, u32, i64) -> *u16
+    allocate(heap(), 0, units * 2)
+}
+
+pub fn win_free(text: *u16) {
+    if text == null { return }
+    let heap = __jihoop_import(GetProcessHeap) as cfn() -> i64
+    let free = __jihoop_import(HeapFree) as cfn(i64, u32, *u16) -> i32
+    free(heap(), 0, text)
+}
+
+// Use explicit byte counts for environment blocks with embedded zeros.
+// A count of -1 includes the terminating NUL of an ordinary string.
+pub fn win_wide(data: *u8, bytes: i64) -> *u16 {
+    let convert = __jihoop_import(MultiByteToWideChar) as cfn(u32, u32, *u8, i32, *u16, i32) -> i32
+    let n = convert(65001, 8, data, bytes as i32, null, 0)
+    if n <= 0 { return null }
+    let dst = win_buffer(n as i64)
+    if dst == null { return null }
+    if convert(65001, 8, data, bytes as i32, dst, n) != n { win_free(dst); return null }
+    dst
+}
+
+pub fn win_utf8(src: *u16, dst: *u8, bytes: i64) -> bool {
+    let convert = __jihoop_import(WideCharToMultiByte) as cfn(u32, u32, *u16, i32, *u8, i32, *u8, *u8) -> i32
+    convert(65001, 0x80, src, -1, dst, bytes as i32, null, null) > 0
+}
+
+const WIN_PATH_UNITS = 32768
+
+// Extended-length paths need backslashes and an absolute, normalized
+// name. Let Windows collapse relative components before adding the prefix.
+pub fn win_path(path: *u8) -> *u16 {
+    let wide = win_wide(path, -1)
+    if wide == null { return null }
+    var n = 0
+    while wide[n] != 0 {
+        if wide[n] == 47 { wide[n] = 92 }
+        n += 1
+    }
+    if n < 248 || (wide[0] == 92 && wide[1] == 92 && (wide[2] == 63 || wide[2] == 46)) { return wide }
+    let full = __jihoop_import(GetFullPathNameW) as cfn(*u16, u32, *u16, **u16) -> u32
+    let buf = win_buffer(WIN_PATH_UNITS)
+    if buf == null { win_free(wide); return null }
+    let size = full(wide, 32760, buf + 6, null)
+    win_free(wide)
+    if size == 0 || size >= 32760 { win_free(buf); return null }
+    if buf[6] == 92 && buf[7] == 92 {
+        buf[4] = 85; buf[5] = 78; buf[6] = 67; buf[7] = 92 // UNC\
+    } else {
+        var i = 0
+        while i <= size as i64 { buf[i + 4] = buf[i + 6]; i += 1 }
+    }
+    buf[0] = 92; buf[1] = 92; buf[2] = 63; buf[3] = 92
+    buf
+}
+
+// Return C:/dir or //server/share/dir to the compiler's path routines.
+fn win_path_text(wide: *u16, dst: *u8, bytes: i64) -> bool {
+    var path = wide
+    if path[0] == 92 && path[1] == 92 && path[2] == 63 && path[3] == 92 {
+        path += 4
+        if path[0] == 85 && path[1] == 78 && path[2] == 67 && path[3] == 92 {
+            path += 2
+            path[0] = 92
+        }
+    }
+    if !win_utf8(path, dst, bytes) { return false }
+    var i = 0
+    while dst[i] != 0 {
+        if dst[i] == 92 { dst[i] = '/' }
+        i += 1
+    }
+    true
+}
+
+pub fn win_final_path(fd: i64, dst: *u8, bytes: i64) -> bool {
+    let resolve = __jihoop_import(GetFinalPathNameByHandleW) as cfn(i64, *u16, u32, u32) -> u32
+    let buf = win_buffer(WIN_PATH_UNITS)
+    if buf == null { return false }
+    let n = resolve(fd, buf, WIN_PATH_UNITS as u32, 0)
+    let ok = n != 0 && n as i64 < WIN_PATH_UNITS && win_path_text(buf, dst, bytes)
+    win_free(buf)
+    ok
+}
+
+pub fn os_executable(dst: *u8, bytes: i64) -> bool {
+    let path = __jihoop_import(GetModuleFileNameW) as cfn(i64, *u16, u32) -> u32
+    let buf = win_buffer(WIN_PATH_UNITS)
+    if buf == null { return false }
+    let n = path(0, buf, WIN_PATH_UNITS as u32)
+    let ok = n != 0 && n as i64 < WIN_PATH_UNITS && win_path_text(buf, dst, bytes)
+    win_free(buf)
+    ok
+}
+
+pub fn os_temp_path(dst: *u8, bytes: i64) -> bool {
+    let temp = __jihoop_import(GetTempPathW) as cfn(u32, *u16) -> u32
+    let buf = win_buffer(WIN_PATH_UNITS)
+    if buf == null { return false }
+    let n = temp(WIN_PATH_UNITS as u32, buf)
+    let ok = n != 0 && n as i64 < WIN_PATH_UNITS && win_path_text(buf, dst, bytes)
+    win_free(buf)
+    ok
+}

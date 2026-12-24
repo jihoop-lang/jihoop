@@ -19,14 +19,14 @@
 | `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
-| `out/jihoop build examples/hello.jhp -o out/hello` | 정적 실행 파일을 작성합니다. |
+| `out/jihoop build examples/hello.jhp -o out/hello` | 네이티브 실행 파일을 만듭니다. |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [C 소스를 컴파일](c.md)해 네이티브 실행 파일을 만듭니다. |
 | `out/jihoop cc -E examples/c/arithmetic.c` | 헤더를 포함하고 매크로를 확장한 뒤 C 토큰을 출력합니다. |
 | `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | 편집할 수 있는 [헤더 가져오기](c.md#c-헤더-가져오기) 목록을 만듭니다. |
 | `out/jihoop build -c examples/c/quote.jhp -o out/quote.o` | 공개 함수를 리눅스 ELF 오브젝트로 내보냅니다. |
 | `out/jihoop ar rcs out/libquote.a out/quote.o` | [정적 라이브러리](c.md#정적-라이브러리-만들고-링크하기)를 만들거나 갱신합니다. |
 | `out/jihoop run examples/c/shop.c -Lout -lquote` | 위 라이브러리를 C 프로그램에 링크하고 실행합니다. |
-| `out/jihoop run examples/hello.jhp -- world` | 현재 프로세스에서 결과를 실행합니다. |
+| `out/jihoop run examples/hello.jhp -- world` | 현재 호스트에서 결과를 실행합니다. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | 로컬 의존성을 찾아 프로젝트를 실행합니다. |
 
 [프로젝트와 패키지](packages.md)에서는 소스 인자를 생략하면 `jihoop.jihoop`에
@@ -38,8 +38,10 @@
 `-o`도 생략할 수 있습니다.
 
 `build`는 목적지 옆에 임시 파일을 쓰고 성공하면 이름을 바꿉니다. 입력 파일을
-목적지로 지정할 수 없습니다. 네이티브 프로그램의 `run`은 리눅스의 `memfd_create`와 `execveat`를 쓰며
-`argv[0]`에 소스 경로를 넣습니다. 메모리 파일에서 실행할 수 없는 시스템에서는
+목적지로 지정할 수 없습니다. `run`은 `argv[0]`에 소스 경로를 넣습니다.
+리눅스에서는 `memfd_create`와 `execveat`를 사용합니다.
+[macOS와 Windows](targets.md#macos와-windows)에서는 임시 실행 파일로
+자식 프로세스를 시작하고 자식이 종료되면 파일을 지웁니다. 실행이 제한된 환경에서는
 `build`로 저장한 바이너리를 실행하세요. 소스나 입출력 오류의 종료 상태는 1, 사용법
 오류는 2입니다. `run`이 성공하면 실행한 프로그램의 종료 상태를 그대로 전달합니다.
 
@@ -71,10 +73,11 @@ jihoop fmt --write main.jhp
 
 `fmt`는 파일 하나를 정리해 표준 출력으로 보냅니다. 표준 입력을 읽으려면
 `-`를 사용하세요. `--check`는 정리가 필요한 파일 경로를 출력하고 차이가 하나라도
-있으면 1을 반환합니다. 리눅스에서 `--write`는 변경된 파일만 순서대로 교체하며
-유닉스 접근 권한을 유지합니다. 소유자에게 쓰기 권한이 있고 링크 수가 하나이며
-특수 모드 비트가 없는 일반 파일만 지원합니다. 심볼릭 링크는 거부합니다. 교체하면
-inode가 바뀝니다. 추가 메타데이터를 유지하려면 표준 출력을 사용하세요.
+있으면 1을 반환합니다. 네이티브 호스트에서 `--write`는 변경된 파일을 하나씩 교체합니다.
+쓰기 가능하고 링크 수가 하나인 일반 파일만 지원하며 심볼릭 링크는 거부합니다.
+리눅스와 macOS에서는 유닉스 접근 권한을 보존하고 특수 모드 비트가 있으면
+거부합니다. Windows에서는 읽기 전용 파일과 재분석 지점을 거부합니다. 교체하면
+파일 ID가 바뀝니다. 추가 메타데이터를 유지하려면 표준 출력을 사용하세요.
 
 [포매터](../../compiler/format.jhp)는 중첩 단계마다 네 칸을 들여쓰고 연산자 간격을
 조정합니다. 한 줄 주석 끝의 공백을 지우고 문장 사이에 빈 줄을 최대 한 줄만
@@ -114,7 +117,7 @@ printf '\n' | out/jihoop check --incremental --cubical-stats examples/modules/sw
 캐시는 프로세스 메모리에만 유지합니다. 과거 데이터를 보관하는 메모리가
 무한히 늘어나지 않도록 바뀐 입력과 결과가 128 MiB 더 쌓이면 다음 검사를 처음부터
 시작합니다. 리눅스에서는 오류가 난 작업 프로세스를 버리고 다음 요청에서 새로
-시작합니다. WASI의 `--incremental`은 첫 오류에서 종료합니다. 전체 그래프를
+시작합니다. macOS, Windows, WASI의 `--incremental`은 첫 오류에서 종료합니다. 전체 그래프를
 처음부터 검증하려면 일반 `check`를 쓰세요.
 
 ## 큐비컬 작업량 한도
@@ -328,7 +331,11 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 [부동소수점 인코더](../../compiler/tinyasm/float.jhp)와
 [SIMD 인코더](../../compiler/tinyasm/simd.jhp)가 tinyasm 명령어를 출력합니다. [어셈블러](../../compiler/tinyasm/assembler.jhp)는 상대 호출과 분기를
 수정합니다. [ELF 작성기](../../compiler/tinyasm/elf.jhp)는 텍스트와
-상수 데이터를 메모리에서 합칩니다.
+상수 데이터를 메모리에서 합칩니다. macOS와 Windows의
+[이미지 생성기](../../compiler/tinyasm/desktop.jhp)는 내부 참조를 해결하고
+시스템 함수 가져오기 표와 주소 재배치에 필요한 포인터 목록을 만듭니다.
+[Mach-O](../../compiler/tinyasm/macho.jhp)와 [PE32+](../../compiler/tinyasm/pe.jhp)는
+같은 아키텍처의 리눅스 타깃과 명령어 인코더를 공유합니다.
 
 리눅스 [진입점 선택 코드](../../compiler/entry.jhp)는 사용자가 정의한 `_start`를
 우선합니다. 없으면 `main`의 시그니처에 맞는
@@ -387,12 +394,12 @@ Core의 `function`은 타입이 지정된 함수 주소를 구합니다. `invoke
   스택에 놓습니다. 호출은 16바이트 스택 정렬을 유지합니다. 결과가 두 워드 이하면
   RAX와 RDX를 쓰고 더 크면 호출자가 R10으로 전달한 목적지를 씁니다. 내부
   ABI입니다.
-- 출력은 `0x400000`에 고정된 ELF64 실행 파일입니다. 헤더와 리터럴은 읽기 전용입니다.
+- 리눅스 출력은 `0x400000`에 고정된 ELF64 실행 파일입니다. 헤더와 리터럴은 읽기 전용입니다.
   C 전역 변수나 블록 안의 정적 변수가 있으면 쓰기 가능한 데이터를 별도 페이지에
   둡니다. 코드는 읽고 실행할 수 있으며 스택은 실행할 수 없습니다.
   실행 세그먼트의 시작에는 [`_start`](targets.md#리눅스-프로세스-진입점)가
   있습니다. 요청하면 초기 스택 포인터를 받으며 복귀할 호출자는 없습니다.
-- 실행 가능한 로더 호출이 있으면 glibc 인터프리터와 재배치 표, GNU RELRO로
+- 리눅스에서 실행 가능한 로더 호출이 있으면 glibc 인터프리터와 재배치 표, GNU RELRO로
   보호되는 로더 페이지를 추가합니다. 나머지 프로그램은 정적으로 빌드합니다.
 
 [tinyasm](../../compiler/tinyasm/)의 정수 인코더, 분기 보정 코드와 ELF 작성기는

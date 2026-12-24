@@ -1,14 +1,16 @@
 # 타깃과 교차 컴파일
 
-모든 jihoop 컴파일러에서 `build`, `cc`, `check`와 `emit-core`에 `--target x86_64`,
-`--target aarch64`, `--target wasm32`를 지정할 수 있습니다. 기본값은 컴파일러
-자신의 아키텍처입니다. `run`은 네이티브 리눅스 프로그램을 현재 프로세스에서
-실행합니다. 다른 타깃이나 WASI 모듈에는 `build`를 쓰세요.
+모든 jihoop 컴파일러에서 `build`, `cc`, `check`와 `emit-core`에 `--target`을
+지정할 수 있습니다. 기본값은 컴파일러가 실행 중인 운영체제와 아키텍처입니다.
+`run`은 현재 네이티브 호스트용 프로그램을 실행합니다. 다른 타깃이나 WASI 모듈에는
+`build`를 쓰세요.
 
 | 타깃 | 파일 | 포인터 크기와 정렬 | 플랫폼 인터페이스 |
 | --- | --- | --- | --- |
 | `x86_64` | ELF64 | 8 | 리눅스 x86-64 시스템 호출 |
 | `aarch64` | ELF64 | 8 | 리눅스 AArch64 시스템 호출 |
+| `macos` | Mach-O arm64 | 8 | Apple Silicon, libSystem |
+| `windows` | PE32+ x64 | 8 | Windows 콘솔, Win32 |
 | `wasm32` | WebAssembly 명령 모듈 | 4 | WASI Preview 1과 대량 메모리 연산 |
 
 ## 플랫폼별로 빌드하기
@@ -17,6 +19,8 @@
 jbuild build
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
+out/jihoop build --target windows examples/hello.jhp -o out/hello.exe
 out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
 ```
 
@@ -32,6 +36,65 @@ node scripts/wasi.cjs out/hello.wasm world
 에뮬레이터와 런타임은 다른 타깃의 바이너리를 실행할 때 씁니다. AArch64
 리눅스에서는 `out/hello.arm`을 직접 실행합니다.
 
+## macOS와 Windows
+
+[Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)에서
+신뢰하는 리비전의 실행 기록을 열고 아티팩트를 확인하세요. 각 운영체제에서
+컴파일러와 증명 검사기를 다시 빌드하고 프로그램 실행 검사를 통과하면 해당
+압축 파일을 제공합니다. 새 디렉터리에 압축을 풀고 `bin/`, `lib/`, `docs/`,
+`LICENSE`를 함께 두세요. 압축을 푼 디렉터리에서 시작합니다.
+
+Apple Silicon Mac에서는 `jihoop-macos-arm64.tar.gz`를 사용하세요.
+
+```sh
+./bin/jihoop --version
+./bin/jihoop init hello
+cd hello
+../bin/jihoop run
+```
+
+Windows x64에서는 `jihoop-windows-x64.zip`을 풀고 PowerShell에서 실행하세요.
+
+```powershell
+.\bin\jihoop.exe --version
+.\bin\jihoop.exe init hello
+Set-Location hello
+..\bin\jihoop.exe run
+```
+
+두 환경 모두 `Hello, jihoop!`을 출력합니다. 다른 프로젝트에서도 `jihoop`과
+`jproof`를 바로 실행하려면 압축을 푼 `bin/`을 `PATH`에 추가하세요. 리눅스에서는
+`jbuild build macos`와 `jbuild build windows`로 두 도구를 교차 빌드할 수
+있습니다. 결과는 `out/native/<target>/bin/`에 생성됩니다. `bin/` 옆에
+`lib/`와 `docs/`를 복사하거나 버전이 일치하는 소스 트리로
+[리소스 경로](packages.md)를 지정하세요.
+
+`aarch64-macos`와 `x86_64-windows`는 각각 `macos`와 `windows`의 별칭입니다.
+[Mach-O 생성기](../../compiler/tinyasm/macho.jhp)는 macOS 11 이상을 대상으로
+임시 코드 서명(ad hoc)을 넣습니다. 이 배포본은 Developer ID 서명과 공증을
+거치지 않습니다. [PE 생성기](../../compiler/tinyasm/pe.jhp)는 로더용 가져오기
+표와 주소 재배치 정보가 있는 콘솔 프로그램을 만듭니다. 두 타깃 모두 빌드할 때
+SDK나 외부 링커가 필요하지 않습니다.
+
+진입점으로 `main`을 사용하세요. [런타임](../../lib/libjihoop/desktop.jhp)은
+인자와 환경 변수를 UTF-8로 전달하며 환경 변수 목록은 `argv[argc]` 다음에
+시작합니다. Windows에서는 Win32 함수를 호출할 때 경로를 UTF-16으로
+변환합니다. `run`은 새 임시 디렉터리에 실행 파일을 만들고 자식 프로세스가
+끝나면 파일을 지웁니다. 자식의 `argv[0]`은 소스 경로이며 자식의 종료 상태가
+`run`의 종료 상태가 됩니다.
+
+두 호스트에서 [C 소스 빌드](c.md), `std.ffi`, `std.atomic`과 `std.directory`를
+사용할 수 있습니다. 동적 라이브러리를 열 때는 macOS에서
+`ffi.open("/usr/lib/libSystem.B.dylib")`, Windows에서 `ffi.open("ucrtbase.dll")`을
+쓰세요. [콜백 테스트](../../tests/cfn.jhp)는 두 라이브러리에서 `qsort`를 호출합니다.
+Windows C ABI는 처음 네 인자를 위치에 따라 레지스터에 배정하고 스택에 32바이트를
+예약합니다. Apple arm64는 작은 스택 인자를 각 타입의 정렬에 맞춰 배치합니다.
+
+사용자 정의 `_start`, 리눅스 시스템 호출, `--watch`, 리눅스 스레드와 터미널,
+유닉스 소켓 모듈, ELF 오브젝트 링크는 리눅스 전용입니다. `build --pcc`는
+리눅스와 WASI 이미지를 지원합니다. 별도 증명 인증서는 모든 네이티브 호스트에서
+`jproof`로 검사할 수 있습니다.
+
 ## 네이티브 코드
 
 리눅스 백엔드는 기본적으로 정적 ELF 실행 파일을 출력합니다. AArch64는 기본
@@ -46,7 +109,7 @@ ARMv8-A를 대상으로 세그먼트를 64 KiB에 맞추고 첫 여덟 워드를
 
 ## 리눅스에서 C 호출하기
 
-C 헤더 가져오기, 리눅스와 WASI용 혼합 소스 빌드, 리눅스 오브젝트와 정적
+C 헤더 가져오기, 모든 타깃의 혼합 소스 빌드, 리눅스 오브젝트와 정적
 라이브러리 링크는 [C 컴파일](c.md)을 참고하세요. 이 절에서는 이미 빌드된
 공유 라이브러리를 다룹니다.
 
@@ -112,7 +175,7 @@ fn main() -> i64 {
 | `void (*)(int)` | `cfn(i32)` |
 | `double (*)(float, int)` | `cfn(f32, i32) -> f64` |
 
-네이티브 백엔드는 정수와 부동소수점 인자에 각기 다른 레지스터를 쓰고
+리눅스 백엔드는 정수와 부동소수점 인자에 각기 다른 레지스터를 쓰고
 남는 인자를 스택에 둡니다. 구체적인 Jihoop 함수를 C로 전달하려면
 `c_callback(compare)`를 쓰세요. 컴파일러가 해당 시그니처의 호출 규약을
 변환하는 코드를 만듭니다. [qsort 정렬 예제](../../tests/cfn.jhp)를
@@ -274,9 +337,12 @@ fn main() -> i64 {
 `OS_SYMLINK`와 비교할 수 있습니다. WASI에서 inode는 0일 수 있고
 `mode`에는 파일 종류만 들어갑니다. `uid`는 -1입니다.
 
-리눅스에서 `os_set_permissions(fd, mode)`는 열린 파일의 접근 권한을 지정합니다.
+Windows에서 `mode`의 하위 비트는 읽기 전용 속성에 따라 `0o444` 또는 `0o666`이고
+`uid`는 -1입니다. `follow`가 거짓이면 마지막 경로 요소의 재분석 지점을 링크로 봅니다.
+
+리눅스와 macOS에서 `os_set_permissions(fd, mode)`는 열린 파일의 접근 권한을 지정합니다.
 `0`부터 `0o777`까지의 값을 프로세스의 umask와 관계없이 설정합니다. 성공하면
-0, 범위를 벗어나면 -22를 반환합니다. WASI에서는 -38을 반환합니다.
+0, 범위를 벗어나면 -22를 반환합니다. Windows와 WASI에서는 -38을 반환합니다.
 
 리눅스에서는 `os_fd_info(fd)`로 열린 파일을 검사하고 `os_millis()`로
 단조 시계의 밀리초 값을 읽습니다. `os_pipe(&pair)`는 exec 시 닫히는 파이프를
@@ -294,7 +360,7 @@ fn main() -> i64 {
 결과는 준비된 항목 수 또는 음수 오류입니다. 성공하면 `poll_events(entry)`로
 각 항목의 결과를 읽습니다. `POLLERR`, `POLLHUP`, `POLLNVAL`도 올 수 있습니다.
 
-리눅스의 [std.directory](../../lib/std/directory.jhp)는 파일 이름을 하나씩
+네이티브 호스트의 [std.directory](../../lib/std/directory.jhp)는 파일 이름을 하나씩
 읽습니다. `open_dir(a, path)`로 열고 `next_file(dir)`이 `null`을 반환할
 때까지 반복하세요. 파일 이름은 다음 호출 전까지 유효하므로 저장하려면
 복사하세요. `.`과 `..`만 건너뛰며 다른 숨김 파일은 파일 시스템 순서대로
@@ -344,7 +410,9 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 `platform.ARCH.jhp`를 먼저 찾고 그 파일이 없으면 `platform.jhp`를 사용합니다.
 `include`에도 같은 규칙을 적용합니다. 명령줄에 지정한 루트
 경로에는 이 규칙을 적용하지 않습니다. [x86-64 기본 구현](../../lib/libjihoop/platform.jhp),
-[AArch64 구현](../../lib/libjihoop/platform.aarch64.jhp)과
+[AArch64 리눅스](../../lib/libjihoop/platform.aarch64.jhp),
+[macOS](../../lib/libjihoop/platform.macos.jhp),
+[Windows](../../lib/libjihoop/platform.windows.jhp)와
 [WASI 구현](../../lib/libjihoop/platform.wasm32.jhp)을 참고하세요. 애플리케이션 코드에는
 이식 가능한 [io](../../lib/std/io.jhp)와 [arena](../../lib/std/arena.jhp) 도우미를 쓰세요.
 
@@ -352,9 +420,13 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 `platform.ARCH.jp`를 선택합니다. 두 버전이 모두 있어도 로더는 가져올 경로의
 확장자를 유지합니다.
 
+아키텍처를 명시한 별칭을 쓰더라도 접미사는 `.macos.jhp`와 `.windows.jhp`입니다.
+[두 타깃의 테스트](../../tests/desktop.jtest)는 파일 선택과 리눅스 전용 기능의
+오류 진단을 검사합니다.
+
 Jihoop Script, Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `jbuild test cross`를
 실행하세요. 실행 파일 경로는 `NODE`, `QEMU_AARCH64`, `QEMU_X86_64`로 지정할 수
 있습니다. `PATH`에 QEMU가 없으면 테스트 드라이버가 `out/`도 확인합니다.
-[테스트 모음](../../tests/platforms.jtest)은 모든 타깃에서 같은 프로그램을 실행하고
+[테스트 모음](../../tests/platforms.jtest)은 두 리눅스 타깃과 WASI에서 같은 프로그램을 실행하고
 아키텍처별 메모리 배치를 확인하며 각 호스트에서 모든 컴파일러를 다시 빌드합니다.
 각 타깃의 결과 바이트를 따로 비교하고 컴파일러 진단도 검사합니다.

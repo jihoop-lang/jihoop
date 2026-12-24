@@ -246,9 +246,10 @@ jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
 
 `jbuild test` checks the interpreter and generated programs against
 independently computed reference values and rebuilds the compiler with optimization.
-`jbuild test cross` checks default and optimized builds for all three
-targets, verifies division and remainder traps and compares the AVX-512
-code generated on each host.
+`jbuild test cross` checks default and optimized builds on Linux and
+WASI, verifies division and remainder traps and compares the AVX-512
+code generated on each host. The [macOS and Windows jobs](targets.md#macos-and-windows)
+run programs with both `-O0` and `-O3`.
 
 See [measurements and methodology](benchmarks.md) for the optional
 comparison with optimized C and the self-hosted compiler benchmark.

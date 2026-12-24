@@ -22,11 +22,12 @@ A `*` for a module means all its public names. An alias such as `as io` in
   and returns its byte count without a terminator. Invalid scalars
   return 0 and leave the array untouched.
 - [`std.env.get`](../lib/std/env.jhp) looks up a borrowed value in a
-  null-terminated array of `NAME=value` pointers. On Linux pass
-  `argv + argc + 1`. A missing name yields null. An empty value points
+  null-terminated array of `NAME=value` pointers. On native hosts pass
+  `argv + argc + 1`. Windows compares ASCII names without regard to case. A missing name yields null. An empty value points
   to a zero byte.
-- Linux programs can [load C functions](targets.md#calling-c-on-linux)
-  with `std.ffi` and [send descriptors](targets.md#unix-sockets-and-shared-memory)
+- Use `std.ffi` to load C functions on [Linux](targets.md#calling-c-on-linux),
+  [macOS and Windows](targets.md#macos-and-windows). Linux programs can also
+  [send descriptors](targets.md#unix-sockets-and-shared-memory)
   with `libjihoop.socket`.
 
 ## Slices and collections

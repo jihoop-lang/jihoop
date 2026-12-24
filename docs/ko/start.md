@@ -119,7 +119,8 @@ fn main() {
 
 ## 내 컴퓨터에서 실행하기
 
-[jihoop을 설치](https://jihoop-lang.github.io/jihoop/#install)하고
+[리눅스 설치 프로그램](https://jihoop-lang.github.io/jihoop/#install)이나
+[macOS와 Windows 빌드](targets.md#macos와-windows)로 jihoop을 설치하고
 마지막 예제를 빈 디렉터리에 `light.jhp`라는 이름으로 저장하세요.
 
 ```sh
@@ -130,7 +131,9 @@ jihoop build light.jhp -o light
 ```
 
 첫 명령은 소스를 검사하고 두 번째 명령은 컴파일과 실행을 한 번에
-처리합니다. 마지막 두 명령은 리눅스 실행 파일을 만든 뒤 실행합니다.
+처리합니다. 마지막 두 명령은 리눅스나 macOS에서 실행 파일을 만든 뒤 실행합니다.
+Windows에서는 PowerShell에서 `jihoop build light.jhp -o light.exe`와
+`.\light.exe`를 차례로 실행하세요.
 [한국어 문서 경로를 설정](README.md)하면 `jihoop doc start`로
 이 글을 오프라인에서도 읽을 수 있습니다.
 

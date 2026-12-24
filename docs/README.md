@@ -47,7 +47,7 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Compiling C](c.md) covers header imports, calls in both directions and static libraries.
-- [Targets and cross-compilation](targets.md) covers Linux, WASI and cross-host tests.
+- [Targets and cross-compilation](targets.md) covers Linux, macOS, Windows, WASI and cross-host tests.
 - [Optimization](optimization.md) describes the shared passes, target-specific
   code generation and code size measurements.
 - [Benchmarks against GCC](benchmarks.md) includes execution times and a separate study of verification cost.

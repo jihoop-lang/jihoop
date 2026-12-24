@@ -38,7 +38,7 @@ int __jihoop_vsnprintf(char *dest, size_t n, const char *format, const va_list *
 #define vprintf(fmt, ap) vfprintf(stdout, fmt, ap)
 #define vsnprintf(s, n, fmt, ap) __jihoop_vsnprintf(s, n, fmt, &(ap))
 #endif
-#ifdef __linux__
+#ifndef __wasi__
 FILE *fopen(const char *path, const char *mode);
 FILE *freopen(const char *path, const char *mode, FILE *stream);
 int fclose(FILE *stream);

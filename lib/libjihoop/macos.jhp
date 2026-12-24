@@ -1,0 +1,154 @@
+// Apple Silicon uses libSystem's stable interfaces. Translate a failed
+// POSIX call immediately, before another call can overwrite errno.
+pub import "file.jhp" *
+
+fn failure() -> i64 {
+    let location = __jihoop_import(__error) as cfn() -> *i32
+    -(*location() as i64)
+}
+
+fn result(n: i64) -> i64 { if n == -1 { failure() } else { n } }
+
+pub fn os_read(fd: i64, p: *u8, n: i64) -> i64 {
+    let read = __jihoop_import(read) as cfn(i32, *u8, i64) -> i64
+    result(read(fd as i32, p, n))
+}
+
+pub fn os_write(fd: i64, p: *u8, n: i64) -> i64 {
+    let write = __jihoop_import(write) as cfn(i32, *u8, i64) -> i64
+    result(write(fd as i32, p, n))
+}
+
+pub fn os_close(fd: i64) -> i64 {
+    let close = __jihoop_import(close) as cfn(i32) -> i32
+    result(close(fd as i32) as i64)
+}
+
+pub fn os_exit(status: i64) { __jihoop_exit(status) }
+
+pub fn os_id() -> i64 {
+    let pid = __jihoop_import(getpid) as cfn() -> i32
+    pid() as i64
+}
+
+pub fn os_map(n: i64) -> i64 {
+    let map = __jihoop_import(mmap) as cfn(*u8, i64, i32, i32, i32, i64) -> i64
+    result(map(null, n, 3, 0x1002, -1, 0)) // read/write, MAP_ANON | MAP_PRIVATE
+}
+
+pub fn os_unmap(p: *u8, n: i64) {
+    let unmap = __jihoop_import(munmap) as cfn(*u8, i64) -> i32
+    unmap(p, n)
+}
+
+pub fn os_open_flags(path: *u8, flags: i64, mode: i64) -> i64 {
+    // On Darwin/arm64 the optional mode of open is at [sp], after the
+    // fixed path and flags. Leave X2..X7 unused to put it in that slot.
+    let open_file = __jihoop_import(open) as cfn(*u8, i32, i64, i64, i64, i64, i64, i64, i64) -> i32
+    result(open_file(path, (flags | 0x1000000) as i32, 0, 0, 0, 0, 0, 0, mode) as i64)
+}
+
+pub fn os_open(path: *u8) -> i64 { os_open_flags(path, 0, 0) }
+pub fn os_create(path: *u8) -> i64 { os_open_flags(path, 0xa01, 0o700) }
+pub fn os_create_private(path: *u8) -> i64 { os_open_flags(path, 0xa01, 0o600) }
+
+pub fn os_seek(fd: i64, offset: i64, origin: i64) -> i64 {
+    let seek = __jihoop_import(lseek) as cfn(i32, i64, i32) -> i64
+    result(seek(fd as i32, offset, origin as i32))
+}
+
+pub fn os_dup(fd: i64, dst: i64) -> i64 {
+    let dup = __jihoop_import(dup2) as cfn(i32, i32) -> i32
+    result(dup(fd as i32, dst as i32) as i64)
+}
+
+pub fn os_mkdir(path: *u8) -> i64 {
+    let create = __jihoop_import(mkdir) as cfn(*u8, u16) -> i32
+    result(create(path, 0o700) as i64)
+}
+
+pub fn os_rmdir(path: *u8) -> i64 {
+    let remove = __jihoop_import(rmdir) as cfn(*u8) -> i32
+    result(remove(path) as i64)
+}
+
+pub fn os_rename(src: *u8, dst: *u8) -> i64 {
+    let rename = __jihoop_import(rename) as cfn(*u8, *u8) -> i32
+    result(rename(src, dst) as i64)
+}
+
+pub fn os_unlink(path: *u8) {
+    let remove = __jihoop_import(unlink) as cfn(*u8) -> i32
+    remove(path)
+}
+
+pub fn os_set_permissions(fd: i64, mode: i64) -> i64 {
+    if mode < 0 || mode > 0o777 { return -22 }
+    let change = __jihoop_import(fchmod) as cfn(i32, u16) -> i32
+    result(change(fd as i32, mode as u16) as i64)
+}
+
+pub fn os_lock_exclusive(fd: i64) -> i64 {
+    let lock = __jihoop_import(flock) as cfn(i32, i32) -> i32
+    result(lock(fd as i32, 2) as i64)
+}
+
+struct MacStat {
+    device: i32, mode: u16, links: u16, inode: i64, uid: u32, gid: u32, rdev: i32
+    times: [8]i64, size: i64, blocks: i64, block_size: i32, flags: u32
+    generation: u32, spare: i32, reserved: [2]i64
+}
+
+pub fn os_file_info(path: *u8, follow: bool) -> FileInfo {
+    var st = zeroed(MacStat)
+    var info = zeroed(FileInfo)
+    let addr = if follow { __jihoop_import(stat) } else { __jihoop_import(lstat) }
+    let inspect = addr as cfn(*u8, *MacStat) -> i32
+    if inspect(path, &st) != 0 { info.status = failure(); return info }
+    info.device = st.device as i64
+    info.inode = st.inode
+    info.uid = st.uid as i64
+    info.size = st.size
+    info.mode = st.mode as i64
+    info.kind = info.mode & 0xf000
+    info.links = st.links as i64
+    info
+}
+
+// Darwin's realpath requires a PATH_MAX (1024 byte) destination.
+pub fn os_realpath(path: *u8, dst: *u8) -> *u8 {
+    let resolve = __jihoop_import(realpath) as cfn(*u8, *u8) -> *u8
+    resolve(path, dst)
+}
+
+pub fn os_executable(dst: *u8, size: i64) -> bool {
+    let path = __jihoop_import(_NSGetExecutablePath) as cfn(*u8, *u32) -> i32
+    var n = size as u32
+    path(dst, &n) == 0
+}
+
+// Only the child receives the optional stdout redirection. A path with
+// a slash bypasses PATH lookup, including the compiler's temporary image.
+pub fn os_spawn(path: *u8, args: **u8, env: **u8, stdout: i64) -> i64 {
+    let init = __jihoop_import(posix_spawn_file_actions_init) as cfn(*i64) -> i32
+    let redirect = __jihoop_import(posix_spawn_file_actions_adddup2) as cfn(*i64, i32, i32) -> i32
+    let destroy = __jihoop_import(posix_spawn_file_actions_destroy) as cfn(*i64) -> i32
+    let spawn = __jihoop_import(posix_spawnp) as cfn(*i32, *u8, *i64, *u8, **u8, **u8) -> i32
+    let wait = __jihoop_import(waitpid) as cfn(i32, *i32, i32) -> i32
+    var actions = 0
+    var pid: i32 = 0
+    var err = init(&actions)
+    if err != 0 { return -(err as i64) }
+    if stdout != 1 { err = redirect(&actions, stdout as i32, 1) }
+    if err == 0 { err = spawn(&pid, path, &actions, null, args, env) }
+    destroy(&actions)
+    if err != 0 { return -(err as i64) }
+    var status: i32 = 0
+    while wait(pid, &status, 0) != pid {
+        let code = failure()
+        if code != -4 { return code }
+    }
+    let signal = status as i64 & 127
+    if signal != 0 { return 128 + signal }
+    (status as i64 >> 8) & 255
+}

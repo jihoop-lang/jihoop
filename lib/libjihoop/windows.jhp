@@ -1,0 +1,219 @@
+// Use Win32 wide APIs at the OS boundary. Jihoop paths, arguments,
+// environment variables and redirected byte streams remain UTF-8.
+pub import "file.jhp" *
+pub import "windows_paths.jhp" *
+
+pub fn win_error() -> i64 {
+    let last = __jihoop_import(GetLastError) as cfn() -> u32
+    let code = last()
+    if code == 2 || code == 3 || code == 15 { return -2 } // missing file, path or drive
+    if code == 5 || code == 32 { return -13 }
+    if code == 6 { return -9 }
+    if code == 8 || code == 14 { return -12 }
+    if code == 80 || code == 183 { return -17 }
+    if code == 87 { return -22 }
+    if code == 109 { return -32 }
+    if code == 112 { return -28 }
+    if code == 145 { return -39 }
+    if code == 206 { return -36 }
+    -5
+}
+
+pub fn os_exit(status: i64) { __jihoop_exit(status) }
+
+pub fn os_id() -> i64 {
+    let pid = __jihoop_import(GetCurrentProcessId) as cfn() -> u32
+    pid() as i64
+}
+
+pub fn os_map(n: i64) -> i64 {
+    let allocate = __jihoop_import(VirtualAlloc) as cfn(*u8, i64, u32, u32) -> *u8
+    let p = allocate(null, n, 0x3000, 4) // MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
+    if p == null { return win_error() }
+    p as i64
+}
+
+pub fn os_unmap(p: *u8, n: i64) {
+    let free = __jihoop_import(VirtualFree) as cfn(*u8, i64, u32) -> i32
+    free(p, 0, 0x8000) // MEM_RELEASE requires a zero size.
+}
+
+// File handles are opaque except for the three portable stream numbers.
+pub fn win_handle(fd: i64) -> i64 {
+    if fd < 0 || fd > 2 { return fd }
+    let standard = __jihoop_import(GetStdHandle) as cfn(i32) -> i64
+    standard((-10 - fd) as i32)
+}
+
+pub fn os_close(fd: i64) -> i64 {
+    let close = __jihoop_import(CloseHandle) as cfn(i64) -> i32
+    if close(win_handle(fd)) == 0 { return win_error() }
+    0
+}
+
+pub fn os_read(fd: i64, data: *u8, n: i64) -> i64 {
+    if n < 0 || n > 0xffffffff { return -22 }
+    let read = __jihoop_import(ReadFile) as cfn(i64, *u8, u32, *u32, *u8) -> i32
+    var count: u32 = 0
+    if read(win_handle(fd), data, n as u32, &count, null) == 0 {
+        let err = win_error()
+        if err == -32 { return 0 } // the pipe writer closed
+        return err
+    }
+    count as i64
+}
+
+fn console_write(handle: i64, data: *u8, n: i64) -> i64 {
+    let write = __jihoop_import(WriteConsoleW) as cfn(i64, *u16, u32, *u32, *u8) -> i32
+    let convert = __jihoop_import(MultiByteToWideChar) as cfn(u32, u32, *u8, i32, *u16, i32) -> i32
+    var bytes = n
+    if bytes > 4096 {
+        bytes = 4096
+        while bytes > 0 && (data[bytes] as i64 & 0xc0) == 0x80 { bytes -= 1 }
+        if bytes == 0 { bytes = 4096 }
+    }
+    var wide = zeroed([4096]u16)
+    let units = convert(65001, 0, data, bytes as i32, &wide[0], 4096)
+    if units <= 0 { return win_error() }
+    var pos = 0
+    while pos < units as i64 {
+        var count: u32 = 0
+        if write(handle, &wide[pos], (units as i64 - pos) as u32, &count, null) == 0 { return win_error() }
+        if count == 0 { return -5 }
+        pos += count as i64
+    }
+    bytes
+}
+
+pub fn os_write(fd: i64, data: *u8, n: i64) -> i64 {
+    if n < 0 || n > 0xffffffff { return -22 }
+    if n == 0 { return 0 }
+    let handle = win_handle(fd)
+    if fd == 1 || fd == 2 {
+        let console = __jihoop_import(GetConsoleMode) as cfn(i64, *u32) -> i32
+        var mode: u32 = 0
+        if console(handle, &mode) != 0 { return console_write(handle, data, n) }
+    }
+    let write = __jihoop_import(WriteFile) as cfn(i64, *u8, u32, *u32, *u8) -> i32
+    var count: u32 = 0
+    if write(handle, data, n as u32, &count, null) == 0 { return win_error() }
+    count as i64
+}
+
+pub fn os_seek(fd: i64, offset: i64, origin: i64) -> i64 {
+    let seek = __jihoop_import(SetFilePointerEx) as cfn(i64, i64, *i64, u32) -> i32
+    var pos = 0
+    if seek(win_handle(fd), offset, &pos, origin as u32) == 0 { return win_error() }
+    pos
+}
+
+pub fn win_open(path: *u8, access: i64, share: i64, disposition: i64, flags: i64) -> i64 {
+    let open_file = __jihoop_import(CreateFileW) as cfn(*u16, u32, u32, *u8, u32, u32, i64) -> i64
+    let wide = win_path(path)
+    if wide == null { return -22 }
+    var fd = open_file(wide, access as u32, share as u32, null, disposition as u32, flags as u32, 0)
+    if fd == -1 { fd = win_error() }
+    win_free(wide)
+    fd
+}
+
+pub fn os_open(path: *u8) -> i64 { win_open(path, 0x80000000, 7, 3, 0x02000000) }
+pub fn os_create(path: *u8) -> i64 { win_open(path, 0x40000000, 0, 1, 0x80) }
+pub fn os_create_private(path: *u8) -> i64 { os_create(path) }
+
+pub fn os_lock_exclusive(fd: i64) -> i64 {
+    let lock = __jihoop_import(LockFileEx) as cfn(i64, u32, u32, u32, u32, *i64) -> i32
+    var overlapped = zeroed([4]i64)
+    if lock(fd, 2, 0, 1, 0, &overlapped[0]) == 0 { return win_error() }
+    0
+}
+
+// Git creates read-only pack files. Clear that attribute before removing
+// private staging files, leaving all other attributes intact.
+pub fn win_make_writable(path: *u8) {
+    let get = __jihoop_import(GetFileAttributesW) as cfn(*u16) -> u32
+    let set = __jihoop_import(SetFileAttributesW) as cfn(*u16, u32) -> i32
+    let wide = win_path(path)
+    if wide == null { return }
+    let flags = get(wide) as i64
+    if flags != 0xffffffff && (flags & 0x401) == 1 { set(wide, (flags & -2) as u32) }
+    win_free(wide)
+}
+
+pub fn os_realpath(path: *u8, dst: *u8, bytes: i64) -> bool {
+    let fd = win_open(path, 0, 7, 3, 0x02000000)
+    if fd < 0 { return false }
+    let ok = win_final_path(fd, dst, bytes)
+    os_close(fd)
+    ok
+}
+
+pub fn os_mkdir(path: *u8) -> i64 {
+    let create = __jihoop_import(CreateDirectoryW) as cfn(*u16, *u8) -> i32
+    let wide = win_path(path)
+    if wide == null { return -22 }
+    let status = if create(wide, null) == 0 { win_error() } else { 0 }
+    win_free(wide)
+    status
+}
+
+pub fn os_rmdir(path: *u8) -> i64 {
+    let remove = __jihoop_import(RemoveDirectoryW) as cfn(*u16) -> i32
+    let wide = win_path(path)
+    if wide == null { return -22 }
+    let status = if remove(wide) == 0 { win_error() } else { 0 }
+    win_free(wide)
+    status
+}
+
+pub fn os_unlink(path: *u8) {
+    let remove = __jihoop_import(DeleteFileW) as cfn(*u16) -> i32
+    let wide = win_path(path)
+    if wide == null { return }
+    remove(wide)
+    win_free(wide)
+}
+
+pub fn os_rename(src: *u8, dst: *u8) -> i64 {
+    let move = __jihoop_import(MoveFileExW) as cfn(*u16, *u16, u32) -> i32
+    let first = win_path(src)
+    if first == null { return -22 }
+    let second = win_path(dst)
+    if second == null { win_free(first); return -22 }
+    let status = if move(first, second, 1) == 0 { win_error() } else { 0 }
+    win_free(first)
+    win_free(second)
+    status
+}
+
+struct WinFileInformation {
+    attributes: u32, times: [6]u32, volume: u32, size_high: u32, size_low: u32
+    links: u32, index_high: u32, index_low: u32
+}
+
+pub fn os_file_info(path: *u8, follow: bool) -> FileInfo {
+    var info = zeroed(FileInfo)
+    var flags = 0x02000000 // allow directories
+    if !follow { flags = flags | 0x00200000 } // open final reparse point itself
+    let fd = win_open(path, 0, 7, 3, flags)
+    if fd < 0 { info.status = fd; return info }
+    let inspect = __jihoop_import(GetFileInformationByHandle) as cfn(i64, *WinFileInformation) -> i32
+    var st = zeroed(WinFileInformation)
+    if inspect(fd, &st) == 0 { info.status = win_error() }
+    os_close(fd)
+    if info.status != 0 { return info }
+    info.device = st.volume as i64
+    info.inode = (st.index_high as i64 << 32) | st.index_low as i64
+    info.size = (st.size_high as i64 << 32) | st.size_low as i64
+    info.links = st.links as i64
+    info.uid = -1
+    let attr = st.attributes as i64
+    info.kind = OS_REGULAR
+    if !follow && (attr & 0x400) != 0 { info.kind = OS_SYMLINK }
+    else if (attr & 16) != 0 { info.kind = OS_DIRECTORY }
+    info.mode = info.kind | (if (attr & 1) != 0 { 0o444 } else { 0o666 })
+    info
+}
+
+// Win32 does not implement POSIX access bits.
+pub fn os_set_permissions(fd: i64, mode: i64) -> i64 { -38 }

@@ -1,0 +1,183 @@
+// PE32+ console executables. Using the same alignment on disk and in
+// memory makes every section offset an RVA, including the import tables.
+const PE_PAGE = 4096
+const PE_BASE = 0x140000000
+
+struct PeImports {
+    directory: i64
+    size: i64
+    addresses: i64
+    bytes: i64
+}
+
+fn pe_shell(s: *ObjectSymbol) -> bool { equal(s.name, "CommandLineToArgvW") }
+
+// Keep the name lookup table intact when the loader fills in the IAT.
+// No import is emitted just because an unreachable wrapper mentions it.
+fn pe_imports(file: *NativeObject, b: *Buffer) -> PeImports {
+    var t = zeroed(PeImports)
+    var libraries = 1
+    var count = 0
+    var s = file.symbols
+    while s != null {
+        if imported_function(s) {
+            count += 1
+            if pe_shell(s) { libraries = 2 }
+        }
+        s = s.next
+    }
+    align_buffer(b, 8)
+    t.directory = b.len
+    t.size = (libraries + 1) * 20
+    let names = align_up(b.len + t.size, 8)
+    t.bytes = (count + libraries) * 8
+    t.addresses = names + t.bytes
+    pad_to(b, t.addresses + t.bytes)
+    var offset = 0
+    var lib = 0
+    while lib < libraries {
+        let descriptor = b.data + t.directory + lib * 20
+        link_write(descriptor, names + offset, 4)
+        link_write(descriptor + 12, b.len, 4)
+        link_write(descriptor + 16, t.addresses + offset, 4)
+        append_string(b, if lib == 0 { "KERNEL32.dll" } else { "SHELL32.dll" })
+        push(b, 0)
+        s = file.symbols
+        while s != null {
+            if imported_function(s) && pe_shell(s) == (lib == 1) {
+                align_buffer(b, 2)
+                s.offset = t.addresses + offset
+                link_write(b.data + names + offset, b.len, 8)
+                link_write(b.data + s.offset, b.len, 8)
+                le(b, 0, 2) // hint
+                append_string(b, s.name)
+                push(b, 0)
+                offset += 8
+            }
+            s = s.next
+        }
+        offset += 8 // null thunk
+        lib += 1
+    }
+    t
+}
+
+// IMAGE_REL_BASED_DIR64 entries grouped by 4 KiB page. Even an image
+// containing only PC-relative references has a valid, empty fixup block.
+fn pe_rebases(out: *NativeImage) {
+    let b = out.bytes
+    let start = b.len
+    var page = 0
+    while page < out.data_size {
+        let block = b.len
+        var i = page
+        while i < page + PE_PAGE && i + 8 <= out.data_size {
+            if out.rebases[i / 8] != 0 {
+                if block == b.len {
+                    le(b, out.data + page, 4)
+                    le(b, 0, 4)
+                }
+                le(b, 0xa000 | (i - page), 2)
+            }
+            i += 8
+        }
+        if block != b.len {
+            align_buffer(b, 4) // IMAGE_REL_BASED_ABSOLUTE pads an odd count.
+            link_write(b.data + block + 4, b.len - block, 4)
+        }
+        page += PE_PAGE
+    }
+    if start == b.len {
+        le(b, out.text, 4)
+        le(b, 12, 4)
+        le(b, 0, 4)
+    }
+}
+
+fn pe_section(b: *Buffer, name: *u8, start: i64, size: i64, flags: i64) {
+    fixed_name(b, name, 8)
+    le(b, size, 4)
+    le(b, start, 4)
+    le(b, align_up(size, PE_PAGE), 4)
+    le(b, start, 4)
+    le(b, 0, 12)
+    le(b, flags, 4)
+}
+
+fn pe_image(c: *Compiler, code: *Buffer) -> *Buffer {
+    var out = zeroed(NativeImage)
+    let b = buffer(c.mem)
+    out.bytes = b
+    out.base = PE_BASE
+    out.text = PE_PAGE
+    pad_to(b, out.text)
+    append(b, code.data, code.len)
+    pad_to(b, align_up(b.len, PE_PAGE))
+    out.literals = b.len
+    append(b, c.object.rodata.data, c.object.rodata.len)
+    let imports = pe_imports(c.object, b)
+    let read_size = b.len - out.literals
+    pad_to(b, align_up(b.len, PE_PAGE))
+    place_data(c, &out)
+    if out.data_size == 0 { push(b, 0) }
+    let data_size = b.len - out.data
+    relocate_image(c, &out)
+    pad_to(b, align_up(b.len, PE_PAGE))
+    let reloc = b.len
+    pe_rebases(&out)
+    let reloc_size = b.len - reloc
+    let end = align_up(b.len, PE_PAGE)
+    pad_to(b, end)
+
+    b.len = 0
+    le(b, 0x5a4d, 2) // MZ
+    b.len = 60
+    le(b, 64, 4)
+    le(b, 0x4550, 4) // PE
+    le(b, 0x8664, 2)
+    le(b, 4, 2)
+    le(b, 0, 12) // timestamp and COFF symbols
+    le(b, 240, 2)
+    le(b, 0x22, 2) // executable, large-address aware
+    let optional = b.len
+    le(b, 0x20b, 2)
+    le(b, 14, 2)
+    le(b, out.literals - out.text, 4)
+    le(b, end - out.literals, 4)
+    le(b, 0, 4)
+    le(b, out.text + c.entry.label.offset, 4)
+    le(b, out.text, 4)
+    le(b, out.base, 8)
+    le(b, PE_PAGE, 4)
+    le(b, PE_PAGE, 4)
+    le(b, 6, 4) // minimum OS
+    le(b, 0, 4)
+    le(b, 6, 4) // minimum subsystem
+    le(b, 0, 4)
+    le(b, end, 4)
+    le(b, PE_PAGE, 4)
+    le(b, 0, 4)
+    le(b, 3, 2) // console
+    le(b, 0x8160, 2) // high-entropy ASLR, dynamic base, NX, terminal server aware
+    le(b, 0x1000000, 8)
+    le(b, 0x10000, 8) // grow the initial 64 KiB using stack probes
+    le(b, 0x100000, 8)
+    le(b, PE_PAGE, 8)
+    le(b, 0, 4)
+    le(b, 16, 4)
+    var i = 0
+    while i < 16 {
+        if i == 1 { le(b, imports.directory, 4); le(b, imports.size, 4) }
+        else if i == 5 { le(b, reloc, 4); le(b, reloc_size, 4) }
+        else if i == 12 { le(b, imports.addresses, 4); le(b, imports.bytes, 4) }
+        else { le(b, 0, 8) }
+        i += 1
+    }
+    if b.len != optional + 240 { fatal("invalid PE32+ header size") }
+    pe_section(b, ".text", out.text, code.len, 0x60000020)
+    pe_section(b, ".rdata", out.literals, read_size, 0x40000040)
+    pe_section(b, ".data", out.data, data_size, 0xc0000040)
+    pe_section(b, ".reloc", reloc, reloc_size, 0x42000040)
+    b.len = end
+    b
+}

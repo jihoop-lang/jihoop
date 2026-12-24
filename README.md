@@ -2,8 +2,9 @@
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
-jihoop is a small self-hosted language for Linux and WebAssembly. Its core has
-C-style values, records, fixed arrays, unions and typed function pointers. Sum types, pattern
+jihoop is a small self-hosted language for Linux, macOS, Windows and WebAssembly.
+Its core has C-style values, records, fixed arrays, unions and typed function
+pointers. Sum types, pattern
 matching and compile-time specialization give it an ML-style way to
 organize those values.
 
@@ -13,11 +14,12 @@ or [한국어](https://jihoop-lang.github.io/jihoop/docs/ko/),
 or [install jihoop](#get-the-compiler).
 
 The [compiler](compiler/main.jhp) is written in jihoop. Its
-[tinyasm port](compiler/tinyasm/) emits static-by-default x86-64 and AArch64 Linux executables.
+[tinyasm port](compiler/tinyasm/) emits ELF for Linux x86-64 and AArch64,
+Mach-O for Apple Silicon and PE32+ for Windows x64.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
 The [jbuild](https://github.com/jihoop-lang/jbuild) plan builds offline with
-a shell, gzip and standard Linux utilities. The Linux compiler and ordinary native programs run without a C
-toolchain, libc or LLVM.
+a shell, gzip and standard Linux utilities. The Linux compiler and ordinary Linux programs run without a C
+toolchain, libc or LLVM. macOS and Windows programs use the system loader.
 
 On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 `main` and exits with its result. Its Linux interface uses native
@@ -134,14 +136,29 @@ reports the path of the bundled checker. To uninstall, remove the managed
 `bin/jihoop` and `bin/jproof` links and the builds under `share/jihoop/`
 in that prefix.
 
+### macOS and Windows
+
+Open a trusted [Test jihoop run](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)
+for the revision you want. After the native checks pass, download
+`jihoop-macos-arm64.tar.gz` for Apple Silicon or `jihoop-windows-x64.zip`
+for Windows x64. Extract the archive into a new folder, keep `bin/`,
+`lib/` and `docs/` together and add `bin/` to your `PATH`. Run
+`jihoop --version`, then try the project commands above.
+
+The [target guide](docs/targets.md) covers the native tools, platform
+limits and cross-compilation. From a Linux checkout, `jbuild build macos`
+and `jbuild build windows` produce the compiler and checker under
+`out/native/<target>/bin/`. Copy the repository's `lib/` and `docs/`
+next to that `bin/` directory when moving the tools.
+
 ### Manual installation and WASI
 
 Get an archive and `SHA256SUMS` from
 [Manual downloads](https://jihoop-lang.github.io/jihoop/#install).
 Save them in an empty directory and run
 `sha256sum --ignore-missing -c SHA256SUMS` before extracting the archive.
-Keep `bin/`, `lib/` and `docs/` together. Each compiler builds for all
-three targets.
+Keep `bin/`, `lib/` and `docs/` together. Each compiler in this tree
+can build for all five targets.
 
 On Linux, add the extracted `bin/` directory to your `PATH`. For WASI
 Preview 1, run [Wasmtime](https://docs.wasmtime.dev/cli-options.html#run)
@@ -157,7 +174,7 @@ are for users who supply their own files.
 
 ## Try it
 
-From the repository root, put [jbuild](https://github.com/jihoop-lang/jbuild)
+From the repository root on Linux, put [jbuild](https://github.com/jihoop-lang/jbuild)
 on `PATH`. With a sibling `jbuild` checkout, run `../jbuild/bootstrap`, then
 `export PATH="$PWD/../jbuild/out:$PATH"`. The bundled native seed can
 bootstrap both tools without an installed compiler or Script runtime.
@@ -397,7 +414,7 @@ Find all the tools at [jihoop-lang](https://jihoop-lang.github.io/).
 
 ## Optimized builds
 
-Use `-O3` for all three targets. On x86-64 Linux,
+Use `-O3` for any target. On x86-64 Linux,
 `out/jihoop build -O3 -march=native examples/tree.jhp -o out/tree` also
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
@@ -424,10 +441,12 @@ to compare a local build. Both suites check every timed result.
 | `jbuild test programs/hello-ko` | Run this one case. Use `jbuild test programs` for the group. |
 | `jbuild test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |
 | `jbuild test cc-headers cc-link cc-archives` | Import headers, export functions and link Linux objects and archives. |
-| `jbuild test cc-targets` | Run C on all three targets and compare benchmark answers with a system C compiler. Requires Node, QEMU, `ar` and `cc`. |
+| `jbuild test cc-targets` | Run C on Linux and WASI and compare benchmark answers with a system C compiler. Requires Node, QEMU, `ar` and `cc`. |
 | `jbuild test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
 | `jbuild test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
-| `jbuild test cross` | Run each target and compare all nine compiler builds. Requires Node and QEMU. |
+| `jbuild test desktop` | Cross-compile macOS and Windows programs and check target diagnostics. |
+| `JIHOOP="$PWD/out/jihoop" jbuild test desktop-tools` | Build and inspect both toolchains and check the code signature digest. GitHub Actions runs the binaries on each OS. |
+| `jbuild test cross` | Run both Linux targets and WASI and compare all nine compiler builds. Requires Node and QEMU. |
 | `jbuild test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
 | `jbuild build bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
 | `jbuild build verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |

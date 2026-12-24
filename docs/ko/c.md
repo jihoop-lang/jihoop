@@ -4,7 +4,7 @@ Jihoop에서 C 헤더를 가져오거나 두 언어의 소스를 함께 빌드�
 C로만 작성한 프로그램도 컴파일할 수 있습니다.
 [C 프런트엔드](../../compiler/c/driver.jhp)가 C의 일부 문법을 Jihoop Core로
 변환하면 두 언어가 같은 [최적화기](optimization.md)와 백엔드를 거칩니다.
-x86-64 리눅스, AArch64 리눅스와 WASI용 소스 빌드를 지원합니다. 리눅스
+리눅스 x86-64와 AArch64, macOS arm64, Windows x64와 WASI용 소스 빌드를 지원합니다. 리눅스
 타깃에서는 ELF 오브젝트와 정적 라이브러리도 쓸 수 있습니다. 이 빌드에는
 jihoop과 함께 설치한 라이브러리만 있으면 됩니다.
 
@@ -33,8 +33,8 @@ fn main() -> i64 {
 ```
 
 컴파일러는 [기본 제공 헤더](../../lib/libjihoop/include/stdlib.h)에서
-`strtol` 선언을 읽습니다. 반환 타입인 C의 `long`은 리눅스에서 `i64`,
-WASI에서 `i32`입니다. `printf`의 `%ld`는 해당 타깃의 `long`을 받습니다.
+`strtol` 선언을 읽습니다. 반환 타입인 C의 `long`은 리눅스와 macOS에서 `i64`,
+Windows와 WASI에서 `i32`입니다. `printf`의 `%ld`는 해당 타깃의 `long`을 받습니다.
 `0x2a`를 `0x10`으로 바꾸면 `16 ms`가 출력됩니다.
 
 직접 작성한 헤더도 같은 방법으로 가져옵니다.
@@ -99,7 +99,7 @@ out/jihoop check --lib out/arithmetic.jhp
 | C 선언 | Jihoop에서 보이는 형태 |
 | --- | --- |
 | `int`, `unsigned int`, `float`, `double` | `i32`, `u32`, `f32`, `f64` |
-| `size_t` | 리눅스는 `u64`, WASI는 `u32` |
+| `size_t` | 네이티브 타깃은 `u64`, WASI는 `u32` |
 | `char *`, `const char *`, `void *` | `*u8`입니다. C에서 `const`로 선언한 데이터는 포인터를 통해 수정하지 마세요. |
 | `typedef`, 태그가 있는 구조체와 공용체 | C의 필드 배치를 유지하는 이름 있는 타입입니다. 내부가 공개되지 않은 구조체는 포인터로 넘기세요. |
 | 열거 상수와 단순한 정수·문자열 매크로 | `json.JSMN_OBJECT` 같은 상수입니다. 함수형 매크로는 C 코드에서 확장됩니다. |
@@ -182,6 +182,8 @@ out/host-shop
 리틀 엔디언 ELF64 재배치 형식의 일부를 지원합니다. 시동 코드와 기본 C 함수를
 제공하며 시스템 라이브러리를 자동으로 검색하지 않습니다. 리눅스에서 기존
 공유 라이브러리를 열려면 [std.ffi](targets.md#리눅스에서-c-호출하기)를 쓰세요.
+[macOS와 Windows](targets.md#macos와-windows)에서도 같은 API로 시스템
+라이브러리나 DLL을 불러올 수 있습니다.
 
 ## C 프로그램만 컴파일하기
 
@@ -216,8 +218,8 @@ node scripts/wasi.cjs out/hello-c.wasm Jihoop
 
 | 옵션 | 동작 |
 | --- | --- |
-| `-o FILE` | 출력 경로를 정합니다. 기본값은 `cc`의 경우 `a.out`, `cc -c src/math.c`의 경우 `math.o`입니다. |
-| `--target ARCH` | `x86_64`, `aarch64`, `wasm32` 중에서 고릅니다. 기본값은 컴파일러의 호스트입니다. |
+| `-o FILE` | 출력 경로를 정합니다. `cc`의 기본값은 Windows에서 `a.exe`, 그 외 타깃에서 `a.out`입니다. `cc -c src/math.c`는 `math.o`를 만듭니다. |
+| `--target ARCH` | `x86_64`, `aarch64`, `macos`, `windows`, `wasm32` 중에서 고릅니다. 기본값은 컴파일러의 호스트입니다. |
 | `-O0`, `-O3` | 기본 빌드에서는 최적화를 생략하고 `-O3`에서 최적화를 켭니다. |
 | `-I DIR` | 헤더 검색 경로를 추가합니다. 큰따옴표로 감싼 헤더는 로컬 디렉터리 다음, 기본 제공 헤더보다 먼저 찾습니다. |
 | `-D NAME`, `-D NAME=VALUE`, `-U NAME` | 명령줄 순서에 따라 매크로를 정의하거나 지웁니다. 이름만 정의하면 `1`로 확장됩니다. |
@@ -277,11 +279,11 @@ Jihoop이 개입하지 않도록 신뢰할 수 있는 시스템 컴파일러와 
 네이티브 오브젝트를 섞지 않은 소스 빌드에서만 지원합니다. `-c`로 컴파일하면
 외부 가변 인자 함수의 원형에는 플랫폼 ABI를 적용합니다.
 
-리눅스의 [파일 스트림](../../tests/c/streams.c)은 `fopen`, `freopen`, `fclose`,
+네이티브 타깃의 [파일 스트림](../../tests/c/streams.c)은 `fopen`, `freopen`, `fclose`,
 `fread`, `fseek`, `ftell`, `rewind`를 지원합니다. 기존 파일을 덮어쓰지
 않으려면 `wx` 모드를 사용하세요. 출력은 버퍼를 쓰지 않습니다. `ferror`와
-`feof`로 상태를 확인하고 `clearerr`로 초기화합니다. 리눅스에서
-`realpath(path, NULL)`은 `/proc/self/fd`를 사용합니다. 반환된 버퍼는
+`feof`로 상태를 확인하고 `clearerr`로 초기화합니다. 리눅스와 macOS에서는
+`realpath(path, NULL)`을 지원합니다. 리눅스에서는 `/proc/self/fd`를 사용합니다. 반환된 버퍼는
 호출자가 `free`로 해제하세요.
 
 ## 언어와 라이브러리의 범위
@@ -291,7 +293,11 @@ Jihoop이 개입하지 않도록 신뢰할 수 있는 시스템 컴파일러와 
   `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__`와
   `__aarch64__`, `__wasm32__` 같은 타깃 매크로를 쓸 수 있습니다.
 - 기본 `char`는 부호가 없습니다. `short`, `int`, `long long`은 각각 16, 32,
-  64비트입니다. `long`과 포인터는 리눅스에서 64비트, WASI에서 32비트입니다.
+  64비트입니다. 리눅스와 macOS는 LP64를 씁니다. Windows x64는 LLP64로
+  `long`은 32비트, 포인터와 `size_t`는 64비트입니다. WASI에서 셋 모두
+  32비트입니다. 크기는 `__SIZEOF_LONG__`과 `__SIZEOF_POINTER__`로 확인할 수
+  있습니다. macOS에서는 `__APPLE__`과 `__MACH__`, Windows에서는 `_WIN32`와
+  `_WIN64`가 정의됩니다.
   고정 배열, [지정 초기화](../../tests/c/initialize.c),
   [복합 리터럴](../../tests/c/compound.c), `goto`, `switch`, `sizeof`,
   `_Alignof`와 `_Static_assert`를 지원합니다.

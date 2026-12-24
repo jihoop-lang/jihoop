@@ -1,14 +1,15 @@
 # Targets and cross-compilation
 
-Each jihoop compiler accepts `--target x86_64`, `--target aarch64`
-and `--target wasm32` with `build`, `cc`, `check` or `emit-core`. The default
-is the compiler's own architecture. `run` executes a native Linux program
-in place. Use `build` for a different target or a WASI module.
+Use `--target` with `build`, `cc`, `check` or `emit-core`. The default is the
+compiler's own operating system and architecture. `run` executes a program
+on the current native host. Use `build` for another target or a WASI module.
 
 | Target | File | Pointer size and alignment | Platform interface |
 | --- | --- | --- | --- |
 | `x86_64` | ELF64 | 8 | Linux x86-64 syscalls |
 | `aarch64` | ELF64 | 8 | Linux AArch64 syscalls |
+| `macos` | Mach-O arm64 | 8 | Apple Silicon, libSystem |
+| `windows` | PE32+ x64 | 8 | Windows console, Win32 |
 | `wasm32` | WebAssembly command module | 4 | WASI Preview 1 and bulk memory |
 
 ## Build once for each platform
@@ -17,6 +18,8 @@ in place. Use `build` for a different target or a WASI module.
 jbuild build
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
+out/jihoop build --target windows examples/hello.jhp -o out/hello.exe
 out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
 ```
 
@@ -31,6 +34,65 @@ node scripts/wasi.cjs out/hello.wasm world
 All three print `Hello, world`. Building these artifacts requires only
 jihoop. The emulators and runtime are for executing non-native binaries.
 On AArch64 Linux, execute `out/hello.arm` directly.
+
+## macOS and Windows
+
+For a ready-to-use compiler, select a trusted revision in
+[Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)
+and open its artifacts. Each native job publishes its archive after
+rebuilding the compiler and checker and running programs on that OS.
+Extract the archive into a new directory. Keep `bin/`, `lib/`, `docs/`
+and `LICENSE` together. Start in that directory.
+
+On Apple Silicon, use `jihoop-macos-arm64.tar.gz`.
+
+```sh
+./bin/jihoop --version
+./bin/jihoop init hello
+cd hello
+../bin/jihoop run
+```
+
+On Windows x64, use `jihoop-windows-x64.zip` and PowerShell.
+
+```powershell
+.\bin\jihoop.exe --version
+.\bin\jihoop.exe init hello
+Set-Location hello
+..\bin\jihoop.exe run
+```
+
+Both commands print `Hello, jihoop!`. Add the extracted `bin/` to `PATH`
+to invoke `jihoop` and `jproof` from other projects. The Linux seed build
+also offers `jbuild build macos` and `jbuild build windows`. The binaries
+go in `out/native/<target>/bin/`. Copy `lib/` and `docs/` beside `bin/`
+or set [the resource paths](packages.md) to the matching checkout.
+
+`aarch64-macos` and `x86_64-windows` are aliases for `macos` and `windows`.
+The [Mach-O writer](../compiler/tinyasm/macho.jhp) targets macOS 11 or
+later and embeds an ad hoc code signature. The archive has no Developer ID
+signature or notarization. The [PE writer](../compiler/tinyasm/pe.jhp)
+emits a console program with a loader import table and base relocations.
+Neither target needs an SDK or external linker to build a program.
+
+Use `main` for the entry point. The [runtime](../lib/libjihoop/desktop.jhp)
+passes UTF-8 arguments and the environment after `argv[argc]`. Windows
+converts paths to UTF-16 for Win32 calls. `run` writes an executable in a
+new temporary directory, waits for the child and removes the image.
+The child receives the source path as `argv[0]` and its exit status
+becomes the status of `run`.
+
+Both hosts support [C source builds](c.md), `std.ffi`, `std.atomic` and
+`std.directory`. For dynamic calls, use `ffi.open("/usr/lib/libSystem.B.dylib")`
+on macOS or `ffi.open("ucrtbase.dll")` on Windows. The [callback test](../tests/cfn.jhp)
+uses `qsort` with both libraries. The C ABI on Windows assigns the first four
+arguments by position and reserves 32 bytes of home space. Apple arm64 packs
+small arguments on the stack at their natural alignment.
+
+Custom `_start`, Linux system calls, `--watch`, Linux threads, terminal and
+Unix socket modules, and ELF object linking remain Linux-specific.
+`build --pcc` supports Linux and WASI images. You can check a separate
+proof certificate with `jproof` on every native host.
 
 ## Native code
 
@@ -48,7 +110,7 @@ preserved registers or the frame.
 ## Calling C on Linux
 
 See [Compiling C](c.md) to import a C header, build sources together for
-Linux or WASI, or link Linux objects and archives. This section covers
+any target, or link Linux objects and archives. This section covers
 existing shared libraries.
 
 Use `std.ffi` on x86-64 or AArch64 with glibc 2.34 or newer.
@@ -112,7 +174,7 @@ fn main() -> i64 {
 | `void (*)(int)` | `cfn(i32)` |
 | `double (*)(float, int)` | `cfn(f32, i32) -> f64` |
 
-The native backends use independent integer and floating-point register
+The Linux backends use independent integer and floating-point register
 banks, spilling excess arguments to the stack. To pass a concrete Jihoop
 function to C, use `c_callback(compare)`. This generates an adapter for
 the function's exact signature. See [sorting with qsort](../tests/cfn.jhp).
@@ -275,9 +337,13 @@ final symbolic link. Compare `kind` with `OS_REGULAR`, `OS_DIRECTORY` or
 `OS_SYMLINK`. A WASI host can report a zero inode. WASI only exposes file
 type bits in `mode` and reports `uid` as -1.
 
-Use `os_set_permissions(fd, mode)` on Linux to set the access bits of an
+Windows represents the read-only attribute with `0o444` or `0o666`
+in the low bits of `mode`, reports `uid` as -1 and treats a final
+reparse point as a link when `follow` is false.
+
+Use `os_set_permissions(fd, mode)` on Linux and macOS to set the access bits of an
 open file. A mode between `0` and `0o777` is independent of the process
-umask. Success returns zero. Other modes return -22 and WASI returns -38.
+umask. Success returns zero. Other modes return -22. Windows and WASI return -38.
 
 Linux also provides `os_fd_info(fd)`, `os_millis()` for monotonic time and
 `os_pipe(&pair)` for a close-on-exec pipe. Start with `var pair = zeroed(Pipe)`.
@@ -295,7 +361,7 @@ signed 32-bit range disables that entry. The result counts ready entries
 or reports a negative error. After success, `poll_events(entry)` includes
 the returned mask, which may contain `POLLERR`, `POLLHUP` or `POLLNVAL`.
 
-On Linux, [std.directory](../lib/std/directory.jhp) reads one name at a
+On native hosts, [std.directory](../lib/std/directory.jhp) reads one name at a
 time. Call `open_dir(a, path)`, then `next_file(dir)` until it returns
 `null`. The name is borrowed until the next call. Copy it before storing
 it. The iterator skips `.` and `..`, includes other hidden files and
@@ -349,7 +415,9 @@ For `import "platform.jhp" as os` the loader first tries
 if that sibling is absent. The same rule applies to `include`. This
 rule does not change the root path supplied on the command line. See
 [the x86-64 default](../lib/libjihoop/platform.jhp),
-[the AArch64 implementation](../lib/libjihoop/platform.aarch64.jhp) and
+[AArch64 Linux](../lib/libjihoop/platform.aarch64.jhp),
+[macOS](../lib/libjihoop/platform.macos.jhp),
+[Windows](../lib/libjihoop/platform.windows.jhp) and
 [the WASI implementation](../lib/libjihoop/platform.wasm32.jhp). Use the portable
 [io](../lib/std/io.jhp) and [arena](../lib/std/arena.jhp) helpers in application code.
 
@@ -357,10 +425,14 @@ For a dependency that still uses `.jp`, the same rule selects
 `platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
 extension in the source path even when both versions exist.
 
+Use `.macos.jhp` and `.windows.jhp` even with an architecture-qualified
+alias. [The desktop tests](../tests/desktop.jtest) check both selectors
+and the diagnostics for Linux-only features.
+
 Run `jbuild test cross` with Jihoop Script, Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the
 executable paths. The test driver also looks in `out/` for QEMU when it
 is absent from `PATH`. [The suite](../tests/platforms.jtest) runs the same programs
-on all targets, checks the layout of each architecture, and rebuilds each
+on the two Linux targets and WASI, checks the layout of each architecture, and rebuilds each
 compiler from every host. It compares the resulting bytes separately for
 each target and checks compiler diagnostics.

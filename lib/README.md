@@ -12,7 +12,7 @@ startup code. A dotted import like `import std.io` loads that file and
 its own dependencies.
 
 [`jihoop cc`](../docs/c.md) uses the bundled [C headers](libjihoop/include/)
-and a [small runtime](libjihoop/c.jhp) built on the same Linux and WASI interfaces.
+and a [small runtime](libjihoop/c.jhp) built on the same platform interfaces as Jihoop programs.
 Use `import "stdlib.h" as c` to call `c.strtol` directly from Jihoop.
 The [example](../examples/c_import.jhp) prints a number and its unit.
 For the available declarations, run `jihoop translate-c stdlib.h`.
@@ -20,7 +20,7 @@ For the available declarations, run `jihoop translate-c stdlib.h`.
 | Root | Contents |
 | --- | --- |
 | [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [heap objects](std/heap.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
-| [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
+| [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp), [macOS](libjihoop/macos.jhp), [Windows](libjihoop/windows.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
 [Slice helpers](std/slice.jhp), [arena vectors](std/vec.jhp),
 [byte strings](std/string.jhp) and [hash maps](std/hashmap.jhp) are available
@@ -39,8 +39,9 @@ byte string, Option and Result helpers. [Numbers](std/number.jhp)
 include decimal formatting for floats and full-range unsigned integers.
 Import [file](std/file.jhp), [utf8](std/utf8.jhp) and [env](std/env.jhp)
 directly or use their namespaces under `std`.
-On Linux, import [ffi](std/ffi.jhp), [directory](std/directory.jhp), [thread](std/thread.jhp), [atomic](std/atomic.jhp) and
-[terminal](std/terminal.jhp) separately. [Unix sockets](libjihoop/socket.jhp)
+On Linux, macOS and Windows, import [ffi](std/ffi.jhp), [directory](std/directory.jhp)
+and [atomic](std/atomic.jhp) separately. Linux also provides [thread](std/thread.jhp)
+and [terminal](std/terminal.jhp). [Unix sockets](libjihoop/socket.jhp)
 are available through `import libjihoop.socket`. See [native threads and terminals](../docs/targets.md#threads-and-terminals-on-linux)
 for the lifetime rules and an example.
 
@@ -48,7 +49,7 @@ Use [byte string comparisons](std/bytes.jhp) for NUL-terminated strings.
 [Buffer operations](std/arena.jhp) append strings and integers or borrow a
 NUL-terminated view of the bytes. See [strings and buffers](../docs/language.md#building-strings).
 Read [file metadata](libjihoop/file.jhp) with `platform.os_file_info`.
-On Linux, `platform.os_set_permissions(fd, 0o640)` changes access bits on
+On Linux and macOS, `platform.os_set_permissions(fd, 0o640)` changes access bits on
 an open file.
 See [files and directories](../docs/targets.md#files-and-directories) for
 error handling, link resolution and directory entry lifetimes.
@@ -64,6 +65,13 @@ The Linux wrappers use [x86-64](libjihoop/numbers.jhp) or
 negative Linux error numbers. The compiler links reachable definitions
 from source. No separate archive, external assembler or C runtime is
 required.
+
+[Native startup on macOS and Windows](libjihoop/desktop.jhp) converts the
+host's arguments and environment into the same pointer vectors. Use
+`import libjihoop.platform as os` for the file, I/O and memory interfaces.
+`os.HOST_TARGET` is the target of the program. Compare it with the named
+constants in [libjihoop.target](libjihoop/target.jhp). For separate source
+implementations use `.macos.jhp` or `.windows.jhp` siblings.
 
 Use relative imports within a library so it also works in a dependency
 checkout. `JIHOOP_LIB` selects the directory containing both roots.

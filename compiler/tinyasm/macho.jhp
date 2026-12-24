@@ -1,0 +1,215 @@
+// 64-bit Mach-O executable for Apple Silicon. All system calls go through
+// libSystem and all pointers written by dyld live in the data segment.
+include "codesign.jhp"
+
+const MACH_PAGE = 16384
+const MACH_BASE = 0x100000000
+
+fn mach_command(b: *Buffer, kind: i64, size: i64) {
+    le(b, kind, 4)
+    le(b, size, 4)
+}
+
+fn mach_segment(b: *Buffer, name: *u8, start: i64, size: i64, prot: i64, sections: i64) {
+    mach_command(b, 0x19, 72 + 80 * sections)
+    fixed_name(b, name, 16)
+    le(b, if prot == 0 { 0 } else { MACH_BASE + start }, 8)
+    le(b, if prot == 0 { MACH_BASE } else { align_up(size, MACH_PAGE) }, 8)
+    le(b, start, 8)
+    le(b, size, 8)
+    le(b, prot, 4)
+    le(b, prot, 4)
+    le(b, sections, 4)
+    le(b, 0, 4)
+}
+
+fn mach_section(b: *Buffer, name: *u8, segment: *u8, start: i64, size: i64, alignment: i64, flags: i64) {
+    fixed_name(b, name, 16)
+    fixed_name(b, segment, 16)
+    le(b, MACH_BASE + start, 8)
+    le(b, size, 8)
+    le(b, start, 4)
+    le(b, alignment, 4)
+    le(b, 0, 8)
+    le(b, flags, 4)
+    le(b, 0, 12)
+}
+
+struct MachLink {
+    got: i64
+    imports: i64
+    start: i64
+    bind_at: i64
+    symbols: i64
+    indirect: i64
+    strings: i64
+    signature: i64
+}
+
+fn mach_got(out: *NativeImage, file: *NativeObject, link: *MachLink) {
+    let b = out.bytes
+    align_buffer(b, 8)
+    link.got = b.len
+    var s = file.symbols
+    while s != null {
+        if imported_function(s) {
+            s.offset = b.len
+            le(b, 0, 8)
+            link.imports += 1
+        }
+        s = s.next
+    }
+}
+
+// dyld's bind stream, nlist array and indirect symbol table use the
+// same order as __got. A leading underscore denotes a C symbol.
+fn mach_linkedit(out: *NativeImage, file: *NativeObject, link: *MachLink) {
+    let b = out.bytes
+    let names = buffer(b.arena)
+    push(names, 0)
+    pad_to(b, align_up(b.len, MACH_PAGE))
+    link.start = b.len
+    var i = 0
+    while i + 8 <= out.data_size {
+        if out.rebases[i / 8] != 0 {
+            if b.len == link.start { push(b, 0x11) } // REBASE_TYPE_POINTER
+            push(b, 0x22) // segment 2 (__DATA)
+            uleb(b, i)
+            push(b, 0x51) // rebase one pointer
+        }
+        i += 8
+    }
+    if b.len != link.start { push(b, 0); align_buffer(b, 8) }
+    link.bind_at = b.len
+    push(b, 0x11) // dylib ordinal 1 (libSystem)
+    push(b, 0x51) // BIND_TYPE_POINTER
+    push(b, 0x72) // segment 2 (__DATA)
+    uleb(b, link.got - out.data)
+    var s = file.symbols
+    while s != null {
+        if imported_function(s) {
+            s.index = names.len
+            push(names, 95)
+            append_string(names, s.name)
+            push(names, 0)
+            push(b, 0x40) // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM
+            append(b, names.data + s.index, names.len - s.index)
+            push(b, 0x90) // BIND_OPCODE_DO_BIND advances by one pointer
+        }
+        s = s.next
+    }
+    push(b, 0)
+    align_buffer(b, 8)
+    link.symbols = b.len
+    s = file.symbols
+    while s != null {
+        if imported_function(s) {
+            le(b, s.index, 4)
+            le(b, 1, 2) // N_UNDF | N_EXT, no section
+            le(b, 0x100, 2) // library ordinal 1
+            le(b, 0, 8)
+        }
+        s = s.next
+    }
+    link.indirect = b.len
+    i = 0
+    while i < link.imports { le(b, i, 4); i += 1 }
+    link.strings = b.len
+    append(b, names.data, names.len)
+    align_buffer(b, 16)
+    link.signature = b.len
+}
+
+fn mach_tables(b: *Buffer, link: *MachLink) {
+    mach_command(b, 0x80000022, 48) // LC_DYLD_INFO_ONLY
+    le(b, if link.bind_at == link.start { 0 } else { link.start }, 4)
+    le(b, link.bind_at - link.start, 4)
+    le(b, link.bind_at, 4)
+    le(b, link.symbols - link.bind_at, 4)
+    le(b, 0, 24) // no weak or lazy binds or exports
+    mach_command(b, 2, 24) // LC_SYMTAB
+    le(b, link.symbols, 4)
+    le(b, link.imports, 4)
+    le(b, link.strings, 4)
+    le(b, link.signature - link.strings, 4)
+    mach_command(b, 11, 80) // LC_DYSYMTAB
+    le(b, 0, 20)
+    le(b, link.imports, 4)
+    le(b, 0, 24)
+    le(b, link.indirect, 4)
+    le(b, link.imports, 4)
+    le(b, 0, 16)
+}
+
+fn macho_image(c: *Compiler, code: *Buffer) -> *Buffer {
+    var out = zeroed(NativeImage)
+    var link = zeroed(MachLink)
+    let b = buffer(c.mem)
+    out.bytes = b
+    out.base = MACH_BASE
+    // AArch64 function address patches use 4 KiB ADRP boundaries.
+    out.text = 4096
+    pad_to(b, out.text)
+    append(b, code.data, code.len)
+    out.literals = b.len
+    append(b, c.object.rodata.data, c.object.rodata.len)
+    pad_to(b, align_up(b.len, MACH_PAGE))
+    place_data(c, &out)
+    mach_got(&out, c.object, &link)
+    relocate_image(c, &out)
+    mach_linkedit(&out, c.object, &link)
+
+    let signature = signature_size(link.signature)
+    b.len = 0
+    le(b, 0xfeedfacf, 4)
+    le(b, 0x0100000c, 4) // CPU_TYPE_ARM64
+    le(b, 0, 4)
+    le(b, 2, 4) // MH_EXECUTE
+    le(b, 13, 4)
+    le(b, 0, 4) // size of load commands, filled below
+    le(b, 0x200085, 4) // MH_PIE, MH_TWOLEVEL, MH_DYLDLINK, MH_NOUNDEFS
+    le(b, 0, 4)
+    mach_segment(b, "__PAGEZERO", 0, 0, 0, 0)
+    mach_segment(b, "__TEXT", 0, out.data, 5, 2)
+    mach_section(b, "__text", "__TEXT", out.text, code.len, 2, 0x80000400)
+    mach_section(b, "__const", "__TEXT", out.literals, c.object.rodata.len, 0, 0)
+    mach_segment(b, "__DATA", out.data, link.start - out.data, 3, 2)
+    mach_section(b, "__data", "__DATA", out.data, out.data_size, 4, 0)
+    mach_section(b, "__got", "__DATA", link.got, link.imports * 8, 3, 6)
+    mach_segment(b, "__LINKEDIT", link.start, link.signature + signature - link.start, 1, 0)
+    mach_tables(b, &link)
+    mach_command(b, 14, 32) // LC_LOAD_DYLINKER
+    le(b, 12, 4)
+    fixed_name(b, "/usr/lib/dyld", 20)
+    mach_command(b, 27, 24) // LC_UUID
+    let uuid = b.len
+    le(b, 0, 16)
+    mach_command(b, 50, 24) // LC_BUILD_VERSION
+    le(b, 1, 4) // PLATFORM_MACOS
+    le(b, 0xb0000, 4) // minimum macOS 11
+    le(b, 0xb0000, 4)
+    le(b, 0, 4)
+    mach_command(b, 0x80000028, 24) // LC_MAIN
+    le(b, out.text + c.entry.label.offset, 8)
+    le(b, 0, 8)
+    mach_command(b, 12, 56) // LC_LOAD_DYLIB
+    le(b, 24, 4)
+    le(b, 2, 4)
+    le(b, 0x10000, 4)
+    le(b, 0x10000, 4)
+    fixed_name(b, "/usr/lib/libSystem.B.dylib", 32)
+    mach_command(b, 29, 16) // LC_CODE_SIGNATURE
+    le(b, link.signature, 4)
+    le(b, signature, 4)
+    if b.len > out.text { fatal("Mach-O header overlaps code") }
+    link_write(b.data + 20, b.len - 32, 4)
+    b.len = link.signature
+    // Derive an image identifier from the contents, without host paths or time.
+    var hash = zeroed([32]u8)
+    sha256.digest(&hash[0], b.data, b.len)
+    copy_bytes(b.data + uuid, &hash[0], 16)
+    b.data[uuid + 6] = ((hash[6] as i64 & 15) | 0x50) as u8
+    b.data[uuid + 8] = ((hash[8] as i64 & 63) | 0x80) as u8
+    sign_macho(b, out.data)
+    b
+}

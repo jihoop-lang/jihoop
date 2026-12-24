@@ -1,0 +1,141 @@
+// CreateProcessW accepts one mutable command line. Keep the executable
+// separate, quote each argument and never invoke a command interpreter.
+import "../std/arena.jhp" { Arena, Buffer, alloc_array, buffer, push, append_string, as_c_string }
+import "windows.jhp" { win_wide, win_path, win_free, win_handle, win_error, os_close }
+
+fn quote(b: *Buffer, s: *u8) {
+    push(b, 34)
+    var i = 0
+    while true {
+        let start = i
+        while s[i] == 92 { i += 1 }
+        var count = i - start
+        // A quote consumes pairs of backslashes. Double the run before
+        // a literal quote and before the closing delimiter.
+        if s[i] == 34 || s[i] == 0 { count *= 2 }
+        while count > 0 { push(b, 92); count -= 1 }
+        if s[i] == 0 { break }
+        if s[i] == 34 { push(b, 92) }
+        push(b, s[i] as i64)
+        i += 1
+    }
+    push(b, 34)
+}
+
+struct Startup {
+    size: u32, reserved: *u16, desktop: *u16, title: *u16
+    geometry: [7]u32, flags: u32, show: u16, reserved_size: u16, data: *u8
+    input: i64, output: i64, error: i64
+}
+
+struct Process { handle: i64, thread: i64, id: u32, thread_id: u32 }
+
+fn inherit(fd: i64) -> i64 {
+    let duplicate = __jihoop_import(DuplicateHandle) as cfn(i64, i64, i64, *i64, u32, i32, u32) -> i32
+    let handle = win_handle(fd)
+    if handle == 0 || handle == -1 { return 0 }
+    var dst = 0
+    if duplicate(-1, handle, -1, &dst, 0, 1, 2) == 0 { return -1 }
+    dst
+}
+
+fn close_copy(handle: i64) {
+    if handle > 0 { os_close(handle) }
+}
+
+fn start(program: *u16, line: *u16, env: *u16, stdout: i64, child: *Process) -> i64 {
+    let create = __jihoop_import(CreateProcessW) as
+        cfn(*u16, *u16, *u8, *u8, i32, u32, *u16, *u16, *Startup, *Process) -> i32
+    var info = zeroed(Startup)
+    info.size = size_of(Startup) as u32
+    info.flags = 0x100 // STARTF_USESTDHANDLES
+    info.input = inherit(0)
+    info.output = inherit(stdout)
+    info.error = inherit(2)
+    var status = -9
+    if info.input >= 0 && info.output >= 0 && info.error >= 0 {
+        let ok = create(program, line, null, null, 1, 0x400, env, null, &info, child)
+        status = if ok == 0 { win_error() } else { 0 }
+    }
+    close_copy(info.input)
+    close_copy(info.output)
+    close_copy(info.error)
+    status
+}
+
+// CreateProcess expects a case-insensitively sorted, double-NUL-terminated
+// block. Sort pointers into the converted text so the caller keeps its order.
+fn environment_block(a: *Arena, env: **u8) -> *u16 {
+    let compare = __jihoop_import(CompareStringOrdinal) as cfn(*u16, i32, *u16, i32, i32) -> i32
+    let text = buffer(a)
+    var n = 0
+    while env[n] != null {
+        append_string(text, env[n])
+        push(text, 0)
+        n += 1
+    }
+    if n == 0 { push(text, 0) }
+    push(text, 0)
+    let wide = win_wide(text.data, text.len)
+    if wide == null { return null }
+    let sorted = alloc_array(*u16, a, n)
+    var p = wide
+    var i = 0
+    while i < n {
+        var j = i
+        while j > 0 && compare(p, -1, sorted[j - 1], -1, 1) == 1 {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = p
+        while *p != 0 { p += 1 }
+        p += 1
+        i += 1
+    }
+    // The number of UTF-16 units cannot exceed the UTF-8 byte count.
+    let block = alloc_array(u16, a, text.len)
+    var pos = 0
+    i = 0
+    while i < n {
+        p = sorted[i]
+        while *p != 0 { block[pos] = *p; pos += 1; p += 1 }
+        pos += 1
+        i += 1
+    }
+    win_free(wide)
+    block
+}
+
+// Passing null for env inherits the exact parent block. Package commands
+// instead supply the filtered Git environment as a null-terminated vector.
+pub fn spawn(a: *Arena, path: *u8, args: **u8, env: **u8, stdout: i64) -> i64 {
+    let command = buffer(a)
+    var i = 0
+    while args[i] != null {
+        if i != 0 { push(command, 32) }
+        quote(command, args[i])
+        i += 1
+    }
+    var block: *u16 = null
+    if env != null {
+        block = environment_block(a, env)
+        if block == null { return -22 }
+    }
+    let program = win_path(path)
+    let line = win_wide(as_c_string(command), -1)
+    var child = zeroed(Process)
+    var status = -22
+    if program != null && line != null { status = start(program, line, block, stdout, &child) }
+    win_free(program)
+    win_free(line)
+    if status < 0 { return status }
+    os_close(child.thread)
+    let wait = __jihoop_import(WaitForSingleObject) as cfn(i64, u32) -> u32
+    let read_code = __jihoop_import(GetExitCodeProcess) as cfn(i64, *u32) -> i32
+    var code: u32 = 0
+    if wait(child.handle, 0xffffffff) != 0 || read_code(child.handle, &code) == 0 {
+        status = win_error()
+    } else { status = code as i64 }
+    os_close(child.handle)
+    status
+}

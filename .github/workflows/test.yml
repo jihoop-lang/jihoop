@@ -22,3 +22,165 @@ jobs:
           persist-credentials: false
       - uses: jihoop-lang/jbuild@fd29a343b93545e0d9b1b982cfbb816c5f6be4af
       - run: jbuild test
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jihoop-lang/jbuild@fd29a343b93545e0d9b1b982cfbb816c5f6be4af
+        with:
+          script: 'false'
+      - name: Build both toolchains from the Linux seed
+        run: JIHOOP="$PWD/out/jihoop" jbuild test desktop-tools
+      - name: Preserve executable bits and identical source bytes across hosts
+        run: tar -czf native-inputs.tar.gz out/native bootstrap/VERSION compiler proof lib docs examples tests LICENSE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-inputs
+          path: native-inputs.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  native:
+    needs: cross-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: macos
+            ext: ''
+            cc_output: a.out
+            peer: out/peer.dylib
+            archive: jihoop-macos-arm64.tar.gz
+          - os: windows-latest
+            target: windows
+            ext: .exe
+            cc_output: a.exe
+            peer: out/peer.dll
+            archive: jihoop-windows-x64.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      EXT: ${{ matrix.ext }}
+      CC_OUTPUT: ${{ matrix.cc_output }}
+      PEER: ${{ matrix.peer }}
+      ARCHIVE: ${{ matrix.archive }}
+      JIHOOP_TEXT: '환경 🌱'
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-inputs
+      - name: Stage the relocatable installation
+        run: |
+          tar -xzf native-inputs.tar.gz
+          mkdir tool
+          mv "out/native/$TARGET/bin" tool/
+          cp -R lib docs LICENSE tool/
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cygpath -w "$PWD/tool/bin" >> "$GITHUB_PATH"
+          else
+            echo "$PWD/tool/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Verify Apple Silicon binaries and embedded signatures
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          codesign --verify --strict --verbose=2 tool/bin/jihoop
+          codesign --verify --strict --verbose=2 tool/bin/jproof
+      - name: Rebuild the compiler and checker and compare the images
+        run: |
+          set -euo pipefail
+          test "$(jihoop --version)" = "jihoop $(cat bootstrap/VERSION)"
+          jihoop doc targets > out/targets.md
+          cmp out/targets.md docs/targets.md
+          jihoop build --offline compiler/main.jhp -o "out/jihoop$EXT"
+          jihoop build --offline proof/main.jhp -o "out/jproof$EXT"
+          cmp "tool/bin/jihoop$EXT" "out/jihoop$EXT"
+          cmp "tool/bin/jproof$EXT" "out/jproof$EXT"
+          jihoop check --heap-proof out/tree.jpc examples/verified_bst.jhp
+          test "$(jproof out/tree.jpc)" = 'checked heap paths: 16'
+      - name: Compile the independent C peer with Apple Clang
+        if: runner.os == 'macOS'
+        run: cc -std=c11 -O2 -dynamiclib tests/abi.c -o "$PEER"
+      - name: Compile the independent C peer with MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cl.exe /nologo /std:c11 /O2 /LD tests\abi.c /link /OUT:out\peer.dll /EXPORT:mixed /EXPORT:invoke /EXPORT:inspect /EXPORT:narrow
+      - name: Run native programs and C callbacks at both optimization levels
+        run: |
+          set -euo pipefail
+          for opt in -O0 -O3; do
+            jihoop run "$opt" tests/desktop.jhp -- 'two words' '' 'a"b' '끝\' > out/env
+            test "$(cat out/env)" = "$JIHOOP_TEXT"
+            status=0
+            jihoop run "$opt" tests/desktop.jhp -- status || status=$?
+            test "$status" -eq 37
+            jihoop run "$opt" tests/cfn.jhp
+            jihoop run "$opt" tests/abi.jhp -- "$PEER"
+            jihoop run "$opt" examples/c_import.jhp > out/import.txt
+            test "$(cat out/import.txt)" = '42 ms'
+            jihoop cc "$opt" tests/c/desktop.c
+            "./$CC_OUTPUT" > out/abi.txt
+            test "$(cat out/abi.txt)" = '-42 8 4294967297'
+            printf hello > out/input
+            jihoop run "$opt" tests/c/streams.c -- out/input "out/result$opt"
+            test "$(cat "out/result$opt")" = 'value=42'
+            status=0
+            jihoop run "$opt" tests/c/storage.c > out/storage || status=$?
+            test "$status" -eq 42
+            test "$(cat out/storage)" = 'stored 42'
+            status=0
+            jihoop run "$opt" tests/c/globals.jhp tests/c/globals.c || status=$?
+            test "$status" -eq 42
+          done
+      - name: Create a project, resolve a local Git dependency and rebuild offline
+        run: |
+          set -euo pipefail
+          mkdir '작업 폴더'
+          cd '작업 폴더'
+          jihoop init app
+          git init -q -b main 'local dep'
+          echo 'pub fn answer() -> i64 { 42 }' > 'local dep/value.jhp'
+          git -C 'local dep' add value.jhp
+          git -C 'local dep' -c user.name=CI -c user.email=ci@example.invalid commit -qm seed
+          cd app
+          jihoop build
+          test "$("out/app$EXT")" = 'Hello, jihoop!'
+          jihoop add numbers git '../local dep' branch main
+          test -s jihoop.lock
+          printf 'import "@numbers/value.jhp" as n\nfn main()->i64{n.answer()}\n' > src/main.jhp
+          jihoop fmt --write src/main.jhp
+          jihoop fmt --check src/main.jhp
+          cp src/main.jhp before
+          status=0
+          jihoop build --offline -o src/../src/main.jhp 2> error || status=$?
+          test "$status" -eq 1
+          grep -F 'replace an input' error
+          cmp before src/main.jhp
+          cd src
+          status=0
+          jihoop run --offline || status=$?
+          test "$status" -eq 42
+      - name: Package the macOS toolchain
+        if: runner.os == 'macOS'
+        run: tar -czf "$ARCHIVE" -C tool bin lib docs LICENSE
+      - name: Package the Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path tool/* -DestinationPath $env:ARCHIVE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ matrix.archive }}
+          archive: false
+          if-no-files-found: error

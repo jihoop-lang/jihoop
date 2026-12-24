@@ -231,9 +231,11 @@ jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
 ## 검증
 
 `jbuild test`는 인터프리터와 생성한 프로그램의 결과를 독립적으로 계산한 결과와
-비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `jbuild test cross`는 세
-타깃의 기본 빌드와 최적화 빌드를 검사하고 나눗셈 및 나머지의 트랩을 검증하며 각
+비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `jbuild test cross`는 두
+리눅스 타깃과 WASI의 기본 빌드와 최적화 빌드를 검사하고 나눗셈 및 나머지의 트랩을 검증하며 각
 호스트에서 생성한 AVX-512 코드를 비교합니다.
+[macOS와 Windows 작업](targets.md#macos와-windows)은 `-O0`과 `-O3`으로 빌드한
+프로그램을 각각 실행합니다.
 
 최적화한 C와의 선택적 비교 및 자체 호스팅 컴파일러 벤치마크는
 [측정값과 측정 방법](benchmarks.md)을 참고하세요. 드라이버와 백엔드는 C 컴파일러를

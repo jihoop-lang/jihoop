@@ -1,0 +1,120 @@
+// Like crt.jhp, these definitions travel with the compiler. A program
+// containing only main needs no library tree on the build host.
+pub fn terminate(windows: bool) -> *u8 {
+    if windows {
+        return `
+            fn __jihoop_exit(status: i64) {
+                let stop = __jihoop_import(ExitProcess) as cfn(u32)
+                stop(status as u32)
+            }
+`
+    }
+    return `
+        fn __jihoop_exit(status: i64) {
+            let stop = __jihoop_import(exit) as cfn(i32)
+            stop(status as i32)
+        }
+`
+}
+
+pub fn invoke(count: i64, status: bool) -> *u8 {
+    if count == 0 {
+        if status { return "fn dispatch(argc: i64, argv: **u8) { __jihoop_exit(main()) }" }
+        return "fn dispatch(argc: i64, argv: **u8) { main(); __jihoop_exit(0) }"
+    }
+    if count == 1 {
+        if status { return "fn dispatch(argc: i64, argv: **u8) { __jihoop_exit(main(argc)) }" }
+        return "fn dispatch(argc: i64, argv: **u8) { main(argc); __jihoop_exit(0) }"
+    }
+    if status { return "fn dispatch(argc: i64, argv: **u8) { __jihoop_exit(main(argc, argv)) }" }
+    return "fn dispatch(argc: i64, argv: **u8) { main(argc, argv); __jihoop_exit(0) }"
+}
+
+// LC_MAIN is called with the C argument registers. Preserve the Jihoop
+// environment convention even if the loader supplies a separate vector.
+pub fn macos_start() -> *u8 {
+    return `
+        fn _start(count: i64, argv: **u8, env: **u8) {
+            let argc = count as i32 as i64
+            if argv + argc + 1 == env { dispatch(argc, argv); return }
+            var n = 0
+            while env[n] != null { n += 1 }
+            let allocate = __jihoop_import(calloc) as cfn(i64, i64) -> **u8
+            let args = allocate(argc + n + 2, 8)
+            if args == null { __jihoop_exit(1) }
+            var i = 0
+            while i < argc { args[i] = argv[i]; i += 1 }
+            i = 0
+            while i < n { args[argc + 1 + i] = env[i]; i += 1 }
+            dispatch(argc, args)
+        }
+`
+}
+
+// Windows gives the process a UTF-16 command line and a double-NUL-
+// terminated environment block. Copy both into one process-lifetime
+// allocation with a null slot after each vector of UTF-8 pointers.
+pub fn windows_start(need_args: bool) -> *u8 {
+    if !need_args { return "fn _start() { dispatch(0, null) }" }
+    return `
+        fn wide_size(p: *u16) -> i64 {
+            var n = 0
+            while p[n] != 0 { n += 1 }
+            n + 1
+        }
+
+        fn utf8_arg(p: *u16, dst: *u8) -> i64 {
+            let convert = __jihoop_import(WideCharToMultiByte) as
+                cfn(u32, u32, *u16, i32, *u8, i32, *u8, *u8) -> i32
+            let n = convert(65001, 0, p, -1, dst, (wide_size(p) * 3) as i32, null, null)
+            if n <= 0 { __jihoop_exit(1) }
+            n as i64
+        }
+
+        fn _start() {
+            let line = __jihoop_import(GetCommandLineW) as cfn() -> *u16
+            let split = __jihoop_import(CommandLineToArgvW) as cfn(*u16, *i32) -> **u16
+            let environment = __jihoop_import(GetEnvironmentStringsW) as cfn() -> *u16
+            let allocate = __jihoop_import(VirtualAlloc) as cfn(*u8, i64, u32, u32) -> *u8
+            var count: i32 = 0
+            let argv = split(line(), &count)
+            let env = environment()
+            if argv == null || count <= 0 || env == null { __jihoop_exit(1) }
+            let argc = count as i64
+            var units = 0
+            var i = 0
+            while i < argc { units += wide_size(argv[i]); i += 1 }
+            var entries = 0
+            var p = env
+            while *p != 0 {
+                let n = wide_size(p)
+                units += n
+                p += n
+                entries += 1
+            }
+            let slots = argc + entries + 2
+            let args = allocate(null, slots * 8 + units * 3, 0x3000, 4) as **u8
+            if args == null { __jihoop_exit(1) }
+            var dst = (args + slots) as *u8
+            i = 0
+            while i < argc {
+                args[i] = dst
+                dst += utf8_arg(argv[i], dst)
+                i += 1
+            }
+            p = env
+            i = argc + 1
+            while *p != 0 {
+                args[i] = dst
+                dst += utf8_arg(p, dst)
+                p += wide_size(p)
+                i += 1
+            }
+            let free_args = __jihoop_import(LocalFree) as cfn(**u16) -> *u8
+            let free_env = __jihoop_import(FreeEnvironmentStringsW) as cfn(*u16) -> i32
+            free_args(argv)
+            free_env(env)
+            dispatch(argc, args)
+        }
+`
+}

@@ -3,8 +3,8 @@
 Jihoop can import a C header, compile C and Jihoop sources together, or
 build a program entirely in C. The [C front end](../compiler/c/driver.jhp)
 lowers a subset of C to Jihoop Core. Both languages use the same
-[optimizer](optimization.md) and backends. Source builds work on x86-64
-Linux, AArch64 Linux and WASI. Linux targets also support ELF objects and
+[optimizer](optimization.md) and backends. Source builds work on Linux x86-64
+and AArch64, macOS arm64, Windows x64 and WASI. Linux targets also support ELF objects and
 static libraries. These builds need only jihoop and its libraries.
 
 From a checkout, run `jbuild build` once. With an installed compiler, use
@@ -32,7 +32,8 @@ fn main() -> i64 {
 ```
 
 The compiler reads the [bundled declaration](../lib/libjihoop/include/stdlib.h)
-of `strtol`. Its C `long` result is `i64` on Linux and `i32` on WASI.
+of `strtol`. Its C `long` result is `i64` on Linux and macOS and `i32`
+on Windows and WASI.
 The `%ld` conversion in `printf` expects that target's `long`.
 Change `0x2a` to `0x10` and the same program prints `16 ms`.
 
@@ -95,7 +96,7 @@ out/jihoop check --lib out/arithmetic.jhp
 | C declaration | Jihoop view |
 | --- | --- |
 | `int`, `unsigned int`, `float`, `double` | `i32`, `u32`, `f32`, `f64` |
-| `size_t` | `u64` on Linux and `u32` on WASI |
+| `size_t` | `u64` on native targets and `u32` on WASI |
 | `char *`, `const char *`, `void *` | `*u8`. Treat data reached through a C pointer to const as read-only. |
 | `typedef`, tagged structs and unions | Named types with the C field layout. Pass opaque records by pointer. |
 | Enum members and simple integer or string macros | Constants such as `json.JSMN_OBJECT`. Function-like macros expand in C. |
@@ -178,7 +179,8 @@ Jihoop also accepts compatible objects made by another compiler. The
 little-endian ELF64 relocations on x86-64 and AArch64. It supplies startup
 and the bundled C functions. It does not search for system libraries.
 Use [std.ffi](targets.md#calling-c-on-linux) to open an existing shared
-library on Linux.
+library on Linux. On [macOS and Windows](targets.md#macos-and-windows),
+use the same API with a system library or DLL.
 
 ## Compile a standalone C program
 
@@ -212,8 +214,8 @@ Pass multiple `.c` files together. Each keeps its own macros and file-local
 
 | Option | Effect |
 | --- | --- |
-| `-o FILE` | Choose the output path. `cc` defaults to `a.out` and `cc -c src/math.c` to `math.o`. |
-| `--target ARCH` | Select `x86_64`, `aarch64` or `wasm32`. The compiler defaults to its host. |
+| `-o FILE` | Choose the output path. `cc` defaults to `a.exe` for Windows and `a.out` elsewhere. `cc -c src/math.c` writes `math.o`. |
+| `--target ARCH` | Select `x86_64`, `aarch64`, `macos`, `windows` or `wasm32`. The compiler defaults to its host. |
 | `-O0`, `-O3` | Use the default unoptimized build or enable optimization. |
 | `-I DIR` | Search after the local directory for quoted includes and before the bundled headers. |
 | `-D NAME`, `-D NAME=VALUE`, `-U NAME` | Define or remove macros in command-line order. A bare definition expands to `1`. |
@@ -273,11 +275,11 @@ words. User-defined variadic functions and this `va_list` representation
 are limited to source builds, without native object inputs. The `-c`
 driver still accepts external variadic prototypes using the platform ABI.
 
-On Linux, [file streams](../tests/c/streams.c) support `fopen`, `freopen`,
+On native targets, [file streams](../tests/c/streams.c) support `fopen`, `freopen`,
 `fclose`, `fread`, `fseek`, `ftell` and `rewind`. Use `wx` to avoid overwriting
 a file. Output is unbuffered. Inspect status with `ferror` and `feof` and
-reset it with `clearerr`. Linux `realpath(path, NULL)` needs `/proc/self/fd`
-and returns a buffer owned by the caller. Release it with `free`.
+reset it with `clearerr`. Linux and macOS provide `realpath(path, NULL)` and return a buffer
+owned by the caller. Linux uses `/proc/self/fd`. Release the result with `free`.
 
 ## Language and library limits
 
@@ -286,7 +288,10 @@ and returns a buffer owned by the caller. Release it with `free`.
   Use `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__` and
   target macros such as `__aarch64__` and `__wasm32__`.
 - Plain `char` is unsigned. `short`, `int` and `long long` have 16, 32 and
-  64 bits. `long` and pointers have 64 bits on Linux and 32 bits on WASI.
+  64 bits. Linux and macOS use LP64. Windows x64 uses LLP64 with a 32-bit
+  `long` and 64-bit pointers and `size_t`. WASI uses 32 bits for all three.
+  Inspect `__SIZEOF_LONG__` and `__SIZEOF_POINTER__`. macOS defines
+  `__APPLE__` and `__MACH__`, Windows defines `_WIN32` and `_WIN64`.
   Fixed arrays, [designated initializers](../tests/c/initialize.c),
   [compound literals](../tests/c/compound.c), `goto`, `switch`, `sizeof`,
   `_Alignof` and `_Static_assert` are supported.

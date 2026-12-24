@@ -118,7 +118,8 @@ to two, the program still compiles. The theorem is about three calls to
 
 ## Work locally
 
-[Install jihoop](https://jihoop-lang.github.io/jihoop/#install).
+[Install jihoop on Linux](https://jihoop-lang.github.io/jihoop/#install) or
+get a [macOS or Windows build](targets.md#macos-and-windows).
 Save the final block as `light.jhp` in an empty directory.
 
 ```sh
@@ -129,7 +130,9 @@ jihoop build light.jhp -o light
 ```
 
 The first command checks the source. The next compiles and runs it.
-The last two build and run a native Linux executable. You can read this
+The last two build and run a native executable on Linux or macOS.
+On Windows, use `jihoop build light.jhp -o light.exe` and `.\light.exe`
+in PowerShell. You can read this
 lesson offline with `jihoop doc start`.
 
 ## Where to go next

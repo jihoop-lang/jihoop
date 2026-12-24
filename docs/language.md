@@ -26,7 +26,7 @@ expose a declaration and `pub import` to forward an imported name.
 See [modules and visibility](modules.md) for examples.
 
 A [package alias](packages.md) such as `@math` selects a directory.
-Relative paths start beside the file that mentions them. Linux hosts
+Relative paths start beside the file that mentions them. Native hosts
 also accept absolute paths. The [target](targets.md) can select a
 sibling file. The compiler reads each source once, reports cycles and
 keeps the original filename, line and byte column for diagnostics.
@@ -204,7 +204,7 @@ alignment and bounds, and only write through pointers to writable storage.
 A local's address expires when the function returns. The compiler uses
 [arena.jhp](../lib/std/arena.jhp) for longer-lived data. `arena()` creates an
 arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
-mapping in the arena. Pointers use 8 bytes on both Linux targets and
+mapping in the arena. Pointers use 8 bytes on all native targets and
 4 bytes on wasm32.
 
 Use `alloc_one(Node, a)` for one zero-filled record in an arena, or
@@ -337,7 +337,7 @@ for a function returning no value. You can store a pointer in a record,
 put it in an array, return it or call it with ordinary parentheses.
 Check nullable pointers before calling them. A function pointer carries
 no captured variables. Use [`cfn`](targets.md#calling-c-on-linux) for
-a C calling convention on Linux.
+a C calling convention on Linux, macOS or Windows.
 
 | Lanes | Vector types |
 | --- | --- |
@@ -423,6 +423,7 @@ The [AArch64 version](../examples/native/double.aarch64.jhp) uses
 | x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause syscall ud2` |
 | AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
+Only Linux targets accept `syscall` and `svc`.
 Operands are 64 bits. Use `mov rax, [rdi]` or `ldr x0, [x1]` for a load,
 and `mov [rdi], rax` or `str x0, [x1]` for a store. An immediate shift
 count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64

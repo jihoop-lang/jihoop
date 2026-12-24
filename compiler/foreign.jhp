@@ -1,5 +1,5 @@
 // Function addresses are structurally typed. A Jihoop function passes
-// whole words. A C function uses independent integer and FP registers.
+// whole words. A cfn follows the target system's calling convention.
 fn callable_type(ty: *Ty) -> bool { return ty.kind == TY_FN || ty.kind == TY_CFN }
 
 fn c_argument(ty: *Ty) -> bool {
@@ -20,7 +20,7 @@ fn same_parameters(first: *Field, second: *Field) -> bool {
 
 fn callable(c: *Compiler, params: *Field, result: *Ty, external: bool, site: *Token) -> *Ty {
     let kind = if external { TY_CFN } else { TY_FN }
-    if external && c.target == WASM32 { error(site, "C calls require native Linux") }
+    if external && c.target == WASM32 { error(site, "C calls require a native target") }
     if external && result != c.unit && !c_argument(result) {
         error(site, "C result must be a scalar or pointer")
     }
@@ -64,8 +64,9 @@ fn callable(c: *Compiler, params: *Field, result: *Ty, external: bool, site: *To
 const ARG_GPR = 1
 const ARG_FP = 2
 const ARG_STACK = 3
-struct Placement { bank: i64, index: i64, ty: *Ty }
-struct CallABI { parts: *Placement, count: i64, floats: i64, stack: i64, variadic: i64 }
+// For stack arguments index is a byte offset from the caller's SP.
+struct Placement { bank: i64, index: i64, width: i64, ty: *Ty }
+struct CallABI { parts: *Placement, count: i64, floats: i64, stack_bytes: i64, variadic: i64, win64: bool }
 
 fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
     let abi = alloc_one(CallABI, c.mem)
@@ -78,7 +79,9 @@ fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
     }
     layout(c, ty.base, site, 0)
     abi.parts = alloc_array(Placement, c.mem, abi.count)
-    let limit = if c.target == X86_64 { 6 } else { 8 }
+    let limit = if x86_target(c.target) { 6 } else { 8 }
+    abi.win64 = c.target == WINDOWS && ty.kind == TY_CFN
+    if abi.win64 { abi.stack_bytes = 32 } // Four home slots even for a zero-argument call.
     var gp = 0
     var n = 0
     p = ty.fields
@@ -88,18 +91,24 @@ fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
         while n < end {
             let part = abi.parts + n
             part.ty = p.ty
-            if fp && abi.floats < 8 {
+            if abi.win64 && n < 4 {
+                // Win64 assigns positions across both register banks.
+                part.bank = if fp { ARG_FP } else { ARG_GPR }
+                part.index = n
+            } else if !abi.win64 && fp && abi.floats < 8 {
                 part.bank = ARG_FP
                 part.index = abi.floats
                 abi.floats += 1
-            } else if !fp && gp < limit {
+            } else if !abi.win64 && !fp && gp < limit {
                 part.bank = ARG_GPR
                 part.index = gp
                 gp += 1
             } else {
                 part.bank = ARG_STACK
-                part.index = abi.stack
-                abi.stack += 1
+                part.width = 8
+                if c.target == MACOS && ty.kind == TY_CFN { part.width = p.ty.size }
+                part.index = align_up(abi.stack_bytes, part.width)
+                abi.stack_bytes = part.index + part.width
             }
             n += 1
         }
@@ -194,7 +203,7 @@ fn emit_indirect(c: *Compiler, site: *Token, target: *Value, ty: *Ty, first: *Ar
 }
 
 fn foreign(c: *Compiler, site: *Token) -> *Value {
-    if c.target == WASM32 { error(site, "C calls require native Linux") }
+    if c.target == WASM32 { error(site, "C calls require a native target") }
     expect(c, "(")
     if spelled(site, "c_callback") {
         let name = function_token(c, identifier(c), true)
@@ -215,6 +224,8 @@ fn foreign(c: *Compiler, site: *Token) -> *Value {
     while n < 4 && !spelled(name, loader_name(n)) { n += 1 }
     if n == 4 { error(name, "expected dlopen, dlsym, dlclose or dlerror") }
     expect(c, ")")
+    if c.target == WINDOWS { error(name, "the POSIX dynamic loader is unavailable on Windows") }
+    if c.target == MACOS { return system_import(c, name.text) }
     if c.object != null && c.object.library {
         let symbol = object_symbol(c.object, loader_name(n), false, 2)
         return value(c, pointer(c, c.byte_ty), symbol_address(c, symbol, 0))

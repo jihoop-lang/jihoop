@@ -15,9 +15,11 @@ int main(int argc, char **argv) {
     if (fputc('x', f) != EOF || !ferror(f)) return 5;
     clearerr(f);
     if (ferror(f) || fclose(f)) return 6;
+#ifndef _WIN32
     char *path = realpath(argv[1], NULL);
     if (!path || *path != '/') return 7;
     free(path);
+#endif
     errno = 0;
     if (fopen(argv[1], "wx") || errno != EEXIST) return 8;
     if (!freopen(argv[2], "wx", stdout)) return 9;

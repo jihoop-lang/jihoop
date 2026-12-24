@@ -19,14 +19,14 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check --explain examples/verified_search.jhp` | Show [symbolic proofs and failing branches](symbolic.md#understand-a-failed-proof) on standard error. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
-| `out/jihoop build examples/hello.jhp -o out/hello` | Write a static executable. |
+| `out/jihoop build examples/hello.jhp -o out/hello` | Write a native executable. |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [Compile C](c.md) to a native executable. |
 | `out/jihoop cc -E examples/c/arithmetic.c` | Print expanded C tokens after includes and macro substitution. |
 | `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | Generate an editable list of [header imports](c.md#import-a-c-header). |
 | `out/jihoop build -c examples/c/quote.jhp -o out/quote.o` | Export public functions as a Linux ELF object. |
 | `out/jihoop ar rcs out/libquote.a out/quote.o` | Create or update a [static library](c.md#build-and-link-a-static-library). |
 | `out/jihoop run examples/c/shop.c -Lout -lquote` | Link that library to a C program and run it. |
-| `out/jihoop run examples/hello.jhp -- world` | Execute the result in the current process. |
+| `out/jihoop run examples/hello.jhp -- world` | Run the result on this host. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
 
 For [projects and packages](packages.md), omit the source argument to use
@@ -38,9 +38,10 @@ can locate its own files using `$0`. A project build can omit `-o` as well.
 
 `build` writes a temporary file beside the destination, then renames it
 after the write succeeds. It rejects a destination that is an input file.
-`run` for native programs uses Linux `memfd_create` and `execveat` and sets `argv[0]` to the
-source path. On systems that disallow execution from memory files, use
-`build` and run the saved binary. The driver reports source and I/O
+`run` sets `argv[0]` to the source path. On Linux it uses `memfd_create`
+and `execveat`. On [macOS and Windows](targets.md#macos-and-windows)
+it starts a child from a temporary executable and deletes the file when
+the child exits. If the host restricts this, use `build` and run the saved binary. The driver reports source and I/O
 failures with status 1 and usage errors with status 2. A successful
 `run` passes through the program's own status.
 
@@ -74,10 +75,11 @@ jihoop fmt --write main.jhp
 
 `fmt` prints a single file to standard output. Use `-` for standard input.
 `--check` prints each path that needs formatting and returns 1 if any differ.
-Use `--write` on Linux to replace changed files one by one, preserving the
-Unix access bits. It requires owner-writable regular files with a single
-link and no special mode bits. It refuses symbolic links. The replacement
-gets a new inode. Use the standard output mode if you need to preserve
+Use `--write` on native hosts to replace changed files one by one.
+It requires writable regular files with a single link and refuses symbolic
+links. Linux and macOS preserve the Unix access bits and reject special
+mode bits. Windows rejects read-only files and reparse points. The replacement
+has a new file identity. Use the standard output mode if you need to preserve
 extra file metadata.
 
 The [formatter](../compiler/format.jhp) uses four spaces per nesting
@@ -121,7 +123,7 @@ The cache lives in memory for this process only. To bound retained
 history, the checker starts fresh after retaining another 128 MiB of
 changed inputs and their results.
 On Linux, an error discards the failed worker and the next request
-starts cleanly. On WASI, `--incremental` ends at the first error.
+starts cleanly. On macOS, Windows and WASI, `--incremental` ends at the first error.
 Use plain `check` for a fresh verification of the entire graph.
 
 ## Cubical work limits
@@ -355,9 +357,13 @@ The [integer encoder](../compiler/tinyasm/encoder.jhp),
 [scalar floating-point encoder](../compiler/tinyasm/float.jhp) and
 [SIMD encoder](../compiler/tinyasm/simd.jhp) emit tinyasm instructions. The [assembler](../compiler/tinyasm/assembler.jhp) patches
 relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jhp)
-combines text and constant data in memory.
+combines text and constant data in memory. For macOS and Windows the
+[image writer](../compiler/tinyasm/desktop.jhp) resolves local references,
+builds system import tables and records absolute pointers for rebasing.
+[Mach-O](../compiler/tinyasm/macho.jhp) and [PE32+](../compiler/tinyasm/pe.jhp)
+use the same instruction encoders as their corresponding Linux targets.
 
-[Entry selection](../compiler/entry.jhp) prefers a user-defined Linux
+On Linux, [entry selection](../compiler/entry.jhp) prefers a user-defined
 `_start`. Otherwise it adds [libjihoop's startup function](../lib/libjihoop/crt.jhp)
 for the signature of `main`. The ordinary parser, type checker and optimizer
 process this source alongside the application. [Inline assembly](../compiler/asm.jhp)
@@ -414,13 +420,13 @@ in the dump. Try `jihoop emit-core examples/samples.jhp`.
   registers. Remaining words go on the stack. Calls keep 16-byte stack
   alignment. Results of up to two words use RAX and RDX. Larger results
   use a caller-supplied destination passed in R10. This is an internal ABI.
-- The output is a fixed-address ELF64 executable at `0x400000`. Headers
+- Linux output is a fixed-address ELF64 executable at `0x400000`. Headers
   and literals are read-only. Programs with C globals or block statics put
   writable data on separate pages. Code is read-execute and the stack is
   non-executable. [`_start`](targets.md#linux-process-entry)
   begins the executable segment. It receives the initial stack pointer
   on request and has no caller to return to.
-- Reachable loader operations add the glibc interpreter, a relocation table
+- On Linux, reachable loader operations add the glibc interpreter, a relocation table
   and a loader page protected by GNU RELRO. Other programs stay static.
 
 The integer encoders, branch fixups and ELF writer in [tinyasm](../compiler/tinyasm/)

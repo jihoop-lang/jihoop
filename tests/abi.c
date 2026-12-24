@@ -12,7 +12,7 @@ struct Packet {
     float (*transform)(float);
 };
 
-// Exhaust both register classes on both Linux targets. Verify positions,
+// Exhaust both register classes on native targets. Verify positions,
 // including narrow stack arguments whose high bytes are unspecified.
 #define PARAMS int8_t a, float b, int16_t c, double d, int32_t e, float f, \
     int64_t g, double h, uint8_t i, float j, uint16_t k, double l, uint32_t m, \

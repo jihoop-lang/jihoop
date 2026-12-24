@@ -1,0 +1,87 @@
+// The macOS and Windows loaders choose the image base. Use exactly the
+// same PC-relative instructions and section fixups as the ELF object
+// writer. Only pointer-valued static initializers need a loader rebase.
+include "macho.jhp"
+include "pe.jhp"
+
+fn system_import(c: *Compiler, name: *u8) -> *Value {
+    var s = c.object.symbols
+    while s != null {
+        if s.kind == 2 && !s.local && equal(s.name, name) { break }
+        s = s.next
+    }
+    if s == null { s = object_symbol(c.object, name, false, 2) }
+    value(c, pointer(c, c.byte_ty), symbol_address(c, s, 0))
+}
+
+fn imported_function(s: *ObjectSymbol) -> bool {
+    s.referenced && !s.local && s.kind == 2
+}
+
+fn pad_to(b: *Buffer, offset: i64) {
+    if b.len > offset { fatal("overlapping executable sections") }
+    reserve(b, offset - b.len)
+    b.len = offset
+}
+
+fn fixed_name(b: *Buffer, name: *u8, width: i64) {
+    let end = b.len + width
+    append_string(b, name)
+    pad_to(b, end)
+}
+
+struct NativeImage {
+    bytes: *Buffer
+    base: i64
+    text: i64
+    literals: i64
+    data: i64
+    data_size: i64
+    rebases: *u8
+}
+
+fn place_data(c: *Compiler, out: *NativeImage) {
+    out.data = out.bytes.len
+    if c.static_data != null {
+        out.data_size = c.static_data.len
+        append(out.bytes, c.static_data.data, out.data_size)
+    }
+    out.rebases = alloc(c.mem, out.data_size / 8)
+}
+
+fn mark_pointer(out: *NativeImage, offset: i64) {
+    if offset < 0 || offset > out.data_size - 8 || offset % 8 != 0 {
+        fatal("invalid native static pointer")
+    }
+    out.rebases[offset / 8] = 1
+}
+
+// Import offsets refer to slots filled by the system loader. The other
+// symbols are local and address the literal or mutable data directly.
+fn relocate_image(c: *Compiler, out: *NativeImage) {
+    let b = out.bytes
+    resolve_static_functions(c, b, out.data, out.base + out.text)
+    var f = c.static_functions
+    while f != null {
+        mark_pointer(out, f.offset)
+        f = f.next
+    }
+    var r = c.object.first
+    while r != null {
+        let s = r.symbol
+        var value = s.offset + r.addend
+        if s.section == OBJ_DATA { value += out.data }
+        else if s.section == OBJ_RODATA { value += out.literals }
+        else if !imported_function(s) || s.offset == 0 { fatal("unresolved system import") }
+        if r.section == OBJ_DATA {
+            mark_pointer(out, r.offset)
+            link_write(b.data + out.data + r.offset, out.base + value, 8)
+        } else {
+            let place = out.text + r.offset
+            let dest = b.data + place
+            if x86_target(c.target) { link_x86("<text>", dest, r.kind, value, place, 4) }
+            else { link_arm("<text>", dest, r.kind, value, place, 4) }
+        }
+        r = r.next
+    }
+}
