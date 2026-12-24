@@ -1,4 +1,4 @@
-# jihoop 0.16.0
+# jihoop 0.16.1
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -26,7 +26,10 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-[Version 0.16.0](docs/releases.md) checks [module signatures](docs/modules.md#module-signatures),
+[Version 0.16.1](docs/releases.md) cleans up temporary files and checkouts
+when Git cannot start. Fix `PATH` and retry the [package command](docs/packages.md).
+
+Version 0.16.0 checks [module signatures](docs/modules.md#module-signatures),
 specializes functions over whole modules and supports private fields and
 [multiple compile-time callbacks](examples/callbacks.jhp). The
 [reader example](examples/modules/reader.jhp) runs one algorithm over two

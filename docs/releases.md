@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.16.1
+
+- [Git dependencies](packages.md) now discard temporary reference files
+  and incomplete checkouts if Git cannot start, including between
+  `git init` and `git fetch`. The existing checkouts, manifest and lock
+  stay intact. Restore Git on `PATH` and retry the command.
+
 ## 0.16.0
 
 - Write a [module signature](modules.md#module-signatures) with required
