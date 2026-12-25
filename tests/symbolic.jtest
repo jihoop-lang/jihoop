@@ -427,3 +427,131 @@ write_text(args[2],c)` "${tmp}/a.jvc" "${tmp}/b.jvc" "${tmp}/c.jvc"
         exec "out/jproof" "${tmp}/c.jvc" status 1 diagnostic "unknown VC hypothesis"
     }
 }
+
+group ranked "Check direct recursion and lexicographic loop measures by induction" {
+    before { needs build }
+    each {
+        write "${tmp}/proof.jhp" source
+        exec "${bin}" "check" "${tmp}/proof.jhp" expect
+    }
+    case direct "Use only a proved smaller instance of the same contract"
+        `verified fn half(n:i64) -> i64 requires n >= 0
+    ensures 2*result <= n && n < 2*result+2 decreases n {
+    if n < 2 { 0 } else { 1+half(n-2) }
+}
+theorem small : Path(Int64,int_model(half)(15),7) { refl }
+theorem b : Path(Bool,int_spec(half)(5000,int_model(half)(5000)),true) {
+    certificate(half)(5000,refl)
+}`
+        status 0 stderr ""
+    case triple "A reset in either later component is legal after an earlier drop"
+        `verified fn finish(x:i64,y:i64,z:i64) -> i64
+    requires x >= 0 && y >= 0 && z >= 0
+    ensures result == 0 decreases x,y,z {
+    if z > 0 { finish(x,y,z-1) }
+    else if y > 0 { finish(x,y-1,2) }
+    else if x > 0 { finish(x-1,4,3) }
+    else { 0 }
+}`
+        status 0 stderr ""
+    case missing "A recursive branch requires a termination measure"
+        `verified fn bad(x:i64) -> i64 ensures true { bad(x) }`
+        status 1 diagnostic "recursive verification dependency needs decreases"
+    case no-progress "A recursive guard cannot justify a circular postcondition"
+        `verified fn bad(n:i64) -> i64 requires n >= 0
+    ensures false decreases n { bad(n) }`
+        status 1 diagnostic "recursive measure does not strictly decrease"
+    case guard "A smaller argument must still satisfy the callee precondition"
+        `verified fn bad(n:i64) -> i64 requires n >= 0
+    ensures true decreases n { bad(n-1) }`
+        status 1 diagnostic "could not prove precondition of bad"
+    case source "Bound every measure component at the source of a recursive step"
+        `verified fn bad(x:i64,y:i64) -> i64 requires x >= 0
+    ensures true decreases x,y { if x > 0 { bad(x-1,y) } else { 0 } }`
+        status 1 diagnostic "recursive measure may be negative"
+    case increase "A later decrease cannot excuse a larger first component"
+        `verified fn bad(x:i64,y:i64) -> i64 requires x >= 0 && y >= 0
+    ensures true decreases x,y {
+    if x < 100 && y > 0 { bad(x+1,y-1) } else { 0 }
+}`
+        status 1 diagnostic "recursive measure does not strictly decrease"
+    case loop-tie "Every back edge must strictly lower the tuple"
+        `verified fn bad(x:i64,y:i64) -> i64 requires x >= 0 && y >= 0
+    ensures true {
+    var n = x
+    while n > 0 invariant n >= 0 decreases n,y { if y == 0 { continue }; n -= 1 }
+    n
+}`
+        status 1 diagnostic "loop measure does not strictly decrease"
+    case predicate "All components are integer expressions"
+        `verified fn bad(x:i64) -> i64 ensures true decreases x,x == 0 { x }`
+        status 1 diagnostic "decreases needs an integer expression"
+    case wrong-base "Check the base case independently of the recursive hypothesis"
+        `verified fn bad(n:i64) -> i64 requires n >= 0 ensures result == n decreases n {
+    if n > 0 { 1 + bad(n-1) } else { 1 }
+}`
+        status 1 diagnostic "could not prove integer postcondition"
+    case depth "An exhausted signed evaluation remains neutral"
+        `verified fn down(n:i64) -> i64 requires n >= 0 ensures result == n decreases n {
+    if n == 0 { 0 } else { 1+down(n-1) }
+}
+theorem tooDeep : Path(Int64,int_model(down)(130),130) { refl }`
+        status 1 diagnostic "refl endpoints differ"
+    case finite "Finite tag projection must compute its complete table"
+        `verified fn down(n:i64) -> i64 requires n >= 0 ensures result == n decreases n {
+    if n == 0 { 0 } else { 1+down(n-1) }
+}
+verified fn f(n:i64) -> i64 requires 0<=n && n<=1 ensures result==n { down(n+200)-200 }
+def view : Bool -> Bool { int_model(f,Bool) }`
+        status 1 diagnostic "comptime call depth exceeded"
+}
+
+group ranked-replay "Execute decreasing recursion and replay the recursive edge against Core" {
+    before { needs jproof }
+    test example "Check both implementations, signed theorem reduction and the generated loops" {
+        exec "${bin}" "fmt" "--check" "examples/verified_recursion.jhp"
+        script `let r = run([args[0],"check","--explain","examples/verified_recursion.jhp"])
+assert(r.status == 0 && "lexicographic measure of length 2" in r.stderr,r)` "${bin}"
+        exec "${bin}" "run" "-O3" "examples/verified_recursion.jhp"
+        exec "${bin}" "check" "--vc-core" "${tmp}/r.jvir" "examples/verified_recursion.jhp"
+        exec "${bin}" "check" "--vc-proof" "${tmp}/r.jvc" "examples/verified_recursion.jhp"
+        exec "out/jproof" "${tmp}/r.jvc" "${tmp}/r.jvir" contains "matched expected Core"
+    }
+    test prefix "A recursive update preserves all elements outside its prefix" {
+        write "${tmp}/clear.jhp" `verified fn clear(a:[var]i64,n:i64)
+    requires 0 <= n && n <= a.len
+    ensures forall(k,0,n,a[k] == 0)
+    ensures forall(k,n,a.len,a[k] == old(a[k]))
+    decreases n {
+    if n > 0 { clear(a,n-1); a[n-1] = 0 }
+}`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/r.jvc" "${tmp}/clear.jhp"
+        exec "out/jproof" "${tmp}/r.jvc" contains "checked VC functions: 1"
+    }
+}
+
+group ranked-forgeries "Reconstruct signed source bounds and strict progress from untrusted ranks" {
+    before { needs jproof }
+    each {
+        exec "${bin}" "check" "--vc-proof" "${tmp}/r.jvc" "examples/verified_recursion.jhp"
+        script `let original = read_text(args[0])
+let bad = original.replace(args[1],args[2])
+assert(original != bad)
+write_text(args[0],bad)` "${tmp}/r.jvc" "${source}" args
+        exec "out/jproof" "${tmp}/r.jvc" expect
+    }
+    case no-rank "Restore the earlier-callee rule when the measure is missing"
+        "decreases lex 2 get 0 get 1\n" "" status 1 diagnostic "VC value out of range"
+    case single "Reject a truncated tuple declaration"
+        "decreases lex 2" "decreases lex 1" status 1 diagnostic "invalid VC lexicographic arity"
+    case future "The future result cannot appear in the recursion measure"
+        "decreases lex 2 get 0 get 1" "decreases lex 2 get 0 get 4" status 1 diagnostic "VC value out of range"
+    case recursion "Changing the order changes which resets are admissible"
+        "decreases lex 2 get 0 get 1" "decreases lex 2 get 1 get 0" status 1 diagnostic "linear coefficient did not cancel"
+    case loop "Recheck tuple order on loop back edges too"
+        "lex 2 get 2 get 3" "lex 2 get 3 get 2" status 1 diagnostic "linear coefficient did not cancel"
+    case stalled "An unchanged recursive argument cannot reuse the former proof"
+        "copy 8 6 1" "copy 8 1 1" status 1 diagnostic "linear sum is not negative"
+    case empty-proof "The leading component needs a checked weak decrease"
+        "rank_nonincrease 1 0 1 1" "rank_nonincrease 0" status 1 diagnostic "missing required VC refutation"
+}

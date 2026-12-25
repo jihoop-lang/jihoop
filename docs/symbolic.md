@@ -55,6 +55,41 @@ then use the callee's postconditions for a fresh symbolic result. See
 `maximum`. Ordinary callers must respect preconditions themselves.
 There are no runtime contract checks.
 
+## Prove recursive calls terminate
+
+Put `decreases` after the last `ensures` of a directly recursive function.
+In this example each recursive call receives a smaller nonnegative input.
+The postcondition specifies the floor of half the input.
+
+```jihoop check
+verified fn half(n: i64) -> i64
+    requires n >= 0
+    ensures 2 * result <= n && n < 2 * result + 2
+    decreases n
+{
+    if n < 2 { 0 } else { 1 + half(n - 2) }
+}
+```
+
+The checker proves the callee's preconditions and strict progress before
+using its postcondition. A recursive measure refers to the arguments on
+entry, so a result or a local cannot appear in it. Mutual recursion between
+verified integer functions remains unsupported.
+
+A loop or function can use a lexicographic tuple of up to 32 integer
+expressions. With `decreases blocks, left`, every component must be
+nonnegative at the source of a recursive step. Either `blocks` falls,
+or `blocks` stays equal and `left` falls. After the first strict drop,
+later components can reset. The same comparison applies across loop
+back edges. Measures use mathematical integers.
+
+Try `out/jihoop check --explain examples/verified_recursion.jhp`.
+The [byte counter](../examples/verified_recursion.jhp) checks the recursive
+and iterative forms, computes a small signed model by reflexivity and
+uses a certificate for a large input. Termination says nothing about
+available stack space. Logical evaluation leaves a signed call neutral
+beyond depth 128. A finite tag projection must still evaluate every row.
+
 ## Understand a failed proof
 
 Try the [overflow lesson](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)
@@ -302,7 +337,7 @@ Optimization and machine-code correctness remain outside the guarantee.
 ## Limits
 
 - The checker handles linear arithmetic, scalar copies, branches, returns,
-  annotated loops and direct acyclic verified calls. It also checks division of
+  annotated loops, direct calls and decreasing self-calls. It also checks division of
   nonnegative values by constants from 1 through 67108864, as in
   [binary search](memory.md#binary-search-on-a-slice). Unsupported operations
   include variable divisors, arbitrary pointer arithmetic and unverified calls.

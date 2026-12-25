@@ -167,8 +167,13 @@ against a separately obtained `.jvir` detects either change.
 
 A `JVC 1` file starts with the Core snapshot through `end-core`. The
 checker symbolically executes every listed function, visiting callees
-before callers. It reconstructs the hypotheses for each branch, checks
-signed arithmetic and access bounds, and proves call guards and return
+before callers. A function with a `decreases` line can call itself after
+proving progress from its entry arguments. The `lex` prefix records the
+arity of a tuple measure in a function or loop. The checker proves
+nonnegative source values, then nonincrease on each tied prefix and
+a strict decrease at the last component when all earlier values tie.
+
+It reconstructs the hypotheses for each branch, checks signed arithmetic and access bounds, and proves call guards and return
 conditions. For induction it checks the initial invariant, forgets all
 potential writes and checks preservation and a decreasing nonnegative
 rank on back edges. A slice uses one arbitrary index. A load must also
@@ -197,9 +202,9 @@ counts still fails at the missing position. Verification uses the
 [standalone reader](../proof/vc.jhp) without the compiler or proof search.
 
 The export includes all verified functions in the compilation, including
-imports. It supports affine integer contracts, direct acyclic calls, fixed
-arrays with selection and permutation, and one raw buffer or multiple
-slices per function. Unsupported contracts, including finite enum models, ownership
+imports. It supports affine integer contracts, direct calls and ranked
+self-calls, fixed arrays with selection and permutation, and one raw
+buffer or multiple slices per function. Unsupported contracts, including finite enum models, ownership
 of individual cells, structural heap proofs and insertion sort induction,
 stop the export. Use one output option per check. Incremental sessions and
 `-O3` are excluded. Limits include 128 functions, 8,192 instructions per
