@@ -241,8 +241,9 @@ A face equation names an outer dimension at one endpoint. Combine equations
 with `&` for intersection and `|` for union. Intersection binds more tightly.
 Use parentheses to group formulas. The checker specializes the type of every
 local on each component of a union, including when replaying a tactic proof.
-An empty intersection contributes no component. A side with no surviving
-component is an error. The two ends `i = i0 | i = i1` leave the interior open.
+An empty intersection contributes no component. A contradictory side is an
+error. If an enclosing face already fixes a dimension to the opposite end,
+the nested side disappears. The two ends `i = i0 | i = i1` leave the interior open.
 
 In this square of paths, the two opposite corners follow `p` at every
 position along `k`. The other two corners use the filler of the empty box.
@@ -263,6 +264,41 @@ Add the side `i = i0 => x` on its own line. The compiler reports the
 overlap at `i = i0 & j = i1` because the path `p` can vary with `k`.
 See [the filling example](../examples/filling.jhp) for a path from
 `x` to `transport(p, x)` in a varying type.
+
+### Gluing along several faces
+
+Use `Glue(B, { ... })` to give each face its own type `T` and equivalence
+`e: Equiv(T, B)`. The face types must belong to the same universe as `B`.
+On a selected face the glued type reduces to `T`. With no remaining
+faces it reduces to `B`. Overlaps must agree on both the type and the
+equivalence, including its witnesses.
+
+```jihoop check
+def bridge(A: Type, B: Type, C: Type, e: Equiv(A, B), f: Equiv(C, B))
+    -> Path(Type, A, C) {
+    path i => Glue(B, { i = i0 => (A, e), i = i1 => (C, f) })
+}
+
+theorem through(A: Type, B: Type, C: Type, e: Equiv(A, B), p: Path(Type, B, C), x: A)
+    -> Path(C, transport(path i => Glue(p(i), { i = i0 => (A, e) }), x),
+        transport(p, fst(e)(x))) { refl }
+```
+
+Write `glue(B, { i = i0 => (T, e, x) }, y)` to give a local value
+`x: T` with common image `y: B`. The checker compares `fst(e)(x)` with
+`y` on that face and compares local values on overlaps. Project with
+`unglue(B, { i = i0 => (T, e) }, t)`, or just `unglue(t)` while the type
+of `t` is visibly an open Glue. Projecting a glued value recovers `y`.
+Reassembling a value from its restrictions and projection recovers the
+original value.
+
+Composition projects into the base, then lifts along the equivalence at
+the target. It respects the prescribed sides and the faces that span the
+whole composition. A partially specified target waits for substitution.
+Transport at an abstract base can leave symbolic constant transports.
+In [the palette example](../examples/gluing.jhp), all three types are
+finite. Run `jihoop run -O3 examples/gluing.jhp` to translate `Red` into
+`Rouge` by following the first map and the second right inverse.
 
 ### Boxes of types
 
