@@ -314,17 +314,21 @@ against the original goal. Path proofs expand to checked abstractions
 and composition boxes. [Rewriting](../compiler/cubical/rewrite.jhp)
 constructs a transport whose family and argument are checked again.
 
-[Normal forms](../compiler/cubical/term.jhp) cache exact sets of free
-variables in sparse 64-bit blocks. Substitution skips a shared proof
-as soon as its set excludes the variable. A binder removes its ID
-from the body before the checker adds the other children. A shared,
-bounded table caches substitutions by the original term, variable
-and replacement. Repeated neutral applications and projections share
-nodes when the operation and operands match exactly. Conversion reuses
-a binder when it is fresh on the other side. A bounded cache
-records successful comparisons by exact term pairs. A collision only
-evicts an entry. On failure, the checker records the path to the first
-differing subterm during that comparison.
+[Normal forms](../compiler/cubical/term.jhp) share sparse 64-bit blocks
+of free variables. Each block also stores the bitwise union of its own
+bits and the remaining blocks. A missing bit lets substitution skip a
+subgraph immediately. A set bit still requires the exact block, since
+IDs 64 apart use the same bit. A binder removes its ID from the body
+before the checker adds the other children.
+
+When two applications rebuild the same dependent type or constructor
+spine, the checker can reuse that node and its cached substitutions.
+Sharing requires the same operation, binder, operands and global symbol.
+Conversion reuses a binder when it is fresh on the other side and caches
+successful comparisons by exact term pairs. On failure, it records the
+path to the first differing subterm. Each kernel has bounded tables.
+A collision only evicts an entry. In particular, inspecting a proof goal
+cannot populate the checker's cache of induction results.
 
 [Universe composition](../compiler/cubical/universe.jhp) keeps the
 side families of a box so transport can project to the base and

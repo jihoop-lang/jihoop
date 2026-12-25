@@ -68,6 +68,9 @@ const K_SYSTEM_UNGLUE = 82
 struct FreeVars {
     block: i64
     bits: i64
+    // Union of bits in this suffix. Only a missing bit proves absence,
+    // because variables 64 IDs apart have the same bit.
+    mask: i64
     next: *FreeVars
 }
 
@@ -83,21 +86,23 @@ struct Term {
     a: *Term
     b: *Term
     c: *Term
-    // Cached queries over this immutable node. The term graph shares both
-    // declarations and subexpressions introduced by beta reduction.
+    // Exact free variables, computed once for the whole subgraph.
     free: *FreeVars
-    induction: *Induction
 }
 
 // Use construction order for the cache index. Addresses vary between
 // executions, which would otherwise change the normalization budget.
+const INDUCTION_BITS = 10
+const INDUCTION_SLOTS = 1 << INDUCTION_BITS
 const EQUALITY_BITS = 12
 const EQUALITY_SLOTS = 1 << EQUALITY_BITS
 // Keep the working set of derivedSpec and its clients across module orderings.
 const SUBSTITUTION_BITS = 15
 const SUBSTITUTION_SLOTS = 1 << SUBSTITUTION_BITS
-const SPINE_BITS = 13
-const SPINE_SLOTS = 1 << SPINE_BITS
+const FREE_BITS = 13
+const FREE_SLOTS = 1 << FREE_BITS
+const SHARING_BITS = 15
+const SHARING_SLOTS = 1 << SHARING_BITS
 
 struct EqualPair {
     left: *Term
@@ -126,18 +131,31 @@ struct Kernel {
     high: *Term
     small: *Term
     counts: CubicalCounters
+    inductions: *Induction
     equal_pairs: *EqualPair
     substitutions: *Substitution
-    spines: **Term
+    free_sets: **FreeVars
+    shared: **Term
     level_serial: i64
     levels: *LevelEntry
 }
 
+// Fold high bits into the hash so a high-numbered variable contributes to
+// the index. A hit requires an exact match including the entire shared tail.
 fn free_cons(k: *Kernel, block: i64, bits: i64, rest: *FreeVars) -> *FreeVars {
+    var hash = bits ^ (bits >> 32)
+    if rest != null { hash += (rest.bits ^ (rest.bits >> 32)) * 2246822519 }
+    hash = (hash ^ (hash >> 16)) * 3266489917 + block * 2654435761
+    let index = (hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1)
+    let old = k.free_sets[index]
+    if old != null && old.block == block && old.bits == bits && old.next == rest { return old }
     let v = alloc_one(FreeVars, k.mem)
     v.block = block
     v.bits = bits
+    v.mask = bits
+    if rest != null { v.mask = bits | rest.mask }
     v.next = rest
+    k.free_sets[index] = v
     return v
 }
 
@@ -159,7 +177,7 @@ fn free_union(k: *Kernel, l: *FreeVars, r: *FreeVars) -> *FreeVars {
 }
 
 fn free_remove(k: *Kernel, l: *FreeVars, id: i64) -> *FreeVars {
-    if l == null || id / 64 > l.block { return l }
+    if l == null || id / 64 > l.block || (l.mask & (1 << (id & 63))) == 0 { return l }
     spend(k)
     if l.block == id / 64 {
         let bits = l.bits & (-1 ^ (1 << (id & 63)))
@@ -185,7 +203,39 @@ fn fresh_term(k: *Kernel, tag: i64) -> *Term {
     return t
 }
 
+// Share only nodes whose payload is complete at construction. Leaves
+// such as variables and tags, and nodes such as K_CASE that acquire
+// extra metadata later, need a private allocation.
 fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
+    if x != null || tag == K_APP || tag == K_FST || tag == K_SND || tag == K_PAIR || tag == K_AT ||
+        tag == K_FIELD || tag == K_REC_FIELD || tag == K_ELIM {
+        return shared_node(k, tag, x, a, b, c, null)
+    }
+    return make_term(k, tag, x, a, b, c)
+}
+
+// Repeated partial applications reconstruct the same dependent types,
+// methods and neutral spines. Reuse by identity including nominal binders
+// and global symbols, without performing conversion during construction.
+fn shared_node(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term, symbol: *Global) -> *Term {
+    var hash = tag * 2246822519
+    if a != null { hash += a.node_id * 2654435761 }
+    if b != null { hash += b.node_id * 3266489917 }
+    if c != null { hash += c.node_id * 668265263 }
+    if x != null { hash += x.node_id * 374761393 }
+    let index = (hash >> (32 - SHARING_BITS)) & (SHARING_SLOTS - 1)
+    let old = k.shared[index]
+    if old != null && old.kind == tag && old.x == x && old.a == a && old.b == b && old.c == c &&
+        old.symbol == symbol {
+        return old
+    }
+    let t = make_term(k, tag, x, a, b, c)
+    t.symbol = symbol
+    k.shared[index] = t
+    return t
+}
+
+fn make_term(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
     spend(k)
     let t = fresh_term(k, tag)
     t.a = a
@@ -212,9 +262,11 @@ fn new_kernel(mem: *Arena, site: *Token, limits: *CubicalOptions) -> *Kernel {
     if limits.budget == 0 { limits.budget = DEFAULT_CUBICAL_BUDGET }
     if limits.total == 0 { limits.total = DEFAULT_CUBICAL_TOTAL }
     k.limits = limits
+    k.inductions = alloc_array(Induction, mem, INDUCTION_SLOTS)
     k.equal_pairs = alloc_array(EqualPair, mem, EQUALITY_SLOTS)
     k.substitutions = alloc_array(Substitution, mem, SUBSTITUTION_SLOTS)
-    k.spines = alloc_array(*Term, mem, SPINE_SLOTS)
+    k.free_sets = alloc_array(*FreeVars, mem, FREE_SLOTS)
+    k.shared = alloc_array(*Term, mem, SHARING_SLOTS)
     k.levels = alloc_array(LevelEntry, mem, LEVEL_SLOTS)
     // The two shared endpoints are setup, outside any declaration.
     k.low = fresh_term(k, K_LOW)
@@ -255,9 +307,7 @@ fn k_named(k: *Kernel, tag: i64, g: *Global, a: *Term, b: *Term) -> *Term {
 }
 
 fn k_scoped(k: *Kernel, tag: i64, g: *Global, a: *Term, b: *Term, slot: *Term) -> *Term {
-    let t = k_node(k, tag, a, b, slot)
-    t.symbol = g
-    return t
+    return shared_node(k, tag, null, a, b, slot, g)
 }
 
 fn k_tag(k: *Kernel, ty: *Ty, index: i64) -> *Term {
@@ -270,6 +320,7 @@ fn k_tag(k: *Kernel, ty: *Ty, index: i64) -> *Term {
 fn k_free(k: *Kernel, t: *Term, x: *Term) -> bool {
     if t == null { return false }
     var it = t.free
+    if it == null || (it.mask & (1 << (x.n & 63))) == 0 { return false }
     while it != null && it.block > x.n / 64 {
         spend(k)
         it = it.next
@@ -288,31 +339,17 @@ fn k_pair(k: *Kernel, a: *Term, b: *Term) -> *Term {
     return k_node(k, K_PAIR, a, b, null)
 }
 
-// Reuse exact neutral applications and projections. Repeating a chain
-// of projections otherwise gives even the same argument a new node ID,
-// defeating the substitution cache for large dependent structures.
-fn neutral_spine(k: *Kernel, tag: i64, head: *Term, arg: *Term) -> *Term {
-    var hash = head.node_id * 2654435761 + tag * 2246822519
-    if arg != null { hash += arg.node_id * 3266489917 }
-    let index = (hash >> (32 - SPINE_BITS)) & (SPINE_SLOTS - 1)
-    let prev = k.spines[index]
-    if prev != null && prev.kind == tag && prev.a == head && prev.b == arg { return prev }
-    let t = k_node(k, tag, head, arg, null)
-    k.spines[index] = t
-    return t
-}
-
 fn k_proj(k: *Kernel, tag: i64, p: *Term) -> *Term {
     if p.kind == K_PAIR {
         if tag == K_FST { return p.a }
         return p.b
     }
-    return neutral_spine(k, tag, p, null)
+    return k_node(k, tag, p, null, null)
 }
 
 fn k_app(k: *Kernel, f: *Term, arg: *Term) -> *Term {
     if f.kind == K_LAM { return k_sub(k, f.a, f.x, arg) }
-    return neutral_spine(k, K_APP, f, arg)
+    return k_node(k, K_APP, f, arg, null)
 }
 
 fn k_lambda(k: *Kernel, x: *Term, body: *Term) -> *Term {
