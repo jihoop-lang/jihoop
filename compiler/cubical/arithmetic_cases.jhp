@@ -1,0 +1,264 @@
+// Keep disjunctions as choices until the current facts require a split.
+// A null formula is true. A leaf states that its integer form is >= 0.
+// The variable mask is only a hint for selecting a useful case first.
+struct ArithmeticFormula {
+    form: *Linear
+    both: bool
+    equation: bool
+    left: *ArithmeticFormula
+    right: *ArithmeticFormula
+    mask: i64
+}
+
+fn linear_mask(v: *Prover, form: *Linear) -> i64 {
+    var result = 0
+    var i = 0
+    while i < v.variables {
+        if form.coeff[i] != 0 { result = result | 1 << i }
+        i += 1
+    }
+    return result
+}
+
+fn leaf_formula(v: *Prover, form: *Linear) -> *ArithmeticFormula {
+    let f = alloc_one(ArithmeticFormula, v.mem)
+    f.form = form
+    f.mask = linear_mask(v, form)
+    return f
+}
+
+fn combine_formula(v: *Prover, x: *ArithmeticFormula, y: *ArithmeticFormula, both: bool) -> *ArithmeticFormula {
+    linear_step(v)
+    if x == null || y == null {
+        if !both { return null }
+        if x == null { return y }
+        return x
+    }
+    let f = alloc_one(ArithmeticFormula, v.mem)
+    f.both = both
+    f.left = x
+    f.right = y
+    f.mask = x.mask | y.mask
+    return f
+}
+
+fn relation_formula(a: *Arithmetic, op: i64, x: *Term, y: *Term) -> *ArithmeticFormula {
+    let v = &a.search
+    let left = arithmetic_form(a, x)
+    let right = arithmetic_form(a, y)
+    // Equality gives two simultaneous bounds. Disequality gives two
+    // strict alternatives. The other comparisons each give one bound.
+    let cases = relation(v, null, op, left, right)
+    let row = leaf_formula(v, cases.facts.form)
+    if cases.next != null { return combine_formula(v, row, leaf_formula(v, cases.next.facts.form), false) }
+    if cases.facts.next != null {
+        let pair = combine_formula(v, row, leaf_formula(v, cases.facts.next.form), true)
+        pair.equation = true
+        return pair
+    }
+    return row
+}
+
+// For if c then y else n, a literal arm gives a conjunction or a
+// disjunction. For example !(c && y) is !c || !y. These overlapping
+// cases cover the counterexamples without expanding c twice.
+fn condition_formula(a: *Arithmetic, t: *Term, truth: bool) -> *ArithmeticFormula {
+    let v = &a.search
+    linear_step(v)
+    if t.kind == K_TAG {
+        if t.n == (truth as i64) { return null }
+        return leaf_formula(v, linear_number(v, -1))
+    }
+    if t.kind == K_INTEGER_OP {
+        let op = if truth { t.n } else { opposite_relation(t.n) }
+        return relation_formula(a, op, t.a, t.b)
+    }
+    if t.kind != K_CASE { error(v.site, "expected an arithmetic condition") }
+    let no = t.b.a
+    let yes = t.b.b.a
+    if no.kind == K_TAG || yes.kind == K_TAG {
+        let literal = if no.kind == K_TAG { no } else { yes }
+        let arm = if no.kind == K_TAG { yes } else { no }
+        let both = literal.n != (truth as i64)
+        let selector = condition_formula(a, t.a, both == (no.kind == K_TAG))
+        let branch = condition_formula(a, arm, truth)
+        return combine_formula(v, selector, branch, both)
+    }
+    let x = combine_formula(v, condition_formula(a, t.a, false), condition_formula(a, no, truth), true)
+    let y = combine_formula(v, condition_formula(a, t.a, true), condition_formula(a, yes, truth), true)
+    return combine_formula(v, x, y, false)
+}
+
+fn equation_formula(a: *Arithmetic, goal: *Term, truth: bool) -> *ArithmeticFormula {
+    let v = &a.search
+    if goal.a.kind == K_DATA {
+        let test = boolean_assertion(goal)
+        if test != null { return condition_formula(a, test, truth == assertion_value(goal)) }
+        let no = combine_formula(v, condition_formula(a, goal.b, false), condition_formula(a, goal.c, !truth), true)
+        let yes = combine_formula(v, condition_formula(a, goal.b, true), condition_formula(a, goal.c, truth), true)
+        return combine_formula(v, no, yes, false)
+    }
+    var x = goal.b
+    var y = goal.c
+    if goal.a.kind == K_WORD_TYPE {
+        x = embed_word(v.q.k, x)
+        y = embed_word(v.q.k, y)
+    }
+    return relation_formula(a, if truth { OP_EQ } else { OP_NE }, x, y)
+}
+
+struct ArithmeticChoice {
+    formula: *ArithmeticFormula
+    goal: bool
+    next: *ArithmeticChoice
+}
+
+struct ArithmeticBranch {
+    facts: *Fact
+    equations: *Fact
+    choices: *ArithmeticChoice
+    focus: i64
+}
+
+fn expose_formula(a: *Arithmetic, branch: *ArithmeticBranch, f: *ArithmeticFormula, goal: bool) {
+    if f == null { return }
+    let v = &a.search
+    linear_step(v)
+    if f.form != null {
+        branch.facts = linear_fact(v, f.form, branch.facts)
+        if goal {
+            branch.focus = branch.focus | f.mask
+            branch.equations = linear_fact(v, f.form, branch.equations)
+        }
+    } else if f.both {
+        if f.equation && !goal {
+            branch.equations = linear_fact(v, f.left.form, linear_fact(v, f.right.form, branch.equations))
+        }
+        expose_formula(a, branch, f.left, goal)
+        expose_formula(a, branch, f.right, goal)
+    } else {
+        let choice = alloc_one(ArithmeticChoice, v.mem)
+        choice.formula = f
+        choice.goal = goal
+        choice.next = branch.choices
+        branch.choices = choice
+    }
+}
+
+fn mask_size(mask: i64) -> i64 {
+    var bits = mask
+    var n = 0
+    while bits != 0 { bits = bits & (bits - 1); n += 1 }
+    return n
+}
+
+// A negated conjunction can be checked one conjunct at a time. Prefer
+// premise choices mentioning its variables and few unrelated columns.
+fn select_choice(v: *Prover, branch: *ArithmeticBranch) -> i64 {
+    var p = branch.choices
+    var best = -100
+    var index = 0
+    var selected = 0
+    while p != null {
+        linear_step(v)
+        if p.goal { return index }
+        let mask = p.formula.mask
+        let score = 8 * mask_size(mask & branch.focus) - mask_size(mask)
+        if score > best { best = score; selected = index }
+        p = p.next
+        index += 1
+    }
+    return selected
+}
+
+fn take_choice(v: *Prover, branch: *ArithmeticBranch, number: i64) -> *ArithmeticChoice {
+    var link = &branch.choices
+    var p = branch.choices
+    var pos = number
+    while p != null && pos > 0 {
+        linear_step(v)
+        *link = alloc_one(ArithmeticChoice, v.mem)
+        **link = *p
+        link = &(*link).next
+        p = p.next
+        pos -= 1
+    }
+    if p == null { error(v.site, "unknown arithmetic case split") }
+    *link = p.next
+    return p
+}
+
+// Discarding rows can only weaken a search. Every selected row is
+// still addressed in the complete reconstructed branch on replay.
+fn search_branch(a: *Arithmetic, branch: *ArithmeticBranch, facts: *Fact) -> *Elimination {
+    let v = &a.search
+    if branch.focus != 0 {
+        var direct: *Fact = null
+        var f = facts
+        while f != null {
+            linear_step(v)
+            let mask = linear_mask(v, f.form)
+            let overlap = mask & branch.focus
+            if overlap == mask || (overlap != 0 && mask_size(mask) <= 2) {
+                direct = linear_fact(v, f.form, direct)
+            }
+            f = f.next
+        }
+        let found = refutation(v, direct)
+        if found != null { return found }
+    }
+    if branch.equations != null {
+        let found = refutation(v, branch.equations)
+        if found != null { return found }
+    }
+    // Try a relevant disjunction before projecting a dense system.
+    // A disconnected disjunction need not delay an ordinary refutation.
+    var choice = branch.choices
+    while choice != null {
+        linear_step(v)
+        if (choice.formula.mask & branch.focus) != 0 { return null }
+        choice = choice.next
+    }
+    return refutation(v, facts)
+}
+
+// A leaf may refute a prefix before any remaining choices are used.
+// At a split replay checks both branches of the selected disjunction.
+// The heuristic and the elimination search do not run during replay.
+fn prove_arithmetic_branch(a: *Arithmetic, branch: *ArithmeticBranch, proof: **Syntax,
+    proposing: bool, wanted: *Term) {
+    let v = &a.search
+    var node = *proof
+    let split_goal = proposing && branch.choices != null && branch.choices.goal
+    if !split_goal && (proposing || node == null || node.kind != S_LINEAR_SPLIT) {
+        var facts = branch.facts
+        if a.products != null { facts = nonlinear_facts(a, facts) }
+        if !proposing { check_refutation(a, facts, node); return }
+        let row = search_branch(a, branch, facts)
+        if row != null {
+            *proof = propose_arithmetic(a, facts, row, 1)
+            check_refutation(a, facts, *proof)
+            return
+        }
+        if branch.choices == null { goal_error(v.q, v.site, wanted, "no linear refutation for this arithmetic goal") }
+    }
+    if proposing {
+        arithmetic_budget(a)
+        node = syntax(v.q.compiler, S_LINEAR_SPLIT, v.site)
+        node.c = syntax(v.q.compiler, S_WORD, arithmetic_token(v, select_choice(v, branch)))
+        *proof = node
+    }
+    if node.name != null || node.next != null || node.motives != null {
+        error(v.site, "unexpected arithmetic split operand")
+    }
+    a.branches += 1
+    if a.branches > ARITH_BRANCHES { error(v.site, "arithmetic case split limit exceeded") }
+    a.replayed += 1
+    if a.replayed > ARITH_NODES { error(v.site, "arithmetic certificate limit exceeded") }
+    let choice = take_choice(v, branch, refutation_number(v, node.c))
+    var other = *branch
+    expose_formula(a, branch, choice.formula.left, choice.goal)
+    expose_formula(a, &other, choice.formula.right, choice.goal)
+    prove_arithmetic_branch(a, branch, &node.a, proposing, wanted)
+    prove_arithmetic_branch(a, &other, &node.b, proposing, wanted)
+}

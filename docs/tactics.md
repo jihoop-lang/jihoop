@@ -408,12 +408,27 @@ operations. Thus `x + 1` can exceed the signed maximum even for an
 monomials as independent integers. A nonlinear fact such as
 `x * x >= 0` can escape this search.
 
-For each branch the search proposes a tree of positive combinations
-and integer rounding steps. Replay rechecks the premises, reconstructs
-all branches and checks every tree with exact constants. Each must
-give a negative constant and zero variable coefficients. The arithmetic
-rules, translation of comparisons and replay checker are trusted. Search
-is incomplete. Failure to find a proof gives no counterexample.
+For a conjunction, `omega` can check each conjunct separately. It first
+uses unconditional facts, then splits disjunctions that mention the
+variables in the current goal. In this example the bound on `x` uses the
+first disjunction, and the bound on `y` uses the second.
+
+```jihoop check
+theorem bits(x: MathInt, y: MathInt,
+    h: Path(Bool, (x == 0 || x == 1) && (y == 0 || y == 1), true))
+    -> Path(Bool, x <= 1 && y <= 1, true) by {
+    omega
+}
+```
+
+Replay reconstructs the premises and checks both children at each
+split. A branch can close early if its current facts already imply a
+contradiction. Each leaf combines inequalities with positive weights
+and integer rounding steps. Replay checks with exact constants that
+the result has zero variable coefficients and a negative constant.
+The arithmetic rules, translation of comparisons and replay checker
+are trusted. Search is incomplete. Failure to find a proof gives no
+counterexample.
 
 The limits include 64 premises, 32 nonconstant monomials, 256 cases
 and 8,192 proof nodes. The [linear search limits](symbolic.md#limits)
