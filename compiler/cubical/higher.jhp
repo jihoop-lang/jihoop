@@ -4,6 +4,7 @@
 struct HitGroup {
     first: *Higher
     last: *Higher
+    levels: *Term
     members: i64
     constructors: i64
     active: bool
@@ -20,6 +21,8 @@ struct Higher {
     next: *Higher
     params: *Syntax
     sort: *Syntax
+    universes: *UniverseParam
+    level: *Term
     parameters: *CellInput
     indices: *CellInput
     independent_indices: bool
@@ -62,6 +65,7 @@ fn higher_signature(c: *Compiler, g: *Global, mutual: *HitGroup) {
     group.last = h
     group.members += 1
     if group.members > 128 { error(g.token, "too many mutual higher inductive types") }
+    h.universes = universe_params(c, universe_args(c, true))
     if eat(c, "(") { h.params = pure_args(c, ")", true) }
     if eat(c, ":") { h.sort = pure_until(c, 1, true) }
     expect(c, "{")
@@ -146,7 +150,9 @@ fn cell_inputs(q: *Logic, params: *Syntax, self: *Term) -> *CellInput {
         let dom = pure_type(q, p.a)
         a.ty = dom.val
         if self != null {
-            if !small_sort(dom.ty) { error(p.name, "constructor fields must be small types") }
+            if !within_level(q.k, dom.ty, self.symbol.higher.level) {
+                error(p.name, "constructor fields must be small enough for the declared universe")
+            }
             let group = self.symbol.higher.group
             let entry = lookup(q.compiler, p.name)
             if entry != null && entry.higher != null && entry.higher.group == group &&
@@ -322,7 +328,16 @@ fn check_header(q: *Logic, h: *Higher) -> *Term {
         param = param.next
     }
     let params = cell_spine(k, h.parameters)
-    h.self = k_named(k, K_HIT, h.symbol, params, null)
+    h.self = k_scoped(k, K_HIT, h.symbol, params, null, h.group.levels)
+    var end = h.sort
+    while end != null && end.kind == S_PI { end = end.a }
+    h.level = universe(k, 0)
+    if end != null {
+        if end.kind != S_NAME || universe_name(end.site) < 0 {
+            error(end.site, "a higher inductive family must end in Type at a universe level")
+        }
+        h.level = pure_type(q, end).val
+    }
     var s = h.sort
     var last: *CellInput = null
     while s != null && s.kind == S_PI {
@@ -333,9 +348,6 @@ fn check_header(q: *Logic, h: *Higher) -> *Term {
         if last == null { h.indices = a } else { last.next = a }
         last = a
         s = s.a
-    }
-    if s != null && (s.kind != S_NAME || universe_name(s.site) != 0 || !small_sort(pure_type(q, s).val)) {
-        error(s.site, "a higher inductive family must end in Type")
     }
     // Decide from the declaration, so specializing a parameter never
     // changes the rule used for transport. Later indices may depend on
@@ -350,13 +362,14 @@ fn check_header(q: *Logic, h: *Higher) -> *Term {
         }
         index = index.next
     }
-    let sort = universe(k, 0)
     var applied = h.self
-    if h.indices != null { applied = k_named(k, K_HIT, h.symbol, params, cell_spine(k, h.indices)) }
-    let family = abstract_inputs(k, h.indices, judgment(k, applied, sort))
+    if h.indices != null {
+        applied = k_scoped(k, K_HIT, h.symbol, params, cell_spine(k, h.indices), h.group.levels)
+    }
+    let family = abstract_inputs(k, h.indices, judgment(k, applied, h.level))
     h.checked = abstract_inputs(k, h.parameters, family)
     if h.group.members == 1 { return null }
-    return abstract_inputs(k, h.parameters, judgment(k, sort, universe(k, 1))).ty
+    return abstract_inputs(k, h.parameters, judgment(k, h.level, shift_sort(k, h.level, 1))).ty
 }
 
 // Visit dependencies before their user. Two paths on different members
@@ -371,6 +384,7 @@ fn visit_cell(parent: *Logic, cell: *Cell) {
     let saved = begin_work(parent.k, cell.symbol.token, "constructor")
     let q = global_scope(parent)
     q.cell = cell
+    q.universes = h.universes
     var p = h.parameters
     while p != null {
         assume(q, p.variable.name, judgment(q.k, p.variable, p.ty))
@@ -389,7 +403,22 @@ fn check_group(q: *Logic, group: *HitGroup) {
     var signature: *Term = null
     while h != null {
         let saved = begin_work(q.k, h.symbol.token, "hit")
-        let params = check_header(global_scope(q), h)
+        // One set of rigid levels per mutual block. Members can choose
+        // different names for the same level parameters, in order.
+        if h == group.first { group.levels = bind_universes(q.k, h.universes) }
+        else {
+            var arg = group.levels
+            var p = h.universes
+            while p != null && arg != null {
+                p.sort = arg.a
+                p = p.next
+                arg = arg.b
+            }
+            if p != null || arg != null { error(h.symbol.token, "mutual types must share their universe parameters") }
+        }
+        let scope = global_scope(q)
+        scope.universes = h.universes
+        let params = check_header(scope, h)
         if signature != null {
             require_same(q.k, h.symbol.token, params, signature, "mutual types must share their parameters")
         }
@@ -435,4 +464,37 @@ fn check_higher(q: *Logic, g: *Global) -> *Judgment {
     }
     if g.cell != null { return g.cell.checked }
     return h.checked
+}
+
+// A constructor carries its parent type in a. A type carries the level
+// arguments in c, independently of its parameters and indices. Even an
+// empty family can have distinct instances at different levels.
+fn hit_levels(t: *Term) -> *Term {
+    if t.kind == K_CELL { return t.a.c }
+    return t.c
+}
+
+fn hit_specialize(k: *Kernel, h: *Higher, value: *Judgment, levels: *Term) -> *Judgment {
+    if levels == h.group.levels { return value }
+    return judgment(k, specialize_levels(k, value.val, h.universes, levels),
+        specialize_levels(k, value.ty, h.universes, levels))
+}
+
+// Recursive occurrences cannot instantiate a fresh level. Checking
+// this before forming the type also rules out nonuniform occurrences
+// under type aliases, indices and nested container arguments.
+fn use_higher(q: *Logic, g: *Global, args: *Syntax) -> *Judgment {
+    let h = g.higher
+    if h.universes == null && args != null { error(g.token, "unexpected universe arguments") }
+    let value = check_higher(q, g)
+    if h.universes == null { return value }
+    if h.group.active {
+        if args != null {
+            let levels = level_arguments(q, h.universes, args, true)
+            require_same(q.k, args.site, levels, h.group.levels, "recursive occurrence changes universe arguments")
+        }
+        return value
+    }
+    let levels = level_arguments(q, h.universes, args, args != null)
+    return hit_specialize(q.k, h, value, levels)
 }

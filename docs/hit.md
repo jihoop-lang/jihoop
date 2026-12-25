@@ -92,9 +92,42 @@ endpoint the method must return `u`, and at the right endpoint it must
 return `v`. The proof that `B` is a proposition supplies that path.
 Returning `u` at both ends would lose the second condition.
 
+## Universe levels
+
+The box below can store a value of any type, including a type itself.
+In `pack(Type, Bool)` the parameter `Type` lives in `Type1`, so the box
+has type `Box.{1}(Type)`. The eliminator infers the same level from its input.
+
+```jihoop check
+hit Box.{u}(A: Type.{u}) : Type.{u} {
+    pack(x: A): Box(A)
+}
+
+def unpack.{u}[A: Type.{u}](b: Box.{u}(A)) -> A {
+    match b { pack(x) => x }
+}
+
+theorem large : Path(Type, unpack(pack(Type, Bool)), Bool) { refl }
+```
+
+A family ends in the declared universe, defaulting to `Type`. Each field
+and index domain must live at or below that level for **all** values of
+the level parameters. For instance `hit T : Type1 { tag(A: Type): T }`
+can store small types. Changing the result to `Type` would put the
+universe itself into a field at its own level and fails the check.
+Use `Type.{max(u, v)}` to accommodate fields from two universes.
+
+References in the same declaration or mutual block keep the declared
+levels. Outside the block, supply levels with `Box.{1}` or let the
+[universe matcher](cubical.md#universe-parameters) infer them from the
+leading type arguments. Unconstrained levels default to zero. Constructors
+inherit the family's levels. Pattern matching gets them from the scrutinee.
+See [large families](../examples/large_families.jhp) for a truncation
+with a path constructor, a map between universes and a computation on paths.
+
 ## Computation and scope
 
-- Declarations live in `Type`. Constructor fields are small. Each
+- Each
   constructor returns the declared family at its original parameters,
   possibly under nested `Path` and `PathP` types. Fields may depend on
   earlier nonrecursive fields. A direct recursive field can use the

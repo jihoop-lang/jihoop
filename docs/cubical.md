@@ -204,7 +204,7 @@ a value and calls from runtime code also use level zero by default.
 Specialize a name explicitly to pass a higher-level instance as a value
 or to apply it in stages, as in `maps.{1, 0}(Type)(Bool)`.
 Levels are separate from term arguments and are erased at runtime.
-[Inductive families](families.md) still have small fibers and end in `Type`.
+[Higher inductive types](hit.md#universe-levels) can also bind levels and declare their result universe.
 
 ## Dimensions and composition
 

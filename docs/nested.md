@@ -39,7 +39,7 @@ container constructors. It can also keep indices, turning
 `Vec(Tree(A), n)` into `Vec(Bool, n)`.
 
 The default applies when the result at each mapped element is a known
-small type independent of that element. A plain case split without
+type independent of that element and in the universe of the mapped parameter. A plain case split without
 induction hypotheses needs no traversal.
 
 ## Nested function calls
@@ -72,7 +72,7 @@ theorem step(m: Nat, n: Nat) -> Path(Nat, ack(suc(m), suc(n)), ack(m, ack(suc(m)
 
 - The [checker](../compiler/cubical/nested.jhp) examines normalized
   constructor types before substituting the container's parameters.
-  Each parameter carrying recursion has type `Type` and can appear as
+  Each parameter carrying recursion has type `Type.{u}` at some level `u` and can appear as
   a whole field, or as a uniform parameter of a recursive container
   call. A field such as `A -> Bool` in `Consumer(A)` rules out
   `Consumer(Tree)`. Later fields and indices cannot depend on a mapped

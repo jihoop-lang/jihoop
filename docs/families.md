@@ -91,7 +91,9 @@ higher cell must agree with the methods of its boundary on all faces.
 - Every member of a mutual group has the same parameter types in the
   same order. Names can differ. Index types may differ between members.
   Write dependent indices as `(x: A) -> Path(A, x, x) -> Type`. Each
-  index type and each constructor field must be small.
+  index type and constructor field must fit the family's
+  [result universe](hit.md#universe-levels). Members of a mutual block
+  share their ordered universe parameters and result level.
 - Direct recursive fields can use any member at the original parameters.
   Their indices can refer to earlier nonrecursive fields. Result indices
   can also vary with cell dimensions. An [inductive-inductive block](inductive.md)
