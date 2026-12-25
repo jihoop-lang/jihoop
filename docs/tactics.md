@@ -342,6 +342,34 @@ The limits include 64 premises, 32 nonconstant monomials, 256 cases
 and 8,192 proof nodes. The [linear search limits](symbolic.md#limits)
 on coefficients, constants and work also apply.
 
+## Squares and products
+
+`nlinarith` adds a bounded set of consequences to each `omega` branch.
+For `boundSquare`, both `x` and `7 - x` are nonnegative. Expanding their
+product gives `7 * x - x * x >= 0`. For `cross`, the checker uses the
+nonnegativity of the square of `x - y`.
+
+```jihoop check
+theorem boundSquare(x: MathInt, h: Path(Bool, 0 <= x && x <= 7, true))
+    -> Path(Bool, x * x <= 7 * x, true) by {
+    nlinarith only [h]
+}
+
+theorem cross(x: MathInt, y: MathInt) -> Path(Bool, 2 * x * y <= x * x + y * y, true) by {
+    nlinarith
+}
+```
+
+The checker reconstructs these facts from the original expressions
+on replay. It recognizes monomials with all exponents even, up to 16
+explicit squares at the sides of comparisons, and the squares of
+`x + y` and `x - y` when the monomial `x * y` occurs. It takes one round
+of pairwise products from at most 12 nonnegative linear forms. Each
+factor can have up to eight terms and a sum of absolute coefficients
+up to 8,192, including the constant. A product is kept only when all
+its nonconstant monomials already have columns. This does not decide
+general nonlinear integer arithmetic.
+
 ## Proof checking
 
 The compiler uses the goals to build a proof expression. Each branch of

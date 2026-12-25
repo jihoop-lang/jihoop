@@ -4,6 +4,10 @@
 const ARITH_PREMISES = 64
 const ARITH_BRANCHES = 256
 
+fn arithmetic_tactic(t: *Token) -> bool {
+    spelled(t, "linarith") || spelled(t, "nlinarith") || spelled(t, "omega")
+}
+
 fn arithmetic_arguments(c: *Compiler, step: *Syntax) {
     if eat(c, "only") { step.b = syntax(c, S_NAME, c.prev) }
     if !eat(c, "[") {
@@ -43,7 +47,7 @@ fn tactic_arithmetic(q: *Logic, step: *Syntax) -> *Syntax {
     if step.b == null {
         var it = q.locals
         while it != null {
-            if visible_assumption(q, it) && arithmetic_path(q, it.term.ty, spelled(step.site, "omega")) {
+            if visible_assumption(q, it) && arithmetic_path(q, it.term.ty, !spelled(step.site, "linarith")) {
                 let arg = syntax(q.compiler, S_NAME, it.name)
                 arg.next = proof.a
                 proof.a = arg
@@ -60,6 +64,9 @@ struct Arithmetic {
     columns: [LIN_VARS]*Power
     nodes: i64
     replayed: i64
+    products: *PolynomialContext
+    squares: *Fact
+    square_count: i64
 }
 
 // Copy a closed MathInt magnitude into the symbolic engine's wider
@@ -85,22 +92,23 @@ fn linear_integer(v: *Prover, value: *Term) -> *Linear {
 // A distinct nonconstant monomial denotes one integer throughout this
 // proof. Treating products as independent variables loses information
 // but preserves every possible assignment of the original expressions.
-fn arithmetic_column(a: *Arithmetic, powers: *Power) -> i64 {
+fn arithmetic_column(a: *Arithmetic, powers: *Power, known: bool) -> i64 {
     let v = &a.search
     var i = 0
     while i < v.variables {
         if compare_powers(v.q.k, a.columns[i], powers) == 0 { return i }
         i += 1
     }
+    if known { return -1 }
     if i == LIN_VARS { error(v.site, "too many arithmetic monomials") }
     a.columns[i] = powers
     v.variables += 1
     i
 }
 
-fn arithmetic_form(a: *Arithmetic, term: *Term) -> *Linear {
+fn arithmetic_polynomial(a: *Arithmetic, poly: *RingTerm, known: bool) -> *Linear {
     let v = &a.search
-    var item = expand_polynomial(a.polynomials, term)
+    var item = poly
     var z = linear_number(v, 0)
     if item != null && item.powers == null {
         z = linear_integer(v, item.coefficient)
@@ -109,11 +117,22 @@ fn arithmetic_form(a: *Arithmetic, term: *Term) -> *Linear {
     while item != null {
         let c = item.coefficient
         if c.a.a != null || c.a.n > LIN_COEFF { error(v.site, "symbolic coefficient too large") }
-        let col = arithmetic_column(a, item.powers)
+        let col = arithmetic_column(a, item.powers, known)
+        if col < 0 { return null }
         z.coeff[col] = c.n * c.a.n
         item = item.next
     }
     z
+}
+
+fn arithmetic_form(a: *Arithmetic, term: *Term) -> *Linear {
+    let form = arithmetic_polynomial(a, expand_polynomial(a.polynomials, term), false)
+    if a.products != null && a.square_count < MAX_SQUARES && term.kind == K_INTEGER_OP &&
+        term.n == OP_MUL && k_same(a.search.q.k, term.a, term.b) {
+        a.squares = linear_fact(&a.search, form, a.squares)
+        a.square_count += 1
+    }
+    form
 }
 
 // A signed bound is valid only for the direct embedding of a word.
@@ -212,13 +231,16 @@ fn arithmetic_restrict(a: *Arithmetic, cases: *Alternatives, goal: *Term, truth:
 }
 
 fn check_arithmetic(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
-    if s.c != null || s.motives != null || s.name != null { error(s.site, "unexpected arithmetic operand") }
-    let split = spelled(s.site, "omega")
+    if !arithmetic_tactic(s.site) || s.c != null || s.motives != null || s.name != null {
+        error(s.site, "unexpected arithmetic operand")
+    }
+    let split = !spelled(s.site, "linarith")
     if !arithmetic_path(q, wanted, split) {
         goal_error(q, s.site, wanted, "expected an integer equation or arithmetic comparison")
     }
     let a = alloc_one(Arithmetic, q.k.mem)
     a.polynomials = polynomial_context(q.k)
+    if spelled(s.site, "nlinarith") { a.products = polynomial_context(q.k) }
     let v = &a.search
     v.mem = arena()
     v.q = q
@@ -241,7 +263,8 @@ fn check_arithmetic(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     let proposing = q.proof_mode == PROOF_DRAFT && s.b == null
     var proof = &s.b
     while cases != null {
-        let facts = arithmetic_bounds(a, cases.facts)
+        var facts = arithmetic_bounds(a, cases.facts)
+        if a.products != null { facts = nonlinear_facts(a, facts) }
         if proposing {
             let row = refutation(v, facts)
             if row == null { goal_error(q, s.site, wanted, "no linear refutation for this arithmetic goal") }

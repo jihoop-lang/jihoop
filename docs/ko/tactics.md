@@ -326,6 +326,33 @@ theorem split(x: MathInt, y: MathInt, h: Path(Bool, x < 0 || y < 0, true),
 최대 64개 전제, 상수가 아닌 단항식 32개, 256개 경우와 증명 노드 8,192개를
 지원합니다. [선형 탐색](symbolic.md)의 계수, 상수, 작업량 한도도 적용됩니다.
 
+## 제곱과 곱의 부등식
+
+`nlinarith`는 `omega`가 만든 각 분기에 몇 가지 부등식을 추가합니다.
+`boundSquare`에서 `x`와 `7 - x`는 모두 0 이상입니다. 두 식의 곱을 전개하면
+`7 * x - x * x >= 0`입니다. `cross`에서는 `x - y`의 제곱이 0 이상이라는
+사실을 사용합니다.
+
+```jihoop check
+theorem boundSquare(x: MathInt, h: Path(Bool, 0 <= x && x <= 7, true))
+    -> Path(Bool, x * x <= 7 * x, true) by {
+    nlinarith only [h]
+}
+
+theorem cross(x: MathInt, y: MathInt) -> Path(Bool, 2 * x * y <= x * x + y * y, true) by {
+    nlinarith
+}
+```
+
+재검사기는 원래 식에서 이 부등식들을 복원합니다. 모든 지수가 짝수인
+단항식과 비교식 양변에 직접 쓴 제곱을 최대 16개까지 인식합니다.
+`x * y`가 나타나면 `x + y`와 `x - y`의 제곱도 고려합니다.
+0 이상인 선형식 최대 12개에서 두 식을 골라 곱하는 단계를 한 번 수행합니다.
+각 인수는 상수항을 포함해 최대 8개 항으로 이루어지며, 계수 절댓값의
+합은 8,192 이하여야 합니다. 곱을 전개한 결과에서 상수가 아닌 단항식
+모두가 기존 부등식에 나타나는 경우에만 그 곱을 사용합니다.
+일반적인 비선형 정수 산술을 모두 판정하지는 않습니다.
+
 ## 증명 검사
 
 컴파일러는 목표를 이용해 증명 식을 만듭니다. `cases`와 `decide`의 각
