@@ -1,15 +1,22 @@
 // A face specializes the entire local context. In particular, the type of
 // a variable bound after a dimension can depend on that dimension.
 fn restrict_locals(q: *Logic, x: *Term, v: *Term) {
+    specialize_locals(q, x, v, null)
+}
+
+fn specialize_locals(q: *Logic, x: *Term, v: *Term, face: *Term) {
+    if face == q.k.high { return }
     var it = q.locals
     var first: *Assumption = null
     var last: *Assumption = null
     while it != null {
         let a = alloc_one(Assumption, q.k.mem)
         a.name = it.name
-        let value = k_sub(q.k, it.term.val, x, v)
-        let ty = k_sub(q.k, it.term.ty, x, v)
-        a.term = judgment(q.k, value, ty)
+        if face != null {
+            a.term = judgment(q.k, on_face(q.k, it.term.val, face), on_face(q.k, it.term.ty, face))
+        } else {
+            a.term = judgment(q.k, k_sub(q.k, it.term.val, x, v), k_sub(q.k, it.term.ty, x, v))
+        }
         if last == null { first = a } else { last.next = a }
         last = a
         it = it.next
@@ -17,11 +24,82 @@ fn restrict_locals(q: *Logic, x: *Term, v: *Term) {
     q.locals = first
 }
 
+// Represent a formula by the dimension whose 1-face it describes. A
+// complementary pair is still nonconstant as a dimension. Its 1-face
+// under intersection is empty and is discarded only when splitting.
+fn check_face(q: *Logic, s: *Syntax, binder: *Token) -> *Term {
+    let k = q.k
+    spend(k)
+    if s.kind == S_NAME {
+        let d = assumption(q, s.site)
+        if d == null || d.ty != null || (binder != null && equal(binder.text, s.site.text)) {
+            error(s.site, "a face must name an outer dimension")
+        }
+        if spelled(s.name, "i0") { return dim_not(k, d.val) }
+        return d.val
+    }
+    q.depth += 1
+    if q.depth > 192 { error(s.site, "face formula too deep") }
+    let a = check_face(q, s.a, binder)
+    let b = check_face(q, s.b, binder)
+    q.depth -= 1
+    if spelled(s.site, "&") { return dim_meet(k, a, b) }
+    return dim_join(k, a, b)
+}
+
+struct FaceBranch {
+    face: *Term
+    body: *Syntax
+    next: *FaceBranch
+}
+
+// Every disjunct has its own restricted context. A nested tactic can
+// choose a different proof on each face. Save the resulting expressions
+// in clause order and reconstruct all restrictions again during replay.
+fn face_branches(q: *Logic, arm: *Syntax, binder: *Token) -> *FaceBranch {
+    let k = q.k
+    k.site = arm.site
+    let extent = check_face(q, arm.b, binder)
+    var first: *FaceBranch = null
+    var last: *FaceBranch = null
+    var body = arm.a
+    var it = extent
+    while it != null {
+        let face = dim_head(it, K_JOIN)
+        it = dim_tail(it, K_JOIN)
+        if on_face(k, k.high, face) == null { continue }
+        if body == null { error(arm.site, "missing proof for composition face") }
+        let branch = alloc_one(FaceBranch, k.mem)
+        branch.face = face
+        branch.body = body
+        if q.proof_mode == PROOF_DRAFT && extent.kind == K_JOIN {
+            branch.body = copy_expression(q, body, 0)
+            if last == null { arm.a = branch.body } else { last.body.next = branch.body }
+        }
+        if q.proof_mode == PROOF_REPLAY { body = body.next }
+        if last == null { first = branch } else { last.next = branch }
+        last = branch
+    }
+    if first == null { error(arm.site, "empty face formula") }
+    if q.proof_mode == PROOF_REPLAY && body != null { error(arm.site, "extra proof for composition face") }
+    return first
+}
+
+fn check_overlaps(k: *Kernel, site: *Token, face: *Term, value: *Term, sides: *Term, message: *u8) {
+    var other = sides
+    while other != null {
+        let overlap = dim_meet(k, face, other.a)
+        require_on(k, site, value, other.b, overlap, message)
+        other = other.c
+    }
+}
+
 fn check_box(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     let k = q.k
     let saved = q.locals
     let i = k_var(k, s.name, true)
-    if spelled(s.site, "comp") { assume(q, s.name, judgment(k, i, null)) }
+    let fixed = homogeneous_box(s.site)
+    if !fixed { assume(q, s.name, judgment(k, i, null)) }
     // A generated hcomp can take its fixed type from the path goal.
     var ty = wanted
     if s.a != null { ty = pure_type(q, s.a).val }
@@ -31,33 +109,35 @@ fn check_box(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     var sides: *Term = null
     var arm = s.c
     while arm != null {
-        let d = assumption(q, arm.name)
-        if d == null || d.ty != null || d.val.kind != K_DIM || equal(s.name.text, arm.name.text) {
-            error(arm.name, "a face must name an outer dimension")
+        var branch = face_branches(q, arm, s.name)
+        while branch != null {
+            let face = branch.face
+            specialize_locals(q, null, null, face)
+            assume(q, s.name, judgment(k, i, null))
+            let value = check_expr(q, branch.body, on_face(k, ty, face)).val
+            q.locals = saved
+            let start = k_sub(k, value, i, k.low)
+            require_same_on(k, arm.site, start, on_face(k, base, face), "composition side disagrees with base", face)
+            let side = k_line(k, i, value)
+            check_overlaps(k, arm.site, face, side, sides, "composition sides disagree on overlap")
+            sides = add_side(k, face, side, sides)
+            branch = branch.next
         }
-        var face = d.val
-        var end = k.high
-        if spelled(arm.b.site, "i0") {
-            face = dim_not(k, face)
-            end = k.low
-        }
-        restrict_locals(q, d.val, end)
-        assume(q, s.name, judgment(k, i, null))
-        let value = check_expr(q, arm.a, on_face(k, ty, face)).val
-        q.locals = saved
-        let start = k_sub(k, value, i, k.low)
-        require_same(k, arm.name, start, on_face(k, base, face), "composition side disagrees with base")
-        let side = k_line(k, i, value)
-        var other = sides
-        while other != null {
-            let overlap = dim_meet(k, face, other.a)
-            require_on(k, arm.name, side, other.b, overlap, "composition sides disagree on overlap")
-            other = other.c
-        }
-        sides = add_side(k, face, side, sides)
         arm = arm.next
     }
-    if spelled(s.site, "hcomp") { return judgment(k, fixed_compose(k, ty, base, sides), ty) }
+    if spelled(s.site, "fill") || spelled(s.site, "hfill") {
+        // The extra i=0 side and the substitution i & j turn the box
+        // into a path. Keep homogeneous HIT composition homogeneous.
+        var body: *Term = null
+        if fixed {
+            let sys = fill_sides(k, k_var(k, null, true), base, sides, i)
+            body = fixed_compose(k, ty, base, sys)
+        } else { body = fill_to(k, i, ty, base, sides, i) }
+        let left = k_sub(k, body, i, k.low)
+        let right = k_sub(k, body, i, k.high)
+        return judgment(k, k_line(k, i, body), k_bind(k, K_PATH, i, ty, left, right))
+    }
+    if fixed { return judgment(k, fixed_compose(k, ty, base, sides), ty) }
     return judgment(k, compose(k, k_line(k, i, ty), base, sides), k_sub(k, ty, i, k.high))
 }
 

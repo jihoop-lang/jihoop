@@ -215,14 +215,17 @@ Dimensions cannot be inspected by an ordinary `if`.
 
 - `comp(i => T, base, { r = i0 => u, r = i1 => v })` composes from
   `T[i0/i]` to `T[i1/i]`. The dimension `i` scopes over the family
-  and sides. Each face names an outer dimension at one endpoint.
-  The checker restricts the context to the face, checks each side
-  against the base at `i0`, and compares sides on every overlap.
+  and sides. The checker restricts the context to each face, checks
+  each side against the base at `i0`, and compares sides on every overlap.
 - `hcomp(T, base, i => { ... })` uses a fixed type. On a specified face
   the result reduces to the corresponding side at `i1`. At a
   [higher inductive type](hit.md#computation-and-scope) with parameters,
   `hcomp` builds a homogeneous box directly. A general `comp` can retain
   transports of the base and sides, even at a constant family.
+- `fill(i => T, base, { ... })` gives the entire dependent path from
+  the base to the composition. For a fixed type use
+  `hfill(T, base, i => { ... })`. Applying the filler to a dimension
+  `r` composes up to `r` using `i & r` and the extra side `r = i0 => base`.
 - `transp(p, r, x)` is transport with a constant side on `r = i1`.
   The type family must be constant there. The case `r = i0` is
   `transport(p, x)`.
@@ -231,6 +234,35 @@ Dimensions cannot be inspected by an ordinary `if`.
   `glue(i, A, B, e, x, y)` requires `fst(e)(x)` and `y` to agree
   on the zero face. `unglue(i, A, B, e, t)` projects to `B`.
   See the [libmath examples](https://jihoop-lang.github.io/libmath/docs/univalence/) for the inverse laws.
+
+### Face formulas and filling
+
+A face equation names an outer dimension at one endpoint. Combine equations
+with `&` for intersection and `|` for union. Intersection binds more tightly.
+Use parentheses to group formulas. The checker specializes the type of every
+local on each component of a union, including when replaying a tactic proof.
+An empty intersection contributes no component. A side with no surviving
+component is an error. The two ends `i = i0 | i = i1` leave the interior open.
+
+In this square of paths, the two opposite corners follow `p` at every
+position along `k`. The other two corners use the filler of the empty box.
+
+```jihoop check
+def corner[A: Type, x: A, y: A](p: Path(A, x, y)) -> Path(A, x, y) {
+    let square = path i => path j => hfill(A, x, k => {
+        (i = i0 & j = i1) | (i = i1 & j = i0) => p(k)
+    })
+    square(i0, i1)
+}
+
+theorem prescribed[A: Type, x: A, y: A](p: Path(A, x, y))
+    -> Path(Path(A, x, y), corner(p), p) { refl }
+```
+
+Add the side `i = i0 => x` on its own line. The compiler reports the
+overlap at `i = i0 & j = i1` because the path `p` can vary with `k`.
+See [the filling example](../examples/filling.jhp) for a path from
+`x` to `transport(p, x)` in a varying type.
 
 ### Boxes of types
 
