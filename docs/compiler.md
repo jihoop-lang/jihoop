@@ -120,6 +120,10 @@ and leaves at most one blank line between statements. It preserves literal
 spellings, nested block comments and the line breaks separating tokens.
 It indents contract clauses separately from fields such as `invariant: *Expr`
 and keeps pointer array types together in `zeroed([8]*i64)`.
+Local `ghost` templates and values in a `verified fn` align with
+`requires`. Shared predicates stay at declaration level.
+The formatter keeps `owns(p) ** reads(q)` together and preserves
+multiplication by a dereferenced value in `x * *p`.
 In proof blocks it keeps the reverse rewrite arrow together in
 `rw <- h` and `simp only [<- h]`.
 It checks delimiters and lexes the result again before writing. Run
