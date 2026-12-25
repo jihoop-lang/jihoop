@@ -18,6 +18,7 @@
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
 | `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일을 검사합니다. |
 | `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
+| `out/jihoop check --faces examples/filling.jhp` | [큐비컬 면 조건](cubical.md#면-조건-살펴보기)을 표로 그려 충돌 위치를 표시합니다. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 네이티브 실행 파일을 만듭니다. |
@@ -81,7 +82,8 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 사용합니다. `JIHOOP_LIB`를 직접 지정했다면 그 경로가 우선합니다.
 
 이름 위에 마우스를 올리면 선언과 추론한 지역 변수 타입을, 전술 위에서는 증명 목표를
-볼 수 있습니다. 자동 완성, 호출 시그니처, 심벌 목록, 참조 찾기, 문서 내 강조,
+볼 수 있습니다. 상자나 Glue 연산 위에 마우스를 올리면 검사한 면 조건을 표로
+보여 줍니다. 자동 완성, 호출 시그니처, 심벌 목록, 참조 찾기, 문서 내 강조,
 이름 변경, `jihoop fmt` 서식 정리도 지원합니다. 작업 공간 심벌은 열린 문서에서
 찾고, 참조 검색은 가져온 파일까지 따라갑니다. 이름을 바꿀 때는 선언과 함께 바꿀
 파일을 열어 두세요. 서버는 확인된 수정 대상 중 닫힌 파일이 있거나 수정안을 컴파일할

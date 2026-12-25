@@ -1,0 +1,239 @@
+// Read the actual restrictions checked by the kernel. Inspection never
+// calls conversion, substitution or dimension normalization. In particular,
+// it cannot warm a proof cache or spend part of a declaration's budget.
+const DIAGRAM_ROWS = 24
+
+struct DiagramRow {
+    site: *Token
+    face: *Term
+    value: *Term
+    point: *Term
+}
+
+struct FaceDiagram {
+    site: *Token
+    owner: *Token
+    binder: *Token
+    base: *Term
+    point: *Term
+    locals: *Assumption
+    count: i64
+    rows: [DIAGRAM_ROWS]DiagramRow
+    rank: i64
+    axes: [3]*Term
+    next: *FaceDiagram
+}
+
+fn start_faces(q: *Logic, s: *Syntax, base: *Term) -> *FaceDiagram {
+    let t = s.site
+    if t.src == null || (!q.k.limits.faces && t.src.index == null) { return null }
+    // Exclude generated boxes, imported implementations and the second
+    // visit to a tactic's expression during replay.
+    if t.next == null || t.src.scope != q.compiler.src.root || q.proof_mode == PROOF_REPLAY { return null }
+    let d = alloc_one(FaceDiagram, q.k.mem)
+    d.site = t
+    d.owner = q.k.work.owner
+    d.binder = s.name
+    d.base = base
+    d.locals = q.locals
+    return d
+}
+
+// Sort active dimensions by binder order. Four means the formula list
+// alone is shown, keeping rendering bounded regardless of the rank.
+fn diagram_axis(d: *FaceDiagram, axis: *Term) {
+    if d.rank > 3 { return }
+    var i = 0
+    while i < d.rank && d.axes[i].n < axis.n { i += 1 }
+    if i < d.rank && d.axes[i] == axis { return }
+    if d.rank == 3 { d.rank = 4; return }
+    var j = d.rank
+    while j > i {
+        d.axes[j] = d.axes[j - 1]
+        j -= 1
+    }
+    d.axes[i] = axis
+    d.rank += 1
+}
+
+fn record_face(d: *FaceDiagram, site: *Token, face: *Term, value: *Term) -> *DiagramRow {
+    if d == null { return null }
+    d.count += 1
+    if d.count > DIAGRAM_ROWS { return null }
+    let row = &d.rows[d.count - 1]
+    row.site = site
+    row.face = face
+    row.value = value
+    var it = face
+    while it != null && it.kind != K_HIGH {
+        let lit = dim_head(it, K_MEET)
+        diagram_axis(d, if lit.kind == K_REV { lit.a } else { lit })
+        it = dim_tail(it, K_MEET)
+    }
+    return row
+}
+
+// Coordinates 0, 1 and 2 stand for i0, a free dimension and i1. In
+// particular, the union of the two endpoints leaves the middle open.
+fn covers_cell(d: *FaceDiagram, face: *Term, x: i64, y: i64, z: i64) -> bool {
+    var it = face
+    while it != null && it.kind != K_HIGH {
+        let lit = dim_head(it, K_MEET)
+        let axis = if lit.kind == K_REV { lit.a } else { lit }
+        var coord = x
+        if axis == d.axes[1] { coord = y }
+        if axis == d.axes[2] { coord = z }
+        if coord != (if lit.kind == K_REV { 0 } else { 2 }) { return false }
+        it = dim_tail(it, K_MEET)
+    }
+    return true
+}
+
+fn diagram_cell(d: *FaceDiagram, conflict: *Term, x: i64, y: i64, z: i64) {
+    if conflict != null && covers_cell(d, conflict, x, y, z) { put(2, "   !"); return }
+    var hit = 0
+    var i = 0
+    while i < d.count {
+        if covers_cell(d, d.rows[i].face, x, y, z) {
+            if hit != 0 { put(2, "   +"); return }
+            hit = i + 1
+        }
+        i += 1
+    }
+    if hit == 0 { put(2, "   ."); return }
+    put(2, if hit < 10 { "   " } else { "  " })
+    put_int(2, hit)
+}
+
+fn diagram_coordinate(i: i64) -> *u8 {
+    if i == 0 { return "i0" }
+    if i == 1 { return " *" }
+    return "i1"
+}
+
+fn diagram_grid(d: *FaceDiagram, conflict: *Term) {
+    put(2, "  columns ")
+    print_term(d.axes[0], 1)
+    if d.rank > 1 {
+        put(2, ", rows ")
+        print_term(d.axes[1], 1)
+    }
+    put(2, "\n")
+    var z = 2
+    while z >= 0 {
+        if d.rank == 3 {
+            put(2, "  ")
+            print_term(d.axes[2], 1)
+            put(2, " = ")
+            put(2, if z == 1 { "*" } else { diagram_coordinate(z) })
+            put(2, "\n")
+        }
+        put(2, "        i0   *  i1\n")
+        var y = 2
+        while y >= 0 {
+            put(2, "  ")
+            put(2, if d.rank == 1 { "  " } else { diagram_coordinate(y) })
+            put(2, " |")
+            var x = 0
+            while x <= 2 {
+                diagram_cell(d, conflict, x, y, z)
+                x += 1
+            }
+            put(2, "\n")
+            if d.rank == 1 { break }
+            y -= 1
+        }
+        if d.rank < 3 { break }
+        z -= 1
+    }
+    put(2, "  * free, . open, + overlap")
+    if conflict != null { put(2, ", ! conflict") }
+    put(2, "\n")
+}
+
+fn diagram_location(t: *Token) {
+    put_int(2, t.line)
+    put(2, ":")
+    put_int(2, t.col)
+}
+
+fn show_faces(d: *FaceDiagram, conflict: *Term) {
+    let site = d.site
+    var offset = 0
+    if site.src.index != null { offset = editor_host.error_offset() }
+    put(2, site.src.path)
+    put(2, ":")
+    diagram_location(site)
+    put(2, " ")
+    put(2, site.text)
+    put(2, " in ")
+    put(2, d.owner.text)
+    if conflict != null { put(2, " (up to the conflict)") }
+    put(2, "\n")
+    var a = d.locals
+    while a != null {
+        if a.term.ty == null && a.name != null && (a.term.val.kind == K_LOW || a.term.val.kind == K_HIGH) {
+            put(2, "  under ")
+            put(2, a.name.text)
+            put(2, " = ")
+            print_term(a.term.val, 1)
+            put(2, "\n")
+        }
+        a = a.next
+    }
+    put(2, "  ")
+    if d.binder != null {
+        put(2, d.binder.text)
+        put(2, " from i0 to i1, base ")
+    } else { put(2, "base type ") }
+    print_term(d.base, 3)
+    if d.point != null {
+        put(2, ", value ")
+        print_term(d.point, 3)
+    }
+    put(2, "\n")
+    var i = 0
+    while i < d.count && i < DIAGRAM_ROWS {
+        let row = &d.rows[i]
+        put(2, "  [")
+        put_int(2, i + 1)
+        put(2, "] ")
+        if row.face.kind == K_HIGH { put(2, "everywhere") }
+        else { print_face(row.face) }
+        put(2, " => ")
+        print_term(row.value, 3)
+        if row.point != null {
+            put(2, ", value ")
+            print_term(row.point, 3)
+        }
+        put(2, " at ")
+        diagram_location(row.site)
+        put(2, "\n")
+        i += 1
+    }
+    if d.count > DIAGRAM_ROWS {
+        put(2, "  ... ")
+        put_int(2, d.count - DIAGRAM_ROWS)
+        put(2, " more faces\n")
+    } else if d.count == 0 { put(2, "  no prescribed sides\n") }
+    else if d.rank > 3 { put(2, "  grid omitted above three dimensions\n") }
+    else if d.rank > 0 { diagram_grid(d, conflict) }
+    if site.src.index != null { index_goal(site, site.next, offset) }
+}
+
+fn finish_faces(c: *Compiler, d: *FaceDiagram) {
+    if d == null { return }
+    if c.incremental {
+        if c.last_diagram == null { c.diagrams = d } else { c.last_diagram.next = d }
+        c.last_diagram = d
+    }
+    show_faces(d, null)
+}
+
+fn replay_faces(c: *Compiler) {
+    var d = c.diagrams
+    while d != null {
+        show_faces(d, null)
+        d = d.next
+    }
+}

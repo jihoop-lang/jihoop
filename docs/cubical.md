@@ -265,6 +265,37 @@ overlap at `i = i0 & j = i1` because the path `p` can vary with `k`.
 See [the filling example](../examples/filling.jhp) for a path from
 `x` to `transport(p, x)` in a varying type.
 
+### Inspect a face system
+
+Run `out/jihoop check --faces examples/filling.jhp` or hover over
+`hfill` in an editor connected to `jihoop lsp`. In `corner`, the checker
+splits the union into two restrictions at the same source location.
+
+```text
+  k from i0 to i1, base x
+  [1] i = i1 & j = i0 => p(k) at 11:9
+  [2] i = i0 & j = i1 => p(k) at 11:9
+  columns i, rows j
+        i0   *  i1
+  i1 |   2   .   .
+   * |   .   .   .
+  i0 |   .   .   1
+  * free, . open, + overlap
+```
+
+Read across a row to vary `i`. An axis marked `*` remains free. A dot
+leaves the value to the filler. A number selects a prescribed side,
+and `+` marks an overlap. Try the extra side above. A `!` marks the
+conflicting cells before the usual error message.
+
+`--faces` writes to standard error for the entry module. It covers
+`comp`, `hcomp`, `fill`, `hfill` and explicit systems in `Glue`, `glue`
+and `unglue`. Try `examples/gluing.jhp` to see each local value and
+its common image. Three active dimensions give three slices. For more
+dimensions the checker lists the formulas. It displays up to 24 sides
+per system and checks all of them. Inspection reuses the checked terms
+without spending additional normalization work.
+
 ### Gluing along several faces
 
 Use `Glue(B, { ... })` to give each face its own type `T` and equivalence

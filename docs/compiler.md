@@ -18,6 +18,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check --lib lib/std/option.jhp` | Check a library without requiring a `main` function. |
 | `out/jihoop check examples/kernel.jhp` | Check a proof without a runtime entry point. |
 | `out/jihoop check --explain examples/verified_search.jhp` | Show [symbolic proofs and failing branches](symbolic.md#understand-a-failed-proof) on standard error. |
+| `out/jihoop check --faces examples/filling.jhp` | Draw [cubical face diagrams](cubical.md#inspect-a-face-system) and locate conflicts. |
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a native executable. |
@@ -84,6 +85,7 @@ For native projects embedding a `jihoop` source dependency, the server
 uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
 Hover shows declarations, inferred local types and proof goals at tactics.
+Hover over a box or Glue operator to see its checked face diagram.
 The server also provides completion, call signatures, symbols, references,
 document highlights, rename and `jihoop fmt` edits. Workspace symbols cover
 open documents. References also follow their imports. Open the declaration

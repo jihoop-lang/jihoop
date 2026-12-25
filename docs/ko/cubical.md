@@ -240,6 +240,35 @@ theorem prescribed[A: Type, x: A, y: A](p: Path(A, x, y))
 [채우기 예제](../../examples/filling.jhp)에서는 변하는 타입 위에서 `x`와
 `transport(p, x)`를 잇는 경로도 볼 수 있습니다.
 
+### 면 조건 살펴보기
+
+`out/jihoop check --faces examples/filling.jhp`를 실행하거나 `jihoop lsp`를
+연결한 편집기에서 `hfill` 위에 마우스를 올려 보세요. `corner`에서는 같은 위치에
+쓴 합집합이 두 면으로 나뉩니다.
+
+```text
+  k from i0 to i1, base x
+  [1] i = i1 & j = i0 => p(k) at 11:9
+  [2] i = i0 & j = i1 => p(k) at 11:9
+  columns i, rows j
+        i0   *  i1
+  i1 |   2   .   .
+   * |   .   .   .
+  i0 |   .   .   1
+  * free, . open, + overlap
+```
+
+가로로 읽으면 `i`가 변합니다. 축의 `*`는 그 차원을 아직 고정하지 않았다는
+뜻입니다. 점이 찍힌 곳의 값은 채우기 연산이 정합니다. 숫자는 지정한 옆면의
+번호이고, `+`는 여러 면이 겹치는 곳입니다. 앞서 설명한 옆면을 추가해 보세요.
+오류 메시지 앞에 표시되는 표에서 `!`로 충돌 위치를 찾을 수 있습니다.
+
+`--faces`는 진입 모듈의 `comp`, `hcomp`, `fill`, `hfill`과 면을 직접 나열한
+`Glue`, `glue`, `unglue`를 표준 오류로 출력합니다. `examples/gluing.jhp`로 각
+면의 값과 공통된 상도 확인해 보세요. 면 조건에 차원이 세 개 나오면 단면 세 개를
+그리고 더 많으면 식을 나열합니다. 한 번에 최대 24개 면을 표시하며 검사는 모든
+면에 대해 수행합니다. 이미 검사한 항을 사용하므로 정규화 비용이 늘지 않습니다.
+
 ### 여러 면을 따라 붙이기
 
 `Glue(B, { ... })`로 각 면에 타입 `T`와 동치 `e: Equiv(T, B)`를 지정할 수 있습니다.
