@@ -212,6 +212,36 @@ verified fn copy(dst: [var]i64, src: []i64)
 관련 없는 버퍼의 값을 보존합니다. 원시 포인터로 빌린 버퍼와 삽입 정렬의
 전용 귀납 규칙은 여전히 버퍼 하나만 지원합니다.
 
+양화된 반복문 불변식에서 `old(a[j])`는 함수 진입 시점의 원소를 뜻합니다.
+반복문 앞에서 쓴 값도 변경으로 봅니다. 제자리에서 원소를 맞바꾸는
+[`swap`](../../lib/std/verified/slices.jhp)은 교환한 앞 구간과 그대로인
+뒤 구간을 따로 추적합니다.
+
+```jihoop check
+verified fn exchange(a: [var]i64, b: [var]i64)
+    requires disjoint(a, b)
+    requires a.len == b.len
+    ensures forall(j, 0, a.len, a[j] == old(b[j]) && b[j] == old(a[j]))
+{
+    var i = 0
+    while i < a.len
+        invariant forall(j, 0, i, a[j] == old(b[j]) && b[j] == old(a[j]))
+        invariant forall(j, i, a.len, a[j] == old(a[j]) && b[j] == old(b[j]))
+        decreases a.len - i
+    {
+        let temp = a[i]
+        a[i] = b[i]
+        b[i] = temp
+        i += 1
+    }
+}
+```
+
+뒤 구간의 조건을 빼면 다음에 교환할 값을 알 수 없습니다.
+[두 번 교환하는 예제](../../examples/verified_swap.jhp)는 모든 원소가
+원래 값으로 돌아옴을 증명합니다. 호출마다 진입 시점의 값을 따로 추적하며
+실행할 때는 임시 변수 하나만 씁니다.
+
 [실행 예제](../../examples/verified_slices.jhp)는 부분 구간을 복사하고,
 서로 겹치는 두 읽기 전용 슬라이스에서 위치별 최댓값을 구합니다.
 

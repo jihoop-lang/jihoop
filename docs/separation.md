@@ -174,7 +174,8 @@ potential writes and checks preservation and a decreasing nonnegative
 rank on back edges. A slice uses one arbitrary index. A load must also
 prove that its byte offset equals eight times its checked index.
 In a contract, `old(a[i])` denotes the entry sample. It equals `a[i]`
-in a precondition and remains fixed across writes in a postcondition.
+in a precondition and remains fixed across stores and calls in loop
+invariants and postconditions. Each callee has its own entry samples.
 
 For [multiple slices](../examples/verified_slices.jhp), one `buffer` line per
 view gives the base and length slots, write permission and order assumption.

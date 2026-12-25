@@ -217,6 +217,36 @@ possibly written buffer. A verified call refreshes its writable arguments
 and preserves unrelated buffers. Raw pointer permissions and insertion
 sort induction retain their single-buffer rules.
 
+Inside a quantified loop invariant, `old(a[j])` refers to the element
+at function entry. Writes before the loop count too. The in-place
+[`swap`](../lib/std/verified/slices.jhp) proof tracks the exchanged prefix
+and the unchanged suffix separately.
+
+```jihoop check
+verified fn exchange(a: [var]i64, b: [var]i64)
+    requires disjoint(a, b)
+    requires a.len == b.len
+    ensures forall(j, 0, a.len, a[j] == old(b[j]) && b[j] == old(a[j]))
+{
+    var i = 0
+    while i < a.len
+        invariant forall(j, 0, i, a[j] == old(b[j]) && b[j] == old(a[j]))
+        invariant forall(j, i, a.len, a[j] == old(a[j]) && b[j] == old(b[j]))
+        decreases a.len - i
+    {
+        let temp = a[i]
+        a[i] = b[i]
+        b[i] = temp
+        i += 1
+    }
+}
+```
+
+Omitting the suffix loses the values needed for the next exchange.
+The [round trip](../examples/verified_swap.jhp) uses two calls to show that
+each element returns to its original value. Each call takes its own
+logical snapshot. The generated code needs only one temporary word.
+
 Try [the example](../examples/verified_slices.jhp) to copy a subrange
 and compute pointwise maxima from two overlapping read-only inputs.
 
