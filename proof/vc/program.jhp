@@ -59,6 +59,14 @@ struct Instruction {
     parent: i64
 }
 
+// A buffer capability is identified by its original argument slot.
+// Every pair involving a writable argument denotes disjoint storage.
+struct BufferArg {
+    extent: i64
+    writable: bool
+    ordered: bool
+}
+
 struct Function {
     id: i64
     name: *u8
@@ -69,9 +77,9 @@ struct Function {
     code: *Instruction
     original: i64
     buffer: i64
-    extent: i64
+    buffers: [VARIABLES]*BufferArg
+    multiple: bool
     writable: bool
-    ordered: bool
     guard: *Expr
     post: *Expr
 }
@@ -156,11 +164,16 @@ fn expression(r: *Reader, f: *Function, slots: i64, snapshot: bool, depth: i64) 
         x.n = natural(r, slots - 1)
         return x
     }
-    if equal(s, "index") || equal(s, "cell") || equal(s, "oldcell") {
+    let indexed = equal(s, "cellat") || equal(s, "oldcellat")
+    if equal(s, "index") || equal(s, "cell") || equal(s, "oldcell") || indexed {
         if f.buffer < 0 { fatal("VC sample without a buffer") }
         x.observed = true
         x.op = if equal(s, "index") { INDEX } else { CELL }
-        if equal(s, "oldcell") {
+        if x.op == INDEX { return x }
+        if indexed != f.multiple { fatal("ambiguous VC buffer sample") }
+        x.n = if indexed { natural(r, f.inputs - 1) } else { f.buffer }
+        if f.buffers[x.n] == null { fatal("invalid VC sample slot") }
+        if equal(s, "oldcell") || equal(s, "oldcellat") {
             if !snapshot { fatal("VC entry cell outside function contract") }
             x.op = OLD_CELL
         }
@@ -236,7 +249,7 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64) {
         ins.op = CALL
         ins.target = natural(r, f.id - 1)
         let callee = all + ins.target
-        ins.dst = natural(r, last)
+        ins.dst = natural(r, if callee.outputs == 0 { f.slots } else { last })
         ins.x = natural(r, f.slots)
         ins.y = natural(r, VARIABLES)
         if ins.y != callee.inputs || ins.x + ins.y > f.slots { fatal("VC call signature mismatch") }
@@ -347,22 +360,33 @@ fn read_program(e: *Engine) {
         f.slots = natural(r, 4096)
         f.length = natural(r, 8192)
         r.instructions += f.length
-        if f.outputs < 1 || f.slots < f.inputs || f.length < 1 || r.instructions > 131072 {
+        if f.slots < f.inputs || f.length < 1 || r.instructions > 131072 {
             fatal("invalid VC function size")
         }
         expect(r, "\n")
         f.buffer = -1
-        if starts(r, "buffer") {
+        var used = zeroed([VARIABLES]bool)
+        while starts(r, "buffer") {
             expect(r, "buffer")
-            f.buffer = natural(r, f.inputs - 1)
-            f.extent = natural(r, f.inputs - 1)
-            f.writable = natural(r, 1) == 1
-            f.ordered = natural(r, 1) == 1
-            if f.buffer == f.extent || (f.writable && f.ordered) { fatal("invalid VC buffer signature") }
+            let slot = natural(r, f.inputs - 1)
+            let arg = alloc_one(BufferArg, r.mem)
+            arg.extent = natural(r, f.inputs - 1)
+            arg.writable = natural(r, 1) == 1
+            arg.ordered = natural(r, 1) == 1
+            if slot == arg.extent || used[slot] || used[arg.extent] || (arg.writable && arg.ordered) {
+                fatal("invalid VC buffer signature")
+            }
+            used[slot] = true
+            used[arg.extent] = true
+            f.buffers[slot] = arg
+            if f.buffer < 0 { f.buffer = slot } else { f.multiple = true }
+            if arg.writable { f.writable = true }
             expect(r, "\n")
         }
+        if f.outputs == 0 && f.buffer < 0 { fatal("missing VC function result") }
         f.original = -1
         if starts(r, "permutation") {
+            if f.outputs == 0 { fatal("VC permutation requires a result") }
             expect(r, "permutation")
             f.original = natural(r, f.inputs - f.outputs)
             expect(r, "\n")

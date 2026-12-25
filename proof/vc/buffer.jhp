@@ -2,15 +2,48 @@
 // The sample is unconstrained beyond the end. An ordered input gives
 // a comparison with a probe only when both positions are in bounds.
 struct Point {
+    slot: i64
+    origin: i64
     view: View
     clause: *Expr
     next: *Point
 }
 
-fn remember(e: *Engine, p: *Path, clause: *Expr, view: View) {
-    if !clause.observed || e.function.writable { return }
+fn mentions(e: *Engine, x: *Expr, slot: i64) -> bool {
+    if x == null || !x.observed { return false }
+    charge(e, 1)
+    if x.op == CELL || x.op == OLD_CELL { return x.n == slot }
+    mentions(e, x.left, slot) || mentions(e, x.right, slot)
+}
+
+// Universal clauses mentioning a single immutable buffer can be
+// instantiated at a later load, using the original argument mapping.
+fn remember(e: *Engine, p: *Path, f: *Function, clause: *Expr, view: View) {
+    if !clause.observed { return }
+    var slot = f.buffer
+    if f.multiple {
+        if clause.op == BOTH {
+            remember(e, p, f, clause.left, view)
+            remember(e, p, f, clause.right, view)
+            return
+        }
+        slot = -1
+        var i = 0
+        while i < f.inputs {
+            if f.buffers[i] != null && mentions(e, clause, i) {
+                if slot >= 0 { return }
+                slot = i
+            }
+            i += 1
+        }
+        if slot < 0 { return }
+    }
+    let origin = view.slots[slot].origin
+    if e.function.buffers[origin].writable { return }
     allocate(e, size_of(Point))
     let fact = alloc_one(Point, e.mem)
+    fact.slot = slot
+    fact.origin = origin
     fact.view = view
     fact.clause = clause
     fact.next = p.points
@@ -36,7 +69,7 @@ fn address(e: *Engine, p: *Path, i: *Instruction) {
     if base.index != null || e.function.buffer < 0 { fatal("invalid VC buffer offset") }
     let offset = word(p.frame[i.y])
     let index = word(p.frame[i.target])
-    check_index(e, p, index, word(p.frame[e.function.extent]))
+    check_index(e, p, index, word(p.frame[e.function.buffers[base.origin].extent]))
     // The supplied index is a hint. The actual byte offset in Core
     // must equal eight times the checked index on this path.
     let bytes = scale(e, index, 8)
@@ -44,23 +77,26 @@ fn address(e: *Engine, p: *Path, i: *Instruction) {
     require_bound(e, p.rows, sum(e, bytes, offset, -1), "offset_upper")
     let address = form(e)
     address.pointer = true
+    address.origin = base.origin
     address.index = index
     p.frame[i.dst] = address
 }
 
 fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, rows: *Row) {
     if discharge(e, rows, "access", false) { return }
+    let origin = p.frame[i.x].origin
     if i.op == STORE {
-        schedule(e, p, rows).sample = result
+        schedule(e, p, rows).samples[origin] = result
         return
     }
     var list = branch(e, rows, null)
     var point = p.points
     while point != null && list != null {
+        if point.origin != origin { point = point.next; continue }
         var v = point.view
         v.index = index
-        v.sample = result
-        v.original = result
+        v.samples[point.slot] = result
+        v.original[point.slot] = result
         var next: *Cases = null
         while list != null {
             var refined = refine(e, list.rows, &v, point.clause, true, null)
@@ -82,14 +118,17 @@ fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, r
 fn access(e: *Engine, p: *Path, i: *Instruction) {
     let ptr = p.frame[i.x]
     if ptr == null || !ptr.pointer || ptr.index == null { fatal("unproved VC address") }
+    let arg = e.function.buffers[ptr.origin]
+    if i.op == STORE && !arg.writable { fatal("invalid VC buffer permission") }
+    let sample = p.samples[ptr.origin]
     let x = ptr.index
     let k = e.witness
     let equal = compare(e, p.rows, EQ, k, x, null)
-    let same = if i.op == LOAD { p.sample } else { word(p.frame[i.dst]) }
+    let same = if i.op == LOAD { sample } else { word(p.frame[i.dst]) }
     observe(e, p, i, x, same, equal.rows)
-    var other = p.sample
+    var other = sample
     if i.op == LOAD { other = fresh(e, p) }
-    if !e.function.ordered {
+    if !arg.ordered {
         var miss = compare(e, p.rows, NE, k, x, null)
         while miss != null {
             observe(e, p, i, x, other, miss.rows)
@@ -97,11 +136,11 @@ fn access(e: *Engine, p: *Path, i: *Instruction) {
         }
         return
     }
-    let n = word(p.frame[e.function.extent])
+    let n = word(p.frame[arg.extent])
     observe(e, p, i, x, other, compare(e, p.rows, GE, k, n, null).rows)
     let left = compare(e, p.rows, LT, k, x, null)
-    observe(e, p, i, x, other, compare(e, left.rows, LE, p.sample, other, null).rows)
+    observe(e, p, i, x, other, compare(e, left.rows, LE, sample, other, null).rows)
     let right = compare(e, p.rows, GT, k, x, null)
     let inside = compare(e, right.rows, LT, k, n, null)
-    observe(e, p, i, x, other, compare(e, inside.rows, GE, p.sample, other, null).rows)
+    observe(e, p, i, x, other, compare(e, inside.rows, GE, sample, other, null).rows)
 }

@@ -127,3 +127,150 @@ verified fn f(a:[]i64,k:i64) -> i64
         exec "${bin}" "check" "${tmp}/read.jhp"
     }
 }
+
+group slice-borrows "Track the same arbitrary index across verified slice parameters" {
+    before { needs build }
+    each {
+        write "${tmp}/proof.jhp" source
+        exec "${bin}" "check" "${tmp}/proof.jhp" expect
+    }
+    case missing "A writable parameter needs separation from every other slice"
+        `verified fn f(d:[var]i64, a:[]i64, b:[]i64)
+    requires disjoint(d,a) ensures true {}`
+        status 1 diagnostic "requires disjoint"
+    case self "A view cannot supply both sides of its own separation proof"
+        `verified fn f(d:[var]i64, a:[]i64)
+    requires disjoint(d,d) ensures true {}`
+        status 1 diagnostic "two different slices"
+    case duplicate "Reversing a pair does not establish a second permission"
+        `verified fn f(d:[var]i64, a:[]i64)
+    requires disjoint(d,a) requires disjoint(a,d) ensures true {}`
+        status 1 diagnostic "duplicate disjoint"
+    case mixed "Keep single-cell and contiguous permissions distinct"
+        `verified fn f(d:[var]i64, p:*i64)
+    requires owns(p) ensures true {}`
+        status 1 diagnostic "cannot mix slices with pointer permissions"
+    case alias "Reject an aliased call even after copying the view to another variable"
+        `import std.verified.slices { copy }
+verified fn bad(a:[var]i64) ensures true { let b:[]i64 = a; copy(a,b) }`
+        status 1 diagnostic "call requires disjoint slices"
+    case length "A writable borrow alone does not prove matching extents"
+        `import std.verified.slices { copy }
+verified fn bad(d:[var]i64,s:[]i64) requires disjoint(d,s) ensures true { copy(d,s) }`
+        status 1 diagnostic "could not prove precondition of copy"
+    case second-range "Prove range bounds for every observed slice"
+        `verified fn f(a:[]i64,b:[]i64)
+    ensures forall(i,0,a.len,a[i] == a[i] && b[i] == b[i]) {}`
+        status 1 diagnostic "could not prove integer postcondition"
+    case shorter "A range using only the second operand may exceed the first length"
+        `verified fn f(a:[]i64,b:[]i64)
+    requires a.len == 0 && b.len > 0
+    ensures forall(i,0,b.len,b[i] == old(b[i])) {}`
+        status 0 stderr ""
+    case order "Sorting one input never establishes sortedness of the other"
+        `import std.verified.search { binary_search }
+verified fn f(a:[]i64,b:[]i64) -> i64 requires sorted(a) ensures true { binary_search(b,1) }`
+        status 1 diagnostic "callee needs a sorted input slice"
+    case read "Instantiate only the relevant read-only clause"
+        `verified fn read(a:[]i64,b:[]i64) -> i64
+    requires a.len > 0 && b.len > 0
+    requires forall(i,0,a.len,a[i] < 0)
+    requires forall(i,0,b.len,b[i] > 0)
+    ensures result > 0 { b[0] }`
+        status 0 stderr ""
+    case leaked-read "A property of the first immutable view does not transfer to the second"
+        `verified fn read(a:[]i64,b:[]i64) -> i64
+    requires a.len > 0 && b.len > 0
+    requires forall(i,0,a.len,a[i] < 0)
+    ensures result < 0 { b[0] }`
+        status 1 diagnostic "could not prove integer postcondition"
+    case stale "Do not retain an old destination word after a call"
+        `import std.verified.slices { copy }
+verified fn stale(s:[]i64,d:[var]i64)
+    requires s.len == d.len requires disjoint(s,d)
+    ensures forall(i,0,d.len,d[i] == old(d[i])) { copy(d,s) }`
+        status 1 diagnostic "could not prove integer postcondition"
+    case swapped "Track two writable bases and both snapshots independently"
+        `verified fn swap(a:[var]i64,b:[var]i64)
+    requires disjoint(a,b) requires a.len == 1 && b.len == 1
+    ensures forall(i,0,1,a[i] == old(b[i]) && b[i] == old(a[i]))
+    { let x = a[0]; a[0] = b[0]; b[0] = x }`
+        status 0 stderr ""
+    case wrong-copy "A loop cannot substitute the destination itself for the source"
+        `verified fn f(d:[var]i64,s:[]i64)
+    requires disjoint(d,s) requires d.len == s.len
+    ensures forall(k,0,d.len,d[k] == s[k]) {
+    var i = 0
+    while i < d.len invariant forall(k,0,i,d[k] == s[k]) decreases d.len-i {
+        d[i] = d[i]
+        i += 1
+    }
+}`
+        status 1 diagnostic "loop invariant not preserved"
+    case no-result "An in-place procedure has no result word"
+        `verified fn f(a:[var]i64) ensures result == 0 {}`
+        status 1 diagnostic "expected an i64 value"
+    case scalar-model "A procedure cannot furnish a signed scalar model"
+        `import std.verified.slices { copy }
+def invalid: Int64 { int_model(copy) }`
+        status 1 diagnostic "integer model needs an i64 result"
+}
+
+group slice-vc "Check multi-slice calls, executable results and independent Core replay" {
+    before { needs jproof }
+    test run "Use empty and partial copies and overlapping immutable sources" {
+        exec "${bin}" "run" "-O3" "examples/verified_slices.jhp" status 0 stderr ""
+    }
+    test replay "Recheck calls in another slot order and three-buffer induction" {
+        exec "${bin}" "check" "--vc-core" "${tmp}/a.jvir" "examples/verified_slices.jhp"
+        exec "${bin}" "check" "--vc-proof" "${tmp}/a.jvc" "examples/verified_slices.jhp"
+        exec "out/jproof" "${tmp}/a.jvc" "${tmp}/a.jvir" contains "matched expected Core"
+    }
+    test wasm "Preserve the origin through Wasm32 pointer narrowing" {
+        exec "${bin}" "check" "--target" "wasm32" "--vc-proof" "${tmp}/a.jvc" "examples/verified_slices.jhp"
+        exec "out/jproof" "${tmp}/a.jvc" contains "checked VC functions: 3"
+    }
+    test reused "Replay a repeated procedure call using only its verified postcondition" {
+        write "${tmp}/a.jhp" `import std.verified.slices { copy }
+verified fn twice(d:[var]i64,s:[]i64)
+    requires disjoint(d,s) requires d.len == s.len
+    ensures forall(k,0,d.len,d[k] == s[k]) {
+    var i = 0
+    while i < 2
+        invariant 0 <= i && i <= 2
+        invariant forall(k,0,d.len,i == 0 || d[k] == s[k])
+        decreases 2-i {
+        copy(d,s)
+        i += 1
+    }
+}`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/a.jvc" "${tmp}/a.jhp"
+        exec "out/jproof" "${tmp}/a.jvc" contains "checked VC functions: 2"
+    }
+}
+
+group slice-forgeries "Reject forged buffer identities and permissions in standalone replay" {
+    before {
+        needs jproof
+        exec "${bin}" "check" "--vc-proof" "${tmp}/a.jvc" "examples/verified_slices.jhp"
+    }
+    each {
+        script `let text = read_text(args[0])
+let changed = text.replace(args[1],args[2])
+assert(changed != text)
+write_text(args[0],changed)` "${tmp}/a.jvc" "${source}" args
+        exec "out/jproof" "${tmp}/a.jvc" expect
+    }
+    case alias "Reject the destination as the source of a disjoint call"
+        "copy 6 0 2" "copy 6 2 2" status 1 diagnostic "VC call requires disjoint buffers"
+    case permission "Reject a store through an address of the read-only source"
+        "store 16 11" "store 16 15" status 1 diagnostic "invalid VC buffer permission"
+    case sample "Only an actual buffer slot can name a snapshot"
+        "oldcellat 2" "oldcellat 1" status 1 diagnostic "invalid VC sample slot"
+    case ambiguous "Reject a sample without its origin in a multi-slice graph"
+        "oldcellat 2" "oldcell" status 1 diagnostic "ambiguous VC buffer sample"
+    case collision "A length word cannot double as another buffer base"
+        "buffer 2 3 0 0" "buffer 1 3 0 0" status 1 diagnostic "invalid VC buffer signature"
+    case snapshot "The original destination is different from the original source"
+        "oldcellat 2" "oldcellat 0" status 1 diagnostic "linear coefficient did not cancel"
+}

@@ -210,6 +210,12 @@ arbitrary position across reads, writes and calls. There is no expansion
 by slice length. A caller with an immutable slice can instantiate the
 contract again at a checked read, as in the [caller example](../examples/verified_lower_bound.jhp).
 
+Use the same index in every view when comparing slices, as in
+`forall(i, 0, dst.len, dst[i] == src[i])`. The checker verifies both
+endpoints against every slice mentioned in the body. Try removing
+`requires disjoint(src, dst)` in the [copy example](../examples/verified_slices.jhp)
+to see the missing separation premise for a writable argument.
+
 For `exists`, `by` gives an index outside the binder's scope. The checker
 proves membership and the predicate at that index. An unconditional
 conjunct such as `i == result` can supply the witness implicitly.

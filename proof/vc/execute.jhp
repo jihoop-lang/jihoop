@@ -12,7 +12,7 @@ struct Path {
     frame: **Form
     rows: *Row
     iteration: *Iteration
-    sample: *Form
+    samples: [VARIABLES]*Form
     points: *Point
     next: *Path
 }
@@ -58,19 +58,34 @@ fn live_view(e: *Engine, p: *Path) -> View {
     var v = zeroed(View)
     v.index = e.witness
     v.slots = p.frame
-    v.sample = p.sample
+    v.samples = p.samples
     v
 }
 
 fn argument_view(e: *Engine, p: *Path, f: *Function, base: i64) -> View {
-    var v = live_view(e, p)
+    var v = zeroed(View)
+    v.index = e.witness
     v.slots = slots(e, f.inputs * 2 + f.outputs)
-    v.original = v.sample
     var i = 0
     while i < f.inputs {
         let a = p.frame[base + i]
-        if i == f.buffer {
+        let arg = f.buffers[i]
+        if arg != null {
             if a == null || !a.pointer || a.index != null { fatal("VC call needs the original buffer") }
+            let source = e.function.buffers[a.origin]
+            if source == null || (arg.ordered && !source.ordered) || (arg.writable && !source.writable) {
+                fatal("incompatible VC buffer permission")
+            }
+            var j = 0
+            while j < i {
+                let prior = f.buffers[j]
+                if prior != null && (arg.writable || prior.writable) && v.slots[j].origin == a.origin {
+                    fatal("VC call requires disjoint buffers")
+                }
+                j += 1
+            }
+            v.samples[i] = p.samples[a.origin]
+            v.original[i] = v.samples[i]
         } else { word(a); }
         v.slots[i] = a
         v.slots[i + f.inputs] = a
@@ -82,19 +97,26 @@ fn argument_view(e: *Engine, p: *Path, f: *Function, base: i64) -> View {
 fn call(e: *Engine, p: *Path, i: *Instruction) {
     let f = e.functions + i.target
     var v = argument_view(e, p, f, i.x)
-    if f.buffer >= 0 {
-        let caller = e.function
-        if caller.buffer < 0 || (f.ordered && !caller.ordered) || (f.writable && !caller.writable) {
-            fatal("incompatible VC buffer permission")
+    var slot = 0
+    while slot < f.inputs {
+        let arg = f.buffers[slot]
+        if arg != null {
+            let source = e.function.buffers[v.slots[slot].origin]
+            let n = word(v.slots[arg.extent])
+            require_bound(e, p.rows, n, "call_nonnegative")
+            require_bound(e, p.rows, sum(e, word(p.frame[source.extent]), n, -1), "call_extent")
         }
-        let n = word(v.slots[f.extent])
-        require_bound(e, p.rows, n, "call_nonnegative")
-        require_bound(e, p.rows, sum(e, word(p.frame[caller.extent]), n, -1), "call_extent")
+        slot += 1
     }
     if f.guard != null { prove(e, p.rows, &v, f.guard, "precondition") }
-    if f.writable {
-        p.sample = fresh(e, p)
-        v.sample = p.sample
+    slot = 0
+    while slot < f.inputs {
+        if f.buffers[slot] != null && f.buffers[slot].writable {
+            let origin = v.slots[slot].origin
+            p.samples[origin] = fresh(e, p)
+            v.samples[slot] = p.samples[origin]
+        }
+        slot += 1
     }
     var n = 0
     while n < f.outputs {
@@ -103,7 +125,7 @@ fn call(e: *Engine, p: *Path, i: *Instruction) {
         v.slots[2 * f.inputs + n] = result
         n += 1
     }
-    remember(e, p, f.post, v)
+    remember(e, p, f, f.post, v)
     follow(e, p, refine(e, p.rows, &v, f.post, true, null), "call_result")
 }
 
@@ -128,7 +150,13 @@ fn havoc(e: *Engine, p: *Path, loop: *Instruction) -> *bool {
         }
         pc += 1
     }
-    if store { p.sample = fresh(e, p) }
+    if store {
+        var slot = 0
+        while slot < f.inputs {
+            if f.buffers[slot] != null && f.buffers[slot].writable { p.samples[slot] = fresh(e, p) }
+            slot += 1
+        }
+    }
     var j = 0
     while j < f.slots {
         if changed[j] && p.frame[j] != null {
@@ -248,7 +276,7 @@ fn execute(e: *Engine, p: *Path) {
         } else if op == CALL { call(e, p, i); return }
         else if op == RETURN {
             var view = e.entry
-            view.sample = p.sample
+            view.samples = p.samples
             var j = 0
             while j < f.outputs {
                 view.slots[2 * f.inputs + j] = word(frame[i.x + j])
@@ -299,25 +327,33 @@ fn verify(e: *Engine) {
     start.frame = slots(e, f.slots)
     var i = 0
     while i < f.inputs {
-        if i == f.buffer {
+        if f.buffers[i] != null {
             start.frame[i] = form(e)
             start.frame[i].pointer = true
-            start.sample = fresh(e, &start)
+            start.frame[i].origin = i
+            start.samples[i] = fresh(e, &start)
         } else { start.frame[i] = fresh(e, &start) }
         i += 1
     }
     if f.buffer >= 0 {
-        let n = word(start.frame[f.extent])
         e.witness = fresh(e, &start)
         let max = number(e, if e.bytes == 4 { 536870911 } else { 1152921504606846975 })
-        start.rows = assume(e, start.rows, n)
-        start.rows = assume(e, start.rows, e.witness)
-        start.rows = assume(e, start.rows, sum(e, max, n, -1))
+        i = 0
+        while i < f.inputs {
+            let arg = f.buffers[i]
+            if arg != null {
+                let n = word(start.frame[arg.extent])
+                start.rows = assume(e, start.rows, n)
+                if i == f.buffer { start.rows = assume(e, start.rows, e.witness) }
+                start.rows = assume(e, start.rows, sum(e, max, n, -1))
+            }
+            i += 1
+        }
     }
     e.entry = argument_view(e, &start, f, 0)
     if f.guard == null { schedule(e, &start, start.rows); }
     else {
-        remember(e, &start, f.guard, e.entry)
+        remember(e, &start, f, f.guard, e.entry)
         follow(e, &start, refine(e, start.rows, &e.entry, f.guard, true, null), "entry")
     }
     if e.pending == null { fatal("VC precondition excludes every input") }

@@ -176,6 +176,13 @@ prove that its byte offset equals eight times its checked index.
 In a contract, `old(a[i])` denotes the entry sample. It equals `a[i]`
 in a precondition and remains fixed across writes in a postcondition.
 
+For [multiple slices](../examples/verified_slices.jhp), one `buffer` line per
+view gives the base and length slots, write permission and order assumption.
+Every writable view is separate from all the others. The `cellat` and
+`oldcellat` operands name the base slot of the current and entry sample.
+The checker traces each address and call argument back to its original
+buffer and checks the corresponding permission and extent.
+
 Each `vc` record identifies a serial number, function, instruction,
 purpose and number of terms. Each term selects a reconstructed hypothesis
 by zero-based position and supplies a positive weight and a rounding
@@ -186,8 +193,8 @@ counts still fails at the missing position. Verification uses the
 
 The export includes all verified functions in the compilation, including
 imports. It supports affine integer contracts, direct acyclic calls, fixed
-arrays with selection and permutation, and one buffer or slice per
-function. Unsupported contracts, including finite enum models, ownership
+arrays with selection and permutation, and one raw buffer or multiple
+slices per function. Unsupported contracts, including finite enum models, ownership
 of individual cells, structural heap proofs and insertion sort induction,
 stop the export. Use one output option per check. Incremental sessions and
 `-O3` are excluded. Limits include 128 functions, 8,192 instructions per

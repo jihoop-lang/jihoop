@@ -158,9 +158,8 @@ the subtraction, addition, byte offsets and access bounds in the body.
 The kernel replays the linear contradictions. The interpretation of
 division, order and the quantified position belongs to the symbolic checker.
 
-A verified function can take one `[]i64` or `[var]i64` parameter. It
-borrows a live, initialized [buffer](heap.md#runtime-sized-buffers)
-of the indicated length. Only a read-only slice may have the separate
+Each `[]i64` or `[var]i64` parameter borrows a live, initialized
+[buffer](heap.md#runtime-sized-buffers) of the indicated length. Only a read-only slice may have the separate
 `requires sorted(a)` clause. Write `search_range` and `search_result` as
 separate positive clauses. A fixed array in the same signature still uses
 the fixed-length rules for its own order and search clauses. Insertion
@@ -178,6 +177,55 @@ out/jihoop run -O3 examples/verified_search.jhp
 [The example](../examples/verified_search.jhp) includes a verified caller
 and tests duplicates, an empty view and a 4097-element arena allocation.
 Build the independent arithmetic checker with `jbuild build jproof`.
+
+## Copy between slices
+
+Use `import std.verified.slices { copy }` for a [checked copy](../lib/std/verified/slices.jhp).
+The procedure returns no value. Its postcondition describes every destination
+word using the source at function entry. The quantified invariant also
+proves `0 <= i` and bounds the prefix by both lengths.
+
+```jihoop check
+verified fn copy(dst: [var]i64, src: []i64)
+    requires dst.len == src.len
+    requires disjoint(dst, src)
+    ensures forall(i, 0, dst.len, dst[i] == old(src[i]))
+{
+    var i = 0
+    while i < dst.len
+        invariant forall(j, 0, i, dst[j] == src[j])
+        decreases dst.len - i
+    {
+        dst[i] = src[i]
+        i += 1
+    }
+}
+```
+
+For each pair containing a writable slice, state a separate
+`requires disjoint(a, b)`. The two views must cover nonoverlapping
+storage. Read-only views may overlap. A verified caller proves separation
+by passing distinct original buffer bases with the necessary permissions.
+Passing the same writable view twice fails, even through a local alias.
+Ordinary callers must supply valid views and meet all preconditions
+themselves. The compiler inserts no alias check.
+
+The checker tracks one arbitrary index across all slices, with a
+separate entry and current value per buffer. A store updates only
+the matching view at the selected index. Loop induction forgets every
+possibly written buffer. A verified call refreshes its writable arguments
+and preserves unrelated buffers. Raw pointer permissions and insertion
+sort induction retain their single-buffer rules.
+
+Try [the example](../examples/verified_slices.jhp) to copy a subrange
+and compute pointwise maxima from two overlapping read-only inputs.
+
+```sh
+out/jihoop run -O3 examples/verified_slices.jhp
+out/jihoop check --vc-core out/slices.jvir examples/verified_slices.jhp
+out/jihoop check --vc-proof out/slices.jvc examples/verified_slices.jhp
+out/jproof out/slices.jvc out/slices.jvir
+```
 
 ## Cell ownership and separation logic
 

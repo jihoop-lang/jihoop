@@ -202,6 +202,12 @@ verified fn first(a: []i64) -> i64
 [호출 예제](../../examples/verified_lower_bound.jhp)에서는 읽기 전용 슬라이스의
 첨자가 유효함을 확인한 뒤 그 위치에 계약을 다시 적용합니다.
 
+여러 슬라이스를 비교할 때는 `forall(i, 0, dst.len, dst[i] == src[i])`처럼
+모든 뷰에 같은 인덱스를 씁니다. 언급한 슬라이스마다 양쪽 경계가 길이 안에
+있는지 확인합니다. [복사 예제](../../examples/verified_slices.jhp)에서
+`requires disjoint(src, dst)`를 지우면 쓰기 권한과 다른 뷰의 분리를
+확인할 수 없어 거부됩니다.
+
 `exists`의 `by`에는 양화사 바깥의 이름으로 인덱스를 지정합니다. 검증기는
 인덱스가 구간에 속하고 그 위치에서 술어가 성립하는지 확인합니다.
 `i == result`처럼 조건 없이 성립해야 하는 등식이 있으면 증인을 추론할 수

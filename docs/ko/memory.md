@@ -153,8 +153,8 @@ pub verified fn binary_search(a: []i64, key: i64) -> i64
 덧셈, 바이트 오프셋과 접근 범위를 검사합니다. 커널은 선형 부등식의 모순을
 재검사합니다. 나눗셈, 정렬 순서, 임의 위치의 해석은 기호 검사기를 신뢰합니다.
 
-검증 함수는 `[]i64` 또는 `[var]i64` 매개변수를 하나 받을 수 있습니다.
-표시된 길이만큼 초기화된 유효한 [버퍼](heap.md)를 빌립니다.
+각 `[]i64` 또는 `[var]i64` 매개변수는 표시된 길이만큼 초기화된
+유효한 [버퍼](heap.md)를 빌립니다.
 별도 절 `requires sorted(a)`는 읽기 전용 슬라이스에만 쓸 수 있습니다.
 `search_range`와 `search_result`는 각각 부정하지 않은 독립된 절로 씁니다.
 같은 함수에 고정 배열도 있으면 해당 배열의 정렬과 검색 조건에는 고정 길이
@@ -173,6 +173,54 @@ out/jihoop run -O3 examples/verified_search.jhp
 [예제](../../examples/verified_search.jhp)에는 검증된 호출자와 중복 키, 빈 구간,
 아레나에 할당한 원소 4097개의 시험이 있습니다. 산술 증명을 독립적으로
 확인할 검사기는 `jbuild build jproof`로 빌드합니다.
+
+## 슬라이스 사이에서 복사하기
+
+`import std.verified.slices { copy }`로 [검증한 복사 함수](../../lib/std/verified/slices.jhp)를
+가져올 수 있습니다. 반환값 없이 함수에 진입했을 때의 원본 값으로
+대상 슬라이스의 각 원소를 명세합니다. 양화된 불변식은 `0 <= i`이고
+접두 구간의 길이가 양쪽 슬라이스의 길이 이하라는 사실도 보장합니다.
+
+```jihoop check
+verified fn copy(dst: [var]i64, src: []i64)
+    requires dst.len == src.len
+    requires disjoint(dst, src)
+    ensures forall(i, 0, dst.len, dst[i] == old(src[i]))
+{
+    var i = 0
+    while i < dst.len
+        invariant forall(j, 0, i, dst[j] == src[j])
+        decreases dst.len - i
+    {
+        dst[i] = src[i]
+        i += 1
+    }
+}
+```
+
+쓰기 가능한 슬라이스가 포함된 각 쌍에는 `requires disjoint(a, b)`를
+별도 절로 적습니다. 두 구간이 차지하는 메모리는 겹치면 안 됩니다.
+읽기 전용 슬라이스끼리는 겹쳐도 됩니다. 검증된 호출자는 필요한 권한이 있는
+서로 다른 원래 버퍼를 넘겨 분리 조건을 증명합니다. 같은 쓰기 가능 뷰를
+지역 변수에 담아 두 인자로 넘겨도 거부됩니다. 일반 호출자는 유효한 뷰를
+넘기고 직접 모든 사전조건을 지켜야 합니다. 실행 중 별도의 중첩 검사는 없습니다.
+
+검증기는 모든 슬라이스에서 같은 임의의 인덱스를 추적합니다. 버퍼별로
+함수 진입 시점의 값과 현재 값을 구분합니다. 쓰기는 해당 뷰에서 추적 중인
+인덱스에만 영향을 줍니다. 반복문 귀납 단계에서는 바뀔 가능성이 있는 모든
+버퍼의 값을 잊습니다. 검증 함수 호출은 쓰기 가능한 인자의 값을 갱신하고
+관련 없는 버퍼의 값을 보존합니다. 원시 포인터로 빌린 버퍼와 삽입 정렬의
+전용 귀납 규칙은 여전히 버퍼 하나만 지원합니다.
+
+[실행 예제](../../examples/verified_slices.jhp)는 부분 구간을 복사하고,
+서로 겹치는 두 읽기 전용 슬라이스에서 위치별 최댓값을 구합니다.
+
+```sh
+out/jihoop run -O3 examples/verified_slices.jhp
+out/jihoop check --vc-core out/slices.jvir examples/verified_slices.jhp
+out/jihoop check --vc-proof out/slices.jvc examples/verified_slices.jhp
+out/jproof out/slices.jvc out/slices.jvir
+```
 
 ## 셀 소유권과 분리 논리
 

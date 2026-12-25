@@ -3,6 +3,7 @@
 // Only owns permits updates. Both permissions return to the caller.
 struct Resource {
     length: i64
+    ordered: bool
     slot: i64
     writable: bool
     next: *Resource
@@ -12,7 +13,7 @@ struct Location {
     node: i64
     edge: i64
     dynamic: bool
-    buffer: bool
+    buffer: *Resource
     index: *Linear
     slot: i64
     writable: bool
@@ -65,21 +66,74 @@ fn spatial_contract(scope: *FormulaScope) {
             expect(c, "*")
         }
     }
+    var tail: *Resource = null
     var p = scope.f.args
     while p != null {
         if slice_kind(p.ty) {
-            if law.resources != null { error(p.name, "verified slices require a single buffer") }
+            if law.resources != null && tail == null { error(p.name, "cannot mix slices with pointer permissions") }
             let r = alloc_one(Resource, c.mem)
             r.slot = parameter_slot(c, scope.f, p.name)
             r.length = r.slot + 1
             r.writable = p.ty.kind == TY_WRITABLE_SLICE
-            law.buffer = r
-            law.resources = r
+            if tail == null {
+                law.buffer = r
+                law.resources = r
+            } else { tail.next = r }
+            tail = r
         }
         if cell_type(c, p.ty) && resource_at(law, parameter_slot(c, scope.f, p.name)) == null {
             error(p.name, "pointer parameter needs owns or reads")
         }
         p = p.next
+    }
+}
+
+// Mutable borrows must be separate from every other live argument.
+// The source must state each such obligation. Immutable views can alias.
+struct Separation {
+    first: *Resource
+    second: *Resource
+    next: *Separation
+}
+
+fn declared_disjoint(law: *IntContract, a: *Resource, b: *Resource) -> bool {
+    var pair = law.separate
+    while pair != null {
+        if (a == pair.first && b == pair.second) || (b == pair.first && a == pair.second) { return true }
+        pair = pair.next
+    }
+    false
+}
+
+fn disjoint_clause(scope: *FormulaScope) {
+    let c = scope.c
+    let site = take(c)
+    expect(c, "(")
+    let a = buffer_name(scope)
+    expect(c, ",")
+    let b = buffer_name(scope)
+    expect(c, ")")
+    if a == b { error(site, "disjoint needs two different slices") }
+    if !a.writable && !b.writable { error(site, "disjoint needs a writable slice") }
+    if declared_disjoint(scope.law, a, b) { error(site, "duplicate disjoint requirement") }
+    let pair = alloc_one(Separation, c.mem)
+    pair.first = a
+    pair.second = b
+    pair.next = scope.law.separate
+    scope.law.separate = pair
+}
+
+fn check_separation(scope: *FormulaScope) {
+    var a = scope.law.buffer
+    while a != null {
+        var b = a.next
+        while b != null {
+            if (a.writable || b.writable) && !declared_disjoint(scope.law, a, b) {
+                error(scope.f.name, "each writable slice needs requires disjoint with every other slice")
+            }
+            b = b.next
+        }
+        a = a.next
     }
 }
 
@@ -97,7 +151,7 @@ fn require_cell(v: *Prover, frame: **Linear, word: *Linear, write: bool) -> i64 
     if word == null || word.location == null { error(v.site, "pointer has no live cell permission") }
     if word.location.node != 0 { error(v.site, "expected a scalar cell") }
     if word.location.dynamic && frame[word.location.slot] == null { error(v.site, "use of released cell") }
-    if word.location.buffer { error(v.site, "buffer cannot supply a cell permission") }
+    if word.location.buffer != null { error(v.site, "buffer cannot supply a cell permission") }
     if write && !word.location.writable { error(v.site, "write requires exclusive cell ownership") }
     return word.location.slot
 }
@@ -107,14 +161,18 @@ fn require_cell(v: *Prover, frame: **Linear, word: *Linear, write: bool) -> i64 
 fn bind_resources(v: *Prover, law: *IntContract, frame: **Linear, args: **Linear, view: **Linear) {
     var r = law.resources
     while r != null {
+        var slot = 0
         if law.buffer != null {
-            view[r.slot] = read_int(v, frame, v.sample)
-            return
-        }
-        let slot = require_cell(v, frame, args[r.slot], r.writable)
+            let loc = args[r.slot].location
+            if loc == null || loc.buffer == null || loc.index != null { error(v.site, "expected buffer base") }
+            slot = loc.slot
+        } else { slot = require_cell(v, frame, args[r.slot], r.writable) }
         var prior = law.resources
         while prior != r {
-            if slot == args[prior.slot].location.slot { error(v.site, "separation requires disjoint cells") }
+            if slot == args[prior.slot].location.slot {
+                if law.buffer == null { error(v.site, "separation requires disjoint cells") }
+                if r.writable || prior.writable { error(v.site, "call requires disjoint slices") }
+            }
             prior = prior.next
         }
         view[r.slot] = read_int(v, frame, slot)
@@ -124,16 +182,11 @@ fn bind_resources(v: *Prover, law: *IntContract, frame: **Linear, args: **Linear
 
 fn apply_footprint(e: *Execution, path: *IntPath, i: *Ins, view: **Linear) {
     let law = i.func.contract_item.contract.integer
-    if law.buffer != null {
-        if !law.buffer.writable { return }
-        fresh_integer(e, path, e.prover.sample)
-        view[law.buffer.slot] = path.frame[e.prover.sample]
-        return
-    }
     var r = law.resources
     while r != null {
         if r.writable {
-            let slot = require_cell(e.prover, path.frame, path.frame[i.x + r.slot], true)
+            let arg = path.frame[i.x + r.slot]
+            let slot = if law.buffer != null { arg.location.slot } else { require_cell(e.prover, path.frame, arg, true) }
             fresh_integer(e, path, slot)
             view[r.slot] = path.frame[slot]
         }

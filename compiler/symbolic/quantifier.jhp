@@ -75,7 +75,7 @@ fn finite_quantifier(scope: *FormulaScope, t: *Token, depth: i64) -> *IntExpr {
 fn slice_subscript(scope: *FormulaScope, t: *Token) -> bool {
     if !spelled(t.next, "[") || scope.law.buffer == null { return false }
     let p = find_field(scope.f.args, t.text)
-    return p != null && parameter_slot(scope.c, scope.f, t) == scope.law.buffer.slot
+    return p != null && resource_at(scope.law, parameter_slot(scope.c, scope.f, t)) != null
 }
 
 fn slice_quantifier(scope: *FormulaScope, t: *Token) -> bool {
@@ -102,21 +102,47 @@ fn slice_quantifier(scope: *FormulaScope, t: *Token) -> bool {
 
 fn quantified_sample(scope: *FormulaScope, t: *Token) -> *IntExpr {
     let c = scope.c
-    buffer_name(scope)
+    let r = buffer_name(scope)
     expect(c, "[")
     let index = identifier(c)
     let bound = bound_index(scope, index)
     if bound == null || !bound.dynamic { error(index, "slice subscript requires the dynamic bound index") }
     expect(c, "]")
-    var slot = scope.law.buffer.slot
-    if scope.loop { slot = -1 }
-    else if scope.old { slot += scope.law.width }
+    if scope.loop { return seq_atom(c, t, FORM_LIVE_SAMPLE, r.slot) }
+    var slot = r.slot
+    if scope.old { slot += scope.law.width }
     return seq_atom(c, t, FORM_SAMPLE, slot)
 }
 
 fn uses_sample(x: *IntExpr) -> bool {
     if x == null { return false }
-    return x.op == FORM_WITNESS || x.op == FORM_SAMPLE || uses_sample(x.left) || uses_sample(x.right)
+    return x.op == FORM_WITNESS || x.op == FORM_SAMPLE || x.op == FORM_LIVE_SAMPLE || uses_sample(x.left) || uses_sample(x.right)
+}
+
+fn observes_buffer(law: *IntContract, x: *IntExpr, r: *Resource) -> bool {
+    if x == null { return false }
+    if x.op == FORM_LIVE_SAMPLE { return x.value == r.slot }
+    if x.op == FORM_SAMPLE { return x.value == r.slot || x.value == r.slot + law.width }
+    observes_buffer(law, x.left, r) || observes_buffer(law, x.right, r)
+}
+
+// The bounds apply to every slice mentioned by the quantified body.
+// A slice-free dynamic predicate keeps the original first-slice domain.
+fn check_segment(scope: *FormulaScope, t: *Token, r: *Resource, lo: *IntExpr, hi: *IntExpr, body: *IntExpr) -> *IntExpr {
+    let c = scope.c
+    let zero = seq_atom(c, t, OP_IMM, 0)
+    let n = seq_atom(c, t, OP_COPY, r.length)
+    var claim = body
+    var bound = lo
+    while true {
+        if !((bound.op == OP_IMM && bound.value == 0) || (bound.op == OP_COPY && bound.value == n.value)) {
+            let valid = int_node(c, t, OP_BOTH, int_node(c, t, OP_GE, bound, zero), int_node(c, t, OP_LE, bound, n))
+            claim = int_node(c, t, OP_BOTH, valid, claim)
+        }
+        if bound == hi { break }
+        bound = hi
+    }
+    claim
 }
 
 // Infer an existential witness only from an unconditional equality with
@@ -155,8 +181,6 @@ fn slice_clause(scope: *FormulaScope, t: *Token) -> *IntExpr {
     scope.indices = null
     if !body.predicate { error(t, "quantifier needs a predicate") }
     expect(c, ")")
-    let zero = seq_atom(c, t, OP_IMM, 0)
-    let n = seq_atom(c, t, OP_COPY, scope.law.buffer.length)
     let k = seq_atom(c, t, FORM_WITNESS, 0)
     var claim: *IntExpr = null
     if spelled(t, "forall") {
@@ -175,17 +199,16 @@ fn slice_clause(scope: *FormulaScope, t: *Token) -> *IntExpr {
         let hit = int_node(c, t, OP_EITHER, int_node(c, t, OP_NE, k, w), body)
         claim = int_node(c, t, OP_BOTH, valid, hit)
     }
-    // Both endpoints are legal slice boundaries. Reversed ranges are
-    // empty. No value at k is assumed when k is outside the interval.
-    var bound = lo
-    while true {
-        if !((bound.op == OP_IMM && bound.value == 0) || (bound.op == OP_COPY && bound.value == n.value)) {
-            let valid = int_node(c, t, OP_BOTH, int_node(c, t, OP_GE, bound, zero), int_node(c, t, OP_LE, bound, n))
-            claim = int_node(c, t, OP_BOTH, valid, claim)
+    var r = scope.law.buffer
+    var observed = false
+    while r != null {
+        if observes_buffer(scope.law, body, r) {
+            claim = check_segment(scope, t, r, lo, hi, claim)
+            observed = true
         }
-        if bound == hi { break }
-        bound = hi
+        r = r.next
     }
+    if !observed { claim = check_segment(scope, t, scope.law.buffer, lo, hi, claim) }
     if precedence(operator(c.tok)) > 0 { error(c.tok, "use a separate clause for a slice quantifier") }
     return claim
 }
