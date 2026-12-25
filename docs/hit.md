@@ -125,17 +125,37 @@ inherit the family's levels. Pattern matching gets them from the scrutinee.
 See [large families](../examples/large_families.jhp) for a truncation
 with a path constructor, a map between universes and a computation on paths.
 
+## Recursive paths and squares
+
+A constructor can take an entire cell as an argument. For
+`p: Path(X, x, y)`, induction supplies images of `x` and `y` and a
+path between those images. For `s: Path(Path(X, x, y), p, q)` it
+supplies a square between the images of `p` and `q`. The image at
+`(i, j)` is the result of induction on `s(i, j)`.
+
+Run `jihoop check examples/higher_fields.jhp` in a checkout. The
+[canvas](../examples/higher_fields.jhp) reads an arbitrary square back
+pointwise. Swap the arguments of `square(i, j)` in the method to see a
+boundary error. The second example has a path between two **different**
+fibers of the same family. Its induction hypothesis is a `PathP` over
+the motive at each intermediate index.
+
+Each open face of a recursive argument must reduce to an earlier direct
+recursive field, possibly applied to dimensions. The family must keep
+its original parameters and levels, and the indices obey the ordinary
+[structural restrictions](families.md). A path may belong to another
+member of the same mutual block. The checker still rejects negative
+occurrences, such as a function from a recursive path to a Boolean.
+
 ## Computation and scope
 
-- Each
-  constructor returns the declared family at its original parameters,
+- Each constructor returns the declared family at its original parameters,
   possibly under nested `Path` and `PathP` types. Fields may depend on
   earlier nonrecursive fields. A direct recursive field can use the
   family or a member of its [mutual block](families.md) at new indices.
   [Nested recursion](nested.md) also supports fields like
-  `List(Tree(A))`. In a single unindexed type, a
-  [recursive path field](https://jihoop-lang.github.io/libmath/docs/quotients/#recursive-path-fields) can connect
-  two earlier direct inputs. The checker accepts up to 128 constructors per group.
+  `List(Tree(A))`. See [set truncation](https://jihoop-lang.github.io/libmath/docs/quotients/#recursive-path-fields)
+  for a use of path fields. The checker accepts up to 128 constructors per group.
 - A boundary can use earlier constructors, recursive inputs, formal
   index coercions and homogeneous compositions of such terms. In a
   mutual block the checker orders constructors by dependency. All
