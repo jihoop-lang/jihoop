@@ -257,6 +257,43 @@ stops after making progress, continue with the simplified goal.
 Use at most 32 rules and 24 rewrites per invocation. Opposite rules
 can exhaust this limit.
 
+## Polynomial identities
+
+Use `ring` to expand products and collect like terms over
+[`MathInt`](kernel.md#signed-integer-contracts-as-theorems). The
+[worked example](../examples/polynomial.jhp) uses the resulting path
+to move a value in a dependent family.
+
+```jihoop check
+theorem square(x: MathInt, y: MathInt)
+    -> Path(MathInt, (x + y) * (x + y), x * x + 2 * x * y + y * y) by {
+    ring
+}
+
+theorem difference(x: Int64, y: Int64)
+    -> Path(Bool, (x + y) * (x - y) == x * x - y * y, true) by {
+    ring
+}
+```
+
+Change `2` to `3` in `square`. The coefficient of `x * y` now differs,
+so the proof fails. Arithmetic embeds `Int64` operands into `MathInt`.
+Write `int_value(x)` when an endpoint of a `MathInt` path is a word.
+You can also assert that `==` is true or `!=` is false, in either
+orientation of a Boolean path.
+
+The checker expands `+`, `-` and `*`. Other integer expressions such as
+`f(x)` act as variables, identified by definitional equality. The proof
+does not use local equations. Use `rw` first if an assumption is needed.
+The checker recomputes both polynomials from the goal on replay. This
+rule adds the polynomial normalizer to the trusted arithmetic checker.
+`refl` still requires equal endpoints by computation.
+
+Each normalization allows 64 variables, exponents up to 65,535, up to
+1,024 monomials in a sum and 16,384 monomial products. Coefficients use
+the same checked precision as other `MathInt` expressions. The usual
+kernel work limits also apply.
+
 ## Proof checking
 
 The compiler uses the goals to build a proof expression. Each branch of

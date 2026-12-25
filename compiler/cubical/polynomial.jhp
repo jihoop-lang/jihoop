@@ -1,0 +1,240 @@
+// A checked arithmetic proof is a path in a discrete type. Store its
+// exact path type and the local proofs it used. Substitution reaches
+// every dependency, and a closed computation can expose a constant path.
+fn arithmetic_proof(k: *Kernel, goal: *Term, premises: *Term) -> *Term {
+    if k_same(k, goal.b, goal.c) { return k_line(k, k_var(k, null, true), goal.b) }
+    k_node(k, K_ARITHMETIC_PROOF, goal, premises, null)
+}
+
+// Sparse polynomials over MathInt. Coefficients are normalized kernel
+// integers, never machine words. Variables are opaque integer expressions
+// identified by conversion in this context. Powers are strictly ordered
+// by variable. A null list of powers denotes the constant monomial.
+const POLY_ATOMS = 64
+const POLY_CACHE = 256
+const POLY_TERMS = 1024
+const POLY_PRODUCTS = 16384
+
+struct Power {
+    variable: i64
+    exponent: i64
+    next: *Power
+}
+
+struct RingTerm {
+    powers: *Power
+    coefficient: *Term
+    next: *RingTerm
+}
+
+struct PolynomialCache {
+    term: *Term
+    value: *RingTerm
+}
+
+struct PolynomialContext {
+    k: *Kernel
+    one: *Term
+    count: i64
+    atoms: [POLY_ATOMS]*Term
+    cache: [POLY_CACHE]PolynomialCache
+    products: i64
+}
+
+fn polynomial_context(k: *Kernel) -> *PolynomialContext {
+    let p = alloc_one(PolynomialContext, k.mem)
+    p.k = k
+    p.one = embed_word(k, word_literal(k, 1))
+    p
+}
+
+fn polynomial_variable(p: *PolynomialContext, atom: *Term) -> i64 {
+    var i = 0
+    while i < p.count {
+        spend(p.k)
+        if k_same(p.k, p.atoms[i], atom) { return i }
+        i += 1
+    }
+    if i == POLY_ATOMS { error(p.k.site, "too many polynomial variables") }
+    p.atoms[i] = atom
+    p.count += 1
+    i
+}
+
+fn compare_powers(k: *Kernel, left: *Power, right: *Power) -> i64 {
+    var a = left
+    var b = right
+    while a != b {
+        spend(k)
+        if a == null { return -1 }
+        if b == null { return 1 }
+        if a.variable != b.variable { return a.variable - b.variable }
+        if a.exponent != b.exponent { return a.exponent - b.exponent }
+        a = a.next
+        b = b.next
+    }
+    0
+}
+
+fn multiply_powers(k: *Kernel, a: *Power, b: *Power) -> *Power {
+    if a == null { return b }
+    if b == null { return a }
+    spend(k)
+    if a.variable > b.variable { return multiply_powers(k, b, a) }
+    let x = alloc_one(Power, k.mem)
+    x.variable = a.variable
+    x.exponent = a.exponent
+    var tail = b
+    if a.variable == b.variable {
+        x.exponent += b.exponent
+        if x.exponent > 65535 { error(k.site, "polynomial exponent limit exceeded") }
+        tail = b.next
+    }
+    x.next = multiply_powers(k, a.next, tail)
+    x
+}
+
+fn coefficient_op(k: *Kernel, op: i64, x: *Term, y: *Term) -> *Term {
+    k_integer_op(k, op, x, y, null)
+}
+
+fn negate_coefficient(k: *Kernel, x: *Term) -> *Term {
+    let y = k_node(k, K_INTEGER, x.a, null, null)
+    y.n = -x.n
+    y
+}
+
+// Only the accumulator is mutable. Operands and their tails may be
+// shared by other products or by entries in the normalization cache.
+struct PolynomialSum {
+    head: *RingTerm
+    count: i64
+}
+
+fn add_monomial(k: *Kernel, sum: *PolynomialSum, powers: *Power, coefficient: *Term) {
+    if coefficient.n == 0 { return }
+    var link = &sum.head
+    while *link != null {
+        spend(k)
+        let t = *link
+        let order = compare_powers(k, powers, t.powers)
+        if order < 0 { break }
+        if order == 0 {
+            t.coefficient = coefficient_op(k, OP_ADD, t.coefficient, coefficient)
+            if t.coefficient.n == 0 { *link = t.next; sum.count -= 1 }
+            return
+        }
+        link = &t.next
+    }
+    if sum.count == POLY_TERMS { error(k.site, "polynomial term limit exceeded") }
+    let t = alloc_one(RingTerm, k.mem)
+    t.powers = powers
+    t.coefficient = coefficient
+    t.next = *link
+    *link = t
+    sum.count += 1
+}
+
+fn add_polynomial(k: *Kernel, sum: *PolynomialSum, value: *RingTerm, negative: bool) {
+    var x = value
+    while x != null {
+        spend(k)
+        var c = x.coefficient
+        if negative { c = negate_coefficient(k, c) }
+        add_monomial(k, sum, x.powers, c)
+        x = x.next
+    }
+}
+
+fn multiply_polynomials(p: *PolynomialContext, a: *RingTerm, b: *RingTerm) -> *RingTerm {
+    var result = zeroed(PolynomialSum)
+    var x = a
+    while x != null {
+        var y = b
+        while y != null {
+            spend(p.k)
+            if p.products == POLY_PRODUCTS { error(p.k.site, "polynomial product limit exceeded") }
+            p.products += 1
+            let powers = multiply_powers(p.k, x.powers, y.powers)
+            var c = x.coefficient
+            if c == p.one { c = y.coefficient }
+            else if y.coefficient != p.one { c = coefficient_op(p.k, OP_MUL, c, y.coefficient) }
+            add_monomial(p.k, &result, powers, c)
+            y = y.next
+        }
+        x = x.next
+    }
+    result.head
+}
+
+fn expand_polynomial(p: *PolynomialContext, t: *Term) -> *RingTerm {
+    spend(p.k)
+    let slot = &p.cache[t.node_id & (POLY_CACHE - 1)]
+    if slot.term == t { return slot.value }
+    var result = zeroed(PolynomialSum)
+    if t.kind == K_INTEGER {
+        add_monomial(p.k, &result, null, t)
+    } else if t.kind == K_INTEGER_OP && (t.n == OP_ADD || t.n == OP_SUB || t.n == OP_MUL) {
+        let left = expand_polynomial(p, t.a)
+        let right = expand_polynomial(p, t.b)
+        if t.n == OP_MUL { result.head = multiply_polynomials(p, left, right) }
+        else {
+            add_polynomial(p.k, &result, left, false)
+            add_polynomial(p.k, &result, right, t.n == OP_SUB)
+        }
+    } else {
+        let x = alloc_one(Power, p.k.mem)
+        x.variable = polynomial_variable(p, t)
+        x.exponent = 1
+        add_monomial(p.k, &result, x, p.one)
+    }
+    slot.term = t
+    slot.value = result.head
+    result.head
+}
+
+// Recognize either orientation of an equation asserting a Boolean tag.
+// Precondition: the path has a fixed Boolean family.
+fn boolean_assertion(goal: *Term) -> *Term {
+    if goal.c.kind == K_TAG { return goal.b }
+    if goal.b.kind == K_TAG { return goal.c }
+    null
+}
+
+fn assertion_value(goal: *Term) -> bool {
+    if goal.c.kind == K_TAG { return goal.c.n == 1 }
+    goal.b.n == 1
+}
+
+// The internal polynomial proof instruction carries no claimed normal
+// form. On replay both sides are read again from the expected path. No
+// rule makes a propositional identity into definitional equality.
+fn check_polynomial(q: *Logic, site: *Token, wanted: *Term) -> *Judgment {
+    let k = q.k
+    if wanted == null { error(site, "ring needs an expected equation") }
+    var x: *Term = null
+    var y: *Term = null
+    if constant_equation(k, wanted) {
+        if wanted.a.kind == K_MATH_TYPE {
+            x = wanted.b
+            y = wanted.c
+        } else if wanted.a.kind == K_DATA && wanted.a.data == q.compiler.bool_ty {
+            let test = boolean_assertion(wanted)
+            if test != null && test.kind == K_TAG && test.n == (assertion_value(wanted) as i64) {
+                return check_refl(k, site, wanted)
+            }
+            if test != null && test.kind == K_INTEGER_OP &&
+                ((test.n == OP_EQ && assertion_value(wanted)) || (test.n == OP_NE && !assertion_value(wanted))) {
+                x = test.a
+                y = test.b
+            }
+        }
+    }
+    if x == null { goal_error(q, site, wanted, "ring needs a MathInt equation or an asserted integer equality") }
+    let p = polynomial_context(k)
+    var diff = zeroed(PolynomialSum)
+    add_polynomial(k, &diff, expand_polynomial(p, x), false)
+    add_polynomial(k, &diff, expand_polynomial(p, y), true)
+    if diff.head != null { goal_error(q, site, wanted, "ring found different polynomial coefficients") }
+    judgment(k, arithmetic_proof(k, wanted, null), wanted)
+}
