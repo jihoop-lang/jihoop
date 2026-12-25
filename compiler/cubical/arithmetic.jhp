@@ -1,0 +1,257 @@
+// A tactic supplies ordinary proof expressions for the assumptions. The
+// checker rebuilds the constraints under those assumptions on every pass.
+// Search proposes one refutation for each branch of the negated goal.
+const ARITH_PREMISES = 64
+const ARITH_BRANCHES = 256
+
+fn arithmetic_arguments(c: *Compiler, step: *Syntax) {
+    if eat(c, "only") { step.b = syntax(c, S_NAME, c.prev) }
+    if !eat(c, "[") {
+        if step.b != null { error(c.tok, "expected a list of arithmetic premises") }
+        return
+    }
+    var link = &step.a
+    while !eat(c, "]") {
+        *link = pure_expr(c)
+        link = &(*link).next
+        separator(c, "]")
+    }
+}
+
+fn arithmetic_condition(q: *Logic, t: *Term, split: bool) -> bool {
+    spend(q.k)
+    if t.kind == K_TAG { return t.data == q.compiler.bool_ty }
+    if t.kind == K_INTEGER_OP { return t.n >= OP_EQ && t.n <= OP_GE }
+    if split && t.kind == K_CASE && t.data == q.compiler.bool_ty && t.c == null {
+        return arithmetic_condition(q, t.a, true) && arithmetic_condition(q, t.b.a, true) &&
+            arithmetic_condition(q, t.b.b.a, true)
+    }
+    false
+}
+
+fn arithmetic_path(q: *Logic, goal: *Term, split: bool) -> bool {
+    if goal == null || !constant_equation(q.k, goal) { return false }
+    if goal.a.kind == K_MATH_TYPE || goal.a.kind == K_WORD_TYPE { return true }
+    if goal.a.kind != K_DATA || goal.a.data != q.compiler.bool_ty { return false }
+    if !split && boolean_assertion(goal) == null { return false }
+    arithmetic_condition(q, goal.b, split) && arithmetic_condition(q, goal.c, split)
+}
+
+fn tactic_arithmetic(q: *Logic, step: *Syntax) -> *Syntax {
+    let proof = syntax(q.compiler, S_ARITHMETIC, step.site)
+    proof.a = step.a
+    if step.b == null {
+        var it = q.locals
+        while it != null {
+            if visible_assumption(q, it) && arithmetic_path(q, it.term.ty, spelled(step.site, "omega")) {
+                let arg = syntax(q.compiler, S_NAME, it.name)
+                arg.next = proof.a
+                proof.a = arg
+            }
+            it = it.next
+        }
+    }
+    proof
+}
+
+struct Arithmetic {
+    search: Prover
+    polynomials: *PolynomialContext
+    columns: [LIN_VARS]*Power
+    nodes: i64
+    replayed: i64
+}
+
+// Copy a closed MathInt magnitude into the symbolic engine's wider
+// signed high limb and unsigned low limb. Check before shifting. The
+// low limb occupies 32 bits and each further digit contributes 30.
+fn linear_integer(v: *Prover, value: *Term) -> *Linear {
+    var scratch = zeroed([MATH_SCRATCH]i64)
+    let mag = magnitude(value, &scratch[0])
+    let z = linear_number(v, 0)
+    var n = mag.len
+    while n > 0 {
+        n -= 1
+        if z.hi > (LIN_HIGH >> LIMB_BITS) { error(v.site, "symbolic constant too large") }
+        let low = (z.lo << LIMB_BITS) + mag.data[n]
+        z.hi = (z.hi << LIMB_BITS) + (low >> 32)
+        if z.hi > LIN_HIGH { error(v.site, "symbolic constant too large") }
+        z.lo = low & 0xffffffff
+    }
+    if value.n < 0 { return linear_add(v, linear_number(v, 0), z, -1) }
+    z
+}
+
+// A distinct nonconstant monomial denotes one integer throughout this
+// proof. Treating products as independent variables loses information
+// but preserves every possible assignment of the original expressions.
+fn arithmetic_column(a: *Arithmetic, powers: *Power) -> i64 {
+    let v = &a.search
+    var i = 0
+    while i < v.variables {
+        if compare_powers(v.q.k, a.columns[i], powers) == 0 { return i }
+        i += 1
+    }
+    if i == LIN_VARS { error(v.site, "too many arithmetic monomials") }
+    a.columns[i] = powers
+    v.variables += 1
+    i
+}
+
+fn arithmetic_form(a: *Arithmetic, term: *Term) -> *Linear {
+    let v = &a.search
+    var item = expand_polynomial(a.polynomials, term)
+    var z = linear_number(v, 0)
+    if item != null && item.powers == null {
+        z = linear_integer(v, item.coefficient)
+        item = item.next
+    }
+    while item != null {
+        let c = item.coefficient
+        if c.a.a != null || c.a.n > LIN_COEFF { error(v.site, "symbolic coefficient too large") }
+        let col = arithmetic_column(a, item.powers)
+        z.coeff[col] = c.n * c.a.n
+        item = item.next
+    }
+    z
+}
+
+// A signed bound is valid only for the direct embedding of a word.
+// MathInt variables and products of embedded words are unbounded here.
+fn arithmetic_bounds(a: *Arithmetic, facts: *Fact) -> *Fact {
+    let v = &a.search
+    var result = facts
+    var i = 0
+    while i < v.variables {
+        let x = a.columns[i]
+        if x.next == null && x.exponent == 1 && a.polynomials.atoms[x.variable].kind == K_EMBED {
+            let upper = linear_number(v, 9223372036854775807)
+            upper.coeff[i] = -1
+            let lower = linear_add(v, linear_number(v, 9223372036854775807), linear_number(v, 1), 1)
+            lower.coeff[i] = 1
+            result = linear_fact(v, upper, linear_fact(v, lower, result))
+        }
+        i += 1
+    }
+    result
+}
+
+fn bounded_branches(v: *Prover, cases: *Alternatives) -> *Alternatives {
+    var n = 0
+    var it = cases
+    while it != null {
+        linear_step(v)
+        n += 1
+        if n > ARITH_BRANCHES { error(v.site, "arithmetic case split limit exceeded") }
+        it = it.next
+    }
+    cases
+}
+
+// A Boolean case has arms in tag order. To establish that its result
+// has the given tag, restrict to each selector and its matching arm.
+// This covers conjunction, disjunction, negation and Boolean if.
+fn assume_condition(a: *Arithmetic, facts: *Fact, t: *Term, truth: bool) -> *Alternatives {
+    let v = &a.search
+    linear_step(v)
+    if t.kind == K_TAG {
+        if t.n == (truth as i64) { return alternative(v, facts, null) }
+        return null
+    }
+    if t.kind == K_INTEGER_OP {
+        let op = if truth { t.n } else { opposite_relation(t.n) }
+        let left = arithmetic_form(a, t.a)
+        let right = arithmetic_form(a, t.b)
+        return relation(v, facts, op, left, right)
+    }
+    if t.kind != K_CASE { error(v.site, "expected an arithmetic condition") }
+    let no = assume_pair(a, facts, t.b.a, truth, t.a, false)
+    let yes = assume_pair(a, facts, t.b.b.a, truth, t.a, true)
+    bounded_branches(v, join_alternatives(no, yes))
+}
+
+fn assume_pair(a: *Arithmetic, facts: *Fact, first: *Term, x: bool, second: *Term, y: bool) -> *Alternatives {
+    var cases = assume_condition(a, facts, first, x)
+    var result: *Alternatives = null
+    while cases != null {
+        let next = assume_condition(a, cases.facts, second, y)
+        result = join_alternatives(next, result)
+        cases = cases.next
+    }
+    bounded_branches(&a.search, result)
+}
+
+fn assume_equation(a: *Arithmetic, facts: *Fact, goal: *Term, truth: bool) -> *Alternatives {
+    let v = &a.search
+    if goal.a.kind == K_DATA {
+        let test = boolean_assertion(goal)
+        if test != null { return assume_condition(a, facts, test, truth == assertion_value(goal)) }
+        let no = assume_pair(a, facts, goal.b, false, goal.c, !truth)
+        let yes = assume_pair(a, facts, goal.b, true, goal.c, truth)
+        return bounded_branches(v, join_alternatives(no, yes))
+    }
+    var x = goal.b
+    var y = goal.c
+    if goal.a.kind == K_WORD_TYPE {
+        x = embed_word(v.q.k, x)
+        y = embed_word(v.q.k, y)
+    }
+    let left = arithmetic_form(a, x)
+    let right = arithmetic_form(a, y)
+    relation(v, facts, if truth { OP_EQ } else { OP_NE }, left, right)
+}
+
+fn arithmetic_restrict(a: *Arithmetic, cases: *Alternatives, goal: *Term, truth: bool) -> *Alternatives {
+    var it = cases
+    var result: *Alternatives = null
+    while it != null {
+        result = join_alternatives(assume_equation(a, it.facts, goal, truth), result)
+        it = it.next
+    }
+    bounded_branches(&a.search, result)
+}
+
+fn check_arithmetic(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    if s.c != null || s.motives != null || s.name != null { error(s.site, "unexpected arithmetic operand") }
+    let split = spelled(s.site, "omega")
+    if !arithmetic_path(q, wanted, split) {
+        goal_error(q, s.site, wanted, "expected an integer equation or arithmetic comparison")
+    }
+    let a = alloc_one(Arithmetic, q.k.mem)
+    a.polynomials = polynomial_context(q.k)
+    let v = &a.search
+    v.mem = arena()
+    v.q = q
+    v.site = s.site
+    var cases = alternative(v, null, null)
+    var args: *Term = null
+    var n = 0
+    var input = s.a
+    while input != null {
+        if n == ARITH_PREMISES { error(s.site, "too many arithmetic premises") }
+        let premise = check_expr(q, input, null)
+        if !arithmetic_path(q, premise.ty, split) { error(input.site, "expected an arithmetic premise") }
+        args = k_node(q.k, K_FIELD, premise.val, args, premise.ty)
+        q.k.site = s.site
+        cases = arithmetic_restrict(a, cases, premise.ty, true)
+        input = input.next
+        n += 1
+    }
+    cases = arithmetic_restrict(a, cases, wanted, false)
+    let proposing = q.proof_mode == PROOF_DRAFT && s.b == null
+    var proof = &s.b
+    while cases != null {
+        let facts = arithmetic_bounds(a, cases.facts)
+        if proposing {
+            let row = refutation(v, facts)
+            if row == null { goal_error(q, s.site, wanted, "no linear refutation for this arithmetic goal") }
+            *proof = propose_arithmetic(a, facts, row, 1)
+        }
+        check_refutation(a, facts, *proof)
+        proof = &(*proof).next
+        cases = cases.next
+    }
+    if *proof != null { error(s.site, "extra arithmetic proof branch") }
+    release(v.mem)
+    judgment(q.k, arithmetic_proof(q.k, wanted, args), wanted)
+}

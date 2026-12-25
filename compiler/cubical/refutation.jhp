@@ -1,0 +1,138 @@
+// The proof tree has just two forms. A leaf selects a reconstructed
+// hypothesis by its position. An internal node adds two positive
+// multiples. Both may round the constant down at an integer grid. No
+// derived coefficient or constant is read from the proposal on replay.
+const ARITH_NODES = 8192
+
+fn arithmetic_token(v: *Prover, n: i64) -> *Token {
+    var r = zeroed(Rewrite)
+    r.site = v.site
+    rewrite_number(v.q, &r, n)
+}
+
+fn arithmetic_budget(a: *Arithmetic) {
+    linear_step(&a.search)
+    a.nodes += 1
+    if a.nodes > ARITH_NODES { error(a.search.site, "arithmetic certificate limit exceeded") }
+}
+
+fn propose_arithmetic(a: *Arithmetic, facts: *Fact, row: *Elimination, scale: i64) -> *Syntax {
+    arithmetic_budget(a)
+    let v = &a.search
+    let c = v.q.compiler
+    let node = syntax(c, S_LINEAR_SUM, v.site)
+    node.name = arithmetic_token(v, scale)
+    if row.grid != 0 { node.c = syntax(c, S_WORD, arithmetic_token(v, row.grid)) }
+    if row.source != null {
+        node.kind = S_LINEAR_SOURCE
+        var pos = 0
+        var f = facts
+        while f != null && f != row.source {
+            linear_step(v)
+            pos += 1
+            f = f.next
+        }
+        if f == null { error(v.site, "unknown arithmetic hypothesis") }
+        node.a = syntax(c, S_WORD, arithmetic_token(v, pos))
+    } else {
+        node.a = propose_arithmetic(a, facts, row.a, row.left)
+        node.b = propose_arithmetic(a, facts, row.b, row.right)
+    }
+    node
+}
+
+fn refutation_number(v: *Prover, x: *Syntax) -> i64 {
+    if x == null || x.kind != S_WORD || x.site.kind != TK_NUM || x.site.number < 0 ||
+        x.name != null || x.a != null || x.b != null || x.c != null || x.next != null || x.motives != null {
+        error(v.site, "invalid arithmetic proof operand")
+    }
+    x.site.number
+}
+
+// Use a separate representation on replay. Nonconstant coefficients
+// have magnitude at most 2^26 at every node. A sum fits in 28 bits and
+// the product of two checked factors in 54. Constants use exact MathInt
+// operations throughout, independently of the searcher's two-limb sums.
+struct ReplayRow {
+    constant: *Term
+    coeff: [LIN_VARS]i64
+}
+
+fn arithmetic_number(k: *Kernel, n: i64) -> *Term {
+    embed_word(k, word_literal(k, n))
+}
+
+fn source_constant(k: *Kernel, form: *Linear) -> *Term {
+    let top = coefficient_op(k, OP_MUL, arithmetic_number(k, form.hi), arithmetic_number(k, LIN_BASE))
+    coefficient_op(k, OP_ADD, top, arithmetic_number(k, form.lo))
+}
+
+fn floor_constant(k: *Kernel, x: *Term, grid: i64) -> *Term {
+    var scratch = zeroed([MATH_SCRATCH]i64)
+    let mag = magnitude(x, &scratch[0])
+    var n = mag.len
+    var remainder = 0
+    while n > 0 {
+        spend(k)
+        n -= 1
+        remainder = ((remainder << LIMB_BITS) + mag.data[n]) % grid
+    }
+    if x.n < 0 && remainder != 0 { remainder = grid - remainder }
+    coefficient_op(k, OP_SUB, x, arithmetic_number(k, remainder))
+}
+
+fn replay_arithmetic(a: *Arithmetic, facts: *Fact, node: *Syntax, depth: i64) -> *ReplayRow {
+    let v = &a.search
+    let k = v.q.k
+    linear_step(v)
+    a.replayed += 1
+    if a.replayed > ARITH_NODES { error(v.site, "arithmetic certificate limit exceeded") }
+    if node == null || depth > LIN_VARS { error(v.site, "missing or too deep arithmetic proof") }
+    if node.motives != null || (depth != 0 && node.next != null) { error(v.site, "unexpected arithmetic operand") }
+    if node.name == null || node.name.kind != TK_NUM || node.name.number < 1 || node.name.number > LIN_COEFF {
+        error(v.site, "invalid arithmetic multiplier")
+    }
+    let z = alloc_one(ReplayRow, v.mem)
+    if node.kind == S_LINEAR_SOURCE {
+        var pos = refutation_number(v, node.a)
+        var f = facts
+        while f != null && pos > 0 { linear_step(v); f = f.next; pos -= 1 }
+        if f == null || node.b != null { error(v.site, "unknown arithmetic hypothesis") }
+        z.constant = source_constant(k, f.form)
+        z.coeff = f.form.coeff
+    } else if node.kind == S_LINEAR_SUM {
+        let x = replay_arithmetic(a, facts, node.a, depth + 1)
+        let y = replay_arithmetic(a, facts, node.b, depth + 1)
+        z.constant = coefficient_op(k, OP_ADD, x.constant, y.constant)
+        var i = 0
+        while i < v.variables { z.coeff[i] = x.coeff[i] + y.coeff[i]; i += 1 }
+    } else { error(v.site, "expected an arithmetic proof node") }
+    var grid = 1
+    if node.c != null {
+        grid = refutation_number(v, node.c)
+        if grid < 2 || grid > LIN_COEFF { error(v.site, "invalid arithmetic rounding") }
+        z.constant = floor_constant(k, z.constant, grid)
+    }
+    let scale = node.name.number
+    var i = 0
+    while i < v.variables {
+        let c = z.coeff[i]
+        if c % grid != 0 { error(v.site, "invalid arithmetic rounding coefficient") }
+        let weighted = c * scale
+        if weighted < -LIN_COEFF || weighted > LIN_COEFF { error(v.site, "arithmetic proof coefficient too large") }
+        z.coeff[i] = weighted
+        i += 1
+    }
+    if scale != 1 { z.constant = coefficient_op(k, OP_MUL, z.constant, arithmetic_number(k, scale)) }
+    z
+}
+
+fn check_refutation(a: *Arithmetic, facts: *Fact, proof: *Syntax) {
+    let z = replay_arithmetic(a, facts, proof, 0)
+    var i = 0
+    while i < a.search.variables {
+        if z.coeff[i] != 0 { error(a.search.site, "arithmetic proof leaves a nonzero coefficient") }
+        i += 1
+    }
+    if z.constant.n >= 0 { error(a.search.site, "arithmetic proof does not produce a negative constant") }
+}

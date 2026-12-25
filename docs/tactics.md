@@ -294,6 +294,54 @@ Each normalization allows 64 variables, exponents up to 65,535, up to
 the same checked precision as other `MathInt` expressions. The usual
 kernel work limits also apply.
 
+## Integer inequalities
+
+Use `linarith` to combine integer comparisons and equalities in scope.
+Use `omega` for Boolean combinations of comparisons, including negation,
+conjunction, disjunction and `if`. Both handle `Path(Int64, x, y)`,
+`Path(MathInt, x, y)` and a comparison asserted true or false.
+`omega` also proves that two comparison formulas agree.
+
+```jihoop check
+theorem transitive(x: MathInt, y: MathInt, z: MathInt,
+    lo: Path(Bool, x < y, true), hi: Path(Bool, y <= z, true))
+    -> Path(Bool, x + 1 <= z, true) by {
+    linarith
+}
+
+theorem split(x: MathInt, y: MathInt, h: Path(Bool, x < 0 || y < 0, true),
+    lower: Path(Bool, x >= 0, true)) -> Path(Bool, y <= -1, true) by {
+    omega only [h, lower]
+}
+```
+
+Remove `lower` from the list. The first alternative now allows `x < 0`
+with any `y`, so the proof fails. A bare tactic uses all visible
+arithmetic hypotheses it understands. Write `linarith [p, q(x)]` to
+add proof expressions or `linarith only [p]` to select exactly one.
+The same forms work with `omega`. In the
+[certificate example](../examples/arithmetic.jhp) the caller proves a
+guard and uses `linarith [certificate(next)(n, safe)]` to deduce a
+bound on the result.
+
+The checker forms one system per possible counterexample branch. It
+uses the signed range for embedded words and mathematical integers for
+operations. Thus `x + 1` can exceed the signed maximum even for an
+`Int64` variable. It collects like monomials, then treats distinct
+monomials as independent integers. A nonlinear fact such as
+`x * x >= 0` can escape this search.
+
+For each branch the search proposes a tree of positive combinations
+and integer rounding steps. Replay rechecks the premises, reconstructs
+all branches and checks every tree with exact constants. Each must
+give a negative constant and zero variable coefficients. The arithmetic
+rules, translation of comparisons and replay checker are trusted. Search
+is incomplete. Failure to find a proof gives no counterexample.
+
+The limits include 64 premises, 32 nonconstant monomials, 256 cases
+and 8,192 proof nodes. The [linear search limits](symbolic.md#limits)
+on coefficients, constants and work also apply.
+
 ## Proof checking
 
 The compiler uses the goals to build a proof expression. Each branch of
