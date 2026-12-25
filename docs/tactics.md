@@ -236,6 +236,36 @@ theorem triangle(A: Type, x: A, y: A, p: Path(A, x, y))
 For a dependent pair and a unit law for path composition, run
 `jihoop check examples/path_induction.jhp`.
 
+## Automatic path proofs
+
+`cubical` introduces arguments, tries reflexivity and visible local
+proofs, and looks for chains of paths in a fixed type. It can reverse
+a dependent path when the target family also runs backwards.
+
+```jihoop check
+theorem mapChain(A: Type, B: Type, f: A -> B, x: A, y: A, z: A,
+    p: Path(A, x, y), q: Path(A, z, y)) -> Path(B, f(x), f(z)) by {
+    cubical
+}
+
+theorem movePoint(A: Type, B: Type, P: Path(Type, A, B), x: A)
+    -> PathP(P, x, transport(P, x)) by {
+    cubical
+}
+```
+
+The first proof lifts the chain from `x` to `z` through `f`. The second
+fills the composition that defines transport. The tactic also tries
+projections, extensionality and segments of a path. It explores at most
+64 endpoints, eight edges per chain and twelve recursive steps.
+
+For composition defined by the box used by `trans`, the tactic can
+construct squares for both unit laws, inverse, cancellation and
+associativity. These squares are ordinary path and composition terms.
+Replay checks their boundaries and overlaps. Run
+`jihoop check examples/cubical_automation.jhp` for these laws and a
+transport calculation along Glue.
+
 ## Rewriting
 
 Given `p: Path(A, x, y)`, `rw p` changes a goal `T(x)` to `T(y)`.

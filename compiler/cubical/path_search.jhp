@@ -1,0 +1,199 @@
+// Breadth-first search through visible local paths. Keep an endpoint
+// once, with its incoming edge. Each candidate becomes a chain of the
+// same symmetry and composition expressions as explicit proof scripts.
+struct PathVertex {
+    point: *Term
+    depth: i64
+    via: *Token
+    reverse: bool
+    parent: *PathVertex
+    next: *PathVertex
+}
+
+fn chain_syntax(q: *Logic, t: *Token, goal: *PathVertex) -> *Syntax {
+    var result: *Syntax = null
+    var node = goal
+    while node.parent != null {
+        var edge = syntax(q.compiler, S_NAME, node.via)
+        if node.reverse {
+            let sym = syntax(q.compiler, S_REVERSE, t)
+            sym.a = edge
+            edge = sym
+        }
+        if result == null { result = edge }
+        else {
+            let pair = syntax(q.compiler, S_CONCAT, t)
+            pair.a = edge
+            pair.b = result
+            let end = proof_token(q, t, if node.reverse { "i0" } else { "i1" })
+            pair.c = proof_at(q, node.via, end, false)
+            result = pair
+        }
+        node = node.parent
+    }
+    return result
+}
+
+fn path_chain(q: *Logic, t: *Token, wanted: *Term) -> *Syntax {
+    if wanted.kind != K_PATH { return null }
+    let k = q.k
+    let fixed = constant_equation(k, wanted)
+    let i = k_var(k, null, true)
+    let family = k_sub(k, wanted.a, wanted.x, dim_not(k, i))
+    let reverse = k_bind(k, K_PATH, i, family, wanted.c, wanted.b)
+    let start = alloc_one(PathVertex, k.mem)
+    start.point = wanted.b
+    var head = start
+    var tail = start
+    var count = 1
+    while head != null && head.depth < 8 {
+        var it = q.locals
+        while it != null {
+            spend(k)
+            let a = it
+            it = it.next
+            let ty = a.term.ty
+            if ty == null || ty.kind != K_PATH || !visible_assumption(q, a) { continue }
+            if head == start && k_same(k, ty, reverse) {
+                let sym = syntax(q.compiler, S_REVERSE, t)
+                sym.a = syntax(q.compiler, S_NAME, a.name)
+                return sym
+            }
+            if !fixed || !constant_equation(k, ty) || !k_same(k, ty.a, wanted.a) { continue }
+            let back = k_same(k, head.point, ty.c)
+            if !back && !k_same(k, head.point, ty.b) { continue }
+            let point = if back { ty.b } else { ty.c }
+            var seen = start
+            while seen != null && !k_same(k, seen.point, point) { seen = seen.next }
+            if seen != null { continue }
+            let v = alloc_one(PathVertex, k.mem)
+            v.point = point
+            v.depth = head.depth + 1
+            v.via = a.name
+            v.reverse = back
+            v.parent = head
+            if k_same(k, point, wanted.c) { return chain_syntax(q, t, v) }
+            if count < 64 {
+                tail.next = v
+                tail = v
+                count += 1
+            }
+        }
+        head = head.next
+    }
+    return null
+}
+
+// Build congruence through projections, path applications and functions.
+// Distinct heads need their own path, just like differing arguments.
+fn lifted_path(q: *Logic, g: *Congruence, x: *Term, y: *Term, outer: bool) -> *Syntax {
+    let k = q.k
+    let t = g.line.site
+    if k_same(k, x, y) { return quote_term(q, t, x) }
+    let tag = x.kind
+    if tag == y.kind {
+        if tag == K_FST || tag == K_SND {
+            let p = lifted_path(q, g, x.a, y.a, false)
+            if p == null { return null }
+            return proof_call(q, proof_token(q, t, if tag == K_FST { "fst" } else { "snd" }), p)
+        }
+        if tag == K_APP || (tag == K_AT && k_same(k, x.b, y.b)) {
+            let f = lifted_path(q, g, x.a, y.a, false)
+            if f == null { return null }
+            let call = syntax(q.compiler, S_CALL, t)
+            call.a = f
+            if tag == K_AT { call.b = quote_term(q, t, x.b) }
+            else {
+                let ty = neutral_type(q, x.a, null)
+                if ty == null || ty.kind != K_PI { return null }
+                call.b = congr_arg(q, g, ty.b, x.b, y.b)
+            }
+            return call
+        }
+    }
+    if outer { return null }
+    let ty = candidate_type(q, x)
+    if ty == null || !k_same(k, ty, candidate_type(q, y)) { return null }
+    return congr_arg(q, g, ty, x, y)
+}
+
+fn cubical_again(q: *Logic, step: *Syntax) -> *Syntax {
+    let t = proof_token(q, step.site, "cubical")
+    let s = syntax(q.compiler, S_BY, t)
+    s.name = t
+    s.a = syntax(q.compiler, S_TACTIC, t)
+    s.a.name = proof_token(q, t, "$depth")
+    s.a.name.number = 1
+    if step.name != null { s.a.name.number += step.name.number }
+    return s
+}
+
+fn cubical_congr(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    let x = wanted.b
+    let y = wanted.c
+    var result: *Syntax = null
+    if x.kind == K_CELL && y.kind == K_CELL && x.symbol == y.symbol && k_same(q.k, x.a, y.a) {
+        result = tactic_congr(q, step, cursor, wanted)
+    } else {
+        var g = zeroed(Congruence)
+        g.cursor = cursor
+        g.line = syntax(q.compiler, S_LINE, t)
+        g.line.name = proof_token(q, t, "$dim")
+        g.line.a = lifted_path(q, &g, x, y, true)
+        if g.line.a == null || g.last == null { return null }
+        g.last.c = g.line
+        result = g.head
+    }
+    var bind = result
+    while bind.kind == S_LET {
+        bind.b = cubical_again(q, step)
+        bind = bind.c
+    }
+    return result
+}
+
+fn tactic_cubical(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    let k = q.k
+    if step.name != null && step.name.number >= 12 { goal_error(q, t, wanted, "cubical reached its recursion limit") }
+    if constant_equation(k, wanted) && k_same(k, wanted.b, wanted.c) {
+        return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
+    }
+    var search = zeroed(LemmaSearch)
+    search.q = q
+    search.site = t
+    search.wanted = wanted
+    search.remaining = 256
+    var it = q.locals
+    while it != null && search.remaining > 0 {
+        if it.term.ty != null && visible_assumption(q, it) {
+            search_lemma(&search, it.name, it.term.ty, 0)
+            if search.first != null && search.first.pending == 0 { return hint_expression(q, t, search.first) }
+        }
+        it = it.next
+    }
+    if wanted.kind == K_PI {
+        let lambda = syntax(q.compiler, S_LAMBDA, t)
+        lambda.name = fresh_binder(q, t, wanted.x, null)
+        lambda.a = cubical_again(q, step)
+        return lambda
+    }
+    if wanted.kind != K_PATH { goal_error(q, t, wanted, "cubical needs a path goal") }
+    let chain = path_chain(q, t, wanted)
+    if chain != null { return chain }
+    let law = path_law(q, t, wanted)
+    if law != null { return law }
+    if constant_equation(k, wanted) {
+        let congr = cubical_congr(q, step, cursor, wanted)
+        if congr != null { return congr }
+    }
+    if wanted.a.kind == K_PATH || wanted.a.kind == K_PI || wanted.a.kind == K_SIGMA {
+        let s = tactic_ext(q, syntax(q.compiler, S_TACTIC, t), cursor, wanted)
+        s.a = cubical_again(q, step)
+        if s.kind == S_PAIR_PATH { s.b = cubical_again(q, step) }
+        return s
+    }
+    goal_error(q, t, wanted, "cubical could not construct a path")
+    return null
+}

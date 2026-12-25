@@ -232,6 +232,35 @@ theorem triangle(A: Type, x: A, y: A, p: Path(A, x, y))
 의존쌍과 경로 합성의 항등 법칙 예제는 `jihoop check examples/path_induction.jhp`로
 검사해 보세요.
 
+## 경로 증명 자동화
+
+`cubical`은 인자를 도입하고 반사성과 지역 증명을 시도한 뒤 고정된 타입에서
+경로를 이어 봅니다. 목표의 타입족도 반대 방향으로 움직이면 의존 경로를
+뒤집을 수 있습니다.
+
+```jihoop check
+theorem mapChain(A: Type, B: Type, f: A -> B, x: A, y: A, z: A,
+    p: Path(A, x, y), q: Path(A, z, y)) -> Path(B, f(x), f(z)) by {
+    cubical
+}
+
+theorem movePoint(A: Type, B: Type, P: Path(Type, A, B), x: A)
+    -> PathP(P, x, transport(P, x)) by {
+    cubical
+}
+```
+
+첫 증명은 `x`에서 `z`까지 경로를 잇고 그 경로에 `f`를 적용합니다.
+둘째 증명은 운반을 정의하는 합성 상자를 채웁니다. 이 전술은 사영, 외연성,
+경로의 일부를 잇는 방법도 시도합니다. 끝점은 최대 64개까지 탐색하며 한 번에
+경로를 여덟 개까지 잇고 재귀적으로 열두 단계까지 진행합니다.
+
+`trans`와 같은 상자로 합성을 정의하면 양쪽 항등 법칙, 역경로 법칙, 소거 법칙,
+결합 법칙을 증명하는 정사각형도 만들 수 있습니다. 이 정사각형은 일반 경로와
+합성으로 이루어지며 재검사에서 경계와 겹치는 부분을 확인합니다.
+`jihoop check examples/cubical_automation.jhp`로 이 법칙들과 Glue를 따른
+운반 계산을 확인해 보세요.
+
 ## 다시 쓰기
 
 `p: Path(A, x, y)`가 있을 때 `rw p`는 목표 `T(x)`를 `T(y)`로 바꿉니다.
