@@ -216,6 +216,14 @@ endpoints against every slice mentioned in the body. Try removing
 `requires disjoint(src, dst)` in the [copy example](../examples/verified_slices.jhp)
 to see the missing separation premise for a writable argument.
 
+After a checked read from each immutable input, a relation like
+`forall(i, 0, a.len, a[i] + b[i] <= limit)` also applies at the index
+just read. The indices must reduce to the same affine expression, so
+`a[j + 0]` and `b[j]` match. The [addition example](../examples/verified_zip.jhp)
+uses `std.verified.slices.add` with exact lower and upper bounds on each
+sum. Its inputs may overlap, and each must be disjoint from the output.
+The checker and `jproof` keep the reads on each control path separate.
+
 For `exists`, `by` gives an index outside the binder's scope. The checker
 proves membership and the predicate at that index. An unconditional
 conjunct such as `i == result` can supply the witness implicitly.

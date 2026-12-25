@@ -1,9 +1,21 @@
 // A slice contributes two words and one arbitrary observed position.
 // The sample is unconstrained beyond the end. An ordered input gives
 // a comparison with a probe only when both positions are in bounds.
-struct Point {
+struct Probe {
+    origin: i64
+    index: *Form
+    result: *Form
+    next: *Probe
+}
+
+struct Binding {
     slot: i64
     origin: i64
+    next: *Binding
+}
+
+struct Point {
+    bindings: *Binding
     view: View
     clause: *Expr
     next: *Point
@@ -16,38 +28,60 @@ fn mentions(e: *Engine, x: *Expr, slot: i64) -> bool {
     mentions(e, x.left, slot) || mentions(e, x.right, slot)
 }
 
-// Universal clauses mentioning a single immutable buffer can be
-// instantiated at a later load, using the original argument mapping.
+// Keep an instance only if every sampled base in the caller is
+// immutable. A read-only callee parameter by itself is not sufficient.
 fn remember(e: *Engine, p: *Path, f: *Function, clause: *Expr, view: View) {
     if !clause.observed { return }
-    var slot = f.buffer
-    if f.multiple {
-        if clause.op == BOTH {
-            remember(e, p, f, clause.left, view)
-            remember(e, p, f, clause.right, view)
-            return
-        }
-        slot = -1
-        var i = 0
-        while i < f.inputs {
-            if f.buffers[i] != null && mentions(e, clause, i) {
-                if slot >= 0 { return }
-                slot = i
-            }
-            i += 1
-        }
-        if slot < 0 { return }
+    if f.multiple && clause.op == BOTH {
+        remember(e, p, f, clause.left, view)
+        remember(e, p, f, clause.right, view)
+        return
     }
-    let origin = view.slots[slot].origin
-    if e.function.buffers[origin].writable { return }
+    var bindings: *Binding = null
+    var i = 0
+    while i < f.inputs {
+        if f.buffers[i] != null && (!f.multiple || mentions(e, clause, i)) {
+            let origin = view.slots[i].origin
+            if e.function.buffers[origin].writable { return }
+            allocate(e, size_of(Binding))
+            let b = alloc_one(Binding, e.mem)
+            b.slot = i
+            b.origin = origin
+            b.next = bindings
+            bindings = b
+        }
+        i += 1
+    }
+    if bindings == null { return }
     allocate(e, size_of(Point))
     let fact = alloc_one(Point, e.mem)
-    fact.slot = slot
-    fact.origin = origin
+    fact.bindings = bindings
     fact.view = view
     fact.clause = clause
     fact.next = p.points
     p.points = fact
+}
+
+// Reconstruct the relation from earlier checked loads on this same
+// branch. All formal slots must refer to the current probe's index.
+fn bind_samples(e: *Engine, v: *View, bindings: *Binding, current: *Probe) -> bool {
+    v.index = current.index
+    var b = bindings
+    var used = false
+    while b != null {
+        var probe = current
+        while probe != null {
+            charge(e, 1)
+            if probe.origin == b.origin && equal_form(e, probe.index, current.index) { break }
+            probe = probe.next
+        }
+        if probe == null { return false }
+        if probe == current { used = true }
+        v.samples[b.slot] = probe.result
+        v.original[b.slot] = probe.result
+        b = b.next
+    }
+    used
 }
 
 fn check_index(e: *Engine, p: *Path, x: *Form, n: *Form) {
@@ -89,14 +123,21 @@ fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, r
         schedule(e, p, rows).samples[origin] = result
         return
     }
+    if p.points == null || e.function.buffers[origin].writable {
+        schedule(e, p, rows).frame[i.dst] = result
+        return
+    }
+    allocate(e, size_of(Probe))
+    let probe = alloc_one(Probe, e.mem)
+    probe.origin = origin
+    probe.index = index
+    probe.result = result
+    probe.next = p.probes
     var list = branch(e, rows, null)
     var point = p.points
     while point != null && list != null {
-        if point.origin != origin { point = point.next; continue }
         var v = point.view
-        v.index = index
-        v.samples[point.slot] = result
-        v.original[point.slot] = result
+        if !bind_samples(e, &v, point.bindings, probe) { point = point.next; continue }
         var next: *Cases = null
         while list != null {
             var refined = refine(e, list.rows, &v, point.clause, true, null)
@@ -110,7 +151,9 @@ fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, r
         point = point.next
     }
     while list != null {
-        schedule(e, p, list.rows).frame[i.dst] = result
+        let path = schedule(e, p, list.rows)
+        path.frame[i.dst] = result
+        path.probes = probe
         list = list.next
     }
 }

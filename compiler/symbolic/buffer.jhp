@@ -45,6 +45,12 @@ fn filled_clause(scope: *FormulaScope, t: *Token) -> *IntExpr {
         int_node(c, t, OP_EITHER, outside, same))
 }
 
+// A live i64 buffer fits the target address space and signed offsets.
+fn buffer_extent_limit(c: *Compiler) -> i64 {
+    if c.pointer_bytes == 4 { return 536870911 }
+    1152921504606846975
+}
+
 fn start_buffer(e: *Execution, p: *IntPath, r: *Resource) {
     let v = e.prover
     v.sample = e.body.slots + r.slot
@@ -58,9 +64,7 @@ fn start_buffer(e: *Execution, p: *IntPath, r: *Resource) {
         p.frame[current.slot].location.buffer = current
         p.facts = linear_fact(v, n, p.facts)
         if current == r { p.facts = linear_fact(v, v.witness, p.facts) }
-        // A live block fits the target address space and signed offsets.
-        var limit = 1152921504606846975
-        if v.q.compiler.pointer_bytes == 4 { limit = 536870911 }
+        let limit = buffer_extent_limit(v.q.compiler)
         p.facts = linear_fact(v, linear_add(v, linear_number(v, limit), n, -1), p.facts)
         current = current.next
     }
@@ -148,51 +152,87 @@ fn buffer_name(scope: *FormulaScope) -> *Resource {
     r
 }
 
-// Retain universally closed clauses on an immutable slice. A later read
-// may use them at its own checked index, as well as at the arbitrary k.
-// Store the argument view, since caller locals can change after a call.
-struct PointFact {
+// A pointwise contract can relate several immutable inputs. Record
+// formal slots separately from the actual bases supplied by the caller.
+struct SampleBinding {
     source: *Resource
     slot: i64
+    next: *SampleBinding
+}
+
+struct PointFact {
+    bindings: *SampleBinding
     law: *IntContract
     args: **Linear
     clause: *IntExpr
     next: *PointFact
 }
 
+struct SliceProbe {
+    source: *Resource
+    index: *Linear
+    value: *Linear
+    next: *SliceProbe
+}
+
 fn remember_points(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear, clause: *IntExpr, base: i64) {
     if clause == null { return }
-    var binding = law.buffer
-    if binding.next != null {
-        // A whole relation between buffers holds at the shared witness.
-        // A single read can additionally instantiate any conjunct that
-        // observes only that one immutable argument.
-        if clause.op == OP_BOTH {
-            remember_points(e, p, law, args, clause.left, base)
-            remember_points(e, p, law, args, clause.right, base)
-            return
-        }
-        var r = binding
-        binding = null
-        while r != null {
-            if observes_buffer(law, clause, r) {
-                if binding != null { return }
-                binding = r
-            }
-            r = r.next
-        }
-        if binding == null { return }
+    if law.buffer.next != null && clause.op == OP_BOTH {
+        remember_points(e, p, law, args, clause.left, base)
+        remember_points(e, p, law, args, clause.right, base)
+        return
     }
-    let loc = p.frame[base + binding.slot].location
-    if loc.writable { return }
+    var bindings: *SampleBinding = null
+    var r = law.buffer
+    while r != null {
+        if law.buffer.next == null || observes_buffer(law, clause, r) {
+            let loc = p.frame[base + r.slot].location
+            if loc.writable { return }
+            let binding = alloc_one(SampleBinding, e.prover.mem)
+            binding.source = loc.buffer
+            binding.slot = r.slot
+            binding.next = bindings
+            bindings = binding
+        }
+        r = r.next
+    }
+    if bindings == null { return }
     let record = alloc_one(PointFact, e.prover.mem)
-    record.source = loc.buffer
-    record.slot = binding.slot
+    record.bindings = bindings
     record.law = law
     record.args = args
     record.clause = clause
     record.next = p.points
     p.points = record
+}
+
+// Only a read at the very same affine index can supply another sample.
+// Reuse the values on this path, even if a local holding one was reassigned.
+fn sample_view(v: *Prover, point: *PointFact, latest: *SliceProbe) -> **Linear {
+    let law = point.law
+    var view: **Linear = null
+    var uses_latest = false
+    var b = point.bindings
+    while b != null {
+        var probe = latest
+        while probe != null {
+            linear_step(v)
+            if probe.source == b.source && linear_equal(v, probe.index, latest.index) { break }
+            probe = probe.next
+        }
+        if probe == null { return null }
+        if probe == latest { uses_latest = true }
+        if view == null {
+            let width = 2 * law.width + law.outputs
+            view = alloc_array(*Linear, v.mem, width)
+            copy_array(*Linear, view, point.args, width)
+        }
+        view[b.slot] = probe.value
+        view[b.slot + law.width] = probe.value
+        b = b.next
+    }
+    if !uses_latest { return null }
+    view
 }
 
 fn instantiate_points(e: *Execution, tail: *IntPath, i: *Ins, loc: *Location) {
@@ -203,17 +243,17 @@ fn instantiate_points(e: *Execution, tail: *IntPath, i: *Ins, loc: *Location) {
     e.todo = tail
     while inputs != tail {
         v.variables = inputs.variables
-        let value = read_int(v, inputs.frame, i.dst)
+        let probe = alloc_one(SliceProbe, v.mem)
+        probe.source = loc.buffer
+        probe.index = loc.index
+        probe.value = read_int(v, inputs.frame, i.dst)
+        probe.next = inputs.probes
+        inputs.probes = probe
         var cases = alternative(v, inputs.facts, null)
         var point = inputs.points
         while point != null && cases != null {
-            if point.source != loc.buffer { point = point.next; continue }
-            let law = point.law
-            let width = 2 * law.width + law.outputs
-            let view = alloc_array(*Linear, v.mem, width)
-            copy_array(*Linear, view, point.args, width)
-            view[point.slot] = value
-            view[point.slot + law.width] = value
+            let view = sample_view(v, point, probe)
+            if view == null { point = point.next; continue }
             var next: *Alternatives = null
             while cases != null {
                 var branches = restrict_formula(v, cases.facts, view, point.clause, true)
