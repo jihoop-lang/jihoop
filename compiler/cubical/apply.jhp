@@ -233,79 +233,61 @@ fn implicit_value(q: *Logic, param: *Term, pattern: *Term, actual: *Term) -> *Te
     return arg.val
 }
 
-// Explicit operands can synthesize a prefix of independent type
-// parameters (A: Type.{u}, B: Type.{v}, ...), one per level in order.
-fn level_prefix(k: *Kernel, levels: *UniverseParam, telescope: *Term, args: *Syntax) -> bool {
-    if levels == null { return false }
-    var p = levels
-    var arg = args
-    var ty = telescope
-    while p != null {
-        if arg == null || ty.kind != K_PI || !k_same(k, ty.b, p.sort) { return false }
-        p = p.next
-        arg = arg.next
-        ty = ty.a
+// Synthesize a prefix of explicit type arguments once. Its length and
+// order need not match the declaration's level parameters.
+fn explicit_levels(q: *Logic, params: *UniverseParam, telescope: *Term, args: *Syntax,
+    prefix: **Term) -> *Term {
+    if params == null || telescope.kind != K_PI || telescope.b.kind != K_UNIV || args == null {
+        return null
     }
-    return true
+    let bounds = level_bounds(q.k, params)
+    *prefix = collect_prefix(q, bounds, telescope, args)
+    return bound_arguments(q.k, bounds)
 }
 
-// An explicit type prefix can be synthesized before the remaining
-// arguments. Keep its values in c so each expression is checked once.
-fn explicit_prefix(q: *Logic, p: *UniverseParam, arg: *Syntax) -> *Term {
-    if p == null { return null }
+fn collect_prefix(q: *Logic, bounds: *LevelBound, ty: *Term, arg: *Syntax) -> *Term {
+    if arg == null || ty.kind != K_PI || ty.b.kind != K_UNIV { return null }
     let t = pure_type(q, arg)
-    return k_node(q.k, K_FIELD, t.ty, explicit_prefix(q, p.next, arg.next), t.val)
+    constrain_sort(q.k, bounds, ty.b, t.ty)
+    let rest = collect_prefix(q, bounds, ty.a, arg.next)
+    return k_node(q.k, K_FIELD, t.ty, rest, t.val)
 }
 
-// Read a directly exposed sort, e.g. Type.{h} in the first field
-// O -> O -> Type.{h} of a category. Follow just one branch at each
-// binder. We never invert a successor or solve an equation in maxima.
-fn exposed_sort(k: *Kernel, sort: *Term, pattern: *Term, actual: *Term) -> *Term {
-    let x = sort.a.a
-    var left = pattern
-    var right = actual
-    while left.kind == right.kind && k_free(k, left, x) {
-        spend(k)
-        if left.kind == K_UNIV && k_same(k, left, sort) { return right }
-        if left.kind != K_PI && left.kind != K_SIGMA && left.kind != K_PATH { return null }
-        if left.kind != K_PATH && k_free(k, left.b, x) {
-            left = left.b
-            right = right.b
-        } else {
-            left = left.a
-            right = right.a
+// Exposed sorts under binders do not mention term variables. Both sides
+// of a function or pair can constrain the same universe. Shared branches
+// need only be visited once.
+fn constrain_shape(k: *Kernel, bounds: *LevelBound, pattern: *Term, actual: *Term) {
+    if pattern == null || actual == null || pattern.kind != actual.kind || pattern.free == null { return }
+    spend(k)
+    if pattern.kind == K_UNIV { constrain_sort(k, bounds, pattern, actual); return }
+    if pattern.kind == K_PI || pattern.kind == K_SIGMA {
+        if pattern.b != pattern.a || actual.b != actual.a {
+            constrain_shape(k, bounds, pattern.b, actual.b)
         }
-    }
-    return null
+    } else if pattern.kind != K_PATH { return }
+    constrain_shape(k, bounds, pattern.a, actual.a)
 }
 
-// With omitted brackets, a level can come from the type of a hidden
-// argument or from the first ordinary domain itself. These are only
-// proposals. Check every candidate and the entire instantiated domain.
-fn inferred_levels(q: *Logic, p: *UniverseParam, ty: *Term, hidden: *Syntax,
-    pattern: *Term, actual: *Term) -> *Term {
+fn constrain_domain(q: *Logic, bounds: *LevelBound, ty: *Term, hidden: *Syntax,
+    pattern: *Term, actual: *Term) {
     var param = hidden
     var f = ty
-    var level: *Term = null
     while param != null {
-        if k_same(q.k, f.b, p.sort) {
+        if f.b.kind == K_UNIV && f.b.a != null && k_free(q.k, pattern, f.x) {
             let arg = implicit_candidate(q, f, pattern, actual)
-            if arg != null && arg.ty.kind == K_UNIV {
-                level = arg.ty
-                break
-            }
+            if arg != null && arg.ty.kind == K_UNIV { constrain_sort(q.k, bounds, f.b, arg.ty) }
         }
         param = param.next
         f = f.a
     }
-    if level == null { level = exposed_sort(q.k, p.sort, pattern, actual) }
-    if level == null { return null }
-    var rest: *Term = null
-    if p.next != null {
-        rest = inferred_levels(q, p.next, ty, hidden, pattern, actual)
-        if rest == null { return null }
-    }
-    return k_node(q.k, K_FIELD, level, rest, null)
+    constrain_shape(q.k, bounds, pattern, actual)
+}
+
+fn inferred_levels(q: *Logic, p: *UniverseParam, ty: *Term, hidden: *Syntax,
+    pattern: *Term, actual: *Term) -> *Term {
+    let bounds = level_bounds(q.k, p)
+    constrain_domain(q, bounds, ty, hidden, pattern, actual)
+    return bound_arguments(q.k, bounds)
 }
 
 fn after_hidden(ty: *Term, params: *Syntax) -> *Term {
@@ -332,6 +314,40 @@ fn synthesize_input(q: *Logic, arg: *InferenceInput) -> *Judgment {
     arg.checked
 }
 
+fn next_input(q: *Logic, arg: *InferenceInput) -> *InferenceInput {
+    if arg.syntax.next == null { return null }
+    if arg.next == null {
+        arg.next = alloc_one(InferenceInput, q.k.mem)
+        arg.next.syntax = arg.syntax.next
+    }
+    return arg.next
+}
+
+// Accumulate bounds from independent ordinary operands. A lambda, pair,
+// path or proof block may need its expected type, so leave it for the
+// ordinary checking pass. Previously synthesized operands are reused.
+fn implicit_levels(q: *Logic, d: *Definition, inputs: *InferenceInput) -> *Term {
+    let k = q.k
+    let bounds = level_bounds(k, d.universes)
+    let ty = d.checked.ty
+    var domain = after_hidden(ty, d.hidden)
+    var arg = inputs
+    while arg != null && domain.kind == K_PI {
+        let s = arg.syntax
+        if domain.b.free != null && ((s.kind == S_NAME && !spelled(s.site, "refl")) ||
+            s.kind == S_CALL || s.kind == S_PI || s.kind == S_SIGMA || s.kind == S_WORD ||
+            s.kind == S_OP || (arg == inputs && (s.kind == S_LINE || s.kind == S_CASE ||
+                s.kind == S_LET || (s.kind == S_LAMBDA && s.b != null)))) {
+            let t = synthesize_input(q, arg)
+            constrain_domain(q, bounds, ty, d.hidden, domain.b, t.ty)
+        }
+        domain = domain.a
+        if domain.kind != K_PI { break }
+        arg = next_input(q, arg)
+    }
+    return bound_arguments(k, bounds)
+}
+
 fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -> *Judgment {
     let k = q.k
     var f = fn_val
@@ -340,10 +356,7 @@ fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -
     var inputs = zeroed(InferenceInput)
     inputs.syntax = s.b
     if s.a.a == null && defn.universes != null {
-        let first = synthesize_input(q, &inputs)
-        let formal = defn.checked.ty
-        let levels = inferred_levels(q, defn.universes, formal, param, after_hidden(formal, param).b, first.ty)
-        if levels != null { f = instantiate(k, defn, levels) }
+        f = instantiate(k, defn, implicit_levels(q, defn, &inputs))
     }
     while param != null {
         var signature = after_hidden(f.ty, param)
@@ -357,11 +370,7 @@ fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -
             }
             if arg.syntax.next == null { break }
             spend(k)
-            if arg.next == null {
-                arg.next = alloc_one(InferenceInput, k.mem)
-                arg.next.syntax = arg.syntax.next
-            }
-            arg = arg.next
+            arg = next_input(q, arg)
             signature = signature.a
         }
         if candidate == null {
@@ -390,9 +399,9 @@ fn apply_arguments(q: *Logic, head: *Judgment, args: *Syntax, infer: *Definition
     var f = head
     var arg = args
     var types: *Term = null
-    if infer != null && level_prefix(k, infer.universes, infer.checked.ty, args) {
-        types = explicit_prefix(q, infer.universes, args)
-        f = instantiate(k, infer, types)
+    if infer != null {
+        let levels = explicit_levels(q, infer.universes, infer.checked.ty, args, &types)
+        if levels != null { f = instantiate(k, infer, levels) }
     }
     while arg != null {
         let ty = f.ty

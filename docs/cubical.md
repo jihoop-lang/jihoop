@@ -175,16 +175,31 @@ followed by a numeric offset. For instance, `Type.{max(u, v)+1}` and
 function can have different levels.
 
 An explicit list such as `maps.{0, 1}` supplies all levels in order.
-When omitted, the checker can read them from an initial sequence of type
-arguments, one per level as in `maps`. With omitted brackets it can use
-the type of the first ordinary argument. For `keep(Bool)` this recovers
-`A = Type` and `u = 1`. It can also read a sort directly from a field,
-as in the hom-types of [a category](https://jihoop-lang.github.io/libmath/docs/yoneda/#arrows-and-restriction).
-The checker then verifies the entire argument type. The `apply` tactic
-can use the conclusion of a lemma and the goal in the same way.
+When omitted, the checker collects constraints from the leading type
+arguments. With omitted brackets it can also use the inferred types of
+ordinary arguments in the same call. For `keep(Bool)` this recovers
+`A = Type` and `u = 1`. A universe exposed in a function or pair can
+contribute a constraint, as in the hom-types of
+[a category](https://jihoop-lang.github.io/libmath/docs/yoneda/#arrows-and-restriction).
+The `apply` tactic compares the conclusion of a lemma with the goal.
 
-The checker does not solve equations involving `max`. If it cannot
-recover a full list, the levels default to zero. A bare name used as
+Here `A = Bool` fixes `u = 0`. The codomain `Type1` then requires
+`max(0, v) = 1`, so the second level is `1`.
+
+```jihoop check
+def family.{u, v}[A: Type.{u}](f: A -> Type.{max(u, v)}) -> A -> Type.{max(u, v)} { f }
+
+theorem inferred(f: Bool -> Type1) -> Path(Bool -> Type1, family(f), family.{0, 1}(f)) { refl }
+```
+
+The checker finds upper bounds from maxima and constant offsets. It
+chooses the greatest level consistent with all bounds for each parameter.
+For example, `max(u, v) = 1` alone gives both parameters the value 1.
+An unconstrained level defaults to zero. The complete instantiated types
+must still agree, so an equation like `u+1 = 0` fails. Supply levels
+explicitly to select another solution.
+
+A bare name used as
 a value and calls from runtime code also use level zero by default.
 Specialize a name explicitly to pass a higher-level instance as a value
 or to apply it in stages, as in `maps.{1, 0}(Type)(Bool)`.
