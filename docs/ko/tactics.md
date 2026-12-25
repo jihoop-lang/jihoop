@@ -185,6 +185,53 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 - `funext x`는 함수 사이의 경로를 새 인자 `x`에서의 점별 경로로 바꿉니다.
   정의역은 고정되어야 합니다. 공역은 인자와 경로 차원에 의존할 수 있습니다.
 
+## 경로 귀납법과 외연성
+
+`p: Path(A, x, y)`가 있을 때 `path_induction p`는 `x`를 고정하고
+`y = x`, `p = refl`인 경우를 목표로 만듭니다. 목표 타입은 `y`와 `p`
+모두에 의존할 수 있습니다.
+
+```jihoop check
+theorem based(A: Type, x: A, P: (y: A) -> Path(A, x, y) -> Type,
+    z: P(x, refl), y: A, p: Path(A, x, y)) -> P(y, p) by {
+    path_induction p
+    exact z
+}
+
+theorem forward(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), z: F(x))
+    -> F(y) by {
+    path_induction <- p
+    exact z
+}
+```
+
+첫 증명은 `path i => P(p(i), path j => p(i & j))`를 따라 `z`를 운반합니다.
+반대 방향은 `y`를 고정하고 `x`를 움직입니다. `forward`에서는 `z`의 타입도
+`F(y)`로 바뀝니다. 전술은 의존하는 지역 변수를 먼저 함수의 인자로 추상화하고
+운반의 시작점에서 같은 이름으로 다시 도입합니다. 움직이는 끝점은 고정된 끝점과
+경로의 타입족에 나타나지 않는 변수여야 합니다. 따라서 임의의 고리 경로를
+`refl`로 줄일 수는 없습니다.
+
+`ext`는 끝점의 타입에 맞는 외연성 증명을 선택합니다.
+
+- 함수 사이에서 `ext x`는 `funext x`와 같습니다.
+- 의존쌍 사이에서는 먼저 첫째 성분 사이의 경로를 증명합니다. 둘째 목표는 그
+  경로를 따라 둘째 성분의 타입족 안에서 움직이는 경로입니다. `ext h`라고 쓰면
+  둘째 목표에서 첫 증명을 `h`로 쓸 수 있습니다.
+- 경로 사이에서 `ext j`는 차원 `j`에서 두 경로가 갖는 값 사이의 경로를
+  요구합니다. 검사기는 완성된 정사각형의 양쪽 옆변도 확인합니다.
+
+```jihoop check
+theorem triangle(A: Type, x: A, y: A, p: Path(A, x, y))
+    -> PathP(path i => Path(A, x, p(i)), refl, p) by {
+    ext j
+    exact path i => p(i & j)
+}
+```
+
+의존쌍과 경로 합성의 항등 법칙 예제는 `jihoop check examples/path_induction.jhp`로
+검사해 보세요.
+
 ## 다시 쓰기
 
 `p: Path(A, x, y)`가 있을 때 `rw p`는 목표 `T(x)`를 `T(y)`로 바꿉니다.
@@ -211,7 +258,7 @@ def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
 `f(z)`로 바꿉니다. 마지막 단계는 `undo(z)`로 목표를 완성합니다.
 
 자동 다시 쓰기는 정규화된 목표에서 일치하는 끝점을 모두 찾습니다. 함수 적용,
-사영, 생성자, 유한 패턴 매칭, 재귀 패턴 매칭, 일반 경로 타입 등을 다시 구성할 수
+사영, 생성자, 유한 패턴 매칭, 재귀 패턴 매칭, 경로, 합성, Glue 타입 등을 다시 구성할 수
 있습니다. 재귀 패턴 매칭에서는 결과 타입족과 패턴, 귀납 가설을 복원해 검사합니다.
 특정 위치만 바꾸거나 더 복잡한 타입족을 다룰 때는 `via z => T(z)`로
 타입을 직접 지정하세요. 검사기는 열린 차원에서 타입족을 검사하고 그 끝점을

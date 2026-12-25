@@ -1,0 +1,189 @@
+// A dependent eliminator for a local path. For p : Path(A, x, y)
+// transport a proof of P(x, refl) along
+//     path i => P(p(i), path j => p(i & j)).
+// Reversing the anchor uses p(~i) and path j => p(~i | j). Both
+// constructions keep the original orientation of p at the far endpoint.
+struct PathDependency {
+    local_var: *Assumption
+    next: *PathDependency
+}
+
+// Mark dependent declarations in context order. The resulting list is
+// newest first, so dependencies remain in scope during abstraction.
+fn path_dependencies(q: *Logic, end: *Term, path_var: *Term) -> *PathDependency {
+    let k = q.k
+    var it = q.locals
+    var pending: *PathDependency = null
+    while it != null {
+        let x = it.term.val
+        if x.kind == K_VAR && x != end && x != path_var && x.name == it.name {
+            let item = alloc_one(PathDependency, k.mem)
+            item.local_var = it
+            item.next = pending
+            pending = item
+        }
+        it = it.next
+    }
+    var dependent: *PathDependency = null
+    while pending != null {
+        let item = pending
+        let ty = item.local_var.term.ty
+        pending = item.next
+        var parent = dependent
+        while parent != null && !k_free(k, ty, parent.local_var.term.val) {
+            spend(k)
+            parent = parent.next
+        }
+        if parent != null || k_free(k, ty, end) || k_free(k, ty, path_var) {
+            item.next = dependent
+            dependent = item
+        }
+    }
+    return dependent
+}
+
+fn path_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    let k = q.k
+    let c = q.compiler
+    let h = assumption(q, step.name)
+    if h == null || h.ty == null || h.val.kind != K_VAR || !constant_equation(k, h.ty) {
+        goal_error(q, t, wanted, "path_induction needs a local path with a fixed type")
+    }
+    let reverse = step.c != null
+    let end = if reverse { h.ty.b } else { h.ty.c }
+    let start = if reverse { h.ty.c } else { h.ty.b }
+    if end.kind != K_VAR || k_free(k, h.ty.a, end) || k_free(k, start, end) {
+        goal_error(q, t, wanted, "path_induction needs a variable endpoint independent of the fixed endpoint")
+    }
+
+    var motive = wanted
+    var base = proof_hole(q, cursor)
+    var args: *Syntax = null
+    var dependent = path_dependencies(q, end, h.val)
+    while dependent != null {
+        let a = dependent.local_var
+        if visible_assumption(q, a) {
+            motive = k_pi(k, a.term.val, a.term.ty, motive)
+            let abstraction = syntax(c, S_LAMBDA, t)
+            abstraction.name = a.name
+            abstraction.a = base
+            base = abstraction
+            let arg = syntax(c, S_NAME, a.name)
+            arg.next = args
+            args = arg
+        } else if k_free(k, motive, a.term.val) {
+            error(t, "path_induction cannot generalize a hidden dependency")
+        }
+        dependent = dependent.next
+    }
+
+    let family = syntax(c, S_LINE, t)
+    family.name = proof_token(q, t, "$ind")
+    let point = syntax(c, S_LET, t)
+    point.name = proof_token(q, t, "$end")
+    point.b = proof_at(q, step.name, family.name, reverse)
+    family.a = point
+    let segment = syntax(c, S_LET, t)
+    segment.name = proof_token(q, t, "$segment")
+    point.c = segment
+    let line = syntax(c, S_LINE, t)
+    line.name = proof_token(q, t, "$along")
+    segment.b = line
+    let op = syntax(c, S_OP, proof_token(q, t, if reverse { "|" } else { "&" }))
+    op.a = syntax(c, S_NAME, family.name)
+    if reverse {
+        let rev = syntax(c, S_OP, proof_token(q, t, "~"))
+        rev.a = op.a
+        op.a = rev
+    }
+    op.b = syntax(c, S_NAME, line.name)
+    line.a = proof_call(q, step.name, op)
+
+    var r = zeroed(Rewrite)
+    r.site = t
+    r.bound = alloc_one(TacticBinder, k.mem)
+    r.bound.variable = h.val
+    r.bound.name = segment.name
+    r.bound.next = alloc_one(TacticBinder, k.mem)
+    r.bound.next.variable = end
+    r.bound.next.name = point.name
+    segment.c = rewrite_expr(q, &r, motive)
+    family.next = base
+    let proof = proof_call(q, proof_token(q, t, "transport"), family)
+    if args == null { return proof }
+    let apply = syntax(c, S_CALL, t)
+    apply.a = proof
+    apply.b = args
+    return apply
+}
+
+// ext chooses a construction by the fiber of the path. Replay checks
+// the component goals again and then checks the assembled line, including
+// each endpoint. In a square this also checks the two lateral edges.
+fn tactic_ext(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    if wanted.kind != K_PATH { goal_error(q, t, wanted, "ext needs a path goal") }
+    let ty = wanted.a
+    let s = syntax(q.compiler, S_POINTWISE, t)
+    s.name = step.name
+    s.a = proof_hole(q, cursor)
+    if ty.kind == K_SIGMA {
+        s.kind = S_PAIR_PATH
+        s.b = proof_hole(q, cursor)
+    } else {
+        if ty.kind == K_PATH { s.kind = S_SQUARE }
+        else if ty.kind != K_PI { goal_error(q, t, wanted, "ext needs a path between functions, pairs or paths") }
+        if s.name == null { s.name = fresh_binder(q, t, ty.x, null) }
+    }
+    return s
+}
+
+fn pair_path_body(q: *Logic, s: *Syntax, goal: *Term, i: *Token) -> *Syntax {
+    let k = q.k
+    let ty = goal.a
+    if ty.kind != K_SIGMA { goal_error(q, s.site, goal, "expected a path of pairs") }
+    let left = k_proj(k, K_FST, goal.b)
+    let right = k_proj(k, K_FST, goal.c)
+    let first = check_expr(q, s.a, k_bind(k, K_PATH, goal.x, ty.b, left, right))
+    let fiber = k_sub(k, ty.a, ty.x, k_at(k, first.val, goal.x, first.ty))
+    let source = k_proj(k, K_SND, goal.b)
+    let target = k_proj(k, K_SND, goal.c)
+    let family = k_bind(k, K_PATH, goal.x, fiber, source, target)
+    if s.name != null { assume(q, s.name, first) }
+    let second = check_expr(q, s.b, family)
+    let p = proof_token(q, s.site, "$first")
+    let r = proof_token(q, s.site, "$second")
+    assume(q, p, first)
+    assume(q, r, second)
+    let pair = syntax(q.compiler, S_PAIR, s.site)
+    pair.a = proof_at(q, p, i, false)
+    pair.b = proof_at(q, r, i, false)
+    return pair
+}
+
+// Check the chosen cross section with a fresh dimension j. Transpose
+// it under the outer dimension i, yielding path i => path j => f(j, i).
+fn square_body(q: *Logic, s: *Syntax, goal: *Term, i: *Token) -> *Syntax {
+    let k = q.k
+    let ty = goal.a
+    if ty.kind != K_PATH { goal_error(q, s.site, goal, "expected a path of paths") }
+    let saved = q.locals
+    let j = new_local(q, s.name, null)
+    let fiber = k_sub(k, ty.a, ty.x, j)
+    let source = k_at(k, goal.b, j, k_sub(k, ty, goal.x, k.low))
+    let target = k_at(k, goal.c, j, k_sub(k, ty, goal.x, k.high))
+    let slice = check_expr(q, s.a, k_bind(k, K_PATH, goal.x, fiber, source, target))
+    q.locals = saved
+    let left = k_sub(k, slice.val, j, k.low)
+    let right = k_sub(k, slice.val, j, k.high)
+    let family = k_bind(k, K_PATH, j, slice.ty, left, right)
+    let p = proof_token(q, s.site, "$slice")
+    assume(q, p, judgment(k, k_line(k, j, slice.val), family))
+    let line = syntax(q.compiler, S_LINE, s.site)
+    line.name = proof_token(q, s.site, "$across")
+    let args = syntax(q.compiler, S_NAME, line.name)
+    args.next = syntax(q.compiler, S_NAME, i)
+    line.a = proof_call(q, p, args)
+    return line
+}

@@ -189,6 +189,53 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
   argument `x`. The domain must be fixed. The codomain may depend on
   the argument and the path dimension.
 
+## Path induction and extensionality
+
+For `p: Path(A, x, y)`, use `path_induction p` to fix `x` and prove
+the case `y = x`, `p = refl`. A motive can mention both `y` and `p`.
+
+```jihoop check
+theorem based(A: Type, x: A, P: (y: A) -> Path(A, x, y) -> Type,
+    z: P(x, refl), y: A, p: Path(A, x, y)) -> P(y, p) by {
+    path_induction p
+    exact z
+}
+
+theorem forward(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), z: F(x))
+    -> F(y) by {
+    path_induction <- p
+    exact z
+}
+```
+
+The first proof transports `z` along
+`path i => P(p(i), path j => p(i & j))`. The reverse form fixes `y` and
+moves `x`. In `forward` this also changes the type of `z` to `F(y)`.
+The tactic abstracts over dependent locals before transport and introduces
+them again with their original names. The moving endpoint must be a variable
+that does not occur in the fixed endpoint or in the path's type family.
+In particular, this rule cannot collapse an arbitrary loop to `refl`.
+
+`ext` chooses a pointwise proof according to the type of the endpoints.
+
+- Between functions, `ext x` works like `funext x`.
+- Between dependent pairs, first prove a path between the first projections.
+  The second goal follows that path in the family of second components.
+  With `ext h` the first proof is available as `h` in the second goal.
+- Between paths, `ext j` asks for a path between their values at dimension
+  `j`. The checker also checks the two lateral edges of the assembled square.
+
+```jihoop check
+theorem triangle(A: Type, x: A, y: A, p: Path(A, x, y))
+    -> PathP(path i => Path(A, x, p(i)), refl, p) by {
+    ext j
+    exact path i => p(i & j)
+}
+```
+
+For a dependent pair and a unit law for path composition, run
+`jihoop check examples/path_induction.jhp`.
+
 ## Rewriting
 
 Given `p: Path(A, x, y)`, `rw p` changes a goal `T(x)` to `T(y)`.
@@ -216,8 +263,8 @@ The first rewrite in `cancel` expands `y` to `g(f(y))`. The second changes
 
 Automatic rewriting looks for all matching endpoints in the normalized
 goal. It can reconstruct common forms such as function applications,
-projections, constructors, finite matches, recursive matches and ordinary
-path types. For a recursive match it reconstructs the motives, patterns and
+projections, constructors, finite matches, recursive matches, paths,
+compositions and Glue types. For a recursive match it reconstructs the motives, patterns and
 induction hypotheses before checking the new family.
 For selected occurrences or a more complex family, give the type
 directly with `via z => T(z)`. The checker verifies the family at an
