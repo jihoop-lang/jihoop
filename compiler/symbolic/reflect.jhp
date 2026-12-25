@@ -1,7 +1,10 @@
 // Check the witness independently of the search arithmetic. Expand it into
 // positive weights on actual hypotheses, then evaluate a bit adder using
-// the kernel's Bool eliminator. No derived Linear form is read on replay.
+// the kernel's Bool eliminator. A cut retains its premises so that the
+// checker recomputes the row before rounding it. Search supplies no
+// derived coefficients or constants to replay.
 struct Weight {
+    premises: *Weight
     grid: i64
     fact: *Fact
     amount: i64
@@ -17,17 +20,19 @@ struct Combination {
 fn collect_weights(v: *Prover, c: *Combination, row: *Elimination, n: i64) {
     linear_step(v)
     if n <= 0 || n > 1048576 { error(v.site, "arithmetic certificate weight limit") }
+    if row.grid < 0 || row.grid == 1 || row.grid > LIN_COEFF { error(v.site, "invalid arithmetic rounding") }
+    if row.source != null || row.grid != 0 {
+        c.total += n
+        if c.total > 1048576 { error(v.site, "arithmetic certificate weight limit") }
+    }
     if row.source != null {
         var f = c.facts
         while f != null && f != row.source { f = f.next }
         if f == null { error(v.site, "unknown arithmetic hypothesis") }
-        c.total += n
-        if c.total > 1048576 { error(v.site, "arithmetic certificate weight limit") }
         var w = c.weights
         while w != null && w.fact != f { w = w.next }
         if w == null {
             w = alloc_one(Weight, v.mem)
-            if row.grid < 0 || row.grid == 1 || row.grid > LIN_COEFF { error(v.site, "invalid arithmetic rounding") }
             w.grid = row.grid
             w.fact = f
             w.next = c.weights
@@ -38,6 +43,20 @@ fn collect_weights(v: *Prover, c: *Combination, row: *Elimination, n: i64) {
     }
     if row.left <= 0 || row.left > LIN_COEFF || row.right <= 0 || row.right > LIN_COEFF {
         error(v.site, "invalid arithmetic multiplier")
+    }
+    if row.grid != 0 {
+        // Rounding is not linear. Flatten only up to this boundary.
+        var inner = zeroed(Combination)
+        inner.facts = c.facts
+        collect_weights(v, &inner, row.a, row.left)
+        collect_weights(v, &inner, row.b, row.right)
+        let w = alloc_one(Weight, v.mem)
+        w.amount = n
+        w.grid = row.grid
+        w.premises = inner.weights
+        w.next = c.weights
+        c.weights = w
+        return
     }
     collect_weights(v, c, row.a, n * row.left)
     collect_weights(v, c, row.b, n * row.right)
@@ -79,10 +98,22 @@ fn replay_remainder(high: i64, low: i64, grid: i64) -> i64 {
     r
 }
 
+// Read a signed limb of the closed Boolean sum. Starting with sign
+// extension keeps the 64-bit minimum representable at every step.
+fn reflected_limb(bits: **Term, start: i64, end: i64) -> i64 {
+    var i = end - 1
+    var n = -bits[i].n
+    while i > start {
+        i -= 1
+        n = 2 * n + bits[i].n
+    }
+    n
+}
+
 // A normalized constant has magnitude below 2^87. Total weight <= 2^20
 // leaves ample sign extension in 128 bits. A coefficient fits in 48 bits
 // after weighting. Thus a modular zero or sign check here is exact.
-fn reflected_column(v: *Prover, weights: *Weight, col: i64) -> *Term {
+fn reflected_column(v: *Prover, weights: *Weight, col: i64, into: *Linear) -> *Term {
     var width = 48
     if col < 0 { width = 128 }
     var sum = zeroed([128]*Term)
@@ -127,6 +158,25 @@ fn reflected_column(v: *Prover, weights: *Weight, col: i64) -> *Term {
         }
         w = w.next
     }
+    if into != null {
+        // A derived row will be another adder input, so enforce the
+        // exact same bounds as for original hypotheses before reuse.
+        if col < 0 {
+            i = 96
+            while i < width {
+                if sum[i].n != sum[95].n { error(v.site, "arithmetic cut constant too large") }
+                i += 1
+            }
+            into.lo = reflected_limb(&sum[0], 0, 32) & 0xffffffff
+            into.hi = reflected_limb(&sum[0], 32, 96)
+            if into.hi < -LIN_HIGH || into.hi > LIN_HIGH { error(v.site, "arithmetic cut constant too large") }
+        } else {
+            let c = reflected_limb(&sum[0], 0, width)
+            if c < -LIN_COEFF || c > LIN_COEFF { error(v.site, "arithmetic cut coefficient too large") }
+            into.coeff[col] = c
+        }
+        return v.bits[1]
+    }
     if col < 0 { return sum[width - 1] }
     var zero = v.bits[1]
     i = 0
@@ -137,16 +187,18 @@ fn reflected_column(v: *Prover, weights: *Weight, col: i64) -> *Term {
     return zero
 }
 
-fn replay_linear(v: *Prover, facts: *Fact, row: *Elimination) -> bool {
-    var c = zeroed(Combination)
-    c.facts = facts
-    collect_weights(v, &c, row, 1)
-    let k = v.q.k
-    var valid = reflected_column(v, c.weights, -1)
-    // The witness need only be a common divisor. Every coefficient
-    // must actually be divisible by it, including negative coefficients.
-    var w = c.weights
+fn replay_sum(v: *Prover, weights: *Weight, into: *Linear) -> *Term {
+    var valid = v.bits[1]
+    var w = weights
     while w != null {
+        if w.premises != null {
+            let row = alloc_one(Linear, v.mem)
+            let checked = replay_sum(v, w.premises, row)
+            valid = bit_select(v, checked, valid, v.bits[0])
+            w.fact = linear_fact(v, row, null)
+        }
+        // Any common divisor suffices. Check every coefficient of
+        // the actual row, including negative ones, before rounding.
         if w.grid != 0 {
             var j = 0
             while j < v.variables {
@@ -157,15 +209,21 @@ fn replay_linear(v: *Prover, facts: *Fact, row: *Elimination) -> bool {
         }
         w = w.next
     }
-    var col = 0
+    var col = -1
     while col < v.variables {
-        let zero = reflected_column(v, c.weights, col)
-        valid = bit_select(v, zero, valid, v.bits[0])
+        let checked = reflected_column(v, weights, col, into)
+        valid = bit_select(v, checked, valid, v.bits[0])
         col += 1
     }
+    valid
+}
+
+fn replay_linear(v: *Prover, facts: *Fact, row: *Elimination) -> bool {
+    var c = zeroed(Combination)
+    c.facts = facts
+    collect_weights(v, &c, row, 1)
     // A nonnegative sum of hypotheses cannot equal a negative constant.
-    let goal = k_bind(k, K_PATH, k_var(k, null, true), k_data(k, v.q.compiler.bool_ty), valid, v.bits[1])
-    check_refl(k, v.site, goal)
+    require_bit(v, replay_sum(v, c.weights, null))
     export_linear(v, c.weights)
     v.proofs += 1
     return true
@@ -181,8 +239,24 @@ fn export_linear(v: *Prover, weights: *Weight) {
     append_string(b, v.owner.text)
     append_string(b, " ")
     append_int(b, v.variables)
+    export_terms(v, b, weights)
+    append_string(b, "\n")
+    opt.linear_count += 1
+}
+
+fn export_terms(v: *Prover, b: *Buffer, weights: *Weight) {
     var w = weights
     while w != null {
+        if w.premises != null {
+            append_string(b, "\ncut ")
+            append_int(b, w.amount)
+            append_string(b, " ")
+            append_int(b, w.grid)
+            export_terms(v, b, w.premises)
+            append_string(b, "\nendcut")
+            w = w.next
+            continue
+        }
         if w.grid == 0 { append_string(b, "\nrow ") }
         else if (w.grid & (w.grid - 1)) == 0 {
             var shift = 0
@@ -210,6 +284,4 @@ fn export_linear(v: *Prover, weights: *Weight) {
         if b.len > 8388576 { error(v.site, "proof exceeds 8 MiB") }
         w = w.next
     }
-    append_string(b, "\n")
-    opt.linear_count += 1
 }

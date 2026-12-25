@@ -184,9 +184,13 @@ The checker traces each address and call argument back to its original
 buffer and checks the corresponding permission and extent.
 
 Each `vc` record identifies a serial number, function, instruction,
-purpose and number of terms. Each term selects a reconstructed hypothesis
+purpose and number of terms. A leaf selects a reconstructed hypothesis
 by zero-based position and supplies a positive weight and a rounding
-divisor. A branch with zero terms is explored. A required obligation
+divisor. A `cut w d n` term combines its next `n` terms, checks that
+every resulting coefficient is divisible by `d`, rounds the constant
+down to a multiple of `d` and then applies weight `w`. The checker
+reconstructs each intermediate sum from the leaves. A branch with
+zero terms is explored. A required obligation
 with zero terms fails. Removing an obligation and correcting the footer
 counts still fails at the missing position. Verification uses the
 [standalone reader](../proof/vc.jhp) without the compiler or proof search.
@@ -231,7 +235,10 @@ out/jproof out/paths.jpc
   that every coefficient is divisible by `2^k` for `1 <= k <= 26` and
   rounds the constant down to that multiple. A `roundby d w h l ...` row
   supplies a divisor between 2 and 67108864 directly. Both rules use floor
-  rounding on the entire signed constant. Older readers reject new rows.
+  rounding on the entire signed constant. A `cut w d` line through its
+  matching `endcut` applies that rule to the sum of the enclosed rows
+  before weighting the result by `w`. Both formats require nonempty
+  cuts and permit at most 32 levels. Older readers reject new rows.
 
 For `JHEAP 1` and `JPROOF 1` the checker verifies the included obligations.
 It trusts path coverage, extraction and structural induction rules. Machine

@@ -234,8 +234,21 @@ The `symbolic` line counts checked linear certificates. The `replayed`
 field on a cubical row counts tactic scripts separately. The checker
 negates each goal and searches for a contradiction by Fourier–Motzkin
 elimination. For integers, `a > b` means `a - b - 1 >= 0`.
-A certificate gives positive weights on original inequalities whose
-weighted sum has zero coefficients and a negative constant.
+A certificate combines inequalities with positive integer weights.
+When all variable coefficients have a common divisor, the constant
+can be rounded down to a multiple of that divisor. The same rule
+applies after eliminating a variable. The final sum must have zero
+coefficients and a negative constant.
+
+For example, `x + y == 1` and `x - y == 0` give both `2*x - 1 >= 0`
+and `1 - 2*x >= 0`. Rounding yields `2*x - 2 >= 0` and `-2*x >= 0`.
+Their sum would imply `-2 >= 0`. The [parity example](../examples/verified_rounding.jhp)
+uses the resulting certificate in a theorem about all signed inputs.
+
+```sh
+out/jihoop check --vc-proof out/round.jvc examples/verified_rounding.jhp
+out/jproof out/round.jvc
+```
 
 [Replay](../compiler/symbolic/reflect.jhp) recomputes that sum using
 the kernel's Boolean case operation and checks the resulting Boolean
@@ -259,12 +272,12 @@ Optimization and machine-code correctness remain outside the guarantee.
   [binary search](memory.md#binary-search-on-a-slice). Unsupported operations
   include variable divisors, arbitrary pointer arithmetic and unverified calls.
   Products of two symbolic quantities are outside the linear fragment.
-- Before elimination the checker rounds each source constant down to
-  a multiple of the greatest common divisor of its variable coefficients.
-  This excludes `3 * x == 1` and `6 * x - 15 * y == -1`. Derived rows
-  are not rounded, so `x + y == 1 && x - y == 0` can still be missed. A failed proof need
-  not imply a concrete counterexample. The checker rejects preconditions
-  it proves contradictory but does not guarantee a satisfying input.
+- Rounding uses the greatest common divisor of the variable coefficients.
+  It rules out `3 * x == 1` and `6 * x - 15 * y == -1`, for example.
+  Elimination remains incomplete over integers. With nonnegative `x` and
+  `y`, it can miss the impossibility of `3*x + 5*y == 2`. The checker
+  rejects preconditions it proves contradictory but does not guarantee
+  a satisfying input. A failed proof need not have a counterexample.
 - Each path can introduce up to 32 independent integers, counting
   parameters, modified loop slots and call results. There are separate
   bounds on search work, frame copies, expression depth, coefficients
