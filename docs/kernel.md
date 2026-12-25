@@ -150,13 +150,67 @@ its guard a model application stays unevaluated. The same holds for a
 closed evaluation that exceeds 32,768 Core work units. Verification still
 checks the loop invariant and termination independently of evaluation.
 
-The signed certificate is a primitive proof tied to one scalar declaration.
+The signed certificate is a primitive proof tied to one verified declaration.
 After symbolic verification, the compiler reconstructs and replays the
 [Core verification conditions](separation.md) for the function and its
 callees. It issues the proof only on successful replay and checks each use
 against its exact type. This trusts the translation of Core and contracts,
-the replay rules and closed Core evaluation. The interface excludes heap
-operations and slice parameters.
+the replay rules and closed Core evaluation. Array and slice calls
+remain neutral. Their contracts provide the equations to use in proofs.
+
+## Array and slice certificates
+
+The [rotation example](../examples/verified_rotation.jhp) uses the contract of
+an executable permutation of three words. Its threefold iterate is the
+identity. The inverse witnesses give an equivalence, so transporting a
+vector once around a circle rotates it once.
+
+A fixed array is a right-associated pair of words. For example, `[3]i64`
+becomes `Sigma(x: Int64, Sigma(y: Int64, Int64))`. A singleton is just a
+word. With `permutation(result, old(a))`, give `int_spec` and `certificate`
+one extra word at the end. The postcondition compares the number of
+occurrences of that word in the two arrays. It holds for **every** word,
+including duplicates. Ordinary fixed-array guards are Booleans.
+
+Each slice contributes a length `n: Int64` and a snapshot `a: Int64 -> Int64`
+in place of its source argument. A raw buffer uses the snapshot in the
+pointer position and keeps its explicit length argument. `int_model` returns
+the function result, if present, followed by a snapshot for each writable
+argument in declaration order. Multiple outputs use right-associated pairs.
+The [slice examples](../examples/slice_certificates.jhp) cover copying,
+addition and exchanging two writable slices.
+
+```jihoop check
+import std.verified.slices { copy }
+
+theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
+    ok: int_requires(copy)(n, dst, n, src), i: Int64, safe: Path(Bool, 0 <= i && i < n, true))
+    -> Path(Int64, int_model(copy)(n, dst, n, src, i), src(i)) by {
+    let pos: Path(Bool, 0 <= i, true) = by { omega }
+    omega [certificate(copy)(n, dst, n, src, ok, i, pos)]
+}
+```
+
+For slices, `int_requires(f)(...)` is a **type**. Supply its inhabitant to
+`certificate` after the inputs. The first part proves nonnegative lengths
+within the target's word storage limit and any unquantified guard. For
+each sorted slice, also prove `a(i) <= a(j)` whenever `0 <= i && i <= j && j < n`.
+If the entry contract mentions a quantified index, its entire predicate
+instead takes a proof at every nonnegative index. Pair these parts on
+the right. [Binary and linear search](../examples/search_equivalence.jhp)
+use the same sortedness hypothesis and prove equal insertion positions.
+
+For a pointwise postcondition, append `i` to `int_spec` and append `i` and
+a proof of `0 <= i` to `certificate`. The conclusion retains the range
+test. In the example, the upper bound in `safe` lets `omega` deduce the
+element equation. There is no guarantee about unobserved positions.
+
+Snapshots describe independent logical contents. Equal contents can
+occupy disjoint storage. The proof does not establish that actual
+addresses are live or disjoint. The caller must provide the permissions
+in the [memory contract](memory.md). The bridge requires Core VC replay
+and excludes recursive heap predicates and the specialized insertion
+sort rule.
 
 ## Finite projections of integer functions
 

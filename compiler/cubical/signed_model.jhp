@@ -3,22 +3,29 @@
 // A receipt names exactly one verified declaration and its closed type.
 struct SignedModel {
     program: *Function
+    evaluates: bool
+    result_type: *Term
     model: *Judgment
     guard: *Judgment
     spec: *Judgment
     certificate: *Judgment
 }
 
-fn lift_contract(q: *Logic, x: *IntExpr, slots: **Term) -> *Term {
+include "aggregate_model.jhp"
+
+fn lift_contract(q: *Logic, x: *IntExpr, slots: **Term, index: *Term) -> *Term {
     let k = q.k
     let boolean = q.compiler.bool_ty
     if x == null { return k_tag(k, boolean, 1) }
     spend(k)
     if x.op == OP_COPY { return embed_word(k, slots[x.value]) }
     if x.op == OP_IMM { return embed_word(k, word_literal(k, x.value)) }
-    let a = lift_contract(q, x.left, slots)
+    if x.op == FORM_WITNESS { return embed_word(k, index) }
+    if x.op == FORM_SAMPLE { return embed_word(k, k_app(k, slots[x.value], index)) }
+    let a = lift_contract(q, x.left, slots, index)
     if x.op == OP_FALSE { return boolean_case(q, a, k_tag(k, boolean, 0), k_tag(k, boolean, 1)) }
-    let b = lift_contract(q, x.right, slots)
+    let b = lift_contract(q, x.right, slots, index)
+    if x.op == FORM_INDEX { return model_index_formula(q, x, slots, a, b) }
     if x.op == OP_BOTH { return boolean_case(q, a, b, k_tag(k, boolean, 0)) }
     if x.op == OP_EITHER { return boolean_case(q, a, k_tag(k, boolean, 1), b) }
     if x.op != OP_ADD && x.op != OP_SUB && x.op != OP_MUL && (x.op < OP_EQ || x.op > OP_GE) {
@@ -27,23 +34,32 @@ fn lift_contract(q: *Logic, x: *IntExpr, slots: **Term) -> *Term {
     k_integer_op(k, x.op, a, b, boolean)
 }
 
-fn signed_program(c: *Compiler, f: *Function) {
+// Evaluation uses a scalar word frame. A verified call chain which
+// crosses an array or buffer boundary can still use its VC-backed
+// contract, but stays neutral even on a closed input.
+fn signed_program(c: *Compiler, f: *Function) -> bool {
     if !f.integer_checked || f.code == null { error(f.name, "expected a checked integer implementation") }
-    integer_arity(c, f);
-    if f.signed_ready { return }
+    if f.signed_ready { return true }
+    if f.result != c.int_ty { return false }
+    var p = f.args
+    while p != null {
+        if p.ty != c.int_ty { return false }
+        p = p.next
+    }
     var i = f.code.first
     while i != null {
         if i.kind == OP_CALL {
             if i.heap_op != 0 || i.func == null { error(i.token, "signed model needs a scalar verified call") }
-            signed_program(c, i.func)
+            if i.func != f && !signed_program(c, i.func) { return false }
         } else if i.kind != OP_LABEL && i.kind != OP_IMM && i.kind != OP_COPY && i.kind != OP_JUMP &&
             i.kind != OP_FALSE && i.kind != OP_RETURN && i.kind != OP_BOUNDS &&
             i.kind != OP_EXTRACT && i.kind != OP_INSERT && (i.kind < OP_ADD || i.kind > OP_GE) {
-            error(i.token, "unsupported memory operation in signed model")
+            return false
         }
         i = i.next
     }
     f.signed_ready = true
+    true
 }
 
 // Reduce only guarded, closed calls. A long loop can stay neutral even
@@ -53,6 +69,8 @@ fn signed_call(k: *Kernel, g: *Global, fields: *Term) -> *Term {
     let law = g.definition.contract.integer
     let f = law.signed.program
     let neutral = k_named(k, K_INTEGER_MODEL, g, fields, null)
+    // Logical tuples and lookup functions never enter the Core evaluator.
+    if !law.signed.evaluates { return neutral }
     var args = zeroed([LIN_VARS]i64)
     var it = fields
     var i = 0
@@ -106,10 +124,12 @@ fn signed_model(q: *Logic, g: *Global) -> *SignedModel {
     let law = g.definition.contract.integer
     let f = g.func
     if law.width > LIN_VARS { error(f.name, "too many signed model inputs") }
-    integer_arity(q.compiler, f);
+    let c = q.compiler
+    if law.shape != 0 || (law.resources != null && law.buffer == null) {
+        error(f.name, "integer model needs scalar, array or buffer inputs")
+    }
     verify_implementation(q, g.definition)
     if law.signed != null { return law.signed }
-    signed_program(q.compiler, f)
     // Construct the opaque receipt only after replaying the exact
     // function and all its callees without access to the search engine.
     let scratch = arena()
@@ -118,50 +138,67 @@ fn signed_model(q: *Logic, g: *Global) -> *SignedModel {
     let view = alloc_one(SignedModel, k.mem)
     view.program = f
     law.signed = view
-    let slots = alloc_array(*Term, k.mem, 2 * law.width + 1)
-    var fields: *Term = null
-    var p = f.args
-    var n = 0
-    while p != null {
-        let x = k_var(k, p.name, false)
-        slots[n] = x
-        slots[n + law.width] = x
-        n += 1
-        p = p.next
-    }
-    // Build the immutable spine from the end, so free-variable sets
-    // include all later arguments and substitution reaches every slot.
-    var j = n
-    while j > 0 {
-        j -= 1
-        fields = k_node(k, K_FIELD, slots[j], fields, null)
+    view.evaluates = signed_program(c, f)
+    var m = zeroed(ModelFrame)
+    m.q = q
+    m.law = law
+    let fields = model_inputs(&m, f)
+    let boolean = k_data(k, c.bool_ty)
+    var guard: *Term = null
+    var guard_ty = boolean
+    var pre: *Term = null
+    if law.buffer != null {
+        guard = buffer_guard(&m)
+        guard_ty = universe(k, 0)
+        pre = guard
+    } else {
+        guard = lift_contract(q, law.requires, m.slots, null)
+        if law.requires != null { pre = truth_path(k, boolean, guard) }
     }
     let y = k_var(k, null, false)
-    slots[2 * n] = y
-    let word = word_type(k)
-    let boolean = k_data(k, q.compiler.bool_ty)
-    var guard = lift_contract(q, law.requires, slots)
-    let condition = lift_contract(q, law.ensures, slots)
+    view.result_type = model_outputs(&m, y)
+    let i = k_var(k, null, false)
+    let z = k_var(k, null, false)
+    var condition = lift_contract(q, law.ensures, m.slots, i)
+    if law.permutation != null {
+        let before = model_occurrences(&m, law.original, z)
+        let after = model_occurrences(&m, 2 * law.width, z)
+        let counts = k_integer_op(k, OP_EQ, before, after, c.bool_ty)
+        condition = model_and(q, condition, counts)
+    }
+    var cod = view.result_type
     var output = signed_call(k, g, fields)
-    var post = k_lambda(k, y, condition)
-    var cod = word
-    var result = boolean
-    var predicate = k_pi(k, y, word, boolean)
     var goal = truth_path(k, boolean, k_sub(k, condition, y, output))
-    if law.requires != null { goal = k_pi(k, k_var(k, null, false), truth_path(k, boolean, guard), goal) }
+    var post = condition
+    var predicate = boolean
+    if law.permutation != null {
+        post = k_lambda(k, z, post)
+        predicate = k_pi(k, z, m.word, predicate)
+        goal = k_pi(k, z, m.word, goal)
+    }
+    if uses_sample(law.ensures) {
+        post = k_lambda(k, i, post)
+        predicate = k_pi(k, i, m.word, predicate)
+        goal = model_index(&m, i, goal)
+    }
+    post = k_lambda(k, y, post)
+    predicate = k_pi(k, y, cod, predicate)
+    if pre != null { goal = k_pi(k, k_var(k, null, false), pre, goal) }
+    var n = m.count
     while n > 0 {
         n -= 1
-        let x = slots[n]
+        let x = m.args[n]
+        let ty = m.types[n]
         output = k_lambda(k, x, output)
         guard = k_lambda(k, x, guard)
         post = k_lambda(k, x, post)
-        cod = k_pi(k, x, word, cod)
-        result = k_pi(k, x, word, result)
-        predicate = k_pi(k, x, word, predicate)
-        goal = k_pi(k, x, word, goal)
+        cod = k_pi(k, x, ty, cod)
+        guard_ty = k_pi(k, x, ty, guard_ty)
+        predicate = k_pi(k, x, ty, predicate)
+        goal = k_pi(k, x, ty, goal)
     }
     view.model = judgment(k, output, cod)
-    view.guard = judgment(k, guard, result)
+    view.guard = judgment(k, guard, guard_ty)
     view.spec = judgment(k, post, predicate)
     view.certificate = judgment(k, k_named(k, K_INTEGER_PROOF, g, null, null), goal)
     view
