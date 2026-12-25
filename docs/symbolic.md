@@ -125,11 +125,38 @@ uses two invariants to prove that moving units preserves a sum.
 Try `out/jihoop check --explain examples/verified_counter.jhp`.
 The [counter](../examples/verified_counter.jhp) uses `while i < n infer`.
 This proposes `invariant i <= n` and `decreases n - i`. For `i > n` the
-roles reverse. Each operand must be an in-scope i64 name or a nonnegative
-integer literal. Additional invariants follow `infer`. An explicit
+roles reverse. Each operand can be an in-scope i64 name, a slice length or
+a nonnegative integer literal. Additional invariants follow `infer`. An explicit
 `decreases` replaces the proposed measure. The checker proves entry,
 preservation and termination as usual. A step of two can overshoot,
 so inference can fail even on a terminating loop.
+
+For `while i < a.len infer`, the checker proposes `0 <= i && i <= a.len`
+and `decreases a.len - i`. It also tries each `forall(j, 0, a.len, P)`
+postcondition on the completed prefix `[0, i)`. The endpoint must name
+the same slice length. If `P` uses an entry sample of a writable slice,
+the checker proposes that the suffix `[i, a.len)` still has its original
+values. Run `out/jihoop check --explain examples/verified_swap.jhp` to
+see both proposals. The [slice library](../lib/std/verified/slices.jhp)
+uses these inferred invariants for copy, addition and exchange.
+
+```jihoop check
+verified fn positions(a: [var]i64)
+    ensures forall(j, 0, a.len, a[j] == j)
+{
+    var i = 0
+    while i < a.len infer {
+        a[i] = i
+        i += 1
+    }
+}
+```
+
+Clauses that depend on `result` or use fixed-array search are checked at
+return and skipped during prefix inference. To write your own segment
+invariants, put an explicit `invariant` after `infer`. This keeps the
+counter bounds and rank. All generated clauses also appear in the Core
+graph for standalone replay.
 
 Before the first contract clause, define a local predicate with
 `ghost within(x, limit): Prop = 0 <= x && x <= limit`. Use

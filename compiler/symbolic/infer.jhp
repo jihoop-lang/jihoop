@@ -1,0 +1,118 @@
+// Propose annotations only. The ordinary invariant checker must
+// establish, preserve and use every candidate against actual Core.
+fn counter_extent(t: *Token) -> bool {
+    t.kind == TK_NAME && spelled(t.next, ".") && spelled(t.next.next, "len")
+}
+
+fn after_counter(t: *Token) -> *Token {
+    if counter_extent(t) { return t.next.next.next }
+    t.next
+}
+
+fn counter_operand(c: *Compiler, t: *Token) -> *IntExpr {
+    if t.kind == TK_NUM && t.number >= 0 { return seq_atom(c, t, OP_IMM, t.number) }
+    if t.kind == TK_NAME {
+        let local = lookup_local(c, t.text)
+        if local != null {
+            if counter_extent(t) {
+                if slice_kind(local.ty) { return seq_atom(c, t, OP_COPY, local.slot + 1) }
+            } else if local.ty == c.int_ty { return seq_atom(c, t, OP_COPY, local.slot) }
+        }
+    }
+    error(t, "infer expects an i64 local, slice length or nonnegative literal")
+    return null
+}
+
+// Translate the contract frame to a live loop frame. A result word
+// is unavailable until return. Other scalar arguments are immutable.
+fn prefix_body(scope: *FormulaScope, x: *IntExpr) -> *IntExpr {
+    let c = scope.c
+    let width = scope.law.width
+    if x.op == OP_IMM || x.op == FORM_WITNESS { return x }
+    if x.op == FORM_INDEX { return null }
+    if x.op == OP_COPY || x.op == FORM_SAMPLE {
+        if x.value >= 2 * width { return null }
+        let old = x.value >= width
+        let slot = if old { x.value - width } else { x.value }
+        if x.op == OP_COPY { return seq_atom(c, x.site, OP_COPY, slot) }
+        return seq_atom(c, x.site, if old { FORM_ENTRY_SAMPLE } else { FORM_LIVE_SAMPLE }, slot)
+    }
+    let a = prefix_body(scope, x.left)
+    if a == null { return null }
+    if x.op == OP_FALSE { return negate_formula(c, x.site, a) }
+    let b = prefix_body(scope, x.right)
+    if b == null { return null }
+    int_node(c, x.site, x.op, a, b)
+}
+
+fn needs_snapshot(x: *IntExpr, slot: i64) -> bool {
+    if x == null { return false }
+    if x.op == FORM_ENTRY_SAMPLE { return x.value == slot }
+    needs_snapshot(x.left, slot) || needs_snapshot(x.right, slot)
+}
+
+// For a complete slice postcondition, try it on the finished prefix.
+// Mutable input snapshots also need a frame on the untouched suffix.
+fn infer_segments(scope: *FormulaScope, spec: *IntLoop, marker: *Token, i: *IntExpr, n: *IntExpr) {
+    let c = scope.c
+    var body: *IntExpr = null
+    var goal = scope.law.prefixes
+    while goal != null {
+        if goal.end == n.value {
+            let part = prefix_body(scope, goal.body)
+            if part != null {
+                if body == null { body = part }
+                else { body = int_node(c, marker, OP_BOTH, body, part) }
+            }
+        }
+        goal = goal.next
+    }
+    if body == null { return }
+    let k = seq_atom(c, marker, FORM_WITNESS, 0)
+    let claim = int_node(c, marker, OP_EITHER, int_node(c, marker, OP_GE, k, i), body)
+    let prefix = bounded_segment(scope, marker, seq_atom(c, marker, OP_IMM, 0), i, body, claim)
+    spec.invariant = int_node(c, marker, OP_BOTH, spec.invariant, prefix)
+    spec.prefix_goal = true
+    var unchanged: *IntExpr = null
+    var r = scope.law.buffer
+    while r != null {
+        if r.writable && needs_snapshot(body, r.slot) {
+            let live = seq_atom(c, marker, FORM_LIVE_SAMPLE, r.slot)
+            let old = seq_atom(c, marker, FORM_ENTRY_SAMPLE, r.slot)
+            let same = int_node(c, marker, OP_EQ, live, old)
+            if unchanged == null { unchanged = same }
+            else { unchanged = int_node(c, marker, OP_BOTH, unchanged, same) }
+        }
+        r = r.next
+    }
+    if unchanged != null {
+        let outside = int_node(c, marker, OP_EITHER, int_node(c, marker, OP_LT, k, i), int_node(c, marker, OP_GE, k, n))
+        let rest = int_node(c, marker, OP_EITHER, outside, unchanged)
+        let suffix = bounded_segment(scope, marker, i, n, unchanged, rest)
+        spec.invariant = int_node(c, marker, OP_BOTH, spec.invariant, suffix)
+        spec.suffix_frame = true
+    }
+}
+
+fn infer_counter(scope: *FormulaScope, spec: *IntLoop, marker: *Token) {
+    let c = scope.c
+    let left = spec.site.next
+    let op = after_counter(left)
+    if (!spelled(op, "<") && !spelled(op, ">")) || after_counter(op.next) != marker {
+        error(marker, "infer expects a simple < or > loop condition")
+    }
+    let x = counter_operand(c, left)
+    let y = counter_operand(c, op.next)
+    let lo = if spelled(op, "<") { x } else { y }
+    let hi = if spelled(op, "<") { y } else { x }
+    spec.invariant = int_node(c, marker, OP_LE, lo, hi)
+    spec.inferred = spec.invariant
+    spec.measure = int_node(c, marker, OP_SUB, hi, lo)
+    if counter_extent(hi.site) {
+        let lower = int_node(c, marker, OP_LE, seq_atom(c, marker, OP_IMM, 0), lo)
+        spec.invariant = int_node(c, marker, OP_BOTH, lower, spec.invariant)
+        if !spelled(c.tok, "invariant") && lo.op == OP_COPY && !counter_extent(lo.site) {
+            infer_segments(scope, spec, marker, lo, hi)
+        }
+    }
+}

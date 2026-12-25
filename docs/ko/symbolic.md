@@ -121,11 +121,37 @@ verified fn count(n: i64) -> i64
 `out/jihoop check --explain examples/verified_counter.jhp`로
 [카운터 예제](../../examples/verified_counter.jhp)를 확인하세요.
 `while i < n infer`는 `invariant i <= n`과 `decreases n - i`를 제안합니다.
-`i > n`이면 두 값의 역할이 바뀝니다. 양쪽에는 현재 범위의 i64 이름이나
-음이 아닌 정수 리터럴을 씁니다. `infer` 뒤에 불변식을 추가하거나
+`i > n`이면 두 값의 역할이 바뀝니다. 양쪽에는 현재 범위의 i64 이름,
+슬라이스 길이 또는 음이 아닌 정수 리터럴을 씁니다. `infer` 뒤에 불변식을 추가하거나
 `decreases`를 직접 지정할 수 있습니다. 검증기는 초기 조건, 불변식 보존,
 종료성을 모두 검사합니다. 예를 들어 매번 2씩 증가하면 경계를 넘을 수 있어
 종료하는 반복문도 추론에 실패할 수 있습니다.
+
+검증기는 `while i < a.len infer`에서 `0 <= i && i <= a.len`과
+`decreases a.len - i`를 제안합니다. 같은 슬라이스 길이를 상한으로 삼는
+`forall(j, 0, a.len, P)` 사후조건을 완료한 앞 구간 `[0, i)`에도 적용해 봅니다.
+`P`가 쓰기 가능한 슬라이스의 진입 시점 원소를 참조하면 뒤 구간
+`[i, a.len)`이 원래 값을 보존한다는 조건도 제안합니다.
+`out/jihoop check --explain examples/verified_swap.jhp`로 두 조건을 확인하세요.
+[슬라이스 라이브러리](../../lib/std/verified/slices.jhp)의 복사, 덧셈, 교환 함수가
+이 추론을 사용합니다.
+
+```jihoop check
+verified fn positions(a: [var]i64)
+    ensures forall(j, 0, a.len, a[j] == j)
+{
+    var i = 0
+    while i < a.len infer {
+        a[i] = i
+        i += 1
+    }
+}
+```
+
+`result`에 의존하거나 고정 길이 배열 검색을 쓰는 식은 앞 구간 추론에서
+제외하고 반환 시 검사합니다. 구간 불변식을 직접 지정하려면 `infer` 뒤에
+`invariant`를 적으세요. 카운터 범위와 종료 척도는 계속 추론합니다.
+추론한 모든 조건은 독립 검증용 Core 그래프에도 들어갑니다.
 
 첫 계약 절 앞에서 `ghost within(x, limit): Prop = 0 <= x && x <= limit`으로
 지역 술어를 정의하면 사후조건에 `within(result, n)`, 반복문에 `within(i, n)`을
