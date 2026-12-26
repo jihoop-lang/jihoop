@@ -232,9 +232,9 @@ Core 규칙, 명령 해석기와 대상 ABI를 신뢰하며 컴파일러 전체�
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/membership.jhp
+out/jihoop check --offline proof/theorems/lookup.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
-jbuild test structural-theorems tree-insertion tree-errors flow-proof
+jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
 ```
 
 [균형 트리 모델](../../proof/theorems/balance.jhp)은 AVL 트리의 높이와
@@ -254,6 +254,19 @@ jbuild test structural-theorems tree-insertion tree-errors flow-proof
 기존에 같은 키가 있는 경우를 포함해 삽입 후 순회 결과에 해당 키가 들어 있음을
 증명합니다. 크기 제한은 없습니다.
 
+[집합 갱신 정리](../../proof/theorems/updates.jhp)는 삽입하는 키 `k`와
+별도의 조회 키 `q`를 받습니다. AVL 트리와 레드 블랙 트리 모두 갱신 후
+전체 순회에서 `q`가 나오는 조건은 `q == k`이거나 갱신 전 순회에서 이미
+`q`가 나왔다는 것입니다. 따라서 다른 키가 사라지거나 엉뚱한 키가 생기는
+경우도 배제합니다. 입력이 정렬되지 않았어도 이 정리는 성립합니다.
+
+[정렬된 트리 조회](../../proof/theorems/lookup.jhp)는 한 갈래로만 내려가는
+검색과 전체 순회를 비교합니다. 각 노드의 두 부분 트리는 재귀적으로 정렬되어야
+합니다. 왼쪽에는 루트 이상의 키가, 오른쪽에는 루트 이하의 키가 없어야 합니다.
+`lookupCorrect`는 이 조건에서 두 조회 결과가 같음을 증명합니다. 갱신 전후의
+정렬 조건을 모두 주면 `lookupInsertA`와 `lookupInsertB`가 한 갈래만 살피는
+조회에도 같은 집합 갱신 정리를 적용합니다.
+
 `jbuild test pointer-refinement`로 두 구현의 대응을 검사합니다. 회전 검사는
 실제 포인터 회전 두 함수의 최적화 전 Core를 읽고 높이 보조 함수의 본문을
 대조합니다. 서로 다른 두 노드에만 쓰기를 허용하고 분리된 세 부분 트리를
@@ -265,7 +278,7 @@ jbuild test structural-theorems tree-insertion tree-errors flow-proof
 테스트는 이를 `proof/theorems/balance.jhp`에 나누어 붙입니다. 커널은
 함수형 삽입을 계산하고 실제 힙에서 읽은 모든 키, 연결 구조와 색을 대조합니다.
 입력 노드 8개까지 검사합니다. 임의 크기의 전체 갱신 과정에 대한 대응,
-삭제의 정확성과 다른 모든 키의 조회 결과에 대한 일반 증명은 남아 있습니다.
+삭제의 정확성과 재귀적 정렬 조건의 보존에 대한 일반 증명은 남아 있습니다.
 
 [컴파일러 모델](../../proof/theorems/dispatch.jhp)은 각 연산과 하위 비트 추출의
 순서를 바꿔도 결과가 같다는 가정 아래, 나머지로 분기하는 정수 식을 특수화해도

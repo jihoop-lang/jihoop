@@ -246,9 +246,9 @@ proved correct by this procedure.
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/membership.jhp
+out/jihoop check --offline proof/theorems/lookup.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
-jbuild test structural-theorems tree-insertion tree-errors flow-proof
+jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
 ```
 
 [The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
@@ -268,6 +268,20 @@ order, [memberA and memberB](../proof/theorems/membership.jhp) prove
 that the inserted key occurs in the final traversal, including when the
 descent encounters an equal key. Neither proof assumes a size bound.
 
+[The set laws](../proof/theorems/updates.jhp) quantify over a separate
+query key `q`. For both AVL and red-black insertion of `k`, a full
+traversal finds `q` afterwards exactly when `q == k` or the original
+traversal found `q`. This also rules out losing unrelated keys and
+introducing spurious ones. The laws hold even for unordered input.
+
+[Ordered lookup](../proof/theorems/lookup.jhp) compares a single descent
+with the complete traversal. At every node, each subtree must itself
+be ordered. The left subtree excludes every key greater than or equal
+to the root and the right excludes every key less than or equal to it.
+`lookupCorrect` proves the two observations agree. `lookupInsertA` and
+`lookupInsertB` give the same set law for this fast query given ordering
+evidence for both the input and result.
+
 Run `jbuild test pointer-refinement` to relate the two implementations.
 The rotation test reads actual unoptimized Core for both pointer rotations,
 checks the height helpers against their expected bodies and symbolically
@@ -281,8 +295,8 @@ below. The test appends them in batches to `proof/theorems/balance.jhp`.
 For each concrete insertion, the kernel reduces the functional insertion
 and compares every key, link shape and color with the reified heap.
 This covers inputs through eight nodes. Unbounded refinement of whole
-mutable updates, deletion correctness and the behavior of lookup on
-all other keys remain open.
+mutable updates, deletion correctness and preservation of the recursive
+ordering condition remain open.
 
 [The compiler model](../proof/theorems/dispatch.jhp) proves by induction
 that specializing scalar expressions with residue-based tests preserves
