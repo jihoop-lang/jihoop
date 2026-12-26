@@ -698,6 +698,36 @@ cannot actually return. The diagnostic lists them in argument order.
 At most 16 distinct inputs and 64 premises are supported. Replay checks
 the premises and constructs the decision diagram again.
 
+### Combining word decisions and congruence
+
+Use `grind` to move a guard along a path before checking a word
+calculation. In this example the two keys agree, so the bound on
+one byte excludes wraparound at the other key.
+
+```jihoop check
+theorem byteIncrement(x: Int64, y: Int64, same: Path(Bool, x == y, true),
+    read: Int64 -> UInt8, safe: Path(Bool, read(x) < 255, true))
+    -> Path(Bool, read(y) + 1 > read(y), true) by {
+    grind only [same, safe]
+}
+```
+
+Here `omega` proves a path between the signed keys. Congruence
+applies `read` to that path. Finally `bv_decide` checks the unsigned
+increment at width eight. The trust summary records both rules.
+An unsigned comparison can likewise provide a path for an integer
+calculation. Each decision receives only paths of the right types.
+Unsigned casts retain their widths, so equality after narrowing
+does not establish equality of the original words.
+
+After trying direct paths, `grind` uses `omega` for signed and
+mathematical integers and Boolean formulas built from their
+comparisons. It uses `bv_decide` for unsigned words and other Boolean
+goals. A signed comparison inside a word conditional is a Boolean
+input to that decision. An assumption about that exact comparison
+can fix its value. Unrelated signed comparisons stay out of the bit
+query unless you list their Boolean paths explicitly.
+
 ## Polynomial identities
 
 Use `ring` to expand products and collect like terms over

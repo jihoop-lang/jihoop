@@ -1,58 +1,123 @@
-// Combine congruence and integer reasoning by passing actual paths to
-// omega. The graph, its representatives and these marks are discarded.
-// Replay sees only checked lets and the ordinary arithmetic instruction.
+// Pass actual paths from congruence to the selected decision procedure.
+// Replay sees ordinary lets, arithmetic proofs and bit-vector proofs.
+// No representatives or graph annotations survive elaboration.
+
+fn grind_rule(q: *Logic, target: *Term) -> i64 {
+    if arithmetic_path(q, target, true) { return S_ARITHMETIC }
+    if bit_path(q, target) { return S_BITS_DECISION }
+    0
+}
+
+fn grind_step(c: *Closure, rule: i64) -> *Syntax {
+    var tactic = "omega"
+    if rule == S_BITS_DECISION { tactic = "bv_decide" }
+    if rule == S_POLYNOMIAL { tactic = "ring" }
+    syntax(c.q.compiler, rule, proof_token(c.q, c.site, tactic))
+}
+
+// A signed comparison is opaque to bv_decide. Include the Boolean
+// fact when the caller selects it or the exact comparison occurs as
+// an atom in this query. Other signed facts would consume bit inputs.
+fn grind_premise(c: *Closure, local: *Assumption) -> bool {
+    let p = local.term.ty
+    if c.rule == S_ARITHMETIC { return arithmetic_path(c.q, p, true) }
+    if c.rule != S_BITS_DECISION || !bit_path(c.q, p) { return false }
+    if !visible_assumption(c.q, local) || !arithmetic_path(c.q, p, true) { return true }
+    let claim = boolean_assertion(p)
+    if claim == null || claim.kind != K_INTEGER_OP { return false }
+    var atom = c.first
+    while atom != null {
+        if atom.marked && atom.value.kind == K_INTEGER_OP && k_same(c.q.k, atom.value, claim) { return true }
+        atom = atom.next
+    }
+    false
+}
+
+struct GrindFacts {
+    bounds: *GrindBound
+    seen: *GrindBranch
+}
+
+struct GrindBranch {
+    test: *Term
+    truth: bool
+    rule: i64
+    next: *GrindBranch
+}
 
 struct GrindBound {
     left: *Term
     right: *Term
+    bits: *Ty
     name: *Token
     next: *GrindBound
 }
 
 // An asserted comparison is not a path between its operands. Store a
-// request for such a path, to be discharged by omega if actually used.
-fn grind_link(c: *Closure, a: *Term, b: *Term, proof: *Token, other: *Token) {
+// request for such a path, to be checked if actually used.
+fn grind_link(c: *Closure, a: *Term, b: *Term, bits: *Ty, proof: *Token, other: *Token) {
     let k = c.q.k
-    var x = embedded_operand(k, a)
-    var y = embedded_operand(k, b)
-    var ty = word_type(k)
-    if x == null || y == null {
-        x = a
-        y = b
-        ty = math_type(k)
+    var x = a
+    var y = b
+    var ty: *Term = null
+    if bits != null { ty = bits_type(k, bits) }
+    else {
+        let word_a = embedded_operand(k, a)
+        let word_b = embedded_operand(k, b)
+        if word_a != null && word_b != null {
+            x = word_a
+            y = word_b
+            ty = word_type(k)
+        } else { ty = math_type(k) }
     }
     let left = closure_node(c, x, ty, 0)
     let right = closure_node(c, y, ty, 0)
     if left == null || right == null { return }
     let edge = closure_union(c, left, right, proof)
     if edge == null { return }
-    edge.rule = S_ARITHMETIC
+    edge.rule = if bits == null { S_ARITHMETIC } else { S_BITS_DECISION }
     edge.other = other
 }
 
 // Follow only branches forced by the asserted truth value. A selected
 // conjunction can supply both inequalities for antisymmetry, whereas a
 // disjunction asserted true does not establish either disjunct.
-fn grind_assertion(c: *Closure, bounds: **GrindBound, name: *Token, claim: *Term, truth: bool) {
+fn grind_assertion(c: *Closure, facts: *GrindFacts, name: *Token, claim: *Term, truth: bool, rule: i64) {
     if c.limited { return }
     let k = c.q.k
     spend(k)
-    if claim.kind == K_CASE {
+    if claim.kind == K_CASE && claim.data == c.q.compiler.bool_ty && claim.c == null {
+        // A definition can duplicate its Boolean argument. Descend
+        // once per polarity and rule even after repeated substitution.
+        var it = facts.seen
+        while it != null {
+            if !closure_compare(c) { return }
+            if it.truth == truth && it.rule == rule && k_same(k, it.test, claim) { return }
+            it = it.next
+        }
+        let visited = alloc_one(GrindBranch, k.mem)
+        visited.test = claim
+        visited.truth = truth
+        visited.rule = rule
+        visited.next = facts.seen
+        facts.seen = visited
         let no = claim.b.a
         let yes = claim.b.b.a
         if no.kind == K_TAG && no.n != (truth as i64) {
-            grind_assertion(c, bounds, name, claim.a, true)
-            grind_assertion(c, bounds, name, yes, truth)
+            grind_assertion(c, facts, name, claim.a, true, rule)
+            grind_assertion(c, facts, name, yes, truth, rule)
         } else if yes.kind == K_TAG && yes.n != (truth as i64) {
-            grind_assertion(c, bounds, name, claim.a, false)
-            grind_assertion(c, bounds, name, no, truth)
+            grind_assertion(c, facts, name, claim.a, false, rule)
+            grind_assertion(c, facts, name, no, truth, rule)
         }
         return
     }
-    if claim.kind != K_INTEGER_OP { return }
+    var bits: *Ty = null
+    if claim.kind == K_BITS_OP && rule == S_BITS_DECISION { bits = claim.data }
+    else if claim.kind != K_INTEGER_OP || rule != S_ARITHMETIC { return }
     let op = claim.n
     if (op == OP_EQ && truth) || (op == OP_NE && !truth) {
-        grind_link(c, claim.a, claim.b, name, null)
+        grind_link(c, claim.a, claim.b, bits, name, null)
         return
     }
     let le = (op == OP_LE && truth) || (op == OP_GT && !truth)
@@ -60,11 +125,12 @@ fn grind_assertion(c: *Closure, bounds: **GrindBound, name: *Token, claim: *Term
     if !le && !ge { return }
     let a = if le { claim.a } else { claim.b }
     let b = if le { claim.b } else { claim.a }
-    var prior = *bounds
+    var prior = facts.bounds
     while prior != null {
+        if prior.bits != bits { prior = prior.next; continue }
         if !closure_compare(c) { return }
         if k_same(k, a, prior.right) && k_same(k, b, prior.left) {
-            grind_link(c, a, b, name, prior.name)
+            grind_link(c, a, b, bits, name, prior.name)
             return
         }
         if k_same(k, a, prior.left) && k_same(k, b, prior.right) { return }
@@ -73,30 +139,30 @@ fn grind_assertion(c: *Closure, bounds: **GrindBound, name: *Token, claim: *Term
     let bound = alloc_one(GrindBound, k.mem)
     bound.left = a
     bound.right = b
+    bound.bits = bits
     bound.name = name
-    bound.next = *bounds
-    *bounds = bound
+    bound.next = facts.bounds
+    facts.bounds = bound
 }
 
 fn grind_comparisons(c: *Closure, s: *ProofSearch) -> bool {
     let before = c.merges
-    var bounds: *GrindBound = null
+    var facts = zeroed(GrindFacts)
     var it = c.q.locals
     while it != null && !c.limited {
         let a = it
         it = it.next
         let p = a.term.ty
-        if !closure_fact(s, a, true) || p.a.kind != K_DATA || !arithmetic_path(c.q, p, true) { continue }
+        if !closure_fact(s, a, true) || p.a.kind != K_DATA || p.a.data != c.q.compiler.bool_ty { continue }
         let claim = boolean_assertion(p)
-        if claim != null { grind_assertion(c, &bounds, a.name, claim, assertion_value(p)) }
+        if claim != null { grind_assertion(c, &facts, a.name, claim, assertion_value(p), grind_rule(c.q, p)) }
     }
     return before != c.merges
 }
 
 fn grind_equality(c: *Closure, edge: *ClosureReason, x: *ClosureTerm, y: *ClosureTerm) -> *Token {
     let q = c.q
-    let tactic = if edge.rule == S_POLYNOMIAL { "ring" } else { "omega" }
-    let proof = syntax(q.compiler, edge.rule, proof_token(q, c.site, tactic))
+    let proof = grind_step(c, edge.rule)
     if edge.proof != null { proof.a = syntax(q.compiler, S_NAME, edge.proof) }
     if edge.other != null && edge.other != edge.proof {
         proof.a.next = syntax(q.compiler, S_NAME, edge.other)
@@ -109,21 +175,28 @@ fn grind_equality(c: *Closure, edge: *ClosureReason, x: *ClosureTerm, y: *Closur
     return name
 }
 
-// Mark the subterms seen by arithmetic. An application is a single
-// atom for omega, even when congruence can look through its arguments.
-fn grind_mark(n: *ClosureTerm) {
-    if n == null || n.arithmetic { return }
-    n.arithmetic = true
-    if n.op != K_INTEGER_OP && n.op != K_EMBED && !(n.op == K_CASE && n.ty.kind == K_DATA) { return }
+// Each solver sees an application as one atom. Only follow operators
+// and branches that the selected solver actually inspects.
+fn grind_mark(c: *Closure, n: *ClosureTerm) {
+    if c.rule == 0 || n == null || n.marked { return }
+    n.marked = true
+    if n.op == K_CASE && n.value.data == c.q.compiler.bool_ty {
+        if c.rule == S_ARITHMETIC && n.ty.kind != K_DATA { return }
+    } else if c.rule == S_BITS_DECISION {
+        if n.op != K_BITS_OP { return }
+    } else if n.op != K_INTEGER_OP && n.op != K_EMBED { return }
     var arg = n.first
     while arg != null {
-        grind_mark(arg.child)
+        grind_mark(c, arg.child)
         arg = arg.next
     }
 }
 
 fn grind_input(c: *Closure, proof: *Syntax, name: *Token, count: *i64) {
-    if *count >= ARITH_PREMISES { error(c.site, "grind needs more than 64 arithmetic premises") }
+    if *count >= ARITH_PREMISES {
+        if c.rule == S_BITS_DECISION { error(c.site, "grind needs more than 64 bit-vector premises") }
+        error(c.site, "grind needs more than 64 arithmetic premises")
+    }
     let arg = syntax(c.q.compiler, S_NAME, name)
     arg.next = proof.a
     proof.a = arg
@@ -139,7 +212,10 @@ fn grind_count(c: *Closure) {
     while it != null {
         let n = it
         it = it.next
-        if !n.arithmetic || (n.ty.kind != K_MATH_TYPE && n.ty.kind != K_WORD_TYPE) { continue }
+        if !n.marked { continue }
+        if c.rule == S_BITS_DECISION {
+            if n.ty.kind != K_BITS_TYPE && !(n.ty.kind == K_DATA && n.ty.data == c.q.compiler.bool_ty) { continue }
+        } else if n.ty.kind != K_MATH_TYPE && n.ty.kind != K_WORD_TYPE { continue }
         var p = n
         while p != null {
             spend(c.q.k)
@@ -149,18 +225,17 @@ fn grind_count(c: *Closure) {
     }
 }
 
-fn grind_arithmetic(c: *Closure, s: *ProofSearch, wanted: *Term) -> *Syntax {
+fn grind_decide(c: *Closure, s: *ProofSearch, wanted: *Term) -> *Syntax {
     let q = c.q
-    if !arithmetic_path(q, wanted, true) {
-        goal_error(q, c.site, wanted, "grind found no path and needs an arithmetic goal to continue")
+    if c.rule == 0 {
+        goal_error(q, c.site, wanted, "grind found no path and needs an integer, unsigned word or Boolean goal")
     }
     if c.quote.failed { goal_error(q, c.site, wanted, "grind cannot reconstruct the selected path") }
-    let omega = proof_token(q, c.site, "omega")
-    let proof = syntax(q.compiler, S_ARITHMETIC, omega)
+    let proof = grind_step(c, c.rule)
     var count = 0
     var local = q.locals
     while local != null {
-        if closure_fact(s, local, true) && arithmetic_path(q, local.term.ty, true) {
+        if closure_fact(s, local, true) && grind_premise(c, local) {
             grind_input(c, proof, local.name, &count)
         }
         local = local.next
@@ -177,9 +252,9 @@ fn grind_arithmetic(c: *Closure, s: *ProofSearch, wanted: *Term) -> *Syntax {
         let p = closure_explain(c, n, n.parent, c.merges + 1)
         if p == null {
             if c.limited { goal_error(q, c.site, wanted, "grind reached its congruence closure limit") }
-            goal_error(q, c.site, wanted, "grind cannot reconstruct an arithmetic premise")
+            goal_error(q, c.site, wanted, "grind cannot reconstruct a selected premise")
         }
-        // Integer equality is symmetric. The cached orientation suffices.
+        // Equality is symmetric. The cached orientation suffices.
         grind_input(c, proof, p.name, &count)
     }
     return closure_bindings(c, proof)
