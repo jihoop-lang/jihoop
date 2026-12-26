@@ -456,6 +456,15 @@ tries `y = 3` and finds `counterexample: f(x = 0, y = 3, z = 2)` for
 a function named `f`. The retry tries up to 64 values on either side
 of zero per interval, within a shared work limit.
 
+When one variable has a much wider range, the checker can solve
+for it last. Suppose `0 <= x <= 128` and `y` and `z` each range
+from 0 through 13. To refute `-x + 129*y - 127*z != 1077`, it
+can try `y = 9` and `z = 0` and solve for `x = 84`. This final
+attempt tries at most 4,096 combinations of the other variables.
+It discards fractional roots and values outside `i64`, then checks
+the whole path again. Run `jbuild test counterexamples/wide-first`
+to reproduce the diagnostic.
+
 This diagnostic search cannot turn a failed verification into a success. A possible
 state after an inductive loop, an abstract memory read or a call
 summarized by its contract can be unreachable. In those cases, or when

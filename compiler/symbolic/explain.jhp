@@ -9,10 +9,10 @@ struct Candidate {
     count: i64
 }
 
-// Evaluate the sign in base 2^32, without wrapping the mathematical
-// products into machine words. Each product adds at most 2^57+2^26
+// Return the signed high limb of the exact sum in base 2^32. For
+// division, also return the low digit. Each product adds at most 2^57+2^26
 // to the high limb. 32 such terms and LIN_HIGH still fit signed i64.
-fn holds_at(m: *Candidate, row: *Linear, count: i64) -> bool {
+fn candidate_high(m: *Candidate, row: *Linear, count: i64, low: *i64) -> i64 {
     let mask = LIN_BASE - 1
     var hi = row.hi
     var lo = row.lo
@@ -25,7 +25,18 @@ fn holds_at(m: *Candidate, row: *Linear, count: i64) -> bool {
         hi += (x >> 32) * c + (part >> 32)
         i += 1
     }
-    hi >= 0
+    if low != null { *low = lo }
+    hi
+}
+
+fn valid_candidate(v: *Prover, m: *Candidate) -> bool {
+    var f = m.facts
+    while f != null {
+        m.remaining -= 1
+        if m.remaining <= 0 || candidate_high(m, f.form, v.variables, null) < 0 { return false }
+        f = f.next
+    }
+    true
 }
 
 fn in_halfspace(m: *Candidate, rows: *Elimination, col: i64, x: i64) -> bool {
@@ -33,7 +44,7 @@ fn in_halfspace(m: *Candidate, rows: *Elimination, col: i64, x: i64) -> bool {
     var row = rows
     while row != null {
         m.remaining -= 1
-        if m.remaining <= 0 || !holds_at(m, row.form, col + 1) { return false }
+        if m.remaining <= 0 || candidate_high(m, row.form, col + 1, null) < 0 { return false }
         row = row.next
     }
     true
@@ -124,15 +135,7 @@ fn lift_residue(v: *Prover, m: *Candidate, col: i64, lo: i64, hi: i64) -> bool {
 fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
     if m.remaining <= 0 { return false }
     m.remaining -= 1
-    if col == v.variables {
-        var f = m.facts
-        while f != null {
-            m.remaining -= 1
-            if m.remaining <= 0 || !holds_at(m, f.form, col) { return false }
-            f = f.next
-        }
-        return true
-    }
+    if col == v.variables { return valid_candidate(v, m) }
     if col < v.projection { return false }
     let lo = endpoint(m, v.positive[col], col, true)
     let hi = endpoint(m, v.negative[col], col, false)
@@ -153,8 +156,90 @@ fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
     false
 }
 
+// With every other coordinate fixed, solve a*x + C = 0 exactly.
+// Divide the high limb first. Its signed remainder times 2^32 fits
+// in i64 since |a| <= LIN_COEFF. Reject fractions and non-word roots.
+fn candidate_root(v: *Prover, m: *Candidate, eq: *Linear, col: i64) -> bool {
+    m.value[col] = 0
+    var digit = 0
+    let high = candidate_high(m, eq, v.variables, &digit)
+    let d = -eq.coeff[col]
+    if d == 0 { return false }
+    let rest = (high % d) * LIN_BASE + digit
+    if rest % d != 0 { return false }
+    let part = rest / d
+    let hi = high / d + (part >> 32)
+    if hi < -2147483648 || hi > 2147483647 { return false }
+    m.value[col] = hi * LIN_BASE + (part & 0xffffffff)
+    true
+}
+
+const CANDIDATE_LIMIT = 4096
+
+// Reverse projection can try a wide interval before learning that
+// only a few values work. Enumerate the smaller domains instead and
+// solve the widest coordinate last. Use only direct unit bounds here
+// since the elimination rows depend on the original column order.
+fn complete_candidate(v: *Prover, m: *Candidate) -> bool {
+    var lower = zeroed([CONGRUENCE_VARS]i64)
+    var upper = zeroed([CONGRUENCE_VARS]i64)
+    var pivot = -1
+    var widest = 0
+    var eq: *Linear = null
+    var col = 0
+    while col < v.variables {
+        let left = gap_bound(v, m.facts, col, 1)
+        let right = gap_bound(v, m.facts, col, -1)
+        var lo = -9223372036854775808
+        var hi = 9223372036854775807
+        // A unit row has its endpoint at the root. Leave a bound
+        // outside the signed range for the full candidate check.
+        if left != null && candidate_root(v, m, left.form, col) { lo = m.value[col] }
+        if right != null && candidate_root(v, m, right.form, col) { hi = m.value[col] }
+        if lo > hi { return false }
+        lower[col] = lo
+        upper[col] = hi
+        m.value[col] = lo
+        // A wider interval already exceeds the enumeration budget.
+        // Compare capped widths without subtracting opposite extremes.
+        var width = CANDIDATE_LIMIT
+        if lo > 9223372036854775807 - width || hi < lo + width { width = hi - lo }
+        if width > widest {
+            var k = 0
+            while k < m.count {
+                if m.equations[k].coeff[col] != 0 {
+                    eq = m.equations[k]
+                    pivot = col
+                    widest = width
+                    break
+                }
+                k += 1
+            }
+        }
+        col += 1
+    }
+    if eq == null { return false }
+    // Advance one coordinate at a time, carrying at the upper
+    // endpoint before an increment could wrap a signed word.
+    var tries = 0
+    while tries < CANDIDATE_LIMIT && m.remaining > 0 {
+        if candidate_root(v, m, eq, pivot) && valid_candidate(v, m) { return true }
+        col = 0
+        while col < v.variables && (col == pivot || m.value[col] == upper[col]) {
+            m.value[col] = lower[col]
+            col += 1
+        }
+        if col == v.variables { return false }
+        m.value[col] += 1
+        tries += 1
+    }
+    false
+}
+
+const CANDIDATE_WORK = 100000
+
 fn find_candidate(v: *Prover, m: *Candidate) -> bool {
-    m.remaining = 100000
+    m.remaining = CANDIDATE_WORK
     if lift_candidate(v, m, 0) { return true }
     // Retry small systems with exact equations only. Use a separate
     // diagnostic budget and the same final test of every original fact.
@@ -172,8 +257,11 @@ fn find_candidate(v: *Prover, m: *Candidate) -> bool {
         }
         a = a.next
     }
-    m.remaining = 100000
-    m.count != 0 && lift_candidate(v, m, 0)
+    if m.count == 0 { return false }
+    m.remaining = CANDIDATE_WORK
+    if lift_candidate(v, m, 0) { return true }
+    m.remaining = CANDIDATE_WORK
+    complete_candidate(v, m)
 }
 
 struct Decision {
