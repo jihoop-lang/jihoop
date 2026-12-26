@@ -1,4 +1,4 @@
-# jihoop 0.17.0
+# jihoop 0.18.0
 
 [The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -26,7 +26,21 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 [write your own entry point](examples/native/start.jhp). After `jbuild build`,
 run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
-[Version 0.17.0](docs/releases.md) adds a native
+[Version 0.18.0](docs/releases.md) lets you [recheck cubical proofs](docs/kernel.md#independent-cubical-replay)
+with `jproof`. Try the [stable sort example](https://jihoop-lang.github.io/jihoop/?example=verified_agreement#playground)
+to see why sorting and searching in one call finds the same occurrences
+as two separate calls. From this checkout, run the example and check
+its four theorems against a separate list of goals.
+
+```sh
+jbuild build jproof
+out/jihoop run examples/verified_agreement.jhp
+out/jihoop check --cubical-proof out/sort.jcube examples/verified_agreement.jhp
+out/jihoop check --cubical-goals out/sort.jgoals examples/verified_agreement.jhp
+out/jproof out/sort.jcube out/sort.jgoals
+```
+
+Version 0.17.0 added a native
 [language server](docs/compiler.md#language-server). Start `jihoop lsp`
 from an editor to check unsaved code, navigate imports and inspect proof
 goals. For projects using both `.jhp` and `.jhps`, use `jihoop-script lsp`

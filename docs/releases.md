@@ -1,5 +1,32 @@
 # Release notes
 
+## 0.18.0
+
+- [Recheck cubical theorems](kernel.md#independent-cubical-replay) with
+  the standalone `jproof` checker. Export proofs with `--cubical-proof`
+  and the statements you want to check with `--cubical-goals`. Use
+  `--theorem` to select one theorem and `--trust-summary` to see which
+  rules it uses. The [playground](https://jihoop-lang.github.io/jihoop/#playground)
+  offers matching proofs and goals for the original examples.
+- Write [Glue systems](cubical.md) over overlapping faces and use
+  universe parameters on [higher inductive families](hit.md).
+  [Nested induction](nested.md) now handles recursive values under
+  function fields. The checker can infer more universe levels and
+  hidden arguments under binders.
+- Use [proof tactics](tactics.md) to build dependent paths, rewrite
+  hypotheses and search with local lemmas. Try `ring` for polynomial
+  identities, `omega` for integer cases and `bv_decide` for bit vectors.
+  `grind` can combine these results with equality reasoning.
+- [Verify integer programs](symbolic.md) with signed division,
+  recursive calls, slice snapshots and loop invariants. The integer
+  solver can reuse rounded bounds and report a concrete counterexample
+  after checking it against every condition on the path. The search
+  has [limits](symbolic.md#limits).
+- Run the [stable sort example](../examples/verified_agreement.jhp)
+  to compare a combined sort and search with separate calls. The
+  proofs identify both range boundaries, the sorted values and the
+  original positions of duplicates at valid indices.
+
 ## 0.17.0
 
 - Run the native [language server](compiler.md#language-server) with
