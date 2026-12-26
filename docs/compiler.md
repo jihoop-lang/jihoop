@@ -100,6 +100,31 @@ arm, make a writable copy with `var total = count`. In an `if` or `while`
 condition, use `==` to compare scalar values. To test a constructor such
 as `Red`, use `match`.
 
+## Practice in the terminal
+
+Run `jihoop learn` for six steps from counting lanterns to proving that
+two flips restore a switch. Type just the replacement shown by the prompt. You can
+also paste a complete edited line. Press Enter on an empty line to run
+the starter, including the unfinished `by ?` in the final step.
+
+```sh
+jihoop learn --list
+jihoop learn --en 2
+jihoop learn 2 --try 'n * n'
+jihoop learn 6 --solution | jihoop check --goals -
+```
+
+- `:hint` offers a clue. `:show` shows one solution. `:quit` prints the
+  command to resume. The course keeps no progress files.
+- `--source` and `--solution` print a complete file, ready to edit or pipe.
+  `--try` checks one answer and returns status 1 if it needs more work.
+- The first five steps run your code on this machine. The last one checks
+  a proof. A separate compiler process handles each answer, so an error
+  leaves the exercise open. Some tasks test other inputs too.
+- The terminal uses Korean for a Korean locale. Set `--ko` or `--en` to
+  choose. WASI supports listing lessons and printing their code. Use a
+  native compiler or the web exercises for interactive practice.
+
 ## Language server
 
 Build the native compiler and configure an [LSP](https://microsoft.github.io/language-server-protocol/) client
