@@ -477,7 +477,27 @@ that each of the four possible homes visits every position exactly
 once, including the wrap from three to zero. `inlineHistory` starts
 from an empty table and assumes the bound on the home function.
 The library's [Map](../lib/std/verified/hashmap.jhp) still has four
-slots. These inductive results concern the mathematical model.
+slots.
+
+Run `jbuild test hash-core hash-core-errors hash-core-frames` for the
+connection to the implementation. The [Core interpreter](../testing/hash_core.jhps)
+checks the bucket mask and uses its independently replayed VC contract
+for the home range and wrap. It interprets four loop entries, 320 body
+cases and 20 exits from `emit-core -O0`. Each body case fixes one
+position, probe count, saved vacancy and slot class. The only accessible
+slot is the current one. A back edge must preserve the map and key,
+advance the index modulo four and increment the probe count.
+
+The interpreter reconstructs an untagged return index and the responses
+of `get`, `put` and `erase` for every possible index and slot state,
+including the failure sentinel. The [kernel proof](../proof/theorems/hash_core.jhp)
+recovers the tag, checks both new counts against the capacity, rules out
+deletion underflow and connects these responses to `hashHistory` from
+an empty map. This proof assumes faithful Core emission, the interpreter,
+the case split, valid exclusive access to the map and the 24-byte entry
+layout with the count at offset 96. It covers clients using these methods
+and treating returned pointers as temporary read-only borrows. The
+optimizer and machine code remain outside this argument.
 
 ## Compiler model
 

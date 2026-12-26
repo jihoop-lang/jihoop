@@ -1,0 +1,195 @@
+// A concrete find returns an untagged signed index, with -1 represented
+// by noSlot. Recover the tag by reading the state of the selected entry.
+include "hash_history.jhp"
+
+def rawIndex(c: Choice) -> Spare {
+    match c { full => noSlot, vacancy(i) => pending(i), foundAt(i) => pending(i) }
+}
+
+def classify(i: Nat, live: Bool) -> Choice { if live { foundAt(i) } else { vacancy(i) } }
+
+def decodeIndex(h: Memory, p: Spare) -> Choice {
+    match p { noSlot => full, pending(i) => classify(i, occupied(h(i))) }
+}
+
+theorem recovered(k: Nat, h: Memory, r: Route, c: Choice) -> Chosen(k, h, r, c) ->
+    Path(Choice, decodeIndex(h, rawIndex(c)), c) by {
+    cases c {
+        full => { intro sel; refl }
+        vacancy(i) => { intro sel; exact path u => classify(i, fst(snd(sel))(u)) }
+        foundAt(i) => { intro sel; exact path u => classify(i, liveSlot(k, h(i), snd(sel), u)) }
+    }
+}
+
+// Instantiate these types with the observed branches of the Core loop.
+// A back edge continues on an arbitrary suffix with the updated register.
+def Body: Type { Nat -> Nat -> Slot -> Spare -> (Spare -> Spare) -> Spare }
+
+def ExitLaw(exit: Spare -> Spare) -> Type { (p: Spare) -> Path(Spare, exit(p), rawIndex(finishProbe(p))) }
+
+def BodyLaw(step: Body) -> Type {
+    (i: Nat) -> (k: Nat) -> (x: Slot) -> (p: Spare) -> (rest: Spare -> Choice) ->
+        Path(Spare, step(i, k, x, p, fn j => rawIndex(rest(j))),
+        rawIndex(loopStep(i, stores(k, x), occupied(x), virgin(x), p, rest)))
+}
+
+def indexLoop(step: Body, exit: Spare -> Spare, k: Nat, h: Memory, r: Route) -> Spare -> Spare {
+    match r {
+        stop => exit
+        visit(i, _) with (tail) => fn p => step(i, k, h(i), p, tail)
+    }
+}
+
+theorem backEdges(step: Body, exit: Spare -> Spare, body: BodyLaw(step), base: ExitLaw(exit),
+    k: Nat, h: Memory, r: Route) ->
+    (p: Spare) -> Path(Spare, indexLoop(step, exit, k, h, r, p), rawIndex(walk(k, h, r, p))) by {
+    cases r {
+        stop => { exact base }
+        visit(i, rest) with (ih) => {
+            intro p
+            trans step(i, k, h(i), p, fn j => rawIndex(walk(k, h, rest, j)))
+            { exact path u => step(i, k, h(i), p, fn j => ih(j, u)) }
+            exact body(i, k, h(i), p, walk(k, h, rest))
+        }
+    }
+}
+
+theorem decoded(step: Body, exit: Spare -> Spare, body: BodyLaw(step), base: ExitLaw(exit),
+    routes: Routes, h: Memory, k: Nat) ->
+    Path(Choice, decodeIndex(h, indexLoop(step, exit, k, h, routes(k), noSlot)), findIndex(routes, h, k)) by {
+    trans decodeIndex(h, rawIndex(findIndex(routes, h, k)))
+    { exact path u => decodeIndex(h, backEdges(step, exit, body, base, k, h, routes(k), noSlot, u)) }
+    exact recovered(k, h, routes(k), findIndex(routes, h, k), walkCorrect(k, h, routes(k)))
+}
+
+// Mutable state includes the cached count. A client observes an address
+// and payload on get, and the new memory, count and status on each edit.
+def Table: Type { Sigma(slots: Memory, Nat) }
+def EditResult: Type { Sigma(state: Table, Bool) }
+def Responses: Type { Sigma(read: Answer, Sigma(write: EditResult, EditResult)) }
+def Wrappers: Type { Memory -> Nat -> Nat -> Nat -> Spare -> Responses }
+def Operations: Type { Table -> Nat -> Nat -> Responses }
+
+def calls(h: Memory, k: Nat, v: Nat, n: Nat, c: Choice) -> Responses {
+    (answer(h, c), (((putSlots(h, k, v, c), putCount(n, c)), putOK(c)),
+            ((eraseSlots(h, c), dropSize(n, eraseOK(c))), eraseOK(c))))
+}
+
+def WrapperLaw(ops: Wrappers) -> Type {
+    (h: Memory) -> (k: Nat) -> (v: Nat) -> (n: Nat) -> (p: Spare) ->
+        Path(Responses, ops(h, k, v, n, p), calls(h, k, v, n, decodeIndex(h, p)))
+}
+
+def measuredOperations(step: Body, exit: Spare -> Spare, ops: Wrappers, routes: Routes) -> Operations {
+    fn t => fn k => fn v =>
+        ops(fst(t), k, v, snd(t), indexLoop(step, exit, k, fst(t), routes(k), noSlot))
+}
+
+def expectedOperations(routes: Routes) -> Operations {
+    fn t => fn k => fn v => calls(fst(t), k, v, snd(t), findIndex(routes, fst(t), k))
+}
+
+opaque checkedOperations(step: Body, exit: Spare -> Spare, ops: Wrappers, routes: Routes,
+    body: BodyLaw(step), base: ExitLaw(exit), clients: WrapperLaw(ops)) ->
+    Path(Operations, measuredOperations(step, exit, ops, routes), expectedOperations(routes)) by {
+    trans fn t => fn k => fn v => calls(fst(t), k, v, snd(t),
+        decodeIndex(fst(t), indexLoop(step, exit, k, fst(t), routes(k), noSlot)))
+    { exact path u => fn t => fn k => fn v =>
+            clients(fst(t), k, v, snd(t), indexLoop(step, exit, k, fst(t), routes(k), noSlot), u) }
+    exact path u => fn t => fn k => fn v =>
+        calls(fst(t), k, v, snd(t), decoded(step, exit, body, base, routes, fst(t), k, u))
+}
+
+def putTable(ops: Operations, t: Table, k: Nat, v: Nat) -> Table {
+    fst(fst(snd(ops(t, k, v))))
+}
+
+def eraseTable(ops: Operations, t: Table, k: Nat) -> Table {
+    fst(snd(snd(ops(t, k, z))))
+}
+
+def runTable(ops: Operations, events: Updates) -> Table {
+    replay(Table, (emptyMemory, z), putTable(ops), eraseTable(ops), events)
+}
+
+def readTable(ops: Operations, t: Table) -> Dictionary {
+    (snd(t), fn k => strip(fst(ops(t, k, z))))
+}
+
+def counted(r: Route, h: Memory) -> Table { (h, liveCount(h, r)) }
+
+theorem oldSize(c: Choice, m: Nat, n: Nat) -> Path(Nat, addLive(eraseOK(c), m), n) ->
+    Path(Nat, dropSize(n, eraseOK(c)), m) by {
+    cases c {
+        full => { intro p; exact path u => p(~u) }
+        vacancy(_) => { intro p; exact path u => p(~u) }
+        foundAt(_) => { intro p; exact path u => pred(p(~u)) }
+    }
+}
+
+// Bound both new counts. Adding the successful deletion back to the
+// resulting count recovers the exact old count, ruling out underflow.
+def InRange(limit: Nat, result: EditResult) -> Type {
+    Yes(less(snd(fst(result)), s(limit)))
+}
+
+def SafeCounters(limit: Nat, prior: Nat, out: Responses) -> Type {
+    Sigma(added: InRange(limit, fst(snd(out))),
+        Sigma(removed: InRange(limit, snd(snd(out))),
+            Path(Nat, addLive(snd(snd(snd(out))), snd(fst(snd(snd(out))))), prior)))
+}
+
+theorem safeCounts(routes: Routes, r: Route, inv: Inventory(routes, r), h: Memory, k: Nat, v: Nat) ->
+    SafeCounters(capacity(r), liveCount(h, r), expectedOperations(routes, counted(r, h), k, v)) by {
+    let n = liveCount(h, r)
+    let m = liveCount(hashErase(routes, h, k), r)
+    let c = findIndex(routes, h, k)
+    let up = putCountLaw(routes, r, inv, h, k, v)
+    let delta = eraseCountLaw(routes, r, inv, h, k)
+    let down = oldSize(c, m, n, delta)
+    exact (transport(path u => Yes(less(up(u), s(capacity(r)))), countBound(hashPut(routes, h, k, v), r)),
+        (transport(path u => Yes(less(down(~u), s(capacity(r)))), countBound(hashErase(routes, h, k), r)), by {
+                trans addLive(eraseOK(c), m)
+                { exact path u => addLive(eraseOK(c), down(u)) }
+                exact delta
+            }))
+}
+
+theorem exactCache(routes: Routes, r: Route, inv: Inventory(routes, r), events: Updates) ->
+    Path(Table, runTable(expectedOperations(routes), events), counted(r, runHash(routes, emptyMemory, events))) by {
+    cases events {
+        beginMap => { exact path u => (emptyMemory, zeroLive(r, ~u)) }
+        assign(k, v, past) with (ih) => {
+            let h = runHash(routes, emptyMemory, past)
+            trans putTable(expectedOperations(routes), counted(r, h), k, v)
+            { exact path u => putTable(expectedOperations(routes), ih(u), k, v) }
+            exact path u => (hashPut(routes, h, k, v), putCountLaw(routes, r, inv, h, k, v, ~u))
+        }
+        discard(k, past) with (ih) => {
+            let h = runHash(routes, emptyMemory, past)
+            let m = liveCount(hashErase(routes, h, k), r)
+            let eq = oldSize(findIndex(routes, h, k), m, liveCount(h, r), eraseCountLaw(routes, r, inv, h, k))
+            trans eraseTable(expectedOperations(routes), counted(r, h), k)
+            { exact path u => eraseTable(expectedOperations(routes), ih(u), k) }
+            exact path u => (hashErase(routes, h, k), eq(u))
+        }
+    }
+}
+
+opaque replayMap(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    ops: Operations, ok: Path(Operations, ops, expectedOperations(routes)), events: Updates) ->
+    Path(Dictionary, readTable(ops, runTable(ops, events)), runDictionary(capacity(r), blankDictionary, events)) by {
+    let expected = expectedOperations(routes)
+    trans readTable(expected, runTable(expected, events))
+    { exact path u => readTable(ok(u), runTable(ok(u), events)) }
+    trans observe(routes, r, runHash(routes, emptyMemory, events))
+    { exact path u => readTable(expected, exactCache(routes, r, inv, events, u)) }
+    exact fromEmpty(routes, r, inv, all, events)
+}
+
+opaque inlineReplay(home: Nat -> Nat, bound: BoundedHome(home), ops: Operations,
+    ok: Path(Operations, ops, expectedOperations(inlineRoutes(home))), events: Updates) ->
+    Path(Dictionary, readTable(ops, runTable(ops, events)), runDictionary(fourSlots, blankDictionary, events)) {
+    replayMap(inlineRoutes(home), inlineSlots, inlineInventory(home, bound),
+        fn k => fst(snd(eachRound(home(k), bound(k)))), ops, ok, events)
+}

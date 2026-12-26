@@ -1,0 +1,376 @@
+// Interpret one loop iteration or one client of find from -O0 Core.
+// Keep the map pointer, arbitrary words and symbolic count distinct from
+// machine integers. Only the selected slot is exposed. A single load or
+// store through an unrelated field rejects the derivation.
+import "collection_core.jhps" { bodies, decode }
+import "hash_models.jhps" { models }
+
+let signatures = {
+    "bucket":[1,"i64"], "find":[2,"i64"], "get":[2,"*Entry"],
+    "put":[3,"bool"], "erase":[2,"bool"]
+}
+let base = ["map",0]
+
+fn pointer(p) {
+    type(p) == "list" && len(p) == 2 && p[0] == "map"
+}
+
+fn state(code, i, kind) {
+    let memory = {}
+    if kind in ["blank","tomb","hit","miss"] {
+        memory[24*i] = {"blank":0,"tomb":1,"hit":2,"miss":2}[kind]
+        if kind in ["hit","miss"] { memory[24*i+8] = "key" }
+    }
+    {"program":code,"index":i,"kind":kind,"memory":memory,
+        "stores":{},"buckets":[],"searched":false,"fuel":256}
+}
+
+fn load(s, name, p, width) {
+    assert(pointer(p) && width == "8","invalid map load")
+    let offset = p[1]
+    if offset == 96 && name in ["put","erase"] {
+        assert(!(offset in s.stores),"reloaded changed count")
+        return ["n",0]
+    }
+    if name != "find" { assert(offset == 24*s.index,"unexpected client load") }
+    assert(offset in s.memory && (name == "find" || s.searched),"load outside selected slot")
+    s.memory[offset]
+}
+
+fn store(s, name, p, width, value) {
+    assert(pointer(p) && width == "8" && name in ["put","erase"], "unexpected map store")
+    let offset = p[1]
+    let field = offset - 24*s.index
+    assert(s.searched && s.index >= 0 && (offset == 96 || field in [0,8,16]),"store outside selected slot")
+    assert(!(offset in s.stores),"repeated map store")
+    s.stores[offset] = value
+    s.memory[offset] = value
+}
+
+fn compare(s, op, a, b) {
+    assert(op in ["eq","ne","lt"],"unsupported comparison")
+    var equal = false
+    if type(a) == "int" && type(b) == "int" {
+        if op == "lt" { return if a < b { 1 } else { 0 } }
+        equal = a == b
+    } else {
+        assert(op != "lt","comparison of unknown words")
+        if [a,b] in [["key","query"],["query","key"]] {
+            assert(s.kind in ["hit","miss"])
+            equal = s.kind == "hit"
+        } else {
+            assert((pointer(a) && b == 0) || (pointer(b) && a == 0),"invalid pointer comparison")
+        }
+    }
+    if equal == (op == "eq") { 1 } else { 0 }
+}
+
+fn binary(s, op, a, b) {
+    if !(op in ["add","sub","mul"]) { return compare(s,op,a,b) }
+    assert(type(b) == "int")
+    if pointer(a) {
+        let offset = a[1] + b
+        assert(op == "add" && b >= 0 && offset <= 96 && offset % 8 == 0,"invalid field address")
+        return ["map",offset]
+    }
+    if a == ["n",0] {
+        assert(op in ["add","sub"] && b == 1,"invalid count operation")
+        return ["n",if op == "add" { 1 } else { -1 }]
+    }
+    assert(type(a) == "int" && a >= -128 && a <= 128 && b >= -128 && b <= 128,"unknown arithmetic")
+    if op == "mul" { a*b } else if op == "add" { a+b } else { a-b }
+}
+
+fn header(reg) {
+    assert(reg["%0"] == base && reg["%1"] == "query","changed lookup arguments")
+    [reg["%4"],reg["%6"],reg["%9"]]
+}
+
+fn execute(s, name, reg, start=0) {
+    var pc = start
+    let f = s.program[name]
+    while pc < len(f.code) {
+        s.fuel -= 1
+        assert(s.fuel > 0,"nonterminating map block")
+        let w = f.code[pc]
+        if name == "find" && pc == f.labels.L0 { return header(reg) }
+        pc += 1
+        if w[0] == "label" { continue }
+        if w[0] in ["jump","unless"] {
+            if w[0] == "unless" {
+                assert(len(w) == 3 && reg[w[1]] in [0,1])
+                if reg[w[1]] == 1 { continue }
+            } else { assert(len(w) == 2) }
+            let next = f.labels[w[len(w)-1]]
+            assert(next >= pc || (name == "find" && next == f.labels.L0),"unexpected map back edge")
+            pc = next
+        } else if w[0] == "return" {
+            assert(len(w) == 3 && w[2] == "1")
+            return reg[w[1]]
+        } else if w[0] == "bounds" {
+            let i = reg[w[1]]
+            assert(len(w) == 3 && w[2] == "4" && i in [0,1,2,3],"map bounds check failed")
+        } else if w[0] == "store" {
+            assert(len(w) == 4)
+            store(s,name,reg[w[2]],w[3],reg[w[1]])
+        } else {
+            assert(w[1] == "=")
+            let op = w[2]
+            if op == "const" {
+                assert(len(w) == 4)
+                let n = int(w[3])
+                assert(n >= -128 && n <= 128,"unknown map constant")
+                reg[w[0]] = n
+            } else if op == "call" {
+                assert(len(w) == 6)
+                let arg = reg[w[4]]
+                if name == "find" {
+                    assert(w[3] == "bucket" && w[5] == "1","unexpected lookup helper")
+                    s.buckets.push(arg)
+                    // The helper has the exact signed mask below. Its VC
+                    // replay proves the home range, identity and wrap.
+                    if arg == "query" {
+                        assert(s.kind == "entry","unexpected rehash")
+                        reg[w[0]] = s.index
+                    } else {
+                        assert(arg in [1,2,3,4],"unexpected bucket argument")
+                        reg[w[0]] = arg % 4
+                    }
+                } else {
+                    let second = int(w[4][1:]) + 1
+                    assert(w[5] == "2" && arg == base && reg["%{second}"] == "query" && !s.searched,
+                        "invalid lookup arguments")
+                    if name == "erase" {
+                        assert(w[3] == "get","erase must call get")
+                        reg[w[0]] = execute(s,"get",{"%0":base,"%1":"query"})
+                    } else {
+                        assert(name in ["put","get"] && w[3] == "find")
+                        s.searched = true
+                        reg[w[0]] = s.index
+                    }
+                }
+            } else {
+                assert(len(w) == 5)
+                let a = reg[w[3]]
+                if op == "copy" { assert(w[4] == "1"); reg[w[0]] = a }
+                else if op == "load" { reg[w[0]] = load(s,name,a,w[4]) }
+                else { reg[w[0]] = binary(s,op,a,reg[w[4]]) }
+            }
+        }
+    }
+    throw "missing map return"
+}
+
+// Intersect the representations of an observed index across the finite
+// cases. If i == j, a single case cannot distinguish the current index
+// from the remembered index. All cases together must select one term.
+fn observe(options, name, i, j, x, more) {
+    let candidates = {"noSlot":-1}
+    if i >= 0 { candidates["pending(i)"] = i }
+    if j >= 0 { candidates["pending(j)"] = j }
+    let valid = []
+    for key in candidates.keys() {
+        if candidates[key] != x { continue }
+        let term = if more { "tail({key})" } else { key }
+        if !(name in options) || term in options[name] { valid.push(term) }
+    }
+    assert(len(valid) > 0,"inconsistent observed index")
+    options[name] = valid
+}
+
+fn transition(code, options, kind, i, n, j) {
+    let end = kind == "end"
+    let s = state(code,i,kind)
+    // All temporary registers are unknown at the header.
+    let reg = {"%0":base,"%1":"query","%4":i,"%6":n,"%9":j}
+    let x = execute(s,"find",reg,code.find.labels.L0+1)
+    let name = kind + (if j < 0 { "None" } else { "Some" })
+    if type(x) == "list" {
+        assert(!end && len(x) == 3 && x[0] == (i+1)%4 && x[1] == n+1 && s.buckets == [i+1],
+            "invalid next index or probe count")
+        observe(options,name,i,j,x[2],true)
+    } else {
+        assert(len(s.buckets) == 0 && x in [-1,0,1,2,3],"invalid find result")
+        observe(options,name,if end { -1 } else { i },j,x,false)
+    }
+}
+
+fn loop(code) {
+    let options = {}
+    for i in range(4) {
+        let s = state(code,i,"entry")
+        let start = execute(s,"find",{"%0":base,"%1":"query"})
+        assert(s.buckets == ["query"] && start == [i,0,-1],"invalid initial probe")
+        for j in [-1,0,1,2,3] {
+            for n in range(4) {
+                for kind in ["blank","tomb","hit","miss"] { transition(code,options,kind,i,n,j) }
+            }
+            transition(code,options,"end",i,4,j)
+        }
+    }
+    for values in options.values() { assert(len(values) == 1,"ambiguous observed index") }
+    let rules = {}
+    for kind in ["blank","tomb","hit","miss","end"] {
+        let none = options[kind+"None"][0]
+        let some = options[kind+"Some"][0]
+        rules[kind] = "match p {{ noSlot => {none}, pending(j) => {some} }}"
+    }
+    rules
+}
+
+fn mutation(s, result) {
+    assert(result in [0,1] && s.searched,"invalid mutation status")
+    let ok = if result == 1 { "true" } else { "false" }
+    var count = "n"
+    if 96 in s.stores {
+        let delta = s.stores[96]
+        assert(type(delta) == "list" && delta[0] == "n","invalid count store")
+        count = {-1:"pred(n)",0:"n",1:"s(n)"}[delta[1]]
+    }
+    let offset = 24*s.index
+    var heap = "h"
+    if offset in s.stores {
+        let kind = s.stores[offset]
+        if kind == 2 {
+            let symbols = {"query":"k","value":"v"}
+            assert(offset+8 in s.stores && offset+16 in s.stores,"incomplete entry write")
+            let key = symbols[s.stores[offset+8]]
+            let payload = symbols[s.stores[offset+16]]
+            heap = "overwrite(h,i,binding({key},{payload}))"
+        } else {
+            assert(kind in [0,1],"invalid entry state")
+            heap = if kind == 1 { "overwrite(h,i,tombstone)" } else { "overwrite(h,i,unused)" }
+        }
+    }
+    if !(offset in s.stores) || s.stores[offset] != 2 {
+        assert(!(offset+8 in s.stores) && !(offset+16 in s.stores),"unexpected payload change")
+    }
+    "(({heap},{count}),{ok})"
+}
+
+fn client(code, i, kind) {
+    let read = state(code,i,kind)
+    let p = execute(read,"get",{"%0":base,"%1":"query"})
+    assert(read.searched && (p == 0 || (i >= 0 && p == ["map",24*i])),"invalid get pointer")
+    let result = if p == 0 { "missing" } else { "present(i,payload(h(i)))" }
+    let write = state(code,i,kind)
+    let added = mutation(write,execute(write,"put",{"%0":base,"%1":"query","%2":"value"}))
+    let erase = state(code,i,kind)
+    let removed = mutation(erase,execute(erase,"erase",{"%0":base,"%1":"query"}))
+    "({result},({added},{removed}))"
+}
+
+fn wrappers(code) {
+    let rules = {"full":client(code,-1,"full")}
+    for kind in ["hit","blank","tomb"] {
+        let name = if kind == "hit" { "live" } else { "free" }
+        for i in range(4) {
+            let response = client(code,i,kind)
+            if name in rules { assert(response == rules[name],"inconsistent client action") }
+            rules[name] = response
+        }
+    }
+    rules
+}
+
+pub fn measure(change=null) {
+    let src = bodies("hashmap",signatures,change)
+    assert(src.bucket == ["%1 = const 3","%2 = and %0 %1","return %2 1"],"bucket helper changed")
+    let code = decode(src)
+    [loop(code),wrappers(code)]
+}
+
+// The left sides come from the observations above. The model supplies
+// the right sides and the induction over arbitrary mixed histories.
+pub fn derive(tmp, change=null) {
+    let rules, clientRules = measure(change)
+    models(tmp)
+    let proof = `include "hash_core.jhp"
+def observedEnd(p: Spare) -> Spare { ` + rules.end + ` }
+
+def observedLive(i: Nat, same: Bool, p: Spare, tail: Spare -> Spare) -> Spare {
+    if same { ` + rules.hit + ` } else { ` + rules.miss + ` }
+}
+
+def observedStep(i: Nat, k: Nat, x: Slot, p: Spare, tail: Spare -> Spare) -> Spare {
+    match x {
+        unused => ` + rules.blank + `
+        tombstone => ` + rules.tomb + `
+        binding(q, _) => observedLive(i, matches(k, q), p, tail)
+    }
+}
+
+def observedEntry(h: Memory, k: Nat, v: Nat, n: Nat, i: Nat, live: Bool) -> Responses {
+    if live { ` + clientRules.live + ` }
+    else { ` + clientRules.free + ` }
+}
+
+def observedCalls(h: Memory, k: Nat, v: Nat, n: Nat, p: Spare) -> Responses {
+    match p {
+        noSlot => ` + clientRules.full + `
+        pending(i) => observedEntry(h, k, v, n, i, occupied(h(i)))
+    }
+}
+
+theorem checkEnd: ExitLaw(observedEnd) by {
+    intro p
+    cases p {
+        noSlot => { refl }
+        pending(_) => { refl }
+    }
+}
+
+theorem checkLive(i: Nat, p: Spare, rest: Spare -> Choice, same: Bool) ->
+    Path(Spare, observedLive(i, same, p, fn j => rawIndex(rest(j))),
+        rawIndex(loopStep(i, same, true, false, p, rest))) by {
+    cases p {
+        noSlot => { exact if same { refl } else { refl } }
+        pending(_) => { exact if same { refl } else { refl } }
+    }
+}
+
+theorem checkStep: BodyLaw(observedStep) by {
+    intro i k x p rest
+    cases x {
+        unused => { cases p { noSlot => { refl }, pending(_) => { refl } } }
+        tombstone => { cases p { noSlot => { refl }, pending(_) => { refl } } }
+        binding(q, _) => { exact checkLive(i, p, rest, matches(k, q)) }
+    }
+}
+
+theorem checkEntry(h: Memory, k: Nat, v: Nat, n: Nat, i: Nat, live: Bool) ->
+    Path(Responses, observedEntry(h, k, v, n, i, live), calls(h, k, v, n, classify(i, live))) {
+    if live { refl } else { refl }
+}
+
+theorem checkCalls: WrapperLaw(observedCalls) by {
+    intro h k v n p
+    cases p {
+        noSlot => { refl }
+        pending(i) => { exact checkEntry(h, k, v, n, i, occupied(h(i))) }
+    }
+}
+
+def observed(home: Nat -> Nat) -> Operations {
+    measuredOperations(observedStep, observedEnd, observedCalls, inlineRoutes(home))
+}
+
+theorem allCalls(home: Nat -> Nat) -> Path(Operations, observed(home), expectedOperations(inlineRoutes(home))) {
+    checkedOperations(observedStep, observedEnd, observedCalls, inlineRoutes(home), checkStep, checkEnd, checkCalls)
+}
+
+theorem allCounters(home: Nat -> Nat, bound: BoundedHome(home), h: Memory, k: Nat, v: Nat) ->
+    SafeCounters(fourSlots, liveCount(h, inlineSlots), observed(home, counted(inlineSlots, h), k, v)) {
+    transport(path u => SafeCounters(fourSlots, liveCount(h, inlineSlots),
+            allCalls(home, ~u, counted(inlineSlots, h), k, v)),
+        safeCounts(inlineRoutes(home), inlineSlots, inlineInventory(home, bound), h, k, v))
+}
+
+theorem allEdits(home: Nat -> Nat, bound: BoundedHome(home), events: Updates) ->
+    Path(Dictionary, readTable(observed(home), runTable(observed(home), events)),
+        runDictionary(fourSlots, blankDictionary, events)) {
+    inlineReplay(home, bound, observed(home), allCalls(home), events)
+}
+`
+    write_text(tmp + "/map_core.jhp",proof)
+}
