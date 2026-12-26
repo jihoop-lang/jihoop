@@ -1,20 +1,19 @@
+const CALC_ROWS = 32
+
 // A calculation elaborates to ordinary binary path composition. Retain
 // each intermediate endpoint in the term so replay checks both uses.
 fn calculation(c: *Compiler, step: *Syntax) {
     expect(c, "{")
     var link = &step.a
     var n = 0
-    var marked = false
     while !eat(c, "}") {
-        if n == 32 { error(c.tok, "too many steps in calc") }
+        if n == CALC_ROWS { error(c.tok, "too many steps in calc") }
         let row = syntax(c, S_BIND, c.tok)
         if !eat(c, "_") { row.a = pure_until(c, 5, false) }
         expect(c, "==")
         if eat(c, "[") {
-            if marked { error(c.prev, "calc accepts one path of types") }
             row.motives = pure_expr(c)
             expect(c, "]")
-            marked = true
         }
         row.b = pure_until(c, 1, true)
         if !eat(c, "by") { error(c.tok, "expected by in calc") }
@@ -41,33 +40,66 @@ fn constant_equation(k: *Kernel, goal: *Term) -> bool {
     goal.kind == K_PATH && !k_free(k, goal.a, goal.x)
 }
 
+// Each named line is available during elaboration and rechecked as an
+// ordinary let during replay. Share each composite with the preceding row.
+fn calc_binding(q: *Logic, label: *u8, index: i64, expr: *Syntax) -> *Syntax {
+    let bind = syntax(q.compiler, S_LET, expr.site)
+    bind.name = proof_token(q, expr.site, join(q.k.mem, label, int_string(q.k.mem, index)))
+    bind.b = expr
+    assume(q, bind.name, type_path(q, expr))
+    return bind
+}
+
 fn tactic_calc(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     let k = q.k
     if wanted.kind != K_PATH { goal_error(q, step.site, wanted, "calc needs a path goal") }
-    var crossing = step.a
-    while crossing != null && crossing.motives == null { crossing = crossing.next }
+    var markers = zeroed([CALC_ROWS]*Syntax)
+    var n = 0
+    var row = step.a
+    while row != null {
+        if row.motives != null { markers[n] = row; n += 1 }
+        row = row.next
+    }
+    let saved = q.locals
+    var result: *Syntax = null
+    var link = &result
+    var route: *Token = null
+    // Right-associate the marked lines, skipping fixed-fiber steps.
+    while n > 0 {
+        n -= 1
+        let marker = markers[n]
+        let first = calc_binding(q, "$family", n, marker.motives)
+        *link = first
+        link = &first.c
+        marker.motives = syntax(q.compiler, S_NAME, first.name)
+        if route == null { route = first.name; continue }
+        marker.motives.next = syntax(q.compiler, S_NAME, route)
+        let path = section_route(q, marker.motives)
+        let joined = calc_binding(q, "$route", n, path)
+        *link = joined
+        link = &joined.c
+        route = joined.name
+    }
     var fiber = wanted.a
-    var before = crossing != null
+    var before = route != null
     if before {
         // Checking at an open dimension distinguishes even loops on the same type.
-        let p = type_path(q, crossing.motives)
-        require_same(k, crossing.motives.site, k_at(k, p.val, wanted.x, p.ty), wanted.a,
+        let p = assumption(q, route)
+        require_same(k, route, k_at(k, p.val, wanted.x, p.ty), wanted.a,
             "calc follows a different path of types")
-        fiber = k_sub(k, wanted.a, wanted.x, k.low)
+        fiber = p.ty.b
     } else if !constant_equation(k, wanted) {
         goal_error(q, step.site, wanted, "calc needs a ==[P] step for a varying family")
     }
-    var row = step.a
+    row = step.a
     var start = wanted.b
-    var result: *Syntax = null
-    var link = &result
     while row != null {
         if row.a != null {
             require_same(k, row.site, check_expr(q, row.a, fiber).val, start, "calc step starts at the wrong endpoint")
         }
-        if row == crossing {
-            before = false
-            fiber = k_sub(k, wanted.a, wanted.x, k.high)
+        if row.motives != null {
+            before = row.motives.next != null
+            fiber = assumption(q, row.motives.site).ty.c
         }
         start = check_expr(q, row.b, fiber).val
         if row.next == null {
@@ -75,8 +107,9 @@ fn tactic_calc(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
             *link = row.c
         } else {
             let pair = syntax(q.compiler, S_CONCAT, row.site)
-            if before { pair.name = proof_token(q, row.site, "i0") }
-            if row == crossing { pair.name = proof_token(q, row.site, "i1") }
+            if before && row.motives != null { pair.motives = row.motives }
+            else if before { pair.name = proof_token(q, row.site, "i0") }
+            else if row.motives != null { pair.name = proof_token(q, row.site, "i1") }
             pair.a = row.c
             pair.c = row.b
             *link = pair
@@ -84,6 +117,7 @@ fn tactic_calc(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
         }
         row = row.next
     }
+    q.locals = saved
     result
 }
 

@@ -675,9 +675,41 @@ theorem compareSections(A: Type, B: Type, P: Path(Type, A, B),
 
 가운데 행의 타입은 `PathP(P, a, b)`입니다. 이 행에서 증명의 방향을
 뒤집으려면 `path i => P(~i)`를 따르는 증명이 필요합니다. `A`와 `B`가
-같더라도 열린 차원에서 표시한 타입족이 목표와 일치해야 합니다. 타입족이
-변할 때는 정확히 한 행에 표시합니다. 검사기는 `trans a at i0`와
-`trans b at i1`처럼 각 섬유에서 `hcomp`로 경로를 잇습니다.
+같더라도 열린 차원에서 표시한 타입족이 목표와 일치해야 합니다.
+표시가 없는 행은 `trans a at i0`와 `trans b at i1`처럼 현재 섬유에서
+`hcomp`로 경로를 잇습니다.
+
+여러 단면을 이으려면 섬유가 바뀌는 행마다 타입 경로를 표시하세요.
+이 경로들은 같은 우주에 속하고 차례로 끝점과 시작점이 맞아야 합니다.
+합성 함수의 이름은 자유롭습니다. 계산했을 때 합성한 타입 경로가 목표의
+타입족과 일치해야 합니다.
+
+```jihoop check
+def concat[A: Type, B: Type, C: Type](P: Path(Type, A, B), Q: Path(Type, B, C))
+    -> Path(Type, A, C) {
+    path i => hcomp(Type, P(i), j => { i = i0 => A, i = i1 => Q(j) })
+}
+
+theorem follow(A: Type, B: Type, C: Type, P: Path(Type, A, B), Q: Path(Type, B, C),
+    x: A, y: B, z: C, p: PathP(P, x, y), q: PathP(Q, y, z))
+    -> PathP(concat(P, Q), x, z) by {
+    calc {
+        x ==[P] y by p
+        _ ==[Q] z by q
+    }
+}
+```
+
+`concat`을 정의하는 `hcomp`는 타입으로 이루어진 정사각형의 윗변입니다.
+증명은 `hfill`로 정사각형 전체를 채운 다음 `p(i)`를 밑변으로, `q(j)`를
+오른쪽 변으로 삼아 그 안에서 `comp`를 수행합니다. 재검사에서는 모든 면을
+다시 확인합니다.
+
+세 행에 각각 표시하면 `concat(P, concat(Q, R))`를 따릅니다.
+`concat(concat(P, Q), R)`를 따르려면 `==[concat(P, Q)]`를 쓰고
+안쪽 `calc`에서 첫 두 단면을 이으세요. 보통의 `==` 행은 타입 경로를
+추가하지 않고 현재 섬유 안에서 값만 바꿉니다. 합성에 상수 경로가
+명시되어 있다면 `==[path i => A]`를 사용합니다.
 
 `congr`는 같은 함수와 생성자의 적용, 쌍, 사영, 고정 차원에서의 경로 평가,
 입력이 다른 같은 패턴 매칭을 지원합니다. 인자 순서대로 하위 목표를 만들며

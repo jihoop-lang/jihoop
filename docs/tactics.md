@@ -696,9 +696,40 @@ theorem compareSections(A: Type, B: Type, P: Path(Type, A, B),
 
 The middle row has type `PathP(P, a, b)`. Reversing that row would
 require evidence along `path i => P(~i)`. The marker must match the
-goal family at an open dimension, even when `A` and `B` agree. For a
-varying family include exactly one marked row. The checker joins the
-paths by `hcomp` in each fiber, as in `trans a at i0` and `trans b at i1`.
+goal family at an open dimension, even when `A` and `B` agree. Unmarked
+steps stay in their current fiber and use `hcomp`, as in `trans a at i0`
+and `trans b at i1`.
+
+To follow several sections, mark each change of fiber. Their type paths
+must meet and live in the same universe. The goal family must compute to
+their composite. The name of the composition function is immaterial.
+
+```jihoop check
+def concat[A: Type, B: Type, C: Type](P: Path(Type, A, B), Q: Path(Type, B, C))
+    -> Path(Type, A, C) {
+    path i => hcomp(Type, P(i), j => { i = i0 => A, i = i1 => Q(j) })
+}
+
+theorem follow(A: Type, B: Type, C: Type, P: Path(Type, A, B), Q: Path(Type, B, C),
+    x: A, y: B, z: C, p: PathP(P, x, y), q: PathP(Q, y, z))
+    -> PathP(concat(P, Q), x, z) by {
+    calc {
+        x ==[P] y by p
+        _ ==[Q] z by q
+    }
+}
+```
+
+The `hcomp` defining `concat` is the top of a square of types.
+The proof uses `hfill` for the whole square, then `comp` inside it
+with base `p(i)` and right side `q(j)`. All faces are checked again
+during replay.
+
+Three marked steps follow `concat(P, concat(Q, R))`. To prove a path
+over `concat(concat(P, Q), R)`, write `==[concat(P, Q)]` and use a
+nested `calc` for the first two sections. Ordinary `==` steps change
+values in the current fiber without adding a type path. Use
+`==[path i => A]` when the composite explicitly includes a constant line.
 
 `congr` handles a common function, constructor, pair, projection,
 path evaluation at a fixed dimension or match on different inputs.
