@@ -402,6 +402,10 @@ their universe arguments. They cannot unfold the body. Even identical
 definitions in different modules have distinct numbers. A module family
 shares one number across instances and passes the module arguments
 explicitly. Up to 1,024 declarations can be sealed in one file.
+The depth limit of 192 applies to each type or body separately. For
+example, 200 sealed functions can each call the previous one. A single
+body with 200 nested calls still exceeds the limit. The exporter also
+checks each higher inductive family and constructor type separately.
 
 Opacity controls computation. **The exported files include the body.**
 Use `--deny-trust opaque` to reject a dependency before export. To

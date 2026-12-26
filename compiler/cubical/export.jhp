@@ -2,12 +2,15 @@
 // compiler IDs, layout details and cached typing evidence stay local.
 struct CubeExport {
     c: *Compiler
+    mem: *Arena
     output: *Buffer
     table: *Buffer
     signatures: *Buffer
     sharing: *CubeSharing
     sealed: [1024]*Global
     seals: i64
+    plan: *CubePlan
+    preparing: bool
     higher: [128]*Higher
     orders: [128]*CubeOrder
     families: i64
@@ -23,6 +26,7 @@ struct CubeExport {
     tests: *CubeTest
 }
 
+include "export_dependencies.jhp"
 include "export_sharing.jhp"
 include "export_higher.jhp"
 include "export_signed.jhp"
@@ -72,22 +76,39 @@ fn cube_universe(w: *CubeExport, t: *Term) {
     if n != 0 { error(w.site, "open universe in cubical certificate") }
 }
 
-// Only publish a reference after exporting the entire closed type and
-// witness. Dependencies discovered in either part precede this entry.
-// Later uses retain their nominal identity and their level arguments.
-fn cube_seal(w: *CubeExport, g: *Global, depth: i64) -> i64 {
+fn cube_seal_id(w: *CubeExport, g: *Global) -> i64 {
     var i = 0
     while i < w.seals {
         if w.sealed[i] == g { return i }
         i += 1
     }
+    -1
+}
+
+fn cube_seal(w: *CubeExport, g: *Global) -> i64 {
+    let id = cube_seal_id(w, g)
+    if id >= 0 { return id }
+    if w.plan != null {
+        if w.seals >= 1024 { error(w.site, "too many opaque cubical dependencies") }
+        cube_request(w.plan, null, g, null)
+        w.sealed[w.seals] = g
+        w.seals += 1
+        return w.seals - 1
+    }
+    cube_prepare(w, null, g)
+    cube_seal_id(w, g)
+}
+
+// Only checked declarations reach the output. Their references remain
+// neutral, with the universe arguments supplied at each use.
+fn cube_write_seal(w: *CubeExport, g: *Global) {
     let d = g.logic
     if d.sealed_body == null { error(w.site, "missing checked opaque body") }
     let output = w.output
     let parameters = w.parameters
     let saved = w.binders
     let size = w.size
-    let b = buffer(w.c.mem)
+    let b = buffer(w.mem)
     w.output = b
     w.parameters = d.universes
     w.size = 0
@@ -95,9 +116,9 @@ fn cube_seal(w: *CubeExport, g: *Global, depth: i64) -> i64 {
     var p = d.universes
     while p != null { levels += 1; p = p.next }
     append_string(b, "\ntype")
-    cube_root(w, d.checked.ty, depth)
+    cube_root(w, d.checked.ty)
     append_string(b, "\nbody")
-    cube_root(w, d.sealed_body, depth)
+    cube_root(w, d.sealed_body)
     append_string(b, "\n")
     let id = w.seals
     if id >= 1024 { error(w.site, "too many opaque cubical dependencies") }
@@ -114,7 +135,6 @@ fn cube_seal(w: *CubeExport, g: *Global, depth: i64) -> i64 {
     w.binders = saved
     w.parameters = parameters
     w.size = size
-    id
 }
 
 fn cube_push(w: *CubeExport, x: *Term) {
@@ -169,6 +189,7 @@ fn cube_data(w: *CubeExport, ty: *Ty) -> i64 {
     if i == 128 { error(w.site, "too many finite types in cubical export") }
     w.types[i] = ty
     w.count += 1
+    if w.plan != null { cube_request(w.plan, null, null, ty); return i }
     let b = w.table
     append_string(b, "enum ")
     append_string(b, ty.symbol.token.text)
@@ -243,7 +264,7 @@ fn cube_integer_test(w: *CubeExport, t: *Term, depth: i64) -> i64 {
     if t.kind == K_TAG { return 0 }
     if t.kind == K_INTEGER_OP { return 1 }
     if t.kind != K_CASE || t.data != w.c.bool_ty || t.c != null { return -1 }
-    if w.tests == null { w.tests = alloc_array(CubeTest, w.c.mem, 1024) }
+    if w.tests == null { w.tests = alloc_array(CubeTest, w.mem, 1024) }
     let slot = w.tests + (t.node_id & 1023)
     if slot.term == t && slot.depth >= depth { return slot.kind }
     let d = depth + 1
@@ -398,7 +419,7 @@ fn cube_emit(w: *CubeExport, t: *Term, depth: i64) {
         return
     }
     if tag == K_OPAQUE {
-        let id = cube_seal(w, t.symbol, d)
+        let id = cube_seal(w, t.symbol)
         append_string(b, " ref")
         cube_number(b, id)
         cube_fields(w, t.a, d)
@@ -513,6 +534,7 @@ fn propose_cube_linear(context: *u8, problem: *vc.Problem) {
 fn cube_artifact(c: *Compiler, goals: bool) -> *Buffer {
     var w = zeroed(CubeExport)
     w.c = c
+    w.mem = c.mem
     let b = buffer(c.mem)
     w.output = b
     w.table = buffer(c.mem)
@@ -533,9 +555,9 @@ fn cube_artifact(c: *Compiler, goals: bool) -> *Buffer {
             append_string(b, g.token.text)
             cube_number(b, n)
             append_string(b, "\ntype")
-            cube_root(&w, d.checked.ty, 0)
+            cube_root(&w, d.checked.ty)
             append_string(b, "\nproof")
-            cube_root(&w, d.checked.val, 0)
+            cube_root(&w, d.checked.val)
             append_string(b, "\n")
             count += 1
         }
