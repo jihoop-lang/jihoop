@@ -281,10 +281,13 @@ out/jproof out/paths.jcube --show
 `JCUBE 1` pairs each theorem's name and universe parameter count with
 a normalized type and proof. Transparent dependencies are inlined.
 The [checker](../proof/cubical.jhp) reconstructs scopes, substitutions,
-universe maxima, dependent functions and pairs, Boolean cases, paths,
+universe maxima, dependent functions and pairs, finite cases, paths,
 dimension expressions and compositions. It compares both endpoints of
 each line, checks every side against its base and checks whole lines on
-overlaps. It loads no Jihoop compiler modules and runs no tactics.
+overlaps. For each payload-free sum it records up to 128 constructors in tag
+order. Even two sums with the same cardinality have distinct types.
+Name collisions between sums prevent export. The checker loads no
+Jihoop compiler modules and runs no tactics.
 
 **Keep a trusted copy of the goals.** Checking a proof alone establishes the
 statements it carries. A separate `JGOALS 1` file fixes their names, order,
