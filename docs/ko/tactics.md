@@ -370,6 +370,36 @@ theorem forward(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), z: F(x))
 경로의 타입족에 나타나지 않는 변수여야 합니다. 따라서 임의의 고리 경로를
 `refl`로 줄일 수는 없습니다.
 
+`p: PathP(P, x, y)`의 두 끝점은 서로 다른 타입에 속할 수 있습니다.
+`path_induction p`는 `x`를 고정하고 `y`를 `transport(P, x)`로, `p`를
+`fill(i => P(i), x, {})`로 바꿉니다. `path_induction <- p`는 `y`를
+고정하고 역방향 타입족을 따라 채운 뒤 얻은 경로를 다시 뒤집어 원래
+`P`를 따르게 합니다.
+
+```jihoop check
+theorem sectionJ.{u, v}(A: Type.{u}, B: Type.{u}, P: Path(Type.{u}, A, B), x: A,
+    M: (y: B) -> PathP(P, x, y) -> Type.{v}, z: M(transport(P, x), fill(i => P(i), x, {})),
+    y: B, p: PathP(P, x, y)) -> M(y, p) by {
+    path_induction p
+    exact z
+}
+
+theorem sectionBack.{u, v}(A: Type.{u}, B: Type.{u}, P: Path(Type.{u}, A, B), y: B,
+    M: (x: A) -> PathP(P, x, y) -> Type.{v},
+    z: M(transport(path i => P(~i), y), path i => fill(j => P(~j), y, {})(~i)),
+    x: A, p: PathP(P, x, y)) -> M(x, p) by {
+    path_induction <- p
+    exact z
+}
+```
+
+`sectionJ`에서 단계 `t`의 의존 경로를 `i`에서 계산한 값은
+`comp(k => P(i & (t | k)), p(i & t), { i = i0 => x, t = i1 => p(i) })`입니다.
+`t = i0`에서는 이 식이 채우기로 계산되고 `t = i1`에서는 두 번째 면에
+의해 `p(i)`가 됩니다. 이렇게 만든 타입 경로를 따라 운반하면 원래
+목표의 증명을 얻습니다. [두 방향의 증명 항](../../tests/section_induction.jhp)도
+확인해 보세요.
+
 `ext`는 끝점의 타입에 맞는 외연성 증명을 선택합니다.
 
 - 함수 사이에서 `ext x`는 `funext x`와 같습니다.
@@ -601,6 +631,11 @@ def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
 타입족을 지정하면 적어 준 타입족을 그대로 사용합니다. `simp [s]`와
 `simp only [<- s]`도 쓸 수 있습니다. 인자가 있는 의존 경로 보조정리는
 목록에 명시하면 단순화기가 인자를 추론합니다.
+
+목표나 `h`의 타입이 지역 의존 경로 `s` 자체에 의존하면 `rw <- s`,
+`rw <- s at h`와 `simp only [<- s]`는 `path_induction s`와 같은
+기초 사례로 줄입니다. 이때 끝점과 의존 경로가 함께 바뀌며 움직이는
+끝점에 대한 제약도 같습니다.
 
 ### 가정 다시 쓰기
 

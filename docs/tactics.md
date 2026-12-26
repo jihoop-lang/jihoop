@@ -378,6 +378,36 @@ them again with their original names. The moving endpoint must be a variable
 that does not occur in the fixed endpoint or in the path's type family.
 In particular, this rule cannot collapse an arbitrary loop to `refl`.
 
+For `p: PathP(P, x, y)`, the endpoints can have different types. With `x`
+fixed, `path_induction p` replaces `y` by `transport(P, x)` and `p` by
+the section `fill(i => P(i), x, {})`. With `y` fixed, `path_induction <- p`
+fills along the reversed family and reverses the resulting section so it
+still follows `P`.
+
+```jihoop check
+theorem sectionJ.{u, v}(A: Type.{u}, B: Type.{u}, P: Path(Type.{u}, A, B), x: A,
+    M: (y: B) -> PathP(P, x, y) -> Type.{v}, z: M(transport(P, x), fill(i => P(i), x, {})),
+    y: B, p: PathP(P, x, y)) -> M(y, p) by {
+    path_induction p
+    exact z
+}
+
+theorem sectionBack.{u, v}(A: Type.{u}, B: Type.{u}, P: Path(Type.{u}, A, B), y: B,
+    M: (x: A) -> PathP(P, x, y) -> Type.{v},
+    z: M(transport(path i => P(~i), y), path i => fill(j => P(~j), y, {})(~i)),
+    x: A, p: PathP(P, x, y)) -> M(x, p) by {
+    path_induction <- p
+    exact z
+}
+```
+
+In `sectionJ` the section at stage `t` has value
+`comp(k => P(i & (t | k)), p(i & t), { i = i0 => x, t = i1 => p(i) })`
+at `i`. At `t = i0` this computes to the filler. At `t = i1` the second
+side returns `p(i)`. Transport along the resulting path of types proves
+the original goal. See [the explicit terms](../tests/section_induction.jhp)
+for both directions.
+
 `ext` chooses a pointwise proof according to the type of the endpoints.
 
 - Between functions, `ext x` works like `funext x`.
@@ -621,6 +651,11 @@ the reverse direction. With an explicit `via`, the checker uses the
 family you wrote directly. The simplifier also accepts `simp [s]` or
 `simp only [<- s]`. List parameterized dependent lemmas explicitly
 so the simplifier can infer their arguments.
+
+If the goal or the type of `h` depends on the local section `s` itself,
+`rw <- s`, `rw <- s at h` and `simp only [<- s]` use the same base case
+as `path_induction s`. This moves the endpoint and the section together.
+The same restriction on the moving endpoint applies.
 
 ### Rewriting a hypothesis
 

@@ -8,19 +8,22 @@ fn path_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *
     let k = q.k
     let c = q.compiler
     let h = assumption(q, step.name)
-    if h == null || h.ty == null || h.val.kind != K_VAR || !constant_equation(k, h.ty) {
-        goal_error(q, t, wanted, "path_induction needs a local path with a fixed type")
+    if h == null || h.ty == null || h.val.kind != K_VAR || h.ty.kind != K_PATH {
+        goal_error(q, t, wanted, "path_induction needs a local path")
     }
     let reverse = step.c != null
     let end = if reverse { h.ty.b } else { h.ty.c }
     let start = if reverse { h.ty.c } else { h.ty.b }
-    if end.kind != K_VAR || k_free(k, h.ty.a, end) || k_free(k, start, end) {
+    if end.kind != K_VAR || k_free(k, start, end) {
         goal_error(q, t, wanted, "path_induction needs a variable endpoint independent of the fixed endpoint")
+    }
+    if k_free(k, h.ty.a, end) {
+        goal_error(q, t, wanted, "path_induction needs a type family independent of the moving endpoint")
     }
 
     let g = induction_scope(q, t, wanted, end, h.val, null, null)
     let base = reintroduce(q, t, g.binders, proof_hole(q, cursor))
-    let family = path_family(q, t, step.name, end, h.val, g.ty, reverse, false)
+    let family = path_family(q, t, step.name, end, h, g.ty, reverse, false)
     family.next = base
     let proof = proof_call(q, proof_token(q, t, "transport"), family)
     if g.args == null { return proof }
@@ -30,43 +33,88 @@ fn path_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *
     return apply
 }
 
+// Extend the section at t along the remaining part of each prefix.
+// For j in the interval the family is P(j & (t | k)). At t=0 this
+// gives fill(k => P(k), x, {})(j). At t=1 a side fixes the entire
+// original section. Reverse induction uses P(j | ~(t | k)) instead.
+fn extend_segment(q: *Logic, name: *Token, ty: *Term, t: *Token, j: *Token,
+    base: *Syntax, reverse: bool, forward: bool) -> *Syntax {
+    let c = q.compiler
+    let box = syntax(c, S_COMP, proof_token(q, t, "comp"))
+    box.name = proof_token(q, t, "$extend")
+    let move = syntax(c, S_OP, proof_token(q, t, "|"))
+    move.a = syntax(c, S_NAME, t)
+    if forward { move.a = negate_axis(q, move.a) }
+    move.b = syntax(c, S_NAME, box.name)
+
+    let over = syntax(c, S_LINE, t)
+    over.name = proof_token(q, t, "$fiber")
+    over.a = section_fiber(q, t, ty, over.name)
+    box.a = syntax(c, S_CALL, t)
+    box.a.a = over
+    box.a.b = segment_axis(q, j, move, reverse)
+    box.b = base
+
+    let fixed = syntax(c, S_BIND, t)
+    fixed.b = syntax(c, S_NAME, j)
+    fixed.b.name = proof_token(q, t, if reverse { "i1" } else { "i0" })
+    fixed.a = proof_at(q, name, fixed.b.name, false)
+    let full = syntax(c, S_BIND, t)
+    full.b = syntax(c, S_NAME, t)
+    full.b.name = proof_token(q, t, if forward { "i0" } else { "i1" })
+    full.a = proof_at(q, name, j, false)
+    fixed.next = full
+    box.c = fixed
+    return box
+}
+
+fn negate_axis(q: *Logic, axis: *Syntax) -> *Syntax {
+    let rev = syntax(q.compiler, S_OP, proof_token(q, axis.site, "~"))
+    rev.a = axis
+    return rev
+}
+
+fn segment_axis(q: *Logic, j: *Token, extent: *Syntax, reverse: bool) -> *Syntax {
+    let op = syntax(q.compiler, S_OP, proof_token(q, j, if reverse { "|" } else { "&" }))
+    op.a = syntax(q.compiler, S_NAME, j)
+    op.b = if reverse { negate_axis(q, extent) } else { extent }
+    return op
+}
+
 // With forward set, start at the given argument and finish at the
-// reflexive case. This orientation transports hypotheses into a new type.
-fn path_family(q: *Logic, t: *Token, name: *Token, end: *Term, path_var: *Term, motive: *Term,
+// base case. This orientation transports hypotheses into a new type.
+fn path_family(q: *Logic, t: *Token, name: *Token, end: *Term, path: *Judgment, motive: *Term,
     reverse: bool, forward: bool) -> *Syntax {
     let k = q.k
     let c = q.compiler
     let family = syntax(c, S_LINE, t)
     family.name = proof_token(q, t, "$ind")
-    let point = syntax(c, S_LET, t)
-    point.name = proof_token(q, t, "$end")
-    point.b = proof_at(q, name, family.name, reverse != forward)
-    family.a = point
     let segment = syntax(c, S_LET, t)
     segment.name = proof_token(q, t, "$segment")
-    point.c = segment
+    family.a = segment
     let line = syntax(c, S_LINE, t)
     line.name = proof_token(q, t, "$along")
     segment.b = line
-    let op = syntax(c, S_OP, proof_token(q, t, if reverse { "|" } else { "&" }))
-    op.a = syntax(c, S_NAME, family.name)
-    if reverse != forward {
-        let rev = syntax(c, S_OP, proof_token(q, t, "~"))
-        rev.a = op.a
-        op.a = rev
+    var extent = syntax(c, S_NAME, family.name)
+    if forward { extent = negate_axis(q, extent) }
+    line.a = proof_call(q, name, segment_axis(q, line.name, extent, reverse))
+    if !constant_equation(k, path.ty) {
+        line.a = extend_segment(q, name, path.ty, family.name, line.name, line.a, reverse, forward)
     }
-    op.b = syntax(c, S_NAME, line.name)
-    line.a = proof_call(q, name, op)
+    let point = syntax(c, S_LET, t)
+    point.name = proof_token(q, t, "$end")
+    point.b = proof_at(q, segment.name, proof_token(q, t, if reverse { "i0" } else { "i1" }), false)
+    segment.c = point
 
     var r = zeroed(Rewrite)
     r.site = t
     r.bound = alloc_one(TacticBinder, k.mem)
-    r.bound.variable = path_var
+    r.bound.variable = path.val
     r.bound.name = segment.name
     r.bound.next = alloc_one(TacticBinder, k.mem)
     r.bound.next.variable = end
     r.bound.next.name = point.name
-    segment.c = rewrite_expr(q, &r, motive)
+    point.c = rewrite_expr(q, &r, motive)
     return family
 }
 
