@@ -454,6 +454,12 @@ out/jproof out/paths.jcube out/paths.jgoals
 out/jproof out/paths.jcube --show
 ```
 
+큐비컬 이름은 [유니코드 철자](language.md)를 그대로 유지합니다. 내보내는
+정리, 불투명 선언, 타입, 생성자의 이름은 각각 UTF-8로 256바이트 이하여야
+합니다. 예상 목표에도 같은 철자가 기록됩니다. [검증 조건](separation.md)이나
+[비트벡터](symbolic.md) 프로그램을 포함할 때는 해당 형식의 함수 이름에
+ASCII를 사용하세요.
+
 `JCUBE 1`에는 각 정리의 이름과 우주 매개변수 개수, 정규화한 타입과 증명이
 들어갑니다. 투명한 의존 정의는 펼쳐 둡니다. [검사기](../../proof/cubical.jhp)는
 변수 범위, 치환, 우주 레벨의 최댓값, 의존 함수와 쌍, 유한 분기, 경로,

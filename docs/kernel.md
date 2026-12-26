@@ -474,6 +474,12 @@ out/jproof out/paths.jcube out/paths.jgoals
 out/jproof out/paths.jcube --show
 ```
 
+Cubical names keep their exact [Unicode spelling](language.md). Each
+exported theorem, opaque declaration, type and constructor name must fit
+in 256 UTF-8 bytes. The same spellings appear in the expected goals.
+For embedded [VC](separation.md) and [bit-vector](symbolic.md) programs,
+the function names in those formats must use ASCII.
+
 `JCUBE 1` pairs each theorem's name and universe parameter count with
 a normalized type and proof. Transparent dependencies are inlined.
 The [checker](../proof/cubical.jhp) reconstructs scopes, substitutions,

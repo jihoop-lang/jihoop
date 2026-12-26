@@ -247,6 +247,10 @@ optimization, including when `-O3` turns the recursion into a loop.
   multiplier lets it cancel the division first, provided the resulting
   product stays within degree two.
 
+You can check a Core certificate or executable made from a file with
+Unicode identifiers. The optional original-source comparison below
+supports ASCII identifiers only.
+
 Passing a source file to `jproof` adds an independent comparison of
 full-word results. Supply a well-formed single file with `i64` arguments
 and results. Define helpers with up to eight arguments before their

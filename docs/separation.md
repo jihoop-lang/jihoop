@@ -162,6 +162,9 @@ out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
 ```
 
+Use ASCII function names of up to 256 bytes for `--vc-core` and
+`--vc-proof`. Arguments and local variables can use Unicode names.
+
 After ordinary source checks, `--vc-core` validates the graph structure
 without requesting a separate set of arithmetic witnesses. Keep the
 `.jvir` from a trusted build of the intended program. With two arguments,

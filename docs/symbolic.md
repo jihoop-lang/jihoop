@@ -51,6 +51,10 @@ out/jproof out/words.jbv
 out/jihoop run -O3 examples/verified_bits.jhp
 ```
 
+Use ASCII names of up to 256 bytes for verified bit-vector functions.
+Even an ordinary check replays these functions in the JBV format.
+Parameters and local variables can use Unicode names.
+
 The `JBV 1` file records widths, typed predicates and unoptimized Core.
 `jproof` reconstructs reduced ordered binary decision diagrams from the
 graph. It checks branch coverage, return widths, every admitted input
