@@ -124,6 +124,12 @@ last fix changes the declaration to `var`. The server offers edits in the
 open file and includes its checked version for clients that support
 `documentChanges`. You choose whether to apply them.
 
+Type `println(` on the first line to see signature help. Hover over `print`
+or `println` to see how they separate values and handle newlines. If you
+declare or import your own function, the editor shows its signature.
+In a file with top-level statements, completion and navigation use the
+names you wrote. The generated `main` stays out of the symbol list.
+
 Hover shows declarations, inferred local types and proof goals at tactics.
 Hover over a box or Glue operator to see its checked face diagram.
 The server also provides completion, call signatures, symbols, references,
