@@ -1,4 +1,4 @@
-// Independent source semantics for affine integer functions. This reader
+// Independent source semantics for integer functions. This reader
 // has no compiler imports and never reads the producer's Core slots.
 import "../lib/std/arena.jhp" *
 import "../lib/std/bytes.jhp" *
@@ -6,8 +6,9 @@ import "../lib/std/io.jhp" *
 import "core.jhp" { Affine }
 
 // Each basis vector stands for one formal argument, in source order.
-struct Linear { k: [8]i64, b: i64 }
-struct Binding { name: *u8, value: Linear, arity: i64, writable: bool }
+// Only unary functions have a second difference.
+struct Polynomial { k: [8]i64, b: i64, second: i64 }
+struct Binding { name: *u8, value: Polynomial, arity: i64, writable: bool }
 struct Parser {
     mem: *Arena
     rest: *u8
@@ -81,7 +82,7 @@ fn literal(p: *Parser) -> i64 {
     n
 }
 
-fn bind(p: *Parser, id: *u8, value: Linear, writable: bool) {
+fn bind(p: *Parser, id: *u8, value: Polynomial, writable: bool) {
     if p.used >= 64 { fatal("source local limit") }
     var j = 0
     while j < p.used {
@@ -104,27 +105,56 @@ fn local(p: *Parser, id: *u8) -> i64 {
     0
 }
 
-fn accumulate(dst: *Linear, src: Linear, factor: i64) {
+fn accumulate(dst: *Polynomial, src: Polynomial, factor: i64) {
     var i = 0
     while i < 8 {
         dst.k[i] += src.k[i] * factor
         i += 1
     }
     dst.b += src.b * factor
+    dst.second += src.second * factor
 }
 
-fn fixed(x: Linear) -> bool {
+fn fixed(x: Polynomial) -> bool {
     var i = 0
     while i < 8 {
         if x.k[i] != 0 { return false }
         i += 1
     }
-    true
+    x.second == 0
 }
 
-fn atom(p: *Parser, depth: i64) -> Linear {
+fn times(p: *Parser, x: Polynomial, y: Polynomial) -> Polynomial {
+    var z = zeroed(Polynomial)
+    if fixed(x) { accumulate(&z, y, x.b) }
+    else if fixed(y) { accumulate(&z, x, y.b) }
+    else if p.arity == 1 && x.second == 0 && y.second == 0 {
+        z.b = x.b * y.b
+        z.k[0] = (x.b + x.k[0]) * (y.b + y.k[0]) - z.b
+        z.second = 2 * x.k[0] * y.k[0]
+    } else { fatal("nonlinear source term") }
+    z
+}
+
+fn sum_indices(p: *Parser, dst: *Polynomial, count: Polynomial, factor: i64) {
+    if factor == 0 { return }
+    if fixed(count) {
+        // Signed C(n,2) acquires one high bit for n represented by n+2^64.
+        let n = count.b
+        let pairs = if (n & 1) == 0 { (n / 2) * (n - 1) } else { n * ((n - 1) / 2) }
+        dst.b += factor * (pairs + (n & (1 << 63)))
+    } else if p.arity == 1 && count.b == 0 && count.k[0] == 1 && count.second == 0 {
+        dst.second += factor
+    } else if (factor & 1) == 0 {
+        var previous = count
+        previous.b -= 1
+        accumulate(dst, times(p, count, previous), factor / 2)
+    } else { fatal("source cannot sum a wrapping quadratic argument") }
+}
+
+fn atom(p: *Parser, depth: i64) -> Polynomial {
     if depth > 64 { fatal("source expression depth") }
-    var v = zeroed(Linear)
+    var v = zeroed(Polynomial)
     if ascii_digit(p.token[0]) { v.b = literal(p); return v }
     if take(p, "(") {
         v = expr(p, depth + 1)
@@ -141,7 +171,9 @@ fn atom(p: *Parser, depth: i64) -> Linear {
             var j = 0
             while j < f.arity {
                 if j > 0 { need(p, ",") }
-                accumulate(&v, expr(p, depth + 1), f.value.k[j])
+                let arg = expr(p, depth + 1)
+                accumulate(&v, arg, f.value.k[j])
+                if j == 0 { sum_indices(p, &v, arg, f.value.second) }
                 j += 1
             }
             need(p, ")")
@@ -153,20 +185,16 @@ fn atom(p: *Parser, depth: i64) -> Linear {
     v
 }
 
-fn product(p: *Parser, depth: i64) -> Linear {
+fn product(p: *Parser, depth: i64) -> Polynomial {
     var v = atom(p, depth)
     while take(p, "*") {
         let x = atom(p, depth)
-        var z = zeroed(Linear)
-        if fixed(x) { accumulate(&z, v, x.b) }
-        else if fixed(v) { accumulate(&z, x, v.b) }
-        else { fatal("nonlinear source term") }
-        v = z
+        v = times(p, v, x)
     }
     v
 }
 
-fn expr(p: *Parser, depth: i64) -> Linear {
+fn expr(p: *Parser, depth: i64) -> Polynomial {
     var v = product(p, depth)
     while equal(p.token, "+") || equal(p.token, "-") {
         let sign = if take(p, "+") { 1 } else { need(p, "-"); -1 }
@@ -176,18 +204,15 @@ fn expr(p: *Parser, depth: i64) -> Linear {
     v
 }
 
-fn delta(p: *Parser) -> i64 {
-    if take(p, "+=") { return literal(p) }
-    need(p, "-=")
-    -literal(p)
-}
+// An accumulator can read a binding that itself changes by literals.
+// Keep the value observed at the first update and the signed multiplicity
+// of each summand. The latter determines the drift on later iterations.
+struct Change { delta: i64, first: Polynomial, weights: *i64, read: bool }
 
-// Each update adds a literal. Solve the unsigned distance to equality
-// independently from the two sides of the source comparison.
 fn countdown(p: *Parser) {
     let index = local(p, name(p))
     need(p, "!=")
-    var bound = zeroed(Linear)
+    var bound = zeroed(Polynomial)
     var other = -1
     if ascii_digit(p.token[0]) { bound.b = literal(p) }
     else {
@@ -195,27 +220,53 @@ fn countdown(p: *Parser) {
         bound = p.locals[other].value
     }
     need(p, "{")
-    var changes = zeroed([64]i64)
+    let changes = alloc_array(Change, p.mem, p.used)
     while !take(p, "}") {
         let i = local(p, name(p))
         if !p.locals[i].writable { fatal("cannot update immutable source binding") }
-        changes[i] += delta(p)
+        let sign = if take(p, "+=") { 1 } else { need(p, "-="); -1 }
+        if ascii_digit(p.token[0]) { changes[i].delta += sign * literal(p) }
+        else {
+            let j = local(p, name(p))
+            changes[j].read = true
+            if changes[i].read || changes[j].weights != null { fatal("dependent source accumulators") }
+            if changes[i].weights == null { changes[i].weights = alloc_array(i64, p.mem, p.used) }
+            changes[i].weights[j] += sign
+            accumulate(&changes[i].first, p.locals[j].value, sign)
+            changes[i].first.b += sign * changes[j].delta
+        }
         if !equal(p.token, "}") { separator(p) }
     }
-    let step = changes[index] - (if other < 0 { 0 } else { changes[other] })
+    if changes[index].weights != null || (other >= 0 && changes[other].weights != null) {
+        fatal("invalid source countdown")
+    }
+    let step = changes[index].delta - (if other < 0 { 0 } else { changes[other].delta })
     if step != -1 && step != 1 { fatal("invalid source countdown") }
-    var times = zeroed(Linear)
-    accumulate(&times, bound, step)
-    accumulate(&times, p.locals[index].value, -step)
+    var count = zeroed(Polynomial)
+    accumulate(&count, bound, step)
+    accumulate(&count, p.locals[index].value, -step)
+    if count.second != 0 { fatal("invalid source countdown") }
     var i = 0
     while i < p.used {
-        accumulate(&p.locals[i].value, times, changes[i])
+        let c = changes + i
+        accumulate(&p.locals[i].value, count, c.delta)
+        if c.weights != null {
+            var drift = 0
+            var j = 0
+            while j < p.used {
+                drift += c.weights[j] * changes[j].delta
+                j += 1
+            }
+            // Sum first + t*drift for t = 0,...,count-1.
+            accumulate(&p.locals[i].value, times(p, c.first, count), 1)
+            sum_indices(p, &p.locals[i].value, count, drift)
+        }
         i += 1
     }
 }
 
-fn body(p: *Parser, id: *u8) -> Linear {
-    var v = zeroed(Linear)
+fn body(p: *Parser, id: *u8) -> Polynomial {
+    var v = zeroed(Polynomial)
     if take(p, "if") {
         if p.arity != 1 { fatal("source recursion requires one parameter") }
         let arg = p.locals[0].name
@@ -224,8 +275,15 @@ fn body(p: *Parser, id: *u8) -> Linear {
         take(p, ";"); need(p, "}"); separator(p)
         take(p, "return")
         need(p, id); need(p, "("); need(p, arg); need(p, "-"); need(p, "1"); need(p, ")")
-        if take(p, "+") { v.k[0] = literal(p) }
-        else { need(p, "-"); v.k[0] = -literal(p) }
+        var increment = zeroed(Polynomial)
+        while equal(p.token, "+") || equal(p.token, "-") {
+            let sign = if take(p, "+") { 1 } else { need(p, "-"); -1 }
+            accumulate(&increment, product(p, 0), sign)
+        }
+        if increment.second != 0 { fatal("nonlinear source increment") }
+        // Summing a*n + b from 1 to n contributes (a+b)*n + a*C(n,2).
+        v.k[0] = increment.b + increment.k[0]
+        v.second = increment.k[0]
         return v
     }
     while equal(p.token, "var") || equal(p.token, "let") {
@@ -243,7 +301,7 @@ fn body(p: *Parser, id: *u8) -> Linear {
 }
 
 pub fn verify(mem: *Arena, source: *u8, expected: Affine) {
-    if expected.table != null { fatal("source comparison requires affine PCC") }
+    if expected.table != null { fatal("source comparison requires a full-word PCC result") }
     let p = alloc_one(Parser, mem)
     p.mem = mem
     p.rest = source
@@ -262,7 +320,7 @@ pub fn verify(mem: *Arena, source: *u8, expected: Affine) {
             if p.used > 0 { need(p, ",") }
             let arg = name(p)
             need(p, ":"); need(p, "i64")
-            var basis = zeroed(Linear)
+            var basis = zeroed(Polynomial)
             basis.k[p.used] = 1
             bind(p, arg, basis, false)
         }
@@ -273,7 +331,7 @@ pub fn verify(mem: *Arena, source: *u8, expected: Affine) {
         if equal(id, "main") {
             if p.token[0] != 0 { fatal("source main must be last") }
             if p.arity > 1 { fatal("source main has too many arguments") }
-            if v.k[0] != expected.k || v.b != expected.b { fatal("source and Core results differ") }
+            if v.k[0] != expected.k || v.b != expected.b || v.second != expected.second { fatal("source and Core results differ") }
             return
         }
         if p.count == 64 { fatal("source function limit") }

@@ -207,40 +207,72 @@ out/jihoop build -O3 --pcc --inductive examples/pcc_helpers.jhp -o out/helpers
 out/jproof out/helpers examples/pcc_helpers.jhp
 ```
 
+### Checking a sum in two ways
+
+[The summation example](../examples/pcc_sum.jhp) subtracts the recursive
+sum from the loop sum. The checker proves the difference is zero for
+every 64-bit input, even when the running total wraps.
+
+```sh
+out/jihoop check -O3 --inductive --core-proof out/sum.jpc examples/pcc_sum.jhp
+out/jproof out/sum.jpc --show
+out/jproof out/sum.jpc examples/pcc_sum.jhp
+jbuild test quadratic-pcc quadratic-errors quadratic-replay
+```
+
+Both helpers have base 0, first difference 1 and second difference 1.
+Their result is `choose2(n) + n`, where `choose2(x)` means `x*(x-1)/2`
+on the unsigned representative, with exact division before reduction
+modulo 2^64. `--show` reports these coefficients on both sides of
+optimization, including when `-O3` turns the recursion into a loop.
+
 * At a loop header, initialized slots have candidate forms
-  `a*n + b*t + c` for input `n` and iteration `t`. The first step suggests
-  `b`. Symbolic execution must prove the invariant at `t+1` for arbitrary
-  `n,t`. A `!=` comparison gap must move by +1 or -1 per iteration.
-  The unsigned distance to equality decreases to zero, including across
-  word wraparound. Substituting the exit iteration gives the result.
-* A recursive definition tests `n == 0` and calls itself only on `n-1`.
-  The checker solves for an affine summary from the base and first
-  successor, then verifies the successor equation coefficient by coefficient.
-  Nonlinear summaries, mutual recursion and unsupported control flow fail.
-  This proof assumes mathematical call frames. It gives no stack-space
-  bound for running the original recursion in an ordinary build.
+  `b + a*n + d*t + q*choose2(n) + r*n*t + s*choose2(t)` for input `n`
+  and iteration `t`. For example, after `t` additions the descending
+  loop has accumulated `n*t - choose2(t)`. The first two steps suggest
+  coefficients. Symbolic execution must prove preservation at `t+1` by
+  comparing all six coefficients. The comparison gap must be affine and
+  move by +1 or -1 per step. Its unsigned distance to zero gives the exit
+  iteration, so the iteration count itself never wraps.
+* Recursion tests `n == 0` and calls itself only on `n-1`. The checker
+  takes differences at 0, 1 and 2, then verifies the successor equation
+  coefficient by coefficient. The step may use a constant multiple of
+  the smaller result. Cubic sums, mutual recursion and unsupported control
+  flow fail. The proof assumes mathematical call frames and supplies no
+  stack-space bound for an ordinary recursive build.
+* Substitution has a boundary case. Adding 2^64 to `x` changes
+  `choose2(x)` by 2^63 modulo 2^64. For an odd multiplier the checker
+  therefore allows a constant or a single unmodified variable as the
+  argument. For example, it rejects a triangular sum at `n+1`. An even
+  multiplier lets it cancel the division first, provided the resulting
+  product stays within degree two.
 
-Passing a source file to `jproof` adds an independent comparison for
-affine results. Supply a well-formed, single-file program with `i64`
-arguments and results. Define helpers with up to eight arguments before
-their callers and place `main` with zero or one argument last. The reader
-derives one coefficient per formal parameter and substitutes the actual
-arguments in order. The small reader
-supports nonnegative decimal literals up to 2147483647, parentheses,
-addition, subtraction, affine multiplication, local `let` and `var` initializers
-and calls to earlier functions. A loop compares a variable with another
-variable or a literal and updates locals by literal increments or decrements.
-The recursive form uses a literal base and adds or subtracts a literal
-from the smaller call. The reader computes the result directly from those
-source rules. It does not type-check arbitrary Jihoop or authenticate files.
-A different source with the same result can pass.
+Passing a source file to `jproof` adds an independent comparison of
+full-word results. Supply a well-formed single file with `i64` arguments
+and results. Define helpers with up to eight arguments before their
+callers and place `main` with zero or one argument last. The reader
+substitutes actual arguments in order. It accepts nonnegative decimal
+literals up to 2147483647, parentheses, addition, subtraction, affine
+products, local `let` and `var` initializers and calls to earlier functions.
+Unary functions may also multiply two affine expressions.
 
-For affine ELF and WASI images, a second decoder checks load addresses,
-instructions and immediate coefficients against the low byte of the
-proved result. Together these checks validate a specific source, Core pair
-and executable under the stated semantics. The independent reader, Core
-rules, decoder and target ABI are trusted. The entire compiler is not
-proved correct by this procedure.
+A source loop compares a variable with a variable or literal. It may
+add or subtract literals and accumulate a variable that itself changes
+only by literals. The reader sums the first observed term and its drift,
+respecting statement order. A recursive definition starts with a literal
+base and adds or subtracts affine terms after the smaller call. The reader
+does not type-check arbitrary Jihoop or authenticate files. Another source
+with the same result can pass.
+
+For ELF and WASI images, a second decoder checks load addresses and
+instructions. It compares immediate coefficients for affine results.
+For quadratic results the low byte repeats after 512 inputs because
+`choose2(n+512) - choose2(n) = 512*n + 256*511`. A shift by 256 alone
+can change the status by 128. The decoder checks the nine-bit index and
+all 512 table entries against the closed form. Together these checks
+validate a specific source, Core pair and executable under the stated
+semantics. The independent reader, Core rules, decoder and target ABI
+are trusted. The procedure gives no general proof of compiler correctness.
 
 ## Unbounded kernel theorems
 

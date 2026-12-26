@@ -1,6 +1,7 @@
-// All coefficients are words. A form denotes n*input + t*iteration + b.
-// During a recursive step the second variable is the smaller call's result.
-struct Form { n: i64, t: i64, b: i64, ready: bool }
+// Coefficients in the basis 1, n, t, C(n,2), n*t, C(t,2), modulo 2^64.
+// n is the unsigned input, t the iteration (or the smaller call's result).
+// C(x,2) uses the unsigned representative, with exact division before wrap.
+struct Form { n: i64, t: i64, b: i64, nn: i64, nt: i64, tt: i64, ready: bool }
 struct Derivation {
     mem: *Arena
     program: *Program
@@ -25,6 +26,9 @@ fn scale(x: Form, k: i64) -> Form {
     var r = constant_form(k * x.b)
     r.n = k * x.n
     r.t = k * x.t
+    r.nn = k * x.nn
+    r.nt = k * x.nt
+    r.tt = k * x.tt
     r
 }
 
@@ -32,7 +36,60 @@ fn plus(a: Form, b: Form) -> Form {
     var r = constant_form(a.b + b.b)
     r.n = a.n + b.n
     r.t = a.t + b.t
+    r.nn = a.nn + b.nn
+    r.nt = a.nt + b.nt
+    r.tt = a.tt + b.tt
     r
+}
+
+fn quadratic(x: Form) -> bool { x.nn != 0 || x.nt != 0 || x.tt != 0 }
+
+fn fixed_form(x: Form) -> bool { x.n == 0 && x.t == 0 && !quadratic(x) }
+
+fn same_form(a: Form, b: Form) -> bool {
+    a.b == b.b && a.n == b.n && a.t == b.t &&
+        a.nn == b.nn && a.nt == b.nt && a.tt == b.tt
+}
+
+fn multiply(a: Form, b: Form) -> Form {
+    if fixed_form(a) { return scale(b, a.b) }
+    if fixed_form(b) { return scale(a, b.b) }
+    if quadratic(a) || quadratic(b) { fatal("induction product exceeds degree two") }
+    // x*x = x + 2*C(x,2).
+    var r = constant_form(a.b * b.b)
+    r.n = a.n * b.b + a.b * b.n + a.n * b.n
+    r.t = a.t * b.b + a.b * b.t + a.t * b.t
+    r.nn = 2 * a.n * b.n
+    r.nt = a.n * b.t + a.t * b.n
+    r.tt = 2 * a.t * b.t
+    r
+}
+
+fn choose_term(x: Form, factor: i64) -> Form {
+    var r = constant_form(0)
+    if factor == 0 { return r }
+    if fixed_form(x) {
+        let half = (x.b >> 1) & 0x7fffffffffffffff
+        r.b = factor * half * (if (x.b & 1) == 0 { x.b - 1 } else { x.b })
+    } else if !quadratic(x) && x.b == 0 && x.n == 1 && x.t == 0 { r.nn = factor }
+    else if !quadratic(x) && x.b == 0 && x.n == 0 && x.t == 1 { r.tt = factor }
+    else if (factor & 1) == 0 {
+        r = scale(multiply(x, plus(x, constant_form(-1))), factor / 2)
+    } else {
+        // C(x + 2^64,2) differs by 2^63. An odd coefficient prevents
+        // replacing a wrapped argument with its unwrapped polynomial.
+        fatal("induction cannot substitute a wrapping quadratic argument")
+    }
+    r
+}
+
+fn at_exit(a: Form, distance: Form) -> Form {
+    var initial = constant_form(a.b)
+    initial.n = a.n
+    initial.nn = a.nn
+    var slope = constant_form(a.t)
+    slope.n = a.nt
+    plus(plus(initial, multiply(distance, slope)), choose_term(distance, a.tt))
 }
 
 // Multi-argument calls substitute the caller's complete forms. A separate
@@ -80,21 +137,20 @@ fn straight(d: *Derivation, id: i64, regs: *Form, start: i64, stop: i64, step: b
         if op == 10 {
             let callee = number(i + 32)
             if callee == id {
-                if !step || a.n != 1 || a.t != 0 || a.b != -1 { fatal("recursion must decrease by one") }
+                if !step || a.n != 1 || a.t != 0 || a.b != -1 || quadratic(a) { fatal("recursion must decrease by one") }
                 regs[dst] = constant_form(0)
                 regs[dst].t = 1
             } else {
                 let summary = prove_function(d, callee)
-                regs[dst] = plus(scale(a, summary.n), constant_form(summary.b))
+                let linear = plus(scale(a, summary.n), constant_form(summary.b))
+                regs[dst] = plus(linear, choose_term(a, summary.nn))
             }
             continue
         }
         let b = read_form(regs, y)
         if op == 13 { regs[dst] = plus(a, b) }
         else if op == 14 { regs[dst] = plus(a, scale(b, -1)) }
-        else if a.n == 0 && a.t == 0 { regs[dst] = scale(b, a.b) }
-        else if b.n == 0 && b.t == 0 { regs[dst] = scale(a, b.b) }
-        else { fatal("nonlinear induction step") }
+        else { regs[dst] = multiply(a, b) }
     }
 }
 
@@ -107,88 +163,114 @@ fn result(d: *Derivation, id: i64, regs: *Form, start: i64, end: i64, step: bool
     read_form(regs, number(ret + 16))
 }
 
-fn guard(f: *Block, regs: *Form, branch: i64, loop: bool) -> Form {
+fn guard(f: *Block, regs: *Form, branch: i64, unequal: bool) -> Form {
     let cmp = f.code + (branch - 1) * 40
     let test = cmp + 40
-    if number(cmp) != (if loop { 24 } else { 23 }) || number(cmp + 8) != number(test + 16) {
+    if number(cmp) != (if unequal { 24 } else { 23 }) || number(cmp + 8) != number(test + 16) {
         fatal("induction needs an equality guard")
     }
     let a = read_form(regs, number(cmp + 16))
     let b = read_form(regs, number(cmp + 24))
-    let diff = plus(a, scale(b, -1))
-    if !loop && ((diff.n != 1 && diff.n != -1) || diff.t != 0 || diff.b != 0) { fatal("invalid induction ranking function") }
-    regs[number(cmp + 8)] = constant_form(if loop { 1 } else { 0 })
-    diff
+    regs[number(cmp + 8)] = constant_form(if unequal { 1 } else { 0 })
+    plus(a, scale(b, -1))
 }
 
-fn iteration(d: *Derivation, id: i64, head: *Form, start: i64, branch: i64, jump: i64, difference: *Form) -> *Form {
+fn iteration(d: *Derivation, id: i64, head: *Form, start: i64, branch: i64, body: i64, jump: i64, difference: *Form) -> *Form {
     let f = d.program.blocks + id
     let regs = alloc_array(Form, d.mem, f.slots)
     copy_array(Form, regs, head, f.slots)
     straight(d, id, regs, start, branch - 1, false)
-    *difference = guard(f, regs, branch, true)
-    straight(d, id, regs, branch + 1, jump, false)
+    *difference = guard(f, regs, branch, body == branch + 1)
+    straight(d, id, regs, body, jump, false)
     regs
 }
 
-fn loop_law(d: *Derivation, id: i64, head: *Form, branch: i64, exit_pc: i64) -> Form {
+fn loop_law(d: *Derivation, id: i64, head: *Form, branch: i64, target: i64, jump: i64) -> Form {
     let f = d.program.blocks + id
-    let jump = exit_pc - 1
+    // A while loop branches out on equality. Tail recursion elimination
+    // places the return first and branches to the body on inequality.
+    let inverted = jump > target
+    let body = if inverted { target } else { branch + 1 }
+    let exit_pc = if inverted { branch + 1 } else { target }
+    let stop = if inverted { target } else { f.length }
     let start = number(f.code + jump * 40 + 32)
     if start >= branch - 1 { fatal("invalid induction back edge") }
     straight(d, id, head, 0, start, false)
-    // Infer a candidate translation from the first step. Slots without
-    // initial values remain unconstrained at every visit to the header.
+    // Infer finite differences at t = 0,1. Slots without initial
+    // values remain unconstrained at every visit to the header.
     var diff = zeroed(Form)
-    let first = iteration(d, id, head, start, branch, jump, &diff)
+    let first = iteration(d, id, head, start, branch, body, jump, &diff)
     var j = 0
     while j < f.slots {
-        if head[j].ready { head[j].t = first[j].b - head[j].b }
+        if head[j].ready {
+            head[j].t = first[j].b - head[j].b
+            head[j].nt = first[j].n - head[j].n
+        }
         j += 1
     }
-    let next = iteration(d, id, head, start, branch, jump, &diff)
-    // If the comparison gap moves by one in either direction, the
-    // unsigned distance to equality decreases by one on every taken edge.
-    if diff.t != -1 && diff.t != 1 { fatal("invalid induction ranking function") }
-    let distance = scale(diff, -diff.t)
+    var next = iteration(d, id, head, start, branch, body, jump, &diff)
+    var retry = false
     j = 0
     while j < f.slots {
         if head[j].ready {
-            let a = head[j]
-            let b = next[j]
-            if b.n != a.n || b.t != a.t || b.b != a.b + a.t { fatal("loop invariant is not inductive") }
-            // Substitute the first iteration at which the gap is zero.
-            head[j].n += a.t * distance.n
-            head[j].b += a.t * distance.b
-            head[j].t = 0
+            head[j].tt = next[j].t - head[j].t
+            if head[j].tt != 0 { retry = true }
+        }
+        j += 1
+    }
+    if retry { next = iteration(d, id, head, start, branch, body, jump, &diff) }
+    // The first zero of the gap is at an unsigned distance <= 2^64-1.
+    // No taken transition wraps t, so C(t+1,2) = C(t,2) + t.
+    if (diff.t != -1 && diff.t != 1) || quadratic(diff) { fatal("invalid induction ranking function") }
+    var distance = scale(diff, -diff.t)
+    distance.t = 0
+    j = 0
+    while j < f.slots {
+        if head[j].ready {
+            var shifted = head[j]
+            shifted.b += shifted.t
+            shifted.n += shifted.nt
+            shifted.t += shifted.tt
+            if !same_form(next[j], shifted) { fatal("loop invariant is not inductive") }
+            head[j] = at_exit(head[j], distance)
         }
         j += 1
     }
     straight(d, id, head, start, branch - 1, false)
-    head[number(f.code + branch * 40 + 16)] = constant_form(0)
+    head[number(f.code + branch * 40 + 16)] = constant_form(if inverted { 1 } else { 0 })
     if d.show {
         print("loop: invariant preserved, rank ")
         print_int(distance.n); print("*n + "); print_int(distance.b); println(" - t")
     }
-    result(d, id, head, exit_pc, f.length, false)
+    result(d, id, head, exit_pc, stop, false)
 }
 
 fn recursion_law(d: *Derivation, id: i64, regs: *Form, branch: i64, target: i64) -> Form {
     let f = d.program.blocks + id
     straight(d, id, regs, 0, branch - 1, false)
-    guard(f, regs, branch, false)
+    let diff = guard(f, regs, branch, false)
+    if (diff.n != 1 && diff.n != -1) || diff.t != 0 || diff.b != 0 || quadratic(diff) {
+        fatal("invalid induction ranking function")
+    }
     let base = alloc_array(Form, d.mem, f.slots)
     copy_array(Form, base, regs, f.slots)
     base[number(f.code + branch * 40 + 16)] = constant_form(1)
     let at_zero = result(d, id, base, branch + 1, target, false)
     let step = result(d, id, regs, target, f.length, true)
-    // F(n) = u*n + v*F(n-1) + w. Solve for F(n) = k*n + b
-    // from n=0,1 and verify both coefficients for every successor.
+    if step.nt != 0 || step.tt != 0 { fatal("nonlinear dependence on recursive result") }
+    // F(n) = step(n,F(n-1)). Infer F(0), ΔF(0), Δ²F(0), then
+    // compare F(m+1) and step(m+1,F(m)) coefficient by coefficient.
     var law = constant_form(at_zero.b)
     law.n = step.n + step.t * law.b + step.b - law.b
-    if step.n + step.t * law.n != law.n || step.t * (law.b - law.n) + step.b != law.b {
-        fatal("recursion has no affine summary")
-    }
+    law.nn = step.n + step.nn + (step.t - 1) * law.n
+    var lhs = law
+    lhs.b += law.n
+    lhs.n += law.nn
+    var rhs = scale(law, step.t)
+    rhs.b += step.b + step.n
+    rhs.n += step.n + step.nn
+    rhs.nn += step.nn
+    if !same_form(lhs, rhs) { fatal("recursion has no quadratic summary") }
     if d.show { println("recursion: base and successor checked, rank n") }
     law
 }
@@ -211,13 +293,25 @@ fn prove_function(d: *Derivation, id: i64) -> Form {
     else {
         let target = number(f.code + branch * 40 + 32)
         if branch == 0 || target <= branch + 1 { fatal("invalid induction branch") }
-        if number(f.code + (target - 1) * 40) == 8 {
-            law = loop_law(d, id, regs, branch, target)
+        var jump = target - 1
+        if number(f.code + jump * 40) != 8 {
+            jump = f.length - 1
+            while jump > target && number(f.code + jump * 40) == 1 { jump -= 1 }
+        }
+        if number(f.code + jump * 40) == 8 {
+            law = loop_law(d, id, regs, branch, target, jump)
         } else {
             law = recursion_law(d, id, regs, branch, target)
         }
     }
     d.active[id] = false
+    if law.t != 0 || law.nt != 0 || law.tt != 0 { fatal("induction variable escaped") }
+    if d.show && law.nn != 0 {
+        print("function "); print_int(id)
+        print(": base "); print_int(law.b)
+        print(", first difference "); print_int(law.n)
+        print(", second difference "); print_int(law.nn); println("")
+    }
     d.summaries[id] = law
     law
 }
@@ -233,6 +327,7 @@ fn induction(mem: *Arena, code: *Buffer, show: bool) -> Affine {
     d.show = show
     let law = prove_function(&d, 0)
     var value = zeroed(Affine)
+    value.second = law.nn
     value.k = law.n
     value.b = law.b
     value
