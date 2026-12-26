@@ -72,8 +72,9 @@ if you wrote `let score = 42` and then typed `scroe`, the first line ends
 with `unknown name scroe. Did you mean 'score'?`. A single Korean
 syllable can also be a typo, as in `점슈` for `점수`. Look at the spelling
 after `as` for a renamed import. Only exported names are available after a
-module prefix. If several spellings are equally close, the compiler leaves
-the choice to you.
+module prefix. In a `match`, the compiler looks for an unused constructor
+of the matched type. If several spellings are equally close, it leaves the
+choice to you.
 
 If you update a value declared with `let`, the diagnostic tells you which
 line to change to `var`. For a parameter or a value bound in a `match`
