@@ -106,10 +106,31 @@ Search goes back and selects `x`, so `h` finishes the proof. The
 [worked example](../examples/automated_search.jhp) also combines two
 lemmas and a chain of local paths.
 
+Use `aesop [lemma, f(x), fst(pair)]` to supply checked expressions.
+Among candidates with the same number of open premises, search tries
+these hints in order before local and global declarations. Use
+`aesop only [...]` to disable automatic lookup of global declarations,
+including constructors and certificates. Local hypotheses, introductions,
+projections, finite case splits and built-in path reasoning remain available.
+
+```jihoop check
+theorem bridge(A: Type, x: A, y: A, z: A, h: Sigma(p: Path(A, y, x), Path(A, y, z)))
+    -> Path(A, x, z) by {
+    aesop only [fst(h), snd(h)]
+}
+```
+
+The first projected path runs backwards. Search reverses it and follows
+the second path to `z`. The [retraction example](../examples/hinted_search.jhp)
+combines a mapped path with two instances of an inverse law. Each hint
+must have an inferable type, even if unused. Only the selected expressions
+appear in the replayed proof and its trust report.
+
 Search can use checked constructors and certificates, including their
 premises. It can split a relevant finite variable with up to 16 values
-when no local variable depends on it. It checks up to 24 candidates per
-goal, with a depth of 12 and a budget of 256 goal and witness attempts.
+when no local variable depends on it. It accepts up to 24 explicit hints
+and checks up to 24 candidates per goal, with a depth of 12 and a budget
+of 256 goal and witness attempts.
 Each proposal goes through ordinary proof replay. A failed search leaves
 the theorem unproved. Use `apply?` for a single step followed by manual
 proofs of the remaining premises.

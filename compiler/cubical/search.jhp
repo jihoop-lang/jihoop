@@ -14,9 +14,57 @@ struct SearchGoal {
 struct ProofSearch {
     q: *Logic
     site: *Token
+    rules: *Syntax
+    only: bool
     active: *SearchGoal
     remaining: i64
     exhausted: bool
+}
+
+// Check expressions in the caller's scope. Insert them before the local
+// context, in source order, so a finite split specializes the aliases as
+// well as local types. The chosen proof will bind only the aliases it uses.
+fn search_rules(s: *ProofSearch, expr: *Syntax, label: *u8, count: i64) {
+    if expr == null { return }
+    if count >= SEARCH_HINTS { error(expr.site, "aesop takes at most 24 hints") }
+    let q = s.q
+    let rule = syntax(q.compiler, S_LET, expr.site)
+    rule.name = proof_token(q, expr.site, label)
+    rule.b = expr
+    let next = expr.next
+    expr.next = null
+    let j = check_expr(q, expr, null)
+    if j.ty == null { error(expr.site, "aesop needs a typed hint") }
+    search_rules(s, next, join(q.k.mem, label, "_"), count + 1)
+    rule.next = s.rules
+    s.rules = rule
+    assume(q, rule.name, j)
+}
+
+fn search_assumption(q: *Logic, s: *ProofSearch, a: *Assumption) -> bool {
+    if visible_assumption(q, a) { return true }
+    if s == null { return false }
+    var rule = s.rules
+    while rule != null {
+        if rule.name == a.name { return true }
+        rule = rule.next
+    }
+    return false
+}
+
+// Compare token identities. Names on specialized assumptions keep their
+// original token, even though their types and values may have changed.
+fn search_uses(q: *Logic, first: *Syntax, name: *Token, depth: i64) -> bool {
+    var it = first
+    while it != null {
+        if depth > 192 { error(it.site, "aesop proof too deep") }
+        spend(q.k)
+        if (it.kind == S_NAME && it.site == name) || search_uses(q, it.a, name, depth + 1) ||
+            search_uses(q, it.b, name, depth + 1) || search_uses(q, it.c, name, depth + 1) ||
+            search_uses(q, it.motives, name, depth + 1) { return true }
+        it = it.next
+    }
+    return false
 }
 
 fn search_budget(s: *ProofSearch, depth: i64) -> bool {
@@ -55,7 +103,7 @@ fn search_inputs(s: *ProofSearch, ty: *Term, n: i64, depth: i64, out: **Syntax) 
     if k_free(s.q.k, ty.a, ty.x) {
         // Try alternative witnesses when a later obligation rules out
         // the first one, e.g. for Sigma(x: A, P(x)).
-        var h = lookup_candidates(s.q, s.site, ty.b, SEARCH_HINTS, true)
+        var h = lookup_candidates(s.q, s.site, ty.b, SEARCH_HINTS, s)
         let found = h != null
         if h != null {
             while h != null && search_budget(s, depth + 1) {
@@ -168,11 +216,11 @@ fn search_current(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
     if constant_equation(q.k, wanted) && k_same(q.k, wanted.b, wanted.c) {
         return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
     }
-    var hints = lookup_candidates(q, t, wanted, SEARCH_HINTS, true)
+    var hints = lookup_candidates(q, t, wanted, SEARCH_HINTS, s)
     if hints != null && hints.pending == 0 { return hint_expression(q, t, hints) }
     var local = q.locals
     while local != null {
-        if local.term.ty != null && local.term.ty.kind == K_SIGMA && visible_assumption(q, local) {
+        if local.term.ty != null && local.term.ty.kind == K_SIGMA && search_assumption(q, s, local) {
             let name = syntax(q.compiler, S_NAME, local.name)
             let found = search_projection(s, wanted, local.term.val, local.term.ty, name, 0)
             if found != null { return found }
@@ -180,7 +228,7 @@ fn search_current(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
         local = local.next
     }
     if wanted.kind == K_PATH {
-        let chain = path_chain(q, t, wanted)
+        let chain = path_chain(q, t, wanted, s)
         if chain != null { return chain }
         let law = path_law(q, t, wanted)
         if law != null { return law }
@@ -220,15 +268,31 @@ fn search_term(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
     return proof
 }
 
-fn tactic_aesop(q: *Logic, t: *Token, wanted: *Term) -> *Syntax {
+fn tactic_aesop(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    let saved = q.locals
     var s = zeroed(ProofSearch)
     s.q = q
     s.site = t
     s.remaining = SEARCH_GOALS
+    s.only = step.name != null
+    search_rules(&s, step.a, "$hint", 0)
     let proof = search_term(&s, wanted, 0)
+    q.locals = saved
     if proof == null {
         if s.exhausted { goal_error(q, t, wanted, "aesop reached its search limit") }
         goal_error(q, t, wanted, "aesop found no proof")
     }
-    return proof
+    var result = proof
+    var rule = s.rules
+    while rule != null {
+        let next = rule.next
+        if search_uses(q, proof, rule.name, 0) {
+            rule.next = null
+            rule.c = result
+            result = rule
+        }
+        rule = next
+    }
+    return result
 }
