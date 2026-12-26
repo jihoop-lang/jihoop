@@ -222,6 +222,31 @@ loses a divisibility constraint on a small system, the solver can retry
 with a variable whose nonzero coefficients are all 1 or −1. Both orders
 use the same checked rounding rules.
 
+## Use equations to sharpen integer bounds
+
+Both verified functions and `omega` can use a linear equality to sharpen
+another inequality. Suppose `x` and `y` are nonnegative and
+`3*x + 5*y == 7`. Adding the equality to `y >= 0` gives
+`3*x + 6*y >= 7`. The left side is a multiple of three, so it is at
+least nine. Subtracting the same equality now gives `y >= 2`,
+contradicting `3*x + 5*y == 7`.
+
+```jihoop check
+theorem gap(x: MathInt, y: MathInt, h: Path(Bool, x >= 0 && y >= 0, true))
+    -> Path(Bool, 3*x + 5*y != 7, true) by {
+    omega
+}
+```
+
+The [interleaving example](../examples/verified_interleave.jhp) uses
+the same rule for a cycle with eight lanes at stride five. Each signed
+tick has a unique decomposition `tick == 5 * lane + 8 * offset` with
+`0 <= lane && lane < 8`. The equation is mathematical. To test a proposed
+schedule without overflowing, `scheduled` compares both components with
+the output of `locate`. Run `jbuild test integer-congruence/interleave`
+to check the theorems and independently replay the arithmetic and Core
+certificates.
+
 ## Bound products before multiplying
 
 A contract may guard the mathematical product itself. The following
@@ -545,8 +570,10 @@ Optimization and machine-code correctness remain outside the guarantee.
   unverified calls are unsupported.
 - Rounding uses the greatest common divisor of the variable coefficients.
   It rules out `3 * x == 1` and `6 * x - 15 * y == -1`, for example.
-  Elimination remains incomplete over integers. With nonnegative `x` and
-  `y`, it can miss the impossibility of `3*x + 5*y == 2`. The checker
+  A retry with at most eight variables and 24 rows can strengthen bounds
+  using up to four equalities per projection. It can still miss some
+  contradictions. For instance, with nonnegative `x`, `y` and `z` it can
+  miss the impossibility of `5*x + 7*y + 13*z == 11`. The checker
   rejects preconditions it proves contradictory but does not guarantee
   a satisfying input. A failed proof need not have a counterexample.
 - Each path can introduce up to 32 independent integers, counting
