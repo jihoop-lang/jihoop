@@ -456,6 +456,23 @@ those paths, and `omega` can use the resulting numerical equations to
 finish an arithmetic goal. The proof works for any `read` without
 assuming monotonicity or injectivity.
 
+When a function takes `MathInt`, `grind` can also prove a path between
+its arguments with `ring`. This works even in an empty proof context.
+
+```jihoop check
+theorem sameIndex(A: Type, read: MathInt -> A, x: MathInt, y: MathInt)
+    -> Path(A, read((x + y) * (x + y)), read(x * x + 2 * x * y + y * y)) by {
+    grind only []
+}
+```
+
+This search skips arguments with more than 64 arithmetic nodes or
+more than 64 summands before collecting like terms. The usual
+coefficient, variable and product limits apply. For larger identities,
+prove an index equality separately and supply it to `grind`.
+`--deny-trust ring` rejects a proof using this normalization. An
+existing path between the arguments takes priority.
+
 The [worked examples](../examples/grind.jhp) include a guarded call
 with `certificate(next)(read(y), safe)`. The guard must hold at that
 input. `--deny-trust omega` rejects a proof that used arithmetic even

@@ -442,6 +442,22 @@ theorem orderedRead(x: Int64, y: Int64, read: Int64 -> MathInt,
 합동 폐쇄를 다시 수행하고 남은 산술 목표는 그 결과로 얻은 정수 등식을
 `omega`에 넘겨 증명합니다. 함수의 단조성이나 단사성을 가정하지 않습니다.
 
+함수가 `MathInt`를 받으면 `grind`는 `ring`으로 인수 사이의 경로를
+증명할 수도 있습니다. 가정이 없어도 됩니다.
+
+```jihoop check
+theorem sameIndex(A: Type, read: MathInt -> A, x: MathInt, y: MathInt)
+    -> Path(A, read((x + y) * (x + y)), read(x * x + 2 * x * y + y * y)) by {
+    grind only []
+}
+```
+
+산술식의 노드가 64개를 넘거나 동류항을 모으기 전에 전개한 항이
+64개를 넘는 인수는 이 탐색에서 건너뜁니다. 계수, 변수, 곱의 기존
+한도도 적용됩니다. 더 큰 항등식은 인수의 등식을 별도로 증명해
+`grind`에 제공하세요. `--deny-trust ring`은 이 정규화를 쓴 증명을
+거부합니다. 이미 주어진 인수 사이의 경로를 우선 사용합니다.
+
 [예제](../../examples/grind.jhp)에서 전제 조건이 있는 호출에
 `certificate(next)(read(y), safe)`를 제공합니다. 바로 그 입력에서
 전제 조건이 성립해야 합니다. `--deny-trust omega`는 최종 목표가
