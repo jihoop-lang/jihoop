@@ -342,6 +342,10 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 
 - `trans y` splits a path in a fixed type at `y`. It composes the two
   paths with the same box as [`concat`](https://github.com/jihoop-lang/libmath/blob/main/foundations/cubical.jhp).
+- For `PathP(P, x, y)`, use `trans a at i0` to first prove
+  `Path(P(i0), x, a)`, then `PathP(P, a, y)`. Use `trans b at i1`
+  for `PathP(P, x, b)` followed by `Path(P(i1), b, y)`. The first form
+  changes the left endpoint of the section and the second changes the right.
 - `symm` reverses the goal. For `PathP` it also reverses the family.
 - `funext x` turns a path of functions into a pointwise path at a fresh
   argument `x`. The domain must be fixed. The codomain may depend on
@@ -397,8 +401,10 @@ For a dependent pair and a unit law for path composition, run
 ## Automatic path proofs
 
 `cubical` introduces arguments, tries reflexivity and visible local
-proofs, and looks for chains of paths in a fixed type. It can reverse
-a dependent path when the target family also runs backwards.
+proofs, and looks for chains of paths. For a varying family it can
+join paths in the first fiber, a section along the given family and
+paths in the last fiber. It can reverse any link, including a section
+along the reversed family. `aesop` also uses this search.
 
 ```jihoop check
 theorem mapChain(A: Type, B: Type, f: A -> B, x: A, y: A, z: A,
@@ -413,9 +419,22 @@ theorem movePoint(A: Type, B: Type, P: Path(Type, A, B), x: A)
 ```
 
 The first proof lifts the chain from `x` to `z` through `f`. The second
-fills the composition that defines transport. The tactic also tries
-projections, extensionality and segments of a path. It explores at most
-64 endpoints, eight edges per chain and twelve recursive steps.
+fills the composition that defines transport. In the next proof the
+chain visits `z` twice, once in each fiber. Omitting `middle` would
+leave just a path in `A`, which need not follow `P`.
+
+```jihoop check
+theorem overLoop(A: Type, P: Path(Type, A, A), x: A, y: A, z: A,
+    l: Path(A, x, z), middle: PathP(P, z, z), r: Path(A, z, y))
+    -> PathP(P, x, y) by {
+    cubical
+}
+```
+
+The tactic also tries projections, extensionality and segments of a
+path. It explores at most 64 endpoints, eight edges per chain and
+twelve recursive steps. Visits to the same point in the initial and
+final fibers count separately when the family varies.
 
 For composition defined by the box used by `trans`, the tactic can
 construct squares for both unit laws, inverse, cancellation and
@@ -653,10 +672,33 @@ theorem chain(A: Type, f: A -> A, x: A, y: A, z: A,
 }
 ```
 
-Each row of `calc` proves a path in the same fixed type. Use `_` on
-the left to continue from the previous endpoint. A proof can be a term
-such as `by p` or a block. The checker verifies every link and the final
-endpoint. A calculation accepts up to 32 steps.
+Each row of `calc` proves a path. Use `_` on the left to continue from
+the previous endpoint. Supply a term with `by p` or a block with
+`by { ... }`. Use `by <- p` or `by <- { ... }` to reverse the evidence.
+The checker verifies every link and the final endpoint. A calculation
+accepts up to 32 steps.
+
+For `P: Path(Type, A, B)`, write `==[P]` on the row that changes
+fibers. Earlier rows prove paths in `A` and later rows prove paths in `B`.
+
+```jihoop check
+theorem compareSections(A: Type, B: Type, P: Path(Type, A, B),
+    x: A, a: A, b: B, y: B,
+    l: Path(A, a, x), s: PathP(P, a, b), r: Path(B, b, y))
+    -> PathP(P, x, y) by {
+    calc {
+        x == a by <- l
+        _ ==[P] b by s
+        _ == y by r
+    }
+}
+```
+
+The middle row has type `PathP(P, a, b)`. Reversing that row would
+require evidence along `path i => P(~i)`. The marker must match the
+goal family at an open dimension, even when `A` and `B` agree. For a
+varying family include exactly one marked row. The checker joins the
+paths by `hcomp` in each fiber, as in `trans a at i0` and `trans b at i1`.
 
 `congr` handles a common function, constructor, pair, projection,
 path evaluation at a fixed dimension or match on different inputs.
