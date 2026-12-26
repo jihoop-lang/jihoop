@@ -1,0 +1,185 @@
+// Combine congruence and integer reasoning by passing actual paths to
+// omega. The graph, its representatives and these marks are discarded.
+// Replay sees only checked lets and the ordinary arithmetic instruction.
+
+struct GrindBound {
+    left: *Term
+    right: *Term
+    name: *Token
+    next: *GrindBound
+}
+
+// An asserted comparison is not a path between its operands. Store a
+// request for such a path, to be discharged by omega if actually used.
+fn grind_link(c: *Closure, a: *Term, b: *Term, proof: *Token, other: *Token) {
+    let k = c.q.k
+    var x = embedded_operand(k, a)
+    var y = embedded_operand(k, b)
+    var ty = word_type(k)
+    if x == null || y == null {
+        x = a
+        y = b
+        ty = math_type(k)
+    }
+    let left = closure_node(c, x, ty, 0)
+    let right = closure_node(c, y, ty, 0)
+    if left == null || right == null { return }
+    let edge = closure_union(c, left, right, proof)
+    if edge == null { return }
+    edge.arithmetic = true
+    edge.other = other
+}
+
+// Follow only branches forced by the asserted truth value. A selected
+// conjunction can supply both inequalities for antisymmetry, whereas a
+// disjunction asserted true does not establish either disjunct.
+fn grind_assertion(c: *Closure, bounds: **GrindBound, name: *Token, claim: *Term, truth: bool) {
+    if c.limited { return }
+    let k = c.q.k
+    spend(k)
+    if claim.kind == K_CASE {
+        let no = claim.b.a
+        let yes = claim.b.b.a
+        if no.kind == K_TAG && no.n != (truth as i64) {
+            grind_assertion(c, bounds, name, claim.a, true)
+            grind_assertion(c, bounds, name, yes, truth)
+        } else if yes.kind == K_TAG && yes.n != (truth as i64) {
+            grind_assertion(c, bounds, name, claim.a, false)
+            grind_assertion(c, bounds, name, no, truth)
+        }
+        return
+    }
+    if claim.kind != K_INTEGER_OP { return }
+    let op = claim.n
+    if (op == OP_EQ && truth) || (op == OP_NE && !truth) {
+        grind_link(c, claim.a, claim.b, name, null)
+        return
+    }
+    let le = (op == OP_LE && truth) || (op == OP_GT && !truth)
+    let ge = (op == OP_GE && truth) || (op == OP_LT && !truth)
+    if !le && !ge { return }
+    let a = if le { claim.a } else { claim.b }
+    let b = if le { claim.b } else { claim.a }
+    var prior = *bounds
+    while prior != null {
+        if !closure_compare(c) { return }
+        if k_same(k, a, prior.right) && k_same(k, b, prior.left) {
+            grind_link(c, a, b, name, prior.name)
+            return
+        }
+        if k_same(k, a, prior.left) && k_same(k, b, prior.right) { return }
+        prior = prior.next
+    }
+    let bound = alloc_one(GrindBound, k.mem)
+    bound.left = a
+    bound.right = b
+    bound.name = name
+    bound.next = *bounds
+    *bounds = bound
+}
+
+fn grind_comparisons(c: *Closure, s: *ProofSearch) -> bool {
+    let before = c.merges
+    var bounds: *GrindBound = null
+    var it = c.q.locals
+    while it != null && !c.limited {
+        let a = it
+        it = it.next
+        let p = a.term.ty
+        if !closure_fact(s, a, true) || p.a.kind != K_DATA || !arithmetic_path(c.q, p, true) { continue }
+        let claim = boolean_assertion(p)
+        if claim != null { grind_assertion(c, &bounds, a.name, claim, assertion_value(p)) }
+    }
+    return before != c.merges
+}
+
+fn grind_equality(c: *Closure, edge: *ClosureReason, x: *ClosureTerm, y: *ClosureTerm) -> *Token {
+    let q = c.q
+    let proof = syntax(q.compiler, S_ARITHMETIC, proof_token(q, c.site, "omega"))
+    proof.a = syntax(q.compiler, S_NAME, edge.proof)
+    if edge.other != null && edge.other != edge.proof {
+        proof.a.next = syntax(q.compiler, S_NAME, edge.other)
+    }
+    let name = closure_bind(c, proof)
+    if name == null { return null }
+    let k = q.k
+    let goal = k_bind(k, K_PATH, k_var(k, null, true), x.ty, x.value, y.value)
+    c.last.a = closure_quote(c, goal)
+    return name
+}
+
+// Mark the subterms seen by arithmetic. An application is a single
+// atom for omega, even when congruence can look through its arguments.
+fn grind_mark(n: *ClosureTerm) {
+    if n == null || n.arithmetic { return }
+    n.arithmetic = true
+    if n.op != K_INTEGER_OP && n.op != K_EMBED && !(n.op == K_CASE && n.ty.kind == K_DATA) { return }
+    var arg = n.first
+    while arg != null {
+        grind_mark(arg.child)
+        arg = arg.next
+    }
+}
+
+fn grind_input(c: *Closure, proof: *Syntax, name: *Token, count: *i64) {
+    if *count >= ARITH_PREMISES { error(c.site, "grind needs more than 64 arithmetic premises") }
+    let arg = syntax(c.q.compiler, S_NAME, name)
+    arg.next = proof.a
+    proof.a = arg
+    *count += 1
+}
+
+// Each union attaches the smaller explanation tree to the larger
+// tree, preserving its root. An edge is needed precisely when its
+// removal leaves marked terms on both sides. This avoids introducing
+// extra equations for unrelated applications in the same class.
+fn grind_count(c: *Closure) {
+    var it = c.first
+    while it != null {
+        let n = it
+        it = it.next
+        if !n.arithmetic || (n.ty.kind != K_MATH_TYPE && n.ty.kind != K_WORD_TYPE) { continue }
+        var p = n
+        while p != null {
+            spend(c.q.k)
+            p.mentions += 1
+            p = p.parent
+        }
+    }
+}
+
+fn grind_arithmetic(c: *Closure, s: *ProofSearch, wanted: *Term) -> *Syntax {
+    let q = c.q
+    if !arithmetic_path(q, wanted, true) {
+        goal_error(q, c.site, wanted, "grind found no path and needs an arithmetic goal to continue")
+    }
+    if c.quote.failed { goal_error(q, c.site, wanted, "grind cannot reconstruct the selected path") }
+    let omega = proof_token(q, c.site, "omega")
+    let proof = syntax(q.compiler, S_ARITHMETIC, omega)
+    var count = 0
+    var local = q.locals
+    while local != null {
+        if closure_fact(s, local, true) && arithmetic_path(q, local.term.ty, true) {
+            grind_input(c, proof, local.name, &count)
+        }
+        local = local.next
+    }
+    grind_count(c)
+    var it = c.first
+    while it != null {
+        let n = it
+        it = it.next
+        // Local facts are already included. Omega embeds word paths
+        // into MathInt, so their int_value images would be duplicates.
+        if n.reason == null || n.reason.proof != null || n.op == K_EMBED ||
+            n.mentions == 0 || n.mentions == closure_root(n).mentions { continue }
+        let p = closure_explain(c, n, n.parent, c.merges + 1)
+        if p == null {
+            if c.limited { goal_error(q, c.site, wanted, "grind reached its congruence closure limit") }
+            goal_error(q, c.site, wanted, "grind cannot reconstruct an arithmetic premise")
+        }
+        // Integer equality is symmetric. The cached orientation suffices.
+        grind_input(c, proof, p.name, &count)
+    }
+    return closure_bindings(c, proof)
+}

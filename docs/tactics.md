@@ -429,6 +429,39 @@ For two calls to the same `int_model` or `bv_model`, a path between
 inputs yields a path between outputs. To use the postcondition of a
 guarded function, supply its certificate and a proof of the guard.
 
+### Combining congruence and integer reasoning
+
+Use `grind` when arithmetic depends on a path through a function or a
+projection. Here the two inequalities force the keys to agree. Applying
+`read` to that path lets the proof use the bound at the other key.
+
+```jihoop check
+theorem orderedRead(x: Int64, y: Int64, read: Int64 -> MathInt,
+    order: Path(Bool, x <= y && y <= x, true), m: MathInt, upper: Path(Bool, read(x) <= m, true))
+    -> Path(Bool, read(y) < m + 1, true) by {
+    grind
+}
+```
+
+`grind` uses local paths in fixed types. `grind [p, fst(bounds)]`
+adds explicit proofs and `grind only [p, fst(bounds)]` selects the
+entire list. The same search limits as `cc` apply. Each arithmetic step
+accepts up to 64 premises, including paths produced by congruence.
+
+The tactic tries `cc` first. It can then use `omega` to prove equality
+of integers from an asserted equality, a refuted disequality or two
+opposite bounds. A true conjunction supplies both claims. A true
+disjunction alone does not supply either. Congruence runs again with
+those paths, and `omega` can use the resulting numerical equations to
+finish an arithmetic goal. The proof works for any `read` without
+assuming monotonicity or injectivity.
+
+The [worked examples](../examples/grind.jhp) include a guarded call
+with `certificate(next)(read(y), safe)`. The guard must hold at that
+input. `--deny-trust omega` rejects a proof that used arithmetic even
+if the final goal concerns an abstract type. A direct congruence proof
+passes that check.
+
 ### Dependent paths and transport
 
 Let `P: Path(Type, A, B)`, `x: A` and `y: B`. Both `cubical` and `aesop`

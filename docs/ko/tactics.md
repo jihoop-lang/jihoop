@@ -416,6 +416,38 @@ theorem sameThreshold(A: Type, x: A, y: A, inputs: Path(A, x, y),
 출력 사이의 경로를 얻을 수 있습니다. 전제 조건이 있는 함수의 사후 조건을
 사용하려면 인증서와 전제 조건의 증명을 제공하세요.
 
+### 합동 폐쇄와 정수 추론 결합하기
+
+함수나 사영에 경로를 적용한 뒤 산술 추론을 해야 할 때 `grind`를
+사용하세요. 아래 두 부등식에서 두 키가 같다는 경로를 얻습니다. 이
+경로에 `read`를 적용하면 한 키의 상한을 다른 키에도 쓸 수 있습니다.
+
+```jihoop check
+theorem orderedRead(x: Int64, y: Int64, read: Int64 -> MathInt,
+    order: Path(Bool, x <= y && y <= x, true), m: MathInt, upper: Path(Bool, read(x) <= m, true))
+    -> Path(Bool, read(y) < m + 1, true) by {
+    grind
+}
+```
+
+`grind`는 고정된 타입의 지역 경로들을 사용합니다. `grind [p, fst(bounds)]`는
+증명을 추가하고 `grind only [p, fst(bounds)]`는 사용할 증명 전체를
+지정합니다. 탐색 한도는 `cc`와 같습니다. 각 산술 단계에서 합동 폐쇄가
+만들어 낸 경로를 포함해 전제를 최대 64개 사용합니다.
+
+먼저 `cc`를 시도합니다. 이어 등식이 참이거나 두 값이 다르다는 명제가
+거짓이거나 양방향 부등식이 성립하면 `omega`로 정수 사이의 등식을
+증명할 수 있습니다. 논리곱이 참이면 두 명제를 모두 쓰지만 논리합이
+참이라는 사실만으로 어느 한쪽이 참이라고 가정하지 않습니다. 새 경로로
+합동 폐쇄를 다시 수행하고 남은 산술 목표는 그 결과로 얻은 정수 등식을
+`omega`에 넘겨 증명합니다. 함수의 단조성이나 단사성을 가정하지 않습니다.
+
+[예제](../../examples/grind.jhp)에서 전제 조건이 있는 호출에
+`certificate(next)(read(y), safe)`를 제공합니다. 바로 그 입력에서
+전제 조건이 성립해야 합니다. `--deny-trust omega`는 최종 목표가
+추상 타입의 경로라도 산술 추론에 `omega`를 사용했다면 거부합니다.
+합동 폐쇄만으로 얻은 증명은 이 검사를 통과합니다.
+
 ### 의존 경로와 운반
 
 `P: Path(Type, A, B)`, `x: A`, `y: B`가 있다고 합시다. `cubical`과
