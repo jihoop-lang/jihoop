@@ -15,17 +15,17 @@ fn signed_slots(f: *Function, x: *Expr) {
     signed_slots(f, x.right)
 }
 
-// The checked graph may have functions with products or heap views.
-// Only a scalar call tree can be evaluated in a frame of signed words.
+// Scalars and fixed arrays occupy contiguous words. No call in the
+// evaluated graph can use a buffer or an address.
 // A group is eligible only if every member and every earlier callee
 // can specialize in that frame.
-fn scalar_code(v: *SignedProgram, f: *Function) -> bool {
+fn frame_code(v: *SignedProgram, f: *Function) -> bool {
     var pc = 0
     while pc < f.length {
         let i = f.code + pc
         let op = i.op
         if op == CALL {
-            if i.target < f.group_first && !v.types[i.target].scalar { return false }
+            if i.target < f.group_first && !v.types[i.target].evaluates { return false }
         } else if op != LABEL && op != LOOP && op != LIT && op != COPY && op != JUMP &&
             op != UNLESS && op != RETURN && op != BOUNDS && op != EXTRACT && op != INSERT &&
             op != LOW_MASK && op != REMAINDER && (op < ADD || op > GE) {
@@ -36,16 +36,15 @@ fn scalar_code(v: *SignedProgram, f: *Function) -> bool {
     true
 }
 
-// Apply this rule again after reading source layouts. For example,
-// one array of width one keeps every caller in its group neutral.
-fn finish_scalar_group(v: *SignedProgram, id: i64) {
+// Mutual eligibility is decided once all members have been read.
+fn finish_frame_group(v: *SignedProgram, id: i64) {
     let f = v.functions + id
     if id + 1 != f.group_end || f.group_first == id { return }
     var i = f.group_first
-    while i <= id && v.types[i].scalar { i += 1 }
+    while i <= id && v.types[i].evaluates { i += 1 }
     if i > id { return }
     i = f.group_first
-    while i <= id { v.types[i].scalar = false; i += 1 }
+    while i <= id { v.types[i].evaluates = false; i += 1 }
 }
 
 struct SignedEvaluation {
@@ -53,7 +52,7 @@ struct SignedEvaluation {
     work: i64
     program: *SignedProgram
     context: *u8
-    holds: fn(*u8, *Expr, *i64, i64, i64) -> bool
+    holds: fn(*u8, *Expr, *i64, i64, *i64, i64) -> bool
 }
 
 fn signed_binary(op: i64, a: i64, b: i64) -> i64 {
@@ -87,12 +86,30 @@ fn signed_binary(op: i64, a: i64, b: i64) -> i64 {
     0
 }
 
+// Equal lengths and equal counts of each original value rule out both
+// missing occurrences and any new word, even with duplicates.
+fn same_counts(original: *i64, result: *i64, n: i64) -> bool {
+    var i = 0
+    while i < n {
+        var count = 0
+        var j = 0
+        while j < n {
+            if original[j] == original[i] { count += 1 }
+            if result[j] == original[i] { count -= 1 }
+            j += 1
+        }
+        if count != 0 { return false }
+        i += 1
+    }
+    true
+}
+
 // Consume the same frame, instruction and copy budget as a compiler
 // specialization. On exhaustion even a partially executed call stays
 // neutral. No pointer or source-program address enters this evaluator.
 fn eval_signed(e: *SignedEvaluation, f: *Function, args: *i64, out: *i64, depth: i64) -> bool {
     if depth > 128 { return false }
-    if f.guard != null && !e.holds(e.context, f.guard, args, f.inputs, 0) {
+    if f.guard != null && !e.holds(e.context, f.guard, args, f.inputs, null, 0) {
         if depth > 0 { fatal("signed callee failed its guard") }
         return false
     }
@@ -134,9 +151,20 @@ fn eval_signed(e: *SignedEvaluation, f: *Function, args: *i64, out: *i64, depth:
                 frame[i.dst] = frame[pos]
             }
         } else if op == RETURN {
-            let result = frame[i.x]
-            if !e.holds(e.context, f.post, args, f.inputs, result) { fatal("signed result failed its contract") }
-            *out = result
+            let result = frame + i.x
+            if !e.holds(e.context, f.post, args, f.inputs, result, f.outputs) {
+                fatal("signed result failed its contract")
+            }
+            if f.original >= 0 {
+                e.work += f.outputs * f.outputs
+                if e.work > 32768 { return false }
+                if !same_counts(args + f.original, result, f.outputs) {
+                    fatal("signed result failed its permutation contract")
+                }
+            }
+            // The destination can overlap argument slots in the parent.
+            // Retain their original values until all checks are complete.
+            copy_array(i64, out, result, f.outputs)
             return true
         } else { frame[i.dst] = signed_binary(op, frame[i.x], frame[i.y]) }
     }

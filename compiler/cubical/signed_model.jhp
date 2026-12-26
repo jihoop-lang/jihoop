@@ -34,9 +34,9 @@ fn lift_contract(q: *Logic, x: *IntExpr, slots: **Term, index: *Term) -> *Term {
     k_integer_op(k, x.op, a, b, boolean)
 }
 
-// Evaluation uses a scalar word frame. A verified call chain which
-// crosses an array or buffer boundary can still use its VC-backed
-// contract, but stays neutral even on a closed input.
+// Fixed arrays use the same word order in the logical model and Core.
+// A buffer or slice requires a heap and remains neutral, including in
+// callers and other members of its recursive group.
 fn signed_program(c: *Compiler, f: *Function) -> bool {
     if f.signed_ready { return true }
     let group = mutual_group(f)
@@ -58,18 +58,23 @@ fn signed_program(c: *Compiler, f: *Function) -> bool {
     true
 }
 
-fn signed_member(c: *Compiler, f: *Function) -> bool {
-    if !f.integer_checked || f.code == null { error(f.name, "expected a checked integer implementation") }
-    if f.result != c.int_ty { return false }
+fn signed_signature(c: *Compiler, f: *Function) -> bool {
+    if f.result != c.int_ty && !int_array(c, f.result) { return false }
     var p = f.args
     while p != null {
-        if p.ty != c.int_ty { return false }
+        if p.ty != c.int_ty && !int_array(c, p.ty) { return false }
         p = p.next
     }
+    true
+}
+
+fn signed_member(c: *Compiler, f: *Function) -> bool {
+    if !f.integer_checked || f.code == null { error(f.name, "expected a checked integer implementation") }
+    if !signed_signature(c, f) { return false }
     var i = f.code.first
     while i != null {
         if i.kind == OP_CALL {
-            if i.heap_op != 0 || !symbolic_function(i.func) { error(i.token, "signed model needs a scalar verified call") }
+            if i.heap_op != 0 || !symbolic_function(i.func) { error(i.token, "signed model needs a verified integer call") }
             if !recursive_call(f, i.func) && !signed_program(c, i.func) { return false }
         } else if i.kind != OP_LABEL && i.kind != OP_IMM && i.kind != OP_COPY && i.kind != OP_JUMP &&
             i.kind != OP_FALSE && i.kind != OP_RETURN && i.kind != OP_BOUNDS &&
@@ -81,6 +86,32 @@ fn signed_member(c: *Compiler, f: *Function) -> bool {
     true
 }
 
+// A partially supplied tuple is an open argument, even if the program
+// projects only its first component.
+fn signed_arguments(k: *Kernel, f: *Function, fields: *Term, args: *i64) -> bool {
+    var p = f.args
+    var it = fields
+    var slot = 0
+    while p != null {
+        let width = int_width(k.compiler, p.ty, p.name)
+        var value = it.a
+        var j = 1
+        while j < width {
+            if value.kind != K_PAIR || value.a.kind != K_WORD { return false }
+            args[slot] = value.a.n
+            slot += 1
+            j += 1
+            value = value.b
+        }
+        if value.kind != K_WORD { return false }
+        args[slot] = value.n
+        slot += 1
+        it = it.b
+        p = p.next
+    }
+    true
+}
+
 // Reduce only guarded, closed calls. A long loop can stay neutral even
 // when its contract is available. Neither a missing guard nor exhaustion
 // produces a fabricated output word.
@@ -88,17 +119,9 @@ fn signed_call(k: *Kernel, g: *Global, fields: *Term) -> *Term {
     let law = g.definition.contract.integer
     let f = law.signed.program
     let neutral = k_named(k, K_INTEGER_MODEL, g, fields, null)
-    // Logical tuples and lookup functions never enter the Core evaluator.
     if !law.signed.evaluates { return neutral }
     var args = zeroed([LIN_VARS]i64)
-    var it = fields
-    var i = 0
-    while it != null {
-        if it.a.kind != K_WORD { return neutral }
-        args[i] = it.a.n
-        it = it.b
-        i += 1
-    }
+    if !signed_arguments(k, f, fields, &args[0]) { return neutral }
     var scope = zeroed(Logic)
     scope.k = k
     scope.compiler = k.compiler
@@ -115,19 +138,23 @@ fn signed_call(k: *Kernel, g: *Global, fields: *Term) -> *Term {
     e.partial = true
     e.site = f.name
     e.fuel = 32768
-    var result = 0
-    eval_body(&e, f.code, &args[0], &result, 0)
+    var result = zeroed([LIN_VARS]i64)
+    eval_body(&e, f.code, &args[0], &result[0], 0)
+    if e.fuel >= 0 { projected_result(&e, law, frame, &result[0], f.name) }
     let cost = 32768 - e.fuel
     k.work.fuel -= cost
     k.remaining -= cost
     spend(k)
     if e.fuel < 0 { release(e.mem); return neutral }
-    frame[2 * i] = word_literal(k, result)
-    if !closed_predicate(&scope, frame, law.ensures) {
-        error(f.name, "signed model failed its postcondition")
+    let words = frame + 2 * law.width
+    var i = law.outputs - 1
+    var value = words[i]
+    while i > 0 {
+        i -= 1
+        value = k_pair(k, words[i], value)
     }
     release(e.mem)
-    word_literal(k, result)
+    value
 }
 
 fn truth_path(k: *Kernel, boolean: *Term, claim: *Term) -> *Term {

@@ -270,7 +270,7 @@ mathematical counts fit. It uses `certificate(pack)` and two cuts even
 for an interval of excluded sizes, such as 8 through 9. The other theorems
 show that 16 is impossible and every signed input from 17 up is feasible.
 Run `jbuild test integer-gaps/pack` to execute the example and replay
-the linear proofs, the Core obligations and the four cubical theorems.
+the linear proofs, the Core obligations and all six cubical theorems.
 
 ## Bound products before multiplying
 

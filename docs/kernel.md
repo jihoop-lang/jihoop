@@ -155,8 +155,8 @@ After symbolic verification, the compiler reconstructs and replays the
 [Core verification conditions](separation.md) for the function and its
 callees. It issues the proof only on successful replay and checks each use
 against its exact type. This trusts the translation of Core and contracts,
-the replay rules and closed Core evaluation. Array and slice calls
-remain neutral. Their contracts provide the equations to use in proofs.
+the replay rules and closed Core evaluation. Calls that depend on a slice
+or buffer remain neutral. Their contracts provide equations for proofs.
 
 ## Array and slice certificates
 
@@ -175,6 +175,25 @@ including duplicates. Ordinary fixed-array guards are Booleans.
 to prove two implementations agree. The minimum, maximum and mathematical
 sum determine all three outputs, including repeated entries. The sum
 can exceed the machine range without any runtime addition.
+
+If all inputs are known signed words or tuples of such words, the
+kernel can evaluate a verified function and its fixed-array callees.
+For example, `closedTurn` in the rotation example checks transport
+on three concrete words by reflexivity. The [packing example](../examples/verified_pack.jhp)
+computes the exact result on the largest signed input. If even one
+element of an input tuple is unknown, use `certificate` instead.
+
+```jihoop check
+verified fn flip(a: [2]i64) -> [2]i64
+    ensures permutation(result, old(a))
+{
+    [a[1], a[0]]
+}
+
+theorem computed: Path(Sigma(x: Int64, Int64), int_model(flip)((4, -9)), (-9, 4)) {
+    refl
+}
+```
 
 Each slice contributes a length `n: Int64` and a snapshot `a: Int64 -> Int64`
 in place of its source argument. A raw buffer uses the snapshot in the
@@ -628,10 +647,11 @@ Changing a proof of the same obligations leaves the goals unchanged.
 is a right-associated product. The checker derives the type of
 `ireceipt 0` from the argument slots, their entry values, the result
 projections and the checked postcondition. A declared guard adds a proof
-argument. For [scalar calls](../examples/signed_certificate.jhp) with
-closed inputs, the checker evaluates the Core and checks every guard
-and result in mathematical integers. This includes nested calls.
-An unmet guard, a product result, more than 32,768 units of execution
+argument. For closed [scalar](../examples/signed_certificate.jhp)
+and [fixed-array calls](../examples/verified_rotation.jhp), the checker
+evaluates the Core and checks every guard and result in mathematical
+integers. This includes nested calls. An unmet guard, a buffer or
+slice dependency, more than 32,768 units of execution
 work or recursion beyond depth 128 leaves the call neutral. A receipt
 still applies to admitted inputs even if evaluation would take longer.
 Signed and unsigned specializations share a limit of 2,048 closed calls.
@@ -647,7 +667,10 @@ A fixed array is a right-associated product of signed words. In
 `layout array 3 array 3` lists the result first, then the input. The checker
 verifies that the groups exhaust the exact JVC slots in order and retains
 these lines in the goals. A one-element array has the type `Int64`.
-Calls crossing any array boundary stay neutral.
+A closed call flattens each tuple into the declared slots and returns
+all result words in order. The checker compares multiplicities against
+the original array before copying the result back to the caller. This
+costs an extra `n*n` work units for a permutation of length `n`.
 
 The [sorting comparison](../examples/sort_equivalence.jhp) combines two
 receipts. For `permutation`, each receipt quantifies over an arbitrary
