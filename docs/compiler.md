@@ -69,7 +69,8 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 
 A spelling hint points to a name you can use at that location. For example,
 if you wrote `let score = 42` and then typed `scroe`, the first line ends
-with `unknown name scroe. Did you mean 'score'?`. Look at the spelling
+with `unknown name scroe. Did you mean 'score'?`. A single Korean
+syllable can also be a typo, as in `점슈` for `점수`. Look at the spelling
 after `as` for a renamed import. Only exported names are available after a
 module prefix. If several spellings are equally close, the compiler leaves
 the choice to you.

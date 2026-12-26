@@ -68,7 +68,8 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 이름에 오타가 있으면 그 자리에서 쓸 수 있는 이름을 알려 줍니다.
 예를 들어 `let score = 42`로 선언한 뒤 `scroe`라고 쓰면 첫 줄 끝에
 `unknown name scroe. Did you mean 'score'?`가 나옵니다.
-이름을 바꿔서 가져왔다면 `as` 뒤에 쓴 이름을 확인하세요.
+한글 이름도 마찬가지입니다. `let 점수 = 42` 뒤에 `점슈`라고 쓰면 `점수`를
+추천합니다. 이름을 바꿔서 가져왔다면 `as` 뒤에 쓴 이름을 확인하세요.
 모듈 이름 뒤에는 공개한 이름만 쓸 수 있습니다. 철자가 비슷한 후보가
 여럿이면 특정 이름을 추천하지 않습니다.
 
