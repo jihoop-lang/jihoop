@@ -1,0 +1,161 @@
+// Int64 and MathInt are distinct discrete types. No implicit conversion
+// crosses the proof boundary. Integer constants have canonical sign and
+// at most 64 base-2^30 limbs, including results exposed by substitution.
+const INT64 = 60
+const MATHINT = 61
+const SIGNED = 62
+const INTEGER = 63
+const DIGIT = 64
+const EMBED = 65
+const ARITH = 66
+const MAX_LIMBS = 64
+const LIMB_SPACE = MAX_LIMBS + 1
+const PRODUCT_LIMBS = 2 * MAX_LIMBS
+
+fn integer_type(tag: i64) -> bool { tag == INT64 || tag == MATHINT }
+
+fn signed_word(k: *State, n: i64) -> *Expr {
+    let t = raw(k, SIGNED)
+    t.index = n
+    t
+}
+
+fn literal(k: *State, z: *Mantissa, sign: i64) -> *Expr {
+    if z.len > MAX_LIMBS { fatal("cubical mathematical integer limit exceeded") }
+    var digits: *Expr = null
+    var i = z.len
+    while i > 0 {
+        i -= 1
+        digits = node(k, DIGIT, digits, null, null, null)
+        digits.index = z.data[i]
+    }
+    let result = node(k, INTEGER, digits, null, null, null)
+    if digits != null { result.index = sign }
+    result
+}
+
+fn magnitude(x: *Expr, storage: *i64) -> Mantissa {
+    var z = init_magnitude(storage, LIMB_SPACE, 0)
+    var d = x.a
+    while d != null {
+        z.data[z.len] = d.index
+        z.len += 1
+        d = d.a
+    }
+    z
+}
+
+fn embedding(k: *State, t: *Expr) -> *Expr {
+    if t.kind != SIGNED { return node(k, EMBED, t, null, null, null) }
+    var storage = zeroed([3]i64)
+    var n = t.index
+    if n < 0 && n != -9223372036854775808 { n = -n }
+    var z = init_magnitude(&storage[0], 3, n)
+    literal(k, &z, if t.index < 0 { -1 } else { 1 })
+}
+
+fn read_integer(r: *Reader, word: bool) -> *Expr {
+    let k = r.k
+    expect(r, " ")
+    let negative = starts(r, "-")
+    if negative { r.pos += 1 }
+    let start = r.pos
+    var digits = zeroed([LIMB_SPACE]i64)
+    var x = init_magnitude(&digits[0], LIMB_SPACE, 0)
+    while r.pos < r.size && ascii_digit(r.data[r.pos]) {
+        k.work += x.len
+        step(k)
+        digit_step(&x, 10, (r.data[r.pos] as i64) - 48)
+        if x.len > MAX_LIMBS { fatal("cubical mathematical integer limit exceeded") }
+        r.pos += 1
+    }
+    if start == r.pos || (r.pos > start + 1 && r.data[start] == '0') || (negative && x.len == 0) {
+        fatal("invalid cubical signed literal")
+    }
+    if !word { return literal(k, &x, if negative { -1 } else { 1 }) }
+
+    // Compare magnitudes before accumulating negatively, so MIN stays
+    // representable throughout the conversion.
+    var limit_data = zeroed([3]i64)
+    let limit = if negative { -9223372036854775808 } else { 9223372036854775807 }
+    var bound = init_magnitude(&limit_data[0], 3, limit)
+    if magnitude_order(&x, &bound) > 0 { fatal("cubical Int64 literal out of range") }
+    var n = 0
+    while x.len > 0 {
+        x.len -= 1
+        n = (n << LIMB_BITS) - x.data[x.len]
+    }
+    signed_word(k, if negative { n } else { -n })
+}
+
+// Horner expansion over the digits of x. Each digit multiplies a
+// fresh copy of y, and the accumulator has room for the full product.
+fn integer_product(k: *State, x: *Mantissa, y: *Mantissa, sign: i64) -> *Expr {
+    var storage = zeroed([PRODUCT_LIMBS]i64)
+    var scratch = zeroed([LIMB_SPACE]i64)
+    var z = init_magnitude(&storage[0], PRODUCT_LIMBS, 0)
+    var i = x.len
+    while i > 0 {
+        i -= 1
+        k.work += z.len + y.len
+        step(k)
+        scale_power(&z, LIMB_BITS)
+        if x.data[i] != 0 {
+            var term = init_magnitude(&scratch[0], LIMB_SPACE, 0)
+            term.len = y.len
+            copy_array(i64, term.data, y.data, y.len)
+            digit_step(&term, x.data[i], 0)
+            magnitude_sum(&z, &term, 1)
+        }
+    }
+    literal(k, &z, sign)
+}
+
+fn integer_operation(k: *State, op: i64, a: *Expr, b: *Expr) -> *Expr {
+    if a.kind != INTEGER || b.kind != INTEGER {
+        let neutral = node(k, ARITH, a, b, null, null)
+        neutral.index = op
+        return neutral
+    }
+    var digits = zeroed([2][LIMB_SPACE]i64)
+    var x = magnitude(a, &digits[0][0])
+    var y = magnitude(b, &digits[1][0])
+    k.work += x.len + y.len
+    step(k)
+    if op == vc.MUL { return integer_product(k, &x, &y, a.index * b.index) }
+    let order = magnitude_order(&x, &y)
+    if op == vc.ADD || op == vc.SUB {
+        let right = if op == vc.ADD { b.index } else { -b.index }
+        let factor = if a.index == right { 1 } else { -1 }
+        if order < 0 {
+            magnitude_sum(&y, &x, factor)
+            return literal(k, &y, right)
+        }
+        magnitude_sum(&x, &y, factor)
+        return literal(k, &x, a.index)
+    }
+    let cmp = if a.index == b.index { a.index * order } else { a.index - b.index }
+    let yes = (op == vc.EQ && cmp == 0) || (op == vc.NE && cmp != 0) ||
+        (op == vc.LT && cmp < 0) || (op == vc.LE && cmp <= 0) ||
+        (op == vc.GT && cmp > 0) || (op == vc.GE && cmp >= 0)
+    if yes { k.yes } else { k.no }
+}
+
+fn read_arithmetic(r: *Reader) -> *Expr {
+    let op = vc.bit_operator(token(r, 8))
+    if !((op >= vc.ADD && op <= vc.MUL) || (op >= vc.EQ && op <= vc.GE)) {
+        fatal("unsupported cubical integer operation")
+    }
+    let t = raw(r.k, ARITH)
+    t.index = op
+    t.a = read_expr(r)
+    t.b = read_expr(r)
+    t
+}
+
+fn infer_arithmetic(k: *State, c: *Context, t: *Expr) -> Typed {
+    let a = check(k, c, t.a, k.math)
+    let b = check(k, c, t.b, k.math)
+    let ty = if t.index >= vc.EQ { k.boolean } else { k.math }
+    typed(integer_operation(k, t.index, a, b), ty)
+}

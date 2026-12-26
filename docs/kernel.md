@@ -461,6 +461,23 @@ indices. In [the cell tests](../tests/cell_transport.jhp) the constructor
 computes all six faces and rejects a reversal of the cube even though
 it preserves its endpoints.
 
+The [integer paths example](../examples/integer_paths.jhp) uses a path of signed
+words to compare two scores with a mathematical integer. The checker
+keeps `int64` and `mathint` distinct. In the file `i64 -2` is a signed
+word, `integer -2` a mathematical integer and `embed` converts a word to
+a mathematical integer. `arith` takes two mathematical integers and adds,
+subtracts, multiplies or compares them. The reader recomputes closed
+operations, including any exposed by substitution at path endpoints.
+A magnitude exceeding 64 limbs of 30 bits stops replay. The limit
+applies to computed constants and leaves variables of type `MathInt`
+unbounded.
+
+```sh
+out/jihoop check --cubical-proof out/integers.jcube examples/integer_paths.jhp
+out/jihoop check --cubical-goals out/integers.jgoals examples/integer_paths.jhp
+out/jproof out/integers.jcube out/integers.jgoals
+```
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.

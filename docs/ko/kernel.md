@@ -433,6 +433,22 @@ out/jproof out/sphere.jcube out/sphere.jgoals
 끝납니다. `jbuild test cube-cell-moves`는 여섯 면을 모두 계산하고, 양 끝은
 그대로인 채로 큐브 방향을 뒤집은 증명을 거부합니다.
 
+[정수 경로 예제](../../examples/integer_paths.jhp)는 부호 있는 워드 사이의
+경로를 이용해 두 점수를 수학적 정수와 비교합니다. 검사기는 `int64`와
+`mathint`를 구분합니다. 파일에서 `i64 -2`는 부호 있는 워드이고
+`integer -2`는 수학적 정수입니다. `embed`는 워드를 수학적 정수로
+보냅니다. `arith`는 수학적 정수 둘의 덧셈, 뺄셈, 곱셈 또는 비교를
+나타냅니다. 경로의 끝점을 대입하며 나타난 계산을 포함해 닫힌 연산은
+검사기가 직접 계산합니다. 계산할 상수의 절댓값이 30비트 64개로 표현할
+수 있는 범위를 넘으면 재검사를 중단합니다. `MathInt` 변수의 범위에는
+제한을 두지 않습니다.
+
+```sh
+out/jihoop check --cubical-proof out/integers.jcube examples/integer_paths.jhp
+out/jihoop check --cubical-goals out/integers.jgoals examples/integer_paths.jhp
+out/jproof out/integers.jcube out/integers.jgoals
+```
+
 [부호 없는 정수 법칙](../../examples/word_laws.jhp)을 검사할 때 `jproof`는
 각 피연산자의 폭을 복원하고 전제마다 타입과 증명을 확인한 뒤 이들로 만든
 함의에 비트벡터 결정 절차를 실행합니다. 증명 파일에서 `uint 16`은 `UInt16`,
