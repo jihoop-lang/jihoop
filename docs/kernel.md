@@ -365,6 +365,14 @@ checks each forward image and compares the local equivalences and
 values on overlaps. The checker loads no
 Jihoop compiler modules and runs no tactics.
 
+When a substitution exposes a structured type, `jproof` computes its
+composition. For a dependent function it fills the input backwards.
+For a dependent pair the entire first-component filler determines the
+type of the second component. For a path the endpoints supply two more
+sides. `jbuild test cube-kan` compares these computations against
+[compiler normal forms](../tests/kan_replay.jhp) by replacing the proof
+with a single unexpanded box and retaining the original statement.
+
 For the [circle, sphere and suspension](../examples/inductive_replay.jhp),
 both files include the `hit` declarations, including the exact boundaries
 of the generating paths and squares. The reader checks the family and each
