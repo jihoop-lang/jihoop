@@ -189,6 +189,12 @@ Every writable view is separate from all the others. The `cellat` and
 The checker traces each address and call argument back to its original
 buffer and checks the corresponding permission and extent.
 
+The checker rebuilds symbolic products from their factors before
+discharging each obligation. It reads bounds from the reconstructed
+rows, checks all four corners with [signed interval arithmetic](../proof/interval.jhp)
+and recognizes equal factors by comparing every coefficient. A proof
+file cannot supply its own interval or label a product as a square.
+
 Each `vc` record identifies a serial number, function, instruction,
 purpose and number of terms. A leaf selects a reconstructed hypothesis
 by zero-based position and supplies a positive weight and a rounding
@@ -202,7 +208,7 @@ counts still fails at the missing position. Verification uses the
 [standalone reader](../proof/vc.jhp) without the compiler or proof search.
 
 The export includes all verified functions in the compilation, including
-imports. It supports affine integer contracts, direct calls and ranked
+imports. It supports integer contracts with products, direct calls and ranked
 self-calls, fixed arrays with selection and permutation, and one raw
 buffer or multiple slices per function. Unsupported contracts, including finite enum models, ownership
 of individual cells, structural heap proofs and insertion sort induction,

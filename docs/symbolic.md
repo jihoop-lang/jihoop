@@ -44,7 +44,7 @@ results in expressions such as `x + 1 - 1`. Ordinary jihoop arithmetic
 Use zero or more `requires` clauses followed by one or more `ensures`
 clauses. Repeated clauses are conjoined. `result` denotes the returned
 value in a postcondition. Write unsuffixed signed integer literals,
-parameters, parentheses, `+`, `-` and multiplication by a small constant.
+parameters, parentheses, `+`, `-` and `*`.
 Combine comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) and `true` or
 `false` with `!`, `&&` and `||`.
 
@@ -54,6 +54,37 @@ then use the callee's postconditions for a fresh symbolic result. See
 [advance](../examples/integers_verified.jhp) for a call to `next` after
 `maximum`. Ordinary callers must respect preconditions themselves.
 There are no runtime contract checks.
+
+## Bound products before multiplying
+
+A contract may guard the mathematical product itself. The following
+guard accepts `(-9223372036854775808, 1)` and excludes the same input
+paired with `-1`. The checker still has to prove both signed bounds at
+the multiplication instruction.
+
+```jihoop check
+verified fn multiply(x: i64, y: i64) -> i64
+    requires -9223372036854775808 <= x * y && x * y <= 9223372036854775807
+    ensures result == y * x
+{
+    x * y
+}
+```
+
+Alternatively, bound the factors. For a square, the range
+`-3037000499 <= x && x <= 3037000499` suffices. The checker uses the
+four corners of the factor intervals and the nonnegativity of squares.
+An overflowing corner discards the affected bound. A later product
+can use the established bounds of an earlier one, as in the
+[fourth power](../examples/verified_products.jhp).
+
+Products share a symbol on the same path when both factors have the
+same affine forms, in either order. Each new symbol counts toward
+the path limit. Bounds come from matching inequalities on that path.
+This method is incomplete for correlated factors and algebraic
+identities such as distributivity. A failed interval proof does not
+supply a concrete counterexample. Closed signed models evaluate guards
+and results with the kernel's `MathInt` operations.
 
 ## Prove recursive calls terminate
 
@@ -341,7 +372,6 @@ Optimization and machine-code correctness remain outside the guarantee.
   nonnegative values by constants from 1 through 67108864, as in
   [binary search](memory.md#binary-search-on-a-slice). Unsupported operations
   include variable divisors, arbitrary pointer arithmetic and unverified calls.
-  Products of two symbolic quantities are outside the linear fragment.
 - Rounding uses the greatest common divisor of the variable coefficients.
   It rules out `3 * x == 1` and `6 * x - 15 * y == -1`, for example.
   Elimination remains incomplete over integers. With nonnegative `x` and
@@ -349,7 +379,7 @@ Optimization and machine-code correctness remain outside the guarantee.
   rejects preconditions it proves contradictory but does not guarantee
   a satisfying input. A failed proof need not have a counterexample.
 - Each path can introduce up to 32 independent integers, counting
-  parameters, modified loop slots and call results. There are separate
+  parameters, modified loop slots, call results and symbolic products. There are separate
   bounds on search work, frame copies, expression depth, coefficients
   and proof weights. Exceeding a limit fails verification. The
   [kernel budgets](compiler.md#cubical-work-limits) also apply.

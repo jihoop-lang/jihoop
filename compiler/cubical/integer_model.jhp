@@ -8,27 +8,21 @@ struct IntegerModel {
     next: *IntegerModel
 }
 
-// All slots are constants. Use the same wide arithmetic as symbolic
-// verification, including strict comparison at signed endpoints.
-fn closed_predicate(v: *Prover, frame: **Linear, x: *IntExpr) -> bool {
-    linear_step(v)
-    if x.op == OP_FALSE { return !closed_predicate(v, frame, x.left) }
+// Check closed guards and results using the same MathInt operations
+// as the lifted contract. An out-of-range product can exceed even the
+// symbolic solver's constant limbs while a guard still decides false.
+fn closed_predicate(q: *Logic, frame: **Term, x: *IntExpr) -> bool {
+    spend(q.k)
+    if x.op == OP_FALSE { return !closed_predicate(q, frame, x.left) }
     if x.op == OP_BOTH {
-        return closed_predicate(v, frame, x.left) && closed_predicate(v, frame, x.right)
+        return closed_predicate(q, frame, x.left) && closed_predicate(q, frame, x.right)
     }
     if x.op == OP_EITHER {
-        return closed_predicate(v, frame, x.left) || closed_predicate(v, frame, x.right)
+        return closed_predicate(q, frame, x.left) || closed_predicate(q, frame, x.right)
     }
-    let a = formula_value(v, frame, x.left)
-    let b = formula_value(v, frame, x.right)
-    var cases = relation(v, null, x.op, a, b)
-    while cases != null {
-        var fact = cases.facts
-        while fact != null && fact.form.hi >= 0 { fact = fact.next }
-        if fact == null { return true }
-        cases = cases.next
-    }
-    return false
+    let test = lift_contract(q, x, frame, null)
+    if test.kind != K_TAG || test.data != q.compiler.bool_ty { error(x.site, "expected a closed integer predicate") }
+    test.n == 1
 }
 
 fn integer_arity(c: *Compiler, f: *Function) -> i64 {
@@ -43,20 +37,20 @@ fn integer_arity(c: *Compiler, f: *Function) -> i64 {
     n
 }
 
-fn integer_arguments(v: *Prover, law: *IntContract, args: *i64) -> **Linear {
-    let frame = alloc_array(*Linear, v.mem, 2 * law.width + 1)
+fn integer_arguments(e: *Evaluation, law: *IntContract, args: *i64) -> **Term {
+    let frame = alloc_array(*Term, e.mem, 2 * law.width + 1)
     var i = 0
     while i < law.width {
-        frame[i] = linear_number(v, args[i])
+        frame[i] = word_literal(e.projection.k, args[i])
         frame[i + law.width] = frame[i]
         i += 1
     }
     frame
 }
 
-fn model_frame(v: *Prover, law: *IntContract, args: *i64, site: *Token) -> **Linear {
-    let frame = integer_arguments(v, law, args)
-    if law.requires != null && !closed_predicate(v, frame, law.requires) {
+fn model_frame(e: *Evaluation, law: *IntContract, args: *i64, site: *Token) -> **Term {
+    let frame = integer_arguments(e, law, args)
+    if law.requires != null && !closed_predicate(e.projection, frame, law.requires) {
         error(site, "integer model precondition excludes a tag or call argument")
     }
     frame
@@ -71,11 +65,11 @@ fn projected_call(e: *Evaluation, i: *Ins, args: *i64, depth: i64) -> i64 {
     }
     let n = integer_arity(e.compiler, f)
     let law = f.contract_item.contract.integer
-    let frame = model_frame(e.projection, law, args, i.token)
+    let frame = model_frame(e, law, args, i.token)
     var result = 0
     eval_body(e, f.code, args, &result, depth)
     if e.partial && e.fuel < 0 { return 0 }
-    frame[2 * n] = linear_number(e.projection, result)
+    frame[2 * n] = word_literal(e.projection.k, result)
     if !closed_predicate(e.projection, frame, law.ensures) {
         error(i.token, "integer callee failed its projected postcondition")
     }
@@ -101,14 +95,13 @@ struct ProjectionRow {
 // alternatives when the postcondition does not determine a unique one.
 fn projection_row(p: *Projection, pos: i64) -> ProjectionRow {
     let e = p.eval
-    let v = e.projection
-    let k = v.q.k
+    let k = e.projection.k
     let ty = p.tags[pos]
     let x = p.vars[pos]
     let size = finite_size(ty)
     var row = zeroed(ProjectionRow)
     if pos == p.law.width {
-        let frame = model_frame(v, p.law, p.args, p.f.name)
+        let frame = model_frame(e, p.law, p.args, p.f.name)
         var result = 0
         eval_body(e, p.f.code, p.args, &result, 0)
         if result < 0 || result >= size { error(p.f.name, "integer model result outside tag range") }
@@ -116,8 +109,8 @@ fn projection_row(p: *Projection, pos: i64) -> ProjectionRow {
         var j = size
         while j > 0 {
             j -= 1
-            frame[2 * pos] = linear_number(v, j)
-            let ok = closed_predicate(v, frame, p.law.ensures)
+            frame[2 * pos] = word_literal(k, j)
+            let ok = closed_predicate(e.projection, frame, p.law.ensures)
             row.spec = k_node(k, K_BRANCH, k_tag(k, e.compiler.bool_ty, ok as i64), row.spec, null)
         }
     } else {
@@ -143,11 +136,7 @@ fn project_integer(q: *Logic, f: *Function, law: *IntContract, tags: **Ty) -> *I
     e.site = f.name
     e.verifying = true
     e.fuel = 1000000
-    var v = zeroed(Prover)
-    v.q = q
-    v.mem = e.mem
-    v.site = f.name
-    e.projection = &v
+    e.projection = q
     var p = zeroed(Projection)
     p.eval = &e
     p.f = f
