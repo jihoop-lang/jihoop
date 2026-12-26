@@ -83,6 +83,11 @@ const experiments = {
     action: ['Claim descending order', '내림차순이라고 주장하기'],
     repair: ['Restore ascending order', '오름차순 복원']
   },
+  'examples/verified_matches.jhp': {
+    change: text => text.replace('j < snd(r)', 'j <= snd(r)'),
+    action: ['Include the upper endpoint', '끝점도 포함하기'],
+    repair: ['Exclude the upper endpoint', '끝점 제외하기']
+  },
   'examples/verified_halves.jhp': {
     change: text => text.replace('decreases n, 1', 'decreases n, 0'),
     action: ['Give both calls the same rank', '두 호출의 순위를 같게 하기'],

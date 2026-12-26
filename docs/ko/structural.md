@@ -253,6 +253,57 @@ out/jihoop check --cubical-goals out/sort.jgoals examples/verified_insertion.jhp
 out/jproof out/sort.jcube out/sort.jgoals
 ```
 
+### 정렬 전후의 중복 위치 대응
+
+[실행 예제](../../examples/verified_matches.jhp)는 순서가 뒤섞인 쓰기 가능
+슬라이스에 [`sort_equal_range`](../../lib/std/verified/matches.jhp)를
+호출합니다. `[3, 1, 3, 2]`에서 키 `3`을 찾으면 정렬 전 위치 `0`, `2`와
+반환 구간 안의 위치 `2`, `3`이 일대일로 대응합니다. 같은 키의 상대 순서는
+보장하지 않습니다.
+
+임의의 초기 조회 함수 `a`와 유효한 길이 `n`, 부호 있는 정수 `key`를
+생각해 봅시다. `ready`는 `insertion_sort`의 출력에서 `equal_range`에
+필요한 정렬 조건을 도출합니다. 이 출력에 검색 모델을 적용해 얻은 구간을
+`[lo, hi)`라 두면 `correspondence`는 두 위치 타입의 동치를 증명합니다.
+
+| 정렬 전 | 정렬 후 |
+| --- | --- |
+| `0 <= i && i < n && a(i) == key` | `lo <= j && j < hi` |
+
+`intoRange`는 키가 있던 위치마다 정렬 후 위치를 찾습니다. `fromRange`는
+검색 결과의 경계 조건으로 구간 안의 모든 위치에 대응하는 원래 위치가 있음을
+보입니다. 양쪽 모두 반대 함수를 적용하면 출발한 인덱스로 돌아온다는
+증명을 제공합니다. 두 타입이 모두 비어 있어도 성립합니다.
+
+[`std.verified.positions`](../../lib/std/verified/positions.jhp)의
+`Positions(P)`는 인덱스와 `P(i)`가 참이라는 증명의 쌍입니다.
+`Maps(P, Q, f, g)`는 선택된 인덱스에서 `f(i)`가 `Q`를 만족한다는 증명과
+`g(f(i))`에서 `i`로 가는 경로를 요구합니다. `positionEquiv`는 양방향
+증명으로 쌍 전체의 역함수 법칙을 보입니다. 불리언 증명의 유일성은
+경로 귀납법으로 증명합니다. 예제의 `reindex`는 `Glue`를 이용해 동치에서
+타입 사이의 경로를 만들고, `moved`는 이 경로를 따른 운반이 같은
+순방향 함수를 적용함을 보입니다.
+
+래퍼와 개별 함수의 모델을 구분해야 합니다. `composed`는 두 모델의
+합성이 `int_spec(sort_equal_range)`를 만족함을 보입니다. `partition`은
+래퍼 자신의 증명서를 사용해 갱신된 슬라이스의 인덱스를 분류합니다.
+래퍼 모델은 불투명해서 두 결과의 정의적 등식은 성립하지 않습니다.
+일대일 대응은 두 모델의 합성에 관한 정리입니다. 실행 함수는 슬라이스를
+갱신하고 구간만 반환합니다. 순열을 나타내는 두 함수는 증명 항이며,
+독립 재검사는 증명서에 담긴 Core를 검사합니다.
+
+[플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=verified_matches#playground)에서
+끝점까지 포함해 보세요. `hi`가 `n`일 수 있으므로 역방향 증명에서 인덱스가
+유효한 범위 안에 있다는 조건을 증명할 수 없습니다.
+
+```sh
+out/jihoop run examples/verified_matches.jhp
+out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
+out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
+out/jproof out/matches.jcube out/matches.jgoals
+jbuild test matches match-errors match-replay
+```
+
 ## 커널 재검사와 한계
 
 ```sh

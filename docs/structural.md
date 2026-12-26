@@ -262,6 +262,58 @@ out/jihoop check --cubical-goals out/sort.jgoals examples/verified_insertion.jhp
 out/jproof out/sort.jcube out/sort.jgoals
 ```
 
+### Track duplicates through sorting
+
+The [worked example](../examples/verified_matches.jhp) calls
+[`sort_equal_range`](../lib/std/verified/matches.jhp) on an unsorted
+writable slice. For `[3, 1, 3, 2]` and key `3`, original positions
+`0` and `2` correspond one-to-one to the returned positions `2` and `3`.
+The proof accounts for both copies without promising which comes first.
+
+Take any entry lookup `a`, valid length `n` and signed `key`.
+The `ready` theorem derives `equal_range`'s order premise from the
+output of `insertion_sort`. Write `[lo, hi)` for the interval returned
+by applying the search model to that output. Then `correspondence` proves
+an equivalence between two types of positions.
+
+| Input | After sorting |
+| --- | --- |
+| `0 <= i && i < n && a(i) == key` | `lo <= j && j < hi` |
+
+`intoRange` maps each original hit to its new position. `fromRange`
+uses the search bounds to show that every interval position has a
+preimage. Each step proves that the other map recovers the same index.
+The types may both be empty.
+
+[`std.verified.positions`](../lib/std/verified/positions.jhp) defines
+`Positions(P)` as an index paired with a proof that `P(i)` is true.
+`Maps(P, Q, f, g)` asks for membership of `f(i)` in `Q` and a path from
+`g(f(i))` to `i` on the selected indices. `positionEquiv` uses both
+directions to build inverse paths for the whole pairs. It proves
+uniqueness of the Boolean evidence by path induction. In the example,
+`reindex` uses `Glue` to turn the equivalence into a path of types, and
+`moved` shows that transport uses the same forward map.
+
+The proofs distinguish the wrapper from the two individual models.
+`composed` shows that their composition satisfies `int_spec(sort_equal_range)`.
+`partition` uses the wrapper's own certificate to classify each index
+in its updated slice. The wrapper model is opaque, so the two results
+are not definitionally equal. The bijection is for the composition.
+The executable returns just the interval and updates the slice. The
+permutation maps are proof terms, and replay checks the embedded Core.
+
+In the [playground](https://jihoop-lang.github.io/jihoop/?example=verified_matches#playground),
+include the upper endpoint. The index `hi` can equal `n`, so the inverse
+step loses its bounds proof.
+
+```sh
+out/jihoop run examples/verified_matches.jhp
+out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
+out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
+out/jproof out/matches.jcube out/matches.jgoals
+jbuild test matches match-errors match-replay
+```
+
 ## Kernel replay and limits
 
 ```sh

@@ -99,6 +99,7 @@ for (const [file, before, after, diagnostic] of [
   ['nested_induction', 'head(i), tail(i)', 'tail(i), head(i)', 'cubical type mismatch (List(Tree) != Tree)'],
   ['verified_ranges', 'else { r[1] - 1 }', 'else { r[0] }', 'could not prove integer postcondition'],
   ['verified_insertion', 'output(a, n)(i) <= output(a, n)(j)', 'output(a, n)(i) >= output(a, n)(j)', 'first difference at endpoint i0'],
+  ['verified_matches', 'j < snd(r)', 'j <= snd(r)', 'no linear refutation'],
   ['verified_halves', 'decreases n, 1', 'decreases n, 0', 'recursive measure does not strictly decrease'],
   ['word_laws', 'bv_decide only [l, h]', 'bv_decide only [l]', 'bit-vector counterexample']
 ]) {
