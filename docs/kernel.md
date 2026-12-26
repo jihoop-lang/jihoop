@@ -844,8 +844,11 @@ The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
 input nodes. The independent reader has a budget of 500,000 allocations
 for proof data and four million work steps. Even without `save`, the
-reader can store repeated syntax once. It still parses each occurrence
-in its own scope and checks it against the local type. It keeps checked
+reader can store repeated syntax once. For example, two eliminations
+can share a list of constructor methods. The reader parses each branch
+in its own scope and compares the entire list before sharing it. A
+change in the final method still needs a fresh check, even if that
+constructor does not occur in the input value. It keeps checked
 normal forms in a separate table. It can reuse a substitution at the
 same binder depth, with the same argument and face restriction. Two
 shifts by the same distance can share a result when they affect

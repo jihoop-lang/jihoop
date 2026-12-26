@@ -25,6 +25,7 @@ struct Reader {
     peak: i64
     references: i64
     saved: *SavedExpression
+    spare: *PendingArm
 }
 
 fn starts(r: *Reader, s: *u8) -> bool {
@@ -133,8 +134,8 @@ fn under(r: *Reader, dim: bool) -> *Expr {
 const FORM_BITS = 15
 const FORM_SLOTS = 1 << FORM_BITS
 
-// A zero serial denotes a temporary shape on the stack. Inductive
-// spines already have storage when their last child becomes known.
+// All callers supply a temporary shape. Only allocate permanent
+// storage after comparing all children and sides.
 fn remember(k: *State, x: *Expr, share: bool) -> *Expr {
     var slot: **Expr = null
     if share && k.allocations >= 1024 {
@@ -150,7 +151,7 @@ fn remember(k: *State, x: *Expr, share: bool) -> *Expr {
                 i += 1
                 continue
             }
-            if x.serial == 0 { step(k) }
+            step(k)
             if t.memo == null && t.kind == INDUCTION {
                 reserve_node(k)
                 t.memo = alloc_one(Judgment, k.mem)
@@ -159,16 +160,13 @@ fn remember(k: *State, x: *Expr, share: bool) -> *Expr {
             return promote(slot, i, t)
         }
     }
-    var t = x
-    if x.serial == 0 {
-        t = raw(k, x.kind)
-        t.index = x.index
-        t.a = x.a
-        t.b = x.b
-        t.c = x.c
-        t.d = x.d
-        t.edges = x.edges
-    }
+    let t = raw(k, x.kind)
+    t.index = x.index
+    t.a = x.a
+    t.b = x.b
+    t.c = x.c
+    t.d = x.d
+    t.edges = x.edges
     if slot != null { promote(slot, RECENT - 1, t); }
     t
 }
@@ -191,12 +189,69 @@ fn remember_indices(t: *Expr, refs: i64) {
     else { t.written = ((t.written - 1) & refs) + 1 }
 }
 
+// A mutual or nested block can have many more arms than binders.
+// Keep a scratch list only until the complete suffix is known. Each
+// scratch cell is charged once. No checked term can point into it.
+struct PendingArm {
+    id: i64
+    body: *Expr
+    fixed: *Expr
+    next: *PendingArm
+}
+
+fn pending(r: *Reader, prior: *PendingArm, id: i64, fixed: *Expr) -> *PendingArm {
+    let value = read_expr(r)
+    var item = r.spare
+    if item == null {
+        reserve_node(r.k)
+        item = alloc_one(PendingArm, r.k.mem)
+    } else { r.spare = item.next }
+    item.id = id
+    item.body = value
+    item.fixed = fixed
+    item.next = prior
+    item
+}
+
+fn read_arms(r: *Reader, reversed: *PendingArm, count: i64) -> *PendingArm {
+    var items = reversed
+    var i = 0
+    while i < count {
+        items = pending(r, items, 0, null)
+        i += 1
+    }
+    items
+}
+
+fn in_order(r: *Reader, list: *PendingArm, tag: i64) -> *Expr {
+    var p = list
+    var shape = zeroed(Expr)
+    shape.kind = tag
+    var refs = 0
+    while p != null {
+        shape.index = p.id
+        shape.a = p.body
+        shape.c = p.fixed
+        shape.b = remember(r.k, &shape, r.k.linear == null)
+        // The list binds nothing. Each body has already been parsed,
+        // including all variables under the method's own binders.
+        refs = refs | (p.body.written - 1)
+        remember_indices(shape.b, refs)
+        let old = p
+        p = p.next
+        old.next = r.spare
+        r.spare = old
+    }
+    shape.b
+}
+
 fn read_box(r: *Reader, saved: *SavedExpression, tag: i64) -> *Expr {
     let family = if tag == COMP { under(r, true) } else { read_expr(r) }
     let base = read_expr(r)
     let n = number(r, MAX_FACES)
     if n == 0 { return syntax(r, saved, tag, family, base, null, null) }
-    let t = raw(r.k, tag)
+    var t = zeroed(Expr)
+    t.kind = tag
     t.a = family
     t.b = base
     var link = &t.edges
@@ -209,7 +264,7 @@ fn read_box(r: *Reader, saved: *SavedExpression, tag: i64) -> *Expr {
         link = &side.next
         i += 1
     }
-    remember(r.k, t, r.k.linear == null)
+    remember(r.k, &t, r.k.linear == null)
 }
 
 // A seal is a declaration, not an axiom. Check the closed witness
