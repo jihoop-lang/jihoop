@@ -423,12 +423,16 @@ framed subtrees. It checks cached heights and passes the resulting shapes
 and in-order laws to the kernel. This assumes the node layout and heights
 that fit in a word.
 
-`out/jproof --refinements` emits 1214 insertion statements for the model
-below. The test appends them in batches to `proof/theorems/balance.jhp`.
-For each concrete insertion, the kernel reduces the functional insertion
-and compares every key, link shape and color with the reified heap.
-This covers inputs through eight nodes. A kernel proof of complete
-mutable updates from machine semantics remains open.
+`out/jproof --refinements` emits 1214 insertion statements.
+`out/jproof --deletion-refinements` emits 1214 deletion statements.
+Each batch compares the result computed from the indexed input with
+the keys, link shape and colors read from the actual heap. Deletion
+uses `deleteAVL` and the top-down `eraseTop` so the kernel can compare
+the exact shape. The 974 AVL and 240 red-black cases for each operation
+cover every occupied rank and every gap on valid inputs through eight
+nodes. Run `jbuild test pointer-refinement` to check the batches and
+the tampered key and color examples. A kernel proof of complete mutable
+updates from machine semantics remains open.
 
 ## Compiler model
 
