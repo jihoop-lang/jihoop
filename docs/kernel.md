@@ -679,6 +679,12 @@ and replays the same integer rounding and cuts as a JVC proof. A proof
 can use up to 256 branches. Missing and surplus evidence both fail.
 The reviewed goals omit these branch instructions.
 
+A shared subproof may need evidence only on its first check in a given
+context. The producer and reader therefore assign the same internal
+term numbers, including when several theorems share a file. Temporary
+row selections and failed product searches consume the producer's
+budget without changing which subproofs replay can reuse.
+
 For a Boolean combination of integer comparisons, `linear shared`
 checks both arms and then simplifies equal branches and repeated tests.
 For example, in `if b { b } else { false }` the first arm is true on
