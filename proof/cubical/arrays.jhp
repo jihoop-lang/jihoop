@@ -10,6 +10,16 @@ struct SignedArgument {
 struct SignedLayout {
     arity: i64
     args: *SignedArgument
+    result: *Expr
+    writes: i64
+}
+
+fn layout_argument(layout: *SignedLayout, start: i64, width: i64, ty: *Expr) {
+    let arg = layout.args + layout.arity
+    arg.start = start
+    arg.width = width
+    arg.ty = ty
+    layout.arity += 1
 }
 
 fn array_width(r: *Reader, tag: *u8, limit: i64) -> i64 {
@@ -24,34 +34,67 @@ fn read_layouts(r: *Reader) {
     let k = r.k
     let v = k.integers
     let explicit = starts(r, "layout ")
+    let lookup = arrow(k, k.signed, k.signed)
     k.layouts = alloc_array(SignedLayout, k.mem, v.count)
     var id = 0
     while id < v.count {
         let sig = v.types + id
-        if !sig.plain { fatal("unsupported cubical signed program signature") }
+        if !explicit && sig.buffers != null { fatal("missing cubical buffer layout") }
         let layout = k.layouts + id
         layout.args = alloc_array(SignedArgument, k.mem, sig.inputs + 1)
         var scalar = sig.scalar
         if explicit {
             expect(r, "layout")
             let result = token(r, 8)
-            if array_width(r, result, SIGNED_SLOTS) != sig.outputs { fatal("wrong cubical signed result width") }
+            let width = if equal(result, "unit") { 0 } else { array_width(r, result, SIGNED_SLOTS) }
+            if width != sig.outputs { fatal("wrong cubical signed result width") }
             if equal(result, "array") { scalar = false }
         }
+        var buffers = zeroed([SIGNED_SLOTS]*vc.BufferArg)
+        var extent = zeroed([SIGNED_SLOTS]bool)
+        var buf = sig.buffers
+        while buf != null {
+            buffers[buf.slot] = buf
+            extent[buf.extent] = true
+            if buf.writable {
+                layout.result = receipt_pair(k, lookup, layout.result)
+                layout.writes += 1
+            }
+            buf = buf.next
+        }
+        if sig.outputs > 0 { layout.result = receipt_pair(k, signed_words(k, sig.outputs), layout.result) }
+        if layout.result == null { fatal("cubical program has no logical result") }
         var original = sig.permutation < 0
         var slot = 0
         while slot < sig.inputs {
-            let arg = layout.args + layout.arity
-            arg.start = slot
             let tag = if explicit { token(r, 8) } else { "word" }
-            arg.width = array_width(r, tag, sig.inputs - slot)
-            if equal(tag, "array") {
-                scalar = false
-                if slot == sig.permutation && arg.width == sig.outputs { original = true }
+            if equal(tag, "slice") {
+                if buffers[slot] == null || buffers[slot].extent != slot + 1 {
+                    fatal("invalid cubical slice extent")
+                }
+                // Core holds the pointer first. The pure function
+                // receives its length before the lookup function.
+                layout_argument(layout, slot + 1, 1, k.signed)
+                layout_argument(layout, slot, 1, lookup)
+                slot += 2
+            } else if equal(tag, "buffer") {
+                if buffers[slot] == null { fatal("invalid cubical buffer slot") }
+                layout_argument(layout, slot, 1, lookup)
+                slot += 1
+            } else {
+                let width = array_width(r, tag, sig.inputs - slot)
+                let array = equal(tag, "array")
+                if array {
+                    scalar = false
+                    if slot == sig.permutation && width == sig.outputs { original = true }
+                }
+                layout_argument(layout, slot, width, signed_words(k, width))
+                let end = slot + width
+                while slot < end {
+                    if buffers[slot] != null || (array && extent[slot]) { fatal("invalid cubical word slot") }
+                    slot += 1
+                }
             }
-            arg.ty = signed_words(k, arg.width)
-            slot += arg.width
-            layout.arity += 1
         }
         if !original { fatal("missing cubical permutation input") }
         if explicit {
@@ -68,15 +111,15 @@ fn embedded_number(k: *State, n: i64) -> *Expr {
 
 // The JVC predicate stores the position first for both operations.
 // A miss is valid only at -1 and only when every element differs.
-fn array_condition(k: *State, x: *vc.Expr, slots: **Expr) -> *Expr {
-    let pos = signed_predicate(k, x.left, slots)
-    let key = signed_predicate(k, x.right, slots)
+fn array_condition(k: *State, x: *vc.Expr, frame: *ContractFrame) -> *Expr {
+    let pos = signed_predicate(k, x.left, frame)
+    let key = signed_predicate(k, x.right, frame)
     var hits = k.no
     var miss = integer_operation(k, vc.EQ, pos, embedded_number(k, -1))
     var i = x.count
     while i > 0 {
         i -= 1
-        let item = embedding(k, slots[x.n + i])
+        let item = embedding(k, frame.slots[x.n + i])
         let at = integer_operation(k, vc.EQ, pos, embedded_number(k, i))
         hits = normalized(k, CASE, at, hits, integer_operation(k, vc.EQ, item, key), null)
         if x.op == vc.SEARCH {

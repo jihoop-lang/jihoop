@@ -588,6 +588,27 @@ out/jihoop check --cubical-goals out/sorting.jgoals examples/sort_equivalence.jh
 out/jproof out/sorting.jcube out/sorting.jgoals
 ```
 
+[복사, 덧셈, 교환](../../examples/slice_certificates.jhp)을 검사할 때
+`jproof`는 JVC에서 검증한 버퍼 선언을 읽습니다. `slice`는 길이와 조회 함수를
+묶습니다. `buffer`는 조회 함수만 받으며 길이는 다른 인자입니다.
+`copy`와 `swap`의 배치는 모두 `layout unit slice slice`입니다. 두 함수 모두
+스칼라를 반환하지 않습니다. 출력 스냅샷이 하나인지 두 개인지는 검증된 쓰기
+권한으로 결정합니다. 출력이 바뀌어도 `old`는 진입 시점의 스냅샷을 가리킵니다.
+
+검사기는 JVC의 대상 워드 크기로 각 길이의 상한을 복원합니다.
+[두 탐색의 비교](../../examples/search_equivalence.jhp)에 필요한 정렬 증명을
+비롯한 진입 조건은 입력 스냅샷으로 확인합니다. 전칭 조건의 인덱스는 모든
+버퍼가 공유하는 음이 아닌 `Int64`입니다. 각 범위 조건에는 해당 버퍼의 길이를
+씁니다. 따라서 빈 슬라이스의 증명서에 인덱스 0을 주어도 원소에 관한 정보가
+생기지 않습니다. 스냅샷을 받는 호출은 중립항으로 남습니다. 실제 프로그램을
+실행할 때 저장 공간과 비중첩 조건은 호출자가 보장해야 합니다.
+
+```sh
+out/jihoop check --cubical-proof out/slices.jcube examples/slice_certificates.jhp
+out/jihoop check --cubical-goals out/slices.jgoals examples/slice_certificates.jhp
+out/jproof out/slices.jcube out/slices.jgoals
+```
+
 [부호 없는 정수 법칙](../../examples/word_laws.jhp)을 검사할 때 `jproof`는
 각 피연산자의 폭을 복원하고 전제마다 타입과 증명을 확인한 뒤 이들로 만든
 함의에 비트벡터 결정 절차를 실행합니다. 증명 파일에서 `uint 16`은 `UInt16`,
@@ -641,8 +662,7 @@ out/jproof out/agree.jcube out/agree.jgoals
 의존성 보고와 정책 검사도 선택한 정리에 적용합니다. 파일 전체의 타입 검사는
 그대로 수행합니다. 가져온 이름이나 잘못 쓴 이름은 선택할 수 없습니다.
 
-슬라이스를 입력으로 받는 정수 함수나 중첩 귀납이
-남으면 내보내기에 실패할 수 있습니다. 봉인한 본문에도 같은 제한이 적용됩니다.
+중첩 귀납이 남으면 내보내기에 실패할 수 있습니다. 봉인한 본문에도 같은 제한이 적용됩니다.
 검사하지 못한 항을 공리로 간주하지 않습니다. 정규화할 때 사라지는 기능은
 증명에 쓸 수 있습니다. 입력은 8 MiB, 정리는 1,024개, 정리마다 우주 매개변수
 32개, 동시에 유효한 바인더 60개, 상자마다 옆면 128개, 입력 중첩 깊이 192로

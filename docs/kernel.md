@@ -631,6 +631,29 @@ out/jihoop check --cubical-goals out/sorting.jgoals examples/sort_equivalence.jh
 out/jproof out/sorting.jcube out/sorting.jgoals
 ```
 
+For [copy, addition and exchange](../examples/slice_certificates.jhp),
+`jproof` reads the checked JVC buffer declarations. A `slice` group
+binds a length and a lookup function. A `buffer` group binds only the
+lookup, with a separate length argument. The line `layout unit slice slice`
+can describe both `copy` and `swap`. Neither returns a scalar. The checked
+write permissions determine whether there is one output snapshot or two.
+Changes to the output leave the entry snapshots for `old` intact.
+
+The checker reconstructs each length bound from the JVC target word size.
+It checks entry conditions against the input snapshots, including the
+ordering proof needed by the [search comparison](../examples/search_equivalence.jhp).
+A quantified condition ranges over one shared nonnegative `Int64` index.
+Each range guard still uses its own length. A receipt for an empty slice
+can thus be applied at index zero without revealing any element.
+Snapshot calls stay neutral. The storage and disjointness obligations of
+a running program remain with its caller.
+
+```sh
+out/jihoop check --cubical-proof out/slices.jcube examples/slice_certificates.jhp
+out/jihoop check --cubical-goals out/slices.jgoals examples/slice_certificates.jhp
+out/jproof out/slices.jcube out/slices.jgoals
+```
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
@@ -689,8 +712,7 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-Signed programs with slice inputs and nested induction can
-prevent export, including inside a sealed body.
+Nested induction can prevent export, including inside a sealed body.
 The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters

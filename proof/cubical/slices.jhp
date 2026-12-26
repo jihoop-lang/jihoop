@@ -1,0 +1,123 @@
+// A receipt carries one ordinary result, if any, and then the mutable
+// snapshots in buffer declaration order. A final component stands alone.
+fn receipt_pair(k: *State, first: *Expr, rest: *Expr) -> *Expr {
+    if rest == null { return first }
+    node(k, SIGMA, shift(k, rest, 1), first, null, null)
+}
+
+fn unpack_results(k: *State, sig: *vc.SignedSignature, layout: *SignedLayout, slots: **Expr, call: *Expr) {
+    var tail = call
+    var writes = layout.writes
+    if sig.outputs > 0 {
+        var result = call
+        if writes > 0 {
+            result = project(k, FIRST, call)
+            tail = project(k, SECOND, call)
+        }
+        unpack_words(k, slots + 2 * sig.inputs, sig.outputs, result)
+    }
+    var b = sig.buffers
+    while b != null {
+        if b.writable {
+            writes -= 1
+            if writes == 0 { slots[b.slot] = tail }
+            else {
+                slots[b.slot] = project(k, FIRST, tail)
+                tail = project(k, SECOND, tail)
+            }
+        }
+        b = b.next
+    }
+}
+
+fn asserted(k: *State, test: *Expr) -> *Expr {
+    node(k, PATH, k.boolean, test, k.yes, null)
+}
+
+fn both(k: *State, left: *Expr, right: *Expr) -> *Expr {
+    if left == null { return right }
+    normalized(k, CASE, left, k.no, right, null)
+}
+
+// JVC verifies a single arbitrary nonnegative position shared by all
+// buffers. Upper bounds occur inside the formulas, since each view has
+// its own length. Only formulas reading the witness need these binders.
+fn signed_claim(k: *State, sig: *vc.SignedSignature, slots: **Expr, post: bool) -> *Expr {
+    let x = if post { sig.post } else { sig.guard }
+    var frame = zeroed(ContractFrame)
+    frame.slots = slots
+    var lifted = zeroed([CONTRACT_SLOTS]*Expr)
+    if x.observed {
+        let count = 2 * sig.inputs + (if post { sig.outputs } else { 0 })
+        var i = 0
+        while i < count {
+            lifted[i] = shift(k, slots[i], 1)
+            i += 1
+        }
+        frame.index = variable(k, 0)
+        frame.slots = &lifted[0]
+    }
+    frame.original = frame.slots + sig.inputs
+    let condition = signed_predicate(k, x, &frame)
+    var goal = asserted(k, condition)
+    if post && sig.permutation >= 0 { goal = permutation_goal(k, sig, frame.slots, condition) }
+    if x.observed {
+        let valid = integer_operation(k, vc.LE, embedded_number(k, 0), embedding(k, frame.index))
+        goal = node(k, PI, arrow(k, asserted(k, valid), goal), k.signed, null, null)
+    }
+    goal
+}
+
+// Under i and j, sortedness is required only for 0 <= i <= j < n.
+fn ordered_input(k: *State, lookup: *Expr, length: *Expr) -> *Expr {
+    let i = variable(k, 1)
+    let j = variable(k, 0)
+    let a = shift(k, lookup, 2)
+    let lo = integer_operation(k, vc.LE, embedded_number(k, 0), embedding(k, i))
+    let order = integer_operation(k, vc.LE, embedding(k, i), embedding(k, j))
+    let hi = integer_operation(k, vc.LT, embedding(k, j), embedding(k, shift(k, length, 2)))
+    let pre = asserted(k, both(k, both(k, lo, order), hi))
+    let test = integer_operation(k, vc.LE, embedding(k, apply(k, a, i)), embedding(k, apply(k, a, j)))
+    let claim = arrow(k, pre, asserted(k, test))
+    node(k, PI, node(k, PI, claim, k.signed, null, null), k.signed, null, null)
+}
+
+// The same checked ABI that generated JVC extent obligations determines
+// all implicit length bounds. Sortedness and quantified guards contribute
+// separate proof components, in the order of the checked capabilities.
+fn signed_precondition(k: *State, sig: *vc.SignedSignature, slots: **Expr) -> *Expr {
+    if sig.buffers == null {
+        if sig.guard == null { return null }
+        return signed_claim(k, sig, slots, false)
+    }
+    let limit = embedded_number(k, k.integers.extent_limit)
+    var bounds: *Expr = null
+    var ordered = zeroed([SIGNED_SLOTS]*Expr)
+    var n = 0
+    var b = sig.buffers
+    while b != null {
+        let length = embedding(k, slots[b.extent])
+        let lo = integer_operation(k, vc.LE, embedded_number(k, 0), length)
+        let hi = integer_operation(k, vc.LE, length, limit)
+        bounds = both(k, bounds, both(k, lo, hi))
+        if b.ordered {
+            ordered[n] = ordered_input(k, slots[b.slot], slots[b.extent])
+            n += 1
+        }
+        b = b.next
+    }
+    var tail: *Expr = null
+    if sig.guard != null {
+        if sig.guard.observed { tail = signed_claim(k, sig, slots, false) }
+        else {
+            var frame = zeroed(ContractFrame)
+            frame.slots = slots
+            bounds = both(k, bounds, signed_predicate(k, sig.guard, &frame))
+        }
+    }
+    while n > 0 {
+        n -= 1
+        tail = receipt_pair(k, ordered[n], tail)
+    }
+    receipt_pair(k, asserted(k, bounds), tail)
+}

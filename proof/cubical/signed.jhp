@@ -3,7 +3,14 @@ const SIGNED_RECEIPT = 68
 const SIGNED_SLOTS = vc.VARIABLES
 const CONTRACT_SLOTS = 3 * SIGNED_SLOTS
 
+struct ContractFrame {
+    slots: **Expr
+    original: **Expr
+    index: *Expr
+}
+
 include "arrays.jhp"
+include "slices.jhp"
 
 // Retain the exact Core in reviewed goals. A different valid proof of
 // its obligations should not change a theorem's statement.
@@ -46,7 +53,9 @@ fn holds_signed(context: *u8, x: *vc.Expr, inputs: *i64, n: i64, result: i64) ->
         i += 1
     }
     slots[2 * n] = signed_word(k, result)
-    let test = signed_predicate(k, x, &slots[0])
+    var frame = zeroed(ContractFrame)
+    frame.slots = &slots[0]
+    let test = signed_predicate(k, x, &frame)
     if test != k.yes && test != k.no { fatal("expected closed cubical signed predicate") }
     test == k.yes
 }
@@ -95,7 +104,6 @@ fn unpack_words(k: *State, slots: **Expr, n: i64, value: *Expr) {
 }
 
 fn infer_signed_call(k: *State, c: *Context, t: *Expr) -> Typed {
-    let sig = k.integers.types + t.index
     let layout = k.layouts + t.index
     var values = zeroed([SIGNED_SLOTS]*Expr)
     var p = t.a
@@ -106,29 +114,34 @@ fn infer_signed_call(k: *State, c: *Context, t: *Expr) -> Typed {
         i += 1
     }
     let call = signed_call(k, t.index, arguments(k, &values[0], i))
-    typed(call, signed_words(k, sig.outputs))
+    typed(call, layout.result)
 }
 
-fn signed_predicate(k: *State, x: *vc.Expr, slots: **Expr) -> *Expr {
+fn signed_predicate(k: *State, x: *vc.Expr, frame: *ContractFrame) -> *Expr {
     step(k)
     let op = x.op
     if op == vc.LIT { return embedding(k, signed_word(k, x.n)) }
-    if op == vc.GET { return embedding(k, slots[x.n]) }
-    if op == vc.AT || op == vc.SEARCH { return array_condition(k, x, slots) }
+    if op == vc.GET { return embedding(k, frame.slots[x.n]) }
+    if op == vc.INDEX || op == vc.CELL || op == vc.OLD_CELL {
+        if frame.index == null { fatal("missing cubical observation") }
+        if op == vc.INDEX { return embedding(k, frame.index) }
+        let a = if op == vc.CELL { frame.slots[x.n] } else { frame.original[x.n] }
+        return embedding(k, apply(k, a, frame.index))
+    }
+    if op == vc.AT || op == vc.SEARCH { return array_condition(k, x, frame) }
     if op < vc.ADD || op > vc.NOT || op == vc.DIV { fatal("unsupported cubical signed predicate") }
-    let a = signed_predicate(k, x.left, slots)
+    let a = signed_predicate(k, x.left, frame)
     if op == vc.NOT { return normalized(k, CASE, a, k.yes, k.no, null) }
     if op == vc.BOTH && a == k.no { return k.no }
     if op == vc.EITHER && a == k.yes { return k.yes }
-    let b = signed_predicate(k, x.right, slots)
+    let b = signed_predicate(k, x.right, frame)
     if op == vc.BOTH { return normalized(k, CASE, a, k.no, b, null) }
     if op == vc.EITHER { return normalized(k, CASE, a, b, k.yes, null) }
     integer_operation(k, op, a, b)
 }
 
-// Rebuild the theorem from the validated graph. The first two groups
-// of slots denote entry arguments and their old values. Only the last
-// group denotes outputs, in right-associated product order.
+// Construct the guard over the original snapshots before replacing
+// any writable arguments. Old slots remain bound to their inputs.
 fn infer_signed_receipt(k: *State, t: *Expr) -> Typed {
     let sig = k.integers.types + t.index
     let layout = k.layouts + t.index
@@ -142,16 +155,11 @@ fn infer_signed_receipt(k: *State, t: *Expr) -> Typed {
         i += 1
     }
     copy_array(*Expr, &slots[sig.inputs], &slots[0], sig.inputs)
+    let pre = signed_precondition(k, sig, &slots[0])
     let call = signed_call(k, t.index, arguments(k, &values[0], i))
-    unpack_words(k, &slots[2 * sig.inputs], sig.outputs, call)
-    let post = signed_predicate(k, sig.post, &slots[0])
-    var goal = node(k, PATH, k.boolean, post, k.yes, null)
-    if sig.permutation >= 0 { goal = permutation_goal(k, sig, &slots[0], post) }
-    if sig.guard != null {
-        let guard = signed_predicate(k, sig.guard, &slots[0])
-        let pre = node(k, PATH, k.boolean, guard, k.yes, null)
-        goal = node(k, PI, shift(k, goal, 1), pre, null, null)
-    }
+    unpack_results(k, sig, layout, &slots[0], call)
+    var goal = signed_claim(k, sig, &slots[0], true)
+    if pre != null { goal = arrow(k, pre, goal) }
     while i > 0 {
         i -= 1
         goal = node(k, PI, goal, layout.args[i].ty, null, null)
