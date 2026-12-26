@@ -1,0 +1,273 @@
+// A method binds the fields, one induction hypothesis immediately after
+// each recursive field, then the dimensions of a generating cell. The
+// checker derives the entire telescope from the checked signature.
+fn read_induction(r: *Reader, tag: i64) -> *Expr {
+    let h = family_id(r)
+    if !h.complete { fatal("cannot eliminate an incomplete inductive family") }
+    let t = raw(r.k, tag)
+    t.index = h.id
+    t.a = read_expr(r)
+    t.c = read_expr(r)
+    var link = &t.b
+    var i = 0
+    while i < h.count {
+        let arm = raw(r.k, ARM)
+        arm.a = read_expr(r)
+        *link = arm
+        link = &arm.b
+        i += 1
+    }
+    t
+}
+
+fn lift(k: *State, t: *Expr, by: i64) -> *Expr {
+    if t == null { return null }
+    shift(k, t, by)
+}
+
+fn at_parameters(k: *State, signature: *Expr, family: *Expr) -> *Expr {
+    var ty = instance(k, signature, family.b)
+    var arg = family.a
+    while arg != null {
+        ty = plug(k, ty.a, arg.a)
+        arg = arg.b
+    }
+    ty
+}
+
+fn check_motive(k: *State, c: *Context, input: *Expr, self: *Expr, header: *Expr,
+    n: i64, fixed: bool) -> *Expr {
+    if input.kind != LAMBDA { fatal("missing inductive motive binder") }
+    if header.kind == PI {
+        var inner = enter(c, header.b)
+        let body = check_motive(k, &inner, input.a, self, header.a, n + 1, fixed)
+        return normalized(k, LAMBDA, body, null, null, null)
+    }
+    var indices: *Expr = null
+    var i = 0
+    while i < n {
+        indices = node(k, FIELD, variable(k, i), indices, null, null)
+        i += 1
+    }
+    let domain = indexed(k, INDUCTIVE, self.index, lift(k, self.a, n), self.b, indices)
+    var scope = enter(c, domain)
+    let result = type_of(k, &scope, input.a).value
+    if fixed && (result.free & 1) != 0 { fatal("recursor motive depends on its subject") }
+    normalized(k, LAMBDA, result, null, null, null)
+}
+
+fn motive_result(k: *State, motive: *Expr, family: *Expr, value: *Expr) -> *Expr {
+    var f = motive
+    var p = family.c
+    while p != null {
+        f = apply(k, f, p.a)
+        p = p.b
+    }
+    apply(k, f, value)
+}
+
+struct Hypotheses {
+    // Absolute field levels index the types of their local hypotheses.
+    // Each type is in the context ending immediately after the field.
+    types: [MAX_SCOPE]*Expr
+}
+
+fn local_image(k: *State, value: *Expr, hypotheses: *Hypotheses, depth: i64) -> Typed {
+    if value.kind == AT {
+        let image = local_image(k, value.a, hypotheses, depth)
+        if image.ty.kind != PATH { fatal("invalid recursive cell hypothesis") }
+        let point = normalized(k, AT, image.value, value.b, image.ty, null)
+        return typed(point, plug(k, image.ty.a, value.b))
+    }
+    if value.kind != VAR || value.index == 0 || value.index >= depth {
+        fatal("missing recursive field on inductive boundary")
+    }
+    let ty = hypotheses.types[depth - value.index - 1]
+    if ty == null { fatal("missing local induction hypothesis") }
+    typed(variable(k, value.index - 1), shift(k, ty, value.index))
+}
+
+// Map an entire path field pointwise. The endpoints of the image come
+// from earlier induction hypotheses, including on the faces of a cube.
+fn hypothesis_type(k: *State, value: *Expr, ty: *Expr, motive: *Expr,
+    hypotheses: *Hypotheses, depth: i64) -> *Expr {
+    if ty.kind != PATH { return motive_result(k, motive, ty, value) }
+    if depth >= MAX_SCOPE { fatal("cubical context limit exceeded") }
+    let p = normalized(k, AT, shift(k, value, 1), axis(k), shift(k, ty, 1), null)
+    let body = hypothesis_type(k, p, ty.a, shift(k, motive, 1), hypotheses, depth + 1)
+    let left = field_image(k, INDUCTION, ty.b, plug(k, ty.a, k.zero), null, null, hypotheses, depth)
+    let right = field_image(k, INDUCTION, ty.c, plug(k, ty.a, k.one), null, null, hypotheses, depth)
+    node(k, PATH, body, left, right, null)
+}
+
+fn field_image(k: *State, tag: i64, v: *Expr, ty: *Expr, methods: *Expr, motive: *Expr,
+    hypotheses: *Hypotheses, depth: i64) -> *Expr {
+    if ty == null || ty.kind != PATH {
+        return induct(k, tag, v, methods, motive, hypotheses, depth)
+    }
+    if depth >= MAX_SCOPE { fatal("cubical context limit exceeded") }
+    let p = normalized(k, AT, shift(k, v, 1), axis(k), shift(k, ty, 1), null)
+    let body = field_image(k, tag, p, ty.a, lift(k, methods, 1), lift(k, motive, 1), hypotheses, depth + 1)
+    normalized(k, LINE, body, null, null, null)
+}
+
+fn method_dimensions(k: *State, term: *Expr, method: *Expr) -> *Expr {
+    if term.kind != AT { return method }
+    let f = method_dimensions(k, term.a, method)
+    if f.kind != METHOD { fatal("missing inductive method dimension") }
+    plug(k, f.a, term.b)
+}
+
+// A checked eliminator stays neutral on a variable. Substitution can
+// expose a generating cell. Its image is then computed from the actual
+// fields and their structurally smaller images.
+fn induct(k: *State, tag: i64, v: *Expr, methods: *Expr, motive: *Expr,
+    hypotheses: *Hypotheses, depth: i64) -> *Expr {
+    step(k)
+    var head = v
+    while head.kind == AT { head = head.a }
+    if head.kind != CONSTRUCTOR {
+        if hypotheses != null { return local_image(k, v, hypotheses, depth).value }
+        return node(k, tag, v, methods, motive, null)
+    }
+    var arm = methods
+    while arm != null && arm.index != head.index { step(k); arm = arm.b }
+    if arm == null { fatal("missing inductive method") }
+    k.recursion += 1
+    if k.recursion > 512 { fatal("cubical reduction depth exceeded") }
+    var method = arm.a
+    var field = head.b
+    var mask = k.families[head.a.index].cells[head.index].recursive
+    while field != null {
+        if method.kind != METHOD { fatal("missing inductive method argument") }
+        method = plug(k, method.a, field.a)
+        if (mask & 1) != 0 {
+            if method.kind != METHOD { fatal("missing induction hypothesis") }
+            if (method.a.free & 1) == 0 { method = shift(k, method.a, -1) }
+            else {
+                let image = field_image(k, tag, field.a, field.c, methods, motive, hypotheses, depth)
+                method = plug(k, method.a, image)
+            }
+        }
+        mask = mask >> 1
+        field = field.b
+    }
+    let result = method_dimensions(k, v, method)
+    k.recursion -= 1
+    result
+}
+
+struct ClauseCheck {
+    tag: i64
+    id: i64
+    start: i64
+    levels: [MAX_SCOPE]i64
+    paths: [MAX_SCOPE]*Expr
+    hypotheses: Hypotheses
+    cell: *Constructor
+    self: *Expr
+    methods: *Expr
+    motive: *Expr
+}
+
+// All fields precede all dimensions. Rebuild their de Bruijn indices
+// after inserting the induction hypotheses at their declared positions.
+fn generating_cell(k: *State, m: *ClauseCheck, depth: i64) -> *Expr {
+    var args: *Expr = null
+    var i = m.cell.fields
+    while i > 0 {
+        i -= 1
+        let index = depth - m.levels[i] - 1
+        let path = lift(k, m.paths[i], index + 1)
+        args = node(k, FIELD, variable(k, index), args, path, null)
+    }
+    let family = shift(k, m.self, depth - m.start)
+    indexed(k, CONSTRUCTOR, m.id, family, args, null)
+}
+
+// Fix one dimension and leave all other dimensions of this constructor
+// free. Comparing just the corners would not check a generating square.
+fn method_face(k: *State, m: *ClauseCheck, depth: i64, value: *Expr, body: *Expr,
+    on: i64, off: i64) {
+    let point = restrict(k, value, on, off)
+    let methods = lift(k, m.methods, depth - m.start)
+    let motive = shift(k, m.motive, depth - m.start)
+    let expected = induct(k, m.tag, point, methods, motive, &m.hypotheses, depth)
+    if !same(k, restrict(k, body, on, off), expected) {
+        if on == 0 { fatal("inductive method disagrees on face i0") }
+        fatal("inductive method disagrees on face i1")
+    }
+}
+
+fn check_dimensions(k: *State, c: *Context, m: *ClauseCheck, t: *Expr,
+    v: *Expr, ty: *Expr, axes: i64) -> *Expr {
+    if ty.kind == PATH {
+        if t.kind != LINE { fatal("expected an inductive dimension binder") }
+        var inner = enter(c, null)
+        let p = normalized(k, AT, shift(k, v, 1), axis(k), shift(k, ty, 1), null)
+        let body = check_dimensions(k, &inner, m, t.a, p, ty.a, axes + 1)
+        return node(k, METHOD, body, null, null, null)
+    }
+    let motive = shift(k, m.motive, c.depth - m.start)
+    let body = check(k, c, t, motive_result(k, motive, ty, v))
+    var i = 0
+    while i < axes {
+        method_face(k, m, c.depth, v, body, 0, 1 << i)
+        method_face(k, m, c.depth, v, body, 1 << i, 0)
+        i += 1
+    }
+    body
+}
+
+fn check_fields(k: *State, c: *Context, m: *ClauseCheck, t: *Expr, ty: *Expr, i: i64) -> *Expr {
+    if i == m.cell.fields {
+        return check_dimensions(k, c, m, t, generating_cell(k, m, c.depth), ty, 0)
+    }
+    if t.kind != LAMBDA { fatal("expected an inductive field binder") }
+    var inner = enter(c, ty.b)
+    m.levels[i] = c.depth
+    var body: *Expr = null
+    if ((m.cell.recursive >> i) & 1) == 0 {
+        body = check_fields(k, &inner, m, t.a, ty.a, i + 1)
+    } else {
+        if t.a.kind != LAMBDA { fatal("expected an induction hypothesis binder") }
+        if ty.b.kind == PATH { m.paths[i] = ty.b }
+        let motive = shift(k, m.motive, inner.depth - m.start)
+        let ih = hypothesis_type(k, variable(k, 0), shift(k, ty.b, 1), motive, &m.hypotheses, inner.depth)
+        m.hypotheses.types[c.depth] = ih
+        var scope = enter(&inner, ih)
+        let result = check_fields(k, &scope, m, t.a.a, shift(k, ty.a, 1), i + 1)
+        body = node(k, METHOD, result, null, null, null)
+    }
+    node(k, METHOD, body, null, null, null)
+}
+
+fn infer_induction(k: *State, c: *Context, t: *Expr) -> Typed {
+    let h = k.families[t.index]
+    let subject = infer(k, c, t.a)
+    let ty = subject.ty
+    if ty.kind != INDUCTIVE || ty.index != h.id { fatal("wrong inductive subject") }
+    let self = indexed(k, INDUCTIVE, h.id, ty.a, ty.b, null)
+    let header = at_parameters(k, h.header, self)
+    let motive = check_motive(k, c, t.c, self, header, 0, t.kind == RECURSOR)
+    var methods: *Expr = null
+    var p = t.b
+    var id = 0
+    while id < h.count {
+        var m = zeroed(ClauseCheck)
+        m.tag = t.kind
+        m.id = id
+        m.start = c.depth
+        m.cell = h.cells + id
+        m.self = self
+        m.methods = methods
+        m.motive = motive
+        let signature = at_parameters(k, m.cell.signature, self)
+        let body = check_fields(k, c, &m, p.a, signature, 0)
+        methods = indexed(k, CLAUSE, id, body, methods, null)
+        p = p.b
+        id += 1
+    }
+    let result = motive_result(k, motive, ty, subject.value)
+    typed(induct(k, t.kind, subject.value, methods, motive, null, c.depth), result)
+}

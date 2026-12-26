@@ -381,6 +381,17 @@ out/jihoop check --cubical-goals out/sphere.jgoals examples/inductive_replay.jhp
 out/jproof out/sphere.jcube out/sphere.jgoals
 ```
 
+A `rec` term supplies a result independent of the subject. An `ind` term
+can depend on the subject. The reader checks the motive under the
+indices and the subject, then derives each method's binders from the
+constructor signature. It inserts an induction hypothesis after each
+recursive field. For a [recursive path or square](../examples/higher_fields.jhp)
+the hypothesis maps the entire field into the motive. Each generating
+face is checked with its other dimensions still free. This catches a
+loop along an edge even when the four corners agree. Specializing a
+subject to a constructor computes its method, as in [natural number
+induction](../examples/equations.jhp).
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
@@ -431,8 +442,8 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-Opaque dependencies, integer certificates, inductive eliminators and
-mutual or nested induction can prevent export. The checker never treats an unchecked term as an axiom.
+Opaque dependencies, integer certificates and mutual or nested
+induction can prevent export. The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
