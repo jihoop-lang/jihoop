@@ -406,6 +406,31 @@ fn hidden_value(q: *Logic, ty: *Term, hidden: *Syntax, inputs: *InferenceInput) 
     return null
 }
 
+// Argument types must be instantiated in order. The value of a
+// lambda spine is only needed when we reach a neutral head or path.
+const ARGUMENT_BATCH = 8
+
+struct PendingApplication {
+    body: *Term
+    args: *ArgumentBinding
+}
+
+fn applied_value(k: *Kernel, f: *PendingApplication) -> *Term {
+    if f.args != null {
+        f.body = substitute_arguments(k, f.body, f.args)
+        f.args = null
+    }
+    return f.body
+}
+
+fn apply_operand(k: *Kernel, f: *PendingApplication, value: *Term) {
+    if f.args != null && (f.args.length >= ARGUMENT_BATCH || f.body.kind != K_LAM) { applied_value(k, f) }
+    if f.body.kind == K_LAM {
+        f.args = bind_operand(k, f.body.x, value, f.args)
+        f.body = f.body.a
+    } else { f.body = k_app(k, f.body, value) }
+}
+
 fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -> *Judgment {
     let k = q.k
     var f = fn_val
@@ -417,15 +442,19 @@ fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -
         let levels = implicit_levels(q, defn.universes, defn.checked.ty, defn.hidden, &inputs)
         f = instantiate(k, defn, levels)
     }
+    var pending = zeroed(PendingApplication)
+    var ty = f.ty
+    pending.body = f.val
     while param != null {
-        let candidate = hidden_value(q, f.ty, param, &inputs)
+        let candidate = hidden_value(q, ty, param, &inputs)
         if candidate == null {
             report(s.site, "cannot infer type argument, use brackets for ", param.name.text)
         }
-        f = apply_checked(k, f, candidate)
+        ty = k_sub(k, ty.a, ty.x, candidate)
+        apply_operand(k, &pending, candidate)
         param = param.next
     }
-    return apply_inputs(q, f, &inputs)
+    return finish_inputs(q, &pending, ty, &inputs)
 }
 
 fn checked_input(q: *Logic, arg: *InferenceInput, expected: *Term, message: *u8) -> *Term {
@@ -437,23 +466,39 @@ fn checked_input(q: *Logic, arg: *InferenceInput, expected: *Term, message: *u8)
 // All operands, including previously synthesized types, must match their
 // fully instantiated domains after each preceding substitution.
 fn apply_inputs(q: *Logic, head: *Judgment, inputs: *InferenceInput) -> *Judgment {
+    var f = zeroed(PendingApplication)
+    f.body = head.val
+    return finish_inputs(q, &f, head.ty, inputs)
+}
+
+fn finish_inputs(q: *Logic, f: *PendingApplication, signature: *Term, inputs: *InferenceInput) -> *Judgment {
     let k = q.k
-    var f = head
     var arg = inputs
+    var ty = signature
+    // Value and type binders can differ after eta contraction. Instantiate
+    // only the next domain until the type stops exposing further binders.
+    var types: *ArgumentBinding = null
     while arg != null {
-        let ty = f.ty
         if ty.kind == K_PI {
-            let operand = checked_input(q, arg, ty.b, "cubical argument type mismatch")
-            f = apply_checked(k, f, operand)
+            let domain = substitute_arguments(k, ty.b, types)
+            let operand = checked_input(q, arg, domain, "cubical argument type mismatch")
+            apply_operand(k, f, operand)
+            types = bind_operand(k, ty.x, operand, types)
+            ty = ty.a
+            if ty.kind != K_PI || types.length >= ARGUMENT_BATCH {
+                ty = substitute_arguments(k, ty, types)
+                types = null
+            }
         } else if ty.kind == K_PATH {
             let r = pure_dimension(q, arg.syntax)
-            f = judgment(k, k_at(k, f.val, r, ty), k_sub(k, ty.a, ty.x, r))
+            f.body = k_at(k, applied_value(k, f), r, ty)
+            ty = k_sub(k, ty.a, ty.x, r)
         } else {
             error(arg.syntax.site, "expected a function or a path")
         }
         arg = next_input(q, arg)
     }
-    return f
+    return judgment(k, applied_value(k, f), substitute_arguments(k, ty, types))
 }
 
 fn check_application(q: *Logic, s: *Syntax) -> *Judgment {

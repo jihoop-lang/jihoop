@@ -102,6 +102,8 @@ const INDUCTION_BITS = 10
 const INDUCTION_SLOTS = 1 << INDUCTION_BITS
 const EQUALITY_BITS = 12
 const EQUALITY_SLOTS = 1 << EQUALITY_BITS
+const APPLICATION_BITS = 12
+const APPLICATION_SLOTS = 1 << APPLICATION_BITS
 // Keep the working set of derivedSpec and its clients across module orderings.
 const SUBSTITUTION_BITS = 15
 const SUBSTITUTION_SLOTS = 1 << SUBSTITUTION_BITS
@@ -155,6 +157,8 @@ struct Kernel {
     inductions: *Induction
     equal_pairs: *EqualPair
     substitutions: *Substitution
+    applications: *ApplicationMemo
+    bindings: **ArgumentBinding
     free_sets: **FreeVars
     unions: *FreeUnion
     queries: *FreeLookup
@@ -299,6 +303,8 @@ fn new_kernel(mem: *Arena, site: *Token, limits: *CubicalOptions) -> *Kernel {
     k.inductions = alloc_array(Induction, mem, INDUCTION_SLOTS)
     k.equal_pairs = alloc_array(EqualPair, mem, EQUALITY_SLOTS)
     k.substitutions = alloc_array(Substitution, mem, SUBSTITUTION_SLOTS)
+    k.bindings = alloc_array(*ArgumentBinding, mem, APPLICATION_SLOTS)
+    k.applications = alloc_array(ApplicationMemo, mem, APPLICATION_SLOTS)
     k.free_sets = alloc_array(*FreeVars, mem, FREE_SLOTS)
     k.unions = alloc_array(FreeUnion, mem, FREE_SLOTS)
     k.queries = alloc_array(FreeLookup, mem, FREE_SLOTS)
@@ -575,7 +581,13 @@ fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     }
     let b = k_sub(k, t.b, x, v)
     if !box { c = k_sub(k, t.c, x, v) }
+    return rebuild_node(k, t, binder, a, b, c)
+}
+
+fn rebuild_node(k: *Kernel, t: *Term, binder: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
+    let tag = t.kind
     if a == t.a && b == t.b && c == t.c && binder == t.x { return t }
+    if tag == K_SIDE { return add_side(k, a, b, c) }
     if tag == K_ARITHMETIC_PROOF { return arithmetic_proof(k, a, b) }
     if tag == K_BITS_MODEL { return bit_call(k, t.symbol, a) }
     if tag == K_INTEGER_MODEL { return signed_call(k, t.symbol, a) }
@@ -607,4 +619,95 @@ fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     if tag == K_ICOE { return index_coe(k, a, b, c) }
     if t.symbol != null { return k_scoped(k, tag, t.symbol, a, b, c) }
     return k_bind(k, tag, binder, a, b, c)
+}
+
+// Simultaneous, capture-avoiding substitutions on the body of a
+// partially applied function. The newest entry shadows an older entry
+// for the same nominal variable. Substituted arguments are caller terms
+// and never undergo the other substitutions.
+struct ArgumentBinding {
+    variable: *Term
+    value: *Term
+    next: *ArgumentBinding
+    mask: i64
+    capture: i64
+    hash: i64
+    length: i64
+}
+
+struct ApplicationMemo {
+    body: *Term
+    args: *ArgumentBinding
+    result: *Term
+}
+
+fn bind_operand(k: *Kernel, x: *Term, value: *Term, rest: *ArgumentBinding) -> *ArgumentBinding {
+    var hash = x.node_id * 2246822519 + value.node_id * 3266489917
+    if rest != null { hash += rest.hash * 668265263 }
+    let index = (hash >> (32 - APPLICATION_BITS)) & (APPLICATION_SLOTS - 1)
+    let old = k.bindings[index]
+    if old != null && old.variable == x && old.value == value && old.next == rest { return old }
+    let b = alloc_one(ArgumentBinding, k.mem)
+    k.bindings[index] = b
+    b.variable = x
+    b.value = value
+    b.mask = 1 << (x.n & 63)
+    b.next = rest
+    if value.free != null { b.capture = value.free.mask }
+    b.hash = hash
+    b.length = 1
+    if rest != null {
+        b.length += rest.length
+        b.mask = b.mask | rest.mask
+        b.capture = b.capture | rest.capture
+    }
+    return b
+}
+
+fn needs_renaming(k: *Kernel, x: *Term, args: *ArgumentBinding) -> bool {
+    if ((args.mask | args.capture) & (1 << (x.n & 63))) == 0 { return false }
+    var p = args
+    while p != null {
+        spend(k)
+        if p.variable == x || k_free(k, p.value, x) { return true }
+        p = p.next
+    }
+    return false
+}
+
+fn substitute_arguments(k: *Kernel, t: *Term, args: *ArgumentBinding) -> *Term {
+    if t == null || t.free == null || args == null || (args.mask & t.free.mask) == 0 { return t }
+    var p = args
+    while !k_free(k, t, p.variable) {
+        spend(k)
+        p = p.next
+        if p == null || (p.mask & t.free.mask) == 0 { return t }
+    }
+    if t == p.variable { return p.value }
+    if p.next == null || (p.next.mask & t.free.mask) == 0 {
+        return k_sub(k, t, p.variable, p.value)
+    }
+    let hash = t.node_id * 2654435761 + p.hash
+    let slot = k.applications + ((hash >> (32 - APPLICATION_BITS)) & (APPLICATION_SLOTS - 1))
+    if slot.body == t && slot.args == p {
+        k.counts.substitution_hits += 1
+        return slot.result
+    }
+    spend(k)
+    // A binder only scopes over a. Shadow a colliding name with a fresh
+    // variable there, leaving the domain and both path endpoints alone.
+    var binder = t.x
+    var under = p
+    if binder != null && needs_renaming(k, binder, p) {
+        binder = k_var(k, binder.name, binder.kind == K_DIM)
+        under = bind_operand(k, t.x, binder, p)
+    }
+    let a = substitute_arguments(k, t.a, under)
+    let b = substitute_arguments(k, t.b, p)
+    let c = substitute_arguments(k, t.c, p)
+    let result = rebuild_node(k, t, binder, a, b, c)
+    slot.body = t
+    slot.args = p
+    slot.result = result
+    return result
 }

@@ -324,6 +324,14 @@ IDs 64 apart use the same bit. A binder removes its ID from the body
 before the checker adds the other children. The kernel caches unions of
 two exact lists and membership of a variable ID in an exact list.
 
+Applications check each operand against the domain obtained from the
+earlier arguments. The kernel can substitute up to eight arguments at
+once into the remaining body. It keeps the type and value binders
+separate because eta contraction can change the value's shape.
+Substituting into the body never rewrites the supplied arguments.
+At a total face or known case branch, the checker can skip unreachable
+subterms. All branches and their boundaries were checked at definition time.
+
 When applications rebuild the same dependent type, constructor spine,
 face system or composition box, the checker can reuse the node and its
 cached substitutions.
