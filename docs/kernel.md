@@ -755,8 +755,11 @@ input nodes. The independent reader has a budget of 500,000 allocations
 for proof data and four million work steps. Even without `save`, the
 reader can store repeated syntax once. It still parses each occurrence
 in its own scope and checks it against the local type. It keeps checked
-normal forms in a separate table. It can reuse a substitution at the same binder depth, with the
-same argument and face restriction. For a call `f(x, y, h)` with
+normal forms in a separate table. It can reuse a substitution at the
+same binder depth, with the same argument and face restriction. Two
+shifts by the same distance can share a result when they affect
+exactly the same free indices. Removing a binder still requires that
+its index be absent. For a call `f(x, y, h)` with
 `h : P(x, y)`, it checks `x` and `y` in order, specializes `P` for
 the third argument, then substitutes the checked arguments into the
 result together. This avoids building a copy of a large result after
