@@ -8,22 +8,21 @@ comes with the installation.
 ## A first program
 
 ```jihoop run
-import "@std/io.jhp" { print_int, println }
-
-fn square(x: i64) -> i64 { x * x }
-
-fn main() {
-    let answer = square(6) + 6
-    print_int(answer)
-    println("")
-}
+println(6 * 7)
 ```
 
-The first line brings two public functions into this module.
-With `import std.io` or `import "@std/io.jhp" as io` you would call `io.print_int` and
-`io.println` instead. Every module has its own scope. Use `pub` to
-expose a declaration and `pub import` to forward an imported name.
-See [modules and visibility](modules.md) for examples.
+Try `println("answer", 6 * 7)`. It prints `answer 42`. The compiler picks
+a standard library function for each value. There is no runtime type lookup.
+Use `print` to stay on the same line and `println()` for a blank line.
+
+- Arguments are evaluated once from left to right before the call prints
+  anything. Adjacent values have one space between them.
+- You can print zero-terminated text (`*u8`), integers, floating-point
+  numbers, booleans and constructors of an enum without payloads.
+  To display a record, choose its fields. Use `match` to select a payload.
+- An explicit binding wins. For example, `import std.io { println }`
+  brings in a function that takes just one string. Use `import std.io`
+  and call `io.println` to keep both forms available.
 
 In the entry file you can leave out `fn main() {` and the matching
 `}`. Put the calls and local bindings after the declarations. For example,
@@ -38,6 +37,9 @@ The compiler treats the statements as the body of a zero-argument
 `main` that exits with status zero. Its local names stay in that body.
 Imported files contain declarations only. Use an explicit entry when
 you need arguments, an exit code or a custom `_start`.
+
+Every module has its own scope. Use `pub` to expose a declaration and
+`pub import` to forward an imported name. See [modules and visibility](modules.md).
 
 A [package alias](packages.md) such as `@math` selects a directory.
 Relative paths start beside the file that mentions them. Native hosts

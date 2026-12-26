@@ -1,0 +1,165 @@
+// Bare print and println are fallbacks. An explicit declaration or import
+// has its usual type, and there is no new reserved name in source modules.
+fn output_name_token(t: *Token) -> bool {
+    spelled(t, "print") || spelled(t, "println")
+}
+
+// Remember only possible unqualified calls. Do not require an installed
+// library when building the compiler, a freestanding program or a client
+// using its own print functions.
+fn note_output(m: *Module, s: *Source, a: *Arena, t: *Token) {
+    let prev = m.tail
+    if prev != null && (spelled(prev, ".") || spelled(prev, "fn")) { return }
+    if (prev == null || !spelled(prev, "|>")) && !spelled(peek_token(a, s), "(") { return }
+    if spelled(t, "print") { m.print_site = t } else { m.println_site = t }
+}
+
+fn load_output(src: *Input, site: *Token) -> *Module {
+    let path = import_path(src.mem, site, "@std/internal/output.jhp")
+    var owner: *Package = null
+    let file = select_source(src, package_path(src.project, &owner, path))
+    src.output_site = site
+    // A local function pointer or block-local open can still shadow the
+    // fallback. Only diagnose a missing library at an actual use.
+    if os_file_info(file, true).status == -2 && (src.project.overlay == null ||
+        overlay_file(src.project, file) == null) { return null }
+    src.output = load(src, owner, file, path, null, 1)
+    return src.output
+}
+
+// All file names are in scope now. Declare any additional dependencies
+// before layout and verification so these functions go through the usual
+// checks, reachability analysis and optimizer as well.
+fn declare_output(c: *Compiler) {
+    let src = c.src
+    if src.output == null {
+        var m = src.modules
+        var site: *Token = null
+        while m != null && site == null {
+            let origin = cached_origin(m)
+            if origin.print_site != null && binding(m, "print") == null { site = origin.print_site }
+            if origin.println_site != null && binding(m, "println") == null { site = origin.println_site }
+            m = m.next
+        }
+        if site == null { return }
+        // A late dependency cannot share old type identities unless the
+        // incremental session has already selected those builtins.
+        if c.reused == 0 { src.previous = null }
+        if load_output(src, site) == null { return }
+    }
+    let client = c.items
+    let last = c.last_func
+    let imports = declare_imports(c)
+    // Match the function order of an explicit import, including in Core
+    // certificates. Unreachable formatters will drop out as usual.
+    if last != null && last.next != null {
+        c.last_func.next = c.funcs
+        c.funcs = last.next
+        last.next = null
+        c.last_func = last
+    }
+    c.items = client
+    if imports != null {
+        var tail = imports
+        while tail.next != null { tail = tail.next }
+        tail.next = client
+        c.items = imports
+    }
+}
+
+fn output_text(c: *Compiler, site: *Token, text: *u8) -> *Value {
+    let token = import_path(c.mem, site, text)
+    let pos = slots(c, 1)
+    emit(c, OP_STRING, pos, token.size, 0).token = token
+    return value(c, pointer(c, c.byte_ty), pos)
+}
+
+fn output_one(c: *Compiler, site: *Token, name: *u8, x: *Value) {
+    let b = binding(c.src.output, name)
+    if b == null || !b.public || b.global == null || b.global.func == null {
+        report(site, "standard library is missing ", name)
+    }
+    let f = b.global.func
+    if is_template(f) || f.args == null || f.args.next != null || f.result != c.unit || f.args.ty != x.ty {
+        report(site, "unexpected standard library signature for ", name)
+    }
+    emit_core_call(c, site, f, argument(c, site, x), f.args, c.unit, 1, OP_CALL, false);
+}
+
+// A finite sum is represented by its tag. Select the constructor spelling
+// with the same branches as a hand-written match, no runtime type table.
+fn output_enum(c: *Compiler, site: *Token, x: *Value) -> *Value {
+    let pos = slots(c, 1)
+    let end = label(c)
+    var field = x.ty.fields
+    while field != null {
+        if field.payload != null { error(site, "use match to choose what to print for each constructor with fields") }
+        let next = label(c)
+        if field.next != null {
+            let test = binary(c, OP_EQ, x.pos, immediate(c, field.index))
+            branch(c, OP_FALSE, test, next)
+        }
+        copy_slots(c, pos, output_text(c, site, field.name.text).pos, 1)
+        if field.next != null {
+            branch(c, OP_JUMP, 0, end)
+            add_ins(c, next)
+        }
+        field = field.next
+    }
+    add_ins(c, end)
+    return value(c, pointer(c, c.byte_ty), pos)
+}
+
+fn output_value(c: *Compiler, t: *Token, x: *Value, newline: bool) {
+    let ty = x.ty
+    if ty == pointer(c, c.byte_ty) || ty.kind == TY_SUM {
+        var text = x
+        if ty.kind == TY_SUM { text = output_enum(c, t, x) }
+        output_one(c, t, if newline { "println" } else { "print" }, text)
+        return
+    }
+    if ty == c.bool_ty { output_one(c, t, "print_bool", x) }
+    else if ty == c.single_ty { output_one(c, t, "print_f32", x) }
+    else if ty == c.double_ty { output_one(c, t, "print_f64", x) }
+    else if wide_unsigned(ty) { output_one(c, t, "print_u64", x) }
+    else if numeric(ty) { output_one(c, t, "print_int", cast_value(c, t, x, c.int_ty)) }
+    else {
+        error_prefix(t)
+        put(2, "cannot print ")
+        put_type(2, ty)
+        put(2, ". Choose text, a number, a bool or an enum without payloads\n")
+        finish_error(t)
+    }
+    if newline { output_one(c, t, "print", output_text(c, t, "\n")) }
+}
+
+fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
+    if c.src.output == null {
+        error(name, "print and println need the standard library. Install jihoop with lib/ or set JIHOOP_LIB")
+    }
+    let newline = spelled(name, "println")
+    var args: *Arg = null
+    var link = &args
+    if piped != null {
+        args = argument(c, name, piped)
+        link = &args.next
+    }
+    // Snapshot every argument before emitting any output from this call.
+    if piped == null || (!new_line(c) && spelled(c.tok, "(")) {
+        expect(c, "(")
+        while !eat(c, ")") {
+            let t = c.tok
+            let arg = argument(c, t, typed_expr(c, null))
+            *link = arg
+            link = &arg.next
+            separator(c, ")")
+        }
+    }
+    if args == null && newline { output_one(c, name, "print", output_text(c, name, "\n")) }
+    while args != null {
+        output_value(c, args.t, args.v, newline && args.next == null)
+        args = args.next
+        if args != null { output_one(c, name, "print", output_text(c, name, " ")) }
+    }
+    return value(c, c.unit, 0)
+}
