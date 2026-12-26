@@ -134,6 +134,7 @@ fn simplify_rule(q: *Logic, t: *Token, wanted: *Term, expr: *Syntax, ty: *Term, 
 }
 
 fn simplify_rules(c: *Compiler, step: *Syntax) {
+    if eat(c, "?") { step.c = syntax(c, S_BIND, c.prev) }
     if eat(c, "only") { step.b = syntax(c, S_NAME, c.prev) }
     if !eat(c, "[") {
         if step.b != null { error(c.tok, "expected a simp rule list") }
@@ -144,7 +145,12 @@ fn simplify_rules(c: *Compiler, step: *Syntax) {
     while !eat(c, "]") {
         let rule = syntax(c, S_BIND, c.tok)
         if eat(c, "<") { rule.name = c.prev; expect(c, "-") }
+        let start = c.tok
         rule.a = pure_expr(c)
+        if step.c != null {
+            rule.b = syntax(c, S_BIND, start)
+            rule.b.name = c.prev
+        }
         *link = rule
         link = &rule.next
         n += 1
@@ -153,18 +159,82 @@ fn simplify_rules(c: *Compiler, step: *Syntax) {
     }
 }
 
+// Keep explicit rules in source order, with the original qualifiers and
+// arguments. Used local rules follow in context order. This preserves the
+// priority of competing rewrites even if one fired several steps later.
+fn used_local(step: *Syntax, name: *Token) -> bool {
+    var p = step.c.a
+    while p != null {
+        if p.site == name { return true }
+        p = p.next
+    }
+    return false
+}
+
+fn simp_suggestion(q: *Logic, step: *Syntax, exact: *Token) {
+    if step.c == null { return }
+    let t = step.site
+    put(2, t.src.path)
+    put(2, ":")
+    put_int(2, t.line)
+    put(2, ":")
+    put_int(2, t.col)
+    put(2, " try ")
+    if step.name == null {
+        if exact == null { put(2, "refl") }
+        else { put(2, "exact "); put(2, exact.text) }
+        put(2, "\n")
+        return
+    }
+    put(2, "simp")
+    // Closing by assumption has priority over rewriting in ordinary
+    // simp. Keep that behavior when the last step needed a local proof.
+    if exact == null { put(2, " only") }
+    var listed = false
+    var p = step.a
+    while p != null {
+        if p.c != null {
+            if listed { put(2, ", ") } else { put(2, " [") }
+            if p.name != null { put(2, "<- ") }
+            let start = index_offset(p.b.site)
+            let end = index_offset(p.b.name) + p.b.name.size
+            let src = p.b.site.src
+            if src == p.b.name.src && start <= end && end <= src.len {
+                put(2, substring(q.compiler.mem, src.data + start, end - start))
+            } else { put(2, p.a.site.text) }
+            listed = true
+        }
+        p = p.next
+    }
+    if exact == null {
+        var local = q.locals
+        while local != null {
+            if used_local(step, local.name) {
+                if listed { put(2, ", ") } else { put(2, " [") }
+                put(2, local.name.text)
+                listed = true
+            }
+            local = local.next
+        }
+    }
+    if listed { put(2, "]") }
+    put(2, "\n")
+}
+
 fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
     let t = step.site
     var rule: *Syntax = null
+    var selected: *Syntax = null
     var it = step.a
     // Type-check supplied rules even if reduction already solves the goal.
     while it != null {
         let ty = check_expr(q, it.a, null).ty
         let next = simplify_rule(q, t, wanted, it.a, ty, it.name != null)
-        if rule == null { rule = next }
+        if rule == null && next != null { rule = next; selected = it }
         it = it.next
     }
     if constant_equation(q.k, wanted) && k_same(q.k, wanted.b, wanted.c) {
+        simp_suggestion(q, step, null)
         return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
     }
     if step.b == null {
@@ -172,7 +242,10 @@ fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syn
         while a != null {
             if a.term.ty != null && visible_assumption(q, a) {
                 let name = syntax(q.compiler, S_NAME, a.name)
-                if k_same(q.k, a.term.ty, wanted) { return name }
+                if k_same(q.k, a.term.ty, wanted) {
+                    simp_suggestion(q, step, a.name)
+                    return name
+                }
                 if rule == null && constant_equation(q.k, a.term.ty) {
                     rule = simplify_rule(q, t, wanted, name, a.term.ty, false)
                 }
@@ -182,11 +255,21 @@ fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syn
     }
     if rule == null {
         if step.name == null { goal_error(q, t, wanted, "simp made no progress") }
+        simp_suggestion(q, step, null)
         return proof_hole(q, cursor)
     }
     let count = if step.name == null { 0 } else { step.name.number }
     if count == 24 { goal_error(q, t, wanted, "simp rewrite limit, check rule orientation") }
     let again = syntax(q.compiler, S_TACTIC, t)
+    if step.c != null {
+        if selected != null { selected.c = syntax(q.compiler, S_NAME, t) }
+        else if !used_local(step, rule.a.site) {
+            let local = syntax(q.compiler, S_NAME, rule.a.site)
+            local.next = step.c.a
+            step.c.a = local
+        }
+        again.c = step.c
+    }
     again.a = step.a
     again.b = step.b
     again.name = proof_token(q, t, "$simp")

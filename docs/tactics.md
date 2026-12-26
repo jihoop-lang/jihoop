@@ -334,6 +334,22 @@ stops after making progress, continue with the simplified goal.
 Use at most 32 rules and 24 rewrites per invocation. Opposite rules
 can exhaust this limit.
 
+Use `simp?` with the same arguments to run the simplifier and print a
+suggested replacement. The suggestion keeps the order, orientation and
+explicit arguments of the rules it used. When a local hypothesis closes
+the last goal, the suggestion keeps assumption search enabled.
+
+```jihoop check
+theorem simplify(A: Type, f: A -> A, x: A, y: A, z: A,
+    p: Path(A, x, y), q: Path(A, y, z)) -> Path(A, f(y), f(x)) by {
+    simp only [<- p]
+}
+```
+
+Replace the last step with `simp? [<- p, q]`. The checker prints
+`try simp only [<- p]` because reversing `p` already makes the endpoints
+equal.
+
 ## Polynomial identities
 
 Use `ring` to expand products and collect like terms over
