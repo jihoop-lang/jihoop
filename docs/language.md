@@ -20,6 +20,10 @@ Use `print` to stay on the same line and `println()` for a blank line.
 - You can print zero-terminated text (`*u8`), integers, floating-point
   numbers, booleans and constructors of an enum without payloads.
   To display a record, choose its fields. Use `match` to select a payload.
+- Try `println([2, 4, 6])`. Arrays and slices of printable values use
+  brackets and commas. A nested array keeps its rows. An array argument
+  copies its elements. A slice captures its location and length, so a
+  later argument can still change the elements before they are printed.
 - An explicit binding wins. For example, `import std.io { println }`
   brings in a function that takes just one string. Use `import std.io`
   and call `io.println` to keep both forms available.
