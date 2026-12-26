@@ -1,0 +1,184 @@
+// Normalize checked mathematical expressions independently of any
+// source syntax or claimed polynomial. Opaque integer subexpressions
+// are atoms, identified only by conversion in the current context.
+const RING = 69
+const ATOMS = 64
+
+struct Ring {
+    k: *State
+    mem: *Arena
+    atoms: [ATOMS]*Expr
+    count: i64
+    one: *Expr
+    products: i64
+}
+
+// The constant monomial has no powers. All the other monomials have a
+// nonempty exponent vector with a nonzero final entry. A later extension
+// of the atom table leaves the order of earlier monomials unchanged.
+struct Powers {
+    size: i64
+    exponent: [ATOMS]i64
+}
+
+struct Monomial {
+    powers: *Powers
+    coefficient: *Expr
+    next: *Monomial
+}
+
+struct Polynomial {
+    first: *Monomial
+    count: i64
+}
+
+fn ring(k: *State, mem: *Arena) -> *Ring {
+    let r = alloc_one(Ring, mem)
+    r.k = k
+    r.mem = mem
+    r.one = embedding(k, signed_word(k, 1))
+    r
+}
+
+fn atom_power(r: *Ring, t: *Expr) -> *Powers {
+    var i = 0
+    while i < r.count && !same(r.k, t, r.atoms[i]) { i += 1 }
+    if i == ATOMS { fatal("too many cubical polynomial atoms") }
+    if i == r.count { r.atoms[i] = t; r.count += 1 }
+    reserve_node(r.k)
+    let x = alloc_one(Powers, r.mem)
+    x.size = i + 1
+    x.exponent[i] = 1
+    x
+}
+
+fn power_order(k: *State, x: *Powers, y: *Powers) -> i64 {
+    if x == y { return 0 }
+    if x == null { return -1 }
+    if y == null { return 1 }
+    if x.size != y.size { return x.size - y.size }
+    var i = x.size
+    while i > 0 {
+        step(k)
+        i -= 1
+        let d = x.exponent[i] - y.exponent[i]
+        if d != 0 { return d }
+    }
+    0
+}
+
+fn power_product(r: *Ring, x: *Powers, y: *Powers) -> *Powers {
+    if x == null { return y }
+    if y == null { return x }
+    reserve_node(r.k)
+    let z = alloc_one(Powers, r.mem)
+    z.size = if x.size > y.size { x.size } else { y.size }
+    var i = 0
+    while i < z.size {
+        step(r.k)
+        let n = x.exponent[i] + y.exponent[i]
+        if n > 65535 { fatal("cubical polynomial exponent limit exceeded") }
+        z.exponent[i] = n
+        i += 1
+    }
+    z
+}
+
+// Each accumulator owns its list. Exponent vectors and normalized
+// integer coefficients remain immutable even when reused in a product.
+fn accumulate(r: *Ring, p: *Polynomial, powers: *Powers, value: *Expr) {
+    if value.index == 0 { return }
+    var link = &p.first
+    while *link != null {
+        step(r.k)
+        let t = *link
+        let d = power_order(r.k, powers, t.powers)
+        if d < 0 { break }
+        if d == 0 {
+            t.coefficient = integer_operation(r.k, vc.ADD, t.coefficient, value)
+            if t.coefficient.index == 0 { *link = t.next; p.count -= 1 }
+            return
+        }
+        link = &t.next
+    }
+    if p.count >= 1024 { fatal("cubical polynomial term limit exceeded") }
+    reserve_node(r.k)
+    let item = alloc_one(Monomial, r.mem)
+    item.powers = powers
+    item.coefficient = value
+    item.next = *link
+    *link = item
+    p.count += 1
+}
+
+fn add_terms(r: *Ring, p: *Polynomial, terms: *Monomial, subtract: bool) {
+    var t = terms
+    while t != null {
+        step(r.k)
+        var c = t.coefficient
+        if subtract {
+            c = node(r.k, INTEGER, c.a, null, null, null)
+            c.index = -t.coefficient.index
+        }
+        accumulate(r, p, t.powers, c)
+        t = t.next
+    }
+}
+
+fn multiply_terms(r: *Ring, p: *Polynomial, left: *Monomial, right: *Monomial) {
+    var x = left
+    while x != null {
+        var y = right
+        while y != null {
+            step(r.k)
+            r.products += 1
+            if r.products > 16384 { fatal("cubical polynomial product limit exceeded") }
+            let powers = power_product(r, x.powers, y.powers)
+            var value = x.coefficient
+            if value == r.one { value = y.coefficient }
+            else if y.coefficient != r.one { value = integer_operation(r.k, vc.MUL, value, y.coefficient) }
+            accumulate(r, p, powers, value)
+            y = y.next
+        }
+        x = x.next
+    }
+}
+
+fn expand(r: *Ring, t: *Expr) -> *Monomial {
+    step(r.k)
+    var p = zeroed(Polynomial)
+    if t.kind == INTEGER { accumulate(r, &p, null, t) }
+    else if t.kind == ARITH {
+        let x = expand(r, t.a)
+        let y = expand(r, t.b)
+        if t.index == vc.MUL { multiply_terms(r, &p, x, y) }
+        else if t.index == vc.ADD || t.index == vc.SUB {
+            add_terms(r, &p, x, false)
+            add_terms(r, &p, y, t.index == vc.SUB)
+        } else { fatal("expected cubical polynomial operation") }
+    } else { accumulate(r, &p, atom_power(r, t), r.one) }
+    p.first
+}
+
+fn infer_ring(k: *State, c: *Context, t: *Expr) -> Typed {
+    let goal = type_of(k, c, t.a).value
+    if goal.kind != PATH { fatal("expected cubical polynomial path") }
+    var x = goal.b
+    var y = goal.c
+    if goal.a.kind == BOOL {
+        let test = if x.kind == ARITH { x } else { y }
+        let tag = if x.kind == ARITH { y } else { x }
+        if test.kind != ARITH || !((test.index == vc.EQ && tag == k.yes) ||
+            (test.index == vc.NE && tag == k.no)) { fatal("expected asserted cubical polynomial equality") }
+        x = test.a
+        y = test.b
+    } else if goal.a.kind != MATHINT { fatal("expected cubical mathematical integer path") }
+    let scratch = arena()
+    let r = ring(k, scratch)
+    var diff = zeroed(Polynomial)
+    add_terms(r, &diff, expand(r, x), false)
+    add_terms(r, &diff, expand(r, y), true)
+    if diff.first != null { fatal("cubical polynomial coefficients differ") }
+    release(scratch)
+    typed(decision_value(k, goal, null), goal)
+}

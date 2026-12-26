@@ -452,6 +452,20 @@ out/jihoop check --cubical-goals out/integers.jgoals examples/integer_paths.jhp
 out/jproof out/integers.jcube out/integers.jgoals
 ```
 
+[다항식 경로 예제](../../examples/polynomial_paths.jhp)의 `ring` 증명에는
+확인할 경로만 들어 있습니다. 검사기는 경로의 타입을 확인하고 두 다항식의
+차를 다시 계산해 모든 계수가 0이 되는지 검사합니다. 반복되는 `f(x)` 같은
+적용식은 정의상 같을 때만 같은 원자로 취급합니다. 등식이 참이거나 부등식
+`!=`가 거짓이라고 주장하는 불 경로도 검사하며 경로의 원래 양 끝점을
+보존합니다. 한 증명에서 서로 다른 원자는 최대 64개, 다항식당 항은 1,024개,
+단항식끼리의 곱셈은 16,384회, 지수는 65,535로 제한합니다.
+
+```sh
+out/jihoop check --cubical-proof out/scores.jcube examples/polynomial_paths.jhp
+out/jihoop check --cubical-goals out/scores.jgoals examples/polynomial_paths.jhp
+out/jproof out/scores.jcube out/scores.jgoals
+```
+
 [몫과 나머지를 구하는 예제](../../examples/verified_division.jhp)는 정리에서
 검증된 함수를 사용하는 방법을 보여 줍니다. 증명서의 `signed` 구역은 바이트
 길이와 함께 선택한 함수와 그 함수가 호출하는 함수의 `JVC 1` 그래프를 담습니다.

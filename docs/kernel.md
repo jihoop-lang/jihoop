@@ -481,6 +481,22 @@ out/jihoop check --cubical-goals out/integers.jgoals examples/integer_paths.jhp
 out/jproof out/integers.jcube out/integers.jgoals
 ```
 
+For [polynomial paths](../examples/polynomial_paths.jhp), a `ring`
+proof supplies just the path it claims. The checker type-checks it,
+recomputes the difference of the two polynomials and checks that every
+coefficient vanishes. Repeated applications such as `f(x)` share an
+atom only when they are definitionally equal. The rule also accepts
+Boolean assertions of equality and denials of disequality. It preserves
+the original path endpoints. One proof can have 64 distinct atoms,
+1,024 terms per polynomial, 16,384 monomial products and exponents up
+to 65,535.
+
+```sh
+out/jihoop check --cubical-proof out/scores.jcube examples/polynomial_paths.jhp
+out/jihoop check --cubical-goals out/scores.jgoals examples/polynomial_paths.jhp
+out/jproof out/scores.jcube out/scores.jgoals
+```
+
 A signed [quotient and remainder](../examples/verified_division.jhp)
 illustrates how a theorem uses a verified function. The certificate
 contains one length-delimited `signed` section with the `JVC 1` graph of
