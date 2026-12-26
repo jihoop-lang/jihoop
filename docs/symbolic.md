@@ -505,6 +505,31 @@ one `decreases` expression. They can reference in-scope `i64` locals.
 Nested loops have separate measures. The [transfer example](../examples/verified_loops.jhp)
 uses two invariants to prove that moving units preserves a sum.
 
+### Let `for` handle the counter
+
+In a verified signed integer loop, write the relationship you care
+about. Here `total` counts the completed steps.
+
+```jihoop check
+verified fn count(n: i64) -> i64
+    requires n >= 0
+    ensures result == n
+{
+    var total = 0
+    for i in 0..n invariant total == i { total += 1 }
+    total
+}
+```
+
+For `for i in start..stop`, the checker proposes
+`i == start || (start < i && i <= stop)` and the measure `stop - i`
+using the saved endpoints. The first case covers empty ranges with
+`start > stop`. Each `invariant` adds a claim. An explicit `decreases`
+replaces the measure. The checker verifies all these claims, including
+the increment on `continue`. You can also use a checked `unroll` bound.
+For a slice parameter `a`, `for i in 0..a.len` uses the same bounds
+and prefix inference as `while i < a.len infer` below.
+
 ## Infer counter bounds and define local predicates
 
 Try `out/jihoop check --explain examples/verified_counter.jhp`.

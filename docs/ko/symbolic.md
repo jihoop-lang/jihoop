@@ -494,6 +494,31 @@ verified fn count(n: i64) -> i64
 [transfer 예제](../../examples/verified_loops.jhp)에서는 불변식 두 개로 값을 옮겨도
 합이 보존됨을 증명합니다.
 
+### 카운터를 `for`에 맡기기
+
+부호 있는 정수 반복문을 검증할 때는 증명하고 싶은 관계를 적으세요.
+이 예제에서는 `total`이 지금까지 반복한 횟수와 같다고 적었습니다.
+
+```jihoop check
+verified fn count(n: i64) -> i64
+    requires n >= 0
+    ensures result == n
+{
+    var total = 0
+    for i in 0..n invariant total == i { total += 1 }
+    total
+}
+```
+
+검증기는 `for i in start..stop`에서 처음 저장한 양 끝값으로
+`i == start || (start < i && i <= stop)`과 감소 척도 `stop - i`를
+제안합니다. 첫 번째 조건이 있어 `start > stop`인 빈 범위도 처리합니다.
+`invariant`를 쓰면 불변식이 추가되고 `decreases`를 쓰면 제안한 척도를
+대체합니다. 검증기는 `continue`로 카운터가 증가하는 경로를 포함해
+모든 조건을 검사합니다. `unroll`로 반복 횟수의 상한을 검증할 수도 있습니다.
+슬라이스 매개변수 `a`에 대한 `for i in 0..a.len`은 아래에 나오는
+`while i < a.len infer`와 같은 방식으로 범위와 앞 구간의 조건을 추론합니다.
+
 ## 카운터 범위 추론과 지역 술어 정의
 
 `out/jihoop check --explain examples/verified_counter.jhp`로

@@ -144,25 +144,118 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     return result
 }
 
-fn while_loop(c: *Compiler, t: *Token) {
+fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
     let l = alloc_one(Loop, c.mem)
     l.outer = c.body.loops
+    l.counter = counter
     l.before = label(c)
     l.after = label(c)
     // Keep the lexical extent of each loop for structured backends.
     l.before.target = l.after
     add_ins(c, l.before)
-    let frontier = c.body.slots
-    let test = condition(c, t)
-    branch(c, OP_FALSE, test.pos, l.after)
-    loop_contract(c, l, t, frontier)
+    return l
+}
+
+// Every back edge advances the counter, including an explicit continue.
+// Since the body runs only for i < stop, adding one cannot overflow.
+fn next_iteration(c: *Compiler, l: *Loop) {
+    if l.counter != null {
+        let i = l.counter.slot
+        emit(c, OP_ADD, i, i, immediate(c, 1))
+    }
+    branch(c, OP_JUMP, 0, l.before)
+}
+
+fn loop_body(c: *Compiler, l: *Loop) {
     c.body.loops = l
     c.depth = c.depth + 1
     block(c, null)
     c.depth = c.depth - 1
-    branch(c, OP_JUMP, 0, l.before)
+    next_iteration(c, l)
     add_ins(c, l.after)
     c.body.loops = l.outer
+}
+
+fn while_loop(c: *Compiler, t: *Token) {
+    let l = begin_loop(c, null)
+    let frontier = c.body.slots
+    let test = condition(c, t)
+    branch(c, OP_FALSE, test.pos, l.after)
+    loop_contract(c, l, t, frontier)
+    loop_body(c, l)
+}
+
+// As with open, keep calls, fields and local variables named for or in.
+fn begins_for(t: *Token) -> bool {
+    spelled(t, "for") && t.next != null && t.next.kind == TK_NAME &&
+        same_line(t, t.next) && !spelled(t.next, "as")
+}
+
+// Return the collection to index, or null for a numeric range.
+fn for_source(c: *Compiler, counter: *ForCounter) -> *Value {
+    let site = c.tok
+    if spelled(site, "..") { error(site, "provide a start, as in 0..n") }
+    let source = expr(c, 1)
+    if eat(c, "..") {
+        require_type(site, c.int_ty, source)
+        counter.start = freeze(c, source)
+        let end = c.tok
+        if spelled(end, "=") || spelled(end, ".") { error(end, "use start..stop, excluding stop") }
+        // A block can itself produce a bound, as in 0..{ n } { ... }.
+        var after = end
+        if spelled(end, "{") && end.close != null { after = end.close.next }
+        if after == null || after.kind == TK_EOF || spelled(after, "}") || spelled(after, ";") {
+            error(end, "provide a stop, as in 0..n")
+        }
+        let stop = freeze(c, expr(c, 1))
+        require_type(end, c.int_ty, stop)
+        if spelled(c.tok, "..") { error(c.tok, "a for range takes just two endpoints, as in 0..n") }
+        counter.stop = stop.pos
+        return null
+    }
+    // Borrow the array's storage or capture the slice descriptor once.
+    counter.start = literal(c, 0)
+    if source.ty.kind == TY_ARRAY {
+        counter.stop = immediate(c, source.ty.count)
+        return source
+    }
+    if slice_kind(source.ty) {
+        let items = freeze(c, source)
+        counter.stop = items.pos + 1
+        return items
+    }
+    error(site, "for expects a range such as 0..n, an array or a slice")
+    return null
+}
+
+fn for_loop(c: *Compiler, t: *Token) {
+    take(c)
+    let name = identifier(c)
+    expect(c, "in")
+    let site = c.tok
+    let counter = alloc_one(ForCounter, c.mem)
+    let items = for_source(c, counter)
+    counter.slot = slots(c, 1)
+    copy_slots(c, counter.slot, counter.start.pos, 1)
+    let l = begin_loop(c, counter)
+    let frontier = c.body.slots
+    branch(c, OP_FALSE, binary(c, OP_LT, counter.slot, counter.stop), l.after)
+    let saved = c.body.locals
+    // The index is in scope for loop invariants. An element exists only
+    // in the body, after the test and the ordinary checked subscript.
+    let i = value(c, c.int_ty, counter.slot)
+    var scope_start = c.tok
+    if items == null { push_local(c, name, i.ty, i.pos, false) }
+    loop_contract(c, l, t, frontier)
+    if items != null {
+        scope_start = c.tok
+        let item = freeze(c, if slice_kind(items.ty) { index_slice(c, items, site, i) }
+            else { index_array(c, items, site, i) })
+        push_local(c, name, item.ty, item.pos, false)
+    }
+    if name.src.index != null { index_local(name, c.body.locals.ty, false, scope_start, c.tok.close) }
+    loop_body(c, l)
+    c.body.locals = saved
 }
 
 fn bind_local(c: *Compiler, keyword: *Token) {
@@ -200,10 +293,12 @@ fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
         c.body.locals.outer_block = c.body.func != null && start == c.body.func.start
     } else if eat(c, "while") {
         while_loop(c, t)
+    } else if begins_for(t) {
+        for_loop(c, t)
     } else if eat(c, "break") || eat(c, "continue") {
         let l = c.body.loops
         if l == null { error(t, "loop control outside a loop") }
-        if spelled(t, "break") { branch(c, OP_JUMP, 0, l.after) } else { branch(c, OP_JUMP, 0, l.before) }
+        if spelled(t, "break") { branch(c, OP_JUMP, 0, l.after) } else { next_iteration(c, l) }
         return value(c, c.never, 0)
     } else if eat(c, "return") {
         if c.body.func == null { error(t, "return outside a function") }

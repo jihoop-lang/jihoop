@@ -1,0 +1,224 @@
+group iteration "Iterate over ranges, fixed arrays and slices" {
+    before { needs build }
+    test optimized "Keep bounds, nesting, early exits and mutable views correct with optimization" {
+        exec "${bin}" "run" "-O3" "tests/iteration.jhp" status 42 stderr "" stdout "" timeout 5
+    }
+    test syntax "Format contextual keywords, grouped bounds, array literals and negative starts" {
+        write "${tmp}/loop.jhp" `fn for(in:i64)->i64{in}
+fn in(for:i64)->i64{for as i64}
+fn main()->i64{
+var total=0
+for i in-1 .. 2{total+=i}
+for v in[19,23]{total+=v}
+for x in(1+1)..2{total+=x}
+in(for(total))
+}`
+        exec "${bin}" "fmt" "${tmp}/loop.jhp" stdout `fn for(in: i64) -> i64 { in }
+fn in(for: i64) -> i64 { for as i64 }
+fn main() -> i64 {
+    var total = 0
+    for i in -1..2 { total += i }
+    for v in [19, 23] { total += v }
+    for x in (1 + 1)..2 { total += x }
+    in(for(total))
+}
+`
+        exec "${bin}" "fmt" "--write" "${tmp}/loop.jhp"
+        exec "${bin}" "fmt" "--check" "${tmp}/loop.jhp" "tests/iteration.jhp"
+        exec "${bin}" "run" "${tmp}/loop.jhp" status 42
+    }
+    test elements "Infer generic element types and read the selected row once" {
+        write "${tmp}/rows.jhp" `struct Score { points: i64 }
+fn last(comptime T: type, xs: []T, fallback: T) -> T {
+    var result = fallback
+    for x in xs { result = x }
+    result
+}
+fn main() -> i64 {
+    var rows = [[1, 2], [20, 22]]
+    var row = 1
+    var total = 0
+    for x in rows[row] { row = 0; total += x }
+    let scores = [Score { points: 4 }, Score { points: total }]
+    last(scores[..], scores[0]).points
+}`
+        exec "${bin}" "run" "${tmp}/rows.jhp" status 42
+        exec "${bin}" "run" "-O3" "${tmp}/rows.jhp" status 42
+    }
+    test editor "Resolve shadowing and offer loop bindings only inside their scope" {
+        use lsp_client
+        script `
+            let uri = "file://" + tmp + "/main.jhp"
+            let code = "fn main() {{\nlet i = 1\nfor i in i..3 {{\n    i\n}}\ni\nfor digit in [1,2] {{\n    digit\n}}\n}}"
+            let msgs = l.session(bin, [l.opened(uri, code),
+                l.query(1, "definition", uri, 2, 9), l.query(2, "definition", uri, 3, 4),
+                l.query(3, "definition", uri, 5, 0), l.query(4, "hover", uri, 7, 4),
+                l.query(5, "completion", uri, 6, 13), l.query(6, "completion", uri, 7, 4),
+                l.query(7, "completion", uri, 9, 0)])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            assert(l.result(msgs,1).range == l.span(1,4,5))
+            assert(l.result(msgs,2).range == l.span(2,4,5))
+            assert(l.result(msgs,3).range == l.span(1,4,5))
+            assert(l.result(msgs,4).contents.value == "let digit: i64")
+            let lists = [[x.label for x in l.result(msgs,k)] for k in [5,6,7]]
+            assert(["digit" in labels for labels in lists] == [false,true,false])
+            assert("for" in lists[2] && "in" in lists[2])
+        `
+    }
+    test annotation "Rename the loop index in its invariant and body together" {
+        use lsp_client
+        script `
+            let uri = "file://" + tmp + "/count.jhp"
+            let code = "verified fn count(n: i64) -> i64 requires n >= 0 ensures result == n {{\nvar total = 0\nfor i in 0..n\ninvariant i == total\n{{ total = i + 1 }}\ntotal\n}}"
+            let msgs = l.session(bin, [l.opened(uri, code), l.query(1, "definition", uri, 3, 10),
+                l.query(2, "rename", uri, 2, 4, {"newName": "step"})])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            assert(l.result(msgs, 1).range == l.span(2, 4, 5))
+            assert([e.range.start.line for e in l.result(msgs, 2).changes[uri]] == [2, 3, 4])
+        `
+    }
+    test pcc "Replay the executable after a conditional continue" {
+        needs jproof
+        write "${tmp}/pcc.jhp" `fn main(argc: i64) -> i64 {
+    var total = 0
+    for i in 0..(argc & 3) {
+        if i == 1 { continue }
+        total += i + 1
+    }
+    total
+}`
+        exec "${bin}" "build" "-O3" "--pcc" "${tmp}/pcc.jhp" "-o" "${tmp}/program"
+        exec "out/jproof" "${tmp}/program" stdout "checked executable\nchecked control flow: 256 residue classes\n"
+        exec "${tmp}/program" "a" "b" status 4
+    }
+}
+
+group iteration-code "Keep counted loop optimizations on every backend" {
+    matrix "x86_64" "aarch64" "wasm32" "macos" "windows"
+    test equivalent "Produce the same optimized sum over a slice and a range as handwritten while loops" {
+        needs build
+        write "${tmp}/for.jhp" `fn sum(xs: []i64) -> i64 {
+    var total = 0
+    for x in xs { total += x }
+    total
+}
+fn main(argc: i64) -> i64 {
+    var total = sum([2, 4, 6][..])
+    for i in 0..argc { total += i }
+    total
+}`
+        write "${tmp}/while.jhp" `fn sum(xs: []i64) -> i64 {
+    var total = 0
+    var i = 0
+    while i < xs.len { total += xs[i]; i += 1 }
+    total
+}
+fn main(argc: i64) -> i64 {
+    var total = sum([2, 4, 6][..])
+    var i = 0
+    while i < argc { total += i; i += 1 }
+    total
+}`
+        exec "${bin}" "build" "-O3" "--target" "${variant}" "${tmp}/for.jhp" "-o" "${tmp}/for"
+        exec "${bin}" "build" "-O3" "--target" "${variant}" "${tmp}/while.jhp" "-o" "${tmp}/while"
+        exec "cmp" "${tmp}/for" "${tmp}/while"
+    }
+}
+
+group iteration-proof "Check inferred bounds, rank, empty ranges and checked element loads" {
+    matrix "x86_64" "wasm32"
+    test replay "Reconstruct the generated invariant and measure from exported Core" {
+        needs jproof
+        write "${tmp}/loops.jhp" `verified fn count(n: i64) -> i64
+    requires n >= 0
+    ensures result == n
+{
+    var total = 0
+    for i in 0..n invariant total == i { total += 1 }
+    total
+}
+verified fn empty(a: i64, b: i64) -> i64 requires a >= b ensures result == 0 {
+    for i in a..b { return 1 }
+    0
+}
+verified fn span(a: i64, b: i64) -> i64 ensures result == 0 {
+    for i in a..b { if i == a { continue } }
+    0
+}
+verified fn positions(a: [var]i64) ensures forall(k, 0, a.len, a[k] == k) {
+    for i in 0..a.len { a[i] = i }
+}
+verified fn read(a: []i64) -> i64 ensures result == 0 {
+    for val in a { let x = val }
+    0
+}
+verified fn fixed(a: [2]i64) -> i64 ensures result == 2 {
+    var n = 0
+    for i in 0..a.len invariant i == n { let x = a[i]; n += 1 }
+    for y in a { let z = y }
+    n
+}`
+        exec "${bin}" "check" "--target" "${variant}" "--vc-core" "${tmp}/loops.jvir" "${tmp}/loops.jhp"
+        exec "${bin}" "check" "--target" "${variant}" "--vc-proof" "${tmp}/loops.jvc" "${tmp}/loops.jhp"
+        exec "out/jproof" "${tmp}/loops.jvc" "${tmp}/loops.jvir" contains "matched expected Core"
+    }
+}
+
+group iteration-errors "Reject malformed iteration, invalid updates and unsound proofs" {
+    before { needs build }
+    each {
+        write "${tmp}/bad.jhp" source
+        exec "${bin}" "check" "${tmp}/bad.jhp" expect
+    }
+    case in "Require in before the source" `fn main() { for i of 0..5 {} }`
+        status 1 diagnostic "expected in"
+    case scalar "Distinguish an integer from a range" `fn main() { for i in 5 {} }`
+        status 1 diagnostic "for expects a range such as 0..n, an array or a slice"
+    case start "Require an explicit lower bound" `fn main() { for i in ..5 {} }`
+        status 1 diagnostic "provide a start"
+    case stop "Require an explicit upper bound" `fn main() { for i in 1.. { i } }`
+        status 1 diagnostic "provide a stop"
+    case inclusive "Point out the exclusive upper endpoint" `fn main() { for i in 1..=5 {} }`
+        status 1 diagnostic "use start..stop, excluding stop"
+    case step "Require exactly two endpoints" `fn main() { for i in 0..3..2 {} }`
+        status 1 diagnostic "a for range takes just two endpoints"
+    case lower-type "Check the lower bound" `fn main() { for i in true..3 {} }`
+        status 1 diagnostic "expected i64, found bool"
+    case upper-type "Check the upper bound" `fn main() { for i in 1..2u8 {} }`
+        status 1 diagnostic "expected i64, found u8"
+    case index "Keep the counter read-only" `fn main() { for i in 0..3 { i += 1 } }`
+        status 1 diagnostic "writable place"
+    case element "Keep the copied element read-only" `fn main() { var a = [1]; for x in a[..] { x = 4 } }`
+        status 1 diagnostic "writable place"
+    case address "Prevent a mutable alias of the index" `fn main() { for i in 0..3 { let p = &i } }`
+        status 1 diagnostic "writable place"
+    case length "Make the fixed length read-only" `fn main() { var a = [1]; a.len = 2 }`
+        status 1 diagnostic "writable place"
+    case past-end "Reject a fixed index equal to the length" `fn main() { let a = [1]; a[a.len] }`
+        status 1 diagnostic "array index out of bounds"
+    case scope "End the binding after the loop" `fn main() { for i in 0..5 { i }; i }`
+        status 1 diagnostic "unknown name i"
+    case rank "Check an explicit measure" `verified fn f(n: i64) -> i64 ensures result == 0 {
+    for i in 0..n decreases 0 {}
+    0
+}` status 1 diagnostic "loop measure does not strictly decrease"
+    case unroll "Require enough iterations even with an implicit increment"
+        `verified fn f(n: i64) -> i64 ensures result == 0 { for i in 0..2 unroll 1 {}; 0 }`
+        status 1 diagnostic "loop may exceed unroll bound"
+    case preserved "Check the invariant on continue"
+        `verified fn f(n: i64) -> i64 requires n >= 0 ensures result == n {
+    var total = 0
+    for i in 0..n invariant i == total { if i == 0 { continue }; total += 1 }
+    total
+}` status 1 diagnostic "loop invariant not preserved"
+    case overflow "Keep signed overflow obligations inside for loops"
+        `verified fn f(n: i64) -> i64 ensures result == 0 { for i in 0..1 { n + 1 }; 0 }`
+        status 1 diagnostic "possible i64 overflow"
+    case prefix "Reject a false inferred prefix"
+        `verified fn f(a: [var]i64) ensures forall(k, 0, a.len, a[k] == k) {
+    for i in 0..a.len { a[i] = i + 1 }
+}` status 1 diagnostic "loop invariant not preserved"
+    case bounds "Check every explicit subscript"
+        `verified fn f(a: []i64) -> i64 ensures result == 0 { for i in 0..a.len { a[i+1] }; 0 }`
+        status 1 diagnostic "slice index may exceed bounds"
+}

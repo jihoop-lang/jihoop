@@ -73,26 +73,40 @@ in the same files, with a separate type checker.
   storage. `=`, `+=`, `-=` and `*=` update writable places.
 - `if` takes a boolean condition. Its two branches can produce a value of
   the same type. A missing `else` gives the expression no value.
-  `while` supports `break` and `continue`.
+
+### Count or visit values with `for`
+
+What will this print? In `1..10`, the first number is included and the
+second is excluded. So `i` visits 1 through 9.
 
 ```jihoop run
 import "@std/io.jhp" { print_int, println }
 
-fn sum(n: i64) -> i64 {
-    var total = 0
-    var i = 1
-    while i <= n {
-        total += i
-        i += 1
-    }
-    total
-}
-
 fn main() {
-    print_int(sum(9))
+    var total = 0
+    for i in 1..10 {
+        total += i
+    }
+    print_int(total)
     println("")
 }
 ```
+
+The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
+`[10, 20, 12]` to add the three elements and print `42`.
+
+- `for i in start..stop` evaluates both `i64` bounds once, left to right.
+  If `start >= stop`, the body never runs. No list of numbers is built.
+- `for x in values` visits an array or slice in order. It picks the
+  storage and length once, then copies one element at a time. Writes
+  to later elements are visible. Reassigning a slice variable leaves
+  the current loop on the original storage.
+- The loop name is read-only and local to the body. Use
+  `for i in 0..values.len` when you need the index, for example to
+  update `values[i]`.
+- Use `while condition { ... }` when the number of steps depends on a
+  condition. In either loop, `break` exits the innermost loop and
+  `continue` skips to its next iteration. A `for` loop advances for you.
 
 ### Scalars and operators
 
@@ -276,6 +290,7 @@ use a constant defined directly by a literal, such as `const N = 4`.
 `[2][3]i16` stores two rows of three integers. Use `zeroed([4]f32)`
 or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment
 and calls copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
+Read `a.len` for the number of elements, here `3`.
 
 Indices are zero-based `i64` values. A literal outside the array is
 a compile error. Other indices are checked before access and trap
