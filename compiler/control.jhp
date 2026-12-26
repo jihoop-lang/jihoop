@@ -97,31 +97,94 @@ fn pattern_variant(ty: *Ty, g: *Global) -> *Field {
     return find_field(ty.fields, g.variant.name.text)
 }
 
+import "../lib/std/hashmap.jhp" as patterns
+
+fn pattern_hash(n: i64) -> i64 {
+    let mixed = (n ^ (n >> 29)) * 0x5bd1e995
+    mixed ^ (mixed >> 27)
+}
+
+fn pattern_equal(a: i64, b: i64) -> bool { a == b }
+
+// Parse only literal patterns. The same range and suffix checks as a
+// normal operand apply, and duplicate detection uses the value, not the
+// original spelling (so 10 and 0xa are the same pattern).
+fn integer_pattern(c: *Compiler, ty: *Ty, cases: *patterns.Map(i64, bool)) -> i64 {
+    let site = c.tok
+    let negative = eat(c, "-")
+    let t = take(c)
+    let n = if negative { -t.number } else { t.number }
+    var v: *Value = null
+    if t.kind == TK_SIZED { v = sized_literal(c, t, negative) }
+    else if t.kind == TK_BYTE && !negative { v = value(c, c.byte_ty, immediate(c, n)) }
+    else if t.kind == TK_NUM || t.kind == TK_WIDE {
+        if t.number < 0 && !negative && wide_unsigned(ty) { v = value(c, ty, immediate(c, n)) }
+        else {
+            if (t.number < 0 && !negative) || (negative && t.kind == TK_WIDE) {
+                report(site, "pattern does not fit ", ty.name)
+            }
+            v = literal(c, n)
+            if !assignable(ty, v) { report(site, "pattern does not fit ", ty.name) }
+        }
+    } else { error(site, "expected an integer literal or _ in this match") }
+    require_type(site, ty, v)
+    if !patterns.put(cases, n, true) { error(site, "duplicate integer pattern") }
+    return v.pos
+}
+
 fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     let subject = freeze(c, expr(c, 1))
     let ty = subject.ty
-    if ty.kind != TY_SUM { error(t, "match expects a sum type") }
+    var total = ty.count
+    var numbers: *patterns.Map(i64, bool) = null
+    var seen: *u8 = null
+    if ty == c.bool_ty { total = 2 }
+    else if numeric(ty) {
+        numbers = patterns.new(i64, bool, c.mem, pattern_hash, pattern_equal)
+        // Larger domains always need a default within the source size limit.
+        total = if ty.size <= 2 { 1 << (ty.size * 8) } else { 0 }
+    } else if ty.kind != TY_SUM { error(t, "match expects a sum type, bool or integer") }
+    if numbers == null { seen = alloc(c.mem, total) }
     expect(c, "{")
-    let seen = alloc(c.mem, ty.count)
     var count = 0
+    var complete = false
     let done = label(c)
     var result = value(c, c.never, 0)
     while !eat(c, "}") {
         var outer = c.body.locals
-        let name = reference(c, identifier(c))
+        if complete { error(c.tok, "unreachable match arm") }
         let next = label(c)
-        if count == ty.count { error(name, "unreachable match arm") }
-        if spelled(name, "_") {
-            count = ty.count
+        if eat(c, "_") {
+            complete = true
         } else {
-            let v = pattern_variant(ty, lookup(c, name))
-            if v == null { unknown_pattern(c, name, ty, seen, "unknown constructor in pattern: ") }
-            if seen[v.index] != 0 { report(name, "duplicate pattern for ", name.text) }
-            seen[v.index] = 1
-            count = count + 1
-            let ok = binary(c, OP_EQ, subject.pos, immediate(c, v.index))
+            var tag = 0
+            var v: *Field = null
+            if numbers != null {
+                tag = integer_pattern(c, ty, numbers)
+            } else {
+                var name = c.tok
+                var index = 0
+                if ty == c.bool_ty {
+                    if eat(c, "true") { index = 1 }
+                    else if !eat(c, "false") {
+                        if name.kind == TK_NAME { unknown_pattern(c, name, ty, seen, "expected true, false or _, found ") }
+                        error(name, "expected true, false or _ in this match")
+                    }
+                } else {
+                    name = reference(c, identifier(c))
+                    v = pattern_variant(ty, lookup(c, name))
+                    if v == null { unknown_pattern(c, name, ty, seen, "unknown constructor in pattern: ") }
+                    index = v.index
+                }
+                if seen[index] != 0 { report(name, "duplicate pattern for ", name.text) }
+                seen[index] = 1
+                tag = immediate(c, index)
+            }
+            count += 1
+            complete = count == total
+            let ok = binary(c, OP_EQ, subject.pos, tag)
             branch(c, OP_FALSE, ok, next)
-            bind_payload(c, subject, v)
+            if v != null { bind_payload(c, subject, v) }
         }
         expect(c, "=>")
         var arm = c.tok
@@ -134,7 +197,9 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         c.body.locals = outer
         separator(c, "}")
     }
-    if count < ty.count {
+    if !complete {
+        if numbers != null { error(t, "non-exhaustive integer match, add a final _ => ... arm") }
+        if ty == c.bool_ty { report(t, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
         var missing = ty.fields
         while seen[missing.index] != 0 { missing = missing.next }
         report(t, "non-exhaustive match, missing ", missing.name.text)

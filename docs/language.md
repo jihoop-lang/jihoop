@@ -538,6 +538,24 @@ be `_`. Use a second match for a nested sum. Constructors share the
 scope of their defining module. Use `opt.Some(n)` in a pattern when
 you import the Option module as `opt`.
 
+You can also match booleans and integers in ordinary code. For example,
+`match ready { true => "go", false => "wait" }` covers both values.
+For numbers, use literal patterns and a final `_` for the remaining values.
+
+```jihoop run
+fn label(n) = match n {
+    0 => "none"
+    1 => "one"
+    _ => "many"
+}
+println(label(0), label(1), label(12))
+```
+
+The compiler checks that each literal fits the input type and rejects
+duplicates, even when written differently (`1` and `0x01`). A byte
+subject can also use a pattern like `'a'`. A final `_` becomes unnecessary
+if every value of a small integer type is covered.
+
 ## Compile-time execution
 
 ```jihoop run
