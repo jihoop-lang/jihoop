@@ -623,6 +623,31 @@ verified fn last_match(a: []i64, key: i64) -> i64
 구간이 비어 있지 않을 때 `r[0]`을 돌려주도록 바꿔 보세요. 그 위치의 값은
 키와 같지만 뒤에 같은 값이 더 있으면 마지막 사후조건을 만족하지 못합니다.
 
+### 한 번에 정렬하고 검색하기
+
+[`sort_equal_range`](../../lib/std/verified/matches.jhp)는 정렬되지 않은
+쓰기 가능 슬라이스를 받습니다. 제자리에서 정렬하고 바뀐 값에
+`equal_range`와 같은 세 구간 조건을 보장합니다. `[3, 1, 3, 2]`에서
+`3`을 찾으면 슬라이스가 `[1, 2, 3, 3]`으로 바뀌고 `[2, 4]`를 반환합니다.
+빈 입력에는 `[0, 0]`을 반환합니다.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+
+verified fn count(a: [var]i64, key: i64) -> i64
+    ensures 0 <= result && result <= a.len
+{
+    let r = sort_equal_range(a, key)
+    r[1] - r[0]
+}
+```
+
+구현에서는 `insertion_sort(a.data, a.len)` 다음에 `equal_range(a[..], key)`를
+호출합니다. 첫 호출이 두 번째 호출에 필요한 정렬 조건을 증명합니다.
+이 정렬 조건으로 접미 구간을 검색하거나 `a.len > 0`일 때 `a[0]`이
+최솟값임을 증명할 수도 있습니다. [정렬 조건을 무효화하는 쓰기](separation.md)를
+참고하세요.
+
 ### 서로 다른 두 키로 검색하기
 
 `inclusive_range(a, low, high)`는 `low <= high`를 요구합니다. **값**의 범위는

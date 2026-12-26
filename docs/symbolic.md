@@ -636,6 +636,31 @@ interval exactly when its element equals the key. In the
 try returning `r[0]` for a nonempty interval. It is a match, but a later
 copy can violate the last postcondition.
 
+### Sort and search in one call
+
+For unsorted input, [`sort_equal_range`](../lib/std/verified/matches.jhp)
+takes a writable slice. It sorts in place and returns the same three
+partitions as `equal_range` on the updated slice. For `[3, 1, 3, 2]`
+and key `3` it leaves `[1, 2, 3, 3]` and returns `[2, 4]`. On empty
+input it returns `[0, 0]`.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+
+verified fn count(a: [var]i64, key: i64) -> i64
+    ensures 0 <= result && result <= a.len
+{
+    let r = sort_equal_range(a, key)
+    r[1] - r[0]
+}
+```
+
+The implementation calls `insertion_sort(a.data, a.len)` before
+`equal_range(a[..], key)`. The first call proves the second call's
+order requirement. The verifier can also use this order for a search
+in a suffix or to prove `a[0]` is a minimum when `a.len > 0`.
+See [which writes invalidate order](separation.md).
+
 ### Use two different keys
 
 `inclusive_range(a, low, high)` requires `low <= high`. The **values**

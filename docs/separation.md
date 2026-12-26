@@ -135,6 +135,7 @@ fn main() -> i64 {
 | [list](../lib/std/verified/list.jhp) | `push` adds a head. `pop` releases the head and returns the tail, or returns `null` for an empty list. `reverse` rewires existing nodes. `prepend_reverse` requires separate inputs. `clear_list` zeros payloads and `drop_list` releases the list. |
 | [tree](../lib/std/verified/tree.jhp) | On a strict BST, `insert` and `erase` return the updated root. `contains` borrows the tree and returns 1 or 0. `join_ordered` requires disjoint trees with all keys of the first below those of the second. `drop_tree` releases the tree. For general trees `clear_tree` zeros values, losing strict ordering on multi-node trees. |
 | [buffer](../lib/std/verified/buffer.jhp) | `fill`, `reset` and `insertion_sort` require exclusive access to a valid contiguous buffer of nonnegative length. |
+| [matches](../lib/std/verified/matches.jhp) | `sort_equal_range` sorts a writable slice in place and finds all copies of a key. |
 | [cell](../lib/std/verified/cell.jhp) | `exchange` swaps two disjoint writable cells and returns the new first value. |
 
 Ordinary callers must uphold preconditions. After a consuming update,
@@ -194,6 +195,17 @@ writable buffer at slot `s`. The `prefix i` and `inserting i j` loop
 annotations identify the frontier and cursor slots. Replay checks the
 adjacent pair directly. It rejects calls, unrolling and arbitrary sample
 formulas in this fragment.
+
+The compiler and `jproof` both follow order from a verified sort
+into a later [search](symbolic.md). On each path, the actual argument
+must start at zero and span the original buffer. Both endpoints are
+compared as affine expressions. Sorting a prefix or a shifted view
+cannot establish order for the entire allocation. A store through
+any alias or another call with write access discards that fact for
+the affected buffer. A loop that may write drops the order facts for
+all mutable buffers at its head. The contract of `sort_equal_range`
+itself exports bounds and partitions. Callers cannot infer a general
+ordering guarantee from those clauses alone.
 
 For [multiple slices](../examples/verified_slices.jhp), one `buffer` line per
 view gives the base and length slots, write permission and order assumption.
