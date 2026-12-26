@@ -155,6 +155,27 @@ arguments, as in `ua[Bool, Bool](flip)`, when inference cannot recover
 them. Once the levels and bracketed parameters are fixed, calls are
 curried, so `f(a, b)` and `f(a)(b)` agree.
 
+A value can also appear inside a comparison, a projection, a function
+application or a path. Here the checker finds `n` in the bound on `i`
+and `a` in the conclusion. The local index `i` stays inside the proof.
+
+```jihoop check
+def Nonnegative(n: Int64, a: Int64 -> Int64) -> Type {
+    (i: Int64) -> Path(Bool, 0 <= i && i < n, true) -> Path(Bool, a(i) >= 0, true)
+}
+
+def lookup[n: Int64, a: Int64 -> Int64](h: Nonnegative(n, a)) -> Int64 -> Int64 { a }
+
+theorem inferred(n: Int64, a: Int64 -> Int64, h: Nonnegative(n, a), j: Int64)
+    -> Path(Int64, lookup(h)(j), a(j)) { refl }
+```
+
+The same matching works from the goal of `apply`. A signed literal
+must fit in `Int64`, including when it comes from a normalized `MathInt`.
+For example, `i < 9` can supply `n` for `i < n`. The checker does not
+solve `n * n = 9` or choose a value depending on the local `i`. The
+entire argument must still check with the inferred values.
+
 ```jihoop check
 def sym[A: Type, x: A, y: A](p: Path(A, x, y)) -> Path(A, y, x) { path i => p(~i) }
 

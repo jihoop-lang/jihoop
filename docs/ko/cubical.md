@@ -144,6 +144,27 @@ theorem later : Path(Type1, run(fn x => x, Type), Type) { refl }
 추론할 수 없으면 `ua[Bool, Bool](flip)`처럼 인자를 명시하세요. 수준과 대괄호
 매개변수가 정해지면 호출은 커리되므로 `f(a, b)`와 `f(a)(b)`가 일치합니다.
 
+비교식, 사영, 함수 적용, 경로 안에 나타나는 값도 추론할 수 있습니다. 아래에서
+검사기는 `i`의 상한에서 `n`을, 결론에서 `a`를 찾습니다. 지역 인덱스 `i`의
+범위는 증명 안으로 제한됩니다.
+
+```jihoop check
+def Nonnegative(n: Int64, a: Int64 -> Int64) -> Type {
+    (i: Int64) -> Path(Bool, 0 <= i && i < n, true) -> Path(Bool, a(i) >= 0, true)
+}
+
+def lookup[n: Int64, a: Int64 -> Int64](h: Nonnegative(n, a)) -> Int64 -> Int64 { a }
+
+theorem inferred(n: Int64, a: Int64 -> Int64, h: Nonnegative(n, a), j: Int64)
+    -> Path(Int64, lookup(h)(j), a(j)) { refl }
+```
+
+`apply`의 목표에서도 같은 방식으로 값을 찾습니다. 정규화된 `MathInt`에서
+`Int64` 값을 가져올 때는 부호 있는 64비트 범위에 들어야 합니다. 예를 들어
+`i < 9`에서 `i < n`의 `n`은 찾지만 `n * n = 9`를 풀거나 지역 변수 `i`에
+의존하는 값을 고르지는 않습니다. 추론한 값을 대입한 뒤 인자 전체를 다시
+검사합니다.
+
 ```jihoop check
 def sym[A: Type, x: A, y: A](p: Path(A, x, y)) -> Path(A, y, x) { path i => p(~i) }
 
