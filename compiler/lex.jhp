@@ -138,27 +138,47 @@ fn same_line(left: *Token, right: *Token) -> bool {
 }
 
 fn read_source(a: *Arena, path: *u8) -> *Source {
+    read_source_hint(a, path, 0)
+}
+
+fn read_source_hint(a: *Arena, path: *u8, hint: i64) -> *Source {
     let fd = os_open(path)
     if fd < 0 {
         put(2, path)
         put(2, ": cannot open source\n")
         exit(1)
     }
-    let s = read_source_fd(a, path, fd)
+    let s = source_from_fd(a, path, fd, hint)
     os_close(fd)
     return s
 }
 
 fn read_source_fd(a: *Arena, path: *u8, fd: i64) -> *Source {
+    source_from_fd(a, path, fd, 0)
+}
+
+const SOURCE_LIMIT: i64 = 0x1000000
+
+// A file can change between stat and read. Use its reported size only
+// for the first allocation, then read through EOF as for a pipe.
+fn source_from_fd(a: *Arena, path: *u8, fd: i64, hint: i64) -> *Source {
     let b = buffer(a)
+    if hint > 0 && hint <= SOURCE_LIMIT {
+        b.cap = hint + 8
+        b.data = alloc(a, b.cap)
+    } else { reserve(b, 4096) }
     while true {
-        reserve(b, 4096)
-        let n = os_read(fd, b.data + b.len, 4096)
+        // Use the spare capacity for the EOF read. Growing by another
+        // page after a short read would copy even a tiny source file.
+        let room = b.cap - b.len
+        let n = os_read(fd, b.data + b.len, if room < 4096 { room } else { 4096 })
         if n == -4 { continue }
         if n < 0 { fatal("cannot read source") }
         if n == 0 { break }
         b.len = b.len + n
-        if b.len > 0x1000000 { fatal("source exceeds 16 MiB") }
+        if b.len > SOURCE_LIMIT { fatal("source exceeds 16 MiB") }
+        // Keep zero padding for the scanner's lookahead and escapes.
+        reserve(b, 8)
     }
     let s = alloc_one(Source, a)
     s.path = path
@@ -179,7 +199,11 @@ fn advance(s: *Source) {
 }
 
 fn mark(a: *Arena, s: *Source) -> *Token {
-    let t = alloc_one(Token, a)
+    mark_at(a, s, null)
+}
+
+fn mark_at(a: *Arena, s: *Source, slot: *Token) -> *Token {
+    let t = if slot != null { slot } else { alloc_one(Token, a) }
     t.src = s
     t.line = s.line
     t.col = s.pos - s.start + 1
@@ -226,39 +250,53 @@ fn digit(ch: i64) -> i64 {
 const TK_COMMENT: i64 = 9
 
 fn skip_trivia(a: *Arena, s: *Source, comments: bool) -> *Token {
-    while s.pos < s.len {
-        let ch = at(s)
-        if ch == 32 || ch == 9 || ch == 13 { s.pos += 1; continue }
-        if ch == 10 { advance(s); continue }
-        if ch != 47 || (s.data[s.pos + 1] != '/' && s.data[s.pos + 1] != '*') { break }
+    let data = s.data
+    var pos = s.pos
+    while pos < s.len {
+        let ch = data[pos]
+        if ch == 32 || ch == 9 || ch == 13 { pos += 1; continue }
+        if ch == 10 {
+            pos += 1
+            s.line += 1
+            s.start = pos
+            continue
+        }
+        if ch != 47 || (data[pos + 1] != '/' && data[pos + 1] != '*') { break }
         var open: *Token = null
-        if comments || s.data[s.pos + 1] == '*' { open = mark(a, s) }
-        let start = s.pos
-        if s.data[s.pos + 1] == '/' {
-            while s.pos < s.len && at(s) != 10 { s.pos += 1 }
+        let block_comment = data[pos + 1] == '*'
+        if comments || block_comment {
+            s.pos = pos
+            open = mark(a, s)
+        }
+        let start = pos
+        pos += 2
+        if !block_comment {
+            while pos < s.len && data[pos] != 10 { pos += 1 }
         } else {
-            s.pos = s.pos + 2
             var nesting = 1
             while nesting > 0 {
-                if s.pos == s.len { error(open, "unterminated block comment") }
-                if at(s) == 47 && s.data[s.pos + 1] == 42 {
-                    nesting = nesting + 1
-                    s.pos = s.pos + 2
-                } else if at(s) == 42 && s.data[s.pos + 1] == 47 {
-                    nesting = nesting - 1
-                    s.pos = s.pos + 2
+                if pos == s.len { error(open, "unterminated block comment") }
+                if data[pos] == '/' && data[pos + 1] == '*' {
+                    nesting += 1
+                    pos += 2
+                } else if data[pos] == '*' && data[pos + 1] == '/' {
+                    nesting -= 1
+                    pos += 2
                 } else {
-                    advance(s)
+                    if data[pos] == 10 { s.line += 1; s.start = pos + 1 }
+                    pos += 1
                 }
             }
         }
         if comments {
+            s.pos = pos
             open.kind = TK_COMMENT
-            open.size = s.pos - start
-            open.text = s.data + start
+            open.size = pos - start
+            open.text = data + start
             return open
         }
     }
+    s.pos = pos
     return null
 }
 
@@ -416,28 +454,43 @@ fn peek_token(a: *Arena, s: *Source) -> *Token {
 }
 
 fn lex(a: *Arena, s: *Source) -> *Token {
+    lex_into(a, s, null)
+}
+
+// A module scanner can supply a fresh zeroed slot. A token already
+// consumed by lookahead has its own storage and leaves the slot unused.
+fn lex_into(a: *Arena, s: *Source, slot: *Token) -> *Token {
     if s.pending != null {
         let t = s.pending
         s.pending = null
         return t
     }
-    skip_space(a, s)
-    let t = mark(a, s)
+    let data = s.data
+    if s.pos < s.len && (data[s.pos] <= 32 || data[s.pos] == '/') { skip_trivia(a, s, false); }
+    let t = mark_at(a, s, slot)
     if s.pos == s.len {
         t.text = "<end of file>"
         return t
     }
     var start = s.pos
-    let x = at(s)
+    let x = data[start] as i64
     if letter(x) || x >= 128 {
         t.kind = TK_NAME
         if x < 128 { s.pos += 1 } else { name_scalar(a, s, true) }
+        // Keep the ASCII cursor local. The Unicode checker reads the
+        // source position to report malformed or disallowed scalars.
+        var pos = s.pos
         while true {
-            let ch = at(s)
-            if letter(ch) || (ch >= 48 && ch <= 57) { s.pos += 1 }
-            else if ch >= 128 { name_scalar(a, s, false) }
-            else { break }
+            let ch = data[pos] as i64
+            let lower = ch | 32
+            if (lower >= 97 && lower <= 122) || ch == 95 || (ch >= 48 && ch <= 57) { pos += 1 }
+            else if ch >= 128 {
+                s.pos = pos
+                name_scalar(a, s, false)
+                pos = s.pos
+            } else { break }
         }
+        s.pos = pos
     } else if x >= 48 && x <= 57 {
         integer(t, s)
         t.size = s.pos - start
@@ -469,7 +522,8 @@ fn lex(a: *Arena, s: *Source) -> *Token {
     // fit in that zeroed word, including the terminating zero byte.
     if t.size < 8 {
         t.text = (&t.number) as *u8
-        copy_bytes(t.text, s.data + start, t.size)
+        if t.size == 1 { t.text[0] = s.data[start] }
+        else { copy_bytes(t.text, s.data + start, t.size) }
     } else {
         t.text = substring(a, s.data + start, t.size)
     }
