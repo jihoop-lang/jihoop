@@ -393,6 +393,23 @@ theorem forward(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), z: F(x))
 경로의 타입족에 나타나지 않는 변수여야 합니다. 따라서 임의의 고리 경로를
 `refl`로 줄일 수는 없습니다.
 
+[유한 타입의 분기](cubical.md) 대상이 경로를 따라 움직일 때도 경로 귀납법은
+분기의 결과 타입족을 보존합니다. 아래의 `canonical`은 함수를 돌려줍니다.
+고정된 끝점 `true`에서는 어떤 고리든 `refl`로 보내므로 `normalize`의
+기본 단계에서는 `refl`을 자기 자신과 비교합니다.
+
+```jihoop check
+def canonical(b: Bool) -> Path(Bool, b, true) -> Path(Bool, b, true) {
+    match b { false => fn p => p, true => fn _ => refl }
+}
+
+theorem normalize(b: Bool, p: Path(Bool, b, true))
+    -> Path(Path(Bool, b, true), canonical(b, p), p) by {
+    path_induction <- p
+    refl
+}
+```
+
 `p: PathP(P, x, y)`의 두 끝점은 서로 다른 타입에 속할 수 있습니다.
 `path_induction p`는 `x`를 고정하고 `y`를 `transport(P, x)`로, `p`를
 `fill(i => P(i), x, {})`로 바꿉니다. `path_induction <- p`는 `y`를

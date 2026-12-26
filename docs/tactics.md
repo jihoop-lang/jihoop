@@ -402,6 +402,23 @@ them again with their original names. The moving endpoint must be a variable
 that does not occur in the fixed endpoint or in the path's type family.
 In particular, this rule cannot collapse an arbitrary loop to `refl`.
 
+Path induction preserves the result family of a [finite match](cubical.md)
+as its subject moves along the path. Here `canonical` returns a function.
+At the fixed endpoint `true` it sends any loop to `refl`, so the base
+case of `normalize` compares `refl` with itself.
+
+```jihoop check
+def canonical(b: Bool) -> Path(Bool, b, true) -> Path(Bool, b, true) {
+    match b { false => fn p => p, true => fn _ => refl }
+}
+
+theorem normalize(b: Bool, p: Path(Bool, b, true))
+    -> Path(Path(Bool, b, true), canonical(b, p), p) by {
+    path_induction <- p
+    refl
+}
+```
+
 For `p: PathP(P, x, y)`, the endpoints can have different types. With `x`
 fixed, `path_induction p` replaces `y` by `transport(P, x)` and `p` by
 the section `fill(i => P(i), x, {})`. With `y` fixed, `path_induction <- p`

@@ -102,9 +102,26 @@ can appear in any order. Cycles are rejected. A body can be a
 [tactic block](tactics.md) or a single expression in braces optionally
 preceded by immutable `let` bindings. Annotations
 on local bindings are optional. Boolean `if` and exhaustive `match`
-support finite elimination. To prove a result that depends on the value
-being matched, match a variable before introducing further arguments
-whose types depend on it. A [`hit` declaration](hit.md) supports
+support finite elimination. For a variable, the checker can infer the
+result family before you introduce other arguments that depend on it.
+
+For a computed value, give `match` a `return` clause. The fresh `b`
+ranges over `Bool`. The branches below must inhabit `F(true)` and
+`F(false)`, and the whole expression has type `F(!x)`.
+
+```jihoop check
+theorem select(F: Bool -> Type, f: F(false), t: F(true), x: Bool)
+    -> F(!x) {
+    match !x return { Bool(b) => F(b) } { true => t, false => f }
+}
+```
+
+Use the same syntax with `cases` in a tactic block. For a finite sum
+such as `type Switch = Off | On`, write `return { Switch(s) => F(s) }`.
+Only the binder `s` in the family is specialized. Outer variables
+and their types stay fixed in both branches.
+
+A [`hit` declaration](hit.md) supports
 induction over [branching functions](w-types.md) and [nested fields](nested.md), and simultaneous induction
 over [inductive-inductive families](inductive.md).
 

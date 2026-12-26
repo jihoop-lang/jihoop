@@ -95,8 +95,25 @@ out/jihoop emit-core examples/univalence.jhp
 관계없이 쓸 수 있지만 순환하면 거부됩니다. 본문은 [전술 블록](tactics.md)이나
 중괄호로 감싼 식 하나로 씁니다. 식 앞에 불변 `let` 바인딩을 넣을 수 있고 지역
 바인딩의 타입 표기는 선택 사항입니다. 불 값의 `if`와 모든 경우를 다루는 `match`로
-유한 타입을 제거합니다. 매칭하는 값에 따라 달라지는 결과를 증명하려면 그 변수에
-타입이 의존하는 후속 인자를 도입하기 전에 변수를 매칭하세요.
+유한 타입을 제거합니다. 변수를 매칭할 때는 그 변수에 의존하는 다른 인자를
+도입하기 전에 검사기가 결과 타입족을 추론할 수 있습니다.
+
+계산한 값을 매칭할 때는 `return` 절에 결과 타입족을 적습니다. 아래에서
+새 변수 `b`의 타입은 `Bool`입니다. 두 분기에는 각각 `F(true)`와
+`F(false)`의 값이 필요하며 전체 식의 타입은 `F(!x)`입니다.
+
+```jihoop check
+theorem select(F: Bool -> Type, f: F(false), t: F(true), x: Bool)
+    -> F(!x) {
+    match !x return { Bool(b) => F(b) } { true => t, false => f }
+}
+```
+
+전술 블록의 `cases`에도 같은 문법을 씁니다. `type Switch = Off | On`처럼
+유한 합 타입을 선언했다면 `return { Switch(s) => F(s) }`라고 적습니다.
+타입족에 도입한 `s`에만 각 생성자를 대입하므로 바깥 변수와 그 타입은
+두 분기에서 그대로 유지됩니다.
+
 [`hit` 선언](hit.md)은 [가지 함수](w-types.md)와 [중첩 필드](nested.md)에 대한 귀납법과
 [귀납적 귀납 타입족](inductive.md)에 대한 동시 귀납법을 지원합니다.
 
