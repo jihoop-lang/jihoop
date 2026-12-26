@@ -1,0 +1,175 @@
+// Count physical slots once in an inventory, independently of the probe
+// order. Routes may revisit slots, but may not point outside this array.
+include "hash_update.jhp"
+
+def visits(i: Nat, r: Route) -> Bool {
+    match r { stop => false, visit(j, _) with (tail) => eitherKey(matches(i, j), tail) }
+}
+
+def Simple(r: Route) -> Type {
+    match r {
+        stop => Trivial
+        visit(j, rest) with (tail) => Sigma(once: Not(visits(j, rest)), tail)
+    }
+}
+
+def Includes(a: Route, b: Route) -> Type { (i: Nat) -> Yes(visits(i, b)) -> Yes(visits(i, a)) }
+
+def Inventory(routes: Routes, r: Route) -> Type {
+    Sigma(unique: Simple(r), (k: Nat) -> Includes(r, routes(k)))
+}
+
+def capacity(r: Route) -> Nat {
+    match r { stop => z, visit(_, _) with (n) => s(n) }
+}
+
+def addLive(live: Bool, n: Nat) -> Nat { if live { s(n) } else { n } }
+
+def liveCount(h: Memory, r: Route) -> Nat {
+    match r {
+        stop => z
+        visit(j, _) with (n) => addLive(occupied(h(j)), n)
+    }
+}
+
+theorem wasVisited(i: Nat, h: Memory, r: Route) -> Yes(reachable(i, h, r)) -> Yes(visits(i, r)) by {
+    cases r {
+        stop => { intro p; exact p }
+        visit(j, rest) with (ih) => {
+            intro p
+            exact eitherTest(matches(i, j), Yes(visits(i, visit(j, rest))),
+                fn yes => orLeft(matches(i, j), visits(i, rest), yes),
+                fn no => orRight(matches(i, j), visits(i, rest), ih(snd(pastHead(i, h, j, rest, p, no)))))
+        }
+    }
+}
+
+theorem swapLive(a: Bool, b: Bool, n: Nat) -> Path(Nat, addLive(a, addLive(b, n)), addLive(b, addLive(a, n))) {
+    if a { if b { refl } else { refl } } else { refl }
+}
+
+theorem flipDifferent(i: Nat, j: Nat, no: Not(matches(i, j))) -> Not(matches(j, i)) {
+    deny(matches(j, i), fn eq => clash(matches(i, j),
+            transport(path u => Yes(matches(i, sameKey(j, i, eq, ~u))), equalKey(i)), no))
+}
+
+theorem countElse(h: Memory, i: Nat, x: Slot, r: Route) -> Not(visits(i, r)) ->
+    Path(Nat, liveCount(overwrite(h, i, x), r), liveCount(h, r)) by {
+    cases r {
+        stop => { intro p; refl }
+        visit(j, rest) with (ih) => {
+            intro p
+            let no = absentLeft(matches(i, j), visits(i, rest), p)
+            let tail = absentRight(matches(i, j), visits(i, rest), p)
+            let other = flipDifferent(i, j, no)
+            exact path u => addLive(occupied(wroteElse(h, i, x, j, other, u)), ih(tail, u))
+        }
+    }
+}
+
+// Add back the occupancy removed by this write. This identity handles
+// increments, decrements and overwrites without truncated subtraction.
+def Delta(h: Memory, i: Nat, x: Slot, r: Route) -> Type {
+    Path(Nat, addLive(occupied(h(i)), liveCount(overwrite(h, i, x), r)),
+        addLive(occupied(x), liveCount(h, r)))
+}
+
+theorem deltaHead(h: Memory, i: Nat, x: Slot, rest: Route, once: Not(visits(i, rest))) ->
+    Delta(h, i, x, visit(i, rest)) by {
+    let a = occupied(h(i))
+    let b = occupied(x)
+    trans addLive(a, addLive(b, liveCount(h, rest)))
+    { exact path u => addLive(a, addLive(occupied(wroteHere(h, i, x, u)), countElse(h, i, x, rest, once, u))) }
+    exact swapLive(a, b, liveCount(h, rest))
+}
+
+theorem deltaTail(h: Memory, i: Nat, x: Slot, j: Nat, rest: Route, no: Not(matches(i, j)),
+    ih: Delta(h, i, x, rest)) -> Delta(h, i, x, visit(j, rest)) by {
+    let a = occupied(h(i))
+    let b = occupied(x)
+    let other = flipDifferent(i, j, no)
+    let m = occupied(h(j))
+    let n = liveCount(overwrite(h, i, x), rest)
+    trans addLive(a, addLive(m, n))
+    { exact path u => addLive(a, addLive(occupied(wroteElse(h, i, x, j, other, u)), n)) }
+    trans addLive(m, addLive(a, n))
+    { exact swapLive(a, m, n) }
+    trans addLive(m, addLive(b, liveCount(h, rest)))
+    { exact path u => addLive(m, ih(u)) }
+    exact swapLive(m, b, liveCount(h, rest))
+}
+
+theorem countWrite(h: Memory, i: Nat, x: Slot, r: Route) -> Simple(r) -> Yes(visits(i, r)) ->
+    Delta(h, i, x, r) by {
+    cases r {
+        stop => {
+            intro simple hit
+            exact impossible(Delta(h, i, x, stop), clash(false, hit, refl))
+        }
+        visit(j, rest) with (ih) => {
+            intro simple hit
+            exact eitherTest(matches(i, j), Delta(h, i, x, visit(j, rest)),
+                fn yes => transport(path u => Delta(h, sameKey(i, j, yes, ~u), x, visit(j, rest)),
+                    deltaHead(h, j, x, rest, fst(simple))),
+                fn no => deltaTail(h, i, x, j, rest, no, ih(snd(simple),
+                        transport(path u => Yes(eitherKey(no(u), visits(i, rest))), hit))))
+        }
+    }
+}
+
+def putCount(n: Nat, c: Choice) -> Nat {
+    match c { full => n, vacancy(_) => s(n), foundAt(_) => n }
+}
+
+theorem countPutCase(routes: Routes, r: Route, inv: Inventory(routes, r), h: Memory,
+    k: Nat, v: Nat, c: Choice) -> Chosen(k, h, routes(k), c) ->
+    Path(Nat, liveCount(putSlots(h, k, v, c), r), putCount(liveCount(h, r), c)) by {
+    cases c {
+        full => { intro sel; refl }
+        vacancy(i) => {
+            intro sel
+            let next = liveCount(overwrite(h, i, binding(k, v)), r)
+            trans addLive(occupied(h(i)), next)
+            { exact path u => addLive(fst(snd(sel))(~u), next) }
+            exact countWrite(h, i, binding(k, v), r, fst(inv), snd(inv)(k, i, wasVisited(i, h, routes(k), fst(sel))))
+        }
+        foundAt(i) => {
+            intro sel
+            let next = liveCount(overwrite(h, i, binding(k, v)), r)
+            let delta = countWrite(h, i, binding(k, v), r, fst(inv), snd(inv)(k, i, wasVisited(i, h, routes(k), fst(sel))))
+            trans pred(addLive(occupied(h(i)), next))
+            { exact path u => pred(addLive(liveSlot(k, h(i), snd(sel), ~u), next)) }
+            exact path u => pred(delta(u))
+        }
+    }
+}
+
+theorem countEraseCase(routes: Routes, r: Route, inv: Inventory(routes, r), h: Memory,
+    k: Nat, c: Choice) -> Chosen(k, h, routes(k), c) ->
+    Path(Nat, addLive(eraseOK(c), liveCount(eraseSlots(h, c), r)), liveCount(h, r)) by {
+    cases c {
+        full => { intro sel; refl }
+        vacancy(_) => { intro sel; refl }
+        foundAt(i) => {
+            intro sel
+            let next = liveCount(overwrite(h, i, tombstone), r)
+            trans addLive(occupied(h(i)), next)
+            { exact path u => addLive(liveSlot(k, h(i), snd(sel), ~u), next) }
+            exact countWrite(h, i, tombstone, r, fst(inv), snd(inv)(k, i, wasVisited(i, h, routes(k), fst(sel))))
+        }
+    }
+}
+
+theorem putCountLaw(routes: Routes, r: Route, inv: Inventory(routes, r), h: Memory, k: Nat, v: Nat) ->
+    Path(Nat, liveCount(putSlots(h, k, v, findIndex(routes, h, k)), r),
+    putCount(liveCount(h, r), findIndex(routes, h, k))) {
+    countPutCase(routes, r, inv, h, k, v, findIndex(routes, h, k), walkCorrect(k, h, routes(k)))
+}
+
+// When erase succeeds, the old count was a successor. The implementation
+// can decrement it without underflow.
+theorem eraseCountLaw(routes: Routes, r: Route, inv: Inventory(routes, r), h: Memory, k: Nat) ->
+    Path(Nat, addLive(eraseOK(findIndex(routes, h, k)), liveCount(eraseSlots(h, findIndex(routes, h, k)), r)),
+    liveCount(h, r)) {
+    countEraseCase(routes, r, inv, h, k, findIndex(routes, h, k), walkCorrect(k, h, routes(k)))
+}

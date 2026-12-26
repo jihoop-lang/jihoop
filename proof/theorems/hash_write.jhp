@@ -1,0 +1,150 @@
+// One write to a shared array. Changing a slot into a live entry
+// or a tombstone preserves every route that used to reach a live key.
+include "hash_lookup.jhp"
+
+def overwrite(h: Memory, i: Nat, x: Slot) -> Memory {
+    fn j => if matches(j, i) { x } else { h(j) }
+}
+
+theorem wroteHere(h: Memory, i: Nat, x: Slot) -> Path(Slot, overwrite(h, i, x, i), x) {
+    path u => if equalKey(i, u) { x } else { h(i) }
+}
+
+theorem wroteElse(h: Memory, i: Nat, x: Slot, j: Nat, other: Not(matches(j, i))) ->
+    Path(Slot, overwrite(h, i, x, j), h(j)) {
+    path u => if other(u) { x } else { h(j) }
+}
+
+theorem staysOpen(h: Memory, i: Nat, x: Slot, open: Not(virgin(x)), j: Nat,
+    pass: Not(virgin(h(j)))) -> Not(virgin(overwrite(h, i, x, j))) {
+    eitherTest(matches(j, i), Not(virgin(overwrite(h, i, x, j))),
+        fn yes => transport(path u => Not(virgin(if yes(~u) { x } else { h(j) })), open),
+        fn no => transport(path u => Not(virgin(wroteElse(h, i, x, j, no, ~u))), pass))
+}
+
+theorem reachableAfter(h: Memory, i: Nat, x: Slot, open: Not(virgin(x)), j: Nat, r: Route) ->
+    Yes(reachable(j, h, r)) -> Yes(reachable(j, overwrite(h, i, x), r)) by {
+    cases r {
+        stop => { intro p; exact p }
+        visit(m, tail) with (ih) => {
+            intro p
+            let out = overwrite(h, i, x)
+            exact eitherTest(matches(j, m), Yes(reachable(j, out, visit(m, tail))),
+                fn yes => orLeft(matches(j, m), if virgin(out(m)) { false } else { reachable(j, out, tail) }, yes),
+                fn no => by {
+                    let past = pastHead(j, h, m, tail, p, no)
+                    exact reachedLater(j, out, m, tail, staysOpen(h, i, x, open, m, fst(past)), ih(snd(past)))
+                })
+        }
+    }
+}
+
+// The selected slot can contain only k. Every old copy of k must
+// be at this slot. Both properties hold vacuously on a new insertion.
+def Owned(k: Nat, x: Slot) -> Type { (q: Nat) -> Not(matches(q, k)) -> Not(stores(q, x)) }
+
+def OnlyAt(k: Nat, h: Memory, i: Nat) -> Type {
+    (j: Nat) -> Yes(stores(k, h(j))) -> Path(Nat, j, i)
+}
+
+def Ready(k: Nat, h: Memory, r: Route, i: Nat) -> Type {
+    Sigma(seen: Yes(reachable(i, h, r)), Sigma(owner: Owned(k, h(i)), OnlyAt(k, h, i)))
+}
+
+theorem ownerOfHit(k: Nat, x: Slot) -> Yes(stores(k, x)) -> Owned(k, x) by {
+    cases x {
+        unused => { intro hit; intro q; intro no; refl }
+        tombstone => { intro hit; intro q; intro no; refl }
+        binding(j, _) => {
+            intro hit
+            exact fn q => fn no => transport(path u => Not(matches(q, sameKey(k, j, hit, u))), no)
+        }
+    }
+}
+
+theorem readyHit(routes: Routes, h: Memory, k: Nat, ok: Legal(routes, h), i: Nat,
+    chosen: Chosen(k, h, routes(k), foundAt(i))) -> Ready(k, h, routes(k), i) {
+    (fst(chosen), (ownerOfHit(k, h(i), snd(chosen)), fn j => fn hit => fst(ok(k))(j, i, hit, snd(chosen))))
+}
+
+theorem readyVacant(routes: Routes, h: Memory, k: Nat, ok: Legal(routes, h), i: Nat,
+    chosen: Chosen(k, h, routes(k), vacancy(i))) -> Ready(k, h, routes(k), i) {
+    (fst(chosen), (fn q => fn no => deny(stores(q, h(i)),
+                fn hit => clash(occupied(h(i)), liveSlot(q, h(i), hit), fst(snd(chosen)))),
+            fn j => fn hit => impossible(Path(Nat, j, i),
+                clash(stores(k, h(j)), hit, globalMiss(k, h, routes(k), snd(ok(k)), snd(snd(chosen)), j)))))
+}
+
+theorem stillOnly(k: Nat, h: Memory, i: Nat, x: Slot, alone: OnlyAt(k, h, i)) ->
+    OnlyAt(k, overwrite(h, i, x), i) {
+    fn j => fn hit => eitherTest(matches(j, i), Path(Nat, j, i),
+        fn yes => sameKey(j, i, yes),
+        fn no => alone(j, transport(path u => Yes(stores(k, wroteElse(h, i, x, j, no, u))), hit)))
+}
+
+// Other keys see exactly the same entry at every matching address.
+def StableEntry(q: Nat, h: Memory, out: Memory) -> Type {
+    (j: Nat) -> Sigma(old: Yes(stores(q, h(j))) -> Path(Slot, out(j), h(j)),
+        Yes(stores(q, out(j))) -> Path(Slot, out(j), h(j)))
+}
+
+theorem unrelated(k: Nat, h: Memory, i: Nat, x: Slot, q: Nat, no: Not(matches(q, k)),
+    owner: Owned(k, h(i)), after: Owned(k, x)) -> StableEntry(q, h, overwrite(h, i, x)) {
+    fn j =>
+        (fn hit => wroteElse(h, i, x, j, deny(matches(j, i), fn yes =>
+                clash(stores(q, h(i)), transport(path u => Yes(stores(q, h(sameKey(j, i, yes, u)))), hit), owner(q, no)))),
+        fn hit => wroteElse(h, i, x, j, deny(matches(j, i), fn yes =>
+                clash(stores(q, x), transport(path u => Yes(stores(q, if yes(u) { x } else { h(j) })), hit), after(q, no)))))
+}
+
+theorem priorHit(q: Nat, h: Memory, out: Memory, same: StableEntry(q, h, out),
+    j: Nat, hit: Yes(stores(q, out(j)))) -> Yes(stores(q, h(j))) {
+    transport(path u => Yes(stores(q, snd(same(j))(hit, u))), hit)
+}
+
+theorem keepRead(q: Nat, h: Memory, out: Memory, same: StableEntry(q, h, out), a: Answer) ->
+    ExactRead(q, h, a) -> ExactRead(q, out, a) by {
+    cases a {
+        missing => {
+            intro p
+            exact fn j => deny(stores(q, out(j)),
+                fn hit => clash(stores(q, h(j)), priorHit(q, h, out, same, j, hit), p(j)))
+        }
+        present(j, v) => {
+            intro p
+            let eq = fst(same(j))(fst(p))
+            exact transport(path u => Sigma(hit: Yes(stores(q, eq(~u))), Path(Nat, payload(eq(~u)), v)), p)
+        }
+    }
+}
+
+def ValidFor(routes: Routes, h: Memory, k: Nat) -> Type {
+    Sigma(unique: Unique(k, h), Visible(k, h, routes(k)))
+}
+
+theorem targetValid(routes: Routes, h: Memory, k: Nat, i: Nat, x: Slot, open: Not(virgin(x)),
+    ready: Ready(k, h, routes(k), i)) -> ValidFor(routes, overwrite(h, i, x), k) by {
+    let out = overwrite(h, i, x)
+    let only = stillOnly(k, h, i, x, snd(snd(ready)))
+    exact (fn j => fn m => fn a => fn b => by {
+            trans i
+            { exact only(j, a) }
+            exact path u => only(m, b, ~u)
+        },
+        fn j => fn hit => transport(path u => Yes(reachable(only(j, hit, ~u), out, routes(k))),
+            reachableAfter(h, i, x, open, i, routes(k), fst(ready))))
+}
+
+theorem keepsLegal(routes: Routes, h: Memory, ok: Legal(routes, h), k: Nat, i: Nat, x: Slot,
+    ready: Ready(k, h, routes(k), i), after: Owned(k, x), open: Not(virgin(x))) ->
+    Legal(routes, overwrite(h, i, x)) by {
+    let out = overwrite(h, i, x)
+    exact fn q => eitherTest(matches(q, k), ValidFor(routes, out, q),
+        fn yes => transport(path u => ValidFor(routes, out, sameKey(q, k, yes, ~u)),
+            targetValid(routes, h, k, i, x, open, ready)),
+        fn no => by {
+            let old = priorHit(q, h, out, unrelated(k, h, i, x, q, no, fst(snd(ready)), after))
+            exact (fn j => fn m => fn a => fn b => fst(ok(q))(j, m, old(j, a), old(m, b)),
+                fn j => fn hit => reachableAfter(h, i, x, open, j, routes(q), snd(ok(q))(j, old(j, hit))))
+        })
+}

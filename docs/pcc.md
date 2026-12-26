@@ -446,6 +446,39 @@ nodes. Run `jbuild test pointer-refinement` to check the batches and
 the tampered key and color examples. A kernel proof of complete mutable
 updates from machine semantics remains open.
 
+## Hash maps with arbitrary finite probe routes
+
+Run `jbuild test hash-probe hash-probe-errors`. The
+[probe model](../proof/theorems/hash_probe.jhp) gives every key its own
+finite route through one shared array of slots. Distinct natural number
+tags stand for distinct keys and values. Routes may be empty or repeat
+a slot. `walkLaw` proves that carrying the first vacancy in the loop
+returns the same choice as a recursive search. A matching live entry
+wins over every tombstone. The first never-used slot ends the search.
+
+A [legal array](../proof/theorems/hash_lookup.jhp) stores each live key
+at most once and reaches that slot on the key's route before any unused
+slot. `exactLookup` returns its address and payload or proves the key
+absent from the whole array. [Writes](../proof/theorems/hash_update.jhp)
+preserve legality and every unrelated key's address and payload. Deleting
+a key leaves a tombstone so overlapping routes stay open.
+
+[Count slots](../proof/theorems/hash_count.jhp) using an inventory
+that lists each physical slot once and includes every probe destination.
+The new count grows only for a fresh insertion and drops exactly on
+successful deletion. When each route also visits the entire inventory,
+[admission](../proof/theorems/hash_capacity.jhp) depends only on available
+capacity and whether the key exists. [`hashHistory`](../proof/theorems/hash_history.jhp)
+proves that after any sequence of puts and erases, all queries and
+the size agree with a reference dictionary that has no slots.
+
+The [inline specialization](../proof/theorems/hash_four.jhp) checks
+that each of the four possible homes visits every position exactly
+once, including the wrap from three to zero. `inlineHistory` starts
+from an empty table and assumes the bound on the home function.
+The library's [Map](../lib/std/verified/hashmap.jhp) still has four
+slots. These inductive results concern the mathematical model.
+
 ## Compiler model
 
 [The compiler model](../proof/theorems/dispatch.jhp) proves by induction
