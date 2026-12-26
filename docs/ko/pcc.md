@@ -301,7 +301,7 @@ jbuild test tree-edits tree-edit-errors avl-delete-errors
 
 ## 가변 트리의 Core와 함수형 모델 비교
 
-`jbuild test tree-layers pointer-refinement`로 가변 트리
+`jbuild test tree-layers delete-layers pointer-refinement`로 가변 트리
 [표준 라이브러리](../../lib/std/verified/balanced.jhp)와 모델의 대응을
 검사합니다. [Core 해석기](../../testing/tree_core.jhps)는 최적화 전
 `emit-core` 출력을 읽습니다. 빈 트리와 각 키 비교 결과에 대해 조회 반복문을
@@ -323,6 +323,16 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 [다섯 등식](../../proof/theorems/transitions.jhp)이 각 경우를 나타내는 식과
 `insertA`, `insertB`를 연결합니다.
 
+[AVL 삭제](../../testing/tree_delete.jhps)는 빈 트리, 자식이 최대 하나인 루트의
+제거, 양쪽 재귀 호출, 후속 키 대입과 높이가 줄어든 뒤의 모든 복구를 포함해
+34가지 경우를 검사합니다. 해석기는 왼쪽 자식이 있을 때와 없을 때 각각
+`minimum` 루프를 한 번 실행합니다. 반복하면 왼쪽 자식으로 내려가야 하고
+반환하면 마지막 키를 돌려줘야 합니다. 자식이 둘이면 `avl_erase`가 이 키를
+저장하고 오른쪽 부분 트리에서 지워야 합니다. [단계별 등식](../../proof/theorems/avl_layers.jhp)이
+이 동작과 정렬된 트리에서의 최솟값 추출을 연결합니다. 재귀 호출 결과는
+높이 인덱스가 있는 모델과 일치한다고 가정합니다. `jbuild test delete-frames`는
+선택한 키, 재귀 호출, 루프와 남은 노드를 바꾼 경우를 검사합니다.
+
 이 검사는 Core 명령과 필드 오프셋 해석, 경우의 열거, 유한하고 겹치지 않는
 트리의 분리 방식을 신뢰합니다. 새 메모리 할당 성공, 모델의 순서와 일치하는
 부호 있는 정수 비교, 한 워드에 들어가는 높이를 가정합니다. `height`,
@@ -341,7 +351,7 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 테스트는 이를 `proof/theorems/balance.jhp`에 나누어 붙입니다. 커널은
 함수형 삽입을 계산하고 실제 힙에서 읽은 모든 키, 연결 구조와 색을 대조합니다.
 입력 노드 8개까지 검사합니다. 기계 의미론에서 가변 자료구조의 전체 갱신
-과정을 유도하는 커널 증명과 라이브러리의 제자리 삭제에 대한 일반 증명은
+과정을 유도하는 커널 증명과 레드 블랙 트리의 제자리 삭제에 대한 일반 증명은
 남아 있습니다.
 
 ## 컴파일러 모델

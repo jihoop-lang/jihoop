@@ -316,7 +316,7 @@ It proves equality of the key, resulting tree and height change.
 
 ## Relate mutable Core to the tree models
 
-Run `jbuild test tree-layers pointer-refinement` to check the mutable
+Run `jbuild test tree-layers delete-layers pointer-refinement` to check the mutable
 [standard library](../lib/std/verified/balanced.jhp) against these models.
 The [Core interpreter](../testing/tree_core.jhps) reads unoptimized
 `emit-core` output. It runs one lookup iteration on an empty tree and
@@ -340,6 +340,18 @@ black root. The kernel checks the resulting shapes and the in-order
 sequence across repairs. [Five equations](../proof/theorems/transitions.jhp)
 link the case expressions to `insertA` and `insertB`.
 
+For [AVL deletion](../testing/tree_delete.jhps), 34 cases cover the empty
+tree, unlinking a root with at most one child, both recursive directions,
+successor replacement and all repairs after a child shrinks. The
+interpreter checks one iteration of `minimum` with and without a left
+child. A back edge must select that child. A return must give the last
+key. With two live children, `avl_erase` must store this key and remove
+it from the right subtree. The [layer equations](../proof/theorems/avl_layers.jhp)
+connect that operation to indexed extraction on an ordered tree.
+The recursive call still assumes the corresponding indexed result.
+`jbuild test delete-frames` checks changes to the selected key, recursive
+operation, loop and retained nodes.
+
 These checks trust the interpretation of Core instructions and field
 offsets, the case enumeration and the framing of disjoint, finite trees.
 They assume successful fresh allocation, signed comparisons that agree
@@ -360,8 +372,8 @@ below. The test appends them in batches to `proof/theorems/balance.jhp`.
 For each concrete insertion, the kernel reduces the functional insertion
 and compares every key, link shape and color with the reified heap.
 This covers inputs through eight nodes. A kernel proof of complete
-mutable updates from machine semantics and a general proof for the
-library's in-place deletion algorithms remain open.
+mutable updates from machine semantics and a general proof for in-place
+red-black deletion remain open.
 
 ## Compiler model
 

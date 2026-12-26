@@ -1,6 +1,6 @@
 // Symbolic one-step semantics of the actual balanced tree Core. An opaque
-// subtree can be empty. Only the checked height and red helpers may inspect
-// it. The recursive call consumes a strict child and returns its abstract
+// subtree can be empty. Only checked summaries may inspect it. A
+// recursive call consumes a strict child and returns its abstract
 // result. All other field reads and writes must name an exposed node.
 import "driver.jhps" { compiler, invoke }
 import "refinement.jhps" { helpers }
@@ -11,7 +11,8 @@ let signatures = {
     "refresh":[1,"*Node"], "rotate_left":[1,"*Node"], "rotate_right":[1,"*Node"],
     "balance":[1,"*Node"], "avl_insert":[3,"*Node"], "red":[1,"bool"],
     "lean_left":[1,"*Node"], "lean_right":[1,"*Node"], "flip":[1,"()"],
-    "repair":[1,"*Node"], "put":[3,"*Node"], "rb_insert":[3,"*Node"]
+    "repair":[1,"*Node"], "put":[3,"*Node"], "rb_insert":[3,"*Node"],
+    "minimum":[1,"i64"], "avl_erase":[2,"*Node"]
 }
 
 fn checked_helpers(body) {
@@ -30,46 +31,9 @@ fn checked_helpers(body) {
     ], "leaf helper changed")
 }
 
-pub fn program(change=null) {
-    let core = invoke([compiler,"emit-core","-O0","examples/collections.jhp"],output=null).stdout.decode()
-    let put = str(path.absolute("lib/std/verified/balanced.jhp")) + "::put"
-    assert(put in core)
-    let sections = ("\n" + core.replace(put,"put")).split("\nfn ")
-    let bodies = {}
-    for section in sections[1:] {
-        let header, lines = section.split_once("\n")
-        let name = header.split_once(" (")[0]
-        if !(name in signatures) { continue }
-        let sig = signatures[name]
-        assert(header == "{name} ({sig[0]} words) -> {sig[1]}" && !(name in bodies))
-        var src = lines.trim()
-        if change != null && name == change[0] {
-            src = src.replace(change[1],change[2])
-            assert(src != lines.trim())
-        }
-        bodies[name] = [line.trim() for line in src.split("\n")]
-    }
-    assert(len(bodies) == len(signatures))
-    checked_helpers(fn (name) { bodies[name] })
-    let functions = {}
-    for name in bodies.keys() {
-        let code = [row.split(" ") for row in bodies[name]]
-        let labels = {}
-        for pc in range(len(code)) {
-            if code[pc][0] == "label" {
-                let target = code[pc][1]
-                assert(len(code[pc]) == 2 && !(target in labels))
-                labels[target] = pc
-            }
-        }
-        functions[name] = {"code":code,"labels":labels}
-    }
-    functions
-}
-
 pub fn machine(program, kind, order) {
     {"program":program,"kind":kind,"order":order,"nodes":{},"frames":{},
-        "result":null,"used":false,"fuel":2048}
+        "result":null,"used":false,"fuel":2048,"successor":false,"minimum":false,"unlink":false}
 }
 
 // AVL cached heights are n + delta. A comparison subtracts the same
@@ -106,7 +70,7 @@ pub fn expose(s, name, key, left, right, red=0) {
     s.nodes[p] = node
     // A hole stands for the old child, consumed by the induction step.
     // Its parent must recompute its cached height before returning.
-    if left != "hole" && right != "hole" &&
+    if s.kind != "lookup" && !s.unlink && left != "hole" && right != "hole" &&
         (left == 0 || left in s.frames || s.nodes[left].height != null) &&
         (right == 0 || right in s.frames || s.nodes[right].height != null) {
         node.height = measured(s,node)
@@ -129,7 +93,10 @@ fn compare(s, op, a, b) {
     }
     if a == "query" && b in s.order {
         relation = s.order[b]
-    } else if a in s.nodes && b == 0 && op in ["eq","ne"] {
+    } else if b == 0 && op in ["eq","ne"] && (a in s.nodes ||
+        (a in s.frames && s.kind == "AVL" && s.frames[a].height[1] > 0) ||
+        (a == "hole" && s.successor && !s.used) || (s.operation == "minimum" && a == "@l")) {
+        // Exposed nodes, the live left child, and positive indexed heights prove non-nullness.
         relation = 1
     } else {
         assert(type(a) == "int" && type(b) == "int", "comparison needs known values")
@@ -155,8 +122,22 @@ fn helper(s, name, args) {
 fn execute(s, name, args, depth) {
     assert(depth < 16 && len(args) == signatures[name][0])
     if name in ["height","red","refresh","leaf"] { return helper(s,name,args) }
+    if name == "minimum" && depth > 0 {
+        assert(s.successor && !s.used && !s.minimum && args[0] == "hole", "invalid successor source")
+        s.minimum = true
+        return "successor"
+    }
+    if name == "avl_erase" && args[0] == "hole" {
+        assert(s.operation == "avl_erase", "wrong recursive operation")
+        let expected = if s.successor { "successor" } else { "query" }
+        assert(!s.used && args[1] == expected && s.result != null && s.minimum == s.successor,
+            "invalid deletion frame")
+        s.used = true
+        return s.result
+    }
     if name in ["avl_insert","put"] && args[1] == "hole" {
-        assert(name == (if s.kind == "AVL" { "avl_insert" } else { "put" }))
+        let expected = if s.operation == "rb_insert" { "put" } else { s.operation }
+        assert(name == expected, "wrong recursive operation")
         assert(!s.used && args[0] == "arena" && args[2] == "query" && s.result != null,
             "invalid recursive frame")
         s.used = true
@@ -175,6 +156,9 @@ fn execute(s, name, args, depth) {
                 assert(pc == 2 && f.code[0] == ["%2","=","copy","%0","1"])
                 // Nothing else is guaranteed to be live across a back edge.
                 reg = {"%1":reg["%1"],"%2":reg["%2"]}
+            } else if name == "minimum" && w[1] == "L0" {
+                assert(pc == 2 && f.code[0] == ["%1","=","copy","%0","1"])
+                reg = {"%1":reg["%1"]}
             }
         } else if w[0] in ["unless","jump"] {
             if w[0] == "unless" {
@@ -183,7 +167,12 @@ fn execute(s, name, args, depth) {
             } else { assert(len(w) == 2) }
             let target = f.labels[w[len(w)-1]]
             if target < pc {
-                assert(name == "contains" && target == 1 && reg["%1"] == "query" &&
+                if name == "minimum" {
+                    assert(target == 1 && f.code[1] == ["label","L0"] &&
+                        reg["%1"] == "@l", "minimum must descend left")
+                    return reg["%1"]
+                }
+                assert(name == "contains" && f.code[1] == ["label","L0"] && target == 1 && reg["%1"] == "query" &&
                     reg["%2"] in s.frames, "loop must descend to a strict child")
                 return reg["%2"]
             }
@@ -192,11 +181,17 @@ fn execute(s, name, args, depth) {
             assert(len(w) == 3)
             if signatures[name][1] == "()" { assert(w[2] == "0"); return null }
             assert(w[2] == "1")
+            // A return is a value, never a recursive transition.
+            if name == "contains" { assert(reg[w[1]] in [0,1], "lookup must return a Boolean") }
+            if name == "minimum" { assert(reg[w[1]] == "x", "minimum must return a key") }
             return reg[w[1]]
         } else if w[0] == "store" {
             assert(s.kind != "lookup" && len(w) == 4, "read-only lookup")
             let node, key = field(s,reg[w[2]],int(w[3]))
-            assert(key in ["left","right","red"], "unverified store")
+            if key == "key" {
+                assert(name == "avl_erase" && s.minimum && reg[w[2]] == "@root" &&
+                    reg[w[1]] == "successor", "unverified successor store")
+            } else { assert(key in ["left","right","red"], "unverified store") }
             node[key] = reg[w[1]]
         } else if w[0] == "call" || w[2] == "call" {
             let call = if w[0] == "call" { w } else { w[2:] }
@@ -237,14 +232,19 @@ fn execute(s, name, args, depth) {
 }
 
 pub fn run_step(s, name, root) {
-    let args = if name == "contains" { [root,"query"] } else { ["arena",root,"query"] }
-    let result = execute(s,name,args,0)
+    s.operation = name
+    let args = if name in ["contains","avl_erase"] { [root,"query"] } else { ["arena",root,"query"] }
+    let result = execute(s,name,if name == "minimum" { [root] } else { args },0)
+    assert(s.minimum == s.successor, "missing successor lookup")
+    assert(!s.unlink || result != root, "removed root still reachable")
     assert(s.used == (s.result != null), "the selected recursive call must occur exactly once")
     result
 }
 
-// Every exposed node and every opaque subtree must occur once. Check
-// the final cached height against the final links before erasing it.
+// Every retained node and opaque subtree must occur once. Check each
+// final cached height against its final links. The pre-repair traversal
+// plugs the recursive result into the hole and promotes the successor
+// when the removed root had two children.
 pub fn reify(s, root, before=false) {
     let visited = {}
     fn visit(p) {
@@ -262,10 +262,67 @@ pub fn reify(s, root, before=false) {
         if !before { assert(node.height == measured(s,node), "incorrect cached height") }
         assert(node.red in [0,1])
         let color = if node.red == 1 { "true" } else { "false" }
-        let key = if node.key == "query" { "k" } else { node.key }
+        var key = if node.key == "query" { "k" } else { node.key }
+        if before && s.successor && p == "@root" { key = "successor" }
         "node({color},{left},{key},{right})"
     }
     let tree = visit(root)
+    if s.unlink {
+        assert(!("@root" in visited) && "@root" in s.nodes, "removed root still reachable")
+        visited["@root"] = true
+    }
     assert(len(visited) == len(s.frames)+len(s.nodes), "lost subtree or node")
     tree
+}
+
+// Check the leftmost recurrence on an arbitrary nonempty input. Forget
+// every register except the loop variable at the header. The right
+// subtree remains unknown, including whether it is empty.
+fn check_minimum(code) {
+    for nonempty in [false,true] {
+        let s = machine(code,"lookup",{})
+        let l = if nonempty { frame(s,"l") } else { 0 }
+        let root = expose(s,"root","x",l,frame(s,"r"))
+        let result = run_step(s,"minimum",root)
+        if nonempty { assert(result == l,"minimum must descend left") }
+        else { assert(result == "x","minimum must read the last key") }
+    }
+}
+
+pub fn program(change=null) {
+    let core = invoke([compiler,"emit-core","-O0","examples/collections.jhp"],output=null).stdout.decode()
+    let put = str(path.absolute("lib/std/verified/balanced.jhp")) + "::put"
+    assert(put in core)
+    let sections = ("\n" + core.replace(put,"put")).split("\nfn ")
+    let bodies = {}
+    for section in sections[1:] {
+        let header, lines = section.split_once("\n")
+        let name = header.split_once(" (")[0]
+        if !(name in signatures) { continue }
+        let sig = signatures[name]
+        assert(header == "{name} ({sig[0]} words) -> {sig[1]}" && !(name in bodies))
+        var src = lines.trim()
+        if change != null && name == change[0] {
+            src = src.replace(change[1],change[2])
+            assert(src != lines.trim())
+        }
+        bodies[name] = [line.trim() for line in src.split("\n")]
+    }
+    assert(len(bodies) == len(signatures))
+    checked_helpers(fn (name) { bodies[name] })
+    let functions = {}
+    for name in bodies.keys() {
+        let code = [row.split(" ") for row in bodies[name]]
+        let labels = {}
+        for pc in range(len(code)) {
+            if code[pc][0] == "label" {
+                let target = code[pc][1]
+                assert(len(code[pc]) == 2 && !(target in labels))
+                labels[target] = pc
+            }
+        }
+        functions[name] = {"code":code,"labels":labels}
+    }
+    check_minimum(functions)
+    functions
 }
