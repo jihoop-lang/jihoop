@@ -405,6 +405,15 @@ out/jproof out/sphere.jcube out/sphere.jgoals
 확인한 뒤에야 분기를 받아들입니다. `jbuild test cube-moving-boxes cube-slide cube-slide-errors`로
 짧은 식을 직접 계산한 결과와 내보낸 끝점을 대조해 보세요.
 
+점 생성자의 필드는 선언 순서로 옮기며, 뒤의 필드 타입에는 앞선 필드를
+채운 경로가 쓰일 수 있습니다. 재귀적인 점은 구조를 따라 옮기고 재귀적인
+경로는 양 끝점과 함께 옮깁니다. 결과 인덱스가 요청한 인덱스와 다르면
+인덱스 타입에서 정사각형을 채운 뒤 남은 변을 따라 생성자를 옮깁니다.
+[매개변수 검사](../../tests/parameter_transport.jhp)에는 세 번째 인덱스가
+앞의 두 인덱스 사이의 경로인 예도 있습니다. `jbuild test cube-parameters`로
+각 계산을 컴파일러가 내보낸 끝점과 대조하고 잘못된 필드 순서와 누락을
+검사할 수 있습니다.
+
 [부호 없는 정수 법칙](../../examples/word_laws.jhp)을 검사할 때 `jproof`는
 각 피연산자의 폭을 복원하고 전제마다 타입과 증명을 확인한 뒤 이들로 만든
 함의에 비트벡터 결정 절차를 실행합니다. 증명 파일에서 `uint 16`은 `UInt16`,

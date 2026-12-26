@@ -429,6 +429,16 @@ reader checks both the index movement and the outer box before accepting
 the method. Run `jbuild test cube-moving-boxes cube-slide cube-slide-errors`
 to compare compact expressions with the exported endpoints.
 
+For a point constructor the checker moves fields in declaration order.
+Later field types can use the earlier fillers. A recursive point moves
+structurally and a recursive path moves with both of its endpoints.
+If the resulting index differs from the one requested, the checker
+fills a square in the index types and moves the constructor along the
+remaining edge. The [parameter tests](../tests/parameter_transport.jhp)
+include a third index that is a path between the first two. Run
+`jbuild test cube-parameters` to check each reduction against the
+compiler's endpoint and reject a swapped or missing field.
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
