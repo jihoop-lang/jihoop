@@ -5,6 +5,67 @@ symbolic check before optimization. The compiler follows each branch
 with constraints on the inputs. The check covers all signed 64-bit
 values that satisfy the preconditions. It needs no external solver.
 
+## Verify unsigned words
+
+A verified function with an unsigned return type, or a Boolean result and
+at least one unsigned input, uses fixed-width bit vectors. It may take
+`u8`, `u16`, `u32`, `u64` and `bool` arguments. Every arithmetic operation in
+the contract wraps at its operand width. For example, a byte increment
+satisfies `result == x + 1` even for 255. Claiming `result > x` gives the
+counterexample `inc(255)` with result 0. To rule out overflow, bound the
+input or widen the operands before addition.
+
+```jihoop check
+verified fn inc(x: u8) -> u8
+    requires x < 255
+    ensures result > x
+    ensures (result as u16) == (x as u16) + 1
+{
+    x + 1
+}
+
+verified fn highBit(x: u64) -> bool
+    ensures result == (x >= 0x8000_0000_0000_0000u64)
+{
+    (x >> 63) == 1
+}
+```
+
+Use `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, comparisons, Boolean
+operators and casts between unsigned widths. Operands must have the same
+width except for shift counts. A bare numeral takes the other operand's
+width, or 64 bits for two bare numerals and for shift counts. An explicit
+suffix fixes the width. Shifts use the low six count bits. Right shifts
+of unsigned words fill with zeros. `old(x)` and `x` both name the incoming
+argument. Guard divisors against zero, including in the specification.
+Boolean operators short-circuit. Every function must admit some input.
+
+The [word examples](../examples/verified_bits.jhp) include packing two
+bytes, undoing a variable rotation, averaging without losing the carry
+and saturating addition with a checked call.
+
+```sh
+jbuild build jproof
+out/jihoop check --bv-proof out/words.jbv examples/verified_bits.jhp
+out/jproof out/words.jbv
+out/jihoop run -O3 examples/verified_bits.jhp
+```
+
+The `JBV 1` file records widths, typed predicates and unoptimized Core.
+`jproof` reconstructs reduced ordered binary decision diagrams from the
+graph. It checks branch coverage, return widths, every admitted input
+and all preconditions at direct calls. A second, previously reviewed
+`.jbv` file as an argument also requires a byte-for-byte program match.
+A valid graph alone establishes the contracts it carries. The source
+translation, optimizer and machine code remain outside that check.
+
+Only forward branches and direct calls to verified word functions are
+supported. The checker accepts at most 16 arguments, 128 functions per
+graph and 4,096 slots per function. A single root check stops at
+524,288 decision nodes or its work or storage limit. Multiplication
+and division with two wide symbolic operands can reach these limits.
+Exhaustion stops verification without accepting a partial proof.
+
 ## Specify a maximum
 
 ```jihoop check

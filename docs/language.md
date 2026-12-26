@@ -113,6 +113,9 @@ of the count. Right shift copies the sign bit for signed values and
 shifts zeros into unsigned values. `as` narrows to the low bits or widens
 according to the source's signedness. For example, `300 as u8` is 44.
 
+See [unsigned word verification](symbolic.md) for modular contracts and
+checks that rule out overflow.
+
 ### Floating point
 
 A decimal point between digits, an exponent or a suffix makes a floating

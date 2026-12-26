@@ -1,0 +1,200 @@
+// All decision nodes are reconstructed from the typed contract and
+// actual Core slots. Neither an assumed result nor a path list is input.
+struct BitEngine {
+    b: *BitLogic
+    program: *BVProgram
+    root: *Function
+    report: *BitReport
+    dest: *Arena
+    steps: i64
+}
+
+fn bv_require(e: *BitEngine, path: *Bit, goal: *Bit, reason: *u8, result: *Bits) {
+    let b = e.b
+    if e.report.failure != null || goal == b.one || path == b.zero { return }
+    let bad = bit_and(b, path, bit_not(b, goal))
+    if bad == b.zero { return }
+    var inputs = zeroed([BIT_INPUTS]i64)
+    witness_bits(b, bad, &inputs[0])
+    let msg = buffer(e.dest)
+    append_string(msg, "bit-vector counterexample: ")
+    append_string(msg, e.root.name)
+    append_string(msg, "(")
+    var digits = zeroed(NumberBuffer)
+    var i = 0
+    while i < e.root.inputs {
+        if i > 0 { append_string(msg, ", ") }
+        append_string(msg, format_u64(&digits, inputs[i] as u64))
+        i += 1
+    }
+    append_string(msg, ") ")
+    append_string(msg, reason)
+    if result != null {
+        append_string(msg, ", got ")
+        append_string(msg, format_u64(&digits, evaluate_bits(b, result, &inputs[0]) as u64))
+    }
+    e.report.failed = e.root.id
+    e.report.failure = as_c_string(msg)
+}
+
+fn bv_apply(e: *BitEngine, path: *Bit, op: i64, left: *Bits, right: *Bits, core: bool, width: i64) -> *Bits {
+    let b = e.b
+    if bv_division(op) {
+        let zero = bits_zero_above(b, right, 0)
+        bv_require(e, path, bit_not(b, zero), "division by zero", null)
+        if core && (op == DIV || op == BV_MOD) {
+            let sign = bit_or(b, left.bit[63], right.bit[63])
+            bv_require(e, path, bit_not(b, sign), "expected nonnegative Core division operands", null)
+        }
+    }
+    if e.report.failure != null { return left }
+    bits_compute(b, op, left, right, core, width)
+}
+
+fn bv_eval(e: *BitEngine, x: *BVExpr, args: **Bits, path: *Bit) -> *Bits {
+    let b = e.b
+    if path == b.zero || e.report.failure != null { return literal_bits(b, 0) }
+    if x.op == GET { return args[x.n] }
+    if x.op == LIT { return literal_bits(b, x.n) }
+    let a = bv_eval(e, x.left, args, path)
+    if x.op == BV_CAST { return narrow_bits(b, a, x.width) }
+    if x.op == NOT { return truth_bits(b, bit_not(b, a.bit[0])) }
+    // Contract Boolean operators also short-circuit. An unreachable
+    // denominator therefore imposes no nonzero obligation.
+    if x.op == BOTH {
+        let r = bv_eval(e, x.right, args, bit_and(b, path, a.bit[0]))
+        return truth_bits(b, bit_and(b, a.bit[0], r.bit[0]))
+    }
+    if x.op == EITHER {
+        let r = bv_eval(e, x.right, args, bit_and(b, path, bit_not(b, a.bit[0])))
+        return truth_bits(b, bit_or(b, a.bit[0], r.bit[0]))
+    }
+    let t = bv_eval(e, x.right, args, path)
+    bv_apply(e, path, x.op, a, t, false, x.width)
+}
+
+struct BitState {
+    path: *Bit
+    values: **Bits
+}
+
+fn bv_state(b: *BitLogic, f: *Function, path: *Bit, copy: **Bits, count: i64) -> *BitState {
+    bit_alloc(b, size_of(BitState) + size_of(*Bits) * f.slots)
+    let s = alloc_one(BitState, b.mem)
+    s.path = path
+    s.values = alloc_array(*Bits, b.mem, f.slots)
+    var i = 0
+    while i < count { s.values[i] = copy[i]; i += 1 }
+    s
+}
+
+// In a forward-only graph all predecessors have run by the time a
+// label is visited. Keep only slots initialized on every live path.
+fn bv_merge(b: *BitLogic, f: *Function, states: **BitState, pc: i64, s: *BitState) {
+    if s.path == b.zero { return }
+    if pc >= f.length { fatal("bit-vector execution fell off the end") }
+    let old = states[pc]
+    if old == null { states[pc] = s; return }
+    if bit_and(b, old.path, s.path) != b.zero { fatal("overlapping bit-vector control paths") }
+    var i = 0
+    while i < f.slots {
+        let a = old.values[i]
+        let t = s.values[i]
+        if a == null || t == null { old.values[i] = null }
+        else { old.values[i] = choose_bits(b, s.path, t, a) }
+        i += 1
+    }
+    old.path = bit_or(b, old.path, s.path)
+}
+
+fn bv_slot(s: *BitState, index: i64) -> *Bits {
+    let x = s.values[index]
+    if x == null { fatal("uninitialized bit-vector slot") }
+    x
+}
+
+// A call runs the earlier function's exact graph on the caller's
+// arguments. Its guard is an obligation at this call site.
+fn bv_execute(e: *BitEngine, id: i64, args: **Bits, path: *Bit, depth: i64) -> *Bits {
+    if depth > 64 { fatal("bit-vector call depth exceeded") }
+    let b = e.b
+    let f = e.program.functions + id
+    let sig = e.program.types + id
+    if depth != 0 {
+        var n = 0
+        while n < f.inputs {
+            if args[n] == null { fatal("uninitialized bit-vector argument") }
+            bv_require(e, path, bits_zero_above(b, args[n], sig.widths[n]), "argument exceeds declared width", null)
+            n += 1
+        }
+        let guard = bv_eval(e, sig.guard, args, path)
+        bv_require(e, path, guard.bit[0], "callee precondition failed", null)
+    }
+    bit_alloc(b, size_of(*BitState) * f.length)
+    let states = alloc_array(*BitState, b.mem, f.length)
+    states[0] = bv_state(b, f, path, args, f.inputs)
+    var result = literal_bits(b, 0)
+    var returned = b.zero
+    var pc = 0
+    while pc < f.length && e.report.failure == null {
+        e.steps += 1
+        if e.steps > 524288 { fatal("bit-vector execution limit exceeded") }
+        let i = f.code + pc
+        let s = states[pc]
+        pc += 1
+        if s == null { continue }
+        let op = i.op
+        if op == JUMP { bv_merge(b, f, states, i.target, s); continue }
+        if op == RETURN {
+            let value = bv_slot(s, i.x)
+            bv_require(e, s.path, bits_zero_above(b, value, sig.widths[f.inputs]), "result exceeds declared width", value)
+            result = choose_bits(b, s.path, value, result)
+            returned = bit_or(b, returned, s.path)
+            continue
+        }
+        if op == UNLESS {
+            e.report.branches += 1
+            let test = bv_slot(s, i.x)
+            bv_require(e, s.path, bits_zero_above(b, test, 1), "expected a Boolean branch", null)
+            let cond = test.bit[0]
+            let skip = bit_and(b, s.path, bit_not(b, cond))
+            if skip != b.zero {
+                let branch = bv_state(b, f, skip, s.values, f.slots)
+                bv_merge(b, f, states, i.target, branch)
+            }
+            s.path = bit_and(b, s.path, cond)
+        } else if op == LIT { s.values[i.dst] = literal_bits(b, i.x) }
+        else if op == COPY { s.values[i.dst] = bv_slot(s, i.x) }
+        else if op == CALL { s.values[i.dst] = bv_execute(e, i.target, s.values + i.x, s.path, depth + 1) }
+        else if op != LABEL {
+            s.values[i.dst] = bv_apply(e, s.path, op, bv_slot(s, i.x), bv_slot(s, i.y), true, 64)
+        }
+        if e.report.failure == null { bv_merge(b, f, states, pc, s) }
+    }
+    if e.report.failure == null && returned != path { fatal("incomplete bit-vector return coverage") }
+    result
+}
+
+fn bv_check_function(e: *BitEngine) {
+    let f = e.root
+    let sig = e.program.types + f.id
+    let b = e.b
+    var args = zeroed([17]*Bits)
+    var i = 0
+    while i < f.inputs {
+        args[i] = input_bits(b, i, sig.widths[i])
+        i += 1
+    }
+    let guard = bv_eval(e, sig.guard, &args[0], b.one).bit[0]
+    if e.report.failure != null { return }
+    if guard == b.zero {
+        e.report.failure = "bit-vector precondition excludes every input"
+        e.report.failed = f.id
+        return
+    }
+    let result = bv_execute(e, f.id, &args[0], guard, 0)
+    if e.report.failure != null { return }
+    args[f.inputs] = result
+    let post = bv_eval(e, sig.post, &args[0], guard)
+    bv_require(e, guard, post.bit[0], "postcondition failed", result)
+}

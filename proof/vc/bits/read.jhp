@@ -1,0 +1,135 @@
+// Contract widths are intrinsic. Core itself operates on 64-bit slots.
+// The reader derives all expression types before evaluating any paths.
+struct BVExpr {
+    op: i64
+    width: i64
+    n: i64
+    left: *BVExpr
+    right: *BVExpr
+}
+
+struct BVSignature {
+    widths: [17]i64
+    guard: *BVExpr
+    post: *BVExpr
+}
+
+struct BVProgram {
+    count: i64
+    functions: *Function
+    types: *BVSignature
+}
+
+fn bv_width(r: *Reader) -> i64 {
+    let w = natural(r, 64)
+    if w != 1 && w != 8 && w != 16 && w != 32 && w != 64 { fatal("invalid bit-vector width") }
+    w
+}
+
+fn bv_expression(r: *Reader, sig: *BVSignature, size: i64, depth: i64) -> *BVExpr {
+    r.nodes += 1
+    if depth > 96 || r.nodes > 65536 { fatal("bit-vector expression limit exceeded") }
+    expect(r, " ")
+    let s = token(r)
+    let x = alloc_one(BVExpr, r.mem)
+    if equal(s, "lit") {
+        x.op = LIT
+        x.width = bv_width(r)
+        x.n = integer(r)
+        if x.width != 64 && (x.n < 0 || (x.n >> x.width) != 0) {
+            fatal("bit-vector literal out of range")
+        }
+        return x
+    }
+    if equal(s, "get") {
+        x.op = GET
+        x.n = natural(r, size - 1)
+        x.width = sig.widths[x.n]
+        return x
+    }
+    if equal(s, "cast") {
+        x.op = BV_CAST
+        x.width = bv_width(r)
+        x.left = bv_expression(r, sig, size, depth + 1)
+        if x.width == 1 || x.left.width == 1 { fatal("invalid bit-vector cast") }
+        return x
+    }
+    x.left = bv_expression(r, sig, size, depth + 1)
+    let a = x.left.width
+    if equal(s, "not") {
+        if a != 1 { fatal("expected Boolean negation") }
+        x.op = NOT
+        x.width = 1
+        return x
+    }
+    x.right = bv_expression(r, sig, size, depth + 1)
+    let w = x.right.width
+    if equal(s, "both") || equal(s, "either") {
+        if a != 1 || w != 1 { fatal("expected Boolean operands") }
+        x.op = if equal(s, "both") { BOTH } else { EITHER }
+        x.width = 1
+        return x
+    }
+    x.op = operation(s)
+    if x.op == 0 { x.op = bv_operator(s) }
+    if x.op == 0 || x.op == LIT || (x.op >= BV_USHR && x.op != BV_MOD) {
+        fatal("invalid bit-vector contract operator")
+    }
+    if a != w && x.op != BV_SHL && x.op != BV_SHR { fatal("bit-vector operand width mismatch") }
+    if (a == 1 || w == 1) && x.op != EQ && x.op != NE { fatal("expected unsigned operands") }
+    x.width = if x.op >= EQ && x.op <= GE { 1 } else { a }
+    x
+}
+
+fn bv_program(r: *Reader) -> *BVProgram {
+    expect(r, "JBV 1\nfunctions")
+    let v = alloc_one(BVProgram, r.mem)
+    v.count = natural(r, 128)
+    if v.count == 0 { fatal("missing bit-vector functions") }
+    v.functions = alloc_array(Function, r.mem, v.count)
+    v.types = alloc_array(BVSignature, r.mem, v.count)
+    var id = 0
+    while id < v.count {
+        expect(r, "\nfunction")
+        if natural(r, v.count - 1) != id { fatal("invalid bit-vector function index") }
+        let f = v.functions + id
+        let sig = v.types + id
+        f.id = id
+        f.buffer = -1
+        expect(r, " ")
+        f.name = token(r)
+        f.inputs = natural(r, BIT_INPUTS)
+        f.outputs = 1
+        f.slots = natural(r, 4096)
+        f.length = natural(r, 8192)
+        if f.slots < f.inputs || f.length == 0 { fatal("invalid bit-vector frame") }
+        r.instructions += f.length
+        if r.instructions > 65536 { fatal("bit-vector instruction limit exceeded") }
+        expect(r, "\nwidths")
+        var n = 0
+        while n <= f.inputs {
+            sig.widths[n] = bv_width(r)
+            n += 1
+        }
+        expect(r, "\nrequires")
+        sig.guard = bv_expression(r, sig, f.inputs, 0)
+        expect(r, "\nensures")
+        sig.post = bv_expression(r, sig, f.inputs + 1, 0)
+        if sig.guard.width != 1 || sig.post.width != 1 { fatal("expected bit-vector predicate") }
+        expect(r, "\ncode\n")
+        f.code = alloc_array(Instruction, r.mem, f.length)
+        var pc = 0
+        while pc < f.length {
+            instruction(r, v.functions, f, pc, true)
+            let ins = f.code + pc
+            if ins.op == COPY && ins.writes != 1 { fatal("expected a single bit-vector copy") }
+            pc += 1
+        }
+        control_flow(f)
+        expect(r, "end")
+        id += 1
+    }
+    expect(r, "\nend\n")
+    if r.pos != r.size { fatal("trailing bit-vector data") }
+    v
+}

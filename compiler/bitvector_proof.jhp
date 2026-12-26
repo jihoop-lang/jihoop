@@ -1,0 +1,129 @@
+// Freeze the exact word operations before optimization. The same reader
+// checks the graph during compilation and in the standalone proof tool.
+fn bit_program(f: *Function) -> bool {
+    f != null && f.contract_item != null && f.contract_item.contract.bits != null
+}
+
+fn bit_graph(graph: *Graph, f: *Function, depth: i64) {
+    var id = 0
+    while id < graph.count {
+        if graph.functions[id] == f { return }
+        id += 1
+    }
+    if depth > 64 { error(f.name, "bit-vector call depth exceeded") }
+    var i = f.code.first
+    while i != null {
+        let op = i.kind
+        if op == OP_CALL {
+            if !bit_program(i.func) || !i.func.bits_checked { error(i.token, "expected verified bit-vector callee") }
+            bit_graph(graph, i.func, depth + 1)
+        } else if op != OP_LABEL && op != OP_JUMP && op != OP_FALSE && op != OP_IMM &&
+            op != OP_COPY && op != OP_RETURN && !(op >= OP_ADD && op <= OP_GE) && !unsigned_op(op) {
+            report(i.token, "unsupported bit-vector Core operation: ", opcode(op))
+        }
+        if i.subscript != 0 || i.heap_op != 0 { error(i.token, "unsupported bit-vector memory operation") }
+        i = i.next
+    }
+    if graph.count == 128 { error(f.name, "bit-vector function limit exceeded") }
+    function_id(graph, f)
+}
+
+fn bit_clause(b: *Buffer, x: *BitExpr) {
+    if x == null { append_string(b, " lit 1 1"); return }
+    let op = x.op
+    if op == OP_COPY || op == OP_IMM {
+        if op == OP_COPY { append_string(b, " get") }
+        else {
+            append_string(b, " lit")
+            vc_number(b, x.width)
+        }
+        vc_number(b, x.value)
+        return
+    }
+    if op == OP_EXTRACT {
+        append_string(b, " cast")
+        vc_number(b, x.width)
+    } else if op == OP_FALSE { append_string(b, " not") }
+    else if op == OP_BOTH { append_string(b, " both") }
+    else if op == OP_EITHER { append_string(b, " either") }
+    else {
+        append_string(b, " ")
+        append_string(b, opcode(op))
+    }
+    bit_clause(b, x.left)
+    if x.right != null { bit_clause(b, x.right) }
+}
+
+fn bit_function(b: *Buffer, graph: *Graph, id: i64) {
+    let f = graph.functions[id]
+    let law = f.contract_item.contract.bits
+    append_string(b, "function")
+    vc_number(b, id)
+    append_string(b, " ")
+    append_string(b, f.name.text)
+    vc_number(b, f.code.inputs)
+    vc_number(b, f.code.slots)
+    vc_number(b, graph_position(f, null))
+    append_string(b, "\nwidths")
+    var p = f.args
+    while p != null {
+        vc_number(b, unsigned_width(p.ty))
+        p = p.next
+    }
+    vc_number(b, unsigned_width(f.result))
+    append_string(b, "\nrequires")
+    bit_clause(b, law.guard)
+    append_string(b, "\nensures")
+    bit_clause(b, law.post)
+    append_string(b, "\ncode\n")
+    var i = f.code.first
+    while i != null {
+        vc_instruction(b, graph, f, i)
+        i = i.next
+    }
+    append_string(b, "end\n")
+}
+
+fn bit_artifact(mem: *Arena, c: *Compiler, root: *Function) -> *Buffer {
+    let graph = alloc_one(Graph, mem)
+    if root != null { bit_graph(graph, root, 0) }
+    else {
+        var item = c.items
+        while item != null {
+            if item.contract != null && item.contract.bits != null { bit_graph(graph, item.symbol.func, 0) }
+            item = item.next
+        }
+    }
+    if graph.count == 0 { fatal("no verified bit-vector functions to export") }
+    let b = buffer(mem)
+    append_string(b, "JBV 1\nfunctions")
+    vc_number(b, graph.count)
+    append_string(b, "\n")
+    var id = 0
+    while id < graph.count {
+        bit_function(b, graph, id)
+        id += 1
+    }
+    append_string(b, "end\n")
+    let scratch = arena()
+    let report = vc.check_bits(scratch, b, null)
+    if report.failure != null { error(graph.functions[report.failed].name, report.failure) }
+    release(scratch)
+    b
+}
+
+fn verify_bits(q: *Logic, f: *Function) {
+    resolve(q.compiler, f, null)
+    var i = f.code.first
+    while i != null {
+        if i.kind == OP_CALL {
+            if !bit_program(i.func) { error(i.token, "expected verified bit-vector callee") }
+            verify_implementation(q, i.func.contract_item)
+        }
+        i = i.next
+    }
+    let mem = arena()
+    bit_artifact(mem, q.compiler, f);
+    release(mem)
+    f.bits_checked = true
+}

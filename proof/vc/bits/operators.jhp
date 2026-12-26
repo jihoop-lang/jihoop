@@ -1,0 +1,183 @@
+// JBV shares Core framing with JVC. These extra operations are never
+// accepted by the mathematical-integer checker.
+const BV_AND = 100
+const BV_OR = 101
+const BV_XOR = 102
+const BV_SHL = 103
+const BV_SHR = 104
+const BV_USHR = 105
+const BV_MOD = 106
+const BV_UDIV = 107
+const BV_UMOD = 108
+const BV_CAST = 109
+
+fn bv_operator(name: *u8) -> i64 {
+    if equal(name, "and") { return BV_AND }
+    if equal(name, "or") { return BV_OR }
+    if equal(name, "xor") { return BV_XOR }
+    if equal(name, "shl") { return BV_SHL }
+    if equal(name, "shr") { return BV_SHR }
+    if equal(name, "ushr") { return BV_USHR }
+    if equal(name, "mod") { return BV_MOD }
+    if equal(name, "udiv") { return BV_UDIV }
+    if equal(name, "umod") { return BV_UMOD }
+    0
+}
+
+fn bits_zero_above(b: *BitLogic, x: *Bits, width: i64) -> *Bit {
+    var any = b.zero
+    var i = width
+    while i < 64 {
+        any = bit_or(b, any, x.bit[i])
+        i += 1
+    }
+    bit_not(b, any)
+}
+
+// Compare from low to high. A more significant difference supersedes
+// all the earlier ones. Only actual Core comparisons have a sign bit.
+fn bits_less(b: *BitLogic, x: *Bits, y: *Bits, signed: bool) -> *Bit {
+    var less = b.zero
+    var i = 0
+    while i < 64 {
+        if x.bit[i] != y.bit[i] {
+            let diff = bit_xor(b, x.bit[i], y.bit[i])
+            let positive = if i == 63 && signed { x.bit[i] } else { y.bit[i] }
+            less = select_bit(b, diff, positive, less)
+        }
+        i += 1
+    }
+    less
+}
+
+fn bits_compare(b: *BitLogic, op: i64, x: *Bits, y: *Bits, signed: bool) -> *Bit {
+    if op == LT { return bits_less(b, x, y, signed) }
+    if op == GT { return bits_less(b, y, x, signed) }
+    if op == LE { return bit_not(b, bits_less(b, y, x, signed)) }
+    if op == GE { return bit_not(b, bits_less(b, x, y, signed)) }
+    var diff = b.zero
+    var i = 0
+    while i < 64 {
+        diff = bit_or(b, diff, bit_xor(b, x.bit[i], y.bit[i]))
+        i += 1
+    }
+    if op == NE { return diff }
+    bit_not(b, diff)
+}
+
+// Two's complement subtraction is addition of the inverted word with
+// the initial carry set. Each bit uses exactly one full adder.
+fn bits_add(b: *BitLogic, x: *Bits, y: *Bits, sub: bool, width: i64) -> *Bits {
+    let r = literal_bits(b, 0)
+    var carry = if sub { b.one } else { b.zero }
+    var i = 0
+    while i < width {
+        let a = x.bit[i]
+        let t = if sub { bit_not(b, y.bit[i]) } else { y.bit[i] }
+        let sum = bit_xor(b, a, t)
+        r.bit[i] = bit_xor(b, sum, carry)
+        carry = select_bit(b, sum, carry, a)
+        i += 1
+    }
+    r
+}
+
+fn bits_product(b: *BitLogic, x: *Bits, y: *Bits, width: i64) -> *Bits {
+    var a = x
+    var t = y
+    var weight = 0
+    var i = 0
+    while i < width {
+        if x.bit[i] != b.zero { weight -= 1 }
+        if y.bit[i] != b.zero { weight += 1 }
+        i += 1
+    }
+    if weight > 0 { a = y; t = x }
+    var total = literal_bits(b, 0)
+    i = 0
+    while i < width {
+        if t.bit[i] != b.zero {
+            let row = literal_bits(b, 0)
+            var j = i
+            while j < width {
+                row.bit[j] = bit_and(b, a.bit[j - i], t.bit[i])
+                j += 1
+            }
+            total = bits_add(b, total, row, false, width)
+        }
+        i += 1
+    }
+    total
+}
+
+// Core masks shift counts to six bits even for narrow source types.
+// A narrow result is truncated after the full word shift.
+fn bits_shift(b: *BitLogic, op: i64, x: *Bits, y: *Bits, signed: bool) -> *Bits {
+    var word = x
+    var n = 0
+    while n < 6 {
+        if y.bit[n] != b.zero {
+            let next = new_bits(b)
+            let step = 1 << n
+            var i = 0
+            while i < 64 {
+                let src = if op == BV_SHL { i - step } else { i + step }
+                var value = b.zero
+                if src >= 0 && src < 64 { value = word.bit[src] }
+                else if signed && op == BV_SHR { value = word.bit[63] }
+                next.bit[i] = select_bit(b, y.bit[n], value, word.bit[i])
+                i += 1
+            }
+            word = next
+        }
+        n += 1
+    }
+    word
+}
+
+// Restoring unsigned division. Before the last step the partial
+// remainder fits in 63 bits because it is bounded by the input prefix.
+fn bits_divide(b: *BitLogic, x: *Bits, y: *Bits, remainder: bool, width: i64) -> *Bits {
+    let quotient = literal_bits(b, 0)
+    var rest = literal_bits(b, 0)
+    var i = width
+    while i > 0 {
+        i -= 1
+        let trial = new_bits(b)
+        trial.bit[0] = x.bit[i]
+        var j = 1
+        while j < 64 { trial.bit[j] = rest.bit[j - 1]; j += 1 }
+        let take = bit_not(b, bits_less(b, trial, y, false))
+        quotient.bit[i] = take
+        rest = trial
+        if take != b.zero {
+            rest = choose_bits(b, take, bits_add(b, trial, y, true, width), trial)
+        }
+    }
+    if remainder { return rest }
+    quotient
+}
+
+fn bv_division(op: i64) -> bool {
+    op == DIV || op == BV_UDIV || op == BV_MOD || op == BV_UMOD
+}
+
+fn bits_compute(b: *BitLogic, op: i64, x: *Bits, y: *Bits, core: bool, width: i64) -> *Bits {
+    if op >= EQ && op <= GE { return truth_bits(b, bits_compare(b, op, x, y, core)) }
+    if op == ADD || op == SUB { return bits_add(b, x, y, op == SUB, width) }
+    if op == MUL { return bits_product(b, x, y, width) }
+    if bv_division(op) { return bits_divide(b, x, y, op == BV_MOD || op == BV_UMOD, width) }
+    if op >= BV_SHL && op <= BV_USHR {
+        return narrow_bits(b, bits_shift(b, op, x, y, core), width)
+    }
+    let r = literal_bits(b, 0)
+    var i = 0
+    while i < width {
+        if op == BV_AND { r.bit[i] = bit_and(b, x.bit[i], y.bit[i]) }
+        else if op == BV_OR { r.bit[i] = bit_or(b, x.bit[i], y.bit[i]) }
+        else if op == BV_XOR { r.bit[i] = bit_xor(b, x.bit[i], y.bit[i]) }
+        else { fatal("invalid bit-vector operation") }
+        i += 1
+    }
+    r
+}

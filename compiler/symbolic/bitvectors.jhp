@@ -1,0 +1,162 @@
+// Contracts for unsigned programs use modular expressions. Keep the
+// source widths here. The independently checked Core still uses word
+// operations, including the masks that implement narrowing.
+struct BitContract {
+    guard: *BitExpr
+    post: *BitExpr
+}
+
+struct BitExpr {
+    op: i64
+    width: i64
+    value: i64
+    site: *Token
+    left: *BitExpr
+    right: *BitExpr
+    height: i64
+}
+
+fn unsigned_width(ty: *Ty) -> i64 {
+    if ty.kind == TY_BYTE || ty.kind == TY_UNSIGNED { return ty.size * 8 }
+    if ty.kind == TY_BOOL { return 1 }
+    0
+}
+
+fn bit_signature(f: *Function) -> bool {
+    if unsigned_width(f.result) > 1 { return true }
+    if f.result.kind != TY_BOOL { return false }
+    var p = f.args
+    while p != null {
+        if unsigned_width(p.ty) > 1 { return true }
+        p = p.next
+    }
+    false
+}
+
+fn bit_expr(c: *Compiler, site: *Token, op: i64, width: i64, left: *BitExpr, right: *BitExpr) -> *BitExpr {
+    let x = alloc_one(BitExpr, c.mem)
+    x.site = site
+    x.op = op
+    x.width = width
+    x.left = left
+    x.right = right
+    if left != null { x.height = left.height + 1 }
+    if right != null { x.height = higher(x.height, right.height + 1) }
+    if x.height > 96 { error(site, "bit-vector contract too deep") }
+    x
+}
+
+fn bit_literal_width(x: *BitExpr, width: i64) {
+    if width < 8 { error(x.site, "expected an unsigned literal context") }
+    x.width = width
+    if width < 64 && (x.value < 0 || (x.value >> width) != 0) {
+        error(x.site, "integer does not fit bit-vector width")
+    }
+}
+
+fn bit_operand(c: *Compiler, f: *Function, post: bool, depth: i64) -> *BitExpr {
+    let t = c.tok
+    if eat(c, "(") {
+        let x = bit_formula(c, f, post, 1, depth + 1)
+        expect(c, ")")
+        return x
+    }
+    if eat(c, "!") {
+        let x = bit_formula(c, f, post, 10, depth + 1)
+        if x.width != 1 { error(t, "expected Boolean negation") }
+        return bit_expr(c, t, OP_FALSE, 1, x, null)
+    }
+    if eat(c, "true") || eat(c, "false") {
+        let x = bit_expr(c, t, OP_IMM, 1, null, null)
+        x.value = spelled(t, "true") as i64
+        return x
+    }
+    if t.kind == TK_NUM || t.kind == TK_SIZED || t.kind == TK_WIDE || t.kind == TK_BYTE {
+        let x = bit_expr(c, take(c), OP_IMM, 0, null, null)
+        x.value = t.number
+        if t.kind == TK_SIZED { bit_literal_width(x, unsigned_width(sized_literal_type(c, t))) }
+        if t.kind == TK_BYTE { x.width = 8 }
+        return x
+    }
+    let old = spelled(t, "old") && spelled(t.next, "(")
+    if old { take(c); expect(c, "(") }
+    let name = identifier(c)
+    if old { expect(c, ")") }
+    var param = f.args
+    var slot = 0
+    while param != null && !equal(param.name.text, name.text) {
+        param = param.next
+        slot += 1
+    }
+    var width = unsigned_width(f.result)
+    if param != null {
+        width = unsigned_width(param.ty)
+        index_reference(name, param.name)
+    } else if !post || old || !spelled(name, "result") {
+        report(name, "unknown bit-vector contract parameter ", name.text)
+    }
+    let x = bit_expr(c, name, OP_COPY, width, null, null)
+    x.value = slot
+    x
+}
+
+fn bit_formula(c: *Compiler, f: *Function, post: bool, minimum: i64, depth: i64) -> *BitExpr {
+    if depth > 96 { error(c.tok, "bit-vector contract too deep") }
+    var x = bit_operand(c, f, post, depth)
+    while eat(c, "as") {
+        let site = c.prev
+        let width = unsigned_width(type_ref(c))
+        if width <= 1 || x.width == 1 { error(site, "bit-vector cast needs unsigned types") }
+        if x.width == 0 { x.width = 64 }
+        x = bit_expr(c, site, OP_EXTRACT, width, x, null)
+    }
+    while true {
+        let op = operator(c.tok)
+        let prec = precedence(op)
+        if prec < minimum { break }
+        let site = take(c)
+        let y = bit_formula(c, f, post, prec + 1, depth + 1)
+        let shift = op == OP_SHL || op == OP_SHR
+        if x.width == 0 { bit_literal_width(x, if y.width == 0 { 64 } else { y.width }) }
+        if y.width == 0 { bit_literal_width(y, if shift { 64 } else { x.width }) }
+        if !shift && x.width != y.width { error(site, "bit-vector operand width mismatch") }
+        if op == OP_BOTH || op == OP_EITHER {
+            if x.width != 1 { error(site, "expected Boolean operands") }
+        } else if (x.width == 1 || y.width == 1) && op != OP_EQ && op != OP_NE {
+            error(site, "expected unsigned operands")
+        }
+        let width = if op >= OP_EQ && op <= OP_EITHER { 1 } else { x.width }
+        x = bit_expr(c, site, op, width, x, y)
+    }
+    x
+}
+
+fn bit_clauses(c: *Compiler, f: *Function, post: bool) -> *BitExpr {
+    var clauses: *BitExpr = null
+    let keyword = if post { "ensures" } else { "requires" }
+    while eat(c, keyword) {
+        let site = c.prev
+        let x = bit_formula(c, f, post, 1, 0)
+        if x.width != 1 { error(site, "expected a Boolean bit-vector predicate") }
+        if clauses == null { clauses = x }
+        else { clauses = bit_expr(c, site, OP_BOTH, 1, clauses, x) }
+    }
+    if post && clauses == null { error(c.tok, "expected bit-vector ensures clause") }
+    clauses
+}
+
+fn read_bit_contract(c: *Compiler, f: *Function) -> *BitContract {
+    var param = f.args
+    var n = 0
+    while param != null {
+        if unsigned_width(param.ty) == 0 { error(param.name, "bit-vector parameters must be unsigned or bool") }
+        if spelled(param.name, "result") { error(param.name, "result is reserved in an inline contract") }
+        if n >= 16 { error(param.name, "at most sixteen bit-vector inputs") }
+        n += 1
+        param = param.next
+    }
+    let law = alloc_one(BitContract, c.mem)
+    law.guard = bit_clauses(c, f, false)
+    law.post = bit_clauses(c, f, true)
+    law
+}

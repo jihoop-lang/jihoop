@@ -1,0 +1,201 @@
+// Reduced ordered binary decision diagrams. Variables increase down
+// both branches. Interleave the input words starting at bit zero, so a
+// carry chain has a small frontier. Never decide equality from a hash.
+struct Bit {
+    id: i64
+    rank: i64
+    low: *Bit
+    high: *Bit
+    next: *Bit
+}
+
+struct Selection {
+    test: *Bit
+    left: *Bit
+    right: *Bit
+    value: *Bit
+}
+
+const BIT_INPUTS = 16
+const BIT_RANKS = 1024
+const BIT_BUCKETS = 65536
+
+struct BitLogic {
+    mem: *Arena
+    zero: *Bit
+    one: *Bit
+    unique: **Bit
+    cache: *Selection
+    nodes: i64
+    work: i64
+    storage: i64
+}
+
+fn bit_alloc(b: *BitLogic, bytes: i64) {
+    b.storage += bytes
+    if b.storage > 134217728 { fatal("bit-vector storage limit exceeded") }
+}
+
+fn bit_logic(mem: *Arena) -> *BitLogic {
+    let b = alloc_one(BitLogic, mem)
+    b.mem = mem
+    b.zero = alloc_one(Bit, mem)
+    b.one = alloc_one(Bit, mem)
+    b.zero.rank = BIT_RANKS
+    b.one.rank = BIT_RANKS
+    b.one.id = 1
+    b.nodes = 2
+    b.unique = alloc_array(*Bit, mem, BIT_BUCKETS)
+    b.cache = alloc_array(Selection, mem, BIT_BUCKETS)
+    b
+}
+
+fn bit_bucket(x: i64, y: i64, z: i64) -> i64 {
+    let n = x * 73856093 ^ y * 19349663 ^ z * 83492791
+    return (n ^ (n >> 17)) & (BIT_BUCKETS - 1)
+}
+
+fn decision(b: *BitLogic, rank: i64, low: *Bit, high: *Bit) -> *Bit {
+    if low == high { return low }
+    if rank < 0 || rank >= low.rank || rank >= high.rank { fatal("invalid decision order") }
+    let bucket = bit_bucket(rank, low.id, high.id)
+    var t = b.unique[bucket]
+    while t != null {
+        b.work += 1
+        if t.rank == rank && t.low == low && t.high == high { return t }
+        t = t.next
+    }
+    if b.nodes >= 524288 { fatal("bit-vector decision diagram limit exceeded") }
+    let node = alloc_one(Bit, b.mem)
+    node.id = b.nodes
+    b.nodes += 1
+    node.rank = rank
+    node.low = low
+    node.high = high
+    node.next = b.unique[bucket]
+    b.unique[bucket] = node
+    node
+}
+
+fn cofactor(n: *Bit, rank: i64, positive: bool) -> *Bit {
+    if n.rank != rank { return n }
+    if positive { return n.high }
+    n.low
+}
+
+// Shannon expansion of if test then yes else no. The direct-mapped
+// cache may evict entries during recursion and is never proof evidence.
+fn select_bit(b: *BitLogic, test: *Bit, yes: *Bit, no: *Bit) -> *Bit {
+    b.work += 1
+    if b.work > 24000000 { fatal("bit-vector work limit exceeded") }
+    if test == b.zero { return no }
+    if test == b.one || yes == no { return yes }
+    if yes == b.one && no == b.zero { return test }
+    let slot = b.cache + bit_bucket(test.id, yes.id, no.id)
+    if slot.test == test && slot.left == yes && slot.right == no { return slot.value }
+    var rank = test.rank
+    if yes.rank < rank { rank = yes.rank }
+    if no.rank < rank { rank = no.rank }
+    let low = select_bit(b, cofactor(test, rank, false), cofactor(yes, rank, false), cofactor(no, rank, false))
+    let high = select_bit(b, cofactor(test, rank, true), cofactor(yes, rank, true), cofactor(no, rank, true))
+    let result = decision(b, rank, low, high)
+    slot.test = test
+    slot.left = yes
+    slot.right = no
+    slot.value = result
+    result
+}
+
+fn bit_not(b: *BitLogic, x: *Bit) -> *Bit { select_bit(b, x, b.zero, b.one) }
+fn bit_and(b: *BitLogic, x: *Bit, y: *Bit) -> *Bit { select_bit(b, x, y, b.zero) }
+fn bit_or(b: *BitLogic, x: *Bit, y: *Bit) -> *Bit { select_bit(b, x, b.one, y) }
+
+fn bit_xor(b: *BitLogic, x: *Bit, y: *Bit) -> *Bit {
+    if x == y { return b.zero }
+    if x == b.zero { return y }
+    if y == b.zero { return x }
+    select_bit(b, x, bit_not(b, y), y)
+}
+
+struct Bits { bit: [64]*Bit }
+
+fn new_bits(b: *BitLogic) -> *Bits {
+    bit_alloc(b, size_of(Bits))
+    alloc_one(Bits, b.mem)
+}
+
+fn literal_bits(b: *BitLogic, n: i64) -> *Bits {
+    let r = new_bits(b)
+    var i = 0
+    while i < 64 {
+        r.bit[i] = if ((n >> i) & 1) != 0 { b.one } else { b.zero }
+        i += 1
+    }
+    r
+}
+
+fn input_bits(b: *BitLogic, slot: i64, width: i64) -> *Bits {
+    let r = literal_bits(b, 0)
+    var i = 0
+    while i < width {
+        r.bit[i] = decision(b, i * BIT_INPUTS + slot, b.zero, b.one)
+        i += 1
+    }
+    r
+}
+
+fn truth_bits(b: *BitLogic, t: *Bit) -> *Bits {
+    let r = literal_bits(b, 0)
+    r.bit[0] = t
+    r
+}
+
+fn choose_bits(b: *BitLogic, test: *Bit, yes: *Bits, no: *Bits) -> *Bits {
+    if yes == no || test == b.one { return yes }
+    if test == b.zero { return no }
+    let r = new_bits(b)
+    var i = 0
+    while i < 64 {
+        r.bit[i] = select_bit(b, test, yes.bit[i], no.bit[i])
+        i += 1
+    }
+    r
+}
+
+fn narrow_bits(b: *BitLogic, x: *Bits, width: i64) -> *Bits {
+    if width == 64 { return x }
+    let r = literal_bits(b, 0)
+    var i = 0
+    while i < width { r.bit[i] = x.bit[i]; i += 1 }
+    r
+}
+
+// Every nonzero node has a satisfying continuation. Prefer a zero
+// bit when both continuations are possible and fill skipped bits with 0.
+fn witness_bits(b: *BitLogic, bad: *Bit, inputs: *i64) {
+    var t = bad
+    while t != b.one {
+        if t == b.zero { fatal("missing bit-vector counterexample") }
+        if t.low != b.zero { t = t.low }
+        else {
+            let slot = t.rank % BIT_INPUTS
+            inputs[slot] = inputs[slot] | (1 << (t.rank / BIT_INPUTS))
+            t = t.high
+        }
+    }
+}
+
+fn evaluate_bits(b: *BitLogic, x: *Bits, inputs: *i64) -> i64 {
+    var n = 0
+    var i = 0
+    while i < 64 {
+        var t = x.bit[i]
+        while t.rank < BIT_RANKS {
+            let bit = (inputs[t.rank % BIT_INPUTS] >> (t.rank / BIT_INPUTS)) & 1
+            if bit == 0 { t = t.low } else { t = t.high }
+        }
+        if t == b.one { n = n | (1 << i) }
+        i += 1
+    }
+    n
+}
