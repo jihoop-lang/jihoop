@@ -43,6 +43,7 @@ and shows one remaining goal. On the next line, `exact h` closes it.
 ```sh
 out/jihoop check --goals examples/proof_search.jhp
 out/jihoop check --goal-at 13:5 examples/proof_search.jhp
+out/jihoop check --goal-at 14:6 examples/dependent_congruence.jhp
 printf '14:5\nall\n' | out/jihoop check --incremental --goal-at 13:5 examples/proof_search.jhp
 ```
 
@@ -53,6 +54,14 @@ In an incremental session, send a position or `all` on a line to select
 the next view. A blank line keeps the selection. Unchanged files reuse
 saved proof states. Insert `trace_state` in a block to inspect a single
 goal even without command-line options.
+
+The [record example](../examples/dependent_congruence.jhp) shows how
+one argument depends on two earlier proofs. At line 14 the terminal
+and editor hover both show
+`goal: PathP(path i => Data(key(i), schema(i)), u, v)`.
+The bound dimension connects the key and schema at each point of the
+path. A named family appears as `PathP(P, x, y)` and a fixed one as
+`Path(A, x, y)`.
 
 `exact?` tries a complete term. `apply?` can also leave a trailing list
 of premises for subsequent tactics. Search checks at most 256 local

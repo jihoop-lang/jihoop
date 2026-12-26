@@ -44,6 +44,7 @@ theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
 ```sh
 out/jihoop check --goals examples/proof_search.jhp
 out/jihoop check --goal-at 13:5 examples/proof_search.jhp
+out/jihoop check --goal-at 14:6 examples/dependent_congruence.jhp
 printf '14:5\nall\n' | out/jihoop check --incremental --goal-at 13:5 examples/proof_search.jhp
 ```
 
@@ -53,6 +54,14 @@ printf '14:5\nall\n' | out/jihoop check --incremental --goal-at 13:5 examples/pr
 위치나 `all`을 한 줄에 입력하면 다음에 표시할 범위를 바꿉니다. 빈 줄은 기존
 선택을 유지합니다. 파일이 그대로면 저장해 둔 증명 상태를 다시 씁니다. 블록에
 `trace_state`를 넣으면 명령행 옵션 없이도 해당 목표만 확인할 수 있습니다.
+
+[레코드 예제](../../examples/dependent_congruence.jhp)에서는 한 인자가
+앞선 두 증명에 의존합니다. 14번째 줄을 선택하면 터미널과 편집기의
+마우스 오버 도움말에 모두
+`goal: PathP(path i => Data(key(i), schema(i)), u, v)`가 표시됩니다.
+차원 `i`를 바인딩하여 경로의 각 지점에서 키와 스키마를 함께 평가합니다.
+이름이 있는 타입족은 `PathP(P, x, y)`로, 고정된 타입은 `Path(A, x, y)`로
+표시합니다.
 
 `exact?`는 목표를 닫는 항을 찾습니다. `apply?`는 뒤쪽 전제를 다음 전술에서
 풀도록 남길 수도 있습니다. 검색 대상은 지역 가정과 현재 범위에서 검사를 마친
