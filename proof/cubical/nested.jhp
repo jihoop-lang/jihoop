@@ -19,12 +19,17 @@ fn fields_of(cell: *Constructor) -> *Expr {
     t
 }
 
-// A whole field may be one of the selected parameter variables.
-// Index the parameter by its distance from the last parameter, before
-// substitution. Specializing two parameters to the same type does not
-// give a nonrecursive field an induction hypothesis.
-fn mapped_field(n: *Nested, dom: *Expr, i: i64) -> bool {
-    dom.kind == VAR && dom.index >= i && ((n.mapped >> (dom.index - i)) & 1) != 0
+// Look through branch binders in the generic signature. Count both
+// fields and branch inputs when locating the parameter. Two parameters
+// can specialize to the same type and still need different hypotheses.
+fn mapped_parameter(n: *Nested, dom: *Expr, i: i64) -> i64 {
+    var value = dom
+    var depth = i
+    while value.kind == PI { value = value.a; depth += 1 }
+    if value.kind != VAR || value.index < depth { return -1 }
+    let index = value.index - depth
+    if ((n.mapped >> index) & 1) == 0 { return -1 }
+    index
 }
 
 fn child_slot(n: *Nested, cell: *Constructor, dom: *Expr, i: i64) -> *Nested {
@@ -33,12 +38,13 @@ fn child_slot(n: *Nested, cell: *Constructor, dom: *Expr, i: i64) -> *Nested {
         return cell.nested[i]
     }
     if ((cell.recursive >> i) & 1) != 0 { return n }
-    if mapped_field(n, dom, i) { return n.targets[dom.index - i] }
+    let parameter = mapped_parameter(n, dom, i)
+    if parameter >= 0 { return n.targets[parameter] }
     null
 }
 
 fn recursive_field(n: *Nested, cell: *Constructor, dom: *Expr, i: i64) -> bool {
-    ((cell.recursive >> i) & 1) != 0 || (n != null && mapped_field(n, dom, i))
+    ((cell.recursive >> i) & 1) != 0 || (n != null && mapped_parameter(n, dom, i) >= 0)
 }
 
 fn independent(t: *Expr, forbidden: i64) {
@@ -74,12 +80,20 @@ fn check_container(k: *State, n: *Nested) {
         while i < cell.fields {
             step(k)
             let recur = ((cell.recursive >> i) & 1) != 0
-            let mapped = mapped_field(n, ty.b, i)
-            if recur {
-                if ty.b.kind == PI { fatal("recursive function in nested container") }
-                if ty.b.kind != INDUCTIVE { fatal("recursive path in nested container") }
-                independent(ty.b.c, forbidden)
-            } else if !mapped { independent(ty.b, forbidden) }
+            let mapped = mapped_parameter(n, ty.b, i) >= 0
+            if recur || mapped {
+                var result = ty.b
+                var mask = forbidden
+                while result.kind == PI {
+                    independent(result.b, mask)
+                    mask = mask << 1
+                    result = result.a
+                }
+                if recur {
+                    if result.kind != INDUCTIVE { fatal("recursive path in nested container") }
+                    independent(result.c, mask)
+                }
+            } else { independent(ty.b, forbidden) }
             forbidden = (forbidden << 1) | ((recur || mapped) as i64)
             ty = ty.a
             i += 1
@@ -140,21 +154,31 @@ fn register_nested(k: *State, root: *Inductive, t: *Expr) -> *Nested {
     n
 }
 
-fn nested_field(k: *State, cell: *Constructor, t: *Expr, i: i64, recursive: i64) {
-    if (t.free & recursive) != 0 || mentions(k, t.c, cell.owner.id) {
+fn nested_field(k: *State, cell: *Constructor, dom: *Expr, i: i64, recursive: i64) -> bool {
+    var t = dom
+    var depth = i
+    while t.kind == PI { t = t.a; depth += 1 }
+    if t.kind != INDUCTIVE || peer(k, cell.owner, t) || !mentions(k, t, cell.owner.id) { return false }
+    var arg = dom
+    while arg.kind == PI {
+        if mentions(k, arg.b, cell.owner.id) { fatal("nonpositive or dependent inductive field") }
+        arg = arg.a
+    }
+    if (dom.free & recursive) != 0 || mentions(k, t.c, cell.owner.id) {
         fatal("nested container index depends on recursion")
     }
-    if t.a == null || (t.a.free & ((1 << i) - 1)) != 0 {
-        fatal("nested container parameter depends on a field")
+    if t.a == null || (t.a.free & ((1 << depth) - 1)) != 0 {
+        fatal("nested container parameter depends on a field or branch")
     }
     // Drop the preceding fields. Keep all the outer parameters, in
     // their declaration order, even in a later member of a mutual block.
     var generic = indexed(k, INDUCTIVE, t.index, t.a, t.b, null)
-    var j = i
+    var j = depth
     while j > 0 { generic = shift(k, generic, -1); j -= 1 }
     let n = register_nested(k, cell.owner.root, generic)
     if cell.nested == null { cell.nested = alloc_array(*Nested, k.mem, cell.fields) }
     cell.nested[i] = n
+    true
 }
 
 // A container on a generating face or in an inductive index must
@@ -163,9 +187,12 @@ fn nested_field(k: *State, cell: *Constructor, t: *Expr, i: i64, recursive: i64)
 fn nested_boundary(k: *State, h: *Inductive, n: *Nested, value: *Expr, recursive: i64,
     cell: *Constructor, locals: i64) {
     step(k)
-    if value.kind == VAR && ((recursive >> value.index) & 1) != 0 {
+    var head = value
+    while head.kind == APPLY { head = head.a }
+    if head.kind == VAR && ((recursive >> head.index) & 1) != 0 {
         if cell != null {
-            let i = locals - value.index - 1
+            if value.kind == APPLY { cell.correct_faces = true }
+            let i = locals - head.index - 1
             if i < 0 || i >= cell.fields || cell.nested == null || cell.nested[i] != n {
                 fatal("wrong nested field on constructor boundary")
             }
@@ -183,11 +210,7 @@ fn nested_boundary(k: *State, h: *Inductive, n: *Nested, value: *Expr, recursive
     while field != null {
         if recursive_field(n, prior, ty.b, i) {
             let target = child_slot(n, prior, ty.b, i)
-            if target != null {
-                nested_boundary(k, h, target, field.a, recursive, cell, locals)
-            } else if cell != null {
-                structural_face(k, h, field.a, recursive, cell, locals)
-            } else { structural_index(k, h, field.a, h.params + locals, recursive) }
+            structural_argument(k, h, target, field.a, ty.b, recursive, cell, locals)
         } else if cell == null && ((field.a.free & recursive) != 0 || mentions(k, field.a, h.id)) {
             fatal("ordinary inductive index argument depends on recursion")
         }

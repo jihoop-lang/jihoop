@@ -91,6 +91,6 @@ out/jproof out/trees.jcube out/trees.jgoals
   over the motive. A [generating face](hit.md) may also apply an
   earlier branch function, as in `Path(T, f(false), f(true))`.
   See the [checked examples](../tests/branch_fields.jhp).
-- [Nested containers](nested.md) have their own restrictions. A field
-  like `Bool -> List(Tree)` combines two recursion patterns and is
-  outside this rule. The [usual checking limits](cubical.md) apply.
+- [Nested containers](nested.md#choose-a-forest-by-a-branch) can occur
+  in the result, as in `Bool -> List(Tree)`. Their parameters cannot
+  depend on a branch input. The [usual checking limits](cubical.md) apply.

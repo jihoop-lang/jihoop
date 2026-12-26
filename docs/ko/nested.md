@@ -62,6 +62,47 @@ out/jproof out/tree.jcube out/tree.jgoals
 [트리 예제를 열어](https://jihoop-lang.github.io/jihoop/?example=nested_induction#playground)
 `head(i)`와 `tail(i)`를 바꿔 보세요.
 
+## 가지별로 자식 목록 고르기
+
+노드가 키마다 자식 목록 하나를 돌려줄 수 있습니다. 아래의 `node` 절에서
+`go`는 `Bool -> Forest(Rose)` 타입입니다. `go(b)`는 가지 `b`의 원래
+목록에 접기를 적용한 결과입니다. 같은 동시 귀납을 자식 목록에서도
+시작할 수 있습니다.
+
+```jihoop check
+hit Forest(A: Type) {
+    empty: Forest(A)
+    add(x: A, xs: Forest(A)): Forest(A)
+}
+hit Rose {
+    leaf(b: Bool): Rose
+    node(kids: Bool -> Forest(Rose)): Rose
+}
+
+def toggle(t: Rose) -> Rose {
+    match t {
+        leaf(b) => leaf(!b)
+        node(_) with (go) => node(go)
+    }
+}
+def toggleList(xs: Forest(Rose)) -> Forest(Rose) {
+    match xs return { Rose(_) => Rose } {
+        leaf(b) => leaf(!b)
+        node(_) with (go) => node(go)
+    }
+}
+```
+
+[두 번 적용하는 증명](../../tests/nested_branches.jhp)에서는 귀납 가설이
+경로를 반환하는 함수입니다. 따라서 `go(b, i)`는 차원 `i`에서 가지 `b`의
+목록을 돌려줍니다. `(b: Bool) -> Slot(Tr, b)`처럼 가지 인자로 컨테이너의
+인덱스를 고를 수도 있습니다. 컨테이너의 매개변수는 그대로 유지해야 합니다.
+
+[컨테이너 자체가 가지를 가질 수도 있습니다](../../tests/mixed_branches.jhp).
+`Bin(A)`의 `Bool -> A`, `Bool -> Bin(A)` 타입 필드에서는 키마다 상을
+구합니다. 앞의 경우에는 원소에 관한 귀납 가설을, 뒤의 경우에는 컨테이너에
+관한 귀납 가설을 얻습니다. 생성자의 면에서 둘 다 사용할 수 있습니다.
+
 ## 중첩 함수 호출
 
 중첩 재귀에는 다른 용도도 있습니다. 아커만 방정식
@@ -91,8 +132,9 @@ theorem step(m: Nat, n: Nat) -> Path(Nat, ack(suc(m), suc(n)), ack(m, ack(suc(m)
 
 - [검사기](../../compiler/cubical/nested.jhp)는 컨테이너의 매개변수를 대입하기
   전에 정규화한 생성자 타입을 조사합니다. 재귀를 담는 각 매개변수의 타입은
-  어떤 수준 `u`에서 `Type.{u}`여야 하며, 필드 전체 또는 컨테이너의 재귀 호출에서 변하지 않는
-  매개변수로 나타날 수 있습니다. `Consumer(A)`에 `A -> Bool` 같은 필드가 있으면
+  어떤 수준 `u`에서 `Type.{u}`여야 합니다. 필드 전체, [가지 함수](w-types.md)의
+  결과 또는 컨테이너의 재귀 호출에서 변하지 않는 매개변수로 나타날 수 있습니다.
+  가지의 정의역은 상을 구하는 매개변수와 필드에 의존할 수 없습니다. `Consumer(A)`에 `A -> Bool` 같은 필드가 있으면
   `Consumer(Tree)`는 허용되지 않습니다. 뒤에 오는 필드나 인덱스는 함수를 적용할
   원소에 의존할 수 없습니다. 컨테이너의 매개변수는 바깥 매개변수를 쓸 수 있고
   인덱스는 앞에 나온 비재귀 생성자 필드도 쓸 수 있습니다.

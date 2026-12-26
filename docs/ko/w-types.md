@@ -92,6 +92,5 @@ out/jproof out/trees.jcube out/trees.jgoals
   `Path(T, f(false), f(true))`처럼 [생성자의 면](hit.md)에서 앞선
   가지 함수를 적용할 수도 있습니다. [검사하는 예제](../../tests/branch_fields.jhp)를
   참고하세요.
-- [중첩 컨테이너](nested.md)에는 별도의 제약이 있습니다.
-  `Bool -> List(Tree)`처럼 두 재귀 형태를 합친 필드는 이 규칙의 범위
-  밖입니다. [기존 검사 한도](cubical.md)도 적용됩니다.
+- `Bool -> List(Tree)`처럼 결과에 [중첩 컨테이너](nested.md#가지별로-자식-목록-고르기)를
+  쓸 수 있습니다. 컨테이너의 매개변수는 가지 인자에 의존할 수 없습니다. [기존 검사 한도](cubical.md)도 적용됩니다.

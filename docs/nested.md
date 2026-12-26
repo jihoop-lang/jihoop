@@ -64,6 +64,47 @@ arguments equal. It also follows container constructors on the faces of
 a higher inductive type. [Try changing the tree proof](https://jihoop-lang.github.io/jihoop/?example=nested_induction#playground)
 by exchanging `head(i)` and `tail(i)`.
 
+## Choose a forest by a branch
+
+A node can supply a whole list of children at each key. In the `node`
+method below, `go` has type `Bool -> Forest(Rose)`. Its value at `b` is
+the image of the original forest at `b`. The same simultaneous fold
+also starts from a forest.
+
+```jihoop check
+hit Forest(A: Type) {
+    empty: Forest(A)
+    add(x: A, xs: Forest(A)): Forest(A)
+}
+hit Rose {
+    leaf(b: Bool): Rose
+    node(kids: Bool -> Forest(Rose)): Rose
+}
+
+def toggle(t: Rose) -> Rose {
+    match t {
+        leaf(b) => leaf(!b)
+        node(_) with (go) => node(go)
+    }
+}
+def toggleList(xs: Forest(Rose)) -> Forest(Rose) {
+    match xs return { Rose(_) => Rose } {
+        leaf(b) => leaf(!b)
+        node(_) with (go) => node(go)
+    }
+}
+```
+
+In the [round trip](../tests/nested_branches.jhp), the hypothesis becomes
+a function returning a path, so `go(b, i)` recovers the forest for branch
+`b` at dimension `i`. A branch argument may also pick a container index,
+as in `(b: Bool) -> Slot(Tr, b)`. The container parameters must stay fixed.
+
+The [container can itself branch](../tests/mixed_branches.jhp). In
+`Bin(A)`, fields of types `Bool -> A` and `Bool -> Bin(A)` are mapped
+pointwise. The first gives an element hypothesis at each key and the
+second gives a container hypothesis. Generating faces can use both.
+
 ## Nested function calls
 
 There is a second use of nested recursion. In the Ackermann equation
@@ -95,8 +136,9 @@ theorem step(m: Nat, n: Nat) -> Path(Nat, ack(suc(m), suc(n)), ack(m, ack(suc(m)
 - The [checker](../compiler/cubical/nested.jhp) examines normalized
   constructor types before substituting the container's parameters.
   Each parameter carrying recursion has type `Type.{u}` at some level `u` and can appear as
-  a whole field, or as a uniform parameter of a recursive container
-  call. A field such as `A -> Bool` in `Consumer(A)` rules out
+  a whole field, as the result of a [branch function](w-types.md), or as a
+  uniform parameter of a recursive container call. All branch domains must
+  be independent of the mapped parameters and fields. A field such as `A -> Bool` in `Consumer(A)` rules out
   `Consumer(Tree)`. Later fields and indices cannot depend on a mapped
   element. Parameters of the container can use outer parameters.
   Its indices can also use earlier nonrecursive constructor fields.

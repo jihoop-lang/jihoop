@@ -27,14 +27,24 @@ fn nested_param(n: *Nested, x: *Term) -> *NestedParam {
     return null
 }
 
+// Select a mapped parameter by its generic return type. The input
+// telescope is fixed during mapping, even when two arguments later
+// specialize to the same type.
+fn mapped_input(n: *Nested, input: *CellInput) -> *NestedParam {
+    if n == null { return null }
+    var ty = input.ty
+    while ty.kind == K_PI { ty = ty.a }
+    return nested_param(n, ty)
+}
+
 fn rec_input(n: *Nested, input: *CellInput) -> bool {
-    return input.recursive || nested_param(n, input.ty) != null
+    return input.recursive || mapped_input(n, input) != null
 }
 
 fn rec_target(n: *Nested, input: *CellInput) -> *Nested {
     if n == null { return input.nested }
     if input.recursive { return n }
-    return nested_param(n, input.ty).inner
+    return mapped_input(n, input).inner
 }
 
 fn rec_slot(n: *Nested, input: *CellInput) -> *Term {
@@ -44,12 +54,12 @@ fn rec_slot(n: *Nested, input: *CellInput) -> *Term {
 }
 
 // Check the generic declaration, before substituting actual parameters.
-// Each selected parameter must occur as a whole field. The other field
-// types and the indices must be unchanged when those fields are mapped.
+// Only whole fields and the final codomains of branch functions can
+// change. All argument types and indices have to stay fixed.
 fn independent_nested(k: *Kernel, site: *Token, n: *Nested, ty: *Term, inputs: *CellInput) {
     var p = n.params
     while p != null {
-        if k_free(k, ty, p.variable) { error(site, "nested parameter must occur as a whole field") }
+        if k_free(k, ty, p.variable) { error(site, "nested parameter must occur as a whole field or the result of a branch function") }
         p = p.next
     }
     var f = inputs
@@ -80,10 +90,17 @@ fn check_container(k: *Kernel, site: *Token, n: *Nested) {
         if ty.kind != K_HIT { error(site, "a nested container must have only point constructors") }
         var f = cell.inputs
         while f != null {
-            if f.recursive && f.ty.kind == K_PATH { error(site, "a nested container cannot have recursive path fields") }
-            if f.recursive && f.ty.kind == K_PI { error(site, "a nested container cannot have recursive function fields") }
-            if f.recursive { independent_nested(k, site, n, f.ty.b, cell.inputs) }
-            else if nested_param(n, f.ty) == null { independent_nested(k, site, n, f.ty, cell.inputs) }
+            if rec_input(n, f) {
+                var result = f.ty
+                while result.kind == K_PI {
+                    independent_nested(k, site, n, result.b, cell.inputs)
+                    result = result.a
+                }
+                if f.recursive {
+                    if result.kind != K_HIT { error(site, "a nested container cannot have recursive path fields") }
+                    independent_nested(k, site, n, result.b, cell.inputs)
+                }
+            } else { independent_nested(k, site, n, f.ty, cell.inputs) }
             f = f.next
         }
         independent_nested(k, site, n, ty.b, cell.inputs)
@@ -152,17 +169,32 @@ fn register_nested(k: *Kernel, site: *Token, group: *HitGroup, ty: *Term) -> *Ne
 
 fn nested_input(q: *Logic, site: *Token, ty: *Term, inputs: *CellInput) -> *Nested {
     let h = q.cell.symbol.higher
-    if ty.kind == K_HIT && !in_group(ty, h.group) {
+    var result = ty
+    while result.kind == K_PI { result = result.a }
+    if result.kind == K_HIT && !in_group(result, h.group) {
+        // A branch can select the container's index, but its parameters
+        // must identify the same auxiliary induction for all branches.
+        var binder = ty
+        while binder.kind == K_PI {
+            if mentions_higher(q.k, binder.b, h.group) {
+                error(site, "recursive function domains cannot mention the inductive group")
+            }
+            if k_free(q.k, result.a, binder.x) {
+                error(site, "nested parameters cannot depend on a branch argument")
+            }
+            binder = binder.a
+        }
         var f = inputs
         while f != null {
-            if k_free(q.k, ty.a, f.variable) {
+            if k_free(q.k, result.a, f.variable) {
                 error(site, "nested parameters cannot depend on a constructor field")
             }
             f = f.next
         }
     }
     let root = h.group.first.self
-    let canonical = rename_params(q.k, ty, h.parameters, root.a)
+    if result.kind != K_HIT || in_group(result, h.group) { result = ty }
+    let canonical = rename_params(q.k, result, h.parameters, root.a)
     return register_nested(q.k, site, h.group, canonical)
 }
 
@@ -181,10 +213,15 @@ fn nested_face(k: *Kernel, cell: *Cell, self: *Term, n: *Nested, v: *Term) {
         check_cell_face(k, cell, self, v)
         return
     }
-    if v.kind == K_VAR {
+    var head = v
+    while head.kind == K_APP { head = head.a }
+    if head.kind == K_VAR {
         var input = cell.inputs
         while input != null {
-            if input.variable == v && input.nested == n { return }
+            if input.variable == head && input.nested == n {
+                if v.kind == K_APP { cell.correct_faces = true }
+                return
+            }
             input = input.next
         }
     }
@@ -195,7 +232,10 @@ fn nested_face(k: *Kernel, cell: *Cell, self: *Term, n: *Nested, v: *Term) {
     var f = v.symbol.cell.inputs
     var arg = v.b
     while f != null {
-        if rec_input(n, f) { nested_face(k, cell, self, rec_target(n, f), arg.a) }
+        if rec_input(n, f) {
+            let point = open_cell(k, arg.a, f.ty)
+            nested_face(k, cell, self, rec_target(n, f), point)
+        }
         f = f.next
         arg = arg.b
     }

@@ -93,7 +93,9 @@ fails even before applying the interpreter to a particular type.
 - An inductive index in a constructor signature must be built from
   earlier recursive fields and available constructors. For example
   `Ty(extend(g, a))` uses the results for `g` and `a` and the method for
-  `extend`. An arbitrary neutral function of `g` has no such method.
+  `extend`. A [branch function](../tests/branch_indices.jhp) `f` also
+  supplies an image of `f(b)` by applying its hypothesis to `b`. An
+  arbitrary neutral function of `g` has no such method.
   Ordinary indices retain the [indexed family rules](families.md).
   [Nested fields](nested.md) are supported within their stated limits.
 - Elimination checks every method, including those of other families
