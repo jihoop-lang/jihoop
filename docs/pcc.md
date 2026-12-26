@@ -367,6 +367,18 @@ uses the observed branches to construct the recursive lookup function.
 The kernel proves that function agrees with a full traversal of every
 ordered tree, with no height limit.
 
+The [counted lookup](../proof/theorems/tree_bounds.jhp) charges one
+visit per nonempty loop iteration. For either [balanced model](../proof/theorems/tree_cost.jhp),
+if a search visits at least `2m` nodes, the tree has at least `2^m − 1`
+nodes. This logarithmic bound covers hits and misses. Counting each
+missing child as an external leaf gives exactly one more leaf than node.
+At AVL height `n` the leaf count lies between `F(n+2)` and `2^n`, where
+`F` is the Fibonacci sequence starting with 0 and 1. In a red-black
+tree of black height `n`, ordinary height lies between `n` and `2n`,
+and the leaf count between `2^n` and `3^n`.
+Run `jbuild test tree-cost tree-cost-errors` to check the bounds and
+examples against the observed Core branches.
+
 For insertion, the interpreter exposes the nodes involved in one update
 and gives each remaining subtree an arbitrary height-indexed variable.
 A recursive call must consume the selected child exactly once with the
