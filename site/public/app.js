@@ -78,6 +78,11 @@ const experiments = {
     action: ['Return the first match', '첫 번째 위치 반환'],
     repair: ['Return the last match', '마지막 위치 반환']
   },
+  'examples/verified_insertion.jhp': {
+    change: text => text.replace('output(a, n)(i) <= output(a, n)(j)', 'output(a, n)(i) >= output(a, n)(j)'),
+    action: ['Claim descending order', '내림차순이라고 주장하기'],
+    repair: ['Restore ascending order', '오름차순 복원']
+  },
   'examples/verified_halves.jhp': {
     change: text => text.replace('decreases n, 1', 'decreases n, 0'),
     action: ['Give both calls the same rank', '두 호출의 순위를 같게 하기'],

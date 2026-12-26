@@ -216,6 +216,52 @@ between `A` and `D`. Missing neighbors can be padded with the least and
 greatest signed words. These local facts establish the new bridge and the
 edge to the untouched suffix. They are discarded after that step.
 
+### Using the sorted snapshot in a theorem
+
+`int_model(insertion_sort)(a, n)` pairs the returned length with the
+updated lookup function. For insertion sort `int_spec` returns a type
+that combines three proofs. To use `certificate(insertion_sort)`,
+supply the initial lookup `a`, the length `n` and the extent proof.
+
+```jihoop check
+import std.verified.buffer { insertion_sort }
+
+theorem sortedResult(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n))
+    -> int_spec(insertion_sort)(a, n, int_model(insertion_sort)(a, n)) {
+    certificate(insertion_sort)(a, n, ok)
+}
+
+theorem firstTwo(a: Int64 -> Int64)
+    -> Path(Bool, snd(int_model(insertion_sort)(a, 2))(0)
+        <= snd(int_model(insertion_sort)(a, 2))(1), true) {
+    fst(snd(sortedResult(a, 2, refl)))(0, 1, refl)
+}
+```
+
+For `c = sortedResult(a, n, ok)` the components are as follows.
+
+- `fst(c)` proves the ordinary postcondition on the return value.
+- `fst(snd(c))(i, j, h)` proves that the new value at `i` is at most
+  the one at `j` when `h` establishes `0 <= i && i <= j && j < n`.
+- `p = snd(snd(c))` gives two index maps. `fst(p)` sends each old
+  position to its new one. `fst(snd(p))` goes back. For both directions
+  `snd(snd(p))` supplies proofs that the image stays in range, that the
+  opposite map recovers the original position and that the value agrees.
+
+The maps are opaque. They describe a permutation inside the buffer.
+Different positions remain distinct even when their values agree.
+The proof gives no relative order for equal keys and no information
+outside `[0, n)`. The [worked example](../examples/verified_insertion.jhp)
+uses `calc` to prove injectivity and `omega` to show that the first
+output is at most every input value. `jproof` replays the embedded JVC
+before reconstructing the type of the certificate.
+
+```sh
+out/jihoop check --cubical-proof out/sort.jcube examples/verified_insertion.jhp
+out/jihoop check --cubical-goals out/sort.jgoals examples/verified_insertion.jhp
+out/jproof out/sort.jcube out/sort.jgoals
+```
+
 ## Kernel replay and limits
 
 ```sh

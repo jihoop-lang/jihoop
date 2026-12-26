@@ -208,6 +208,51 @@ jbuild test insertion-replay insertion-forged
 최솟값과 최댓값으로 빈자리를 채울 수 있습니다. 이 지역 조건으로 새 연결과
 뒤쪽 구간의 순서를 증명한 뒤 해당 단계의 가정을 버립니다.
 
+### 정리에서 정렬된 결과 사용하기
+
+`int_model(insertion_sort)(a, n)`은 반환한 길이와 갱신된 조회 함수의 쌍입니다.
+삽입 정렬의 `int_spec`은 세 증명을 묶은 타입을 반환합니다.
+`certificate(insertion_sort)`에 초기 조회 함수 `a`와 길이 `n`, 길이가 허용
+범위 안에 있다는 증명을 전달합니다.
+
+```jihoop check
+import std.verified.buffer { insertion_sort }
+
+theorem sortedResult(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n))
+    -> int_spec(insertion_sort)(a, n, int_model(insertion_sort)(a, n)) {
+    certificate(insertion_sort)(a, n, ok)
+}
+
+theorem firstTwo(a: Int64 -> Int64)
+    -> Path(Bool, snd(int_model(insertion_sort)(a, 2))(0)
+        <= snd(int_model(insertion_sort)(a, 2))(1), true) {
+    fst(snd(sortedResult(a, 2, refl)))(0, 1, refl)
+}
+```
+
+`c = sortedResult(a, n, ok)`라 두면 다음과 같이 각 증명을 꺼낼 수 있습니다.
+
+- `fst(c)`는 일반 반환값에 관한 사후조건을 증명합니다.
+- `h`가 `0 <= i && i <= j && j < n`의 증명일 때 `fst(snd(c))(i, j, h)`는
+  정렬 후 `i`번째 값이 `j`번째 값 이하임을 증명합니다.
+- `p = snd(snd(c))`에서 두 인덱스 함수를 얻습니다. `fst(p)`는 정렬 전 위치를
+  정렬 후 위치에 대응시키며 `fst(snd(p))`는 반대 방향으로 대응시킵니다.
+  `snd(snd(p))`에는 양방향 모두에서 대응 위치가 범위 안에 있고, 반대 함수를
+  적용하면 원래 위치로 돌아오며, 대응하는 두 값이 같다는 증명이 있습니다.
+
+두 함수는 계산되지 않는 불투명한 항입니다. 버퍼 안에서 순열을 이루므로
+값이 같아도 서로 다른 두 위치가 하나로 합쳐질 수 없습니다. 같은 키끼리의
+상대 순서와 `[0, n)` 밖의 값은 보장하지 않습니다.
+[실행 예제](../../examples/verified_insertion.jhp)에서는 `calc`로 단사성을 보이고,
+`omega`로 첫 번째 출력값이 모든 입력값 이하임을 보입니다. `jproof`는 내장된
+JVC를 먼저 재검사하고 나서 증명서의 타입을 재구성합니다.
+
+```sh
+out/jihoop check --cubical-proof out/sort.jcube examples/verified_insertion.jhp
+out/jihoop check --cubical-goals out/sort.jgoals examples/verified_insertion.jhp
+out/jproof out/sort.jcube out/sort.jgoals
+```
+
 ## 커널 재검사와 한계
 
 ```sh
