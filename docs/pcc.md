@@ -247,9 +247,10 @@ proved correct by this procedure.
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
 out/jihoop check --offline proof/theorems/avl_minimum.jhp
+out/jihoop check --offline proof/theorems/balanced_sets.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors avl-delete-errors
+jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors
 ```
 
 [The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
@@ -313,6 +314,23 @@ query. `directHistory` covers arbitrary interleavings with insertion.
 [The minimum proof](../proof/theorems/avl_minimum.jhp) relates the
 one-pass extraction to a separate leftmost lookup followed by deletion.
 It proves equality of the key, resulting tree and height change.
+
+[Direct red-black deletion](../proof/theorems/rb_delete.jhp) works
+bottom up on a 2–3 tree. Its `Deficit` index permits an unchanged black
+height or a drop of one. A short child borrows a key from a 3-node
+sibling or merges with a 2-node sibling. Only a 2-node parent can pass
+the deficit up. The [traversal proof](../proof/theorems/rb_delete_order.jhp)
+covers each repair and successor extraction. [`deleteRBKeys`](../proof/theorems/rb_delete_correct.jhp)
+proves that the resulting sequence is the original sequence with exactly
+the requested key filtered out. Both direct deletion proofs use the
+[same order and lookup lemmas](../proof/theorems/delete_order.jhp).
+
+After erasing the indices, [`balancedAfterDelete`](../proof/theorems/balanced_sets.jhp)
+checks a black root, no right red links, no adjacent red links and equal
+black height on all paths. `sameDirect` proves equal lookup results
+for direct AVL and red-black deletion interleaved with insertions after
+building from any initial key list. The mutable red-black implementation
+repairs on descent, so its shape can differ from the bottom-up model.
 
 ## Relate mutable Core to the tree models
 

@@ -233,9 +233,10 @@ Core 규칙, 명령 해석기와 대상 ABI를 신뢰하며 컴파일러 전체�
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
 out/jihoop check --offline proof/theorems/avl_minimum.jhp
+out/jihoop check --offline proof/theorems/balanced_sets.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors avl-delete-errors
+jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors
 ```
 
 [균형 트리 모델](../../proof/theorems/balance.jhp)은 AVL 트리의 높이와
@@ -298,6 +299,23 @@ jbuild test tree-edits tree-edit-errors avl-delete-errors
 [최솟값 증명](../../proof/theorems/avl_minimum.jhp)은 한 번에 최솟값을
 꺼내는 방식과 가장 왼쪽의 키를 따로 찾아 삭제하는 방식의 키, 결과 트리,
 높이 변화가 모두 같음을 증명합니다.
+
+[직접 레드 블랙 삭제](../../proof/theorems/rb_delete.jhp)는 2–3 트리의
+아래에서 위로 균형을 복구합니다. `Deficit` 인덱스는 검은 높이가 그대로이거나
+한 단계 줄어드는 경우만 허용합니다. 검은 높이가 줄어든 자식은 형제가
+3-노드이면 키를 빌리고 2-노드이면 형제와 합칩니다. 부모가 2-노드일 때만
+높이 감소가 위로 전파됩니다. [순회 증명](../../proof/theorems/rb_delete_order.jhp)은
+각 복구 단계와 후속 키 추출을 다룹니다. [`deleteRBKeys`](../../proof/theorems/rb_delete_correct.jhp)는
+결과 순서열이 원래 순서열에서 지정한 키만 거른 것과 같음을 보입니다.
+두 직접 삭제 증명은 [정렬과 조회에 관한 보조 정리](../../proof/theorems/delete_order.jhp)를
+함께 사용합니다.
+
+[`balancedAfterDelete`](../../proof/theorems/balanced_sets.jhp)는 인덱스를
+지운 트리에서도 루트가 검고 오른쪽 빨간 링크와 연속된 빨간 링크가 없으며
+모든 경로의 검은 높이가 같음을 보입니다. `sameDirect`는 임의의 초기 키
+목록에서 시작해 삽입과 직접 삭제를 섞어도 AVL 트리와 레드 블랙 트리의
+조회 결과가 일치함을 증명합니다. 가변 레드 블랙 구현은 내려가면서 균형을
+복구하므로 아래에서 위로 복구하는 모델과 모양이 달라질 수 있습니다.
 
 ## 가변 트리의 Core와 함수형 모델 비교
 
