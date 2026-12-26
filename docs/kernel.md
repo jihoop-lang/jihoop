@@ -400,6 +400,15 @@ loop along an edge even when the four corners agree. Specializing a
 subject to a constructor computes its method, as in [natural number
 induction](../examples/equations.jhp).
 
+In [TwoTurns](../examples/inductive_boxes.jhp) the lower edge of the
+square composes the generating loop with itself. To check a method on
+that edge, `jproof` maps the base and sides of the box. A `rec` method
+uses a homogeneous composition of their images. An `ind` method uses a
+dependent composition whose type follows the original filler. A closed
+family such as the natural numbers can have a discrete computation
+rule. The checker derives it from all of the constructors. Adding a
+generating loop prevents that reduction.
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
