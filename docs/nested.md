@@ -48,8 +48,16 @@ In [the tree example](../examples/nested_induction.jhp), `flip` changes
 every Boolean label. To prove that flipping twice returns the original
 tree, give a result family for the tree and another for the list of
 children. At `cons` the two induction hypotheses are a path of trees
-and a path of forests. The following command sequence checks the label
-law, the round trip and a computation on a nonempty branch.
+and a path of forests.
+
+The last two proofs, `flipAlong` and `forestAlong`, rewrite the input
+of a traversal. For `p: Path(List(Tree), xs, ys)` the goal
+`Path(List(Tree), flipForest(xs), flipForest(ys))` follows by
+`rw <- p; refl`. The checker reconstructs the list methods and the
+tree methods separately. Even for `List(List(Tree))` it remembers
+which list the traversal starts from.
+
+Check all five proofs and their expected types with these commands.
 
 ```sh
 out/jihoop check --cubical-proof out/tree.jcube examples/nested_induction.jhp

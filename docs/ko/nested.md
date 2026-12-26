@@ -45,9 +45,16 @@ theorem leafColor : Path(Bool, allGreen(node(Bool, true, nil(Tree(Bool)))), true
 [트리 예제](../../examples/nested_induction.jhp)의 `flip`은 모든 불리언
 표시를 뒤집습니다. 두 번 뒤집은 결과가 원래 트리와 같음을 보이려면 트리와
 자식 목록에 각각 결과 타입을 지정합니다. `cons`의 첫 귀납 가설은 트리
-사이의 경로이고 두 번째 가설은 목록 사이의 경로입니다. 다음 명령으로
-표시 하나에 대한 법칙, 전체 트리에 대한 왕복 법칙, 자식이 있는 가지의
-계산을 함께 검사할 수 있습니다.
+사이의 경로이고 두 번째 가설은 목록 사이의 경로입니다.
+
+마지막 두 증명 `flipAlong`과 `forestAlong`은 순회의 입력을 다시 씁니다.
+`p: Path(List(Tree), xs, ys)`가 있으면
+`Path(List(Tree), flipForest(xs), flipForest(ys))`를
+`rw <- p; refl`로 증명할 수 있습니다. 검사기는 목록과 트리의 생성자별 분기를
+따로 복원합니다. `List(List(Tree))`에서도 어느 목록에서 순회를 시작하는지
+구분합니다.
+
+다음 명령은 다섯 증명과 각각의 목표 타입을 함께 검사합니다.
 
 ```sh
 out/jihoop check --cubical-proof out/tree.jcube examples/nested_induction.jhp

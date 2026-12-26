@@ -227,7 +227,7 @@ try {
   assert.match(await find('#output').innerText(), /blue  ->  red  \/  green/)
   await find('#more-examples').selectOption('nested_induction')
   await cert.waitFor()
-  assert.match(await cert.innerText(), /3 theorems/)
+  assert.match(await cert.innerText(), /5 theorems/)
   await find('#experiment').click()
   await find('#failure').click()
   assert.match(await selectedText(), /tail\(i\), head\(i\)/)

@@ -679,8 +679,11 @@ The first rewrite in `cancel` expands `y` to `g(f(y))`. The second changes
 Automatic rewriting looks for all matching endpoints in the normalized
 goal. It can reconstruct common forms such as function applications,
 projections, constructors, finite matches, recursive matches, paths,
-compositions and Glue types. For a recursive match it reconstructs the motives, patterns and
-induction hypotheses before checking the new family.
+compositions and Glue types. For a recursive match it reconstructs the
+motives, patterns and induction hypotheses before checking the new
+family. For [nested induction](nested.md), it keeps a separate set of
+methods for every container application. This also works for a traversal
+that starts at a list of trees, including when rewriting a hypothesis.
 For selected occurrences or a more complex family, give the type
 directly with `via z => T(z)`. The checker verifies the family at an
 open dimension and compares its endpoint with the original goal.
