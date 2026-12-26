@@ -365,6 +365,12 @@ checks each forward image and compares the local equivalences and
 values on overlaps. The checker loads no
 Jihoop compiler modules and runs no tactics.
 
+A finite case may return a function, a pair or a path. A projection such
+as `fst(choose[Sigma(x: Bool, Bool)](b, (true, false), (false, true)))`
+needs the result type of the choice. The exporter can write
+`as sigma bool bool case ...`. The checker verifies the annotation is a
+type and checks both branches against it, even for a closed scrutinee.
+
 For an `opaque` dependency, `sealed` records the name, level count,
 closed type and normalized body in both files. The reader verifies the
 body before assigning a `ref` number. Later terms use that number and
