@@ -53,6 +53,11 @@ const experiments = {
     action: ['Reverse one turn', '한 회전만 뒤집기'],
     repair: ['Restore the turn', '회전 방향 복원']
   },
+  'examples/glue_transport.jhp': {
+    change: text => text.replace('fst(snd(snd(e)))', 'fst(fst(snd(e)))'),
+    action: ['Try the left inverse', '왼쪽 역함수로 바꾸기'],
+    repair: ['Restore the right inverse', '오른쪽 역함수 복원']
+  },
   'examples/word_laws.jhp': {
     change: text => text.replace('bv_decide only [l, h]', 'bv_decide only [l]'),
     action: ['Ignore the high byte', '상위 바이트 무시하기'],

@@ -330,6 +330,18 @@ theorem through(A: Type, B: Type, C: Type, e: Equiv(A, B), p: Path(Type, B, C), 
 모두 유한합니다. `jihoop run -O3 examples/gluing.jhp`를 실행하면 첫째 동치의 순방향
 사상과 둘째 동치의 오른쪽 역함수를 따라 `Red`를 `Rouge`로 옮깁니다.
 
+[Glue의 역함수 선택](https://jihoop-lang.github.io/jihoop/?example=glue_transport#playground)에서
+오른쪽 역함수를 왼쪽 역함수로 바꿔 보세요. 각 역함수 법칙이 성립해도
+두 함수가 정의상 같다는 보장이 없어 `backward` 증명이 실패합니다.
+[소스](../../examples/glue_transport.jhp)의 `via`에는 추상적인 밑타입 `B`의
+`refl(B)`를 따르는 운반이 두 번 남습니다. 사영한 값을 `B`에서 합성할 때
+한 번, 반대 방향의 Glue 경로로 올릴 때 한 번입니다.
+
+`jbuild test cube-glue-transport`를 실행하면 `jproof`가 합성식을 직접
+계산합니다. 지정된 옆면과 합성 내내 유지되는 면이 만나는 정사각형의
+내부를 대조합니다. 순방향 함수의 값이 같더라도 다른 원상으로 조립하면
+검사가 실패합니다.
+
 ### 타입들의 상자
 
 `Type`이나 더 높은 우주에서의 합성은 각 면의 타입 경로를 기록합니다. 빈 상자는

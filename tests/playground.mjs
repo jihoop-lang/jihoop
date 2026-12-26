@@ -86,6 +86,7 @@ for (const [name, report] of Object.entries(reports)) {
 for (const [file, before, after, diagnostic] of [
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
+  ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],
   ['word_laws', 'bv_decide only [l, h]', 'bv_decide only [l]', 'bit-vector counterexample']
 ]) {
   const name = 'examples/' + file + '.jhp'

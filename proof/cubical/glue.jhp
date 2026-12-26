@@ -87,6 +87,14 @@ fn glued(k: *State, tag: i64, a: *Expr, b: *Expr, edges: *Edge) -> *Expr {
         return apply(k, project(k, FIRST, edges.body.b), b)
     }
     if tag == OUT && b.kind == VALUE { return b.a }
+    // Reassembly cancels projection only with the original equivalences
+    // and the original local preimages. Forward images alone can coincide.
+    if tag == VALUE && a.kind == OUT && b.kind == SYSTEM &&
+        same(k, a.a, b.a) && same_edges(k, a.edges, b.edges) {
+        var p = edges
+        while p != null && same(k, p.body, restrict(k, a.b, p.face.on, p.face.off)) { p = p.next }
+        if p == null { return a.b }
+    }
     let t = node(k, tag, a, b, null, null)
     t.edges = edges
     var e = edges
@@ -154,7 +162,7 @@ fn check_system(k: *State, c: *Context, t: *Expr, wanted: *Expr) -> Typed {
         }
         if provided != null || required != null { fatal("missing cubical Glue value face") }
     }
-    typed(glued(k, t.kind, base, null, checked), result)
+    typed(glued(k, t.kind, base, wanted, checked), result)
 }
 
 fn read_glue(r: *Reader, name: *u8) -> *Expr {
@@ -192,4 +200,98 @@ fn read_glue(r: *Reader, name: *u8) -> *Expr {
         i += 1
     }
     t
+}
+
+// A single Glue line projects to its base at the start. In the
+// opposite direction the right inverse supplies a local preimage.
+// Both maps can themselves vary with the composition axis.
+fn across_line(k: *State, ty: *Expr, base: *Expr) -> *Expr {
+    let r = ty.a.dim
+    if r == null || r.next != null || (r.on | r.off) != 1 || (r.on & r.off) != 0 { return null }
+    var start = base
+    if r.on == 1 { start = apply(k, project(k, FIRST, plug(k, ty.d, k.zero)), base) }
+    let result = box(k, COMP, ty.c, start, null)
+    if r.on == 1 { return result }
+    let e = plug(k, ty.d, k.one)
+    let right = project(k, SECOND, project(k, SECOND, e))
+    apply(k, project(k, FIRST, right), result)
+}
+
+fn projected_sides(k: *State, ty: *Expr, sides: *Edge) -> *Edge {
+    var images: *Edge = null
+    var p = sides
+    while p != null {
+        let on = p.face.on << 1
+        let off = p.face.off << 1
+        let entries = restricted_edges(k, ty.edges, on, off, false)
+        let image = glued(k, OUT, restrict(k, ty.a, on, off), p.body, entries)
+        insert_edge(k, &images, p.face, image)
+        p = p.next
+    }
+    images
+}
+
+// On a persistent face fill in the local type T(i). Compose a path in
+// the base B(i) from the projected lid to the image of the local lid.
+// The extra axis j is outside i. Its face j=1 is the forward image of
+// the entire local filler, including any prescribed sides.
+fn local_lift(k: *State, ty: *Expr, entry: *Edge, base: *Expr, sides: *Edge,
+    start: *Expr, images: *Edge, back: *Expr) -> *Expr {
+    let on = entry.face.on >> 1
+    let off = entry.face.off >> 1
+    let local = fill(k, COMP, entry.body.a, restrict(k, base, on, off),
+        restricted_edges(k, sides, on, off, true))
+    let image = apply(k, project(k, FIRST, entry.body.b), local)
+    var lift = zeroed(Change)
+    lift.op = SHIFT
+    lift.delta = 1
+    let given = restricted_edges(k, images, on, off, true)
+    var system = rewrite_edges(k, given, &lift, 0, true)
+    insert_edge(k, &system, clause(k, 1, 0, null), insert_scope(k, image, 1, 1))
+    let b = restrict(k, ty.a, on << 1, off << 1)
+    let path = box(k, COMP, insert_scope(k, b, 1, 1), shift(k, restrict(k, start, on, off), 1), system)
+    let top = shift(k, plug(k, local, k.one), 1)
+    let e = shift(k, plug(k, entry.body.b, k.one), 1)
+    normalized(k, PACK, back, top, path, e)
+}
+
+// Glue systems have ordinary entries on faces, whereas the sides
+// of the composition bind i. Project the latter before composing.
+// With a selected target face, lift along its reversed Glue line.
+fn across_glue(k: *State, ty: *Expr, base: *Expr, sides: *Edge) -> *Expr {
+    if ty.kind == GLUE {
+        if sides != null { return null }
+        return across_line(k, ty, base)
+    }
+    let end = edge_end(k, ty.edges, k.one, false)
+    if end != null && (end.face.on | end.face.off) != 0 { return null }
+    let bottom = edge_end(k, ty.edges, k.zero, false)
+    let start = glued(k, OUT, plug(k, ty.a, k.zero), base, bottom)
+    let images = projected_sides(k, ty, sides)
+    let result = box(k, COMP, ty.a, start, images)
+    if end == null { return result }
+    let back = dimension(k, clause(k, 0, 1, null))
+    let e = shift(k, end.body.b, 1)
+    let line = node(k, GLUE, back, shift(k, end.body.a, 1), shift(k, plug(k, ty.a, k.one), 1), e)
+    var system: *Edge = null
+    var p = sides
+    while p != null {
+        let on = p.face.on
+        let off = p.face.off
+        let x = shift(k, plug(k, p.body, k.one), 1)
+        let y = shift(k, restrict(k, result, on, off), 1)
+        let value = normalized(k, PACK, back, x, y, restrict(k, e, on << 1, off << 1))
+        insert_edge(k, &system, p.face, value)
+        p = p.next
+    }
+    var entry = ty.edges
+    while entry != null {
+        let f = entry.face
+        if ((f.on | f.off) & 1) == 0 {
+            let side = local_lift(k, ty, entry, base, sides, start, images, back)
+            insert_edge(k, &system, clause(k, f.on >> 1, f.off >> 1, null), side)
+        }
+        entry = entry.next
+    }
+    box(k, COMP, line, result, system)
 }
