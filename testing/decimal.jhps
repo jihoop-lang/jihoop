@@ -1,0 +1,226 @@
+// Compare the formatter and the independently replayed word model
+// at the digit loop boundaries. Only live words cross a boundary.
+import "collection_core.jhps" { select, decode }
+
+fn slot(arg) {
+    assert(arg.starts_with("%"))
+    int(arg[1:])
+}
+
+fn normal(w, labels) {
+    if w[0] == "label" { return ["label"] }
+    if w[0] == "jump" { assert(len(w)==2); return ["jump",labels[w[1]]] }
+    if w[0] == "unless" { assert(len(w)==3); return ["unless",slot(w[1]),labels[w[2]]] }
+    if w[0] == "return" { assert(len(w)==3); return ["return",slot(w[1]),int(w[2])] }
+    if w[0] == "store" { assert(len(w)==4); return ["store",slot(w[1]),slot(w[2]),int(w[3])] }
+    assert(w[1] == "=")
+    if w[2] == "const" { assert(len(w)==4); return ["lit",slot(w[0]),int(w[3])] }
+    assert(len(w)==5)
+    let y = if w[2] == "copy" { int(w[4]) } else { slot(w[4]) }
+    [w[2],slot(w[0]),slot(w[3]),y]
+}
+
+fn formatter(target, opt, edit) {
+    let bodies = select("tests/strings.jhp",null,{"format_int":[2,"*u8"]},edit,[opt,"--target",target])
+    let f = decode(bodies).format_int
+    let wasm = target == "wasm32"
+    let body = [normal(w,f.labels) for w in f.code]
+    {"code":body,"model":false,"wasm":wasm,"pos":if wasm { 7 } else { 5 },
+        "n":if wasm { 13 } else { 9 },"head":f.labels.L1,"exit":f.labels.L3,
+        "parse":-1,"scan":-1,"done":-1,"start":0}
+}
+
+fn words(source) {
+    let header, body = source.split_once("\ncode\n")
+    let prefix = header.split("\n")
+    assert(prefix[:3] == ["JVC 1","word 8","functions 1"] && prefix[3].starts_with("function 0 decimal 1 2 "))
+    assert(prefix[4:] == ["requires none","ensures and eq get 2 get 0 and le lit 3 get 3 le get 3 lit 22"],
+        "incorrect decimal contract")
+    let raw, end = body.split_once("\nendfn\n")
+    assert(end.trim() == "end-core")
+    let code = []
+    for line in raw.split("\n") {
+        let w = line.split(" ")
+        code.push([w[0],...[int(arg) for arg in w[1:]]])
+    }
+    // The model owns 24 fresh words. The implementation need not
+    // initialize anything before the returned pointer.
+    for i in range(24) { assert(code[i] == ["lit",i+1,0]) }
+    assert(code[24] == ["copy",25,1,24])
+    let loops = [i for i in range(len(code)) if code[i][0] == "loop"]
+    let head, scan = loops
+    let exit = code[head][1]
+    let done = code[scan][1]
+    let parse = code.find(["copy",111,52,1])
+    assert(25 < head && head < exit && exit < parse && parse < scan && scan < done)
+    assert(code[head][2] == 19 && code[scan][2] == 18 && code[exit] == ["label"] && code[done] == ["label"])
+    {"code":code,"model":true,"wasm":false,"pos":52,"n":57,"head":head,"exit":exit,
+        "parse":parse,"scan":scan,"done":done,"start":25}
+}
+
+fn scalar(f, state, op, a, b) {
+    if op == "sub" && a == 24 && b == 1 { return 23 }
+    if op == "eq" && a in [0,1] && b == 0 { return 1-a }
+    if op in ["lt","gt","eq","ne"] {
+        assert(state.used < len(state.tests),"extra decimal branch")
+        let test = state.tests[state.used]
+        assert(test[:3] == [op,a,b],"incorrect decimal guard")
+        state.used += 1
+        return test[3]
+    }
+    if op in ["div","mod"] { assert(a == "n" && b == 10,"incorrect decimal divisor") }
+    if op == "add" && a == "storage" { return ["address",b] }
+    if op == "and" {
+        // A live IntBuffer and its interior addresses fit the target pointer.
+        if f.wasm && b == 4294967295 && (a == "storage" || (type(a) == "list" && a[0] == "address")) {
+            return a
+        }
+        assert(!f.model && b == 255,"incorrect decimal mask")
+    }
+    assert(op in ["add","sub","mul","div","mod","and"],"unsupported decimal instruction")
+    [op,a,b]
+}
+
+fn trial(f, start, inputs, tests, expected, effects, after) {
+    let r = {k:inputs[k] for k in inputs.keys()}
+    let state = {"tests":tests,"used":0}
+    let writes = []
+    var pc = start
+    var bound = null
+    var outcome = null
+    for step in range(len(f.code)) {
+        if step > 0 && pc in [f.head,f.exit,f.parse,f.scan,f.done] {
+            outcome = pc
+            break
+        }
+        assert(pc >= 0 && pc < len(f.code))
+        let w = f.code[pc]
+        pc += 1
+        let op = w[0]
+        if op == "label" { continue }
+        let dst = w[1]
+        if op == "jump" { pc = dst; continue }
+        if op == "unless" {
+            assert(r[dst] in [0,1])
+            if r[dst] == 0 { pc = w[2] }
+            continue
+        }
+        if op == "return" {
+            assert(w[2] == if f.model { 2 } else { 1 })
+            outcome = [r[dst+i] for i in range(w[2])]
+            break
+        }
+        if op == "store" {
+            assert(!f.model && w[3] == 1,"incorrect decimal store width")
+            let p = r[w[2]]
+            assert(type(p) == "list" && p[0] == "address","invalid decimal byte address")
+            writes.push([p[1],r[dst]])
+            continue
+        }
+        if op == "bounds" {
+            assert(f.model && bound == null && w[2] == 24)
+            bound = r[dst]
+            continue
+        }
+        assert(!f.model || dst > 48,"direct decimal model array access")
+        if op in ["insert","extract"] {
+            assert(f.model && bound != null && w[2] == 200 && w[4:] == [25,24] &&
+                r[w[3]] == ["mul",bound,8],"incorrect decimal displacement")
+            if op == "insert" { writes.push([bound,r[dst]]) }
+            else if start >= f.parse { r[dst] = ["read",bound] }
+            else {
+                assert(len(writes) == 1 && writes[0][0] == bound,"missing decimal digit write")
+                r[dst] = writes[0][1]
+            }
+            bound = null
+        } else if op == "copy" {
+            assert(w[3] == 1)
+            r[dst] = r[w[2]]
+        } else if op == "lit" { r[dst] = w[2] }
+        else { r[dst] = scalar(f,state,op,r[w[2]],r[w[3]]) }
+    }
+    assert(bound == null && outcome == expected && state.used == len(tests),"incorrect decimal exit or result")
+    assert(writes == effects,"incorrect decimal byte sequence")
+    for k,v in after.items() { assert(r[k] == v,"incorrect decimal continuation") }
+}
+
+fn carry(f,pos,n) {
+    let r = if f.model { {0:"value"} } else { {1:"value"} }
+    if !f.model { r[if f.wasm { 3 } else { 0 }] = "storage" }
+    r[f.pos] = pos
+    r[f.n] = n
+    r
+}
+
+fn encode(f) {
+    let inputs = if f.model { {0:"value"} } else { {0:"storage",1:"value"} }
+    let step = ["sub","pos",1]
+    let digit = ["sub",48,["mod","n",10]]
+    // The model's two checks certify the byte mask is exact.
+    let emitted = if f.model { digit } else { ["and",digit,255] }
+    let current = carry(f,"pos","n")
+    let low = ["lt",digit,48]
+    let high = ["gt",digit,57]
+    let guards = if f.model { [[...low,0],[...high,0]] } else { [] }
+    if f.model {
+        for fail in [[[...low,1]],[[...low,0],[...high,1]]] {
+            trial(f,f.head+1,current,fail,[0,0],[[step,digit]],{})
+        }
+    }
+    for bit in [0,1] {
+        let n = if bit == 1 { ["sub",0,"value"] } else { "value" }
+        trial(f,f.start,inputs,[["gt","value",0,bit]],f.head,[[23,0]],carry(f,23,n))
+        let next = if bit == 1 { f.exit } else { f.head }
+        let quotient = if bit == 1 { "n" } else { ["div","n",10] }
+        trial(f,f.head+1,current,[...guards,["gt","n",-10,bit]],next,[[step,emitted]],carry(f,step,quotient))
+        let first = if bit == 1 { step } else { "pos" }
+        let writes = if bit == 1 { [[step,45]] } else { [] }
+        let result = if f.model { f.parse } else { [["address",first]] }
+        let after = if f.model { carry(f,first,"n") } else { {} }
+        trial(f,f.exit+1,current,[["lt","value",0,bit]],result,writes,after)
+    }
+}
+
+// Check what the model reads back, including every failure path.
+// The position bound in its postcondition rules out [0,0].
+fn decoder(f) {
+    let start = {52:"pos",57:"n"}
+    let live = {111:"first",113:"sign",52:"pos",149:"decoded"}
+    for bit in [0,1] {
+        let first = if bit == 1 { ["add","pos",1] } else { "pos" }
+        let sign = if bit == 1 { -1 } else { 1 }
+        let lead = ["eq",["read","pos"],45,bit]
+        let same = ["ne","n",["sub",48,["read",first]]]
+        let more = ["ne",first,22]
+        let correct = [lead,[...same,0]]
+        let next = {111:"pos",113:sign,52:["add",first,1],149:"n"}
+        trial(f,f.parse,start,[lead,[...same,1]],[0,0],[],{})
+        trial(f,f.parse,start,[...correct,[...more,1],["eq","n",0,1]],[0,0],[],{})
+        trial(f,f.parse,start,[...correct,[...more,1],["eq","n",0,0]],f.scan,[],next)
+        trial(f,f.parse,start,[...correct,[...more,0]],f.scan,[],next)
+        let result = if bit == 1 { ["sub",0,"decoded"] } else { "decoded" }
+        trial(f,f.done+1,live,[["ne",["read","pos"],0,0],["eq","sign",1,bit]],[result,"first"],[],{})
+    }
+    trial(f,f.done+1,live,[["ne",["read","pos"],0,1]],[0,0],[],{})
+    trial(f,f.scan+1,live,[["lt","pos",23,0]],f.done,[],live)
+    let sum = ["add",["mul",10,"decoded"],["sub",48,["read","pos"]]]
+    trial(f,f.scan+1,live,[["lt","pos",23,1]],f.scan,[],
+        {111:"first",113:"sign",52:["add","pos",1],149:sum})
+}
+
+pub fn model(path, change=null) {
+    var core = read_text(path)
+    if change != null {
+        let altered = core.replace(change[0],change[1])
+        assert(core != altered)
+        core = altered
+    }
+    let f = words(core)
+    encode(f)
+    decoder(f)
+}
+
+pub fn check(target, opt, change=null) {
+    let edit = if change == null { null } else { ["format_int",...change] }
+    encode(formatter(target,opt,edit))
+}

@@ -188,9 +188,16 @@ known array position directly. For a branch that contradicts a single
 earlier bound, it replays the two inequalities before trying elimination.
 
 Run `jbuild test decimal-proof` to replay the verification conditions
-against the exported Core and compare the native
-[formatter](../lib/std/bytes.jhp) with the model at both signed limits
-and around every representable power of ten.
+against the exported Core. A [Script check](../testing/decimal.jhps)
+compares that same model with the [formatter](../lib/std/bytes.jhp)
+at `-O0` and `-O3` on Linux x86-64 and AArch64, macOS, Windows and Wasm.
+It checks initialization, a digit step with arbitrary live words, both
+loop branches, stores and the returned address. It also follows the model's
+decoder through each success and failure branch. The connection to byte
+stores relies on this test and a live, writable `IntBuffer` whose addresses
+fit the target. The kernel theorems concern the word model. A native
+test compares results at both signed limits and around every representable
+power of ten.
 
 ## Index signed keys by their low bits
 
