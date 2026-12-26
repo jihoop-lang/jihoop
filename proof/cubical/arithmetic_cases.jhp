@@ -5,6 +5,7 @@ struct Formula {
     left: *Formula
     right: *Formula
     both: bool
+    equality: bool
     mask: i64
 }
 
@@ -51,7 +52,9 @@ fn relation(a: *Arithmetic, op: i64, x: *Expr, y: *Expr, truth: bool) -> *Formul
         let equal = (op == vc.EQ) == truth
         let left = inequality(a, diff.first, 1, !equal)
         let right = inequality(a, diff.first, -1, !equal)
-        return combine(a, left, right, equal)
+        let pair = combine(a, left, right, equal)
+        pair.equality = equal
+        return pair
     }
     if op < vc.LT || op > vc.GE { fatal("expected cubical integer comparison") }
     let positive = (op == vc.GT || op == vc.GE) == truth
@@ -110,6 +113,7 @@ struct Choice {
 
 struct Branch {
     rows: *vc.Row
+    equations: *vc.Row
     choices: *Choice
     count: i64
     focus: i64
@@ -120,8 +124,14 @@ fn expose(a: *Arithmetic, b: *Branch, f: *Formula, goal: bool) {
     step(a.r.k)
     if f.form != null {
         b.rows = linear_fact(a, f.form, b.rows)
-        if goal { b.focus = b.focus | f.mask }
+        if goal {
+            b.focus = b.focus | f.mask
+            if a.r.k.linear.output != null { b.equations = linear_fact(a, f.form, b.equations) }
+        }
     } else if f.both {
+        if !goal && f.equality && a.r.k.linear.output != null {
+            b.equations = linear_fact(a, f.left.form, linear_fact(a, f.right.form, b.equations))
+        }
         expose(a, b, f.left, goal)
         expose(a, b, f.right, goal)
     } else {
@@ -135,8 +145,35 @@ fn expose(a: *Arithmetic, b: *Branch, f: *Formula, goal: bool) {
     }
 }
 
-// This preference only affects proposal. An untrusted proof can choose
-// any disjunction, but must close both of the reconstructed children.
+// Before a dense projection, try just rows local to the goal or the
+// equations alone. If the goal involves a pending disjunction, split it
+// first. Only the producer uses this heuristic. The checker receives
+// ordinary row references into the entire branch.
+fn local_refutation(a: *Arithmetic, b: *Branch) -> bool {
+    let r = a.r
+    if b.focus != 0 {
+        var near: *vc.Row = null
+        var row = b.rows
+        while row != null {
+            step(r.k)
+            var mask = 0
+            var count = 0
+            var i = 0
+            while i < a.width {
+                if row.form.coeff[i] != 0 { mask = mask | (1 << i); count += 1 }
+                i += 1
+            }
+            let overlap = mask & b.focus
+            if overlap == mask || (overlap != 0 && count <= 2) {
+                near = linear_fact(a, row.form, near)
+            }
+            row = row.next
+        }
+        if vc.try_linear(r.k.linear, r.mem, b.rows, near, a.width, false) { return true }
+    }
+    b.equations != null && vc.try_linear(r.k.linear, r.mem, b.rows, b.equations, a.width, false)
+}
+
 fn preferred_split(b: *Branch) -> i64 {
     var p = b.choices
     var i = 0
@@ -145,7 +182,7 @@ fn preferred_split(b: *Branch) -> i64 {
         i += 1
         p = p.next
     }
-    0
+    -1
 }
 
 fn remove_choice(a: *Arithmetic, b: *Branch, index: i64) -> *Choice {
@@ -170,7 +207,9 @@ fn refute(a: *Arithmetic, b: *Branch) {
     let r = a.r
     let p = r.k.linear
     let proposing = p.output != null
-    if !proposing || b.choices == null || !b.choices.goal {
+    let hint = if proposing { preferred_split(b) } else { -1 }
+    if proposing && b.choices != null && !b.choices.goal && local_refutation(a, b) { return }
+    if !proposing || hint < 0 {
         let products = vc.requests_products(p)
         if !products && vc.close_linear(p, r.mem, b.rows, a.width, false) { return }
         if products || (proposing && a.nonlinear) {
@@ -182,8 +221,7 @@ fn refute(a: *Arithmetic, b: *Branch) {
     }
     a.branches += 1
     if a.branches > 256 { fatal("cubical linear branch limit exceeded") }
-    let hint = if proposing { preferred_split(b) } else { 0 }
-    let index = vc.split_linear(p, b.count, hint)
+    let index = vc.split_linear(p, b.count, if hint < 0 { 0 } else { hint })
     let split = remove_choice(a, b, index)
     var other = *b
     expose(a, b, split.formula.left, split.goal)

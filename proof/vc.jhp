@@ -177,27 +177,54 @@ pub fn close_linear(p: *LinearProof, mem: *Arena, rows: *Row, width: i64, produc
     let kind = if products { "positive" } else { "close" }
     let e = p.engine
     if width < 0 || width > VARIABLES { fatal("invalid linear context width") }
-    if p.output != null {
-        var q = zeroed(Problem)
-        q.mem = mem
-        q.rows = rows
-        q.width = width
-        q.reason = "arithmetic"
-        e.solve(e.context, &q)
-        if q.factors == null { return false }
-        append_string(p.output, kind)
-        write_factors(p.output, q.factors, 0)
-        append_string(p.output, "\n")
-    } else {
-        if starts(e.reader, "split ") { return false }
-        expect(e.reader, kind)
-        e.width = width
-        var sum = zeroed(weights.Sum)
-        read_factors(e, rows, &sum, 0)
-        expect(e.reader, "\n")
-        weights.finish(&sum, width)
-    }
+    if p.output != null { return try_linear(p, mem, rows, rows, width, products) }
+    if starts(e.reader, "split ") { return false }
+    expect(e.reader, kind)
+    e.width = width
+    var sum = zeroed(weights.Sum)
+    read_factors(e, rows, &sum, 0)
+    expect(e.reader, "\n")
+    weights.finish(&sum, width)
     true
+}
+
+// Search may discard rows to avoid a dense projection. A proof always
+// refers to the original context, including all nested rounding cuts.
+pub fn try_linear(p: *LinearProof, mem: *Arena, rows: *Row, subset: *Row, width: i64, products: bool) -> bool {
+    if p.output == null { fatal("linear search unavailable during replay") }
+    if width < 0 || width > VARIABLES { fatal("invalid linear context width") }
+    if subset == null { return false }
+    var q = zeroed(Problem)
+    q.mem = mem
+    q.rows = subset
+    q.width = width
+    q.reason = "arithmetic"
+    let e = p.engine
+    e.solve(e.context, &q)
+    if q.factors == null { return false }
+    if rows != subset { restore_indices(rows, subset, q.factors) }
+    append_string(p.output, if products { "positive" } else { "close" })
+    write_factors(p.output, q.factors, 0)
+    append_string(p.output, "\n")
+    true
+}
+
+fn restore_indices(rows: *Row, subset: *Row, terms: *Factor) {
+    var t = terms
+    while t != null {
+        if t.premises != null { restore_indices(rows, subset, t.premises) }
+        else {
+            var selected = subset
+            var i = t.index
+            while i > 0 && selected != null { selected = selected.next; i -= 1 }
+            if selected == null { fatal("missing selected arithmetic row") }
+            var row = rows
+            t.index = 0
+            while row != null && row.form != selected.form { row = row.next; t.index += 1 }
+            if row == null { fatal("missing original arithmetic row") }
+        }
+        t = t.next
+    }
 }
 
 pub fn split_linear(p: *LinearProof, count: i64, hint: i64) -> i64 {
@@ -238,6 +265,7 @@ pub struct SignedSignature {
     inputs: i64
     outputs: i64
     plain: bool
+    permutation: i64
     scalar: bool
     guard: *Expr
     post: *Expr
@@ -260,13 +288,22 @@ pub fn replay_signed(mem: *Arena, data: *u8, size: i64) -> *SignedProgram {
         let sig = v.types + i
         sig.inputs = f.inputs
         sig.outputs = f.outputs
-        sig.plain = f.buffer < 0 && f.original < 0
-        sig.scalar = sig.plain && f.outputs == 1 && scalar_code(v, f)
+        sig.plain = f.buffer < 0
+        sig.permutation = f.original
+        sig.scalar = sig.plain && f.original < 0 && f.outputs == 1 && scalar_code(v, f)
         sig.guard = f.guard
         sig.post = f.post
         i += 1
     }
     v
+}
+
+// The layout can rule out scalar specialization but cannot enable it
+// on an ineligible graph. Apply in call order to include every callee.
+pub fn restrict_signed(v: *SignedProgram, id: i64, scalar: bool) {
+    if id < 0 || id >= v.count { fatal("unknown signed function") }
+    let sig = v.types + id
+    sig.scalar = sig.scalar && scalar && scalar_code(v, v.functions + id)
 }
 
 pub struct SignedApplication {
@@ -312,6 +349,8 @@ pub const GE = 15
 pub const BOTH = 16
 pub const EITHER = 17
 pub const NOT = 18
+pub const AT = 33
+pub const SEARCH = 34
 pub const BV_AND = 100
 pub const BV_OR = 101
 pub const BV_XOR = 102

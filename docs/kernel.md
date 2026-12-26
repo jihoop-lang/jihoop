@@ -611,6 +611,26 @@ out/jihoop check --theorem splitWord --cubical-goals out/split.jgoals examples/v
 out/jproof out/split.jcube out/split.jgoals
 ```
 
+A fixed array is a right-associated product of signed words. In
+[three-word rotation](../examples/verified_rotation.jhp), the line
+`layout array 3 array 3` lists the result first, then the input. The checker
+verifies that the groups exhaust the exact JVC slots in order and retains
+these lines in the goals. A one-element array has the type `Int64`.
+Calls crossing any array boundary stay neutral.
+
+The [sorting comparison](../examples/sort_equivalence.jhp) combines two
+receipts. For `permutation`, each receipt quantifies over an arbitrary
+word and counts all equal positions in the input and output. This
+preserves duplicates. The checker also reconstructs `at_index` and
+`search_result` one position at a time. A result of −1 for a search
+requires a miss at every position.
+
+```sh
+out/jihoop check --cubical-proof out/sorting.jcube examples/sort_equivalence.jhp
+out/jihoop check --cubical-goals out/sorting.jgoals examples/sort_equivalence.jhp
+out/jproof out/sorting.jcube out/sorting.jgoals
+```
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
@@ -669,7 +689,7 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-Signed programs with array or slice inputs and nested induction can
+Signed programs with slice inputs and nested induction can
 prevent export, including inside a sealed body.
 The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.

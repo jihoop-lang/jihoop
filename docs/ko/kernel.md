@@ -570,6 +570,24 @@ out/jihoop check --theorem splitWord --cubical-goals out/split.jgoals examples/v
 out/jproof out/split.jcube out/split.jgoals
 ```
 
+고정 배열은 부호 있는 정수들을 오른쪽부터 묶은 곱입니다. [세 원소
+회전](../../examples/verified_rotation.jhp)의 `layout array 3 array 3`은 결과를 먼저
+표시하고 그 뒤에 입력을 표시합니다. 검사기는 이 묶음이 JVC의 슬롯을 순서대로
+빠짐없이 사용하는지 확인하고 목표에도 기록합니다. 원소 하나인 배열의 타입은
+`Int64`입니다. 한 번이라도 배열을 건네거나 반환하는 호출은 중립항으로 남습니다.
+
+[정렬 비교](../../examples/sort_equivalence.jhp)는 두 함수의 증명서를 결합합니다.
+`permutation`이 있으면 증명서마다 임의의 정수를 하나 정해 입력과 출력에서
+그 정수와 값이 같은 위치의 개수를 셉니다. 같은 값이 여러 번 나오는 경우도 보존합니다.
+`at_index`와 `search_result`도 위치별로 조건을 복원합니다. 탐색에서 −1을
+반환하려면 모든 위치에서 값이 달라야 합니다.
+
+```sh
+out/jihoop check --cubical-proof out/sorting.jcube examples/sort_equivalence.jhp
+out/jihoop check --cubical-goals out/sorting.jgoals examples/sort_equivalence.jhp
+out/jproof out/sorting.jcube out/sorting.jgoals
+```
+
 [부호 없는 정수 법칙](../../examples/word_laws.jhp)을 검사할 때 `jproof`는
 각 피연산자의 폭을 복원하고 전제마다 타입과 증명을 확인한 뒤 이들로 만든
 함의에 비트벡터 결정 절차를 실행합니다. 증명 파일에서 `uint 16`은 `UInt16`,
@@ -623,7 +641,7 @@ out/jproof out/agree.jcube out/agree.jgoals
 의존성 보고와 정책 검사도 선택한 정리에 적용합니다. 파일 전체의 타입 검사는
 그대로 수행합니다. 가져온 이름이나 잘못 쓴 이름은 선택할 수 없습니다.
 
-배열이나 슬라이스를 입력으로 받는 정수 함수나 중첩 귀납이
+슬라이스를 입력으로 받는 정수 함수나 중첩 귀납이
 남으면 내보내기에 실패할 수 있습니다. 봉인한 본문에도 같은 제한이 적용됩니다.
 검사하지 못한 항을 공리로 간주하지 않습니다. 정규화할 때 사라지는 기능은
 증명에 쓸 수 있습니다. 입력은 8 MiB, 정리는 1,024개, 정리마다 우주 매개변수
