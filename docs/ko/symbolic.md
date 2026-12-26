@@ -648,6 +648,31 @@ verified fn count(a: [var]i64, key: i64) -> i64
 최솟값임을 증명할 수도 있습니다. [정렬 조건을 무효화하는 쓰기](separation.md)를
 참고하세요.
 
+### 원본 인덱스 찾기
+
+원본을 유지하려면 `next_match(a, key, start)`를 `start = 0`부터
+호출하세요. `[start, a.len)`에서 키가 처음 나타나는 인덱스를
+반환하고, 키가 없으면 `a.len`을 반환합니다. `a.len`이 나오면
+멈추세요. 키를 찾았다면 `next_start`로 그 다음 위치부터 검색을
+재개합니다. 이렇게 하면 한 번 읽은 위치를 다시 읽지 않습니다.
+
+```jihoop check
+import std.verified.scan { next_match, next_start }
+
+verified fn after(a: []i64, key: i64, i: i64) -> i64
+    requires 0 <= i && i < a.len
+    ensures i < result && result <= a.len
+    ensures forall(j, i + 1, result, a[j] != key)
+{
+    next_match(a, key, next_start(i))
+}
+```
+
+[`std.verified.scan`](../../lib/std/verified/scan.jhp)은 정렬 조건이
+필요 없습니다. [커서 증명](structural.md)은 각 검색 결과가 같은
+입력의 복사본에 `sort_equal_range`를 적용해 얻은 구간의 어느
+위치와 대응하는지 보여 줍니다.
+
 ### 서로 다른 두 키로 검색하기
 
 `inclusive_range(a, low, high)`는 `low <= high`를 요구합니다. **값**의 범위는

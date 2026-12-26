@@ -131,6 +131,8 @@ fn main() -> i64 {
 | [tree](../../lib/std/verified/tree.jhp) | 엄격한 BST에서 `insert`와 `erase`는 갱신된 루트를 반환합니다. `contains`는 트리를 빌려 1 또는 0을 반환합니다. `join_ordered`는 두 트리의 모든 키가 순서대로 분리돼야 합니다. `drop_tree`는 전체를 해제합니다. 일반 트리용 `clear_tree`는 값을 0으로 만들므로 여러 노드의 엄격한 정렬이 깨집니다. |
 | [buffer](../../lib/std/verified/buffer.jhp) | `fill`, `reset`, `insertion_sort`에는 길이가 음수가 아닌 유효한 연속 버퍼의 독점 권한이 필요합니다. |
 | [matches](../../lib/std/verified/matches.jhp) | `sort_equal_range`는 쓰기 가능 슬라이스를 제자리에서 정렬하고 주어진 키가 있는 구간을 찾습니다. |
+| [scan](../../lib/std/verified/scan.jhp) | `next_match`는 읽기 전용 슬라이스의 접미 구간을 검색합니다. `next_start`는 키를 찾은 위치의 다음 인덱스를 구합니다. |
+| [locations](../../lib/std/verified/locations.jhp) | [커서 정리](structural.md)는 원본 검색 결과를 안정 순열 및 두 이진 탐색의 경계와 연결합니다. |
 | [cell](../../lib/std/verified/cell.jhp) | `exchange`는 서로 다른 두 쓰기 가능한 셀을 교환하고 첫 번째 셀의 새 값을 반환합니다. |
 
 일반 호출자는 사전조건을 직접 지켜야 합니다. 루트를 소비하는 연산 후에는 반드시

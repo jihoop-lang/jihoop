@@ -338,7 +338,7 @@ jbuild test stability stability-errors stability-forged
 합성이 `int_spec(sort_equal_range)`를 만족함을 보입니다. `partition`은
 래퍼 자신의 증명서를 사용해 갱신된 슬라이스의 인덱스를 분류합니다.
 래퍼 모델은 불투명해서 두 결과의 정의적 등식은 성립하지 않습니다.
-일대일 대응은 두 모델의 합성에 관한 정리입니다. 실행 함수는 슬라이스를
+여기서 `correspondence`는 두 모델의 합성에 관한 정리입니다. 실행 함수는 슬라이스를
 갱신하고 구간만 반환합니다. 순열을 나타내는 두 함수는 증명 항이며,
 독립 재검사는 증명서에 담긴 Core를 검사합니다.
 
@@ -373,6 +373,66 @@ out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
 out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
 out/jproof out/matches.jcube out/matches.jgoals
 jbuild test matches match-errors match-replay
+```
+
+## 정렬 전 원본 위치 열거
+
+[예제](../../examples/verified_locations.jhp)에서
+`[7, 42, 7, 9, -4, 7, -4]`의 복사본을 정렬하면 `7` 세 개가
+`[2, 5)`에 놓입니다. 원본을 왼쪽부터 훑으면 `0 2 5`가 출력됩니다.
+정렬된 구간의 각 위치에는 원본의 어느 인덱스가 대응할까요?
+
+| 정렬 후 위치 | 2 | 3 | 4 |
+| --- | --- | --- | --- |
+| 원본 인덱스 | 0 | 2 | 5 |
+
+[`std.verified.locations`](../../lib/std/verified/locations.jhp)는
+`certificate(sort_equal_range, stable)`을 직접 사용합니다. `occurrences`는
+래퍼 자체가 반환한 구간 `[lo, hi)`와 원본에서 키가 있는 모든 위치가
+`originalIndex`와 `sortedIndex`로 일대일 대응함을 증명합니다. 역함수
+법칙에 따라 같은 인덱스가 두 번 나오지 않고, 안정성에 따라 순서가 뒤집히지
+않습니다. 이로부터 `increasing`은 원본 인덱스가 엄격하게 증가함을
+보입니다. `endpoints`는 래퍼가 갱신한 슬라이스에 `lower_bound`와
+`upper_bound`를 적용하면 각각 `lo`와 `hi`가 나옴을 증명합니다.
+
+`Cursor`는 다음에 읽을 정렬 후 위치 `j`와 원본의 검색 시작점 `start`를
+연결합니다. 구간 안에서 `j`보다 앞선 위치들의 원본 인덱스는 모두
+`start`보다 작습니다. `j < hi`이면 `j`의 원본 인덱스는 `start` 이상입니다.
+
+| 정리 | 보장 |
+| --- | --- |
+| `begin` | 빈 구간도 `(lo, 0)`에서 시작할 수 있습니다. |
+| `current` | `j < hi`이면 `next_match`가 `originalIndex(j)`를 반환합니다. |
+| `step` | `i`에서 키를 찾은 후 `(j + 1, i + 1)`로 이동해도 커서 조건이 유지됩니다. |
+| `finish` | `j == hi`이면 다음 검색이 원본 길이를 반환합니다. |
+
+첫 두 정리를 조합하면 비어 있지 않은 구간의 첫 위치를 찾을 수 있습니다.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+import std.verified.locations { span, originalIndex, next_match, begin, current }
+
+theorem first(n: Int64, a: Int64 -> Int64, key: Int64, ok: int_requires(sort_equal_range)(n, a, key),
+    one: Path(Bool, fst(span(n, a, key)) < snd(span(n, a, key)), true))
+    -> Path(Int64, int_model(next_match)(n, a, key, 0), originalIndex(n, a, key, ok)(fst(span(n, a, key)))) {
+    current(n, a, key, ok, fst(span(n, a, key)), 0, begin(n, a, key, ok), one)
+}
+```
+
+[검색 함수](../../lib/std/verified/scan.jhp)는 정렬 없이 실행할 수 있습니다.
+두 결과의 대응은 검증된 함수들의 부호 있는 정수 모델에서 증명합니다.
+순열 함수는 실행 전에 지워집니다. 예제의 `main`은 원본을 보존하고
+복사본을 정렬하는 일반 호출자입니다.
+[플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=verified_locations#playground)에서
+첫 번째 키를 찾은 자리부터 다시 검색해 보세요. 두 번째 위치에 관한
+증명이 실패합니다.
+
+```sh
+out/jihoop run examples/verified_locations.jhp
+out/jihoop check --lib --cubical-proof out/loc.jcube lib/std/verified/locations.jhp
+out/jihoop check --lib --cubical-goals out/loc.jgoals lib/std/verified/locations.jhp
+out/jproof out/loc.jcube out/loc.jgoals
+jbuild test locations scan-errors location-errors location-replay
 ```
 
 ## 커널 재검사와 한계

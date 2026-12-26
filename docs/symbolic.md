@@ -661,6 +661,29 @@ order requirement. The verifier can also use this order for a search
 in a suffix or to prove `a[0]` is a minimum when `a.len > 0`.
 See [which writes invalidate order](separation.md).
 
+### Find the original indices
+
+To keep the input intact, start `next_match(a, key, start)` at zero.
+It returns the first matching index in `[start, a.len)` or `a.len` if
+the suffix has no match. Stop at `a.len`. Otherwise use `next_start`
+to resume just past the hit. Each scan visits a fresh part of the input.
+
+```jihoop check
+import std.verified.scan { next_match, next_start }
+
+verified fn after(a: []i64, key: i64, i: i64) -> i64
+    requires 0 <= i && i < a.len
+    ensures i < result && result <= a.len
+    ensures forall(j, i + 1, result, a[j] != key)
+{
+    next_match(a, key, next_start(i))
+}
+```
+
+[`std.verified.scan`](../lib/std/verified/scan.jhp) needs no ordering
+assumption. The [cursor proof](structural.md) relates each successive
+hit to its place in `sort_equal_range` on a copy of the same input.
+
 ### Use two different keys
 
 `inclusive_range(a, low, high)` requires `low <= high`. The **values**

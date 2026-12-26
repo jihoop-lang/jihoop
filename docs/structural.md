@@ -350,7 +350,7 @@ The proofs distinguish the wrapper from the two individual models.
 `composed` shows that their composition satisfies `int_spec(sort_equal_range)`.
 `partition` uses the wrapper's own certificate to classify each index
 in its updated slice. The wrapper model is opaque, so the two results
-are not definitionally equal. The bijection is for the composition.
+are not definitionally equal. Here `correspondence` uses the composition.
 The executable returns just the interval and updates the slice. The
 permutation maps are proof terms, and replay checks the embedded Core.
 
@@ -386,6 +386,65 @@ out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
 out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
 out/jproof out/matches.jcube out/matches.jgoals
 jbuild test matches match-errors match-replay
+```
+
+## Enumerate original positions
+
+In [this example](../examples/verified_locations.jhp), sorting a copy of
+`[7, 42, 7, 9, -4, 7, -4]` puts the three copies of `7` in `[2, 5)`.
+A scan of the untouched input prints `0 2 5`. Which original index
+belongs to each position in the sorted interval?
+
+| Sorted position | 2 | 3 | 4 |
+| --- | --- | --- | --- |
+| Original index | 0 | 2 | 5 |
+
+[`std.verified.locations`](../lib/std/verified/locations.jhp) uses
+`certificate(sort_equal_range, stable)` directly. For the wrapper's
+own interval `[lo, hi)`, `occurrences` proves that `originalIndex` and
+`sortedIndex` give a bijection with all original hits. The inverse laws
+exclude repeats. Stability rules out reversals, so `increasing` proves
+that the original indices strictly increase. The `endpoints` theorem
+identifies `lo` and `hi` with `lower_bound` and `upper_bound` applied
+to the wrapper's updated slice.
+
+A `Cursor` connects the next sorted position `j` with a scan starting
+at `start` in the original slice. All preceding positions in the interval
+map below `start`. If `j < hi`, its original index is still available.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `begin` | Start at `(lo, 0)`, even for an empty interval. |
+| `current` | If `j < hi`, `next_match` returns `originalIndex(j)`. |
+| `step` | After a hit at `i`, advancing to `(j + 1, i + 1)` preserves the cursor. |
+| `finish` | At `j == hi`, the next scan returns the input length. |
+
+Combine the first two laws for the first hit of a nonempty interval.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+import std.verified.locations { span, originalIndex, next_match, begin, current }
+
+theorem first(n: Int64, a: Int64 -> Int64, key: Int64, ok: int_requires(sort_equal_range)(n, a, key),
+    one: Path(Bool, fst(span(n, a, key)) < snd(span(n, a, key)), true))
+    -> Path(Int64, int_model(next_match)(n, a, key, 0), originalIndex(n, a, key, ok)(fst(span(n, a, key)))) {
+    current(n, a, key, ok, fst(span(n, a, key)), 0, begin(n, a, key, ok), one)
+}
+```
+
+The [scanner](../lib/std/verified/scan.jhp) runs without sorting.
+The correspondence uses the signed models of the checked functions.
+The permutation maps are erased. The example's `main` is an ordinary
+caller that preserves the original and sorts a copy. In the
+[playground](https://jihoop-lang.github.io/jihoop/?example=verified_locations#playground),
+resume at the first hit itself. The proof for the second hit fails.
+
+```sh
+out/jihoop run examples/verified_locations.jhp
+out/jihoop check --lib --cubical-proof out/loc.jcube lib/std/verified/locations.jhp
+out/jihoop check --lib --cubical-goals out/loc.jgoals lib/std/verified/locations.jhp
+out/jproof out/loc.jcube out/loc.jgoals
+jbuild test locations scan-errors location-errors location-replay
 ```
 
 ## Kernel replay and limits

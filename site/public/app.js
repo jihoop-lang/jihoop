@@ -88,6 +88,11 @@ const experiments = {
     action: ['Include the upper endpoint', '끝점도 포함하기'],
     repair: ['Exclude the upper endpoint', '끝점 제외하기']
   },
+  'examples/verified_locations.jhp': {
+    change: text => text.replace('int_model(next_start)(firstHit(n, a, key))', 'firstHit(n, a, key)'),
+    action: ['Repeat the first hit', '첫 위치 다시 읽기'],
+    repair: ['Resume after the hit', '다음 위치에서 재개']
+  },
   'examples/verified_halves.jhp': {
     change: text => text.replace('decreases n, 1', 'decreases n, 0'),
     action: ['Give both calls the same rank', '두 호출의 순위를 같게 하기'],

@@ -136,6 +136,8 @@ fn main() -> i64 {
 | [tree](../lib/std/verified/tree.jhp) | On a strict BST, `insert` and `erase` return the updated root. `contains` borrows the tree and returns 1 or 0. `join_ordered` requires disjoint trees with all keys of the first below those of the second. `drop_tree` releases the tree. For general trees `clear_tree` zeros values, losing strict ordering on multi-node trees. |
 | [buffer](../lib/std/verified/buffer.jhp) | `fill`, `reset` and `insertion_sort` require exclusive access to a valid contiguous buffer of nonnegative length. |
 | [matches](../lib/std/verified/matches.jhp) | `sort_equal_range` sorts a writable slice in place and finds all copies of a key. |
+| [scan](../lib/std/verified/scan.jhp) | `next_match` searches a read-only suffix. `next_start` advances past a hit. |
+| [locations](../lib/std/verified/locations.jhp) | [Cursor laws](structural.md) connect the scan to the stable permutation and both binary search bounds. |
 | [cell](../lib/std/verified/cell.jhp) | `exchange` swaps two disjoint writable cells and returns the new first value. |
 
 Ordinary callers must uphold preconditions. After a consuming update,

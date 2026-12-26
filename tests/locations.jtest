@@ -1,0 +1,124 @@
+group locations "Enumerate matching original positions in the order of the returned interval" {
+    before { needs jproof }
+    test scan "Check the two standalone cursor operations against their Core" {
+        exec "${bin}" "fmt" "--check" "lib/std/verified/scan.jhp" "lib/std/verified/locations.jhp" "examples/verified_locations.jhp"
+        exec "${bin}" "check" "--lib" "--vc-core" "${tmp}/c" "lib/std/verified/scan.jhp"
+        exec "${bin}" "check" "--lib" "--vc-proof" "${tmp}/v" "lib/std/verified/scan.jhp"
+        exec "out/jproof" "${tmp}/v" "${tmp}/c"
+            stdout "checked VC functions: 2\nrequired obligations: 318\nchecked refutations: 325\nexplored branches: 46\nmatched expected Core\n"
+    }
+    test enumeration "Replay inverse maps, order, cursor laws and both cuts" {
+        exec "${bin}" "check" "--lib" "--offline" "--trust-summary" "--cubical-proof" "${tmp}/p" "lib/std/verified/locations.jhp"
+            stderr "trust toSorted rules=omega,integer,vc\ntrust toOriginal rules=omega,integer,vc\ntrust occurrences rules=omega,integer,vc\ntrust forwardOrder rules=omega,integer,vc\ntrust increasing rules=omega,integer,vc\ntrust begin rules=omega,integer,vc\ntrust current rules=omega,integer,vc\ntrust step rules=omega,integer,vc\ntrust finish rules=omega,integer,vc\ntrust endpoints rules=omega,integer,vc\n"
+        exec "${bin}" "check" "--lib" "-O3" "--cubical-goals" "${tmp}/g" "lib/std/verified/locations.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" stdout "checked cubical theorems: 10\nmatched expected cubical goals\n"
+        exec "out/jproof" "${tmp}/p" "--show" contains "stable_call 0"
+    }
+    test example "Use the public cursor proofs and enumerate across a sorted copy" {
+        exec "${bin}" "run" "-O3" "examples/verified_locations.jhp" stdout "0 2 5\n" stderr ""
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "examples/verified_locations.jhp"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "examples/verified_locations.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" stdout "checked cubical theorems: 3\nmatched expected cubical goals\n"
+        exec "${bin}" "check" "--vc-proof" "${tmp}/v" "examples/verified_locations.jhp"
+        exec "${bin}" "check" "--vc-core" "${tmp}/c" "examples/verified_locations.jhp"
+        exec "out/jproof" "${tmp}/v" "${tmp}/c" contains "matched expected Core"
+    }
+    test wasm "Replay the entire enumeration under 32-bit slice limits" {
+        exec "${bin}" "check" "--lib" "--target" "wasm32" "--cubical-proof" "${tmp}/p" "lib/std/verified/locations.jhp"
+        exec "${bin}" "check" "--lib" "--target" "wasm32" "--cubical-goals" "${tmp}/g" "lib/std/verified/locations.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" contains "matched expected cubical goals"
+    }
+}
+
+group scan-errors "Guard resume positions and signed increments" {
+    before { needs build }
+    each {
+        script `write_text(args[0],"import std.verified.scan {{ next_match, next_start }}\nverified fn bad(a:[]i64,key:i64) -> i64 ensures true {{ " + args[1] + " }}")` "${tmp}/bad.jhp" "${source}"
+        exec "${bin}" "check" "${tmp}/bad.jhp" expect
+    }
+    case negative "A scan cannot start before the slice"
+        "next_match(a, key, -1)" status 1 diagnostic "could not prove precondition of next_match"
+    case past "The one-past position is the last valid start"
+        "next_match(a, key, a.len + 1)" status 1 diagnostic "could not prove precondition of next_match"
+    case increment "The largest signed word cannot be advanced"
+        "next_start(9223372036854775807)" status 1 diagnostic "could not prove precondition of next_start"
+}
+
+group location-errors "Detect scans that skip, repeat or invent an occurrence" {
+    before { needs build }
+    each {
+        script `let text = read_text(args[1])
+let changed = text.replace(args[2],args[3])
+assert(changed != text)
+write_text(args[0],changed)` "${tmp}/bad.jhp" "${source}" args
+        exec "${bin}" "check" "${tmp}/bad.jhp" expect
+    }
+    case repeat "The second scan cannot revisit the first hit"
+        "examples/verified_locations.jhp" "int_model(next_start)(firstHit(n, a, key))" "firstHit(n, a, key)"
+        status 1 diagnostic "cubical type mismatch"
+    case end "The empty interval uses a one-past sentinel"
+        "examples/verified_locations.jhp" "firstHit(n, a, key), n)" "firstHit(n, a, key), 0)"
+        status 1 diagnostic "cubical type mismatch"
+    case single "A singleton has no second hit"
+        "examples/verified_locations.jhp" "fst(span(n, a, key)) + 1 <" "fst(span(n, a, key)) + 1 <="
+        status 1 diagnostic "no linear refutation"
+    case endpoint "The first original position comes from the lower endpoint"
+        "examples/verified_locations.jhp" "originalIndex(n, a, key, ok)(fst(span(n, a, key)))" "originalIndex(n, a, key, ok)(snd(span(n, a, key)))"
+        status 1 diagnostic "cubical type mismatch"
+    case rewind "Resetting the cursor can duplicate positions"
+        "examples/verified_locations.jhp" "int_model(next_match)(n, a, key, resume(n, a, key))" "int_model(next_match)(n, a, key, 0)"
+        status 1 diagnostic "cubical type mismatch"
+    case test "A missed equality violates first-match coverage"
+        "lib/std/verified/scan.jhp" "if a[i] == key" "if a[i] != key"
+        status 1 diagnostic "loop invariant not preserved"
+    case start "Respect the supplied suffix"
+        "lib/std/verified/scan.jhp" "var i = start" "var i = 0"
+        status 1 diagnostic "loop invariant not established"
+    case skip "Look at every index in the suffix"
+        "lib/std/verified/scan.jhp" "i += 1" "i += 2"
+        status 1 diagnostic "loop invariant not preserved"
+    case overflow "Do not advance the largest signed word"
+        "lib/std/verified/scan.jhp" "i < 9223372036854775807" "i <= 9223372036854775807"
+        status 1 diagnostic "possible i64 overflow"
+}
+
+group location-replay "Check the executable scan and the actual reverse map independently" {
+    before {
+        needs jproof
+        exec "${bin}" "check" "--lib" "--cubical-proof" "${tmp}/p" "lib/std/verified/locations.jhp"
+    }
+    each {
+        script `let proof = read_text(args[0])
+let changed = proof.replace(args[1],args[2])
+assert(proof != changed)
+write_text(args[0],changed)` "${tmp}/p" "${source}" args
+        exec "out/jproof" "${tmp}/p" expect
+    }
+    case start "The scan begins at the supplied position"
+        "copy 4 3 1\nloop 21" "copy 4 1 1\nloop 21"
+        status 1 diagnostic "linear coefficient did not cancel"
+    case key "The first return must be a matching key"
+        "eq 12 11 2" "ne 12 11 2"
+        status 1 diagnostic "incorrect VC obligation kind"
+    case step "Skipping one word can miss a hit"
+        "lit 15 1\nadd 16 14 15" "lit 15 2\nadd 16 14 15"
+        status 1 diagnostic "linear sum is not negative"
+    case increment "Moving after a hit must make progress"
+        "lit 1 1\nadd 2 0 1" "lit 1 0\nadd 2 0 1"
+        status 1 diagnostic "linear sum is not negative"
+    case orientation "Use the reverse map to recover original indices"
+        "fst snd snd snd fst app app app app ireceipt 4" "fst snd snd fst app app app app ireceipt 4"
+        status 1 diagnostic "cubical replay type mismatch"
+    case advance "Resume past the returned hit"
+        "icall 6 icall 5 v 7 v 6 v 5 v 2" "icall 5 v 7 v 6 v 5 v 2"
+        status 1 diagnostic "linear coefficient did not cancel"
+    case finish "The exhausted scan returns the length"
+        "path int64 icall 5 v 5 v 4 v 3 v 1 v 5" "path int64 icall 5 v 5 v 4 v 3 v 1 v 1"
+        status 1 diagnostic "linear coefficient did not cancel"
+    case upper "The second cut is the upper bound"
+        "icall 2 v 3 snd icall 4 v 3 v 2 v 1 v 1" "icall 1 v 3 snd icall 4 v 3 v 2 v 1 v 1"
+        status 1 diagnostic "cubical path end differs"
+    case snapshot "Recompute the cut on the updated slice"
+        "icall 1 v 3 snd icall 4 v 3 v 2 v 1 v 1" "icall 1 v 3 v 2 v 1"
+        status 1 diagnostic "cubical path end differs"
+}
