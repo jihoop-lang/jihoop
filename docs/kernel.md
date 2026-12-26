@@ -797,7 +797,14 @@ count. The reader checks nesting and binder limits at the expanded depth
 and checks the new syntax against the domains and faces at its use.
 
 When both the syntax and the expected type are closed, the reader can
-check them in the empty context. A cached inference requires identical
+check them in the empty context. More generally, it can drop a suffix
+of binders unused by both, retaining the restrictions on older dimensions.
+It shifts the checked result back into the original context. For example,
+an expression mentioning only `x` in `fn x => fn y => ...` can be checked
+under `x` alone if its expected type also omits `y`. Files with sequential
+linear arithmetic witnesses retain their original checking order.
+
+A cached inference requires identical
 domains, face assumptions, universes and signature. The checker still
 compares each requested type. An introduction checked against an expected
 type can reuse the judgment only at that same type.

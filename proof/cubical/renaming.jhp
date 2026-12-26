@@ -37,24 +37,23 @@ fn rename_face(k: *State, f: *Clause, source: i64, target: i64) -> *Clause {
 
 // Preserve every unchecked side in its original order. Only the body
 // of a box side binds a fresh dimension. Glue entries do not.
-fn rename_edges(r: *Reader, edges: *Edge, source: i64, target: i64, line: bool) -> *Edge {
+fn rename_edges(k: *State, edges: *Edge, source: i64, target: i64, line: bool) -> *Edge {
     if edges == null { return null }
-    let face = rename_face(r.k, edges.face, source, target)
-    let body = rename_child(r, edges.body, source, target, line)
-    let tail = rename_edges(r, edges.next, source, target, line)
+    let face = rename_face(k, edges.face, source, target)
+    let body = rename_child(k, edges.body, source, target, line)
+    let tail = rename_edges(k, edges.next, source, target, line)
     if face == edges.face && body == edges.body && tail == edges.next { return edges }
-    let out = edge(r.k, face, body)
+    let out = edge(k, face, body)
     out.next = tail
     out
 }
 
-fn rename_child(r: *Reader, t: *Expr, source: i64, target: i64, binder: bool) -> *Expr {
-    if binder { return rename_syntax(r, t, 2 * source + 1, 2 * target + 1) }
-    rename_syntax(r, t, source, target)
+fn rename_child(k: *State, t: *Expr, source: i64, target: i64, binder: bool) -> *Expr {
+    if binder { return rename_syntax(k, t, 2 * source + 1, 2 * target + 1) }
+    rename_syntax(k, t, source, target)
 }
 
-fn rename_node(r: *Reader, t: *Expr, source: i64, target: i64) -> *Expr {
-    let k = r.k
+fn rename_node(k: *State, t: *Expr, source: i64, target: i64) -> *Expr {
     let tag = t.kind
     if tag == VAR {
         var mask = rename_bits(1 << t.index, source, target)
@@ -66,11 +65,11 @@ fn rename_node(r: *Reader, t: *Expr, source: i64, target: i64) -> *Expr {
     // Raw hcomp has a type, whereas checked boxes store a type line.
     let first = tag == PI || tag == SIGMA || tag == PATH || tag == COMP ||
         tag == LAMBDA || tag == LINE || tag == HTRANS || tag == ICOE
-    let a = rename_child(r, t.a, source, target, first)
-    let b = rename_syntax(r, t.b, source, target)
-    let c = rename_syntax(r, t.c, source, target)
-    let d = rename_child(r, t.d, source, target, tag == CASE || tag == SWITCH)
-    let sides = rename_edges(r, t.edges, source, target, tag == COMP || tag == HCOMP || tag == CAP)
+    let a = rename_child(k, t.a, source, target, first)
+    let b = rename_syntax(k, t.b, source, target)
+    let c = rename_syntax(k, t.c, source, target)
+    let d = rename_child(k, t.d, source, target, tag == CASE || tag == SWITCH)
+    let sides = rename_edges(k, t.edges, source, target, tag == COMP || tag == HCOMP || tag == CAP)
     if a == t.a && b == t.b && c == t.c && d == t.d && sides == t.edges { return t }
     let out = raw(k, tag)
     out.index = t.index
@@ -83,13 +82,15 @@ fn rename_node(r: *Reader, t: *Expr, source: i64, target: i64) -> *Expr {
     if t.memo != null {
         reserve_node(k)
         out.memo = alloc_one(Judgment, k.mem)
+        out.memo.original = t
+        out.memo.from = source
+        out.memo.to = target
     }
     out
 }
 
-fn rename_syntax(r: *Reader, t: *Expr, source: i64, target: i64) -> *Expr {
+fn rename_syntax(k: *State, t: *Expr, source: i64, target: i64) -> *Expr {
     if t == null || source == target { return t }
-    let k = r.k
     step(k)
     if t.written != 0 {
         let relevant = (t.written - 1) & source
@@ -97,21 +98,26 @@ fn rename_syntax(r: *Reader, t: *Expr, source: i64, target: i64) -> *Expr {
         if relevant != source {
             let mapped = rename_bits(relevant, source, target)
             if relevant == mapped { return t }
-            return rename_at(r, t, relevant, mapped)
+            return rename_at(k, t, relevant, mapped)
         }
     }
-    rename_at(r, t, source, target)
+    rename_at(k, t, source, target)
 }
 
-fn rename_at(r: *Reader, t: *Expr, source: i64, target: i64) -> *Expr {
-    let k = r.k
-    if r.renamings == null { r.renamings = alloc_array(Renaming, k.mem, RENAME_SLOTS) }
+fn rename_at(k: *State, t: *Expr, source: i64, target: i64) -> *Expr {
+    // Compose consecutive renamings of a saved expression before
+    // looking it up. Keep the original syntax, never a prior result.
+    if t.memo != null && t.memo.original != null && t.memo.to == source {
+        if t.memo.from == target { return t.memo.original }
+        return rename_at(k, t.memo.original, t.memo.from, target)
+    }
+    if k.renamings == null { k.renamings = alloc_array(Renaming, k.mem, RENAME_SLOTS) }
     let hash = t.serial * 2654435761 + source * 2246822519 + target * 3266489917
-    let slot = r.renamings + ((hash >> (32 - RENAME_BITS)) & (RENAME_SLOTS - 1))
+    let slot = k.renamings + ((hash >> (32 - RENAME_BITS)) & (RENAME_SLOTS - 1))
     if slot.term == t && slot.source == source && slot.target == target { return slot.result }
     k.recursion += 1
     if k.recursion > 512 { fatal("cubical renaming depth exceeded") }
-    let result = rename_node(r, t, source, target)
+    let result = rename_node(k, t, source, target)
     k.recursion -= 1
     slot.term = t
     slot.source = source
@@ -136,5 +142,5 @@ fn read_renaming(r: *Reader, entry: *SavedExpression) -> *Expr {
         i += 1
     }
     if source == 0 { fatal("expected open cubical subterm") }
-    rename_syntax(r, entry.term, source, target)
+    rename_syntax(r.k, entry.term, source, target)
 }
