@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.18.1
+
+The 0.18.0 release check stopped before publishing downloads. Its test
+expected the old proof count for the [verified library](../examples/verified_library.jhp).
+Stable insertion sort adds one proof that each swap moves a larger key
+past a smaller one. Run `jbuild test obligations/mixed stability/linear`
+to replay all 500 linear proofs and 25 heap paths and compare stable
+and ordinary permutations. The verification rules are unchanged.
+
 ## 0.18.0
 
 - [Recheck cubical theorems](kernel.md#independent-cubical-replay) with
