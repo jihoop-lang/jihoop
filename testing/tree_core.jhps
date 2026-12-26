@@ -1,0 +1,271 @@
+// Symbolic one-step semantics of the actual balanced tree Core. An opaque
+// subtree can be empty. Only the checked height and red helpers may inspect
+// it. The recursive call consumes a strict child and returns its abstract
+// result. All other field reads and writes must name an exposed node.
+import "driver.jhps" { compiler, invoke }
+import "refinement.jhps" { helpers }
+import "@std/path.jhps" as path
+
+let signatures = {
+    "contains":[2,"bool"], "leaf":[3,"*Node"], "height":[1,"i64"],
+    "refresh":[1,"*Node"], "rotate_left":[1,"*Node"], "rotate_right":[1,"*Node"],
+    "balance":[1,"*Node"], "avl_insert":[3,"*Node"], "red":[1,"bool"],
+    "lean_left":[1,"*Node"], "lean_right":[1,"*Node"], "flip":[1,"()"],
+    "repair":[1,"*Node"], "put":[3,"*Node"], "rb_insert":[3,"*Node"]
+}
+
+fn checked_helpers(body) {
+    helpers(body)
+    assert(body("red") == [
+        "%1 = const 0", "%2 = ne %0 %1", "%3 = copy %2 1", "unless %2 L0",
+        "%4 = const 32", "%5 = add %0 %4", "%6 = load %5 1", "%3 = copy %6 1",
+        "label L0", "return %3 1"
+    ], "red helper changed")
+    assert(body("leaf") == [
+        "%3 = copy %0 1", "%4 = call alloc_one[Node] %3 1", "%5 = const 0",
+        "%6 = const 0", "%7 = const 0", "%8 = const 0", "%9 = const 0",
+        "store %5 %4 40", "store %1 %4 8", "%10 = const 24", "%11 = add %4 %10",
+        "%12 = const 1", "store %12 %11 8", "%13 = const 32", "%14 = add %4 %13",
+        "store %2 %14 1", "return %4 1"
+    ], "leaf helper changed")
+}
+
+pub fn program(change=null) {
+    let core = invoke([compiler,"emit-core","-O0","examples/collections.jhp"],output=null).stdout.decode()
+    let put = str(path.absolute("lib/std/verified/balanced.jhp")) + "::put"
+    assert(put in core)
+    let sections = ("\n" + core.replace(put,"put")).split("\nfn ")
+    let bodies = {}
+    for section in sections[1:] {
+        let header, lines = section.split_once("\n")
+        let name = header.split_once(" (")[0]
+        if !(name in signatures) { continue }
+        let sig = signatures[name]
+        assert(header == "{name} ({sig[0]} words) -> {sig[1]}" && !(name in bodies))
+        var src = lines.trim()
+        if change != null && name == change[0] {
+            src = src.replace(change[1],change[2])
+            assert(src != lines.trim())
+        }
+        bodies[name] = [line.trim() for line in src.split("\n")]
+    }
+    assert(len(bodies) == len(signatures))
+    checked_helpers(fn (name) { bodies[name] })
+    let functions = {}
+    for name in bodies.keys() {
+        let code = [row.split(" ") for row in bodies[name]]
+        let labels = {}
+        for pc in range(len(code)) {
+            if code[pc][0] == "label" {
+                let target = code[pc][1]
+                assert(len(code[pc]) == 2 && !(target in labels))
+                labels[target] = pc
+            }
+        }
+        functions[name] = {"code":code,"labels":labels}
+    }
+    functions
+}
+
+pub fn machine(program, kind, order) {
+    {"program":program,"kind":kind,"order":order,"nodes":{},"frames":{},
+        "result":null,"used":false,"fuel":2048}
+}
+
+// AVL cached heights are n + delta. A comparison subtracts the same
+// arbitrary n. Red-black repairs use ordinary symbolic heights and never
+// compare them. The constants are only used in the empty-tree case.
+pub fn frame(s, name, delta=0) {
+    let p = "@" + name
+    assert(!(p in s.frames) && !(p in s.nodes))
+    let h = if s.kind == "AVL" { ["n",delta] } else { ["tree","height(eraseB({name}))"] }
+    s.frames[p] = {"name":name,"height":h}
+    p
+}
+
+fn height(s, p) {
+    if p == 0 { return ["zero",0] }
+    if p in s.frames { return s.frames[p].height }
+    let h = s.nodes[p].height
+    assert(h != null, "unavailable height")
+    h
+}
+
+fn measured(s, node) {
+    let a = height(s,node.left)
+    let b = height(s,node.right)
+    assert(a[0] == b[0])
+    if a[0] == "tree" { return ["tree","s(maximum({a[1]},{b[1]}))"] }
+    [a[0],1 + max([a[1],b[1]])]
+}
+
+pub fn expose(s, name, key, left, right, red=0) {
+    let p = "@" + name
+    assert(!(p in s.frames) && !(p in s.nodes))
+    let node = {"key":key,"left":left,"right":right,"red":red,"height":null}
+    s.nodes[p] = node
+    // A hole stands for the old child, consumed by the induction step.
+    // Its parent must recompute its cached height before returning.
+    if left != "hole" && right != "hole" &&
+        (left == 0 || left in s.frames || s.nodes[left].height != null) &&
+        (right == 0 || right in s.frames || s.nodes[right].height != null) {
+        node.height = measured(s,node)
+    }
+    p
+}
+
+fn field(s, address, width) {
+    let p, offset = if type(address) == "list" { address } else { [address,0] }
+    assert(p in s.nodes, "access outside the exposed nodes")
+    assert((offset == 32 && width == 1) || (offset in [0,8,16,24] && width == 8))
+    [s.nodes[p], {0:"key",8:"left",16:"right",24:"height",32:"red"}[offset]]
+}
+
+fn compare(s, op, a, b) {
+    var relation = 0
+    if type(a) == "list" {
+        assert(a[0] == "n" && b[0] == "n")
+        return compare(s,op,a[1],b[1])
+    }
+    if a == "query" && b in s.order {
+        relation = s.order[b]
+    } else if a in s.nodes && b == 0 && op in ["eq","ne"] {
+        relation = 1
+    } else {
+        assert(type(a) == "int" && type(b) == "int", "comparison needs known values")
+        relation = a - b
+    }
+    let result = {"eq":relation == 0,"ne":relation != 0,"lt":relation < 0,"gt":relation > 0}
+    if result[op] { 1 } else { 0 }
+}
+
+fn helper(s, name, args) {
+    let p = args[0]
+    if name == "height" { return height(s,p) }
+    if name == "red" { return if p == 0 || p in s.frames { 0 } else { s.nodes[p].red } }
+    if name == "refresh" {
+        let node = s.nodes[p]
+        node.height = measured(s,node)
+        return p
+    }
+    assert(name == "leaf" && args[0] == "arena" && args[1] == "query" && args[2] in [0,1])
+    expose(s,"fresh","query",0,0,args[2])
+}
+
+fn execute(s, name, args, depth) {
+    assert(depth < 16 && len(args) == signatures[name][0])
+    if name in ["height","red","refresh","leaf"] { return helper(s,name,args) }
+    if name in ["avl_insert","put"] && args[1] == "hole" {
+        assert(name == (if s.kind == "AVL" { "avl_insert" } else { "put" }))
+        assert(!s.used && args[0] == "arena" && args[2] == "query" && s.result != null,
+            "invalid recursive frame")
+        s.used = true
+        return s.result
+    }
+    let f = s.program[name]
+    var reg = {"%{i}":args[i] for i in range(len(args))}
+    var pc = 0
+    while pc < len(f.code) {
+        s.fuel -= 1
+        assert(s.fuel > 0)
+        let w = f.code[pc]
+        pc += 1
+        if w[0] == "label" {
+            if name == "contains" && w[1] == "L0" {
+                assert(pc == 2 && f.code[0] == ["%2","=","copy","%0","1"])
+                // Nothing else is guaranteed to be live across a back edge.
+                reg = {"%1":reg["%1"],"%2":reg["%2"]}
+            }
+        } else if w[0] in ["unless","jump"] {
+            if w[0] == "unless" {
+                assert(len(w) == 3 && reg[w[1]] in [0,1])
+                if reg[w[1]] == 1 { continue }
+            } else { assert(len(w) == 2) }
+            let target = f.labels[w[len(w)-1]]
+            if target < pc {
+                assert(name == "contains" && target == 1 && reg["%1"] == "query" &&
+                    reg["%2"] in s.frames, "loop must descend to a strict child")
+                return reg["%2"]
+            }
+            pc = target
+        } else if w[0] == "return" {
+            assert(len(w) == 3)
+            if signatures[name][1] == "()" { assert(w[2] == "0"); return null }
+            assert(w[2] == "1")
+            return reg[w[1]]
+        } else if w[0] == "store" {
+            assert(s.kind != "lookup" && len(w) == 4, "read-only lookup")
+            let node, key = field(s,reg[w[2]],int(w[3]))
+            assert(key in ["left","right","red"], "unverified store")
+            node[key] = reg[w[1]]
+        } else if w[0] == "call" || w[2] == "call" {
+            let call = if w[0] == "call" { w } else { w[2:] }
+            let target = call[1]
+            assert(len(call) == 4 && s.kind != "lookup" && target in signatures)
+            let first = int(call[2][1:])
+            let values = [reg["%{first+i}"] for i in range(int(call[3]))]
+            let result = execute(s,target,values,depth+1)
+            if w[0] == "call" { assert(result == null) }
+            else { assert(w[1] == "=" && result != null); reg[w[0]] = result }
+        } else {
+            assert(w[1] == "=")
+            let op = w[2]
+            if op == "const" {
+                assert(len(w) == 4)
+                reg[w[0]] = int(w[3])
+                continue
+            }
+            assert(len(w) == 5)
+            let a = reg[w[3]]
+            if op == "copy" { assert(w[4] == "1"); reg[w[0]] = a }
+            else if op == "load" {
+                let node, key = field(s,a,int(w[4]))
+                reg[w[0]] = node[key]
+            } else {
+                let b = reg[w[4]]
+                if op == "add" {
+                    assert(a in s.nodes && b in [8,16,24,32])
+                    reg[w[0]] = [a,b]
+                } else if op == "sub" {
+                    assert(a[0] == "n" && b[0] == "n")
+                    reg[w[0]] = a[1]-b[1]
+                } else { reg[w[0]] = compare(s,op,a,b) }
+            }
+        }
+    }
+    throw "missing return"
+}
+
+pub fn run_step(s, name, root) {
+    let args = if name == "contains" { [root,"query"] } else { ["arena",root,"query"] }
+    let result = execute(s,name,args,0)
+    assert(s.used == (s.result != null), "the selected recursive call must occur exactly once")
+    result
+}
+
+// Every exposed node and every opaque subtree must occur once. Check
+// the final cached height against the final links before erasing it.
+pub fn reify(s, root, before=false) {
+    let visited = {}
+    fn visit(p) {
+        if p == "hole" && before { return visit(s.result) }
+        if p == 0 { return "empty" }
+        assert(!(p in visited), "cycle or duplicated ownership")
+        visited[p] = true
+        if p in s.frames {
+            let name = s.frames[p].name
+            return if s.kind == "AVL" { "eraseA({name})" } else { "eraseB({name})" }
+        }
+        let node = s.nodes[p]
+        let left = visit(node.left)
+        let right = visit(node.right)
+        if !before { assert(node.height == measured(s,node), "incorrect cached height") }
+        assert(node.red in [0,1])
+        let color = if node.red == 1 { "true" } else { "false" }
+        let key = if node.key == "query" { "k" } else { node.key }
+        "node({color},{left},{key},{right})"
+    }
+    let tree = visit(root)
+    assert(len(visited) == len(s.frames)+len(s.nodes), "lost subtree or node")
+    tree
+}

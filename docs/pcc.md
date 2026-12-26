@@ -282,7 +282,40 @@ to the root and the right excludes every key less than or equal to it.
 `lookupInsertB` give the same set law for this fast query given ordering
 evidence for both the input and result.
 
-Run `jbuild test pointer-refinement` to relate the two implementations.
+## Relate mutable Core to the tree models
+
+Run `jbuild test tree-layers pointer-refinement` to check the mutable
+[standard library](../lib/std/verified/balanced.jhp) against these models.
+The [Core interpreter](../testing/tree_core.jhps) reads unoptimized
+`emit-core` output. It runs one lookup iteration on an empty tree and
+on every comparison outcome at a node. A back edge must keep the same
+query and select a strict child. The [test](../testing/tree_layers.jhps)
+uses the observed branches to construct the recursive lookup function.
+The kernel proves that function agrees with a full traversal of every
+ordered tree, with no height limit.
+
+For insertion, the interpreter exposes the nodes involved in one update
+and gives each remaining subtree an arbitrary height-indexed variable.
+A recursive call must consume the selected child exactly once with the
+same key and arena. The interpreter assumes the recursive result has the
+model's shape. It checks actual field accesses, the final cached heights
+and that every node and framed subtree occurs exactly once. For AVL,
+`growthCases` proves which repairs can accompany a growing nonempty child.
+For a 2–3 node the cases cover all key positions under the assumption
+that the two separators are strictly ordered. There are 22 AVL cases
+and 28 red-black cases, including both a pending red link and the final
+black root. The kernel checks the resulting shapes and the in-order
+sequence across repairs. [Five equations](../proof/theorems/transitions.jhp)
+link the case expressions to `insertA` and `insertB`.
+
+These checks trust the interpretation of Core instructions and field
+offsets, the case enumeration and the framing of disjoint, finite trees.
+They assume successful fresh allocation, signed comparisons that agree
+with the modeled order, and heights that fit in a word. The interpreter
+summarizes `height`, `refresh`, `red` and `leaf` only after matching their
+Core bodies. The kernel sees the extracted recurrence and transition
+equations. It does not interpret memory addresses or the allocator.
+
 The rotation test reads actual unoptimized Core for both pointer rotations,
 checks the height helpers against their expected bodies and symbolically
 executes field updates with two distinct writable nodes and three disjoint
@@ -294,9 +327,11 @@ that fit in a word.
 below. The test appends them in batches to `proof/theorems/balance.jhp`.
 For each concrete insertion, the kernel reduces the functional insertion
 and compares every key, link shape and color with the reified heap.
-This covers inputs through eight nodes. Unbounded refinement of whole
-mutable updates, deletion correctness and preservation of the recursive
-ordering condition remain open.
+This covers inputs through eight nodes. A kernel proof of complete
+mutable updates from machine semantics, deletion correctness and
+preservation of the recursive ordering condition remain open.
+
+## Compiler model
 
 [The compiler model](../proof/theorems/dispatch.jhp) proves by induction
 that specializing scalar expressions with residue-based tests preserves
