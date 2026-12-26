@@ -397,6 +397,25 @@ theorem cancel(A: Type, B: Type, f: A -> B, g: B -> A,
 검사합니다. [캐시 예제](../../examples/congruence_closure.jhp)는 읽어 온
 같은 값의 두 사영을 쓰고 정규화를 반복해도 결과가 유지됨을 활용합니다.
 
+정수식, 비교, 부호 없는 정수 연산, 형 변환, 결과 타입이 고정된 유한
+패턴 매칭에도 경로를 적용할 수 있습니다.
+
+```jihoop check
+theorem sameThreshold(A: Type, x: A, y: A, inputs: Path(A, x, y),
+    read: A -> Int64, limit: MathInt)
+    -> Path(Bool, read(x) + 1 < limit, read(y) + 1 < limit) by {
+    cc
+}
+```
+
+여기서 `cc`는 `inputs`의 각 지점에 같은 연산을 적용합니다. 산술 판정
+규칙 없이 증명을 완성합니다. 부호 있는 입력은 `int_value`를 거쳐 수학적
+정수가 됩니다. 형 변환이나 함수는 순방향으로만 적용합니다. 부호 없는
+시프트에서는 값의 비트 폭과 이동 횟수의 비트 폭을 각각 유지합니다.
+같은 `int_model`이나 `bv_model`을 두 번 호출할 때 입력 사이의 경로로
+출력 사이의 경로를 얻을 수 있습니다. 전제 조건이 있는 함수의 사후 조건을
+사용하려면 인증서와 전제 조건의 증명을 제공하세요.
+
 ### 의존 경로와 운반
 
 `P: Path(Type, A, B)`, `x: A`, `y: B`가 있다고 합시다. `cubical`과
@@ -516,6 +535,10 @@ theorem chain(A: Type, f: A -> A, x: A, y: A, z: A,
 `congr`는 같은 함수와 생성자의 적용, 쌍, 사영, 고정 차원에서의 경로 평가,
 입력이 다른 같은 패턴 매칭을 지원합니다. 인자 순서대로 하위 목표를 만들며
 앞에서 증명한 경로를 뒤따르는 인자의 타입에 반영합니다.
+수치 연산에서는 피연산자 사이의 경로를 요청하며 부호 있는 입력은
+`int_value`로 옮기기 전의 값을 사용합니다. 결과 타입이 고정된 유한
+패턴 매칭에서는 검사할 값이 먼저 오고, 달라진 분기가 생성자 순서로
+이어집니다. `Bool`에서는 `false` 분기가 `true` 분기보다 앞섭니다.
 
 ```jihoop check
 theorem read(A: Type, B: A -> Type, C: Type, f: (x: A) -> B(x) -> C,

@@ -1,0 +1,109 @@
+// Numeric operations retain their operand types in normal form. In
+// particular a comparison returns Bool, a cast retains its source in c
+// and a shift can have different widths for the value and the count.
+fn numeric_operand(k: *Kernel, t: *Term, right: bool) -> *Term {
+    if t.kind == K_INTEGER_OP { return math_type(k) }
+    if t.n == OP_EXTRACT || (right && t.c != null) { return t.c }
+    return bits_type(k, t.data)
+}
+
+fn same_operator(k: *Kernel, x: *Term, y: *Term) -> bool {
+    return (x.kind == K_INTEGER_OP || x.kind == K_BITS_OP) && x.kind == y.kind &&
+        x.n == y.n && x.data == y.data && k_same(k, x.c, y.c)
+}
+
+fn numeric_expression(q: *Logic, site: *Token, t: *Term, a: *Syntax, b: *Syntax) -> *Syntax {
+    if t.kind == K_BITS_OP && t.n == OP_EXTRACT {
+        let cast = syntax(q.compiler, S_BITS_CAST, site)
+        cast.name = proof_token(q, site, t.data.name)
+        cast.a = a
+        return cast
+    }
+    let op = syntax(q.compiler, S_OP, proof_token(q, site, integer_sign(t.n)))
+    op.site.kind = TK_PUNCT
+    op.a = a
+    op.b = b
+    return op
+}
+
+// int_value on a literal computes away. Recover the word only when
+// embedding it gives exactly the original MathInt. Never negate the
+// least signed word or accumulate more than 63 bits in an i64.
+fn embedded_operand(k: *Kernel, t: *Term) -> *Term {
+    if t.kind == K_EMBED { return t.a }
+    if t.kind != K_INTEGER { return null }
+    var scratch = zeroed([MATH_SCRATCH]i64)
+    var z = magnitude(t, &scratch[0])
+    let width = limb_bits(&z)
+    var n = 0
+    if width > 63 {
+        if width != 64 || t.n >= 0 { return null }
+        n = -9223372036854775808
+    } else {
+        var i = z.len
+        while i > 0 { i -= 1; n = (n << LIMB_BITS) + z.data[i] }
+        if t.n < 0 { n = -n }
+    }
+    let w = word_literal(k, n)
+    if !k_same(k, embed_word(k, w), t) { return null }
+    return w
+}
+
+fn congr_embedding(q: *Logic, g: *Congruence, x: *Term, y: *Term) -> *Syntax {
+    if x.kind != K_EMBED && y.kind != K_EMBED { return null }
+    let a = embedded_operand(q.k, x)
+    let b = embedded_operand(q.k, y)
+    if a == null || b == null { return null }
+    let value = congr_arg(q, g, word_type(q.k), a, b, null)
+    return proof_call(q, proof_token(q, g.line.site, "int_value"), value)
+}
+
+fn congr_operand(q: *Logic, g: *Congruence, ty: *Term, x: *Term, y: *Term) -> *Syntax {
+    if ty.kind == K_MATH_TYPE {
+        let expr = congr_embedding(q, g, x, y)
+        if expr != null { return expr }
+    }
+    return congr_arg(q, g, ty, x, y, null)
+}
+
+// Read the existing checked telescope of a neutral model application.
+// A guarded postcondition still needs its own certificate and guard.
+fn congr_model(t: *Term) -> *ProgramModel {
+    if t.kind == K_INTEGER_MODEL { return t.symbol.definition.contract.integer.signed }
+    if t.kind == K_BITS_MODEL { return t.symbol.definition.contract.bits.view }
+    return null
+}
+
+fn congr_operation(q: *Logic, g: *Congruence, wanted: *Term) -> *Syntax {
+    let k = q.k
+    if !constant_equation(k, wanted) { return null }
+    let x = wanted.b
+    let y = wanted.c
+    let view = congr_model(x)
+    if view != null && x.kind == y.kind && x.symbol == y.symbol {
+        var r = zeroed(Rewrite)
+        r.site = g.line.site
+        return congr_spine(q, g, wanted, rewrite_model_head(q, &r, x), view.model.ty, x.a, y.a)
+    }
+    if same_operator(k, x, y) {
+        let a = congr_operand(q, g, numeric_operand(k, x, false), x.a, y.a)
+        var b: *Syntax = null
+        if x.b != null { b = congr_operand(q, g, numeric_operand(k, x, true), x.b, y.b) }
+        return numeric_expression(q, g.line.site, x, a, b)
+    }
+    if x.kind == K_CASE && y.kind == K_CASE && x.c == null && y.c == null && x.data == y.data {
+        let table = syntax(q.compiler, S_TABLE, g.line.site)
+        table.a = congr_arg(q, g, k_data(k, x.data), x.a, y.a, null)
+        var left = x.b
+        var right = y.b
+        var link = &table.b
+        while left != null {
+            *link = congr_operand(q, g, wanted.a, left.a, right.a)
+            link = &(*link).next
+            left = left.b
+            right = right.b
+        }
+        return table
+    }
+    return congr_embedding(q, g, x, y)
+}

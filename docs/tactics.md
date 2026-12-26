@@ -409,6 +409,26 @@ every composition boundary. The [cache example](../examples/congruence_closure.j
 combines two projections of a shared reader result and a normalization
 step that can be repeated without changing the output.
 
+You can lift paths through integer expressions, comparisons, unsigned
+word operations, casts and finite matches with a fixed result type.
+
+```jihoop check
+theorem sameThreshold(A: Type, x: A, y: A, inputs: Path(A, x, y),
+    read: A -> Int64, limit: MathInt)
+    -> Path(Bool, read(x) + 1 < limit, read(y) + 1 < limit) by {
+    cc
+}
+```
+
+Here `cc` applies the same operations at every point of `inputs`.
+The proof needs no arithmetic decision rule. A signed input goes
+through `int_value` to produce a mathematical integer. A cast or a
+function is used only in the forward direction. An unsigned shift
+retains the width of its count as well as the width of its value.
+For two calls to the same `int_model` or `bv_model`, a path between
+inputs yields a path between outputs. To use the postcondition of a
+guarded function, supply its certificate and a proof of the guard.
+
 ### Dependent paths and transport
 
 Let `P: Path(Type, A, B)`, `x: A` and `y: B`. Both `cubical` and `aesop`
@@ -536,6 +556,10 @@ endpoint. A calculation accepts up to 32 steps.
 path evaluation at a fixed dimension or match on different inputs.
 It generates subgoals in argument order. Each later type uses the
 paths already proved for the preceding arguments.
+For a numeric operation it asks for paths between the operands,
+including signed inputs before their embedding. A finite match with
+a fixed result type gives the subject first, then the changed branches
+in constructor order (`false` before `true` for `Bool`).
 
 ```jihoop check
 theorem read(A: Type, B: A -> Type, C: Type, f: (x: A) -> B(x) -> C,
