@@ -724,6 +724,23 @@ theorem growing(x: UInt8, h: Path(Bool, x < 255, true))
 대응하는 식이 순서대로 표시됩니다. 서로 다른 입력은 16개, 전제는 64개까지
 지원합니다. 재검사할 때 전제를 확인하고 결정 다이어그램을 다시 구성합니다.
 
+반복되는 식은 워드 계산을 공유할 수 있습니다. 아래 예제에서는 두 배로
+만들 때마다 맨 위 비트가 사라지고 맨 아래에 0이 들어옵니다. 32번 반복하면
+모든 비트가 0입니다. 바깥쪽 `shift16`을 `shift8`로 바꾸면 입력 `1`에서
+비트가 하나 남습니다. 나눗셈은 한 분기에서 분모가 0이 아님을 확인해도
+그 식을 계산하는 다른 분기에서 각각 확인해야 합니다.
+
+```jihoop check
+def shift1(x: UInt32) -> UInt32 { x + x }
+def shift2(x: UInt32) -> UInt32 { shift1(shift1(x)) }
+def shift4(x: UInt32) -> UInt32 { shift2(shift2(x)) }
+def shift8(x: UInt32) -> UInt32 { shift4(shift4(x)) }
+def shift16(x: UInt32) -> UInt32 { shift8(shift8(x)) }
+theorem clear(x: UInt32) -> Path(UInt32, shift16(shift16(x)), 0) by {
+    bv_decide
+}
+```
+
 ### 비트벡터 판정과 합동 폐쇄 결합하기
 
 경로를 따라 전제 조건을 옮긴 뒤 비트벡터 연산을 검사하려면 `grind`를

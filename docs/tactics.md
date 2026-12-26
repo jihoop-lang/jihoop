@@ -754,6 +754,24 @@ cannot actually return. The diagnostic lists them in argument order.
 At most 16 distinct inputs and 64 premises are supported. Replay checks
 the premises and constructs the decision diagram again.
 
+Repeated subexpressions can share a word calculation. Here each
+doubling drops the high bit and appends a zero bit. After 32 doublings
+every bit is zero. Try replacing the outer `shift16` with `shift8`.
+The input `1` leaves a nonzero bit. A division checked under one
+branch condition still needs a nonzero divisor on every other branch
+that evaluates it.
+
+```jihoop check
+def shift1(x: UInt32) -> UInt32 { x + x }
+def shift2(x: UInt32) -> UInt32 { shift1(shift1(x)) }
+def shift4(x: UInt32) -> UInt32 { shift2(shift2(x)) }
+def shift8(x: UInt32) -> UInt32 { shift4(shift4(x)) }
+def shift16(x: UInt32) -> UInt32 { shift8(shift8(x)) }
+theorem clear(x: UInt32) -> Path(UInt32, shift16(shift16(x)), 0) by {
+    bv_decide
+}
+```
+
 ### Combining word decisions and congruence
 
 Use `grind` to move a guard along a path before checking a word
