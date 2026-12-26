@@ -138,6 +138,39 @@ then use the callee's postconditions for a fresh symbolic result. See
 `maximum`. Ordinary callers must respect preconditions themselves.
 There are no runtime contract checks.
 
+## Divide signed words
+
+A verified `i64` body can use `/` and `%` with either sign and a variable
+divisor. Before each operation, prove `d != 0` and exclude the pair
+`x == -9223372036854775808 && d == -1`. A precondition or a branch can
+supply either guard. Even computing just the remainder needs both.
+
+The quotient rounds toward zero. For example, `-17 / 5` is `-3` and
+`-17 % 5` is `-2`. The two instructions on the same values share a
+quotient `q` and remainder `r`, with `x == q*d + r`. The magnitude of
+`r` is smaller than that of `d`, and a nonzero remainder has the sign
+of `x`. Write these relations using mathematical arithmetic in contracts.
+The following function computes a floor by correcting a negative remainder.
+
+```jihoop check
+verified fn cell(x: i64, width: i64) -> i64
+    requires width > 0
+    ensures result * width <= x && x < (result + 1) * width
+{
+    let r = x % width
+    let q = x / width
+    if r < 0 { return q - 1 }
+    q
+}
+```
+
+The [division example](../examples/verified_division.jhp) also returns
+both words, computes a block count without adding to the dividend, and
+proves that repeatedly dividing a positive value by a radix of at least
+two terminates. Its `cover` theorem uses `certificate` and `omega` to show
+that the blocks cover the input. The mathematical product in that
+theorem can exceed the largest word.
+
 ## Index signed keys by their low bits
 
 A verified `i64` body can mask either operand with a constant `2^n − 1`
@@ -187,8 +220,10 @@ can use the established bounds of an earlier one, as in the
 Products share a symbol on the same path when both factors have the
 same affine forms, in either order. Each new symbol counts toward
 the path limit. Bounds come from matching inequalities on that path.
-This method is incomplete for correlated factors and algebraic
-identities such as distributivity. A failed interval proof does not
+When one factor stays fixed and the other changes by one, the checker
+also relates the two products using `x*(y+1) == x*y+x` or the corresponding
+subtraction. More general distributive identities and correlated factors
+can still defeat the proof. A failed interval proof does not
 supply a concrete counterexample. Closed signed models evaluate guards
 and results with the kernel's `MathInt` operations.
 
@@ -474,10 +509,12 @@ Optimization and machine-code correctness remain outside the guarantee.
 ## Limits
 
 - The checker handles linear arithmetic, scalar copies, branches, returns,
-  annotated loops, direct calls and decreasing self-calls. It also checks division of
-  nonnegative values by constants from 1 through 67108864, as in
-  [binary search](memory.md#binary-search-on-a-slice). Unsupported operations
-  include variable divisors, arbitrary pointer arithmetic and unverified calls.
+  annotated loops, direct calls and decreasing self-calls. Division by
+  a constant of magnitude at most 67,108,864 uses an affine residual, as in
+  [binary search](memory.md#binary-search-on-a-slice). For a variable or
+  larger divisor, a symbolic product and sign and magnitude cases give
+  a conservative approximation. Arbitrary pointer arithmetic and
+  unverified calls are unsupported.
 - Rounding uses the greatest common divisor of the variable coefficients.
   It rules out `3 * x == 1` and `6 * x - 15 * y == -1`, for example.
   Elimination remains incomplete over integers. With nonnegative `x` and
@@ -485,7 +522,8 @@ Optimization and machine-code correctness remain outside the guarantee.
   rejects preconditions it proves contradictory but does not guarantee
   a satisfying input. A failed proof need not have a counterexample.
 - Each path can introduce up to 32 independent integers, counting
-  parameters, modified loop slots, call results and symbolic products. There are separate
+  parameters, modified loop slots, call results, quotients and symbolic
+  products. There are separate
   bounds on search work, frame copies, expression depth, coefficients
   and proof weights. Exceeding a limit fails verification. The
   [kernel budgets](compiler.md#cubical-work-limits) also apply.

@@ -1,0 +1,158 @@
+// A pair is a fact about two immutable values. A copy can reuse it,
+// while a write or loop havoc introduces a different operand form.
+struct IntDivision {
+    dividend: *Linear
+    divisor: *Linear
+    quotient: *Linear
+    remainder: *Linear
+    previous: *IntDivision
+}
+
+fn division_result(e: *Execution, p: *IntPath, i: *Ins, rows: *Fact, a: *Linear, b: *Linear,
+    q: *Linear, r: *Linear) {
+    let next = enqueue_path(e, p, rows)
+    let pair = alloc_one(IntDivision, e.prover.mem)
+    pair.dividend = a
+    pair.divisor = b
+    pair.quotient = q
+    pair.remainder = r
+    pair.previous = p.divisions
+    next.divisions = pair
+    next.frame[i.dst] = if i.kind == OP_DIV { q } else { r }
+}
+
+fn word_operand(v: *Prover, a: *Linear) -> i64 {
+    if a.hi < -2147483648 || a.hi > 2147483647 { error(v.site, "division operand outside i64") }
+    a.hi * LIN_BASE + a.lo
+}
+
+// Both signed instructions can trap, even when only the remainder
+// is used. Exclude both exceptional inputs before assuming any result.
+fn division_guard(e: *Execution, p: *IntPath, a: *Linear, b: *Linear) {
+    let v = e.prover
+    if linear_constant(v, b) {
+        let d = word_operand(v, b)
+        if d == 0 { error(v.site, "unsafe division by zero") }
+        if d != -1 { return }
+    } else {
+        let zero = relation(v, p.facts, OP_EQ, b, linear_number(v, 0)).facts
+        if !inconsistent(v, zero) { unproved(v, v.site, zero, "unsafe division: divisor may be zero") }
+    }
+    if linear_constant(v, a) {
+        if word_operand(v, a) != -9223372036854775808 { return }
+        if linear_constant(v, b) { error(v.site, "possible i64 division overflow") }
+    }
+    let min = relation(v, p.facts, OP_EQ, a, e.minimum).facts
+    let bad = relation(v, min, OP_EQ, b, linear_number(v, -1)).facts
+    if !inconsistent(v, bad) { unproved(v, v.site, bad, "possible i64 division overflow") }
+}
+
+// On a fixed sign path write A = |a|, D = |b|, Q = |q|. Truncation
+// gives A = Q*D + R with 0 <= R < D, and r has the sign of a.
+// Absolute values here are mathematical, even when a or b is MIN.
+fn division_case(e: *Execution, p: *IntPath, i: *Ins, facts: *Fact, a: *Linear, b: *Linear,
+    minus_a: bool, minus_b: bool) {
+    let v = e.prover
+    let d = if minus_b { linear_scale(v, b, -1) } else { b }
+    let affine = linear_constant(v, d) && d.hi == 0 && d.lo <= LIN_COEFF
+    var rows = facts
+    if !affine {
+        let magnitude = if minus_a { linear_scale(v, a, -1) } else { a }
+        let smaller = relation(v, facts, OP_LT, magnitude, d).facts
+        if !inconsistent(v, smaller) {
+            division_result(e, p, i, smaller, a, b, linear_number(v, 0), a)
+        }
+        rows = relation(v, facts, OP_GE, magnitude, d).facts
+        if inconsistent(v, rows) { return }
+    }
+    let width = v.variables
+    let products = v.products
+    let divisors = factor_bounds(v, rows, b)
+    let range = intervals.quotient_range(factor_bounds(v, rows, a), divisors)
+    let q = fresh_symbol(v)
+    rows = linear_fact(v, linear_add(v, q, linear_number(v, range.low), -1), rows)
+    rows = linear_fact(v, linear_add(v, linear_number(v, range.high), q, -1), rows)
+    let z = linear_product(v, q, b)
+    let r = linear_add(v, a, z, -1)
+    let size = if minus_a == minus_b { q } else { linear_scale(v, q, -1) }
+    let rem = if minus_a { linear_scale(v, r, -1) } else { r }
+    let span = if minus_a { linear_scale(v, z, -1) } else { z }
+    if affine {
+        rows = linear_fact(v, size, rows)
+        // q*b lies between zero and a. State both word bounds
+        // directly when scaling a quotient bound would exhaust the
+        // total weight allowed in a refutation.
+        if d.lo >= 1048576 {
+            rows = linear_fact(v, span, rows)
+            rows = linear_fact(v, linear_add(v, z, e.minimum, -1), rows)
+            rows = linear_fact(v, linear_add(v, e.maximum, z, -1), rows)
+        }
+    } else {
+        // Here Q and D are at least one. (Q-1)*(D-1) >= 0 gives
+        // |q*b| >= Q + D - 1, without expanding a symbolic product.
+        let positive = strict_form(v, size)
+        if divisors.has_low && divisors.has_high && divisors.low == divisors.high &&
+            divisors.low >= -LIN_COEFF && divisors.low <= LIN_COEFF {
+            let scaled = linear_scale(v, q, divisors.low)
+            rows = relation(v, rows, OP_EQ, z, scaled).facts
+        }
+        rows = linear_fact(v, positive, rows)
+        rows = linear_fact(v, linear_add(v, linear_add(v, span, d, -1), positive, -1), rows)
+    }
+    rows = linear_fact(v, rem, rows)
+    rows = linear_fact(v, linear_add(v, strict_form(v, d), rem, -1), rows)
+    division_result(e, p, i, rows, a, b, q, r)
+    v.variables = width
+    v.products = products
+}
+
+fn dividend_cases(e: *Execution, p: *IntPath, i: *Ins, facts: *Fact, a: *Linear, b: *Linear, minus_b: bool) {
+    let v = e.prover
+    if linear_constant(v, a) {
+        division_case(e, p, i, facts, a, b, a.hi < 0, minus_b)
+        return
+    }
+    let negative = linear_fact(v, linear_add(v, linear_number(v, -1), a, -1), facts)
+    if inconsistent(v, negative) {
+        division_case(e, p, i, facts, a, b, false, minus_b)
+        return
+    }
+    division_case(e, p, i, negative, a, b, true, minus_b)
+    let positive = linear_fact(v, a, facts)
+    if !inconsistent(v, positive) { division_case(e, p, i, positive, a, b, false, minus_b) }
+}
+
+// Return true when execution can continue in the current frame.
+fn divide_word(e: *Execution, p: *IntPath, i: *Ins, a: *Linear, b: *Linear) -> bool {
+    let v = e.prover
+    var pair = p.divisions
+    while pair != null {
+        linear_step(v)
+        if linear_equal(v, a, pair.dividend) && linear_equal(v, b, pair.divisor) {
+            p.frame[i.dst] = if i.kind == OP_DIV { pair.quotient } else { pair.remainder }
+            return true
+        }
+        pair = pair.previous
+    }
+    division_guard(e, p, a, b)
+    if linear_constant(v, b) {
+        let d = word_operand(v, b)
+        if linear_constant(v, a) {
+            let n = word_operand(v, a)
+            p.frame[i.dst] = linear_number(v, if i.kind == OP_DIV { n / d } else { n % d })
+            return true
+        }
+        if d == 1 || d == -1 {
+            p.frame[i.dst] = if i.kind == OP_DIV { linear_scale(v, a, d) } else { linear_number(v, 0) }
+            return true
+        }
+        dividend_cases(e, p, i, p.facts, a, b, d < 0)
+        return false
+    }
+    let zero = linear_number(v, 0)
+    let negative = relation(v, p.facts, OP_LT, b, zero).facts
+    if !inconsistent(v, negative) { dividend_cases(e, p, i, negative, a, b, true) }
+    let positive = relation(v, p.facts, OP_GT, b, zero).facts
+    if !inconsistent(v, positive) { dividend_cases(e, p, i, positive, a, b, false) }
+    false
+}

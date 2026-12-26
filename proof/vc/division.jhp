@@ -1,0 +1,147 @@
+// Recover both outputs from the actual Core operands. No quotient,
+// sign, product column or branch condition comes from the certificate.
+struct Division {
+    x: *Form
+    y: *Form
+    q: *Form
+    r: *Form
+    next: *Division
+}
+
+fn remember_division(e: *Engine, p: *Path, i: *Instruction, rows: *Row, a: *Form, b: *Form,
+    q: *Form, r: *Form) {
+    let after = schedule(e, p, rows)
+    allocate(e, size_of(Division))
+    let pair = alloc_one(Division, e.mem)
+    pair.x = a
+    pair.y = b
+    pair.q = q
+    pair.r = r
+    pair.next = p.divisions
+    after.divisions = pair
+    after.frame[i.dst] = if i.op == DIV { q } else { r }
+}
+
+fn signed_operand(x: *Form) -> i64 {
+    if x.hi < -2147483648 || x.hi > 2147483647 { fatal("VC operand outside i64") }
+    x.hi * BASE + x.lo
+}
+
+fn safe_division(e: *Engine, rows: *Row, a: *Form, b: *Form) {
+    if constant(e, b) {
+        let d = signed_operand(b)
+        if d == 0 { fatal("zero VC divisor") }
+        if d != -1 { return }
+    } else {
+        let bad = compare(e, rows, EQ, b, number(e, 0), null)
+        discharge(e, bad.rows, "divisor", true);
+    }
+    if constant(e, a) {
+        if signed_operand(a) != -9223372036854775808 { return }
+        if constant(e, b) { fatal("VC division overflow") }
+    }
+    let min = compare(e, rows, EQ, a, e.minimum, null)
+    let overflow = compare(e, min.rows, EQ, b, number(e, -1), null)
+    discharge(e, overflow.rows, "division_overflow", true);
+}
+
+// sx and sy are each +1 or -1. After checking the two trap guards,
+// q is representable and r = a - q*b is a signed word. Keep the
+// magnitudes and the intermediate product in mathematical integers.
+fn quotient_case(e: *Engine, p: *Path, i: *Instruction, rows: *Row, a: *Form, b: *Form,
+    sx: i64, sy: i64) {
+    let d = scale(e, b, sy)
+    let direct = small(e, d)
+    var result = rows
+    if !direct {
+        let x = scale(e, a, sx)
+        let short = compare(e, rows, LT, x, d, null)
+        if !discharge(e, short.rows, "quotient_zero", false) {
+            remember_division(e, p, i, short.rows, a, b, number(e, 0), a)
+        }
+        result = compare(e, rows, GE, x, d, null).rows
+        if discharge(e, result, "quotient_nonzero", false) { return }
+    }
+    let width = e.width
+    let products = e.products
+    let divisor = bounds(e, result, b)
+    let range = quotient_range(bounds(e, result, a), divisor)
+    let q = variable(e)
+    result = assume(e, result, sum(e, q, number(e, range.low), -1))
+    result = assume(e, result, sum(e, number(e, range.high), q, -1))
+    let z = arithmetic(e, MUL, q, b)
+    let r = sum(e, a, z, -1)
+    let abs_q = scale(e, q, sx * sy)
+    let abs_r = scale(e, r, sx)
+    if direct {
+        result = assume(e, result, abs_q)
+        if d.lo >= 1048576 {
+            result = assume(e, result, scale(e, z, sx))
+            result = assume(e, result, sum(e, z, e.minimum, -1))
+            result = assume(e, result, sum(e, e.maximum, z, -1))
+        }
+    } else {
+        // |a| >= |b| implies |q| >= 1, hence |q*b| - |b| >= |q| - 1.
+        if divisor.has_low && divisor.has_high && divisor.low == divisor.high &&
+            divisor.low >= -COEFFICIENT && divisor.low <= COEFFICIENT {
+            result = compare(e, result, EQ, z, scale(e, q, divisor.low), null).rows
+        }
+        let excess = decrease(e, abs_q)
+        let covered = sum(e, scale(e, z, sx), d, -1)
+        result = assume(e, result, excess)
+        result = assume(e, result, sum(e, covered, excess, -1))
+    }
+    result = assume(e, result, abs_r)
+    result = assume(e, result, sum(e, decrease(e, d), abs_r, -1))
+    remember_division(e, p, i, result, a, b, q, r)
+    e.width = width
+    e.products = products
+}
+
+fn quotient_sign(e: *Engine, p: *Path, i: *Instruction, rows: *Row, a: *Form, b: *Form, sy: i64) {
+    if constant(e, a) {
+        quotient_case(e, p, i, rows, a, b, if a.hi < 0 { -1 } else { 1 }, sy)
+        return
+    }
+    let neg = compare(e, rows, LT, a, number(e, 0), null)
+    if discharge(e, neg.rows, "dividend", false) {
+        quotient_case(e, p, i, rows, a, b, 1, sy)
+        return
+    }
+    quotient_case(e, p, i, neg.rows, a, b, -1, sy)
+    let pos = assume(e, rows, a)
+    if !discharge(e, pos, "nonnegative", false) { quotient_case(e, p, i, pos, a, b, 1, sy) }
+}
+
+fn divide(e: *Engine, p: *Path, i: *Instruction, a: *Form, b: *Form) -> bool {
+    var saved = p.divisions
+    while saved != null {
+        charge(e, 1)
+        if equal_form(e, saved.x, a) && equal_form(e, saved.y, b) {
+            p.frame[i.dst] = if i.op == DIV { saved.q } else { saved.r }
+            return true
+        }
+        saved = saved.next
+    }
+    safe_division(e, p.rows, a, b)
+    if constant(e, b) {
+        let d = signed_operand(b)
+        if constant(e, a) {
+            let n = signed_operand(a)
+            p.frame[i.dst] = number(e, if i.op == DIV { n / d } else { n % d })
+            return true
+        }
+        if d == 1 || d == -1 {
+            p.frame[i.dst] = if i.op == DIV { scale(e, a, d) } else { number(e, 0) }
+            return true
+        }
+        quotient_sign(e, p, i, p.rows, a, b, if d < 0 { -1 } else { 1 })
+        return false
+    }
+    let zero = number(e, 0)
+    let neg = compare(e, p.rows, LT, b, zero, null)
+    if !discharge(e, neg.rows, "negative_divisor", false) { quotient_sign(e, p, i, neg.rows, a, b, -1) }
+    let pos = compare(e, p.rows, GT, b, zero, null)
+    if !discharge(e, pos.rows, "positive_divisor", false) { quotient_sign(e, p, i, pos.rows, a, b, 1) }
+    false
+}

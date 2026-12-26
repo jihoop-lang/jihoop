@@ -198,6 +198,15 @@ must rule out overlap. The checker reconstructs both ranges from the
 actual slots. It preserves the observed word outside each writable
 range and translates quantified contracts to relative indices inside it.
 
+For [signed division](../proof/vc/division.jhp), both `div` and `mod`
+require proof that the divisor is nonzero and that the quotient fits.
+The checker explores each possible sign and computes quotient bounds
+from the operands. With a symbolic product it separates the case
+`|x| < |d|`, where the quotient is zero. Otherwise `|q|` and `|d|` are
+at least one, so `|q*d| >= |q| + |d| - 1`. On each path it recovers
+the remainder as `x - q*d`. A second operation can reuse the pair
+only when both operand forms match in order.
+
 For a signed `and` instruction the checker recovers a contiguous low
 mask from the actual operands. It introduces a fresh integer quotient
 and reconstructs both residual bounds, even for negative inputs. The

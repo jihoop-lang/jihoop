@@ -1,0 +1,201 @@
+group signed-division "Prove signed i64 division and remainder safety, rounding and loop progress" {
+    before { needs jproof }
+    test intervals "Compare all small quotient rectangles and the widest signed endpoints" {
+        native "tests/product_intervals.jhp" "quotients"
+        native "tests/product_intervals.jhp" "quotients" "-O3"
+    }
+    test example "Prove block coverage, signed cell boundaries and radix descent including MAX and MIN" {
+        exec "${bin}" "fmt" "--check" "examples/verified_division.jhp"
+        exec "${bin}" "run" "--offline" "-O3" "examples/verified_division.jhp"
+        exec "${bin}" "check" "--vc-core" "${tmp}/d.ir" "examples/verified_division.jhp"
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "examples/verified_division.jhp"
+        exec "out/jproof" "${tmp}/d.vc" "${tmp}/d.ir" contains "matched expected Core"
+    }
+    test identity "Share both outputs, prove the intermediate multiplication safe and recover every signed input" {
+        write "${tmp}/id.jhp" `verified fn restore(x:i64,d:i64) -> i64
+    requires d != 0 && (x != -9223372036854775808 || d != -1)
+    ensures result == x {
+    let q = x / d
+    let r = x % (d + 0)
+    d*q + r
+}
+theorem recover(x:Int64,d:Int64,h:Path(Bool,int_requires(restore)(x,d),true))
+    -> Path(Bool,int_model(restore)(x,d)==x,true) { certificate(restore)(x,d,h) }
+theorem minimum:Path(Int64,int_model(restore)(-9223372036854775808,-9223372036854775808),-9223372036854775808) { refl }`
+        exec "${bin}" "check" "--target" "wasm32" "--vc-proof" "${tmp}/d.vc" "${tmp}/id.jhp"
+        exec "out/jproof" "${tmp}/d.vc" status 0
+        exec "${bin}" "check" "--proof" "${tmp}/d.pc" "${tmp}/id.jhp"
+        exec "out/jproof" "${tmp}/d.pc" status 0
+    }
+    test guards "The two trap pairs may be discharged by control flow" {
+        write "${tmp}/guard.jhp" `verified fn guarded(x:i64,d:i64) -> i64 ensures true {
+    if d == 0 { return 0 }
+    if x == -9223372036854775808 && d == -1 { return 1 }
+    x % d
+}
+theorem zero:Path(Int64,int_model(guarded)(42,0),0) { refl }
+theorem skip:Path(Int64,int_model(guarded)(-9223372036854775808,-1),1) { refl }
+theorem negative:Path(Int64,int_model(guarded)(-19,5),-4) { refl }`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "${tmp}/guard.jhp"
+        exec "out/jproof" "${tmp}/d.vc" status 0
+    }
+    test extremes "Preserve the full denominator, quotient bounds and the low limb on both sides of zero" {
+        write "${tmp}/extreme.jhp" `verified fn top(x:i64) -> i64
+    ensures -2147483648 <= result && result <= 2147483647 { x / 4294967296 }
+verified fn widest(x:i64) -> i64
+    ensures result == 0 || result == 1 { x / -9223372036854775808 }
+verified fn bottom(x:i64) -> i64
+    ensures result == x { let d = -9223372036854775808; (x/d)*d + x%d }
+verified fn affine(x:i64) -> i64
+    ensures result == x { let d = 67108864; (x/d)*d + x%d }
+verified fn negative(x:i64) -> i64
+    ensures -67108864 < result && result < 67108864 { x % -67108864 }
+verified fn closed() -> i64 ensures result == -2 { -9223372036854775808 % 3 }
+theorem near:Path(Int64,int_model(top)(-9223372036854775808),-2147483648) { refl }`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "${tmp}/extreme.jhp"
+        exec "out/jproof" "${tmp}/d.vc" status 0
+    }
+    test fixed "Recover exact products when a parameter is fixed by a guard" {
+        write "${tmp}/fixed.jhp" `verified fn negate(x:i64,d:i64) -> i64
+    requires d == -1 && x > -9223372036854775808 ensures result == -x { x/d }
+verified fn third(x:i64,d:i64) -> i64
+    requires d == 3 ensures result*3-3 < x && x < result*3+3 { x/d }
+verified fn self(x:i64) -> i64 requires x != 0 ensures result == 1 { x/x }`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "${tmp}/fixed.jhp"
+        exec "out/jproof" "${tmp}/d.vc" status 0
+    }
+    test neighboring "Relate adjacent factors across zero in either multiplication order" {
+        write "${tmp}/near.jhp" `verified fn next(x:i64,y:i64) -> i64
+    ensures (y+1)*x == x*y + x
+    ensures x*(y-1) == y*x - x
+    ensures (y+4294967295)*x + x == x*(y+4294967296) { x }`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "${tmp}/near.jhp"
+        exec "out/jproof" "${tmp}/d.vc" status 0
+    }
+    test euclidean "Normalize a negative remainder without overflowing at a large positive modulus" {
+        write "${tmp}/r.jhp" `verified fn residue(x:i64,d:i64) -> i64
+    requires d > 0 ensures 0 <= result && result < d {
+    let r = x%d
+    if r < 0 { r+d } else { r }
+}
+theorem safe:Path(Int64,int_model(residue)(-1,9223372036854775807),9223372036854775806) { refl }`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "${tmp}/r.jhp"
+        exec "out/jproof" "${tmp}/d.vc" status 0
+    }
+}
+
+group division-errors "Reject partial operations and invalid claims about truncation" {
+    before { needs build }
+    each {
+        write "${tmp}/d.jhp" source
+        exec "${bin}" "check" "--offline" "${tmp}/d.jhp" expect
+    }
+    case zero "A nonzero dividend cannot make a variable zero divisor safe"
+        `verified fn f(x:i64,d:i64) -> i64 requires x > 0 ensures true { x/d }`
+        status 1 diagnostic "divisor may be zero"
+    case remainder "The remainder instruction also requires a nonzero divisor"
+        `verified fn f(x:i64,d:i64) -> i64 ensures true { x%d }`
+        status 1 diagnostic "divisor may be zero"
+    case overflow "A nonzero divisor does not rule out MIN divided by minus one"
+        `verified fn f(x:i64,d:i64) -> i64 requires d != 0 ensures true { x/d }`
+        status 1 diagnostic "counterexample: f(x = -9223372036854775808, d = -1)"
+    case min-mod "Do not use a zero remainder after an overflowing quotient"
+        `verified fn f(x:i64) -> i64 ensures result == 0 { x % -1 }`
+        status 1 diagnostic "possible i64 division overflow"
+    case constants "Check the signed minimum before evaluating a constant quotient"
+        `verified fn f() -> i64 ensures true { -9223372036854775808 / -1 }`
+        status 1 diagnostic "possible i64 division overflow"
+    case low "Negative quotients round toward zero"
+        `verified fn f(x:i64) -> i64 ensures result <= x { x / 2 }`
+        status 1 diagnostic "counterexample: f(x = -1)"
+    case sign "A negative dividend need not have a nonnegative remainder"
+        `verified fn f(x:i64) -> i64 ensures result >= 0 { x % 2 }`
+        status 1 diagnostic "could not prove integer postcondition"
+    case exact "Include the attained largest positive remainder"
+        `verified fn f(x:i64) -> i64 ensures result < 6 { x % -7 }`
+        status 1 diagnostic "could not prove integer postcondition"
+    case stale "Changing a denominator must invalidate the old guard"
+        `verified fn f(x:i64,d:i64) -> i64 requires d > 0 ensures true {
+    let q=x/d
+    let y=d-1
+    x%y
+}` status 1 diagnostic "divisor may be zero"
+    case operand "Changing a numerator cannot reuse an earlier quotient pair"
+        `verified fn f(x:i64) -> i64 requires x < 9223372036854775807
+    ensures result == x { x/3*3 + (x+1)%3 }`
+        status 1 diagnostic "could not prove integer postcondition"
+    case neighbor "Matching constants do not make two different factors adjacent"
+        `verified fn f(x:i64,y:i64,z:i64) -> i64 ensures x*(y+1) == z*x+x { 0 }`
+        status 1 diagnostic "could not prove integer postcondition"
+    case progress "A divisor of one need not decrease a loop measure"
+        `verified fn f(n:i64,d:i64) -> i64 requires d >= 1 && n >= 0 ensures result == 0 {
+    var x=n
+    while x>0 invariant x>=0 decreases x { x=x/d }
+    x
+}` status 1 diagnostic "loop measure does not strictly decrease"
+    case neutral "A zero divisor outside a guard leaves the signed model stuck"
+        `verified fn f(x:i64,d:i64) -> i64 requires d > 0 ensures true { x/d }
+theorem bad:Path(Int64,int_model(f)(1,0),0) { refl }`
+        status 1 diagnostic "refl endpoints differ"
+    case min-neutral "Do not evaluate a closed remainder excluded by the signed guard"
+        `verified fn f(x:i64) -> i64 requires x > -9223372036854775808 ensures true { x % -1 }
+theorem bad:Path(Int64,int_model(f)(-9223372036854775808),0) { refl }`
+        status 1 diagnostic "refl endpoints differ"
+}
+
+group division-forgeries "Recompute trap guards and paired division results from untrusted Core" {
+    before {
+        needs jproof
+        write "${tmp}/id.jhp" `verified fn restore(x:i64,d:i64) -> i64 requires d > 0 ensures result == x {
+    let q=x/d
+    let r=x%d
+    q*d + r
+}`
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "${tmp}/id.jhp"
+    }
+    each {
+        script `let original = read_text(args[0])
+let bad = original.replace(args[1],args[2])
+assert(original != bad)
+write_text(args[0],bad)` "${tmp}/d.vc" "${source}" args
+        exec "out/jproof" "${tmp}/d.vc" expect
+    }
+    case weakened "The zero guard must follow from the actual precondition"
+        "gt get 1 lit 0" "ge get 1 lit 0" status 1 diagnostic "linear sum is not negative"
+    case zero "A missing divisor witness cannot be treated as a branch"
+        "divisor 2 2 1 1 1 1 1" "divisor 0" status 1 diagnostic "missing required VC refutation"
+    case overflow "Independently require exclusion of the exceptional signed pair"
+        "division_overflow 2 4 1 1 1 1 1" "division_overflow 0" status 1 diagnostic "missing required VC refutation"
+    case dividend "Reject a proof that discards the negative inputs"
+        "dividend 0" "dividend 1 0 1 1" status 1 diagnostic "linear coefficient did not cancel"
+    case magnitude "The zero quotient branch needs its own feasibility check"
+        "quotient_zero 0" "quotient_zero 1 0 1 1" status 1 diagnostic "linear coefficient did not cancel"
+    case quotient "The remainder cannot be replaced by the quotient"
+        "mod 3 0 1" "div 3 0 1" status 1 diagnostic "linear coefficient did not cancel"
+    case swapped "Swapped operands introduce a new pair of guard checks"
+        "mod 3 0 1" "mod 3 1 0" status 1 diagnostic "incorrect VC obligation position"
+    case product "Reconstruct the actual factor of the quotient"
+        "mul 4 2 1" "mul 4 2 0" status 1 diagnostic "linear coefficient did not cancel"
+    case conclusion "The divisor cannot replace the dividend in the postcondition"
+        "eq get 4 get 0" "eq get 4 get 1" status 1 diagnostic "linear coefficient did not cancel"
+    case predicate "Keep remainder instructions out of arithmetic predicates"
+        "eq get 4 get 0" "eq get 4 mod get 0 get 1" status 1 diagnostic "invalid VC expression"
+}
+
+group division-altered "Validate signed rounding and induction in modified algorithms" {
+    before { needs jproof }
+    each {
+        exec "${bin}" "check" "--vc-proof" "${tmp}/d.vc" "examples/verified_division.jhp"
+        script `let original = read_text(args[0])
+let bad = original.replace(args[1],args[2])
+assert(original != bad)
+write_text(args[0],bad)` "${tmp}/d.vc" "${source}" args
+        exec "out/jproof" "${tmp}/d.vc" expect
+    }
+    case floor "A negative remainder requires decrementing the cell number"
+        "sub 7 3 6" "add 7 3 6" status 1 diagnostic "linear coefficient did not cancel"
+    case ceiling "Rounding down fails the coverage guarantee"
+        "add 7 2 6" "sub 7 2 6" status 1 diagnostic "linear coefficient did not cancel"
+    case radix "Base one breaks the progress proof"
+        "ge get 1 lit 2" "ge get 1 lit 1" status 1 diagnostic "linear sum is not negative"
+}
