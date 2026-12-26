@@ -563,7 +563,7 @@ verified fn first(a: []i64) -> i64
 ### 키가 나타나는 구간 찾기
 
 [`std.verified.ranges`](../../lib/std/verified/ranges.jhp)는 `lower_bound`,
-`upper_bound`, `equal_range`를 제공합니다. 세 함수 모두 정렬된 `[]i64`를
+`upper_bound`, `equal_range`, `inclusive_range`를 제공합니다. 모두 정렬된 `[]i64`를
 받습니다. 앞의 두 함수는 키와 같은 값들 바로 앞과 바로 뒤의 삽입 위치를
 각각 돌려줍니다. `upper_bound`는 키와 직접 비교하므로
 `9223372036854775807`도 검색할 수 있습니다.
@@ -595,6 +595,36 @@ verified fn last_match(a: []i64, key: i64) -> i64
 [실습](https://jihoop-lang.github.io/jihoop/?example=verified_ranges#playground)에서
 구간이 비어 있지 않을 때 `r[0]`을 돌려주도록 바꿔 보세요. 그 위치의 값은
 키와 같지만 뒤에 같은 값이 더 있으면 마지막 사후조건을 만족하지 못합니다.
+
+### 서로 다른 두 키로 검색하기
+
+`inclusive_range(a, low, high)`는 `low <= high`를 요구합니다. **값**의 범위는
+양 끝을 포함합니다. 반환하는 **위치**는 오른쪽 끝을 제외하는 구간입니다.
+`[1, 2, 2, 4]`에서 `2`부터 `4`까지 찾으면 `[1, 4]`이고 `3`부터 `3`까지
+찾으면 `[3, 3]`입니다. [예제](../../examples/verified_ranges.jhp)의 `between`
+정리는 유효한 모든 인덱스에 대해 이 소속 조건을 증명합니다.
+
+```jihoop check
+import std.verified.ranges { lower_bound, upper_bound }
+
+verified fn count_between(a: []i64, low: i64, high: i64) -> i64
+    requires sorted(a)
+    requires low <= high
+    ensures 0 <= result && result <= a.len
+{
+    upper_bound(a, high) - lower_bound(a, low)
+}
+```
+
+뺄셈 결과가 음수가 될 수 없는 이유를 살펴봅시다. 상한 위치 `u`가 하한
+위치보다 앞선다고 가정하면 `u`는 유효한 인덱스입니다. 이 위치에서 두
+계약을 적용하면 `a[u] > high`와 `a[u] < low`가 동시에 성립하므로 모순입니다.
+검사기는 사후조건, 호출 전제조건, 반복문 불변식을 증명할 때 정수 하나를
+반환한 호출의 결과에 전칭 조건을 적용할 수 있습니다. 이때 해당 인덱스가
+범위 안에 있음을 증명해야 합니다. 두 호출은 같은 읽기 전용 입력을 관찰해야
+합니다. 부분 슬라이스의 위치는 원래 입력의 좌표로 환산합니다. 쓰기 가능한
+입력을 읽기 전용 뷰로 넘긴 경우에는 이 규칙을 적용하지 않습니다.
+실행 시 추가로 원소를 읽지 않습니다. [독립 재검사](separation.md)도 참고하세요.
 
 ## 증명 확인하기
 

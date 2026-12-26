@@ -240,8 +240,16 @@ divisor. A `cut w d n` term combines its next `n` terms, checks that
 every resulting coefficient is divisible by `d`, rounds the constant
 down to a multiple of `d` and then applies weight `w`. The checker
 reconstructs each intermediate sum from the leaves. A branch with
-zero terms is explored. A required obligation
-with zero terms fails. Removing an obligation and correcting the footer
+zero terms is explored. A required obligation needs a refutation.
+For a postcondition, call guard or loop invariant, a direct query with
+zero terms can lead to a second check at a scalar result of a call on
+an immutable slice. The reader determines the slice and offset from Core,
+checks `probe_lower` and `probe_upper` before using a candidate, and
+introduces a fresh cell at that position. Every branch left by the
+instantiated contracts must close. The temporary cell and any products
+that depend on it go out of scope after this check. See the
+[two-key example](symbolic.md#use-two-different-keys).
+Removing an obligation and correcting the footer
 counts still fails at the missing position. Verification uses the
 [standalone reader](../proof/vc.jhp) without the compiler or proof search.
 

@@ -578,7 +578,7 @@ ordinary imports. Ghosts are erased.
 ### Find all copies of a key
 
 [`std.verified.ranges`](../lib/std/verified/ranges.jhp) exports `lower_bound`,
-`upper_bound` and `equal_range`. All three require a sorted `[]i64`.
+`upper_bound`, `equal_range` and `inclusive_range`. All require a sorted `[]i64`.
 The first two return the insertion positions before and after equal keys.
 `upper_bound` compares against the key directly, even at `9223372036854775807`.
 
@@ -610,6 +610,37 @@ interval exactly when its element equals the key. In the
 [playground](https://jihoop-lang.github.io/jihoop/?example=verified_ranges#playground),
 try returning `r[0]` for a nonempty interval. It is a match, but a later
 copy can violate the last postcondition.
+
+### Use two different keys
+
+`inclusive_range(a, low, high)` requires `low <= high`. The **values**
+include both endpoints. The returned **positions** delimit a half-open slice.
+For `[1, 2, 2, 4]` and keys `2` through `4` the result is `[1, 4]`. For
+`3` through `3` it is `[3, 3]`. The `between` theorem in the
+[example](../examples/verified_ranges.jhp) proves this membership rule for
+every valid index.
+
+```jihoop check
+import std.verified.ranges { lower_bound, upper_bound }
+
+verified fn count_between(a: []i64, low: i64, high: i64) -> i64
+    requires sorted(a)
+    requires low <= high
+    ensures 0 <= result && result <= a.len
+{
+    upper_bound(a, high) - lower_bound(a, low)
+}
+```
+
+Why is the subtraction nonnegative? Suppose the upper bound `u` came
+before the lower bound. Then `u` is a valid index. At that position the
+two contracts give `a[u] > high` and `a[u] < low`, a contradiction.
+The checker can test the quantified clauses at a scalar call result
+when proving a postcondition, call guard or loop invariant. It must
+prove that index is in range. The calls must observe the same immutable
+input. Subviews translate to positions in that input. A read-only view
+of a writable input does not qualify. This reasoning introduces no
+runtime loads. See [standalone replay](separation.md).
 
 ## Inspect a proof
 
