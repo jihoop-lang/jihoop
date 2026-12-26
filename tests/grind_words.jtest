@@ -58,6 +58,93 @@ assert(p != changed)
 write_text(args[0], changed)` "${tmp}/p"
         exec "out/jproof" "${tmp}/p" status 1 diagnostic "bit-vector counterexample"
     }
+    test masks "Prove mask and cast identities under abstract functions at each width" {
+        write "${tmp}/proof.jhp" `theorem undo(A:Type,read:UInt64->A,x:UInt64,mask:UInt64)
+    -> Path(A,read((x^mask)^mask),read(x)) by { grind }
+theorem flags(A:Type,read:UInt32->A,x:UInt32,a:UInt32,b:UInt32,c:UInt32)
+    -> Path(A,read((x&a)|(x&b)|(x&c)),read(x&(a|b|c))) by { grind only [] }
+theorem byte(A:Type,read:UInt8->A,x:UInt8)
+    -> Path(A,read((x as u64) as u8),read(x)) by { grind }
+theorem extract(A:Type,read:UInt16->A,x:UInt16)
+    -> Path(A,read((x as u8) as u16),read(x&255)) by { grind }
+theorem high(A:Type,read:UInt64->A,x:UInt64)
+    -> Path(A,read((x&0x7fffffffffffffffu64)|(x&0x8000000000000000u64)),read(x)) by { grind }
+theorem via(A:Type,read:UInt16->A,x:UInt16,y:UInt16,mask:UInt16,p:Path(UInt16,x,y))
+    -> Path(A,read((x^mask)^mask),read(y)) by { grind }
+theorem limit(read:UInt8->MathInt,x:UInt8,mask:UInt8,m:MathInt,h:Path(Bool,read(x)<m,true))
+    -> Path(Bool,read((x^mask)^mask)+1<=m,true) by { grind }
+theorem existing(A:Type,x:UInt8,mask:UInt8,read:UInt8->A,p:Path(UInt8,(x^mask)^mask,x))
+    -> Path(A,read((x^mask)^mask),read(x)) by { grind }
+theorem bytePair(A:Type,read:UInt8->A,x:UInt8,y:UInt8,mask:UInt8,p:Path(Bool,x==y,true))
+    -> Path(A,read((x^mask)^mask),read(y)) by {grind}
+theorem wrap(read:UInt16->UInt8,x:UInt16,mask:UInt16,h:Path(Bool,read(x)<255,true))
+    -> Path(Bool,read((x^mask)^mask)+1>read(x),true) by {grind}`
+        exec "${bin}" "check" "--trust-summary" "--cubical-proof" "${tmp}/p" "${tmp}/proof.jhp"
+            stderr "trust undo rules=bv_decide\ntrust flags rules=bv_decide\ntrust byte rules=bv_decide\ntrust extract rules=bv_decide\ntrust high rules=bv_decide\ntrust via rules=bv_decide\ntrust limit rules=omega,bv_decide\ntrust existing rules=none\ntrust bytePair rules=bv_decide\ntrust wrap rules=bv_decide\n"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/proof.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" contains "checked cubical theorems: 10"
+        exec "${bin}" "check" "--deny-trust" "bv_decide" "${tmp}/proof.jhp"
+            status 1 diagnostic "theorem undo depends on denied rule bv_decide"
+    }
+    test changed-mask "Reject a changed mask operation inside the argument proof" {
+        write "${tmp}/proof.jhp" `theorem undo(A:Type,read:UInt64->A,x:UInt64,mask:UInt64)
+    -> Path(A,read((x^mask)^mask),read(x)) by { grind }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/proof.jhp"
+        script `let p = read_text(args[0])
+let rows = [if s.starts_with("proof ") { s.replace("binary xor binary xor", "binary or binary xor") } else { s } for s in p.split("\n")]
+let changed = join(rows, "\n")
+assert(p != changed)
+write_text(args[0], changed)` "${tmp}/p"
+        exec "out/jproof" "${tmp}/p" status 1 diagnostic "bit-vector counterexample"
+    }
+    test mask-bound "Leave larger identities to an explicit decision or a supplied path" {
+        script `let args5 = "x:UInt8,a:UInt8,b:UInt8,c:UInt8,d:UInt8"
+let mask5 = "(((((((x^a)^b)^c)^d)^d)^c)^b)^a"
+let maskLong = "("*16+"x"+"^a)"*16
+for key in [mask5,maskLong] {
+    let head = "theorem use(A:Type,read:UInt8->A,{args5})->Path(A,read({key}),read(x))"
+    write_text(args[1], head+" by {{ grind }}")
+    let miss = run([args[0],"check",args[1]])
+    assert(miss.status == 1 && "grind found no path" in miss.stderr, [key,miss])
+    let lemma = "theorem cancel({args5})->Path(UInt8,{key},x) by {{ grind }}\n"
+    write_text(args[1], lemma+head+" by {{ grind [cancel(x,a,b,c,d)] }}")
+    let proof = run([args[0],"check","--cubical-proof",args[2],args[1]])
+    assert(proof.status == 0, [key,proof])
+    let replay = run(["out/jproof",args[2]])
+    assert(replay.status == 0, [key,replay])
+}` "${bin}" "${tmp}/proof.jhp" "${tmp}/p"
+    }
+    test mask-grid "Check absorption, cancellation and mismatches against single-bit truth tables" {
+        script `fn bit(op,x,y) {
+    if op == "&" { return x & y }
+    if op == "|" { return x | y }
+    return x ^ y
+}
+let ops = ["&","|","^"]
+for a in ops {
+    for b in ops {
+        for c in ops {
+            let failures = [x for x,y in [[0,0],[0,1],[1,0],[1,1]] if bit(a,x,bit(b,x,y)) != bit(c,x,y)]
+            let src = "theorem go(A:Type,x:UInt32,y:UInt32,f:UInt32->A)->Path(A,f(x{a}(x{b}y)),f(x{c}y)) by {{ grind }}"
+            write_text(args[1], src)
+            let r = run([args[0],"check","--cubical-proof",args[2],args[1]])
+            if len(failures) == 0 {
+                assert(r.status == 0, [src,r])
+                let replay = run(["out/jproof",args[2]])
+                assert(replay.status == 0, [src,replay])
+            } else { assert(r.status == 1 && "grind found no path" in r.stderr, [src,r]) }
+        }
+    }
+}` "${bin}" "${tmp}/proof.jhp" "${tmp}/p"
+    }
+    test mask-pairs "An exhausted mask search still leaves the integer solver available" {
+        script `let facts = join(["p{i}:Path(A,f(x&{i}),f(x&{i}))" for i in range(1,20)], ",")
+let head = "theorem go(A:Type,x:UInt8,f:UInt8->A,m:MathInt,{facts})"
+write_text(args[0], head+"->Path(Bool,m+1>m,true) by {{ grind }}")` "${tmp}/proof.jhp"
+        exec "${bin}" "check" "--trust-summary" "--cubical-proof" "${tmp}/p" "${tmp}/proof.jhp"
+            stderr "trust go rules=omega\n"
+        exec "out/jproof" "${tmp}/p" contains "checked cubical theorems: 1"
+    }
     test width "Reject a widened equality between the byte results" {
         write "${tmp}/proof.jhp" `theorem mixed(A:Type,x:A,y:A,p:Path(A,x,y),f:A->UInt8,h:Path(Bool,f(x)<255,true))
     -> Path(Bool,f(y)+1>f(y),true) by { grind }`
@@ -126,6 +213,22 @@ group grind-words "Use only the selected Boolean and unsigned word equations" {
     case width "Equality after narrowing does not identify the original keys"
         `theorem bad(A:Type,x:UInt16,y:UInt16,p:Path(Bool,(x as u8)==(y as u8),true),read:UInt16->A)
     -> Path(A,read(x),read(y)) by { grind }`
+        status 1 diagnostic "grind found no path"
+    case mask-loss "A wider cast cannot restore bits discarded by a narrower cast"
+        `theorem bad(A:Type,x:UInt64,read:UInt64->A)
+    -> Path(A,read((x as u8) as u64),read(x)) by { grind }`
+        status 1 diagnostic "grind found no path"
+    case mask-bit "Keep the highest bit when comparing candidate arguments"
+        `theorem bad(A:Type,x:UInt64,read:UInt64->A)
+    -> Path(A,read(x&0x7fffffffffffffffu64),read(x)) by { grind }`
+        status 1 diagnostic "grind found no path"
+    case mask-vars "Use independent assignments for distinct masks"
+        `theorem bad(A:Type,x:UInt32,y:UInt32,read:UInt32->A)
+    -> Path(A,read(x&y),read(x|y)) by { grind }`
+        status 1 diagnostic "grind found no path"
+    case mask-carry "Do not classify addition as a per-bit operation"
+        `theorem bad(A:Type,x:UInt8,read:UInt8->A)
+    -> Path(A,read((x+1)&2),read(0)) by { grind }`
         status 1 diagnostic "grind found no path"
     case disjunction "One of two unsigned comparisons may hold without equality"
         `theorem bad(A:Type,x:UInt8,y:UInt8,p:Path(Bool,x==y||x<y,true),f:UInt8->A)

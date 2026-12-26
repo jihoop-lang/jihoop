@@ -1,0 +1,103 @@
+// Each output bit depends only on the corresponding bit of each input.
+// A word of zeros or ones per input tests one assignment at every bit
+// position, including bit 63. A match requests a full bv_decide proof
+// on the original operands. The tables never leave this search.
+const GRIND_MASK_INPUTS = 4
+const GRIND_MASK_ROWS = 1 << GRIND_MASK_INPUTS
+const GRIND_MASK_PAIRS = 128
+
+struct GrindMasks {
+    k: *Kernel
+    atoms: [GRIND_MASK_INPUTS]*ClosureTerm
+    count: i64
+    nodes: i64
+}
+
+fn grind_mask_rows(p: *GrindMasks, n: *ClosureTerm, rows: *i64) -> bool {
+    spend(p.k)
+    p.nodes += 1
+    if p.nodes > 32 || n.ty.kind != K_BITS_TYPE { return false }
+    let t = n.value
+    let mask = bits_mask(n.ty.data)
+    var i = 0
+    if t.kind == K_BITS {
+        while i < GRIND_MASK_ROWS { rows[i] = t.n; i += 1 }
+        return true
+    }
+    if n.op == K_BITS_OP {
+        if t.n != OP_EXTRACT && t.n != OP_XOR && t.n != OP_OR && t.n != OP_AND { return false }
+        if !grind_mask_rows(p, n.first.child, rows) { return false }
+        if t.n == OP_EXTRACT {
+            while i < GRIND_MASK_ROWS { rows[i] = rows[i] & mask; i += 1 }
+            return true
+        }
+        var right = zeroed([GRIND_MASK_ROWS]i64)
+        if !grind_mask_rows(p, n.last.child, &right[0]) { return false }
+        var op = zeroed(Ins)
+        op.kind = t.n
+        while i < GRIND_MASK_ROWS {
+            rows[i] = eval_binary(&op, rows[i], right[i])
+            i += 1
+        }
+        return true
+    }
+    if t.kind == K_CASE && t.c == null && t.data == p.k.compiler.bool_ty { return false }
+    // Distinct atoms stay independent even if the path graph relates
+    // them. The proposed decision has no premises.
+    var atom = 0
+    while atom < p.count && p.atoms[atom] != n { atom += 1 }
+    if atom == GRIND_MASK_INPUTS { return false }
+    if atom == p.count { p.atoms[atom] = n; p.count += 1 }
+    while i < GRIND_MASK_ROWS {
+        rows[i] = if (i & (1 << atom)) == 0 { 0 } else { mask }
+        i += 1
+    }
+    true
+}
+
+fn grind_same_mask(k: *Kernel, x: *ClosureTerm, y: *ClosureTerm) -> bool {
+    var p = zeroed(GrindMasks)
+    p.k = k
+    var left = zeroed([GRIND_MASK_ROWS]i64)
+    var right = zeroed([GRIND_MASK_ROWS]i64)
+    if !grind_mask_rows(&p, x, &left[0]) || !grind_mask_rows(&p, y, &right[0]) { return false }
+    var i = 0
+    while i < GRIND_MASK_ROWS {
+        if left[i] != right[i] { return false }
+        i += 1
+    }
+    true
+}
+
+fn grind_masks(c: *Closure) -> bool {
+    let before = c.merges
+    var keys: *GrindKey = null
+    var it = c.first
+    var pairs = 0
+    let available = CLOSURE_COMPARE - c.comparisons
+    let limit = if available < GRIND_MASK_PAIRS { available } else { GRIND_MASK_PAIRS }
+    while it != null && pairs < limit {
+        let n = it
+        it = it.next
+        if !grind_key(n, K_BITS_TYPE, K_BITS_OP) { continue }
+        var prior = keys
+        while prior != null && pairs < limit {
+            let other = prior.node
+            prior = prior.next
+            if n.ty.data != other.ty.data || (n.op != K_BITS_OP && other.op != K_BITS_OP) ||
+                closure_root(n) == closure_root(other) { continue }
+            if !closure_compare(c) { return false }
+            pairs += 1
+            if grind_same_mask(c.q.k, n, other) {
+                let edge = closure_union(c, n, other, null)
+                if edge != null { edge.rule = S_BITS_DECISION }
+                break
+            }
+        }
+        let key = alloc_one(GrindKey, c.q.k.mem)
+        key.node = n
+        key.next = keys
+        keys = key
+    }
+    c.merges != before
+}

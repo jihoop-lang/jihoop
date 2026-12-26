@@ -728,6 +728,25 @@ input to that decision. An assumption about that exact comparison
 can fix its value. Unrelated signed comparisons stay out of the bit
 query unless you list their Boolean paths explicitly.
 
+`grind` also recognizes bitwise identities in function arguments.
+For example, widening the low byte again has the same effect as
+masking off the upper bits.
+
+```jihoop check
+theorem lowByte(A: Type, read: UInt16 -> A, key: UInt16)
+    -> Path(A, read((key as u8) as u16), read(key & 255)) by {
+    grind
+}
+```
+
+The search considers up to 128 pairs of arguments involving `&`,
+`|`, `^` and unsigned casts. It checks candidates with at most four
+distinct input words and 32 nodes across the two expressions.
+Each match used in the proof needs a `bv_decide` check on the
+complete words. For larger arguments or operations that mix bit
+positions, prove their equality with `bv_decide` and pass the path
+to `grind`.
+
 ## Polynomial identities
 
 Use `ring` to expand products and collect like terms over
