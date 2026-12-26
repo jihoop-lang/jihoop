@@ -1,20 +1,5 @@
 // Contract widths are intrinsic. Core itself operates on 64-bit slots.
 // The reader derives all expression types before evaluating any paths.
-struct BVExpr {
-    op: i64
-    width: i64
-    n: i64
-    left: *BVExpr
-    right: *BVExpr
-    alternative: *BVExpr
-}
-
-struct BVSignature {
-    widths: [17]i64
-    guard: *BVExpr
-    post: *BVExpr
-}
-
 struct BVProgram {
     count: i64
     functions: *Function
@@ -29,7 +14,61 @@ fn bv_width(r: *Reader) -> i64 {
     w
 }
 
-fn bv_expression(r: *Reader, sig: *BVSignature, size: i64, depth: i64) -> *BVExpr {
+fn bv_binary(op: i64) -> bool {
+    (op >= ADD && op <= GE) || (op >= BV_AND && op <= BV_SHR) || op == BV_MOD
+}
+
+fn bv_type(x: *BVExpr, sig: *BVSignature, size: i64, depth: i64, nodes: *i64) {
+    *nodes += 1
+    if depth > 96 || *nodes > 65536 { fatal("bit-vector expression limit exceeded") }
+    if x == null { fatal("missing bit-vector operand") }
+    let op = x.op
+    if op != BV_IF && x.alternative != null { fatal("unexpected bit-vector alternative") }
+    if op == LIT || op == GET {
+        if x.left != null || x.right != null { fatal("unexpected bit-vector operand") }
+        if op == GET {
+            if x.n < 0 || x.n >= size { fatal("invalid bit-vector operand index") }
+            x.width = sig.widths[x.n]
+        } else {
+            if !bv_valid_width(x.width) { fatal("invalid bit-vector width") }
+            if x.width != 64 && (x.n < 0 || (x.n >> x.width) != 0) {
+                fatal("bit-vector literal out of range")
+            }
+        }
+        return
+    }
+    bv_type(x.left, sig, size, depth + 1, nodes)
+    let a = x.left.width
+    if op == BV_CAST || op == NOT {
+        if x.right != null { fatal("unexpected bit-vector operand") }
+        if op == BV_CAST {
+            if !bv_valid_width(x.width) || x.width == 1 || a == 1 { fatal("invalid bit-vector cast") }
+        } else {
+            if a != 1 { fatal("expected Boolean negation") }
+            x.width = 1
+        }
+        return
+    }
+    bv_type(x.right, sig, size, depth + 1, nodes)
+    let w = x.right.width
+    if op == BV_IF {
+        bv_type(x.alternative, sig, size, depth + 1, nodes)
+        if a != 1 || x.alternative.width != w { fatal("invalid bit-vector conditional") }
+        x.width = w
+        return
+    }
+    if op == BOTH || op == EITHER {
+        if a != 1 || w != 1 { fatal("expected Boolean operands") }
+        x.width = 1
+        return
+    }
+    if !bv_binary(op) { fatal("invalid bit-vector contract operator") }
+    if a != w && op != BV_SHL && op != BV_SHR { fatal("bit-vector operand width mismatch") }
+    if (a == 1 || w == 1) && op != EQ && op != NE { fatal("expected unsigned operands") }
+    x.width = if op >= EQ && op <= GE { 1 } else { a }
+}
+
+fn bv_expression(r: *Reader, size: i64, depth: i64) -> *BVExpr {
     r.nodes += 1
     if depth > 96 || r.nodes > 65536 { fatal("bit-vector expression limit exceeded") }
     expect(r, " ")
@@ -39,55 +78,22 @@ fn bv_expression(r: *Reader, sig: *BVSignature, size: i64, depth: i64) -> *BVExp
         x.op = LIT
         x.width = bv_width(r)
         x.n = integer(r)
-        if x.width != 64 && (x.n < 0 || (x.n >> x.width) != 0) {
-            fatal("bit-vector literal out of range")
-        }
         return x
     }
     if equal(s, "get") {
         x.op = GET
         x.n = natural(r, size - 1)
-        x.width = sig.widths[x.n]
         return x
     }
-    if equal(s, "cast") {
-        x.op = BV_CAST
-        x.width = bv_width(r)
-        x.left = bv_expression(r, sig, size, depth + 1)
-        if x.width == 1 || x.left.width == 1 { fatal("invalid bit-vector cast") }
-        return x
-    }
-    x.left = bv_expression(r, sig, size, depth + 1)
-    let a = x.left.width
-    if equal(s, "not") {
-        if a != 1 { fatal("expected Boolean negation") }
-        x.op = NOT
-        x.width = 1
-        return x
-    }
-    x.right = bv_expression(r, sig, size, depth + 1)
-    let w = x.right.width
-    if equal(s, "ite") {
-        x.op = BV_IF
-        x.alternative = bv_expression(r, sig, size, depth + 1)
-        if a != 1 || x.alternative.width != w { fatal("invalid bit-vector conditional") }
-        x.width = w
-        return x
-    }
-    if equal(s, "both") || equal(s, "either") {
-        if a != 1 || w != 1 { fatal("expected Boolean operands") }
-        x.op = if equal(s, "both") { BOTH } else { EITHER }
-        x.width = 1
-        return x
-    }
-    x.op = operation(s)
-    if x.op == 0 { x.op = bv_operator(s) }
-    if x.op == 0 || x.op == LIT || (x.op >= BV_USHR && x.op != BV_MOD) {
-        fatal("invalid bit-vector contract operator")
-    }
-    if a != w && x.op != BV_SHL && x.op != BV_SHR { fatal("bit-vector operand width mismatch") }
-    if (a == 1 || w == 1) && x.op != EQ && x.op != NE { fatal("expected unsigned operands") }
-    x.width = if x.op >= EQ && x.op <= GE { 1 } else { a }
+    if equal(s, "cast") { x.op = BV_CAST; x.width = bv_width(r) }
+    else if equal(s, "not") { x.op = NOT }
+    else if equal(s, "ite") { x.op = BV_IF }
+    else if equal(s, "both") { x.op = BOTH }
+    else if equal(s, "either") { x.op = EITHER }
+    else { x.op = bit_operator(s) }
+    x.left = bv_expression(r, size, depth + 1)
+    if x.op != BV_CAST && x.op != NOT { x.right = bv_expression(r, size, depth + 1) }
+    if x.op == BV_IF { x.alternative = bv_expression(r, size, depth + 1) }
     x
 }
 
@@ -122,9 +128,13 @@ fn bv_program(r: *Reader) -> *BVProgram {
             n += 1
         }
         expect(r, "\nrequires")
-        sig.guard = bv_expression(r, sig, f.inputs, 0)
+        sig.inputs = f.inputs
+        sig.guard = bv_expression(r, f.inputs, 0)
         expect(r, "\nensures")
-        sig.post = bv_expression(r, sig, f.inputs + 1, 0)
+        sig.post = bv_expression(r, f.inputs + 1, 0)
+        var nodes = 0
+        bv_type(sig.guard, sig, f.inputs, 0, &nodes)
+        bv_type(sig.post, sig, f.inputs + 1, 0, &nodes)
         if sig.guard.width != 1 || sig.post.width != 1 { fatal("expected bit-vector predicate") }
         expect(r, "\ncode\n")
         f.code = alloc_array(Instruction, r.mem, f.length)

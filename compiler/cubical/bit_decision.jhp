@@ -4,7 +4,7 @@
 struct BitGoal {
     q: *Logic
     site: *Token
-    text: *Buffer
+    mem: *Arena
     count: i64
     nodes: i64
     atoms: [16]*Term
@@ -29,49 +29,48 @@ fn bit_atom(g: *BitGoal, t: *Term, width: i64) -> i64 {
     i
 }
 
-fn bit_claim(g: *BitGoal, t: *Term, width: i64, depth: i64) {
+fn bit_claim(g: *BitGoal, t: *Term, width: i64, depth: i64) -> *vc.BVExpr {
     spend(g.q.k)
     g.nodes += 1
     if g.nodes > 65536 || depth > 96 { error(g.site, "bv_decide expression limit exceeded") }
-    let b = g.text
+    let x = alloc_one(vc.BVExpr, g.mem)
     if t.kind == K_BITS || t.kind == K_TAG {
         if unsigned_width(t.data) != width { error(g.site, "invalid bit-vector literal width") }
-        append_string(b, " lit")
-        vc_number(b, width)
-        vc_number(b, t.n)
-        return
+        x.op = vc.LIT
+        x.width = width
+        x.n = t.n
+        return x
     }
     let d = depth + 1
     if t.kind == K_BITS_OP {
         if t.n == OP_EXTRACT {
-            append_string(b, " cast")
-            vc_number(b, unsigned_width(t.data))
-            bit_claim(g, t.a, unsigned_width(t.c.data), d)
-            return
+            x.op = vc.BV_CAST
+            x.width = unsigned_width(t.data)
+            x.left = bit_claim(g, t.a, unsigned_width(t.c.data), d)
+            return x
         }
-        append_string(b, " ")
-        append_string(b, opcode(t.n))
+        x.op = vc.bit_operator(opcode(t.n))
         let w = unsigned_width(t.data)
-        bit_claim(g, t.a, w, d)
-        bit_claim(g, t.b, if t.c == null { w } else { unsigned_width(t.c.data) }, d)
-        return
+        x.left = bit_claim(g, t.a, w, d)
+        x.right = bit_claim(g, t.b, if t.c == null { w } else { unsigned_width(t.c.data) }, d)
+        return x
     }
     if t.kind == K_CASE && t.c == null && t.data == g.q.compiler.bool_ty {
-        append_string(b, " ite")
-        bit_claim(g, t.a, 1, d)
-        bit_claim(g, t.b.b.a, width, d)
-        bit_claim(g, t.b.a, width, d)
-        return
+        x.op = vc.BV_IF
+        x.left = bit_claim(g, t.a, 1, d)
+        x.right = bit_claim(g, t.b.b.a, width, d)
+        x.alternative = bit_claim(g, t.b.a, width, d)
+        return x
     }
-    append_string(b, " get")
-    vc_number(b, bit_atom(g, t, width))
+    x.op = vc.GET
+    x.n = bit_atom(g, t, width)
+    return x
 }
 
-fn bit_equation(g: *BitGoal, goal: *Term, depth: i64) {
+fn bit_equation(g: *BitGoal, goal: *Term, depth: i64) -> *vc.BVExpr {
     let width = unsigned_width(goal.a.data)
-    append_string(g.text, " eq")
-    bit_claim(g, goal.b, width, depth + 1)
-    bit_claim(g, goal.c, width, depth + 1)
+    let left = bit_claim(g, goal.b, width, depth + 1)
+    return vc.bit_term(g.mem, vc.EQ, left, bit_claim(g, goal.c, width, depth + 1))
 }
 
 fn check_bit_decision(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
@@ -84,7 +83,9 @@ fn check_bit_decision(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     g.q = q
     g.site = s.site
     let mem = arena()
-    g.text = buffer(mem)
+    g.mem = mem
+    var claim: *vc.BVExpr = null
+    var tail = &claim
     var premises: *Term = null
     var arg = s.a
     var n = 0
@@ -93,13 +94,14 @@ fn check_bit_decision(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
         let proof = check_expr(q, arg, null)
         if !bit_path(q, proof.ty) { error(arg.site, "expected a bit-vector premise") }
         premises = k_node(q.k, K_FIELD, proof.val, premises, proof.ty)
-        append_string(g.text, " either not")
-        bit_equation(&g, proof.ty, n + 2)
+        let neg = vc.bit_term(mem, vc.NOT, bit_equation(&g, proof.ty, n + 2), null)
+        *tail = vc.bit_term(mem, vc.EITHER, neg, null)
+        tail = &(*tail).right
         n += 1
         arg = arg.next
     }
-    bit_equation(&g, wanted, n)
-    let report = vc.check_bit_claim(mem, g.text, &g.widths[0], g.count)
+    *tail = bit_equation(&g, wanted, n)
+    let report = vc.check_bit_claim(mem, claim, &g.widths[0], g.count)
     // One work unit per group of primitive Boolean operations. Each
     // diagram also enforces its own absolute storage and step limits.
     let cost = 1 + report.work / 16
