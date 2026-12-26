@@ -695,6 +695,9 @@ The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
-input nodes. Resource exhaustion stops replay. This checks typed
+input nodes. The independent reader has a budget of 500,000 allocations
+for proof data and four million work steps. It can share immutable
+subterms and reuse a substitution at the same binder depth, with the
+same argument and face restriction. Resource exhaustion stops replay. This checks typed
 statements and proofs. Executable Core has its own
 [verification conditions](separation.md).
