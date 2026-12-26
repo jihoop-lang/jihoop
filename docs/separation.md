@@ -189,6 +189,12 @@ In a contract, `old(a[i])` denotes the entry sample. It equals `a[i]`
 in a precondition and remains fixed across stores and calls in loop
 invariants and postconditions. Each callee has its own entry samples.
 
+For [insertion sort](structural.md), `sorted_permutation s` names a single
+writable buffer at slot `s`. The `prefix i` and `inserting i j` loop
+annotations identify the frontier and cursor slots. Replay checks the
+adjacent pair directly. It rejects calls, unrolling and arbitrary sample
+formulas in this fragment.
+
 For [multiple slices](../examples/verified_slices.jhp), one `buffer` line per
 view gives the base and length slots, write permission and order assumption.
 Every writable view is separate from all the others. The `cellat` and
@@ -257,7 +263,7 @@ The export includes all verified functions in the compilation, including
 imports. It supports integer contracts with products, direct calls and ranked
 self-calls, fixed arrays with selection and permutation, and one raw
 buffer or multiple slices per function. Unsupported contracts, including finite enum models, ownership
-of individual cells, structural heap proofs and insertion sort induction,
+of individual cells and structural heap proofs,
 stop the export. Use one output option per check. Incremental sessions and
 `-O3` are excluded. Limits include 128 functions, 8,192 instructions per
 function, 32 independent integers per path, 100,000 queries and 8 MiB per

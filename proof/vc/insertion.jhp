@@ -1,0 +1,140 @@
+// A sorted prefix [0,end) grows by inserting its next element. During
+// insertion, [0,end] is ordered except possibly at cursor-1,cursor.
+// The edge cursor-1 <= cursor+1 bridges the gap when both neighbors exist.
+// The state is copied by value on every branch. Only the two adjacent
+// words can be touched, so identity or transposition preserves all counts.
+const PREFIX = 1
+const INSERTING = 2
+const PAIR = 3
+const EXTENDED = 4
+const SORTED = 5
+
+struct Insertion {
+    phase: i64
+    end: *Form
+    cursor: *Form
+    first: *Form
+    second: *Form
+    left: *Form
+    right: *Form
+}
+
+fn insertion_length(e: *Engine, p: *Path) -> *Form {
+    word(p.frame[e.function.first_buffer.extent])
+}
+
+fn same_frontier(e: *Engine, p: *Path, a: *Form, b: *Form) {
+    require_bound(e, p.rows, sum(e, a, b, -1), "frontier_lower")
+    require_bound(e, p.rows, sum(e, b, a, -1), "frontier_upper")
+}
+
+fn insertion_entry(e: *Engine, p: *Path, loop: *Instruction) {
+    let end = word(p.frame[loop.prefix])
+    if !loop.inner {
+        if p.sort.phase != 0 { fatal("unexpected VC prefix loop") }
+        same_frontier(e, p, end, number(e, 0))
+        return
+    }
+    if p.sort.phase != PREFIX { fatal("VC insertion needs a sorted prefix") }
+    same_frontier(e, p, end, p.sort.end)
+    same_frontier(e, p, word(p.frame[loop.cursor]), end)
+    require_bound(e, p.rows, decrease(e, sum(e, insertion_length(e, p), end, -1)), "prefix_room")
+}
+
+fn insertion_heads(e: *Engine, p: *Path, loop: *Instruction, heads: *Cases) {
+    let end = word(p.frame[loop.prefix])
+    if loop.inner {
+        // Recheck after havoc, before using any invariant hypothesis.
+        same_frontier(e, p, end, p.sort.end)
+        p.sort.phase = INSERTING
+        p.sort.cursor = word(p.frame[loop.cursor])
+    } else {
+        p.sort.phase = PREFIX
+        p.sort.end = end
+    }
+    var branch = heads
+    while branch != null {
+        let rows = branch.rows
+        if !discharge(e, rows, "loop_head", false) {
+            if loop.inner {
+                require_bound(e, rows, p.sort.cursor, "cursor_lower")
+                require_bound(e, rows, sum(e, end, p.sort.cursor, -1), "cursor_upper")
+            } else {
+                require_bound(e, rows, end, "prefix_lower")
+                require_bound(e, rows, sum(e, insertion_length(e, p), end, -1), "prefix_upper")
+            }
+            schedule(e, p, rows);
+        }
+        branch = branch.next
+    }
+}
+
+fn insertion_access(e: *Engine, p: *Path, i: *Instruction) {
+    let addr = p.frame[i.x]
+    if addr == null || !addr.pointer || addr.origin != e.function.buffer || addr.index == null {
+        fatal("unproved VC insertion address")
+    }
+    if p.sort.phase == INSERTING {
+        require_bound(e, p.rows, decrease(e, p.sort.cursor), "cursor_predecessor")
+        p.sort.phase = PAIR
+        p.sort.first = fresh(e, p)
+        p.sort.second = fresh(e, p)
+        p.sort.left = p.sort.first
+        p.sort.right = p.sort.second
+    }
+    if p.sort.phase != PAIR { fatal("VC access outside the insertion pair") }
+    // address() has checked the actual byte offset and the buffer bounds.
+    let gap = sum(e, p.sort.cursor, addr.index, -1)
+    if !constant(e, gap) || gap.hi != 0 || gap.lo > 1 { fatal("nonadjacent VC insertion access") }
+    if i.op == LOAD {
+        p.frame[i.dst] = if gap.lo == 1 { p.sort.left } else { p.sort.right }
+    } else {
+        let value = word(p.frame[i.dst])
+        if gap.lo == 1 { p.sort.left = value } else { p.sort.right = value }
+    }
+}
+
+fn insertion_step(e: *Engine, p: *Path, loop: *Instruction) {
+    let end = word(p.frame[loop.prefix])
+    if !loop.inner {
+        if p.sort.phase != EXTENDED { fatal("VC prefix grew without an insertion") }
+        same_frontier(e, p, end, sum(e, p.sort.end, number(e, 1), 1))
+        return
+    }
+    let s = p.sort
+    if s.phase != PAIR { fatal("missing VC insertion pair") }
+    same_frontier(e, p, end, s.end)
+    same_frontier(e, p, word(p.frame[loop.cursor]), decrease(e, s.cursor))
+    let kept = s.left == s.first && s.right == s.second
+    let swapped = s.left == s.second && s.right == s.first
+    if !kept && !swapped { fatal("VC insertion lost an occurrence") }
+    require_bound(e, p.rows, sum(e, s.right, s.left, -1), "pair_order")
+
+    // For neighbors A B C D the old invariant gives A<=B, C<=D and
+    // B<=D. Missing A or D can be padded by the least or greatest word.
+    // The new possible inversion is one position to the left. Check the
+    // new bridge and the edge to D, keeping the local hypotheses private.
+    let width = e.width
+    let a = variable(e)
+    let d = variable(e)
+    var local = assume(e, p.rows, sum(e, s.first, a, -1))
+    local = assume(e, local, sum(e, d, s.second, -1))
+    local = assume(e, local, sum(e, d, s.first, -1))
+    require_bound(e, local, sum(e, s.right, a, -1), "insertion_bridge")
+    require_bound(e, local, sum(e, d, s.right, -1), "insertion_right")
+    e.width = width
+}
+
+fn insertion_exit(e: *Engine, p: *Path, loop: *Instruction) {
+    // Use the saved header values. A write before an exit cannot invent
+    // a completed prefix or hide a remaining inversion.
+    if loop.inner {
+        if p.sort.phase != INSERTING { fatal("VC exit during pair update") }
+        same_frontier(e, p, p.sort.cursor, number(e, 0))
+        p.sort.phase = EXTENDED
+    } else {
+        if p.sort.phase != PREFIX { fatal("VC exit during prefix extension") }
+        same_frontier(e, p, p.sort.end, insertion_length(e, p))
+        p.sort.phase = SORTED
+    }
+}

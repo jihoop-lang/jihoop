@@ -191,6 +191,31 @@ to `a[j] = right` to break permutation preservation. Induction covers
 every valid `buffer` length, including zero, and checks bounds, overflow,
 termination of both loops and the postconditions.
 
+### Independent insertion replay
+
+```sh
+jbuild build jproof
+out/jihoop check --vc-core out/sort.jvir examples/verified_insertion.jhp
+out/jihoop check --vc-proof out/sort.jvc examples/verified_insertion.jhp
+out/jproof out/sort.jvc out/sort.jvir
+jbuild test insertion-replay insertion-forged
+```
+
+Keep the [Core snapshot](separation.md) from a trusted build of the program.
+The file includes the imported sorter. `jproof` checks the empty prefix,
+the initial cursor `j == i`, both loop invariants and measures, the
+one-step advances and the full prefix at every return.
+
+The independent reader follows the actual byte offsets, comparisons,
+loads and stores on each path. It tracks the two neighboring words in
+execution order. After the updates they must be ordered and must retain
+the original two occurrences, possibly exchanged. For four consecutive
+values `A B C D` around the pair `B C` the old invariant gives `A <= B`,
+`C <= D` and `B <= D`. The reader checks that the new right word lies
+between `A` and `D`. Missing neighbors can be padded with the least and
+greatest signed words. These local facts establish the new bridge and the
+edge to the untouched suffix. They are discarded after that step.
+
 ## Kernel replay and limits
 
 ```sh
@@ -207,8 +232,8 @@ out/jihoop check --cubical-stats examples/verified_bst.jhp
   threshold and replays the invariant step in all 16 cases.
 - The verifier follows branches and accesses in unoptimized Core.
   Lowering, the connection between paths and certificates, induction
-  rules and the standard heap implementation remain trusted. No reusable
-  `certificate(f)` term is generated. Ordinary callers must meet the
+  rules and the standard heap implementation remain trusted. Structural
+  heap proofs produce no reusable `certificate(f)`. Ordinary callers must meet the
   preconditions. Execution assumes sufficient stack and memory.
 - Pointer returns are limited to checked structural operations, including
   [stack push and pop](separation.md), and matching lemmas. Sorting supports the nested loops with adjacent exchange
