@@ -59,9 +59,17 @@ declarations. [Cubical declarations](cubical.md)
 use `def`, `theorem`, `opaque`, [`hit`](hit.md) and [`mutual` blocks](families.md)
 in the same files, with a separate type checker.
 
-- Identifiers use ASCII letters, digits and underscores, starting with a
-  letter or underscore. Line comments start with `//`. Block comments use
-  `/*` and `*/` and may nest.
+You can name a function `제곱` (square) and its parameter `수` (number).
+Define `fn 제곱(수: i64) -> i64 { 수 * 수 }` before `main`. Inside `main`,
+write `let 사과 = 6`. Then `제곱(사과)` gives `36`.
+
+- Start a name with a letter or `_`. You can add digits, as in `사과2`.
+  Jihoop and Jihoop Script use Unicode 18 `XID_Start` plus `_`, then
+  `XID_Continue`. Both exclude default-ignorable characters such as
+  zero-width joiners. Names are case-sensitive and keep their exact
+  spelling without Unicode normalization. These rules also apply to
+  cubical declarations.
+- Line comments start with `//`. Block comments use `/*` and `*/` and may nest.
 - A newline, a semicolon or a closing brace can end a statement. Put a
   binary operator at the end of a line to continue the expression. Commas
   or newlines separate parameters, fields, arguments and match arms.

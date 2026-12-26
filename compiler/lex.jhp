@@ -1,3 +1,6 @@
+import "../lib/std/utf8.jhp" as utf8
+import "identifier.jhp" as identifier_chars
+
 // Tokens retain their original file and byte column after source inclusion.
 const TK_EOF: i64 = 0
 const TK_NAME: i64 = 1
@@ -23,22 +26,9 @@ fn error_header(t: *Token) {
     put(2, ": error: ")
 }
 
-// Approximate terminal cells for one UTF-8 leading byte. The diagnostic
-// header still uses the byte column, including after wide characters.
-fn source_cells(data: *u8, remaining: i64) -> i64 {
-    let ch = data[0] as i64
-    if ch < 192 { return 1 }
-    var count = 2
-    if ch >= 240 { count = 4 } else if ch >= 224 { count = 3 }
-    if count > remaining { return 1 }
-    var cp = ch & (127 >> count)
-    var j = 1
-    while j < count {
-        let part = data[j] as i64
-        if (part & 192) != 128 { return 1 }
-        cp = (cp << 6) | (part & 63)
-        j += 1
-    }
+// Approximate terminal cells for one scalar. The diagnostic header still
+// uses byte columns, including after wide characters.
+fn source_cells(cp: i64) -> i64 {
     if (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x1160 && cp <= 0x11ff) ||
         (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f) { return 0 }
     if (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) ||
@@ -47,6 +37,14 @@ fn source_cells(data: *u8, remaining: i64) -> i64 {
         (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) ||
         (cp >= 0x20000 && cp <= 0x3fffd) { return 2 }
     return 1
+}
+
+// Control characters, including bidirectional overrides, must not move
+// the caret or reorder source shown in an error message.
+fn source_control(cp: i64) -> bool {
+    (cp < 32 && cp != 9) || (cp >= 127 && cp < 160) || cp == 0x61c ||
+        (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) ||
+        (cp >= 0x2060 && cp <= 0x206f) || cp == 0xfeff
 }
 
 // Keep the first line machine-readable. Bound the excerpt even for a very
@@ -71,24 +69,32 @@ fn show_excerpt(t: *Token) {
     let line = alloc(a, 161)
     let indent = alloc(a, 161)
     var n = 0
+    var used = 0
     var i = start
     while i < end {
-        var ch = s.data[i]
-        if (ch < 32 && ch != 9) || ch == 127 { ch = '?' }
-        line[i - start] = ch
-        if i < pos && (ch & 192) != 128 {
-            if ch == 9 {
+        let scalar = utf8.decode(s.data + i, end - i)
+        var cp = scalar.code
+        if !scalar.valid || source_control(cp) {
+            cp = 63
+            line[used] = '?'
+            used += 1
+        } else {
+            copy_bytes(line + used, s.data + i, scalar.width)
+            used += scalar.width
+        }
+        if i < pos {
+            if cp == 9 {
                 indent[n] = 9
                 n += 1
             } else {
-                let stop = n + source_cells(s.data + i, pos - i)
+                let stop = n + source_cells(cp)
                 while n < stop {
                     indent[n] = ' '
                     n += 1
                 }
             }
         }
-        i += 1
+        i += scalar.width
     }
     put(2, "  | ")
     if start != t.line_start { put(2, "...") }
@@ -184,6 +190,28 @@ fn mark(a: *Arena, s: *Source) -> *Token {
 fn letter(ch: i64) -> bool {
     let lower = ch | 32
     return ch == 95 || (lower >= 97 && lower <= 122)
+}
+
+// Keep letter() ASCII-only for C, package names and the common path here.
+fn name_scalar(a: *Arena, s: *Source, first: bool) {
+    let n = identifier_chars.non_ascii_width(s.data + s.pos, s.len - s.pos, first)
+    if n < 0 { error(mark(a, s), "invalid UTF-8 in identifier") }
+    if n == 0 {
+        // Name the scalar even if it cannot be seen in the excerpt.
+        let scalar = utf8.decode(s.data + s.pos, s.len - s.pos)
+        let message = buffer(a)
+        append_string(message, "invalid identifier character U+")
+        let hex = "0123456789ABCDEF"
+        var shift = 20
+        while shift > 12 && (scalar.code >> shift) == 0 { shift -= 4 }
+        while shift >= 0 {
+            push(message, hex[(scalar.code >> shift) & 15])
+            shift -= 4
+        }
+        append_string(message, if first { " (start a name with a letter or _)" } else { " (remove it from the name)" })
+        error(mark(a, s), message.data)
+    }
+    s.pos += n
 }
 
 fn digit(ch: i64) -> i64 {
@@ -324,7 +352,7 @@ fn integer(t: *Token, s: *Source) {
         }
         t.number = value
     }
-    if letter(at(s)) || digit(at(s)) < 10 { error(t, "invalid digit in integer or float") }
+    if at(s) >= 128 || letter(at(s)) || digit(at(s)) < 10 { error(t, "invalid digit in integer or float") }
 }
 
 fn escape(t: *Token, s: *Source) -> i64 {
@@ -401,13 +429,14 @@ fn lex(a: *Arena, s: *Source) -> *Token {
     }
     var start = s.pos
     let x = at(s)
-    if letter(x) {
+    if letter(x) || x >= 128 {
         t.kind = TK_NAME
-        s.pos += 1
+        if x < 128 { s.pos += 1 } else { name_scalar(a, s, true) }
         while true {
             let ch = at(s)
-            if !letter(ch) && (ch < 48 || ch > 57) { break }
-            s.pos += 1
+            if letter(ch) || (ch >= 48 && ch <= 57) { s.pos += 1 }
+            else if ch >= 128 { name_scalar(a, s, false) }
+            else { break }
         }
     } else if x >= 48 && x <= 57 {
         integer(t, s)

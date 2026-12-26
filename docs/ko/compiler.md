@@ -271,6 +271,14 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 토큰의 숫자 필드와 저장 공간을 공유합니다. 여덟 번째 바이트에는 끝을 표시하는 0을
 넣을 수 있습니다.
 
+ASCII는 스캐너가 바로 처리합니다. 이름에 그 밖의 문자가 나오면
+[identifier.jhp](../../compiler/identifier.jhp)가 UTF-8 문자 하나를 읽고
+언어 서버와 함께 사용하는 [유니코드 18 표](../../compiler/xid_data.jhp)를
+검색합니다. 저장소에 Jihoop Script v0.2.0의 표가 들어 있어 빌드할 때 유니코드
+데이터베이스나 Script를 설치할 필요가 없습니다. 이름은 원본 바이트를 유지합니다.
+터미널에서 두 칸을 차지하는 글자도 진단의 열 번호는 바이트 단위로 셉니다.
+C 토큰과 어셈블리 레지스터, 패키지 별칭에는 기존 ASCII 규칙을 적용합니다.
+
 [modules.jhp](../../compiler/modules.jhp)가 가져오기 의존 그래프를 만듭니다.
 모듈마다 토큰열과 이름 표가 있습니다. `include`는 현재 토큰열에 비공개
 조각을 붙입니다. `import`는 별도 모듈을 가리키며, 선택한 공개 이름이나

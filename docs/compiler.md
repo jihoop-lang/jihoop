@@ -283,6 +283,15 @@ source. Tokens keep their source positions. Names and punctuation
 of up to seven bytes share storage with the numeric field of the
 token. The eighth byte leaves room for the zero terminator.
 
+The scanner handles ASCII directly. For other name characters,
+[identifier.jhp](../compiler/identifier.jhp) decodes a UTF-8 scalar and
+searches a [Unicode 18 table](../compiler/xid_data.jhp) shared with the
+language server. The checked-in snapshot comes from Jihoop Script v0.2.0.
+The build needs no Unicode database or Script installation. Names retain
+their source bytes. Diagnostic columns count bytes even when a character
+takes two cells in the terminal. C tokens, assembly registers and package
+aliases keep their ASCII spelling rules.
+
 [modules.jhp](../compiler/modules.jhp) builds the import graph. Each
 module owns a token stream and a table of names. An `include` joins a
 private fragment to the current stream. An `import` points to a separate
