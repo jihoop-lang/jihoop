@@ -80,8 +80,10 @@ place the cursor on a tactic and click **Goals** or press Ctrl+Shift+Enter.
 Shift-click **Goals** for all steps. The worker checks the current draft
 and returns the compiler's proof state and suggestions.
 
-Use `data-mode="check"` on a menu option or button for a proof.
-The worker test uses the same menu and runs the remaining examples.
+Use `data-mode="check"` on a menu option or button to check a source
+without running it. A program with a `main` and theorems can run and
+offer its proofs in the same view. The worker test reads this menu
+and runs the remaining examples.
 Each example keeps a local draft until reset or reload. The kernel,
 [overflow](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)
 and [binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)
@@ -108,6 +110,16 @@ lesson before offering downloads. `jbuild test playground/replay` recreates
 the goals with the WASI compiler and checks each proof with the WASI checker.
 See the [trust assumptions](../docs/kernel.md#independent-cubical-replay)
 when using third-party goals.
+
+For [Mutual termination](https://jihoop-lang.github.io/jihoop/?example=verified_halves#playground),
+expand **Exported theorems and their rules**. The site uses
+`jihoop check --trust-summary` to find entry theorems in every lesson
+and lists the dependencies of each one. The outline can also jump to
+local module declarations. Try giving both functions the same rank,
+inspect the failing `decreases` clause, then restore it. A new lesson
+with theorems needs a menu entry and a unique filename. The build
+exports every entry theorem and the WASI test reproduces the rule lists
+as well as the goals using the same standard library as the playground.
 
 ## Optional browser test
 

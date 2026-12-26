@@ -18,7 +18,11 @@ async function compile(data) {
 }
 
 const examples = JSON.parse(read('examples.json'))
-const checkOnly = new Set(Array.from(read('index.html').toString()
+const homepage = read('index.html').toString()
+const menu = new Set(Array.from(homepage.matchAll(/<(?:option value|button data-file)="([^"]+)"/g),
+  ([, name]) => 'examples/' + name + '.jhp'))
+for (const name of menu) assert(name in examples, name)
+const checkOnly = new Set(Array.from(homepage
   .matchAll(/<(?:option value|button data-file)="([^"]+)" data-mode="check"/g),
   ([, name]) => 'examples/' + name + '.jhp'))
 for (const name of checkOnly) {
@@ -69,30 +73,37 @@ for (const [file, before, after, diagnostic] of [
   assert.equal(failure.error, 1, failure.output)
   assert(failure.output.includes(diagnostic), failure.output)
 }
+for (const [name, source] of Object.entries(examples)) {
+  if (/^\s*(?:pub\s+)?theorem\s/m.test(source)) assert(reports[name]?.goals, name)
+}
 for (const [name, report] of Object.entries(reports)) {
   if (!report.goals) continue
-  assert(checkOnly.has(name), name)
+  assert(menu.has(name), name)
   assert.equal(report.source, examples[name], name)
-  const stem = name.replace('examples/', 'proofs/').replace(/\.jhp$/, '')
+  const stem = 'proofs/' + name.split('/').pop().replace(/\.jhp$/, '')
   assert.equal(report.file, stem + '.jcube')
   assert.equal(report.goals, stem + '.jgoals')
   const goals = read(report.goals).toString()
   const proof = read(report.file).toString()
   assert.match(goals, /^JGOALS 1\n/)
   assert.match(proof, /^JCUBE 1\n/)
-  assert.equal([...goals.matchAll(/^theorem /gm)].length, report.count, name)
+  const theoremNames = [...goals.matchAll(/^theorem ([^ ]+) /gm)].map(m => m[1])
+  assert.equal(theoremNames.length, report.count, name)
+  assert.deepEqual(report.rules.map(([theorem]) => theorem), theoremNames, name)
   assert.equal([...proof.matchAll(/^proof /gm)].length, report.count, name)
 }
 for (const [file, before, after, diagnostic] of [
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
   ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],
+  ['nested_induction', 'head(i), tail(i)', 'tail(i), head(i)', 'cubical type mismatch (List(Tree) != Tree)'],
+  ['verified_halves', 'decreases n, 1', 'decreases n, 0', 'recursive measure does not strictly decrease'],
   ['word_laws', 'bv_decide only [l, h]', 'bv_decide only [l]', 'bit-vector counterexample']
 ]) {
   const name = 'examples/' + file + '.jhp'
   assert(reports[name].goals, name)
   const source = examples[name].replace(before, after)
-  const failure = await compile({name, source, mode: 'check'})
+  const failure = await compile({name, source, mode: checkOnly.has(name) ? 'check' : 'run'})
   assert.equal(failure.error, 1, name)
   assert(failure.output.includes(diagnostic), failure.output)
 }

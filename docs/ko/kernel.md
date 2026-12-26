@@ -655,6 +655,17 @@ out/jproof out/agree.jcube out/agree.jgoals
 [비트 벡터 검증](https://jihoop-lang.github.io/jihoop/?example=word_laws#playground)에서
 상위 바이트를 무시하면 하위 바이트가 같은 서로 다른 두 값이 반례로 나옵니다.
 
+실행할 수 있는 프로그램에서도 증명서를 받을 수 있습니다.
+[상호 재귀의 종료 증명](https://jihoop-lang.github.io/jihoop/?example=verified_halves#playground)에서
+**내보낸 정리와 사용한 규칙**을 펼쳐 보세요. `partition`은 `omega,integer,vc`를
+사용합니다. 두 호출의 순위를 같게 바꾸면 `n = 0`일 때 첫 호출에서 순위가
+줄어들지 않는 이유를 볼 수 있습니다. 두 번째 순위를 복원한 뒤 내려받은 파일로
+`jproof verified_halves.jcube verified_halves.jgoals`를 실행하세요. 두 파일에는
+진입 모듈의 최상위 정리만 들어 있습니다. 소스 탐색 목록에서는 모듈 안에 선언한
+정리도 선택할 수 있습니다.
+[중첩 귀납](https://jihoop-lang.github.io/jihoop/?example=nested_induction#playground)에서
+두 가설을 맞바꾸면 트리가 필요한 자리에 트리 목록이 들어간 위치를 보여줍니다.
+
 **신뢰할 수 있는 증명 목표 사본을 보관하세요.** 증명 파일만 검사하면 그 안에
 들어 있는 명제의 성립을 확인합니다. 별도 `JGOALS 1` 파일을 함께 주면 이름,
 순서, 우주 매개변수와 타입까지 바이트 단위로 대조합니다. 명세를 검토할 때

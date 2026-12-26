@@ -58,6 +58,16 @@ const experiments = {
     action: ['Try the left inverse', '왼쪽 역함수로 바꾸기'],
     repair: ['Restore the right inverse', '오른쪽 역함수 복원']
   },
+  'examples/nested_induction.jhp': {
+    change: text => text.replace('head(i), tail(i)', 'tail(i), head(i)'),
+    action: ['Swap the tree and forest', '트리와 자식 목록 바꾸기'],
+    repair: ['Restore the arguments', '인수 순서 복원']
+  },
+  'examples/verified_halves.jhp': {
+    change: text => text.replace('decreases n, 1', 'decreases n, 0'),
+    action: ['Give both calls the same rank', '두 호출의 순위를 같게 하기'],
+    repair: ['Restore the second rank', '두 번째 순위 복원']
+  },
   'examples/word_laws.jhp': {
     change: text => text.replace('bv_decide only [l, h]', 'bv_decide only [l]'),
     action: ['Ignore the high byte', '상위 바이트 무시하기'],
@@ -81,8 +91,16 @@ function goToLine(line) {
 }
 
 function proofPanel() {
-  $('#contract').hidden = !checking()
-  $('.ide').classList.toggle('proof', checking())
+  // Ignore comments and quoted text, preserving line numbers in the outline.
+  const text = editor.value.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"/g,
+    token => token.replace(/[^\n]/g, ' '))
+  const show = checking() || /^\s*(?:pub\s+)?theorem\s/m.test(text)
+  $('#contract').hidden = !show
+  $('.ide').classList.toggle('proof', show)
+  const rules = $('#proof-rules')
+  rules.hidden = true
+  const list = rules.querySelector('dl')
+  list.replaceChildren()
   const download = $('#certificate')
   const core = $('#vc-core')
   const command = $('#replay-command')
@@ -91,7 +109,7 @@ function proofPanel() {
     link.removeAttribute('href')
   }
   command.hidden = true
-  if (!checking()) return
+  if (!show) return
   const theorem = !contracts[current]
   $('#contract-title').textContent = theorem ? t('Theorems', '정리') : t('Contract', '검증 조건')
   const lesson = experiments[current]
@@ -114,9 +132,6 @@ function proofPanel() {
 
   const links = $('#clauses')
   links.replaceChildren()
-  // Ignore comments and quoted text, preserving line numbers in the outline.
-  const text = editor.value.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"/g,
-    token => token.replace(/[^\n]/g, ' '))
   text.split('\n').forEach((s, index) => {
     const clause = theorem ? s.trim().match(/^(?:pub\s+)?theorem\s+([^\s.:[(]+)/) :
       s.trim().match(/^(requires|invariant|decreases|ensures)\b/)
@@ -136,14 +151,24 @@ function proofPanel() {
   failure.textContent = t('Go to error on line ' + failedLine, failedLine + '행의 오류로 이동')
   failure.onclick = () => goToLine(failedLine)
   const report = reports?.[current]
-  if (!checked || !report || editor.value !== report.source.trimEnd()) return
+  if (!checked || !report || sources[current] !== report.source || editor.value !== report.source.trimEnd()) return
+  if (report.rules) {
+    for (const [name, uses] of report.rules) {
+      const term = document.createElement('dt')
+      const description = document.createElement('dd')
+      term.textContent = name
+      description.textContent = uses === 'none' ? t('No additional rules', '추가 규칙 없음') : uses.split(',').join(', ')
+      list.append(term, description)
+    }
+    rules.hidden = false
+  }
   download.href = report.file
   download.hidden = false
   const label = download.querySelector('span')
   const reference = report.goals || report.core
   if (reference) {
     if (report.goals) {
-      label.textContent = t('Download proof · ' + report.count + ' theorems',
+      label.textContent = t('Download proof · ' + report.count + (report.count === 1 ? ' theorem' : ' theorems'),
         '증명서 다운로드 · 정리 ' + report.count + '개')
       core.querySelector('span').textContent = t('Download expected goals', '기준 목표 다운로드')
     } else {
@@ -289,18 +314,16 @@ function execute(view = false) {
   runner.start({source: editor.value, name: current, mode: check ? 'check' : 'run', goals: view}, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
+    checked = !data.error && !data.status
+    const location = data.output?.match(/^([^\n]+):(\d+):\d+: error:/m)
+    if (data.error && location?.[1] === current) failedLine = Number(location[2])
+    proofPanel()
     if (view) {
       const empty = t('Place the cursor on a tactic or Shift-click Goals for all steps.',
         '전술에 커서를 놓거나 Shift를 누른 채 목표를 클릭해 모든 단계를 확인하세요.')
       return finish(data.output || empty, data.error ? '' : t('Checked', '검사 통과'), data.error)
     }
-    if (checking()) {
-      checked = !data.error
-      const location = data.output?.match(/^([^\n]+):(\d+):\d+: error:/m)
-      if (data.error && location?.[1] === current) failedLine = Number(location[2])
-      proofPanel()
-      if (checked && contracts[current]) return finish(t('✓ Check passed.', '✓ 검사를 통과했습니다.'))
-    }
+    if (checked && contracts[current]) return finish(t('✓ Check passed.', '✓ 검사를 통과했습니다.'))
     if (check && !data.error) return finish(t('✓ Type check passed.', '✓ 타입 검사를 통과했습니다.'))
     const status = data.status == null ? '' : 'exit ' + data.status
     finish(data.output || (data.error ? t('Could not start the compiler.', '컴파일러를 시작할 수 없어요.') : ''), status, data.error || data.status)

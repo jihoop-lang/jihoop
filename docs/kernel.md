@@ -704,6 +704,16 @@ directory. Editing the text hides both links, even if the edit type checks.
 In [word laws](https://jihoop-lang.github.io/jihoop/?example=word_laws#playground),
 ignore the high byte to see two different words with the same low byte.
 
+A program can also run and offer proofs. In [mutual termination](https://jihoop-lang.github.io/jihoop/?example=verified_halves#playground),
+expand **Exported theorems and their rules**. The `partition` theorem
+uses `omega,integer,vc`. Give both calls the same rank to see why the first
+call fails to decrease at `n = 0`. Restore the second rank, then run
+`jproof verified_halves.jcube verified_halves.jgoals` on the downloads.
+Only entry theorems appear in the files. The source outline also includes
+theorems declared inside modules. In [nested induction](https://jihoop-lang.github.io/jihoop/?example=nested_induction#playground),
+swapping the two hypotheses shows where a tree is required and a forest
+was supplied.
+
 **Keep a trusted copy of the goals.** Checking a proof alone establishes the
 statements it carries. A separate `JGOALS 1` file fixes their names, order,
 universe parameters and types byte for byte. Establish that these goals
