@@ -116,6 +116,29 @@ then use the callee's postconditions for a fresh symbolic result. See
 `maximum`. Ordinary callers must respect preconditions themselves.
 There are no runtime contract checks.
 
+## Index signed keys by their low bits
+
+A verified `i64` body can mask either operand with a constant `2^n − 1`
+for `0 ≤ n ≤ 26`. If `x = 2^n q + r` and `0 ≤ r < 2^n`, the result
+is `r`. This also covers negative inputs. For instance, `-1 & 3` is 3.
+The [four-slot map](../lib/std/verified/hashmap.jhp) uses this rule to
+bound the initial bucket and wrap slot 4 back to 0.
+
+```jihoop check
+verified fn low(x: i64, q: i64, r: i64) -> i64
+    requires x == 4 * q + r && 0 <= r && r < 4
+    ensures result == r
+{
+    x & 3
+}
+```
+
+Write the contract in arithmetic terms. A nonzero mask on a symbolic
+value needs one extra integer variable. If the first elimination order
+loses a divisibility constraint on a small system, the solver can retry
+with a variable whose nonzero coefficients are all 1 or −1. Both orders
+use the same checked rounding rules.
+
 ## Bound products before multiplying
 
 A contract may guard the mathematical product itself. The following

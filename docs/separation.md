@@ -198,6 +198,11 @@ must rule out overlap. The checker reconstructs both ranges from the
 actual slots. It preserves the observed word outside each writable
 range and translates quantified contracts to relative indices inside it.
 
+For a signed `and` instruction the checker recovers a contiguous low
+mask from the actual operands. It introduces a fresh integer quotient
+and reconstructs both residual bounds, even for negative inputs. The
+`narrow` instruction used for 32-bit addresses has its own pointer rule.
+
 The checker rebuilds symbolic products from their factors before
 discharging each obligation. It reads bounds from the reconstructed
 rows, checks all four corners with [signed interval arithmetic](../proof/interval.jhp)
