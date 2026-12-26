@@ -1,0 +1,143 @@
+// A proof supplies a path and typed premise proofs. We reconstruct the
+// negated implication, all of its cases and every row of each case.
+// Evidence can select a split or refute the current rows. It cannot
+// introduce a hypothesis or give a term a narrower numerical domain.
+const LINEAR = 70
+const COLUMNS = vc.VARIABLES
+
+struct Arithmetic {
+    r: *Ring
+    columns: **Powers
+    width: i64
+    branches: i64
+    formulas: i64
+}
+
+fn linear_column(a: *Arithmetic, x: *Powers, known: bool) -> i64 {
+    var i = 0
+    while i < a.width {
+        step(a.r.k)
+        if power_order(a.r.k, a.columns[i], x) == 0 { return i }
+        i += 1
+    }
+    if known { return -1 }
+    if i == COLUMNS { fatal("too many cubical arithmetic monomials") }
+    a.columns[i] = x
+    a.width += 1
+    i
+}
+
+// Convert a checked integer magnitude to JVC's signed high limb and
+// unsigned low limb. Subtract one for a strict integer inequality.
+fn linear_constant(k: *State, f: *vc.Form, x: *Expr, sign: i64, strict: bool) {
+    var lo = 0
+    var hi = 0
+    if x != null {
+        var storage = zeroed([LIMB_SPACE]i64)
+        var z = magnitude(x, &storage[0])
+        while z.len > 0 {
+            step(k)
+            z.len -= 1
+            if hi > (vc.HIGH_LIMIT >> LIMB_BITS) { fatal("cubical linear constant too large") }
+            let low = (lo << LIMB_BITS) + z.data[z.len]
+            lo = low & 0xffffffff
+            hi = (hi << LIMB_BITS) + (low >> 32)
+            if hi > vc.HIGH_LIMIT { fatal("cubical linear constant too large") }
+        }
+        lo = lo * sign * x.index
+        hi = hi * sign * x.index
+    }
+    if strict { lo -= 1 }
+    f.lo = lo & 0xffffffff
+    f.hi = hi + (lo - f.lo) / vc.BASE
+    if f.hi < -vc.HIGH_LIMIT || f.hi > vc.HIGH_LIMIT { fatal("cubical linear constant too large") }
+}
+
+fn linear_form(a: *Arithmetic, terms: *Monomial, sign: i64, strict: bool, known: bool) -> *vc.Form {
+    let r = a.r
+    reserve_node(r.k)
+    let f = alloc_one(vc.Form, r.mem)
+    var t = terms
+    var constant: *Expr = null
+    if t != null && t.powers == null { constant = t.coefficient; t = t.next }
+    linear_constant(r.k, f, constant, sign, strict)
+    while t != null {
+        let col = linear_column(a, t.powers, known)
+        if col < 0 { return null }
+        let c = t.coefficient
+        if c.a.a != null || c.a.index > vc.COEFFICIENT { fatal("cubical linear coefficient too large") }
+        f.coeff[col] = sign * c.index * c.a.index
+        t = t.next
+    }
+    f
+}
+
+fn linear_fact(a: *Arithmetic, f: *vc.Form, rest: *vc.Row) -> *vc.Row {
+    reserve_node(a.r.k)
+    let row = alloc_one(vc.Row, a.r.mem)
+    row.form = f
+    row.next = rest
+    row
+}
+
+fn single_atom(x: *Powers) -> bool {
+    if x.exponent[x.size - 1] != 1 { return false }
+    var i = 0
+    while i + 1 < x.size {
+        if x.exponent[i] != 0 { return false }
+        i += 1
+    }
+    true
+}
+
+// Only a direct embedding of an Int64 needs word bounds. A MathInt
+// variable, a square or a product of words is still unbounded.
+fn word_bounds(a: *Arithmetic) -> *vc.Row {
+    let r = a.r
+    var facts: *vc.Row = null
+    var i = 0
+    while i < a.width {
+        let x = a.columns[i]
+        if single_atom(x) && r.atoms[x.size - 1].kind == EMBED {
+            let low = alloc_one(vc.Form, r.mem)
+            let high = alloc_one(vc.Form, r.mem)
+            linear_constant(r.k, low, embedding(r.k, signed_word(r.k, -9223372036854775808)), -1, false)
+            linear_constant(r.k, high, embedding(r.k, signed_word(r.k, 9223372036854775807)), 1, false)
+            low.coeff[i] = 1
+            high.coeff[i] = -1
+            facts = linear_fact(a, high, linear_fact(a, low, facts))
+        }
+        i += 1
+    }
+    facts
+}
+
+include "arithmetic_cases.jhp"
+
+fn infer_linear(k: *State, c: *Context, t: *Expr) -> Typed {
+    if k.linear == null { fatal("missing cubical linear evidence") }
+    let goal = type_of(k, c, t.a).value
+    let scratch = arena()
+    let a = alloc_one(Arithmetic, scratch)
+    a.r = ring(k, scratch)
+    a.columns = alloc_array(*Powers, scratch, COLUMNS)
+    var premises: *Expr = null
+    var constraints: *Formula = null
+    var p = t.b
+    while p != null {
+        let ty = type_of(k, c, p.c).value
+        let value = check(k, c, p.a, ty)
+        premises = node(k, PREMISE, value, premises, ty, null)
+        constraints = combine(a, constraints, equation(a, ty, true), true)
+        p = p.b
+    }
+    let bad = equation(a, goal, false)
+    var branch = zeroed(Branch)
+    branch.rows = word_bounds(a)
+    expose(a, &branch, constraints, false)
+    expose(a, &branch, bad, true)
+    a.branches = 1
+    refute(a, &branch)
+    release(scratch)
+    typed(decision_value(k, goal, premises), goal)
+}

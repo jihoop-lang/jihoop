@@ -1,0 +1,186 @@
+// A null formula denotes truth. A leaf asserts that its form is
+// nonnegative. Internal nodes are conjunctions or disjunctions.
+struct Formula {
+    form: *vc.Form
+    left: *Formula
+    right: *Formula
+    both: bool
+    mask: i64
+}
+
+fn formula(a: *Arithmetic) -> *Formula {
+    a.formulas += 1
+    if a.formulas > 8192 { fatal("cubical linear formula limit exceeded") }
+    reserve_node(a.r.k)
+    alloc_one(Formula, a.r.mem)
+}
+
+fn combine(a: *Arithmetic, x: *Formula, y: *Formula, both: bool) -> *Formula {
+    if x == null || y == null {
+        if !both { return null }
+        if x == null { return y }
+        return x
+    }
+    let f = formula(a)
+    f.both = both
+    f.left = x
+    f.right = y
+    f.mask = x.mask | y.mask
+    f
+}
+
+fn inequality(a: *Arithmetic, terms: *Monomial, sign: i64, strict: bool) -> *Formula {
+    let f = formula(a)
+    f.form = linear_form(a, terms, sign, strict, false)
+    var i = 0
+    while i < a.width {
+        if f.form.coeff[i] != 0 { f.mask = f.mask | (1 << i) }
+        i += 1
+    }
+    f
+}
+
+// x != y splits into two strict alternatives, while x == y gives
+// two simultaneous weak bounds. The same partition covers all four
+// ordered comparisons and their complements.
+fn relation(a: *Arithmetic, op: i64, x: *Expr, y: *Expr, truth: bool) -> *Formula {
+    var diff = zeroed(Polynomial)
+    add_terms(a.r, &diff, expand(a.r, x), false)
+    add_terms(a.r, &diff, expand(a.r, y), true)
+    if op == vc.EQ || op == vc.NE {
+        let equal = (op == vc.EQ) == truth
+        let left = inequality(a, diff.first, 1, !equal)
+        let right = inequality(a, diff.first, -1, !equal)
+        return combine(a, left, right, equal)
+    }
+    if op < vc.LT || op > vc.GE { fatal("expected cubical integer comparison") }
+    let positive = (op == vc.GT || op == vc.GE) == truth
+    let strict = (op == vc.LT || op == vc.GT) == truth
+    inequality(a, diff.first, if positive { 1 } else { -1 }, strict)
+}
+
+fn condition(a: *Arithmetic, x: *Expr, truth: bool) -> *Formula {
+    let k = a.r.k
+    step(k)
+    if x == k.no || x == k.yes {
+        if (x == k.yes) == truth { return null }
+        return inequality(a, null, 1, true)
+    }
+    if x.kind == ARITH { return relation(a, x.index, x.a, x.b, truth) }
+    if x.kind != CASE || x.d != null { fatal("expected cubical arithmetic condition") }
+    // A literal arm represents a conjunction or a disjunction. Avoid
+    // duplicating the selector for nested && and ||.
+    let no = x.b
+    let yes = x.c
+    if no == k.no || no == k.yes {
+        let both = (no == k.yes) != truth
+        return combine(a, condition(a, x.a, both), condition(a, yes, truth), both)
+    }
+    if yes == k.no || yes == k.yes {
+        let both = (yes == k.yes) != truth
+        return combine(a, condition(a, x.a, !both), condition(a, no, truth), both)
+    }
+    let left = combine(a, condition(a, x.a, false), condition(a, no, truth), true)
+    let right = combine(a, condition(a, x.a, true), condition(a, yes, truth), true)
+    combine(a, left, right, false)
+}
+
+fn equation(a: *Arithmetic, ty: *Expr, truth: bool) -> *Formula {
+    if ty.kind != PATH { fatal("expected cubical arithmetic path") }
+    let k = a.r.k
+    var x = ty.b
+    var y = ty.c
+    if ty.a.kind == BOOL {
+        if x == k.no || x == k.yes { return condition(a, y, (x == k.yes) == truth) }
+        if y == k.no || y == k.yes { return condition(a, x, (y == k.yes) == truth) }
+        let left = combine(a, condition(a, x, false), condition(a, y, !truth), true)
+        let right = combine(a, condition(a, x, true), condition(a, y, truth), true)
+        return combine(a, left, right, false)
+    }
+    if ty.a.kind == INT64 { x = embedding(k, x); y = embedding(k, y) }
+    else if ty.a.kind != MATHINT { fatal("expected cubical arithmetic path") }
+    relation(a, vc.EQ, x, y, truth)
+}
+
+struct Choice {
+    formula: *Formula
+    goal: bool
+    next: *Choice
+}
+
+struct Branch {
+    rows: *vc.Row
+    choices: *Choice
+    count: i64
+    focus: i64
+}
+
+fn expose(a: *Arithmetic, b: *Branch, f: *Formula, goal: bool) {
+    if f == null { return }
+    step(a.r.k)
+    if f.form != null {
+        b.rows = linear_fact(a, f.form, b.rows)
+        if goal { b.focus = b.focus | f.mask }
+    } else if f.both {
+        expose(a, b, f.left, goal)
+        expose(a, b, f.right, goal)
+    } else {
+        reserve_node(a.r.k)
+        let choice = alloc_one(Choice, a.r.mem)
+        choice.formula = f
+        choice.goal = goal
+        choice.next = b.choices
+        b.choices = choice
+        b.count += 1
+    }
+}
+
+// This preference only affects proposal. An untrusted proof can choose
+// any disjunction, but must close both of the reconstructed children.
+fn preferred_split(b: *Branch) -> i64 {
+    var p = b.choices
+    var i = 0
+    while p != null {
+        if p.goal || (b.focus & p.formula.mask) != 0 { return i }
+        i += 1
+        p = p.next
+    }
+    0
+}
+
+fn remove_choice(a: *Arithmetic, b: *Branch, index: i64) -> *Choice {
+    var p = b.choices
+    var link = &b.choices
+    var i = 0
+    while i < index {
+        reserve_node(a.r.k)
+        let copy = alloc_one(Choice, a.r.mem)
+        *copy = *p
+        *link = copy
+        link = &copy.next
+        p = p.next
+        i += 1
+    }
+    *link = p.next
+    b.count -= 1
+    p
+}
+
+fn refute(a: *Arithmetic, b: *Branch) {
+    let r = a.r
+    let p = r.k.linear
+    let proposing = p.output != null
+    if !proposing || b.choices == null || !b.choices.goal {
+        if vc.close_linear(p, r.mem, b.rows, a.width) { return }
+    }
+    a.branches += 1
+    if a.branches > 256 { fatal("cubical linear branch limit exceeded") }
+    let hint = if proposing { preferred_split(b) } else { 0 }
+    let index = vc.split_linear(p, b.count, hint)
+    let split = remove_choice(a, b, index)
+    var other = *b
+    expose(a, b, split.formula.left, split.goal)
+    expose(a, &other, split.formula.right, split.goal)
+    refute(a, b)
+    refute(a, &other)
+}

@@ -14,6 +14,8 @@ struct CubeExport {
     binders: [60]*Term
     size: i64
     nodes: i64
+    linear: bool
+    examined: i64
 }
 
 include "export_higher.jhp"
@@ -161,6 +163,25 @@ fn cube_premises(w: *CubeExport, p: *Term, depth: i64) {
     cube_expr(w, p.a, depth)
 }
 
+// The same kernel node represents all arithmetic tactics. Distinguish
+// integer claims from Boolean and unsigned-word decisions by inspecting
+// the checked path and every premise, including contradictory contexts.
+fn cube_integer_test(w: *CubeExport, t: *Term, depth: i64) -> i64 {
+    w.examined += 1
+    if depth > 192 || w.examined > 500000 { error(w.site, "cubical arithmetic formula too large") }
+    if t.kind == K_TAG { return 0 }
+    if t.kind == K_INTEGER_OP { return 1 }
+    if t.kind != K_CASE || t.data != w.c.bool_ty || t.c != null { return -1 }
+    let d = depth + 1
+    cube_integer_test(w, t.a, d) | cube_integer_test(w, t.b.a, d) | cube_integer_test(w, t.b.b.a, d)
+}
+
+fn cube_integer_path(w: *CubeExport, goal: *Term) -> i64 {
+    if goal.a.kind == K_WORD_TYPE || goal.a.kind == K_MATH_TYPE { return 1 }
+    if goal.a.kind != K_DATA || goal.a.data != w.c.bool_ty { return -1 }
+    cube_integer_test(w, goal.b, 0) | cube_integer_test(w, goal.c, 0)
+}
+
 fn cube_word(w: *CubeExport, t: *Term, depth: i64) {
     let b = w.output
     if t.kind == K_BITS_TYPE {
@@ -184,11 +205,17 @@ fn cube_word(w: *CubeExport, t: *Term, depth: i64) {
             cube_expr(w, t.b, depth)
         }
     } else {
-        append_string(b, " decide")
-        cube_expr(w, t.a, depth)
+        var arithmetic = cube_integer_path(w, t.a)
         var n = 0
         var p = t.b
-        while p != null { n += 1; p = p.b }
+        while p != null {
+            arithmetic = arithmetic | cube_integer_path(w, p.c)
+            n += 1
+            p = p.b
+        }
+        if arithmetic == 1 { w.linear = true; append_string(b, " linear") }
+        else { append_string(b, " decide") }
+        cube_expr(w, t.a, depth)
         cube_number(b, n)
         cube_premises(w, t.b, depth)
     }
@@ -266,9 +293,7 @@ fn cube_expr(w: *CubeExport, t: *Term, depth: i64) {
         }
         return
     }
-    if tag == K_BITS_TYPE || tag == K_BITS || tag == K_BITS_OP ||
-        (tag == K_ARITHMETIC_PROOF && (t.a.a.kind == K_BITS_TYPE ||
-            (t.a.a.kind == K_DATA && t.a.a.data == w.c.bool_ty))) {
+    if tag == K_BITS_TYPE || tag == K_BITS || tag == K_BITS_OP || tag == K_ARITHMETIC_PROOF {
         cube_word(w, t, d)
         return
     }
@@ -370,11 +395,14 @@ fn cube_expr(w: *CubeExport, t: *Term, depth: i64) {
     else if tag == K_MEET { append_string(b, " meet") }
     else if tag == K_JOIN { append_string(b, " join") }
     else if tag == K_OPAQUE { error(w.site, "cannot export an opaque cubical dependency") }
-    else if tag == K_ARITHMETIC_PROOF {
-        error(w.site, "arithmetic proofs are outside cubical export")
-    } else { error(w.site, "unsupported term in cubical certificate") }
+    else { error(w.site, "unsupported term in cubical certificate") }
     cube_expr(w, t.a, d)
     cube_expr(w, t.b, d)
+}
+
+fn propose_cube_linear(context: *u8, problem: *vc.Problem) {
+    let q = context as *Logic
+    solve_linear_rows(q, q.k.site, problem)
 }
 
 fn cube_artifact(c: *Compiler, goals: bool) -> *Buffer {
@@ -443,6 +471,14 @@ fn cube_artifact(c: *Compiler, goals: bool) -> *Buffer {
     }
     append(w.table, w.signatures.data, w.signatures.len)
     append(w.table, b.data, b.len)
+    if w.linear {
+        var q = zeroed(Logic)
+        q.k = c.kernel
+        q.compiler = c
+        let saved = begin_work(q.k, w.site, "cubical arithmetic export")
+        w.table = cube.certify_arithmetic(c.mem, w.table.data, w.table.len, &q as *u8, propose_cube_linear)
+        end_work(q.k, saved)
+    }
     let report = cube.replay(scratch, w.table.data, w.table.len, null)
     if goals {
         w.table.len = 0

@@ -485,6 +485,27 @@ out/jihoop check --cubical-goals out/scores.jgoals examples/polynomial_paths.jhp
 out/jproof out/scores.jcube out/scores.jgoals
 ```
 
+[바이트를 재귀와 반복으로 세는 두 함수](../../examples/verified_recursion.jhp)는
+실행 한도를 넘는 입력에서도 값이 같습니다. 이 증명은 두 함수의 증명서를
+`linarith`의 전제로 사용합니다. 검사기는 각 전제를 확인한 뒤 경로의 타입에서
+함의의 부정을 복원합니다. `omega`는 불 식의 경우를 나누기도 합니다. 상수가
+아닌 서로 다른 단항식마다 정수 변수를 하나씩 배정하며 최대 32개까지
+허용합니다. 기계 정수의 범위 제한은 `Int64`에 직접 `embed`를 적용한 식에만
+부여합니다. 부호 있는 정수 두 개의 곱은 한 워드의 범위를 벗어날 수 있습니다.
+
+`linear` 증명에는 경로와 최대 64개 전제의 타입 및 증명이 들어갑니다.
+별도의 `arithmetic` 구역에는 검사 순서대로 반증을 기록합니다. `split`은 실제
+논리합 하나를 선택하며 두 경우를 모두 증명해야 합니다. `close`는 양의 가중치로
+부등식을 합치고 JVC와 같은 정수 반올림과 절단 규칙을 재검사합니다. 한 증명에서
+분기는 최대 256개입니다. 근거가 부족하거나 남으면 거부합니다. 검토용 목표에서는
+이 분기 명령을 생략합니다.
+
+```sh
+out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp
+out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jhp
+out/jproof out/count.jcube out/count.jgoals
+```
+
 [몫과 나머지를 구하는 예제](../../examples/verified_division.jhp)는 정리에서
 검증된 함수를 사용하는 방법을 보여 줍니다. 증명서의 `signed` 구역은 바이트
 길이와 함께 선택한 함수와 그 함수가 호출하는 함수의 `JVC 1` 그래프를 담습니다.

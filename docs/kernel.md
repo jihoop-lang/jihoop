@@ -519,6 +519,29 @@ out/jihoop check --cubical-goals out/scores.jgoals examples/polynomial_paths.jhp
 out/jproof out/scores.jcube out/scores.jgoals
 ```
 
+The [recursive and iterative byte counts](../examples/verified_recursion.jhp)
+agree even on inputs that exceed the evaluation budget. Their proof
+uses both program receipts as premises of `linarith`. The checker verifies
+each premise and reconstructs the negated implication from the typed
+paths. `omega` can also split Boolean cases. Each distinct nonconstant
+monomial contributes one of at most 32 integer variables. Only a direct
+`embed` of an `Int64` gets the machine bounds. In particular the product
+of two signed words may exceed the range of a word.
+
+A `linear` proof names its path and up to 64 premise types and proofs.
+The separate `arithmetic` section contains the corresponding refutations
+in checking order. A `split` selects an actual disjunction and both
+branches must close. Each `close` combines rows with positive weights
+and replays the same integer rounding and cuts as a JVC proof. A proof
+can use up to 256 branches. Missing and surplus evidence both fail.
+The reviewed goals omit these branch instructions.
+
+```sh
+out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp
+out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jhp
+out/jproof out/count.jcube out/count.jgoals
+```
+
 A signed [quotient and remainder](../examples/verified_division.jhp)
 illustrates how a theorem uses a verified function. The certificate
 contains one length-delimited `signed` section with the `JVC 1` graph of
