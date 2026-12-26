@@ -419,6 +419,16 @@ returns its input. In `Mark` the index type is independent of the
 parameter, so the two changes happen separately. In `Graph` the index
 itself lives over a path of types.
 
+To compute a dependent composition in an inductive family, `jproof`
+moves the base to the target fiber. A side at `r` moves along the remaining
+line `i => A(r | i)`, keeping its value at `r = i1`. The results form a
+homogeneous box. Eliminating an index coercion composes in the motive
+over the prefix `j => A(i & j)`. In the [slide example](../examples/indexed_slide.jhp)
+one endpoint of a generating path is itself a transported point. The
+reader checks both the index movement and the outer box before accepting
+the method. Run `jbuild test cube-moving-boxes cube-slide cube-slide-errors`
+to compare compact expressions with the exported endpoints.
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
