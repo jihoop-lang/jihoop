@@ -267,6 +267,60 @@ List several names with spaces. The hypotheses take arguments in context
 order. For fixed indices or dependent simultaneous induction, supply
 the motives with `cases ... return` as in [indexed families](families.md).
 
+### Paths between constructors
+
+Use `injection p with h1 h2` to extract field paths when both endpoints
+start with the same constructor. Give one name per field in declaration
+order. The parameters of the type are already fixed. Use `_` to skip a
+field. For different constructors, `discriminate p` closes the goal.
+
+```jihoop check
+hit Chain(A: Type) { empty: Chain(A), link(x: A, xs: Chain(A)): Chain(A) }
+
+theorem tails(A: Type, x: A, y: A, xs: Chain(A), ys: Chain(A),
+    p: Path(Chain(A), link(A, x, xs), link(A, y, ys))) -> Path(Chain(A), xs, ys) by {
+    injection p with _ rest
+    exact rest
+}
+
+theorem conflict(A: Type, x: A, xs: Chain(A), p: Path(Chain(A), empty(A), link(A, x, xs)),
+    C: Type) -> C by {
+    discriminate p
+}
+```
+
+Both tactics require a path in a fixed type. They work on nonindexed
+inductive types whose whole declaration has only point constructors,
+including mutually recursive types. A higher cell can identify two
+constructors or relate their fields, so these tactics skip such types.
+`discriminate` also works with distinct tags of a finite type.
+
+Fields can depend on earlier ones. The generated match collects all the
+fields in one dependent tuple, then projects a path for each field.
+Here `values` lies over the particular path `keys`.
+
+```jihoop check
+hit Entry(K: Type, F: K -> Type) { store(k: K, v: F(k)): Entry(K, F) }
+
+theorem fields(K: Type, F: K -> Type, x: K, y: K, a: F(x), b: F(y),
+    p: Path(Entry(K, F), store(K, F, x, a), store(K, F, y, b)))
+    -> Sigma(q: Path(K, x, y), PathP(path i => F(q(i)), a, b)) by {
+    injection p with keys values
+    exact (keys, values)
+}
+```
+
+The projected paths work with `rw` and `simp`. For distinct constructors
+the proof matches the first one to `C -> C` and every other one to
+`C`, then transports the identity function along `p`.
+
+`aesop` can use these arguments on its own. After ordinary search fails,
+it looks through up to four constructor layers, with 32 temporary
+bindings and at most 64 constructors in one declaration. Only the paths
+it uses remain in the proof. The [prefix example](../examples/constructor_paths.jhp)
+proves that removing a common prefix preserves equality with two steps,
+`induction prefix` and `aesop only []`.
+
 ## Paths
 
 ```jihoop check

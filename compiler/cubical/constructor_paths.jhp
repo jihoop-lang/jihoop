@@ -1,0 +1,305 @@
+// Constructor paths are eliminated by ordinary matches. Inspect the
+// whole declaration before using a point constructor. A path cell can
+// identify distinct points or impose a relation on their arguments.
+fn point_constructors(k: *Kernel, ty: *Term) -> bool {
+    if ty.kind != K_HIT || ty.symbol.higher.group.active { return false }
+    var member = ty.symbol.higher.group.first
+    while member != null {
+        if member.indices != null { return false }
+        var cell = member.first
+        while cell != null {
+            spend(k)
+            var result = cell.checked.ty
+            while result.kind == K_PI { result = result.a }
+            if result.kind != K_HIT { return false }
+            cell = cell.next
+        }
+        member = member.next
+    }
+    true
+}
+
+fn constructor_path(k: *Kernel, p: *Term) -> bool {
+    if p == null || !constant_equation(k, p) { return false }
+    if p.a.kind == K_DATA { return p.b.kind == K_TAG && p.c.kind == K_TAG }
+    p.b.kind == K_CELL && p.c.kind == K_CELL && k_same(k, p.a, p.b.a) &&
+        k_same(k, p.a, p.c.a) && point_constructors(k, p.a)
+}
+
+fn distinct_constructors(p: *Term) -> bool {
+    if p.a.kind == K_DATA { return p.b.n != p.c.n }
+    p.b.symbol != p.c.symbol
+}
+
+fn injection_names(c: *Compiler, step: *Syntax) {
+    expect(c, "with")
+    var link = &step.b
+    var count = 0
+    while true {
+        if count >= 128 { error(c.tok, "too many injection names") }
+        let name = identifier(c)
+        var prior = step.b
+        while prior != null {
+            if !spelled(name, "_") && spelled(prior.name, name.text) { error(name, "duplicate injection name") }
+            prior = prior.next
+        }
+        *link = syntax(c, S_BIND, name)
+        (*link).name = name
+        link = &(*link).next
+        count += 1
+        if new_line(c) || c.tok.kind != TK_NAME { break }
+    }
+}
+
+// Pack the constructor telescope into a dependent tuple. Projecting one
+// path of tuples keeps each later field over the actual earlier paths.
+fn field_tuple_type(k: *Kernel, ty: *Term) -> *Term {
+    if ty.a.kind != K_PI { return ty.b }
+    k_bind(k, K_SIGMA, ty.x, field_tuple_type(k, ty.a), ty.b, null)
+}
+
+fn field_tuple(q: *Logic, r: *Rewrite, bindings: *Syntax, values: *Term) -> *Syntax {
+    var head: *Syntax = null
+    var link = &head
+    var arg = bindings
+    var val = values
+    while arg != null || val != null {
+        var value: *Syntax = null
+        if arg != null {
+            value = syntax(q.compiler, S_NAME, arg.name)
+            arg = arg.next
+        } else {
+            value = rewrite_expr(q, r, val.a)
+            val = val.b
+        }
+        if arg == null && val == null { *link = value; break }
+        let pair = syntax(q.compiler, S_PAIR, r.site)
+        pair.a = value
+        *link = pair
+        link = &pair.b
+    }
+    head
+}
+
+// At the source constructor the identity function inhabits T -> T.
+// At any different constructor the same type-valued match returns T.
+fn constructor_code(q: *Logic, t: *Token, target: *Token, source: bool) -> *Syntax {
+    let value = syntax(q.compiler, S_NAME, target)
+    if !source { return value }
+    let fn_ty = syntax(q.compiler, S_PI, t)
+    fn_ty.name = proof_token(q, t, "$arg")
+    fn_ty.a = value
+    fn_ty.b = syntax(q.compiler, S_NAME, target)
+    fn_ty
+}
+
+fn constructor_line(q: *Logic, r: *Rewrite, p: *Term, source: *Token, target: *Token) -> *Syntax {
+    let c = q.compiler
+    let t = r.site
+    let line = syntax(c, S_LINE, t)
+    line.name = proof_token(q, t, "$at")
+    let cases = syntax(c, S_CASE, t)
+    cases.a = proof_at(q, source, line.name, false)
+    line.a = cases
+    var link = &cases.b
+    if p.a.kind == K_DATA {
+        cases.kind = S_TABLE
+        var i = 0
+        while i < finite_size(p.a.data) {
+            *link = constructor_code(q, t, target, i == p.b.n)
+            link = &(*link).next
+            i += 1
+        }
+        return line
+    }
+    var fallback: *Syntax = null
+    let group = p.a.symbol.higher.group
+    if target == null {
+        let ty = at_parameters(q.k, p.b.symbol.cell.checked, p.a).ty
+        let tuple = syntax(c, S_LET, t)
+        tuple.name = proof_token(q, t, "$tuple")
+        tuple.a = rewrite_expr(q, r, field_tuple_type(q.k, ty))
+        tuple.b = cases
+        tuple.c = syntax(c, S_NAME, tuple.name)
+        line.a = tuple
+        if group.constructors > 1 { fallback = field_tuple(q, r, null, p.b.b) }
+    }
+    var member = group.first
+    while member != null {
+        var cell = member.first
+        while cell != null {
+            let arm = induction_pattern(q, t, cell)
+            let same = cell.symbol == p.b.symbol
+            if target != null { arm.a = constructor_code(q, t, target, same) }
+            else if same { arm.a = field_tuple(q, r, arm.b, null) }
+            else { arm.a = fallback }
+            *link = arm
+            link = &arm.next
+            cell = cell.next
+        }
+        member = member.next
+    }
+    line
+}
+
+fn constructor_absurd(q: *Logic, r: *Rewrite, p: *Term, source: *Token, wanted: *Term) -> *Syntax {
+    let c = q.compiler
+    let t = r.site
+    let result = syntax(c, S_LET, t)
+    result.name = proof_token(q, t, "$result")
+    result.b = rewrite_expr(q, r, wanted)
+    let family = constructor_line(q, r, p, source, result.name)
+    let identity = syntax(c, S_LAMBDA, t)
+    identity.name = proof_token(q, t, "$value")
+    identity.a = syntax(c, S_NAME, identity.name)
+    family.next = identity
+    result.c = proof_call(q, proof_token(q, t, "transport"), family)
+    result
+}
+
+fn constructor_field(q: *Logic, t: *Token, source: *Token, index: i64, last: bool) -> *Syntax {
+    if index == 0 && last { return syntax(q.compiler, S_NAME, source) }
+    let line = syntax(q.compiler, S_LINE, t)
+    line.name = proof_token(q, t, "$at")
+    line.a = proof_at(q, source, line.name, false)
+    var i = 0
+    while i < index {
+        line.a = proof_call(q, proof_token(q, t, "snd"), line.a)
+        i += 1
+    }
+    if !last { line.a = proof_call(q, proof_token(q, t, "fst"), line.a) }
+    line
+}
+
+fn tactic_constructor_path(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let c = q.compiler
+    let t = step.site
+    let p = check_expr(q, step.a, null).ty
+    if !constructor_path(q.k, p) {
+        error(t, "expected a fixed path between constructors of a nonindexed type without path cells")
+    }
+    var r = zeroed(Rewrite)
+    r.site = t
+    let source = syntax(c, S_LET, t)
+    source.name = proof_token(q, t, "$equation")
+    source.b = step.a
+    if spelled(t, "discriminate") {
+        if !distinct_constructors(p) { error(t, "discriminate needs two different constructors") }
+        source.c = constructor_absurd(q, &r, p, source.name, wanted)
+        return source
+    }
+    if distinct_constructors(p) { error(t, "injection needs the same constructor at both endpoints") }
+    if p.a.kind == K_DATA || p.b.b == null { error(t, "injection needs a constructor with fields") }
+    let tuple = syntax(c, S_LET, t)
+    tuple.name = proof_token(q, t, "$fields")
+    tuple.b = constructor_line(q, &r, p, source.name, null)
+    source.c = tuple
+    var link = &tuple.c
+    var arg = p.b.b
+    var name = step.b
+    var i = 0
+    while name != null && arg != null {
+        if !spelled(name.name, "_") {
+            let field = syntax(c, S_LET, t)
+            field.name = name.name
+            field.b = constructor_field(q, t, tuple.name, i, arg.b == null)
+            *link = field
+            link = &field.c
+        }
+        i += 1
+        arg = arg.b
+        name = name.next
+    }
+    if arg != null || name != null { error(t, "injection expects one name or _ per constructor field") }
+    *link = proof_hole(q, cursor)
+    source
+}
+
+// Try these projections only after ordinary search fails. Aliases
+// exist only under the current binders. A subsequent successful
+// search keeps exactly the projections it used and their dependencies.
+const SEARCH_FIELDS = 32
+const SEARCH_CONSTRUCTORS = 64
+const SEARCH_FIELD_DEPTH = 4
+
+fn constructor_alias(s: *ProofSearch, proof: *Syntax) -> *Assumption {
+    let q = s.q
+    let rule = syntax(q.compiler, S_LET, s.site)
+    rule.name = proof_token(q, s.site, join(q.k.mem, "$field", int_string(q.k.mem, s.unpacked)))
+    s.unpacked += 1
+    rule.b = proof
+    let j = check_expr(q, proof, null)
+    assume(q, rule.name, j)
+    rule.next = s.rules
+    s.rules = rule
+    q.locals
+}
+
+fn constructor_facts(s: *ProofSearch, a: *Assumption, wanted: *Term, depth: i64) -> *Syntax {
+    let q = s.q
+    let p = a.term.ty
+    if p == null || p.kind != K_PATH { return null }
+    if p.a.kind == K_HIT && p.a.symbol.higher.group.constructors > SEARCH_CONSTRUCTORS { return null }
+    if p.a.kind == K_DATA && finite_size(p.a.data) > SEARCH_CONSTRUCTORS { return null }
+    if !constructor_path(q.k, p) || k_same(q.k, p.b, p.c) { return null }
+    var attempt = zeroed(QuoteAttempt)
+    attempt.remaining = 1024
+    var r = zeroed(Rewrite)
+    r.site = s.site
+    r.attempt = &attempt
+    if distinct_constructors(p) {
+        let proof = constructor_absurd(q, &r, p, a.name, wanted)
+        if attempt.failed { return null }
+        return proof
+    }
+    if depth >= SEARCH_FIELD_DEPTH || s.unpacked >= SEARCH_FIELDS || p.b.b == null { return null }
+    var count = 0
+    var field = p.b.b
+    while field != null {
+        count += 1
+        if count > SEARCH_FIELDS { return null }
+        field = field.b
+    }
+    let line = constructor_line(q, &r, p, a.name, null)
+    if attempt.failed { return null }
+    let tuple = constructor_alias(s, line)
+    var arg = p.b.b
+    if arg.b == null { return constructor_facts(s, tuple, wanted, depth + 1) }
+    var i = 0
+    while arg != null && s.unpacked < SEARCH_FIELDS {
+        let alias = constructor_alias(s, constructor_field(q, s.site, tuple.name, i, arg.b == null))
+        let proof = constructor_facts(s, alias, wanted, depth + 1)
+        if proof != null { return proof }
+        arg = arg.b
+        i += 1
+    }
+    null
+}
+
+fn search_constructors(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
+    let q = s.q
+    let saved = q.locals
+    let rules = s.rules
+    var proof: *Syntax = null
+    var a = saved
+    while a != null && proof == null {
+        if search_assumption(q, s, a) { proof = constructor_facts(s, a, wanted, 0) }
+        a = a.next
+    }
+    if proof == null && s.rules != rules {
+        s.unpacking = true
+        proof = search_term(s, wanted, depth + 1)
+        s.unpacking = false
+    }
+    q.locals = saved
+    while s.rules != rules {
+        let rule = s.rules
+        s.rules = rule.next
+        if proof != null && search_uses(q, proof, rule.name, 0) {
+            rule.next = null
+            rule.c = proof
+            proof = rule
+        }
+    }
+    proof
+}

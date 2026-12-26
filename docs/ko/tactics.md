@@ -260,6 +260,60 @@ theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by {
 문맥을 따릅니다. 첨자가 고정되어 있거나 의존적인 동시 귀납법을 쓸 때는
 [첨자족](families.md)의 `cases ... return`으로 결과 타입을 지정하세요.
 
+### 생성자 사이의 경로
+
+양쪽 끝점이 같은 생성자로 시작하면 `injection p with h1 h2`로 필드
+사이의 경로를 얻습니다. 선언 순서대로 필드마다 이름을 하나씩 적습니다.
+타입의 매개변수는 이미 고정되어 있습니다. 건너뛸 필드에는 `_`를 쓰세요.
+서로 다른 생성자라면 `discriminate p`로 목표를 닫습니다.
+
+```jihoop check
+hit Chain(A: Type) { empty: Chain(A), link(x: A, xs: Chain(A)): Chain(A) }
+
+theorem tails(A: Type, x: A, y: A, xs: Chain(A), ys: Chain(A),
+    p: Path(Chain(A), link(A, x, xs), link(A, y, ys))) -> Path(Chain(A), xs, ys) by {
+    injection p with _ rest
+    exact rest
+}
+
+theorem conflict(A: Type, x: A, xs: Chain(A), p: Path(Chain(A), empty(A), link(A, x, xs)),
+    C: Type) -> C by {
+    discriminate p
+}
+```
+
+두 전술 모두 고정된 타입 안의 경로를 받습니다. 상호 귀납 타입을 포함해
+인덱스가 없고 선언 전체가 점 생성자로만 이루어진 귀납 타입에서
+동작합니다. 고차 셀이 있으면 두 생성자가 같아지거나 서로 다른 필드가
+연결될 수 있으므로 이런 타입에는 적용하지 않습니다. `discriminate`는
+유한 타입에서 태그가 서로 다를 때도 쓸 수 있습니다.
+
+필드 타입이 앞선 필드에 의존해도 됩니다. 전술이 생성한 패턴 매칭으로
+모든 필드를 하나의 의존 쌍에 모은 뒤 각 필드의 경로를 사영합니다.
+아래 `values`는 바로 앞에서 얻은 경로 `keys`를 따릅니다.
+
+```jihoop check
+hit Entry(K: Type, F: K -> Type) { store(k: K, v: F(k)): Entry(K, F) }
+
+theorem fields(K: Type, F: K -> Type, x: K, y: K, a: F(x), b: F(y),
+    p: Path(Entry(K, F), store(K, F, x, a), store(K, F, y, b)))
+    -> Sigma(q: Path(K, x, y), PathP(path i => F(q(i)), a, b)) by {
+    injection p with keys values
+    exact (keys, values)
+}
+```
+
+사영한 경로를 `rw`와 `simp`에 쓸 수 있습니다. 서로 다른 생성자의
+경우에는 첫 번째 생성자에서 `C -> C`이고 다른 생성자에서 `C`인 타입족을
+만든 뒤 `p`를 따라 항등 함수를 운반합니다.
+
+`aesop`도 이 방법을 자동으로 시도합니다. 일반 탐색에 실패하면 생성자
+중첩을 네 단계까지 살펴봅니다. 임시 바인딩은 최대 32개, 한 선언의
+생성자는 최대 64개까지 다룹니다. 최종 증명에는 실제로 사용한 경로만
+남습니다. [접두부 예제](../../examples/constructor_paths.jhp)에서는
+`induction prefix`와 `aesop only []` 두 단계로 두 목록에서 공통 접두부를
+제거해도 목록이 같음을 증명합니다.
+
 ## 경로
 
 ```jihoop check
