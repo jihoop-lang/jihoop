@@ -39,6 +39,18 @@ theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
 의존적인 동기를 추론할 수 있습니다. 인덱스를 일반화할 때는 매개변수와 다른 지역
 가설의 타입이 보존되어야 합니다. 더 복잡한 경우에는 `return`을 쓰세요.
 
+`_`를 쓰면 이름이 가려집니다. 그 값은 여전히 목표나 다른 필드의 타입에
+나타날 수 있습니다. 아래 예에서 `x`의 타입은 `F(i)`입니다. `fn x`를
+`fn _`로 바꾸면 `i`에 따라 경우를 나눌 때 목표가 이름 없는 값을 참조하게
+됩니다. 인수에 이름을 붙이면 `induction`이 이 인수를 일반화하고 각 경우에
+다시 도입할 수 있습니다.
+
+```jihoop check
+theorem same(F: Bool -> Type, i: Bool) -> (x: F(i)) -> Path(F(i), x, x) {
+    fn x => by { induction i; refl }
+}
+```
+
 ## 동시 귀납법
 
 ```jihoop check

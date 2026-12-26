@@ -42,6 +42,18 @@ expected type when the subject and its indices are distinct variables.
 Generalizing the indices must preserve the parameters and the types of
 other local hypotheses. Use `return` for more complicated cases.
 
+A wildcard `_` hides a name. The field or argument can still occur in the
+goal or in the type of another field. For instance, `x` has type `F(i)`
+below. Replacing `fn x` by `fn _` would leave the goal referring to an
+unnamed value when splitting on `i`. Name the argument so `induction`
+can generalize it and introduce it again in each branch.
+
+```jihoop check
+theorem same(F: Bool -> Type, i: Bool) -> (x: F(i)) -> Path(F(i), x, x) {
+    fn x => by { induction i; refl }
+}
+```
+
 ## Simultaneous induction
 
 ```jihoop check
