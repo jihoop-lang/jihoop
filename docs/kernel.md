@@ -286,7 +286,10 @@ dimension expressions and compositions. It compares both endpoints of
 each line, checks every side against its base and checks whole lines on
 overlaps. For each payload-free sum it records up to 128 constructors in tag
 order. Even two sums with the same cardinality have distinct types.
-Name collisions between sums prevent export. The checker loads no
+Name collisions between sums prevent export. For a [Glue system](../examples/gluing.jhp)
+the checker derives both inverse laws from the local and global types,
+checks each forward image and compares the local equivalences and
+values on overlaps. The checker loads no
 Jihoop compiler modules and runs no tactics.
 
 **Keep a trusted copy of the goals.** Checking a proof alone establishes the
@@ -301,8 +304,7 @@ Both kinds of binder count toward the index. For example, `pi bool path
 bool v 0 v 0` represents `(x: Bool) -> Path(Bool, x, x)`.
 
 Export requires a supported normal form for every theorem. An opaque
-dependency, an integer certificate, a higher inductive term or a remaining
-Glue term can prevent export. There is no fallback to treating an unchecked
+dependency, an integer certificate or a higher inductive term can prevent export. There is no fallback to treating an unchecked
 term as an axiom. A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
