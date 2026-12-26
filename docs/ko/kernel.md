@@ -364,6 +364,22 @@ out/jihoop check --cubical-goals out/words.jgoals examples/word_laws.jhp
 out/jproof out/words.jcube out/words.jgoals
 ```
 
+[검증된 함수로 만든 경로](../../examples/bitvector_paths.jhp)의 두 파일에는
+바이트 길이와 함께 `JBV 1` 그래프가 들어갑니다. 선택한 정리가 의존하는
+비트벡터 함수를 모두 보존하므로 닫힌 운반이 상수로 계산된 뒤에도 함수를
+검사할 수 있습니다. `guards` 줄에는 `requires true`를 명시한 경우를 포함해
+각 계약이 전제를 선언했는지 기록합니다. `jproof`는 Core와 계약을 검사한 뒤
+0번 함수에서 `receipt 0`의 타입을 유도합니다. `call 0`은 0번 함수가 선언한
+인수를 받습니다. 닫힌 호출은 전제를 만족할 때만 계산하고 그 외에는 중립항으로
+남깁니다. 닫힌 호출은 최대 2,048회이며 정수 결정 절차와 검사 비용 한도를
+공유합니다.
+
+```sh
+out/jihoop check --theorem agree --cubical-proof out/agree.jcube examples/bitvector_paths.jhp
+out/jihoop check --theorem agree --cubical-goals out/agree.jgoals examples/bitvector_paths.jhp
+out/jproof out/agree.jcube out/agree.jgoals
+```
+
 **신뢰할 수 있는 증명 목표 사본을 보관하세요.** 증명 파일만 검사하면 그 안에
 들어 있는 명제의 성립을 확인합니다. 별도 `JGOALS 1` 파일을 함께 주면 이름,
 순서, 우주 매개변수와 타입까지 바이트 단위로 대조합니다. 명세를 검토할 때

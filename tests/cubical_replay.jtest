@@ -332,3 +332,88 @@ group cube-word-terms "Check all widths and premises even in untrusted cubical c
         "JCUBE 1\ntheorem t 0\ntype pi pi uint 8 uint 8 pi uint 8 path uint 8 binary xor app v 1 v 0 app v 1 v 0 word 8 0\nproof lam lam decide path uint 8 binary xor app v 1 v 0 app v 1 v 0 word 8 0 0\nend 1\n"
         status 0 contains "checked cubical theorems: 1"
 }
+
+group cube-programs "Bind cubical claims to independently replayed word programs" {
+    before { needs jproof }
+    test paths "Rebuild both inverse laws and the guarded agreement of byte updates" {
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "examples/bitvector_paths.jhp"
+        exec "${bin}" "check" "-O3" "--cubical-goals" "${tmp}/g" "examples/bitvector_paths.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" stdout "checked cubical theorems: 5\nmatched expected cubical goals\n"
+    }
+    test reduced "Preserve two programs behind a reduced transport and omit unrelated contracts" {
+        exec "${bin}" "check" "--theorem" "wrap" "--cubical-proof" "${tmp}/p" "examples/bitvector_paths.jhp"
+        exec "out/jproof" "${tmp}/p" "--show" contains "type path uint 8 word 8 0 word 8 0"
+        script `let data = read_text(args[0])
+assert(data.contains("functions 2") && data.contains("advance") && data.contains("retreat"))` "${tmp}/p"
+        write "${tmp}/t.jhp" "theorem wrap:Path(UInt8,0,0) { refl }"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/t.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" status 1 diagnostic "do not match expected goals"
+    }
+    test computed "Specialize dependent receipts with mixed widths, Boolean cases and closed inputs" {
+        write "${tmp}/t.jhp" `verified fn different(lo:u8,hi:u32,t:bool) -> bool
+    ensures result == (t && (lo as u32)!=hi) { t && hi!=(lo as u32) }
+verified fn identity(m:u8) -> u8 requires true ensures result==m { m }
+verified fn top()->u64 ensures result==0xffffffffffffffffu64 { 0xffffffffffffffffu64 }
+theorem exactSpec(x:UInt8,y:UInt32,t:Bool) -> Path(Bool,
+    bv_spec(different)(x,y,t,bv_model(different)(x,y,t)),true) { certificate(different)(x,y,t) }
+theorem openCase(x:UInt8,y:UInt32) -> Path(Bool,bv_model(different)(x,y,true),(x as u32)!=y)
+    by { bv_decide [certificate(different)(x,y,true)] }
+theorem explicitTrue(x:UInt8) -> Path(Bool,bv_model(identity)(x)==x,true) { certificate(identity)(x,refl) }
+theorem cert:Path(Bool,bv_spec(top)(bv_model(top)),true) { certificate(top) }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/t.jhp"
+        exec "out/jproof" "${tmp}/p" contains "checked cubical theorems: 4"
+    }
+    test nested "Keep a callee reachable only from another checked program" {
+        write "${tmp}/t.jhp" `verified fn lower(x:u16)->u16 requires x>0 ensures result==x-1 { x-1 }
+verified fn clamp(x:u16)->u16 ensures (x==0 && result==0) || (x!=0 && result==x-1) {
+    if x==0 { 0 } else { lower(x) }
+}
+theorem spec(x:UInt16)->Path(Bool,bv_spec(clamp)(x,bv_model(clamp)(x)),true) { certificate(clamp)(x) }
+theorem nonzero:Path(Bool,bv_spec(clamp)(2,bv_model(clamp)(2)),true) { certificate(clamp)(2) }
+theorem zero:Path(Bool,bv_spec(clamp)(0,bv_model(clamp)(0)),true) { certificate(clamp)(0) }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/t.jhp"
+        exec "out/jproof" "${tmp}/p" "--show" contains "functions 2\nfunction 0 lower"
+    }
+    test missing "An unbound receipt cannot introduce an arbitrary postcondition" {
+        write "${tmp}/p" "JCUBE 1\ntheorem fake 0\ntype path bool false true\nproof receipt 0\nend 1\n"
+        exec "out/jproof" "${tmp}/p" status 1 diagnostic "missing cubical word program"
+    }
+}
+
+group cube-program-changes "Check Core, guard binding, argument types and closed calls on untrusted input" {
+    before { needs jproof }
+    each {
+        write "${tmp}/t.jhp" `verified fn prev(x:u8)->u8 requires x>0 ensures result==x-1 { x-1 }
+verified fn next(x:u8)->u8 ensures result==x+1 { x+1 }
+theorem step(x:UInt8,h:Path(Bool,x>0,true))->Path(Bool,bv_model(prev)(x)==x-1,true) { certificate(prev)(x,h) }
+theorem closed:Path(Bool,bv_spec(prev)(1,bv_model(prev)(1)),true) { certificate(prev)(1,refl) }
+theorem stuck:Path(UInt8,bv_model(prev)(0),bv_model(prev)(0)) { refl }
+theorem advance(x:UInt8)->Path(Bool,bv_model(next)(x)==x+1,true) { certificate(next)(x) }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/t.jhp"
+        script `let original = read_text(args[0])
+let bad = original.replace(args[1],args[2])
+assert(original != bad)
+write_text(args[0],bad)` "${tmp}/p" "${source}" args
+        exec "out/jproof" "${tmp}/p" expect
+    }
+    case core "The embedded code must imply its postcondition on all admitted inputs"
+        "sub 2 0 1" "add 2 0 1" status 1 diagnostic "bit-vector counterexample"
+    case guard "A genuine admission test cannot be dropped from the receipt type"
+        "guards 1 0" "guards 0 0" status 1 diagnostic "missing cubical word precondition"
+    case receipt "A valid proof about a different function cannot replace a guarded receipt"
+        "proof receipt 0" "proof receipt 1" status 1 diagnostic "cubical replay type mismatch"
+    case denied "Do not execute a closed call outside its precondition"
+        "proof line call 0 word 8 0" "proof line word 8 255" status 1 diagnostic "path start differs"
+    case proof "An admission proof must establish the actual precondition"
+        "receipt 0 word 8 1 line true" "receipt 0 word 8 0 line true" status 1 diagnostic "path start differs"
+    case arg "Wrong-width inputs fail before evaluating a call"
+        "call 0 word 8 0" "call 0 word 16 0" status 1 diagnostic "cubical replay type mismatch"
+    case referent "An implementation reference must denote a known function"
+        "receipt 1" "receipt 2" status 1 diagnostic "integer out of range"
+    case width "The declared result width must agree with the contract expression"
+        "widths 8 8" "widths 8 1" status 1 diagnostic "bit-vector operand width mismatch"
+    case shape "An explicit guard changes the number of required arguments"
+        "guards 1 0" "guards 1 1" status 1 diagnostic "cubical replay type mismatch"
+    case identity "Open calls on the same input retain their program identity"
+        "binary eq call 1 v 0" "binary eq call 0 v 0" status 1 diagnostic "cubical replay type mismatch"
+}

@@ -1,0 +1,144 @@
+fn read_programs(r: *Reader) {
+    let k = r.k
+    expect(r, "words")
+    let n = number(r, MAX_BYTES)
+    expect(r, "\n")
+    if n > r.size - r.pos { fatal("truncated cubical word program") }
+    k.programs = vc.replay_bits(k.mem, r.data + r.pos, n)
+    r.pos += n
+    expect(r, "guards")
+    k.guarded = alloc_array(bool, k.mem, k.programs.count)
+    var id = 0
+    while id < k.programs.count {
+        k.guarded[id] = number(r, 1) == 1
+        let g = k.programs.types[id].guard
+        if !k.guarded[id] && (g.op != vc.LIT || g.n != 1) { fatal("missing cubical word precondition") }
+        id += 1
+    }
+    expect(r, "\n")
+}
+
+// A call carries only an index into the checked JBV program and its
+// arguments. A receipt names the program, never a user-supplied theorem.
+fn read_program_use(r: *Reader, name: *u8) -> *Expr {
+    let k = r.k
+    if k.programs == null { fatal("missing cubical word program") }
+    let id = number(r, k.programs.count - 1)
+    if equal(name, "receipt") {
+        let proof = raw(k, BIT_RECEIPT)
+        proof.index = id
+        return proof
+    }
+    let call = raw(k, BIT_CALL)
+    call.index = id
+    var link = &call.a
+    var i = 0
+    while i < k.programs.types[id].inputs {
+        let arg = raw(k, BIT_ARGUMENT)
+        arg.a = read_expr(r)
+        *link = arg
+        link = &arg.b
+        i += 1
+    }
+    call
+}
+
+fn call_value(k: *State, id: i64, args: *Expr) -> *Expr {
+    var inputs = zeroed([16]i64)
+    var p = args
+    var i = 0
+    while p != null {
+        let t = p.a
+        if t.kind == WORD { inputs[i] = t.index }
+        else if t.kind == TRUE || t.kind == FALSE { inputs[i] = (t.kind == TRUE) as i64 }
+        else { break }
+        i += 1
+        p = p.b
+    }
+    if p == null {
+        k.calls += 1
+        if k.calls > 2048 { fatal("too many closed cubical word calls") }
+        let result = vc.apply_bits(k.programs, id, &inputs[0], i)
+        charge_bits(k, result.work)
+        if result.admitted { return word_literal(k, word_type(k, k.programs.types[id].widths[i]), result.value) }
+    }
+    let call = node(k, BIT_CALL, args, null, null, null)
+    call.index = id
+    call
+}
+
+fn arguments(k: *State, values: **Expr, count: i64) -> *Expr {
+    var args: *Expr = null
+    var i = count
+    while i > 0 {
+        i -= 1
+        args = node(k, BIT_ARGUMENT, values[i], args, null, null)
+    }
+    args
+}
+
+fn infer_call(k: *State, c: *Context, t: *Expr) -> Typed {
+    let sig = k.programs.types + t.index
+    var slots = zeroed([16]*Expr)
+    var p = t.a
+    var i = 0
+    while i < sig.inputs {
+        slots[i] = check(k, c, p.a, word_type(k, sig.widths[i]))
+        p = p.b
+        i += 1
+    }
+    let value = call_value(k, t.index, arguments(k, &slots[0], i))
+    typed(value, word_type(k, sig.widths[i]))
+}
+
+fn boolean_row(k: *State, test: *Expr, expected: bool, eq: bool) -> *Expr {
+    if expected == eq { return normalized(k, CASE, test, k.no, k.yes, null) }
+    normalized(k, CASE, test, k.yes, k.no, null)
+}
+
+// Reconstruct the predicate from the width-checked syntax. Booleans use
+// case analysis so ordinary cubical substitution can specialize them.
+fn predicate(k: *State, x: *vc.BVExpr, slots: **Expr) -> *Expr {
+    step(k)
+    let op = x.op
+    if op == vc.LIT { return word_literal(k, word_type(k, x.width), x.n) }
+    if op == vc.GET { return slots[x.n] }
+    let a = predicate(k, x.left, slots)
+    let left = word_type(k, x.left.width)
+    if op == vc.BV_CAST { return word_operation(k, op, a, null, left, word_type(k, x.width)) }
+    if op == vc.NOT { return normalized(k, CASE, a, k.yes, k.no, null) }
+    let b = predicate(k, x.right, slots)
+    if op == vc.BOTH { return normalized(k, CASE, a, k.no, b, null) }
+    if op == vc.EITHER { return normalized(k, CASE, a, b, k.yes, null) }
+    if op == vc.BV_IF { return normalized(k, CASE, a, predicate(k, x.alternative, slots), b, null) }
+    if left.kind == BOOL {
+        let eq = op == vc.EQ
+        if b == k.yes || b == k.no { return boolean_row(k, a, b == k.yes, eq) }
+        if a == k.yes || a == k.no { return boolean_row(k, b, a == k.yes, eq) }
+        return normalized(k, CASE, a, boolean_row(k, b, false, eq), boolean_row(k, b, true, eq), null)
+    }
+    word_operation(k, op, a, b, left, word_type(k, x.right.width))
+}
+
+fn infer_receipt(k: *State, t: *Expr) -> Typed {
+    let sig = k.programs.types + t.index
+    var slots = zeroed([17]*Expr)
+    var i = 0
+    while i < sig.inputs {
+        slots[i] = variable(k, sig.inputs - 1 - i)
+        i += 1
+    }
+    slots[i] = call_value(k, t.index, arguments(k, &slots[0], i))
+    let post = predicate(k, sig.post, &slots[0])
+    var goal = node(k, PATH, k.boolean, post, k.yes, null)
+    if k.guarded[t.index] {
+        let guard = predicate(k, sig.guard, &slots[0])
+        let pre = node(k, PATH, k.boolean, guard, k.yes, null)
+        goal = node(k, PI, shift(k, goal, 1), pre, null, null)
+    }
+    while i > 0 {
+        i -= 1
+        goal = node(k, PI, goal, word_type(k, sig.widths[i]), null, null)
+    }
+    typed(t, goal)
+}

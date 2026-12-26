@@ -380,6 +380,23 @@ out/jihoop check --cubical-goals out/words.jgoals examples/word_laws.jhp
 out/jproof out/words.jcube out/words.jgoals
 ```
 
+For [paths through verified programs](../examples/bitvector_paths.jhp),
+both files retain a length-delimited `JBV 1` graph. It includes all
+word programs needed by the selected theorems, even when a closed
+transport has already reduced to a constant. The `guards` line records
+whether each contract declares a precondition, including an explicit
+`requires true`. After checking the Core and contracts, `jproof` derives
+the type of `receipt 0` from function 0. Each `call 0` takes that
+function's declared arguments. A closed call computes only when the
+guard holds. Otherwise it stays neutral. Up to 2,048 closed calls can
+share the replay work budget with word decisions.
+
+```sh
+out/jihoop check --theorem agree --cubical-proof out/agree.jcube examples/bitvector_paths.jhp
+out/jihoop check --theorem agree --cubical-goals out/agree.jgoals examples/bitvector_paths.jhp
+out/jproof out/agree.jcube out/agree.jgoals
+```
+
 **Keep a trusted copy of the goals.** Checking a proof alone establishes the
 statements it carries. A separate `JGOALS 1` file fixes their names, order,
 universe parameters and types byte for byte. Establish that these goals
