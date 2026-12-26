@@ -752,8 +752,10 @@ as an axiom.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
 input nodes. The independent reader has a budget of 500,000 allocations
-for proof data and four million work steps. It can share immutable
-subterms and reuse a substitution at the same binder depth, with the
+for proof data and four million work steps. Even without `save`, the
+reader can store repeated syntax once. It still parses each occurrence
+in its own scope and checks it against the local type. It keeps checked
+normal forms in a separate table. It can reuse a substitution at the same binder depth, with the
 same argument and face restriction. For a call `f(x, y, h)` with
 `h : P(x, y)`, it checks `x` and `y` in order, specializes `P` for
 the third argument, then substitutes the checked arguments into the
