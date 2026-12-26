@@ -350,6 +350,31 @@ theorem movePoint(A: Type, B: Type, P: Path(Type, A, B), x: A)
 `jihoop check examples/cubical_automation.jhp`로 이 법칙들과 Glue를 따른
 운반 계산을 확인해 보세요.
 
+### 의존 경로와 운반
+
+`P: Path(Type, A, B)`, `x: A`, `y: B`가 있다고 합시다. `cubical`과
+`aesop`은 `PathP(P, x, y)`와 `Path(B, transport(P, x), y)` 사이를 양방향으로
+오갈 수 있습니다. 한 방향에서는 각 지점부터 남은 경로를 따라 운반합니다.
+반대 방향에서는 표준 충전자가 주는 경로를 따른 뒤 `B`에서 주어진 경로를
+잇습니다. 검사기는 열린 차원에서 타입족을 비교하므로 `A`에서 `B`로 가는
+다른 경로로 바꾸면 증명이 성립하지 않을 수 있습니다.
+
+```jihoop check
+theorem over(A: Type, B: Type, P: Path(Type, A, B), x: A, y: B, h: Path(B, transport(P, x), y))
+    -> PathP(P, x, y) by {
+    cubical
+}
+
+theorem commute(A: Type, F: A -> Type, f: (z: A) -> F(z), x: A, y: A, p: Path(A, x, y))
+    -> Path(F(y), transport(path i => F(p(i)), f(x)), f(y)) by {
+    cubical
+}
+```
+
+`commute`를 증명할 때는 먼저 의존 경로 `path i => f(p(i))`를 찾습니다.
+귀납족의 매개변수와 첨자가 함께 바뀌는 왕복 운반도
+[운반 자동화 예제](../../examples/transport_automation.jhp)에서 확인할 수 있습니다.
+
 ## 다시 쓰기
 
 `p: Path(A, x, y)`가 있을 때 `rw p`는 목표 `T(x)`를 `T(y)`로 바꿉니다.
@@ -381,6 +406,12 @@ def move(A: Type, F: A -> Type, x: A, y: A, p: Path(A, x, y), v: F(x))
 특정 위치만 바꾸거나 더 복잡한 타입족을 다룰 때는 `via z => T(z)`로
 타입을 직접 지정하세요. 검사기는 열린 차원에서 타입족을 검사하고 그 끝점을
 원래 목표와 비교합니다. `move`에서 얻는 항은 `transport(path i => F(p(i)), v)`입니다.
+
+타입족이 변하는 경로 `s: PathP(P, x, y)`에 `rw s`를 쓰면 마지막 올에서
+`transport(P, x)`를 `y`로 바꿉니다. 반대 방향은 `rw <- s`입니다. `via`로
+타입족을 지정하면 적어 준 타입족을 그대로 사용합니다. `simp [s]`와
+`simp only [<- s]`도 쓸 수 있습니다. 인자가 있는 의존 경로 보조정리는
+목록에 명시하면 단순화기가 인자를 추론합니다.
 
 ### 가정 다시 쓰기
 
@@ -450,6 +481,12 @@ theorem chain(A: Type, f: A -> A, x: A, y: A, z: A,
 `simp [plusZeroRight]`로 0을 두 번 더하는 식을 정리합니다. 다시 쓸 규칙이
 없어지면 단순화된 목표에서 다음 전술을 계속할 수 있습니다. 호출마다 규칙은
 최대 32개, 다시 쓰기는 24회까지입니다. 서로 반대인 규칙은 한도에 도달할 수 있습니다.
+
+`simp only []`도 충전자를 이용해 고정된 타입의 빈 상자를 제거하고
+운반 직후 역경로로 돌아오는 두 운반을 소거할 수 있습니다. 단순화할 때마다
+재검사할 경로를 구성합니다. 임의의 타입 `A`에서
+`Path(A, transport(path i => A, x), x)`를 증명할 때 `refl`이 실패해도
+이 경로를 쓸 수 있습니다. 임의의 고리를 따른 운반은 `x`를 바꿀 수 있습니다.
 
 같은 인자를 `simp?`에 주면 단순화를 실행하고 그 자리에 넣을 전술을
 출력합니다. 사용한 규칙의 순서, 방향, 명시한 인자를 보존합니다. 마지막

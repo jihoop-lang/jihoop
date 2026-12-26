@@ -359,6 +359,32 @@ Replay checks their boundaries and overlaps. Run
 `jihoop check examples/cubical_automation.jhp` for these laws and a
 transport calculation along Glue.
 
+### Dependent paths and transport
+
+Let `P: Path(Type, A, B)`, `x: A` and `y: B`. Both `cubical` and `aesop`
+can pass between `PathP(P, x, y)` and `Path(B, transport(P, x), y)`.
+One direction transports the remainder of the section at each point.
+The other follows the canonical filler and then the given path in `B`.
+The checker compares the family at an open dimension, so using a
+different path from `A` to `B` can invalidate the proof.
+
+```jihoop check
+theorem over(A: Type, B: Type, P: Path(Type, A, B), x: A, y: B, h: Path(B, transport(P, x), y))
+    -> PathP(P, x, y) by {
+    cubical
+}
+
+theorem commute(A: Type, F: A -> Type, f: (z: A) -> F(z), x: A, y: A, p: Path(A, x, y))
+    -> Path(F(y), transport(path i => F(p(i)), f(x)), f(y)) by {
+    cubical
+}
+```
+
+For `commute`, the tactic first finds the dependent path
+`path i => f(p(i))`. See [transport automation](../examples/transport_automation.jhp)
+for a round trip that also changes the parameter and index of an
+inductive family.
+
 ## Rewriting
 
 Given `p: Path(A, x, y)`, `rw p` changes a goal `T(x)` to `T(y)`.
@@ -393,6 +419,13 @@ For selected occurrences or a more complex family, give the type
 directly with `via z => T(z)`. The checker verifies the family at an
 open dimension and compares its endpoint with the original goal.
 For `move` the resulting term is `transport(path i => F(p(i)), v)`.
+
+For a varying path `s: PathP(P, x, y)`, `rw s` rewrites
+`transport(P, x)` to `y`, both in the last fiber. Use `rw <- s` for
+the reverse direction. With an explicit `via`, the checker uses the
+family you wrote directly. The simplifier also accepts `simp [s]` or
+`simp only [<- s]`. List parameterized dependent lemmas explicitly
+so the simplifier can infer their arguments.
 
 ### Rewriting a hypothesis
 
@@ -468,6 +501,13 @@ The [recursive example](../examples/equations.jhp) uses
 stops after making progress, continue with the simplified goal.
 Use at most 32 rules and 24 rewrites per invocation. Opposite rules
 can exhaust this limit.
+
+Even `simp only []` can use fillers to remove empty boxes in a fixed
+type and cancel a transport followed by transport along its inverse.
+Each simplification builds a path for replay. For an arbitrary type
+`A`, proving `Path(A, transport(path i => A, x), x)` can still require
+this path even when `refl` fails. Transport along an arbitrary loop
+need not fix `x`.
 
 Use `simp?` with the same arguments to run the simplifier and print a
 suggested replacement. The suggestion keeps the order, orientation and
