@@ -72,6 +72,12 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 모듈 이름 뒤에는 공개한 이름만 쓸 수 있습니다. 철자가 비슷한 후보가
 여럿이면 특정 이름을 추천하지 않습니다.
 
+`let`으로 선언한 값을 바꾸려 하면 어느 줄의 `let`을 `var`로 고치면 되는지
+알려 줍니다. 함수의 매개변수나 `match` 패턴에서 받은 값을 바꾸고 싶다면
+`var total = count`처럼 복사해서 쓰세요. `if`나 `while`의 조건에서
+숫자나 불리언을 비교할 때는 `==`를 씁니다. 값이 `Red` 같은 생성자인지
+확인할 때는 `match`를 쓰세요.
+
 ## 언어 서버
 
 네이티브 컴파일러를 빌드한 뒤 편집기의 [LSP](https://microsoft.github.io/language-server-protocol/)

@@ -74,6 +74,12 @@ after `as` for a renamed import. Only exported names are available after a
 module prefix. If several spellings are equally close, the compiler leaves
 the choice to you.
 
+If you update a value declared with `let`, the diagnostic tells you which
+line to change to `var`. For a parameter or a value bound in a `match`
+arm, make a writable copy with `var total = count`. In an `if` or `while`
+condition, use `==` to compare scalar values. To test a constructor such
+as `Red`, use `match`.
+
 ## Language server
 
 Build the native compiler and configure an [LSP](https://microsoft.github.io/language-server-protocol/) client
