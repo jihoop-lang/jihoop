@@ -1,0 +1,123 @@
+// Reconstruct every term in the property from checked judgments.
+// Applications and other neutral heads are arbitrary words. Reuse a
+// slot only for definitionally equal terms at exactly the same width.
+struct BitGoal {
+    q: *Logic
+    site: *Token
+    text: *Buffer
+    count: i64
+    nodes: i64
+    atoms: [16]*Term
+    widths: [16]i64
+}
+
+fn bit_path(q: *Logic, goal: *Term) -> bool {
+    if goal == null || !constant_equation(q.k, goal) { return false }
+    goal.a.kind == K_BITS_TYPE || (goal.a.kind == K_DATA && goal.a.data == q.compiler.bool_ty)
+}
+
+fn bit_atom(g: *BitGoal, t: *Term, width: i64) -> i64 {
+    var i = 0
+    while i < g.count {
+        if g.widths[i] == width && k_same(g.q.k, t, g.atoms[i]) { return i }
+        i += 1
+    }
+    if i == 16 { error(g.site, "bv_decide supports at most sixteen distinct inputs") }
+    g.atoms[i] = t
+    g.widths[i] = width
+    g.count += 1
+    i
+}
+
+fn bit_claim(g: *BitGoal, t: *Term, width: i64, depth: i64) {
+    spend(g.q.k)
+    g.nodes += 1
+    if g.nodes > 65536 || depth > 96 { error(g.site, "bv_decide expression limit exceeded") }
+    let b = g.text
+    if t.kind == K_BITS || t.kind == K_TAG {
+        if unsigned_width(t.data) != width { error(g.site, "invalid bit-vector literal width") }
+        append_string(b, " lit")
+        vc_number(b, width)
+        vc_number(b, t.n)
+        return
+    }
+    let d = depth + 1
+    if t.kind == K_BITS_OP {
+        if t.n == OP_EXTRACT {
+            append_string(b, " cast")
+            vc_number(b, unsigned_width(t.data))
+            bit_claim(g, t.a, unsigned_width(t.c.data), d)
+            return
+        }
+        append_string(b, " ")
+        append_string(b, opcode(t.n))
+        let w = unsigned_width(t.data)
+        bit_claim(g, t.a, w, d)
+        bit_claim(g, t.b, if t.c == null { w } else { unsigned_width(t.c.data) }, d)
+        return
+    }
+    if t.kind == K_CASE && t.c == null && t.data == g.q.compiler.bool_ty {
+        append_string(b, " ite")
+        bit_claim(g, t.a, 1, d)
+        bit_claim(g, t.b.b.a, width, d)
+        bit_claim(g, t.b.a, width, d)
+        return
+    }
+    append_string(b, " get")
+    vc_number(b, bit_atom(g, t, width))
+}
+
+fn bit_equation(g: *BitGoal, goal: *Term, depth: i64) {
+    let width = unsigned_width(goal.a.data)
+    append_string(g.text, " eq")
+    bit_claim(g, goal.b, width, depth + 1)
+    bit_claim(g, goal.c, width, depth + 1)
+}
+
+fn check_bit_decision(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    if !spelled(s.site, "bv_decide") || s.b != null || s.c != null || s.name != null || s.motives != null {
+        error(s.site, "unexpected bit-vector proof operand")
+    }
+    if !bit_path(q, wanted) { goal_error(q, s.site, wanted, "expected a Boolean or unsigned word path") }
+    trust_note(q, TRUST_BIT_DECISION)
+    var g = zeroed(BitGoal)
+    g.q = q
+    g.site = s.site
+    let mem = arena()
+    g.text = buffer(mem)
+    var premises: *Term = null
+    var arg = s.a
+    var n = 0
+    while arg != null {
+        if n >= ARITH_PREMISES { error(s.site, "too many bit-vector premises") }
+        let proof = check_expr(q, arg, null)
+        if !bit_path(q, proof.ty) { error(arg.site, "expected a bit-vector premise") }
+        premises = k_node(q.k, K_FIELD, proof.val, premises, proof.ty)
+        append_string(g.text, " either not")
+        bit_equation(&g, proof.ty, n + 2)
+        n += 1
+        arg = arg.next
+    }
+    bit_equation(&g, wanted, n)
+    let report = vc.check_bit_claim(mem, g.text, &g.widths[0], g.count)
+    // One work unit per group of primitive Boolean operations. Each
+    // diagram also enforces its own absolute storage and step limits.
+    let cost = 1 + report.work / 16
+    q.k.work.fuel -= cost
+    q.k.remaining -= cost
+    spend(q.k)
+    if report.failure != null {
+        var i = 0
+        while i < g.count {
+            put(2, "  input ")
+            put_int(2, i + 1)
+            put(2, " = ")
+            print_term(g.atoms[i], 4)
+            put(2, "\n")
+            i += 1
+        }
+        goal_error(q, s.site, wanted, report.failure)
+    }
+    release(mem)
+    judgment(q.k, arithmetic_proof(q.k, wanted, premises), wanted)
+}

@@ -211,6 +211,42 @@ theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
 이 기능은 Core 검증 조건을 재검사할 수 있어야 하며 재귀 힙 술어나 삽입
 정렬 전용 규칙은 지원하지 않습니다.
 
+## 증명에 부호 없는 정수 쓰기
+
+`UInt8`, `UInt16`, `UInt32`, `UInt64`는 서로 다른 이산 타입입니다.
+산술 연산을 할 때마다 폭을 벗어나는 비트를 버립니다. `0xffffu16`처럼
+접미사로 폭을 고정하거나 기대하는 부호 없는 타입에서 폭을 추론하게 할 수
+있습니다. 형 변환은 `x as u32`로 씁니다. 부호 있는 범위 안의 정수 리터럴
+하나만 쓰고 접미사나 기대 타입이 없으면 기본값은 `Int64`입니다. 0으로 나누는
+식의 값은 축약하지 않습니다. 검증 프로그램에서는 그런 나눗셈을 실행하지
+않음을 증명해야 합니다.
+
+[검증한 부호 없는 정수 함수](symbolic.md)의 논리 함수는 `bv_model(f)`,
+불리언 사전조건은 `bv_requires(f)`입니다. `bv_spec(f)`는 입력 뒤에 결과
+후보를 한 개 더 받아 사후조건을 검사합니다. `certificate(f)`는 입력과 함께
+사전조건이 있을 때 그 조건에서 `true`까지의 경로를 받습니다.
+
+```jihoop check
+verified fn pred(x: u8) -> u8 requires x > 0 ensures result == x - 1 { x - 1 }
+
+theorem law(x: UInt8, ok: Path(Bool, bv_requires(pred)(x), true))
+    -> Path(Bool, bv_spec(pred)(x, bv_model(pred)(x)), true) {
+    certificate(pred)(x, ok)
+}
+
+theorem restore(x: UInt8, ok: Path(Bool, x > 0, true))
+    -> Path(UInt8, bv_model(pred)(x) + 1, x) by {
+    bv_decide [certificate(pred)(x, ok)]
+}
+```
+
+닫힌 호출은 사전조건을 검사한 뒤에만 축약합니다. 변수가 남은 호출에서
+사후조건을 쓰려면 증명서가 필요합니다. [바이트 루프 예제](../../examples/bitvector_paths.jhp)는
+두 증명서로 구현들이 서로 역함수임을 보입니다. Glue로 이 동치를 타입 우주의
+루프로 만들면 255를 한 바퀴 운반한 결과가 0으로 계산됩니다. 독립 검사기는
+`--bv-proof`로 내보낸 프로그램 계약을 확인합니다. 경로와 그 안의 계약 사용은
+큐비컬 커널이 검사합니다.
+
 ## 정수 함수의 유한 모델
 
 `jihoop check examples/verified_quantifiers.jhp`로
@@ -276,6 +312,8 @@ out/jihoop check --deny-trust integer --deny-trust finite examples/gluing.jhp
 | `glue` | 여러 면을 접합하는 경우를 포함한 `Glue`, `glue`, `unglue` |
 | `ring`, `linarith`, `omega`, `nlinarith` | 각 이름에 해당하는 산술 증명 규칙 |
 | `finite` | 검증한 유한 Core 함수 |
+| `bits` | 검증한 부호 없는 정수 프로그램과 그 모델 |
+| `bv_decide` | 비트벡터 결정 절차를 사용한 증명 |
 | `integer` | 검증한 정수 함수와 그 함수가 직접 호출하는 검증 함수 |
 | `tags` | 정수 함수의 유한 모델 |
 | `vc` | 검증 조건 재검사를 거친 부호 있는 정수 모델, 전제 조건, 명세 또는 인증서 |

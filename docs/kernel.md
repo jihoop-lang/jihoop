@@ -216,6 +216,42 @@ in the [memory contract](memory.md). The bridge requires Core VC replay
 and excludes recursive heap predicates and the specialized insertion
 sort rule.
 
+## Unsigned words in proofs
+
+`UInt8`, `UInt16`, `UInt32` and `UInt64` are distinct discrete types.
+Arithmetic wraps after each operation. Use a literal suffix such as
+`0xffffu16` to fix the width or let the expected unsigned type supply it.
+Cast with `x as u32`. An unsuffixed literal by itself still defaults to
+`Int64` within its signed range. A quotient with zero divisor stays
+neutral. A verified program must rule out evaluation of such a division.
+
+For a [verified unsigned function](symbolic.md), `bv_model(f)` is its
+logical function, `bv_requires(f)` is its Boolean guard, and
+`bv_spec(f)` checks the postcondition with one extra argument for the
+candidate result. `certificate(f)` takes the inputs and, when there is
+a guard, a path from that guard to `true`.
+
+```jihoop check
+verified fn pred(x: u8) -> u8 requires x > 0 ensures result == x - 1 { x - 1 }
+
+theorem law(x: UInt8, ok: Path(Bool, bv_requires(pred)(x), true))
+    -> Path(Bool, bv_spec(pred)(x, bv_model(pred)(x)), true) {
+    certificate(pred)(x, ok)
+}
+
+theorem restore(x: UInt8, ok: Path(Bool, x > 0, true))
+    -> Path(UInt8, bv_model(pred)(x) + 1, x) by {
+    bv_decide [certificate(pred)(x, ok)]
+}
+```
+
+Closed calls reduce only after checking the guard. An open call needs
+its certificate for the postcondition. In the [byte loop](../examples/bitvector_paths.jhp),
+two such laws prove that a pair of implementations are inverses. Glue
+then turns the equivalence into a loop in the universe. Transporting 255
+around it computes 0. The standalone `--bv-proof` checks the program
+contracts. The cubical kernel checks the path and the use of the contracts.
+
 ## Finite projections of integer functions
 
 Run `jihoop check examples/verified_quantifiers.jhp` to check the
@@ -286,6 +322,8 @@ fails if the entry module has no top-level `theorem`.
 | `glue` | `Glue`, `glue` or `unglue`, including systems of faces |
 | `ring`, `linarith`, `omega`, `nlinarith` | The corresponding arithmetic proof rule |
 | `finite` | A verified finite Core function |
+| `bits` | A verified unsigned word program and its model |
+| `bv_decide` | A bit-vector decision proof |
 | `integer` | A verified integer function, including direct callees |
 | `tags` | A finite projection of an integer function |
 | `vc` | The signed model, guard, specification or certificate backed by VC replay |

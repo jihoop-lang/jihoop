@@ -1,0 +1,126 @@
+// Logical unsigned words retain their declared width. A variable of
+// UInt64 is distinct both from an Int64 and from an unbounded MathInt.
+fn bits_type_name(ty: *Ty) -> *u8 {
+    let w = unsigned_width(ty)
+    if w == 8 { return "UInt8" }
+    if w == 16 { return "UInt16" }
+    if w == 32 { return "UInt32" }
+    return "UInt64"
+}
+
+fn unsigned_type(c: *Compiler, width: i64) -> *Ty {
+    if width == 1 { return c.bool_ty }
+    if width == 8 { return c.byte_ty }
+    if width == 16 { return binding(c.builtins, "u16").global.ty }
+    if width == 32 { return binding(c.builtins, "u32").global.ty }
+    if width == 64 { return binding(c.builtins, "u64").global.ty }
+    fatal("invalid unsigned width")
+    null
+}
+
+fn logical_unsigned(c: *Compiler, t: *Token) -> *Ty {
+    if spelled(t, "UInt8") { return c.byte_ty }
+    if spelled(t, "UInt16") { return unsigned_type(c, 16) }
+    if spelled(t, "UInt32") { return unsigned_type(c, 32) }
+    if spelled(t, "UInt64") { return unsigned_type(c, 64) }
+    null
+}
+
+fn bits_type(k: *Kernel, ty: *Ty) -> *Term {
+    if ty.kind == TY_BOOL { return k_data(k, ty) }
+    let t = k_node(k, K_BITS_TYPE, null, null, null)
+    t.data = ty
+    t
+}
+
+fn bits_value(k: *Kernel, ty: *Ty, n: i64) -> *Term {
+    if ty.kind == TY_BOOL { return k_tag(k, ty, n) }
+    let t = k_node(k, K_BITS, null, null, null)
+    t.n = n
+    let width = unsigned_width(ty)
+    if width < 64 { t.n = n & ((1 << width) - 1) }
+    t.data = ty
+    t
+}
+
+// Keep a zero divisor neutral. Verified programs establish its absence
+// on the guarded path. No Core trap is run to normalize a proof term.
+fn bits_op(k: *Kernel, op: i64, ty: *Ty, a: *Term, b: *Term, extra: *Term) -> *Term {
+    if a.kind == K_BITS && op == OP_EXTRACT { return bits_value(k, ty, a.n) }
+    if a.kind == K_BITS && b != null && b.kind == K_BITS &&
+        !((op == OP_DIV || op == OP_MOD) && b.n == 0) {
+        var i = zeroed(Ins)
+        i.kind = op
+        i.token = k.site
+        if op >= OP_EQ && op <= OP_GE {
+            let sign = -9223372036854775808
+            let test = eval_binary(&i, a.n ^ sign, b.n ^ sign)
+            return k_tag(k, k.compiler.bool_ty, test)
+        }
+        if op == OP_DIV { i.kind = OP_UDIV }
+        if op == OP_MOD { i.kind = OP_UMOD }
+        if op == OP_SHR { i.kind = OP_USHR }
+        if unsigned_op(i.kind) { return bits_value(k, ty, eval_unsigned(&i, a.n, b.n)) }
+        return bits_value(k, ty, eval_binary(&i, a.n, b.n))
+    }
+    // extra gives the source type of a cast or the shift-count type.
+    let term = k_node(k, K_BITS_OP, a, b, extra)
+    term.n = op
+    term.data = ty
+    term
+}
+
+fn bits_literal(q: *Logic, s: *Syntax, data: *Ty) -> *Judgment {
+    let n = s.site.number
+    let width = unsigned_width(data)
+    if s.name != null || width <= 1 || (width < 64 && (n < 0 || (n >> width) != 0)) {
+        error(s.site, "literal outside unsigned word type")
+    }
+    judgment(q.k, bits_value(q.k, data, n), bits_type(q.k, data))
+}
+
+fn bits_cast(q: *Logic, s: *Syntax) -> *Judgment {
+    let dest = binding(q.compiler.builtins, s.name.text)
+    if dest == null || dest.global == null || dest.global.ty == null || unsigned_width(dest.global.ty) <= 1 {
+        error(s.name, "expected an unsigned cast target")
+    }
+    let ty = bits_type(q.k, dest.global.ty)
+    var source: *Term = null
+    if s.a.kind == S_WORD && s.a.site.kind != TK_SIZED && s.a.name == null {
+        source = bits_type(q.k, unsigned_type(q.compiler, 64))
+    }
+    let v = check_expr(q, s.a, source)
+    if v.ty.kind != K_BITS_TYPE { error(s.site, "expected an unsigned word") }
+    if v.ty.data == ty.data { return v }
+    judgment(q.k, bits_op(q.k, OP_EXTRACT, ty.data, v.val, null, v.ty), ty)
+}
+
+fn bits_binary(q: *Logic, s: *Syntax, a: *Judgment, b: *Judgment) -> *Judgment {
+    let op = operator(s.site)
+    let shift = op == OP_SHL || op == OP_SHR
+    if a.ty.kind != K_BITS_TYPE || b.ty.kind != K_BITS_TYPE ||
+        (!shift && a.ty.data != b.ty.data) { error(s.site, "bit-vector operand width mismatch") }
+    var ty = a.ty
+    if op >= OP_EQ && op <= OP_GE { ty = k_data(q.k, q.compiler.bool_ty) }
+    let extra = if shift { b.ty } else { null }
+    judgment(q.k, bits_op(q.k, op, a.ty.data, a.val, b.val, extra), ty)
+}
+
+fn bits_rhs(q: *Logic, s: *Syntax, a: *Judgment) -> *Judgment {
+    var want: *Term = null
+    if s.b.kind == S_WORD && s.b.site.kind != TK_SIZED {
+        want = a.ty
+        let op = operator(s.site)
+        if op == OP_SHL || op == OP_SHR { want = bits_type(q.k, unsigned_type(q.compiler, 64)) }
+    }
+    bits_binary(q, s, a, check_expr(q, s.b, want))
+}
+
+fn quote_bits(q: *Logic, r: *Rewrite, t: *Term) -> *Syntax {
+    var digits = zeroed(NumberBuffer)
+    let literal = join(q.k.mem, format_u64(&digits, t.n as u64), t.data.name)
+    let tok = proof_token(q, r.site, literal)
+    tok.kind = TK_SIZED
+    tok.number = t.n
+    syntax(q.compiler, S_WORD, tok)
+}

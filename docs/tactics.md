@@ -381,6 +381,32 @@ Replace the last step with `simp? [<- p, q]`. The checker prints
 `try simp only [<- p]` because reversing `p` already makes the endpoints
 equal.
 
+## Bit-vector equalities
+
+`bv_decide` proves paths between unsigned words or Booleans. It
+checks all possible bit patterns subject to the given equalities.
+For a condition involving arithmetic, use a comparison in `Bool`.
+
+```jihoop check
+theorem keep(x: UInt32) -> Path(UInt32, (x ^ 15) ^ 15, x) by {
+    bv_decide
+}
+
+theorem growing(x: UInt8, h: Path(Bool, x < 255, true))
+    -> Path(Bool, x + 1 > x, true) by {
+    bv_decide only [h]
+}
+```
+
+The tactic picks up visible paths at these types. Add proofs with
+`bv_decide [p, q]` or limit the inputs with `bv_decide only [p]`.
+Use [program certificates](kernel.md) to connect a call to its specification.
+Other neutral expressions stand for arbitrary words of the right width.
+An abstract counterexample may assign them values that the program
+cannot actually return. The diagnostic lists them in argument order.
+At most 16 distinct inputs and 64 premises are supported. Replay checks
+the premises and constructs the decision diagram again.
+
 ## Polynomial identities
 
 Use `ring` to expand products and collect like terms over

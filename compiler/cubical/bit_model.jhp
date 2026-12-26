@@ -1,0 +1,118 @@
+// Translate the same width-checked predicates that were serialized for
+// the independent Core checker. Variables stand for the incoming words.
+fn lift_bits(q: *Logic, x: *BitExpr, slots: **Term) -> *Term {
+    let k = q.k
+    let c = q.compiler
+    let yes = k_tag(k, c.bool_ty, 1)
+    if x == null { return yes }
+    spend(k)
+    if x.op == OP_COPY { return slots[x.value] }
+    let ty = unsigned_type(c, x.width)
+    if x.op == OP_IMM { return bits_value(k, ty, x.value) }
+    let a = lift_bits(q, x.left, slots)
+    let src = unsigned_type(c, x.left.width)
+    if x.op == OP_EXTRACT {
+        if src == ty { return a }
+        return bits_op(k, x.op, ty, a, null, bits_type(k, src))
+    }
+    let no = k_tag(k, c.bool_ty, 0)
+    if x.op == OP_FALSE { return boolean_case(q, a, no, yes) }
+    let b = lift_bits(q, x.right, slots)
+    if x.op == OP_BOTH { return boolean_case(q, a, b, no) }
+    if x.op == OP_EITHER { return boolean_case(q, a, yes, b) }
+    if src == c.bool_ty {
+        return compare_finite(q, c.bool_ty, a, b, x.op == OP_EQ)
+    }
+    var extra: *Term = null
+    if x.op == OP_SHL || x.op == OP_SHR { extra = bits_type(k, unsigned_type(c, x.right.width)) }
+    bits_op(k, x.op, src, a, b, extra)
+}
+
+fn bit_call(k: *Kernel, g: *Global, fields: *Term) -> *Term {
+    let law = g.definition.contract.bits
+    let f = law.view.program
+    let neutral = k_named(k, K_BITS_MODEL, g, fields, null)
+    var slots = zeroed([17]*Term)
+    var inputs = zeroed([16]i64)
+    var p = fields
+    var i = 0
+    while p != null {
+        if p.a.kind != K_BITS && p.a.kind != K_TAG { return neutral }
+        slots[i] = p.a
+        inputs[i] = p.a.n
+        p = p.b
+        i += 1
+    }
+    var q = zeroed(Logic)
+    q.k = k
+    q.compiler = k.compiler
+    if law.guard != null {
+        let guard = lift_bits(&q, law.guard, &slots[0])
+        if guard.kind != K_TAG || guard.n != 1 { return neutral }
+    }
+    var e = zeroed(Evaluation)
+    e.compiler = k.compiler
+    e.site = f.name
+    e.partial = true
+    e.mem = arena()
+    e.fuel = 32768
+    var n = 0
+    eval_body(&e, f.code, &inputs[0], &n, 0)
+    release(e.mem)
+    let work = 32768 - e.fuel
+    k.work.fuel -= work
+    k.remaining -= work
+    spend(k)
+    if e.fuel < 0 { return neutral }
+    let width = unsigned_width(f.result)
+    if width < 64 && (n >> width) != 0 { error(f.name, "bit-vector model exceeded result width") }
+    slots[i] = bits_value(k, f.result, n)
+    let check = lift_bits(&q, law.post, &slots[0])
+    if check.kind != K_TAG || check.n != 1 { error(f.name, "bit-vector model failed its postcondition") }
+    slots[i]
+}
+
+fn bit_model(q: *Logic, g: *Global) -> *ProgramModel {
+    let k = q.k
+    let f = g.func
+    verify_implementation(q, g.definition)
+    let law = g.definition.contract.bits
+    if law.view != null { return law.view }
+    let view = alloc_one(ProgramModel, k.mem)
+    view.program = f
+    view.result_type = bits_type(k, f.result)
+    law.view = view
+    var m = zeroed(ModelFrame)
+    m.q = q
+    var p = f.args
+    while p != null {
+        model_argument(&m, p.name, bits_type(k, p.ty));
+        p = p.next
+    }
+    let boolean = k_data(k, q.compiler.bool_ty)
+    let guard = lift_bits(q, law.guard, &m.args[0])
+    var pre: *Term = null
+    if law.guard != null { pre = truth_path(k, boolean, guard) }
+    let y = k_var(k, null, false)
+    m.args[m.count] = y
+    let claim = lift_bits(q, law.post, &m.args[0])
+    let output = bit_call(k, g, model_fields(&m))
+    let goal = truth_path(k, boolean, k_sub(k, claim, y, output))
+    close_model(&m, view, g, K_BITS_PROOF, output, guard, boolean, pre,
+        k_lambda(k, y, claim), k_pi(k, y, view.result_type, boolean), goal)
+    view
+}
+
+fn bit_projection(q: *Logic, s: *Syntax) -> *Judgment {
+    check_arity(s, 1)
+    let name = s.b
+    if name.kind != S_NAME || name.a != null || assumption(q, name.site) != null {
+        error(name.site, "expected a verified bit-vector function")
+    }
+    let g = lookup(q.compiler, name.site)
+    if g == null || !bit_program(g.func) { error(name.site, "expected a verified bit-vector function") }
+    let view = bit_model(q, g)
+    if spelled(s.site, "bv_requires") { return view.guard }
+    if spelled(s.site, "bv_spec") { return view.spec }
+    view.model
+}
