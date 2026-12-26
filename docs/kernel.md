@@ -562,6 +562,23 @@ out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jh
 out/jproof out/count.jcube out/count.jgoals
 ```
 
+In the [arithmetic example](../examples/arithmetic.jhp), `boundSquare`
+uses both bounds on `x` to prove `x * x <= 7 * x`. For a `positive`
+refutation the checker can multiply two inequalities from the current
+branch, here `x >= 0` and `7 - x >= 0`. It also reconstructs squares
+from identical factors, monomials with even exponents and the identities
+for `(x + y)²` and `(x - y)²`. Only products with all monomials already
+represented are used. For one round of pairwise products each branch
+uses up to 12 affine factors with at most eight terms each and an
+absolute coefficient sum at most 8,192, including the constant.
+The same checked integer weights must then close the branch.
+
+```sh
+out/jihoop check --cubical-proof out/arithmetic.jcube examples/arithmetic.jhp
+out/jihoop check --cubical-goals out/arithmetic.jgoals examples/arithmetic.jhp
+out/jproof out/arithmetic.jcube out/arithmetic.jgoals
+```
+
 A signed [quotient and remainder](../examples/verified_division.jhp)
 illustrates how a theorem uses a verified function. The certificate
 contains one length-delimited `signed` section with the `JVC 1` graph of
@@ -646,8 +663,8 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-Some arithmetic tactics, signed programs with array or slice inputs and
-nested induction can prevent export, including inside a sealed body.
+Signed programs with array or slice inputs and nested induction can
+prevent export, including inside a sealed body.
 The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters

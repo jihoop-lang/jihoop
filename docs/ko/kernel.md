@@ -524,6 +524,22 @@ out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jh
 out/jproof out/count.jcube out/count.jgoals
 ```
 
+[산술 예제](../../examples/arithmetic.jhp)의 `boundSquare`는 `x`의 상한과
+하한을 이용해 `x * x <= 7 * x`를 증명합니다. `positive` 반증을 검사할 때는
+현재 분기의 두 부등식을 곱할 수 있습니다. 여기서는 `x >= 0`과 `7 - x >= 0`을
+곱합니다. 검사기는 같은 인수끼리의 곱, 지수가 모두 짝수인 단항식,
+`(x + y)²`과 `(x - y)²`의 항등식에서도 제곱식을 복원합니다. 곱을 전개했을 때
+모든 단항식이 이미 표현된 경우만 사용합니다. 분기마다 최대 12개의 일차식으로
+쌍별 곱을 한 번 구합니다. 일차식 하나는 최대 8개 항으로 이루어지며 상수항을
+포함한 계수의 절댓값 합은 8,192 이하입니다. 이렇게 얻은 식에도 같은 정수
+가중치 검사를 거쳐야 해당 분기의 반증이 끝납니다.
+
+```sh
+out/jihoop check --cubical-proof out/arithmetic.jcube examples/arithmetic.jhp
+out/jihoop check --cubical-goals out/arithmetic.jgoals examples/arithmetic.jhp
+out/jproof out/arithmetic.jcube out/arithmetic.jgoals
+```
+
 [몫과 나머지를 구하는 예제](../../examples/verified_division.jhp)는 정리에서
 검증된 함수를 사용하는 방법을 보여 줍니다. 증명서의 `signed` 구역은 바이트
 길이와 함께 선택한 함수와 그 함수가 호출하는 함수의 `JVC 1` 그래프를 담습니다.
@@ -601,7 +617,7 @@ out/jproof out/agree.jcube out/agree.jgoals
 의존성 보고와 정책 검사도 선택한 정리에 적용합니다. 파일 전체의 타입 검사는
 그대로 수행합니다. 가져온 이름이나 잘못 쓴 이름은 선택할 수 없습니다.
 
-일부 산술 전술, 배열이나 슬라이스를 입력으로 받는 정수 함수, 중첩 귀납이
+배열이나 슬라이스를 입력으로 받는 정수 함수나 중첩 귀납이
 남으면 내보내기에 실패할 수 있습니다. 봉인한 본문에도 같은 제한이 적용됩니다.
 검사하지 못한 항을 공리로 간주하지 않습니다. 정규화할 때 사라지는 기능은
 증명에 쓸 수 있습니다. 입력은 8 MiB, 정리는 1,024개, 정리마다 우주 매개변수
