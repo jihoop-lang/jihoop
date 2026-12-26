@@ -339,7 +339,13 @@ face system or composition box, the checker can reuse the node and its
 cached substitutions.
 Sharing requires the same operation, binder, operands and global symbol.
 Composition reuses the family's dimension if it is free in neither the
-base nor the sides. [Conversion](../compiler/cubical/alpha.jhp) pairs
+base nor the sides. The [filler](../compiler/cubical/compose.jhp) can
+also reuse an auxiliary dimension absent from all its inputs. It creates
+a fresh one if every candidate occurs. For a fixed face, substitution
+restricts the incoming argument before applying a side function. This
+avoids expanding a large filler only to discard it at an endpoint.
+
+[Conversion](../compiler/cubical/alpha.jhp) pairs
 binders and checks that bound occurrences refer to the same pair.
 Renaming dimensions can reorder a system, so each face is matched
 once together with its body. A cached comparison under binders requires
