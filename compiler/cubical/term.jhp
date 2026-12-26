@@ -78,6 +78,8 @@ struct FreeVars {
     mask: i64
     hash: i64
     next: *FreeVars
+    // The oldest occupied block is shared by the entire prefix.
+    last: *FreeVars
 }
 
 struct Term {
@@ -128,7 +130,7 @@ struct Substitution {
 
 // Rebuilding many faces repeatedly joins the same contexts. Hashes
 // choose slots only. Even with a single slot the cache keys are the
-// complete, immutable lists and the exact variable ID.
+// complete, immutable lists and the exact variable or block ID.
 struct FreeUnion {
     left: *FreeVars
     right: *FreeVars
@@ -137,8 +139,14 @@ struct FreeUnion {
 
 struct FreeLookup {
     root: *FreeVars
+    block: i64
+    bits: i64
+}
+
+struct FreeRemoval {
+    root: *FreeVars
     id: i64
-    present: bool
+    result: *FreeVars
 }
 
 struct Kernel {
@@ -163,6 +171,7 @@ struct Kernel {
     bindings: **ArgumentBinding
     free_sets: **FreeVars
     unions: *FreeUnion
+    removals: *FreeRemoval
     queries: *FreeLookup
     shared: **Term
     level_serial: i64
@@ -185,6 +194,7 @@ fn free_cons(k: *Kernel, block: i64, bits: i64, rest: *FreeVars) -> *FreeVars {
     v.mask = bits
     if rest != null { v.mask = bits | rest.mask }
     v.next = rest
+    v.last = if rest == null { v } else { rest.last }
     k.free_sets[index] = v
     return v
 }
@@ -193,6 +203,13 @@ fn free_union(k: *Kernel, l: *FreeVars, r: *FreeVars) -> *FreeVars {
     if l == null || l == r { return r }
     if r == null { return l }
     if l.block < r.block { return free_union(k, r, l) }
+    // A shared suffix needs no traversal when one head subsumes
+    // the other or the smaller set is already the tail.
+    if l.next == r { return l }
+    if l.block == r.block {
+        if (r.next == null || r.next == l.next) && (l.bits & r.bits) == r.bits { return l }
+        if (l.next == null || l.next == r.next) && (l.bits & r.bits) == l.bits { return r }
+    }
     let hash = l.hash * 2654435761 + r.hash * 2246822519
     let slot = k.unions + ((hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1))
     if slot.left == l && slot.right == r { return slot.result }
@@ -214,7 +231,18 @@ fn free_union(k: *Kernel, l: *FreeVars, r: *FreeVars) -> *FreeVars {
 
 fn free_remove(k: *Kernel, l: *FreeVars, id: i64) -> *FreeVars {
     if l == null || id / 64 > l.block || (l.mask & (1 << (id & 63))) == 0 { return l }
+    let hash = l.hash * 2654435761 + id * 2246822519
+    let slot = k.removals + ((hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1))
+    if slot.root == l && slot.id == id { return slot.result }
     spend(k)
+    let result = remove_in_block(k, l, id)
+    slot.root = l
+    slot.id = id
+    slot.result = result
+    return result
+}
+
+fn remove_in_block(k: *Kernel, l: *FreeVars, id: i64) -> *FreeVars {
     if l.block == id / 64 {
         let bits = l.bits & (-1 ^ (1 << (id & 63)))
         if bits == 0 { return l.next }
@@ -309,6 +337,7 @@ fn new_kernel(mem: *Arena, site: *Token, limits: *CubicalOptions) -> *Kernel {
     k.applications = alloc_array(ApplicationMemo, mem, APPLICATION_SLOTS)
     k.free_sets = alloc_array(*FreeVars, mem, FREE_SLOTS)
     k.unions = alloc_array(FreeUnion, mem, FREE_SLOTS)
+    k.removals = alloc_array(FreeRemoval, mem, FREE_SLOTS)
     k.queries = alloc_array(FreeLookup, mem, FREE_SLOTS)
     k.shared = alloc_array(*Term, mem, SHARING_SLOTS)
     k.levels = alloc_array(LevelEntry, mem, LEVEL_SLOTS)
@@ -361,22 +390,47 @@ fn k_tag(k: *Kernel, ty: *Ty, index: i64) -> *Term {
     return t
 }
 
-fn k_free(k: *Kernel, t: *Term, x: *Term) -> bool {
-    if t == null { return false }
-    var it = t.free
-    if it == null || (it.mask & (1 << (x.n & 63))) == 0 { return false }
-    if it.block <= x.n / 64 { return it.block == x.n / 64 && (it.bits & (1 << (x.n & 63))) != 0 }
-    let hash = it.hash * 2654435761 + x.n * 2246822519
-    let slot = k.queries + ((hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1))
-    if slot.root == it && slot.id == x.n { return slot.present }
-    slot.root = it
-    slot.id = x.n
-    while it != null && it.block > x.n / 64 {
+// One lookup covers all 64 IDs in the requested block. Newer bound
+// variables often share the entire older part of their contexts.
+fn block_slot(k: *Kernel, it: *FreeVars, block: i64) -> *FreeLookup {
+    let hash = it.hash * 2654435761 + block * 2246822519
+    return k.queries + ((hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1))
+}
+
+fn block_bits(k: *Kernel, root: *FreeVars, block: i64) -> i64 {
+    if root.block == block { return root.bits }
+    if root.last.block == block { return root.last.bits }
+    if block > root.block || block < root.last.block { return 0 }
+    var it = root
+    var bits = 0
+    while it.block > block {
+        let slot = block_slot(k, it, block)
+        if slot.root == it && slot.block == block {
+            bits = slot.bits
+            break
+        }
         spend(k)
         it = it.next
     }
-    slot.present = it != null && it.block == x.n / 64 && (it.bits & (1 << (x.n & 63))) != 0
-    return slot.present
+    if it.block == block { bits = it.bits }
+    // Record the answer on every traversed suffix without retaining a
+    // recursive stack proportional to the number of occupied blocks.
+    var prefix = root
+    while prefix != it {
+        let slot = block_slot(k, prefix, block)
+        slot.root = prefix
+        slot.block = block
+        slot.bits = bits
+        prefix = prefix.next
+    }
+    return bits
+}
+
+fn k_free(k: *Kernel, t: *Term, x: *Term) -> bool {
+    if t == null || t.free == null { return false }
+    let bit = 1 << (x.n & 63)
+    if (t.free.mask & bit) == 0 { return false }
+    return (block_bits(k, t.free, x.n / 64) & bit) != 0
 }
 
 fn k_pi(k: *Kernel, x: *Term, dom: *Term, cod: *Term) -> *Term {

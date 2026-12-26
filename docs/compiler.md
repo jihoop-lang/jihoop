@@ -321,8 +321,10 @@ of free variables. Each block also stores the bitwise union of its own
 bits and the remaining blocks. A missing bit lets substitution skip a
 subgraph immediately. A set bit still requires the exact block, since
 IDs 64 apart use the same bit. A binder removes its ID from the body
-before the checker adds the other children. The kernel caches unions of
-two exact lists and membership of a variable ID in an exact list.
+before the checker adds the other children. A block lookup reuses the
+oldest block directly and caches all 64 membership results for each
+shared suffix it visits. Unions and removals require the exact lists
+and the same variable ID for a removal.
 
 Applications check each operand against the domain obtained from the
 earlier arguments. The kernel can substitute up to eight arguments at
