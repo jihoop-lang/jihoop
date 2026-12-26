@@ -152,6 +152,7 @@ struct SampleBinding {
 }
 
 struct PointFact {
+    live: bool
     start: *Linear
     bindings: *SampleBinding
     law: *IntContract
@@ -161,6 +162,7 @@ struct PointFact {
 }
 
 struct SliceProbe {
+    mutable_facts: *PointFact
     source: *Resource
     index: *Linear
     value: *Linear
@@ -174,6 +176,38 @@ fn remember_points(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear
         remember_points(e, p, law, args, clause.right, base, entry)
         return
     }
+    remember_point(e, p, law, args, clause, base, entry, false)
+}
+
+// A checked invariant at an arbitrary loop head is universally closed.
+// Only individual positive conjuncts about the current contents can be
+// instantiated by a load. An old sample denotes a different snapshot.
+fn has_entry_sample(x: *IntExpr) -> bool {
+    if x == null { return false }
+    x.op == FORM_ENTRY_SAMPLE || has_entry_sample(x.left) || has_entry_sample(x.right)
+}
+
+fn remember_loop_points(e: *Execution, p: *IntPath, clause: *IntExpr) {
+    if clause.op == OP_BOTH {
+        remember_loop_points(e, p, clause.left)
+        remember_loop_points(e, p, clause.right)
+        return
+    }
+    if has_entry_sample(clause) { return }
+    var r = e.contract.buffer
+    while r != null {
+        if r.writable && observes_buffer(e.contract, clause, r) {
+            // Enqueuing copies the frame. The original therefore retains
+            // the values of the loop variables at the abstract header.
+            remember_point(e, p, e.contract, p.frame, clause, 0, true, true)
+            return
+        }
+        r = r.next
+    }
+}
+
+fn remember_point(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear,
+    clause: *IntExpr, base: i64, entry: bool, loop: bool) {
     var mutable = false
     var bindings: *SampleBinding = null
     var start: *Linear = null
@@ -199,6 +233,7 @@ fn remember_points(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear
     }
     if bindings == null { return }
     let record = alloc_one(PointFact, e.prover.mem)
+    record.live = loop
     record.start = start
     record.bindings = bindings
     record.law = law
@@ -215,7 +250,8 @@ fn remember_points(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear
 
 // Only a read at the very same affine index can supply another sample.
 // Reuse the values on this path, even if a local holding one was reassigned.
-fn sample_view(v: *Prover, point: *PointFact, latest: *SliceProbe) -> **Linear {
+fn sample_view(e: *Execution, point: *PointFact, latest: *SliceProbe) -> **Linear {
+    let v = e.prover
     let law = point.law
     var view: **Linear = null
     var uses_latest = false
@@ -224,18 +260,29 @@ fn sample_view(v: *Prover, point: *PointFact, latest: *SliceProbe) -> **Linear {
         var probe = latest
         while probe != null {
             linear_step(v)
-            if probe.source == b.source && linear_equal(v, probe.index, latest.index) { break }
+            // Stores clear mutable facts. A different list at a later
+            // loop head must not reuse an earlier mutable observation.
+            if probe.source == b.source && (!b.source.writable || probe.mutable_facts == latest.mutable_facts) &&
+                linear_equal(v, probe.index, latest.index) { break }
             probe = probe.next
         }
         if probe == null { return null }
         if probe == latest { uses_latest = true }
         if view == null {
-            let width = 2 * law.width + law.outputs
-            view = alloc_array(*Linear, v.mem, width)
-            copy_array(*Linear, view, point.args, width)
+            if point.live { view = copy_symbolic_frame(e, point.args) }
+            else {
+                let width = 2 * law.width + law.outputs
+                view = alloc_array(*Linear, v.mem, width)
+                copy_array(*Linear, view, point.args, width)
+            }
         }
-        view[b.slot] = probe.value
-        view[b.slot + law.width] = probe.value
+        if point.live {
+            let loc = read_word(v, view, b.slot).location
+            view[loc.slot] = probe.value
+        } else {
+            view[b.slot] = probe.value
+            view[b.slot + law.width] = probe.value
+        }
         b = b.next
     }
     if !uses_latest { return null }
@@ -254,12 +301,13 @@ fn inside_point(v: *Prover, facts: *Fact, point: *PointFact) -> bool {
     true
 }
 
-fn refine_points(v: *Prover, points: *PointFact, probe: *SliceProbe, initial: *Alternatives) -> *Alternatives {
+fn refine_points(e: *Execution, points: *PointFact, probe: *SliceProbe, initial: *Alternatives) -> *Alternatives {
+    let v = e.prover
     let saved = v.witness
     var cases = initial
     var point = points
     while point != null && cases != null {
-        let view = sample_view(v, point, probe)
+        let view = sample_view(e, point, probe)
         if view == null { point = point.next; continue }
         v.witness = probe.index
         if point.start != null { v.witness = linear_add(v, probe.index, point.start, -1) }
@@ -295,9 +343,11 @@ fn instantiate_points(e: *Execution, tail: *IntPath, i: *Ins, loc: *Location) {
         probe.source = loc.buffer
         probe.index = loc.index
         probe.value = read_int(v, inputs.frame, i.dst)
+        probe.mutable_facts = inputs.initial_points
         probe.next = inputs.probes
         inputs.probes = probe
-        var cases = refine_points(v, inputs.points, probe, alternative(v, inputs.facts, null))
+        var cases = refine_points(e, inputs.points, probe, alternative(v, inputs.facts, null))
+        cases = refine_points(e, inputs.initial_points, probe, cases)
         while cases != null {
             enqueue_path(e, inputs, cases.facts)
             cases = cases.next

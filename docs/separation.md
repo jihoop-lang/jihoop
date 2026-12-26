@@ -189,6 +189,14 @@ Every writable view is separate from all the others. The `cellat` and
 The checker traces each address and call argument back to its original
 buffer and checks the corresponding permission and extent.
 
+For [in-place updates](../examples/verified_update.jhp), the checker
+instantiates a quantified input condition at a checked load. At a loop
+head it can also use a proved invariant clause about current elements.
+The scalar variables in that clause keep their values from the loop
+head. Every referenced buffer must supply a load at the same index.
+A store or writable call invalidates these facts about mutable inputs.
+A later invariant cannot reuse a mutable load from before that write.
+
 For [subviews](../examples/verified_windows.jhp), `endpoint` permits an
 index equal to the extent. A `view` instruction adds the checked offset
 to the original start and cannot itself authorize a load or store. The

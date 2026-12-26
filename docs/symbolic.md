@@ -412,6 +412,40 @@ verified fn positions(a: [var]i64)
 }
 ```
 
+An in-place addition needs the input bound again at each load. If the
+suffix keeps the original values of every writable input mentioned by a
+pointwise entry condition, `infer` proposes that condition on the current
+suffix too. The loop must prove it at entry and on each back edge.
+For example, `a[i] += 1` uses `a[i] < 9223372036854775807` to avoid overflow.
+
+```jihoop check
+verified fn increment(a: [var]i64)
+    requires forall(j, 0, a.len, a[j] < 9223372036854775807)
+    ensures forall(j, 0, a.len, a[j] == old(a[j]) + 1)
+{
+    var i = 0
+    while i < a.len infer {
+        a[i] += 1
+        i += 1
+    }
+}
+```
+
+The [update library](../lib/std/verified/update.jhp) accepts any
+representable per-element sum. `add_scalar(dst, delta)` adds a common
+offset. `add_assign(dst, src)` adds a disjoint slice of the same length.
+The [comparison](../examples/verified_update.jhp) uses one precondition
+to prove that `add_assign` and `add` give equal values at every valid
+index. It also checks both signed limits and empty slices at runtime.
+
+```sh
+out/jihoop run -O3 examples/verified_update.jhp
+out/jihoop check --explain lib/std/verified/update.jhp
+out/jihoop check --cubical-proof out/update.jcube examples/verified_update.jhp
+out/jihoop check --cubical-goals out/update.jgoals examples/verified_update.jhp
+out/jproof out/update.jcube out/update.jgoals
+```
+
 Clauses that depend on `result` or use fixed-array search are checked at
 return and skipped during prefix inference. To write your own segment
 invariants, put an explicit `invariant` after `infer`. This keeps the

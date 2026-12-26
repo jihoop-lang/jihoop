@@ -2,6 +2,7 @@
 // The sample is unconstrained beyond the end. An ordered input gives
 // a comparison with a probe only when both positions are in bounds.
 struct Probe {
+    mutable_facts: *Point
     origin: i64
     index: *Form
     result: *Form
@@ -79,6 +80,35 @@ fn remember(e: *Engine, p: *Path, f: *Function, clause: *Expr, view: View, entry
     }
 }
 
+fn reads_original(e: *Engine, x: *Expr) -> bool {
+    if x == null || !x.observed { return false }
+    charge(e, 1)
+    x.op == OLD_CELL || reads_original(e, x.left) || reads_original(e, x.right)
+}
+
+// A loop invariant was established at an arbitrary position before
+// havoc. Use its current-state conjuncts at specific loads during the
+// induction step. A snapshot of a previous iteration cannot supply
+// an old cell. The header frame stays immutable once paths are forked.
+fn remember_invariant(e: *Engine, p: *Path, x: *Expr, v: *View) {
+    if !x.observed { return }
+    charge(e, 1)
+    if x.op == BOTH {
+        remember_invariant(e, p, x.left, v)
+        remember_invariant(e, p, x.right, v)
+        return
+    }
+    if reads_original(e, x) { return }
+    var b = e.function.first_buffer
+    while b != null {
+        if b.writable && mentions(e, x, b.slot) {
+            remember(e, p, e.function, x, *v, true)
+            return
+        }
+        b = b.next
+    }
+}
+
 // Reconstruct the relation from earlier checked loads on this same
 // branch. All formal slots must refer to the current probe's index.
 fn bind_samples(e: *Engine, v: *View, bindings: *Binding, current: *Probe) -> bool {
@@ -89,7 +119,9 @@ fn bind_samples(e: *Engine, v: *View, bindings: *Binding, current: *Probe) -> bo
         var probe = current
         while probe != null {
             charge(e, 1)
-            if probe.origin == b.origin && equal_form(e, probe.index, current.index) { break }
+            let writable = e.function.buffers[b.origin].writable
+            if probe.origin == b.origin && (!writable || probe.mutable_facts == current.mutable_facts) &&
+                equal_form(e, probe.index, current.index) { break }
             probe = probe.next
         }
         if probe == null { return false }
@@ -192,7 +224,7 @@ fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, r
         schedule(e, p, rows).samples[origin] = result
         return
     }
-    if p.points == null || e.function.buffers[origin].writable {
+    if p.initial_points == null && (p.points == null || e.function.buffers[origin].writable) {
         schedule(e, p, rows).frame[i.dst] = result
         return
     }
@@ -201,8 +233,12 @@ fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, r
     probe.origin = origin
     probe.index = index
     probe.result = result
+    // A write discards all mutable facts. When new ones are introduced,
+    // earlier probes of mutable locations belong to a different list.
+    probe.mutable_facts = p.initial_points
     probe.next = p.probes
     var list = refine_points(e, p.points, probe, branch(e, rows, null))
+    list = refine_points(e, p.initial_points, probe, list)
     while list != null {
         let path = schedule(e, p, list.rows)
         path.frame[i.dst] = result

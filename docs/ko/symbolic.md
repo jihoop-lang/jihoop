@@ -401,6 +401,41 @@ verified fn positions(a: [var]i64)
 }
 ```
 
+제자리 덧셈에서는 원소를 읽을 때마다 입력의 범위 조건이 필요합니다.
+진입 시점의 원소별 조건에 등장하는 모든 쓰기 가능한 입력이 뒤 구간에서
+원래 값을 유지한다면 `infer`는 그 조건을 현재 뒤 구간에도 제안합니다.
+반복문에 진입할 때와 다시 반복할 때마다 이 조건을 증명해야 합니다.
+예를 들어 `a[i] += 1`의 오버플로를 피하려면
+`a[i] < 9223372036854775807`을 사용합니다.
+
+```jihoop check
+verified fn increment(a: [var]i64)
+    requires forall(j, 0, a.len, a[j] < 9223372036854775807)
+    ensures forall(j, 0, a.len, a[j] == old(a[j]) + 1)
+{
+    var i = 0
+    while i < a.len infer {
+        a[i] += 1
+        i += 1
+    }
+}
+```
+
+[제자리 갱신 라이브러리](../../lib/std/verified/update.jhp)는 각 위치의 합이
+표현 범위 안에 있으면 사용할 수 있습니다. `add_scalar(dst, delta)`는
+모든 원소에 같은 값을 더합니다. `add_assign(dst, src)`는 길이가 같고
+겹치지 않는 슬라이스를 더합니다. [비교 예제](../../examples/verified_update.jhp)는
+사전조건 하나로 모든 유효한 위치에서 `add_assign`과 `add`의 결과가 같음을
+증명합니다. 실행 시에는 부호 있는 정수의 양 끝값과 빈 슬라이스도 검사합니다.
+
+```sh
+out/jihoop run -O3 examples/verified_update.jhp
+out/jihoop check --explain lib/std/verified/update.jhp
+out/jihoop check --cubical-proof out/update.jcube examples/verified_update.jhp
+out/jihoop check --cubical-goals out/update.jgoals examples/verified_update.jhp
+out/jproof out/update.jcube out/update.jgoals
+```
+
 `result`에 의존하거나 고정 길이 배열 검색을 쓰는 식은 앞 구간 추론에서
 제외하고 반환 시 검사합니다. 구간 불변식을 직접 지정하려면 `infer` 뒤에
 `invariant`를 적으세요. 카운터 범위와 종료 척도는 계속 추론합니다.
