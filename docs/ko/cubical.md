@@ -164,11 +164,25 @@ theorem mixedMaps : Path(Type1, maps(Bool, Type), Bool -> Type) { refl }
 검사기는 대괄호 안을 포함해 호출에 등장하는 모든 타입 인자에서 수준 제약을
 모읍니다. 예를 들어 `PointedMap.{u, v}`가 `X: Type.{u}, x: X, Y: Type.{v}, y: Y`를
 받으면 `PointedMap(Bool, true, Type, Bool)`에서 `u = 0`과 `v = 1`을 추론합니다.
-모듈과 고차 귀납 타입의 생성자도 같은 규칙을 따릅니다. 대괄호를 생략하면
-같은 호출의 일반 인자에서 추론한 타입도 씁니다. `keep(Bool)`에서는
-`A = Type`과 `u = 1`을 알아냅니다. [범주](https://jihoop-lang.github.io/libmath/docs/ko/yoneda/#화살표와-제한)의 사상 타입처럼
-함수나 쌍의 필드에 나타나는 우주도 제약이 됩니다. `apply` 전술은 보조정리의
-결론과 목표를 대조합니다.
+모듈과 고차 귀납 타입의 생성자도 같은 규칙을 따릅니다.
+
+값의 타입에서 직접 드러나는 수준도 씁니다. 예를 들어 `P: Bool -> Type.{v}`를
+`at(P)`에 넘기면 공역에서 `u = v`를 알아냅니다. 이 규칙은 명시적으로
+대괄호 인자를 준 경우와 생략한 경우 모두에 적용됩니다. 함수의 정의역과
+공역, 시그마 타입의 양쪽, 경로의 타입족, 고차 귀납 타입의 수준 목록에서
+제약을 모읍니다. [범주의 사상 타입](https://jihoop-lang.github.io/libmath/docs/ko/yoneda/#화살표와-제한)도
+한 예입니다. 기대 타입이 필요한 `fn x => x`와 `refl`은 다른 인자에서
+수준을 구한 뒤 검사합니다.
+
+```jihoop check
+def at.{u}(P: Bool -> Type.{u}) -> Type.{u} { P(true) }
+
+theorem use.{v}(P: Bool -> Type.{v}) -> Path(Type.{v}, at(P), P(true)) { refl }
+```
+
+대괄호를 생략하면 값의 타입에서 숨은 인자도 찾습니다. `keep(Bool)`에서는
+`A = Type`과 `u = 1`을 알아냅니다. `apply` 전술은 보조정리의 결론과 목표를
+대조합니다.
 
 아래에서 `A = Bool`이므로 `u = 0`이고, 함수의 공역이 `Type1`이므로
 `max(0, v) = 1`입니다. 따라서 `v = 1`입니다.

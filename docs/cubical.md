@@ -179,12 +179,26 @@ When omitted, the checker collects constraints from type arguments
 throughout the call, including any in brackets. For example, if
 `PointedMap.{u, v}` takes `X: Type.{u}, x: X, Y: Type.{v}, y: Y`, then
 `PointedMap(Bool, true, Type, Bool)` infers `u = 0` and `v = 1`.
-Modules and higher inductive constructors use the same rule. With omitted brackets it can also use the inferred types of
-ordinary arguments in the same call. For `keep(Bool)` this recovers
-`A = Type` and `u = 1`. A universe exposed in a function or pair can
-contribute a constraint, as in the hom-types of
-[a category](https://jihoop-lang.github.io/libmath/docs/yoneda/#arrows-and-restriction).
-The `apply` tactic compares the conclusion of a lemma with the goal.
+Modules and higher inductive constructors use the same rule.
+
+Value arguments also contribute levels exposed in their types. For example,
+given `P: Bool -> Type.{v}`, the call `at(P)` gets `u = v` from its codomain.
+This works with and without explicit bracket arguments. The checker looks
+on both sides of function and pair types, in the family of a path and in the
+level arguments of an inductive type. For another example, see the hom-types
+of [a category](https://jihoop-lang.github.io/libmath/docs/yoneda/#arrows-and-restriction).
+Expressions such as `fn x => x` and `refl` need an expected type. They can
+wait until other arguments determine the level.
+
+```jihoop check
+def at.{u}(P: Bool -> Type.{u}) -> Type.{u} { P(true) }
+
+theorem use.{v}(P: Bool -> Type.{v}) -> Path(Type.{v}, at(P), P(true)) { refl }
+```
+
+When brackets are omitted, the checker can also recover hidden arguments
+from the types of values. For `keep(Bool)` this recovers `A = Type` and
+`u = 1`. The `apply` tactic compares the conclusion of a lemma with the goal.
 
 Here `A = Bool` fixes `u = 0`. The codomain `Type1` then requires
 `max(0, v) = 1`, so the second level is `1`.
