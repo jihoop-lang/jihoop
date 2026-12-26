@@ -31,6 +31,24 @@
 | `out/jihoop run examples/hello.jhp -- world` | 현재 호스트에서 결과를 실행합니다. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | 로컬 의존성을 찾아 프로젝트를 실행합니다. |
 
+파일을 만들기 전에 한 줄짜리 프로그램이나 증명을 바로 실행해 보세요.
+
+```sh
+out/jihoop run -e 'println(6 * 7)'
+out/jihoop check --goals -e 'theorem 그대로(빛: Bool) -> Path(빛, 빛) by refl'
+out/jihoop run - < examples/learn/switch.jhp
+```
+
+`run`, `check`, `build`, `emit-core`에서 파일명 자리에 `-e 코드` 또는 `-`를
+씁니다. `-e`를 쓰면 실행한 프로그램에서 표준 입력을 받을 수 있습니다.
+`-`를 쓰면 컴파일러가 표준 입력을 끝까지 읽어 소스 코드로 사용합니다.
+오류 메시지와 `argv[0]`에는 각각 `<eval>`과 `<stdin>`이 표시됩니다.
+`build`에서는 `-o`로 출력 파일도 지정하세요.
+
+두 방식 모두 설치된 라이브러리와 현재 디렉터리를 기준으로 한 상대 경로를
+쓸 수 있습니다. 프로젝트를 찾거나 의존성을 내려받는 과정은 건너뜁니다.
+`--watch`, `--incremental`, 프로젝트 의존성, 추가 C 입력이 필요하면 파일을 쓰세요.
+
 [프로젝트와 패키지](packages.md)에서는 소스 인자를 생략하면 `jihoop.jihoop`에
 선언한 진입점을 사용합니다. [패키지 해석기](../../compiler/pkg/resolve.jhp)는
 소스를 읽기 전에 매니페스트와 프로젝트 잠금 파일을 불러옵니다. Git 다운로드를

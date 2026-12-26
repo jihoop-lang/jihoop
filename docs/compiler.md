@@ -31,6 +31,24 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop run examples/hello.jhp -- world` | Run the result on this host. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
 
+Try a complete program or a proof without creating a file.
+
+```sh
+out/jihoop run -e 'println(6 * 7)'
+out/jihoop check --goals -e 'theorem keep(b: Bool) -> Path(b, b) by refl'
+out/jihoop run - < examples/learn/switch.jhp
+```
+
+In `run`, `check`, `build` and `emit-core`, replace the filename with `-e CODE`
+or `-`. With `-e` the program can read standard input. With `-` the compiler
+reads it through the end of the stream. The source name in diagnostics and
+`argv[0]` is `<eval>` or `<stdin>`. For `build`, supply `-o` too.
+
+These inputs run as standalone files with the installed libraries and
+relative imports from the working directory. They skip project discovery
+and dependency downloads. Use a file for `--watch`, `--incremental`, project
+dependencies or additional C inputs.
+
 For [projects and packages](packages.md), omit the source argument to use
 the entry declared in `jihoop.jihoop`. The [package resolver](../compiler/pkg/resolve.jhp)
 loads manifests and the project lock before reading the source. Use
