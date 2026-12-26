@@ -1,0 +1,195 @@
+// Only run after lookup has failed. One edit can insert, remove, replace
+// or swap adjacent letters. Equal names and ambiguous guesses stay silent.
+fn one_edit(site: *Token, name: *u8) -> bool {
+    if site.size < 3 || site.size > 64 { return false }
+    let word = site.text
+    var i = 0
+    while word[i] == name[i] {
+        if word[i] == 0 { return false }
+        i += 1
+    }
+    if word[i] == 0 { return name[i + 1] == 0 }
+    if name[i] == 0 { return word[i + 1] == 0 }
+    return equal(word + i + 1, name + i + 1) ||
+        equal(word + i, name + i + 1) || equal(word + i + 1, name + i) ||
+        (word[i] == name[i + 1] && word[i + 1] == name[i] && equal(word + i + 2, name + i + 2))
+}
+
+struct Spelling {
+    name: *u8
+    ambiguous: bool
+}
+
+fn add_spelling(h: *Spelling, name: *u8) {
+    if h.name == null { h.name = name }
+    else if !equal(name, h.name) { h.ambiguous = true }
+}
+
+fn spelling_error(t: *Token, message: *u8, module_path: *u8, hint: *Spelling) {
+    error_prefix(t)
+    put(2, message)
+    put(2, t.text)
+    if module_path != null {
+        put(2, " (")
+        put(2, module_path)
+        put(2, ")")
+    }
+    if hint.name != null && !hint.ambiguous {
+        put(2, ". Did you mean '")
+        put(2, hint.name)
+        put(2, "'?")
+    }
+    put(2, "\n")
+    finish_error(t)
+}
+
+fn unknown_field(t: *Token, ty: *Ty, message: *u8, pattern: bool) {
+    var h = zeroed(Spelling)
+    var field = ty.fields
+    while field != null && !h.ambiguous {
+        if field_visible(field, t) && one_edit(t, field.name.text) {
+            // A pattern needs the constructor in scope. Type.Constructor
+            // and record selections only need the field of this type.
+            if pattern {
+                var probe = *t
+                probe.text = field.name.text
+                let b = visible_name(&probe)
+                if t.resolved == null && b != null && b.global != null &&
+                    b.global.variant != null && (b.global.ty == ty || b.global.ty == ty.family) {
+                    add_spelling(&h, field.name.text)
+                }
+            } else { add_spelling(&h, field.name.text) }
+        }
+        field = field.next
+    }
+    spelling_error(t, message, null, &h)
+}
+
+const HINT_VALUE = 1
+const HINT_CALL = 2
+const HINT_TYPE = 3
+const HINT_MODULE = 4
+const HINT_STAGE = 5
+const HINT_TERM = 6
+
+fn fits_reference(b: *Binding, at: *Token, kind: i64) -> bool {
+    if kind == HINT_MODULE { return b.alias != null }
+    if b.alias != null { return at.next != null && spelled(at.next, ".") }
+    let g = b.global
+    if g == null { return false }
+    if kind == HINT_TYPE { return g.ty != null && g.variant == null && g.init == null }
+    if kind == HINT_TERM {
+        return (g.logic != null && !g.logic.active) || g.higher != null || (g.init == null && logical_data(g.ty)) ||
+            (g.definition != null && g.definition.contract != null && g.definition.contract.integer == null &&
+            !bit_program(g.func))
+    }
+    if g.func != null { return !g.func.startup }
+    if g.logic != null { return g.definition != null && spelled(g.definition.keyword, "def") }
+    if kind == HINT_STAGE { return false }
+    if g.variant != null { return (g.variant.payload != null) == (kind == HINT_CALL) }
+    if g.init != null { return kind == HINT_VALUE || (g.ty != null && callable_type(g.ty)) }
+    if g.ty == null { return false }
+    if kind == HINT_CALL { return g.ty.params != null || g.ty.kind == TY_VECTOR }
+    return (g.ty.kind == TY_RECORD && spelled(at.next, "{")) ||
+        (g.ty.kind == TY_SUM && spelled(at.next, "."))
+}
+
+// Search the same lexical chain as visible_name, including local opens and
+// aliases. The compiler-wide list of declarations also holds private names.
+fn spelling_in_scope(c: *Compiler, q: *Logic, site: *Token, kind: i64, h: *Spelling) {
+    let value = kind == HINT_CALL || kind == HINT_VALUE || kind == HINT_STAGE
+    var builtins: *Module = null
+    if kind == HINT_TYPE { builtins = c.builtins }
+    var probe = *site
+    var m = scope_of(site)
+    while m != null && !h.ambiguous {
+        var i = 0
+        while i < NAME_BUCKETS && !h.ambiguous {
+            var b = m.names[i]
+            while b != null {
+                if one_edit(site, b.name) && fits_reference(b, site, kind) {
+                    probe.text = b.name
+                    if (m == builtins || visible_name(&probe) == b) &&
+                        !(value && has_local_value(c, &probe)) && (q == null || named_assumption(q, &probe) == null) {
+                        add_spelling(h, b.name)
+                    }
+                }
+                b = b.next
+            }
+            i += 1
+        }
+        if m == builtins { break }
+        m = enclosing_module(m)
+        if m == null { m = builtins }
+    }
+}
+
+fn unknown_name(c: *Compiler, t: *Token, message: *u8, kind: i64) {
+    if t.resolved != null || visible_name(t) != null ||
+        (kind == HINT_STAGE && has_local_value(c, t)) {
+        report(t, message, t.text)
+    }
+    var h = zeroed(Spelling)
+    if kind == HINT_TYPE {
+        var a = c.bindings
+        while a != null {
+            if one_edit(t, a.param.name) { add_spelling(&h, a.param.name) }
+            a = a.next
+        }
+    } else if kind != HINT_MODULE {
+        if kind != HINT_STAGE {
+            var l = c.body.locals
+            while l != null && !h.ambiguous {
+                if one_edit(t, l.name.text) && (kind != HINT_CALL || callable_type(l.ty)) &&
+                    lookup_local(c, l.name.text) == l {
+                    add_spelling(&h, l.name.text)
+                }
+                l = l.next
+            }
+        }
+        if c.active != null {
+            var cb = c.active.bound
+            while cb != null {
+                let name = cb.parameter.name.text
+                if one_edit(t, name) && lookup_local(c, name) == null { add_spelling(&h, name) }
+                cb = cb.next
+            }
+        }
+        if kind == HINT_CALL {
+            output_spelling(c, t, "print", &h)
+            output_spelling(c, t, "println", &h)
+        } else if kind == HINT_VALUE {
+            if one_edit(t, "true") { add_spelling(&h, "true") }
+            if one_edit(t, "false") { add_spelling(&h, "false") }
+            if one_edit(t, "null") { add_spelling(&h, "null") }
+        }
+    }
+    spelling_in_scope(c, null, t, kind, &h)
+    spelling_error(t, message, null, &h)
+}
+
+fn output_spelling(c: *Compiler, t: *Token, name: *u8, h: *Spelling) {
+    var probe = *t
+    probe.text = name
+    if one_edit(t, name) && !has_local_value(c, &probe) && visible_name(&probe) == null {
+        add_spelling(h, name)
+    }
+}
+
+fn unknown_term(q: *Logic, t: *Token) {
+    var h = zeroed(Spelling)
+    var a = q.locals
+    while a != null && !h.ambiguous {
+        if a.term.ty != null && one_edit(t, a.name.text) && visible_assumption(q, a) {
+            add_spelling(&h, a.name.text)
+        }
+        a = a.next
+    }
+    if one_edit(t, "true") { add_spelling(&h, "true") }
+    if one_edit(t, "false") { add_spelling(&h, "false") }
+    if one_edit(t, "Bool") { add_spelling(&h, "Bool") }
+    if one_edit(t, "Type") { add_spelling(&h, "Type") }
+    if one_edit(t, "refl") { add_spelling(&h, "refl") }
+    spelling_in_scope(q.compiler, q, t, HINT_TERM, &h)
+    spelling_error(t, "unknown cubical name ", null, &h)
+}
