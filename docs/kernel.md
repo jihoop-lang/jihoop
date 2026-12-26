@@ -171,6 +171,10 @@ word. With `permutation(result, old(a))`, give `int_spec` and `certificate`
 one extra word at the end. The postcondition compares the number of
 occurrences of that word in the two arrays. It holds for **every** word,
 including duplicates. Ordinary fixed-array guards are Booleans.
+[Two ways to sort a triple](../examples/sort_equivalence.jhp) shows how
+to prove two implementations agree. The minimum, maximum and mathematical
+sum determine all three outputs, including repeated entries. The sum
+can exceed the machine range without any runtime addition.
 
 Each slice contributes a length `n: Int64` and a snapshot `a: Int64 -> Int64`
 in place of its source argument. A raw buffer uses the snapshot in the
