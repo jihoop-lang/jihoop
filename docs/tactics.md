@@ -217,6 +217,47 @@ to see the input `Amber` and the unequal endpoints `Green` and `Amber`.
 The number of cases can grow exponentially. The usual
 [checker limits](cubical.md#scope-and-trust) apply.
 
+### Structural induction
+
+`induction t` builds the patterns and induction hypotheses of an ordinary
+match on a local variable. Give one focused block per constructor in
+declaration order, or write a common script to run in every branch.
+
+```jihoop check
+hit Tree { leaf: Tree, fork(l: Tree, r: Tree): Tree }
+
+def mirror(t: Tree) -> Tree by {
+    induction t
+    { exact leaf }
+    { exact fork(ih2, ih) }
+}
+
+theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by {
+    induction t
+    simp
+}
+```
+
+At `fork(l, r)`, the two recursive calls are `ih` and `ih2`. In the proof
+of `mirrorTwice` they instead prove the two smaller equations used by
+`simp`. The common script consumes the rest of the current block. Use
+`{ induction t; simp }` to keep it inside one subgoal.
+
+Fields keep their declared names. The checker introduces a hypothesis
+for each recursive field (`ih`, `ih2`, …) and a dimension for each path
+layer (`i`, `i2`, …). It appends underscores to avoid capturing names.
+Add `trace_state` to see the actual context. All methods must agree on
+the open faces, as in the [torus and truncation example](../examples/induction_cells.jhp).
+
+The tactic also handles finite types, nested folds and indexed families
+at distinct variable indices. It generalizes local variables whose types
+depend on the subject or its indices, including indirect dependencies.
+Use `induction t generalizing n` to let recursive calls take a different
+accumulator, as in [counting leaves](../examples/structural_induction.jhp).
+List several names with spaces. The hypotheses take arguments in context
+order. For fixed indices or dependent simultaneous induction, supply
+the motives with `cases ... return` as in [indexed families](families.md).
+
 ## Paths
 
 ```jihoop check

@@ -211,6 +211,46 @@ theorem zeroOnRight(n: Nat) -> Path(Nat, plusNat(n, zero), n) by {
 `Green`, `Amber`를 볼 수 있습니다. 경우의 수는 지수적으로 늘어날 수 있어
 일반적인 [검사 한도](cubical.md#적용-범위와-신뢰)가 적용됩니다.
 
+### 구조적 귀납법
+
+`induction t`는 지역 변수에 대한 일반 패턴 매칭의 패턴과 귀납 가정을
+생성합니다. 각 생성자에 해당하는 블록을 선언 순서대로 하나씩 적거나
+모든 분기에서 실행할 공통 스크립트를 작성할 수 있습니다.
+
+```jihoop check
+hit Tree { leaf: Tree, fork(l: Tree, r: Tree): Tree }
+
+def mirror(t: Tree) -> Tree by {
+    induction t
+    { exact leaf }
+    { exact fork(ih2, ih) }
+}
+
+theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by {
+    induction t
+    simp
+}
+```
+
+`fork(l, r)` 분기에서 `ih`와 `ih2`는 두 재귀 호출의 결과입니다.
+`mirrorTwice`를 증명할 때는 두 부분 나무에 대한 등식의 증명이 되며
+`simp`가 이들을 사용합니다. 공통 스크립트는 현재 블록의 나머지를 모두
+사용합니다. 한 하위 목표 안에서만 쓰려면 `{ induction t; simp }`로 묶으세요.
+
+필드는 선언할 때의 이름을 유지합니다. 재귀 필드마다 귀납 가정(`ih`,
+`ih2`, …)을, 경로의 각 층마다 차원(`i`, `i2`, …)을 도입합니다. 기존 이름과
+겹치면 밑줄을 덧붙입니다. 실제 문맥은 `trace_state`로 확인할 수 있습니다.
+[원환면과 절단 예제](../../examples/induction_cells.jhp)처럼 모든 분기는
+열린 경계면에서도 서로 일치해야 합니다.
+
+유한 타입, 중첩 재귀를 이용한 접기, 서로 다른 변수를 첨자로 갖는 족도
+지원합니다. 대상 변수나 첨자에 직간접으로 의존하는 타입의 지역 변수를
+자동으로 일반화합니다. [잎 개수 세기](../../examples/structural_induction.jhp)처럼
+재귀 호출마다 다른 누산값을 넘기려면 `induction t generalizing n`을 쓰세요.
+이름을 여러 개 넣을 때는 공백으로 구분합니다. 귀납 가정의 인자 순서는
+문맥을 따릅니다. 첨자가 고정되어 있거나 의존적인 동시 귀납법을 쓸 때는
+[첨자족](families.md)의 `cases ... return`으로 결과 타입을 지정하세요.
+
 ## 경로
 
 ```jihoop check

@@ -1,0 +1,276 @@
+// Revert a telescope before path or structural induction. Later binders can
+// depend on earlier ones. Find the transitive closure oldest first, then
+// abstract in reverse order and reapply the resulting proof to the locals.
+struct InductionLocal {
+    local_var: *Assumption
+    next: *InductionLocal
+}
+
+struct Generalization {
+    binders: *InductionLocal
+    ty: *Term
+    args: *Syntax
+}
+
+fn induction_depends(k: *Kernel, ty: *Term, x: *Term, y: *Term, indices: *Term) -> bool {
+    if k_free(k, ty, x) || (y != null && k_free(k, ty, y)) { return true }
+    var p = indices
+    while p != null {
+        if k_free(k, ty, p.a) { return true }
+        p = p.b
+    }
+    return false
+}
+
+fn add_generalized(q: *Logic, g: *Generalization, a: *Assumption) {
+    g.ty = k_pi(q.k, a.term.val, a.term.ty, g.ty)
+    let arg = syntax(q.compiler, S_NAME, a.name)
+    arg.next = g.args
+    g.args = arg
+}
+
+fn induction_scope(q: *Logic, t: *Token, wanted: *Term, x: *Term, y: *Term, indices: *Term,
+    extra: *Syntax) -> *Generalization {
+    let k = q.k
+    let g = alloc_one(Generalization, k.mem)
+    g.ty = wanted
+    var pending: *InductionLocal = null
+    var it = q.locals
+    while it != null {
+        let v = it.term.val
+        if v.kind == K_VAR && v != x && v != y && !index_variable(indices, v) && v.name == it.name {
+            let item = alloc_one(InductionLocal, k.mem)
+            item.local_var = it
+            item.next = pending
+            pending = item
+        }
+        it = it.next
+    }
+    while pending != null {
+        let item = pending
+        pending = item.next
+        let a = item.local_var
+        let ty = a.term.ty
+        var parent = g.binders
+        while parent != null && !k_free(k, ty, parent.local_var.term.val) {
+            spend(k)
+            parent = parent.next
+        }
+        var selected = extra
+        while selected != null && selected.name != a.name {
+            spend(k)
+            selected = selected.next
+        }
+        if selected != null || parent != null || induction_depends(k, ty, x, y, indices) {
+            item.next = g.binders
+            g.binders = item
+        }
+    }
+    var dep = g.binders
+    while dep != null {
+        let a = dep.local_var
+        if visible_assumption(q, a) { add_generalized(q, g, a) }
+        else if k_free(k, g.ty, a.term.val) {
+            if spelled(t, "path_induction") { error(t, "path_induction cannot generalize a hidden dependency") }
+            error(t, "induction cannot generalize a hidden dependency")
+        }
+        dep = dep.next
+    }
+    return g
+}
+
+fn reintroduce(q: *Logic, site: *Token, binders: *InductionLocal, body: *Syntax) -> *Syntax {
+    var result = body
+    var it = binders
+    while it != null {
+        if visible_assumption(q, it.local_var) {
+            let lambda = syntax(q.compiler, S_LAMBDA, site)
+            lambda.name = it.local_var.name
+            lambda.a = result
+            result = lambda
+        }
+        it = it.next
+    }
+    return result
+}
+
+// The match procedure, including hypothesis types and higher faces, is
+// shared with user-written cases. Generate patterns, never judgments.
+fn induction_argument(q: *Logic, r: *Rewrite, prefix: *u8, n: i64, dim: bool) -> *Syntax {
+    var name = prefix
+    if n > 1 { name = join(q.k.mem, prefix, int_string(q.k.mem, n)) }
+    let x = k_var(q.k, proof_token(q, r.site, name), dim)
+    return rewrite_pattern(q, r, x)
+}
+
+fn induction_pattern(q: *Logic, site: *Token, cell: *Cell) -> *Syntax {
+    spend(q.k)
+    var r = zeroed(Rewrite)
+    r.site = site
+    let arm = syntax(q.compiler, S_BIND, site)
+    arm.name = rewrite_global(q, &r, cell.symbol).site
+    var fields = &arm.b
+    var field = cell.inputs
+    var count = 0
+    while field != null {
+        *fields = rewrite_pattern(q, &r, field.variable)
+        fields = &(*fields).next
+        if rec_input(null, field) { count += 1 }
+        field = field.next
+    }
+    var ty = cell.checked.ty
+    while ty.kind == K_PI { ty = ty.a }
+    var dim = 0
+    while ty.kind == K_PATH {
+        dim += 1
+        *fields = induction_argument(q, &r, "i", dim, true)
+        fields = &(*fields).next
+        ty = ty.a
+    }
+    var ih = &arm.c
+    var n = 0
+    while n < count {
+        n += 1
+        *ih = induction_argument(q, &r, "ih", n, false)
+        ih = &(*ih).next
+    }
+    return arm
+}
+
+fn induction_body(q: *Logic, s: *Syntax, cursor: *Syntax, shared: *Syntax, g: *Generalization) -> *Syntax {
+    var code = shared
+    if code == null {
+        if cursor.a == null || cursor.a.kind != S_BY {
+            error(s.site, "induction needs one block per constructor")
+        }
+        code = cursor.a
+        cursor.a = cursor.a.next
+    }
+    return reintroduce(q, s.site, g.binders, copy_expression(q, code, 0))
+}
+
+fn induction_match(q: *Logic, step: *Syntax, cursor: *Syntax, ty: *Term, g: *Generalization) -> *Syntax {
+    let finite = ty.kind == K_DATA
+    let s = syntax(q.compiler, if finite { S_TABLE } else { S_CASE }, step.site)
+    s.a = syntax(q.compiler, S_NAME, step.name)
+    var shared: *Syntax = null
+    if cursor.a == null || cursor.a.kind != S_BY {
+        shared = syntax(q.compiler, S_BY, step.site)
+        shared.a = cursor.a
+        shared.name = cursor.name
+        if (finite && finite_size(ty.data) > 0) || (!finite && ty.symbol.higher.group.constructors > 0) {
+            cursor.a = null
+        }
+    }
+    var link = &s.b
+    if finite {
+        var n = finite_size(ty.data)
+        while n > 0 {
+            *link = induction_body(q, s, cursor, shared, g)
+            link = &(*link).next
+            n -= 1
+        }
+    } else {
+        // Bind focused scripts in source order. The checker may then
+        // reorder the methods to check earlier constructor boundaries.
+        var member = ty.symbol.higher.group.first
+        while member != null {
+            var cell = member.first
+            while cell != null {
+                let arm = induction_pattern(q, step.site, cell)
+                arm.a = induction_body(q, s, cursor, shared, g)
+                *link = arm
+                link = &arm.next
+                cell = cell.next
+            }
+            member = member.next
+        }
+    }
+    return s
+}
+
+fn induction_variable(q: *Logic, name: *Token) -> *Assumption {
+    let a = named_assumption(q, name)
+    if a == null || a.term.val.kind != K_VAR || a.term.val.name != a.name {
+        error(name, "induction needs a local variable")
+    }
+    return a
+}
+
+fn induction_extra(q: *Logic, first: *Syntax, subject: *Judgment) {
+    var item = first
+    while item != null {
+        let a = induction_variable(q, item.name)
+        if a.term.val == subject.val || k_free(q.k, subject.ty, a.term.val) {
+            error(item.name, "cannot generalize the induction variable or its type parameters")
+        }
+        var before = first
+        while before != item {
+            if before.name == a.name { error(item.name, "duplicate generalizing variable") }
+            before = before.next
+        }
+        item.name = a.name
+        item = item.next
+    }
+}
+
+// Abstract the scrutinee and its indices outside the match. Fresh local
+// variables prevent an old dependent assumption from acquiring a new type
+// when the checker restricts the match to a constructor.
+fn induction_lambda(q: *Logic, t: *Token, g: *Generalization, a: *Assumption, body: *Syntax) -> *Syntax {
+    add_generalized(q, g, a)
+    let lambda = syntax(q.compiler, S_LAMBDA, t)
+    lambda.name = a.name
+    lambda.a = body
+    return lambda
+}
+
+fn tactic_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let t = step.site
+    let x = induction_variable(q, step.name)
+    let ty = x.term.ty
+    if ty.kind != K_HIT && ty.kind != K_DATA {
+        goal_error(q, t, wanted, "induction needs a finite or higher inductive variable")
+    }
+    induction_extra(q, step.a, x.term)
+    var indices: *Term = null
+    if ty.kind == K_HIT {
+        if ty.symbol.higher.group.active {
+            error(t, "cannot match a higher inductive type under construction")
+        }
+        indices = ty.b
+    }
+    var index = indices
+    var inputs: *InductionLocal = null
+    while index != null {
+        let v = index.a
+        if v.kind != K_VAR || v.name == null || index_variable(index.b, v) || k_free(q.k, ty.a, v) {
+            error(t, "induction needs distinct variable indices, use cases with an explicit return clause")
+        }
+        let a = named_assumption(q, v.name)
+        if a == null || a.term.val != v { error(t, "induction needs a visible index") }
+        let input = alloc_one(InductionLocal, q.k.mem)
+        input.local_var = a
+        input.next = inputs
+        inputs = input
+        index = index.b
+    }
+    let g = induction_scope(q, t, wanted, x.term.val, null, indices, step.a)
+    if ty.kind == K_HIT && ty.symbol.higher.group.members > 1 &&
+        induction_depends(q.k, g.ty, x.term.val, null, indices) {
+        error(t, "dependent mutual induction needs cases with an explicit return clause")
+    }
+    let proof = induction_match(q, step, cursor, ty, g)
+    if g.binders == null { return proof }
+    var body = induction_lambda(q, t, g, x, proof)
+    while inputs != null {
+        body = induction_lambda(q, t, g, inputs.local_var, body)
+        inputs = inputs.next
+    }
+    let general = syntax(q.compiler, S_LET, t)
+    general.name = proof_token(q, t, "$general")
+    general.a = quote_term(q, t, g.ty)
+    general.b = body
+    general.c = proof_call(q, general.name, g.args)
+    return general
+}
