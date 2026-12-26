@@ -97,6 +97,13 @@ The server checks libraries without requiring `main` and retries private
 For native projects embedding a `jihoop` source dependency, the server
 uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
+Place the cursor on an underlined `scroe` and open **Quick Fix** in your
+editor to change it to `score`. For `.jhp` files this also works on names
+in proofs, `=` in scalar comparisons and writes to a `let` binding. The
+last fix changes the declaration to `var`. The server offers edits in the
+open file and includes its checked version for clients that support
+`documentChanges`. You choose whether to apply them.
+
 Hover shows declarations, inferred local types and proof goals at tactics.
 Hover over a box or Glue operator to see its checked face diagram.
 The server also provides completion, call signatures, symbols, references,

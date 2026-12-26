@@ -21,6 +21,76 @@ fn formatting(w: *Server, b: *Buffer, d: *Document) -> i64 {
     0
 }
 
+// The checker supplies a single token replacement for this snapshot.
+// Never interpret a client diagnostic or the compiler's prose as an edit.
+fn quick_fix(b: *Buffer, w: *Server, d: *Document, start: i64, end: i64) {
+    let g = d.graph
+    let s = g.problem
+    if d.script || g.complete || g.message == null || g.replacement == null || g.files[s.file] != g.root { return }
+    // Accept a cursor on either edge, or a selection covering part of the error.
+    if start == end {
+        if start < s.start || start > s.start + s.size { return }
+    } else if start >= s.start + s.size || end <= s.start { return }
+    let edit = g.edit
+    let name = g.replacement
+    if edit.size > 256 { return }
+    let before = substring(b.arena, d.text.data + edit.start, edit.size)
+    if equal(name, "==") {
+        if !equal(before, "=") { return }
+    } else if !identifier(name, false) || !identifier(before, false) { return }
+    let title = buffer(b.arena)
+    append_string(title, "Change '")
+    append_string(title, before)
+    append_string(title, "' to '")
+    append_string(title, name)
+    push(title, 39)
+    append_string(b, `{"title":`)
+    json.quote(b, as_c_string(title))
+    append_string(b, `,"kind":"quickfix","diagnostics":[`)
+    diagnostic(b, w, d, s.start, s.size, g.message)
+    append_string(b, `],"edit":{`)
+    if w.versioned_edits {
+        append_string(b, `"documentChanges":[{"textDocument":{"uri":`)
+        json.quote(b, d.uri)
+        append_string(b, `,"version":`)
+        append_int(b, d.version)
+        append_string(b, `},"edits":`)
+    } else {
+        append_string(b, `"changes":{`)
+        json.quote(b, d.uri)
+        push(b, 58)
+    }
+    append_string(b, `[{"range":`)
+    wire.range(b, &d.text, edit.start, edit.start + edit.size, w.bytes)
+    append_string(b, `,"newText":`)
+    json.quote(b, name)
+    append_string(b, if w.versioned_edits { `}]}]}}` } else { `}]}}}` })
+}
+
+fn code_actions(w: *Server, b: *Buffer, d: *Document, params: *json.Value) -> i64 {
+    let range = json.field(params, "range")
+    let start = wire.offset(&d.text, json.field(range, "start"), w.bytes)
+    let end = wire.offset(&d.text, json.field(range, "end"), w.bytes)
+    if start < 0 || end < start { return -32602 }
+    let only = json.field(json.field(params, "context"), "only")
+    var include_fix = only == null
+    if only != null {
+        if only.kind != json.ARRAY { return -32602 }
+        var item = only.first
+        while item != null {
+            let kind = json.text(item)
+            if kind == null { return -32602 }
+            if equal(kind, "quickfix") || kind[0] == 0 { include_fix = true }
+            item = item.next
+        }
+    }
+    let version = json.field(json.field(params, "textDocument"), "version")
+    push(b, 91)
+    if include_fix && (version == null || json.integer(version) == d.version) { quick_fix(b, w, d, start, end) }
+    push(b, 93)
+    0
+}
+
 fn feature(w: *Server, result: *Buffer, method: *u8, params: *json.Value) -> i64 {
     if equal(method, "workspace/symbol") {
         let query = json.get(params, "query")
@@ -33,7 +103,8 @@ fn feature(w: *Server, result: *Buffer, method: *u8, params: *json.Value) -> i64
     let uses = equal(action, "references") || equal(action, "documentHighlight") ||
         equal(action, "rename") || equal(action, "prepareRename")
     if !uses && !equal(action, "hover") && !equal(action, "definition") && !equal(action, "completion") &&
-        !equal(action, "signatureHelp") && !equal(action, "documentSymbol") && !equal(action, "formatting") {
+        !equal(action, "signatureHelp") && !equal(action, "documentSymbol") &&
+        !equal(action, "formatting") && !equal(action, "codeAction") {
         return -32601
     }
     let uri = json.get(json.field(params, "textDocument"), "uri")
@@ -41,6 +112,7 @@ fn feature(w: *Server, result: *Buffer, method: *u8, params: *json.Value) -> i64
     let d = document(w, result.arena, uri)
     if d == null { return 0 }
     let f = d.graph.root
+    if equal(action, "codeAction") { return code_actions(w, result, d, params) }
     if equal(action, "formatting") { return formatting(w, result, d) }
     if equal(action, "documentSymbol") {
         push(result, 91)
