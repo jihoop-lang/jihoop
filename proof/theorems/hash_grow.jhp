@@ -1,0 +1,185 @@
+// Rehash into a separate empty table. The inventory is in reverse
+// copy order so that the fold inserts the lowest address first.
+include "hash_scan.jhp"
+
+def fastPut(routes: Routes, h: Memory, k: Nat, v: Nat) -> Memory {
+    putSlots(h, k, v, seek(k, h, routes(k)))
+}
+
+def reinsert(routes: Routes, out: Memory, slot: Slot) -> Memory {
+    match slot {
+        unused => out
+        tombstone => out
+        binding(k, v) => fastPut(routes, out, k, v)
+    }
+}
+
+def rehash(routes: Routes, old: Memory, order: Route) -> Memory {
+    match order {
+        stop => emptyMemory
+        visit(i, _) with (out) => reinsert(routes, out, old(i))
+    }
+}
+
+def Rebuilt(routes: Routes, r: Route, h: Memory, d: Dictionary) -> Type {
+    Sigma(legal: Legal(routes, h), Sigma(clean: Clean(h), Path(Dictionary, observe(routes, r, h), d)))
+}
+
+theorem cleanWrite(h: Memory, i: Nat, x: Slot, clean: Clean(h), live: Not(deleted(x))) ->
+    Clean(overwrite(h, i, x)) {
+    fn j => eitherTest(matches(j, i), Not(deleted(overwrite(h, i, x, j))),
+        fn yes => transport(path u => Not(deleted(if yes(~u) { x } else { h(j) })), live),
+        fn no => transport(path u => Not(deleted(wroteElse(h, i, x, j, no, ~u))), clean(j)))
+}
+
+theorem cleanPut(h: Memory, k: Nat, v: Nat, c: Choice, clean: Clean(h)) ->
+    Clean(putSlots(h, k, v, c)) by {
+    cases c {
+        full => { exact clean }
+        vacancy(i) => { exact cleanWrite(h, i, binding(k, v), clean, refl) }
+        foundAt(i) => { exact cleanWrite(h, i, binding(k, v), clean, refl) }
+    }
+}
+
+theorem rebuildPut(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    h: Memory, d: Dictionary, ready: Rebuilt(routes, r, h, d), k: Nat, v: Nat) ->
+    Rebuilt(routes, r, fastPut(routes, h, k, v), dictionaryPut(capacity(r), d, k, v)) by {
+    let ok = fst(ready)
+    let clean = fst(snd(ready))
+    let same = snd(snd(ready))
+    let ref = dictionaryPut(capacity(r), d, k, v)
+    let law = dictionaryPutLaw(routes, r, inv, h, ok, k, v, all(k))
+    exact transport(path u => Rebuilt(routes, r, putSlots(h, k, v, fastIndex(routes, h, k, clean, ~u)), ref),
+        (fst(putCorrect(routes, h, k, v, ok)), (cleanPut(h, k, v, findIndex(routes, h, k), clean), by {
+                    trans dictionaryPut(capacity(r), observe(routes, r, h), k, v)
+                    { exact law }
+                    exact path u => dictionaryPut(capacity(r), same(u), k, v)
+                })))
+}
+
+def addSlot(x: Slot, d: Dictionary) -> Dictionary {
+    (addLive(occupied(x), fst(d)), fn k => if stores(k, x) { storedValue(payload(x)) } else { snd(d)(k) })
+}
+
+def Fresh(x: Slot, d: Dictionary) -> Type {
+    (k: Nat) -> Yes(stores(k, x)) -> Path(Value, snd(d)(k), absentValue)
+}
+
+theorem oneMore(limit: Nat, d: Dictionary, k: Nat, v: Nat, fresh: Fresh(binding(k, v), d),
+    room: Yes(less(fst(d), limit))) ->
+    Path(Dictionary, dictionaryPut(limit, d, k, v), addSlot(binding(k, v), d)) by {
+    let no = fresh(k, equalKey(k))
+    let accepted = orRight(definedAt(snd(d)(k)), less(fst(d), limit), room)
+    exact path u => (putSize(fst(d), definedAt(no(u)), accepted(u)),
+        writeValue(d, k, storeValue(v, accepted(u))))
+}
+
+theorem reinsertLaw(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    h: Memory, d: Dictionary, ready: Rebuilt(routes, r, h, d), x: Slot) ->
+    Fresh(x, d) -> Yes(less(addLive(occupied(x), fst(d)), s(capacity(r)))) ->
+    Rebuilt(routes, r, reinsert(routes, h, x), addSlot(x, d)) by {
+    cases x {
+        unused => { intro fresh room; exact ready }
+        tombstone => { intro fresh room; exact ready }
+        binding(k, v) => {
+            intro fresh room
+            exact transport(path u => Rebuilt(routes, r, fastPut(routes, h, k, v),
+                    oneMore(capacity(r), d, k, v, fresh, room, u)),
+                rebuildPut(routes, r, inv, all, h, d, ready, k, v))
+        }
+    }
+}
+
+def UniqueKeys(h: Memory) -> Type { (k: Nat) -> Unique(k, h) }
+
+theorem freshSlot(old: Memory, unique: UniqueKeys(old), i: Nat, rest: Route, once: Not(visits(i, rest))) ->
+    Fresh(old(i), scanned(old, rest)) {
+    fn k => fn hit => scanNone(k, old, rest, fn j => fn p =>
+        deny(stores(k, old(j)), fn other => clash(visits(i, rest),
+                transport(path u => Yes(visits(unique(k, j, i, other, hit, u), rest)), p), once)))
+}
+
+theorem fitsTail(n: Nat, m: Nat, live: Bool) ->
+    Yes(less(addLive(live, n), s(m))) -> Yes(less(n, s(m))) {
+    if live { fn p => lessTrans(n, m, s(m), p, lessNext(m)) } else { fn p => p }
+}
+
+theorem rehashLaw(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    old: Memory, unique: UniqueKeys(old), order: Route) ->
+    Simple(order) -> Yes(less(liveCount(old, order), s(capacity(r)))) ->
+    Rebuilt(routes, r, rehash(routes, old, order), scanned(old, order)) by {
+    cases order {
+        stop => {
+            intro simple room
+            exact (emptyLegal(routes), (fn i => refl, initialDictionary(routes, r)))
+        }
+        visit(i, rest) with (ih) => {
+            intro simple room
+            let tail = ih(snd(simple), fitsTail(liveCount(old, rest), capacity(r), occupied(old(i)), room))
+            exact reinsertLaw(routes, r, inv, all, rehash(routes, old, rest), scanned(old, rest), tail,
+                old(i), freshSlot(old, unique, i, rest, fst(simple)), room)
+        }
+    }
+}
+
+opaque growLaw(prior: Routes, order: Route, src: Inventory(prior, order), old: Memory,
+    ok: Legal(prior, old), routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    fits: Yes(less(liveCount(old, order), s(capacity(r))))) ->
+    Rebuilt(routes, r, rehash(routes, old, order), observe(prior, order, old)) {
+    transport(path u => Rebuilt(routes, r, rehash(routes, old, order),
+            scanDictionary(prior, old, order, src, ok, u)),
+        rehashLaw(routes, r, inv, all, old, fn k => fst(ok(k)), order, fst(src), fits))
+}
+
+// A live copy must actually reach a vacant destination. In particular,
+// lookup cannot fall off the end or overwrite a duplicate during grow.
+def Placed(routes: Routes, h: Memory, x: Slot) -> Type {
+    match x {
+        unused => Trivial
+        tombstone => Trivial
+        binding(k, _) => Yes(freshInsert(seek(k, h, routes(k))))
+    }
+}
+
+def EveryCopy(routes: Routes, old: Memory, order: Route) -> Type {
+    match order {
+        stop => Trivial
+        visit(i, rest) with (tail) => Sigma(copied: tail, Placed(routes, rehash(routes, old, rest), old(i)))
+    }
+}
+
+theorem placedOne(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    h: Memory, d: Dictionary, ready: Rebuilt(routes, r, h, d), x: Slot) ->
+    Fresh(x, d) -> Yes(less(addLive(occupied(x), fst(d)), s(capacity(r)))) ->
+    Placed(routes, h, x) by {
+    cases x {
+        unused => { intro fresh room; exact done }
+        tombstone => { intro fresh room; exact done }
+        binding(k, _) => {
+            intro fresh room
+            let same = snd(snd(ready))
+            let open = transport(path u => Yes(less(fst(same(~u)), capacity(r))), room)
+            trans !definedAt(strip(getEntry(routes, h, k)))
+            { exact fastStatus(routes, r, inv, all, h, k, fst(snd(ready)), open) }
+            trans !definedAt(snd(d)(k))
+            { exact path u => !definedAt(snd(same(u))(k)) }
+            exact path u => !definedAt(fresh(k, equalKey(k), u))
+        }
+    }
+}
+
+opaque placedAll(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    old: Memory, unique: UniqueKeys(old), order: Route) ->
+    Simple(order) -> Yes(less(liveCount(old, order), s(capacity(r)))) ->
+    EveryCopy(routes, old, order) by {
+    cases order {
+        stop => { intro simple room; exact done }
+        visit(i, rest) with (ih) => {
+            intro simple room
+            let fits = fitsTail(liveCount(old, rest), capacity(r), occupied(old(i)), room)
+            let prev = rehashLaw(routes, r, inv, all, old, unique, rest, snd(simple), fits)
+            exact (ih(snd(simple), fits), placedOne(routes, r, inv, all, rehash(routes, old, rest), scanned(old, rest),
+                    prev, old(i), freshSlot(old, unique, i, rest, fst(simple)), room))
+        }
+    }
+}

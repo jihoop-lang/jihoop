@@ -499,6 +499,31 @@ layout with the count at offset 96. It covers clients using these methods
 and treating returned pointers as temporary read-only borrows. The
 optimizer and machine code remain outside this argument.
 
+### Dynamic tables
+
+The [generic map](../lib/std/hashmap.jhp) copies values out of the
+table and reports a fresh insertion with `true`. It has no persistent
+tombstones. The [fast search proof](../proof/theorems/hash_scan.jhp)
+allows lookup to stop at the first non-live entry when the array is
+clean. It covers the empty-table shortcut and the return value on
+replacement. A separate traversal of the physical inventory recovers
+the same values and size as probing a legal array.
+
+[Rehashing](../proof/theorems/hash_grow.jhp) scans that inventory in
+reverse list order so an inventory of descending addresses models the
+increasing copy loop. Every live source entry reaches a fresh slot in
+an initially empty destination with enough capacity and complete probe
+routes. The two arrays can use different homes and sizes. [`growReady`](../proof/theorems/hash_growth.jhp)
+proves that starting with eight slots or doubling leaves room for a
+new entry. `growAndPut` then agrees with an ordinary dictionary update.
+Run `jbuild test hash-growth hash-growth-errors programs/hashmap`.
+
+These results apply to the functional model. For the generic implementation
+they assume stable hashes, equality classes agreeing with the key tags,
+a correct count, complete routes, representable capacity arithmetic and
+successful allocation of separate zeroed storage. They do not verify
+the allocator, callbacks or the choice of when to grow.
+
 ## Compiler model
 
 [The compiler model](../proof/theorems/dispatch.jhp) proves by induction

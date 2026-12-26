@@ -1,0 +1,194 @@
+// The grow loop copies every live source slot once. It does not use
+// source hashes or stop at a gap. This observation matches legal lookup.
+include "hash_history.jhp"
+
+def scanValue(k: Nat, h: Memory, r: Route) -> Value {
+    match r {
+        stop => absentValue
+        visit(i, _) with (tail) => if stores(k, h(i)) { storedValue(payload(h(i))) } else { tail }
+    }
+}
+
+def scanned(h: Memory, r: Route) -> Dictionary {
+    (liveCount(h, r), fn k => scanValue(k, h, r))
+}
+
+def NoCopy(k: Nat, h: Memory, r: Route) -> Type {
+    (i: Nat) -> Yes(visits(i, r)) -> Not(stores(k, h(i)))
+}
+
+theorem scanNone(k: Nat, h: Memory, r: Route) -> NoCopy(k, h, r) ->
+    Path(Value, scanValue(k, h, r), absentValue) by {
+    cases r {
+        stop => { intro none; refl }
+        visit(j, rest) with (ih) => {
+            intro none
+            let miss = none(j, orLeft(matches(j, j), visits(j, rest), equalKey(j)))
+            let tail = ih(fn i => fn p => none(i, orRight(matches(i, j), visits(i, rest), p)))
+            exact path u => if miss(u) { storedValue(payload(h(j))) } else { tail(u) }
+        }
+    }
+}
+
+theorem scanLive(k: Nat, h: Memory, r: Route, unique: Unique(k, h), i: Nat, hit: Yes(stores(k, h(i)))) ->
+    Yes(visits(i, r)) -> Path(Value, scanValue(k, h, r), storedValue(payload(h(i)))) by {
+    cases r {
+        stop => {
+            intro p
+            exact impossible(Path(Value, absentValue, storedValue(payload(h(i)))), clash(false, p, refl))
+        }
+        visit(j, rest) with (ih) => {
+            intro p
+            let a = scanValue(k, h, visit(j, rest))
+            let b = storedValue(payload(h(i)))
+            exact eitherTest(stores(k, h(j)), Path(Value, a, b),
+                fn yes => path u => if yes(u) { storedValue(payload(h(unique(j, i, yes, hit, u)))) }
+                else { scanValue(k, h, rest) },
+                fn miss => by {
+                    let other = flipDifferent(j, i, distinct(j, i, fn t => stores(k, h(t)), miss, hit))
+                    let seen = transport(path u => Yes(eitherKey(other(u), visits(i, rest))), p)
+                    exact path u => if miss(u) { storedValue(payload(h(j))) } else { ih(seen, u) }
+                })
+        }
+    }
+}
+
+theorem scanAnswer(routes: Routes, h: Memory, r: Route, inv: Inventory(routes, r),
+    ok: Legal(routes, h), k: Nat, a: Answer) ->
+    ExactRead(k, h, a) -> Path(Value, scanValue(k, h, r), strip(a)) by {
+    cases a {
+        missing => { intro none; exact scanNone(k, h, r, fn i => fn p => none(i)) }
+        present(i, v) => {
+            intro hit
+            let reached = snd(ok(k))(i, fst(hit))
+            trans storedValue(payload(h(i)))
+            { exact scanLive(k, h, r, fst(ok(k)), i, fst(hit),
+                    snd(inv)(k, i, wasVisited(i, h, routes(k), reached))) }
+            exact path u => storedValue(snd(hit)(u))
+        }
+    }
+}
+
+theorem scanDictionary(routes: Routes, h: Memory, r: Route, inv: Inventory(routes, r),
+    ok: Legal(routes, h)) -> Path(Dictionary, scanned(h, r), observe(routes, r, h)) {
+    path u => (liveCount(h, r), fn k => scanAnswer(routes, h, r, inv, ok, k,
+            getEntry(routes, h, k), exactLookup(routes, h, k, ok), u))
+}
+
+// Dynamic arrays have no tombstones outside a deletion in progress.
+// The faster search returns the first non-live position immediately.
+def deleted(slot: Slot) -> Bool {
+    match slot { unused => false, tombstone => true, binding(_, _) => false }
+}
+
+def Clean(h: Memory) -> Type { (i: Nat) -> Not(deleted(h(i))) }
+
+def seekStep(i: Nat, k: Nat, slot: Slot, tail: Choice) -> Choice {
+    if occupied(slot) { if stores(k, slot) { foundAt(i) } else { tail } } else { vacancy(i) }
+}
+
+def seek(k: Nat, h: Memory, r: Route) -> Choice {
+    match r {
+        stop => full
+        visit(i, _) with (tail) => seekStep(i, k, h(i), tail)
+    }
+}
+
+theorem seekCase(k: Nat, i: Nat, slot: Slot, tail: Choice) -> Not(deleted(slot)) ->
+    Path(Choice, seekStep(i, k, slot, tail),
+    inspect(i, stores(k, slot), occupied(slot), virgin(slot), tail)) by {
+    cases slot {
+        unused => { intro clean; refl }
+        tombstone => { intro bad; exact impossible(Path(Choice, vacancy(i), remember(i, tail)), bad) }
+        binding(_, _) => { intro clean; refl }
+    }
+}
+
+theorem seekLaw(k: Nat, h: Memory, r: Route, clean: Clean(h)) ->
+    Path(Choice, seek(k, h, r), locate(k, h, r)) by {
+    cases r {
+        stop => { refl }
+        visit(i, rest) with (ih) => {
+            trans seekStep(i, k, h(i), locate(k, h, rest))
+            { exact path u => seekStep(i, k, h(i), ih(u)) }
+            exact seekCase(k, i, h(i), locate(k, h, rest), clean(i))
+        }
+    }
+}
+
+theorem fastIndex(routes: Routes, h: Memory, k: Nat, clean: Clean(h)) ->
+    Path(Choice, seek(k, h, routes(k)), findIndex(routes, h, k)) by {
+    trans locate(k, h, routes(k))
+    { exact seekLaw(k, h, routes(k), clean) }
+    exact path u => walkLaw(k, h, routes(k), noSlot, ~u)
+}
+
+theorem fastSpace(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    h: Memory, k: Nat, clean: Clean(h), room: Yes(hasRoom(h, r))) ->
+    Yes(putOK(seek(k, h, routes(k)))) by {
+    trans putOK(findIndex(routes, h, k))
+    { exact path u => putOK(fastIndex(routes, h, k, clean, u)) }
+    trans eitherKey(someEntry(getEntry(routes, h, k)), hasRoom(h, r))
+    { exact putAccepted(routes, r, inv, h, k, all(k)) }
+    exact orRight(someEntry(getEntry(routes, h, k)), hasRoom(h, r), room)
+}
+
+// The generic map skips lookup on an empty table and reports a fresh
+// insertion with true, replacement with false.
+def fastGet(routes: Routes, h: Memory, n: Nat, k: Nat) -> Value {
+    if matches(n, z) { absentValue } else { strip(answer(h, seek(k, h, routes(k)))) }
+}
+
+def freshInsert(c: Choice) -> Bool {
+    match c { full => false, vacancy(_) => true, foundAt(_) => false }
+}
+
+theorem noEntries(h: Memory, c: Choice, n: Nat) -> Path(Nat, addLive(eraseOK(c), n), z) ->
+    Path(Value, absentValue, strip(answer(h, c))) by {
+    cases c {
+        full => { intro count; refl }
+        vacancy(_) => { intro count; refl }
+        foundAt(i) => {
+            intro count
+            exact impossible(Path(Value, absentValue, storedValue(payload(h(i)))), path u => less(z, count(u)))
+        }
+    }
+}
+
+theorem fastGetLaw(routes: Routes, r: Route, inv: Inventory(routes, r), h: Memory,
+    clean: Clean(h), k: Nat) ->
+    Path(Value, fastGet(routes, h, liveCount(h, r), k), strip(getEntry(routes, h, k))) by {
+    let n = liveCount(h, r)
+    let c = findIndex(routes, h, k)
+    let old = strip(getEntry(routes, h, k))
+    let quick = strip(answer(h, seek(k, h, routes(k))))
+    exact eitherTest(matches(n, z), Path(Value, fastGet(routes, h, n, k), old),
+        fn zero => by {
+            trans absentValue
+            { exact path u => if zero(u) { absentValue } else { quick } }
+            exact noEntries(h, c, liveCount(eraseSlots(h, c), r), by {
+                    trans n
+                    { exact eraseCountLaw(routes, r, inv, h, k) }
+                    exact sameKey(n, z, zero)
+                })
+        },
+        fn nonzero => path u => if nonzero(u) { absentValue }
+        else { strip(answer(h, fastIndex(routes, h, k, clean, u))) })
+}
+
+theorem freshChoice(h: Memory, c: Choice) -> Yes(putOK(c)) ->
+    Path(Bool, freshInsert(c), !definedAt(strip(answer(h, c)))) by {
+    cases c {
+        full => { intro bad; exact bad }
+        vacancy(_) => { intro ok; refl }
+        foundAt(_) => { intro ok; refl }
+    }
+}
+
+theorem fastStatus(routes: Routes, r: Route, inv: Inventory(routes, r), all: Entire(routes, r),
+    h: Memory, k: Nat, clean: Clean(h), room: Yes(hasRoom(h, r))) ->
+    Path(Bool, freshInsert(seek(k, h, routes(k))), !definedAt(strip(getEntry(routes, h, k)))) by {
+    trans !definedAt(strip(answer(h, seek(k, h, routes(k)))))
+    { exact freshChoice(h, seek(k, h, routes(k)), fastSpace(routes, r, inv, all, h, k, clean, room)) }
+    exact path u => !definedAt(strip(answer(h, fastIndex(routes, h, k, clean, u))))
+}
