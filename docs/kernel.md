@@ -20,8 +20,9 @@ twice gives the original value of `b`.” The compiler infers that both ends
 are booleans. The full statement is `Path(Bool, flip(flip(b)), b)`.
 
 `by decide` checks the two possible inputs. Replace `flip(flip(b))`
-with `flip(b)` and check again. Look for a value of `b` and the two
-different endpoints in the failed goal. Restore the second flip to fix it.
+with `flip(b)` and check again. The error shows `left = false, right = true`.
+Read the next line, `b : Bool = true`, to find the input. Starting from
+`true`, a single flip gives `false`. Restore the second flip and check again.
 
 ## Return a value with its proof
 

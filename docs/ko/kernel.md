@@ -20,8 +20,9 @@ theorem undo(b: Bool) -> Path(flip(flip(b)), b) by decide
 불리언임을 알아냅니다. 타입까지 쓰면 `Path(Bool, flip(flip(b)), b)`입니다.
 
 `by decide`는 가능한 두 입력을 모두 검사합니다. `flip(flip(b))`를
-`flip(b)`로 바꿔 다시 검사해 보세요. 실패한 목표에서 입력 `b`의 값과 서로
-다른 두 끝점을 찾아보세요. 한 번 더 뒤집도록 고치면 증명이 다시 통과합니다.
+`flip(b)`로 바꿔 다시 검사하면 오류 메시지에 `left = false, right = true`가
+나옵니다. 다음 줄의 `b : Bool = true`가 입력입니다. `true`에서 시작해 한 번만
+뒤집으니 `false`가 됐네요. 한 번 더 뒤집도록 고치고 다시 검사해 보세요.
 
 ## 값과 증명을 함께 돌려주기
 
