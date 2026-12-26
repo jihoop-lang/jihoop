@@ -843,6 +843,28 @@ of paths at one fixed dimension. For `snd`, the second component follows
 visible after normalization. `cubical` and `aesop` can find the relevant
 local paths in either direction and check the whole result family.
 
+For a function of several arguments, `congr h` starts at the applications
+connected by `h`. Here the first proof `p` determines the second goal
+`PathP(path i => Q(i, p(i)), a, b)`.
+
+```jihoop check
+theorem varyingRead(A: Type, B: Type, P: Path(Type, A, B), F: A -> Type, G: B -> Type,
+    Q: PathP(path i => P(i) -> Type, F, G),
+    f: (x: A) -> F(x) -> Bool, g: (y: B) -> G(y) -> Bool,
+    h: PathP(path i => (u: P(i)) -> Q(i, u) -> Bool, f, g),
+    x: A, y: B, p: PathP(P, x, y), a: F(x), b: G(y), q: PathP(path i => Q(i, p(i)), a, b))
+    -> Path(Bool, f(x, a), g(y, b)) by {
+    congr h
+    exact p
+    exact q
+}
+```
+
+If `h` already connects `f(x)` and `g(y)`, only the last argument remains.
+When a later argument requires a different earlier section, `aesop` and
+`cubical` can try another local path, including a loop at an unchanged
+argument.
+
 `simp [lemma, <- p]` repeatedly rewrites using the listed equations,
 then visible local paths. An explicit direction overrides the local
 default. The simplifier can instantiate a parameterized local equation

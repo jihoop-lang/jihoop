@@ -129,15 +129,37 @@ fn rewrite_path(q: *Logic, step: *Syntax) -> *Judgment {
     return path
 }
 
-// A local argument path must have the requested family and induce the
-// requested result at an open dimension. Try both directions even on
-// loops, since equality of the endpoints does not choose an orientation.
-fn section_argument(q: *Logic, line: *Syntax, ty: *Term, f: *Term, search: *ProofSearch) -> *Syntax {
+struct SectionSearch {
+    q: *Logic
+    goal: *Term
+    line: *Syntax
+    search: *ProofSearch
+    remaining: i64
+}
+
+// A candidate for one argument may rule out all later ones. Check the
+// remainder of the application before committing to a particular path.
+fn section_tail(s: *SectionSearch, f: *Term, x: *Term, y: *Term, value: *Term, out: **Syntax) -> bool {
+    let k = s.q.k
+    let next = k_sub(k, f.a, f.x, value)
+    if x.b == null { return k_same(k, next, s.goal.a) }
+    *out = section_argument(s, next, x.b, y.b)
+    return *out != null
+}
+
+fn section_argument(s: *SectionSearch, f: *Term, left: *Term, right: *Term) -> *Syntax {
+    if f.kind != K_PI || s.remaining == 0 { return null }
+    s.remaining -= 1
+    let q = s.q
     let k = q.k
-    let x = ty.b.b
-    let y = ty.c.b
-    if !k_free(k, f.b, ty.x) && k_same(k, x, y) && k_same(k, k_sub(k, f.a, f.x, x), ty.a) {
-        return quote_term(q, line.site, x)
+    let ty = s.goal
+    let x = left.a
+    let y = right.a
+    var tail: *Syntax = null
+    if !k_free(k, f.b, ty.x) && k_same(k, x, y) && section_tail(s, f, left, right, x, &tail) {
+        let fixed = quote_term(q, s.line.site, x)
+        fixed.next = tail
+        return fixed
     }
     let input = k_bind(k, K_PATH, ty.x, f.b, x, y)
     let rev = dim_not(k, ty.x)
@@ -147,24 +169,31 @@ fn section_argument(q: *Logic, line: *Syntax, ty: *Term, f: *Term, search: *Proo
         let a = it
         it = it.next
         let p = a.term.ty
-        if p == null || p.kind != K_PATH || !search_assumption(q, search, a) { continue }
-        if k_same(k, p, input) && k_same(k, k_sub(k, f.a, f.x, k_at(k, a.term.val, ty.x, p)), ty.a) {
-            return proof_at(q, a.name, line.name, false)
+        if p == null || p.kind != K_PATH || !search_assumption(q, s.search, a) { continue }
+        var back = false
+        if !k_same(k, p, input) || !section_tail(s, f, left, right, k_at(k, a.term.val, ty.x, p), &tail) {
+            if !k_same(k, p, inverse) || !section_tail(s, f, left, right, k_at(k, a.term.val, rev, p), &tail) {
+                continue
+            }
+            back = true
         }
-        if k_same(k, p, inverse) && k_same(k, k_sub(k, f.a, f.x, k_at(k, a.term.val, rev, p)), ty.a) {
-            return proof_at(q, a.name, line.name, true)
-        }
+        let arg = proof_at(q, a.name, s.line.name, back)
+        arg.next = tail
+        return arg
     }
     return null
 }
 
-fn observed_section(q: *Logic, line: *Syntax, ty: *Term, a: *Assumption, back: bool, search: *ProofSearch) -> bool {
+fn observed_section(s: *SectionSearch, a: *Assumption, back: bool) -> bool {
+    let q = s.q
     let k = q.k
-    let f = section_head(k, ty, a.term.ty, back)
+    let ty = s.goal
+    var inputs = zeroed(SectionInputs)
+    let f = section_head(k, ty, a.term.ty, back, &inputs)
     if f == null { return false }
     var arg: *Syntax = null
     if f.kind == K_PI {
-        arg = section_argument(q, line, ty, f, search)
+        arg = section_argument(s, f, inputs.left, inputs.right)
         if arg == null { return false }
     } else {
         var result = f.b
@@ -176,7 +205,7 @@ fn observed_section(q: *Logic, line: *Syntax, ty: *Term, a: *Assumption, back: b
         }
         if !k_same(k, result, ty.a) { return false }
     }
-    observe_section(q, line, ty.b, syntax(q.compiler, S_NAME, a.name), back, arg)
+    observe_section(q, s.line, ty.b, syntax(q.compiler, S_NAME, a.name), back, arg)
     return true
 }
 
@@ -188,13 +217,21 @@ fn mapped_section(q: *Logic, t: *Token, ty: *Term, search: *ProofSearch) -> *Syn
     }
     let line = syntax(q.compiler, S_LINE, t)
     line.name = proof_token(q, t, "$map")
-    if x.kind == K_APP && k_same(q.k, x.a, y.a) {
-        let f = candidate_type(q, x.a)
+    var s = zeroed(SectionSearch)
+    s.q = q
+    s.goal = ty
+    s.line = line
+    s.search = search
+    s.remaining = SEARCH_GOALS
+    var inputs = zeroed(SectionInputs)
+    let head = section_inputs(q.k, x, y, null, null, &inputs)
+    if head != null {
+        let f = candidate_type(q, head)
         if f != null && f.kind == K_PI {
-            let arg = section_argument(q, line, ty, f, search)
+            let arg = section_argument(&s, f, inputs.left, inputs.right)
             if arg != null {
                 line.a = syntax(q.compiler, S_CALL, t)
-                line.a.a = quote_term(q, t, x.a)
+                line.a.a = quote_term(q, t, head)
                 line.a.b = arg
                 return line
             }
@@ -205,9 +242,7 @@ fn mapped_section(q: *Logic, t: *Token, ty: *Term, search: *ProofSearch) -> *Syn
         let a = it
         it = it.next
         if a.term.ty == null || a.term.ty.kind != K_PATH || !search_assumption(q, search, a) { continue }
-        if observed_section(q, line, ty, a, false, search) || observed_section(q, line, ty, a, true, search) {
-            return line
-        }
+        if observed_section(&s, a, false) || observed_section(&s, a, true) { return line }
     }
     return null
 }

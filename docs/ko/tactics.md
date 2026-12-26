@@ -822,6 +822,28 @@ theorem action(A: Type, B: Type, P: Path(Type, A, B), F: A -> Type, G: B -> Type
 경로 평가가 남아 있어야 합니다. `cubical`과 `aesop`은 양방향으로
 지역 경로를 찾아 결과 타입족 전체가 맞는지 확인합니다.
 
+인자가 여러 개이면 `congr h`는 `h`가 연결하는 두 함수부터 시작합니다.
+다음 예제에서는 첫 증명 `p`가 둘째 목표
+`PathP(path i => Q(i, p(i)), a, b)`를 결정합니다.
+
+```jihoop check
+theorem varyingRead(A: Type, B: Type, P: Path(Type, A, B), F: A -> Type, G: B -> Type,
+    Q: PathP(path i => P(i) -> Type, F, G),
+    f: (x: A) -> F(x) -> Bool, g: (y: B) -> G(y) -> Bool,
+    h: PathP(path i => (u: P(i)) -> Q(i, u) -> Bool, f, g),
+    x: A, y: B, p: PathP(P, x, y), a: F(x), b: G(y), q: PathP(path i => Q(i, p(i)), a, b))
+    -> Path(Bool, f(x, a), g(y, b)) by {
+    congr h
+    exact p
+    exact q
+}
+```
+
+`h`가 이미 `f(x)`와 `g(y)`를 연결하면 마지막 인자의 경로만 남습니다.
+뒤 인자의 경로가 앞 인자의 다른 경로를 요구할 때는 `aesop`과 `cubical`이
+지역 경로를 다시 찾아볼 수 있습니다. 앞 인자의 두 끝점이 같아도 그 점에서
+시작하고 끝나는 고리를 시도합니다.
+
 `simp [lemma, <- p]`는 지정한 등식과 현재 보이는 지역 경로를 순서대로 찾아
 반복해서 다시 씁니다. 방향을 직접 지정하면 지역 경로의 기본 방향보다
 우선합니다. 귀납 가정처럼 인자를 받는 지역 등식도 인자를 추론해서 적용합니다.
