@@ -97,8 +97,16 @@ The generated program needs no interpreter for paths.
 | `transport(p, x)` | Move `x` from the first end of a path of types to the second. |
 | [`by { ... }`](tactics.md) | Build a term with proof tactics wherever the checker knows the expected type. |
 
-`def`, `theorem` and `opaque` require a result type and a body. Definitions
-can appear in any order. Cycles are rejected. A body can be a
+A transparent definition can be as short as `def flip(on: Bool) = !on`.
+The checker infers `Bool` from `!on`. The [switch example](../examples/learn/switch.jhp)
+uses `flip` in both a proof and a program. A closed finite value such as
+`def start = true` can be used directly in either one. A finite function can
+also be passed to a typed callback.
+
+Write the parameter types of `def`. When the expression needs a result type,
+supply one, as in `def id: Bool -> Bool = fn b => b`. A `theorem` or `opaque`
+always needs an explicit statement. Definitions can appear in any order.
+Cycles are rejected. With a result type, a body can also be a
 [tactic block](tactics.md) or a single expression in braces optionally
 preceded by immutable `let` bindings. Annotations
 on local bindings are optional. Boolean `if` and exhaustive `match`
