@@ -42,6 +42,28 @@ The default applies when the result at each mapped element is a known
 type independent of that element and in the universe of the mapped parameter. A plain case split without
 induction hypotheses needs no traversal.
 
+## Prove a round trip for every tree
+
+In [the tree example](../examples/nested_induction.jhp), `flip` changes
+every Boolean label. To prove that flipping twice returns the original
+tree, give a result family for the tree and another for the list of
+children. At `cons` the two induction hypotheses are a path of trees
+and a path of forests. The following command sequence checks the label
+law, the round trip and a computation on a nonempty branch.
+
+```sh
+out/jihoop check --cubical-proof out/tree.jcube examples/nested_induction.jhp
+out/jihoop check --cubical-goals out/tree.jgoals examples/nested_induction.jhp
+out/jproof out/tree.jcube out/tree.jgoals
+```
+
+The [standalone checker](../proof/cubical/nested.jhp) recovers the
+recursive fields from the generic declarations. It distinguishes two
+occurrences of the same container even when specialization makes their
+arguments equal. It also follows container constructors on the faces of
+a higher inductive type. [Try changing the tree proof](https://jihoop-lang.github.io/jihoop/?example=nested_induction#playground)
+by exchanging `head(i)` and `tail(i)`.
+
 ## Nested function calls
 
 There is a second use of nested recursion. In the Ackermann equation

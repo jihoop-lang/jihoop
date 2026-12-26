@@ -457,6 +457,16 @@ out/jihoop check --cubical-goals out/colors.jgoals examples/mutual_induction.jhp
 out/jproof out/colors.jcube out/colors.jgoals
 ```
 
+For [nested induction](../examples/nested_induction.jhp), `nest 0 0`
+starts at the tree in block 0. The same traversal can start at a forest
+with `nest 0 1`. The checker derives the container applications from the
+signatures in constructor order, numbering inner applications first.
+It verifies the original parameter types, fields, indices and generating
+faces. It then checks the motives for the block and its containers,
+followed by the container methods and finally the block methods.
+An ordinary case split needs no auxiliary methods. See
+[nested recursion](nested.md) for the restrictions on containers.
+
 An [inductive index](inductive.md) contributes its image immediately
 after the index in the motive. The checker reconstructs these binders
 from the headers. In a constructor, the image can use local hypotheses
@@ -726,9 +736,9 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-Nested induction can prevent export, including inside a sealed body.
-The checker never treats an unchecked term as an axiom.
-A proof can use a richer feature if it computes away.
+If a normal form cannot be represented, export fails. This applies
+to sealed bodies as well. The checker never treats an unchecked term
+as an axiom.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
 input nodes. The independent reader has a budget of 500,000 allocations

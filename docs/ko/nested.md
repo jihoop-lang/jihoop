@@ -40,6 +40,28 @@ theorem leafColor : Path(Bool, allGreen(node(Bool, true, nil(Tree(Bool)))), true
 기본 순회는 결과 타입이 원소에 의존하지 않고 순회할 매개변수와 같은 우주에
 있을 때 동작합니다. 귀납 가설 없이 경우만 나누면 순회가 필요하지 않습니다.
 
+## 트리를 두 번 뒤집으면 원래대로 돌아오는 이유
+
+[트리 예제](../../examples/nested_induction.jhp)의 `flip`은 모든 불리언
+표시를 뒤집습니다. 두 번 뒤집은 결과가 원래 트리와 같음을 보이려면 트리와
+자식 목록에 각각 결과 타입을 지정합니다. `cons`의 첫 귀납 가설은 트리
+사이의 경로이고 두 번째 가설은 목록 사이의 경로입니다. 다음 명령으로
+표시 하나에 대한 법칙, 전체 트리에 대한 왕복 법칙, 자식이 있는 가지의
+계산을 함께 검사할 수 있습니다.
+
+```sh
+out/jihoop check --cubical-proof out/tree.jcube examples/nested_induction.jhp
+out/jihoop check --cubical-goals out/tree.jgoals examples/nested_induction.jhp
+out/jproof out/tree.jcube out/tree.jgoals
+```
+
+[독립 검사기](../../proof/cubical/nested.jhp)는 매개변수에 구체적인 타입을
+대입하기 전의 선언에서 재귀 필드를 찾습니다. 같은 컨테이너를 두 번 쓸 때
+대입 후 인수가 같아져도 두 위치를 구분합니다. 고차 귀납 타입의 면에 나타나는
+컨테이너 생성자도 따라갑니다.
+[트리 예제를 열어](https://jihoop-lang.github.io/jihoop/?example=nested_induction#playground)
+`head(i)`와 `tail(i)`를 바꿔 보세요.
+
 ## 중첩 함수 호출
 
 중첩 재귀에는 다른 용도도 있습니다. 아커만 방정식

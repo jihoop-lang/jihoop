@@ -1,0 +1,244 @@
+// A slot represents one container with its generic parameters, for
+// example List(Tree(A)) or List(List(Tree(A))). Indices do not select
+// slots. Keep the parameters abstract until an elimination starts.
+const NEST_LIMIT = 128
+
+struct Nested {
+    slot: i64
+    pattern: *Expr
+    owner: *Inductive
+    mapped: i64
+    targets: [MAX_SCOPE]*Nested
+    next: *Nested
+}
+
+fn fields_of(cell: *Constructor) -> *Expr {
+    var t = cell.signature
+    var i = cell.owner.params
+    while i > 0 { t = t.a; i -= 1 }
+    t
+}
+
+// A whole field may be one of the selected parameter variables.
+// Index the parameter by its distance from the last parameter, before
+// substitution. Specializing two parameters to the same type does not
+// give a nonrecursive field an induction hypothesis.
+fn mapped_field(n: *Nested, dom: *Expr, i: i64) -> bool {
+    dom.kind == VAR && dom.index >= i && ((n.mapped >> (dom.index - i)) & 1) != 0
+}
+
+fn child_slot(n: *Nested, cell: *Constructor, dom: *Expr, i: i64) -> *Nested {
+    if n == null {
+        if cell.nested == null { return null }
+        return cell.nested[i]
+    }
+    if ((cell.recursive >> i) & 1) != 0 { return n }
+    if mapped_field(n, dom, i) { return n.targets[dom.index - i] }
+    null
+}
+
+fn recursive_field(n: *Nested, cell: *Constructor, dom: *Expr, i: i64) -> bool {
+    ((cell.recursive >> i) & 1) != 0 || (n != null && mapped_field(n, dom, i))
+}
+
+fn independent(t: *Expr, forbidden: i64) {
+    if t != null && (t.free & forbidden) != 0 { fatal("nested container depends on a mapped parameter or field") }
+}
+
+// Inspect the original declaration. Checking the type of the resulting
+// application alone would admit Consumer(A) with field A -> Bool.
+fn check_container(k: *State, n: *Nested) {
+    let h = n.owner
+    var header = h.header
+    var i = 0
+    while i < h.params {
+        step(k)
+        independent(header.b, n.mapped >> (h.params - i))
+        header = header.a
+        i += 1
+    }
+    var forbidden = n.mapped
+    while header.kind == PI {
+        step(k)
+        independent(header.b, forbidden)
+        forbidden = forbidden << 1
+        header = header.a
+    }
+    var j = 0
+    while j < h.count {
+        step(k)
+        let cell = h.cells + j
+        var ty = fields_of(cell)
+        forbidden = n.mapped
+        i = 0
+        while i < cell.fields {
+            step(k)
+            let recur = ((cell.recursive >> i) & 1) != 0
+            let mapped = mapped_field(n, ty.b, i)
+            if recur {
+                if ty.b.kind != INDUCTIVE { fatal("recursive path in nested container") }
+                independent(ty.b.c, forbidden)
+            } else if !mapped { independent(ty.b, forbidden) }
+            forbidden = (forbidden << 1) | ((recur || mapped) as i64)
+            ty = ty.a
+            i += 1
+        }
+        if ty.kind != INDUCTIVE { fatal("nested container needs point constructors") }
+        independent(ty.c, forbidden)
+        j += 1
+    }
+}
+
+// Slots are numbered from the inside out, in constructor and field
+// order. A recursive leaf is a uniform application of a peer family.
+fn register_nested(k: *State, root: *Inductive, t: *Expr) -> *Nested {
+    step(k)
+    if t.kind != INDUCTIVE || mentions(k, t.c, root.id) {
+        fatal("nonpositive or dependent inductive field")
+    }
+    let h = k.families[t.index]
+    if h.root == root {
+        uniform(k, h, t, root.params, 0)
+        return null
+    }
+    if !h.complete || h.root != h || h.next != null || h.nested != null {
+        fatal("nested container needs a separate ordinary family")
+    }
+    let pattern = indexed(k, INDUCTIVE, h.id, t.a, t.b, null)
+    var p = root.nested
+    while p != null {
+        step(k)
+        if same(k, p.pattern, pattern) { return p }
+        p = p.next
+    }
+    reserve_node(k)
+    let n = alloc_one(Nested, k.mem)
+    n.owner = h
+    n.pattern = pattern
+    var arg = t.a
+    var header = h.header
+    var i = h.params
+    while arg != null {
+        i -= 1
+        if mentions(k, arg.a, root.id) {
+            if header.b.kind != SORT { fatal("a mapped container parameter must be a type") }
+            n.mapped = n.mapped | (1 << i)
+            n.targets[i] = register_nested(k, root, arg.a)
+        }
+        header = header.a
+        arg = arg.b
+    }
+    if n.mapped == 0 { fatal("missing recursive container parameter") }
+    check_container(k, n)
+    if root.slots == NEST_LIMIT { fatal("too many nested container applications") }
+    root.slots += 1
+    n.slot = root.slots
+    if root.nested == null { root.nested = n } else { root.last_nested.next = n }
+    root.last_nested = n
+    root.discrete = false
+    n
+}
+
+fn nested_field(k: *State, cell: *Constructor, t: *Expr, i: i64, recursive: i64) {
+    if (t.free & recursive) != 0 || mentions(k, t.c, cell.owner.id) {
+        fatal("nested container index depends on recursion")
+    }
+    if t.a == null || (t.a.free & ((1 << i) - 1)) != 0 {
+        fatal("nested container parameter depends on a field")
+    }
+    // Drop the preceding fields. Keep all the outer parameters, in
+    // their declaration order, even in a later member of a mutual block.
+    var generic = indexed(k, INDUCTIVE, t.index, t.a, t.b, null)
+    var j = i
+    while j > 0 { generic = shift(k, generic, -1); j -= 1 }
+    let n = register_nested(k, cell.owner.root, generic)
+    if cell.nested == null { cell.nested = alloc_array(*Nested, k.mem, cell.fields) }
+    cell.nested[i] = n
+}
+
+// A container on a generating face or in an inductive index must
+// itself have an image. Follow only the generic recursive and mapped
+// fields. A neutral function need not preserve the induction data.
+fn nested_boundary(k: *State, h: *Inductive, n: *Nested, value: *Expr, recursive: i64,
+    cell: *Constructor, locals: i64) {
+    step(k)
+    if value.kind == VAR && ((recursive >> value.index) & 1) != 0 {
+        if cell != null {
+            let i = locals - value.index - 1
+            if i < 0 || i >= cell.fields || cell.nested == null || cell.nested[i] != n {
+                fatal("wrong nested field on constructor boundary")
+            }
+        }
+        return
+    }
+    if value.kind != CONSTRUCTOR || !same(k, value.a, shift(k, n.pattern, locals)) {
+        fatal("expected a container constructor or a recursive input")
+    }
+    if cell != null { cell.correct_faces = true }
+    let prior = n.owner.cells + value.index
+    var ty = fields_of(prior)
+    var field = value.b
+    var i = 0
+    while field != null {
+        if recursive_field(n, prior, ty.b, i) {
+            let target = child_slot(n, prior, ty.b, i)
+            if target != null {
+                nested_boundary(k, h, target, field.a, recursive, cell, locals)
+            } else if cell != null {
+                structural_face(k, h, field.a, recursive, cell, locals)
+            } else { structural_index(k, h, field.a, h.params + locals, recursive) }
+        } else if cell == null && ((field.a.free & recursive) != 0 || mentions(k, field.a, h.id)) {
+            fatal("ordinary inductive index argument depends on recursion")
+        }
+        ty = ty.a
+        field = field.b
+        i += 1
+    }
+}
+
+// Specialize a generic pattern using the parameters inferred from the
+// subject. Substitute right to left, lifting each argument past earlier
+// parameters which still have to be removed.
+fn supply_parameters(k: *State, pattern: *Expr, args: *Expr, depth: i64) -> *Expr {
+    if args == null { return pattern }
+    let body = supply_parameters(k, pattern, args.b, depth + 1)
+    plug(k, body, shift(k, args.a, depth))
+}
+
+fn nested_instance(k: *State, n: *Nested, root: *Expr) -> *Expr {
+    let pattern = instance(k, n.pattern, root.b)
+    supply_parameters(k, pattern, root.a, 0)
+}
+
+fn nested_slot(h: *Inductive, slot: i64) -> *Nested {
+    if slot == 0 { return null }
+    var n = h.nested
+    while n != null && n.slot != slot { n = n.next }
+    if n == null { fatal("missing nested container") }
+    n
+}
+
+// Starting from e.g. a list of trees, follow one mapped parameter to
+// find the tree parameters. Check the entire list type afterwards so a
+// second argument cannot silently select different outer parameters.
+fn induction_root(k: *State, h: *Inductive, n: *Nested, ty: *Expr) -> *Expr {
+    if n == null {
+        if !peer(k, h, ty) { fatal("wrong inductive subject") }
+        return ty
+    }
+    if ty.kind != INDUCTIVE || ty.index != n.owner.id { fatal("wrong nested induction subject") }
+    var arg = ty.a
+    var i = n.owner.params
+    while arg != null {
+        i -= 1
+        if ((n.mapped >> i) & 1) != 0 {
+            let root = induction_root(k, h, n.targets[i], arg.a)
+            let actual = indexed(k, INDUCTIVE, ty.index, ty.a, ty.b, null)
+            if !same(k, nested_instance(k, n, root), actual) { fatal("nested subject parameter mismatch") }
+            return root
+        }
+        arg = arg.b
+    }
+    fatal("missing nested induction subject")
+    null
+}

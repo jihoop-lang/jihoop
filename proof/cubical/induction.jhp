@@ -1,37 +1,82 @@
 // A method binds the fields, one induction hypothesis immediately after
 // each recursive field, then the dimensions of a generating cell. The
 // checker derives the entire telescope from the checked signature.
-fn read_induction(r: *Reader, name: *u8) -> *Expr {
-    let h = family_id(r)
-    if !h.complete { fatal("cannot eliminate an incomplete inductive family") }
-    let multi = equal(name, "multi")
-    if h.root != h || multi != (h.next != null) { fatal("wrong inductive block for elimination") }
-    let t = raw(r.k, INDUCTION)
-    t.index = h.id
-    t.a = read_expr(r)
-    var member = h
-    var tail = &t.c
-    while member != null {
-        let mode = if multi { token(r, 3) } else { name }
-        let m = raw(r.k, MOTIVE)
-        if equal(mode, "rec") { m.c = r.k.yes }
-        else if !equal(mode, "ind") { fatal("expected a mutual induction motive") }
-        m.index = member.id
-        m.a = read_expr(r)
-        *tail = m
-        tail = &m.b
-        member = member.next
-    }
-    var link = &t.b
+fn read_motive(r: *Reader, mode: *u8, id: i64) -> *Expr {
+    let m = raw(r.k, MOTIVE)
+    if equal(mode, "rec") { m.c = r.k.yes }
+    else if !equal(mode, "ind") { fatal("expected a mutual induction motive") }
+    m.index = id
+    m.a = read_expr(r)
+    m
+}
+
+fn read_methods(r: *Reader, tail: **Expr, count: i64) -> **Expr {
+    var link = tail
     var i = 0
-    while i < h.count {
+    while i < count {
         let arm = raw(r.k, ARM)
         arm.a = read_expr(r)
         *link = arm
         link = &arm.b
         i += 1
     }
+    link
+}
+
+// Slot zero is the original block. For a traversal, read one more
+// motive and set of methods for each application derived from the
+// signatures. A plain match has no extra motives or nested hypotheses.
+fn read_induction(r: *Reader, name: *u8) -> *Expr {
+    let h = family_id(r)
+    if !h.complete { fatal("cannot eliminate an incomplete inductive family") }
+    let multi = equal(name, "multi")
+    let nested = equal(name, "nest")
+    if h.root != h || (!nested && multi != (h.next != null)) { fatal("wrong inductive block for elimination") }
+    let t = raw(r.k, INDUCTION)
+    t.index = h.id
+    if nested {
+        if h.slots == 0 { fatal("nested induction needs a container") }
+        t.d = indexed(r.k, SLOT, number(r, h.slots), null, null, null)
+    }
+    t.a = read_expr(r)
+    var member = h
+    var tail = &t.c
+    while member != null {
+        let mode = if multi || nested { token(r, 3) } else { name }
+        *tail = read_motive(r, mode, member.id)
+        tail = &(*tail).b
+        member = member.next
+    }
+    if nested {
+        var n = h.nested
+        while n != null {
+            *tail = read_motive(r, token(r, 3), n.owner.id + n.slot * FAMILIES)
+            tail = &(*tail).b
+            n = n.next
+        }
+    }
+    var link = &t.b
+    if nested {
+        var n = h.nested
+        while n != null {
+            link = read_methods(r, link, n.owner.count)
+            n = n.next
+        }
+    }
+    read_methods(r, link, h.count);
     t
+}
+
+fn slot_of(motive: *Expr) -> i64 {
+    if motive.kind == FOCUS { return motive.index }
+    0
+}
+
+fn focus(k: *State, motive: *Expr, slot: i64) -> *Expr {
+    if slot_of(motive) == slot { return motive }
+    let all = if motive.kind == FOCUS { motive.a } else { motive }
+    if slot == 0 { return all }
+    indexed(k, FOCUS, slot, all, null, null)
 }
 
 fn lift(k: *State, t: *Expr, by: i64) -> *Expr {
@@ -100,8 +145,9 @@ fn check_motive(k: *State, c: *Context, m: *MotiveCheck, input: *Expr, header: *
 // A block can mix fixed recursors and dependent eliminators. Keep this
 // choice on each motive even after substitution erases a dependency.
 fn motive_entry(k: *State, motive: *Expr, family: *Expr) -> *Expr {
-    var p = motive
-    while p != null && p.index != family.index { step(k); p = p.b }
+    let id = family.index + slot_of(motive) * FAMILIES
+    var p = if motive.kind == FOCUS { motive.a } else { motive }
+    while p != null && p.index != id { step(k); p = p.b }
     if p == null { fatal("missing inductive motive") }
     p
 }
@@ -196,26 +242,27 @@ fn induct(k: *State, v: *Expr, methods: *Expr, motive: *Expr,
         if hypotheses != null { return local_image(k, v, hypotheses, depth).value }
         return node(k, INDUCTION, v, methods, motive, null)
     }
+    let key = head.index + slot_of(motive) * CELL_LIMIT
     var arm = methods
-    while arm != null && arm.index != head.index { step(k); arm = arm.b }
+    while arm != null && arm.index != key { step(k); arm = arm.b }
     if arm == null { fatal("missing inductive method") }
     k.recursion += 1
     if k.recursion > 512 { fatal("cubical reduction depth exceeded") }
     var method = arm.a
     var field = head.b
-    var mask = k.families[head.a.index].cells[head.index].recursive
     while field != null {
         if method.kind != METHOD { fatal("missing inductive method argument") }
+        let target = method.b
         method = plug(k, method.a, field.a)
-        if (mask & 1) != 0 {
+        if target != null {
             if method.kind != METHOD { fatal("missing induction hypothesis") }
             if (method.a.free & 1) == 0 { method = shift(k, method.a, -1) }
             else {
-                let image = field_image(k, field.a, field.c, methods, motive, hypotheses, depth)
+                let selected = focus(k, motive, target.index)
+                let image = field_image(k, field.a, field.c, methods, selected, hypotheses, depth)
                 method = plug(k, method.a, image)
             }
         }
-        mask = mask >> 1
         field = field.b
     }
     let result = method_dimensions(k, v, method)
@@ -230,6 +277,9 @@ struct ClauseCheck {
     paths: [MAX_SCOPE]*Expr
     hypotheses: Hypotheses
     cell: *Constructor
+    nested: *Nested
+    traverse: bool
+    generic: [MAX_SCOPE]*Expr
     self: *Expr
     methods: *Expr
     motive: *Expr
@@ -294,12 +344,16 @@ fn check_fields(k: *State, c: *Context, m: *ClauseCheck, t: *Expr, ty: *Expr, i:
     var inner = enter(c, ty.b)
     m.levels[i] = c.depth
     var body: *Expr = null
-    if ((m.cell.recursive >> i) & 1) == 0 {
+    let target = child_slot(m.nested, m.cell, m.generic[i], i)
+    var marker: *Expr = null
+    if !recursive_field(m.nested, m.cell, m.generic[i], i) || (target != null && !m.traverse) {
         body = check_fields(k, &inner, m, t.a, ty.a, i + 1)
     } else {
         if t.a.kind != LAMBDA { fatal("expected an induction hypothesis binder") }
         if ty.b.kind == PATH { m.paths[i] = ty.b }
-        let motive = shift(k, m.motive, inner.depth - m.start)
+        let slot = if target == null { 0 } else { target.slot }
+        marker = indexed(k, SLOT, slot, null, null, null)
+        let motive = focus(k, shift(k, m.motive, inner.depth - m.start), slot)
         let methods = lift(k, m.methods, inner.depth - m.start)
         let ih = hypothesis_type(k, variable(k, 0), shift(k, ty.b, 1), motive, methods, &m.hypotheses, inner.depth)
         m.hypotheses.types[c.depth] = ih
@@ -307,23 +361,61 @@ fn check_fields(k: *State, c: *Context, m: *ClauseCheck, t: *Expr, ty: *Expr, i:
         let result = check_fields(k, &scope, m, t.a.a, shift(k, ty.a, 1), i + 1)
         body = node(k, METHOD, result, null, null, null)
     }
-    node(k, METHOD, body, null, null, null)
+    node(k, METHOD, body, marker, null, null)
+}
+
+// The checked method records the target of each recursive field.
+// Keeping that choice on the binder prevents a later substitution
+// from turning a coincidentally equal ordinary field into recursion.
+fn check_clauses(k: *State, c: *Context, n: *Nested, h: *Inductive, self: *Expr,
+    motive: *Expr, methods: *Expr, cursor: **Expr, traverse: bool) -> *Expr {
+    let slot = if n == null { 0 } else { n.slot }
+    var checked = methods
+    var id = 0
+    while id < h.count {
+        var m = zeroed(ClauseCheck)
+        m.id = id
+        m.start = c.depth
+        m.cell = h.cells + id
+        m.nested = n
+        m.traverse = traverse
+        m.self = indexed(k, INDUCTIVE, m.cell.owner.id, self.a, self.b, null)
+        m.methods = checked
+        m.motive = focus(k, motive, slot)
+        if n != null {
+            var generic = fields_of(m.cell)
+            var i = 0
+            while i < m.cell.fields {
+                m.generic[i] = generic.b
+                generic = generic.a
+                i += 1
+            }
+        }
+        let signature = at_parameters(k, m.cell.signature, m.self)
+        let body = check_fields(k, c, &m, (*cursor).a, signature, 0)
+        checked = indexed(k, CLAUSE, slot * CELL_LIMIT + id, body, checked, null)
+        *cursor = (*cursor).b
+        id += 1
+    }
+    checked
 }
 
 fn infer_induction(k: *State, c: *Context, t: *Expr) -> Typed {
     let h = k.families[t.index]
     let subject = infer(k, c, t.a)
-    let ty = subject.ty
-    if !peer(k, h, ty) { fatal("wrong inductive subject") }
+    let start = if t.d == null { 0 } else { t.d.index }
+    let root = induction_root(k, h, nested_slot(h, start), subject.ty)
     var motive: *Expr = null
     var entry = t.c
     while entry != null {
         var m = zeroed(MotiveCheck)
         m.start = c.depth
-        m.self = indexed(k, INDUCTIVE, entry.index, ty.a, ty.b, null)
+        let n = nested_slot(h, entry.index / FAMILIES)
+        let family = k.families[entry.index % FAMILIES]
+        if n == null { m.self = indexed(k, INDUCTIVE, family.id, root.a, root.b, null) }
+        else { m.self = nested_instance(k, n, root) }
         m.prior = motive
         m.fixed = entry.c != null
-        let family = k.families[entry.index]
         let header = at_parameters(k, family.header, m.self)
         let body = check_motive(k, c, &m, entry.a, header, 0, family.recursive_indices)
         motive = indexed(k, MOTIVE, entry.index, body, motive, entry.c)
@@ -331,21 +423,16 @@ fn infer_induction(k: *State, c: *Context, t: *Expr) -> Typed {
     }
     var methods: *Expr = null
     var p = t.b
-    var id = 0
-    while id < h.count {
-        var m = zeroed(ClauseCheck)
-        m.id = id
-        m.start = c.depth
-        m.cell = h.cells + id
-        m.self = indexed(k, INDUCTIVE, m.cell.owner.id, ty.a, ty.b, null)
-        m.methods = methods
-        m.motive = motive
-        let signature = at_parameters(k, m.cell.signature, m.self)
-        let body = check_fields(k, c, &m, p.a, signature, 0)
-        methods = indexed(k, CLAUSE, id, body, methods, null)
-        p = p.b
-        id += 1
+    if t.d != null {
+        var n = h.nested
+        while n != null {
+            let self = nested_instance(k, n, root)
+            methods = check_clauses(k, c, n, n.owner, self, motive, methods, &p, true)
+            n = n.next
+        }
     }
-    let result = motive_result(k, motive, ty, subject.value, methods, null, c.depth)
+    methods = check_clauses(k, c, null, h, root, motive, methods, &p, t.d != null)
+    motive = focus(k, motive, start)
+    let result = motive_result(k, motive, subject.ty, subject.value, methods, null, c.depth)
     typed(induct(k, subject.value, methods, motive, null, c.depth), result)
 }
