@@ -298,6 +298,9 @@ theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
 키가 같은 입력의 상대 순서를 보존한다고 증명합니다.
 [원래 위치 찾기 예제](../../examples/verified_locations.jhp)에서는
 이 성질들로 입력을 순회한 결과와 함수가 반환한 구간을 연결합니다.
+[비교 예제](../../examples/verified_agreement.jhp)에서는 `stableView(c)`와
+[안정 정렬에서 위치의 유일성](structural.md#안정-정렬에서-위치가-유일한-이유)으로
+서로 다른 두 모델의 인덱스와 값이 일치함을 증명합니다.
 
 ## 증명에 부호 없는 정수 쓰기
 

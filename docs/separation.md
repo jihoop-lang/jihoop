@@ -139,6 +139,7 @@ fn main() -> i64 {
 | [matches](../lib/std/verified/matches.jhp) | `sort_equal_range` sorts a writable slice in place and finds all copies of a key. |
 | [scan](../lib/std/verified/scan.jhp) | `next_match` searches a read-only suffix. `next_start` advances past a hit. |
 | [stability](../lib/std/verified/stability.jhp) | [Stable sorts agree](structural.md#why-a-stable-sort-has-unique-positions) on each value and both directions of the permutation, including ties. |
+| [agreement](../lib/std/verified/agreement.jhp) | [Compare the wrapper with two separate calls](structural.md#compare-the-wrapper-with-two-separate-calls) on both cuts and every live position. |
 | [locations](../lib/std/verified/locations.jhp) | [Cursor laws](structural.md) connect the scan to the stable permutation and both binary search bounds. |
 | [cell](../lib/std/verified/cell.jhp) | `exchange` swaps two disjoint writable cells and returns the new first value. |
 

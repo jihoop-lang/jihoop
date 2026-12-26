@@ -387,8 +387,9 @@ uniqueness of the Boolean evidence by path induction. In the example,
 The proofs distinguish the wrapper from the two individual models.
 `composed` shows that their composition satisfies `int_spec(sort_equal_range)`.
 `partition` uses the wrapper's own certificate to classify each index
-in its updated slice. The wrapper model is opaque, so the two results
-are not definitionally equal. Here `correspondence` uses the composition.
+in its updated slice. The wrapper model is opaque. Here `correspondence`
+uses the composition. The [comparison below](#compare-the-wrapper-with-two-separate-calls)
+proves equality of the observations through a path.
 The executable returns just the interval and updates the slice. The
 permutation maps are proof terms, and replay checks the embedded Core.
 
@@ -424,6 +425,57 @@ out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
 out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
 out/jproof out/matches.jcube out/matches.jgoals
 jbuild test matches match-errors match-replay
+```
+
+## Compare the wrapper with two separate calls
+
+[`std.verified.agreement`](../lib/std/verified/agreement.jhp) proves that
+`sort_equal_range` gives the same observable result as `insertion_sort`
+followed by `equal_range`. The proof uses both programs' checked
+contracts. It works for any valid length, an empty slice and missing
+or repeated keys.
+
+- `sameRank` and `sameOrigin` identify the two position maps.
+- `sameOutput` identifies the sorted values. All three theorems ask
+  for a proof of `0 <= i && i < n`. Lookup functions have no specified
+  values outside the slice.
+- `sameRange` identifies the pair of cuts. The proof first transfers
+  the partition to the other sorted output. Testing each partition at
+  the other one's cuts gives inequalities in both directions. A cut
+  may equal `n`, where no array read is necessary.
+
+Project the lower endpoint from the path to compare the first positions.
+
+```jihoop check
+import std.verified.agreement { inserted, sameRange }
+import std.verified.buffer { insertion_sort }
+import std.verified.locations { span }
+import std.verified.ranges { equal_range }
+
+theorem start(n: Int64, a: Int64 -> Int64, key: Int64, ok: int_requires(insertion_sort)(a, n))
+    -> Path(Int64, fst(span(n, a, key)), fst(int_model(equal_range)(n, inserted(n, a), key))) {
+    path t => fst(sameRange(n, a, key, ok)(t))
+}
+```
+
+In the [example](../examples/verified_agreement.jhp), `agreement`
+packages all four paths into one. The path `matches` identifies the
+types of positions in the two returned intervals. When a position
+is transported along this path, `sameIndex` checks by `refl` that its
+index stays fixed. `sameSource` then identifies the original occurrence
+even when multiple elements have the same key.
+
+Run the [playground example](https://jihoop-lang.github.io/jihoop/?example=verified_agreement#playground)
+with `[3, 1, 3, 2]` and key `3`. Both calls give `1 2 3 3` and `[2, 4)`.
+Set the separate search key to zero. The proof now fails at endpoint
+`i1` because the two queries can disagree.
+
+```sh
+out/jihoop run examples/verified_agreement.jhp
+out/jihoop check --cubical-proof out/agreement.jcube examples/verified_agreement.jhp
+out/jihoop check --cubical-goals out/agreement.jgoals examples/verified_agreement.jhp
+out/jproof out/agreement.jcube out/agreement.jgoals
+jbuild test sort-agreement agreement-errors agreement-replay
 ```
 
 ## Enumerate original positions

@@ -374,8 +374,9 @@ theorem fixed(n: Int64, a: Int64 -> Int64, b: Int64 -> Int64,
 래퍼와 개별 함수의 모델을 구분해야 합니다. `composed`는 두 모델의
 합성이 `int_spec(sort_equal_range)`를 만족함을 보입니다. `partition`은
 래퍼 자신의 증명서를 사용해 갱신된 슬라이스의 인덱스를 분류합니다.
-래퍼 모델은 불투명해서 두 결과의 정의적 등식은 성립하지 않습니다.
-여기서 `correspondence`는 두 모델의 합성에 관한 정리입니다. 실행 함수는 슬라이스를
+래퍼 모델은 불투명합니다. 여기서 `correspondence`는 두 모델의 합성에 관한
+정리입니다. [아래 비교](#한-번에-호출한-결과와-따로-호출한-결과-비교)에서는
+관찰한 값이 같음을 경로로 증명합니다. 실행 함수는 슬라이스를
 갱신하고 구간만 반환합니다. 순열을 나타내는 두 함수는 증명 항이며,
 독립 재검사는 증명서에 담긴 Core를 검사합니다.
 
@@ -410,6 +411,56 @@ out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
 out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
 out/jproof out/matches.jcube out/matches.jgoals
 jbuild test matches match-errors match-replay
+```
+
+## 한 번에 호출한 결과와 따로 호출한 결과 비교
+
+[`std.verified.agreement`](../../lib/std/verified/agreement.jhp)는
+`sort_equal_range`를 호출한 결과와 `insertion_sort` 다음에 `equal_range`를
+호출한 결과가 관찰 가능한 범위에서 같음을 증명합니다. 두 프로그램의 검증된
+계약을 사용합니다. 유효한 모든 길이에 적용되며 빈 슬라이스, 찾는 키가 없는
+경우, 같은 키가 여러 개인 경우도 포함합니다.
+
+- `sameRank`와 `sameOrigin`은 각각 정방향과 역방향의 위치가 일치함을 보입니다.
+- `sameOutput`은 정렬된 값이 일치함을 보입니다. 세 정리 모두
+  `0 <= i && i < n`의 증명이 필요합니다. 슬라이스 밖에서는 조회 함수의
+  값이 명세에 정해져 있지 않습니다.
+- `sameRange`는 양쪽이 반환하는 두 경계의 쌍이 같음을 보입니다. 먼저 한쪽
+  출력에 대한 구간 분할 증명을 다른 쪽으로 옮깁니다. 각 분할 조건을 상대편
+  경계에 적용하면 양방향 부등식을 얻습니다. 경계가 `n`과 같을 때도 그 위치의
+  원소를 읽을 필요가 없습니다.
+
+경로에서 하한을 꺼내 두 구간의 시작 위치를 비교할 수 있습니다.
+
+```jihoop check
+import std.verified.agreement { inserted, sameRange }
+import std.verified.buffer { insertion_sort }
+import std.verified.locations { span }
+import std.verified.ranges { equal_range }
+
+theorem start(n: Int64, a: Int64 -> Int64, key: Int64, ok: int_requires(insertion_sort)(a, n))
+    -> Path(Int64, fst(span(n, a, key)), fst(int_model(equal_range)(n, inserted(n, a), key))) {
+    path t => fst(sameRange(n, a, key, ok)(t))
+}
+```
+
+[실행 예제](../../examples/verified_agreement.jhp)의 `agreement`는 네 경로를
+하나로 묶습니다. `matches`는 양쪽 반환 구간에 속하는 위치 타입 사이의
+경로입니다. 위치를 이 경로를 따라 수송해도 인덱스가 그대로라는 사실을
+`sameIndex`에서 `refl`로 확인합니다. `sameSource`는 같은 키가 여러 개라도
+수송한 위치가 원본에서 같은 원소를 가리킨다고 증명합니다.
+
+[실습](https://jihoop-lang.github.io/jihoop/?example=verified_agreement#playground)에서
+`[3, 1, 3, 2]`에 키 `3`을 검색하면 두 방식 모두 `1 2 3 3`과 `[2, 4)`를
+얻습니다. 따로 검색할 때만 키를 0으로 고정해 보세요. 두 검색 결과가 다를 수
+있어 경로의 끝점 `i1`에서 증명이 실패합니다.
+
+```sh
+out/jihoop run examples/verified_agreement.jhp
+out/jihoop check --cubical-proof out/agreement.jcube examples/verified_agreement.jhp
+out/jihoop check --cubical-goals out/agreement.jgoals examples/verified_agreement.jhp
+out/jproof out/agreement.jcube out/agreement.jgoals
+jbuild test sort-agreement agreement-errors agreement-replay
 ```
 
 ## 정렬 전 원본 위치 열거

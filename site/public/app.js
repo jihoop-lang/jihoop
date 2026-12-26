@@ -93,6 +93,11 @@ const experiments = {
     action: ['Include the upper endpoint', '끝점도 포함하기'],
     repair: ['Exclude the upper endpoint', '끝점 제외하기']
   },
+  'examples/verified_agreement.jhp': {
+    change: text => text.replace('int_model(equal_range)(n, inserted(n, a), key)', 'int_model(equal_range)(n, inserted(n, a), 0)'),
+    action: ['Search for zero in the separate call', '따로 검색할 때 키를 0으로 고정'],
+    repair: ['Use the same key', '같은 키로 복원']
+  },
   'examples/verified_locations.jhp': {
     change: text => text.replace('int_model(next_start)(firstHit(n, a, key))', 'firstHit(n, a, key)'),
     action: ['Repeat the first hit', '첫 위치 다시 읽기'],

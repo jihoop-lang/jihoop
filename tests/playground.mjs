@@ -47,6 +47,7 @@ for (const [name, source] of Object.entries(examples)) {
   const result = await compile({name, source})
   assert.equal(result.error, 0, name + '\n' + result.output)
   assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
+  if (name === 'examples/verified_agreement.jhp') assert.equal(result.output, '1 2 3 3  [2, 4)\n')
   if (name === 'examples/verified_interval.jhp') assert.equal(result.output, '-1\n')
   if (name === 'examples/verified_locations.jhp') assert.equal(result.output, '0 2 5\n')
   if (name === 'examples/c_import.jhp') assert.equal(result.output, '42 ms\n')
@@ -103,6 +104,7 @@ for (const [file, before, after, diagnostic] of [
   ['verified_ranges', 'else { r[1] - 1 }', 'else { r[0] }', 'could not prove integer postcondition'],
   ['verified_insertion', 'output(a, n)(i) <= output(a, n)(j)', 'output(a, n)(i) >= output(a, n)(j)', 'first difference at endpoint i0'],
   ['verified_matches', 'j < snd(r)', 'j <= snd(r)', 'no linear refutation'],
+  ['verified_agreement', 'int_model(equal_range)(n, inserted(n, a), key)', 'int_model(equal_range)(n, inserted(n, a), 0)', 'path boundary mismatch at i1'],
   ['verified_locations', 'int_model(next_start)(firstHit(n, a, key))', 'firstHit(n, a, key)', 'cubical type mismatch'],
   ['verified_interval', 'f(i) < f(j)', 'f(i) <= f(j)', 'no linear refutation'],
   ['verified_halves', 'decreases n, 1', 'decreases n, 0', 'recursive measure does not strictly decrease'],

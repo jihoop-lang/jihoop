@@ -309,6 +309,9 @@ Here `fst(fst(c))` gives the ordinary pointwise postcondition.
 `snd(c)` proves that equal input keys retain their relative order under
 that same permutation. The [original positions example](../examples/verified_locations.jhp)
 uses these facts to relate a scan of the input to the returned interval.
+The [comparison example](../examples/verified_agreement.jhp) uses
+`stableView(c)` and [uniqueness of stable positions](structural.md#why-a-stable-sort-has-unique-positions)
+to prove the same indices and values for two distinct models.
 
 ## Unsigned words in proofs
 
