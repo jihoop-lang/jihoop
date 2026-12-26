@@ -525,7 +525,7 @@ verified fn count(n: i64) -> i64
 [카운터 예제](../../examples/verified_counter.jhp)를 확인하세요.
 `while i < n infer`는 `invariant i <= n`과 `decreases n - i`를 제안합니다.
 `i > n`이면 두 값의 역할이 바뀝니다. 양쪽에는 현재 범위의 i64 이름,
-슬라이스 길이 또는 음이 아닌 정수 리터럴을 씁니다. `infer` 뒤에 불변식을 추가하거나
+배열이나 슬라이스의 길이 또는 음이 아닌 정수 리터럴을 씁니다. `infer` 뒤에 불변식을 추가하거나
 `decreases`를 직접 지정할 수 있습니다. 검증기는 초기 조건, 불변식 보존,
 종료성을 모두 검사합니다. 예를 들어 매번 2씩 증가하면 경계를 넘을 수 있어
 종료하는 반복문도 추론에 실패할 수 있습니다.
@@ -607,8 +607,8 @@ out/jproof out/update.jcube out/update.jgoals
 
 ```jihoop check
 verified fn max3(a: [3]i64) -> i64
-    ensures forall(i, 0, 3, result >= a[i])
-    ensures exists(i, 0, 3, result == a[i])
+    ensures forall(i, 0, a.len, result >= a[i])
+    ensures exists(i, 0, a.len, result == a[i])
 {
     var m = a[0]
     if m < a[1] { m = a[1] }
@@ -618,7 +618,8 @@ verified fn max3(a: [3]i64) -> i64
 ```
 
 두 식 모두 하한 이상, 상한 미만의 정수를 본문에서 사용합니다. 양 끝점에는
-0부터 32까지의 정수 리터럴을 씁니다. 묶인 이름은 정수식이나 고정 배열의
+0부터 32까지의 정수 리터럴이나 고정 배열의 길이를 씁니다. 여기서 `a.len`은
+상수 `3`입니다. 묶인 이름은 정수식이나 고정 배열의
 직접 첨자로 쓸 수 있습니다. 펼친 첨자는 모두 배열 범위 안에 있어야 합니다.
 검증기는 각 본문을 논리곱 또는 논리합으로 연결합니다. 빈 범위에서는 첨자 0으로
 한 번 타입을 확인하고 `forall`은 참, `exists`는 거짓으로 처리합니다.

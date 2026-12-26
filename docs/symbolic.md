@@ -535,8 +535,8 @@ and prefix inference as `while i < a.len infer` below.
 Try `out/jihoop check --explain examples/verified_counter.jhp`.
 The [counter](../examples/verified_counter.jhp) uses `while i < n infer`.
 This proposes `invariant i <= n` and `decreases n - i`. For `i > n` the
-roles reverse. Each operand can be an in-scope i64 name, a slice length or
-a nonnegative integer literal. Additional invariants follow `infer`. An explicit
+roles reverse. Each operand can be an in-scope i64 name, an array or slice
+length, or a nonnegative integer literal. Additional invariants follow `infer`. An explicit
 `decreases` replaces the proposed measure. The checker proves entry,
 preservation and termination as usual. A step of two can overshoot,
 so inference can fail even on a terminating loop.
@@ -620,8 +620,8 @@ returning a larger number absent from the input.
 
 ```jihoop check
 verified fn max3(a: [3]i64) -> i64
-    ensures forall(i, 0, 3, result >= a[i])
-    ensures exists(i, 0, 3, result == a[i])
+    ensures forall(i, 0, a.len, result >= a[i])
+    ensures exists(i, 0, a.len, result == a[i])
 {
     var m = a[0]
     if m < a[1] { m = a[1] }
@@ -631,7 +631,8 @@ verified fn max3(a: [3]i64) -> i64
 ```
 
 Both forms bind an integer in the body from the lower endpoint inclusive
-to the upper endpoint exclusive. Endpoints are literals from 0 through 32.
+to the upper endpoint exclusive. Use a literal or a fixed array length
+from 0 through 32 for either endpoint. Here `a.len` is the constant `3`.
 Use the index as an integer or a direct fixed-array subscript. Each expanded
 subscript must be in bounds. The checker expands the body as a conjunction
 or disjunction. Empty ranges give true for `forall` and false for `exists`,
