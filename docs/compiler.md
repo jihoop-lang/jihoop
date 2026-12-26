@@ -172,6 +172,12 @@ and files you want to rename together. The server checks the proposed edit
 and declines it if a known edit requires a closed file or fails to compile.
 Review public API changes in other consumers separately.
 
+In `Point { x, y }`, go to the definition of `x` to see both the local
+and the record field. Renaming `x` here to `left` renames the local and
+writes `x: left`. Renaming the field at its declaration instead writes
+`left: x`. The server also checks references from open files that call
+a generic function.
+
 Completion matches the exact spelling you type. You can rename `square` to
 `제곱` across open files. The new name must be a valid identifier of up to
 256 UTF-8 bytes. If a Script file imports a Unicode name from a `.jhp`

@@ -419,6 +419,113 @@ group lsp "Jihoop language server" {
             assert([len(d.diagnostics) for d in l.diagnostics(msgs, file)] == [1, 1, 1])
         `
     }
+    test shorthand "Navigate both bindings and preserve each side when renaming a record initializer" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/point.jhp"
+            let record = 'struct Point { x: i64, y: i64 }'
+            let literal = 'let point = Point { x, y }'
+            let line = 'println(x, point.x, point.y)'
+            let code = record + '\nlet x = 20\nlet y = 22\n' + literal + '\n' + line
+            let at = literal.find("x")
+            let name = record.find("x")
+            let local = l.span(1, 4, 5)
+            let field = l.span(0, name, name + 1)
+            let shared = l.span(3, at, at + 1)
+            let msgs = l.session(bin, [l.opened(file, code),
+                l.query(1, "definition", file, 3, at), l.query(2, "hover", file, 3, at),
+                l.query(3, "references", file, 0, name), l.query(4, "references", file, 3, at),
+                l.query(5, "rename", file, 3, at, {"newName": "left"}),
+                l.query(6, "rename", file, 0, name, {"newName": "horizontal"}),
+                l.query(7, "prepareRename", file, 3, at),
+                l.query(8, "rename", file, 3, at, {"newName": "y"})])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            assert(l.result(msgs, 1) == [{"uri": file, "range": local}, {"uri": file, "range": field}])
+            assert(l.result(msgs, 2).contents.value == "let x: i64\n\nInitializes Point.x: i64")
+            assert([e.range for e in l.result(msgs, 3)] == [shared, l.span(4, 17, 18)])
+            assert([e.range for e in l.result(msgs, 4)] == [shared, l.span(4, 8, 9)])
+            assert(l.result(msgs, 5).changes[file] == [{"range": local, "newText": "left"},
+                {"range": shared, "newText": "x: left"}, {"range": l.span(4, 8, 9), "newText": "left"}])
+            assert(l.result(msgs, 6).changes[file] == [{"range": field, "newText": "horizontal"},
+                {"range": shared, "newText": "horizontal: x"}, {"range": l.span(4, 17, 18), "newText": "horizontal"}])
+            assert(l.result(msgs, 7) == shared && msgs[-1].error.code == -32803)
+            assert(!exists(tmp + "/point.jhp"))
+        `
+    }
+    test shorthand-module "Expand Korean field names across unsaved files" {
+        use lsp_client
+        script `
+            let lib = "file://" + tmp + "/pixel.jhp"
+            let file = "file://" + tmp + "/image.jhp"
+            let record = 'pub struct Pixel { 색: i64 }'
+            let literal = 'let p = Pixel { 색 }'
+            let code = 'import "pixel.jhp" { Pixel }\nlet 색 = 42\n' + literal + '\nprintln(p.색)'
+            let at = literal.find("색")
+            let start = record.find("색")
+            let field = l.span(0, start, start + 1)
+            let shared = l.span(2, at, at + 1)
+            let msgs = l.session(bin, [l.opened(lib, record), l.opened(file, code),
+                l.query(1, "definition", file, 2, at),
+                l.query(2, "rename", lib, 0, start, {"newName": "채널"}),
+                l.changed(lib, 2, [{"range": field, "text": "채널"}]),
+                l.changed(file, 2, [{"range": shared, "text": "채널: 색"}, {"range": l.span(3, 10, 11), "text": "채널"}]),
+                l.query(3, "definition", file, 2, at)])
+            let defs = l.result(msgs, 1)
+            assert(defs[0].uri == file && defs[1] == {"uri": lib, "range": field})
+            let edits = l.result(msgs, 2).changes
+            assert(edits[lib] == [{"range": field, "newText": "채널"}])
+            assert(edits[file] == [{"range": shared, "newText": "채널: 색"},
+                {"range": l.span(3, 10, 11), "newText": "채널"}])
+            assert(l.diagnostics(msgs, file)[-1].diagnostics == [])
+            assert(l.result(msgs, 3) == {"uri": lib, "range": l.span(0, start, start+2)})
+            assert(!exists(tmp + "/pixel.jhp") && !exists(tmp + "/image.jhp"))
+        `
+    }
+    test shorthand-generic "Deduplicate repeated specializations and decline conflicting field targets" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/box.jhp"
+            let box = 'struct Box(T) { value: T }\nfn pack(value, tag) = Box(i64) { value }\n'
+            let uses = 'println(pack(1, true).value, pack(2, 0).value)'
+            let other = 'struct One { value: i64 }\nstruct Two { value: i64 }\nfn get(box) = box.value\n'
+            let mixed = 'println(get(One { value: 1 }), get(Two { value: 2 }))'
+            let msgs = l.session(bin, [l.opened(file, box + uses),
+                l.query(1, "rename", file, 1, 9, {"newName": "number"}),
+                l.changed(file, 2, [{"text": other + mixed}]),
+                l.query(2, "rename", file, 0, 14, {"newName": "item"})])
+            assert([d.diagnostics for d in l.diagnostics(msgs, file)] == [[], []], str(msgs))
+            assert([e.newText for e in l.result(msgs, 1).changes[file]] == ["number", "value: number"])
+            assert(msgs[-1].error.code == -32803)
+        `
+    }
+    test shorthand-import "Keep a generic initializer checked only from its importer in the field rename" {
+        use lsp_client
+        script `
+            let lib = "file://" + tmp + "/point.jhp"
+            let file = "file://" + tmp + "/main.jhp"
+            let record = 'pub struct Point { x: i64 }\npub fn make(x) = Point { x }'
+            let source = 'import "point.jhp" { make }\nlet p = make(42)'
+            let msgs = l.session(bin, [l.opened(lib, record), l.opened(file, source),
+                l.query(1, "rename", lib, 0, 19, {"newName": "left"})])
+            assert([e.newText for e in l.result(msgs, 1).changes[lib]] == ["left", "left: x"], str(msgs))
+        `
+    }
+    test shared-template "Reject a field rename when two importers specialize the same lookup differently" {
+        use lsp_client
+        script `
+            let lib = "file://" + tmp + "/read.jhp"
+            let first = "file://" + tmp + "/one.jhp"
+            let second = "file://" + tmp + "/two.jhp"
+            let code = 'import "read.jhp" { read }\nstruct Box { value: i64 }\nprintln(read(Box { value: 42 }))'
+            let msgs = l.session(bin, [l.opened(lib, 'pub fn read(box) = box.value'),
+                l.opened(first, code), l.opened(second, code),
+                l.query(1, "references", first, 1, 14),
+                l.query(2, "rename", first, 1, 14, {"newName": "amount"})])
+            assert([d.diagnostics for d in l.diagnostics(msgs, first)] == [[]], str(msgs))
+            assert(len([e for e in l.result(msgs, 1) if e.uri == lib]) == 1)
+            assert(msgs[-1].error.code == -32803)
+        `
+    }
     test recovery "Suggest fields in an unfinished body without replacing the original check" {
         use lsp_client
         script `

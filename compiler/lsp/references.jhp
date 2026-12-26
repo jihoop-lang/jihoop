@@ -16,20 +16,56 @@ fn refers(g: *Graph, link: *Link, target: *File, pos: i64) -> bool {
     dest.file == target.id && dest.start == pos
 }
 
-fn use_ranges(u: *Uses, f: *File, def: *File) -> *vec.Vec(facts.Span) {
+// An imported generic body may be checked only in the importing
+// document. Collect its references from the same source snapshot and
+// recheck any importer that contributed edits.
+struct CheckedSource {
+    file: *File, target: *File, recheck: *Document, next: *CheckedSource
+}
+
+fn imported_uses(u: *Uses, first: *CheckedSource) {
+    let f = first.file
+    if f != f.graph.root || !has_suffix(f.path, ".jhp") || (u.decl.kind != facts.FIELD &&
+        (u.decl.kind != facts.VARIABLE || f != first.target)) { return }
+    var i = 0
+    while i < u.server.count {
+        let g = u.server.documents[i].graph
+        if g != f.graph && g.complete {
+            let other = find_file(g, f.path)
+            if other != null && other.refs != null && other.text.size == f.text.size &&
+                equal_bytes(other.text.data, f.text.data, f.text.size) {
+                let s = alloc_one(CheckedSource, u.output.arena)
+                s.file = other
+                s.target = find_file(g, u.file.path)
+                if u.edited != null { s.recheck = &u.edited.documents[i] }
+                s.next = first.next
+                first.next = s
+            }
+        }
+        i += 1
+    }
+}
+
+fn use_ranges(u: *Uses, first: *CheckedSource) -> *vec.Vec(facts.Span) {
     let ranges = vec.new(facts.Span, u.output.arena)
     let original = u.decl.site
-    if u.include_decl && def == f {
-        vec.push(ranges, original)
-    }
-    var l = f.refs
-    while l != null {
-        if refers(f.graph, l, def, original.start) {
-            let s = l.site
-            let same = s.size == original.size && equal_bytes(f.text.data + s.start, u.decl.name, s.size)
-            if u.rename == null || same { vec.push(ranges, s) }
+    if u.include_decl && first.target == first.file { vec.push(ranges, original) }
+    var source = first
+    while source != null {
+        let f = source.file
+        var l = f.refs
+        while source.target != null && l != null {
+            if refers(f.graph, l, source.target, original.start) {
+                let s = l.site
+                let same = s.size == original.size && equal_bytes(f.text.data + s.start, u.decl.name, s.size)
+                if u.rename == null || same {
+                    vec.push(ranges, s)
+                    if source.recheck != null { source.recheck.dirty = true }
+                }
+            }
+            l = l.next
         }
-        l = l.next
+        source = source.next
     }
     sort.by(vec.view(ranges), earlier)
     ranges
@@ -50,8 +86,8 @@ fn collision(f: *File, u: *Uses) -> bool {
         if equal(e.record.detail, u.rename) { return true }
         e = e.next
     }
-    // Script can compile a call to a dynamically typed value even if
-    // renaming the value accidentally captured a call to a builtin.
+    // A rename must not silently turn a builtin call into an ordinary
+    // call, even when the new program still type-checks.
     e = f.graph.builtins
     while e != null {
         let r = &e.record
@@ -62,19 +98,63 @@ fn collision(f: *File, u: *Uses) -> bool {
     false
 }
 
+// Index only the tokens this rename would edit. A second lookup of
+// the same name is harmless. A field and a local need an explicit
+// initializer. Any other disagreement between specializations is unsafe.
+fn shared_sites(u: *Uses, first: *CheckedSource, ranges: *vec.Vec(facts.Span)) -> *map.Map(i64, *u8) {
+    if !has_suffix(first.file.path, ".jhp") || (u.decl.kind != facts.VARIABLE && u.decl.kind != facts.FIELD) {
+        return null
+    }
+    let a = u.output.arena
+    let sites = map.new(i64, *u8, a, hash_offset, same_offset)
+    var i = 0
+    while i < ranges.len {
+        map.put(sites, ranges.data[i].start, u.rename)
+        i += 1
+    }
+    var expanded: *u8 = null
+    var source = first
+    while source != null {
+        let g = source.file.graph
+        var l = source.file.refs
+        while l != null {
+            if value_or(map.get(sites, l.site.start), null) != null &&
+                (source.target == null || !refers(g, l, source.target, u.decl.site.start)) {
+                if shorthand_peer(g, u.decl, l) == null { u.invalid = true; return null }
+                if expanded == null {
+                    let field = u.decl.kind == facts.FIELD
+                    let key = if field { u.rename } else { u.decl.name }
+                    let value = if field { u.decl.name } else { u.rename }
+                    expanded = join(a, key, join(a, ": ", value))
+                }
+                map.put(sites, l.site.start, expanded)
+            }
+            l = l.next
+        }
+        source = source.next
+    }
+    sites
+}
+
 fn use_file(u: *Uses, f: *File) {
     if u.invalid { return }
     let w = u.server
     let b = u.output
-    let def = find_file(f.graph, u.file.path)
-    if def == null { return }
-    let ranges = use_ranges(u, f, def)
+    var sources = zeroed(CheckedSource)
+    sources.file = f
+    sources.target = find_file(f.graph, u.file.path)
+    imported_uses(u, &sources)
+    if sources.target == null && sources.next == null { return }
+    let ranges = use_ranges(u, &sources)
     if ranges.len == 0 { return }
     let rename = u.rename != null
     var copy: *Buffer = null
+    var shared: *map.Map(i64, *u8) = null
     var prev = 0
     if rename {
         if !f.graph.complete || find_doc(w, f.path) == null || collision(f, u) { u.invalid = true; return }
+        shared = shared_sites(u, &sources, ranges)
+        if u.invalid { return }
         copy = buffer(b.arena)
         if u.count != 0 { push(b, 44) }
         json.quote(b, uri_of(w, b.arena, f))
@@ -95,10 +175,11 @@ fn use_file(u: *Uses, f: *File) {
             append_string(b, "{\"range\":")
             site_range(b, w, f, site)
             if rename {
+                let text = if shared == null { u.rename } else { value_or(map.get(shared, at), u.rename) }
                 append_string(b, ",\"newText\":")
-                json.quote(b, u.rename)
+                json.quote(b, text)
                 append(copy, f.text.data + prev, at - prev)
-                append_string(copy, u.rename)
+                append_string(copy, text)
                 prev = at + site.size
             }
             push(b, 125)
