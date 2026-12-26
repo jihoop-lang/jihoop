@@ -774,14 +774,37 @@ refer to it later with `use 7`. For example, `path bool save 7 true use 7`
 has the same endpoints as `path bool true true`. Each complete expression
 gets its own labels from 0 to 16,383. Labels in one proof cannot occur
 in the statement of another theorem. Forward, cyclic and duplicate
-definitions are rejected. An open term needs the same number and kinds
-of binders at each use. A closed term can move into a different scope.
-The reader counts all indices, including dimensions in discarded
-branches, and checks nesting and binder limits at the expanded depth.
-When both the syntax and the expected type are closed, it can check
-them in the empty context. Reusing a checked result requires identical
-domains, face assumptions, universes, signature and expected type.
-The goals file preserves the exact spelling of labels in statements.
+definitions are rejected. A plain `use` needs the same number and kinds
+of binders for an open expression. A closed expression can move freely.
+
+`rename` copies an open expression into a different scope. For example,
+the proof below builds `(x, fn y => x)`. The saved `v 0` refers to `x`.
+Under the second lambda, `y` is nearest, so the index of `x` is now 1.
+
+```text
+JCUBE 1
+theorem keep 0
+type pi bool sigma bool pi bool bool
+proof lam pair save 0 v 0 lam rename 0 1
+end 1
+```
+
+After the label, list one target index for each distinct free index in
+the saved syntax, nearest first. The targets must be strictly increasing
+and preserve binder kinds. A binder local to the expression stays local.
+Even dimensions absorbed by a meet and variables in discarded branches
+count. The reader checks nesting and binder limits at the expanded depth
+and checks the new syntax against the domains and faces at its use.
+
+When both the syntax and the expected type are closed, the reader can
+check them in the empty context. A cached inference requires identical
+domains, face assumptions, universes and signature. The checker still
+compares each requested type. An introduction checked against an expected
+type can reuse the judgment only at that same type.
+
+Use a matching `jproof` for files with `rename`. Older files using only
+`save` and `use` remain readable. The goals file preserves the exact
+spelling of labels and indices in statements.
 A compiler update can change the positions and numbers of these labels,
 even if the theorem is unchanged. Keep approved goals with their proof
 and review any differences before approving a new export.

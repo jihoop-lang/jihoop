@@ -12,6 +12,7 @@ struct CubeOccurrence {
     term: *Term
     scope: *CubeScope
     depth: i64
+    outer: i64
     offset: i64
     number: i64
     next: *CubeOccurrence
@@ -20,6 +21,7 @@ struct CubeOccurrence {
 
 struct CubeSharing {
     start: i64
+    references: i64
     mem: *Arena
     slots: **CubeOccurrence
     scopes: [61]*CubeScope
@@ -35,22 +37,56 @@ fn cube_scope(s: *CubeSharing, depth: i64, x: *Term) {
     s.scopes[depth + 1] = scope
 }
 
-// De Bruijn indices must agree for every free variable. Unrelated
-// binders may differ in name but must keep their interval/term kind.
-fn cube_same_scope(t: *Term, saved: *CubeScope, current: *CubeScope) -> bool {
-    var a = saved
-    var b = current
-    while a != b {
-        let x = a.variable
-        let y = b.variable
-        if x != y {
-            if (x != null && x.kind == K_DIM) != (y != null && y.kind == K_DIM) { return false }
-            if (x != null && k_free(null, t, x)) || (y != null && k_free(null, t, y)) { return false }
+// The saved scope lists binders from nearest to farthest. Transfer
+// only variables actually written in the certificate. Preserve both
+// their identity and their order even across extra inner binders.
+// Return -1 for a mismatch, zero for plain use, or a mask of targets.
+fn cube_renaming(w: *CubeExport, saved: *CubeOccurrence) -> i64 {
+    if saved.outer == 0 { return 0 }
+    var level = saved.depth
+    var scope = saved.scope
+    var same = level == w.size
+    var target = 0
+    var previous = w.size
+    while level > 0 {
+        level -= 1
+        let x = scope.variable
+        if (saved.outer & (1 << level)) != 0 {
+            var next = w.size
+            while next > 0 && w.binders[next - 1] != x { next -= 1 }
+            if next == 0 || next > previous { return -1 }
+            previous = next - 1
+            if previous != level { same = false }
+            target = target | (1 << previous)
+        } else if same {
+            let y = w.binders[level]
+            if (x != null && x.kind == K_DIM) != (y != null && y.kind == K_DIM) { same = false }
         }
-        a = a.outer
-        b = b.outer
+        scope = scope.outer
     }
-    true
+    if same { 0 } else { target }
+}
+
+fn cube_use(w: *CubeExport, item: *CubeOccurrence, target: i64) {
+    let s = w.sharing
+    if item.number == 0 {
+        s.count += 1
+        item.number = s.count
+    }
+    if target == 0 {
+        s.references = s.references | item.outer
+        append_string(w.output, " use")
+        cube_number(w.output, item.number - 1)
+        return
+    }
+    s.references = s.references | target
+    append_string(w.output, " rename")
+    cube_number(w.output, item.number - 1)
+    var i = 0
+    while i < w.size {
+        if (target & (1 << (w.size - 1 - i))) != 0 { cube_number(w.output, i) }
+        i += 1
+    }
 }
 
 fn cube_seen(w: *CubeExport, t: *Term) -> bool {
@@ -65,9 +101,7 @@ fn cube_seen(w: *CubeExport, t: *Term) -> bool {
         var i = 0
         while i < w.size { cube_scope(s, i, w.binders[i]); i += 1 }
     }
-    // A closed expression has the same indices under every telescope.
-    let depth = if t.free == null { 0 } else { w.size }
-    let hash = t.node_id * 2654435761 + depth * 2246822519
+    let hash = t.node_id * 2654435761
     let id = (hash >> (32 - CUBE_SHARE_BITS)) & (CUBE_SHARE_SLOTS - 1)
     // A collision with an unrelated term should not unshare an
     // entire proof. Bound the scan even when many scopes disagree.
@@ -75,16 +109,13 @@ fn cube_seen(w: *CubeExport, t: *Term) -> bool {
     let scope = s.scopes[w.size]
     var n = 0
     while found != null && n < 8 {
-        if found.term == t && found.depth == depth &&
-            (t.free == null || cube_same_scope(t, found.scope, scope)) {
-            if found.number == 0 {
-                if s.count == CUBE_SHARE_SLOTS { return false }
-                s.count += 1
-                found.number = s.count
+        if found.term == t {
+            let target = cube_renaming(w, found)
+            if target >= 0 {
+                if found.number == 0 && s.count == CUBE_SHARE_SLOTS { return false }
+                cube_use(w, found, target)
+                return true
             }
-            append_string(w.output, " use")
-            cube_number(w.output, found.number - 1)
-            return true
         }
         found = found.prior
         n += 1
@@ -93,7 +124,7 @@ fn cube_seen(w: *CubeExport, t: *Term) -> bool {
     item.prior = s.slots[id]
     item.term = t
     item.scope = scope
-    item.depth = depth
+    item.depth = w.size
     item.offset = w.output.len
     if s.first == null { s.first = item } else { s.last.next = item }
     s.last = item
