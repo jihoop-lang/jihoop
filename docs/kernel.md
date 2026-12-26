@@ -203,6 +203,11 @@ If the entry contract mentions a quantified index, its entire predicate
 instead takes a proof at every nonnegative index. Pair these parts on
 the right. [Binary and linear search](../examples/search_equivalence.jhp)
 use the same sortedness hypothesis and prove equal insertion positions.
+The [equal range example](../examples/verified_ranges.jhp) returns a
+two-word array from a slice search. Its model has type
+`Sigma(lo: Int64, Int64)`. The proof checks each proposed boundary
+with both certificates before combining the two paths into one path
+of pairs.
 
 For a pointwise postcondition, append `i` to `int_spec` and append `i` and
 a proof of `0 <= i` to `certificate`. The conclusion retains the range

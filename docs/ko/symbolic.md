@@ -560,6 +560,42 @@ verified fn first(a: []i64) -> i64
 템플릿을 호출할 수 있습니다. `pub`으로 공개한 뒤 일반 모듈처럼 가져오면 됩니다.
 실행 코드에는 남지 않습니다.
 
+### 키가 나타나는 구간 찾기
+
+[`std.verified.ranges`](../../lib/std/verified/ranges.jhp)는 `lower_bound`,
+`upper_bound`, `equal_range`를 제공합니다. 세 함수 모두 정렬된 `[]i64`를
+받습니다. 앞의 두 함수는 키와 같은 값들 바로 앞과 바로 뒤의 삽입 위치를
+각각 돌려줍니다. `upper_bound`는 키와 직접 비교하므로
+`9223372036854775807`도 검색할 수 있습니다.
+
+`equal_range(a, key)`는 `0 <= lo <= hi <= a.len`을 만족하는 원소 두 개짜리
+배열 `[lo, hi]`를 돌려줍니다. `lo` 앞의 값은 키보다 작고 `[lo, hi)` 안에서는
+키와 같으며 `hi`부터는 키보다 큽니다. `[1, 2, 2, 4]`에서 `2`를 찾으면
+`[1, 3]`, `3`을 찾으면 `[3, 3]`을 얻습니다. 두 위치의 차이가 일치하는
+원소의 개수입니다. 이 개수가 양수이면 마지막 원소의 위치는 `hi - 1`입니다.
+
+```jihoop check
+import std.verified.ranges { equal_range }
+
+verified fn last_match(a: []i64, key: i64) -> i64
+    requires sorted(a)
+    ensures search_result(a, key, result)
+    ensures forall(i, 0, a.len, a[i] != key || i <= result)
+{
+    let r = equal_range(a, key)
+    if r[0] == r[1] { -1 } else { r[1] - 1 }
+}
+```
+
+두 번째 이진 탐색은 `a[lo..]`에서 수행합니다. 이 탐색의 결과는 상대
+위치이므로 `equal_range`는 `lo`를 더해 `hi`를 구합니다.
+[예제](../../examples/verified_ranges.jhp)는 두 경계가 전체 슬라이스를 두 번
+검색한 결과와 같음을 증명합니다. 유효한 인덱스가 구간 안에 있을 필요충분조건이
+해당 원소가 키와 같다는 것도 보입니다.
+[실습](https://jihoop-lang.github.io/jihoop/?example=verified_ranges#playground)에서
+구간이 비어 있지 않을 때 `r[0]`을 돌려주도록 바꿔 보세요. 그 위치의 값은
+키와 같지만 뒤에 같은 값이 더 있으면 마지막 사후조건을 만족하지 못합니다.
+
 ## 증명 확인하기
 
 ```sh

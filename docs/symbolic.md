@@ -575,6 +575,42 @@ A shared `ghost` accepts the same integer parameters as local templates
 and can call previously declared templates. Export it with `pub` and use
 ordinary imports. Ghosts are erased.
 
+### Find all copies of a key
+
+[`std.verified.ranges`](../lib/std/verified/ranges.jhp) exports `lower_bound`,
+`upper_bound` and `equal_range`. All three require a sorted `[]i64`.
+The first two return the insertion positions before and after equal keys.
+`upper_bound` compares against the key directly, even at `9223372036854775807`.
+
+`equal_range(a, key)` returns a two-element array `[lo, hi]` with
+`0 <= lo <= hi <= a.len`. Elements before `lo` are smaller, elements
+in `[lo, hi)` equal the key and those from `hi` onward are larger.
+For `[1, 2, 2, 4]`, the answer is `[1, 3]` for `2` and `[3, 3]` for `3`.
+Subtract the endpoints to count the matches. When the count is positive,
+the last match is at `hi - 1`.
+
+```jihoop check
+import std.verified.ranges { equal_range }
+
+verified fn last_match(a: []i64, key: i64) -> i64
+    requires sorted(a)
+    ensures search_result(a, key, result)
+    ensures forall(i, 0, a.len, a[i] != key || i <= result)
+{
+    let r = equal_range(a, key)
+    if r[0] == r[1] { -1 } else { r[1] - 1 }
+}
+```
+
+The second binary search runs on `a[lo..]`. It returns a relative
+position, so `equal_range` adds `lo` to recover `hi`. The
+[example](../examples/verified_ranges.jhp) proves that both endpoints
+agree with two full searches and that a live index belongs to the
+interval exactly when its element equals the key. In the
+[playground](https://jihoop-lang.github.io/jihoop/?example=verified_ranges#playground),
+try returning `r[0]` for a nonempty interval. It is a match, but a later
+copy can violate the last postcondition.
+
 ## Inspect a proof
 
 ```sh

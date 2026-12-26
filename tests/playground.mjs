@@ -97,6 +97,7 @@ for (const [file, before, after, diagnostic] of [
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
   ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],
   ['nested_induction', 'head(i), tail(i)', 'tail(i), head(i)', 'cubical type mismatch (List(Tree) != Tree)'],
+  ['verified_ranges', 'else { r[1] - 1 }', 'else { r[0] }', 'could not prove integer postcondition'],
   ['verified_halves', 'decreases n, 1', 'decreases n, 0', 'recursive measure does not strictly decrease'],
   ['word_laws', 'bv_decide only [l, h]', 'bv_decide only [l]', 'bit-vector counterexample']
 ]) {

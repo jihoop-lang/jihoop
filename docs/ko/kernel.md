@@ -199,6 +199,9 @@ theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
 인덱스에서 따로 증명합니다. 이 부분들도 오른쪽으로 결합한 쌍으로 묶습니다.
 [이진 탐색과 선형 탐색](../../examples/search_equivalence.jhp)은 같은
 정렬 가정을 사용해 두 삽입 위치가 같음을 증명합니다.
+[일치 구간 예제](../../examples/verified_ranges.jhp)는 슬라이스를 검색해
+두 워드 배열을 반환합니다. 모델의 타입은 `Sigma(lo: Int64, Int64)`입니다.
+각 경계 후보에서 두 증명서를 적용해 얻은 경로들을 쌍의 경로로 합칩니다.
 
 원소별 사후조건에는 `int_spec`의 끝에 `i`를 붙입니다. `certificate`에는
 `i`와 `0 <= i`의 증명을 붙입니다. 결론에는 범위 검사가 남습니다. 예제의

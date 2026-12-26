@@ -63,6 +63,11 @@ const experiments = {
     action: ['Swap the tree and forest', '트리와 자식 목록 바꾸기'],
     repair: ['Restore the arguments', '인수 순서 복원']
   },
+  'examples/verified_ranges.jhp': {
+    change: text => text.replace('else { r[1] - 1 }', 'else { r[0] }'),
+    action: ['Return the first match', '첫 번째 위치 반환'],
+    repair: ['Return the last match', '마지막 위치 반환']
+  },
   'examples/verified_halves.jhp': {
     change: text => text.replace('decreases n, 1', 'decreases n, 0'),
     action: ['Give both calls the same rank', '두 호출의 순위를 같게 하기'],
