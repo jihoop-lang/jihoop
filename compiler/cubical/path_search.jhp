@@ -84,37 +84,75 @@ fn path_chain(q: *Logic, t: *Token, wanted: *Term, search: *ProofSearch) -> *Syn
     return null
 }
 
-// Build congruence through projections, path applications and functions.
-// Distinct heads need their own path, just like differing arguments.
+fn lifted_subject(q: *Logic, g: *Congruence, x: *Term, y: *Term, motion: *Term) -> *Syntax {
+    let ty = candidate_type(q, x)
+    if ty == null || !k_same(q.k, ty, candidate_type(q, y)) { return null }
+    // Extensionality here would recreate the application or projection
+    // we just removed. Require evidence for a distinct head instead.
+    var proof: *Syntax = null
+    if g.automatic && motion == null && !k_same(q.k, x, y) &&
+        (ty.kind == K_PI || ty.kind == K_PATH || ty.kind == K_SIGMA) {
+        let goal = k_bind(q.k, K_PATH, g.axis, ty, x, y)
+        proof = path_chain(q, g.line.site, goal, null)
+        if proof == null { proof = path_law(q, g.line.site, goal, null) }
+        if proof == null { return null }
+    }
+    let value = congr_arg(q, g, ty, x, y, motion)
+    if proof != null { g.last.b = proof }
+    return value
+}
+
+// Retain the entire moving prefix. For f(a, b), the second domain
+// uses the value of the first path at the open dimension. A projection
+// or path evaluation can in turn supply the function for another call.
 fn lifted_path(q: *Logic, g: *Congruence, x: *Term, y: *Term, outer: bool) -> *Syntax {
     let k = q.k
     let t = g.line.site
-    if k_same(k, x, y) { return quote_term(q, t, x) }
-    let tag = x.kind
-    if tag == y.kind {
-        if tag == K_FST || tag == K_SND {
-            let p = lifted_path(q, g, x.a, y.a, false)
-            if p == null { return null }
-            return proof_call(q, proof_token(q, t, if tag == K_FST { "fst" } else { "snd" }), p)
-        }
-        if tag == K_APP || (tag == K_AT && k_same(k, x.b, y.b)) {
-            let f = lifted_path(q, g, x.a, y.a, false)
-            if f == null { return null }
-            let call = syntax(q.compiler, S_CALL, t)
-            call.a = f
-            if tag == K_AT { call.b = quote_term(q, t, x.b) }
-            else {
-                let ty = neutral_type(q, x.a, null)
-                if ty == null || ty.kind != K_PI { return null }
-                call.b = congr_arg(q, g, ty.b, x.b, y.b)
-            }
-            return call
-        }
+    let guided = g.remaining > 0
+    var motion: *Term = null
+    if guided {
+        g.remaining -= 1
+        motion = g.route.args[g.remaining]
     }
-    if outer { return null }
-    let ty = candidate_type(q, x)
-    if ty == null || !k_same(k, ty, candidate_type(q, y)) { return null }
-    return congr_arg(q, g, ty, x, y)
+    if !guided && k_same(k, x, y) {
+        g.point = x
+        g.fiber = candidate_type(q, x)
+        return quote_term(q, t, x)
+    }
+    let tag = x.kind
+    if tag == y.kind && (tag == K_FST || tag == K_SND || tag == K_APP ||
+        (tag == K_AT && k_same(k, x.b, y.b))) {
+        var head: *Syntax = null
+        if tag != K_APP && (!g.automatic || guided) {
+            head = lifted_subject(q, g, x.a, y.a, motion)
+        }
+        if head == null { head = lifted_path(q, g, x.a, y.a, false) }
+        let ty = g.fiber
+        let f = g.point
+        if head == null || ty == null { return null }
+        if tag == K_FST || tag == K_SND {
+            if ty.kind != K_SIGMA { return null }
+            g.point = k_proj(k, tag, f)
+            g.fiber = if tag == K_FST { ty.b } else { k_sub(k, ty.a, ty.x, k_proj(k, K_FST, f)) }
+            return proof_call(q, proof_token(q, t, if tag == K_FST { "fst" } else { "snd" }), head)
+        }
+        let call = syntax(q.compiler, S_CALL, t)
+        call.a = head
+        if tag == K_AT {
+            if ty.kind != K_PATH { return null }
+            call.b = quote_term(q, t, x.b)
+            g.fiber = k_sub(k, ty.a, ty.x, x.b)
+            g.point = k_at(k, f, x.b, ty)
+        } else {
+            if ty.kind != K_PI { return null }
+            call.b = congr_arg(q, g, ty.b, x.b, y.b, motion)
+            g.fiber = k_sub(k, ty.a, ty.x, g.point)
+            g.point = k_app(k, f, g.point)
+        }
+        return call
+    }
+    if outer || !g.automatic { return null }
+    return lifted_subject(q, g, x, y, null)
 }
 
 fn cubical_again(q: *Logic, step: *Syntax) -> *Syntax {
@@ -133,13 +171,13 @@ fn cubical_congr(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *S
     let x = wanted.b
     let y = wanted.c
     var result: *Syntax = null
-    if x.kind == K_CELL && y.kind == K_CELL && x.symbol == y.symbol && k_same(q.k, x.a, y.a) {
+    if congr_constructor(q.k, wanted) {
         result = tactic_congr(q, step, cursor, wanted)
     } else {
         var g = zeroed(Congruence)
-        g.cursor = cursor
-        g.line = syntax(q.compiler, S_LINE, t)
-        g.line.name = proof_token(q, t, "$dim")
+        congr_start(q, &g, t, cursor, wanted)
+        if g.route == null && !constant_equation(q.k, wanted) &&
+            (wanted.a.kind == K_PATH || wanted.a.kind == K_PI || wanted.a.kind == K_SIGMA) { return null }
         g.line.a = lifted_path(q, &g, x, y, true)
         if g.line.a == null || g.last == null { return null }
         g.last.c = g.line
@@ -147,7 +185,7 @@ fn cubical_congr(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *S
     }
     var bind = result
     while bind.kind == S_LET {
-        bind.b = cubical_again(q, step)
+        if bind.b.kind == S_GOAL { bind.b = cubical_again(q, step) }
         bind = bind.c
     }
     return result
@@ -185,10 +223,8 @@ fn tactic_cubical(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *
     if chain != null { return chain }
     let law = path_law(q, t, wanted, null)
     if law != null { return law }
-    if constant_equation(k, wanted) {
-        let congr = cubical_congr(q, step, cursor, wanted)
-        if congr != null { return congr }
-    }
+    let congr = cubical_congr(q, step, cursor, wanted)
+    if congr != null { return congr }
     if wanted.a.kind == K_PATH || wanted.a.kind == K_PI || wanted.a.kind == K_SIGMA {
         let s = tactic_ext(q, syntax(q.compiler, S_TACTIC, t), cursor, wanted)
         s.a = cubical_again(q, step)

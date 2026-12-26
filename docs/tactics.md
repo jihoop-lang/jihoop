@@ -523,10 +523,33 @@ the left to continue from the previous endpoint. A proof can be a term
 such as `by p` or a block. The checker verifies every link and the final
 endpoint. A calculation accepts up to 32 steps.
 
-`congr` generates a subgoal for each differing argument in order.
-It handles a common function, constructor, pair or match on differing
-inputs. It checks the resulting line, including dependent argument types.
-For varying fibers, write the line directly.
+`congr` handles a common function, constructor, pair, projection,
+path evaluation at a fixed dimension or match on different inputs.
+It generates subgoals in argument order. Each later type uses the
+paths already proved for the preceding arguments.
+
+```jihoop check
+theorem read(A: Type, B: A -> Type, C: Type, f: (x: A) -> B(x) -> C,
+    x: A, y: A, p: Path(A, x, y), a: B(x), b: B(y),
+    q: PathP(path i => B(p(i)), a, b)) -> Path(C, f(x, a), f(y, b)) by {
+    congr
+    exact p
+    exact q
+}
+```
+
+Once the first proof selects `p`, the second goal is the type of `q`.
+Choosing a different path from `x` to `y` may change this goal.
+An unchanged argument is skipped when its type stays fixed. A moving
+type can still require a section with identical endpoint values.
+
+The result can also be a `PathP`. For up to 16 arguments the tactics
+can match the result family against the goal to identify a specified
+path, even a loop. `congr` asks for the proof and `cubical` can supply
+it automatically. The checker verifies each section and the assembled
+line in the open family. The [record example](../examples/dependent_congruence.jhp)
+uses three dependent fields and shows how a constructor's parameter
+and index can change together.
 
 `simp [lemma, <- p]` repeatedly rewrites using the listed equations,
 then visible local paths. An explicit direction overrides the local

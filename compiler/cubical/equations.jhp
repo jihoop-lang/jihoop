@@ -54,59 +54,120 @@ fn tactic_calc(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     result
 }
 
-// Congruence binds the paths for distinct arguments outside the fresh
-// dimension. Their ordinary annotations and the line are checked twice.
+// Bind the paths outside the assembled line. While constructing it,
+// point : fiber describes the current partial application at axis.
+// Variables for earlier paths are reified only under their own lets.
 struct Congruence {
     cursor: *Syntax
     line: *Syntax
     head: *Syntax
     last: *Syntax
     count: i64
+    axis: *Term
+    bound: *TacticBinder
+    point: *Term
+    fiber: *Term
+    route: *LemmaMatch
+    remaining: i64
+    automatic: bool
 }
 
-fn congr_arg(q: *Logic, g: *Congruence, ty: *Term, x: *Term, y: *Term) -> *Syntax {
+// A dependent result can specify which path to take, including a loop
+// whose endpoints agree. Match the function or constructor telescope
+// against the open family. Each candidate is checked again as a path.
+fn congr_route(q: *Logic, head: *Term, count: i64, wanted: *Term) -> *LemmaMatch {
+    if count > MAX_LEMMA_ARGS || constant_equation(q.k, wanted) { return null }
+    let m = alloc_one(LemmaMatch, q.k.mem)
+    var ty = head
+    while m.count < count {
+        if ty == null || ty.kind != K_PI { return null }
+        m.params[m.count] = ty
+        m.count += 1
+        ty = ty.a
+    }
+    if !lemma_pattern(q.k, m, ty, wanted.a) { return null }
+    return m
+}
+
+fn congr_start(q: *Logic, g: *Congruence, site: *Token, cursor: *Syntax, wanted: *Term) {
+    g.line = syntax(q.compiler, S_LINE, site)
+    g.line.name = proof_token(q, site, "$dim")
+    g.cursor = cursor
+    g.axis = wanted.x
+    g.automatic = spelled(site, "cubical")
+    let k = q.k
+    if constant_equation(k, wanted) { return }
+    var f = wanted.b
+    if f.kind == K_SND {
+        let pair = candidate_type(q, f.a)
+        if pair == null || pair.kind != K_SIGMA { return }
+        let p = k_var(k, null, false)
+        let fiber = k_sub(k, pair.a, pair.x, k_proj(k, K_FST, p))
+        g.route = congr_route(q, k_pi(k, p, pair, fiber), 1, wanted)
+    } else if f.kind == K_APP {
+        var n = 0
+        while f.kind == K_APP { n += 1; f = f.a }
+        g.route = congr_route(q, candidate_type(q, f), n, wanted)
+    }
+    if g.route != null { g.remaining = g.route.count }
+}
+
+fn congr_arg(q: *Logic, g: *Congruence, ty: *Term, x: *Term, y: *Term, motion: *Term) -> *Syntax {
     let site = g.line.site
-    if k_same(q.k, x, y) { return quote_term(q, site, x) }
+    let k = q.k
     if ty == null { error(site, "congr cannot infer argument type") }
-    let name = proof_token(q, site, join(q.k.mem, "$arg", int_string(q.k.mem, g.count)))
+    g.fiber = ty
+    let moving = k_free(k, motion, g.axis) && k_same(k, k_sub(k, motion, g.axis, k.low), x) &&
+        k_same(k, k_sub(k, motion, g.axis, k.high), y)
+    if !moving && !k_free(k, ty, g.axis) && k_same(k, x, y) {
+        g.point = x
+        return quote_term(q, site, x)
+    }
+    let name = proof_token(q, site, join(k.mem, "$arg", int_string(k.mem, g.count)))
     g.count += 1
     let value = syntax(q.compiler, S_LET, site)
     value.name = name
-    let eq = k_bind(q.k, K_PATH, k_var(q.k, null, true), ty, x, y)
-    value.a = quote_term(q, site, eq)
-    value.b = proof_hole(q, g.cursor)
+    let i = k_var(k, null, true)
+    let eq = k_bind(k, K_PATH, i, k_sub(k, ty, g.axis, i), x, y)
+    var r = zeroed(Rewrite)
+    r.site = site
+    r.bound = g.bound
+    value.a = rewrite_expr(q, &r, eq)
+    if moving && g.automatic { value.b = quote_term(q, site, k_line(k, g.axis, motion)) }
+    else { value.b = proof_hole(q, g.cursor) }
     if g.last == null { g.head = value } else { g.last.c = value }
     g.last = value
+    let binder = alloc_one(TacticBinder, k.mem)
+    binder.name = name
+    binder.variable = k_var(k, name, false)
+    binder.next = g.bound
+    g.bound = binder
+    g.point = k_at(k, binder.variable, g.axis, eq)
     return proof_at(q, name, g.line.name, false)
 }
 
-fn congr_application(q: *Logic, g: *Congruence, x: *Term, y: *Term) -> *Syntax {
-    let k = q.k
-    let t = g.line.site
-    if k_same(k, x, y) { return quote_term(q, t, x) }
-    if x.kind != K_APP || y.kind != K_APP { error(t, "congr needs the same function on both sides") }
-    let s = syntax(q.compiler, S_CALL, t)
-    s.a = congr_application(q, g, x.a, y.a)
-    let f = neutral_type(q, x.a, null)
-    if f == null || f.kind != K_PI { error(t, "congr cannot infer function domain") }
-    s.b = congr_arg(q, g, f.b, x.b, y.b)
-    return s
+fn congr_constructor(k: *Kernel, wanted: *Term) -> bool {
+    let x = wanted.b
+    let y = wanted.c
+    return wanted.a.kind == K_HIT && x.kind == K_CELL && y.kind == K_CELL && x.symbol == y.symbol &&
+        k_same(k, hit_levels(x), hit_levels(y))
 }
 
 fn tactic_congr(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
     let t = step.site
     let k = q.k
-    if !constant_equation(k, wanted) { goal_error(q, t, wanted, "congr needs a fixed type path") }
+    if wanted.kind != K_PATH { goal_error(q, t, wanted, "congr needs a path goal") }
     let x = wanted.b
     let y = wanted.c
-    if k_same(k, x, y) { return syntax(q.compiler, S_NAME, proof_token(q, t, "refl")) }
+    if constant_equation(k, wanted) && k_same(k, x, y) {
+        return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
+    }
     var g = zeroed(Congruence)
-    g.line = syntax(q.compiler, S_LINE, t)
-    g.line.name = proof_token(q, t, "$dim")
-    g.cursor = cursor
-    if x.kind == K_APP {
-        g.line.a = congr_application(q, &g, x, y)
-    } else if x.kind == K_CELL && y.kind == K_CELL && x.symbol == y.symbol && k_same(k, x.a, y.a) {
+    congr_start(q, &g, t, cursor, wanted)
+    if x.kind == K_APP || x.kind == K_AT || x.kind == K_FST || x.kind == K_SND {
+        g.line.a = lifted_path(q, &g, x, y, true)
+        if g.line.a == null { goal_error(q, t, wanted, "congr needs the same function on both sides") }
+    } else if congr_constructor(k, wanted) {
         var r = zeroed(Rewrite)
         r.site = t
         let levels = hit_levels(x)
@@ -114,11 +175,18 @@ fn tactic_congr(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Sy
         var ty = specialize_levels(k, x.symbol.cell.checked.ty, x.symbol.higher.universes, levels)
         var a = hit_arguments(k, x.a.a, x.b)
         var b = hit_arguments(k, y.a.a, y.b)
+        var n = 0
+        var arg = a
+        while arg != null { n += 1; arg = arg.b }
+        let route = congr_route(q, ty, n, wanted)
+        var index = 0
         while a != null {
             let call = syntax(q.compiler, S_CALL, t)
             call.a = head
-            call.b = congr_arg(q, &g, ty.b, a.a, b.a)
-            ty = k_sub(k, ty.a, ty.x, a.a)
+            let motion = if route == null { null } else { route.args[index] }
+            call.b = congr_arg(q, &g, ty.b, a.a, b.a, motion)
+            index += 1
+            ty = k_sub(k, ty.a, ty.x, g.point)
             head = call
             a = a.b
             b = b.b
@@ -126,13 +194,13 @@ fn tactic_congr(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Sy
         g.line.a = head
     } else if x.kind == K_PAIR && y.kind == K_PAIR && wanted.a.kind == K_SIGMA {
         let pair = syntax(q.compiler, S_PAIR, t)
-        pair.a = congr_arg(q, &g, wanted.a.b, x.a, y.a)
-        pair.b = congr_arg(q, &g, k_sub(k, wanted.a.a, wanted.a.x, x.a), x.b, y.b)
+        pair.a = congr_arg(q, &g, wanted.a.b, x.a, y.a, null)
+        pair.b = congr_arg(q, &g, k_sub(k, wanted.a.a, wanted.a.x, g.point), x.b, y.b, null)
         g.line.a = pair
     } else if (x.kind == K_ELIM || x.kind == K_CASE) && x.kind == y.kind &&
         k_same(k, x.b, y.b) && k_same(k, x.c, y.c) {
         g.line.a = quote_term(q, t, x)
-        g.line.a.a = congr_arg(q, &g, check_expr(q, g.line.a.a, null).ty, x.a, y.a)
+        g.line.a.a = congr_arg(q, &g, check_expr(q, g.line.a.a, null).ty, x.a, y.a, null)
     } else { goal_error(q, t, wanted, "congr needs matching applications, constructors or pairs") }
     if g.last == null { error(t, "congr found no differing argument") }
     g.last.c = g.line
