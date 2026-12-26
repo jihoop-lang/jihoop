@@ -114,6 +114,12 @@ and files you want to rename together. The server checks the proposed edit
 and declines it if a known edit requires a closed file or fails to compile.
 Review public API changes in other consumers separately.
 
+Completion matches the exact spelling you type. You can rename `square` to
+`제곱` across open files. The new name must be a valid identifier of up to
+256 UTF-8 bytes. If a Script file imports a Unicode name from a `.jhp`
+file, use a Script compiler built with a Jihoop version that supports
+Unicode identifiers. Older Script builds embed an ASCII-only native parser.
+
 For mixed projects use `jihoop-script lsp` for both extensions, or set
 `JIHOOP_SCRIPT` to the path of a matching Script executable when using
 `jihoop lsp` with `.jhps` files. A session holds up to 128 open documents,
