@@ -338,9 +338,16 @@ binder is ordinary. `d 0` denotes the nearest binder when it is a dimension.
 Both kinds of binder count toward the index. For example, `pi bool path
 bool v 0 v 0` represents `(x: Bool) -> Path(Bool, x, x)`.
 
-Export requires a supported normal form for every theorem. An opaque
-dependency, an integer certificate or a higher inductive term can prevent export. There is no fallback to treating an unchecked
-term as an axiom. A proof can use a richer feature if it computes away.
+By default export requires a supported normal form for every entry theorem.
+Use `--theorem associative` with either export option on
+[`cubical_automation.jhp`](../examples/cubical_automation.jhp) to select
+just the associativity proof. The same selection applies to trust reports
+and policies. The whole file is still checked. An imported name or a
+misspelled entry name fails the selection.
+
+An opaque dependency, an integer certificate or a higher inductive term
+can prevent export. The checker never treats an unchecked term as an axiom.
+A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
 input nodes. Resource exhaustion stops replay. This checks typed
