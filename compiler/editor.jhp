@@ -132,7 +132,7 @@ fn index_span(t: *Token) -> facts.Span {
     pos.file = s.file_id
     pos.start = start
     pos.size = t.size
-    if t.kind == TK_STR && start < s.len {
+    if (t.kind == TK_STR || t.kind == TK_BYTE) && start < s.len {
         let ch = s.data[start]
         if ch == 34 || ch == 39 || ch == 96 {
             var end = start + 1
@@ -293,11 +293,20 @@ fn index_item(item: *Item, name: *Token, end: *Token) {
     var finish = header
     var t = name.next
     var body = false
+    let expression = spelled(item.keyword, "fn") || spelled(item.keyword, "def")
+    var close: *Token = null
     while t != null && t != end && t.src == s && t.kind != TK_EOF {
-        if spelled(t, "{") && t.close != null && t.close.next == end { body = true }
-        if spelled(t, "{") && (kind == facts.STRUCT || kind == facts.MODULE) { body = true }
+        if t == close { close = null }
+        else if !body && close == null {
+            if expression && spelled(t, "=") { body = true }
+            if spelled(t, "{") && t.close != null && t.close.next == end { body = true }
+            if spelled(t, "{") && (kind == facts.STRUCT || kind == facts.MODULE) { body = true }
+            close = t.close
+        }
         finish = index_offset(t) + t.size
-        if !body && t.kind == TK_STR { finish = index_offset(t) + index_span(t).size }
+        if (!body || t.next == end) && (t.kind == TK_STR || t.kind == TK_BYTE) {
+            finish = index_offset(t) + index_span(t).size
+        }
         if !body { header = finish }
         t = t.next
     }
@@ -305,6 +314,80 @@ fn index_item(item: *Item, name: *Token, end: *Token) {
     var owner: *Token = null
     if scope_of(name) != null { owner = scope_of(name).name }
     index_declaration(name, kind, title, finish, 0, owner)
+}
+
+fn index_owner(ty: *Ty) -> *Token {
+    var base = ty
+    while base.kind == TY_PTR { base = base.base }
+    if base.family != null { base = base.family }
+    if base.symbol != null { return base.symbol.token }
+    null
+}
+
+// An expression ends with its last token. The next declaration, including
+// any blank lines before it, is outside this scope.
+fn index_scope(start: *Token, end: *Token) -> i64 {
+    var last = start
+    while last.next != null && last.next != end && last.next.src == start.src && last.next.kind != TK_EOF {
+        last = last.next
+        if last.close != null && last.close.src == start.src { last = last.close }
+    }
+    if spelled(last, "}") { return index_offset(last) }
+    let span = index_span(last)
+    span.start + span.size
+}
+
+// Collect parameter names even before a template has its first call.
+fn index_parameters(f: *Function) {
+    if f.args == null || (!spelled(f.start, "=") && !is_template(f)) { return }
+    let s = f.name.src
+    let first = index_offset(f.start) + 1
+    let scope = index_scope(f.name, f.finish)
+    let a = s.index.mem
+    var p = f.args
+    while p != null {
+        if p.name.src == s {
+            let name = p.name.text
+            let ty = p.ty.name
+            let inferred = ty == null || (p.ty.kind == TY_PARAM && equal(name, ty))
+            let title = if inferred { join(a, name, " (inferred at each call)") } else { join(a, name, join(a, ": ", ty)) }
+            index_declaration(p.name, facts.PARAMETER, title, first, scope, index_owner(p.ty))
+        }
+        p = p.next
+    }
+}
+
+// A later binder or a result can refer to an earlier parameter. Preserve
+// its written type, including nested commas in Path and other families.
+fn index_binders(s: *Source, first: *Syntax, scope: i64) {
+    var p = first
+    while p != null {
+        let name = p.name
+        if name.src == s && !spelled(name, "_") {
+            var last = name
+            var t = name.next
+            while t != null && t.src == s && t.kind != TK_EOF && (p.next == null || t != p.next.name) &&
+                !spelled(t, ",") && !spelled(t, ")") && !spelled(t, "]") {
+                if t.close != null && t.close.src == s { t = t.close }
+                last = t
+                t = t.next
+            }
+            let span = index_span(last)
+            let finish = span.start + span.size
+            let detail = index_title(s.index.mem, s, index_offset(name), finish)
+            index_declaration(name, facts.VARIABLE, detail, finish, scope, null)
+        }
+        p = p.next
+    }
+}
+
+fn index_proof_parameters(item: *Item) {
+    let d = item.symbol.logic
+    if d.hidden == null && d.params == null { return }
+    let name = item.symbol.token
+    let scope = index_scope(name, item.end)
+    index_binders(name.src, d.hidden, scope)
+    index_binders(name.src, d.params, scope)
 }
 
 fn index_local(t: *Token, ty: *Ty, writable: bool, start: *Token, end: *Token) {
@@ -316,15 +399,10 @@ fn index_local(t: *Token, ty: *Ty, writable: bool, start: *Token, end: *Token) {
     let title = join(a, label, join(a, t.text, join(a, ": ", type_name)))
     var scope = t.src.len + 1
     if end != null && end.src == t.src { scope = index_offset(end) }
-    var base = ty
-    while base.kind == TY_PTR { base = base.base }
-    if base.family != null { base = base.family }
-    var owner: *Token = null
-    if base.symbol != null { owner = base.symbol.token }
     // A for binder takes effect after the iterable expression.
     var finish = 0
     if start != null && start.src == t.src { finish = index_offset(start) }
-    index_declaration(t, facts.VARIABLE, title, finish, scope, owner)
+    index_declaration(t, facts.VARIABLE, title, finish, scope, index_owner(ty))
 }
 
 fn index_field(f: *Field, owner: *Token) {

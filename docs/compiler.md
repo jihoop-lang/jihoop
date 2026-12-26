@@ -130,6 +130,14 @@ declare or import your own function, the editor shows its signature.
 In a file with top-level statements, completion and navigation use the
 names you wrote. The generated `main` stays out of the symbol list.
 
+For `fn square(x) = x * x` and `def flip(b: Bool) = !b`, hover and
+signature help show the declaration up to `=`. Parameter names appear in
+completion inside the body. The compiler checks an inferred function when
+it is called. Then you can navigate and rename its parameters. If calls
+use different types, hover says that the type depends on the call.
+Inside a `for`, the loop variable appears after the collection or range.
+In proofs, hover over a parameter to see its written type.
+
 Hover shows declarations, inferred local types and proof goals at tactics.
 Hover over a box or Glue operator to see its checked face diagram.
 The server also provides completion, call signatures, symbols, references,
