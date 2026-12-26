@@ -120,13 +120,21 @@ fn find_rewrite(q: *Logic, m: *LemmaMatch, pattern: *Term, t: *Term) -> bool {
         find_rewrite(q, m, pattern, t.c)
 }
 
-fn simplify_rule(q: *Logic, t: *Token, wanted: *Term, expr: *Syntax, ty: *Term, reverse: bool) -> *Syntax {
+fn simplify_rule(q: *Logic, t: *Token, wanted: *Term, expr: *Syntax, ty: *Term, reverse: bool,
+    automatic: bool) -> *Syntax {
     var m = zeroed(LemmaMatch)
     let path = lemma_result(&m, ty)
-    if !constant_equation(q.k, path) { error(expr.site, "simp needs an equation in a fixed type") }
+    if !constant_equation(q.k, path) {
+        if automatic { return null }
+        error(expr.site, "simp needs an equation in a fixed type")
+    }
     if k_same(q.k, path.b, path.c) { return null }
     let from = if reverse { path.c } else { path.b }
-    if !find_rewrite(q, &m, from, wanted) { return null }
+    // Use parameterized induction hypotheses, but never treat a bare
+    // pattern variable as an automatic rule matching every subterm.
+    if automatic && m.count > 0 && from.kind == K_VAR { return null }
+    if !find_rewrite(q, &m, from, wanted) &&
+        (m.count > 0 || !dependent_rewrite(q, expr, wanted, reverse)) { return null }
     let step = syntax(q.compiler, S_TACTIC, t)
     step.a = lemma_syntax(q, t, expr, &m)
     if reverse { step.c = syntax(q.compiler, S_OP, t) }
@@ -171,7 +179,7 @@ fn used_local(step: *Syntax, name: *Token) -> bool {
     return false
 }
 
-fn simp_suggestion(q: *Logic, step: *Syntax, exact: *Token) {
+fn simp_suggestion(q: *Logic, step: *Syntax, exact: *Token, target: *Syntax) {
     if step.c == null { return }
     let t = step.site
     put(2, t.src.path)
@@ -218,23 +226,45 @@ fn simp_suggestion(q: *Logic, step: *Syntax, exact: *Token) {
         }
     }
     if listed { put(2, "]") }
+    if target != null {
+        put(2, " at ")
+        put(2, target.name.text)
+        if target.b != null { put(2, " as "); put(2, target.b.site.text) }
+    }
     put(2, "\n")
 }
 
-fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+// An explicit direction overrides the default orientation. Do not use
+// the very hypothesis being simplified as an automatic rewrite rule.
+fn automatic_rule(q: *Logic, step: *Syntax, target: *Syntax, a: *Assumption) -> bool {
+    if target != null && (equal(target.name.text, a.name.text) ||
+        equal(rewritten_name(target).text, a.name.text)) { return false }
+    var rule = step.a
+    while rule != null {
+        if rule.a.kind == S_NAME {
+            let supplied = named_assumption(q, rule.a.site)
+            if supplied != null && supplied.term.val == a.term.val { return false }
+        }
+        rule = rule.next
+    }
+    return true
+}
+
+fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term, target: *Syntax) -> *Syntax {
     let t = step.site
     var rule: *Syntax = null
     var selected: *Syntax = null
+    var local_rule: *Token = null
     var it = step.a
     // Type-check supplied rules even if reduction already solves the goal.
     while it != null {
         let ty = check_expr(q, it.a, null).ty
-        let next = simplify_rule(q, t, wanted, it.a, ty, it.name != null)
-        if rule == null && next != null { rule = next; selected = it }
+        let next = simplify_rule(q, t, wanted, it.a, ty, it.name != null, false)
+        if rule == null && next != null && !moved_package(q, target, it.a) { rule = next; selected = it }
         it = it.next
     }
-    if constant_equation(q.k, wanted) && k_same(q.k, wanted.b, wanted.c) {
-        simp_suggestion(q, step, null)
+    if target == null && constant_equation(q.k, wanted) && k_same(q.k, wanted.b, wanted.c) {
+        simp_suggestion(q, step, null, null)
         return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
     }
     if step.b == null {
@@ -242,12 +272,13 @@ fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syn
         while a != null {
             if a.term.ty != null && visible_assumption(q, a) {
                 let name = syntax(q.compiler, S_NAME, a.name)
-                if k_same(q.k, a.term.ty, wanted) {
-                    simp_suggestion(q, step, a.name)
+                if target == null && k_same(q.k, a.term.ty, wanted) {
+                    simp_suggestion(q, step, a.name, null)
                     return name
                 }
-                if rule == null && constant_equation(q.k, a.term.ty) {
-                    rule = simplify_rule(q, t, wanted, name, a.term.ty, false)
+                if rule == null && automatic_rule(q, step, target, a) && !moved_package(q, target, name) {
+                    rule = simplify_rule(q, t, wanted, name, a.term.ty, false, true)
+                    if rule != null { local_rule = a.name }
                 }
             }
             a = a.next
@@ -255,7 +286,7 @@ fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syn
     }
     if rule == null {
         if step.name == null { goal_error(q, t, wanted, "simp made no progress") }
-        simp_suggestion(q, step, null)
+        simp_suggestion(q, step, null, target)
         return proof_hole(q, cursor)
     }
     let count = if step.name == null { 0 } else { step.name.number }
@@ -263,8 +294,8 @@ fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syn
     let again = syntax(q.compiler, S_TACTIC, t)
     if step.c != null {
         if selected != null { selected.c = syntax(q.compiler, S_NAME, t) }
-        else if !used_local(step, rule.a.site) {
-            let local = syntax(q.compiler, S_NAME, rule.a.site)
+        else if !used_local(step, local_rule) {
+            let local = syntax(q.compiler, S_NAME, local_rule)
             local.next = step.c.a
             step.c.a = local
         }
@@ -274,7 +305,9 @@ fn tactic_simp(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syn
     again.b = step.b
     again.name = proof_token(q, t, "$simp")
     again.name.number = count + 1
-    again.next = cursor.a
-    cursor.a = again
+    let continuation = repeat_at(q, target, again, rule, wanted)
+    continuation.next = cursor.a
+    cursor.a = continuation
+    if target != null { return rewrite_hypothesis(q, target, rule, cursor, wanted) }
     tactic_rewrite(q, rule, cursor, wanted)
 }

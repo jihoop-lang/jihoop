@@ -1,0 +1,136 @@
+// A target is syntax around the original tactic. Its optional alias is
+// the name of the transported hypothesis. A repeated simp step reads the
+// most recent version, while its suggestion still names the original.
+fn context_rewrite(c: *Compiler, step: *Syntax) -> *Syntax {
+    if !eat(c, "at") { return step }
+    let s = syntax(c, S_CONTEXT_REWRITE, step.site)
+    s.a = step
+    s.name = identifier(c)
+    if eat(c, "as") { s.b = syntax(c, S_NAME, identifier(c)) }
+    return s
+}
+
+fn rewritten_name(s: *Syntax) -> *Token {
+    if s.b == null { return s.name }
+    return s.b.site
+}
+
+fn rewrite_input(s: *Syntax) -> *Token {
+    if s.c == null { return s.name }
+    return s.c.site
+}
+
+// The moved fiber may still mention the path in its transported indices.
+// Once the whole package has moved, those indices are already at the
+// destination. Do not move them again with the same path.
+fn moved_package(q: *Logic, s: *Syntax, expr: *Syntax) -> bool {
+    if s == null || s.c == null || expr.kind != S_NAME { return false }
+    let a = named_assumption(q, expr.site)
+    if a == null { return false }
+    var it = s.c.a
+    while it != null {
+        let prior = named_assumption(q, it.site)
+        if prior != null && prior.term.val == a.term.val { return true }
+        it = it.next
+    }
+    return false
+}
+
+fn repeat_at(q: *Logic, s: *Syntax, step: *Syntax, rule: *Syntax, ty: *Term) -> *Syntax {
+    if s == null { return step }
+    let next = syntax(q.compiler, S_CONTEXT_REWRITE, s.site)
+    next.a = step
+    next.name = s.name
+    next.b = s.b
+    next.c = syntax(q.compiler, S_BIND, rewritten_name(s))
+    if s.c != null { next.c.a = s.c.a }
+    if dependent_rewrite(q, rule.a, ty, rule.c != null) {
+        let path = syntax(q.compiler, S_NAME, rule.a.site)
+        path.next = next.c.a
+        next.c.a = path
+    }
+    return next
+}
+
+// Replacing the endpoint alone leaves p and all variables whose types
+// depend on it in their old fibers. For a local path use the contraction
+// to reflexivity whenever the target actually uses such a variable.
+fn dependent_rewrite(q: *Logic, expr: *Syntax, wanted: *Term, reverse: bool) -> bool {
+    if expr.kind != S_NAME || expr.a != null { return false }
+    let a = named_assumption(q, expr.site)
+    if a == null || a.term.val.kind != K_VAR || a.term.ty == null || !constant_equation(q.k, a.term.ty) {
+        return false
+    }
+    let path = a.term
+    let end = if reverse { path.ty.c } else { path.ty.b }
+    let start = if reverse { path.ty.b } else { path.ty.c }
+    if end.kind != K_VAR || k_free(q.k, start, end) || k_free(q.k, path.ty.a, end) { return false }
+    if k_free(q.k, wanted, path.val) { return true }
+    var dep = induction_locals(q, end, path.val, null, null)
+    while dep != null {
+        if k_free(q.k, wanted, dep.local_var.term.val) { return true }
+        dep = dep.next
+    }
+    return false
+}
+
+// For h : Q(y, p, d) with d : F(y), pack (d, h) into a dependent pair.
+// Moving the pair gives a proof in the fiber over the moved d. Each
+// additional projection removes one earlier dependency from the package.
+fn rewrite_package(q: *Logic, step: *Syntax, path: *Judgment, ty: *Term, proof: *Syntax) -> *Syntax {
+    let t = step.site
+    let end = if step.c == null { path.ty.b } else { path.ty.c }
+    var dep = induction_locals(q, end, path.val, null, null)
+    var motive = ty
+    var value = proof
+    var projections = 0
+    while dep != null {
+        let a = dep.local_var
+        if k_free(q.k, motive, a.term.val) {
+            if !visible_assumption(q, a) { error(t, "cannot rewrite a hypothesis with a hidden dependency") }
+            let pair = syntax(q.compiler, S_PAIR, t)
+            pair.a = syntax(q.compiler, S_NAME, a.name)
+            pair.b = value
+            value = pair
+            motive = k_bind(q.k, K_SIGMA, a.term.val, motive, a.term.ty, null)
+            projections += 1
+        }
+        dep = dep.next
+    }
+    let family = path_family(q, t, step.a.site, end, path.val, motive, step.c == null, true)
+    family.next = value
+    var result = proof_call(q, proof_token(q, t, "transport"), family)
+    while projections > 0 {
+        result = proof_call(q, proof_token(q, t, "snd"), result)
+        projections -= 1
+    }
+    return result
+}
+
+fn rewrite_hypothesis(q: *Logic, target: *Syntax, step: *Syntax, cursor: *Syntax, ty: *Term) -> *Syntax {
+    let path = check_expr(q, step.a, null)
+    if path.ty.kind != K_PATH { error(step.site, "rw needs a path") }
+    let result = syntax(q.compiler, S_LET, step.site)
+    result.name = rewritten_name(target)
+    let old = syntax(q.compiler, S_NAME, rewrite_input(target))
+    if step.b == null && dependent_rewrite(q, step.a, ty, step.c != null) {
+        result.b = rewrite_package(q, step, path, ty, old)
+    } else {
+        result.b = rewrite_transport(q, step, path, ty, old, true)
+    }
+    result.c = proof_hole(q, cursor)
+    return result
+}
+
+fn tactic_context_rewrite(q: *Logic, s: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let h = assumption(q, rewrite_input(s))
+    if h == null || h.ty == null { goal_error(q, s.name, wanted, "expected a local hypothesis after at") }
+    if s.c == null && s.b != null {
+        let name = s.b.site
+        if spelled(name, "_") || assumption(q, name) != null || lookup(q.compiler, name) != null {
+            error(name, "expected a fresh name for the rewritten hypothesis")
+        }
+    }
+    if spelled(s.site, "simp") { return tactic_simp(q, s.a, cursor, h.ty, s) }
+    return rewrite_hypothesis(q, s, s.a, cursor, h.ty)
+}

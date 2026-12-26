@@ -394,6 +394,44 @@ directly with `via z => T(z)`. The checker verifies the family at an
 open dimension and compares its endpoint with the original goal.
 For `move` the resulting term is `transport(path i => F(p(i)), v)`.
 
+### Rewriting a hypothesis
+
+`rw p at h` transports `h: F(x)` to a proof of `F(y)`. It binds the result
+to `h` for the following steps. Use `rw p at h as hy` to keep both
+versions. The original goal and the other hypotheses retain their types.
+You can combine `at h` with `<-`, an explicit family such as
+`rw p via z => F(z) at h`, or a list of simplification rules.
+
+```jihoop check
+theorem moveEvidence(A: Type, F: A -> Type, G: (z: A) -> F(z) -> Type,
+    x: A, y: A, p: Path(A, x, y), d: F(x), h: G(x, d))
+    -> G(y, transport(path i => F(p(i)), d)) by {
+    simp [p] at h as moved
+    exact moved
+}
+```
+
+Here `G(y, d)` would put `d` in the wrong fiber. The tactic transports
+the pair `(d, h)` and projects its second component. The result lies over
+the specific image of `d`. More dependencies give nested pairs. A single
+`simp` call moves the package once along each selected path.
+
+When a goal depends on the path itself, `rw` and `simp` can use path
+induction to contract it to reflexivity. The replaced endpoint must
+be a variable independent of the retained endpoint, as for
+`path_induction`. In this example `<- p` contracts `y` to `x`, so the new
+goal is exactly the type of `base`.
+
+```jihoop check
+theorem basedInduction(A: Type, x: A, y: A, p: Path(A, x, y),
+    P: (z: A) -> Path(A, x, z) -> Type, base: P(x, refl)) -> P(y, p) by {
+    simp [<- p]
+}
+```
+
+See [dependent simplification](../examples/dependent_simplify.jhp) for
+the other direction. Use `simp? [p, q] at h` to see which paths were used.
+
 ## Equations
 
 ```jihoop check
@@ -417,7 +455,11 @@ inputs. It checks the resulting line, including dependent argument types.
 For varying fibers, write the line directly.
 
 `simp [lemma, <- p]` repeatedly rewrites using the listed equations,
-then visible local paths. It closes goals by reflexivity or a matching
+then visible local paths. An explicit direction overrides the local
+default. The simplifier can instantiate a parameterized local equation
+such as an induction hypothesis. A parameter alone on the left would
+match every term, so such a rule requires an explicit request.
+The tactic closes goals by reflexivity or a matching
 local assumption. `simp only [...]` omits the local rules and assumption
 search. A first-order match can infer up to 16 lemma arguments from an
 endpoint and their types. Give explicit arguments for more complex terms.
