@@ -290,7 +290,9 @@ theorem conflict(A: Type, x: A, xs: Chain(A), p: Path(Chain(A), empty(A), link(A
 
 필드 타입이 앞선 필드에 의존해도 됩니다. 전술이 생성한 패턴 매칭으로
 모든 필드를 하나의 의존 쌍에 모은 뒤 각 필드의 경로를 사영합니다.
-아래 `values`는 바로 앞에서 얻은 경로 `keys`를 따릅니다.
+아래 `values`는 바로 앞에서 얻은 경로 `keys`를 따릅니다. `injection`
+다음에 `trace_state`를 추가해 보세요. 앞선 이름이 보이는 범위에서
+`values : PathP(path i => F(keys(i)), a, b)`로 표시됩니다.
 
 ```jihoop check
 hit Entry(K: Type, F: K -> Type) { store(k: K, v: F(k)): Entry(K, F) }

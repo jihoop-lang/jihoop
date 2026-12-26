@@ -297,7 +297,9 @@ constructors or relate their fields, so these tactics skip such types.
 
 Fields can depend on earlier ones. The generated match collects all the
 fields in one dependent tuple, then projects a path for each field.
-Here `values` lies over the particular path `keys`.
+Here `values` lies over the particular path `keys`. Add `trace_state`
+after `injection` to see `values : PathP(path i => F(keys(i)), a, b)`
+while the earlier name is visible.
 
 ```jihoop check
 hit Entry(K: Type, F: K -> Type) { store(k: K, v: F(k)): Entry(K, F) }
