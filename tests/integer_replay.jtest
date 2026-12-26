@@ -73,3 +73,92 @@ group cube-integer-terms "Check signed literals, embeddings, operators and endpo
         "JCUBE 1\ntheorem t 0\ntype pi mathint path mathint arith add v 0 integer 1 arith sub v 0 integer 1\nproof lam line arith add v 1 integer 1\nend 1\n"
         status 1 diagnostic "cubical path end differs"
 }
+
+group cube-signed-programs "Reconstruct signed contracts from embedded verification conditions" {
+    before { needs jproof }
+    test tuple "Bind two projections of a quotient and remainder to the same checked program" {
+        exec "${bin}" "check" "--theorem" "splitWord" "--cubical-proof" "${tmp}/p" "examples/verified_division.jhp"
+        exec "${bin}" "check" "-O3" "--theorem" "splitWord" "--cubical-goals" "${tmp}/g" "examples/verified_division.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" stdout "checked cubical theorems: 1\nmatched expected cubical goals\n"
+        script `let goals = read_text(args[1])
+assert("functions 1\nfunction 0 divrem" in goals && "end-core\ntheorem splitWord" in goals)
+assert(!goals.contains("obligations") && !goals.contains("ireceipt"))
+let proof = read_text(args[0])
+assert("obligations" in proof && "fst icall" in proof && "snd icall" in proof)
+write_text(args[0],proof.replace("fst icall","snd icall"))` "${tmp}/p" "${tmp}/g"
+        exec "out/jproof" "${tmp}/p" status 1 diagnostic "cubical replay type mismatch"
+    }
+    test parity "Replay cuts even when the contract does not constrain the return value" {
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "examples/verified_rounding.jhp"
+        exec "out/jproof" "${tmp}/p" "--show" contains "function 0 choose"
+        script `let proof = read_text(args[0])
+assert(" cut " in proof && "ireceipt 0" in proof)` "${tmp}/p"
+    }
+    test reduced "Keep only the selected Core when all signed calls have reduced" {
+        exec "${bin}" "check" "--theorem" "extreme" "--cubical-proof" "${tmp}/p" "examples/signed_certificate.jhp"
+        exec "${bin}" "check" "--theorem" "extreme" "--cubical-goals" "${tmp}/g" "examples/signed_certificate.jhp"
+        exec "out/jproof" "${tmp}/p" "--show" contains "functions 1\nfunction 0 larger"
+        script `let proof = read_text(args[0])
+assert(!proof.contains("icall") && !proof.contains("ireceipt"))
+write_text(args[0],proof.replace("larger","bigger"))` "${tmp}/p"
+        exec "out/jproof" "${tmp}/p" status 0
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" status 1 diagnostic "do not match expected goals"
+    }
+    test mixed "Keep the signed callee and separate unsigned program identities" {
+        write "${tmp}/t.jhp" `verified fn lower(x:i64)->i64 requires x>0 ensures result==old(x)-1 { x-1 }
+verified fn clamp(x:i64)->i64 ensures (x<=0 && result==0) || (x>0 && result==x-1) {
+    if x<=0 { 0 } else { lower(x) }
+}
+verified fn identity(x:u8)->u8 ensures result==x { x }
+theorem whole(x:Int64)->Path(Bool,int_spec(clamp)(x,int_model(clamp)(x)),true) { certificate(clamp)(x) }
+theorem byte(x:UInt8)->Path(Bool,bv_model(identity)(x)==x,true) { certificate(identity)(x) }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/t.jhp"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/t.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" contains "matched expected cubical goals"
+        exec "out/jproof" "${tmp}/p" "--show" contains "functions 2\nfunction 0 lower"
+        exec "out/jproof" "${tmp}/p" "--show" contains "functions 1\nfunction 0 identity"
+    }
+    test missing "An absent signed program cannot certify a false equation" {
+        write "${tmp}/p" "JCUBE 1\ntheorem fake 0\ntype path bool false true\nproof ireceipt 0\nend 1\n"
+        exec "out/jproof" "${tmp}/p" status 1 diagnostic "missing cubical signed program"
+    }
+    test truncated "Check the length before handing bytes to the VC reader" {
+        write "${tmp}/p" "JCUBE 1\nsigned 999999\nJVC 1\n"
+        exec "out/jproof" "${tmp}/p" status 1 diagnostic "truncated cubical signed program"
+    }
+}
+
+group cube-signed-changes "Reject forged signed goals, unproved safety checks and invalid program references" {
+    before { needs jproof }
+    each {
+        write "${tmp}/t.jhp" `verified fn pred(x:i64) -> i64 requires x>0 ensures result==old(x)-1 { x-1 }
+verified fn id(x:i64) -> i64 ensures result==x { x }
+theorem sub(x:Int64,h:Path(Bool,x>0,true))->Path(Bool,int_model(pred)(x)==x-1,true) { certificate(pred)(x,h) }
+theorem same(x:Int64)->Path(Bool,int_model(id)(x)==x,true) { certificate(id)(x) }
+theorem stuck:Path(Int64,int_model(pred)(0),int_model(pred)(0)) { refl }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/t.jhp"
+        script `let original = read_text(args[0])
+assert(args[1] in original)
+write_text(args[0],original.replace(args[1],args[2]))` "${tmp}/p" "${source}" args
+        exec "out/jproof" "${tmp}/p" expect
+    }
+    case core "An altered instruction invalidates the arithmetical obligations"
+        "sub 2 0 1" "add 2 0 1" status 1 diagnostic "linear sum is not negative"
+    case proof "A zero coefficient cannot stand in for an obligation"
+        "postcondition 1 0 1 1" "postcondition 1 0 0 1" status 1 diagnostic "invalid linear weight"
+    case guard "A valid graph with a different precondition changes the receipt type"
+        "requires gt" "requires ge" status 1 diagnostic "cubical replay type mismatch"
+    case dropped "An open receipt must bind the actual guard"
+        "pi path bool arith gt embed v 0 integer 0 true path bool arith eq embed icall 0 v 1 arith sub embed v 1"
+        "path bool arith eq embed icall 0 v 0 arith sub embed v 0" status 1 diagnostic "cubical replay type mismatch"
+    case result "A postcondition cannot be strengthened at the use site"
+        "arith eq embed icall 0" "arith lt embed icall 0" status 1 diagnostic "cubical replay type mismatch"
+    case function "Open calls with different heads cannot be identified"
+        "icall 1 v 0" "icall 0 v 0" status 1 diagnostic "cubical replay type mismatch"
+    case referent "Check the receipt index before looking up its type"
+        "ireceipt 1" "ireceipt 2" status 1 diagnostic "cubical integer out of range"
+    case arg "A mathematical integer cannot fill a signed slot"
+        "icall 0 i64 0" "icall 0 integer 0" status 1 diagnostic "cubical replay type mismatch"
+    case denied "A closed call outside the guard has no computational rule"
+        "proof line icall 0 i64 0" "proof line i64 -1" status 1 diagnostic "path start differs"
+}

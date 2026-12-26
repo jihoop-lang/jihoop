@@ -481,6 +481,27 @@ out/jihoop check --cubical-goals out/integers.jgoals examples/integer_paths.jhp
 out/jproof out/integers.jcube out/integers.jgoals
 ```
 
+A signed [quotient and remainder](../examples/verified_division.jhp)
+illustrates how a theorem uses a verified function. The certificate
+contains one length-delimited `signed` section with the `JVC 1` graph of
+the selected functions and their callees. The checker replays each
+obligation and retains the exact Core through `end-core` in the goals.
+It keeps the code even when a closed call reduced during compilation.
+Changing a proof of the same obligations leaves the goals unchanged.
+
+`icall 0` applies function 0 to signed word arguments. A multiword result
+is a right-associated product. The checker derives the type of
+`ireceipt 0` from the argument slots, their entry values, the result
+projections and the checked postcondition. A declared guard adds a proof
+argument. At this stage calls remain neutral during replay. Use open
+arguments when applying a receipt whose result occurs in the statement.
+
+```sh
+out/jihoop check --theorem splitWord --cubical-proof out/split.jcube examples/verified_division.jhp
+out/jihoop check --theorem splitWord --cubical-goals out/split.jgoals examples/verified_division.jhp
+out/jproof out/split.jcube out/split.jgoals
+```
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
@@ -539,8 +560,8 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-Opaque dependencies, integer certificates and mutual or nested
-induction can prevent export. The checker never treats an unchecked term as an axiom.
+Opaque dependencies, arithmetic tactics, signed programs with array or
+slice inputs and mutual or nested induction can prevent export. The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested

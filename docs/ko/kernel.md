@@ -452,6 +452,25 @@ out/jihoop check --cubical-goals out/integers.jgoals examples/integer_paths.jhp
 out/jproof out/integers.jcube out/integers.jgoals
 ```
 
+[몫과 나머지를 구하는 예제](../../examples/verified_division.jhp)는 정리에서
+검증된 함수를 사용하는 방법을 보여 줍니다. 증명서의 `signed` 구역은 바이트
+길이와 함께 선택한 함수와 그 함수가 호출하는 함수의 `JVC 1` 그래프를 담습니다.
+검사기는 검증 조건을 하나씩 확인하고 `end-core`까지의 Core 원문을 목표에
+남깁니다. 컴파일 중 닫힌 호출이 이미 계산된 경우에도 코드를 보존합니다.
+같은 조건에 대한 증명만 교체하면 목표는 바뀌지 않습니다.
+
+`icall 0`은 0번 함수에 부호 있는 정수 인수를 적용합니다. 여러 값을 반환하면
+오른쪽부터 묶은 곱 타입을 사용합니다. 검사기는 인수 슬롯과 진입 시점의 값,
+결과의 각 성분, 검증된 사후 조건을 이용해 `ireceipt 0`의 타입을 유도합니다.
+사전 조건이 있으면 증명 인수도 하나 필요합니다. 현재 재검사 중에는 호출이
+중립항으로 남습니다. 명제에 호출 결과가 있으면 열린 인수에 증명서를 적용하세요.
+
+```sh
+out/jihoop check --theorem splitWord --cubical-proof out/split.jcube examples/verified_division.jhp
+out/jihoop check --theorem splitWord --cubical-goals out/split.jgoals examples/verified_division.jhp
+out/jproof out/split.jcube out/split.jgoals
+```
+
 [부호 없는 정수 법칙](../../examples/word_laws.jhp)을 검사할 때 `jproof`는
 각 피연산자의 폭을 복원하고 전제마다 타입과 증명을 확인한 뒤 이들로 만든
 함의에 비트벡터 결정 절차를 실행합니다. 증명 파일에서 `uint 16`은 `UInt16`,
@@ -505,8 +524,8 @@ out/jproof out/agree.jcube out/agree.jgoals
 의존성 보고와 정책 검사도 선택한 정리에 적용합니다. 파일 전체의 타입 검사는
 그대로 수행합니다. 가져온 이름이나 잘못 쓴 이름은 선택할 수 없습니다.
 
-불투명한 의존 정의, 정수 증명서, 상호 귀납이나 중첩 귀납이
-남으면 내보내기에 실패할 수 있습니다.
+불투명한 의존 정의, 산술 전술, 배열이나 슬라이스를 입력으로 받는 정수 함수,
+상호 귀납이나 중첩 귀납이 남으면 내보내기에 실패할 수 있습니다.
 검사하지 못한 항을 공리로 간주하지 않습니다. 정규화할 때 사라지는 기능은
 증명에 쓸 수 있습니다. 입력은 8 MiB, 정리는 1,024개, 정리마다 우주 매개변수
 32개, 동시에 유효한 바인더 60개, 상자마다 옆면 128개, 입력 중첩 깊이 192로
