@@ -76,6 +76,7 @@ struct FreeVars {
     // Union of bits in this suffix. Only a missing bit proves absence,
     // because variables 64 IDs apart have the same bit.
     mask: i64
+    hash: i64
     next: *FreeVars
 }
 
@@ -123,6 +124,21 @@ struct Substitution {
     result: *Term
 }
 
+// Rebuilding many faces repeatedly joins the same contexts. Hashes
+// choose slots only. Even with a single slot the cache keys are the
+// complete, immutable lists and the exact variable ID.
+struct FreeUnion {
+    left: *FreeVars
+    right: *FreeVars
+    result: *FreeVars
+}
+
+struct FreeLookup {
+    root: *FreeVars
+    id: i64
+    present: bool
+}
+
 struct Kernel {
     compiler: *Compiler
     mem: *Arena
@@ -140,6 +156,8 @@ struct Kernel {
     equal_pairs: *EqualPair
     substitutions: *Substitution
     free_sets: **FreeVars
+    unions: *FreeUnion
+    queries: *FreeLookup
     shared: **Term
     level_serial: i64
     levels: *LevelEntry
@@ -149,12 +167,13 @@ struct Kernel {
 // the index. A hit requires an exact match including the entire shared tail.
 fn free_cons(k: *Kernel, block: i64, bits: i64, rest: *FreeVars) -> *FreeVars {
     var hash = bits ^ (bits >> 32)
-    if rest != null { hash += (rest.bits ^ (rest.bits >> 32)) * 2246822519 }
+    if rest != null { hash += rest.hash * 2246822519 }
     hash = (hash ^ (hash >> 16)) * 3266489917 + block * 2654435761
     let index = (hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1)
     let old = k.free_sets[index]
     if old != null && old.block == block && old.bits == bits && old.next == rest { return old }
     let v = alloc_one(FreeVars, k.mem)
+    v.hash = hash
     v.block = block
     v.bits = bits
     v.mask = bits
@@ -168,6 +187,9 @@ fn free_union(k: *Kernel, l: *FreeVars, r: *FreeVars) -> *FreeVars {
     if l == null || l == r { return r }
     if r == null { return l }
     if l.block < r.block { return free_union(k, r, l) }
+    let hash = l.hash * 2654435761 + r.hash * 2246822519
+    let slot = k.unions + ((hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1))
+    if slot.left == l && slot.right == r { return slot.result }
     spend(k)
     var bits = l.bits
     var tail = r
@@ -176,9 +198,12 @@ fn free_union(k: *Kernel, l: *FreeVars, r: *FreeVars) -> *FreeVars {
         tail = r.next
     }
     let rest = free_union(k, l.next, tail)
-    if bits == l.bits && rest == l.next { return l }
-    if l.block == r.block && bits == r.bits && rest == r.next { return r }
-    return free_cons(k, l.block, bits, rest)
+    slot.left = l
+    slot.right = r
+    if bits == l.bits && rest == l.next { slot.result = l }
+    else if l.block == r.block && bits == r.bits && rest == r.next { slot.result = r }
+    else { slot.result = free_cons(k, l.block, bits, rest) }
+    return slot.result
 }
 
 fn free_remove(k: *Kernel, l: *FreeVars, id: i64) -> *FreeVars {
@@ -213,7 +238,11 @@ fn fresh_term(k: *Kernel, tag: i64) -> *Term {
 // extra metadata later, need a private allocation.
 fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
     if x != null || tag == K_APP || tag == K_FST || tag == K_SND || tag == K_PAIR || tag == K_AT ||
-        tag == K_FIELD || tag == K_REC_FIELD || tag == K_ELIM {
+        tag == K_FIELD || tag == K_REC_FIELD || tag == K_ELIM || tag == K_BRANCH ||
+        tag == K_SIDE || tag == K_COMP || tag == K_HCOMP || tag == K_UBOX || tag == K_CAP ||
+        tag == K_HBOX || tag == K_HTRANS || tag == K_ICOE || tag == K_REV || tag == K_MEET || tag == K_JOIN ||
+        tag == K_GLUE || tag == K_PACK || tag == K_UNGLUE ||
+        tag == K_SYSTEM_GLUE || tag == K_SYSTEM_PACK || tag == K_SYSTEM_UNGLUE {
         return shared_node(k, tag, x, a, b, c, null)
     }
     return make_term(k, tag, x, a, b, c)
@@ -271,6 +300,8 @@ fn new_kernel(mem: *Arena, site: *Token, limits: *CubicalOptions) -> *Kernel {
     k.equal_pairs = alloc_array(EqualPair, mem, EQUALITY_SLOTS)
     k.substitutions = alloc_array(Substitution, mem, SUBSTITUTION_SLOTS)
     k.free_sets = alloc_array(*FreeVars, mem, FREE_SLOTS)
+    k.unions = alloc_array(FreeUnion, mem, FREE_SLOTS)
+    k.queries = alloc_array(FreeLookup, mem, FREE_SLOTS)
     k.shared = alloc_array(*Term, mem, SHARING_SLOTS)
     k.levels = alloc_array(LevelEntry, mem, LEVEL_SLOTS)
     // The two shared endpoints are setup, outside any declaration.
@@ -326,11 +357,18 @@ fn k_free(k: *Kernel, t: *Term, x: *Term) -> bool {
     if t == null { return false }
     var it = t.free
     if it == null || (it.mask & (1 << (x.n & 63))) == 0 { return false }
+    if it.block <= x.n / 64 { return it.block == x.n / 64 && (it.bits & (1 << (x.n & 63))) != 0 }
+    let hash = it.hash * 2654435761 + x.n * 2246822519
+    let slot = k.queries + ((hash >> (32 - FREE_BITS)) & (FREE_SLOTS - 1))
+    if slot.root == it && slot.id == x.n { return slot.present }
+    slot.root = it
+    slot.id = x.n
     while it != null && it.block > x.n / 64 {
         spend(k)
         it = it.next
     }
-    return it != null && it.block == x.n / 64 && (it.bits & (1 << (x.n & 63))) != 0
+    slot.present = it != null && it.block == x.n / 64 && (it.bits & (1 << (x.n & 63))) != 0
+    return slot.present
 }
 
 fn k_pi(k: *Kernel, x: *Term, dom: *Term, cod: *Term) -> *Term {

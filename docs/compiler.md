@@ -321,10 +321,12 @@ of free variables. Each block also stores the bitwise union of its own
 bits and the remaining blocks. A missing bit lets substitution skip a
 subgraph immediately. A set bit still requires the exact block, since
 IDs 64 apart use the same bit. A binder removes its ID from the body
-before the checker adds the other children.
+before the checker adds the other children. The kernel caches unions of
+two exact lists and membership of a variable ID in an exact list.
 
-When two applications rebuild the same dependent type or constructor
-spine, the checker can reuse that node and its cached substitutions.
+When applications rebuild the same dependent type, constructor spine,
+face system or composition box, the checker can reuse the node and its
+cached substitutions.
 Sharing requires the same operation, binder, operands and global symbol.
 Conversion reuses a binder when it is fresh on the other side and caches
 successful comparisons by exact term pairs. On failure, it records the
