@@ -738,6 +738,9 @@ When both the syntax and the expected type are closed, it can check
 them in the empty context. Reusing a checked result requires identical
 domains, face assumptions, universes, signature and expected type.
 The goals file preserves the exact spelling of labels in statements.
+A compiler update can change the positions and numbers of these labels,
+even if the theorem is unchanged. Keep approved goals with their proof
+and review any differences before approving a new export.
 
 By default export requires a supported normal form for every entry theorem.
 Use `--theorem associative` with either export option on
