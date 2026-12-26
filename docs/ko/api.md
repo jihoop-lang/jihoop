@@ -83,6 +83,8 @@ fn main() {
   사용합니다. 다른 타입은 `by(xs, less)`로 제자리 힙 정렬을 하고
   `lower_bound(xs, key, less)`로 처음 삽입할 위치를 찾습니다. 검색 대상은
   같은 비교 함수로 정렬되어 있어야 합니다.
+  [`std.sort.generic`](../../lib/std/sort/generic.jhp)에서 범용 함수 `by`와
+  `lower_bound`만 가져올 수도 있습니다.
 - [`std.hashmap`](../../lib/std/hashmap.jhp)은 선형 탐사를 사용합니다.
   `fn(K) -> i64`와 `fn(K, K) -> bool` 함수를 넘기세요. 같은 키는 같은
   해시를 가져야 합니다. `put`은 새로 넣으면 참, 교체하면 거짓을 반환합니다.

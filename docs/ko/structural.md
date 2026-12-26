@@ -145,7 +145,7 @@ import "@std/arena.jhp" { arena, alloc_array, release }
 verified fn insertion_sort(a: *i64, n: i64) -> i64
     requires buffer(a, n)
     ensures sorted(a)
-    ensures permutation(a, old(a))
+    ensures stable_permutation(a, old(a))
     ensures result == n
 {
     var i = 0
@@ -241,8 +241,8 @@ theorem firstTwo(a: Int64 -> Int64)
   적용하면 원래 위치로 돌아오며, 대응하는 두 값이 같다는 증명이 있습니다.
 
 두 함수는 계산되지 않는 불투명한 항입니다. 버퍼 안에서 순열을 이루므로
-값이 같아도 서로 다른 두 위치가 하나로 합쳐질 수 없습니다. 같은 키끼리의
-상대 순서와 `[0, n)` 밖의 값은 보장하지 않습니다.
+값이 같아도 서로 다른 두 위치가 하나로 합쳐질 수 없습니다. 일반 증명서는
+같은 키의 상대 순서와 `[0, n)` 밖의 값을 보장하지 않습니다.
 [실행 예제](../../examples/verified_insertion.jhp)에서는 `calc`로 단사성을 보이고,
 `omega`로 첫 번째 출력값이 모든 입력값 이하임을 보입니다. `jproof`는 내장된
 JVC를 먼저 재검사하고 나서 증명서의 타입을 재구성합니다.
@@ -253,13 +253,63 @@ out/jihoop check --cubical-goals out/sort.jgoals examples/verified_insertion.jhp
 out/jproof out/sort.jcube out/sort.jgoals
 ```
 
+### 같은 키의 상대 순서 보존하기
+
+`ensures sorted(a)` 다음에 `ensures stable_permutation(a, old(a))`를 쓰면
+정렬의 안정성까지 검증합니다. 이웃한 두 원소를 바꿀 때 상대 순서가
+뒤집힐 수 있는 것은 그 둘뿐입니다. 컴파일러와 `jproof`는 두 원소를
+교환하는 경로마다 교환 직전의 왼쪽 값이 오른쪽 값보다 엄격히 컸다는
+증명을 요구합니다. 따라서 키가 같은 두 원소는 서로를 앞지를 수 없습니다.
+
+`left > right`를 `left >= right`로 바꿔 보세요. 정렬 결과의 값은 같지만
+같은 키끼리 교환하는 경로에서 안정성 검증이 실패합니다.
+일반 `ensures permutation(a, old(a))` 조건은 이 구현도 허용합니다.
+
+[표준 삽입 정렬](../../lib/std/verified/buffer.jhp)에서
+`certificate(insertion_sort, stable)`은 종속쌍을 반환합니다. 첫째 성분은
+기존의 `certificate(insertion_sort)`입니다. 둘째 성분은 같은 키를 가진
+입력 위치에 **바로 그 증명의 순방향 함수**를 적용한 결과도 엄격히
+증가함을 보입니다. 대응하는 명세는 `int_spec(insertion_sort, stable)`입니다.
+두 형태 모두 같은 `ireceipt` 증명 하나를 사용합니다.
+
+```jihoop check
+import std.verified.buffer { insertion_sort }
+
+theorem complete(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n))
+    -> int_spec(insertion_sort, stable)(a, n, int_model(insertion_sort)(a, n)) {
+    certificate(insertion_sort, stable)(a, n, ok)
+}
+
+def image(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n)) -> Int64 -> Int64 {
+    fst(snd(snd(certificate(insertion_sort)(a, n, ok))))
+}
+
+theorem ties(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n), i: Int64, j: Int64,
+    h: Path(Bool, 0 <= i && i < j && j < n && a(i) == a(j), true))
+    -> Path(Bool, image(a, n, ok)(i) < image(a, n, ok)(j), true) {
+    snd(certificate(insertion_sort, stable)(a, n, ok))(i, j, h)
+}
+```
+
+[전체 예제](../../tests/stable.jhp)는 첫째 성분이 기존 증명과 일치함을
+`refl`로 증명합니다. 크기가 2이고 두 키가 같은 배열에서는 `omega`와
+위치의 범위 조건으로 원래 두 원소가 각각 `0`번과 `1`번 자리에 남아 있음을
+보입니다.
+
+```sh
+out/jihoop check --cubical-proof out/stable.jcube tests/stable.jhp
+out/jihoop check --cubical-goals out/stable.jgoals tests/stable.jhp
+out/jproof out/stable.jcube out/stable.jgoals
+jbuild test stability stability-errors stability-forged
+```
+
 ### 정렬 전후의 중복 위치 대응
 
 [실행 예제](../../examples/verified_matches.jhp)는 순서가 뒤섞인 쓰기 가능
 슬라이스에 [`sort_equal_range`](../../lib/std/verified/matches.jhp)를
 호출합니다. `[3, 1, 3, 2]`에서 키 `3`을 찾으면 정렬 전 위치 `0`, `2`와
-반환 구간 안의 위치 `2`, `3`이 일대일로 대응합니다. 같은 키의 상대 순서는
-보장하지 않습니다.
+반환 구간 안의 위치 `2`, `3`이 일대일로 대응합니다. 위의 안정성 증명까지
+적용하면 `0`의 대응 위치가 `2`의 대응 위치보다 앞선다는 것도 알 수 있습니다.
 
 임의의 초기 조회 함수 `a`와 유효한 길이 `n`, 부호 있는 정수 `key`를
 생각해 봅시다. `ready`는 `insertion_sort`의 출력에서 `equal_range`에

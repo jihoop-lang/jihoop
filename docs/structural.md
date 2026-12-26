@@ -151,7 +151,7 @@ import "@std/arena.jhp" { arena, alloc_array, release }
 verified fn insertion_sort(a: *i64, n: i64) -> i64
     requires buffer(a, n)
     ensures sorted(a)
-    ensures permutation(a, old(a))
+    ensures stable_permutation(a, old(a))
     ensures result == n
 {
     var i = 0
@@ -250,8 +250,8 @@ For `c = sortedResult(a, n, ok)` the components are as follows.
 
 The maps are opaque. They describe a permutation inside the buffer.
 Different positions remain distinct even when their values agree.
-The proof gives no relative order for equal keys and no information
-outside `[0, n)`. The [worked example](../examples/verified_insertion.jhp)
+The ordinary certificate leaves the relative order of ties unspecified.
+All position claims are confined to `[0, n)`. The [worked example](../examples/verified_insertion.jhp)
 uses `calc` to prove injectivity and `omega` to show that the first
 output is at most every input value. `jproof` replays the embedded JVC
 before reconstructing the type of the certificate.
@@ -262,13 +262,65 @@ out/jihoop check --cubical-goals out/sort.jgoals examples/verified_insertion.jhp
 out/jproof out/sort.jcube out/sort.jgoals
 ```
 
+### Preserve the order of equal keys
+
+Write `ensures stable_permutation(a, old(a))` after `ensures sorted(a)`
+to verify a stable sort. An adjacent swap can reverse the relative order
+of just the two occurrences involved. On each path that exchanges them,
+the compiler and `jproof` require a proof that the original left word was
+strictly greater than the right word. Equal keys therefore never cross.
+
+Try changing `left > right` to `left >= right`. The output values are
+unchanged, but the swap on a tie fails the stability check. The ordinary
+`ensures permutation(a, old(a))` clause still accepts this implementation.
+
+For the [standard sorter](../lib/std/verified/buffer.jhp),
+`certificate(insertion_sort, stable)` returns a dependent pair. Its first
+component is the usual `certificate(insertion_sort)`. Its second proves
+a strict inequality for the images of tied inputs under **that same**
+forward map. The corresponding specification is
+`int_spec(insertion_sort, stable)`. Both forms of the certificate use
+one checked `ireceipt`.
+
+```jihoop check
+import std.verified.buffer { insertion_sort }
+
+theorem complete(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n))
+    -> int_spec(insertion_sort, stable)(a, n, int_model(insertion_sort)(a, n)) {
+    certificate(insertion_sort, stable)(a, n, ok)
+}
+
+def image(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n)) -> Int64 -> Int64 {
+    fst(snd(snd(certificate(insertion_sort)(a, n, ok))))
+}
+
+theorem ties(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n), i: Int64, j: Int64,
+    h: Path(Bool, 0 <= i && i < j && j < n && a(i) == a(j), true))
+    -> Path(Bool, image(a, n, ok)(i) < image(a, n, ok)(j), true) {
+    snd(certificate(insertion_sort, stable)(a, n, ok))(i, j, h)
+}
+```
+
+The [complete example](../tests/stable.jhp) proves that the ordinary
+projection agrees by reflexivity. For a two-word input with equal keys,
+it uses `omega` and the image bounds to prove that the two original
+occurrences stay at positions `0` and `1` respectively.
+
+```sh
+out/jihoop check --cubical-proof out/stable.jcube tests/stable.jhp
+out/jihoop check --cubical-goals out/stable.jgoals tests/stable.jhp
+out/jproof out/stable.jcube out/stable.jgoals
+jbuild test stability stability-errors stability-forged
+```
+
 ### Track duplicates through sorting
 
 The [worked example](../examples/verified_matches.jhp) calls
 [`sort_equal_range`](../lib/std/verified/matches.jhp) on an unsorted
 writable slice. For `[3, 1, 3, 2]` and key `3`, original positions
 `0` and `2` correspond one-to-one to the returned positions `2` and `3`.
-The proof accounts for both copies without promising which comes first.
+The bijection accounts for both copies. The stability proof above also
+places the image of `0` before the image of `2`.
 
 Take any entry lookup `a`, valid length `n` and signed `key`.
 The `ready` theorem derives `equal_range`'s order premise from the

@@ -194,7 +194,9 @@ For [insertion sort](structural.md), `sorted_permutation s` names a single
 writable buffer at slot `s`. The `prefix i` and `inserting i j` loop
 annotations identify the frontier and cursor slots. Replay checks the
 adjacent pair directly. It rejects calls, unrolling and arbitrary sample
-formulas in this fragment.
+formulas in this fragment. A `stable_permutation s` header also requires
+a `stable_swap` proof of strict descent of the original keys for each
+transposition. The ordinary `sorted_permutation s` header permits ties.
 
 The compiler and `jproof` both follow order from a verified sort
 into a later [search](symbolic.md). On each path, the actual argument

@@ -83,6 +83,8 @@ fn main() {
   for `i64`. For other types use `by(xs, less)` for in-place heapsort
   and `lower_bound(xs, key, less)` for the first insertion position.
   Supply the same strict ordering and keep the searched input sorted.
+  The generic `by` and `lower_bound` functions are also available from
+  [`std.sort.generic`](../lib/std/sort/generic.jhp) on their own.
 - [`std.hashmap`](../lib/std/hashmap.jhp) uses linear probing. Provide
   functions `fn(K) -> i64` and `fn(K, K) -> bool`. Equal keys must hash
   alike. `put` returns true on insertion and false on replacement.
