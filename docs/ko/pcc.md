@@ -491,6 +491,25 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 이어서 `growAndPut`은 일반적인 사전 갱신과 일치함을 보입니다.
 `jbuild test hash-growth hash-growth-errors programs/hashmap`으로 검사합니다.
 
+[뒤로 당기는 삭제](../../proof/theorems/hash_delete.jhp)는
+`jbuild test hash-shift hash-shift-errors`로 검사합니다. `shiftDelete`는
+삭제 표지가 없는 유효한 배열을 가정합니다. 슬롯이 있으면 빈칸이 하나
+이상 있어야 합니다. 어디에서 출발하든 한 바퀴에 모든 슬롯을 한 번씩
+방문하고 키의 탐색 경로와 이 순회가 같은 다음 주소 함수를 따릅니다.
+이 조건에서 [첫 빈칸](../../proof/theorems/hash_orbit.jhp)을 찾아 가변 배열의
+순회가 거기서 멈춤을 보입니다. 네 칸 테스트에서는 순회 조건을 직접
+증명하고 끝에서 처음으로 돌아가기, 건너뛰기와 연쇄 이동을 확인합니다.
+
+[거리 비교](../../proof/theorems/hash_distance.jhp)는 현재 항목의 탐색 경로에서
+삭제로 생긴 구멍과 해당 항목의 위치를 비교합니다.
+[의존 관계 증명](../../proof/theorems/hash_schedule.jhp)은 구멍을 거쳐야 하는
+모든 키가 남은 순회 구간에 있음을 보입니다.
+[항목 이동](../../proof/theorems/hash_move.jhp)은 점유 수와 값을 보존하고
+새 구멍에서도 이 조건을 유지합니다.
+[실제 복사 방식](../../proof/theorems/hash_shadow.jhp)처럼 마지막 구멍을
+지우기 전까지 옮긴 자리의 옛 값을 남겨도 됩니다. 결과 배열에는 삭제
+표지가 없고 성공 여부와 점유 수가 0일 때의 동작까지 사전 삭제와 일치합니다.
+
 이 정리는 함수형 모델에서 성립합니다. 제네릭 구현에 적용할 때는 해시가
 변하지 않고 동등성 비교와 키 표지가 일치하며 점유 수가 정확하고 경로가
 완전하다고 가정합니다. 용량 계산이 표현 범위 안에 있고 별도의 메모리를

@@ -1,0 +1,98 @@
+// The actual shift loop copies a binding into the hole but does not
+// clear the source until the final step. Its stale bytes are invisible
+// to the rest of the scan. Match this behavior to the logical sweep.
+include "hash_shift.jhp"
+
+def shiftLoop(routes: Routes, scan: Route) -> Memory -> Nat -> Memory {
+    match scan {
+        stop => fn h => fn a => overwrite(h, a, unused)
+        visit(j, _) with (tail) => fn h => fn a =>
+            if shouldMove(routes, h, a, j) { tail(overwrite(h, a, h(j)), j) } else { tail(h, a) }
+    }
+}
+
+def ExceptHole(raw: Memory, logical: Memory, a: Nat) -> Type {
+    (i: Nat) -> Not(matches(i, a)) -> Path(Slot, raw(i), logical(i))
+}
+
+theorem filled(raw: Memory, logical: Memory, a: Nat, same: ExceptHole(raw, logical, a),
+    x: Slot, y: Slot, equal: Path(Slot, x, y), i: Nat) ->
+    Path(Slot, overwrite(raw, a, x, i), overwrite(logical, a, y, i)) {
+    eitherTest(matches(i, a), Path(Slot, overwrite(raw, a, x, i), overwrite(logical, a, y, i)),
+        fn yes => by {
+            trans x
+            { exact path u => if yes(u) { x } else { raw(i) } }
+            trans y
+            { exact equal }
+            exact path u => if yes(~u) { y } else { logical(i) }
+        },
+        fn no => path u => if matches(i, a) { equal(u) } else { same(i, no, u) })
+}
+
+theorem movedFrame(raw: Memory, logical: Memory, a: Nat, j: Nat, same: ExceptHole(raw, logical, a),
+    other: Not(matches(j, a))) ->
+    ExceptHole(overwrite(raw, a, raw(j)), transferSlot(logical, a, j), j) {
+    fn i => fn no => by {
+        trans overwrite(logical, a, logical(j), i)
+        { exact filled(raw, logical, a, same, raw(j), logical(j), same(j, other), i) }
+        exact path u => if matches(i, a) { logical(j) } else { wroteElse(logical, j, tombstone, i, no, ~u) }
+    }
+}
+
+theorem shiftFrame(routes: Routes, scan: Route) ->
+    (raw: Memory) -> (logical: Memory) -> (a: Nat) -> ExceptHole(raw, logical, a) ->
+    Simple(visit(a, scan)) ->
+    Path(Memory, shiftLoop(routes, scan, raw, a), sweep(routes, scan, logical, a)) by {
+    cases scan {
+        stop => {
+            intro raw logical a same simple
+            exact path u => fn i => filled(raw, logical, a, same, unused, unused, refl, i, u)
+        }
+        visit(j, rest) with (ih) => {
+            intro raw logical a same simple
+            let left = absentLeft(matches(a, j), visits(a, rest), fst(simple))
+            let right = absentRight(matches(a, j), visits(a, rest), fst(simple))
+            let other = flipDifferent(a, j, left)
+            let keep = ih(raw, logical, a, same, (right, snd(snd(simple))))
+            let move = ih(overwrite(raw, a, raw(j)), transferSlot(logical, a, j), j,
+                movedFrame(raw, logical, a, j, same, other), snd(simple))
+            exact path u => if crosses(a, j, routes(tag(same(j, other, u)))) { move(u) } else { keep(u) }
+        }
+    }
+}
+
+theorem throughHole(h: Memory, a: Nat) -> ExceptHole(h, overwrite(h, a, tombstone), a) {
+    fn i => fn no => path u => wroteElse(h, a, tombstone, i, no, ~u)
+}
+
+theorem stillLive(raw: Memory, logical: Memory, a: Nat, same: ExceptHole(raw, logical, a), scan: Route,
+    once: Not(visits(a, scan)), active: Yes(saturated(raw, scan))) -> Yes(saturated(logical, scan)) {
+    saturation(logical, scan, fn i => fn p => by {
+            let no = flipDifferent(a, i, distinct(a, i, fn j => visits(j, scan), once, p))
+            exact transport(path u => Yes(occupied(same(i, no, u))), saturatedAt(raw, scan, active, i, p))
+        })
+}
+
+def Window(next: Nat -> Nat, h: Memory, a: Nat, scan: Route, cut: Nat) -> Type {
+    Sigma(simple: Simple(visit(a, scan)), Sigma(active: Yes(saturated(h, scan)),
+            Sigma(end: Yes(virgin(h(cut))), Ends(next, cut, scan, next(a)))))
+}
+
+opaque closeGap(next: Nat -> Nat, routes: Routes, linear: Linear(next, routes),
+    r: Route, inv: Inventory(routes, r), h: Memory, clean: Clean(h), a: Nat,
+    live: Yes(occupied(h(a))), seen: Yes(visits(a, r)),
+    ok: Legal(routes, overwrite(h, a, tombstone)), scan: Route, cut: Nat,
+    window: Window(next, h, a, scan, cut)) ->
+    Rebuilt(routes, r, shiftLoop(routes, scan, h, a), observe(routes, r, overwrite(h, a, tombstone))) by {
+    let logical = overwrite(h, a, tombstone)
+    let same = throughHole(h, a)
+    let blank = fst(snd(snd(window)))
+    let other = flipDifferent(a, cut, distinct(a, cut, fn i => virgin(h(i)), notVirgin(h(a), live), blank))
+    let endHere = transport(path u => Yes(virgin(same(cut, other, u))), blank)
+    let order = scanOrder(next, cut, routes, linear, logical, ok, endHere, scan, a, snd(snd(snd(window))))
+    let active = stillLive(h, logical, a, same, scan, fst(fst(window)), fst(snd(window)))
+    let result = sweepCorrect(routes, r, inv, scan, logical, a, ok, openHole(h, a, clean), seen,
+        snd(fst(window)), active, order)
+    let eq = shiftFrame(routes, scan, h, logical, a, same, fst(window))
+    exact transport(path u => Rebuilt(routes, r, eq(~u), observe(routes, r, logical)), result)
+}

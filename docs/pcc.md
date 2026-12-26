@@ -518,6 +518,26 @@ proves that starting with eight slots or doubling leaves room for a
 new entry. `growAndPut` then agrees with an ordinary dictionary update.
 Run `jbuild test hash-growth hash-growth-errors programs/hashmap`.
 
+Run `jbuild test hash-shift hash-shift-errors` for
+[backward-shift deletion](../proof/theorems/hash_delete.jhp).
+`shiftDelete` assumes a legal array without tombstones. A nonempty
+inventory must have a free slot. Each address starts a simple turn
+covering the array, and key probes and these turns follow the same
+successor. The proof derives a [first gap](../proof/theorems/hash_orbit.jhp)
+and shows the mutable scan stops there. The four-position test supplies
+the turn witnesses explicitly and exercises wraparound, skipped entries
+and cascaded moves.
+
+The [distance test](../proof/theorems/hash_distance.jhp) compares the
+positions of the hole and the current entry on the entry's route. The
+[dependency proof](../proof/theorems/hash_schedule.jhp) places every
+live key that crosses the hole in the unscanned suffix. A [move](../proof/theorems/hash_move.jhp)
+preserves size and values and transfers this invariant to the new hole.
+The [physical copies](../proof/theorems/hash_shadow.jhp) may leave a
+stale value there until the loop clears the final slot. The result
+again has no tombstones and agrees with dictionary deletion, including
+the success flag and the zero-count shortcut.
+
 These results apply to the functional model. For the generic implementation
 they assume stable hashes, equality classes agreeing with the key tags,
 a correct count, complete routes, representable capacity arithmetic and
