@@ -104,8 +104,20 @@ out/jihoop emit-core examples/univalence.jhp
 동일시합니다. 고차 경로 안에서도 적용되므로 `path i => path j => s(i, j)`는
 반사성으로 `s`와 일치합니다. 축 순서에는 의미가 있습니다.
 
-대괄호 안의 매개변수마다 선언된 타입에 해당 매개변수가 처음 나타나는 일반
-인자를 찾아 추론합니다. 예를 들어 `def second[A: Type, B: Type](x: A, y: B) -> B { y }`를
+대괄호 안의 매개변수마다 그 값이 타입에 드러나는 인자를 찾습니다. 기대 타입
+없이도 타입을 알 수 있는 인자부터 차례로 살핍니다. 이렇게 하면 뒤의 인자로
+앞의 람다, 쌍, `refl`을 검사할 수 있습니다. 예를 들어 `run(fn x => x, Type)`에서는
+`Type`으로 `A = Type1`과 `u = 2`를 알아냅니다.
+
+```jihoop check
+def run.{u}[A: Type.{u}](f: A -> A, x: A) -> A { f(x) }
+
+theorem later : Path(Type1, run(fn x => x, Type), Type) { refl }
+```
+
+접미사가 없는 숫자는 다른 인자에서 알아낸 타입으로 검사할 수 있습니다.
+숫자 자체에서 타입을 정해야 할 때는 보통의 리터럴 기본값을 씁니다.
+예를 들어 `def second[A: Type, B: Type](x: A, y: B) -> B { y }`를
 `second(true, false)`로 호출하면 첫 인자에서 `A`, 둘째 인자에서 `B`를 추론합니다.
 두 인자를 한 인자 목록에 적어야 합니다. 인덱스가 있는 타입족과 경로의 양 끝점에도
 이 방법을 쓸 수 있습니다. `[T: Type]` 매개변수가 있고

@@ -248,8 +248,9 @@ lines. Only public members are available through an instance. The checker
 checks every member, including unused proofs. The module itself produces
 no runtime object.
 
-Each bracketed parameter uses the first ordinary argument whose domain
-mentions it. In `Switch(Green, Red)`, `Green` determines the type. A family
+As in a [function call](cubical.md), an argument that exposes a bracketed
+parameter can supply a type for an earlier lambda, pair or `refl`.
+In `Switch(Green, Red)`, `Green` determines the type. A family
 `Pair.{u, v}[A: Type.{u}, B: Type.{v}](x: A, y: B)` can infer both types
 and levels from `Pair(true, Type)`.
 Supply it explicitly with `Switch[Color](Green, Red)` if inference fails.

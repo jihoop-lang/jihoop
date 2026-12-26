@@ -309,6 +309,7 @@ fn after_hidden(ty: *Term, params: *Syntax) -> *Term {
 struct InferenceInput {
     syntax: *Syntax
     checked: *Judgment
+    deferred: bool
     next: *InferenceInput
 }
 
@@ -361,14 +362,37 @@ fn level_pattern(k: *Kernel, params: *UniverseParam, t: *Term) -> bool {
 
 // Never deprive a lambda, pair, path, literal or proof of an expected
 // type. For annotated functions and lines the body must synthesize too.
-fn independent_input(s: *Syntax) -> bool {
+fn input_body(s: *Syntax) -> *Syntax {
     var t = s
     while t.kind == S_LINE || (t.kind == S_LAMBDA && t.b != null) || t.kind == S_LET {
         if t.kind == S_LET { t = t.c } else { t = t.a }
     }
+    return t
+}
+
+fn independent_input(t: *Syntax) -> bool {
     if t.kind == S_NAME { return !spelled(t.site, "refl") }
-    return t.kind == S_CALL || t.kind == S_PI || t.kind == S_SIGMA || t.kind == S_SYSTEM_GLUE ||
-        (t.kind == S_COMP && t.a != null)
+    if t.kind == S_WORD { return t.site.kind == TK_SIZED || t.site.kind == TK_WIDE }
+    if t.kind == S_CASE { return t.motives != null }
+    return t.kind == S_OP || t.kind == S_BITS_CAST || t.kind == S_CALL || t.kind == S_PI ||
+        t.kind == S_SIGMA || t.kind == S_SYSTEM_GLUE || (t.kind == S_COMP && t.a != null)
+}
+
+// A numeral or a match can synthesize a default type. In an if expression
+// the true branch is checked first. It may itself need an expected type.
+fn default_input(t: *Syntax) -> bool {
+    var head = t
+    while head.kind == S_CASE && head.c != null { head = input_body(head.b) }
+    if head.kind != S_CASE || head.motives != null {
+        return head.kind == S_WORD || head.kind == S_TABLE || independent_input(head)
+    }
+    var arm = head.b
+    while arm != null {
+        let body = input_body(arm.a)
+        if body.kind == S_WORD || body.kind == S_CASE || independent_input(body) { return true }
+        arm = arm.next
+    }
+    return false
 }
 
 // Type operands and the types of independent values both constrain levels,
@@ -383,7 +407,7 @@ fn explicit_levels(q: *Logic, params: *UniverseParam, telescope: *Term, inputs: 
             if bounds == null { bounds = level_bounds(q.k, params) }
             arg.checked = pure_type(q, arg.syntax)
             constrain_sort(q.k, bounds, domain.b, arg.checked.ty)
-        } else if level_pattern(q.k, params, domain.b) && independent_input(arg.syntax) {
+        } else if level_pattern(q.k, params, domain.b) && independent_input(input_body(arg.syntax)) {
             if bounds == null { bounds = level_bounds(q.k, params) }
             let t = synthesize_input(q, arg)
             constrain_shape(q.k, bounds, domain.b, t.ty)
@@ -395,6 +419,28 @@ fn explicit_levels(q: *Logic, params: *UniverseParam, telescope: *Term, inputs: 
     return bound_arguments(q.k, bounds)
 }
 
+// A match or an annotated function returning a literal may be the
+// only source of a level. Try it after the independent inputs, and only
+// if its domain or a hidden type exposed there has an unsolved level.
+fn missing_input_level(k: *Kernel, bounds: *LevelBound, ty: *Term, hidden: *Syntax, pattern: *Term) -> bool {
+    var b = bounds
+    while b != null {
+        if !b.determined {
+            if k_free(k, pattern, b.variable) { return true }
+            var param = hidden
+            var f = ty
+            while param != null {
+                spend(k)
+                if f.b.kind == K_UNIV && k_free(k, f.b, b.variable) && k_free(k, pattern, f.x) { return true }
+                param = param.next
+                f = f.a
+            }
+        }
+        b = b.next
+    }
+    return false
+}
+
 // Accumulate bounds from independent ordinary operands. A lambda, pair,
 // path or proof block may need its expected type, so leave it for the
 // ordinary checking pass. Previously synthesized operands are reused.
@@ -402,21 +448,34 @@ fn implicit_levels(q: *Logic, params: *UniverseParam, ty: *Term, hidden: *Syntax
     inputs: *InferenceInput) -> *Term {
     let k = q.k
     let bounds = level_bounds(k, params)
-    var domain = after_hidden(ty, hidden)
+    let first = after_hidden(ty, hidden)
+    var domain = first
     var arg = inputs
+    var delayed = false
     while arg != null && domain.kind == K_PI {
-        let s = arg.syntax
-        if domain.b.free != null && ((s.kind == S_NAME && !spelled(s.site, "refl")) ||
-            s.kind == S_CALL || s.kind == S_PI || s.kind == S_SIGMA || s.kind == S_WORD || s.kind == S_BITS_CAST ||
-            s.kind == S_SYSTEM_GLUE || (s.kind == S_COMP && s.a != null) ||
-            s.kind == S_OP || (arg == inputs && (s.kind == S_LINE || s.kind == S_CASE ||
-                    s.kind == S_LET || (s.kind == S_LAMBDA && s.b != null)))) {
+        let body = input_body(arg.syntax)
+        if domain.b.free != null && independent_input(body) {
             let t = synthesize_input(q, arg)
             constrain_domain(q, bounds, ty, hidden, domain.b, t.ty)
+        } else if domain.b.free != null && (body.kind != S_WORD || body != arg.syntax) && default_input(body) {
+            arg.deferred = true
+            delayed = true
         }
         domain = domain.a
         if domain.kind != K_PI { break }
         arg = next_input(q, arg)
+    }
+    if delayed {
+        domain = first
+        arg = inputs
+        while arg != null && domain.kind == K_PI {
+            if arg.deferred && missing_input_level(k, bounds, ty, hidden, domain.b) {
+                let t = synthesize_input(q, arg)
+                constrain_domain(q, bounds, ty, hidden, domain.b, t.ty)
+            }
+            domain = domain.a
+            arg = arg.next
+        }
     }
     return bound_arguments(k, bounds)
 }
@@ -424,14 +483,30 @@ fn implicit_levels(q: *Logic, params: *UniverseParam, ty: *Term, hidden: *Syntax
 fn hidden_value(q: *Logic, ty: *Term, hidden: *Syntax, inputs: *InferenceInput) -> *Term {
     var signature = after_hidden(ty, hidden)
     var arg = inputs
+    // Prefer an argument that can determine its own type. An earlier
+    // lambda, pair, refl or unadorned numeral can then use the result.
+    // If no such argument exposes the parameter, retain ordinary
+    // synthesis (including the default type of a numeral) as a fallback.
+    var delayed: *InferenceInput = null
+    var domain: *Term = null
     while signature.kind == K_PI && arg != null {
         if k_free(q.k, signature.b, ty.x) {
-            let actual = synthesize_input(q, arg)
-            return implicit_value(q, ty, signature.b, actual.ty)
+            let body = input_body(arg.syntax)
+            if arg.checked != null || independent_input(body) {
+                let actual = synthesize_input(q, arg)
+                let value = implicit_value(q, ty, signature.b, actual.ty)
+                if value != null { return value }
+            } else if delayed == null && default_input(body) {
+                delayed = arg
+                domain = signature.b
+            }
         }
         spend(q.k)
         arg = next_input(q, arg)
         signature = signature.a
+    }
+    if delayed != null {
+        return implicit_value(q, ty, domain, synthesize_input(q, delayed).ty)
     }
     return null
 }

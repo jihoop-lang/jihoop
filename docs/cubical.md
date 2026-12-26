@@ -112,8 +112,20 @@ Path eta identifies `path i => p(i)` with `p` when `i` is fresh for
 `p`. The rule applies inside higher paths, so `path i => path j =>
 s(i, j)` agrees with `s` by reflexivity. The order of the axes matters.
 
-For each bracketed parameter, the checker uses the first ordinary argument
-whose declared type mentions that parameter. In
+For each bracketed parameter, the checker looks for an argument whose
+type exposes it. It tries values with an independently known type in
+order. This lets a later value supply the type needed to check an
+earlier lambda, pair or `refl`. For example, in `run(fn x => x, Type)`,
+`Type` determines both `A = Type1` and `u = 2`.
+
+```jihoop check
+def run.{u}[A: Type.{u}](f: A -> A, x: A) -> A { f(x) }
+
+theorem later : Path(Type1, run(fn x => x, Type), Type) { refl }
+```
+
+A plain numeral can use a type determined by another argument. If it
+has to supply the type itself, the usual literal defaults apply. In
 `def second[A: Type, B: Type](x: A, y: B) -> B { y }`, the call
 `second(true, false)` determines `A` from the first argument and `B` from
 the second. Supply both in the same argument list. The checker also
