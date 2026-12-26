@@ -135,6 +135,7 @@ fn main() -> i64 {
 | [list](../lib/std/verified/list.jhp) | `push` adds a head. `pop` releases the head and returns the tail, or returns `null` for an empty list. `reverse` rewires existing nodes. `prepend_reverse` requires separate inputs. `clear_list` zeros payloads and `drop_list` releases the list. |
 | [tree](../lib/std/verified/tree.jhp) | On a strict BST, `insert` and `erase` return the updated root. `contains` borrows the tree and returns 1 or 0. `join_ordered` requires disjoint trees with all keys of the first below those of the second. `drop_tree` releases the tree. For general trees `clear_tree` zeros values, losing strict ordering on multi-node trees. |
 | [buffer](../lib/std/verified/buffer.jhp) | `fill`, `reset` and `insertion_sort` require exclusive access to a valid contiguous buffer of nonnegative length. |
+| [interval](../lib/std/verified/interval.jhp) | A checked signed midpoint supports [induction in both directions](kernel.md#induction-over-signed-intervals) between ordered endpoints. |
 | [matches](../lib/std/verified/matches.jhp) | `sort_equal_range` sorts a writable slice in place and finds all copies of a key. |
 | [scan](../lib/std/verified/scan.jhp) | `next_match` searches a read-only suffix. `next_start` advances past a hit. |
 | [locations](../lib/std/verified/locations.jhp) | [Cursor laws](structural.md) connect the scan to the stable permutation and both binary search bounds. |

@@ -158,6 +158,49 @@ against its exact type. This trusts the translation of Core and contracts,
 the replay rules and closed Core evaluation. Calls that depend on a slice
 or buffer remain neutral. Their contracts provide equations for proofs.
 
+## Induction over signed intervals
+
+Import [`std.verified.interval`](../lib/std/verified/interval.jhp) to
+reason about every signed word in a closed interval. For a family
+`P: Int64 -> Type.{u}`, give `intervalInduction` a proof of `lo <= hi`,
+a value of `P(lo)` and one step from `P(i)` to `P(j)` whenever
+`lo <= i && j == i + 1 && j <= hi`. The result has type `P(hi)`.
+`intervalDescent` uses the same adjacent indices in the other direction.
+
+If an increasing function starts at or above the diagonal, each step
+preserves that bound.
+
+```jihoop check
+import std.verified.interval { intervalInduction }
+
+theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
+    valid: Path(Bool, lo <= hi, true), base: Path(Bool, lo <= f(lo), true),
+    next: (i: Int64) -> (j: Int64) -> Path(Bool, lo <= i && j == i + 1 && j <= hi, true)
+        -> Path(Bool, f(i) < f(j), true))
+    -> Path(Bool, hi <= f(hi), true) by {
+    apply intervalInduction(fn i => Path(Bool, i <= f(i), true), lo, hi, valid, base)
+    intro i j edge ih
+    omega only [edge, ih, next(i, j, edge)]
+}
+```
+
+For the [full signed range](../examples/verified_interval.jhp), the
+smallest word supplies the initial bound. Starting from the largest
+word and going down gives the reverse inequality. Every strictly
+increasing self-map of `Int64` therefore fixes every word. In the
+[playground](https://jihoop-lang.github.io/jihoop/?example=verified_interval#playground),
+allow equal neighbors. A constant function now meets the premise and
+the step fails.
+
+The library proves the induction principles using `midpoint(i, j)`,
+which computes the floor of the mathematical average when `i <= j`.
+For example, the midpoint of the two signed extremes is −1. A proof
+covering distances up to `d` covers `2*d` by splitting at the midpoint.
+Six squarings of that factor give `2^64`, enough for the greatest
+distance between signed words. The checker verifies the composition
+lemma before sealing it. Run `jbuild test interval-induction` to replay
+the midpoint's Core and the cubical proofs.
+
 ## Array and slice certificates
 
 The [rotation example](../examples/verified_rotation.jhp) uses the contract of

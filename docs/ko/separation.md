@@ -130,6 +130,7 @@ fn main() -> i64 {
 | [list](../../lib/std/verified/list.jhp) | `push`는 머리 노드를 추가합니다. `pop`은 머리만 해제하고 꼬리를 반환합니다. 빈 리스트에서는 `null`을 반환합니다. `reverse`는 기존 노드를 뒤집습니다. `prepend_reverse`의 두 입력은 분리돼야 합니다. `clear_list`는 값을 0으로 만들고 `drop_list`는 전체를 해제합니다. |
 | [tree](../../lib/std/verified/tree.jhp) | 엄격한 BST에서 `insert`와 `erase`는 갱신된 루트를 반환합니다. `contains`는 트리를 빌려 1 또는 0을 반환합니다. `join_ordered`는 두 트리의 모든 키가 순서대로 분리돼야 합니다. `drop_tree`는 전체를 해제합니다. 일반 트리용 `clear_tree`는 값을 0으로 만들므로 여러 노드의 엄격한 정렬이 깨집니다. |
 | [buffer](../../lib/std/verified/buffer.jhp) | `fill`, `reset`, `insertion_sort`에는 길이가 음수가 아닌 유효한 연속 버퍼의 독점 권한이 필요합니다. |
+| [interval](../../lib/std/verified/interval.jhp) | 검증한 중간값 계산으로 부호 있는 정수 구간에서 [양방향 귀납법](kernel.md#부호-있는-정수-구간에서의-귀납법)을 증명합니다. |
 | [matches](../../lib/std/verified/matches.jhp) | `sort_equal_range`는 쓰기 가능 슬라이스를 제자리에서 정렬하고 주어진 키가 있는 구간을 찾습니다. |
 | [scan](../../lib/std/verified/scan.jhp) | `next_match`는 읽기 전용 슬라이스의 접미 구간을 검색합니다. `next_start`는 키를 찾은 위치의 다음 인덱스를 구합니다. |
 | [locations](../../lib/std/verified/locations.jhp) | [커서 정리](structural.md)는 원본 검색 결과를 안정 순열 및 두 이진 탐색의 경계와 연결합니다. |

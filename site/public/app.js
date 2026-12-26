@@ -98,6 +98,11 @@ const experiments = {
     action: ['Repeat the first hit', '첫 위치 다시 읽기'],
     repair: ['Resume after the hit', '다음 위치에서 재개']
   },
+  'examples/verified_interval.jhp': {
+    change: text => text.replace('f(i) < f(j)', 'f(i) <= f(j)'),
+    action: ['Allow equal neighbors', '이웃한 값의 일치 허용'],
+    repair: ['Restore strict increase', '엄격한 증가 조건 복원']
+  },
   'examples/verified_halves.jhp': {
     change: text => text.replace('decreases n, 1', 'decreases n, 0'),
     action: ['Give both calls the same rank', '두 호출의 순위를 같게 하기'],

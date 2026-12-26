@@ -155,6 +155,47 @@ theorem negative: Path(Int64, int_model(next)(-2), -1) { refl }
 Core 평가를 신뢰합니다. 슬라이스나 버퍼에 의존하는 호출은 식으로 남겨
 둡니다. 증명에 필요한 등식은 계약에서 얻습니다.
 
+## 부호 있는 정수 구간에서의 귀납법
+
+[`std.verified.interval`](../../lib/std/verified/interval.jhp)을 가져오면 닫힌
+구간의 모든 부호 있는 정수에 대해 귀납법을 쓸 수 있습니다. 타입족
+`P: Int64 -> Type.{u}`에 대해 `intervalInduction`에 `lo <= hi`의 증명,
+`P(lo)`의 값, 그리고 `lo <= i && j == i + 1 && j <= hi`일 때마다
+`P(i)`에서 `P(j)`로 가는 한 단계를 넘기면 `P(hi)`의 값을 얻습니다.
+`intervalDescent`는 같은 이웃 인덱스를 써서 반대 방향으로 내려갑니다.
+
+엄격히 증가하는 함수에서 처음에 함숫값이 입력 이상이면 한 칸 움직여도
+그 성질이 유지됩니다.
+
+```jihoop check
+import std.verified.interval { intervalInduction }
+
+theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
+    valid: Path(Bool, lo <= hi, true), base: Path(Bool, lo <= f(lo), true),
+    next: (i: Int64) -> (j: Int64) -> Path(Bool, lo <= i && j == i + 1 && j <= hi, true)
+        -> Path(Bool, f(i) < f(j), true))
+    -> Path(Bool, hi <= f(hi), true) by {
+    apply intervalInduction(fn i => Path(Bool, i <= f(i), true), lo, hi, valid, base)
+    intro i j edge ih
+    omega only [edge, ih, next(i, j, edge)]
+}
+```
+
+[부호 있는 정수 전체](../../examples/verified_interval.jhp)에서는 최솟값이
+첫 경계를 제공합니다. 최댓값에서 내려가면 반대쪽 부등식도 얻습니다.
+따라서 `Int64`에서 자기 자신으로 가는 엄격히 증가하는 함수는 모든 값을
+그대로 둡니다. [실습](https://jihoop-lang.github.io/jihoop/?example=verified_interval#playground)에서
+이웃한 함숫값이 같아도 되도록 바꿔 보세요. 상수 함수도 전제를 만족하므로
+귀납 단계를 증명할 수 없습니다.
+
+두 귀납 원리는 `i <= j`일 때 수학적 평균을 내림한 값을 구하는
+`midpoint(i, j)`로 증명합니다. 두 극값의 중간값은 −1입니다. 거리가
+`d` 이하인 경우를 증명했다면 중간값에서 구간을 나눠 `2*d`까지 다룰 수
+있습니다. 이 배율 2를 여섯 번 거듭 제곱하면 `2^64`가 되어 부호 있는
+두 정수 사이의 최대 거리까지 포함합니다. 검사기는 이 합성 보조정리의
+본문을 검증한 뒤 봉인합니다. `jbuild test interval-induction`으로
+중간값 계산의 Core와 큐비컬 증명을 재검사할 수 있습니다.
+
 ## 배열과 슬라이스 증명서
 
 [회전 예제](../../examples/verified_rotation.jhp)는 세 정수의 자리를 바꾸는
