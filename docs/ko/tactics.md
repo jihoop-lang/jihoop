@@ -96,7 +96,9 @@ theorem successor(n: Int64, safe: Path(Bool, int_requires(next)(n), true))
 
 `aesop`은 완전한 증명을 찾습니다. 인자를 도입하고 여러 보조정리를 이어서
 적용하거나, 의존쌍을 만들고 성분을 사영할 수 있습니다. 의존쌍의 첫째 성분을
-선택할 때는 둘째 목표까지 증명할 수 있는지 확인합니다.
+선택할 때는 둘째 목표까지 증명할 수 있는지 확인합니다. 두 성분의 타입이
+모두 변하는 의존쌍 사이의 경로도 같은 방식으로 찾습니다. 둘째 경로를
+증명하려면 다른 첫째 경로가 필요할 때 `aesop`은 다음 후보를 시도합니다.
 
 ```jihoop check
 theorem compose(A: Type, B: Type, C: Type) -> (A -> B) -> (B -> C) -> A -> C by {

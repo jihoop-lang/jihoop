@@ -97,7 +97,9 @@ theorem successor(n: Int64, safe: Path(Bool, int_requires(next)(n), true))
 `aesop` looks for a complete proof. It can introduce arguments, apply
 several lemmas in succession, build dependent pairs and use projections.
 For a dependent pair it checks each proposed witness against the second
-goal before committing to it.
+goal before committing to it. The same search works for a path of
+dependent pairs. Both component types can vary. If the second path
+requires a different first path, `aesop` can try another candidate.
 
 ```jihoop check
 theorem compose(A: Type, B: Type, C: Type) -> (A -> B) -> (B -> C) -> A -> C by {
