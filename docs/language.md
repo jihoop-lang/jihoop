@@ -80,16 +80,11 @@ What will this print? In `1..10`, the first number is included and the
 second is excluded. So `i` visits 1 through 9.
 
 ```jihoop run
-import "@std/io.jhp" { print_int, println }
-
-fn main() {
-    var total = 0
-    for i in 1..10 {
-        total += i
-    }
-    print_int(total)
-    println("")
+var total = 0
+for i in 1..10 {
+    total += i
 }
+println(total)
 ```
 
 The answer is `45`. Change `1..10` to `1..4` to get `6`, or to

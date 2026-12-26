@@ -79,16 +79,11 @@ io.println("Hello, jihoop!")
 그래서 `i`는 1부터 9까지 차례로 바뀝니다.
 
 ```jihoop run
-import "@std/io.jhp" { print_int, println }
-
-fn main() {
-    var total = 0
-    for i in 1..10 {
-        total += i
-    }
-    print_int(total)
-    println("")
+var total = 0
+for i in 1..10 {
+    total += i
 }
+println(total)
 ```
 
 정답은 `45`입니다. `1..10`을 `1..4`로 바꾸면 `6`이 나옵니다.
