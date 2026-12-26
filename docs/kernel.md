@@ -450,6 +450,17 @@ include a third index that is a path between the first two. Run
 `jbuild test cube-parameters` to check each reduction against the
 compiler's endpoint and reject a swapped or missing field.
 
+For a higher constructor the checker reapplies each path coordinate
+after moving the fields. A face built from those fields directly can
+already agree with the new constructor. A face that uses a parameter,
+a recursive path application, a box or a coercion may need a correction.
+The checker derives this from the signature and fills the gap using the
+remaining transport on each face. For indexed cells it also corrects the
+indices. In [the cell tests](../tests/cell_transport.jhp) the constructor
+`cube` starts and ends at the same disk. `jbuild test cube-cell-moves`
+computes all six faces and rejects a reversal of the cube even though
+it preserves its endpoints.
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
