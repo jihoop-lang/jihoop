@@ -1,0 +1,97 @@
+// Index geometry by allocation level. Level zero may be the unallocated
+// table. Each resize uses eight slots initially or doubles the old size.
+include "hash_reserve.jhp"
+
+def Family: Type { Nat -> Geometry }
+def Dynamic: Type { Sigma(level: Nat, Table) }
+def DynamicResult: Type { Sigma(after: Dynamic, Bool) }
+
+def Configured(f: Family, test: Trigger) -> Type {
+    (level: Nat) -> Sigma(valid: Regular(f(level)),
+        Sigma(next: Path(Nat, limit(f(s(level))), growSize(limit(f(level)))),
+            WaitsSafely(test, limit(f(level)))))
+}
+
+def Fits(f: Family, state: Dynamic, d: Dictionary) -> Type {
+    Represents(f(fst(state)), snd(state), d)
+}
+
+def report(level: Nat, result: EditResult) -> DynamicResult { ((level, fst(result)), snd(result)) }
+
+def CorrectEdit(f: Family, result: DynamicResult, expected: Bool, d: Dictionary) -> Type {
+    Sigma(status: Path(Bool, snd(result), expected), Fits(f, fst(result), d))
+}
+
+def putLevel(test: Trigger, f: Family, level: Nat, t: Table, k: Nat, v: Nat) -> DynamicResult {
+    if needsGrowth(test, limit(f(level)), readMap(f(level), t), k) {
+        report(s(level), expandMap(f(level), f(s(level)), t, k, v))
+    } else { report(level, writeMap(f(level), fst(t), snd(t), k, v)) }
+}
+
+def dynamicPut(test: Trigger, f: Family, state: Dynamic, k: Nat, v: Nat) -> DynamicResult {
+    putLevel(test, f, fst(state), snd(state), k, v)
+}
+
+def dynamicDrop(f: Family, state: Dynamic, k: Nat) -> DynamicResult {
+    report(fst(state), deleteMap(f(fst(state)), snd(state), k))
+}
+
+theorem editIf(f: Family, yes: DynamicResult, no: DynamicResult, flag: Bool, d: Dictionary, test: Bool) ->
+    (Yes(test) -> CorrectEdit(f, yes, flag, d)) -> (Not(test) -> CorrectEdit(f, no, flag, d)) ->
+    CorrectEdit(f, if test { yes } else { no }, flag, d) {
+    if test { fn left => fn right => left(refl) } else { fn left => fn right => right(refl) }
+}
+
+opaque dynamicPutLaw(test: Trigger, f: Family, safe: Configured(f, test), state: Dynamic,
+    d: Dictionary, ok: Fits(f, state, d), k: Nat, v: Nat) ->
+    CorrectEdit(f, dynamicPut(test, f, state, k, v), !definedAt(snd(d)(k)), upsert(d, k, v)) by {
+    let n = fst(state)
+    let t = snd(state)
+    let g = f(n)
+    let dest = f(s(n))
+    let rule = safe(n)
+    let grow = report(s(n), expandMap(g, dest, t, k, v))
+    let stay = report(n, writeMap(g, fst(t), snd(t), k, v))
+    exact editIf(f, grow, stay, !definedAt(snd(d)(k)), upsert(d, k, v),
+        needsGrowth(test, limit(g), readMap(g, t), k),
+        fn yes => largerArray(g, fst(rule), dest, fst(safe(s(n))), fst(snd(rule)), t, d, ok, k, v),
+        fn no => sameArray(g, fst(rule), t, d, ok, k, v, test, snd(snd(rule)), no))
+}
+
+opaque dynamicDropLaw(test: Trigger, f: Family, safe: Configured(f, test), state: Dynamic,
+    d: Dictionary, ok: Fits(f, state, d), k: Nat) ->
+    CorrectEdit(f, dynamicDrop(f, state, k), definedAt(snd(d)(k)), dictionaryErase(d, k)) {
+    deleteMapLaw(f(fst(state)), fst(safe(fst(state))), snd(state), d, ok, k)
+}
+
+def emptyState: Dynamic { (z, (emptyMemory, z)) }
+
+def runDynamic(test: Trigger, f: Family, events: Updates) -> Dynamic {
+    replay(Dynamic, emptyState, fn state => fn k => fn v => fst(dynamicPut(test, f, state, k, v)),
+        fn state => fn k => fst(dynamicDrop(f, state, k)), events)
+}
+
+def unbounded(events: Updates) -> Dictionary {
+    replay(Dictionary, blankDictionary, upsert, dictionaryErase, events)
+}
+
+opaque dynamicInvariant(test: Trigger, f: Family, safe: Configured(f, test), events: Updates) ->
+    Fits(f, runDynamic(test, f, events), unbounded(events)) by {
+    cases events {
+        beginMap => { exact startsEmpty(f(z)) }
+        assign(k, v, past) with (ih) => {
+            exact snd(dynamicPutLaw(test, f, safe, runDynamic(test, f, past), unbounded(past), ih, k, v))
+        }
+        discard(k, past) with (ih) => {
+            exact snd(dynamicDropLaw(test, f, safe, runDynamic(test, f, past), unbounded(past), ih, k))
+        }
+    }
+}
+
+def readDynamic(f: Family, state: Dynamic) -> Dictionary { readMap(f(fst(state)), snd(state)) }
+
+opaque dynamicHistory(test: Trigger, f: Family, safe: Configured(f, test), events: Updates) ->
+    Path(Dictionary, readDynamic(f, runDynamic(test, f, events)), unbounded(events)) by {
+    let t = runDynamic(test, f, events)
+    exact readMapLaw(f(fst(t)), fst(safe(fst(t))), snd(t), unbounded(events), dynamicInvariant(test, f, safe, events))
+}

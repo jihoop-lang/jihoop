@@ -558,6 +558,17 @@ complete simple route and prove the ranked deletion loop correct.
 For power-of-two capacities from eight to below `2^62`, the three-quarter
 growth guard leaves a spare slot after a fresh insertion.
 
+[`dynamicHistory`](../proof/theorems/hash_dynamic.jhp) composes these
+steps by induction on an arbitrary sequence of assignments and erases.
+After each edit the cached count and every lookup agree with an unbounded
+dictionary. The step lemmas prove the operation's status and keep a free
+slot in every allocated table. The theorem assumes `Configured` layouts
+at every level, with complete cyclic routes, correct offsets, growth to
+eight slots then doubling, and a policy that grows before the last vacancy
+is filled. Real machines can exhaust memory or run out of address space.
+Run `jbuild test hash-history hash-history-errors` for the proofs and a
+collision crossing the end of the initial eight-slot array.
+
 The functional theorems assume complete routes and a valid initial count.
 The correspondence also assumes faithful Core emission, the interpreter,
 the layout and case split, stable equality and hashes with no interfering
