@@ -1,0 +1,110 @@
+group tactic-questions "Ask for the next proof step without admitting holes" {
+    before { needs jproof }
+    test first "Show a useful finite tactic, check it and replay the completed proof" {
+        write "${tmp}/demo.jhp" `def flip(b: Bool) -> Bool { !b }
+theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?
+`
+        exec "${bin}" "fmt" "--check" "${tmp}/demo.jhp"
+        exec "${bin}" "check" "${tmp}/demo.jhp" status 1
+            diagnostic ":2:53: error: unsolved goal (try by decide to check each finite case)\n  b : Bool\n  goal: Path(Bool,"
+        exec "${bin}" "check" "--goals" "${tmp}/demo.jhp" status 1
+            diagnostic ":2:53 goal in twice before ?\n  b : Bool\n  goal: Path(Bool,"
+        exec "${bin}" "check" "--goal-at" "2:53" "${tmp}/demo.jhp" status 1 diagnostic "goal in twice before ?"
+        write "${tmp}/done.jhp" `def flip(b: Bool) -> Bool { !b }
+theorem twice(b: Bool) -> Path(flip(flip(b)), b) by decide
+`
+        exec "${bin}" "check" "--trust-summary" "--cubical-proof" "${tmp}/proof" "${tmp}/done.jhp"
+            stderr "trust twice rules=none\n"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/goals" "${tmp}/done.jhp"
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/proof" "${tmp}/demo.jhp" status 1 diagnostic "unsolved goal"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/goals" "${tmp}/demo.jhp" status 1 diagnostic "unsolved goal"
+        exec "out/jproof" "${tmp}/proof" "${tmp}/goals" contains "matched expected cubical goals"
+    }
+    test scoped "Match visible lemmas without printing inaccessible names or abbreviated applications" {
+        script `import "testing/driver.jhps" { compiler, invoke, work }
+let lib = work + "/lib.jhp"
+let file = work + "/test.jhp"
+let line = "import \"lib.jhp\" as lib\n"
+let goal = "theorem use(b: Bool) -> Path(!(!b), b) by ?"
+let private = "theorem hidden(b: Bool) -> Path(!(!b), b) by decide\n"
+fn ask(header, hint) {
+    write_text(file, line + header)
+    let result = invoke([compiler, "check", "--goals", file], status=1, error=hint)
+    assert(!(b"hidden" in result.stderr) && !(b"lib.previous" in result.stderr))
+    assert(result.stderr.count(b"goal: ") == 1)
+}
+write_text(lib, private)
+ask(goal, "try by decide")
+write_text(lib, private + "pub theorem previous(b: Bool) -> Path(!(!b), b) by decide")
+ask(goal.replace("(b:", "(lib: Bool, b:"), "try by decide")
+ask(goal, "try by {{ exact? }}")
+write_text(file, line + goal.replace("?", "{{ exact? }}"))
+invoke([compiler, "check", file])`
+    }
+    test editor "Expose the current goal on hover and clear the error after the suggested change" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/draft.jhp"
+            let text = "theorem 두번(값: Bool) -> Path(!(!값), 값) by ?"
+            let at = text.find("?")
+            let msgs = l.session(bin, [l.opened(file, text), l.query(1, "hover", file, 0, at),
+                l.changed(file, 2, [{"range": l.span(0, at, at + 1), "text": "decide"}])])
+            let checks = l.diagnostics(msgs, file)
+            let issue = checks[0].diagnostics[0]
+            assert(issue.range == l.span(0, at, at + 1))
+            assert("try by decide" in issue.message && checks[1].diagnostics == [])
+            let hover = l.result(msgs, 1).contents.value
+            assert("goal in 두번 before ?" in hover && "값 : Bool" in hover)
+        `
+    }
+    test positive "Replay all suggested one-step and nested replacements" {
+        write "${tmp}/done.jhp" `theorem same(x: Bool) -> Path(x, x) by refl
+theorem copy(x: Bool, y: Bool, h: Path(x, y)) -> Path(x, y) by assumption
+theorem nested: (x: Bool) -> Path(x, x) by { intro x; refl }
+theorem twice: (x: Bool) -> Path(!(!x), x) by decide
+theorem again(b: Bool) -> Path(!(!b), b) by { exact? }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/proof" "${tmp}/done.jhp"
+        exec "out/jproof" "${tmp}/proof" contains "checked cubical theorems: 5"
+    }
+}
+
+group tactic-question-errors "Stop at the first question even when a tactic could solve it" {
+    before { needs build }
+    each {
+        write "${tmp}/bad.jhp" source
+        exec "${bin}" "check" "${tmp}/bad.jhp" expect
+    }
+    case refl "Point out matching endpoints without silently proving them"
+        `theorem same(x: Bool) -> Path(x, x) by ?`
+        status 1 diagnostic "unsolved goal (try by refl because the endpoints agree)"
+    case assumption "Identify a matching local hypothesis"
+        `theorem copy(x: Bool, y: Bool, h: Path(x, y)) -> Path(x, y) by ?`
+        status 1 diagnostic "unsolved goal (try by assumption to use a local proof)\n  h : Path(Bool, x, y)"
+    case nested "Suggest a step inside the existing block after intro"
+        `theorem same: (x: Bool) -> Path(x, x) by { intro x; ? }`
+        status 1 diagnostic "unsolved goal (try refl because the endpoints agree)\n  x : Bool"
+    case finite "Consider finite parameters before intro"
+        `theorem twice: (x: Bool) -> Path(!(!x), x) by ?`
+        status 1 diagnostic "try by decide to check each finite case"
+    case branch "Show the specialized value in the unfinished branch"
+        `theorem casesGoal(x: Bool) -> Path(x, x) by { cases x { true => { refl }, false => { ? } } }`
+        status 1 diagnostic "try refl because the endpoints agree)\n  x : Bool = false\n  goal: Path(Bool, false, false)"
+    case false "Leave a closed mismatch unsolved"
+        `theorem bad: Path(false, true) by ?`
+        status 1 diagnostic "unsolved goal (replace ? with a tactic)\n  goal: Path(Bool, false, true)"
+    case skipped "Check the discarded arm of a constant conditional"
+        `theorem bad: Bool { if true { true } else { by { ? } } }`
+        status 1 diagnostic "unsolved goal (replace ? with a tactic)"
+    case before "A later tactic cannot fill in a question"
+        `theorem bad: Path(true, true) by { ?; refl }`
+        status 1 diagnostic "unsolved goal"
+    case after "A question after a solved goal is still an error"
+        `theorem bad: Path(true, true) by { refl; ? }`
+        status 1 diagnostic "no goals left for this tactic"
+    case extra "Keep the standalone proof boundary"
+        `theorem bad: Path(true, true) by ? refl`
+        status 1 diagnostic "use by { ... } for tactic arguments or multiple steps"
+    case term "Do not accept a question as a term"
+        `theorem bad: Path(true, true) { ? }`
+        status 1 diagnostic "expected a cubical expression"
+}

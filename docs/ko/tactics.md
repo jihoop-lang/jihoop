@@ -39,6 +39,28 @@ theorem twiceAutomatically(x: Bool) -> Path(!(!x), x) by decide
   goal: Path(Bool, true, true)
 ```
 
+## 다음 증명 단계 물어보기
+
+새 `demo.jhp` 파일에 아래 두 줄만 적어 보세요. 증명할 방법을 아직 모르는
+자리에 `?`를 씁니다.
+
+```text
+def flip(b: Bool) -> Bool { !b }
+theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?
+```
+
+`jihoop check demo.jhp`를 실행하면 검사가 `?`에서 멈춥니다. 현재 목표와
+지역 변수 `b : Bool`을 보여 주고 `by decide`를 제안합니다. `?`를 `decide`로
+바꿔 다시 검사하세요. `false`와 `true` 모두 통과합니다. 이번에는 `flip`을
+하나 지우고 어떤 입력에서 실패하는지 확인해 보세요.
+
+블록 안에서도 `by { intro x; ? }`처럼 쓰면 `x`를 도입한 뒤의 목표를
+확인할 수 있습니다. 두 끝점이 같으면 `refl`, 지역 가정이 목표와 맞으면
+`assumption`, 일치하는 보조정리가 있으면 `exact?`를 제안할 수 있습니다.
+검색 범위에는 제한이 있으며 제안받은 전술도 실패할 수 있습니다. 증명을
+찾을 수 있어도 전술 자리에 `?`만 남겨 두면 오류가 납니다. 증명을 끝내야
+증명서를 내보낼 수 있습니다.
+
 ## 목표 확인과 보조정리 검색
 
 [검색 예제](../../examples/proof_search.jhp)의 13행에서는 두 함수 적용 결과를

@@ -266,14 +266,14 @@ fn goal_column(t: *Token) -> i64 {
     return 1
 }
 
-fn show_goal(frame: *GoalFrame, options: *CubicalOptions) {
+fn show_goal(frame: *GoalFrame, options: *CubicalOptions) -> bool {
     let t = frame.site
     if options != null && options.goal_line != 0 {
         let line = options.goal_line
         let col = options.goal_col
-        if line < t.line || (line == t.line && col < goal_column(t)) { return }
+        if line < t.line || (line == t.line && col < goal_column(t)) { return false }
         let stop = frame.stop
-        if stop != null && (line > stop.line || (line == stop.line && col >= goal_column(stop))) { return }
+        if stop != null && (line > stop.line || (line == stop.line && col >= goal_column(stop))) { return false }
     }
     var offset = 0
     if t.src.index != null { offset = editor_host.error_offset() }
@@ -292,25 +292,13 @@ fn show_goal(frame: *GoalFrame, options: *CubicalOptions) {
     print_goal(&scope, frame.wanted)
     print_hints(frame.hints)
     if t.src.index != null { index_goal(t, frame.stop, offset) }
+    true
 }
 
-fn trace_goal(q: *Logic, cursor: *Syntax, wanted: *Term, explicit: bool) {
+const GOAL_HINT_RESERVE = 100000
+
+fn goal_observer(q: *Logic, site: *Token) -> Logic {
     let c = q.compiler
-    let opt = q.k.limits
-    if !opt.goals && !explicit && (c.src.project == null || c.src.project.overlay == null) { return }
-    let step = cursor.a
-    let site = if step == null { cursor.name } else { step.site }
-    if !explicit && (site.next == null || site.src.scope != c.src.root || (step != null &&
-            ((spelled(site, "simp") && step.name != null) || cursor.name == site))) { return }
-    let frame = alloc_one(GoalFrame, c.mem)
-    frame.site = site
-    frame.owner = q.k.work.owner
-    frame.wanted = wanted
-    frame.locals = q.locals
-    if step != null {
-        frame.stop = cursor.name
-        if step.next != null { frame.stop = step.next.site }
-    } else { frame.stop = site.next }
     // Inspection has separate normalization caches and fuel. Its terms
     // are printed only. No judgments from inspection reach proof replay.
     if c.observer == null {
@@ -323,7 +311,30 @@ fn trace_goal(q: *Logic, cursor: *Syntax, wanted: *Term, explicit: bool) {
     }
     var scope = *q
     scope.k = c.observer
-    if scope.k.remaining > 100000 {
+    scope
+}
+
+fn trace_goal(q: *Logic, cursor: *Syntax, wanted: *Term, explicit: bool) -> bool {
+    let c = q.compiler
+    let opt = q.k.limits
+    if !opt.goals && !explicit && (c.src.project == null || c.src.project.overlay == null) { return false }
+    let step = cursor.a
+    let site = if step == null { cursor.name } else { step.site }
+    if !explicit && (site.next == null || site.src.scope != c.src.root || (step != null &&
+            ((spelled(site, "simp") && step.name != null) || cursor.name == site))) { return false }
+    let frame = alloc_one(GoalFrame, c.mem)
+    frame.site = site
+    frame.owner = q.k.work.owner
+    frame.wanted = wanted
+    frame.locals = q.locals
+    if step != null {
+        frame.stop = cursor.name
+        if step.next != null { frame.stop = step.next.site }
+    } else { frame.stop = site.next }
+    // A question has one next-step diagnostic. Avoid running a second
+    // search or printing potentially abbreviated applications beside it.
+    var scope = goal_observer(q, site)
+    if scope.k.remaining > GOAL_HINT_RESERVE && !spelled(site, "?") {
         let save = begin_work(scope.k, frame.owner, "lemma search")
         frame.hints = lookup_lemmas(&scope, site, wanted)
         end_work(scope.k, save)
@@ -331,6 +342,50 @@ fn trace_goal(q: *Logic, cursor: *Syntax, wanted: *Term, explicit: bool) {
     if c.last_goal == null { c.goals = frame } else { c.last_goal.next = frame }
     c.last_goal = frame
     show_goal(frame, if explicit { null } else { opt })
+}
+
+// Give one next step, never an unchecked proof or an abbreviated term.
+// exact? performs its own search in the original scope when the user tries it.
+fn question_step(q: *Logic, site: *Token, wanted: *Term, block: bool) -> *u8 {
+    let h = lookup_candidates(q, site, wanted, 1, null)
+    if h != null && h.pending == 0 {
+        if h.name.resolved == null && h.args.count == 0 {
+            let local = named_assumption(q, h.name)
+            if local != null && local.name == h.name { return "assumption to use a local proof" }
+            if local == null && spelled(h.name, "refl") { return "refl because the endpoints agree" }
+            return null
+        }
+        if block { return "exact? to use a matching lemma" }
+        return "{ exact? } to use a matching lemma"
+    }
+    // decide can introduce finite parameters as well as inspect locals.
+    // A candidate tactic can still find a counterexample.
+    var result = wanted
+    var finite = false
+    while result.kind == K_PI && result.b.kind == K_DATA {
+        if k_free(q.k, result.a, result.x) { finite = true }
+        result = result.a
+    }
+    if constant_equation(q.k, result) && (finite || decide_subject(q, result) != null) {
+        return "decide to check each finite case"
+    }
+    null
+}
+
+fn question_message(q: *Logic, cursor: *Syntax, wanted: *Term) -> *u8 {
+    let site = cursor.a.site
+    let block = spelled(cursor.name, "}")
+    var scope = goal_observer(q, site)
+    if scope.k.remaining > GOAL_HINT_RESERVE {
+        let save = begin_work(scope.k, q.k.work.owner, "tactic suggestion")
+        let hint = question_step(&scope, site, wanted, block)
+        end_work(scope.k, save)
+        if hint != null {
+            let prefix = if block { "unsolved goal (try " } else { "unsolved goal (try by " }
+            return join(q.k.mem, prefix, join(q.k.mem, hint, ")"))
+        }
+    }
+    "unsolved goal (replace ? with a tactic)"
 }
 
 fn replay_goals(c: *Compiler, opt: *CubicalOptions) {

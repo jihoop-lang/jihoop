@@ -38,6 +38,28 @@ compiler prints the first unfinished goal and the locals in scope.
   goal: Path(Bool, true, true)
 ```
 
+## Ask for the next proof step
+
+Start a new `demo.jhp` with just these two lines. Put `?` where you would
+write the proof step.
+
+```text
+def flip(b: Bool) -> Bool { !b }
+theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?
+```
+
+Run `jihoop check demo.jhp`. The checker stops at `?`, shows the goal and
+the local `b : Bool`, and suggests `by decide`. Replace `?` with `decide`
+and check again. Both `false` and `true` pass. Try removing one `flip`
+to see a failing input.
+
+Inside a block, `by { intro x; ? }` asks about the goal after introducing
+`x`. The checker can suggest `refl` for matching endpoints, `assumption`
+for a local proof or `exact?` for a matching lemma. Suggestions are
+bounded and a suggested tactic can still fail. A standalone `?` always
+leaves an error, even when a proof is available. The checker requires a
+completed proof before exporting a certificate.
+
 ## Inspect goals and search for lemmas
 
 In the [search example](../examples/proof_search.jhp), line 13 needs a
