@@ -303,6 +303,43 @@ out/jproof out/stable.jcube out/stable.jgoals
 jbuild test stability stability-errors stability-forged
 ```
 
+### 안정 정렬에서 위치가 유일한 이유
+
+[`std.verified.stability`](../../lib/std/verified/stability.jhp)로 반환 타입이
+다른 두 함수가 같은 입력을 어떻게 정렬하는지 비교할 수 있습니다.
+`stableView(certificate(insertion_sort, stable)(a, n, ok))`는 정렬 순서,
+순열, 같은 키의 순서를 보존한다는 증명을 모읍니다. 결과 타입은
+`Stable(n, a, b)`이며 `b`는 정렬 후의 조회 함수입니다.
+
+같은 `n`과 `a`에 대한 두 증명 `c`와 `e`가 있을 때 `0 <= i && i < n`의
+증명 `live`가 있으면 다음 세 가지를 비교할 수 있습니다.
+
+| 보조정리 | 두 정렬에서 일치하는 값 |
+| --- | --- |
+| `rankUnique(c, e, i, live)` | 원래 `i`번 원소가 옮겨 간 위치 |
+| `originUnique(c, e, i, live)` | 정렬 후 `i`번 원소의 원래 위치 |
+| `sortedUnique(c, e, i, live)` | 정렬 후 `i`번 위치에 저장된 값 |
+
+두 원소의 앞뒤가 바뀌려면 양쪽 출력이 모두 정렬되어 있으므로 키가 같아야
+합니다. 이때 안정성에 의해 원래 순서가 유지됩니다. 따라서
+`rank(e)(origin(c)(i))`는 `i`에 대해 엄격히 증가합니다.
+[구간 귀납법](kernel.md#부호-있는-정수-구간에서의-귀납법)으로 이 위치가 `i` 이상임을 보이고
+`c`와 `e`를 바꾸면 반대쪽 부등식도 얻습니다.
+
+이미 정렬된 입력에서 `unchanged`는 항등 순열을 만듭니다. 키가 중복되어도
+각 위치는 그대로입니다. 특히 `sortedOrder(c)`가 첫 번째 출력의 정렬 순서를
+증명하므로 안정 정렬을 한 번 더 해도 모든 위치가 유지됩니다.
+
+```jihoop check
+import std.verified.stability { Stable, Ordered, rank, rankUnique, unchanged }
+
+theorem fixed(n: Int64, a: Int64 -> Int64, b: Int64 -> Int64,
+    c: Stable(n, a, b), order: Ordered(n, a), i: Int64,
+    live: Path(Bool, 0 <= i && i < n, true)) -> Path(Int64, rank(c)(i), i) {
+    rankUnique(c, unchanged(n, a, order), i, live)
+}
+```
+
 ### 정렬 전후의 중복 위치 대응
 
 [실행 예제](../../examples/verified_matches.jhp)는 순서가 뒤섞인 쓰기 가능

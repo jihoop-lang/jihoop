@@ -313,6 +313,44 @@ out/jproof out/stable.jcube out/stable.jgoals
 jbuild test stability stability-errors stability-forged
 ```
 
+### Why a stable sort has unique positions
+
+[`std.verified.stability`](../lib/std/verified/stability.jhp) lets two
+programs return different kinds of results while comparing what they do
+to the same input. `stableView(certificate(insertion_sort, stable)(a, n, ok))`
+keeps the order proof, the permutation and its action on ties. Its type
+is `Stable(n, a, b)`, where `b` reads the sorted values.
+
+For two such witnesses `c` and `e` with the same `n` and `a`, a proof of
+`0 <= i && i < n` gives all three comparisons.
+
+| Lemma | What agrees at `i` |
+| --- | --- |
+| `rankUnique(c, e, i, live)` | The new position of original element `i` |
+| `originUnique(c, e, i, live)` | The original position of sorted element `i` |
+| `sortedUnique(c, e, i, live)` | The value stored at sorted position `i` |
+
+If a pair changed relative order, the two sorted outputs would force its
+keys to be equal. Stability then fixes the order of the pair. Hence
+`rank(e)(origin(c)(i))` increases strictly with `i`. By
+[interval induction](kernel.md#induction-over-signed-intervals), this position is at
+least `i`. Exchanging `c` and `e` gives the other inequality.
+
+On ordered input, `unchanged` builds an identity permutation. Even a
+duplicate must keep its position. In particular, a second stable sort
+preserves every position because `sortedOrder(c)` supplies the order
+proof for the first output.
+
+```jihoop check
+import std.verified.stability { Stable, Ordered, rank, rankUnique, unchanged }
+
+theorem fixed(n: Int64, a: Int64 -> Int64, b: Int64 -> Int64,
+    c: Stable(n, a, b), order: Ordered(n, a), i: Int64,
+    live: Path(Bool, 0 <= i && i < n, true)) -> Path(Int64, rank(c)(i), i) {
+    rankUnique(c, unchanged(n, a, order), i, live)
+}
+```
+
 ### Track duplicates through sorting
 
 The [worked example](../examples/verified_matches.jhp) calls
