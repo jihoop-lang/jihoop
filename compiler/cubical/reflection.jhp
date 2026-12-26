@@ -1,0 +1,274 @@
+// A solver is an ordinary module selected in the caller's lexical scope.
+// It supplies both the operations to recognize and the proof construction.
+// This elaborator produces only let, application, pair and name syntax.
+fn ring_arguments(c: *Compiler, step: *Syntax) {
+    if new_line(c) || spelled(c.tok, ";") || spelled(c.tok, "}") || spelled(c.tok, "{") { return }
+    step.a = pure_expr(c)
+    if eat(c, "via") {
+        step.b = syntax(c, S_NAME, identifier(c))
+        step.b.name = path_end(c, step.b.site)
+    }
+    if eat(c, "using") {
+        expect(c, "[")
+        step.c = pure_args(c, "]", false)
+        if step.c == null { error(c.prev, "expected at least one ring premise") }
+    }
+}
+
+struct RingVariable {
+    term: *Term
+    index: i64
+    next: *RingVariable
+}
+
+struct ReflectedOperation {
+    pattern: *Term
+    first: *Term
+    second: *Term
+    constructor: *Token
+}
+
+struct RingReflection {
+    q: *Logic
+    site: *Token
+    solver: *Module
+    carrier: *Term
+    structure: *Token
+    zero: *Term
+    one: *Term
+    neg: *ReflectedOperation
+    add: *ReflectedOperation
+    mul: *ReflectedOperation
+    zero_expr: *Token
+    one_expr: *Token
+    atom: *Token
+    first: *Token
+    next: *Token
+    empty: *Token
+    push: *Token
+    prove: *Token
+    weight: *Token
+    join: *Token
+    variables: *RingVariable
+    count: i64
+    nodes: i64
+}
+
+fn solver_role(r: *RingReflection, role: *u8) -> *Token {
+    let name = proof_token(r.q, r.site, role)
+    let g = exported_name(r.solver, name).global
+    if g == null || (g.logic == null && g.cell == null) {
+        report(name, "expected a pure ring solver member ", role)
+    }
+    name.resolved = g
+    return name
+}
+
+fn ring_structure(r: *RingReflection) -> *Syntax {
+    return syntax(r.q.compiler, S_NAME, r.structure)
+}
+
+// Probe each operation on fresh arguments. For an abstract ring this
+// usually gives a projection applied to those arguments. A concrete
+// implementation can instead reduce to a case split or to a constant.
+fn solver_operation(r: *RingReflection, role: *u8, constructor: *u8, binary: bool) -> *ReflectedOperation {
+    let q = r.q
+    let f = check_expr(q, proof_call(q, solver_role(r, role), ring_structure(r)), null)
+    let op = alloc_one(ReflectedOperation, q.k.mem)
+    op.constructor = solver_role(r, constructor)
+    var ty = f.ty
+    var body = f.val
+    var i = 0
+    while i == 0 || (binary && i == 1) {
+        if ty.kind != K_PI || !k_same(q.k, ty.b, r.carrier) || k_free(q.k, ty.a, ty.x) {
+            report(r.site, "wrong ring operation type for ", role)
+        }
+        let x = k_var(q.k, r.site, false)
+        let param = k_bind(q.k, K_PI, x, ty.a, ty.b, null)
+        if i == 0 { op.first = param } else { op.second = param }
+        body = k_app(q.k, body, x)
+        ty = ty.a
+        i += 1
+    }
+    if !k_same(q.k, ty, r.carrier) { report(r.site, "wrong ring result type for ", role) }
+    // Identity and projection operations have erased their head. Never
+    // interpret an arbitrary term as an application of one of them.
+    if body != op.first.x && k_free(q.k, body, op.first.x) &&
+        (!binary || (body != op.second.x && k_free(q.k, body, op.second.x))) {
+        op.pattern = body
+    }
+    return op
+}
+
+fn ring_interface(r: *RingReflection, step: *Syntax) {
+    let q = r.q
+    if step.b == null {
+        let name = proof_token(q, r.site, "ringSolver")
+        if visible_name(name) == null { error(r.site, "import a ringSolver module or select one with via") }
+        r.solver = selected_module(name, name)
+    } else {
+        r.solver = selected_module(step.b.site, step.b.name)
+    }
+    r.zero = check_expr(q, proof_call(q, solver_role(r, "zero"), ring_structure(r)), r.carrier).val
+    r.one = check_expr(q, proof_call(q, solver_role(r, "one"), ring_structure(r)), r.carrier).val
+    r.neg = solver_operation(r, "neg", "negTerm", false)
+    r.add = solver_operation(r, "add", "addTerm", true)
+    r.mul = solver_operation(r, "mul", "mulTerm", true)
+    r.zero_expr = solver_role(r, "zeroTerm")
+    r.one_expr = solver_role(r, "oneTerm")
+    r.atom = solver_role(r, "atom")
+    r.first = solver_role(r, "first")
+    r.next = solver_role(r, "next")
+    r.empty = solver_role(r, "empty")
+    r.push = solver_role(r, "push")
+    if step.c == null {
+        r.prove = solver_role(r, "prove")
+    } else {
+        r.weight = solver_role(r, "weight")
+        r.join = solver_role(r, "join")
+        r.prove = solver_role(r, "proveUsing")
+    }
+}
+
+fn reflected_atom(r: *RingReflection, t: *Term) -> *Syntax {
+    let q = r.q
+    var v = r.variables
+    while v != null && !k_same(q.k, t, v.term) { v = v.next }
+    if v == null {
+        if r.count >= 64 { error(r.site, "too many distinct ring atoms") }
+        v = alloc_one(RingVariable, q.k.mem)
+        v.term = t
+        v.index = r.count
+        r.count += 1
+        v.next = r.variables
+        r.variables = v
+    }
+    var index = syntax(q.compiler, S_NAME, r.first)
+    var n = v.index
+    while n > 0 {
+        spend(q.k)
+        index = proof_call(q, r.next, index)
+        n -= 1
+    }
+    return proof_call(q, r.atom, index)
+}
+
+// This is a first-order match, with no promise that the inferred
+// arguments have the right types. The ordinary checker validates the
+// generated expressions and both endpoints of the proof.
+fn reflected_operation(r: *RingReflection, op: *ReflectedOperation, t: *Term, depth: i64) -> *Syntax {
+    if op.pattern == null || op.pattern.kind != t.kind { return null }
+    var m = zeroed(LemmaMatch)
+    m.params[0] = op.first
+    m.count = 1
+    if op.second != null { m.params[1] = op.second; m.count = 2 }
+    if !lemma_pattern(r.q.k, &m, op.pattern, t) || m.args[0] == null ||
+        (op.second != null && m.args[1] == null) { return null }
+    let x = reflected_term(r, m.args[0], depth + 1)
+    if op.second != null { x.next = reflected_term(r, m.args[1], depth + 1) }
+    return proof_call(r.q, op.constructor, x)
+}
+
+fn reflected_term(r: *RingReflection, t: *Term, depth: i64) -> *Syntax {
+    let q = r.q
+    spend(q.k)
+    r.nodes += 1
+    if depth > 96 || r.nodes > 4096 { error(r.site, "ring expression too large to reflect") }
+    if k_same(q.k, t, r.zero) { return syntax(q.compiler, S_NAME, r.zero_expr) }
+    if k_same(q.k, t, r.one) { return syntax(q.compiler, S_NAME, r.one_expr) }
+    var s = reflected_operation(r, r.neg, t, depth)
+    if s == null { s = reflected_operation(r, r.add, t, depth) }
+    if s == null { s = reflected_operation(r, r.mul, t, depth) }
+    if s != null { return s }
+    return reflected_atom(r, t)
+}
+
+// The last allocated variable has the largest index. Consing values in
+// reverse allocation order makes the first variable the head at index 0.
+fn reflected_values(r: *RingReflection) -> *Syntax {
+    let q = r.q
+    var values = proof_call(q, r.empty, ring_structure(r))
+    var v = r.variables
+    while v != null {
+        let args = ring_structure(r)
+        args.next = quote_term(q, r.site, v.term)
+        args.next.next = values
+        values = proof_call(q, r.push, args)
+        v = v.next
+    }
+    return values
+}
+
+// A bare path has coefficient one. Each (coefficient, path) pair is
+// reified in the same environment as the goal. Keep the path expressions
+// themselves as evidence, preserving their original order and orientation.
+struct ReflectedPremises {
+    weights: *Syntax
+    evidence: *Syntax
+}
+
+fn reflected_premises(r: *RingReflection, item: *Syntax) -> ReflectedPremises {
+    let q = r.q
+    let tail = item.next
+    item.next = null
+    var path = item
+    var scale: *Syntax = null
+    if item.kind == S_PAIR {
+        path = item.b
+        scale = reflected_term(r, check_expr(q, item.a, r.carrier).val, 0)
+    } else {
+        scale = syntax(q.compiler, S_NAME, r.one_expr)
+    }
+    let ty = check_expr(q, path, null).ty
+    if !constant_equation(q.k, ty) || !k_same(q.k, ty.a, r.carrier) {
+        error(path.site, "expected a ring premise on the goal carrier")
+    }
+    scale.next = reflected_term(r, ty.b, 0)
+    scale.next.next = reflected_term(r, ty.c, 0)
+    var result = zeroed(ReflectedPremises)
+    result.weights = proof_call(q, r.weight, scale)
+    result.evidence = path
+    if tail != null {
+        let rest = reflected_premises(r, tail)
+        result.weights.next = rest.weights
+        result.weights = proof_call(q, r.join, result.weights)
+        result.evidence = syntax(q.compiler, S_PAIR, item.site)
+        result.evidence.a = path
+        result.evidence.b = rest.evidence
+    }
+    return result
+}
+
+fn tactic_ring(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
+    if step.a == null { return syntax(q.compiler, S_POLYNOMIAL, step.site) }
+    if !constant_equation(q.k, wanted) { error(step.site, "ring with a solver expects a homogeneous path") }
+    var r = zeroed(RingReflection)
+    r.q = q
+    r.site = step.site
+    r.carrier = wanted.a
+    r.structure = proof_token(q, r.site, "$ring")
+    let saved = q.locals
+    assume(q, r.structure, check_expr(q, step.a, null))
+    ring_interface(&r, step)
+    let left = reflected_term(&r, wanted.b, 0)
+    let right = reflected_term(&r, wanted.c, 0)
+    let cert = syntax(q.compiler, S_NAME, proof_token(q, step.site, "refl"))
+    if step.c == null {
+        right.next = cert
+    } else {
+        let premises = reflected_premises(&r, step.c)
+        right.next = premises.weights
+        premises.weights.next = premises.evidence
+        premises.evidence.next = cert
+    }
+    left.next = right
+    let args = ring_structure(&r)
+    args.next = reflected_values(&r)
+    args.next.next = left
+    q.locals = saved
+    let proof = syntax(q.compiler, S_LET, step.site)
+    proof.name = r.structure
+    proof.b = step.a
+    proof.c = proof_call(q, r.prove, args)
+    return proof
+}

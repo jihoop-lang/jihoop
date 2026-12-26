@@ -444,6 +444,56 @@ Each normalization allows 64 variables, exponents up to 65,535, up to
 the same checked precision as other `MathInt` expressions. The usual
 kernel work limits also apply.
 
+## Ring proofs with a library solver
+
+For a path in an abstract ring `C`, write `by { ring C }` with a
+module named `ringSolver` in scope. Use `ring C via S` to select another
+module or a qualified path such as `algebra.solver`. The
+[standalone example](../examples/ring_solver.jhp) supplies a solver
+that can exchange the two summands of a sum. It leaves products alone
+because its only algebraic assumption is commutativity of addition.
+Run `jihoop check --deny-trust ring examples/ring_solver.jhp` to check
+the example without the built-in integer rule.
+
+With [libmath](https://github.com/jihoop-lang/libmath), write
+`import "@libmath/algebra/ringsolver.jhp" { ringSolver }` and take
+`C: CommRing(A)`. The solver proves polynomial identities in `A`.
+For a path `p` from `a` to `b`, the difference of the squares factors
+as $(a+b)(a-b)$. Use `ring C using [(plus(fst(C), a, b), p)]` to prove
+that the squares agree. In `ring C via S using [p, (k, q)]` the two
+paths have coefficients one and `k`. Supply the coefficients and
+orient the paths so their weighted differences add up to the left
+endpoint minus the right.
+
+### Providing a solver module
+
+The compiler looks up the following public, pure members in the
+selected module. The implementer chooses the index, expression and
+environment types and states exactly what each certificate proves.
+
+| Members | Purpose |
+| --- | --- |
+| `zero(C)`, `one(C)`, `neg(C)`, `add(C)`, `mul(C)` | Two constants, one unary operation and two binary operations on the goal carrier |
+| `first`, `next(i)`, `atom(i)` | Number the remaining expressions from the first index and refer to them in the syntax tree |
+| `zeroTerm`, `oneTerm`, `negTerm(x)`, `addTerm(x,y)`, `mulTerm(x,y)` | Construct expressions for the five recognized operations |
+| `empty(C)`, `push(C,x,v)` | Build the environment with the first variable at the head |
+| `prove(C,v,e,f,refl)` | Check the certificate for the two expressions and return a path in the carrier |
+| `weight(k,l,r)`, `join(s,t)` | For `using`, combine weighted premise expressions from right to left |
+| `proveUsing(C,v,e,f,s,h,refl)` | Check the combination `s` and its evidence `h`, a path or a right-nested pair of paths |
+
+The goal and all premises must be paths in a single fixed type.
+Matching uses operations applied to fresh variables. An operation that
+reduces to a projection may leave only the projected argument.
+Definitionally equal atoms share an index across endpoints, coefficients
+and premises. Reification allows 64 atoms, depth 96 and 4,096 expression
+nodes. A deeply nested certificate can reach the kernel's term
+depth limit earlier.
+
+Replay checks an ordinary application of the selected proof against
+the original goal. A bad match or a solver returning a path with
+different endpoints fails this check. The proof inherits the trust
+dependencies of its terms.
+
 ## Integer inequalities
 
 Use `linarith` to combine integer comparisons and equalities in scope.
