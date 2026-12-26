@@ -171,6 +171,27 @@ two terminates. Its `cover` theorem uses `certificate` and `omega` to show
 that the blocks cover the input. The mathematical product in that
 theorem can exceed the largest word.
 
+## Check a decimal round trip
+
+The [decimal model](../proof/theorems/decimal_words.jhp) represents the
+24 bytes of `std.bytes.IntBuffer` with one word per byte. It writes a NUL
+at position 23, up to 19 digits backwards and a minus sign for negative
+inputs. Keeping the accumulator nonpositive lets it encode the smallest
+`i64` without negating that value. The decoder checks the first digit
+against the final accumulator, then reads at most 18 more digits.
+
+`decimalRoundTrip` proves that decoding recovers every input.
+`fitsStorage` places the first byte in positions 3 through 22. This
+excludes the failure result at position zero, so all digit-range,
+leading-zero and terminator checks pass. The verifier checks each
+known array position directly. For a branch that contradicts a single
+earlier bound, it replays the two inequalities before trying elimination.
+
+Run `jbuild test decimal-proof` to replay the verification conditions
+against the exported Core and compare the native
+[formatter](../lib/std/bytes.jhp) with the model at both signed limits
+and around every representable power of ten.
+
 ## Index signed keys by their low bits
 
 A verified `i64` body can mask either operand with a constant `2^n − 1`
