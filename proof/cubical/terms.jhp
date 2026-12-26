@@ -28,6 +28,18 @@ fn include_child(t: *Expr, x: *Expr, binder: bool) {
 // An ordinary node is shareable when all of its data are known at
 // construction. Boxes, systems, literal digits and operators acquire
 // additional fields, so those builders must keep their own allocation.
+// A single collision should not evict a whole shared spine. Keep a
+// short list of recent nodes in each bucket, moving a hit to the front.
+// Hashes only select candidates. Always compare the complete node.
+const RECENT = 4
+
+fn promote(bucket: **Expr, n: i64, t: *Expr) -> *Expr {
+    var i = n
+    while i > 0 { bucket[i] = bucket[i - 1]; i -= 1 }
+    bucket[0] = t
+    t
+}
+
 const NODE_BITS = 16
 const NODE_SLOTS = 1 << NODE_BITS
 
@@ -43,23 +55,27 @@ fn node(k: *State, tag: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
 }
 
 fn shared(k: *State, tag: i64, index: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
-    if k.nodes == null { k.nodes = alloc_array(*Expr, k.mem, NODE_SLOTS) }
+    if k.nodes == null { k.nodes = alloc_array(*Expr, k.mem, RECENT * NODE_SLOTS) }
     var hash = tag * 374761393 + index * 668265263
     if a != null { hash += a.serial * 2654435761 }
     if b != null { hash += b.serial * 3266489917 }
     if c != null { hash += c.serial * 2246822519 }
     if d != null { hash += d.serial * 1274126177 }
     let slot = (hash >> (32 - NODE_BITS)) & (NODE_SLOTS - 1)
-    let prior = k.nodes[slot]
-    if prior != null && prior.kind == tag && prior.index == index && prior.a == a && prior.b == b &&
-        prior.c == c && prior.d == d {
-        step(k)
-        return prior
+    let bucket = k.nodes + RECENT * slot
+    var i = 0
+    while i < RECENT && bucket[i] != null {
+        let prior = bucket[i]
+        if prior.kind == tag && prior.index == index && prior.a == a && prior.b == b &&
+            prior.c == c && prior.d == d {
+            step(k)
+            return promote(bucket, i, prior)
+        }
+        i += 1
     }
     let t = new_node(k, tag, a, b, c, d)
     t.index = index
-    k.nodes[slot] = t
-    t
+    promote(bucket, RECENT - 1, t)
 }
 
 fn new_node(k: *State, tag: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
@@ -300,21 +316,26 @@ const BOX_SLOTS = 1 << BOX_BITS
 fn with_edges(k: *State, kind: i64, family: *Expr, base: *Expr, sides: *Edge) -> *Expr {
     // Intern a box only once all faces are known. A side of a Glue
     // system has no extra binder, unlike a side of comp, hcomp or cap.
-    if k.boxes == null { k.boxes = alloc_array(*Expr, k.mem, BOX_SLOTS) }
+    if k.boxes == null { k.boxes = alloc_array(*Expr, k.mem, RECENT * BOX_SLOTS) }
     var hash = kind * 374761393 + family.serial * 2654435761
     if base != null { hash += base.serial * 3266489917 }
     if sides != null { hash += sides.body.serial * 2246822519 }
     let slot = (hash >> (32 - BOX_BITS)) & (BOX_SLOTS - 1)
-    let old = k.boxes[slot]
-    if old != null && old.kind == kind && old.a == family && old.b == base {
-        var x = old.edges
-        var y = sides
-        while x != null && y != null && x.face == y.face && x.body == y.body {
-            step(k)
-            x = x.next
-            y = y.next
+    let bucket = k.boxes + RECENT * slot
+    var i = 0
+    while i < RECENT && bucket[i] != null {
+        let old = bucket[i]
+        if old.kind == kind && old.a == family && old.b == base {
+            var x = old.edges
+            var y = sides
+            while x != null && y != null && x.face == y.face && x.body == y.body {
+                step(k)
+                x = x.next
+                y = y.next
+            }
+            if x == y { step(k); return promote(bucket, i, old) }
         }
-        if x == y { step(k); return old }
+        i += 1
     }
     let t = new_node(k, kind, family, base, null, null)
     t.edges = sides
@@ -325,8 +346,7 @@ fn with_edges(k: *State, kind: i64, family: *Expr, base: *Expr, sides: *Edge) ->
         t.free = t.free | e.face.on | e.face.off
         e = e.next
     }
-    k.boxes[slot] = t
-    t
+    promote(bucket, RECENT - 1, t)
 }
 
 fn normalized(k: *State, tag: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
@@ -395,8 +415,29 @@ fn change_slot(k: *State, t: *Expr, s: *Change, depth: i64) -> *ChangeMemo {
 }
 
 fn rewrite(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
-    if t == null || depth >= MAX_SCOPE || (t.free >> depth) == 0 { return t }
-    if s.op == FACE && ((t.free >> depth) & (s.on | s.off)) == 0 { return t }
+    if t == null || depth >= MAX_SCOPE { return t }
+    let free = t.free >> depth
+    if free == 0 { return t }
+    if s.op == FACE {
+        if (free & (s.on | s.off)) == 0 { return t }
+        // Ignore conditions on axes that cannot occur in this subterm.
+        var local = *s
+        local.on = s.on & free
+        local.off = s.off & free
+        return rewrite_at(k, t, &local, depth)
+    }
+    // Substitution for an absent variable only removes a binder.
+    // All arguments give the same downward shift in this case.
+    if s.op == PLUG && (free & 1) == 0 {
+        var drop = zeroed(Change)
+        drop.op = SHIFT
+        drop.delta = -1
+        return rewrite_at(k, t, &drop, depth)
+    }
+    rewrite_at(k, t, s, depth)
+}
+
+fn rewrite_at(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     step(k)
     let slot = change_slot(k, t, s, depth)
     if slot != null && slot.term == t && slot.depth == depth && slot.revision == k.revision &&

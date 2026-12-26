@@ -710,10 +710,13 @@ refer to it later with `use 7`. For example, `path bool save 7 true use 7`
 has the same endpoints as `path bool true true`. Each complete expression
 gets its own labels from 0 to 16,383. Labels in one proof cannot occur
 in the statement of another theorem. Forward, cyclic and duplicate
-definitions are rejected. A use needs the same number and kinds of
-binders and counts toward the nesting limit at its full expanded depth.
-Sharing preserves syntax. Reusing a checked result also requires the
-same domains, face assumptions, universes, signature and expected type.
+definitions are rejected. An open term needs the same number and kinds
+of binders at each use. A closed term can move into a different scope.
+The reader counts all indices, including dimensions in discarded
+branches, and checks nesting and binder limits at the expanded depth.
+When both the syntax and the expected type are closed, it can check
+them in the empty context. Reusing a checked result requires identical
+domains, face assumptions, universes, signature and expected type.
 The goals file preserves the exact spelling of labels in statements.
 
 By default export requires a supported normal form for every entry theorem.
