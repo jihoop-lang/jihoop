@@ -66,8 +66,8 @@ in the same files, with a separate type checker.
   binary operator at the end of a line to continue the expression. Commas
   or newlines separate parameters, fields, arguments and match arms.
 - The last expression of a block gives its value. A trailing semicolon
-  discards that value. `return` may exit early. A function with no result
-  annotation discards its final expression.
+  discards that value. `return` may exit early. A block-bodied function without
+  a result annotation discards its final expression.
 - `let` binds a copy of the value. `var` gives the copy writable storage.
   Passing a value copies it. A copied pointer still points at the same
   storage. `=`, `+=`, `-=` and `*=` update writable places.
@@ -179,6 +179,30 @@ evaluated from left to right. `&&` and `||` short-circuit. A pipeline
 The first parameter of `f` provides the expected type of `x`, just as
 in an ordinary call. The result annotation can fill a missing type
 argument. It cannot change an already inferred payload type.
+
+## Write a function with one expression
+
+Name the input between parentheses. Put the value you want back after `=`.
+
+```jihoop run
+fn square(x) = x * x
+println(square(6), square(1.5))
+```
+
+Try changing `6` to `7`. The first number becomes `49`. The second stays
+`2.25`. Each call tells the compiler the type of `x`. It checks the body
+once per set of input types and emits ordinary, statically typed code.
+Each unannotated input has its own type. An unused generic body is checked
+when it is specialized.
+
+- To accept only integers, write `fn square(x: i64) = x * x`.
+- A function can take another function. For example, a typed binding
+  `let f: fn(i64) -> i64 = square` chooses the integer version.
+- Write the return type for recursion, as in
+  `fn fact(n) -> i64 = if n < 2 { 1 } else { n * fact(n - 1) }`.
+- Use `fn show(x) { println(x) }` for a series of actions with no result.
+  To return the last expression of a block, write its type after `->`.
+  Verified functions use typed parameters and a block body.
 
 ## Records and memory
 
