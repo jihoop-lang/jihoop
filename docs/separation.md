@@ -166,12 +166,19 @@ substitute a different correct program or weaken its contract. Comparing
 against a separately obtained `.jvir` detects either change.
 
 A `JVC 1` file starts with the Core snapshot through `end-core`. The
-checker symbolically executes every listed function, visiting callees
-before callers. A function with a `decreases` line can call itself after
-proving progress from its entry arguments. The `lex` prefix records the
-arity of a tuple measure in a function or loop. The checker proves
-nonnegative source values, then nonincrease on each tied prefix and
-a strict decrease at the last component when all earlier values tie.
+checker symbolically executes every listed function. Calls normally
+target an earlier declaration. A function with a `decreases` line can
+also call itself after proving progress from its entry arguments.
+
+For [mutual recursion](../examples/verified_halves.jhp), `mutual 2`
+groups the next two functions. Forward calls must stay inside the group.
+The reader checks the input and result slots against the actual target
+declaration before executing any function. Every group member needs a
+measure of the same arity. Each call within the group must prove a
+decrease, including calls to earlier members. The `lex` prefix records
+the arity of a tuple measure in a function or loop. The checker proves
+nonnegative source values, then nonincrease on each tied prefix and a
+strict decrease at the last component when all earlier values tie.
 
 It reconstructs the hypotheses for each branch, checks signed arithmetic and access bounds, and proves call guards and return
 conditions. For induction it checks the initial invariant, forgets all

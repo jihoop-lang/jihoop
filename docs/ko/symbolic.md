@@ -272,7 +272,7 @@ verified fn multiply(x: i64, y: i64) -> i64
 
 ## 재귀 호출의 종료 증명
 
-직접 재귀 함수의 마지막 `ensures` 뒤에 `decreases`를 적습니다. 다음 함수의
+재귀 함수의 마지막 `ensures` 뒤에 `decreases`를 적습니다. 다음 함수의
 재귀 호출은 매번 더 작은 음이 아닌 입력을 받습니다. 사후조건은 입력을
 2로 나눈 몫을 지정합니다.
 
@@ -288,8 +288,7 @@ verified fn half(n: i64) -> i64
 
 검증기는 호출 대상의 사전조건과 종료 척도의 엄격한 감소를 증명한 뒤
 사후조건을 사용합니다. 재귀의 종료 척도는 함수 진입 시점의 인자를
-참조하므로 반환값이나 지역 변수를 쓸 수 없습니다. 검증하는 정수 함수
-사이의 상호 재귀는 지원하지 않습니다.
+참조하므로 반환값이나 지역 변수를 쓸 수 없습니다.
 
 함수와 반복문 모두 최대 32개 정수식으로 사전식 순서를 지정할 수 있습니다.
 `decreases blocks, left`이면 재귀 호출을 하는 쪽의 두 성분이 모두 음수가
@@ -297,6 +296,30 @@ verified fn half(n: i64) -> i64
 감소해야 합니다. 먼저 감소한 성분 뒤의 값은 다시 커져도 됩니다.
 반복문의 시작으로 돌아가는 경로도 같은 방식으로 비교합니다. 종료 척도는
 수학적 정수로 계산합니다.
+
+상호 재귀하는 검증 대상 정수 함수들은 각각 성분 개수가 같은 종료 척도를
+선언합니다. 컴파일러는 Core의 호출 관계에서 상호 재귀 그룹을 찾습니다.
+그룹 안에서는 호출할 때마다 척도가 감소해야 합니다. 호출자의 척도는 함수
+진입 시점의 인자로 계산합니다. 호출 대상은 인자의 타입이나 위치가 다르더라도
+자신이 선언한 식에 실제로 받은 인자를 대입합니다. 그룹 전체를 검증해야
+각 함수의 증명서를 사용할 수 있습니다.
+
+[절반의 내림과 올림](../../examples/verified_halves.jhp)에서 `half(n)`의
+척도는 `n, 1`입니다. `round_half(0, n)`을 호출하면 척도는 `n, 0`이 되어
+`n`이 같아도 두 번째 성분이 감소합니다. 다시 `half`를 호출할 때는 `n`이
+감소하므로 두 번째 성분은 1로 돌아갈 수 있습니다. 두 정리는 음이 아닌
+입력에 대해 절반을 내린 값과 올린 값의 합이 원래 입력과 같고, 내림 결과가
+기계 정수 나눗셈과 같음을 증명합니다.
+
+```sh
+out/jihoop run -O3 examples/verified_halves.jhp
+out/jihoop check --explain --vc-proof out/halves.jvc examples/verified_halves.jhp
+out/jihoop check --vc-core out/halves.jvir examples/verified_halves.jhp
+out/jproof out/halves.jvc out/halves.jvir
+out/jihoop check --cubical-proof out/halves.jcube examples/verified_halves.jhp
+out/jihoop check --cubical-goals out/halves.jgoals examples/verified_halves.jhp
+out/jproof out/halves.jcube out/halves.jgoals
+```
 
 `out/jihoop check --explain examples/verified_recursion.jhp`를 실행해 보세요.
 [바이트 수 예제](../../examples/verified_recursion.jhp)는 재귀와 반복 구현을

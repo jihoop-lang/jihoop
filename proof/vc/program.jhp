@@ -40,6 +40,8 @@ struct Instruction {
 
 struct Function {
     id: i64
+    group_first: i64
+    group_end: i64
     name: *u8
     inputs: i64
     outputs: i64
@@ -200,6 +202,17 @@ fn predicate(r: *Reader, f: *Function, slots: i64) -> *Expr {
     x
 }
 
+fn call_signature(f: *Function, i: *Instruction, callee: *Function) {
+    if i.y != callee.inputs || i.x + i.y > f.slots { fatal("VC call signature mismatch") }
+    i.writes = callee.outputs
+}
+
+fn check_destination(f: *Function, i: *Instruction) {
+    if i.writes > 0 && (i.dst < f.inputs || i.dst + i.writes > f.slots) {
+        fatal("invalid VC destination")
+    }
+}
+
 fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
     let ins = f.code + pc
     let s = token(r)
@@ -247,14 +260,15 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
         ins.target = natural(r, f.length - 1)
     } else if equal(s, "call") {
         ins.op = CALL
-        // Self-calls require induction on the declared measure.
-        ins.target = natural(r, if f.measure == null { f.id - 1 } else { f.id })
+        // Only a measured group may refer to a later declaration.
+        // Check its actual signature as soon as the whole group is read.
+        let limit = if !bits && f.measure != null { f.group_end - 1 } else { f.id - 1 }
+        ins.target = natural(r, limit)
         let callee = all + ins.target
-        ins.dst = natural(r, if callee.outputs == 0 { f.slots } else { last })
+        ins.dst = natural(r, if ins.target > f.id || callee.outputs == 0 { f.slots } else { last })
         ins.x = natural(r, f.slots)
         ins.y = natural(r, VARIABLES)
-        if ins.y != callee.inputs || ins.x + ins.y > f.slots { fatal("VC call signature mismatch") }
-        ins.writes = callee.outputs
+        if ins.target <= f.id { call_signature(f, ins, callee) }
     } else if equal(s, "return") {
         ins.op = RETURN
         ins.x = natural(r, last)
@@ -295,9 +309,7 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
         if ins.op == LOAD { ins.writes = 1 }
         if f.buffer < 0 || (ins.op == STORE && !f.writable) { fatal("invalid VC buffer permission") }
     } else { fatal("unsupported VC instruction") }
-    if ins.writes > 0 && (ins.dst < f.inputs || ins.dst + ins.writes > f.slots) {
-        fatal("invalid VC destination")
-    }
+    check_destination(f, ins)
     expect(r, "\n")
 }
 
@@ -338,6 +350,29 @@ fn control_flow(f: *Function) {
     }
 }
 
+// Check every forward call, including unreachable code, before any
+// loop computes its modifies set or any proof can use a contract.
+fn link_group(e: *Engine, first: i64, end: i64) {
+    var id = first
+    while id < end {
+        let f = e.functions + id
+        var a = e.functions[first].measure
+        var b = f.measure
+        while a != null && b != null { a = a.next; b = b.next }
+        if a != null || b != null { fatal("inconsistent VC mutual measure arity") }
+        var pc = 0
+        while pc < f.length {
+            let i = f.code + pc
+            if i.op == CALL && i.target > id {
+                call_signature(f, i, e.functions + i.target)
+                check_destination(f, i)
+            }
+            pc += 1
+        }
+        id += 1
+    }
+}
+
 fn read_program(e: *Engine) {
     let r = e.reader
     expect(r, "JVC 1\nword")
@@ -350,8 +385,23 @@ fn read_program(e: *Engine) {
     expect(r, "\n")
     e.functions = alloc_array(Function, r.mem, count)
     var id = 0
+    var first = 0
+    var end = 0
     while id < count {
+        if id == end {
+            first = id
+            end = id + 1
+            if starts(r, "mutual ") {
+                expect(r, "mutual")
+                let n = natural(r, count - id)
+                if n < 2 { fatal("invalid VC mutual group size") }
+                end = id + n
+                expect(r, "\n")
+            }
+        }
         let f = e.functions + id
+        f.group_first = first
+        f.group_end = end
         expect(r, "function")
         if natural(r, 127) != id { fatal("incorrect VC function index") }
         f.id = id
@@ -406,6 +456,7 @@ fn read_program(e: *Engine) {
             expect(r, "\ndecreases")
             f.measure = read_measure(r, f, 2 * f.inputs)
         }
+        if end - first > 1 && f.measure == null { fatal("missing VC mutual measure") }
         expect(r, "\ncode\n")
         f.code = alloc_array(Instruction, r.mem, f.length)
         var pc = 0
@@ -413,6 +464,7 @@ fn read_program(e: *Engine) {
         expect(r, "endfn\n")
         control_flow(f)
         id += 1
+        if id == end && end - first > 1 { link_group(e, first, end) }
     }
     expect(r, "end-core\n")
 }

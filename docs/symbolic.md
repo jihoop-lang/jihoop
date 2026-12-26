@@ -282,7 +282,7 @@ and results with the kernel's `MathInt` operations.
 
 ## Prove recursive calls terminate
 
-Put `decreases` after the last `ensures` of a directly recursive function.
+Put `decreases` after the last `ensures` of a recursive function.
 In this example each recursive call receives a smaller nonnegative input.
 The postcondition specifies the floor of half the input.
 
@@ -298,8 +298,7 @@ verified fn half(n: i64) -> i64
 
 The checker proves the callee's preconditions and strict progress before
 using its postcondition. A recursive measure refers to the arguments on
-entry, so a result or a local cannot appear in it. Mutual recursion between
-verified integer functions remains unsupported.
+entry, so a result or a local cannot appear in it.
 
 A loop or function can use a lexicographic tuple of up to 32 integer
 expressions. With `decreases blocks, left`, every component must be
@@ -307,6 +306,30 @@ nonnegative at the source of a recursive step. Either `blocks` falls,
 or `blocks` stays equal and `left` falls. After the first strict drop,
 later components can reset. The same comparison applies across loop
 back edges. Measures use mathematical integers.
+
+Mutually recursive verified integer functions each declare a measure
+with the same number of components. The compiler finds the groups from
+calls in Core. Within a group, every call must lower the measure. The
+caller uses its entry arguments. The callee uses its own expression on
+the actual arguments, even if their types or positions differ. The
+checker verifies the entire group before exposing any receipt.
+
+In [rounding halves](../examples/verified_halves.jhp), `half(n)` has
+measure `n, 1`. It calls `round_half(0, n)` with measure `n, 0`. The second
+component decreases although `n` stays the same. The return call to
+`half` reduces `n`, so the second component can go back to one.
+Two theorems show that the rounded halves sum to the input and that
+rounding down agrees with machine division on nonnegative inputs.
+
+```sh
+out/jihoop run -O3 examples/verified_halves.jhp
+out/jihoop check --explain --vc-proof out/halves.jvc examples/verified_halves.jhp
+out/jihoop check --vc-core out/halves.jvir examples/verified_halves.jhp
+out/jproof out/halves.jvc out/halves.jvir
+out/jihoop check --cubical-proof out/halves.jcube examples/verified_halves.jhp
+out/jihoop check --cubical-goals out/halves.jgoals examples/verified_halves.jhp
+out/jproof out/halves.jcube out/halves.jgoals
+```
 
 Try `out/jihoop check --explain examples/verified_recursion.jhp`.
 The [byte counter](../examples/verified_recursion.jhp) checks the recursive

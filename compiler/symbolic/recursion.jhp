@@ -1,0 +1,129 @@
+// Find strongly connected components of measured integer functions.
+// A call outside a component keeps the ordinary callee-first rule.
+// An unmeasured member of a cycle still hits the verification guard.
+struct RankedGroup {
+    first: *RankedMember
+    count: i64
+}
+
+struct RankedMember {
+    f: *Function
+    order: i64
+    low: i64
+    group: *RankedGroup
+    next: *RankedMember
+}
+
+struct RankSearch {
+    stack: *RankedMember
+    order: i64
+}
+
+fn measure_width(m: *IntMeasure) -> i64 {
+    var count = 0
+    var item = m
+    while item != null { count += 1; item = item.next }
+    count
+}
+
+fn visit_ranked(c: *Compiler, search: *RankSearch, f: *Function, depth: i64) {
+    if depth > 192 { error(f.name, "verification dependency chain too deep") }
+    if f.lowering { error(f.name, "recursive verification dependency") }
+    let law = f.contract_item.contract.integer
+    let member = alloc_one(RankedMember, c.mem)
+    law.ranked = member
+    member.f = f
+    member.order = search.order
+    member.low = member.order
+    search.order += 1
+    member.next = search.stack
+    search.stack = member
+    resolve(c, f, null)
+    var i = f.code.first
+    while i != null {
+        if i.kind == OP_CALL && symbolic_function(i.func) {
+            let other = i.func.contract_item.contract.integer
+            if other.measure != null {
+                if other.ranked == null {
+                    visit_ranked(c, search, i.func, depth + 1)
+                    if other.ranked.low < member.low { member.low = other.ranked.low }
+                } else if other.ranked.group == null && other.ranked.order < member.low {
+                    member.low = other.ranked.order
+                }
+            }
+        }
+        i = i.next
+    }
+    if member.low != member.order { return }
+    let group = alloc_one(RankedGroup, c.mem)
+    let width = measure_width(law.measure)
+    while true {
+        let m = search.stack
+        search.stack = m.next
+        m.group = group
+        m.next = group.first
+        group.first = m
+        group.count += 1
+        if measure_width(m.f.contract_item.contract.integer.measure) != width {
+            error(m.f.name, "mutually recursive measures must have the same arity")
+        }
+        if m == member { break }
+    }
+}
+
+fn mutual_group(f: *Function) -> *RankedGroup {
+    let m = f.contract_item.contract.integer.ranked
+    if m == null || m.group == null || m.group.count < 2 { return null }
+    m.group
+}
+
+fn recursive_call(f: *Function, callee: *Function) -> bool {
+    if f == callee { return true }
+    let group = mutual_group(f)
+    group != null && group == mutual_group(callee)
+}
+
+// Hold every member in the verifying state until all bodies succeed.
+// Trust edges come from actual instructions, including the back edges.
+fn verify_integer_group(q: *Logic, f: *Function, law: *IntContract) {
+    if law.measure != null && law.ranked == null {
+        var search = zeroed(RankSearch)
+        visit_ranked(q.compiler, &search, f, 1)
+    }
+    if law.ranked != null && law.ranked.group == null { error(f.name, "recursive verification dependency") }
+    let group = mutual_group(f)
+    if group == null { verify_integer(q, f, law); return }
+    var member = group.first
+    while member != null {
+        let g = member.f
+        if g != f {
+            if g.verifying || g.lowering || g.integer_checked { error(g.name, "recursive verification dependency") }
+            g.verifying = true
+        }
+        member = member.next
+    }
+    verify_integer(q, f, law)
+    member = group.first
+    while member != null {
+        let g = member.f
+        if g != f {
+            let contract = g.contract_item.contract
+            let peer = global_scope(q)
+            peer.audit = null
+            peer.audit = trust_use(peer, &contract.audit, g.name, "verified", TRUST_INTEGER)
+            let work = begin_work(q.k, g.name, "verify")
+            q.k.site = contract.site
+            verify_integer(peer, g, contract.integer)
+            end_work(q.k, work)
+        }
+        member = member.next
+    }
+    member = group.first
+    while member != null {
+        if member.f != f {
+            member.f.integer_checked = true
+            member.f.verifying = false
+        }
+        member = member.next
+    }
+}
