@@ -56,8 +56,30 @@ The `JBV 1` file records widths, typed predicates and unoptimized Core.
 graph. It checks branch coverage, return widths, every admitted input
 and all preconditions at direct calls. A second, previously reviewed
 `.jbv` file as an argument also requires a byte-for-byte program match.
-A valid graph alone establishes the contracts it carries. The source
-translation, optimizer and machine code remain outside that check.
+A valid graph alone establishes the contracts it carries.
+
+## Check an optimized word program
+
+With `-O3` the compiler writes a `JBV 2` file containing the original
+`JBV 1` graph and the optimized bodies. The second table shares the
+original argument widths, return types and contracts. It includes every
+verified function, even if all calls were inlined or the library has no
+entry point.
+
+```sh
+out/jihoop check -O3 --bv-proof out/fast.jbv examples/verified_bits.jhp
+out/jproof out/fast.jbv out/words.jbv
+```
+
+For each function `jproof` executes both graphs on the same symbolic
+inputs. It checks that every input allowed by the original precondition
+returns the same word without trapping. Even `ensures true` requires
+exact agreement. On a mismatch the diagnostic gives the arguments,
+optimized value and original value. A reviewed `JBV 1` file pins the
+original bytes. A reviewed `JBV 2` file pins both graphs. Without a
+review file the check concerns the two graphs in the certificate.
+The check covers this Core transformation. Source translation, machine
+code generation and inputs outside the precondition remain out of scope.
 
 Only forward branches and direct calls to verified word functions are
 supported. The checker accepts at most 16 arguments, 128 functions per

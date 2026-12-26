@@ -241,3 +241,101 @@ write_text(args[0], changed)` "${tmp}/graph" "${source}" args
         "end\nend\n" "end\nend\nresult 1\n"
         status 1 diagnostic "trailing bit-vector data"
 }
+
+group bv-translation "Check optimized Core against every admitted input to the original" {
+    before { needs jproof }
+    test examples "Validate the rotation and carry paths after inlining on three targets" {
+        exec "${bin}" "check" "--bv-proof" "${tmp}/base" "examples/verified_bits.jhp"
+        exec "${bin}" "check" "-O3" "--bv-proof" "${tmp}/opt" "examples/verified_bits.jhp"
+        exec "out/jproof" "${tmp}/opt" "${tmp}/base" contains "validated optimized bit-vector Core"
+        exec "${bin}" "check" "--target" "aarch64-linux" "-O3" "--bv-proof" "${tmp}/arm" "examples/verified_bits.jhp"
+        exec "out/jproof" "${tmp}/arm" "${tmp}/base" contains "matched expected bit-vector Core"
+        exec "${bin}" "check" "--target" "wasm32" "-O3" "--bv-proof" "${tmp}/wasm" "examples/verified_bits.jhp"
+        exec "out/jproof" "${tmp}/wasm" "${tmp}/base" contains "matched expected bit-vector Core"
+    }
+    test inline "Check an inlined result even with no entry point and a trivial postcondition" {
+        write "${tmp}/f.jhp" `verified fn step(x:u8)->u8 ensures true { x+1 }
+verified fn copy(x:u8)->u8 ensures true { step(x) }`
+        exec "${bin}" "check" "--lib" "-O3" "--bv-proof" "${tmp}/pair" "${tmp}/f.jhp"
+        exec "out/jproof" "${tmp}/pair" contains "checked bit-vector functions: 2"
+        script `let text = read_text(args[0])
+let changed = text.replace("add 5 0 4", "add 5 0 0")
+assert(changed != text)
+write_text(args[0], changed)` "${tmp}/pair"
+        exec "out/jproof" "${tmp}/pair" status 1 diagnostic "copy(0) optimized result differs, got 0, expected 1"
+    }
+    test reviewed "Pin either the original program or both graphs byte for byte" {
+        write "${tmp}/f.jhp" "verified fn f(x:u64)->u64 ensures true { x }"
+        exec "${bin}" "check" "--bv-proof" "${tmp}/review" "${tmp}/f.jhp"
+        exec "${bin}" "check" "-O3" "--bv-proof" "${tmp}/both" "${tmp}/f.jhp"
+        script `let text = read_text(args[0])
+let fresh = text.replace("f 1 1 1\ncode", "f 1 2 1\ncode")
+assert(fresh != text)
+write_text(args[1], fresh)` "${tmp}/both" "${tmp}/new"
+        exec "out/jproof" "${tmp}/new" "${tmp}/review" contains "matched expected bit-vector Core"
+        exec "out/jproof" "${tmp}/new" "${tmp}/both" status 1 diagnostic "does not match expected Core"
+        exec "out/jproof" "${tmp}/both" "${tmp}/both" contains "matched expected bit-vector Core"
+        write "${tmp}/g.jhp" "verified fn f(x:u64)->u64 ensures result==x { x }"
+        exec "${bin}" "check" "-O3" "--bv-proof" "${tmp}/other" "${tmp}/g.jhp"
+        exec "out/jproof" "${tmp}/other" "${tmp}/review" status 1 diagnostic "does not match expected Core"
+    }
+}
+
+group bv-translation-changes "Rebuild optimized paths with the exact preconditions and widths of the original" {
+    before {
+        needs jproof
+        write "${tmp}/f.jhp" `verified fn only(x:u8)->u8 requires x==0 ensures true { 1 }
+verified fn strict(x:u8)->u8 requires x>0 ensures true { x }
+verified fn any(x:u8)->u8 ensures true { x }`
+        exec "${bin}" "check" "--lib" "-O3" "--bv-proof" "${tmp}/pair" "${tmp}/f.jhp"
+    }
+    each {
+        script `let text = read_text(args[0])
+let changed = text.replace(args[1], args[2])
+assert(changed != text)
+write_text(args[0], changed)` "${tmp}/pair" "${source}" args
+        exec "out/jproof" "${tmp}/pair" expect
+    }
+    case guarded "Consume a known zero only under the original precondition"
+        "only 1 2 2\ncode\nlit 1 1" "only 1 3 3\ncode\nlit 2 1\nadd 1 0 2"
+        status 0 contains "validated optimized bit-vector Core"
+    case ignored "A new call must establish its precondition even if the result is discarded"
+        "any 1 1 1\ncode" "any 1 2 2\ncode\ncall 1 1 0 1"
+        status 1 diagnostic "any(0) callee precondition failed"
+    case trap "An extra computation cannot trap on an admitted input"
+        "any 1 1 1\ncode" "any 1 2 2\ncode\nudiv 1 0 0"
+        status 1 diagnostic "any(0) division by zero"
+    case rare "Return a concrete witness when the only mismatch is the largest byte"
+        "any 1 1 1\ncode\nreturn 0 1" "any 1 4 4\ncode\nlit 1 255\neq 2 0 1\nsub 3 0 2\nreturn 3 1"
+        status 1 diagnostic "any(255) optimized result differs, got 254, expected 255"
+    case width "Check all high bits of a changed result"
+        "only 1 2 2\ncode\nlit 1 1" "only 1 2 2\ncode\nlit 1 257"
+        status 1 diagnostic "only(0) result exceeds declared width"
+    case callee "Reject calls to later functions in the optimized table"
+        "strict 1 1 1\ncode" "strict 1 2 2\ncode\ncall 2 1 0 1"
+        status 1 diagnostic "VC value out of range"
+    case arity "Prevent a change to the number of arguments"
+        "any 1 1 1\ncode" "any 0 1 1\ncode"
+        status 1 diagnostic "optimized bit-vector signature mismatch"
+    case name "Keep the function identity when a body has no assumptions"
+        "any 1 1 1\ncode" "new 1 1 1\ncode"
+        status 1 diagnostic "optimized bit-vector signature mismatch"
+    case id "Check the order even when two signatures agree"
+        "function 2 any 1 1 1\ncode" "function 1 any 1 1 1\ncode"
+        status 1 diagnostic "invalid bit-vector function index"
+    case omission "The last body cannot be silently omitted"
+        "function 2 any 1 1 1\ncode\nreturn 0 1\nend\nend" "end"
+        status 1 diagnostic "invalid or truncated VC certificate"
+    case duplicate "Disallow a second guard before the optimized instructions"
+        "any 1 1 1\ncode" "any 1 1 1\nrequires lit 1 0\ncode"
+        status 1 diagnostic "invalid or truncated VC certificate"
+    case original "Recheck the original postcondition even when both bodies agree"
+        "ensures lit 1 1" "ensures lit 1 0"
+        status 1 diagnostic "postcondition failed"
+    case nested "A pair cannot be substituted for its first program"
+        "JBV 1\nfunctions" "JBV 2\nfunctions"
+        status 1 diagnostic "invalid or truncated VC certificate"
+    case suffix "Reject extra data after both tables"
+        "any 1 1 1\ncode\nreturn 0 1\nend\nend" "any 1 1 1\ncode\nreturn 0 1\nend\nend\nextra"
+        status 1 diagnostic "trailing bit-vector data"
+}
