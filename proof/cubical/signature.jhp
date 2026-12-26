@@ -1,0 +1,194 @@
+// A family header may refer to earlier declarations only. Its final
+// sort bounds each index and each constructor field, but not parameters.
+fn check_header(k: *State, c: *Context, h: *Inductive, t: *Expr) -> *Expr {
+    if c.depth == h.params + h.indices { return type_of(k, c, t).value }
+    let dom = type_of(k, c, t.b)
+    if c.depth >= h.params && !same(k, maximum(k, dom.ty, h.universe), h.universe) {
+        fatal("inductive index exceeds declared universe")
+    }
+    var inner = enter(c, dom.value)
+    return node(k, PI, check_header(k, &inner, h, t.a), dom.value, null, null)
+}
+
+fn mentions(k: *State, t: *Expr, id: i64) -> bool {
+    if t == null { return false }
+    step(k)
+    if t.kind == INDUCTIVE && t.index == id { return true }
+    var side = t.edges
+    while side != null {
+        if mentions(k, side.body, id) { return true }
+        side = side.next
+    }
+    return mentions(k, t.a, id) || mentions(k, t.b, id) || mentions(k, t.c, id) || mentions(k, t.d, id)
+}
+
+// A recursive occurrence may change ordinary indices only. Parameters
+// and level arguments must be the original variables, in order.
+fn uniform(k: *State, h: *Inductive, family: *Expr, depth: i64, recursive: i64) {
+    if family.kind != INDUCTIVE || family.index != h.id { fatal("wrong inductive result family") }
+    var p = family.a
+    var slot = depth
+    while p != null {
+        slot -= 1
+        if p.a.kind != VAR || p.a.index != slot { fatal("nonuniform inductive parameters") }
+        p = p.b
+    }
+    p = family.b
+    var i = 0
+    while p != null {
+        let level_arg = level(k)
+        level_arg.offset[i] = 1
+        if !same(k, p.a, universe(k, level_arg)) { fatal("nonuniform inductive universe arguments") }
+        i += 1
+        p = p.b
+    }
+    if family.c != null && ((family.c.free & recursive) != 0 || mentions(k, family.c, h.id)) {
+        fatal("inductive index depends on recursion")
+    }
+}
+
+fn axis(k: *State) -> *Expr { dimension(k, clause(k, 1, 0, null)) }
+
+// Open even the inner dimensions of a square or cube. Its faces must be
+// computed from earlier constructors or recursive input variables. For
+// a recursive path field only the latter have local hypotheses.
+fn structural_face(k: *State, h: *Inductive, t: *Expr, recursive: i64, field: bool) {
+    step(k)
+    var head = t
+    while head.kind == AT { head = head.a }
+    if head.kind == VAR && ((recursive >> head.index) & 1) != 0 { return }
+    if field || head.kind != CONSTRUCTOR || head.a.index != h.id {
+        fatal("invalid inductive constructor boundary")
+    }
+    let prior = h.cells + head.index
+    var p = head.b
+    var i = 0
+    while p != null {
+        if ((prior.recursive >> i) & 1) != 0 {
+            var value = p.a
+            var ty = p.c
+            var rec = recursive
+            while ty != null && ty.kind == PATH {
+                value = normalized(k, AT, shift(k, value, 1), axis(k), shift(k, ty, 1), null)
+                ty = ty.a
+                rec = rec << 1
+            }
+            structural_face(k, h, value, rec, false)
+        }
+        p = p.b
+        i += 1
+    }
+}
+
+fn check_fiber(k: *State, h: *Inductive, t: *Expr, depth: i64, recursive: i64, field: bool) -> bool {
+    var family = t
+    var n = 0
+    while family.kind == PATH { family = family.a; n += 1 }
+    if field && (family.kind != INDUCTIVE || family.index != h.id) {
+        if mentions(k, t, h.id) || (t.free & recursive) != 0 { fatal("nonpositive or dependent inductive field") }
+        return false
+    }
+    if depth + n > MAX_SCOPE { fatal("cubical context limit exceeded") }
+    uniform(k, h, family, depth + n, recursive << n)
+    // Inspect every face while the other dimensions are still free.
+    var path = t
+    var i = 0
+    while path.kind == PATH {
+        var endpoint = 0
+        while endpoint < 2 {
+            let end = if endpoint == 0 { k.zero } else { k.one }
+            var value = if endpoint == 0 { path.b } else { path.c }
+            var ty = plug(k, path.a, end)
+            var rec = recursive << i
+            while ty.kind == PATH {
+                value = normalized(k, AT, shift(k, value, 1), axis(k), shift(k, ty, 1), null)
+                ty = ty.a
+                rec = rec << 1
+            }
+            structural_face(k, h, value, rec, field)
+            endpoint += 1
+        }
+        path = path.a
+        i += 1
+    }
+    true
+}
+
+fn check_signature(k: *State, c: *Context, h: *Inductive, cell: *Constructor,
+    header: *Expr, t: *Expr, recursive: i64) -> *Expr {
+    let i = c.depth - h.params
+    if i == cell.fields {
+        let result = type_of(k, c, t).value
+        check_fiber(k, h, result, c.depth, recursive, false);
+        return result
+    }
+    if t.kind != PI { fatal("missing inductive field") }
+    let dom = type_of(k, c, t.b)
+    var rec = false
+    if i < 0 {
+        if !same(k, dom.value, header.b) { fatal("constructor parameter telescope mismatch") }
+    } else {
+        if !same(k, maximum(k, dom.ty, h.universe), h.universe) {
+            fatal("inductive field exceeds declared universe")
+        }
+        rec = check_fiber(k, h, dom.value, c.depth, recursive, true)
+        if rec { cell.recursive = cell.recursive | (1 << i) }
+    }
+    var inner = enter(c, dom.value)
+    let next = if i < 0 { header.a } else { header }
+    let mask = (recursive << 1) | (rec as i64)
+    let body = check_signature(k, &inner, h, cell, next, t.a, mask)
+    node(k, PI, body, dom.value, null, null)
+}
+
+fn read_inductive(r: *Reader) {
+    let k = r.k
+    expect(r, "hit")
+    let h = alloc_one(Inductive, k.mem)
+    h.id = number(r, FAMILIES - 1)
+    if k.families[h.id] != null { fatal("duplicate cubical inductive family") }
+    h.name = token(r, 256)
+    var j = 0
+    while j < FAMILIES {
+        let prior = k.families[j]
+        if prior != null && equal(prior.name, h.name) { fatal("duplicate cubical inductive name") }
+        j += 1
+    }
+    h.levels = number(r, LEVELS)
+    k.parameters = h.levels
+    h.params = number(r, MAX_SCOPE)
+    h.indices = number(r, MAX_SCOPE - h.params)
+    let count = number(r, 128)
+    h.cells = alloc_array(Constructor, k.mem, count)
+    expect(r, "\nfamily")
+    let raw_header = read_expr(r)
+    var sort = raw_header
+    j = h.params + h.indices
+    while j > 0 {
+        if sort.kind != PI { fatal("missing inductive binder") }
+        sort = sort.a
+        j -= 1
+    }
+    if sort.kind != SORT { fatal("inductive family must end in a universe") }
+    h.universe = sort
+    var context = zeroed(Context)
+    h.header = check_header(k, &context, h, raw_header)
+    k.families[h.id] = h
+    while h.count < count {
+        expect(r, "\ncell")
+        let cell = h.cells + h.count
+        cell.name = token(r, 256)
+        j = 0
+        while j < h.count {
+            step(k)
+            if equal(h.cells[j].name, cell.name) { fatal("duplicate inductive constructor") }
+            j += 1
+        }
+        cell.fields = number(r, MAX_SCOPE - h.params)
+        let raw_type = read_expr(r)
+        cell.signature = check_signature(k, &context, h, cell, h.header, raw_type, 0)
+        h.count += 1
+    }
+    expect(r, "\n")
+    h.complete = true
+}

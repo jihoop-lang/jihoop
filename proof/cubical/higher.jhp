@@ -1,0 +1,153 @@
+// Nominal inductive families. A family use stores its parameters,
+// universe arguments and indices in a, b and c. A constructor stores
+// its family (without indices) and fields in a and b.
+struct Inductive {
+    name: *u8
+    id: i64
+    levels: i64
+    params: i64
+    indices: i64
+    header: *Expr
+    universe: *Expr
+    cells: *Constructor
+    count: i64
+    complete: bool
+}
+
+struct Constructor {
+    name: *u8
+    fields: i64
+    recursive: i64
+    signature: *Expr
+}
+
+fn family_id(r: *Reader) -> *Inductive {
+    let h = r.k.families[number(r, FAMILIES - 1)]
+    if h == null { fatal("unknown cubical inductive family") }
+    h
+}
+
+fn read_spine(r: *Reader, n: i64, levels: bool) -> *Expr {
+    var first: *Expr = null
+    var tail = &first
+    var i = 0
+    while i < n {
+        let t = raw(r.k, FIELD)
+        if levels { expect(r, " u"); t.a = read_level(r) }
+        else { t.a = read_expr(r) }
+        *tail = t
+        tail = &t.b
+        i += 1
+    }
+    first
+}
+
+fn read_constructor(r: *Reader, ctor: bool) -> *Expr {
+    let h = family_id(r)
+    let family = raw(r.k, INDUCTIVE)
+    family.index = h.id
+    var id = 0
+    if ctor { id = number(r, h.count - 1) }
+    family.b = read_spine(r, h.levels, true)
+    family.a = read_spine(r, h.params, false)
+    if !ctor {
+        family.c = read_spine(r, h.indices, false)
+        return family
+    }
+    let cell = raw(r.k, CONSTRUCTOR)
+    cell.index = id
+    cell.a = family
+    cell.b = read_spine(r, h.cells[id].fields, false)
+    cell
+}
+
+// Simultaneous substitution into a maximum, including its constant
+// floor. Do not reinterpret a level supplied by the caller as a formal.
+fn instance_level(k: *State, x: *Level, levels: *Expr) -> *Expr {
+    let l = level(k)
+    l.floor = x.floor
+    var p = levels
+    var i = 0
+    while p != null {
+        let offset = x.offset[i] - 1
+        if offset >= 0 {
+            let y = p.a.level
+            let floor = y.floor + offset
+            if floor > MAX_LEVEL { fatal("inductive universe overflow") }
+            if floor > l.floor { l.floor = floor }
+            var j = 0
+            while j < k.parameters {
+                if y.offset[j] > 0 && y.offset[j] + offset > l.offset[j] {
+                    l.offset[j] = y.offset[j] + offset
+                }
+                j += 1
+            }
+        }
+        i += 1
+        p = p.b
+    }
+    universe(k, l)
+}
+
+// A declaration is closed under term and dimension binders. This
+// substitution only changes sorts, preserving every free-variable mask.
+fn instance(k: *State, t: *Expr, levels: *Expr) -> *Expr {
+    if levels == null || t == null { return t }
+    step(k)
+    if t.kind == SORT { return instance_level(k, t.level, levels) }
+    let a = instance(k, t.a, levels)
+    let b = instance(k, t.b, levels)
+    let c = instance(k, t.c, levels)
+    let d = instance(k, t.d, levels)
+    if a == t.a && b == t.b && c == t.c && d == t.d && t.edges == null { return t }
+    let out = raw(k, t.kind)
+    *out = *t
+    out.a = a
+    out.b = b
+    out.c = c
+    out.d = d
+    var side = t.edges
+    var link = &out.edges
+    while side != null {
+        let item = edge(k, side.face, instance(k, side.body, levels))
+        *link = item
+        link = &item.next
+        side = side.next
+    }
+    out
+}
+
+fn indexed(k: *State, tag: i64, id: i64, a: *Expr, b: *Expr, c: *Expr) -> *Expr {
+    let t = node(k, tag, a, b, c, null)
+    t.index = id
+    t
+}
+
+// Consume the actual telescope. A constructor can bind further fields
+// after its parameters, whereas a family binds indices.
+fn checked_spine(k: *State, c: *Context, args: *Expr, ty: *Expr, mask: i64) -> Typed {
+    if args == null { return typed(null, ty) }
+    if ty.kind != PI { fatal("invalid inductive telescope") }
+    let x = check(k, c, args.a, ty.b)
+    let rest = checked_spine(k, c, args.b, plug(k, ty.a, x), mask >> 1)
+    var path: *Expr = null
+    if (mask & 1) != 0 && ty.b.kind == PATH { path = ty.b }
+    typed(node(k, FIELD, x, rest.value, path, null), rest.ty)
+}
+
+fn infer_constructor(k: *State, c: *Context, t: *Expr) -> Typed {
+    let ctor = t.kind == CONSTRUCTOR
+    let family = if ctor { t.a } else { t }
+    let h = k.families[family.index]
+    var signature = h.header
+    if ctor { signature = h.cells[t.index].signature }
+    let formal = instance(k, signature, family.b)
+    let params = checked_spine(k, c, family.a, formal, 0)
+    if !ctor {
+        let args = checked_spine(k, c, t.c, params.ty, 0)
+        return typed(indexed(k, INDUCTIVE, h.id, params.value, family.b, args.value), args.ty)
+    }
+    let fields = checked_spine(k, c, t.b, params.ty, h.cells[t.index].recursive)
+    let self = indexed(k, INDUCTIVE, h.id, params.value, family.b, null)
+    typed(indexed(k, CONSTRUCTOR, t.index, self, fields.value, null), fields.ty)
+}

@@ -365,6 +365,22 @@ checks each forward image and compares the local equivalences and
 values on overlaps. The checker loads no
 Jihoop compiler modules and runs no tactics.
 
+For the [circle, sphere and suspension](../examples/inductive_replay.jhp),
+both files include the `hit` declarations, including the exact boundaries
+of the generating paths and squares. The reader checks the family and each
+constructor before making it available. Only earlier declarations can occur
+in a header. A recursive field must be a direct occurrence or a path with
+faces given by earlier recursive fields. Its parameters and universe
+arguments are fixed, while its indices can vary. The reader checks field
+sizes against the declared universe and specializes level maxima
+simultaneously. It accepts up to 128 families with 128 constructors each.
+
+```sh
+out/jihoop check --cubical-proof out/sphere.jcube examples/inductive_replay.jhp
+out/jihoop check --cubical-goals out/sphere.jgoals examples/inductive_replay.jhp
+out/jproof out/sphere.jcube out/sphere.jgoals
+```
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
@@ -415,8 +431,8 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-An opaque dependency, an integer certificate or a higher inductive term
-can prevent export. The checker never treats an unchecked term as an axiom.
+Opaque dependencies, integer certificates, inductive eliminators and
+mutual or nested induction can prevent export. The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
