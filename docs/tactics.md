@@ -20,8 +20,12 @@ theorem twiceAsTerm : (x: Bool) -> Path(Bool, !(!x), x) {
     fn x => if x { refl } else { refl }
 }
 
-theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
+theorem twiceAutomatically(x: Bool) -> Path(!(!x), x) by decide
 ```
+
+All three declarations prove the same statement. In the last one, the
+parameter already names `x`, [`Path` infers its type](kernel.md#declarations-and-terms)
+and `decide` checks both inputs. Try changing `!(!x)` to `!x` in that line.
 
 Save any example on this page as `demo.jhp` and run `jihoop check demo.jhp`.
 From a source checkout, try `out/jihoop run examples/tactics.jhp` after `jbuild build`.
@@ -147,6 +151,11 @@ the theorem unproved. Use `apply?` for a single step followed by manual
 proofs of the remaining premises.
 
 ## Blocks and subgoals
+
+When one tactic name closes the whole declaration, you can write
+`by refl`, `by decide` or `by assumption`. This also works with solvers
+such as `by ring` and `by omega`. Keep the braces for arguments
+(`by { exact h }`), several steps, and proofs inside expressions.
 
 Use `by { ... }` as the body of a `def`, `theorem` or `opaque`, or inside
 an expression with an expected type. Give a `let` binding a type if its

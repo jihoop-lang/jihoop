@@ -20,8 +20,12 @@ theorem twiceAsTerm : (x: Bool) -> Path(Bool, !(!x), x) {
     fn x => if x { refl } else { refl }
 }
 
-theorem twiceAutomatically : (x: Bool) -> Path(Bool, !(!x), x) by { decide }
+theorem twiceAutomatically(x: Bool) -> Path(!(!x), x) by decide
 ```
+
+세 선언은 모두 같은 명제를 증명합니다. 마지막 줄에서는 매개변수로 `x`에
+이름을 붙이고 [`Path`의 타입을 추론](kernel.md#선언과-항)합니다.
+`decide`가 두 입력을 모두 검사합니다. 마지막 줄의 `!(!x)`를 `!x`로 바꿔 보세요.
 
 이 페이지의 예제는 하나씩 `demo.jhp`로 저장하고 `jihoop check demo.jhp`로
 검사할 수 있습니다. 저장소에서는 `jbuild build`를 실행한 뒤
@@ -144,6 +148,11 @@ theorem bridge(A: Type, x: A, y: A, z: A, h: Sigma(p: Path(A, y, x), Path(A, y, 
 탐색하고 남은 전제를 직접 증명하려면 `apply?`를 사용하세요.
 
 ## 블록과 하위 목표
+
+전술 이름 하나로 선언 전체를 증명할 수 있으면 `by refl`, `by decide`,
+`by assumption`처럼 씁니다. `by ring`이나 `by omega`처럼 계산을 맡겨도
+됩니다. 인자를 넘길 때(`by { exact h }`), 여러 단계를 쓸 때, 식 안에 증명을
+쓸 때는 중괄호로 묶으세요.
 
 `by { ... }`는 `def`, `theorem`, `opaque`의 본문이나 기대 타입이 있는
 식 안에 쓸 수 있습니다. `let`에 전술 블록의 값을 바인딩할 때는 타입을

@@ -6,11 +6,29 @@ and payload-free sums from the [language guide](language.md) work in both.
 
 ## Check a proof
 
-Save this as `proof.jhp` and run `jihoop check proof.jhp`. A proof file
-needs no `main`. In the browser you can edit and check the example here.
+Flipping a switch twice should put it back where it started. Press **Check**
+in the browser or save these two lines as `proof.jhp` and run
+`jihoop check proof.jhp`. A proof file needs no `main`.
 
 ```jihoop check
-// A pair packages a result with a proof about that result.
+def flip(b: Bool) -> Bool { !b }
+theorem undo(b: Bool) -> Path(flip(flip(b)), b) by decide
+```
+
+`!` swaps `true` and `false`. Read `Path(flip(flip(b)), b)` as “flipping
+twice gives the original value of `b`.” The compiler infers that both ends
+are booleans. The full statement is `Path(Bool, flip(flip(b)), b)`.
+
+`by decide` checks the two possible inputs. Replace `flip(flip(b))`
+with `flip(b)` and check again. Look for a value of `b` and the two
+different endpoints in the failed goal. Restore the second flip to fix it.
+
+## Return a value with its proof
+
+Here is the same proof in steps, followed by a function that pairs its
+result with the proof. Each example on this page stands on its own.
+
+```jihoop check
 def flip(b: Bool) -> Bool { !b }
 
 theorem undo(b: Bool) -> Path(Bool, flip(flip(b)), b) by {
@@ -39,8 +57,15 @@ a goal for each input and `refl` compares the computed endpoints of each goal.
 | `opaque h : T { t }` | Check the body and hide it during subsequent computation. |
 | `[A: Type]`, `.{u}` | Declare implicit arguments and [universe parameters](cubical.md#universe-parameters). |
 | `Sigma(x: A, B)` | Form a pair whose second field's type depends on its first value. |
-| `Path(A, x, y)`, `PathP(p, x, y)` | Give a path in one type or a [dependent path](cubical.md#writing-terms) over a changing type. |
+| `Path(x, y)`, `Path(A, x, y)` | Give a path in one type. Infer the type from an endpoint or write `A` explicitly. |
+| `PathP(p, x, y)` | Give a [dependent path](cubical.md#writing-terms) over the changing type `p`. |
 | `hit`, `mutual` | Declare [constructors and boundaries](hit.md) or define [several families](families.md) together. |
+
+Either endpoint can supply the type. If `n` has type `UInt8`, both
+`Path(0, n)` and `Path(n, 0)` check the literal as a byte. If neither
+endpoint determines a type and its universe, give the type explicitly,
+as in `Path(Bool -> Bool, fn x => x, fn y => y)`. Goals show the full
+path so you can see which type the checker chose.
 
 ## Use a proof in a program
 

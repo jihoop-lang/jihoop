@@ -6,12 +6,29 @@
 
 ## 첫 번째 증명 검사하기
 
-아래 코드를 `proof.jhp`로 저장하고 `jihoop check proof.jhp`를 실행하세요.
-증명만 있는 파일에는 `main`이 필요 없습니다. 브라우저에서는 아래 예제를 직접
-고치고 검사할 수 있습니다.
+스위치를 두 번 누르면 처음 상태로 돌아올까요? 브라우저에서 **검사**를 누르거나
+아래 두 줄을 `proof.jhp`로 저장한 뒤 `jihoop check proof.jhp`를 실행하세요.
+증명만 있는 파일에는 `main`이 필요 없습니다.
 
 ```jihoop check
-// A pair packages a result with a proof about that result.
+def flip(b: Bool) -> Bool { !b }
+theorem undo(b: Bool) -> Path(flip(flip(b)), b) by decide
+```
+
+`!`는 `true`와 `false`를 서로 바꿉니다. `Path(flip(flip(b)), b)`는
+“두 번 바꾸면 처음 값 `b`와 같다”라고 읽습니다. 컴파일러가 두 끝점의 타입이
+불리언임을 알아냅니다. 타입까지 쓰면 `Path(Bool, flip(flip(b)), b)`입니다.
+
+`by decide`는 가능한 두 입력을 모두 검사합니다. `flip(flip(b))`를
+`flip(b)`로 바꿔 다시 검사해 보세요. 실패한 목표에서 입력 `b`의 값과 서로
+다른 두 끝점을 찾아보세요. 한 번 더 뒤집도록 고치면 증명이 다시 통과합니다.
+
+## 값과 증명을 함께 돌려주기
+
+같은 증명을 단계별로 풀어 쓰고, 계산 결과와 증명을 한 쌍으로 돌려주는 함수를
+만들어 봅시다. 이 페이지의 예제는 각각 따로 검사할 수 있습니다.
+
+```jihoop check
 def flip(b: Bool) -> Bool { !b }
 
 theorem undo(b: Bool) -> Path(Bool, flip(flip(b)), b) by {
@@ -40,8 +57,14 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 | `opaque h : T { t }` | 본문을 검사한 뒤 다른 식을 계산할 때는 펼치지 않습니다. |
 | `[A: Type]`, `.{u}` | 암묵적 인자와 [우주 매개변수](cubical.md#우주-매개변수)를 선언합니다. |
 | `Sigma(x: A, B)` | 두 번째 필드의 타입이 첫 번째 값에 의존하는 쌍입니다. |
-| `Path(A, x, y)`, `PathP(p, x, y)` | 같은 타입 안의 경로와 타입이 변하는 [의존 경로](cubical.md#항-작성하기)를 나타냅니다. |
+| `Path(x, y)`, `Path(A, x, y)` | 같은 타입 안의 경로입니다. 끝점에서 타입을 추론하거나 `A`를 직접 씁니다. |
+| `PathP(p, x, y)` | `p`를 따라 타입이 변하는 [의존 경로](cubical.md#항-작성하기)입니다. |
 | `hit`, `mutual` | [생성자와 경계](hit.md)를 선언하거나 [여러 타입족](families.md)을 함께 정의합니다. |
+
+왼쪽과 오른쪽 어느 끝점에서든 타입을 얻을 수 있습니다. `n`이 `UInt8`이면
+`Path(0, n)`과 `Path(n, 0)` 모두 숫자 `0`을 한 바이트로 검사합니다. 두 끝점만으로
+타입과 우주를 알아낼 수 없다면 `Path(Bool -> Bool, fn x => x, fn y => y)`처럼
+타입을 직접 쓰세요. 목표에는 경로의 타입까지 표시되므로 추론 결과를 확인할 수 있습니다.
 
 ## 함수에서 증명 사용하기
 
