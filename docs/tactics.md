@@ -1169,7 +1169,8 @@ Replay reconstructs the premises and checks both children at each
 split. A branch can close early if its current facts already imply a
 contradiction. Each leaf combines inequalities with positive weights
 and integer rounding steps. The [bundle examples](symbolic.md#find-an-exact-packing)
-show how two distinct upper bounds can contradict one lower bound.
+show how two distinct upper bounds can contradict one lower bound
+and how one rounding step can tighten a bound for the next.
 Replay checks with exact constants that
 the result has zero variable coefficients and a negative constant.
 The arithmetic rules, translation of comparisons and replay checker

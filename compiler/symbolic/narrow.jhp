@@ -1,0 +1,227 @@
+// A cut can shrink an interval before it rules out the whole box.
+// For example 59x+5y+80z = 714 with x in [0,10] and y,z in [0,7]
+// implies 4y+5z = 52 modulo 59. Since 5z <= 35 we get y >= 5.
+// The next cut can use that stronger lower bound.
+const BOX_VARS = 4
+const BOX_ROUNDS = 4
+// A width is strictly below GAP_LIMIT. A grid of this size exceeds
+// the sum of the four widths weighted by their absolute coefficients.
+const BOX_SPAN = BOX_VARS * GAP_LIMIT * GAP_LIMIT
+// At a regular grid p and each correction are at most 64. Even with
+// this scale the row weight is below 2^20 and coefficients below 2^26.
+// For BOX_SPAN the grid check limits the scale to 1024 and p is one.
+const BOX_SCALE = 2048
+
+struct GapBox {
+    columns: *BoundedColumn
+    n: i64
+    pos: *Fact
+    neg: *Fact
+    equation_size: i64
+    bound_size: i64
+    lower: [BOX_VARS]*Elimination
+    upper: [BOX_VARS]*Elimination
+}
+
+struct BoxCut {
+    p: i64
+    q: i64
+    scale: i64
+    pivot: i64
+    factor: i64
+    gain: i64
+    width: i64
+}
+
+fn box_side(box: *GapBox, i: i64, r: i64) -> *Elimination {
+    if r > 0 { box.upper[i] } else { box.lower[i] }
+}
+
+// An original endpoint has coefficient +/-1. Every derived endpoint
+// is rounded to a multiple of its single remaining coefficient.
+fn side_factor(row: *Elimination) -> i64 {
+    if row.grid == 0 { 1 } else { row.grid }
+}
+
+// Find the least multiple of scale making scale * amount divisible
+// by the coefficient d of the endpoint proof we want to reuse.
+fn box_scale(scale: i64, row: *Elimination, amount: i64) -> i64 {
+    let d = side_factor(row)
+    scale * (d / linear_gcd(d, scale * amount))
+}
+
+// For a signed correction r, use |r| times the distance to the
+// corresponding endpoint. Their sum S lies in [0,width]. If its
+// remainder is R then S >= R. Bounding all but one distance from
+// above yields a new lower bound on that distance.
+fn choose_side(box: *GapBox, best: *BoxCut, p: i64, q: i64, scale: i64,
+    width: i64, remainder: i64) -> bool {
+    if remainder > width {
+        best.p = p
+        best.q = q
+        best.scale = scale
+        best.pivot = -1
+        return true
+    }
+    var i = 0
+    while i < box.n {
+        let col = box.columns + i
+        let amount = if col.correction < 0 { -col.correction } else { col.correction }
+        if amount != 0 && col.width > 0 {
+            let gain = col.width - (width - remainder) / amount
+            // Each new endpoint is its own cut in the proof tree.
+            // Doubling a unit row keeps later weights local to a cut.
+            let s = if scale * amount == 1 { 2 } else { scale }
+            let factor = s * amount
+            let diff = gain * best.width - best.gain * col.width
+            if gain > 0 && factor <= BOX_SCALE && (best.q == 0 || diff > 0 ||
+                (diff == 0 && (factor < best.factor || (factor == best.factor && q < best.q)))) {
+                best.p = p
+                best.q = q
+                best.scale = s
+                best.pivot = i
+                best.factor = factor
+                best.gain = gain
+                best.width = col.width
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn box_trial(box: *GapBox, best: *BoxCut, p: i64, q: i64) -> bool {
+    var width = 0
+    var largest = 0
+    var total = 0
+    var scale = 1
+    var remainder = p * linear_remainder(box.pos.form, q)
+    var i = 0
+    while i < box.n {
+        let col = box.columns + i
+        let r = centered(col.coeff * p, q)
+        col.correction = r
+        if r != 0 {
+            let amount = if r < 0 { -r } else { r }
+            let span = amount * col.width
+            total += amount
+            width += span
+            if span > largest { largest = span }
+            // Even the largest distance could then be zero without
+            // violating either remainder bound. More terms only add width.
+            if width - largest >= q { return false }
+            let row = box_side(box, i, r)
+            let d = side_factor(row)
+            remainder += amount * (linear_remainder(row.form, d * q) / d)
+            scale = box_scale(scale, row, amount)
+            if scale > BOX_SCALE { return false }
+            scale = box_scale(scale, box_side(box, i, -r), amount)
+            if scale > BOX_SCALE { return false }
+        }
+        i += 1
+    }
+    if total == 0 || q * scale > LIN_COEFF { return false }
+    // The stronger endpoint always lies inside the original interval.
+    // Budget for the equation and all endpoint contributions separately.
+    let cost = if scale == 1 { 2 } else { scale }
+    if box.equation_size + 3 > LIN_HIGH / (2 * cost * p) ||
+        box.bound_size + 3 > LIN_HIGH / (2 * cost * total) {
+        return false
+    }
+    let r = remainder % q
+    if choose_side(box, best, p, q, scale, width, r) { return true }
+    // Negating the equation exchanges each distance with its complement.
+    choose_side(box, best, -p, q, scale, width, (width - r) % q)
+}
+
+// Insert explicit rounding nodes, even if a constant already lies on
+// the grid. This prevents nested bounds from expanding into large
+// products of weights when a certificate is serialized.
+fn round_box(v: *Prover, row: *Elimination, grid: i64) {
+    row.grid = grid
+    let r = linear_remainder(row.form, grid)
+    if r != 0 { row.form = linear_add(v, row.form, linear_number(v, r), -1) }
+}
+
+// Round p*A plus the chosen endpoint rows. Add -p*A and all opposite
+// bounds except the pivot. The coefficients now cancel everywhere
+// except at that pivot. With no pivot the result is a contradiction.
+fn box_witness(v: *Prover, box: *GapBox, cut: *BoxCut) -> *Elimination {
+    var a = source_row(v, if cut.p > 0 { box.pos } else { box.neg })
+    var b = source_row(v, if cut.p > 0 { box.neg } else { box.pos })
+    var left = cut.scale * (if cut.p > 0 { cut.p } else { -cut.p })
+    var right = left
+    var i = 0
+    while i < box.n {
+        let r = centered(box.columns[i].coeff * cut.p, cut.q)
+        if r != 0 {
+            let amount = cut.scale * (if r < 0 { -r } else { r })
+            let x = box_side(box, i, r)
+            a = combine_rows(v, a, x, left, amount / side_factor(x))
+            left = 1
+            if i != cut.pivot {
+                let y = box_side(box, i, -r)
+                b = combine_rows(v, b, y, right, amount / side_factor(y))
+                right = 1
+            }
+        }
+        i += 1
+    }
+    round_box(v, a, cut.q * cut.scale)
+    let row = combine_rows(v, a, b, 1, right)
+    if cut.pivot >= 0 {
+        round_box(v, row, cut.factor)
+        let col = box.columns + cut.pivot
+        col.width -= cut.gain
+        if centered(col.coeff * cut.p, cut.q) > 0 { box.upper[cut.pivot] = row }
+        else { box.lower[cut.pivot] = row }
+    }
+    row
+}
+
+fn narrow_box(v: *Prover, columns: *BoundedColumn, n: i64, pos: *Fact, neg: *Fact) -> *Elimination {
+    if n > BOX_VARS { return null }
+    var box = zeroed(GapBox)
+    box.columns = columns
+    box.n = n
+    box.pos = pos
+    box.neg = neg
+    gap_magnitude(&box.equation_size, pos.form)
+    gap_magnitude(&box.equation_size, neg.form)
+    var i = 0
+    while i < n {
+        let col = columns + i
+        if col.width >= GAP_LIMIT || col.coeff < -GAP_LIMIT || col.coeff > GAP_LIMIT { return null }
+        gap_magnitude(&box.bound_size, col.lower.form)
+        gap_magnitude(&box.bound_size, col.upper.form)
+        box.lower[i] = source_row(v, col.lower)
+        box.upper[i] = source_row(v, col.upper)
+        i += 1
+    }
+    // At most four improvements and one final contradiction. Each
+    // level adds at most five binary sums along any one proof path.
+    var depth = 0
+    while depth <= BOX_ROUNDS {
+        var best = zeroed(BoxCut)
+        // A grid wider than the full span also sees the ordinary
+        // projection onto a single variable, before modular cuts.
+        if box_trial(&box, &best, 1, BOX_SPAN) { return box_witness(v, &box, &best) }
+        var q = 2
+        while q <= GAP_LIMIT {
+            linear_step(v)
+            var p = 1
+            while 2 * p <= q {
+                if (p & 7) == 0 { linear_step(v) }
+                if linear_gcd(p, q) == 1 && box_trial(&box, &best, p, q) {
+                    return box_witness(v, &box, &best)
+                }
+                p += 1
+            }
+            q += 1
+        }
+        if best.q == 0 || depth == BOX_ROUNDS { return null }
+        box_witness(v, &box, &best);
+        depth += 1
+    }
+    null
+}

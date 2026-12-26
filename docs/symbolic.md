@@ -310,6 +310,28 @@ Increase the limit on `x` to two and `(2, 0, 1)` fills the order.
 Run `jbuild test integer-gaps/bounded gap-errors/more-stock` to
 check the proof and the counterexample.
 
+One rounding step can also give the next step a tighter bound.
+Consider an order of 714 with at most ten bundles of 59, seven of five
+and seven of 80. Multiply the proposed equation by `-11` and take
+remainders modulo 59. Then `4*y + 5*z` has remainder 52. Since
+`5*z <= 35`, at least five bundles of five are needed. Now multiply
+the original equation by 14. The remainder of `11*y - z` must be 25
+modulo 59. With `5 <= y <= 7` the expression lies between 48 and 77.
+The nearest possible values are 25 and 84.
+
+```jihoop check
+theorem limited(x: MathInt, y: MathInt, z: MathInt,
+    h: Path(Bool, 0 <= x && x <= 10 && 0 <= y && y <= 7 && 0 <= z && z <= 7, true))
+    -> Path(Bool, 59 * x + 5 * y + 80 * z != 714, true) by {
+    omega
+}
+```
+
+An eighth bundle of five brings the order within reach at `(6, 8, 4)`.
+Run `jbuild test integer-gaps/narrowing gap-errors/eighth` to see both
+outcomes. `integer-gaps/stock` checks all orders from 690 through 749
+against enumeration at both stock limits.
+
 ## Bound products before multiplying
 
 A contract may guard the mathematical product itself. The following
@@ -822,7 +844,12 @@ Optimization and machine-code correctness remain outside the guarantee.
   With [finite bounds](../compiler/symbolic/bounded_gap.jhp) it also
   tries to round the coefficients to multiples of a common divisor
   from 2 through 128, paying for each adjustment with a bound on
-  the corresponding variable. The search remains incomplete. It can miss the
+  the corresponding variable. For an equation in up to four variables
+  with coefficient magnitudes at most 128 and interval widths below 128,
+  it can [tighten an endpoint](../compiler/symbolic/narrow.jhp) up to
+  four times. It also tries a grid wider than the whole range to isolate
+  one variable. Replay checks each new bound from its premises.
+  The search remains incomplete. It can miss the
   impossibility of `47*x + 53*y + 61*z == 539` for nonnegative counts.
   The checker rejects preconditions it proves contradictory but does not guarantee
   a satisfying input. A failed proof need not have a counterexample.
