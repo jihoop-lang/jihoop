@@ -16,6 +16,13 @@ scripts and KaTeX, so the build needs no npm install. [assets.jhps](assets.jhps)
 with [Jihoop Script](https://github.com/jihoop-lang/jihoop-script). [redirects.jhps](redirects.jhps) preserves bookmarks to chapters
 and [API paths](legacy-api.txt) now maintained in the Script and libmath repositories.
 
+For proof development use `jbuild build playground` or `jbuild test playground`.
+The preview in `out/jihoop-playground/dist` includes the bilingual manuals,
+both WASI tools and the checked example downloads. It omits installation
+archives and links to local installers. `jbuild test browser/examples` uses
+this preview with the Folio CLI, Playwright and Chrome. The complete Pages
+build also tests downloads and installation.
+
 ```sh
 jbuild test site
 # Install the current Folio CLI with jpm install folio to preview the site.
@@ -73,6 +80,8 @@ place the cursor on a tactic and click **Goals** or press Ctrl+Shift+Enter.
 Shift-click **Goals** for all steps. The worker checks the current draft
 and returns the compiler's proof state and suggestions.
 
+Use `data-mode="check"` on a menu option or button for a proof.
+The worker test uses the same menu and runs the remaining examples.
 Each example keeps a local draft until reset or reload. The kernel,
 [overflow](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)
 and [binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)

@@ -41,8 +41,9 @@ const lessons = {
     repair: ['Restore lo = mid + 1', 'lo = mid + 1 복원']
   }
 }
-const proofs = new Set(['examples/kernel.jhp', 'examples/proof_search.jhp', 'examples/equations.jhp'])
-const checking = () => proofs.has(current) || Boolean(lessons[current])
+const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
+  .map(el => 'examples/' + (el.dataset.file || el.value) + '.jhp'))
+const checking = () => proofs.has(current)
 let reports, checked = false, failedLine = 0
 
 function goToLine(line) {
@@ -152,6 +153,10 @@ function translate(language) {
   document.querySelectorAll('[data-ko]').forEach(el => {
     el.dataset.en ??= el.textContent
     el.textContent = t(el.dataset.en, el.dataset.ko)
+  })
+  moreExamples.querySelectorAll('[data-ko-label]').forEach(el => {
+    el.dataset.enLabel ??= el.label
+    el.label = t(el.dataset.enLabel, el.dataset.koLabel)
   })
   $('#language span').textContent = t('EN', 'KO')
   $('#language').ariaLabel = t('EN · 한국어로 전환', 'KO · Switch to English')

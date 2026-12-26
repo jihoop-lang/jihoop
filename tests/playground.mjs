@@ -1,11 +1,14 @@
 // Exercise the playground's in-memory WASI filesystem using the built assets.
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-const read = name => readFileSync('out/jihoop-site/dist/' + name)
+const root = resolve(process.argv[2] || 'out/jihoop-site/dist')
+const read = name => readFileSync(resolve(root, name))
 globalThis.self = globalThis
 globalThis.fetch = async name => new Response(read(name))
-await import('../out/jihoop-site/dist/worker.js')
+await import(pathToFileURL(resolve(root, 'worker.js')))
 
 async function compile(data) {
   let result
@@ -15,6 +18,14 @@ async function compile(data) {
 }
 
 const examples = JSON.parse(read('examples.json'))
+const checkOnly = new Set(Array.from(read('index.html').toString()
+  .matchAll(/<(?:option value|button data-file)="([^"]+)" data-mode="check"/g),
+  ([, name]) => 'examples/' + name + '.jhp'))
+for (const name of checkOnly) {
+  assert(name in examples, name)
+  // The increment lesson edits a contract and also has a runnable main.
+  if (name !== 'examples/verified_increment.jhp') assert.doesNotMatch(examples[name], /\bfn main\s*\(/, name)
+}
 const exampleStatuses = new Map([
   ['examples/choice.jhp', 40],
   // With no additional arguments, argc includes only the program name.
@@ -24,10 +35,10 @@ const exampleStatuses = new Map([
   ['examples/pcc_array.jhp', 68],
 ])
 for (const [name, source] of Object.entries(examples)) {
-  if (['examples/kernel.jhp', 'examples/equations.jhp', 'examples/proof_search.jhp', 'examples/lower_bound.jhp', 'examples/binary_search.jhp', 'examples/verified_increment.jhp'].includes(name)) {
+  if (checkOnly.has(name)) {
     const proof = await compile({name, source, mode: 'check'})
-    assert.deepEqual(proof, {output: '', error: 0, status: null})
-    continue
+    assert.deepEqual(proof, {output: '', error: 0, status: null}, name + '\n' + proof.output)
+    if (name !== 'examples/verified_increment.jhp') continue
   }
   const result = await compile({name, source})
   assert.equal(result.error, 0, name + '\n' + result.output)
