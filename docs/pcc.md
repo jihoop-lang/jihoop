@@ -538,11 +538,32 @@ stale value there until the loop clears the final slot. The result
 again has no tombstones and agrees with dictionary deletion, including
 the success flag and the zero-count shortcut.
 
-These results apply to the functional model. For the generic implementation
-they assume stable hashes, equality classes agreeing with the key tags,
-a correct count, complete routes, representable capacity arithmetic and
-successful allocation of separate zeroed storage. They do not verify
-the allocator, callbacks or the choice of when to grow.
+Run `jbuild test hash-dynamic-core hash-dynamic-frames` to connect the
+model to the `i64` key and two-word value specialization in
+[`tests/hashmap.jhp`](../tests/hashmap.jhp). The
+[Core interpreter](../testing/hash_dynamic.jhps) executes each branch
+of lookup, insertion and deletion and one step of each loop at `-O0`.
+It checks callback arguments, 40-byte entry copies, the insertion
+destination after growth, the new hole after a move and count updates.
+Other slots are inaccessible to each step.
+
+The interpreter extracts the mask, home, successor, displacement,
+comparison, growth and reservation calculations as seven verified
+word functions. `jproof` checks their `-O3` graphs against the
+unoptimized formulas. On a positive signed power-of-two capacity,
+masked offsets are nonnegative. They start at zero at home and increase
+by one until the next return home. [`distanceDelete`](../proof/theorems/hash_rank.jhp)
+uses these two facts to identify offsets with probe positions on any
+complete simple route and prove the ranked deletion loop correct.
+For power-of-two capacities from eight to below `2^62`, the three-quarter
+growth guard leaves a spare slot after a fresh insertion.
+
+The functional theorems assume complete routes and a valid initial count.
+The correspondence also assumes faithful Core emission, the interpreter,
+the layout and case split, stable equality and hashes with no interfering
+callback effects, representable byte offsets and successful allocation of
+separate zeroed memory. The optimization check covers the extracted word
+functions. The complete generic client also runs at `-O3` as a regression.
 
 ## Compiler model
 

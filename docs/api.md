@@ -89,6 +89,7 @@ fn main() {
   `get` copies a value into an option. `erase` reports whether a key was
   removed. A slice key borrows its bytes. Keep those bytes live and
   unchanged until removal. Use `slice.clone` for temporary keys.
+  See the [probe, growth and deletion proofs](pcc.md) for the model and its assumptions.
 
 Treat collection metadata as read-only. Arena reset or release invalidates
 the collections and all borrowed storage. The generic map and heapsort

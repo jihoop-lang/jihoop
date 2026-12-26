@@ -1,0 +1,461 @@
+// The i64 / two-word payload specialization of the real dynamic map.
+// A symbolic execution exposes one entry and one update destination.
+// All indirect calls, word widths, addresses and effects are checked.
+import "collection_core.jhps" { select, decode }
+
+let sig = {
+    "locate":[3,"i64"], "get":[2,"Option(Payload)"], "put":[4,"bool"],
+    "erase":[2,"bool"], "grow":[1,"()"]
+}
+
+fn program(change) {
+    let suffix = "[i64, Payload]"
+    let names = {name + suffix:sig[name] for name in sig.keys()}
+    let edit = if change == null { null } else { [change[0]+suffix,change[1],change[2]] }
+    let src = select("tests/hashmap.jhp","lib/std/hashmap.jhp",names,edit)
+    // Keep specializations distinct from unqualified helper names.
+    fn words(row) {
+        row.replace("call locate[i64, Payload] ","call @locate ")
+            .replace("call grow[i64, Payload] ","call @grow ")
+            .replace("call alloc_array[Entry(i64, Payload)] ","call @allocate ")
+    }
+    decode({name:[words(line) for line in src[name+suffix]] for name in sig.keys()})
+}
+
+let root = ["map",0]
+let stride = 40
+let slots = ["array","slots"]
+let larger = ["array","larger"]
+let payload = ["v0","v1"]
+let entry = [1,"hash","current",...payload]
+let blank = [0,0,0,0,0]
+let mask = ["sub","cap",1]
+
+fn state(code, name, branch) {
+    let reg = if name == "grow" { {"%0":root} } else { {"%0":root,"%1":"query"} }
+    {"code":code[name],"name":name,"branch":branch,"reg":reg,
+        "fields":{0:"arena",8:slots,16:"count",24:"cap",32:"hashFn",40:"equalFn"},
+        "exposed":{},"effects":[],"tests":[]}
+}
+
+fn expose(s, area, i, live) {
+    s.exposed[area[1]+":"+i] = if live { entry } else { [0] }
+}
+
+fn address(area, i, field=0) { ["entry",area[1],i,field] }
+
+fn sequence(first, n) {
+    assert(first.starts_with("%") && n >= 0 && n <= 5)
+    let base = int(first[1:])
+    ["%{base+i}" for i in range(n)]
+}
+
+fn read(reg, first, n) { [reg[key] for key in sequence(first,n)] }
+
+fn assign(reg, first, values) {
+    let keys = sequence(first,len(values))
+    for i in range(len(keys)) { reg[keys[i]] = values[i] }
+}
+
+fn load(s, p, width) {
+    assert(type(p) == "list","invalid dynamic map address")
+    if p[0] == "map" {
+        assert(width == 8 && p[1] in s.fields,"invalid map field")
+        return [s.fields[p[1]]]
+    }
+    assert(p[0] == "entry" && p[1]+":"+p[2] in s.exposed,"load outside dynamic entry")
+    let words = s.exposed[p[1]+":"+p[2]]
+    let field = p[3]
+    assert([field,width] in [[0,1],[8,8],[16,8],[24,16],[0,40]],"invalid dynamic entry field")
+    assert(field == 0 || len(words) == 5,"field of a vacant slot")
+    if width == 40 { assert(len(words) == 5); return words }
+    if width == 16 { return words[3:] }
+    [words[{0:0,8:1,16:2}[field]]]
+}
+
+fn store(s, p, width, values) {
+    assert(type(p) == "list","invalid dynamic map store")
+    if p[0] == "temporary" {
+        assert(width == 1 && s.reg[p[1]] == 0 && values in [[0],[1]],"invalid live flag store")
+        s.reg[p[1]] = values[0]
+        return
+    }
+    if p[0] == "map" {
+        assert(width == 8 && p[1] in s.fields,"invalid map field store")
+        s.fields[p[1]] = values[0]
+    } else {
+        assert(p[0] == "entry","invalid dynamic entry store")
+        // No client uses a previous value after committing a store.
+        // Do not admit a subsequent read via a possibly aliased pointer.
+        s.exposed = {}
+    }
+    s.effects.push(["write",p,width,values])
+}
+
+fn compare(s, op, a, b) {
+    if type(a) == "int" && type(b) == "int" {
+        assert(op == "eq")
+        return a == b
+    }
+    let test = [op,a,b]
+    s.tests.push(test)
+    if test == ["eq","count",0] { return s.branch == "empty" }
+    if test == ["eq","cap",0] { return s.branch == "initial" }
+    if test == ["eq","hash","queryHash"] { return s.branch in ["collision","hit"] }
+    if test == ["lt","i","cap"] { return s.branch != "done" }
+    if s.name == "erase" && op in ["lt","le","gt","ge"] { return s.branch == "move" }
+    if s.name == "put" && op == "ge" { return s.branch == "expand" }
+    throw "unsupported dynamic predicate"
+}
+
+fn scalar(s, op, a, b) {
+    if op in ["eq","lt","le","gt","ge"] { return if compare(s,op,a,b) { 1 } else { 0 } }
+    if op == "mul" && a in ["i","hole","found","newIndex"] {
+        assert(b == stride,"incorrect dynamic entry stride")
+        return ["bytes",a]
+    }
+    if op == "add" && type(a) == "list" {
+        if a[0] == "map" {
+            assert(a[1] == 0 && b in [8,16,24,32,40],"incorrect map field offset")
+            return ["map",b]
+        }
+        if a[0] == "array" {
+            assert(type(b) == "list" && b[0] == "bytes","incorrect dynamic index")
+            return address(a,b[1])
+        }
+        if a[0] == "entry" {
+            assert(a[3] == 0 && b in [8,16,24],"incorrect dynamic field offset")
+            return ["entry",a[1],a[2],b]
+        }
+    }
+    if op == "div" { assert(b == 4,"invalid dynamic map divisor") }
+    assert(op in ["and","add","sub","mul","div","or","xor"],"unknown map arithmetic")
+    [op,a,b]
+}
+
+fn invoke(s, args) {
+    s.effects.push(["callback",args])
+    if args == ["hashFn","query"] { return "queryHash" }
+    assert(args == ["equalFn","current","query"],"invalid hash table callback")
+    if s.branch == "hit" { 1 } else { 0 }
+}
+
+fn helper(s, name, args) {
+    s.effects.push([name,args])
+    if name == "@locate" {
+        if s.name == "erase" { return "hole" }
+        if s.name == "put" && s.branch == "expand" && s.fields[8] == larger { return "newIndex" }
+        return "found"
+    }
+    if name == "@grow" {
+        assert(s.name == "put")
+        s.fields[8] = larger
+        s.fields[24] = "newCap"
+        return null
+    }
+    assert(name == "@allocate" && s.name == "grow","unexpected dynamic map helper")
+    larger
+}
+
+fn evaluate(s, w) {
+    let reg = s.reg
+    assert(w[1] == "=")
+    let op = w[2]
+    if op == "const" {
+        assert(len(w) == 4)
+        return [int(w[3])]
+    }
+    if op == "addr" { assert(len(w) == 4); return [["temporary",w[3]]] }
+    if op == "call" {
+        assert(len(w) == 6)
+        return [helper(s,w[3],read(reg,w[4],int(w[5])))]
+    }
+    assert(len(w) == 5)
+    if op == "copy" { return read(reg,w[3],int(w[4])) }
+    if op == "invoke" { return [invoke(s,read(reg,w[3],int(w[4])))] }
+    if op == "load" { return load(s,reg[w[3]],int(w[4])) }
+    [scalar(s,op,reg[w[3]],reg[w[4]])]
+}
+
+fn trace(s, loop=null, inside=false) {
+    let f = s.code
+    let reg = s.reg
+    let header = if loop == null { -1 } else { f.labels[loop] }
+    var pc = if inside { header+1 } else { 0 }
+    while pc < len(f.code) {
+        if pc == header { return "edge" }
+        let w = f.code[pc]
+        pc += 1
+        if w[0] == "label" { continue }
+        if w[0] == "jump" || w[0] == "unless" {
+            if w[0] == "unless" {
+                assert(len(w) == 3 && reg[w[1]] in [0,1])
+                if reg[w[1]] == 1 { continue }
+            } else { assert(len(w) == 2) }
+            let target = f.labels[w[len(w)-1]]
+            assert(target >= pc || target == header,"unexpected dynamic back edge")
+            pc = target
+        } else if w[0] == "return" {
+            assert(len(w) == 3)
+            return read(reg,w[1],int(w[2]))
+        } else if w[0] == "store" {
+            assert(len(w) == 4)
+            let width = int(w[3])
+            assert(width in [1,8,16,40],"invalid dynamic store width")
+            store(s,reg[w[2]],width,read(reg,w[1],{1:1,8:1,16:2,40:5}[width]))
+        } else if w[0] == "call" {
+            assert(len(w) == 4 && helper(s,w[1],read(reg,w[2],int(w[3]))) == null)
+        } else { assign(reg,w[0],evaluate(s,w)) }
+    }
+    throw "missing dynamic return"
+}
+
+fn replace(expr, old, value) {
+    if expr == old { return value }
+    if type(expr) != "list" { return expr }
+    [replace(e,old,value) for e in expr]
+}
+
+fn locate(code) {
+    let init = state(code,"locate","entry")
+    init.reg["%2"] = "queryHash"
+    assert(trace(init,"L0") == "edge" && init.effects == [] && init.tests == [])
+    assert(read(init.reg,"%0",3) == [root,"query","queryHash"] && init.reg["%7"] == mask,
+        "incorrect initial mask")
+    let home = replace(replace(init.reg["%9"],mask,"mask"),"queryHash","hash")
+    var next = null
+    for branch in ["blank","miss","collision","hit"] {
+        let s = state(code,"locate",branch)
+        s.reg = {"%0":root,"%1":"query","%2":"queryHash","%7":"mask","%9":"i"}
+        expose(s,slots,"i",branch != "blank")
+        let result = trace(s,"L0",true)
+        let checks = if branch == "blank" { [] } else { [["eq","hash","queryHash"]] }
+        let calls = if branch in ["collision","hit"] { [["callback",["equalFn","current","query"]]] } else { [] }
+        assert(s.tests == checks && s.effects == calls,"incorrect equality callback guard")
+        if branch in ["hit","blank"] {
+            assert(result == ["i"],"locate must return current position")
+        } else {
+            assert(result == "edge" && read(s.reg,"%0",3) == [root,"query","queryHash"] &&
+                s.reg["%7"] == "mask","incorrect search continuation")
+            if next != null { assert(next == s.reg["%9"],"inconsistent search step") }
+            next = s.reg["%9"]
+        }
+    }
+    [home,next]
+}
+
+let hashCall = ["callback",["hashFn","query"]]
+let findCall = ["@locate",[root,"query","queryHash"]]
+let growCall = ["@grow",[root]]
+
+fn erase(code, next) {
+    for branch in ["empty","missing","hit"] {
+        let s = state(code,"erase",branch)
+        expose(s,slots,"hole",branch == "hit")
+        let result = trace(s,"L2")
+        let calls = if branch == "empty" { [] } else { [hashCall,findCall] }
+        assert(s.tests == [["eq","count",0]] && s.effects == calls,"incorrect erase lookup")
+        if branch == "hit" {
+            assert(result == "edge" && s.reg["%0"] == root && s.reg["%18"] == "hole" &&
+                s.reg["%34"] == mask,"incorrect erase entry")
+            let first = replace(replace(s.reg["%39"],"hole","i"),mask,"mask")
+            assert(first == next,"erase starts at the wrong successor")
+        } else { assert(result == [0],"erase miss must return false") }
+    }
+    var guard = null
+    for branch in ["cut","move","skip"] {
+        let s = state(code,"erase",branch)
+        s.reg = {"%0":root,"%18":"hole","%34":"mask","%39":"i"}
+        expose(s,slots,"i",branch != "cut")
+        let result = trace(s,"L2",true)
+        if branch == "cut" {
+            assert(result == [1] && s.tests == [] && s.effects == [
+                ["write",address(slots,"hole"),stride,blank],
+                ["write",["map",16],8,[["sub","count",1]]]
+            ],"erase must clear the final hole and decrement count exactly once")
+        } else {
+            assert(result == "edge" && s.reg["%0"] == root && s.reg["%34"] == "mask" &&
+                s.reg["%39"] == next,"incorrect erase continuation")
+            assert(len(s.tests) == 1,"missing displacement comparison")
+            if guard != null { assert(guard == s.tests[0]) }
+            guard = s.tests[0]
+            if branch == "move" {
+                assert(s.effects == [["write",address(slots,"hole"),stride,entry]] &&
+                    s.reg["%18"] == "i","shift must copy the entire binding and move the hole")
+            } else {
+                assert(s.effects == [] && s.reg["%18"] == "hole","skip must preserve the hole")
+            }
+        }
+    }
+    guard
+}
+
+fn get(code) {
+    for branch in ["empty","missing","hit"] {
+        let s = state(code,"get",branch)
+        expose(s,slots,"found",branch == "hit")
+        let result = trace(s)
+        let calls = if branch == "empty" { [] } else { [hashCall,findCall] }
+        let expected = if branch == "hit" { [1,...payload] } else { [0,0,0] }
+        assert(s.tests == [["eq","count",0]] && s.effects == calls && result == expected,
+            "incorrect dynamic lookup or payload")
+    }
+}
+
+fn put(code) {
+    var policy = null
+    for branch in ["initial","replace","expand","insert"] {
+        let s = state(code,"put",branch)
+        assign(s.reg,"%2",payload)
+        let area = if branch == "initial" { larger } else { slots }
+        expose(s,area,"found",branch == "replace")
+        let result = trace(s)
+        let calls = if branch == "initial" { [growCall,hashCall,findCall] } else { [hashCall,findCall] }
+        let tests = [["eq","cap",0]]
+        if branch == "replace" {
+            calls.push(["write",address(slots,"found",24),16,payload])
+            assert(result == [0],"replacement must report an existing key")
+        } else {
+            let cap = if branch == "initial" { "newCap" } else { "cap" }
+            tests.push(["ge","count",["sub",cap,["div",cap,4]]])
+            if branch == "expand" { calls.push(growCall); calls.push(findCall) }
+            let place = if branch == "expand" { address(larger,"newIndex") } else { address(area,"found") }
+            calls.push(["write",place,stride,[1,"queryHash","query",...payload]])
+            calls.push(["write",["map",16],8,[["add","count",1]]])
+            assert(result == [1],"fresh insertion must return true")
+        }
+        assert(s.tests == tests && s.effects == calls,"incorrect grow guard, destination or binding")
+        if branch == "insert" { policy = s.tests[1] }
+    }
+    policy
+}
+
+fn grow(code) {
+    let capacities = []
+    for branch in ["initial","double"] {
+        let s = state(code,"grow",branch)
+        let cap = if branch == "initial" { 8 } else { ["mul",2,"cap"] }
+        assert(trace(s,"L2") == "edge" && s.tests == [["eq","cap",0]] && s.effects == [
+            ["write",["map",24],8,[cap]],
+            ["@allocate",["arena",cap]],
+            ["write",["map",8],8,[larger]]
+        ],"incorrect reserve size or destination")
+        capacities.push(s.effects[0][3][0])
+        assert(s.reg["%0"] == root && s.reg["%3"] == slots && s.reg["%6"] == "cap" &&
+            s.reg["%25"] == 0,"invalid grow iteration start")
+    }
+    for branch in ["done","blank","live"] {
+        let s = state(code,"grow",branch)
+        s.reg = {"%0":root,"%3":slots,"%6":"cap","%25":"i"}
+        s.fields[8] = larger
+        s.fields[24] = "newCap"
+        if branch != "done" { expose(s,slots,"i",branch == "live") }
+        let result = trace(s,"L2",true)
+        assert(s.tests == [["lt","i","cap"]],"incorrect source iteration bound")
+        if branch == "done" {
+            assert(result == [] && s.effects == [],"unexpected effect after last source slot")
+            continue
+        }
+        assert(result == "edge" && s.reg["%0"] == root && s.reg["%3"] == slots &&
+            s.reg["%6"] == "cap" && s.reg["%25"] == ["add","i",1],"incorrect rehash continuation")
+        let writes = if branch == "blank" { [] } else {
+            [["@locate",[root,"current","hash"]],["write",address(larger,"found"),stride,entry]]
+        }
+        assert(s.effects == writes,"rehash must copy the live source binding into the new array")
+    }
+    capacities
+}
+
+pub fn extracted(change=null) {
+    let code = program(change)
+    let home, next = locate(code)
+    let guard = erase(code,next)
+    get(code)
+    let decision = replace(guard,home,"start")
+    assert(replace(decision[1],"hole","i") == decision[2],"inconsistent offset operands")
+    [home,next,decision,put(code),grow(code)]
+}
+
+// Reify only typed scalar operations. Offsets and ranks are at most the
+// low mask, so signed Core and unsigned word comparisons agree. Subtracting
+// the home before masking uses the same low bits for either interpretation.
+fn word(expr, inputs) {
+    if type(expr) == "int" {
+        assert(expr >= 0 && expr <= 8,"unexpected literal in dynamic formula")
+        return str(expr)
+    }
+    if type(expr) == "str" {
+        assert(expr in inputs,"unexpected dependency in dynamic formula")
+        return expr
+    }
+    let op, a, b = expr
+    let operator = {"and":"&","add":"+","sub":"-","mul":"*","div":"/","or":"|","xor":"^",
+        "lt":"<","le":"<=","gt":">","ge":">="}[op]
+    "({word(a,inputs)} {operator} {word(b,inputs)})"
+}
+
+pub fn words(tmp, change=null) {
+    let home, next, decision, policy, capacities = extracted(change)
+    // The two sides must compute the very same rank at different indices.
+    let distance = replace(decision[1],"hole","i")
+    let valid = "    requires mask < 0x7fffffffffffffffu64 && (mask & (mask + 1)) == 0\n"
+    let proof = `verified fn make_mask(cap: u64) -> u64
+    requires cap > 0 && cap < 0x8000000000000000u64 && (cap & (cap - 1)) == 0
+    ensures result + 1 == cap && result < 0x7fffffffffffffffu64
+    ensures (result & (result + 1)) == 0
+{
+    ` + word(mask,["cap"]) + `
+}
+
+verified fn home(hash: u64, mask: u64) -> u64
+` + valid + `    ensures result <= mask && result == (hash & mask)
+{
+    ` + word(home,["hash","mask"]) + `
+}
+
+verified fn advance(i: u64, mask: u64) -> u64
+` + valid + `    requires i <= mask
+    ensures result <= mask
+    ensures i == mask || result == i + 1
+    ensures i != mask || result == 0
+{
+    ` + word(next,["i","mask"]) + `
+}
+
+verified fn offset(i: u64, start: u64, mask: u64) -> u64
+` + valid + `    requires i <= mask && start <= mask
+    ensures result <= mask && result == ((i - start) & mask)
+    ensures i != start || result == 0
+    ensures ((i + 1) & mask) == start || ((((i + 1) & mask) - start) & mask) == result + 1
+{
+    ` + word(distance,["i","start","mask"]) + `
+}
+
+verified fn crosses(hole: u64, i: u64, start: u64, mask: u64) -> bool
+` + valid + `    requires i <= mask && hole <= mask && start <= mask
+    ensures result == (((hole - start) & mask) < ((i - start) & mask))
+    ensures result == ((hole < i && (start <= hole || i < start)) || (i < hole && i < start && start <= hole))
+{
+    ` + word(decision,["hole","i","start","mask"]) + `
+}
+
+verified fn capacity(cap: u64) -> u64
+    requires cap < 0x4000000000000000u64
+    requires cap == 0 || (cap >= 8 && (cap & (cap - 1)) == 0)
+    ensures result >= 8 && result > cap && result < 0x8000000000000000u64
+    ensures (result & (result - 1)) == 0
+{
+    if cap == 0 { ` + word(capacities[0],[]) + ` } else { ` + word(capacities[1],["cap"]) + ` }
+}
+
+verified fn reserve(count: u64, cap: u64) -> u64
+    requires cap >= 8 && cap < 0x4000000000000000u64 && (cap & (cap - 1)) == 0
+    requires count < cap
+    ensures count + 1 < result && result < 0x8000000000000000u64
+    ensures (result & (result - 1)) == 0
+{
+    if ` + word(policy,["count","cap"]) + ` { capacity(cap) } else { cap }
+}
+`
+    write_text(tmp + "/hash_words.jhp",proof)
+}
