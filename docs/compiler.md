@@ -336,8 +336,13 @@ When applications rebuild the same dependent type, constructor spine,
 face system or composition box, the checker can reuse the node and its
 cached substitutions.
 Sharing requires the same operation, binder, operands and global symbol.
-Conversion reuses a binder when it is fresh on the other side and caches
-successful comparisons by exact term pairs. On failure, it records the
+Composition reuses the family's dimension if it is free in neither the
+base nor the sides. [Conversion](../compiler/cubical/alpha.jhp) pairs
+binders and checks that bound occurrences refer to the same pair.
+Renaming dimensions can reorder a system, so each face is matched
+once together with its body. A cached comparison under binders requires
+the same two nodes and the same active correspondence. If this comparison
+is inconclusive, the checker substitutes a common name and can report the
 path to the first differing subterm. Each kernel has bounded tables.
 A collision only evicts an entry. In particular, inspecting a proof goal
 cannot populate the checker's cache of induction results.

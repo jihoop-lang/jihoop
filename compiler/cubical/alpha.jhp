@@ -1,0 +1,95 @@
+// Compare the bodies of binders without substituting one name
+// for the other throughout a shared graph. Each stack frame represents
+// one pair of binders. Both sides must refer to the same nearest frame.
+struct AlignedScope {
+    outer: *AlignedScope
+    left: *Term
+    right: *Term
+    id: i64
+}
+
+struct AlignedPair {
+    left: *Term
+    right: *Term
+    scope: i64
+}
+
+fn aligned_body(k: *Kernel, l: *Term, r: *Term, env: *AlignedScope) -> bool {
+    if l.x == null && r.x == null { return aligned(k, l.a, r.a, env) }
+    if l.x == null || r.x == null || l.x.kind != r.x.kind { return false }
+    if k.aligned_pairs == null { k.aligned_pairs = alloc_array(AlignedPair, k.mem, EQUALITY_SLOTS) }
+    // Cache keys must not contain addresses into the comparison stack.
+    k.scope_id += 1
+    var local = zeroed(AlignedScope)
+    local.id = k.scope_id
+    local.left = l.x
+    local.right = r.x
+    local.outer = env
+    return aligned(k, l.a, r.a, &local)
+}
+
+// A renaming may change the canonical order of dimension literals or
+// whole faces. Correlate each element with exactly one unused position.
+// Larger systems fall back to the ordinary normalizing comparison.
+fn aligned_set(k: *Kernel, a: *Term, b: *Term, scope: *AlignedScope) -> bool {
+    let tag = a.kind
+    var used = 0
+    var x = a
+    while x != null {
+        var y = b
+        var i = 0
+        let left = if tag == K_SIDE { x.a } else { dim_head(x, tag) }
+        while y != null {
+            if i >= 63 { return false }
+            let right = if tag == K_SIDE { y.a } else { dim_head(y, tag) }
+            if (used & (1 << i)) == 0 && aligned(k, left, right, scope) { break }
+            spend(k)
+            y = if tag == K_SIDE { y.c } else { dim_tail(y, tag) }
+            i += 1
+        }
+        if y == null { return false }
+        used = used | (1 << i)
+        if tag == K_SIDE && !aligned(k, x.b, y.b, scope) { return false }
+        x = if tag == K_SIDE { x.c } else { dim_tail(x, tag) }
+    }
+    var y = b
+    while y != null {
+        if (used & 1) == 0 { return false }
+        used = used >> 1
+        y = if tag == K_SIDE { y.c } else { dim_tail(y, tag) }
+    }
+    return true
+}
+
+fn aligned(k: *Kernel, a: *Term, b: *Term, env: *AlignedScope) -> bool {
+    if a == null || b == null { return a == b }
+    let l = k_eta_line(k, a)
+    let r = k_eta_line(k, b)
+    if l.kind != r.kind { return false }
+    var p = env
+    while p != null && !k_free(k, l, p.left) && !k_free(k, r, p.right) {
+        p = p.outer
+    }
+    // A shared node can be bound on one side and free on the other.
+    // Pointer equality alone suffices only outside all relevant scopes.
+    if p == null && l == r { return true }
+    if l.kind == K_VAR || l.kind == K_DIM { return p != null && l == p.left && r == p.right }
+    let id = if p == null { 0 } else { p.id }
+    if l.n != r.n || l.data != r.data || l.symbol != r.symbol { return false }
+    let hash = l.node_id * 2654435761 + r.node_id * 2246822519 + id * 3266489917
+    let slot = k.aligned_pairs + ((hash >> (32 - EQUALITY_BITS)) & (EQUALITY_SLOTS - 1))
+    if slot.left == l && slot.right == r && slot.scope == id {
+        k.counts.equal_hits += 1
+        return true
+    }
+    spend(k)
+    if l.kind == K_SIDE || l.kind == K_MEET || l.kind == K_JOIN {
+        if !aligned_set(k, l, r, p) { return false }
+    } else if !aligned(k, l.b, r.b, p) || !aligned(k, l.c, r.c, p) || !aligned_body(k, l, r, p) {
+        return false
+    }
+    slot.left = l
+    slot.right = r
+    slot.scope = id
+    return true
+}
