@@ -99,6 +99,16 @@ program and verifies its [reconstructed conditions](../docs/separation.md).
 The files do not authenticate the source. Keep a separate trusted copy
 of the expected Core when checking a proof from another party.
 
+In [Move between fibers](https://jihoop-lang.github.io/jihoop/?example=indexed_slide#playground),
+select a theorem name to jump to it. Reverse the slide to get a boundary error.
+Restore it to download `indexed_slide.jcube` and `indexed_slide.jgoals`.
+Run `jproof indexed_slide.jcube indexed_slide.jgoals` to check both the
+proofs and the statements they cover. The site build replays the complete
+lesson before offering downloads. `jbuild test playground/replay` recreates
+the goals with the WASI compiler and checks each proof with the WASI checker.
+See the [trust assumptions](../docs/kernel.md#independent-cubical-replay)
+when using third-party goals.
+
 ## Optional browser test
 
 Use a current Folio CLI to exercise editing, search, language switching,

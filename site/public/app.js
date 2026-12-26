@@ -24,7 +24,7 @@ const t = (en, ko) => korean ? ko : en
 
 // Line links are an editor outline. Only the worker decides whether a
 // check passed. Certificates belong to the exact, shipped example.
-const lessons = {
+const contracts = {
   'examples/verified_increment.jhp': {
     change: text => text.replace(/^    requires .*\n/m, ''),
     action: ['Remove the guard', '전제 조건 지우기'],
@@ -39,6 +39,24 @@ const lessons = {
     change: text => text.replace('lo = mid + 1', 'lo = mid'),
     action: ['Try lo = mid', 'lo = mid로 바꾸기'],
     repair: ['Restore lo = mid + 1', 'lo = mid + 1 복원']
+  }
+}
+const experiments = {
+  ...contracts,
+  'examples/indexed_slide.jhp': {
+    change: text => text.replace('p, i) => p(i)', 'p, i) => p(~i)'),
+    action: ['Reverse the slide', '경로 방향 뒤집기'],
+    repair: ['Restore the slide', '경로 방향 복원']
+  },
+  'examples/inductive_boxes.jhp': {
+    change: text => text.replace('turn(i) => p(i)', 'turn(i) => p(~i)'),
+    action: ['Reverse one turn', '한 회전만 뒤집기'],
+    repair: ['Restore the turn', '회전 방향 복원']
+  },
+  'examples/word_laws.jhp': {
+    change: text => text.replace('bv_decide only [l, h]', 'bv_decide only [l]'),
+    action: ['Ignore the high byte', '상위 바이트 무시하기'],
+    repair: ['Use both bytes', '두 바이트 모두 사용']
   }
 }
 const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
@@ -57,10 +75,9 @@ function goToLine(line) {
   scrollSource()
 }
 
-function contract() {
-  const lesson = lessons[current]
-  $('#contract').hidden = !lesson
-  $('.ide').classList.toggle('proof', Boolean(lesson))
+function proofPanel() {
+  $('#contract').hidden = !checking()
+  $('.ide').classList.toggle('proof', checking())
   const download = $('#certificate')
   const core = $('#vc-core')
   const command = $('#replay-command')
@@ -69,18 +86,25 @@ function contract() {
     link.removeAttribute('href')
   }
   command.hidden = true
-  if (!lesson) return
-  const original = sources[current].trimEnd()
-  const modified = lesson.change(original)
-  const pristine = editor.value === original
+  if (!checking()) return
+  const theorem = !contracts[current]
+  $('#contract-title').textContent = theorem ? t('Theorems', '정리') : t('Contract', '검증 조건')
+  const lesson = experiments[current]
   const experiment = $('#experiment')
-  experiment.hidden = !pristine && editor.value !== modified
-  experiment.textContent = t(...(pristine ? lesson.action : lesson.repair))
-  experiment.onclick = () => {
-    editor.value = pristine ? modified : original
-    editor.oninput()
-    if (!pristine) drafts.delete(current)
-    execute()
+  experiment.hidden = true
+  experiment.onclick = null
+  if (lesson) {
+    const original = sources[current].trimEnd()
+    const modified = lesson.change(original)
+    const pristine = editor.value === original
+    experiment.hidden = !pristine && editor.value !== modified
+    experiment.textContent = t(...(pristine ? lesson.action : lesson.repair))
+    experiment.onclick = () => {
+      editor.value = pristine ? modified : original
+      editor.oninput()
+      if (!pristine) drafts.delete(current)
+      execute()
+    }
   }
 
   const links = $('#clauses')
@@ -89,7 +113,8 @@ function contract() {
   const text = editor.value.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"/g,
     token => token.replace(/[^\n]/g, ' '))
   text.split('\n').forEach((s, index) => {
-    const clause = s.trim().match(/^(requires|invariant|decreases|ensures)\b/)
+    const clause = theorem ? s.trim().match(/^(?:pub\s+)?theorem\s+([^\s.:[(]+)/) :
+      s.trim().match(/^(requires|invariant|decreases|ensures)\b/)
     if (!clause || links.childElementCount >= 32) return
     const line = index + 1
     const link = document.createElement('button')
@@ -110,12 +135,20 @@ function contract() {
   download.href = report.file
   download.hidden = false
   const label = download.querySelector('span')
-  if (report.core) {
-    label.textContent = t('Download proof · ' + report.count + ' obligations',
-      '증명서 다운로드 · 필수 조건 ' + report.count + '개')
-    core.href = report.core
+  const reference = report.goals || report.core
+  if (reference) {
+    if (report.goals) {
+      label.textContent = t('Download proof · ' + report.count + ' theorems',
+        '증명서 다운로드 · 정리 ' + report.count + '개')
+      core.querySelector('span').textContent = t('Download expected goals', '기준 목표 다운로드')
+    } else {
+      label.textContent = t('Download proof · ' + report.count + ' obligations',
+        '증명서 다운로드 · 필수 조건 ' + report.count + '개')
+      core.querySelector('span').textContent = t('Download expected Core', '기준 Core 다운로드')
+    }
+    core.href = reference
     core.hidden = false
-    command.textContent = 'jproof ' + report.file.split('/').pop() + ' ' + report.core.split('/').pop()
+    command.textContent = 'jproof ' + report.file.split('/').pop() + ' ' + reference.split('/').pop()
     command.hidden = false
   } else {
     label.textContent = t('Download proof · ' + report.count + ' linear checks',
@@ -126,7 +159,7 @@ function contract() {
 function clearCheck() {
   checked = false
   failedLine = 0
-  contract()
+  proofPanel()
 }
 
 function edited() {
@@ -172,7 +205,7 @@ function translate(language) {
   editor.ariaLabel = t('jihoop source code', 'jihoop 소스 코드')
   $('#examples').ariaLabel = t('Examples', '예제')
   moreExamples.ariaLabel = t('More examples', '예제 더 보기')
-  contract()
+  proofPanel()
   controls()
 }
 
@@ -256,12 +289,12 @@ function execute(view = false) {
         '전술에 커서를 놓거나 Shift를 누른 채 목표를 클릭해 모든 단계를 확인하세요.')
       return finish(data.output || empty, data.error ? '' : t('Checked', '검사 통과'), data.error)
     }
-    if (lessons[current]) {
+    if (checking()) {
       checked = !data.error
       const location = data.output?.match(/^([^\n]+):(\d+):\d+: error:/m)
       if (data.error && location?.[1] === current) failedLine = Number(location[2])
-      contract()
-      if (checked) return finish(t('✓ Check passed.', '✓ 검사를 통과했습니다.'))
+      proofPanel()
+      if (checked && contracts[current]) return finish(t('✓ Check passed.', '✓ 검사를 통과했습니다.'))
     }
     if (check && !data.error) return finish(t('✓ Type check passed.', '✓ 타입 검사를 통과했습니다.'))
     const status = data.status == null ? '' : 'exit ' + data.status
@@ -323,5 +356,5 @@ fetch('examples.json').then(r => r.json()).then(files => {
 // A failed download must leave live checks usable.
 fetch('proofs.json').then(r => r.json()).then(data => {
   reports = data
-  contract()
+  proofPanel()
 }).catch(() => {})

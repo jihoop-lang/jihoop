@@ -471,6 +471,14 @@ out/jihoop check --theorem agree --cubical-goals out/agree.jgoals examples/bitve
 out/jproof out/agree.jcube out/agree.jgoals
 ```
 
+In the [indexed slide playground](https://jihoop-lang.github.io/jihoop/?example=indexed_slide#playground),
+select `read` and reverse the slide. At `i0` the result is now `t` where
+the constructor requires `s`. Restore the slide and download both files.
+Run `jproof indexed_slide.jcube indexed_slide.jgoals` in the download
+directory. Editing the text hides both links, even if the edit type checks.
+In [word laws](https://jihoop-lang.github.io/jihoop/?example=word_laws#playground),
+ignore the high byte to see two different words with the same low byte.
+
 **Keep a trusted copy of the goals.** Checking a proof alone establishes the
 statements it carries. A separate `JGOALS 1` file fixes their names, order,
 universe parameters and types byte for byte. Establish that these goals

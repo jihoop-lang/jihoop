@@ -444,6 +444,14 @@ out/jihoop check --theorem agree --cubical-goals out/agree.jgoals examples/bitve
 out/jproof out/agree.jcube out/agree.jgoals
 ```
 
+[섬유 사이의 이동 예제](https://jihoop-lang.github.io/jihoop/?example=indexed_slide#playground)에서
+`read`를 선택하고 경로 방향을 뒤집어 보세요. `i0`에서 생성자가 요구하는
+값은 `s`인데 결과는 `t`가 됩니다. 방향을 복원하고 두 파일을 내려받은 뒤
+다운로드 폴더에서 `jproof indexed_slide.jcube indexed_slide.jgoals`를 실행하세요.
+소스를 수정하면 타입 검사를 통과하더라도 두 링크가 사라집니다.
+[비트 벡터 검증](https://jihoop-lang.github.io/jihoop/?example=word_laws#playground)에서
+상위 바이트를 무시하면 하위 바이트가 같은 서로 다른 두 값이 반례로 나옵니다.
+
 **신뢰할 수 있는 증명 목표 사본을 보관하세요.** 증명 파일만 검사하면 그 안에
 들어 있는 명제의 성립을 확인합니다. 별도 `JGOALS 1` 파일을 함께 주면 이름,
 순서, 우주 매개변수와 타입까지 바이트 단위로 대조합니다. 명세를 검토할 때
