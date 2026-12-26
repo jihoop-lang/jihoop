@@ -2,6 +2,8 @@
 // Look for integer coefficients T whose weighted sum must fall strictly
 // between consecutive integers. For example, if 5x + 7y + 13z = 11,
 // then 4 < 2x + 3y + 5z < 5. Two ordinary cuts suffice for replay.
+const GAP_LIMIT = 128
+
 struct IntegerGap {
     n: i64
     bound: [CONGRUENCE_VARS]*Fact
@@ -101,6 +103,7 @@ struct GapCut {
     factor: i64
     grid: i64
     upper: bool
+    t: [CONGRUENCE_VARS]i64
 }
 
 fn gap_ratio(gap: *IntegerGap, i: i64, source: *Fact, upper: bool) -> GapCut {
@@ -110,12 +113,13 @@ fn gap_ratio(gap: *IntegerGap, i: i64, source: *Fact, upper: bool) -> GapCut {
     cut.grid = gap.a[i] / d
     cut.source = source
     cut.upper = upper
+    cut.t = gap.t
     cut
 }
 
 fn gap_amount(gap: *IntegerGap, cut: *GapCut, i: i64) -> i64 {
     if gap.reverse[i] != null { return cut.factor }
-    let amount = cut.factor * gap.a[i] - cut.grid * gap.t[i]
+    let amount = cut.factor * gap.a[i] - cut.grid * cut.t[i]
     if cut.upper { amount } else { -amount }
 }
 
@@ -137,27 +141,33 @@ fn gap_cut(v: *Prover, gap: *IntegerGap, cut: *GapCut) -> *Elimination {
     row
 }
 
+// A proportional row without extra bounds already had its chance
+// in projection. Require a nonempty combination within replay limits.
+fn gap_cost(gap: *IntegerGap, cut: *GapCut) -> i64 {
+    var total = cut.factor
+    var i = 0
+    while i < gap.n {
+        if cut.factor * gap.a[i] > LIN_COEFF { return 0 }
+        total += gap_amount(gap, cut, i)
+        i += 1
+    }
+    if total == cut.factor || total > 1048576 { return 0 }
+    total
+}
+
 fn gap_witness(v: *Prover, gap: *IntegerGap, pos: *Fact, neg: *Fact, high: i64, low: i64) -> *Elimination {
     var upper = gap_ratio(gap, high, pos, true)
     var lower = gap_ratio(gap, low, neg, false)
     let common = linear_gcd(upper.grid, lower.grid)
     let left = lower.grid / common
     let right = upper.grid / common
-    var x = upper.factor
-    var y = lower.factor
+    let x = gap_cost(gap, &upper)
+    let y = gap_cost(gap, &lower)
+    if x == 0 || y == 0 || left + right > 1048576 { return null }
     var i = 0
     while i < gap.n {
-        // Each cut and its weighted result must fit at every node.
-        if upper.factor * gap.a[i] > LIN_COEFF || lower.factor * gap.a[i] > LIN_COEFF ||
-            upper.grid * gap.t[i] > LIN_COEFF / left { return null }
-        x += gap_amount(gap, &upper, i)
-        y += gap_amount(gap, &lower, i)
+        if upper.grid * gap.t[i] > LIN_COEFF / left { return null }
         i += 1
-    }
-    // A pair of proportional rows without extra bounds already had
-    // its chance in projection. Require two nonempty combinations.
-    if x == upper.factor || y == lower.factor || x > 1048576 || y > 1048576 || left + right > 1048576 {
-        return null
     }
     if gap.largest + 2 > LIN_HIGH / (x * left + y * right) { return null }
     let a = gap_cut(v, gap, &upper)
@@ -165,35 +175,191 @@ fn gap_witness(v: *Prover, gap: *IntegerGap, pos: *Fact, neg: *Fact, high: i64, 
     combine_rows(v, a, b, left, right)
 }
 
+// A single direction may leave a rational solution. For example,
+// 7x+11y+13z = 23 implies 2x+3y+3z <= 6 and 3x+5y+6z <= 10.
+// The first plus twice the second bounds 8x+13y+15z by 26, while
+// the equation forces at least 27. Use three ordinary rounded cuts.
+fn paired_witness(v: *Prover, gap: *IntegerGap, a: *GapCut, b: *GapCut, lower: *GapCut,
+    first: i64, second: i64) -> *Elimination {
+    let grid = a.grid * (b.grid / linear_gcd(a.grid, b.grid))
+    if grid > LIN_COEFF { return null }
+    let scale = grid * (lower.grid / linear_gcd(grid, lower.grid))
+    if scale > LIN_COEFF { return null }
+    let x = gap_cost(gap, a)
+    let y = gap_cost(gap, b)
+    let z = gap_cost(gap, lower)
+    if x == 0 || y == 0 || z == 0 { return null }
+    let left = first * (scale / a.grid)
+    let right = second * (scale / b.grid)
+    let bottom = scale / lower.grid
+    // Check the full expansion too. A cut can simplify to an exact
+    // combination and lose its rounding boundary during replay.
+    let cost = x * left + y * right + z * bottom
+    if cost > 1048576 || gap.largest + 2 > LIN_HIGH / cost { return null }
+    var i = 0
+    while i < gap.n {
+        if scale * lower.t[i] > LIN_COEFF { return null }
+        i += 1
+    }
+    let top = combine_rows(v, gap_cut(v, gap, a), gap_cut(v, gap, b), left, right)
+    combine_rows(v, top, gap_cut(v, gap, lower), 1, bottom)
+}
+
+// For coefficients d and e after subtracting each upper bound times
+// A_i, require x*d + y*e > 0. A nonpositive d gives a lower bound on
+// y/x. A nonpositive e gives one on x/y. Keep each as a strict ratio.
+// Compare a deficit (at most 128*A_i) only with a surplus (< A_i).
+struct GapRatio {
+    deficit: i64
+    surplus: i64
+}
+
+fn raise_ratio(bound: *GapRatio, deficit: i64, surplus: i64) {
+    if deficit * bound.surplus > bound.deficit * surplus {
+        bound.deficit = deficit
+        bound.surplus = surplus
+    }
+}
+
+fn weight_pair(v: *Prover, gap: *IntegerGap, a: *GapCut, b: *GapCut,
+    m: i64, j: i64, neg: *Fact) -> *Elimination {
+    var first = zeroed(GapRatio)
+    var second = zeroed(GapRatio)
+    first.surplus = 1
+    second.surplus = 1
+    var i = 0
+    while i < gap.n {
+        if gap.reverse[i] == null {
+            let d = gap.min * a.t[i] - m * gap.a[i]
+            let e = gap.min * b.t[i] - j * gap.a[i]
+            if d <= 0 && e <= 0 { return null }
+            if d < 0 { raise_ratio(&second, -d, e) }
+            if e < 0 { raise_ratio(&first, -e, d) }
+        }
+        i += 1
+    }
+    // Incompatible ratios. Divide before multiplying the two deficits.
+    if second.deficit != 0 && first.deficit > (first.surplus * second.surplus - 1) / second.deficit {
+        return null
+    }
+    // With s = x+y the first ratio says x > s*deficit/(deficit+surplus).
+    // Pick the first pair meeting both strict bounds.
+    var s = 2
+    while s <= GAP_LIMIT {
+        if (s & 7) == 0 { linear_step(v) }
+        let x = (s * first.deficit) / (first.deficit + first.surplus) + 1
+        let y = s - x
+        if y * second.surplus > x * second.deficit {
+            var low = -1
+            i = 0
+            while i < gap.n {
+                if gap.reverse[i] == null {
+                    let t = x * a.t[i] + y * b.t[i]
+                    gap.t[i] = t
+                    if low < 0 || t * gap.a[low] < gap.a[i] * gap.t[low] { low = i }
+                }
+                i += 1
+            }
+            if low < 0 { return null }
+            var lower = gap_ratio(gap, low, neg, false)
+            return paired_witness(v, gap, a, b, &lower, x, y)
+        }
+        s += 1
+    }
+    null
+}
+
+// For an upper bound m, choose the largest integer coefficient below
+// (m+1)*A_i/max. The largest ratio T_i/A_i certifies T.Y <= m.
+// Combine two such directions only when every coefficient of their
+// weighted sum exceeds the ratio required for the opposite lower bound.
+fn paired_gap(v: *Prover, gap: *IntegerGap, pos: *Fact, neg: *Fact,
+    bounds: *i64, count: i64) -> *Elimination {
+    if count < 2 { return null }
+    let cuts = alloc_array(GapCut, v.mem, count)
+    var k = 0
+    while k < count {
+        linear_step(v)
+        let m = bounds[k]
+        var high = -1
+        var i = 0
+        while i < gap.n {
+            if gap.reverse[i] == null {
+                let a = gap.a[i]
+                let t = ((m + 1) * a - 1) / gap.max
+                gap.t[i] = t
+                if t > 0 && (high < 0 || t * gap.a[high] > a * gap.t[high]) { high = i }
+            }
+            i += 1
+        }
+        if high < 0 { return null }
+        cuts[k] = gap_ratio(gap, high, pos, true)
+        var j = 0
+        while j < k {
+            if (j & 7) == 0 { linear_step(v) }
+            let result = weight_pair(v, gap, cuts + j, cuts + k, bounds[j], m, neg)
+            if result != null { return result }
+            j += 1
+        }
+        k += 1
+    }
+    null
+}
+
 fn integer_gap(v: *Prover, facts: *Fact, eq: *Fact, neg: *Fact) -> *Elimination {
     var gap = zeroed(IntegerGap)
     if !gap_coordinates(v, &gap, facts, eq.form, neg.form) { return null }
+    var m = gap.min
+    var col = 0
+    while col < gap.n {
+        if gap.reverse[col] == null {
+            let a = gap.a[col]
+            if ((gap.min + a - 1) / a) * a <= gap.max { return null }
+            if gap.max / a < m { m = gap.max / a }
+        }
+        col += 1
+    }
     // For m < T.Y < m+1 it suffices that each T_i/A_i lies strictly
     // between m/min and (m+1)/max. Try the smallest such integer T_i.
-    var m = 0
-    while m < 128 && m < gap.min {
-        if (m & 7) == 0 { linear_step(v) }
+    // The upper endpoint for T_i next changes at floor((upper+1)*max/A_i).
+    // Skip repeated upper vectors since increasing m only weakens the cut.
+    var bounds = zeroed([GAP_LIMIT]i64)
+    var count = 0
+    var step = 0
+    while step < GAP_LIMIT && m < gap.min {
+        if (step & 7) == 0 { linear_step(v) }
         var high = -1
         var low = -1
+        var next = gap.min
+        var useful = false
+        var possible = true
         var i = 0
         while i < gap.n {
             if gap.reverse[i] != null { i += 1; continue }
             let a = gap.a[i]
             let t = (m * a) / gap.min + 1
-            if t * gap.max >= (m + 1) * a { break }
+            let upper = ((m + 1) * a - 1) / gap.max
+            let change = ((upper + 1) * gap.max) / a
+            if change < next { next = change }
+            // A partner can contribute a surplus strictly below A_i
+            // at most GAP_LIMIT-1 times to compensate this deficit.
+            if gap.min * upper - m * a <= -(GAP_LIMIT - 1) * a { possible = false }
+            if t <= upper { useful = true }
             gap.t[i] = t
             if high < 0 { high = i; low = i }
             if t * gap.a[high] > a * gap.t[high] { high = i }
             if t * gap.a[low] < a * gap.t[low] { low = i }
             i += 1
         }
-        if i == gap.n && high >= 0 {
+        if high >= 0 && gap.t[high] * gap.max < (m + 1) * gap.a[high] {
             let row = gap_witness(v, &gap, eq, neg, high, low)
             if row != null { return row }
         }
-        m += 1
+        if possible && useful { bounds[count] = m; count += 1 }
+        m = next
+        step += 1
     }
-    null
+    paired_gap(v, &gap, eq, neg, &bounds[0], count)
 }
 
 fn gap_refutation(v: *Prover, facts: *Fact) -> *Elimination {

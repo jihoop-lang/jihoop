@@ -1168,7 +1168,9 @@ theorem bits(x: MathInt, y: MathInt,
 Replay reconstructs the premises and checks both children at each
 split. A branch can close early if its current facts already imply a
 contradiction. Each leaf combines inequalities with positive weights
-and integer rounding steps. Replay checks with exact constants that
+and integer rounding steps. The [bundle examples](symbolic.md#find-an-exact-packing)
+show how two distinct upper bounds can contradict one lower bound.
+Replay checks with exact constants that
 the result has zero variable coefficients and a negative constant.
 The arithmetic rules, translation of comparisons and replay checker
 are trusted. Search is incomplete. Failure to find a proof gives no

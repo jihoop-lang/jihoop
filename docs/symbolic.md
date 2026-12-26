@@ -272,6 +272,26 @@ show that 16 is impossible and every signed input from 17 up is feasible.
 Run `jbuild test integer-gaps/pack` to execute the example and replay
 the linear proofs, the Core obligations and all six cubical theorems.
 
+Try bundles of 7, 11 and 13 for an order of 23. This time the checker
+combines two different upper bounds. Multiply the equation by 2 and
+round down after dividing by 7 to get `2*x + 3*y + 3*z <= 6`.
+Multiplying by 6 and dividing by 13 gives `3*x + 5*y + 6*z <= 10`.
+Add the first bound to twice the second. The result says
+`8*x + 13*y + 15*z <= 26`. But seven times this sum is
+`8*23 + 3*y + z`, so the sum must be at least 27.
+
+```jihoop check
+theorem noTwentyThree(x: MathInt, y: MathInt, z: MathInt,
+    h: Path(Bool, x >= 0 && y >= 0 && z >= 0, true))
+    -> Path(Bool, 7 * x + 11 * y + 13 * z != 23, true) by {
+    omega
+}
+```
+
+Run `jbuild test integer-gaps/paired` to replay the three cuts for
+contracts and theorems. The same test covers a shifted origin, signed
+endpoints and larger gaps such as 565 for bundles of 31, 47 and 61.
+
 ## Bound products before multiplying
 
 A contract may guard the mathematical product itself. The following
@@ -770,11 +790,12 @@ Optimization and machine-code correctness remain outside the guarantee.
   A retry with at most eight variables and 24 rows can strengthen bounds
   using up to four equalities per projection. The
   [packing search](../compiler/symbolic/gap.jhp) also tries up to four
-  pairs of opposite bounds. It tests up to 128 gaps between consecutive
-  integers after shifting variables to their bounds. This is incomplete.
-  For example, it can miss `7*x + 11*y + 13*z == 23` with nonnegative
-  `x`, `y` and `z`. The checker
-  rejects preconditions it proves contradictory but does not guarantee
+  pairs of opposite bounds. After shifting variables to their bounds,
+  it tries up to 128 distinct vectors of upper coefficients. It can
+  combine two with positive integer weights whose sum is at most 128.
+  The search remains incomplete. For example, it can miss the
+  impossibility of `47*x + 53*y + 61*z == 539` for nonnegative counts.
+  The checker rejects preconditions it proves contradictory but does not guarantee
   a satisfying input. A failed proof need not have a counterexample.
 - Each path can introduce up to 32 independent integers, counting
   parameters, modified loop slots, call results, quotients and symbolic
