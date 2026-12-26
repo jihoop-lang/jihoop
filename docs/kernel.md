@@ -264,6 +264,41 @@ still runs even when the theorem mentions just one tag.
   Optimization and machine code are outside this guarantee. No external
   solver or runtime contract checks are needed.
 
+## Audit a theorem's dependencies
+
+```sh
+out/jihoop check --trust-summary examples/verified_rotation.jhp
+out/jihoop check --trust examples/verified_rotation.jhp
+out/jihoop check --deny-trust integer --deny-trust finite examples/gluing.jhp
+```
+
+The first command reports `omega,integer,vc` for `period`. The proof
+that transport around the circle acts by the same rotation also uses
+`hit,glue`. Use `--trust` for the source locations and a shortest route to
+each dependency. Both reports go to standard error. Repeat `--deny-trust`
+to fail on any of the listed rules, even through imports. A policy also
+fails if the entry module has no top-level `theorem`.
+
+| Rule | What the checker used |
+| --- | --- |
+| `opaque` | A definition whose body was checked before sealing |
+| `hit` | An inductive declaration, including all members of a mutual group |
+| `glue` | `Glue`, `glue` or `unglue`, including systems of faces |
+| `ring`, `linarith`, `omega`, `nlinarith` | The corresponding arithmetic proof rule |
+| `finite` | A verified finite Core function |
+| `integer` | A verified integer function, including direct callees |
+| `tags` | A finite projection of an integer function |
+| `vc` | The signed model, guard, specification or certificate backed by VC replay |
+
+The audit starts from the type and checked body of each entry theorem.
+It follows references before normalization erases them, including unused
+local bindings, module arguments and replayed tactic results. Searches
+that tried and discarded a candidate contribute no dependency. An
+unreferenced declaration still has to type check. `none` means none of
+the listed rules were needed. The ordinary type checker, reduction
+rules and compiler still form the basis of the report. Use the independent
+checker below to replay supported normal forms.
+
 ## Independent cubical replay
 
 Export the entry module's theorems and check them with the standalone

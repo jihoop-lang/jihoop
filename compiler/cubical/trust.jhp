@@ -1,0 +1,199 @@
+// Record the declarations used by typing and replay, including proofs
+// erased by reduction. An unused search candidate must not become an edge.
+// Each shared declaration has one node even across incremental checks.
+const TRUST_OPAQUE = 1
+const TRUST_HIT = 2
+const TRUST_GLUE = 4
+const TRUST_RING = 8
+const TRUST_LINARITH = 16
+const TRUST_OMEGA = 32
+const TRUST_NLINARITH = 64
+const TRUST_FINITE = 128
+const TRUST_INTEGER = 256
+const TRUST_TAGS = 512
+const TRUST_VC = 1024
+const TRUST_LAST = TRUST_VC
+
+fn trust_name(bit: i64) -> *u8 {
+    if bit == TRUST_OPAQUE { return "opaque" }
+    if bit == TRUST_HIT { return "hit" }
+    if bit == TRUST_GLUE { return "glue" }
+    if bit == TRUST_RING { return "ring" }
+    if bit == TRUST_LINARITH { return "linarith" }
+    if bit == TRUST_OMEGA { return "omega" }
+    if bit == TRUST_NLINARITH { return "nlinarith" }
+    if bit == TRUST_FINITE { return "finite" }
+    if bit == TRUST_INTEGER { return "integer" }
+    if bit == TRUST_TAGS { return "tags" }
+    if bit == TRUST_VC { return "vc" }
+    fatal("invalid trust rule")
+    null
+}
+
+fn trust_rule(arg: *u8) -> i64 {
+    var bit = 1
+    while bit <= TRUST_LAST {
+        if equal(arg, trust_name(bit)) { return bit }
+        bit = bit << 1
+    }
+    fatal("unknown --deny-trust rule")
+    0
+}
+
+struct TrustEdge {
+    target: *Trust
+    next: *TrustEdge
+}
+
+struct Trust {
+    site: *Token
+    label: *u8
+    rules: i64
+    first: *TrustEdge
+    last: *TrustEdge
+    // Temporary shortest paths and work list for one theorem at a time.
+    via: *Trust
+    next: *Trust
+}
+
+fn trust_use(q: *Logic, slot: **Trust, site: *Token, label: *u8, rules: i64) -> *Trust {
+    let opt = q.compiler.cubical
+    if opt == null || (!opt.trust && opt.deny == 0) { return null }
+    if *slot == null {
+        let n = alloc_one(Trust, q.k.mem)
+        n.site = site
+        n.label = label
+        n.rules = rules
+        *slot = n
+    }
+    let target = *slot
+    let n = q.audit
+    if n != null && n != target && q.proof_mode != PROOF_DRAFT &&
+        (n.last == null || n.last.target != target) {
+        let edge = alloc_one(TrustEdge, q.k.mem)
+        edge.target = target
+        if n.first == null { n.first = edge } else { n.last.next = edge }
+        n.last = edge
+    }
+    target
+}
+
+fn trust_note(q: *Logic, rule: i64) {
+    if q.audit != null && q.proof_mode != PROOF_DRAFT { q.audit.rules = q.audit.rules | rule }
+}
+
+fn trust_rules(bits: i64) {
+    if bits == 0 { put(2, "none"); return }
+    var i = 1
+    var separator = ""
+    while i <= TRUST_LAST {
+        if (i & bits) != 0 {
+            put(2, separator)
+            put(2, trust_name(i))
+            separator = ","
+        }
+        i = i << 1
+    }
+}
+
+fn trust_location(n: *Trust) {
+    put(2, n.label)
+    put(2, " ")
+    put_scope(2, scope_of(n.site))
+    put(2, n.site.text)
+    put(2, " at ")
+    put(2, n.site.src.path)
+    put(2, ":")
+    diagram_location(n.site)
+}
+
+fn audit_theorem(opt: *CubicalOptions, root: *Trust) {
+    var all = 0
+    var tail = root
+    var n = root
+    root.via = root
+    var first: *Trust = null
+    while n != null {
+        all = all | n.rules
+        if first == null && (n.rules & opt.deny) != 0 { first = n }
+        var edge = n.first
+        while edge != null {
+            let child = edge.target
+            if child.via == null {
+                child.via = n
+                tail.next = child
+                tail = child
+            }
+            edge = edge.next
+        }
+        n = n.next
+    }
+    if opt.trust {
+        put(2, "trust ")
+        put(2, root.site.text)
+        put(2, " rules=")
+        trust_rules(all)
+        put(2, "\n")
+    }
+    if opt.trust && !opt.trust_summary {
+        n = root
+        while n != null {
+            put(2, "  ")
+            trust_location(n)
+            if n != root {
+                put(2, " via ")
+                put_scope(2, scope_of(n.via.site))
+                put(2, n.via.site.text)
+            }
+            if n.rules != 0 {
+                put(2, " uses=")
+                trust_rules(n.rules)
+            }
+            put(2, "\n")
+            n = n.next
+        }
+    }
+    if first != null {
+        error_prefix(root.site)
+        put(2, "theorem ")
+        put(2, root.site.text)
+        put(2, " depends on denied rule ")
+        trust_rules(first.rules & opt.deny)
+        put(2, "\n")
+        n = first
+        while true {
+            put(2, "  ")
+            trust_location(n)
+            put(2, "\n")
+            if n == root { break }
+            n = n.via
+        }
+        finish_error(root.site)
+    }
+    n = root
+    while n != null {
+        let next = n.next
+        n.next = null
+        n.via = null
+        n = next
+    }
+}
+
+fn audit_theorems(c: *Compiler, opt: *CubicalOptions) {
+    if !opt.trust && opt.deny == 0 { return }
+    var found = false
+    var item = c.items
+    while item != null {
+        let g = item.symbol
+        if g != null && g.logic != null && spelled(item.keyword, "theorem") && scope_of(g.token) == c.src.root {
+            if g.logic.audit == null { error(g.token, "missing theorem dependency record") }
+            audit_theorem(opt, g.logic.audit)
+            found = true
+        }
+        item = item.next
+    }
+    if !found {
+        if opt.deny != 0 { fatal("no entry theorems to audit") }
+        put(2, "trust: no entry theorems\n")
+    }
+}

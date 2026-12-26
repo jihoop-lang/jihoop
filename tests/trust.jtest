@@ -1,0 +1,107 @@
+group trust "Inspect and restrict the dependencies of replayed entry theorems" {
+    before { needs build }
+    test summary "A proof by transport adds Glue and the circle to the underlying program law" {
+        exec "${bin}" "check" "--trust-summary" "examples/verified_rotation.jhp" stdout "" stderr `trust period rules=omega,integer,vc
+trust oneTurn rules=hit,glue,omega,integer,vc
+trust threeTurns rules=hit,glue,omega,integer,vc
+`
+    }
+    test trace "Identify the shortest dependency path even after normalization to refl" {
+        script `let r = run([args[0], "check", "--deny-trust", "tags", "--deny-trust", "glue", "examples/verified_rotation.jhp"])
+assert(r.status == 1, r)
+for text in ["theorem oneTurn depends on denied rule glue", "def ua at", "def bundle at", "def around at"] {
+    assert(text in r.stderr, r)
+}` "${bin}"
+    }
+    test finite "Distinguish a checked finite program from deciding a path over Bool" {
+        exec "${bin}" "check" "--trust-summary" "examples/verified.jhp"
+            stderr "trust agrees rules=finite\ntrust undo rules=finite\n"
+        exec "${bin}" "check" "--deny-trust" "finite" "examples/verified.jhp"
+            status 1 diagnostic "theorem agrees depends on denied rule finite"
+    }
+    test tags "Follow calls in a projected integer program" {
+        script `let r = run([args[0], "check", "--trust", "examples/verified_composition.jhp"])
+assert(r.status == 0 && "trust roundTrip rules=integer,tags" in r.stderr, r)
+for name in ["encode", "decode"] {
+    assert("verified " + name + " at" in r.stderr && "via round_trip uses=integer" in r.stderr, r)
+}` "${bin}"
+        exec "${bin}" "check" "--deny-trust" "vc" "examples/verified_composition.jhp" stderr ""
+    }
+    test imported "Follow an opaque body and a forward reference even in an erased let" {
+        write "${tmp}/lib.jhp" `pub opaque old:Bool { ignored }
+def ignored:Bool { let p = int_model(zero)(0)
+    true }
+verified fn zero(x:i64) -> i64 ensures result == 0 { 0 }`
+        write "${tmp}/a.jhp" `import "lib.jhp" { old }
+theorem law:Bool { old }`
+        exec "${bin}" "check" "--trust-summary" "${tmp}/a.jhp" stderr "trust law rules=opaque,integer,vc\n"
+        exec "${bin}" "check" "--deny-trust" "integer" "${tmp}/a.jhp" status 1 diagnostic "verified zero at"
+    }
+    test opaque "Detect a sealed helper used only by the theorem statement" {
+        write "${tmp}/a.jhp" "opaque key:Bool { true } theorem p:Path(Bool,key,key) { refl }"
+        exec "${bin}" "check" "--deny-trust" "opaque" "${tmp}/a.jhp" status 1 diagnostic "theorem p depends on denied rule opaque"
+    }
+    test local "Ignore unrelated declarations, a shadowed name and failed search candidates" {
+        write "${tmp}/a.jhp" `opaque k:Bool { true }
+opaque extra(x:Type):Bool { true }
+def unused:Path(MathInt,1,1) by { ring }
+theorem one(k:Bool) -> Bool { k }
+theorem two(A:Type,x:A) -> A by { aesop }
+theorem same(x:Bool) -> Path(Bool,x,x) by { decide }`
+        exec "${bin}" "check" "--trust-summary" "--deny-trust" "opaque" "--deny-trust" "ring" "${tmp}/a.jhp"
+            stderr "trust one rules=none\ntrust two rules=none\ntrust same rules=none\n"
+    }
+    test replay "Aesop records its successful use of a checked certificate" {
+        write "${tmp}/a.jhp" `verified fn next(n:i64) -> i64 requires n < 100 ensures result==n+1 { n+1 }
+theorem safe(n:Int64,h:Path(Bool,int_requires(next)(n),true))
+    -> Path(Bool,int_model(next)(n)==n+1,true) by { aesop }`
+        exec "${bin}" "check" "--deny-trust" "vc" "${tmp}/a.jhp" status 1 diagnostic "theorem safe depends on denied rule vc"
+    }
+    test module "Record the specialized member, its source and the actual module arguments" {
+        write "${tmp}/a.jhp" `opaque secret:Bool { true }
+module Box(x:Bool) { pub def val:Bool { x } }
+module Inst = Box(secret)
+theorem witness:Bool { Inst.val }`
+        exec "${bin}" "check" "--trust" "${tmp}/a.jhp" diagnostic "via Inst uses=opaque"
+        exec "${bin}" "check" "--deny-trust" "opaque" "${tmp}/a.jhp" status 1 diagnostic "def Inst::val"
+    }
+    test cell "Include dependencies of constructor boundaries" {
+        write "${tmp}/a.jhp" `opaque secret:Bool { true }
+hit Box { wrap(b:Bool):Box, loop:Path(Box,wrap(secret),wrap(secret)) }
+theorem use:Box { wrap(true) }`
+        exec "${bin}" "check" "--trust-summary" "${tmp}/a.jhp" stderr "trust use rules=opaque,hit\n"
+        exec "${bin}" "check" "--deny-trust" "hit" "${tmp}/a.jhp" status 1 diagnostic "theorem use depends on denied rule hit"
+    }
+    test reflection "Distinguish all four arithmetic proof procedures after replay" {
+        write "${tmp}/a.jhp" `theorem rearrange(x:MathInt,y:MathInt) -> Path(MathInt,x+y,y+x) by { ring }
+theorem cut(x:MathInt) -> Path(Bool,false,3*x==1) by { linarith }
+theorem disjunction(x:MathInt) -> Path(Bool,x<=0||x>0,true) by { omega }
+theorem product(x:MathInt,y:MathInt) -> Path(Bool,x*y*x*y>=0,true) by { nlinarith }`
+        exec "${bin}" "check" "--trust-summary" "${tmp}/a.jhp" stderr `trust rearrange rules=ring
+trust cut rules=linarith
+trust disjunction rules=omega
+trust product rules=nlinarith
+`
+        exec "${bin}" "check" "--deny-trust" "nlinarith" "${tmp}/a.jhp" status 1 diagnostic "theorem product depends on denied rule nlinarith"
+    }
+    test cached "Retain dependencies on cache hits without spending additional kernel work" {
+        script `let cmd = [args[0], "check", "--cubical-stats", "examples/gluing.jhp"]
+let plain = run(cmd)
+let r = run(cmd + ["--incremental", "--trust"], {"input":"\n"})
+assert(r.status == 0 && plain.status == 0, r)
+let reports = r.stderr.split("jihoop: check passed")
+assert(len(reports) == 3, r)
+for report in [reports[0], reports[1]] {
+    assert("trust translated rules=glue" in report && "def bridge at" in report, r)
+}
+assert([s for s in reports[0].split("\n") if s.starts_with("cubical ")] == plain.stderr.trim().split("\n"), r)
+assert("cubical total work=0 nodes=0" in reports[1], r)` "${bin}"
+    }
+    test empty "A policy cannot silently pass on an empty theorem set" {
+        write "${tmp}/a.jhp" "def fact:Bool { true }"
+        exec "${bin}" "check" "--deny-trust" "integer" "${tmp}/a.jhp" status 1 diagnostic "no entry theorems to audit"
+    }
+    test unknown "Reject an unknown policy rather than ignoring a misspelling" {
+        exec "${bin}" "check" "--deny-trust" "interger" "examples/verified_rotation.jhp" status 1 diagnostic "unknown --deny-trust rule"
+    }
+}
