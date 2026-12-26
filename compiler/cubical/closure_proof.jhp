@@ -1,0 +1,237 @@
+// Cache both orientations of each explanation. A single let binds each
+// constructed path, so a shared subterm yields one proof regardless of
+// how many parent applications need it.
+struct ClosurePath {
+    target: *ClosureTerm
+    name: *Token
+    back: bool
+    next: *ClosurePath
+}
+
+fn closure_remember(c: *Closure, a: *ClosureTerm, b: *ClosureTerm, name: *Token, back: bool) {
+    let p = alloc_one(ClosurePath, c.q.k.mem)
+    p.target = b
+    p.name = name
+    p.back = back
+    p.next = a.proofs
+    a.proofs = p
+}
+
+fn closure_quote(c: *Closure, value: *Term) -> *Syntax {
+    var r = zeroed(Rewrite)
+    r.site = c.site
+    r.attempt = &c.quote
+    return rewrite_expr(c.q, &r, value)
+}
+
+fn closure_bind(c: *Closure, value: *Syntax) -> *Token {
+    if c.steps >= CLOSURE_STEPS { c.limited = true; return null }
+    let q = c.q
+    let name = proof_token(q, c.site, join(q.k.mem, "$cc", int_string(q.k.mem, c.steps)))
+    c.steps += 1
+    let bind = syntax(q.compiler, S_LET, c.site)
+    bind.name = name
+    bind.b = value
+    if c.head == null { c.head = bind } else { c.last.c = bind }
+    c.last = bind
+    return name
+}
+
+// On long telescopes, keep each private intermediate next to its sole
+// consumer. Bindings shared between distinct consumers stay in scope
+// for both. This preserves sharing and the depth of a balanced join.
+fn closure_nest(c: *Closure) {
+    var link = &c.head
+    while *link != c.last {
+        let bind = *link
+        var it = bind.c
+        var owner: *Syntax = null
+        while it != null {
+            if search_uses(c.q, it.b, bind.name, 0) {
+                if owner != null { owner = null; break }
+                owner = it
+            }
+            it = it.c
+        }
+        if owner == null { link = &bind.c }
+        else {
+            *link = bind.c
+            bind.c = owner.b
+            owner.b = bind
+        }
+    }
+}
+
+// Bisect the unique path in the explanation forest. Balanced composition
+// keeps a chain of many hypotheses shallow during proof replay.
+fn closure_middle(x: *ClosureTerm, y: *ClosureTerm) -> *ClosureTerm {
+    var a = x
+    var b = y
+    var i = 0
+    var j = 0
+    while a.parent != null { a = a.parent; i += 1 }
+    while b.parent != null { b = b.parent; j += 1 }
+    if a != b { return null }
+    a = x
+    b = y
+    var left = 0
+    var right = 0
+    while a != b {
+        if i >= j { a = a.parent; i -= 1; left += 1 }
+        else { b = b.parent; j -= 1; right += 1 }
+    }
+    var n = (left + right) / 2
+    var mid = x
+    if n > left { mid = y; n = left + right - n }
+    while n > 0 { mid = mid.parent; n -= 1 }
+    return mid
+}
+
+fn closure_line(c: *Closure) -> *Syntax {
+    let line = syntax(c.q.compiler, S_LINE, c.site)
+    line.name = proof_token(c.q, c.site, "$ccDim")
+    return line
+}
+
+fn closure_join(c: *Closure, ty: *Term, first: *ClosurePath, last: *ClosurePath) -> *Syntax {
+    let q = c.q
+    let line = closure_line(c)
+    let box = concat_box(q, line.name, first.name, last.name)
+    box.a = closure_quote(c, ty)
+    if first.back {
+        box.b = proof_at(q, first.name, line.name, true)
+        box.c.a = proof_at(q, first.name, proof_token(q, c.site, "i1"), false)
+    }
+    if last.back { box.c.next.a = proof_at(q, last.name, box.name, true) }
+    line.a = box
+    return line
+}
+
+// A fixed part of the goal may itself be a large shared normal form.
+// Rebuild its graph once, even when both arguments duplicate it.
+fn closure_value(c: *Closure, n: *ClosureTerm) -> *Syntax {
+    if n.quoted != null { return syntax(c.q.compiler, S_NAME, n.quoted) }
+    if n.op == 0 { return closure_quote(c, n.value) }
+    let value = closure_body(c, n, n, null, 0)
+    if value == null || n.references < 2 { return value }
+    n.quoted = closure_bind(c, value)
+    if n.quoted == null { return null }
+    return syntax(c.q.compiler, S_NAME, n.quoted)
+}
+
+fn closure_component(c: *Closure, x: *ClosureArg, y: *ClosureArg, dim: *Token, before: i64) -> *Syntax {
+    if x.child == y.child { return closure_value(c, x.child) }
+    let proof = closure_explain(c, x.child, y.child, before)
+    if proof == null { return null }
+    return proof_at(c.q, proof.name, dim, proof.back)
+}
+
+fn closure_body(c: *Closure, x: *ClosureTerm, y: *ClosureTerm, dim: *Token, before: i64) -> *Syntax {
+    let q = c.q
+    let site = c.site
+    var a = x.first
+    var b = y.first
+    if x.op == K_CELL {
+        var r = zeroed(Rewrite)
+        r.site = site
+        var head = rewrite_instance(q, &r, x.value.symbol, hit_levels(x.value))
+        var params = x.ty.a
+        while params != null {
+            let call = syntax(q.compiler, S_CALL, head.site)
+            call.a = head
+            call.b = closure_quote(c, params.a)
+            head = call
+            params = params.b
+        }
+        while a != null {
+            let call = syntax(q.compiler, S_CALL, head.site)
+            call.a = head
+            call.b = closure_component(c, a, b, dim, before)
+            if call.b == null { return null }
+            head = call
+            a = a.next
+            b = b.next
+        }
+        return head
+    }
+    let first = closure_component(c, a, b, dim, before)
+    if first == null { return null }
+    if x.op == K_FST || x.op == K_SND {
+        return proof_call(q, proof_token(q, site, if x.op == K_FST { "fst" } else { "snd" }), first)
+    }
+    let body = syntax(q.compiler, S_CALL, site)
+    body.a = first
+    if x.op == K_AT { body.b = closure_quote(c, x.value.b) }
+    else { body.b = closure_component(c, a.next, b.next, dim, before) }
+    if body.b == null { return null }
+    if x.op == K_PAIR {
+        body.kind = S_PAIR
+        let point = syntax(q.compiler, S_LET, site)
+        point.name = proof_token(q, site, "$pair")
+        point.a = closure_quote(c, x.ty)
+        point.b = body
+        point.c = syntax(q.compiler, S_NAME, point.name)
+        return point
+    }
+    return body
+}
+
+// A congruence edge can demand paths only between components already
+// connected when that edge was made. Its order strictly bounds the
+// reasons that can occur in those subproofs.
+fn closure_explain(c: *Closure, x: *ClosureTerm, y: *ClosureTerm, before: i64) -> *ClosurePath {
+    spend(c.q.k)
+    var prior = x.proofs
+    while prior != null {
+        if prior.target == y { return prior }
+        prior = prior.next
+    }
+    var edge: *ClosureReason = null
+    if x.parent == y { edge = x.reason }
+    if y.parent == x { edge = y.reason }
+    var proof: *Syntax = null
+    var name: *Token = null
+    var back = false
+    if edge != null {
+        if edge.order >= before { return null }
+        if edge.proof != null {
+            name = edge.proof
+            back = edge.source != x
+        } else {
+            proof = closure_line(c)
+            proof.a = closure_body(c, x, y, proof.name, edge.order)
+            if proof.a == null { return null }
+        }
+    } else {
+        let middle = closure_middle(x, y)
+        if middle == null || middle == x || middle == y { return null }
+        let a = closure_explain(c, x, middle, before)
+        if a == null { return null }
+        let b = closure_explain(c, middle, y, before)
+        if b == null { return null }
+        proof = closure_join(c, x.ty, a, b)
+    }
+    if c.quote.failed { c.limited = c.limited || c.quote.remaining == 0; return null }
+    if name == null {
+        name = closure_bind(c, proof)
+        if name == null { return null }
+    }
+    closure_remember(c, x, y, name, back)
+    closure_remember(c, y, x, name, !back)
+    return x.proofs
+}
+
+fn closure_proof(c: *Closure, x: *ClosureTerm, y: *ClosureTerm) -> *Syntax {
+    let result = closure_explain(c, x, y, c.merges + 1)
+    if result == null { return null }
+    var proof = syntax(c.q.compiler, S_NAME, result.name)
+    if result.back {
+        let reverse = syntax(c.q.compiler, S_REVERSE, c.site)
+        reverse.a = proof
+        proof = reverse
+    }
+    if c.last == null { return proof }
+    if c.q.depth + c.steps > 104 { closure_nest(c) }
+    c.last.c = proof
+    return c.head
+}

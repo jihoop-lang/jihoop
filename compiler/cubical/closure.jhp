@@ -1,0 +1,295 @@
+// Congruence closure over a finite graph of typed subterms. Equivalence
+// classes are a search index only. A separate forest retains one reason
+// for each successful union and never creates a circular proof.
+const CLOSURE_TERMS = 160
+const CLOSURE_FACTS = 80
+const CLOSURE_STEPS = 96
+const CLOSURE_COMPARE = 65536
+
+struct Closure {
+    q: *Logic
+    site: *Token
+    first: *ClosureTerm
+    pending: *ClosureTerm
+    count: i64
+    merges: i64
+    comparisons: i64
+    limited: bool
+    head: *Syntax
+    last: *Syntax
+    steps: i64
+    quote: QuoteAttempt
+}
+
+struct ClosureTerm {
+    value: *Term
+    ty: *Term
+    next: *ClosureTerm
+    // Applications and projections have an ordered list of components.
+    op: i64
+    first: *ClosureArg
+    last: *ClosureArg
+    queued: bool
+    pending: *ClosureTerm
+    // Only representatives own the size and the reverse use list.
+    representative: *ClosureTerm
+    size: i64
+    uses: *ClosureArg
+    // Orient a second tree towards a root. Explanations can follow
+    // its links in either direction, independently of path compression.
+    parent: *ClosureTerm
+    reason: *ClosureReason
+    proofs: *ClosurePath
+    references: i64
+    quoted: *Token
+}
+
+struct ClosureArg {
+    parent: *ClosureTerm
+    child: *ClosureTerm
+    fixed: bool
+    next: *ClosureArg
+    use: *ClosureArg
+}
+
+struct ClosureReason {
+    source: *ClosureTerm
+    proof: *Token
+    order: i64
+}
+
+fn closure_root(x: *ClosureTerm) -> *ClosureTerm {
+    var r = x
+    while r.representative != r {
+        r.representative = r.representative.representative
+        r = r.representative
+    }
+    return r
+}
+
+fn closure_enqueue(c: *Closure, x: *ClosureTerm) {
+    if x.queued { return }
+    x.queued = true
+    x.pending = c.pending
+    c.pending = x
+}
+
+// Redirect the smaller tree to the new connection. The edge supplied
+// by the caller connects the original nodes, not their representatives.
+fn closure_attach(x: *ClosureTerm, y: *ClosureTerm, edge: *ClosureReason) {
+    var child = x
+    var parent = y
+    var reason = edge
+    while child != null {
+        let prior = child.parent
+        let link = child.reason
+        child.parent = parent
+        child.reason = reason
+        parent = child
+        child = prior
+        reason = link
+    }
+}
+
+fn closure_union(c: *Closure, x: *ClosureTerm, y: *ClosureTerm, proof: *Token) {
+    var a = closure_root(x)
+    var b = closure_root(y)
+    if a == b { return }
+    let k = c.q.k
+    let edge = alloc_one(ClosureReason, k.mem)
+    c.merges += 1
+    edge.source = x
+    edge.proof = proof
+    edge.order = c.merges
+    if a.size > b.size {
+        let temp = a
+        a = b
+        b = temp
+        closure_attach(y, x, edge)
+    } else { closure_attach(x, y, edge) }
+    a.representative = b
+    b.size += a.size
+    // Only users of the smaller class acquired a new argument key.
+    var use = a.uses
+    while use != null {
+        spend(k)
+        closure_enqueue(c, use.parent)
+        let next = use.use
+        use.use = b.uses
+        b.uses = use
+        use = next
+    }
+    a.uses = null
+}
+
+fn closure_arg(c: *Closure, parent: *ClosureTerm, value: *Term, ty: *Term, fixed: bool, depth: i64) -> bool {
+    let node = closure_node(c, value, ty, depth + 1)
+    if node == null { return false }
+    let a = alloc_one(ClosureArg, c.q.k.mem)
+    a.parent = parent
+    a.child = node
+    node.references += 1
+    a.fixed = fixed
+    if parent.last == null { parent.first = a } else { parent.last.next = a }
+    parent.last = a
+    if !fixed {
+        let root = closure_root(node)
+        a.use = root.uses
+        root.uses = a
+    }
+    return true
+}
+
+// A component whose value occurs in a later type must be literally
+// shared. An equality of its endpoint instances need not hold along
+// the proposed path. Such cases require dependent congruence instead.
+fn closure_arguments(c: *Closure, n: *ClosureTerm, depth: i64) -> bool {
+    let k = c.q.k
+    let v = n.value
+    if v.kind == K_APP {
+        let f = candidate_type(c.q, v.a)
+        if f == null || f.kind != K_PI || !k_same(k, k_sub(k, f.a, f.x, v.b), n.ty) { return false }
+        return closure_arg(c, n, v.a, f, false, depth) &&
+            closure_arg(c, n, v.b, f.b, k_free(k, f.a, f.x), depth)
+    }
+    if v.kind == K_AT {
+        if !k_same(k, k_sub(k, v.c.a, v.c.x, v.b), n.ty) { return false }
+        return closure_arg(c, n, v.a, v.c, false, depth)
+    }
+    if v.kind == K_FST || v.kind == K_SND {
+        let p = candidate_type(c.q, v.a)
+        if p == null || p.kind != K_SIGMA { return false }
+        if v.kind == K_SND && k_free(k, p.a, p.x) { return false }
+        if !k_same(k, if v.kind == K_FST { p.b } else { p.a }, n.ty) { return false }
+        return closure_arg(c, n, v.a, p, false, depth)
+    }
+    if v.kind == K_PAIR && n.ty.kind == K_SIGMA {
+        let p = n.ty
+        return closure_arg(c, n, v.a, p.b, k_free(k, p.a, p.x), depth) &&
+            closure_arg(c, n, v.b, k_sub(k, p.a, p.x, v.a), false, depth)
+    }
+    if v.kind == K_CELL && n.ty.kind == K_HIT && v.b != null &&
+        v.symbol.higher.indices == null && k_same(k, v.a, n.ty) {
+        var ty = at_parameters(k, v.symbol.cell.checked, n.ty).ty
+        var arg = v.b
+        while arg != null {
+            if ty.kind != K_PI || !closure_arg(c, n, arg.a, ty.b, k_free(k, ty.a, ty.x), depth) {
+                return false
+            }
+            ty = k_sub(k, ty.a, ty.x, arg.a)
+            arg = arg.b
+        }
+        return k_same(k, ty, n.ty)
+    }
+    return false
+}
+
+fn closure_node(c: *Closure, term: *Term, ty: *Term, depth: i64) -> *ClosureTerm {
+    let k = c.q.k
+    let v = k_eta_line(k, term)
+    var it = c.first
+    while it != null {
+        let n = it
+        it = it.next
+        if n.value.kind != v.kind || n.value.symbol != v.symbol || n.value.n != v.n { continue }
+        if k_same(k, n.value, v) && k_same(k, n.ty, ty) { return n }
+    }
+    if depth > 64 || c.count >= CLOSURE_TERMS { c.limited = true; return null }
+    spend(k)
+    let n = alloc_one(ClosureTerm, k.mem)
+    c.count += 1
+    n.value = v
+    n.ty = ty
+    n.next = c.first
+    c.first = n
+    n.representative = n
+    n.size = 1
+    if closure_arguments(c, n, depth) {
+        n.op = v.kind
+        closure_enqueue(c, n)
+    }
+    return n
+}
+
+fn closure_matches(k: *Kernel, x: *ClosureTerm, y: *ClosureTerm) -> bool {
+    if x.op == K_AT && !k_same(k, x.value.b, y.value.b) { return false }
+    if x.op == K_CELL && x.value.symbol != y.value.symbol { return false }
+    var a = x.first
+    var b = y.first
+    while a != null && b != null {
+        if a.child != b.child && (a.fixed || b.fixed || closure_root(a.child) != closure_root(b.child)) {
+            return false
+        }
+        a = a.next
+        b = b.next
+    }
+    return a == null && b == null && k_same(k, x.ty, y.ty)
+}
+
+fn closure_saturate(c: *Closure, left: *ClosureTerm, right: *ClosureTerm) -> bool {
+    let k = c.q.k
+    while closure_root(left) != closure_root(right) && c.pending != null {
+        let x = c.pending
+        c.pending = x.pending
+        x.queued = false
+        if x.op == 0 { continue }
+        var it = c.first
+        while it != null {
+            let y = it
+            it = it.next
+            if x.op != y.op || closure_root(x) == closure_root(y) { continue }
+            c.comparisons += 1
+            if c.comparisons > CLOSURE_COMPARE { c.limited = true; return false }
+            spend(k)
+            if closure_matches(k, x, y) { closure_union(c, x, y, null) }
+        }
+    }
+    return closure_root(left) == closure_root(right)
+}
+
+fn closure_search(s: *ProofSearch, wanted: *Term, explicit: bool) -> *Syntax {
+    let q = s.q
+    if !constant_equation(q.k, wanted) {
+        if explicit { goal_error(q, s.site, wanted, "cc needs a path in a fixed type") }
+        return null
+    }
+    if k_same(q.k, wanted.b, wanted.c) {
+        return syntax(q.compiler, S_NAME, proof_token(q, s.site, "refl"))
+    }
+    var c = zeroed(Closure)
+    c.q = q
+    c.site = s.site
+    c.quote.remaining = 4096
+    var x: *ClosureTerm = null
+    var y: *ClosureTerm = null
+    var it = q.locals
+    var count = 0
+    while it != null {
+        let a = it
+        it = it.next
+        let p = a.term.ty
+        if p == null || !constant_equation(q.k, p) || !search_assumption(q, s, a) ||
+            (explicit && s.only && visible_assumption(q, a)) { continue }
+        count += 1
+        if count > CLOSURE_FACTS { c.limited = true; break }
+        if k_same(q.k, p, wanted) { return syntax(q.compiler, S_NAME, a.name) }
+        if count == 1 {
+            x = closure_node(&c, wanted.b, wanted.a, 0)
+            y = closure_node(&c, wanted.c, wanted.a, 0)
+        }
+        if x == null || y == null { continue }
+        let source = closure_node(&c, p.b, p.a, 0)
+        let target = closure_node(&c, p.c, p.a, 0)
+        if source != null && target != null { closure_union(&c, source, target, a.name) }
+        if closure_root(x) == closure_root(y) { break }
+    }
+    if x != null && y != null && closure_saturate(&c, x, y) {
+        let proof = closure_proof(&c, x, y)
+        if proof != null { return proof }
+    }
+    if explicit {
+        if c.limited { goal_error(q, s.site, wanted, "cc reached its congruence closure limit") }
+        goal_error(q, s.site, wanted, "cc found no path")
+    }
+    return null
+}

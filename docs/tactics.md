@@ -359,6 +359,47 @@ Replay checks their boundaries and overlaps. Run
 `jihoop check examples/cubical_automation.jhp` for these laws and a
 transport calculation along Glue.
 
+### Congruence closure
+
+Use `cc` when the goal is a path in a fixed type and several local
+equations interact. It follows paths in either direction. When both
+the function and its argument change, it can lift their paths together
+and then use another equation at the result.
+
+```jihoop check
+theorem lookup(A: Type, B: Type, x: A, y: A, f: A -> B, g: A -> B, saved: B,
+    inputs: Path(A, x, y), readers: Path(A -> B, f, g), hit: Path(B, saved, g(y)))
+    -> Path(B, f(x), saved) by {
+    cc
+}
+
+theorem cancel(A: Type, B: Type, f: A -> B, g: B -> A,
+    undo: (x: A) -> Path(A, g(f(x)), x), x: A, y: A, p: Path(B, f(x), f(y)))
+    -> Path(A, x, y) by {
+    cc only [undo(x), p, undo(y)]
+}
+```
+
+`cc [undo(x), undo(y)]` adds these equations to the local paths.
+`cc only [...]` selects the entire list of equations, so the second
+proof lists `p` as well. Each listed expression must have an inferable
+path type with a fixed family. `aesop` can also try congruence closure
+on up to four goals during a search.
+
+The graph contains typed subterms of the goal and the equations. It
+supports applications, path evaluation at the same dimension, pairs,
+projections and point constructors of nonindexed types. An argument
+that determines a later type must stay fixed. An equality of outputs
+does not imply an equality of inputs, and parallel paths can differ.
+Use `cubical` or transport when a family varies.
+
+Search considers up to 24 hints, 80 equations, 160 terms and 65,536
+comparisons. It shares repeated subproofs in at most 96 generated
+bindings. The ordinary checker replays the resulting path, including
+every composition boundary. The [cache example](../examples/congruence_closure.jhp)
+combines two projections of a shared reader result and a normalization
+step that can be repeated without changing the output.
+
 ### Dependent paths and transport
 
 Let `P: Path(Type, A, B)`, `x: A` and `y: B`. Both `cubical` and `aesop`

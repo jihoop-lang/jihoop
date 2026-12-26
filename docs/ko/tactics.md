@@ -350,6 +350,44 @@ theorem movePoint(A: Type, B: Type, P: Path(Type, A, B), x: A)
 `jihoop check examples/cubical_automation.jhp`로 이 법칙들과 Glue를 따른
 운반 계산을 확인해 보세요.
 
+### 합동 폐쇄
+
+고정된 타입의 경로를 증명하면서 여러 등식을 함께 써야 할 때는 `cc`를
+사용합니다. 경로를 양방향으로 따라갈 수 있습니다. 함수와 인수가 모두
+바뀌면 두 경로를 함께 적용하고 그 결과에 다른 등식을 쓸 수 있습니다.
+
+```jihoop check
+theorem lookup(A: Type, B: Type, x: A, y: A, f: A -> B, g: A -> B, saved: B,
+    inputs: Path(A, x, y), readers: Path(A -> B, f, g), hit: Path(B, saved, g(y)))
+    -> Path(B, f(x), saved) by {
+    cc
+}
+
+theorem cancel(A: Type, B: Type, f: A -> B, g: B -> A,
+    undo: (x: A) -> Path(A, g(f(x)), x), x: A, y: A, p: Path(B, f(x), f(y)))
+    -> Path(A, x, y) by {
+    cc only [undo(x), p, undo(y)]
+}
+```
+
+`cc [undo(x), undo(y)]`는 지역 경로에 두 등식을 추가합니다.
+`cc only [...]`는 사용할 등식 전체를 지정하므로 두 번째 증명에서는
+`p`도 적었습니다. 나열한 각 식에서 고정된 타입의 경로를 추론할 수
+있어야 합니다. `aesop`도 한 번의 탐색에서 최대 네 목표에 합동 폐쇄를
+시도합니다.
+
+목표와 등식의 부분식에 타입을 붙여 그래프에 넣습니다. 함수 적용, 같은
+차원에서의 경로 평가, 쌍, 사영, 인덱스 없는 타입의 점 생성자를 지원합니다.
+뒤에 오는 타입을 결정하는 인수는 고정해야 합니다. 출력이 같다고 입력이
+같아지는 것은 아니며 두 경로의 양 끝점이 같아도 경로는 다를 수 있습니다.
+타입족이 바뀔 때는 `cubical`이나 운반을 사용하세요.
+
+힌트는 최대 24개, 등식은 80개, 항은 160개까지 사용하며 비교는 최대
+65,536회 수행합니다. 반복되는 부분 증명은 최대 96개의 바인딩을 만들어
+공유합니다. 일반 검사기가 합성의 모든 경계를 포함해 결과 경로를 다시
+검사합니다. [캐시 예제](../../examples/congruence_closure.jhp)는 읽어 온
+같은 값의 두 사영을 쓰고 정규화를 반복해도 결과가 유지됨을 활용합니다.
+
 ### 의존 경로와 운반
 
 `P: Path(Type, A, B)`, `x: A`, `y: B`가 있다고 합시다. `cubical`과
