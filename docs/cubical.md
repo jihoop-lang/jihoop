@@ -274,6 +274,11 @@ An empty intersection contributes no component. A contradictory side is an
 error. If an enclosing face already fixes a dimension to the opposite end,
 the nested side disappears. The two ends `i = i0 | i = i1` leave the interior open.
 
+A side on `i = i1` covers `i = i1 & j = i0`. The checker still checks both
+sides on their overlap, including the interior of the lines. It keeps only
+the covering side in the normal form. This also applies to `Glue` systems
+and to faces that become redundant after substitution.
+
 In this square of paths, the two opposite corners follow `p` at every
 position along `k`. The other two corners use the filler of the empty box.
 
