@@ -705,6 +705,17 @@ binder is ordinary. `d 0` denotes the nearest binder when it is a dimension.
 Both kinds of binder count toward the index. For example, `pi bool path
 bool v 0 v 0` represents `(x: Bool) -> Path(Bool, x, x)`.
 
+A long expression can name a repeated part with `save 7 term` and
+refer to it later with `use 7`. For example, `path bool save 7 true use 7`
+has the same endpoints as `path bool true true`. Each complete expression
+gets its own labels from 0 to 16,383. Labels in one proof cannot occur
+in the statement of another theorem. Forward, cyclic and duplicate
+definitions are rejected. A use needs the same number and kinds of
+binders and counts toward the nesting limit at its full expanded depth.
+Sharing preserves syntax. Reusing a checked result also requires the
+same domains, face assumptions, universes, signature and expected type.
+The goals file preserves the exact spelling of labels in statements.
+
 By default export requires a supported normal form for every entry theorem.
 Use `--theorem associative` with either export option on
 [`cubical_automation.jhp`](../examples/cubical_automation.jhp) to select

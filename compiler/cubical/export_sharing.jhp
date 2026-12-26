@@ -1,0 +1,120 @@
+// Preserve sharing within one expression only. An earlier proof must
+// never provide a subterm to a later statement in the reviewed goals.
+const CUBE_SHARE_BITS = 14
+const CUBE_SHARE_SLOTS = 1 << CUBE_SHARE_BITS
+
+struct CubeScope {
+    outer: *CubeScope
+    variable: *Term
+}
+
+struct CubeOccurrence {
+    term: *Term
+    scope: *CubeScope
+    depth: i64
+    offset: i64
+    number: i64
+    next: *CubeOccurrence
+}
+
+struct CubeSharing {
+    start: i64
+    mem: *Arena
+    slots: **CubeOccurrence
+    scopes: [61]*CubeScope
+    count: i64
+    first: *CubeOccurrence
+    last: *CubeOccurrence
+}
+
+fn cube_scope(s: *CubeSharing, depth: i64, x: *Term) {
+    let scope = alloc_one(CubeScope, s.mem)
+    scope.outer = s.scopes[depth]
+    scope.variable = x
+    s.scopes[depth + 1] = scope
+}
+
+// De Bruijn indices must agree for every free variable. Unrelated
+// binders may differ in name but must keep their interval/term kind.
+fn cube_same_scope(t: *Term, saved: *CubeScope, current: *CubeScope) -> bool {
+    var a = saved
+    var b = current
+    while a != b {
+        let x = a.variable
+        let y = b.variable
+        if x != y {
+            if (x != null && x.kind == K_DIM) != (y != null && y.kind == K_DIM) { return false }
+            if (x != null && k_free(null, t, x)) || (y != null && k_free(null, t, y)) { return false }
+        }
+        a = a.outer
+        b = b.outer
+    }
+    true
+}
+
+fn cube_seen(w: *CubeExport, t: *Term) -> bool {
+    let s = w.sharing
+    // Leave small expressions readable. Dimensions and explicit level
+    // spines have their own grammars and are never shared directly.
+    if w.output.len - s.start < 4096 || t.height < 5 || t.kind == K_UNIV ||
+        t.kind == K_REV || t.kind == K_MEET || t.kind == K_JOIN { return false }
+    if s.mem == null {
+        s.mem = arena()
+        s.slots = alloc_array(*CubeOccurrence, s.mem, CUBE_SHARE_SLOTS)
+        var i = 0
+        while i < w.size { cube_scope(s, i, w.binders[i]); i += 1 }
+    }
+    let hash = t.node_id * 2654435761 + w.size * 2246822519
+    let id = (hash >> (32 - CUBE_SHARE_BITS)) & (CUBE_SHARE_SLOTS - 1)
+    let found = s.slots[id]
+    let scope = s.scopes[w.size]
+    if found != null && found.term == t && found.depth == w.size && cube_same_scope(t, found.scope, scope) {
+        if found.number == 0 {
+            if s.count == CUBE_SHARE_SLOTS { return false }
+            s.count += 1
+            found.number = s.count
+        }
+        append_string(w.output, " use")
+        cube_number(w.output, found.number - 1)
+        return true
+    }
+    let item = alloc_one(CubeOccurrence, s.mem)
+    item.term = t
+    item.scope = scope
+    item.depth = w.size
+    item.offset = w.output.len
+    if s.first == null { s.first = item } else { s.last.next = item }
+    s.last = item
+    s.slots[id] = item
+    false
+}
+
+// Insert a label only if a second occurrence actually used it. The
+// markers are already ordered by offset, including nested expressions.
+fn cube_root(w: *CubeExport, t: *Term, depth: i64) {
+    let outer = w.sharing
+    let b = w.output
+    var s = zeroed(CubeSharing)
+    s.start = b.len
+    w.sharing = &s
+    cube_expr(w, t, depth)
+    w.sharing = outer
+    if s.count != 0 {
+        let out = buffer(s.mem)
+        var pos = s.start
+        var item = s.first
+        while item != null {
+            if item.number != 0 {
+                append(out, b.data + pos, item.offset - pos)
+                append_string(out, " save")
+                cube_number(out, item.number - 1)
+                pos = item.offset
+            }
+            item = item.next
+        }
+        append(out, b.data + pos, b.len - pos)
+        b.len = s.start
+        append(b, out.data, out.len)
+    }
+    if s.mem != null { release(s.mem) }
+}
