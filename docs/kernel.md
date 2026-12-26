@@ -861,7 +861,12 @@ each scope and checks that a removed index is absent. For a call `f(x, y, h)` wi
 the third argument, then substitutes the checked arguments into the
 result together. This avoids building a copy of a large result after
 each argument. If a result must reduce to expose the next function
-type, it performs the pending substitutions first.
+type, it performs the pending substitutions first. If a result mentions
+just one argument and that argument is a variable, the checker can
+rename it directly. For instance, a result that depends only on
+`y` can reuse this renaming for several choices of `x` and `h`.
+Local binders stay in scope and an interval axis is never treated
+as an ordinary variable.
 When substitution only renumbers the faces of a box, the checker can
 reuse unchanged sides. Each new argument is still restricted to the
 appropriate face. Substitution that can split or merge faces rebuilds

@@ -19,6 +19,7 @@ fn binds(tag: i64) -> bool {
 fn include_child(t: *Expr, x: *Expr, binder: bool) {
     if x == null { return }
     t.free = t.free | (x.free >> (binder as i64))
+    t.axes = t.axes | (x.axes >> (binder as i64))
     if x.height >= t.height {
         t.height = x.height + 1
         if t.height > 240 { fatal("cubical normal form too deep") }
@@ -156,6 +157,7 @@ struct Change {
     op: i64
     delta: i64
     value: *Expr
+    args: **Expr
     on: i64
     off: i64
 }
@@ -179,12 +181,13 @@ fn plug(k: *State, t: *Expr, x: *Expr) -> *Expr {
 // Substitute a prefix of a dependent telescope in one traversal. The
 // neutral application itself stores the checked arguments in reverse
 // order, so its identity and the count also key the reduction cache.
-fn specialize_spine(k: *State, t: *Expr, value: *Expr, count: i64) -> *Expr {
+fn specialize_spine(k: *State, t: *Expr, value: *Expr, count: i64, args: **Expr) -> *Expr {
     if count == 0 || t.free == 0 { return t }
     if count == 1 { return plug(k, t, value.b) }
     var s = zeroed(Change)
     s.op = SPINE
     s.delta = -count
+    s.args = args
     s.value = value
     rewrite(k, t, &s, 0)
 }
@@ -380,6 +383,7 @@ fn with_edges(k: *State, kind: i64, family: *Expr, base: *Expr, sides: *Edge) ->
     while e != null {
         include_child(t, e.body, binder)
         t.free = t.free | e.face.on | e.face.off
+        t.axes = t.axes | e.face.on | e.face.off
         e = e.next
     }
     promote(bucket, RECENT - 1, t)
@@ -465,11 +469,12 @@ fn rewrite(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     let free = t.free >> depth
     if free == 0 { return t }
     if s.op == FACE {
-        if (free & (s.on | s.off)) == 0 { return t }
+        let axes = t.axes >> depth
+        if (axes & (s.on | s.off)) == 0 { return t }
         // Ignore conditions on axes that cannot occur in this subterm.
         var local = *s
-        local.on = s.on & free
-        local.off = s.off & free
+        local.on = s.on & axes
+        local.off = s.off & axes
         return rewrite_at(k, t, &local, depth)
     }
     // When all substituted variables are absent, every choice of
@@ -479,6 +484,29 @@ fn rewrite(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
         drop.op = SHIFT
         drop.delta = s.delta
         return rewrite_at(k, t, &drop, shift_depth(t, depth))
+    }
+    // A term that mentions only one argument can ignore every other
+    // argument in this spine. Replacing that argument by a variable
+    // only renames it. Keep the inner binders and all axes fixed.
+    if (s.op == SPINE || s.op == PLUG) && (free & (free - 1)) == 0 && (t.axes >> depth) == 0 {
+        var index = 0
+        while (free >> index) > 1 { index += 1 }
+        var value = s.value
+        if s.op == SPINE { value = s.args[index] }
+        if value.kind == VAR {
+            if value.index == index { return t }
+            var move = zeroed(Change)
+            move.op = SHIFT
+            move.delta = value.index - index
+            return rewrite_at(k, t, &move, shift_depth(t, depth))
+        }
+        if index == 0 && s.op == SPINE {
+            var single = zeroed(Change)
+            single.op = PLUG
+            single.delta = -1
+            single.value = value
+            return rewrite_at(k, t, &single, depth)
+        }
     }
     if s.op == SHIFT {
         if s.delta < 0 && (free & ((1 << -s.delta) - 1)) != 0 {
@@ -550,6 +578,9 @@ fn rewrite_cached(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
         slot.revision = k.revision
         slot.parameters = k.parameters
         slot.change = *s
+        // The neutral application alone determines its arguments.
+        // Never keep a pointer to the caller's scratch array.
+        slot.change.args = null
         slot.result = out
     }
     out
@@ -662,14 +693,7 @@ fn transform(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
         if s.op == SPINE && t.index - depth < -s.delta {
             // The most recent argument replaces the nearest binder. All
             // arguments already live in the caller's context.
-            var p = s.value
-            var n = t.index - depth
-            while n > 0 {
-                step(k)
-                p = p.a
-                n -= 1
-            }
-            return shift(k, p.b, depth)
+            return shift(k, s.args[t.index - depth], depth)
         }
         if t.index + s.delta < depth { fatal("free variable escaped a cubical binder") }
         return variable(k, t.index + s.delta)
