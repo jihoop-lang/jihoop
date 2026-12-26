@@ -489,7 +489,50 @@ fn rewrite(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     rewrite_at(k, t, s, depth)
 }
 
+// Record one exact renaming t = shift(source, delta, depth). Keeping
+// the same cutoff fixes which indices are local. Both sides have
+// already passed the scope and capture checks at the original cutoff.
+// A single lookup suffices even when both directions are present.
+struct ShiftSource {
+    term: *Expr
+    source: *Expr
+    depth: i64
+    delta: i64
+}
+
+const SHIFT_SOURCE_BITS = 16
+const SHIFT_SOURCE_SLOTS = 1 << SHIFT_SOURCE_BITS
+
+fn shift_source(k: *State, t: *Expr, depth: i64) -> *ShiftSource {
+    let hash = t.serial * 2654435761 + depth * 2246822519
+    k.shift_sources + ((hash >> (32 - SHIFT_SOURCE_BITS)) & (SHIFT_SOURCE_SLOTS - 1))
+}
+
 fn rewrite_at(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
+    if s.op != SHIFT || k.work < 4096 { return rewrite_cached(k, t, s, depth) }
+    if k.shift_sources == null { k.shift_sources = alloc_array(ShiftSource, k.mem, SHIFT_SOURCE_SLOTS) }
+    let memo = shift_source(k, t, depth)
+    var src = t
+    var local = *s
+    // A different cutoff may move some of the old local variables.
+    if memo.term == t && memo.depth == depth {
+        local.delta += memo.delta
+        src = memo.source
+        if local.delta == 0 { step(k); return src }
+    }
+    let out = rewrite_cached(k, src, &local, depth)
+    if out.kind != src.kind || out.free != moved(src.free, local.delta, depth) { fatal("cubical renaming mismatch") }
+    if out != src {
+        let slot = shift_source(k, out, depth)
+        slot.term = out
+        slot.source = src
+        slot.depth = depth
+        slot.delta = local.delta
+    }
+    out
+}
+
+fn rewrite_cached(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     step(k)
     let slot = change_slot(k, t, s, depth)
     if slot != null && slot.term == t && slot.depth == depth && slot.revision == k.revision &&
@@ -602,7 +645,7 @@ fn transform_edges(k: *State, edges: *Edge, s: *Change, depth: i64, line: bool) 
         let face = if on == e.face.on && off == e.face.off { e.face } else { clause(k, on, off, null) }
         let value = rewrite(k, e.body, s, depth + bound)
         // A substituted argument can introduce an axis of this side.
-        let local = restrict(k, value, on << bound, off << bound)
+        let local = if s.op == SHIFT { value } else { restrict(k, value, on << bound, off << bound) }
         result = finished_side(k, e, face, local, result)
     }
     result
@@ -638,6 +681,12 @@ fn transform(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     if composition || tag == SYSTEM || tag == VALUE || tag == OUT {
         var sides: *Edge = null
         if t.edges != null { sides = transform_edges(k, t.edges, s, depth, composition) }
+        // Inserting or removing unused binders preserves side order
+        // and all overlaps. It introduces no new reduction.
+        if s.op == SHIFT {
+            if sides == null { return shared(k, tag, t.index, a, b, null, null) }
+            return with_edges(k, tag, a, b, sides)
+        }
         if tag == CAP { return cap(k, a, b, sides) }
         if !composition { return glued(k, tag, a, b, sides) }
         return box(k, tag, a, b, sides)
@@ -645,6 +694,9 @@ fn transform(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     let c = rewrite(k, t.c, s, depth)
     let d = rewrite(k, t.d, s, depth + ((tag == CASE || tag == SWITCH) as i64))
     if a == t.a && b == t.b && c == t.c && d == t.d { return t }
+    // A shift only renames free variables. Keep the checked constructor
+    // and payload, including opcodes and the focus of an induction.
+    if s.op == SHIFT { return shared(k, tag, t.index, a, b, c, d) }
     if tag == INDUCTION { return induct(k, a, b, c, null, 0) }
     if tag == INDUCTIVE || tag == CONSTRUCTOR || tag == CLAUSE || tag == MOTIVE || tag == FOCUS {
         return indexed(k, tag, t.index, a, b, c)

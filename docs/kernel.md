@@ -845,8 +845,11 @@ in its own scope and checks it against the local type. It keeps checked
 normal forms in a separate table. It can reuse a substitution at the
 same binder depth, with the same argument and face restriction. Two
 shifts by the same distance can share a result when they affect
-exactly the same free indices. Removing a binder still requires that
-its index be absent. For a call `f(x, y, h)` with
+exactly the same free indices. When two successive shifts keep the
+same local binders, their distances add. For example, introducing
+three unused arguments and then removing one moves an outer reference
+by two. A local path axis stays fixed. The checker still validates
+each scope and checks that a removed index is absent. For a call `f(x, y, h)` with
 `h : P(x, y)`, it checks `x` and `y` in order, specializes `P` for
 the third argument, then substitutes the checked arguments into the
 result together. This avoids building a copy of a large result after
