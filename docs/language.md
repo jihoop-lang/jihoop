@@ -25,6 +25,20 @@ With `import std.io` or `import "@std/io.jhp" as io` you would call `io.print_in
 expose a declaration and `pub import` to forward an imported name.
 See [modules and visibility](modules.md) for examples.
 
+In the entry file you can leave out `fn main() {` and the matching
+`}`. Put the calls and local bindings after the declarations. For example,
+save these two lines and run `jihoop run demo.jhp`.
+
+```text
+import std.io
+io.println("Hello, jihoop!")
+```
+
+The compiler treats the statements as the body of a zero-argument
+`main` that exits with status zero. Its local names stay in that body.
+Imported files contain declarations only. Use an explicit entry when
+you need arguments, an exit code or a custom `_start`.
+
 A [package alias](packages.md) such as `@math` selects a directory.
 Relative paths start beside the file that mentions them. Native hosts
 also accept absolute paths. The [target](targets.md) can select a
