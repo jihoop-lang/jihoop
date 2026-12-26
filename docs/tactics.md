@@ -352,6 +352,28 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 - `funext x` turns a path of functions into a pointwise path at a fresh
   argument `x`. The domain must be fixed. The codomain may depend on
   the argument and the path dimension.
+- `funext (x, y, p)` handles an argument whose type changes along `P`.
+  It introduces `x: P(i0)`, `y: P(i1)` and `p: PathP(P, x, y)`.
+  Parentheses group one argument. Use `funext x y` for two fixed arguments
+  or `funext x (u, v, p)` to mix the two forms.
+
+```jihoop check
+theorem sections.{u, v}(A: Type.{u}, B: Type.{u}, P: Path(Type.{u}, A, B),
+    F: A -> Type.{v}, G: B -> Type.{v}, Q: PathP(path i => P(i) -> Type.{v}, F, G),
+    f: (x: A) -> F(x), g: (y: B) -> G(y),
+    h: (x: A) -> (y: B) -> (s: PathP(P, x, y)) -> PathP(path i => Q(i, s(i)), f(x), g(y)))
+    -> PathP(path i => (z: P(i)) -> Q(i, z), f, g) by {
+    funext (x, y, p)
+    exact h(x, y, p)
+}
+```
+
+Here the pointwise goal follows `Q(i, p(i))` from `f(x)` to `g(y)`.
+`ext (x, y, p)` introduces the same variables. On a moving domain, `ext`
+alone leaves the whole pointwise statement, so `ext; exact h` also works.
+`aesop` and `cubical` can search for that statement. The proof fills a
+square of arguments, then transports the result back along its diagonal
+when the codomain depends on the argument.
 
 ## Path induction and extensionality
 

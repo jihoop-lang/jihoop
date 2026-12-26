@@ -344,6 +344,27 @@ theorem pointwise(A: Type, B: A -> Type, f: (x: A) -> B(x), g: (x: A) -> B(x),
 - `symm`은 목표의 방향을 뒤집습니다. `PathP`에서는 타입족도 뒤집습니다.
 - `funext x`는 함수 사이의 경로를 새 인자 `x`에서의 점별 경로로 바꿉니다.
   정의역은 고정되어야 합니다. 공역은 인자와 경로 차원에 의존할 수 있습니다.
+- `funext (x, y, p)`는 인자의 타입이 `P`를 따라 변할 때 씁니다.
+  `x: P(i0)`, `y: P(i1)`, `p: PathP(P, x, y)`를 도입합니다. 괄호 한 쌍은
+  인자 하나를 나타냅니다. 두 인자의 타입이 고정되면 `funext x y`,
+  둘째 인자의 타입만 변하면 `funext x (u, v, p)`를 씁니다.
+
+```jihoop check
+theorem sections.{u, v}(A: Type.{u}, B: Type.{u}, P: Path(Type.{u}, A, B),
+    F: A -> Type.{v}, G: B -> Type.{v}, Q: PathP(path i => P(i) -> Type.{v}, F, G),
+    f: (x: A) -> F(x), g: (y: B) -> G(y),
+    h: (x: A) -> (y: B) -> (s: PathP(P, x, y)) -> PathP(path i => Q(i, s(i)), f(x), g(y)))
+    -> PathP(path i => (z: P(i)) -> Q(i, z), f, g) by {
+    funext (x, y, p)
+    exact h(x, y, p)
+}
+```
+
+점별 목표는 `Q(i, p(i))`를 따라 `f(x)`에서 `g(y)`까지 가는 경로입니다.
+`ext (x, y, p)`도 같은 변수를 도입합니다. 정의역이 변할 때 `ext`만 쓰면
+점별 명제 전체를 목표로 남기므로 `ext; exact h`로도 증명할 수 있습니다.
+`aesop`과 `cubical`도 이 명제를 탐색합니다. 전술은 인자의 정사각형을
+채우고, 공역이 인자에 의존하면 그 대각선을 거슬러 결과를 운반합니다.
 
 ## 경로 귀납법과 외연성
 
