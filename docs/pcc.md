@@ -248,9 +248,10 @@ proved correct by this procedure.
 out/jihoop check --offline proof/theorems/balance.jhp
 out/jihoop check --offline proof/theorems/avl_minimum.jhp
 out/jihoop check --offline proof/theorems/balanced_sets.jhp
+out/jihoop check --offline proof/theorems/rb_top_correct.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors
+jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors rb-top-errors
 ```
 
 [The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
@@ -331,6 +332,28 @@ black height on all paths. `sameDirect` proves equal lookup results
 for direct AVL and red-black deletion interleaved with insertions after
 building from any initial key list. The mutable red-black implementation
 repairs on descent, so its shape can differ from the bottom-up model.
+
+The [top-down red-black model](../proof/theorems/rb_top.jhp) follows
+the library's choice of repairs. After an initial lookup, a missing key
+leaves the tree unchanged. For a present key each plan names the child,
+the key passed to the recursive call and the surrounding nodes retained
+for repair. A [black 3-node](../proof/theorems/rb_top_black.jhp) descends
+into a red pair and returns a black root. A loan from the left can expose
+a temporary red right link. The proof establishes that the query is at
+least the black key in that case. A [red root](../proof/theorems/rb_top_red.jhp)
+can return either color at unchanged black height. At most one black
+3-node step separates successive red calls, so induction on black height
+suffices.
+
+[The correctness proof](../proof/theorems/rb_top_correct.jhp) derives
+membership at each recursive call. When replacing a separator, the
+[minimum lemma](../proof/theorems/tree_minimum.jhp) shows that prepending
+the leftmost key to the shortened traversal restores the full sequence.
+`topKeys`, `orderedTop`, `balancedTop` and `topQuery` prove the filter,
+order, color, height and lookup laws. `sameTop` compares the top-down and
+bottom-up algorithms after any edit history on the same ordered set.
+In `tree-edits/rb-cases`, deleting 0 from a ten-key tree leaves different
+roots, 6 and 4 respectively, with the same keys.
 
 ## Relate mutable Core to the tree models
 

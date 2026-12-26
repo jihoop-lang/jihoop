@@ -234,9 +234,10 @@ Core 규칙, 명령 해석기와 대상 ABI를 신뢰하며 컴파일러 전체�
 out/jihoop check --offline proof/theorems/balance.jhp
 out/jihoop check --offline proof/theorems/avl_minimum.jhp
 out/jihoop check --offline proof/theorems/balanced_sets.jhp
+out/jihoop check --offline proof/theorems/rb_top_correct.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors
+jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors rb-top-errors
 ```
 
 [균형 트리 모델](../../proof/theorems/balance.jhp)은 AVL 트리의 높이와
@@ -316,6 +317,27 @@ jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors
 목록에서 시작해 삽입과 직접 삭제를 섞어도 AVL 트리와 레드 블랙 트리의
 조회 결과가 일치함을 증명합니다. 가변 레드 블랙 구현은 내려가면서 균형을
 복구하므로 아래에서 위로 복구하는 모델과 모양이 달라질 수 있습니다.
+
+[하향식 레드 블랙 모델](../../proof/theorems/rb_top.jhp)은 라이브러리와
+같은 방식으로 균형을 복구합니다. 먼저 조회해서 키가 없으면 트리를 그대로
+둡니다. 키가 있으면 각 단계에서 어떤 자식과 키를 재귀 호출에 넘기고
+복구를 위해 어떤 노드를 남기는지 기록합니다.
+[검은 3-노드](../../proof/theorems/rb_top_black.jhp)는 빨간 노드로 내려가
+검은 루트를 반환합니다. 왼쪽에서 키를 빌리면 오른쪽에 잠시 빨간 링크가
+생길 수 있습니다. 이때 조회 키가 검은 노드의 키 이상임을 증명합니다.
+[빨간 루트](../../proof/theorems/rb_top_red.jhp)는 검은 높이를 유지하며
+두 색 중 하나를 반환합니다. 빨간 루트에 대한 재귀 호출 사이에는 검은
+3-노드 처리가 최대 한 번만 있으므로 검은 높이에 대한 귀납법을 씁니다.
+
+[정확성 증명](../../proof/theorems/rb_top_correct.jhp)은 매번 재귀를
+호출할 부분 트리에 대상 키가 있음을 보입니다. 구분 키를 교체할 때는
+[최솟값 보조 정리](../../proof/theorems/tree_minimum.jhp)를 이용합니다.
+짧아진 순회 결과의 맨 앞에 가장 왼쪽 키를 붙이면 원래 순서열이 복원됩니다.
+`topKeys`, `orderedTop`, `balancedTop`, `topQuery`가 필터, 정렬, 색,
+높이, 조회에 관한 성질을 증명합니다. `sameTop`은 같은 정렬 집합에서
+임의의 갱신 기록을 적용한 하향식 알고리즘과 상향식 알고리즘의 조회 결과를
+비교합니다. `tree-edits/rb-cases`에서 키가 열 개인 트리에서 0을 지우면
+두 결과의 루트는 각각 6과 4이고 남은 키는 같습니다.
 
 ## 가변 트리의 Core와 함수형 모델 비교
 
