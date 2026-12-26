@@ -232,9 +232,10 @@ Core 규칙, 명령 해석기와 대상 ABI를 신뢰하며 컴파일러 전체�
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/ordered_insert.jhp
+out/jihoop check --offline proof/theorems/edits.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
+jbuild test tree-edits tree-edit-errors
 ```
 
 [균형 트리 모델](../../proof/theorems/balance.jhp)은 AVL 트리의 높이와
@@ -274,6 +275,15 @@ jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
 결과 트리는 자체 정렬 증명을 갖고 있어 다음 갱신에 바로 쓸 수 있습니다.
 `sameQueries`는 중복 키를 포함한 임의의 유한한 목록을 삽입해도 두 구현의
 조회 결과가 같음을 증명합니다.
+
+[삽입과 삭제를 섞은 기록](../../proof/theorems/edits.jhp)은 검증된 임의의
+집합에서 시작합니다. 함수형 삭제 명세는 전체 순회에서 해당 키를 거르고
+남은 키로 균형 트리를 다시 만듭니다. `queryRemoveA`와 `queryRemoveB`는
+삭제한 키가 사라지고 다른 모든 조회 결과는 유지됨을 보입니다.
+`sameEdits`는 임의의 유한한 삽입 및 삭제 기록을 다룹니다. 처음에 어떤
+키의 조회 결과가 같은 두 집합은 같은 기록을 적용한 뒤에도 결과가 같습니다.
+그 키를 갱신했다면 가장 최근 연산이 답을 결정합니다. 이 모델은 삭제할 때마다
+집합을 다시 만들며 가변 라이브러리는 해당 경로를 따라 부분적으로 복구합니다.
 
 ## 가변 트리의 Core와 함수형 모델 비교
 
@@ -317,7 +327,8 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 테스트는 이를 `proof/theorems/balance.jhp`에 나누어 붙입니다. 커널은
 함수형 삽입을 계산하고 실제 힙에서 읽은 모든 키, 연결 구조와 색을 대조합니다.
 입력 노드 8개까지 검사합니다. 기계 의미론에서 가변 자료구조의 전체 갱신
-과정을 유도하는 커널 증명과 삭제의 정확성에 대한 일반 증명은 남아 있습니다.
+과정을 유도하는 커널 증명과 라이브러리의 제자리 삭제에 대한 일반 증명은
+남아 있습니다.
 
 ## 컴파일러 모델
 

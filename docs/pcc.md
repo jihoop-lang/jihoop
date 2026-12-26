@@ -246,9 +246,10 @@ proved correct by this procedure.
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/ordered_insert.jhp
+out/jihoop check --offline proof/theorems/edits.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
+jbuild test tree-edits tree-edit-errors
 ```
 
 [The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
@@ -289,6 +290,15 @@ ordered witness for each descent and carries its order across repairs.
 the input. The result comes with its own proof, ready for another update.
 `sameQueries` proves both implementations give identical fast lookup
 results after inserting any finite list of keys, including duplicates.
+
+[Mixed edits](../proof/theorems/edits.jhp) start from an arbitrary
+certified set. The functional deletion specification filters the full
+traversal and rebuilds a balanced set. `queryRemoveA` and `queryRemoveB`
+prove the selected key is absent and all other answers are unchanged.
+`sameEdits` covers any finite history of insertions and deletions.
+Two sets that initially agree on a query still agree afterwards, with
+the last edit to that key determining the answer. This model rebuilds
+the set on each deletion. The mutable library uses local repairs.
 
 ## Relate mutable Core to the tree models
 
@@ -336,8 +346,8 @@ below. The test appends them in batches to `proof/theorems/balance.jhp`.
 For each concrete insertion, the kernel reduces the functional insertion
 and compares every key, link shape and color with the reified heap.
 This covers inputs through eight nodes. A kernel proof of complete
-mutable updates from machine semantics and a general proof of deletion
-correctness remain open.
+mutable updates from machine semantics and a general proof for the
+library's in-place deletion algorithms remain open.
 
 ## Compiler model
 
