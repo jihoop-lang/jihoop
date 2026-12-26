@@ -822,6 +822,27 @@ line in the open family. The [record example](../examples/dependent_congruence.j
 uses three dependent fields and shows how a constructor's parameter
 and index can change together.
 
+When the functions differ, supply a path `h` between them. For a goal
+from `f(x)` to `g(y)`, `congr h` asks for the argument path in the
+domain of `h`. This gives the pointwise direction of `funext`.
+
+```jihoop check
+theorem action(A: Type, B: Type, P: Path(Type, A, B), F: A -> Type, G: B -> Type,
+    Q: PathP(path i => P(i) -> Type, F, G), f: (x: A) -> F(x), g: (y: B) -> G(y),
+    h: PathP(path i => (u: P(i)) -> Q(i, u), f, g), x: A, y: B, p: PathP(P, x, y))
+    -> PathP(path i => Q(i, p(i)), f(x), g(y)) by {
+    congr h
+    exact p
+}
+```
+
+The proof is `path i => h(i, p(i))`. To go backwards, use `symm` before
+`congr h`. The same tactic can project a path of pairs or evaluate a path
+of paths at one fixed dimension. For `snd`, the second component follows
+`fst(h(i))`. The applications, projections or evaluations must still be
+visible after normalization. `cubical` and `aesop` can find the relevant
+local paths in either direction and check the whole result family.
+
 `simp [lemma, <- p]` repeatedly rewrites using the listed equations,
 then visible local paths. An explicit direction overrides the local
 default. The simplifier can instantiate a parameterized local equation

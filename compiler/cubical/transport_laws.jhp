@@ -129,36 +129,85 @@ fn rewrite_path(q: *Logic, step: *Syntax) -> *Judgment {
     return path
 }
 
-// For a dependent map f and a path p, check the entire open family
-// before proposing path i => f(p(i)). Agreeing at i0 and i1 is not enough.
-fn mapped_section(q: *Logic, t: *Token, ty: *Term, search: *ProofSearch) -> *Syntax {
+// A local argument path must have the requested family and induce the
+// requested result at an open dimension. Try both directions even on
+// loops, since equality of the endpoints does not choose an orientation.
+fn section_argument(q: *Logic, line: *Syntax, ty: *Term, f: *Term, search: *ProofSearch) -> *Syntax {
     let k = q.k
-    let x = ty.b
-    let y = ty.c
-    if x.kind != K_APP || y.kind != K_APP || !k_same(k, x.a, y.a) { return null }
-    let f = candidate_type(q, x.a)
-    if f == null || f.kind != K_PI { return null }
+    let x = ty.b.b
+    let y = ty.c.b
+    if !k_free(k, f.b, ty.x) && k_same(k, x, y) && k_same(k, k_sub(k, f.a, f.x, x), ty.a) {
+        return quote_term(q, line.site, x)
+    }
+    let input = k_bind(k, K_PATH, ty.x, f.b, x, y)
+    let rev = dim_not(k, ty.x)
+    let inverse = k_bind(k, K_PATH, ty.x, k_sub(k, f.b, ty.x, rev), y, x)
     var it = q.locals
     while it != null {
         let a = it
         it = it.next
         let p = a.term.ty
-        if p == null || !constant_equation(k, p) || !k_same(k, p.a, f.b) ||
-            !search_assumption(q, search, a) { continue }
-        var back = false
-        if !k_same(k, p.b, x.b) || !k_same(k, p.c, y.b) ||
-            !k_same(k, k_sub(k, f.a, f.x, k_at(k, a.term.val, ty.x, p)), ty.a) {
-            if !k_same(k, p.c, x.b) || !k_same(k, p.b, y.b) { continue }
-            let value = k_at(k, a.term.val, dim_not(k, ty.x), p)
-            if !k_same(k, k_sub(k, f.a, f.x, value), ty.a) { continue }
-            back = true
+        if p == null || p.kind != K_PATH || !search_assumption(q, search, a) { continue }
+        if k_same(k, p, input) && k_same(k, k_sub(k, f.a, f.x, k_at(k, a.term.val, ty.x, p)), ty.a) {
+            return proof_at(q, a.name, line.name, false)
         }
-        let line = syntax(q.compiler, S_LINE, t)
-        line.name = proof_token(q, t, "$map")
-        line.a = syntax(q.compiler, S_CALL, t)
-        line.a.a = quote_term(q, t, x.a)
-        line.a.b = proof_at(q, a.name, line.name, back)
-        return line
+        if k_same(k, p, inverse) && k_same(k, k_sub(k, f.a, f.x, k_at(k, a.term.val, rev, p)), ty.a) {
+            return proof_at(q, a.name, line.name, true)
+        }
+    }
+    return null
+}
+
+fn observed_section(q: *Logic, line: *Syntax, ty: *Term, a: *Assumption, back: bool, search: *ProofSearch) -> bool {
+    let k = q.k
+    let f = section_head(k, ty, a.term.ty, back)
+    if f == null { return false }
+    var arg: *Syntax = null
+    if f.kind == K_PI {
+        arg = section_argument(q, line, ty, f, search)
+        if arg == null { return false }
+    } else {
+        var result = f.b
+        if f.kind == K_PATH { result = k_sub(k, f.a, f.x, ty.b.b) }
+        if ty.b.kind == K_SND {
+            let i = if back { dim_not(k, ty.x) } else { ty.x }
+            let pair = k_at(k, a.term.val, i, a.term.ty)
+            result = k_sub(k, f.a, f.x, k_proj(k, K_FST, pair))
+        }
+        if !k_same(k, result, ty.a) { return false }
+    }
+    observe_section(q, line, ty.b, syntax(q.compiler, S_NAME, a.name), back, arg)
+    return true
+}
+
+fn mapped_section(q: *Logic, t: *Token, ty: *Term, search: *ProofSearch) -> *Syntax {
+    let x = ty.b
+    let y = ty.c
+    if x.kind != y.kind || (x.kind != K_APP && x.kind != K_AT && x.kind != K_FST && x.kind != K_SND) {
+        return null
+    }
+    let line = syntax(q.compiler, S_LINE, t)
+    line.name = proof_token(q, t, "$map")
+    if x.kind == K_APP && k_same(q.k, x.a, y.a) {
+        let f = candidate_type(q, x.a)
+        if f != null && f.kind == K_PI {
+            let arg = section_argument(q, line, ty, f, search)
+            if arg != null {
+                line.a = syntax(q.compiler, S_CALL, t)
+                line.a.a = quote_term(q, t, x.a)
+                line.a.b = arg
+                return line
+            }
+        }
+    }
+    var it = q.locals
+    while it != null {
+        let a = it
+        it = it.next
+        if a.term.ty == null || a.term.ty.kind != K_PATH || !search_assumption(q, search, a) { continue }
+        if observed_section(q, line, ty, a, false, search) || observed_section(q, line, ty, a, true, search) {
+            return line
+        }
     }
     return null
 }
@@ -220,11 +269,9 @@ fn transport_comparison(q: *Logic, t: *Token, ty: *Term, search: *ProofSearch, b
 }
 
 fn transport_law(q: *Logic, t: *Token, wanted: *Term, search: *ProofSearch) -> *Syntax {
-    if !constant_equation(q.k, wanted) {
-        let edge = mapped_section(q, t, wanted, search)
-        if edge != null { return edge }
-        return section_from_endpoint(q, t, wanted, search)
-    }
+    let edge = mapped_section(q, t, wanted, search)
+    if edge != null { return edge }
+    if !constant_equation(q.k, wanted) { return section_from_endpoint(q, t, wanted, search) }
     let forward = transport_comparison(q, t, wanted, search, false)
     if forward != null { return forward }
     let back = transport_comparison(q, t, wanted, search, true)

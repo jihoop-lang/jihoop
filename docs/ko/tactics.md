@@ -800,6 +800,28 @@ theorem read(A: Type, B: A -> Type, C: Type, f: (x: A) -> B(x) -> C,
 의존 필드 세 개를 사용하고 생성자의 매개변수와 인덱스가 함께 변하는
 경우도 보여 줍니다.
 
+서로 다른 함수 `f`와 `g` 사이의 경로 `h`가 있으면 `congr h`를 씁니다.
+`f(x)`에서 `g(y)`로 가는 목표에서 이 전술은 `h`의 정의역을 따라
+`x`에서 `y`로 가는 경로를 요청합니다. 이렇게 `funext`와 반대로
+함수의 경로에서 점별 경로를 얻을 수 있습니다.
+
+```jihoop check
+theorem action(A: Type, B: Type, P: Path(Type, A, B), F: A -> Type, G: B -> Type,
+    Q: PathP(path i => P(i) -> Type, F, G), f: (x: A) -> F(x), g: (y: B) -> G(y),
+    h: PathP(path i => (u: P(i)) -> Q(i, u), f, g), x: A, y: B, p: PathP(P, x, y))
+    -> PathP(path i => Q(i, p(i)), f(x), g(y)) by {
+    congr h
+    exact p
+}
+```
+
+증명 항은 `path i => h(i, p(i))`입니다. 반대로 가려면 `congr h` 앞에
+`symm`을 쓰세요. 같은 전술로 쌍 경로의 각 성분을 사영하거나 경로 사이의
+경로를 고정된 차원에서 평가할 수 있습니다. `snd`의 경우 둘째 성분은
+`fst(h(i))`를 따라갑니다. 정규화 뒤에도 양 끝점에 함수 적용, 사영 또는
+경로 평가가 남아 있어야 합니다. `cubical`과 `aesop`은 양방향으로
+지역 경로를 찾아 결과 타입족 전체가 맞는지 확인합니다.
+
 `simp [lemma, <- p]`는 지정한 등식과 현재 보이는 지역 경로를 순서대로 찾아
 반복해서 다시 씁니다. 방향을 직접 지정하면 지역 경로의 기본 방향보다
 우선합니다. 귀납 가정처럼 인자를 받는 지역 등식도 인자를 추론해서 적용합니다.
