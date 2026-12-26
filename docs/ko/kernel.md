@@ -363,6 +363,9 @@ out/jproof out/paths.jcube --show
 옆면을 내리고 밑면에서 합성한 뒤 도착점의 변을 따라 다시 채웁니다. 이동 내내
 유지되는 면에는 정사각형이 필요합니다. [정사각형 전체를 비교하는 예](../../tests/universe_replay.jhp)와
 `jbuild test cube-universe cube-cap`을 참고하세요.
+열린 타입에서도 `hcomp`와 `comp`를 구분합니다. `fixedBox`와 `movingBox`에서
+남은 차원을 고정하면 매개변수가 있는 귀납 타입이 나타나고, `comp`만
+매개변수 운반을 수행합니다.
 [Stored 생성자](../../tests/parameter_transport.jhp)에서 `F`와 `x`를 옮기면서
 `y: F(x)`도 함께 옮길 때 이 계산이 쓰입니다.
 

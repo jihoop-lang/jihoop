@@ -381,6 +381,9 @@ it returns the input. To cross a varying box the checker projects the
 start and the prescribed sides, composes in the base, then fills back up
 the target edge. A face that spans the entire movement requires a square.
 See [the full square](../tests/universe_replay.jhp) and `jbuild test cube-universe cube-cap`.
+Keep `hcomp` distinct from `comp` even at an open type. In `fixedBox`
+and `movingBox`, fixing the last dimension reveals a parameterized
+inductive type. Only `comp` performs a parameter transport there.
 This also lets the [Stored constructor](../tests/parameter_transport.jhp)
 move a field `y: F(x)` together with `F` and `x`.
 
