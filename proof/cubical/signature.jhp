@@ -1,17 +1,30 @@
 // A family header may refer to earlier declarations only. Its final
 // sort bounds each index and each constructor field, but not parameters.
-fn check_header(k: *State, c: *Context, h: *Inductive, t: *Expr) -> *Expr {
+fn check_header(k: *State, c: *Context, h: *Inductive, t: *Expr, recursive: i64) -> *Expr {
     if c.depth == h.params + h.indices { return type_of(k, c, t).value }
     let dom = type_of(k, c, t.b)
-    if h != h.root && mentions(k, dom.value, h.root.id) { fatal("recursive inductive header") }
-    if c.depth >= h.params && !same(k, maximum(k, dom.ty, h.universe), h.universe) {
-        fatal("inductive index exceeds declared universe")
-    }
-    if c.depth >= h.params && (dom.value.free >> (c.depth - h.params)) != 0 {
-        h.dependent_indices = true
+    let i = c.depth - h.params
+    var rec = false
+    if i >= 0 {
+        if !same(k, maximum(k, dom.ty, h.universe), h.universe) {
+            fatal("inductive index exceeds declared universe")
+        }
+        if (dom.value.free >> i) != 0 { h.dependent_indices = true }
+        // Only earlier type formers are in scope. Their indices may
+        // use the images of earlier inductive indices in this telescope.
+        if peer(k, h, dom.value) {
+            uniform(k, k.families[dom.value.index], dom.value, c.depth, recursive)
+            h.recursive_indices = h.recursive_indices | (1 << i)
+            rec = true
+        } else if (dom.value.free & recursive) != 0 || (h != h.root && mentions(k, dom.value, h.root.id)) {
+            fatal("nonstructural inductive index domain")
+        }
+    } else if h != h.root && mentions(k, dom.value, h.root.id) {
+        fatal("inductive parameter refers to its block")
     }
     var inner = enter(c, dom.value)
-    return node(k, PI, check_header(k, &inner, h, t.a), dom.value, null, null)
+    let mask = (recursive << 1) | (rec as i64)
+    return node(k, PI, check_header(k, &inner, h, t.a, mask), dom.value, null, null)
 }
 
 fn peer(k: *State, h: *Inductive, family: *Expr) -> bool {
@@ -50,8 +63,39 @@ fn uniform(k: *State, h: *Inductive, family: *Expr, depth: i64, recursive: i64) 
         i += 1
         p = p.b
     }
-    if family.c != null && ((family.c.free & recursive) != 0 || mentions(k, family.c, h.id)) {
-        fatal("inductive index depends on recursion")
+    p = family.c
+    var mask = h.recursive_indices
+    while p != null {
+        if (mask & 1) != 0 { structural_index(k, h, p.a, depth, recursive) }
+        else if (p.a.free & recursive) != 0 || mentions(k, p.a, h.id) {
+            fatal("inductive index depends on recursion")
+        }
+        p = p.b
+        mask = mask >> 1
+    }
+}
+
+// Every inductive index in a declaration must have an image in every
+// simultaneous elimination. Only earlier fields with hypotheses and
+// previously checked constructors are available at this point.
+fn structural_index(k: *State, h: *Inductive, value: *Expr, depth: i64, recursive: i64) {
+    step(k)
+    if value.kind == VAR && ((recursive >> value.index) & 1) != 0 { return }
+    var head = value
+    while head.kind == AT { head = head.a }
+    if head.kind != CONSTRUCTOR || !peer(k, h, head.a) {
+        fatal("expected an inductive index built from recursive inputs or earlier constructors")
+    }
+    uniform(k, k.families[head.a.index], head.a, depth, recursive)
+    var mask = h.cells[head.index].recursive
+    var field = head.b
+    while field != null {
+        if (mask & 1) != 0 { structural_index(k, h, field.a, depth, recursive) }
+        else if (field.a.free & recursive) != 0 || mentions(k, field.a, h.id) {
+            fatal("ordinary inductive index argument depends on recursion")
+        }
+        field = field.b
+        mask = mask >> 1
     }
 }
 
@@ -214,12 +258,13 @@ fn read_member(r: *Reader, root: *Inductive, count: *i64) -> *Inductive {
     }
     if sort.kind != SORT { fatal("inductive family must end in a universe") }
     h.universe = sort
+    if root != null &&
+        (h.params != root.params || h.levels != root.levels || !same(k, h.universe, root.universe)) {
+        fatal("mutual inductive header mismatch")
+    }
     var context = zeroed(Context)
-    h.header = check_header(k, &context, h, raw_header)
+    h.header = check_header(k, &context, h, raw_header, 0)
     if root != null {
-        if h.params != root.params || h.levels != root.levels || !same(k, h.universe, root.universe) {
-            fatal("mutual inductive header mismatch")
-        }
         var left = root.header
         var right = h.header
         j = 0

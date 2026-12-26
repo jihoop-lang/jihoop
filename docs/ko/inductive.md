@@ -63,6 +63,22 @@ theorem oneBit : Path(Type, environments(snoc(nil, boolean(nil))), Sigma(env: On
 }
 ```
 
+## 변수가 있는 함수 타입 재검사하기
+
+[타입 문법 예제](../../examples/typed_syntax.jhp)는 문맥과 함수의 정의역,
+공역이 모두 변수여도 해석할 수 있습니다. 같은 버전의 `jproof`로 재검사합니다.
+
+```sh
+out/jihoop check --cubical-proof out/syntax.jcube examples/typed_syntax.jhp
+out/jihoop check --cubical-goals out/syntax.jgoals examples/typed_syntax.jhp
+out/jproof out/syntax.jcube out/syntax.jgoals
+```
+
+검사기는 `Ty`의 선언부에 있는 `Ctx`에서 추가 가설 `E`를 유도합니다.
+`arrow`를 검사할 때 앞서 검사한 `extend` 분기로 `extend(g, a)`의 상을
+계산합니다. 따라서 `B`는 환경과 값의 쌍을 받아야 합니다. `B((env, x))`를
+`B(env)`로 바꾸면 구체적인 타입을 해석하기 전부터 검사가 실패합니다.
+
 ## 적용 범위와 신뢰
 
 - 헤더는 앞서 나온 타입 형성자에 원래 매개변수를 적용한 결과를 인덱스 타입으로

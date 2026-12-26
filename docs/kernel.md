@@ -431,6 +431,11 @@ out/jihoop check --cubical-goals out/colors.jgoals examples/mutual_induction.jhp
 out/jproof out/colors.jcube out/colors.jgoals
 ```
 
+An [inductive index](inductive.md) contributes its image immediately
+after the index in the motive. The checker reconstructs these binders
+from the headers. In a constructor, the image can use local hypotheses
+and earlier methods. An ordinary index still cannot depend on recursion.
+
 In [TwoTurns](../examples/inductive_boxes.jhp) the lower edge of the
 square composes the generating loop with itself. To check a method on
 that edge, `jproof` maps the base and sides of the box. A `rec` method
@@ -599,7 +604,7 @@ and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
 Opaque dependencies, some arithmetic tactics, signed programs with array
-or slice inputs, inductive indices and nested induction can prevent export. The checker never treats an unchecked term as an axiom.
+or slice inputs and nested induction can prevent export. The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested

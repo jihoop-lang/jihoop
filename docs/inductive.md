@@ -65,6 +65,24 @@ theorem oneBit : Path(Type, environments(snoc(nil, boolean(nil))), Sigma(env: On
 }
 ```
 
+## Replay an open function type
+
+[Typed syntax](../examples/typed_syntax.jhp) interprets the context, the
+domain and the codomain even when they are variables. Replay it with a
+matching build of `jproof`.
+
+```sh
+out/jihoop check --cubical-proof out/syntax.jcube examples/typed_syntax.jhp
+out/jihoop check --cubical-goals out/syntax.jgoals examples/typed_syntax.jhp
+out/jproof out/syntax.jcube out/syntax.jgoals
+```
+
+The reader derives the extra hypothesis `E` from the domain `Ctx` in
+the header of `Ty`. When checking `arrow` it reconstructs the image of
+`extend(g, a)` using the earlier `extend` method, so `B` expects an
+environment paired with a value. Replacing `B((env, x))` by `B(env)`
+fails even before applying the interpreter to a particular type.
+
 ## Scope and trust
 
 - A header can use earlier type formers directly as index types at the
