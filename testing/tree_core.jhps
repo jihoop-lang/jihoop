@@ -12,7 +12,8 @@ let signatures = {
     "balance":[1,"*Node"], "avl_insert":[3,"*Node"], "red":[1,"bool"],
     "lean_left":[1,"*Node"], "lean_right":[1,"*Node"], "flip":[1,"()"],
     "repair":[1,"*Node"], "put":[3,"*Node"], "rb_insert":[3,"*Node"],
-    "minimum":[1,"i64"], "avl_erase":[2,"*Node"]
+    "minimum":[1,"i64"], "avl_erase":[2,"*Node"],
+    "move_left":[1,"*Node"], "remove_known":[2,"*Node"], "rb_erase":[2,"*Node"]
 }
 
 fn checked_helpers(body) {
@@ -119,13 +120,104 @@ fn helper(s, name, args) {
     expose(s,"fresh","query",0,0,args[2])
 }
 
+// Every retained node and opaque subtree must occur once. Check each
+// final cached height against its final links. The pre-repair traversal
+// plugs the recursive result into the hole and promotes the successor
+// when the removed root had two children.
+pub fn reify(s, root, before=false, part=null) {
+    let visited = if part == null { {} } else { part }
+    fn visit(p) {
+        if p == "hole" && before { return visit(s.result) }
+        if p == 0 { return "empty" }
+        assert(!(p in visited), "cycle or duplicated ownership")
+        visited[p] = true
+        if p in s.frames {
+            let name = s.frames[p].name
+            return if s.kind == "AVL" { "eraseA({name})" } else { "eraseB({name})" }
+        }
+        let node = s.nodes[p]
+        let left = visit(node.left)
+        let right = visit(node.right)
+        if !before { assert(node.height == measured(s,node), "incorrect cached height") }
+        assert(node.red in [0,1])
+        let color = if node.red == 1 { "true" } else { "false" }
+        var key = if node.key == "query" { "k" } else { node.key }
+        if before && s.successor && p == "@root" { key = "successor" }
+        "node({color},{left},{key},{right})"
+    }
+    let tree = visit(root)
+    if part != null { return tree }
+    if s.unlink {
+        assert(!("@root" in visited) && "@root" in s.nodes, "removed root still reachable")
+        visited["@root"] = true
+    }
+    assert(len(visited) == len(s.frames)+len(s.nodes), "lost subtree or node")
+    tree
+}
+
+// Top-down red-black deletion may rotate *before* calling itself.
+// Consume the exact subtree at the call, including its opaque leaves,
+// and give the continuation only the returned tree and untouched frame.
+fn replace_owned(old, consumed, returned) {
+    let result = {}
+    for p in old.keys() {
+        if !(p in consumed) { result[p] = old[p] }
+    }
+    for p in returned.keys() {
+        assert(!(p in old), "recursive result aliases its context")
+        result[p] = returned[p]
+    }
+    result
+}
+
+fn remove_call(s, p, key) {
+    assert(!s.used && s.result != null && p in s.nodes, "invalid red-black child")
+    assert(s.operation != "rb_erase" || (s.checked && s.hit == 1), "unchecked remove_known")
+    assert(s.minimum == s.successor, "missing successor lookup")
+    let consumed = {}
+    let child = reify(s,p,false,consumed)
+    if s.operation == "remove_known" {
+        assert(len(consumed) < len(s.nodes)+len(s.frames), "deletion must descend to a strict child")
+    }
+    if s.successor {
+        assert(s.minimum_root == p && s.minimum_tree == child, "minimum of a different child")
+        assert(key == s.promoted, "invalid successor argument")
+    } else { assert(key == "query", "invalid deletion key") }
+    s.called = child
+    s.argument = if key == "query" { "k" } else { key }
+    s.nodes = replace_owned(s.nodes,consumed,s.returned.nodes)
+    s.frames = replace_owned(s.frames,consumed,s.returned.frames)
+    s.used = true
+    s.result
+}
+
 fn execute(s, name, args, depth) {
     assert(depth < 16 && len(args) == signatures[name][0])
     if name in ["height","red","refresh","leaf"] { return helper(s,name,args) }
+    assert(name != "rb_erase" || depth == 0, "wrong recursive operation")
+    if name == "contains" && depth > 0 {
+        assert(depth == 1 && s.operation == "rb_erase" && !s.checked && !s.used &&
+            args == [s.initial_root,"query"] && reify(s,args[0]) == s.initial_tree,
+            "invalid membership guard")
+        s.checked = true
+        return s.hit
+    }
     if name == "minimum" && depth > 0 {
-        assert(s.successor && !s.used && !s.minimum && args[0] == "hole", "invalid successor source")
+        assert(depth == 1 && s.successor && !s.used && !s.minimum, "invalid successor source")
         s.minimum = true
+        if s.operation == "remove_known" {
+            assert(args[0] in s.nodes, "invalid successor source")
+            s.minimum_root = args[0]
+            s.minimum_tree = reify(s,args[0],false,{})
+            s.promoted = "leftmost({s.minimum_tree},z)"
+            return s.promoted
+        }
+        assert(s.operation == "avl_erase" && args[0] == "hole", "invalid successor source")
         return "successor"
+    }
+    if name == "remove_known" && depth > 0 {
+        assert(depth == 1 && s.operation in ["remove_known","rb_erase"], "wrong recursive operation")
+        return remove_call(s,args[0],args[1])
     }
     if name == "avl_erase" && args[0] == "hole" {
         assert(s.operation == "avl_erase", "wrong recursive operation")
@@ -189,8 +281,9 @@ fn execute(s, name, args, depth) {
             assert(s.kind != "lookup" && len(w) == 4, "read-only lookup")
             let node, key = field(s,reg[w[2]],int(w[3]))
             if key == "key" {
-                assert(name == "avl_erase" && s.minimum && reg[w[2]] == "@root" &&
-                    reg[w[1]] == "successor", "unverified successor store")
+                assert(s.minimum && !s.used && reg[w[2]] == "@root" &&
+                    ((name == "avl_erase" && reg[w[1]] == "successor") ||
+                     (name == "remove_known" && reg[w[1]] == s.promoted)), "unverified successor store")
             } else { assert(key in ["left","right","red"], "unverified store") }
             node[key] = reg[w[1]]
         } else if w[0] == "call" || w[2] == "call" {
@@ -219,7 +312,8 @@ fn execute(s, name, args, depth) {
             } else {
                 let b = reg[w[4]]
                 if op == "add" {
-                    assert(a in s.nodes && b in [8,16,24,32])
+                    assert(s.operation != "rb_erase" || s.checked, "missing membership guard")
+                    assert(a in s.nodes && b in [8,16,24,32], "invalid node field address")
                     reg[w[0]] = [a,b]
                 } else if op == "sub" {
                     assert(a[0] == "n" && b[0] == "n")
@@ -233,46 +327,15 @@ fn execute(s, name, args, depth) {
 
 pub fn run_step(s, name, root) {
     s.operation = name
-    let args = if name in ["contains","avl_erase"] { [root,"query"] } else { ["arena",root,"query"] }
+    let args = if name in ["contains","avl_erase","remove_known","rb_erase"] {
+        [root,"query"]
+    } else { ["arena",root,"query"] }
     let result = execute(s,name,if name == "minimum" { [root] } else { args },0)
+    if name == "rb_erase" { assert(s.checked, "missing membership guard") }
     assert(s.minimum == s.successor, "missing successor lookup")
     assert(!s.unlink || result != root, "removed root still reachable")
     assert(s.used == (s.result != null), "the selected recursive call must occur exactly once")
     result
-}
-
-// Every retained node and opaque subtree must occur once. Check each
-// final cached height against its final links. The pre-repair traversal
-// plugs the recursive result into the hole and promotes the successor
-// when the removed root had two children.
-pub fn reify(s, root, before=false) {
-    let visited = {}
-    fn visit(p) {
-        if p == "hole" && before { return visit(s.result) }
-        if p == 0 { return "empty" }
-        assert(!(p in visited), "cycle or duplicated ownership")
-        visited[p] = true
-        if p in s.frames {
-            let name = s.frames[p].name
-            return if s.kind == "AVL" { "eraseA({name})" } else { "eraseB({name})" }
-        }
-        let node = s.nodes[p]
-        let left = visit(node.left)
-        let right = visit(node.right)
-        if !before { assert(node.height == measured(s,node), "incorrect cached height") }
-        assert(node.red in [0,1])
-        let color = if node.red == 1 { "true" } else { "false" }
-        var key = if node.key == "query" { "k" } else { node.key }
-        if before && s.successor && p == "@root" { key = "successor" }
-        "node({color},{left},{key},{right})"
-    }
-    let tree = visit(root)
-    if s.unlink {
-        assert(!("@root" in visited) && "@root" in s.nodes, "removed root still reachable")
-        visited["@root"] = true
-    }
-    assert(len(visited) == len(s.frames)+len(s.nodes), "lost subtree or node")
-    tree
 }
 
 // Check the leftmost recurrence on an arbitrary nonempty input. Forget

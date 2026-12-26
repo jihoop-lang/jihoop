@@ -393,6 +393,21 @@ The recursive call still assumes the corresponding indexed result.
 `jbuild test delete-frames` checks changes to the selected key, recursive
 operation, loop and retained nodes.
 
+For [top-down red-black deletion](../testing/rb_delete.jhps), 35 cases
+cover the public guard and root recoloring, the final leaf, both possible
+returns from a red root and all direct, loan and merge descents. The interpreter records
+the selected subtree **after** any rotations, together with the key
+passed to `remove_known`. It checks that a recursive descent consumes
+a strict subtree, removes those nodes from the caller's available memory
+and supplies an arbitrary return of the required type. A successor lookup
+must read the same subtree and the returned key must be passed on.
+The [layer equations](../proof/theorems/rb_layers.jhp) determine the
+return type from the observed child, including the temporary right red
+link. The kernel checks the child, key and final shape against the
+top-down plan. The initial guard also reuses the lookup proof.
+`jbuild test rb-layer-errors rb-frame-errors` exercises rejected changes
+to the Core, including a skipped recursive call and stale heights.
+
 These checks trust the interpretation of Core instructions and field
 offsets, the case enumeration and the framing of disjoint, finite trees.
 They assume successful fresh allocation, signed comparisons that agree
@@ -413,8 +428,7 @@ below. The test appends them in batches to `proof/theorems/balance.jhp`.
 For each concrete insertion, the kernel reduces the functional insertion
 and compares every key, link shape and color with the reified heap.
 This covers inputs through eight nodes. A kernel proof of complete
-mutable updates from machine semantics and a general proof for in-place
-red-black deletion remain open.
+mutable updates from machine semantics remains open.
 
 ## Compiler model
 
