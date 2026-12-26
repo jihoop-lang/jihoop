@@ -493,8 +493,13 @@ Changing a proof of the same obligations leaves the goals unchanged.
 is a right-associated product. The checker derives the type of
 `ireceipt 0` from the argument slots, their entry values, the result
 projections and the checked postcondition. A declared guard adds a proof
-argument. At this stage calls remain neutral during replay. Use open
-arguments when applying a receipt whose result occurs in the statement.
+argument. For [scalar calls](../examples/signed_certificate.jhp) with
+closed inputs, the checker evaluates the Core and checks every guard
+and result in mathematical integers. This includes nested calls.
+An unmet guard, a product result, more than 32,768 units of execution
+work or recursion beyond depth 128 leaves the call neutral. A receipt
+still applies to admitted inputs even if evaluation would take longer.
+Signed and unsigned specializations share a limit of 2,048 closed calls.
 
 ```sh
 out/jihoop check --theorem splitWord --cubical-proof out/split.jcube examples/verified_division.jhp

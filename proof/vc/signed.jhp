@@ -1,0 +1,115 @@
+// The checked graph may have functions with products or heap views.
+// Only a scalar call tree can be evaluated in a frame of signed words.
+// Calls target an earlier function, except for measured recursion.
+fn scalar_code(v: *SignedProgram, f: *Function) -> bool {
+    var pc = 0
+    while pc < f.length {
+        let i = f.code + pc
+        let op = i.op
+        if op == CALL {
+            if i.target != f.id && !v.types[i.target].scalar { return false }
+        } else if op != LABEL && op != LOOP && op != LIT && op != COPY && op != JUMP &&
+            op != UNLESS && op != RETURN && op != BOUNDS && op != EXTRACT && op != INSERT &&
+            op != LOW_MASK && op != REMAINDER && (op < ADD || op > GE) {
+            return false
+        }
+        pc += 1
+    }
+    true
+}
+
+struct SignedEvaluation {
+    mem: *Arena
+    work: i64
+    program: *SignedProgram
+    context: *u8
+    holds: fn(*u8, *Expr, *i64, i64, i64) -> bool
+}
+
+fn signed_binary(op: i64, a: i64, b: i64) -> i64 {
+    let min = -9223372036854775808
+    let max = 9223372036854775807
+    if op == ADD {
+        if (b > 0 && a > max - b) || (b < 0 && a < min - b) { fatal("signed addition overflow") }
+        return a + b
+    }
+    if op == SUB {
+        if (b > 0 && a < min + b) || (b < 0 && a > max + b) { fatal("signed subtraction overflow") }
+        return a - b
+    }
+    if op == MUL {
+        if !product_fits(a, b) { fatal("signed multiplication overflow") }
+        return a * b
+    }
+    if op == DIV || op == REMAINDER {
+        if b == 0 || (a == min && b == -1) { fatal("invalid signed division") }
+        if op == DIV { return a / b }
+        return a % b
+    }
+    if op == LOW_MASK { return a & b }
+    if op == EQ { return (a == b) as i64 }
+    if op == NE { return (a != b) as i64 }
+    if op == LT { return (a < b) as i64 }
+    if op == LE { return (a <= b) as i64 }
+    if op == GT { return (a > b) as i64 }
+    if op == GE { return (a >= b) as i64 }
+    fatal("unknown signed operation")
+    0
+}
+
+// Consume the same frame, instruction and copy budget as a compiler
+// specialization. On exhaustion even a partially executed call stays
+// neutral. No pointer or source-program address enters this evaluator.
+fn eval_signed(e: *SignedEvaluation, f: *Function, args: *i64, out: *i64, depth: i64) -> bool {
+    if depth > 128 { return false }
+    if f.guard != null && !e.holds(e.context, f.guard, args, f.inputs, 0) {
+        if depth > 0 { fatal("signed callee failed its guard") }
+        return false
+    }
+    e.work += f.slots
+    if e.work > 32768 { return false }
+    let frame = alloc_array(i64, e.mem, f.slots)
+    copy_array(i64, frame, args, f.inputs)
+    var pc = 0
+    while pc < f.length {
+        e.work += 1
+        if e.work > 32768 { return false }
+        let i = f.code + pc
+        pc += 1
+        let op = i.op
+        if op == LABEL || op == LOOP { continue }
+        if op == LIT { frame[i.dst] = i.x }
+        else if op == COPY {
+            e.work += i.writes
+            if e.work > 32768 { return false }
+            var j = 0
+            while j < i.writes { frame[i.dst + j] = frame[i.x + j]; j += 1 }
+        } else if op == JUMP || op == UNLESS {
+            if op == JUMP || frame[i.x] == 0 { pc = i.target }
+        } else if op == CALL {
+            let target = e.program.functions + i.target
+            if !eval_signed(e, target, frame + i.x, frame + i.dst, depth + 1) { return false }
+        } else if op == BOUNDS {
+            if frame[i.x] < 0 || frame[i.x] >= i.y { fatal("signed array index out of bounds") }
+        } else if op == EXTRACT || op == INSERT {
+            e.work += 1
+            if e.work > 32768 { return false }
+            let delta = frame[i.y]
+            if delta < 0 || delta >= f.slots * 8 || delta % 8 != 0 { fatal("invalid signed array offset") }
+            let pos = (i.x + delta) / 8
+            if pos < i.start || pos >= i.start + i.span { fatal("signed array index out of bounds") }
+            if op == INSERT { frame[pos] = frame[i.dst] }
+            else {
+                if pos == i.dst { fatal("overlapping signed array extraction") }
+                frame[i.dst] = frame[pos]
+            }
+        } else if op == RETURN {
+            let result = frame[i.x]
+            if !e.holds(e.context, f.post, args, f.inputs, result) { fatal("signed result failed its contract") }
+            *out = result
+            return true
+        } else { frame[i.dst] = signed_binary(op, frame[i.x], frame[i.y]) }
+    }
+    fatal("signed execution fell off the program")
+    false
+}
