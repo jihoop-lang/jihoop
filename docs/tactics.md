@@ -83,6 +83,37 @@ theorem successor(n: Int64, safe: Path(Bool, int_requires(next)(n), true))
 }
 ```
 
+## Multi-step proof search
+
+`aesop` looks for a complete proof. It can introduce arguments, apply
+several lemmas in succession, build dependent pairs and use projections.
+For a dependent pair it checks each proposed witness against the second
+goal before committing to it.
+
+```jihoop check
+theorem compose(A: Type, B: Type, C: Type) -> (A -> B) -> (B -> C) -> A -> C by {
+    aesop
+}
+
+theorem witnessed(A: Type, P: A -> Type, x: A, h: P(x), other: A)
+    -> Sigma(y: A, P(y)) by {
+    aesop
+}
+```
+
+In `witnessed`, choosing `other` would require a proof of `P(other)`.
+Search goes back and selects `x`, so `h` finishes the proof. The
+[worked example](../examples/automated_search.jhp) also combines two
+lemmas and a chain of local paths.
+
+Search can use checked constructors and certificates, including their
+premises. It can split a relevant finite variable with up to 16 values
+when no local variable depends on it. It checks up to 24 candidates per
+goal, with a depth of 12 and a budget of 256 goal and witness attempts.
+Each proposal goes through ordinary proof replay. A failed search leaves
+the theorem unproved. Use `apply?` for a single step followed by manual
+proofs of the remaining premises.
+
 ## Blocks and subgoals
 
 Use `by { ... }` as the body of a `def`, `theorem` or `opaque`, or inside

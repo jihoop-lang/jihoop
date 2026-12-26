@@ -1,0 +1,234 @@
+// Bounded backward search over completed declarations and visible
+// hypotheses. Failure to build one application leaves later candidates
+// available. A successful search returns only ordinary proof syntax.
+const SEARCH_DEPTH = 12
+const SEARCH_GOALS = 256
+const SEARCH_HINTS = 24
+
+struct SearchGoal {
+    ty: *Term
+    locals: *Assumption
+    outer: *SearchGoal
+}
+
+struct ProofSearch {
+    q: *Logic
+    site: *Token
+    active: *SearchGoal
+    remaining: i64
+    exhausted: bool
+}
+
+fn search_budget(s: *ProofSearch, depth: i64) -> bool {
+    if depth >= SEARCH_DEPTH || s.remaining == 0 { s.exhausted = true; return false }
+    s.remaining -= 1
+    return true
+}
+
+// A dependent argument can change the next premise. Check the proposed
+// witness before specializing that premise. The final spine rechecks
+// every argument in order, including the inferred prefix.
+fn search_tail(s: *ProofSearch, ty: *Term, n: i64, depth: i64, arg: *Syntax, out: **Syntax) -> bool {
+    let q = s.q
+    var rest = ty.a
+    if k_free(q.k, rest, ty.x) {
+        let value = check_expr(q, arg, ty.b)
+        rest = k_sub(q.k, rest, ty.x, value.val)
+    }
+    if ty.kind == K_SIGMA {
+        let second = search_term(s, rest, depth + 1)
+        if second == null { return false }
+        let pair = syntax(q.compiler, S_PAIR, s.site)
+        pair.a = arg
+        pair.b = second
+        *out = pair
+        return true
+    }
+    if !search_inputs(s, rest, n - 1, depth, &arg.next) { return false }
+    *out = arg
+    return true
+}
+
+fn search_inputs(s: *ProofSearch, ty: *Term, n: i64, depth: i64, out: **Syntax) -> bool {
+    if n == 0 { return true }
+    if ty.kind != K_PI && ty.kind != K_SIGMA { return false }
+    if k_free(s.q.k, ty.a, ty.x) {
+        // Try alternative witnesses when a later obligation rules out
+        // the first one, e.g. for Sigma(x: A, P(x)).
+        var h = lookup_candidates(s.q, s.site, ty.b, SEARCH_HINTS, true)
+        let found = h != null
+        if h != null {
+            while h != null && search_budget(s, depth + 1) {
+                let arg = search_application(s, h, depth + 1)
+                if arg != null && search_tail(s, ty, n, depth, arg, out) { return true }
+                h = h.next
+            }
+        }
+        if ty.b.kind == K_DATA && ty.b.data == s.q.compiler.bool_ty {
+            var tag = 0
+            while tag < 2 && search_budget(s, depth + 1) {
+                let name = proof_token(s.q, s.site, if tag == 0 { "false" } else { "true" })
+                let arg = syntax(s.q.compiler, S_NAME, name)
+                if assumption(s.q, name) == null && search_tail(s, ty, n, depth, arg, out) { return true }
+                tag += 1
+            }
+            return false
+        }
+        if found { return false }
+    }
+    let arg = search_term(s, ty.b, depth + 1)
+    return arg != null && search_tail(s, ty, n, depth, arg, out)
+}
+
+fn search_application(s: *ProofSearch, h: *LemmaHint, depth: i64) -> *Syntax {
+    if h.pending == 0 { return hint_expression(s.q, s.site, h) }
+    var ty = h.args.params[0]
+    var i = 0
+    while i < h.args.count {
+        if ty.kind != K_PI { return null }
+        ty = k_sub(s.q.k, ty.a, ty.x, h.args.args[i])
+        i += 1
+    }
+    let call = syntax(s.q.compiler, S_SPINE, s.site)
+    if !search_inputs(s, ty, h.pending, depth, &call.b) { return null }
+    call.a = hint_expression(s.q, s.site, h)
+    return call
+}
+
+// Expose both projections of a local pair, including dependent second
+// components. Keep the point needed to instantiate a nested projection.
+fn search_projection(s: *ProofSearch, wanted: *Term, pair: *Term, ty: *Term,
+    expr: *Syntax, depth: i64) -> *Syntax {
+    if depth == 4 || ty.kind != K_SIGMA { return null }
+    let q = s.q
+    spend(q.k)
+    let x = k_proj(q.k, K_FST, pair)
+    let first = proof_call(q, proof_token(q, s.site, "fst"), expr)
+    if k_same(q.k, ty.b, wanted) { return first }
+    let fiber = k_sub(q.k, ty.a, ty.x, x)
+    let second = proof_call(q, proof_token(q, s.site, "snd"), expr)
+    if k_same(q.k, fiber, wanted) { return second }
+    let left = search_projection(s, wanted, x, ty.b, first, depth + 1)
+    if left != null { return left }
+    return search_projection(s, wanted, k_proj(q.k, K_SND, pair), fiber, second, depth + 1)
+}
+
+fn search_introduction(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
+    let q = s.q
+    let pointwise = wanted.kind == K_PATH
+    let ty = if pointwise { wanted.a } else { wanted }
+    if ty.kind != K_PI || (pointwise && k_free(q.k, ty.b, wanted.x)) { return null }
+    let head = syntax(q.compiler, if pointwise { S_POINTWISE } else { S_LAMBDA }, s.site)
+    head.name = fresh_binder(q, s.site, ty.x, null)
+    let saved = q.locals
+    let x = new_local(q, head.name, ty.b)
+    let body = if pointwise { pointwise_path(q.k, wanted, x) } else { k_sub(q.k, ty.a, ty.x, x) }
+    head.a = search_term(s, body, depth + 1)
+    q.locals = saved
+    if head.a == null { return null }
+    return head
+}
+
+// Specialize a relevant finite variable only when all its dependent
+// arguments are already abstracted. Every tag needs its own proof.
+fn search_cases(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
+    let q = s.q
+    let k = q.k
+    var local = q.locals
+    while local != null {
+        let it = local
+        local = it.next
+        let ty = it.term.ty
+        let x = it.term.val
+        if ty == null || ty.kind != K_DATA || x.kind != K_VAR || !visible_assumption(q, it) ||
+            !k_free(k, wanted, x) || !can_split_finite(q, x) { continue }
+        var n = finite_size(ty.data)
+        if n > 16 { continue }
+        let table = syntax(q.compiler, S_TABLE, s.site)
+        table.a = syntax(q.compiler, S_NAME, it.name)
+        let saved = q.locals
+        while n > 0 {
+            n -= 1
+            let tag = k_tag(k, ty.data, n)
+            restrict_locals(q, x, tag)
+            let proof = search_term(s, k_sub(k, wanted, x, tag), depth + 1)
+            q.locals = saved
+            if proof == null { return null }
+            proof.next = table.b
+            table.b = proof
+        }
+        return table
+    }
+    return null
+}
+
+fn search_current(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
+    let q = s.q
+    let t = s.site
+    if constant_equation(q.k, wanted) && k_same(q.k, wanted.b, wanted.c) {
+        return syntax(q.compiler, S_NAME, proof_token(q, t, "refl"))
+    }
+    var hints = lookup_candidates(q, t, wanted, SEARCH_HINTS, true)
+    if hints != null && hints.pending == 0 { return hint_expression(q, t, hints) }
+    var local = q.locals
+    while local != null {
+        if local.term.ty != null && local.term.ty.kind == K_SIGMA && visible_assumption(q, local) {
+            let name = syntax(q.compiler, S_NAME, local.name)
+            let found = search_projection(s, wanted, local.term.val, local.term.ty, name, 0)
+            if found != null { return found }
+        }
+        local = local.next
+    }
+    if wanted.kind == K_PATH {
+        let chain = path_chain(q, t, wanted)
+        if chain != null { return chain }
+        let law = path_law(q, t, wanted)
+        if law != null { return law }
+    }
+    let intro = search_introduction(s, wanted, depth)
+    if intro != null { return intro }
+    while hints != null && s.remaining > 0 {
+        let proof = search_application(s, hints, depth)
+        if proof != null { return proof }
+        hints = hints.next
+    }
+    if wanted.kind == K_SIGMA {
+        var pair: *Syntax = null
+        if search_inputs(s, wanted, 2, depth, &pair) { return pair }
+    }
+    if wanted.kind == K_DATA && wanted.data == q.compiler.bool_ty {
+        let name = proof_token(q, t, "false")
+        if assumption(q, name) == null { return syntax(q.compiler, S_NAME, name) }
+    }
+    return search_cases(s, wanted, depth)
+}
+
+fn search_term(s: *ProofSearch, wanted: *Term, depth: i64) -> *Syntax {
+    if !search_budget(s, depth) { return null }
+    var outer = s.active
+    while outer != null {
+        if outer.locals == s.q.locals && k_same(s.q.k, outer.ty, wanted) { return null }
+        outer = outer.outer
+    }
+    var goal = zeroed(SearchGoal)
+    goal.ty = wanted
+    goal.locals = s.q.locals
+    goal.outer = s.active
+    s.active = &goal
+    let proof = search_current(s, wanted, depth)
+    s.active = goal.outer
+    return proof
+}
+
+fn tactic_aesop(q: *Logic, t: *Token, wanted: *Term) -> *Syntax {
+    var s = zeroed(ProofSearch)
+    s.q = q
+    s.site = t
+    s.remaining = SEARCH_GOALS
+    let proof = search_term(&s, wanted, 0)
+    if proof == null {
+        if s.exhausted { goal_error(q, t, wanted, "aesop reached its search limit") }
+        goal_error(q, t, wanted, "aesop found no proof")
+    }
+    return proof
+}
