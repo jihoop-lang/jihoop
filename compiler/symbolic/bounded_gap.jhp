@@ -1,0 +1,140 @@
+// A finite interval lets us correct a coefficient in either direction.
+// If 2x+3y+5z = 9 with x in [0,1] and y in [0,2], multiplying by 2
+// and adding x-y puts 5(x+y+2z) in [16,19]. Round both sides by 5.
+// There is no need for a bound on z.
+struct BoundedColumn {
+    coeff: i64
+    lower: *Fact
+    upper: *Fact
+    width: i64
+    correction: i64
+}
+
+// Two opposite forms sum to the width of their interval. Widths
+// beyond the largest grid cannot contribute a nonzero correction.
+fn gap_width(a: *Fact, b: *Fact) -> i64 {
+    if a == null || b == null { return GAP_LIMIT }
+    let lo = a.form.lo + b.form.lo
+    if a.form.hi + b.form.hi + lo / LIN_BASE != 0 { return GAP_LIMIT }
+    let width = lo % LIN_BASE
+    if width < GAP_LIMIT { width } else { GAP_LIMIT }
+}
+
+fn bounded_witness(v: *Prover, columns: *BoundedColumn, n: i64, pos: *Fact, neg: *Fact,
+    p: i64, cost: i64) -> *Elimination {
+    // Check intermediate high limbs before constructing either row.
+    var size = 0
+    gap_magnitude(&size, pos.form)
+    gap_magnitude(&size, neg.form)
+    var i = 0
+    while i < n {
+        if columns[i].correction != 0 {
+            gap_magnitude(&size, columns[i].lower.form)
+            gap_magnitude(&size, columns[i].upper.form)
+        }
+        i += 1
+    }
+    if size + 2 > LIN_HIGH / (2 * cost) { return null }
+    var a = source_row(v, pos)
+    var b = source_row(v, neg)
+    var scale = p
+    i = 0
+    while i < n {
+        let r = columns[i].correction
+        if r != 0 {
+            let amount = if r < 0 { -r } else { r }
+            let x = if r > 0 { columns[i].upper } else { columns[i].lower }
+            let y = if r > 0 { columns[i].lower } else { columns[i].upper }
+            a = combine_rows(v, a, source_row(v, x), scale, amount)
+            b = combine_rows(v, b, source_row(v, y), scale, amount)
+            scale = 1
+        }
+        i += 1
+    }
+    if linear_constant(v, a.form) {
+        if a.form.hi < 0 { return a }
+        if b.form.hi < 0 { return b }
+        return null
+    }
+    tighten_row(v, a)
+    tighten_row(v, b)
+    combine_rows(v, a, b, 1, 1)
+}
+
+// Multiply both inequalities by p. Move each coefficient to the
+// nearest multiple of q using a signed unit bound on that variable.
+// The opposite row takes the opposite correction. If the two constants
+// sum to width, rounding down contradicts exactly when the first
+// remainder exceeds width. No large constant needs to fit in one word.
+fn bounded_cut(v: *Prover, columns: *BoundedColumn, n: i64, pos: *Fact, neg: *Fact,
+    slack: i64, p: i64, q: i64) -> *Elimination {
+    var width = p * slack
+    var remainder = p * linear_remainder(pos.form, q)
+    var cost = p
+    var i = 0
+    while i < n {
+        let c = columns[i].coeff * p
+        if c < -LIN_COEFF || c > LIN_COEFF { return null }
+        var r = c % q
+        if 2 * r > q { r -= q }
+        if 2 * r < -q { r += q }
+        columns[i].correction = r
+        if r != 0 {
+            if c - r < -LIN_COEFF || c - r > LIN_COEFF { return null }
+            let amount = if r < 0 { -r } else { r }
+            width += amount * columns[i].width
+            if width >= q { return null }
+            let bound = if r > 0 { columns[i].upper } else { columns[i].lower }
+            remainder += amount * linear_remainder(bound.form, q)
+            cost += amount
+        }
+        i += 1
+    }
+    if cost == p || remainder % q <= width { return null }
+    bounded_witness(v, columns, n, pos, neg, p, cost)
+}
+
+fn bounded_gap(v: *Prover, facts: *Fact, pos: *Fact, neg: *Fact) -> *Elimination {
+    let slack = gap_width(pos, neg)
+    if slack >= GAP_LIMIT { return null }
+    var columns = zeroed([CONGRUENCE_VARS]BoundedColumn)
+    var n = 0
+    var required = 0
+    var useful = false
+    var col = 0
+    while col < v.variables {
+        let c = pos.form.coeff[col]
+        if c != 0 {
+            linear_step(v)
+            columns[n].coeff = c
+            columns[n].lower = gap_bound(v, facts, col, 1)
+            columns[n].upper = gap_bound(v, facts, col, -1)
+            columns[n].width = gap_width(columns[n].lower, columns[n].upper)
+            if columns[n].width == GAP_LIMIT {
+                required = linear_gcd(required, if c < 0 { -c } else { c })
+            } else { useful = true }
+            n += 1
+        }
+        col += 1
+    }
+    if !useful || required == 1 { return null }
+    // A reduced denominator must divide every unbounded coefficient.
+    var q = slack + 1
+    if q < 2 { q = 2 }
+    while q <= GAP_LIMIT {
+        if required % q == 0 {
+            linear_step(v)
+            var p = 1
+            while 2 * p <= q && p * slack < q {
+                if (p & 7) == 0 { linear_step(v) }
+                if linear_gcd(p, q) == 1 {
+                    let row = bounded_cut(v, &columns[0], n, pos, neg, slack, p, q)
+                    if row != null { return row }
+                }
+                p += 1
+            }
+        }
+        q += 1
+    }
+    null
+}

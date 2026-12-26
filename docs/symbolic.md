@@ -292,6 +292,24 @@ Run `jbuild test integer-gaps/paired` to replay the three cuts for
 contracts and theorems. The same test covers a shifted origin, signed
 endpoints and larger gaps such as 565 for bundles of 31, 47 and 61.
 
+Limited stock can also rule out an order. Suppose that there is one
+bundle of two and there are two bundles of three. Even with an arbitrary
+integer `z`, the equation `2*x + 3*y + 5*z == 9` would force
+`5*(x + y + 2*z) == 18 + x - y`. The right side is between 16 and 19,
+an interval containing no multiple of five.
+
+```jihoop check
+theorem stockLimit(x: MathInt, y: MathInt, z: MathInt,
+    h: Path(Bool, x >= 0 && x <= 1 && y >= 0 && y <= 2, true))
+    -> Path(Bool, 2 * x + 3 * y + 5 * z != 9, true) by {
+    omega
+}
+```
+
+Increase the limit on `x` to two and `(2, 0, 1)` fills the order.
+Run `jbuild test integer-gaps/bounded gap-errors/more-stock` to
+check the proof and the counterexample.
+
 ## Bound products before multiplying
 
 A contract may guard the mathematical product itself. The following
@@ -801,7 +819,10 @@ Optimization and machine-code correctness remain outside the guarantee.
   pairs of opposite bounds. After shifting variables to their bounds,
   it tries up to 128 distinct vectors of upper coefficients. It can
   combine two with positive integer weights whose sum is at most 128.
-  The search remains incomplete. For example, it can miss the
+  With [finite bounds](../compiler/symbolic/bounded_gap.jhp) it also
+  tries to round the coefficients to multiples of a common divisor
+  from 2 through 128, paying for each adjustment with a bound on
+  the corresponding variable. The search remains incomplete. It can miss the
   impossibility of `47*x + 53*y + 61*z == 539` for nonnegative counts.
   The checker rejects preconditions it proves contradictory but does not guarantee
   a satisfying input. A failed proof need not have a counterexample.
