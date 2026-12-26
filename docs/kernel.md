@@ -365,6 +365,26 @@ checks each forward image and compares the local equivalences and
 values on overlaps. The checker loads no
 Jihoop compiler modules and runs no tactics.
 
+For an `opaque` dependency, `sealed` records the name, level count,
+closed type and normalized body in both files. The reader verifies the
+body before assigning a `ref` number. Later terms use that number and
+their universe arguments. They cannot unfold the body. Even identical
+definitions in different modules have distinct numbers. A module family
+shares one number across instances and passes the module arguments
+explicitly. Up to 1,024 declarations can be sealed in one file.
+
+Opacity controls computation. **The exported files include the body.**
+Use `--deny-trust opaque` to reject a dependency before export. To
+inspect the function used by [proof search](../examples/proof_search.jhp),
+run the following commands.
+
+```sh
+out/jihoop check --cubical-proof out/search.jcube examples/proof_search.jhp
+out/jihoop check --cubical-goals out/search.jgoals examples/proof_search.jhp
+out/jproof out/search.jcube --show
+out/jproof out/search.jcube out/search.jgoals
+```
+
 When a substitution exposes a structured type, `jproof` computes its
 composition. For a dependent function it fills the input backwards.
 For a dependent pair the entire first-component filler determines the
@@ -626,8 +646,9 @@ just the associativity proof. The same selection applies to trust reports
 and policies. The whole file is still checked. An imported name or a
 misspelled entry name fails the selection.
 
-Opaque dependencies, some arithmetic tactics, signed programs with array
-or slice inputs and nested induction can prevent export. The checker never treats an unchecked term as an axiom.
+Some arithmetic tactics, signed programs with array or slice inputs and
+nested induction can prevent export, including inside a sealed body.
+The checker never treats an unchecked term as an axiom.
 A proof can use a richer feature if it computes away.
 The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
 per theorem, 60 simultaneous binders, 128 sides per box and 192 nested

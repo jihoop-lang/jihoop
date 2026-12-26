@@ -58,18 +58,117 @@ theorem entry(b:Bool) -> Path(Bool,b,b) { lemma(b) }`
     }
     test opaque "Opaque dependencies cannot become unchecked axioms" {
         write "${tmp}/a.jhp" "opaque x:Bool { false } theorem depends:Bool { x }"
-        exec "${bin}" "check" "--cubical-proof" "${tmp}/a.jcube" "${tmp}/a.jhp" status 1 diagnostic "opaque cubical dependency"
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/a.jcube" "${tmp}/a.jhp"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/a.jgoals" "${tmp}/a.jhp"
+        exec "out/jproof" "${tmp}/a.jcube" "${tmp}/a.jgoals" contains "checked cubical theorems: 1"
+        exec "out/jproof" "${tmp}/a.jcube" "--show" contains "sealed 0 x 0\ntype bool\nbody false"
+        script `let text = read_text(args[0])
+let other = text.replace("body false", "body true")
+assert(text != other)
+write_text(args[0], other)` "${tmp}/a.jcube"
+        exec "out/jproof" "${tmp}/a.jcube" status 0
+        exec "out/jproof" "${tmp}/a.jcube" "${tmp}/a.jgoals" status 1 diagnostic "do not match expected goals"
     }
-    test unsupported "Reject the whole export if a later theorem requires an unsupported rule" {
-        write "${tmp}/a.jhp" "opaque locked:Bool { true } theorem valid:Int64 { -1 } theorem later:Bool { locked }"
+    test unsupported "Reject the whole export if a later dependency exceeds the binder limit" {
+        script `let dom = join(["Bool -> " for _ in range(61)], "") + "Bool"
+let body = join(["fn x => " for _ in range(61)], "") + "true"
+write_text(args[0], "theorem valid:Int64 {{ -1 }} opaque locked:{dom} {{ {body} }} theorem later:{dom} {{ locked }}")` "${tmp}/a.jhp"
         write "${tmp}/proof" "preserved"
-        exec "${bin}" "check" "--cubical-proof" "${tmp}/proof" "${tmp}/a.jhp" status 1 diagnostic "opaque cubical dependency"
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/proof" "${tmp}/a.jhp" status 1 diagnostic "cubical certificate binder limit exceeded"
         script `assert(read_text(args[0]) == "preserved")` "${tmp}/proof"
     }
     test empty "A file containing definitions only cannot furnish a proof" {
         write "${tmp}/a.jhp" "def x:Bool { false }"
         exec "${bin}" "check" "--cubical-proof" "${tmp}/a.jcube" "${tmp}/a.jhp" status 1 diagnostic "no entry-module theorems"
     }
+}
+
+group cube-sealed "Seal an opaque witness only after checking its type and body" {
+    before { needs jproof }
+    test hints "Keep opaque functions neutral when checking paths produced by search" {
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "examples/proof_search.jhp"
+        exec "out/jproof" "${tmp}/p" contains "checked cubical theorems: 2"
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "examples/automated_search.jhp"
+        exec "out/jproof" "${tmp}/p" contains "checked cubical theorems: 6"
+        exec "out/jproof" "${tmp}/p" "--show" contains "sealed 1 second 0"
+    }
+    test interleave "Seal an inductive value, use it as a result index and seal the indexed value" {
+        write "${tmp}/a.jhp" `hit Nat { zero:Nat, succ(n:Nat):Nat }
+opaque first:Nat { succ(zero) }
+hit Vec : Nat -> Type { v: Vec(first) }
+opaque rest:Vec(first) { v }
+theorem last:Vec(first) { rest }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/a.jhp"
+        exec "out/jproof" "${tmp}/p" "--show" contains "cell v 0 family 0 ref 0\nsealed 1 rest 0"
+    }
+    test parameters "Close module arguments before level specialization and share the same seal across instances" {
+        write "${tmp}/a.jhp" `module Point.{u}[A:Type.{u}](x:A) {
+    pub opaque pair.{v}(B:Type.{v}, y:B) -> Sigma(a:A,B) { (x,y) }
+    pub opaque family.{v}(B:Type.{v}) -> Type.{max(u,v)} { Sigma(a:A,B) }
+}
+module P = Point(true)
+module Q = Point[Bool](true)
+module R = Point(false)
+theorem same:Path(Sigma(a:Bool,Type),P.pair(Type,Bool),Q.pair(Type,Bool)) {refl}
+theorem later:Type.{1} { R.family(Type) }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/a.jhp"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/a.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" contains "checked cubical theorems: 2"
+        exec "out/jproof" "${tmp}/p" "--show" contains "sealed 1 family 2"
+    }
+    test same-name "Two imported seals with the same spelling retain separate identities" {
+        write "${tmp}/a.jhp" "pub opaque locked:Bool { true }"
+        write "${tmp}/b.jhp" "pub opaque locked:Bool { true }"
+        write "${tmp}/c.jhp" `import "a.jhp" as a
+import "b.jhp" as b
+theorem both:Sigma(x:Bool,Bool) { (a.locked,b.locked) }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/c.jhp"
+        exec "out/jproof" "${tmp}/p" "--show" contains "sealed 1 locked 0"
+    }
+    test law "Replay an arithmetic proof inside an imported sealed lemma and enforce source policy" {
+        write "${tmp}/a.jhp" `pub opaque add(x:MathInt) -> Path(Bool,x+1>x,true) by { omega }`
+        write "${tmp}/b.jhp" `import "a.jhp" { add }
+theorem use(x:MathInt) -> Path(Bool,x+1>x,true) { add(x) }`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/b.jhp"
+        exec "out/jproof" "${tmp}/p" contains "checked cubical theorems: 1"
+        exec "${bin}" "check" "--deny-trust" "omega" "--cubical-proof" "${tmp}/p" "${tmp}/b.jhp"
+            status 1 diagnostic "depends on denied rule omega"
+    }
+}
+
+group cube-seal-errors "Opaque references cannot bypass checked witnesses or conversion" {
+    before { needs jproof }
+    each {
+        script `write_text(args[0], "JCUBE 1\n" + args[1] + "\nend 1\n")` "${tmp}/p" "${source}"
+        exec "out/jproof" "${tmp}/p" expect
+    }
+    case recursive "No self-reference in the body"
+        "sealed 0 x 0\ntype bool\nbody ref 0\ntheorem t 0\ntype bool\nproof ref 0"
+        status 1 diagnostic "unknown cubical seal"
+    case forward "References cannot mention later seals"
+        "sealed 0 x 0\ntype ref 1\nbody true\nsealed 1 A 0\ntype u 0 0\nbody bool\ntheorem t 0\ntype bool\nproof true"
+        status 1 diagnostic "unknown cubical seal"
+    case duplicate "An existing witness cannot be replaced"
+        "sealed 0 x 0\ntype bool\nbody true\nsealed 0 x 0\ntype bool\nbody true\ntheorem t 0\ntype bool\nproof ref 0"
+        status 1 diagnostic "out-of-order cubical seal"
+    case assumption "All declarations need a witness even if unused"
+        "sealed 0 x 0\ntype path bool true false\ntheorem t 0\ntype bool\nproof true"
+        status 1 diagnostic "invalid cubical certificate framing"
+    case inhabitant "An invalid line is rejected before the name becomes available"
+        "sealed 0 x 0\ntype path bool true false\nbody line true\ntheorem t 0\ntype bool\nproof true"
+        status 1 diagnostic "cubical path end differs"
+    case hidden "A seal never reduces to the value in its body"
+        "sealed 0 x 0\ntype bool\nbody true\ntheorem t 0\ntype path bool ref 0 true\nproof line ref 0"
+        status 1 diagnostic "cubical path end differs"
+    case identity "Equal bodies do not imply equal neutral heads"
+        "sealed 0 x 0\ntype bool\nbody true\nsealed 1 x 0\ntype bool\nbody true\ntheorem t 0\ntype path bool ref 0 ref 1\nproof line ref 0"
+        status 1 diagnostic "cubical path end differs"
+    case levels "Even an unused universe argument is part of the head"
+        "sealed 0 x 1\ntype bool\nbody true\ntheorem t 0\ntype path bool ref 0 u 0 0 ref 0 u 1 0\nproof line ref 0 u 0 0"
+        status 1 diagnostic "cubical path end differs"
+    case signature "A closed reference still has the declared type after substitution"
+        "sealed 0 x 1\ntype pi u 0 1 0 0 pi v 0 v 1\nbody lam lam v 0\ntheorem t 0\ntype bool\nproof app app ref 0 u 1 0 bool true"
+        status 1 diagnostic "cubical replay type mismatch"
 }
 
 group cube-terms "Check untrusted binders, universes, substitutions and boundaries" {
