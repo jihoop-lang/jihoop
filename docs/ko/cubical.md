@@ -97,7 +97,7 @@ out/jihoop emit-core examples/univalence.jhp
 바인딩의 타입 표기는 선택 사항입니다. 불 값의 `if`와 모든 경우를 다루는 `match`로
 유한 타입을 제거합니다. 매칭하는 값에 따라 달라지는 결과를 증명하려면 그 변수에
 타입이 의존하는 후속 인자를 도입하기 전에 변수를 매칭하세요.
-[`hit` 선언](hit.md)은 [중첩 필드](nested.md)에 대한 귀납법과
+[`hit` 선언](hit.md)은 [가지 함수](w-types.md)와 [중첩 필드](nested.md)에 대한 귀납법과
 [귀납적 귀납 타입족](inductive.md)에 대한 동시 귀납법을 지원합니다.
 
 경로의 에타 규칙은 `i`가 `p`에 나타나지 않을 때 `path i => p(i)`를 `p`와

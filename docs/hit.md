@@ -141,7 +141,7 @@ fibers of the same family. Its induction hypothesis is a `PathP` over
 the motive at each intermediate index.
 
 Each open face of a recursive argument must reduce to an earlier direct
-recursive field, possibly applied to dimensions. The family must keep
+recursive field, possibly applied to branch arguments or dimensions. The family must keep
 its original parameters and levels, and the indices obey the ordinary
 [structural restrictions](families.md). A path may belong to another
 member of the same mutual block. The checker still rejects negative
@@ -153,7 +153,8 @@ occurrences, such as a function from a recursive path to a Boolean.
   possibly under nested `Path` and `PathP` types. Fields may depend on
   earlier nonrecursive fields. A direct recursive field can use the
   family or a member of its [mutual block](families.md) at new indices.
-  [Nested recursion](nested.md) also supports fields like
+  A [branching function](w-types.md) such as `Bool -> Tree` gives
+  a pointwise hypothesis. [Nested recursion](nested.md) also supports fields like
   `List(Tree(A))`. See [set truncation](https://jihoop-lang.github.io/libmath/docs/quotients/#recursive-path-fields)
   for a use of path fields. The checker accepts up to 128 constructors per group.
 - A boundary can use earlier constructors, recursive inputs, formal

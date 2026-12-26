@@ -58,6 +58,16 @@ const experiments = {
     action: ['Try the left inverse', '왼쪽 역함수로 바꾸기'],
     repair: ['Restore the right inverse', '오른쪽 역함수 복원']
   },
+  'examples/w_types.jhp': {
+    change: text => text.replace('sup(a, _) with (ih) => step(a, ih)', 'sup(a, f) with (ih) => step(a, f)'),
+    action: ['Pass subtrees to the fold step', '접기 단계에 하위 트리 넘기기'],
+    repair: ['Use the folded results', '접은 결과 사용하기']
+  },
+  'examples/branch_transport.jhp': {
+    change: text => text.replace('ih(back(b))', 'ih(shift(b))'),
+    action: ['Move a key forward', '키를 정방향으로 옮기기'],
+    repair: ['Look up the old key', '원래 키로 조회하기']
+  },
   'examples/nested_induction.jhp': {
     change: text => text.replace('head(i), tail(i)', 'tail(i), head(i)'),
     action: ['Swap the tree and forest', '트리와 자식 목록 바꾸기'],

@@ -462,6 +462,15 @@ out/jihoop check --cubical-goals out/colors.jgoals examples/mutual_induction.jhp
 out/jproof out/colors.jcube out/colors.jgoals
 ```
 
+For a [W-type](w-types.md), the reader derives a branch hypothesis from the
+`pi` binders of the field. It checks each domain for occurrences of any
+member of the block or a previous recursive field. Under each binder the
+reader applies the field to a fresh variable and specializes the motive
+at the resulting indices. Method boundaries apply the local hypothesis
+to the same arguments. In the [transport example](../examples/branch_transport.jhp)
+the reader uses cubical composition in a varying function type. This
+transports branch arguments backwards through the domain.
+
 For [nested induction](../examples/nested_induction.jhp), `nest 0 0`
 starts at the tree in block 0. The same traversal can start at a forest
 with `nest 0 1`. The checker derives the container applications from the

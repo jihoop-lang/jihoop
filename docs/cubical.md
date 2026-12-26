@@ -105,7 +105,7 @@ on local bindings are optional. Boolean `if` and exhaustive `match`
 support finite elimination. To prove a result that depends on the value
 being matched, match a variable before introducing further arguments
 whose types depend on it. A [`hit` declaration](hit.md) supports
-induction over [nested fields](nested.md) and simultaneous induction
+induction over [branching functions](w-types.md) and [nested fields](nested.md), and simultaneous induction
 over [inductive-inductive families](inductive.md).
 
 Path eta identifies `path i => p(i)` with `p` when `i` is fresh for

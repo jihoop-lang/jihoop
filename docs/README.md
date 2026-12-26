@@ -36,6 +36,7 @@ with `jbuild build` or `out/jihoop` assume a source checkout.
   case analysis, induction and rewriting along paths.
 - [Higher inductive types](hit.md) covers points, path constructors, boundaries and induction.
 - [Mutual and indexed families](families.md) covers simultaneous induction and length-indexed vectors.
+- [W-types and branching trees](w-types.md) builds one induction hypothesis per branch and proves a fold unique.
 - [Nested recursion](nested.md) covers folds over trees with children in user-defined containers.
 - [Inductive-inductive types](inductive.md) defines contexts and terms that depend on them together.
 

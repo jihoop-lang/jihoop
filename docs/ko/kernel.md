@@ -434,6 +434,13 @@ out/jihoop check --cubical-goals out/colors.jgoals examples/mutual_induction.jhp
 out/jproof out/colors.jcube out/colors.jgoals
 ```
 
+[W 타입](w-types.md)에서 검사기는 필드의 `pi` 바인더로부터 가지마다의 귀납 가설을
+구합니다. 각 정의역에 같은 블록의 타입이나 앞선 재귀 필드가 나타나는지 확인합니다.
+바인더 안에서 필드를 새 변수에 적용하고 결과의 인덱스에 맞춰 동기를 구체화합니다.
+메서드의 경계에서는 같은 인자에 지역 귀납 가설을 적용합니다.
+[수송 예제](../../examples/branch_transport.jhp)에서는 달라지는 함수 타입 안에서
+큐비컬 합성으로 함수 필드를 옮기며 정의역은 역방향으로 수송합니다.
+
 [중첩 귀납 예제](../../examples/nested_induction.jhp)에서 `nest 0 0`은
 묶음 0의 트리에서, `nest 0 1`은 그 자식 목록에서 같은 순회를 시작합니다.
 검사기는 생성자 순서대로 선언을 읽으며 안쪽 컨테이너부터 번호를 붙입니다.
