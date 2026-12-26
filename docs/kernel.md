@@ -409,6 +409,16 @@ family such as the natural numbers can have a discrete computation
 rule. The checker derives it from all of the constructors. Adding a
 generating loop prevents that reduction.
 
+The [transport examples](../examples/inductive_transport.jhp) use
+`htrans` to change parameters and `icoe` to change indices at fixed
+parameters. Each carries a type under a fresh dimension, an input in the
+starting fiber and an extent in the outer context. The family must stay
+constant along the whole line on every active face of that extent.
+Identical endpoints alone do not suffice. On such a face the transport
+returns its input. In `Mark` the index type is independent of the
+parameter, so the two changes happen separately. In `Graph` the index
+itself lives over a path of types.
+
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
 runs the bit-vector decision procedure on the resulting implication.
