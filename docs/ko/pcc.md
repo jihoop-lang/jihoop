@@ -232,7 +232,7 @@ Core 규칙, 명령 해석기와 대상 ABI를 신뢰하며 컴파일러 전체�
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/lookup.jhp
+out/jihoop check --offline proof/theorems/ordered_insert.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
 ```
@@ -263,9 +263,17 @@ jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
 [정렬된 트리 조회](../../proof/theorems/lookup.jhp)는 한 갈래로만 내려가는
 검색과 전체 순회를 비교합니다. 각 노드의 두 부분 트리는 재귀적으로 정렬되어야
 합니다. 왼쪽에는 루트 이상의 키가, 오른쪽에는 루트 이하의 키가 없어야 합니다.
-`lookupCorrect`는 이 조건에서 두 조회 결과가 같음을 증명합니다. 갱신 전후의
-정렬 조건을 모두 주면 `lookupInsertA`와 `lookupInsertB`가 한 갈래만 살피는
-조회에도 같은 집합 갱신 정리를 적용합니다.
+`lookupCorrect`는 이 조건에서 두 조회 결과가 같음을 증명합니다.
+
+[엄격한 순서](../../proof/theorems/sorted.jhp)는 중위 순회 결과 전체가
+엄격히 정렬된다는 조건과 동치입니다. `sameOrder` 정리는 이 성질을 이용해
+순회 결과를 보존하는 모든 회전에서 정렬 조건이 유지됨을 증명합니다.
+[삽입 증명](../../proof/theorems/ordered_insert.jhp)은 삽입 경로마다 정렬된
+트리를 구성하고, 균형을 맞춘 뒤에도 정렬 조건이 유지됨을 보입니다.
+따라서 `queryInsertA`와 `queryInsertB`에는 입력의 정렬 증명만 필요합니다.
+결과 트리는 자체 정렬 증명을 갖고 있어 다음 갱신에 바로 쓸 수 있습니다.
+`sameQueries`는 중복 키를 포함한 임의의 유한한 목록을 삽입해도 두 구현의
+조회 결과가 같음을 증명합니다.
 
 ## 가변 트리의 Core와 함수형 모델 비교
 
@@ -309,8 +317,7 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 테스트는 이를 `proof/theorems/balance.jhp`에 나누어 붙입니다. 커널은
 함수형 삽입을 계산하고 실제 힙에서 읽은 모든 키, 연결 구조와 색을 대조합니다.
 입력 노드 8개까지 검사합니다. 기계 의미론에서 가변 자료구조의 전체 갱신
-과정을 유도하는 커널 증명, 삭제의 정확성과 재귀적 정렬 조건의 보존에 대한
-일반 증명은 남아 있습니다.
+과정을 유도하는 커널 증명과 삭제의 정확성에 대한 일반 증명은 남아 있습니다.
 
 ## 컴파일러 모델
 

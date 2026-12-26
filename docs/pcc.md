@@ -246,7 +246,7 @@ proved correct by this procedure.
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/lookup.jhp
+out/jihoop check --offline proof/theorems/ordered_insert.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
 ```
@@ -278,9 +278,17 @@ introducing spurious ones. The laws hold even for unordered input.
 with the complete traversal. At every node, each subtree must itself
 be ordered. The left subtree excludes every key greater than or equal
 to the root and the right excludes every key less than or equal to it.
-`lookupCorrect` proves the two observations agree. `lookupInsertA` and
-`lookupInsertB` give the same set law for this fast query given ordering
-evidence for both the input and result.
+`lookupCorrect` proves the two observations agree.
+
+[Strict order](../proof/theorems/sorted.jhp) is equivalent to sortedness
+of the entire in-order sequence. The `sameOrder` theorem transfers this
+invariant across any sequence-preserving rotation. The
+[insertion proof](../proof/theorems/ordered_insert.jhp) constructs an
+ordered witness for each descent and carries its order across repairs.
+`queryInsertA` and `queryInsertB` therefore need ordering evidence only for
+the input. The result comes with its own proof, ready for another update.
+`sameQueries` proves both implementations give identical fast lookup
+results after inserting any finite list of keys, including duplicates.
 
 ## Relate mutable Core to the tree models
 
@@ -328,8 +336,8 @@ below. The test appends them in batches to `proof/theorems/balance.jhp`.
 For each concrete insertion, the kernel reduces the functional insertion
 and compares every key, link shape and color with the reified heap.
 This covers inputs through eight nodes. A kernel proof of complete
-mutable updates from machine semantics, deletion correctness and
-preservation of the recursive ordering condition remain open.
+mutable updates from machine semantics and a general proof of deletion
+correctness remain open.
 
 ## Compiler model
 
