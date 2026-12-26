@@ -93,4 +93,6 @@ out/jproof out/trees.jcube out/trees.jgoals
   가지 함수를 적용할 수도 있습니다. [검사하는 예제](../../tests/branch_fields.jhp)를
   참고하세요.
 - `Bool -> List(Tree)`처럼 결과에 [중첩 컨테이너](nested.md#가지별로-자식-목록-고르기)를
-  쓸 수 있습니다. 컨테이너의 매개변수는 가지 인자에 의존할 수 없습니다. [기존 검사 한도](cubical.md)도 적용됩니다.
+  쓸 수 있습니다. `List(Bool -> Tree)`처럼 [가지 함수를 목록에 담을
+  수도 있습니다](nested.md#가지-함수를-목록에-담기). 함수가 돌려주는 컨테이너의
+  매개변수는 가지 인자에 의존할 수 없습니다. [기존 검사 한도](cubical.md)도 적용됩니다.

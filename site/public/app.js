@@ -68,6 +68,11 @@ const experiments = {
     action: ['Move a key forward', '키를 정방향으로 옮기기'],
     repair: ['Look up the old key', '원래 키로 조회하기']
   },
+  'examples/branch_lists.jhp': {
+    change: text => text.replace('point(b, i)', 'point(!b, i)'),
+    action: ['Choose the opposite branch', '반대쪽 가지 고르기'],
+    repair: ['Use the original key', '원래 키 사용하기']
+  },
   'examples/nested_induction.jhp': {
     change: text => text.replace('head(i), tail(i)', 'tail(i), head(i)'),
     action: ['Swap the tree and forest', '트리와 자식 목록 바꾸기'],

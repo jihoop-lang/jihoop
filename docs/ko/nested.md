@@ -110,6 +110,27 @@ def toggleList(xs: Forest(Rose)) -> Forest(Rose) {
 구합니다. 앞의 경우에는 원소에 관한 귀납 가설을, 뒤의 경우에는 컨테이너에
 관한 귀납 가설을 얻습니다. 생성자의 면에서 둘 다 사용할 수 있습니다.
 
+## 가지 함수를 목록에 담기
+
+[가지 함수 목록 예제](../../examples/branch_lists.jhp)에서 노드의 자식들은
+`List(Bool -> Tree(A))` 타입입니다. 기본 접기는 목록을 순회하며 각 원소의
+두 가지에 접기를 적용합니다. `unfold`는 임의의 우주 준위에서 비어 있지 않은
+목록에 대한 계산을 확인합니다.
+
+`identity` 증명의 `cons` 분기에는 귀납 가설이 두 개 있습니다. 불리언 `b`마다
+`point(b)`는 그 가지에서 항등 법칙을 증명합니다. 두 번째 가설 `rest`는
+꼬리 전체에 대한 경로입니다. 차원 `i`에서 새 머리는 `fn b => point(b, i)`이고
+새 꼬리는 `rest(i)`입니다. [반대쪽 가지를 고르면](https://jihoop-lang.github.io/jihoop/?example=branch_lists#playground)
+첫 번째 면에서 어긋난 부분을 볼 수 있습니다.
+
+목록에 담은 함수의 뒤 인자는 앞 인자에 의존할 수 있습니다.
+[인덱스 예제](../../tests/stored_indices.jhp)의 `hold`는
+`(b: Bool) -> Key(b) -> Branch(b)`를 담습니다. `b`에서의 가설은 `Key(b)`
+타입의 키를 받습니다. 각 입력 타입은 재귀 타입족과 독립적이어야 하므로
+`List(Tree -> Tree)`는 이 검사에서 거부됩니다.
+함수가 [다른 컨테이너를 돌려주거나](../../tests/stored_depth.jhp)
+[고차 생성자의 경계에 쓰이는](../../tests/stored_faces.jhp) 경우도 지원합니다.
+
 ## 중첩 함수 호출
 
 중첩 재귀에는 다른 용도도 있습니다. 아커만 방정식

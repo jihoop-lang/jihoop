@@ -113,6 +113,28 @@ The [container can itself branch](../tests/mixed_branches.jhp). In
 pointwise. The first gives an element hypothesis at each key and the
 second gives a container hypothesis. Generating faces can use both.
 
+## Store the branches in a list
+
+In [a list of branch functions](../examples/branch_lists.jhp), a node
+has type `List(Bool -> Tree(A))` for its children. The default fold maps
+the list and then the two branches of each element. The theorem `unfold`
+computes this action on a nonempty list at any universe level.
+
+The proof of `identity` has two hypotheses in the `cons` method.
+For each Boolean `b`, `point(b)` proves the identity law on that
+subtree. The second hypothesis `rest` is a path for the whole tail.
+At dimension `i` the new head is `fn b => point(b, i)` and the new
+tail is `rest(i)`. [Choose the opposite branch](https://jihoop-lang.github.io/jihoop/?example=branch_lists#playground)
+to see the mismatch on the first face.
+
+The inputs of a stored function may depend on earlier inputs.
+In [the indexed example](../tests/stored_indices.jhp), `hold` stores
+`(b: Bool) -> Key(b) -> Branch(b)` and the hypothesis at `b` takes
+a key of type `Key(b)`. Each input type must be independent of the
+recursive families. `List(Tree -> Tree)` fails this check. A function
+can also [return another container](../tests/stored_depth.jhp) and
+[occur in a higher boundary](../tests/stored_faces.jhp).
+
 ## Nested function calls
 
 There is a second use of nested recursion. In the Ackermann equation

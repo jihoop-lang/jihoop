@@ -122,6 +122,37 @@ fn rename_params(k: *Kernel, t: *Term, from: *CellInput, args: *Term) -> *Term {
     return value
 }
 
+// A container may store a function whose results are subtrees. The
+// function inputs can select indices, but never the container parameters
+// or the parameters of a recursive occurrence.
+fn fixed_nested_parameters(k: *Kernel, ty: *Term, result: *Term) -> bool {
+    var binder = ty
+    while binder.kind == K_PI {
+        if k_free(k, result.a, binder.x) { return false }
+        binder = binder.a
+    }
+    return true
+}
+
+fn nested_result(k: *Kernel, site: *Token, group: *HitGroup, ty: *Term) -> *Term {
+    var result = ty
+    while result.kind == K_PI { result = result.a }
+    // Only functions returning an inductive family can be traversed.
+    // Other shapes go through the usual unsupported-field diagnostic.
+    if result.kind != K_HIT { return ty }
+    var binder = ty
+    while binder.kind == K_PI {
+        if mentions_higher(k, binder.b, group) {
+            error(site, "recursive function domains cannot mention the inductive group")
+        }
+        binder = binder.a
+    }
+    if !fixed_nested_parameters(k, ty, result) {
+        error(site, "nested parameters cannot depend on a branch argument")
+    }
+    return result
+}
+
 fn register_nested(k: *Kernel, site: *Token, group: *HitGroup, ty: *Term) -> *Nested {
     if ty.kind != K_HIT || mentions_higher(k, ty.b, group) {
         error(site, "only direct recursive fields, their paths, strictly positive branch functions and nested containers are allowed")
@@ -150,7 +181,7 @@ fn register_nested(k: *Kernel, site: *Token, group: *HitGroup, ty: *Term) -> *Ne
             if p.ty.kind != K_UNIV { error(site, "a nested parameter must have type Type") }
             let entry = alloc_one(NestedParam, k.mem)
             entry.variable = p.variable
-            entry.inner = register_nested(k, site, group, arg.a)
+            entry.inner = register_nested(k, site, group, nested_result(k, site, group, arg.a))
             entry.next = n.params
             n.params = entry
         }
@@ -169,21 +200,8 @@ fn register_nested(k: *Kernel, site: *Token, group: *HitGroup, ty: *Term) -> *Ne
 
 fn nested_input(q: *Logic, site: *Token, ty: *Term, inputs: *CellInput) -> *Nested {
     let h = q.cell.symbol.higher
-    var result = ty
-    while result.kind == K_PI { result = result.a }
+    var result = nested_result(q.k, site, h.group, ty)
     if result.kind == K_HIT && !in_group(result, h.group) {
-        // A branch can select the container's index, but its parameters
-        // must identify the same auxiliary induction for all branches.
-        var binder = ty
-        while binder.kind == K_PI {
-            if mentions_higher(q.k, binder.b, h.group) {
-                error(site, "recursive function domains cannot mention the inductive group")
-            }
-            if k_free(q.k, result.a, binder.x) {
-                error(site, "nested parameters cannot depend on a branch argument")
-            }
-            binder = binder.a
-        }
         var f = inputs
         while f != null {
             if k_free(q.k, result.a, f.variable) {
@@ -230,15 +248,31 @@ fn nested_face(k: *Kernel, cell: *Cell, self: *Term, n: *Nested, v: *Term) {
     }
     cell.correct_faces = true
     var f = v.symbol.cell.inputs
+    var shape = at_parameters(k, v.symbol.cell.checked, v.a).ty
     var arg = v.b
     while f != null {
         if rec_input(n, f) {
-            let point = open_cell(k, arg.a, f.ty)
+            let point = open_cell(k, arg.a, shape.b)
             nested_face(k, cell, self, rec_target(n, f), point)
         }
         f = f.next
+        shape = shape.a
         arg = arg.b
     }
+}
+
+// Preserve the full dependent telescope of a function-valued element.
+// The result of a fold at each key must be independent of its subtree.
+fn mapped_element(q: *Logic, site: *Token, m: *HitMatch, n: *Nested, slot: *Term, value: *Term) -> *Term {
+    let k = q.k
+    if value.kind == K_PI {
+        return k_pi(k, value.x, value.b, mapped_element(q, site, m, n, slot, value.a))
+    }
+    let f = motive_at(k, focus(k, m.motives, slot), value, m.cases, null)
+    if f.kind != K_LAM || k_free(k, f.a, f.x) {
+        report(site, "supply a match return clause and methods for nested ", n.ty.symbol.name)
+    }
+    return f.a
 }
 
 // For a fold returning B, the default hypothesis for List(Tree) is
@@ -253,14 +287,12 @@ fn mapped_params(q: *Logic, site: *Token, m: *HitMatch, n: *Nested,
     if change != null {
         var slot: *Term = null
         if change.inner != null { slot = change.inner.slot }
-        let motives = focus(k, m.motives, slot)
-        let f = motive_at(k, motives, value, m.cases, null)
+        value = mapped_element(q, site, m, n, slot, value)
         let instance = nested_instance(k, m.root, n)
         let expected = specialize_levels(k, param.ty, n.ty.symbol.higher.universes, instance.c)
-        if f.kind != K_LAM || k_free(k, f.a, f.x) || !k_same(k, known_level(q, f.a), expected) {
+        if !k_same(k, known_level(q, value), expected) {
             report(site, "supply a match return clause and methods for nested ", n.ty.symbol.name)
         }
-        value = f.a
     }
     let rest = mapped_params(q, site, m, n, param.next, arg.b)
     return k_node(k, K_FIELD, value, rest, null)
@@ -287,7 +319,7 @@ fn mapped_method(k: *Kernel, n: *Nested, field: *CellInput, ctor: *Term) -> *Ter
 
 // Recover the outer parameters when an induction starts at the
 // auxiliary family. Compare the complete parameter spine afterwards.
-fn nested_origin(n: *Nested, ty: *Term) -> *Term {
+fn nested_origin(k: *Kernel, n: *Nested, ty: *Term) -> *Term {
     if ty.kind != K_HIT || ty.symbol != n.ty.symbol { return null }
     var p = ty.symbol.higher.parameters
     var arg = ty.a
@@ -295,9 +327,18 @@ fn nested_origin(n: *Nested, ty: *Term) -> *Term {
     while p != null {
         let mapped = nested_param(n, p.variable)
         if mapped != null {
-            if mapped.inner != null { return nested_origin(mapped.inner, arg.a) }
-            if arg.a.kind != K_HIT || arg.a.symbol != template.a.symbol { return null }
-            return arg.a
+            var expected = template.a
+            var actual = arg.a
+            while expected.kind == K_PI {
+                if actual.kind != K_PI { return null }
+                expected = expected.a
+                actual = actual.a
+            }
+            if actual.kind != K_HIT || actual.symbol != expected.symbol { return null }
+            if !fixed_nested_parameters(k, arg.a, actual) { return null }
+            if mapped.inner != null { return nested_origin(k, mapped.inner, actual) }
+            // A branch index may be bound only inside the function.
+            return k_scoped(k, K_HIT, actual.symbol, actual.a, null, actual.c)
         }
         arg = arg.b
         template = template.b
@@ -316,7 +357,7 @@ fn nested_start(q: *Logic, m: *HitMatch, s: *Syntax) {
             g.higher.group != ty.symbol.higher.group && !g.higher.group.active {
             var n = g.higher.group.nested
             while n != null {
-                let root = nested_origin(n, ty)
+                let root = nested_origin(q.k, n, ty)
                 if root != null && (s.kind != S_ELIM || n.slot.n == s.name.number) &&
                     peer_instance(q.k, ty, nested_instance(q.k, root, n)) {
                     m.root = root

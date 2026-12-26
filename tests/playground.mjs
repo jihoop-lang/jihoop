@@ -97,6 +97,7 @@ for (const [file, before, after, diagnostic] of [
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
   ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],
+  ['branch_lists', 'point(b, i)', 'point(!b, i)', 'path boundary mismatch at i0'],
   ['nested_induction', 'head(i), tail(i)', 'tail(i), head(i)', 'cubical type mismatch (List(Tree) != Tree)'],
   ['verified_ranges', 'else { r[1] - 1 }', 'else { r[0] }', 'could not prove integer postcondition'],
   ['verified_insertion', 'output(a, n)(i) <= output(a, n)(j)', 'output(a, n)(i) >= output(a, n)(j)', 'first difference at endpoint i0'],

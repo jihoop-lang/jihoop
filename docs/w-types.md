@@ -92,5 +92,7 @@ out/jproof out/trees.jcube out/trees.jgoals
   earlier branch function, as in `Path(T, f(false), f(true))`.
   See the [checked examples](../tests/branch_fields.jhp).
 - [Nested containers](nested.md#choose-a-forest-by-a-branch) can occur
-  in the result, as in `Bool -> List(Tree)`. Their parameters cannot
-  depend on a branch input. The [usual checking limits](cubical.md) apply.
+  in the result, as in `Bool -> List(Tree)`. A [list of branch
+  functions](nested.md#store-the-branches-in-a-list) can also have
+  type `List(Bool -> Tree)`. The parameters of each returned
+  container must stay fixed across branch inputs. The [usual checking limits](cubical.md) apply.
