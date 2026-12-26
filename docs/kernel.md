@@ -373,6 +373,17 @@ sides. `jbuild test cube-kan` compares these computations against
 [compiler normal forms](../tests/kan_replay.jhp) by replacing the proof
 with a single unexpanded box and retaining the original statement.
 
+A box of types has a base `A` and sides `E(j)` starting at `A`.
+The checker validates each side and checks that the value being projected
+belongs to the box. Its `cap` is a value in `A`. On an active face this
+projection transports backwards along the entire line `E`. With no sides
+it returns the input. To cross a varying box the checker projects the
+start and the prescribed sides, composes in the base, then fills back up
+the target edge. A face that spans the entire movement requires a square.
+See [the full square](../tests/universe_replay.jhp) and `jbuild test cube-universe cube-cap`.
+This also lets the [Stored constructor](../tests/parameter_transport.jhp)
+move a field `y: F(x)` together with `F` and `x`.
+
 For the [circle, sphere and suspension](../examples/inductive_replay.jhp),
 both files include the `hit` declarations, including the exact boundaries
 of the generating paths and squares. The reader checks the family and each
