@@ -407,8 +407,16 @@ function and which loops used induction or an unroll bound.
 
 For scalar and fixed-array arguments the checker tries to construct
 integers from the projected bounds and checks every original path
-inequality, including the violated obligation. This bounded diagnostic
-search cannot turn a failed verification into a success. A possible
+inequality, including the violated obligation. If simple values and
+endpoints fail, the checker can retry a path with at most eight
+variables and 24 inequalities. For example, try to prove that
+`47*x + 53*y + 61*z != 281` for nonnegative inputs. At `x = 0` the
+negated claim requires `53*y` to equal 281 modulo 61. The checker
+tries `y = 3` and finds `counterexample: f(x = 0, y = 3, z = 2)` for
+a function named `f`. The retry tries up to 64 values on either side
+of zero per interval, within a shared work limit.
+
+This diagnostic search cannot turn a failed verification into a success. A possible
 state after an inductive loop, an abstract memory read or a call
 summarized by its contract can be unreachable. In those cases, or when
 the search finds no assignment, the message says

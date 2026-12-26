@@ -5,6 +5,8 @@ struct Candidate {
     value: [LIN_VARS]i64
     remaining: i64
     facts: *Fact
+    equations: [CONGRUENCE_ROWS]*Linear
+    count: i64
 }
 
 // Evaluate the sign in base 2^32, without wrapping the mathematical
@@ -53,9 +55,72 @@ fn endpoint(m: *Candidate, rows: *Elimination, col: i64, lower: bool) -> i64 {
     lo
 }
 
+// In an equation C + a*x + b*y + ... = 0, the unassigned terms
+// after x are multiples of g = gcd(b, ...). The prefix fixes C,
+// so a candidate for x must satisfy a*x = -C modulo g. Pick the
+// largest available stride and leave all other checks to the leaf.
+fn lift_residue(v: *Prover, m: *Candidate, col: i64, lo: i64, hi: i64) -> bool {
+    var step = 1
+    var residue = 0
+    var k = 0
+    while k < m.count {
+        m.remaining -= 1
+        if m.remaining <= 0 { return false }
+        let row = m.equations[k]
+        k += 1
+        let a = row.coeff[col]
+        if a == 0 { continue }
+        var g = 0
+        var i = col + 1
+        while i < v.variables {
+            let b = row.coeff[i]
+            g = linear_gcd(g, if b < 0 { -b } else { b })
+            i += 1
+        }
+        if g <= 1 { continue }
+        let d = linear_gcd(g, if a < 0 { -a } else { a })
+        // Reduce the prefix before each product, even at the signed endpoints.
+        var c = linear_remainder(row, g)
+        i = 0
+        while i < col {
+            c = (c + (m.value[i] % g) * row.coeff[i]) % g
+            i += 1
+        }
+        if c % d != 0 { return false }
+        if g / d > step {
+            step = g / d
+            residue = congruence_weight(a / d, c / d, step)
+        }
+    }
+    // Walk away from zero on either side of the interval. Keep the
+    // offsets small and check before adding them to a signed endpoint.
+    let up = if lo > 0 { lo } else { 0 }
+    let down = if hi < 0 { hi } else { -1 }
+    var plus = (residue + step - up % step) % step
+    var minus = (down % step - residue + 2 * step) % step
+    var n = 0
+    while n < 64 && m.remaining > 0 {
+        let positive = up <= 9223372036854775807 - plus && up + plus <= hi
+        let negative = down >= -9223372036854775808 + minus && down - minus >= lo
+        if !positive && !negative { break }
+        if positive {
+            m.value[col] = up + plus
+            if lift_candidate(v, m, col + 1) { return true }
+        }
+        if negative {
+            m.value[col] = down - minus
+            if lift_candidate(v, m, col + 1) { return true }
+        }
+        plus += step
+        minus += step
+        n += 1
+    }
+    false
+}
+
 // Lift the final projection in reverse elimination order. Rational
 // projections can have holes over integers. Try small numbers and both
-// interval boundaries, then decline to report an example if unresolved.
+// interval boundaries before retrying with equations on small systems.
 fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
     if m.remaining <= 0 { return false }
     m.remaining -= 1
@@ -72,6 +137,7 @@ fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
     let lo = endpoint(m, v.positive[col], col, true)
     let hi = endpoint(m, v.negative[col], col, false)
     if lo > hi || m.remaining <= 0 { return false }
+    if m.count != 0 { return lift_residue(v, m, col, lo, hi) }
     let choices = [0, 1, -1, lo, hi]
     var i = 0
     while i < 5 {
@@ -85,6 +151,29 @@ fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
         i += 1
     }
     false
+}
+
+fn find_candidate(v: *Prover, m: *Candidate) -> bool {
+    m.remaining = 100000
+    if lift_candidate(v, m, 0) { return true }
+    // Retry small systems with exact equations only. Use a separate
+    // diagnostic budget and the same final test of every original fact.
+    if !small_projection(v, m.facts) { return false }
+    var a = m.facts
+    while a != null {
+        var b = a.next
+        while b != null {
+            if opposite_rows(v, a.form, b.form) && !linear_constant(v, a.form) {
+                m.equations[m.count] = a.form
+                m.count += 1
+                break
+            }
+            b = b.next
+        }
+        a = a.next
+    }
+    m.remaining = 100000
+    m.count != 0 && lift_candidate(v, m, 0)
 }
 
 struct Decision {
@@ -176,8 +265,7 @@ fn unproved(v: *Prover, site: *Token, facts: *Fact, message: *u8) {
     } else if p != null { reason = p.approximation }
     var m = zeroed(Candidate)
     m.facts = facts
-    m.remaining = 100000
-    if reason == null && lift_candidate(v, &m, 0) {
+    if reason == null && find_candidate(v, &m) {
         show_candidate(v, &m)
         suggest_bound(v, facts.form, message)
     } else {
