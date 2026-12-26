@@ -754,6 +754,13 @@ per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
 input nodes. The independent reader has a budget of 500,000 allocations
 for proof data and four million work steps. It can share immutable
 subterms and reuse a substitution at the same binder depth, with the
-same argument and face restriction. Resource exhaustion stops replay. This checks typed
+same argument and face restriction. For a call `f(x, y, h)` with
+`h : P(x, y)`, it checks `x` and `y` in order, specializes `P` for
+the third argument, then substitutes the checked arguments into the
+result together. This avoids building a copy of a large result after
+each argument. If a result must reduce to expose the next function
+type, it performs the pending substitutions first.
+
+Resource exhaustion stops replay. This checks typed
 statements and proofs. Executable Core has its own
 [verification conditions](separation.md).
