@@ -243,6 +243,10 @@ fn main() {
 }
 ```
 
+When a local or parameter has the field's name, write it once.
+`Point { x, y }` means `Point { x: x, y: y }`. You can mix the two forms,
+as in `Point { x, y: 0 }`.
+
 A record literal names each field exactly once. You can write the fields in
 any order. Each expression runs once, from left to right, and its value is
 copied before the next expression runs. Separate fields with commas or
