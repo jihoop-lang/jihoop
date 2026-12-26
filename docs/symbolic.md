@@ -247,6 +247,31 @@ the output of `locate`. Run `jbuild test integer-congruence/interleave`
 to check the theorems and independently replay the arithmetic and Core
 certificates.
 
+## Find an exact packing
+
+Can you fill an order with bundles of 5, 7 and 13? For 11 items, suppose
+`5*x + 7*y + 13*z == 11` with nonnegative counts. Put `s = 2*x + 3*y + 5*z`.
+Multiplying the original equation by three gives `7*s + x + 4*z == 33`,
+so `s <= 4`. Multiplying by five gives `13*s - x - 4*y == 55`, so
+`s >= 5`. These two rounded bounds cannot hold together.
+
+```jihoop check
+theorem noEleven(x: MathInt, y: MathInt, z: MathInt,
+    h: Path(Bool, x >= 0 && y >= 0 && z >= 0, true))
+    -> Path(Bool, 5 * x + 7 * y + 13 * z != 11, true) by {
+    omega
+}
+```
+
+The [packing example](../examples/verified_pack.jhp) constructs a solution
+from the remainder modulo five. `sound` proves the returned counts fill the
+order on success. `complete` rules out failure whenever **any** nonnegative
+mathematical counts fit. It uses `certificate(pack)` and two cuts even
+for an interval of excluded sizes, such as 8 through 9. The other theorems
+show that 16 is impossible and every signed input from 17 up is feasible.
+Run `jbuild test integer-gaps/pack` to execute the example and replay
+the linear proofs, the Core obligations and the four cubical theorems.
+
 ## Bound products before multiplying
 
 A contract may guard the mathematical product itself. The following
@@ -695,9 +720,12 @@ Optimization and machine-code correctness remain outside the guarantee.
 - Rounding uses the greatest common divisor of the variable coefficients.
   It rules out `3 * x == 1` and `6 * x - 15 * y == -1`, for example.
   A retry with at most eight variables and 24 rows can strengthen bounds
-  using up to four equalities per projection. It can still miss some
-  contradictions. For instance, with nonnegative `x`, `y` and `z` it can
-  miss the impossibility of `5*x + 7*y + 13*z == 11`. The checker
+  using up to four equalities per projection. The
+  [packing search](../compiler/symbolic/gap.jhp) also tries up to four
+  pairs of opposite bounds. It tests up to 128 gaps between consecutive
+  integers after shifting variables to their bounds. This is incomplete.
+  For example, it can miss `7*x + 11*y + 13*z == 23` with nonnegative
+  `x`, `y` and `z`. The checker
   rejects preconditions it proves contradictory but does not guarantee
   a satisfying input. A failed proof need not have a counterexample.
 - Each path can introduce up to 32 independent integers, counting

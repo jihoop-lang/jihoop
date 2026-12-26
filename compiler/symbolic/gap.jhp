@@ -1,0 +1,228 @@
+// Write bounds in nonnegative coordinates Y, with lo <= A.Y <= hi.
+// Look for integer coefficients T whose weighted sum must fall strictly
+// between consecutive integers. For example, if 5x + 7y + 13z = 11,
+// then 4 < 2x + 3y + 5z < 5. Two ordinary cuts suffice for replay.
+struct IntegerGap {
+    n: i64
+    bound: [CONGRUENCE_VARS]*Fact
+    reverse: [CONGRUENCE_VARS]*Fact
+    min: i64
+    max: i64
+    a: [CONGRUENCE_VARS]i64
+    t: [CONGRUENCE_VARS]i64
+    largest: i64
+}
+
+fn gap_bound(v: *Prover, facts: *Fact, col: i64, sign: i64) -> *Fact {
+    var best: *Fact = null
+    var f = facts
+    while f != null {
+        let x = f.form
+        if x.coeff[col] == sign {
+            var j = 0
+            while j < v.variables && (j == col || x.coeff[j] == 0) { j += 1 }
+            if j == v.variables && (best == null || x.hi < best.form.hi ||
+                (x.hi == best.form.hi && x.lo < best.form.lo)) { best = f }
+        }
+        f = f.next
+    }
+    best
+}
+
+fn gap_magnitude(gap: *IntegerGap, x: *Linear) {
+    if x.hi > gap.largest { gap.largest = x.hi }
+    if -x.hi > gap.largest { gap.largest = -x.hi }
+}
+
+// A unit coefficient cannot separate consecutive integers on its own.
+// Eliminate such a column using both of its bounds. In particular n
+// in 5x+7y+13z=n may be known by a separate equality or interval.
+fn gap_coordinates(v: *Prover, gap: *IntegerGap, facts: *Fact, pos: *Linear, neg: *Linear) -> bool {
+    gap_magnitude(gap, pos)
+    gap_magnitude(gap, neg)
+    var weight = 1
+    var i = 0
+    while i < v.variables {
+        let c = pos.coeff[i]
+        if c != 0 {
+            linear_step(v)
+            let sign = if c < 0 { 1 } else { -1 }
+            let bound = gap_bound(v, facts, i, sign)
+            if bound == null { return false }
+            gap_magnitude(gap, bound.form)
+            let a = if c < 0 { -c } else { c }
+            if a == 1 {
+                let reverse = gap_bound(v, facts, i, -sign)
+                if reverse == null { return false }
+                gap_magnitude(gap, reverse.form)
+                gap.reverse[gap.n] = reverse
+            }
+            weight += a
+            gap.bound[gap.n] = bound
+            gap.a[gap.n] = a
+            gap.n += 1
+        }
+        i += 1
+    }
+
+    // At most eight 26-bit coefficients multiply unsigned low limbs.
+    // Check the high limb first, allowing for carries and rounding.
+    if gap.largest + 2 > LIN_HIGH / weight { return false }
+    var hi = pos.hi
+    var lo = pos.lo
+    var bottom = -neg.hi
+    var digit = -neg.lo
+    i = 0
+    while i < gap.n {
+        let form = gap.bound[i].form
+        let a = gap.a[i]
+        hi += a * form.hi
+        lo += a * form.lo
+        if gap.reverse[i] != null {
+            bottom -= gap.reverse[i].form.hi
+            digit -= gap.reverse[i].form.lo
+        } else {
+            bottom += a * form.hi
+            digit += a * form.lo
+        }
+        i += 1
+    }
+    gap.min = digit & 0xffffffff
+    gap.max = lo % LIN_BASE
+    hi + lo / LIN_BASE == 0 && bottom + (digit - gap.min) / LIN_BASE == 0 &&
+        gap.min > 0 && gap.min <= gap.max
+}
+
+// For p/q = max(T_i/A_i), add (p*A_i - q*T_i) copies of each
+// nonnegative bound to p*(max - A.Y) and round. Use the minimum
+// ratio and the other inequality to obtain the lower cut.
+struct GapCut {
+    source: *Fact
+    factor: i64
+    grid: i64
+    upper: bool
+}
+
+fn gap_ratio(gap: *IntegerGap, i: i64, source: *Fact, upper: bool) -> GapCut {
+    var cut = zeroed(GapCut)
+    let d = linear_gcd(gap.t[i], gap.a[i])
+    cut.factor = gap.t[i] / d
+    cut.grid = gap.a[i] / d
+    cut.source = source
+    cut.upper = upper
+    cut
+}
+
+fn gap_amount(gap: *IntegerGap, cut: *GapCut, i: i64) -> i64 {
+    if gap.reverse[i] != null { return cut.factor }
+    let amount = cut.factor * gap.a[i] - cut.grid * gap.t[i]
+    if cut.upper { amount } else { -amount }
+}
+
+fn gap_cut(v: *Prover, gap: *IntegerGap, cut: *GapCut) -> *Elimination {
+    var row = source_row(v, cut.source)
+    var scale = cut.factor
+    var i = 0
+    while i < gap.n {
+        let weight = gap_amount(gap, cut, i)
+        if weight > 0 {
+            var bound = gap.bound[i]
+            if !cut.upper && gap.reverse[i] != null { bound = gap.reverse[i] }
+            row = combine_rows(v, row, source_row(v, bound), scale, weight)
+            scale = 1
+        }
+        i += 1
+    }
+    tighten_row(v, row)
+    row
+}
+
+fn gap_witness(v: *Prover, gap: *IntegerGap, pos: *Fact, neg: *Fact, high: i64, low: i64) -> *Elimination {
+    var upper = gap_ratio(gap, high, pos, true)
+    var lower = gap_ratio(gap, low, neg, false)
+    let common = linear_gcd(upper.grid, lower.grid)
+    let left = lower.grid / common
+    let right = upper.grid / common
+    var x = upper.factor
+    var y = lower.factor
+    var i = 0
+    while i < gap.n {
+        // Each cut and its weighted result must fit at every node.
+        if upper.factor * gap.a[i] > LIN_COEFF || lower.factor * gap.a[i] > LIN_COEFF ||
+            upper.grid * gap.t[i] > LIN_COEFF / left { return null }
+        x += gap_amount(gap, &upper, i)
+        y += gap_amount(gap, &lower, i)
+        i += 1
+    }
+    // A pair of proportional rows without extra bounds already had
+    // its chance in projection. Require two nonempty combinations.
+    if x == upper.factor || y == lower.factor || x > 1048576 || y > 1048576 || left + right > 1048576 {
+        return null
+    }
+    if gap.largest + 2 > LIN_HIGH / (x * left + y * right) { return null }
+    let a = gap_cut(v, gap, &upper)
+    let b = gap_cut(v, gap, &lower)
+    combine_rows(v, a, b, left, right)
+}
+
+fn integer_gap(v: *Prover, facts: *Fact, eq: *Fact, neg: *Fact) -> *Elimination {
+    var gap = zeroed(IntegerGap)
+    if !gap_coordinates(v, &gap, facts, eq.form, neg.form) { return null }
+    // For m < T.Y < m+1 it suffices that each T_i/A_i lies strictly
+    // between m/min and (m+1)/max. Try the smallest such integer T_i.
+    var m = 0
+    while m < 128 && m < gap.min {
+        if (m & 7) == 0 { linear_step(v) }
+        var high = -1
+        var low = -1
+        var i = 0
+        while i < gap.n {
+            if gap.reverse[i] != null { i += 1; continue }
+            let a = gap.a[i]
+            let t = (m * a) / gap.min + 1
+            if t * gap.max >= (m + 1) * a { break }
+            gap.t[i] = t
+            if high < 0 { high = i; low = i }
+            if t * gap.a[high] > a * gap.t[high] { high = i }
+            if t * gap.a[low] < a * gap.t[low] { low = i }
+            i += 1
+        }
+        if i == gap.n && high >= 0 {
+            let row = gap_witness(v, &gap, eq, neg, high, low)
+            if row != null { return row }
+        }
+        m += 1
+    }
+    null
+}
+
+fn gap_refutation(v: *Prover, facts: *Fact) -> *Elimination {
+    var a = facts
+    var budget = 4
+    while a != null && budget > 0 {
+        linear_step(v)
+        var col = 0
+        var active = 0
+        var mixed = false
+        while col < v.variables {
+            let c = a.form.coeff[col]
+            if c != 0 { active += 1 }
+            if c < -1 || c > 1 { mixed = true }
+            col += 1
+        }
+        if !mixed || active < 2 { a = a.next; continue }
+        var b = a.next
+        while b != null && budget > 0 {
+            if opposite_normal(v, a.form, b.form) {
+                budget -= 1
+                let first = integer_gap(v, facts, a, b)
+                if first != null { return first }
+                let second = integer_gap(v, facts, b, a)
+                if second != null { return second }
+            }
+            b = b.next
+        }
+        a = a.next
+    }
+    null
+}
