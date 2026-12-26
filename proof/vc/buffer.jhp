@@ -9,12 +9,14 @@ struct Probe {
 }
 
 struct Binding {
+    count: *Form
     slot: i64
     origin: i64
     next: *Binding
 }
 
 struct Point {
+    start: *Form
     bindings: *Binding
     view: View
     clause: *Expr
@@ -28,23 +30,32 @@ fn mentions(e: *Engine, x: *Expr, slot: i64) -> bool {
     mentions(e, x.left, slot) || mentions(e, x.right, slot)
 }
 
-// Keep an instance only if every sampled base in the caller is
-// immutable. A read-only callee parameter by itself is not sufficient.
-fn remember(e: *Engine, p: *Path, f: *Function, clause: *Expr, view: View) {
+// Mutable entry facts expire on the first possible write, even if a
+// later call exposes the same allocation through a read-only argument.
+fn remember(e: *Engine, p: *Path, f: *Function, clause: *Expr, view: View, entry: bool) {
     if !clause.observed { return }
     if f.multiple && clause.op == BOTH {
-        remember(e, p, f, clause.left, view)
-        remember(e, p, f, clause.right, view)
+        remember(e, p, f, clause.left, view, entry)
+        remember(e, p, f, clause.right, view, entry)
         return
     }
+    var mutable = false
     var bindings: *Binding = null
+    var start: *Form = null
     var i = 0
     while i < f.inputs {
         if f.buffers[i] != null && (!f.multiple || mentions(e, clause, i)) {
             let origin = view.slots[i].origin
-            if e.function.buffers[origin].writable { return }
+            if e.function.buffers[origin].writable {
+                if !entry { return }
+                mutable = true
+            }
+            let offset = view.slots[i].start
+            if bindings == null { start = offset }
+            else if start != offset && (start == null || offset == null || !equal_form(e, start, offset)) { return }
             allocate(e, size_of(Binding))
             let b = alloc_one(Binding, e.mem)
+            b.count = word(view.slots[f.buffers[i].extent])
             b.slot = i
             b.origin = origin
             b.next = bindings
@@ -55,11 +66,17 @@ fn remember(e: *Engine, p: *Path, f: *Function, clause: *Expr, view: View) {
     if bindings == null { return }
     allocate(e, size_of(Point))
     let fact = alloc_one(Point, e.mem)
+    fact.start = start
     fact.bindings = bindings
     fact.view = view
     fact.clause = clause
-    fact.next = p.points
-    p.points = fact
+    if mutable {
+        fact.next = p.initial_points
+        p.initial_points = fact
+    } else {
+        fact.next = p.points
+        p.points = fact
+    }
 }
 
 // Reconstruct the relation from earlier checked loads on this same
@@ -89,12 +106,17 @@ fn check_index(e: *Engine, p: *Path, x: *Form, n: *Form) {
     require_bound(e, p.rows, decrease(e, sum(e, n, x, -1)), "index_upper")
 }
 
+fn check_endpoint(e: *Engine, p: *Path, x: *Form, n: *Form) {
+    require_bound(e, p.rows, x, "endpoint_lower")
+    require_bound(e, p.rows, sum(e, n, x, -1), "endpoint_upper")
+}
+
 fn address(e: *Engine, p: *Path, i: *Instruction) {
     let base = p.frame[i.x]
     if base == null || !base.pointer { fatal("missing VC buffer base") }
     if i.op == NARROW {
         let mask = word(p.frame[i.y])
-        if e.bytes != 4 || base.index == null || !constant(e, mask) || mask.hi != 0 || mask.lo != 4294967295 {
+        if e.bytes != 4 || (base.index == null && base.start == null) || !constant(e, mask) || mask.hi != 0 || mask.lo != 4294967295 {
             fatal("invalid VC pointer narrowing")
         }
         p.frame[i.dst] = base
@@ -102,18 +124,65 @@ fn address(e: *Engine, p: *Path, i: *Instruction) {
     }
     if base.index != null || e.function.buffer < 0 { fatal("invalid VC buffer offset") }
     let offset = word(p.frame[i.y])
-    let index = word(p.frame[i.target])
-    check_index(e, p, index, word(p.frame[e.function.buffers[base.origin].extent]))
+    let step = word(p.frame[i.target])
+    var index = step
+    if base.start != null {
+        require_bound(e, p.rows, step, "index_step")
+        index = sum(e, base.start, step, 1)
+    }
+    let extent = word(p.frame[e.function.buffers[base.origin].extent])
+    if i.op == VIEW { check_endpoint(e, p, index, extent) }
+    else { check_index(e, p, index, extent) }
     // The supplied index is a hint. The actual byte offset in Core
     // must equal eight times the checked index on this path.
-    let bytes = scale(e, index, 8)
+    let bytes = scale(e, step, 8)
     require_bound(e, p.rows, sum(e, offset, bytes, -1), "offset_lower")
     require_bound(e, p.rows, sum(e, bytes, offset, -1), "offset_upper")
     let address = form(e)
     address.pointer = true
     address.origin = base.origin
-    address.index = index
+    if i.op == VIEW { address.start = index }
+    else { address.index = index }
     p.frame[i.dst] = address
+}
+
+fn within_point(e: *Engine, rows: *Row, point: *Point, j: *Form) -> bool {
+    let negative = compare(e, rows, LT, j, number(e, 0), null)
+    if !discharge(e, negative.rows, "probe_lower", false) { return false }
+    var b = point.bindings
+    while b != null {
+        let outside = compare(e, rows, GE, j, b.count, null)
+        if !discharge(e, outside.rows, "probe_upper", false) { return false }
+        b = b.next
+    }
+    true
+}
+
+fn refine_points(e: *Engine, points: *Point, probe: *Probe, initial: *Cases) -> *Cases {
+    var list = initial
+    var point = points
+    while point != null && list != null {
+        var v = point.view
+        if !bind_samples(e, &v, point.bindings, probe) { point = point.next; continue }
+        if point.start != null { v.index = sum(e, probe.index, point.start, -1) }
+        var next: *Cases = null
+        while list != null {
+            if point.start != null && !within_point(e, list.rows, point, v.index) {
+                next = branch(e, list.rows, next)
+                list = list.next
+                continue
+            }
+            var refined = refine(e, list.rows, &v, point.clause, true, null)
+            while refined != null {
+                if !discharge(e, refined.rows, "instance", false) { next = branch(e, refined.rows, next) }
+                refined = refined.next
+            }
+            list = list.next
+        }
+        list = next
+        point = point.next
+    }
+    list
 }
 
 fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, rows: *Row) {
@@ -133,23 +202,7 @@ fn observe(e: *Engine, p: *Path, i: *Instruction, index: *Form, result: *Form, r
     probe.index = index
     probe.result = result
     probe.next = p.probes
-    var list = branch(e, rows, null)
-    var point = p.points
-    while point != null && list != null {
-        var v = point.view
-        if !bind_samples(e, &v, point.bindings, probe) { point = point.next; continue }
-        var next: *Cases = null
-        while list != null {
-            var refined = refine(e, list.rows, &v, point.clause, true, null)
-            while refined != null {
-                if !discharge(e, refined.rows, "instance", false) { next = branch(e, refined.rows, next) }
-                refined = refined.next
-            }
-            list = list.next
-        }
-        list = next
-        point = point.next
-    }
+    var list = refine_points(e, p.points, probe, branch(e, rows, null))
     while list != null {
         let path = schedule(e, p, list.rows)
         path.frame[i.dst] = result
@@ -163,6 +216,7 @@ fn access(e: *Engine, p: *Path, i: *Instruction) {
     if ptr == null || !ptr.pointer || ptr.index == null { fatal("unproved VC address") }
     let arg = e.function.buffers[ptr.origin]
     if i.op == STORE && !arg.writable { fatal("invalid VC buffer permission") }
+    if i.op == STORE { p.initial_points = null }
     let sample = p.samples[ptr.origin]
     let x = ptr.index
     let k = e.witness

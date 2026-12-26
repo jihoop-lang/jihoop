@@ -204,17 +204,42 @@ verified fn copy(dst: [var]i64, src: []i64)
 
 For each pair containing a writable slice, state a separate
 `requires disjoint(a, b)`. The two views must cover nonoverlapping
-storage. Read-only views may overlap. A verified caller proves separation
-by passing distinct original buffer bases with the necessary permissions.
-Passing the same writable view twice fails, even through a local alias.
-Ordinary callers must supply valid views and meet all preconditions
-themselves. The compiler inserts no alias check.
+storage. Read-only views may overlap. A verified caller can pass
+separate buffers or prove that two ranges in one buffer are disjoint.
+An ordinary caller must supply valid views and meet all preconditions.
+The compiler inserts no alias check.
+
+## Borrow disjoint ranges in one slice
+
+[This example](../examples/verified_windows.jhp) copies the second half
+over the first. At destination index `k`, the source is at `n + k`.
+Knowing every source word equals `x` establishes the result for the
+whole slice, including when `n == 0`.
+
+```jihoop check
+import std.verified.slices { copy }
+
+verified fn duplicate(a: [var]i64, n: i64, x: i64)
+    requires n >= 0 && a.len == 2 * n
+    requires forall(k, n, a.len, a[k] == x)
+    ensures forall(k, 0, a.len, a[k] == x)
+{
+    copy(a[..n], a[n..])
+}
+```
+
+The checker verifies `0 <= lo <= hi <= a.len` for each `a[lo..hi]`.
+An empty view overlaps nothing. Nonempty views may touch at their
+endpoints. Try replacing the source with `a[..n]` to see the separation
+check fail. A caller may reuse entry facts about a writable source at
+translated positions until the first possible write. A loop that could
+write the source also invalidates these facts.
 
 The checker tracks one arbitrary index across all slices, with a
 separate entry and current value per buffer. A store updates only
 the matching view at the selected index. Loop induction forgets every
-possibly written buffer. A verified call refreshes its writable arguments
-and preserves unrelated buffers. Raw pointer permissions and insertion
+possibly written buffer. A verified call updates only the borrowed
+ranges and preserves positions outside them. Raw pointer permissions and insertion
 sort induction retain their single-buffer rules.
 
 Inside a quantified loop invariant, `old(a[j])` refers to the element

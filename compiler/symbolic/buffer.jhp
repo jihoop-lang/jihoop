@@ -75,13 +75,18 @@ fn buffer_address(e: *Execution, p: *IntPath, i: *Ins) {
     let v = e.prover
     let base = read_word(v, p.frame, i.x).location
     if base == null || base.buffer == null || base.index != null { error(i.token, "expected buffer base") }
-    let index = read_int(v, p.frame, i.subscript - 1)
+    let step = read_int(v, p.frame, i.subscript - 1)
     let length = read_int(v, p.frame, base.buffer.length)
-    prove_nonnegative(v, p.facts, index, "buffer index may be negative")
-    prove_nonnegative(v, p.facts, strict_form(v, linear_add(v, length, index, -1)), "buffer index may exceed bounds")
+    prove_nonnegative(v, p.facts, step, "buffer index may be negative")
+    var index = step
+    if base.start != null { index = linear_add(v, base.start, step, 1) }
+    var room = linear_add(v, length, index, -1)
+    if !i.subview { room = strict_form(v, room) }
+    prove_nonnegative(v, p.facts, room, "buffer index may exceed bounds")
     let ptr = location_word(v, base.slot, base.writable)
     ptr.location.buffer = base.buffer
-    ptr.location.index = index
+    if i.subview { ptr.location.start = index }
+    else { ptr.location.index = index }
     p.frame[i.dst] = ptr
 }
 
@@ -89,6 +94,7 @@ fn buffer_access(e: *Execution, p: *IntPath, i: *Ins, loc: *Location) {
     let v = e.prover
     if loc.index == null { error(i.token, "use a checked buffer subscript") }
     if i.kind == OP_STORE && !loc.writable { error(i.token, "write to read-only buffer") }
+    if i.kind == OP_STORE { p.initial_points = null }
     // The load has already proved 0 <= index < length, so the
     // callee's -1 sentinel cannot reach this instantiation.
     if loc.buffer == p.hit_buffer && loc.index == p.hit_index && i.kind == OP_LOAD {
@@ -116,24 +122,7 @@ fn buffer_access(e: *Execution, p: *IntPath, i: *Ins, loc: *Location) {
     }
 }
 
-// The callee quantifies over every position, including our current
-// witness. Check the supplied prefix before instantiating its guarantee.
-// A shorter call conservatively forgets the untouched suffix as well.
-fn pass_buffer(e: *Execution, p: *IntPath, i: *Ins, r: *Resource) {
-    let v = e.prover
-    let loc = read_word(v, p.frame, i.x + r.slot).location
-    if e.contract.buffer == null || loc == null || loc.buffer == null || loc.index != null {
-        error(i.token, "call needs the original buffer base")
-    }
-    if r.writable && !loc.writable { error(i.token, "call needs a writable buffer") }
-    if r.ordered && !loc.buffer.ordered {
-        error(i.token, "callee needs a sorted input slice")
-    }
-    let extent = read_int(v, p.frame, loc.buffer.length)
-    let n = read_int(v, p.frame, i.x + r.length)
-    prove_nonnegative(v, p.facts, n, "buffer length may be negative")
-    prove_nonnegative(v, p.facts, linear_add(v, extent, n, -1), "callee buffer may exceed caller extent")
-}
+include "windows.jhp"
 
 // sorted and search_result also accept fixed arrays. Select their
 // quantified rules only when the first operand names the buffer.
@@ -157,11 +146,13 @@ fn buffer_name(scope: *FormulaScope) -> *Resource {
 // formal slots separately from the actual bases supplied by the caller.
 struct SampleBinding {
     source: *Resource
+    count: *Linear
     slot: i64
     next: *SampleBinding
 }
 
 struct PointFact {
+    start: *Linear
     bindings: *SampleBinding
     law: *IntContract
     args: **Linear
@@ -176,21 +167,30 @@ struct SliceProbe {
     next: *SliceProbe
 }
 
-fn remember_points(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear, clause: *IntExpr, base: i64) {
+fn remember_points(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear, clause: *IntExpr, base: i64, entry: bool) {
     if clause == null { return }
     if law.buffer.next != null && clause.op == OP_BOTH {
-        remember_points(e, p, law, args, clause.left, base)
-        remember_points(e, p, law, args, clause.right, base)
+        remember_points(e, p, law, args, clause.left, base, entry)
+        remember_points(e, p, law, args, clause.right, base, entry)
         return
     }
+    var mutable = false
     var bindings: *SampleBinding = null
+    var start: *Linear = null
     var r = law.buffer
     while r != null {
         if law.buffer.next == null || observes_buffer(law, clause, r) {
             let loc = p.frame[base + r.slot].location
-            if loc.writable { return }
+            if loc.writable {
+                if !entry { return }
+                mutable = true
+            }
+            if bindings == null { start = loc.start }
+            else if start != loc.start && (start == null || loc.start == null ||
+                !linear_equal(e.prover, start, loc.start)) { return }
             let binding = alloc_one(SampleBinding, e.prover.mem)
             binding.source = loc.buffer
+            binding.count = args[r.length]
             binding.slot = r.slot
             binding.next = bindings
             bindings = binding
@@ -199,12 +199,18 @@ fn remember_points(e: *Execution, p: *IntPath, law: *IntContract, args: **Linear
     }
     if bindings == null { return }
     let record = alloc_one(PointFact, e.prover.mem)
+    record.start = start
     record.bindings = bindings
     record.law = law
     record.args = args
     record.clause = clause
-    record.next = p.points
-    p.points = record
+    if mutable {
+        record.next = p.initial_points
+        p.initial_points = record
+    } else {
+        record.next = p.points
+        p.points = record
+    }
 }
 
 // Only a read at the very same affine index can supply another sample.
@@ -236,10 +242,50 @@ fn sample_view(v: *Prover, point: *PointFact, latest: *SliceProbe) -> **Linear {
     view
 }
 
+// A later absolute load can use a shifted guarantee only after its
+// relative index has been proved inside every retained argument.
+fn inside_point(v: *Prover, facts: *Fact, point: *PointFact) -> bool {
+    if !inconsistent(v, relation(v, facts, OP_LT, v.witness, linear_number(v, 0)).facts) { return false }
+    var b = point.bindings
+    while b != null {
+        if !inconsistent(v, relation(v, facts, OP_GE, v.witness, b.count).facts) { return false }
+        b = b.next
+    }
+    true
+}
+
+fn refine_points(v: *Prover, points: *PointFact, probe: *SliceProbe, initial: *Alternatives) -> *Alternatives {
+    let saved = v.witness
+    var cases = initial
+    var point = points
+    while point != null && cases != null {
+        let view = sample_view(v, point, probe)
+        if view == null { point = point.next; continue }
+        v.witness = probe.index
+        if point.start != null { v.witness = linear_add(v, probe.index, point.start, -1) }
+        var next: *Alternatives = null
+        while cases != null {
+            if point.start != null && !inside_point(v, cases.facts, point) {
+                next = alternative(v, cases.facts, next)
+                cases = cases.next
+                continue
+            }
+            var branches = restrict_formula(v, cases.facts, view, point.clause, true)
+            while branches != null {
+                if !inconsistent(v, branches.facts) { next = alternative(v, branches.facts, next) }
+                branches = branches.next
+            }
+            cases = cases.next
+        }
+        cases = next
+        point = point.next
+    }
+    v.witness = saved
+    cases
+}
+
 fn instantiate_points(e: *Execution, tail: *IntPath, i: *Ins, loc: *Location) {
     let v = e.prover
-    let saved = v.witness
-    v.witness = loc.index
     var inputs = e.todo
     e.todo = tail
     while inputs != tail {
@@ -251,28 +297,11 @@ fn instantiate_points(e: *Execution, tail: *IntPath, i: *Ins, loc: *Location) {
         probe.value = read_int(v, inputs.frame, i.dst)
         probe.next = inputs.probes
         inputs.probes = probe
-        var cases = alternative(v, inputs.facts, null)
-        var point = inputs.points
-        while point != null && cases != null {
-            let view = sample_view(v, point, probe)
-            if view == null { point = point.next; continue }
-            var next: *Alternatives = null
-            while cases != null {
-                var branches = restrict_formula(v, cases.facts, view, point.clause, true)
-                while branches != null {
-                    if !inconsistent(v, branches.facts) { next = alternative(v, branches.facts, next) }
-                    branches = branches.next
-                }
-                cases = cases.next
-            }
-            cases = next
-            point = point.next
-        }
+        var cases = refine_points(v, inputs.points, probe, alternative(v, inputs.facts, null))
         while cases != null {
             enqueue_path(e, inputs, cases.facts)
             cases = cases.next
         }
         inputs = inputs.next
     }
-    v.witness = saved
 }

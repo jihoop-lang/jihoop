@@ -189,6 +189,15 @@ Every writable view is separate from all the others. The `cellat` and
 The checker traces each address and call argument back to its original
 buffer and checks the corresponding permission and extent.
 
+For [subviews](../examples/verified_windows.jhp), `endpoint` permits an
+index equal to the extent. A `view` instruction adds the checked offset
+to the original start and cannot itself authorize a load or store. The
+checker requires an `address` with a strict upper bound for that. When
+two arguments share an origin and either allows writes, `call_disjoint`
+must rule out overlap. The checker reconstructs both ranges from the
+actual slots. It preserves the observed word outside each writable
+range and translates quantified contracts to relative indices inside it.
+
 The checker rebuilds symbolic products from their factors before
 discharging each obligation. It reads bounds from the reconstructed
 rows, checks all four corners with [signed interval arithmetic](../proof/interval.jhp)

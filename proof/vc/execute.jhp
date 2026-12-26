@@ -21,6 +21,7 @@ struct Path {
     iteration: *Iteration
     samples: [VARIABLES]*Form
     points: *Point
+    initial_points: *Point
     probes: *Probe
     next: *Path
 }
@@ -81,18 +82,10 @@ fn argument_view(e: *Engine, p: *Path, f: *Function, base: i64) -> View {
         let a = p.frame[base + i]
         let arg = f.buffers[i]
         if arg != null {
-            if a == null || !a.pointer || a.index != null { fatal("VC call needs the original buffer") }
+            if a == null || !a.pointer || a.index != null { fatal("VC call needs a buffer base or checked subview") }
             let source = e.function.buffers[a.origin]
             if source == null || (arg.ordered && !source.ordered) || (arg.writable && !source.writable) {
                 fatal("incompatible VC buffer permission")
-            }
-            var j = 0
-            while j < i {
-                let prior = f.buffers[j]
-                if prior != null && (arg.writable || prior.writable) && v.slots[j].origin == a.origin {
-                    fatal("VC call requires disjoint buffers")
-                }
-                j += 1
             }
             v.samples[i] = p.samples[a.origin]
             v.original[i] = v.samples[i]
@@ -137,22 +130,20 @@ fn descent(e: *Engine, rows: *Row, origin: *Rank, now: *View) {
 fn call(e: *Engine, p: *Path, i: *Instruction) {
     let f = e.functions + i.target
     var v = argument_view(e, p, f, i.x)
+    let windows = call_windows(e, p, f, &v)
+    if f.guard != null {
+        if windows != null && f.guard.observed { window_guard(e, p, f, &v, windows) }
+        else { prove(e, p.rows, &v, f.guard, "precondition") }
+    }
+    if f == e.function { descent(e, p.rows, rank(e, &e.entry, f.measure), &v) }
+    if windows != null {
+        update_windows(e, p, i, f, &v, windows)
+        return
+    }
     var slot = 0
     while slot < f.inputs {
-        let arg = f.buffers[slot]
-        if arg != null {
-            let source = e.function.buffers[v.slots[slot].origin]
-            let n = word(v.slots[arg.extent])
-            require_bound(e, p.rows, n, "call_nonnegative")
-            require_bound(e, p.rows, sum(e, word(p.frame[source.extent]), n, -1), "call_extent")
-        }
-        slot += 1
-    }
-    if f.guard != null { prove(e, p.rows, &v, f.guard, "precondition") }
-    if f == e.function { descent(e, p.rows, rank(e, &e.entry, f.measure), &v) }
-    slot = 0
-    while slot < f.inputs {
         if f.buffers[slot] != null && f.buffers[slot].writable {
+            p.initial_points = null
             let origin = v.slots[slot].origin
             p.samples[origin] = fresh(e, p)
             v.samples[slot] = p.samples[origin]
@@ -166,7 +157,7 @@ fn call(e: *Engine, p: *Path, i: *Instruction) {
         v.slots[2 * f.inputs + n] = result
         n += 1
     }
-    remember(e, p, f, f.post, v)
+    remember(e, p, f, f.post, v, false)
     follow(e, p, refine(e, p.rows, &v, f.post, true, null), "call_result")
 }
 
@@ -192,6 +183,7 @@ fn havoc(e: *Engine, p: *Path, loop: *Instruction) -> *bool {
         pc += 1
     }
     if store {
+        p.initial_points = null
         var slot = 0
         while slot < f.inputs {
             if f.buffers[slot] != null && f.buffers[slot].writable { p.samples[slot] = fresh(e, p) }
@@ -324,6 +316,8 @@ fn execute(e: *Engine, p: *Path) {
             if f.original >= 0 { permutation(e, &view) }
             prove(e, p.rows, &view, f.post, "postcondition")
             return
+        } else if op == ENDPOINT {
+            check_endpoint(e, p, word(frame[i.x]), word(frame[i.y]))
         } else if op == INDEX {
             check_index(e, p, word(frame[i.x]), word(frame[i.y]))
         } else if op == BOUNDS {
@@ -331,7 +325,7 @@ fn execute(e: *Engine, p: *Path) {
             return
         } else if op == EXTRACT || op == INSERT {
             transfer(e, p, i)
-        } else if op == ADDRESS || op == NARROW {
+        } else if op == ADDRESS || op == VIEW || op == NARROW {
             address(e, p, i)
         } else if op == LOAD || op == STORE {
             access(e, p, i)
@@ -393,7 +387,7 @@ fn verify(e: *Engine) {
     e.entry = argument_view(e, &start, f, 0)
     if f.guard == null { schedule(e, &start, start.rows); }
     else {
-        remember(e, &start, f, f.guard, e.entry)
+        remember(e, &start, f, f.guard, e.entry, true)
         follow(e, &start, refine(e, start.rows, &e.entry, f.guard, true, null), "entry")
     }
     if e.pending == null { fatal("VC precondition excludes every input") }

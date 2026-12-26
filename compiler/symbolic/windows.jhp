@@ -1,0 +1,254 @@
+// A slice passed to a verified callee has a half-open range in the
+// coordinates of its original allocation. Never compare raw addresses.
+struct SliceWindow {
+    param: *Resource
+    actual: *Location
+    start: *Linear
+    count: *Linear
+    end: *Linear
+    next: *SliceWindow
+}
+
+fn check_window_pair(v: *Prover, facts: *Fact, a: *SliceWindow, b: *SliceWindow) {
+    // Empty windows are disjoint even when their base lies inside
+    // another window. A genuine overlap needs both strict inequalities.
+    var bad = linear_fact(v, strict_form(v, a.count), facts)
+    bad = linear_fact(v, strict_form(v, b.count), bad)
+    bad = relation(v, bad, OP_LT, a.start, b.end).facts
+    bad = relation(v, bad, OP_LT, b.start, a.end).facts
+    if !inconsistent(v, bad) { unproved(v, v.site, bad, "call requires disjoint slices") }
+}
+
+fn pass_buffers(e: *Execution, p: *IntPath, i: *Ins, law: *IntContract) -> *SliceWindow {
+    if law.buffer == null { return null }
+    let v = e.prover
+    let zero = linear_number(v, 0)
+    var windows: *SliceWindow = null
+    var link = &windows
+    var special = false
+    var r = law.buffer
+    while r != null {
+        let loc = read_word(v, p.frame, i.x + r.slot).location
+        if e.contract.buffer == null || loc == null || loc.buffer == null || loc.index != null {
+            error(i.token, "call needs a buffer base or checked subview")
+        }
+        if r.writable && !loc.writable { error(i.token, "call needs a writable buffer") }
+        if r.ordered && !loc.buffer.ordered { error(i.token, "callee needs a sorted input slice") }
+        let w = alloc_one(SliceWindow, v.mem)
+        w.param = r
+        w.actual = loc
+        w.start = if loc.start == null { zero } else { loc.start }
+        w.count = read_int(v, p.frame, i.x + r.length)
+        w.end = w.count
+        if !linear_equal(v, w.start, zero) {
+            w.end = linear_add(v, w.start, w.count, 1)
+            special = true
+        }
+        let extent = read_int(v, p.frame, loc.buffer.length)
+        prove_nonnegative(v, p.facts, w.count, "buffer length may be negative")
+        prove_nonnegative(v, p.facts, linear_add(v, extent, w.end, -1), "callee buffer may exceed caller extent")
+        if r.writable && !linear_equal(v, w.count, extent) { special = true }
+        var a = windows
+        while a != null {
+            if a.actual.buffer == loc.buffer && (a.param.writable || r.writable) {
+                check_window_pair(v, p.facts, a, w)
+                special = true
+            }
+            a = a.next
+        }
+        *link = w
+        link = &w.next
+        r = r.next
+    }
+    if !special { return null }
+    windows
+}
+
+// Relate old words at the translated absolute positions. Mutable
+// entry predicates remain available only until the first possible
+// write. A postcondition may mention just a subset of the windows,
+// so prove each additional probe in range before using its value.
+fn window_inputs(e: *Execution, p: *IntPath, law: *IntContract, windows: *SliceWindow, view: **Linear, facts: *Fact, inside: bool) -> *Alternatives {
+    let v = e.prover
+    var cases = alternative(v, facts, null)
+    if p.points == null && p.initial_points == null { return cases }
+    var probes: *SliceProbe = null
+    var w = windows
+    while w != null && cases != null {
+        if inside || inconsistent(v, relation(v, facts, OP_GE, v.witness, w.count).facts) {
+            let probe = alloc_one(SliceProbe, v.mem)
+            probe.source = w.actual.buffer
+            probe.index = linear_add(v, w.start, v.witness, 1)
+            probe.value = view[law.width + w.param.slot]
+            probe.next = probes
+            probes = probe
+            cases = refine_points(v, p.points, probe, cases)
+            cases = refine_points(v, p.initial_points, probe, cases)
+        }
+        w = w.next
+    }
+    cases
+}
+
+// Prove a quantified guard at a fresh arbitrary relative index. Outside
+// any supplied view, prove it without reading a word. When all views
+// contain the index, instantiate caller facts at the checked
+// absolute positions. All probes and temporary columns are local.
+fn check_window_guard(e: *Execution, p: *IntPath, i: *Ins, law: *IntContract, windows: *SliceWindow, args: **Linear) {
+    let v = e.prover
+    let saved = v.witness
+    let width = v.variables
+    let products = v.products
+    let facts = p.facts
+    let j = fresh_word(e, p)
+    v.witness = j
+    let view = alloc_array(*Linear, v.mem, 2 * law.width)
+    copy_array(*Linear, view, args, 2 * law.width)
+    var w = windows
+    while w != null {
+        let sample = fresh_word(e, p)
+        view[w.param.slot] = sample
+        view[w.param.slot + law.width] = sample
+        w = w.next
+    }
+    var inside = linear_fact(v, j, p.facts)
+    w = windows
+    while w != null {
+        let outside = relation(v, inside, OP_GE, j, w.count)
+        check_call_guard(v, outside.facts, i, law, view)
+        inside = relation(v, inside, OP_LT, j, w.count).facts
+        w = w.next
+    }
+    var cases = window_inputs(e, p, law, windows, view, inside, true)
+    while cases != null {
+        check_call_guard(v, cases.facts, i, law, view)
+        cases = cases.next
+    }
+    v.witness = saved
+    v.variables = width
+    v.products = products
+    p.facts = facts
+}
+
+// Refresh exactly the sample in [start,end). On either side keep the
+// previous word, including any disjoint update to this same allocation.
+fn write_window(e: *Execution, tail: *IntPath, w: *SliceWindow, after: *Linear) {
+    let v = e.prover
+    let k = v.witness
+    var p = e.todo
+    e.todo = tail
+    while p != tail {
+        v.variables = p.variables
+        v.products = p.products
+        let left = relation(v, p.facts, OP_LT, k, w.start)
+        if !inconsistent(v, left.facts) { enqueue_path(e, p, left.facts) }
+        let right = relation(v, p.facts, OP_GE, k, w.end)
+        if !inconsistent(v, right.facts) { enqueue_path(e, p, right.facts) }
+        let lo = relation(v, p.facts, OP_GE, k, w.start)
+        let inside = relation(v, lo.facts, OP_LT, k, w.end)
+        if !inconsistent(v, inside.facts) {
+            enqueue_path(e, p, inside.facts).frame[w.actual.slot] = after
+        }
+        p = p.next
+    }
+}
+
+// At relative index k-s, only windows beginning at s refer to the
+// tracked absolute word. Give the others independent signed words.
+// A null start asks only for an instance at zero to retain scalar facts.
+fn window_post(e: *Execution, p: *IntPath, law: *IntContract, windows: *SliceWindow, args: **Linear, start: *Linear) {
+    let v = e.prover
+    let saved = v.witness
+    v.witness = if start == null { linear_number(v, 0) } else { linear_add(v, saved, start, -1) }
+    let width = 2 * law.width + law.outputs
+    let view = alloc_array(*Linear, v.mem, width)
+    copy_array(*Linear, view, args, width)
+    var w = windows
+    while w != null {
+        if start == null || !linear_equal(v, start, w.start) {
+            let old = fresh_word(e, p)
+            view[law.width + w.param.slot] = old
+            view[w.param.slot] = if w.param.writable { fresh_word(e, p) } else { old }
+        }
+        w = w.next
+    }
+    var cases = window_inputs(e, p, law, windows, view, p.facts, false)
+    while cases != null {
+        p.facts = cases.facts
+        assume_call_post(e, p, law, view)
+        cases = cases.next
+    }
+    v.witness = saved
+}
+
+fn observe_window(e: *Execution, tail: *IntPath, law: *IntContract, windows: *SliceWindow, args: **Linear, at: *SliceWindow) {
+    let v = e.prover
+    var previous = windows
+    while previous != at {
+        if linear_equal(v, previous.start, at.start) { return }
+        previous = previous.next
+    }
+    var p = e.todo
+    e.todo = tail
+    while p != tail {
+        v.variables = p.variables
+        v.products = p.products
+        let before = relation(v, p.facts, OP_LT, v.witness, at.start)
+        if !inconsistent(v, before.facts) {
+            if at == windows && law.outputs > 0 {
+                let saved = p.facts
+                p.facts = before.facts
+                window_post(e, p, law, windows, args, null)
+                p.facts = saved
+                v.variables = p.variables
+                v.products = p.products
+            } else { enqueue_path(e, p, before.facts); }
+        }
+        let from = relation(v, p.facts, OP_GE, v.witness, at.start)
+        if !inconsistent(v, from.facts) {
+            p.facts = from.facts
+            window_post(e, p, law, windows, args, at.start)
+        }
+        p = p.next
+    }
+}
+
+fn apply_windows(e: *Execution, p: *IntPath, i: *Ins, law: *IntContract, windows: *SliceWindow, args: **Linear) {
+    var w = windows
+    while w != null {
+        if w.param.writable { args[w.param.slot] = fresh_word(e, p) }
+        w = w.next
+    }
+    var n = 0
+    while n < law.outputs {
+        fresh_integer(e, p, i.dst + n)
+        args[2 * law.width + n] = p.frame[i.dst + n]
+        n += 1
+    }
+    var points = law.output_points
+    if law.search_key != null { points = law.ensures }
+    remember_points(e, p, law, args, points, i.x, false)
+    let tail = e.todo
+    if uses_sample(law.ensures) { enqueue_path(e, p, p.facts); }
+    else { assume_call_post(e, p, law, args) }
+    var wrote = false
+    w = windows
+    while w != null {
+        if w.param.writable {
+            wrote = true
+            write_window(e, tail, w, args[w.param.slot])
+        }
+        w = w.next
+    }
+    if uses_sample(law.ensures) {
+        w = windows
+        while w != null {
+            observe_window(e, tail, law, windows, args, w)
+            w = w.next
+        }
+    }
+    if wrote {
+        var q = e.todo
+        while q != tail { q.initial_points = null; q = q.next }
+    }
+}

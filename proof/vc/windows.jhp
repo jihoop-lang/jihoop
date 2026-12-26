@@ -1,0 +1,228 @@
+// Reconstruct each half-open physical range from the true argument
+// slots. The certificate supplies no range, alias or footprint hints.
+struct Window {
+    slot: i64
+    origin: i64
+    start: *Form
+    count: *Form
+    end: *Form
+    next: *Window
+}
+
+fn separate(e: *Engine, rows: *Row, a: *Window, b: *Window) {
+    var bad = assume(e, rows, decrease(e, a.count))
+    bad = assume(e, bad, decrease(e, b.count))
+    bad = assume(e, bad, decrease(e, sum(e, b.end, a.start, -1)))
+    bad = assume(e, bad, decrease(e, sum(e, a.end, b.start, -1)))
+    discharge(e, bad, "call_disjoint", true);
+}
+
+fn call_windows(e: *Engine, p: *Path, f: *Function, v: *View) -> *Window {
+    if f.buffer < 0 { return null }
+    let zero = number(e, 0)
+    var windows: *Window = null
+    var link = &windows
+    var special = false
+    var i = 0
+    while i < f.inputs {
+        let arg = f.buffers[i]
+        if arg != null {
+            allocate(e, size_of(Window))
+            let w = alloc_one(Window, e.mem)
+            w.slot = i
+            w.origin = v.slots[i].origin
+            let start = v.slots[i].start
+            w.start = if start == null { zero } else { start }
+            w.count = word(v.slots[arg.extent])
+            w.end = w.count
+            if !equal_form(e, w.start, zero) {
+                w.end = sum(e, w.start, w.count, 1)
+                special = true
+            }
+            let extent = word(p.frame[e.function.buffers[w.origin].extent])
+            require_bound(e, p.rows, w.count, "call_nonnegative")
+            require_bound(e, p.rows, sum(e, extent, w.end, -1), "call_extent")
+            if arg.writable && !equal_form(e, w.count, extent) { special = true }
+            var prior = windows
+            while prior != null {
+                if w.origin == prior.origin && (arg.writable || f.buffers[prior.slot].writable) {
+                    separate(e, p.rows, prior, w)
+                    special = true
+                }
+                prior = prior.next
+            }
+            *link = w
+            link = &w.next
+        }
+        i += 1
+    }
+    if !special { return null }
+    windows
+}
+
+// Every probe refers to a pre-call sample. Mutable entry predicates
+// survive only until the first possible write. The guard has already
+// checked all extents. A postcondition needs individual range checks.
+fn old_instances(e: *Engine, p: *Path, windows: *Window, v: *View, rows: *Row, inside: bool) -> *Cases {
+    var list = branch(e, rows, null)
+    if p.points == null && p.initial_points == null { return list }
+    var probes: *Probe = null
+    var w = windows
+    while w != null && list != null {
+        if inside || discharge(e, compare(e, rows, GE, v.index, w.count, null).rows, "source_extent", false) {
+            allocate(e, size_of(Probe))
+            let probe = alloc_one(Probe, e.mem)
+            probe.origin = w.origin
+            probe.index = sum(e, w.start, v.index, 1)
+            probe.result = v.original[w.slot]
+            probe.next = probes
+            probes = probe
+            list = refine_points(e, p.points, probe, list)
+            list = refine_points(e, p.initial_points, probe, list)
+        }
+        w = w.next
+    }
+    list
+}
+
+// A shifted call must prove its guard for every relative index. Split
+// off positions beyond any extent before using facts about actual loads.
+fn window_guard(e: *Engine, p: *Path, f: *Function, args: *View, windows: *Window) {
+    let rows = p.rows
+    let width = e.width
+    let products = e.products
+    var v = *args
+    v.index = fresh(e, p)
+    var w = windows
+    while w != null {
+        v.samples[w.slot] = fresh(e, p)
+        v.original[w.slot] = v.samples[w.slot]
+        w = w.next
+    }
+    var inside = assume(e, p.rows, v.index)
+    w = windows
+    while w != null {
+        let outside = compare(e, inside, GE, v.index, w.count, null)
+        prove(e, outside.rows, &v, f.guard, "precondition")
+        inside = compare(e, inside, LT, v.index, w.count, null).rows
+        w = w.next
+    }
+    var list = old_instances(e, p, windows, &v, inside, true)
+    while list != null {
+        prove(e, list.rows, &v, f.guard, "precondition")
+        list = list.next
+    }
+    p.rows = rows
+    e.width = width
+    e.products = products
+}
+
+fn update_sample(e: *Engine, tail: *Path, w: *Window, result: *Form) {
+    let k = e.witness
+    var p = e.pending
+    e.pending = tail
+    while p != tail {
+        e.width = p.width
+        e.products = p.products
+        let before = compare(e, p.rows, LT, k, w.start, null)
+        let after = compare(e, p.rows, GE, k, w.end, before)
+        follow(e, p, after, "outside_window")
+        let from = compare(e, p.rows, GE, k, w.start, null)
+        let inside = compare(e, from.rows, LT, k, w.end, null)
+        if !discharge(e, inside.rows, "inside_window", false) {
+            schedule(e, p, inside.rows).samples[w.origin] = result
+        }
+        p = p.next
+    }
+}
+
+// An instance at k-s only observes the caller's tracked words through
+// arguments with the same shift s. Other words are existential values.
+fn instantiate_window(e: *Engine, p: *Path, f: *Function, args: *View, windows: *Window, start: *Form) {
+    var v = *args
+    v.index = if start == null { number(e, 0) } else { sum(e, e.witness, start, -1) }
+    var w = windows
+    while w != null {
+        if start == null || !equal_form(e, start, w.start) {
+            let old = fresh(e, p)
+            v.original[w.slot] = old
+            v.samples[w.slot] = if f.buffers[w.slot].writable { fresh(e, p) } else { old }
+        }
+        w = w.next
+    }
+    var list = old_instances(e, p, windows, &v, p.rows, false)
+    while list != null {
+        follow(e, p, refine(e, list.rows, &v, f.post, true, null), "call_result")
+        list = list.next
+    }
+}
+
+fn relative_post(e: *Engine, tail: *Path, f: *Function, v: *View, windows: *Window, at: *Window) {
+    var prev = windows
+    while prev != at {
+        if equal_form(e, prev.start, at.start) { return }
+        prev = prev.next
+    }
+    var p = e.pending
+    e.pending = tail
+    while p != tail {
+        e.width = p.width
+        e.products = p.products
+        let left = compare(e, p.rows, LT, e.witness, at.start, null)
+        if !discharge(e, left.rows, "before_window", false) {
+            if at == windows && f.outputs > 0 {
+                let saved = p.rows
+                p.rows = left.rows
+                instantiate_window(e, p, f, v, windows, null)
+                p.rows = saved
+                e.width = p.width
+                e.products = p.products
+            } else { schedule(e, p, left.rows); }
+        }
+        let right = compare(e, p.rows, GE, e.witness, at.start, null)
+        if !discharge(e, right.rows, "from_window", false) {
+            p.rows = right.rows
+            instantiate_window(e, p, f, v, windows, at.start)
+        }
+        p = p.next
+    }
+}
+
+fn update_windows(e: *Engine, p: *Path, i: *Instruction, f: *Function, v: *View, windows: *Window) {
+    var w = windows
+    while w != null {
+        if f.buffers[w.slot].writable { v.samples[w.slot] = fresh(e, p) }
+        w = w.next
+    }
+    var n = 0
+    while n < f.outputs {
+        let result = fresh(e, p)
+        p.frame[i.dst + n] = result
+        v.slots[2 * f.inputs + n] = result
+        n += 1
+    }
+    remember(e, p, f, f.post, *v, false)
+    let tail = e.pending
+    if f.post.observed { schedule(e, p, p.rows); }
+    else { follow(e, p, refine(e, p.rows, v, f.post, true, null), "call_result") }
+    var wrote = false
+    w = windows
+    while w != null {
+        if f.buffers[w.slot].writable {
+            wrote = true
+            update_sample(e, tail, w, v.samples[w.slot])
+        }
+        w = w.next
+    }
+    if f.post.observed {
+        w = windows
+        while w != null {
+            relative_post(e, tail, f, v, windows, w)
+            w = w.next
+        }
+    }
+    if wrote {
+        var q = e.pending
+        while q != tail { q.initial_points = null; q = q.next }
+    }
+}
