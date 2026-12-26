@@ -519,6 +519,62 @@ fn rewrite_edges(k: *State, edges: *Edge, s: *Change, depth: i64, line: bool) ->
     sides
 }
 
+// The general builder inserts into a mutable sorted list. During
+// substitution into a finished box, keep immutable tails when the
+// faces merely shift and cannot split, disappear or coincide.
+const SIDE_BITS = 14
+const SIDE_SLOTS = 1 << SIDE_BITS
+
+fn finished_side(k: *State, old: *Edge, f: *Clause, body: *Expr, next: *Edge) -> *Edge {
+    if f == old.face && body == old.body && next == old.next { return old }
+    if k.sides == null { k.sides = alloc_array(*Edge, k.mem, SIDE_SLOTS) }
+    var hash = f.on * 2654435761 + f.off * 3266489917 + body.serial * 2246822519
+    if next != null { hash += next.body.serial * 1274126177 }
+    let slot = (hash >> (32 - SIDE_BITS)) & (SIDE_SLOTS - 1)
+    let prior = k.sides[slot]
+    if prior != null && prior.face == f && prior.body == body && prior.next == next {
+        step(k)
+        return prior
+    }
+    let item = edge(k, f, body)
+    item.next = next
+    k.sides[slot] = item
+    item
+}
+
+fn transform_edges(k: *State, edges: *Edge, s: *Change, depth: i64, line: bool) -> *Edge {
+    var affected = 0
+    if s.op == PLUG { affected = 1 << depth }
+    if s.op == FACE { affected = (s.on | s.off) << depth }
+    var stack = zeroed([MAX_FACES]*Edge)
+    var n = 0
+    var side = edges
+    while side != null {
+        step(k)
+        if ((side.face.on | side.face.off) & affected) != 0 {
+            return rewrite_edges(k, edges, s, depth, line)
+        }
+        if n >= MAX_FACES { fatal("too many cubical sides") }
+        stack[n] = side
+        n += 1
+        side = side.next
+    }
+    let bound = line as i64
+    var result: *Edge = null
+    while n > 0 {
+        n -= 1
+        let e = stack[n]
+        let on = moved(e.face.on, s.delta, depth)
+        let off = moved(e.face.off, s.delta, depth)
+        let face = if on == e.face.on && off == e.face.off { e.face } else { clause(k, on, off, null) }
+        let value = rewrite(k, e.body, s, depth + bound)
+        // A substituted argument can introduce an axis of this side.
+        let local = restrict(k, value, on << bound, off << bound)
+        result = finished_side(k, e, face, local, result)
+    }
+    result
+}
+
 fn transform(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     let tag = t.kind
     if tag == VAR {
@@ -547,7 +603,8 @@ fn transform(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
     let b = rewrite(k, t.b, s, depth)
     let composition = tag == COMP || tag == HCOMP || tag == CAP
     if composition || tag == SYSTEM || tag == VALUE || tag == OUT {
-        let sides = rewrite_edges(k, t.edges, s, depth, composition)
+        var sides: *Edge = null
+        if t.edges != null { sides = transform_edges(k, t.edges, s, depth, composition) }
         if tag == CAP { return cap(k, a, b, sides) }
         if !composition { return glued(k, tag, a, b, sides) }
         return box(k, tag, a, b, sides)

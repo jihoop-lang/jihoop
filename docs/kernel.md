@@ -762,6 +762,10 @@ the third argument, then substitutes the checked arguments into the
 result together. This avoids building a copy of a large result after
 each argument. If a result must reduce to expose the next function
 type, it performs the pending substitutions first.
+When substitution only renumbers the faces of a box, the checker can
+reuse unchanged sides. Each new argument is still restricted to the
+appropriate face. Substitution that can split or merge faces rebuilds
+the system and checks that coincident sides agree.
 
 Resource exhaustion stops replay. This checks typed
 statements and proofs. Executable Core has its own
