@@ -350,6 +350,20 @@ out/jproof out/paths.jcube --show
 바탕으로 양쪽 역함수 법칙의 타입을 재구성해 검사합니다. 각 면에서 순방향 함수의
 결괏값을 확인하고 겹치는 면에서 동치와 값이 같은지 대조합니다. Jihoop 컴파일러 모듈을 불러오거나 전술을 실행하지 않습니다.
 
+[부호 없는 정수 법칙](../../examples/word_laws.jhp)을 검사할 때 `jproof`는
+각 피연산자의 폭을 복원하고 전제마다 타입과 증명을 확인한 뒤 이들로 만든
+함의에 비트벡터 결정 절차를 실행합니다. 증명 파일에서 `uint 16`은 `UInt16`,
+`word 16 42`는 리터럴 42입니다. `decide`에는 경로와 각 전제의 타입 및 증명이
+들어갑니다. 검사기는 정의상 같은 중립항에 같은 입력을 배정합니다. 전제를
+빠뜨리면 0으로 나누는 경우가 드러날 수 있습니다. 파일 하나에서 최대 2,048번
+결정 절차를 실행하며 결정 다이어그램 연산은 총 4,800만 회로 제한합니다.
+
+```sh
+out/jihoop check --cubical-proof out/words.jcube examples/word_laws.jhp
+out/jihoop check --cubical-goals out/words.jgoals examples/word_laws.jhp
+out/jproof out/words.jcube out/words.jgoals
+```
+
 **신뢰할 수 있는 증명 목표 사본을 보관하세요.** 증명 파일만 검사하면 그 안에
 들어 있는 명제의 성립을 확인합니다. 별도 `JGOALS 1` 파일을 함께 주면 이름,
 순서, 우주 매개변수와 타입까지 바이트 단위로 대조합니다. 명세를 검토할 때

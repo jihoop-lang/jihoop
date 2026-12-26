@@ -1,0 +1,219 @@
+// Word expressions in JCUBE carry their widths in the types. Only casts
+// and literals have a producer-supplied width. In particular a comparison
+// infers its operand width before returning a Boolean.
+fn word_type(k: *State, width: i64) -> *Expr {
+    if width == 1 { return k.boolean }
+    if width != 8 && width != 16 && width != 32 && width != 64 { fatal("invalid cubical word width") }
+    let ty = raw(k, UINT)
+    ty.index = width
+    ty
+}
+
+fn read_unsigned(r: *Reader) -> *Expr {
+    let width = number(r, 64)
+    if width == 1 { fatal("expected an unsigned cubical type") }
+    word_type(r.k, width)
+}
+
+fn read_word(r: *Reader) -> *Expr {
+    let ty = read_unsigned(r)
+    expect(r, " ")
+    let start = r.pos
+    var n = 0
+    while r.pos < r.size && ascii_digit(r.data[r.pos]) {
+        let x = (r.data[r.pos] as i64) - 48
+        if n < 0 || n > 1844674407370955161 || (n == 1844674407370955161 && x > 5) {
+            fatal("cubical word literal overflows u64")
+        }
+        n = 10 * n + x
+        r.pos += 1
+    }
+    if r.pos == start || (r.pos > start + 1 && r.data[start] == '0') ||
+        (ty.index < 64 && (n < 0 || (n >> ty.index) != 0)) { fatal("invalid cubical word literal") }
+    word_literal(r.k, ty, n)
+}
+
+fn word_literal(k: *State, ty: *Expr, n: i64) -> *Expr {
+    if ty.kind == BOOL { return if n == 0 { k.no } else { k.yes } }
+    let t = node(k, WORD, ty, null, null, null)
+    t.index = if ty.index == 64 { n } else { n & ((1 << ty.index) - 1) }
+    t
+}
+
+fn word_compute(k: *State, op: i64, ty: *Expr, x: u64, y: u64) -> *Expr {
+    if op >= vc.EQ && op <= vc.GE {
+        var yes = false
+        if op == vc.EQ { yes = x == y }
+        if op == vc.NE { yes = x != y }
+        if op == vc.LT { yes = x < y }
+        if op == vc.LE { yes = x <= y }
+        if op == vc.GT { yes = x > y }
+        if op == vc.GE { yes = x >= y }
+        return if yes { k.yes } else { k.no }
+    }
+    var n = 0u64
+    if op == vc.ADD { n = x + y }
+    else if op == vc.SUB { n = x - y }
+    else if op == vc.MUL { n = x * y }
+    else if op == vc.DIV { n = x / y }
+    else if op == vc.BV_MOD { n = x % y }
+    else if op == vc.BV_AND { n = x & y }
+    else if op == vc.BV_OR { n = x | y }
+    else if op == vc.BV_XOR { n = x ^ y }
+    else if op == vc.BV_SHL { n = x << (y & 63) }
+    else if op == vc.BV_SHR { n = x >> (y & 63) }
+    else { fatal("unsupported cubical word operation") }
+    word_literal(k, ty, n as i64)
+}
+
+// c and d retain both operand types for shifts. Casts use d for the
+// target. A division with zero divisor stays neutral under substitution.
+fn word_operation(k: *State, op: i64, a: *Expr, b: *Expr, left: *Expr, right: *Expr) -> *Expr {
+    if op == vc.BV_CAST {
+        if left.index == right.index { return a }
+        if a.kind == WORD { return word_literal(k, right, a.index) }
+    } else if a.kind == WORD && b.kind == WORD &&
+        !((op == vc.DIV || op == vc.BV_MOD) && b.index == 0) {
+        return word_compute(k, op, left, a.index as u64, b.index as u64)
+    }
+    let term = node(k, WORD_OP, a, b, left, right)
+    term.index = op
+    term
+}
+
+fn infer_word(k: *State, c: *Context, t: *Expr) -> Typed {
+    let a = infer(k, c, t.a)
+    if a.ty.kind != UINT { fatal("expected cubical unsigned word") }
+    let op = t.index
+    if op == vc.BV_CAST { return typed(word_operation(k, op, a.value, null, a.ty, t.d), t.d) }
+    let b = infer(k, c, t.b)
+    let shift_op = op == vc.BV_SHL || op == vc.BV_SHR
+    if b.ty.kind != UINT || (!shift_op && b.ty.index != a.ty.index) {
+        fatal("cubical word operand width mismatch")
+    }
+    let ty = if op >= vc.EQ && op <= vc.GE { k.boolean } else { a.ty }
+    typed(word_operation(k, op, a.value, b.value, a.ty, b.ty), ty)
+}
+
+fn read_word_operation(r: *Reader, name: *u8) -> *Expr {
+    let t = raw(r.k, WORD_OP)
+    if equal(name, "cast") {
+        t.index = vc.BV_CAST
+        t.d = read_unsigned(r)
+        t.a = read_expr(r)
+    } else {
+        t.index = vc.bit_operator(token(r, 8))
+        t.a = read_expr(r)
+        t.b = read_expr(r)
+    }
+    t
+}
+
+fn read_decision(r: *Reader) -> *Expr {
+    let t = raw(r.k, DECIDE)
+    t.a = read_expr(r)
+    let count = number(r, 64)
+    var tail = &t.b
+    var n = 0
+    while n < count {
+        let item = raw(r.k, PREMISE)
+        item.c = read_expr(r)
+        item.a = read_expr(r)
+        *tail = item
+        tail = &item.b
+        n += 1
+    }
+    t
+}
+
+struct Decision {
+    k: *State
+    mem: *Arena
+    atoms: [16]*Expr
+    widths: [16]i64
+    count: i64
+    nodes: i64
+}
+
+fn word_width(ty: *Expr) -> i64 {
+    if ty.kind == BOOL { return 1 }
+    if ty.kind != UINT { fatal("expected cubical word or Boolean") }
+    ty.index
+}
+
+// Abstract only checked neutral terms. The reader never accepts a
+// producer-assigned atom number or a claim about two atoms being equal.
+fn word_formula(d: *Decision, t: *Expr, width: i64, depth: i64) -> *vc.BVExpr {
+    d.nodes += 1
+    if d.nodes > 65536 || depth > 96 { fatal("cubical word formula too large") }
+    step(d.k)
+    let x = alloc_one(vc.BVExpr, d.mem)
+    if t.kind == WORD || t.kind == TRUE || t.kind == FALSE {
+        x.op = vc.LIT
+        x.width = width
+        x.n = if t.kind == WORD { t.index } else { (t.kind == TRUE) as i64 }
+    } else if t.kind == WORD_OP {
+        x.op = t.index
+        x.left = word_formula(d, t.a, word_width(t.c), depth + 1)
+        if x.op == vc.BV_CAST { x.width = word_width(t.d) }
+        else { x.right = word_formula(d, t.b, word_width(t.d), depth + 1) }
+    } else if t.kind == CASE && t.d == null {
+        x.op = vc.BV_IF
+        x.left = word_formula(d, t.a, 1, depth + 1)
+        x.right = word_formula(d, t.c, width, depth + 1)
+        x.alternative = word_formula(d, t.b, width, depth + 1)
+    } else {
+        x.op = vc.GET
+        var id = 0
+        while id < d.count && (d.widths[id] != width || !same(d.k, t, d.atoms[id])) { id += 1 }
+        if id == 16 { fatal("too many cubical word atoms") }
+        if id == d.count {
+            d.atoms[id] = t
+            d.widths[id] = width
+            d.count += 1
+        }
+        x.n = id
+    }
+    x
+}
+
+fn word_equation(d: *Decision, ty: *Expr) -> *vc.BVExpr {
+    if ty.kind != PATH { fatal("expected a cubical word path") }
+    let width = word_width(ty.a)
+    let a = word_formula(d, ty.b, width, 0)
+    vc.bit_term(d.mem, vc.EQ, a, word_formula(d, ty.c, width, 0))
+}
+
+fn decision_value(k: *State, goal: *Expr, premises: *Expr) -> *Expr {
+    if same(k, goal.b, goal.c) { return normalized(k, LINE, shift(k, goal.b, 1), null, null, null) }
+    node(k, DECIDE, goal, premises, null, null)
+}
+
+fn infer_decision(k: *State, c: *Context, t: *Expr) -> Typed {
+    let goal = type_of(k, c, t.a).value
+    var d = zeroed(Decision)
+    d.k = k
+    d.mem = arena()
+    var clause: *vc.BVExpr = null
+    var tail = &clause
+    var premises: *Expr = null
+    var p = t.b
+    while p != null {
+        let ty = type_of(k, c, p.c).value
+        let value = check(k, c, p.a, ty)
+        premises = node(k, PREMISE, value, premises, ty, null)
+        let neg = vc.bit_term(d.mem, vc.NOT, word_equation(&d, ty), null)
+        *tail = vc.bit_term(d.mem, vc.EITHER, neg, null)
+        tail = &(*tail).right
+        p = p.b
+    }
+    *tail = word_equation(&d, goal)
+    k.decisions += 1
+    if k.decisions > 2048 { fatal("too many cubical word proofs") }
+    let report = vc.check_bit_claim(d.mem, clause, &d.widths[0], d.count)
+    if report.failure != null { fatal(report.failure) }
+    k.bit_work += report.work
+    if k.bit_work > 48000000 { fatal("cubical word replay work limit exceeded") }
+    release(d.mem)
+    typed(decision_value(k, goal, premises), goal)
+}

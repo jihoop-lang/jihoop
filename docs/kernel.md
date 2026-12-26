@@ -365,6 +365,21 @@ checks each forward image and compares the local equivalences and
 values on overlaps. The checker loads no
 Jihoop compiler modules and runs no tactics.
 
+For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
+each operand width, checks the type and proof of every premise, then
+runs the bit-vector decision procedure on the resulting implication.
+In a certificate, `uint 16` denotes `UInt16`, `word 16 42` is the literal 42
+and `decide` carries a path and a list of premise types with their proofs.
+The reader assigns neutral inputs by conversion. A dropped guard can expose
+division by zero. A file can contain up to 2,048 word decisions, with a
+combined limit of 48 million decision-diagram operations.
+
+```sh
+out/jihoop check --cubical-proof out/words.jcube examples/word_laws.jhp
+out/jihoop check --cubical-goals out/words.jgoals examples/word_laws.jhp
+out/jproof out/words.jcube out/words.jgoals
+```
+
 **Keep a trusted copy of the goals.** Checking a proof alone establishes the
 statements it carries. A separate `JGOALS 1` file fixes their names, order,
 universe parameters and types byte for byte. Establish that these goals
