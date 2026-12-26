@@ -1,0 +1,185 @@
+struct Typed {
+    value: *Expr
+    ty: *Expr
+}
+
+fn typed(value: *Expr, ty: *Expr) -> Typed {
+    var j = zeroed(Typed)
+    j.value = value
+    j.ty = ty
+    j
+}
+
+struct Context {
+    parent: *Context
+    domain: *Expr
+    depth: i64
+    on: i64
+    off: i64
+}
+
+fn enter(c: *Context, domain: *Expr) -> Context {
+    if c.depth >= MAX_SCOPE { fatal("cubical context limit exceeded") }
+    var inner = zeroed(Context)
+    inner.parent = c
+    inner.domain = domain
+    inner.depth = c.depth + 1
+    inner.on = c.on << 1
+    inner.off = c.off << 1
+    inner
+}
+
+fn lookup(k: *State, c: *Context, x: *Expr) -> Typed {
+    if x.index >= c.depth { fatal("unbound cubical variable") }
+    var p = c
+    var i = 0
+    while i < x.index { p = p.parent; i += 1 }
+    if p.domain == null { fatal("expected an ordinary cubical variable") }
+    let ty = shift(k, p.domain, x.index + 1)
+    typed(x, restrict(k, ty, c.on, c.off))
+}
+
+fn type_of(k: *State, c: *Context, t: *Expr) -> Typed {
+    let result = infer(k, c, t)
+    if result.ty.kind != SORT { fatal("expected a cubical type") }
+    result
+}
+
+fn check_case(k: *State, c: *Context, t: *Expr, wanted: *Expr) -> Typed {
+    let subject = check(k, c, t.a, k.boolean)
+    var a: *Expr = null
+    var b: *Expr = null
+    var motive: *Expr = null
+    var result = wanted
+    if t.d != null {
+        var inner = enter(c, k.boolean)
+        motive = type_of(k, &inner, t.d).value
+        a = check(k, c, t.b, plug(k, motive, k.no))
+        b = check(k, c, t.c, plug(k, motive, k.yes))
+        result = plug(k, motive, subject)
+    } else {
+        if wanted == null {
+            let first = infer(k, c, t.b)
+            a = first.value
+            result = first.ty
+        } else { a = check(k, c, t.b, wanted) }
+        b = check(k, c, t.c, result)
+    }
+    typed(normalized(k, CASE, subject, a, b, motive), result)
+}
+
+// Every side is checked in the ambient context restricted to its face.
+// A start alone does not suffice. Compare whole lines on each overlap,
+// with their bound direction still free.
+fn check_box(k: *State, c: *Context, t: *Expr) -> Typed {
+    var inner = enter(c, null)
+    var family: *Expr = null
+    if t.kind == HCOMP { family = shift(k, type_of(k, c, t.a).value, 1) }
+    else { family = type_of(k, &inner, t.a).value }
+    let base = check(k, c, t.b, plug(k, family, k.zero))
+    var checked: *Edge = null
+    var e = t.edges
+    while e != null {
+        let f = e.face
+        let on = c.on | f.on
+        let off = c.off | f.off
+        if (on & off) != 0 { fatal("empty cubical side") }
+        var branch = inner
+        branch.on = on << 1
+        branch.off = off << 1
+        let restricted = restrict(k, family, branch.on, branch.off)
+        let line = check(k, &branch, e.body, restricted)
+        let start = restrict(k, base, on, off)
+        if !same(k, start, plug(k, line, k.zero)) { fatal("cubical side disagrees with base") }
+        var prior = checked
+        while prior != null {
+            let high = on | prior.face.on
+            let low = off | prior.face.off
+            if (high & low) == 0 {
+                let left = restrict(k, line, high << 1, low << 1)
+                let right = restrict(k, prior.body, high << 1, low << 1)
+                if !same(k, left, right) { fatal("cubical sides disagree on overlap") }
+            }
+            prior = prior.next
+        }
+        let active = clause(k, f.on - (f.on & c.on), f.off - (f.off & c.off), null)
+        insert_edge(k, &checked, active, line)
+        e = e.next
+    }
+    typed(box(k, t.kind, family, base, checked), plug(k, family, k.one))
+}
+
+fn infer(k: *State, c: *Context, t: *Expr) -> Typed {
+    step(k)
+    let tag = t.kind
+    if tag == VAR { return lookup(k, c, t) }
+    if tag == SORT { return typed(t, successor(k, t)) }
+    if tag == BOOL { return typed(t, k.small) }
+    if tag == TRUE || tag == FALSE { return typed(t, k.boolean) }
+    if tag == PI || tag == SIGMA {
+        let domain = type_of(k, c, t.b)
+        var inner = enter(c, domain.value)
+        let codomain = type_of(k, &inner, t.a)
+        let ty = node(k, tag, codomain.value, domain.value, null, null)
+        return typed(ty, maximum(k, domain.ty, codomain.ty))
+    }
+    if tag == APPLY {
+        let f = infer(k, c, t.a)
+        if f.ty.kind != PI { fatal("cubical application needs a function") }
+        let x = check(k, c, t.b, f.ty.b)
+        return typed(normalized(k, APPLY, f.value, x, null, null), plug(k, f.ty.a, x))
+    }
+    if tag == FIRST || tag == SECOND {
+        let p = infer(k, c, t.a)
+        if p.ty.kind != SIGMA { fatal("cubical projection needs a pair") }
+        let a = normalized(k, FIRST, p.value, null, null, null)
+        if tag == FIRST { return typed(a, p.ty.b) }
+        return typed(normalized(k, SECOND, p.value, null, null, null), plug(k, p.ty.a, a))
+    }
+    if tag == PATH {
+        var inner = enter(c, null)
+        let family = type_of(k, &inner, t.a)
+        let left = check(k, c, t.b, plug(k, family.value, k.zero))
+        let right = check(k, c, t.c, plug(k, family.value, k.one))
+        return typed(node(k, PATH, family.value, left, right, null), family.ty)
+    }
+    if tag == AT {
+        let p = infer(k, c, t.a)
+        if p.ty.kind != PATH { fatal("cubical dimension application needs a path") }
+        let r = restrict(k, t.b, c.on, c.off)
+        let value = normalized(k, AT, p.value, r, p.ty, null)
+        return typed(value, plug(k, p.ty.a, r))
+    }
+    if tag == COMP || tag == HCOMP { return check_box(k, c, t) }
+    if tag == CASE { return check_case(k, c, t, null) }
+    fatal("cubical introduction needs an expected type")
+    zeroed(Typed)
+}
+
+fn check(k: *State, c: *Context, t: *Expr, wanted: *Expr) -> *Expr {
+    step(k)
+    if t.kind == LAMBDA {
+        if wanted.kind != PI { fatal("cubical lambda requires a Pi type") }
+        var inner = enter(c, wanted.b)
+        let body = check(k, &inner, t.a, wanted.a)
+        return normalized(k, LAMBDA, body, null, null, null)
+    }
+    if t.kind == PAIR {
+        if wanted.kind != SIGMA { fatal("cubical pair requires a Sigma type") }
+        let left = check(k, c, t.a, wanted.b)
+        let right = check(k, c, t.b, plug(k, wanted.a, left))
+        return normalized(k, PAIR, left, right, null, null)
+    }
+    if t.kind == LINE {
+        if wanted.kind != PATH { fatal("cubical line requires a path type") }
+        var inner = enter(c, null)
+        let body = check(k, &inner, t.a, wanted.a)
+        if !same(k, plug(k, body, k.zero), wanted.b) { fatal("cubical path start differs") }
+        if !same(k, plug(k, body, k.one), wanted.c) { fatal("cubical path end differs") }
+        return normalized(k, LINE, body, null, null, null)
+    }
+    if t.kind == CASE && t.d == null { return check_case(k, c, t, wanted).value }
+    let actual = infer(k, c, t)
+    if !same(k, actual.ty, wanted) { fatal("cubical replay type mismatch") }
+    actual.value
+}

@@ -1,0 +1,277 @@
+// Checked nodes use a mask of precisely their free de Bruijn indices.
+// All shifting and substitution is local to this checker.
+fn variable(k: *State, i: i64) -> *Expr {
+    if i < 0 || i >= MAX_SCOPE { fatal("cubical variable outside scope") }
+    let x = raw(k, VAR)
+    x.index = i
+    x.free = 1 << i
+    x
+}
+
+fn binds(tag: i64) -> bool {
+    tag == PI || tag == SIGMA || tag == LAMBDA || tag == PATH || tag == LINE ||
+        tag == COMP || tag == HCOMP
+}
+
+fn include_child(t: *Expr, x: *Expr, binder: bool) {
+    if x == null { return }
+    t.free = t.free | (x.free >> (binder as i64))
+    if x.height >= t.height {
+        t.height = x.height + 1
+        if t.height > 240 { fatal("cubical normal form too deep") }
+    }
+}
+
+fn node(k: *State, tag: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
+    let t = raw(k, tag)
+    t.a = a
+    t.b = b
+    t.c = c
+    t.d = d
+    include_child(t, a, binds(tag))
+    include_child(t, b, false)
+    include_child(t, c, false)
+    include_child(t, d, true)
+    t
+}
+
+// Alpha-equivalence is structural after normalization because the file
+// never identifies bound variables by name or by a producer-chosen ID.
+fn same(k: *State, x: *Expr, y: *Expr) -> bool {
+    if x == y { return true }
+    step(k)
+    if x == null || y == null || x.kind != y.kind || x.index != y.index || x.free != y.free { return false }
+    if x.kind == SORT {
+        if x.level.floor != y.level.floor { return false }
+        var i = 0
+        while i < k.parameters {
+            if x.level.offset[i] != y.level.offset[i] { return false }
+            i += 1
+        }
+    }
+    if !same_dim(k, x.dim, y.dim) || !same(k, x.a, y.a) || !same(k, x.b, y.b) ||
+        !same(k, x.c, y.c) || !same(k, x.d, y.d) { return false }
+    var p = x.edges
+    var q = y.edges
+    while p != q {
+        if p == null || q == null || !same_dim(k, p.face, q.face) || !same(k, p.body, q.body) { return false }
+        p = p.next
+        q = q.next
+    }
+    true
+}
+
+const SHIFT = 1
+const PLUG = 2
+const FACE = 3
+
+struct Change {
+    op: i64
+    delta: i64
+    value: *Expr
+    on: i64
+    off: i64
+}
+
+fn shift(k: *State, t: *Expr, delta: i64) -> *Expr {
+    if delta == 0 || t.free == 0 { return t }
+    var s = zeroed(Change)
+    s.op = SHIFT
+    s.delta = delta
+    rewrite(k, t, &s, 0)
+}
+
+fn plug(k: *State, t: *Expr, x: *Expr) -> *Expr {
+    var s = zeroed(Change)
+    s.op = PLUG
+    s.delta = -1
+    s.value = x
+    rewrite(k, t, &s, 0)
+}
+
+fn restrict(k: *State, t: *Expr, on: i64, off: i64) -> *Expr {
+    if (t.free & (on | off)) == 0 { return t }
+    var s = zeroed(Change)
+    s.op = FACE
+    s.on = on
+    s.off = off
+    rewrite(k, t, &s, 0)
+}
+
+fn moved(bits: i64, delta: i64, depth: i64) -> i64 {
+    if bits == 0 { return 0 }
+    let low = bits & ((1 << depth) - 1)
+    let high = bits - low
+    if high == 0 { return bits }
+    if delta == -1 {
+        if (high & (1 << depth)) != 0 { fatal("free cubical index escaped a binder") }
+        return low | (high >> 1)
+    }
+    if delta < 0 || delta >= MAX_SCOPE || (high >> (MAX_SCOPE - delta)) != 0 {
+        fatal("cubical scope limit exceeded")
+    }
+    low | (high << delta)
+}
+
+fn map_dim(k: *State, input: *Clause, s: *Change, depth: i64) -> *Clause {
+    let bit = 1 << depth
+    var out: *Clause = null
+    var f = input
+    while f != null {
+        step(k)
+        if s.op == FACE {
+            let on = s.on << depth
+            let off = s.off << depth
+            if (f.on & off) == 0 && (f.off & on) == 0 {
+                out = add(k, clause(k, f.on - (f.on & on), f.off - (f.off & off), null), out)
+            }
+        } else {
+            var on = f.on
+            var off = f.off
+            var replace = false
+            if s.op == PLUG {
+                replace = ((on | off) & bit) != 0
+                on -= on & bit
+                off -= off & bit
+            }
+            var part = clause(k, moved(on, s.delta, depth), moved(off, s.delta, depth), null)
+            if replace {
+                if s.value.kind != DIM { fatal("cubical dimension substitution mismatch") }
+                let x = shift(k, s.value, depth)
+                if (f.on & bit) != 0 { part = conjoin(k, part, x.dim) }
+                if (f.off & bit) != 0 { part = conjoin(k, part, reverse(k, x.dim)) }
+            }
+            out = disjoin(k, part, out)
+        }
+        f = f.next
+    }
+    out
+}
+
+// Keep a canonical order independent of the producer's variable IDs.
+fn edge(k: *State, face: *Clause, body: *Expr) -> *Edge {
+    reserve_node(k)
+    let e = alloc_one(Edge, k.mem)
+    e.face = face
+    e.body = body
+    e
+}
+
+fn insert_edge(k: *State, head: **Edge, f: *Clause, body: *Expr) {
+    var link = head
+    var n = 0
+    while *link != null && earlier((*link).face, f) {
+        step(k)
+        link = &(*link).next
+        n += 1
+    }
+    if *link != null && same_dim(k, f, (*link).face) {
+        if !same(k, body, (*link).body) { fatal("cubical sides disagree after substitution") }
+        return
+    }
+    let e = edge(k, f, body)
+    e.next = *link
+    *link = e
+    var tail = e
+    while tail != null {
+        step(k)
+        n += 1
+        if n > MAX_FACES { fatal("too many cubical sides") }
+        tail = tail.next
+    }
+}
+
+fn box(k: *State, tag: i64, family: *Expr, base: *Expr, sides: *Edge) -> *Expr {
+    if sides != null && (sides.face.on | sides.face.off) == 0 { return plug(k, sides.body, k.one) }
+    if family.kind == SORT && sides == null { return base }
+    if family.kind == BOOL {
+        var p = sides
+        while p != null {
+            let start = restrict(k, base, p.face.on, p.face.off)
+            if !same(k, p.body, shift(k, start, 1)) { break }
+            p = p.next
+        }
+        if p == null { return base }
+    }
+    let t = node(k, tag, family, base, null, null)
+    t.edges = sides
+    var e = sides
+    while e != null {
+        include_child(t, e.body, true)
+        t.free = t.free | e.face.on | e.face.off
+        e = e.next
+    }
+    t
+}
+
+fn normalized(k: *State, tag: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
+    if tag == APPLY && a.kind == LAMBDA { return plug(k, a.a, b) }
+    if tag == AT {
+        if a.kind == LINE { return plug(k, a.a, b) }
+        if b == k.zero { return c.b }
+        if b == k.one { return c.c }
+    }
+    if tag == FIRST && a.kind == PAIR { return a.a }
+    if tag == SECOND && a.kind == PAIR { return a.b }
+    if tag == PAIR && a.kind == FIRST && b.kind == SECOND && same(k, a.a, b.a) { return a.a }
+    if tag == CASE {
+        if a.kind == FALSE { return b }
+        if a.kind == TRUE { return c }
+    }
+    if tag == LAMBDA && a.kind == APPLY && a.b.kind == VAR && a.b.index == 0 &&
+        (a.a.free & 1) == 0 { return shift(k, a.a, -1) }
+    if tag == LINE && a.kind == AT && a.b.kind == DIM && a.b.dim != null &&
+        a.b.dim.on == 1 && a.b.dim.off == 0 && a.b.dim.next == null &&
+        (a.a.free & 1) == 0 { return shift(k, a.a, -1) }
+    node(k, tag, a, b, c, d)
+}
+
+fn rewrite(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
+    if t == null || depth >= MAX_SCOPE || (t.free >> depth) == 0 { return t }
+    if s.op == FACE && ((t.free >> depth) & (s.on | s.off)) == 0 { return t }
+    step(k)
+    k.recursion += 1
+    if k.recursion > 512 { fatal("cubical reduction depth exceeded") }
+    let out = transform(k, t, s, depth)
+    k.recursion -= 1
+    out
+}
+
+fn transform(k: *State, t: *Expr, s: *Change, depth: i64) -> *Expr {
+    let tag = t.kind
+    if tag == VAR {
+        if s.op == FACE { return t }
+        if s.op == PLUG && t.index == depth {
+            if s.value.kind == DIM { fatal("cubical term substitution mismatch") }
+            return shift(k, s.value, depth)
+        }
+        if s.delta == -1 && t.index == depth { fatal("free variable escaped a cubical binder") }
+        return variable(k, t.index + s.delta)
+    }
+    if tag == DIM { return dimension(k, map_dim(k, t.dim, s, depth)) }
+    let a = rewrite(k, t.a, s, depth + (binds(tag) as i64))
+    let b = rewrite(k, t.b, s, depth)
+    if tag == COMP || tag == HCOMP {
+        var sides: *Edge = null
+        var side = t.edges
+        while side != null {
+            var f = map_dim(k, side.face, s, depth)
+            if f != null {
+                let value = rewrite(k, side.body, s, depth + 1)
+                while f != null {
+                    if (f.on & f.off) == 0 {
+                        let local = restrict(k, value, f.on << 1, f.off << 1)
+                        insert_edge(k, &sides, clause(k, f.on, f.off, null), local)
+                    }
+                    f = f.next
+                }
+            }
+            side = side.next
+        }
+        return box(k, tag, a, b, sides)
+    }
+    let c = rewrite(k, t.c, s, depth)
+    let d = rewrite(k, t.d, s, depth + 1)
+    if a == t.a && b == t.b && c == t.c && d == t.d { return t }
+    normalized(k, tag, a, b, c, d)
+}

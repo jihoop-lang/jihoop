@@ -1,0 +1,201 @@
+// Independent checker for the closed terms carried by JCUBE. Neither
+// compiler syntax, a conversion oracle nor proof-search hints are inputs.
+import "../lib/std/arena.jhp" *
+import "../lib/std/bytes.jhp" { length, equal, equal_bytes, ascii_digit }
+import "../lib/std/io.jhp" *
+
+const MAX_SCOPE = 60
+const LEVELS = 32
+const MAX_LEVEL = 1000000
+const MAX_FACES = 128
+const MAX_THEOREMS = 1024
+const MAX_BYTES = 8388608
+
+const SORT = 1
+const BOOL = 2
+const FALSE = 3
+const TRUE = 4
+const VAR = 5
+const PI = 6
+const SIGMA = 7
+const LAMBDA = 8
+const APPLY = 9
+const PAIR = 10
+const FIRST = 11
+const SECOND = 12
+const PATH = 13
+const LINE = 14
+const AT = 15
+const DIM = 16
+const CASE = 17
+const COMP = 18
+const HCOMP = 19
+
+// Both ordinary and interval binders count toward a de Bruijn index.
+// Pi, Sigma, Path and both kinds of composition bind only in a. A case
+// motive, if present, binds a Boolean in d. An edge binds in its body.
+struct Expr {
+    kind: i64
+    index: i64
+    a: *Expr
+    b: *Expr
+    c: *Expr
+    d: *Expr
+    level: *Level
+    dim: *Clause
+    edges: *Edge
+    free: i64
+    height: i64
+}
+
+struct Edge {
+    face: *Clause
+    body: *Expr
+    next: *Edge
+}
+
+struct Level {
+    floor: i64
+    // Zero for absence. Otherwise the offset plus one.
+    offset: [LEVELS]i64
+}
+
+struct State {
+    mem: *Arena
+    parameters: i64
+    work: i64
+    allocations: i64
+    recursion: i64
+    zero: *Expr
+    one: *Expr
+    boolean: *Expr
+    small: *Expr
+    yes: *Expr
+    no: *Expr
+}
+
+fn step(k: *State) {
+    k.work += 1
+    if k.work > 4000000 { fatal("cubical replay work limit exceeded") }
+}
+
+fn reserve_node(k: *State) {
+    step(k)
+    k.allocations += 1
+    if k.allocations > 500000 { fatal("cubical replay allocation limit exceeded") }
+}
+
+fn raw(k: *State, tag: i64) -> *Expr {
+    reserve_node(k)
+    let e = alloc_one(Expr, k.mem)
+    e.kind = tag
+    e.height = 1
+    e
+}
+
+fn level(k: *State) -> *Level {
+    reserve_node(k)
+    alloc_one(Level, k.mem)
+}
+
+fn universe(k: *State, l: *Level) -> *Expr {
+    let t = raw(k, SORT)
+    t.level = l
+    t
+}
+
+fn maximum(k: *State, x: *Expr, y: *Expr) -> *Expr {
+    let l = level(k)
+    l.floor = if x.level.floor > y.level.floor { x.level.floor } else { y.level.floor }
+    var i = 0
+    while i < k.parameters {
+        let a = x.level.offset[i]
+        let b = y.level.offset[i]
+        l.offset[i] = if a > b { a } else { b }
+        i += 1
+    }
+    universe(k, l)
+}
+
+fn successor(k: *State, x: *Expr) -> *Expr {
+    if x.level.floor >= MAX_LEVEL { fatal("cubical universe successor overflow") }
+    let l = level(k)
+    l.floor = x.level.floor + 1
+    var i = 0
+    while i < k.parameters {
+        let n = x.level.offset[i]
+        if n > 0 { l.offset[i] = n + 1 }
+        i += 1
+    }
+    universe(k, l)
+}
+
+include "cubical/interval.jhp"
+include "cubical/terms.jhp"
+include "cubical/check.jhp"
+include "cubical/read.jhp"
+
+pub struct Report {
+    theorems: i64
+    goals: *Buffer
+}
+
+pub fn replay(mem: *Arena, data: *u8, size: i64, expected: *Buffer) -> Report {
+    if size < 1 || size > MAX_BYTES { fatal("invalid cubical certificate size") }
+    var k = zeroed(State)
+    k.mem = mem
+    k.zero = raw(&k, DIM)
+    k.one = raw(&k, DIM)
+    k.one.dim = clause(&k, 0, 0, null)
+    k.boolean = raw(&k, BOOL)
+    k.no = raw(&k, FALSE)
+    k.yes = raw(&k, TRUE)
+    k.small = universe(&k, level(&k))
+    var r = zeroed(Reader)
+    r.k = &k
+    r.data = data
+    r.size = size
+    var report = zeroed(Report)
+    let goals = buffer(mem)
+    report.goals = goals
+    expect(&r, "JCUBE 1\n")
+    append_string(goals, "JGOALS 1\n")
+    var names = zeroed([MAX_THEOREMS]*u8)
+    while starts(&r, "theorem ") {
+        if report.theorems == MAX_THEOREMS { fatal("too many cubical theorems") }
+        let start = r.pos
+        expect(&r, "theorem")
+        let name = token(&r, 256)
+        var prior = 0
+        while prior < report.theorems {
+            step(&k)
+            if equal(name, names[prior]) { fatal("duplicate cubical theorem") }
+            prior += 1
+        }
+        names[report.theorems] = name
+        k.parameters = number(&r, LEVELS)
+        expect(&r, "\ntype")
+        let statement = read_expr(&r)
+        expect(&r, "\n")
+        append(goals, data + start, r.pos - start)
+        expect(&r, "proof")
+        let proof = read_expr(&r)
+        expect(&r, "\n")
+        var context = zeroed(Context)
+        let goal = type_of(&k, &context, statement)
+        check(&k, &context, proof, goal.value);
+        report.theorems += 1
+    }
+    let end = r.pos
+    expect(&r, "end")
+    if report.theorems == 0 || number(&r, MAX_THEOREMS) != report.theorems {
+        fatal("incorrect cubical theorem count")
+    }
+    expect(&r, "\n")
+    if r.pos != r.size { fatal("trailing cubical certificate data") }
+    append(goals, data + end, r.pos - end)
+    if expected != null && (expected.len != goals.len || !equal_bytes(expected.data, goals.data, goals.len)) {
+        fatal("cubical statements do not match expected goals")
+    }
+    report
+}

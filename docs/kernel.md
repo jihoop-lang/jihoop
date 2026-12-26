@@ -263,3 +263,46 @@ still runs even when the theorem mentions just one tag.
   evaluation, call checks and the translation to the model and goal.
   Optimization and machine code are outside this guarantee. No external
   solver or runtime contract checks are needed.
+
+## Independent cubical replay
+
+Export the entry module's theorems and check them with the standalone
+`jproof` executable. For example, replay the six proofs in
+[path induction](../examples/path_induction.jhp).
+
+```sh
+jbuild build jproof
+out/jihoop check --cubical-proof out/paths.jcube examples/path_induction.jhp
+out/jihoop check --cubical-goals out/paths.jgoals examples/path_induction.jhp
+out/jproof out/paths.jcube out/paths.jgoals
+out/jproof out/paths.jcube --show
+```
+
+`JCUBE 1` pairs each theorem's name and universe parameter count with
+a normalized type and proof. Transparent dependencies are inlined.
+The [checker](../proof/cubical.jhp) reconstructs scopes, substitutions,
+universe maxima, dependent functions and pairs, Boolean cases, paths,
+dimension expressions and compositions. It compares both endpoints of
+each line, checks every side against its base and checks whole lines on
+overlaps. It loads no Jihoop compiler modules and runs no tactics.
+
+**Keep a trusted copy of the goals.** Checking a proof alone establishes the
+statements it carries. A separate `JGOALS 1` file fixes their names, order,
+universe parameters and types byte for byte. Establish that these goals
+express the intended claim when reviewing the specification. Generating
+both files with the same compiler still trusts its translation of the
+statements. `--show` prints the goals after a successful replay. In its
+prefix notation `v 0` denotes the nearest ordinary binder if the nearest
+binder is ordinary. `d 0` denotes the nearest binder when it is a dimension.
+Both kinds of binder count toward the index. For example, `pi bool path
+bool v 0 v 0` represents `(x: Bool) -> Path(Bool, x, x)`.
+
+Export requires a supported normal form for every theorem. An opaque
+dependency, an integer certificate, a higher inductive term or a remaining
+Glue term can prevent export. There is no fallback to treating an unchecked
+term as an axiom. A proof can use a richer feature if it computes away.
+The checker bounds input at 8 MiB, 1,024 theorems, 32 level parameters
+per theorem, 60 simultaneous binders, 128 sides per box and 192 nested
+input nodes. Resource exhaustion stops replay. This checks typed
+statements and proofs. Executable Core has its own
+[verification conditions](separation.md).
