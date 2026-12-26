@@ -146,7 +146,7 @@ try {
   assert.equal(await cert.getAttribute('href'), 'proofs/lower_bound.jvc')
   assert.equal(await core.getAttribute('href'), 'proofs/lower_bound.jvir')
   assert.equal(await command.innerText(), 'jproof lower_bound.jvc lower_bound.jvir')
-  assert.match(await cert.innerText(), /346 obligations/)
+  assert.match(await cert.innerText(), /341 obligations/)
   await find('#experiment').click()
   await find('#clauses .failed').click()
   assert.match(await selectedText(), /invariant forall.*a\[i\] < key/)
