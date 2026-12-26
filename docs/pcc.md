@@ -246,10 +246,10 @@ proved correct by this procedure.
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/edits.jhp
+out/jihoop check --offline proof/theorems/avl_minimum.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors
+jbuild test tree-edits tree-edit-errors avl-delete-errors
 ```
 
 [The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
@@ -299,6 +299,20 @@ prove the selected key is absent and all other answers are unchanged.
 Two sets that initially agree on a query still agree afterwards, with
 the last edit to that key determining the answer. This model rebuilds
 the set on each deletion. The mutable library uses local repairs.
+
+[Direct AVL deletion](../proof/theorems/avl_delete.jhp) removes a key
+along one search path, extracts a successor when necessary and repairs
+the tree on the way back up. Its `Shrink` result records an unchanged
+height or a decrease of one level. The [traversal proof](../proof/theorems/avl_delete_order.jhp)
+covers both rotations, all three inner balance factors of a double turn
+and the case where an even sibling keeps the parent's original height.
+[The correctness theorem](../proof/theorems/avl_delete_correct.jhp)
+identifies the entire traversal with the filtered sequence, transports
+strict order and proves direct deletion agrees with rebuilding on every
+query. `directHistory` covers arbitrary interleavings with insertion.
+[The minimum proof](../proof/theorems/avl_minimum.jhp) relates the
+one-pass extraction to a separate leftmost lookup followed by deletion.
+It proves equality of the key, resulting tree and height change.
 
 ## Relate mutable Core to the tree models
 

@@ -232,10 +232,10 @@ Core 규칙, 명령 해석기와 대상 ABI를 신뢰하며 컴파일러 전체�
 
 ```sh
 out/jihoop check --offline proof/theorems/balance.jhp
-out/jihoop check --offline proof/theorems/edits.jhp
+out/jihoop check --offline proof/theorems/avl_minimum.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
 jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors
+jbuild test tree-edits tree-edit-errors avl-delete-errors
 ```
 
 [균형 트리 모델](../../proof/theorems/balance.jhp)은 AVL 트리의 높이와
@@ -284,6 +284,20 @@ jbuild test tree-edits tree-edit-errors
 키의 조회 결과가 같은 두 집합은 같은 기록을 적용한 뒤에도 결과가 같습니다.
 그 키를 갱신했다면 가장 최근 연산이 답을 결정합니다. 이 모델은 삭제할 때마다
 집합을 다시 만들며 가변 라이브러리는 해당 경로를 따라 부분적으로 복구합니다.
+
+[직접 AVL 삭제](../../proof/theorems/avl_delete.jhp)는 검색 경로를 따라
+키를 지우고 필요한 경우 다음 키를 꺼낸 뒤 돌아오며 균형을 복구합니다.
+`Shrink` 결과는 높이가 유지되거나 한 단계 낮아졌음을 기록합니다.
+[순회 증명](../../proof/theorems/avl_delete_order.jhp)은 양방향 회전, 이중
+회전 중간 노드의 세 가지 균형 상태, 양쪽 높이가 같은 형제 때문에 부모의
+높이가 유지되는 경우를 모두 다룹니다.
+[정확성 증명](../../proof/theorems/avl_delete_correct.jhp)은 중위 순회
+결과가 지정한 키만 거른 목록과 일치하고 엄격한 정렬이 유지됨을 보입니다.
+직접 삭제와 재구성 방식은 모든 조회에서 같은 결과를 냅니다.
+`directHistory`는 삽입과 직접 삭제가 임의로 섞인 연산 기록도 다룹니다.
+[최솟값 증명](../../proof/theorems/avl_minimum.jhp)은 한 번에 최솟값을
+꺼내는 방식과 가장 왼쪽의 키를 따로 찾아 삭제하는 방식의 키, 결과 트리,
+높이 변화가 모두 같음을 증명합니다.
 
 ## 가변 트리의 Core와 함수형 모델 비교
 
