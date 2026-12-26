@@ -10,17 +10,31 @@ fn read_motive(r: *Reader, mode: *u8, id: i64) -> *Expr {
     m
 }
 
-fn read_methods(r: *Reader, tail: **Expr, count: i64) -> **Expr {
-    var link = tail
+fn read_methods(r: *Reader, reversed: *Expr, count: i64) -> *Expr {
+    var items = reversed
     var i = 0
     while i < count {
         let arm = raw(r.k, ARM)
         arm.a = read_expr(r)
-        *link = arm
-        link = &arm.b
+        arm.b = items
+        items = arm
         i += 1
     }
-    link
+    items
+}
+
+// Inputs were prepended as they were read. Only publish a list node
+// once its complete suffix is known. Sharing never mutates a prior arm.
+fn in_order(k: *State, list: *Expr) -> *Expr {
+    var p = list
+    var out: *Expr = null
+    while p != null {
+        let current = p
+        p = current.b
+        current.b = out
+        out = remember(k, current, k.linear == null)
+    }
+    out
 }
 
 // Slot zero is the original block. For a traversal, read one more
@@ -32,7 +46,8 @@ fn read_induction(r: *Reader, name: *u8) -> *Expr {
     let multi = equal(name, "multi")
     let nested = equal(name, "nest")
     if h.root != h || (!nested && multi != (h.next != null)) { fatal("wrong inductive block for elimination") }
-    let t = raw(r.k, INDUCTION)
+    var t = zeroed(Expr)
+    t.kind = INDUCTION
     t.index = h.id
     if nested {
         if h.slots == 0 { fatal("nested induction needs a container") }
@@ -40,31 +55,34 @@ fn read_induction(r: *Reader, name: *u8) -> *Expr {
     }
     t.a = read_expr(r)
     var member = h
-    var tail = &t.c
+    var motives: *Expr = null
     while member != null {
         let mode = if multi || nested { token(r, 3) } else { name }
-        *tail = read_motive(r, mode, member.id)
-        tail = &(*tail).b
+        let item = read_motive(r, mode, member.id)
+        item.b = motives
+        motives = item
         member = member.next
     }
     if nested {
         var n = h.nested
         while n != null {
-            *tail = read_motive(r, token(r, 3), n.owner.id + n.slot * FAMILIES)
-            tail = &(*tail).b
+            let item = read_motive(r, token(r, 3), n.owner.id + n.slot * FAMILIES)
+            item.b = motives
+            motives = item
             n = n.next
         }
     }
-    var link = &t.b
+    t.c = in_order(r.k, motives)
+    var methods: *Expr = null
     if nested {
         var n = h.nested
         while n != null {
-            link = read_methods(r, link, n.owner.count)
+            methods = read_methods(r, methods, n.owner.count)
             n = n.next
         }
     }
-    read_methods(r, link, h.count);
-    t
+    t.b = in_order(r.k, read_methods(r, methods, h.count))
+    remember(r.k, &t, r.k.linear == null)
 }
 
 fn slot_of(motive: *Expr) -> i64 {
@@ -424,11 +442,12 @@ fn check_clauses(k: *State, c: *Context, n: *Nested, h: *Inductive, self: *Expr,
     checked
 }
 
-fn infer_induction(k: *State, c: *Context, t: *Expr) -> Typed {
-    let h = k.families[t.index]
-    let subject = infer(k, c, t.a)
-    let start = if t.d == null { 0 } else { t.d.index }
-    let root = induction_root(k, h, nested_slot(h, start), subject.ty)
+struct Eliminator {
+    motive: *Expr
+    methods: *Expr
+}
+
+fn check_eliminator(k: *State, c: *Context, t: *Expr, h: *Inductive, root: *Expr) -> Eliminator {
     var motive: *Expr = null
     var entry = t.c
     while entry != null {
@@ -456,7 +475,69 @@ fn infer_induction(k: *State, c: *Context, t: *Expr) -> Typed {
         }
     }
     methods = check_clauses(k, c, null, h, root, motive, methods, &p, t.d != null)
-    motive = focus(k, motive, start)
+    var result = zeroed(Eliminator)
+    result.motive = motive
+    result.methods = methods
+    result
+}
+
+struct EliminatorMemo {
+    block: *Inductive
+    family: *Expr
+    motives: *Expr
+    arms: *Expr
+    slot: *Expr
+    parameters: i64
+    revision: i64
+    program: Eliminator
+}
+
+fn closed_list(k: *State, list: *Expr) -> bool {
+    var p = list
+    while p != null {
+        step(k)
+        if p.a.written != 1 { return false }
+        p = p.b
+    }
+    true
+}
+
+// An eliminator can be applied to many different subjects. Its
+// motives and clauses depend only on the family and the ambient
+// context. Only reuse a complete closed check in the same signature.
+fn eliminator(k: *State, c: *Context, t: *Expr, h: *Inductive, root: *Expr) -> Eliminator {
+    if k.linear != null || root.free != 0 || !closed_list(k, t.c) || !closed_list(k, t.b) {
+        return check_eliminator(k, c, t, h, root)
+    }
+    if k.eliminators == null { k.eliminators = alloc_array(EliminatorMemo, k.mem, PAIR_SLOTS) }
+    let hash = node_hash(INDUCTION, h.id, root, t.b, t.c, t.d)
+    let memo = k.eliminators + ((hash >> (32 - PAIR_BITS)) & (PAIR_SLOTS - 1))
+    if memo.block == h && memo.family == root && memo.motives == t.c && memo.arms == t.b && memo.slot == t.d &&
+        memo.parameters == k.parameters && memo.revision == k.revision { return memo.program }
+    var empty = zeroed(Context)
+    let program = check_eliminator(k, &empty, t, h, root)
+    if program.motive.free != 0 || (program.methods != null && program.methods.free != 0) {
+        fatal("open cubical eliminator in empty context")
+    }
+    memo.block = h
+    memo.family = root
+    memo.motives = t.c
+    memo.arms = t.b
+    memo.slot = t.d
+    memo.parameters = k.parameters
+    memo.revision = k.revision
+    memo.program = program
+    program
+}
+
+fn infer_induction(k: *State, c: *Context, t: *Expr) -> Typed {
+    let h = k.families[t.index]
+    let subject = infer(k, c, t.a)
+    let start = if t.d == null { 0 } else { t.d.index }
+    let root = induction_root(k, h, nested_slot(h, start), subject.ty)
+    let program = eliminator(k, c, t, h, root)
+    let motive = focus(k, program.motive, start)
+    let methods = program.methods
     let result = motive_result(k, motive, subject.ty, subject.value, methods, null, c.depth)
     typed(induct(k, subject.value, methods, motive, null, c.depth), result)
 }

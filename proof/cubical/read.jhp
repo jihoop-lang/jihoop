@@ -25,7 +25,6 @@ struct Reader {
     peak: i64
     references: i64
     saved: *SavedExpression
-    forms: **Expr
 }
 
 fn starts(r: *Reader, s: *u8) -> bool {
@@ -131,29 +130,65 @@ fn under(r: *Reader, dim: bool) -> *Expr {
 
 // Share identical prefixes only after all children have been parsed
 // in their own scopes. This table is disjoint from checked normal forms.
-// A save keeps a fresh root for its own optional judgment cache.
-const FORM_BITS = 14
+const FORM_BITS = 15
 const FORM_SLOTS = 1 << FORM_BITS
 
-fn syntax(r: *Reader, saved: *SavedExpression, tag: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
+// A zero serial denotes a temporary shape on the stack. Inductive
+// spines already have storage when their last child becomes known.
+fn remember(k: *State, x: *Expr, share: bool) -> *Expr {
     var slot: **Expr = null
-    if saved == null && r.k.allocations >= 1024 {
-        if r.forms == null { r.forms = alloc_array(*Expr, r.k.mem, FORM_SLOTS) }
-        let hash = node_hash(tag, 0, a, b, c, d)
-        slot = r.forms + ((hash >> (32 - FORM_BITS)) & (FORM_SLOTS - 1))
-        let t = *slot
-        if t != null && t.kind == tag && t.a == a && t.b == b && t.c == c && t.d == d {
-            step(r.k)
-            return t
+    if share && k.allocations >= 1024 {
+        if k.forms == null { k.forms = alloc_array(*Expr, k.mem, RECENT * FORM_SLOTS) }
+        var hash = node_hash(x.kind, x.index, x.a, x.b, x.c, x.d)
+        if x.edges != null { hash += x.edges.body.serial * 1274126177 }
+        slot = k.forms + RECENT * ((hash >> (32 - FORM_BITS)) & (FORM_SLOTS - 1))
+        var i = 0
+        while i < RECENT && slot[i] != null {
+            let t = slot[i]
+            if t.kind != x.kind || t.index != x.index || t.a != x.a || t.b != x.b ||
+                t.c != x.c || t.d != x.d || !identical_edges(k, t.edges, x.edges) {
+                i += 1
+                continue
+            }
+            if x.serial == 0 { step(k) }
+            if t.memo == null && t.kind == INDUCTION {
+                reserve_node(k)
+                t.memo = alloc_one(Judgment, k.mem)
+                t.memo.closed = t.written == 1
+            }
+            return promote(slot, i, t)
         }
     }
-    let x = raw(r.k, tag)
-    x.a = a
-    x.b = b
-    x.c = c
-    x.d = d
-    if slot != null { *slot = x }
-    x
+    var t = x
+    if x.serial == 0 {
+        t = raw(k, x.kind)
+        t.index = x.index
+        t.a = x.a
+        t.b = x.b
+        t.c = x.c
+        t.d = x.d
+        t.edges = x.edges
+    }
+    if slot != null { promote(slot, RECENT - 1, t); }
+    t
+}
+
+fn syntax(r: *Reader, saved: *SavedExpression, tag: i64, a: *Expr, b: *Expr, c: *Expr, d: *Expr) -> *Expr {
+    var t = zeroed(Expr)
+    t.kind = tag
+    t.a = a
+    t.b = b
+    t.c = c
+    t.d = d
+    remember(r.k, &t, saved == null || r.k.linear == null)
+}
+
+// The reader checks all syntactic indices separately at each use.
+// Identical raw syntax can arise from different absorbed dimensions.
+// Every occurrence gives an upper bound on the remaining references.
+fn remember_indices(t: *Expr, refs: i64) {
+    if t.written == 0 { t.written = refs + 1 }
+    else { t.written = ((t.written - 1) & refs) + 1 }
 }
 
 fn read_box(r: *Reader, saved: *SavedExpression, tag: i64) -> *Expr {
@@ -174,7 +209,7 @@ fn read_box(r: *Reader, saved: *SavedExpression, tag: i64) -> *Expr {
         link = &side.next
         i += 1
     }
-    t
+    remember(r.k, t, r.k.linear == null)
 }
 
 // A seal is a declaration, not an axiom. Check the closed witness
@@ -346,8 +381,7 @@ fn read_expr(r: *Reader) -> *Expr {
         saved.term = t
         if prior > r.deepest { r.deepest = prior }
     }
-    if t.written == 0 { t.written = r.references + 1 }
-    else { t.written = ((t.written - 1) | r.references) + 1 }
+    remember_indices(t, r.references)
     r.references = refs | r.references
     r.depth -= 1
     t

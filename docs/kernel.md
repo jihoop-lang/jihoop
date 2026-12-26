@@ -804,10 +804,20 @@ an expression mentioning only `x` in `fn x => fn y => ...` can be checked
 under `x` alone if its expected type also omits `y`. Files with sequential
 linear arithmetic witnesses retain their original checking order.
 
-A cached inference requires identical
-domains, face assumptions, universes and signature. The checker still
+A cached inference requires identical domains, face assumptions,
+universes and signature. The checker still
 compares each requested type. An introduction checked against an expected
 type can reuse the judgment only at that same type.
+
+Suppose two inductions on natural numbers use the same motive and
+the same zero and successor cases. When these parts and the family
+are closed, the checker can check them once in the empty context.
+Sharing requires the same family with its parameters, the same
+elimination mode and traversal slot, and the same universe and
+declaration environment. The checker still infers each subject,
+instantiates the motive at its actual indices and applies the methods
+to that subject. An open method, for example one returning an outer
+variable, is checked in its local context.
 
 Use a matching `jproof` for files with `rename`. Older files using only
 `save` and `use` remain readable. The goals file preserves the exact
