@@ -535,6 +535,12 @@ out/jproof out/scores.jcube out/scores.jgoals
 분기는 최대 256개입니다. 근거가 부족하거나 남으면 거부합니다. 검토용 목표에서는
 이 분기 명령을 생략합니다.
 
+정수 비교를 조합한 불리언 식에는 `linear shared`를 씁니다. 두 분기의
+타입을 확인한 뒤 같은 결과를 내는 분기와 중복 조건을 정리합니다.
+가령 `if b { b } else { false }`의 첫 번째 분기에서는 `b`가 참입니다.
+따라서 산술 계산에는 `b`가 한 번만 들어갑니다. 예전 `linear` 형식에서는
+중복된 행까지 그대로 세어 기존 행 번호와 분기 지시를 보존합니다.
+
 ```sh
 out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp
 out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jhp

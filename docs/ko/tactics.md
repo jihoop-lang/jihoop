@@ -880,6 +880,18 @@ $(a+b)(a-b)$로 인수분해됩니다. 따라서 두 제곱이 같다는 목표�
 `Path(Int64, x, y)`, `Path(MathInt, x, y)`와 비교식이 참이나 거짓이라는
 명제를 다룹니다. `omega`는 두 비교식의 결과가 일치한다는 것도 증명합니다.
 
+`omega`와 `nlinarith`는 조건식의 분기 안에서 그 조건이 다시 나올 때
+이미 아는 참·거짓을 이용합니다. 아래 정의는 호출할 때마다 같은 인자를
+두 번 쓰지만 증명에서는 `x < y`를 한 번만 사용합니다.
+
+```jihoop check
+def twice(b: Bool) -> Bool { b && b }
+theorem nextBelow(x: MathInt, y: MathInt, h: Path(Bool, twice(twice(x < y)), true))
+    -> Path(Bool, x + 1 <= y, true) by {
+    omega only [h]
+}
+```
+
 ```jihoop check
 theorem transitive(x: MathInt, y: MathInt, z: MathInt,
     lo: Path(Bool, x < y, true), hi: Path(Bool, y <= z, true))

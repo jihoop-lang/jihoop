@@ -577,6 +577,13 @@ and replays the same integer rounding and cuts as a JVC proof. A proof
 can use up to 256 branches. Missing and surplus evidence both fail.
 The reviewed goals omit these branch instructions.
 
+For a Boolean combination of integer comparisons, `linear shared`
+checks both arms and then simplifies equal branches and repeated tests.
+For example, in `if b { b } else { false }` the first arm is true on
+its branch. The resulting arithmetic rows mention `b` once. The reader
+also supports the earlier `linear` encoding with both copies, preserving
+its row indices and required splits.
+
 ```sh
 out/jihoop check --cubical-proof out/count.jcube examples/verified_recursion.jhp
 out/jihoop check --cubical-goals out/count.jgoals examples/verified_recursion.jhp

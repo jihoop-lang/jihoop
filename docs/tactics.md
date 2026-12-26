@@ -916,6 +916,18 @@ conjunction, disjunction and `if`. Both handle `Path(Int64, x, y)`,
 `Path(MathInt, x, y)` and a comparison asserted true or false.
 `omega` also proves that two comparison formulas agree.
 
+`omega` and `nlinarith` can simplify a condition that appears again
+in one of its own branches. Even if a definition repeats its argument
+twice at each call, the following proof uses the strict bound once.
+
+```jihoop check
+def twice(b: Bool) -> Bool { b && b }
+theorem nextBelow(x: MathInt, y: MathInt, h: Path(Bool, twice(twice(x < y)), true))
+    -> Path(Bool, x + 1 <= y, true) by {
+    omega only [h]
+}
+```
+
 ```jihoop check
 theorem transitive(x: MathInt, y: MathInt, z: MathInt,
     lo: Path(Bool, x < y, true), hi: Path(Bool, y <= z, true))
