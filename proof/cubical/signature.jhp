@@ -3,6 +3,7 @@
 fn check_header(k: *State, c: *Context, h: *Inductive, t: *Expr) -> *Expr {
     if c.depth == h.params + h.indices { return type_of(k, c, t).value }
     let dom = type_of(k, c, t.b)
+    if h != h.root && mentions(k, dom.value, h.root.id) { fatal("recursive inductive header") }
     if c.depth >= h.params && !same(k, maximum(k, dom.ty, h.universe), h.universe) {
         fatal("inductive index exceeds declared universe")
     }
@@ -13,10 +14,14 @@ fn check_header(k: *State, c: *Context, h: *Inductive, t: *Expr) -> *Expr {
     return node(k, PI, check_header(k, &inner, h, t.a), dom.value, null, null)
 }
 
+fn peer(k: *State, h: *Inductive, family: *Expr) -> bool {
+    family.kind == INDUCTIVE && k.families[family.index].root == h.root
+}
+
 fn mentions(k: *State, t: *Expr, id: i64) -> bool {
     if t == null { return false }
     step(k)
-    if t.kind == INDUCTIVE && t.index == id { return true }
+    if peer(k, k.families[id], t) { return true }
     var side = t.edges
     while side != null {
         if mentions(k, side.body, id) { return true }
@@ -62,12 +67,12 @@ fn axis(k: *State) -> *Expr { dimension(k, clause(k, 1, 0, null)) }
 fn structural_face(k: *State, h: *Inductive, t: *Expr, recursive: i64,
     cell: *Constructor, locals: i64) {
     step(k)
-    if cell != null && t.kind == ICOE && t.a.index == h.id {
+    if cell != null && t.kind == ICOE && peer(k, h, t.a) {
         cell.correct_faces = true
         structural_face(k, h, t.b, recursive, cell, locals)
         return
     }
-    if cell != null && t.kind == HCOMP && t.a.kind == INDUCTIVE && t.a.index == h.id {
+    if cell != null && t.kind == HCOMP && peer(k, h, t.a) {
         cell.correct_faces = true
         structural_face(k, h, t.b, recursive, cell, locals)
         var side = t.edges
@@ -83,7 +88,7 @@ fn structural_face(k: *State, h: *Inductive, t: *Expr, recursive: i64,
         if cell != null && t.kind == AT { cell.correct_faces = true }
         return
     }
-    if cell == null || head.kind != CONSTRUCTOR || head.a.index != h.id {
+    if cell == null || head.kind != CONSTRUCTOR || !peer(k, h, head.a) {
         fatal("invalid inductive constructor boundary")
     }
     let prior = h.cells + head.index
@@ -117,12 +122,13 @@ fn check_fiber(k: *State, h: *Inductive, t: *Expr, depth: i64, recursive: i64, c
     var family = t
     var n = 0
     while family.kind == PATH { family = family.a; n += 1 }
-    if cell == null && (family.kind != INDUCTIVE || family.index != h.id) {
+    if cell == null && !peer(k, h, family) {
         if mentions(k, t, h.id) || (t.free & recursive) != 0 { fatal("nonpositive or dependent inductive field") }
         return false
     }
     if depth + n > MAX_SCOPE { fatal("cubical context limit exceeded") }
-    uniform(k, h, family, depth + n, recursive << n)
+    let target = if cell == null { k.families[family.index] } else { h }
+    uniform(k, target, family, depth + n, recursive << n)
     // Inspect every face while the other dimensions are still free.
     var path = t
     var i = 0
@@ -178,10 +184,10 @@ fn check_signature(k: *State, c: *Context, h: *Inductive, cell: *Constructor,
     node(k, PI, body, dom.value, null, null)
 }
 
-fn read_inductive(r: *Reader) {
+fn read_member(r: *Reader, root: *Inductive, count: *i64) -> *Inductive {
     let k = r.k
-    expect(r, "hit")
     let h = alloc_one(Inductive, k.mem)
+    h.root = if root == null { h } else { root }
     h.id = number(r, FAMILIES - 1)
     if k.families[h.id] != null { fatal("duplicate cubical inductive family") }
     h.name = token(r, 256)
@@ -195,8 +201,7 @@ fn read_inductive(r: *Reader) {
     k.parameters = h.levels
     h.params = number(r, MAX_SCOPE)
     h.indices = number(r, MAX_SCOPE - h.params)
-    let count = number(r, 128)
-    h.cells = alloc_array(Constructor, k.mem, count)
+    if count != null { *count = number(r, 128) }
     h.discrete = h.params == 0 && h.indices == 0
     expect(r, "\nfamily")
     let raw_header = read_expr(r)
@@ -211,22 +216,79 @@ fn read_inductive(r: *Reader) {
     h.universe = sort
     var context = zeroed(Context)
     h.header = check_header(k, &context, h, raw_header)
-    k.families[h.id] = h
-    while h.count < count {
-        expect(r, "\ncell")
-        let cell = h.cells + h.count
-        cell.name = token(r, 256)
+    if root != null {
+        if h.params != root.params || h.levels != root.levels || !same(k, h.universe, root.universe) {
+            fatal("mutual inductive header mismatch")
+        }
+        var left = root.header
+        var right = h.header
         j = 0
-        while j < h.count {
+        while j < h.params {
+            if !same(k, left.b, right.b) { fatal("mutual inductive parameter mismatch") }
+            left = left.a
+            right = right.a
+            j += 1
+        }
+    }
+    k.families[h.id] = h
+    h
+}
+
+fn read_inductive(r: *Reader) -> i64 {
+    let k = r.k
+    var n = 1
+    var count = 0
+    var root: *Inductive = null
+    if starts(r, "mutual ") {
+        expect(r, "mutual")
+        n = number(r, FAMILIES)
+        if n < 2 { fatal("a mutual block needs several families") }
+        count = number(r, 128)
+        var link = &root
+        var i = 0
+        while i < n {
+            expect(r, "\nmember")
+            let member = read_member(r, root, null)
+            *link = member
+            link = &member.next
+            i += 1
+        }
+    } else {
+        expect(r, "hit")
+        root = read_member(r, null, &count)
+    }
+    let cells = alloc_array(Constructor, k.mem, count)
+    var member = root
+    while member != null { member.cells = cells; member = member.next }
+    var context = zeroed(Context)
+    while root.count < count {
+        expect(r, "\ncell")
+        let h = if n == 1 { root } else { family_id(r) }
+        if h.root != root { fatal("constructor outside its mutual block") }
+        let cell = cells + root.count
+        cell.owner = h
+        cell.name = token(r, 256)
+        var j = 0
+        while j < root.count {
             step(k)
-            if equal(h.cells[j].name, cell.name) { fatal("duplicate inductive constructor") }
+            if equal(cells[j].name, cell.name) { fatal("duplicate inductive constructor") }
             j += 1
         }
         cell.fields = number(r, MAX_SCOPE - h.params)
         let raw_type = read_expr(r)
         cell.signature = check_signature(k, &context, h, cell, h.header, raw_type, 0)
-        h.count += 1
+        root.count += 1
     }
     expect(r, "\n")
-    h.complete = true
+    // A loop in any one member prevents discrete reduction in all of them.
+    var discrete = true
+    member = root
+    while member != null { discrete = discrete && member.discrete; member = member.next }
+    member = root
+    while member != null {
+        member.discrete = discrete
+        member.complete = true
+        member = member.next
+    }
+    n
 }

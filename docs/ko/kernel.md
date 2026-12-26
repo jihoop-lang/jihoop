@@ -372,11 +372,11 @@ out/jproof out/paths.jcube --show
 [원과 구면, 서스펜션](../../examples/inductive_replay.jhp)을 내보내면 두 파일에
 `hit` 선언과 생성 경로 및 정사각형의 경계가 들어갑니다. 검사기는 타입족과
 생성자를 검사한 뒤에만 참조를 허용합니다. 타입족의 선언부에서는 이전 선언만
-쓸 수 있습니다. 재귀 필드는 같은 타입족의 직접 출현이거나, 경계가 앞선 재귀
+쓸 수 있습니다. 재귀 필드는 같은 묶음의 타입족을 직접 쓰거나, 경계가 앞선 재귀
 필드로 주어진 경로여야 합니다. 매개변수와 우주 인자는 고정되며 인덱스는
 달라질 수 있습니다. 검사기는 각 필드가 선언된 우주에 들어가는지 확인하고
 우주 수준의 최댓값을 계산할 때 인자들을 동시에 대입합니다. 타입족은 128개,
-타입족마다 생성자는 128개까지 지원합니다.
+한 묶음의 생성자는 모두 합쳐 128개까지 지원합니다.
 
 ```sh
 out/jihoop check --cubical-proof out/sphere.jcube examples/inductive_replay.jhp
@@ -392,6 +392,20 @@ out/jproof out/sphere.jcube out/sphere.jgoals
 변수로 남겨 두므로 네 꼭짓점이 맞아도 한 변에서 어긋나는 루프를 잡아냅니다.
 [자연수 귀납법](../../examples/equations.jhp)에서처럼 분석 대상에 생성자를
 대입하면 해당 분기를 계산합니다.
+
+[두 색을 맞바꾸는 예제](../../examples/mutual_induction.jhp)에서 `warm`의
+끝점은 `red(sky)`이고 `sky`는 두 번째 타입의 점입니다. `mutual` 구역에는
+먼저 모든 `member` 선언부가 나오고, 두 색의 생성자는 의존 순서대로 번호를
+받습니다. 각 `cell`에는 소속 타입이 표시됩니다. `multi`는 각 타입의 `rec`
+또는 `ind`를 받은 뒤 생성자 순서로 분기를 받습니다. 검사기는 공통 매개변수와
+우주 수준을 확인하고, 한 색의 값을 분석할 때도 두 색의 경계를 모두 검사합니다.
+한쪽에만 루프가 있어도 묶음 전체에 이산 계산 규칙을 적용하지 않습니다.
+
+```sh
+out/jihoop check --cubical-proof out/colors.jcube examples/mutual_induction.jhp
+out/jihoop check --cubical-goals out/colors.jgoals examples/mutual_induction.jhp
+out/jproof out/colors.jcube out/colors.jgoals
+```
 
 [TwoTurns](../../examples/inductive_boxes.jhp)에서는 정사각형의 밑변이
 생성 루프를 두 번 잇는 합성입니다. 이 밑변에 해당하는 분기를 검사할 때
@@ -543,8 +557,8 @@ out/jproof out/agree.jcube out/agree.jgoals
 의존성 보고와 정책 검사도 선택한 정리에 적용합니다. 파일 전체의 타입 검사는
 그대로 수행합니다. 가져온 이름이나 잘못 쓴 이름은 선택할 수 없습니다.
 
-불투명한 의존 정의, 산술 전술, 배열이나 슬라이스를 입력으로 받는 정수 함수,
-상호 귀납이나 중첩 귀납이 남으면 내보내기에 실패할 수 있습니다.
+불투명한 의존 정의, 일부 산술 전술, 배열이나 슬라이스를 입력으로 받는 정수 함수,
+귀납 인덱스나 중첩 귀납이 남으면 내보내기에 실패할 수 있습니다.
 검사하지 못한 항을 공리로 간주하지 않습니다. 정규화할 때 사라지는 기능은
 증명에 쓸 수 있습니다. 입력은 8 MiB, 정리는 1,024개, 정리마다 우주 매개변수
 32개, 동시에 유효한 바인더 60개, 상자마다 옆면 128개, 입력 중첩 깊이 192로

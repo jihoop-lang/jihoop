@@ -8,21 +8,57 @@ fn cube_arity(first: *CellInput) -> i64 {
     n
 }
 
+fn cube_header(w: *CubeExport, h: *Higher, id: i64, depth: i64) {
+    let b = w.output
+    w.parameters = h.universes
+    var p = h.universes
+    var levels = 0
+    while p != null { levels += 1; p = p.next }
+    append_string(b, if h.group.members == 1 { "hit" } else { "member" })
+    cube_number(b, id)
+    append_string(b, " ")
+    append_string(b, h.symbol.token.text)
+    cube_number(b, levels)
+    cube_number(b, cube_arity(h.parameters))
+    cube_number(b, cube_arity(h.indices))
+    if h.group.members == 1 { cube_number(b, h.group.constructors) }
+    append_string(b, "\nfamily")
+    cube_expr(w, h.checked.ty, depth)
+    append_string(b, "\n")
+}
+
+// Assign a contiguous range even when the first term mentions a later
+// member. All headers precede the cells. Emit cells in dependency order
+// so an edge may mention a point from either side of the block.
 fn cube_higher(w: *CubeExport, h: *Higher, depth: i64) -> i64 {
     var id = 0
     while id < w.families {
         if w.higher[id] == h { return id }
-        if equal(w.higher[id].symbol.token.text, h.symbol.token.text) {
-            error(w.site, "ambiguous higher inductive name in cubical export")
-        }
         id += 1
     }
-    if id == 128 { error(w.site, "too many higher inductive types in cubical export") }
-    if h.group.members != 1 || h.group.nested != null {
-        error(w.site, "mutual and nested induction are outside cubical export")
+    let group = h.group
+    if group.nested != null { error(w.site, "nested induction is outside cubical export") }
+    if w.families + group.members > 128 { error(w.site, "too many higher inductive types in cubical export") }
+    let first = w.families
+    var member = group.first
+    while member != null {
+        var i = 0
+        while i < w.families {
+            if equal(w.higher[i].symbol.token.text, member.symbol.token.text) {
+                error(w.site, "ambiguous higher inductive name in cubical export")
+            }
+            i += 1
+        }
+        var index = member.indices
+        while index != null {
+            if index.recursive { error(w.site, "inductive indices are outside cubical export") }
+            index = index.next
+        }
+        if member == h { id = w.families }
+        w.higher[w.families] = member
+        w.families += 1
+        member = member.next
     }
-    w.higher[id] = h
-    w.families += 1
     let output = w.output
     let parameters = w.parameters
     let saved = w.binders
@@ -30,29 +66,29 @@ fn cube_higher(w: *CubeExport, h: *Higher, depth: i64) -> i64 {
     let b = buffer(w.c.mem)
     w.output = b
     w.size = 0
-    w.parameters = h.universes
-    var p = h.universes
-    var levels = 0
-    while p != null { levels += 1; p = p.next }
-    append_string(b, "hit")
-    cube_number(b, id)
-    append_string(b, " ")
-    append_string(b, h.symbol.token.text)
-    cube_number(b, levels)
-    cube_number(b, cube_arity(h.parameters))
-    cube_number(b, cube_arity(h.indices))
-    cube_number(b, h.group.constructors)
-    append_string(b, "\nfamily")
-    cube_expr(w, h.checked.ty, depth)
-    append_string(b, "\n")
-    var cell = h.first
+    if group.members > 1 {
+        append_string(b, "mutual")
+        cube_number(b, group.members)
+        cube_number(b, group.constructors)
+        append_string(b, "\n")
+    }
+    var slot = first
+    while slot < first + group.members {
+        cube_header(w, w.higher[slot], slot, depth)
+        slot += 1
+    }
+    var cell = group.methods
     while cell != null {
-        append_string(b, "cell ")
+        let owner = cell.symbol.higher
+        w.parameters = owner.universes
+        append_string(b, "cell")
+        if group.members > 1 { cube_number(b, cube_higher(w, owner, depth)) }
+        append_string(b, " ")
         append_string(b, cell.symbol.token.text)
         cube_number(b, cube_arity(cell.inputs))
         cube_expr(w, cell.checked.ty, depth)
         append_string(b, "\n")
-        cell = cell.next
+        cell = cell.next_method
     }
     if b.len + w.signatures.len > 8388608 { error(w.site, "cubical certificate size limit exceeded") }
     append(w.signatures, b.data, b.len)
@@ -60,6 +96,18 @@ fn cube_higher(w: *CubeExport, h: *Higher, depth: i64) -> i64 {
     w.parameters = parameters
     w.size = size
     w.output = output
+    id
+}
+
+fn cube_cell_slot(cell: *Cell) -> i64 {
+    let group = cell.symbol.higher.group
+    if group.members == 1 { return cell.index }
+    var earlier = group.methods
+    var id = 0
+    while earlier != cell {
+        earlier = earlier.next_method
+        id += 1
+    }
     id
 }
 
@@ -76,7 +124,7 @@ fn cube_constructor(w: *CubeExport, t: *Term, depth: i64) {
     let ctor = t.kind == K_CELL
     append_string(w.output, if ctor { " ctor" } else { " family" })
     cube_number(w.output, id)
-    if ctor { cube_number(w.output, t.symbol.cell.index) }
+    if ctor { cube_number(w.output, cube_cell_slot(t.symbol.cell)) }
     let family = if ctor { t.a } else { t }
     cube_fields(w, family.c, depth)
     cube_fields(w, family.a, depth)
@@ -112,16 +160,27 @@ fn cube_motive(w: *CubeExport, f: *Term, binders: i64, depth: i64) {
 
 fn cube_induction(w: *CubeExport, t: *Term, depth: i64) {
     let m = t.c
-    if m == null || m.kind == K_FOCUS || m.b != null || m.c != null {
-        error(w.site, "mutual and nested induction are outside cubical export")
+    if m == null || m.kind == K_FOCUS || m.c != null {
+        error(w.site, "nested induction is outside cubical export")
     }
-    let h = m.symbol.higher
-    let id = cube_higher(w, h, depth)
-    append_string(w.output, if m.kind == K_FIXED_MOTIVE { " rec" } else { " ind" })
+    let group = m.symbol.higher.group
+    let id = cube_higher(w, group.first, depth)
+    if group.members > 1 { append_string(w.output, " multi") }
+    else { append_string(w.output, if m.kind == K_FIXED_MOTIVE { " rec" } else { " ind" }) }
     cube_number(w.output, id)
     cube_expr(w, t.a, depth)
-    cube_motive(w, m.a, cube_arity(h.indices) + 1, depth)
-    var cell = h.first
+    var member = group.first
+    while member != null {
+        var entry = m
+        while entry != null && entry.symbol != member.symbol { entry = entry.b }
+        if entry == null { error(w.site, "missing cubical motive") }
+        if group.members > 1 {
+            append_string(w.output, if entry.kind == K_FIXED_MOTIVE { " rec" } else { " ind" })
+        }
+        cube_motive(w, entry.a, cube_arity(member.indices) + 1, depth)
+        member = member.next
+    }
+    var cell = group.methods
     while cell != null {
         var clause = t.b
         while clause != null && clause.symbol != cell.symbol { clause = clause.b }
@@ -135,6 +194,6 @@ fn cube_induction(w: *CubeExport, t: *Term, depth: i64) {
         }
         cube_expr(w, body, depth + w.size - size)
         w.size = size
-        cell = cell.next
+        cell = cell.next_method
     }
 }
