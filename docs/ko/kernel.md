@@ -229,8 +229,34 @@ theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
 스냅샷은 독립적인 논리적 내용을 나타냅니다. 겹치지 않는 저장 공간에
 같은 내용이 있을 수 있습니다. 이 증명만으로는 실제 주소의 수명과 분리를
 알 수 없습니다. 호출자가 [메모리 계약](memory.md)의 권한을 제공해야 합니다.
-이 기능은 Core 검증 조건을 재검사할 수 있어야 하며 재귀 힙 술어나 삽입
-정렬 전용 규칙은 지원하지 않습니다.
+이 기능을 쓰려면 Core 검증 조건을 재검사할 수 있어야 합니다. 재귀 힙
+술어에는 별도의 [구조적 증명](structural.md)을 사용합니다.
+
+### 정렬된 결과와 같은 키의 순서
+
+[삽입 정렬](structural.md#정리에서-정렬된-결과-사용하기)은 정렬된 스냅샷과
+원래 위치의 순열을 제공합니다. [정렬 후 검색하는 함수](../../lib/std/verified/matches.jhp)에서는
+`certificate(sort_equal_range, stable)`로 이 정보를 얻습니다. 다음 정리는
+범위 안에서 `i <= j`인 두 위치를 골라 갱신된 슬라이스의 값을 비교합니다.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+
+theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
+    ok: int_requires(sort_equal_range)(n, a, key),
+    i: Int64, j: Int64, live: Path(Bool, 0 <= i && i <= j && j < n, true))
+    -> Path(Bool, snd(int_model(sort_equal_range)(n, a, key))(i)
+        <= snd(int_model(sort_equal_range)(n, a, key))(j), true) {
+    let c = certificate(sort_equal_range, stable)(n, a, key, ok)
+    fst(snd(fst(c)))(i, j, live)
+}
+```
+
+여기서 `fst(fst(c))`는 원소별 사후조건의 증명입니다. `snd(fst(c))`는
+정렬 증명과 순열 및 역순열을 묶은 쌍입니다. `snd(c)`는 바로 그 순열이
+키가 같은 입력의 상대 순서를 보존한다고 증명합니다.
+[원래 위치 찾기 예제](../../examples/verified_locations.jhp)에서는
+이 성질들로 입력을 순회한 결과와 함수가 반환한 구간을 연결합니다.
 
 ## 증명에 부호 없는 정수 쓰기
 
@@ -658,6 +684,15 @@ out/jihoop check --cubical-proof out/slices.jcube examples/slice_certificates.jh
 out/jihoop check --cubical-goals out/slices.jgoals examples/slice_certificates.jhp
 out/jproof out/slices.jcube out/slices.jgoals
 ```
+
+[안정 정렬](structural.md#같은-키의-상대-순서-보존하기)의
+`stable_permutation 0`은 삽입 정렬이 이웃한 두 원소를 교환할 때마다
+앞의 값이 뒤의 값보다 엄격히 크다는 증명을 요구합니다. 정렬을 위임한
+함수의 `stable_call 0`은 모든 반환 경로에서 버퍼 전체에 대해 검증된
+안정 정렬을 호출할 것을 요구합니다. 검사기는 해당 버퍼에 대한 그 밖의
+쓰기를 거부합니다. 위치 사상과 같은 키의 상대 순서에 관한 명제는 하나의
+`ireceipt`에서 함께 복원합니다. 위임한 함수의 스냅샷은 불투명하므로
+그 함수의 증명서로 갱신된 내용을 추론합니다.
 
 [부호 없는 정수 법칙](../../examples/word_laws.jhp)을 검사할 때 `jproof`는
 각 피연산자의 폭을 복원하고 전제마다 타입과 증명을 확인한 뒤 이들로 만든

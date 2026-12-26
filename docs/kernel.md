@@ -236,9 +236,36 @@ element equation. There is no guarantee about unobserved positions.
 Snapshots describe independent logical contents. Equal contents can
 occupy disjoint storage. The proof does not establish that actual
 addresses are live or disjoint. The caller must provide the permissions
-in the [memory contract](memory.md). The bridge requires Core VC replay
-and excludes recursive heap predicates and the specialized insertion
-sort rule.
+in the [memory contract](memory.md). The bridge requires Core VC replay.
+Recursive heap predicates use a separate [structural proof](structural.md).
+
+### Sorted output and equal keys
+
+[Insertion sort](structural.md#using-the-sorted-snapshot-in-a-theorem)
+provides a sorted snapshot and a permutation of the original positions.
+The [sort and search function](../lib/std/verified/matches.jhp) exposes
+the same information via `certificate(sort_equal_range, stable)`.
+For any two live indices in order, the following theorem compares the
+values in the updated slice.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+
+theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
+    ok: int_requires(sort_equal_range)(n, a, key),
+    i: Int64, j: Int64, live: Path(Bool, 0 <= i && i <= j && j < n, true))
+    -> Path(Bool, snd(int_model(sort_equal_range)(n, a, key))(i)
+        <= snd(int_model(sort_equal_range)(n, a, key))(j), true) {
+    let c = certificate(sort_equal_range, stable)(n, a, key, ok)
+    fst(snd(fst(c)))(i, j, live)
+}
+```
+
+Here `fst(fst(c))` gives the ordinary pointwise postcondition.
+`snd(fst(c))` pairs the order proof with the permutation and its inverse.
+`snd(c)` proves that equal input keys retain their relative order under
+that same permutation. The [original positions example](../examples/verified_locations.jhp)
+uses these facts to relate a scan of the input to the returned interval.
 
 ## Unsigned words in proofs
 
@@ -711,6 +738,15 @@ out/jihoop check --cubical-proof out/slices.jcube examples/slice_certificates.jh
 out/jihoop check --cubical-goals out/slices.jgoals examples/slice_certificates.jhp
 out/jproof out/slices.jcube out/slices.jgoals
 ```
+
+For a [stable sort](structural.md#preserve-the-order-of-equal-keys),
+`stable_permutation 0` requires the insertion proof to justify a strict
+comparison at each swap of adjacent elements. For a wrapper,
+`stable_call 0` requires a verified stable sort of the whole buffer on
+each return path. The checker rejects other writes to the buffer.
+It reconstructs the position maps and the tie-order claim together in
+one `ireceipt`. The wrapper's snapshot stays opaque, so use this receipt
+to reason about its own output.
 
 For [unsigned word laws](../examples/word_laws.jhp), `jproof` reconstructs
 each operand width, checks the type and proof of every premise, then
