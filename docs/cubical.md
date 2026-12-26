@@ -175,8 +175,11 @@ followed by a numeric offset. For instance, `Type.{max(u, v)+1}` and
 function can have different levels.
 
 An explicit list such as `maps.{0, 1}` supplies all levels in order.
-When omitted, the checker collects constraints from the leading type
-arguments. With omitted brackets it can also use the inferred types of
+When omitted, the checker collects constraints from type arguments
+throughout the call, including any in brackets. For example, if
+`PointedMap.{u, v}` takes `X: Type.{u}, x: X, Y: Type.{v}, y: Y`, then
+`PointedMap(Bool, true, Type, Bool)` infers `u = 0` and `v = 1`.
+Modules and higher inductive constructors use the same rule. With omitted brackets it can also use the inferred types of
 ordinary arguments in the same call. For `keep(Bool)` this recovers
 `A = Type` and `u = 1`. A universe exposed in a function or pair can
 contribute a constraint, as in the hom-types of

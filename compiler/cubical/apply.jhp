@@ -246,26 +246,6 @@ fn implicit_value(q: *Logic, param: *Term, pattern: *Term, actual: *Term) -> *Te
     return arg.val
 }
 
-// Synthesize a prefix of explicit type arguments once. Its length and
-// order need not match the declaration's level parameters.
-fn explicit_levels(q: *Logic, params: *UniverseParam, telescope: *Term, args: *Syntax,
-    prefix: **Term) -> *Term {
-    if params == null || telescope.kind != K_PI || telescope.b.kind != K_UNIV || args == null {
-        return null
-    }
-    let bounds = level_bounds(q.k, params)
-    *prefix = collect_prefix(q, bounds, telescope, args)
-    return bound_arguments(q.k, bounds)
-}
-
-fn collect_prefix(q: *Logic, bounds: *LevelBound, ty: *Term, arg: *Syntax) -> *Term {
-    if arg == null || ty.kind != K_PI || ty.b.kind != K_UNIV { return null }
-    let t = pure_type(q, arg)
-    constrain_sort(q.k, bounds, ty.b, t.ty)
-    let rest = collect_prefix(q, bounds, ty.a, arg.next)
-    return k_node(q.k, K_FIELD, t.ty, rest, t.val)
-}
-
 // Exposed sorts under binders do not mention term variables. Both sides
 // of a function or pair can constrain the same universe. Shared branches
 // need only be visited once.
@@ -338,22 +318,61 @@ fn synthesize_input(q: *Logic, arg: *InferenceInput) -> *Judgment {
 }
 
 fn next_input(q: *Logic, arg: *InferenceInput) -> *InferenceInput {
-    if arg.syntax.next == null { return null }
-    if arg.next == null {
+    if arg.next == null && arg.syntax.next != null {
         arg.next = alloc_one(InferenceInput, q.k.mem)
         arg.next.syntax = arg.syntax.next
     }
     return arg.next
 }
 
+// An explicit bracket list and the following value arguments form one
+// telescope. Keep the syntax immutable, including across imported modules.
+fn supplied_inputs(q: *Logic, hidden: *Syntax, args: *Syntax) -> *InferenceInput {
+    var head: *InferenceInput = null
+    var link = &head
+    var h = hidden
+    while h != null {
+        let input = alloc_one(InferenceInput, q.k.mem)
+        input.syntax = h
+        *link = input
+        link = &input.next
+        h = h.next
+    }
+    if args != null {
+        *link = alloc_one(InferenceInput, q.k.mem)
+        (*link).syntax = args
+    }
+    return head
+}
+
+// An explicit type can occur anywhere in a dependent telescope. Only
+// synthesize operands whose declared domain is already a sort. Check all
+// intervening values later, in order, with their expected types.
+fn explicit_levels(q: *Logic, params: *UniverseParam, telescope: *Term, inputs: *InferenceInput) -> *Term {
+    var bounds: *LevelBound = null
+    var domain = telescope
+    var arg = inputs
+    while arg != null && domain.kind == K_PI {
+        if domain.b.kind == K_UNIV {
+            if bounds == null { bounds = level_bounds(q.k, params) }
+            arg.checked = pure_type(q, arg.syntax)
+            constrain_sort(q.k, bounds, domain.b, arg.checked.ty)
+        }
+        domain = domain.a
+        if domain.kind != K_PI { break }
+        arg = next_input(q, arg)
+    }
+    return bound_arguments(q.k, bounds)
+}
+
 // Accumulate bounds from independent ordinary operands. A lambda, pair,
 // path or proof block may need its expected type, so leave it for the
 // ordinary checking pass. Previously synthesized operands are reused.
-fn implicit_levels(q: *Logic, d: *Definition, inputs: *InferenceInput) -> *Term {
+fn implicit_levels(q: *Logic, params: *UniverseParam, ty: *Term, hidden: *Syntax,
+    inputs: *InferenceInput) -> *Term {
     let k = q.k
-    let bounds = level_bounds(k, d.universes)
-    let ty = d.checked.ty
-    var domain = after_hidden(ty, d.hidden)
+    let bounds = level_bounds(k, params)
+    var domain = after_hidden(ty, hidden)
     var arg = inputs
     while arg != null && domain.kind == K_PI {
         let s = arg.syntax
@@ -363,13 +382,28 @@ fn implicit_levels(q: *Logic, d: *Definition, inputs: *InferenceInput) -> *Term 
             s.kind == S_OP || (arg == inputs && (s.kind == S_LINE || s.kind == S_CASE ||
                     s.kind == S_LET || (s.kind == S_LAMBDA && s.b != null)))) {
             let t = synthesize_input(q, arg)
-            constrain_domain(q, bounds, ty, d.hidden, domain.b, t.ty)
+            constrain_domain(q, bounds, ty, hidden, domain.b, t.ty)
         }
         domain = domain.a
         if domain.kind != K_PI { break }
         arg = next_input(q, arg)
     }
     return bound_arguments(k, bounds)
+}
+
+fn hidden_value(q: *Logic, ty: *Term, hidden: *Syntax, inputs: *InferenceInput) -> *Term {
+    var signature = after_hidden(ty, hidden)
+    var arg = inputs
+    while signature.kind == K_PI && arg != null {
+        if k_free(q.k, signature.b, ty.x) {
+            let actual = synthesize_input(q, arg)
+            return implicit_value(q, ty, signature.b, actual.ty)
+        }
+        spend(q.k)
+        arg = next_input(q, arg)
+        signature = signature.a
+    }
+    return null
 }
 
 fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -> *Judgment {
@@ -380,77 +414,44 @@ fn apply_implicit(q: *Logic, s: *Syntax, defn: *Definition, fn_val: *Judgment) -
     var inputs = zeroed(InferenceInput)
     inputs.syntax = s.b
     if s.a.a == null && defn.universes != null {
-        f = instantiate(k, defn, implicit_levels(q, defn, &inputs))
+        let levels = implicit_levels(q, defn.universes, defn.checked.ty, defn.hidden, &inputs)
+        f = instantiate(k, defn, levels)
     }
     while param != null {
-        var signature = after_hidden(f.ty, param)
-        var arg = &inputs
-        var candidate: *Term = null
-        while signature.kind == K_PI {
-            if k_free(k, signature.b, f.ty.x) {
-                let actual = synthesize_input(q, arg)
-                candidate = implicit_value(q, f.ty, signature.b, actual.ty)
-                break
-            }
-            if arg.syntax.next == null { break }
-            spend(k)
-            arg = next_input(q, arg)
-            signature = signature.a
-        }
+        let candidate = hidden_value(q, f.ty, param, &inputs)
         if candidate == null {
             report(s.site, "cannot infer type argument, use brackets for ", param.name.text)
         }
         f = apply_checked(k, f, candidate)
         param = param.next
     }
-    // Check the entire prefix in order, substituting each ordinary
-    // operand before comparing the next domain. No inferred type is trusted.
-    var arg = &inputs
-    while true {
-        if f.ty.kind != K_PI { error(arg.syntax.site, "expected a function") }
-        var x = arg.checked
-        if x == null { x = check_expr(q, arg.syntax, f.ty.b) }
-        else { require_same(k, arg.syntax.site, f.ty.b, x.ty, "cubical argument type mismatch") }
-        f = apply_checked(k, f, x.val)
-        if arg.next == null { return apply_arguments(q, f, arg.syntax.next, null) }
-        arg = arg.next
-    }
-    f
+    return apply_inputs(q, f, &inputs)
 }
 
-fn apply_arguments(q: *Logic, head: *Judgment, args: *Syntax, infer: *Definition) -> *Judgment {
-    let k = q.k
-    var f = head
-    var arg = args
-    var types: *Term = null
-    if infer != null {
-        let levels = explicit_levels(q, infer.universes, infer.checked.ty, args, &types)
-        if levels != null { f = instantiate(k, infer, levels) }
-    }
-    return apply_prefix(q, f, arg, types)
+fn checked_input(q: *Logic, arg: *InferenceInput, expected: *Term, message: *u8) -> *Term {
+    if arg.checked == null { return check_expr(q, arg.syntax, expected).val }
+    require_same(q.k, arg.syntax.site, expected, arg.checked.ty, message)
+    return arg.checked.val
 }
 
-fn apply_prefix(q: *Logic, head: *Judgment, args: *Syntax, checked: *Term) -> *Judgment {
+// All operands, including previously synthesized types, must match their
+// fully instantiated domains after each preceding substitution.
+fn apply_inputs(q: *Logic, head: *Judgment, inputs: *InferenceInput) -> *Judgment {
     let k = q.k
     var f = head
-    var arg = args
-    var types = checked
+    var arg = inputs
     while arg != null {
         let ty = f.ty
-        if types != null {
-            require_same(k, arg.site, ty.b, types.a, "cubical argument type mismatch")
-            f = apply_checked(k, f, types.c)
-            types = types.b
-        } else if ty.kind == K_PI {
-            let operand = check_expr(q, arg, ty.b)
-            f = apply_checked(k, f, operand.val)
+        if ty.kind == K_PI {
+            let operand = checked_input(q, arg, ty.b, "cubical argument type mismatch")
+            f = apply_checked(k, f, operand)
         } else if ty.kind == K_PATH {
-            let r = pure_dimension(q, arg)
+            let r = pure_dimension(q, arg.syntax)
             f = judgment(k, k_at(k, f.val, r, ty), k_sub(k, ty.a, ty.x, r))
         } else {
-            error(arg.site, "expected a function or a path")
+            error(arg.syntax.site, "expected a function or a path")
         }
-        arg = arg.next
+        arg = next_input(q, arg)
     }
     return f
 }
@@ -464,43 +465,36 @@ fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
         }
         let g = lookup(q.compiler, s.site)
         if g != null { defn = g.logic }
-        // A non-recursive use can read the universes from the same
-        // explicit type prefix as a definition. A bare head defaults
-        // to zero. Inside the declaration, use its rigid parameters.
+        // Recursive references use their rigid declaration levels.
         if g != null && g.higher != null && g.higher.universes != null &&
             !g.higher.group.active && s.a.a == null && s.c == null && s.b != null {
             let formal = check_higher(q, g)
-            var prefix: *Term = null
-            let levels = explicit_levels(q, g.higher.universes, formal.ty, s.b, &prefix)
-            if levels != null {
-                let head = hit_specialize(q.k, g.higher, formal, levels)
-                return apply_prefix(q, head, s.b, prefix)
-            }
+            let args = supplied_inputs(q, null, s.b)
+            var levels = explicit_levels(q, g.higher.universes, formal.ty, args)
+            if levels == null { levels = level_arguments(q, g.higher.universes, null, false) }
+            return apply_inputs(q, hit_specialize(q.k, g.higher, formal, levels), args)
         }
     }
     var f = check_expr(q, s.a, null)
-    var arg = s.b
-    var infer: *Definition = null
-    if s.a.a == null { infer = defn }
     if defn != null && defn.hidden != null {
-        if s.c == null {
-            return apply_implicit(q, s, defn, f)
-        } else {
-            var param = defn.hidden
-            var supplied = s.c
-            while param != null && supplied != null {
-                param = param.next
-                supplied = supplied.next
-            }
-            if param != null || supplied != null { error(s.site, "wrong number of explicit type arguments") }
-            f = apply_arguments(q, f, s.c, infer)
+        if s.c == null { return apply_implicit(q, s, defn, f) }
+        var param = defn.hidden
+        var supplied = s.c
+        while param != null && supplied != null {
+            param = param.next
+            supplied = supplied.next
         }
-        infer = null
+        if param != null || supplied != null { error(s.site, "wrong number of explicit type arguments") }
     } else if s.c != null {
         error(s.site, "unexpected type arguments")
     }
     if s.b == null && (defn == null || defn.params != null) { error(s.site, "missing cubical argument") }
-    return apply_arguments(q, f, arg, infer)
+    let inputs = supplied_inputs(q, s.c, s.b)
+    if s.a.a == null && defn != null && defn.universes != null {
+        let levels = explicit_levels(q, defn.universes, defn.checked.ty, inputs)
+        if levels != null { f = instantiate(q.k, defn, levels) }
+    }
+    return apply_inputs(q, f, inputs)
 }
 
 // Align the ends of two telescopes. For (x: A) -> Bool -> A against

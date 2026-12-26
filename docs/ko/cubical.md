@@ -161,7 +161,10 @@ theorem mixedMaps : Path(Type1, maps(Bool, Type), Bool -> Type) { refl }
 수준이 달라도 됩니다.
 
 `maps.{0, 1}`처럼 명시적인 목록을 쓰면 모든 수준을 순서대로 줍니다. 생략하면
-검사기는 앞에 나열한 타입 인자에서 수준 제약을 모읍니다. 대괄호를 생략하면
+검사기는 대괄호 안을 포함해 호출에 등장하는 모든 타입 인자에서 수준 제약을
+모읍니다. 예를 들어 `PointedMap.{u, v}`가 `X: Type.{u}, x: X, Y: Type.{v}, y: Y`를
+받으면 `PointedMap(Bool, true, Type, Bool)`에서 `u = 0`과 `v = 1`을 추론합니다.
+모듈과 고차 귀납 타입의 생성자도 같은 규칙을 따릅니다. 대괄호를 생략하면
 같은 호출의 일반 인자에서 추론한 타입도 씁니다. `keep(Bool)`에서는
 `A = Type`과 `u = 1`을 알아냅니다. [범주](https://jihoop-lang.github.io/libmath/docs/ko/yoneda/#화살표와-제한)의 사상 타입처럼
 함수나 쌍의 필드에 나타나는 우주도 제약이 됩니다. `apply` 전술은 보조정리의

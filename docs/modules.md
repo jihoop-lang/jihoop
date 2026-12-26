@@ -248,7 +248,10 @@ lines. Only public members are available through an instance. The checker
 checks every member, including unused proofs. The module itself produces
 no runtime object.
 
-The first ordinary argument in `Switch(Green, Red)` determines the type.
+Each bracketed parameter uses the first ordinary argument whose domain
+mentions it. In `Switch(Green, Red)`, `Green` determines the type. A family
+`Pair.{u, v}[A: Type.{u}, B: Type.{v}](x: A, y: B)` can infer both types
+and levels from `Pair(true, Type)`.
 Supply it explicitly with `Switch[Color](Green, Red)` if inference fails.
 Module parameters can depend on earlier ones. Universe parameters can
 appear on the family and on individual members.
