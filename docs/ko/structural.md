@@ -342,6 +342,27 @@ jbuild test stability stability-errors stability-forged
 갱신하고 구간만 반환합니다. 순열을 나타내는 두 함수는 증명 항이며,
 독립 재검사는 증명서에 담긴 Core를 검사합니다.
 
+래퍼 자체의 안정 순열도 증명할 수 있습니다. `ensures sorted(a)` 다음에
+`ensures stable_permutation(a, old(a)) by call`을 쓰면 모든 쓰기를
+[검증된 전체 버퍼 정렬](separation.md)에 위임합니다. 따라서 다른 검증
+함수에서도 정렬 결과를 사용할 수 있습니다. 갱신한 각 값의 원래 위치를
+찾으려면 래퍼의 강화된 증명서를 직접 사용하세요.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+
+theorem complete(n: Int64, a: Int64 -> Int64, key: Int64, ok: int_requires(sort_equal_range)(n, a, key))
+    -> int_spec(sort_equal_range, stable)(n, a, key, int_model(sort_equal_range)(n, a, key)) {
+    certificate(sort_equal_range, stable)(n, a, key, ok)
+}
+```
+
+`c = complete(n, a, key, ok)`일 때 일반 증명서는 `fst(fst(c))`입니다.
+`snd(fst(c))`에는 정렬 증명과 두 순열 함수가 있고 `snd(c)`는 같은 순열의
+안정성을 증명합니다. 구간을 관찰하는 모든 위치에 동일한 두 함수가
+적용됩니다. [재검사 예제](../../tests/delegated_sort.jhp)는 이 투영이
+기존 인터페이스와 일치함도 확인합니다.
+
 [플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=verified_matches#playground)에서
 끝점까지 포함해 보세요. `hi`가 `n`일 수 있으므로 역방향 증명에서 인덱스가
 유효한 범위 안에 있다는 조건을 증명할 수 없습니다.

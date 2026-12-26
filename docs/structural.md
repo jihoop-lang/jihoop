@@ -354,6 +354,28 @@ are not definitionally equal. The bijection is for the composition.
 The executable returns just the interval and updates the slice. The
 permutation maps are proof terms, and replay checks the embedded Core.
 
+The wrapper also proves its own stable permutation. The clause
+`ensures stable_permutation(a, old(a)) by call` after `ensures sorted(a)`
+delegates the writes to [checked full-buffer sorts](separation.md).
+This lets another verified caller use the sorted result. To recover
+the original positions of the updated values, request the stronger
+receipt directly.
+
+```jihoop check
+import std.verified.matches { sort_equal_range }
+
+theorem complete(n: Int64, a: Int64 -> Int64, key: Int64, ok: int_requires(sort_equal_range)(n, a, key))
+    -> int_spec(sort_equal_range, stable)(n, a, key, int_model(sort_equal_range)(n, a, key)) {
+    certificate(sort_equal_range, stable)(n, a, key, ok)
+}
+```
+
+For `c = complete(n, a, key, ok)` the ordinary receipt is `fst(fst(c))`.
+`snd(fst(c))` pairs the order proof with the permutation maps, and
+`snd(c)` proves stability of that very permutation. All observations
+of the partition share the same maps. The [replay test](../tests/delegated_sort.jhp)
+also checks that the first projection agrees with the original interface.
+
 In the [playground](https://jihoop-lang.github.io/jihoop/?example=verified_matches#playground),
 include the upper endpoint. The index `hi` can equal `n`, so the inverse
 step loses its bounds proof.

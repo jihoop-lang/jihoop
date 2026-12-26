@@ -205,9 +205,15 @@ compared as affine expressions. Sorting a prefix or a shifted view
 cannot establish order for the entire allocation. A store through
 any alias or another call with write access discards that fact for
 the affected buffer. A loop that may write drops the order facts for
-all mutable buffers at its head. The contract of `sort_equal_range`
-itself exports bounds and partitions. Callers cannot infer a general
-ordering guarantee from those clauses alone.
+all mutable buffers at its head.
+
+A `stable_call s` header carries this proof through a
+[wrapper](../lib/std/verified/matches.jhp). There must be one writable
+buffer. Direct stores are forbidden. Each writable call must run a
+verified stable insertion over the full buffer. Every return requires
+a completed sort. Read-only calls and ordinary postconditions can
+observe the updated slice. Replay derives the position maps from
+the verified stable permutations along that path.
 
 For [multiple slices](../examples/verified_slices.jhp), one `buffer` line per
 view gives the base and length slots, write permission and order assumption.
