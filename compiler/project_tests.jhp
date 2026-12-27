@@ -8,12 +8,19 @@ const TEST_GROUPS = 2
 const TEST_SHOW = 3
 const TEST_JSON = 4
 
+struct TestSelector {
+    argument: *u8
+    name: *u8
+    found: bool
+}
+
 struct TestSelection {
     all: bool
     check_only: bool
     mode: i64
     filter: *u8
-    names: **u8
+    id_filter: *u8
+    names: *TestSelector
     count: i64
     total: i64
     args: **u8
@@ -57,8 +64,20 @@ Use --check to type-check without running. Listing and showing tests only read d
     2
 }
 
+// Treat dashes as underscores in an ID. Keep the original spelling for
+// diagnostics and for matching punctuation in test descriptions.
+fn test_identifier(a: *Arena, text: *u8) -> *u8 {
+    let name = substring(a, text, length(text))
+    var i = 0
+    while name[i] != 0 {
+        if name[i] == '-' { name[i] = '_' }
+        i += 1
+    }
+    name
+}
+
 fn test_options(a: *Arena, opts: *TestSelection, argc: i64, argv: **u8) -> bool {
-    opts.names = alloc_array(*u8, a, argc)
+    opts.names = alloc_array(TestSelector, a, argc)
     opts.args = argv + argc
     var optimization = false
     var i = 2
@@ -82,13 +101,19 @@ fn test_options(a: *Arena, opts: *TestSelection, argc: i64, argv: **u8) -> bool 
         } else if equal(arg, "--filter") && opts.filter == null && i < argc {
             opts.filter = doc_query(a, i + 1, argv, i)
             if opts.filter == null { return false }
+            opts.id_filter = test_identifier(a, opts.filter)
             i += 1
         } else if equal(arg, "--timeout-ms") && opts.timeout_ms == 0 && i < argc {
             opts.timeout_ms = project_limit(argv[i])
             if opts.timeout_ms == 0 { return false }
             i += 1
         } else if arg[0] == '-' || arg[0] == 0 { return false }
-        else { opts.names[opts.count] = arg; opts.count += 1 }
+        else {
+            let selector = &opts.names[opts.count]
+            selector.argument = arg
+            selector.name = test_identifier(a, arg)
+            opts.count += 1
+        }
     }
     !opts.check_only || (opts.mode == 0 && opts.timeout_ms == 0)
 }
@@ -172,38 +197,53 @@ fn test_catalog(a: *Arena, root: *u8) -> *TestGroup {
     first
 }
 
-// A dashed spelling in a command selects the same Jihoop identifier.
-fn test_name_matches(selector: *u8, name: *u8) -> bool {
-    var i = 0
-    while selector[i] != 0 {
-        if selector[i] != name[i] && !(selector[i] == '-' && name[i] == '_') { return false }
-        i += 1
+// An exact case name without its group is more useful than a near miss.
+// Suggest a unique public name without ever running the suggested test.
+fn test_hint(first: *TestGroup, name: *u8) {
+    var site = command_word(name)
+    var bare = zeroed(Spelling)
+    var near = zeroed(Spelling)
+    var g = first
+    while g != null {
+        if g.cases != null && one_edit(&site, g.name) { add_spelling(&near, g.name) }
+        var test = g.cases
+        while test != null {
+            if equal(name, test.item.symbol.name + 5) { add_spelling(&bare, test.id) }
+            if one_edit(&site, test.id) { add_spelling(&near, test.id) }
+            test = test.next
+        }
+        g = g.next
     }
-    name[i] == 0
+    command_hint(if bare.name != null { &bare } else { &near })
 }
 
 // Validate every selector before any compiler work. Repeated group and
 // case selectors produce a union in declaration order, never a second run.
-fn test_select(a: *Arena, first: *TestGroup, opts: *TestSelection) -> bool {
-    let found = alloc_array(bool, a, opts.count)
+fn test_select(first: *TestGroup, opts: *TestSelection) -> bool {
+    let include_optional = opts.count != 0 || opts.mode != 0 || opts.all
+    var hidden_optional = false
     var g = first
     while g != null {
         var test = g.cases
         while test != null {
-            var match_name = opts.count == 0 && (!g.optional || opts.mode != 0 || opts.all)
+            var match_name = opts.count == 0
             var i = 0
             while i < opts.count {
-                if test_name_matches(opts.names[i], g.name) || test_name_matches(opts.names[i], test.id) {
-                    found[i] = true
+                let selector = &opts.names[i]
+                if equal(selector.name, g.name) || equal(selector.name, test.id) {
+                    selector.found = true
                     match_name = true
                 }
                 i += 1
             }
-            if match_name && (opts.filter == null || doc_contains(test.id, opts.filter) ||
+            if match_name && (opts.filter == null || doc_contains(test.id, opts.id_filter) ||
                 doc_contains(test.title, opts.filter)) {
-                test.selected = true
-                g.selected += 1
-                opts.total += 1
+                if g.optional && !include_optional { hidden_optional = true }
+                else {
+                    test.selected = true
+                    g.selected += 1
+                    opts.total += 1
+                }
             }
             test = test.next
         }
@@ -211,16 +251,22 @@ fn test_select(a: *Arena, first: *TestGroup, opts: *TestSelection) -> bool {
     }
     var i = 0
     while i < opts.count {
-        if !found[i] {
+        if !opts.names[i].found {
             put(2, "jihoop: unknown test or group: ")
-            put(2, opts.names[i])
+            put(2, opts.names[i].argument)
+            put(2, ".")
+            test_hint(first, opts.names[i].name)
             put(2, "\nRun 'jihoop test --list' to see available tests.\n")
             return false
         }
         i += 1
     }
     if opts.total == 0 {
-        put(2, "jihoop: no matching tests. Define pub fn test_name() in tests/main.jhp.\n")
+        if hidden_optional {
+            put(2, "jihoop: no matching tests in the default groups. Name an optional group or add --all.\n")
+        } else if opts.filter != null {
+            put(2, "jihoop: no matching tests for --filter. Run 'jihoop test --list' to see available tests.\n")
+        } else { put(2, "jihoop: no matching tests. Define pub fn test_name() in tests/main.jhp.\n") }
         return false
     }
     true
@@ -288,7 +334,7 @@ fn native_test_command(a: *Arena, argc: i64, argv: **u8) -> i64 {
     if !test_options(a, opts, argc, argv) { return native_test_usage(2, false) }
     let root = project_root_dir(a)
     let first = test_catalog(a, root)
-    if !test_select(a, first, opts) { return 2 }
+    if !test_select(first, opts) { return 2 }
     if opts.mode != 0 { test_list(a, first, opts.mode); return 0 }
     run_native_tests(a, argv + argc + 1, root, first, opts)
 }

@@ -59,9 +59,15 @@ downloads and execution. The WASI compiler can browse this catalog too.
 Running cases requires a native host.
 
 Use exact group names or `GROUP/CASE` IDs. Jihoop checks every name before
-resolving packages or starting a test. Overlapping selections run once in
-source order, starting with `main`. Use `--filter TEXT` to narrow the
-selection by a substring of the ID or description. ASCII case is ignored.
+resolving packages or starting a test. If you type `jihoop test square`
+and only one group has that case, the diagnostic suggests `math/square`.
+A typo can also show a suggestion. Neither runs any tests.
+
+Overlapping selections run once in source order, starting with `main`.
+Use `--filter TEXT` to narrow the selection by a substring of the ID or
+description. ASCII case is ignored. Both selectors and filters accept a
+hyphen in place of an underscore in IDs. For example, `--filter home-page`
+matches `browser/home_page`. In descriptions, punctuation is literal.
 
 ## Register optional groups
 
@@ -69,9 +75,8 @@ Register groups that need extra tools or a display in `tests/optional.jhp`
 with a declaration such as `pub import "browser.jhp" as browser`. Group
 names must be unique across both catalogs. `--list` and `--groups` include
 these groups. Their JSON records include `"optional":true`. To run them,
-name them explicitly or add `--all`. In selectors you may substitute
-hyphens for underscores. For example, `browser/home-page` selects
-`browser/home_page`.
+name them explicitly or add `--all`. A filter alone keeps them out of
+the default run.
 
 ```sh
 jihoop test --check

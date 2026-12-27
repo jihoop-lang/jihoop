@@ -61,9 +61,16 @@ jihoop test --offline -O3 math
 
 그룹 이름이나 `그룹/테스트` ID를 정확히 입력하세요. Jihoop은 패키지를
 찾거나 테스트를 실행하기 전에 입력한 이름을 모두 확인합니다.
+예를 들어 `square` 테스트가 한 그룹에만 있으면 `jihoop test square`를
+입력했을 때 `math/square`를 제안합니다. 오타가 있어도 비슷한 이름을
+제안할 수 있습니다. 두 경우 모두 테스트는 실행하지 않습니다.
+
 여러 번 선택한 테스트도 한 번만 실행합니다. `main` 그룹부터 시작해
 소스에 선언한 순서로 실행합니다. `--filter 검색어`를 붙이면 ID나 설명에
 검색어가 들어 있는 테스트만 남습니다. 영문 대소문자는 구분하지 않습니다.
+ID를 선택하거나 검색할 때는 밑줄 대신 하이픈을 쓸 수 있습니다. 예를 들어
+`--filter home-page`로 `browser/home_page`를 찾을 수 있습니다. 설명에서는
+하이픈과 밑줄을 구분합니다.
 
 ## 선택 테스트 등록하기
 
@@ -71,8 +78,8 @@ jihoop test --offline -O3 math
 `pub import "browser.jhp" as browser`처럼 등록하세요. 두 목록의 그룹
 이름은 서로 달라야 합니다. `--list`와 `--groups`는 선택 그룹도 표시하며
 `--json`은 해당 항목에 `"optional":true`를 추가합니다. 선택 그룹은 이름을
-지정하거나 `--all`을 쓸 때 실행합니다. 선택할 때 밑줄 대신 하이픈을 쓸 수
-있습니다. 예를 들어 `browser/home-page`는 `browser/home_page`를 선택합니다.
+지정하거나 `--all`을 쓸 때 실행합니다. `--filter`만 지정하면 선택 그룹은
+기본 실행 대상에서 제외됩니다.
 
 ```sh
 jihoop test --check

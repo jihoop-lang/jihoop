@@ -138,7 +138,8 @@ fail. Codes 1 through 255 pass through to the caller.
 
 Use `jihoop build --list` or `jihoop ci --list` to inspect the public
 functions and their preceding line comments. Listing reads declarations
-without resolving dependencies or executing jobs. Running a job gives it
+without resolving dependencies or executing jobs. A typo such as
+`jihoop ci qucik` can suggest `quick` without running it. Running a job gives it
 the permissions of your account. `--offline` stops the package resolver
 from downloading dependencies. Nested Jihoop commands inherit this setting
 through `JIHOOP_OFFLINE=1`. The job can still run other programs and access
