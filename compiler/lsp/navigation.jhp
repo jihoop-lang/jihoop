@@ -147,61 +147,96 @@ fn doc_comment(b: *Buffer, f: *File, start: i64) {
     }
 }
 
-// Calls inside a template can have several distinct checked signatures.
-// Keep alternatives at the exact reference and preserve its declaration
-// for navigation, documentation and rename.
-fn call_signatures(a: *Arena, f: *File, hit: *Selection) -> *Entry {
-    if hit.site.file != f.id || hit.target.file == 0 { return null }
+// The library's own check can leave a generic body untouched. Its open
+// importers can supply checked signatures and lengths for these positions.
+// Look up the byte first, then compare snapshots only for actual hits.
+fn details_at(a: *Arena, w: *Server, f: *File, start: i64) -> *Entry {
     var first: *Entry = null
     var count = 0
-    var e = f.signatures
-    while e != null && count < 8 {
-        let r = &e.record
-        if r.site.start == hit.site.start && r.target.file == hit.target.file && r.target.start == hit.target.start {
+    let limit = if f.graph.complete { w.count } else { 0 }
+    var i = 0
+    while i <= limit && count < 8 {
+        let own = i == 0
+        let g = if own { f.graph } else { w.documents[i - 1].graph }
+        i += 1
+        if !own && (g == f.graph || !g.complete) { continue }
+        let source = if own { f } else { find_file(g, f.path) }
+        if source == null || source.details == null { continue }
+        var e = value_or(map.get(source.details, start), null)
+        if e == null || !same_snapshot(f, source) { continue }
+        // File IDs belong to one graph. Remap the declaration by path,
+        // checking it too if the callee lives in a different module.
+        let original = g.files[e.record.target.file]
+        var target = f
+        if original != source {
+            target = if own { original } else { find_file(f.graph, original.path) }
+            if !same_snapshot(original, target) { continue }
+        }
+        while e != null && count < 8 {
+            var r = e.record
+            e = e.next
+            if r.target.file != original.id { return null }
+            r.site.file = f.id
+            r.target.file = target.id
+            if first != null {
+                let prior = &first.record
+                if r.tag != prior.tag || r.target.file != prior.target.file ||
+                    r.target.start != prior.target.start { return null }
+                if r.tag == facts.BUILTIN {
+                    if !equal(r.detail, prior.detail) { prior.detail = "len: i64" }
+                    continue
+                }
+            }
             var other = first
             while other != null && !equal(other.record.detail, r.detail) { other = other.next }
-            if other == null { attach(a, &first, r); count += 1 }
+            if other == null { attach(a, &first, &r); count += 1 }
         }
-        e = e.next
     }
     first
 }
 
-// A shared template body can see arrays of several lengths. Show the
-// constant only if every checked use at this dot agrees on its value.
-fn length_detail(f: *File, dot: i64) -> *u8 {
-    var detail: *u8 = null
-    var e = f.graph.builtins
-    while e != null {
-        let r = &e.record
-        if r.kind == facts.FIELD && r.target.file == f.id && r.target.start == dot && equal(r.name, "len") {
-            if detail != null && !equal(detail, r.detail) { return "len: i64" }
-            detail = r.detail
-        }
-        e = e.next
+// Keep the ordinary reference authoritative. Fill a missing selection
+// only for read-only requests, never for edits to the source.
+fn inspect_reference(a: *Arena, w: *Server, f: *File, hit: *Selection, at: i64) -> *Entry {
+    if f == null || at < 0 || at > f.text.size || !has_suffix(f.path, ".jhp") { return null }
+    if hit.site.file != 0 && (hit.definition == null || hit.target.file == 0 ||
+        (hit.site.file == hit.target.file && hit.site.start == hit.target.start)) { return null }
+    let start = if hit.site.file != 0 { hit.site.start } else { word_start(f.text.data, at) }
+    if start >= f.text.size || !name_byte(f.text.data[start]) { return null }
+    let first = details_at(a, w, f, start)
+    if first == null || first.record.site.start != start || first.record.site.size == 0 { return null }
+    let r = &first.record
+    if r.tag == facts.BUILTIN {
+        if hit.definition == null { hit.definition = r; hit.site = r.site }
+        return null
     }
-    detail
+    let decl = declaration(f.graph.files[r.target.file], r.target.start)
+    if decl == null || (hit.definition != null && hit.definition != decl) { return null }
+    hit.site = r.site
+    hit.target = decl.site
+    hit.definition = decl
+    first
 }
 
 fn hover(b: *Buffer, w: *Server, f: *File, selection: *Selection, at: i64) {
     if f == null { return }
+    var calls: *Entry = null
+    if selection.definition == null || selection.definition.kind == facts.FUNCTION ||
+        selection.definition.kind == facts.PARAMETER {
+        calls = inspect_reference(b.arena, w, f, selection, at)
+    }
     var site = selection.site
     let title = buffer(b.arena)
     let rec = selection.definition
     if rec != null {
-        var calls: *Entry = null
-        if rec.kind == facts.FUNCTION || rec.kind == facts.PARAMETER {
-            calls = call_signatures(b.arena, f, selection)
-        }
         if calls != null {
             while calls != null {
                 if title.len > 0 { push(title, 10) }
                 append_string(title, calls.record.detail)
                 calls = calls.next
             }
-        } else if rec.tag == facts.BUILTIN && rec.kind == facts.FIELD && has_suffix(f.path, ".jhp") {
-            let length = length_detail(f, rec.target.start)
-            append_string(title, if length == null { rec.detail } else { length })
+        } else if rec.tag == facts.BUILTIN && rec.kind == facts.FIELD && equal(rec.name, "len") && has_suffix(f.path, ".jhp") {
+            append_string(title, rec.detail)
             append_string(title, "\n\nNumber of elements in an array or slice, or lanes in a SIMD vector.")
         } else {
             append_string(title, rec.detail)

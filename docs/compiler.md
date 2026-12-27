@@ -230,7 +230,9 @@ Hover over the first call to see `fn square(x: i64) -> i64`. The second
 shows `fn square(x: f64) -> f64`. In the declaration you still see
 `fn square(x)`. Hover over `x` in the body to see that its type depends
 on the call. If a call inside the body has several checked signatures,
-the editor can show them together.
+the editor can show up to eight of them together. When you work on a
+generic function in a library, keep a file that calls it open too.
+The editor uses those checked calls to show types and lengths in the body.
 
 Signature help follows the same rule. For `value |> add(2)`, the pipe
 already supplies the first argument, so the editor highlights the second.
