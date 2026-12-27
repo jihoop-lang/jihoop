@@ -212,6 +212,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
             // A destination can determine a parameter absent from the
             // arguments. It cannot change an inference already made.
             if ends_expression(c.prev) { infer(types, f.result, expected_result) }
+            else if spelled(c.tok, "?") { infer_propagation(c, types, f.result, expected_result) }
             f = instance(c, f, types, bound, name)
         }
         param = f.args
@@ -285,8 +286,11 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
         report(name, "constructor takes no payload: ", name.text)
     }
     var ty = family
-    p = variant.payload
+    var head = variant
     if types != null {
+        if (spelled(c.tok, "?") && !new_line(c)) || (c.body.failures != null && c.body.func.result == null) {
+            propagation_args(c, family, types)
+        }
         var a = types
         while a != null {
             if a.ty == null { a.ty = a.fallback }
@@ -296,8 +300,13 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
         }
         ty = applied(c, family, types)
         layout(c, ty, name, 0)
-        p = find_field(ty.fields, variant.name.text).payload
+        head = find_field(ty.fields, variant.name.text)
     }
+    constructor_value(c, ty, head, first)
+}
+
+fn constructor_value(c: *Compiler, ty: *Ty, variant: *Field, first: *Arg) -> *Value {
+    var p = variant.payload
     let dst = slots(c, words(ty))
     emit(c, OP_IMM, dst, variant.index, 0)
     var used = 1
@@ -553,6 +562,8 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
 fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
     let end = operand_end(c.tok, 0)
     let pipe = end.next
+    // The destination describes the extracted payload, not the wrapper.
+    if pipe != null && spelled(pipe, "?") && same_line(end, pipe) { return propagation_hint(c, wanted, pipe) }
     if pipe != null && spelled(pipe, "|>") && same_line(end, pipe) {
         if pipe.next.kind != TK_NAME { return null }
         let name = function_token(c, pipe.next, false)
@@ -729,11 +740,17 @@ fn unary(c: *Compiler) -> *Value {
         let bits = binary(c, OP_SUB, immediate(c, 0), x.pos)
         return value(c, x.ty, narrow_word(c, x.ty, bits))
     }
-    var v = atom(c)
+    postfix(c, atom(c))
+}
+
+fn postfix(c: *Compiler, input_value: *Value) -> *Value {
+    var v = input_value
     while true {
         if eat(c, ".") {
             if c.prev.src.index != null { index_length(c.prev, c.tok, v.ty) }
             v = select_field(c, v, field_name(c, v.ty))
+        } else if spelled(c.tok, "?") && !new_line(c) {
+            v = propagate_failure(c, take(c), v)
         } else if callable_type(v.ty) && !new_line(c) && eat(c, "(") {
             v = indirect_call(c, c.prev, freeze(c, v), false)
         } else if !new_line(c) && eat(c, "[") {
@@ -822,7 +839,7 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
                 continue
             }
             if f == null { unknown_name(c, name, "expected a function after |> but found ", HINT_STAGE) }
-            left = call(c, name, f, left, result_hint)
+            left = postfix(c, call(c, name, f, left, result_hint))
             continue
         }
         let k = operator(c.tok)

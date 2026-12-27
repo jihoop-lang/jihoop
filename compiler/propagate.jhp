@@ -1,0 +1,157 @@
+// A postfix question mark is an early return, lowered to the same slots,
+// tag test and return as a match. Recognize the two public conventions by
+// their constructors. Both sides must still belong to one nominal family.
+struct FailureReturn {
+    site: *Token
+    subject: *Value
+    failed: *Field
+    target: *Ins
+    next: *FailureReturn
+}
+
+fn propagation_result(c: *Compiler) -> *Ty {
+    if c.body == null || c.body.func == null { return null }
+    // Before an expression function has its result type, the first
+    // question mark already determines the family and error type.
+    if c.body.func.result == null && c.body.failures != null { return c.body.failures.subject.ty }
+    c.body.func.result
+}
+
+fn same_sum(left: *Ty, right: *Ty) -> bool {
+    left != null && right != null && left.kind == TY_SUM && right.kind == TY_SUM &&
+        (left == right || (left.family != null && left.family == right.family))
+}
+
+// A call like Ok(n)? needs the caller's error type, while n continues
+// to determine its own type. Only fill holes after all direct evidence.
+fn propagation_args(c: *Compiler, family: *Ty, args: *TypeBinding) {
+    let dest = propagation_result(c)
+    if dest == null || dest.family != family { return }
+    var a = args
+    var t = dest.type_args
+    while a != null {
+        if a.ty == null && a.fallback == null { a.fallback = t.ty }
+        a = a.next
+        t = t.next
+    }
+}
+
+// Only a final question mark can inherit the expected unwrapped value.
+// Build a partial constructor hint, keeping e.g. the caller's error type
+// as a fallback. The payload of an explicit Err still has to agree.
+fn propagation_hint(c: *Compiler, wanted: *Ty, question: *Token) -> *Ty {
+    let dest = propagation_result(c)
+    if dest == null || dest.kind != TY_SUM || dest.family == null { return null }
+    if !ends_expression(question) || wanted == null || wanted == c.unit || wanted == c.never { return null }
+    let family = dest.family
+    var ok = find_field(family.fields, "Some")
+    if ok == null { ok = find_field(family.fields, "Ok") }
+    if ok == null || ok.payload == null || ok.payload.next != null { return null }
+    let hint = new_ty(c, family.name, TY_HINT, 0)
+    hint.family = family
+    hint.type_args = fresh_args(c, family.params)
+    infer(hint.type_args, ok.payload.ty, wanted)
+    propagation_args(c, family, hint.type_args)
+    hint
+}
+
+fn infer_propagation(c: *Compiler, args: *TypeBinding, result: *Ty, hint: *Ty) {
+    let dest = propagation_result(c)
+    if !same_sum(result, dest) { return }
+    if hint != null && hint.kind == TY_HINT && hint.family == dest.family {
+        var pattern = result.type_args
+        var known = hint.type_args
+        while pattern != null {
+            infer(args, pattern.ty, known.ty)
+            known = known.next
+            pattern = pattern.next
+        }
+    }
+    infer(args, result, dest)
+}
+
+fn propagation_error(site: *Token, source: *Ty, dest: *Ty, message: *u8) {
+    error_prefix(site)
+    put(2, message)
+    put(2, " (got ")
+    put_type(2, source)
+    if dest != null {
+        put(2, ", returning ")
+        put_type(2, dest)
+    }
+    put(2, ")\n")
+    finish_error(site)
+}
+
+fn check_failure(site: *Token, ty: *Ty, failed: *Field, dest: *Ty) -> *Field {
+    if !same_sum(ty, dest) {
+        propagation_error(site, ty, dest, "? returns early. Return the same sum type from this function or use match")
+    }
+    let failure = find_field(dest.fields, failed.name.text)
+    if failed.payload != null && failed.payload.ty != failure.payload.ty {
+        propagation_error(site, ty, dest, "? requires the same error type. Convert it with map_err or use match")
+    }
+    failure
+}
+
+fn propagate_failure(c: *Compiler, site: *Token, v: *Value) -> *Value {
+    let ty = v.ty
+    let dest = propagation_result(c)
+    var ok: *Field = null
+    var failed: *Field = null
+    if ty.kind == TY_SUM && ty.count == 2 {
+        ok = find_field(ty.fields, "Some")
+        if ok != null {
+            failed = find_field(ty.fields, "None")
+            if failed != null && failed.payload != null { failed = null }
+        } else {
+            ok = find_field(ty.fields, "Ok")
+            failed = find_field(ty.fields, "Err")
+            if failed != null && (failed.payload == null || failed.payload.next != null) { failed = null }
+        }
+    }
+    if ok == null || failed == null || ok.payload == null || ok.payload.next != null {
+        propagation_error(site, ty, null, "? needs an Option with Some(value) and None, or a Result with Ok(value) and Err(error)")
+    }
+    if c.body == null || c.body.func == null {
+        error(site, "? needs an enclosing function. Use match for a standalone value")
+    }
+    if dest != null { check_failure(site, ty, failed, dest) }
+    let subject = freeze(c, v)
+    let fail = alloc_one(FailureReturn, c.mem)
+    fail.site = site
+    fail.subject = subject
+    fail.failed = failed
+    fail.target = label(c)
+    fail.next = c.body.failures
+    c.body.failures = fail
+    let accepted = binary(c, OP_EQ, subject.pos, immediate(c, ok.index))
+    branch(c, OP_FALSE, accepted, fail.target)
+    value(c, ok.payload.ty, subject.pos + ok.payload.offset / 8)
+}
+
+// The success path falls through without a payload copy. By the time we
+// emit the return blocks we know the complete result layout, including in
+// an expression function whose success type was inferred from its body.
+fn failure_returns(c: *Compiler, dest: *Ty) {
+    let prev = c.prev
+    var fail = c.body.failures
+    while fail != null {
+        let site = fail.site
+        c.prev = site
+        add_ins(c, fail.target)
+        let subject = fail.subject
+        let failure = check_failure(site, subject.ty, fail.failed, dest)
+        if subject.ty == dest {
+            return_value(c, site, dest, subject)
+        } else {
+            // Rebuild only the failure variant, padding it for this result.
+            var arg: *Arg = null
+            let p = fail.failed.payload
+            if p != null { arg = argument(c, site, value(c, p.ty, subject.pos + p.offset / 8)) }
+            return_value(c, site, dest, constructor_value(c, dest, failure, arg))
+        }
+        fail = fail.next
+    }
+    c.prev = prev
+}

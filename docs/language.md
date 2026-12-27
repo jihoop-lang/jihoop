@@ -217,7 +217,7 @@ From lowest to highest precedence the operators are
 *  /  %
 as
 prefix -  !  ~  *  &
-call, indexing, field access
+call, indexing, field access, postfix ?
 ```
 
 Binary operators associate to the left. Operands and arguments are
@@ -846,3 +846,43 @@ function that can fail with the same error type. Use `is_ok` and `is_err`
 for a boolean test. `result_or` takes an eagerly evaluated fallback.
 The [division example](../examples/result.jhp) handles both paths with
 a match.
+
+### Stop at the first missing value or error
+
+A ticket costs seven credits. Before multiplying, check that enough
+seats are available.
+
+```jihoop run
+import std.result { Result, Ok, Err }
+
+fn tickets(count: i64) -> Result(i64, *u8) {
+    if count < 1 { return Err("choose at least one seat") }
+    if count > 6 { return Err("not enough seats") }
+    Ok(count)
+}
+
+fn cost(count) = Ok(tickets(count)? * 7)
+
+println(cost(6))
+println(cost(0))
+println(cost(8))
+```
+
+You get `Ok(42)`, `Err(choose at least one seat)` and `Err(not enough seats)`.
+In `tickets(count)?` the call runs once. `Ok(n)` gives you `n`. An `Err`
+immediately returns from `cost` with the same error, skipping the
+multiplication. The compiler infers the error type from `tickets`.
+
+The same operator works for `Option`. Use `Some(x? + y?)` inside an
+option-returning function. If `x` is `None` the function returns `None`
+without evaluating `y`. Chain operations such as `find(items, ready)?.name`
+or `items |> find(ready)?`. A question mark exits the innermost function,
+including an anonymous callback. At the entry point use `match` to decide
+what to show.
+
+Both the operand and the surrounding function result must come from the
+same sum declaration. Its only two constructors must be `Some(T)` and
+`None`, or `Ok(T)` and `Err(E)`, in either order. The success type can
+change. The error type must agree exactly. Use `map_err` first if you
+need a conversion. The operator lowers to an ordinary tag test and return.
+The separate proof notation `by ?` still reports an unfinished goal.

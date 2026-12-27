@@ -215,7 +215,7 @@ println(half(5), half(5.0))
 *  /  %
 as
 prefix -  !  ~  *  &
-call, indexing, field access
+call, indexing, field access, postfix ?
 ```
 
 이항 연산자는 왼쪽부터 결합합니다. 피연산자와 인자는 왼쪽부터 평가하고
@@ -834,3 +834,42 @@ fn main() {
 쓰세요. `is_ok`와 `is_err`는 불리언을 반환합니다. `result_or`의 기본값은
 호출 전에 평가합니다. [나눗셈 예제](../../examples/result.jhp)는 두 경로를
 패턴 매칭으로 처리합니다.
+
+### 값이 없거나 오류가 나면 바로 돌려주기
+
+입장권 한 장은 7원입니다. 가격을 곱하기 전에 좌석 수부터 확인해 볼게요.
+
+```jihoop run
+import std.result { Result, Ok, Err }
+
+fn tickets(count: i64) -> Result(i64, *u8) {
+    if count < 1 { return Err("choose at least one seat") }
+    if count > 6 { return Err("not enough seats") }
+    Ok(count)
+}
+
+fn cost(count) = Ok(tickets(count)? * 7)
+
+println(cost(6))
+println(cost(0))
+println(cost(8))
+```
+
+출력은 차례로 `Ok(42)`, `Err(choose at least one seat)`, `Err(not enough seats)`입니다.
+`tickets(count)?`는 함수를 한 번 호출합니다. `Ok(n)`이면 `n`을 꺼냅니다.
+`Err`이면 곱셈을 건너뛰고 `cost`에서 같은 오류를 바로 돌려줍니다.
+컴파일러는 `tickets`에서 오류 타입을 알아냅니다.
+
+`Option`에서도 같은 기호를 씁니다. `Option`을 돌려주는 함수 안에서
+`Some(x? + y?)`라고 쓰면 `x`가 `None`일 때 `y`를 계산하지 않고 `None`을
+돌려줍니다. `find(items, ready)?.name`처럼 필드를 읽거나
+`items |> find(ready)?`처럼 파이프라인에서도 쓸 수 있습니다.
+`?`는 가장 안쪽 함수에서 나옵니다. 익명 콜백 안이라면 콜백만 끝납니다.
+프로그램의 첫 화면에서는 `match`로 무엇을 보여 줄지 정하세요.
+
+`?` 앞의 값과 함수의 결과는 같은 합 타입 선언을 사용해야 합니다. 생성자는
+`Some(T)`와 `None` 또는 `Ok(T)`와 `Err(E)` 두 개여야 하며 순서는 자유입니다.
+성공 타입은 바뀔 수 있지만 오류 타입은 정확히 일치해야 합니다.
+변환이 필요하면 먼저 `map_err`를 쓰세요. 컴파일러는 태그를 검사하고
+함수에서 돌아오는 코드를 만듭니다. 증명에서 쓰는 `by ?`는 이전처럼
+아직 풀지 않은 목표를 보여 줍니다.
