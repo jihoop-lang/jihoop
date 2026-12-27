@@ -255,6 +255,39 @@ after adding `None` to the import list.
   address. A `comptime` callback such as the one in `map` becomes a
   direct call with no function pointer argument.
 
+### Count and combine values
+
+Count the lanterns in three gardens. The first line adds the numbers.
+The second counts gardens with more than two lanterns. The last starts
+at `1` and multiplies by each number, giving `36`.
+
+```jihoop run
+import std.slice { sum, count, fold }
+
+let gardens = [1, 4, 9]
+println(sum(gardens))
+println(gardens |> count(fn n => n > 2))
+println(gardens |> fold(1, fn(product, n) => product * n))
+```
+
+[`std.slice`](../lib/std/slice.jhp) takes arrays and slices. Its read-only
+parameters borrow the elements for the call. The operations below keep
+their original order and need no extra collection.
+
+| Operation | Result on an empty slice |
+| --- | --- |
+| `sum(xs)` adds in the element type | Zero |
+| `fold(xs, initial, step)` updates the running result | `initial` |
+| `count(xs, test)` counts matches | `0` |
+| `any(xs, test)` stops on the first match | `false` |
+| `all(xs, test)` stops on the first failure | `true` |
+| `find(xs, test)` returns the first match as `Some(value)` | `None` |
+
+For a wider accumulator, try `fold(bytes, 0, fn(a, b) => a + (b as i64))`.
+To keep only the matches in a writable array, use
+`slice.retain(xs[..], fn n => n > 2)` with `import std.slice`. This moves
+the matches to the front. Use the returned slice for the new length.
+
 ## Records and memory
 
 ```jihoop run
@@ -388,6 +421,13 @@ the same permissions. A `let` binding fixes the view itself. The view's
 type controls element writes. Reading a pointer element still lets you
 follow the pointer. Both views store a pointer and an aligned length in
 16 bytes on all targets. Passing a slice copies those two words.
+
+You can pass `xs` directly to a parameter declared as `[]T`. This borrows
+the storage just like `xs[..]`. Later arguments can still change its
+elements through another reference. The caller must keep the array alive
+while any resulting view is in use. A parameter declared as `[var]T`
+always requires an explicit writable view. A plain generic parameter `T`
+still takes the whole array by value.
 
 Use `slice_from(p, count)` for a writable range at a raw `*T`. The
 compiler checks the byte count against the target limit and permits
