@@ -350,8 +350,10 @@ on the call. If a call inside the body has several checked signatures,
 the editor can show up to eight of them together. When you work on a
 generic function in a library, keep a file that calls it open too.
 The editor uses those checked calls to show types and lengths, jump to
-definitions and find references inside the body. For example, renaming
-`twice` also updates `fn wrap(x) = twice(x)` when a caller of `wrap` is open.
+definitions and find references inside the body. Hover and signature help
+also identify built-in `print`, `println` and `format` calls in the library.
+
+Renaming `twice` updates `fn wrap(x) = twice(x)` when a caller of `wrap` is open.
 If the callers resolve a field to different declarations, the server
 declines a rename that would change both.
 
