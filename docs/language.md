@@ -734,7 +734,9 @@ the caller. The same lifetime rule applies to `str(bytes)`.
 A comprehension also reuses the space for its loop variable. If you
 see `JH1036` for `[for row in grid => row[..]]`, borrow `grid[i][..]`
 by index as above. These checks follow copies, branches and direct
-calls. Keep track of storage yourself across raw memory accesses,
+calls. If a fixed table holds slices, returning `table[i][j]` requires
+every slice those indices can select to outlive the function.
+Keep track of storage yourself across raw memory accesses,
 indirect calls and foreign functions.
 
 Use `slice_from(p, count)` for a writable range at a raw `*T`. The
