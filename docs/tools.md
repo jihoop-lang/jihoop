@@ -165,9 +165,17 @@ last recorded Git commit. An initial offline Git install requires a
 cached `--rev`. All Git dependencies must also be cached. Use
 `jihoop tool update --all` to update every command in the prefix. It
 updates the running compiler last so every program builds with the same
-toolchain. It continues after individual build failures and returns a nonzero
-status if any failed. `jihoop update` and `jihoop remove` manage dependencies of
-the current project.
+toolchain. If one command fails to build or has a missing or unreadable
+installation record, the remaining updates still run. The batch returns
+status 1 if any command failed. Use `jihoop tool doctor` to check the
+installations that need attention.
+
+```sh
+jihoop tool update --all --offline
+jihoop tool doctor
+```
+
+`jihoop update` and `jihoop remove` manage dependencies of the current project.
 
 ## Check installed commands
 

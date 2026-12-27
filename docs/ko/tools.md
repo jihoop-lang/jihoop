@@ -166,9 +166,16 @@ jihoop tool update report-dev
 설치하려면 캐시에 있는 커밋을 `--rev`로 지정하세요. Git 의존성도 모두 캐시에
 있어야 합니다. `jihoop tool update --all`은 설치 경로 아래의 도구를 전부
 업데이트합니다. 모든 프로그램을 같은 컴파일러로 빌드하기 위해 실행 중인
-컴파일러는 마지막에 업데이트합니다. 일부 빌드가 실패해도 다음 도구로 넘어가고, 하나라도 실패하면
-종료 상태가 0이 아닙니다. `jihoop update`와 `jihoop remove`는 현재 프로젝트의
-의존성을 관리합니다.
+컴파일러는 마지막에 업데이트합니다. 빌드가 실패하거나 설치 기록이 없거나
+손상된 경우에도 나머지 도구의 업데이트를 계속합니다. 하나라도 실패하면
+종료 상태는 1입니다. `jihoop tool doctor`로 점검이 필요한 도구를 확인하세요.
+
+```sh
+jihoop tool update --all --offline
+jihoop tool doctor
+```
+
+`jihoop update`와 `jihoop remove`는 현재 프로젝트의 의존성을 관리합니다.
 
 ## 설치한 명령 확인하기
 
