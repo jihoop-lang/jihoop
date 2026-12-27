@@ -77,6 +77,17 @@ JSON Lines와 [단어 빈도 예제](../../examples/script/top.jhp)는 입력을
 `std.input.next_line`, `std.csv`, `std.json`, `std.counter`를 살펴보세요. 소스 저장소에서
 `jihoop test --offline script_examples`로 예제 출력을 확인할 수 있습니다.
 
+[실행 시간 예제](../../examples/script/slowest.jhp)는
+[테스트 결과](testing.md) 파일이나 표준 입력에서 최대 16 MiB를 읽습니다.
+오래 걸린 순서로 테스트 ID, 나노초 단위 실행 시간, 상태를 출력합니다.
+시간이 같으면 실행 순서를 유지하고, 측정값이 없는 테스트는 건너뜁니다.
+소스 저장소에서 다음 명령으로 가장 오래 걸린 테스트 세 개를 찾아보세요.
+
+```sh
+jihoop test --offline --report-json timings.json script_examples
+jihoop examples/script/slowest.jhp timings.json 3
+```
+
 ## 다른 프로그램에 인자 전달하기
 
 다음 내용을 `check.jhp`로 저장하세요. 이름에 공백이 있어도 파일 하나가

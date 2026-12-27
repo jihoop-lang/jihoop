@@ -78,6 +78,17 @@ CSV record, including quoted newlines. Invoices and averages read up to
 Run `jihoop test --offline script_examples` in the
 source checkout to check the example outputs.
 
+The [test timing example](../examples/script/slowest.jhp) reads up to
+16 MiB from a [test report](testing.md#save-test-results) or standard
+input. It prints the test ID, elapsed nanoseconds and status for each
+of the longest runs. Ties keep their execution order. Cases with no
+timing are skipped. In a source checkout try
+
+```sh
+jihoop test --offline --report-json timings.json script_examples
+jihoop examples/script/slowest.jhp timings.json 3
+```
+
 ## Pass arguments to another program
 
 Save this as `check.jhp`. Each file name stays a single argument even

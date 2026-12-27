@@ -183,6 +183,14 @@ If cleanup fails, `cleanup_failed` is true on the affected case or on
 the report for shared resources. The file omits test arguments, the
 environment and both output streams.
 
+To find the slowest measured cases, pass the file to the
+[timing example](../examples/script/slowest.jhp). The second argument
+limits the number of results, for example
+
+```sh
+jihoop examples/script/slowest.jhp results.json 5
+```
+
 ## Check a cross-compiled file
 
 To test a Windows build on any native host, create `tests/images.jhp`.

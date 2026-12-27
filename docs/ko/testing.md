@@ -190,6 +190,14 @@ JSON 객체에는 `version`(1), `optimization`(`"-O0"` 또는 `"-O3"`), 통과�
 객체에 `cleanup_failed`를 `true`로 표시합니다. 명령행 인수와 환경 변수,
 표준 출력과 표준 오류는 파일에 저장하지 않습니다.
 
+측정한 테스트 중 오래 걸린 항목을 찾으려면
+[실행 시간 예제](../../examples/script/slowest.jhp)에 파일을 전달하세요.
+두 번째 인수로 표시할 개수를 정합니다.
+
+```sh
+jihoop examples/script/slowest.jhp results.json 5
+```
+
 ## 교차 컴파일한 파일 검사하기
 
 현재 컴퓨터에서 Windows용 빌드를 확인하려면 `tests/images.jhp`를 만드세요.
