@@ -90,6 +90,47 @@ release(mem)
 다른 시스템 오류는 `os_read`가 돌려준 음수 코드를 `ReadFailed(code)`에 담아
 반환합니다.
 
+## 문자열 다루기
+
+[이름별로 점수를 합산해 보세요](../../examples/learn/scoreboard.jhp).
+각 줄의 첫 칸은 이름이고 나머지 칸에 숫자가 있으면 점수에 더합니다.
+`17`을 `22`로 바꾸면 세 사람의 점수가 같아집니다.
+
+```jihoop run
+import std.text { lines, split }
+import std.input { parse_int, Ok }
+
+let results = "Ada,12,30\nLin,20,17\nMax,9,8,25"
+for row in lines(results) {
+    var total = 0
+    for i, field in split(row, ",") {
+        if i == 0 {
+            print(f"{field}: ")
+            continue
+        }
+        if let Ok(points) = parse_int(field) { total += points }
+    }
+    println(total)
+}
+```
+
+[`std.text`](../../lib/std/text.jhp)는 `str`이 가리키는 바이트를 빌려 씁니다.
+잘라 낸 조각을 모두 쓸 때까지 원래 저장 공간을 유지하세요. 반복문은
+조각을 하나씩 받아 오고 `break`를 만나면 즉시 멈춥니다.
+
+- `lines(s)`는 줄 끝의 LF나 CRLF를 떼고 중간에 있는 빈 줄은 유지합니다.
+  맨 끝에 줄바꿈이 하나 있어도 빈 줄을 하나 더 만들지 않습니다.
+- `split(s, ",")`는 맨 앞과 뒤를 포함해 빈 칸도 돌려줍니다. 여러 바이트로
+  된 구분자도 쓸 수 있습니다. 따옴표는 일반 문자처럼 취급합니다.
+- `words(s)`는 연속된 ASCII 공백을 건너뜁니다. `trim(s)`은 문자열 양 끝의
+  ASCII 공백을 지웁니다.
+- `chars(s)`와 `split(s, "")`는 유니코드 스칼라 하나씩 돌려줍니다.
+  잘못된 바이트도 하나씩 돌려줍니다. 글자와 결합 기호는 따로 나옵니다.
+  `s` 자체에 `for`를 쓰면 바이트 단위로 읽습니다.
+- `index_of(s, part)`는 `Some(byteOffset)`이나 `None`을 돌려줍니다.
+  빈 문자열의 시작 위치는 0입니다. 포함 여부나 시작과 끝만 확인하려면
+  `contains`, `starts_with`, `ends_with`를 쓰세요. 빈 문자열은 셋 다 참입니다.
+
 ## 숫자, 바이트와 네이티브 코드
 
 - [`std.number`](../../lib/std/number.jhp)는 `f32`, `f64`와 `u64`를
@@ -100,6 +141,7 @@ release(mem)
 - [`std.utf8.decode`](../../lib/std/utf8.jhp)는 포인터와 바이트 수를 받아
   유니코드 스칼라 하나를 읽습니다. 잘못된 입력은 `valid = false`, U+FFFD,
   너비 1로 보고합니다. 빈 입력의 너비는 0입니다.
+  바이트 슬라이스나 `str`에는 `utf8.decode_slice(bytes)`를 쓰세요.
   `utf8.encode(code, &bytes)`는 스칼라 하나를 `[4]u8` 배열에 쓰고
   바이트 수를 반환합니다. 끝에 0을 덧붙이지 않습니다. 잘못된 스칼라를
   받으면 배열을 그대로 두고 0을 반환합니다.

@@ -86,6 +86,47 @@ before returning `LineTooLong` or `EmbeddedNul`, so the next call starts
 on a fresh line. Interrupted reads retry. Other system errors give
 `ReadFailed(code)` with the negative status from `os_read`.
 
+## Work with text
+
+[Add up the scores](../examples/learn/scoreboard.jhp) for each player.
+The first field in a row holds a name. Each remaining field can add
+points. Change `17` to `22` to make all three scores equal.
+
+```jihoop run
+import std.text { lines, split }
+import std.input { parse_int, Ok }
+
+let results = "Ada,12,30\nLin,20,17\nMax,9,8,25"
+for row in lines(results) {
+    var total = 0
+    for i, field in split(row, ",") {
+        if i == 0 {
+            print(f"{field}: ")
+            continue
+        }
+        if let Ok(points) = parse_int(field) { total += points }
+    }
+    println(total)
+}
+```
+
+[`std.text`](../lib/std/text.jhp) works on borrowed `str` values.
+Every piece still uses the original bytes, so keep that storage alive.
+A loop asks for one piece at a time and stops immediately on `break`.
+
+- `lines(s)` strips LF or CRLF from each line. It keeps blank lines
+  between breaks. A final break ends the last line.
+- `split(s, ",")` keeps empty fields, even at the start or end.
+  The separator can span multiple bytes. Fields have no quoting rules.
+- `words(s)` skips runs of ASCII whitespace. `trim(s)` drops it at
+  both ends of the view.
+- `chars(s)` and `split(s, "")` yield one Unicode scalar at a time.
+  A malformed byte makes a one-byte piece. A letter and a combining
+  mark are two pieces. A loop directly over `s` visits bytes.
+- `index_of(s, part)` returns `Some(byteOffset)` or `None`. The empty
+  pattern starts at 0. To ask a yes-or-no question, use `contains`,
+  `starts_with` or `ends_with`. All three accept an empty pattern.
+
 ## Numbers, bytes and native code
 
 - [`std.number`](../lib/std/number.jhp) formats `f32`, `f64` and `u64`.
@@ -96,6 +137,7 @@ on a fresh line. Interrupted reads retry. Other system errors give
 - [`std.utf8.decode`](../lib/std/utf8.jhp) reads one scalar from a
   pointer and a byte count. On malformed input it reports `valid = false`,
   U+FFFD and width 1. Empty input has width 0.
+  `utf8.decode_slice(bytes)` does the same for a byte slice or `str`.
   `utf8.encode(code, &bytes)` writes one scalar into a `[4]u8` array
   and returns its byte count without a terminator. Invalid scalars
   return 0 and leave the array untouched.

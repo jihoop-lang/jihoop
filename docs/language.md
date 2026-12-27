@@ -186,6 +186,25 @@ The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
   condition. In either loop, `break` exits the innermost loop and
   `continue` skips to its next iteration. A `for` loop advances for you.
 
+### Walk an iterator
+
+Try `import std.text { words }` and `for word in words("red blue") { println(word) }`.
+The [scoreboard](api.md#work-with-text) uses two loops like this.
+
+You can also make a struct iterable. Define `fn next(it: *State) -> Option(Item)`
+in the same module as `State`. Make `next` public for use from another
+module. The loop finds it through the type, so you can import just the
+function that makes a cursor. The result needs exactly two cases,
+`Some(item)` and `None`. The order of the cases does not matter.
+
+`for i, x in source` evaluates `source` once, copies the cursor and calls
+`next` on that copy until it returns `None`. A second loop starts with a
+fresh copy. Pointers inside the copy still share the original storage.
+Keep the cursor address local to the loop. To resume a saved position,
+use `while let Some(x) = next(&cursor)` on a `var` instead. Array
+comprehensions need a fixed size. Verified loops need a range or an
+indexed collection.
+
 ### Scalars and operators
 
 Use the width in the name to choose how much space a number occupies.
