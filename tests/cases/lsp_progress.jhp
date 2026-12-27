@@ -1,0 +1,111 @@
+import "../../testing/lsp.jhp" as l
+import std.json as json
+import std.task { Context }
+import std.testing { expect, expect_equal }
+import std.text { join, repeat }
+
+fn batch(msg: *json.Value, token: *json.Value) -> *json.Value {
+    expect_equal(l.text(msg, "method"), "$/progress")
+    expect(json.field(msg, "id") == null)
+    let params = l.field(msg, "params")
+    expect(l.same(l.field(params, "token"), token))
+    let list = l.field(params, "value")
+    expect(list.kind == json.ARRAY && list.first != null)
+    list
+}
+
+// Jem can parse every frame even when the total exceeds the JSON reader's value limit.
+pub fn test_large(ctx: *Context) {
+    let c = l.session(ctx)
+    let file = l.uri(ctx, "많은 참조.jhp")
+    let n = 14564
+    l.open(c, file, join(ctx.mem, ["let 값 = 42\r\n", repeat(ctx.mem, "println(값)\r\n", n)], ""))
+    l.query_with(c, 1, "references", file, 0, 4, `,"context":{"includeDeclaration":false},"partialResultToken":1`)
+    l.run(c)
+    l.counts(c, file, [0])
+    let token = json.decode(ctx.mem, "1")
+    var line = 1
+    for msg in c.replies[2..c.replies.len - 2] {
+        let list = batch(msg, token)
+        expect(l.count(list) <= 1024)
+        for item in json.children(list) {
+            l.location(item, file, l.span(line, 8, 9))
+            line += 1
+        }
+    }
+    expect_equal(line, n + 1)
+    expect_equal(l.integer(c.replies[c.replies.len - 2], "id"), 1)
+    expect_equal(l.result(c, 1).kind, json.NIL)
+}
+
+// Include the declaration across a batch boundary, preserving a counted string token.
+pub fn test_boundary(ctx: *Context) {
+    let c = l.session(ctx)
+    let file = l.uri(ctx, "boundary.jhp")
+    l.open(c, file, join(ctx.mem, ["let n = 42\n", repeat(ctx.mem, "n;", 1024)], ""))
+    l.query_with(c, 1, "references", file, 0, 4, `,"context":{"includeDeclaration":false},"partialResultToken":0`)
+    l.query_with(c, 2, "references", file, 0, 4,
+        `,"context":{"includeDeclaration":true},"partialResultToken":"찾기\u0000\"🙂"`)
+    l.references(c, 3, file, 0, 4)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(c.replies.len, 8)
+    expect_equal(l.count(l.result(c, 1)), 1024)
+    let token = json.decode(ctx.mem, `"찾기\u0000\"🙂"`)
+    let first = batch(c.replies[3], token)
+    let last = batch(c.replies[4], token)
+    expect_equal(l.count(first), 1024)
+    expect_equal(l.count(last), 1)
+    l.location(first.first, file, l.span(0, 4, 5))
+    l.location(last.first, file, l.span(1, 2046, 2047))
+    expect_equal(l.result(c, 2).kind, json.NIL)
+    let ordinary = l.result(c, 3)
+    expect_equal(l.count(ordinary), 1025)
+    var item = ordinary.first
+    for chunk in [first, last] {
+        for entry in json.children(chunk) {
+            expect(l.same(entry, item))
+            item = item.next
+        }
+    }
+    expect(item == null)
+}
+
+// A multibyte line stays in UTF-8 columns through two full highlight batches.
+pub fn test_highlight(ctx: *Context) {
+    let c = l.start(ctx, "utf-8", false)
+    let file = l.uri(ctx, "highlights.jhp")
+    l.open(c, file, join(ctx.mem, ["let 값 = 42\r\n/*😀*/", repeat(ctx.mem, "값;", 2047)], ""))
+    l.query_with(c, 1, "documentHighlight", file, 0, 4, `,"partialResultToken":-2147483648`)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(c.replies.len, 6)
+    let token = json.decode(ctx.mem, "-2147483648")
+    let first = batch(c.replies[2], token)
+    let second = batch(c.replies[3], token)
+    expect_equal(l.count(first), 1024)
+    expect_equal(l.count(second), 1024)
+    expect_equal(l.range(first.first), l.span(0, 4, 7))
+    expect_equal(l.range(second.first), l.span(1, 4100, 4103))
+    expect_equal(l.range(l.item(second, 1023)), l.span(1, 8192, 8195))
+    expect(json.field(second.first, "uri") == null)
+    expect_equal(l.result(c, 1).kind, json.NIL)
+}
+
+// Decline malformed tokens and over-limit results without sending any partial list.
+pub fn test_rejected(ctx: *Context) {
+    let c = l.session(ctx)
+    let file = l.uri(ctx, "limit.jhp")
+    l.open(c, file, join(ctx.mem, ["let n = 42\n", repeat(ctx.mem, "n;", 32768)], ""))
+    l.query_with(c, 1, "references", file, 0, 4, `,"partialResultToken":false`)
+    l.query_with(c, 2, "documentHighlight", file, 0, 4, `,"partialResultToken":2147483648`)
+    l.query_with(c, 3, "references", file, 0, 4, `,"context":{"includeDeclaration":true},"partialResultToken":"x"`)
+    l.query(c, 4, "definition", file, 1, 0)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(c.replies.len, 7)
+    expect_equal(l.error(c, 1), -32602)
+    expect_equal(l.error(c, 2), -32602)
+    expect_equal(l.error(c, 3), -32803)
+    l.location(l.result(c, 4), file, l.span(0, 4, 5))
+}

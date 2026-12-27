@@ -501,6 +501,14 @@ If your editor supports `documentChanges`, the rename includes the checked
 version of each file so the editor can detect intervening changes.
 Review public API changes in other consumers separately.
 
+For large result sets, an editor can send a string or integer
+`partialResultToken` with `textDocument/references` or
+`textDocument/documentHighlight`. The server can then send ordered arrays
+of up to 1,024 entries each via `$/progress`, followed by a `null` result.
+It may also return one ordinary array. Without a token it always uses a
+single response. The same limits apply to both forms. A list exceeding
+32,768 locations or 16 MiB is rejected before any batches are sent.
+
 In `Point { x, y }`, go to the definition of `x` to see both the local
 and the record field. Renaming `x` here to `left` renames the local and
 writes `x: left`. Renaming the field at its declaration instead writes

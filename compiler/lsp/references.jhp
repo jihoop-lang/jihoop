@@ -1,8 +1,13 @@
 // Resolve references by canonical file and declaration byte, including
 // references from another open entry point. Keep aliases spelled as aliases.
+const USE_LIMIT = 32768
+const USE_BATCH = 1024
+const USE_BYTES = 16777216
+
 struct Uses {
     server: *Server, output: *Buffer, file: *File, decl: *facts.Record
     rename: *u8, highlight: bool, include_decl: bool, count: i64
+    batch_ends: *i64
     invalid: bool, edited: *Server
 }
 
@@ -58,7 +63,10 @@ fn use_ranges(u: *Uses, first: *CheckedSource) -> *vec.Vec(facts.Span) {
                 let same = s.size == original.size && equal_bytes(f.text.data + s.start, u.decl.name, s.size)
                 // A common library may be checked by every open document.
                 // Sort one span per token, independent of the caller count.
-                if (u.rename == null || same) && map.put(seen, s.start, true) { vec.push(ranges, s) }
+                if (u.rename == null || same) && map.put(seen, s.start, true) {
+                    if u.count + ranges.len >= USE_LIMIT { u.invalid = true; return ranges }
+                    vec.push(ranges, s)
+                }
             }
             l = l.next
         }
@@ -168,7 +176,7 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
     if sources.target == null && sources.next == null { return }
     let f = sources.file
     let ranges = use_ranges(u, sources)
-    if ranges.len == 0 { return }
+    if u.invalid || ranges.len == 0 { return }
     let rename = u.rename != null
     var d: *Document = null
     var copy: *Buffer = null
@@ -201,7 +209,7 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
         let site = ranges.data[i]
         let at = site.start
         i += 1
-        if u.count >= 32768 || b.len > 0x1000000 { u.invalid = true; return }
+        if u.count >= USE_LIMIT || b.len > USE_BYTES { u.invalid = true; return }
         if count > 0 || (!rename && u.count > 0) { push(b, 44) }
         if uri == null { append_string(b, "{\"range\":") }
         else { begin_location(b, uri) }
@@ -217,6 +225,9 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
         push(b, 125)
         count += 1
         u.count += 1
+        if u.batch_ends != null && u.count % USE_BATCH == 0 {
+            u.batch_ends[u.count / USE_BATCH - 1] = b.len
+        }
     }
     if rename {
         end_document_edits(b, w)
@@ -303,9 +314,45 @@ fn checked_edit(w: *Server) -> bool {
     true
 }
 
+// Validate the whole result before sending any partial result. Split at
+// recorded element boundaries, preserving the order across files and the
+// original position encoding. The final response is null after progress.
+fn partial_uses(u: *Uses, token: *json.Value) {
+    let b = u.output
+    let batches = (u.count + USE_BATCH - 1) / USE_BATCH
+    if batches <= 1 || token.size * batches > wire.MAX_BODY { return }
+    let frame = buffer(b.arena)
+    append_string(frame, `{"jsonrpc":"2.0","method":"$/progress","params":{"token":`)
+    if token.kind == json.STRING { json.quote_bytes(frame, token.data, token.size) }
+    else { append_string(frame, token.data) }
+    append_string(frame, `,"value":[`)
+    let header = frame.len
+    // A token can itself be arbitrarily long. Prefer a single normal
+    // reply if repeating it would exceed the protocol buffer budget.
+    if (header + 3) * batches + b.len > wire.MAX_BODY { return }
+    u.batch_ends[batches - 1] = b.len - 1
+    var start = 1
+    var i = 0
+    while i < batches {
+        let end = u.batch_ends[i]
+        frame.len = header
+        append(frame, b.data + start, end - start)
+        append_string(frame, "]}}")
+        if !wire.send(frame) { u.server.failed = true; break }
+        start = end + 1
+        i += 1
+    }
+    b.len = 0
+}
+
 fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8, params: *json.Value) -> i64 {
     let prepare = equal(method, "textDocument/prepareRename")
     let rename = equal(method, "textDocument/rename")
+    var token: *json.Value = null
+    if !rename && !prepare {
+        token = json.field(params, "partialResultToken")
+        if token != null && token.kind != json.STRING && json.integer(token) == json.INVALID { return -32602 }
+    }
     if hit.definition == null || hit.target.file == 0 {
         if rename { return -32803 }
         if !prepare { append_string(b, "[]") }
@@ -338,12 +385,19 @@ fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8
         if equal(u.rename, u.decl.name) { end_workspace_edit(b, w); return 0 }
         u.edited = alloc_one(Server, b.arena)
         *u.edited = *w
-    } else { push(b, 91) }
+    } else {
+        if token != null { u.batch_ends = alloc_array(i64, b.arena, (USE_LIMIT + USE_BATCH - 1) / USE_BATCH) }
+        push(b, 91)
+    }
     all_uses(&u, if u.highlight { d.graph.root } else { null })
     if u.invalid { return -32803 }
     if rename {
         if u.count == 0 || !checked_edit(u.edited) { return -32803 }
         end_workspace_edit(b, w)
-    } else { push(b, 93) }
+    } else {
+        push(b, 93)
+        if b.len > USE_BYTES { return -32803 }
+        if token != null { partial_uses(&u, token) }
+    }
     0
 }
