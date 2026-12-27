@@ -5,6 +5,10 @@ symbolic check before optimization. The compiler follows each branch
 with constraints on the inputs. The check covers all signed 64-bit
 values that satisfy the preconditions. It needs no external solver.
 
+Write `requires 0 <= n < 10` for `requires 0 <= n && n < 10`.
+Use `ensures 1 <= result <= 10` to bound the output. The same notation
+works in contracts over signed integers and unsigned words.
+
 ## Verify unsigned words
 
 A verified function with an unsigned return type, or a Boolean result and

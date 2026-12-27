@@ -32,9 +32,13 @@ def isOn(b: Bool) = b == true
 theorem reads(b: Bool) -> isOn(b) == b by decide
 theorem either(b: Bool) -> b || !b by decide
 theorem grows(x: MathInt) -> x < x + 1 by omega
+theorem bounded(x: MathInt, h: 0 <= x < 10) -> 1 <= x + 1 <= 10 by omega
 theorem step(x: MathInt, y: MathInt, h: x < y) -> x + 1 <= y by omega
 theorem copy(A: Type, x: A, y: A, h: x == y) -> x == y by assumption
 ```
+
+In `bounded`, the assumption `0 <= x < 10` means `0 <= x && x < 10`.
+You can use bounds this way in the conclusion too.
 
 The theorem `step` assumes `x < y`, calls the assumption `h` and proves
 `x + 1 <= y`. Change `<=` to `<`. Can you see why the proof fails? Try

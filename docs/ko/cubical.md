@@ -33,9 +33,13 @@ def isOn(b: Bool) = b == true
 theorem reads(b: Bool) -> isOn(b) == b by decide
 theorem either(b: Bool) -> b || !b by decide
 theorem grows(x: MathInt) -> x < x + 1 by omega
+theorem bounded(x: MathInt, h: 0 <= x < 10) -> 1 <= x + 1 <= 10 by omega
 theorem step(x: MathInt, y: MathInt, h: x < y) -> x + 1 <= y by omega
 theorem copy(A: Type, x: A, y: A, h: x == y) -> x == y by assumption
 ```
+
+`bounded`의 `0 <= x < 10`은 `0 <= x && x < 10`과 같은 뜻입니다.
+가정과 결론에 모두 이렇게 범위를 쓸 수 있어요.
 
 `step`은 `x < y`를 가정하고 `x + 1 <= y`를 증명합니다. 가정의 이름은
 `h`입니다. `<=`를 `<`로 바꾸면 어떻게 될까요? `x = 3`이고 `y = 4`일

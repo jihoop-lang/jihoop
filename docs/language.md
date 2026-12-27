@@ -111,6 +111,12 @@ is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
   storage. `=`, `+=`, `-=` and `*=` update writable places.
 - `if` takes a boolean condition. Its two branches can produce a value of
   the same type. A missing `else` gives the expression no value.
+- Use `0 <= i < items.len` to check both ends of an array. A chain of
+  `<`, `<=`, `>` and `>=` compares adjacent numbers from left to right.
+  For example, `0 <= next() < 10` calls `next()` just once. A failed
+  comparison skips the remaining expressions. The first comparison
+  sets the numeric type, so write `0.0 < 1 < 2.5` to start with floats.
+  The operators `==` and `!=` do not join a chain.
 
 ### Count or visit values with `for`
 
