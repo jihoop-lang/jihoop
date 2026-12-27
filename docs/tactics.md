@@ -53,6 +53,9 @@ the local `b : Bool`, and suggests `by decide`. Replace `?` with `decide`
 and check again. Both `false` and `true` pass. Try removing one `flip`
 to see a failing input.
 
+Look for `Path(Bool, !(!b), b)` in the goal. The checker has unfolded
+the two calls to `flip`. Goals also show `&&` and `||` directly.
+
 With the [language server](compiler.md#language-server), hover over `?`
 to see the goal and open **Quick Fix** to try the suggestion.
 The editor checks a copy with your unsaved changes and offers the edit
