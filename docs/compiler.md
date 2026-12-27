@@ -182,11 +182,24 @@ jihoop learn 2 --try 'n * n'
 jihoop learn 6 --solution | jihoop check --goals -
 ```
 
+Try the optional festival challenges next. Use an array to brighten
+lanterns, score a dance, then handle a missing seat with `?`. In step 4,
+press Enter to see why a group of six was charged 48. Fix the bill
+and try the last two steps to reverse three lanterns and prove that
+reversing them twice works for every possible input.
+
+```sh
+jihoop learn challenge --list
+jihoop learn challenge 4
+jihoop learn challenge 4 --try 'count * 7'
+jihoop learn challenge 6 --solution | jihoop check --goals -
+```
+
 - `:hint` offers a clue. `:show` shows one solution. `:quit` prints the
   command to resume. The course keeps no progress files.
 - `--source` and `--solution` print a complete file, ready to edit or pipe.
   `--try` checks one answer and returns status 1 if it needs more work.
-- The first five steps run your code on this machine. The last one checks
+- In each set, the first five steps run your code on this machine. The last one checks
   a proof. A separate compiler process handles each answer, so an error
   leaves the exercise open. Some tasks test other inputs too.
 - The terminal uses Korean for a Korean locale. Set `--ko` or `--en` to

@@ -10,11 +10,14 @@ WebAssembly for WASI.
 
 리눅스에서는 아래 첫 줄로 컴파일러를 만들고 `out/jihoop learn --ko`를
 실행하세요. 한 줄씩 고치다 보면 마지막엔 직접 증명을 완성할 수 있어요.
+다음 여섯 문제는 `out/jihoop learn --ko challenge`로 시작하세요.
 자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
 
 On x86-64 or AArch64 Linux, run these commands from the checkout.
 The first builds the compiler offline. The second starts six interactive
-challenges. Use `:hint` for a clue and `:quit` to leave.
+lessons. Use `:hint` for a clue and `:quit` to leave.
+Try `out/jihoop learn challenge` for six more, including fixing a
+price from a counterexample and proving an array reversal.
 
 ```sh
 ./bootstrap/stage1

@@ -418,7 +418,7 @@ function execute(view = false) {
       }
     }
     if (course.active && !view) {
-      data.output = course.grade(data, failedLine)
+      data.output = course.grade(data, failedLine, hintCode)
       if (failedLine > editor.value.split('\n').length) {
         failedLine = 0
         hintCode = ''
@@ -486,9 +486,10 @@ $('#restore').onclick = () => {
 }
 
 function navigate() {
-  if (location.hash === '#learn') {
+  if (course.requested) {
+    const hash = location.hash
     course.open().catch(() => {
-      if (location.hash !== '#learn') return
+      if (location.hash !== hash) return
       runner.stop()
       finish(t('Could not load the exercises. Try the examples or reload.', '실습을 불러올 수 없어요. 예제를 선택하거나 새로고침해 주세요.'), '', true)
     })
@@ -505,7 +506,7 @@ fetch('examples.json').then(r => r.json()).then(files => {
   const button = option ? null : [...examples].find(b => b.dataset.file === example) || examples[0]
   if (option) moreExamples.value = option.value
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
-  if (!course.active && location.hash !== '#learn') select(button)
+  if (!course.active && !course.requested) select(button)
 }).catch(() => {
   if (!course.active) finish(t('Could not load examples. Reload to retry.', '예제를 불러올 수 없어요. 새로고침해 주세요.'), '', true)
 })

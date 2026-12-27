@@ -6,9 +6,12 @@ function createCourse({editor, t, showSource}) {
   const feedback = $('#feedback')
   const next = $('#next')
   let lessons, current, index, result, following, mismatch
-  const passed = new Set()
-  const drafts = new Map()
-  const prefix = 'jihoop-lesson-v1-'
+  const sets = new Map()
+  let chapter, prefix, passed, drafts
+
+  function requested() {
+    return location.hash === '#learn' || location.hash === '#challenges'
+  }
 
   function save(key, value) {
     try {
@@ -21,19 +24,32 @@ function createCourse({editor, t, showSource}) {
     try { return sessionStorage.getItem(prefix + key) } catch { return null }
   }
 
-  function initialize(data) {
-    lessons = data
+  function initialize(hash) {
+    chapter = hash
+    prefix = chapter === '#learn' ? 'jihoop-lesson-v1-' : 'jihoop-festival-v1-'
+    const set = sets.get(hash)
+    lessons = set.lessons
+    if (!set.drafts) {
+      set.passed = new Set()
+      set.drafts = new Map()
+      lessons.forEach((lesson, i) => {
+        const code = read(i)
+        if (code != null) set.drafts.set(i, code)
+        if (read('done-' + i) === 'yes') set.passed.add(i)
+      })
+      const saved = Number(read('step'))
+      set.index = Number.isInteger(saved) && lessons[saved] ? saved : 0
+    }
+    passed = set.passed
+    drafts = set.drafts
+    index = set.index
+    steps.replaceChildren()
     lessons.forEach((lesson, i) => {
-      const code = read(i)
-      if (code != null) drafts.set(i, code)
-      if (read('done-' + i) === 'yes') passed.add(i)
       const button = document.createElement('button')
       button.textContent = i + 1
       button.onclick = () => choose(i)
       steps.append(button)
     })
-    const saved = Number(read('step'))
-    index = Number.isInteger(saved) && lessons[saved] ? saved : 0
   }
 
   function progress() {
@@ -65,6 +81,7 @@ function createCourse({editor, t, showSource}) {
       hole: t('Change the ? to a tactic, then check again.', '?를 전술로 바꾸고 다시 검사해 보세요.')
     }[result]
     next.hidden = !success || complete
+    $('#next-set').hidden = !success || !complete || chapter !== '#learn'
     $('#graduate').hidden = !success || !complete
     if (!next.hidden) {
       following = (index + 1) % lessons.length
@@ -89,7 +106,8 @@ function createCourse({editor, t, showSource}) {
   function mode(active) {
     $('#lesson').hidden = !active
     $('#catalog').hidden = active
-    $('#practice').setAttribute('aria-current', active ? 'location' : 'false')
+    $('#practice').setAttribute('aria-current', active && chapter === '#learn' ? 'location' : 'false')
+    $('#challenges').setAttribute('aria-current', active && chapter === '#challenges' ? 'location' : 'false')
     $('#browse').setAttribute('aria-current', active ? 'false' : 'location')
     $('#playground').classList.toggle('learning', active)
     feedback.hidden = true
@@ -99,11 +117,13 @@ function createCourse({editor, t, showSource}) {
   function choose(i) {
     current = lessons[i]
     index = i
+    sets.get(chapter).index = i
     save('step', i)
     $('#hint').open = $('#answer').open = false
     mode(true)
     render()
-    showSource('step-' + (i + 1) + '.jhp', drafts.get(i) ?? current.before + current.start + current.after)
+    const name = chapter === '#learn' ? 'step-' : 'challenge-'
+    showSource(name + (i + 1) + '.jhp', drafts.get(i) ?? current.before + current.start + current.after)
   }
 
   next.onclick = () => {
@@ -148,13 +168,13 @@ function createCourse({editor, t, showSource}) {
 
   // The extra calls check a different input. Hide their output on the
   // happy path and explain the appended source if it fails.
-  function grade(data, errorLine) {
+  function grade(data, errorLine, code) {
     const ok = !data.error && data.status === (current.proof ? null : 0)
     const expected = current.expected + current.extra
     const output = data.output || ''
     if (ok && output === expected) result = 'success'
     else if (errorLine > editor.value.split('\n').length) result = 'probe'
-    else if (!ok) result = current.proof && output.includes('unsolved goal') ? 'hole' : 'error'
+    else if (!ok) result = current.proof && code === 'JH1009' ? 'hole' : 'error'
     else if (current.extra && output.startsWith(current.expected)) result = 'probe'
     else result = 'mismatch'
     let shown = output
@@ -176,12 +196,17 @@ function createCourse({editor, t, showSource}) {
   return {
     get active() { return Boolean(current) },
     get checking() { return current?.proof },
+    get requested() { return requested() },
     async open() {
-      if (!lessons) {
-        const data = await fetch('lessons.json').then(r => r.json())
-        if (!lessons) initialize(data)
+      const hash = location.hash
+      if (!sets.has(hash)) {
+        const file = hash === '#challenges' ? 'challenges.json' : 'lessons.json'
+        const data = await fetch(file).then(r => r.json())
+        if (!sets.has(hash)) sets.set(hash, {lessons: data})
       }
-      if (location.hash === '#learn' && !current) choose(index)
+      if (location.hash !== hash || (current && chapter === hash)) return
+      if (chapter !== hash) initialize(hash)
+      choose(index)
     },
     close() {
       current = null

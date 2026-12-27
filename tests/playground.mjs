@@ -66,6 +66,47 @@ for (const [i, e] of exercises.entries()) {
     assert.equal(starter.status, 0)
   }
 }
+const challenges = JSON.parse(read('challenges.json'))
+assert.equal(challenges.length, 6)
+for (const [i, e] of challenges.entries()) {
+  for (const words of [e.title, e.task, e.hint, e.why]) {
+    assert(words[0] && words[1] && words[0] !== words[1])
+  }
+  const mode = e.proof ? 'check' : 'run'
+  const name = 'examples/challenge-' + (i + 1) + '.jhp'
+  const attempt = text => compile({name, mode, source: text + '\n' + e.probe})
+  const completed = e.before + e.answer + e.after
+  const solution = await attempt(completed)
+  assert.deepEqual(solution, {output: e.expected + e.extra, error: 0, status: e.proof ? null : 0}, name)
+  const starter = await attempt(e.before + e.start + e.after)
+  assert.notDeepEqual(starter, solution, name)
+  if (i < 3) {
+    assert.equal(starter.error, 0, name)
+    assert.equal(starter.status, 0, name)
+    assert(!starter.output.startsWith(e.expected), name)
+  } else {
+    assert.equal(starter.error, 1, name)
+    if (i === 3) assert.match(starter.output, /counterexample: price\(count = 6\)\n  result = 48/)
+    if (i === 4) assert.match(starter.output, /counterexample: flip\(a = \[/)
+    if (i === 5) {
+      assert(e.proof)
+      assert.match(starter.output, /try by contract/)
+      assert.match(starter.output, /\[JH1009\]/)
+      for (const incorrect of [
+        completed.split('theorem twice')[0],
+        completed.replace('flip(flip(a)) == a', 'a == a').replace('by contract', 'by refl'),
+        completed.replace('[a[2], a[1], a[0]]', 'a').replace('a[2 - i]', 'a[i]')
+      ]) {
+        assert((await attempt(incorrect)).error, incorrect)
+      }
+    } else {
+      // A plausible printed result cannot replace a checked contract.
+      const ordinary = i === 3 ? 'fn price(n) = n * 7\nprintln(7, 42)' :
+        'fn flip(a) = [a[2], a[1], a[0]]\nprintln(flip([1, 2, 3]))'
+      assert((await attempt(ordinary)).error, name)
+    }
+  }
+}
 console.log('Practice exercises, additional inputs and theorem guards passed')
 
 const examples = JSON.parse(read('examples.json'))

@@ -179,11 +179,23 @@ jihoop learn --ko 2 --try 'n * n'
 jihoop learn 6 --solution | jihoop check --goals -
 ```
 
+더 연습하려면 축제에 도전해 보세요. 배열로 등불을 밝히고 춤에 점수를 매긴
+다음, 빈자리가 없을 때를 `?`로 처리합니다. 4단계에서 Enter를 누르면 왜
+여섯 명에게 48원을 받았는지 확인할 수 있습니다. 요금을 고친 뒤에는 등불 세 개의
+순서를 뒤집고, 두 번 뒤집으면 어떤 입력이든 원래대로 돌아온다고 증명해 봅니다.
+
+```sh
+jihoop learn --ko challenge --list
+jihoop learn --ko challenge 4
+jihoop learn --ko challenge 4 --try 'count * 7'
+jihoop learn --ko challenge 6 --solution | jihoop check --goals -
+```
+
 - `:hint`는 힌트를, `:show`는 풀이 예시를 보여 줍니다. `:quit`로 나가면
   다음에 이어서 할 명령어가 나옵니다. 진행 상황을 파일로 남기지 않습니다.
 - `--source`와 `--solution`은 각각 처음 코드와 풀이를 완전한 파일 형태로
   출력합니다. `--try`는 한 번만 검사하고 틀렸으면 종료 상태 1을 돌려줍니다.
-- 처음 다섯 단계는 내 컴퓨터에서 직접 코드를 실행합니다. 마지막 단계는
+- 각 실습의 처음 다섯 단계는 내 컴퓨터에서 직접 코드를 실행합니다. 마지막 단계는
   증명을 검사합니다. 매번 별도의 프로세스로 검사해서 오류가 나도 연습을
   이어 갈 수 있습니다. 다른 입력에서도 맞는지 확인하는 문제도 있습니다.
 - 한국어 환경에서는 자동으로 한국어가 선택됩니다. `--ko`와 `--en`으로
