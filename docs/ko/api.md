@@ -271,7 +271,7 @@ release(mem)
 - 스트림 한도에는 큰따옴표, 쉼표, 따옴표 안의 줄바꿈 바이트를 모두 포함하며
   레코드 끝의 줄바꿈은 제외합니다. 한도를 넘으면 `RecordTooLong`입니다.
   따옴표가 잘못되면 `QuoteInField`, `UnterminatedQuote`, `InvalidDelimiter`
-  중 하나를 반환합니다. 시스템 오류는 `ReadFailed(code)`, 리더가 없으면
+  중 하나를 반환합니다. 시스템 오류는 `CsvReadFailed(code)`, 리더가 없으면
   `InvalidReader`입니다. 오류가 나면 읽기가 중단됩니다. 정상적으로 입력을
   모두 읽은 경우에만 `EndOfCsv`가 나옵니다.
 

@@ -265,7 +265,7 @@ release(mem)
 - The stream limit counts encoded bytes in a record, including quotes,
   commas and quoted newlines. It excludes the outer line ending.
   `RecordTooLong` indicates overflow. `QuoteInField`, `UnterminatedQuote`
-  and `InvalidDelimiter` report malformed quoting. `ReadFailed(code)`
+  and `InvalidDelimiter` report malformed quoting. `CsvReadFailed(code)`
   reports a system error. A missing reader gives `InvalidReader`.
   All errors stop the reader. Only `EndOfCsv` signals normal completion.
 
