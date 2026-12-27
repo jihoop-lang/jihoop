@@ -43,6 +43,10 @@ In `run`, `check`, `build` and `emit-core`, replace the filename with `-e CODE`
 or `-`. With `-e` the program can read standard input. With `-` the compiler
 reads it through the end of the stream. The source name in diagnostics and
 `argv[0]` is `<eval>` or `<stdin>`. For `build`, supply `-o` too.
+When redirecting a source file into `-`, keep the output separate.
+The native compiler rejects the same file even under another hard link.
+The WASI compiler cannot identify a redirected file. Pass its name directly
+to get the same protection.
 
 These inputs run as standalone files with the installed libraries and
 relative imports from the working directory. They skip project discovery
