@@ -46,6 +46,10 @@ int fseek(FILE *stream, long offset, int origin);
 long ftell(FILE *stream);
 void rewind(FILE *stream);
 size_t fread(void *dest, size_t size, size_t count, FILE *stream);
+size_t fwrite(const void *src, size_t size, size_t count, FILE *stream);
+#if defined(__linux__) || defined(__APPLE__)
+FILE *open_memstream(char **bufp, size_t *sizep);
+#endif
 #endif
 
 #endif

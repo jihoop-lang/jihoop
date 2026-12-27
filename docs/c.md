@@ -276,10 +276,20 @@ are limited to source builds, without native object inputs. The `-c`
 driver still accepts external variadic prototypes using the platform ABI.
 
 On native targets, [file streams](../tests/c/streams.c) support `fopen`, `freopen`,
-`fclose`, `fread`, `fseek`, `ftell` and `rewind`. Use `wx` to avoid overwriting
+`fclose`, `fread`, `fwrite`, `fseek`, `ftell` and `rewind`. Use `wx` to avoid overwriting
 a file. Output is unbuffered. Inspect status with `ferror` and `feof` and
 reset it with `clearerr`. Linux and macOS provide `realpath(path, NULL)` and return a buffer
 owned by the caller. Linux uses `/proc/self/fd`. Release the result with `free`.
+
+On Linux and macOS, [`open_memstream(&data, &n)`](../tests/c/memstream.c)
+creates a write-only stream. You can mix `fprintf`, `vfprintf`, `fputc`
+and `fwrite`, seek to an earlier position to edit bytes or seek forward
+to leave a zero-filled gap. After `fflush` or `fclose`, read the first `n`
+bytes from `data`. A later write can move the buffer. The trailing zero
+at the end of the stream is outside its contents. After closing the stream,
+call `free(data)` when you finish reading it. The bundled allocator limits
+a stream to 1 GiB including that zero. The independent Jihoop translator
+uses this API to emit declarations before the functions that use them.
 
 ## Language and library limits
 

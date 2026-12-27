@@ -280,11 +280,20 @@ Jihoop이 개입하지 않도록 신뢰할 수 있는 시스템 컴파일러와 
 외부 가변 인자 함수의 원형에는 플랫폼 ABI를 적용합니다.
 
 네이티브 타깃의 [파일 스트림](../../tests/c/streams.c)은 `fopen`, `freopen`, `fclose`,
-`fread`, `fseek`, `ftell`, `rewind`를 지원합니다. 기존 파일을 덮어쓰지
+`fread`, `fwrite`, `fseek`, `ftell`, `rewind`를 지원합니다. 기존 파일을 덮어쓰지
 않으려면 `wx` 모드를 사용하세요. 출력은 버퍼를 쓰지 않습니다. `ferror`와
 `feof`로 상태를 확인하고 `clearerr`로 초기화합니다. 리눅스와 macOS에서는
 `realpath(path, NULL)`을 지원합니다. 리눅스에서는 `/proc/self/fd`를 사용합니다. 반환된 버퍼는
 호출자가 `free`로 해제하세요.
+
+리눅스와 macOS에서는 [`open_memstream(&data, &n)`](../../tests/c/memstream.c)으로
+메모리에 쓰는 스트림을 엽니다. `fprintf`, `vfprintf`, `fputc`, `fwrite`를
+섞어 쓰거나 이전 위치로 돌아가 값을 고칠 수 있습니다. 끝을 넘어 이동하면
+빈 곳을 0으로 채웁니다. `fflush`나 `fclose` 후 `data`에서 앞의 `n`바이트를
+읽으세요. 다시 쓰면 버퍼 주소가 바뀔 수 있습니다. 스트림 끝에 덧붙이는
+0은 내용에 포함되지 않습니다. 스트림을 닫고 결과를 다 쓰면 `free(data)`로
+해제하세요. 기본 할당기에서는 끝의 0까지 합쳐 1 GiB가 한도입니다.
+독립 부트스트랩 변환기도 이 API를 이용해 함수 본문보다 선언을 먼저 출력합니다.
 
 ## 언어와 라이브러리의 범위
 
