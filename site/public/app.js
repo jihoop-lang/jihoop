@@ -138,7 +138,7 @@ const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
   .map(el => 'examples/' + (el.dataset.file || el.value) + '.jhp'))
 const course = createCourse({editor, t, showSource})
 const checking = () => course.checking || proofs.has(current)
-let reports, checked = false, failedLine = 0, diagnostic = ''
+let reports, checked = false, failedLine = 0, hintCode = ''
 let hints, loadingHints
 
 function goToLine(line) {
@@ -159,10 +159,10 @@ function showFailure() {
   failure.hidden = !failedLine
   failure.textContent = t('Go to error on line ' + failedLine, failedLine + '행의 오류로 이동')
   const tip = $('#tip')
-  const topic = diagnostic && hints?.find(h => diagnostic.startsWith(h.prefix) && diagnostic.includes(h.part))
+  const topic = hintCode && hints?.[hintCode]
   tip.hidden = !topic
-  tip.textContent = topic ? t(...topic.text) : ''
-  if (diagnostic && !loadingHints) {
+  tip.textContent = topic ? t(...topic) : ''
+  if (hintCode && !loadingHints) {
     loadingHints = fetch('hints.json').then(r => r.json()).then(data => {
       hints = data
       // A different file or language might be active by now.
@@ -267,7 +267,7 @@ function proofPanel() {
 function clearCheck() {
   checked = false
   failedLine = 0
-  diagnostic = ''
+  hintCode = ''
   showFailure()
   proofPanel()
 }
@@ -399,9 +399,10 @@ function execute(view = false) {
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
     checked = !data.error && !data.status
     if (data.error === 1) {
-      const header = data.output.match(/^([^\n]+):(\d+):\d+: error: (.*)$/m)
+      const header = data.output.match(/^([^\n]+):(\d+):\d+: error: /m)
       if (header) {
-        diagnostic = header[3]
+        // Look up the compiler's code beside the caret, independent of the wording.
+        hintCode = data.output.match(/^  \| .*\n  \| [ \t]*\^ \[(JH\d{4})\]$/m)?.[1] || ''
         if (header[1] === current) failedLine = Number(header[2])
         else {
           const notes = data.output.matchAll(/^([^\n]+):(\d+):\d+: note: while checking /gm)
@@ -415,7 +416,7 @@ function execute(view = false) {
       data.output = course.grade(data, failedLine)
       if (failedLine > editor.value.split('\n').length) {
         failedLine = 0
-        diagnostic = ''
+        hintCode = ''
       }
     }
     showFailure()

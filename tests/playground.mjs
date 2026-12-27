@@ -18,23 +18,23 @@ async function compile(data) {
 }
 
 const guidance = JSON.parse(read('hints.json'))
-for (const h of guidance) {
-  assert(h.prefix || h.part)
-  assert(h.text[0] && h.text[1] && h.text[0] !== h.text[1])
+for (const [code, [en, ko]] of Object.entries(guidance)) {
+  assert.match(code, /^JH\d{4}$/)
+  assert(en && ko)
 }
-for (const [source, en, ko] of [
-  ['println(f"{}")', 'literal {', '중괄호'],
-  ['let a = 3\na += 1', 'declaration line', '처음 선언한 줄'],
-  ['if 1 { println(2) }', 'n != 0', 'n != 0'],
-  ['println(true + 1)', 'both operands', '연산자 양쪽'],
-  ['let score = 42\nprintln(scroe)', 'spelling', '대소문자'],
-  ['theorem twice(b: Bool) -> !(!b) == b by ?', 'remains to prove', '증명할 내용']
+for (const [source, code, en, ko] of [
+  ['println(f"{}")', 'JH1032', 'literal {', '중괄호'],
+  ['let a = 3\na += 1', 'JH1002', 'declaration line', '처음 선언한 줄'],
+  ['if 1 { println(2) }', 'JH1007', 'n != 0', 'n != 0'],
+  ['println(true + 1)', 'JH1006', 'both operands', '연산자 양쪽'],
+  ['let score = 42\nprintln(scroe)', 'JH1001', 'spelling', '대소문자'],
+  ['theorem twice(b: Bool) -> !(!b) == b by ?', 'JH1009', 'remains to prove', '증명할 내용']
 ]) {
   const result = await compile({source, mode: 'check'})
   assert.equal(result.error, 1, source)
-  const header = result.output.match(/: error: (.*)$/m)[1]
-  const topic = guidance.find(h => header.startsWith(h.prefix) && header.includes(h.part))
-  assert(topic && topic.text[0].includes(en) && topic.text[1].includes(ko), header)
+  assert.equal(result.output.match(/^  \| [ \t]*\^ \[(JH\d{4})\]$/m)?.[1], code, result.output)
+  const topic = guidance[code]
+  assert(topic && topic[0].includes(en) && topic[1].includes(ko), code)
 }
 const exercises = JSON.parse(read('lessons.json'))
 assert.equal(exercises.length, 6)

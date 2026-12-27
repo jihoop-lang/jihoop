@@ -68,9 +68,10 @@ proofs use a `learn-` prefix so that existing links to the parameterized
 module `switch` keep their meaning.
 
 [advice.jhp](../compiler/learn/advice.jhp) provides the same hints to the
-terminal and `hints.json`. The playground matches the first compiler error
-header. A program printing text that resembles an error never triggers
-a hint. Only lines in the visible source get an editor link.
+terminal and `hints.json`. The playground reads the optional `[JH…]` code
+beside the compiler's caret. Rewording a message leaves the hint intact.
+New errors can omit a code. A missing translation uses the English hint.
+Program output never triggers a hint. Only visible lines get an editor link.
 
 ## Write a chapter
 

@@ -123,7 +123,9 @@ run again to see `7`.
 
 Use `--ko` or `--en` with `run`, `check`, `build`, `emit-core` or `eval`
 to get a short explanation after common Jihoop diagnostics. The original
-English message and source location stay available. The prompt and
+English message and source location stay available. A code beside the
+caret, such as `[JH1002]` for an assignment to a `let` binding, identifies
+the same help topic in either language. The prompt and
 lessons use their selected language automatically. In the playground,
 choose **Go to error** to select the line in your program.
 
