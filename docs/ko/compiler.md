@@ -25,6 +25,7 @@
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | 선언별 작업량과 합계를 표준 오류로 출력합니다. |
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 네이티브 실행 파일을 만듭니다. |
+| `out/jihoop build -g examples/tree.jhp -o out/tree` | 리눅스 디버거에서 [소스를 한 줄씩 따라갑니다](#리눅스-실행-파일-디버깅). |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [C 소스를 컴파일](c.md)해 네이티브 실행 파일을 만듭니다. |
 | `out/jihoop cc -E examples/c/arithmetic.c` | 헤더를 포함하고 매크로를 확장한 뒤 C 토큰을 출력합니다. |
 | `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | 편집할 수 있는 [헤더 가져오기](c.md#c-헤더-가져오기) 목록을 만듭니다. |
@@ -170,6 +171,34 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
   `run -O3 --runtime-errors`로 실행할 수도 있습니다. C 입력, 오브젝트
   파일 출력, `--pcc` 없이 Jihoop 프로그램에 사용하세요. 표준 라이브러리의
   해당 모듈이 없거나 함수 프레임에 16워드보다 적게 남으면 기존 트랩을 씁니다.
+
+## 리눅스 실행 파일 디버깅
+
+[tree.jhp](../../examples/tree.jhp)의 재귀 호출을 따라가려면 `-g`로 빌드하고
+`eval`에 중단점을 설정하세요. GDB가 있는 리눅스 환경에서 다음을 실행합니다.
+
+```sh
+out/jihoop build -g examples/tree.jhp -o out/tree
+gdb -ex 'break eval' -ex run -ex bt out/tree
+```
+
+GDB가 `match *e`에서 멈추고 호출 스택에 `main`에서 호출한 줄이 보입니다.
+`next`로 다음 줄까지 실행하고 `continue`로 다음 호출까지 진행하세요.
+`quit`로 종료합니다. 같은 실행 파일의 주소를 알고 있다면
+`addr2line -f -e out/tree ADDRESS`로 함수와 파일, 줄 번호를 확인할 수 있습니다.
+
+- `build -g`와 `cc -g`는 x86-64와 AArch64 리눅스 실행 파일에 ELF 함수 심벌과
+  DWARF 4 소스 줄 정보를 추가합니다. 프로젝트 진입점은 `build --project -g`로
+  빌드하세요. 컴파일러가 이 섹션들을 직접 작성합니다.
+- 실행 파일에 컴파일한 디렉터리와 소스 경로가 들어갑니다. 해당 소스 파일을
+  보관하세요. `-g`를 생략하면 기존의 작은 실행 파일을 얻습니다.
+  이 옵션은 기계어와 메모리에 적재할 주소를 바꾸지 않습니다.
+- 처음에는 기본값인 `-O0`를 권장합니다. `-O3`에서는 명령어 결합, 인라이닝,
+  코드 제거로 중단점이 다른 줄에 걸릴 수 있습니다. 여러 특수화가 같은
+  함수 이름을 쓸 수도 있습니다.
+- 이번에 컴파일한 소스의 위치를 기록합니다. 지역 변수와 타입 정보, 미리
+  빌드한 오브젝트와 아카이브의 소스 줄은 포함하지 않습니다.
+  `-c`나 `--pcc`와 함께 `-g`를 쓸 수 없습니다.
 
 ## 대화형 입력
 
@@ -844,6 +873,6 @@ tinyasm 리비전 `9cb46cd`(Apache-2.0)를 바탕으로 이식했습니다.
 타입 인자는 64단계까지 중첩할 수 있습니다. 펼친 타입 적용 이름은 1 MiB 이하로
 제한됩니다. 식의 깊이는 최대 128이며 한 함수의 가상 슬롯은 최대 1 MiB를
 차지합니다. 네이티브 재귀는 프로세스 스택에도 의존합니다. 기본 생성기는 스택
-슬롯을 사용합니다. [최적화](optimization.md)는 직접 켜야 합니다. 디버그 정보는
-지원하지 않습니다. 컴파일 타임 자원 한도와 포인터 규칙은
+슬롯을 사용합니다. [최적화](optimization.md)는 직접 켜야 합니다.
+컴파일 타임 자원 한도와 포인터 규칙은
 [언어 가이드](language.md)를 참고하세요.

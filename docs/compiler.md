@@ -25,6 +25,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check --cubical-stats tests/kernel.jhp` | Write per-declaration work and totals to standard error. |
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a native executable. |
+| `out/jihoop build -g examples/tree.jhp -o out/tree` | [Step through source lines](#debug-a-linux-executable) in a Linux debugger. |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [Compile C](c.md) to a native executable. |
 | `out/jihoop cc -E examples/c/arithmetic.c` | Print expanded C tokens after includes and macro substitution. |
 | `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | Generate an editable list of [header imports](c.md#import-a-c-header). |
@@ -176,6 +177,34 @@ an extra hint, or look up `jihoop doc JH1013`.
   without C inputs, object output or `--pcc`. The ordinary trap remains
   available when the standard library helper is missing or a function
   has less than 16 words of frame space left.
+
+## Debug a Linux executable
+
+To follow the recursive calls in [tree.jhp](../examples/tree.jhp), build
+with `-g` and set a breakpoint in `eval`. On a Linux host with GDB, run
+
+```sh
+out/jihoop build -g examples/tree.jhp -o out/tree
+gdb -ex 'break eval' -ex run -ex bt out/tree
+```
+
+GDB stops at `match *e`. The backtrace shows the call from `main`.
+Use `next` to advance a line, `continue` to reach another call and `quit`
+to leave. With an address from the same executable, `addr2line -f -e out/tree ADDRESS`
+prints the function, file and line.
+
+- `build -g` and `cc -g` add ELF function symbols and DWARF 4 line
+  information for x86-64 and AArch64 Linux executables. For the project
+  entry use `build --project -g`. The compiler writes the sections itself.
+- The executable records the compilation directory and source paths.
+  Keep the corresponding sources available. Omit `-g` for the usual
+  compact output. The option leaves instructions and load addresses unchanged.
+- Start with the default `-O0`. With `-O3`, combined instructions, inlining
+  and removed code can change where a breakpoint lands. Multiple
+  specializations can have the same name.
+- The tables cover sources compiled in this invocation. They omit local
+  variables and types. Prebuilt objects and archives contribute no source
+  lines. `-c` and `--pcc` do not support `-g`.
 
 ## Interactive prompt
 
@@ -887,5 +916,5 @@ name is limited to 1 MiB.
 Expression depth is limited to 128 and a function's virtual slots occupy
 at most 1 MiB. Native recursion also depends on the process stack.
 The default emitter uses stack slots. [Optimization](optimization.md)
-is opt-in. Debug information is unavailable. See [the language guide](language.md)
+is opt-in. See [the language guide](language.md)
 for the compile-time resource budget and pointer rules.
