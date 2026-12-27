@@ -1,0 +1,108 @@
+group contract-tactic "Reuse checked contracts for nested calls and fixed arrays" {
+    before { needs jproof }
+    test guards "Discharge the second guard using evidence from the first verified call and replay both" {
+        write "${tmp}/twice.jhp" `verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+= n + 1
+theorem twice(n: Int64, safe: n < 9223372036854775806) -> next(next(n)) == n + 2 by contract
+theorem monotone(n: Int64, hi: n < 30) -> n < next(n) <= 30 by contract
+`
+        exec "${bin}" "fmt" "--check" "${tmp}/twice.jhp"
+        exec "${bin}" "check" "--trust-summary" "--cubical-proof" "${tmp}/p" "${tmp}/twice.jhp"
+            stderr "trust twice rules=omega,integer,vc\ntrust monotone rules=omega,integer,vc\n"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/twice.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" stdout "checked cubical theorems: 2\nmatched expected cubical goals\n"
+        exec "${bin}" "check" "--deny-trust" "omega" "${tmp}/twice.jhp" status 1 diagnostic "depends on denied rule omega"
+        exec "${bin}" "check" "--deny-trust" "integer" "${tmp}/twice.jhp" status 1 diagnostic "depends on denied rule integer"
+        exec "${bin}" "check" "--deny-trust" "vc" "${tmp}/twice.jhp" status 1 diagnostic "depends on denied rule vc"
+    }
+    test scope "Check the imported implementation even with a local declaration of the same name" {
+        write "${tmp}/lib.jhp" `pub verified fn first(a: [2]i64) -> i64 ensures result == a[0] = a[0]
+verified fn secret(n: i64) -> i64 ensures result == n = n
+pub def hide(n: Int64) = secret(n)
+`
+        write "${tmp}/use.jhp" `import "lib.jhp" as lib
+verified fn first(a: [2]i64) -> i64 ensures result == a[1] = a[1]
+theorem imported(n: Int64) -> lib.first([-42, n]) == -42 by contract
+theorem both(a: [2]Int64) -> [lib.first(a), first(a)] == a by contract
+`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/use.jhp"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/use.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" contains "matched expected cubical goals"
+        write "${tmp}/private.jhp" `import "lib.jhp" as lib
+theorem privateCall(n: Int64) -> lib.hide(n) == n by contract`
+        exec "${bin}" "check" "${tmp}/private.jhp" status 1 diagnostic "contract needs a visible verified function"
+    }
+    test calls "Count distinct applications once, accepting exactly eight and rejecting a ninth" {
+        script `let body = "verified fn keep(n: i64) -> i64 ensures result == n = n\ntheorem chain(n: Int64) -> "
+var call = "n"
+for i in range(9) {
+    call = "keep({call})"
+    if i >= 7 { write_text(args[i - 7], body + "[{call}, {call}] == [n, n] by contract") }
+}` "${tmp}/eight.jhp" "${tmp}/nine.jhp"
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/eight.jhp"
+        exec "out/jproof" "${tmp}/p" stdout "checked cubical theorems: 1\n"
+        exec "${bin}" "check" "${tmp}/nine.jhp" status 1 diagnostic "up to eight signed scalar or fixed-array calls"
+    }
+    test editor "Offer the verified edit only when all components follow from the contracts" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/flip.jhp"
+let f = "verified fn flip(a: [2]i64) -> [2]i64 ensures result == [a[1], a[0]] = [a[1], a[0]]\n"
+let yes = "theorem twice(a: [2]Int64) -> flip(flip(a)) == a by ?"
+let no = "theorem wrong(a: [2]Int64) -> flip(a) == a by ?"
+let hole = l.span(1, yes.find("?"), len(yes))
+let msgs = l.session(bin, [l.opened(uri, f + yes), l.actions(1, uri, hole),
+    l.changed(uri, 2, [{"range": hole, "text": "contract"}]),
+    l.changed(uri, 3, [{"text": f + no}]), l.actions(2, uri, l.span(1, no.find("?"), len(no)))])
+assert(l.result(msgs, 1)[0].edit.changes[uri] == [{"range": hole, "newText": "contract"}], str(msgs))
+assert(l.diagnostics(msgs, uri)[1].diagnostics == [])
+assert(l.result(msgs, 2) == [])`
+    }
+    test denied "Skip an unavailable rule in the suggestion" {
+        exec "${bin}" "check" "--deny-trust" "omega" "-e" `verified fn flip(a: [2]i64) -> [2]i64 ensures result == [a[1], a[0]] = [a[1], a[0]]
+theorem twice(a: [2]Int64) -> flip(flip(a)) == a by ?`
+            status 1 diagnostic "unsolved goal (replace ? with a tactic)"
+    }
+}
+group contract-tactic-errors "Require every premise, including guards of intermediate calls" {
+    before { needs build }
+    each { exec "${bin}" "check" "--lib" "-e" "${source}" expect }
+    case ask "Suggest the tactic for goals about open calls"
+        `verified fn flip(a: [2]i64) -> [2]i64 ensures result == [a[1], a[0]] = [a[1], a[0]]
+theorem first(a: [2]Int64) -> flip(a)[0] == a[1] by ?`
+        status 1 diagnostic "try by contract to use the verified calls in this goal"
+    case initial "Require the original guard before projecting any postcondition"
+        `verified fn next(n: i64) -> i64 requires n < 10 ensures result == n + 1 = n + 1
+theorem bad(n: Int64) -> next(n) == n + 1 by contract`
+        status 1 diagnostic "could not prove the precondition of next"
+    case intermediate "Do not use a postcondition to justify its own guard"
+        `verified fn next(n: i64) -> i64 requires n < 10 ensures result == n + 1 = n + 1
+theorem bad(n: Int64, h: n < 10) -> next(next(n)) == n + 2 by contract`
+        status 1 diagnostic "could not prove the precondition of next"
+    case wrong "Check the last element after proving the first"
+        `verified fn swap(a: [2]i64) -> [2]i64 ensures result == [a[1], a[0]] = [a[1], a[0]]
+theorem bad(a: [2]Int64) -> swap(a) == [a[1], a[1]] by contract`
+        status 1 diagnostic "no linear refutation"
+    case weak "Only use the specified behavior of a verified implementation"
+        `verified fn keep(n: i64) -> i64 ensures result >= n = n
+theorem bad(n: Int64) -> keep(n) == n by contract`
+        status 1 diagnostic "no linear refutation"
+    case unsound "Reject a false contract before its theorem can use it"
+        `verified fn keep(n: i64) -> i64 ensures result > n = n
+theorem bad(n: Int64) -> keep(n) > n by contract`
+        status 1 diagnostic "could not prove integer postcondition"
+    case shadow "Do not invent a certificate that is shadowed by a parameter"
+        `verified fn keep(n: i64) -> i64 ensures result == n = n
+theorem bad(certificate: Bool, n: Int64) -> keep(n) == n by contract`
+        status 1 diagnostic "contract needs the built-in certificate"
+    case closed "Use reflexivity when the checked model already computed the answer"
+        `verified fn keep(n: i64) -> i64 ensures result == n = n
+theorem bad: keep(1) == 1 by contract` status 1 diagnostic "try refl for a closed calculation"
+    case other "Exclude dependent pairs and unrelated Boolean terms"
+        `theorem bad(b: Bool) -> !b == b by contract` status 1 diagnostic "contract expects a fixed Int64 array or an arithmetic goal"
+    case extra "Do not consume a later step"
+        `verified fn keep(n: i64) -> i64 ensures result == n = n
+theorem bad(n: Int64) -> keep(n) == n by { contract; refl }`
+        status 1 diagnostic "no goals left"
+}

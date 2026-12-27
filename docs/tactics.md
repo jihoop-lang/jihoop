@@ -81,6 +81,34 @@ theorem bound(x: MathInt, h: x < 4) -> x <= 3 by omega
 theorem byte(x: UInt8) -> 0 <= x by bv_decide
 ```
 
+## Reuse a verified function
+
+A ticket number goes up by one at the door and again at the seat. What
+can we say after both steps? Give `next` a contract and use `by contract`
+to prove the result for every allowed starting number.
+
+```jihoop check
+verified fn next(n: i64) -> i64
+    requires n < 100
+    ensures result == n + 1
+= n + 1
+
+theorem twice(n: Int64, room: n < 99) -> next(next(n)) == n + 2 by contract
+```
+
+Try changing `n < 99` to `n < 100`. The first call still fits, but if
+`n` is 99 the second call would receive 100. The checker shows the
+precondition it could not prove. You can replace `contract` with `?`
+to ask for a tactic.
+
+`contract` collects up to eight distinct visible calls on signed words
+and fixed arrays. It proves the guards from the inside out and reuses the
+checked `certificate` of each call. For [an array](kernel.md) it splits
+the goal with `ext` and checks each component with `omega`. If a permutation
+clause needs a word to count, it uses zero. Each proof uses the usual
+arithmetic limits and trust rules. For a different count, a slice or an
+extra premise, write `omega [certificate(...)(...)]` inside a tactic block.
+
 ## Inspect goals and search for lemmas
 
 In the [search example](../examples/proof_search.jhp), line 13 needs a

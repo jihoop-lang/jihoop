@@ -83,6 +83,33 @@ theorem bound(x: MathInt, h: x < 4) -> x <= 3 by omega
 theorem byte(x: UInt8) -> 0 <= x by bv_decide
 ```
 
+## 검증한 함수 다시 쓰기
+
+입구를 지날 때와 좌석에 앉을 때 표 번호가 각각 1씩 커진다고 합시다.
+허용한 모든 시작 번호에 대해 두 단계를 마친 번호가 얼마인지 증명해 보세요.
+`next`에 조건을 적어 두면 `by contract`가 이 조건을 이용합니다.
+
+```jihoop check
+verified fn next(n: i64) -> i64
+    requires n < 100
+    ensures result == n + 1
+= n + 1
+
+theorem twice(n: Int64, room: n < 99) -> next(next(n)) == n + 2 by contract
+```
+
+`n < 99`를 `n < 100`으로 바꿔 보세요. 처음에 99를 넣으면 첫 호출은
+가능하지만 두 번째 호출에는 100이 들어갑니다. 검사기가 증명하지 못한
+사전조건을 보여 줍니다. `contract` 자리에 `?`를 써서 전술을 추천받아도 됩니다.
+
+`contract`는 현재 범위에서 볼 수 있는 부호 있는 정수와 고정 배열 함수의
+호출을 최대 여덟 개까지 모읍니다. 같은 호출은 한 번만 셉니다. 안쪽 호출부터
+사전조건을 증명한 뒤 각 호출의 `certificate`를 이용합니다.
+[배열](kernel.md) 등식은 `ext`로 나누고 `omega`로 각 원소를 확인합니다.
+순열 조건에서 개수를 셀 값이 필요하면 0을 씁니다. 산술 검사의 한도와
+신뢰 규칙은 그대로 적용됩니다. 다른 값의 개수를 세거나 슬라이스나 추가
+가정이 필요하다면 전술 블록 안에 `omega [certificate(...)(...)]`를 직접 씁니다.
+
 ## 목표 확인과 보조정리 검색
 
 [검색 예제](../../examples/proof_search.jhp)의 13행에서는 두 함수 적용 결과를

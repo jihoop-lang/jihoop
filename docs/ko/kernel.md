@@ -254,7 +254,7 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 주고받는 함수까지 계산합니다. 회전 예제의 `closedTurn`은 실제 정수 세
 개를 운반한 결과를 `refl`로 확인합니다. [묶음 예제](../../examples/verified_pack.jhp)는
 부호 있는 최댓값을 넣었을 때 반환한 세 값을 모두 계산합니다. 입력 튜플에서
-원소 하나라도 모르면 `certificate`로 계약을 이용할 수 있습니다.
+원소 하나라도 모르면 [`by contract`](tactics.md#검증한-함수-다시-쓰기)를 써 보세요.
 
 ```jihoop check
 verified fn flip(a: [2]i64) -> [2]i64
@@ -263,14 +263,17 @@ verified fn flip(a: [2]i64) -> [2]i64
 = [a[1], a[0]]
 
 theorem computed: flip([4, -9]) == [-9, 4] by refl
+theorem twice(a: [2]Int64) -> flip(flip(a)) == a by contract
 theorem first(a: [2]Int64) -> flip(a)[0] == a[1] by {
     omega [certificate(flip)(a, 0)]
 }
 ```
 
-첫 증명에서는 주어진 두 값으로 결과를 계산합니다. 두 번째 증명은 임의의
-입력에 대해 계약을 이용합니다. 마지막 인자 `0`은 순열 조건에서 개수를
-셀 정수입니다. 여기서 필요한 두 원소의 등식은 첫 조건에 이미 들어 있습니다.
+`computed`는 주어진 두 값으로 계산합니다. `twice`는 **어떤 두 값이든**
+두 번 뒤집으면 제자리로 돌아온다는 사실을 증명합니다. `first`는 같은
+증명서로 한 원소의 위치를 직접 확인하는 방법을 보여 줍니다. 마지막 인자
+`0`은 순열 조건에서 개수를 셀 정수입니다. 필요한 등식은 첫 조건에 이미
+들어 있습니다.
 
 슬라이스 인자 하나를 길이 `n: Int64`와 스냅샷 `a: Int64 -> Int64`로
 바꿉니다. 포인터 버퍼는 포인터 자리에 스냅샷을 쓰고 명시한 길이 인자를

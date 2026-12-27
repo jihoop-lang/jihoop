@@ -1,0 +1,179 @@
+// Propose ordinary lets, certificate applications, pair extensionality
+// and omega. The checker still has to verify every guard and every leaf,
+// and replay receives no new term or trust rule.
+const CONTRACT_CALLS = 8
+
+struct ContractPlan {
+    calls: [CONTRACT_CALLS]*Term
+    names: [CONTRACT_CALLS]*Token
+    count: i64
+    left: i64
+    seen: [128]*Term
+}
+
+// Only look through the syntax involved in a word claim. In particular,
+// do not harvest calls from underneath binders, opaque proofs or types.
+// Encounter an inner call before any guard which could depend on it.
+fn contract_calls(q: *Logic, p: *ContractPlan, t: *Term, depth: i64) -> bool {
+    if t == null || p.seen[t.node_id & 127] == t { return true }
+    if depth > 96 || p.left == 0 { return false }
+    p.left -= 1
+    spend(q.k)
+    let tag = t.kind
+    if tag == K_INTEGER_MODEL || tag == K_FST || tag == K_SND || tag == K_EMBED {
+        if !contract_calls(q, p, t.a, depth + 1) { return false }
+    } else if tag == K_CASE && t.data == q.compiler.bool_ty && t.c == null {
+        if !contract_calls(q, p, t.a, depth + 1) || !contract_calls(q, p, t.b.a, depth + 1) ||
+            !contract_calls(q, p, t.b.b.a, depth + 1) { return false }
+    } else if tag == K_INTEGER_OP || tag == K_FIELD || tag == K_PAIR {
+        if !contract_calls(q, p, t.a, depth + 1) || !contract_calls(q, p, t.b, depth + 1) { return false }
+    }
+    p.seen[t.node_id & 127] = t
+    if tag != K_INTEGER_MODEL { return true }
+    if known_certificate(t.symbol) == null || !signed_signature(q.compiler, t.symbol.func) { return false }
+    var i = 0
+    while i < p.count {
+        if k_same(q.k, t, p.calls[i]) { return true }
+        i += 1
+    }
+    if i == CONTRACT_CALLS { return false }
+    p.calls[i] = t
+    p.count += 1
+    true
+}
+
+// A transparent definition may have unfolded a private function from
+// another module. Do not introduce a proof the author cannot name.
+fn visible_contract(q: *Logic, site: *Token, g: *Global) -> bool {
+    let name = proof_token(q, site, g.name)
+    let direct = visible_name(name)
+    if direct != null && direct.global == g && named_assumption(q, name) == null { return true }
+    var scope = scope_of(site)
+    while scope != null {
+        var i = 0
+        while i < NAME_BUCKETS {
+            var b = scope.names[i]
+            while b != null {
+                spend(q.k)
+                if b.global == g || (b.alias != null && b.alias.family == null) {
+                    let alias = proof_token(q, site, b.name)
+                    if visible_name(alias) == b && named_assumption(q, alias) == null {
+                        if b.global == g { return true }
+                        var member = b.alias.exports
+                        while member != null {
+                            spend(q.k)
+                            if member.global == g { return true }
+                            member = member.exported
+                        }
+                    }
+                }
+                b = b.next
+            }
+            i += 1
+        }
+        scope = enclosing_module(scope)
+    }
+    false
+}
+
+fn plan_contract(q: *Logic, p: *ContractPlan, site: *Token, wanted: *Term) -> *u8 {
+    if constant_equation(q.k, wanted) && wanted.a.kind == K_SIGMA {
+        var ty = wanted.a
+        var n = 1
+        while ty.kind == K_SIGMA && ty.b.kind == K_WORD_TYPE && n < LIN_VARS {
+            ty = ty.a
+            n += 1
+        }
+        if ty.kind != K_WORD_TYPE { return "contract expects a fixed Int64 array or an arithmetic goal" }
+    } else if !arithmetic_path(q, wanted, true) {
+        return "contract expects a fixed Int64 array or an arithmetic goal"
+    }
+    p.left = 2048
+    if !contract_calls(q, p, wanted.b, 0) || !contract_calls(q, p, wanted.c, 0) {
+        return "contract supports up to eight signed scalar or fixed-array calls, try explicit certificates"
+    }
+    if p.count == 0 { return "contract needs a verified call in the goal, try refl for a closed calculation" }
+    let certificate = proof_token(q, site, "certificate")
+    if named_assumption(q, certificate) != null || visible_name(certificate) != null {
+        return "contract needs the built-in certificate, which is shadowed in this scope"
+    }
+    var i = 0
+    while i < p.count {
+        if !visible_contract(q, site, p.calls[i].symbol) { return "contract needs a visible verified function" }
+        i += 1
+    }
+    null
+}
+
+// Use only earlier receipts when proving a precondition. A receipt is
+// never available to prove the guard for its own call.
+fn contract_arithmetic(q: *Logic, p: *ContractPlan, site: *Token, count: i64) -> *Syntax {
+    let step = syntax(q.compiler, S_TACTIC, proof_token(q, site, "omega"))
+    var link = &step.a
+    var i = 0
+    while i < count {
+        *link = syntax(q.compiler, S_NAME, p.names[i])
+        link = &(*link).next
+        i += 1
+    }
+    tactic_arithmetic(q, step)
+}
+
+fn contract_receipt(q: *Logic, p: *ContractPlan, site: *Token, i: i64, r: *Rewrite) -> *Syntax {
+    let t = p.calls[i]
+    let law = t.symbol.definition.contract.integer
+    let head = proof_call(q, proof_token(q, site, "certificate"), rewrite_global(q, r, t.symbol))
+    let call = syntax(q.compiler, S_CALL, site)
+    call.a = head
+    var link = &call.b
+    var field = t.a
+    while field != null {
+        *link = rewrite_expr(q, r, field.a)
+        if r.attempt.failed { error(site, "could not reconstruct contract arguments, try an explicit certificate") }
+        link = &(*link).next
+        field = field.b
+    }
+    if law.requires != null {
+        *link = contract_arithmetic(q, p, site, i)
+        link = &(*link).next
+    }
+    // A permutation receipt quantifies over a word to count. The
+    // postcondition holds at every word, including zero.
+    if law.permutation != null { *link = syntax(q.compiler, S_WORD, rewrite_number(q, r, 0)) }
+    if call.b == null { return head }
+    call
+}
+
+fn tactic_contract(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
+    let site = step.site
+    var plan = zeroed(ContractPlan)
+    let issue = plan_contract(q, &plan, site, wanted)
+    if issue != null { goal_error(q, site, wanted, issue) }
+    var attempt = zeroed(QuoteAttempt)
+    attempt.remaining = 2048
+    var r = zeroed(Rewrite)
+    r.site = site
+    r.attempt = &attempt
+    var proof: *Syntax = null
+    var link = &proof
+    var i = 0
+    while i < plan.count {
+        let binding = syntax(q.compiler, S_LET, site)
+        binding.name = proof_token(q, site, join(q.k.mem, "$receipt", int_string(q.k.mem, i)))
+        binding.b = contract_receipt(q, &plan, site, i, &r)
+        plan.names[i] = binding.name
+        *link = binding
+        link = &binding.c
+        i += 1
+    }
+    var ty = wanted.a
+    while ty.kind == K_SIGMA {
+        let split = syntax(q.compiler, S_PAIR_PATH, site)
+        split.a = contract_arithmetic(q, &plan, site, plan.count)
+        *link = split
+        link = &split.b
+        ty = ty.a
+    }
+    *link = contract_arithmetic(q, &plan, site, plan.count)
+    proof
+}

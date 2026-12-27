@@ -263,7 +263,7 @@ kernel can evaluate a verified function and its fixed-array callees.
 For example, `closedTurn` in the rotation example checks transport
 on three concrete words by reflexivity. The [packing example](../examples/verified_pack.jhp)
 computes the exact result on the largest signed input. If even one
-element of an input tuple is unknown, use `certificate` instead.
+element is unknown, try [`by contract`](tactics.md#reuse-a-verified-function).
 
 ```jihoop check
 verified fn flip(a: [2]i64) -> [2]i64
@@ -272,15 +272,17 @@ verified fn flip(a: [2]i64) -> [2]i64
 = [a[1], a[0]]
 
 theorem computed: flip([4, -9]) == [-9, 4] by refl
+theorem twice(a: [2]Int64) -> flip(flip(a)) == a by contract
 theorem first(a: [2]Int64) -> flip(a)[0] == a[1] by {
     omega [certificate(flip)(a, 0)]
 }
 ```
 
-The first proof computes with two known values. The second uses the
-contract for an arbitrary input. The final `0` selects the word to count
-for the permutation clause. The first clause already gives the two
-element equations needed here.
+`computed` checks two given values. `twice` proves that reversing **any**
+pair twice gives back the original. `first` shows how to use the same
+certificate explicitly for a single component. Its `0` selects the word
+to count for the permutation clause. The first clause already gives the
+necessary element equations.
 
 Each slice contributes a length `n: Int64` and a snapshot `a: Int64 -> Int64`
 in place of its source argument. A raw buffer uses the snapshot in the
