@@ -121,7 +121,8 @@ const experiments = {
 }
 const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
   .map(el => 'examples/' + (el.dataset.file || el.value) + '.jhp'))
-const checking = () => proofs.has(current)
+const course = createCourse({editor, t, showSource})
+const checking = () => course.checking || proofs.has(current)
 let reports, checked = false, failedLine = 0
 
 function goToLine(line) {
@@ -243,7 +244,7 @@ function edited() {
 }
 
 function controls() {
-  goals.hidden = !/\bby\s*\{/.test(editor.value)
+  goals.hidden = !/\bby\b\s*(?:\{|\?|[a-z])/.test(editor.value)
   goals.disabled = Boolean(running)
   goals.title = t('Show goals at the cursor. Shift-click for all steps.',
     '커서 위치의 목표를 확인합니다. Shift를 누르고 클릭하면 모든 단계가 보입니다.')
@@ -280,6 +281,7 @@ function translate(language) {
   editor.ariaLabel = t('jihoop source code', 'jihoop 소스 코드')
   $('#examples').ariaLabel = t('Examples', '예제')
   moreExamples.ariaLabel = t('More examples', '예제 더 보기')
+  course.render()
   proofPanel()
   controls()
 }
@@ -356,12 +358,17 @@ function execute(view = false) {
   finish(check ? t('Checking…', '검사 중…') : t('Compiling…', '컴파일 중…'))
   running = true
   controls()
-  runner.start({source: editor.value, name: current, mode: check ? 'check' : 'run', goals: view}, data => {
+  const source = course.active && !view ? course.start() : editor.value
+  runner.start({source, name: current, mode: check ? 'check' : 'run', goals: view}, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
     checked = !data.error && !data.status
     const location = data.output?.match(/^([^\n]+):(\d+):\d+: error:/m)
     if (data.error && location?.[1] === current) failedLine = Number(location[2])
+    if (course.active && !view) {
+      data.output = course.grade(data, failedLine)
+      if (failedLine > editor.value.split('\n').length) failedLine = 0
+    }
     proofPanel()
     if (view) {
       const empty = t('Place the cursor on a tactic or Shift-click Goals for all steps.',
@@ -384,7 +391,21 @@ editor.onkeydown = e => {
 }
 editor.oninput = () => {
   runner.stop()
-  drafts.set(current, editor.value)
+  if (course.active) course.edit()
+  else drafts.set(current, editor.value)
+  highlight()
+  clearCheck()
+  finish(edited())
+}
+
+function showSource(filename, source) {
+  runner.stop()
+  current = 'examples/' + filename
+  $('#filename').textContent = filename.split('/').pop()
+  editor.value = source
+  editor.disabled = run.disabled = false
+  editor.setSelectionRange(0, 0)
+  editor.scrollTop = editor.scrollLeft = 0
   highlight()
   clearCheck()
   finish(edited())
@@ -392,39 +413,46 @@ editor.oninput = () => {
 
 function select(button) {
   if (!sources) return
-  runner.stop()
+  if (course.active) course.close()
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
   if (button) moreExamples.value = ''
   const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
-  current = 'examples/' + filename
-  $('#filename').textContent = filename.split('/').pop()
-  editor.value = drafts.get(current) ?? sources[current].trimEnd()
-  editor.setSelectionRange(0, 0)
-  editor.scrollTop = editor.scrollLeft = 0
-  highlight()
-  clearCheck()
-  finish('')
+  const path = 'examples/' + filename
+  showSource(filename, drafts.get(path) ?? sources[path].trimEnd())
   if (!drafts.has(current)) execute()
-  else finish(edited())
 }
 examples.forEach(button => { button.onclick = () => select(button) })
 moreExamples.onchange = () => select()
 $('#restore').onclick = () => {
+  if (course.active) return course.edit(true)
   drafts.delete(current)
   select($('#examples [aria-pressed=true]'))
 }
+
+function navigate() {
+  if (location.hash === '#learn') {
+    course.open().catch(() => {
+      if (location.hash !== '#learn') return
+      runner.stop()
+      finish(t('Could not load the exercises. Try the examples or reload.', '실습을 불러올 수 없어요. 예제를 선택하거나 새로고침해 주세요.'), '', true)
+    })
+  } else if (location.hash === '#playground' || !location.hash) {
+    if (!current || course.active) select($('#examples [aria-pressed=true]'))
+  }
+}
+window.addEventListener('hashchange', navigate)
+navigate()
 fetch('examples.json').then(r => r.json()).then(files => {
   sources = files
-  editor.disabled = run.disabled = moreExamples.disabled = false
-  const requested = new URLSearchParams(location.search).get('example')
-  const option = [...moreExamples.options].find(o => o.value === requested && !o.disabled)
-  if (option) {
-    moreExamples.value = option.value
-    select()
-  } else {
-    select([...examples].find(b => b.dataset.file === requested) || examples[0])
-  }
-}).catch(() => finish(t('Could not load examples. Reload to retry.', '예제를 불러올 수 없어요. 새로고침해 주세요.'), '', true))
+  moreExamples.disabled = false
+  const option = [...moreExamples.options].find(o => o.value === example && !o.disabled)
+  const button = option ? null : [...examples].find(b => b.dataset.file === example) || examples[0]
+  if (option) moreExamples.value = option.value
+  examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
+  if (!course.active && location.hash !== '#learn') select(button)
+}).catch(() => {
+  if (!course.active) finish(t('Could not load examples. Reload to retry.', '예제를 불러올 수 없어요. 새로고침해 주세요.'), '', true)
+})
 
 // A failed download must leave live checks usable.
 fetch('proofs.json').then(r => r.json()).then(data => {

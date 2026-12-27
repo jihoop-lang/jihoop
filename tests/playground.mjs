@@ -17,6 +17,37 @@ async function compile(data) {
   return result
 }
 
+const exercises = JSON.parse(read('lessons.json'))
+assert.equal(exercises.length, 6)
+for (const [i, e] of exercises.entries()) {
+  for (const words of [e.title, e.task, e.hint, e.why]) {
+    assert(words[0] && words[1] && words[0] !== words[1])
+  }
+  const mode = e.proof ? 'check' : 'run'
+  const name = 'examples/step-' + (i + 1) + '.jhp'
+  const attempt = source => compile({name, mode, source: source + '\n' + e.probe})
+  const completed = e.before + e.answer + e.after
+  const solution = await attempt(completed)
+  assert.deepEqual(solution, {output: e.expected + e.extra, error: 0, status: e.proof ? null : 0}, name)
+  const starter = await attempt(e.before + e.start + e.after)
+  assert.notDeepEqual(starter, solution, name)
+  if (e.proof) {
+    assert.match(starter.output, /unsolved goal \(try by decide/)
+    for (const incorrect of [
+      'def flip(on: Bool) = !on',
+      completed.replace('!on', 'on'),
+      completed.replace('flip(flip(on))', 'on')
+    ]) {
+      const invalid = await attempt(incorrect)
+      assert(invalid.error, incorrect)
+    }
+  } else {
+    assert.equal(starter.error, 0, starter.output)
+    assert.equal(starter.status, 0)
+  }
+}
+console.log('Practice exercises, additional inputs and theorem guards passed')
+
 const examples = JSON.parse(read('examples.json'))
 const homepage = read('index.html').toString()
 const menu = new Set(Array.from(homepage.matchAll(/<(?:option value|button data-file)="([^"]+)"/g),

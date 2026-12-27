@@ -46,6 +46,20 @@ Folio, run the following commands and commit the updated
 jbuild build site
 ```
 
+## Practice in the browser
+
+Open `/#learn` in a local preview. The six exercises come from
+[the same definitions](../compiler/learn/course.jhp) as `jihoop learn`.
+[lessons.jhp](lessons.jhp) writes their Korean and English text, starter
+fragments, example answers and additional checks to `lessons.json`. The
+editor accepts a complete program and the worker compiles the extra checks
+with it. Goals inspect the visible text only. A step passes only after a
+successful run with the expected output, or a successful proof check.
+
+Drafts up to 65,536 UTF-16 code units and completion marks use the current
+tab's session storage when available. The browser never runs a restored
+draft automatically. Reset clears the current step and its completion mark.
+
 ## Write a chapter
 
 - Add matching files in [docs](../docs/) and [docs/ko](../docs/ko/).
