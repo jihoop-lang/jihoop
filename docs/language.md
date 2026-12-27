@@ -1217,6 +1217,11 @@ missing from the payload. For example, if
 `None |> map(even)` give `Option(bool)`. A bare `null` gives no type information.
 Type-checking the body happens once for each concrete instance used.
 
+In `let n: i64 = value_or(None, 255u8)`, the fallback selects `u8` and
+the caller widens the result to `i64`. Arithmetic inside a generic
+function still uses the selected width. To use `i64` inside the function,
+pass it explicitly, as in `value_or(i64, None, 255u8)`.
+
 Declare one or more `comptime` function parameters after the ordinary
 parameters. In [map](../lib/std/option.jhp) the parameter
 `comptime f: fn(T) -> U` can change the element type. Pass a function expression or the
