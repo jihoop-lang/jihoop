@@ -299,6 +299,9 @@ row width before using field indices.
   pointer and a byte count. On malformed input it reports `valid = false`,
   U+FFFD and width 1. Empty input has width 0.
   `utf8.decode_slice(bytes)` does the same for a byte slice or `str`.
+  To start at a byte offset, use `utf8.decode_at(bytes, offset)`.
+  An offset outside the slice returns width zero. Starting on a
+  continuation byte returns an invalid scalar with width one.
   `utf8.encode(code, &bytes)` writes one scalar into a `[4]u8` array
   and returns its byte count without a terminator. Invalid scalars
   return 0 and leave the array untouched.
