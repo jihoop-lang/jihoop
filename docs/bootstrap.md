@@ -1,10 +1,22 @@
 # Bootstrap and testing
 
-Use x86-64 or AArch64 Linux for native development. Run all commands below
-from the repository root with [jbuild](https://github.com/jihoop-lang/jbuild)
+To try the language on x86-64 or AArch64 Linux, the checkout already
+has what you need. From its root, run these two commands.
+
+```sh
+./bootstrap/stage1
+out/jihoop learn
+```
+
+The first command builds `out/jihoop` offline with the bundled seed.
+It uses a POSIX shell, common Linux utilities, gzip and SHA-256. The second
+opens six interactive exercises. Use `out/jihoop learn --ko` for Korean.
+
+For the development commands below, put [jbuild](https://github.com/jihoop-lang/jbuild)
 on `PATH`. With sibling checkouts, run `../jbuild/bootstrap` and then
-`export PATH="$PWD/../jbuild/out:$PATH"`. The build uses a POSIX shell, common Linux
-utilities, gzip and SHA-256. The full test suite also uses Jihoop Script (set `JIHOOP_SCRIPT` to override the executable). The first test run fetches the pinned TUI test helpers with Git. Bootstrap remains offline.
+`export PATH="$PWD/../jbuild/out:$PATH"`. The full test suite also uses
+Jihoop Script (set `JIHOOP_SCRIPT` to override the executable). The first
+test run fetches the pinned TUI test helpers with Git.
 
 ## Offline build
 

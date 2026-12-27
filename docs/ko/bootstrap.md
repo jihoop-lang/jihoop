@@ -1,11 +1,22 @@
 # 부트스트랩과 테스트
 
-네이티브 개발 환경은 x86-64 또는 AArch64 리눅스입니다. 아래 명령은 모두 저장소
-최상위에서 실행하세요. [jbuild](https://github.com/jihoop-lang/jbuild)를
-`PATH`에 두세요. 두 저장소가 나란히 있으면 `../jbuild/bootstrap`으로
-첫 실행 파일을 만들고 `export PATH="$PWD/../jbuild/out:$PATH"`를 실행합니다.
-컴파일러 빌드에는 POSIX 셸, 일반적인 리눅스 유틸리티, gzip과
-SHA-256이 필요합니다. 전체 테스트에는 Jihoop Script가 필요합니다. `JIHOOP_SCRIPT`로 실행 파일을 지정할 수 있습니다. 첫 실행 시 Git으로 고정된 TUI 테스트 도구를 가져옵니다. 부트스트랩은 오프라인으로 실행됩니다.
+x86-64나 AArch64 리눅스라면 내려받은 저장소의 최상위 디렉터리에서
+두 줄만 실행해 보세요.
+
+```sh
+./bootstrap/stage1
+out/jihoop learn --ko
+```
+
+첫 명령은 저장소에 포함된 컴파일러로 `out/jihoop`을 오프라인에서 만듭니다.
+POSIX 셸과 일반적인 리눅스 유틸리티, gzip과 SHA-256을 사용합니다.
+두 번째 명령은 터미널에서 한국어 실습 여섯 단계를 시작합니다.
+
+아래 개발 명령을 쓰려면 [jbuild](https://github.com/jihoop-lang/jbuild)를
+`PATH`에 두세요. 두 저장소가 나란히 있으면 `../jbuild/bootstrap`을 실행한 뒤
+`export PATH="$PWD/../jbuild/out:$PATH"`를 실행합니다. 전체 테스트에는
+Jihoop Script가 필요합니다. `JIHOOP_SCRIPT`로 실행 파일을 지정할 수 있습니다.
+첫 실행 시 Git으로 고정된 TUI 테스트 도구를 가져옵니다.
 
 ## 오프라인 빌드
 
