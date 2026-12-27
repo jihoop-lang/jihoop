@@ -1278,6 +1278,22 @@ for a boolean test. `result_or` takes an eagerly evaluated fallback.
 The [division example](../examples/result.jhp) handles both paths with
 a match.
 
+The next stage can also supply the missing type. Here `show` takes a
+`Result(i64, *u8)`, so the successful input needs no error annotation.
+The two lines print `42` and `sold out`.
+
+```jihoop run
+import std.result { Result, Ok, Err, map_ok }
+
+fn twice(n: i64) = n * 2
+fn show(item: Result(i64, *u8)) {
+    match item { Ok(n) => println(n), Err(message) => println(message) }
+}
+
+Ok(21) |> map_ok(twice) |> show
+Err("sold out") |> map_ok(twice) |> show
+```
+
 ### Stop at the first missing value or error
 
 A ticket costs seven credits. Before multiplying, check that enough

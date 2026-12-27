@@ -1272,6 +1272,22 @@ fn main() {
 호출 전에 평가합니다. [나눗셈 예제](../../examples/result.jhp)는 두 경로를
 패턴 매칭으로 처리합니다.
 
+다음 단계에서 빠진 타입을 채울 수도 있습니다. 여기서는 `show`가
+`Result(i64, *u8)`을 받으므로 성공한 입력에 오류 타입을 따로 적을 필요가
+없습니다. 첫 줄에는 `42`가, 다음 줄에는 매진을 뜻하는 `sold out`이 출력됩니다.
+
+```jihoop run
+import std.result { Result, Ok, Err, map_ok }
+
+fn twice(n: i64) = n * 2
+fn show(item: Result(i64, *u8)) {
+    match item { Ok(n) => println(n), Err(message) => println(message) }
+}
+
+Ok(21) |> map_ok(twice) |> show
+Err("sold out") |> map_ok(twice) |> show
+```
+
 ### 값이 없거나 오류가 나면 바로 돌려주기
 
 입장권 한 장은 7원입니다. 가격을 곱하기 전에 좌석 수부터 확인해 볼게요.
