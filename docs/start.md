@@ -128,6 +128,9 @@ lesson offline with `jihoop doc start`.
 
 ## Where to go next
 
+- [Add your own numbers](https://jihoop-lang.github.io/jihoop/?example=learn/total#playground).
+  Enter `12`, `14` and `16` on separate lines, run the program and check
+  the total. What changes when you insert a blank line before `16`?
 - Read the [language guide](language.md) for functions, patterns and memory.
 - Try [proof tactics](tactics.md) to work with goals one step at a time.
 - Explore [paths between types](cubical.md) to see how a proof can carry a computation.

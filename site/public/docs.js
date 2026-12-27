@@ -12,7 +12,12 @@ button.onclick = () => {
   try { localStorage.setItem('jihoop-theme', root.dataset.theme) } catch {}
 }
 
-for (const link of document.querySelectorAll('.folio-locale, .folio-brand, .try')) {
+for (const link of document.querySelectorAll('.folio-locale, .folio-brand, .try, a[href^="https://jihoop-lang.github.io/jihoop/?example="]')) {
+  if (link.search.startsWith('?example=')) {
+    const target = new URL(document.querySelector('.try').href)
+    target.search = link.search
+    link.href = target.href
+  }
   link.addEventListener('click', () => {
     // The homepage has one URL for both languages, including its playground.
     try { localStorage.setItem('jihoop-lang', link.hreflang || root.lang) } catch {}

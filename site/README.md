@@ -35,8 +35,8 @@ can load the compiler and worker. The [Pages workflow](../.github/workflows/page
 tests and publishes this directory on changes to its inputs on `main`.
 Keep asset and worker URLs relative for the `/jihoop/` prefix.
 
-The [builder](builder/) pins a commit of Folio 0.1.0. The build compiles
-Folio with jihoop 0.18.1 and uses Folio's bundled runtime. To test
+The [builder](builder/) pins a commit of Folio 0.3.0. The build compiles
+Folio with jihoop 0.19.0 and uses Folio's bundled runtime. To test
 a sibling checkout, run `FOLIO_DIR=../folio jbuild build site`. After publishing
 Folio, run the following commands and commit the updated
 [lock file](builder/jihoop.lock) with the site changes.
@@ -45,6 +45,16 @@ Folio, run the following commands and commit the updated
 (cd site/builder && ../../out/jihoop update folio)
 jbuild build site
 ```
+
+## Read program input
+
+Try [one number](https://jihoop-lang.github.io/jihoop/?example=learn/input#playground)
+or [a running total](https://jihoop-lang.github.io/jihoop/?example=learn/total#playground).
+Press Run after editing the sample. An empty box gives immediate end of file.
+Other runnable examples have the same collapsible **Program input** field.
+The worker accepts at most 65,536 UTF-8 bytes, adds no newline and starts
+from the first byte on each run. Switching examples or resetting clears
+edits to the input. It never enters a shared link or a saved draft.
 
 ## Practice in the browser
 

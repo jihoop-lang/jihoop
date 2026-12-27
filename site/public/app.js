@@ -11,6 +11,9 @@ if (example.startsWith('script/') || mathExamples.has(example)) {
 const $ = selector => document.querySelector(selector)
 const editor = $('#editor')
 const output = $('#output')
+const inputPanel = $('#program-input')
+const stdin = $('#stdin')
+const inputLimit = 65536
 const run = $('#run')
 const goals = $('#goals')
 const examples = document.querySelectorAll('#examples button')
@@ -295,6 +298,30 @@ function controls() {
     checking() ? t('Check', '검사') : t('Run', '실행')
 }
 
+// Only the active example has input. Each Run reads it again from
+// the beginning. Do not put it in drafts, browser storage or links.
+function describeInput() {
+  if (inputPanel.hidden) return true
+  const raw = stdin.value
+  const bytes = raw.length > inputLimit ? raw.length : new TextEncoder().encode(raw).length
+  const over = bytes > inputLimit
+  inputPanel.classList.toggle('over', over)
+  stdin.setAttribute('aria-invalid', String(over))
+  $('#input-size').textContent = over ? '> 64 KiB' :
+    bytes ? bytes + (bytes === 1 ? t(' byte', '바이트') : t(' bytes', '바이트')) : t('Empty', '비어 있음')
+  $('#input-help').textContent = over ?
+    t('Use at most 65,536 UTF-8 bytes.', 'UTF-8 기준 65,536바이트 이내로 줄여 주세요.') :
+    current === 'examples/learn/total.jhp' ?
+      t('Enter one number per line. The first blank or invalid line ends the sum.',
+        '한 줄에 숫자 하나씩 입력하세요. 빈 줄이나 숫자가 아닌 줄에서 덧셈을 멈춥니다.') :
+    current === 'examples/learn/input.jhp' ?
+      t('Try 42, then 4.2. Clear the box to see the end of input.',
+        '42 다음엔 4.2를 넣어 보세요. 칸을 비우면 입력이 끝난 경우도 볼 수 있어요.') :
+      t('Run reads this text from the start. Switching examples clears it.',
+        '실행할 때마다 처음부터 읽습니다. 예제를 바꾸면 입력한 내용은 지워집니다.')
+  return !over
+}
+
 function translate(language) {
   korean = language === 'ko'
   document.documentElement.lang = language
@@ -323,6 +350,7 @@ function translate(language) {
   editor.ariaLabel = t('jihoop source code', 'jihoop 소스 코드')
   $('#examples').ariaLabel = t('Examples', '예제')
   moreExamples.ariaLabel = t('More examples', '예제 더 보기')
+  describeInput()
   course.render()
   corrections.render()
   showFailure()
@@ -399,11 +427,18 @@ function execute(view = false) {
   if (running) return runner.stop()
   clearCheck()
   const check = Boolean(view) || checking()
+  if (!check && !describeInput()) {
+    inputPanel.open = true
+    stdin.focus()
+    return finish($('#input-help').textContent, '', true)
+  }
   finish(check ? t('Checking…', '검사 중…') : t('Compiling…', '컴파일 중…'))
   running = true
   controls()
   const source = course.active && !view ? course.start() : editor.value
-  runner.start({source, name: current, mode: check ? 'check' : 'run', goals: view}, data => {
+  const request = {source, name: current, mode: check ? 'check' : 'run', goals: view}
+  if (!check && !inputPanel.hidden && stdin.value) request.stdin = stdin.value
+  runner.start(request, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
     checked = !data.error && !data.status
@@ -455,6 +490,13 @@ editor.onkeydown = e => {
     execute(e.shiftKey && !goals.hidden ? goalPosition(false) : false)
   }
 }
+stdin.onkeydown = editor.onkeydown
+stdin.oninput = () => {
+  runner.stop()
+  clearCheck()
+  if (describeInput()) finish(edited())
+  else finish($('#input-help').textContent, '', true)
+}
 editor.oninput = () => {
   runner.stop()
   if (course.active) course.edit()
@@ -464,9 +506,13 @@ editor.oninput = () => {
   finish(edited())
 }
 
-function showSource(filename, source) {
+function showSource(filename, source, sample = '') {
   runner.stop()
   current = 'examples/' + filename
+  inputPanel.hidden = course.active || checking()
+  inputPanel.open = !inputPanel.hidden && Boolean(sample)
+  stdin.value = inputPanel.hidden ? '' : sample
+  describeInput()
   $('#filename').textContent = filename.split('/').pop()
   editor.value = source
   editor.disabled = run.disabled = false
@@ -484,8 +530,11 @@ function select(button) {
   if (button) moreExamples.value = ''
   const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
   const path = 'examples/' + filename
-  showSource(filename, drafts.get(path) ?? sources[path].trimEnd())
-  if (!drafts.has(current)) execute()
+  const sample = button ? '' : moreExamples.selectedOptions[0].dataset.stdin
+  showSource(filename, drafts.get(path) ?? sources[path].trimEnd(), sample)
+  if (sample && !drafts.has(current)) {
+    finish(t('Change the input or press Run to try the sample.', '입력값을 바꾸거나 바로 실행을 눌러 보세요.'))
+  } else if (!drafts.has(current)) execute()
 }
 examples.forEach(button => { button.onclick = () => select(button) })
 moreExamples.onchange = () => select()

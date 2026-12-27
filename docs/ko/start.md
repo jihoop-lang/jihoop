@@ -127,6 +127,9 @@ Windows에서는 PowerShell에서 `jihoop build light.jhp -o light.exe`와
 
 ## 다음에 읽을 글
 
+- [입력한 숫자 더하기](https://jihoop-lang.github.io/jihoop/?example=learn/total#playground)에서
+  `12`, `14`, `16`을 한 줄에 하나씩 입력하고 실행해 합계를 확인하세요.
+  `16` 앞에 빈 줄을 넣으면 어떻게 달라질까요?
 - [언어 가이드](language.md)에서 함수, 패턴, 메모리 사용법을 익혀 보세요.
 - [증명 전술](tactics.md)에서 목표를 한 단계씩 풀어 보세요.
 - [타입 사이의 경로](cubical.md)에서 증명이 어떻게 계산을 담는지 살펴보세요.

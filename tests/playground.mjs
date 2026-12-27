@@ -137,6 +137,8 @@ for (const name of checkOnly) {
 const firstPrograms = {
   first: '[1, 4, 9]',
   moves: '42',
+  input: 'Err(EndOfInput)',
+  total: 'Total: 0',
   parse: '42',
   scoreboard: 'Ada: 42\nLin: 37\nMax: 42',
   receipt: 'Item 1: $12\nItem 2: $11\nItem 3: $19\nTotal: $42',
@@ -181,6 +183,16 @@ for (const [name, source] of Object.entries(examples)) {
     assert.equal(result.output, firstPrograms[name.slice('examples/learn/'.length, -4)] + '\n', name)
   }
   if (name === 'examples/c_import.jhp') assert.equal(result.output, '42 ms\n')
+}
+// Each example receives a fresh stream. No trailing LF is added for the reader.
+for (const [file, stdin, expected] of [
+  ['input', '42', 'Ok(42)'], ['input', '4.2', 'Err(InvalidInteger)'],
+  ['input', '12\0x', 'Err(EmbeddedNul)'], ['input', '', 'Err(EndOfInput)'],
+  ['total', '12\r\n14\n16', 'Total: 42'], ['total', '3\nx\n8', 'Total: 3']
+]) {
+  const name = 'examples/learn/' + file + '.jhp'
+  const result = await compile({name, source: examples[name], stdin})
+  assert.deepEqual(result, {output: expected + '\n', error: 0, status: 0})
 }
 const search = 'examples/proof_search.jhp'
 const view = await compile({mode: 'check', name: search, source: examples[search], goals: {line: 13, column: 5}})
