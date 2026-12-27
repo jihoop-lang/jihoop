@@ -530,6 +530,8 @@ For a wider accumulator, try `fold(bytes, 0, fn(a, b) => a + (b as i64))`.
 To keep only the matches in a writable array, use
 `slice.retain(xs[..], fn n => n > 2)` with `import std.slice`. This moves
 the matches to the front. Use the returned slice for the new length.
+If the test writes through another view, `retain` keeps the value it
+passed to the test. Changes to later elements are visible on their turn.
 
 ### Keep a new slice
 
