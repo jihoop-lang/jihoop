@@ -908,7 +908,9 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
   alive as long as you use the view. Edits to that storage are visible.
   Pass a `str` or a quote to a function expecting `[]u8` to read its
   bytes. For example, `let bytes: []u8 = "A\0B"` gives `[65, 0, 66]`.
-  A byte slice compares with text by content.
+  A byte slice compares with text by content. When a function returns
+  `str` on one path and `[]u8` on another, it infers `[]u8` in either
+  order. The result borrows the bytes and keeps the original length.
 - A list of quotes such as `["Ada", "Lin"]` becomes `[2]str`. An
   untyped parameter in `fn size(s) = s.len` receives a `str` when
   you call `size("Ada")`. An inferred function result, an `if` or a
