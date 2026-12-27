@@ -97,15 +97,15 @@ or the provenance of the starting executable.
 
 Run `./bootstrap/verify` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
-compiler, library, proof sources and bootstrap files at
-[b5fa1e3](https://github.com/jihoop-lang/jihoop/commit/b5fa1e37f12fbe94c5d2597cee7633b11f94e498).
-That commit contains the 0.19.0 compiler source and both 0.18.1 Linux
+project declaration, compiler, library, proof sources and bootstrap files at
+[b791f47](https://github.com/jihoop-lang/jihoop/commit/b791f472c1b5a2b581362c0d7d618aa5b7caf836).
+That commit contains the 0.20.0 compiler source and both 0.19.0 Linux
 seeds. The [comparison script](../bootstrap/compare) runs inside the
 historical tree. Its own previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
-The rebuilt bytes must match the decompressed 0.19.0 seeds exactly. The
+The rebuilt bytes must match the decompressed 0.20.0 seeds exactly. The
 verifier leaves `out/jihoop` alone. It works offline in a checkout with
 the pinned commit.
 
@@ -142,13 +142,10 @@ do not require the sibling checkout.
 
 ## Reproducing the release
 
-The 0.19.0 compilers use `-O3` with the baseline instruction set for each
-target. To reproduce those downloads from the `v0.19.0` checkout, use
-[the packager in that tag](https://github.com/jihoop-lang/jihoop/blob/v0.19.0/scripts/package).
-
-On the current branch, release CI runs the [Jihoop packager](../scripts/package.jhp)
-on Linux with Git, GNU tar, gzip and coreutils. For a release commit with
-verified seeds, run the following commands.
+The 0.20.0 compilers use `-O3` with the baseline instruction set for each
+target. Release CI runs the [Jihoop packager](../scripts/package.jhp)
+on Linux with Git, GNU tar, gzip and coreutils. To reproduce the downloads
+from `v0.20.0` after verifying the seeds, run the following commands.
 
 ```sh
 ./bootstrap/stage1
@@ -182,7 +179,7 @@ for embedded sources. To check an existing directory with the corresponding
 checkout, use the following command on Linux with gzip and coreutils.
 
 ```sh
-out/jihoop build release --offline -- out/release-0.19.0
+out/jihoop build release --offline -- out/release-0.20.0
 ```
 
 ## Tests
