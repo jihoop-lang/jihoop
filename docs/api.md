@@ -203,6 +203,15 @@ A loop asks for one piece at a time and stops immediately on `break`.
   caseless comparisons. Both `"Straße"` and `"STRASSE"` fold to `"strasse"`.
   Both forms of lowercase Greek sigma fold to `"σ"`. Folding preserves
   embedded zeros and malformed bytes and does not normalize the text.
+- `nfc(mem, text)` and `nfd(mem, text)` copy text into the arena in Unicode
+  18 canonical composed or decomposed form. For example, `nfc(mem, "한")`
+  gives `"한"`. `nfd(mem, "é")` gives `e` followed by a combining acute accent.
+  Both preserve embedded zeros and malformed bytes. Neither applies
+  compatibility mappings, so `"①"` stays distinct from `"1"`.
+- Use `casefold_nfc(mem, text)` for a composed key that ignores case and
+  canonical spelling differences. Both `"CAFÉ"` and `"café"` give `"café"`.
+  The [word counter](../examples/script/top.jhp) uses these keys. Original
+  strings, identifiers and ordinary byte comparisons stay unchanged.
 
 ## Decode JSON
 

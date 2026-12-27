@@ -31,6 +31,8 @@ printf 'Code Jihoop code\n' | jihoop examples/script/top.jhp 1
 ```
 
 결과는 `code 2`입니다. `1`을 `2`로 바꾸면 두 단어가 모두 나옵니다.
+`std.text.casefold_nfc`를 써서 완성된 음절로 쓴 `한글`과 자모가 분리된
+`한글`도 한 단어로 합쳐 셉니다.
 
 ## JSON과 CSV 처리하기
 

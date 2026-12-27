@@ -30,7 +30,9 @@ or in a source checkout.
 printf 'Code Jihoop code\n' | jihoop examples/script/top.jhp 1
 ```
 
-This prints `code 2`. Change `1` to `2` to see both words.
+This prints `code 2`. Change `1` to `2` to see both words. The counter uses
+`std.text.casefold_nfc`, so `한글` and the same word pasted as separate
+jamo (`한글`) contribute to a single count.
 
 ## Process JSON and CSV
 

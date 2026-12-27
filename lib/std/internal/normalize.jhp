@@ -1,0 +1,211 @@
+// Canonical decomposition, stable ordering and composition from UAX #15.
+// Preserve malformed bytes as boundaries between valid UTF-8 runs.
+import "../arena.jhp" { Arena, Buffer, buffer, reserve, reserve_array, push }
+import "../string.jhp" { append }
+import "../utf8.jhp" { decode_slice }
+import "ucd.jhp" { hex, run, scalar }
+include "normal_data.jhp"
+
+const CHECK_NFC = 0x100
+const DECOMPOSE = 0x200
+
+const S_BASE = 0xac00
+const L_BASE = 0x1100
+const V_BASE = 0x1161
+const T_BASE = 0x11a7
+const L_COUNT = 19
+const V_COUNT = 21
+const T_COUNT = 28
+const N_COUNT = V_COUNT * T_COUNT
+const S_COUNT = L_COUNT * N_COUNT
+
+fn syllable(cp: i64) -> bool { cp >= S_BASE && cp < S_BASE + S_COUNT }
+
+fn properties(cp: i64) -> i64 {
+    if cp < 192 { return 0 }
+    if syllable(cp) { return DECOMPOSE }
+    let row = run(normal_props(), NORMAL_PROPS_COUNT, 10, cp)
+    if row == null { return 0 }
+    hex(row + 6, 3)
+}
+
+// A Maybe in NFC_QC requires the ordinary composition algorithm. Otherwise
+// quick check only needs to verify the ordering of consecutive marks.
+pub fn needs_work(text: []u8, compose: bool) -> bool {
+    let mask = if compose { CHECK_NFC } else { DECOMPOSE }
+    var previous = 0
+    var i = 0
+    while i < text.len {
+        if text[i] < 128 { i += 1; previous = 0; continue }
+        let ch = decode_slice(text[i..])
+        i += ch.width
+        if !ch.valid || (compose && ch.code < 0x300) { previous = 0; continue }
+        let info = properties(ch.code)
+        if (info & mask) != 0 { return true }
+        let cc = info & 255
+        if cc != 0 && cc < previous { return true }
+        previous = cc
+    }
+    false
+}
+
+// The first six hexadecimal digits identify a scalar. The next five
+// extend the key for pair lookup. Keys are compared without allocating.
+fn mapping(rows: *u8, count: i64, width: i64, key: i64) -> *u8 {
+    var lo = 0
+    var hi = count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let row = rows + 17 * mid
+        let value = hex(row, width)
+        if value == key { return row + width }
+        if value < key { lo = mid + 1 } else { hi = mid }
+    }
+    null
+}
+
+fn combine(a: i64, b: i64) -> i64 {
+    if a >= L_BASE && a < L_BASE + L_COUNT && b >= V_BASE && b < V_BASE + V_COUNT {
+        return S_BASE + (a - L_BASE) * N_COUNT + (b - V_BASE) * T_COUNT
+    }
+    if syllable(a) && (a - S_BASE) % T_COUNT == 0 && b > T_BASE && b < T_BASE + T_COUNT {
+        return a + b - T_BASE
+    }
+    if b >= 0x100000 { return -1 }
+    let row = mapping(compositions(), COMPOSITIONS_COUNT, 11, (a << 20) | b)
+    if row == null { return -1 }
+    hex(row, 5)
+}
+
+struct Mark { code: u32, cc: u8 }
+struct Sequence {
+    out: *Buffer
+    compose: bool
+    starter: i64
+    marks: *Mark
+    count: i64
+    cap: i64
+    unordered: bool
+    temp: *Mark
+    space: i64
+}
+
+// The common case is already ordered. Use a stable counting sort for
+// disordered sequences so that long runs of combining marks stay linear.
+fn order(s: *Sequence) {
+    var offsets = zeroed([256]i64)
+    var i = 0
+    while i < s.count {
+        offsets[s.marks[i].cc as i64] += 1
+        i += 1
+    }
+    var total = 0
+    i = 0
+    while i < 256 {
+        let n = offsets[i]
+        offsets[i] = total
+        total += n
+        i += 1
+    }
+    reserve_array(s.out.arena, &s.temp, 0, &s.space, s.count)
+    i = 0
+    while i < s.count {
+        let mark = s.marks[i]
+        let cc = mark.cc as i64
+        s.temp[offsets[cc]] = mark
+        offsets[cc] += 1
+        i += 1
+    }
+    let data = s.marks
+    let cap = s.cap
+    s.marks = s.temp
+    s.cap = s.space
+    s.temp = data
+    s.space = cap
+    s.unordered = false
+}
+
+// Resolve marks before considering the next starter. A mark that was
+// absorbed into the starter no longer blocks a later composition.
+fn finish(s: *Sequence, next: i64, may_join: bool) {
+    if s.unordered { order(s) }
+    var kept = s.count
+    s.count = 0
+    if s.compose && s.starter >= 0 {
+        let n = kept
+        kept = 0
+        var last = 0
+        var i = 0
+        while i < n {
+            let mark = s.marks[i]
+            let cc = mark.cc as i64
+            i += 1
+            if last < cc {
+                let joined = combine(s.starter, mark.code as i64)
+                if joined >= 0 { s.starter = joined; continue }
+            }
+            s.marks[kept] = mark
+            kept += 1
+            last = cc
+        }
+        if kept == 0 && may_join {
+            let joined = combine(s.starter, next)
+            if joined >= 0 { s.starter = joined; return }
+        }
+    }
+    if s.starter >= 0 { scalar(s.out, s.starter) }
+    var i = 0
+    while i < kept {
+        scalar(s.out, s.marks[i].code as i64)
+        i += 1
+    }
+    s.starter = next
+}
+
+fn decompose(s: *Sequence, cp: i64) {
+    if syllable(cp) {
+        // In NFC the only possible further composition is LV plus T.
+        if s.compose { finish(s, cp, false); return }
+        let index = cp - S_BASE
+        finish(s, L_BASE + index / N_COUNT, false)
+        finish(s, V_BASE + (index % N_COUNT) / T_COUNT, false)
+        if index % T_COUNT != 0 { finish(s, T_BASE + index % T_COUNT, false) }
+        return
+    }
+    let info = properties(cp)
+    if (info & DECOMPOSE) != 0 {
+        let parts = mapping(decompositions(), DECOMPOSITIONS_COUNT, 6, cp)
+        decompose(s, hex(parts, 5))
+        let second = hex(parts + 5, 5)
+        if second != 0 { decompose(s, second) }
+        return
+    }
+    let cc = info & 255
+    if cc == 0 { finish(s, cp, (info & CHECK_NFC) != 0); return }
+    if s.count > 0 && s.marks[s.count - 1].cc as i64 > cc { s.unordered = true }
+    reserve_array(s.out.arena, &s.marks, s.count, &s.cap, s.count + 1)
+    s.marks[s.count] = Mark { code: cp as u32, cc: cc as u8 }
+    s.count += 1
+}
+
+pub fn normalized(mem: *Arena, text: []u8, compose: bool) -> *Buffer {
+    let out = buffer(mem)
+    reserve(out, text.len)
+    if !needs_work(text, compose) { append(out, text); return out }
+    var s = zeroed(Sequence)
+    s.starter = -1
+    s.out = out
+    s.compose = compose
+    var i = 0
+    while i < text.len {
+        let ch = decode_slice(text[i..])
+        if ch.valid { decompose(&s, ch.code) }
+        else {
+            finish(&s, -1, false)
+            push(out, text[i] as i64)
+        }
+        i += ch.width
+    }
+    finish(&s, -1, false)
+    out
+}

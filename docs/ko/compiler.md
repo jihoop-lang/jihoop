@@ -568,9 +568,11 @@ C 토큰과 어셈블리 레지스터, 패키지 별칭에는 기존 ASCII 규�
 표를 검증하려면 [생성기](../../scripts/unicode.jhp)에 유니코드 18.0.0 UCD
 디렉터리와 유니코드 라이선스 v3 파일을 전달하세요. 디렉터리에
 `DerivedCoreProperties.txt`, `UnicodeData.txt`, `SpecialCasing.txt`,
-`CaseFolding.txt`가 있어야 합니다. `--check`를 빼면 식별자 표와
-[표준 라이브러리의 대소문자 변환 및 폴딩 표](api.md)를 다시 생성합니다.
-각 표 파일에 유니코드 라이선스가 포함됩니다.
+`CaseFolding.txt`, `DerivedNormalizationProps.txt`가 있어야 합니다.
+`--check`를 주면 같은 디렉터리의 `NormalizationTest.txt`에 있는 다섯 열
+모두에 대해 NFC와 NFD 결과도 검사합니다. `--check`를 빼면 식별자 표와
+[표준 라이브러리](api.md)의 대소문자 변환, 폴딩, 정규화 표를 다시 생성합니다.
+각 표 묶음에 유니코드 라이선스가 포함됩니다.
 
 ```sh
 jihoop scripts/unicode.jhp /usr/share/unicode/ucd /usr/share/licenses/unicode-ucd/license.txt --check
