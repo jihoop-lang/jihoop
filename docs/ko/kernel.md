@@ -234,9 +234,15 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 얻은 역함수 증거로 동치를 만들면 원을 한 바퀴 도는 운반이 벡터를 한 번
 회전시킵니다.
 
-고정 배열은 오른쪽으로 결합한 정수 쌍으로 나타냅니다. 예를 들어 `[3]i64`는
-`Sigma(x: Int64, Sigma(y: Int64, Int64))`입니다. 원소가 하나면 정수
-하나를 씁니다. `permutation(result, old(a))`가 있으면 `int_spec`과
+프로그램의 `[3]i64`는 증명에서 `[3]Int64`로 씁니다. `[1, 2, 3]`과
+`a[2]`도 그대로 쓸 수 있습니다. 증명에서는 부호 있는 정수 1개부터 32개까지
+허용하고, 인덱스에는 0부터 시작하는 정수 리터럴을 씁니다.
+[배열 뒤집기](../../examples/learn/reverse.jhp)에서 같은 입력을 정리와
+프로그램에 넣어 보세요.
+
+`[3]Int64`를 풀어 쓰면 `Sigma(x: Int64, Sigma(y: Int64, Int64))`이고,
+`a[2]`는 `snd(snd(a))`입니다. 원소가 하나뿐인 `[x]`와 `x`는 같은 정수를
+뜻합니다. `permutation(result, old(a))`가 있으면 `int_spec`과
 `certificate`에 마지막 인자로 정수를 하나 더 넘깁니다. 사후조건은 그 값이
 두 배열에서 등장하는 횟수를 비교합니다. 중복을 포함한 **모든** 값에서
 성립해야 합니다. 고정 배열만 있으면 사전조건은 불리언입니다.
@@ -252,15 +258,19 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 
 ```jihoop check
 verified fn flip(a: [2]i64) -> [2]i64
+    ensures result[0] == a[1] && result[1] == a[0]
     ensures permutation(result, old(a))
-{
-    [a[1], a[0]]
-}
+= [a[1], a[0]]
 
-theorem computed: Path(Sigma(x: Int64, Int64), int_model(flip)((4, -9)), (-9, 4)) {
-    refl
+theorem computed: flip([4, -9]) == [-9, 4] by refl
+theorem first(a: [2]Int64) -> flip(a)[0] == a[1] by {
+    omega [certificate(flip)(a, 0)]
 }
 ```
+
+첫 증명에서는 주어진 두 값으로 결과를 계산합니다. 두 번째 증명은 임의의
+입력에 대해 계약을 이용합니다. 마지막 인자 `0`은 순열 조건에서 개수를
+셀 정수입니다. 여기서 필요한 두 원소의 등식은 첫 조건에 이미 들어 있습니다.
 
 슬라이스 인자 하나를 길이 `n: Int64`와 스냅샷 `a: Int64 -> Int64`로
 바꿉니다. 포인터 버퍼는 포인터 자리에 스냅샷을 쓰고 명시한 길이 인자를

@@ -147,6 +147,7 @@ The generated program needs no interpreter for paths.
 | `(x: A) -> B`, `A -> B` | A dependent function and its nondependent shorthand. Arrows associate to the right. |
 | `fn x => t`, `fn (x: A) => t` | A lambda checked against an expected function type, or one with an explicit domain. |
 | `Sigma(x: A, B)` | A dependent pair. Check `(x, y)` against a pair type and use `fst(p)` and `snd(p)` to project. |
+| `[3]Int64`, `[1, 2, 3]`, `a[2]` | A [fixed array of signed words](kernel.md#array-and-slice-certificates), its elements and a literal index. |
 | `x == y`, `Path(x, y)` | Use the equation in theorem assumptions and conclusions. Use `Path(x, y)` in other declarations too. |
 | `Path(A, x, y)` | A path in a single type. `refl` checks definitionally equal endpoints. `refl(x)` infers a constant path. |
 | `PathP(p, x, y)` | A dependent path over a path of types `p`. The endpoints live in `p(i0)` and `p(i1)`. |

@@ -242,9 +242,14 @@ an executable permutation of three words. Its threefold iterate is the
 identity. The inverse witnesses give an equivalence, so transporting a
 vector once around a circle rotates it once.
 
-A fixed array is a right-associated pair of words. For example, `[3]i64`
-becomes `Sigma(x: Int64, Sigma(y: Int64, Int64))`. A singleton is just a
-word. With `permutation(result, old(a))`, give `int_spec` and `certificate`
+Write `[3]Int64` in a proof for the program type `[3]i64`. You can use
+`[1, 2, 3]` and `a[2]` directly. A proof accepts 1 to 32 signed words and
+literal indices starting at zero. The [reversal](../examples/learn/reverse.jhp)
+uses the same input in the theorem and the program.
+
+The type `[3]Int64` expands to `Sigma(x: Int64, Sigma(y: Int64, Int64))`.
+The projection `a[2]` expands to `snd(snd(a))`. A singleton is just a
+word, so `[x]` and `x` denote the same word. With `permutation(result, old(a))`, give `int_spec` and `certificate`
 one extra word at the end. The postcondition compares the number of
 occurrences of that word in the two arrays. It holds for **every** word,
 including duplicates. Ordinary fixed-array guards are Booleans.
@@ -262,15 +267,20 @@ element of an input tuple is unknown, use `certificate` instead.
 
 ```jihoop check
 verified fn flip(a: [2]i64) -> [2]i64
+    ensures result[0] == a[1] && result[1] == a[0]
     ensures permutation(result, old(a))
-{
-    [a[1], a[0]]
-}
+= [a[1], a[0]]
 
-theorem computed: Path(Sigma(x: Int64, Int64), int_model(flip)((4, -9)), (-9, 4)) {
-    refl
+theorem computed: flip([4, -9]) == [-9, 4] by refl
+theorem first(a: [2]Int64) -> flip(a)[0] == a[1] by {
+    omega [certificate(flip)(a, 0)]
 }
 ```
+
+The first proof computes with two known values. The second uses the
+contract for an arbitrary input. The final `0` selects the word to count
+for the permutation clause. The first clause already gives the two
+element equations needed here.
 
 Each slice contributes a length `n: Int64` and a snapshot `a: Int64 -> Int64`
 in place of its source argument. A raw buffer uses the snapshot in the
