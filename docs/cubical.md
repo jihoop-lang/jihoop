@@ -21,17 +21,34 @@ The checker infers the common type of both sides. For `twice` the full
 statement is `Path(Bool, flip(flip(b)), b)`. Use `Path(A, left, right)`
 when both sides need a type, and `PathP` for a path whose type varies.
 
-Only the outer `==` in the final result of a `theorem` has this meaning.
-Inside a value expression, `==` still computes a Boolean. Group a Boolean
-test with parentheses to use it as one side of a path. A chain such as
-`x < x + 1 == true` is ambiguous and the checker rejects it.
+## Prove a condition directly
+
+Adding one to an integer makes it larger. Read the conclusion of `grows`
+as a formula, `x < x + 1`. Here `MathInt` means an integer with no size
+limit. The tactic `omega` checks integer conditions like these.
 
 ```jihoop check
 def isOn(b: Bool) = b == true
 theorem reads(b: Bool) -> isOn(b) == b by decide
-theorem grows(x: MathInt) -> (x < x + 1) == true by omega
-theorem again(A: Type, x: A) -> x == x by refl
+theorem either(b: Bool) -> b || !b by decide
+theorem grows(x: MathInt) -> x < x + 1 by omega
+theorem step(x: MathInt, y: MathInt, h: x < y) -> x + 1 <= y by omega
+theorem copy(A: Type, x: A, y: A, h: x == y) -> x == y by assumption
 ```
+
+The theorem `step` assumes `x < y`, calls the assumption `h` and proves
+`x + 1 <= y`. Change `<=` to `<`. Can you see why the proof fails? Try
+`x = 3` and `y = 4`. The two sides are equal.
+
+- In the assumptions and conclusion of a `theorem`, an outer `x == y`
+  means `Path(x, y)`. In `copy` the assumption `h` is the entire proof.
+- Any other Boolean condition `p` means `Path(Bool, p, true)`. So `b: Bool`
+  takes a Boolean value and `h: b` takes a proof that the value is true.
+  The same rules apply on each side of `->`.
+- Inside a value, `==` computes a Boolean. This includes arguments of an
+  explicit `Path`. The rules for `def` and `opaque` are unchanged.
+  Group a test as in `(x < x + 1) == true` to use it as an endpoint.
+  The checker rejects the ambiguous chain `x < x + 1 == true`.
 
 ## A path that computes
 
@@ -125,7 +142,7 @@ The generated program needs no interpreter for paths.
 | `(x: A) -> B`, `A -> B` | A dependent function and its nondependent shorthand. Arrows associate to the right. |
 | `fn x => t`, `fn (x: A) => t` | A lambda checked against an expected function type, or one with an explicit domain. |
 | `Sigma(x: A, B)` | A dependent pair. Check `(x, y)` against a pair type and use `fst(p)` and `snd(p)` to project. |
-| `x == y`, `Path(x, y)` | The equation is shorthand in a theorem conclusion. Use `Path(x, y)` in parameter types and other declarations too. |
+| `x == y`, `Path(x, y)` | Use the equation in theorem assumptions and conclusions. Use `Path(x, y)` in other declarations too. |
 | `Path(A, x, y)` | A path in a single type. `refl` checks definitionally equal endpoints. `refl(x)` infers a constant path. |
 | `PathP(p, x, y)` | A dependent path over a path of types `p`. The endpoints live in `p(i0)` and `p(i1)`. |
 | `path i => t`, `p(i)` | Abstract a dimension or apply a path to a dimension. The checker evaluates both ends of an abstraction. |

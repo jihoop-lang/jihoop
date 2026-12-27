@@ -22,17 +22,33 @@ theorem off: flip(true) == false by refl
 `Path(Bool, flip(flip(b)), b)`입니다. 양쪽 모두 타입을 알려 줘야 할 때는
 `Path(A, left, right)`를, 경로를 따라 타입이 바뀔 때는 `PathP`를 씁니다.
 
-이렇게 경로를 나타내는 것은 `theorem`의 마지막 결과 타입에서 가장 바깥쪽에
-있는 `==`뿐입니다. 값을 계산하는 식 안의 `==`는 그대로 불 값을 돌려줍니다.
-비교한 결과를 경로의 한쪽 끝점으로 쓰려면 비교식을 괄호로 묶으세요.
-`x < x + 1 == true`처럼 비교를 이어 쓰면 의미가 모호해서 검사기가 거부합니다.
+## 조건을 그대로 증명하기
+
+어떤 정수에 1을 더하면 더 큰 정수가 됩니다. `grows`의 결론을
+수식처럼 `x < x + 1`이라고 써 보세요. `MathInt`는 크기에 제한이 없는
+정수입니다. `omega`는 아래와 같은 정수의 대소 관계를 검사합니다.
 
 ```jihoop check
 def isOn(b: Bool) = b == true
 theorem reads(b: Bool) -> isOn(b) == b by decide
-theorem grows(x: MathInt) -> (x < x + 1) == true by omega
-theorem again(A: Type, x: A) -> x == x by refl
+theorem either(b: Bool) -> b || !b by decide
+theorem grows(x: MathInt) -> x < x + 1 by omega
+theorem step(x: MathInt, y: MathInt, h: x < y) -> x + 1 <= y by omega
+theorem copy(A: Type, x: A, y: A, h: x == y) -> x == y by assumption
 ```
+
+`step`은 `x < y`를 가정하고 `x + 1 <= y`를 증명합니다. 가정의 이름은
+`h`입니다. `<=`를 `<`로 바꾸면 어떻게 될까요? `x = 3`이고 `y = 4`일
+때 두 끝값이 같아지므로 더 이상 증명할 수 없어요.
+
+- `theorem`의 가정과 결론에서 가장 바깥쪽의 `x == y`는 `Path(x, y)`입니다.
+  `copy`에서는 가정 `h`가 곧 증명입니다.
+- 다른 불리언 조건 `p`는 `Path(Bool, p, true)`로 읽습니다. 따라서 `b: Bool`은
+  불리언 값 하나를, `h: b`는 그 값이 참이라는 증명을 받습니다. 화살표
+  `->` 양쪽에도 이 규칙을 적용합니다.
+- 값 안의 `==`는 불리언을 계산합니다. `def`, `opaque`, 명시적인 `Path`의
+  인자에서는 원래 의미를 유지합니다. 비교 결과를 끝점으로 쓰려면
+  `(x < x + 1) == true`처럼 묶으세요. `x < x + 1 == true`는 모호합니다.
 
 ## 계산할 수 있는 경로
 
@@ -120,7 +136,7 @@ out/jihoop emit-core examples/univalence.jhp
 | `(x: A) -> B`, `A -> B` | 의존 함수와 의존하지 않는 경우의 축약형입니다. 화살표는 오른쪽부터 묶습니다. |
 | `fn x => t`, `fn (x: A) => t` | 기대 함수 타입으로 검사하는 람다와 정의역을 명시한 람다입니다. |
 | `Sigma(x: A, B)` | 의존 쌍입니다. `(x, y)`를 쌍 타입으로 검사하며 `fst(p)`와 `snd(p)`로 사영합니다. |
-| `x == y`, `Path(x, y)` | 정리의 결론에서는 등식으로 줄여 쓸 수 있습니다. `Path(x, y)`는 매개변수 타입과 다른 선언에서도 쓸 수 있습니다. |
+| `x == y`, `Path(x, y)` | 정리의 가정과 결론에서는 등식으로 줄여 쓸 수 있습니다. `Path(x, y)`는 다른 선언에서도 쓸 수 있습니다. |
 | `Path(A, x, y)` | 한 타입 안의 경로입니다. `refl`은 끝점이 정의상 같은지 검사합니다. `refl(x)`는 상수 경로를 추론합니다. |
 | `PathP(p, x, y)` | 타입 경로 `p` 위의 의존 경로입니다. 끝점은 `p(i0)`과 `p(i1)`에 있습니다. |
 | `path i => t`, `p(i)` | 차원을 추상화하거나 경로를 차원에 적용합니다. 검사기는 추상화의 양 끝을 평가합니다. |
