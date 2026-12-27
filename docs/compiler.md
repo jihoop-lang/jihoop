@@ -359,6 +359,10 @@ Signature help follows the same rule. As soon as you type `value |> add(`,
 the editor highlights the second parameter. The pipe already supplies
 the first argument. Until you finish typing, the editor may show the
 written signature.
+In `pick(40, [1, 2], 3)`, both array elements belong to the second
+parameter. The hint stays on that parameter inside brackets and grouped
+expressions, then switches to a nested function when you enter its call.
+
 Parameter completion works before the first call. After the compiler
 checks the body you can navigate and rename its parameters.
 
