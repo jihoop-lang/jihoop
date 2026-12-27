@@ -72,10 +72,14 @@ Use `--name NAME` to choose a different name. To select another program
 in a project, use `--entry tools/check.jhp`. It uses the project's
 dependencies and skips the main program's version and runtime files.
 
-An explicit local directory such as `./current` can be a symbolic link to
-a project. Jihoop records the resolved directory. If you point `current`
-elsewhere later, `tool update` still uses the original directory. If that
-recorded path now leads to a different directory through a link, the update
+An explicit local directory such as `./current` can be a symbolic link.
+For both `jihoop install ./current` and `jihoop install ./current/report.jhp`,
+Jihoop records the resolved directory. If you point `current` elsewhere,
+`tool update` still uses the original directory. Run `jihoop tool info report`
+to see the recorded source.
+
+If the recorded directory itself now leads elsewhere through a link, or
+the source changes from a file to a directory or vice versa, the update
 fails and the installed command stays usable. Standalone source files,
 project entries and runtime files must be regular files.
 
