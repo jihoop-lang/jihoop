@@ -53,6 +53,48 @@ var a = [1, 2, 3]
 println(a, a[..], bump(&a[0]), a)
 print(a[1..3])
 println(a[3..3], a[..1])` stdout "[1, 2, 3] [2, 2, 3] 2 [2, 2, 3]\n[2, 3][] [2]\n"
+    case options "Display nested successes, errors and missing values in their own constructors"
+        `import std.option { Some, None, Option }
+import std.result { Ok, Err, Result }
+let ok: Result(i64, *u8) = Ok(3)
+let fail: Result(i64, *u8) = Err("데이터")
+let none: Option(*u8) = None
+let missing: Option(*u8) = Some(null)
+println(ok, fail, none, missing)
+println(Some(ok), Some(fail), [Some(3), None])`
+        stdout "Ok(3) Err(데이터) None Some(null)\nSome(Ok(3)) Some(Err(데이터)) [Some(3), None]\n"
+    case values "Preserve packed fields, signed values, padding and nested arrays"
+        `struct 점 { x: i8, 켜짐: bool, y: i16, 힘: f32 }
+type Row = Blank | Values([2]점, u8, *u8)
+let a = 점 { x: -128, 켜짐: true, y: -2, 힘: 1.5 }
+let b = 점 { x: -1, 켜짐: false, y: 32767, 힘: 0 }
+println([Blank, Values([a, b], 255, null)])`
+        stdout "[Blank, Values([점 { x: -128, 켜짐: true, y: -2, 힘: 1.5 }, 점 { x: -1, 켜짐: false, y: 32767, 힘: 0.0 }], 255, null)]\n"
+    case snapshots "Read only the selected variant and preserve snapshot versus view behavior"
+        `type Value = Number(i64) | Text(*u8)
+struct Group { item: Value, copy: [2]i64, view: []i64 }
+fn edit(p: *Group) -> i64 {
+    p.item = Text("new")
+    p.copy[0] = 8
+    p.view = p.copy[..]
+    7
+}
+fn bump(p: *i64) -> i64 { *p += 1; *p }
+var xs = [1, 2]
+var g = Group { item: Number(1), copy: xs, view: xs[..] }
+println(g, edit(&g), bump(&xs[0]), g.item, g.copy)`
+        stdout "Group { item: Number(1), copy: [1, 2], view: [2, 2] } 7 2 Text(new) [8, 2]\n"
+    case hidden "Skip inaccessible data even when every field is private"
+        `struct Token { private password: *u8, private code: *i64 }
+struct Empty {}
+let hidden = Token { password: 1 as *u8, code: null }
+println(hidden, Empty {}, [hidden])` stdout "Token { ... } Empty {} [Token { ... }]\n"
+    case invalid "Never dereference an inactive text payload for an unrecognized tag"
+        `type Word = Short(i64) | Text(*u8)
+union U { tag: i64, pair: Word }
+var data = U { pair: Short(1) }
+data.tag = 123
+println(data.pair)` stdout "<invalid tag>\n"
     case shadow "Prefer a user function even in a pipeline"
         `fn println(n: i64) -> i64 { n + 2 }
 fn main() -> i64 { 40 |> println }` status 42
@@ -138,13 +180,18 @@ fn main() -> i64 {
         exec "${bin}" "run" "${tmp}/demo.jhp" stdout "42\n" stderr ""
         exec "${bin}" "check" "--incremental" "${tmp}/demo.jhp" stdin "\n" stdout "" diagnostic "check passed"
     }
-    test payload "Explain how to select a payload before displaying it" {
-        write "${tmp}/bad.jhp" "type Box = Full(i64) | Empty\nprintln(Full(42))"
-        exec "${bin}" "check" "${tmp}/bad.jhp" status 1 diagnostic ":2:9: error: use match"
+    test payload "Show the active constructor and its fields" {
+        exec "${bin}" "run" "-e" "type Box = Full(i64) | Empty\nprintln(Full(42), Empty)" stdout "Full(42) Empty\n"
     }
-    test record "Identify the unsupported argument and its actual type" {
-        write "${tmp}/bad.jhp" "struct P { x: i64 }\nprintln(1, P { x: 42 })"
-        exec "${bin}" "check" "${tmp}/bad.jhp" status 1 diagnostic ":2:12: error: cannot print P"
+    test record "Use declaration order for public fields and collapse private fields" {
+        write "${tmp}/account.jhp" `pub struct Badge(T) { private pin: i64, id: T, private token: *u8, ok: bool }
+pub fn card() -> Badge(i64) = Badge(i64) { token: 1 as *u8, ok: true, id: 42, pin: 34981 }
+pub fn local() { println(card()) }`
+        write "${tmp}/client.jhp" `import "account.jhp" as a
+a.local()
+println(a.card())`
+        exec "${bin}" "run" "${tmp}/client.jhp" stdout "Badge { id: 42, ok: true, ... }\nBadge { id: 42, ok: true, ... }\n"
+        exec "${bin}" "run" "-O3" "${tmp}/client.jhp" stdout "Badge { id: 42, ok: true, ... }\nBadge { id: 42, ok: true, ... }\n"
     }
     test unit "Explain the difference between block and expression results" {
         exec "${bin}" "check" "-e" "fn square(x) { x * x }\nprintln(square(6))" status 1 diagnostic "use fn f(x) = expression"
@@ -154,7 +201,26 @@ fn main() -> i64 {
         exec "${bin}" "check" "-e" "println(zeroed(**u8))" status 1 diagnostic "cannot print **u8"
     }
     test element "Report unsupported element types at the collection argument" {
-        exec "${bin}" "check" "-e" "struct P { x: i64 }\nprintln([P { x: 42 }])" status 1 diagnostic ":2:9: error: cannot print P"
+        exec "${bin}" "check" "-e" "struct P { x: *i64 }\nprintln([P { x: null }])" status 1 diagnostic ":2:9: error: cannot print *i64 inside P"
+        exec "${bin}" "check" "-e" "type S = F(fn(i64)) | Z\nprintln(Z)" status 1 diagnostic "cannot print fn(i64) inside S"
+    }
+    test recursive "Diagnose recursive views before generating an unbounded formatter" {
+        exec "${bin}" "check" "-e" "struct Branch { kids: []Branch }\nprintln(zeroed(Branch))" status 1
+            diagnostic "cannot print Branch inside []Branch. Choose a field to print from this recursive type"
+        exec "${bin}" "check" "-e" "type Family = Nil | Box([]Family)\nprintln(Nil)" status 1 diagnostic "recursive type"
+    }
+    test union "Require the caller to choose which overlapping field is live" {
+        exec "${bin}" "check" "-e" "union Bits { f: f64, i: i64 }\nprintln(Bits { i: 42 })" status 1
+            diagnostic "cannot print Bits. Choose the active field of the union"
+        exec "${bin}" "run" "-e" "union Bits { f: f64, i: i64 }\nprintln(Bits { i: 42 }.i)" stdout "42\n"
+    }
+    test lanterns "Display a search through a callback and an array borrow on every target" {
+        exec "${bin}" "run" "-O3" "examples/learn/lanterns.jhp" stdout "Some(Lamp { name: Pine, charge: 5 })\nNone\n"
+        exec "${bin}" "fmt" "--check" "examples/learn/lanterns.jhp"
+        script `import "testing/driver.jhps" { compiler, invoke }
+for target in ["x86_64", "aarch64", "wasm32", "windows", "macos"] {
+    invoke([compiler, "build", "-O3", "--target", target, "examples/learn/lanterns.jhp", "-o", args[0] + "/find"])
+}` "${tmp}"
     }
     test compact "Use one loop for a long array at either optimization level" {
         script `import "testing/driver.jhps" { invoke }

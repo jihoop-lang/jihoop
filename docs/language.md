@@ -17,12 +17,16 @@ Use `print` to stay on the same line and `println()` for a blank line.
 
 - Arguments are evaluated once from left to right before the call prints
   anything. Adjacent values have one space between them.
-- You can print zero-terminated text (`*u8`), integers, floating-point
-  numbers, booleans and constructors of an enum without payloads.
-  To display a record, choose its fields. Use `match` to select a payload.
+- You can print zero-terminated text (`*u8`), integers, floats, booleans,
+  records and sum types. `Some(42)` displays the constructor and the value
+  inside it. Only the active constructor's fields are read.
+- A record prints its public fields in declaration order. Private fields
+  appear as a single `...`, even inside their own module. For unions,
+  C records and recursive structures, pick the field you want to see.
 - `println(["ok", null])` prints `[ok, null]`. Bare `print` and `println`
   display both `null` and a null `*u8` as `null`. Every other `*u8` you
-  print must point to readable, zero-terminated text.
+  print, including inside a record or constructor, must point to readable,
+  zero-terminated text.
 - Try `println([2, 4, 6])`. Arrays and slices of printable values use
   brackets and commas. A nested array keeps its rows. An array argument
   copies its elements. A slice captures its location and length, so a
@@ -279,6 +283,25 @@ after adding `None` to the import list.
   Pass local values as arguments. A function pointer holds only a code
   address. A `comptime` callback such as the one in `map` becomes a
   direct call with no function pointer argument.
+
+### See what a search found
+
+Each lamp has a name and a charge. `find` stops at the first lamp
+that meets the condition. Try changing the first threshold from 3 to 2.
+
+```jihoop run
+import std.slice { find }
+
+struct Lamp { name: *u8, charge: i64 }
+
+let lamps = [Lamp { name: "Oak", charge: 2 }, Lamp { name: "Pine", charge: 5 }]
+println(lamps |> find(fn lamp => lamp.charge >= 3))
+println(lamps |> find(fn lamp => lamp.charge >= 8))
+```
+
+The first search prints `Some(Lamp { name: Pine, charge: 5 })`.
+The second prints `None`. You can see the difference between a missing
+result and a lamp with no charge.
 
 ### Build an array with one expression
 
