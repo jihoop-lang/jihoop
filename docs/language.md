@@ -997,8 +997,13 @@ A generic function can start with several parameters such as
 the type arguments explicitly. For example, `map(i64, Some(21), double)`
 leaves the output type to inference. The compiler uses ordinary arguments
 in order, then the callback signatures in order. An expected
-result type can fill remaining gaps. For a constructor argument, a
-callback can supply a type missing from the payload. For example, if
+result type can fill remaining gaps.
+
+In `None |> value_or(42)`, the fallback `42` makes the missing value an
+`Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error
+for one type and the fallback for the other. The compiler checks all
+arguments in their original order. A callback can also supply a type
+missing from the payload. For example, if
 `even` takes an `i64` and returns a `bool`, both `map(None, even)` and
 `None |> map(even)` give `Option(bool)`. A bare `null` gives no type information.
 Type-checking the body happens once for each concrete instance used.
