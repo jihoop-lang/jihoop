@@ -316,6 +316,12 @@ the second parameter of `add`. Completion and signature help also work
 while you are still writing the expression between braces. Literal text,
 including `{{total}}`, and comments get no identifier completions.
 
+You can ask for a local name in `println(sco` or a parameter in
+`add(score, ` before typing the closing parenthesis, even with more
+statements below. The server tries closing unfinished calls and subscripts
+in a temporary copy for suggestions. Diagnostics and navigation still use
+your original text.
+
 Hover over `MOVES` in `const MOVES = ["turn", "slide"]` to see its
 inferred type `[2]str` beside the original expression. Type `.` after
 text, an array, a slice or a SIMD vector to complete `len`. Hover

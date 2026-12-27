@@ -245,19 +245,19 @@ fn completions(w: *Server, b: *Buffer, d: *Document, at: i64) {
     push(b, 93)
 }
 
-struct Call {
+struct Group {
     open: i64, arg: i64, close: u8, interpolation: bool
 }
 
 struct Cursor {
-    call: Call, in_text: bool, in_hole: bool
+    inner: Group, in_text: bool, in_hole: bool
 }
 
 // Find the innermost call at the cursor even when its ')' is still
 // missing. Do not count commas inside comments, strings or nested groups.
 fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
     var cursor = zeroed(Cursor)
-    var stack = zeroed([128]Call)
+    var stack = zeroed([128]Group)
     var depth = 0
     var comments = 0
     var quote: u8 = 0
@@ -273,7 +273,7 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
             else if formatted && c == '{' {
                 if i < end && data[i] == '{' { i += 1; continue }
                 if depth == 128 || holes == 32 { return cursor }
-                stack[depth] = Call { open: i - 1, arg: 0, close: '}', interpolation: true }
+                stack[depth] = Group { open: i - 1, arg: 0, close: '}', interpolation: true }
                 depth += 1
                 holes += 1
                 quote = 0
@@ -292,7 +292,7 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
         } else if c == '(' || c == '[' || c == '{' {
             if depth == 128 { return cursor }
             let close: u8 = if c == '(' { ')' } else if c == '[' { ']' } else { '}' }
-            stack[depth] = Call { open: i - 1, arg: 0, close: close, interpolation: false }
+            stack[depth] = Group { open: i - 1, arg: 0, close: close, interpolation: false }
             depth += 1
         } else if depth > 0 && stack[depth - 1].close == c {
             depth -= 1
@@ -316,7 +316,7 @@ fn scan_cursor(data: *u8, end: i64, suffix: *Buffer) -> Cursor {
             if stack[i].interpolation { push(suffix, 34) }
         }
     }
-    if depth > 0 && stack[depth - 1].close == ')' { cursor.call = stack[depth - 1] }
+    if depth > 0 { cursor.inner = stack[depth - 1] }
     cursor
 }
 
@@ -396,7 +396,7 @@ fn signature_parameters(b: *Buffer, label: *u8, open: i64) -> i64 {
     count
 }
 
-fn signature(w: *Server, b: *Buffer, d: *Document, call: Call) {
+fn signature(w: *Server, b: *Buffer, d: *Document, call: Group) {
     let f = d.graph.root
     if f == null { return }
     let end = before_space(d.text.data, call.open)
@@ -467,6 +467,22 @@ fn close_interpolation(text: *wire.Text, at: i64, end: i64, suffix: *Buffer) -> 
     true
 }
 
+// Close calls and subscripts on the current line if they are still open
+// at EOF. A later ')' in a multiline call must be allowed to close it.
+fn close_groups(text: *wire.Text, at: i64, end: i64, suffix: *Buffer) -> i64 {
+    suffix.len = 0
+    let tail = scan_cursor(text.data, end, suffix)
+    if suffix.len == 0 || tail.in_hole || tail.inner.open >= at || tail.inner.close == '}' { return end }
+    let stop = wire.line_end(text, wire.line_at(text, at))
+    if stop >= end { return end }
+    // A pending '(' or '[' can hide the function's existing closing brace.
+    // Leave the enclosing block and any subsequent declarations in place.
+    var n = 1 // newline after a possible line comment
+    while n < suffix.len && suffix.data[n] != '}' { n += 1 }
+    suffix.len = n
+    stop
+}
+
 // An unfinished block prevents lowering even a complete parameter list.
 // Ask the compiler about a temporary copy with just the open groups closed.
 // Only use it for suggestions. Diagnostics, navigation and edits must always
@@ -481,17 +497,27 @@ fn suggest(w: *Server, b: *Buffer, d: *Document, at: i64, help: bool) {
     }
     let cursor = scan_cursor(d.text.data, at, suffix)
     if !help && cursor.in_text { append_string(b, "[]"); return }
-    if help && cursor.call.open == 0 { return }
+    if help && (cursor.inner.close != ')' || cursor.inner.open == 0) { return }
     if suffix != null {
+        let eof = end
         if at != end {
             if cursor.in_hole && !cursor.in_text && close_interpolation(&d.text, at, end, suffix) { end = at }
-            else { suffix.len = 0; scan_cursor(d.text.data, end, suffix); }
+            else { end = close_groups(&d.text, at, end, suffix) }
         }
-        if suffix.len > 0 && d.text.size + suffix.len <= wire.MAX_SOURCE && w.total + suffix.len <= MAX_TEXT {
+        let room = MAX_TEXT - w.total + d.text.size
+        let limit = if room < wire.MAX_SOURCE { room } else { wire.MAX_SOURCE }
+        if suffix.len > 0 && d.text.size + suffix.len <= limit {
             let text = buffer(b.arena)
             append(text, d.text.data, end)
             append(text, suffix.data, suffix.len)
             append(text, d.text.data + end, d.text.size - end)
+            if end < eof {
+                // Once the call is closed, a later brace can close its
+                // own block. Supply only delimiters still missing at EOF.
+                suffix.len = 0
+                scan_cursor(text.data, text.len, suffix)
+                if text.len + suffix.len <= limit { append(text, suffix.data, suffix.len) }
+            }
             draft.text.data = as_c_string(text)
             draft.text.size = text.len
             let g = analyze(w, &draft, d.fragment)
@@ -501,6 +527,6 @@ fn suggest(w: *Server, b: *Buffer, d: *Document, at: i64, help: bool) {
         }
     }
     if !help { completions(w, b, &draft, at) }
-    else { signature(w, b, &draft, cursor.call) }
+    else { signature(w, b, &draft, cursor.inner) }
     if draft.graph != d.graph { release(draft.graph.mem) }
 }
