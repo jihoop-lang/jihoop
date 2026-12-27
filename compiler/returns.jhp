@@ -1,0 +1,119 @@
+// Keep an inferred result off the function's signature until every exit
+// has been checked. Recursive calls still need an explicit result type.
+struct ReturnSite {
+    site: *Token
+    v: *Value
+    next: *ReturnSite
+}
+
+fn implicit_inputs(params: *TypeBinding) -> bool {
+    var p = params
+    while p != null {
+        if p.inferred { return true }
+        p = p.next
+    }
+    false
+}
+
+// A lambda may return inside an if, a match, or a block argument.
+// Follow the same grouped operands and line boundaries as call hints.
+fn after_lambda(start: *Token, end: *Token) -> *Token {
+    let params = if start.next.close != null { start.next.close } else { start.next }
+    var t = params.next.next
+    while t != end && t.kind != TK_EOF {
+        let last = operand_end(t, 0)
+        if last == end || last.kind == TK_EOF || last.next == null { return end }
+        // A delimiter in malformed input may still point at an outer
+        // opener. Leave that diagnostic to the parser.
+        if last != t && last.src == t.src &&
+            (last.line < t.line || (last.line == t.line && last.col <= t.col)) { return t.next }
+        if ends_expression(last) && operator(last) == 0 && !spelled(last, "=>") &&
+            !spelled(last, "|>") && !spelled(last, "!") && !spelled(last, "~") { return last.next }
+        t = last.next
+    }
+    t
+}
+
+// A procedure with fully typed parameters and no value return keeps
+// its original () signature. This matters to callbacks, module interfaces
+// and recursive procedures. Only scan unannotated ordinary blocks.
+fn infer_block(f: *Function, open: *Token, end: *Token) -> bool {
+    if !spelled(open, "{") || spelled(f.name, "main") || spelled(f.name, "_start") { return false }
+    if implicit_inputs(f.params) { return true }
+    var t = open.next
+    while t != end && t.kind != TK_EOF {
+        if t.kind == TK_NAME && t.size == 2 && starts_lambda(t) {
+            t = after_lambda(t, end)
+            continue
+        }
+        if t.kind == TK_NAME && t.size == 6 && spelled(t, "return") &&
+            !spelled(t.next, "}") && !spelled(t.next, ";") && same_line(t, t.next) { return true }
+        t = t.next
+    }
+    false
+}
+
+// A prior concrete return can supply a constructor type to a later
+// return. Keep unsuffixed integers flexible until we see the other paths.
+fn return_hint(c: *Compiler) -> *Ty {
+    let body = c.body
+    if body == null || body.func == null { return null }
+    if body.func.result != null { return body.func.result }
+    if body.returns == null { return null }
+    let v = body.returns.v
+    if v.has_range || v.ty == c.null_ty { return null }
+    v.ty
+}
+
+fn inferred_exit(c: *Compiler, site: *Token, input: *Value) {
+    if input.ty == c.never { return }
+    let r = alloc_one(ReturnSite, c.mem)
+    r.site = site
+    r.v = quoted_view(c, freeze(c, input))
+    r.next = c.body.returns
+    c.body.returns = r
+    // All implicit conversions accepted by require_value preserve slot
+    // count, including null, borrowing a slice and exact float literals.
+    emit(c, OP_RETURN, 0, r.v.pos, words(r.v.ty));
+}
+
+// Prefer the concrete type over null or a flexible literal in either
+// order. Every exit is checked against the choice below.
+fn prefer_exit(c: *Compiler, a: *Value, b: *Value) -> *Value {
+    if a.ty == c.never || a.ty == c.null_ty { return b }
+    if a.ty == c.int_ty && a.has_range &&
+        (b.ty == c.byte_ty || b.ty.kind == TY_FLOAT || fixed_integer(b.ty)) { return b }
+    if a.ty == c.byte_ty && b.ty == c.int_ty && !b.has_range { return b }
+    if a.ty.kind == TY_WRITABLE_SLICE && b.ty.kind == TY_SLICE { return b }
+    a
+}
+
+fn finish_result(c: *Compiler, f: *Function, result: *Value) {
+    let body = c.body
+    let site = body.result_site
+    // A return inside a nested lambda belongs to that lambda only.
+    if body.returns == null && spelled(f.start, "{") && !implicit_inputs(f.type_args) {
+        f.result = c.unit
+        return
+    }
+    var chosen = result
+    var r = body.returns
+    while r != null {
+        chosen = prefer_exit(c, chosen, r.v)
+        r = r.next
+    }
+    let ty = chosen.ty
+    if ty == c.null_ty || ty == c.never {
+        error(site, "cannot infer a result type here. Add an explicit return type with ->")
+    }
+    r = body.returns
+    while r != null {
+        if (r.v.ty == c.unit) != (ty == c.unit) ||
+            (ty == c.unit && result.ty != c.unit && result.ty != c.never) {
+            error_guided(r.site, advice.TYPE, "not every path returns a value. Return a value on every path or remove the value after return")
+        }
+        require_value(r.site, ty, r.v)
+        r = r.next
+    }
+    f.result = ty
+}

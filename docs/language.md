@@ -120,8 +120,8 @@ is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
   binary operator at the end of a line to continue the expression. Commas
   or newlines separate parameters, fields, arguments and match arms.
 - The last expression of a block gives its value. A trailing semicolon
-  discards that value. `return` may exit early. A block-bodied function without
-  a result annotation discards its final expression.
+  discards that value. `return` can leave the function early. An inferred
+  result must agree across all exits, including the final expression.
 - `let` binds a copy of the value. `var` gives the copy writable storage.
   Passing a value copies it. A copied pointer still points at the same
   storage. `=`, `+=`, `-=` and `*=` update writable places.
@@ -320,9 +320,34 @@ module, the editor highlights your call and can link to the failing line.
   When two functions call each other, giving one a return type can
   let the compiler infer the other, whichever you call first.
 - Use `fn show(x) { println(x) }` for a series of actions with no result.
-  To return the last expression of a block, write its type after `->`.
 - For a [verified function](symbolic.md), give the parameters and result
   explicit types. After the contract, use `= expression` or a block.
+
+### Return early from a block
+
+Use braces when a calculation needs several steps. What does the
+function return for a group of three?
+
+```jihoop run
+fn price(count) {
+    if count < 1 { return 0 }
+    let each = 7
+    count * each
+}
+println(price(0), price(6))
+```
+
+The first call returns `0` immediately. The second reaches the final
+expression and returns `42`. Writing `return count * each` also works.
+A block infers its result when you omit a parameter type or write
+`return` with a value. For example, `fn square(n) { n * n }` and
+`fn answer() { return 42 }` both return numbers for integer inputs.
+
+If all parameter types are written and the block has no value return,
+an omitted result still means `()`. That keeps existing procedures
+and callbacks working. Write `fn square(n: i64) -> i64 { n * n }`
+or `fn square(n: i64) = n * n` to return the final expression in that
+case. A block for `main` still needs `-> i64` to set an exit status.
 
 ### Pass a calculation to another function
 

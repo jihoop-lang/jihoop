@@ -277,13 +277,7 @@ const outputs = {
   'compiler.md': ['36 2.25'],
   'symbolic.md': [firstPrograms.price],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
-  'language.md': [
-    '42', '1 * 1 = 1\n2 * 2 = 4\n3 * 3 = 9', '36\n42', '45', firstPrograms.half, '36 2.25', firstPrograms.double,
-    firstPrograms.lanterns, '[1, 4, 9]\n[2, 5, 10]', firstPrograms.gardens,
-    '42', '52', '21.0 42.0 63.0 84.0', firstPrograms.lanes, firstPrograms.moves, 'score = -42',
-    '42', 'none one many', firstPrograms.scores, '42', '42', '42', '42',
-    firstPrograms.tickets
-  ],
+  'language.md': JSON.parse(readFileSync('testing/language-output.json', 'utf8')),
   'api.md': ['Err(EndOfInput)', 'EndOfInput', '42', 'yes'],
   'modules.md': ['42', '3\n42', 'red\non'],
   'packages.md': ['42', '42']
