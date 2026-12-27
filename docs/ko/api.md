@@ -233,6 +233,12 @@ for row in lines(results) {
 루트의 깊이는 0이며 가장 깊은 값의 깊이는 64까지 허용합니다.
 객체의 키에는 NUL 바이트를 쓸 수 없습니다. 문자열은 올바른 UTF-8이어야 합니다.
 
+바이트 슬라이스가 있으면 `json.parse_slice(mem, bytes, null)`로 바로
+읽을 수 있습니다. 실패하면 널 포인터를 반환합니다. 오류 위치도 필요하면
+`var issue = zeroed(json.JsonError)`를 선언하고 마지막 인수로 `&issue`를
+넘기세요. 읽은 키, 문자열, 숫자의 원래 표기는 `mem`에 저장됩니다.
+호출이 끝나면 바로 입력 버퍼를 재사용해도 됩니다.
+
 `json.try_decode(mem, source)`는 `Result(*json.Value, json.JsonError)`를
 반환합니다. 실패하면 `offset`은 0부터 센 바이트 위치이며 `line`과 `column`은
 1부터 센 줄과 열입니다. 탭을 포함한 유니코드 스칼라 하나를 한 열로 셉니다.

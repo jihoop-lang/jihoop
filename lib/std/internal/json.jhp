@@ -2,6 +2,7 @@
 // string bytes separately so an escaped NUL never shortens a path or method.
 import "../arena.jhp" *
 import "../bytes.jhp" *
+import "../string.jhp" { append as append_view }
 import "../utf8.jhp" as utf8
 
 pub const OBJECT = 1
@@ -22,13 +23,18 @@ pub struct Value {
 pub struct JsonError { offset: i64, line: i64, column: i64, message: *u8 }
 
 struct Parser {
-    mem: *Arena, data: *u8, n: i64, pos: i64, nodes: i64
-    message: *u8
+    mem: *Arena, data: []u8, pos: i64, nodes: i64
+    message: *u8, scratch: *Buffer
 }
 
 fn invalid(p: *Parser, message: *u8) -> bool {
     p.message = message
     false
+}
+
+fn invalid_at(p: *Parser, at: i64, message: *u8) -> bool {
+    p.pos = at
+    invalid(p, message)
 }
 
 fn reject(p: *Parser, message: *u8) -> *Value {
@@ -55,22 +61,29 @@ fn location(p: *Parser) -> JsonError {
 }
 
 fn peek(p: *Parser) -> u8 {
-    if p.pos >= p.n { return 0 }
-    p.data[p.pos]
+    let data = p.data
+    let i = p.pos
+    if i >= data.len { return 0 }
+    data[i]
 }
 
 fn take(p: *Parser, c: u8) -> bool {
-    if peek(p) != c { return false }
-    p.pos += 1
+    let data = p.data
+    let i = p.pos
+    if i >= data.len || data[i] != c { return false }
+    p.pos = i + 1
     true
 }
 
 fn space(p: *Parser) {
-    while p.pos < p.n {
-        let c = p.data[p.pos]
+    let data = p.data
+    var i = p.pos
+    while i < data.len {
+        let c = data[i]
         if c != 32 && c != 9 && c != 10 && c != 13 { break }
-        p.pos += 1
+        i += 1
     }
+    p.pos = i
 }
 
 pub fn hex(c: u8) -> i64 {
@@ -107,86 +120,119 @@ fn escape(p: *Parser, b: *Buffer, key: bool) -> bool {
         let start = p.pos - 2
         var cp = unit(p)
         if cp < 0 { return invalid(p, "expected a hexadecimal digit in Unicode escape") }
-        if key && cp == 0 { p.pos = start; return invalid(p, "NUL in object key") }
+        if key && cp == 0 { return invalid_at(p, start, "NUL in object key") }
         if cp >= 0xd800 && cp < 0xdc00 {
             let next = p.pos
             if !take(p, 92) || !take(p, 'u') {
-                p.pos = next
-                return invalid(p, "expected a low surrogate escape")
+                return invalid_at(p, next, "expected a low surrogate escape")
             }
             let low = unit(p)
             if low < 0 { return invalid(p, "expected a hexadecimal digit in Unicode escape") }
             if low < 0xdc00 || low >= 0xe000 {
-                p.pos = next
-                return invalid(p, "expected a low surrogate escape")
+                return invalid_at(p, next, "expected a low surrogate escape")
             }
             cp = 0x10000 + (cp - 0xd800) * 1024 + low - 0xdc00
         }
         var encoded = zeroed([4]u8)
         let n = utf8.encode(cp, &encoded)
-        if n == 0 { p.pos = start; return invalid(p, "unpaired low surrogate") }
+        if n == 0 { return invalid_at(p, start, "unpaired low surrogate") }
         append(b, &encoded[0], n)
-    } else { p.pos -= 1; return invalid(p, "unknown string escape") }
+    } else { return invalid_at(p, p.pos - 1, "unknown string escape") }
     true
 }
 
+// Copy only the token that will outlive the input view. Arena storage
+// supplies the extra zero after a string or number.
+fn token(p: *Parser, start: i64, size: i64) -> *u8 {
+    let data = alloc(p.mem, size + 1)
+    let source = p.data[start..start + size]
+    var i = 0
+    while i < source.len {
+        data[i] = source[i]
+        i += 1
+    }
+    data
+}
+
 fn string(p: *Parser, v: *Value, key: bool) -> bool {
-    if !take(p, '"') { return invalid(p, "expected a quoted object key") }
-    var start = p.pos
+    let data = p.data
+    if p.pos == data.len || data[p.pos] != '"' { return invalid(p, "expected a quoted object key") }
+    var start = p.pos + 1
+    var i = start
     var b: *Buffer = null
-    while true {
-        let c = peek(p)
-        if c < 32 {
-            if p.pos == p.n { return invalid(p, "unterminated string") }
-            return invalid(p, "unescaped control character in string")
-        }
+    while i < data.len {
+        let c = data[i]
+        if c < 32 { return invalid_at(p, i, "unescaped control character in string") }
         if c == '"' || c == 92 {
-            let n = p.pos - start
-            p.pos += 1
+            let n = i - start
+            p.pos = i + 1
             if b == null && c == '"' {
-                v.data = substring(p.mem, p.data + start, n)
+                v.data = token(p, start, n)
                 v.size = n
                 return true
             }
-            if b == null { b = buffer(p.mem) }
-            append(b, p.data + start, n)
+            if b == null {
+                if p.scratch == null { p.scratch = buffer(p.mem) }
+                b = p.scratch
+                b.len = 0
+            }
+            if n > 0 { append_view(b, data[start..i]) }
             if c == '"' {
-                v.data = as_c_string(b)
+                // Reuse one buffer for short escapes. A large decoded
+                // string can keep the buffer itself without a final copy.
+                if b.len < 128 { v.data = substring(p.mem, b.data, b.len) }
+                else { v.data = as_c_string(b); p.scratch = null }
                 v.size = b.len
                 return true
             }
             if !escape(p, b, key) { return false }
             start = p.pos
+            i = start
         } else if c >= 128 {
-            let scalar = utf8.decode(p.data + p.pos, p.n - p.pos)
-            if !scalar.valid { return invalid(p, "invalid UTF-8 in string") }
-            p.pos += scalar.width
-        } else { p.pos += 1 }
+            let scalar = utf8.decode_at(data, i)
+            if !scalar.valid { return invalid_at(p, i, "invalid UTF-8 in string") }
+            i += scalar.width
+        } else { i += 1 }
     }
-    false
+    invalid_at(p, i, "unterminated string")
 }
 
-fn digits(p: *Parser) -> bool {
-    let start = p.pos
-    while ascii_digit(peek(p)) { p.pos += 1 }
-    p.pos > start
+fn digits(data: []u8, start: i64) -> i64 {
+    var i = start
+    while i < data.len && ascii_digit(data[i]) { i += 1 }
+    i
 }
 
+// value has seen a digit or '-'. Keep a local cursor over the spelling
+// and publish the first invalid byte, or the position after the number.
 fn number(p: *Parser) -> bool {
-    take(p, '-')
-    if take(p, '0') {
-        if ascii_digit(peek(p)) { return invalid(p, "leading zero in number") }
-    } else if !digits(p) { return invalid(p, "expected a digit after '-'") }
-    if take(p, '.') && !digits(p) { return invalid(p, "expected a digit after decimal point") }
-    if take(p, 'e') || take(p, 'E') {
-        if !take(p, '-') { take(p, '+'); }
-        if !digits(p) { return invalid(p, "expected an exponent digit") }
+    let data = p.data
+    var i = p.pos
+    if data[i] == '-' {
+        i += 1
+        if i == data.len || !ascii_digit(data[i]) { return invalid_at(p, i, "expected a digit after '-'") }
     }
+    if data[i] == '0' {
+        i += 1
+        if i < data.len && ascii_digit(data[i]) { return invalid_at(p, i, "leading zero in number") }
+    } else { i = digits(data, i + 1) }
+    if i < data.len && data[i] == '.' {
+        let fraction = i + 1
+        i = digits(data, fraction)
+        if i == fraction { return invalid_at(p, i, "expected a digit after decimal point") }
+    }
+    if i < data.len && (data[i] == 'e' || data[i] == 'E') {
+        i += 1
+        if i < data.len && (data[i] == '-' || data[i] == '+') { i += 1 }
+        let exponent = i
+        i = digits(data, exponent)
+        if i == exponent { return invalid_at(p, i, "expected an exponent digit") }
+    }
+    p.pos = i
     true
 }
 
 fn value(p: *Parser, depth: i64) -> *Value {
-    space(p)
     if depth > 64 { return reject(p, "JSON nesting exceeds depth 64") }
     if p.nodes >= 131072 { return reject(p, "JSON exceeds 131072 values") }
     p.nodes += 1
@@ -207,6 +253,7 @@ fn value(p: *Parser, depth: i64) -> *Value {
                 key = k.data
                 space(p)
                 if !take(p, ':') { return reject(p, "expected ':' after object key") }
+                space(p)
             }
             let child = value(p, depth + 1)
             if child == null { return null }
@@ -230,7 +277,7 @@ fn value(p: *Parser, depth: i64) -> *Value {
         if !number(p) { return null }
         v.kind = NUMBER
         v.size = p.pos - start
-        v.data = substring(p.mem, p.data + start, v.size)
+        v.data = token(p, start, v.size)
     } else {
         v.kind = BOOLEAN
         if c == 'n' { v.data = "null"; v.kind = NIL }
@@ -238,11 +285,17 @@ fn value(p: *Parser, depth: i64) -> *Value {
         else if c == 'f' { v.data = "false" }
         else { return reject(p, "expected a JSON value") }
         v.size = length(v.data)
+        let data = p.data
+        let start = p.pos
         var i = 0
         while i < v.size {
-            if !take(p, v.data[i]) { return reject(p, "invalid JSON literal") }
+            if start + i >= data.len || data[start + i] != v.data[i] {
+                p.pos = start + i
+                return reject(p, "invalid JSON literal")
+            }
             i += 1
         }
+        p.pos = start + i
     }
     v
 }
@@ -254,18 +307,27 @@ pub fn parse(a: *Arena, data: *u8, size: i64) -> *Value {
 
 // Parse a counted buffer. On failure, fill in the first error if requested.
 pub fn parse_with_error(a: *Arena, data: *u8, size: i64, issue: *JsonError) -> *Value {
-    if a == null || size < 0 || (data == null && size != 0) {
+    if size < 0 || (data == null && size != 0) {
         if issue != null { *issue = JsonError { offset: 0, line: 1, column: 1, message: "invalid JSON buffer" } }
+        return null
+    }
+    parse_slice(a, slice_from(data, size), issue)
+}
+
+// Parse directly from a byte view. No node borrows the input.
+pub fn parse_slice(a: *Arena, data: []u8, issue: *JsonError) -> *Value {
+    if a == null {
+        if issue != null { *issue = JsonError { offset: 0, line: 1, column: 1, message: "missing JSON arena" } }
         return null
     }
     var p = zeroed(Parser)
     p.mem = a
     p.data = data
-    p.n = size
+    space(&p)
     let root = value(&p, 0)
     if root != null {
         space(&p)
-        if p.pos == size { return root }
+        if p.pos == data.len { return root }
         p.message = "unexpected data after JSON value"
     }
     if issue != null { *issue = location(&p) }

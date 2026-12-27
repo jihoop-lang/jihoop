@@ -228,6 +228,12 @@ The reader accepts up to 131,072 values, counting each container as one
 value. The root has depth 0 and the deepest value can have depth 64.
 Object names must contain no NUL bytes. Strings must use valid UTF-8.
 
+For input already in a byte slice, `json.parse_slice(mem, bytes, null)`
+reads directly from that view and returns null on failure. Pass
+`&issue` for the location, with `var issue = zeroed(json.JsonError)`.
+The decoded tree owns its keys, strings and number spellings in `mem`.
+You can reuse the input buffer as soon as the call returns.
+
 Use `json.try_decode(mem, source)` for a `Result(*json.Value, json.JsonError)`.
 On failure, `offset` counts bytes from zero. `line` and `column` start at
 one. Each Unicode scalar counts as one column, including a tab. CRLF, CR
