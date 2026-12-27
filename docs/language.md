@@ -1276,6 +1276,11 @@ defaults to `u8` and returns 255, both `read() + 1` and `(read()) + 1`
 give 0. Write `read(i64) + 1` to get 256. Supply the type explicitly
 when the call has no default or other way to infer it.
 
+The same rule applies when an `if` or `match` supplies the byte.
+In `let n: i64 = (if ready { read() } else { 0u8 }) + 1`, the selected
+byte is incremented before the result widens. With the same `read` as
+above, `n` is 0 when ready and 1 otherwise.
+
 Inside the function, `if comptime T == bool { !x } else { x + 1 }`
 chooses a block using the exact type of `T`. You can use `!=` too. The
 compiler checks and emits the selected block for that specialization.
