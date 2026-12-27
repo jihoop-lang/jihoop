@@ -62,6 +62,23 @@ for (const name of checkOnly) {
   // The increment lesson edits a contract and also has a runnable main.
   if (name !== 'examples/verified_increment.jhp') assert.doesNotMatch(examples[name], /\bfn main\s*\(/, name)
 }
+const firstPrograms = {
+  first: '[1, 4, 9]',
+  half: '2 2.5',
+  gardens: '14\n2\n36',
+  double: '42',
+  lanterns: 'Some(Lamp { name: Pine, charge: 5 })\nNone',
+  tickets: 'Ok(42)\nErr(choose at least one seat)\nErr(not enough seats)',
+  lanes: '[21.0, 42.0, 63.0, 84.0]\n[7.0, 14.0, 21.0, 28.0]',
+  switch: 'true false true',
+  light: 'Red -> Green -> Amber -> Red',
+  reverse: '[3, 2, 1]'
+}
+for (const file of Object.keys(firstPrograms)) {
+  const name = 'examples/learn/' + file + '.jhp'
+  assert(menu.has(name), name)
+  assert.equal(examples[name], readFileSync(name, 'utf8'))
+}
 const exampleStatuses = new Map([
   ['examples/choice.jhp', 40],
   // With no additional arguments, argc includes only the program name.
@@ -82,6 +99,9 @@ for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/verified_agreement.jhp') assert.equal(result.output, '1 2 3 3  [2, 4)\n')
   if (name === 'examples/verified_interval.jhp') assert.equal(result.output, '-1\n')
   if (name === 'examples/verified_locations.jhp') assert.equal(result.output, '0 2 5\n')
+  if (name.startsWith('examples/learn/')) {
+    assert.equal(result.output, firstPrograms[name.slice('examples/learn/'.length, -4)] + '\n', name)
+  }
   if (name === 'examples/c_import.jhp') assert.equal(result.output, '42 ms\n')
 }
 const search = 'examples/proof_search.jhp'
@@ -115,7 +135,8 @@ for (const [name, report] of Object.entries(reports)) {
   if (!report.goals) continue
   assert(menu.has(name), name)
   assert.equal(report.source, examples[name], name)
-  const stem = 'proofs/' + name.split('/').pop().replace(/\.jhp$/, '')
+  const prefix = name.startsWith('examples/learn/') ? 'learn-' : ''
+  const stem = 'proofs/' + prefix + name.split('/').pop().replace(/\.jhp$/, '')
   assert.equal(report.file, stem + '.jcube')
   assert.equal(report.goals, stem + '.jgoals')
   const goals = read(report.goals).toString()
@@ -128,6 +149,9 @@ for (const [name, report] of Object.entries(reports)) {
   assert.equal([...proof.matchAll(/^proof /gm)].length, report.count, name)
 }
 for (const [file, before, after, diagnostic] of [
+  ['learn/switch', '!on', 'false', 'on : Bool = true'],
+  ['learn/light', 'Amber => Red', 'Amber => Green', 'x : Light = Amber'],
+  ['learn/reverse', 'a[2 - i]', 'a[i]', 'counterexample: flip(a = ['],
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
   ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],

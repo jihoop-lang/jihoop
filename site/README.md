@@ -60,6 +60,13 @@ Drafts up to 65,536 UTF-16 code units and completion marks use the current
 tab's session storage when available. The browser never runs a restored
 draft automatically. Reset clears the current step and its completion mark.
 
+For the next examples choose **More examples → After the six lessons**.
+Each program comes from [examples/learn](../examples/learn/). To try the
+switch, open `/?example=learn/switch#playground`, jam the switch, and
+read the counterexample. Fix it to restore the proof download. These
+proofs use a `learn-` prefix so that existing links to the parameterized
+module `switch` keep their meaning.
+
 ## Write a chapter
 
 - Add matching files in [docs](../docs/) and [docs/ko](../docs/ko/).

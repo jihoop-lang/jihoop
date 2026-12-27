@@ -43,6 +43,21 @@ const contracts = {
 }
 const experiments = {
   ...contracts,
+  'examples/learn/switch.jhp': {
+    change: text => text.replace('!on', 'false'),
+    action: ['Jam the switch', '스위치 고장 내기'],
+    repair: ['Fix the switch', '스위치 고치기']
+  },
+  'examples/learn/light.jhp': {
+    change: text => text.replace('Amber => Red', 'Amber => Green'),
+    action: ['Skip red', '빨간불 건너뛰기'],
+    repair: ['Restore red', '빨간불 복원']
+  },
+  'examples/learn/reverse.jhp': {
+    change: text => text.replace('a[2 - i]', 'a[i]'),
+    action: ['Keep the original order', '원래 순서 유지'],
+    repair: ['Reverse again', '다시 뒤집기']
+  },
   'examples/indexed_slide.jhp': {
     change: text => text.replace('p, i) => p(i)', 'p, i) => p(~i)'),
     action: ['Reverse the slide', '경로 방향 뒤집기'],
