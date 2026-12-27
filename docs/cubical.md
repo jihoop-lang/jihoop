@@ -1,5 +1,40 @@
 # Cubical programs and proofs
 
+Try proving that flipping a switch twice brings it back to its starting
+position. Save this as `switch.jhp` and run `jihoop check switch.jhp`.
+
+```jihoop check
+def flip(b: Bool) = !b
+
+theorem twice(b: Bool) -> flip(flip(b)) == b by decide
+theorem off: flip(true) == false by refl
+```
+
+`decide` checks both starting positions. For `off`, the checker can compute
+both sides directly, so `refl` works. Try changing `!b` to `false`. Which
+input breaks `twice`? Restore `!b` and replace `decide` with `?` to see
+the goal and a suggested next step. The proof stays unfinished until
+you replace `?` with a [tactic](tactics.md) that works.
+
+In a theorem's conclusion, `left == right` means `Path(left, right)`.
+The checker infers the common type of both sides. For `twice` the full
+statement is `Path(Bool, flip(flip(b)), b)`. Use `Path(A, left, right)`
+when both sides need a type, and `PathP` for a path whose type varies.
+
+Only the outer `==` in the final result of a `theorem` has this meaning.
+Inside a value expression, `==` still computes a Boolean. Group a Boolean
+test with parentheses to use it as one side of a path. A chain such as
+`x < x + 1 == true` is ambiguous and the checker rejects it.
+
+```jihoop check
+def isOn(b: Bool) = b == true
+theorem reads(b: Bool) -> isOn(b) == b by decide
+theorem grows(x: MathInt) -> (x < x + 1) == true by omega
+theorem again(A: Type, x: A) -> x == x by refl
+```
+
+## A path that computes
+
 jihoop checks terms in a small, experimental
 dependent type theory. A path between types can carry a computation.
 Transport along the path built from boolean negation sends `true` to
@@ -90,6 +125,7 @@ The generated program needs no interpreter for paths.
 | `(x: A) -> B`, `A -> B` | A dependent function and its nondependent shorthand. Arrows associate to the right. |
 | `fn x => t`, `fn (x: A) => t` | A lambda checked against an expected function type, or one with an explicit domain. |
 | `Sigma(x: A, B)` | A dependent pair. Check `(x, y)` against a pair type and use `fst(p)` and `snd(p)` to project. |
+| `x == y`, `Path(x, y)` | The equation is shorthand in a theorem conclusion. Use `Path(x, y)` in parameter types and other declarations too. |
 | `Path(A, x, y)` | A path in a single type. `refl` checks definitionally equal endpoints. `refl(x)` infers a constant path. |
 | `PathP(p, x, y)` | A dependent path over a path of types `p`. The endpoints live in `p(i0)` and `p(i1)`. |
 | `path i => t`, `p(i)` | Abstract a dimension or apply a path to a dimension. The checker evaluates both ends of an abstraction. |

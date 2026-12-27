@@ -1,5 +1,41 @@
 # 큐비컬 프로그램과 증명
 
+스위치를 두 번 누르면 처음 상태로 돌아온다는 걸 증명해 봅시다.
+아래 코드를 `switch.jhp`로 저장하고 `jihoop check switch.jhp`를 실행하세요.
+
+```jihoop check
+def flip(b: Bool) = !b
+
+theorem twice(b: Bool) -> flip(flip(b)) == b by decide
+theorem off: flip(true) == false by refl
+```
+
+`decide`는 처음에 스위치가 켜진 경우와 꺼진 경우를 모두 검사합니다.
+`off`는 양쪽을 바로 계산해 같은지 확인할 수 있어서 `refl`로 증명합니다.
+`!b`를 `false`로 바꿔 보세요. 어느 입력에서 `twice`가 깨지나요?
+다시 `!b`로 돌리고 `decide` 대신 `?`를 쓰면 증명할 목표와 다음 단계에
+대한 힌트가 보입니다. 목표를 해결하는 [전술](tactics.md)로 `?`를 바꿔야
+증명이 완성됩니다.
+
+정리의 결론에서 `left == right`는 `Path(left, right)`와 같은 뜻입니다.
+검사기가 양쪽의 공통 타입을 추론합니다. `twice`의 결론을 풀어 쓰면
+`Path(Bool, flip(flip(b)), b)`입니다. 양쪽 모두 타입을 알려 줘야 할 때는
+`Path(A, left, right)`를, 경로를 따라 타입이 바뀔 때는 `PathP`를 씁니다.
+
+이렇게 경로를 나타내는 것은 `theorem`의 마지막 결과 타입에서 가장 바깥쪽에
+있는 `==`뿐입니다. 값을 계산하는 식 안의 `==`는 그대로 불 값을 돌려줍니다.
+비교한 결과를 경로의 한쪽 끝점으로 쓰려면 비교식을 괄호로 묶으세요.
+`x < x + 1 == true`처럼 비교를 이어 쓰면 의미가 모호해서 검사기가 거부합니다.
+
+```jihoop check
+def isOn(b: Bool) = b == true
+theorem reads(b: Bool) -> isOn(b) == b by decide
+theorem grows(x: MathInt) -> (x < x + 1) == true by omega
+theorem again(A: Type, x: A) -> x == x by refl
+```
+
+## 계산할 수 있는 경로
+
 jihoop은 실험적인 소규모 의존 타입 이론에서 항을 검사합니다. 타입 사이의 경로에는
 계산이 담길 수 있습니다. 불 값의 부정으로 만든 경로는 양 끝의 타입이 모두
 `Bool`이지만 이 경로를 따라 `true`를 운반하면 `false`가 됩니다. 원 위에서 이
@@ -84,6 +120,7 @@ out/jihoop emit-core examples/univalence.jhp
 | `(x: A) -> B`, `A -> B` | 의존 함수와 의존하지 않는 경우의 축약형입니다. 화살표는 오른쪽부터 묶습니다. |
 | `fn x => t`, `fn (x: A) => t` | 기대 함수 타입으로 검사하는 람다와 정의역을 명시한 람다입니다. |
 | `Sigma(x: A, B)` | 의존 쌍입니다. `(x, y)`를 쌍 타입으로 검사하며 `fst(p)`와 `snd(p)`로 사영합니다. |
+| `x == y`, `Path(x, y)` | 정리의 결론에서는 등식으로 줄여 쓸 수 있습니다. `Path(x, y)`는 매개변수 타입과 다른 선언에서도 쓸 수 있습니다. |
 | `Path(A, x, y)` | 한 타입 안의 경로입니다. `refl`은 끝점이 정의상 같은지 검사합니다. `refl(x)`는 상수 경로를 추론합니다. |
 | `PathP(p, x, y)` | 타입 경로 `p` 위의 의존 경로입니다. 끝점은 `p(i0)`과 `p(i1)`에 있습니다. |
 | `path i => t`, `p(i)` | 차원을 추상화하거나 경로를 차원에 적용합니다. 검사기는 추상화의 양 끝을 평가합니다. |
