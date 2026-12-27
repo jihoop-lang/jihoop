@@ -1,4 +1,4 @@
-# jihoop 0.19.0
+# jihoop 0.20.0
 
 [한국어로 시작하기](docs/ko/start.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -6,12 +6,14 @@ Write a short program, then prove a rule about it in the same file.
 Jihoop compiles to native code on Linux, macOS and Windows, and to
 WebAssembly for WASI.
 
-The project commands on `main` were added after the `v0.19.0` tag.
-Build the checkout below to run [scripts](docs/script.md),
-[builds and CI](docs/tasks.md), [tests](docs/testing.md) and
-[package management](docs/tools.md) with `jihoop`.
-`v0.19.0` 태그 이후 `main`에 추가된 프로젝트 명령은 아래 방법으로 빌드해
-사용하세요. [한국어 변경 안내](docs/ko/releases.md)에서 이전 방법을 확인할 수 있습니다.
+Jihoop 0.20.0 runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
+[tests](docs/testing.md) and [package management](docs/tools.md) with one
+compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)
+or build it from this checkout. Try `jihoop init hello` followed by
+`jihoop -C hello ci --offline`.
+
+Jihoop 0.20.0부터 스크립트와 빌드, 테스트, CI, 패키지 관리를 `jihoop`으로
+실행합니다. 기존 프로젝트는 [한국어 이전 안내](docs/ko/releases.md)를 참고하세요.
 
 ## Start here
 

@@ -16,7 +16,7 @@ jihoop doc --ko "증명 전술"
 영문 문서는 `--ko`를 빼고 읽으세요. 이전에 `JIHOOP_DOCS`로 한국어 문서
 위치를 지정했다면 `unset JIHOOP_DOCS`로 기본 설정을 복원할 수 있습니다.
 예제는 설치한
-`@std`, `@libjihoop` 라이브러리를 사용합니다. `./bootstrap/stage1`나 `out/jihoop`으로
+`@std`, `@libjihoop` 라이브러리를 사용합니다. `./bootstrap/stage1`이나 `out/jihoop`으로
 시작하는 명령은 저장소를 내려받은 디렉터리에서 실행하세요.
 
 ## 첫걸음

@@ -1,11 +1,22 @@
 # Release notes
 
-## On main after 0.19.0
+## 0.20.0
 
-Use a compiler built from the current checkout. The version number still
-matches the bundled seed. Check for `jihoop help ci` to identify a build
-with the new project commands. The notes under earlier releases describe
-their original tools.
+Write the application, its build and its tests in Jihoop. The native
+compiler now handles the work of Jihoop Script, jbuild and jpm.
+[Install the compiler and standard library](https://jihoop-lang.github.io/jihoop/#install),
+then try a small project.
+
+```sh
+jihoop init hello
+jihoop -C hello test --list
+jihoop -C hello ci --offline
+```
+
+The CI job checks the program, runs the greeting test at `-O0` and `-O3`
+and builds the executable. Edit `hello/ci.jhp` to change those steps.
+
+### Upgrading from 0.19
 
 - Run [scripts](script.md) with `jihoop file.jhp`. Port old `.jhps` code,
   including extension scripts, to the same language as the application.
@@ -17,7 +28,10 @@ their original tools.
   `jihoop test --groups` and `jihoop ci`.
 - Use [jihoop install and jihoop tool](tools.md) to install from source.
   The new store keeps its own receipts. Follow the migration steps there
-  before retiring commands managed by jpm.
+  before retiring commands managed by jpm. Use `jihoop tool search` to
+  browse the built-in catalog and `jihoop tool doctor` to check installed
+  commands. The earlier jpm terminal browser and binary installer remain
+  available in its archived repository.
 
 ## 0.19.0
 

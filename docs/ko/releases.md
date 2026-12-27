@@ -1,10 +1,22 @@
 # 릴리스 노트
 
-## 0.19.0 이후 main의 변경 사항
+## 0.20.0
 
-현재 저장소에서 빌드한 컴파일러를 사용하세요. 버전 번호는 포함된 시드와
-같습니다. `jihoop help ci`로 새 프로젝트 명령이 있는지 확인할 수 있습니다.
-이전 릴리스 항목에는 해당 버전에서 사용하던 도구가 나옵니다.
+응용 프로그램과 빌드, 테스트를 모두 Jihoop으로 작성할 수 있습니다.
+Jihoop Script, jbuild, jpm에서 하던 작업을 이제 `jihoop` 명령으로 실행합니다.
+[컴파일러와 표준 라이브러리](https://jihoop-lang.github.io/jihoop/#install)를
+설치한 뒤 작은 프로젝트를 만들어 보세요.
+
+```sh
+jihoop init hello
+jihoop -C hello test --list
+jihoop -C hello ci --offline
+```
+
+CI 작업은 프로그램을 검사하고 `-O0`와 `-O3`에서 인사말 테스트를 실행한 뒤
+실행 파일을 만듭니다. `hello/ci.jhp`를 편집하면 작업을 바꿀 수 있습니다.
+
+### 0.19에서 이전하기
 
 - `jihoop file.jhp`로 [스크립트](script.md)를 실행합니다. 확장 스크립트를
   포함해 기존 `.jhps` 코드를 앱과 같은 Jihoop 문법으로 옮기세요.
@@ -16,7 +28,9 @@
   `jihoop ci`를 실행합니다.
 - [jihoop install과 jihoop tool](tools.md)로 소스에서 설치합니다. 새 도구는
   설치 기록을 따로 관리합니다. jpm으로 설치한 명령을 정리하기 전에 해당
-  안내의 이전 절차를 확인하세요.
+  안내의 이전 절차를 확인하세요. `jihoop tool search --ko`로 내장 목록을
+  검색하고 `jihoop tool doctor`로 설치 상태를 확인합니다. 기존 jpm의 터미널
+  탐색기와 바이너리 설치 프로그램은 보관된 저장소에서 볼 수 있습니다.
 
 ## 0.19.0
 
