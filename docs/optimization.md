@@ -215,8 +215,11 @@ loop runs from the start so later reads can see earlier stores.
 The same allocator assigns reusable i64 locals with one-byte indices.
 The [emitter](../compiler/wasm/function.jhp) combines an adjacent
 `local.set` and `local.get` of the same value into `local.tee`. A comparison
-can feed `br_if` as an i32. A scalar return writes straight to the result
-pointer. Calls keep argument and result words contiguous in memory.
+can feed `br_if` as an i32. A load or store wraps its address to 32 bits,
+so a mask used only for that address can disappear. When the masked
+value is also used as an integer, the emitter zero-extends the low 32 bits.
+A scalar return writes straight to the result pointer. Calls keep
+argument and result words contiguous in memory.
 Frames contain the words that still need memory, including spilled live
 values. A function with no frame leaves the stack pointer untouched.
 
