@@ -725,6 +725,38 @@ duplicates, even when written differently (`1` and `0x01`). A byte
 subject can also use a pattern like `'a'`. A final `_` becomes unnecessary
 if every value of a small integer type is covered.
 
+### Open a single case
+
+Which score is the first to reach the minimum? Use `if let` to name
+the value inside `Some` only when the search succeeds.
+
+```jihoop run
+import std.slice { find }
+import std.option { Some }
+
+let scores = [1, 4, 9]
+for minimum in [3, 10] {
+    if let Some(score) = scores |> find(fn n => n >= minimum) {
+        println(score)
+    } else {
+        println("no score")
+    }
+}
+```
+
+The first search prints `4`. No score reaches 10, so the second search
+prints `no score`. Change `10` to `9` and predict the next result.
+
+- The expression after `=` runs once. Only the matching block can use
+  `score`. The `else` is optional. Use `match` to check every case.
+- Use the same constructor patterns as in `match`. For example,
+  `if let Pair(x, _) = p { println(x) }` ignores the second value.
+- `while let` repeats the test before every iteration. With `read_int`
+  and `Ok` from [`std.input`](api.md#read-a-number-or-a-line),
+  `while let Ok(n) = read_int() { println(n) }` echoes integers up to
+  the first invalid line or end of input. Use `match` for a distinct
+  error message on invalid input.
+
 ## Compile-time execution
 
 ```jihoop run

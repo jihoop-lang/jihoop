@@ -711,6 +711,39 @@ println(label(0), label(1), label(12))
 컴파일러가 잡아냅니다. 바이트에는 `'a'` 같은 패턴도 쓸 수 있습니다.
 작은 정수 타입의 모든 값을 다 썼다면 마지막 `_`는 생략합니다.
 
+### 한 가지 경우만 꺼내 쓰기
+
+기준을 처음으로 넘거나 그 기준과 같은 점수를 찾아봅시다. `if let`을 쓰면
+검색에 성공했을 때 `Some` 안에 있는 값에 이름을 붙일 수 있습니다.
+
+```jihoop run
+import std.slice { find }
+import std.option { Some }
+
+let scores = [1, 4, 9]
+for minimum in [3, 10] {
+    if let Some(score) = scores |> find(fn n => n >= minimum) {
+        println(score)
+    } else {
+        println("no score")
+    }
+}
+```
+
+첫 번째 검색은 `4`를 출력합니다. 10 이상인 점수는 없어서 두 번째 검색은
+`no score`를 출력합니다. `10`을 `9`로 바꾸면 무엇이 나올까요?
+
+- `=` 오른쪽 식을 한 번 계산합니다. 값이 일치한 블록 안에서만 `score`를
+  쓸 수 있습니다. `else`는 생략해도 됩니다. 모든 경우를 빠짐없이 처리하려면
+  `match`를 쓰세요.
+- `match`와 같은 생성자 패턴을 씁니다. 예를 들어
+  `if let Pair(x, _) = p { println(x) }`는 두 번째 값을 무시합니다.
+- `while let`은 반복할 때마다 조건을 다시 검사합니다.
+  [`std.input`](api.md#숫자나-글자를-한-줄씩-입력받기)에서 `read_int`와
+  `Ok`를 가져와 `while let Ok(n) = read_int() { println(n) }`을 써 보세요.
+  정수를 읽고 출력하다가 정수가 아닌 줄을 만나거나 입력이 끝나면 멈춥니다.
+  잘못된 입력에 따로 오류 메시지를 보여 주려면 `match`를 쓰세요.
+
 ## 컴파일 타임 실행
 
 ```jihoop run
