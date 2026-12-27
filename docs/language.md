@@ -316,6 +316,18 @@ The first parameter of `f` provides the expected type of `x`, just as
 in an ordinary call. The result annotation can fill a missing type
 argument. It cannot change an already inferred payload type.
 
+If `gain` takes an `f32`, `-0.25 |> gain` rounds the input just as
+`gain(-0.25)` does. A stage that takes a `u64` accepts
+`18446744073709551615` without a suffix. A function address works too.
+If `apply` takes a `fn(i64) -> i64`, `&twice |> apply` specializes
+`fn twice(x) = x + x` for integers.
+
+If the stage leaves its input type open, an ungrouped negative decimal
+or large unsigned literal can keep its enclosing precision. Given
+`fn id(x) = x`, `let n: f32 = -0.25 |> id` uses `f32`. Write
+`-0.25f32` to keep that precision when grouping the input or calling
+`id` directly.
+
 You can start a program with `6 * 7 |> println`. Multiplication comes
 before the pipeline, so it prints `42`. A slice works too. After
 `import std.slice { sum }`, `[7, 14, 28][1..] |> sum |> println` prints
