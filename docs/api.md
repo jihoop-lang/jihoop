@@ -223,6 +223,10 @@ to `json.as_int` for an `Option(i64)` or to `json.as_string` for an
 `None`. Integers must fit in a signed 64-bit word and have no decimal
 point or exponent. A string borrows the decoded bytes, including zero
 bytes. `json.encode_string(mem, s)` quotes and escapes them for output.
+To write directly to an arena buffer, use `json.quote_slice(b, bytes)`.
+It returns the number of bytes appended, including the two quotes.
+Pass `null` for `b` to measure the result without writing it. Both
+encoders replace each malformed UTF-8 byte with `\ufffd`.
 
 The reader accepts up to 131,072 values, counting each container as one
 value. The root has depth 0 and the deepest value can have depth 64.
