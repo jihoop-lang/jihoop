@@ -451,8 +451,9 @@ including `{{total}}`, and comments get no identifier completions.
 You can ask for a local name in `println(sco` or a parameter in
 `add(score, ` before typing the closing parenthesis, even with more
 statements below. The server tries closing unfinished calls and subscripts
-in a temporary copy for suggestions. Diagnostics and navigation still use
-your original text.
+in a temporary copy for suggestions. At the same cursor position, completion
+and signature help can share the result until the source or its imports
+change. Diagnostics and navigation still use your original text.
 
 Hover over `MOVES` in `const MOVES = ["turn", "slide"]` to see its
 inferred type `[2]str` beside the original expression. Type `.` after
