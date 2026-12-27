@@ -76,11 +76,18 @@ and dependency downloads. Use a file for `--watch`, `--incremental`, project
 dependencies or additional C inputs.
 
 For [projects and packages](packages.md), omit the source argument to use
-the entry declared in `jihoop.jihoop`. The [package resolver](../compiler/pkg/resolve.jhp)
+the entry declared in [project.jhp](project.md). The [package resolver](../compiler/pkg/resolve.jhp)
 loads manifests and the project lock before reading the source. Use
 `--offline` to prohibit Git downloads, or `jihoop fetch` to prepare them
 in advance. The resolver runs Git by its path in `PATH`, so a Git wrapper
 can locate its own files using `$0`. A project build can omit `-o` as well.
+
+On a native host, `jihoop hello.jhp world` runs the file with a single
+argument. Put `-C DIR` before a command to start it in another directory.
+If the project has a [build.jhp](tasks.md), `jihoop build` runs its
+`build` function. Use `jihoop build --project` to compile the entry directly.
+Use `jihoop test --list` to browse [test cases](testing.md), `jihoop ci`
+to run the project's checks and `jihoop install .` to [install the command](tools.md).
 
 `build` writes a temporary file beside the destination, then renames it
 after the write succeeds. It rejects a destination that is an input file.
@@ -340,13 +347,9 @@ a generic function.
 
 Completion matches the exact spelling you type. You can rename `square` to
 `area` across open files. The new name must be a valid identifier of up to
-256 UTF-8 bytes. If a Script file imports a Unicode name from a `.jhp`
-file, use a Script compiler built with a Jihoop version that supports
-Unicode identifiers. Older Script builds embed an ASCII-only native parser.
-
-For mixed projects use `jihoop-script lsp` for both extensions, or set
-`JIHOOP_SCRIPT` to the path of a matching Script executable when using
-`jihoop lsp` with `.jhps` files. A session holds up to 128 open documents,
+256 UTF-8 bytes. Both programs and [scripts](script.md) use `.jhp`.
+Opening a legacy `.jhps` file gives a migration diagnostic.
+A session holds up to 128 open documents,
 16 MiB per document and 32 MiB of open text in total. Each check has a
 15-second timeout. The WASI build has no stdio server.
 
@@ -575,11 +578,21 @@ token. The eighth byte leaves room for the zero terminator.
 The scanner handles ASCII directly. For other name characters,
 [identifier.jhp](../compiler/identifier.jhp) decodes a UTF-8 scalar and
 searches a [Unicode 18 table](../compiler/xid_data.jhp) shared with the
-language server. The checked-in snapshot comes from Jihoop Script v0.2.0.
-The build needs no Unicode database or Script installation. Names retain
+language server. The build uses the checked-in tables. Names retain
 their source bytes. Diagnostic columns count bytes even when a character
 takes two cells in the terminal. C tokens, assembly registers and package
 aliases keep their ASCII spelling rules.
+
+To verify the tables, run the [generator](../scripts/unicode.jhp) with
+the Unicode 18.0.0 UCD directory and its Unicode License v3 file.
+The directory must contain `DerivedCoreProperties.txt`, `UnicodeData.txt`,
+`SpecialCasing.txt` and `CaseFolding.txt`. Omit `--check` to regenerate
+the identifier table and the [standard library's casing and folding tables](api.md).
+Each table set carries the Unicode license.
+
+```sh
+jihoop scripts/unicode.jhp /usr/share/unicode/ucd /usr/share/licenses/unicode-ucd/license.txt --check
+```
 
 [modules.jhp](../compiler/modules.jhp) builds the import graph. Each
 module owns a token stream and a table of names. An `include` joins a

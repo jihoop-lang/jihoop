@@ -1,0 +1,234 @@
+// Shared CLI, process setup and measurement primitives for the benchmarks.
+pub import std.task { Context, context, arguments, capture, run, output, set_env, read, write, replace_file }
+pub import std.testing { expect, expect_equal, fail }
+pub import std.arena { Arena }
+pub import std.text { collect, lines, split, trim, words, starts_with, join, repeat }
+import std.build { mkdir }
+import std.task { entries, getenv }
+import std.testing { image_code_size }
+import std.time { monotonic_ns }
+import std.string { to_c }
+import std.input { parse_int }
+import std.result { Ok, Err }
+import std.path
+import std.process
+import std.vec
+import libjihoop.platform { os_id, os_exit, os_fork, os_wait, os_mkdir, os_remove, os_rmdir, os_file_info, OS_REGULAR }
+
+pub type Mode = Suite | Runtime | Selfhost | Verification | Size
+
+pub struct Options {
+    previous: str
+    compiler: str
+    cc: str
+    baseline: str
+    baseline_root: str
+    suite: str
+    pair: str
+    cpu: i64
+    repeats: i64
+    seed: i64
+    quick: bool
+    only: []str
+    json: str
+}
+
+pub fn integer(text: str) -> i64 {
+    match parse_int(text) {
+        Ok(value) => value
+        Err(_) => { fail("expected an integer"); 0 }
+    }
+}
+
+pub fn absolute(ctx: *Context, name: str) -> str {
+    let path_name = to_c(ctx.mem, name)
+    if path_name == null { fail("invalid file name") }
+    if path.root_length(path_name) != 0 { return name }
+    format(ctx.mem, f"{ctx.root}/{name}")
+}
+
+pub fn regular(ctx: *Context, name: str) -> bool {
+    let info = os_file_info(to_c(ctx.mem, name), true)
+    info.status == 0 && info.kind == OS_REGULAR
+}
+
+pub fn file_size(ctx: *Context, name: str) -> i64 {
+    let info = os_file_info(to_c(ctx.mem, name), true)
+    if info.status != 0 || info.kind != OS_REGULAR { fail(format(ctx.mem, f"cannot stat {name}")) }
+    info.size
+}
+
+pub fn executable(ctx: *Context, name: str) -> str {
+    if regular(ctx, name) { return absolute(ctx, name) }
+    let search = to_c(ctx.mem, getenv(ctx, "PATH"))
+    let path_name = process.resolve(ctx.mem, to_c(ctx.mem, ctx.root), search, to_c(ctx.mem, name))
+    if path_name == null { fail(format(ctx.mem, f"cannot find compiler {name}")) }
+    str(path_name)
+}
+
+pub fn version(ctx: *Context, exe: str) -> str {
+    let rows = collect(ctx.mem, lines(capture(ctx, [exe, "--version"])))
+    if rows.len == 0 { fail(format(ctx.mem, f"no version from {exe}")) }
+    rows[0]
+}
+
+pub fn sha256(ctx: *Context, name: str) -> str {
+    let fields = collect(ctx.mem, words(capture(ctx, ["sha256sum", "--", name])))
+    expect(fields.len > 0 && fields[0].len == 64)
+    fields[0]
+}
+
+pub fn model(ctx: *Context) -> str {
+    for line in lines(read(ctx, "/proc/cpuinfo")) {
+        if starts_with(line, "model name") {
+            let fields = collect(ctx.mem, split(line, ":"))
+            if fields.len > 1 { return trim(fields[1]) }
+        }
+    }
+    "x86_64"
+}
+
+fn pin(ctx: *Context, requested: i64) -> i64 {
+    let mem = ctx.mem
+    if trim(capture(ctx, ["uname", "-sm"])) != "Linux x86_64" { fail("requires Linux x86-64") }
+    let cpus = vec.new(i64, mem)
+    let label: str = "Cpus_allowed_list:"
+    for line in lines(read(ctx, "/proc/self/status")) {
+        if !starts_with(line, label) { continue }
+        for group in split(trim(line[label.len..]), ",") {
+            let bounds = collect(mem, split(group, "-"))
+            let first = integer(bounds[0])
+            let last = integer(bounds[bounds.len - 1])
+            for n in first..(last + 1) { vec.push(cpus, n) }
+        }
+    }
+    if cpus.len == 0 { fail("no CPU found in /proc/self/status") }
+    let chosen = if requested == -1 { cpus.data[cpus.len / 3] } else { requested }
+    for cpu in vec.view(cpus) {
+        if cpu != chosen { continue }
+        // Pin this process once outside all measurements. Children inherit the mask.
+        capture(ctx, ["taskset", "-pc", format(mem, chosen), format(mem, os_id())])
+        return chosen
+    }
+    fail(format(mem, f"choose an allowed CPU from {vec.view(cpus)}"))
+    -1
+}
+
+fn options(ctx: *Context, mode: Mode, usage: str) -> Options {
+    var opts = zeroed(Options)
+    opts.compiler = "out/jihoop"
+    opts.cc = getenv(ctx, "CC")
+    if opts.cc == "" { opts.cc = "gcc" }
+    opts.suite = "kernels"
+    opts.seed = 424242
+    opts.cpu = -1
+    opts.repeats = match mode { Suite => 7, Runtime => 24, Selfhost => 20, Verification => 15, Size => 0 }
+    let previous = mode == Runtime || mode == Selfhost || mode == Size
+    let args = ctx.args
+    var pos = if args.len > 0 && args[0] == "--" { 1 } else { 0 }
+    while pos < args.len {
+        let key = args[pos]
+        pos += 1
+        if key == "--help" || key == "-h" { println(usage); os_exit(0) }
+        if previous && !starts_with(key, "-") && key != "" && opts.previous == "" {
+            opts.previous = absolute(ctx, key)
+            continue
+        }
+        if mode == Suite && key == "--quick" { opts.quick = true; continue }
+        if mode == Suite && key == "--only" {
+            let start = pos
+            while pos < args.len && !starts_with(args[pos], "--") { pos += 1 }
+            if start == pos { fail(usage) }
+            opts.only = args[start..pos]
+            continue
+        }
+        if pos == args.len || args[pos] == "" { fail(usage) }
+        let value = args[pos]
+        pos += 1
+        if mode == Size && key == "--current" { opts.compiler = absolute(ctx, value) }
+        else if mode != Size && key == "--repeats" { opts.repeats = integer(value) }
+        else if mode != Size && key == "--cpu" {
+            opts.cpu = integer(value)
+            if opts.cpu < 0 { fail("use a nonnegative CPU number") }
+        } else if mode != Size && key == "--json" { opts.json = value }
+        else if mode != Suite { fail(usage) }
+        else if key == "--seed" { opts.seed = integer(value) }
+        else if key == "--cc" { opts.cc = value }
+        else if key == "--compiler" { opts.compiler = value }
+        else if key == "--baseline" { opts.baseline = value }
+        else if key == "--baseline-root" { opts.baseline_root = value }
+        else if key == "--suite" { opts.suite = value }
+        else if key == "--pair" { opts.pair = value }
+        else { fail(usage) }
+    }
+    if previous && opts.previous == "" { fail(usage) }
+    if mode == Suite {
+        if opts.seed < 1 || opts.seed >= 2147483648 { fail("use a seed between 1 and 2147483647") }
+        if opts.suite != "kernels" && opts.suite != "throughput" { fail(usage) }
+        if opts.baseline != "" && opts.baseline_root != "" { fail("choose only one baseline") }
+        if opts.pair != "" {
+            if opts.pair != "native" && opts.pair != "O3" { fail(usage) }
+            if opts.baseline == "" && opts.baseline_root == "" { fail("--pair requires a baseline") }
+        }
+    }
+    if mode != Size && opts.repeats <= 0 { fail("use positive repeats") }
+    opts
+}
+
+// Each benchmark owns one flat private directory. Keep the process that
+// owns cleanup separate so failed compiler invocations also leave no files.
+pub fn benchmark(ctx: *Context, mode: Mode, usage: str, measure: fn(*Context, Options, str)) {
+    let mem = ctx.mem
+    ctx.timeout_ms = 120000
+    let cwd = path.cwd(mem)
+    if cwd == null { fail("cannot determine the working directory") }
+    ctx.root = str(cwd)
+    var opts = options(ctx, mode, usage)
+    if mode != Size { opts.cpu = pin(ctx, opts.cpu) }
+    mkdir(ctx, "out")
+    let dir = format(mem, f"out/.bench-{os_id()}-{monotonic_ns()}")
+    let name = to_c(mem, dir)
+    if os_mkdir(name) != 0 { fail("cannot create private benchmark directory") }
+    let child = os_fork()
+    if child == 0 {
+        measure(ctx, opts, dir)
+        os_exit(0)
+    }
+    if child < 0 { os_rmdir(name); fail("cannot start benchmark") }
+    var status = 0
+    var waited = os_wait(child, &status)
+    while waited == -4 { waited = os_wait(child, &status) }
+    if waited != child { fail("cannot wait for benchmark") }
+    for leaf in entries(ctx, dir) {
+        let path_name = to_c(mem, format(mem, f"{dir}/{leaf}"))
+        if os_remove(path_name) != 0 { fail("cannot remove benchmark output") }
+    }
+    if os_rmdir(name) != 0 { fail("cannot remove private benchmark directory") }
+    if status != 0 {
+        if (status & 127) != 0 { fail("benchmark terminated by a signal") }
+        os_exit((status >> 8) & 255)
+    }
+}
+
+pub fn code_bytes(ctx: *Context, compiler: str, source: str, target: str, dest: str) -> i64 {
+    var settings = *ctx
+    set_env(&settings, "JIHOOP_LIB", absolute(ctx, "lib"))
+    capture(&settings, [compiler, "build", "-O3", "--target", target, source, "-o", dest])
+    match image_code_size(ctx.mem, read(ctx, dest), target) {
+        Ok(size) => size
+        Err(message) => { fail(message); 0 }
+    }
+}
+
+pub struct Timing { stdout: str, elapsed: i64 }
+
+pub fn timed(ctx: *Context, args: []str) -> Timing {
+    let start = monotonic_ns()
+    let result = output(ctx, args)
+    let elapsed = monotonic_ns() - start
+    if result.code != 0 || result.stderr != "" {
+        fail(format(ctx.mem, f"{args} failed with {result}"))
+    }
+    expect(start >= 0 && elapsed > 0)
+    Timing { stdout: result.stdout, elapsed }
+}

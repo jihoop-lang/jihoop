@@ -1,0 +1,116 @@
+// Unicode default case conversion. Input and output are counted bytes.
+// Keep malformed UTF-8 bytes unchanged and handle embedded zeros normally.
+import "../arena.jhp" { Arena, Buffer, buffer, reserve, append, push }
+import "../utf8.jhp" { decode_slice, encode }
+import "../string.jhp" { view }
+include "case_data.jhp"
+include "fold_data.jhp"
+
+fn hex(p: *u8, size: i64) -> i64 {
+    var value = 0
+    for i in 0..size {
+        let ch = p[i] as i64
+        value = value * 16 + (if ch <= 57 { ch - 48 } else { ch - 55 })
+    }
+    value
+}
+
+// Last run whose starting code point does not exceed cp.
+fn run(data: *u8, count: i64, width: i64, cp: i64) -> *u8 {
+    var lo = 0
+    var hi = count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if hex(data + mid * width, 6) <= cp { lo = mid + 1 }
+        else { hi = mid }
+    }
+    if lo == 0 { return null }
+    data + (lo - 1) * width
+}
+
+// Final sigma depends on the original scalars on both sides. Skip
+// case-ignorable marks before testing whether the next letter is cased.
+fn cased(text: str, at: i64, backward: bool) -> bool {
+    var pos = at
+    while (backward && pos > 0) || (!backward && pos < text.len) {
+        var start = pos
+        if backward {
+            start -= 1
+            while start > 0 && pos - start < 4 && (text[start] & 192) == 128 { start -= 1 }
+        }
+        let ch = decode_slice(text[start..])
+        if !ch.valid || (backward && start + ch.width != pos) { return false }
+        let item = run(case_context(), CASE_CONTEXT_COUNT, 8, ch.code)
+        if item == null { return false }
+        if item[6] != '.' { return item[6] == '+' }
+        pos = if backward { start } else { start + ch.width }
+    }
+    false
+}
+
+fn scalar(b: *Buffer, cp: i64) {
+    var bytes = zeroed([4]u8)
+    let n = encode(cp, &bytes)
+    append(b, &bytes[0], n)
+}
+
+fn mapped(b: *Buffer, data: *u8, count: i64, expansions: *u8, cp: i64) {
+    let row = run(data, count, 16, cp)
+    if row == null { scalar(b, cp); return }
+    let offset = cp - hex(row, 6)
+    if offset > hex(row + 6, 2) || (row[8] == '2' && (offset & 1) != 0) {
+        scalar(b, cp)
+        return
+    }
+    let target = hex(row + 9, 6)
+    if row[8] != '0' { scalar(b, target + offset); return }
+    let parts = expansions + target * 19
+    scalar(b, hex(parts, 6))
+    scalar(b, hex(parts + 6, 6))
+    let third = hex(parts + 12, 6)
+    if third != 0 { scalar(b, third) }
+}
+
+fn uppercase(b: *Buffer, text: str, i: i64, width: i64, cp: i64) {
+    mapped(b, to_upper(), TO_UPPER_COUNT, case_expansions(), cp)
+}
+
+fn lowercase(b: *Buffer, text: str, i: i64, width: i64, cp: i64) {
+    if cp == 0x3a3 && cased(text, i, true) && !cased(text, i + width, false) {
+        scalar(b, 0x3c2)
+    } else { mapped(b, to_lower(), TO_LOWER_COUNT, case_expansions(), cp) }
+}
+
+fn folded(b: *Buffer, text: str, i: i64, width: i64, cp: i64) {
+    mapped(b, to_fold(), TO_FOLD_COUNT, fold_expansions(), cp)
+}
+
+fn convert(mem: *Arena, text: str, up: bool, comptime emit: fn(*Buffer, str, i64, i64, i64)) -> str {
+    let b = buffer(mem)
+    reserve(b, text.len)
+    let first = if up { 97 } else { 65 }
+    let shift = if up { -32 } else { 32 }
+    var i = 0
+    while i < text.len {
+        let byte = text[i] as i64
+        if byte < 128 {
+            push(b, if byte >= first && byte < first + 26 { byte + shift } else { byte })
+            i += 1
+            continue
+        }
+        let ch = decode_slice(text[i..])
+        if !ch.valid { push(b, byte) }
+        else { emit(b, text, i, ch.width, ch.code) }
+        i += ch.width
+    }
+    str(view(b))
+}
+
+// Convert text to uppercase in the supplied arena using Unicode default casing.
+pub fn upper(mem: *Arena, text: str) -> str { convert(mem, text, true, uppercase) }
+
+// Convert text to lowercase, including context-dependent Greek final sigma.
+pub fn lower(mem: *Arena, text: str) -> str { convert(mem, text, false, lowercase) }
+
+// Fold text for caseless matching, including expansions such as ß to ss.
+pub fn casefold(mem: *Arena, text: str) -> str { convert(mem, text, false, folded) }

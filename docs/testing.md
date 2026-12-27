@@ -1,0 +1,186 @@
+# Testing Jihoop programs
+
+Run the test that comes with a new [project](packages.md).
+
+```sh
+jihoop init hello
+cd hello
+jihoop test main/greeting
+```
+
+`tests/main.jhp` defines `pub fn test_greeting`. The group is `main` and
+the part after `test_` gives the case its name. Run `jihoop test` to run
+the default cases. From a subdirectory the command finds the nearest project.
+Without a manifest, it looks for `tests/main.jhp` in the current directory.
+
+## Add a group
+
+Create `tests/math.jhp` with two tests and a private helper.
+
+```text
+import std.testing { expect_equal }
+
+fn square(n) = n * n
+
+// Squaring a negative number gives a positive result.
+pub fn test_square() {
+    expect_equal(square(-7), 49)
+}
+
+pub fn test_zero() = square(0) == 0
+```
+
+Add one line next to the imports in `tests/main.jhp`.
+
+```text
+pub import "math.jhp" as math
+```
+
+The alias gives the group its name. Register each group directly in
+`tests/main.jhp` with a distinct alias and a relative `.jhp` path under
+`tests/`. Only public top-level functions named `test_…` in the entry
+and these modules become cases. Keep helpers private or import them
+normally. A `//` or `///` line immediately above a test supplies its
+description. Changing it leaves the case ID intact.
+
+```sh
+jihoop test --groups
+jihoop test --list math
+jihoop test --show math/square
+jihoop test --json --filter negative
+jihoop test math/square main/greeting
+jihoop test --offline -O3 math
+```
+
+The first four commands read local declarations. They can show counts,
+IDs, source code or a JSON array of `id`, `group`, `description`, `file`
+and `line` even before you fetch dependencies. They skip type checking,
+downloads and execution. The WASI compiler can browse this catalog too.
+Running cases requires a native host.
+
+Use exact group names or `GROUP/CASE` IDs. Jihoop checks every name before
+resolving packages or starting a test. Overlapping selections run once in
+source order, starting with `main`. Use `--filter TEXT` to narrow the
+selection by a substring of the ID or description. ASCII case is ignored.
+
+## Register optional groups
+
+Register groups that need extra tools or a display in `tests/optional.jhp`
+with a declaration such as `pub import "browser.jhp" as browser`. Group
+names must be unique across both catalogs. `--list` and `--groups` include
+these groups. Their JSON records include `"optional":true`. To run them,
+name them explicitly or add `--all`. In selectors you may substitute
+hyphens for underscores. For example, `browser/home-page` selects
+`browser/home_page`.
+
+```sh
+jihoop test --check
+jihoop test --check --all
+jihoop test browser/home_page
+```
+
+`--check` type-checks the selection and its imports without running any
+case. Omit runtime arguments and time limits when using this option.
+
+## Check values and commands
+
+[std.testing](../lib/std/testing.jhp) provides `expect(condition)`,
+`expect_equal(actual, expected)` and `fail(message)`. Pass comparable,
+printable values to `expect_equal`. It compares C strings by content.
+Two bare string literals infer C strings. To compare text containing
+zero bytes, pass a `str` value or specify the type explicitly as in
+`expect_equal(str, "a\0b", "a\0b")`.
+
+Tests can take a [std.task](../lib/std/task.jhp) context. You can write
+`pub fn test_greeting(ctx)` and let Jihoop infer its type or use the
+explicit `*Context` annotation below. Replace the greeting test and its
+imports with this code to check the exit status and both output streams.
+Keep the `math` import.
+
+```text
+import std.task { Context, output }
+import std.testing { expect_equal }
+
+pub fn test_greeting(ctx: *Context) {
+    let result = output(ctx, [ctx.compiler, "run", "--offline", ctx.opt])
+    expect_equal(result.code, 0)
+    expect_equal(result.stdout, "Hello, jihoop!\n")
+    expect_equal(result.stderr, "")
+}
+```
+
+`output` lets you check an expected nonzero exit code too. Use `capture`
+when you only need stdout and a nonzero exit should fail the test.
+Pass arguments after `--` to populate `ctx.args` in every selected case.
+For example, `jihoop test math -- "two words" ""` passes two arguments.
+
+For a single assertion use `std.testing`'s
+`expect_command(ctx, words, code, stdout, stderr)` or pass standard input
+with `expect_input(ctx, words, input, code, stdout, stderr)`. Match each
+stream with `exact(text)` or `includes(text)`, or skip that stream with
+`AnyOutput`. Use `exact("")` to require silence.
+
+## Execution and failures
+
+Jihoop compiles the suite once for the host, then starts a new process
+for each selected case at the project root. The default is `-O0`.
+`-O3` enables optimization. `--offline` disables package downloads.
+`--timeout-ms 5000` gives each case five seconds to finish.
+
+The working tree is shared. Use `ctx.tmp` for a fresh temporary directory
+that Jihoop removes after the case. To do all your work there, import
+`cd` from `std.task` and call `cd(ctx, ctx.tmp)`. The original project root
+is still available as `ctx.root`. Read the test ID from `ctx.test_id`.
+Child processes receive `JIHOOP_TEST_TMP` and `JIHOOP_TEST_ID` too.
+
+Use `ctx.work` for tools built once per invocation. Build them on demand
+so each case still works on its own. Jihoop removes this directory at the
+end of the command. When a host such as WASI can only access paths below
+the project root, call `project_dir(ctx)` from `std.testing`. It creates a
+directory for that case and returns a project-relative path. The runner
+cleans it up even if the case fails or times out.
+
+Return normally from a test with no result, return `true` from a `bool`
+test or return zero from an `i64` test to pass. A failed expectation stops
+that case. Jihoop reports its ID and location and continues with the rest.
+The command exits with 0 on success, 1 on a build or test failure and 2
+for invalid options, an unknown selector or an empty selection.
+
+## Check a cross-compiled file
+
+To test a Windows build on any native host, create `tests/images.jhp`.
+
+```text
+import std.task { Context, jihoop }
+import std.testing { expect_image }
+
+pub fn test_windows(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/hello.exe")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "windows",
+                 "src/main.jhp", "-o", path])
+    expect_image(path, "x86_64-windows")
+}
+```
+
+Add `pub import "images.jhp" as images` to `tests/main.jhp` and run
+`jihoop test images/windows`. `expect_image` checks the file without
+running it. Both short and qualified [target names](targets.md) work.
+It checks Jihoop's static Linux ELF segments, Windows PE sections and
+macOS Mach-O load commands, including the entry point. For Wasm it
+checks the magic bytes and version only.
+
+For an in-memory image, `check_image(ctx.mem, bytes, target)` accepts
+a `[]u8` slice and returns `Result([]u8, str)`. Success gives you the
+same bytes for further comparisons. Failure gives you a diagnostic.
+
+For Linux executables linked against system libraries, use
+`expect_dynamic_image(path, target)` or
+`check_dynamic_image(ctx.mem, bytes, target)`. Both validate the segments
+and entry point of Jihoop's dynamically linked ELF images.
+
+To compare code size across compiler versions, call
+`image_code_size(ctx.mem, bytes, target)`. It returns `Result(i64, str)`.
+The count covers the single executable load segment on Linux, the unpadded
+`.text` section on Windows, the `__text` section on macOS or the whole Wasm
+module. Linux measurements also accept older layouts. Use `check_image`
+or `check_dynamic_image` to check the current layout and entry point.

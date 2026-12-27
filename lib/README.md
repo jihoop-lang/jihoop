@@ -27,6 +27,12 @@ For the available declarations, run `jihoop translate-c stdlib.h`.
 through `import std`. Import [std.sort](std/sort.jhp) separately for generic
 heapsort and verified integer algorithms. See the [collection example](../docs/api.md#slices-and-collections).
 
+Use [std.package](std/package.jhp) in [project.jhp](../docs/project.md) and
+[std.testing](std/testing.jhp) for [test cases](../docs/testing.md).
+On a native host, import [std.task](std/task.jhp), [std.build](std/build.jhp)
+or [std.ci](std/ci.jhp) directly. The [task guide](../docs/tasks.md) shows
+how to run commands with literal arguments and test their output.
+
 Use `import std.verified as verified` for opt-in [checked collections](std/verified.jhp).
 The [guide](../docs/separation.md) explains ownership, the strict BST
 precondition and how to check exported resource and arithmetic witnesses.

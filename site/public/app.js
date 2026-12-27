@@ -1,11 +1,31 @@
-// Old shared playground links keep their example, language preference and anchor.
-const example = new URLSearchParams(location.search).get('example') || ''
+// A shared link can override the saved choice for this visit. Both the
+// homepage and redirects use the same language when loading a bookmark.
+const query = new URLSearchParams(location.search)
+function initialLanguage() {
+  const requested = query.get('lang')
+  if (requested === 'en' || requested === 'ko') return requested
+  try {
+    const saved = localStorage.getItem('jihoop-lang')
+    if (saved === 'en' || saved === 'ko') return saved
+  } catch {}
+  return navigator.language.startsWith('ko') ? 'ko' : 'en'
+}
+const language = initialLanguage()
+const example = query.get('example') || ''
 const mathExamples = new Set(['circle', 'winding', 'torus', 'eight', 'grove', 'sheets',
   'orientation', 'f2', 'modtwo', 'cardinal', 'scheme', 'node', 'differential', 'plane',
   'projective', 'derived', 'shift', 'yoneda', 'monad', 'rose', 'context'])
-if (example.startsWith('script/') || mathExamples.has(example)) {
-  const project = mathExamples.has(example) ? 'libmath' : 'jihoop-script'
-  location.replace('https://jihoop-lang.github.io/' + project + '/' + location.search + location.hash)
+if (mathExamples.has(example)) {
+  location.replace('https://jihoop-lang.github.io/libmath/' + location.search + location.hash)
+} else if (example.startsWith('script/') && example !== 'script/top') {
+  const url = new URL(location.href)
+  const name = example.replace(/\.jhps?$/, '')
+  if (name === 'script/top' || name === 'script/pipeline') {
+    url.searchParams.set('example', name === 'script/top' ? name : 'learn/pipeline')
+  } else {
+    url.pathname += language === 'ko' ? 'docs/ko/script/' : 'docs/script/'
+  }
+  location.replace(url)
 }
 
 const $ = selector => document.querySelector(selector)
@@ -372,13 +392,16 @@ document.addEventListener('keydown', e => {
   }
 })
 $('#language').onclick = () => {
-  const language = t('ko', 'en')
-  translate(language)
-  try { localStorage.setItem('jihoop-lang', language) } catch {}
+  const next = t('ko', 'en')
+  translate(next)
+  try { localStorage.setItem('jihoop-lang', next) } catch {}
+  if (query.has('lang')) {
+    const url = new URL(location.href)
+    url.searchParams.set('lang', next)
+    history.replaceState(history.state, '', url)
+  }
 }
 
-let language = navigator.language.startsWith('ko') ? 'ko' : 'en'
-try { language = localStorage.getItem('jihoop-lang') || language } catch {}
 translate(language)
 
 for (const button of document.querySelectorAll('[data-copy]')) {

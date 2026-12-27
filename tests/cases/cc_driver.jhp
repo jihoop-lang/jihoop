@@ -1,0 +1,404 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import std.text { contains, starts_with }
+
+// Write and seek inside an owned buffer through the C stream API
+pub fn test_memstream(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", "-O0", "tests/c/memstream.c"],
+        0, exact("done!\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "tests/c/memstream.c"],
+        0, exact("done!\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "cc", "--target", "macos", "-O3", "tests/c/memstream.c", "-o", format(ctx.mem, f"{ctx.tmp}/mac")],
+        0, AnyOutput, AnyOutput)
+}
+
+// Report oversized writes, preserve bytes on failure and reopen a memory stream
+pub fn test_memory(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "tests/c/stream_errors.c", "--", format(ctx.mem, f"{ctx.tmp}/result")],
+        0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "tests/c/stream_errors.c", "--", format(ctx.mem, f"{ctx.tmp}/fast")],
+        0, exact(""), exact(""))
+    expect_command(ctx, ["cat", format(ctx.mem, f"{ctx.tmp}/result")], 0, exact("ready\n"), AnyOutput)
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/result")), read(ctx, format(ctx.mem, f"{ctx.tmp}/fast")))
+}
+
+// Seek, read, redirect output and preserve an existing file on exclusive open
+pub fn test_streams(ctx: *Context) {
+    let original_path = getenv(ctx, "PATH")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/input"), "hello")
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", "tests/c/streams.c", "--", format(ctx.mem, f"{ctx.tmp}/input"), format(ctx.mem, f"{ctx.tmp}/result")],
+        0, exact(""), exact("ready\n"))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "tests/c/streams.c", "--", format(ctx.mem, f"{ctx.tmp}/input"), format(ctx.mem, f"{ctx.tmp}/fast")],
+        0, exact(""), exact("ready\n"))
+    set_env(ctx, "PATH", original_path)
+    expect_command(ctx, ["cat", format(ctx.mem, f"{ctx.tmp}/input")], 0, exact("hello"), AnyOutput)
+    expect_command(ctx, ["cat", format(ctx.mem, f"{ctx.tmp}/result")], 0, exact("value=42\n"), AnyOutput)
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/result")), read(ctx, format(ctx.mem, f"{ctx.tmp}/fast")))
+}
+
+// Pass extra arguments between C translation units and reject exhausted lists
+pub fn test_varargs_units(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/defs.c"), `#include <stdarg.h>
+int read_one(int n, ...) { va_list ap; va_start(ap, n); int x = va_arg(ap, int); va_end(ap); return x; }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/calls.c"), `int read_one(int, ...);
+int main(int argc, char **argv) { return argc == 1 ? read_one(1, 42) : read_one(0); }`)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/calls.c"), format(ctx.mem, f"{ctx.tmp}/defs.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/defs.c"), format(ctx.mem, f"{ctx.tmp}/calls.c"), "--", "empty"],
+        1, AnyOutput, includes("va_arg past end"))
+}
+
+// Use a.out without a manifest, a standard library or another compiler
+pub fn test_standalone(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/project.jhp"), "not a manifest")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/answer.c"), "int main(void) { return 6 * 7; }")
+    cd(ctx, ctx.tmp)
+    set_env(ctx, "PATH", "")
+    set_env(ctx, "JIHOOP_LIB", "absent")
+    expect_command(ctx, [ctx.compiler, "cc", "answer.c"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, ["./a.out"], 42, AnyOutput, AnyOutput)
+}
+
+// Type check and call C from the Jihoop entry at both optimization levels
+pub fn test_mixed(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "check", "examples/c/main.jhp", "examples/c/arithmetic.c"],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "build", "examples/c/main.jhp", "examples/c/arithmetic.c", "-o", format(ctx.mem, f"{ctx.tmp}/mixed")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [format(ctx.mem, f"{ctx.tmp}/mixed")], 0, exact("42\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "examples/c/main.jhp", "examples/c/arithmetic.c"],
+        0, exact("42\n"), AnyOutput)
+}
+
+// Pass Jihoop byte strings to const char pointers and preserve C argument checks
+pub fn test_mixed_strings(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/text.c"), `#include <string.h>
+int count(const char *s) { return (int)strlen(s); }
+const char *tail(const char *s) { return s + 1; }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/start.jhp"), `import std.io
+fn main() -> i64 {
+    io.println(tail("!Jihoop"))
+    count("*") as i64 + 41
+}`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.jhp"), "fn main() { count(42) }")
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/start.jhp"), format(ctx.mem, f"{ctx.tmp}/text.c")],
+        42, exact("Jihoop\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/text.c"), format(ctx.mem, f"{ctx.tmp}/start.jhp")],
+        42, exact("Jihoop\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/bad.jhp"), format(ctx.mem, f"{ctx.tmp}/text.c")],
+        1, AnyOutput, includes("expected *u8"))
+}
+
+// Initialize function pointers and data references across source files
+pub fn test_callbacks(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", "tests/c/object.c", "tests/c/object_peer.c"],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "tests/c/object_peer.c", "tests/c/object.c"],
+        42, AnyOutput, AnyOutput)
+}
+
+// Resolve prototypes across units while isolating macros and static names
+pub fn test_multi(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/header.h"), `#ifndef COMMON_H
+#define COMMON_H
+int other(int);
+#endif`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/a.c"), `#include "header.h"
+#include "header.h"
+#define PRIVATE 2
+static int local(void) { return PRIVATE; }
+int main(void) { return local() + other(20); }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/b.c"), `#include "header.h"
+#ifdef PRIVATE
+#error macro leaked into a different unit
+#endif
+static int local(void) { return 20; }
+int other(int n) { return local() + n; }`)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "-fsyntax-only", format(ctx.mem, f"{ctx.tmp}/a.c")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/a.c"), "-o", format(ctx.mem, f"{ctx.tmp}/missing")],
+        1, AnyOutput, includes("undefined C function other"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/a.c"), format(ctx.mem, f"{ctx.tmp}/b.c"), "-o", format(ctx.mem, f"{ctx.tmp}/program")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [format(ctx.mem, f"{ctx.tmp}/program")], 42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/b.c"), format(ctx.mem, f"{ctx.tmp}/a.c")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Compare record fields across headers including recursive pointers
+pub fn test_shared_record(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/node.h"), `typedef struct Node {
+    int value;
+    const struct Node *next;
+} Node;
+extern Node last;
+int sum(const Node *);
+Node leaf(int);`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/use.c"), `#include "node.h"
+int main(void) {
+    Node first = leaf(21);
+    first.next = &last;
+    int (*visit)(const Node *) = sum;
+    return visit(&first);
+}`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/tree.c"), `#include "node.h"
+Node last = {21, 0};
+Node leaf(int n) { Node node = {n, 0}; return node; }
+int sum(const Node *p) { return p ? p->value + sum(p->next) : 0; }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.c"), `struct Node { float value; const struct Node *next; };
+int sum(const struct Node *p) { return (int)p->value; }`)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/use.c"), format(ctx.mem, f"{ctx.tmp}/tree.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/tree.c"), format(ctx.mem, f"{ctx.tmp}/use.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/use.c"), format(ctx.mem, f"{ctx.tmp}/bad.c")],
+        1, AnyOutput, includes("conflicting C function type for sum"))
+}
+
+// Resolve external objects in either source order and diagnose missing storage
+pub fn test_shared_storage(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/use.c"), `extern int answer;
+static int *current = &answer;
+int main(void) { return *current += 2; }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/storage.c"), "int answer = 40;")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/conflict.c"), "long long answer = 40;")
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "-fsyntax-only", format(ctx.mem, f"{ctx.tmp}/use.c")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/use.c"), "-o", format(ctx.mem, f"{ctx.tmp}/missing")],
+        1, AnyOutput, includes("undefined C object answer"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/use.c"), format(ctx.mem, f"{ctx.tmp}/conflict.c"), "-o", format(ctx.mem, f"{ctx.tmp}/bad")],
+        1, AnyOutput, includes("conflicting C object type"))
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/use.c"), format(ctx.mem, f"{ctx.tmp}/storage.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/storage.c"), format(ctx.mem, f"{ctx.tmp}/use.c")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Resolve include directories, macro arguments, line splices and conditionals
+pub fn test_defines(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/local.h"), `#define TIMES(x, y) \
+    ((x) * (y))
+#define TWICE(x) TIMES(x, 2)`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/test.c"), `#include <local.h>
+#if defined(ANSWER) && ANSWER > 0
+int main(void) { return TWICE((ANSWER + 1) / 2); }
+#else
+#error expected a positive ANSWER
+#endif`)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", "-I", ctx.tmp, "-DANSWER=42", format(ctx.mem, f"{ctx.tmp}/test.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"-I{ctx.tmp}"), "-D", "ANSWER=0", format(ctx.mem, f"{ctx.tmp}/test.c")],
+        1, AnyOutput, includes("#error directive: expected a positive ANSWER"))
+}
+
+// Inspect a target header before parsing and keep macro token boundaries
+pub fn test_preprocess(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/config.h"), `#define PLUS +
+#define JOIN(a, b) a ## b
+#define PART(n) JOIN(n, U)
+#if __SIZEOF_POINTER__ == 4
+int width = 4;
+#else
+int width = 8;
+#endif`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/test.c"), `#include "config.h"
+int main(void) { return PART(40)+PLUS VALUE; }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/fragment.h"), `answer(__LINE__, "a\nb", '\x41', 1.50f)`)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "-E", "--target", "wasm32", format(ctx.mem, f"{ctx.tmp}/config.h")],
+        0, exact("int width = 4;\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/config.h"), "-E", "--target", "aarch64"],
+        0, exact("int width = 8;\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", "-E", format(ctx.mem, f"{ctx.tmp}/fragment.h")],
+        0, exact(`answer(1, "a\nb", '\x41', 1.50f)
+`), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", "-E", "-DVALUE=2", format(ctx.mem, f"{ctx.tmp}/test.c"), "-o", format(ctx.mem, f"{ctx.tmp}/result.c")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/result.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", "-E", format(ctx.mem, f"{ctx.tmp}/test.c"), "-o", format(ctx.mem, f"{ctx.tmp}/config.h")],
+        1, AnyOutput, includes("replace an input"))
+    expect_command(ctx, [ctx.compiler, "cc", "-E", format(ctx.mem, f"{ctx.tmp}/test.c"), format(ctx.mem, f"{ctx.tmp}/test.c")],
+        2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "cc", "-E", "-c", format(ctx.mem, f"{ctx.tmp}/test.c")],
+        2, AnyOutput, includes("usage:"))
+}
+
+// Diagnose a failed assertion at the call site and skip disabled expressions
+pub fn test_assert(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/debug.c"), `#include <assert.h>
+int main(void) {
+    int x = 42;
+    assert(++x == 42);
+    return x;
+}`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/debug.c")],
+        134, AnyOutput, includes("debug.c:4: main: assertion failed: ++x == 42"))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-DNDEBUG", format(ctx.mem, f"{ctx.tmp}/debug.c")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Select C version macros independently of the compiler host
+pub fn test_standard(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/standard.c"), `#if !__STDC__ || __STDC_HOSTED__ || __STDC_VERSION__ != EXPECT
+#error unexpected version
+#endif
+#if __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_VLA__)
+#error missing feature flag
+#endif
+int main(void) { return 42; }`)
+    expect_command(ctx, [ctx.compiler, "run", "-DEXPECT=201112", format(ctx.mem, f"{ctx.tmp}/standard.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-std=c99", "-DEXPECT=199901", format(ctx.mem, f"{ctx.tmp}/standard.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-std=c11", "-DEXPECT=201112", format(ctx.mem, f"{ctx.tmp}/standard.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-std=c17", "-DEXPECT=201710", format(ctx.mem, f"{ctx.tmp}/standard.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "-std=c++17", format(ctx.mem, f"{ctx.tmp}/standard.c")],
+        1, AnyOutput, includes("expected -std=c99"))
+}
+
+// Remember a header by file identity and expand locations at the use site
+pub fn test_once(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/once.h"), `#pragma once
+#define LINE __LINE__
+struct Answer { int n; };`)
+    expect_command(ctx, ["ln", format(ctx.mem, f"{ctx.tmp}/once.h"), format(ctx.mem, f"{ctx.tmp}/alias.h")],
+        0, AnyOutput, AnyOutput)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/here.c"), `#include "once.h"
+#include "alias.h"
+#if defined(OFF) || !defined(__LINE__)
+#error wrong macro state
+#endif
+#define NUMBER 42
+#define NUMBER 42
+int main(void) {
+    const char *name = __FILE__;
+    return LINE == 10 && name[0] ? NUMBER : 1;
+}`)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", "-DOFF", "-UOFF", format(ctx.mem, f"{ctx.tmp}/here.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "-U", "OFF", "-D", "OFF", format(ctx.mem, f"{ctx.tmp}/here.c")],
+        1, AnyOutput, includes("#error"))
+}
+
+// Rescan function aliases and splice tokens before dropping line comments
+pub fn test_rescan(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/aliases.h"), `#define ID(x) (x)
+#define APPLY ID
+#define FIRST SECOND
+#define SECOND FIRST
+#define ANS\
+WER 4\
+2`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/splice.c"), `#define HEADER "aliases.h"
+#include HEADER
+int main(void) {
+    int FIRST = ANSWER;
+    // continued \
+    return 1;
+    ret\
+urn APPLY(APPLY(FIRST));
+}`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.c"), `#define ONE \
+1
+int main(void) {
+return ONE + \
+missing; }`)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/splice.c")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/bad.c")],
+        1, AnyOutput, includes("bad.c:5:1: error: undeclared C identifier missing"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/windows.c"), "#define JO\\\r\nIN\\\r\n(x) x\r\nint main(void){return JOIN(4\\\r\n2);}\r\n")
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/windows.c")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Reject hard links to inputs and headers, keep existing output on failure
+pub fn test_protect(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/answer.h"), "#define ANSWER 42\n")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/good.c"), `#include "answer.h"
+int main(void) { return ANSWER; }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.c"), "int main(void) { return missing; }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/old"), "previous")
+    expect_command(ctx, ["ln", format(ctx.mem, f"{ctx.tmp}/answer.h"), format(ctx.mem, f"{ctx.tmp}/alias")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/good.c"), "-o", format(ctx.mem, f"{ctx.tmp}/alias")],
+        1, AnyOutput, includes("replace an input"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/good.c"), "-o", format(ctx.mem, f"{ctx.tmp}/good.c")],
+        1, AnyOutput, includes("replace an input"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/bad.c"), "-o", format(ctx.mem, f"{ctx.tmp}/old")],
+        1, AnyOutput, includes("bad.c:1:25: error: undeclared C identifier missing"))
+    expect_command(ctx, ["cat", format(ctx.mem, f"{ctx.tmp}/old")], 0, exact("previous"), AnyOutput)
+}
+
+// Inspect shared instructions for a C call and remainder
+pub fn test_core(ctx: *Context) {
+    let core = invoke(ctx, [ctx.compiler, "emit-core", "examples/c/main.jhp", "examples/c/arithmetic.c"])
+    expect(contains(core, "fn gcd (2 words) -> i32"))
+    expect(contains(core, "call gcd ") && contains(core, " = mod "))
+}
+
+// Count bytes returned by getchar and detect EOF
+pub fn test_input(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/read.c"), `#include <stdio.h>
+int main(void) {
+    int c;
+    while ((c = getchar()) != EOF) if (putchar(c) != c) return 1;
+    return 0;
+}`)
+    let data: str = "abc\0\xff"
+    expect_input(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/read.c")], data, 0, exact(data), exact(""))
+}
+
+// Reject unsupported outputs and incompatible Jihoop flags
+pub fn test_flags(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "cc"], 2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "--target", "wasm32", "examples/c/hello.c"],
+        1, AnyOutput, includes("Linux target"))
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "-fsyntax-only", "examples/c/hello.c"],
+        2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "examples/c/hello.c", "examples/c/arithmetic.c"],
+        2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "cc", "-fsyntax-only", "examples/c/hello.c", "-o", "ignored"],
+        2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "check", "--incremental", "examples/c/hello.c"],
+        2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "build", "--pcc", "examples/c/hello.c", "-o", "ignored"],
+        2, AnyOutput, includes("usage:"))
+}
+
+// Emit a Linux relocatable file with a default name and protect input files
+pub fn test_object(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/lib.c"), `extern int next(int);
+extern unsigned char external_data[1048576];
+int answer(void) { return next(external_data[0]); }`)
+    cd(ctx, ctx.tmp)
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "-fPIC", format(ctx.mem, f"{ctx.tmp}/lib.c")],
+        0, AnyOutput, AnyOutput)
+    let data = read(ctx, format(ctx.mem, f"{ctx.tmp}/lib.o"))
+    expect(starts_with(data, "\x7fELF\x02\x01\x01") && data[16] == 1 && data[17] == 0)
+    for symbol in ["\x2erela.text", "answer", "next", "external_data"] {
+        expect(contains(data, format(ctx.mem, f"{symbol}\0")))
+    }
+    expect(data.len < 1048576)
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "lib.c", "-o", "lib.c"],
+        1, AnyOutput, includes("replace an input"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.c"), "struct Box { int n; }; int unbox(struct Box b) { return b.n; }")
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "bad.c"],
+        1, AnyOutput, includes("pass C records by pointer"))
+}

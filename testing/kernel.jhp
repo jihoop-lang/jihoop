@@ -1,0 +1,537 @@
+// The declaration tables exercise both inference and explicit diagnostics.
+// Instrumented compilers in the replay tests live only in private fixtures.
+import std.arena { Arena, buffer }
+import std.string { append, view }
+import std.json { encode_string }
+import std.text { contains, starts_with, collect, lines, words, split, join, trim, repeat, count }
+import std.input { parse_int }
+import std.result { Ok, Err }
+import std.vec
+import "fixtures.jhp" *
+import "cli.jhp" { invoke, success, failure, stdout }
+import "cubical_fixtures.jhp" { prepare }
+import "mutation.jhp" { changed }
+
+struct Level { params: str, term: str, universe: i64 }
+fn level(params: str, term: str, universe: i64) = Level { params, term, universe }
+
+pub fn levels(ctx: *Context) {
+    let src = prepare(ctx)
+    let mem = ctx.mem
+    let prelude = `def ident[A: Type](x: A) -> A { x }
+def large[A: Type1](x: A) -> A { x }
+opaque family(b: Bool) -> Type { Bool }
+opaque bigFamily(b: Bool) -> Type1 { Type }
+`
+    for item in [
+        level("F: Bool -> Type, b: Bool", "F(b)", 0),
+        level("F: Bool -> Type1, b: Bool", "F(b)", 1),
+        level("b: Bool", "family(b)", 0),
+        level("b: Bool", "bigFamily(b)", 1),
+        level("d: Sigma(T: Type, T)", "fst(d)", 0),
+        level("d: Sigma(T: Type1, T)", "fst(d)", 1),
+        level("d: Sigma(b: Bool, Type)", "snd(d)", 0),
+        level("d: Sigma(T: Type, T -> Type), v: fst(d)", "snd(d)(v)", 0),
+        level("d: Sigma(T: Type, T -> Type1), v: fst(d)", "snd(d)(v)", 1),
+        level("F: (T: Type) -> T -> Type, b: Bool", "F(Bool, b)", 0),
+        level("b: Bool", "if b { Bool } else { family(b) }", 0),
+        level("b: Bool", "if b { Type } else { bigFamily(b) }", 1),
+        level("F: Bool -> Type", "(b: Bool) -> F(b)", 0),
+        level("b: Bool", "Sigma(T: Type, T)", 1),
+        level("A: Type, B: Type, p: Path(Type, A, B), a: A, b: B", "PathP(p, a, b)", 0),
+        level("A: Type1, B: Type1, p: Path(Type1, A, B), a: A, b: B", "PathP(p, a, b)", 1),
+    ] {
+        let good = if item.universe == 0 { "ident" } else { "large" }
+        let bad = if item.universe == 0 { "large" } else { "ident" }
+        let header = format(mem, f"({item.params}, x: {item.term}) -> {item.term}")
+        replace_file(ctx, src, format(mem, f"{prelude}def call{header} {{ {good}(x) }}\ndef goal{header} by {{ apply {good}; exact x }}"))
+        success(ctx, ["check", src], "")
+        replace_file(ctx, src, format(mem, f"{prelude}def wrong{header} {{ {bad}(x) }}"))
+        failure(ctx, ["check", src], 1, "cannot infer type argument")
+        replace_file(ctx, src, format(mem, f"{prelude}def wrong{header} by {{ apply {bad}; exact x }}"))
+        failure(ctx, ["check", src], 1, "cannot infer from goal")
+    }
+    for form in ["{t} -> {t}", "Sigma(x: {t}, {t})", "if b { {t} } else { {t} }"] {
+        let code = buffer(mem)
+        append(code, prelude)
+        append(code, "\ndef T0(b: Bool) -> Type { Bool }\n")
+        for n in 1..24 {
+            let body = changed(ctx, form, "{t}", format(mem, f"T{n - 1}(b)"))
+            append(code, format(mem, f"def T{n}(b: Bool) -> Type {{ {body} }}\n"))
+        }
+        append(code, "def nested(b: Bool, x: T23(b)) -> T23(b) { ident(x) }")
+        replace_file(ctx, src, str(view(code)))
+        success(ctx, ["check", "--cubical-budget", "1000", src], "")
+    }
+}
+
+struct Mistake { code: str, message: str }
+fn mistake(code: str, message: str) = Mistake { code, message }
+
+fn max(a: i64, b: i64) -> i64 = if a > b { a } else { b }
+
+pub fn polymorphism(ctx: *Context) {
+    let src = prepare(ctx)
+    let mem = ctx.mem
+    let code = buffer(mem)
+    append(code, `def level.{a,b,c} : Type.{max(a+2,b+1,c,4)+1} { Type.{max(4,c,b+1,a+2)} }
+def joined.{u,v} : Type.{max(v+3,u+2,4)+1} { level.{v+1,max(u,v)+1,u} }`)
+    for u in 0..7 {
+        for v in 0..7 {
+            let result = max(max(v + 3, max(u, v) + 2), max(u, 4))
+            append(code, format(mem, f"\ntheorem t{u}{v} : Path(Type{result + 1}, joined.{{{u},{v}}}, Type{result}) {{refl}}"))
+        }
+    }
+    write(ctx, src, str(view(code)))
+    success(ctx, ["check", src], "")
+    let prelude = `def keep.{u}[A:Type.{u}](x:A) -> A {x}
+opaque mark.{u} : Bool {true}
+def plain : Bool {false}
+`
+    let params = vec.new(str, mem)
+    for i in 0..129 { vec.push(params, format(mem, f"u{i}")) }
+    let many = join(mem, vec.view(params), ",")
+    let left = repeat(mem, "max(0,", 129)
+    let right = repeat(mem, ")", 129)
+    for item in [
+        mistake("def bad.{u} : Type.{u} {Bool}", "type mismatch"),
+        mistake("def bad.{u,v}(A:Type.{u}) -> Type.{v} {A}", "type mismatch"),
+        mistake("def bad.{u} : Type.{u} {Type.{u}}", "type mismatch"),
+        mistake("def bad : Type {keep.{0}(Bool)}", "cannot infer type argument"),
+        mistake("def bad : Type {keep.{0}[Type](Bool)}", "type mismatch"),
+        mistake("def same.{u}(A:Type.{u},B:Type.{u}) -> Type.{u} {B} def bad : Type {same(Bool,Type)}", "type mismatch"),
+        mistake("def same.{u}[A:Type.{u},B:Type.{u}](x:A) -> A {x} def bad : Bool {same[Bool,Type](true)}", "type mismatch"),
+        mistake("def pair.{u,v}[A:Type.{u}](p:Sigma(B:A -> Type.{v}, A)) -> A {snd(p)} def bad(p:Sigma(B:Bool -> Type1, Type)) -> Bool {pair(p)}", "argument type mismatch"),
+        mistake("def bar.{u,v}[A:Type.{u}](p:A -> Type.{max(u,v)}) -> A -> Type.{max(u,v)} {p} def bad(p:Type -> Type) -> Type -> Type {bar(p)}", "cannot infer type argument"),
+        mistake("def bad.{u}(A:Type.{u},x:A) -> A {keep.{0}(x)}", "cannot infer type argument"),
+        mistake("def bad.{u,v}(A:Type.{u},x:A) -> A {keep.{v}(x)}", "cannot infer type argument"),
+        mistake("def bad.{u,v}(A:Type.{u},x:A) -> A by {apply keep.{v}; exact x}", "cannot infer from goal"),
+        mistake("def bad.{u,v}(A:Type.{u},B:Type.{v},e:Equiv(A,B)) -> Type.{v} {Glue(i1,A,B,e)}", "Glue endpoints must be in the same universe"),
+        mistake("theorem bad : Path(Bool,mark.{0},mark.{1}) {refl}", "refl endpoints differ"),
+        mistake("theorem bad.{u,v} : Path(Bool,mark.{u},mark.{v}) {refl}", "refl endpoints differ"),
+        mistake("theorem bad.{u} : Path(Bool,mark.{max(u,1)},mark.{u}) {refl}", "refl endpoints differ"),
+        mistake("def bad : Bool {keep.{0,0}(true)}", "wrong number of universe arguments"),
+        mistake("def two.{u,v} : Bool {true} def bad : Bool {two.{0}}", "wrong number of universe arguments"),
+        mistake("def bad : Bool {plain.{0}}", "wrong number of universe arguments"),
+        mistake("def bad : Type {Bool.{0}}", "unexpected universe arguments"),
+        mistake("def bad : Type {Type.{0,1}}", "Type takes one universe level"),
+        mistake("def bad.{u,u} : Bool {true}", "duplicate universe parameter"),
+        mistake("def bad.{_} : Bool {true}", "expected a universe parameter name"),
+        mistake("def bad(x:Bool) -> Bool {x.{0}}", "local name cannot take universe arguments"),
+        mistake("def bad(x:Bool) -> Type.{x} {Bool}", "unknown universe parameter x"),
+        mistake("def bad : Type.{u} {Bool}", "unknown universe parameter u"),
+        mistake("def bad : Type.{max(0)} {Bool}", "max requires at least two"),
+        mistake("def bad : Type.{-1} {Bool}", "expected a nonnegative universe level"),
+        mistake("def bad : Type.{9223372036854775807} {Bool}", "universe level overflow"),
+        mistake("def up.{u} : Type.{u+1} {Type.{u}} def bad : Type {up.{9223372036854775807}}", "universe level overflow"),
+        mistake("def bad.{u} : Bool {bad.{u+1}}", "recursive cubical declaration"),
+        mistake("hit Bad : Type.{1} {} def wrong : Type {Bad}", "type mismatch"),
+        mistake("hit X : Type.{0} {} def bad : Type {X.{0}}", "unexpected universe arguments"),
+        mistake(format(mem, f"def bad.{{{many}}} : Bool {{true}}"), "too many universe arguments"),
+        mistake(format(mem, f"def bad : Type.{{{left}0{right}}} {{Bool}}"), "universe expression too deep"),
+    ] {
+        replace_file(ctx, src, format(mem, f"{prelude}{item.code}"))
+        failure(ctx, ["check", src], 1, item.message)
+    }
+}
+
+fn diagnostic(ctx: *Context, args: []str, code: i64, required: str) -> str {
+    let result = invoke(ctx, args)
+    if result.code != code || result.stdout != "" || !contains(result.stderr, required) {
+        fail(format(ctx.mem, f"jihoop {args} expected exit {code} and {required}, got {result}"))
+    }
+    result.stderr
+}
+
+pub fn diagnostics(ctx: *Context) {
+    let src = prepare(ctx)
+    for item in [
+        mistake("theorem t(x: Bool) -> Path(Bool, if x {true} else {false}, if x {false} else {true}) {refl}", "branch false (false != true)"),
+        mistake(`type Hue = Red | Blue | Green
+theorem t(x: Hue) -> Path(Bool, match x { Red=>true, Blue=>true, Green=>false }, match x { Green=>true, Blue=>true, Red=>true }) {refl}`, "branch Green (false != true)"),
+        mistake("theorem t(A:Type, x:A, p:Path(A,x,x)) -> Path(Path(A,x,x), path i=>hcomp(A,x,j=>{i=i0=>x,i=i1=>p(j)}), path z=>hcomp(A,x,k=>{z=i0=>p(k),z=i1=>x})) {refl}", "body / sides / face i = i1 (p != path k => x)"),
+        mistake("theorem t(f: Bool -> Bool -> Bool) -> Path(Bool -> Bool, fn a=>f(a,true), fn b=>f(b,b)) {refl}", "body / argument (true != a)"),
+        mistake("theorem t(b: Bool) -> Path(Type, (x:Bool) -> Path(Bool,x,true), (y:Bool) -> Path(Bool,y,b)) {refl}", "codomain / endpoint i1 (true != b)"),
+        mistake("hit Two { left:Two, right:Two } theorem t(x:Two) -> Path(Bool, match x { left=>true, right=>false }, match x { left=>true, right=>true }) {refl}", "branch right (false != true)"),
+        mistake("theorem t : Path(Sigma(b: Bool, Bool), (true, false), (true, true)) {refl}", "second component (false != true)"),
+    ] {
+        replace_file(ctx, src, item.code)
+        let error = diagnostic(ctx, ["check", src], 1, "refl endpoints differ")
+        if !contains(error, format(ctx.mem, f"first difference at {item.message}")) { fail(error) }
+    }
+    replace_file(ctx, src, "theorem t : Path(Bool,true,false) {refl}")
+    let plain = diagnostic(ctx, ["check", src], 1, "refl endpoints differ (true != false)")
+    expect(!contains(plain, "first difference"))
+}
+
+pub fn universe_boxes(ctx: *Context) {
+    let src = prepare(ctx)
+    let mem = ctx.mem
+    let kernel = encode_string(mem, format(mem, f"{ctx.root}/tests/kernel.jhp"))
+    let paths = encode_string(mem, format(mem, f"{ctx.root}/tests/modules/paths.jhp"))
+    let base = format(mem, f"include {kernel}\nimport {paths} {{ idEquiv }}\n")
+    for item in [
+        mistake("theorem t : Path(Dial, up(First), Third) {refl}", "Second != Third"),
+        mistake("theorem t : Path(Dial, down(First), Second) {refl}", "Third != Second"),
+        mistake("theorem t : Path(Path(Type,Dial,Dial), rising(rotate), refl(Dial)) {refl}", "refl endpoints differ"),
+        mistake("def t : Type {hcomp(Type, Type, i => {})}", "Type1 != Type"),
+        mistake("def t : Type1 {comp(i => Type1, Bool, {})}", "Type != Type1"),
+        mistake("def t : Path(Type,Dial,Dial) {path i=>hcomp(Type,Dial,j=>{i=i1=>Bool})}", "composition side disagrees with base"),
+        mistake("def t : Path(Path(Type,Dial,Dial),rising(rotate),rising(rotate)) {path t=>path i=>hcomp(Type,Dial,j=>{i=i1=>rotate(j),t=i1=>Dial})}", "composition sides disagree on overlap"),
+        mistake("theorem t(A:Type, B:Type, p:Path(Type,A,B), x:A) -> Path(B,transport(rising(p),x),transport(p,x)) {refl}", "refl endpoints differ"),
+        mistake("theorem t : Path(Equiv(Dial,Dial),turn,idEquiv(Dial)) {refl}", "refl endpoints differ"),
+    ] {
+        replace_file(ctx, src, format(mem, f"{base}{item.code}"))
+        failure(ctx, ["check", src], 1, item.message)
+    }
+}
+
+fn decimal(text: str) -> i64 {
+    for ch in text { expect(ch >= '0' && ch <= '9') }
+    match parse_int(text) {
+        Ok(value) => value
+        Err(_) => { fail("invalid counter"); 0 }
+    }
+}
+
+fn counter(row: str, key: str) -> i64 {
+    for field in words(row) {
+        if starts_with(field, key) { return decimal(field[key.len..]) }
+    }
+    fail("missing cubical counter")
+    0
+}
+
+fn check_counts(mem: *Arena, report: str) -> [var]str {
+    let rows = collect(mem, lines(trim(report)))
+    expect(rows.len > 1)
+    let total = rows[rows.len - 1]
+    expect(starts_with(total, "cubical total "))
+    for key in ["work=", "nodes=", "equality_hits=", "substitution_hits=", "replayed="] {
+        var sum = if str(key) == "nodes=" { 2 } else { 0 }
+        for row in rows[..rows.len - 1] { sum += counter(row, key) }
+        expect_equal(counter(total, key), sum)
+    }
+    rows
+}
+
+pub fn commands(ctx: *Context) {
+    let deep = prepare(ctx)
+    let mem = ctx.mem
+    let src: str = "tests/kernel.jhp"
+    let flags: [5]str = ["--cubical-stats", "--cubical-budget", "50000", "--cubical-total", "100000"]
+    let stats = arguments(ctx, flags, [src])
+    let report = diagnostic(ctx, arguments(ctx, ["check"], stats), 0, "cubical total")
+    let rows = check_counts(mem, report)
+    expect_equal(counter(rows[rows.len - 1], "replayed="), 5)
+    let normal = stdout(ctx, ["emit-core", src])
+    let printed = invoke(ctx, arguments(ctx, ["emit-core"], stats))
+    expect_equal(printed.code, 0)
+    expect_equal(printed.stdout, normal)
+    expect_equal(printed.stderr, report)
+    let one = format(mem, f"{ctx.tmp}/kernel-plain")
+    let two = format(mem, f"{ctx.tmp}/kernel-counted")
+    success(ctx, ["build", src, "-o", one], "")
+    diagnostic(ctx, arguments(ctx, ["build"], arguments(ctx, stats, ["-o", two])), 0, "cubical total")
+    expect(read(ctx, one) == read(ctx, two))
+    diagnostic(ctx, arguments(ctx, ["run"], stats), 42, "cubical total")
+    success(ctx, ["run", src, "--", "--cubical-stats"], "")
+    let usage = stdout(ctx, ["--help"])
+    for flag in flags { if starts_with(flag, "--") { expect(contains(usage, flag)) } }
+    let code = buffer(mem)
+    for i in 0..30 {
+        append(code, format(mem, f"def f{i}(x:Bool) -> Bool by {{ apply f{i + 1}; exact x }}\n"))
+    }
+    append(code, "def f30(x:Bool) -> Bool { !x }")
+    write(ctx, deep, str(view(code)))
+    let nested = diagnostic(ctx, ["check", "--cubical-stats", deep], 0, "cubical total")
+    let results = check_counts(mem, nested)
+    expect_equal(counter(results[results.len - 1], "replayed="), 30)
+}
+
+struct Costs { work: [7]i64, total: i64, highest: i64 }
+
+fn profile(ctx: *Context, src: str, flags: []str) -> Costs {
+    let args = arguments(ctx, ["check", "--cubical-stats"], arguments(ctx, flags, [src]))
+    let report = diagnostic(ctx, args, 0, "cubical total")
+    let rows = check_counts(ctx.mem, report)
+    let names = ["def twice", "def caller", "hit End", "constructor point", "constructor line", "opaque proof", "lower caller"]
+    expect_equal(rows.len, names.len + 1)
+    var costs = zeroed(Costs)
+    for i, name in names {
+        let row = rows[i]
+        expect(starts_with(row, format(ctx.mem, f"cubical {name} work=")))
+        let fields = collect(ctx.mem, split(row, ":"))
+        expect(fields.len >= 3)
+        decimal(fields[fields.len - 2])
+        decimal(fields[fields.len - 1])
+        let work = counter(row, "work=")
+        expect(work > 0)
+        costs.work[i] = work
+        costs.total += work
+        costs.highest = max(costs.highest, work)
+    }
+    expect(contains(report, format(ctx.mem, f"cubical total work={costs.total} nodes=")))
+    costs
+}
+
+pub fn budgets(ctx: *Context) {
+    let src = prepare(ctx)
+    let mem = ctx.mem
+    write(ctx, src, `def caller(x: Bool) -> Bool { twice(x) }
+def twice(x: Bool) -> Bool { !(!x) }
+hit End { point: End, line: Path(End, point, point) }
+opaque proof(x: Bool) -> Path(Bool, caller(x), x) by { decide }
+fn main() -> i64 { if caller(true) {42} else {0} }
+`)
+    let costs = profile(ctx, src, zeroed([]str))
+    expect(costs.total > costs.highest)
+    let limit = format(mem, f"{costs.highest}")
+    let total = format(mem, f"{costs.total}")
+    expect_equal(profile(ctx, src, ["--cubical-budget", limit, "--cubical-total", total]), costs)
+    failure(ctx, ["check", "--cubical-budget", format(mem, f"{costs.work[0] - 1}"), src], 1,
+        "cubical normalization budget exceeded in def twice (--cubical-budget ")
+    failure(ctx, ["check", "--cubical-total", format(mem, f"{costs.total - 1}"), src], 1,
+        "cubical normalization budget exceeded in lower caller (--cubical-total ")
+    replace_file(ctx, src, `def outer(x: Bool) -> Bool { !(!(!(!inner(x)))) }
+def inner(x: Bool) -> Bool { x }
+`)
+    let report = diagnostic(ctx, ["check", "--cubical-stats", src], 0, "cubical total")
+    var cost = 0
+    for row in lines(report) {
+        if starts_with(row, "cubical def outer work=") { cost = counter(row, "work=") }
+    }
+    expect(cost > 0)
+    failure(ctx, ["check", "--cubical-budget", format(mem, f"{cost - 1}"), src], 1, "budget exceeded in def outer")
+    success(ctx, ["check", "--cubical-budget", format(mem, f"{cost}"), src], "")
+    let invalid: [7]str = ["", "0", "-2", "+5", "5x", "9223372036854775808", repeat(mem, "9", 80)]
+    for option in ["--cubical-total", "--cubical-budget"] {
+        for arg in invalid {
+            failure(ctx, ["check", option, arg, src], 1, "positive decimal integer")
+        }
+        success(ctx, ["check", option, "9223372036854775807", src], "")
+        failure(ctx, ["check", option, "20", option, "30", src], 2, "usage:")
+        failure(ctx, ["check", src, option], 2, "usage:")
+    }
+    failure(ctx, ["check", "--cubical-stats", "--cubical-stats", src], 2, "usage:")
+    replace_file(ctx, src, "fn main() {}")
+    diagnostic(ctx, ["check", "--cubical-stats", src], 0, "cubical total work=0 nodes=0");
+}
+
+// A private compiler copy must resolve its original includes before the
+// instrumented file takes the place of one include.
+fn located(mem: *Arena, source: str, root: str) -> str {
+    let rows = collect(mem, split(source, "\n"))
+    let quoted = encode_string(mem, format(mem, f"{root}/"))
+    let prefix = quoted[..quoted.len - 1]
+    for i, row in rows {
+        for lead in ["include ", "import "] {
+            let start = format(mem, f"{lead}\"")
+            if starts_with(row, start) {
+                rows[i] = format(mem, f"{lead}{prefix}{row[start.len..]}")
+            }
+        }
+    }
+    join(mem, rows, "\n")
+}
+
+fn driver(ctx: *Context, root: str) -> str {
+    let main = read(ctx, "compiler/main.jhp")
+    let body = read(ctx, "compiler/driver.jhp")
+    located(ctx.mem, changed(ctx, main, "include \"driver.jhp\"", body), root)
+}
+
+fn with_probe(ctx: *Context, root: str, probe: str) -> str {
+    let main = changed(ctx, driver(ctx, root), "fn main(argc:", "fn checker_main(argc:")
+    let source = encode_string(ctx.mem, format(ctx.mem, f"{ctx.root}/tests/{probe}.jhp"))
+    format(ctx.mem, f"{main}\ninclude {source}\n")
+}
+
+fn redirect(ctx: *Context, source: str, from: str, to: str) -> str {
+    changed(ctx, source, encode_string(ctx.mem, from), encode_string(ctx.mem, to))
+}
+
+fn tiny_constant(mem: *Arena, source: str, key: str, value: i64) -> str {
+    let prefix = format(mem, f"const {key} = ")
+    expect_equal(count(source, prefix), 1)
+    let rows = collect(mem, split(source, "\n"))
+    var found = false
+    for i, row in rows {
+        if !starts_with(row, prefix) { continue }
+        expect(decimal(row[prefix.len..]) != value)
+        rows[i] = format(mem, f"{prefix}{value}")
+        found = true
+    }
+    expect(found)
+    join(mem, rows, "\n")
+}
+
+pub fn conversions(ctx: *Context) {
+    prepare(ctx)
+    let mem = ctx.mem
+    let root = format(mem, f"{ctx.root}/compiler")
+    let main = format(mem, f"{ctx.tmp}/conversions.jhp")
+    let checker = format(mem, f"{ctx.tmp}/conversions")
+    var source = with_probe(ctx, root, "kernel_terms")
+    for tiny in [false, true] {
+        if tiny {
+            let cubical = format(mem, f"{root}/cubical")
+            for file in ["term", "apply"] {
+                let original = format(mem, f"{cubical}/{file}.jhp")
+                var body = read(ctx, original)
+                if str(file) == "term" {
+                    for key in ["EQUALITY_BITS", "SUBSTITUTION_BITS", "SHARING_BITS", "APPLICATION_BITS", "FREE_BITS", "INDUCTION_BITS"] {
+                        body = tiny_constant(mem, body, key, 0)
+                    }
+                } else {
+                    body = tiny_constant(mem, body, "LEVEL_SLOTS", 1)
+                }
+                let replacement = format(mem, f"{ctx.tmp}/{file}.jhp")
+                write(ctx, replacement, located(mem, body, cubical))
+                source = redirect(ctx, source, original, replacement)
+            }
+        }
+        replace_file(ctx, main, source)
+        success(ctx, ["build", main, "-o", checker], "")
+        expect_command(ctx, [checker], 0, exact("32400 pairs\n36864 pairs\n36864 pairs\n"), exact(""))
+        expect_command(ctx, [checker, "check", "tests/kernel.jhp"], 0, exact(""), exact(""))
+        expect_command(ctx, [checker, "check", "tests/levels.jhp"], 0, exact(""), exact(""))
+        expect_command(ctx, [checker, "check", "tests/levels_bad.jhp"], 1, exact(""), includes("universe argument 2"))
+        expect_command(ctx, [checker, "check", "tests/kernel_bad.jhp"], 1, exact(""), includes("branch Second (true != false)"))
+    }
+}
+
+pub fn replay(ctx: *Context) {
+    let src = prepare(ctx)
+    let mem = ctx.mem
+    let root = format(mem, f"{ctx.root}/compiler")
+    let cubical = format(mem, f"{root}/cubical")
+    let original = format(mem, f"{cubical}/tactic.jhp")
+    let tactic = located(mem, read(ctx, original), cubical)
+    let altered = format(mem, f"{ctx.tmp}/tactic.jhp")
+    let draft = changed(ctx, tactic, "fn elaborate_script(", "fn draft_script(")
+    let mutation = `
+fn elaborate_script(q: *Logic, block: *Syntax, wanted: *Term) -> *Syntax {
+    let proof = draft_script(q, block, wanted)
+    let name = q.k.work.owner
+    if spelled(name, "unsolved") { return block }
+    if spelled(name, "missing") { return proof_hole(q, block) }
+    if spelled(name, "wrong") { return syntax(q.compiler, S_NAME, proof_token(q, name, "Type")) }
+    if spelled(name, "changed") { return syntax(q.compiler, S_NAME, proof_token(q, name, "true")) }
+    if spelled(name, "badArg") { proof.b = syntax(q.compiler, S_NAME, proof_token(q, name, "Bool")) }
+    if spelled(name, "badCase") { proof.b.next = block }
+    if spelled(name, "badSearch") { proof.b = syntax(q.compiler, S_NAME, proof_token(q, name, "Type")) }
+    if spelled(name, "badTable") { proof.b.next = null }
+    if spelled(name, "badSquare") { proof.a = syntax(q.compiler, S_NAME, proof_token(q, name, "p")) }
+    if spelled(name, "badRing") { return syntax(q.compiler, S_POLYNOMIAL, name) }
+    if spelled(name, "badReflection") {
+        // Replace the second operand of the emitted sum, preserving
+        // all goal and certificate syntax. Replay must check the tree.
+        let left = proof.c.b.next.next
+        let first = left.b
+        first.next = copy_expression(q, first, 0)
+    }
+    if spelled(name, "badEvidence") {
+        // The emitted application uses C, environment, endpoints,
+        // weights, evidence and a certificate, in that order.
+        let evidence = proof.c.b.next.next.next.next.next
+        evidence.site = proof_token(q, name, "different")
+    }
+    if spelled(name, "badWeight") { proof.b.name.number = 0 }
+    if spelled(name, "badIndex") { proof.b.a.a.site.number = 9999 }
+    if spelled(name, "badBranch") { proof.b.b = null }
+    if spelled(name, "badSplit") { proof.b.c.site.number = 9999 }
+    if spelled(name, "badReuse") { proof.b.b = proof.b.a }
+    if spelled(name, "badChild") { proof.b.a.next = proof.b.b }
+    if spelled(name, "badPremise") { proof.a.site = proof_token(q, name, "other") }
+    if spelled(name, "badRound") {
+        var r = zeroed(Rewrite)
+        r.site = name
+        proof.b.a.c = syntax(q.compiler, S_WORD, rewrite_number(q, &r, 2))
+    }
+    return proof
+}
+`
+    write(ctx, altered, format(mem, f"{draft}{mutation}"))
+    let main = format(mem, f"{ctx.tmp}/driver.jhp")
+    let checker = format(mem, f"{ctx.tmp}/replay")
+    write(ctx, main, redirect(ctx, driver(ctx, root), original, altered))
+    success(ctx, ["build", main, "-o", checker], "")
+    write(ctx, src, `def changed : Bool by {exact false}
+theorem rebound : Path(Bool, changed, true) {refl}`)
+    expect_command(ctx, [checker, "check", src, "--cubical-stats"], 0, exact(""), includes("replayed=1"))
+    write(ctx, format(mem, f"{ctx.tmp}/solver.jhp"), read(ctx, "examples/ring_solver.jhp"))
+    for item in [
+        mistake("def unsolved : Bool by {exact true}", "unresolved tactic"),
+        mistake("verified fn missing(x: bool) -> bool ensures result == x {x}", "unresolved tactic"),
+        mistake("def missing : Bool by {exact true}", "unresolved tactic"),
+        mistake("def wrong : Bool by {exact true}", "Type1 != Bool"),
+        mistake("def badArg(f: Bool -> Bool) -> Bool by {apply f; exact true}", "Type != Bool"),
+        mistake("def badCase(b: Bool) -> Bool by {cases b; exact b}", "unresolved tactic"),
+        mistake("theorem badSearch(A:Type,B:Type,x:A,f:A->B)->B by {aesop}", "Type1 != A"),
+        mistake("theorem badTable(b:Bool)->Path(Bool,!(!b),b) by {aesop}", "non-exhaustive cubical match"),
+        mistake("theorem badSquare(A:Type,x:A,p:Path(A,x,x))->Path(Path(A,x,x),refl,refl) by {ext j; refl}", "path boundary mismatch at i0"),
+        mistake("theorem badRing(x:MathInt,h:Path(MathInt,x,0)) -> Path(MathInt,x,0) by {exact h}", "different polynomial coefficients"),
+        mistake(`import "solver.jhp" { SymmetricSum, ringSolver }
+theorem badReflection[A:Type](C:SymmetricSum(A),x:A,y:A)
+    -> Path(A, ringSolver.add(C,x,y), ringSolver.add(C,y,x)) by { ring C }`, "refl endpoints differ"),
+        mistake(`import "solver.jhp" { SymmetricSum, ringSolver }
+theorem badEvidence[A:Type](C:SymmetricSum(A),x:A,y:A,z:A,p:Path(A,x,y),different:Path(A,x,z))
+    -> Path(A, ringSolver.mul(C,z,x), ringSolver.mul(C,z,y)) by { ring C using [(z,p)] }`, "first difference at endpoint i1"),
+        mistake("theorem badWeight(x:MathInt) -> Path(Bool,x<x+1,true) by {linarith}", "invalid arithmetic multiplier"),
+        mistake("theorem badIndex(x:MathInt,h:Path(Bool,x>=0,true)) -> Path(Bool,x>=0,true) by {omega}", "unknown arithmetic hypothesis"),
+        mistake("theorem badBranch(x:MathInt) -> Path(MathInt,x,x) by {linarith}", "missing or too deep"),
+        mistake("theorem badSplit(x:MathInt) -> Path(MathInt,x,x) by {omega}", "unknown arithmetic case split"),
+        mistake("theorem badReuse(x:MathInt,y:MathInt,h:Path(Bool,x<=y,true),g:Path(Bool,y<=x,true)) -> Path(MathInt,x,y) by {omega}", "arithmetic proof leaves a nonzero coefficient"),
+        mistake("theorem badChild(x:MathInt) -> Path(MathInt,x,x) by {omega}", "unexpected arithmetic operand"),
+        mistake("theorem badPremise(x:MathInt,h:Path(Bool,x>=2,true),other:Path(Bool,x>=1,true)) -> Path(Bool,x>=2,true) by {linarith only [h]}", "arithmetic proof does not produce a negative constant"),
+        mistake("theorem badRound(x:MathInt,h:Path(Bool,x>=0,true)) -> Path(Bool,x>=0,true) by {omega}", "invalid arithmetic rounding coefficient"),
+    ] {
+        replace_file(ctx, src, item.code)
+        success(ctx, ["check", src], "")
+        expect_command(ctx, [checker, "check", src], 1, exact(""), includes(item.message))
+    }
+}
+
+pub fn linear(ctx: *Context) {
+    prepare(ctx)
+    let mem = ctx.mem
+    let main = format(mem, f"{ctx.tmp}/linear.jhp")
+    let checker = format(mem, f"{ctx.tmp}/linear")
+    write(ctx, main, with_probe(ctx, format(mem, f"{ctx.root}/compiler"), "linear_terms"))
+    success(ctx, ["build", main, "-o", checker], "")
+    expect_command(ctx, [checker], 0, exact(""), exact(""))
+    let mismatch = includes("refl endpoints differ")
+    let invalid = includes("heap certificate has")
+    expect_command(ctx, [checker, "round", "an", "odd", "coefficient", "by", "two"], 1, exact(""), mismatch)
+    expect_command(ctx, [checker, "forged"], 1, exact(""), mismatch)
+    expect_command(ctx, [checker, "forged", "constant"], 1, exact(""), mismatch)
+    expect_command(ctx, [checker, "stale", "heap", "borrow"], 1, exact(""), invalid)
+    expect_command(ctx, [checker, "reuse", "spent", "heap", "token"], 1, exact(""), invalid)
+    expect_command(ctx, [checker, "insert", "smaller", "on", "wrong", "side"], 1, exact(""), mismatch)
+}
+
+// Change only the search callback. Ordinary verification must still pass,
+// so a rejection comes from checking the signed receipt.
+pub fn signed_replay(ctx: *Context) {
+    let source = prepare(ctx)
+    let mem = ctx.mem
+    let root = format(mem, f"{ctx.root}/compiler")
+    let original = format(mem, f"{root}/verification_conditions.jhp")
+    let forged = changed(ctx, read(ctx, original), "factor.amount = w.amount", "factor.amount = 0")
+    let altered = format(mem, f"{ctx.tmp}/producer.jhp")
+    write(ctx, altered, located(mem, forged, root))
+    let main = format(mem, f"{ctx.tmp}/driver.jhp")
+    let checker = format(mem, f"{ctx.tmp}/forged")
+    write(ctx, main, redirect(ctx, driver(ctx, root), original, altered))
+    success(ctx, ["build", main, "-o", checker], "")
+    let program: str = "verified fn id(x:i64) -> i64 ensures result == x { x }\n"
+    write(ctx, source, program)
+    expect_command(ctx, [checker, "check", source], 0, exact(""), exact(""))
+    expect_command(ctx, [checker, "check", "--vc-core", format(mem, f"{ctx.tmp}/target.jvir"), source], 0, exact(""), exact(""))
+    let invalid = includes("invalid linear weight")
+    expect_command(ctx, [checker, "check", "--vc-proof", format(mem, f"{ctx.tmp}/proof.jvc"), source], 1, exact(""), invalid)
+    replace_file(ctx, source, format(mem, f"{program}theorem correct(x:Int64) -> Path(Bool,int_model(id)(x) == x,true) {{ certificate(id)(x) }}"))
+    success(ctx, ["check", source], "")
+    expect_command(ctx, [checker, "check", source], 1, exact(""), invalid)
+}

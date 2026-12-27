@@ -1,0 +1,214 @@
+import "fixtures.jhp" *
+import "samples.jhp" { Program, programs }
+import "cli.jhp" { success, stdout, failure }
+import "driver.jhp" { machine }
+import std.vec
+import std.text { count, contains, index_of, starts_with, lines, words }
+import std.option { Some, None }
+
+// Materialize each optimizer input in the case directory. The larger
+// inputs replace their small counterparts before the optimized runs.
+pub fn generated(ctx: *Context, large: bool) -> []Program {
+    let mem = ctx.mem
+    let cases = vec.new(Program, mem)
+    for name in ["arithmetic", "record-layouts", "euclid", "divisions", "vectors", "affine",
+        "recursion", "bitloop", "scans", "periodic", "feedback", "array-updates", "pressure", "wide"] {
+        let extended = large && (name == "affine" || name == "recursion" || name == "bitloop" ||
+            name == "periodic" || name == "feedback")
+        let dir: str = if extended { "tests/vectors/large" } else { "tests/vectors" }
+        let base = format(mem, f"{dir}/{name}")
+        let source = format(mem, f"{ctx.tmp}/{name}.jhp")
+        replace_file(ctx, source, read(ctx, format(mem, f"{base}.jhp")))
+        let expected = read(ctx, format(mem, f"{base}.expected"))
+        vec.push(cases, Program { id: str(name), source, args: zeroed([]str), status: 0, stdout: expected })
+    }
+    vec.view(cases)
+}
+
+fn function(ctx: *Context, core: str, name: str) -> str {
+    let signature = format(ctx.mem, f"fn {name} ")
+    let body = match index_of(core, signature) {
+        Some(at) => str(core[at + signature.len..])
+        None => { fail(format(ctx.mem, f"missing function {name}")); str("") }
+    }
+    match index_of(body, "\nfn ") {
+        Some(end) => str(body[..end])
+        None => body
+    }
+}
+
+fn leaf(ctx: *Context, source: str, target: str, frame: str) {
+    let image = format(ctx.mem, f"{ctx.tmp}/leaf-{target}")
+    success(ctx, ["build", "-O0", source, "--target", target, "-o", image], "")
+    let plain = read(ctx, image)
+    success(ctx, ["build", "-O3", source, "--target", target, "-o", image], "")
+    let optimized = read(ctx, image)
+    expect(contains(plain, frame) && !contains(optimized, frame))
+    expect(optimized.len < plain.len)
+}
+
+fn optimized_core(ctx: *Context, name: str) -> str {
+    stdout(ctx, ["emit-core", "-O3", format(ctx.mem, f"{ctx.tmp}/{name}.jhp")])
+}
+
+pub fn check_transforms(ctx: *Context) {
+    generated(ctx, true);
+    let mem = ctx.mem
+    let source: str = "tests/unreachable.jhp"
+    let core = stdout(ctx, ["emit-core", "-O3", source])
+    expect(!contains(core, "trace") && !contains(core, "div "))
+    for target in ["x86_64", "aarch64", "wasm32"] {
+        let arch = str(target)
+        if arch != "wasm32" {
+            let copies = stdout(ctx, ["emit-core", "-O3", "--target", arch, "tests/copies.jhp"])
+            expect(!contains(function(ctx, copies, "constant_sum"), "= copy "))
+        }
+        let program = format(mem, f"{ctx.tmp}/pruned-{arch}")
+        for mode in ["-O0", "-O3"] {
+            success(ctx, ["build", str(mode), source, "--target", arch, "-o", program], "")
+            let image = read(ctx, program)
+            expect_equal(contains(image, "UNREACHABLE-TRACE"), str(mode) == "-O0")
+            if arch == "wasm32" { expect_equal(contains(image, "fd_write"), str(mode) == "-O0") }
+        }
+    }
+    let input = format(mem, f"{ctx.tmp}/leaf.jhp")
+    write(ctx, input, `fn main(argc: i64) -> i64 {
+    let x = ((argc + 2) * 4) >> 1
+    if x < 7 { x + 36 } else { x - 3 }
+}
+`)
+    leaf(ctx, input, "aarch64", "\xfd\x7b\xbf\xa9")
+    leaf(ctx, input, "wasm32", "$\0")
+    let recursion = optimized_core(ctx, "recursion")
+    for name in ["weighted", "sparse", "distant"] {
+        let body = function(ctx, recursion, str(name))
+        expect(!contains(body, "call ") && contains(body, "jump "))
+    }
+    let bits = optimized_core(ctx, "bitloop")
+    expect(contains(function(ctx, bits, "transform0"), "string "))
+    expect(contains(function(ctx, bits, "fixed255"), " = lt "))
+    for name in ["fixed256", "fixed4113", "fixed18446744073709551615"] {
+        let body = function(ctx, bits, str(name))
+        expect(!contains(body, "string ") && !contains(body, " = lt "))
+    }
+    let affine = optimized_core(ctx, "affine")
+    expect(!contains(function(ctx, affine, "fixed_map5"), "jump "))
+    expect(!contains(function(ctx, affine, "series0"), "jump "))
+    let updates = optimized_core(ctx, "array-updates")
+    for i in 0..4 {
+        let body = function(ctx, updates, format(mem, f"repeat{i}"))
+        expect_equal(count(body, "call scale"), if i == 3 { 1 } else { 2 })
+    }
+}
+
+// Use a level only if every logical CPU reports the required instructions.
+fn modes(ctx: *Context) -> [][]str {
+    let options = vec.new([]str, ctx.mem)
+    vec.push(options, arguments(ctx, ["-O3"], zeroed([]str)))
+    if machine() != "x86_64" { return vec.view(options) }
+    vec.push(options, arguments(ctx, ["-O3"], ["-march=native"]))
+    var seen = false
+    var v3 = true
+    var v4 = true
+    for row in lines(read(ctx, "/proc/cpuinfo")) {
+        if !starts_with(row, "flags") { continue }
+        seen = true
+        var avx2 = false
+        var f = false
+        var bw = false
+        var dq = false
+        for flag in words(row) {
+            if flag == "avx2" { avx2 = true }
+            if flag == "avx512f" { f = true }
+            if flag == "avx512bw" { bw = true }
+            if flag == "avx512dq" { dq = true }
+        }
+        v3 = v3 && avx2
+        v4 = v4 && f && bw && dq
+    }
+    if seen && v3 {
+        vec.push(options, arguments(ctx, ["-O3"], ["-march=x86-64-v3"]))
+        if v4 { vec.push(options, arguments(ctx, ["-O3"], ["-march=x86-64-v4"])) }
+    }
+    vec.view(options)
+}
+
+fn compiler_image(ctx: *Context, compiler: str, flags: []str, path: str) {
+    let command = arguments(ctx, [compiler, "build"], flags)
+    expect_command(ctx, arguments(ctx, command, ["compiler/main.jhp", "-o", path]), 0, exact(""), exact(""))
+}
+
+fn reproduce(ctx: *Context, settings: [][]str) {
+    let first = format(ctx.mem, f"{ctx.tmp}/opt-first")
+    let second = format(ctx.mem, f"{ctx.tmp}/opt-second")
+    for mode in settings {
+        if mode.len > 1 && mode[1] != "-march=native" { continue }
+        compiler_image(ctx, ctx.compiler, mode, first)
+        compiler_image(ctx, first, mode, second)
+        expect(read(ctx, first) == read(ctx, second))
+    }
+    compiler_image(ctx, first, zeroed([]str), first)
+    compiler_image(ctx, ctx.compiler, zeroed([]str), second)
+    expect(read(ctx, first) == read(ctx, second))
+}
+
+fn boundaries(ctx: *Context) {
+    let mem = ctx.mem
+    let source = format(mem, f"{ctx.tmp}/vectors.jhp")
+    failure(ctx, ["check", "-O0", "-O3", source], 2, "usage:")
+    failure(ctx, ["check", "-O1", source], 2, "usage:")
+    failure(ctx, ["check", "-O3", "-O3", source], 2, "usage:")
+    failure(ctx, ["check", "-march=unknown", source], 2, "usage:")
+    failure(ctx, ["check", "-march=native", source], 1, "requires -O3")
+    failure(ctx, ["check", "-O3", "-march=native", "--target", "wasm32", source], 1, "native x86_64")
+    let deep = format(mem, f"{ctx.tmp}/deep.jhp")
+    write(ctx, deep, `fn sum(n: i64) -> i64 { if n == 0 { return 0 }; n + sum(n - 1) }
+fn main() -> i64 { if sum(200000) == 20000100000 { 42 } else { 1 } }`)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", deep], 42, exact(""), exact(""))
+    let code = format(mem, f"{ctx.tmp}/simplify.jhp")
+    write(ctx, code, "fn f(x: i64) -> i64 { x * 10 + 2 }\nfn main() -> i64 { f(4) }")
+    let core = optimized_core(ctx, "simplify")
+    expect(contains(core, "const 42\n") && !contains(core, "call f") && !contains(core, "fn f "))
+    replace_file(ctx, code, "fn main() { let a = 1 / 0; let b = -9223372036854775808 % -1 }")
+    let traps = optimized_core(ctx, "simplify")
+    expect(contains(traps, "div ") && contains(traps, "mod "))
+}
+
+pub fn optimize(ctx: *Context) {
+    for case in generated(ctx, false) { success(ctx, ["run", "-O0", case.source], case.stdout) }
+    let vectors = generated(ctx, true)
+    let cases = programs(ctx.mem)
+    let settings = modes(ctx)
+    let ignored = format(ctx.mem, f"{ctx.tmp}/ignored.jhp")
+    write(ctx, ignored, `import "@libjihoop/platform.jhp" { os_read }
+
+fn next_char() -> i64 {
+    var c: u8 = 0
+    if os_read(0, &c, 1) > 0 { return c as i64 }
+    0
+}
+fn skip(ignored: i64) -> i64 {
+    if next_char() == 0 { return 42 }
+    skip(next_char())
+}
+fn main(argc: i64) -> i64 {
+    var n = argc
+    let p = &n
+    let v = skip(argc)
+    v + *p - 1
+}`)
+    expect_input(ctx, [ctx.compiler, "run", "-O0", ignored], "abc", 42, exact(""), exact(""))
+    for mode in settings {
+        let prefix = arguments(ctx, [ctx.compiler, "run"], mode)
+        expect_input(ctx, arguments(ctx, prefix, [ignored]), "abc", 42, exact(""), exact(""))
+        for case in cases {
+            let cmd = arguments(ctx, prefix, [case.source, "--"])
+            expect_command(ctx, arguments(ctx, cmd, case.args), case.status, exact(case.stdout), exact(""))
+        }
+        for case in vectors {
+            expect_command(ctx, arguments(ctx, prefix, [case.source]), 0, exact(case.stdout), exact(""))
+        }
+    }
+    boundaries(ctx)
+    reproduce(ctx, settings)
+}

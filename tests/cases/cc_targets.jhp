@@ -1,0 +1,183 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke, silent }
+import "../../testing/targets.jhp" { NAMES, LINUX, LEVELS, tool, runner, execute, verify }
+import "../../testing/samples.jhp" { c_programs }
+import std.testing { project_dir }
+import std.string { to_c }
+import libjihoop.platform { os_open, os_set_permissions, os_close }
+
+struct Pair { first: str, second: str, code: i64, stdout: str }
+
+// Run the C examples and mixed entry at both optimization levels
+pub fn test_programs(ctx: *Context) {
+    let rows = c_programs(ctx.mem)
+    let mixed = [
+        Pair { first: "examples/c/main.jhp", second: "examples/c/arithmetic.c", code: 0, stdout: "42\n" },
+        Pair { first: "tests/c/bridge.jhp", second: "tests/c/bridge.c", code: 42, stdout: "callback\n" },
+        Pair { first: "examples/c/shop.c", second: "examples/c/quote.jhp", code: 0, stdout: "Tea: 42.00\n" },
+        Pair { first: "tests/c/print.c", second: "tests/c/print.jhp", code: 42, stdout: "tea=042 7 2.50 A\nhex=2a\n" },
+        Pair { first: "tests/c/globals.jhp", second: "tests/c/globals.c", code: 42, stdout: "" },
+    ]
+    for target in NAMES {
+        let binary = format(ctx.mem, f"{ctx.tmp}/c-{target}")
+        let command = arguments(ctx, runner(ctx, target, false), [binary])
+        for opt in LEVELS {
+            let cc: [5]str = [ctx.compiler, "cc", "--target", target, opt]
+            let build: [5]str = [ctx.compiler, "build", "--target", target, opt]
+            if target != "wasm32" {
+                silent(ctx, arguments(ctx, cc, ["tests/c/memstream.c", "-o", binary]))
+                execute(ctx, command, 0, "done!\n")
+            }
+            for row in rows {
+                silent(ctx, arguments(ctx, cc, [row.source, "-o", binary]))
+                verify(ctx, binary, target)
+                execute(ctx, arguments(ctx, command, row.args), row.status, row.stdout)
+            }
+            for pair in mixed {
+                silent(ctx, arguments(ctx, build, [pair.first, pair.second, "-o", binary]))
+                execute(ctx, command, pair.code, pair.stdout)
+            }
+            silent(ctx, arguments(ctx, build, ["-DJSMN_STRICT", "-DJSMN_PARENT_LINKS",
+                        "examples/c/json/main.jhp", "-o", binary]))
+            execute(ctx, command, 0, "42\n")
+            silent(ctx, arguments(ctx, cc, ["tests/c/object.c", "tests/c/object_peer.c", "-o", binary]))
+            verify(ctx, binary, target)
+            execute(ctx, command, 42, "")
+        }
+    }
+}
+
+fn link_sample(source: str) -> bool {
+    for name in ["tests/c/library.c", "tests/c/format.c", "tests/c/compound.c",
+        "examples/c/hello.c", "tests/c/strings.c", "tests/c/conversions.c"] {
+        if name == source { return true }
+    }
+    false
+}
+
+// Resolve archive members, data and variadic calls on both Linux targets
+pub fn test_link(ctx: *Context) {
+    let ar = tool(ctx, "AR", "ar")
+    let exe = format(ctx.mem, f"{ctx.tmp}/program")
+    let answer = format(ctx.mem, f"{ctx.tmp}/long-archive-member-name.o")
+    let peer = format(ctx.mem, f"{ctx.tmp}/peer.o")
+    let unused = format(ctx.mem, f"{ctx.tmp}/unused.o")
+    let archive = format(ctx.mem, f"{ctx.tmp}/lib.a")
+    let quote = format(ctx.mem, f"{ctx.tmp}/quote.o")
+    let libquote = format(ctx.mem, f"{ctx.tmp}/libquote.a")
+    let print_obj = format(ctx.mem, f"{ctx.tmp}/print.o")
+    let globals = format(ctx.mem, f"{ctx.tmp}/globals.o")
+    let rows = c_programs(ctx.mem)
+    for target in LINUX {
+        let command = arguments(ctx, runner(ctx, target, false), [exe])
+        for opt in LEVELS {
+            let cc: [5]str = [ctx.compiler, "cc", "--target", target, opt]
+            let build: [5]str = [ctx.compiler, "build", "--target", target, opt]
+            silent(ctx, arguments(ctx, build, ["-c", "examples/c/quote.jhp", "-o", quote]))
+            silent(ctx, arguments(ctx, cc, ["examples/c/shop.c", quote, "-o", exe]))
+            execute(ctx, command, 0, "Tea: 42.00\n")
+            silent(ctx, [ctx.compiler, "ar", "rcs", libquote, quote])
+            silent(ctx, arguments(ctx, cc, ["-L", ctx.tmp, "-lquote", "examples/c/shop.c", "-o", exe]))
+            execute(ctx, command, 0, "Tea: 42.00\n")
+            silent(ctx, arguments(ctx, build, ["-c", "tests/c/print.jhp", "-o", print_obj]))
+            silent(ctx, arguments(ctx, cc, ["tests/c/print.c", print_obj, "-o", exe]))
+            execute(ctx, command, 42, "tea=042 7 2.50 A\nhex=2a\n")
+            silent(ctx, arguments(ctx, cc, ["-c", "tests/c/object.c", "-o", answer]))
+            silent(ctx, arguments(ctx, cc, ["-c", "tests/c/object_peer.c", "-o", peer]))
+            silent(ctx, arguments(ctx, cc, ["-c", "examples/c/hello.c", "-o", unused]))
+            silent(ctx, arguments(ctx, cc, ["-c", "tests/c/globals.c", "-o", globals]))
+            silent(ctx, arguments(ctx, build, ["tests/c/globals.jhp", globals, "-o", exe]))
+            execute(ctx, command, 42, "")
+            expect_command(ctx, [ar, "rcs", archive, unused, answer], 0, exact(""), exact(""))
+            let combinations: [4][2]str = [
+                [answer, peer], [archive, peer], [peer, archive], [archive, "tests/c/object_peer.c"],
+            ]
+            for objects in combinations {
+                silent(ctx, arguments(ctx, cc, [objects[0], objects[1], "-o", exe]))
+                verify(ctx, exe, target)
+                execute(ctx, command, 42, "")
+            }
+            for row in rows {
+                if !link_sample(row.source) { continue }
+                silent(ctx, arguments(ctx, cc, ["-c", row.source, "-o", peer]))
+                silent(ctx, arguments(ctx, cc, [peer, "-o", exe]))
+                execute(ctx, arguments(ctx, command, row.args), row.status, row.stdout)
+            }
+        }
+    }
+}
+
+// Translate a header, compare Linux objects and archives, and link from WASI
+pub fn test_host(ctx: *Context) {
+    // A WASI compiler can only read and write below its preopened directory.
+    let dir = project_dir(ctx)
+    let wasm = format(ctx.mem, f"{dir}/compiler.wasm")
+    let program = format(ctx.mem, f"{dir}/c.wasm")
+    let host = arguments(ctx, runner(ctx, "wasm32", true), [wasm])
+    silent(ctx, [ctx.compiler, "build", "-O3", "--target", "wasm32", "--offline", "compiler/main.jhp", "-o", wasm])
+    silent(ctx, arguments(ctx, host, ["cc", "-O3", "tests/c/storage.c", "-o", program]))
+    verify(ctx, program, "wasm32")
+    execute(ctx, arguments(ctx, runner(ctx, "wasm32", false), [program]), 42, "stored 42\n")
+    let bindings = format(ctx.mem, f"{dir}/arithmetic.jhp")
+    silent(ctx, arguments(ctx, host, ["translate-c", "examples/c/arithmetic.h", "-o", bindings]))
+    silent(ctx, arguments(ctx, host, ["check", "--lib", bindings]))
+    let obj = format(ctx.mem, f"{dir}/wasi.o")
+    let native = format(ctx.mem, f"{dir}/native.o")
+    for target in LINUX {
+        let flags: [7]str = ["cc", "-O3", "-c", "--target", target, "tests/c/object.c", "-o"]
+        silent(ctx, arguments(ctx, host, arguments(ctx, flags, [obj])))
+        silent(ctx, arguments(ctx, [ctx.compiler], arguments(ctx, flags, [native])))
+        expect_equal(read(ctx, obj), read(ctx, native))
+        let lib = format(ctx.mem, f"{dir}/libpeer-{target}.a")
+        let reference = format(ctx.mem, f"{dir}/libnative-{target}.a")
+        let exe = format(ctx.mem, f"{dir}/link-{target}")
+        silent(ctx, arguments(ctx, host, ["ar", "rcs", lib, obj]))
+        silent(ctx, [ctx.compiler, "ar", "rcs", reference, obj])
+        expect_equal(read(ctx, lib), read(ctx, reference))
+        silent(ctx, arguments(ctx, host, ["cc", "--target", target, "tests/c/object_peer.c", lib, "-o", exe]))
+        verify(ctx, exe, target)
+        let fd = os_open(to_c(ctx.mem, exe))
+        expect(fd >= 0)
+        expect_equal(os_set_permissions(fd, 0o700), 0)
+        expect_equal(os_close(fd), 0)
+        execute(ctx, arguments(ctx, runner(ctx, target, false), [exe]), 42, "")
+    }
+}
+
+struct Benchmark { name: str, cases: i64 }
+
+fn compare(ctx: *Context, command: []str, expected: []str) {
+    for i, stdout in expected {
+        let words = arguments(ctx, command, [format(ctx.mem, f"{i + 1}"), "12", "7"])
+        execute(ctx, words, 0, stdout)
+    }
+}
+
+// Compare all 16 benchmark answers with a system C compiler
+pub fn test_reference(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    let reference = format(ctx.mem, f"{ctx.tmp}/reference")
+    let binary = format(ctx.mem, f"{ctx.tmp}/test")
+    let obj = format(ctx.mem, f"{ctx.tmp}/benchmark.o")
+    for sample in [Benchmark { name: "kernels", cases: 7 }, Benchmark { name: "throughput", cases: 9 }] {
+        let source = format(ctx.mem, f"bench/{sample.name}.c")
+        expect_command(ctx, [cc, "-std=c11", "-O2", source, "-o", reference], 0, exact(""), exact(""))
+        var answers = zeroed([9]str)
+        for i in 0..sample.cases {
+            answers[i] = invoke(ctx, [reference, format(ctx.mem, f"{i + 1}"), "12", "7"])
+        }
+        let expected = answers[..sample.cases]
+        for opt in LEVELS {
+            silent(ctx, [ctx.compiler, "cc", opt, "-c", source, "-o", obj])
+            expect_command(ctx, [cc, obj, "-o", binary], 0, exact(""), exact(""))
+            compare(ctx, [binary], expected)
+        }
+        for target in NAMES {
+            let command = arguments(ctx, runner(ctx, target, false), [binary])
+            for opt in LEVELS {
+                silent(ctx, [ctx.compiler, "cc", "--target", target, opt, source, "-o", binary])
+                compare(ctx, command, expected)
+            }
+        }
+    }
+}

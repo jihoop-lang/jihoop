@@ -1,0 +1,180 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke, silent }
+import std.text { contains, count }
+
+// Run two readers with distinct cursor types through the same module
+pub fn test_reader(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "examples/modules/reader.jhp"],
+        0, exact("3\n42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "examples/modules/reader.jhp"],
+        0, exact("3\n42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", "examples/modules/reader.jhp"],
+        0, AnyOutput, AnyOutput)
+}
+
+// Compile reader instances for every target
+pub fn test_targets(ctx: *Context) {
+    for target in ["x86_64", "aarch64", "macos", "windows", "wasm32"] {
+        let out = format(ctx.mem, f"{ctx.tmp}/{target}")
+        silent(ctx, [ctx.compiler, "build", "--target", target, "examples/modules/reader.jhp", "-o", out])
+    }
+}
+
+// Keep the lexical scope of a template through re-exports and aliases
+pub fn test_imports(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/api.jhp"), `pub signature Source { fn read(c: *Cursor) -> i64 type Cursor }
+const bias = 1
+pub module Add(comptime S: Source, comptime T: Source) {
+    fn left(c: *S.Cursor) -> i64 { open S; read(c) }
+    pub fn sum(x: *S.Cursor, y: *T.Cursor) -> i64 { left(x) + T.read(y) + bias }
+}`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/first.jhp"), `import "api.jhp" as api
+implements api.Source
+pub struct Cursor { private value: i64 }
+pub fn read(c: *Cursor) -> i64 { c.value + 20 }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/alias.jhp"), `pub import "api.jhp" { Add as Sum, Source as Input }
+pub import "first.jhp" as first`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `import "alias.jhp" as a
+const bias = 999
+module Answer = a.Sum(a.first, Second)
+implements a.Input for Second
+module Second {
+    pub type Cursor = Value(i64)
+    pub fn read(x: *Cursor) -> i64 { match *x { Value(n) => n } }
+}
+fn main() -> i64 {
+    var c = zeroed(a.first.Cursor)
+    var d = Second.Value(21)
+    Answer.sum(&c, &d)
+}`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Substitute associated types through arrays, slices, callbacks and generic sums
+pub fn test_types(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `import std.option
+signature Transform {
+    type Item
+    fn apply(x: [2]*Item, ys: [var]Item, f: fn(Item) -> Item) -> option.Option(Item)
+}
+module Backend {
+    pub struct Item { value: i64 }
+    pub fn apply(pair: [2]*Item, out: [var]Item, next: fn(Item) -> Item) -> option.Option(Item) {
+        option.Some(next(*pair[0]))
+    }
+}
+implements Transform for Backend
+fn main() {}`)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        0, AnyOutput, AnyOutput)
+}
+
+// Validate the selected public exports including renamed functions
+pub fn test_siblings(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `import "device.jhp" as d
+signature Device { fn read() -> i64 }
+implements Device for d
+fn main() {}`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/shared.jhp"), "pub fn get() -> i64 { 42 }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/device.jhp"), `pub import "shared.jhp" { get as read }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/device.windows.jhp"), "pub fn read() -> bool { true }")
+    expect_command(ctx, [ctx.compiler, "check", "--target", "macos", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--target", "windows", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        1, AnyOutput, includes("signature mismatch for Device.read: expected fn() -> i64, found fn() -> bool"))
+}
+
+// Keep signature, implements and private available as ordinary names
+pub fn test_contextual(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `struct Names { private: i64 }
+fn signature(implements: Names) -> i64 { implements.private }
+fn main() -> i64 { signature(Names { private: 42 }) }`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        42, AnyOutput, AnyOutput)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/names.jhp"), `const signature = 21
+const a = signature
+mutual { hit A {} hit B {} }
+const implements = 21
+const b = implements module Empty {}
+fn main() -> i64 { a + b }`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/names.jhp")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Keep verified function contracts separate from module checks
+pub fn test_verified(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `signature Switch { fn flip(x: bool) -> bool }
+def invert(x: Bool) : Bool { if x { false } else { true } }
+pub verified fn flip(x: bool) -> bool implements invert { !x }
+implements Switch
+fn main() -> i64 { if flip(false) { 42 } else { 1 } }`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Use private fields from their owner, its included parts and nested modules
+pub fn test_fields(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/lib.jhp"), `pub struct Box(T) { private x: T, extra: i64 }
+include "part.jhp"
+pub module Inner {
+    pub fn get(b: *Box(i64)) -> i64 { b.x + b.extra }
+}
+pub fn put(b: *Box(i64), x: i64) { set(b, x) }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/part.jhp"), "fn set(b: *Box(i64), x: i64) { b.x = x }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `import "lib.jhp" as lib
+fn main() -> i64 {
+    open lib
+    var b = zeroed(Box(i64))
+    b.extra = 2
+    put(&b, 40)
+    let copy = b
+    if size_of(Box(i64)) != 16 || offset_of(Box(i64), extra) != 8 { return 1 }
+    Inner.get(&b)
+}`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Distinguish callbacks from identically named instances in different files
+pub fn test_core_names(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/shared.jhp"), `pub signature Source { fn get() -> i64 }
+pub module Producer(comptime S: Source) { pub fn read() -> i64 { S.get() } }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/left.jhp"), `import "shared.jhp" as lib
+module Driver { pub fn get() -> i64 { 20 } }
+pub module View = lib.Producer(Driver)`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/right.jhp"), `import "shared.jhp" as lib
+module Driver { pub fn get() -> i64 { 22 } }
+pub module View = lib.Producer(Driver)`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `import "left.jhp" as a
+import "right.jhp" as b
+fn diff(comptime first: fn() -> i64, comptime second: fn() -> i64) -> i64 {
+    first() - second()
+}
+fn main() -> i64 {
+    if diff(a.View.read, b.View.read) != -2 { return 1 }
+    if diff(b.View.read, a.View.read) != 2 { return 2 }
+    a.View.read() + b.View.read()
+}`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        42, AnyOutput, AnyOutput)
+    let ir = invoke(ctx, [ctx.compiler, "emit-core", format(ctx.mem, f"{ctx.tmp}/main.jhp")])
+    expect_equal(count(ir, "fn diff["), 2)
+    expect(contains(ir, "left.jhp::View::read") && contains(ir, "right.jhp::View::read"))
+}
+
+// Eliminate module checks and generate ordinary direct calls
+pub fn test_direct(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `signature Inc { fn step(x: i64) -> i64 }
+module Twice(comptime I: Inc) {
+    pub fn run(x: i64) -> i64 { I.step(I.step(x)) }
+}
+module A { pub fn step(x: i64) -> i64 { x + 1 } }
+module B = Twice(A)
+fn main() -> i64 { B.run(40) }`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        42, AnyOutput, AnyOutput)
+    let ir = invoke(ctx, [ctx.compiler, "emit-core", format(ctx.mem, f"{ctx.tmp}/main.jhp")])
+    expect_equal(count(ir, "call step "), 2)
+    expect(!contains(ir, "invoke "))
+}

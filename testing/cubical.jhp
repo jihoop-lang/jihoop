@@ -1,0 +1,293 @@
+// Generated terms and independent finite oracles for cubical conversion.
+import std.arena { Arena, Buffer, buffer }
+import std.string { append, view }
+import std.text { contains, join }
+import std.vec
+import std.hashmap
+import std.option { Some, None }
+import "fixtures.jhp" { Context, expect, expect_equal, read, write, replace_file }
+import "mutation.jhp" { changed }
+import "finite.jhp" { choose }
+import "cubical_fixtures.jhp" { prepare, paths, negation }
+import "cli.jhp" { success, failure, stdout, expect_output }
+
+fn mapping(code: *Buffer, name: str, table: [3]i64) {
+    let digit = ["One", "Two", "Three"]
+    let a = digit[table[0]]
+    let b = digit[table[1]]
+    let c = digit[table[2]]
+    append(code, format(code.arena, f"def {name}(x: Digit) -> Digit {{ match x {{ One => {a}, Two => {b}, Three => {c} }} }}\n"))
+}
+
+// Check six permutations and 216 universe boxes
+fn permutations(ctx: *Context) -> str {
+    let mem = ctx.mem
+    let code = buffer(mem)
+    append(code, paths(ctx))
+    append(code, `type Digit = One | Two | Three
+def upper(p: Path(Type, Digit, Digit)) -> Path(Type, Digit, Digit) {
+    path i => hcomp(Type, Digit, j => { i = i1 => p(j) })
+}
+def lower(p: Path(Type, Digit, Digit)) -> Path(Type, Digit, Digit) {
+    path i => comp(j => Type, Digit, { i = i0 => p(j) })
+}
+def cross(l: Path(Type, Digit, Digit), b: Path(Type, Digit, Digit), r: Path(Type, Digit, Digit))
+    -> Path(Type, Digit, Digit) {
+    path i => hcomp(Type, b(i), j => { i = i0 => l(j), i = i1 => r(j) })
+}
+`)
+    let digit = ["One", "Two", "Three"]
+    let tables = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+    for i, perm in tables {
+        var inv = zeroed([3]i64)
+        for j, k in perm { inv[k] = j }
+        mapping(code, format(mem, f"f{i}"), perm)
+        mapping(code, format(mem, f"g{i}"), inv)
+        let proof = "fn x => match x { Three => refl, Two => refl, One => refl }"
+        append(code, format(mem, f"def e{i} : Equiv(Digit, Digit) {{ equiv(f{i}, g{i}, {proof}, {proof}) }}\n"))
+        for j, x in digit {
+            let y = digit[perm[j]]
+            append(code, format(mem, f"theorem fw{i}{x} : Path(Digit, transport(ua(e{i}), {x}), {y}) {{ refl }}\n"))
+            append(code, format(mem, f"theorem bw{i}{x} : Path(Digit, backwards(ua(e{i}), {y}), {x}) {{ refl }}\n"))
+            append(code, format(mem, f"theorem up{i}{x} : Path(Digit, transport(upper(ua(e{i})), {x}), {y}) {{ refl }}\n"))
+            append(code, format(mem, f"theorem dn{i}{x} : Path(Digit, transport(lower(ua(e{i})), {y}), {x}) {{ refl }}\n"))
+        }
+    }
+    var boxes = 0
+    for left, l in tables {
+        for base, b in tables {
+            for right, r in tables {
+                let name = format(mem, f"box{left}{base}{right}")
+                append(code, format(mem, f"def {name}: Path(Type,Digit,Digit) {{ cross(ua(e{left}),ua(e{base}),ua(e{right})) }}\n"))
+                for i in 0..3 {
+                    let x = digit[l[i]]
+                    let y = digit[r[b[i]]]
+                    append(code, format(mem, f"theorem {name}Up{x}: Path(Digit, transport({name}, {x}), {y}) {{ refl }}\n"))
+                    append(code, format(mem, f"theorem {name}Dn{x}: Path(Digit, backwards({name}, {y}), {x}) {{ refl }}\n"))
+                }
+                boxes += 1
+            }
+        }
+    }
+    expect_equal(boxes, 216)
+    str(view(code))
+}
+
+pub fn verify(ctx: *Context) {
+    let mem = ctx.mem
+    let src = prepare(ctx)
+    let unused = format(mem, f"{ctx.tmp}/unused")
+    success(ctx, ["check", "tests/modules/paths.jhp"], "")
+    failure(ctx, ["build", "tests/modules/paths.jhp", "-o", unused], 1, "missing main")
+    write(ctx, src, `const def = 42
+const theorem = def
+const opaque = theorem
+fn main() -> i64 { opaque }`)
+    expect_output(ctx, ["run", src], 42, "", "")
+    replace_file(ctx, src, permutations(ctx))
+    success(ctx, ["check", src], "")
+    let ir = stdout(ctx, ["emit-core", "examples/univalence.jhp"])
+    expect(contains(ir, "call toSwitch ") && contains(ir, "call toBool "))
+    for name in ["ua", "encode", "decode", "transport", "equiv"] { expect(!contains(ir, name)) }
+    let program: str = "fn main() -> i64 { 42 }"
+    let plain = format(mem, f"{ctx.tmp}/plain")
+    let sealed = format(mem, f"{ctx.tmp}/with-proof")
+    let proof = "opaque p(x:Bool)->Path(Bool,neg(neg(x)),x) { involution(x) }\n"
+    replace_file(ctx, src, program)
+    success(ctx, ["build", src, "-o", plain], "")
+    replace_file(ctx, src, format(mem, f"{paths(ctx)}{negation()}{proof}{program}"))
+    success(ctx, ["build", src, "-o", sealed], "")
+    expect(read(ctx, plain) == read(ctx, sealed))
+}
+
+// Bits encode the 64 assignments to six independent literals i, j, k,
+// ~i, ~j, ~k. Keep both a formula and its De Morgan dual in each row.
+struct Formula { text: str, bits: i64, dual: i64 }
+
+fn formula(mem: *Arena, seed: *i64, table: [6]i64, depth: i64) -> Formula {
+    if depth == 0 || choose(seed, 5) == 0 {
+        let names = ["i", "j", "k"]
+        let i = choose(seed, 3)
+        return Formula { text: names[i], bits: table[i], dual: table[i + 3] }
+    }
+    let a = formula(mem, seed, table, depth - 1)
+    if choose(seed, 4) == 0 {
+        return Formula { text: format(mem, f"~({a.text})"), bits: a.dual, dual: a.bits }
+    }
+    let b = formula(mem, seed, table, depth - 1)
+    if choose(seed, 2) == 0 {
+        return Formula { text: format(mem, f"({a.text} & {b.text})"), bits: a.bits & b.bits, dual: a.dual | b.dual }
+    }
+    Formula { text: format(mem, f"({a.text} | {b.text})"), bits: a.bits | b.bits, dual: a.dual & b.dual }
+}
+
+fn sample(seed: *i64, n: i64) -> [2]i64 {
+    let i = choose(seed, n)
+    let j = choose(seed, n - 1)
+    [i, if j >= i { j + 1 } else { j }]
+}
+
+fn compare(ctx: *Context, src: str, checks: []str, valid: bool) {
+    let header = `theorem dm(A: Type, x: A, y: A, p: Path(A, x, y))
+    -> Path(Path(Path(A,x,x), refl(x), refl(x)), refl(refl(x)), refl(refl(x))) {
+    path i => path j => path k => {
+`
+    let body = join(ctx.mem, checks, "\n")
+    replace_file(ctx, src, format(ctx.mem, f"{header}{body}\nx\n}}\n}}\n"))
+    if valid { success(ctx, ["check", src], "") }
+    else { failure(ctx, ["check", src], 1, "refl endpoints differ") }
+}
+
+fn hash(bits: i64) -> i64 = bits ^ (bits >> 23) ^ (bits >> 49)
+fn equal(a: i64, b: i64) -> bool = a == b
+
+pub fn dimensions(ctx: *Context) {
+    let mem = ctx.mem
+    let src = prepare(ctx)
+    var seed = 1689
+    var table = zeroed([6]i64)
+    for i in 0..6 {
+        for n in 0..64 { table[i] = table[i] | (((n >> i) & 1) << n) }
+    }
+    // Preserve first-seen order for seeded sampling, independently of
+    // the hash map's capacity or iteration order.
+    let by_value = hashmap.new(i64, *vec.Vec(str), mem, hash, equal)
+    let groups = vec.new(*vec.Vec(str), mem)
+    for i in 0..5000 {
+        let f = formula(mem, &seed, table, 5)
+        let group = match hashmap.get(by_value, f.bits) {
+            Some(existing) => existing
+            None => {
+                let bucket = vec.new(str, mem)
+                expect(hashmap.put(by_value, f.bits, bucket))
+                vec.push(groups, bucket)
+                bucket
+            }
+        }
+        vec.push(group, f.text)
+    }
+    let checks = vec.new(str, mem)
+    for group in vec.view(groups) {
+        if group.len < 2 { continue }
+        let pair = sample(&seed, group.len)
+        let a = group.data[pair[0]]
+        let b = group.data[pair[1]]
+        vec.push(checks, format(mem, f"let _: Path(A, p({a}), p({b})) = refl"))
+        if checks.len == 30 {
+            compare(ctx, src, vec.view(checks), true)
+            vec.clear(checks)
+        }
+    }
+    if checks.len > 0 { compare(ctx, src, vec.view(checks), true) }
+    for i in 0..48 {
+        let pair = sample(&seed, groups.len)
+        let a = groups.data[pair[0]].data[0]
+        let b = groups.data[pair[1]].data[0]
+        compare(ctx, src, [format(mem, f"let _: Path(A, p({a}), p({b})) = refl")], false)
+    }
+}
+
+pub fn scopes(ctx: *Context) {
+    let mem = ctx.mem
+    let src = prepare(ctx)
+    let params = vec.new(str, mem)
+    for i in 0..128 { vec.push(params, format(mem, f"x{i}: Bool")) }
+    let used = [0, 1, 62, 63, 64, 65, 126, 127]
+    var body: str = "false"
+    for step in 0..used.len {
+        let i = used[used.len - step - 1]
+        body = format(mem, f"if x{i} {{ true }} else {{ {body} }}")
+    }
+    let code = buffer(mem)
+    let parameters = join(mem, vec.view(params), ", ")
+    append(code, format(mem, f"def anyOf({parameters}) -> Bool -> Bool {{\n    let selected = {body}\n"))
+    append(code, "    fn x0 => if x0 { selected } else { false }\n}")
+    var values: str = ""
+    for index in [0, 1, 62, 63, 64, 65, 126, 127, 2, 66, -1] {
+        let args = vec.new(str, mem)
+        for i in 0..128 { vec.push(args, format(mem, f"{i == index}")) }
+        values = join(mem, vec.view(args), ", ")
+        var selected = false
+        for i in used { if i == index { selected = true } }
+        for arg in [true, false] {
+            append(code, format(mem, f"\ntheorem t{index + 1}{arg}: Path(Bool, anyOf({values})({arg}), {arg && selected}) {{ refl }}"))
+        }
+    }
+    write(ctx, src, str(view(code)))
+    success(ctx, ["check", src], "")
+    append(code, format(mem, f"\ntheorem wrong: Path(Bool, anyOf({values})(true), true) {{ refl }}"))
+    replace_file(ctx, src, str(view(code)))
+    failure(ctx, ["check", src], 1, "refl endpoints differ")
+}
+
+pub fn shared_terms(ctx: *Context) {
+    let mem = ctx.mem
+    let src = prepare(ctx)
+    let code = buffer(mem)
+    append(code, "hit Tree { leaf(b: Bool): Tree, fork(l: Tree, r: Tree): Tree }")
+    for n, prefix in ["a", "b"] {
+        let width = n + 2
+        for i in 0..width { append(code, format(mem, f"\ndef {prefix}0_{i}: Tree {{ leaf(true) }}")) }
+        for depth in 1..23 {
+            let prev = format(mem, f"{prefix}{depth - 1}_")
+            for i in 0..width {
+                let left = format(mem, f"{prev}{(2 * i) % width}")
+                let right = format(mem, f"{prev}{(2 * i + 1) % width}")
+                append(code, format(mem, f"\ndef {prefix}{depth}_{i}: Tree {{ fork({left}, {right}) }}"))
+            }
+        }
+    }
+    append(code, `
+theorem sameTrees: Path(Tree, a22_0, b22_0) { refl }
+theorem renamed: Path(Bool -> Bool -> Bool, fn x => fn y => x, fn a => fn b => a) { refl }
+theorem axes(A: Type, x: A, p: Path(A, x, x)) -> Path(PathP(path r => Path(A, x, p(r)), refl(x), p),
+    path i => path j => p(i & j), path s => path t => p(t & s)) { refl }
+`)
+    let program = str(view(code))
+    write(ctx, src, program)
+    success(ctx, ["check", src], "")
+    for equation in ["Tree, a22_0, fork(leaf(false), b21_1)", "Bool -> Bool -> Bool, fn x => fn y => x, fn a => fn a => a"] {
+        replace_file(ctx, src, format(mem, f"{program}theorem wrong: Path({equation}) {{ refl }}\n"))
+        failure(ctx, ["check", src], 1, "refl endpoints differ")
+    }
+}
+
+pub fn rebuilt_spines(ctx: *Context) {
+    // Each wrapper has a fresh binder. After beta reduction all 32
+    // results are the same tree, so expanding tall once suffices.
+    let mem = ctx.mem
+    let src = prepare(ctx)
+    let code = buffer(mem)
+    append(code, `hit Tree { leaf: Tree, fork(l: Tree, r: Tree): Tree, other(l: Tree, r: Tree): Tree }
+def tall(x: Tree) -> Tree {
+`)
+    var prev: str = "x"
+    for i in 0..24 {
+        append(code, format(mem, f"    let l{i} = fork({prev}, {prev})\n"))
+        prev = format(mem, f"l{i}")
+    }
+    append(code, format(mem, f"    {prev}\n}}\n"))
+    var row = vec.new(str, mem)
+    for i in 0..32 {
+        append(code, format(mem, f"def b{i}(z: Tree) -> Tree {{ fork(z, z) }}\n"))
+        vec.push(row, format(mem, f"tall(b{i}(x))"))
+    }
+    var rhs: str = "fork(x, x)"
+    while row.len > 1 {
+        let next = vec.new(str, mem)
+        for i in 0..(row.len / 2) {
+            vec.push(next, format(mem, f"fork({row.data[2 * i]}, {row.data[2 * i + 1]})"))
+        }
+        row = next
+        rhs = format(mem, f"fork({rhs}, {rhs})")
+    }
+    append(code, format(mem, f"theorem same(x: Tree, y: Tree) -> Path(Tree, {row.data[0]}, tall({rhs})) {{ refl }}"))
+    let program = str(view(code))
+    let command: [4]str = ["check", "--cubical-budget", "2000", src]
+    write(ctx, src, program)
+    success(ctx, command, "")
+    for wrong in ["other(x, x)", "b0(y)"] {
+        replace_file(ctx, src, changed(ctx, program, "b0(x)", wrong))
+        failure(ctx, command, 1, "refl endpoints differ")
+    }
+}

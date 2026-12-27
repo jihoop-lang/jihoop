@@ -1,0 +1,109 @@
+// Package tests only talk to repositories created inside the test case.
+// Keep Git's configuration and checkout policy independent of the user's.
+import "fixtures.jhp" *
+import "driver.jhp" { isolated }
+
+import std.task { capture }
+import std.build { mkdir }
+import std.text { contains, starts_with, trim }
+import std.string { to_c }
+import std.path { file_uri }
+import std.process { resolve }
+
+pub struct Remote {
+    child: Context
+    repo: str
+    first: str
+    uri: str
+}
+
+pub fn git(remote: *Remote, args: []str) -> str {
+    let ctx = &remote.child
+    let prefix: [7]str = ["git", "-C", remote.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    trim(capture(ctx, arguments(ctx, prefix, args)))
+}
+
+pub fn commit(remote: *Remote, value: i64) -> str {
+    let ctx = &remote.child
+    let path = format(ctx.mem, f"{remote.repo}/lib/value.jhp")
+    replace_file(ctx, path, format(ctx.mem, f"fn value() -> i64 {{ {value} }}"))
+    git(remote, ["add", "."]);
+    git(remote, ["commit", "-qm", format(ctx.mem, f"value {value}")]);
+    git(remote, ["rev-parse", "HEAD"])
+}
+
+pub fn manifest(ctx: *Context, deps: str) -> str {
+    let header: str = `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "main.jhp" }
+`
+    if deps.len == 0 { return header }
+    format(ctx.mem, f"{header}pub fn dependencies() = [{deps}]\n")
+}
+
+pub fn repository(ctx: *Context, tmp: str, object_format: str) -> Remote {
+    let mem = ctx.mem
+    let base = if starts_with(tmp, "/") { tmp } else { format(mem, f"{ctx.root}/{tmp}") }
+    let repo = format(mem, f"{base}/math remote")
+    mkdir(ctx, format(mem, f"{repo}/src"))
+    mkdir(ctx, format(mem, f"{repo}/lib"))
+    var child = *ctx
+    clear_env(&child)
+    set_env(&child, "PATH", getenv(ctx, "PATH"))
+    set_env(&child, "GIT_CONFIG_NOSYSTEM", "1")
+    set_env(&child, "GIT_CONFIG_GLOBAL", "/dev/null")
+    set_env(&child, "GIT_DEFAULT_HASH", object_format)
+    set_env(&child, "GIT_ALLOW_PROTOCOL", "file")
+    child.timeout_ms = 15000
+    let uri = str(file_uri(mem, to_c(mem, repo)))
+    var remote = Remote { child, repo, first: "", uri }
+    git(&remote, ["init", "--quiet", "--template=", "-b", "main"]);
+    write(ctx, format(mem, f"{repo}/src/answer.jhp"), `include "../lib/value.jhp"
+import "@op/double.jhp" as op
+pub fn answer() -> i64 { op.double(value()) }`)
+    write(ctx, format(mem, f"{repo}/lib/double.jhp"), "pub fn double(x: i64) -> i64 { x * 2 }")
+    write(ctx, format(mem, f"{repo}/project.jhp"), manifest(ctx, `path("op", "lib")`))
+    remote.first = commit(&remote, 21)
+    git(&remote, ["tag", "-a", "v1", "-m", "release"]);
+    remote
+}
+
+pub fn git_path(ctx: *Context) -> *u8 {
+    resolve(ctx.mem, to_c(ctx.mem, ctx.root), to_c(ctx.mem, getenv(ctx, "PATH")), "git")
+}
+
+// Keep every path passed to a WASI compiler relative to the preopened
+// directory. The native compiler alone populates the offline WASI cache.
+pub fn cross(ctx: *Context, folder: str, command: []str, host: str, runner: []str) {
+    mkdir(ctx, folder)
+    let mem = ctx.mem
+    let program = format(mem, f"{folder}/program")
+    var child = isolated(ctx)
+    set_env(&child, "JIHOOP_LIB", "lib")
+    let build = arguments(ctx, command, ["build", "examples/packages/src/main.jhp", "-o", program])
+    expect_command(&child, build, 0, exact(""), exact(""))
+    expect_command(&child, arguments(ctx, runner, [program]), 0, exact("42\n"), exact(""))
+    if host == "wasm32" {
+        expect_command(&child, arguments(ctx, command, ["init"]), 1, exact(""), includes("requires a native host"))
+        expect_command(&child, arguments(ctx, command, ["fetch", "--local", "x", "."]), 1, exact(""), includes("requires a native host"))
+    }
+    if git_path(ctx) == null { return }
+    var remote = repository(ctx, folder, "sha1")
+    let dep = format(mem, f"git(\"math\", \"{remote.uri}\", tag(\"v1\"))")
+    write(ctx, format(mem, f"{folder}/project.jhp"), manifest(ctx, dep))
+    let entry = format(mem, f"{folder}/program.jhp")
+    write(ctx, entry, "import \"@math/src/answer.jhp\" as m\nfn main() -> i64 { m.answer() }")
+    let check = arguments(ctx, command, ["check", entry])
+    if host == "wasm32" {
+        expect_command(&child, check, 1, exact(""), includes("unavailable offline"))
+        cd(ctx, folder)
+        expect_command(&remote.child, [ctx.compiler, "fetch"], 0, exact(""), includes("fetching math"))
+        cd(ctx, ctx.root)
+    } else {
+        set_env(&remote.child, "JIHOOP_LIB", "lib")
+        expect_command(&remote.child, check, 0, exact(""), includes("fetching math"))
+    }
+    expect(contains(read(ctx, format(mem, f"{folder}/jihoop.lock")), remote.first))
+    let offline = arguments(ctx, command, ["build", "--offline", entry, "-o", program])
+    expect_command(&child, offline, 0, exact(""), exact(""))
+    expect_command(&child, arguments(ctx, runner, [program]), 42, exact(""), exact(""))
+}

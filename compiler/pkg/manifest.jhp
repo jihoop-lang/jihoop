@@ -1,5 +1,5 @@
-// Manifests and locks use the language's comments, strings and diagnostics.
-// They describe data only. No part of a manifest is compiled or executed.
+// Package discovery reads declarations without compiling or executing them.
+// Both manifest formats and locks use the language's scanner and diagnostics.
 struct Package {
     dir: *u8
     prefix: *u8
@@ -8,9 +8,19 @@ struct Package {
     version: *u8
     entry: *u8
     deps: *Dependency
+    resources: *PackageResource
+    declaration: *ProjectDeclaration
     checkout: *u8
     visiting: bool
     next: *Package
+}
+
+struct PackageResource {
+    source: *u8
+    dest: *u8
+    tree: bool
+    site: *Token
+    next: *PackageResource
 }
 
 struct Dependency {
@@ -136,7 +146,7 @@ fn git_location(s: *u8) -> bool {
         (path_separator(s[1]) || (s[1] == '.' && path_separator(s[2]))))
 }
 
-// Manifests, lock entries and package receipts use the same source syntax.
+// Legacy manifests, lock entries and package receipts share this syntax.
 fn write_dependency(b: *Buffer, d: *Dependency) {
     append_string(b, if d.git { " git " } else { " path " })
     quote_string(b, d.location)
@@ -148,9 +158,8 @@ fn write_dependency(b: *Buffer, d: *Dependency) {
     }
 }
 
-fn read_git(r: *Reader, d: *Dependency) {
+fn read_git_location(r: *Reader, d: *Dependency) {
     d.git = true
-    require_word(r, "git")
     let site = r.tok
     d.location = read_string(r)
     if !git_location(d.location) {
@@ -158,17 +167,31 @@ fn read_git(r: *Reader, d: *Dependency) {
     }
     d.selector = ""
     d.reference = ""
+}
+
+fn read_git_reference(r: *Reader, d: *Dependency) {
+    let site = r.tok
+    d.reference = read_string(r)
+    if equal(d.selector, "rev") {
+        if !valid_commit(d.reference) { error(site, "rev requires a full lowercase Git commit ID") }
+    } else if !valid_ref(d.reference) {
+        error(site, "invalid Git tag or branch")
+    }
+}
+
+fn read_git(r: *Reader, d: *Dependency) {
+    require_word(r, "git")
+    read_git_location(r, d)
     if token_spelling(r.tok, "tag") || token_spelling(r.tok, "branch") || token_spelling(r.tok, "rev") {
         d.selector = r.tok.text
         read_next(r)
-        let ref_token = r.tok
-        d.reference = read_string(r)
-        if equal(d.selector, "rev") {
-            if !valid_commit(d.reference) { error(ref_token, "rev requires a full lowercase Git commit ID") }
-        } else if !valid_ref(d.reference) {
-            error(ref_token, "invalid Git tag or branch")
-        }
+        read_git_reference(r, d)
     }
+}
+
+fn check_dependency_name(p: *Package, d: *Dependency) {
+    if !valid_alias(d.name) { error(d.site, "invalid dependency name (std is reserved)") }
+    if dependency(p, d.name) != null { report(d.site, "duplicate dependency ", d.name) }
 }
 
 fn dependency(p: *Package, name: *u8) -> *Dependency {
@@ -189,8 +212,7 @@ fn read_dep(r: *Reader, p: *Package) -> *Dependency {
     if r.tok.kind != TK_NAME { error(d.site, "expected a dependency name") }
     while s.pos < s.len && name_char(at(s)) { s.pos += 1 }
     d.name = substring(r.mem, s.data + r.start, s.pos - r.start)
-    if !valid_alias(d.name) { error(d.site, "invalid dependency name (std is reserved)") }
-    if dependency(p, d.name) != null { report(d.site, "duplicate dependency ", d.name) }
+    check_dependency_name(p, d)
     read_next(r)
     if token_spelling(r.tok, "path") {
         read_next(r)
@@ -204,6 +226,8 @@ fn read_dep(r: *Reader, p: *Package) -> *Dependency {
     d.end = r.end
     return d
 }
+
+include "project_file.jhp"
 
 fn read_package(r: *Reader, p: *Package) {
     if p.name != null { error(r.tok, "duplicate package declaration") }
@@ -239,6 +263,10 @@ fn parse_manifest(a: *Arena, dir: *u8, s: *Source) -> *Package {
     p.source = s
     if s != null {
         let r = reader(a, s)
+        if equal(final_component(s.path), "project.jhp") {
+            read_project_file(r, p)
+            return p
+        }
         var link = &p.deps
         while r.tok.kind != TK_EOF {
             if token_spelling(r.tok, "package") {

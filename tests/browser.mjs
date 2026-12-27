@@ -814,22 +814,42 @@ try {
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   console.log('Mobile practice, Korean UI and resuming unfinished steps passed')
 
-  // Intercept the Script site so a preview can check bookmarks offline.
-  const bookmarks = await browser.newPage()
-  await bookmarks.route(/^https:\/\/jihoop-lang\.github\.io\/jihoop-script\//, route =>
-    route.fulfill({status: 200, contentType: 'text/html', body: 'Moved'}))
+  const bookmarks = await browser.newPage({locale: 'en-US'})
+  const locale = () => bookmarks.locator('html').getAttribute('lang')
+  await bookmarks.goto(base + '?lang=ko#install')
+  assert.equal(await locale(), 'ko')
+  assert.equal(await bookmarks.evaluate(() => localStorage.getItem('jihoop-lang')), null)
+  await bookmarks.locator('#language').click()
+  assert.equal(bookmarks.url(), base + '?lang=en#install')
+  await bookmarks.evaluate(() => localStorage.setItem('jihoop-lang', 'ko'))
+  await bookmarks.goto(base + '?lang=unknown#install')
+  assert.equal(await locale(), 'ko')
+  await bookmarks.goto(base + 'docs/start/')
+  const sharedLink = bookmarks.locator('article a[href$="?lang=en#playground"]')
+  assert.equal(await sharedLink.getAttribute('href'), base + '?lang=en#playground')
+  await sharedLink.click()
+  await bookmarks.waitForURL(base + '?lang=en#playground')
+  assert.equal(await locale(), 'en')
+  assert.equal(await bookmarks.evaluate(() => localStorage.getItem('jihoop-lang')), 'ko')
   for (const [obsolete, target] of [
-    ['docs/api/#stdscript', 'jihoop-script/docs/api/#stdscript'],
-    ['docs/ko/script/?from=old#스크립트-실행하기', 'jihoop-script/docs/ko/script/?from=old#스크립트-실행하기'],
-    ['?example=script/top.jhps#playground', 'jihoop-script/?example=script/top.jhps#playground'],
+    ['docs/api/#stdscript', 'docs/script/#stdscript'],
+    ['docs/ko/script/?from=old#스크립트-실행하기', 'docs/ko/script/?from=old#스크립트-실행하기'],
+    ['?example=script/pipeline.jhps#playground', '?example=learn%2Fpipeline#playground'],
+    ['?example=script/gone.jhps&lang=en#old', 'docs/script/?example=script/gone.jhps&lang=en#old'],
+    ['?example=script/gone.jhps&lang=ko#old', 'docs/ko/script/?example=script/gone.jhps&lang=ko#old'],
+    ['?example=script/gone.jhps#old', 'docs/ko/script/?example=script/gone.jhps#old'],
+    ['?example=script/top.jhps#playground', '?example=script%2Ftop#playground'],
   ]) {
     await bookmarks.goto(base + obsolete, {waitUntil: 'commit'})
-    await bookmarks.waitForURL(url => decodeURIComponent(url.href) === 'https://jihoop-lang.github.io/' + target)
+    await bookmarks.waitForURL(url => decodeURIComponent(url.href) === decodeURIComponent(base + target))
+    if (target.startsWith('docs/')) assert(await bookmarks.locator('body[data-page="script.md"]').count())
   }
+  await bookmarks.waitForFunction(() => document.querySelector('#more-examples')?.value === 'script/top')
+  assert.equal(await bookmarks.locator('#stdin').inputValue(), 'Jihoop code jihoop')
   await bookmarks.goto(base + 'docs/ko/#타입과-증명')
   await bookmarks.waitForURL(url => decodeURIComponent(url.hash) === '#jihoop-커널')
   assert(await bookmarks.locator('#jihoop-커널').isVisible())
-  console.log('Moved chapters, sections, API pages and playground bookmarks passed')
+  console.log('Language overrides, moved chapters, sections, API pages and playground bookmarks passed')
 
   const plain = await browser.newPage({javaScriptEnabled: false, viewport: {width: 375, height: 810}})
   await plain.goto(base + 'docs/ko/start/')

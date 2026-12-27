@@ -1,0 +1,142 @@
+// Package conventions shared by the release producer and its checks.
+import "../arena.jhp" { Arena, arena, release }
+import "../bytes.jhp" { ascii_digit, ascii_lower }
+import "../file.jhp" as file
+import "../json.jhp" { encode_string }
+import "../package.jhp" { Package }
+import "../result.jhp" { is_ok }
+import "../sha256.jhp" as sha256
+import "../string.jhp" { to_c, view }
+import "../task.jhp" { Context, capture, entries, output, status }
+import "../text.jhp" { contains, ends_with }
+import "../../libjihoop/platform.jhp" { os_file_info, OS_DIRECTORY, OS_REGULAR }
+import "../../libjihoop/target.jhp" { linux_target, desktop_target, target_id }
+import "image.jhp" { check_image, check_dynamic_image }
+import "assert.jhp" { fail }
+
+fn safe_component(text: str, version: bool) -> bool {
+    if text.len == 0 || text[0] == '-' || text[0] == '.' || ends_with(text, ".") || contains(text, "..") {
+        return false
+    }
+    for ch in text {
+        let c = ascii_lower(ch)
+        if (c >= 'a' && c <= 'z') || ascii_digit(c) || c == '_' || c == '-' { continue }
+        if !version || (c != '.' && c != '+') { return false }
+    }
+    true
+}
+
+fn commit_id(text: str) -> bool {
+    if text.len != 40 && text.len != 64 { return false }
+    for c in text {
+        if !ascii_digit(c) && (c < 'a' || c > 'f') { return false }
+    }
+    true
+}
+
+// Validate before launching Git or writing to the output directory.
+pub fn problem(pkg: Package, tag: str, commit: str, targets: []str) -> str {
+    if !safe_component(pkg.name, false) || pkg.name.len > 128 { return "invalid package name" }
+    if !safe_component(pkg.version, true) || tag.len < 2 || tag[0] != 'v' || tag[1..] != pkg.version {
+        return "release tag must match the package version"
+    }
+    if !commit_id(commit) { return "expected a full lowercase Git commit ID" }
+    var x86 = false
+    var arm = false
+    for i, target in targets {
+        if target == "x86_64-linux" { x86 = true }
+        else if target == "aarch64-linux" { arm = true }
+        else if target != "aarch64-macos" && target != "x86_64-windows" {
+            return "unknown native release target"
+        }
+        for prior in targets[..i] {
+            if target == prior { return "duplicate release target" }
+        }
+    }
+    if !x86 || !arm { return "release requires both Linux targets" }
+    ""
+}
+
+// Compare the event's commit with both local references. A nested
+// project's release must also notice changes at the checkout root.
+pub fn source_problem(ctx: *Context, tag: str, commit: str) -> str {
+    let ref = format(ctx.mem, f"refs/tags/{tag}^{{commit}}")
+    let expected = format(ctx.mem, f"{commit}\n")
+    for name in ["HEAD", ref] {
+        let result = output(ctx, ["git", "rev-parse", "--verify", name])
+        if result.code != 0 || result.stdout != expected {
+            return format(ctx.mem, f"{name} must resolve to {commit}")
+        }
+    }
+    let path = capture(ctx, ["git", "rev-parse", "--show-toplevel"])
+    if !ends_with(path, "\n") || path.len < 2 { return "cannot locate the Git checkout" }
+    let root = path[..path.len - 1]
+    if status(ctx, ["git", "-C", root, "diff", "--quiet", "--no-ext-diff", "HEAD", "--"]) != 0 {
+        return "release requires an unchanged Git checkout"
+    }
+    let extra = capture(ctx, ["git", "-C", root, "ls-files", "--others", "--exclude-standard", "--", "*jihoop.lock"])
+    if extra.len != 0 { return format(ctx.mem, f"untracked release lock files\n{extra}") }
+    ""
+}
+
+pub fn filename(mem: *Arena, pkg: Package, commit: str, target: str) -> str {
+    format(mem, f"{pkg.name}-{commit}-{target}.tar.gz")
+}
+
+pub fn receipt(mem: *Arena, pkg: Package, commit: str, target: str) -> str {
+    let name = encode_string(mem, pkg.name)
+    let version = encode_string(mem, pkg.version)
+    let entry = encode_string(mem, pkg.entry)
+    let arch = encode_string(mem, target)
+    let rev = encode_string(mem, commit)
+    format(mem, f"{{\"name\":{name},\"version\":{version},\"entry\":{entry},\"target\":{arch},\"commit\":{rev}}}\n")
+}
+
+// The name is relative to the directory where the checksum is published.
+pub fn checksum(mem: *Arena, path: str, name: str) -> str {
+    let scratch = arena()
+    let data = file.read(scratch, to_c(scratch, path), 0x1fffffff)
+    var digest = zeroed([65]u8)
+    if data == null || data.len == 0 || !sha256.hex(&digest, data.data, data.len) {
+        fail(format(mem, f"cannot checksum {path}"))
+    }
+    release(scratch)
+    let hash = str(&digest[0])
+    format(mem, f"{hash}  {name}\n")
+}
+
+// Validate the actual native image, including desktop headers and either
+// Linux layout. Graphical applications often need a dynamic loader.
+pub fn native_image(mem: *Arena, data: []u8, target: str) -> bool {
+    let id = target_id(to_c(mem, target))
+    if !linux_target(id) && !desktop_target(id) { return false }
+    is_ok(check_image(mem, data, target)) || is_ok(check_dynamic_image(mem, data, target))
+}
+
+fn same_file(left: str, right: str) -> bool {
+    let mem = arena()
+    let a = file.read(mem, to_c(mem, left), 0x1fffffff)
+    let b = file.read(mem, to_c(mem, right), 0x1fffffff)
+    let same = a != null && b != null && str(view(a)) == str(view(b))
+    release(mem)
+    same
+}
+
+// Compare names and bytes, including empty directories and binary assets.
+// Do not follow links or keep all the payloads in memory at once.
+pub fn same_tree(ctx: *Context, left: str, right: str) -> bool {
+    let a = os_file_info(to_c(ctx.mem, left), false)
+    let b = os_file_info(to_c(ctx.mem, right), false)
+    if a.status != 0 || b.status != 0 || a.kind != b.kind { return false }
+    if a.kind == OS_REGULAR { return a.size == b.size && same_file(left, right) }
+    if a.kind != OS_DIRECTORY { return false }
+    let expected = entries(ctx, left)
+    let found = entries(ctx, right)
+    if expected.len != found.len { return false }
+    for i, name in expected {
+        if name != found[i] || !same_tree(ctx, format(ctx.mem, f"{left}/{name}"), format(ctx.mem, f"{right}/{name}")) {
+            return false
+        }
+    }
+    true
+}

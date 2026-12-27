@@ -187,11 +187,11 @@ verified fn insertion_sort(a: *i64, n: i64) -> i64
 ### 삽입 정렬 독립 재검사
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --vc-core out/sort.jvir examples/verified_insertion.jhp
 out/jihoop check --vc-proof out/sort.jvc examples/verified_insertion.jhp
 out/jproof out/sort.jvc out/sort.jvir
-jbuild test insertion-replay insertion-forged
+out/jihoop test insertion-replay insertion-forged
 ```
 
 검증할 프로그램을 신뢰할 수 있는 환경에서 빌드해 [Core 사본](separation.md)을
@@ -300,7 +300,7 @@ theorem ties(a: Int64 -> Int64, n: Int64, ok: int_requires(insertion_sort)(a, n)
 out/jihoop check --cubical-proof out/stable.jcube tests/stable.jhp
 out/jihoop check --cubical-goals out/stable.jgoals tests/stable.jhp
 out/jproof out/stable.jcube out/stable.jgoals
-jbuild test stability stability-errors stability-forged
+out/jihoop test stability stability-errors stability-forged
 ```
 
 ### 안정 정렬에서 위치가 유일한 이유
@@ -410,7 +410,7 @@ out/jihoop run examples/verified_matches.jhp
 out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
 out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
 out/jproof out/matches.jcube out/matches.jgoals
-jbuild test matches match-errors match-replay
+out/jihoop test matches match-errors match-replay
 ```
 
 ## 한 번에 호출한 결과와 따로 호출한 결과 비교
@@ -460,7 +460,7 @@ out/jihoop run examples/verified_agreement.jhp
 out/jihoop check --cubical-proof out/agreement.jcube examples/verified_agreement.jhp
 out/jihoop check --cubical-goals out/agreement.jgoals examples/verified_agreement.jhp
 out/jproof out/agreement.jcube out/agreement.jgoals
-jbuild test sort-agreement agreement-errors agreement-replay
+out/jihoop test sort-agreement agreement-errors agreement-replay
 ```
 
 ## 정렬 전 원본 위치 열거
@@ -520,7 +520,7 @@ out/jihoop run examples/verified_locations.jhp
 out/jihoop check --lib --cubical-proof out/loc.jcube lib/std/verified/locations.jhp
 out/jihoop check --lib --cubical-goals out/loc.jgoals lib/std/verified/locations.jhp
 out/jproof out/loc.jcube out/loc.jgoals
-jbuild test locations scan-errors location-errors location-replay
+out/jihoop test locations scan-errors location-errors location-replay
 ```
 
 ## 커널 재검사와 한계

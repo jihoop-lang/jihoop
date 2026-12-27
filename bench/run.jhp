@@ -1,0 +1,212 @@
+// Build the C reference and Jihoop variants once. Validate every workload
+// before timing, then rotate the measured programs on each trial.
+import "common.jhp" *
+import "report.jhp" *
+import std.text { index_of }
+import std.option { value_or }
+import std.slice { clone }
+import std.vec
+
+struct Work { name: str, id: i64, count: i64 }
+
+fn work(name: str, id: i64, count: i64) = Work { name, id, count }
+
+fn suite(mem: *Arena, name: str) -> []Work {
+    if name == "kernels" {
+        return clone(Work, mem, [
+                work("lcg", 1, 70000000),
+                work("mix", 2, 40000000),
+                work("gcd", 3, 1000000),
+                work("fib", 4, 38),
+                work("dot", 5, 60000),
+                work("bytes", 6, 65536),
+                work("stream", 7, 70000000),
+            ])
+    }
+    clone(Work, mem, [
+            work("dotwin", 1, 60000),
+            // Same ID. Visit each window just once, preventing cycle reuse.
+            work("dotonce", 1, 8192),
+            work("bytewin", 2, 32768),
+            work("above", 3, 32768),
+            work("axpy", 4, 50000),
+            work("axpyshift", 9, 50000),
+            work("fnv", 5, 40000000),
+            work("fnvshift", 8, 40000000),
+            work("divmod", 6, 15000000),
+            work("search", 7, 1000000),
+        ])
+}
+
+fn selected(only: []str, name: str) -> bool {
+    for item in only { if item == name { return true } }
+    only.len == 0
+}
+
+fn workload(ctx: *Context, file: str) -> str {
+    // Only the header before the library moved to std may differ.
+    let old: str = `include "../lib/io.jhp"
+include "../lib/arena.jhp"
+`
+    let current = `import "../lib/std/arena.jhp" { alloc, arena, release }
+import "../lib/std/io.jhp" { print_int, println }
+`
+    let text = read(ctx, file)
+    let i = index_of(text, old) |> value_or(-1)
+    if i < 0 { return text }
+    format(ctx.mem, f"{text[..i]}{current}{text[i + old.len..]}")
+}
+
+struct Variant { name: str, command: []str, image: str }
+
+fn variant(ctx: *Context, dir: str, name: str, command: []str) -> Variant {
+    let image = format(ctx.mem, f"{dir}/{name}")
+    capture(ctx, arguments(ctx, command, ["-o", image]))
+    Variant { name, command: clone(str, ctx.mem, command), image }
+}
+
+fn programs(ctx: *Context, opts: Options, dir: str, source: str, c: str, previous: str) -> []Variant {
+    let list = vec.new(Variant, ctx.mem)
+    vec.push(list, variant(ctx, dir, "C", [opts.cc, "-O3", "-march=native", c]))
+    if opts.baseline == "" {
+        vec.push(list, variant(ctx, dir, "default", [opts.compiler, "build", source]))
+    } else if opts.pair == "O3" {
+        vec.push(list, variant(ctx, dir, "previous", [opts.baseline, "build", "-O3", previous]))
+    } else {
+        vec.push(list, variant(ctx, dir, "previous", [opts.baseline, "build", "-O3", "-march=native", previous]))
+    }
+    if opts.pair != "native" {
+        vec.push(list, variant(ctx, dir, "O3", [opts.compiler, "build", "-O3", source]))
+    }
+    if opts.pair != "O3" {
+        vec.push(list, variant(ctx, dir, "native", [opts.compiler, "build", "-O3", "-march=native", source]))
+    }
+    vec.view(list)
+}
+
+fn one(ctx: *Context, program: Variant, id: i64, n: i64, seed: i64) -> Timing {
+    let mem = ctx.mem
+    let result = timed(ctx, [program.image, format(mem, id), format(mem, n), format(mem, seed)])
+    let answer = trim(result.stdout)
+    if starts_with(answer, "+") { fail("expected a signed decimal checksum") }
+    integer(answer)
+    result
+}
+
+fn measure(ctx: *Context, opts: Options, variants: []Variant, item: Work) -> Report {
+    let mem = ctx.mem
+    let id = item.id
+    var n = item.count
+    if opts.quick {
+        n = if item.name == "fib" { 24 } else { n / 64 }
+        if n < 1 { n = 1 }
+    }
+    var expected: str = ""
+    for input in [[0, 37], [3, opts.seed + 1], [17, 12345], [n, opts.seed]] {
+        for i, program in variants {
+            let result = one(ctx, program, id, input[0], input[1])
+            if i == 0 { expected = result.stdout }
+            if result.stdout != expected {
+                fail(format(mem, f"{item.name} {program.name} returned {result.stdout}expected {expected}"))
+            }
+        }
+    }
+
+    // C supplies the reference even when only the two compilers are timed.
+    let paired = opts.pair != ""
+    let measured = if paired { variants[1..] } else { variants }
+    let samples = vec.new(Sample, mem)
+    for program in measured { vec.push(samples, sample(mem, program.name)) }
+    var trial = if paired { -1 } else { 0 }
+    while trial < opts.repeats {
+        let offset = (trial + measured.len) % measured.len
+        for step in 0..measured.len {
+            let i = (step + offset) % measured.len
+            let result = one(ctx, measured[i], id, n, opts.seed)
+            if result.stdout != expected { fail(format(mem, f"incorrect timed result from {measured[i].name}")) }
+            record(samples.data[i], trial, result.elapsed)
+        }
+        trial += 1
+    }
+    let data = report(mem)
+    put(data, "id", id)
+    put(data, "n", n)
+    put(data, "checksum", integer(trim(expected)))
+    let times = milliseconds(data, vec.view(samples))
+    print(left(mem, item.name, 8), right(mem, format(mem, n), 8))
+    for t in times { print(fixed(mem, t, 10, 3)) }
+    println(f"{fixed(mem, times[0] / times[times.len - 1], 8, 3)}x")
+    data
+}
+
+fn run_suite(ctx: *Context, options: Options, dir: str) {
+    let mem = ctx.mem
+    var opts = options
+    let jobs = suite(mem, opts.suite)
+    for name in opts.only {
+        var found = false
+        for item in jobs { if item.name == name { found = true } }
+        if !found { fail(format(mem, f"unknown workload {name}")) }
+    }
+    let source = format(mem, f"bench/{opts.suite}.jhp")
+    let c = format(mem, f"bench/{opts.suite}.c")
+    var previous = source
+    if opts.baseline_root != "" {
+        opts.baseline = format(mem, f"{opts.baseline_root}/out/jihoop")
+        previous = format(mem, f"{opts.baseline_root}/{source}")
+        if workload(ctx, previous) != workload(ctx, source) { fail("benchmark sources differ") }
+    }
+    opts.compiler = executable(ctx, opts.compiler)
+    if opts.baseline != "" { opts.baseline = executable(ctx, opts.baseline) }
+    let variants = programs(ctx, opts, dir, source, c, previous)
+    let data = report(mem)
+    let cpu = model(ctx)
+    let cc = version(ctx, opts.cc)
+    let compiler = version(ctx, opts.compiler)
+    put(data, "model", cpu)
+    put(data, "cpu", opts.cpu)
+    put(data, "arch", "x86_64")
+    put(data, "suite", opts.suite)
+    put(data, "cc", cc)
+    put(data, "compiler", compiler)
+    let commands = report(mem)
+    let binaries = report(mem)
+    for program in variants {
+        put(commands, program.name, program.command)
+        put(binaries, program.name, sha256(ctx, program.image))
+    }
+    put(data, "variants", commands)
+    put(data, "seed", opts.seed)
+    put(data, "repeats", opts.repeats)
+    put(data, "compiler_sha256", sha256(ctx, opts.compiler))
+    let sources = report(mem)
+    put(sources, c, sha256(ctx, c))
+    put(sources, source, sha256(ctx, source))
+    if previous != source { put(sources, previous, sha256(ctx, previous)) }
+    put(data, "source_sha256", sources)
+    put(data, "binary_sha256", binaries)
+    put(data, "quick", opts.quick)
+    if opts.baseline != "" {
+        put(data, "baseline", version(ctx, opts.baseline))
+        put(data, "baseline_sha256", sha256(ctx, opts.baseline))
+    }
+    if opts.pair != "" { put(data, "pair", opts.pair) }
+    println(f"{cpu}, CPU {opts.cpu}, {cc}, {compiler}")
+    println(f"{opts.repeats} rotated trials, median milliseconds")
+    let measured = if opts.pair == "" { variants } else { variants[1..] }
+    print("workload        n")
+    for program in measured { print(right(mem, program.name, 10)) }
+    println(f"  {measured[0].name}/{measured[measured.len - 1].name}")
+    let results = report(mem)
+    for item in jobs {
+        if selected(opts.only, item.name) { put(results, item.name, measure(ctx, opts, variants, item)) }
+    }
+    put(data, "results", results)
+    save(ctx, opts.json, data)
+}
+
+fn main(argc: i64, argv: **u8) {
+    benchmark(context(argc, argv), Suite,
+        "jihoop bench/run.jhp -- [--suite kernels|throughput] [--quick] [--only NAME ...] [--cpu N] [--seed N] [--repeats N] [--cc EXE] [--compiler EXE] [--baseline EXE|--baseline-root DIR] [--pair native|O3] [--json FILE]",
+        run_suite)
+}

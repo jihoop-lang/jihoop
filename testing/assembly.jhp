@@ -1,0 +1,199 @@
+// Linux assembly, entry points and the platform ABI. The source programs
+// are compiled by the selected compiler for both CPU architectures.
+import "fixtures.jhp" *
+import "driver.jhp" { invoke, machine, run_trap }
+import "targets.jhp" { Target, compile, execute }
+import std.arena { buffer }
+import std.string { append, view }
+import std.text { contains, count, join }
+
+fn register_pressure(ctx: *Context, arm: bool) -> str {
+    let x86: [9]str = ["rdi", "rsi", "r8", "r9", "r10", "r11", "rax", "rcx", "rdx"]
+    let aarch64 = [for n in 0..13 => format(ctx.mem, f"x{n}")]
+    let regs = if arm { aarch64[..] } else { x86[..] }
+    let code = buffer(ctx.mem)
+    let args = [for n in 0..13 => format(ctx.mem, f"a{n}: i64")]
+    let header = join(ctx.mem, args[..regs.len], ", ")
+    append(code, format(ctx.mem, f"fn pressure({header}) -> i64 {{\n    asm {{\n"))
+    for i, reg in regs {
+        append(code, format(ctx.mem, f"        in {reg} = a{regs.len - 1 - i}\n"))
+    }
+    var total = regs.len
+    for i, reg in regs[1..] {
+        total = total * 2 + regs.len - i - 1
+        if arm {
+            append(code, format(ctx.mem, f"        lsl x0, x0, #1\n        add x0, x0, {reg}\n"))
+        } else {
+            append(code, format(ctx.mem, f"        shl rdi, 1\n        add rdi, {reg}\n"))
+        }
+    }
+    append(code, format(ctx.mem, f"        out {regs[0]}\n    }}\n}}\nfn main(argc: i64) -> i64 {{\n"))
+    let live = [for i in 0..24 => format(ctx.mem, f"n{i}")]
+    for i, name in live {
+        append(code, format(ctx.mem, f"    let {name} = argc + {i}\n"))
+    }
+    append(code, "    asm {\n")
+    for reg in regs { append(code, format(ctx.mem, f"        mov {reg}, 71\n")) }
+    append(code, "    }\n")
+    let sum = join(ctx.mem, live, " + ")
+    let call = join(ctx.mem, live[..regs.len], ", ")
+    append(code, format(ctx.mem, f"    if {sum} != 300 {{ return 1 }}\n"))
+    append(code, format(ctx.mem, f"    if pressure({call}) != {total} {{ return 2 }}\n    42\n}}"))
+    str(view(code))
+}
+
+fn effects(ctx: *Context, arm: bool) -> str {
+    let first: str = if arm { "x12" } else { "r11" }
+    let second: str = if arm { "x1" } else { "rcx" }
+    let add: str = if arm { "add x12, x12, x1" } else { "add r11, rcx" }
+    let store: str = if arm { "str x1, [x12]" } else { "mov [r11], rcx" }
+    let load: str = if arm { "ldr x0, [x12]; out x0" } else { "mov rax, [r11]; out rax" }
+    let extra: str = if arm {
+        "mov x1, #-21; neg x2, x1; mul x0, x2, x2; sub x0, x0, #399; out x0"
+    } else {
+        "mov r8, -21; neg r8; imul r8, r8; sub r8, 399; out r8"
+    }
+    join(ctx.mem, [
+            "fn set(p: *i64, n: i64) {",
+            format(ctx.mem, f"    asm {{ in {first} = p; in {second} = n; {store} }}"),
+            "}",
+            "fn main(argc: i64) -> i64 {",
+            "    var x = argc",
+            "    let y = asm {",
+            format(ctx.mem, f"        in {first} = x"),
+            format(ctx.mem, f"        in {second} = {{ x += 40; x }}"),
+            format(ctx.mem, f"        {add}"),
+            format(ctx.mem, f"        out {first}"),
+            "    }",
+            "    if x != 41 || y != 42 { return 1 }",
+            "    var i = 0",
+            "    while i < 5 { set(&x, x + 1); i += 1 }",
+            format(ctx.mem, f"    let z = asm {{ in {first} = &x; {load} }}"),
+            "    if x != 46 || z != 46 { return 2 }",
+            "    // The ignored result must leave the write before the read.",
+            format(ctx.mem, f"    asm {{ in {first} = &x; in {second} = y; {store}; out {second} }}"),
+            "    if x != 42 { return 3 }",
+            format(ctx.mem, f"    asm {{ {extra} }}"),
+            "}",
+        ], "\n")
+}
+
+fn operands(ctx: *Context, arm: bool) -> str {
+    let ops: str = if arm {
+        `in x0 = true; in x1 = 'A'
+        mov x2, #-9223372036854775808
+        asr x2, x2, #63
+        and x3, x1, x2
+        eor x3, x3, x0
+        mov x4, #5
+        asr x3, x3, x4
+        lsl x3, x3, x0
+        mov x5, x3
+        mvn x5, x5
+        mov x6, #2
+        orr x5, x5, x6
+        sub x7, x0, x5
+        add x7, x7, #36
+        nop; yield; out x7`
+    } else {
+        `in r8 = true; in r9 = 'A'
+        mov r10, -9223372036854775808
+        sar r10, 63
+        and r9, r10
+        xor r9, r8
+        sar r9, 5
+        shl r9, 1
+        mov r11, r9
+        not r11
+        or r11, 2
+        sub r8, r11
+        xor rdx, rdx
+        add r8, rdx
+        add r8, 36
+        nop; pause; out r8`
+    }
+    format(ctx.mem, f"fn main() -> i64 {{ asm {{ {ops} }} }}")
+}
+
+struct Program { t: Target, source: str, binary: str, command: []str }
+struct Entry { params: str, result: str }
+
+fn check(ctx: *Context, p: Program, text: str, code: i64, stdout: str, args: []str) {
+    replace_file(ctx, p.source, text)
+    compile(ctx, p.t, p.source, p.binary)
+    expect_image(p.binary, p.t.name)
+    execute(ctx, arguments(ctx, p.command, args), code, stdout)
+}
+
+pub fn native(ctx: *Context, t: Target) {
+    let arm = t.name == "aarch64"
+    let binary = format(ctx.mem, f"{ctx.tmp}/asm-{t.name}")
+    let source = format(ctx.mem, f"{binary}.jhp")
+    let command = arguments(ctx, t.engine, [binary])
+    let p = Program { t, source, binary, command }
+    let empty = zeroed([]str)
+    check(ctx, p, register_pressure(ctx, arm), 42, "", empty)
+    check(ctx, p, effects(ctx, arm), 42, "", empty)
+    check(ctx, p, operands(ctx, arm), 42, "", empty)
+    for entry in [
+        Entry { params: "", result: "42" },
+        Entry { params: "n: i64", result: "n + 40" },
+        Entry { params: "n: i64, v: **u8", result: "v[n - 1][0] as i64" },
+    ] {
+        let typed = format(ctx.mem, f"fn main({entry.params}) -> i64 {{ {entry.result} }}")
+        let plain = format(ctx.mem, f"fn main({entry.params}) {{ {entry.result} }}")
+        check(ctx, p, typed, 42, "", ["*"])
+        check(ctx, p, plain, 0, "", ["*"])
+    }
+    check(ctx, p, `import "@std/io.jhp" { exit }
+fn main(ok: bool) -> i64 { if ok { 42 } else { 1 } }
+fn _start() { exit(main(true)) }
+`, 42, "", empty)
+    check(ctx, p, `import "@std/io.jhp" { exit, println }
+import "@std/bytes.jhp" { equal }
+fn main() -> i64 { println("unused"); 99 }
+fn _start(stack: *i64) {
+    let argv = (stack + 1) as **u8
+    if ((stack as i64) & 15) != 0 || stack[0] != 3 || argv[3] != null { exit(1) }
+    if !equal(argv[1], "first") || !equal(argv[2], "둘") { exit(2) }
+    exit(42)
+}`, 42, "", ["first", "둘"])
+    let emit = arguments(ctx, [ctx.compiler, "emit-core"], arguments(ctx, t.flags, [source]))
+    let core = invoke(ctx, emit)
+    expect(contains(core, "fn _start "))
+    expect(!contains(core, "fn main "))
+    expect(contains(core, "asm {"))
+    let stop: str = if arm { "mov x0, #42; mov x8, #93; svc #0" } else { "mov rdi, 42; mov rax, 60; syscall" }
+    check(ctx, p, format(ctx.mem, f"fn _start() {{ asm {{ {stop} }} }}"), 42, "", empty)
+    let trap: str = if arm { "\x01\0\0\xd4" } else { "\x0f\x05" }
+    expect_equal(count(read(ctx, binary), trap), 1)
+    let freestanding = invoke(ctx, emit)
+    expect_equal(count(freestanding, "fn "), 1)
+    expect(contains(freestanding, "fn _start (0 words)"))
+    check(ctx, p, `import "@libjihoop/linux.jhp" { os_close, os_id, os_unmap }
+import "@libjihoop/numbers.jhp" { LINUX_NR_GETPID, LINUX_NR_MMAP, LINUX_NR_WRITE }
+fn main() -> i64 {
+    if syscall(LINUX_NR_GETPID) != os_id() { return 1 }
+    if syscall(LINUX_NR_WRITE, 1, "ok", 2) != 2 { return 2 }
+    if os_close(-1) >= 0 { return 3 }
+    let p = syscall(LINUX_NR_MMAP, 0, 4096, 3, 0x22, -1, 0)
+    if p < 0 { return 4 }
+    let data = p as *u8
+    data[4095] = 42
+    let answer = data[4095] as i64
+    os_unmap(data, 4096)
+    answer
+}`, 42, "ok", empty)
+    compile(ctx, t, "examples/native/start.jhp", binary)
+    execute(ctx, arguments(ctx, command, ["answer"]), 0, "answer = 42\n")
+    if t.name == machine() {
+        let run_flags = arguments(ctx, [ctx.compiler, "run"], t.flags)
+        execute(ctx, arguments(ctx, run_flags, ["examples/native/start.jhp", "--", "answer"]), 0, "answer = 42\n")
+    }
+    replace_file(ctx, source, "fn _start() {}")
+    compile(ctx, t, source, binary)
+    var child = *ctx
+    child.timeout_ms = 5000
+    let signal = if arm { 5 } else { 4 }
+    expect_equal(run_trap(&child, command).code, 128 + signal)
+}

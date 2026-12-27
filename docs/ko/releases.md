@@ -1,5 +1,23 @@
 # 릴리스 노트
 
+## 0.19.0 이후 main의 변경 사항
+
+현재 저장소에서 빌드한 컴파일러를 사용하세요. 버전 번호는 포함된 시드와
+같습니다. `jihoop help ci`로 새 프로젝트 명령이 있는지 확인할 수 있습니다.
+이전 릴리스 항목에는 해당 버전에서 사용하던 도구가 나옵니다.
+
+- `jihoop file.jhp`로 [스크립트](script.md)를 실행합니다. 확장 스크립트를
+  포함해 기존 `.jhps` 코드를 앱과 같은 Jihoop 문법으로 옮기세요.
+- `jihoop init --migrate`로 변환 결과를 보고 `--write`를 추가하면
+  [project.jhp](project.md)를 만들고 원본을 백업합니다. Git URL은
+  `std.package.git`으로, 로컬 의존성은 `path`로 선언합니다.
+- jbuild 대상을 [build.jhp와 ci.jhp](tasks.md)로 옮기세요. `pub import`로
+  [테스트 그룹](testing.md)을 등록한 뒤 `jihoop test --groups`와
+  `jihoop ci`를 실행합니다.
+- [jihoop install과 jihoop tool](tools.md)로 소스에서 설치합니다. 새 도구는
+  설치 기록을 따로 관리합니다. jpm으로 설치한 명령을 정리하기 전에 해당
+  안내의 이전 절차를 확인하세요.
+
 ## 0.19.0
 
 설치 없이 [첫 수업](https://jihoop-lang.github.io/jihoop/#learn)을 열거나
@@ -202,7 +220,7 @@ out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
 
 - `jihoop cc`로 C 프로그램을 빌드하거나 `build`, `check`, `run`, `emit-core`에
   `.c` 파일을 넘기세요. `--project`를 추가하면
-  [매니페스트](../../examples/c/jihoop.jihoop)의 Jihoop 진입점을 사용합니다.
+  [매니페스트](../../examples/c/project.jhp)의 Jihoop 진입점을 사용합니다.
 - 여러 모듈에서 헤더를 공유하고 C에서 함수 원형과 맞는 Jihoop 공개 함수를
   호출할 수 있습니다. `translate-c`로 타입 주석이 달린 재공개 목록을 저장하고
   편집할 수 있습니다. 원본 헤더도 프로젝트와 함께 보관하세요.
@@ -361,7 +379,7 @@ SIMD를 지원하는 런타임이 필요합니다.
 바꾸세요. 레코드 리터럴은 각 필드를 이름으로 한 번씩 초기화합니다.
 
 `.jhp` 프로그램과 커널 증명은 `jihoop`으로 검사합니다. `.jhps` 파일과 REPL에는
-[Jihoop Script](https://jihoop-lang.github.io/jihoop-script/docs/ko/)의 `jihoop-script` 명령을 사용하세요.
+[Jihoop Script](https://github.com/jihoop-lang/jihoop-script)의 `jihoop-script` 명령을 사용하세요.
 [libmath](https://jihoop-lang.github.io/libmath/docs/ko/math/)를 사용하는 프로젝트에는 다음과 같이 의존성을 추가하세요.
 기존 `@libmath/` 가져오기 경로를 그대로 쓸 수 있습니다.
 

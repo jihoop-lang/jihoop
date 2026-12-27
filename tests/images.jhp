@@ -1,0 +1,171 @@
+import std.testing { check_dynamic_image, expect_dynamic_image, image_code_size }
+import std.arena { Buffer }
+import std.file
+import std.option { value_or }
+import std.result { Ok, Err }
+import std.string { to_c, view }
+import std.task { Context, jihoop }
+import std.testing { check_image, expect_image, expect, expect_equal, fail }
+import std.text { contains, index_of }
+
+fn build(ctx: *Context, target: str, command: str, source: str) -> *Buffer {
+    let path = format(ctx.mem, f"{ctx.tmp}/output image")
+    jihoop(ctx, [command, "--offline", ctx.opt, "--target", target, source, "-o", path])
+    expect_image(path, target)
+    let image = file.read(ctx.mem, to_c(ctx.mem, path), 0x1fffffff)
+    expect(image != null)
+    image
+}
+
+fn greeting(ctx: *Context, target: str) = build(ctx, target, "build", "examples/hello.jhp")
+
+fn code_size(ctx: *Context, data: []u8, target: str) -> i64 {
+    match image_code_size(ctx.mem, data, target) {
+        Ok(bytes) => bytes
+        Err(message) => { fail(message); 0 }
+    }
+}
+
+fn no_size(ctx: *Context, data: []u8, target: str, reason: str) {
+    match image_code_size(ctx.mem, data, target) {
+        Ok(_) => fail(format(ctx.mem, f"measured an invalid {target} image"))
+        Err(message) => if !contains(message, reason) { fail(message) }
+    }
+}
+
+fn accepts(ctx: *Context, data: []u8, target: str) {
+    match check_image(ctx.mem, data, target) {
+        Ok(bytes) => expect(bytes == data)
+        Err(message) => fail(message)
+    }
+}
+
+fn rejects(ctx: *Context, data: []u8, target: str, reason: str) {
+    match check_image(ctx.mem, data, target) {
+        Ok(_) => fail(format(ctx.mem, f"accepted an invalid {target} image"))
+        Err(message) => {
+            if !contains(message, reason) { fail(message) }
+        }
+    }
+}
+
+// Check both Linux architectures with and without writable static data.
+pub fn test_linux(ctx: *Context) {
+    for target in ["x86_64-linux", "aarch64-linux"] {
+        let name = str(target)
+        let short = if name == "x86_64-linux" { "x86_64" } else { "aarch64" }
+        let image = greeting(ctx, name)
+        expect_equal(image.data[56] as i64, 3)
+        accepts(ctx, view(image), str(short))
+        let size = code_size(ctx, view(image), name)
+        expect(size > 0 && size < image.len)
+        expect_equal(size, code_size(ctx, view(image), short))
+        let storage = build(ctx, name, "cc", "tests/c/storage.c")
+        expect_equal(storage.data[56] as i64, 5)
+        accepts(ctx, view(storage), str(short))
+        storage.data[64 + 56 + 4] = 4
+        rejects(ctx, view(storage), name, "unexpected segment 1")
+    }
+}
+
+// Count one executable file extent even for earlier two-segment layouts.
+pub fn test_code_size(ctx: *Context) {
+    let image = greeting(ctx, "x86_64")
+    let data = view(image)
+    let code = 64 + 56
+    no_size(ctx, data, "aarch64", "target")
+    no_size(ctx, data[..100], "x86_64", "header table")
+    no_size(ctx, data[..data.len - 1], "x86_64", "invalid code")
+    let size = code_size(ctx, data, "x86_64")
+    image.data[56] = 2
+    expect_equal(code_size(ctx, data, "x86_64"), size)
+    image.data[64 + 4] = 5
+    no_size(ctx, data, "x86_64", "multiple executable")
+    image.data[64 + 4] = 4
+    image.data[code + 4] = 4
+    no_size(ctx, data, "x86_64", "missing executable")
+    image.data[code + 4] = 5
+    for i in 0..8 { image.data[code + 32 + i] = 0 }
+    no_size(ctx, data, "x86_64", "invalid code")
+    image.data[code + 32] = 42
+    expect_equal(code_size(ctx, data, "x86_64"), 42)
+    image.data[code + 8 + 7] = 128
+    no_size(ctx, data, "x86_64", "invalid code")
+}
+
+// Catch truncated ELF tables, incorrect entry points and invalid segment metadata.
+pub fn test_segments(ctx: *Context) {
+    let image = greeting(ctx, "x86_64")
+    let data = view(image)
+    rejects(ctx, data, "aarch64", "target")
+    rejects(ctx, data[..63], "x86_64", "header")
+    rejects(ctx, data[..100], "x86_64", "header table")
+    rejects(ctx, data[..data.len - 1], "x86_64", "extent")
+    let code = 64 + 56
+    image.data[24] = image.data[24] ^ 1
+    rejects(ctx, data, "x86_64", "entry")
+    image.data[24] = image.data[24] ^ 1
+    image.data[code + 8 + 7] = 128
+    rejects(ctx, data, "x86_64", "extent")
+    image.data[code + 8 + 7] = 0
+    image.data[code + 56 + 48] = 0
+    rejects(ctx, data, "x86_64", "alignment")
+}
+
+// Validate desktop formats without executing either cross-compiled binary.
+pub fn test_desktop(ctx: *Context) {
+    for target in ["aarch64-macos", "x86_64-windows"] {
+        let name = str(target)
+        let mac = name == "aarch64-macos"
+        let image = greeting(ctx, name)
+        let data = view(image)
+        accepts(ctx, data, if mac { "macos" } else { "windows" })
+        let size = code_size(ctx, data, name)
+        expect(size > 0 && size < data.len)
+        if mac { rejects(ctx, data, "windows", "PE header") }
+        else { rejects(ctx, data, "macos", "Mach-O executable") }
+        rejects(ctx, data[..32], name, if mac { "command" } else { "header" })
+        rejects(ctx, data[..data.len - 1], name, "extent")
+        let marker: str = if mac { "\x28\0\0\x80\x18\0\0\0" } else { "PE\0\0" }
+        let pos = index_of(str(data), marker) |> value_or(-1)
+        expect(pos >= 0)
+        let entry = pos + if mac { 8 } else { 24 + 16 }
+        for i in 0..4 { image.data[entry + i] = 0 }
+        rejects(ctx, data, name, "entry")
+        no_size(ctx, data, name, "entry")
+    }
+}
+
+// Recognize a version-one Wasm header and reject unknown target names.
+pub fn test_wasm(ctx: *Context) {
+    let image = greeting(ctx, "wasm32-wasi")
+    let data = view(image)
+    accepts(ctx, data, "wasm32")
+    expect_equal(code_size(ctx, data, "wasm32-wasi"), data.len)
+    no_size(ctx, data[..7], "wasm32", "Wasm header")
+    no_size(ctx, data, "unknown", "unknown image target")
+    rejects(ctx, data[..7], "wasm32", "Wasm header")
+    rejects(ctx, data, "unknown", "unknown image target")
+    rejects(ctx, data, "wasm32\0junk", "unknown image target")
+    image.data[4] = 2
+    rejects(ctx, data, "wasm32", "Wasm header")
+}
+
+// Require the loader, dynamic metadata and RELRO in a system-linked Linux executable.
+pub fn test_dynamic(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/linked")
+    for target in ["x86_64-linux", "aarch64-linux"] {
+        let name = str(target)
+        jihoop(ctx, ["build", "--offline", ctx.opt, "--target", name, "tests/ffi.jhp", "-o", path])
+        expect_dynamic_image(path, name)
+        let image = file.read(ctx.mem, to_c(ctx.mem, path), 0x1fffffff)
+        rejects(ctx, view(image), name, "expected a static")
+        let size = code_size(ctx, view(image), name)
+        expect(size > 0 && size < image.len)
+        image.data[64 + 56 + 4] = 7
+        match check_dynamic_image(ctx.mem, view(image), name) {
+            Ok(_) => fail("accepted a writable, executable interpreter")
+            Err(reason) => expect(contains(reason, "unexpected segment 1"))
+        }
+    }
+}

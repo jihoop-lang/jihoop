@@ -3,7 +3,8 @@
 모든 jihoop 컴파일러에서 `build`, `cc`, `check`와 `emit-core`에 `--target`을
 지정할 수 있습니다. 기본값은 컴파일러가 실행 중인 운영체제와 아키텍처입니다.
 `run`은 현재 네이티브 호스트용 프로그램을 실행합니다. 다른 타깃이나 WASI 모듈에는
-`build`를 쓰세요.
+`build`를 쓰세요. 네이티브 호스트에서는 [`jihoop stage`](tools.md)에도
+`--target`을 지정해 실행 파일과 필요한 리소스를 함께 묶을 수 있습니다.
 
 | 타깃 (짧은 이름) | 파일 | 포인터 크기와 정렬 | 플랫폼 인터페이스 |
 | --- | --- | --- | --- |
@@ -22,7 +23,7 @@
 ## 플랫폼별로 빌드하기
 
 ```sh
-jbuild build
+./bootstrap/stage1
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
 out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
@@ -73,8 +74,9 @@ Set-Location hello
 
 두 환경 모두 `Hello, jihoop!`을 출력합니다. 다른 프로젝트에서도 `jihoop`과
 `jproof`를 바로 실행하려면 압축을 푼 `bin/`을 `PATH`에 추가하세요. 리눅스에서는
-`jbuild build macos`와 `jbuild build windows`로 두 도구를 교차 빌드할 수
-있습니다. 결과는 `out/native/<target>/bin/`에 생성됩니다. `bin/` 옆에
+소스 디렉터리에서 `./bootstrap/stage1`을 실행한 다음
+`out/jihoop build --target macos -O3` 또는 `out/jihoop build --target windows -O3`로
+두 도구를 교차 빌드할 수 있습니다. 결과는 `out/native/<target>/bin/`에 생성됩니다. `bin/` 옆에
 `lib/`와 `docs/`를 복사하거나 버전이 일치하는 소스 트리로
 [리소스 경로](packages.md)를 지정하세요.
 
@@ -208,9 +210,12 @@ fn main() -> i64 {
 `align_of(Header)`는 8, `size_of(Header)`는 16입니다. 고정 배열은
 레코드 안에 들어가며 유니온의 각 필드 오프셋은 0입니다. 패킹한 데이터,
 비트 필드, 더 큰 정렬이 필요한 벡터 타입은 특히 C 헤더와 대조하세요.
-C 컴파일러가 있는 환경에서 `jbuild test abi`를 실행하면
+C 컴파일러가 있는 환경에서 `out/jihoop test abi`를 실행하면
 [C 라이브러리](../../tests/abi.c)와 [Jihoop 클라이언트](../../tests/abi.jhp)를
-양방향으로 검사할 수 있습니다.
+양방향으로 검사할 수 있습니다. `abi/peer`는 `CC`와 `TARGET` 설정을 따릅니다.
+에뮬레이터를 쓰려면 `--` 뒤에 실행 파일과 인자를 적으세요.
+예를 들어 `CC=aarch64-linux-gnu-gcc TARGET=aarch64 out/jihoop test abi/peer -- qemu-aarch64`로
+실행합니다.
 
 ## 리눅스 프로세스 진입점
 
@@ -415,7 +420,13 @@ Windows에서 `mode`의 하위 비트는 읽기 전용 속성에 따라 `0o444` 
 
 네이티브 호스트에서 `os_fd_info(fd)`로 열린 파일을 검사합니다. `mtime_ns`는
 유닉스 기준 시각부터 수정 시각까지의 나노초 수입니다. `os_rename_new(src, dst)`는
-대상이 이미 있으면 실패합니다. 파일은 `os_remove`로, 빈 디렉터리는 `os_rmdir`로
+대상이 이미 있으면 실패합니다. 리눅스와 macOS에서 `os_symlink(target, link)`는
+아직 없는 이름으로 심볼릭 링크를 만듭니다. `os_rename_exchange(left, right)`는
+같은 파일시스템에 이미 있는 두 경로를 원자적으로 맞바꿉니다. 두 함수 모두 성공하면
+0, 실패하면 음수 오류를 반환합니다. 네이티브 호스트에서
+`std.directory.create_all(a, path, follow_links)`는 없는 상위 디렉터리까지 만들고
+완료 시 해당 디렉터리가 있으면 참을 반환합니다. 경로 중간에 심볼릭 링크가 있어도
+실패하게 하려면 거짓을 넘기세요. 파일은 `os_remove`로, 빈 디렉터리는 `os_rmdir`로
 지웁니다. `os_chdir`는 프로세스 전체의 작업 디렉터리를 바꿉니다.
 `os_open_output(path, append)`는 파일을 만들거나 열고, `append`가 거짓이면
 내용을 비웁니다. `os_duplicate(fd)`로 스트림을 복제해 두고 `os_dup(saved, 1)`로
@@ -509,12 +520,12 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 확장자를 유지합니다.
 
 아키텍처를 명시한 별칭을 쓰더라도 접미사는 `.macos.jhp`와 `.windows.jhp`입니다.
-[두 타깃의 테스트](../../tests/desktop.jtest)는 파일 선택과 리눅스 전용 기능의
+[두 타깃의 테스트](../../tests/cases/desktop.jhp)는 파일 선택과 리눅스 전용 기능의
 오류 진단을 검사합니다.
 
-Jihoop Script, Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `jbuild test cross`를
+Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `out/jihoop test cross`를
 실행하세요. 실행 파일 경로는 `NODE`, `QEMU_AARCH64`, `QEMU_X86_64`로 지정할 수
 있습니다. `PATH`에 QEMU가 없으면 테스트 드라이버가 `out/`도 확인합니다.
-[테스트 모음](../../tests/platforms.jtest)은 두 리눅스 타깃과 WASI에서 같은 프로그램을 실행하고
+[테스트 모음](../../tests/cases/cross.jhp)은 두 리눅스 타깃과 WASI에서 같은 프로그램을 실행하고
 아키텍처별 메모리 배치를 확인하며 각 호스트에서 모든 컴파일러를 다시 빌드합니다.
 각 타깃의 결과 바이트를 따로 비교하고 컴파일러 진단도 검사합니다.

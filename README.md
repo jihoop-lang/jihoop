@@ -6,6 +6,13 @@ Write a short program, then prove a rule about it in the same file.
 Jihoop compiles to native code on Linux, macOS and Windows, and to
 WebAssembly for WASI.
 
+The project commands on `main` were added after the `v0.19.0` tag.
+Build the checkout below to run [scripts](docs/script.md),
+[builds and CI](docs/tasks.md), [tests](docs/testing.md) and
+[package management](docs/tools.md) with `jihoop`.
+`v0.19.0` 태그 이후 `main`에 추가된 프로젝트 명령은 아래 방법으로 빌드해
+사용하세요. [한국어 변경 안내](docs/ko/releases.md)에서 이전 방법을 확인할 수 있습니다.
+
 ## Start here
 
 [Start in your browser](https://jihoop-lang.github.io/jihoop/#learn) · [Six challenges](https://jihoop-lang.github.io/jihoop/#challenges) · [Upgrade from 0.18](docs/compiler.md#migrate-a-018-project)
@@ -133,8 +140,9 @@ Check the archive against `SHA256SUMS` and extract it. Keep `bin/`,
 `jihoop --version`, then try the project commands above.
 
 The [target guide](docs/targets.md) covers the native tools, platform
-limits and cross-compilation. From a Linux checkout, `jbuild build macos`
-and `jbuild build windows` produce the compiler and checker under
+limits and cross-compilation. After `./bootstrap/stage1` on Linux,
+`out/jihoop build --target macos -O3` and `out/jihoop build --target windows -O3`
+produce the compiler and checker under
 `out/native/<target>/bin/`. Copy the repository's `lib/` and `docs/`
 next to that `bin/` directory when moving the tools.
 
@@ -161,18 +169,13 @@ are for users who supply their own files.
 
 ## Try it
 
-From the repository root on Linux, put [jbuild](https://github.com/jihoop-lang/jbuild)
-on `PATH`. With a sibling `jbuild` checkout, run `../jbuild/bootstrap`, then
-`export PATH="$PWD/../jbuild/out:$PATH"`. The bundled native seed can
-bootstrap both tools without an installed compiler or Script runtime.
-
-Run these commands from the repository root. If you're moving an existing
-project to `.jhp`, rename its sources and update their source paths,
-the manifest entry and any build commands. Keep the original filenames
-when including files from older dependencies.
+From the repository root on Linux, build the compiler with the bundled
+seed. You can then run [scripts, build targets and CI jobs](docs/tasks.md)
+with the same executable. To move an existing project, first preview
+the [manifest migration](docs/project.md) with `jihoop init --migrate`.
 
 ```sh
-jbuild build
+./bootstrap/stage1
 out/jihoop run examples/option.jhp
 out/jihoop run examples/option.jhp -- one two
 out/jihoop run examples/modules/main.jhp
@@ -268,22 +271,36 @@ or [C 컴파일](docs/ko/c.md) for cross-compilation, flags and limitations.
 
 ## Projects and packages
 
-From the checkout root after `jbuild build`, run the [local package example](examples/packages/)
-or start an application.
+프로젝트 선언부터 빌드, 테스트, CI까지 Jihoop 코드로 작성할 수 있습니다.
+[`project.jhp`](docs/ko/project.md)에 의존성을 선언하고
+[빌드와 CI](docs/ko/tasks.md), [테스트](docs/ko/testing.md),
+[명령 설치](docs/ko/tools.md)를 같은 컴파일러로 실행하세요.
+
+After `./bootstrap/stage1`, run the [local package example](examples/packages/)
+or start an application. These commands use the compiler and its bundled
+standard library.
 
 ```sh
-out/jihoop run --offline examples/packages/src/main.jhp
-out/jihoop check --lib examples/packages/arithmetic/double.jhp
+out/jihoop -C examples/packages run --offline
+out/jihoop -C examples/packages build info
 export PATH="$PWD/out:$PATH"
 jihoop init hello
 cd hello
 jihoop run
-jihoop build
+jihoop test --list
+jihoop ci --offline
 ```
 
-The example prints `42`. The new application prints `Hello, jihoop!`
-and builds to `out/hello`. Its [jihoop.jihoop manifest](docs/packages.md)
-sets the entry point and can declare local directories and Git dependencies.
+The example prints `42` and its `info` target reads the name and version
+from [project.jhp](examples/packages/project.jhp). The new application
+prints `Hello, jihoop!`. Its [CI job](docs/tasks.md) checks the entry,
+runs the [test](docs/testing.md) at two optimization levels and calls
+`build.jhp` to produce `out/hello`. Run `jihoop build --project` for
+a direct build. Use `jihoop src/main.jhp` to run the file as a script.
+
+Declare local directories with `path` and Git repositories with `git`
+in [project.jhp](docs/project.md). To preview the conversion of an existing
+`jihoop.jihoop`, run `jihoop init --migrate` in its directory.
 To call `io.println` use `import "@std/io.jhp" as io`. For the dependency
 `math` use `import "@math/double.jhp" as arithmetic` and call
 `arithmetic.double(21)`. The [module example](examples/modules/) uses
@@ -292,7 +309,8 @@ two libraries that each export a function named `bytes`.
 The first build fetches missing Git dependencies and pins their commits in
 `jihoop.lock`. Commit the lock with the manifest. Use `jihoop fetch` to
 prepare the cache and `jihoop run --offline` to use it without Git.
-Run `jihoop doc packages` for the full walkthrough.
+Run `jihoop doc packages` for the full walkthrough. To install a command
+from a local tree or Git URL, see [jihoop install](docs/tools.md).
 
 ## Read the docs in a terminal
 
@@ -353,7 +371,7 @@ To replay [verification conditions](docs/separation.md) independently,
 save the expected Core and check a certificate against it.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
 out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir
@@ -384,7 +402,7 @@ The kernel also checks [balanced insertion](proof/theorems/balance.jhp)
 and a [dispatch compiler model](proof/theorems/dispatch.jhp) by induction.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop prove examples/separation.jsl -o out/example.jpc
 out/jproof out/example.jpc examples/separation.jsl
 ```
@@ -398,7 +416,7 @@ as two separate calls. From this checkout, run the example and check
 its four theorems against a separate list of goals.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop run examples/verified_agreement.jhp
 out/jihoop check --cubical-proof out/sort.jcube examples/verified_agreement.jhp
 out/jihoop check --cubical-goals out/sort.jgoals examples/verified_agreement.jhp
@@ -407,9 +425,10 @@ out/jproof out/sort.jcube out/sort.jgoals
 
 ## Related projects
 
-[Jihoop Script](https://github.com/jihoop-lang/jihoop-script) has its
-own `jihoop-script` command, [manual and playground](https://jihoop-lang.github.io/jihoop-script/).
-Use it for `.jhps` files and interactive sessions.
+Run [scripts](docs/script.md) with `jihoop file.jhp`, inspect a project
+with `jihoop build --list` and `jihoop test --groups`, or use
+[`jihoop tool search`](docs/tools.md) to find a command such as `jihoop install jsh`. To
+try expressions interactively, run `jihoop repl`.
 
 [libmath](https://github.com/jihoop-lang/libmath) contains the mathematical
 library, its [proofs and reference](https://jihoop-lang.github.io/libmath/docs/).
@@ -437,34 +456,38 @@ The [0.7.0 benchmarks](docs/benchmarks.md#comparing-070-with-optimized-c) compar
 with optimized GCC and measure the effect of libjihoop on
 [Linux calls and startup](docs/benchmarks.md#linux-runtime) and
 [compiler performance](docs/benchmarks.md#compiler-performance).
-Run `jihoop-script bench/run.jhps` and `jihoop-script bench/run.jhps --suite throughput`
+Run `out/jihoop bench/run.jhp` and `out/jihoop bench/run.jhp -- --suite throughput`
 to compare a local build. Both suites check every timed result.
 
 ## Build and verify
 
 | Command | What it does |
 | --- | --- |
-| `jbuild build` | Verify the bundled seed and build `out/jihoop` from source. |
-| `jbuild test --groups` | List the groups, counts and optional checks. |
-| `jbuild test --list programs` | Browse individual program checks with source locations. |
-| `jbuild test --show programs/hello-ko` | Read the command, arguments and expected greeting without running it. |
-| `jbuild test programs/hello-ko` | Run this one case. Use `jbuild test programs` for the group. |
-| `jbuild test interfaces signature-errors private-fields callbacks callback-errors` | Check module contracts, field access and specialization over named functions. |
-| `jbuild test native-os native-fields` | Check target names, child processes, nonblocking I/O and native handle access. |
-| `jbuild test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |
-| `jbuild test cc-headers cc-link cc-archives` | Import headers, export functions and link Linux objects and archives. |
-| `jbuild test cc-targets` | Run C on Linux and WASI and compare benchmark answers with a system C compiler. Requires Node, QEMU, `ar` and `cc`. |
-| `jbuild test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
-| `jbuild test` | Build and test the compiler and generated programs. Requires Jihoop Script and Git for the pinned TUI test helpers. |
-| `jbuild test desktop` | Cross-compile macOS and Windows programs and check target diagnostics. |
-| `JIHOOP="$PWD/out/jihoop" jbuild test desktop-tools` | Cross-build both toolchains on Linux and verify the Apple Silicon binaries' signed pages. CI also runs the Windows tools on Windows. |
-| `jbuild test cross` | Run both Linux targets and WASI and compare all nine compiler builds. Requires Node and QEMU. |
-| `jbuild test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
-| `jbuild build bootstrap` | Build three generations and compare stages 2 and 3 byte for byte. |
-| `jbuild build verify-seed` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |
+| `./bootstrap/stage1` | Verify the bundled seed and build `out/jihoop` from source. |
+| `out/jihoop -C testing/terminal fetch` | Fetch the locked terminal test helpers once with Git. |
+| `out/jihoop ci --offline` | Check the compiler and checker, run native tests at both optimization levels and exercise the package example. |
+| `out/jihoop test --show tasks/starter` | Inspect the native project test before running it. |
+| `out/jihoop ci playground` | Build the manuals and preview, run the browser worker and test both WASI tools. Requires Git and Node.js. |
+| `out/jihoop test --groups` | List the groups, counts and optional checks. |
+| `out/jihoop test --list programs` | Browse individual program checks with source locations. |
+| `out/jihoop test --show programs/hello-ko` | Show the greeting test without running it. |
+| `out/jihoop test programs/hello-ko` | Run this one case. Use `out/jihoop test programs` for the group. |
+| `out/jihoop test interfaces signature-errors private-fields callbacks callback-errors` | Check module contracts, field access and specialization over named functions. |
+| `out/jihoop test native-os native-fields` | Check target names, child processes, nonblocking I/O and native handle access. |
+| `out/jihoop test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |
+| `out/jihoop test cc-headers cc-link cc-archives` | Import headers, export functions and link Linux objects and archives. |
+| `out/jihoop test cc-targets` | Run C on Linux and WASI and compare benchmark answers with a system C compiler. Requires Node, QEMU, `ar` and `cc`. |
+| `out/jihoop test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
+| `out/jihoop test` | Test the compiler and generated programs. Fetch the session helpers once with `out/jihoop -C testing/terminal fetch`. |
+| `out/jihoop test desktop` | Cross-compile macOS and Windows programs and check target diagnostics. |
+| `out/jihoop ci desktop --offline -O3` | Cross-build both toolchains on Linux and verify the Apple Silicon binaries' signed pages. CI also runs the Windows tools on Windows. |
+| `out/jihoop test cross` | Run both Linux targets and WASI and compare all nine compiler builds. Requires Node and QEMU. |
+| `out/jihoop test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |
+| `./bootstrap/compare` | Build three generations and compare stages 2 and 3 byte for byte. |
+| `./bootstrap/verify` | Rebuild both Linux seeds with the previous jihoop release and compare their bytes. |
 | `../jihoop-boot/verify .` | Rebuild both Linux seeds independently on x86-64 Linux with a sibling C translator. |
 
-`verify-seed` needs a Git checkout with the pinned source history.
+`./bootstrap/verify` needs a Git checkout with the pinned source history.
 See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 ## Scope

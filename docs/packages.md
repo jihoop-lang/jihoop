@@ -22,7 +22,7 @@ Both work in standalone files and projects. See [modules and
 visibility](modules.md) for the import syntax.
 You can skip straight to [your first application](#start-an-application).
 
-If you built from source with `jbuild build`, use the [library](../lib/) and
+If you built from source with `./bootstrap/stage1`, use the [library](../lib/) and
 manual in the checkout. From the repository root, run
 
 ```sh
@@ -43,7 +43,7 @@ These settings take precedence over the installed files. Unset them
 to return to the defaults. `JIHOOP_LIB` points to the directory containing
 `std/` and `libjihoop/`. See [WASI](#wasi-compiler) for the directory to preopen on that host.
 
-On Windows, jpm can link an optional installed library without requiring
+On Windows, an optional installed library can use a marker without requiring
 symlink privileges. When `lib/NAME` is missing the compiler reads
 `lib/NAME.path`, a regular file containing one absolute UTF-8 directory
 path with no newline. It follows up to two markers so updating a library
@@ -65,36 +65,48 @@ jihoop fetch
 jihoop init hello
 cd hello
 jihoop run
+jihoop test
 jihoop build
 out/hello
 ```
 
-Both runs print `Hello, jihoop!`. Use `jihoop init` without a directory
-to start in the current directory. It keeps an existing `src/main.jhp` and
-`.gitignore` and refuses to replace an existing `jihoop.jihoop`. A new
-`.gitignore` excludes `/.jihoop/` and `/out/`. Add those lines yourself
-if your project already has an ignore file.
+Both runs print `Hello, jihoop!`. The generated [test](testing.md) checks that
+greeting. `jihoop ci` checks, tests and builds the application using the
+[steps in `ci.jhp`](tasks.md).
 
-The generated [manifest](../compiler/pkg/manifest.jhp) looks like this.
+Use `jihoop init` without a directory to start in the current directory.
+It keeps existing files and refuses to replace `project.jhp` or
+`jihoop.jihoop`. It writes the example build, test and CI files only when
+creating `src/main.jhp` in a project without `build.jhp`, `ci.jhp` or
+`tests/`. A new `.gitignore` excludes `/.jihoop/` and `/out/`. Add those
+lines yourself if you already have an ignore file.
+
+Open the generated [project declaration](project.md) in `project.jhp`.
+For existing projects, `jihoop init --migrate` previews a conversion
+from `jihoop.jihoop` without changing files.
 
 ```text
-package "hello" {
-    version "0.1.0"
-    entry "src/main.jhp"
+import std.package *
+
+pub fn project() = Package {
+    name: "hello",
+    version: "0.1.0",
+    entry: "src/main.jhp",
 }
 ```
 
-The compiler reads declarations, double-quoted strings and jihoop
-comments. The manifest has no executable statements or install scripts.
-The entire `package` block is optional. The default name is `app` and
-the default entry is `src/main.jhp`. A version is descriptive. It has
-no effect on dependency selection. The entry must be relative to the
-project directory. Dependency declarations go outside the block.
+The compiler reads literal Jihoop declarations without running the module.
+Use `jihoop check --lib project.jhp` to type-check it even before fetching
+dependencies. The version describes this package. Git selectors determine
+which dependencies to fetch. The entry is relative to the project directory.
 
 With no source argument, `run`, `build`, `check` and `emit-core` search
-the current directory and its parents for the nearest `jihoop.jihoop`.
-With an explicit source, the search starts in the directory containing
-that file. A standalone file still works without a manifest.
+the current directory and its parents for the nearest `project.jhp` or
+legacy `jihoop.jihoop`. With an explicit source, the search starts in the
+directory containing that file. A standalone file still works without a
+manifest. On a native host, `jihoop build` runs the public `build` function
+in `build.jhp` if present. Use `jihoop build --project` to compile the
+declared entry directly.
 
 ```sh
 jihoop check
@@ -121,7 +133,8 @@ jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
 
-This appends `dep math path "arithmetic"` to `jihoop.jihoop`. Replace
+This adds `path("math", "arithmetic")` to the array returned by
+`dependencies()` in `project.jhp`. Run `jihoop deps` to see it. Replace
 `src/main.jhp` with the following program and run `jihoop run`.
 
 ```jihoop run project=local
@@ -134,12 +147,17 @@ fn main() {
 }
 ```
 
-The result is `42`. The [complete example](../examples/packages/jihoop.jihoop)
+The result is `42`. Update the greeting test to expect `"42\n"` before you
+run `jihoop ci`. The [complete example](../examples/packages/project.jhp)
 in this checkout also works with
 `out/jihoop run --offline examples/packages/src/main.jhp` from the
 repository root. Path dependencies are read in place. Edits take effect
 on the next run. Relative dependency paths are always relative to the
 declaring manifest, including when `add` runs in a subdirectory.
+
+In `examples/packages/`, run `jihoop build info` to see the name and
+version imported from `project.jhp`. Run `jihoop ci --offline` to exercise
+the library and the application together.
 
 An alias starts with an ASCII letter or underscore and may also contain
 digits and hyphens. Package names may additionally start with a digit.
@@ -155,10 +173,10 @@ Run it in the `hello` project with Git on `PATH` and network access.
 jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.3.0
 ```
 
-You can also add the declaration directly to `jihoop.jihoop`.
+You can also add this item to the `dependencies()` array in `project.jhp`.
 
 ```text
-dep release git "https://github.com/jihoop-lang/jihoop.git" tag "v0.3.0"
+git("release", "https://github.com/jihoop-lang/jihoop.git", tag("v0.3.0")),
 ```
 
 Now `src/main.jhp` can use the pinned library. This tag predates the
@@ -183,11 +201,13 @@ checks the entire declared dependency graph. Only files reached through
 
 | Git selector | What the first fetch resolves |
 | --- | --- |
-| `tag "v0.3.0"` | The commit pointed to by that tag |
-| `branch "main"` | The tip of the branch |
-| `rev "8ec2ef5f58777e12af9d0fc7c7fb890568c47b19"` | This exact commit |
-| Omitted | The remote's default `HEAD` |
+| `tag("v0.3.0")` | The commit pointed to by that tag |
+| `branch("main")` | The tip of the branch |
+| `rev("8ec2ef5f58777e12af9d0fc7c7fb890568c47b19")` | This exact commit |
+| `head()` or no selector on `jihoop add` | The remote's default `HEAD` |
 
+On the command line, pass the selector and its value as separate arguments,
+such as `tag v0.3.0`, `branch main` or `rev COMMIT`.
 Use a full lowercase 40- or 64-digit hexadecimal commit ID for `rev`.
 The [Git client](../compiler/pkg/git.jhp) supports public HTTPS URLs,
 absolute `file:///` URLs and local Git repositories with paths starting
@@ -198,7 +218,7 @@ dependencies, relative imports and includes must stay inside its checkout.
 
 ## Reproduce a build
 
-Commit **`jihoop.jihoop` and `jihoop.lock`**. The first Git resolution
+Commit **`project.jhp` and `jihoop.lock`**. The first Git resolution
 creates the lock with the full commit ID of each Git request. A fresh
 checkout uses those commits even if a tag or branch has moved. If the
 remote no longer serves a pinned commit, fetching it fails. Local path
@@ -214,6 +234,8 @@ jihoop remove release
 
 | Command | Effect |
 | --- | --- |
+| `jihoop deps [list]` | Show direct aliases, source locations and Git pins without fetching. |
+| `jihoop add NAME` | Expand a [catalog package](tools.md) to its Git URL and `main` branch and lock the commit. |
 | `jihoop add NAME path DIR` | Add a directory of source files. |
 | `jihoop add NAME git URL [tag TAG]` | Add and fetch a Git dependency. The other selectors above work too. |
 | `jihoop fetch` | Resolve the graph without compiling. |
@@ -271,7 +293,7 @@ building or running its code.
 ## Resolving paths and selecting a target
 
 `@math/double.jhp` starts at the directory named by `math`. A library can
-have its own `jihoop.jihoop` for dependencies. Aliases in its source
+have its own `project.jhp` for dependencies. Aliases in its source
 refer to that library's manifest. Cycles between packages are errors.
 A plain directory of source files needs no manifest.
 

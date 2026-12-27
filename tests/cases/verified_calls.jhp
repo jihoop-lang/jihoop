@@ -1,0 +1,112 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import std.text { join }
+
+// Check the same signed contract, proof and guard as an explicit model
+pub fn test_signed(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/short.jhp"), `verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+= n + 1
+
+theorem successor(n: Int64, safe: n < 9223372036854775807) -> next(n) == n + 1 by aesop
+theorem negative: next(-2) == -1 by refl
+`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/long.jhp"), `verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+{ n + 1 }
+
+theorem successor(n: Int64, safe: Path(Bool, n < 9223372036854775807, true))
+    -> Path(Bool, int_model(next)(n) == n + 1, true) {
+    certificate(next)(n, safe)
+}
+theorem negative: Path(Int64, int_model(next)(-2), -1) { refl }
+`)
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/short.jhp")],
+        0, AnyOutput, exact(`trust successor rules=integer,vc
+trust negative rules=integer,vc
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/q"), format(ctx.mem, f"{ctx.tmp}/long.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/g"), format(ctx.mem, f"{ctx.tmp}/short.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/h"), format(ctx.mem, f"{ctx.tmp}/long.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/p")), read(ctx, format(ctx.mem, f"{ctx.tmp}/q")))
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/g")), read(ctx, format(ctx.mem, f"{ctx.tmp}/h")))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/h")],
+        0, includes("matched expected cubical goals"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "vc", format(ctx.mem, f"{ctx.tmp}/short.jhp")],
+        1, AnyOutput, includes("depends on denied rule vc"))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "integer", format(ctx.mem, f"{ctx.tmp}/short.jhp")],
+        1, AnyOutput, includes("depends on denied rule integer"))
+}
+
+// Project modular functions including a nullary value and a wider argument
+pub fn test_unsigned(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/words.jhp"), `verified fn top() -> u8 ensures result == 255 = 255
+verified fn add(x: u8, y: u16) -> u8 ensures result == x + (y as u8) = x + (y as u8)
+verified fn low(x: u8) -> bool ensures result == (x < 5) = x < 5
+theorem topByte: top() == 255 by refl
+theorem wrap: add(top(), 257) == 0 by refl
+theorem test: low(4) == true by refl
+theorem same(x: UInt8, y: UInt16) -> add(x, y) == bv_model(add)(x, y) by refl
+`)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/words.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/g"), format(ctx.mem, f"{ctx.tmp}/words.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/g")],
+        0, exact(`checked cubical theorems: 4
+matched expected cubical goals
+`), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "bits", format(ctx.mem, f"{ctx.tmp}/words.jhp")],
+        1, AnyOutput, includes("depends on denied rule bits"))
+}
+
+// Respect local shadowing, imported definitions, nullary values and partial applications
+pub fn test_scope(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/math.jhp"), `pub verified fn answer() -> i64 ensures result == 42 = 42
+pub verified fn first(a: i64, b: i64) -> i64 ensures result == a = a`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `import "math.jhp" as math
+verified fn answer() -> i64 ensures result == 0 = 0
+theorem imported: math.first(math.answer(), answer()) == 42 by refl
+theorem partial(x: Int64) -> math.first(x) == int_model(math.first)(x) by refl
+theorem shadow(answer: Bool) -> answer == answer by refl
+theorem swapped(x: Int64, h: x + 1 == math.answer()) -> x + 1 == math.answer() by assumption
+`)
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        0, AnyOutput, includes("trust shadow rules=none"))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        0, exact(`checked cubical theorems: 4
+`), AnyOutput)
+}
+
+// Suggest a checked contract application only when its guard is available
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "guard.jhp")
+    let decl: str = `verified fn next(n: i64) -> i64 requires n < 100 ensures result == n + 1 = n + 1
+`
+    let good: str = "theorem step(n: Int64, h: n < 100) -> next(n) == n + 1 by ?"
+    let bad: str = "theorem step(n: Int64) -> next(n) == n + 1 by ?"
+    let a = l.span(1, l.index(good, "?"), good.len)
+    let b = l.span(1, l.index(bad, "?"), bad.len)
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [decl, good], ""))
+    l.actions(c, 1, file, a)
+    l.replace(c, file, 2, join(ctx.mem, [decl, bad], ""))
+    l.actions(c, 2, file, b)
+    l.run(c)
+    l.fix(c, 1, file, a, "aesop")
+    expect_equal(l.count(l.result(c, 2)), 0)
+}
+
+// Offer no contract tactic when the proof would need a denied rule
+pub fn test_denied(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "vc", "-e", `verified fn inc(n:i64)->i64 requires n < 10 ensures result == n + 1 = n + 1
+theorem plus(n: Int64, h: n < 10) -> inc(n) == n + 1 by ?`], 1, AnyOutput, includes("unsolved goal (replace ? with a tactic)"))
+}

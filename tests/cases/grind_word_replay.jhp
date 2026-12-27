@@ -1,0 +1,259 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/grid.jhp" { grind, bit }
+import "../../testing/mutation.jhp" { alter }
+import "../../testing/mutation.jhp" { alter_proof }
+import "../../testing/terms.jhp" { nested }
+import std.text { join }
+
+// Replay paths that carry evidence between signed and unsigned calculations
+pub fn test_mixed(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), `theorem clean(A:Type,x:A,y:A,p:Path(A,x,y),f:A->UInt8)
+    -> Path(UInt8,f(x)+1,f(y)+1) by {grind}
+theorem mixed(A:Type,x:A,y:A,p:Path(A,x,y),f:A->UInt8,h:Path(Bool,f(x)<255,true))
+    -> Path(Bool,f(y)+1>f(y),true) by {grind}
+theorem unsigned(A:Type,x:UInt16,y:UInt16,p:Path(Bool,x==y,true),read:UInt16->A)
+    -> Path(A,read(x),read(y)) by {grind}
+theorem pair(A:Type,x:UInt16,y:UInt16,p:Path(Bool,x<=y,true),q:Path(Bool,x<y,false),read:UInt16->A)
+    -> Path(A,read(x),read(y)) by {grind}
+theorem lower(x:UInt16,y:UInt16,p:Path(Bool,x>y||y>x,false),read:UInt16->MathInt,m:MathInt,h:Path(Bool,read(x)>=m,true))
+    -> Path(Bool,read(y)+1>m,true) by {grind}
+theorem up(x:Int64,y:Int64,p:Path(Bool,x==y,true),read:Int64->UInt8,h:Path(Bool,read(x)<255,true))
+    -> Path(Bool,read(y)+1>read(y),true) by {grind}
+theorem shifted(A:Type,x:A,y:A,p:Path(A,x,y),f:A->UInt64,u:UInt8)
+    -> Path(UInt64,(f(y)<<u) >> u,(f(x)&(18446744073709551615u64 >> u))) by {grind}
+theorem key(A:Type,x:A,y:A,p:Path(A,x,y),enabled:A->Bool,u:UInt8,h:Path(Bool,enabled(x),true))
+    -> Path(UInt8,if enabled(y) {u} else {0},u) by {grind}
+theorem branch(x:Int64,y:Int64,p:Path(Bool,x<y,true),u:UInt8)
+    -> Path(UInt8,if x<y {u} else {0},u) by {grind}
+theorem separate(x:UInt8,y:UInt8,p:Path(Bool,x<=y&&y<=x,true),read:UInt8->UInt8,h:Path(Bool,read(x)<255,true))
+    -> Path(Bool,read(y)+1>read(y),true) by {grind}
+theorem ringread(x:MathInt,y:MathInt,read:MathInt->UInt8,h:Path(Bool,read(x+y)<255,true))
+    -> Path(Bool,read(y+x)+1>read(y+x),true) by {grind}
+theorem high(A:Type,x:A,y:A,p:Path(A,x,y),f:A->UInt64)
+    -> Path(Bool,(f(y)>>63)==1,f(x)>=0x8000000000000000u64) by {grind}`)
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, exact(`trust clean rules=none
+trust mixed rules=bv_decide
+trust unsigned rules=bv_decide
+trust pair rules=bv_decide
+trust lower rules=omega,bv_decide
+trust up rules=omega,bv_decide
+trust shifted rules=bv_decide
+trust key rules=bv_decide
+trust branch rules=bv_decide
+trust separate rules=bv_decide
+trust ringread rules=ring,bv_decide
+trust high rules=bv_decide
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/g"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/g")],
+        0, includes("checked cubical theorems: 12"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "bv_decide", format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        1, AnyOutput, includes("theorem mixed depends on denied rule bv_decide"))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "omega", format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        1, AnyOutput, includes("theorem lower depends on denied rule omega"))
+}
+
+// Tie the program guard to the key where it was proved
+pub fn test_receipt(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), `verified fn prev(x:u8)->u8 requires x>0 ensures result==x-1 { x-1 }
+theorem previous(A:Type,x:A,y:A,p:Path(A,x,y),read:A->UInt8,h:Path(Bool,read(y)>0,true))
+    -> Path(Bool,bv_model(prev)(read(x))<read(y),true) by {grind [certificate(prev)(read(y),h)]}`)
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, exact(`trust previous rules=bits,bv_decide
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/g"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/g")],
+        0, includes("checked cubical theorems: 1"), AnyOutput)
+    alter(ctx, format(ctx.mem, f"{ctx.tmp}/p"), "receipt 0 app v 1 v 3 v 0", "receipt 0 app v 1 v 4 v 0")
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        1, AnyOutput, includes("cubical replay type mismatch"))
+}
+
+// A single upper bound repeated twice cannot establish equality
+pub fn test_only_upper(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), `theorem pair(A:Type,x:UInt16,y:UInt16,p:Path(Bool,x<=y,true),q:Path(Bool,x<y,false),read:UInt16->A)
+    -> Path(A,read(x),read(y)) by { grind }`)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, AnyOutput)
+    alter(ctx, format(ctx.mem, f"{ctx.tmp}/p"),
+        "path bool binary lt v 5 v 4 false v 2", "path bool binary le v 5 v 4 true v 3")
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        1, AnyOutput, includes("bit-vector counterexample"))
+}
+
+// Prove mask and cast identities under abstract functions at each width
+pub fn test_masks(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), `theorem undo(A:Type,read:UInt64->A,x:UInt64,mask:UInt64)
+    -> Path(A,read((x^mask)^mask),read(x)) by { grind }
+theorem flags(A:Type,read:UInt32->A,x:UInt32,a:UInt32,b:UInt32,c:UInt32)
+    -> Path(A,read((x&a)|(x&b)|(x&c)),read(x&(a|b|c))) by { grind only [] }
+theorem byte(A:Type,read:UInt8->A,x:UInt8)
+    -> Path(A,read((x as u64) as u8),read(x)) by { grind }
+theorem extract(A:Type,read:UInt16->A,x:UInt16)
+    -> Path(A,read((x as u8) as u16),read(x&255)) by { grind }
+theorem high(A:Type,read:UInt64->A,x:UInt64)
+    -> Path(A,read((x&0x7fffffffffffffffu64)|(x&0x8000000000000000u64)),read(x)) by { grind }
+theorem via(A:Type,read:UInt16->A,x:UInt16,y:UInt16,mask:UInt16,p:Path(UInt16,x,y))
+    -> Path(A,read((x^mask)^mask),read(y)) by { grind }
+theorem limit(read:UInt8->MathInt,x:UInt8,mask:UInt8,m:MathInt,h:Path(Bool,read(x)<m,true))
+    -> Path(Bool,read((x^mask)^mask)+1<=m,true) by { grind }
+theorem existing(A:Type,x:UInt8,mask:UInt8,read:UInt8->A,p:Path(UInt8,(x^mask)^mask,x))
+    -> Path(A,read((x^mask)^mask),read(x)) by { grind }
+theorem bytePair(A:Type,read:UInt8->A,x:UInt8,y:UInt8,mask:UInt8,p:Path(Bool,x==y,true))
+    -> Path(A,read((x^mask)^mask),read(y)) by {grind}
+theorem wrap(read:UInt16->UInt8,x:UInt16,mask:UInt16,h:Path(Bool,read(x)<255,true))
+    -> Path(Bool,read((x^mask)^mask)+1>read(x),true) by {grind}`)
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, exact(`trust undo rules=bv_decide
+trust flags rules=bv_decide
+trust byte rules=bv_decide
+trust extract rules=bv_decide
+trust high rules=bv_decide
+trust via rules=bv_decide
+trust limit rules=omega,bv_decide
+trust existing rules=none
+trust bytePair rules=bv_decide
+trust wrap rules=bv_decide
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/g"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/g")],
+        0, includes("checked cubical theorems: 10"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "bv_decide", format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        1, AnyOutput, includes("theorem undo depends on denied rule bv_decide"))
+}
+
+// Reject a changed mask operation inside the argument proof
+pub fn test_changed_mask(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), `theorem undo(A:Type,read:UInt64->A,x:UInt64,mask:UInt64)
+    -> Path(A,read((x^mask)^mask),read(x)) by { grind }`)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, AnyOutput)
+    alter_proof(ctx, format(ctx.mem, f"{ctx.tmp}/p"), "binary xor binary xor", "binary or binary xor")
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        1, AnyOutput, includes("bit-vector counterexample"))
+}
+
+// Leave larger identities to an explicit decision or a supplied path
+pub fn test_mask_bound(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let params: str = "x:UInt8,a:UInt8,b:UInt8,c:UInt8,d:UInt8"
+    let mask: str = "(((((((x^a)^b)^c)^d)^d)^c)^b)^a"
+    let long = nested(ctx, "(", "x", "^a)", 16)
+    for key in [mask, long] {
+        let head = format(ctx.mem, f"theorem use(A:Type,read:UInt8->A,{params})->Path(A,read({key}),read(x))")
+        let file = format(ctx.mem, f"{ctx.tmp}/proof.jhp")
+        replace_file(ctx, file, format(ctx.mem, f"{head} by {{ grind }}"))
+        expect_command(ctx, [ctx.compiler, "check", file], 1, AnyOutput, includes("grind found no path"))
+        let lemma = format(ctx.mem, f"theorem cancel({params})->Path(UInt8,{key},x) by {{ grind }}\n")
+        let proof = format(ctx.mem, f"{lemma}{head} by {{ grind [cancel(x,a,b,c,d)] }}")
+        grind(ctx, checker, file, format(ctx.mem, f"{ctx.tmp}/p"), proof, true)
+    }
+}
+
+// Check absorption, cancellation and mismatches against single-bit truth tables
+pub fn test_mask_grid(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let ops = ["&", "|", "^"]
+    for a in ops {
+        for b in ops {
+            for c in ops {
+                var valid = true
+                for x in [0, 1] {
+                    for y in [0, 1] {
+                        if bit(a, x, bit(b, x, y)) != bit(c, x, y) { valid = false }
+                    }
+                }
+                let head: str = "theorem go(A:Type,x:UInt32,y:UInt32,f:UInt32->A)"
+                let src = format(ctx.mem, f"{head}->Path(A,f(x{a}(x{b}y)),f(x{c}y)) by {{ grind }}")
+                grind(ctx, checker, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), format(ctx.mem, f"{ctx.tmp}/p"), src, valid)
+            }
+        }
+    }
+}
+
+// An exhausted mask search still leaves the integer solver available
+pub fn test_mask_pairs(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    var facts = zeroed([19]str)
+    for i in 1..20 { facts[i - 1] = format(ctx.mem, f"p{i}:Path(A,f(x&{i}),f(x&{i}))") }
+    let params = join(ctx.mem, facts, ",")
+    let head = format(ctx.mem, f"theorem go(A:Type,x:UInt8,f:UInt8->A,m:MathInt,{params})")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), format(ctx.mem, f"{head}->Path(Bool,m+1>m,true) by {{ grind }}"))
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, exact(`trust go rules=omega
+`))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        0, includes("checked cubical theorems: 1"), AnyOutput)
+}
+
+// Reject a widened equality between the byte results
+pub fn test_width(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), `theorem mixed(A:Type,x:A,y:A,p:Path(A,x,y),f:A->UInt8,h:Path(Bool,f(x)<255,true))
+    -> Path(Bool,f(y)+1>f(y),true) by { grind }`)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, AnyOutput)
+    alter(ctx, format(ctx.mem, f"{ctx.tmp}/p"), "path uint 8", "path uint 16")
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        1, AnyOutput, includes("cubical replay type mismatch"))
+}
+
+// Unrelated signed comparisons do not consume bit-vector input slots
+pub fn test_select(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    var facts = zeroed([20]str)
+    for i in 0..20 { facts[i] = format(ctx.mem, f"h{i}:Path(Bool,m>{i},true)") }
+    let params = join(ctx.mem, facts, ",")
+    let head = format(ctx.mem, f"theorem go(x:UInt8,m:MathInt,{params})->Path(UInt8,(x^15)^15,x)")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), format(ctx.mem, f"{head} by {{ grind }}"))
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        0, AnyOutput, exact(`trust go rules=bv_decide
+`))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        0, includes("checked cubical theorems: 1"), AnyOutput)
+}
+
+// Visit a duplicated Boolean branch once per polarity under both numeric types
+pub fn test_shared(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let cond = nested(ctx, "duplicate(", "u==v", ")", 22)
+    for ty in ["UInt8", "Int64"] {
+        let decl: str = "def duplicate(x:Bool)->Bool { x&&x }\n"
+        let head = format(ctx.mem, f"theorem go(A:Type,u:{ty},v:{ty},p:Path(Bool,{cond},true),f:MathInt->A,m:MathInt,n:MathInt)")
+        let file = format(ctx.mem, f"{ctx.tmp}/proof.jhp")
+        replace_file(ctx, file, format(ctx.mem, f"{decl}{head}->Path(A,f(m+n),f(n+m)) by {{ grind }}"))
+        expect_command(ctx, [ctx.compiler, "check", "--cubical-budget", "50000", "--trust-summary", file],
+            0, AnyOutput, exact("trust go rules=ring\n"))
+    }
+}
+
+// Count generated bit-vector paths in the premise limit
+pub fn test_limit(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    var facts = zeroed([32]str)
+    var aliases = zeroed([32]str)
+    for i in 0..32 {
+        facts[i] = format(ctx.mem, f"h{i}:Path(Bool,f(y)<255,true)")
+        aliases[i] = format(ctx.mem, f"let a{i}=h{i}; ")
+    }
+    let params = join(ctx.mem, facts, ",")
+    let names = join(ctx.mem, aliases, "")
+    let head = format(ctx.mem, f"theorem go(A:Type,x:A,y:A,p:Path(A,x,y),f:A->UInt8,{params})->Path(Bool,f(x)+1>f(x),true)")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/large.jhp"), format(ctx.mem, f"{head} by {{ {names}grind }}"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/small.jhp"), format(ctx.mem, f"{head} by {{ {names}grind only [p,h0] }}"))
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/large.jhp")],
+        1, AnyOutput, includes("grind needs more than 64 bit-vector premises"))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/small.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        0, includes("checked cubical theorems: 1"), AnyOutput)
+}

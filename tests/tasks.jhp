@@ -1,0 +1,511 @@
+import std.json
+import std.task { entries, files, replace_file, unset_env, clear_env, getenv, environment }
+import std.testing { expect_input, expect_command, AnyOutput, exact, includes }
+import "../testing/cli.jhp" { absent, expect_output, failure, invoke, rename, scratch, stdout, success }
+import std.build { fresh_directory, mkdir }
+import std.task { Context, Output, arguments, cd, output, read, set_env, write }
+import std.testing { expect, expect_equal, expect_image }
+import std.text { contains }
+
+fn shows(ctx: *Context, args: []str, text: str) {
+    expect(contains(stdout(ctx, args), text))
+}
+
+fn runs(ctx: *Context, name: str, text: str) {
+    expect_equal(output(ctx, [name]), Output { code: 0, stdout: text, stderr: "" })
+}
+
+fn app(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "main.jhp" }`)
+}
+
+// Run a new application's complete CI at both optimization levels with no PATH tools.
+pub fn test_starter(ctx: *Context) {
+    scratch(ctx)
+    shows(ctx, ["init", "hello"], "/hello/project.jhp")
+    cd(ctx, "hello")
+    success(ctx, ["fmt", "--check", "project.jhp", "build.jhp", "ci.jhp", "tests/main.jhp"], "")
+    shows(ctx, ["build", "--list"], "build  Compile the executable")
+    shows(ctx, ["test", "--show", "main/greeting"], "expect_equal(greeting")
+    shows(ctx, ["ci", "--list"], "ci  Check the project")
+    absent(ctx, "out")
+    set_env(ctx, "JIHOOP", "/unrelated/compiler")
+    let pass = "RUN   main/greeting\nPASS  main/greeting\n1 passed, 0 failed\n"
+    success(ctx, ["ci", "--offline"], format(ctx.mem, f"{pass}{pass}"))
+    runs(ctx, "out/hello", "Hello, jihoop!\n")
+    success(ctx, ["build", "--offline", "--target", "wasm32", "-O3"], "")
+    expect_image("out/hello.wasm", "wasm32")
+}
+
+// Inspect public targets without loading imports, fetching packages or executing code.
+pub fn test_catalog(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "catalog", version: "1", entry: "main.jhp" }
+pub fn dependencies() = [git("opaque", "https://example.invalid/tree.git", head())]`)
+    write(ctx, "build.jhp", `import "missing.jhp" as missing
+fn private_helper() { println("skip") }
+// Generate a report
+pub fn report(ctx) { missing.run(ctx) }
+pub fn build() { println("unreachable") }`)
+    write(ctx, "ci.jhp", `pub fn ci() { println("running") }`)
+    success(ctx, ["build", "--list"], "report  Generate a report\nbuild\n")
+    success(ctx, ["ci", "--list"], "ci\n")
+    failure(ctx, ["build", "private_helper"], 2, "no public function named private_helper")
+    failure(ctx, ["ci", "unknown"], 2, "no public function named unknown")
+    absent(ctx, ".jihoop")
+    absent(ctx, "jihoop.lock")
+    absent(ctx, "out")
+}
+
+// Build another entry and stage the main executable with its declared resources.
+pub fn test_build(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "main.jhp" }
+pub fn resources() = [file("data.txt", "share/data.txt")]`)
+    write(ctx, "main.jhp", "println(21)")
+    write(ctx, "second.jhp", "println(42)")
+    write(ctx, "data.txt", "data")
+    write(ctx, "build.jhp", `import std.build { Context, project, program, stage }
+pub fn build(ctx: *Context) {
+    project(ctx)
+    program(ctx, "second.jhp", "out/bin/second program");
+}
+pub fn dist(ctx: *Context) {
+    stage(ctx, "out/package")
+}`)
+    success(ctx, ["build", "--offline"], "")
+    runs(ctx, "out/demo", "21\n")
+    runs(ctx, "out/bin/second program", "42\n")
+    success(ctx, ["build", "dist", "--offline"], "Staged out/package\n")
+    runs(ctx, "out/package/bin/demo", "21\n")
+    expect_equal(read(ctx, "out/package/share/data.txt"), "data")
+}
+
+// Only an implicit project build should run the build hook.
+pub fn test_bypass(ctx: *Context) {
+    app(ctx)
+    write(ctx, "main.jhp", "println(21)")
+    write(ctx, "build.jhp", `pub fn build() -> i64 { println("hook"); 9 }`)
+    write(ctx, "ci.jhp", "not a program")
+    success(ctx, ["check", "--offline"], "")
+    success(ctx, ["run", "--offline"], "21\n")
+    success(ctx, ["build", "--project", "--offline"], "")
+    runs(ctx, "out/demo", "21\n")
+    success(ctx, ["build", "main.jhp", "-o", "other.exe"], "")
+    runs(ctx, "./other.exe", "21\n")
+    success(ctx, ["stage", "--dest", "package", "--offline"], "Staged package\n")
+    expect_output(ctx, ["build"], 9, "hook\n", "")
+}
+
+// Stop after the first failed command and distinguish a bad argument from a missing program.
+pub fn test_fail(ctx: *Context) {
+    app(ctx)
+    write(ctx, "ci.jhp", `import std.ci { Context, run, jihoop }
+pub fn ci(ctx: *Context) {
+    println("begin")
+    jihoop(ctx, ["run", "-e", "fn main() -> i64 = 23"])
+    println("end")
+}
+pub fn missing(ctx: *Context) {
+    run(ctx, ["./no-such-program"])
+}
+pub fn bad(ctx: *Context) {
+    run(ctx, ["printf", "x\0y"])
+}`)
+    let result = invoke(ctx, ["ci", "--offline"])
+    expect_equal(result.code, 23)
+    expect_equal(result.stdout, "begin\n")
+    expect(contains(result.stderr, "exited with status 23"))
+    failure(ctx, ["ci", "missing"], 1, "cannot run task command: ./no-such-program")
+    failure(ctx, ["ci", "bad"], 1, "arguments cannot contain NUL")
+}
+
+// Preserve inferred statuses and prevent large nonzero integers from wrapping to success.
+pub fn test_result(ctx: *Context) {
+    app(ctx)
+    write(ctx, "ci.jhp", `pub fn ci() = true
+pub fn named(ctx) = ctx.args.len
+pub fn reject() = false
+pub fn large() = 256
+pub fn negative() = -1`)
+    success(ctx, ["ci"], "")
+    expect_output(ctx, ["ci", "named", "--", "one", "", "three"], 3, "", "")
+    expect_output(ctx, ["ci", "reject"], 1, "", "task returned false\n")
+    expect_output(ctx, ["ci", "large"], 1, "", "task returned 256\n")
+    expect_output(ctx, ["ci", "negative"], 1, "", "task returned -1\n")
+    write(ctx, "build.jhp", "pub fn build() = 1.5")
+    failure(ctx, ["build"], 1, "fn() -> f64")
+}
+
+// Choose a working directory without dropping the arguments, environment or target suffix.
+pub fn test_directory(ctx: *Context) {
+    scratch(ctx)
+    shows(ctx, ["init", "app"], "/app/project.jhp")
+    mkdir(ctx, "app/작업 폴더")
+    rename(ctx, "app/build.jhp", "initial.jhp")
+    write(ctx, "app/build.jhp", `import std.build { Context, getenv, program }
+pub fn build(ctx: *Context) {
+    println(getenv(ctx, "JH_VALUE"), ctx.args[0], ctx.args[1].len)
+    println(program(ctx, "src/main.jhp", "out/nested/hello"))
+}`)
+    set_env(ctx, "JH_VALUE", "한 글")
+    success(ctx, ["-C", "app/작업 폴더", "build", "--offline", "--target", "windows", "--", "--help", ""],
+        "한 글 --help 0\nout/nested/hello.exe\n")
+    expect_image("app/out/nested/hello.exe", "windows")
+    success(ctx, ["-C", "app", "build", "--target", "wasm32", "--", "two", ""],
+        "한 글 two 0\nout/nested/hello.wasm\n")
+    expect_image("app/out/nested/hello.wasm", "wasm32")
+    shows(ctx, ["-C", "app", "test", "main/greeting", "--offline"], "1 passed, 0 failed")
+    failure(ctx, ["-C", "missing", "ci"], 1, "cannot enter directory missing")
+    failure(ctx, ["-C", "app"], 2, "usage: jihoop -C")
+}
+
+// Round-trip binary fixtures and refuse to overwrite an existing file.
+pub fn test_files(ctx: *Context) {
+    app(ctx)
+    write(ctx, "ci.jhp", `import std.ci { Context, read, write }
+pub fn ci(ctx: *Context) {
+    write(ctx, "a b", "한\0글")
+    write(ctx, "empty", "")
+    println(read(ctx, "a b") == "한\0글", read(ctx, "empty").len)
+}
+pub fn missing(ctx: *Context) { println(read(ctx, "missing")) }`)
+    success(ctx, ["ci"], "true 0\n")
+    failure(ctx, ["ci"], 1, "cannot create task file: a b")
+    expect_equal(read(ctx, "a b"), "한\0글")
+    failure(ctx, ["ci", "missing"], 1, "cannot read task file: missing")
+}
+
+// Keep offline resolution through nested tasks, scripts, other projects and tool installation.
+pub fn test_nested(ctx: *Context) {
+    app(ctx)
+    mkdir(ctx, "inner")
+    write(ctx, "inner/project.jhp", `import std.package *
+pub fn project() = Package { name: "inner", version: "1", entry: "main.jhp" }
+pub fn dependencies() = [git("missing", "https://example.invalid/lib.git", head())]`)
+    write(ctx, "inner/main.jhp", "println(0)")
+    write(ctx, "ci.jhp", `import std.ci { Context, jihoop }
+pub fn ci(ctx: *Context) { jihoop(ctx, ["build"]) }
+pub fn tool(ctx: *Context) { jihoop(ctx, ["install", "https://example.invalid/tool.git"]) }`)
+    write(ctx, "build.jhp", `import std.build { Context, jihoop }
+pub fn build(ctx: *Context) {
+    println(ctx.offline)
+    jihoop(ctx, ["fetch.jhp"])
+}`)
+    write(ctx, "fetch.jhp", `import std.task { context, jihoop }
+fn main(argc: i64, argv: **u8) {
+    jihoop(context(argc, argv), ["-C", "inner", "fetch"])
+}`)
+    set_env(ctx, "JIHOOP_PREFIX", format(ctx.mem, f"{ctx.tmp}/tools"))
+    let result = invoke(ctx, ["ci", "--offline"])
+    expect_equal(result.code, 1)
+    expect_equal(result.stdout, "true\n")
+    expect(contains(result.stderr, "dependency unavailable offline"))
+    failure(ctx, ["ci", "tool", "--offline"], 1, "offline Git installs require a cached --rev")
+    absent(ctx, "inner/jihoop.lock")
+}
+
+// Stop recursive tasks with a hint for compiling the entry directly.
+pub fn test_recurse(ctx: *Context) {
+    app(ctx)
+    write(ctx, "build.jhp", `import std.build { Context, jihoop }
+pub fn build(ctx: *Context) {
+    jihoop(ctx, ["build"])
+}`)
+    ctx.timeout_ms = 5000
+    failure(ctx, ["build"], 1, "task recursion limit reached")
+}
+
+// Forward literal arguments through a build target, including empty and quoted fields.
+pub fn test_arguments(ctx: *Context) {
+    app(ctx)
+    let none = zeroed([]str)
+    expect_equal(arguments(ctx, none, none).len, 0)
+    var prefix: [3]str = ["build", "--offline", "--"]
+    let extra: [4]str = ["two words", "", "$HOME", "한 글 \"hi\""]
+    let words = arguments(ctx, prefix, extra)
+    prefix[0] = "changed"
+    expect_equal(words[0], str("build"))
+    expect_equal(arguments(ctx, none, extra).len, 4)
+    expect_equal(arguments(ctx, words, none).len, 7)
+    write(ctx, "build.jhp", `import std.build { Context, arguments, jihoop }
+pub fn build(ctx: *Context) {
+    jihoop(ctx, arguments(ctx, ["run", "args.jhp", "--"], ctx.args))
+}`)
+    write(ctx, "args.jhp", `fn main(argc: i64, argv: **u8) {
+    for i in 1..argc { println(i, str(argv[i])) }
+}`)
+    success(ctx, words, "1 two words\n2 \n3 $HOME\n4 한 글 \"hi\"\n")
+}
+
+// Reject malformed options before executing any task.
+pub fn test_command(ctx: *Context) {
+    app(ctx)
+    write(ctx, "ci.jhp", `pub fn ci() { println("ran") }`)
+    shows(ctx, ["help", "ci"], "jihoop ci")
+    shows(ctx, ["ci", "--help"], "jihoop ci")
+    failure(ctx, ["ci", "--offline", "--offline"], 2, "usage:")
+    failure(ctx, ["ci", "-O0", "-O3"], 2, "usage:")
+    failure(ctx, ["ci", "--list", "--"], 2, "usage:")
+    failure(ctx, ["ci", "--target"], 2, "usage:")
+    failure(ctx, ["build", "unknown"], 2, "missing")
+}
+
+// Keep temporary artifacts private to one command, sharing only ctx.work across its cases.
+pub fn test_optional(ctx: *Context) {
+    app(ctx)
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", `import std.task { write }
+pub fn test_first(ctx) { write(ctx, format(ctx.mem, f"{ctx.work}/shared"), "same invocation") }
+pub fn test_second(ctx) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/private"), "case")
+}`)
+    write(ctx, "tests/optional.jhp", `pub import "extra.jhp" as extra
+pub import "last.jhp" as last_group`)
+    write(ctx, "tests/last.jhp", "pub fn test_simple_case() = true")
+    write(ctx, "tests/extra.jhp", `import "unavailable.jhp" as other
+pub fn test_one() = other.ready()`)
+    shows(ctx, ["test", "--groups"], "extra (1)  [optional]")
+    shows(ctx, ["test", "--list"], "extra/one  [optional]")
+    shows(ctx, ["test", "--json"], `"optional":true`)
+    shows(ctx, ["test", "--show", "extra/one"], "other.ready()")
+    shows(ctx, ["test"], "2 passed, 0 failed")
+    shows(ctx, ["test", "last-group/simple-case"], "1 passed, 0 failed")
+    success(ctx, ["test", "--check"], "")
+    failure(ctx, ["test", "--check", "--all"], 1, "unavailable.jhp")
+    failure(ctx, ["test", "--check", "--list"], 2, "usage:")
+    failure(ctx, ["test", "--check", "--", "arg"], 2, "usage:")
+    write(ctx, "tests/unavailable.jhp", `pub fn ready() = true`)
+    replace_file(ctx, "tests/extra.jhp", `import std.task { read }
+import "unavailable.jhp" as other
+pub fn test_one(ctx) = other.ready() && read(ctx, format(ctx.mem, f"{ctx.work}/shared")) == "same invocation"`)
+    shows(ctx, ["test", "--all"], "4 passed, 0 failed")
+    replace_file(ctx, "tests/optional.jhp", `pub import "extra.jhp" as main`)
+    failure(ctx, ["test", "--list"], 1, "duplicate test group main")
+}
+
+// List directory contents in byte order and replace ordinary files without stale bytes.
+pub fn test_entries(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "dir/sub")
+    write(ctx, "dir/sub/file", "nested")
+    replace_file(ctx, "dir/.dot", "first contents")
+    replace_file(ctx, "dir/.dot", "next\0")
+    expect_equal(read(ctx, "dir/.dot"), "next\0")
+    let names: [2]str = [".dot", "sub"]
+    expect_equal(entries(ctx, "dir"), names[..])
+    let paths: [2]str = ["dir/.dot", "dir/sub/file"]
+    expect_equal(files(ctx, "dir"), paths[..])
+    set_env(ctx, "BEFORE", "1")
+    set_env(ctx, "AFTER", "2")
+    unset_env(ctx, "AFTER")
+    expect_equal(getenv(ctx, "BEFORE"), "1")
+    let before = environment(ctx)
+    expect_equal(getenv(ctx, "AFTER"), "")
+    clear_env(ctx)
+    expect_equal(getenv(ctx, "BEFORE"), "")
+    expect_equal(str(before[0]), "BEFORE=1")
+    expect(environment(ctx)[0] == null)
+}
+
+// Match both captured streams, expected failures and counted input.
+pub fn test_process(ctx: *Context) {
+    scratch(ctx)
+    expect_input(ctx, [ctx.compiler, "-"], `println("A\0B")`, 0, exact("A\0B\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "-e", "fn main() -> i64 = 7"], 7, exact(""), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "missing.jhp"], 1, AnyOutput, includes("missing.jhp"))
+}
+
+// Preserve the byte length of decoded JSON strings and reject malformed input.
+pub fn test_json(ctx: *Context) {
+    let encoded = json.encode_string(ctx.mem, "글\n\0")
+    expect_equal(encoded, `"글\n\u0000"`)
+    let value = json.decode(ctx.mem, encoded)
+    expect(value != null && value.kind == json.STRING && value.size == 5)
+    expect(json.text(value) == null)
+    expect(json.decode(ctx.mem, "[1,]") == null)
+    let object = json.decode(ctx.mem, `{"name":"hello","count":-3,"ok":true}`)
+    expect_equal(str(json.get(object, "name")), "hello")
+    expect_equal(json.integer(json.field(object, "count")), -3)
+    expect(json.enabled(object, "ok"))
+}
+
+// Keep project-relative fixtures private and clean them even when a case fails.
+pub fn test_project_dir(ctx: *Context) {
+    app(ctx)
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", `import std.testing { expect_equal, project_dir }
+import std.task { Context, write }
+fn record(ctx: *Context, name: str) {
+    let path = project_dir(ctx)
+    expect_equal(path, project_dir(ctx))
+    write(ctx, format(ctx.mem, f"{path}/data"), "scratch")
+    write(ctx, name, path)
+}
+pub fn test_good(ctx) { record(ctx, "good") }
+pub fn test_bad(ctx) -> bool { record(ctx, "bad"); false }
+pub fn test_timeout(ctx) { record(ctx, "timeout"); while true {} }`)
+    shows(ctx, ["test", "main/good"], "1 passed, 0 failed")
+    absent(ctx, read(ctx, "good"))
+    let bad = invoke(ctx, ["test", "main/bad"])
+    expect_equal(bad.code, 1)
+    expect(contains(bad.stderr, "FAIL  main/bad"))
+    absent(ctx, read(ctx, "bad"))
+    let slow = invoke(ctx, ["test", "main/timeout", "--timeout-ms", "300"])
+    expect_equal(slow.code, 1)
+    expect(contains(slow.stderr, "timed out"))
+    absent(ctx, read(ctx, "timeout"))
+    // A directory substituted by the child stays untouched.
+    replace_file(ctx, "tests/main.jhp", `import std.testing { project_dir }
+import std.task { write }
+import std.string { to_c }
+import libjihoop.platform { os_mkdir, os_rename }
+pub fn test_move(ctx) {
+    let dir = project_dir(ctx)
+    let path = to_c(ctx.mem, dir)
+    os_rename(path, "original")
+    os_mkdir(path)
+    write(ctx, format(ctx.mem, f"{dir}/saved"), "preserve")
+    write(ctx, "moved", dir)
+}`)
+    let move = invoke(ctx, ["test"])
+    expect_equal(move.code, 1)
+    expect(contains(move.stderr, "could not clean temporary directory"))
+    let moved = read(ctx, "moved")
+    expect_equal(read(ctx, format(ctx.mem, f"{moved}/saved")), "preserve")
+}
+
+fn publication(ctx: *Context) {
+    app(ctx)
+    write(ctx, "build.jhp", `import std.build { Context, publish }
+
+pub fn build(ctx: *Context) {
+    let action = ctx.args[0]
+    let dir: str = "out/public files"
+    if action == "launch" { publish(ctx, dir, ["dist"], ["./missing program"]); return }
+    if action == "timeout" { ctx.timeout_ms = 250 }
+    let job: [5]str = [ctx.compiler, "producer.jhp", action, "", "$HOME ; *"]
+    publish(ctx, dir, ["dist", "tool"], job)
+}
+
+pub fn invalid(ctx: *Context) {
+    publish(ctx, "out/public files", ctx.args, ["./missing program"])
+}
+
+pub fn malformed(ctx: *Context) {
+    publish(ctx, "out/public files", ["dist"], [ctx.compiler, "bad\0argument"])
+}`)
+    write(ctx, "producer.jhp", `import std.build { context, fresh_directory, mkdir, write }
+import std.testing { expect }
+import std.time { sleep_ms }
+import std.string { to_c }
+import libjihoop.platform { os_rename }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    expect(ctx.args.len == 4 && ctx.args[1] == "" && ctx.args[2] == "$HOME ; *")
+    let action = ctx.args[0]
+    let work = ctx.args[3]
+    expect(fresh_directory(ctx, "out/public files", work))
+    if action == "timeout" { sleep_ms(1500); return 1 }
+    if action == "move" {
+        expect(os_rename(to_c(ctx.mem, work), "original") == 0)
+        mkdir(ctx, work)
+        write(ctx, format(ctx.mem, f"{work}/preserve"), "untouched")
+        write(ctx, "moved", work)
+        return 0
+    }
+    mkdir(ctx, format(ctx.mem, f"{work}/dist/pages"))
+    write(ctx, format(ctx.mem, f"{work}/dist/pages/index"), action)
+    write(ctx, format(ctx.mem, f"{work}/temporary"), "discard")
+    let tool = format(ctx.mem, f"{work}/tool")
+    if action == "missing" { return 0 }
+    if action == "wrong kind" { mkdir(ctx, tool); return 0 }
+    write(ctx, tool, action)
+    if action == "fail" { return 17 }
+    0
+}`)
+    mkdir(ctx, "out/public files")
+    write(ctx, "out/public files/unrelated", "keep")
+}
+
+fn published(ctx: *Context, value: str) {
+    expect_equal(read(ctx, "out/public files/unrelated"), "keep")
+    expect_equal(read(ctx, "out/public files/dist/pages/index"), value)
+    expect_equal(read(ctx, "out/public files/tool"), value)
+    expect_equal(entries(ctx, "out/public files").len, 3)
+}
+
+// A producer only accepts an empty direct child of its publication directory.
+pub fn test_fresh_directory(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "out/new")
+    mkdir(ctx, "sibling")
+    expect(fresh_directory(ctx, "out", "out/new"))
+    expect(fresh_directory(ctx, "out/", "out/new"))
+    for dir in ["", "out", "out/.", "out/..", "out/missing", "out/new/", "out/../sibling",
+        "out/./new", "out/new\0more", "sibling"] {
+        expect(!fresh_directory(ctx, "out", dir))
+    }
+    write(ctx, "out/new/.keep", "existing")
+    expect(!fresh_directory(ctx, "out", "out/new"))
+    expect(!fresh_directory(ctx, "out/new", "out/new/.keep"))
+    mkdir(ctx, "out/new/nested")
+    expect(!fresh_directory(ctx, "out", "out/new/nested"))
+}
+
+// Publish a generated directory and a sibling file, discarding stale pages and scratch files.
+pub fn test_publish(ctx: *Context) {
+    publication(ctx)
+    success(ctx, ["build", "--offline", "--", "first"], "")
+    published(ctx, "first")
+    write(ctx, "out/public files/dist/stale", "remove")
+    success(ctx, ["build", "--offline", "--", "새 결과"], "")
+    published(ctx, "새 결과")
+    absent(ctx, "out/public files/dist/stale")
+}
+
+// Roll back new and replaced entries on missing output, failed execution or a later type change.
+pub fn test_publish_failure(ctx: *Context) {
+    publication(ctx)
+    failure(ctx, ["build", "--offline", "--", "missing"], 1, "cannot publish output out/public files/tool")
+    expect_equal(entries(ctx, "out/public files").len, 1)
+    success(ctx, ["build", "--offline", "--", "original"], "")
+    expect_output(ctx, ["build", "--offline", "--", "fail"], 17, "", "")
+    published(ctx, "original")
+    for action in ["missing", "wrong kind"] {
+        failure(ctx, ["build", "--offline", "--", action], 1, "cannot publish output out/public files/tool")
+        published(ctx, "original")
+    }
+    failure(ctx, ["build", "--offline", "--", "launch"], 1, "cannot run publication command")
+    published(ctx, "original")
+    failure(ctx, ["build", "--offline", "--", "timeout"], 124, "publication command timed out")
+    published(ctx, "original")
+}
+
+// Reject traversal, duplicate entries and malformed commands before launching a producer.
+pub fn test_publish_names(ctx: *Context) {
+    publication(ctx)
+    for name in ["", ".", "..", "a/b", "a\\b", "../outside"] {
+        failure(ctx, ["build", "invalid", "--", name], 1, "expected a single publication name")
+    }
+    failure(ctx, ["build", "invalid"], 1, "expected at least one publication name")
+    failure(ctx, ["build", "invalid", "--", "dup", "dup"], 1, "duplicate publication name")
+    failure(ctx, ["build", "malformed"], 1, "task arguments cannot contain NUL")
+    expect_equal(entries(ctx, "out/public files").len, 1)
+}
+
+// Never clean up a replacement directory supplied in place of the private staging directory.
+pub fn test_publish_identity(ctx: *Context) {
+    publication(ctx)
+    success(ctx, ["build", "--offline", "--", "first"], "")
+    failure(ctx, ["build", "--offline", "--", "move"], 1, "replaced staging directory")
+    let moved = read(ctx, "moved")
+    expect_equal(read(ctx, format(ctx.mem, f"{moved}/preserve")), "untouched")
+    expect_equal(read(ctx, "out/public files/dist/pages/index"), "first")
+    expect_equal(read(ctx, "out/public files/tool"), "first")
+}

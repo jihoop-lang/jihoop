@@ -6,7 +6,7 @@ recorded choice. Neither tool requires an external SMT solver. Run these
 commands from the repository root.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop prove examples/separation.jsl -o out/logic.jpc
 out/jproof out/logic.jpc
 out/jproof out/logic.jpc examples/separation.jsl
@@ -156,7 +156,7 @@ the imported search routine and two callers. Each caller uses a different
 half of the partition to justify a read.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
 out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir

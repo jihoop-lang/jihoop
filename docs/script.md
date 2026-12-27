@@ -1,0 +1,110 @@
+# Scripts in Jihoop
+
+## Run a script
+
+Save this program as `squares.jhp`. Its last line prints `20`. A file
+with statements can start directly with an import or an expression.
+
+```jihoop run
+import std.slice { sum }
+
+let squares = [for n in 1..=5 if n % 2 == 0 => n * n]
+println(sum(squares))
+```
+
+```sh
+jihoop squares.jhp
+jihoop -e 'println(6 * 7)'
+printf 'println(42)\n' | jihoop -
+```
+
+The native compiler checks each program and runs it. Both `-e` and `-c`
+accept source text. `-` reads the program from standard input. When a
+program reads data from that stream, put its source in a file instead.
+The [word counter](../examples/script/top.jhp) reads words, folds Unicode
+case and prints the most frequent ones first. Try it
+[in the playground](https://jihoop-lang.github.io/jihoop/?example=script/top#playground)
+or in a source checkout.
+
+```sh
+printf 'Code Jihoop code\n' | jihoop examples/script/top.jhp 1
+```
+
+This prints `code 2`. Change `1` to `2` to see both words.
+
+## Process JSON and CSV
+
+The [invoice report](../examples/script/invoices.jhp) reads a JSON array,
+skips paid orders and uses [prices.jhp](../examples/script/prices.jhp)
+to calculate postage. Pass a file name, use `-` for standard input or
+omit the argument to try the sample. The first command prints `Pat 54`.
+
+```sh
+printf '[{"customer":"Pat","amount":49}]\n' | jihoop examples/script/invoices.jhp -
+jihoop examples/script/sales.jhp --top 1 --json
+printf 'product,quantity,price\nbook,3,200\n' | jihoop examples/script/sales.jhp -
+```
+
+The [sales report](../examples/script/sales.jhp) adds up sales by product.
+It accepts multiple CSV files with `product`, `quantity` and `price` columns.
+`--top` limits the rows displayed. The total includes every product.
+The [JSON Lines example](../examples/script/jsonl.jhp) reads one record per
+line and sends diagnostics to standard error, so another command can read
+the JSON result from standard output.
+
+These examples read up to 16 MiB per file or input stream. See
+[the library reference](api.md) for `std.file.read_stream`, `std.json`
+and `std.counter`. Run `jihoop test --offline script_examples` in the
+source checkout to check the example outputs.
+
+## Pass arguments to another program
+
+Save this as `check.jhp`. Each file name stays a single argument even
+when it contains spaces. `std.task.jihoop` calls the compiler that started
+the script and stops if a check fails.
+
+```text
+#!/usr/bin/env jihoop
+import std.task { context, jihoop }
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    for path in ctx.args {
+        jihoop(ctx, ["check", "--offline", path])
+    }
+}
+```
+
+```sh
+jihoop check.jhp squares.jhp
+jihoop run --offline check.jhp -- squares.jhp
+```
+
+In the first form every argument after `check.jhp` belongs to the script,
+including flags and a literal `--`. Use the second form for compiler
+options. On Unix the optional first line also lets you run `chmod +x
+check.jhp` and then `./check.jhp squares.jhp`.
+
+For another executable, `run(ctx, ["git", "status", "--short"])` sends its
+output to your terminal. `output` returns a record with `code`, `stdout`
+and `stderr`. `feed` also supplies the child's standard input. These
+functions take an array of arguments. No shell expands the words.
+
+## Move a Jihoop Script program
+
+Files for the former `jihoop-script` interpreter used `.jhps`. Port their
+logic to `.jhp` and check the result with `jihoop check`. Renaming a file
+alone cannot convert dynamic values, an implicit `args` variable or the
+old native bridge.
+
+| Old idiom | Jihoop equivalent |
+| --- | --- |
+| Implicit arguments | `context(argc, argv).args` in `main` |
+| A pipeline that filters numbers | A comprehension such as the squares example |
+| Word counting and case folding | `std.counter` and `std.text.casefold` |
+| Native bridge call | Import the function from a `.jhp` module |
+| Running external tools | `std.task` with one element per argument |
+
+Compare the [ported examples](../examples/script/) with your program.
+Use [build and CI jobs](tasks.md) for recurring commands, [tests](testing.md)
+for expected results and [project declarations](project.md) for dependencies.

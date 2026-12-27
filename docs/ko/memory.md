@@ -173,7 +173,7 @@ out/jihoop run -O3 examples/verified_search.jhp
 
 [예제](../../examples/verified_search.jhp)에는 검증된 호출자와 중복 키, 빈 구간,
 아레나에 할당한 원소 4097개의 시험이 있습니다. 산술 증명을 독립적으로
-확인할 검사기는 `jbuild build jproof`로 빌드합니다.
+확인할 검사기는 `out/jihoop build jproof --offline`로 빌드합니다.
 
 ## 슬라이스 사이에서 복사하기
 

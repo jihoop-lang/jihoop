@@ -1,0 +1,556 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { isolated }
+import "../../testing/cli.jhp" { absent, failure, success, stdout, invoke, rename }
+import "../../testing/packages.jhp" { git, commit, manifest, repository, git_path }
+import std.task { entries }
+import std.build { mkdir }
+import std.text { contains, starts_with, count, trim, replace, repeat }
+import std.string { to_c }
+import libjihoop.platform { os_unlink, os_file_info }
+
+fn no_tools(ctx: *Context) -> Context {
+    var child = isolated(ctx)
+    clear_env(&child)
+    set_env(&child, "PATH", "")
+    child
+}
+
+fn result(ctx: *Context, args: []str, code: i64) {
+    expect_command(ctx, arguments(ctx, [ctx.compiler], args), code, exact(""), exact(""))
+}
+
+fn fetched(ctx: *Context, args: []str, code: i64, name: str) -> str {
+    let res = invoke(ctx, args)
+    let message = format(ctx.mem, f"fetching {name}")
+    if res.code != code || res.stdout != "" || !contains(res.stderr, message) {
+        fail(format(ctx.mem, f"expected {message} with status {code} from {args}, got {res}"))
+    }
+    res.stderr
+}
+
+fn remove(ctx: *Context, path: str) {
+    os_unlink(to_c(ctx.mem, path))
+    absent(ctx, path)
+}
+
+fn checkout_pair(ctx: *Context, first: str, second: str) {
+    let paths = entries(ctx, ".jihoop/deps")
+    expect_equal(paths.len, 2)
+    expect((paths[0] == first && paths[1] == second) || (paths[1] == first && paths[0] == second))
+}
+
+// Run Git by its selected pathname even when stdout is redirected.
+pub fn test_tool_path(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", manifest(ctx, `git("sample", "file:///demo", branch("main"))`))
+    mkdir(ctx, "tools with spaces")
+    write(ctx, "tools with spaces/git", `#!/bin/sh
+printf '%s\n' "$0" > tool-path
+exit 1
+`)
+    run(ctx, ["chmod", "700", "tools with spaces/git"])
+    var child = no_tools(ctx)
+    set_env(&child, "PATH", "missing:tools with spaces")
+    failure(&child, ["fetch"], 1, "cannot fetch Git dependency")
+    expect_equal(read(ctx, "tool-path"), "tools with spaces/git\n")
+    absent(ctx, "jihoop.lock")
+}
+
+// Run a standalone compiler with relocated or missing libraries.
+pub fn test_standalone(ctx: *Context) {
+    let mem = ctx.mem
+    let root = format(mem, f"{ctx.tmp}/standalone")
+    mkdir(ctx, format(mem, f"{root}/bin"))
+    var child = no_tools(ctx)
+    child.compiler = format(mem, f"{root}/bin/jihoop")
+    run(ctx, ["cp", ctx.compiler, child.compiler])
+    cd(ctx, root)
+    write(ctx, "answer.jhp", "fn main() -> i64 { 6 * 7 }")
+    result(&child, ["run", "answer.jhp"], 42)
+    stdout(&child, ["init", "hello"]);
+    cd(ctx, "hello")
+    failure(&child, ["check"], 1, "set JIHOOP_LIB")
+    absent(ctx, ".jihoop")
+    var ext = child
+    set_env(&ext, "JIHOOP_LIB", format(mem, f"{ctx.root}/lib"))
+    success(&ext, ["run", "--offline"], "Hello, jihoop!\n")
+    replace_file(ctx, "src/main.jhp", "import \"@std/io.jhp\" as io\nio.println(\"Hello, jihoop!\")\n")
+    mkdir(ctx, "../lib/std")
+    write(ctx, "../lib/std/io.jhp", "pub fn println(s: *u8) { }")
+    success(&child, ["run", "--offline"], "")
+    remove(ctx, "../lib/std/io.jhp")
+    failure(&child, ["check", "--offline"], 1, "@std/io.jhp")
+}
+
+fn unavailable(ctx: *Context, args: []str, first: str, source: str, pins: str) {
+    failure(ctx, args, 1, "requires git on PATH")
+    let checkouts = entries(ctx, ".jihoop/deps")
+    expect_equal(checkouts.len, 1)
+    expect_equal(checkouts[0], first)
+    expect_equal(read(ctx, "project.jhp"), source)
+    expect_equal(read(ctx, "jihoop.lock"), pins)
+}
+
+// Discard only the new checkout if Git is missing or disappears after init.
+pub fn test_git_launch(ctx: *Context) {
+    let mem = ctx.mem
+    var remote = repository(ctx, ctx.tmp, "sha1")
+    let online = &remote.child
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "project")
+    cd(ctx, "project")
+    let source = manifest(ctx, `git("math", "../math remote", tag("v1"))`)
+    write(ctx, "project.jhp", source)
+    fetched(online, ["fetch"], 0, "math");
+    let pins = read(ctx, "jihoop.lock")
+    let second = commit(&remote, 6)
+    let args: [6]str = ["add", "extra", "git", remote.repo, "rev", second]
+    var child = no_tools(ctx)
+    unavailable(&child, args, remote.first, source, pins)
+    let tools = format(mem, f"{ctx.tmp}/tools")
+    mkdir(ctx, tools)
+    let wrapper = format(mem, f"{tools}/git")
+    write(ctx, wrapper, `#!/bin/sh
+/bin/mv "$0" "$0.used" || exit 1
+exec "$REAL_GIT" "$@"
+`)
+    run(ctx, ["chmod", "700", wrapper])
+    set_env(&child, "PATH", tools)
+    set_env(&child, "REAL_GIT", str(git_path(ctx)))
+    unavailable(&child, args, remote.first, source, pins)
+    expect(exists(ctx, format(mem, f"{wrapper}.used")))
+    fetched(online, args, 0, "extra");
+    checkout_pair(ctx, remote.first, second)
+}
+
+// Check offline pins, Git selectors, concurrent edits and checkout boundaries.
+pub fn test_git(ctx: *Context) {
+    let mem = ctx.mem
+    var remote = repository(ctx, ctx.tmp, "sha1")
+    let online = &remote.child
+    let first = remote.first
+    let uri = remote.uri
+    let app = format(mem, f"{ctx.tmp}/project with spaces")
+    let head = format(mem, f".jihoop/deps/{first}/.git/HEAD")
+    mkdir(ctx, app)
+    cd(ctx, app)
+    var child = no_tools(ctx)
+    let dep = format(mem, f"git(\"math\", \"{uri}\", tag(\"v1\"))")
+    write(ctx, "project.jhp", manifest(ctx, dep))
+    write(ctx, "main.jhp", `import "@math/src/answer.jhp" { answer }
+fn main() -> i64 { answer() }`)
+    failure(online, ["run", "--offline"], 1, "unavailable offline")
+    absent(ctx, "jihoop.lock")
+    absent(ctx, ".jihoop/deps")
+    failure(&child, ["fetch"], 1, "requires git on PATH")
+    absent(ctx, "jihoop.lock")
+    expect_equal(entries(ctx, ".jihoop/deps").len, 0)
+    fetched(online, ["run"], 42, "math");
+    expect_equal(trim(read(ctx, head)), first)
+    let original = read(ctx, "jihoop.lock")
+    expect(contains(original, format(mem, f"pin \"math\" git \"{uri}\" tag \"v1\" commit \"{first}\"")))
+    let mtime = os_file_info("jihoop.lock", false).mtime_ns
+    success(&child, ["check", "--offline"], "")
+    success(&child, ["fetch"], "")
+    success(&child, ["build", "--offline", "-o", "app"], "")
+    expect_command(&child, ["./app"], 42, exact(""), exact(""))
+    failure(&child, ["build", "-o", "jihoop.lock"], 1, "replace an input")
+    expect_equal(os_file_info("jihoop.lock", false).mtime_ns, mtime)
+    let second = commit(&remote, 6)
+    git(&remote, ["tag", "-f", "v1"]);
+    result(online, ["run"], 42)
+    rename(ctx, ".jihoop/deps", "saved")
+    failure(online, ["fetch", "--offline"], 1, "unavailable offline")
+    fetched(online, ["run"], 42, "math");
+    expect_equal(read(ctx, "jihoop.lock"), original)
+    fetched(online, ["update", "math"], 0, "math");
+    let updated = read(ctx, "jihoop.lock")
+    expect(!contains(updated, first) && contains(updated, second))
+    result(&child, ["run", "--offline"], 12)
+    fetched(online, ["update"], 0, "math");
+    checkout_pair(ctx, first, second)
+    fetched(online, ["add", "tip", "git", "../math remote", "branch", "main"], 0, "tip");
+    success(&child, ["add", "fixed", "--git", remote.repo, "--rev", first], "")
+    let third = commit(&remote, 9)
+    fetched(online, ["update", "tip"], 0, "tip");
+    let lock = read(ctx, "jihoop.lock")
+    for id in [first, second, third] { expect(contains(lock, id)) }
+    replace_file(ctx, "main.jhp", `import "@tip/src/answer.jhp" as tip
+import "@math/src/answer.jhp" as tag
+import "@fixed/src/answer.jhp" as fixed
+fn main() -> i64 { tip.answer() + tag.answer() + fixed.answer() }`)
+    result(&child, ["run", "--offline"], 18 + 12 + 42)
+    let before = read(ctx, "project.jhp")
+    failure(online, ["add", "missing", "git", remote.repo, "tag", "absent"], 1, "cannot fetch Git dependency")
+    failure(online, ["add", "missing", "git", remote.repo, "rev", repeat(mem, "a", 40)], 1, "cannot fetch Git dependency")
+    expect_equal(read(ctx, "project.jhp"), before)
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    for name in entries(ctx, ".jihoop/deps") { expect(!starts_with(name, "fetch.tmp.")) }
+
+    let tools = format(mem, f"{ctx.tmp}/tools")
+    mkdir(ctx, tools)
+    let wrapper = format(mem, f"{tools}/git")
+    write(ctx, wrapper, `#!/bin/sh
+if [ "$3" = ls-remote ]; then echo "// edit" >> project.jhp; fi
+exec "$REAL_GIT" "$@"
+`)
+    run(ctx, ["chmod", "700", wrapper])
+    var editing = *online
+    let path = getenv(online, "PATH")
+    set_env(&editing, "PATH", format(mem, f"{tools}:{path}"))
+    set_env(&editing, "REAL_GIT", str(git_path(ctx)))
+    failure(&editing, ["add", "other", "git", remote.repo], 1, "file changed")
+    let edited = format(mem, f"{before}// edit\n")
+    expect_equal(read(ctx, "project.jhp"), edited)
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    rename(ctx, remote.repo, format(mem, f"{ctx.tmp}/offline"))
+    failure(online, ["update"], 1, "cannot fetch Git dependency")
+    expect_equal(read(ctx, "project.jhp"), edited)
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    result(&child, ["run"], 18 + 12 + 42)
+    success(&child, ["remove", "tip"], "")
+    let partial = read(ctx, "jihoop.lock")
+    expect(!contains(partial, third) && contains(partial, second) && contains(partial, first))
+    expect(exists(ctx, format(mem, f".jihoop/deps/{third}/src/answer.jhp")))
+    success(&child, ["remove", "fixed"], "")
+    let corrupt = replace(mem, read(ctx, "jihoop.lock"), second, "oops")
+    replace_file(ctx, "jihoop.lock", corrupt)
+    failure(online, ["fetch"], 1, "invalid locked commit")
+    expect_equal(read(ctx, "jihoop.lock"), corrupt)
+    replace_file(ctx, "jihoop.lock", original)
+    replace_file(ctx, head, format(mem, f"{second}\n"))
+    failure(&child, ["check"], 1, "invalid cached checkout")
+}
+
+fn cached(ctx: *Context, first: str, pinned: str) {
+    success(ctx, ["path", "math"], format(ctx.mem, f"{ctx.tmp}/app/.jihoop/deps/{first}\n"))
+    expect_equal(read(ctx, "jihoop.lock"), pinned)
+}
+
+// Fetch locked local commits and update one pin without changing sources.
+pub fn test_local(ctx: *Context) {
+    let mem = ctx.mem
+    var remote = repository(ctx, ctx.tmp, "sha1")
+    let online = &remote.child
+    let first = remote.first
+    let repo = remote.repo
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "app")
+    cd(ctx, "app")
+    let name: str = "../math remote"
+    let dep: str = `git("math", "file:///unpublished", branch("main"))`
+    let declared = manifest(ctx, dep)
+    write(ctx, "project.jhp", declared)
+    write(ctx, "main.jhp", `import "@math/src/answer.jhp" { answer }
+fn main() -> i64 { answer() }`)
+    let fetch: [4]str = ["fetch", "--local", "math", name]
+    failure(online, ["path", "math"], 1, "unavailable offline")
+    failure(online, fetch, 1, "requires a matching pin")
+    failure(online, ["fetch", "--local", "bad", name], 1, "undeclared dependency")
+    failure(online, arguments(ctx, fetch, ["--local", "math", name]), 1, "duplicate local source")
+    absent(ctx, "jihoop.lock")
+    absent(ctx, ".jihoop/deps")
+    fetched(online, ["update", "math", "--local", name], 0, "math");
+    let pinned = read(ctx, "jihoop.lock")
+    expect(contains(pinned, first) && contains(pinned, "file:///unpublished") && !contains(pinned, repo))
+    var child = no_tools(ctx)
+    cached(&child, first, pinned)
+    // Only the requested direct dependency must be present.
+    replace_file(ctx, "project.jhp", manifest(ctx, format(mem, f"{dep}, path(\"other\", \"missing\")")))
+    cached(&child, first, pinned)
+    replace_file(ctx, "project.jhp", manifest(ctx, replace(mem, dep, "main", "different")))
+    failure(online, ["path", "math"], 1, "unavailable offline")
+    replace_file(ctx, "project.jhp", declared)
+    let ref = format(mem, f".jihoop/deps/{first}/.git/HEAD")
+    replace_file(ctx, ref, "ref: refs/heads/main\n")
+    failure(online, ["path", "math"], 1, "invalid cached checkout")
+    replace_file(ctx, ref, format(mem, f"{first}\n"))
+    cached(&child, first, pinned)
+    let second = commit(&remote, 6)
+    let untouched = format(mem, f"{repo}/lib/value.jhp")
+    replace_file(ctx, untouched, "uncommitted work")
+    rename(ctx, ".jihoop/deps", "saved")
+    failure(online, ["path", "math"], 1, "unavailable offline")
+    absent(ctx, ".jihoop/deps")
+    expect_equal(read(ctx, "jihoop.lock"), pinned)
+    failure(online, ["fetch", "--local", "math", "."], 1, "cannot fetch Git dependency")
+    expect_equal(read(ctx, "jihoop.lock"), pinned)
+    expect_equal(entries(ctx, ".jihoop/deps").len, 0)
+    fetched(online, fetch, 0, "math");
+    result(online, ["run", "--offline", "main.jhp"], 42)
+    expect_equal(read(ctx, "jihoop.lock"), pinned)
+    expect_equal(read(ctx, "project.jhp"), declared)
+    // The available second source must still be opted into explicitly.
+    let extra = format(mem, f"{dep}, git(\"other\", \"{remote.uri}\", rev(\"{second}\"))")
+    replace_file(ctx, "project.jhp", manifest(ctx, extra))
+    failure(online, fetch, 1, "unavailable offline")
+    expect_equal(read(ctx, "jihoop.lock"), pinned)
+    fetched(online, arguments(ctx, fetch, ["--local", "other", repo]), 0, "other");
+    let before = read(ctx, "jihoop.lock")
+    failure(online, ["update", "math", "--local", "."], 1, "cannot fetch Git dependency")
+    expect_equal(read(ctx, "jihoop.lock"), before)
+    fetched(online, ["update", "math", "--local", repo], 0, "math");
+    result(online, ["run", "--offline", "main.jhp"], 12)
+    let lock = read(ctx, "jihoop.lock")
+    expect_equal(count(lock, format(mem, f"commit \"{second}\"")), 2)
+    expect(!contains(lock, first))
+    expect_equal(read(ctx, untouched), "uncommitted work")
+}
+
+// Add a local Git dependency that uses an already resolved library.
+pub fn test_local_shared(ctx: *Context) {
+    let mem = ctx.mem
+    var base = repository(ctx, ctx.tmp, "sha1")
+    var widget = repository(ctx, format(mem, f"{ctx.tmp}/widget"), "sha1")
+    let child = &base.child
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "app")
+    cd(ctx, "app")
+    let library: str = `git("ui", "https://example.invalid/ui", branch("main"))`
+    let component: str = `git("widget", "https://example.invalid/widget", branch("main"))`
+    let project = format(mem, f"{widget.repo}/project.jhp")
+    write(ctx, "project.jhp", manifest(ctx, library))
+    fetched(child, ["update", "ui", "--local", base.repo], 0, "ui");
+    let second = commit(&base, 22)
+    replace_file(ctx, project, manifest(ctx, library))
+    let id = commit(&widget, 11)
+    let both = format(mem, f"{library}, {component}")
+    replace_file(ctx, "project.jhp", manifest(ctx, both))
+    let update: [4]str = ["update", "widget", "--local", widget.repo]
+    fetched(child, update, 0, "widget");
+    let lock = read(ctx, "jihoop.lock")
+    expect_equal(count(lock, base.first), 2)
+    expect(contains(lock, id) && contains(lock, "\"widget/ui\""))
+    success(child, ["fetch", "--offline"], "")
+    // Updating one alias must still refresh that alias alone.
+    let other = replace(mem, library, "\"ui\"", "\"other\"")
+    replace_file(ctx, "project.jhp", manifest(ctx, format(mem, f"{both}, {other}")))
+    fetched(child, ["update", "other", "--local", base.repo], 0, "other");
+    let pinned = read(ctx, "jihoop.lock")
+    expect_equal(count(pinned, base.first), 2)
+    expect_equal(count(pinned, second), 1)
+    replace_file(ctx, project, manifest(ctx, replace(mem, library, "main", "different")))
+    commit(&widget, 12);
+    failure(child, update, 1, "unavailable offline")
+    expect_equal(read(ctx, "jihoop.lock"), pinned)
+}
+
+// Deduplicate shared Git sources and remove obsolete transitive pins.
+pub fn test_shared(ctx: *Context) {
+    let mem = ctx.mem
+    var remote = repository(ctx, ctx.tmp, "sha256")
+    let child = &remote.child
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "common")
+    let dep = format(mem, f"git(\"math\", \"{remote.uri}\", head())")
+    write(ctx, "common/project.jhp", manifest(ctx, dep))
+    write(ctx, "common/api.jhp", "pub import \"@math/src/answer.jhp\" *")
+    mkdir(ctx, "app")
+    cd(ctx, "app")
+    let path: str = `path("a", "../common"), path("b", "../common")`
+    let alias = replace(mem, dep, "\"math\"", "\"c\"")
+    write(ctx, "project.jhp", manifest(ctx, format(mem, f"{path}, {alias}")))
+    write(ctx, "main.jhp", `import "@b/api.jhp" *
+import "@c/src/answer.jhp" *
+fn main() -> i64 { answer() }`)
+    expect_equal(count(fetched(child, ["fetch"], 0, "math"), "fetching"), 1)
+    expect_equal(count(read(ctx, "jihoop.lock"), remote.first), 3)
+    var offline = no_tools(ctx)
+    success(&offline, ["remove", "a"], "")
+    let lock = read(ctx, "jihoop.lock")
+    expect(contains(lock, "\"b/math\"") && !contains(lock, "\"a/math\""))
+    result(&offline, ["run", "--offline", "main.jhp"], 42)
+    let checkout = format(mem, f".jihoop/deps/{remote.first}")
+    for code in ["include \"../../outside.jhp\"", "import \"../../outside.jhp\" as outside"] {
+        replace_file(ctx, format(mem, f"{checkout}/src/answer.jhp"), str(code))
+        failure(&offline, ["check", "main.jhp"], 1, "inside its Git checkout")
+    }
+    replace_file(ctx, format(mem, f"{checkout}/project.jhp"), manifest(ctx, `path("local", "..")`))
+    failure(&offline, ["check", "main.jhp"], 1, "inside its Git checkout")
+}
+
+fn usage(ctx: *Context, args: []str) { failure(ctx, args, 2, "usage:") }
+
+// Initialize a project, discover its entry and edit dependencies in place.
+pub fn test_project(ctx: *Context) {
+    let mem = ctx.mem
+    let app = format(mem, f"{ctx.tmp}/hello")
+    let project = format(mem, f"{app}/project.jhp")
+    let starter = read(ctx, "site/hello.jhp")
+    var child = no_tools(ctx)
+    cd(ctx, ctx.tmp)
+    let created = format(mem, f"Created {project}\n")
+    success(&child, ["init", "hello"], created)
+    cd(ctx, app)
+    let first = read(ctx, "project.jhp")
+    expect(contains(first, "name: \"hello\"") && contains(first, "entry: \"src/main.jhp\""))
+    expect_equal(read(ctx, "src/main.jhp"), starter)
+    expect_equal(read(ctx, ".gitignore"), "/.jihoop/\n/out/\n")
+    failure(&child, ["init"], 1, "already exists")
+    expect_equal(read(ctx, "project.jhp"), first)
+    expect_equal(read(ctx, "src/main.jhp"), starter)
+    cd(ctx, "src")
+    success(&child, ["run", "--offline"], "Hello, jihoop!\n")
+    cd(ctx, app)
+    success(&child, ["check"], "")
+    expect(contains(stdout(&child, ["emit-core"]), "fn main"))
+    cd(ctx, "src")
+    success(&child, ["build", "-O3"], "")
+    cd(ctx, app)
+    expect_command(&child, ["./out/hello"], 0, exact("Hello, jihoop!\n"), exact(""))
+    success(&child, ["build", "--target", "wasm32"], "")
+    expect(starts_with(read(ctx, "out/hello.wasm"), "\0asm"))
+    failure(&child, ["build", "-o", project], 1, "replace an input")
+    absent(ctx, "jihoop.lock")
+    absent(ctx, ".jihoop")
+    remove(ctx, "project.jhp")
+    // Released packages still use the previous declaration format.
+    write(ctx, "jihoop.jihoop", "package \"hello\" {}\n")
+    success(&child, ["run"], "Hello, jihoop!\n")
+    remove(ctx, "jihoop.jihoop")
+    replace_file(ctx, "src/main.jhp", "fn main(argc: i64) -> i64 { argc }")
+    replace_file(ctx, ".gitignore", "keep me")
+    success(&child, ["init"], created)
+    result(&child, ["run", "--", "a", "--offline"], 3)
+    expect_equal(read(ctx, ".gitignore"), "keep me")
+    let original: str = "// hello\r\nimport std.package *\r\npub fn project() = Package { name: \"my-app\", version: \"0.1.0\", entry: \"src/main.jhp\" }\r\n"
+    replace_file(ctx, "project.jhp", original)
+    let lib: str = "some \"quoted\" path"
+    let path = format(mem, f"{app}/{lib}")
+    mkdir(ctx, lib)
+    let answer = format(mem, f"{path}/answer.jhp")
+    write(ctx, answer, "pub fn answer() -> i64 { 42 }")
+    cd(ctx, "src")
+    success(&child, ["add", "my-lib", "--path", lib], "")
+    success(&child, ["path", "my-lib"], format(mem, f"{path}\n"))
+    cd(ctx, app)
+    failure(&child, ["path", "absent"], 1, "undeclared dependency")
+    failure(&child, ["path"], 2, "jihoop path NAME")
+    failure(&child, ["path", "../bad"], 2, "jihoop path NAME")
+    failure(&child, ["path", "a", "b"], 2, "jihoop path NAME")
+    let suffix: str = "pub fn dependencies() = [\r\n    path(\"my-lib\", \"some \\\"quoted\\\" path\"),\r\n]\r\n"
+    expect_equal(read(ctx, "project.jhp"), format(mem, f"{original}{suffix}"))
+    failure(&child, ["add", "my-lib", "path", lib], 1, "duplicate dependency")
+    failure(&child, ["add", "bad", "path", "missing"], 1, "cannot open dependency")
+    replace_file(ctx, "src/main.jhp", `import "@my-lib/answer.jhp" { answer }
+fn main() -> i64 { answer() }`)
+    cd(ctx, ctx.tmp)
+    result(&child, ["run", format(mem, f"{app}/src/main.jhp")], 42)
+    cd(ctx, app)
+    replace_file(ctx, answer, "pub fn answer() -> i64 { 21 }")
+    result(&child, ["run", "--offline"], 21)
+    write(ctx, format(mem, f"{path}/answer.wasm32.jhp"), "pub fn answer() -> i64 { false }")
+    failure(&child, ["check", "--target", "wasm32"], 1, "answer.wasm32.jhp:1:")
+    cd(ctx, "src")
+    success(&child, ["fetch", "--offline"], "")
+    cd(ctx, app)
+    failure(&child, ["fetch", "--local", "my-lib", path], 1, "path dependencies")
+    success(&child, ["remove", "my-lib"], "")
+    expect_equal(read(ctx, "project.jhp"), original)
+    expect(exists(ctx, answer))
+    failure(&child, ["remove", "my-lib"], 1, "undeclared dependency")
+    failure(&child, ["check"], 1, "main.jhp:1:8: error: undeclared dependency my-lib")
+    usage(&child, ["add"])
+    usage(&child, ["add", "std", "path", "dir"])
+    usage(&child, ["add", "lib", "git", "x", "tag"])
+    usage(&child, ["remove"])
+    usage(&child, ["fetch", "extra"])
+    usage(&child, ["fetch", "--local", "missing-dir"])
+    usage(&child, ["fetch", "--local", "a", ".", "--offline"])
+    usage(&child, ["update", "math", "--local"])
+    usage(&child, ["update", "--offline"])
+    usage(&child, ["init", "a", "b"])
+    for cmd in ["add", "remove", "fetch", "update", "init"] {
+        expect(contains(stdout(&child, [str(cmd), "--help"]), format(mem, f"jihoop {cmd}")))
+    }
+    success(&child, ["init", "nested"], format(mem, f"Created {app}/nested/project.jhp\n"))
+    success(&child, ["run", "nested/src/main.jhp"], "Hello, jihoop!\n")
+    cd(ctx, "nested/src")
+    success(&child, ["run"], "Hello, jihoop!\n")
+    cd(ctx, app)
+    let standalone = format(mem, f"{ctx.tmp}/standalone.jhp")
+    write(ctx, standalone, "import \"@std/io.jhp\" { println }\nfn main() { println(\"standalone\") }")
+    success(&child, ["run", standalone], "standalone\n")
+    var missing = child
+    set_env(&missing, "JIHOOP_LIB", "missing")
+    failure(&missing, ["check", standalone], 1, "set JIHOOP_LIB")
+    replace_file(ctx, standalone, "include \"@missing/foo.jhp\"")
+    failure(&child, ["check", standalone], 1, "requires project.jhp")
+}
+
+// Resolve transitive path dependencies, check graph boundaries and reject cycles.
+pub fn test_graph(ctx: *Context) {
+    let mem = ctx.mem
+    var child = no_tools(ctx)
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "graph/lib/sub")
+    cd(ctx, "graph")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "program.jhp" }
+pub fn dependencies() = [path("outer", "lib"), path("nums", "lib/sub")]
+`)
+    write(ctx, "lib/project.jhp", manifest(ctx, `path("nums", "local")`))
+    mkdir(ctx, "lib/local")
+    write(ctx, "lib/local/a.jhp", "fn a() -> i64 { 20 }")
+    write(ctx, "lib/sub/b.jhp", "fn b() -> i64 { 22 }")
+    write(ctx, "lib/both.jhp", "include \"@nums/a.jhp\"\ninclude \"sub/b.jhp\"")
+    write(ctx, "program.jhp", `include "@outer/both.jhp"
+include "@nums/b.jhp"
+include "./lib/sub/./b.jhp"
+fn main() -> i64 { a() + b() }`)
+    result(&child, ["run"], 42)
+    failure(&child, ["build", "-o", "lib/project.jhp"], 1, "replace an input")
+    replace_file(ctx, "lib/project.jhp", manifest(ctx, `path("back", "..")`))
+    failure(&child, ["check"], 1, "cyclic package dependency outer/back")
+    replace_file(ctx, "lib/project.jhp", manifest(ctx, ""))
+    replace_file(ctx, "program.jhp", "include \"@outer/missing.jhp\"")
+    failure(&child, ["check"], 1, "program.jhp:1:9: error: cannot open package file @outer/missing.jhp")
+    replace_file(ctx, "program.jhp", "include \"./lib/../program.jhp\"")
+    failure(&child, ["check"], 1, "cyclic source inclusion")
+    for path in ["@", "@nums", "@nums/", "@nums/../lib/a.jhp", "@nums//a.jhp", "@nums/.git/HEAD"] {
+        replace_file(ctx, "program.jhp", format(mem, f"include \"{path}\""))
+        failure(&child, ["check"], 1, "expected @name/path")
+    }
+    // Malformed inputs must remain diagnosable during migration.
+    remove(ctx, "project.jhp")
+    for example in [
+        [`package "../x" {}`, "invalid package name"],
+        [`package "x" { entry "/outside" }`, "entry path"],
+        [`package "x" { entry "a" entry "b" }`, "duplicate entry"],
+        [`package "x" { bad "x" }`, "expected version"],
+        [`package "one" {} package "two" {}`, "duplicate package"],
+        [`dep std path "."`, "std is reserved"],
+        [`dep a path "lib" dep a path "elsewhere"`, "duplicate dependency"],
+        [`dep a path "bad\0path"`, "nonempty string"],
+        [`dep a git "ext::bad"`, "expected an https://"],
+        [`dep a git "https://example.invalid/x" branch "--help"`, "invalid Git"],
+        [`dep a git "https://example.invalid/x" tag "a:b"`, "invalid Git"],
+        [`dep a git "https://example.invalid/x" rev "abc"`, "full lowercase"],
+        ["fn main() {}", "expected package or dep"],
+    ] {
+        replace_file(ctx, "jihoop.jihoop", str(example[0]))
+        let rejected = invoke(&child, ["fetch"])
+        expect_equal(rejected.code, 1)
+        expect_equal(rejected.stdout, "")
+        expect(contains(rejected.stderr, "jihoop.jihoop:1:") && contains(rejected.stderr, str(example[1])))
+    }
+    absent(ctx, ".jihoop")
+}
+
+// Bootstrap inside an application with unavailable dependencies.
+pub fn test_nested(ctx: *Context) {
+    let mem = ctx.mem
+    let parent = format(mem, f"{ctx.tmp}/consumer")
+    let nested = format(mem, f"{parent}/out/jihoop")
+    mkdir(ctx, nested)
+    write(ctx, format(mem, f"{parent}/project.jhp"), manifest(ctx, `path("unavailable", "missing")`))
+    run(ctx, ["cp", "-R", "bootstrap", "project.jhp", "compiler", "lib", "proof", nested])
+    cd(ctx, nested)
+    unset_env(ctx, "JIHOOP_LIB")
+    run(ctx, ["./bootstrap/stage1"])
+    expect(read(ctx, "out/jihoop") == read(ctx, ctx.compiler))
+    cd(ctx, "compiler")
+    run(ctx, ["../out/jihoop", "check", "--offline"])
+    absent(ctx, format(mem, f"{parent}/jihoop.lock"))
+    absent(ctx, format(mem, f"{parent}/.jihoop"))
+}

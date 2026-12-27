@@ -1,13 +1,16 @@
 // Text views borrow their bytes. Keep the original storage alive while
 // using a view, a cursor, or a piece returned by the cursor.
 import "bytes.jhp" { ascii_space }
-import "string.jhp" { trim_ascii }
+import "arena.jhp" { Arena, buffer }
+import "string.jhp" { trim_ascii, append, view }
 import "utf8.jhp" { decode_slice }
+import "vec.jhp" as vec
 import "option.jhp" { Option, Some, None }
+pub import "internal/case.jhp" { upper, lower, casefold }
 
 // Remove surrounding ASCII whitespace.
 // > println(trim("  hello  "))
-pub fn trim(text: str) -> str = str(trim_ascii(text))
+pub fn trim(text: str) -> str { str(trim_ascii(text)) }
 
 // Test a byte prefix, including the empty prefix.
 // > println(starts_with("lantern", "lan"))
@@ -112,12 +115,60 @@ pub fn index_of(text: str, pattern: str) -> Option(i64) {
 
 // An empty pattern is present even in empty text.
 // > println(contains("14,28", ","))
-pub fn contains(text: str, pattern: str) -> bool = locate(text, pattern) >= 0
+pub fn contains(text: str, pattern: str) -> bool { locate(text, pattern) >= 0 }
+
+// Count the non-overlapping matches that replace would visit. The empty
+// pattern matches every character boundary, including both endpoints.
+pub fn count(text: str, pattern: str) -> i64 {
+    var n = if pattern.len == 0 { 1 } else { -1 }
+    for _ in split(text, pattern) { n += 1 }
+    n
+}
+
+// Concatenate copies in the arena. Nonpositive counts return empty text.
+pub fn repeat(mem: *Arena, text: str, times: i64) -> str {
+    if times <= 0 || text.len == 0 { return "" }
+    let out = buffer(mem)
+    for _ in 0..times { append(out, text) }
+    str(view(out))
+}
+
+// Copy the fields in order and place one separator between each pair.
+// Both fields and separator are counted strings, including any NUL bytes.
+pub fn join(mem: *Arena, values: []str, separator: str) -> str {
+    let out = buffer(mem)
+    for i, value in values {
+        if i != 0 { append(out, separator) }
+        append(out, value)
+    }
+    str(view(out))
+}
+
+// Copy text into the arena, replacing non-overlapping matches from left
+// to right. An empty pattern matches every boundary between chars, including
+// the start and end. Inserted text is never scanned for more matches.
+pub fn replace(mem: *Arena, text: str, pattern: str, replacement: str) -> str {
+    let out = buffer(mem)
+    if pattern.len == 0 {
+        append(out, replacement)
+        for ch in chars(text) {
+            append(out, ch)
+            append(out, replacement)
+        }
+    } else {
+        for i, field in split(text, pattern) {
+            if i > 0 { append(out, replacement) }
+            append(out, field)
+        }
+    }
+    str(view(out))
+}
 
 const FIELDS = 1
 const WORDS = 2
 const LINES = 3
 const CHARS = 4
+const UNICODE_WORDS = 5
 
 // A cursor over borrowed text. A for loop walks a copy of its initial state.
 pub struct Parts {
@@ -136,15 +187,32 @@ pub fn split(text: str, separator: str) -> Parts {
 
 // Visit nonempty runs separated by ASCII whitespace.
 // > for i, word in words("  ready  set  go ") { println(i, word) }
-pub fn words(text: str) -> Parts = Parts { rest: text, separator: "", mode: WORDS }
+pub fn words(text: str) -> Parts { Parts { rest: text, separator: "", mode: WORDS } }
+
+// Split on Unicode White_Space, including non-breaking and ideographic spaces.
+pub fn unicode_words(text: str) -> Parts { Parts { rest: text, separator: "", mode: UNICODE_WORDS } }
+
+fn white_space(cp: i64) -> bool {
+    (cp >= 9 && cp <= 13) || cp == 32 || cp == 0x85 || cp == 0xa0 || cp == 0x1680 ||
+        (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 || cp == 0x202f ||
+        cp == 0x205f || cp == 0x3000
+}
 
 // Visit lines without LF or CRLF. A final line break ends the last line.
 // > for line in lines("first\nsecond\n") { println(line) }
-pub fn lines(text: str) -> Parts = Parts { rest: text, separator: "\n", mode: LINES }
+pub fn lines(text: str) -> Parts { Parts { rest: text, separator: "\n", mode: LINES } }
 
 // Visit one UTF-8 scalar per view. A malformed byte is its own view.
 // > for letter in chars("A★") { println(letter, letter.len) }
-pub fn chars(text: str) -> Parts = Parts { rest: text, separator: "", mode: CHARS }
+pub fn chars(text: str) -> Parts { Parts { rest: text, separator: "", mode: CHARS } }
+
+// Collect the remaining views for indexing or reordering. Only the list is
+// owned by mem. Its elements borrow the input and the cursor is unchanged.
+pub fn collect(mem: *Arena, parts: Parts) -> [var]str {
+    let result = vec.new(str, mem)
+    for item in parts { vec.push(result, item) }
+    vec.view(result)
+}
 
 // Advance a cursor explicitly. A finished cursor keeps returning None.
 pub fn next(cursor: *Parts) -> Option(str) {
@@ -164,6 +232,21 @@ pub fn next(cursor: *Parts) -> Option(str) {
         let n = decode_slice(text).width
         cursor.rest = text[n..]
         return Some(text[..n])
+    }
+    if cursor.mode == UNICODE_WORDS {
+        var start = 0
+        var stop = 0
+        while stop < text.len {
+            let ch = decode_slice(text[stop..])
+            if white_space(ch.code) {
+                if stop > start { break }
+                start += ch.width
+            }
+            stop += ch.width
+        }
+        cursor.rest = text[stop..]
+        if stop == start { return None }
+        return Some(text[start..stop])
     }
     let i = locate(text, cursor.separator)
     if i < 0 {

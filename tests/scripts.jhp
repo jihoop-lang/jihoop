@@ -1,0 +1,282 @@
+import "../testing/cli.jhp" { scratch, expect_output, failure, success }
+import std.task { Context, Output, feed, set_env, write, read, publish_file, replace_file, cd, getenv }
+import std.testing { expect_equal, expect, expect_command, includes, exact, AnyOutput }
+import std.path { file_path, file_uri }
+import libjihoop.platform { HOST_TARGET, os_file_info, os_create_mode, os_close }
+import libjihoop.target { WINDOWS }
+import std.string { to_c }
+import std.text { replace, upper, lower, casefold, join, repeat, count, unicode_words, collect }
+import std.counter
+import std.json
+import std.option { Some, None }
+
+// Publish counted bytes, respecting the process umask even on replacement.
+pub fn test_publish(ctx: *Context) {
+    scratch(ctx)
+    let fd = os_create_mode("reference", 0o644)
+    expect(fd >= 0)
+    expect_equal(os_close(fd), 0)
+    let mode = os_file_info("reference", false).mode & 0o777
+    publish_file(ctx, "asset", "a\0b")
+    expect_equal(read(ctx, "asset"), "a\0b")
+    expect_equal(os_file_info("asset", false).mode & 0o777, mode)
+    replace_file(ctx, "asset", "private")
+    expect_equal(read(ctx, "asset"), "private")
+    if HOST_TARGET != WINDOWS { expect_equal(os_file_info("asset", false).mode & 0o777, mode & 0o600) }
+    publish_file(ctx, "asset", "")
+    expect_equal(read(ctx, "asset"), "")
+    expect_equal(os_file_info("asset", false).mode & 0o777, mode)
+    write(ctx, "bad.jhp", `import std.task { context, publish_file }
+fn main(argc: i64, argv: **u8) { publish_file(context(argc, argv), ".", "x") }
+`)
+    failure(ctx, ["bad.jhp"], 1, "expected a regular task file")
+}
+import std.text { collect, split, words, chars, next }
+import std.option { value_or }
+
+// Reorder fields without advancing the caller's cursor or altering its input.
+pub fn test_collect(ctx: *Context) {
+    var parts = split("skip,가,,나,", ",")
+    expect_equal(value_or(next(&parts), ""), "skip")
+    let fields = collect(ctx.mem, parts)
+    expect_equal(fields.len, 4)
+    fields[0] = "다"
+    expect_equal(join(ctx.mem, fields, ","), "다,,나,")
+    expect_equal(value_or(next(&parts), ""), "가")
+    expect_equal(collect(ctx.mem, words("   ")).len, 0)
+    expect_equal(collect(ctx.mem, chars("a🌱\0")).len, 3)
+}
+
+// Count non-overlapping matches and repeat counted strings with embedded zeros.
+pub fn test_repeat(ctx: *Context) {
+    expect_equal(repeat(ctx.mem, "빛\0", 2), "빛\0빛\0")
+    expect_equal(repeat(ctx.mem, "x", -1), "")
+    expect_equal(repeat(ctx.mem, "x", 0), "")
+    expect_equal(repeat(ctx.mem, "", 10000000000), "")
+    expect_equal(count("aaaaa", "aa"), 2)
+    expect_equal(count("한글\0", ""), 4)
+    expect_equal(count("", ""), 1)
+    expect_equal(count("", "a"), 0)
+    expect_equal(count(str([255u8, 0u8]), ""), 3)
+    expect_equal(count("a\0b\0", "\0"), 2)
+}
+
+// Expand repeated placeholders while keeping Unicode and embedded zeros.
+pub fn test_replace(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(replace(mem, "@tag@\0@tag@", "@tag@", "한글"), "한글\0한글")
+    expect_equal(replace(mem, "aaaaa", "aa", "aaa"), "aaaaaaa")
+    expect_equal(replace(mem, "abcd", "x", "failed"), "abcd")
+    expect_equal(replace(mem, "abc", "abc", ""), "")
+    expect_equal(replace(mem, "한★", "", "/"), "/한/★/")
+    expect_equal(replace(mem, "", "", "."), ".")
+    expect_equal(replace(mem, str([255u8, 0u8]), "", "a").len, 5)
+}
+
+// Preserve the source name, an option, an empty argument and UTF-8 with a shebang.
+pub fn test_argv(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "two words.jhp", `#!/usr/bin/env jihoop
+import std.task { context }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    println(argv[0], ctx.args.len, ctx.args[0], ctx.args[1].len, ctx.args[2])
+    19
+}
+`)
+    expect_output(ctx, ["two words.jhp", "--help", "", "한 글"], 19, "two words.jhp 3 --help 0 한 글\n", "")
+    success(ctx, ["fmt", "--check", "two words.jhp"], "")
+    success(ctx, ["check", "--offline", "two words.jhp"], "")
+    write(ctx, "greet", "#!/usr/bin/env jihoop\nprintln(42)\n")
+    success(ctx, ["./greet"], "42\n")
+    failure(ctx, ["greet"], 2, "jihoop")
+    write(ctx, "plain", "println(42)\n")
+    failure(ctx, ["./plain"], 2, "jihoop")
+}
+
+// Run snippets and piped input without consulting a broken project.
+pub fn test_stdin(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "project.jhp", "bad manifest")
+    let source: str = "#!/usr/bin/env jihoop\nprintln([for n in 1..4 => n * n])"
+    let result = feed(ctx, [ctx.compiler, "-"], source)
+    expect_equal(result, Output { code: 0, stdout: "[1, 4, 9]\n", stderr: "" })
+    success(ctx, ["-e", "fn main(argc: i64, argv: **u8) { println(argv[0], argv[1]) }", "--"], "<eval> --\n")
+    success(ctx, ["-c", "println(6 * 7)"], "42\n")
+    failure(ctx, ["-e"], 2, "usage:")
+}
+
+// A script can call the exact same compiler with an empty PATH.
+pub fn test_compiler(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "nested.jhp", `import std.task { context, jihoop }
+fn main(argc: i64, argv: **u8) {
+    jihoop(context(argc, argv), ["-e", "println(42)"])
+}`)
+    set_env(ctx, "JIHOOP", "/unrelated/compiler")
+    success(ctx, ["nested.jhp"], "42\n")
+    success(ctx, ["run", "--offline", "-O3", "nested.jhp"], "42\n")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "flags", version: "1", entry: "flags.jhp" }`)
+    write(ctx, "flags.jhp", `import std.task { context }
+import std.path { cwd }
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    println(ctx.opt, ctx.offline, ctx.root == str(cwd(ctx.mem)))
+}`)
+    set_env(ctx, "JIHOOP_OFFLINE", "0")
+    success(ctx, ["run", "--offline", "-O3", "flags.jhp"], "-O3 true true\n")
+    success(ctx, ["flags.jhp"], "-O0 false true\n")
+}
+
+// Accept #! only at byte zero and keep source line numbers intact.
+pub fn test_lines(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "bad.jhp", "#!/usr/bin/env jihoop\nprintln(unknown)\n")
+    failure(ctx, ["bad.jhp"], 1, "bad.jhp:2:9: error: unknown name unknown")
+    failure(ctx, ["check", "-e", "\n#!/usr/bin/env jihoop\nprintln(42)"], 1, "<eval>:2:1: error:")
+}
+
+// Join counted fields with empty values, Unicode and embedded zero bytes.
+pub fn test_join(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(join(mem, ctx.args[..0], ":"), "")
+    expect_equal(join(mem, ["한 글"], ":"), "한 글")
+    expect_equal(join(mem, ["", "a", "", "b", ""], ":"), ":a::b:")
+    expect_equal(join(mem, ["abc", "", "글"], ""), "abc글")
+    expect_equal(join(mem, ["a\0x", "한", ""], "\0!"), "a\0x\0!한\0!")
+}
+
+// Preserve Unicode expansions, final sigma, empty text and invalid bytes.
+pub fn test_case(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(lower(mem, upper(mem, "ab안녕")), "ab안녕")
+    expect_equal(upper(mem, "Straße 옷"), "STRASSE 옷")
+    expect_equal(lower(mem, "İÉΣ"), "i̇éς")
+    expect_equal(lower(mem, "Σ ΣΣ Σ.Σ.Σ Σ.Σ.Α"), "σ σς σ.σ.ς σ.σ.α")
+    expect_equal(lower(mem, "AͅΣ"), "aͅς")
+    expect_equal(upper(mem, "ﬃ\0𐐨ß"), "FFI\0𐐀SS")
+    expect_equal(lower(mem, "ẞ𐐀"), "ß𐐨")
+    expect_equal(upper(mem, ""), "")
+    expect_equal(lower(mem, ""), "")
+    expect_equal(lower(mem, str([255u8, 65u8, 0u8])), str([255u8, 97u8, 0u8]))
+}
+
+// Use full default folding for comparisons across words and scripts.
+pub fn test_casefold(ctx: *Context) {
+    let mem = ctx.mem
+    expect_equal(casefold(mem, "Straße\0STRASSE ẞ"), "strasse\0strasse ss")
+    expect_equal(casefold(mem, "ΟΣ Ος οσ"), "οσ οσ οσ")
+    expect_equal(casefold(mem, "İ K Ꭰ ꭰ ﬃ 𐐀 한글"), "i̇ k Ꭰ Ꭰ ffi 𐐨 한글")
+    expect_equal(casefold(mem, str([255u8, 65u8, 0u8])), str([255u8, 97u8, 0u8]))
+    expect_equal(casefold(mem, ""), "")
+}
+
+// Encode a local UTF-8 name and reject malformed or nonlocal file URIs.
+pub fn test_file_uri(ctx: *Context) {
+    let a = ctx.mem
+    let windows = HOST_TARGET == WINDOWS
+    let name: *u8 = if windows { "C:/tmp/한 #%.jhp" } else { "/tmp/한 #%.jhp" }
+    let uri: *u8 = if windows { "file:///C:/tmp/%ED%95%9C%20%23%25.jhp" } else { "file:///tmp/%ED%95%9C%20%23%25.jhp" }
+    expect_equal(file_uri(a, name), uri)
+    expect_equal(file_path(a, uri), name)
+    if windows { expect_equal(file_path(a, "file://localhost/C:/tmp/%ed%95%9c.jhp"), "C:/tmp/한.jhp") }
+    else { expect_equal(file_path(a, "file://localhost/tmp/%ed%95%9c.jhp"), "/tmp/한.jhp") }
+    for bad in ["file:///a%00b", "file:///a%", "file:///a%F", "file:///a%gh", "file://remote/a", "file:///%80",
+        "file:///a?query", "file:///a#fragment", "file:///%0a", "file:relative", "https://example.com/"] {
+        expect(file_path(a, to_c(a, bad)) == null)
+    }
+}
+
+// Run a shebang directly through the operating system
+pub fn test_executable(ctx: *Context) {
+    let original_path = getenv(ctx, "PATH")
+    cd(ctx, ctx.tmp)
+    write(ctx, "two words", `#!/usr/bin/env jihoop
+fn main(argc: i64, argv: **u8) -> i64 { println(argv[0], argc, argv[1], argv[3]); 19 }
+`)
+    expect_command(ctx, ["chmod", "700", "two words"], 0, AnyOutput, AnyOutput)
+    set_env(ctx, "PATH", format(ctx.mem, f"{ctx.root}/out:{original_path}"))
+    expect_command(ctx, ["./two words", "one", "", "two"],
+        19, includes("two words 4 one two\n"), exact(""))
+}
+
+// Refuse a mismatched Unicode database or malformed license before writing.
+pub fn test_unicode_generator(ctx: *Context) {
+    let script = format(ctx.mem, f"{ctx.root}/scripts/unicode.jhp")
+    scratch(ctx)
+    failure(ctx, [script], 1, "usage: jihoop scripts/unicode.jhp")
+    write(ctx, "bad.txt", "UNICODE LICENSE V3\n`")
+    failure(ctx, [script, ".", "bad.txt"], 1, "expected Unicode License v3")
+    write(ctx, "notice.txt", "UNICODE LICENSE V3")
+    write(ctx, "DerivedCoreProperties.txt", "# DerivedCoreProperties-17.0.0.txt\n")
+    failure(ctx, [script, ".", "notice.txt", "--check"], 1, "expected DerivedCoreProperties 18.0.0")
+}
+
+// Split on Unicode whitespace while preserving punctuation and malformed bytes.
+pub fn test_unicode_words(ctx: *Context) {
+    let text: str = "\xc2\xa0길,\xe3\x80\x80 봄\xe2\x80\x82\xe2\x80\xa8hi\xc2\x85!\xe2\x80\xaf"
+    expect_equal(join(ctx.mem, collect(ctx.mem, unicode_words(text)), "|"), "길,|봄|hi|!")
+    expect_equal(collect(ctx.mem, unicode_words(" \n\xe2\x81\x9f")).len, 0)
+    let bytes = str([255u8, 0u8, 65u8])
+    expect_equal(join(ctx.mem, collect(ctx.mem, unicode_words(bytes)), "|"), bytes)
+}
+
+// Own inserted keys, keep insertion order on ties and preserve ranked snapshots.
+pub fn test_counter(ctx: *Context) {
+    let counts = counter.new(ctx.mem)
+    expect_equal(counter.ranked(counts).len, 0)
+    var key: [2]u8 = ['a', 0]
+    counter.add(counts, str(key[..]), 2)
+    key[0] = 'b'
+    counter.add(counts, str(key[..]), 4)
+    counter.add(counts, "", 4)
+    counter.add(counts, "a\0", -1)
+    let ranked = counter.ranked(counts)
+    expect_equal(ranked.len, 3)
+    expect_equal(ranked[0], counter.Item { name: "b\0", count: 4, index: 1 })
+    expect_equal(ranked[1].name, "")
+    expect_equal(ranked[2].count, 1)
+    for i in 0..100 { counter.add(counts, format(ctx.mem, f"word-{i}"), i) }
+    counter.add(counts, "a\0", 101)
+    expect_equal(counter.items(counts).len, 103)
+    expect_equal(counter.items(counts)[0].name, "a\0")
+    expect_equal(counter.ranked(counts)[0].count, 102)
+    expect_equal(ranked[2].count, 1)
+}
+
+// Read bounded binary stdin, consuming only one extra byte on overflow.
+pub fn test_read_stream(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "stdin.jhp", `import std.file { read_stream }
+import std.arena { arena }
+import std.string { view }
+
+let mem = arena()
+let first = read_stream(mem, 0, 4)
+if first == null { println("overflow") }
+else { println(str(view(first))) }
+let rest = read_stream(mem, 0, 100)
+println(str(view(rest)))`)
+    let cmd: [2]str = [ctx.compiler, "stdin.jhp"]
+    expect_equal(feed(ctx, cmd, ""), Output { code: 0, stdout: "\n\n", stderr: "" })
+    expect_equal(feed(ctx, cmd, "A\0\r\n"), Output { code: 0, stdout: "A\0\r\n\n\n", stderr: "" })
+    expect_equal(feed(ctx, cmd, "12345xyz"), Output { code: 0, stdout: "overflow\nxyz\n", stderr: "" })
+}
+
+// Decode JSON values without sentinel collisions or truncating strings at NUL.
+pub fn test_json_values(ctx: *Context) {
+    let mem = ctx.mem
+    let root = json.decode(mem, `{"s":"A\u0000B","n":-2147483649,"x":null}`)
+    expect_equal(json.as_string(json.field(root, "s")), Some(str("A\0B")))
+    expect_equal(json.as_int(json.field(root, "n")), Some(-2147483649))
+    expect_equal(json.as_int(json.decode(mem, "9223372036854775807")), Some(9223372036854775807))
+    expect_equal(json.as_int(json.decode(mem, "-9223372036854775808")), Some(-9223372036854775808))
+    for input in ["9223372036854775808", "-9223372036854775809", "1e2", "0.0", "\"2\"", "null", "true", "[]"] {
+        expect_equal(json.as_int(json.decode(mem, str(input))), None)
+    }
+    expect_equal(json.as_string(json.field(root, "x")), None)
+    expect_equal(json.as_int(json.field(root, "missing")), None)
+    expect_equal(json.as_string(json.field(root, "missing")), None)
+}

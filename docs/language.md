@@ -115,8 +115,8 @@ In `fn square(n) = n * n`, `square` is the name of the function and `n`
 is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
 
 - Start a name with a letter or `_`. You can add digits, as in `side2`.
-  Jihoop and Jihoop Script use Unicode 18 `XID_Start` plus `_`, then
-  `XID_Continue`. Both exclude default-ignorable characters such as
+  Jihoop uses Unicode 18 `XID_Start` plus `_`, then
+  `XID_Continue`. It excludes default-ignorable characters such as
   zero-width joiners. Names are case-sensitive and keep their exact
   spelling without Unicode normalization. These rules also apply to
   cubical declarations.

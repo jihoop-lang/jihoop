@@ -12,11 +12,14 @@ button.onclick = () => {
   try { localStorage.setItem('jihoop-theme', root.dataset.theme) } catch {}
 }
 
-for (const link of document.querySelectorAll('.folio-locale, .folio-brand, .try, a[href^="https://jihoop-lang.github.io/jihoop/?example="]')) {
-  if (link.search.startsWith('?example=')) {
+for (const link of document.querySelectorAll('.folio-locale, .folio-brand, .try, a[href^="https://jihoop-lang.github.io/jihoop/?"]')) {
+  if (link.search.startsWith('?example=') || link.search.startsWith('?lang=')) {
     const target = new URL(document.querySelector('.try').href)
     target.search = link.search
+    if (link.hash) target.hash = link.hash
     link.href = target.href
+    // Explicit language links apply to this visit without saving a preference.
+    if (target.searchParams.has('lang')) continue
   }
   link.addEventListener('click', () => {
     // The homepage has one URL for both languages, including its playground.
@@ -39,7 +42,7 @@ function followBookmark() {
       location.replace(ko ? '#jihoop-커널' : '#jihoop-kernel')
     } else if (id === (ko ? '수학' : 'mathematics')) move('')
   } else if (page === 'api.md') {
-    if (id === 'stdscript') move('api/', 'jihoop-script')
+    if (id === 'stdscript') location.replace('../script/' + location.search + location.hash)
     if (id.startsWith('libmath') || id === (ko ? '증명-찾기' : 'finding-proofs')) move('api/')
   } else if (page === 'bootstrap.md' && id === (ko ? '독립적인-수학-검증' : 'independent-mathematical-checks')) {
     move('tests/')

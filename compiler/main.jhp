@@ -21,13 +21,20 @@ include "format.jhp"
 include "migrate.jhp"
 include "cubical/export.jhp"
 include "c/driver.jhp"
+include "project_driver.jhp"
+include "project_items.jhp"
+include "tasks.jhp"
+include "project_tests.jhp"
+include "tools/main.jhp"
 
 include "usage.jhp"
 
 type Command = Help | Version | Doc | Search | Packages | Check | Dump | Run | Build | Invalid
 
-fn script_extension(path: *u8) -> bool {
-    return has_suffix(path, ".jhps")
+fn reject_legacy_script(path: *u8, ko: bool) {
+    if path == null || !has_suffix(path, ".jhps") { return }
+    fatal(if ko { ".jhps 파일은 지원하지 않습니다. Jihoop 코드를 .jhp 파일에 작성하고 'jihoop run'으로 실행하세요." }
+        else { ".jhps files are no longer supported. Write Jihoop code in a .jhp file and use 'jihoop run'." })
 }
 
 fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Command {
@@ -37,9 +44,7 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
     if argc >= 2 && equal(argv[1], "search") { return Command.Search }
     if argc < 2 { return Command.Invalid }
     let cmd = argv[1]
-    if equal(cmd, "-c") || equal(cmd, "-") || script_extension(cmd) {
-        fatal("use jihoop-script for scripts (https://jihoop-lang.github.io/jihoop-script/)")
-    }
+    reject_legacy_script(cmd, false)
     if package_command(cmd) { return Command.Packages }
     cc.translate = equal(cmd, "translate-c")
     let is_cc = equal(cmd, "cc") || cc.translate
@@ -176,6 +181,7 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
             if i < 0 { return Command.Invalid }
         }
     }
+    reject_legacy_script(opt.path, opt.guidance == advice.KO)
     if project_entry && opt.path != null { return Command.Invalid }
     let has_c = cc.files != null || cc.binaries != null
     if snippet && (opt.incremental || has_c || cc.object || cc.flags != null || cc.standard != 0) {
@@ -234,14 +240,11 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
         if equal(cmd, "check") { check_snippet(a, opt); }
     } else if has_c && opt.path == null && !project_entry {
         opt.path = if cc.files != null { cc.files.path } else { cc.binaries.path }
-        opt.project = alloc_one(Project, a)
-        opt.project.mem = a
-        opt.project.env = argv + argc + 1
-        opt.project.offline = true
+        opt.project = new_project(a, argv + argc + 1, true)
         cc.standalone = true
     } else if !opt.incremental && !prepare_input(a, opt, argv + argc + 1, null) { return Command.Invalid }
     if is_cc { return if opt.library { Command.Check } else { Command.Build } }
-    if opt.path != null && script_extension(opt.path) { fatal("use jihoop-script for .jhps files") }
+    reject_legacy_script(opt.path, opt.guidance == advice.KO)
     if opt.incremental { return Command.Check }
     if equal(cmd, "build") { return Command.Build }
     if equal(cmd, "check") { return Command.Check }
@@ -251,6 +254,17 @@ fn options(a: *Arena, opt: *Options, cc: *COptions, argc: i64, argv: **u8) -> Co
 }
 
 fn main(argc: i64, argv: **u8) -> i64 {
+    if argc > 1 && equal(argv[1], "-C") {
+        if argc < 4 { put(2, "usage: jihoop -C DIR COMMAND [ARG ...]\n"); return 2 }
+        if !enter_directory(argv[2]) { return 1 }
+        // Keep the null terminator and the environment following argv in place.
+        argv[2] = argv[0]
+        return dispatch(argc - 2, argv + 2)
+    }
+    dispatch(argc, argv)
+}
+
+fn dispatch(argc: i64, argv: **u8) -> i64 {
     if argc == 1 { first_steps(2, false); return 2 }
     if equal(argv[1], "help") || equal(argv[1], "-h") { return show_help(argc, argv) }
     if argc == 3 && equal(argv[2], "--help") && command_usage(1, argv[1], false) { return 0 }
@@ -258,6 +272,26 @@ fn main(argc: i64, argv: **u8) -> i64 {
         command_usage(1, argv[1], equal(argv[2], "--ko")) { return 0 }
     if argc >= 2 && equal(argv[1], "fmt") { return format_command(argc, argv) }
     let a = arena()
+    if equal(argv[1], "-") || equal(argv[1], "-e") || equal(argv[1], "-c") ||
+        (argv[1][0] != '-' && (has_suffix(argv[1], ".jhp") || shebang_script(argv[1]))) {
+        let result = run_file(a, argc, argv)
+        release(a)
+        return result
+    }
+    if equal(argv[1], "build") || equal(argv[1], "ci") {
+        let result = task_command(a, argc, argv)
+        if result >= 0 { release(a); return result }
+    }
+    if equal(argv[1], "test") {
+        let result = native_test_command(a, argc, argv)
+        release(a)
+        return result
+    }
+    if tool_command(argv[1]) {
+        let result = manage_tools(a, argv + argc + 1, argc, argv)
+        release(a)
+        return result
+    }
     if equal(argv[1], "migrate") {
         let status = migrate_command(a, argc, argv)
         release(a)
@@ -285,7 +319,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
         return result
     }
     if (argc == 2 || (argc == 3 && equal(argv[2], "--stdio"))) && equal(argv[1], "lsp") {
-        let result = lsp.serve(a, argv + argc + 1, false)
+        let result = lsp.serve(a, argv + argc + 1)
         release(a)
         return result
     }
@@ -362,7 +396,9 @@ fn main(argc: i64, argv: **u8) -> i64 {
         }
         Dump => dump_core(compile_sources(a, opt, cc, false))
         Run => {
-            execute(a, cc_generate(compile_sources(a, opt, cc, false), cc), argc, argv, opt)
+            let image = cc_generate(compile_sources(a, opt, cc, false), cc)
+            if cc.standalone { execute(a, image, argc, argv, opt) }
+            else { run_source(a, image, argc, argv, opt) }
         }
         Build => {
             let c = compile_sources(a, opt, cc, false)

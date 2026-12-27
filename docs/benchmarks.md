@@ -10,7 +10,7 @@ twice, removing only its verification annotations for the control.
 **The two optimized executables matched byte for byte.** The
 `search-replay/erasure` test also checks this on AArch64 and WASI.
 
-On 22 December 2026 we ran the [benchmark](../bench/verification.jhps)
+On 22 December 2026 we ran the [benchmark](../bench/verification.jhp)
 on x86-64 Linux, pinned to CPU 4 of an AMD Ryzen 5 7600. The table gives
 whole-process medians from [24 trials](../bench/results/0.12.0/search-cpu4.json)
 after two warmups. Trial order alternated. Both checks include the driver
@@ -30,12 +30,14 @@ The two runtime figures measure the same machine code. Their small
 difference illustrates run-to-run variation. The executable retains
 ordinary slice checks. Callers must still supply sorted input.
 
-With Jihoop Script and its standard library on Linux, choose a CPU
-available to the process and run from the repository root.
+On x86-64 Linux, choose an allowed CPU or omit `--cpu` for automatic
+selection. Run these commands from the repository root with `taskset`
+and `sha256sum` on your path.
 
 ```sh
-jbuild build jproof
-jihoop-script bench/verification.jhps --cpu 4 --repeats 24 --json out/search.json
+./bootstrap/stage1
+out/jihoop build jproof
+out/jihoop bench/verification.jhp -- --cpu 4 --repeats 24 --json out/search.json
 ```
 
 ## Comparing 0.7.0 with optimized C
@@ -138,7 +140,7 @@ and checksums](../bench/results/0.7.0/throughput-cpu4.json).
 
 ## Procedure
 
-[The runner](../bench/run.jhps) builds the four binaries once, pins itself
+[The runner](../bench/run.jhp) builds the four binaries once, pins itself
 and its children to one logical CPU, and passes the case number, input
 size and seed at runtime. It checks inputs of size 0, 3 and 17, warms up
 each binary on the measured input, then checks the exact signed 64-bit
@@ -179,7 +181,7 @@ comparison above has a different run order and its own samples.
 
 ## Linux runtime
 
-[The runtime benchmark](../bench/runtime.jhps) uses the library functions
+[The runtime benchmark](../bench/runtime.jhp) uses the library functions
 `os_id`, `os_write`, `os_map` and `os_unmap`. The two runs used
 [24 pairs on CPU 4](../bench/results/0.7.0/runtime-cpu4.json) and
 [12 pairs on CPU 2](../bench/results/0.7.0/runtime-cpu2.json).
@@ -209,7 +211,7 @@ Times are medians per operation. Native uses `-O3 -march=native`.
 
 ## Compiler performance
 
-[The compiler benchmark](../bench/selfhost.jhps) builds each compiler
+[The compiler benchmark](../bench/selfhost.jhp) builds each compiler
 with `-O3 -march=native` and verifies a byte-identical self-build.
 Each pair processes the same source and library from the earlier revision.
 The first three rows compare releases on the [v0.6.0 tree](../bench/results/0.7.0/selfhost-v0.6.0-cpu4.json).
@@ -235,7 +237,7 @@ own sources' changes. The output column above uses fixed inputs.
 
 ## Reproduce
 
-Use a current checkout with Git history, Jihoop Script, taskset and GCC on x86-64 Linux.
+Use a current checkout with Git history, `taskset`, `sha256sum` and GCC on x86-64 Linux.
 The commands below measure the current tree. For the historical results, use the
 original runner at v0.7.0. The current [batch helper](../bench/batch.jhp) uses
 fork, exec and wait, so compare both revisions in the same run.
@@ -245,31 +247,31 @@ sources before timing. The [raw reports](../bench/results/0.7.0/) include
 all samples. [Earlier measurements](../bench/results/) remain available.
 
 ```sh
-jbuild build bootstrap
+./bootstrap/stage1
 prev=out/perf/previous-0.7.0
 tag=out/perf/tag-0.6.0
 mkdir -p "$prev" "$tag"
 git archive 65e0576 compiler lib bootstrap bench | tar -xf - -C "$prev"
 git archive v0.6.0 compiler lib bootstrap bench | tar -xf - -C "$tag"
 for tree in "$prev" "$tag"; do
-    cp build.jbuild "$tree/"
-    jbuild -C "$tree" build bootstrap
+    (cd "$tree" && mkdir -p out && ./bootstrap/stage1 "$(uname -m)" out && mv out/stage1 out/jihoop)
 done
 for suite in kernels throughput; do
-    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
+    out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"
-    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
+    out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 48 --seed 424242 --pair native --json "out/$suite-native.json"
-    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
+    out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --pair O3 --json "out/$suite-O3.json"
 done
-jihoop-script bench/runtime.jhps "$prev" --cpu 4 --repeats 24 --json out/runtime.json
-jihoop-script bench/selfhost.jhps "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
-jihoop-script bench/selfhost.jhps "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
+out/jihoop bench/runtime.jhp -- "$prev" --cpu 4 --repeats 24 --json out/runtime.json
+out/jihoop bench/selfhost.jhp -- "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
+out/jihoop bench/selfhost.jhp -- "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
 ```
 
 For CPU 2 use `--cpu 2`, halve all repeat counts and use seed 20261216
-for `bench/run.jhps`. Use distinct output names to keep both sets. To try
-just the current compiler, run `jihoop-script bench/run.jhps --quick` or add
-`--suite throughput`. Quick runs use smaller inputs and replace the
-earlier compiler with the default `-O0` build.
+for `bench/run.jhp`. Use distinct output names to keep both sets. To try
+just the current compiler, run `out/jihoop bench/run.jhp -- --quick` or add
+`--suite throughput`. Quick runs use smaller inputs. Without a baseline, the
+default `-O0` build takes the place of the earlier compiler. Add
+`--only fib stream` to select workloads or `--help` to list options.

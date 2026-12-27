@@ -77,7 +77,7 @@ bytes, undoing a variable rotation, averaging without losing the carry
 and saturating addition with a checked call.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --bv-proof out/words.jbv examples/verified_bits.jhp
 out/jproof out/words.jbv
 out/jihoop run -O3 examples/verified_bits.jhp
@@ -223,8 +223,8 @@ leading-zero and terminator checks pass. The verifier checks each
 known array position directly. For a branch that contradicts a single
 earlier bound, it replays the two inequalities before trying elimination.
 
-Run `jbuild test decimal-proof` to replay the verification conditions
-against the exported Core. A [Script check](../testing/decimal.jhps)
+Run `jihoop test decimal_proof` to replay the verification conditions
+against the exported Core. A [Jihoop test](../testing/decimal.jhp)
 compares that same model with the [formatter](../lib/std/bytes.jhp)
 at `-O0` and `-O3` on Linux x86-64 and AArch64, macOS, Windows and Wasm.
 It checks initialization, a digit step with arbitrary live words, both
@@ -279,7 +279,7 @@ the same rule for a cycle with eight lanes at stride five. Each signed
 tick has a unique decomposition `tick == 5 * lane + 8 * offset` with
 `0 <= lane && lane < 8`. The equation is mathematical. To test a proposed
 schedule without overflowing, `scheduled` compares both components with
-the output of `locate`. Run `jbuild test integer-congruence/interleave`
+the output of `locate`. Run `jihoop test integer_congruence/interleave`
 to check the theorems and independently replay the arithmetic and Core
 certificates.
 
@@ -305,7 +305,7 @@ order on success. `complete` rules out failure whenever **any** nonnegative
 mathematical counts fit. It uses `certificate(pack)` and two cuts even
 for an interval of excluded sizes, such as 8 through 9. The other theorems
 show that 16 is impossible and every signed input from 17 up is feasible.
-Run `jbuild test integer-gaps/pack` to execute the example and replay
+Run `jihoop test integer_gaps/pack` to execute the example and replay
 the linear proofs, the Core obligations and all six cubical theorems.
 
 Try bundles of 7, 11 and 13 for an order of 23. This time the checker
@@ -324,7 +324,7 @@ theorem noTwentyThree(x: MathInt, y: MathInt, z: MathInt,
 }
 ```
 
-Run `jbuild test integer-gaps/paired` to replay the three cuts for
+Run `jihoop test integer_gaps/paired` to replay the three cuts for
 contracts and theorems. The same test covers a shifted origin, signed
 endpoints and larger gaps such as 565 for bundles of 31, 47 and 61.
 
@@ -343,7 +343,7 @@ theorem stockLimit(x: MathInt, y: MathInt, z: MathInt,
 ```
 
 Increase the limit on `x` to two and `(2, 0, 1)` fills the order.
-Run `jbuild test integer-gaps/bounded gap-errors/more-stock` to
+Run `jihoop test integer_gaps/bounded gap_errors/more_stock` to
 check the proof and the counterexample.
 
 One rounding step can also give the next step a tighter bound.
@@ -364,7 +364,7 @@ theorem limited(x: MathInt, y: MathInt, z: MathInt,
 ```
 
 An eighth bundle of five brings the order within reach at `(6, 8, 4)`.
-Run `jbuild test integer-gaps/narrowing gap-errors/eighth` to see both
+Run `jihoop test integer_gaps/narrowing gap_errors/eighth` to see both
 outcomes. `integer-gaps/stock` checks all orders from 690 through 749
 against enumeration at both stock limits.
 
@@ -500,7 +500,7 @@ from 0 through 13. To refute `-x + 129*y - 127*z != 1077`, it
 can try `y = 9` and `z = 0` and solve for `x = 84`. This final
 attempt tries at most 4,096 combinations of the other variables.
 It discards fractional roots and values outside `i64`, then checks
-the whole path again. Run `jbuild test counterexamples/wide-first`
+the whole path again. Run `jihoop test counterexamples/wide_first`
 to reproduce the diagnostic.
 
 This diagnostic search cannot turn a failed verification into a success. A possible

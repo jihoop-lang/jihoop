@@ -1,0 +1,205 @@
+import "../../testing/fixtures.jhp" *
+
+fn check(ctx: *Context, source: str, code: i64, stderr: Match) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), source)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        code, exact(""), stderr)
+}
+
+// A writable parameter needs separation from every other slice
+pub fn test_missing(ctx: *Context) {
+    check(ctx, `verified fn f(d:[var]i64, a:[]i64, b:[]i64)
+    requires disjoint(d,a) ensures true {}`,
+        1, includes("requires disjoint"))
+}
+
+// A view cannot supply both sides of its own separation proof
+pub fn test_self(ctx: *Context) {
+    check(ctx, `verified fn f(d:[var]i64, a:[]i64)
+    requires disjoint(d,d) ensures true {}`,
+        1, includes("two different slices"))
+}
+
+// Reversing a pair does not establish a second permission
+pub fn test_duplicate(ctx: *Context) {
+    check(ctx, `verified fn f(d:[var]i64, a:[]i64)
+    requires disjoint(d,a) requires disjoint(a,d) ensures true {}`,
+        1, includes("duplicate disjoint"))
+}
+
+// Keep single-cell and contiguous permissions distinct
+pub fn test_mixed(ctx: *Context) {
+    check(ctx, `verified fn f(d:[var]i64, p:*i64)
+    requires owns(p) ensures true {}`,
+        1, includes("cannot mix slices with pointer permissions"))
+}
+
+// Reject an aliased call even after copying the view to another variable
+pub fn test_alias(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn bad(a:[var]i64) ensures true { let b:[]i64 = a; copy(a,b) }`,
+        1, includes("call requires disjoint slices"))
+}
+
+// A writable borrow alone does not prove matching extents
+pub fn test_length(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn bad(d:[var]i64,s:[]i64) requires disjoint(d,s) ensures true { copy(d,s) }`,
+        1, includes("could not prove precondition of copy"))
+}
+
+// Prove range bounds for every observed slice
+pub fn test_second_range(ctx: *Context) {
+    check(ctx, `verified fn f(a:[]i64,b:[]i64)
+    ensures forall(i,0,a.len,a[i] == a[i] && b[i] == b[i]) {}`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// A range using only the second operand may exceed the first length
+pub fn test_shorter(ctx: *Context) {
+    check(ctx, `verified fn f(a:[]i64,b:[]i64)
+    requires a.len == 0 && b.len > 0
+    ensures forall(i,0,b.len,b[i] == old(b[i])) {}`,
+        0, exact(""))
+}
+
+// Sorting one input never establishes sortedness of the other
+pub fn test_order(ctx: *Context) {
+    check(ctx, `import std.verified.search { binary_search }
+verified fn f(a:[]i64,b:[]i64) -> i64 requires sorted(a) ensures true { binary_search(b,1) }`,
+        1, includes("callee needs a sorted input slice"))
+}
+
+// Instantiate only the relevant read-only clause
+pub fn test_read(ctx: *Context) {
+    check(ctx, `verified fn read(a:[]i64,b:[]i64) -> i64
+    requires a.len > 0 && b.len > 0
+    requires forall(i,0,a.len,a[i] < 0)
+    requires forall(i,0,b.len,b[i] > 0)
+    ensures result > 0 { b[0] }`,
+        0, exact(""))
+}
+
+// Apply a three-way relation to previously loaded words at one affine index
+pub fn test_matched(ctx: *Context) {
+    check(ctx, `verified fn read(a:[]i64,b:[]i64,c:[]i64,j:i64) -> i64
+    requires a.len == b.len && b.len == c.len && 0 <= j && j < a.len
+    requires forall(i,0,a.len,a[i]+b[i] == c[i])
+    ensures result == 0 {
+    let x = b[j]
+    let y = a[j+0]
+    let z = c[j]
+    x+y-z
+}`,
+        0, exact(""))
+}
+
+// A pointwise sum at each index gives no bound on a crossed pair
+pub fn test_shifted_read(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[]i64,b:[]i64) -> i64
+    requires a.len == 2 && b.len == 2
+    requires forall(i,0,2,a[i]+b[i] == 0)
+    ensures result == 0 { a[0]+b[1] }`,
+        1, includes("possible i64 underflow"))
+}
+
+// An upper bound on the true sum does not exclude underflow
+pub fn test_missing_lower(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[]i64,b:[]i64) -> i64
+    requires a.len == 2 && b.len == 2
+    requires forall(i,0,2,a[i]+b[i] <= 9223372036854775807)
+    ensures true { a[0]+b[0] }`,
+        1, includes("possible i64 underflow"))
+}
+
+// Never reuse a relation on a mutable actual after an immutable call
+pub fn test_overwritten(ctx: *Context) {
+    check(ctx, `verified fn same(a:[]i64,b:[]i64)
+    requires a.len == b.len requires forall(i,0,a.len,a[i] == b[i])
+    ensures forall(i,0,a.len,old(a[i]) == b[i]) {}
+verified fn bad(a:[var]i64,b:[]i64) -> i64
+    requires disjoint(a,b)
+    requires a.len == b.len && a.len > 0 requires forall(i,0,a.len,a[i] == b[i])
+    ensures result == 0 {
+    same(a,b)
+    a[0] = 1
+    a[0] - b[0]
+}`,
+        1, includes("possible i64 underflow"))
+}
+
+// A property of the first immutable view does not transfer to the second
+pub fn test_leaked_read(ctx: *Context) {
+    check(ctx, `verified fn read(a:[]i64,b:[]i64) -> i64
+    requires a.len > 0 && b.len > 0
+    requires forall(i,0,a.len,a[i] < 0)
+    ensures result < 0 { b[0] }`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// Do not retain an old destination word after a call
+pub fn test_stale(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn stale(s:[]i64,d:[var]i64)
+    requires s.len == d.len requires disjoint(s,d)
+    ensures forall(i,0,d.len,d[i] == old(d[i])) { copy(d,s) }`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// Track two writable bases and both snapshots independently
+pub fn test_swapped(ctx: *Context) {
+    check(ctx, `verified fn swap(a:[var]i64,b:[var]i64)
+    requires disjoint(a,b) requires a.len == 1 && b.len == 1
+    ensures forall(i,0,1,a[i] == old(b[i]) && b[i] == old(a[i]))
+    { let x = a[0]; a[0] = b[0]; b[0] = x }`,
+        0, exact(""))
+}
+
+// A change before the loop is visible to its entry snapshot
+pub fn test_entry(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64) requires a.len > 0 ensures true {
+    a[0] = 1
+    var i = 0
+    while i < a.len
+        invariant forall(k,i,a.len,a[k] == old(a[k]))
+        decreases a.len-i {
+        i += 1
+    }
+}`,
+        1, includes("loop invariant not established"))
+}
+
+// A loop local has no function-entry snapshot
+pub fn test_local_snapshot(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64) ensures true {
+    var i = 0
+    while i < a.len invariant i >= old(i) decreases a.len-i { i += 1 }
+}`,
+        1, includes("old in a loop needs a slice subscript"))
+}
+
+// A loop cannot substitute the destination itself for the source
+pub fn test_wrong_copy(ctx: *Context) {
+    check(ctx, `verified fn f(d:[var]i64,s:[]i64)
+    requires disjoint(d,s) requires d.len == s.len
+    ensures forall(k,0,d.len,d[k] == s[k]) {
+    var i = 0
+    while i < d.len invariant forall(k,0,i,d[k] == s[k]) decreases d.len-i {
+        d[i] = d[i]
+        i += 1
+    }
+}`,
+        1, includes("loop invariant not preserved"))
+}
+
+// An in-place procedure has no result word
+pub fn test_no_result(ctx: *Context) {
+    check(ctx, "verified fn f(a:[var]i64) ensures result == 0 {}", 1, includes("expected an i64 value"))
+}
+
+// A procedure cannot furnish a signed scalar model
+pub fn test_scalar_model(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+def invalid: Int64 { int_model(copy) }`,
+        1, includes("cubical type mismatch"))
+}

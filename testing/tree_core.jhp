@@ -1,0 +1,469 @@
+// Symbolic single-layer semantics of balanced-tree Core. A subtree may be
+// opaque and empty. Only checked summaries inspect it. A recursive call
+// consumes a strict child and returns its abstract result. Every other
+// field read or write must name an exposed node.
+import std.arena { Arena, alloc_array, alloc_one }
+import std.task { Context }
+import std.testing { expect, fail }
+import std.vec
+import "collection_core.jhp" { Core, Edit, bodies, signature, function, label, number, slot, require }
+import "refinement.jhp" { helpers, check_body }
+
+pub type Word = Unset | Num(i64) | Key(str) | Ptr(str) | Field(str, i64) | Hole
+| Indexed(i64) | Numeric(i64) | Height(str)
+
+pub struct Node {
+    name: str, opaque: bool, key: Word, left: Word, right: Word, red: Word, height: Word
+}
+pub struct Order { key: str, direction: i64 }
+pub struct Machine {
+    code: Core, mem: *Arena, kind: str, operation: str
+    nodes: *vec.Vec(*Node), order: *vec.Vec(Order), fuel: i64
+    result: Word, used: bool, successor: bool, minimum: bool, unlink: bool
+    checked: bool, hit: i64, initial_root: Word, initial_tree: str
+    minimum_root: Word, minimum_tree: str, promoted: Word
+    called: str, argument: str, returned: *Machine
+}
+
+pub fn machine(code: Core, kind: str) -> *Machine {
+    let state = alloc_one(Machine, code.mem)
+    state.code = code
+    state.mem = code.mem
+    state.kind = kind
+    state.nodes = vec.new(*Node, code.mem)
+    state.order = vec.new(Order, code.mem)
+    state.fuel = 2048
+    state
+}
+
+pub fn order(s: *Machine, key: str, direction: i64) {
+    expect(direction >= -1 && direction <= 1)
+    vec.push(s.order, Order { key, direction })
+}
+
+pub fn direction(s: *Machine, key: str) -> i64 {
+    for item in vec.view(s.order) { if item.key == key { return item.direction } }
+    fail("comparison needs known values")
+    0
+}
+
+fn key(w: Word) -> str {
+    match w {
+        Key(k) => k
+        _ => { fail("expected a key"); str("") }
+    }
+}
+
+fn integer(w: Word) -> i64 {
+    match w {
+        Num(n) => n
+        _ => { fail("comparison needs known values"); 0 }
+    }
+}
+
+fn bit(w: Word) -> bool { w == Num(0) || w == Num(1) }
+
+fn find(s: *Machine, p: Word) -> *Node {
+    for n in vec.view(s.nodes) { if Ptr(n.name) == p { return n } }
+    null
+}
+
+fn exposed(s: *Machine, p: Word) -> bool {
+    let n = find(s, p)
+    n != null && !n.opaque
+}
+
+fn opaque(s: *Machine, p: Word) -> bool {
+    let n = find(s, p)
+    n != null && n.opaque
+}
+
+fn node(s: *Machine, p: Word) -> *Node {
+    let n = find(s, p)
+    require(n != null && !n.opaque, "access outside the exposed nodes")
+    n
+}
+
+fn fresh(s: *Machine, name: str) -> *Node {
+    expect(find(s, Ptr(name)) == null)
+    let n = alloc_one(Node, s.mem)
+    n.name = name
+    vec.push(s.nodes, n)
+    n
+}
+
+// AVL heights are n + delta. Subtract the same arbitrary n when comparing
+// heights. Red-black repairs never compare their symbolic tree heights.
+pub fn frame(s: *Machine, name: str, delta: i64) -> Word {
+    let n = fresh(s, name)
+    n.opaque = true
+    n.height = if s.kind == "AVL" { Indexed(delta) } else { Height(format(s.mem, f"height(eraseB({name}))")) }
+    Ptr(name)
+}
+
+fn height(s: *Machine, p: Word) -> Word {
+    if p == Num(0) { return Numeric(0) }
+    let n = find(s, p)
+    require(n != null && n.height != Unset, "unavailable height")
+    n.height
+}
+
+pub fn maximum(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+fn measured(s: *Machine, n: *Node) -> Word {
+    let a = height(s, n.left)
+    let b = height(s, n.right)
+    match a {
+        Indexed(x) => { match b { Indexed(y) => { return Indexed(1 + maximum(x, y)) }, _ => {} } }
+        Numeric(x) => { match b { Numeric(y) => { return Numeric(1 + maximum(x, y)) }, _ => {} } }
+        Height(x) => { match b { Height(y) => { return Height(format(s.mem, f"s(maximum({x},{y}))")) }, _ => {} } }
+        _ => {}
+    }
+    fail("incompatible child heights")
+    Unset
+}
+
+fn known(s: *Machine, p: Word) -> bool {
+    if p == Num(0) { return true }
+    let n = find(s, p)
+    n != null && n.height != Unset
+}
+
+pub fn expose(s: *Machine, name: str, k: str, left: Word, right: Word, red: i64) -> Word {
+    let n = fresh(s, name)
+    n.key = Key(k)
+    n.left = left
+    n.right = right
+    n.red = Num(red)
+    // A hole stands for the child consumed by the induction step. Its
+    // parent must recompute its cached height before returning.
+    if s.kind != "lookup" && !s.unlink && known(s, left) && known(s, right) {
+        n.height = measured(s, n)
+    }
+    Ptr(name)
+}
+
+fn field(s: *Machine, address: Word, width: i64) -> *Word {
+    var p = address
+    var offset = 0
+    match address {
+        Field(name, delta) => { p = Ptr(name); offset = delta }
+        _ => {}
+    }
+    let n = node(s, p)
+    if offset == 32 && width == 1 { return &n.red }
+    expect(width == 8)
+    if offset == 0 { return &n.key }
+    if offset == 8 { return &n.left }
+    if offset == 16 { return &n.right }
+    expect(offset == 24)
+    &n.height
+}
+
+fn nonempty(s: *Machine, a: Word) -> bool {
+    if exposed(s, a) || (a == Hole && s.successor && !s.used) || (s.operation == "minimum" && a == Ptr("l")) {
+        return true
+    }
+    if s.kind == "AVL" && opaque(s, a) {
+        match height(s, a) { Indexed(n) => { return n > 0 }, _ => {} }
+    }
+    false
+}
+
+fn difference(a: Word, b: Word) -> i64 {
+    match a {
+        Indexed(x) => { match b { Indexed(y) => { return x - y }, _ => {} } }
+        _ => {}
+    }
+    fail("expected two indexed heights")
+    0
+}
+
+fn compare(s: *Machine, op: str, a: Word, b: Word) -> Word {
+    var relation = 0
+    if a == Key("query") {
+        relation = direction(s, key(b))
+    } else if b == Num(0) && (op == "eq" || op == "ne") && nonempty(s, a) {
+        relation = 1
+    } else {
+        match a {
+            Indexed(_) => { relation = difference(a, b) }
+            _ => { relation = integer(a) - integer(b) }
+        }
+    }
+    expect(op == "eq" || op == "ne" || op == "lt" || op == "gt")
+    if (op == "eq" && relation == 0) || (op == "ne" && relation != 0) ||
+        (op == "lt" && relation < 0) || (op == "gt" && relation > 0) { Num(1) } else { Num(0) }
+}
+
+fn helper(s: *Machine, name: str, args: []Word) -> Word {
+    let p = args[0]
+    if name == "height" { return height(s, p) }
+    if name == "red" { return if p == Num(0) || opaque(s, p) { Num(0) } else { node(s, p).red } }
+    if name == "refresh" {
+        let n = node(s, p)
+        n.height = measured(s, n)
+        return p
+    }
+    expect(name == "leaf" && p == Key("arena") && args[1] == Key("query") && bit(args[2]))
+    expose(s, "fresh", "query", Num(0), Num(0), integer(args[2]))
+}
+
+fn seen(visited: *vec.Vec(Word), p: Word) -> bool {
+    for v in vec.view(visited) { if p == v { return true } }
+    false
+}
+
+fn visit(s: *Machine, p: Word, before: bool, visited: *vec.Vec(Word)) -> str {
+    if p == Hole && before { return visit(s, s.result, true, visited) }
+    if p == Num(0) { return "empty" }
+    require(!seen(visited, p), "cycle or duplicated ownership")
+    vec.push(visited, p)
+    let n = find(s, p)
+    expect(n != null)
+    if n.opaque {
+        if s.kind == "AVL" { return format(s.mem, f"eraseA({n.name})") }
+        return format(s.mem, f"eraseB({n.name})")
+    }
+    let left = visit(s, n.left, before, visited)
+    let right = visit(s, n.right, before, visited)
+    if !before { require(n.height == measured(s, n), "incorrect cached height") }
+    expect(bit(n.red))
+    let color: str = if n.red == Num(1) { "true" } else { "false" }
+    var k = if n.key == Key("query") { str("k") } else { key(n.key) }
+    if before && s.successor && p == Ptr("root") { k = "successor" }
+    format(s.mem, f"node({color},{left},{k},{right})")
+}
+
+// A complete traversal must visit every remaining node exactly once.
+// Before a repair, plug the recursive result into the hole.
+pub fn reify(s: *Machine, root: Word, before: bool) -> str {
+    let visited = vec.new(Word, s.mem)
+    let tree = visit(s, root, before, visited)
+    if s.unlink {
+        require(!seen(visited, Ptr("root")) && exposed(s, Ptr("root")), "removed root still reachable")
+        vec.push(visited, Ptr("root"))
+    }
+    require(visited.len == s.nodes.len, "lost subtree or node")
+    tree
+}
+
+// Top-down deletion can rotate before recursion. Consume the precise
+// child present at the call and preserve only the untouched frame.
+fn remove_call(s: *Machine, p: Word, k: Word) -> Word {
+    require(!s.used && s.result != Unset && exposed(s, p), "invalid red-black child")
+    require(s.operation != "rb_erase" || (s.checked && s.hit == 1), "unchecked remove_known")
+    require(s.minimum == s.successor, "missing successor lookup")
+    let consumed = vec.new(Word, s.mem)
+    let child = visit(s, p, false, consumed)
+    if s.operation == "remove_known" {
+        require(consumed.len < s.nodes.len, "deletion must descend to a strict child")
+    }
+    if s.successor {
+        require(s.minimum_root == p && s.minimum_tree == child, "minimum of a different child")
+        require(k == s.promoted, "invalid successor argument")
+    } else { require(k == Key("query"), "invalid deletion key") }
+    s.called = child
+    s.argument = if k == Key("query") { str("k") } else { key(k) }
+    let kept = vec.new(*Node, s.mem)
+    for n in vec.view(s.nodes) { if !seen(consumed, Ptr(n.name)) { vec.push(kept, n) } }
+    for n in vec.view(s.returned.nodes) {
+        require(find(s, Ptr(n.name)) == null, "recursive result aliases its context")
+        vec.push(kept, n)
+    }
+    s.nodes = kept
+    s.used = true
+    s.result
+}
+
+fn execute(s: *Machine, name: str, args: []Word, depth: i64) -> Word {
+    let f = function(s.code, name)
+    expect(depth < 16 && args.len == f.sig.count)
+    if name == "height" || name == "red" || name == "refresh" || name == "leaf" { return helper(s, name, args) }
+    require(name != "rb_erase" || depth == 0, "wrong recursive operation")
+    if name == "contains" && depth > 0 {
+        require(depth == 1 && s.operation == "rb_erase" && !s.checked && !s.used &&
+            args[0] == s.initial_root && args[1] == Key("query") && reify(s, args[0], false) == s.initial_tree,
+            "invalid membership guard")
+        s.checked = true
+        return Num(s.hit)
+    }
+    if name == "minimum" && depth > 0 {
+        require(depth == 1 && s.successor && !s.used && !s.minimum, "invalid successor source")
+        s.minimum = true
+        if s.operation == "remove_known" {
+            require(exposed(s, args[0]), "invalid successor source")
+            s.minimum_root = args[0]
+            s.minimum_tree = visit(s, args[0], false, vec.new(Word, s.mem))
+            s.promoted = Key(format(s.mem, f"leftmost({s.minimum_tree},z)"))
+            return s.promoted
+        }
+        require(s.operation == "avl_erase" && args[0] == Hole, "invalid successor source")
+        return Key("successor")
+    }
+    if name == "remove_known" && depth > 0 {
+        require(depth == 1 && (s.operation == "remove_known" || s.operation == "rb_erase"), "wrong recursive operation")
+        return remove_call(s, args[0], args[1])
+    }
+    if name == "avl_erase" && args[0] == Hole {
+        require(s.operation == "avl_erase", "wrong recursive operation")
+        let expected = if s.successor { Key("successor") } else { Key("query") }
+        require(!s.used && args[1] == expected && s.result != Unset && s.minimum == s.successor, "invalid deletion frame")
+        s.used = true
+        return s.result
+    }
+    if (name == "avl_insert" || name == "put") && args[1] == Hole {
+        let expected = if s.operation == "rb_insert" { str("put") } else { s.operation }
+        require(name == expected, "wrong recursive operation")
+        require(!s.used && args[0] == Key("arena") && args[2] == Key("query") && s.result != Unset,
+            "invalid recursive frame")
+        s.used = true
+        return s.result
+    }
+    var reg = slice_from(alloc_array(Word, s.mem, 256), 256)
+    for i, value in args { reg[i] = value }
+    var pc = 0
+    while pc < f.code.len {
+        s.fuel -= 1
+        expect(s.fuel > 0)
+        let w = f.code[pc]
+        pc += 1
+        if w[0] == "label" {
+            if (name == "contains" || name == "minimum") && w[1] == "L0" {
+                // Only these registers are guaranteed live across a back edge.
+                expect(pc == 2)
+                let saved = reg
+                reg = slice_from(alloc_array(Word, s.mem, 256), 256)
+                reg[1] = saved[1]
+                if name == "contains" {
+                    expect(f.body[0] == "%2 = copy %0 1")
+                    reg[2] = saved[2]
+                } else { expect(f.body[0] == "%1 = copy %0 1") }
+            }
+        } else if w[0] == "unless" || w[0] == "jump" {
+            if w[0] == "unless" {
+                expect(w.len == 3 && bit(reg[slot(w[1])]))
+                if reg[slot(w[1])] == Num(1) { continue }
+            } else { expect(w.len == 2) }
+            let target = label(f, w[w.len - 1])
+            if target < pc {
+                if name == "minimum" {
+                    require(target == 1 && f.body[1] == "label L0" && reg[1] == Ptr("l"), "minimum must descend left")
+                    return reg[1]
+                }
+                require(name == "contains" && f.body[1] == "label L0" && target == 1 &&
+                    reg[1] == Key("query") && opaque(s, reg[2]), "loop must descend to a strict child")
+                return reg[2]
+            }
+            pc = target
+        } else if w[0] == "return" {
+            expect(w.len == 3)
+            if f.sig.result == "()" { expect(w[2] == "0"); return Unset }
+            expect(w[2] == "1")
+            let value = reg[slot(w[1])]
+            if name == "contains" { require(bit(value), "lookup must return a Boolean") }
+            if name == "minimum" { require(value == Key("x"), "minimum must return a key") }
+            return value
+        } else if w[0] == "store" {
+            require(s.kind != "lookup" && w.len == 4, "read-only lookup")
+            let address = reg[slot(w[2])]
+            let value = reg[slot(w[1])]
+            let dest = field(s, address, number(w[3]))
+            match address {
+                Ptr(_) => {
+                    require(s.minimum && !s.used && address == Ptr("root") &&
+                        ((name == "avl_erase" && value == Key("successor")) ||
+                            (name == "remove_known" && value == s.promoted)), "unverified successor store")
+                }
+                Field(_, offset) => require(offset == 8 || offset == 16 || offset == 32, "unverified store")
+                _ => fail("invalid tree store")
+            }
+            *dest = value
+        } else if w[0] == "call" || w[2] == "call" {
+            let call = if w[0] == "call" { w } else { w[2..] }
+            expect(call.len == 4 && s.kind != "lookup")
+            let first = slot(call[2])
+            let result = execute(s, call[1], reg[first..first + number(call[3])], depth + 1)
+            if w[0] == "call" { expect(result == Unset) }
+            else { expect(w[1] == "=" && result != Unset); reg[slot(w[0])] = result }
+        } else {
+            expect(w[1] == "=")
+            let op = w[2]
+            let dst = slot(w[0])
+            if op == "const" {
+                expect(w.len == 4)
+                reg[dst] = Num(number(w[3]))
+                continue
+            }
+            expect(w.len == 5)
+            let a = reg[slot(w[3])]
+            expect(a != Unset)
+            if op == "copy" { expect(w[4] == "1"); reg[dst] = a }
+            else if op == "load" { reg[dst] = *field(s, a, number(w[4])) }
+            else {
+                let b = reg[slot(w[4])]
+                if op == "add" {
+                    require(s.operation != "rb_erase" || s.checked, "missing membership guard")
+                    require(exposed(s, a) && (b == Num(8) || b == Num(16) || b == Num(24) || b == Num(32)),
+                        "invalid node field address")
+                    reg[dst] = Field(node(s, a).name, integer(b))
+                } else if op == "sub" { reg[dst] = Num(difference(a, b)) }
+                else { reg[dst] = compare(s, op, a, b) }
+            }
+        }
+    }
+    fail("missing return")
+    Unset
+}
+
+pub fn run_step(s: *Machine, name: str, root: Word) -> Word {
+    s.operation = name
+    let result = if name == "minimum" { execute(s, name, [root], 0) }
+    else if name == "contains" || name == "avl_erase" || name == "remove_known" || name == "rb_erase" {
+        execute(s, name, [root, Key("query")], 0)
+    } else { execute(s, name, [Key("arena"), root, Key("query")], 0) }
+    if name == "rb_erase" { require(s.checked, "missing membership guard") }
+    require(s.minimum == s.successor, "missing successor lookup")
+    require(!s.unlink || result != root, "removed root still reachable")
+    require(s.used == (s.result != Unset), "the selected recursive call must occur exactly once")
+    result
+}
+
+// Check the leftmost recurrence with the right subtree still opaque.
+fn check_minimum(code: Core) {
+    for nonempty in [false, true] {
+        let s = machine(code, "lookup")
+        let l = if nonempty { frame(s, "l", 0) } else { Num(0) }
+        let root = expose(s, "root", "x", l, frame(s, "r", 0), 0)
+        let result = run_step(s, "minimum", root)
+        if nonempty { require(result == l, "minimum must descend left") }
+        else { require(result == Key("x"), "minimum must read the last key") }
+    }
+}
+
+pub fn program(ctx: *Context, change: Edit) -> Core {
+    let code = bodies(ctx, "balanced", [
+            signature("contains", 2, "bool"), signature("leaf", 3, "*Node"), signature("height", 1, "i64"),
+            signature("refresh", 1, "*Node"), signature("rotate_left", 1, "*Node"), signature("rotate_right", 1, "*Node"),
+            signature("balance", 1, "*Node"), signature("avl_insert", 3, "*Node"), signature("red", 1, "bool"),
+            signature("lean_left", 1, "*Node"), signature("lean_right", 1, "*Node"), signature("flip", 1, "()"),
+            signature("repair", 1, "*Node"), signature("put", 3, "*Node"), signature("rb_insert", 3, "*Node"),
+            signature("minimum", 1, "i64"), signature("avl_erase", 2, "*Node"),
+            signature("move_left", 1, "*Node"), signature("remove_known", 2, "*Node"), signature("rb_erase", 2, "*Node"),
+        ], change)
+    helpers(code)
+    check_body(code, "red", [
+            "%1 = const 0", "%2 = ne %0 %1", "%3 = copy %2 1", "unless %2 L0",
+            "%4 = const 32", "%5 = add %0 %4", "%6 = load %5 1", "%3 = copy %6 1",
+            "label L0", "return %3 1",
+        ])
+    check_body(code, "leaf", [
+            "%3 = copy %0 1", "%4 = call alloc_one[Node] %3 1", "%5 = const 0",
+            "%6 = const 0", "%7 = const 0", "%8 = const 0", "%9 = const 0",
+            "store %5 %4 40", "store %1 %4 8", "%10 = const 24", "%11 = add %4 %10",
+            "%12 = const 1", "store %12 %11 8", "%13 = const 32", "%14 = add %4 %13",
+            "store %2 %14 1", "return %4 1",
+        ])
+    check_minimum(code)
+    code
+}

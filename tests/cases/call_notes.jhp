@@ -1,0 +1,128 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import "../../testing/driver.jhp" as driver
+import std.json as json
+import std.arena as mem
+import std.text { contains, ends_with, count }
+import std.string { append, view }
+
+// Keep the primary diagnostic and show a Hangul call site
+pub fn test_korean(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `fn 제곱(수) = 수 * 수
+println(제곱(true))`], 1, AnyOutput, exact(`<eval>:1:22: error: operator '*' does not accept bool and bool
+  | fn 제곱(수) = 수 * 수
+  |                  ^ [JH1006]
+<eval>:2:9: note: while checking 제곱(수: bool)
+  | println(제곱(true))
+  |         ^
+`))
+}
+
+// Show the library specialization and both calls after argument inference
+pub fn test_nested(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.slice
+fn pack(vals) = slice.sum(vals)
+println(pack([true,false]))`], 1, AnyOutput, includes(`<eval>:2:23: note: while checking sum(xs: []bool)
+  | fn pack(vals) = slice.sum(vals)
+  |                       ^
+<eval>:3:9: note: while checking pack(vals: [2]bool)`))
+}
+
+// Remember an inferred caller while checking an annotated body later
+pub fn test_deferred(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `fn first(x) = second(x)
+fn second(x) -> i64 = x * x
+println(first(true))`], 1, AnyOutput, includes(`<eval>:1:15: note: while checking second(x: bool)
+  | fn first(x) = second(x)
+  |               ^
+<eval>:3:9: note: while checking first(x: bool)`))
+}
+
+// Carry the enclosing call through a lambda and a typed function value
+pub fn test_callback(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `fn boom(x) = { let twice = fn(a: bool) => a * a; twice(x) }
+println(boom(true))`], 1, AnyOutput, includes("<eval>:2:9: note: while checking boom(x: bool)"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `fn square(x) = x * x
+let g: fn(bool) -> bool = square`], 1, AnyOutput, includes("<eval>:2:27: note: while checking square(x: bool)"))
+}
+
+// Never blame a completed call for a later error
+pub fn test_restore(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `fn id(x) = x
+let n = id(true)
+println(n * n)`], 1, AnyOutput, exact(`<eval>:3:11: error: operator '*' does not accept bool and bool
+  | println(n * n)
+  |           ^ [JH1006]
+`))
+}
+
+// Keep the outermost call and cap repeated notes
+pub fn test_limit(ctx: *Context) {
+    let defs = mem.buffer(ctx.mem)
+    append(defs, "fn step0(x) = x * x\n")
+    for i in 1..17 { append(defs, format(ctx.mem, f"fn step{i}(x) = step{i - 1}(x)\n")) }
+    append(defs, "println(step16(true))")
+    let report = driver.diagnostic(ctx, [ctx.compiler, "check", "-e", str(view(defs))])
+    expect(contains(report, "while checking step0(x: bool)"))
+    expect(contains(report, "while checking step16(x: bool)"))
+    expect_equal(count(report, ": note: "), 6)
+}
+
+// Offer the short-circuit operators only for booleans
+pub fn test_operator(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", "println(true & false)"],
+        1, AnyOutput, includes("Use '&&' for booleans"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "println(false | true)"],
+        1, AnyOutput, includes("Use '||' for booleans"))
+    expect_command(ctx, [ctx.compiler, "run", "-e", "println(7 & 3, 4 | 2)"],
+        0, exact("3 6\n"), AnyOutput)
+}
+
+// Underline the triggering call in the editor and link to nested definitions
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "main.jhp")
+    let code: str = `import std.slice
+fn layers(xs) = slice.sum(xs)
+println(layers([true, false]))`
+    let c = l.with_related_information(ctx)
+    l.open(c, file, code)
+    l.replace(c, file, 2, `fn 제곱(수) = 수 * 수
+println(제곱(true))`)
+    l.replace(c, file, 3, `fn 제곱(수) = 수 * 수
+println(제곱(3))`)
+    l.run(c)
+    l.counts(c, file, [1, 1, 0])
+    let one = l.diagnostic(c, file, 0)
+    expect_equal(l.range(one), l.span(2, 8, 14))
+    expect(contains(l.text(one, "message"), "layers(xs: [2]bool)"))
+    let notes = l.field(one, "relatedInformation")
+    expect_equal(l.count(notes), 3)
+    let note = l.item(notes, 1)
+    expect(contains(l.text(note, "message"), "sum(xs: []bool)"))
+    l.location(l.field(note, "location"), file, l.span(1, 22, 25))
+    expect(ends_with(l.text(l.field(l.item(notes, 2), "location"), "uri"), "/std/slice.jhp"))
+    let two = l.diagnostic(c, file, 1)
+    expect_equal(l.range(two), l.span(0, 13, 14))
+    expect(contains(l.text(two, "message"), "제곱(수: bool)"))
+    let related = l.item(l.field(two, "relatedInformation"), 0)
+    expect_equal(l.range(l.field(related, "location")), l.span(1, 8, 10))
+}
+
+// Preserve Quick Fix edits and omit optional links for a basic client
+pub fn test_corrections(ctx: *Context) {
+    let file = l.uri(ctx, "main.jhp")
+    let text: str = `fn binary(i) = i & true
+println(binary(true))`
+    let op = l.span(0, 17, 18)
+    let c = l.session(ctx)
+    l.open(c, file, text)
+    l.actions(c, 1, file, op)
+    l.change(c, file, 2, [l.edit(c, op, "&&")])
+    l.run(c)
+    l.counts(c, file, [1, 0])
+    let issue = l.diagnostic(c, file, 0)
+    expect_equal(l.range(issue), op)
+    expect(contains(l.text(issue, "message"), "binary(i: bool)"))
+    expect(json.field(issue, "relatedInformation") == null)
+    l.fix(c, 1, file, op, "&&")
+}

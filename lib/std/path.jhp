@@ -1,9 +1,11 @@
 // Lexical host paths. Keep the original bytes for callers that pass a
 // path to another process. Join with a slash on all supported hosts.
 import "../libjihoop/platform.jhp" as os
-import "../libjihoop/target.jhp" { WINDOWS }
-import "arena.jhp" { Arena, substring, join as concat }
-import "bytes.jhp" { length, equal, ascii_lower }
+import "../libjihoop/target.jhp" { WINDOWS, target_info }
+import "arena.jhp" { Arena, substring, join as concat, buffer, as_c_string, push, append_string }
+import "bytes.jhp" { length, equal, ascii_lower, ascii_digit, has_prefix }
+import "utf8.jhp" as utf8
+import "internal/json.jhp" { hex as hex_digit }
 
 pub fn separator(ch: u8) -> bool { ch == '/' || (os.HOST_TARGET == WINDOWS && ch == 92) }
 
@@ -49,6 +51,76 @@ pub fn join(a: *Arena, parent: *u8, name: *u8) -> *u8 {
     return concat(a, parent, concat(a, "/", name))
 }
 
+// Decode a local, absolute file URI used by a language server. Reject
+// invalid escapes, controls, invalid UTF-8 and remote host names.
+pub fn file_path(a: *Arena, uri: *u8) -> *u8 {
+    if uri == null || !has_prefix(uri, "file:") { return null }
+    var i = 5
+    if has_prefix(uri + i, "//") {
+        i += 2
+        if has_prefix(uri + i, "localhost/") { i += 9 }
+    }
+    if uri[i] != '/' { return null }
+    if os.HOST_TARGET == WINDOWS { i += 1 }
+    let b = buffer(a)
+    while uri[i] != 0 {
+        let c = uri[i]
+        if c == '%' {
+            let hi = hex_digit(uri[i + 1])
+            if hi < 0 { return null }
+            let lo = hex_digit(uri[i + 2])
+            if lo < 0 || hi * 16 + lo == 0 { return null }
+            push(b, hi * 16 + lo)
+            i += 3
+        } else {
+            if c == '?' || c == '#' || c < 32 { return null }
+            push(b, c as i64)
+            i += 1
+        }
+    }
+    let name = as_c_string(b)
+    if root_length(name) == 0 { return null }
+    i = 0
+    while i < b.len {
+        let u = utf8.decode(name + i, b.len - i)
+        if !u.valid || u.code < 32 { return null }
+        i += u.width
+    }
+    name
+}
+
+// Percent-encode an absolute host path for a language server. The caller
+// supplies a NUL-terminated path. The returned URI belongs to the arena.
+pub fn file_uri(a: *Arena, name: *u8) -> *u8 {
+    let b = buffer(a)
+    append_string(b, if os.HOST_TARGET == WINDOWS { "file:///" } else { "file://" })
+    let hex = "0123456789ABCDEF"
+    var i = 0
+    while name[i] != 0 {
+        let c = name[i]
+        let lower = ascii_lower(c)
+        if separator(c) { push(b, 47) }
+        else if (lower >= 'a' && lower <= 'z') || ascii_digit(c) ||
+            c == '-' || c == '_' || c == '.' || c == '~' || c == ':' { push(b, c as i64) }
+        else {
+            push(b, 37)
+            push(b, hex[(c as i64) >> 4] as i64)
+            push(b, hex[(c as i64) & 15] as i64)
+        }
+        i += 1
+    }
+    as_c_string(b)
+}
+
+// Append the executable extension for a known target to an output stem.
+// The target can differ from the host running this build.
+pub fn executable_path(a: *Arena, stem: *u8, target: i64) -> *u8 {
+    let ext = target_info(target).extension
+    if ext == null { return null }
+    if ext[0] == 0 { return stem }
+    concat(a, stem, ext)
+}
+
 pub import "internal/paths.jhp" *
 
 // Check one component even on a non-Windows host preparing a release.
@@ -60,7 +132,7 @@ pub fn windows_component(name: *u8, n: i64) -> bool {
     while i < n {
         let ch = name[i]
         if ch < 32 || ch == 34 || ch == '*' || ch == '/' || ch == ':' || ch == '<' ||
-           ch == '>' || ch == '?' || ch == 92 || ch == '|' { return false }
+            ch == '>' || ch == '?' || ch == 92 || ch == '|' { return false }
         if ch == '.' && stem == n { stem = i }
         i += 1
     }
@@ -71,7 +143,7 @@ pub fn windows_component(name: *u8, n: i64) -> bool {
     while i < stem { folded[i] = ascii_lower(name[i]); i += 1 }
     let word = &folded[0]
     if equal(word, "con") || equal(word, "prn") || equal(word, "aux") || equal(word, "nul") ||
-       equal(word, "conin$") || equal(word, "conout$") { return false }
+        equal(word, "conin$") || equal(word, "conout$") { return false }
     if stem == 4 || stem == 5 {
         let digit = folded[3]
         let sub = folded[4]

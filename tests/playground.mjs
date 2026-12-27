@@ -154,6 +154,7 @@ for (const name of checkOnly) {
 const firstPrograms = {
   first: '[1, 4, 9]',
   moves: '42',
+  pipeline: '20',
   triangles: '[1, 3, 6, 10, 15]',
   message: '[Hello, Ada!, Hello, Lin!]\ntrue',
   input: 'Err(EndOfInput)',
@@ -204,6 +205,13 @@ for (const [name, source] of Object.entries(examples)) {
     assert.equal(result.output, firstPrograms[name.slice('examples/learn/'.length, -4)] + '\n', name)
   }
   if (name === 'examples/c_import.jhp') assert.equal(result.output, '42 ms\n')
+}
+{
+  const name = 'examples/script/top.jhp'
+  assert(menu.has(name), name)
+  assert.equal(examples[name], readFileSync(name, 'utf8'))
+  const result = await compile({name, source: examples[name], stdin: 'Straße STRASSE straße\nΟΣ ος'})
+  assert.deepEqual(result, {output: 'strasse 3\nοσ 2\n', error: 0, status: 0})
 }
 // Each example receives a fresh stream. No trailing LF is added for the reader.
 for (const [file, stdin, expected] of [
@@ -321,6 +329,7 @@ function lessons(dir, file) {
 
 const outputs = {
   'c.md': ['42 ms'],
+  'script.md': [firstPrograms.pipeline],
   'compiler.md': ['36 2.25'],
   'symbolic.md': [firstPrograms.price],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],

@@ -5,7 +5,7 @@
 두 도구 모두 외부 SMT 솔버가 필요 없습니다. 저장소 루트에서 실행하세요.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop prove examples/separation.jsl -o out/logic.jpc
 out/jproof out/logic.jpc
 out/jproof out/logic.jpc examples/separation.jsl
@@ -151,7 +151,7 @@ fn main() -> i64 {
 두 구간 중 한쪽의 성질을 이용해 배열에서 읽은 값의 범위를 증명합니다.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --vc-core out/bounds.jvir examples/verified_lower_bound.jhp
 out/jihoop check --vc-proof out/bounds.jvc examples/verified_lower_bound.jhp
 out/jproof out/bounds.jvc out/bounds.jvir

@@ -11,7 +11,7 @@
 WASI에서도 이 결과를 확인합니다.
 
 2026년 12월 22일 x86-64 리눅스에서 AMD Ryzen 5 7600의 CPU 4로 고정하고
-[측정 스크립트](../../bench/verification.jhps)를 실행했습니다. 두 번 예열한 뒤
+[측정 프로그램](../../bench/verification.jhp)를 실행했습니다. 두 번 예열한 뒤
 순서를 번갈아 바꾸며 [24회 측정](../../bench/results/0.12.0/search-cpu4.json)한
 전체 프로세스 시간의 중앙값입니다. 두 검사 모두 호출 코드와 가져온 모듈을
 포함합니다. 증명 내보내기에는 검사 시간도 포함됩니다. 재검사에서는
@@ -30,12 +30,14 @@ WASI에서도 이 결과를 확인합니다.
 생기는 변동을 보여 줍니다. 일반 슬라이스 경계 검사는 실행 파일에 남습니다.
 호출자는 입력이 정렬되어 있음을 보장해야 합니다.
 
-리눅스에서 Jihoop Script와 표준 라이브러리를 준비하고 프로세스가 쓸 수
-있는 CPU 번호를 골라 저장소 루트에서 실행하세요.
+x86-64 리눅스에서 `taskset`과 `sha256sum`을 준비하고 저장소 루트에서
+실행하세요. 프로세스가 쓸 수 있는 CPU를 지정하거나 `--cpu`를 생략해
+자동으로 선택할 수 있습니다.
 
 ```sh
-jbuild build jproof
-jihoop-script bench/verification.jhps --cpu 4 --repeats 24 --json out/search.json
+./bootstrap/stage1
+out/jihoop build jproof
+out/jihoop bench/verification.jhp -- --cpu 4 --repeats 24 --json out/search.json
 ```
 
 ## 0.7.0과 최적화한 C 비교
@@ -136,7 +138,7 @@ jihoop-script bench/verification.jhps --cpu 4 --repeats 24 --json out/search.jso
 
 ## 측정 절차
 
-[실행기](../../bench/run.jhps)는 바이너리 네 개를 한 번씩 빌드하고 자신과 자식
+[실행기](../../bench/run.jhp)는 바이너리 네 개를 한 번씩 빌드하고 자신과 자식
 프로세스를 논리 CPU 하나에 고정한 뒤 실행 시 사례 번호, 입력 크기와 시드를
 전달합니다. 크기가 0, 3, 17인 입력을 검사하고 측정할 입력으로 각 바이너리를 예열한
 뒤 매번 측정하면서 부호 있는 64비트 출력이 정확한지 확인합니다. C 프로그램에서는
@@ -175,7 +177,7 @@ AArch64와 Wasm의 실행 시간은 측정하지 않았습니다.
 
 ## 리눅스 런타임
 
-[런타임 측정](../../bench/runtime.jhps)에서는 라이브러리 함수 `os_id`, `os_write`,
+[런타임 측정](../../bench/runtime.jhp)에서는 라이브러리 함수 `os_id`, `os_write`,
 `os_map`과 `os_unmap`을 사용했습니다. [CPU 4에서 24회](../../bench/results/0.7.0/runtime-cpu4.json),
 [CPU 2에서 12회](../../bench/results/0.7.0/runtime-cpu2.json)씩 두 버전을
 번갈아 측정했습니다. 표는 연산당 시간의 중앙값이며 네이티브 설정은
@@ -205,7 +207,7 @@ AArch64와 Wasm의 실행 시간은 측정하지 않았습니다.
 
 ## 컴파일러 성능
 
-[컴파일러 측정](../../bench/selfhost.jhps)에서는 컴파일러를 각각 `-O3 -march=native`로
+[컴파일러 측정](../../bench/selfhost.jhp)에서는 컴파일러를 각각 `-O3 -march=native`로
 빌드하고 자기 자신을 바이트 단위로 재현하는지 확인합니다. 두 컴파일러가 동일한
 이전 소스와 라이브러리를 처리합니다. 처음 세 행은
 [v0.6.0 트리](../../bench/results/0.7.0/selfhost-v0.6.0-cpu4.json)에서 두 릴리스를,
@@ -230,7 +232,7 @@ v0.6.0에서 292,668바이트, `65e0576`에서 314,474바이트, 0.7.0에서 328
 
 ## 재현하기
 
-Git 이력이 있는 최신 체크아웃과 Jihoop Script, taskset, GCC를 사용합니다.
+Git 이력이 있는 최신 체크아웃과 `taskset`, `sha256sum`, GCC를 사용합니다.
 아래 명령은 현재 트리를 측정합니다. 과거 결과를 재현할 때는 v0.7.0의 실행기를 사용하세요.
 현재 [일괄 측정 도구](../../bench/batch.jhp)는 fork, exec, wait를 사용하므로
 두 버전을 한 번에 비교하세요. x86-64 리눅스에서 허용된
@@ -240,31 +242,32 @@ Git 이력이 있는 최신 체크아웃과 Jihoop Script, taskset, GCC를 사�
 [기존 측정 결과](../../bench/results/)도 남아 있습니다.
 
 ```sh
-jbuild build bootstrap
+./bootstrap/stage1
 prev=out/perf/previous-0.7.0
 tag=out/perf/tag-0.6.0
 mkdir -p "$prev" "$tag"
 git archive 65e0576 compiler lib bootstrap bench | tar -xf - -C "$prev"
 git archive v0.6.0 compiler lib bootstrap bench | tar -xf - -C "$tag"
 for tree in "$prev" "$tag"; do
-    cp build.jbuild "$tree/"
-    jbuild -C "$tree" build bootstrap
+    (cd "$tree" && mkdir -p out && ./bootstrap/stage1 "$(uname -m)" out && mv out/stage1 out/jihoop)
 done
 for suite in kernels throughput; do
-    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
+    out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"
-    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
+    out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 48 --seed 424242 --pair native --json "out/$suite-native.json"
-    jihoop-script bench/run.jhps --baseline-root "$prev" --suite "$suite" \
+    out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --pair O3 --json "out/$suite-O3.json"
 done
-jihoop-script bench/runtime.jhps "$prev" --cpu 4 --repeats 24 --json out/runtime.json
-jihoop-script bench/selfhost.jhps "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
-jihoop-script bench/selfhost.jhps "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
+out/jihoop bench/runtime.jhp -- "$prev" --cpu 4 --repeats 24 --json out/runtime.json
+out/jihoop bench/selfhost.jhp -- "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
+out/jihoop bench/selfhost.jhp -- "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
 ```
 
 두 번째 측정은 `--cpu 2`를 사용하고 모든 반복 수를 절반으로 줄입니다.
-`bench/run.jhps`의 시드는 20261216입니다. 두 결과를 모두 보관하려면 출력 파일
+`bench/run.jhp`의 시드는 20261216입니다. 두 결과를 모두 보관하려면 출력 파일
 이름을 구분하세요. 현재 컴파일러만 빠르게 시험하려면
-`jihoop-script bench/run.jhps --quick`을 실행하거나 `--suite throughput`을 덧붙이세요.
-빠른 측정은 입력 크기를 줄이고 이전 버전 자리에 기본 `-O0` 빌드를 넣습니다.
+`out/jihoop bench/run.jhp -- --quick`을 실행하거나 `--suite throughput`을 덧붙이세요.
+빠른 측정은 입력 크기를 줄입니다. 비교할 버전을 지정하지 않으면 이전 버전 자리에
+기본 `-O0` 빌드를 넣습니다. `--only fib stream`으로 측정할 작업을 고르거나
+`--help`로 옵션 목록을 확인하세요.

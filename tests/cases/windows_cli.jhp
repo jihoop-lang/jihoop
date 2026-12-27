@@ -1,0 +1,75 @@
+// Exercise the staged compiler from directories with spaces and Unicode.
+// These cases also run on a native Unix host for local development.
+import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { absent, failure, success, expect_output }
+import std.build { mkdir, program }
+import std.task { capture, entries }
+import std.string { to_c }
+import std.text { trim }
+import std.path { base, dir, executable_path }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { WINDOWS }
+
+// Resolve optional libraries from a local store and prefer project dependencies.
+pub fn test_installed(ctx: *Context) {
+    let exe = program(ctx, "tests/installed.jhp", format(ctx.mem, f"{ctx.tmp}/installed"))
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "local store")
+    cd(ctx, "local store")
+    // The fixture looks up jihoop by name, including the implied .exe suffix.
+    let compiler = to_c(ctx.mem, ctx.compiler)
+    set_env(ctx, "PATH", str(dir(ctx.mem, compiler)))
+    let name: str = if HOST_TARGET == WINDOWS { "jihoop" } else { str(base(compiler)) }
+    expect_command(ctx, [exe, name], 0, exact(""), exact(""))
+}
+
+fn source_files(ctx: *Context) {
+    success(ctx, ["eval", "[for n in 1..=4 => n * n]"], "[1, 4, 9, 16]\n")
+    write(ctx, "first program.jhp", "fn square(n) = n * n\r\nprintln(square(7))\r\n")
+    success(ctx, ["run", "first program.jhp"], "49\n")
+    let old: str = "fn drop(n: i64) { n * n }\r\nfn main() { drop(7) }\r\n"
+    write(ctx, "old example.jhp", old)
+    jihoop(ctx, ["migrate", "--write", "old example.jhp", "old example.jhp"])
+    expect_equal(read(ctx, "old example.jhp"), "fn drop(n: i64) { n * n; }\r\nfn main() { drop(7) }\r\n")
+    jihoop(ctx, ["check", "--offline", "old example.jhp"])
+}
+
+fn without_git(ctx: *Context, selector: str, ref: str) {
+    var child = *ctx
+    set_env(&child, "PATH", "missing")
+    failure(&child, ["add", "numbers", "git", "../local dep", selector, ref], 1, "requires git on PATH")
+    absent(ctx, "jihoop.lock")
+    expect_equal(entries(ctx, ".jihoop/deps").len, 0)
+}
+
+// Create an app in a Korean path, recover from missing Git and run a locked build offline.
+pub fn test_project(ctx: *Context) {
+    local_git(ctx)
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "작업 폴더")
+    cd(ctx, "작업 폴더")
+    source_files(ctx)
+    jihoop(ctx, ["init", "app"])
+    run(ctx, ["git", "init", "-q", "-b", "main", "local dep"])
+    write(ctx, "local dep/value.jhp", "pub fn answer() -> i64 { 42 }\n")
+    run(ctx, ["git", "-C", "local dep", "add", "value.jhp"])
+    run(ctx, ["git", "-C", "local dep", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+            "commit", "-qm", "seed"])
+    cd(ctx, "app")
+    jihoop(ctx, ["build"])
+    let app = str(executable_path(ctx.mem, "out/app", HOST_TARGET))
+    expect_command(ctx, [app], 0, exact("Hello, jihoop!\n"), exact(""))
+    without_git(ctx, "branch", "main")
+    let rev = trim(capture(ctx, ["git", "-C", "../local dep", "rev-parse", "HEAD"]))
+    without_git(ctx, "rev", rev)
+    jihoop(ctx, ["add", "numbers", "git", "../local dep", "branch", "main"])
+    expect(read(ctx, "jihoop.lock").len > 0)
+    replace_file(ctx, "src/main.jhp", "import \"@numbers/value.jhp\" as n\nfn main()->i64{n.answer()}\n")
+    jihoop(ctx, ["fmt", "--write", "src/main.jhp"])
+    jihoop(ctx, ["fmt", "--check", "src/main.jhp"])
+    let before = read(ctx, "src/main.jhp")
+    failure(ctx, ["build", "--offline", "-o", "src/../src/main.jhp"], 1, "replace an input")
+    expect_equal(read(ctx, "src/main.jhp"), before)
+    cd(ctx, "src")
+    expect_output(ctx, ["run", "--offline"], 42, "", "")
+}

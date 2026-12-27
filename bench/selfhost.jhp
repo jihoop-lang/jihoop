@@ -1,0 +1,99 @@
+// Both compiler builds process the same source from the previous tree.
+// Check byte identity outside the measured interval on each build.
+import "common.jhp" *
+import "report.jhp" *
+
+fn compiler_source(ctx: *Context, root: str) -> str {
+    let src = format(ctx.mem, f"{root}/compiler/main.jhp")
+    if regular(ctx, src) { return src }
+    format(ctx.mem, f"{root}/compiler/main.jp")
+}
+
+fn compilers(ctx: *Context, opts: Options, dir: str, flags: []str) -> Report {
+    let mem = ctx.mem
+    let tools = report(mem)
+    let copy = format(mem, f"{dir}/rebuilt")
+    for i, name in ["previous", "current"] {
+        let root = if i == 0 { opts.previous } else { ctx.root }
+        let compiler = format(mem, f"{root}/out/jihoop")
+        let binary = format(mem, f"{dir}/{name}")
+        let build = arguments(ctx, flags, [compiler_source(ctx, root), "-o"])
+        capture(ctx, arguments(ctx, [compiler, "build"], arguments(ctx, build, [binary])))
+        capture(ctx, arguments(ctx, [binary, "build"], arguments(ctx, build, [copy])))
+        if read(ctx, copy) != read(ctx, binary) {
+            fail(format(mem, f"{name} compiler failed its self-build"))
+        }
+        let image = report(mem)
+        put(image, "bootstrap_sha256", sha256(ctx, compiler))
+        put(image, "sha256", sha256(ctx, binary))
+        put(image, "bytes", file_size(ctx, binary))
+        put(tools, name, image)
+    }
+    tools
+}
+
+struct Image { hash: str, bytes: i64 }
+
+fn measure(ctx: *Context, opts: Options, dir: str, src: str, flags: []str) -> Report {
+    let mem = ctx.mem
+    let samples = [sample(mem, "previous"), sample(mem, "current")]
+    let outputs = report(mem)
+    let dest = format(mem, f"{dir}/program")
+    let build = flags[0] == "build"
+    let command = if build { arguments(ctx, flags, [src, "-o", dest]) } else { arguments(ctx, flags, [src]) }
+    var images = zeroed([2]Image)
+    for trial in -1..opts.repeats {
+        for step in 0..2 {
+            let i = if trial % 2 == 0 { step } else { 1 - step }
+            let name = samples[i].name
+            let program = format(mem, f"{dir}/{name}")
+            let result = timed(ctx, arguments(ctx, [program], command))
+            record(samples[i], trial, result.elapsed)
+            if build {
+                let image = Image { hash: sha256(ctx, dest), bytes: file_size(ctx, dest) }
+                if trial == -1 {
+                    images[i] = image
+                    let info = report(mem)
+                    put(info, "sha256", image.hash)
+                    put(info, "bytes", image.bytes)
+                    put(outputs, name, info)
+                }
+                if image != images[i] { fail(format(mem, f"{name} generated inconsistent output")) }
+            }
+        }
+    }
+    let result = report(mem)
+    let times = milliseconds(result, samples)
+    put(result, "outputs", outputs)
+    let operation = left(mem, join(mem, flags, " "), 12)
+    let ratio = times[0] / times[1]
+    println(f"{operation}{fixed(mem, times[0], 9, 3)}{fixed(mem, times[1], 10, 3)}{fixed(mem, ratio, 12, 3)}x")
+    result
+}
+
+fn compare(ctx: *Context, opts: Options, dir: str) {
+    let mem = ctx.mem
+    let cpu = model(ctx)
+    let src = compiler_source(ctx, opts.previous)
+    let flags: [2]str = ["-O3", "-march=native"]
+    let data = report(mem)
+    put(data, "model", cpu)
+    put(data, "cpu", opts.cpu)
+    put(data, "source", src)
+    put(data, "repeats", opts.repeats)
+    put(data, "compiler_flags", flags[..])
+    put(data, "compilers", compilers(ctx, opts, dir, flags))
+    println(f"{cpu}, CPU {opts.cpu}, {opts.repeats} trials, median milliseconds")
+    println("operation    previous   current  previous/current")
+    let results = report(mem)
+    put(results, "check", measure(ctx, opts, dir, src, ["check"]))
+    put(results, "build", measure(ctx, opts, dir, src, ["build"]))
+    put(results, "build -O3", measure(ctx, opts, dir, src, ["build", "-O3"]))
+    put(data, "results", results)
+    save(ctx, opts.json, data)
+}
+
+fn main(argc: i64, argv: **u8) {
+    benchmark(context(argc, argv), Selfhost,
+        "jihoop bench/selfhost.jhp -- PREVIOUS_TREE [--cpu N] [--repeats N] [--json FILE]", compare)
+}

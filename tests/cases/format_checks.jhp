@@ -1,0 +1,98 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import "../../testing/driver.jhp" as driver
+import std.text { contains, starts_with, split }
+
+// Diagnose missing storage and prevent raw pointer conversions and writes
+pub fn test_types(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", "format()"],
+        1, AnyOutput, includes("format needs an arena before the text"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "format(f\"{42}\")"],
+        1, AnyOutput, includes("Try format(mem, value)"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "format(42, \"abc\")"],
+        1, AnyOutput, includes("format needs an arena as its first argument"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena *
+fn take(s: *u8) {}
+take(format(arena(), 42))`], 1, AnyOutput, includes("expected *u8, found str"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena *
+let x = format(arena(), "abc")
+x[1] = 1`], 1, AnyOutput, includes("assignment needs a writable place"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena *
+format(arena(), println(42))`], 1, AnyOutput, includes("cannot print ()"))
+}
+
+// Show a runnable example from the manual, prompt and error help
+pub fn test_hints(ctx: *Context) {
+    let page = driver.invoke(ctx, [ctx.compiler, "doc", "format"])
+    expect(starts_with(page, "format(mem: *Arena, values...) -> str\n"))
+    var example: str = ""
+    for i, part in split(page, "\n\n") {
+        if i == 1 { example = part; break }
+    }
+    expect(example.len > 0)
+    expect_equal(driver.invoke(ctx, [ctx.compiler, "run", "--offline", "-e", example]), "answer=42\n")
+    expect_command(ctx, [ctx.compiler, "doc", "--ko", "JH1031"],
+        0, includes("jihoop doc format"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "eval", "--type", `import std.arena *
+format(arena(), f"{42}")`], 0, exact("str\n"), exact(""))
+    expect_input(ctx, [ctx.compiler, "repl", "--en"], `import std.arena *
+{ let mem = arena(); println(format(mem,"answer",42)); release(mem) }
+:quit
+`, 0, includes("jihoop> answer 42"), exact(""))
+}
+
+// Leave user functions, aliases and methods named format independent of the runtime
+pub fn test_shadow(ctx: *Context) {
+    set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.tmp}/missing"))
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn format(n) = n * 2
+fn main() -> i64 = format(21)`], 42, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn add(n: i64) = n + 1
+fn main() -> i64 { let format = add; format(41) }`], 42, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "format(null, \"test\")"],
+        1, AnyOutput, includes("format needs the standard library"))
+}
+
+// Load both helpers for imports and reuse an unchanged application
+pub fn test_incremental(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/lib.jhp"), `pub fn build(mem, n) = format(mem, f"#{n}")`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/use.jhp"), `import "lib.jhp" as item
+import std.arena { arena, release }
+let mem = arena()
+println(item.build(mem,42))
+release(mem)`)
+    expect_input(ctx, [ctx.compiler, "check", "--incremental", format(ctx.mem, f"{ctx.tmp}/use.jhp")], "\n",
+        0, exact(""), includes("check passed"))
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/use.jhp")],
+        0, exact("#42\n"), exact(""))
+}
+
+// Explain the caller's arena and return type on the same call tracked by the checker
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "message.jhp")
+    let src: str = `import std.arena *
+let mem = arena()
+let line = format(mem, 42)
+println(line)
+release(mem)
+`
+    let c = l.session(ctx)
+    l.open(c, file, src)
+    l.query(c, 1, "hover", file, 2, 13)
+    l.query(c, 2, "signatureHelp", file, 2, 23)
+    l.query(c, 3, "completion", file, 2, 14)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect(contains(l.hover(c, 1), "format(mem: *Arena, values...) -> str"))
+    expect_equal(l.active(c, 2), 1)
+    expect(contains(l.text(l.signature(c, 2), "documentation"), "release"))
+    expect(l.has_label(l.result(c, 3), "format"))
+}
+
+// Build the greeting on every backend and verify a native run
+pub fn test_targets(ctx: *Context) {
+    driver.build_targets(ctx, "examples/learn/message.jhp", ["-O3"])
+    expect_command(ctx, [ctx.compiler, "run", "examples/learn/message.jhp"],
+        0, exact(`[Hello, Ada!, Hello, Lin!]
+true
+`), exact(""))
+}

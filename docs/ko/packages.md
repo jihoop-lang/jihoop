@@ -22,7 +22,7 @@
 가져오기 문법은 [모듈과 공개 범위](modules.md)를 참고하세요.
 바로 [첫 애플리케이션](#애플리케이션-만들기)부터 시작해도 됩니다.
 
-`jbuild build`로 빌드했다면 저장소 안의 [라이브러리](../../lib/)와 설명서를
+`./bootstrap/stage1`로 빌드했다면 저장소 안의 [라이브러리](../../lib/)와 설명서를
 사용하세요. 저장소 최상위 디렉터리에서 다음을 실행합니다.
 
 ```sh
@@ -43,7 +43,7 @@ export JIHOOP_DOCS="$PWD/docs"
 디렉터리를 가리킵니다.
 [WASI](#wasi-컴파일러)에서는 필요한 디렉터리를 미리 열어야 합니다.
 
-Windows에서 jpm은 심볼릭 링크 권한 없이도 별도로 설치한 라이브러리를 연결할 수
+Windows에서는 심볼릭 링크 권한 없이도 별도로 설치한 라이브러리를 연결할 수
 있습니다. `lib/NAME`이 없으면 컴파일러가 일반 파일 `lib/NAME.path`에서 줄바꿈
 없는 UTF-8 절대 경로 하나를 읽습니다. 최대 두 번까지 경로 파일을 따라가므로
 라이브러리를 업데이트해도 도구를 다시 빌드할 필요가 없습니다. 프로젝트의
@@ -63,36 +63,47 @@ jihoop fetch
 jihoop init hello
 cd hello
 jihoop run
+jihoop test
 jihoop build
 out/hello
 ```
 
-두 번 모두 `Hello, jihoop!`가 출력됩니다. 현재 디렉터리에서 시작하려면
-`jihoop init`의 디렉터리 인자를 생략하세요. 기존 `src/main.jhp`와
-`.gitignore`는 그대로 두고, `jihoop.jihoop`이 이미 있으면 덮어쓰지
-않습니다. 새 `.gitignore`는 `/.jihoop/`와 `/out/`을 제외합니다.
-기존 파일이 있으면 이 두 줄을 직접 추가하세요.
+두 번 모두 `Hello, jihoop!`가 출력됩니다. 함께 생성된 [테스트](testing.md)는
+이 인사말을 검사합니다. `jihoop ci`를 실행하면 [`ci.jhp`에 적은 순서](tasks.md)대로
+애플리케이션을 검사하고 테스트한 다음 빌드합니다.
 
-생성되는 [매니페스트](../../compiler/pkg/manifest.jhp)는 다음과 같습니다.
+현재 디렉터리에서 시작하려면 `jihoop init`의 디렉터리 인자를 생략하세요.
+기존 파일은 유지하며 `project.jhp`나 `jihoop.jihoop`을 덮어쓰지 않습니다.
+`src/main.jhp`를 새로 만들면서 `build.jhp`, `ci.jhp`, `tests/`가 모두
+없을 때만 빌드, 테스트, CI 예제 파일을 추가합니다. 새 `.gitignore`는
+`/.jihoop/`와 `/out/`을 제외합니다. 기존 파일이 있으면 두 줄을 직접 추가하세요.
+
+`project.jhp`에 생성된 [프로젝트 선언](project.md)을 살펴보세요.
+기존 프로젝트에서는 `jihoop init --migrate`로 파일을 바꾸지 않고
+`jihoop.jihoop`을 변환한 결과를 확인할 수 있습니다.
 
 ```text
-package "hello" {
-    version "0.1.0"
-    entry "src/main.jhp"
+import std.package *
+
+pub fn project() = Package {
+    name: "hello",
+    version: "0.1.0",
+    entry: "src/main.jhp",
 }
 ```
 
-컴파일러는 선언, 큰따옴표로 감싼 문자열, jihoop 주석을 읽습니다.
-매니페스트에는 실행문이나 설치 스크립트가 없습니다. `package` 블록은
-통째로 생략할 수 있습니다. 기본 이름은 `app`, 기본 진입점은
-`src/main.jhp`입니다. 버전은 정보를 제공하며 의존성 선택에는 관여하지
-않습니다. 진입점은 프로젝트 디렉터리를 기준으로 한 상대 경로여야 합니다.
-의존성은 블록 바깥에 선언합니다.
+컴파일러는 모듈을 실행하지 않고 Jihoop 리터럴로 쓴 선언을 읽습니다.
+의존성을 받기 전에도 `jihoop check --lib project.jhp`로 타입을 검사할 수
+있습니다. 버전은 이 패키지에 대한 정보이고 가져올 의존성은 Git 선택자가
+결정합니다. 진입점은 프로젝트 디렉터리 기준 상대 경로입니다.
 
 `run`, `build`, `check`, `emit-core`에서 소스 인자를 생략하면 현재
-디렉터리부터 상위 디렉터리로 올라가며 가장 가까운 `jihoop.jihoop`을
-찾습니다. 파일을 지정하면 그 파일의 디렉터리에서 탐색을 시작합니다.
-매니페스트가 없어도 단독 소스 파일은 사용할 수 있습니다.
+디렉터리부터 상위 디렉터리로 올라가며 가장 가까운 `project.jhp`나 기존
+`jihoop.jihoop`을 찾습니다. 파일을 지정하면 그 파일의 디렉터리에서 탐색을
+시작합니다. 매니페스트가 없어도 단독 소스 파일은 사용할 수 있습니다.
+네이티브 호스트에서 `jihoop build`는 `build.jhp`가 있으면 그 안의 공개 함수
+`build`를 실행합니다. 선언한 진입점을 직접 컴파일하려면
+`jihoop build --project`를 쓰세요.
 
 ```sh
 jihoop check
@@ -118,7 +129,8 @@ jihoop check --lib arithmetic/double.jhp
 jihoop add math path arithmetic
 ```
 
-`jihoop.jihoop`에 `dep math path "arithmetic"`이 추가됩니다.
+`project.jhp`의 `dependencies()`가 반환하는 배열에
+`path("math", "arithmetic")`이 추가됩니다. `jihoop deps`로 확인해 보세요.
 `src/main.jhp`를 아래 프로그램으로 바꾸고 `jihoop run`을 실행하세요.
 웹에서는 예제에 필요한 파일을 미리 준비해 두었습니다.
 
@@ -132,11 +144,16 @@ fn main() {
 }
 ```
 
-결과는 `42`입니다. 저장소의 [완성된 예제](../../examples/packages/jihoop.jihoop)는
+결과는 `42`입니다. `jihoop ci`를 실행하기 전에 인사말 테스트의 기댓값도
+`"42\n"`으로 바꾸세요. 저장소의 [완성된 예제](../../examples/packages/project.jhp)는
 최상위 디렉터리에서 `out/jihoop run --offline examples/packages/src/main.jhp`로
 실행할 수 있습니다. 경로 의존성은 원래 위치에서 읽으므로 수정한 내용은
 다음 실행에 바로 반영됩니다. 하위 디렉터리에서 `add`를 실행하더라도 상대
 의존성 경로는 선언이 들어 있는 매니페스트의 위치를 기준으로 해석합니다.
+
+`examples/packages/`에서 `jihoop build info`를 실행하면 `project.jhp`에서
+가져온 이름과 버전이 출력됩니다. `jihoop ci --offline`은 라이브러리와
+애플리케이션을 함께 테스트합니다.
 
 별칭은 ASCII 영문자나 밑줄로 시작하고 이후에는 숫자와 하이픈도 쓸 수
 있습니다. 패키지 이름은 숫자로도 시작할 수 있습니다. 둘 다 128바이트
@@ -153,10 +170,10 @@ fn main() {
 jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.3.0
 ```
 
-또는 `jihoop.jihoop`에 직접 선언을 추가하세요.
+또는 `project.jhp`의 `dependencies()` 배열에 다음 항목을 직접 추가하세요.
 
 ```text
-dep release git "https://github.com/jihoop-lang/jihoop.git" tag "v0.3.0"
+git("release", "https://github.com/jihoop-lang/jihoop.git", tag("v0.3.0")),
 ```
 
 이제 `src/main.jhp`에서 해당 버전의 라이브러리를 사용할 수 있습니다.
@@ -182,11 +199,13 @@ fn main() {
 
 | Git 선택자 | 처음 가져올 때 결정되는 커밋 |
 | --- | --- |
-| `tag "v0.3.0"` | 태그가 가리키는 커밋 |
-| `branch "main"` | 브랜치의 최신 커밋 |
-| `rev "8ec2ef5f58777e12af9d0fc7c7fb890568c47b19"` | 지정한 커밋 |
-| 생략 | 원격 저장소의 기본 `HEAD` |
+| `tag("v0.3.0")` | 태그가 가리키는 커밋 |
+| `branch("main")` | 브랜치의 최신 커밋 |
+| `rev("8ec2ef5f58777e12af9d0fc7c7fb890568c47b19")` | 지정한 커밋 |
+| `head()` 또는 `jihoop add`에서 생략 | 원격 저장소의 기본 `HEAD` |
 
+명령줄에서는 `tag v0.3.0`, `branch main`, `rev COMMIT`처럼 선택자와
+값을 각각 별도 인자로 전달하세요.
 `rev`에는 소문자 16진수 40자리 또는 64자리의 전체 커밋 ID를 쓰세요.
 [Git 클라이언트](../../compiler/pkg/git.jhp)는 공개 HTTPS URL, 절대
 `file:///` URL과 `/`, `./`, `../`로 시작하는 로컬 저장소 경로를
@@ -197,7 +216,7 @@ HTTPS 의존성을 가져올 수 있습니다. 이때 경로 의존성과 상대
 
 ## 빌드 재현하기
 
-**`jihoop.jihoop`과 `jihoop.lock`을 함께 커밋하세요.** Git 의존성을
+**`project.jhp`와 `jihoop.lock`을 함께 커밋하세요.** Git 의존성을
 처음 해석할 때 각 요청의 전체 커밋 ID가 잠금 파일에 기록됩니다. 다음에
 새로 체크아웃해도 태그나 브랜치가 옮겨진 것과 관계없이 그 커밋을 사용합니다.
 원격 저장소에서 더 이상 해당 커밋을 제공하지 않으면 다운로드에 실패합니다.
@@ -213,6 +232,8 @@ jihoop remove release
 
 | 명령 | 동작 |
 | --- | --- |
+| `jihoop deps [list]` | 소스를 받지 않고 직접 선언한 별칭, 위치와 고정된 Git 커밋을 출력합니다. |
+| `jihoop add NAME` | [목록의 패키지](tools.md)를 Git URL과 `main` 브랜치로 풀어 쓰고 커밋을 고정합니다. |
 | `jihoop add NAME path DIR` | 소스 디렉터리를 추가합니다. |
 | `jihoop add NAME git URL [tag TAG]` | Git 의존성을 추가하고 가져옵니다. 위의 다른 선택자도 쓸 수 있습니다. |
 | `jihoop fetch` | 컴파일하지 않고 의존성 그래프를 해석합니다. |
@@ -269,7 +290,7 @@ jihoop build --offline
 ## 파일 가져오기와 타깃 선택
 
 `@math/double.jhp`는 `math`가 가리키는 디렉터리에서 시작합니다.
-라이브러리도 `jihoop.jihoop`으로 의존성을 선언할 수 있습니다.
+라이브러리도 `project.jhp`로 의존성을 선언할 수 있습니다.
 그 소스의 별칭은 해당 라이브러리의 매니페스트를 따릅니다. 패키지 사이의
 순환은 오류입니다. 단순한 소스 디렉터리에는 매니페스트가 필요 없습니다.
 

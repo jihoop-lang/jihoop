@@ -1,0 +1,109 @@
+// Assemble tagged applications on a Linux CI host. Publishing to a
+// hosting service is a separate step that needs no build credentials.
+import "../libjihoop/platform.jhp" { HOST_TARGET, os_executable_file, os_mkdir }
+import "../libjihoop/target.jhp" { target_id, target_info, linux_target }
+import "arena.jhp" { arena, release }
+import "build.jhp" { Context, fresh_directory, publish, stage, run, cd, entries, write, read, set_env, unset_env }
+import "package.jhp" { Package }
+import "file.jhp" as file
+import "string.jhp" { to_c, view }
+import "internal/assert.jhp" { fail }
+import "internal/release.jhp" { problem, source_problem, filename, receipt, checksum, native_image, same_tree }
+
+fn check_source(ctx: *Context, tag: str, commit: str) {
+    let issue = source_problem(ctx, tag, commit)
+    if issue != "" { fail(issue) }
+}
+
+fn directory(ctx: *Context, name: str) {
+    if os_mkdir(to_c(ctx.mem, name)) != 0 { fail(format(ctx.mem, f"cannot create {name}")) }
+}
+
+fn assemble(ctx: *Context, pkg: Package, commit: str, target: str, work: str, check: fn(*Context, str)) {
+    let mem = ctx.mem
+    let source = format(mem, f"{work}/{target}")
+    ctx.target = target
+    stage(ctx, source)
+    let metadata = receipt(mem, pkg, commit, target)
+    write(ctx, format(mem, f"{source}/package.json"), metadata)
+    let name = filename(mem, pkg, commit, target)
+    let path = format(mem, f"{work}/release/{name}")
+    run(ctx, ["tar", "--format=ustar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
+            "--numeric-owner", "--mode=u=rwX,go=rX", "-czf", path, "-C", source, "."])
+    write(ctx, format(mem, f"{path}.sha256"), checksum(mem, path, name))
+
+    // Extract only the archive just created from the private staged tree.
+    let unpacked = format(mem, f"{work}/check-{target}")
+    directory(ctx, unpacked)
+    run(ctx, ["tar", "--no-same-owner", "-xzf", path, "-C", unpacked])
+    if read(ctx, format(mem, f"{unpacked}/package.json")) != metadata || !same_tree(ctx, source, unpacked) {
+        fail(format(mem, f"package contents differ from staged files for {target}"))
+    }
+    let id = target_id(to_c(mem, target))
+    let extension = str(target_info(id).extension)
+    let program = format(mem, f"{unpacked}/bin/{pkg.name}{extension}")
+    let exe = to_c(mem, program)
+    let image = file.read(mem, exe, 0x1fffffff)
+    if image == null || !os_executable_file(exe) || !native_image(mem, view(image), target) {
+        fail(format(mem, f"invalid executable for {target} in {name}"))
+    }
+    if id == HOST_TARGET { check(ctx, program) }
+}
+
+fn produce(ctx: *Context, pkg: Package, targets: []str, work: str, check: fn(*Context, str)) {
+    let mem = ctx.mem
+    if !fresh_directory(ctx, "out", work) {
+        fail("expected a fresh release staging directory under out")
+    }
+    let output = format(mem, f"{work}/release")
+    directory(ctx, output)
+    set_env(ctx, "LC_ALL", "C")
+    unset_env(ctx, "TAR_OPTIONS")
+    unset_env(ctx, "GZIP")
+    let commit = ctx.args[1]
+    for target in targets {
+        var job = *ctx
+        job.mem = arena()
+        job.offline = true
+        assemble(&job, pkg, commit, target, work, check)
+        release(job.mem)
+    }
+    if entries(ctx, output).len != 2 * targets.len { fail("unexpected release files") }
+    cd(ctx, output)
+    for target in targets {
+        let name = filename(mem, pkg, commit, target)
+        run(ctx, ["sha256sum", "--check", "--strict", format(mem, f"{name}.sha256")])
+    }
+    cd(ctx, ctx.root)
+    check_source(ctx, ctx.args[0], commit)
+}
+
+// Call in ci.jhp's release job with the package returned by project().
+// The callback receives the checked host executable from the archive.
+// Only the caller that published out/release receives true. The staging
+// call returns false, so it cannot launch a second project's release.
+pub fn checked_packages(ctx: *Context, pkg: Package, targets: []str, check: fn(*Context, str)) -> bool {
+    let args = ctx.args
+    if args.len != 2 && (args.len != 4 || args[2] != "--assemble") {
+        fail("usage: jihoop ci release --offline -- TAG COMMIT")
+    }
+    let issue = problem(pkg, args[0], args[1], targets)
+    if issue != "" { fail(issue) }
+    if !linux_target(HOST_TARGET) { fail("native release packages require a Linux host") }
+    check_source(ctx, args[0], args[1])
+    if args.len == 4 {
+        produce(ctx, pkg, targets, args[3], check)
+        return false
+    }
+    publish(ctx, "out", ["release"],
+        [ctx.compiler, "ci", "release", "--offline", "-O3", "--", args[0], args[1], "--assemble"])
+    true
+}
+
+fn no_run(ctx: *Context, program: str) {}
+
+// Prepare both Linux targets plus any selected desktop targets. Verify
+// the resulting files without running a packaged application.
+pub fn packages(ctx: *Context, pkg: Package, targets: []str) {
+    checked_packages(ctx, pkg, targets, no_run);
+}

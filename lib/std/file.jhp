@@ -1,5 +1,24 @@
-import "../libjihoop/platform.jhp" { os_open, os_read, os_close, os_file_info, OS_REGULAR }
+import "../libjihoop/platform.jhp" { os_open, os_read, os_close, os_file_info, OS_REGULAR, os_create_mode, os_unlink }
 import "arena.jhp" { Arena, Buffer, buffer, reserve }
+import "io.jhp" { write_all }
+
+// Create a new private file. Refuse to replace any existing path, including
+// a symbolic link. Remove the partial output on a write or close failure.
+pub fn write_new(path: *u8, data: *u8, size: i64) -> bool {
+    write_new_mode(path, data, size, 0o600)
+}
+
+// Choose initial Unix permissions, subject to the caller's umask.
+// Windows and WASI inherit the permissions supplied by the host.
+pub fn write_new_mode(path: *u8, data: *u8, size: i64, mode: i64) -> bool {
+    if path == null || size < 0 || (data == null && size != 0) { return false }
+    let fd = os_create_mode(path, mode)
+    if fd < 0 { return false }
+    let ok = write_all(fd, data, size)
+    if os_close(fd) == 0 && ok { return true }
+    os_unlink(path)
+    false
+}
 
 // Read a bounded regular file, preserving embedded zeros. The extra NUL is
 // outside the length. Handle short reads, EINTR and changes after stat.
@@ -9,8 +28,22 @@ pub fn read(a: *Arena, path: *u8, limit: i64) -> *Buffer {
     if info.status != 0 || info.kind != OS_REGULAR || info.size < 0 || info.size > limit { return null }
     let fd = os_open(path)
     if fd < 0 { return null }
+    let result = contents(a, fd, limit, info.size)
+    os_close(fd)
+    result
+}
+
+// Read a descriptor such as stdin through EOF, leaving it open. Return
+// null on error or when input exceeds limit. On overflow the extra byte
+// used to detect it is consumed. The trailing NUL is outside the length.
+pub fn read_stream(a: *Arena, fd: i64, limit: i64) -> *Buffer {
+    if a == null || fd < 0 || limit < 0 || limit > 0x1fffffff { return null }
+    contents(a, fd, limit, 0)
+}
+
+fn contents(a: *Arena, fd: i64, limit: i64, hint: i64) -> *Buffer {
     let b = buffer(a)
-    reserve(b, info.size + 1)
+    reserve(b, hint + 1)
     while true {
         if b.len == b.cap { reserve(b, 1) }
         var remaining = b.cap - b.len
@@ -18,7 +51,6 @@ pub fn read(a: *Arena, path: *u8, limit: i64) -> *Buffer {
         let n = os_read(fd, b.data + b.len, remaining)
         if n == -4 { continue }
         if n <= 0 || n > limit - b.len {
-            os_close(fd)
             if n != 0 { return null }
             b.data[b.len] = 0
             return b

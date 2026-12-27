@@ -176,7 +176,7 @@ out/jihoop run -O3 examples/verified_search.jhp
 
 [The example](../examples/verified_search.jhp) includes a verified caller
 and tests duplicates, an empty view and a 4097-element arena allocation.
-Build the independent arithmetic checker with `jbuild build jproof`.
+Build the independent arithmetic checker with `out/jihoop build jproof --offline`.
 
 ## Copy between slices
 

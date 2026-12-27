@@ -1,0 +1,147 @@
+// The entry only names public declarations from the scanned suite. Pass
+// selectors and arguments separately from source. Compile the whole
+// selection once, then start a fresh process for each selected case.
+fn test_entry(a: *Arena, first: *TestGroup) -> *u8 {
+    let code = buffer(a)
+    // Import only selected groups. In particular a display fixture can
+    // depend on a sibling checkout without affecting the ordinary tests.
+    var group = first
+    while group != null {
+        if group.selected > 0 {
+            append_string(code, "import ")
+            quote_string(code, group.file)
+            append_string(code, " as suite_")
+            append_string(code, group.name)
+            push(code, 10)
+        }
+        group = group.next
+    }
+    append_string(code, `import std.task { Context, context, getenv }
+import std.internal.entry { invoke }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    let id = getenv(ctx, "JIHOOP_TEST_ID")
+`)
+    var g = first
+    while g != null {
+        var test = g.cases
+        while test != null {
+            if test.selected {
+                append_string(code, "    if id == ")
+                quote_string(code, test.id)
+                append_string(code, " { return ")
+                project_invoke(code, test.item, join(a, "suite_", g.name), true)
+                append_string(code, " }\n")
+            }
+            test = test.next
+        }
+        g = g.next
+    }
+    append_string(code, "    2\n}\n")
+    as_c_string(code)
+}
+
+// A test may need a path below the project for a host with a single WASI
+// preopen. The parent chooses the name and checks the directory identity
+// recorded by std.testing.project_dir. Never follow a replaced directory.
+fn clean_test_project(a: *Arena, env: **u8, tmp: *u8, path: *u8) -> bool {
+    let marker = file_at(a, tmp, ".jihoop-project-dir")
+    if os_file_info(marker, false).status == -2 { return true }
+    let info = os_file_info(path, false)
+    if info.status == -2 { return true }
+    if info.status != 0 || info.kind != OS_DIRECTORY { return false }
+    let saved = binary_file.read(a, marker, 64)
+    let expected = join(a, int_string(a, info.device), join(a, "/", int_string(a, info.inode)))
+    if saved == null || saved.len != length(expected) || !equal(as_c_string(saved), expected) {
+        return false
+    }
+    os_rmdir(path) == 0 || remove_stage(a, env, path)
+}
+
+fn run_test_case(a: *Arena, env: **u8, tmp: *u8, cmd: *host_process.Command,
+    g: *TestGroup, test: *TestCase) -> bool {
+    print("RUN   ")
+    println(test.id)
+    if os_mkdir(tmp) != 0 {
+        put(2, "jihoop: cannot create temporary test directory\n")
+        return false
+    }
+    let prefix = join(a, ".jihoop-test-", int_string(a, os_id()))
+    let name = join(a, prefix, join(a, "-", host_path.base(tmp)))
+    let path = file_at(a, cmd.cwd, name)
+    let available = os_file_info(path, false).status == -2
+    let local = if available { name } else { "" }
+    var vars = environment.with_value(a, env, "JIHOOP_TEST_ID", test.id)
+    vars = environment.with_value(a, vars, "JIHOOP_TEST_LOCAL", local)
+    cmd.env = environment.with_value(a, vars, "JIHOOP_TEST_TMP", tmp)
+    let status = host_process.run(a, cmd)
+    let removed = !available || clean_test_project(a, env, tmp, path)
+    let clean = (os_rmdir(tmp) == 0 || remove_stage(a, env, tmp)) && removed
+    if status.started && !status.timed_out && status.error == 0 &&
+        status.code == 0 && status.signal == 0 && clean {
+        print("PASS  ")
+        println(test.id)
+        return true
+    }
+    put(2, "FAIL  ")
+    put(2, test.id)
+    put(2, "  (")
+    test_location(2, g, test)
+    if status.timed_out { put(2, ", timed out") }
+    else if status.error != 0 || !status.started {
+        put(2, ", process error "); put_int(2, status.error)
+    } else if status.signal != 0 {
+        put(2, ", signal "); put_int(2, status.signal)
+    } else if status.code != 0 {
+        put(2, ", exit "); put_int(2, status.code)
+    }
+    if !clean { put(2, ", could not clean temporary directory") }
+    put(2, ")\n")
+    false
+}
+
+fn run_native_tests(a: *Arena, env: **u8, root: *u8, first: *TestGroup, opts: *TestSelection) -> i64 {
+    if opts.check_only {
+        project_compile(a, env, root, test_entry(a, first), opts.offline, opts.optimize, true);
+        return 0
+    }
+    let scope = project_child_env(a, job_env(a, env), root, opts.offline, HOST_TARGET, opts.optimize)
+    let image = project_image(a, env, root, test_entry(a, first), opts.offline, opts.optimize)
+    let exe = prepare_run_image(a, image, env)
+    let work = file_at(a, exe.dir, "work")
+    if os_mkdir(work) != 0 {
+        cleanup_run_image(exe)
+        fatal("cannot create shared test directory")
+    }
+    let vars = environment.with_value(a, scope, "JIHOOP_TEST_WORK", work)
+    var count = 0
+    while opts.args[count] != null { count += 1 }
+    let args = program_arguments(a, exe.path, opts.args, count)
+    var cmd = host_process.command(args, vars)
+    cmd.cwd = root
+    cmd.program = exe.path
+    cmd.timeout_ms = opts.timeout_ms
+    var g = first
+    var failed = 0
+    var serial = 0
+    while g != null {
+        var test = g.cases
+        while test != null {
+            if test.selected {
+                let mem = arena()
+                serial += 1
+                let tmp = file_at(mem, exe.dir, int_string(mem, serial))
+                if !run_test_case(mem, vars, tmp, &cmd, g, test) { failed += 1 }
+                release(mem)
+            }
+            test = test.next
+        }
+        g = g.next
+    }
+    let removed = os_rmdir(work) == 0 || remove_stage(a, env, work)
+    let clean = cleanup_run_image(exe) && removed
+    print_int(opts.total - failed); print(" passed, "); print_int(failed); println(" failed")
+    if failed != 0 || !clean { return 1 }
+    0
+}

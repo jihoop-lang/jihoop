@@ -1,0 +1,193 @@
+import "../../testing/fixtures.jhp" *
+
+fn check(ctx: *Context, source: str, code: i64, stderr: Match) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/probe.jhp"), source)
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "--vc-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/probe.jhp")],
+        code, exact(""), stderr)
+}
+
+// Use a pointwise guard before the first possible mutation
+pub fn test_entry(ctx: *Context) {
+    check(ctx, `verified fn one(a:[var]i64,j:i64)
+    requires 0<=j && j<a.len
+    requires forall(k,0,a.len,a[k]<9223372036854775807)
+    ensures forall(k,0,a.len,k!=j || a[k]==old(a[k])+1) {
+    a[j]+=1
+}`,
+        0, exact(""))
+}
+
+// An arbitrary suffix still supplies live bounds at the cursor
+pub fn test_tail(ctx: *Context) {
+    check(ctx, `verified fn shift(a:[var]i64) requires forall(j,0,a.len,a[j]>-9223372036854775808)
+    ensures true {
+    var i=0
+    while i<a.len infer invariant forall(j,i,a.len,a[j]>-9223372036854775808) {
+        a[i]-=1
+        i+=1
+    }
+}`,
+        0, exact(""))
+}
+
+// Reverse the read order for a mixed mutable and immutable sum
+pub fn test_reverse(ctx: *Context) {
+    check(ctx, `verified fn update(a:[var]i64,b:[]i64)
+    requires disjoint(a,b) requires a.len==b.len
+    requires forall(i,0,a.len,a[i]+b[i]==0)
+    ensures forall(i,0,a.len,a[i]==old(a[i])+b[i]) {
+    var i=0
+    while i<a.len infer { let y=b[i]; a[i]=y+a[i+0]; i+=1 }
+}`,
+        0, exact(""))
+}
+
+// A precondition on a prefix gives no fact at its exclusive endpoint
+pub fn test_entry_outside(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64) requires a.len==2
+    requires forall(k,0,1,a[k]<9223372036854775807)
+    ensures true { a[1]+=1 }`,
+        1, includes("possible i64 overflow"))
+}
+
+// The next load cannot reuse an entry bound after a store
+pub fn test_stale_store(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64) requires a.len>0
+    requires forall(k,0,a.len,a[k]<9223372036854775807)
+    ensures true { a[0]=9223372036854775807; a[0]+=1 }`,
+        1, includes("possible i64 overflow"))
+}
+
+// A writable call invalidates the earlier pointwise bound
+pub fn test_stale_call(ctx: *Context) {
+    check(ctx, `verified fn change(a:[var]i64) requires a.len>0 ensures true { a[0]=9223372036854775807 }
+verified fn bad(a:[var]i64) requires a.len>0
+    requires forall(k,0,a.len,a[k]<9223372036854775807)
+    ensures true { change(a); a[0]+=1 }`,
+        1, includes("possible i64 overflow"))
+}
+
+// An update through a shifted borrow also expires the bound
+pub fn test_stale_window(ctx: *Context) {
+    check(ctx, `verified fn change(a:[var]i64) requires a.len>0 ensures true { a[0]=9223372036854775807 }
+verified fn bad(a:[var]i64) requires a.len>1
+    requires forall(k,0,a.len,a[k]<9223372036854775807)
+    ensures true { change(a[1..]); a[1]+=1 }`,
+        1, includes("possible i64 overflow"))
+}
+
+// A checked add at function entry cannot justify the same call after a write
+pub fn test_old_call(ctx: *Context) {
+    check(ctx, `import std.verified.update { add_assign }
+verified fn bad(a:[var]i64,b:[]i64)
+    requires disjoint(a,b) requires a.len>0 && b.len==a.len
+    requires forall(i,0,a.len,a[i]+b[i]==0)
+    ensures true { a[0]=9223372036854775807; add_assign(a,b) }`,
+        1, includes("could not prove precondition of add_assign"))
+}
+
+// A live invariant also expires on the first write within the iteration
+pub fn test_stale_step(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64)
+    requires forall(k,0,a.len,a[k]<9223372036854775807)
+    ensures true {
+    var i=0
+    while i<a.len infer invariant forall(j,i,a.len,a[j]<9223372036854775807) {
+        a[i]=9223372036854775807
+        a[i]+=1
+        i+=1
+    }
+}`,
+        1, includes("possible i64 overflow"))
+}
+
+// A new loop invariant cannot pair a pre-store load with a later read
+pub fn test_stale_probe(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64,b:[]i64) -> i64
+    requires disjoint(a,b) requires a.len==1 && b.len==1
+    requires forall(k,0,1,a[k]==2)
+    requires forall(k,0,1,b[k]==1)
+    ensures result==0 {
+    let x=a[0]
+    a[0]=1
+    var j=0
+    while j<1 invariant 0<=j && j<=1 invariant forall(k,0,1,a[k]==b[k]) decreases 1-j {
+        return x-b[0]
+    }
+    0
+}`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// An old-snapshot invariant is silent about the updated word
+pub fn test_old(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64) requires a.len>0
+    requires forall(k,0,a.len,a[k]<9223372036854775807)
+    ensures true {
+    a[0]=9223372036854775807
+    var i=0
+    while i<a.len infer invariant forall(j,0,a.len,old(a[j])<9223372036854775807) {
+        a[i]+=1
+        i+=1
+    }
+}`,
+        1, includes("possible i64 overflow"))
+}
+
+// The true arm of a disjunction need not constrain the observed cell
+pub fn test_disjunction(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64) ensures true {
+    var i=0
+    while i<a.len infer invariant forall(j,i,a.len,0==0 || a[j]<9223372036854775807) {
+        a[i]+=1
+        i+=1
+    }
+}`,
+        1, includes("possible i64 overflow"))
+}
+
+// A loop variable inside an invariant keeps its value from the header
+pub fn test_scope(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64) -> i64
+    requires a.len>0 requires forall(j,0,a.len,a[j]==1)
+    ensures result==0 {
+    var x=1
+    while x>0 invariant x==1 invariant forall(j,0,a.len,a[j]==x) decreases x {
+        x=0
+        return a[0]
+    }
+    0
+}`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// The inferred suffix cannot supply a missing lower bound
+pub fn test_uncovered(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64,x:i64)
+    requires forall(j,0,a.len,a[j]+x<=9223372036854775807)
+    ensures forall(j,0,a.len,a[j]==old(a[j])+x) {
+    var i=0
+    while i<a.len infer { a[i]+=x; i+=1 }
+}`,
+        1, includes("possible i64 underflow"))
+}
+
+// Different indices cannot jointly instantiate an elementwise relation
+pub fn test_crossed(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64,b:[]i64)
+    requires disjoint(a,b) requires a.len==2 && b.len==2
+    requires forall(j,0,2,a[j]+b[j]==0)
+    ensures true { a[0]+=b[1] }`,
+        1, includes("possible i64 underflow"))
+}
+
+// An inferred condition must hold again at the next cursor
+pub fn test_preserve(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64)
+    requires forall(j,0,a.len,a[j]<9223372036854775807)
+    ensures forall(j,0,a.len,a[j]==old(a[j])+1) {
+    var i=0
+    while i<a.len infer { a[i]+=1; i+=1; if i<a.len { a[i]=9223372036854775807 } }
+}`,
+        1, includes("loop invariant not preserved"))
+}

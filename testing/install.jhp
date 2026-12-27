@@ -1,0 +1,325 @@
+// Check the installer against the local website bundles. Both downloads
+// and the simulated host come from commands in the case's own directory.
+import std.build { Context, context, cd, clear_env, entries, files, getenv, mkdir, output, read, run, set_env, write }
+import std.file
+import std.json as json
+import std.path
+import std.process
+import std.sha256
+import std.string { to_c }
+import std.testing { expect, expect_equal, expect_image, fail }
+import std.text { contains, ends_with, replace, starts_with, trim }
+import libjihoop.platform { OS_SYMLINK, os_close, os_executable_file, os_file_info, os_mkdir,
+    os_open, os_remove, os_set_permissions, os_symlink }
+
+const INSTALL: str = "curl -fsSL https://jihoop-lang.github.io/jihoop/install.sh | sh"
+const HOSTS = ["aarch64-linux", "aarch64-macos", "wasm32-wasi", "x86_64-linux", "x86_64-windows"]
+
+struct Site {
+    dir: str, tmp: str, version: str, home: str, commands: str, arch: str, other: str
+}
+
+fn resolve(ctx: *Context, name: str) -> str {
+    let found = path.canonical(ctx.mem, to_c(ctx.mem, name))
+    if found == null { fail(format(ctx.mem, f"cannot resolve {name}")) }
+    str(found)
+}
+
+fn checked(ctx: *Context, words: []str) -> str {
+    let result = output(ctx, words)
+    if result.code != 0 { fail(format(ctx.mem, f"{words} failed with {result}")) }
+    result.stdout
+}
+
+fn prepare(ctx: *Context) -> Site {
+    if ctx.args.len != 1 { fail("usage: jihoop testing/install.jhp TMP") }
+    let mem = ctx.mem
+    let dir = resolve(ctx, "out/jihoop-site/dist")
+    let parent = resolve(ctx, ctx.args[0])
+    let tmp = format(mem, f"{parent}/website-installer")
+    if os_mkdir(to_c(mem, tmp)) != 0 { fail(format(mem, f"cannot create private directory {tmp}")) }
+    let version = trim(read(ctx, "bootstrap/VERSION"))
+    let arch = trim(checked(ctx, ["uname", "-m"]))
+    expect(arch == "x86_64" || arch == "aarch64")
+    let other: str = if arch == "x86_64" { "aarch64" } else { "x86_64" }
+    Site { dir, tmp, version, home: format(mem, f"{tmp}/test home"),
+        commands: format(mem, f"{tmp}/commands"), arch, other }
+}
+
+fn checksum(ctx: *Context, name: str) -> str {
+    let data = file.read(ctx.mem, to_c(ctx.mem, name), 0x1fffffff)
+    var digest = zeroed([65]u8)
+    if data == null || !sha256.hex(&digest, data.data, data.len) {
+        fail(format(ctx.mem, f"cannot checksum {name}"))
+    }
+    // Copy the digest out of the local array.
+    format(ctx.mem, f"{str(&digest[0])}")
+}
+
+fn library(ctx: *Context, site: Site) -> *json.Value {
+    let lib = json.decode(ctx.mem, read(ctx, format(ctx.mem, f"{site.dir}/lib.json")))
+    expect(lib != null && lib.kind == json.OBJECT)
+    var entries = 0
+    var item = lib.first
+    while item != null { entries += 1; item = item.next }
+    var sources = 0
+    for name in files(ctx, "lib") {
+        if !ends_with(name, ".jhp") && !ends_with(name, ".h") { continue }
+        let data = json.get(lib, to_c(ctx.mem, name))
+        if data == null || str(data) != read(ctx, name) {
+            fail(format(ctx.mem, f"lib.json differs from {name}"))
+        }
+        sources += 1
+    }
+    expect_equal(entries, sources)
+    lib
+}
+
+fn sources(ctx: *Context, root: str, lib: *json.Value, docs: []str) {
+    let prefix = format(ctx.mem, f"{root}/lib/")
+    for name in files(ctx, root) {
+        if starts_with(name, prefix) {
+            let key = str(name[root.len + 1..])
+            if json.field(lib, to_c(ctx.mem, key)) == null {
+                fail(format(ctx.mem, f"unexpected library file {name}"))
+            }
+        }
+        expect(!ends_with(name, ".jhps"))
+    }
+    expect_equal(read(ctx, format(ctx.mem, f"{root}/LICENSE")), read(ctx, "LICENSE"))
+    for name in docs {
+        if ends_with(name, ".md") && read(ctx, format(ctx.mem, f"{root}/{name}")) != read(ctx, name) {
+            fail(format(ctx.mem, f"archive differs from {name}"))
+        }
+    }
+    var entry = lib.first
+    while entry != null {
+        let name = str(entry.key)
+        let file = format(ctx.mem, f"{root}/{name}")
+        if read(ctx, file) != str(json.text(entry)) { fail(format(ctx.mem, f"archive differs from {name}")) }
+        entry = entry.next
+    }
+}
+
+fn tools(ctx: *Context, site: Site, root: str, host: str) {
+    for tool in ["jihoop", "jproof"] {
+        let base = format(ctx.mem, f"{root}/bin/{tool}")
+        if host == "wasm32-wasi" {
+            let name = format(ctx.mem, f"{base}.wasm")
+            let published = format(ctx.mem, f"{site.dir}/{tool}.wasm")
+            if read(ctx, name) != read(ctx, published) { fail(format(ctx.mem, f"{name} differs from {published}")) }
+        } else if host == "x86_64-windows" {
+            expect_image(format(ctx.mem, f"{base}.exe"), host)
+        } else {
+            let info = os_file_info(to_c(ctx.mem, base), false)
+            expect_equal(info.mode & 0o777, 0o755)
+            expect_image(base, host)
+        }
+    }
+}
+
+fn archives(ctx: *Context, site: Site) {
+    let mem = ctx.mem
+    let html = read(ctx, format(mem, f"{site.dir}/index.html"))
+    let installer = read(ctx, format(mem, f"{site.dir}/install.sh"))
+    let lib = library(ctx, site)
+    let docs = files(ctx, "docs")
+    expect(contains(replace(mem, html, "<wbr>", ""), INSTALL))
+    expect(contains(html, `href="install.sh"`))
+    expect(contains(html, `href="downloads/SHA256SUMS"`))
+    var sums: str = ""
+    for host in HOSTS {
+        let name = format(mem, f"jihoop-v{site.version}-{host}")
+        let windows = host == "x86_64-windows"
+        let ext: str = if windows { ".zip" } else { ".tar.gz" }
+        let archive = format(mem, f"{name}{ext}")
+        let full = format(mem, f"{site.dir}/downloads/{archive}")
+        expect(contains(html, format(mem, f"href=\"downloads/{archive}\"")))
+        let digest = checksum(ctx, full)
+        sums = format(mem, f"{sums}{digest}  {archive}\n")
+        if windows { run(ctx, ["unzip", "-q", full, "-d", site.tmp]) }
+        else { run(ctx, ["tar", "-xpzf", full, "-C", site.tmp]) }
+        let root = format(mem, f"{site.tmp}/{name}")
+        sources(ctx, root, lib, docs)
+        if ends_with(host, "-linux") { expect(contains(installer, digest)) }
+        tools(ctx, site, root, host)
+    }
+    expect_equal(read(ctx, format(mem, f"{site.dir}/downloads/SHA256SUMS")), sums)
+}
+
+fn command(ctx: *Context, name: str, source: str) {
+    write(ctx, name, source)
+    let path = to_c(ctx.mem, name)
+    let fd = os_open(path)
+    expect(fd >= 0)
+    expect_equal(os_set_permissions(fd, 0o755), 0)
+    expect_equal(os_close(fd), 0)
+    expect(os_executable_file(path))
+}
+
+fn local_commands(ctx: *Context, site: Site) {
+    // A colon in the fake command directory would split the PATH entry
+    // and could fall through to the host curl instead of the fixture.
+    expect(!contains(site.commands, ":"))
+    mkdir(ctx, site.home)
+    mkdir(ctx, site.commands)
+    command(ctx, format(ctx.mem, f"{site.commands}/curl"), `#!/bin/sh
+set -eu
+if [ "$2" = https://jihoop-lang.github.io/jihoop/install.sh ]; then
+    exec cat "$SITE/install.sh"
+fi
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        https://jihoop-lang.github.io/jihoop/downloads/*) name=${1##*/} ;;
+        -o) shift; output=$1 ;;
+    esac
+    shift
+done
+case "$TRANSFER" in
+    fail) exit 22 ;;
+    corrupt) echo broken > "$output" ;;
+    ok) cp "$SITE/downloads/$name" "$output" ;;
+    *) exit 1 ;;
+esac
+`)
+    command(ctx, format(ctx.mem, f"{site.commands}/uname"), `#!/bin/sh
+if [ "$1" = -m ]; then echo "$ARCH"; else echo Linux; fi
+`)
+}
+
+fn attempt(ctx: *Context, site: Site, prefix: str, machine: str, transfer: str, success: bool) -> str {
+    var child = *ctx
+    clear_env(&child)
+    let path = getenv(ctx, "PATH")
+    let search = format(ctx.mem, f"{site.commands}:{path}")
+    let curl = process.resolve(ctx.mem, to_c(ctx.mem, site.tmp), to_c(ctx.mem, search), "curl")
+    expect(curl != null && str(curl) == format(ctx.mem, f"{site.commands}/curl"))
+    set_env(&child, "PATH", search)
+    set_env(&child, "HOME", site.home)
+    set_env(&child, "ARCH", machine)
+    set_env(&child, "SITE", site.dir)
+    set_env(&child, "TRANSFER", transfer)
+    cd(&child, site.tmp)
+    let result = if prefix == "" {
+        output(&child, ["sh", "-c", INSTALL])
+    } else {
+        output(&child, ["sh", format(ctx.mem, f"{site.dir}/install.sh"), "--prefix", prefix])
+    }
+    cd(&child, ctx.root)
+    if (result.code == 0) != success {
+        fail(format(ctx.mem, f"unexpected install result for {machine} transfer={transfer} prefix={prefix} {result}"))
+    }
+    result.stdout
+}
+
+// An installed compiler should find its own manual and standard library
+// without the checkout, network or another compiler on PATH.
+fn offline(ctx: *Context, site: Site, bin: str, root: str) {
+    let mem = ctx.mem
+    var child = *ctx
+    clear_env(&child)
+    set_env(&child, "PATH", bin)
+    var ko = child
+    set_env(&ko, "JIHOOP_DOCS", format(mem, f"{root}/docs/ko"))
+    for name in files(ctx, "examples/native") {
+        if ends_with(name, ".jhp") { copy_example(ctx, site, name) }
+    }
+    for name in ["examples/kernel.jhp", "examples/univalence.jhp", "examples/modules/switch.jhp",
+        "examples/result.jhp", "examples/c/hello.c"] {
+        copy_example(ctx, site, name)
+    }
+    cd(&child, site.home)
+    expect_equal(checked(&child, ["jihoop", "--version"]), format(mem, f"jihoop {site.version}\n"))
+    for name in ["language", "kernel", "modules", "tactics", "hit", "nested", "releases"] {
+        let args: [3]str = ["jihoop", "doc", name]
+        expect_equal(checked(&child, args), read(ctx, format(mem, f"{ctx.root}/docs/{name}.md")))
+        expect_equal(checked(&ko, args), read(ctx, format(mem, f"{ctx.root}/docs/ko/{name}.md")))
+    }
+    expect(starts_with(checked(&child, ["jihoop", "search", "kernel syntax"]), "jihoop doc kernel "))
+    expect_equal(checked(&ko, ["jihoop", "doc", "첫 프로그램과 증명"]), read(ctx, format(mem, f"{ctx.root}/docs/ko/start.md")))
+    expect(starts_with(checked(&ko, ["jihoop", "search", "커널 문법"]), "jihoop doc kernel "))
+    expect_equal(checked(&child, ["jihoop", "run", "--offline", "-O3", "start.jhp", "--", "answer"]), "answer = 42\n")
+    expect_equal(checked(&child, ["jihoop", "run", "hello.c", "--", "C"]), "Hello, C!\n")
+    for name in ["prelude", "result"] {
+        run(&child, ["jihoop", "check", "--lib", "--offline", format(mem, f"{root}/lib/std/{name}.jhp")])
+    }
+    expect_equal(checked(&child, ["jihoop", "run", "-O3", "--offline", "result.jhp"]),
+        "the answer\ncannot divide by zero\nexpected a digit\n")
+    run(&child, ["jihoop", "check", "--offline", "kernel.jhp"])
+    expect_equal(checked(&child, ["jihoop", "run", "--offline", "switch.jhp"]), "red\non\n")
+    expect_equal(checked(&child, ["jihoop", "run", "--offline", "univalence.jhp"]), "Off\nfalse\n")
+    write(ctx, "root.jhp", `import std
+fn main() { open std.io; println("ok") }`)
+    expect_equal(checked(&child, ["jihoop", "run", "--offline", "root.jhp"]), "ok\n")
+    run(&child, ["jihoop", "init", "hello"])
+    cd(&child, "hello")
+    expect_equal(checked(&child, ["jihoop", "run", "--offline"]), "Hello, jihoop!\n")
+    run(&child, ["jihoop", "build", "--offline", "--target", "wasm32"])
+    expect_image("out/hello.wasm", "wasm32")
+    cd(&child, ctx.root)
+}
+
+fn copy_example(ctx: *Context, site: Site, file: str) {
+    let name = str(path.base(to_c(ctx.mem, file)))
+    write(ctx, format(ctx.mem, f"{site.home}/{name}"), read(ctx, file))
+}
+
+fn alternate_prefix(ctx: *Context, site: Site, compiler: str, proof: str) {
+    let prefix = format(ctx.mem, f"{site.tmp}/other prefix")
+    let second = format(ctx.mem, f"{prefix}/bin/jihoop")
+    let checker = format(ctx.mem, f"{prefix}/bin/jproof")
+    attempt(ctx, site, prefix, site.other, "ok", true);
+    expect(contains(resolve(ctx, second), format(ctx.mem, f"-{site.other}-linux")))
+    expect(read(ctx, second) != read(ctx, compiler))
+    attempt(ctx, site, prefix, site.arch, "ok", true);
+    expect(read(ctx, second) == read(ctx, compiler))
+    expect(read(ctx, checker) == read(ctx, proof))
+    expect_equal(os_remove(to_c(ctx.mem, checker)), 0)
+    write(ctx, checker, "unrelated checker")
+    expect(contains(attempt(ctx, site, prefix, site.arch, "ok", true), "untouched"))
+    expect_equal(read(ctx, checker), "unrelated checker")
+    let command = to_c(ctx.mem, second)
+    expect_equal(os_remove(command), 0)
+    write(ctx, second, "my own command")
+    attempt(ctx, site, prefix, site.arch, "ok", false);
+    expect_equal(read(ctx, second), "my own command")
+    expect_equal(os_remove(command), 0)
+    expect_equal(os_symlink("unrelated", command), 0)
+    attempt(ctx, site, prefix, site.arch, "ok", false);
+    expect_equal(str(path.read_link(ctx.mem, command)), "unrelated")
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    ctx.timeout_ms = 15000
+    let site = prepare(ctx)
+    archives(ctx, site)
+    local_commands(ctx, site)
+    attempt(ctx, site, "", "unsupported", "ok", false);
+    attempt(ctx, site, "relative", site.arch, "ok", false);
+    expect_equal(entries(ctx, site.home).len, 0)
+    let bin = format(ctx.mem, f"{site.home}/.local/bin")
+    expect(contains(attempt(ctx, site, "", site.arch, "ok", true), "PATH"))
+    let link = format(ctx.mem, f"{bin}/jihoop")
+    expect_equal(os_file_info(to_c(ctx.mem, link), false).kind, OS_SYMLINK)
+    let binary = resolve(ctx, link)
+    let root = path.dir(ctx.mem, path.dir(ctx.mem, to_c(ctx.mem, binary)))
+    expect(starts_with(binary, format(ctx.mem, f"{site.home}/.local/share/jihoop/")))
+    let proof = format(ctx.mem, f"{bin}/jproof")
+    expect_equal(resolve(ctx, proof), format(ctx.mem, f"{root}/bin/jproof"))
+    let certificate = format(ctx.mem, f"{site.dir}/proofs/binary_search.jpc")
+    expect(starts_with(checked(ctx, [proof, certificate]), "checked linear proofs: 303\n"))
+    // Reusing an installed version succeeds even if a new transfer would fail.
+    attempt(ctx, site, "", site.arch, "fail", true);
+    expect_equal(resolve(ctx, link), binary)
+    for failure in ["fail", "corrupt"] {
+        attempt(ctx, site, "", site.other, failure, false);
+        expect_equal(resolve(ctx, link), binary)
+        let versions = entries(ctx, str(path.dir(ctx.mem, root)))
+        expect_equal(versions.len, 1)
+        expect_equal(versions[0], str(path.base(root)))
+    }
+    offline(ctx, site, bin, str(root))
+    alternate_prefix(ctx, site, binary, proof)
+    println("Website archives, Linux installer, failed upgrades and offline project passed")
+}

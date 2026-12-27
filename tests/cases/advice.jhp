@@ -1,0 +1,180 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import "../../testing/driver.jhp" as driver
+import std.json as json
+import std.text { contains, starts_with, count }
+
+struct Example { code: str, key: str }
+
+// Keep the same header, source, caret and code in every language
+pub fn test_unchanged(ctx: *Context) {
+    for example in [
+        Example { code: "let total = 0\ntotal += 1", key: "처음 선언한 줄" },
+        Example { code: "let score = 42\nprintln(scroe)", key: "대소문자" },
+        Example { code: "if 3 {}", key: "n != 0" },
+        Example { code: "let n: i64 = false", key: "필요한 타입" },
+        Example { code: "if true = false {}", key: "같은지 확인" },
+        Example { code: "println(true | false)", key: "두 조건이" },
+        Example { code: "fn square(n) = n * n\nprintln(square(false))", key: "함수 호출 위치" },
+        Example { code: "fn repeat(n) = repeat(n)\nprintln(repeat(3))", key: "반환 타입" },
+        Example { code: "println([1, 4, 9][3])", key: "첫 인덱스" },
+        Example { code: "for n in 42 { println(n) }", key: "0..3" },
+        Example { code: "type V = On | Off\nmatch On { On => println(1) }", key: "입력으로 올 수 있는 값" },
+        Example { code: "println(2?)", key: "감싸진 값" },
+        Example { code: "if let Present(n) = 42 {}", key: "생성자 안의 값" },
+        Example {
+            code: "fn flip(on: bool) = !on\ntheorem twice(b: Bool) -> flip(flip(b)) == b by decide",
+            key: "def flip",
+        },
+        Example { code: "theorem same(b: Bool) -> b == b by ?", key: "증명할 내용" },
+        Example { code: "theorem bad(b: Bool) -> b == !b by decide", key: "goal 위에" },
+        Example { code: "theorem bad: true == false by refl", key: "refl은" },
+        Example { code: "verified fn inc(n: i64) -> i64 ensures result > n { n + 1 }", key: "가장 큰 입력" },
+    ] {
+        let plain = driver.diagnostic(ctx, [ctx.compiler, "check", "-e", example.code])
+        let ko = driver.diagnostic(ctx, [ctx.compiler, "check", "--ko", "-e", example.code])
+        let en = driver.diagnostic(ctx, [ctx.compiler, "check", "-e", example.code, "--en"])
+        expect(contains(plain, "error:"))
+        expect(contains(ko, example.key))
+        expect(starts_with(ko, format(ctx.mem, f"{plain}도움말  ")))
+        expect(starts_with(en, format(ctx.mem, f"{plain}Hint  ")))
+        expect_equal(count(ko, "도움말  "), 1)
+        expect_equal(count(en, "Hint  "), 1)
+    }
+}
+
+// Share a stable code across messages in several languages
+pub fn test_codes(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", "println(true + 1)"],
+        1, AnyOutput, includes("^ [JH1006]"))
+    expect_command(ctx, [ctx.compiler, "check", "--ko", "-e", "println(false * true)"],
+        1, AnyOutput, includes("^ [JH1006]\n도움말  "))
+    expect_command(ctx, [ctx.compiler, "check", "--en", "-e", "println(true - true)"],
+        1, AnyOutput, includes("^ [JH1006]\nHint  "))
+    expect_command(ctx, [ctx.compiler, "check", "--ko", "-e", "let a = 5; a += 1"],
+        1, AnyOutput, includes(`^ [JH1002]
+  + 1:1 | let → var
+도움말  `))
+}
+
+// Show the exact token edit or selective import with byte positions
+pub fn test_edits(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `let score = 42
+println("🐇", scroe)`], 1, AnyOutput, includes(`  + 2:17 | scroe → score
+`))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "if 1 = 1 { println(42) }"],
+        1, AnyOutput, includes("  + 1:6 | = → ==\n"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "println(true | false)"],
+        1, AnyOutput, includes("  + 1:14 | | → ||\n"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "theorem same(b:bool) -> b == b by ?"],
+        1, AnyOutput, includes("  + 1:35 | ? → refl\n"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.option as opt
+println(Some(2))`], 1, AnyOutput, includes(`  + 2:9 | Some → opt.Some
+`))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "println(Some(21) |> map(fn x => x * 2) |> value_or(0))"],
+        1, AnyOutput, includes(`  + 1:1 | import std.option { Some, map, value_or }
+`))
+}
+
+// Keep the rest of a previous declaration and ambiguous edits out of the suggestion
+pub fn test_limited(ctx: *Context) {
+    let source: str = "let name = \"unrelated text\"\nname = \"new\""
+    let report = driver.diagnostic(ctx, [ctx.compiler, "check", "-e", source])
+    expect(contains(report, "let → var"))
+    expect(!contains(report, "unrelated text"))
+    for code in [
+        "let case1 = 1\nlet case2 = 2\nprintln(case3)",
+        "fn f(n) { n += 1 }\nf(2)",
+        "println(unknown_value)",
+    ] {
+        let plain = driver.diagnostic(ctx, [ctx.compiler, "check", "-e", code])
+        expect(contains(plain, "error:"))
+        expect(!contains(plain, "\n  + "))
+    }
+}
+
+// Read a code from a pasted error without the manual installed
+pub fn test_lookup(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "doc", "JH1002"], 0, includes("declaration line"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "doc", "--ko", "[JH1002]"], 0, includes("처음 선언한 줄"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "doc", "jh1001"], 0, includes("spelling"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "doc", "JH1001x"], 1, AnyOutput, includes("unknown document"))
+    expect_command(ctx, [ctx.compiler, "doc", "[JH1001"], 1, AnyOutput, includes("unknown document"))
+    expect_command(ctx, [ctx.compiler, "doc", "JH9999"], 1, AnyOutput, includes("unknown document"))
+    set_env(ctx, "JIHOOP_DOCS", "/nonexistent")
+    expect_command(ctx, [ctx.compiler, "doc", "JH1009"], 0, AnyOutput, exact(""))
+}
+
+// Publish the stable code on the diagnostic and its Quick Fix
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "let a = 1\na += 1")
+    l.actions(c, 1, file, l.span(1, 2, 4))
+    l.replace(c, file, 2, "println(true * true)")
+    l.replace(c, file, 3, "theorem done: true == true by ?")
+    l.replace(c, file, 4, "let = 2")
+    l.run(c)
+    l.counts(c, file, [1, 1, 1, 1])
+    let first = l.diagnostic(c, file, 0)
+    expect_equal(l.text(first, "code"), "JH1002")
+    let fix = l.item(l.result(c, 1), 0)
+    expect(l.same(l.item(l.field(fix, "diagnostics"), 0), first))
+    expect_equal(l.text(l.diagnostic(c, file, 1), "code"), "JH1006")
+    expect_equal(l.text(l.diagnostic(c, file, 2), "code"), "JH1009")
+    expect(json.field(l.diagnostic(c, file, 3), "code") == null)
+}
+
+// Explain a failure in an external generic function at its instantiation
+pub fn test_imported(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/math.jhp"), "pub fn twice(x) = x + x")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/main.jhp"), `import "math.jhp" { twice }
+println(twice(true))`)
+    expect_command(ctx, [ctx.compiler, "run", "--ko", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        1, AnyOutput, includes("함수 호출 위치"))
+    expect_command(ctx, [ctx.compiler, "build", "--en", format(ctx.mem, f"{ctx.tmp}/main.jhp"), "-o", format(ctx.mem, f"{ctx.tmp}/program")],
+        1, AnyOutput, includes("Hint  Check both operands"))
+    expect_command(ctx, [ctx.compiler, "emit-core", "--ko", format(ctx.mem, f"{ctx.tmp}/main.jhp")],
+        1, AnyOutput, includes("while checking twice(x: bool)"))
+}
+
+// Inspect an expression and switch the hint language without running the program
+pub fn test_eval(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "eval", "--type", "--ko", "true + 1"],
+        1, AnyOutput, includes("연산자 양쪽"))
+    expect_input(ctx, [ctx.compiler, "eval", "--en", "--type", "-"], "if 1 { 0 } else { 1 }",
+        1, AnyOutput, includes("Hint  Use true"))
+    expect_command(ctx, [ctx.compiler, "eval", "--ko", "6 * 7"], 0, exact("42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "eval", "--en", "--type", "6 * 7"], 0, exact("i64\n"), exact(""))
+}
+
+// Keep a lesson, a proof and a prompt running after a diagnostic
+pub fn test_interactive(ctx: *Context) {
+    expect_input(ctx, [ctx.compiler, "learn", "--ko", "1"], "miss\n6 * 7\n:quit\n",
+        0, includes("통과!"), includes("이름의 철자"))
+    expect_input(ctx, [ctx.compiler, "learn", "--en", "6"], "?\ndecide\n",
+        0, includes("Your proof passed"), includes("The goal is what remains"))
+    expect_input(ctx, [ctx.compiler, "repl", "--ko"], `fn square(n) = n * n
+square(true)
+square(6)
+:quit
+`, 0, includes("jihoop> 36\n"), includes("연산자 양쪽"))
+    expect_input(ctx, [ctx.compiler, "repl", "--ko"], `theorem id(b: Bool) -> b == b by ?
+true
+`, 0, includes("jihoop> true\n"), includes("증명할 내용"))
+}
+
+// Keep language flags separate from program arguments and consume no extra stdin
+pub fn test_flags(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--ko", "--en", "-e", "println(42)"],
+        2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "eval", "--en", "--en", "42"], 2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "eval", "--type", "--ko", "--type", "42"],
+        2, AnyOutput, includes("usage:"))
+    expect_command(ctx, [ctx.compiler, "run", "--ko", "-e", "fn main(argc: i64, argv: **u8) { println(argv[1]) }", "--", "--en"],
+        0, exact("--en\n"), exact(""))
+    expect_input(ctx, [ctx.compiler, "run", "--ko", "-e", `import std.input { read_int }
+println(read_int())`], "42\n", 0, exact("Ok(42)\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--en", "examples/learn/switch.jhp"],
+        0, exact(""), exact(""))
+}

@@ -1,0 +1,128 @@
+// The compiler must work without finding a host toolchain on PATH.
+import "fixtures.jhp" { Context, arguments, set_env, feed, output, read, expect, expect_equal, fail }
+import std.task { Output }
+import std.text { contains }
+import std.vec
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+
+pub fn machine() -> str { str(target_info(HOST_TARGET).cpu) }
+
+pub fn isolated(ctx: *Context) -> Context {
+    var child = *ctx
+    set_env(&child, "PATH", "")
+    child.timeout_ms = 15000
+    child
+}
+
+pub fn answer(ctx: *Context, words: []str, input: str) -> str {
+    var child = isolated(ctx)
+    let result = feed(&child, words, input)
+    if result.code != 0 || result.stderr.len != 0 {
+        fail(format(ctx.mem, f"command {words} failed: {result}"))
+    }
+    result.stdout
+}
+
+pub fn invoke(ctx: *Context, words: []str) -> str { answer(ctx, words, "") }
+
+pub fn silent(ctx: *Context, words: []str) {
+    expect_equal(invoke(ctx, words), "")
+}
+
+// A fixed shell fragment changes only the child's core limit. Each argument
+// goes through "$@" literally, including paths containing spaces.
+pub fn run_trap(ctx: *Context, words: []str) -> Output {
+    var child = *ctx
+    if child.timeout_ms == 0 { child.timeout_ms = 3000 }
+    let wrapper: [4]str = ["/bin/sh", "-c", `ulimit -c 0 && exec "$@"`, "trap"]
+    output(&child, arguments(ctx, wrapper, words))
+}
+
+// A trap fixture chooses a different invalid operation for each argc.
+// The command may include an emulator before the program path.
+fn traps(ctx: *Context, words: []str, target: str, first: i64, end: i64, x86_signal: i64) {
+    let args = vec.new(str, ctx.mem)
+    vec.append(args, words)
+    for extra in 0..end {
+        if extra >= first {
+            let result = run_trap(ctx, vec.view(args))
+            let signal = if target == "aarch64" { 5 } else { x86_signal }
+            let trapped = if target == "wasm32" {
+                result.code == 1 && contains(result.stderr, "RuntimeError")
+            } else {
+                result.code == 128 + signal
+            }
+            if !trapped {
+                fail(format(ctx.mem, f"expected a trap on {target} with {extra} arguments, got {result}"))
+            }
+        }
+        vec.push(args, "x")
+    }
+}
+
+pub fn bounds_traps(ctx: *Context, words: []str, target: str, first: i64, end: i64) {
+    traps(ctx, words, target, first, end, 4)
+}
+
+pub fn division_traps(ctx: *Context, words: []str, target: str, first: i64, end: i64) {
+    traps(ctx, words, target, first, end, 8)
+}
+
+pub fn check_traps(ctx: *Context, source: str, program: str, cases: i64) {
+    for mode in ["-O0", "-O3"] {
+        silent(ctx, [ctx.compiler, "build", mode, source, "-o", program])
+        bounds_traps(ctx, [program], machine(), 0, cases)
+    }
+}
+
+fn compare(ctx: *Context, a: str, b: str, target: str, level: str) {
+    if read(ctx, a) != read(ctx, b) {
+        fail(format(ctx.mem, f"different images for {target} {level}: {a} and {b}"))
+    }
+}
+
+pub fn build_targets(ctx: *Context, source: str, levels: []str) {
+    let image = format(ctx.mem, f"{ctx.tmp}/image")
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        for level in levels {
+            silent(ctx, [ctx.compiler, "build", "--offline", "--target", target, level, source, "-o", image])
+        }
+    }
+}
+
+pub fn parity(ctx: *Context, left: str, right: str, levels: []str) {
+    let a = format(ctx.mem, f"{ctx.tmp}/{left}")
+    let b = format(ctx.mem, f"{ctx.tmp}/{right}")
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        for level in levels {
+            for path in [a, b] {
+                let source = format(ctx.mem, f"{path}.jhp")
+                silent(ctx, [ctx.compiler, "build", "--offline", "--target", target, level, source, "-o", path])
+            }
+            compare(ctx, a, b, target, level)
+        }
+    }
+}
+
+pub fn inline_parity(ctx: *Context, left: str, right: str) {
+    let a = format(ctx.mem, f"{ctx.tmp}/left")
+    let b = format(ctx.mem, f"{ctx.tmp}/right")
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        for level in ["-O0", "-O3"] {
+            silent(ctx, [ctx.compiler, "build", "--target", target, level, "-e", left, "-o", a])
+            silent(ctx, [ctx.compiler, "build", "--target", target, level, "-e", right, "-o", b])
+            compare(ctx, a, b, target, level)
+        }
+    }
+}
+
+// Require an error on stderr with no successful program output.
+pub fn diagnostic(ctx: *Context, words: []str) -> str {
+    var child = isolated(ctx)
+    let result = output(&child, words)
+    if result.code != 1 || result.stdout.len != 0 || result.stderr.len == 0 {
+        fail(format(ctx.mem, f"expected a diagnostic from {words}, got {result}"))
+    }
+    result.stderr
+}

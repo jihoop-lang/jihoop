@@ -79,7 +79,7 @@ verified fn highBit(x: u64) -> bool
 덧셈에서는 호출하는 함수의 사전조건도 검사합니다.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --bv-proof out/words.jbv examples/verified_bits.jhp
 out/jproof out/words.jbv
 out/jihoop run -O3 examples/verified_bits.jhp
@@ -219,8 +219,8 @@ verified fn cell(x: i64, width: i64) -> i64
 직접 검사합니다. 분기 조건이 이전 부등식 하나와 모순되면 변수를
 소거하기 전에 두 부등식만으로 반증을 재검사합니다.
 
-`jbuild test decimal-proof`로 내보낸 Core에 대해 검증 조건을 다시
-검사할 수 있습니다. [Script 검사](../../testing/decimal.jhps)는 그 모델과
+`jihoop test decimal_proof`로 내보낸 Core에 대해 검증 조건을 다시
+검사할 수 있습니다. [Jihoop 검사](../../testing/decimal.jhp)는 그 모델과
 [실제 변환 함수](../../lib/std/bytes.jhp)를 Linux x86-64와 AArch64,
 macOS, Windows, Wasm에서 `-O0`과 `-O3`로 비교합니다. 초기화,
 반복 사이에 유지되는 값이 임의일 때의 한 자리 처리, 반복을 계속하거나
@@ -273,7 +273,7 @@ theorem gap(x: MathInt, y: MathInt, h: Path(Bool, x >= 0 && y >= 0, true))
 `tick`마다 `tick == 5 * lane + 8 * offset`과 `0 <= lane && lane < 8`을
 만족하는 `lane`과 `offset`은 유일합니다. 등식은 수학적 정수로
 해석합니다. `scheduled`는 주어진 두 값을 `locate`의 출력과 비교하므로
-검사 도중 오버플로가 나지 않습니다. `jbuild test integer-congruence/interleave`로
+검사 도중 오버플로가 나지 않습니다. `jihoop test integer_congruence/interleave`로
 정리를 확인하고 산술 증명서와 Core 증명서를 독립적으로 재검사할 수 있습니다.
 
 ## 주문 수량에 딱 맞는 묶음 찾기
@@ -300,7 +300,7 @@ theorem noEleven(x: MathInt, y: MathInt, z: MathInt,
 `certificate(pack)`과 정수로 좁힌 두 경계를 이용하면 8개부터 9개까지
 한 구간 전체가 불가능하다는 것도 보일 수 있습니다. 나머지 두 정리는
 16개가 불가능하고 17개 이상의 모든 부호 있는 입력에 해가 있음을
-보입니다. `jbuild test integer-gaps/pack`으로 예제를 실행하고 선형
+보입니다. `jihoop test integer_gaps/pack`으로 예제를 실행하고 선형
 증명, Core 검증 조건, 큐비컬 정리 여섯 개를 독립적으로 재검사해 보세요.
 
 이번에는 7개, 11개, 13개짜리 묶음으로 23개를 만들어 봅시다. 이 경우
@@ -318,7 +318,7 @@ theorem noTwentyThree(x: MathInt, y: MathInt, z: MathInt,
 }
 ```
 
-`jbuild test integer-gaps/paired`로 계약과 정리에 사용한 세 번의 정수
+`jihoop test integer_gaps/paired`로 계약과 정리에 사용한 세 번의 정수
 내림을 재검사할 수 있습니다. 이 검사에서는 원점을 옮기거나 부호 있는
 정수의 양 끝값을 써도 같은 결론이 나오는지 확인합니다. 31개, 47개,
 61개짜리 묶음으로 565개를 만들 수 없다는 사실도 증명합니다.
@@ -337,7 +337,7 @@ theorem stockLimit(x: MathInt, y: MathInt, z: MathInt,
 ```
 
 `x`의 상한을 2로 늘리면 `(2, 0, 1)`로 주문 수량을 맞출 수 있습니다.
-`jbuild test integer-gaps/bounded gap-errors/more-stock`으로 증명과
+`jihoop test integer_gaps/bounded gap_errors/more_stock`으로 증명과
 반례를 확인해 보세요.
 
 한 번의 내림으로 얻은 범위를 다음 계산에 쓸 수도 있습니다. 59개짜리는
@@ -358,7 +358,7 @@ theorem limited(x: MathInt, y: MathInt, z: MathInt,
 ```
 
 5개짜리를 여덟 묶음까지 쓸 수 있으면 `(6, 8, 4)`로 주문을 맞출 수 있습니다.
-`jbuild test integer-gaps/narrowing gap-errors/eighth`로 두 경우를 확인해 보세요.
+`jihoop test integer_gaps/narrowing gap_errors/eighth`로 두 경우를 확인해 보세요.
 `integer-gaps/stock`은 두 가지 재고 조건에서 690개부터 749개까지의 주문을
 모두 검사하고 가능한 조합을 직접 열거한 결과와 대조합니다.
 
@@ -490,7 +490,7 @@ to exclude this case, consider requires x < 9223372036854775807
 대입해 `x = 84`를 얻을 수 있습니다. 이 마지막 시도에서는 나머지 변수의
 조합을 최대 4,096개 검사합니다. 해가 정수가 아니거나 `i64` 범위를 벗어나면
 버리고, 남은 후보로 경로의 모든 조건을 다시 검사합니다.
-`jbuild test counterexamples/wide-first`로 이 진단을 확인할 수 있습니다.
+`jihoop test counterexamples/wide_first`로 이 진단을 확인할 수 있습니다.
 
 이 진단용 탐색은 검증 실패를 성공으로 바꿀 수 없습니다.
 귀납법으로 가정한 반복 상태, 추상 메모리에서 읽은 값, 함수 계약만으로

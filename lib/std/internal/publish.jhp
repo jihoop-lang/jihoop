@@ -1,0 +1,135 @@
+// The producer sees one fresh directory on the destination filesystem.
+// Replace only the requested children and leave unrelated outputs alone.
+import "../arena.jhp" { Arena, alloc_array, join }
+import "../task.jhp" { Context, arguments, try_command, environment, entries }
+import "../string.jhp" { to_c }
+import "../text.jhp" { contains }
+import "../process.jhp" as process
+import "../path.jhp" as path
+import "../directory.jhp" { create_all }
+import "../result.jhp" { Ok, Err }
+import "../io.jhp" { fatal, put, exit }
+import "../../libjihoop/target.jhp" { WINDOWS }
+import "../../libjihoop/platform.jhp" { HOST_TARGET, OS_REGULAR, OS_DIRECTORY, FileInfo,
+    os_clock_ns, os_id, os_file_info, os_mkdir, os_rename_new }
+import "publish_move.jhp" { exchange }
+import "stage.jhp" { remove_stage }
+
+struct Change { stage: *u8, live: *u8, backup: *u8, replaced: bool }
+
+fn install(mem: *Arena, step: *Change) -> bool {
+    let fresh = os_file_info(step.stage, false)
+    if fresh.status != 0 || (fresh.kind != OS_REGULAR && fresh.kind != OS_DIRECTORY) { return false }
+    let current = os_file_info(step.live, false)
+    if current.status == -2 { return os_rename_new(step.stage, step.live) == 0 }
+    if current.status != 0 || current.kind != fresh.kind { return false }
+    step.replaced = true
+    exchange(mem, step.stage, step.live, step.backup)
+}
+
+fn roll_back(mem: *Arena, done: []Change) -> bool {
+    var restored = true
+    for i in 0..done.len {
+        let step = done[done.len - 1 - i]
+        if step.replaced {
+            if !exchange(mem, step.stage, step.live, step.backup) { restored = false }
+        } else if os_rename_new(step.live, step.stage) != 0 {
+            restored = false
+        }
+    }
+    restored
+}
+
+fn private_dir(work: *u8, identity: FileInfo) -> bool {
+    let info = os_file_info(work, false)
+    info.status == 0 && info.kind == OS_DIRECTORY &&
+        info.device == identity.device && info.inode == identity.inode
+}
+
+fn cleanup(ctx: *Context, work: *u8, identity: FileInfo) {
+    if !private_dir(work, identity) || !remove_stage(ctx.mem, environment(ctx), work) {
+        fatal(join(ctx.mem, "cannot clean publication directory ", work))
+    }
+}
+
+fn component(part: *u8, name: str) -> bool {
+    if part == null || name == "" || name == "." || name == ".." ||
+        contains(name, "/") || contains(name, "\\") ||
+        (HOST_TARGET == WINDOWS && !path.windows_component(part, name.len)) {
+        return false
+    }
+    true
+}
+
+// A publication producer can also be called directly. Check its directory
+// before writing anything, without relying on the publisher's naming scheme.
+pub fn fresh_directory(ctx: *Context, base: str, dir: str) -> bool {
+    let root = to_c(ctx.mem, base)
+    let work = to_c(ctx.mem, dir)
+    if root == null || work == null || base == "" || dir == "" { return false }
+    let leaf = path.base(work)
+    if !component(leaf, str(leaf)) || str(path.join(ctx.mem, root, leaf)) != dir { return false }
+    let parent = os_file_info(root, false)
+    let info = os_file_info(work, false)
+    parent.status == 0 && parent.kind == OS_DIRECTORY &&
+        info.status == 0 && info.kind == OS_DIRECTORY && entries(ctx, dir).len == 0
+}
+
+// Run job with an extra final argument naming a private staging directory.
+// After exit 0, move each named file or directory into base. On failure,
+// restore earlier outputs before discarding files left in staging.
+pub fn publish(ctx: *Context, base: str, names: []str, job: []str) {
+    let mem = ctx.mem
+    if job.len == 0 || job[0] == "" { fatal("expected a publication command") }
+    if names.len == 0 { fatal("expected at least one publication name") }
+    let root = to_c(mem, base)
+    if root == null || base == "" { fatal("expected a publication directory") }
+    let leaf = format(mem, f".jihoop-publish-{os_id()}-{os_clock_ns(true)}")
+    let work = path.join(mem, root, to_c(mem, leaf))
+    let changes = slice_from(alloc_array(Change, mem, names.len), names.len)
+    for i, name in names {
+        let part = to_c(mem, name)
+        if !component(part, name) { fatal("expected a single publication name") }
+        if name == leaf { fatal("publication name conflicts with staging directory") }
+        for previous in names[..i] {
+            if previous == name { fatal("duplicate publication name") }
+        }
+        changes[i] = Change {
+            stage: path.join(mem, work, part)
+            live: path.join(mem, root, part)
+            backup: path.join(mem, work, to_c(mem, format(mem, f".backup-{i}")))
+            replaced: false
+        }
+    }
+    var cmd = match try_command(ctx, arguments(ctx, job, [str(work)])) {
+        Ok(value) => value
+        Err(message) => { fatal(to_c(mem, message)); return }
+    }
+    if !create_all(mem, root, true) || os_mkdir(work) != 0 {
+        fatal(join(mem, "cannot create publication directory ", work))
+    }
+    let identity = os_file_info(work, false)
+    if identity.status != 0 || identity.kind != OS_DIRECTORY {
+        fatal(join(mem, "cannot inspect publication directory ", work))
+    }
+    let result = process.run(mem, &cmd)
+    if result.error != 0 || result.timed_out || !result.started || result.code != 0 || result.signal != 0 {
+        cleanup(ctx, work, identity)
+        if result.timed_out { put(2, "jihoop: publication command timed out\n"); exit(124) }
+        if result.error != 0 || !result.started { fatal(join(mem, "cannot run publication command ", cmd.argv[0])) }
+        if result.signal != 0 { exit(128 + result.signal) }
+        exit(result.code)
+    }
+    if !private_dir(work, identity) {
+        fatal(join(mem, "publication command replaced staging directory ", work))
+    }
+    for i in 0..changes.len {
+        if install(mem, &changes[i]) { continue }
+        if !roll_back(mem, changes[..i]) {
+            fatal(join(mem, "cannot roll back publication, recover previous outputs from ", work))
+        }
+        cleanup(ctx, work, identity)
+        fatal(join(mem, "cannot publish output ", changes[i].live))
+    }
+    cleanup(ctx, work, identity)
+}

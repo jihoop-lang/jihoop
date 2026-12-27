@@ -76,13 +76,20 @@ WASI 컴파일러에서는 표준 입력에 연결된 파일을 식별할 수 �
 쓸 수 있습니다. 프로젝트를 찾거나 의존성을 내려받는 과정은 건너뜁니다.
 `--watch`, `--incremental`, 프로젝트 의존성, 추가 C 입력이 필요하면 파일을 쓰세요.
 
-[프로젝트와 패키지](packages.md)에서는 소스 인자를 생략하면 `jihoop.jihoop`에
+[프로젝트와 패키지](packages.md)에서는 소스 인자를 생략하면 [project.jhp](project.md)에
 선언한 진입점을 사용합니다. [패키지 해석기](../../compiler/pkg/resolve.jhp)는
 소스를 읽기 전에 매니페스트와 프로젝트 잠금 파일을 불러옵니다. Git 다운로드를
 금지하려면 `--offline`을, 미리 준비하려면 `jihoop fetch`를 사용하세요.
 해석기가 `PATH`에서 찾은 경로로 Git을 실행하므로 Git을 감싼 셸 스크립트는
 `$0`으로 자기 파일의 위치를 확인할 수 있습니다. 프로젝트 빌드에서는
 `-o`도 생략할 수 있습니다.
+
+네이티브 환경에서 `jihoop hello.jhp world`를 실행하면 프로그램에 인자 하나를
+전달합니다. 명령 앞에 `-C 디렉터리`를 붙이면 해당 위치에서 시작합니다.
+[build.jhp](tasks.md)가 있는 프로젝트에서 `jihoop build`는 `build` 함수를
+호출합니다. 진입점을 직접 컴파일하려면 `jihoop build --project`를 사용하세요.
+`jihoop test --list`로 [테스트 목록](testing.md)을 보고 `jihoop ci`로
+프로젝트를 검사합니다. `jihoop install .`으로 [명령을 설치](tools.md)할 수 있습니다.
 
 `build`는 목적지 옆에 임시 파일을 쓰고 성공하면 이름을 바꿉니다. 입력 파일을
 목적지로 지정할 수 없습니다. `run`은 `argv[0]`에 소스 경로를 넣습니다.
@@ -331,13 +338,9 @@ println(square(6), square(1.5))
 
 자동 완성은 입력한 철자를 그대로 찾습니다. 열린 파일에서 `square`를 `area`로
 한꺼번에 바꿀 수도 있습니다. 새 이름은 UTF-8로 256바이트 이하인 올바른 식별자여야
-합니다. Script에서 `.jhp` 파일의 유니코드 식별자을 가져올 때는 유니코드 식별자를 지원하는
-Jihoop으로 빌드한 Script 컴파일러를 사용하세요. 이전 Script 버전은 네이티브
-소스의 이름에 ASCII만 허용하는 파서를 내장합니다.
-
-두 언어를 함께 쓸 때는 `jihoop-script lsp`로 두 확장자를 모두 처리할 수 있습니다.
-`jihoop lsp`에서 `.jhps`도 열려면 `JIHOOP_SCRIPT`에 호환되는 Script 실행 파일
-경로를 지정하세요. 세션당 최대 128개 문서를 열 수 있고 문서 하나는 16 MiB,
+합니다. `jihoop lsp`는 일반 프로그램과 [스크립트](script.md)에 같은
+`.jhp` 문법을 사용합니다. 이전 `.jhps` 파일에는 이전 방법을 안내하는
+진단을 표시합니다. 세션당 최대 128개 문서를 열 수 있고 문서 하나는 16 MiB,
 열린 문서 합계는 32 MiB까지입니다. 검사 한 번의 제한 시간은 15초입니다.
 WASI 빌드에서는 언어 서버를 실행할 수 없습니다.
 
@@ -557,10 +560,20 @@ WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 ASCII는 스캐너가 바로 처리합니다. 이름에 그 밖의 문자가 나오면
 [identifier.jhp](../../compiler/identifier.jhp)가 UTF-8 문자 하나를 읽고
 언어 서버와 함께 사용하는 [유니코드 18 표](../../compiler/xid_data.jhp)를
-검색합니다. 저장소에 Jihoop Script v0.2.0의 표가 들어 있어 빌드할 때 유니코드
-데이터베이스나 Script를 설치할 필요가 없습니다. 이름은 원본 바이트를 유지합니다.
+검색합니다. 빌드에는 저장소에 포함된 표를 사용합니다. 이름은 원본 바이트를 유지합니다.
 터미널에서 두 칸을 차지하는 글자도 진단의 열 번호는 바이트 단위로 셉니다.
 C 토큰과 어셈블리 레지스터, 패키지 별칭에는 기존 ASCII 규칙을 적용합니다.
+
+표를 검증하려면 [생성기](../../scripts/unicode.jhp)에 유니코드 18.0.0 UCD
+디렉터리와 유니코드 라이선스 v3 파일을 전달하세요. 디렉터리에
+`DerivedCoreProperties.txt`, `UnicodeData.txt`, `SpecialCasing.txt`,
+`CaseFolding.txt`가 있어야 합니다. `--check`를 빼면 식별자 표와
+[표준 라이브러리의 대소문자 변환 및 폴딩 표](api.md)를 다시 생성합니다.
+각 표 파일에 유니코드 라이선스가 포함됩니다.
+
+```sh
+jihoop scripts/unicode.jhp /usr/share/unicode/ucd /usr/share/licenses/unicode-ucd/license.txt --check
+```
 
 [modules.jhp](../../compiler/modules.jhp)가 가져오기 의존 그래프를 만듭니다.
 모듈마다 토큰열과 이름 표가 있습니다. `include`는 현재 토큰열에 비공개

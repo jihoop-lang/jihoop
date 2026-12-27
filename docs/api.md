@@ -12,6 +12,16 @@ At a terminal, `jihoop doc sum` prints an import and a short example.
 Inside `jihoop repl`, try `:doc sum`. Use `jihoop doc std` to
 [browse public names](compiler.md#terminal-documentation) offline.
 
+## Work with a project
+
+Use [std.package](project.md) for project metadata and [std.testing](testing.md)
+for expectations. On a native host, import [std.task, std.build or std.ci](tasks.md)
+directly to run commands and build programs. The compiler also uses
+`std.file.write_new` for exclusive file creation and
+`std.path.executable_path` for target-specific output names.
+`std.file.write_new_mode` accepts a Unix permission mode as its fourth
+argument. For published assets, use `std.task.publish_file`.
+
 ## Read a number or a line
 
 Type `42` in **Program input** and press **Run**. You should see `Ok(42)`.
@@ -124,12 +134,47 @@ A loop asks for one piece at a time and stops immediately on `break`.
   The separator can span multiple bytes. Fields have no quoting rules.
 - `words(s)` skips runs of ASCII whitespace. `trim(s)` drops it at
   both ends of the view.
+- `unicode_words(s)` splits on Unicode `White_Space`, including nonbreaking
+  spaces and ideographic spaces. Punctuation stays attached to words.
 - `chars(s)` and `split(s, "")` yield one Unicode scalar at a time.
   A malformed byte makes a one-byte piece. A letter and a combining
   mark are two pieces. A loop directly over `s` visits bytes.
 - `index_of(s, part)` returns `Some(byteOffset)` or `None`. The empty
   pattern starts at 0. To ask a yes-or-no question, use `contains`,
   `starts_with` or `ends_with`. All three accept an empty pattern.
+- `collect(mem, parts)` gathers the remaining views from a cursor such as
+  `split(text, ",")` into a mutable slice. You can index and reorder the
+  fields. They still borrow the input, and the original cursor stays put.
+- `count(text, pattern)` counts non-overlapping matches. An empty pattern
+  matches every boundary between characters and both ends, as in `replace`.
+- `repeat(mem, text, times)` concatenates copies in the arena. Zero or
+  negative counts return an empty string.
+- `join(mem, values, separator)` copies a slice of strings into `mem`,
+  preserving empty fields and NUL bytes. An empty slice produces `""`.
+  For example, `join(mem, ["a", "", "b"], ":")` gives `"a::b"`.
+- `replace(mem, s, part, value)` copies the result into the arena `mem`.
+  It replaces non-overlapping matches from left to right. An empty pattern
+  inserts `value` at both ends and between the pieces produced by `chars`.
+- `upper(mem, s)` and `lower(mem, s)` copy Unicode 18 uppercase and
+  lowercase text into `mem`. They use default casing independent of the
+  system locale. For example, `upper(mem, "Straße")` gives `"STRASSE"`
+  and `lower(mem, "ΟΣ")` gives `"ος"`. Embedded zeros and malformed UTF-8
+  bytes pass through unchanged.
+- `casefold(mem, text)` applies Unicode 18 full default folding for
+  caseless comparisons. Both `"Straße"` and `"STRASSE"` fold to `"strasse"`.
+  Both forms of lowercase Greek sigma fold to `"σ"`. Folding preserves
+  embedded zeros and malformed bytes and does not normalize the text.
+
+## Decode JSON
+
+Use [`std.json`](../lib/std/json.jhp) to decode strings and inspect
+fields. `json.decode(mem, source)` returns a pointer to the root or
+null on invalid input. Pass a field such as `json.field(root, "amount")`
+to `json.as_int` for an `Option(i64)` or to `json.as_string` for an
+`Option(str)`. Missing fields, JSON null and mismatched types give
+`None`. Integers must fit in a signed 64-bit word and have no decimal
+point or exponent. A string borrows the decoded bytes, including zero
+bytes. `json.encode_string(mem, s)` quotes and escapes them for output.
 
 ## Numbers, bytes and native code
 
@@ -138,6 +183,10 @@ A loop asks for one piece at a time and stops immediately on `break`.
 - [`std.file.read`](../lib/std/file.jhp) reads a regular file into an
   arena up to a byte limit. It returns null on error. Use the buffer's
   `len` for binary data. The extra zero byte is outside that length.
+- `std.file.read_stream(mem, fd, limit)` reads through EOF from an open
+  descriptor such as standard input (`0`) and leaves it open. It preserves
+  embedded zeros and line endings. On error or overflow it returns null.
+  Checking for overflow consumes one byte beyond the limit.
 - [`std.utf8.decode`](../lib/std/utf8.jhp) reads one scalar from a
   pointer and a byte count. On malformed input it reports `valid = false`,
   U+FFFD and width 1. Empty input has width 0.
@@ -156,6 +205,10 @@ A loop asks for one piece at a time and stops immediately on `break`.
 
 - See [processes and paths](targets.md#native-processes-and-paths) for `std.process`,
   `std.path`, `std.time` and `std.env.with_value`.
+- `std.path.file_uri(mem, path)` percent-encodes an absolute path for a
+  language server. `std.path.file_path(mem, uri)` decodes a local file URI
+  and returns null for an invalid escape, invalid UTF-8 or a remote host.
+  Both accept NUL-terminated strings and allocate the result in `mem`.
 - [`std.sha256.hex`](../lib/std/sha256.jhp) fills a `[65]u8` with 64 lowercase
   hexadecimal digits and a terminating NUL.
 
@@ -216,6 +269,13 @@ fn main() {
   removed. A slice key borrows its bytes. Keep those bytes live and
   unchanged until removal. Use `slice.clone` for temporary keys.
   See the [probe, growth and deletion proofs](pcc.md) for the model and its assumptions.
+- [`std.counter`](../lib/std/counter.jhp) totals signed integers by string
+  key. Start with `let counts = counter.new(mem)` and call
+  `counter.add(counts, word, 1)` for each word. New keys are copied into
+  the arena. `counter.items(counts)` borrows the rows in first-seen order
+  until the next addition. `counter.ranked(counts)` returns a copy in
+  descending order by count, keeping ties in first-seen order. Each row
+  has a `name`, `count` and zero-based insertion `index`.
 
 Treat collection metadata as read-only. Arena reset or release invalidates
 the collections and all borrowed storage. The generic map and heapsort

@@ -1,0 +1,192 @@
+# Jihoop 프로그램 테스트하기
+
+새 [프로젝트](packages.md)에 들어 있는 테스트를 실행해 보세요.
+
+```sh
+jihoop init hello
+cd hello
+jihoop test main/greeting
+```
+
+`tests/main.jhp`에는 `pub fn test_greeting`이 있습니다. 그룹 이름은
+`main`이고 `test_` 뒤의 `greeting`이 테스트 이름입니다. `jihoop test`를
+실행하면 기본 테스트를 돌립니다. 하위 디렉터리에서는 가장 가까운
+프로젝트를 찾습니다. 프로젝트 파일이 없으면 현재 디렉터리에서
+`tests/main.jhp`를 찾습니다.
+
+## 그룹 추가하기
+
+`tests/math.jhp`에 테스트 두 개와 비공개 보조 함수를 작성하세요.
+
+```text
+import std.testing { expect_equal }
+
+fn square(n) = n * n
+
+// 음수를 제곱하면 양수가 된다.
+pub fn test_square() {
+    expect_equal(square(-7), 49)
+}
+
+pub fn test_zero() = square(0) == 0
+```
+
+`tests/main.jhp`의 다른 `import` 옆에 한 줄을 추가하세요.
+
+```text
+pub import "math.jhp" as math
+```
+
+`as` 뒤의 별칭이 그룹 이름입니다. 각 그룹은 `tests/main.jhp`에서 직접
+등록하세요. 그룹마다 서로 다른 별칭을 쓰고 `tests/` 아래의 `.jhp` 파일을
+상대 경로로 지정합니다. 시작 파일과 등록한 모듈 맨 바깥에 선언한
+공개 함수 중 이름이 `test_`로 시작하는 함수만 테스트에 포함됩니다.
+보조 함수는 비공개로 두거나 일반 `import`로 가져오세요. 함수 바로 위에
+`//`나 `///`로 쓴 한 줄이 설명에 표시됩니다. 설명을 고쳐도 ID는 그대로입니다.
+
+```sh
+jihoop test --groups
+jihoop test --list math
+jihoop test --show math/square
+jihoop test --json --filter 음수
+jihoop test math/square main/greeting
+jihoop test --offline -O3 math
+```
+
+앞의 네 명령은 로컬 파일의 선언만 읽습니다. 의존성을 받기 전에도
+그룹별 개수, ID, 소스 코드 또는 `id`, `group`, `description`, `file`,
+`line`을 담은 JSON 배열을 확인할 수 있습니다. 타입 검사, 다운로드,
+테스트 실행은 건너뜁니다. WASI 컴파일러에서도 이 목록을 볼 수 있습니다.
+테스트를 실행하려면 네이티브 호스트가 필요합니다.
+
+그룹 이름이나 `그룹/테스트` ID를 정확히 입력하세요. Jihoop은 패키지를
+찾거나 테스트를 실행하기 전에 입력한 이름을 모두 확인합니다.
+여러 번 선택한 테스트도 한 번만 실행합니다. `main` 그룹부터 시작해
+소스에 선언한 순서로 실행합니다. `--filter 검색어`를 붙이면 ID나 설명에
+검색어가 들어 있는 테스트만 남습니다. 영문 대소문자는 구분하지 않습니다.
+
+## 선택 테스트 등록하기
+
+별도 도구나 디스플레이가 필요한 그룹은 `tests/optional.jhp`에
+`pub import "browser.jhp" as browser`처럼 등록하세요. 두 목록의 그룹
+이름은 서로 달라야 합니다. `--list`와 `--groups`는 선택 그룹도 표시하며
+`--json`은 해당 항목에 `"optional":true`를 추가합니다. 선택 그룹은 이름을
+지정하거나 `--all`을 쓸 때 실행합니다. 선택할 때 밑줄 대신 하이픈을 쓸 수
+있습니다. 예를 들어 `browser/home-page`는 `browser/home_page`를 선택합니다.
+
+```sh
+jihoop test --check
+jihoop test --check --all
+jihoop test browser/home_page
+```
+
+`--check`는 선택한 테스트와 가져온 모듈의 타입만 검사합니다. 실행에 쓸
+인자나 시간 제한은 함께 지정할 수 없습니다.
+
+## 값과 명령 실행 결과 확인하기
+
+[std.testing](../../lib/std/testing.jhp)은 `expect(조건)`,
+`expect_equal(실제값, 기댓값)`, `fail(메시지)`를 제공합니다.
+`expect_equal`에는 비교하고 출력할 수 있는 값을 전달하세요.
+C 문자열은 내용을 비교합니다. 두 인자에 문자열 리터럴만 쓰면 C 문자열로
+추론합니다. 중간에 0 바이트가 있으면 `str` 값을 전달하거나
+`expect_equal(str, "a\0b", "a\0b")`처럼 타입을 지정하세요.
+
+테스트 함수는 [std.task](../../lib/std/task.jhp)의 `Context`를 받을 수
+있습니다. `pub fn test_greeting(ctx)`처럼 타입을 추론하게 해도 되고
+아래처럼 `*Context`를 명시해도 됩니다. 종료 코드와 표준 출력, 표준 오류를 함께 검사하려면
+인사말 테스트와 그 테스트에서 쓰는 `import`를 아래 코드로 바꿔 보세요.
+`math`를 가져오는 줄은 그대로 두세요.
+
+```text
+import std.task { Context, output }
+import std.testing { expect_equal }
+
+pub fn test_greeting(ctx: *Context) {
+    let result = output(ctx, [ctx.compiler, "run", "--offline", ctx.opt])
+    expect_equal(result.code, 0)
+    expect_equal(result.stdout, "Hello, jihoop!\n")
+    expect_equal(result.stderr, "")
+}
+```
+
+`output`으로는 예상한 오류 코드가 나왔는지도 확인할 수 있습니다.
+표준 출력만 필요하고 종료 코드가 0이 아니면 테스트를 실패로 처리할 때는
+`capture`를 쓰세요. `--` 뒤의 인자는 선택한 모든 테스트의 `ctx.args`에
+들어갑니다. 예를 들어 `jihoop test math -- "two words" ""`는 인자 두 개를
+전달합니다.
+
+명령의 결과를 한 번에 확인하려면 `std.testing`의
+`expect_command(ctx, words, code, stdout, stderr)`를 쓰세요.
+`expect_input(ctx, words, input, code, stdout, stderr)`은 표준 입력도
+전달합니다. 두 출력에는 각각 전체 일치인 `exact(text)`, 일부 일치인
+`includes(text)`, 또는 검사하지 않는 `AnyOutput`을 지정합니다.
+`exact("")`는 해당 출력이 비어 있는지 확인합니다.
+
+## 실행과 실패 처리
+
+Jihoop은 현재 컴퓨터에서 실행할 테스트 프로그램을 한 번 컴파일합니다.
+그런 다음 선택한 테스트마다 프로젝트 루트에서 새 프로세스를 시작합니다.
+기본값은 `-O0`입니다. `-O3`으로 최적화를 켜고 `--offline`으로 패키지
+다운로드를 끌 수 있습니다. `--timeout-ms 5000`을 주면 각 테스트의 실행
+시간을 5초로 제한합니다.
+
+테스트가 프로젝트 파일을 공유하므로 임시 파일은 `ctx.tmp`에 저장하세요.
+Jihoop이 테스트마다 이 디렉터리를 만들고 실행이 끝나면 지웁니다.
+`std.task`에서 `cd`를 가져와 `cd(ctx, ctx.tmp)`를 호출하면 그 안에서 작업할 수
+있습니다. 프로젝트 루트는 `ctx.root`, 테스트 ID는 `ctx.test_id`에서
+확인하세요. 자식 프로세스에도 `JIHOOP_TEST_TMP`와 `JIHOOP_TEST_ID`가 전달됩니다.
+
+같은 명령에서 여러 테스트가 함께 쓰는 도구는 `ctx.work`에 빌드할 수
+있습니다. 각 테스트를 따로 실행해도 동작하도록 필요할 때 도구를 만드세요.
+Jihoop은 명령을 마칠 때 이 디렉터리를 지웁니다. 프로젝트 루트만 열어 둔
+WASI 호스트처럼 상대 경로가 꼭 필요하면 `std.testing`의 `project_dir(ctx)`를
+호출하세요. 그 테스트만 쓰는 디렉터리를 만들고 프로젝트 루트 기준의 경로를
+반환합니다. 테스트가 실패하거나 시간이 지나도 실행기가 정리합니다.
+
+반환값이 없는 함수는 정상 종료하면 통과합니다. 반환 타입이 `bool`이면
+`true`, `i64`이면 0을 반환해야 통과합니다. 기댓값과 결과가 다르면 해당
+테스트를 중단하고 ID와 위치를 출력한 뒤 다음 테스트를 실행합니다.
+명령의 종료 코드는 성공하면 0, 빌드나 테스트가 실패하면 1입니다.
+옵션이나 이름이 잘못됐거나 선택한 테스트가 하나도 없으면 2입니다.
+
+## 교차 컴파일한 파일 검사하기
+
+현재 컴퓨터에서 Windows용 빌드를 확인하려면 `tests/images.jhp`를 만드세요.
+
+```text
+import std.task { Context, jihoop }
+import std.testing { expect_image }
+
+pub fn test_windows(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/hello.exe")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "windows",
+                 "src/main.jhp", "-o", path])
+    expect_image(path, "x86_64-windows")
+}
+```
+
+`tests/main.jhp`에 `pub import "images.jhp" as images`를 추가한 뒤
+`jihoop test images/windows`를 실행하세요. `expect_image`는 파일을
+실행하지 않고 검사합니다. [대상 이름](targets.md)은 짧은 이름과 전체
+이름을 모두 쓸 수 있습니다. Jihoop이 만든 Linux 정적 ELF의 세그먼트,
+Windows PE의 섹션, macOS Mach-O의 로드 명령과 각 실행 파일의 진입점을
+확인합니다. Wasm은 처음의 식별 바이트와 버전만 확인합니다.
+
+이미 메모리에 읽어 둔 파일은 `check_image(ctx.mem, bytes, target)`에
+`[]u8` 슬라이스로 전달하세요. 결과 타입은 `Result([]u8, str)`입니다.
+성공하면 비교에 쓸 수 있는 원래 바이트를 돌려주고 실패하면 이유를
+문자열로 돌려줍니다.
+
+시스템 라이브러리와 동적으로 연결한 Linux 실행 파일에는
+`expect_dynamic_image(path, target)` 또는
+`check_dynamic_image(ctx.mem, bytes, target)`을 쓰세요. 두 함수는
+Jihoop이 만든 동적 ELF의 세그먼트와 진입점을 검사합니다.
+
+컴파일러 버전별 코드 크기를 비교할 때는
+`image_code_size(ctx.mem, bytes, target)`를 호출하세요. 결과 타입은
+`Result(i64, str)`입니다. Linux에서는 실행 권한이 있는 유일한 로드
+세그먼트, Windows에서는 패딩을 뺀 `.text` 섹션, macOS에서는 `__text`
+섹션, Wasm에서는 모듈 전체의 바이트 수를 셉니다. Linux에서는 이전
+버전의 파일 배치도 허용합니다. 현재 배치와 진입점은 `check_image` 또는
+`check_dynamic_image`로 검사하세요.

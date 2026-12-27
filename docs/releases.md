@@ -1,5 +1,24 @@
 # Release notes
 
+## On main after 0.19.0
+
+Use a compiler built from the current checkout. The version number still
+matches the bundled seed. Check for `jihoop help ci` to identify a build
+with the new project commands. The notes under earlier releases describe
+their original tools.
+
+- Run [scripts](script.md) with `jihoop file.jhp`. Port old `.jhps` code,
+  including extension scripts, to the same language as the application.
+- Preview `jihoop init --migrate` and apply it with `--write` to create
+  [project.jhp](project.md) and preserve the old declaration as a backup.
+  Use `std.package.git` with a Git URL or `path` for local dependencies.
+- Move jbuild targets into [build.jhp and ci.jhp](tasks.md). Register
+  [test groups](testing.md) with `pub import`, then run
+  `jihoop test --groups` and `jihoop ci`.
+- Use [jihoop install and jihoop tool](tools.md) to install from source.
+  The new store keeps its own receipts. Follow the migration steps there
+  before retiring commands managed by jpm.
+
 ## 0.19.0
 
 Start with [six lessons](https://jihoop-lang.github.io/jihoop/#learn)
@@ -203,7 +222,7 @@ out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
 
 - Use `jihoop cc` for C programs or pass `.c` files to `build`, `check`,
   `run` and `emit-core`. Add `--project` to use the Jihoop entry from
-  [the manifest](../examples/c/jihoop.jihoop).
+  [the manifest](../examples/c/project.jhp).
 - Share a header across modules and call a matching public Jihoop
   function from C. Use `translate-c` to save an editable list of
   re-exports with type comments. Keep the header alongside the project.
@@ -370,7 +389,7 @@ that use these new built-in names or `c_loader` before upgrading.
 Named record literals initialize every field exactly once.
 
 Use `jihoop` for `.jhp` programs and kernel proofs. For `.jhps` files and the
-REPL, install the `jihoop-script` command from [Jihoop Script](https://jihoop-lang.github.io/jihoop-script/docs/).
+REPL, install the `jihoop-script` command from [Jihoop Script](https://github.com/jihoop-lang/jihoop-script).
 To keep existing `@libmath/` imports, add [libmath](https://jihoop-lang.github.io/libmath/docs/math/)
 to the project once.
 

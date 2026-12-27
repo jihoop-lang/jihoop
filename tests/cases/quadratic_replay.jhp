@@ -1,0 +1,81 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/certificates.jhp" *
+import std.slice { clone }
+
+// Accept a loop in place of recursion but compare all bits of the second difference
+pub fn test_optimization(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/rec.jhp"), "fn main(n:i64)->i64 { if n==0 { return 0 }; main(n-1)+n }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/loop.jhp"), "fn main(n:i64)->i64 { var i=0; var s=0; while i!=n { i+=1; s+=i }; s }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/other.jhp"), "fn main(n:i64)->i64 { if n==0 { return 0 }; main(n-1)+n+256*(n-1) }")
+    expect_command(ctx, [ctx.compiler, "check", "--inductive", "--core-proof", format(ctx.mem, f"{ctx.tmp}/rec"), format(ctx.mem, f"{ctx.tmp}/rec.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--inductive", "--core-proof", format(ctx.mem, f"{ctx.tmp}/loop"), "-O3", format(ctx.mem, f"{ctx.tmp}/loop.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--inductive", "--core-proof", format(ctx.mem, f"{ctx.tmp}/other"), "-O3", format(ctx.mem, f"{ctx.tmp}/other.jhp")],
+        0, AnyOutput, AnyOutput)
+    let rec = read(ctx, format(ctx.mem, f"{ctx.tmp}/rec"))
+    let prefix = rec[..16 + size_at(rec, 8)]
+    let output_files = [format(ctx.mem, f"{ctx.tmp}/same"), format(ctx.mem, f"{ctx.tmp}/changed")]
+    for i, file in [format(ctx.mem, f"{ctx.tmp}/loop"), format(ctx.mem, f"{ctx.tmp}/other")] {
+        let data = read(ctx, file)
+        let suffix = data[16 + size_at(data, 8)..]
+        write(ctx, output_files[i], format(ctx.mem, f"{prefix}{suffix}"))
+    }
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/same"), format(ctx.mem, f"{ctx.tmp}/rec.jhp")],
+        0, exact(`checked source result
+checked Core result: 1 * choose2(argc) + 1 * argc + 0
+`), AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/changed")],
+        1, AnyOutput, includes("optimization changed the result"))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/same"), format(ctx.mem, f"{ctx.tmp}/other.jhp")],
+        1, AnyOutput, includes("source and Core results differ"))
+}
+
+// Validate the optimized exit comparison and back edge separately
+pub fn test_inverted(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/src.jhp"), "fn main(n:i64)->i64 { if n==0 { return 0 }; main(n-1)+n }")
+    expect_command(ctx, [ctx.compiler, "check", "-O3", "--inductive", "--core-proof", format(ctx.mem, f"{ctx.tmp}/cert"), format(ctx.mem, f"{ctx.tmp}/src.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/cert"), "--show"],
+        0, exact(`before optimization
+recursion: base and successor checked, rank n
+function 0: base 0, first difference 1, second difference 1
+after optimization
+loop: invariant preserved, rank 1*n + 0 - t
+function 0: base 0, first difference 1, second difference 1
+checked Core result: 1 * choose2(argc) + 1 * argc + 0
+`), AnyOutput)
+    let cert = read(ctx, format(ctx.mem, f"{ctx.tmp}/cert"))
+    var pc = 24 + size_at(cert, 8) + 40
+    while cert[pc] != 23 { pc += 40 }
+    put_byte(ctx, format(ctx.mem, f"{ctx.tmp}/guard"), cert, pc, 24)
+    let branch = pc + 40
+    expect(cert[branch] == 9)
+    while cert[pc] != 8 { pc += 40 }
+    let altered = clone(u8, ctx.mem, cert)
+    for i in 32..40 { altered[pc + i] = cert[branch + i] }
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/edge"), str(altered))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/guard")],
+        1, AnyOutput, includes("induction needs an equality guard"))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/edge")],
+        1, AnyOutput, includes("invalid induction back edge"))
+}
+
+// Reject a wrapping source substitution and self-dependent accumulation
+pub fn test_source(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/src.jhp"), "fn main(n:i64)->i64 { if n==0 { return 1 }; main(n-1)+n+1 }")
+    expect_command(ctx, [ctx.compiler, "check", "--inductive", "--core-proof", format(ctx.mem, f"{ctx.tmp}/cert"), format(ctx.mem, f"{ctx.tmp}/src.jhp")],
+        0, AnyOutput, AnyOutput)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/wrap.jhp"), "fn f(n:i64)->i64 { if n==0 { return 0 }; f(n-1)+n } fn main(n:i64)->i64 { f(n+1) }")
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/cert"), format(ctx.mem, f"{ctx.tmp}/wrap.jhp")],
+        1, AnyOutput, includes("source cannot sum a wrapping quadratic argument"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/loop.jhp"), "fn main(n:i64)->i64 { var i=n; var s=1; while i!=0 { s+=i; s+=s; i-=1 }; s }")
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/cert"), format(ctx.mem, f"{ctx.tmp}/loop.jhp")],
+        1, AnyOutput, includes("dependent source accumulators"))
+}

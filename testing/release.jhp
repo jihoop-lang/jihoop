@@ -1,0 +1,118 @@
+// Compare every published artifact with an optimized build from this checkout.
+// The caller runs on Linux. No downloaded program is executed.
+import libjihoop.platform { OS_DIRECTORY, OS_REGULAR, os_file_info, os_remove }
+import std.build { mkdir, publish }
+import std.directory { open_dir, next_file, close_dir }
+import std.file
+import std.sha256
+import std.string { to_c, view }
+import std.task { Context, capture, output, read }
+import std.testing { fail }
+import std.text { contains, ends_with, trim }
+
+pub struct Download { name: str, target: str }
+
+fn check_names(ctx: *Context, folder: str, downloads: []Download) {
+    let dir = open_dir(ctx.mem, to_c(ctx.mem, folder))
+    var count = 0
+    while true {
+        let entry = next_file(dir)
+        if entry == null { break }
+        let name = str(entry)
+        var expected = name == "SHA256SUMS"
+        for item in downloads {
+            if item.name == name { expected = true }
+        }
+        let path = format(ctx.mem, f"{folder}/{name}")
+        if !expected || os_file_info(to_c(ctx.mem, path), false).kind != OS_REGULAR {
+            fail(format(ctx.mem, f"unexpected release file {path}"))
+        }
+        count += 1
+    }
+    if close_dir(dir) != 0 { fail(format(ctx.mem, f"cannot read release directory {folder}")) }
+    if count != downloads.len + 1 { fail("incomplete release directory") }
+}
+
+// Counted strings preserve every byte, including embedded zeros.
+fn check_sources(ctx: *Context, folder: str, name: str, image: str) {
+    let dir = open_dir(ctx.mem, to_c(ctx.mem, folder))
+    while true {
+        let entry = next_file(dir)
+        if entry == null { break }
+        let part = str(entry)
+        let path = format(ctx.mem, f"{folder}/{part}")
+        let info = os_file_info(to_c(ctx.mem, path), false)
+        if info.kind == OS_DIRECTORY {
+            check_sources(ctx, path, name, image)
+        } else if info.kind != OS_REGULAR {
+            fail(format(ctx.mem, f"cannot inspect library file {path}"))
+        } else if ends_with(path, ".jhp") && contains(image, read(ctx, path)) {
+            fail(format(ctx.mem, f"{name} embeds {path}"))
+        }
+    }
+    if close_dir(dir) != 0 { fail(format(ctx.mem, f"cannot read library directory {folder}")) }
+}
+
+fn rebuilt(ctx: *Context, target: str) -> str {
+    let temporary = trim(capture(ctx, ["mktemp", "out/.release-build.XXXXXXXX"]))
+    let result = output(ctx, [ctx.compiler, "build", "--offline", "-O3", "--target", target,
+            "compiler/main.jhp", "-o", temporary])
+    let path = to_c(ctx.mem, temporary)
+    let data = file.read(ctx.mem, path, 0x1fffffff)
+    let removed = os_remove(path)
+    if result.code != 0 { fail(format(ctx.mem, f"cannot rebuild {target}\n{result.stderr}")) }
+    if data == null || removed != 0 { fail(format(ctx.mem, f"cannot read or remove {temporary}")) }
+    str(view(data))
+}
+
+pub fn downloads() -> [5]Download {
+    // Match the byte order of SHA256SUMS produced with LC_ALL=C.
+    [
+        Download { name: "jihoop-aarch64-linux.gz", target: "aarch64" },
+        Download { name: "jihoop-aarch64-macos.gz", target: "macos" },
+        Download { name: "jihoop-x86_64-linux.gz", target: "x86_64" },
+        Download { name: "jihoop-x86_64-windows.exe", target: "windows" },
+        Download { name: "jihoop.wasm", target: "wasm32" },
+    ]
+}
+
+pub fn verify_directory(ctx: *Context, folder: str) {
+    let downloads = downloads()
+    check_names(ctx, folder, downloads)
+    mkdir(ctx, "out")
+    var sums: str = ""
+    for item in downloads {
+        let path = format(ctx.mem, f"{folder}/{item.name}")
+        let data = file.read(ctx.mem, to_c(ctx.mem, path), 0x1fffffff)
+        var digest = zeroed([65]u8)
+        if data == null || !sha256.hex(&digest, data.data, data.len) {
+            fail(format(ctx.mem, f"cannot checksum {path}"))
+        }
+        let hash = str(&digest[0])
+        sums = format(ctx.mem, f"{sums}{hash}  {item.name}\n")
+        let image = if ends_with(item.name, ".gz") {
+            capture(ctx, ["gzip", "-dc", "--", path])
+        } else { str(view(data)) }
+        if image != rebuilt(ctx, item.target) {
+            fail(format(ctx.mem, f"{item.name} differs from the compiler output"))
+        }
+        check_sources(ctx, "lib", item.name, image)
+    }
+    if read(ctx, format(ctx.mem, f"{folder}/SHA256SUMS")) != sums { fail("incorrect SHA256SUMS") }
+    println("Release contains five reproducible compilers and SHA256SUMS")
+}
+
+// Check a directory supplied by the caller, without running the packager.
+pub fn verify(ctx: *Context) {
+    if ctx.args.len != 1 || ctx.args[0].len == 0 { fail("usage: jihoop build release -- DIR") }
+    verify_directory(ctx, ctx.args[0])
+}
+
+// The release job has already verified the seeds independently.
+pub fn archives(ctx: *Context) {
+    if ctx.args.len != 0 { fail("usage: jihoop ci release --offline") }
+    let version = trim(read(ctx, "bootstrap/VERSION"))
+    let name = format(ctx.mem, f"release-{version}")
+    publish(ctx, "out", [name], [ctx.compiler, "scripts/package.jhp"])
+    println(f"Release files are in out/{name}")
+}

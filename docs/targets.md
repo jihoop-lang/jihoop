@@ -3,6 +3,8 @@
 Use `--target` with `build`, `cc`, `check` or `emit-core`. The default is the
 compiler's own operating system and architecture. `run` executes a program
 on the current native host. Use `build` for another target or a WASI module.
+On a native host, [`jihoop stage`](tools.md) also accepts `--target` and
+packages the binary together with its runtime files.
 
 | Target (short name) | File | Pointer size and alignment | Platform interface |
 | --- | --- | --- | --- |
@@ -20,7 +22,7 @@ accepts either spelling and returns zero for an unknown target.
 ## Build once for each platform
 
 ```sh
-jbuild build
+./bootstrap/stage1
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
 out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
@@ -70,8 +72,9 @@ Set-Location hello
 ```
 
 Both commands print `Hello, jihoop!`. Add the extracted `bin/` to `PATH`
-to invoke `jihoop` and `jproof` from other projects. The Linux seed build
-also offers `jbuild build macos` and `jbuild build windows`. The binaries
+to invoke `jihoop` and `jproof` from other projects. In a Linux checkout,
+run `./bootstrap/stage1`, then `out/jihoop build --target macos -O3` or
+`out/jihoop build --target windows -O3`. The binaries
 go in `out/native/<target>/bin/`. Copy `lib/` and `docs/` beside `bin/`
 or set [the resource paths](packages.md) to the matching checkout.
 
@@ -205,8 +208,11 @@ For `struct Header { tag: u8, count: u32, data: *u8 }` on Linux,
 `align_of(Header)` is 8 and `size_of(Header)` is 16. A fixed array is
 stored inline. Each union member has offset zero. Check the matching C
 header, especially before using packed data, bit fields or vector types
-with stronger alignment. In a checkout with a C compiler, run `jbuild test abi` to check the [C peer](../tests/abi.c) against its
-[Jihoop client](../tests/abi.jhp) in both directions.
+with stronger alignment. In a checkout with a C compiler, run `out/jihoop test abi` to check the [C peer](../tests/abi.c) against its
+[Jihoop client](../tests/abi.jhp) in both directions. The `abi/peer` case uses
+`CC` and `TARGET` when set. To run it under an emulator, pass the emulator
+and its arguments after `--`, for example
+`CC=aarch64-linux-gnu-gcc TARGET=aarch64 out/jihoop test abi/peer -- qemu-aarch64`.
 
 ## Linux process entry
 
@@ -414,6 +420,12 @@ umask. Success returns zero. Other modes return -22. Windows and WASI return -38
 On native hosts, `os_fd_info(fd)` inspects an open file and `mtime_ns`
 records its modification time in nanoseconds since the Unix epoch.
 `os_rename_new(src, dst)` fails if the destination already exists.
+On Linux and macOS, `os_symlink(target, link)` creates a symbolic link at
+a free name and `os_rename_exchange(left, right)` atomically exchanges two
+existing paths on the same filesystem. Both return zero or a negative error.
+On native hosts, `std.directory.create_all(a, path, follow_links)`
+creates missing parent directories and returns true if the directory exists
+afterward. Pass false to reject symbolic links along the path.
 Use `os_remove` for files and `os_rmdir` for empty directories.
 `os_chdir` changes the working directory for the whole process.
 `os_open_output(path, append)` creates or opens a file, truncating it when
@@ -515,13 +527,13 @@ For a dependency that still uses `.jp`, the same rule selects
 extension in the source path even when both versions exist.
 
 Use `.macos.jhp` and `.windows.jhp` even with an architecture-qualified
-alias. [The desktop tests](../tests/desktop.jtest) check both selectors
+alias. [The desktop tests](../tests/cases/desktop.jhp) check both selectors
 and the diagnostics for Linux-only features.
 
-Run `jbuild test cross` with Jihoop Script, Node and QEMU for the foreign Linux
+Run `out/jihoop test cross` with Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the
 executable paths. The test driver also looks in `out/` for QEMU when it
-is absent from `PATH`. [The suite](../tests/platforms.jtest) runs the same programs
+is absent from `PATH`. [The suite](../tests/cases/cross.jhp) runs the same programs
 on the two Linux targets and WASI, checks the layout of each architecture, and rebuilds each
 compiler from every host. It compares the resulting bytes separately for
 each target and checks compiler diagnostics.

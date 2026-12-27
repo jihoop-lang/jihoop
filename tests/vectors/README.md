@@ -8,4 +8,4 @@ with the compiler being tested. The large directory overrides five inputs
 for optimized builds. All other programs run unchanged in both modes.
 
 When adding a case, derive its expected output independently and add the
-program name to optimizer.jhps. Preserve byte order and final newlines.
+program name to [the optimizer checks](../../testing/optimizer.jhp). Preserve byte order and final newlines.

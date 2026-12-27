@@ -1,0 +1,340 @@
+// Exercise exactly the same command line on the local compiler and
+// compilers launched by another host's emulator.
+import "fixtures.jhp" *
+import "driver.jhp" { isolated }
+import "cli.jhp" { absent }
+import std.build { mkdir }
+import std.task { entries }
+import std.option { Some, None }
+import std.text { lines, trim, starts_with, ends_with, index_of, contains, count, replace, split }
+import std.vec
+import std.json
+import std.string { to_c }
+import libjihoop.platform { os_unlink }
+
+struct Reader {
+    child: Context
+    prefix: []str
+}
+
+fn page(reader: *Reader, args: []str) -> str {
+    let ctx = &reader.child
+    let words = arguments(ctx, reader.prefix, args)
+    let result = output(ctx, words)
+    if result.code != 0 || result.stderr != "" {
+        fail(format(ctx.mem, f"expected {words} to succeed, got {result}"))
+    }
+    result.stdout
+}
+
+fn rejected(reader: *Reader, args: []str, status: i64, error: str) {
+    let ctx = &reader.child
+    expect_command(ctx, arguments(ctx, reader.prefix, args), status, exact(""), includes(error))
+}
+
+struct Chapter { name: str, title: str }
+
+fn position(text: str, token: str) -> i64 {
+    match index_of(text, token) {
+        Some(pos) => pos
+        None => { fail("invalid manual entry"); 0 }
+    }
+}
+
+// Keep the table of contents in the same order as the link list. Also
+// compare against the files on disk so an omitted page cannot go unnoticed.
+fn chapters(ctx: *Context, index: str) -> []Chapter {
+    let pages = vec.new(Chapter, ctx.mem)
+    for line in lines(index) {
+        if !starts_with(line, "- [") || !contains(line, ".md)") { continue }
+        let edge = position(line, "](")
+        let title = str(line[3..edge])
+        let name = str(line[edge + 2..position(line, ".md)")])
+        vec.push(pages, Chapter { name, title })
+    }
+    let items = vec.view(pages)
+    var n = 0
+    for file in entries(ctx, "docs") {
+        if !ends_with(file, ".md") || file == "README.md" { continue }
+        let stem = str(file[..file.len - 3])
+        var found = 0
+        for p in items { if p.name == stem { found += 1 } }
+        if found != 1 { fail(format(ctx.mem, f"expected one index link for {file}, got {found}")) }
+        n += 1
+    }
+    expect_equal(items.len, n)
+    items
+}
+
+pub fn check_reader(ctx: *Context, command: []str) {
+    var reader = Reader { child: isolated(ctx), prefix: command }
+    set_env(&reader.child, "JIHOOP_DOCS", "docs")
+    let toc = page(&reader, ["doc"])
+    let index = read(ctx, "docs/README.md")
+    let pages = chapters(ctx, index)
+    var i = 0
+    for line in lines(toc) {
+        if !starts_with(line, "  ") { continue }
+        let row = trim(line)
+        let space = position(row, " ")
+        expect(i < pages.len)
+        expect_equal(str(row[..space]), pages[i].name)
+        expect_equal(trim(str(row[space + 1..])), pages[i].title)
+        i += 1
+    }
+    expect_equal(i, pages.len)
+    expect(contains(toc, "jihoop doc NAME") && contains(toc, "jihoop search"))
+    expect_equal(page(&reader, ["doc", "README"]), index)
+    for p in pages {
+        expect_equal(page(&reader, ["doc", p.name]), read(ctx, format(ctx.mem, f"docs/{p.name}.md")))
+    }
+    expect_equal(page(&reader, ["doc", "Language guide"]), read(ctx, "docs/language.md"))
+    expect_equal(page(&reader, ["doc", "TACTICS.md"]), read(ctx, "docs/tactics.md"))
+    rejected(&reader, ["doc", "../README"], 1, "unknown document")
+    rejected(&reader, ["doc", "missing"], 1, "jihoop doc")
+    rejected(&reader, ["doc", "one", "two"], 2, "usage:")
+    rejected(&reader, ["doc", "-o"], 2, "usage:")
+    rejected(&reader, ["doc", "--update"], 2, "usage: jihoop doc [--ko] [NAME]")
+    rejected(&reader, ["search"], 2, "usage:")
+    rejected(&reader, ["search", "   "], 2, "usage:")
+    rejected(&reader, ["search", "absent-query-34567"], 1, "no matching documents")
+    let hit = page(&reader, ["search", "a", "FIRST", "program"])
+    expect(starts_with(hit, "jihoop doc language ") && contains(hit, "| ## A first program"))
+    expect_equal(page(&reader, ["search", "  A First  program "]), hit)
+    rejected(&reader, ["doc", "no-such-manual"], 1, "unknown document")
+    for query in [["kernel syntax", "kernel"], ["universe parameters", "cubical"],
+        ["benchmarks against GCC", "benchmarks"], ["optimized C", "benchmarks"],
+        ["parameterized modules", "modules"], ["nested recursion", "nested"]] {
+        let result = page(&reader, ["search", str(query[0])])
+        let first = str(query[1])
+        let prefix = format(ctx.mem, f"jihoop doc {first} ")
+        if !starts_with(result, prefix) { fail(result) }
+        expect_equal(count(result, prefix), 1)
+    }
+    expect(contains(page(&reader, ["search", "-O3"]), "jihoop doc optimization "))
+}
+
+pub fn local_manual(ctx: *Context, folder: str, compiler: str, runner: []str) {
+    let mem = ctx.mem
+    let base = if starts_with(folder, "/") { folder } else { format(mem, f"{ctx.root}/{folder}") }
+    let root = format(mem, f"{base}/standalone compiler")
+    mkdir(ctx, format(mem, f"{root}/bin"))
+    let exe = format(mem, f"{root}/bin/jihoop")
+    run(ctx, ["cp", compiler, exe])
+    let project = format(mem, f"{root}/project")
+    let source = format(mem, f"{project}/docs")
+    mkdir(ctx, source)
+    let index: str = "# jihoop documentation\n\n- [Alpha](one.md)\n- [Beta](two.md)\n"
+    let one: str = "# First\n\nAn example in\nKorean 문서.\n"
+    let two: str = "# Second\n\n## Korean 문서\n\nKorean 문서\n"
+    write(ctx, format(mem, f"{source}/README.md"), index)
+    write(ctx, format(mem, f"{source}/one.md"), one)
+    write(ctx, format(mem, f"{source}/two.md"), two)
+    let curl = format(mem, f"{root}/curl")
+    write(ctx, curl, "#!/bin/sh\n: > called-curl\nexit 1\n")
+    run(ctx, ["chmod", "700", curl])
+    let cache = format(mem, f"{root}/cache")
+    var local = Reader { child: isolated(ctx), prefix: arguments(ctx, runner, [exe]) }
+    clear_env(&local.child)
+    set_env(&local.child, "HOME", root)
+    set_env(&local.child, "PATH", root)
+    set_env(&local.child, "XDG_CACHE_HOME", cache)
+    var override = local
+    set_env(&override.child, "JIHOOP_DOCS", source)
+    cd(ctx, project)
+    for cmd in ["doc", "search"] {
+        let help = page(&local, [str(cmd), "--help"])
+        expect(!contains(help, "--update") && !contains(help, "curl"))
+    }
+    rejected(&local, ["doc"], 1, "JIHOOP_DOCS")
+    rejected(&local, ["search", "Korean"], 1, "JIHOOP_DOCS")
+    rejected(&local, ["doc", "--update"], 2, "usage:")
+    absent(ctx, cache)
+    absent(ctx, format(mem, f"{root}/.cache"))
+    let old = format(mem, f"{index}\x1e{one}\x1e{two}\x1e")
+    mkdir(ctx, format(mem, f"{cache}/jihoop"))
+    let file = format(mem, f"{cache}/jihoop/docs-v1")
+    write(ctx, file, old)
+    rejected(&local, ["doc", "one"], 1, "docs/README.md")
+    rejected(&local, ["search", "Korean"], 1, "docs/README.md")
+    expect_equal(page(&override, ["doc", "one"]), one)
+    run(ctx, ["cp", "-R", source, format(mem, f"{root}/docs")])
+    replace_file(ctx, format(mem, f"{root}/docs/one.md"), "# Installed\n")
+    expect_equal(page(&local, ["doc", "one"]), "# Installed\n")
+    expect_equal(page(&override, ["doc", "one"]), one)
+    var missing = local
+    set_env(&missing.child, "JIHOOP_DOCS", "missing")
+    rejected(&missing, ["doc"], 1, "missing/README.md")
+    let hit = page(&override, ["search", "Korean", "문서"])
+    expect_equal(trim(hit), "jihoop doc two    # Beta\n  3 | ## Korean 문서\njihoop doc one    # Alpha\n  4 | Korean 문서.")
+    expect(contains(page(&override, ["search", "example in Korean"]), "3 | An example in Korean 문서."))
+    for bad in ["", "<html>", "# bad\0", "# bad\x1b", "# bad\x1e"] {
+        replace_file(ctx, format(mem, f"{source}/two.md"), str(bad))
+        rejected(&override, ["doc", "two"], 1, "two.md")
+    }
+    for invalid in ["../one", "one/other", "one?more", "two", "-one"] {
+        let broken = replace(mem, index, "one.md", format(mem, f"{invalid}.md"))
+        replace_file(ctx, format(mem, f"{source}/README.md"), broken)
+        rejected(&override, ["doc"], 1, "documentation index")
+    }
+    os_unlink(to_c(mem, format(mem, f"{root}/docs/two.md")))
+    expect(page(&local, ["doc"]).len > 0)
+    expect_equal(page(&local, ["doc", "one"]), "# Installed\n")
+    rejected(&local, ["doc", "two"], 1, "two.md")
+    rejected(&local, ["search", "Korean"], 1, "two.md")
+    expect_equal(read(ctx, file), old)
+    absent(ctx, format(mem, f"{project}/called-curl"))
+    cd(ctx, ctx.root)
+}
+
+pub fn verify(ctx: *Context) {
+    var reader = Reader { child: isolated(ctx), prefix: arguments(ctx, zeroed([]str), [ctx.compiler]) }
+    let help = page(&reader, ["--help"])
+    expect(contains(help, "jihoop doc ") && contains(help, "jihoop search "))
+    unset_env(&reader.child, "JIHOOP_DOCS")
+    let language = read(ctx, "docs/language.md")
+    cd(ctx, ctx.tmp)
+    expect_equal(page(&reader, ["doc", "language"]), language)
+    cd(ctx, ctx.root)
+    check_reader(ctx, [ctx.compiler])
+    set_env(&reader.child, "JIHOOP_DOCS", "docs/ko")
+    let toc = page(&reader, ["doc"])
+    expect(starts_with(toc, "jihoop 문서\n") && contains(toc, "jihoop search 검색어"))
+    for p in chapters(ctx, read(ctx, "docs/ko/README.md")) {
+        expect_equal(page(&reader, ["doc", p.title]), read(ctx, format(ctx.mem, f"docs/ko/{p.name}.md")))
+    }
+    expect(starts_with(page(&reader, ["search", "커널 문법"]), "jihoop doc kernel "))
+    local_manual(ctx, ctx.tmp, ctx.compiler, zeroed([]str))
+}
+
+// Select runnable fragments while preserving source bytes and final newlines.
+fn snippets(ctx: *Context, path: str, mode: str) -> []str {
+    let blocks = vec.new(str, ctx.mem)
+    for i, part in split(read(ctx, path), "```jihoop") {
+        if i == 0 { continue }
+        let start = position(part, "\n")
+        let tag = str(part[..start])
+        if mode == "" {
+            if tag != "" && tag != " run" && tag != " run stdin" && tag != " check" { continue }
+        } else if mode != tag { continue }
+        let end = position(part, "```")
+        vec.push(blocks, str(part[start + 1..end]))
+    }
+    vec.view(blocks)
+}
+
+fn bilingual(ctx: *Context, name: str, mode: str) -> []str {
+    let en = snippets(ctx, format(ctx.mem, f"docs/{name}.md"), mode)
+    let ko = snippets(ctx, format(ctx.mem, f"docs/ko/{name}.md"), mode)
+    if en.len == 0 || en.len != ko.len { fail(format(ctx.mem, f"unmatched examples in {name}")) }
+    for i, code in en {
+        if code != ko[i] { fail(format(ctx.mem, f"different {name} source at index {i}")) }
+    }
+    en
+}
+
+fn demo(ctx: *Context, file: str, code: str, expected: str) {
+    replace_file(ctx, file, code)
+    expect_command(ctx, [ctx.compiler, "run", file], 0, exact(expected), exact(""))
+}
+
+fn language(ctx: *Context, file: str, dir: str, results: *json.Value) {
+    let mem = ctx.mem
+    let c = snippets(ctx, format(mem, f"{dir}/c.md"), "")
+    expect_equal(c.len, 1)
+    expect_equal(c[0], read(ctx, "examples/c_import.jhp"))
+    expect(contains(read(ctx, format(mem, f"{dir}/separation.md")), read(ctx, "examples/separation.jsl")))
+    let examples = snippets(ctx, format(mem, f"{dir}/language.md"), "")
+    for name in ["slices", "samples", "learn/half", "learn/double", "learn/lanterns", "learn/lanes",
+        "learn/triangles", "learn/moves", "learn/alerts", "learn/gardens", "learn/filter",
+        "learn/message", "learn/tickets", "learn/scores"] {
+        let source = read(ctx, format(mem, f"examples/{name}.jhp"))
+        var found = false
+        for code in examples { if source == code { found = true; break } }
+        if !found { fail(format(mem, f"{name} missing from {dir}/language.md")) }
+    }
+    var item = results.first
+    for code in examples {
+        let expected = match json.as_string(item) {
+            Some(text) => text
+            None => { fail("missing expected output in testing/language-output.json"); str("") }
+        }
+        demo(ctx, file, code, format(mem, f"{expected}\n"))
+        item = item.next
+    }
+    expect(item == null)
+    let targets = read(ctx, format(mem, f"{dir}/targets.md"))
+    for name in ["ffi", "scale"] {
+        expect(contains(targets, read(ctx, format(mem, f"examples/native/{name}.jhp"))))
+    }
+    let modules = format(mem, f"{dir}/modules.md")
+    let programs = snippets(ctx, modules, " run")
+    expect_equal(programs.len, 3)
+    expect_equal(programs[1], read(ctx, "examples/modules/reader.jhp"))
+    expect_equal(programs[2], read(ctx, "examples/modules/switch.jhp"))
+    demo(ctx, file, programs[0], "42\n")
+    demo(ctx, file, programs[1], "3\n42\n")
+    demo(ctx, file, programs[2], "red\non\n")
+    let proofs = snippets(ctx, modules, " check")
+    expect_equal(proofs.len, 2)
+    for proof in proofs {
+        replace_file(ctx, file, proof)
+        expect_command(ctx, [ctx.compiler, "check", file], 0, exact(""), exact(""))
+    }
+}
+
+fn tutorial(ctx: *Context, file: str) {
+    let start = bilingual(ctx, "start", "")
+    expect_equal(start.len, 4)
+    expect_equal(start[3], read(ctx, "examples/learn/light.jhp"))
+    demo(ctx, file, start[0], "42\n")
+    demo(ctx, file, start[1], "Green\n")
+    demo(ctx, file, replace(ctx.mem, start[1], "tick(Red)", "tick(Amber)"), "Red\n")
+    replace_file(ctx, file, start[2])
+    expect_command(ctx, [ctx.compiler, "check", file], 0, exact(""), exact(""))
+    replace_file(ctx, file, replace(ctx.mem, start[2], "by decide", "by ?"))
+    expect_command(ctx, [ctx.compiler, "check", file], 1, exact(""), includes("try by decide"))
+    replace_file(ctx, file, replace(ctx.mem, start[2], "Amber => Red", "Amber => Green"))
+    expect_command(ctx, [ctx.compiler, "check", file], 1, exact(""), includes("x : Light = Amber"))
+    demo(ctx, file, start[3], "Red -> Green -> Amber -> Red\n")
+    demo(ctx, file, replace(ctx.mem, start[3], "0..3", "0..2"), "Red -> Green -> Amber\n")
+}
+
+pub fn examples(parent: *Context) {
+    var local = isolated(parent)
+    let ctx = &local
+    let mem = ctx.mem
+    let intro = snippets(ctx, "README.md", "")
+    expect_equal(intro.len, 3)
+    expect_equal(intro[0], read(ctx, "examples/learn/first.jhp"))
+    expect_equal(intro[1], read(ctx, "examples/learn/switch.jhp"))
+    expect_equal(intro[2], read(ctx, "examples/option.jhp"))
+    let results = json.decode(mem, read(ctx, "testing/language-output.json"))
+    expect(results != null && results.kind == json.ARRAY)
+    let file = format(mem, f"{ctx.tmp}/demo.jhp")
+    for dir in ["docs", "docs/ko"] { language(ctx, file, str(dir), results) }
+    for i, result in ["[1, 4, 9]\n", "true false true\n", "answer = 42\n"] {
+        replace_file(ctx, file, intro[i])
+        expect_command(ctx, [ctx.compiler, "fmt", "--check", file], 0, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", file], 0, exact(str(result)), exact(""))
+    }
+    tutorial(ctx, file)
+    let examples = bilingual(ctx, "api", "")
+    expect_equal(examples.len, 6)
+    expect_equal(examples[0], read(ctx, "examples/learn/input.jhp"))
+    expect_equal(examples[1], read(ctx, "examples/learn/parse.jhp"))
+    expect_equal(examples[3], read(ctx, "examples/learn/scoreboard.jhp"))
+    expect_equal(examples[4], read(ctx, "examples/slice_collections.jhp"))
+    for i, row in [["42\n", "Ok(42)\n"], ["", "42\n"], ["Robin\n", "Hello, Robin\n"],
+        ["", "Ada: 42\nLin: 37\nMax: 42\n"], ["", "42\n"], ["", "yes\n"]] {
+        replace_file(ctx, file, examples[i])
+        expect_input(ctx, [ctx.compiler, "run", file], str(row[0]), 0, exact(str(row[1])), exact(""))
+    }
+    for page in ["kernel", "symbolic", "memory", "heap", "structural", "separation", "pcc", "cubical",
+        "tactics", "hit", "families", "nested", "inductive"] {
+        for proof in bilingual(ctx, str(page), " check") {
+            replace_file(ctx, file, proof)
+            expect_command(ctx, [ctx.compiler, "check", "--offline", file], 0, exact(""), exact(""))
+        }
+    }
+}

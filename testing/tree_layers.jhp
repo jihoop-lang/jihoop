@@ -1,0 +1,291 @@
+// For each constructor, comparison and recursive return shape, Core
+// execution determines the left side of an equality. The right side is
+// an independently defined transition in the indexed model.
+import std.arena { Arena, buffer }
+import std.string { append, view }
+import std.task { Context, context, write }
+import std.testing { expect, expect_equal, fail }
+import std.text { join }
+import std.vec
+import "collection_core.jhp" { Core, Edit, edit }
+import "model_files.jhp" { cost_models, model }
+import "tree_core.jhp" *
+
+fn probe(result: Word) -> str {
+    if result == Num(0) { return "(false,s(z))" }
+    if result == Num(1) { return "(true,s(z))" }
+    if result == Ptr("l") { return "(fst(a),s(snd(a)))" }
+    expect(result == Ptr("r"))
+    "(fst(b),s(snd(b)))"
+}
+
+pub fn lookup_model(ctx: *Context, code: Core) {
+    let empty = run_step(machine(code, "lookup"), "contains", Num(0))
+    expect(empty == Num(0) || empty == Num(1))
+    // One nonempty iteration contributes exactly one visit. A back
+    // edge adds the selected child's answer and number of visits.
+    var branches = zeroed([3]str)
+    for d in [-1, 0, 1] {
+        let s = machine(code, "lookup")
+        order(s, "x", d)
+        let root = expose(s, "root", "x", frame(s, "l", 0), frame(s, "r", 0), 0)
+        branches[d + 1] = probe(run_step(s, "contains", root))
+    }
+    cost_models(ctx)
+    let b = buffer(ctx.mem)
+    append(b, `include "tree_cost.jhp"
+def pointerProbe(q: Nat, t: Tree) -> Probe {
+    match t {
+        empty => `)
+    append(b, if empty == Num(0) { str("(false,z)") } else { str("(true,z)") })
+    append(b, "\n        node(_, _, x, _) with (a, b) => ")
+    append(b, format(ctx.mem, f"if matches(q, x) {{ {branches[1]} }} else {{ if less(q, x) {{ {branches[0]} }} else {{ {branches[2]} }} }}"))
+    append(b, `
+    }
+}
+theorem loopProbe(t: Tree, q: Nat) -> Path(Probe, pointerProbe(q, t), probe(t, q)) {
+    match t {
+        empty => refl
+        node(_, _, x, _) with (a, b) => path i => visitProbe(matches(q, x), less(q, x), a(i), b(i))
+    }
+}
+def pointerLookup(q: Nat, t: Tree) -> Bool { fst(pointerProbe(q, t)) }
+theorem loopLookup(t: Tree, q: Nat) -> Path(Bool, pointerLookup(q, t), lookup(q, t)) by {
+    trans fst(probe(t, q))
+    { exact path i => fst(loopProbe(t, q, i)) }
+    exact probeLookup(t, q)
+}
+theorem pointerCost(t: Tree, q: Nat, h: Ordered(t), bound: HeightBound(t)) ->
+    SearchBound(t, q, pointerProbe(q, t)) {
+    transport(path i => SearchBound(t, q, loopProbe(t, q, ~i)), boundedLookup(t, q, h, bound))
+}
+theorem pointerContains(t: Tree, q: Nat) -> Ordered(t) ->
+    Path(Bool, pointerLookup(q, t), member(q, t)) by {
+    intro h
+    trans lookup(q, t)
+    { exact loopLookup(t, q) }
+    exact lookupCorrect(t, q, h)
+}
+`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/contains.jhp"), str(view(b)))
+}
+
+pub fn contains(ctx: *Context, change: Edit) { lookup_model(ctx, program(ctx, change)) }
+
+pub fn law(s: *Machine, rows: *vec.Vec(str), root: Word, name: str, labels: []str, expected: str) {
+    let before = if root == Num(0) || s.unlink { str("") } else { reify(s, root, true) }
+    let after = reify(s, run_step(s, name, root), false)
+    let params = join(s.mem, labels, ",")
+    let n = rows.len
+    let shape = format(s.mem, f"theorem shape{n}({params}) -> Path(Tree,{after},{expected}) {{ refl }}")
+    let keys = if before == "" { str("") } else {
+        format(s.mem, f"theorem order{n}({params},tail:Keys) -> Path(Keys,inorder({after},tail),inorder({before},tail)) {{ refl }}")
+    }
+    vec.push(rows, format(s.mem, f"{shape}\n{keys}"))
+}
+
+pub fn publish(ctx: *Context, rows: *vec.Vec(str), count: i64, name: str, header: str) {
+    expect_equal(rows.len, count)
+    let code = join(ctx.mem, vec.view(rows), "\n")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/{name}.jhp"), format(ctx.mem, f"{header}\n{code}\n"))
+}
+
+pub fn height(mem: *Arena, n: i64) -> str {
+    var h: str = "m"
+    for i in 0..n { h = format(mem, f"s({h})") }
+    h
+}
+
+pub fn signs(direction: i64) -> str {
+    if direction < 0 { return "true,false" }
+    if direction > 0 { return "false,true" }
+    "false,false"
+}
+
+pub fn pivot(rise: str) -> str {
+    if rise == "inner" { return "even" }
+    if rise == "innerL" { return "tallL" }
+    expect(rise == "innerR")
+    "tallR"
+}
+
+pub fn subtree(s: *Machine, labels: *vec.Vec(str), name: str, h: i64) -> Word {
+    vec.push(labels, format(s.mem, f"{name}:AVL({height(s.mem, h)})"))
+    frame(s, name, h)
+}
+
+fn child(labels: *vec.Vec(str), name: str, h: i64, selected: bool, update: str) -> str {
+    let m = labels.mem
+    if selected {
+        vec.push(labels, format(m, f"{name}:AVL({height(m, h)})"))
+        return update
+    }
+    vec.push(labels, format(m, f"idle{name}:Growth({height(m, h)})"))
+    format(m, f"idle{name}")
+}
+
+fn avl_case(code: Core, rows: *vec.Vec(str), parent: str, direction: i64, rise: str) {
+    let s = machine(code, "AVL")
+    order(s, "x", direction)
+    let m = code.mem
+    let labels = vec.new(str, m)
+    vec.append(labels, ["m:Nat", "x:Nat"])
+    // For an asymmetric pivot the smaller pivot child has arbitrary
+    // height m. Its taller sibling therefore has height m+1.
+    let base = if rise == "innerL" || rise == "innerR" { 1 } else { 0 }
+    let n = height(m, base)
+    let hl = base + (if parent == "tallL" { 1 } else { 0 })
+    let hr = base + (if parent == "tallR" { 1 } else { 0 })
+    let size = height(m, 1 + maximum(hl, hr))
+    let l = if direction == -1 { Hole } else { subtree(s, labels, "l", hl) }
+    let r = if direction == 1 { Hole } else { subtree(s, labels, "r", hr) }
+    let root = expose(s, "root", "x", l, r, 0)
+    var update: str = ""
+    if direction != 0 {
+        let left = direction == -1
+        let h = if left { hl } else { hr }
+        let tall = h > base
+        if rise == "kept" {
+            s.result = subtree(s, labels, "a", h)
+            update = format(m, f"kept({height(m, h)},a)")
+        } else if rise == "grew" {
+            expect(!tall)
+            s.result = subtree(s, labels, "a", h + 1)
+            let repair = format(m, f"Nat -> AVL(pred({height(m, h)})) -> AVL(s({height(m, h)}))")
+            vec.push(labels, format(m, f"repairL:{repair}"))
+            vec.push(labels, format(m, f"repairR:{repair}"))
+            update = format(m, f"grew({height(m, h)},a,repairL,repairR)")
+        } else {
+            // growthCases proves this exhausts positive-height growth.
+            // Only a double turn needs to expose the inner pivot.
+            expect(tall)
+            vec.push(labels, "y:Nat")
+            let outer = rise == "outer"
+            let a_left = outer == left
+            let b = subtree(s, labels, "b", base)
+            var a: Word = Unset
+            var shape: str = "a"
+            if outer { a = subtree(s, labels, "a", base + 1) }
+            else {
+                vec.push(labels, "zkey:Nat")
+                let u = subtree(s, labels, "u", if rise == "innerL" { 1 } else { 0 })
+                let v = subtree(s, labels, "v", if rise == "innerR" { 1 } else { 0 })
+                a = expose(s, "inner", "zkey", u, v, 0)
+                shape = format(m, f"{pivot(rise)}(m,u,zkey,v)")
+            }
+            s.result = if a_left { expose(s, "child", "y", a, b, 0) } else { expose(s, "child", "y", b, a, 0) }
+            let up: str = if a_left { "true" } else { "false" }
+            update = format(m, f"atEven({n},growth({n},{shape}),{up},y,b)")
+        }
+    }
+    let a = child(labels, "l", hl, direction == -1, update)
+    let b = child(labels, "r", hr, direction == 1, update)
+    let result = format(m, f"{parent}Step({n},l,x,r,{a},{b},{signs(direction)})")
+    law(s, rows, root, "avl_insert", vec.view(labels), format(m, f"eraseA(snd(closeA({size},{result})))"))
+}
+
+pub fn avl(ctx: *Context, change: Edit) {
+    let code = program(ctx, change)
+    let rows = vec.new(str, ctx.mem)
+    law(machine(code, "AVL"), rows, Num(0), "avl_insert", ["k:Nat"], "eraseA(snd(closeA(z,insertA(nilA,k,less))))")
+    for item in ["even", "tallL", "tallR"] {
+        let parent = str(item)
+        avl_case(code, rows, parent, 0, "equal")
+        for side in [-1, 1] {
+            avl_case(code, rows, parent, side, "kept")
+            let tall = (parent == "tallL" && side == -1) || (parent == "tallR" && side == 1)
+            if tall {
+                for rise in ["outer", "inner", "innerL", "innerR"] { avl_case(code, rows, parent, side, str(rise)) }
+            } else { avl_case(code, rows, parent, side, "grew") }
+        }
+    }
+    model(ctx, ["balance", "transitions"])
+    publish(ctx, rows, 22, "avl", `include "transitions.jhp"`)
+}
+
+fn rb_result(m: *Arena, name: str, change: str) -> str {
+    if name == "put" { format(m, f"pendingB({change})") } else { format(m, f"eraseB(snd(closeB({change})))") }
+}
+
+struct Insertion { s: *Machine, labels: *vec.Vec(str), position: str, split: bool }
+
+fn branch(layer: Insertion, name: str) -> Word {
+    if name == layer.position { return Hole }
+    vec.push(layer.labels, format(layer.s.mem, f"{name}:RB(m)"))
+    frame(layer.s, name, 0)
+}
+
+fn inserted(layer: Insertion, name: str) -> str {
+    let s = layer.s
+    let labels = layer.labels
+    if name != layer.position {
+        vec.push(labels, format(s.mem, f"idle{name}:Change(m)"))
+        return format(s.mem, f"idle{name}")
+    }
+    vec.push(labels, format(s.mem, f"{name}:RB(m)"))
+    if layer.split {
+        vec.push(labels, "zkey:Nat")
+        s.result = expose(s, "split", "zkey", branch(layer, "a"), branch(layer, "b"), 1)
+        return "splitUp(m,a,zkey,b)"
+    }
+    s.result = branch(layer, "a")
+    "stable(m,a)"
+}
+
+fn rb_case(code: Core, rows: *vec.Vec(str), name: str, three: bool, position: str, split: bool) {
+    // For a 3-node with x < y there are five possible comparisons.
+    let s = machine(code, "RB")
+    order(s, "x", if position == "first" { -1 } else if position == "sameX" { 0 } else { 1 })
+    order(s, "y", if position == "last" { 1 } else if position == "sameY" { 0 } else { -1 })
+    let labels = vec.new(str, code.mem)
+    vec.append(labels, ["m:Nat", "x:Nat"])
+    let layer = Insertion { s, labels, position, split }
+    let l = branch(layer, "first")
+    let r = branch(layer, "last")
+    var root: Word = Unset
+    if three {
+        vec.push(labels, "y:Nat")
+        let red = expose(s, "red", "x", l, branch(layer, "middle"), 1)
+        root = expose(s, "root", "y", red, r, 0)
+    } else { root = expose(s, "root", "x", l, r, 0) }
+    let a = inserted(layer, "first")
+    let c = inserted(layer, "last")
+    let x = signs(direction(s, "x"))
+    var result = format(code.mem, f"twoStep(m,first,x,last,{a},{c},{x})")
+    if three {
+        let b = inserted(layer, "middle")
+        let y = signs(direction(s, "y"))
+        result = format(code.mem, f"threeStep(m,first,x,middle,y,last,{a},{b},{c},{x},{y})")
+    }
+    law(s, rows, root, name, vec.view(labels), rb_result(code.mem, name, result))
+}
+
+pub fn red_black(ctx: *Context, change: Edit) {
+    let code = program(ctx, change)
+    let rows = vec.new(str, ctx.mem)
+    for item in ["put", "rb_insert"] {
+        let name = str(item)
+        law(machine(code, "RB"), rows, Num(0), name, ["k:Nat"], rb_result(ctx.mem, name, "insertB(nilB,k,less)"))
+        for three in [false, true] {
+            rb_case(code, rows, name, three, "sameX", false)
+            if three { rb_case(code, rows, name, true, "sameY", false) }
+            for split in [false, true] {
+                rb_case(code, rows, name, three, "first", split)
+                rb_case(code, rows, name, three, "last", split)
+                if three { rb_case(code, rows, name, true, "middle", split) }
+            }
+        }
+    }
+    model(ctx, ["balance", "transitions"])
+    publish(ctx, rows, 28, "redblack", `include "transitions.jhp"`)
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    let a = ctx.args
+    expect(a.len == 4)
+    let change = edit(a[1], a[2], a[3])
+    if a[0] == "contains" { contains(ctx, change) }
+    else if a[0] == "avl" { avl(ctx, change) }
+    else { fail("expected contains or avl") }
+}

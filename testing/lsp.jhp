@@ -1,0 +1,456 @@
+// A client for the public stdio protocol. Requests use byte counts even
+// when the editor measures source columns in UTF-16 code units.
+import libjihoop.platform { Pipe, os_pipe, os_close, os_read, os_write, os_millis }
+import std.arena as mem
+import std.input { parse_int }
+import std.io { write_all }
+import std.json as json
+import std.option { value_or }
+import std.path { file_uri }
+import std.process
+import std.result { result_or }
+import std.string { append, to_c, view }
+import std.task { Context, command, feed, set_env }
+import std.terminal { wait_input }
+import std.testing { expect, expect_equal, fail }
+import std.text { chars, index_of, join, starts_with }
+import std.vec
+
+pub struct Client {
+    ctx: *Context
+    private input: *mem.Buffer
+    replies: []*json.Value
+    private encoding: str
+}
+
+pub struct Span { line: i64, start: i64, end: i64 }
+
+pub fn span(line: i64, start: i64, end: i64) -> Span { Span { line, start, end } }
+
+pub fn scalars(line: str) -> i64 {
+    var n = 0
+    for ch in chars(line) { n += 1 }
+    n
+}
+
+// Count Unicode scalars before adding the encoding-specific adjustment.
+pub fn index(line: str, needle: str) -> i64 {
+    let end = value_or(index_of(line, needle), -1)
+    expect(end >= 0)
+    scalars(line[..end])
+}
+
+pub fn uri(ctx: *Context, name: str) -> str {
+    let path = format(ctx.mem, f"{ctx.tmp}/{name}")
+    str(file_uri(ctx.mem, to_c(ctx.mem, path)))
+}
+
+pub fn client(ctx: *Context) -> *Client {
+    ctx.timeout_ms = 20000
+    set_env(ctx, "PATH", "")
+    let c = mem.alloc_one(Client, ctx.mem)
+    c.ctx = ctx
+    c.input = mem.buffer(ctx.mem)
+    c
+}
+
+fn quoted(c: *Client, value: str) -> str { json.encode_string(c.ctx.mem, value) }
+fn number(c: *Client, value: i64) -> str { str(mem.int_string(c.ctx.mem, value)) }
+
+pub fn frame(c: *Client, body: str) {
+    append(c.input, "Content-Length: ")
+    mem.append_int(c.input, body.len)
+    append(c.input, "\r\n\r\n")
+    append(c.input, body)
+}
+
+// An absent ID is a notification. IDs and parameters are encoded JSON.
+pub fn request(c: *Client, id: str, method: str, params: str) {
+    let tag: str = if id.len == 0 { "" } else { join(c.ctx.mem, [`,"id":`, id], "") }
+    frame(c, join(c.ctx.mem, [`{"jsonrpc":"2.0","method":`, quoted(c, method),
+                tag, `,"params":`, params, "}"], ""))
+}
+
+fn initialize_with(c: *Client, encoding: str, versioned: bool, related: bool) {
+    c.encoding = encoding
+    request(c, `"init"`, "initialize", join(c.ctx.mem, [
+                `{"processId":null,"rootUri":null,"capabilities":{"general":{"positionEncodings":[`,
+                quoted(c, encoding), `]},"workspace":{"workspaceEdit":{"documentChanges":`,
+                if versioned { "true" } else { "false" },
+                `}},"textDocument":{"publishDiagnostics":{"relatedInformation":`,
+                if related { "true" } else { "false" },
+                `},"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}`], ""))
+}
+
+pub fn initialize(c: *Client, encoding: str, versioned: bool) {
+    initialize_with(c, encoding, versioned, false)
+}
+
+pub fn with_related_information(ctx: *Context) -> *Client {
+    let c = client(ctx)
+    initialize_with(c, "utf-16", false, true)
+    request(c, "", "initialized", "{}")
+    c
+}
+
+pub fn start(ctx: *Context, encoding: str, versioned: bool) -> *Client {
+    let c = client(ctx)
+    initialize(c, encoding, versioned)
+    request(c, "", "initialized", "{}")
+    c
+}
+
+pub fn session(ctx: *Context) -> *Client { start(ctx, "utf-16", false) }
+
+pub fn open_at(c: *Client, file: str, source: str, version: i64) {
+    request(c, "", "textDocument/didOpen", join(c.ctx.mem, [
+                `{"textDocument":{"uri":`, quoted(c, file), `,"version":`, number(c, version),
+                `,"languageId":"jihoop","text":`, quoted(c, source), "}}"], ""))
+}
+
+pub fn open(c: *Client, file: str, source: str) { open_at(c, file, source, 1) }
+
+pub fn close(c: *Client, file: str) {
+    request(c, "", "textDocument/didClose", join(c.ctx.mem, [
+                `{"textDocument":{"uri":`, quoted(c, file), "}}"], ""))
+}
+
+fn pos(c: *Client, line: i64, column: i64) -> str {
+    join(c.ctx.mem, [`{"line":`, number(c, line), `,"character":`, number(c, column), "}"], "")
+}
+
+fn range_json(c: *Client, s: Span) -> str {
+    join(c.ctx.mem, [`{"start":`, pos(c, s.line, s.start), `,"end":`, pos(c, s.line, s.end), "}"], "")
+}
+
+pub fn edit(c: *Client, area: Span, text: str) -> str {
+    join(c.ctx.mem, [`{"range":`, range_json(c, area), `,"text":`, quoted(c, text), "}"], "")
+}
+
+pub fn change(c: *Client, file: str, version: i64, edits: []str) {
+    request(c, "", "textDocument/didChange", join(c.ctx.mem, [
+                `{"textDocument":{"uri":`, quoted(c, file), `,"version":`, number(c, version),
+                `},"contentChanges":[`, join(c.ctx.mem, edits, ","), "]}"], ""))
+}
+
+pub fn replace(c: *Client, file: str, version: i64, source: str) {
+    change(c, file, version, [join(c.ctx.mem, [`{"text":`, quoted(c, source), "}"], "")])
+}
+
+fn query_with(c: *Client, id: i64, method: str, file: str, line: i64, col: i64, extra: str) {
+    request(c, number(c, id), format(c.ctx.mem, f"textDocument/{method}"), join(c.ctx.mem, [
+                `{"textDocument":{"uri":`, quoted(c, file), `},"position":`, pos(c, line, col), extra, "}"], ""))
+}
+
+pub fn query(c: *Client, id: i64, method: str, file: str, line: i64, col: i64) {
+    query_with(c, id, method, file, line, col, "")
+}
+
+pub fn references(c: *Client, id: i64, file: str, line: i64, col: i64) {
+    query_with(c, id, "references", file, line, col, `,"context":{"includeDeclaration":true}`)
+}
+
+pub fn rename(c: *Client, id: i64, file: str, line: i64, col: i64, name: str) {
+    let extra = join(c.ctx.mem, [`,"newName":`, quoted(c, name)], "")
+    query_with(c, id, "rename", file, line, col, extra)
+}
+
+fn code_actions(c: *Client, id: i64, file: str, area: Span, filter: str, tag: str) {
+    request(c, number(c, id), "textDocument/codeAction", join(c.ctx.mem, [
+                `{"textDocument":{"uri":`, quoted(c, file), tag, `},"range":`, range_json(c, area),
+                `,"context":{"diagnostics":[]`, filter, "}}"], ""))
+}
+
+pub fn actions(c: *Client, id: i64, file: str, area: Span) {
+    code_actions(c, id, file, area, "", "")
+}
+
+// Version zero is an explicit version, distinct from an absent version.
+pub fn actions_at(c: *Client, id: i64, file: str, area: Span, version: i64) {
+    let tag = join(c.ctx.mem, [`,"version":`, number(c, version)], "")
+    code_actions(c, id, file, area, "", tag)
+}
+
+// Pass the filter as JSON to exercise malformed requests too.
+pub fn filtered_actions(c: *Client, id: i64, file: str, area: Span, only: str) {
+    let filter = join(c.ctx.mem, [`,"only":`, only], "")
+    code_actions(c, id, file, area, filter, "")
+}
+
+fn length(header: str) -> i64 {
+    expect(starts_with(header, "Content-Length: "))
+    let n = result_or(parse_int(header[16..]), -1)
+    expect(n > 0 && n <= 33554432)
+    n
+}
+
+fn decode(ctx: *Context, body: str) -> *json.Value {
+    let msg = json.decode(ctx.mem, body)
+    if msg == null { fail(format(ctx.mem, f"invalid LSP reply {body}")) }
+    expect_equal(text(msg, "jsonrpc"), "2.0")
+    msg
+}
+
+pub fn exchange(c: *Client) {
+    let ctx = c.ctx
+    let reply = feed(ctx, [ctx.compiler, "lsp", "--stdio"], str(view(c.input)))
+    if reply.code != 0 || reply.stderr != "" { fail(format(ctx.mem, f"language server failed {reply}")) }
+    let messages = vec.new(*json.Value, ctx.mem)
+    var raw = reply.stdout
+    while raw.len != 0 {
+        let end = value_or(index_of(raw, "\r\n\r\n"), -1)
+        expect(end >= 16)
+        let n = length(raw[..end])
+        raw = raw[end + 4..]
+        expect(n <= raw.len)
+        vec.push(messages, decode(ctx, raw[..n]))
+        raw = raw[n..]
+    }
+    c.replies = vec.view(messages)
+}
+
+pub fn run(c: *Client) {
+    request(c, `"done"`, "shutdown", "null")
+    request(c, "", "exit", "null")
+    exchange(c)
+    expect(c.replies.len >= 2)
+    let init = c.replies[0]
+    let done = c.replies[c.replies.len - 1]
+    expect_equal(text(init, "id"), "init")
+    let result = field(init, "result")
+    expect_equal(text(field(result, "capabilities"), "positionEncoding"), c.encoding)
+    expect_equal(text(field(result, "serverInfo"), "name"), "Jihoop")
+    expect_equal(text(done, "id"), "done")
+    expect_equal(field(done, "result").kind, json.NIL)
+}
+
+// Write one byte at a time and wait for the reply before sending exit.
+// A file-backed request alone would miss blocking and partial-read bugs.
+pub fn partial_writes(ctx: *Context) {
+    var input = zeroed(Pipe)
+    var output = zeroed(Pipe)
+    expect_equal(os_pipe(&input), 0)
+    expect_equal(os_pipe(&output), 0)
+    var cmd = command(ctx, [ctx.compiler, "lsp"])
+    cmd.stdin = input.read_fd
+    cmd.stdout = output.write_fd
+    var child = zeroed(process.Child)
+    expect_equal(process.start(ctx.mem, &cmd, &child), 0)
+    os_close(input.read_fd)
+    os_close(output.write_fd)
+    let c = client(ctx)
+    initialize(c, "utf-16", false)
+    for i in 0..c.input.len { expect_equal(os_write(input.write_fd, c.input.data + i, 1), 1) }
+    let reply = mem.buffer(ctx.mem)
+    let until = os_millis() + 2000
+    var end = -1
+    while end < 0 {
+        let left = until - os_millis()
+        expect(left >= 0 && wait_input(output.read_fd, left) > 0 && reply.len < 4096)
+        var ch: u8 = 0
+        expect_equal(os_read(output.read_fd, &ch, 1), 1)
+        mem.push(reply, ch as i64)
+        end = value_or(index_of(str(view(reply)), "\r\n\r\n"), -1)
+    }
+    let n = length(str(view(reply)[..end]))
+    reply.len = 0
+    mem.reserve(reply, n)
+    while reply.len < n {
+        let left = until - os_millis()
+        expect(left >= 0 && wait_input(output.read_fd, left) > 0)
+        let size = os_read(output.read_fd, reply.data + reply.len, n - reply.len)
+        expect(size > 0)
+        reply.len += size
+    }
+    expect_equal(text(decode(ctx, str(view(reply))), "id"), "init")
+    c.input.len = 0
+    request(c, "", "exit", "null")
+    expect(write_all(input.write_fd, c.input.data, c.input.len))
+    var status = zeroed(process.Exit)
+    expect_equal(process.wait(&child, 2000, &status), 1)
+    expect_equal(status.signal, 0)
+    expect_equal(status.code, 1)
+    os_close(input.write_fd)
+    os_close(output.read_fd)
+}
+
+pub fn field(v: *json.Value, key: *u8) -> *json.Value {
+    let child = json.field(v, key)
+    if child == null { fail(format(mem.arena(), f"missing JSON field {key}")) }
+    child
+}
+
+pub fn text(v: *json.Value, key: *u8) -> str {
+    let value = json.text(field(v, key))
+    if value == null { fail(format(mem.arena(), f"expected a string at {key}")) }
+    str(value)
+}
+
+pub fn integer(v: *json.Value, key: *u8) -> i64 {
+    let n = json.integer(field(v, key))
+    if n == json.INVALID { fail(format(mem.arena(), f"expected an integer at {key}")) }
+    n
+}
+
+pub fn count(v: *json.Value) -> i64 {
+    expect_equal(v.kind, json.ARRAY)
+    var child = v.first
+    var n = 0
+    while child != null { n += 1; child = child.next }
+    n
+}
+
+pub fn item(v: *json.Value, index: i64) -> *json.Value {
+    expect_equal(v.kind, json.ARRAY)
+    var child = v.first
+    for i in 0..index { if child == null { break }; child = child.next }
+    if index < 0 || child == null { fail(format(mem.arena(), f"no item at index {index}")) }
+    child
+}
+
+pub fn result(c: *Client, id: i64) -> *json.Value {
+    for msg in c.replies {
+        if json.integer(json.field(msg, "id")) == id {
+            let error = json.field(msg, "error")
+            if error != null {
+                let reason = text(error, "message")
+                fail(format(c.ctx.mem, f"request {id} failed with {reason}"))
+            }
+            return field(msg, "result")
+        }
+    }
+    fail(format(c.ctx.mem, f"missing LSP response {id}"))
+    null
+}
+
+pub fn error(c: *Client, id: i64) -> i64 {
+    for msg in c.replies {
+        if json.integer(json.field(msg, "id")) == id { return integer(field(msg, "error"), "code") }
+    }
+    fail(format(c.ctx.mem, f"missing LSP error {id}"))
+    0
+}
+
+pub fn diagnostics(c: *Client, file: str) -> []*json.Value {
+    let ds = vec.new(*json.Value, c.ctx.mem)
+    for msg in c.replies {
+        if json.get(msg, "method") == null || text(msg, "method") != "textDocument/publishDiagnostics" { continue }
+        let params = field(msg, "params")
+        if text(params, "uri") == file { vec.push(ds, params) }
+    }
+    vec.view(ds)
+}
+
+pub fn counts(c: *Client, file: str, expected: []i64) {
+    let ds = diagnostics(c, file)
+    expect_equal(ds.len, expected.len)
+    for i, n in expected {
+        let list = field(ds[i], "diagnostics")
+        if count(list) != n && count(list) != 0 { println(text(item(list, 0), "message")) }
+        expect_equal(count(list), n)
+    }
+}
+
+pub fn diagnostic(c: *Client, file: str, index: i64) -> *json.Value {
+    item(field(diagnostics(c, file)[index], "diagnostics"), 0)
+}
+
+pub fn hover(c: *Client, id: i64) -> str { text(field(result(c, id), "contents"), "value") }
+pub fn signature(c: *Client, id: i64) -> *json.Value { item(field(result(c, id), "signatures"), 0) }
+pub fn label(c: *Client, id: i64) -> str { text(signature(c, id), "label") }
+pub fn active(c: *Client, id: i64) -> i64 { integer(result(c, id), "activeParameter") }
+pub fn parameter(c: *Client, id: i64, index: i64) -> str {
+    text(item(field(signature(c, id), "parameters"), index), "label")
+}
+
+pub fn changes(c: *Client, id: i64, file: str) -> *json.Value {
+    field(field(result(c, id), "changes"), to_c(c.ctx.mem, file))
+}
+
+pub fn read_span(value: *json.Value) -> Span {
+    let start = field(value, "start")
+    let end = field(value, "end")
+    expect_equal(integer(start, "line"), integer(end, "line"))
+    span(integer(start, "line"), integer(start, "character"), integer(end, "character"))
+}
+
+pub fn range(value: *json.Value) -> Span { read_span(field(value, "range")) }
+
+pub fn location(value: *json.Value, file: str, at: Span) {
+    expect_equal(text(value, "uri"), file)
+    expect_equal(range(value), at)
+}
+
+pub fn replacement(value: *json.Value, at: Span, new_text: str) {
+    expect_equal(range(value), at)
+    expect_equal(text(value, "newText"), new_text)
+}
+
+pub fn fix(c: *Client, id: i64, file: str, at: Span, text: str) {
+    let action = item(result(c, id), 0)
+    let changes = field(field(action, "edit"), "changes")
+    let edits = field(changes, to_c(c.ctx.mem, file))
+    expect_equal(count(edits), 1)
+    replacement(item(edits, 0), at, text)
+}
+
+pub fn versioned_fix(c: *Client, id: i64, file: str, version: i64, at: Span, new_text: str) {
+    let action = item(result(c, id), 0)
+    let changes = field(field(action, "edit"), "documentChanges")
+    expect_equal(count(changes), 1)
+    let doc = field(item(changes, 0), "textDocument")
+    expect_equal(text(doc, "uri"), file)
+    expect_equal(integer(doc, "version"), version)
+    let edits = field(item(changes, 0), "edits")
+    expect_equal(count(edits), 1)
+    replacement(item(edits, 0), at, new_text)
+}
+
+pub fn renamed(c: *Client, id: i64, file: str, name: str, expected: []Span) {
+    let edits = changes(c, id, file)
+    expect_equal(count(edits), expected.len)
+    for i, at in expected { replacement(item(edits, i), at, name) }
+}
+
+pub fn strings(array: *json.Value, key: *u8, expected: []str) {
+    expect_equal(count(array), expected.len)
+    for i, value in expected { expect_equal(text(item(array, i), key), value) }
+}
+
+pub fn has_label(array: *json.Value, name: str) -> bool {
+    expect_equal(array.kind, json.ARRAY)
+    var row = array.first
+    while row != null {
+        if text(row, "label") == name { return true }
+        row = row.next
+    }
+    false
+}
+
+pub fn detail(array: *json.Value, name: str) -> str {
+    expect_equal(array.kind, json.ARRAY)
+    var row = array.first
+    var found: *json.Value = null
+    while row != null {
+        if text(row, "label") == name { expect(found == null); found = row }
+        row = row.next
+    }
+    text(found, "detail")
+}
+
+// Compare objects independently of field order, preserving array order.
+pub fn same(left: *json.Value, right: *json.Value) -> bool {
+    if left == null || right == null || left.kind != right.kind { return false }
+    if left.kind != json.ARRAY && left.kind != json.OBJECT {
+        return str(slice_from(left.data, left.size)) == str(slice_from(right.data, right.size))
+    }
+    var a = left.first
+    var b = right.first
+    while a != null && b != null {
+        let match_value = if left.kind == json.OBJECT { json.field(right, a.key) } else { b }
+        if !same(a, match_value) { return false }
+        a = a.next
+        b = b.next
+    }
+    a == null && b == null
+}

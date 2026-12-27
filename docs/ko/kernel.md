@@ -225,7 +225,7 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 `d` 이하인 경우를 증명했다면 중간값에서 구간을 나눠 `2*d`까지 다룰 수
 있습니다. 이 배율 2를 여섯 번 거듭 제곱하면 `2^64`가 되어 부호 있는
 두 정수 사이의 최대 거리까지 포함합니다. 검사기는 이 합성 보조정리의
-본문을 검증한 뒤 봉인합니다. `jbuild test interval-induction`으로
+본문을 검증한 뒤 봉인합니다. `out/jihoop test interval-induction`으로
 중간값 계산의 Core와 큐비컬 증명을 재검사할 수 있습니다.
 
 ## 배열과 슬라이스 증명서
@@ -470,7 +470,7 @@ out/jihoop check --deny-trust integer --deny-trust finite examples/gluing.jhp
 다시 검사합니다.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --cubical-proof out/paths.jcube examples/path_induction.jhp
 out/jihoop check --cubical-goals out/paths.jgoals examples/path_induction.jhp
 out/jproof out/paths.jcube out/paths.jgoals
@@ -525,7 +525,7 @@ out/jproof out/search.jcube out/search.jgoals
 치환한 뒤 합성의 타입이 드러나면 `jproof`가 직접 계산합니다. 의존 함수는
 인자를 거꾸로 채우고 의존쌍은 첫 성분을 채운 경로 전체로 둘째 성분의
 타입을 정합니다. 경로의 양 끝점은 두 옆면을 추가로 제공합니다.
-`jbuild test cube-kan`은 원래 명제를 그대로 두고 증명을 펼치지 않은 상자
+`out/jihoop test cube-kan`은 원래 명제를 그대로 두고 증명을 펼치지 않은 상자
 하나로 바꿔 이 계산을 [컴파일러의 정규형](../../tests/kan_replay.jhp)과 대조합니다.
 
 타입들의 상자는 밑면 `A`와 `A`에서 출발하는 옆면 `E(j)`로 이루어집니다.
@@ -534,7 +534,7 @@ out/jproof out/search.jcube out/search.jgoals
 없으면 입력값을 돌려줍니다. 움직이는 상자를 가로지르려면 시작점과 지정된
 옆면을 내리고 밑면에서 합성한 뒤 도착점의 변을 따라 다시 채웁니다. 이동 내내
 유지되는 면에는 정사각형이 필요합니다. [정사각형 전체를 비교하는 예](../../tests/universe_replay.jhp)와
-`jbuild test cube-universe cube-cap`을 참고하세요.
+`out/jihoop test cube-universe cube-cap`을 참고하세요.
 열린 타입에서도 `hcomp`와 `comp`를 구분합니다. `fixedBox`와 `movingBox`에서
 남은 차원을 고정하면 매개변수가 있는 귀납 타입이 나타나고, `comp`만
 매개변수 운반을 수행합니다.
@@ -621,7 +621,7 @@ out/jproof out/colors.jcube out/colors.jgoals
 인덱스 운반을 분석할 때는 `j => A(i & j)`까지 이동한 값에 동기를 적용해
 합성합니다. [slide 예제](../../examples/indexed_slide.jhp)에서는 경로 생성자의
 한 끝점이 이미 운반된 점입니다. 검사기는 인덱스 이동과 바깥 상자를 모두
-확인한 뒤에야 분기를 받아들입니다. `jbuild test cube-moving-boxes cube-slide cube-slide-errors`로
+확인한 뒤에야 분기를 받아들입니다. `out/jihoop test cube-moving-boxes cube-slide cube-slide-errors`로
 짧은 식을 직접 계산한 결과와 내보낸 끝점을 대조해 보세요.
 
 점 생성자의 필드는 선언 순서로 옮기며, 뒤의 필드 타입에는 앞선 필드를
@@ -629,7 +629,7 @@ out/jproof out/colors.jcube out/colors.jgoals
 경로는 양 끝점과 함께 옮깁니다. 결과 인덱스가 요청한 인덱스와 다르면
 인덱스 타입에서 정사각형을 채운 뒤 남은 변을 따라 생성자를 옮깁니다.
 [매개변수 검사](../../tests/parameter_transport.jhp)에는 세 번째 인덱스가
-앞의 두 인덱스 사이의 경로인 예도 있습니다. `jbuild test cube-parameters`로
+앞의 두 인덱스 사이의 경로인 예도 있습니다. `out/jihoop test cube-parameters`로
 각 계산을 컴파일러가 내보낸 끝점과 대조하고 잘못된 필드 순서와 누락을
 검사할 수 있습니다.
 
@@ -639,7 +639,7 @@ out/jproof out/colors.jcube out/colors.jgoals
 필요할 수 있습니다. 검사기는 생성자 타입에서 이를 판정하고 각 면의 남은
 경로를 따라 운반해 그 틈을 채웁니다. 인덱스가 있는 셀은 인덱스도 보정합니다.
 [셀 검사 예제](../../tests/cell_transport.jhp)의 `cube`는 같은 원판에서 출발하고
-끝납니다. `jbuild test cube-cell-moves`는 여섯 면을 모두 계산하고, 양 끝은
+끝납니다. `out/jihoop test cube-cell-moves`는 여섯 면을 모두 계산하고, 양 끝은
 그대로인 채로 큐브 방향을 뒤집은 증명을 거부합니다.
 
 [정수 경로 예제](../../examples/integer_paths.jhp)는 부호 있는 워드 사이의

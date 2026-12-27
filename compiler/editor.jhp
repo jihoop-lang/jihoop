@@ -7,7 +7,7 @@ import "lsp/host.jhp" as editor_host
 import "../lib/std/env.jhp" as editor_env
 
 // Projects embedding the compiler import types both through @jihoop/lib
-// and @std. Match the source toolchain selected by jbuild so those imports
+// and @std. Match the toolchain pinned by the project so those imports
 // have one file identity, even when the server runs from another install.
 fn editor_libraries(pr: *Project) {
     if pr.root == null || editor_env.nonempty(pr.env, "JIHOOP_LIB") != null { return }
@@ -17,10 +17,25 @@ fn editor_libraries(pr: *Project) {
     let a = pr.mem
     let dir = core.resolved.dir
     if regular_file(a, file_at(a, dir, "compiler/driver.jhp")) &&
-       regular_file(a, file_at(a, dir, "lib/std/arena.jhp")) &&
-       regular_file(a, file_at(a, dir, "lib/libjihoop/platform.jhp")) {
+        regular_file(a, file_at(a, dir, "lib/std/arena.jhp")) &&
+        regular_file(a, file_at(a, dir, "lib/libjihoop/platform.jhp")) {
         pr.libraries = file_at(a, dir, "lib")
     }
+}
+
+// Check the declaration being edited, even if its saved version is broken.
+// A parser error emits spans for this snapshot. On success the full language
+// check emits its own index, as for any other Jihoop library module.
+fn editor_manifest(doc: *Source) -> bool {
+    if !equal(final_component(doc.path), "project.jhp") { return false }
+    let a = arena()
+    let s = inline_source(a, doc.path, doc.data)
+    s.index = facts.output(a)
+    s.file_id = facts.add_source(s.index, s.path, s.data, s.len)
+    let manifest = declares_project(a, s)
+    if manifest { parse_manifest(a, dir_name(a, s.path), s); }
+    release(a)
+    manifest
 }
 
 fn editor_options(a: *Arena, path: *u8, env: **u8, project: bool) -> *Options {
@@ -29,7 +44,6 @@ fn editor_options(a: *Arena, path: *u8, env: **u8, project: bool) -> *Options {
     opt.target = HOST_TARGET
     opt.library = true
     opt.offline = true
-    if !prepare_input(a, opt, env, null) { fatal("expected editor document") }
     let data = buffer(a)
     while true {
         reserve(data, 16384)
@@ -43,11 +57,12 @@ fn editor_options(a: *Arena, path: *u8, env: **u8, project: bool) -> *Options {
     let index = facts.output(a)
     var record = zeroed(facts.Record)
     var count = 0
-    var found = false
+    var overlay: *Source = null
+    var document: *Source = null
     while facts.next(&r, &record) {
         count += 1
         if count > 256 || record.tag != facts.SOURCE || record.name[0] == 0 ||
-           record.site.size > 0x1000000 || length(record.detail) != record.site.size {
+            record.site.size > SOURCE_LIMIT || length(record.detail) != record.site.size {
             fatal("invalid editor document")
         }
         let s = alloc_one(Source, a)
@@ -56,11 +71,14 @@ fn editor_options(a: *Arena, path: *u8, env: **u8, project: bool) -> *Options {
         s.line = 1
         s.data = record.detail
         s.len = record.site.size
-        s.next = opt.project.overlay
-        opt.project.overlay = s
-        if equal(s.path, path) { found = true }
+        s.next = overlay
+        overlay = s
+        if equal(s.path, path) { document = s }
     }
-    if r.failed || !found { fatal("missing editor document") }
+    if r.failed || document == null { fatal("missing editor document") }
+    if editor_manifest(document) { opt.project = new_project(a, env, true) }
+    else if !prepare_input(a, opt, env, null) { fatal("expected editor document") }
+    opt.project.overlay = overlay
     if has_suffix(path, ".jhp") { editor_libraries(opt.project) }
     let root = opt.project.root
     if root != null && has_suffix(root.entry, ".jhp") && has_suffix(path, ".jhp") {

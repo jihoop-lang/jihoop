@@ -1,0 +1,114 @@
+// Parse the actual Core emitted for a collection client. Only the selected
+// signatures are admitted. Reject unknown edits, duplicate labels and any
+// change to the expected argument or result shape.
+import std.arena { Arena }
+import std.input { parse_int }
+import std.option { value_or }
+import std.result { Ok, Err }
+import std.text { lines, split, trim, starts_with, contains, index_of, replace }
+import std.vec
+import "fixtures.jhp" { Context, arguments, output, expect, fail }
+import "mutation.jhp" { changed }
+
+pub struct Signature { name: str, count: i64, result: str }
+pub struct Edit { name: str, before: str, after: str }
+pub struct Label { name: str, pc: i64 }
+pub struct Function { sig: Signature, body: []str, code: [][]str, labels: []Label }
+pub struct Core { mem: *Arena, functions: [var]Function }
+
+pub fn signature(name: str, count: i64, result: str) = Signature { name, count, result }
+pub fn edit(name: str, before: str, after: str) = Edit { name, before, after }
+pub fn no_edit() = zeroed(Edit)
+
+pub fn require(condition: bool, message: str) {
+    if !condition { fail(message) }
+}
+
+pub fn number(word: str) -> i64 {
+    match parse_int(word) {
+        Ok(n) => n
+        Err(_) => { fail("invalid Core integer"); 0 }
+    }
+}
+
+pub fn slot(arg: str) -> i64 {
+    expect(starts_with(arg, "%"))
+    let index = number(arg[1..])
+    expect(index >= 0)
+    index
+}
+
+pub fn label(f: Function, name: str) -> i64 {
+    for it in f.labels { if it.name == name { return it.pc } }
+    fail("unknown Core label")
+    -1
+}
+
+pub fn decode(mem: *Arena, sig: Signature, body: []str) -> Function {
+    let instructions = vec.new([]str, mem)
+    let labels = vec.new(Label, mem)
+    for pc, line in body {
+        let args = vec.new(str, mem)
+        for word in split(line, " ") { vec.push(args, word) }
+        let fields = vec.view(args)
+        expect(fields.len > 0 && fields[0] != "")
+        if fields[0] == "label" {
+            expect(fields.len == 2)
+            for it in vec.view(labels) { require(it.name != fields[1], "duplicate Core label") }
+            vec.push(labels, Label { name: fields[1], pc })
+        }
+        vec.push(instructions, fields)
+    }
+    Function { sig, body, code: vec.view(instructions), labels: vec.view(labels) }
+}
+
+pub fn function(core: Core, name: str) -> Function {
+    for f in core.functions { if f.sig.name == name { return f } }
+    fail(format(core.mem, f"missing Core function {name}"))
+    zeroed(Function)
+}
+
+pub fn select(ctx: *Context, source: str, module_path: str, signatures: []Signature, change: Edit, flags: []str) -> Core {
+    let command = arguments(ctx, [ctx.compiler, "emit-core", "--offline"], arguments(ctx, flags, [source]))
+    let result = output(ctx, command)
+    if result.code != 0 || result.stderr != "" { fail(format(ctx.mem, f"emit-core failed for {source}: {result.stderr}")) }
+    var text = result.stdout
+    if module_path != "" {
+        // Both std.io and the collection export a qualified put.
+        let qualified = format(ctx.mem, f"{ctx.root}/{module_path}::put")
+        require(contains(text, qualified), qualified)
+        text = replace(ctx.mem, text, qualified, "put")
+    }
+    let functions = vec.new(Function, ctx.mem)
+    var matched = change.name == ""
+    var prefix = true
+    for section in split(format(ctx.mem, f"\n{text}"), "\nfn ") {
+        if prefix { prefix = false; continue }
+        let end = index_of(section, "\n") |> value_or(-1)
+        expect(end > 0)
+        let header = section[..end]
+        let start = index_of(header, " (") |> value_or(-1)
+        expect(start > 0)
+        let name = header[..start]
+        for sig in signatures {
+            if sig.name != name { continue }
+            require(header == format(ctx.mem, f"{name} ({sig.count} words) -> {sig.result}"), "unexpected Core signature")
+            for prev in vec.view(functions) { require(prev.sig.name != name, "duplicate Core function") }
+            var src = trim(section[end + 1..])
+            if name == change.name {
+                src = changed(ctx, src, change.before, change.after)
+                matched = true
+            }
+            let body = vec.new(str, ctx.mem)
+            for line in lines(src) { vec.push(body, trim(line)) }
+            vec.push(functions, decode(ctx.mem, sig, vec.view(body)))
+        }
+    }
+    require(matched, "unknown Core mutation")
+    require(functions.len == signatures.len, "missing expected Core body")
+    Core { mem: ctx.mem, functions: vec.view(functions) }
+}
+
+pub fn bodies(ctx: *Context, name: str, signatures: []Signature, change: Edit) -> Core {
+    select(ctx, "examples/collections.jhp", format(ctx.mem, f"lib/std/verified/{name}.jhp"), signatures, change, ["-O0"])
+}

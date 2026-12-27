@@ -233,7 +233,7 @@ For example, the midpoint of the two signed extremes is −1. A proof
 covering distances up to `d` covers `2*d` by splitting at the midpoint.
 Six squarings of that factor give `2^64`, enough for the greatest
 distance between signed words. The checker verifies the composition
-lemma before sealing it. Run `jbuild test interval-induction` to replay
+lemma before sealing it. Run `out/jihoop test interval-induction` to replay
 the midpoint's Core and the cubical proofs.
 
 ## Array and slice certificates
@@ -490,7 +490,7 @@ Export the entry module's theorems and check them with the standalone
 [path induction](../examples/path_induction.jhp).
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --cubical-proof out/paths.jcube examples/path_induction.jhp
 out/jihoop check --cubical-goals out/paths.jgoals examples/path_induction.jhp
 out/jproof out/paths.jcube out/paths.jgoals
@@ -551,7 +551,7 @@ When a substitution exposes a structured type, `jproof` computes its
 composition. For a dependent function it fills the input backwards.
 For a dependent pair the entire first-component filler determines the
 type of the second component. For a path the endpoints supply two more
-sides. `jbuild test cube-kan` compares these computations against
+sides. `out/jihoop test cube-kan` compares these computations against
 [compiler normal forms](../tests/kan_replay.jhp) by replacing the proof
 with a single unexpanded box and retaining the original statement.
 
@@ -562,7 +562,7 @@ projection transports backwards along the entire line `E`. With no sides
 it returns the input. To cross a varying box the checker projects the
 start and the prescribed sides, composes in the base, then fills back up
 the target edge. A face that spans the entire movement requires a square.
-See [the full square](../tests/universe_replay.jhp) and `jbuild test cube-universe cube-cap`.
+See [the full square](../tests/universe_replay.jhp) and `out/jihoop test cube-universe cube-cap`.
 Keep `hcomp` distinct from `comp` even at an open type. In `fixedBox`
 and `movingBox`, fixing the last dimension reveals a parameterized
 inductive type. Only `comp` performs a parameter transport there.
@@ -663,7 +663,7 @@ homogeneous box. Eliminating an index coercion composes in the motive
 over the prefix `j => A(i & j)`. In the [slide example](../examples/indexed_slide.jhp)
 one endpoint of a generating path is itself a transported point. The
 reader checks both the index movement and the outer box before accepting
-the method. Run `jbuild test cube-moving-boxes cube-slide cube-slide-errors`
+the method. Run `out/jihoop test cube-moving-boxes cube-slide cube-slide-errors`
 to compare compact expressions with the exported endpoints.
 
 For a point constructor the checker moves fields in declaration order.
@@ -673,7 +673,7 @@ If the resulting index differs from the one requested, the checker
 fills a square in the index types and moves the constructor along the
 remaining edge. The [parameter tests](../tests/parameter_transport.jhp)
 include a third index that is a path between the first two. Run
-`jbuild test cube-parameters` to check each reduction against the
+`out/jihoop test cube-parameters` to check each reduction against the
 compiler's endpoint and reject a swapped or missing field.
 
 For a higher constructor the checker reapplies each path coordinate
@@ -683,7 +683,7 @@ a recursive path application, a box or a coercion may need a correction.
 The checker derives this from the signature and fills the gap using the
 remaining transport on each face. For indexed cells it also corrects the
 indices. In [the cell tests](../tests/cell_transport.jhp) the constructor
-`cube` starts and ends at the same disk. `jbuild test cube-cell-moves`
+`cube` starts and ends at the same disk. `out/jihoop test cube-cell-moves`
 computes all six faces and rejects a reversal of the cube even though
 it preserves its endpoints.
 

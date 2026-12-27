@@ -1,0 +1,232 @@
+// Reify the child after the descent rotations and before consuming it.
+// Test both the recursive input and repaired result at arbitrary indexed
+// black heights. Each opaque subtree ranges over all 2–3 trees.
+import std.task { Context, context }
+import std.testing { expect }
+import std.text { join }
+import std.vec
+import "collection_core.jhp" { Core, Edit, edit }
+import "model_files.jhp" { layer_models }
+import "tree_core.jhp" *
+import "tree_layers.jhp" { lookup_model, signs, publish }
+
+struct Layer { state: *Machine, params: *vec.Vec(str) }
+
+fn layer(code: Core) -> Layer {
+    let s = machine(code, "rb-delete")
+    s.returned = machine(code, "rb-delete")
+    let params = vec.new(str, code.mem)
+    vec.append(params, ["m:Nat", "k:Nat"])
+    Layer { state: s, params }
+}
+
+fn subtree(test: Layer, s: *Machine, name: str, n: str) -> Word {
+    vec.push(test.params, format(s.mem, f"{name}:RB({n})"))
+    frame(s, name, 0)
+}
+
+fn branch(test: Layer, s: *Machine, key: str, a: Word, b: Word, red: i64, root: bool) -> Word {
+    vec.push(test.params, format(s.mem, f"{key}:Nat"))
+    expose(s, if root { str("root") } else { key }, key, a, b, red)
+}
+
+// The recursive red pair can return either an arbitrary black tree or
+// a red link over two black trees, with the same black height.
+fn recursive_result(test: Layer, kind: str) -> str {
+    let s = test.state
+    let t = s.returned
+    if kind == "red" {
+        let a = subtree(test, t, "g", "m")
+        let b = subtree(test, t, "h", "m")
+        s.result = branch(test, t, "j", a, b, 1, false)
+        return "splitUp(m,g,j,h)"
+    }
+    let black = kind == "black"
+    s.result = subtree(test, t, "changed", if black { str("s(m)") } else { str("m") })
+    if black { "changed" } else { "stable(m,changed)" }
+}
+
+fn compare(test: Layer, rows: *vec.Vec(str), operation: str, root: Word, initial: str, request: str, expected: str) {
+    let s = test.state
+    let m = s.mem
+    let before = reify(s, root, false)
+    if operation == "rb_erase" {
+        s.initial_root = root
+        s.initial_tree = before
+        s.checked = false
+    } else if request == "" { s.unlink = true }
+    let result = run_step(s, operation, root)
+    let after = reify(s, result, false)
+    let n = rows.len
+    let params = join(m, vec.view(test.params), ",")
+    let checks = vec.new(str, m)
+    vec.push(checks, format(m, f"theorem input{n}({params}) -> Path(Tree,{before},{initial}) {{ refl }}"))
+    if request != "" {
+        vec.push(checks, format(m, f"theorem child{n}({params}) -> Path(Tree,{s.called},targetTree({request})) {{ refl }}"))
+        vec.push(checks, format(m, f"theorem argument{n}({params}) -> Path(Nat,{s.argument},targetKey({request})) {{ refl }}"))
+    }
+    vec.push(checks, format(m, f"theorem output{n}({params}) -> Path(Tree,{after},{expected}) {{ refl }}"))
+    vec.push(rows, join(m, vec.view(checks), "\n"))
+}
+
+fn leaf(code: Core, rows: *vec.Vec(str)) {
+    let test = layer(code)
+    order(test.state, "x", 0)
+    let root = branch(test, test.state, "x", Num(0), Num(0), 1, true)
+    compare(test, rows, "remove_known", root, "redTree(redBranch(z,nilB,x,nilB))", "",
+        "pendingB(eraseRed(z,redBranch(z,nilB,x,nilB),k))")
+}
+
+struct View { root: Word, model: str }
+
+fn view(test: Layer, left: bool, wide: bool) -> View {
+    let s = test.state
+    let a: str = if left { "a" } else { "d" }
+    let x: str = if left { "y" } else { "w" }
+    let b: str = if left { "b" } else { "e" }
+    let y: str = if left { "u" } else { "v" }
+    let c: str = if left { "c" } else { "f" }
+    let l = subtree(test, s, a, "m")
+    let r = subtree(test, s, b, "m")
+    let p = branch(test, s, x, l, r, if wide { 1 } else { 0 }, false)
+    if !wide { return View { root: p, model: format(s.mem, f"narrow(m,{a},{x},{b})") } }
+    let q = branch(test, s, y, p, subtree(test, s, c, "m"), 0, false)
+    View { root: q, model: format(s.mem, f"wide(m,{a},{x},{b},{y},{c})") }
+}
+
+fn red(code: Core, rows: *vec.Vec(str), wide_left: bool, wide_right: bool, direction: i64, kind: str) {
+    let test = layer(code)
+    let s = test.state
+    order(s, "x", direction)
+    let m = s.mem
+    let a = view(test, true, wide_left)
+    let b = view(test, false, wide_right)
+    let root = branch(test, s, "x", a.root, b.root, 1, true)
+    // Borrowing from the left promotes u < x. The original key now
+    // belongs to the right-leaning black child.
+    let borrow = direction >= 0 && !wide_right && wide_left
+    if borrow { order(s, "u", 1) }
+    s.successor = direction == 0 && !borrow
+    let returned = recursive_result(test, kind)
+    let plan = format(m, f"planRed({a.model},x,{b.model},k,{signs(direction)})")
+    compare(test, rows, "remove_known", root, format(m, f"parentB({a.model},x,{b.model})"),
+        format(m, f"requestRed({plan})"), format(m, f"pendingB(returnRed({plan},{returned}))"))
+}
+
+fn black(code: Core, rows: *vec.Vec(str), right: bool, direction: i64, kind: str) {
+    let test = layer(code)
+    let s = test.state
+    let m = s.mem
+    let a = subtree(test, s, "a", "m")
+    let b = subtree(test, s, "b", "m")
+    let c = subtree(test, s, "c", "m")
+    // Keep the other separator's comparison flag abstract to check
+    // that the plan is independent of its value.
+    vec.push(test.params, "other:Bool")
+    var root: Word = Unset
+    var flags: str = ""
+    if right {
+        order(s, "x", direction)
+        s.successor = direction == 0
+        root = branch(test, s, "x", a, branch(test, s, "y", b, c, 1, false), 0, true)
+        flags = if direction == 0 { "other,false" } else { "other,true" }
+    } else {
+        order(s, "y", direction)
+        if direction >= 0 { order(s, "x", 1) }
+        root = branch(test, s, "y", branch(test, s, "x", a, b, 1, false), c, 0, true)
+        flags = if direction < 0 { "true,other" } else { "false,other" }
+    }
+    let returned = recursive_result(test, kind)
+    let tag: str = if right { "true" } else { "false" }
+    let input = format(m, f"blackBranch(m,a,x,b,y,c,{tag})")
+    let plan = format(m, f"planBlack({input},k,{flags})")
+    compare(test, rows, "remove_known", root, format(m, f"blackTree({input})"),
+        format(m, f"requestBlack({plan})"), format(m, f"eraseB(returnBlack({plan},{returned}))"))
+}
+
+// The public operation tests the returned pointer against null and may
+// write its color. Expose every possible nonempty root, including a black
+// return at one less black height.
+fn returned_root(test: Layer, three: bool, kind: str) -> str {
+    let s = test.state
+    let t = s.returned
+    if kind == "red" { return recursive_result(test, "red") }
+    if kind == "empty" {
+        s.result = Num(0)
+        return "stable(z,nilB)"
+    }
+    let a = subtree(test, t, "g", "m")
+    let b = subtree(test, t, "h", "m")
+    let wide = kind == "three"
+    s.result = branch(test, t, "j", a, b, if wide { 1 } else { 0 }, false)
+    var out: str = "two(m,g,j,h)"
+    if wide {
+        s.result = branch(test, t, "w", s.result, subtree(test, t, "f", "m"), 0, false)
+        out = "three(m,g,j,h,w,f)"
+    }
+    if three { out } else { format(s.mem, f"stable(s(m),{out})") }
+}
+
+fn wrapper(code: Core, rows: *vec.Vec(str), three: bool, kind: str) {
+    let test = layer(code)
+    let s = test.state
+    let m = s.mem
+    // A black 2-node can return red, black or empty. A black 3-node
+    // always has positive black height after deletion.
+    var n: str = "m"
+    if kind == "empty" { n = "z" }
+    if !three && (kind == "two" || kind == "three") { n = "s(m)" }
+    let a = subtree(test, s, "a", n)
+    let b = subtree(test, s, "b", n)
+    var root = branch(test, s, "x", a, b, if three { 1 } else { 0 }, !three)
+    var input = format(m, f"two({n},a,x,b)")
+    var request = format(m, f"targetR({n},redBranch({n},a,x,b),k)")
+    if three {
+        root = branch(test, s, "y", root, subtree(test, s, "c", n), 0, true)
+        input = format(m, f"three({n},a,x,b,y,c)")
+        request = format(m, f"targetB({n},blackBranch({n},a,x,b,y,c,false),k)")
+    }
+    if kind == "absent" {
+        s.hit = 0
+        compare(test, rows, "rb_erase", root, format(m, f"eraseB({input})"), "", format(m, f"erasedB(guardedB({input},k,false))"))
+        return
+    }
+    s.hit = 1
+    let returned = returned_root(test, three, kind)
+    let out = if three { format(m, f"level(s(m),{returned})") } else { format(m, f"blacken({returned})") }
+    compare(test, rows, "rb_erase", root, format(m, f"eraseB({input})"), request, format(m, f"erasedB({out})"))
+}
+
+pub fn deletion(ctx: *Context, change: Edit) {
+    let code = program(ctx, change)
+    let rows = vec.new(str, code.mem)
+    let empty = layer(code)
+    empty.state.hit = 0
+    compare(empty, rows, "rb_erase", Num(0), "empty", "", "erasedB(guardedB(nilB,k,false))")
+    for three in [false, true] {
+        for kind in ["absent", "two", "three"] { wrapper(code, rows, three, str(kind)) }
+    }
+    for kind in ["red", "empty"] { wrapper(code, rows, false, str(kind)) }
+    leaf(code, rows)
+    for direction in [-1, 0, 1] {
+        for kind in ["stable", "red"] {
+            black(code, rows, false, direction, str(kind))
+            if direction >= 0 { black(code, rows, true, direction, str(kind)) }
+            red(code, rows, false, false, direction, str(kind))
+        }
+        for sides in [[false, true], [true, false], [true, true]] {
+            red(code, rows, sides[0], sides[1], direction, "black")
+        }
+    }
+    layer_models(ctx)
+    lookup_model(ctx, code)
+    publish(ctx, rows, 35, "rb_core", `include "rb_layers.jhp"
+include "contains.jhp"`)
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    let a = ctx.args
+    expect(a.len == 3)
+    deletion(ctx, edit(a[0], a[1], a[2]))
+}

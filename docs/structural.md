@@ -194,11 +194,11 @@ termination of both loops and the postconditions.
 ### Independent insertion replay
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check --vc-core out/sort.jvir examples/verified_insertion.jhp
 out/jihoop check --vc-proof out/sort.jvc examples/verified_insertion.jhp
 out/jproof out/sort.jvc out/sort.jvir
-jbuild test insertion-replay insertion-forged
+out/jihoop test insertion-replay insertion-forged
 ```
 
 Keep the [Core snapshot](separation.md) from a trusted build of the program.
@@ -310,7 +310,7 @@ occurrences stay at positions `0` and `1` respectively.
 out/jihoop check --cubical-proof out/stable.jcube tests/stable.jhp
 out/jihoop check --cubical-goals out/stable.jgoals tests/stable.jhp
 out/jproof out/stable.jcube out/stable.jgoals
-jbuild test stability stability-errors stability-forged
+out/jihoop test stability stability-errors stability-forged
 ```
 
 ### Why a stable sort has unique positions
@@ -424,7 +424,7 @@ out/jihoop run examples/verified_matches.jhp
 out/jihoop check --cubical-proof out/matches.jcube examples/verified_matches.jhp
 out/jihoop check --cubical-goals out/matches.jgoals examples/verified_matches.jhp
 out/jproof out/matches.jcube out/matches.jgoals
-jbuild test matches match-errors match-replay
+out/jihoop test matches match-errors match-replay
 ```
 
 ## Compare the wrapper with two separate calls
@@ -475,7 +475,7 @@ out/jihoop run examples/verified_agreement.jhp
 out/jihoop check --cubical-proof out/agreement.jcube examples/verified_agreement.jhp
 out/jihoop check --cubical-goals out/agreement.jgoals examples/verified_agreement.jhp
 out/jproof out/agreement.jcube out/agreement.jgoals
-jbuild test sort-agreement agreement-errors agreement-replay
+out/jihoop test sort-agreement agreement-errors agreement-replay
 ```
 
 ## Enumerate original positions
@@ -534,7 +534,7 @@ out/jihoop run examples/verified_locations.jhp
 out/jihoop check --lib --cubical-proof out/loc.jcube lib/std/verified/locations.jhp
 out/jihoop check --lib --cubical-goals out/loc.jgoals lib/std/verified/locations.jhp
 out/jproof out/loc.jcube out/loc.jgoals
-jbuild test locations scan-errors location-errors location-replay
+out/jihoop test locations scan-errors location-errors location-replay
 ```
 
 ## Kernel replay and limits

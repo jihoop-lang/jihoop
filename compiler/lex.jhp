@@ -222,6 +222,32 @@ fn read_source_fd(a: *Arena, path: *u8, fd: i64) -> *Source {
 
 const SOURCE_LIMIT: i64 = 0x1000000
 
+// Generated entry points and command-line snippets need the same padding
+// as file and pipe inputs for lexer lookahead.
+fn inline_source(a: *Arena, path: *u8, code: *u8) -> *Source {
+    let s = alloc_one(Source, a)
+    s.path = path
+    s.line = 1
+    s.len = length(code)
+    if s.len > SOURCE_LIMIT { fatal("source exceeds 16 MiB") }
+    s.data = alloc(a, s.len + 8)
+    copy_bytes(s.data, code, s.len)
+    s
+}
+
+// Borrow a finished, append-only buffer. A comment can contain an embedded
+// zero, so scan the full byte count even when the source came from an edit.
+fn source_from_buffer(a: *Arena, path: *u8, b: *Buffer) -> *Source {
+    if b.len > SOURCE_LIMIT { fatal(join(a, path, " exceeds 16 MiB")) }
+    reserve(b, 8)
+    let s = alloc_one(Source, a)
+    s.path = path
+    s.data = b.data
+    s.len = b.len
+    s.line = 1
+    s
+}
+
 // A file can change between stat and read. Use its reported size only
 // for the first allocation, then read through EOF as for a pipe.
 fn source_from_fd(a: *Arena, path: *u8, fd: i64, hint: i64) -> *Source {
@@ -243,12 +269,7 @@ fn source_from_fd(a: *Arena, path: *u8, fd: i64, hint: i64) -> *Source {
         // Keep zero padding for the scanner's lookahead and escapes.
         reserve(b, 8)
     }
-    let s = alloc_one(Source, a)
-    s.path = path
-    s.data = b.data
-    s.len = b.len
-    s.line = 1
-    return s
+    source_from_buffer(a, path, b)
 }
 
 fn at(s: *Source) -> i64 { return s.data[s.pos] as i64 }
@@ -324,7 +345,10 @@ fn skip_trivia(a: *Arena, s: *Source, comments: bool) -> *Token {
             s.start = pos
             continue
         }
-        if ch != 47 || (data[pos + 1] != '/' && data[pos + 1] != '*') { break }
+        // Permit a Unix interpreter line only at byte zero. Keep it in
+        // the formatter's token stream and count the newline normally.
+        let shebang = pos == 0 && ch == '#' && data[pos + 1] == '!'
+        if !shebang && (ch != 47 || (data[pos + 1] != '/' && data[pos + 1] != '*')) { break }
         var open: *Token = null
         let block_comment = data[pos + 1] == '*'
         if comments || block_comment {
@@ -439,8 +463,8 @@ fn integer(t: *Token, s: *Source) {
             s.pos += 1
             if at(s) == 56 { s.pos += 1 }
             else if (at(s) == 49 && s.data[s.pos + 1] == '6') ||
-                    (at(s) == 51 && s.data[s.pos + 1] == '2') ||
-                    (at(s) == 54 && s.data[s.pos + 1] == '4') { s.pos += 2 }
+                (at(s) == 51 && s.data[s.pos + 1] == '2') ||
+                (at(s) == 54 && s.data[s.pos + 1] == '4') { s.pos += 2 }
             else { error(t, "invalid integer suffix") }
             if overflow || (signed && value < 0 && value != -9223372036854775808) {
                 error(t, "integer does not fit suffix type")
@@ -534,7 +558,7 @@ fn lex_into(a: *Arena, s: *Source, slot: *Token) -> *Token {
         return t
     }
     let data = s.data
-    if s.pos < s.len && (data[s.pos] <= 32 || data[s.pos] == '/') { skip_trivia(a, s, false); }
+    if s.pos < s.len && (data[s.pos] <= 32 || data[s.pos] == '/' || s.pos == 0) { skip_trivia(a, s, false); }
     let t = mark_at(a, s, slot)
     if s.pos == s.len {
         t.text = "<end of file>"

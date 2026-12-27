@@ -1,0 +1,212 @@
+import "../../testing/fixtures.jhp" *
+
+// Preserve C string offsets at their point of use while leaving other text operations intact
+pub fn test_offset(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "old.jhp", `import std.io
+fn main() {
+    let name = "Ada"
+    io.println(name /* skip */ + 1)
+    io.println(("hi!") + 2)
+    io.println("x\nAB" + 2)
+}`)
+    expect_command(ctx, [ctx.compiler, "check", "old.jhp"], 1, AnyOutput, includes("[JH1034]"))
+    expect_command(ctx, [ctx.compiler, "migrate", "--write", "old.jhp", "old.jhp"],
+        0, includes("C string offset"), AnyOutput)
+    expect_command(ctx, ["grep", "-F", "name as *u8 /* skip */ + 1", "old.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "old.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "old.jhp"], 0, exact("da\n!\nAB\n"), exact(""))
+}
+
+// Inspect inferred results without mutating a source or publishing an image
+pub fn test_report(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "tool.jhp", "fn clean() { 42 }")
+    expect_command(ctx, [ctx.compiler, "migrate", "tool.jhp"],
+        0, exact("tool.jhp:1:16: insert `;` for clean\n"), exact(""))
+    expect_command(ctx, ["cat", "tool.jhp"], 0, exact("fn clean() { 42 }"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "-o", "tool", "tool.jhp"],
+        2, AnyOutput, includes("usage: jihoop migrate"))
+    expect_command(ctx, ["test", "!", "-e", "tool"], 0, AnyOutput, AnyOutput)
+}
+
+// Keep early exits and discard a value exactly once even when it has effects
+pub fn test_exits(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "old.jhp", `fn send(x: *i64) -> bool { *x += 1; true }
+fn maybe(x: *i64, skip: bool) {
+    if skip { return }
+    send(x) // ignored
+}
+fn main() -> i64 { var x = 41; maybe(&x, true); maybe(&x, false); x }`)
+    expect_command(ctx, [ctx.compiler, "check", "old.jhp"],
+        1, AnyOutput, includes("not every path returns a value"))
+    expect_command(ctx, [ctx.compiler, "migrate", "old.jhp", "--write", "old.jhp"],
+        0, exact("old.jhp:4:12: insert `;` for maybe\n"), AnyOutput)
+    expect_command(ctx, ["grep", "-F", "send(x); // ignored", "old.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "old.jhp"], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "old.jhp"], 42, AnyOutput, AnyOutput)
+}
+
+// Preserve a formerly silent procedure signature supplied as a callback
+pub fn test_api(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "unit.jhp", `fn drop(n: i64) { n * n }
+fn apply(f: fn(i64), n: i64) { f(n) }
+fn main() { apply(drop, 3) }`)
+    expect_command(ctx, [ctx.compiler, "migrate", "--write", "unit.jhp", "unit.jhp"],
+        0, exact("unit.jhp:1:24: insert `;` for drop\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "unit.jhp"], 0, AnyOutput, AnyOutput)
+}
+
+// Spell out a mutable C table while retaining all its literal bytes
+pub fn test_text(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "old.jhp", `fn main() -> i64 {
+    var names = ["x", "a\x2a",]
+    let argv: **u8 = &names[0]
+    argv[1][1] as i64
+}`)
+    expect_command(ctx, [ctx.compiler, "migrate", "--write", "old.jhp", "old.jhp"],
+        0, exact("old.jhp:2:14: insert `: [2]*u8` for names\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "old.jhp"], 42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "old.jhp"], 0, exact(""), AnyOutput)
+}
+
+// Resolve conditional C strings while leaving sentinel tables and byte arrays alone
+pub fn test_choices(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "labels.jhp", `fn app(paused: bool) -> *u8 {
+    var labels = ["Fit", if paused { "Play" } else { "Pause" }]
+    let args = ["git", null]
+    let pixels = ["x"[0], "a"[0]]
+    labels[1]
+}
+fn main() { println(app(true), app(false)) }`)
+    expect_command(ctx, [ctx.compiler, "migrate", "labels.jhp", "--write", "labels.jhp"],
+        0, exact("labels.jhp:2:15: insert `: [2]*u8` for labels\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "labels.jhp"], 0, exact(""), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "labels.jhp"], 0, exact("Play Pause\n"), AnyOutput)
+}
+
+// Only write the requested file and report the same imported body once
+pub fn test_includes(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "entry.jhp", `include "parts.jhp"
+fn main() { discard(1); discard(true) }`)
+    write(ctx, "parts.jhp", "fn discard(comptime T: type, x: T) { x }")
+    expect_command(ctx, [ctx.compiler, "migrate", "--write", "entry.jhp", "entry.jhp"],
+        0, exact(""), AnyOutput)
+    expect_command(ctx, ["cat", "parts.jhp"],
+        0, exact("fn discard(comptime T: type, x: T) { x }"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "entry.jhp", "--write", "./parts.jhp"],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, ["cat", "parts.jhp"],
+        0, exact("fn discard(comptime T: type, x: T) { x; }"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "entry.jhp"], 0, AnyOutput, AnyOutput)
+}
+
+// Insert after raw and escaped tokens, retaining comments, CRLF and mode
+pub fn test_bytes(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "two words.jhp", "fn raw() { `a\r\nb` }\r\nfn escape() { \"\\x2a\" /* ok */ }\r\n")
+    expect_command(ctx, ["chmod", "640", "two words.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "two words.jhp", "--write", "two words.jhp"],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, ["cat", "two words.jhp"],
+        0, exact("fn raw() { `a\r\nb`; }\r\nfn escape() { \"\\x2a\"; /* ok */ }\r\n"), AnyOutput)
+    expect_command(ctx, ["stat", "-c", "%a", "two words.jhp"], 0, exact("640\n"), AnyOutput)
+}
+
+// Ignore explicit types, entry points, new expression functions and inferred inputs
+pub fn test_typed(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "typed.jhp", `fn empty() { 42; }
+fn square(n) { n*n }
+fn old(n: i64) -> i64 { n }
+fn new(n: i64) = n+1
+fn ignore() -> () { 1 }
+fn main() { square(old(new(1))) }`)
+    expect_command(ctx, [ctx.compiler, "migrate", "typed.jhp"], 0, exact(""), exact(""))
+}
+
+// Check the actual imported target variant and leave the fallback unchanged
+pub fn test_targets(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "entry.jhp", `import "device.jhp" { close }
+fn main() { close() }`)
+    write(ctx, "device.jhp", "pub fn close() { false }")
+    write(ctx, "device.windows.jhp", "pub fn close() { true }")
+    expect_command(ctx, [ctx.compiler, "migrate", "--target", "windows", "entry.jhp", "--write", "device.windows.jhp"],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, ["cat", "device.windows.jhp"], 0, exact("pub fn close() { true; }"), AnyOutput)
+    expect_command(ctx, ["cat", "device.jhp"], 0, exact("pub fn close() { false }"), AnyOutput)
+}
+
+// Retain the result layout of a call through a C header
+pub fn test_headers(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "native.h", "static inline int sample(void) { return 42; }")
+    write(ctx, "entry.jhp", `import "native.h" as peer
+fn draw() { peer.sample() }
+fn main() { draw() }`)
+    expect_command(ctx, [ctx.compiler, "migrate", "entry.jhp", "--write", "entry.jhp"],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, ["grep", "-F", "peer.sample();", "entry.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "entry.jhp"], 0, AnyOutput, AnyOutput)
+}
+
+// Keep existing code untouched on a name conflict with str
+pub fn test_alias(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "alias.jhp", `import std.arena { as_c_string as str }
+fn skip() { 42 }`)
+    expect_command(ctx, [ctx.compiler, "migrate", "alias.jhp", "--write", "alias.jhp"],
+        1, AnyOutput, includes("duplicate declaration of str"))
+    expect_command(ctx, ["grep", "-F", "fn skip() { 42 }", "alias.jhp"], 0, AnyOutput, AnyOutput)
+}
+
+// Refuse a linked output before altering a declaration
+pub fn test_links(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "tool.jhp", "fn old() { 42 }")
+    expect_command(ctx, ["ln", "-s", "tool.jhp", "soft.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "tool.jhp", "--write", "soft.jhp"],
+        1, AnyOutput, includes("regular file with one link"))
+    expect_command(ctx, ["ln", "tool.jhp", "hard.jhp"], 0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "migrate", "tool.jhp", "--write", "tool.jhp"],
+        1, AnyOutput, includes("regular file with one link"))
+    expect_command(ctx, ["cat", "tool.jhp"], 0, exact("fn old() { 42 }"), AnyOutput)
+}
+
+// Do not rewrite a dependency or an unrelated file even on request
+pub fn test_foreign(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    expect_command(ctx, ["mkdir", "dep"], 0, AnyOutput, AnyOutput)
+    write(ctx, "dep/project.jhp", `import std.package *
+pub fn project() = Package { name: "dep", version: "1", entry: "mod.jhp" }`)
+    write(ctx, "dep/mod.jhp", "pub fn f() -> i64 { 42 }")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "old", version: "1", entry: "main.jhp" }
+pub fn dependencies() = [path("dep", "dep")]`)
+    write(ctx, "main.jhp", `import dep
+fn main() -> i64 { dep.f() }`)
+    write(ctx, "other.jhp", "fn old() { 42 }")
+    expect_command(ctx, [ctx.compiler, "migrate", "--write", "dep/mod.jhp"],
+        1, AnyOutput, includes("not a local source"))
+    expect_command(ctx, [ctx.compiler, "migrate", "--write", "other.jhp"],
+        1, AnyOutput, includes("not a local source"))
+    expect_command(ctx, ["cat", "other.jhp"], 0, exact("fn old() { 42 }"), AnyOutput)
+}
+
+// Never apply a partial conversion when a later body fails to check
+pub fn test_error(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "invalid.jhp", `fn first() { 42 }
+fn bad() { missing }`)
+    expect_command(ctx, [ctx.compiler, "migrate", "invalid.jhp", "--write", "invalid.jhp"],
+        1, AnyOutput, includes("unknown name missing"))
+    expect_command(ctx, ["cat", "invalid.jhp"],
+        0, exact(`fn first() { 42 }
+fn bad() { missing }`), AnyOutput)
+}

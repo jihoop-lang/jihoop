@@ -1,0 +1,104 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import std.text { join }
+
+// Discharge the second guard using evidence from the first verified call and replay both
+pub fn test_guards(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/twice.jhp"), `verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+= n + 1
+theorem twice(n: Int64, safe: n < 9223372036854775806) -> next(next(n)) == n + 2 by contract
+theorem monotone(n: Int64, hi: n < 30) -> n < next(n) <= 30 by contract
+`)
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", format(ctx.mem, f"{ctx.tmp}/twice.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/twice.jhp")],
+        0, AnyOutput, exact(`trust twice rules=omega,integer,vc
+trust monotone rules=omega,integer,vc
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/g"), format(ctx.mem, f"{ctx.tmp}/twice.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/g")],
+        0, exact(`checked cubical theorems: 2
+matched expected cubical goals
+`), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "omega", format(ctx.mem, f"{ctx.tmp}/twice.jhp")],
+        1, AnyOutput, includes("depends on denied rule omega"))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "integer", format(ctx.mem, f"{ctx.tmp}/twice.jhp")],
+        1, AnyOutput, includes("depends on denied rule integer"))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "vc", format(ctx.mem, f"{ctx.tmp}/twice.jhp")],
+        1, AnyOutput, includes("depends on denied rule vc"))
+}
+
+// Check the imported implementation even with a local declaration of the same name
+pub fn test_scope(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/lib.jhp"), `pub verified fn first(a: [2]i64) -> i64 ensures result == a[0] = a[0]
+verified fn secret(n: i64) -> i64 ensures result == n = n
+pub def hide(n: Int64) = secret(n)
+`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/use.jhp"), `import "lib.jhp" as lib
+verified fn first(a: [2]i64) -> i64 ensures result == a[1] = a[1]
+theorem imported(n: Int64) -> lib.first([-42, n]) == -42 by contract
+theorem both(a: [2]Int64) -> [lib.first(a), first(a)] == a by contract
+`)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/use.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/g"), format(ctx.mem, f"{ctx.tmp}/use.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/g")],
+        0, includes("matched expected cubical goals"), AnyOutput)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/private.jhp"), `import "lib.jhp" as lib
+theorem privateCall(n: Int64) -> lib.hide(n) == n by contract`)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/private.jhp")],
+        1, AnyOutput, includes("contract needs a visible verified function"))
+}
+
+// Count distinct applications once, accepting exactly eight and rejecting a ninth
+pub fn test_calls(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let body: str = "verified fn keep(n: i64) -> i64 ensures result == n = n\ntheorem chain(n: Int64) -> "
+    var call: str = "n"
+    for i in 1..10 {
+        call = format(ctx.mem, f"keep({call})")
+        if i >= 8 {
+            let file = if i == 8 { format(ctx.mem, f"{ctx.tmp}/eight.jhp") } else { format(ctx.mem, f"{ctx.tmp}/nine.jhp") }
+            write(ctx, file, format(ctx.mem, f"{body}[{call}, {call}] == [n, n] by contract"))
+        }
+    }
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/p"), format(ctx.mem, f"{ctx.tmp}/eight.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/p")],
+        0, exact(`checked cubical theorems: 1
+`), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/nine.jhp")],
+        1, AnyOutput, includes("up to eight signed scalar or fixed-array calls"))
+}
+
+// Offer the verified edit only when all components follow from the contracts
+pub fn test_editor(ctx: *Context) {
+    let uri = l.uri(ctx, "flip.jhp")
+    let f: str = `verified fn flip(a: [2]i64) -> [2]i64 ensures result == [a[1], a[0]] = [a[1], a[0]]
+`
+    let yes: str = "theorem twice(a: [2]Int64) -> flip(flip(a)) == a by ?"
+    let no: str = "theorem wrong(a: [2]Int64) -> flip(a) == a by ?"
+    let hole = l.span(1, l.index(yes, "?"), yes.len)
+    let c = l.session(ctx)
+    l.open(c, uri, join(ctx.mem, [f, yes], ""))
+    l.actions(c, 1, uri, hole)
+    l.change(c, uri, 2, [l.edit(c, hole, "contract")])
+    l.replace(c, uri, 3, join(ctx.mem, [f, no], ""))
+    l.actions(c, 2, uri, l.span(1, l.index(no, "?"), no.len))
+    l.run(c)
+    l.fix(c, 1, uri, hole, "contract")
+    l.counts(c, uri, [1, 0, 1])
+    expect_equal(l.count(l.result(c, 2)), 0)
+}
+
+// Skip an unavailable rule in the suggestion
+pub fn test_denied(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "omega", "-e", `verified fn flip(a: [2]i64) -> [2]i64 ensures result == [a[1], a[0]] = [a[1], a[0]]
+theorem twice(a: [2]Int64) -> flip(flip(a)) == a by ?`], 1, AnyOutput, includes("unsolved goal (replace ? with a tactic)"))
+}

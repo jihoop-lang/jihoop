@@ -1,0 +1,78 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import "../../testing/driver.jhp" as driver
+import std.arena as mem
+import "../../testing/cli.jhp" { absent }
+import std.text { contains, join }
+import std.string { append, view }
+
+// Explain borrowed and copied arrays in Korean only on request
+pub fn test_hint(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--ko", "-e", `fn tail(xs) = xs[1..]
+println(tail([1, 2]))`], 1, AnyOutput, includes("도움말  배열 자체를 돌려주거나"))
+    expect_command(ctx, [ctx.compiler, "check", "--ko", "-e", "println([for i in 0..2 => [i][..]])"],
+        1, AnyOutput, includes("반복할 때마다 같은 저장 공간"))
+}
+
+// Only offer a concrete annotation after checking every call in the draft
+pub fn test_suggest(ctx: *Context) {
+    let uri = l.uri(ctx, "tail.jhp")
+    let code: str = `fn tail(xs) = xs[1..]
+println(tail([1, 2]))`
+    let word = l.span(0, 8, 10)
+    let c = l.session(ctx)
+    l.open(c, uri, code)
+    l.actions(c, 1, uri, word)
+    l.change(c, uri, 2, [l.edit(c, word, "xs: []i64")])
+    l.actions(c, 2, uri, word)
+    l.replace(c, uri, 3, join(ctx.mem, [code, `
+println(tail(["A","B"]))`], ""))
+    l.actions(c, 3, uri, word)
+    l.run(c)
+    l.counts(c, uri, [1, 0, 1])
+    expect_equal(l.range(l.diagnostic(c, uri, 0)), word)
+    l.fix(c, 1, uri, word, "xs: []i64")
+    for id in [2, 3] { expect_equal(l.count(l.result(c, id)), 0) }
+}
+
+// Discover a transitive borrowed input through an incremental module signature
+pub fn test_forwarding(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/row.jhp"), "pub fn keep(xs: []i64) = xs")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/use.jhp"), `import "row.jhp" { keep }
+fn first() = keep([1,2])
+println(first())`)
+    expect_command(ctx, [ctx.compiler, "check", "--incremental", format(ctx.mem, f"{ctx.tmp}/use.jhp")],
+        1, AnyOutput, includes("cannot return a view"))
+}
+
+// Check declared and inferred returns on every backend
+pub fn test_targets(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.jhp"), `fn bad() = str(['a', 'b'])[1..]
+println(bad())`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/ok.jhp"), `fn tail(xs: []i64) = xs[1..]
+println(tail([1, 2, 3]))`)
+    let bad = format(ctx.mem, f"{ctx.tmp}/bad")
+    let ok = format(ctx.mem, f"{ctx.tmp}/ok")
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        let command: [6]str = [ctx.compiler, "build", "--offline", "--target", target, "-O3"]
+        let rejected = arguments(ctx, command, [format(ctx.mem, f"{bad}.jhp"), "-o", bad])
+        expect(contains(driver.diagnostic(ctx, rejected), "[JH1035]"))
+        absent(ctx, bad)
+        driver.silent(ctx, arguments(ctx, command, [format(ctx.mem, f"{ok}.jhp"), "-o", ok]))
+    }
+}
+
+// Bound repeated checks of the same two-way borrow
+pub fn test_aliases(ctx: *Context) {
+    let code = mem.buffer(ctx.mem)
+    append(code, `fn pick(a: []i64, b: []i64, flag: bool) = if flag { a } else { b }
+fn chain(xs: []i64, flag: bool) {
+    let x0 = xs
+`)
+    for i in 0..35 {
+        append(code, format(ctx.mem, f"    let x{i + 1} = pick(x{i}, x{i}, flag)\n"))
+    }
+    append(code, "    x35\n}\nprintln(chain([3,4], true))")
+    let result = driver.invoke(ctx, [ctx.compiler, "run", "--offline", "-e", str(view(code))])
+    expect_equal(result, "[3, 4]\n")
+}

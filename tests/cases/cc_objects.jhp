@@ -1,0 +1,164 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { isolated, machine, silent }
+import "../../testing/targets.jhp" { LEVELS, tool, runner, execute }
+import std.text { replace }
+
+fn system(ctx: *Context, words: []str) {
+    expect_command(ctx, words, 0, exact(""), exact(""))
+}
+
+// Link native C objects with a system C peer and system printf
+pub fn test_native(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    let obj = format(ctx.mem, f"{ctx.tmp}/input.o")
+    let exe = format(ctx.mem, f"{ctx.tmp}/test")
+    for opt in LEVELS {
+        silent(ctx, [ctx.compiler, "cc", opt, "-c", "tests/c/object.c", "-o", obj])
+        system(ctx, [cc, obj, "tests/c/object_peer.c", "-o", exe])
+        execute(ctx, [exe], 42, "")
+        silent(ctx, [ctx.compiler, "cc", opt, "-c", "examples/c/hello.c", "-o", obj])
+        system(ctx, [cc, obj, "-o", exe])
+        execute(ctx, [exe, "C"], 0, "Hello, C!\n")
+        silent(ctx, [ctx.compiler, "cc", opt, "-c", "tests/c/storage.c", "-o", obj])
+        system(ctx, [cc, obj, "-o", exe])
+        execute(ctx, [exe], 42, "stored 42\n")
+    }
+}
+
+// Use a system C object and its callback in a Jihoop executable
+pub fn test_import(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    let obj = format(ctx.mem, f"{ctx.tmp}/peer.o")
+    let entry = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    let bridge = read(ctx, "tests/c/bridge.jhp")
+    write(ctx, entry, replace(ctx.mem, bridge, "= read\n", "= c_callback(read)\n"))
+    var child = isolated(ctx)
+    for opt in LEVELS {
+        for src in ["bridge", "object_peer", "format"] {
+            let source = format(ctx.mem, f"tests/c/{src}.c")
+            system(ctx, [cc, "-std=c11", opt, "-fPIC", "-fno-builtin", "-fno-stack-protector",
+                    "-c", source, "-o", obj])
+            if src == "bridge" {
+                execute(ctx, [ctx.compiler, "run", opt, "-Itests/c", entry, obj], 42, "callback\n")
+            } else if src == "object_peer" {
+                execute(ctx, [ctx.compiler, "run", opt, obj, "tests/c/object.c"], 42, "")
+            } else {
+                let expected = output(&child, [ctx.compiler, "run", opt, source])
+                expect_equal(expected.code, 42)
+                expect_equal(expected.stderr, "")
+                execute(ctx, [ctx.compiler, "run", opt, obj], 42, expected.stdout)
+            }
+        }
+    }
+}
+
+// Link a Jihoop module and indexed library with the system C driver
+pub fn test_export(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    let obj = format(ctx.mem, f"{ctx.tmp}/quote.o")
+    let lib = format(ctx.mem, f"{ctx.tmp}/libquote.a")
+    let shop = format(ctx.mem, f"{ctx.tmp}/shop")
+    let search = format(ctx.mem, f"-L{ctx.tmp}")
+    for opt in LEVELS {
+        silent(ctx, [ctx.compiler, "build", "-c", "-fPIC", opt, "examples/c/quote.jhp", "-o", obj])
+        system(ctx, [cc, "-std=c11", opt, "examples/c/shop.c", obj, "-o", shop])
+        execute(ctx, [shop], 0, "Tea: 42.00\n")
+        silent(ctx, [ctx.compiler, "ar", "rcs", lib, obj])
+        system(ctx, [cc, "-std=c11", opt, "examples/c/shop.c", search, "-lquote", "-o", shop])
+        execute(ctx, [shop], 0, "Tea: 42.00\n")
+    }
+}
+
+// Pass promoted Jihoop arguments to a system C variadic implementation
+pub fn test_printf(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    let obj = format(ctx.mem, f"{ctx.tmp}/print.o")
+    let exe = format(ctx.mem, f"{ctx.tmp}/print")
+    for opt in LEVELS {
+        silent(ctx, [ctx.compiler, "build", "-c", opt, "tests/c/print.jhp", "-o", obj])
+        system(ctx, [cc, "-std=c11", "tests/c/print.c", obj, "-o", exe])
+        execute(ctx, [exe], 42, "tea=042 7 2.50 A\nhex=2a\n")
+    }
+}
+
+// Zero common storage, prefer a strong definition and leave weak references null
+pub fn test_common(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/peer.c"), `int state[4];
+__attribute__((weak)) int value(void) { return 1; }
+int get(void) { return state[3]; }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/entry.c"), `int state[4];
+extern int get(void);
+extern int missing(void) __attribute__((weak));
+int value(void) { return 42; }
+int main(void) {
+    if (missing || get()) return 1;
+    state[3] = value();
+    return get();
+}`)
+    for name in ["peer", "entry"] {
+        let source = format(ctx.mem, f"{ctx.tmp}/{name}.c")
+        let obj = format(ctx.mem, f"{ctx.tmp}/{name}.o")
+        system(ctx, [cc, "-fPIC", "-fcommon", "-c", source, "-o", obj])
+    }
+    let peer = format(ctx.mem, f"{ctx.tmp}/peer.o")
+    let entry = format(ctx.mem, f"{ctx.tmp}/entry.o")
+    execute(ctx, [ctx.compiler, "run", peer, entry], 42, "")
+    execute(ctx, [ctx.compiler, "run", entry, peer], 42, "")
+}
+
+// Promote float and narrow integers for the platform's variadic printf
+pub fn test_variadic(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    let source = format(ctx.mem, f"{ctx.tmp}/varargs.c")
+    let obj = format(ctx.mem, f"{ctx.tmp}/varargs.o")
+    let exe = format(ctx.mem, f"{ctx.tmp}/varargs")
+    write(ctx, source, `#include <stdio.h>
+int main(void) {
+    signed char first = -7;
+    unsigned short second = 65535;
+    float half = 0.5f;
+    printf("%d %d %.1f %.1f\n", first, second, half, 42.0 + half);
+    return 42;
+}`)
+    for opt in LEVELS {
+        silent(ctx, [ctx.compiler, "cc", "-c", opt, source, "-o", obj])
+        system(ctx, [cc, obj, "-o", exe])
+        execute(ctx, [exe], 42, "-7 65535 0.5 42.5\n")
+    }
+}
+
+// Load the Jihoop-compiled C ABI peer as a shared library
+pub fn test_shared(ctx: *Context) {
+    let cc = tool(ctx, "CC", "cc")
+    let obj = format(ctx.mem, f"{ctx.tmp}/peer.o")
+    let lib = format(ctx.mem, f"{ctx.tmp}/peer.so")
+    for opt in LEVELS {
+        silent(ctx, [ctx.compiler, "cc", "-c", opt, "-fPIC", "tests/abi.c", "-o", obj])
+        system(ctx, [cc, "-shared", "-nostdlib", obj, "-o", lib])
+        silent(ctx, [ctx.compiler, "run", opt, "tests/abi.jhp", "--", lib])
+    }
+}
+
+// Resolve AArch64 GOT, data and function relocations and run the result
+pub fn test_aarch64(ctx: *Context) {
+    let native = machine() == "aarch64"
+    let assembler = tool(ctx, "AARCH64_AS", if native { "as" } else { "aarch64-linux-gnu-as" })
+    let linker = tool(ctx, "AARCH64_LD", if native { "ld" } else { "aarch64-linux-gnu-ld" })
+    let entry = format(ctx.mem, f"{ctx.tmp}/start.o")
+    let binary = format(ctx.mem, f"{ctx.tmp}/test")
+    let command = arguments(ctx, runner(ctx, "aarch64", false), [binary])
+    system(ctx, [assembler, "tests/c/start.aarch64.s", "-o", entry])
+    for opt in LEVELS {
+        let names: [3]str = ["object", "object_peer", "abi"]
+        let objects = [for name in names => format(ctx.mem, f"{ctx.tmp}/{name}.o")]
+        for i, name in names {
+            let source = format(ctx.mem, f"tests/c/{name}.c")
+            silent(ctx, [ctx.compiler, "cc", "--target", "aarch64", opt, "-c", source, "-o", objects[i]])
+        }
+        system(ctx, [linker, "-static", entry, objects[2], "-o", binary])
+        execute(ctx, command, 42, "")
+        system(ctx, [linker, "-static", entry, objects[0], objects[1], "-o", binary])
+        execute(ctx, command, 42, "")
+    }
+}

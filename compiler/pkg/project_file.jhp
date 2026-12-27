@@ -1,0 +1,254 @@
+// A project is an ordinary Jihoop module. Discovery has to work before
+// the compiler can resolve imports, including in standalone package tools.
+// Accept only the literal declarations exported by std.package. The same
+// scanner supplies the byte ranges used for source-preserving edits.
+struct ProjectDeclaration {
+    imports: *Token
+    import_start: i64
+    deps_start: i64
+    deps_end: i64
+    close: i64
+}
+
+// A directory can already contain a module named project.jhp. Reserve
+// the leading std.package import for manifests, including quoted imports.
+fn project_header(a: *Arena, s: *Source) -> bool {
+    var copy = *s
+    let first = lex(a, &copy)
+    if first.kind == TK_EOF { error(first, "empty project.jhp, expected import std.package *") }
+    if token_spelling(first, "pub") && token_spelling(lex(a, &copy), "fn") &&
+        token_spelling(lex(a, &copy), "project") && token_spelling(lex(a, &copy), "(") &&
+        token_spelling(lex(a, &copy), ")") && token_spelling(lex(a, &copy), "=") &&
+        token_spelling(lex(a, &copy), "Package") {
+        error(first, "start project.jhp with import std.package *")
+    }
+    if !token_spelling(first, "import") { return false }
+    let root = lex(a, &copy)
+    if root.kind == TK_STR { return equal(root.text, "@std/package.jhp") }
+    return token_spelling(root, "std") && token_spelling(lex(a, &copy), ".") &&
+        token_spelling(lex(a, &copy), "package")
+}
+
+fn package_member(t: *Token) -> bool {
+    return token_spelling(t, "Package") || token_spelling(t, "Dependency") ||
+        token_spelling(t, "Selector") || token_spelling(t, "Resource") ||
+        token_spelling(t, "path") || token_spelling(t, "git") || token_spelling(t, "head") ||
+        token_spelling(t, "Head") || token_spelling(t, "tag") || token_spelling(t, "branch") ||
+        token_spelling(t, "rev") || token_spelling(t, "file") || token_spelling(t, "tree")
+}
+
+fn package_imported(decl: *ProjectDeclaration, name: *u8) -> bool {
+    if decl.import_start == 0 { return true }
+    var t = decl.imports
+    while t != null {
+        if token_spelling(t, name) { return true }
+        t = t.next
+    }
+    return false
+}
+
+fn read_package_import(r: *Reader, decl: *ProjectDeclaration) {
+    require_word(r, "import")
+    if r.tok.kind == TK_STR {
+        let site = r.tok
+        if !equal(read_string(r), "@std/package.jhp") { error(site, "expected std.package") }
+    } else {
+        require_word(r, "std")
+        require_word(r, ".")
+        require_word(r, "package")
+    }
+    if token_spelling(r.tok, "*") { read_next(r); return }
+    if !token_spelling(r.tok, "{") { error(r.tok, "use import std.package * or select names with { ... }") }
+    read_next(r)
+    decl.import_start = r.start
+    while !token_spelling(r.tok, "}") {
+        let name = r.tok
+        if !package_member(name) { error(name, "expected an exported name from std.package") }
+        if package_imported(decl, name.text) { report(name, "duplicate import ", name.text) }
+        name.next = decl.imports
+        decl.imports = name
+        read_next(r)
+        if !token_spelling(r.tok, "}") { require_word(r, ",") }
+    }
+    if decl.imports == null { error(r.tok, "empty import list") }
+    read_next(r)
+}
+
+fn require_import(p: *Package, t: *Token) {
+    if !package_imported(p.declaration, t.text) { report(t, "missing import from std.package: ", t.text) }
+}
+
+// Lists, records and call arguments have the same comma or newline rule
+// as ordinary Jihoop expressions. An explicit comma may trail the last item.
+fn project_separator(r: *Reader, last: *Token, close: *u8) {
+    if token_spelling(r.tok, ",") { read_next(r) }
+    else if !token_spelling(r.tok, close) && same_line(last, r.tok) {
+        error(r.tok, "expected comma or newline")
+    }
+}
+
+fn project_record(r: *Reader, p: *Package) {
+    if p.name != null { error(r.tok, "duplicate project declaration") }
+    let site = r.tok
+    require_word(r, "Package")
+    require_import(p, site)
+    require_word(r, "{")
+    while !token_spelling(r.tok, "}") {
+        let field = r.tok
+        if !token_spelling(field, "name") && !token_spelling(field, "version") && !token_spelling(field, "entry") {
+            error(field, "expected name, version or entry in Package")
+        }
+        read_next(r)
+        require_word(r, ":")
+        let t = r.tok
+        let value = read_string(r)
+        if token_spelling(field, "name") {
+            if p.name != null { error(field, "duplicate package name") }
+            if !package_name(value) { error(t, "invalid package name") }
+            p.name = value
+        } else if token_spelling(field, "version") {
+            if p.version != null { error(field, "duplicate version") }
+            p.version = value
+        } else {
+            if p.entry != null { error(field, "duplicate entry") }
+            if !package_file(value) { error(t, "expected an entry path inside the package") }
+            p.entry = value
+        }
+        project_separator(r, t, "}")
+    }
+    if p.name == null || p.version == null || p.entry == null {
+        error(site, "Package needs name, version and entry")
+    }
+    read_next(r)
+}
+
+fn project_selector(r: *Reader, p: *Package, d: *Dependency) {
+    let t = r.tok
+    if !token_spelling(t, "tag") && !token_spelling(t, "branch") &&
+        !token_spelling(t, "rev") && !token_spelling(t, "head") {
+        error(t, "expected tag, branch, rev or head()")
+    }
+    require_import(p, t)
+    read_next(r)
+    require_word(r, "(")
+    if !token_spelling(t, "head") {
+        d.selector = t.text
+        let value = r.tok
+        read_git_reference(r, d)
+        project_separator(r, value, ")")
+    }
+    require_word(r, ")")
+}
+
+fn project_dependencies(r: *Reader, p: *Package) {
+    if p.deps != null { error(r.tok, "duplicate dependencies declaration") }
+    require_word(r, "[")
+    if token_spelling(r.tok, "]") { error(r.tok, "omit dependencies() for an empty list") }
+    var link = &p.deps
+    while !token_spelling(r.tok, "]") {
+        let kind = r.tok
+        if !token_spelling(kind, "path") && !token_spelling(kind, "git") {
+            error(kind, "expected path or git in dependencies()")
+        }
+        require_import(p, kind)
+        let d = alloc_one(Dependency, r.mem)
+        d.start = r.start
+        read_next(r)
+        require_word(r, "(")
+        d.site = r.tok
+        d.name = read_string(r)
+        check_dependency_name(p, d)
+        project_separator(r, d.site, ")")
+        let location = r.tok
+        if token_spelling(kind, "git") {
+            read_git_location(r, d)
+            project_separator(r, location, ")")
+            project_selector(r, p, d)
+            if token_spelling(r.tok, ",") { read_next(r) }
+        } else {
+            d.location = read_string(r)
+            project_separator(r, location, ")")
+        }
+        let last = r.tok
+        require_word(r, ")")
+        project_separator(r, last, "]")
+        d.end = r.end
+        *link = d
+        link = &d.next
+    }
+    p.declaration.close = r.start
+    read_next(r)
+}
+
+fn project_resources(r: *Reader, p: *Package) {
+    if p.resources != null { error(r.tok, "duplicate resources declaration") }
+    require_word(r, "[")
+    if token_spelling(r.tok, "]") { error(r.tok, "omit resources() for an empty list") }
+    var link = &p.resources
+    while !token_spelling(r.tok, "]") {
+        let kind = r.tok
+        if !token_spelling(kind, "file") && !token_spelling(kind, "tree") {
+            error(kind, "expected file or tree in resources()")
+        }
+        require_import(p, kind)
+        let item = alloc_one(PackageResource, r.mem)
+        item.tree = token_spelling(kind, "tree")
+        read_next(r)
+        require_word(r, "(")
+        item.site = r.tok
+        item.source = read_string(r)
+        if !package_file(item.source) { error(item.site, "expected a source inside the package or @alias/") }
+        project_separator(r, item.site, ")")
+        let dest = r.tok
+        item.dest = read_string(r)
+        if !package_file(item.dest) { error(dest, "expected a destination inside the installation") }
+        project_separator(r, dest, ")")
+        let last = r.tok
+        require_word(r, ")")
+        project_separator(r, last, "]")
+        *link = item
+        link = &item.next
+    }
+    read_next(r)
+}
+
+fn read_project_file(r: *Reader, p: *Package) {
+    let decl = alloc_one(ProjectDeclaration, r.mem)
+    p.declaration = decl
+    read_package_import(r, decl)
+    if token_spelling(r.tok, ";") { read_next(r) }
+    while r.tok.kind != TK_EOF {
+        let start = r.start
+        if !token_spelling(r.tok, "pub") {
+            error(r.tok, "project.jhp only accepts public project, dependencies and resources declarations")
+        }
+        read_next(r)
+        require_word(r, "fn")
+        let name = r.tok
+        read_next(r)
+        require_word(r, "(")
+        require_word(r, ")")
+        require_word(r, "=")
+        if token_spelling(name, "project") { project_record(r, p) }
+        else if token_spelling(name, "dependencies") { project_dependencies(r, p) }
+        else if token_spelling(name, "resources") { project_resources(r, p) }
+        else { error(name, "expected project, dependencies or resources") }
+        if token_spelling(r.tok, ";") { read_next(r) }
+        if token_spelling(name, "dependencies") {
+            decl.deps_start = start
+            decl.deps_end = r.end
+        }
+    }
+    if p.name == null { error(r.tok, "missing pub fn project() = Package { ... }") }
+    var item = p.resources
+    while item != null {
+        if item.source[0] == '@' {
+            var n = 1
+            while item.source[n] != 0 && item.source[n] != '/' { n += 1 }
+            let alias = substring(r.mem, item.source + 1, n - 1)
+            if item.source[n] == 0 || !valid_alias(alias) { error(item.site, "expected @alias/path") }
+            if dependency(p, alias) == null { report(item.site, "undeclared dependency ", alias) }
+        }
+        item = item.next
+    }
+}

@@ -1,0 +1,234 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/compiler.jhp" as check
+import "../../testing/optimizer.jhp" as optimizer
+import "../../testing/driver.jhp" { machine, isolated }
+import "../../testing/cli.jhp" { success, stdout, failure }
+import std.text { contains, words, replace, repeat, join }
+import std.json { encode_string }
+
+fn answer(ctx: *Context, args: []str) {
+    expect_command(ctx, arguments(ctx, [ctx.compiler, "run"], args), 42, exact(""), exact(""))
+}
+
+// Preserve raw strings, handle CRLF and point to reserved names.
+pub fn test_tokens(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/tokens.jhp")
+    var child = isolated(ctx)
+    write(ctx, path, "fn main() -> i64 {\r\n\tlet prefix7 = 20 // }\r\nlet prefix7A = 21; let prefix7B = 22; let s = \")}\"\nif (prefix7A << 1) >= 42 && s[0] == ')' { prefix7 + prefix7B } else { 0 }\n}")
+    answer(&child, [path])
+    answer(&child, ["-O3", path])
+    replace_file(ctx, path, "import \"@std/io.jhp\" *\nfn main() { print(`first\\n\n\"second\"`) }")
+    success(&child, ["run", path], "first\\n\n\"second\"")
+    replace_file(ctx, path, "fn main() -> i64 { `abc\n*`[4] as i64 }")
+    answer(&child, [path])
+    replace_file(ctx, path, "fn main() -> i64 { let s = `one\ntwo` 42 }")
+    failure(&child, ["check", path], 1, ":2:6: error: expected newline")
+    replace_file(ctx, path, "fn main() { let s = `missing\n}")
+    failure(&child, ["check", path], 1, ":1:21: error: unterminated raw string")
+    for keyword in words("fn type struct const include import pub comptime let var return if else match while break continue as true false null asm") {
+        replace_file(ctx, path, format(ctx.mem, f"fn main() {{\r\n\tlet {keyword} = 1\r\n}}"))
+        failure(&child, ["check", path], 1, format(ctx.mem, f":2:6: error: reserved word cannot be a name: {keyword}"))
+    }
+}
+
+// Read complete file and pipe inputs across buffer and UTF-8 boundaries.
+pub fn test_read_boundaries(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/page.jhp")
+    let tail: str = "fn main() -> i64 { 42 }"
+    var child = isolated(ctx)
+    for n in [4088, 4095, 4096, 4097, 8191, 8192, 8193] {
+        let pad = repeat(ctx.mem, " ", n - tail.len)
+        let code = format(ctx.mem, f"{pad}{tail}")
+        replace_file(ctx, path, code)
+        answer(&child, [path])
+        expect_input(&child, [ctx.compiler, "run", "-"], code, 42, exact(""), exact(""))
+    }
+    let pad = repeat(ctx.mem, " ", 4091)
+    let korean = format(ctx.mem, f"{pad}let 빛 = 42\nprintln(빛)")
+    expect_input(&child, [ctx.compiler, "run", "-"], korean, 0, exact("42\n"), exact(""))
+}
+
+// Accept exactly 16 MiB and reject the next byte, including on stdin.
+pub fn test_read_limit(ctx: *Context) {
+    var child = isolated(ctx)
+    let path = format(ctx.mem, f"{ctx.tmp}/limit.jhp")
+    let head: str = "fn main() {}\n//"
+    let size = 16 * 1024 * 1024
+    let pad = repeat(ctx.mem, "x", size + 1 - head.len)
+    let over = format(ctx.mem, f"{head}{pad}")
+    write(ctx, path, str(over[..size]))
+    success(&child, ["check", path], "")
+    replace_file(ctx, path, over)
+    failure(&child, ["check", path], 1, "source exceeds 16 MiB")
+    expect_input(&child, [ctx.compiler, "check", "-"], over, 1, exact(""), includes("source exceeds 16 MiB"))
+}
+
+// Read through EOF when a regular file is shorter or longer than reported.
+pub fn test_read_hint(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/reader.jhp")
+    let data = format(ctx.mem, f"{ctx.tmp}/data")
+    let api = encode_string(ctx.mem, format(ctx.mem, f"{ctx.root}/compiler/pkg/api.jhp"))
+    let reader: str = `import libjihoop.platform *
+import std.arena *
+import std.bytes *
+import std.io *
+include "api.jhp"
+fn main(argc: i64, argv: **u8) -> i64 {
+    let mem = arena()
+    for hint in [1, 4999, 5000, 5001, 9000] {
+        let s = read_source_hint(mem, argv[1], hint)
+        if s.len != 5000 || s.data[0] != 'a' || s.data[4999] != 'z' || s.data[5000] != 0 { return 1 }
+    }
+    0
+}`
+    write(ctx, path, replace(ctx.mem, reader, "\"api.jhp\"", api))
+    let prefix = repeat(ctx.mem, "a", 4999)
+    write(ctx, data, format(ctx.mem, f"{prefix}z"))
+    var child = isolated(ctx)
+    success(&child, ["run", path, "--", data], "")
+}
+
+// Preserve print lookahead and positions after nested comments and many tokens.
+pub fn test_token_lookahead(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/long.jhp")
+    let head: str = "fn main() {\r\n/* outer\r\n/* nested */\r\n*/\r\n"
+    let calls = repeat(ctx.mem, "    print(1) // keep the next token\r\n", 137)
+    let code = format(ctx.mem, f"{head}{calls}    println(2)\r\n}}\r\n")
+    write(ctx, path, code)
+    let ones = repeat(ctx.mem, "1", 137)
+    var child = isolated(ctx)
+    success(&child, ["run", path], format(ctx.mem, f"{ones}2\n"))
+    replace_file(ctx, path, replace(ctx.mem, code, "println(2)", "println(missing)"))
+    failure(&child, ["check", path], 1, ":142:13: error: unknown name missing")
+}
+
+// Keep quoted syntax, ranges and multi-byte operators out of punctuation dispatch.
+pub fn test_expression_tokens(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/tokens.jhp")
+    write(ctx, path, `fn iffy(value) = if value != "if" { ".." } else { "?" }
+fn follow(n: i64) { n + 1 }
+let check = iffy("if")
+println(check, iffy("="), ("fn" == "fn"), ")".len)
+println(("!" != "!=") && ("as" != "=="), "..."[..=1])
+println([1, 2, 3][1..=2], [for n in 2..4 => -n])
+println('*' == 42, (follow)(3), 2 |> follow)
+var n = 4
+let p = &n
+*p += 1
+println(*p, !false, ~0, -7, 2 - -5)`)
+    success(ctx, ["run", path], "? .. true 1\ntrue ..\n[2, 3] [-2, -3]\ntrue 4 3\n5 true -1 -7 7\n")
+}
+
+// Reject a repeated incomplete pattern without rescanning its suffix.
+pub fn test_pattern_lookahead(ctx: *Context) {
+    let patterns = repeat(ctx.mem, "if let ", 48)
+    let source = format(ctx.mem, f"let value = {patterns}ok")
+    var child = isolated(ctx)
+    failure(&child, ["check", "-e", source], 1, "reserved word cannot be a name: if")
+}
+
+// Keep arguments live across nested lowering and clear descriptors between bodies.
+pub fn test_expression_storage(ctx: *Context) {
+    let mem = ctx.mem
+    let file = format(mem, f"{ctx.tmp}/values.jhp")
+    let items = join(mem, [for i in 0..300 => format(mem, f"{i}")], ", ")
+    let code: str = `import std.option { Some, None }
+fn test(on) { if !on { return None }; Some(42) }
+fn first() { let xs = [ITEMS]; sum(xs[1], last()) }
+fn last() { let xs = [ITEMS]; xs[299] }
+fn sum(x, y) { x + y }
+println(sum(first(), 1), last(), test(false), test(true))`
+    write(ctx, file, replace(mem, code, "ITEMS", items))
+    var child = isolated(ctx)
+    for level in ["-O0", "-O3"] {
+        success(&child, ["run", str(level), file], "301 299 None Some(42)\n")
+    }
+}
+
+// Prefer host-specific includes without changing the entry file.
+pub fn test_source_paths(ctx: *Context) {
+    let mem = ctx.mem
+    var child = isolated(ctx)
+    let help = stdout(&child, ["--help"])
+    expect(contains(help, "SOURCE.jhp") && !contains(help, "SOURCE.jp"))
+    let host = machine()
+    let source = format(mem, f"{ctx.tmp}/entry.jhp")
+    write(ctx, source, `include "part.one.jhp"
+include "part.one.jp"
+fn main() -> i64 { current() + previous() }`)
+    write(ctx, format(mem, f"{ctx.tmp}/entry.{host}.jhp"), "fn main() {}")
+    for part in [["jhp", "current", "40"], ["jp", "previous", "2"]] {
+        let ext = str(part[0])
+        let name = str(part[1])
+        let value = str(part[2])
+        let base = format(mem, f"{ctx.tmp}/part.one")
+        write(ctx, format(mem, f"{base}.{ext}"), format(mem, f"fn {name}() -> i64 {{ 0 }}"))
+        write(ctx, format(mem, f"{base}.{host}.{ext}"), format(mem, f"fn {name}() -> i64 {{ {value} }}"))
+    }
+    answer(&child, [source])
+}
+
+// Check library entry points, excerpts and caret widths for Unicode.
+pub fn test_libraries(ctx: *Context) {
+    var child = isolated(ctx)
+    check.libraries(&child)
+}
+
+// Protect input aliases and report missing files, cyclic includes and wrong commands.
+pub fn test_cli(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "bad.jhp", "fn main() {}")
+    run(ctx, ["ln", "bad.jhp", "alias.jhp"])
+    var child = isolated(ctx)
+    failure(&child, ["build", "bad.jhp", "-o", "alias.jhp"], 1, "replace an input")
+    expect_equal(read(ctx, "bad.jhp"), "fn main() {}")
+    replace_file(ctx, "bad.jhp", "include \"bad.jhp\"\nfn main() {}")
+    failure(&child, ["check", "bad.jhp"], 1, "cyclic")
+    replace_file(ctx, "bad.jhp", "include \"part.jhp\"\nfn main() {}")
+    write(ctx, "part.jhp", "fn f() -> i64 { false }")
+    failure(&child, ["check", "bad.jhp"], 1, "part.jhp:1:")
+    failure(&child, ["check", "missing.jhp"], 1, "missing.jhp: cannot open source")
+    failure(&child, zeroed([]str), 2, "usage:")
+    failure(&child, ["check"], 2, "no project.jhp")
+    failure(&child, ["oops", "file"], 2, "usage:")
+    failure(&child, ["run", "file", "bad"], 2, "usage:")
+    failure(&child, ["build", "file"], 2, "build.jhp")
+    failure(&child, ["-c", "1"], 1, "to display a value")
+    success(&child, ["-c", "println(1)"], "1\n")
+    failure(&child, ["demo.jhps"], 1, "no longer supported")
+    failure(&child, ["run", "demo.jhps"], 1, "no longer supported")
+    failure(&child, ["check", "demo.jhps"], 1, "no longer supported")
+}
+
+// Fold constants, specialize each callback once and reject oversized arrays.
+pub fn test_specialization(ctx: *Context) {
+    var child = isolated(ctx)
+    check.specialization(&child)
+}
+
+// Compare compile-time and runtime arithmetic with known results.
+pub fn test_arithmetic(ctx: *Context) {
+    var child = isolated(ctx)
+    for input in optimizer.generated(ctx, false) {
+        if input.id == "arithmetic" {
+            success(&child, ["run", input.source], input.stdout)
+            return
+        }
+    }
+    fail("missing arithmetic vector")
+}
+
+// Keep calls that observe mutations and remove redundant pure calls.
+pub fn test_transforms(ctx: *Context) {
+    var child = isolated(ctx)
+    optimizer.check_transforms(&child)
+}
+
+// Compare optimized programs, traps, tail recursion and compiler images.
+pub fn test_optimized(ctx: *Context) {
+    var child = isolated(ctx)
+    optimizer.optimize(&child)
+}
+
+// Reproduce executable bytes and diagnostics with an empty PATH.
+pub fn test_reproduce(ctx: *Context) { check.self_host(ctx) }

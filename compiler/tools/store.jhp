@@ -1,0 +1,231 @@
+// Keep this store independent of the compiler installation and of every
+// project's dependency cache. Read-only queries never create directories.
+fn absolute_prefix(path: *u8) -> bool {
+    path != null && plain_text(path) && path_root(path) >= (if HOST_TARGET == WINDOWS { 3 } else { 1 })
+}
+
+fn tool_paths(m: *ToolStore) {
+    let path = project_directory(m.mem, m.prefix)
+    let prefix = if path == null { m.prefix } else { path }
+    m.bin = file_at(m.mem, prefix, "bin")
+    m.home = file_at(m.mem, prefix, "share/jihoop-tools")
+    m.apps = file_at(m.mem, m.home, "apps")
+}
+
+fn tool_store(a: *Arena, env: **u8, selected: *u8, offline: bool) -> *ToolStore {
+    var prefix = selected
+    if prefix == null { prefix = environment.nonempty(env, "JIHOOP_PREFIX") }
+    if prefix == null {
+        var home = environment.nonempty(env, "HOME")
+        if HOST_TARGET == WINDOWS && !absolute_prefix(home) {
+            home = environment.nonempty(env, "USERPROFILE")
+        }
+        if !absolute_prefix(home) { fatal("set HOME or JIHOOP_PREFIX to an absolute directory") }
+        prefix = file_at(a, home, ".local")
+    }
+    if !absolute_prefix(prefix) { fatal("expected an absolute tool prefix") }
+    let m = alloc_one(ToolStore, a)
+    m.mem = a
+    m.env = environment.with_value(a, env, "JIHOOP_PREFIX", prefix)
+    m.prefix = prefix
+    tool_paths(m)
+    m.offline = offline || inherited_offline(env)
+    m
+}
+
+fn prepare_tool_store(m: *ToolStore) {
+    if !tool_dirs.create_all(m.mem, m.prefix, true) { fatal(join(m.mem, "cannot create prefix ", m.prefix)) }
+    tool_paths(m)
+    if !tool_dirs.create_all(m.mem, m.apps, false) || !tool_dirs.create_all(m.mem, m.bin, false) {
+        fatal("cannot create tool directories")
+    }
+}
+
+fn tool_lock(m: *ToolStore) -> i64 {
+    let fd = project_lock(m.mem, m.home)
+    if fd < 0 { fatal("cannot lock tool store") }
+    fd
+}
+
+fn tool_link(m: *ToolStore, name: *u8) -> *u8 {
+    executable_path(m.mem, file_at(m.mem, m.bin, name), HOST_TARGET)
+}
+
+fn tool_dir(m: *ToolStore, name: *u8) -> *u8 {
+    if !package_name(name) { fatal("invalid tool name") }
+    file_at(m.mem, m.apps, name)
+}
+
+fn tool_image(m: *ToolStore, name: *u8) -> *u8 {
+    let a = m.mem
+    let bin = file_at(a, tool_dir(m, name), "payload/bin")
+    executable_path(a, file_at(a, bin, name), HOST_TARGET)
+}
+
+fn tool_owned(m: *ToolStore, name: *u8) -> bool {
+    let a = m.mem
+    let dir = tool_dir(m, name)
+    let payload = file_at(a, dir, "payload")
+    file_kind(a, m.bin) == DIRECTORY && file_kind(a, dir) == DIRECTORY &&
+        file_kind(a, payload) == DIRECTORY &&
+        file_kind(a, file_at(a, payload, "bin")) == DIRECTORY &&
+        file_kind(a, tool_image(m, name)) == REGULAR_FILE && command_owned(m, name)
+}
+
+// Store source selection separately from the most recent resolved entry.
+// An explicit override is sticky. A default follows a changed manifest.
+fn tool_receipt(a: *Arena, p: *Tool, image: *Buffer) -> *Buffer {
+    let b = buffer(a)
+    append_string(b, "tool ")
+    quote_string(b, p.name)
+    if p.owner != null {
+        append_string(b, " project ")
+        quote_string(b, p.owner)
+        append_string(b, " alias ")
+        quote_string(b, p.dep.name)
+    }
+    write_dependency(b, &p.dep)
+    if p.entry != null { append_string(b, " entry "); quote_string(b, p.entry) }
+    append_string(b, " built ")
+    quote_string(b, p.built)
+    if p.version != null { append_string(b, " version "); quote_string(b, p.version) }
+    if p.dep.git { append_string(b, " commit "); quote_string(b, p.commit) }
+    var checksum = zeroed([65]u8)
+    if !tool_hash.hex(&checksum, image.data, image.len) { fatal("cannot hash tool executable") }
+    append_string(b, " sha256 ")
+    quote_string(b, &checksum[0])
+    push(b, 10)
+    b
+}
+
+fn read_tool(m: *ToolStore, name: *u8) -> *Tool {
+    let a = m.mem
+    let dir = tool_dir(m, name)
+    let path = file_at(a, dir, "receipt")
+    if file_kind(a, m.home) != DIRECTORY || file_kind(a, m.apps) != DIRECTORY ||
+        file_kind(a, dir) != DIRECTORY || !regular_file(a, path) { fatal(join(a, "not installed: ", name)) }
+    let p = alloc_one(Tool, a)
+    p.receipt = read_source(a, path)
+    let r = reader(a, p.receipt)
+    require_word(r, "tool")
+    p.name = read_string(r)
+    if !equal(p.name, name) { error(r.tok, "tool name mismatch") }
+    if token_spelling(r.tok, "project") {
+        read_next(r)
+        p.owner = read_string(r)
+        if !absolute_prefix(p.owner) { error(r.tok, "expected an absolute project directory") }
+        require_word(r, "alias")
+        p.dep.name = read_string(r)
+        if !valid_alias(p.dep.name) { error(r.tok, "invalid installed dependency alias") }
+    }
+    if token_spelling(r.tok, "path") {
+        read_next(r)
+        p.dep.location = read_string(r)
+        if p.owner == null && !absolute_prefix(p.dep.location) { error(r.tok, "expected an absolute tool source") }
+    } else {
+        read_git(r, &p.dep)
+        if p.owner == null && p.dep.location[0] == '.' { error(r.tok, "expected an absolute Git source") }
+    }
+    if token_spelling(r.tok, "entry") { read_next(r); p.entry = read_string(r) }
+    require_word(r, "built")
+    p.built = read_string(r)
+    if !package_file(p.built) || !has_suffix(p.built, ".jhp") ||
+        (p.entry != null && !equal(p.entry, p.built)) { error(r.tok, "invalid installed entry") }
+    if token_spelling(r.tok, "version") { read_next(r); p.version = read_string(r) }
+    if p.dep.git {
+        require_word(r, "commit")
+        p.commit = read_string(r)
+        if !valid_commit(p.commit) || (equal(p.dep.selector, "rev") && !equal(p.commit, p.dep.reference)) {
+            error(r.tok, "invalid installed revision")
+        }
+    }
+    if token_spelling(r.tok, "sha256") {
+        read_next(r)
+        p.checksum = read_string(r)
+        if length(p.checksum) != 64 || !valid_commit(p.checksum) { error(r.tok, "invalid executable checksum") }
+    }
+    if r.tok.kind != TK_EOF { error(r.tok, "unexpected tool metadata") }
+    p
+}
+
+fn describe_tool(m: *ToolStore, p: *Tool) {
+    println(p.name)
+    if p.version != null { print("Version  "); println(p.version) }
+    if p.owner != null {
+        print("Project  "); println(p.owner)
+        print("Alias    @"); println(p.dep.name)
+    }
+    print("Source   "); println(p.dep.location)
+    if p.dep.git {
+        print(if p.owner == null { "Tracking " } else { "Selector " })
+        println(requested_ref(m.mem, &p.dep))
+        print("Commit   "); println(p.commit)
+    }
+    print("Entry    "); println(p.built)
+    print("Command  "); println(tool_link(m, p.name))
+}
+
+fn installed_tools(m: *ToolStore, names_only: bool) -> *Tool {
+    let a = m.mem
+    if file_kind(a, m.home) == 0 || file_kind(a, m.apps) == 0 { return null }
+    if file_kind(a, m.home) != DIRECTORY || file_kind(a, m.apps) != DIRECTORY { fatal("invalid tool store") }
+    let dir = tool_dirs.open_dir(a, m.apps)
+    var first: *Tool = null
+    while true {
+        let name = tool_dirs.next_file(dir)
+        if name == null { break }
+        if !package_name(name) { continue }
+        let p = if names_only { alloc_one(Tool, a) } else { read_tool(m, name) }
+        if names_only { p.name = substring(a, name, length(name)) }
+        var link = &first
+        while *link != null && compare((*link).name, p.name) < 0 { link = &(*link).next }
+        p.next = *link
+        *link = p
+    }
+    if tool_dirs.close_dir(dir) != 0 { fatal("cannot read installed tools") }
+    first
+}
+
+// Compiler diagnostics can terminate the process. Run updates independently
+// so a failed build cannot abort the remaining requests.
+fn tool_rebuild(m: *ToolStore, exe: *u8, name: *u8) -> bool {
+    var args = [exe, "tool", "update", name, if m.offline { "--offline" } else { null }, null]
+    var cmd = host_process.command(&args[0], m.env)
+    let result = host_process.run(m.mem, &cmd)
+    if result.started && result.error == 0 && result.signal == 0 && result.code == 0 { return true }
+    put(2, "jihoop: could not update "); put(2, name); put(2, "\n")
+    false
+}
+
+fn update_all_tools(m: *ToolStore, first: *Tool) -> i64 {
+    // Replacing a managed compiler can unlink its running executable.
+    // Keep the same compiler and library for the whole batch, even if
+    // the user chose a different name for the compiler.
+    let exe = host_path.executable(m.mem)
+    if exe == null { fatal("cannot locate jihoop for tool updates") }
+    let compiler_id = source_identity(m.mem, exe, null)
+    var last: *u8 = null
+    var p = first
+    var status = 0
+    while p != null {
+        let image = tool_image(m, p.name)
+        if last == null && same_source(compiler_id, source_identity(m.mem, image, null)) { last = p.name }
+        else if !tool_rebuild(m, exe, p.name) { status = 1 }
+        p = p.next
+    }
+    if last != null && !tool_rebuild(m, exe, last) { status = 1 }
+    status
+}
+
+fn tool_list(m: *ToolStore, update: bool) -> i64 {
+    var p = installed_tools(m, false)
+    if update && p != null { return update_all_tools(m, p) }
+    while p != null {
+        print(p.name)
+        if p.version != null { print("\t"); print(p.version) }
+        if p.commit != null { print("\t"); print(p.commit) }
+        println("")
+        p = p.next
+    }
+    0
+}

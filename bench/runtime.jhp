@@ -1,0 +1,112 @@
+// Compare runtime operations on two Jihoop source trees. The batch
+// program measures only child startup and execution, before JSON reporting.
+import "common.jhp" *
+import "report.jhp" *
+
+struct Operation { name: str, count: i64, body: str }
+struct Tree { name: str, root: str, executable: str }
+
+fn tree(mem: *Arena, name: str, root: str) -> Tree {
+    Tree { name, root, executable: format(mem, f"{root}/out/jihoop") }
+}
+
+fn program(ctx: *Context, op: Operation, root: str) -> str {
+    let mem = ctx.mem
+    if op.name == "startup" { return format(mem, f"{op.body}\n") }
+    let header = if regular(ctx, format(mem, f"{root}/lib/libjihoop/platform.jhp")) {
+        "import \"@libjihoop/platform.jhp\" *"
+    } else { "include \"@std/io.jhp\"" }
+    format(mem, f"{header}\nfn main() -> i64 {{\n    var i = 0\n    while i < {op.count} {{\n        {op.body}\n        i += 1\n    }}\n    0\n}}\n")
+}
+
+fn measure(ctx: *Context, dir: str, opts: Options, trees: [2]Tree, mode: str, flags: []str, op: Operation) -> Report {
+    let mem = ctx.mem
+    let source = format(mem, f"{dir}/runtime.jhp")
+    let sources = [program(ctx, op, trees[0].root), program(ctx, op, trees[1].root)]
+    let images = [format(mem, f"{dir}/previous"), format(mem, f"{dir}/current")]
+    let hashes = report(mem)
+    for i, compiler in trees {
+        replace_file(ctx, source, sources[i])
+        var settings = *ctx
+        set_env(&settings, "JIHOOP_LIB", format(mem, f"{compiler.root}/lib"))
+        let build = arguments(ctx, [compiler.executable, "build"], flags)
+        capture(&settings, arguments(ctx, build, [source, "-o", images[i]]))
+        put(hashes, compiler.name, sha256(ctx, images[i]))
+    }
+    let batch = if op.name == "startup" { op.count } else { 1 }
+    let count = format(mem, batch)
+    let helper = format(mem, f"{dir}/batch")
+    let samples = [sample(mem, "previous"), sample(mem, "current")]
+    for trial in -2..opts.repeats {
+        for step in 0..2 {
+            let i = if trial % 2 == 0 { step } else { 1 - step }
+            let elapsed = integer(trim(capture(ctx, [helper, count, images[i]])))
+            record(samples[i], trial, elapsed)
+        }
+    }
+    let result = report(mem)
+    put(result, "source", sources[1])
+    put(result, "previous_source", sources[0])
+    put(result, "flags", flags)
+    put(result, "n", op.count)
+    put(result, "batch", batch)
+    put(result, "binary_sha256", hashes)
+    let t = summarize(result, samples, "median_ns_per_op", op.count)
+    let delta = 100.0 * t[1] / t[0] - 100.0
+    println(f"{left(mem, mode, 9)}{left(mem, op.name, 12)}{fixed(mem, t[0], 12, 2)}{fixed(mem, t[1], 13, 2)}{fixed(mem, delta, 8, 2)}%")
+    result
+}
+
+fn compare(ctx: *Context, opts: Options, dir: str) {
+    let mem = ctx.mem
+    let trees = [tree(mem, "previous", opts.previous), tree(mem, "current", ctx.root)]
+    let cases = [
+        Operation { name: "startup", count: 64, body: "fn main() -> i64 { 0 }" },
+        Operation { name: "getpid", count: 500000, body: "if os_id() <= 0 { return 1 }" },
+        Operation { name: "write", count: 500000, body: `if os_write(1, "x", 1) != 1 { return 1 }` },
+        Operation { name: "map_unmap", count: 16384, body: `let m = os_map(4096)
+        if m < 0 { return 1 }
+        os_unmap(m as *u8, 4096)` },
+    ]
+    let cpu = model(ctx)
+    let data = report(mem)
+    put(data, "model", cpu)
+    put(data, "cpu", opts.cpu)
+    put(data, "repeats", opts.repeats)
+    let tools = report(mem)
+    capture(ctx, ["out/jihoop", "build", "-O3", "bench/batch.jhp", "-o", format(mem, f"{dir}/batch")])
+    let empty = format(mem, f"{dir}/empty.jhp")
+    write(ctx, empty, program(ctx, cases[0], "."))
+    let elf = format(mem, f"{dir}/elf")
+    for compiler in trees {
+        let sizes = report(mem)
+        for target in ["x86_64", "aarch64"] {
+            put(sizes, target, code_bytes(ctx, compiler.executable, empty, target, elf))
+        }
+        let info = report(mem)
+        put(info, "version", version(ctx, compiler.executable))
+        put(info, "sha256", sha256(ctx, compiler.executable))
+        put(info, "empty_main_O3_text_bytes", sizes)
+        put(tools, compiler.name, info)
+    }
+    put(data, "compilers", tools)
+    println(f"{cpu}, CPU {opts.cpu}, {opts.repeats} trials, median ns per operation")
+    println("mode     operation       previous      current   change")
+    let results = report(mem)
+    let optimized: [2]str = ["-O3", "-march=native"]
+    let debug: [1]str = ["-O0"]
+    for i, mode in ["native", "O0"] {
+        let flags = if i == 0 { optimized[..] } else { debug[..] }
+        for op in cases {
+            let result = measure(ctx, dir, opts, trees, mode, flags, op)
+            put(results, format(mem, f"{mode}-{op.name}"), result)
+        }
+    }
+    put(data, "results", results)
+    save(ctx, opts.json, data)
+}
+
+fn main(argc: i64, argv: **u8) {
+    benchmark(context(argc, argv), Runtime,
+        "jihoop bench/runtime.jhp -- PREVIOUS_TREE [--cpu N] [--repeats N] [--json FILE]", compare)
+}

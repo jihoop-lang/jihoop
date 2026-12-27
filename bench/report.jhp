@@ -1,0 +1,117 @@
+// Retain every measured nanosecond sample in trial order. Format only the
+// human-readable table with fixed precision. JSON keeps full precision.
+import std.arena { Arena }
+import std.json { encode_string }
+import std.text { join, repeat }
+import std.task { Context, replace_file }
+import std.sort { by }
+import std.slice { clone }
+import std.testing { expect }
+import std.vec
+
+pub struct Report { fields: *vec.Vec(str) }
+
+pub fn report(mem: *Arena) -> Report = Report { fields: vec.new(str, mem) }
+
+fn object(data: Report) -> str {
+    let mem = data.fields.mem
+    let body = join(mem, vec.view(data.fields), ",")
+    format(mem, f"{{{body}}}")
+}
+
+fn field(data: Report, key: str, encoded: str) {
+    let mem = data.fields.mem
+    vec.push(data.fields, format(mem, f"{encode_string(mem, key)}:{encoded}"))
+}
+
+pub fn put(comptime T: type, data: Report, key: str, value: T) {
+    let mem = data.fields.mem
+    if comptime T == Report { field(data, key, object(value)) }
+    else if comptime T == str { field(data, key, encode_string(mem, value)) }
+    else if comptime T == *u8 { field(data, key, encode_string(mem, str(value))) }
+    else if comptime T == []str {
+        let items = vec.new(str, mem)
+        for item in value { vec.push(items, encode_string(mem, item)) }
+        let body = join(mem, vec.view(items), ",")
+        field(data, key, format(mem, f"[{body}]"))
+    } else if comptime T == i64 { field(data, key, format(mem, value)) }
+    else if comptime T == f64 { field(data, key, format(mem, value)) }
+    else if comptime T == bool { field(data, key, format(mem, value)) }
+    else {
+        let samples: []i64 = value
+        field(data, key, format(mem, samples))
+    }
+}
+
+pub fn save(ctx: *Context, name: str, data: Report) {
+    if name != "" { replace_file(ctx, name, format(ctx.mem, f"{object(data)}\n")) }
+}
+
+pub struct Sample { name: str, values: *vec.Vec(i64) }
+
+pub fn sample(mem: *Arena, name: str) -> Sample {
+    Sample { name, values: vec.new(i64, mem) }
+}
+
+pub fn record(series: Sample, trial: i64, elapsed: i64) {
+    if trial < 0 { return }
+    expect(series.values.len == trial && elapsed > 0)
+    vec.push(series.values, elapsed)
+}
+
+fn before(a: i64, b: i64) -> bool = a < b
+
+fn median(mem: *Arena, values: []i64) -> f64 {
+    let ordered = clone(i64, mem, values)
+    by(ordered, before)
+    let n = ordered.len
+    expect(n > 0)
+    ((ordered[n / 2] as f64) + (ordered[(n - 1) / 2] as f64)) / 2.0
+}
+
+pub fn summarize(data: Report, samples: []Sample, label: str, scale: i64) -> []f64 {
+    let mem = data.fields.mem
+    let raw = report(mem)
+    let medians = report(mem)
+    let values = vec.new(f64, mem)
+    for series in samples {
+        let numbers = vec.view(series.values)
+        let value = median(mem, numbers) / (scale as f64)
+        put(raw, series.name, numbers)
+        put(medians, series.name, value)
+        vec.push(values, value)
+    }
+    put(data, "samples_ns", raw)
+    put(data, label, medians)
+    vec.view(values)
+}
+
+pub fn milliseconds(data: Report, samples: []Sample) -> []f64 {
+    summarize(data, samples, "median_ms", 1000000)
+}
+
+fn spaces(mem: *Arena, n: i64) -> str {
+    if n <= 0 { return "" }
+    repeat(mem, " ", n)
+}
+
+pub fn left(mem: *Arena, value: str, width: i64) -> str {
+    let pad = spaces(mem, width - value.len)
+    format(mem, f"{value}{pad}")
+}
+
+pub fn right(mem: *Arena, value: str, width: i64) -> str {
+    let pad = spaces(mem, width - value.len)
+    format(mem, f"{pad}{value}")
+}
+
+pub fn fixed(mem: *Arena, n: f64, width: i64, places: i64) -> str {
+    var scale = 1
+    for i in 0..places { scale *= 10 }
+    let magnitude = if n < 0.0 { -n } else { n }
+    let rounded = (magnitude * (scale as f64) + 0.5) as i64
+    let decimal = format(mem, rounded % scale)
+    let zeros = repeat(mem, "0", places - decimal.len)
+    let sign = if n < 0.0 { "-" } else { "" }
+    right(mem, format(mem, f"{sign}{rounded / scale}.{zeros}{decimal}"), width)
+}

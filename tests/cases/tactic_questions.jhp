@@ -1,0 +1,224 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+import "../../testing/driver.jhp" as driver
+import std.arena as mem
+import "../../testing/cli.jhp" { absent }
+import std.text { contains, count, replace }
+import std.string { append, view }
+
+struct Tactic { goal: str, step: str }
+struct Hint { goal: str, message: str }
+
+fn check_fix(ctx: *Context, file: str, example: Tactic) {
+    let at = l.index(example.goal, "?")
+    let hole = l.span(0, at, at + 1)
+    let c = l.session(ctx)
+    l.open(c, file, example.goal)
+    l.actions(c, 1, file, hole)
+    l.change(c, file, 2, [l.edit(c, hole, example.step)])
+    l.run(c)
+    expect_equal(l.count(l.result(c, 1)), 1)
+    l.fix(c, 1, file, hole, example.step)
+    l.counts(c, file, [1, 0])
+}
+
+fn ask(ctx: *Context, file: str, goal: str, hint: str) {
+    replace_file(ctx, file, goal)
+    let report = driver.diagnostic(ctx, [ctx.compiler, "check", "--goals", file])
+    expect(contains(report, hint))
+    expect(!contains(report, "hidden"))
+    expect(!contains(report, "lib.previous"))
+    expect_equal(count(report, "goal: "), 1)
+}
+
+// Show a useful finite tactic, check it and replay the completed proof
+pub fn test_first(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/demo.jhp"), `def flip(b: Bool) -> Bool { !b }
+theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?
+`)
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", format(ctx.mem, f"{ctx.tmp}/demo.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/demo.jhp")],
+        1, AnyOutput, includes(`:2:53: error: unsolved goal (try by decide to check each finite case)
+  b : Bool
+  goal: Path(Bool,`))
+    expect_command(ctx, [ctx.compiler, "check", "--goals", format(ctx.mem, f"{ctx.tmp}/demo.jhp")],
+        1, AnyOutput, includes(`:2:53 goal in twice before ?
+  b : Bool
+  goal: Path(Bool,`))
+    expect_command(ctx, [ctx.compiler, "check", "--goal-at", "2:53", format(ctx.mem, f"{ctx.tmp}/demo.jhp")],
+        1, AnyOutput, includes("goal in twice before ?"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/done.jhp"), `def flip(b: Bool) -> Bool { !b }
+theorem twice(b: Bool) -> Path(flip(flip(b)), b) by decide
+`)
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/proof"), format(ctx.mem, f"{ctx.tmp}/done.jhp")],
+        0, AnyOutput, exact(`trust twice rules=none
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/goals"), format(ctx.mem, f"{ctx.tmp}/done.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/proof"), format(ctx.mem, f"{ctx.tmp}/demo.jhp")],
+        1, AnyOutput, includes("unsolved goal"))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-goals", format(ctx.mem, f"{ctx.tmp}/goals"), format(ctx.mem, f"{ctx.tmp}/demo.jhp")],
+        1, AnyOutput, includes("unsolved goal"))
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/proof"), format(ctx.mem, f"{ctx.tmp}/goals")],
+        0, includes("matched expected cubical goals"), AnyOutput)
+}
+
+// Match visible lemmas without printing inaccessible names or abbreviated applications
+pub fn test_scoped(ctx: *Context) {
+    let lib = format(ctx.mem, f"{ctx.tmp}/lib.jhp")
+    let file = format(ctx.mem, f"{ctx.tmp}/test.jhp")
+    let goal: str = "import \"lib.jhp\" as lib\ntheorem use(b: Bool) -> Path(!(!b), b) by ?"
+    let hidden: str = "theorem hidden(b: Bool) -> Path(!(!b), b) by decide\n"
+    write(ctx, lib, hidden)
+    ask(ctx, file, goal, "try by decide")
+    replace_file(ctx, lib, format(ctx.mem, f"{hidden}pub theorem previous(b: Bool) -> Path(!(!b), b) by decide"))
+    ask(ctx, file, replace(ctx.mem, goal, "(b:", "(lib: Bool, b:"), "try by decide")
+    ask(ctx, file, goal, "try by { exact? }")
+    replace_file(ctx, file, replace(ctx.mem, goal, "?", "{ exact? }"))
+    driver.silent(ctx, [ctx.compiler, "check", file])
+}
+
+// Keep the hovered goal until the user applies the checked suggestion
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "draft.jhp")
+    let text: str = "theorem 두번(값: Bool) -> Path(!(!값), 값) by ?"
+    let at = l.index(text, "?")
+    let hole = l.span(0, at, at + 1)
+    let c = l.session(ctx)
+    l.open(c, file, text)
+    l.actions(c, 1, file, hole)
+    l.query(c, 2, "hover", file, 0, at)
+    l.actions_at(c, 3, file, hole, 0)
+    l.change(c, file, 2, [l.edit(c, hole, "decide")])
+    l.actions(c, 4, file, hole)
+    l.run(c)
+    l.counts(c, file, [1, 0])
+    let issue = l.diagnostic(c, file, 0)
+    expect_equal(l.range(issue), hole)
+    expect(contains(l.text(issue, "message"), "try by decide"))
+    let action = l.item(l.result(c, 1), 0)
+    expect_equal(l.text(action, "title"), "Change '?' to 'decide'")
+    expect_equal(l.text(action, "kind"), "quickfix")
+    expect(l.same(l.field(action, "diagnostics"), l.field(l.diagnostics(c, file)[0], "diagnostics")))
+    l.fix(c, 1, file, hole, "decide")
+    let hover = l.hover(c, 2)
+    expect(contains(hover, "goal in 두번 before ?"))
+    expect(contains(hover, "값 : Bool"))
+    expect(contains(hover, "goal: Path(Bool, !(!값), 값)"))
+    for id in [3, 4] { expect_equal(l.count(l.result(c, id)), 0) }
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/draft.jhp"))
+}
+
+// Resolve a local proof, matching endpoints or a goal inside a tactic block
+pub fn test_quick_fixes(ctx: *Context) {
+    let file = l.uri(ctx, "proof.jhp")
+    for example in [
+        Tactic { goal: "theorem same(x: Bool) -> Path(x, x) by ?", step: "refl" },
+        Tactic { goal: "theorem copy(x: Bool, y: Bool, h: Path(x, y)) -> Path(x, y) by ?", step: "assumption" },
+        Tactic { goal: "theorem same: (x: Bool) -> Path(x, x) by { intro x; ? }", step: "refl" },
+        Tactic {
+            goal: "theorem branch(b: Bool) -> Path(b, b) by { cases b { true => { refl }, false => { ? } } }",
+            step: "refl",
+        },
+    ] { check_fix(ctx, file, example) }
+}
+
+// Check and replay suggestions for predicates, integer polynomials and unsigned words
+pub fn test_arithmetic(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let file = l.uri(ctx, "conditions.jhp")
+    let done = mem.buffer(ctx.mem)
+    for example in [
+        Tactic { goal: "theorem grow(x: MathInt) -> x + 1 > x by ?", step: "omega" },
+        Tactic { goal: "theorem bound(x: MathInt, h: x < 4) -> x <= 3 by { ? }", step: "omega" },
+        Tactic { goal: "theorem order(x: MathInt) -> x < 0 || x >= 0 by ?", step: "omega" },
+        Tactic { goal: "theorem distribute(x: MathInt) -> 2 * x == x + x by ?", step: "ring" },
+        Tactic { goal: "theorem byte(x: UInt8) -> 0 <= x by ?", step: "bv_decide" },
+        Tactic { goal: "theorem low(x: UInt16) -> x & 0 == 0 by ?", step: "bv_decide" },
+    ] {
+        check_fix(ctx, file, example)
+        append(done, replace(ctx.mem, example.goal, "?", example.step))
+        append(done, "\n")
+    }
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/complete.jhp"), str(view(done)))
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/proof"), format(ctx.mem, f"{ctx.tmp}/complete.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/proof")],
+        0, includes("checked cubical theorems: 6"), AnyOutput)
+}
+
+// Avoid suggesting an arithmetic rule explicitly disabled for this check
+pub fn test_denied(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "omega", "-e", "theorem grow(x: MathInt) -> x + 1 > x by ?"],
+        1, AnyOutput, includes("unsolved goal (replace ? with a tactic)"))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "ring", "-e", "theorem dbl(x: MathInt) -> 2 * x == x + x by ?"],
+        1, AnyOutput, includes("unsolved goal (replace ? with a tactic)"))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "bv_decide", "-e", "theorem byte(x: UInt8) -> 0 <= x by ?"],
+        1, AnyOutput, includes("unsolved goal (replace ? with a tactic)"))
+}
+
+// Check exact? using open imports and add a block only for a standalone tactic
+pub fn test_imported_fix(ctx: *Context) {
+    let file = l.uri(ctx, "proof.jhp")
+    let lib = l.uri(ctx, "lib.jhp")
+    let lemma: str = "pub theorem previous(b: Bool) -> Path(!(!b), b) by decide"
+    for tail in ["?", "{ ? }"] {
+        let step: str = if tail == "?" { "{ exact? }" } else { "exact?" }
+        let goal = format(ctx.mem, f"theorem again(b: Bool) -> Path(!(!b), b) by {tail}")
+        let at = l.index(goal, "?")
+        let hole = l.span(1, at, at + 1)
+        let c = l.session(ctx)
+        l.open(c, lib, lemma)
+        l.open(c, file, format(ctx.mem, f"import \"lib.jhp\" as lib\n{goal}"))
+        l.actions(c, 1, file, hole)
+        l.change(c, file, 2, [l.edit(c, hole, step)])
+        l.run(c)
+        l.fix(c, 1, file, hole, step)
+        l.counts(c, file, [1, 0])
+        absent(ctx, format(ctx.mem, f"{ctx.tmp}/lib.jhp"))
+    }
+}
+
+// Keep the error without an edit for false goals, extra tactics and unfinished proofs
+pub fn test_no_fix(ctx: *Context) {
+    let file = l.uri(ctx, "bad.jhp")
+    for example in [
+        Hint { goal: "theorem bad(b: Bool) -> Path(b, !b) by ?", message: "try by decide" },
+        Hint { goal: "theorem bad: Path(false, true) by ?", message: "replace ? with a tactic" },
+        Hint { goal: "theorem bad(x: MathInt) -> x + 1 < x by ?", message: "try by omega" },
+        Hint { goal: "theorem bad(x: UInt8) -> x + 1 > x by ?", message: "try by bv_decide" },
+        Hint { goal: "theorem bad(x: MathInt) -> x + 1 == x by ?", message: "try by ring" },
+        Hint { goal: "theorem bad: Path(true, true) by { ?; refl }", message: "try refl" },
+        Hint {
+            goal: "theorem bad: Path(true, true) by ?\ntheorem later: Path(true, true) by ?",
+            message: "try by refl",
+        },
+    ] {
+        let at = l.index(example.goal, "?")
+        let c = l.session(ctx)
+        l.open(c, file, example.goal)
+        l.actions(c, 1, file, l.span(0, at, at + 1))
+        l.query(c, 2, "hover", file, 0, at)
+        l.run(c)
+        expect_equal(l.diagnostics(c, file).len, 1)
+        expect(contains(l.text(l.diagnostic(c, file, 0), "message"), example.message))
+        expect_equal(l.count(l.result(c, 1)), 0)
+        expect(contains(l.hover(c, 2), "goal in bad before ?"))
+    }
+}
+
+// Replay all suggested one-step and nested replacements
+pub fn test_positive(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/done.jhp"), `theorem same(x: Bool) -> Path(x, x) by refl
+theorem copy(x: Bool, y: Bool, h: Path(x, y)) -> Path(x, y) by assumption
+theorem nested: (x: Bool) -> Path(x, x) by { intro x; refl }
+theorem twice: (x: Bool) -> Path(!(!x), x) by decide
+theorem again(b: Bool) -> Path(!(!b), b) by { exact? }`)
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/proof"), format(ctx.mem, f"{ctx.tmp}/done.jhp")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [checker, format(ctx.mem, f"{ctx.tmp}/proof")],
+        0, includes("checked cubical theorems: 5"), AnyOutput)
+}

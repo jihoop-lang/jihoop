@@ -7,7 +7,7 @@ lowers a subset of C to Jihoop Core. Both languages use the same
 and AArch64, macOS arm64, Windows x64 and WASI. Linux targets also support ELF objects and
 static libraries. These builds need only jihoop and its libraries.
 
-From a checkout, run `jbuild build` once. With an installed compiler, use
+From a checkout, run `./bootstrap/stage1` once. With an installed compiler, use
 `jihoop` in place of `out/jihoop`. Run commands from the repository root.
 
 ## Import a C header
@@ -228,7 +228,7 @@ Pass multiple `.c` files together. Each keeps its own macros and file-local
 `-Iinclude` and `-DCOUNT=4` also work. Quoted includes and header
 imports look beside their source file first. Angle includes start with
 the `-I` directories. Both finish at the [bundled headers](../lib/libjihoop/include/).
-To see the expanded input or run the [mixed project](../examples/c/build.jbuild),
+To see the expanded input or run the [mixed project](../examples/c/build.jhp),
 try these commands from the repository root.
 
 ```sh
@@ -236,7 +236,7 @@ out/jihoop cc -E examples/c/arithmetic.c
 out/jihoop cc -fsyntax-only examples/c/arithmetic.c
 (cd examples/c && ../../out/jihoop build --project -O3 arithmetic.c)
 examples/c/out/gcd
-JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
+out/jihoop -C examples/c build shop
 ```
 
 ## Build the bootstrap translator
@@ -248,7 +248,7 @@ the compiler to C.
 ```sh
 out/jihoop cc -std=c11 -O3 ../jihoop-boot/src/*.c -o out/jihoop-boot
 out/jihoop-boot compiler/main.jhp > out/compiler.c
-jbuild test cc-boot/translator
+out/jihoop test cc-boot/translator
 ```
 
 The optional test also builds the translator with a system C compiler

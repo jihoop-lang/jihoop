@@ -1,0 +1,201 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { parity, invoke, silent }
+import std.arena { buffer }
+import std.string { append, view }
+import std.text { count, contains, repeat }
+
+// Compile compact output to the same program as direct calls on all targets
+pub fn test_code(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/short.jhp"), `println("Hello")
+println(6 * 7)`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/explicit.jhp"), `import std.io
+fn main() {
+    io.println("Hello")
+    io.print_int(6 * 7)
+    io.print("\n")
+}`)
+    parity(ctx, "short", "explicit", ["-O0", "-O3"])
+}
+
+// Do not depend on library files for a user-defined function or local callback
+pub fn test_freestanding(ctx: *Context) {
+    set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.tmp}/missing"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/user.jhp"), `fn print(n: i64) -> i64 { n }
+fn main() -> i64 { let println = print; println(print(42)) }`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/user.jhp")],
+        42, exact(""), exact(""))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/needs-io.jhp"), "println(42)")
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/needs-io.jhp")],
+        1, AnyOutput, includes("set JIHOOP_LIB"))
+}
+
+// Skip an unrelated output module for parameters, leading aliases and module members
+pub fn test_shadowed(ctx: *Context) {
+    set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.tmp}/lib"))
+    expect_command(ctx, ["mkdir", "-p", format(ctx.mem, f"{ctx.tmp}/lib/std/internal")],
+        0, AnyOutput, AnyOutput)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/lib/std/internal/output.jhp"), "invalid library")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/local.jhp"), `fn add(n: i64) = n + 1
+fn start(print: fn(i64) -> i64) = print(39)
+fn step(n: i64, comptime println: fn(i64) -> i64) -> i64 = n |> println
+module M {
+    fn println(n: i64) = n
+    pub fn pass(n: i64) = println(n)
+}
+fn main() -> i64 {
+    let println = add
+    println(M.pass(step(start(add), add)))
+}`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/local.jhp")],
+        42, exact(""), exact(""))
+    expect_input(ctx, [ctx.compiler, "check", "--incremental", format(ctx.mem, f"{ctx.tmp}/local.jhp")], "\n",
+        0, AnyOutput, exact(`jihoop: check passed (1 module, 0 reused)
+jihoop: check passed (1 module, 1 reused)
+`))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "println(42)"],
+        1, AnyOutput, includes("output.jhp:1:1: error:"))
+}
+
+// Keep the internal output imports out of the user's scope
+pub fn test_private(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/private.jhp"), `println(1)
+print_int(2)`)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/private.jhp")],
+        1, AnyOutput, includes("unknown name print_int"))
+}
+
+// Use bare calls in an imported module and reuse an unchanged check
+pub fn test_library(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/lib.jhp"), "pub fn show(x: i64) { println(x) }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/demo.jhp"), `import "lib.jhp" as lib
+lib.show(42)`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/demo.jhp")],
+        0, exact("42\n"), exact(""))
+    expect_input(ctx, [ctx.compiler, "check", "--incremental", format(ctx.mem, f"{ctx.tmp}/demo.jhp")], "\n",
+        0, exact(""), includes("check passed"))
+}
+
+// Show the active constructor and its fields
+pub fn test_payload(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `type Box = Full(i64) | Empty
+println(Full(42), Empty)`], 0, exact("Full(42) Empty\n"), AnyOutput)
+}
+
+// Use declaration order for public fields and collapse private fields
+pub fn test_record(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/account.jhp"), `pub struct Badge(T) { private pin: i64, id: T, private token: *u8, ok: bool }
+pub fn card() -> Badge(i64) = Badge(i64) { token: 1 as *u8, ok: true, id: 42, pin: 34981 }
+pub fn local() { println(card()) }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/client.jhp"), `import "account.jhp" as a
+a.local()
+println(a.card())`)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/client.jhp")],
+        0, exact(`Badge { id: 42, ok: true, ... }
+Badge { id: 42, ok: true, ... }
+`), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/client.jhp")],
+        0, exact(`Badge { id: 42, ok: true, ... }
+Badge { id: 42, ok: true, ... }
+`), AnyOutput)
+}
+
+// A typed block prints its result unless a final semicolon discards it
+pub fn test_unit(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn square(x: i64) { x * x }
+println(square(6))`], 0, exact("36\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "check", "-e", `fn square(x: i64) { x * x; }
+println(square(6))`], 1, AnyOutput, includes("cannot print (). This expression returns no value"))
+    expect_command(ctx, [ctx.compiler, "check", "--ko", "-e", `fn square(x: i64) { x * x; }
+println(square(6))`], 1, AnyOutput, includes(`[JH1033]
+도움말  마지막 식 뒤에 세미콜론`))
+}
+
+// Keep pointers to other types outside automatic text formatting
+pub fn test_pointer(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `var n = 42
+println(&n)`], 1, AnyOutput, includes("cannot print *i64"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", "println(zeroed(**u8))"],
+        1, AnyOutput, includes("cannot print **u8"))
+}
+
+// Report unsupported element types at the collection argument
+pub fn test_element(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `struct P { x: *i64 }
+println([P { x: null }])`], 1, AnyOutput, includes(":2:9: error: cannot print *i64 inside P"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `type S = F(fn(i64)) | Z
+println(Z)`], 1, AnyOutput, includes("cannot print fn(i64) inside S"))
+}
+
+// Diagnose recursive views before generating an unbounded formatter
+pub fn test_recursive(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `struct Branch { kids: []Branch }
+println(zeroed(Branch))`], 1, AnyOutput, includes("cannot print Branch inside []Branch. Choose a field to print from this recursive type"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `type Family = Nil | Box([]Family)
+println(Nil)`], 1, AnyOutput, includes("recursive type"))
+}
+
+// Require the caller to choose which overlapping field is live
+pub fn test_union(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `union Bits { f: f64, i: i64 }
+println(Bits { i: 42 })`], 1, AnyOutput, includes("cannot print Bits. Choose the active field of the union"))
+    expect_command(ctx, [ctx.compiler, "run", "-e", `union Bits { f: f64, i: i64 }
+println(Bits { i: 42 }.i)`], 0, exact("42\n"), AnyOutput)
+}
+
+// Display a search through a callback and an array borrow on every target
+pub fn test_lanterns(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "examples/learn/lanterns.jhp"],
+        0, exact(`Some(Lamp { name: Pine, charge: 5 })
+None
+`), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", "examples/learn/lanterns.jhp"],
+        0, AnyOutput, AnyOutput)
+    let exe = format(ctx.mem, f"{ctx.tmp}/find")
+    for target in ["x86_64", "aarch64", "wasm32", "windows", "macos"] {
+        silent(ctx, [ctx.compiler, "build", "-O3", "--target", target, "examples/learn/lanterns.jhp", "-o", exe])
+    }
+}
+
+// Use one loop for a long array at either optimization level
+pub fn test_compact(ctx: *Context) {
+    for level in ["-O0", "-O3"] {
+        let code: str = "println(zeroed([1024]i64))"
+        let ir = invoke(ctx, [ctx.compiler, "emit-core", level, "-e", code])
+        expect_equal(count(ir, "call buffer_print_int "), 1)
+        expect(!contains(ir, "call print_int ") && contains(ir, "call flush "))
+        let prefix = repeat(ctx.mem, "0, ", 1023)
+        let expected = format(ctx.mem, f"[{prefix}0]\n")
+        expect_equal(invoke(ctx, [ctx.compiler, "run", level, "-e", code]), expected)
+    }
+}
+
+// Keep long strings, exact boundaries and a multibyte sequence intact
+pub fn test_chunks(ctx: *Context) {
+    let code = buffer(ctx.mem)
+    let expected = buffer(ctx.mem)
+    for n in [0, 1, 2043, 2044, 2045, 2046, 2047, 2048, 2049, 4097, 9011] {
+        let text = repeat(ctx.mem, "x", n)
+        append(code, format(ctx.mem, f"println([\"{text}\", \"\", \"🌱\", \"end\"])\nprintln([\"{text}\"])\n"))
+        append(expected, format(ctx.mem, f"[{text}, , 🌱, end]\n[{text}]\n"))
+    }
+    let file = format(ctx.mem, f"{ctx.tmp}/chunks.jhp")
+    write(ctx, file, str(view(code)))
+    for level in ["-O0", "-O3"] {
+        expect_equal(invoke(ctx, [ctx.compiler, "run", level, file]), str(view(expected)))
+    }
+}
+
+// Reuse the same local storage at hundreds of aggregate displays
+pub fn test_frame(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/many.jhp")
+    write(ctx, file, repeat(ctx.mem, "println([42])\n", 520))
+    expect_equal(invoke(ctx, [ctx.compiler, "run", file]), repeat(ctx.mem, "[42]\n", 520))
+}
+
+// Keep the exact type of an explicitly imported function
+pub fn test_explicit(ctx: *Context) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.jhp"), `import std.io { println }
+println(42)`)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/bad.jhp")],
+        1, AnyOutput, includes("expected *u8, found i64"))
+}

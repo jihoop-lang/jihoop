@@ -1,0 +1,347 @@
+// A real terminal and a long-running compiler both need more than a
+// single stdin/stdout exchange. Keep the child alive across each edit.
+import "@tui/testing/terminal.jhp" as term
+import "@tui/testing/pty.jhp" as pty
+import std.build { Context, context, mkdir, read, replace_file as save, run, clear_env, set_env }
+import std.path
+import std.result { Ok, Err }
+import std.testing { expect, expect_equal, fail }
+import std.text { contains, replace }
+import std.vec
+
+struct Session { ctx: *Context, child: *term.Child, watching: bool, first: bool }
+
+fn clean(ctx: *Context) -> Context {
+    var local = *ctx
+    clear_env(&local)
+    set_env(&local, "PATH", "")
+    local
+}
+
+fn terminal(ctx: *Context) {
+    var local = clean(ctx)
+    let child = term.open(&local, ctx.args[2..], ctx.args[1], term.Capture, 101, 37)
+    expect_equal(term.until(child.frames, "ready\n"), "ready\n")
+    let flags = pty.modes(child.slave, 0)
+    expect(((pty.modes(child.slave, 1) >> 32) & 0x800b) == 0)
+    expect((flags & 0x500) == 0 && ((flags >> 32) & 1) == 0)
+    term.send(ctx.mem, child.master, "\x03")
+    term.finish(child)
+}
+
+fn start(ctx: *Context, extra: []str, watch: bool, dir: str) -> Session {
+    let args = vec.new(str, ctx.mem)
+    vec.append(args, ctx.args[2..])
+    let mode = if watch { "--watch" } else { "--incremental" }
+    vec.append(args, ["check", mode, "--offline", "--cubical-stats"])
+    vec.append(args, extra)
+    var local = clean(ctx)
+    let child = term.open(&local, vec.view(args), dir, term.Diagnostics, 0, 0)
+    Session { ctx, child, watching: watch, first: true }
+}
+
+fn session(ctx: *Context, args: []str) -> Session { start(ctx, args, false, ctx.args[1]) }
+
+fn receive(s: *Session, marker: str) -> str {
+    match term.take(s.child.frames, marker, 10000) {
+        Ok(data) => data
+        Err(message) => {
+            term.close(s.child)
+            fail(format(s.ctx.mem, f"{message} before {marker}"))
+            ""
+        }
+    }
+}
+
+fn check(s: *Session, message: str) -> str {
+    if !s.watching && !s.first { term.send(s.ctx.mem, s.child.writer, "\n") }
+    s.first = false
+    let prefix = receive(s, "jihoop: check ")
+    let suffix = receive(s, "\n")
+    let text = format(s.ctx.mem, f"{prefix}{suffix}")
+    if !contains(text, message) {
+        term.close(s.child)
+        fail(format(s.ctx.mem, f"expected {message} in {text}"))
+    }
+    text
+}
+
+fn rejected(s: *Session, diagnostic: str) {
+    let text = check(s, "check failed")
+    if !contains(text, diagnostic) { fail(text) }
+}
+
+fn finish(s: *Session) {
+    term.close_input(s.child)
+    if s.watching { pty.send_signal(s.child.pid, 15); }
+    let status = term.wait_child(s.child, 5000)
+    term.close(s.child)
+    expect(status >= 0 && (s.watching || status == 0))
+}
+
+fn graph(ctx: *Context) {
+    let root = format(ctx.mem, f"{ctx.tmp}/changes")
+    mkdir(ctx, root)
+    let part = format(ctx.mem, f"{root}/part.jhp")
+    save(ctx, part, "def bit : Bool { true }")
+    save(ctx, format(ctx.mem, f"{root}/left.jhp"), "include \"part.jhp\"\npub def left : Bool { bit }")
+    let right = format(ctx.mem, f"{root}/right.jhp")
+    save(ctx, right, "pub def right : Bool { false }")
+    let api = format(ctx.mem, f"{root}/api.jhp")
+    save(ctx, api, "pub import \"left.jhp\" *\npub import \"right.jhp\" *")
+    let entry = format(ctx.mem, f"{root}/entry.jhp")
+    save(ctx, entry, "import \"api.jhp\" as api\ntheorem test : Path(Bool, api.left, true) { refl }")
+    var s = session(ctx, [entry, "--target", "wasm32"])
+    check(&s, "4 modules, 0 reused");
+    expect(contains(check(&s, "4 modules, 4 reused"), "cubical total work=0 nodes=0 "))
+    let original = read(ctx, entry)
+    save(ctx, entry, format(ctx.mem, f"{original}\n"))
+    let changed = check(&s, "4 modules, 3 reused")
+    expect(contains(changed, "theorem test") && !contains(changed, "cubical def "))
+    let stamp = format(ctx.mem, f"{root}/stamp")
+    run(ctx, ["cp", "-p", right, stamp])
+    save(ctx, right, "pub def right : Bool { true  }")
+    run(ctx, ["touch", "-r", stamp, right])
+    expect_equal(read(ctx, right).len, read(ctx, stamp).len)
+    let text = check(&s, "4 modules, 1 reused")
+    expect(contains(text, "def right") && !contains(text, "def left"))
+    save(ctx, part, "def bit : Bool { false }")
+    rejected(&s, "refl endpoints differ")
+    save(ctx, part, "def bit : Bool { true }")
+    check(&s, "4 modules, 0 reused");
+    let override = format(ctx.mem, f"{root}/right.wasm32.jhp")
+    save(ctx, override, "pub def right : Bool { missing }")
+    rejected(&s, "unknown cubical name missing")
+    run(ctx, ["rm", override])
+    check(&s, "4 modules, 0 reused");
+    save(ctx, api, "pub import \"entry.jhp\" *")
+    rejected(&s, "cyclic source")
+    save(ctx, api, "pub import \"left.jhp\" *")
+    check(&s, "3 modules, 0 reused");
+    finish(&s)
+}
+
+fn packages(ctx: *Context) {
+    let root = format(ctx.mem, f"{ctx.tmp}/redirect")
+    mkdir(ctx, root)
+    for name in ["one", "two"] {
+        let bit = if str(name) == "one" { "true" } else { "false" }
+        let lib = format(ctx.mem, f"{root}/{name}")
+        mkdir(ctx, lib)
+        save(ctx, format(ctx.mem, f"{lib}/mod.jhp"), format(ctx.mem, f"pub def bit : Bool {{ {bit} }}"))
+    }
+    let entry = format(ctx.mem, f"{root}/entry.jhp")
+    save(ctx, entry, "import bits\ntheorem checked : Path(Bool, bits.bit, true) { refl }")
+    // Already pinned packages can still have the previous manifest format.
+    let legacy = format(ctx.mem, f"{root}/jihoop.jihoop")
+    save(ctx, legacy, "dep bits path \"one\"")
+    var s = session(ctx, [entry])
+    check(&s, "2 modules, 0 reused");
+    check(&s, "2 modules, 2 reused");
+    save(ctx, legacy, "dep bits path \"two\"")
+    rejected(&s, "refl endpoints differ")
+    save(ctx, legacy, "dep bits path \"one\"")
+    check(&s, "2 modules, 0 reused");
+    finish(&s)
+    run(ctx, ["rm", legacy])
+
+    let manifest = format(ctx.mem, f"{root}/project.jhp")
+    let project: str = `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "entry.jhp" }
+pub fn dependencies() = [path("bits", "one")]
+`
+    save(ctx, manifest, project)
+    save(ctx, format(ctx.mem, f"{root}/other.jhp"), "theorem wrong : Path(Bool, true, false) { refl }")
+    let lock = format(ctx.mem, f"{root}/jihoop.lock")
+    var watch = start(ctx, zeroed([]str), true, root)
+    check(&watch, "2 modules, 0 reused");
+    save(ctx, manifest, replace(ctx.mem, project, "one", "two"))
+    rejected(&watch, "refl endpoints differ")
+    save(ctx, manifest, project)
+    check(&watch, "2 modules, 0 reused");
+    save(ctx, manifest, replace(ctx.mem, project, "entry.jhp", "other.jhp"))
+    rejected(&watch, "other.jhp:")
+    save(ctx, manifest, project)
+    check(&watch, "2 modules, 0 reused");
+    save(ctx, lock, "lock 2")
+    rejected(&watch, "expected lock version 1")
+    run(ctx, ["rm", lock])
+    check(&watch, "2 modules, 0 reused");
+    finish(&watch)
+}
+
+fn identity(ctx: *Context) {
+    let root = format(ctx.mem, f"{ctx.tmp}/identity")
+    mkdir(ctx, root)
+    let left = format(ctx.mem, f"{root}/left.jhp")
+    let right = format(ctx.mem, f"{root}/right.jhp")
+    let original: str = "pub module Box(x: Bool) { pub opaque item: Bool { x } }"
+    save(ctx, left, original)
+    run(ctx, ["ln", left, right])
+    let entry = format(ctx.mem, f"{root}/entry.jhp")
+    save(ctx, entry, `import "left.jhp" as left
+import "right.jhp" as right
+module A = left.Box(true)
+module B = right.Box(true)
+theorem same : Path(Bool, A.item, B.item) { refl }
+`)
+    var s = session(ctx, [entry])
+    check(&s, "2 modules, 0 reused");
+    check(&s, "2 modules, 2 reused");
+    run(ctx, ["rm", right])
+    save(ctx, right, read(ctx, left))
+    rejected(&s, "refl endpoints differ")
+    run(ctx, ["rm", right])
+    run(ctx, ["ln", left, right])
+    check(&s, "2 modules, 0 reused");
+    let edit = format(ctx.mem, f"{root}/edit")
+    // cp writes through the hard link so both paths retain one identity.
+    save(ctx, edit, format(ctx.mem, f"{original}\ntheorem bad : Path(Bool, false, true) {{ refl }}"))
+    run(ctx, ["cp", edit, left])
+    rejected(&s, "refl endpoints differ")
+    save(ctx, edit, original)
+    run(ctx, ["cp", edit, left])
+    check(&s, "2 modules, 0 reused");
+    finish(&s)
+}
+
+fn runtime(ctx: *Context) {
+    let root = format(ctx.mem, f"{ctx.tmp}/runtime")
+    mkdir(ctx, root)
+    let lib = format(ctx.mem, f"{root}/lib.jhp")
+    let original: str = `pub module Flag(x: Bool) { pub def value : Bool { x } }
+pub module On = Flag(true)
+pub verified fn identity(x: bool) -> bool ensures result == x { x }
+pub fn twice(n: i64) -> i64 { n * 2 }
+pub struct Record { item: i64 }
+`
+    save(ctx, lib, original)
+    let entry = format(ctx.mem, f"{root}/entry.jhp")
+    let program: str = `import "lib.jhp" as lib
+import std.option
+theorem bit : Path(Bool, lib.On.value, true) { refl }
+theorem law(x: Bool) -> Path(Bool, lib.identity(x), x) { certificate(lib.identity)(x) }
+fn main() -> i64 {
+    open option
+    var v = zeroed(lib.Record)
+    v.item = 21
+    if !lib.On.value() { return 0 }
+    Some(v.item) |> map(lib.twice) |> value_or(0)
+}`
+    save(ctx, entry, program)
+    var s = session(ctx, [entry, "-O3"])
+    check(&s, "3 modules, 0 reused");
+    expect(contains(check(&s, "3 modules, 3 reused"), "cubical total work=0 nodes=0 "))
+    save(ctx, entry, format(ctx.mem, f"{program}\n"))
+    expect(contains(check(&s, "3 modules, 2 reused"), "theorem bit"))
+    save(ctx, entry, replace(ctx.mem, program, "map(lib.twice)", "map(lib.On.value)"))
+    rejected(&s, "callback")
+    save(ctx, entry, program)
+    check(&s, "3 modules, 0 reused");
+    save(ctx, lib, replace(ctx.mem, original, "== x { x }", "== x { !x }"))
+    rejected(&s, "counterexample: identity(false)")
+    save(ctx, lib, replace(ctx.mem, original, "Flag(true)", "Flag(false)"))
+    rejected(&s, "refl endpoints differ")
+    save(ctx, entry, replace(ctx.mem, program, "value, true", "value, false"))
+    check(&s, "3 modules, 0 reused");
+    finish(&s)
+}
+
+fn interfaces(ctx: *Context) {
+    let root = format(ctx.mem, f"{ctx.tmp}/interfaces")
+    mkdir(ctx, root)
+    let api = format(ctx.mem, f"{root}/api.jhp")
+    let backend = format(ctx.mem, f"{root}/device.jhp")
+    let entry = format(ctx.mem, f"{root}/entry.jhp")
+    let contract: str = `pub signature Source { type State fn next(s: *State) -> i64 }
+pub module Twice(comptime S: Source) {
+    pub fn read(s: *S.State) -> i64 { S.next(s) + S.next(s) }
+}`
+    let device: str = `pub struct State { private value: i64 }
+pub fn next(s: *State) -> i64 { s.value }`
+    let program: str = `import "api.jhp" as api
+import "device.jhp" as d
+module Input = api.Twice(d)
+fn main() -> i64 { var s = zeroed(d.State); Input.read(&s) }`
+    save(ctx, api, contract)
+    save(ctx, backend, device)
+    save(ctx, entry, program)
+    var s = session(ctx, [entry])
+    check(&s, "3 modules, 0 reused");
+    save(ctx, entry, format(ctx.mem, f"{program}\n"))
+    check(&s, "3 modules, 2 reused");
+    save(ctx, backend, replace(ctx.mem, device, "s.value", "s.value + 1"))
+    check(&s, "3 modules, 1 reused");
+    save(ctx, api, replace(ctx.mem, contract, "next(s: *State) -> i64", "next(s: *State) -> bool"))
+    rejected(&s, "signature mismatch for Source.next")
+    save(ctx, api, contract)
+    check(&s, "3 modules, 0 reused");
+    save(ctx, entry, replace(ctx.mem, program, "Input.read(&s)", "s.value"))
+    rejected(&s, "private field value")
+    save(ctx, entry, program)
+    check(&s, "3 modules, 0 reused");
+    finish(&s)
+}
+
+fn notifications(ctx: *Context) {
+    let root = format(ctx.mem, f"{ctx.tmp}/notify")
+    mkdir(ctx, root)
+    let entry = format(ctx.mem, f"{root}/entry.jhp")
+    let lib = format(ctx.mem, f"{root}/lib.jhp")
+    let code: str = "import \"lib.jhp\" as lib\ntheorem test : Path(Bool, lib.bit, true) { refl }"
+    save(ctx, entry, code)
+    save(ctx, lib, "pub def bit : Bool { true }")
+    var s = start(ctx, [entry], true, ctx.args[1])
+    check(&s, "2 modules, 0 reused");
+    save(ctx, entry, format(ctx.mem, f"{code}\n"))
+    check(&s, "2 modules, 1 reused");
+    let replacement = format(ctx.mem, f"{root}/temp")
+    save(ctx, replacement, "pub def bit : Bool { false }")
+    run(ctx, ["mv", replacement, lib])
+    rejected(&s, "refl endpoints differ")
+    save(ctx, format(ctx.mem, f"{root}/unrelated.jhp"), "fn unrelated() {}")
+    var byte: u8 = 0
+    expect_equal(term.read_fd(s.child.reader, &byte, 1, 100), -110)
+    save(ctx, lib, "pub def bit : Bool { true }")
+    check(&s, "2 modules, 0 reused");
+    run(ctx, ["rm", lib])
+    rejected(&s, "cannot open source")
+    mkdir(ctx, format(ctx.mem, f"{root}/source"))
+    let original = format(ctx.mem, f"{root}/source/original.inc")
+    save(ctx, original, "pub def bit : Bool { true }")
+    run(ctx, ["ln", "-s", "source/original.inc", lib])
+    check(&s, "2 modules, 0 reused");
+    save(ctx, original, "pub def bit : Bool { false }")
+    rejected(&s, "refl endpoints differ")
+    save(ctx, original, "pub def bit : Bool { true }")
+    check(&s, "2 modules, 0 reused");
+    finish(&s)
+    save(ctx, format(ctx.mem, f"{root}/project.jhp"), `import std.package *
+pub fn project() = Package { name: "watch", version: "1", entry: "entry.jhp" }
+pub fn dependencies() = [path("bits", "local")]
+`)
+    save(ctx, entry, "import bits\ntheorem t : Path(Bool, bits.bit, true) { refl }")
+    let ready = format(ctx.mem, f"{ctx.tmp}/ready")
+    mkdir(ctx, ready)
+    save(ctx, format(ctx.mem, f"{ready}/mod.jhp"), "pub def bit : Bool { true }")
+    var second = start(ctx, [entry], true, ctx.args[1])
+    rejected(&second, "cannot open dependency directory")
+    run(ctx, ["mv", ready, format(ctx.mem, f"{root}/local")])
+    check(&second, "2 modules, 0 reused");
+    finish(&second)
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    expect(ctx.args.len >= 3)
+    ctx.tmp = str(path.cwd(ctx.mem))
+    let mode = ctx.args[0]
+    if mode == "terminal" { terminal(ctx) }
+    else if mode == "graph" { graph(ctx) }
+    else if mode == "packages" { packages(ctx) }
+    else if mode == "identity" { identity(ctx) }
+    else if mode == "runtime" { runtime(ctx) }
+    else if mode == "interfaces" { interfaces(ctx) }
+    else if mode == "watch" { notifications(ctx) }
+    else { fail(mode) }
+}

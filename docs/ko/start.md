@@ -127,6 +127,11 @@ Windows에서는 PowerShell에서 `jihoop build light.jhp -o light.exe`와
 
 ## 다음에 읽을 글
 
+[한국어 실습 화면](https://jihoop-lang.github.io/jihoop/?lang=ko#playground)을
+공유하려면 `#playground` 앞에 `?lang=ko`를 넣으세요. 영어는 `?lang=en`을 씁니다.
+링크에서 지정한 언어는 이번 방문에만 적용됩니다. 지정하지 않으면 저장한
+설정이 우선이고, 저장한 설정이 없으면 브라우저 언어를 따릅니다.
+
 - [입력한 숫자 더하기](https://jihoop-lang.github.io/jihoop/?example=learn/total#playground)에서
   `12`, `14`, `16`을 한 줄에 하나씩 입력하고 실행해 합계를 확인하세요.
   `16` 앞에 빈 줄을 넣으면 어떻게 달라질까요?

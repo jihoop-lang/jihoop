@@ -1,0 +1,145 @@
+struct ToolSource {
+    project: *Project
+    path: *u8
+    resources: *PackageResource
+}
+
+// A branch or tag can move. Resolve it once before staging and keep the
+// exact commit in the receipt. Offline updates reuse that detached HEAD.
+fn tool_checkout(m: *ToolStore, p: *Tool) -> *u8 {
+    let a = m.mem
+    let d = &p.dep
+    let cache = file_at(a, m.home, "sources")
+    make_dir(a, cache)
+    let env = git_environment(a, m.env, false)
+    let ref = requested_ref(a, d)
+    var id = p.commit
+    if equal(d.selector, "rev") { id = d.reference }
+    else if !m.offline { id = remote_id(a, env, cache, d.location, ref) }
+    if id == null {
+        if m.offline { fatal("offline Git installs require a cached --rev") }
+        fatal(join(a, "cannot resolve Git revision for ", d.location))
+    }
+    let dir = file_at(a, cache, id)
+    if file_kind(a, dir) == 0 {
+        if m.offline { fatal("Git revision unavailable offline") }
+        if !checkout_git(a, env, cache, d.location, ref, id) { fatal("cannot fetch tool revision") }
+    }
+    if file_kind(a, dir) != DIRECTORY { fatal("invalid tool checkout directory") }
+    let head = checkout_id(a, dir)
+    if head == null || !equal(head, id) { fatal("tool checkout does not match the recorded commit") }
+    p.commit = id
+    dir
+}
+
+fn tool_location(m: *ToolStore, p: *Tool) -> *u8 {
+    let d = &p.dep
+    if d.name != null {
+        return if p.owner == null { project_root_dir(m.mem) } else { p.owner }
+    }
+    // Receipts already have an absolute source. An offline update of a
+    // local Git repository can succeed while its origin is unavailable.
+    if d.git { return tool_checkout(m, p) }
+    if has_prefix(d.location, "https://") || has_prefix(d.location, "file:///") {
+        if !git_location(d.location) { fatal("invalid tool URL") }
+        d.git = true
+        if d.selector == null { d.selector = ""; d.reference = "" }
+    } else if d.selector != null {
+        let local = project_directory(m.mem, d.location)
+        if !absolute_prefix(local) { fatal("expected a Git directory or URL for a revision selector") }
+        d.location = local
+        d.git = true
+    }
+    if d.git { return tool_checkout(m, p) }
+    // Resolve a user-selected project link once. Standalone sources and
+    // members below that root still pass through the no-link file checks.
+    if file_kind(m.mem, d.location) == OS_SYMLINK {
+        if p.receipt != null { fatal(join(m.mem, "recorded source has moved: ", d.location)) }
+        if stat_kind(m.mem, d.location, true) == REGULAR_FILE { return d.location }
+        let root = project_directory(m.mem, d.location)
+        if !absolute_prefix(root) || file_kind(m.mem, root) != DIRECTORY {
+            fatal(join(m.mem, "cannot resolve project directory: ", d.location))
+        }
+        return root
+    }
+    d.location
+}
+
+fn tool_project(a: *Arena, env: **u8, p: *Tool, location: *u8, offline: bool) -> *Project {
+    let root = project_directory(a, location)
+    if !absolute_prefix(root) { fatal(join(a, "cannot open tool directory ", location)) }
+    if p.owner != null && !equal(root, p.owner) { fatal(join(a, "recorded project has moved: ", p.owner)) }
+    if p.receipt != null && p.owner == null && !p.dep.git && !equal(root, p.dep.location) {
+        fatal(join(a, "recorded project has moved: ", p.dep.location))
+    }
+    let pr = new_project(a, env, offline)
+    pr.manifest = manifest_in(a, root, null)
+    pr.root = parse_manifest(a, root, pr.manifest)
+    pr.resolved = pr.manifest == null
+    if p.dep.name != null {
+        // Never search above a recorded project or re-resolve an alias as
+        // a standalone checkout. Its nested pins belong to the same lock.
+        if pr.manifest == null { fatal(join(a, "no project manifest in ", root)) }
+        let d = direct_dependency(pr, p.dep.name)
+        prepare_imports(pr)
+        p.owner = root
+        p.dep = *d
+        p.commit = if d.git { find_pin(pr.pins, d.name).commit } else { null }
+        pr.root = d.resolved
+        pr.manifest = pr.root.source
+    } else if p.dep.git { pr.root.checkout = root }
+    else { p.dep.location = root }
+    if pr.manifest == null && p.entry == null { fatal("expected project.jhp or --entry FILE") }
+    pr
+}
+
+// An explicit entry other than the package main is an independent
+// program. Do not accidentally give it the main program's resources.
+fn tool_source(a: *Arena, env: **u8, p: *Tool, location: *u8, offline: bool) -> *ToolSource {
+    let s = alloc_one(ToolSource, a)
+    p.version = null
+    if p.dep.name != null || file_kind(a, location) == DIRECTORY {
+        let pr = tool_project(a, env, p, location, offline)
+        s.project = pr
+        let pkg = pr.root
+        let root = pkg.dir
+        p.built = if p.entry == null { pkg.entry } else { p.entry }
+        s.path = tool_member(a, root, p.built, false)
+        if pr.manifest != null && s.path != null && equal(s.path, path_below(a, root, root, pkg.entry)) {
+            if p.name == null { p.name = pkg.name }
+            p.version = pkg.version
+            s.resources = pkg.resources
+        }
+    } else {
+        if p.entry != null || p.dep.git { fatal("--entry needs a project directory or Git URL") }
+        p.built = final_component(location)
+        let root = project_directory(a, dir_name(a, location))
+        if !absolute_prefix(root) { fatal(join(a, "cannot open source directory for ", location)) }
+        s.path = file_at(a, root, p.built)
+        p.dep.location = s.path
+        s.project = project_for(a, env, s.path, offline, null)
+    }
+    if !plain_text(p.dep.location) || !package_file(p.built) || !has_suffix(p.built, ".jhp") {
+        fatal("expected a .jhp source file inside the package")
+    }
+    if s.path == null || !regular_file(a, s.path) { fatal(join(a, "tool entry not found: ", p.built)) }
+    if p.name == null {
+        let file = final_component(p.built)
+        p.name = substring(a, file, length(file) - 4)
+    }
+    if !package_name(p.name) { fatal("invalid command name, use --name NAME") }
+    s
+}
+
+// Use the compiler's normal resolver and code generator. A project can
+// describe its data statically, but no build or CI program is run here.
+fn tool_compile(a: *Arena, s: *ToolSource, target: i64) -> *Buffer {
+    let opt = alloc_one(Options, a)
+    opt.project = s.project
+    opt.path = s.path
+    opt.target = target
+    opt.optimize = true
+    opt.offline = s.project.offline
+    let cc = alloc_one(COptions, a)
+    cc_generate(compile_sources(a, opt, cc, false), cc)
+}

@@ -16,7 +16,7 @@ jihoop doc --ko "증명 전술"
 영문 문서는 `--ko`를 빼고 읽으세요. 이전에 `JIHOOP_DOCS`로 한국어 문서
 위치를 지정했다면 `unset JIHOOP_DOCS`로 기본 설정을 복원할 수 있습니다.
 예제는 설치한
-`@std`, `@libjihoop` 라이브러리를 사용합니다. `jbuild build`나 `out/jihoop`으로
+`@std`, `@libjihoop` 라이브러리를 사용합니다. `./bootstrap/stage1`나 `out/jihoop`으로
 시작하는 명령은 저장소를 내려받은 디렉터리에서 실행하세요.
 
 ## 첫걸음
@@ -25,8 +25,12 @@ jihoop doc --ko "증명 전술"
 - [언어 가이드](language.md)에서 숫자 타입, 고정 배열, 유니온,
   함수 포인터, SIMD, 패턴과 컴파일 타임 실행을 익힙니다.
 - [모듈과 공개 범위](modules.md)에서 묶음 가져오기, 이름 공간, 지역 `open`, 시그니처, 매개변수화된 모듈과 비공개 필드를 다룹니다.
-- [프로젝트와 패키지](packages.md)에서 `jihoop.jihoop`, 로컬 및 Git 의존성,
-  `@std`, 잠금 파일과 오프라인 빌드를 다룹니다.
+- [프로젝트 선언](project.md)에서 `std.package`로 `project.jhp`를 작성합니다.
+- [프로젝트와 패키지](packages.md)에서 로컬 및 Git 의존성, `@std`, 잠금 파일과 오프라인 빌드를 다룹니다.
+- [스크립트](script.md)에서 파일을 실행하고 입력을 읽고 인자를 전달합니다.
+- [빌드와 CI](tasks.md)에서 Jihoop으로 반복할 작업을 정의합니다.
+- [Jihoop 프로그램 테스트하기](testing.md)에서 테스트를 작성하고 목록에서 골라 실행합니다.
+- [프로그램 설치와 배포 준비](tools.md)에서 소스로 명령을 빌드하고 실행에 필요한 파일을 설치합니다.
 
 ## jihoop 커널
 
@@ -48,7 +52,7 @@ jihoop doc --ko "증명 전술"
 - [중첩 재귀](nested.md)에서는 사용자가 정의한 컨테이너에 자식을 담는 트리를 접습니다.
 - [귀납적 귀납 타입](inductive.md)에서는 문맥과 문맥에 의존하는 항을 함께 정의합니다.
 
-[Jihoop Script 문서](https://jihoop-lang.github.io/jihoop-script/docs/ko/)와 [libmath 수학 라이브러리 문서](https://jihoop-lang.github.io/libmath/docs/ko/)는 각 프로젝트에서 관리합니다.
+[libmath 수학 라이브러리 문서](https://jihoop-lang.github.io/libmath/docs/ko/)는 해당 프로젝트에서 관리합니다.
 
 ## 컴파일러와 도구
 
@@ -74,7 +78,7 @@ jihoop doc --ko "증명 전술"
 | [callbacks](../../examples/callbacks.jhp) | `Result`의 성공과 실패를 처리할 함수 각각 지정하기 |
 | [switch](../../examples/modules/switch.jhp) | 색과 불 값에 같은 모듈 적용하기 |
 | [kernel.jhp](../../examples/kernel.jhp) | 계산 결과와 그 결과에 대한 증명을 의존쌍으로 묶기 |
-| [packages](../../examples/packages/jihoop.jihoop) | 로컬 라이브러리와 `@std`를 사용하는 앱 |
+| [packages](../../examples/packages/project.jhp) | 로컬 라이브러리와 `@std`를 사용하는 앱 |
 | [tree.jhp](../../examples/tree.jhp) | 스택에 직접 저장하는 재귀 합 타입 |
 | [choice.jhp](../../examples/choice.jhp) | 컴파일 타임과 런타임에 같은 함수 실행 |
 | [fibonacci.jhp](../../examples/fibonacci.jhp) | 상수 초기화 식에서의 재귀 |

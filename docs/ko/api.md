@@ -13,6 +13,16 @@
 `jihoop repl` 안에서는 `:doc sum`을 입력하세요. `jihoop doc --ko std`로
 인터넷 연결 없이 [공개 이름을 찾아볼 수 있습니다](compiler.md#터미널에서-문서-읽기).
 
+## 프로젝트 관리하기
+
+[std.package](project.md)로 프로젝트 정보를 선언하고 [std.testing](testing.md)으로
+예상 결과를 검사합니다. 네이티브 환경에서 명령을 실행하거나 프로그램을 빌드할 때는
+[std.task, std.build, std.ci](tasks.md)를 직접 가져오세요. 컴파일러도
+`std.file.write_new`로 기존 파일을 덮어쓰지 않고 새 파일을 만들고
+`std.path.executable_path`로 대상에 맞는 실행 파일 이름을 정합니다.
+`std.file.write_new_mode`의 네 번째 인수로 유닉스 권한을 지정할 수 있습니다.
+공개할 파일을 쓸 때는 `std.task.publish_file`을 사용하세요.
+
 ## 숫자나 글자를 한 줄씩 입력받기
 
 **프로그램 입력** 칸에 `42`를 넣고 **실행**을 누르면 `Ok(42)`가 나옵니다.
@@ -129,12 +139,47 @@ for row in lines(results) {
   된 구분자도 쓸 수 있습니다. 따옴표는 일반 문자처럼 취급합니다.
 - `words(s)`는 연속된 ASCII 공백을 건너뜁니다. `trim(s)`은 문자열 양 끝의
   ASCII 공백을 지웁니다.
+- `unicode_words(s)`는 줄 바꿈 없는 공백과 전각 공백을 포함해 유니코드
+  `White_Space` 문자로 단어를 나눕니다. 문장 부호는 그대로 둡니다.
 - `chars(s)`와 `split(s, "")`는 유니코드 스칼라 하나씩 돌려줍니다.
   잘못된 바이트도 하나씩 돌려줍니다. 글자와 결합 기호는 따로 나옵니다.
   `s` 자체에 `for`를 쓰면 바이트 단위로 읽습니다.
 - `index_of(s, part)`는 `Some(byteOffset)`이나 `None`을 돌려줍니다.
   빈 문자열의 시작 위치는 0입니다. 포함 여부나 시작과 끝만 확인하려면
   `contains`, `starts_with`, `ends_with`를 쓰세요. 빈 문자열은 셋 다 참입니다.
+- `collect(mem, parts)`는 `split(text, ",")` 같은 커서에 남은 조각을
+  변경 가능한 슬라이스에 모읍니다. 조각을 인덱스로 찾거나 순서를 바꿀 수
+  있습니다. 각 조각은 원본을 빌리며 기존 커서는 움직이지 않습니다.
+- `count(text, pattern)`은 겹치지 않는 일치 항목의 수를 셉니다. 빈 패턴은
+  `replace`와 마찬가지로 문자 사이와 양 끝에 일치합니다.
+- `repeat(mem, text, times)`는 문자열을 지정한 횟수만큼 반복해 아레나에
+  저장합니다. 횟수가 0 이하이면 빈 문자열을 반환합니다.
+- `join(mem, values, separator)`는 문자열 슬라이스의 각 항목 사이에 구분자를
+  넣어 `mem`에 복사합니다. 빈 문자열과 NUL 바이트는 그대로 유지하고,
+  빈 슬라이스에서는 `""`를 돌려줍니다. 예를 들어
+  `join(mem, ["a", "", "b"], ":")`의 결과는 `"a::b"`입니다.
+- `replace(mem, s, part, value)`는 왼쪽부터 겹치지 않는 `part`를 모두
+  `value`로 바꾼 결과를 아레나 `mem`에 복사합니다. `part`가 비어 있으면
+  양 끝과 `chars`가 돌려주는 조각 사이마다 `value`를 넣습니다.
+- `upper(mem, s)`와 `lower(mem, s)`는 유니코드 18 기본 규칙에 따라 대문자나
+  소문자로 바꾼 결과를 `mem`에 복사합니다. 시스템의 언어 설정과 관계없이
+  `upper(mem, "Straße")`는 `"STRASSE"`를, `lower(mem, "ΟΣ")`는 `"ος"`를
+  돌려줍니다. 중간에 있는 0과 잘못된 UTF-8 바이트는 그대로 둡니다.
+- `casefold(mem, text)`는 대소문자 구분 없이 비교할 수 있도록 유니코드 18의
+  기본 전체 케이스 폴딩 규칙을 적용합니다. `"Straße"`와 `"STRASSE"`는 모두
+  `"strasse"`가 되고 그리스어 소문자 시그마 두 형태는 `"σ"`가 됩니다.
+  중간에 있는 0과 잘못된 바이트를 보존하며 유니코드 정규화는 하지 않습니다.
+
+## JSON 읽기
+
+[`std.json`](../../lib/std/json.jhp)으로 문자열을 읽고 필드 값을 확인하세요.
+`json.decode(mem, source)`는 루트 값의 포인터를 반환합니다. 잘못된 입력이면
+널을 돌려줍니다. `json.field(root, "amount")`처럼 찾은 필드를 `json.as_int`에
+전달하면 `Option(i64)`를, `json.as_string`에 전달하면 `Option(str)`을
+얻습니다. 필드가 없거나 값이 JSON null이거나 타입이 맞지 않으면 `None`입니다.
+정수에는 소수점과 지수가 없어야 하며 부호 있는 64비트 범위에 들어야 합니다.
+문자열은 중간의 0 바이트를 포함해 디코딩한 바이트를 빌립니다.
+`json.encode_string(mem, s)`로 특수 문자를 이스케이프하고 따옴표를 붙이세요.
 
 ## 숫자, 바이트와 네이티브 코드
 
@@ -143,6 +188,10 @@ for row in lines(results) {
 - [`std.file.read`](../../lib/std/file.jhp)는 일반 파일을 지정한 바이트
   한도 안에서 아레나에 읽고 오류가 나면 널을 반환합니다. 이진 데이터에는
   버퍼의 `len`을 쓰세요. 끝에 덧붙인 0 바이트는 길이에 포함되지 않습니다.
+- `std.file.read_stream(mem, fd, limit)`는 표준 입력(`0`)처럼 이미 열린
+  디스크립터에서 끝까지 읽고 디스크립터를 열어 둡니다. 중간의 0과 줄바꿈을
+  보존합니다. 오류가 나거나 한도를 넘으면 널을 반환합니다. 한도 초과 여부를
+  확인할 때 한도를 넘긴 첫 바이트까지 읽습니다.
 - [`std.utf8.decode`](../../lib/std/utf8.jhp)는 포인터와 바이트 수를 받아
   유니코드 스칼라 하나를 읽습니다. 잘못된 입력은 `valid = false`, U+FFFD,
   너비 1로 보고합니다. 빈 입력의 너비는 0입니다.
@@ -158,6 +207,10 @@ for row in lines(results) {
 
 - [프로세스와 경로](targets.md#네이티브-프로세스와-경로)에서 `std.process`, `std.path`,
   `std.time`과 `std.env.with_value` 사용법을 설명합니다.
+- `std.path.file_uri(mem, path)`는 언어 서버에 보낼 절대 경로를 퍼센트 인코딩합니다.
+  `std.path.file_path(mem, uri)`는 로컬 파일 URI를 경로로 되돌립니다. 이스케이프나
+  UTF-8이 잘못됐거나 호스트가 원격이면 null을 돌려줍니다. 두 함수 모두 널로
+  끝나는 문자열을 받아 결과를 `mem`에 할당합니다.
 - [`std.sha256.hex`](../../lib/std/sha256.jhp)는 `[65]u8`에 소문자 16진수 64자리와
   마지막 널 바이트를 기록합니다.
 
@@ -220,6 +273,13 @@ fn main() {
   슬라이스 키는 바이트를 빌리므로 제거할 때까지 보관하고 바꾸지 마세요.
   수명이 짧은 키는 `slice.clone`으로 복사하세요.
   모델과 가정은 [탐색·확장·삭제 증명](pcc.md)을 참고하세요.
+- [`std.counter`](../../lib/std/counter.jhp)는 문자열 키별로 정수를 더합니다.
+  `let counts = counter.new(mem)`으로 시작해 단어마다
+  `counter.add(counts, word, 1)`을 호출하세요. 새 키는 아레나에 복사합니다.
+  `counter.items(counts)`는 처음 나온 순서대로 행을 빌려 줍니다. 다음에
+  값을 더하기 전까지 유효합니다. `counter.ranked(counts)`는 합계가 큰 순서로
+  정렬한 복사본을 반환합니다. 동점이면 처음 나온 순서를 유지합니다.
+  각 행에는 `name`, `count`, 0부터 시작하는 삽입 순서 `index`가 있습니다.
 
 컬렉션의 관리 필드는 읽기 전용으로 다루세요. 아레나를 초기화하거나 해제하면
 컬렉션과 빌린 저장 공간이 모두 무효가 됩니다. 범용 맵과 힙 정렬은 검증된

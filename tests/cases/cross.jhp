@@ -1,0 +1,217 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { machine, isolated, silent, diagnostic, bounds_traps, division_traps }
+import "../../testing/targets.jhp" { NAMES, LEVELS, Target, target, runner, compile, execute, verify, slice_bounds }
+import "../../testing/assembly.jhp" as assembly
+import "../../testing/native_os.jhp" as os
+import "../../testing/optimizer.jhp" { generated }
+import "../../testing/cross_hosts.jhp" { matrix }
+import "../../testing/samples.jhp" { Program, programs }
+import std.testing { project_dir }
+import std.text { contains, join, repeat }
+import std.string { to_c }
+import std.vec
+import libjihoop.platform { os_file_info }
+
+struct Invalid { expression: str, message: str }
+
+// Reject unavailable syscalls, targets and Wasm host calls
+pub fn test_invalid(ctx: *Context) {
+    let invalid = diagnostic(ctx, [ctx.compiler, "check", "--target", "invalid", "a.jhp"])
+    expect(contains(invalid, "unknown target"))
+    let run = diagnostic(ctx, [ctx.compiler, "run", "--target", "wasm32", "a.jhp"])
+    expect(contains(run, "native host target"))
+    let source = format(ctx.mem, f"{ctx.tmp}/invalid.jhp")
+    for sample in [
+        Invalid { expression: "syscall(1)", message: "syscall is unavailable on wasm32" },
+        Invalid { expression: "wasi_fd_write(1)", message: "wrong number of arguments" },
+        Invalid { expression: "comptime wasm_memory_grow(1)", message: "host calls are unavailable in comptime" },
+    ] {
+        replace_file(ctx, source, format(ctx.mem, f"fn main() {{ {sample.expression} }}"))
+        let report = diagnostic(ctx, [ctx.compiler, "check", "--target", "wasm32", source])
+        expect(contains(report, sample.message))
+    }
+}
+
+// Check ranges and traps on all three targets at both optimization levels
+pub fn test_slices(ctx: *Context) {
+    for host in NAMES { slice_bounds(ctx, host) }
+}
+
+// Compare verified search to a scan through length 257 on all targets
+pub fn test_search(ctx: *Context) {
+    for host in NAMES {
+        let image = format(ctx.mem, f"{ctx.tmp}/search-{host}")
+        for opt in LEVELS {
+            let t = target(ctx, host, [opt])
+            for source in ["examples/verified_search.jhp", "tests/search_values.jhp"] {
+                compile(ctx, t, source, image)
+                silent(ctx, arguments(ctx, t.engine, [image]))
+            }
+        }
+    }
+}
+
+// Print and check source on all hosts, preserving Linux access bits
+pub fn test_format(ctx: *Context) {
+    let input: str = "fn main()->i64{\nlet x=[20,22]\nx[0]+x[1]\n}"
+    let expected: str = "fn main() -> i64 {\n    let x = [20, 22]\n    x[0] + x[1]\n}\n"
+    var child = isolated(ctx)
+    for host in NAMES {
+        let folder = if host == "wasm32" { project_dir(ctx) } else { ctx.tmp }
+        let file = format(ctx.mem, f"{folder}/source-{host}.jhp")
+        write(ctx, file, input)
+        var compiler = ctx.compiler
+        if host != machine() {
+            compiler = format(ctx.mem, f"{folder}/formatter-{host}")
+            silent(ctx, [ctx.compiler, "build", "--target", host, "compiler/main.jhp", "-o", compiler])
+        }
+        let fmt = arguments(ctx, runner(ctx, host, true), [compiler, "fmt"])
+        execute(ctx, arguments(ctx, fmt, [file]), 0, expected)
+        let check = arguments(ctx, fmt, ["--check", file])
+        execute(ctx, check, 1, format(ctx.mem, f"{file}\n"))
+        let save = arguments(ctx, fmt, ["--write", file])
+        if host == "wasm32" {
+            expect_command(&child, save, 1, exact(""), includes("requires a native host"))
+            expect_equal(read(ctx, file), input)
+        } else {
+            let path = to_c(ctx.mem, file)
+            let mode = os_file_info(path, false).mode
+            silent(ctx, save)
+            expect_equal(os_file_info(path, false).mode, mode)
+            expect_equal(read(ctx, file), expected)
+            silent(ctx, check)
+            execute(ctx, [ctx.compiler, "run", file], 42, "")
+        }
+    }
+}
+
+fn dispatch(ctx: *Context, host: str, checker: str) {
+    let image = format(ctx.mem, f"{ctx.tmp}/proof-{host}")
+    let plain = format(ctx.mem, f"{image}-plain")
+    let engine = runner(ctx, host, false)
+    let source: str = "examples/pcc_slice.jhp"
+    silent(ctx, [ctx.compiler, "build", "-O3", "--pcc", "--target", host, source, "-o", image])
+    silent(ctx, [ctx.compiler, "build", "-O3", "--target", host, source, "-o", plain])
+    for path in [image, plain] {
+        let words = vec.new(str, ctx.mem)
+        vec.append(words, engine)
+        vec.push(words, path)
+        for n in [1, 2, 255, 256, 257, 512] {
+            while words.len < engine.len + n { vec.push(words, "x") }
+            let code = if n == 1 { 0 } else { (40 + 3 * n) % 256 }
+            execute(ctx, vec.view(words), code, "")
+        }
+    }
+    execute(ctx, [checker, image], 0,
+        "checked executable\nchecked control flow: 256 residue classes with signed argument ranges\n")
+    let data = read(ctx, image)
+    let start = if host == "wasm32" { 181 } else { 156 }
+    let pos = start + 257
+    expect(data.len > pos && data[pos] == 43)
+    replace_file(ctx, image, join(ctx.mem, [str(data[..pos]), "\0", str(data[pos + 1..])], ""))
+    expect(contains(diagnostic(ctx, [checker, image]), "executable does not match checked Core"))
+}
+
+// Compare checked and ordinary argument dispatch around 256 on all targets
+pub fn test_pcc(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    for host in NAMES { dispatch(ctx, host, checker) }
+}
+
+// Preserve integer traps and bounds checks on every target
+pub fn test_traps(ctx: *Context) {
+    let division = format(ctx.mem, f"{ctx.tmp}/division.jhp")
+    write(ctx, division, `fn main(argc: i64) -> i64 {
+    let min = -9223372036854775808
+    if argc == 1 { let a = 42 / (argc - 1) }
+    if argc == 2 { let b = 42 % 0 }
+    if argc == 3 { let c = min / (2 - argc) }
+    if argc == 4 { let d = min % -1 }
+    42
+}`)
+    let bounds = format(ctx.mem, f"{ctx.tmp}/bounds.jhp")
+    write(ctx, bounds, `fn main(argc: i64) -> i64 {
+    let a = [0, 42]
+    if argc == 1 { return a[argc] }
+    if argc == 2 { let bad = a[argc] }
+    if argc == 3 { let bad = a[2 - argc] }
+    if argc == 4 { let bad = (42 as u64) / ((argc - 4) as u64) }
+    42
+}`)
+    var child = isolated(ctx)
+    for host in NAMES {
+        let binary = format(ctx.mem, f"{ctx.tmp}/trap-{host}")
+        let command = arguments(ctx, runner(ctx, host, false), [binary])
+        silent(ctx, [ctx.compiler, "build", "-O3", "--target", host, division, "-o", binary])
+        execute(ctx, arguments(ctx, command, ["a", "b", "c", "d"]), 42, "")
+        division_traps(&child, command, host, 0, 4)
+        for opt in LEVELS {
+            silent(ctx, [ctx.compiler, "build", opt, "--target", host, bounds, "-o", binary])
+            execute(ctx, command, 42, "")
+            bounds_traps(&child, command, host, 1, 3)
+            division_traps(&child, command, host, 3, 4)
+        }
+    }
+}
+
+fn check_program(ctx: *Context, t: Target, binary: str, row: Program) {
+    compile(ctx, t, row.source, binary)
+    verify(ctx, binary, t.name)
+    let words = arguments(ctx, t.engine, arguments(ctx, [binary], row.args))
+    execute(ctx, words, row.status, row.stdout)
+}
+
+fn examples(ctx: *Context, opts: []str, large_inputs: bool) {
+    let rows = programs(ctx.mem)
+    let vectors = generated(ctx, large_inputs)
+    let large = format(ctx.mem, f"{ctx.tmp}/large.jhp")
+    let body = repeat(ctx.mem, "x += 1\n", 2400)
+    write(ctx, large, join(ctx.mem, ["fn main(argc: i64) -> i64 {\nvar x = 42\nif argc == 1 {\n",
+                body, "x -= 2400\n}\nx\n}"], ""))
+    let layout = format(ctx.mem, f"{ctx.tmp}/layout.jhp")
+    write(ctx, layout, "include \"arch.jhp\"\nfn main() -> i64 { size_of(*u8) + arch() }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/arch.jhp"), "fn arch() -> i64 { 1 }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/arch.aarch64.jhp"), "fn arch() -> i64 { 2 }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/arch.wasm32.jhp"), "fn arch() -> i64 { 3 }")
+    let empty = zeroed([]str)
+    let skip: [1]str = ["skip"]
+    var child = isolated(ctx)
+    for name in NAMES {
+        let t = target(ctx, name, opts)
+        let binary = format(ctx.mem, f"{ctx.tmp}/program-{name}")
+        if name == "wasm32" {
+            compile(ctx, t, "tests/file_info.jhp", binary)
+            silent(ctx, arguments(ctx, runner(ctx, name, true), [binary]))
+        } else {
+            assembly.native(ctx, t)
+            for source in ["threads", "terminal", "directory", "file_info", "socket"] {
+                os.native(ctx, t, source)
+            }
+        }
+        for row in rows { check_program(ctx, t, binary, row) }
+        let status = if name == "x86_64" { 9 } else if name == "aarch64" { 10 } else { 7 }
+        for row in [
+            Program { id: "large", source: large, args: empty, status: 42, stdout: "" },
+            Program { id: "skip", source: large, args: skip[..], status: 42, stdout: "" },
+            Program { id: "layout", source: layout, args: empty, status, stdout: "" },
+        ] { check_program(ctx, t, binary, row) }
+        for row in vectors { check_program(ctx, t, binary, row) }
+        compile(ctx, t, "tests/arena.jhp", binary)
+        let command = arguments(ctx, t.engine, [binary, "x", "x", "x"])
+        expect_command(&child, command, 1, exact(""), includes("invalid array length"))
+        expect_command(&child, arguments(ctx, command, ["x"]), 1, exact(""), includes("invalid array length"))
+        println(name, "passed", rows.len + vectors.len + 3, "runs including target layout and arithmetic")
+    }
+}
+
+// Run all programs, OS fixtures and vectors on three architectures
+pub fn test_programs(ctx: *Context) = examples(ctx, zeroed([]str), false)
+
+// Repeat the target runs with -O3 and larger vector inputs
+pub fn test_optimized(ctx: *Context) = examples(ctx, ["-O3"], true)
+
+// Match all nine compiler images, diagnostics and package behavior
+pub fn test_hosts(ctx: *Context) = matrix(ctx, zeroed([]str))
+
+// Reproduce all nine optimized compiler images and x86 vectors
+pub fn test_optimized_hosts(ctx: *Context) = matrix(ctx, ["-O3"])

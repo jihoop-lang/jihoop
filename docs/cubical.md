@@ -490,7 +490,7 @@ shows why `via` retains two transports along `refl(B)` for an abstract
 base. One comes from composing the projected value in `B` and the other
 from lifting it along the reversed Glue line.
 
-Run `jbuild test cube-glue-transport` to replay the unexpanded
+Run `out/jihoop test cube-glue-transport` to replay the unexpanded
 compositions with `jproof`. The checker compares the inside of a square
 where a prescribed side meets a spanning face. Reassembling the wrong
 local preimage fails even when its forward image agrees.

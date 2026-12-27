@@ -5,7 +5,7 @@ installing the compiler, source tree or an SMT solver. Build both tools
 from the repository to try [the example](../examples/pcc.jhp).
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check -O3 --core-proof out/demo.jpc examples/pcc.jhp
 out/jproof out/demo.jpc --show
 out/jihoop build -O3 --pcc examples/pcc.jhp -o out/demo
@@ -77,7 +77,7 @@ or guarantee about ordinary builds. Run it explicitly before execution.
 the result is 3 + 6 + 6 = 15. At `-O3` the recursive function becomes a loop.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
 out/jproof out/flow.jpc --show
 out/jihoop build -O3 --pcc examples/pcc_flow.jhp -o out/flow
@@ -164,7 +164,7 @@ Use `--inductive` for a counter that may cross many byte boundaries.
 For three arguments including the program name the exit status is 32.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check -O3 --inductive --core-proof out/count.jpc examples/pcc_induction.jhp
 out/jproof out/count.jpc --show
 out/jihoop build -O3 --pcc --inductive examples/pcc_induction.jhp -o out/count
@@ -217,7 +217,7 @@ every 64-bit input, even when the running total wraps.
 out/jihoop check -O3 --inductive --core-proof out/sum.jpc examples/pcc_sum.jhp
 out/jproof out/sum.jpc --show
 out/jproof out/sum.jpc examples/pcc_sum.jhp
-jbuild test quadratic-pcc quadratic-errors quadratic-replay
+jihoop test quadratic_pcc quadratic_errors quadratic_replay
 ```
 
 Both helpers have base 0, first difference 1 and second difference 1.
@@ -286,8 +286,8 @@ out/jihoop check --offline proof/theorems/avl_minimum.jhp
 out/jihoop check --offline proof/theorems/balanced_sets.jhp
 out/jihoop check --offline proof/theorems/rb_top_correct.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
-jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors rb-top-errors
+jihoop test structural_theorems tree_insertion tree_query tree_errors flow_proof
+jihoop test tree_edits tree_edit_errors avl_delete_errors rb_delete_errors rb_top_errors
 ```
 
 [The balance model](../proof/theorems/balance.jhp) indexes AVL trees by
@@ -393,12 +393,12 @@ roots, 6 and 4 respectively, with the same keys.
 
 ## Relate mutable Core to the tree models
 
-Run `jbuild test tree-layers delete-layers pointer-refinement` to check the mutable
+Run `jihoop test tree_layers delete_layers pointer_refinement` to check the mutable
 [standard library](../lib/std/verified/balanced.jhp) against these models.
-The [Core interpreter](../testing/tree_core.jhps) reads unoptimized
+The [Core interpreter](../testing/tree_core.jhp) reads unoptimized
 `emit-core` output. It runs one lookup iteration on an empty tree and
 on every comparison outcome at a node. A back edge must keep the same
-query and select a strict child. The [test](../testing/tree_layers.jhps)
+query and select a strict child. The [test](../testing/tree_layers.jhp)
 uses the observed branches to construct the recursive lookup function.
 The kernel proves that function agrees with a full traversal of every
 ordered tree, with no height limit.
@@ -412,7 +412,7 @@ At AVL height `n` the leaf count lies between `F(n+2)` and `2^n`, where
 `F` is the Fibonacci sequence starting with 0 and 1. In a red-black
 tree of black height `n`, ordinary height lies between `n` and `2n`,
 and the leaf count between `2^n` and `3^n`.
-Run `jbuild test tree-cost tree-cost-errors` to check the bounds and
+Run `jihoop test tree_cost tree_cost_errors` to check the bounds and
 examples against the observed Core branches.
 
 For insertion, the interpreter exposes the nodes involved in one update
@@ -429,7 +429,7 @@ black root. The kernel checks the resulting shapes and the in-order
 sequence across repairs. [Five equations](../proof/theorems/transitions.jhp)
 link the case expressions to `insertA` and `insertB`.
 
-For [AVL deletion](../testing/tree_delete.jhps), 34 cases cover the empty
+For [AVL deletion](../testing/tree_delete.jhp), 34 cases cover the empty
 tree, unlinking a root with at most one child, both recursive directions,
 successor replacement and all repairs after a child shrinks. The
 interpreter checks one iteration of `minimum` with and without a left
@@ -438,10 +438,10 @@ key. With two live children, `avl_erase` must store this key and remove
 it from the right subtree. The [layer equations](../proof/theorems/avl_layers.jhp)
 connect that operation to indexed extraction on an ordered tree.
 The recursive call still assumes the corresponding indexed result.
-`jbuild test delete-frames` checks changes to the selected key, recursive
+`jihoop test delete_frames` checks changes to the selected key, recursive
 operation, loop and retained nodes.
 
-For [top-down red-black deletion](../testing/rb_delete.jhps), 35 cases
+For [top-down red-black deletion](../testing/rb_delete.jhp), 35 cases
 cover the public guard and root recoloring, the final leaf, both possible
 returns from a red root and all direct, loan and merge descents. The interpreter records
 the selected subtree **after** any rotations, together with the key
@@ -453,7 +453,7 @@ The [layer equations](../proof/theorems/rb_layers.jhp) determine the
 return type from the observed child, including the temporary right red
 link. The kernel checks the child, key and final shape against the
 top-down plan. The initial guard also reuses the lookup proof.
-`jbuild test rb-layer-errors rb-frame-errors` exercises rejected changes
+`jihoop test rb_layer_errors rb_frame_errors` exercises rejected changes
 to the Core, including a skipped recursive call and stale heights.
 
 These checks trust the interpretation of Core instructions and field
@@ -478,13 +478,13 @@ the keys, link shape and colors read from the actual heap. Deletion
 uses `deleteAVL` and the top-down `eraseTop` so the kernel can compare
 the exact shape. The 974 AVL and 240 red-black cases for each operation
 cover every occupied rank and every gap on valid inputs through eight
-nodes. Run `jbuild test pointer-refinement` to check the batches and
+nodes. Run `jihoop test pointer_refinement` to check the batches and
 the tampered key and color examples. A kernel proof of complete mutable
 updates from machine semantics remains open.
 
 ## Hash maps with arbitrary finite probe routes
 
-Run `jbuild test hash-probe hash-probe-errors`. The
+Run `jihoop test hash_probe hash_probe_errors`. The
 [probe model](../proof/theorems/hash_probe.jhp) gives every key its own
 finite route through one shared array of slots. Distinct natural number
 tags stand for distinct keys and values. Routes may be empty or repeat
@@ -515,8 +515,8 @@ from an empty table and assumes the bound on the home function.
 The library's [Map](../lib/std/verified/hashmap.jhp) still has four
 slots.
 
-Run `jbuild test hash-core hash-core-errors hash-core-frames` for the
-connection to the implementation. The [Core interpreter](../testing/hash_core.jhps)
+Run `jihoop test hash_core hash_core_errors hash_core_frames` for the
+connection to the implementation. The [Core interpreter](../testing/hash_core.jhp)
 checks the bucket mask and uses its independently replayed VC contract
 for the home range and wrap. It interprets four loop entries, 320 body
 cases and 20 exits from `emit-core -O0`. Each body case fixes one
@@ -552,9 +552,9 @@ an initially empty destination with enough capacity and complete probe
 routes. The two arrays can use different homes and sizes. [`growReady`](../proof/theorems/hash_growth.jhp)
 proves that starting with eight slots or doubling leaves room for a
 new entry. `growAndPut` then agrees with an ordinary dictionary update.
-Run `jbuild test hash-growth hash-growth-errors programs/hashmap`.
+Run `jihoop test hash_growth hash_growth_errors programs/hashmap`.
 
-Run `jbuild test hash-shift hash-shift-errors` for
+Run `jihoop test hash_shift hash_shift_errors` for
 [backward-shift deletion](../proof/theorems/hash_delete.jhp).
 `shiftDelete` assumes a legal array without tombstones. A nonempty
 inventory must have a free slot. Each address starts a simple turn
@@ -574,10 +574,10 @@ stale value there until the loop clears the final slot. The result
 again has no tombstones and agrees with dictionary deletion, including
 the success flag and the zero-count shortcut.
 
-Run `jbuild test hash-dynamic-core hash-dynamic-frames` to connect the
+Run `jihoop test hash_dynamic_core hash_dynamic_frames` to connect the
 model to the `i64` key and two-word value specialization in
 [`tests/hashmap.jhp`](../tests/hashmap.jhp). The
-[Core interpreter](../testing/hash_dynamic.jhps) executes each branch
+[Core interpreter](../testing/hash_dynamic.jhp) executes each branch
 of lookup, insertion and deletion and one step of each loop at `-O0`.
 It checks callback arguments, 40-byte entry copies, the insertion
 destination after growth, the new hole after a move and count updates.
@@ -602,7 +602,7 @@ slot in every allocated table. The theorem assumes `Configured` layouts
 at every level, with complete cyclic routes, correct offsets, growth to
 eight slots then doubling, and a policy that grows before the last vacancy
 is filled. Real machines can exhaust memory or run out of address space.
-Run `jbuild test hash-history hash-history-errors` for the proofs and a
+Run `jihoop test hash_history hash_history_errors` for the proofs and a
 collision crossing the end of the initial eight-slot array.
 
 The functional theorems assume complete routes and a valid initial count.

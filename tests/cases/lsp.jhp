@@ -1,0 +1,1240 @@
+import "../../testing/lsp.jhp" as l
+import "../../testing/cli.jhp" { absent, failure }
+import "../lsp.jhp" as native
+import std.build { mkdir }
+import std.json as json
+import std.task { Context, cd, read, unset_env, write }
+import std.testing { expect, expect_equal, expect_input, exact, includes }
+import std.text { contains, ends_with, join, replace, starts_with }
+
+struct Example { line: str, expected: str }
+
+// Decode escaped keys and surrogate pairs and reject broken JSON.
+pub fn test_strings() -> i64 { native.strings() }
+
+// Round trip file URIs and convert UTF-8 or UTF-16 positions across CRLF.
+pub fn test_positions() -> i64 { native.positions() }
+
+// Refuse duplicate lengths, oversize bodies and truncated frames.
+pub fn test_headers(ctx: *Context) {
+    for input in [
+        "Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+        "Content-Length: 33554433\r\n\r\n",
+        "Content-Length: 30\r\n\r\n{}",
+    ] {
+        expect_input(ctx, [ctx.compiler, "lsp"], input, 1, exact(""), includes("Invalid or truncated"))
+    }
+}
+
+// Parse partial writes, preserve string IDs and reject requests outside the session.
+pub fn test_lifecycle(ctx: *Context) {
+    let c = l.client(ctx)
+    l.request(c, "0", "shutdown", "null")
+    l.frame(c, "[")
+    l.initialize(c, "utf-16", false)
+    l.request(c, `"한\"글"`, "unknown", "null")
+    l.initialize(c, "utf-16", false)
+    l.request(c, "4", "shutdown", "null")
+    l.request(c, "5", "workspace/symbol", "null")
+    l.request(c, "", "exit", "null")
+    l.exchange(c)
+    let msgs = c.replies
+    expect_equal(msgs.len, 7)
+    expect_equal(l.error(c, 0), -32002)
+    expect_equal(l.integer(l.field(msgs[1], "error"), "code"), -32700)
+    let caps = l.field(l.field(msgs[2], "result"), "capabilities")
+    expect_equal(l.integer(l.field(caps, "textDocumentSync"), "change"), 2)
+    expect_equal(l.text(msgs[3], "id"), "한\"글")
+    expect_equal(l.integer(l.field(msgs[3], "error"), "code"), -32601)
+    expect_equal(l.integer(l.field(msgs[4], "error"), "code"), -32600)
+    expect_equal(l.result(c, 4).kind, json.NIL)
+    expect_equal(l.error(c, 5), -32600)
+    l.partial_writes(ctx)
+}
+
+// Apply sequential UTF-16 edits atomically, skip stale versions and clear diagnostics.
+pub fn test_editing(ctx: *Context) {
+    let file = l.uri(ctx, "한 #.jhp")
+    let line: str = "fn main() { let x = \"😀\"; bad() }\r\n"
+    let at = l.index(line, "bad") + 1
+    let emoji = l.index(line, "😀")
+    let c = l.session(ctx)
+    l.open(c, file, line)
+    l.change(c, file, 2, [l.edit(c, l.span(0, 0, 0), " "), l.edit(c, l.span(0, emoji + 2, emoji + 2), "x")])
+    l.change(c, file, 3, [l.edit(c, l.span(0, at, at + 3), "main"), l.edit(c, l.span(0, at + 4, at + 6), "()")])
+    l.replace(c, file, 2, "bad")
+    l.replace(c, file, 4, "fn main() {}")
+    l.close(c, file)
+    l.query(c, 1, "hover", file, 0, 3)
+    l.run(c)
+    l.counts(c, file, [1, 0, 0, 0])
+    expect_equal(l.range(l.diagnostic(c, file, 0)), l.span(0, at, at + 3))
+    let ds = l.diagnostics(c, file)
+    expect_equal(l.integer(ds[1], "version"), 3)
+    expect_equal(l.integer(ds[2], "version"), 4)
+    expect_equal(l.result(c, 1).kind, json.NIL)
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/한 #.jhp"))
+
+    let bytes = l.start(ctx, "utf-8", false)
+    l.open(bytes, file, line)
+    l.run(bytes)
+    expect_equal(l.range(l.diagnostic(bytes, file, 0)).start, at + 2)
+}
+
+// Offer a versioned UTF-16 replacement at the typo and clear it after editing.
+pub fn test_spelling_action(ctx: *Context) {
+    let file = l.uri(ctx, "한 #.jhp")
+    let line: str = "    let icon = \"😀\"; let score = 42; scroe"
+    let text = join(ctx.mem, ["fn main() {\r\n", line, "\r\n}\r\n"], "")
+    let at = l.index(line, "scroe") + 1
+    let word = l.span(1, at, at + 5)
+    let cursor = l.span(1, at + 2, at + 2)
+    let c = l.start(ctx, "utf-16", true)
+    l.open_at(c, file, text, 7)
+    l.filtered_actions(c, 1, file, cursor, "[\"quickfix\"]")
+    l.filtered_actions(c, 2, file, word, "[\"source\"]")
+    l.actions(c, 3, file, l.span(1, 0, at))
+    l.actions_at(c, 4, file, cursor, 6)
+    l.actions(c, 5, file, word)
+    l.change(c, file, 8, [l.edit(c, word, "score")])
+    l.actions(c, 6, file, word)
+    l.run(c)
+    let caps = l.field(l.field(c.replies[0], "result"), "capabilities")
+    expect(json.enabled(caps, "codeActionProvider"))
+    l.counts(c, file, [1, 0])
+    let ds = l.diagnostics(c, file)
+    expect_equal(l.integer(ds[1], "version"), 8)
+    let fix = l.item(l.result(c, 1), 0)
+    expect_equal(l.text(fix, "title"), "Change 'scroe' to 'score'")
+    expect_equal(l.text(fix, "kind"), "quickfix")
+    expect(l.same(l.field(fix, "diagnostics"), l.field(ds[0], "diagnostics")))
+    expect_equal(l.range(l.diagnostic(c, file, 0)), word)
+    l.versioned_fix(c, 1, file, 7, word, "score")
+    expect_equal(l.count(l.result(c, 5)), 1)
+    expect(l.same(l.item(l.result(c, 5), 0), fix))
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/한 #.jhp"))
+    for id in [2, 3, 4, 6] { expect_equal(l.count(l.result(c, id)), 0) }
+}
+
+// Change a declaration or comparison using UTF-8 workspace edits.
+pub fn test_write_actions(ctx: *Context) {
+    let file = l.uri(ctx, "counter.jhp")
+    let line: str = "    let icon = \"🌱\"; let score = 0"
+    let at = l.index(line, "let score") + 3
+    let text = join(ctx.mem, ["fn main() {\n", line, "\n    score += 1\n    if score = 1 {}\n}"], "")
+    let binding = l.span(1, at, at + 3)
+    let update = l.span(2, 10, 12)
+    let compare = l.span(3, 13, 14)
+    let c = l.start(ctx, "utf-8", false)
+    l.open(c, file, text)
+    l.actions(c, 1, file, update)
+    l.actions(c, 2, file, binding)
+    l.change(c, file, 2, [l.edit(c, binding, "var")])
+    l.actions(c, 3, file, compare)
+    l.change(c, file, 3, [l.edit(c, compare, "==")])
+    l.actions(c, 4, file, compare)
+    l.run(c)
+    l.counts(c, file, [1, 1, 0])
+    expect_equal(l.range(l.diagnostic(c, file, 0)), update)
+    expect_equal(l.range(l.diagnostic(c, file, 1)), compare)
+    l.fix(c, 1, file, binding, "var")
+    l.fix(c, 3, file, compare, "==")
+    for id in [2, 4] { expect_equal(l.count(l.result(c, id)), 0) }
+}
+
+// Skip ambiguous names, parameters and imported errors and reject malformed requests.
+pub fn test_safe_actions(ctx: *Context) {
+    let file = l.uri(ctx, "main.jhp")
+    let lib = format(ctx.mem, f"{ctx.tmp}/lib.jhp")
+    let code: str = "pub fn get(count: i64) -> i64 { cont }"
+    write(ctx, lib, code)
+    let whole = l.span(0, 0, 100)
+    let c = l.session(ctx)
+    l.open(c, file, "import \"lib.jhp\" as lib")
+    l.actions(c, 1, file, whole)
+    l.replace(c, file, 2, "fn main() { let cost = 1; let cold = 2; colt }")
+    l.actions(c, 2, file, whole)
+    l.replace(c, file, 3, "fn f(n: i64) { n += 1 }")
+    l.actions(c, 3, file, whole)
+    l.actions(c, 4, file, l.span(0, 2, 1))
+    l.filtered_actions(c, 5, file, whole, "\"quickfix\"")
+    l.run(c)
+    expect(contains(l.text(l.diagnostic(c, file, 0), "message"), "Did you mean 'count'?"))
+    expect_equal(read(ctx, lib), code)
+    expect(contains(l.text(l.diagnostic(c, file, 1), "message"), "unknown name colt"))
+    expect(contains(l.text(l.diagnostic(c, file, 2), "message"), "read-only"))
+    for id in [1, 2, 3] { expect_equal(l.count(l.result(c, id)), 0) }
+    for id in [4, 5] { expect_equal(l.error(c, id), -32602) }
+}
+
+// Replace a misspelled proof term and recheck it in the current document version.
+pub fn test_proof_action(ctx: *Context) {
+    let file = l.uri(ctx, "proof.jhp")
+    let claim: str = "theorem same(x: Bool) -> Path(Bool, filp(x), !x) { refl }"
+    let text = join(ctx.mem, ["def flip(x: Bool) -> Bool { !x }\n", claim], "")
+    let at = l.index(claim, "filp")
+    let name = l.span(1, at, at + 4)
+    let c = l.session(ctx)
+    l.open(c, file, "")
+    l.replace(c, file, 3, text)
+    l.actions_at(c, 1, file, name, 1)
+    l.actions_at(c, 2, file, name, 3)
+    l.change(c, file, 4, [l.edit(c, name, "flip")])
+    l.run(c)
+    expect(contains(l.text(l.diagnostic(c, file, 1), "message"), "unknown cubical name filp"))
+    expect_equal(l.count(l.field(l.diagnostics(c, file)[2], "diagnostics")), 0)
+    expect_equal(l.count(l.result(c, 1)), 0)
+    l.fix(c, 2, file, name, "flip")
+}
+
+// Follow selective and qualified imports, unsaved dependencies and close-to-disk fallback.
+pub fn test_imports(ctx: *Context) {
+    let lib = l.uri(ctx, "math.jhp")
+    let entry = l.uri(ctx, "main.jhp")
+    let saved: str = "pub fn old() -> i64 { 42 }\n"
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/math.jhp"), saved)
+    let code: str = "import \"math.jhp\" as m\nimport \"math.jhp\" { add as sum }\nfn main() { sum(1, m.add(2, 3)) }\n"
+    let contents: str = "// Adds two numbers.\npub fn add(a: i64, b: i64) -> i64 { a + b }\nfn secret() {}"
+    let c = l.session(ctx)
+    l.open(c, lib, contents)
+    l.open(c, entry, code)
+    l.query(c, 1, "definition", entry, 2, 13)
+    l.query(c, 2, "hover", entry, 2, 22)
+    l.query(c, 3, "completion", entry, 2, 21)
+    l.query(c, 4, "definition", entry, 0, 10)
+    l.references(c, 5, lib, 1, 8)
+    l.rename(c, 6, lib, 1, 8, "combine")
+    l.replace(c, lib, 2, saved)
+    l.replace(c, lib, 3, contents)
+    l.close(c, lib)
+    l.run(c)
+    l.location(l.result(c, 1), lib, l.span(1, 7, 10))
+    expect(contains(l.hover(c, 2), "Adds two numbers."))
+    l.strings(l.result(c, 3), "label", ["add"])
+    expect_equal(l.text(l.result(c, 4), "uri"), lib)
+    let uses = l.result(c, 5)
+    let offsets = [20, 27, 12, 21]
+    var found = 0
+    var declarations = 0
+    for i in 0..l.count(uses) {
+        let ref = l.item(uses, i)
+        if l.text(ref, "uri") == entry {
+            expect_equal(l.range(ref).start, offsets[found])
+            found += 1
+        } else {
+            l.location(ref, lib, l.span(1, 7, 10))
+            declarations += 1
+        }
+    }
+    expect_equal(found, offsets.len)
+    expect_equal(declarations, 1)
+    expect_equal(l.count(l.changes(c, 6, entry)), 2)
+    expect_equal(l.count(l.changes(c, 6, lib)), 1)
+    l.counts(c, entry, [0, 1, 0, 1])
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/math.jhp")), saved)
+}
+
+// Separate shadowed locals, types, members and comments during navigation and rename.
+pub fn test_scopes(ctx: *Context) {
+    let uri = l.uri(ctx, "records.jhp")
+    let code: str = `struct Point { x: i64 }
+fn f(p: Point) -> i64 {
+    let x = p.x
+    // x
+    if true { let x = 1; x } else { x }
+}`
+    let c = l.session(ctx)
+    l.open(c, uri, code)
+    l.query(c, 1, "definition", uri, 2, 14)
+    l.query(c, 2, "documentHighlight", uri, 2, 8)
+    l.query(c, 3, "hover", uri, 2, 8)
+    l.query(c, 4, "definition", uri, 3, 7)
+    l.query(c, 5, "completion", uri, 2, 14)
+    l.query(c, 6, "prepareRename", uri, 2, 8)
+    l.rename(c, 7, uri, 2, 8, "result")
+    l.rename(c, 8, uri, 2, 8, "p")
+    l.rename(c, 9, uri, 2, 8, "fn")
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(0, 15, 16))
+    expect_equal(l.count(l.result(c, 2)), 2)
+    expect_equal(l.hover(c, 3), "let x: i64")
+    expect_equal(l.result(c, 4).kind, json.NIL)
+    expect_equal(l.text(l.item(l.result(c, 5), 0), "label"), "x")
+    expect_equal(l.read_span(l.result(c, 6)), l.span(2, 8, 9))
+    let edits = l.changes(c, 7, uri)
+    expect_equal(l.count(edits), 2)
+    expect_equal(l.range(l.item(edits, 0)).line, 2)
+    expect_equal(l.range(l.item(edits, 1)).line, 4)
+    for id in [8, 9] { expect_equal(l.error(c, id), -32803) }
+}
+
+// Offer public members on an incomplete expression, signature help, symbols and formatting.
+pub fn test_tools(ctx: *Context) {
+    let uri = l.uri(ctx, "test.jhp")
+    let source: str = "import std.io\nfn add(a:i64,b:i64)->i64{a+b}\nfn main(){io.print_int(add(2,add(2,3)))}"
+    let c = l.session(ctx)
+    l.open(c, uri, source)
+    l.query(c, 1, "formatting", uri, 0, 0)
+    l.query(c, 2, "documentSymbol", uri, 0, 0)
+    l.request(c, "3", "workspace/symbol", `{"query":"ADD"}`)
+    l.query(c, 4, "signatureHelp", uri, 2, 29)
+    l.query(c, 5, "definition", uri, 2, 16)
+    l.replace(c, uri, 2, "import std.io\nfn main() { io.pr }")
+    l.query(c, 6, "completion", uri, 1, 17)
+    l.replace(c, uri, 3, "import std.io\nfn main() { io.put(1, ")
+    l.query(c, 7, "signatureHelp", uri, 1, 22)
+    l.run(c)
+    expect(contains(l.text(l.item(l.result(c, 1), 0), "newText"), "fn add(a: i64, b: i64)"))
+    l.strings(l.result(c, 2), "name", ["add", "main"])
+    expect_equal(l.text(l.field(l.item(l.result(c, 3), 0), "location"), "uri"), uri)
+    expect_equal(l.active(c, 4), 1)
+    expect(ends_with(l.text(l.result(c, 5), "uri"), "/std/io.jhp"))
+    expect(l.has_label(l.result(c, 6), "println"))
+    expect_equal(l.active(c, 7), 1)
+    expect_equal(l.parameter(c, 7, 1), "s: *u8")
+}
+
+// Discover built-in calls and pipeline output without inventing a main symbol.
+pub fn test_output(ctx: *Context) {
+    let file = l.uri(ctx, "score.jhp")
+    let text: str = "let score = 42\nprintln(score, true)\nscore |> print\n"
+    let c = l.session(ctx)
+    l.open(c, file, text)
+    l.query(c, 1, "hover", file, 1, 2)
+    l.query(c, 2, "signatureHelp", file, 1, 15)
+    l.query(c, 3, "completion", file, 1, 3)
+    l.query(c, 4, "hover", file, 2, 10)
+    l.query(c, 5, "definition", file, 1, 2)
+    l.query(c, 6, "prepareRename", file, 1, 2)
+    l.query(c, 7, "definition", file, 1, 10)
+    l.query(c, 8, "documentSymbol", file, 0, 0)
+    l.query(c, 9, "completion", file, 3, 0)
+    l.rename(c, 10, file, 0, 5, "println")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(1, 0, 7))
+    expect(contains(l.hover(c, 1), "println(values...)"))
+    expect_equal(l.active(c, 2), 0)
+    expect_equal(l.label(c, 2), "println(values...)")
+    expect(contains(l.text(l.signature(c, 2), "documentation"), "blank line"))
+    let choices = l.result(c, 3)
+    l.strings(choices, "label", ["print", "println"])
+    let choice = l.item(choices, 1)
+    expect_equal(l.integer(choice, "kind"), 3)
+    expect_equal(l.text(choice, "detail"), "println(values...)")
+    l.replacement(l.field(choice, "textEdit"), l.span(1, 0, 7), "println")
+    expect(contains(l.hover(c, 4), "same line"))
+    for id in [5, 6] { expect_equal(l.result(c, id).kind, json.NIL) }
+    l.location(l.result(c, 7), file, l.span(0, 4, 9))
+    expect_equal(l.count(l.result(c, 8)), 0)
+    expect(l.has_label(l.result(c, 9), "score") && !l.has_label(l.result(c, 9), "main"))
+    expect_equal(l.error(c, 10), -32803)
+}
+
+// Prefer a declared or imported print function while editing unfinished calls.
+pub fn test_output_shadow(ctx: *Context) {
+    let file = l.uri(ctx, "text.jhp")
+    let own: str = "fn print(word: *u8) {}\nprint(\"ok\")"
+    let c = l.session(ctx)
+    l.open(c, file, "println(")
+    l.query(c, 1, "signatureHelp", file, 0, 8)
+    l.replace(c, file, 2, own)
+    l.query(c, 2, "hover", file, 1, 1)
+    l.query(c, 3, "definition", file, 1, 1)
+    l.query(c, 4, "completion", file, 1, 3)
+    l.replace(c, file, 3, "fn print(word: *u8) {}\nprint(")
+    l.query(c, 5, "signatureHelp", file, 1, 6)
+    l.replace(c, file, 4, "import std.io { println }\nprintln(\"ok\")")
+    l.query(c, 6, "definition", file, 1, 1)
+    l.query(c, 7, "signatureHelp", file, 1, 8)
+    l.run(c)
+    expect_equal(l.label(c, 1), "println(values...)")
+    expect_equal(l.hover(c, 2), "fn print(word: *u8)")
+    expect_equal(l.range(l.result(c, 3)), l.span(0, 3, 8))
+    expect_equal(l.detail(l.result(c, 4), "print"), "fn print(word: *u8)")
+    expect_equal(l.label(c, 5), "fn print(word: *u8)")
+    expect(ends_with(l.text(l.result(c, 6), "uri"), "/std/io.jhp"))
+    expect_equal(l.parameter(c, 7, 0), "s: *u8")
+    l.counts(c, file, [1, 0, 1, 0])
+}
+
+// Complete an entire Korean name in an implicit entry in both encodings.
+pub fn test_implicit_names(ctx: *Context) {
+    let file = l.uri(ctx, "score.jhp")
+    let line: str = "println(\"🌱\", 별점)"
+    let text = join(ctx.mem, ["let 별점 = 42\r\n", line], "")
+    for mode in ["utf-16", "utf-8"] {
+        let width = if mode == "utf-16" { 1 } else { 3 }
+        let start = l.index(line, "별점") + width
+        let c = l.start(ctx, mode, false)
+        l.open(c, file, text)
+        l.query(c, 1, "completion", file, 1, start + width)
+        l.query(c, 2, "hover", file, 1, start)
+        l.query(c, 3, "references", file, 0, 4)
+        l.run(c)
+        let item = l.item(l.result(c, 1), 0)
+        let word = l.span(1, start, start + 2 * width)
+        expect_equal(l.text(item, "label"), "별점")
+        l.replacement(l.field(item, "textEdit"), word, "별점")
+        expect_equal(l.hover(c, 2), "let 별점: i64")
+        expect_equal(l.count(l.result(c, 3)), 1)
+        l.location(l.item(l.result(c, 3), 0), file, word)
+    }
+}
+
+// Infer a signature per call and preserve the source declaration and shared parameter.
+pub fn test_expression(ctx: *Context) {
+    let file = l.uri(ctx, "square.jhp")
+    let line: str = "println(square(6), square(1.5), square(7))"
+    let source = join(ctx.mem, ["fn square(x) = x * x\n", line], "")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "hover", file, 1, 10)
+    l.query(c, 2, "hover", file, 0, 15)
+    l.query(c, 3, "definition", file, 0, 19)
+    l.query(c, 4, "signatureHelp", file, 1, 15)
+    l.query(c, 5, "documentSymbol", file, 0, 0)
+    l.rename(c, 6, file, 0, 15, "side")
+    l.query(c, 7, "completion", file, 1, 10)
+    l.query(c, 8, "hover", file, 1, l.index(line, "square(1.5)"))
+    l.query(c, 9, "hover", file, 1, l.index(line, "square(7)"))
+    l.query(c, 10, "hover", file, 0, 3)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.hover(c, 1), "fn square(x: i64) -> i64")
+    expect_equal(l.hover(c, 8), "fn square(x: f64) -> f64")
+    expect_equal(l.hover(c, 9), l.hover(c, 1))
+    expect_equal(l.hover(c, 10), "fn square(x)")
+    expect_equal(l.hover(c, 2), "x (type depends on the call)")
+    l.location(l.result(c, 3), file, l.span(0, 10, 11))
+    expect_equal(l.label(c, 4), "fn square(x: i64) -> i64")
+    l.strings(l.field(l.signature(c, 4), "parameters"), "label", ["x: i64"])
+    let symbols = l.result(c, 5)
+    expect_equal(l.count(symbols), 1)
+    expect_equal(l.text(l.item(symbols, 0), "detail"), "fn square(x)")
+    expect_equal(l.range(l.item(symbols, 0)), l.span(0, 3, 20))
+    let edits = l.changes(c, 6, file)
+    expect_equal(l.count(edits), 3)
+    for i, col in [10, 15, 19] { expect_equal(l.range(l.item(edits, i)).start, col) }
+    expect_equal(l.text(l.item(l.result(c, 7), 0), "detail"), "fn square(x)")
+}
+
+// Keep each concrete nested use and show distinct types inside a shared template.
+pub fn test_nested_signatures(ctx: *Context) {
+    let file = l.uri(ctx, "nested.jhp")
+    let body: str = "fn wrap(x) = twice(twice(x))"
+    let line: str = "println(wrap(2), wrap(1.5), wrap(3))"
+    let source = join(ctx.mem, ["fn twice(v) = v + v", body, line], "\n")
+    let inner = l.index(body, "twice(x)")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "hover", file, 1, l.index(body, "twice"))
+    l.query(c, 2, "signatureHelp", file, 1, inner + 6)
+    l.query(c, 3, "hover", file, 2, l.index(line, "wrap(1.5)"))
+    l.query(c, 4, "definition", file, 1, inner)
+    l.run(c)
+    l.counts(c, file, [0])
+    let types: [2]str = ["fn twice(v: i64) -> i64", "fn twice(v: f64) -> f64"]
+    expect_equal(l.hover(c, 1), join(ctx.mem, types, "\n"))
+    l.strings(l.field(l.result(c, 2), "signatures"), "label", types)
+    expect_equal(l.hover(c, 3), "fn wrap(x: f64) -> f64")
+    expect_equal(l.range(l.result(c, 4)), l.span(0, 3, 8))
+}
+
+// Account for piped values and explicit or implicit type arguments.
+pub fn test_pipeline_signatures(ctx: *Context) {
+    let file = l.uri(ctx, "pipeline.jhp")
+    let plain: str = "println(choose(1, 2))"
+    let pipe: str = "println(3 |> choose(4))"
+    let typed: str = "println(5 |> choose(i64, 6))"
+    let source = join(ctx.mem, ["fn choose(comptime T: type, first: T, second: T) = first",
+            "fn double(x: i64) = x + x", plain, pipe, typed, "println(7 |> double)"], "\n")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "signatureHelp", file, 2, l.index(plain, "1"))
+    l.query(c, 2, "signatureHelp", file, 3, l.index(pipe, "4"))
+    l.query(c, 3, "signatureHelp", file, 4, l.index(typed, "i64"))
+    l.query(c, 4, "signatureHelp", file, 4, l.index(typed, "6)"))
+    l.query(c, 5, "hover", file, 5, 14)
+    l.run(c)
+    l.counts(c, file, [0])
+    let inferred: str = "fn choose(first: i64, second: i64) -> i64"
+    let explicit: str = "fn choose(comptime T: type, first: i64, second: i64) -> i64"
+    for i, param in [0, 1, 0, 2] {
+        expect_equal(l.active(c, i + 1), param)
+        expect_equal(l.label(c, i + 1), if i < 2 { inferred } else { explicit })
+    }
+    expect_equal(l.hover(c, 5), "fn double(x: i64) -> i64")
+}
+
+// Show bound and runtime callback types without capturing a global with the same name.
+pub fn test_callback_signatures(ctx: *Context) {
+    let file = l.uri(ctx, "callbacks.jhp")
+    let bound: str = "fn run(x: i64, comptime square: fn(i64) -> i64) = square(x)"
+    let runtime: str = "fn use(x: f64, square: fn(f64) -> f64) = square(x)"
+    let calls: str = "println(run(3, square), use(1.5, square))"
+    let source = join(ctx.mem, ["fn square(x) = x * x", bound, runtime, calls], "\n")
+    let direct = l.index(bound, "square(x)")
+    let indirect = l.index(runtime, "square(x)")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "hover", file, 3, l.index(calls, "square"))
+    l.query(c, 2, "hover", file, 3, l.index(calls, "square))"))
+    l.query(c, 3, "signatureHelp", file, 3, l.index(calls, "square"))
+    l.query(c, 4, "signatureHelp", file, 1, direct + 7)
+    l.query(c, 5, "definition", file, 1, direct)
+    l.query(c, 6, "signatureHelp", file, 2, indirect + 7)
+    l.query(c, 7, "definition", file, 2, indirect)
+    l.query(c, 8, "definition", file, 3, l.index(calls, "square"))
+    l.query(c, 9, "hover", file, 1, direct)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.hover(c, 1), "fn square(x: i64) -> i64")
+    expect_equal(l.hover(c, 2), "fn square(x: f64) -> f64")
+    expect_equal(l.active(c, 3), 1)
+    expect_equal(l.parameter(c, 3, 1), "comptime square: fn(i64) -> i64")
+    expect_equal(l.label(c, 4), "square: fn(i64) -> i64")
+    let first = l.index(bound, "square")
+    expect_equal(l.range(l.result(c, 5)), l.span(1, first, first + 6))
+    expect_equal(l.label(c, 6), "square: fn(f64) -> f64")
+    let second = l.index(runtime, "square")
+    expect_equal(l.range(l.result(c, 7)), l.span(2, second, second + 6))
+    expect_equal(l.range(l.result(c, 8)), l.span(0, 3, 9))
+    expect_equal(l.hover(c, 9), "square: fn(i64) -> i64")
+}
+
+// Keep each alias, original documentation and definition as an open module changes.
+pub fn test_imported_signatures(ctx: *Context) {
+    let lib = l.uri(ctx, "generic.jhp")
+    let file = l.uri(ctx, "main.jhp")
+    let code: str = "// Return this value.\npub fn id(x) = x"
+    let line: str = "println(\"🙂\", 복사(true), g.id(1.5))"
+    let source = join(ctx.mem, ["import \"generic.jhp\" as g\nimport \"generic.jhp\" { id as 복사 }\n", line], "")
+    for mode in ["utf-16", "utf-8"] {
+        let extra = if mode == "utf-16" { 1 } else { 3 }
+        let width = extra * 2
+        let local = l.index(line, "복사") + extra
+        let qualified = l.index(line, "id(") + extra + width - 2
+        let c = l.start(ctx, mode, false)
+        l.open(c, lib, code)
+        l.open(c, file, source)
+        l.query(c, 1, "hover", file, 2, local)
+        l.query(c, 2, "definition", file, 2, local)
+        l.query(c, 3, "signatureHelp", file, 2, local + width + 1)
+        l.query(c, 4, "hover", file, 2, qualified)
+        l.replace(c, lib, 2, "pub fn id(value) = value")
+        l.query(c, 5, "hover", file, 2, local)
+        l.replace(c, file, 2, join(ctx.mem, [source, "\nlet g = 0\ng.id("], ""))
+        l.query(c, 6, "signatureHelp", file, 4, 5)
+        l.run(c)
+        expect_equal(l.range(l.result(c, 1)), l.span(2, local, local + width))
+        expect_equal(l.hover(c, 1), "fn 복사(x: bool) -> bool\n\nReturn this value.")
+        l.location(l.result(c, 2), lib, l.span(1, 7, 9))
+        expect_equal(l.label(c, 3), "fn 복사(x: bool) -> bool")
+        expect(starts_with(l.hover(c, 4), "fn id(x: f64) -> f64\n"))
+        expect_equal(l.hover(c, 5), "fn 복사(value: bool) -> bool")
+        expect_equal(l.result(c, 6).kind, json.NIL)
+        absent(ctx, format(ctx.mem, f"{ctx.tmp}/generic.jhp"))
+    }
+}
+
+// Collect checked calls inside an open generic only while matching callers are live.
+pub fn test_library_signatures(ctx: *Context) {
+    let lib = l.uri(ctx, "library.jhp")
+    let first = l.uri(ctx, "first.jhp")
+    let second = l.uri(ctx, "second.jhp")
+    let body: str = "pub fn wrap(v) = twice(v)"
+    let code = join(ctx.mem, ["fn twice(x) = x + x\n", body], "")
+    let header: str = "import \"library.jhp\" as l\n"
+    let at = l.index(body, "twice")
+    let c = l.session(ctx)
+    l.open(c, lib, code)
+    l.query(c, 1, "hover", lib, 1, at)
+    l.open(c, first, join(ctx.mem, [header, "println(l.wrap(3))"], ""))
+    l.query(c, 2, "hover", lib, 1, at)
+    l.query(c, 3, "definition", lib, 1, at)
+    l.open(c, second, join(ctx.mem, [header, "println(l.wrap(2.5))"], ""))
+    l.query(c, 4, "signatureHelp", lib, 1, at + 6)
+    l.close(c, first)
+    l.query(c, 5, "hover", lib, 1, at)
+    l.replace(c, lib, 2, join(ctx.mem, ["fn twice(n) = n + n\n", body], ""))
+    l.query(c, 6, "hover", lib, 1, at)
+    l.replace(c, second, 2, join(ctx.mem, [header, "println(l.wrap(false))"], ""))
+    l.query(c, 7, "hover", lib, 1, at)
+    l.close(c, second)
+    l.query(c, 8, "signatureHelp", lib, 1, at + 6)
+    l.run(c)
+    for id in [1, 7] { expect_equal(l.result(c, id).kind, json.NIL) }
+    expect_equal(l.hover(c, 2), "fn twice(x: i64) -> i64")
+    l.location(l.result(c, 3), lib, l.span(0, 3, 8))
+    let types = l.field(l.result(c, 4), "signatures")
+    expect_equal(l.count(types), 2)
+    expect(l.has_label(types, "fn twice(x: i64) -> i64"))
+    expect(l.has_label(types, "fn twice(x: f64) -> f64"))
+    expect_equal(l.hover(c, 5), "fn twice(x: f64) -> f64")
+    expect_equal(l.hover(c, 6), "fn twice(n: f64) -> f64")
+    expect_equal(l.label(c, 8), "fn twice(n)")
+}
+
+// Follow the callee into a third unsaved module when reading an imported body.
+pub fn test_library_target(ctx: *Context) {
+    let math = l.uri(ctx, "math.jhp")
+    let lib = l.uri(ctx, "wrap.jhp")
+    let entry = l.uri(ctx, "main.jhp")
+    let body: str = "pub fn wrap(x) = m.twice(x)"
+    let at = l.index(body, "twice")
+    let c = l.session(ctx)
+    l.open(c, math, "pub fn twice(v) = v + v")
+    l.open(c, lib, join(ctx.mem, ["import \"math.jhp\" as m\n", body], ""))
+    l.open(c, entry, "import \"wrap.jhp\" as w\nprintln(w.wrap(1.5))")
+    l.query(c, 1, "definition", lib, 1, at)
+    l.query(c, 2, "signatureHelp", lib, 1, at + 6)
+    l.replace(c, math, 2, "// Double this.\npub fn twice(value) = value + value")
+    l.query(c, 3, "hover", lib, 1, at)
+    l.query(c, 4, "definition", lib, 1, at)
+    l.run(c)
+    l.location(l.result(c, 1), math, l.span(0, 7, 12))
+    expect_equal(l.label(c, 2), "fn twice(v: f64) -> f64")
+    expect_equal(l.hover(c, 3), "fn twice(value: f64) -> f64\n\nDouble this.")
+    l.location(l.result(c, 4), math, l.span(1, 7, 12))
+}
+
+// Skip inferred type arguments and a piped value before the next argument exists.
+pub fn test_partial_arguments(ctx: *Context) {
+    let file = l.uri(ctx, "typing.jhp")
+    let head: str = `fn add(x, y) = x + y
+fn choose(comptime T: type, first: T, second: T) = first
+fn combine(comptime A: type, comptime B: type, first: A, second: B) = first
+fn run(comptime T: type, x: T, comptime op: fn(T) -> T) = op(x)
+`
+    let examples = [
+        Example { line: "println(3 |> add(", expected: "y" },
+        Example { line: "println(add(3, ", expected: "y" },
+        Example { line: "println(3 |> choose(", expected: "second: T" },
+        Example { line: "println(3 |> choose(i64, ", expected: "second: T" },
+        Example { line: "println(choose(3, ", expected: "second: T" },
+        Example { line: "println(choose(i64, 3, ", expected: "second: T" },
+        Example { line: "println(3 |> combine(i64, ", expected: "second: B" },
+        Example { line: "println(3 |> run(", expected: "comptime op: fn(T) -> T" },
+    ]
+    for example in examples {
+        let line = example.line
+        let c = l.session(ctx)
+        l.open(c, file, join(ctx.mem, [head, line], ""))
+        l.query(c, 1, "signatureHelp", file, 4, line.len)
+        l.run(c)
+        expect_equal(l.parameter(c, 1, l.active(c, 1)), example.expected)
+        l.counts(c, file, [1])
+    }
+}
+
+// Use the bound callback declaration and retain the arity diagnostic.
+pub fn test_partial_callback(ctx: *Context) {
+    let file = l.uri(ctx, "callback.jhp")
+    let body: str = "fn run(x: i64, comptime add: fn(i64, i64) -> i64) = x |> add()"
+    let source = join(ctx.mem, [body, "\nfn add(a, b) = a + b\nprintln(run(3, add))"], "")
+    let at = l.index(body, "add()")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "signatureHelp", file, 0, at + 4)
+    l.query(c, 2, "definition", file, 0, at)
+    l.run(c)
+    expect_equal(l.active(c, 1), 1)
+    expect_equal(l.label(c, 1), "add: fn(i64, i64) -> i64")
+    let start = l.index(body, "add")
+    expect_equal(l.range(l.result(c, 2)), l.span(0, start, start + 3))
+    expect(contains(l.text(l.diagnostic(c, file, 0), "message"), "too few arguments to add"))
+}
+
+// Check a temporary completion and keep the written signature until the arguments are known.
+pub fn test_unfinished_signature(ctx: *Context) {
+    let file = l.uri(ctx, "partial.jhp")
+    let head: str = "fn square(x) = x * x\n"
+    let empty: str = "println(square("
+    let code = join(ctx.mem, [empty, "1.5"], "")
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [head, empty], ""))
+    l.query(c, 1, "signatureHelp", file, 1, empty.len)
+    l.replace(c, file, 2, join(ctx.mem, [head, code], ""))
+    l.query(c, 2, "signatureHelp", file, 1, code.len)
+    l.replace(c, file, 3, join(ctx.mem, [head, code, "))"], ""))
+    l.query(c, 3, "signatureHelp", file, 1, code.len)
+    l.run(c)
+    expect_equal(l.label(c, 1), "fn square(x)")
+    expect_equal(l.label(c, 2), "fn square(x: f64) -> f64")
+    expect(l.same(l.result(c, 2), l.result(c, 3)))
+    l.counts(c, file, [1, 1, 0])
+}
+
+// Find uncalled parameters only in their body and navigate checked specializations.
+pub fn test_parameters(ctx: *Context) {
+    let file = l.uri(ctx, "scale.jhp")
+    let source: str = "fn scale(amount, factor: i64) = amount * factor\n\n"
+    let at = l.index(source, "amount *")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "hover", file, 0, 11)
+    l.query(c, 2, "completion", file, 0, at)
+    l.query(c, 3, "completion", file, 1, 0)
+    l.query(c, 4, "completion", file, 0, 17)
+    l.query(c, 5, "prepareRename", file, 0, 10)
+    l.replace(c, file, 2, join(ctx.mem, [source, "println(scale(6, 7))"], ""))
+    l.query(c, 6, "definition", file, 0, at)
+    l.query(c, 7, "hover", file, 0, at)
+    l.query(c, 8, "completion", file, 1, 0)
+    l.run(c)
+    expect_equal(l.hover(c, 1), "amount (inferred at each call)")
+    let offered = l.result(c, 2)
+    for name in ["amount", "factor"] {
+        expect(l.has_label(offered, name))
+        for id in [3, 4, 8] { expect(!l.has_label(l.result(c, id), name)) }
+    }
+    expect_equal(l.result(c, 5).kind, json.NIL)
+    l.location(l.result(c, 6), file, l.span(0, 9, 15))
+    expect_equal(l.hover(c, 7), "let amount: i64")
+    l.counts(c, file, [0, 0])
+}
+
+// Show a def signature and track dependent parameters through a theorem.
+pub fn test_definition(ctx: *Context) {
+    let file = l.uri(ctx, "proof.jhp")
+    let identity: str = "def id[A: Type](value: A) = value"
+    let claim: str = "theorem stable(b: Bool, witness: Path(Bool, b, b)) -> Path(Bool, b, b) { witness }"
+    let source = join(ctx.mem, ["def flip(b: Bool) = !b\n", identity, "\n", claim, "\nprintln(flip(false))"], "")
+    let ref_at = l.index(claim, "{ witness") + 2
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "hover", file, 3, 10)
+    l.query(c, 2, "signatureHelp", file, 3, 13)
+    l.query(c, 3, "hover", file, 2, ref_at)
+    l.query(c, 4, "definition", file, 2, ref_at)
+    l.query(c, 5, "completion", file, 2, ref_at + 2)
+    l.query(c, 6, "completion", file, 3, 0)
+    l.query(c, 7, "hover", file, 1, l.index(identity, "A)"))
+    l.query(c, 8, "documentSymbol", file, 0, 0)
+    l.rename(c, 9, file, 2, ref_at, "evidence")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.hover(c, 1), "def flip(b: Bool)")
+    expect_equal(l.label(c, 2), "def flip(b: Bool)")
+    l.strings(l.field(l.signature(c, 2), "parameters"), "label", ["b: Bool"])
+    expect_equal(l.hover(c, 3), "witness: Path(Bool, b, b)")
+    expect_equal(l.range(l.result(c, 4)), l.span(2, 24, 31))
+    expect_equal(l.text(l.item(l.result(c, 5), 0), "label"), "witness")
+    expect(!l.has_label(l.result(c, 6), "witness"))
+    expect_equal(l.hover(c, 7), "A: Type")
+    let symbols = l.result(c, 8)
+    l.strings(symbols, "name", ["flip", "id", "stable"])
+    expect_equal(l.text(l.item(symbols, 1), "detail"), "def id[A: Type](value: A)")
+    let edits = l.changes(c, 9, file)
+    expect_equal(l.count(edits), 2)
+    expect_equal(l.range(l.item(edits, 0)).start, 24)
+    expect_equal(l.range(l.item(edits, 1)).start, ref_at)
+}
+
+// Include the entire final quoted token in each expression symbol.
+pub fn test_expression_span(ctx: *Context) {
+    let file = l.uri(ctx, "literals.jhp")
+    let text: str = "fn text() = \"한글\""
+    let byte: str = "fn letter() = 'A'"
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [text, "\n", byte], ""))
+    l.query(c, 1, "documentSymbol", file, 0, 0)
+    l.run(c)
+    let items = l.result(c, 1)
+    l.strings(items, "detail", ["fn text()", "fn letter()"])
+    expect_equal(l.range(l.item(items, 0)), l.span(0, 3, l.scalars(text)))
+    expect_equal(l.range(l.item(items, 1)), l.span(1, 3, byte.len))
+}
+
+// Keep the collection visible until the for body and restore it after the loop.
+pub fn test_for_scope(ctx: *Context) {
+    let file = l.uri(ctx, "loop.jhp")
+    let source: str = "let item = [1, 2]\nfor item in item {\n    println(item)\n}\nprintln(item[0])"
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "definition", file, 1, 13)
+    l.query(c, 2, "definition", file, 2, 13)
+    l.query(c, 3, "definition", file, 4, 9)
+    l.query(c, 4, "completion", file, 1, 14)
+    l.query(c, 5, "completion", file, 2, 14)
+    l.query(c, 6, "completion", file, 4, 10)
+    l.rename(c, 7, file, 2, 14, "element")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(0, 4, 8))
+    expect(l.same(l.result(c, 3), l.result(c, 1)))
+    expect_equal(l.range(l.result(c, 2)), l.span(1, 4, 8))
+    for id in [4, 6] { expect_equal(l.detail(l.result(c, id), "item"), "let item: [2]i64") }
+    let inner = l.item(l.result(c, 5), 0)
+    expect_equal(l.text(inner, "detail"), "let item: i64")
+    expect_equal(l.range(l.field(inner, "textEdit")), l.span(2, 12, 16))
+    let edits = l.changes(c, 7, file)
+    expect_equal(l.count(edits), 2)
+    expect_equal(l.range(l.item(edits, 0)), l.span(1, 4, 8))
+    expect_equal(l.range(l.item(edits, 1)), l.span(2, 12, 16))
+}
+
+// Complete fields on an element without falling through to a shadowed module.
+pub fn test_for_fields(ctx: *Context) {
+    let file = l.uri(ctx, "points.jhp")
+    let head: str = "import std.io as item\nstruct Point { width: i64 }\n"
+    let record: str = "for item in [Point { width: 42 }] {\n    item."
+    let scalar: str = "for item in 0..3 {\n    item."
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [head, record], ""))
+    l.query(c, 1, "completion", file, 3, 9)
+    l.replace(c, file, 2, join(ctx.mem, [head, scalar], ""))
+    l.query(c, 2, "completion", file, 3, 9)
+    l.replace(c, file, 3, join(ctx.mem, [head, "for n in 0..3 {}\nitem."], ""))
+    l.query(c, 3, "completion", file, 3, 5)
+    l.run(c)
+    l.strings(l.result(c, 1), "label", ["width"])
+    expect_equal(l.count(l.result(c, 2)), 0)
+    expect(l.has_label(l.result(c, 3), "println"))
+    l.counts(c, file, [1, 1, 1])
+}
+
+// Show fixed array and SIMD lengths, and the type of a slice length.
+pub fn test_lengths(ctx: *Context) {
+    let file = l.uri(ctx, "lengths.jhp")
+    let array: str = "let n = 목록.len"
+    let slice: str = "println(n, 목록[1..].len)"
+    let vector: str = "println(i32x4(1).len)"
+    let source = join(ctx.mem, ["let 목록 = [1, 2, 3]", array, slice, vector], "\n")
+    for mode in ["utf-16", "utf-8"] {
+        let extra = if mode == "utf-16" { 0 } else { 4 }
+        let a = l.index(array, "len") + extra
+        let s = l.index(slice, "len") + extra
+        let v = l.index(vector, "len")
+        let c = l.start(ctx, mode, false)
+        l.open(c, file, source)
+        l.query(c, 1, "hover", file, 1, a)
+        l.query(c, 2, "hover", file, 2, s)
+        l.query(c, 3, "hover", file, 3, v)
+        l.query(c, 4, "completion", file, 2, s + 2)
+        l.query(c, 5, "definition", file, 3, v)
+        l.query(c, 6, "prepareRename", file, 1, a)
+        l.rename(c, 7, file, 1, 4, "len")
+        l.run(c)
+        l.counts(c, file, [0])
+        expect_equal(l.range(l.result(c, 1)), l.span(1, a, a + 3))
+        expect(starts_with(l.hover(c, 1), "len: i64 = 3\n"))
+        expect(starts_with(l.hover(c, 2), "len: i64\n"))
+        expect(starts_with(l.hover(c, 3), "len: i64 = 4\n"))
+        let item = l.item(l.result(c, 4), 0)
+        expect_equal(l.integer(item, "kind"), 5)
+        l.replacement(l.field(item, "textEdit"), l.span(2, s, s + 3), "len")
+        for id in [5, 6] { expect_equal(l.result(c, id).kind, json.NIL) }
+        expect_equal(l.count(l.changes(c, 7, file)), 2)
+    }
+}
+
+// Offer len on an incomplete receiver using the checked expression type.
+pub fn test_length_completion(ctx: *Context) {
+    let file = l.uri(ctx, "length.jhp")
+    let head: str = "import std.io as values\nfn make() = [[1, 2]]\nvar values = [1, 2, 3]\n"
+    let examples = [
+        Example { line: "values.", expected: "len: i64 = 3" },
+        Example { line: "values[..].le", expected: "len: i64" },
+        Example { line: "make()[0].", expected: "len: i64 = 2" },
+        Example { line: "u8x16(0).l", expected: "len: i64 = 16" },
+    ]
+    for example in examples {
+        let line = example.line
+        let c = l.session(ctx)
+        l.open(c, file, join(ctx.mem, [head, line], ""))
+        l.query(c, 1, "completion", file, 3, line.len)
+        l.run(c)
+        let items = l.result(c, 1)
+        l.strings(items, "label", ["len"])
+        expect_equal(l.text(l.item(items, 0), "detail"), example.expected)
+        l.counts(c, file, [1])
+    }
+}
+
+// Show the length shared by the current callers of a library function.
+pub fn test_library_length(ctx: *Context) {
+    let lib = l.uri(ctx, "length.jhp")
+    let first = l.uri(ctx, "first.jhp")
+    let second = l.uri(ctx, "second.jhp")
+    let body: str = "pub fn count(values) = values.len"
+    let header: str = "import \"length.jhp\" as l\n"
+    let at = l.index(body, "len")
+    let c = l.session(ctx)
+    l.open(c, lib, body)
+    l.open(c, first, join(ctx.mem, [header, "println(l.count([1, 2]))"], ""))
+    l.query(c, 1, "hover", lib, 0, at)
+    l.query(c, 2, "completion", lib, 0, at + 1)
+    l.open(c, second, join(ctx.mem, [header, "println(l.count([1, 2, 3]))"], ""))
+    l.query(c, 3, "hover", lib, 0, at)
+    l.query(c, 4, "completion", lib, 0, at + 1)
+    l.close(c, first)
+    l.query(c, 5, "hover", lib, 0, at)
+    l.close(c, second)
+    l.query(c, 6, "hover", lib, 0, at)
+    l.run(c)
+    expect(starts_with(l.hover(c, 1), "len: i64 = 2\n"))
+    expect_equal(l.text(l.item(l.result(c, 2), 0), "detail"), "len: i64 = 2")
+    expect(starts_with(l.hover(c, 3), "len: i64\n"))
+    expect_equal(l.text(l.item(l.result(c, 4), 0), "detail"), "len: i64")
+    expect(starts_with(l.hover(c, 5), "len: i64 = 3\n"))
+    expect_equal(l.result(c, 6).kind, json.NIL)
+}
+
+// Keep a record field named len and avoid guessing a shared template's length.
+pub fn test_length_owner(ctx: *Context) {
+    let file = l.uri(ctx, "record.jhp")
+    let head: str = "struct Box { len: bool }\nlet box = Box { len: true }\n"
+    let line: str = "println(box.len)"
+    let body: str = "fn count(items) = items.len"
+    let source = join(ctx.mem, [body, "\nprintln(count([1, 2]), count([1, 2, 3]))"], "")
+    let at = l.index(body, "len")
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [head, line], ""))
+    l.query(c, 1, "hover", file, 2, l.index(line, "len"))
+    l.query(c, 2, "definition", file, 2, l.index(line, "len"))
+    l.replace(c, file, 2, source)
+    l.query(c, 3, "hover", file, 0, at)
+    l.query(c, 4, "completion", file, 0, at + 1)
+    l.run(c)
+    l.counts(c, file, [0, 0])
+    expect_equal(l.hover(c, 1), "len: bool")
+    expect_equal(l.range(l.result(c, 2)), l.span(0, 13, 16))
+    expect(starts_with(l.hover(c, 3), "len: i64\n"))
+    expect_equal(l.text(l.item(l.result(c, 4), 0), "detail"), "len: i64")
+}
+
+// Navigate both bindings and preserve each side when renaming a record initializer.
+pub fn test_shorthand(ctx: *Context) {
+    let file = l.uri(ctx, "point.jhp")
+    let record: str = "struct Point { x: i64, y: i64 }"
+    let literal: str = "let point = Point { x, y }"
+    let line: str = "println(x, point.x, point.y)"
+    let code = join(ctx.mem, [record, "\nlet x = 20\nlet y = 22\n", literal, "\n", line], "")
+    let at = l.index(literal, "x")
+    let name = l.index(record, "x")
+    let local = l.span(1, 4, 5)
+    let field = l.span(0, name, name + 1)
+    let shared = l.span(3, at, at + 1)
+    let c = l.session(ctx)
+    l.open(c, file, code)
+    l.query(c, 1, "definition", file, 3, at)
+    l.query(c, 2, "hover", file, 3, at)
+    l.query(c, 3, "references", file, 0, name)
+    l.query(c, 4, "references", file, 3, at)
+    l.rename(c, 5, file, 3, at, "left")
+    l.rename(c, 6, file, 0, name, "horizontal")
+    l.query(c, 7, "prepareRename", file, 3, at)
+    l.rename(c, 8, file, 3, at, "y")
+    l.run(c)
+    l.counts(c, file, [0])
+    let defs = l.result(c, 1)
+    expect_equal(l.count(defs), 2)
+    l.location(l.item(defs, 0), file, local)
+    l.location(l.item(defs, 1), file, field)
+    expect_equal(l.hover(c, 2), "let x: i64\n\nInitializes Point.x: i64")
+    let member = l.span(4, 17, 18)
+    let variable = l.span(4, 8, 9)
+    for id in [3, 4] {
+        let refs = l.result(c, id)
+        expect_equal(l.count(refs), 2)
+        expect_equal(l.range(l.item(refs, 0)), shared)
+        expect_equal(l.range(l.item(refs, 1)), if id == 3 { member } else { variable })
+    }
+    let locals = l.changes(c, 5, file)
+    expect_equal(l.count(locals), 3)
+    l.replacement(l.item(locals, 0), local, "left")
+    l.replacement(l.item(locals, 1), shared, "x: left")
+    l.replacement(l.item(locals, 2), variable, "left")
+    let fields = l.changes(c, 6, file)
+    expect_equal(l.count(fields), 3)
+    l.replacement(l.item(fields, 0), field, "horizontal")
+    l.replacement(l.item(fields, 1), shared, "horizontal: x")
+    l.replacement(l.item(fields, 2), member, "horizontal")
+    expect_equal(l.read_span(l.result(c, 7)), shared)
+    expect_equal(l.error(c, 8), -32803)
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/point.jhp"))
+}
+
+// Expand Korean field names across unsaved files.
+pub fn test_shorthand_module(ctx: *Context) {
+    let lib = l.uri(ctx, "pixel.jhp")
+    let file = l.uri(ctx, "image.jhp")
+    let record: str = "pub struct Pixel { 색: i64 }"
+    let literal: str = "let p = Pixel { 색 }"
+    let code = join(ctx.mem, ["import \"pixel.jhp\" { Pixel }\nlet 색 = 42\n", literal, "\nprintln(p.색)"], "")
+    let at = l.index(literal, "색")
+    let start = l.index(record, "색")
+    let field = l.span(0, start, start + 1)
+    let shared = l.span(2, at, at + 1)
+    let c = l.session(ctx)
+    l.open(c, lib, record)
+    l.open(c, file, code)
+    l.query(c, 1, "definition", file, 2, at)
+    l.rename(c, 2, lib, 0, start, "채널")
+    l.change(c, lib, 2, [l.edit(c, field, "채널")])
+    l.change(c, file, 2, [l.edit(c, shared, "채널: 색"), l.edit(c, l.span(3, 10, 11), "채널")])
+    l.query(c, 3, "definition", file, 2, at)
+    l.run(c)
+    let defs = l.result(c, 1)
+    expect_equal(l.text(l.item(defs, 0), "uri"), file)
+    l.location(l.item(defs, 1), lib, field)
+    let library = l.changes(c, 2, lib)
+    expect_equal(l.count(library), 1)
+    l.replacement(l.item(library, 0), field, "채널")
+    let edits = l.changes(c, 2, file)
+    expect_equal(l.count(edits), 2)
+    l.replacement(l.item(edits, 0), shared, "채널: 색")
+    l.replacement(l.item(edits, 1), l.span(3, 10, 11), "채널")
+    let ds = l.diagnostics(c, file)
+    expect_equal(l.count(l.field(ds[ds.len - 1], "diagnostics")), 0)
+    l.location(l.result(c, 3), lib, l.span(0, start, start + 2))
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/pixel.jhp"))
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/image.jhp"))
+}
+
+// Deduplicate repeated specializations and decline conflicting field targets.
+pub fn test_shorthand_generic(ctx: *Context) {
+    let file = l.uri(ctx, "box.jhp")
+    let box: str = "struct Box(T) { value: T }\nfn pack(value, tag) = Box(i64) { value }\n"
+    let uses: str = "println(pack(1, true).value, pack(2, 0).value)"
+    let other: str = "struct One { value: i64 }\nstruct Two { value: i64 }\nfn get(box) = box.value\n"
+    let mixed: str = "println(get(One { value: 1 }), get(Two { value: 2 }))"
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [box, uses], ""))
+    l.rename(c, 1, file, 1, 9, "number")
+    l.replace(c, file, 2, join(ctx.mem, [other, mixed], ""))
+    l.rename(c, 2, file, 0, 14, "item")
+    l.run(c)
+    l.counts(c, file, [0, 0])
+    l.strings(l.changes(c, 1, file), "newText", ["number", "value: number"])
+    expect_equal(l.error(c, 2), -32803)
+}
+
+// Keep a generic initializer checked only from its importer in the field rename.
+pub fn test_shorthand_import(ctx: *Context) {
+    let lib = l.uri(ctx, "point.jhp")
+    let file = l.uri(ctx, "main.jhp")
+    let record: str = "pub struct Point { x: i64 }\npub fn make(x) = Point { x }"
+    let source: str = "import \"point.jhp\" { make }\nlet p = make(42)"
+    let c = l.session(ctx)
+    l.open(c, lib, record)
+    l.open(c, file, source)
+    l.rename(c, 1, lib, 0, 19, "left")
+    l.run(c)
+    l.strings(l.changes(c, 1, lib), "newText", ["left", "left: x"])
+}
+
+// Reject a field rename when two importers specialize the same lookup differently.
+pub fn test_shared_template(ctx: *Context) {
+    let lib = l.uri(ctx, "read.jhp")
+    let first = l.uri(ctx, "one.jhp")
+    let second = l.uri(ctx, "two.jhp")
+    let code: str = "import \"read.jhp\" { read }\nstruct Box { value: i64 }\nprintln(read(Box { value: 42 }))"
+    let c = l.session(ctx)
+    l.open(c, lib, "pub fn read(box) = box.value")
+    l.open(c, first, code)
+    l.open(c, second, code)
+    l.query(c, 1, "references", first, 1, 14)
+    l.rename(c, 2, first, 1, 14, "amount")
+    l.run(c)
+    l.counts(c, first, [0])
+    let refs = l.result(c, 1)
+    var count = 0
+    for i in 0..l.count(refs) {
+        if l.text(l.item(refs, i), "uri") == lib { count += 1 }
+    }
+    expect_equal(count, 1)
+    expect_equal(l.error(c, 2), -32803)
+}
+
+// Suggest fields in an unfinished body without replacing the original check.
+pub fn test_recovery(ctx: *Context) {
+    let uri = l.uri(ctx, "person.jhp")
+    let source: str = "struct Person { name: *u8 }\nfn f(p: Person) { p."
+    let c = l.session(ctx)
+    l.open(c, uri, source)
+    l.query(c, 1, "completion", uri, 1, 20)
+    l.query(c, 2, "prepareRename", uri, 0, 8)
+    l.change(c, uri, 2, [l.edit(c, l.span(1, 20, 20), "name; }")])
+    l.query(c, 3, "definition", uri, 1, 21)
+    l.run(c)
+    l.counts(c, uri, [1, 0])
+    expect(contains(l.text(l.diagnostic(c, uri, 0), "message"), "unclosed brace"))
+    l.strings(l.result(c, 1), "label", ["name"])
+    expect_equal(l.result(c, 2).kind, json.NIL)
+    expect_equal(l.range(l.result(c, 3)), l.span(0, 16, 20))
+}
+
+// Explain retired files and keep native scripts available in the same session.
+pub fn test_optional_script(ctx: *Context) {
+    let previous = l.uri(ctx, "input.jhps")
+    let file = l.uri(ctx, "native.jhp")
+    let c = l.session(ctx)
+    l.open(c, previous, "println(1)")
+    l.open(c, file, "fn main() {}")
+    l.replace(c, previous, 2, "unknown()")
+    l.query(c, 1, "hover", file, 0, 4)
+    l.query(c, 2, "hover", previous, 0, 4)
+    l.close(c, previous)
+    l.run(c)
+    l.counts(c, previous, [1, 0])
+    let warning = l.diagnostic(c, previous, 0)
+    expect_equal(l.text(warning, "source"), "jihoop")
+    expect(contains(l.text(warning, "message"), ".jhp extension"))
+    l.counts(c, file, [0])
+    expect_equal(l.hover(c, 1), "fn main()")
+    expect_equal(l.result(c, 2).kind, json.NIL)
+    failure(ctx, ["input.jhps"], 1, "Write Jihoop code in a .jhp file")
+    failure(ctx, ["run", "input.jhps"], 1, "Write Jihoop code in a .jhp file")
+    failure(ctx, ["check", "--ko", "input.jhps"], 1, ".jhps 파일은 지원하지 않습니다")
+}
+
+// Check unsaved project declarations without resolving dependencies or writing locks.
+pub fn test_project_file(ctx: *Context) {
+    let disk: str = "import std.package *\nbroken()"
+    let path = format(ctx.mem, f"{ctx.tmp}/project.jhp")
+    write(ctx, path, disk)
+    let uri = l.uri(ctx, "project.jhp")
+    let dep: str = "pub fn dependencies() = [git(\"lib\", \"https://example.invalid/lib\", branch(\"main\"))]"
+    let code = join(ctx.mem, ["import std.package *",
+            `pub fn project() = Package { name: "app", version: "1", entry: "main.jhp" }`, dep], "\n")
+    let c = l.session(ctx)
+    l.open(c, uri, code)
+    l.query(c, 1, "definition", uri, 1, 21)
+    l.replace(c, uri, 2, replace(ctx.mem, code, "\"lib\"", "\"std\""))
+    l.replace(c, uri, 3, join(ctx.mem, [code, "\nprintln(42)"], ""))
+    l.replace(c, uri, 4, code)
+    l.run(c)
+    l.counts(c, uri, [0, 1, 1, 0])
+    expect(ends_with(l.text(l.result(c, 1), "uri"), "/lib/std/package.jhp"))
+    let at = l.index(dep, "\"lib\"")
+    let reserved = l.diagnostic(c, uri, 1)
+    expect_equal(l.range(reserved), l.span(2, at, at + 5))
+    expect(contains(l.text(reserved, "message"), "std is reserved"))
+    expect(contains(l.text(l.diagnostic(c, uri, 2), "message"), "only accepts public"))
+    expect_equal(read(ctx, path), disk)
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/jihoop.lock"))
+    absent(ctx, format(ctx.mem, f"{ctx.tmp}/.jihoop"))
+}
+
+// Resolve private includes from the package entry and keep unrelated errors local.
+pub fn test_fragment(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "project", version: "1", entry: "main.jhp" }`)
+    write(ctx, "main.jhp", "include \"types.jhp\"\ninclude \"part.jhp\"\nfn main() {}\n")
+    write(ctx, "types.jhp", "struct Name { value: i64 }\n")
+    write(ctx, "jihoop.lock", "lock 1\n")
+    let uri = l.uri(ctx, "part.jhp")
+    let other = l.uri(ctx, "other.jhp")
+    let code: str = "fn get(n: Name) -> i64 { n.value }"
+    let c = l.session(ctx)
+    l.open(c, uri, code)
+    l.query(c, 1, "definition", uri, 0, 11)
+    l.query(c, 2, "completion", uri, 0, 12)
+    l.replace(c, uri, 2, replace(ctx.mem, code, "value", "wrong"))
+    l.open(c, other, "fn f() { unknown() }")
+    l.run(c)
+    expect_equal(l.count(l.field(l.diagnostics(c, uri)[0], "diagnostics")), 0)
+    expect(contains(l.text(l.diagnostic(c, uri, 1), "message"), "unknown field wrong"))
+    expect_equal(l.text(l.result(c, 1), "uri"), l.uri(ctx, "types.jhp"))
+    expect_equal(l.text(l.item(l.result(c, 2), 0), "label"), "Name")
+    expect(contains(l.text(l.diagnostic(c, other, 0), "message"), "unknown name unknown"))
+    absent(ctx, "part.jhp")
+    expect_equal(read(ctx, "jihoop.lock"), "lock 1\n")
+}
+
+// Keep installed and pinned compiler library types from mixing in an editor check.
+pub fn test_toolchain(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    unset_env(ctx, "JIHOOP_LIB")
+    mkdir(ctx, "toolchain/compiler")
+    mkdir(ctx, "toolchain/lib/libjihoop")
+    mkdir(ctx, "toolchain/lib/std")
+    write(ctx, "toolchain/compiler/driver.jhp", "")
+    write(ctx, "toolchain/lib/libjihoop/platform.jhp", "")
+    write(ctx, "toolchain/lib/std/arena.jhp", "pub struct Arena { field: i64 }")
+    write(ctx, "toolchain/api.jhp", `import "lib/std/arena.jhp" { Arena }
+pub fn size(a: *Arena) -> i64 { a.field }`)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "app", version: "1", entry: "app.jhp" }
+pub fn dependencies() = [path("jihoop", "toolchain")]`)
+    let uri = l.uri(ctx, "app.jhp")
+    let source: str = "import std.arena { Arena }\nimport \"@jihoop/api.jhp\" { size }\nfn f(a: *Arena) -> i64 { size(a) }"
+    let c = l.session(ctx)
+    l.open(c, uri, source)
+    l.query(c, 1, "definition", uri, 2, 10)
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect_equal(l.text(l.result(c, 1), "uri"), l.uri(ctx, "toolchain/lib/std/arena.jhp"))
+    absent(ctx, "jihoop.lock")
+}
+
+// Show checked proof goals at tactics without mixing them into diagnostics.
+pub fn test_goals(ctx: *Context) {
+    let uri = l.uri(ctx, "proof.jhp")
+    let c = l.session(ctx)
+    l.open(c, uri, read(ctx, "examples/proof_search.jhp"))
+    l.query(c, 1, "hover", uri, 6, 6)
+    l.query(c, 2, "hover", uri, 7, 6)
+    l.query(c, 3, "definition", uri, 5, 19)
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect(contains(l.hover(c, 1), "goal: Path(Bool, wrap(x), wrap(y))"))
+    expect(contains(l.hover(c, 2), "exact p"))
+    expect_equal(l.range(l.result(c, 3)), l.span(2, 7, 11))
+}
+
+// Show earlier paths bound in the dependent argument under the cursor.
+pub fn test_dependent_goal(ctx: *Context) {
+    let uri = l.uri(ctx, "proof.jhp")
+    let c = l.session(ctx)
+    l.open(c, uri, read(ctx, "examples/dependent_congruence.jhp"))
+    l.query(c, 1, "hover", uri, 13, 6)
+    l.run(c)
+    l.counts(c, uri, [0])
+    let content = l.hover(c, 1)
+    expect(contains(content, "goal: PathP(path i => Data(key(i), schema(i)), u, v)"))
+    expect(contains(content, "exact data"))
+}
+
+// Hover over a Glue system inside a tactic on both restricted faces.
+pub fn test_faces(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/proof.jhp")
+    write(ctx, path, `theorem loop(A: Type, B: Type, e: Equiv(A, B)) -> Path(Type, A, B) by {
+    intro i
+    exact hcomp(Type, Glue(B, { i = i0 => (A, e) }), k => {
+        i = i0 | i = i1 => Glue(B, { i = i0 => (A, e) })
+    })
+}`)
+    let uri = l.uri(ctx, "proof.jhp")
+    let c = l.session(ctx)
+    l.open(c, uri, read(ctx, path))
+    l.query(c, 1, "hover", uri, 2, 12)
+    l.query(c, 2, "hover", uri, 3, 29)
+    l.query(c, 3, "hover", uri, 2, 5)
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect(contains(l.hover(c, 1), "hcomp in loop"))
+    expect_equal(l.range(l.result(c, 1)), l.span(2, 10, 15))
+    let detail = l.hover(c, 2)
+    expect(contains(detail, "under i = i0") && contains(detail, "everywhere => A"))
+    expect(contains(detail, "under i = i1") && contains(detail, "no prescribed sides"))
+    expect(contains(l.hover(c, 3), "goal in loop"))
+}
+
+// Keep a failed box diagram available on hover and out of the diagnostic.
+pub fn test_face_error(ctx: *Context) {
+    let uri = l.uri(ctx, "bad.jhp")
+    let source: str = "def bad(x: Bool) -> Bool {\n    let d = path i => hcomp(Bool, x, k => { i = i0 => !x })\n    d(i0)\n}"
+    let c = l.session(ctx)
+    l.open(c, uri, source)
+    l.query(c, 1, "hover", uri, 1, 23)
+    l.run(c)
+    l.counts(c, uri, [1])
+    expect(starts_with(l.text(l.diagnostic(c, uri, 0), "message"), "composition side disagrees with base"))
+    expect(contains(l.hover(c, 1), "|   !   .   ."))
+}

@@ -1,0 +1,246 @@
+import "../testing/cli.jhp" { scratch, rename, absent, success, failure, invoke, expect_output, stdout }
+import libjihoop.platform { HOST_TARGET }
+import std.build { mkdir }
+import std.path { executable_path }
+import std.task { Context, output, read, set_env, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, ends_with, trim }
+
+fn setup(ctx: *Context) {
+    scratch(ctx)
+    set_env(ctx, "JIHOOP_PREFIX", format(ctx.mem, f"{ctx.tmp}/prefix 한글"))
+}
+
+// Search locally in either language, with neither a Git installation nor a prefix on disk.
+pub fn test_catalog(ctx: *Context) {
+    setup(ctx)
+    let all = stdout(ctx, ["tool", "search"])
+    expect(contains(all, "jihoop add image\t"))
+    expect(contains(all, "jihoop install jproof\t"))
+    expect(contains(all, "https://github.com/jihoop-lang/jihoop.git\texamples/script/sales.jhp\n"))
+    expect(!contains(all, "jihoop-script") && !contains(all, "jbuild") && !contains(all, "jpm"))
+    success(ctx, ["tool", "search", "sTaTic", "SITE"],
+        "jihoop install folio\tBuild a static site from Markdown.\thttps://github.com/jihoop-lang/folio.git\n")
+    success(ctx, ["tool", "search", "--ko", "빈도 없는 이름"], "")
+    let ko = stdout(ctx, ["tool", "search", "--ko", "CSV"])
+    expect(contains(ko, "jihoop install jsales\tCSV 파일에서"))
+    expect(contains(stdout(ctx, ["tool", "search", "셸"]), "jihoop install jsh\t"))
+    failure(ctx, ["tool", "search", "--unsupported"], 2, "jihoop tool")
+    failure(ctx, ["install", "libmath"], 1, "jihoop add libmath")
+    absent(ctx, "prefix 한글")
+}
+
+// Keep a bare command distinct from an explicit local path and a library alias.
+pub fn test_short_names(ctx: *Context) {
+    setup(ctx)
+    set_env(ctx, "JIHOOP_OFFLINE", "1")
+    stdout(ctx, ["init", "jsh"]);
+    failure(ctx, ["install", "jsh"], 1, "cached --rev")
+    success(ctx, ["install", "./jsh"], "Installed jsh\n")
+    success(ctx, ["tool", "run", "jsh"], "Hello, jihoop!\n")
+    let original = read(ctx, "jsh/project.jhp")
+    failure(ctx, ["-C", "jsh", "add", "image"], 1,
+        `git("image", "https://github.com/jihoop-lang/image.git", branch("main"))`)
+    failure(ctx, ["-C", "jsh", "add", "jtop"], 1, "jihoop tool search")
+    failure(ctx, ["-C", "jsh", "add", "missing"], 1, "supply a path or Git URL")
+    expect_equal(read(ctx, "jsh/project.jhp"), original)
+    absent(ctx, "jsh/jihoop.lock")
+}
+
+// Inspect installed images without executing them, even after the source has moved.
+pub fn test_doctor(ctx: *Context) {
+    setup(ctx)
+    let prefix = format(ctx.mem, f"{ctx.tmp}/prefix 한글")
+    let empty = stdout(ctx, ["tool", "--prefix", prefix, "doctor"])
+    expect(ends_with(empty, "prefix 한글/bin\n"))
+    absent(ctx, "prefix 한글")
+    write(ctx, "one.jhp", "println(1)")
+    write(ctx, "two.jhp", "println(2)")
+    success(ctx, ["install", "one.jhp"], "Installed one\n")
+    success(ctx, ["install", "two.jhp"], "Installed two\n")
+    rename(ctx, "one.jhp", "moved.jhp")
+    success(ctx, ["tool", "doctor", "one"], "ok\tone\n")
+    let healthy = stdout(ctx, ["tool", "doctor"])
+    expect(ends_with(healthy, "\nok\tone\nok\ttwo\n"))
+    let image = str(executable_path(ctx.mem, "prefix 한글/share/jihoop-tools/apps/one/payload/bin/one", HOST_TARGET))
+    let other = str(executable_path(ctx.mem, "prefix 한글/share/jihoop-tools/apps/two/payload/bin/two", HOST_TARGET))
+    let receipt: str = "prefix 한글/share/jihoop-tools/apps/one/receipt"
+    let saved = read(ctx, receipt)
+    rename(ctx, image, "original")
+    rename(ctx, other, image)
+    failure(ctx, ["tool", "doctor", "one"], 1, "checksum mismatch")
+    expect_equal(read(ctx, receipt), saved)
+    rename(ctx, image, other)
+    rename(ctx, "original", image)
+    write(ctx, "bad", "unknown")
+    rename(ctx, "bad", receipt)
+    let broken = invoke(ctx, ["tool", "doctor"])
+    expect_equal(broken.code, 1)
+    expect(ends_with(broken.stdout, "\nbroken\tone\nok\ttwo\n"))
+    expect(contains(broken.stderr, "expected tool"))
+    expect_equal(read(ctx, receipt), "unknown")
+    success(ctx, ["tool", "run", "two"], "2\n")
+}
+
+// Local commands need no Git query, checkout or update for an outdated report.
+pub fn test_outdated(ctx: *Context) {
+    setup(ctx)
+    success(ctx, ["tool", "outdated"], "")
+    absent(ctx, "prefix 한글")
+    write(ctx, "app.jhp", "println(1)")
+    success(ctx, ["install", "app.jhp"], "Installed app\n")
+    rename(ctx, "app.jhp", "before")
+    write(ctx, "app.jhp", "println(2)")
+    success(ctx, ["tool", "outdated"], "")
+    success(ctx, ["tool", "outdated", "--offline"], "")
+    success(ctx, ["tool", "run", "app"], "1\n")
+    failure(ctx, ["tool", "outdated", "extra"], 2, "jihoop tool")
+    failure(ctx, ["tool", "doctor", "../bad"], 2, "jihoop tool")
+    failure(ctx, ["tool", "doctor", "missing"], 1, "not installed")
+}
+
+// Install, inspect, run and remove a local program with no PATH tools.
+pub fn test_lifecycle(ctx: *Context) {
+    setup(ctx)
+    write(ctx, "앱 source.jhp", `fn main(argc: i64, argv: **u8) -> i64 {
+    for i in 1..argc { println(argv[i]) }
+    37
+}`)
+    success(ctx, ["tool", "list"], "")
+    success(ctx, ["install", "앱 source.jhp", "--name", "demo", "--offline"], "Installed demo\n")
+    success(ctx, ["tool", "list"], "demo\n")
+    let demo = trim(stdout(ctx, ["tool", "path", "demo"]))
+    expect(contains(demo, "/bin/demo"))
+    expect(contains(stdout(ctx, ["tool", "info", "demo"]), "앱 source.jhp"))
+    expect_output(ctx, ["tool", "run", "demo", "--", "두 단어", "", "a&b", "--", "-e", "끝\\"],
+        37, "두 단어\n\na&b\n--\n-e\n끝\\\n", "")
+    let direct = output(ctx, [demo, "one word"])
+    expect_equal(direct.code, 37)
+    expect_equal(direct.stdout, "one word\n")
+    expect_equal(direct.stderr, "")
+    failure(ctx, ["install", "앱 source.jhp", "--name", "demo"], 1, "already installed")
+    success(ctx, ["tool", "remove", "demo"], "Removed demo\n")
+    absent(ctx, demo)
+    success(ctx, ["tool", "list"], "")
+    failure(ctx, ["tool", "run", "demo"], 1, "not installed")
+}
+
+// Stage package files and local dependency assets without loading a build or CI module.
+pub fn test_resources(ctx: *Context) {
+    setup(ctx)
+    mkdir(ctx, "lib/assets/fonts")
+    write(ctx, "lib/value.jhp", "pub fn greeting() = 42")
+    write(ctx, "lib/assets/fonts/text", "한글\0bytes")
+    write(ctx, "manual", "manual")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "example", entry: "main.jhp", version: "1.0" }
+pub fn dependencies() = [path("words", "lib")]
+pub fn resources() = [file("manual", "share/manual"), tree("@words/assets", "assets")]`)
+    write(ctx, "main.jhp", `import "@words/value.jhp" as words
+import std.arena { arena, release }
+import std.path { executable, dir, join }
+import std.file { read }
+import std.string { view }
+
+fn main() -> i64 {
+    let a = arena()
+    let root = dir(a, dir(a, executable(a)))
+    let manual = read(a, join(a, root, "share/manual"), 10)
+    if manual == null || str(view(manual)) != "manual" { return 1 }
+    release(a)
+    println(words.greeting())
+    0
+}`)
+    write(ctx, "build.jhp", "intentionally invalid")
+    write(ctx, "ci.jhp", "intentionally invalid")
+    success(ctx, ["stage", "--offline", "--dest", "out/pkg"], "Staged out/pkg\n")
+    expect_equal(read(ctx, "out/pkg/share/manual"), "manual")
+    expect_equal(read(ctx, "out/pkg/assets/fonts/text"), "한글\0bytes")
+    failure(ctx, ["stage", "--dest", "out/pkg"], 1, "destination already exists")
+    success(ctx, ["tool", "install", ".", "--offline"], "Installed example\n")
+    success(ctx, ["tool", "list"], "example\t1.0\n")
+    for path in ["out/pkg/bin/example", "prefix 한글/bin/example"] {
+        let result = output(ctx, [str(path)])
+        expect_equal(result.code, 0)
+        expect_equal(result.stdout, "42\n")
+        expect_equal(result.stderr, "")
+    }
+    success(ctx, ["tool", "run", "example"], "42\n")
+}
+
+// Keep the selected entry and leave the main entry's missing resources alone.
+pub fn test_override(ctx: *Context) {
+    setup(ctx)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "app", version: "1", entry: "src/missing.jhp" }
+pub fn resources() = [file("missing", "bin/data")]`)
+    write(ctx, "other.jhp", "println(42)")
+    let alt = format(ctx.mem, f"{ctx.tmp}/alt")
+    success(ctx, ["install", ".", "--entry", "other.jhp", "--name", "selected", "--prefix", alt],
+        "Installed selected\n")
+    success(ctx, ["tool", "list"], "")
+    success(ctx, ["tool", "--prefix", alt, "update", "selected", "--offline"], "Updated selected\n")
+    success(ctx, ["tool", "--prefix", alt, "run", "selected"], "42\n")
+}
+
+// Preserve the runnable version and receipt on compilation and resource failure.
+pub fn test_rollback(ctx: *Context) {
+    setup(ctx)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "stable", version: "one", entry: "main.jhp" }`)
+    write(ctx, "main.jhp", "println(1)")
+    success(ctx, ["install", "."], "Installed stable\n")
+    write(ctx, "bad.jhp", "println(unknown_name)")
+    rename(ctx, "bad.jhp", "main.jhp")
+    failure(ctx, ["tool", "update", "stable", "--offline"], 1, "unknown name")
+    success(ctx, ["tool", "run", "stable"], "1\n")
+    write(ctx, "new", `import std.package *
+pub fn project() = Package { name: "stable", version: "two", entry: "new.jhp" }
+pub fn resources() = [file("license", "share/license")]`)
+    write(ctx, "new.jhp", "println(2)")
+    rename(ctx, "new", "project.jhp")
+    failure(ctx, ["tool", "update", "stable"], 1, "cannot copy resource")
+    success(ctx, ["tool", "run", "stable"], "1\n")
+    success(ctx, ["tool", "list"], "stable\tone\n")
+    write(ctx, "license", "license")
+    success(ctx, ["tool", "update", "stable"], "Updated stable\n")
+    success(ctx, ["tool", "run", "stable"], "2\n")
+    success(ctx, ["tool", "list"], "stable\ttwo\n")
+}
+
+// Update remaining tools when an earlier program fails to compile.
+pub fn test_batch(ctx: *Context) {
+    setup(ctx)
+    write(ctx, "alpha.jhp", "println(1)")
+    write(ctx, "zulu.jhp", "println(1)")
+    success(ctx, ["install", "zulu.jhp"], "Installed zulu\n")
+    success(ctx, ["install", "alpha.jhp"], "Installed alpha\n")
+    success(ctx, ["tool", "list"], "alpha\nzulu\n")
+    write(ctx, "bad", "fn broken(")
+    write(ctx, "good", "println(2)")
+    rename(ctx, "bad", "alpha.jhp")
+    rename(ctx, "good", "zulu.jhp")
+    let result = invoke(ctx, ["tool", "update", "--all", "--offline"])
+    expect_equal(result.code, 1)
+    expect_equal(result.stdout, "Updated zulu\n")
+    expect(contains(result.stderr, "could not update alpha"))
+    success(ctx, ["tool", "run", "alpha"], "1\n")
+    success(ctx, ["tool", "run", "zulu"], "2\n")
+}
+
+// Preserve unowned commands at install time and after replacement.
+pub fn test_ownership(ctx: *Context) {
+    setup(ctx)
+    write(ctx, "mine.jhp", "println(42)")
+    mkdir(ctx, "prefix 한글/bin")
+    let taken = str(executable_path(ctx.mem, "prefix 한글/bin/taken", HOST_TARGET))
+    let mine = str(executable_path(ctx.mem, "prefix 한글/bin/mine", HOST_TARGET))
+    write(ctx, taken, "keep")
+    failure(ctx, ["install", "mine.jhp", "--name", "taken"], 1, "command already exists")
+    success(ctx, ["install", "mine.jhp"], "Installed mine\n")
+    rename(ctx, taken, mine)
+    for action in ["run", "update", "remove", "doctor"] {
+        failure(ctx, ["tool", str(action), "mine"], 1, "unrelated command")
+    }
+    expect_equal(read(ctx, mine), "keep")
+}

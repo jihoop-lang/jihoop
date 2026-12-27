@@ -1,0 +1,125 @@
+// Check the parts of the package job independently. These cases never
+// run a release task or create, inspect or extract a release archive.
+import std.build { Context, cd, mkdir, write, replace_file }
+import std.file
+import std.internal.release as checks
+import std.json
+import std.package { Package }
+import std.string { to_c, view }
+import std.testing { expect, expect_equal }
+import std.text { contains }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+import "../testing/packages.jhp" as pkgs
+import "../testing/cli.jhp" { rename }
+
+fn sample() -> Package {
+    Package { name: "demo-ui", version: "1.2.3-rc.1", entry: "src/한글 \"test\".jhp" }
+}
+
+fn revision() -> str { "0123456789abcdef0123456789abcdef01234567" }
+
+// Preserve the full commit and qualified target, including in JSON metadata.
+pub fn test_naming(ctx: *Context) {
+    let pkg = sample()
+    let id = revision()
+    let targets: [4]str = ["x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-windows"]
+    expect_equal(checks.problem(pkg, "v1.2.3-rc.1", id, targets), "")
+    for target in targets {
+        let name = checks.filename(ctx.mem, pkg, id, target)
+        expect_equal(name, format(ctx.mem, f"demo-ui-0123456789abcdef0123456789abcdef01234567-{target}.tar.gz"))
+        let data = json.decode(ctx.mem, checks.receipt(ctx.mem, pkg, id, target))
+        expect(data != null)
+        expect_equal(str(json.get(data, "name")), pkg.name)
+        expect_equal(str(json.get(data, "entry")), pkg.entry)
+        expect_equal(str(json.get(data, "version")), pkg.version)
+        expect_equal(str(json.get(data, "commit")), id)
+        expect_equal(str(json.get(data, "target")), target)
+    }
+}
+
+// Reject a mismatched tag, malformed commit or unsafe package name before launching Git.
+pub fn test_version() {
+    var pkg = sample()
+    let targets: [2]str = ["x86_64-linux", "aarch64-linux"]
+    let tag: str = "v1.2.3-rc.1"
+    for bad in ["v1.2.3", "1.2.3-rc.1", "", "refs/tags/v1.2.3-rc.1"] {
+        expect_equal(checks.problem(pkg, str(bad), revision(), targets), "release tag must match the package version")
+    }
+    for bad in ["", "abc", "0123456789abcdef0123456789abcdef0123456A", "0123456789abcdef0123456789abcdef0123456g"] {
+        expect_equal(checks.problem(pkg, tag, str(bad), targets), "expected a full lowercase Git commit ID")
+    }
+    let full: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    expect_equal(checks.problem(pkg, tag, full, targets), "")
+    pkg.name = "../demo"
+    expect_equal(checks.problem(pkg, tag, full, targets), "invalid package name")
+    pkg = sample()
+    pkg.version = "topic/main"
+    expect_equal(checks.problem(pkg, "vtopic/main", full, targets), "release tag must match the package version")
+}
+
+// Check an annotated tag and detect changes outside a nested project's directory.
+pub fn test_source(ctx: *Context) {
+    var repo = pkgs.repository(ctx, ctx.tmp, "sha1")
+    let child = &repo.child
+    cd(child, format(ctx.mem, f"{repo.repo}/src"))
+    expect_equal(checks.source_problem(child, "v1", repo.first), "")
+    expect(contains(checks.source_problem(child, "missing", repo.first), "refs/tags/missing"))
+    expect(contains(checks.source_problem(child, "v1", revision()), "HEAD"))
+    write(child, "../jihoop.lock", "lock 1\n")
+    expect(contains(checks.source_problem(child, "v1", repo.first), "jihoop.lock"))
+    rename(child, "../jihoop.lock", "../other")
+    replace_file(child, "../lib/value.jhp", "fn value() = 42")
+    expect(contains(checks.source_problem(child, "v1", repo.first), "unchanged Git checkout"))
+    let next = pkgs.commit(&repo, 23)
+    expect(contains(checks.source_problem(child, "v1", next), "refs/tags/v1"))
+}
+
+// A publication includes both Linux targets exactly once, plus supported desktop targets.
+pub fn test_targets() {
+    let pkg = sample()
+    let tag: str = "v1.2.3-rc.1"
+    expect_equal(checks.problem(pkg, tag, revision(), ["x86_64-linux"]), "release requires both Linux targets")
+    expect_equal(checks.problem(pkg, tag, revision(), ["x86_64-linux", "aarch64-linux", "wasm32-wasi"]),
+        "unknown native release target")
+    expect_equal(checks.problem(pkg, tag, revision(), ["x86_64-linux", "aarch64-linux", "aarch64-linux"]),
+        "duplicate release target")
+}
+
+// The checksum line names a sibling file and has two spaces after its lowercase digest.
+pub fn test_checksum(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "nested")
+    write(ctx, "nested/input", "abc")
+    expect_equal(checks.checksum(ctx.mem, "nested/input", "input"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  input\n")
+}
+
+// Compare binary resources and empty directories without relying on file size alone.
+pub fn test_contents(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    for dir in ["left", "right"] {
+        mkdir(ctx, format(ctx.mem, f"{dir}/assets"))
+        write(ctx, format(ctx.mem, f"{dir}/assets/data"), "a\0b")
+    }
+    expect(checks.same_tree(ctx, "left", "right"))
+    mkdir(ctx, "left/empty")
+    expect(!checks.same_tree(ctx, "left", "right"))
+    mkdir(ctx, "right/empty")
+    expect(checks.same_tree(ctx, "left", "right"))
+    replace_file(ctx, "right/assets/data", "a\0c")
+    expect(!checks.same_tree(ctx, "left", "right"))
+}
+
+// Check the running toolchain's native image and reject truncation and a wrong target.
+pub fn test_image(ctx: *Context) {
+    let input = file.read(ctx.mem, to_c(ctx.mem, ctx.compiler), 0x1fffffff)
+    expect(input != null)
+    let data = view(input)
+    let host = str(target_info(HOST_TARGET).name)
+    expect(checks.native_image(ctx.mem, data, host))
+    expect(!checks.native_image(ctx.mem, data[..8], host))
+    let other: str = if host == "x86_64-linux" { "aarch64-linux" } else { "x86_64-linux" }
+    expect(!checks.native_image(ctx.mem, data, other))
+    expect(!checks.native_image(ctx.mem, "\0asm\x01\0\0\0", "wasm32-wasi"))
+}

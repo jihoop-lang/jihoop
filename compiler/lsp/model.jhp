@@ -5,14 +5,14 @@ const MAX_FILES = 4096
 const MAX_TEXT = 33554432
 
 struct Server {
-    env: **u8, executable: *u8, script: bool
+    env: **u8, executable: *u8
     phase: i64, bytes: bool, hierarchical: bool, related: bool, versioned_edits: bool, failed: bool
     documents: [128]Document, count: i64, total: i64
 }
 
 struct Document {
     mem: *Arena, path: *u8, uri: *u8, text: wire.Text, version: i64
-    script: bool, graph: *Graph, dirty: bool, fragment: bool
+    graph: *Graph, dirty: bool, fragment: bool
 }
 
 struct Graph {
@@ -52,7 +52,8 @@ fn find_doc(w: *Server, name: *u8) -> *Document {
 
 fn request_path(a: *Arena, uri: *u8) -> *u8 {
     let name = wire.file_path(a, uri)
-    if name == null { return null }
+    // An unsupported URI must not edit an open document through an alias.
+    if name == null || !has_suffix(name, ".jhp") { return null }
     host.canonical(a, name)
 }
 
@@ -217,12 +218,7 @@ fn add_record(g: *Graph, rec: *facts.Record, stderr: *Buffer) -> bool {
             if decl == null || decl.kind != facts.FUNCTION { return true }
             rec.detail = decl.detail
         }
-        // Script can call a native function whose result is inferred.
-        // Its checker knows the concrete signature after linking imports.
-        if has_suffix(f.path, ".jhp") ||
-            (has_suffix(f.path, ".jhps") && has_suffix(g.files[rec.target.file].path, ".jhp")) {
-            attach_detail(f, s.start, rec)
-        }
+        attach_detail(f, s.start, rec)
     }
     else if rec.tag == facts.DIRECTIVE { link(&f.directives, g, rec) }
     else if rec.tag == facts.INCLUDE {
@@ -287,27 +283,19 @@ fn analyze(w: *Server, d: *Document, project: bool) -> *Graph {
     g.files = alloc_array(*File, a, MAX_FILES + 1)
     let tmp = arena()
     let input = snapshot(w, tmp, d)
-    var exe = w.executable
-    if d.script && !w.script {
-        exe = env.nonempty(w.env, "JIHOOP_SCRIPT")
-        if exe == null { exe = "jihoop-script" }
-    }
     let action = if project { "--lsp-project" } else { "--lsp-check" }
-    var args = [exe, action, d.path, null]
+    var args = [w.executable, action, d.path, null]
     var cmd = process.command(&args[0], w.env)
     cmd.timeout_ms = 15000
     var result = process.capture(tmp, &cmd, input.data, input.len, facts.LIMIT)
     if result.timed_out { g.message = "Language check timed out" }
     else if !result.started || result.error != 0 || result.signal != 0 {
-        g.message = if d.script && !w.script { "Cannot start jihoop-script. Set JIHOOP_SCRIPT to a build with LSP support." }
-            else { "Could not complete the compiler check" }
+        g.message = "Could not complete the compiler check"
     } else {
         let offset = load_index(g, &result, d.path)
         if g.replacement != null && (offset < 0 || g.root.text.size != d.text.size ||
             !equal_bytes(g.root.text.data, d.text.data, d.text.size)) { g.replacement = null }
-        if offset < 0 && d.script && !w.script && result.code == 2 {
-            g.message = "This jihoop-script does not support LSP. Set JIHOOP_SCRIPT to a newer build."
-        } else if result.code != 0 {
+        if result.code != 0 {
             g.message = first_error(a, result.stderr, if offset < 0 { 0 } else { offset })
         } else if offset < 0 { g.message = "Invalid response from compiler check" }
         else { g.complete = true }
@@ -351,14 +339,12 @@ fn related_location(b: *Buffer, w: *Server, g: *Graph, s: facts.Span, message: *
 fn diagnostic(b: *Buffer, w: *Server, d: *Document, start: i64, size: i64, message: *u8) {
     append_string(b, "{\"range\":")
     wire.range(b, &d.text, start, start + size, w.bytes)
-    append_string(b, ",\"severity\":1,\"source\":")
-    json.quote(b, if d.script { "jihoop-script" } else { "jihoop" })
-    append_string(b, ",\"message\":")
+    append_string(b, `,"severity":1,"source":"jihoop","message":`)
     let g = d.graph
     if g.instantiations != null {
         json.quote(b, join(b.arena, message, join(b.arena, "\n", g.instantiations.record.detail)))
     } else { json.quote(b, message) }
-    if !d.script && g.code >= 1000 && g.code <= 9999 {
+    if g.code >= 1000 && g.code <= 9999 {
         append_string(b, ",\"code\":\"JH")
         append_int(b, g.code)
         push(b, 34)
@@ -467,7 +453,6 @@ fn replace(w: *Server, d: *Document, uri: *u8, path: *u8, version: i64, data: *u
     d.uri = substring(a, uri, length(uri))
     d.path = substring(a, path, length(path))
     d.mem = a
-    d.script = has_suffix(d.path, ".jhps")
     d.text = wire.source(a, substring(a, data, size), size)
     d.version = version
     invalidate(w, d.path, old == null)
@@ -479,7 +464,7 @@ fn opened(w: *Server, a: *Arena, td: *json.Value) {
     let path = request_path(a, uri)
     let text = json.get(td, "text")
     let version = json.integer(json.field(td, "version"))
-    if path == null || (!has_suffix(path, ".jhp") && !has_suffix(path, ".jhps")) ||
+    if path == null || !has_suffix(path, ".jhp") ||
        text == null || version == json.INVALID || find_doc(w, path) != null { return }
     let n = length(text)
     if w.count >= MAX_DOCUMENTS || w.total + n > MAX_TEXT || n > wire.MAX_SOURCE { return }
@@ -536,14 +521,35 @@ fn close_document(w: *Server, a: *Arena, d: *Document) {
     *last = zeroed(Document)
 }
 
+// Explain a retired file extension without adding an unsupported document
+// to snapshots. Closing the editor must clear this diagnostic too.
+fn legacy_document(w: *Server, a: *Arena, td: *json.Value, clear: bool) -> bool {
+    let uri = json.get(td, "uri")
+    let path = wire.file_path(a, uri)
+    if path == null || !has_suffix(path, ".jhps") { return false }
+    var d = zeroed(Document)
+    d.uri = uri
+    d.version = json.integer(json.field(td, "version"))
+    if !clear {
+        if d.version == json.INVALID || json.get(td, "text") == null { return true }
+        d.text = wire.source(a, "", 0)
+        d.graph = alloc_one(Graph, a)
+        d.graph.message = ".jhps files are no longer supported. Write scripts in Jihoop using the .jhp extension."
+    }
+    publish(w, a, &d, clear)
+    true
+}
+
 fn synchronize(w: *Server, a: *Arena, method: *u8, params: *json.Value) {
     let td = json.field(params, "textDocument")
+    let closing = equal(method, "textDocument/didClose")
+    if (closing || equal(method, "textDocument/didOpen")) && legacy_document(w, a, td, closing) { return }
     if equal(method, "textDocument/didOpen") { opened(w, a, td) }
     else if equal(method, "workspace/didChangeWatchedFiles") { invalidate(w, null, false) }
     else {
         let d = document(w, a, json.get(td, "uri"))
         if d == null { return }
-        if equal(method, "textDocument/didClose") { close_document(w, a, d) }
+        if closing { close_document(w, a, d) }
         else if equal(method, "textDocument/didSave") { invalidate(w, d.path, true) }
         else if equal(method, "textDocument/didChange") {
             changed(w, d, td, json.field(params, "contentChanges"))

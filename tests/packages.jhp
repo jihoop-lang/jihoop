@@ -1,0 +1,266 @@
+import "../testing/cli.jhp" { scratch, absent, stdout, success, failure }
+import std.build { mkdir }
+import std.task { Context, cd, read, write }
+import std.testing { expect, expect_equal }
+import std.text { contains, starts_with, ends_with }
+
+// The host canonicalizes the project directory before printing its path.
+fn expect_created(output: str) {
+    expect(starts_with(output, "Created "))
+    expect(ends_with(output, "/project.jhp\n"))
+}
+
+// Import the generated package as an ordinary module and run its declared entry.
+pub fn test_starter(ctx: *Context) {
+    scratch(ctx)
+    expect_created(stdout(ctx, ["init", "hello"]))
+    cd(ctx, "hello")
+    absent(ctx, "jihoop.jihoop")
+    success(ctx, ["check", "--lib", "--offline", "project.jhp"], "")
+    success(ctx, ["fmt", "--check", "project.jhp"], "")
+    write(ctx, "read.jhp", `import "project.jhp" { project }
+let p = project()
+println(p.name, p.version, p.entry)`)
+    success(ctx, ["run", "--offline", ctx.opt, "read.jhp"], "hello 0.1.0 src/main.jhp\n")
+    success(ctx, ["run", "--offline", ctx.opt], "Hello, jihoop!\n")
+    failure(ctx, ["init"], 1, "project.jhp already exists")
+}
+
+// Keep existing sources, task files and tests when initializing a project.
+pub fn test_preserve(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "src")
+    write(ctx, "src/main.jhp", "println(42)")
+    expect_created(stdout(ctx, ["init"]))
+    success(ctx, ["run", "--offline", ctx.opt], "42\n")
+    absent(ctx, "build.jhp")
+    absent(ctx, "ci.jhp")
+    absent(ctx, "tests")
+
+    for i, files in [
+        ["build.jhp", "ci.jhp", "tests"],
+        ["ci.jhp", "build.jhp", "tests"],
+        ["tests/main.jhp", "build.jhp", "ci.jhp"],
+    ] {
+        let dir = format(ctx.mem, f"{ctx.tmp}/sub-{i}")
+        mkdir(ctx, dir)
+        cd(ctx, dir)
+        let existing = str(files[0])
+        if existing == "tests/main.jhp" { mkdir(ctx, "tests") }
+        write(ctx, existing, "original")
+        expect_created(stdout(ctx, ["init"]))
+        expect_equal(read(ctx, existing), "original")
+        absent(ctx, str(files[1]))
+        absent(ctx, str(files[2]))
+    }
+}
+
+// Extend a selected import and edit a one-line list without losing its comment.
+pub fn test_edit(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "lib")
+    mkdir(ctx, "two words")
+    write(ctx, "project.jhp", `// preserve
+import std.package { Package }
+pub fn project() = Package { name: "test", version: "1", entry: "main.jhp" }`)
+    success(ctx, ["add", "first", "path", "two words"], "")
+    success(ctx, ["check", "--lib", "--offline", "project.jhp"], "")
+    expect(contains(read(ctx, "project.jhp"), "import std.package { path, Package }"))
+    success(ctx, ["remove", "first"], "")
+    expect_equal(read(ctx, "project.jhp"), `// preserve
+import std.package { path, Package }
+pub fn project() = Package { name: "test", version: "1", entry: "main.jhp" }
+`)
+
+    mkdir(ctx, "inline")
+    cd(ctx, "inline")
+    let original: str = `import std.package { Package, path }
+pub fn project() = Package { name: "inline", entry: "main.jhp", version: "1" }
+pub fn dependencies() = [path("lib", "../lib")] // note`
+    write(ctx, "project.jhp", original)
+    success(ctx, ["add", "more", "path", "../two words"], "")
+    expect(contains(read(ctx, "project.jhp"), `[path("lib", "../lib"), path("more", "../two words")] // note`))
+    success(ctx, ["deps"], "lib\t../lib\nmore\t../two words\n")
+    success(ctx, ["remove", "more"], "")
+    expect_equal(read(ctx, "project.jhp"), original)
+    success(ctx, ["add", "more", "path", "../two words"], "")
+    success(ctx, ["remove", "lib"], "")
+    expect(contains(read(ctx, "project.jhp"), `[path("more", "../two words")] // note`))
+    success(ctx, ["check", "--lib", "project.jhp"], "")
+    success(ctx, ["remove", "more"], "")
+    success(ctx, ["check", "--lib", "project.jhp"], "")
+    expect(contains(read(ctx, "project.jhp"), "// note"))
+}
+
+// Validate the complete edit across comments and preserve notes when removing the list.
+pub fn test_edit_comments(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "local, lib")
+    mkdir(ctx, "second")
+    let header: str = "import std.package *\r\npub fn project() = Package { name: \"test\", version: \"1, preview\", entry: \"app.jhp\" }\r\n"
+    let note: str = "// before\0after\r\n"
+    let original = format(ctx.mem, f"{header}{note}")
+    write(ctx, "project.jhp", original)
+    failure(ctx, ["add", "missing", "path", "nowhere"], 1, "cannot open dependency")
+    expect_equal(read(ctx, "project.jhp"), original)
+    absent(ctx, "jihoop.lock")
+    success(ctx, ["add", "lib", "path", "local, lib"], "")
+    success(ctx, ["deps"], "lib\tlocal, lib\n")
+    success(ctx, ["remove", "lib"], "")
+    expect_equal(read(ctx, "project.jhp"), original)
+
+    mkdir(ctx, "nested")
+    cd(ctx, "nested")
+    let list: str = "pub fn dependencies() = [\r\n    // keep this note\r\n    path(\"lib\"\r\n        \"../local, lib\")\r\n    /* also /* nested */ here */\r\n]\r\n"
+    let both = format(ctx.mem, f"{header}{list}")
+    write(ctx, "project.jhp", both)
+    success(ctx, ["add", "more", "path", "../second"], "")
+    success(ctx, ["check", "--lib", "--offline", "project.jhp"], "")
+    success(ctx, ["remove", "more"], "")
+    expect_equal(read(ctx, "project.jhp"), both)
+    success(ctx, ["remove", "lib"], "")
+    expect_equal(read(ctx, "project.jhp"), format(ctx.mem, f"{header}// keep this note\r\n/* also /* nested */ here */\r\n"))
+    success(ctx, ["check", "--lib", "--offline", "project.jhp"], "")
+}
+
+// Read transitive dependencies and keep the aliases used by runtime resources.
+pub fn test_graph(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "outer")
+    mkdir(ctx, "inner")
+    let original: str = `import std.package *
+pub fn resources() = [file("README", "share/README"), tree("@outer/assets", "assets")]
+pub fn project() = Package {
+    version: "1"
+    entry: "program.jhp"
+    name: "root"
+}
+pub fn dependencies() = [
+    path("outer", "outer"),
+]`
+    write(ctx, "project.jhp", original)
+    write(ctx, "outer/project.jhp", `import "@std/package.jhp" { Package, path }
+pub fn project() = Package { name: "outer", version: "2", entry: "mod.jhp" }
+pub fn dependencies() = [path("inner", "../inner")]`)
+    write(ctx, "outer/mod.jhp", "pub import inner as nested")
+    write(ctx, "inner/jihoop.jihoop", `package "inner" { entry "mod.jhp" }`)
+    write(ctx, "inner/mod.jhp", "pub fn answer() = 42")
+    write(ctx, "program.jhp", `import outer
+import "project.jhp" as config
+println(outer.nested.answer(), config.resources().len, config.dependencies().len)`)
+    success(ctx, ["run", "--offline", ctx.opt], "42 2 1\n")
+    failure(ctx, ["remove", "outer"], 1, "undeclared dependency outer")
+    failure(ctx, ["add", "broken", "path", "missing"], 1, "cannot open dependency")
+    expect_equal(read(ctx, "project.jhp"), original)
+    absent(ctx, "jihoop.lock")
+}
+
+// List and type-check metadata without fetching missing Git or path dependencies.
+pub fn test_readonly(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "app", version: "1", entry: "main.jhp" }
+pub fn dependencies() = [
+    git("lib", "https://git.example.invalid/team/lib.git", tag("v2")),
+    git("other", "https://example.invalid/a", head()),
+    path("missing", "../missing"),
+]`)
+    write(ctx, "main.jhp", "println(1)")
+    let aliases: str = "lib\thttps://git.example.invalid/team/lib.git\tunlocked\nother\thttps://example.invalid/a\tunlocked\nmissing\t../missing\n"
+    success(ctx, ["deps"], aliases)
+    success(ctx, ["deps", "list"], aliases)
+    failure(ctx, ["deps", "bad"], 2, "jihoop deps")
+    success(ctx, ["check", "--lib", "./project.jhp"], "")
+    success(ctx, ["check", "--offline", "--lib", "project.jhp"], "")
+    failure(ctx, ["check", "--offline"], 1, "dependency unavailable offline")
+    absent(ctx, ".jihoop")
+    absent(ctx, "jihoop.lock")
+}
+
+// Keep a nested ordinary project.jhp module in its enclosing package.
+pub fn test_module(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "src")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "nested", version: "1", entry: "src/main.jhp" }`)
+    write(ctx, "src/project.jhp", "pub fn project() = 42")
+    write(ctx, "src/main.jhp", `import "project.jhp" as m
+println(m.project())`)
+    cd(ctx, "src")
+    success(ctx, ["check", "--lib", "project.jhp"], "")
+    success(ctx, ["run", "--offline", ctx.opt], "42\n")
+}
+
+// Preview a legacy project offline, then keep its lock and exact original file.
+pub fn test_migrate(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "old")
+    let original: str = `// Keep this comment in the backup.
+package "my-app" { version "1.2.3" entry "src/start.jhp" }
+dep local path "../two words"
+dep latest git "https://example.invalid/lib"
+dep tagged git "https://example.invalid/lib" tag "v1"
+dep moving git "https://example.invalid/lib" branch "main"
+dep fixed git "https://example.invalid/lib" rev "1111111111111111111111111111111111111111"
+`
+    let lock: str = `// preserve the original header
+lock 1
+pin "moving" git "https://example.invalid/lib" branch "main" commit "2222222222222222222222222222222222222222"
+`
+    let expected: str = `import std.package *
+
+pub fn project() = Package {
+    name: "my-app",
+    version: "1.2.3",
+    entry: "src/start.jhp",
+}
+
+pub fn dependencies() = [
+    path("local", "../two words"),
+    git("latest", "https://example.invalid/lib", head()),
+    git("tagged", "https://example.invalid/lib", tag("v1")),
+    git("moving", "https://example.invalid/lib", branch("main")),
+    git("fixed", "https://example.invalid/lib", rev("1111111111111111111111111111111111111111")),
+]
+`
+    write(ctx, "old/jihoop.jihoop", original)
+    write(ctx, "old/jihoop.lock", lock)
+    success(ctx, ["init", "--migrate", "old"], expected)
+    expect_equal(read(ctx, "old/jihoop.jihoop"), original)
+    absent(ctx, "old/project.jhp")
+    absent(ctx, "old/jihoop.jihoop.bak")
+    absent(ctx, "old/.jihoop")
+    let saved = stdout(ctx, ["init", "--migrate", "--write", "old"])
+    expect(ends_with(saved, "/jihoop.jihoop.bak\n"))
+    expect_equal(read(ctx, "old/jihoop.jihoop.bak"), original)
+    expect_equal(read(ctx, "old/project.jhp"), expected)
+    absent(ctx, "old/jihoop.jihoop")
+    absent(ctx, "old/.jihoop/deps")
+    absent(ctx, "old/src")
+    absent(ctx, "old/build.jhp")
+    success(ctx, ["check", "--lib", "--offline", "old/project.jhp"], "")
+    expect_equal(read(ctx, "old/jihoop.lock"), lock)
+    cd(ctx, "old")
+    let pins = stdout(ctx, ["deps"])
+    expect(contains(pins, "moving\thttps://example.invalid/lib\t2222222222222222222222222222222222222222"))
+}
+
+// Preserve existing backups and modules and reject incomplete migration requests.
+pub fn test_migrate_conflicts(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "jihoop.jihoop", "// defaults\r\n")
+    let preview = stdout(ctx, ["init", "--migrate"])
+    expect(contains(preview, "    name: \"app\",\r\n    version: \"0.1.0\",\r\n    entry: \"src/main.jhp\",\r\n"))
+    failure(ctx, ["init", "--write"], 2, "init --migrate")
+    failure(ctx, ["init", "--migrate", ".", "--write"], 2, "init --migrate")
+    mkdir(ctx, "child")
+    failure(ctx, ["init", "--migrate", "--write", "child"], 1, "no jihoop.jihoop in")
+    write(ctx, "jihoop.jihoop.bak", "original backup")
+    failure(ctx, ["init", "--migrate", "--write"], 1, "jihoop.jihoop.bak already exists")
+    absent(ctx, "project.jhp")
+    write(ctx, "project.jhp", "pub fn original() = 42")
+    failure(ctx, ["init", "--migrate", "--write"], 1, "project.jhp already exists")
+    expect_equal(read(ctx, "project.jhp"), "pub fn original() = 42")
+    expect_equal(read(ctx, "jihoop.jihoop.bak"), "original backup")
+    expect_equal(read(ctx, "jihoop.jihoop"), "// defaults\r\n")
+}

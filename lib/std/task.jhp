@@ -1,0 +1,303 @@
+// Native commands for Jihoop programs, build targets and CI jobs. Arguments
+// are counted text, including empty fields. No step invokes a shell implicitly.
+import "arena.jhp" { Arena, arena, release, alloc_one, alloc_array, substring }
+import "bytes.jhp" { compare, length }
+import "directory.jhp" { open_dir, next_file, close_dir }
+import "sort/generic.jhp" { by }
+import "vec.jhp" as vec
+import "env.jhp" as env
+import "file.jhp" as file
+import "io.jhp" { put, put_int, exit, fatal, write_all }
+import "path.jhp" as path
+import "process.jhp" as process
+import "result.jhp" { Result, Ok, Err }
+import "slice.jhp" { clone }
+import "string.jhp" { to_c, view }
+import "../libjihoop/platform.jhp" { HOST_TARGET, os_chdir, os_file_info, OS_REGULAR, OS_DIRECTORY, os_id, os_rename, os_unlink }
+import "../libjihoop/target.jhp" { target_info }
+
+pub struct Context {
+    mem: *Arena
+    args: []str
+    root: str
+    tmp: str
+    work: str
+    test_id: str
+    compiler: str
+    target: str
+    opt: str
+    offline: bool
+    timeout_ms: i64
+    private env: **u8
+}
+
+fn option(entries: **u8, name: *u8, fallback: *u8) -> str {
+    let value = env.nonempty(entries, name)
+    if value != null { return str(value) }
+    if fallback == null { fatal("cannot locate the working directory") }
+    str(fallback)
+}
+
+// The project driver passes the current toolchain and root. A standalone
+// script may also call context(argc, argv) and release(ctx.mem) when done.
+pub fn context(argc: i64, argv: **u8) -> *Context {
+    let mem = arena()
+    let ctx = alloc_one(Context, mem)
+    ctx.mem = mem
+    let words = alloc_array(str, mem, argc - 1)
+    for i in 1..argc { words[i - 1] = str(argv[i]) }
+    ctx.args = slice_from(words, argc - 1)
+    let entries = argv + argc + 1
+    ctx.env = entries
+    ctx.compiler = option(entries, "JIHOOP", "jihoop")
+    ctx.root = option(entries, "JIHOOP_ROOT", path.cwd(mem))
+    ctx.tmp = option(entries, "JIHOOP_TEST_TMP", "")
+    ctx.work = option(entries, "JIHOOP_TEST_WORK", "")
+    ctx.test_id = option(entries, "JIHOOP_TEST_ID", "")
+    ctx.target = option(entries, "JIHOOP_TARGET", target_info(HOST_TARGET).name)
+    ctx.opt = option(entries, "JIHOOP_OPT", "-O0")
+    ctx.offline = option(entries, "JIHOOP_OFFLINE", "0") == "1"
+    ctx
+}
+
+fn word(a: *Arena, value: str) -> *u8 {
+    let text = to_c(a, value)
+    if text == null { fatal("task arguments cannot contain NUL") }
+    text
+}
+
+// Borrow the current child environment for a native library. Entries remain
+// valid in the context arena after a subsequent set_env or clear_env.
+pub fn environment(ctx: *Context) -> **u8 { ctx.env }
+
+// Read or override a variable for subsequent children only.
+pub fn getenv(ctx: *Context, name: str) -> str {
+    option(ctx.env, word(ctx.mem, name), "")
+}
+
+pub fn set_env(ctx: *Context, name: str, value: str) {
+    let next = env.with_value(ctx.mem, ctx.env, word(ctx.mem, name), word(ctx.mem, value))
+    if next == null { fatal("invalid task environment name") }
+    ctx.env = next
+}
+
+// Remove a variable for subsequent children. An empty value remains a
+// distinct setting and is available with set_env(ctx, name, "").
+pub fn unset_env(ctx: *Context, name: str) {
+    let next = env.with_value(ctx.mem, ctx.env, word(ctx.mem, name), null)
+    if next == null { fatal("invalid task environment name") }
+    ctx.env = next
+}
+
+// Start child processes with an empty environment until set_env is called.
+pub fn clear_env(ctx: *Context) {
+    ctx.env = alloc_array(*u8, ctx.mem, 1)
+}
+
+fn path_error(message: *u8, path: *u8) {
+    put(2, message)
+    put(2, path)
+    put(2, "\n")
+    exit(1)
+}
+
+// Change the working directory for this process and future commands.
+// The original project root remains available as ctx.root.
+pub fn cd(ctx: *Context, dir: str) {
+    let name = word(ctx.mem, dir)
+    if os_chdir(name) != 0 { path_error("jihoop: cannot enter directory ", name) }
+}
+
+// Read up to 16 MiB as counted bytes. Like captured output, this can
+// include zeros. The returned view lives as long as the context.
+pub fn read(ctx: *Context, name: str) -> str {
+    let path = word(ctx.mem, name)
+    let data = file.read(ctx.mem, path, 16777216)
+    if data == null { path_error("jihoop: cannot read task file: ", path) }
+    str(view(data))
+}
+
+// A fixture must have a fresh name. Never overwrite the caller's files.
+pub fn write(ctx: *Context, name: str, data: str) {
+    create_file(ctx, name, data, 0o600)
+}
+
+fn create_file(ctx: *Context, name: str, data: str, mode: i64) {
+    let path = word(ctx.mem, name)
+    let bytes = clone(u8, ctx.mem, data)
+    if !file.write_new_mode(path, bytes.data, bytes.len, mode) {
+        path_error("jihoop: cannot create task file: ", path)
+    }
+}
+
+// Create a file or replace a regular file with a private copy. Always
+// finish writing the new content before replacing the previous name.
+pub fn replace_file(ctx: *Context, name: str, data: str) {
+    save_file(ctx, name, data, 0o600)
+}
+
+// Create or replace a regular file for publication. Request read access
+// for everyone on Unix, subject to the caller's umask.
+pub fn publish_file(ctx: *Context, name: str, data: str) {
+    save_file(ctx, name, data, 0o644)
+}
+
+fn save_file(ctx: *Context, name: str, data: str, mode: i64) {
+    let path = word(ctx.mem, name)
+    let info = os_file_info(path, false)
+    if info.status == -2 { create_file(ctx, name, data, mode); return }
+    if info.status != 0 || info.kind != OS_REGULAR { path_error("jihoop: expected a regular task file: ", path) }
+    let tmp = format(ctx.mem, f"{name}.jihoop-{os_id()}")
+    create_file(ctx, tmp, data, mode)
+    let from = word(ctx.mem, tmp)
+    if os_rename(from, path) != 0 {
+        os_unlink(from)
+        path_error("jihoop: cannot replace task file: ", path)
+    }
+}
+
+fn collect_paths(names: *vec.Vec(*u8), dir: *u8, recursive: bool, depth: i64) {
+    if depth > 128 { path_error("jihoop: directory nesting is too deep: ", dir) }
+    let d = open_dir(names.mem, dir)
+    while true {
+        let leaf = next_file(d)
+        if leaf == null { break }
+        if !recursive {
+            vec.push(names, substring(names.mem, leaf, length(leaf)))
+            continue
+        }
+        let name = path.join(names.mem, dir, leaf)
+        let info = os_file_info(name, false)
+        if info.status != 0 { path_error("jihoop: cannot inspect task path: ", name) }
+        if info.kind == OS_REGULAR { vec.push(names, name) }
+        if info.kind == OS_DIRECTORY { collect_paths(names, name, true, depth + 1) }
+    }
+    if close_dir(d) != 0 { path_error("jihoop: cannot read task directory: ", dir) }
+}
+
+fn before(left: *u8, right: *u8) -> bool { compare(left, right) < 0 }
+
+fn paths(ctx: *Context, dir: str, recursive: bool) -> []str {
+    let names = vec.new(*u8, ctx.mem)
+    collect_paths(names, word(ctx.mem, dir), recursive, 0)
+    by(vec.view(names), before)
+    let result = alloc_array(str, ctx.mem, names.len)
+    for i, name in vec.view(names) { result[i] = str(name) }
+    slice_from(result, names.len)
+}
+
+// List the immediate names in a directory in byte order, including dotfiles.
+pub fn entries(ctx: *Context, dir: str) -> []str { paths(ctx, dir, false) }
+
+// Collect regular files below dir in byte order, without following symlinks.
+pub fn files(ctx: *Context, dir: str) -> []str { paths(ctx, dir, true) }
+
+// Append literal arguments without shell expansion. The new list lives
+// in ctx.mem and borrows the text of the original items.
+pub fn arguments(ctx: *Context, prefix: []str, extra: []str) -> []str {
+    let words = vec.new(str, ctx.mem)
+    vec.append(words, prefix)
+    vec.append(words, extra)
+    vec.view(words)
+}
+
+fn prepare(a: *Arena, ctx: *Context, words: []str, compiler: bool) -> Result(process.Command, str) {
+    if words.len == 0 || words[0].len == 0 { return Err("expected a task command") }
+    let prefix = if compiler { 1 } else { 0 }
+    let args = alloc_array(*u8, a, words.len + prefix + 1)
+    if compiler {
+        args[0] = to_c(a, ctx.compiler)
+        if args[0] == null { return Err("compiler path cannot contain NUL") }
+    }
+    for i, arg in words {
+        args[i + prefix] = to_c(a, arg)
+        if args[i + prefix] == null { return Err("task arguments cannot contain NUL") }
+    }
+    var cmd = process.command(args, ctx.env)
+    cmd.timeout_ms = ctx.timeout_ms
+    Ok(cmd)
+}
+
+fn make_command(a: *Arena, ctx: *Context, words: []str, compiler: bool) -> process.Command {
+    match prepare(a, ctx, words, compiler) {
+        Ok(cmd) => cmd
+        Err(message) => { fatal(to_c(a, message)); zeroed(process.Command) }
+    }
+}
+
+// A reusable process fixture can reject malformed arguments before opening
+// descriptors or changing state, and report the error to its caller.
+pub fn try_command(ctx: *Context, words: []str) -> Result(process.Command, str) {
+    prepare(ctx.mem, ctx, words, false)
+}
+
+// Prepare literal arguments for std.process. Set cwd or file descriptors
+// on the result before calling process.run, process.capture or process.start.
+pub fn command(ctx: *Context, words: []str) -> process.Command {
+    make_command(ctx.mem, ctx, words, false)
+}
+
+fn checked(name: *u8, result: process.Result, required: bool) -> i64 {
+    if result.timed_out {
+        put(2, "jihoop: task timed out: ")
+        put(2, name)
+        put(2, "\n")
+        exit(124)
+    }
+    if result.error != 0 || !result.started {
+        put(2, "jihoop: cannot run task command: ")
+        put(2, name)
+        put(2, "\n")
+        exit(1)
+    }
+    let code = if result.signal != 0 { 128 + result.signal } else { result.code }
+    if required && code != 0 {
+        put(2, "jihoop: ")
+        put(2, name)
+        put(2, " exited with status ")
+        put_int(2, code)
+        put(2, "\n")
+        exit(code)
+    }
+    code
+}
+
+fn launch(ctx: *Context, words: []str, compiler: bool, required: bool) -> i64 {
+    let mem = arena()
+    var cmd = make_command(mem, ctx, words, compiler)
+    let result = process.run(mem, &cmd)
+    let code = checked(cmd.argv[0], result, required)
+    release(mem)
+    code
+}
+
+// Run with inherited streams. A failed command stops the job with its status.
+pub fn run(ctx: *Context, words: []str) { launch(ctx, words, false, true); }
+
+// Inspect the exit code when a nonzero status has a meaning in the script.
+pub fn status(ctx: *Context, words: []str) -> i64 { launch(ctx, words, false, false) }
+
+pub struct Output { code: i64, stdout: str, stderr: str }
+
+// Both streams are limited to 16 MiB. The context owns the returned bytes,
+// including any embedded zeros. No input means EOF, not inherited stdin.
+fn collect(ctx: *Context, words: []str, input: str, required: bool) -> Output {
+    var cmd = command(ctx, words)
+    var data: *u8 = ""
+    if input.len > 0 { data = clone(u8, ctx.mem, input).data }
+    let result = process.capture(ctx.mem, &cmd, data, input.len, 16777216)
+    if required && result.stderr != null { write_all(2, result.stderr.data, result.stderr.len); }
+    let code = checked(cmd.argv[0], result, required)
+    Output { code, stdout: str(view(result.stdout)), stderr: str(view(result.stderr)) }
+}
+
+// Capture stdout, forward stderr and stop on failure.
+pub fn capture(ctx: *Context, words: []str) -> str { collect(ctx, words, "", true).stdout }
+
+// Inspect both streams and the exit status, including expected failures.
+pub fn output(ctx: *Context, words: []str) -> Output { collect(ctx, words, "", false) }
+
+pub fn feed(ctx: *Context, words: []str, input: str) -> Output { collect(ctx, words, input, false) }
+
+// Pass the subcommand and arguments to the same Jihoop installation.
+pub fn jihoop(ctx: *Context, words: []str) { launch(ctx, words, true, true); }

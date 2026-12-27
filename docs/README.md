@@ -8,7 +8,7 @@ Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
 or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
 To read or search in Korean, use `jihoop doc --ko start` or `jihoop search --ko 커널`.
 Examples use the installed libraries `@std` and `@libjihoop`. Commands beginning
-with `jbuild build` or `out/jihoop` assume a source checkout.
+with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 
 ## First steps
 
@@ -17,8 +17,12 @@ with `jbuild build` or `out/jihoop` assume a source checkout.
   function pointers, SIMD, patterns and compile-time execution.
 - [Modules and visibility](modules.md) explains grouped imports, namespaces,
   local opens, signatures, parameterized modules and private fields.
-- [Projects and packages](packages.md) explains `jihoop.jihoop`, local and
-  Git dependencies, `@std`, the lock file and offline builds.
+- [Project declarations](project.md) defines a package in `project.jhp` with `std.package`.
+- [Projects and packages](packages.md) explains local and Git dependencies, `@std`, the lock file and offline builds.
+- [Scripts](script.md) shows how to run a file, read input and pass arguments to a program.
+- [Builds and CI](tasks.md) explains how to define recurring tasks in Jihoop.
+- [Testing Jihoop programs](testing.md) shows how to write, inspect and select native tests.
+- [Install and stage programs](tools.md) builds commands from source and installs their runtime files.
 
 ## jihoop kernel
 
@@ -40,7 +44,7 @@ with `jbuild build` or `out/jihoop` assume a source checkout.
 - [Nested recursion](nested.md) covers folds over trees with children in user-defined containers.
 - [Inductive-inductive types](inductive.md) defines contexts and terms that depend on them together.
 
-The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) and [libmath guide](https://jihoop-lang.github.io/libmath/docs/) live with their projects.
+The [libmath guide](https://jihoop-lang.github.io/libmath/docs/) lives with its project.
 
 ## Compiler and tools
 
@@ -68,7 +72,7 @@ The [Jihoop Script manual](https://jihoop-lang.github.io/jihoop-script/docs/) an
 | [callbacks](../examples/callbacks.jhp) | Choose a function for each branch of a `Result` |
 | [switch](../examples/modules/switch.jhp) | Apply one module to colors and booleans |
 | [kernel.jhp](../examples/kernel.jhp) | Pair a result with a proof about that result |
-| [packages](../examples/packages/jihoop.jihoop) | An application using a local library and `@std` |
+| [packages](../examples/packages/project.jhp) | An application using a local library and `@std` |
 | [tree.jhp](../examples/tree.jhp) | Recursive sum types with explicit stack storage |
 | [choice.jhp](../examples/choice.jhp) | One function evaluated at two stages |
 | [fibonacci.jhp](../examples/fibonacci.jhp) | Recursion in a constant initializer |

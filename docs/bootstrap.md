@@ -12,27 +12,48 @@ The first command builds `out/jihoop` offline with the bundled seed.
 It uses a POSIX shell, common Linux utilities, gzip and SHA-256. The second
 opens six interactive exercises. Use `out/jihoop learn --ko` for Korean.
 
-For the development commands below, put [jbuild](https://github.com/jihoop-lang/jbuild)
-on `PATH`. With sibling checkouts, run `../jbuild/bootstrap` and then
-`export PATH="$PWD/../jbuild/out:$PATH"`. The full test suite also uses
-Jihoop Script (set `JIHOOP_SCRIPT` to override the executable). The first
-test run fetches the pinned TUI test helpers with Git.
+## Run native jobs
+
+The compiler can run this checkout's [build targets](../build.jhp),
+[test groups](../tests/main.jhp) and [CI jobs](../ci.jhp) directly.
+
+```sh
+out/jihoop build --list
+out/jihoop build jproof --offline
+out/jihoop test --show images/linux
+out/jihoop test images/linux --offline
+out/jihoop -C testing/terminal fetch
+out/jihoop ci --offline
+```
+
+The last command checks the compiler and proof checker, runs native
+tests at both optimization levels and runs the local package example's
+own CI. The Linux cross-build job runs `out/jihoop ci desktop --offline -O3`
+with `file` and `objdump`. Then `out/jihoop ci artifacts --offline` prepares
+the macOS download and the Windows inputs. The Windows worker stages
+the compiler, builds its MSVC peer and runs `jihoop ci windows --offline`.
+This rebuilds both executables, compares the bytes and checks a proof
+before running the native tests.
+
+The terminal session tests use a pinned TUI library. Run the `fetch`
+command above once with Git and network access. The compiler and checker
+themselves build without external packages.
 
 ## Offline build
 
 ```sh
-jbuild build
+./bootstrap/stage1
 out/jihoop --version
 out/jihoop check compiler/main.jhp
 out/jihoop run examples/hello.jhp -- world
 ```
 
-[build.jbuild](../build.jbuild) runs the [first build](../bootstrap/stage1) in a private
-temporary directory. The script verifies [the checksums](../bootstrap/SHA256SUMS),
+The [first build](../bootstrap/stage1) uses a private temporary
+directory. The script verifies [the checksums](../bootstrap/SHA256SUMS),
 decompresses the bundled host compiler and uses it to compile
 [main.jhp](../compiler/main.jhp). The driver publishes the result at
-`out/jihoop`. Once jbuild is available, the build uses only files in this checkout.
-The [compiler manifest](../compiler/jihoop.jihoop) has no dependencies.
+`out/jihoop`. All inputs come from this checkout.
+The [compiler manifest](../project.jhp) has no dependencies.
 It stops package discovery at the compiler even when the checkout is
 inside another project. Each stage builds with `--offline`.
 
@@ -51,7 +72,7 @@ publishes five compilers and `SHA256SUMS` in a GitHub Release.
 Use the commands below to investigate a failure locally.
 
 ```sh
-jbuild build bootstrap
+./bootstrap/compare
 cmp out/jihoop out/stage3
 sha256sum out/stage1 out/jihoop out/stage3
 ```
@@ -74,13 +95,13 @@ or the provenance of the starting executable.
 
 ## Verifying the Linux seeds
 
-Run `jbuild build verify-seed` on x86-64 or AArch64 Linux with Git, tar and the
+Run `./bootstrap/verify` on x86-64 or AArch64 Linux with Git, tar and the
 local Git history. The [verifier](../bootstrap/verify) extracts the
 compiler, library, proof sources and bootstrap files at
 [b5fa1e3](https://github.com/jihoop-lang/jihoop/commit/b5fa1e37f12fbe94c5d2597cee7633b11f94e498).
 That commit contains the 0.19.0 compiler source and both 0.18.1 Linux
-seeds. The verifier copies the current [build plan](../build.jbuild)
-into the archive. The previous seeds compile the source directly. The verifier
+seeds. The [comparison script](../bootstrap/compare) runs inside the
+historical tree. Its own previous seeds compile the source directly. The verifier
 compares stages 2 and 3, then uses stage 2 to build both Linux compilers
 with `-O3` and explicit targets.
 
@@ -114,20 +135,25 @@ different options or a translation bug can also cause a mismatch.
 The check runs code built from the supplied sources. Use an isolated
 environment when reviewing unfamiliar inputs.
 
-`jbuild build verify-ddc` and the optional `jbuild test ddc/seeds` run the
+`out/jihoop build verify_ddc` and the optional `out/jihoop test ddc/seeds` run the
 same comparison for development. Use the direct shell command to keep
-jbuild itself outside the trust chain. Ordinary builds and release CI
+the compiler being verified outside the trust chain. Ordinary builds and release CI
 do not require the sibling checkout.
 
 ## Reproducing the release
 
 The 0.19.0 compilers use `-O3` with the baseline instruction set for each
-target. To reproduce the downloads from a checkout at the release tag, run the
-[packaging script](../scripts/package) on Linux with Git, GNU tar and gzip.
+target. To reproduce those downloads from the `v0.19.0` checkout, use
+[the packager in that tag](https://github.com/jihoop-lang/jihoop/blob/v0.19.0/scripts/package).
+
+On the current branch, release CI runs the [Jihoop packager](../scripts/package.jhp)
+on Linux with Git, GNU tar, gzip and coreutils. For a release commit with
+verified seeds, run the following commands.
 
 ```sh
-./scripts/package
-cd out/release-0.19.0
+./bootstrap/stage1
+out/jihoop ci release --offline
+cd "out/release-$(cat bootstrap/VERSION)"
 sha256sum -c SHA256SUMS
 ```
 
@@ -144,61 +170,63 @@ byte. The release contains these six files.
 | `jihoop.wasm` | One WASI Preview 1 command module |
 | `SHA256SUMS` | SHA-256 digests of the five downloads |
 
-These are the compiler-only release artifacts. The [website build](../site/build)
+These are the compiler-only release artifacts. The [website build](../site/publish.jhp)
 separately packages the compiler, [two libraries](packages.md#installed-libraries),
 manual and license from one checkout. For a working installation, use
 the [installer or one of the complete archives](https://jihoop-lang.github.io/jihoop/#install).
 
-The [release check](../testing/release.jhps) verifies the file list and checksums,
-compares each compiler with a fresh build and checks for embedded sources.
-Run it from the same release tag.
+After seed verification, `out/jihoop ci release --offline` runs the packager
+and the [release check](../testing/release.jhp). The check verifies the file
+list and checksums, compares each compiler with a fresh build and checks
+for embedded sources. To check an existing directory with the corresponding
+checkout, use the following command on Linux with gzip and coreutils.
 
 ```sh
-jbuild build release -- out/release-0.19.0
+out/jihoop build release --offline -- out/release-0.19.0
 ```
 
 ## Tests
 
-The [plan](../build.jbuild) includes one `.jtest` file per topic.
-`--groups` shows counts, `--list` shows IDs and source locations and
-`--show` prints the shared setup, command, arguments and expected result.
-All three commands work without running the compiler.
+The [default tests](../tests/main.jhp) and [optional tests](../tests/optional.jhp)
+import one Jihoop module per group. `--groups` shows counts, `--list` shows
+IDs and source locations and `--show` prints the test function. These
+commands read the sources without running project code.
 
 ```sh
-jbuild test --groups
-jbuild test --list
-jbuild test --show programs/hello-ko
-jbuild test programs/hello-ko
-jbuild test programs
-jbuild test
+out/jihoop test --groups
+out/jihoop test --list
+out/jihoop test --show programs/hello-ko
+out/jihoop test programs/hello-ko
+out/jihoop test programs
+out/jihoop test
 ```
 
-With no selectors, jbuild runs the regular groups. `jbuild test --all`
+With no selectors, Jihoop runs the regular groups. `out/jihoop test --all`
 includes the cross-target, ABI, bootstrap and website tests described here.
 
-[tests/programs.jtest](../tests/programs.jtest) executes the compiler and generated
+[tests/cases/programs.jhp](../tests/cases/programs.jhp) executes the compiler and generated
 programs with an empty `PATH`. It checks exit status, stdout, source
 diagnostics, ELF segment layout, direct execution and `run`. It also
 checks that a failed build preserves an existing output file.
 
-[Module tests](../tests/compiler.jtest) check private names, aliases, re-exports,
+[Module tests](../tests/cases/modules.jhp) check private names, aliases, re-exports,
 block scopes, parameterized modules, entry points, source identity and
-independent library installations. [Session tests](../testing/terminal/live.jhps)
+independent library installations. [Session tests](../testing/terminal/live.jhp)
 exercise cache invalidation, live edits and recovery from failed checks.
-[Documentation tests](../tests/compiler.jtest) compare terminal output with each
+[Documentation tests](../tests/cases/docs.jhp) compare terminal output with each
 Markdown file and check that missing pages never trigger downloads.
-[Package tests](../tests/compiler.jtest) cover project discovery, source aliases,
+[Package tests](../tests/cases/packages.jhp) cover project discovery, source aliases,
 manifest edits and offline resolution. When Git is on `PATH`, disposable
 local repositories exercise first downloads, moving tags, pinned commits
 and failed updates. These tests use no network.
 
-[Cubical tests](../tests/cubical.jtest) check transport in both directions
+[Cubical tests](../tests/cases/cube_transport.jhp) check transport in both directions
 for all permutations of three points and all 216 combinations of two
 sides and a base. They also compare binaries with and without proofs
 and exercise invalid terms. Each compiler host builds the
 [univalence example](../examples/univalence.jhp).
 
-[Kernel tests](../tests/proofs.jtest) check work limits at their exact
+[Kernel tests](../tests/cases/kernel.jhp) check work limits at their exact
 boundaries, implicit universe levels, conversion diagnostics and
 one-sided universe boxes. A [conversion probe](../tests/kernel_terms.jhp)
 compares 106,128 pairs of terms against de Bruijn indices, once with
@@ -208,8 +236,8 @@ Each host builds the
 [kernel program](../tests/kernel.jhp) and must report identical work
 and cache counts.
 
-[Higher inductive tests](../tests/hit.jtest) generate cubes up to dimension
-five and check their boundaries and induction rules. [Family tests](../tests/families.jtest)
+[Higher inductive tests](../tests/cases/cell_fields.jhp) generate cubes up to dimension
+five and check their boundaries and induction rules. [Family tests](../tests/cases/mutual_errors.jhp)
 check mutual recursion and indices. See the [libmath tests](https://jihoop-lang.github.io/libmath/docs/tests/)
 for the larger mathematical proofs.
 
@@ -217,15 +245,15 @@ for the larger mathematical proofs.
 values for arithmetic, shifts, bitwise operations and comparisons. It
 checks both native evaluation and explicit compile-time evaluation.
 The self-hosting test compares regenerated compilers, example executables
-and diagnostic output. [Optimizer tests](../tests/compiler.jtest) include
+and diagnostic output. [Optimizer tests](../tests/cases/compiler.jhp) include
 register pressure across calls, 153 simultaneously live scalars, packed
 record fields, dead branches, partial vector lengths, large induction
 ranges and recursion. [Reduction tests](../tests/vectors/scans.jhp) check
 aliasing, changed elements, periodic inputs and loop-carried state.
-Use [`jbuild test cross`](targets.md) to repeat execution and compiler
+Use [`out/jihoop test cross`](targets.md) to repeat execution and compiler
 comparisons on Linux and WASI, including byte comparisons of explicit
 x86-64-v4 builds generated by the optimized compilers.
-`JIHOOP="$PWD/out/jihoop" jbuild test desktop-tools` checks the
+`out/jihoop ci desktop --offline -O3` checks the
 [macOS and Windows builds](targets.md#macos-and-windows) on Linux.
 The [signature test](../testing/macho.jhp) reads the Mach-O load commands
 and recomputes the SHA-256 hash of each signed page, including the final
@@ -240,13 +268,20 @@ To isolate a single program, use `out/jihoop check FILE.jhp` or
 The [website](../site/README.md) uses [Folio](https://github.com/jihoop-lang/folio)
 to build the online manual from the same Markdown as the terminal reader.
 The first build fetches the pinned generator and a historical dependency
-for the package lesson. The build uses Jihoop Script, Git, Node.js, GNU tar and gzip.
-[The asset builder](../site/assets.jhps) generates the installer and playground files.
+for the package lesson. The [site job](../site/publish.jhp) uses Git and
+Node.js. The [asset builder](../site/assets.jhp) prepares the playground
+and replays the downloadable proofs. For an archive-free preview, run
+`out/jihoop ci playground`. After the first build, add `--offline` to use
+the pinned checkouts in the cache.
+
+The complete site also uses GNU tar, gzip and Info-ZIP. The Pages workflow
+runs `out/jihoop ci site` to build the downloads, check links and verify
+installation. You can also select the same group directly.
 
 ```sh
-jbuild test site
+out/jihoop test site
 ```
 
-The checks validate both languages, follow links and search results, test
+These checks validate both languages, follow links and search results, test
 the [installer](../site/install.sh) in a temporary home with local downloads
 and run the examples through the WebAssembly worker.

@@ -1,0 +1,580 @@
+// Interpret the i64 / two-word payload specialization of the dynamic map.
+// Each path exposes one source entry and one update destination. Check
+// indirect calls, word widths, addresses and all ordered side effects.
+import std.arena { Arena, alloc_array, alloc_one }
+import std.slice { clone }
+import std.task { Context, context, write }
+import std.testing { expect, fail }
+import std.text { replace }
+import std.vec
+import "collection_core.jhp" { Core, Function, Edit, edit, signature, function, select, decode, label, slot, number, require }
+import "expressions.jhp" *
+
+fn program(ctx: *Context, change: Edit) -> Core {
+    let suffix: str = "[i64, Payload]"
+    var mutation = change
+    if change.name != "" { mutation.name = format(ctx.mem, f"{change.name}{suffix}") }
+    let code = select(ctx, "tests/hashmap.jhp", "lib/std/hashmap.jhp", [
+            signature("locate[i64, Payload]", 3, "i64"), signature("get[i64, Payload]", 2, "Option(Payload)"),
+            signature("put[i64, Payload]", 4, "bool"), signature("erase[i64, Payload]", 2, "bool"),
+            signature("grow[i64, Payload]", 1, "()"),
+        ], mutation, ["-O0"])
+    // Give the specialized callees explicit names distinct from the
+    // unqualified ones, then decode the normalized instructions.
+    for i, f in code.functions {
+        let body = vec.new(str, ctx.mem)
+        for row in f.body {
+            var line = replace(ctx.mem, row, "call locate[i64, Payload] ", "call @locate ")
+            line = replace(ctx.mem, line, "call grow[i64, Payload] ", "call @grow ")
+            line = replace(ctx.mem, line, "call alloc_array[Entry(i64, Payload)] ", "call @allocate ")
+            vec.push(body, line)
+        }
+        let name = f.sig.name[..f.sig.name.len - suffix.len]
+        code.functions[i] = decode(ctx.mem, signature(name, f.sig.count, f.sig.result), vec.view(body))
+    }
+    code
+}
+
+const STRIDE = 40
+struct State {
+    mem: *Arena, code: Function, name: str, branch: str, reg: [var]Expr
+    fields: [6]Expr, area: str, index: str, live: bool
+    effects: *vec.Vec(Expr), tests: *vec.Vec(Expr)
+}
+
+fn map(m: *Arena, offset: i64) = term(m, "map", [num(offset)])
+fn area(m: *Arena, name: str) = term(m, "array", [atom(name)])
+fn address(m: *Arena, name: str, index: str, field: i64) = term(m, "entry", [atom(name), atom(index), num(field)])
+fn mask(m: *Arena) = term(m, "sub", [atom("cap"), num(1)])
+fn entry() -> [5]Expr { [num(1), atom("hash"), atom("current"), atom("v0"), atom("v1")] }
+fn change(m: *Arena, p: Expr, width: i64, values: []Expr) -> Expr {
+    term(m, "write", [p, num(width), term(m, "words", values)])
+}
+
+fn state(code: Core, name: str, branch: str) -> *State {
+    let m = code.mem
+    let s = alloc_one(State, m)
+    s.mem = m
+    s.name = name
+    s.branch = branch
+    s.code = function(code, name)
+    s.reg = slice_from(alloc_array(Expr, m, 128), 128)
+    s.reg[0] = map(m, 0)
+    if name != "grow" { s.reg[1] = atom("query") }
+    s.fields = [atom("arena"), area(m, "slots"), atom("count"), atom("cap"), atom("hashFn"), atom("equalFn")]
+    s.effects = vec.new(Expr, m)
+    s.tests = vec.new(Expr, m)
+    s
+}
+
+fn expose(s: *State, area: str, index: str, live: bool) {
+    s.area = area
+    s.index = index
+    s.live = live
+}
+
+fn read(s: *State, first: str, n: i64) -> []Expr {
+    expect(n >= 0 && n <= 5)
+    let base = slot(first)
+    let result = s.reg[base..base + n]
+    for expr in result { require(expr.op != "", "read of unknown dynamic register") }
+    result
+}
+
+fn assign(s: *State, first: str, values: []Expr) {
+    expect(values.len <= 5)
+    let base = slot(first)
+    for i, value in clone(Expr, s.mem, values) { s.reg[base + i] = value }
+}
+
+fn valid_field(offset: Expr) -> bool {
+    offset.op == "#" && offset.value >= 0 && offset.value <= 40 && offset.value % 8 == 0
+}
+
+fn load(s: *State, p: Expr, width: i64) -> []Expr {
+    require(p.args.len > 0, "invalid dynamic map address")
+    if p.op == "map" {
+        require(width == 8 && valid_field(p.args[0]), "invalid map field")
+        return clone(Expr, s.mem, [s.fields[p.args[0].value / 8]])
+    }
+    require(p.op == "entry" && p.args[0].op == s.area && p.args[1].op == s.index, "load outside dynamic entry")
+    let field = p.args[2].value
+    require((field == 0 && (width == 1 || width == STRIDE)) || (field == 8 && width == 8) ||
+        (field == 16 && width == 8) || (field == 24 && width == 16), "invalid dynamic entry field")
+    require(field == 0 || s.live, "field of a vacant slot")
+    if !s.live { expect(width == 1); return clone(Expr, s.mem, [num(0)]) }
+    let words = clone(Expr, s.mem, entry())
+    if width == STRIDE { return words }
+    if width == 16 { return words[3..] }
+    words[field / 8..field / 8 + 1]
+}
+
+fn store(s: *State, p: Expr, width: i64, values: []Expr) {
+    require(p.args.len > 0, "invalid dynamic map store")
+    if p.op == "temporary" {
+        let i = p.args[0].value
+        require(width == 1 && is_num(s.reg[i], 0) && values.len == 1 && is_bit(values[0]), "invalid live flag store")
+        s.reg[i] = values[0]
+        return
+    }
+    if p.op == "map" {
+        require(width == 8 && valid_field(p.args[0]), "invalid map field store")
+        s.fields[p.args[0].value / 8] = values[0]
+    } else {
+        require(p.op == "entry", "invalid dynamic entry store")
+        // No client reads an old value after a store. Close the exposed
+        // entry to rule out a read through a possibly aliased pointer.
+        s.area = ""
+    }
+    vec.push(s.effects, change(s.mem, p, width, values))
+}
+
+fn compare(s: *State, op: str, a: Expr, b: Expr) -> bool {
+    if a.op == "#" && b.op == "#" {
+        expect(op == "eq")
+        return a.value == b.value
+    }
+    vec.push(s.tests, term(s.mem, op, [a, b]))
+    if op == "eq" && a.op == "count" && is_num(b, 0) { return s.branch == "empty" }
+    if op == "eq" && a.op == "cap" && is_num(b, 0) { return s.branch == "initial" }
+    if op == "eq" && a.op == "hash" && b.op == "queryHash" { return s.branch == "collision" || s.branch == "hit" }
+    if op == "lt" && a.op == "i" && b.op == "cap" { return s.branch != "done" }
+    if s.name == "erase" && (op == "lt" || op == "le" || op == "gt" || op == "ge") { return s.branch == "move" }
+    if s.name == "put" && op == "ge" { return s.branch == "expand" }
+    fail("unsupported dynamic predicate")
+    false
+}
+
+fn scalar(s: *State, op: str, a: Expr, b: Expr) -> Expr {
+    if op == "eq" || op == "lt" || op == "le" || op == "gt" || op == "ge" {
+        return num(if compare(s, op, a, b) { 1 } else { 0 })
+    }
+    if op == "mul" && (a.op == "i" || a.op == "hole" || a.op == "found" || a.op == "newIndex") {
+        require(is_num(b, STRIDE), "incorrect dynamic entry stride")
+        return term(s.mem, "bytes", [a])
+    }
+    if op == "add" {
+        if a.op == "map" {
+            require(is_num(a.args[0], 0) && valid_field(b) && b.value != 0, "incorrect map field offset")
+            return map(s.mem, b.value)
+        }
+        if a.op == "array" {
+            require(b.op == "bytes", "incorrect dynamic index")
+            return address(s.mem, a.args[0].op, b.args[0].op, 0)
+        }
+        if a.op == "entry" {
+            require(is_num(a.args[2], 0) && (is_num(b, 8) || is_num(b, 16) || is_num(b, 24)), "incorrect dynamic field offset")
+            return address(s.mem, a.args[0].op, a.args[1].op, b.value)
+        }
+    }
+    if op == "div" { require(is_num(b, 4), "invalid dynamic map divisor") }
+    require(op == "and" || op == "add" || op == "sub" || op == "mul" || op == "div" || op == "or" || op == "xor",
+        "unknown map arithmetic")
+    term(s.mem, op, [a, b])
+}
+
+fn invoke(s: *State, args: []Expr) -> Expr {
+    vec.push(s.effects, term(s.mem, "callback", args))
+    if same(args, [atom("hashFn"), atom("query")]) { return atom("queryHash") }
+    require(same(args, [atom("equalFn"), atom("current"), atom("query")]), "invalid hash table callback")
+    num(if s.branch == "hit" { 1 } else { 0 })
+}
+
+fn helper(s: *State, name: str, args: []Expr) -> Expr {
+    vec.push(s.effects, term(s.mem, name, args))
+    if name == "@locate" {
+        if s.name == "erase" { return atom("hole") }
+        if s.name == "put" && s.branch == "expand" && equal(s.fields[1], area(s.mem, "larger")) { return atom("newIndex") }
+        return atom("found")
+    }
+    if name == "@grow" {
+        expect(s.name == "put")
+        s.fields[1] = area(s.mem, "larger")
+        s.fields[3] = atom("newCap")
+        return zeroed(Expr)
+    }
+    require(name == "@allocate" && s.name == "grow", "unexpected dynamic map helper")
+    area(s.mem, "larger")
+}
+
+fn evaluate(s: *State, w: []str) -> []Expr {
+    expect(w[1] == "=")
+    let op = w[2]
+    if op == "const" { expect(w.len == 4); return clone(Expr, s.mem, [num(number(w[3]))]) }
+    if op == "addr" {
+        expect(w.len == 4)
+        return clone(Expr, s.mem, [term(s.mem, "temporary", [num(slot(w[3]))])])
+    }
+    if op == "call" {
+        expect(w.len == 6)
+        let result = helper(s, w[3], read(s, w[4], number(w[5])))
+        expect(result.op != "")
+        return clone(Expr, s.mem, [result])
+    }
+    expect(w.len == 5)
+    if op == "copy" { return read(s, w[3], number(w[4])) }
+    if op == "invoke" { return clone(Expr, s.mem, [invoke(s, read(s, w[3], number(w[4])))]) }
+    if op == "load" { return load(s, s.reg[slot(w[3])], number(w[4])) }
+    clone(Expr, s.mem, [scalar(s, op, s.reg[slot(w[3])], s.reg[slot(w[4])])])
+}
+
+type Exit = Edge | Returned([]Expr)
+
+fn edge(outcome: Exit) -> bool { match outcome { Edge => true, _ => false } }
+fn returns(outcome: Exit, values: []Expr) -> bool {
+    match outcome { Returned(actual) => same(actual, values), _ => false }
+}
+
+fn trace(s: *State, loop: str, inside: bool) -> Exit {
+    let f = s.code
+    let header = if loop == "" { -1 } else { label(f, loop) }
+    var pc = if inside { header + 1 } else { 0 }
+    while pc < f.code.len {
+        if pc == header { return Edge }
+        let w = f.code[pc]
+        pc += 1
+        if w[0] == "label" { continue }
+        if w[0] == "jump" || w[0] == "unless" {
+            if w[0] == "unless" {
+                let condition = s.reg[slot(w[1])]
+                expect(w.len == 3 && is_bit(condition))
+                if is_num(condition, 1) { continue }
+            } else { expect(w.len == 2) }
+            let target = label(f, w[w.len - 1])
+            require(target >= pc || target == header, "unexpected dynamic back edge")
+            pc = target
+        } else if w[0] == "return" {
+            expect(w.len == 3)
+            return Returned(read(s, w[1], number(w[2])))
+        } else if w[0] == "store" {
+            expect(w.len == 4)
+            let width = number(w[3])
+            require(width == 1 || width == 8 || width == 16 || width == STRIDE, "invalid dynamic store width")
+            let n = if width == 16 { 2 } else if width == STRIDE { 5 } else { 1 }
+            store(s, s.reg[slot(w[2])], width, read(s, w[1], n))
+        } else if w[0] == "call" {
+            expect(w.len == 4 && helper(s, w[1], read(s, w[2], number(w[3]))).op == "")
+        } else { assign(s, w[0], evaluate(s, w)) }
+    }
+    fail("missing dynamic return")
+    Edge
+}
+
+fn substitute(m: *Arena, expr: Expr, old: Expr, value: Expr) -> Expr {
+    if equal(expr, old) { return value }
+    if expr.args.len == 0 { return expr }
+    let args = vec.new(Expr, m)
+    for arg in expr.args { vec.push(args, substitute(m, arg, old, value)) }
+    term(m, expr.op, vec.view(args))
+}
+
+fn hash_call(m: *Arena) = term(m, "callback", [atom("hashFn"), atom("query")])
+fn find_call(m: *Arena) = term(m, "@locate", [map(m, 0), atom("query"), atom("queryHash")])
+fn grow_call(m: *Arena) = term(m, "@grow", [map(m, 0)])
+fn empty(m: *Arena, name: str) = term(m, "eq", [atom(name), num(0)])
+
+struct Search { home: Expr, next: Expr }
+
+fn locate(code: Core) -> Search {
+    let m = code.mem
+    let init = state(code, "locate", "entry")
+    init.reg[2] = atom("queryHash")
+    expect(edge(trace(init, "L0", false)) && init.effects.len == 0 && init.tests.len == 0)
+    let original = [map(m, 0), atom("query"), atom("queryHash")]
+    require(same(read(init, "%0", 3), original) && equal(init.reg[7], mask(m)), "incorrect initial mask")
+    let masked = substitute(m, init.reg[9], mask(m), atom("mask"))
+    let home = substitute(m, masked, atom("queryHash"), atom("hash"))
+    var next = zeroed(Expr)
+    for item in ["blank", "miss", "collision", "hit"] {
+        let branch = str(item)
+        let s = state(code, "locate", branch)
+        s.reg[2] = atom("queryHash")
+        s.reg[7] = atom("mask")
+        s.reg[9] = atom("i")
+        expose(s, "slots", "i", branch != "blank")
+        let result = trace(s, "L0", true)
+        let checks = [term(m, "eq", [atom("hash"), atom("queryHash")])]
+        let calls = [term(m, "callback", [atom("equalFn"), atom("current"), atom("query")])]
+        let tests = if branch == "blank" { 0 } else { 1 }
+        let compared = if branch == "collision" || branch == "hit" { 1 } else { 0 }
+        require(same(vec.view(s.tests), checks[..tests]) && same(vec.view(s.effects), calls[..compared]),
+            "incorrect equality callback guard")
+        if branch == "hit" || branch == "blank" {
+            require(returns(result, [atom("i")]), "locate must return current position")
+        } else {
+            require(edge(result) && same(read(s, "%0", 3), original) && s.reg[7].op == "mask", "incorrect search continuation")
+            if next.op != "" { require(equal(next, s.reg[9]), "inconsistent search step") }
+            next = s.reg[9]
+        }
+    }
+    Search { home, next }
+}
+
+fn lookup(s: *State) -> bool {
+    let m = s.mem
+    let calls = [hash_call(m), find_call(m)]
+    let n = if s.branch == "empty" { 0 } else { 2 }
+    same(vec.view(s.tests), [empty(m, "count")]) && same(vec.view(s.effects), calls[..n])
+}
+
+fn erase(code: Core, next: Expr) -> Expr {
+    let m = code.mem
+    for item in ["empty", "missing", "hit"] {
+        let branch = str(item)
+        let s = state(code, "erase", branch)
+        expose(s, "slots", "hole", branch == "hit")
+        let result = trace(s, "L2", false)
+        require(lookup(s), "incorrect erase lookup")
+        if branch == "hit" {
+            require(edge(result) && equal(s.reg[0], map(m, 0)) && s.reg[18].op == "hole" &&
+                equal(s.reg[34], mask(m)), "incorrect erase entry")
+            let first = substitute(m, substitute(m, s.reg[39], atom("hole"), atom("i")), mask(m), atom("mask"))
+            require(equal(first, next), "erase starts at the wrong successor")
+        } else { require(returns(result, [num(0)]), "erase miss must return false") }
+    }
+    var guard = zeroed(Expr)
+    for item in ["cut", "move", "skip"] {
+        let branch = str(item)
+        let s = state(code, "erase", branch)
+        s.reg[1] = zeroed(Expr)
+        s.reg[18] = atom("hole")
+        s.reg[34] = atom("mask")
+        s.reg[39] = atom("i")
+        expose(s, "slots", "i", branch != "cut")
+        let result = trace(s, "L2", true)
+        let hole = address(m, "slots", "hole", 0)
+        if branch == "cut" {
+            let blank = [num(0), num(0), num(0), num(0), num(0)]
+            require(returns(result, [num(1)]) && s.tests.len == 0 && same(vec.view(s.effects), [
+                        change(m, hole, STRIDE, blank),
+                        change(m, map(m, 16), 8, [term(m, "sub", [atom("count"), num(1)])]),
+                    ]), "erase must clear the final hole and decrement count exactly once")
+        } else {
+            require(edge(result) && equal(s.reg[0], map(m, 0)) && s.reg[34].op == "mask" &&
+                equal(s.reg[39], next), "incorrect erase continuation")
+            require(s.tests.len == 1, "missing displacement comparison")
+            if guard.op != "" { expect(equal(guard, s.tests.data[0])) }
+            guard = s.tests.data[0]
+            if branch == "move" {
+                require(same(vec.view(s.effects), [change(m, hole, STRIDE, entry())]) &&
+                    s.reg[18].op == "i", "shift must copy the entire binding and move the hole")
+            } else { require(s.effects.len == 0 && s.reg[18].op == "hole", "skip must preserve the hole") }
+        }
+    }
+    guard
+}
+
+fn get(code: Core) {
+    for item in ["empty", "missing", "hit"] {
+        let branch = str(item)
+        let s = state(code, "get", branch)
+        expose(s, "slots", "found", branch == "hit")
+        let result = trace(s, "", false)
+        let expected = if branch == "hit" { [num(1), atom("v0"), atom("v1")] } else { [num(0), num(0), num(0)] }
+        require(lookup(s) && returns(result, expected), "incorrect dynamic lookup or payload")
+    }
+}
+
+fn put(code: Core) -> Expr {
+    let m = code.mem
+    var policy = zeroed(Expr)
+    for item in ["initial", "replace", "expand", "insert"] {
+        let branch = str(item)
+        let s = state(code, "put", branch)
+        let payload = [atom("v0"), atom("v1")]
+        assign(s, "%2", payload)
+        let dest: str = if branch == "initial" { "larger" } else { "slots" }
+        expose(s, dest, "found", branch == "replace")
+        let result = trace(s, "", false)
+        let calls = vec.new(Expr, m)
+        if branch == "initial" { vec.push(calls, grow_call(m)) }
+        vec.append(calls, [hash_call(m), find_call(m)])
+        let tests = vec.new(Expr, m)
+        vec.push(tests, empty(m, "cap"))
+        if branch == "replace" {
+            vec.push(calls, change(m, address(m, "slots", "found", 24), 16, payload))
+            require(returns(result, [num(0)]), "replacement must report an existing key")
+        } else {
+            let cap = if branch == "initial" { atom("newCap") } else { atom("cap") }
+            let limit = term(m, "sub", [cap, term(m, "div", [cap, num(4)])])
+            vec.push(tests, term(m, "ge", [atom("count"), limit]))
+            if branch == "expand" { vec.append(calls, [grow_call(m), find_call(m)]) }
+            let place = if branch == "expand" { address(m, "larger", "newIndex", 0) } else { address(m, dest, "found", 0) }
+            vec.push(calls, change(m, place, STRIDE, [num(1), atom("queryHash"), atom("query"), payload[0], payload[1]]))
+            vec.push(calls, change(m, map(m, 16), 8, [term(m, "add", [atom("count"), num(1)])]))
+            require(returns(result, [num(1)]), "fresh insertion must return true")
+        }
+        require(same(vec.view(s.tests), vec.view(tests)) && same(vec.view(s.effects), vec.view(calls)),
+            "incorrect grow guard, destination or binding")
+        if branch == "insert" { policy = s.tests.data[1] }
+    }
+    policy
+}
+
+fn grow(code: Core) -> [2]Expr {
+    let m = code.mem
+    var capacities = zeroed([2]Expr)
+    for i, item in ["initial", "double"] {
+        let branch = str(item)
+        let s = state(code, "grow", branch)
+        let cap = if branch == "initial" { num(8) } else { term(m, "mul", [num(2), atom("cap")]) }
+        require(edge(trace(s, "L2", false)) && same(vec.view(s.tests), [empty(m, "cap")]) &&
+            same(vec.view(s.effects), [
+                    change(m, map(m, 24), 8, [cap]),
+                    term(m, "@allocate", [atom("arena"), cap]),
+                    change(m, map(m, 8), 8, [area(m, "larger")]),
+                ]), "incorrect reserve size or destination")
+        capacities[i] = s.effects.data[0].args[2].args[0]
+        require(equal(s.reg[0], map(m, 0)) && equal(s.reg[3], area(m, "slots")) && s.reg[6].op == "cap" &&
+            is_num(s.reg[25], 0), "invalid grow iteration start")
+    }
+    for item in ["done", "blank", "live"] {
+        let branch = str(item)
+        let s = state(code, "grow", branch)
+        s.reg[3] = area(m, "slots")
+        s.reg[6] = atom("cap")
+        s.reg[25] = atom("i")
+        s.fields[1] = area(m, "larger")
+        s.fields[3] = atom("newCap")
+        if branch != "done" { expose(s, "slots", "i", branch == "live") }
+        let result = trace(s, "L2", true)
+        require(same(vec.view(s.tests), [term(m, "lt", [atom("i"), atom("cap")])]), "incorrect source iteration bound")
+        if branch == "done" {
+            require(returns(result, zeroed([]Expr)) && s.effects.len == 0, "unexpected effect after last source slot")
+            continue
+        }
+        require(edge(result) && equal(s.reg[0], map(m, 0)) && equal(s.reg[3], area(m, "slots")) &&
+            s.reg[6].op == "cap" && equal(s.reg[25], term(m, "add", [atom("i"), num(1)])), "incorrect rehash continuation")
+        let writes = [
+            term(m, "@locate", [map(m, 0), atom("current"), atom("hash")]),
+            change(m, address(m, "larger", "found", 0), STRIDE, entry()),
+        ]
+        let n = if branch == "blank" { 0 } else { 2 }
+        require(same(vec.view(s.effects), writes[..n]), "rehash must copy the live source binding into the new array")
+    }
+    capacities
+}
+
+struct Formulas { home: Expr, next: Expr, decision: Expr, policy: Expr, capacities: [2]Expr }
+
+fn extracted(ctx: *Context, change: Edit) -> Formulas {
+    let code = program(ctx, change)
+    let search = locate(code)
+    let guard = erase(code, search.next)
+    get(code)
+    let decision = substitute(ctx.mem, guard, search.home, atom("start"))
+    let distance = substitute(ctx.mem, decision.args[0], atom("hole"), atom("i"))
+    require(equal(distance, decision.args[1]), "inconsistent offset operands")
+    Formulas { home: search.home, next: search.next, decision, policy: put(code), capacities: grow(code) }
+}
+
+// Only scalar operations are valid in the reified formulas. Offsets and
+// ranks fit in the low mask, so signed and unsigned comparisons agree.
+fn operator(op: str) -> str {
+    let symbols: [11][2]str = [
+        ["and", "&"], ["add", "+"], ["sub", "-"], ["mul", "*"], ["div", "/"],
+        ["or", "|"], ["xor", "^"], ["lt", "<"], ["le", "<="], ["gt", ">"], ["ge", ">="],
+    ]
+    for pair in symbols { if pair[0] == op { return pair[1] } }
+    fail("unexpected dynamic operator")
+    ""
+}
+
+fn word(m: *Arena, expr: Expr, inputs: []str) -> str {
+    if expr.op == "#" {
+        require(expr.value >= 0 && expr.value <= 8, "unexpected literal in dynamic formula")
+        return format(m, f"{expr.value}")
+    }
+    if expr.args.len == 0 {
+        for input in inputs { if input == expr.op { return expr.op } }
+        fail("unexpected dependency in dynamic formula")
+    }
+    expect(expr.args.len == 2)
+    let a = word(m, expr.args[0], inputs)
+    let b = word(m, expr.args[1], inputs)
+    format(m, f"({a} {operator(expr.op)} {b})")
+}
+
+pub fn words(ctx: *Context, change: Edit) {
+    let m = ctx.mem
+    let f = extracted(ctx, change)
+    let distance = substitute(m, f.decision.args[0], atom("hole"), atom("i"))
+    var proof: str = `verified fn make_mask(cap: u64) -> u64
+    requires cap > 0 && cap < 0x8000000000000000u64 && (cap & (cap - 1)) == 0
+    ensures result + 1 == cap && result < 0x7fffffffffffffffu64
+    ensures (result & (result + 1)) == 0
+{
+    @mask@
+}
+
+verified fn home(hash: u64, mask: u64) -> u64
+    requires mask < 0x7fffffffffffffffu64 && (mask & (mask + 1)) == 0
+    ensures result <= mask && result == (hash & mask)
+{
+    @home@
+}
+
+verified fn advance(i: u64, mask: u64) -> u64
+    requires mask < 0x7fffffffffffffffu64 && (mask & (mask + 1)) == 0
+    requires i <= mask
+    ensures result <= mask
+    ensures i == mask || result == i + 1
+    ensures i != mask || result == 0
+{
+    @next@
+}
+
+verified fn offset(i: u64, start: u64, mask: u64) -> u64
+    requires mask < 0x7fffffffffffffffu64 && (mask & (mask + 1)) == 0
+    requires i <= mask && start <= mask
+    ensures result <= mask && result == ((i - start) & mask)
+    ensures i != start || result == 0
+    ensures ((i + 1) & mask) == start || ((((i + 1) & mask) - start) & mask) == result + 1
+{
+    @distance@
+}
+
+verified fn crosses(hole: u64, i: u64, start: u64, mask: u64) -> bool
+    requires mask < 0x7fffffffffffffffu64 && (mask & (mask + 1)) == 0
+    requires i <= mask && hole <= mask && start <= mask
+    ensures result == (((hole - start) & mask) < ((i - start) & mask))
+    ensures result == ((hole < i && (start <= hole || i < start)) || (i < hole && i < start && start <= hole))
+{
+    @decision@
+}
+
+verified fn capacity(cap: u64) -> u64
+    requires cap < 0x4000000000000000u64
+    requires cap == 0 || (cap >= 8 && (cap & (cap - 1)) == 0)
+    ensures result >= 8 && result > cap && result < 0x8000000000000000u64
+    ensures (result & (result - 1)) == 0
+{
+    if cap == 0 { @first@ } else { @double@ }
+}
+
+verified fn reserve(count: u64, cap: u64) -> u64
+    requires cap >= 8 && cap < 0x4000000000000000u64 && (cap & (cap - 1)) == 0
+    requires count < cap
+    ensures count + 1 < result && result < 0x8000000000000000u64
+    ensures (result & (result - 1)) == 0
+{
+    if @policy@ { capacity(cap) } else { cap }
+}
+`
+    proof = replace(m, proof, "@mask@", word(m, mask(m), ["cap"]))
+    proof = replace(m, proof, "@home@", word(m, f.home, ["hash", "mask"]))
+    proof = replace(m, proof, "@next@", word(m, f.next, ["i", "mask"]))
+    proof = replace(m, proof, "@distance@", word(m, distance, ["i", "start", "mask"]))
+    proof = replace(m, proof, "@decision@", word(m, f.decision, ["hole", "i", "start", "mask"]))
+    proof = replace(m, proof, "@first@", word(m, f.capacities[0], zeroed([]str)))
+    proof = replace(m, proof, "@double@", word(m, f.capacities[1], ["cap"]))
+    proof = replace(m, proof, "@policy@", word(m, f.policy, ["count", "cap"]))
+    write(ctx, format(m, f"{ctx.tmp}/hash_words.jhp"), proof)
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    let a = ctx.args
+    expect(a.len == 3)
+    extracted(ctx, edit(a[0], a[1], a[2]));
+}

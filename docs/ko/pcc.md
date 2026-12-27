@@ -5,7 +5,7 @@
 빌드해 [예제](../../examples/pcc.jhp)를 확인해 봅니다.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check -O3 --core-proof out/demo.jpc examples/pcc.jhp
 out/jproof out/demo.jpc --show
 out/jihoop build -O3 --pcc examples/pcc.jhp -o out/demo
@@ -74,7 +74,7 @@ fn main(argc: i64) -> i64 {
 `-O3`에서는 재귀 함수가 반복문으로 바뀝니다.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check -O3 --core-proof out/flow.jpc examples/pcc_flow.jhp
 out/jproof out/flow.jpc --show
 out/jihoop build -O3 --pcc examples/pcc_flow.jhp -o out/flow
@@ -157,7 +157,7 @@ echo $?
 더합니다. 프로그램 이름을 포함한 인자 수가 3이면 종료 상태는 32입니다.
 
 ```sh
-jbuild build jproof
+out/jihoop build jproof --offline
 out/jihoop check -O3 --inductive --core-proof out/count.jpc examples/pcc_induction.jhp
 out/jproof out/count.jpc --show
 out/jihoop build -O3 --pcc --inductive examples/pcc_induction.jhp -o out/count
@@ -209,7 +209,7 @@ out/jproof out/helpers examples/pcc_helpers.jhp
 out/jihoop check -O3 --inductive --core-proof out/sum.jpc examples/pcc_sum.jhp
 out/jproof out/sum.jpc --show
 out/jproof out/sum.jpc examples/pcc_sum.jhp
-jbuild test quadratic-pcc quadratic-errors quadratic-replay
+jihoop test quadratic_pcc quadratic_errors quadratic_replay
 ```
 
 두 도우미 함수 모두 초깃값이 0이고 첫 번째 차분과 두 번째 차분이 1입니다.
@@ -273,8 +273,8 @@ out/jihoop check --offline proof/theorems/avl_minimum.jhp
 out/jihoop check --offline proof/theorems/balanced_sets.jhp
 out/jihoop check --offline proof/theorems/rb_top_correct.jhp
 out/jihoop check --offline proof/theorems/dispatch.jhp
-jbuild test structural-theorems tree-insertion tree-query tree-errors flow-proof
-jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors rb-top-errors
+jihoop test structural_theorems tree_insertion tree_query tree_errors flow_proof
+jihoop test tree_edits tree_edit_errors avl_delete_errors rb_delete_errors rb_top_errors
 ```
 
 [균형 트리 모델](../../proof/theorems/balance.jhp)은 AVL 트리의 높이와
@@ -378,12 +378,12 @@ jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors rb-to
 
 ## 가변 트리의 Core와 함수형 모델 비교
 
-`jbuild test tree-layers delete-layers pointer-refinement`로 가변 트리
+`jihoop test tree_layers delete_layers pointer_refinement`로 가변 트리
 [표준 라이브러리](../../lib/std/verified/balanced.jhp)와 모델의 대응을
-검사합니다. [Core 해석기](../../testing/tree_core.jhps)는 최적화 전
+검사합니다. [Core 해석기](../../testing/tree_core.jhp)는 최적화 전
 `emit-core` 출력을 읽습니다. 빈 트리와 각 키 비교 결과에 대해 조회 반복문을
 한 번 실행합니다. 다시 반복하려면 조회 키를 유지하고 바로 아래 자식으로
-내려가야 합니다. [테스트](../../testing/tree_layers.jhps)는 관찰한 분기로
+내려가야 합니다. [테스트](../../testing/tree_layers.jhp)는 관찰한 분기로
 재귀 조회 함수를 만듭니다. 이 함수가 높이에 관계없이 정렬된 모든 트리의
 전체 순회와 같은 조회 결과를 낸다는 점은 커널이 증명합니다.
 
@@ -395,7 +395,7 @@ jbuild test tree-edits tree-edit-errors avl-delete-errors rb-delete-errors rb-to
 외부 잎은 노드보다 정확히 하나 많습니다. 높이 `n`인 AVL 트리에서 외부 잎
 수는 `F(n+2)` 이상 `2^n` 이하입니다. 여기서 `F`는 0과 1로 시작하는 피보나치 수열입니다.
 검은 높이가 `n`인 레드 블랙 트리는 일반 높이가 `n` 이상 `2n` 이하이고
-외부 잎 수는 `2^n` 이상 `3^n` 이하입니다. `jbuild test tree-cost tree-cost-errors`로
+외부 잎 수는 `2^n` 이상 `3^n` 이하입니다. `jihoop test tree_cost tree_cost_errors`로
 이 경계와 실제 Core 분기에 따른 예제를 검사할 수 있습니다.
 
 삽입할 때는 갱신 한 단계에 관여하는 노드만 펼칩니다. 나머지 부분 트리에는
@@ -411,17 +411,17 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 [다섯 등식](../../proof/theorems/transitions.jhp)이 각 경우를 나타내는 식과
 `insertA`, `insertB`를 연결합니다.
 
-[AVL 삭제](../../testing/tree_delete.jhps)는 빈 트리, 자식이 최대 하나인 루트의
+[AVL 삭제](../../testing/tree_delete.jhp)는 빈 트리, 자식이 최대 하나인 루트의
 제거, 양쪽 재귀 호출, 후속 키 대입과 높이가 줄어든 뒤의 모든 복구를 포함해
 34가지 경우를 검사합니다. 해석기는 왼쪽 자식이 있을 때와 없을 때 각각
 `minimum` 루프를 한 번 실행합니다. 반복하면 왼쪽 자식으로 내려가야 하고
 반환하면 마지막 키를 돌려줘야 합니다. 자식이 둘이면 `avl_erase`가 이 키를
 저장하고 오른쪽 부분 트리에서 지워야 합니다. [단계별 등식](../../proof/theorems/avl_layers.jhp)이
 이 동작과 정렬된 트리에서의 최솟값 추출을 연결합니다. 재귀 호출 결과는
-높이 인덱스가 있는 모델과 일치한다고 가정합니다. `jbuild test delete-frames`는
+높이 인덱스가 있는 모델과 일치한다고 가정합니다. `jihoop test delete_frames`는
 선택한 키, 재귀 호출, 루프와 남은 노드를 바꾼 경우를 검사합니다.
 
-[하향식 레드 블랙 삭제](../../testing/rb_delete.jhps)는 공개 함수의 사전
+[하향식 레드 블랙 삭제](../../testing/rb_delete.jhp)는 공개 함수의 사전
 검사와 루트 색 변경, 마지막 잎, 빨간 루트가 반환하는 두 경우, 바로 내려가거나
 키를 빌리거나 합치는 경로까지 35가지를 검사합니다. 해석기는 필요한 회전이
 **끝난 뒤** 선택한 부분 트리와 `remove_known`에 넘긴 키를 기록합니다.
@@ -432,7 +432,7 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 잠시 빨간 링크가 생기는 경우를 포함해 선택한 자식에 따라 반환 타입을
 정합니다. 커널은 자식, 키, 결과 모양이 하향식 모델의 각 단계와 일치하는지
 검사합니다. 처음 하는 사전 검사에는 조회 증명을 다시 사용합니다.
-`jbuild test rb-layer-errors rb-frame-errors`는 재귀 호출 누락이나
+`jihoop test rb_layer_errors rb_frame_errors`는 재귀 호출 누락이나
 갱신하지 않은 높이 등 잘못된 Core 변경을 거부하는지 확인합니다.
 
 이 검사는 Core 명령과 필드 오프셋 해석, 경우의 열거, 유한하고 겹치지 않는
@@ -455,13 +455,13 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 구조와 색을 나누어 대조합니다. 삭제에는 `deleteAVL`과 하향식 `eraseTop`을
 사용하므로 모양까지 정확히 대조할 수 있습니다. 각 연산의 AVL 974가지,
 레드 블랙 240가지는 입력 노드 8개까지의 유효한 모든 트리에 대해 존재하는
-키와 키 사이의 빈 구간을 빠짐없이 다룹니다. `jbuild test pointer-refinement`로
+키와 키 사이의 빈 구간을 빠짐없이 다룹니다. `jihoop test pointer_refinement`로
 이 정리들과 키나 색을 바꾼 반례를 검사할 수 있습니다. 기계 의미론에서
 가변 자료구조의 전체 갱신 과정을 유도하는 커널 증명은 남아 있습니다.
 
 ## 임의 길이의 유한 탐색 경로를 갖는 해시맵
 
-`jbuild test hash-probe hash-probe-errors`로 검사합니다.
+`jihoop test hash_probe hash_probe_errors`로 검사합니다.
 [탐색 모델](../../proof/theorems/hash_probe.jhp)에서 각 키는 같은 슬롯 배열을
 자기 경로로 탐색합니다. 서로 다른 키와 값에는 서로 다른 자연수 표지를
 붙입니다. 경로가 비어 있거나 같은 슬롯을 여러 번 지나도 됩니다.
@@ -492,8 +492,8 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 라이브러리의 [Map](../../lib/std/verified/hashmap.jhp)은 여전히 네 칸을
 사용합니다.
 
-`jbuild test hash-core hash-core-errors hash-core-frames`로 구현과의 대응을
-검사합니다. [Core 해석기](../../testing/hash_core.jhps)는 버킷 마스크를
+`jihoop test hash_core hash_core_errors hash_core_frames`로 구현과의 대응을
+검사합니다. [Core 해석기](../../testing/hash_core.jhp)는 버킷 마스크를
 확인하고, 따로 재검사한 VC 계약으로 시작 위치의 범위와 순환을 확인합니다.
 `emit-core -O0`에서 반복문 진입 4가지, 본문 320가지, 종료 20가지를
 실행합니다. 본문에서는 위치, 탐색 횟수, 기억한 빈자리와 현재 슬롯의
@@ -526,10 +526,10 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 달라도 됩니다. [`growReady`](../../proof/theorems/hash_growth.jhp)는 처음에
 여덟 칸을 확보하거나 용량을 두 배로 늘리면 한 칸 이상 여유가 생김을 보입니다.
 이어서 `growAndPut`은 일반적인 사전 갱신과 일치함을 보입니다.
-`jbuild test hash-growth hash-growth-errors programs/hashmap`으로 검사합니다.
+`jihoop test hash_growth hash_growth_errors programs/hashmap`으로 검사합니다.
 
 [뒤로 당기는 삭제](../../proof/theorems/hash_delete.jhp)는
-`jbuild test hash-shift hash-shift-errors`로 검사합니다. `shiftDelete`는
+`jihoop test hash_shift hash_shift_errors`로 검사합니다. `shiftDelete`는
 삭제 표지가 없는 유효한 배열을 가정합니다. 슬롯이 있으면 빈칸이 하나
 이상 있어야 합니다. 어디에서 출발하든 한 바퀴에 모든 슬롯을 한 번씩
 방문하고 키의 탐색 경로와 이 순회가 같은 다음 주소 함수를 따릅니다.
@@ -547,10 +547,10 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 지우기 전까지 옮긴 자리의 옛 값을 남겨도 됩니다. 결과 배열에는 삭제
 표지가 없고 성공 여부와 점유 수가 0일 때의 동작까지 사전 삭제와 일치합니다.
 
-`jbuild test hash-dynamic-core hash-dynamic-frames`는
+`jihoop test hash_dynamic_core hash_dynamic_frames`는
 [`tests/hashmap.jhp`](../../tests/hashmap.jhp)에서 키가 `i64`이고 값이
 두 워드인 특수화를 모델과 대조합니다.
-[Core 해석기](../../testing/hash_dynamic.jhps)는 `-O0`에서 조회·삽입·삭제의
+[Core 해석기](../../testing/hash_dynamic.jhp)는 `-O0`에서 조회·삽입·삭제의
 각 분기와 각 반복문의 한 단계를 실행합니다. 콜백 인자, 40바이트 항목
 복사, 확장 뒤 삽입 위치, 이동 뒤 새 구멍과 점유 수 갱신을 확인합니다.
 각 단계에서 다른 슬롯에는 접근할 수 없습니다.
@@ -573,8 +573,7 @@ AVL 트리의 `growthCases`는 비어 있지 않은 자식이 커질 때 가능�
 사실도 증명합니다. 모든 확장 단계에서 `Configured`를 가정합니다. 탐색은
 모든 칸을 한 번씩 순환하고 거리는 정확하며, 첫 할당은 여덟 칸이고 그 뒤에는
 마지막 빈칸을 채우기 전에 용량을 두 배로 늘려야 합니다. 실제 기기에서는
-메모리나 주소 공간이 부족해질 수 있습니다. `jbuild test hash-history
-hash-history-errors`로 증명과 여덟 칸의 배열 끝을 넘어가는 충돌을 검사합니다.
+메모리나 주소 공간이 부족해질 수 있습니다. `jihoop test hash_history hash_history_errors`로 증명과 여덟 칸의 배열 끝을 넘어가는 충돌을 검사합니다.
 
 함수형 정리는 완전한 경로와 정확한 초기 점유 수를 가정합니다.
 구현과의 대응에는 Core 출력과 해석기, 메모리 배치, 경우 분류의 정확성,

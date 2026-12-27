@@ -9,41 +9,51 @@ the library reference and the search indexes.
 
 ## Build and preview
 
-In the repository root on Linux x86-64 or AArch64, use Git, GNU tar,
-gzip, Info-ZIP (`zip` and `unzip`) and a current Node.js. The first build fetches Folio and a
-historical library for the package tutorial. The site uses bundled fonts,
-scripts and KaTeX, so the build needs no npm install. [assets.jhps](assets.jhps) generates the installer and playground inputs
-with [Jihoop Script](https://github.com/jihoop-lang/jihoop-script). [redirects.jhps](redirects.jhps) preserves bookmarks to chapters
-and [API paths](legacy-api.txt) now maintained in the Script and libmath repositories.
-
-For proof development use `jbuild build playground` or `jbuild test playground`.
-The preview in `out/jihoop-playground/dist` includes the bilingual manuals,
-both WASI tools and the checked example downloads. It omits installation
-archives and links to local installers. `jbuild test browser/examples` uses
-this preview with the Folio CLI, Playwright and Chrome. The complete Pages
-build also tests downloads and installation.
+Start in the repository root on Linux x86-64 or AArch64 with Git and
+Node.js. The first build fetches Folio and a historical library for the
+package tutorial. The site includes fonts, scripts and KaTeX.
 
 ```sh
-jbuild test site
-# Install the current Folio CLI with jpm install folio to preview the site.
+./bootstrap/stage1
+out/jihoop ci playground
+```
+
+The [site job](publish.jhp) builds the bilingual manuals, WASI tools
+and proof downloads under `out/jihoop-playground/dist`. It runs
+[assets.jhp](assets.jhp) to prepare the examples and replay proofs.
+[redirects.jhp](redirects.jhp) preserves bookmarks to chapters and
+[API paths](legacy-api.txt) now covered by the [scripting guide](../docs/script.md) and libmath.
+
+Use `out/jihoop build playground --offline` to rebuild from the cache.
+Run a [preview case](builder/tests/main.jhp) directly with
+`out/jihoop -C site/builder test main/hello --offline -- out/jihoop-playground/dist`.
+The optional `out/jihoop test browser/examples` checks navigation and editing
+with the Folio CLI, Playwright and Chrome.
+
+The full site adds installers and [archives](archives.jhp). It stages the resources
+from `project.jhp` and adds `jproof` for each target. It needs GNU tar, gzip and
+Info-ZIP (`zip` and `unzip`). With the Folio CLI on PATH, use
+
+```sh
+out/jihoop ci site
 FOLIO_PORT=4177 folio serve out/jihoop-site/dist
 ```
 
-Open [the preview](http://127.0.0.1:4177/). Rerun `jbuild build site` after edits.
-Serve the entire `out/jihoop-site/dist/` directory over HTTP so the browser
-can load the compiler and worker. The [Pages workflow](../.github/workflows/pages.yml)
-tests and publishes this directory on changes to its inputs on `main`.
-Keep asset and worker URLs relative for the `/jihoop/` prefix.
+Open [the preview](http://127.0.0.1:4177/). Rerun `out/jihoop build site`
+after edits. Serve the entire directory so the browser can load the compiler
+and worker. The [Pages workflow](../.github/workflows/pages.yml) also runs
+the native tests for bilingual links and installation before
+publishing on `main`. Keep asset and worker URLs relative for the `/jihoop/`
+prefix.
 
-The [builder](builder/) pins a commit of Folio 0.3.0. The build compiles
-Folio with jihoop 0.19.0 and uses Folio's bundled runtime. To test
-a sibling checkout, run `FOLIO_DIR=../folio jbuild build site`. After publishing
+The [builder](builder/) pins a commit of Folio. To try a sibling
+checkout, run `FOLIO_DIR=../folio out/jihoop ci playground`. After publishing
 Folio, run the following commands and commit the updated
 [lock file](builder/jihoop.lock) with the site changes.
 
 ```sh
-(cd site/builder && ../../out/jihoop update folio)
-jbuild build site
+out/jihoop -C site/builder update folio
+out/jihoop ci playground
 ```
 
 ## Read program input
@@ -57,6 +67,13 @@ from the first byte on each run. Switching examples or resetting clears
 edits to the input. It never enters a shared link or a saved draft.
 
 ## Practice in the browser
+
+Use `?lang=en` or `?lang=ko` before the anchor to share a page in a
+specific language, for example [the Korean installer](https://jihoop-lang.github.io/jihoop/?lang=ko#install).
+This sets the language for the visit, including redirects from old playground
+links. With no supported language in the URL, the site uses the saved choice
+and then the browser language. Pressing the language button saves a new
+preference and updates any existing `lang` parameter.
 
 Open `/#learn` for the first six exercises or `/#challenges` for the next
 six. They come from [the same definitions](../compiler/learn/course.jhp)
@@ -114,7 +131,7 @@ restore a proof download.
   directory from [lib](../lib/) and appends it to each `api.md`. Search
   loads the current language's index on demand with `/` or Ctrl+K.
 
-The [site test](builder/test.jhps) checks internal links, translated
+The [site test](builder/tests/main.jhp) checks internal links, translated
 anchors, math, library source locations and search coverage. The
 [worker test](../tests/playground.mjs) compares the rendered examples to
 the Markdown, runs them through the WebAssembly compiler and checks their
@@ -153,7 +170,7 @@ select a theorem name to jump to it. Reverse the slide to get a boundary error.
 Restore it to download `indexed_slide.jcube` and `indexed_slide.jgoals`.
 Run `jproof indexed_slide.jcube indexed_slide.jgoals` to check both the
 proofs and the statements they cover. The site build replays the complete
-lesson before offering downloads. `jbuild test playground/replay` recreates
+lesson before offering downloads. `out/jihoop test playground/replay` recreates
 the goals with the WASI compiler and checks each proof with the WASI checker.
 See the [trust assumptions](../docs/kernel.md#independent-cubical-replay)
 when using third-party goals.
@@ -174,11 +191,11 @@ Use a current Folio CLI to exercise editing, search, language switching,
 mobile navigation and reading without JavaScript in Chrome. In another
 terminal, install Playwright Core under the ignored `out/` directory.
 
-`jbuild test browser` starts a temporary Folio server and closes it when the check finishes.
+`out/jihoop test browser` starts a temporary Folio server and closes it when the check finishes.
 
 ```sh
 npm install --prefix out/browser --no-save playwright-core@1.66.0
-NODE_PATH="$PWD/out/browser/node_modules" jbuild test browser
+NODE_PATH="$PWD/out/browser/node_modules" out/jihoop test browser
 ```
 
 Set `CHROME` to the executable path for another Chromium browser. Set
@@ -195,7 +212,7 @@ and writes `downloads/SHA256SUMS`. The generated `install.sh` contains the
 Linux digests. The [source template](install.sh) needs the build step.
 
 The command shown on the page and the installer use the public HTTPS site.
-The [installation test](../testing/install.jhps) substitutes a local `curl` that
+The [installation test](../testing/install.jhp) substitutes a local `curl` that
 reads the built files. It checks both architectures, the installed manuals,
 an offline starter project, failed updates and unrelated files in `bin/`.
 

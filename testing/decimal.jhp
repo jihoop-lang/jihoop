@@ -1,0 +1,288 @@
+// Compare the formatter and the independently replayed word model at
+// each digit loop boundary. Only the listed live words cross a boundary.
+import std.arena { Arena, alloc_array }
+import std.option { value_or }
+import std.slice { clone }
+import std.task { Context, context, read }
+import std.testing { expect, fail }
+import std.text { lines, split, trim, starts_with, index_of }
+import std.vec
+import "collection_core.jhp" { Function, Edit, edit, select, function, label, signature, require, number, slot }
+import "expressions.jhp" *
+import "mutation.jhp" { changed }
+
+struct Instruction { op: str, count: i64, args: [5]i64 }
+struct Program {
+    mem: *Arena, code: []Instruction, model: bool, wasm: bool
+    pos: i64, n: i64, head: i64, exit: i64, parse: i64, scan: i64, done: i64, start: i64
+}
+
+fn instruction(op: str, args: []i64) -> Instruction {
+    var row = Instruction { op, count: args.len, args: zeroed([5]i64) }
+    for i, arg in args { row.args[i] = arg }
+    row
+}
+
+fn normal(w: []str, f: Function) -> Instruction {
+    if w[0] == "label" { return instruction("label", zeroed([]i64)) }
+    if w[0] == "jump" { expect(w.len == 2); return instruction("jump", [label(f, w[1])]) }
+    if w[0] == "unless" { expect(w.len == 3); return instruction("unless", [slot(w[1]), label(f, w[2])]) }
+    if w[0] == "return" { expect(w.len == 3); return instruction("return", [slot(w[1]), number(w[2])]) }
+    if w[0] == "store" { expect(w.len == 4); return instruction("store", [slot(w[1]), slot(w[2]), number(w[3])]) }
+    expect(w[1] == "=")
+    if w[2] == "const" { expect(w.len == 4); return instruction("lit", [slot(w[0]), number(w[3])]) }
+    expect(w.len == 5)
+    let y = if w[2] == "copy" { number(w[4]) } else { slot(w[4]) }
+    instruction(w[2], [slot(w[0]), slot(w[3]), y])
+}
+
+fn formatter(ctx: *Context, target: str, opt: str, change: Edit) -> Program {
+    let core = select(ctx, "tests/strings.jhp", "", [signature("format_int", 2, "*u8")], change, [opt, "--target", target])
+    let f = function(core, "format_int")
+    let wasm = target == "wasm32"
+    let body = vec.new(Instruction, ctx.mem)
+    for row in f.code { vec.push(body, normal(row, f)) }
+    Program { mem: ctx.mem, code: vec.view(body), model: false, wasm,
+        pos: if wasm { 7 } else { 5 }, n: if wasm { 13 } else { 9 },
+        head: label(f, "L1"), exit: label(f, "L3"), parse: -1, scan: -1, done: -1, start: 0 }
+}
+
+fn words(mem: *Arena, source: str) -> Program {
+    let header = index_of(source, "\ncode\n") |> value_or(-1)
+    expect(header > 0)
+    let prefix = vec.new(str, mem)
+    for row in lines(source[..header]) { vec.push(prefix, row) }
+    let fields = vec.view(prefix)
+    expect(fields.len == 6 && fields[0] == "JVC 1" && fields[1] == "word 8" && fields[2] == "functions 1")
+    expect(starts_with(fields[3], "function 0 decimal 1 2 "))
+    require(fields[4] == "requires none" && fields[5] == "ensures and eq get 2 get 0 and le lit 3 get 3 le get 3 lit 22",
+        "incorrect decimal contract")
+    let body = source[header + 6..]
+    let end = index_of(body, "\nendfn\n") |> value_or(-1)
+    expect(end > 0 && trim(body[end + 7..]) == "end-core")
+    let raw = vec.new(Instruction, mem)
+    let loops = vec.new(i64, mem)
+    var parse = -1
+    for line in lines(body[..end]) {
+        var row = zeroed(Instruction)
+        for field in split(line, " ") {
+            if row.op == "" { row.op = field }
+            else { row.args[row.count] = number(field); row.count += 1 }
+        }
+        if row.op == "loop" { vec.push(loops, raw.len) }
+        if row == instruction("copy", [111, 52, 1]) && parse < 0 { parse = raw.len }
+        vec.push(raw, row)
+    }
+    // The model owns 24 fresh words. The formatter need not initialize
+    // anything before the returned pointer.
+    let code = vec.view(raw)
+    for i in 0..24 { expect(code[i] == instruction("lit", [i + 1, 0])) }
+    expect(code[24] == instruction("copy", [25, 1, 24]))
+    expect(loops.len == 2)
+    let head = loops.data[0]
+    let scan = loops.data[1]
+    let exit = code[head].args[0]
+    let done = code[scan].args[0]
+    expect(25 < head && head < exit && exit < parse && parse < scan && scan < done)
+    expect(code[head].args[1] == 19 && code[scan].args[1] == 18)
+    expect(code[exit] == instruction("label", zeroed([]i64)) && code[done] == code[exit])
+    Program { mem, code, model: true, wasm: false, pos: 52, n: 57, head, exit, parse, scan, done, start: 25 }
+}
+
+struct Guard { op: str, a: Expr, b: Expr, bit: i64 }
+struct Branch { tests: []Guard, used: i64 }
+struct Binding { index: i64, word: Expr }
+
+fn guard(op: str, a: Expr, b: Expr, bit: i64) = Guard { op, a, b, bit }
+fn bind(index: i64, word: Expr) = Binding { index, word }
+fn store(mem: *Arena, index: Expr, value: Expr) = term(mem, "store", [index, value])
+
+fn scalar(f: Program, state: *Branch, op: str, a: Expr, b: Expr) -> Expr {
+    if op == "sub" && is_num(a, 24) && is_num(b, 1) { return num(23) }
+    if op == "eq" && is_bit(a) && is_num(b, 0) { return num(1 - a.value) }
+    if op == "lt" || op == "gt" || op == "eq" || op == "ne" {
+        require(state.used < state.tests.len, "extra decimal branch")
+        let test = state.tests[state.used]
+        require(test.op == op && equal(test.a, a) && equal(test.b, b), "incorrect decimal guard")
+        state.used += 1
+        return num(test.bit)
+    }
+    if op == "div" || op == "mod" { require(a.op == "n" && is_num(b, 10), "incorrect decimal divisor") }
+    if op == "add" && a.op == "storage" { return term(f.mem, "address", [b]) }
+    if op == "and" {
+        // A live IntBuffer and its interior addresses fit the target pointer.
+        if f.wasm && is_num(b, 4294967295) && (a.op == "storage" || a.op == "address") { return a }
+        require(!f.model && is_num(b, 255), "incorrect decimal mask")
+    }
+    require(op == "add" || op == "sub" || op == "mul" || op == "div" || op == "mod" || op == "and",
+        "unsupported decimal instruction")
+    term(f.mem, op, [a, b])
+}
+
+fn trial(f: Program, start: i64, inputs: []Binding, tests: []Guard, expected: Expr, effects: []Expr, after: []Binding) {
+    let r = slice_from(alloc_array(Expr, f.mem, 256), 256)
+    for b in inputs { r[b.index] = b.word }
+    var state = Branch { tests, used: 0 }
+    let writes = vec.new(Expr, f.mem)
+    var pc = start
+    var bound = zeroed(Expr)
+    var outcome = zeroed(Expr)
+    for step in 0..f.code.len {
+        if step > 0 && (pc == f.head || pc == f.exit || pc == f.parse || pc == f.scan || pc == f.done) {
+            outcome = num(pc)
+            break
+        }
+        expect(pc >= 0 && pc < f.code.len)
+        let row = f.code[pc]
+        pc += 1
+        let op = row.op
+        let args = row.args
+        let dst = args[0]
+        if op == "label" { continue }
+        if op == "jump" { pc = dst; continue }
+        if op == "unless" {
+            expect(is_bit(r[dst]))
+            if is_num(r[dst], 0) { pc = args[1] }
+            continue
+        }
+        if op == "return" {
+            expect(args[1] == if f.model { 2 } else { 1 })
+            outcome = term(f.mem, "return", r[dst..dst + args[1]])
+            break
+        }
+        if op == "store" {
+            require(!f.model && args[2] == 1, "incorrect decimal store width")
+            let p = r[args[1]]
+            require(p.op == "address", "invalid decimal byte address")
+            vec.push(writes, store(f.mem, p.args[0], r[dst]))
+            continue
+        }
+        if op == "bounds" {
+            expect(f.model && bound.op == "" && args[1] == 24)
+            bound = r[dst]
+            continue
+        }
+        require(!f.model || dst > 48, "direct decimal model array access")
+        if op == "insert" || op == "extract" {
+            require(f.model && bound.op != "" && args[1] == 200 && row.count == 5 &&
+                args[3] == 25 && args[4] == 24 && equal(r[args[2]], term(f.mem, "mul", [bound, num(8)])),
+                "incorrect decimal displacement")
+            if op == "insert" { vec.push(writes, store(f.mem, bound, r[dst])) }
+            else if start >= f.parse { r[dst] = term(f.mem, "read", [bound]) }
+            else {
+                require(writes.len == 1 && equal(writes.data[0].args[0], bound), "missing decimal digit write")
+                r[dst] = writes.data[0].args[1]
+            }
+            bound = zeroed(Expr)
+        } else if op == "copy" {
+            expect(args[2] == 1 && r[args[1]].op != "")
+            r[dst] = r[args[1]]
+        } else if op == "lit" { r[dst] = num(args[1]) }
+        else { r[dst] = scalar(f, &state, op, r[args[1]], r[args[2]]) }
+    }
+    require(bound.op == "" && equal(outcome, expected) && state.used == tests.len, "incorrect decimal exit or result")
+    require(same(vec.view(writes), effects), "incorrect decimal byte sequence")
+    for b in after { require(equal(r[b.index], b.word), "incorrect decimal continuation") }
+}
+
+fn carry(f: Program, pos: Expr, n: Expr) -> []Binding {
+    let bindings = vec.new(Binding, f.mem)
+    vec.push(bindings, bind(if f.model { 0 } else { 1 }, atom("value")))
+    if !f.model { vec.push(bindings, bind(if f.wasm { 3 } else { 0 }, atom("storage"))) }
+    vec.push(bindings, bind(f.pos, pos))
+    vec.push(bindings, bind(f.n, n))
+    vec.view(bindings)
+}
+
+fn encode(f: Program) {
+    let m = f.mem
+    let value = atom("value")
+    let pos = atom("pos")
+    let n = atom("n")
+    let inputs = if f.model { clone(Binding, m, [bind(0, value)]) }
+    else { clone(Binding, m, [bind(0, atom("storage")), bind(1, value)]) }
+    let step = term(m, "sub", [pos, num(1)])
+    let digit = term(m, "sub", [num(48), term(m, "mod", [n, num(10)])])
+    let emitted = if f.model { digit } else { term(m, "and", [digit, num(255)]) }
+    let current = carry(f, pos, n)
+    let low = guard("lt", digit, num(48), 0)
+    let high = guard("gt", digit, num(57), 0)
+    // The two checks in the model certify the byte mask is exact.
+    if f.model {
+        let error = term(m, "return", [num(0), num(0)])
+        trial(f, f.head + 1, current, [guard("lt", digit, num(48), 1)], error, [store(m, step, digit)], zeroed([]Binding))
+        trial(f, f.head + 1, current, [low, guard("gt", digit, num(57), 1)], error, [store(m, step, digit)], zeroed([]Binding))
+    }
+    for bit in [0, 1] {
+        let initial = if bit == 1 { term(m, "sub", [num(0), value]) } else { value }
+        trial(f, f.start, inputs, [guard("gt", value, num(0), bit)], num(f.head), [store(m, num(23), num(0))], carry(f, num(23), initial))
+        let next = if bit == 1 { f.exit } else { f.head }
+        let quotient = if bit == 1 { n } else { term(m, "div", [n, num(10)]) }
+        let guards = [low, high, guard("gt", n, num(-10), bit)]
+        let from = if f.model { 0 } else { 2 }
+        trial(f, f.head + 1, current, guards[from..], num(next), [store(m, step, emitted)], carry(f, step, quotient))
+        let first = if bit == 1 { step } else { pos }
+        let writes = [store(m, step, num(45))]
+        let result = if f.model { num(f.parse) } else { term(m, "return", [term(m, "address", [first])]) }
+        let after = if f.model { carry(f, first, n) } else { zeroed([]Binding) }
+        trial(f, f.exit + 1, current, [guard("lt", value, num(0), bit)], result, writes[..bit], after)
+    }
+}
+
+// Include every failing readback path. The position postcondition rules
+// out the failure sentinel [0, 0].
+fn decoder(f: Program) {
+    let m = f.mem
+    let pos = atom("pos")
+    let n = atom("n")
+    let decoded = atom("decoded")
+    let current = term(m, "read", [pos])
+    let start = [bind(52, pos), bind(57, n)]
+    let live = [bind(111, atom("first")), bind(113, atom("sign")), bind(52, pos), bind(149, decoded)]
+    let error = term(m, "return", [num(0), num(0)])
+    let none = zeroed([]Expr)
+    let finished = zeroed([]Binding)
+    for bit in [0, 1] {
+        let first = if bit == 1 { term(m, "add", [pos, num(1)]) } else { pos }
+        let sign = if bit == 1 { -1 } else { 1 }
+        let lead = guard("eq", current, num(45), bit)
+        let digit = term(m, "sub", [num(48), term(m, "read", [first])])
+        let correct = guard("ne", n, digit, 0)
+        let more = guard("ne", first, num(22), 1)
+        let next = [bind(111, pos), bind(113, num(sign)), bind(52, term(m, "add", [first, num(1)])), bind(149, n)]
+        trial(f, f.parse, start, [lead, guard("ne", n, digit, 1)], error, none, finished)
+        trial(f, f.parse, start, [lead, correct, more, guard("eq", n, num(0), 1)], error, none, finished)
+        trial(f, f.parse, start, [lead, correct, more, guard("eq", n, num(0), 0)], num(f.scan), none, next)
+        trial(f, f.parse, start, [lead, correct, guard("ne", first, num(22), 0)], num(f.scan), none, next)
+        let result = if bit == 1 { term(m, "sub", [num(0), decoded]) } else { decoded }
+        trial(f, f.done + 1, live, [guard("ne", current, num(0), 0), guard("eq", atom("sign"), num(1), bit)],
+            term(m, "return", [result, atom("first")]), none, finished)
+    }
+    trial(f, f.done + 1, live, [guard("ne", current, num(0), 1)], error, none, finished)
+    trial(f, f.scan + 1, live, [guard("lt", pos, num(23), 0)], num(f.done), none, live)
+    let sum = term(m, "add", [term(m, "mul", [num(10), decoded]), term(m, "sub", [num(48), current])])
+    trial(f, f.scan + 1, live, [guard("lt", pos, num(23), 1)], num(f.scan), none,
+        [bind(111, atom("first")), bind(113, atom("sign")), bind(52, term(m, "add", [pos, num(1)])), bind(149, sum)])
+}
+
+pub fn model(ctx: *Context, path: str, change: Edit) {
+    var source = read(ctx, path)
+    if change.name != "" { source = changed(ctx, source, change.before, change.after) }
+    let f = words(ctx.mem, source)
+    encode(f)
+    decoder(f)
+}
+
+pub fn check(ctx: *Context, target: str, opt: str, change: Edit) {
+    encode(formatter(ctx, target, opt, change))
+}
+
+// Isolate rejected derivations so a failing assertion can be checked for
+// its exact diagnostic without swallowing unrelated command failures.
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    let a = ctx.args
+    if a.len == 4 && a[0] == "model" { model(ctx, a[1], edit("decimal", a[2], a[3])) }
+    else if a.len == 5 && a[0] == "formatter" { check(ctx, a[1], a[2], edit("format_int", a[3], a[4])) }
+    else { fail("expected model CORE before after or formatter TARGET OPT before after") }
+}

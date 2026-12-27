@@ -1,0 +1,161 @@
+import "../../testing/fixtures.jhp" *
+import std.slice { clone }
+
+// Use one C header and callback for source builds and Jihoop objects
+pub fn test_export(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "run", "examples/c/shop.c", "examples/c/quote.jhp"],
+        0, exact("Tea: 42.00\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "build", "-c", "-O3", "examples/c/quote.jhp", "-o", format(ctx.mem, f"{ctx.tmp}/quote.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "examples/c/shop.c", format(ctx.mem, f"{ctx.tmp}/quote.o")],
+        0, exact("Tea: 42.00\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "examples/c/shop.c", "-o", format(ctx.mem, f"{ctx.tmp}/shop.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/shop.o"), format(ctx.mem, f"{ctx.tmp}/quote.o")],
+        0, exact("Tea: 42.00\n"), AnyOutput)
+}
+
+// Only export public functions with a C-compatible signature
+pub fn test_visibility(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/private.jhp"), "fn hidden() -> i32 { 1 }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/bad.jhp"), `struct S { x: i32 }
+pub fn read(s: S) -> i32 { s.x }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/call.c"), `extern int hidden(void);
+int main(void) { return hidden(); }`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/api.jhp"), `fn hidden() -> i32 { 1 }
+pub fn increment(n: i32) -> i32 { n + hidden() }`)
+    expect_command(ctx, [ctx.compiler, "build", "-c", format(ctx.mem, f"{ctx.tmp}/private.jhp"), "-o", format(ctx.mem, f"{ctx.tmp}/api.o")],
+        1, AnyOutput, includes("public Jihoop function"))
+    expect_command(ctx, [ctx.compiler, "build", "-c", format(ctx.mem, f"{ctx.tmp}/bad.jhp"), "-o", format(ctx.mem, f"{ctx.tmp}/api.o")],
+        1, AnyOutput, includes("pass C records by pointer"))
+    expect_command(ctx, [ctx.compiler, "build", "-c", format(ctx.mem, f"{ctx.tmp}/api.jhp"), "-o", format(ctx.mem, f"{ctx.tmp}/api.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/call.c"), format(ctx.mem, f"{ctx.tmp}/api.o")],
+        1, AnyOutput, includes("undefined symbol hidden"))
+}
+
+// Resolve function addresses and mutable data in both directions
+pub fn test_mix(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "tests/c/object.c", "-o", format(ctx.mem, f"{ctx.tmp}/lib.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "-O3", "tests/c/object_peer.c", "-o", format(ctx.mem, f"{ctx.tmp}/main.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/main.o"), format(ctx.mem, f"{ctx.tmp}/lib.o"), "-o", format(ctx.mem, f"{ctx.tmp}/app")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [format(ctx.mem, f"{ctx.tmp}/app")], 42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "tests/c/object.c", format(ctx.mem, f"{ctx.tmp}/main.o")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "tests/c/object_peer.c", format(ctx.mem, f"{ctx.tmp}/lib.o")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Call a compiled implementation through a header and protect the object file
+pub fn test_header(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "examples/c/arithmetic.c", "-o", format(ctx.mem, f"{ctx.tmp}/calc.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "build", "examples/c/main.jhp", format(ctx.mem, f"{ctx.tmp}/calc.o"), "-o", format(ctx.mem, f"{ctx.tmp}/calc.o")],
+        1, AnyOutput, includes("replace an input"))
+    expect_command(ctx, [ctx.compiler, "run", "examples/c/main.jhp", format(ctx.mem, f"{ctx.tmp}/calc.o")],
+        0, exact("42\n"), AnyOutput)
+}
+
+// Resolve a public Jihoop function from an object-provided C main
+pub fn test_entry(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/entry.c"), "extern int twice(int); int main(void) { return twice(21); }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/peer.jhp"), "pub fn twice(n: i32) -> i32 { n * 2 }")
+    expect_command(ctx, [ctx.compiler, "cc", "-c", format(ctx.mem, f"{ctx.tmp}/entry.c"), "-o", format(ctx.mem, f"{ctx.tmp}/entry.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/entry.o"), format(ctx.mem, f"{ctx.tmp}/peer.jhp")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/entry.o")],
+        1, AnyOutput, includes("undefined symbol twice"))
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/entry.o"), format(ctx.mem, f"{ctx.tmp}/entry.o")],
+        1, AnyOutput, includes("duplicate definition of main"))
+}
+
+// Preserve argv and resolve a library call shared by a C file and an object
+pub fn test_runtime(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/other.c"), `#include <stdio.h>
+int unused(void) { return printf("unused"); }`)
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "examples/c/hello.c", "-o", format(ctx.mem, f"{ctx.tmp}/hello.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/hello.o"), "--", "C"],
+        0, exact("Hello, C!\n"), AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/hello.o"), format(ctx.mem, f"{ctx.tmp}/other.c")],
+        0, exact("Hello, world!\n"), AnyOutput)
+}
+
+// Share the address of a library function between a C source and an object
+pub fn test_addresses(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/table.c"), `#include <string.h>
+size_t (*length)(const char *) = strlen;`)
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/user.c"), `#include <stdlib.h>
+#include <string.h>
+extern size_t (*length)(const char *);
+int main(void) {
+    int (*absolute)(int) = &abs;
+    return length == &strlen && length("abc") == 3 ? absolute(-42) : 1;
+}`)
+    expect_command(ctx, [ctx.compiler, "cc", "-c", format(ctx.mem, f"{ctx.tmp}/table.c"), "-o", format(ctx.mem, f"{ctx.tmp}/table.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", format(ctx.mem, f"{ctx.tmp}/user.c"), format(ctx.mem, f"{ctx.tmp}/table.o")],
+        42, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", format(ctx.mem, f"{ctx.tmp}/table.c"), format(ctx.mem, f"{ctx.tmp}/user.c")],
+        42, AnyOutput, AnyOutput)
+}
+
+// Reject truncated objects and archives with an input diagnostic
+pub fn test_malformed(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/short.o"), "ELF")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/short.a"), "!<arch>\nshort")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/thin.a"), "!<thin>\n")
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/short.o")],
+        1, AnyOutput, includes("ELF64 relocatable"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/short.a")],
+        1, AnyOutput, includes("range outside file"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/thin.a")],
+        1, AnyOutput, includes("regular ar archive"))
+}
+
+// Validate relocation indices, widths and offsets before writing an executable
+pub fn test_relocations(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "-c", "examples/c/hello.c", "-o", format(ctx.mem, f"{ctx.tmp}/hello.o")],
+        0, AnyOutput, AnyOutput)
+    let data = read(ctx, format(ctx.mem, f"{ctx.tmp}/hello.o"))
+    let table = data[40] as i64 + (data[41] as i64) * 256
+    var entry = table + 64
+    while data[entry + 4] != 4 { entry += 64 }
+    let pos = data[entry + 24] as i64 + (data[entry + 25] as i64) * 256
+    let offsets = [0, 8, 12]
+    for i, file in [format(ctx.mem, f"{ctx.tmp}/bad-offset.o"), format(ctx.mem, f"{ctx.tmp}/bad-kind.o"), format(ctx.mem, f"{ctx.tmp}/bad-index.o")] {
+        let altered = clone(u8, ctx.mem, data)
+        for j in 0..4 { altered[pos + offsets[i] + j] = 255 }
+        write(ctx, file, str(altered))
+    }
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/bad-offset.o")],
+        1, AnyOutput, includes("range outside file or section"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/bad-kind.o")],
+        1, AnyOutput, includes("unsupported ELF relocation"))
+    expect_command(ctx, [ctx.compiler, "cc", format(ctx.mem, f"{ctx.tmp}/bad-index.o")],
+        1, AnyOutput, includes("invalid relocation symbol"))
+}
+
+// Reject ELF inputs for another machine or WASI
+pub fn test_target(ctx: *Context) {
+    set_env(ctx, "PATH", "")
+    expect_command(ctx, [ctx.compiler, "cc", "--target", "aarch64", "-c", "examples/c/hello.c", "-o", format(ctx.mem, f"{ctx.tmp}/hello.o")],
+        0, AnyOutput, AnyOutput)
+    expect_command(ctx, [ctx.compiler, "cc", "--target", "x86_64", format(ctx.mem, f"{ctx.tmp}/hello.o")],
+        1, AnyOutput, includes("machine does not match target"))
+    expect_command(ctx, [ctx.compiler, "cc", "--target", "wasm32", format(ctx.mem, f"{ctx.tmp}/hello.o")],
+        1, AnyOutput, includes("ELF inputs require"))
+}

@@ -1,0 +1,109 @@
+# Jihoop 스크립트
+
+## 스크립트 실행하기
+
+아래 코드를 `squares.jhp`로 저장하세요. 짝수만 골라 제곱을 더한 뒤 `20`을
+출력합니다. 파일 맨 위에 가져오기 선언이나 식을 바로 쓸 수 있습니다.
+
+```jihoop run
+import std.slice { sum }
+
+let squares = [for n in 1..=5 if n % 2 == 0 => n * n]
+println(sum(squares))
+```
+
+```sh
+jihoop squares.jhp
+jihoop -e 'println(6 * 7)'
+printf 'println(42)\n' | jihoop -
+```
+
+네이티브 컴파일러가 각 프로그램을 검사하고 실행합니다. `-e`와 `-c`는 소스
+문자열을 받습니다. `-`는 표준 입력에서 프로그램을 읽습니다. 프로그램이
+표준 입력에서 데이터를 읽어야 한다면 소스를 파일에 저장하세요.
+[단어 빈도 예제](../../examples/script/top.jhp)는 유니코드 대소문자를
+구분하지 않고 단어를 센 뒤 자주 나온 순서로 출력합니다.
+[플레이그라운드](https://jihoop-lang.github.io/jihoop/?example=script/top#playground)에서
+실행하거나 소스 저장소에서 다음 명령을 실행해 보세요.
+
+```sh
+printf 'Code Jihoop code\n' | jihoop examples/script/top.jhp 1
+```
+
+결과는 `code 2`입니다. `1`을 `2`로 바꾸면 두 단어가 모두 나옵니다.
+
+## JSON과 CSV 처리하기
+
+[청구서 예제](../../examples/script/invoices.jhp)는 JSON 배열에서 결제한
+주문을 건너뛰고 [prices.jhp](../../examples/script/prices.jhp)의 함수를
+호출해 배송비를 더합니다. 파일 이름이나 표준 입력을 뜻하는 `-`를 넘기세요.
+인자를 생략하면 내장 예제 데이터를 씁니다. 첫 번째 명령은 `Pat 54`를 출력합니다.
+
+```sh
+printf '[{"customer":"Pat","amount":49}]\n' | jihoop examples/script/invoices.jhp -
+jihoop examples/script/sales.jhp --top 1 --json
+printf 'product,quantity,price\nbook,3,200\n' | jihoop examples/script/sales.jhp -
+```
+
+[매출 예제](../../examples/script/sales.jhp)는 `product`, `quantity`,
+`price` 열이 있는 CSV 파일을 여러 개 읽어 상품별 매출을 집계합니다.
+`--top`으로 표시할 행 수를 제한해도 합계에는 모든 상품이 포함됩니다.
+[JSON Lines 예제](../../examples/script/jsonl.jhp)는 한 줄에 한 건씩 읽어
+오류 메시지를 표준 오류로 보냅니다. 다른 명령은 표준 출력에서 JSON 결과만
+읽을 수 있습니다.
+
+이 예제들은 파일이나 입력 스트림 하나당 최대 16 MiB를 읽습니다.
+[라이브러리 참조](api.md)에서 `std.file.read_stream`, `std.json`,
+`std.counter`를 살펴보세요. 소스 저장소에서
+`jihoop test --offline script_examples`로 예제 출력을 확인할 수 있습니다.
+
+## 다른 프로그램에 인자 전달하기
+
+다음 내용을 `check.jhp`로 저장하세요. 이름에 공백이 있어도 파일 하나가
+인자 하나로 전달됩니다. `std.task.jihoop`은 스크립트를 시작한 컴파일러를
+호출하고 검사가 실패하면 멈춥니다.
+
+```text
+#!/usr/bin/env jihoop
+import std.task { context, jihoop }
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    for path in ctx.args {
+        jihoop(ctx, ["check", "--offline", path])
+    }
+}
+```
+
+```sh
+jihoop check.jhp squares.jhp
+jihoop run --offline check.jhp -- squares.jhp
+```
+
+첫 번째 명령에서 `check.jhp` 뒤에 오는 인자는 옵션이나 `--`까지 모두
+스크립트로 넘어갑니다. 컴파일러에 옵션을 줄 때는 두 번째 형식을 쓰세요.
+유닉스에서는 첫 줄을 넣고 `chmod +x check.jhp`를 실행하면
+`./check.jhp squares.jhp`처럼 직접 실행할 수도 있습니다.
+
+다른 실행 파일을 호출할 때 `run(ctx, ["git", "status", "--short"])`은
+출력을 터미널로 보냅니다. `output`은 `code`, `stdout`, `stderr`가 담긴
+레코드를 돌려줍니다. `feed`로 자식 프로그램에 표준 입력도 줄 수 있습니다.
+모두 인자를 배열로 받아 셸을 거치지 않고 전달합니다.
+
+## Jihoop Script 프로그램 옮기기
+
+예전 `jihoop-script` 인터프리터는 `.jhps` 파일을 사용했습니다. 로직을
+`.jhp`로 옮기고 `jihoop check`로 검사하세요. 확장자만 바꾸면 동적 값,
+자동으로 주어지던 `args`와 기존 네이티브 브리지 호출은 그대로 남습니다.
+
+| 예전 방식 | Jihoop에서 쓰는 방법 |
+| --- | --- |
+| 암묵적으로 주어지는 인자 | `main`에서 `context(argc, argv).args` 사용 |
+| 수를 거르는 파이프라인 | 위 제곱 예제처럼 조건을 둔 컴프리헨션 |
+| 단어 빈도 계산과 대소문자 통일 | `std.counter`와 `std.text.casefold` |
+| 네이티브 브리지 호출 | `.jhp` 모듈에서 함수 가져오기 |
+| 외부 도구 실행 | `std.task`에 인자를 각각 배열 원소로 전달 |
+
+[옮겨 놓은 예제](../../examples/script/)와 내 프로그램을 비교해 보세요.
+자주 실행하는 명령은 [빌드와 CI 작업](tasks.md)에, 기대하는 결과는
+[테스트](testing.md)에, 의존성은 [프로젝트 선언](project.md)에 적습니다.

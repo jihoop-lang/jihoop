@@ -37,43 +37,46 @@ Look for these opportunities even when the request only mentions the app.
 
 ## Examples of where to make a change
 
-- If Backspace in jpm splits a visible character, check `tui/src/unicode.jhp`.
-  Test the character boundary in tui and replay the edit in jpm's search box.
-  Package filtering and install decisions belong in jpm.
+- If Backspace in Jem splits a visible character, check `tui/src/unicode.jhp`.
+  Test the character boundary in tui and replay the edit in Jem. Cursor
+  placement and undo decisions belong in the editor.
 - If a future GUI app must implement Tab navigation in every dialog, check
   whether the framework can handle focus traversal. Add that capability
   there if missing. The app chooses the controls and their order.
 - A manual that needs to repair generated links may expose a Folio bug.
   A repeated proof workaround may point to a missing lemma in libmath.
-- For language semantics, check `jihoop/compiler` or `jihoop-script/compiler`.
-  Check each language's `lib/std` for shared operations, `jihoop/lib/libjihoop`
-  for OS interfaces and `jihoop/compiler/pkg` for dependency resolution.
+- For language semantics, check `jihoop/compiler`. Check `jihoop/lib/std`
+  for shared operations, `jihoop/lib/libjihoop` for OS interfaces,
+  `jihoop/compiler/pkg` for dependency resolution and `jihoop/compiler/tools`
+  for installation.
 
 ## Write tests for people
 
-Keep the project entry and dependencies in `jihoop.jihoop`. Use `build.jbuild`
-for build targets and named test groups. When a group grows, include an
-explicit `tests/topic.jtest` file. Give each case a stable ID, a short
-behavior description and an observable expectation. Prefer `run` or `exec`
-with separate arguments and expected results. Use `each` and `case` for
-tables, `native` for public Jihoop checks and `script` for stateful checks.
-Keep shared helpers in `testing/`. Register every test in the plan, including
-tests that require extra tools. Do not add private test runners.
+Keep the project entry, dependencies and runtime resources in `project.jhp`.
+Use `build.jhp` for build targets and `ci.jhp` for jobs that developers and
+CI can run with the same arguments. Write scripts and helpers in Jihoop.
+Use `std.task` for child processes with separate arguments.
 
-Use `jbuild test --groups` for an overview, `jbuild test --list` for IDs and
-`jbuild test --show GROUP/CASE` to review the actual test. Run each new
+Register default groups in `tests/main.jhp` and groups that need extra
+tools in `tests/optional.jhp`. Import a file per topic with `pub import`.
+Give each `pub fn test_name` a stable ID, a short behavior description and
+an observable expectation. Use `std.testing` and put shared helpers under
+`testing/`. Do not add private test runners.
+
+Use `jihoop test --groups` for an overview, `jihoop test --list` for IDs and
+`jihoop test --show GROUP/CASE` to inspect the actual test. Run each new
 case by ID. Include its group when the surrounding cases are relevant.
-See `../jbuild/README.md` for examples.
+See `jihoop doc testing` and `jihoop doc tasks` for examples.
 
 ## Local verification and CI
 
 - Run the smallest checks that exercise the change. Select cases with
-  `jbuild -C REPO test GROUP/CASE` or choose a focused group. Check a relevant
+  `jihoop -C REPO test GROUP/CASE` or choose a focused group. Check a relevant
   consumer when changing shared behavior. For documentation and CI changes,
   check the affected examples, links or workflow commands.
-- For typing changes, cover accepted and rejected programs. For Script,
-  exercise the affected execution modes and bridge. Keep Jihoop buildable
-  from the bundled seed without Script. Use an ordinary stage 1 build locally.
+- For typing changes, cover accepted and rejected programs. For scripts,
+  exercise the affected execution modes and argument handling. Keep Jihoop
+  buildable from the bundled seed. Use an ordinary stage 1 build locally.
 - Leave full repository and workspace suites, installation sweeps and
   unrelated optional checks to CI. Run them locally only on explicit
   request or when needed to reproduce a specific failure. Reuse valid
@@ -90,8 +93,8 @@ See `../jbuild/README.md` for examples.
 
 ## Workspace setup
 
-- If needed, run `./jbuild/bootstrap` from the workspace root and put
-  `$PWD/jbuild/out` on PATH. See `.github/CONTRIBUTING.md` for full setup.
+- If needed, run `./jihoop/bootstrap/stage1` from the workspace root and put
+  `$PWD/jihoop/out` on PATH. See `.github/CONTRIBUTING.md` for full setup.
 - Edit the source repository. Treat `.jihoop/deps` as a cache. From the
   consumer's manifest directory, `jihoop path NAME` shows the resolved path
   and `jihoop fetch --local NAME DIR` fetches a locked commit. To test a new

@@ -1,0 +1,82 @@
+// Common target programs run with an empty PATH. Resolve executables while
+// the host environment is still available, including the local QEMU fallback.
+import "fixtures.jhp" *
+import "driver.jhp" { machine, isolated, silent, bounds_traps }
+import std.process { resolve }
+import std.string { to_c }
+import std.text { contains, starts_with }
+
+pub const NAMES = ["x86_64", "aarch64", "wasm32"]
+pub const LINUX = ["x86_64", "aarch64"]
+pub const LEVELS = ["-O0", "-O3"]
+
+pub fn tool(ctx: *Context, key: str, fallback: str) -> str {
+    let option = getenv(ctx, key)
+    let name = if option == "" { fallback } else { option }
+    let root = to_c(ctx.mem, ctx.root)
+    let path = to_c(ctx.mem, getenv(ctx, "PATH"))
+    let found = resolve(ctx.mem, root, path, to_c(ctx.mem, name))
+    if found != null { return str(found) }
+    if option == "" && starts_with(key, "QEMU_") {
+        let local = format(ctx.mem, f"out/{name}")
+        let saved = resolve(ctx.mem, root, path, to_c(ctx.mem, local))
+        if saved != null { return str(saved) }
+    }
+    fail(format(ctx.mem, f"set {key} to the path of {fallback}"))
+    ""
+}
+
+pub fn runner(ctx: *Context, target: str, files: bool) -> []str {
+    if target == machine() { return zeroed([]str) }
+    if target == "wasm32" {
+        let node = tool(ctx, "NODE", "node")
+        let wasi: [3]str = [node, "--no-warnings", "scripts/wasi.cjs"]
+        if files { return arguments(ctx, wasi, ["--dir", "."]) }
+        return arguments(ctx, wasi, zeroed([]str))
+    }
+    let key: str = if target == "aarch64" { "QEMU_AARCH64" } else { "QEMU_X86_64" }
+    let emulator = tool(ctx, key, format(ctx.mem, f"qemu-{target}"))
+    arguments(ctx, [emulator], zeroed([]str))
+}
+
+// Compile and run the same test both directly and under a target's runner.
+pub struct Target {
+    name: str
+    engine: []str
+    build: []str
+    flags: []str
+}
+
+pub fn target(ctx: *Context, name: str, opts: []str) -> Target {
+    let flags = arguments(ctx, opts, ["--target", name])
+    let build = arguments(ctx, [ctx.compiler, "build"], flags)
+    Target { name, engine: runner(ctx, name, false), build, flags }
+}
+
+pub fn compile(ctx: *Context, t: Target, source: str, dest: str) {
+    silent(ctx, arguments(ctx, t.build, [source, "-o", dest]))
+}
+
+pub fn verify(ctx: *Context, image: str, target: str) {
+    expect_image(image, target)
+    if target == "wasm32" { expect(contains(read(ctx, image), "wasi_snapshot_preview1")) }
+}
+
+pub fn execute(ctx: *Context, words: []str, code: i64, stdout: str) {
+    var child = isolated(ctx)
+    expect_command(&child, words, code, exact(stdout), exact(""))
+}
+
+pub fn slice_bounds(ctx: *Context, target: str) {
+    let engine = runner(ctx, target, false)
+    let binary = format(ctx.mem, f"{ctx.tmp}/slice-{target}")
+    let words = arguments(ctx, engine, [binary])
+    var child = isolated(ctx)
+    for opt in LEVELS {
+        for source in ["tests/slices.jhp", "tests/slice_library.jhp", "tests/hashmap.jhp", "tests/slice_bounds.jhp"] {
+            silent(ctx, [ctx.compiler, "build", opt, "--target", target, source, "-o", binary])
+            execute(ctx, words, 42, "")
+        }
+        bounds_traps(&child, words, target, 1, 11)
+    }
+}

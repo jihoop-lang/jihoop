@@ -1,0 +1,108 @@
+// Never run an installed program as a health check. Its sources may have
+// moved or changed since installation, so verify only the published files.
+fn inspect_tool(m: *ToolStore, name: *u8) {
+    let a = m.mem
+    let p = read_tool(m, name)
+    if !tool_owned(m, name) { fatal(join(a, "missing or unrelated command: ", name)) }
+    let path = tool_image(m, name)
+    let info = os_file_info(path, false)
+    if info.status != 0 || info.kind != REGULAR_FILE || info.size == 0 ||
+        (HOST_TARGET != WINDOWS && (info.mode & 0o111) == 0) {
+        fatal(join(a, "invalid tool executable: ", path))
+    }
+    if p.checksum != null {
+        let image = binary_file.read(a, path, 0x1fffffff)
+        var checksum = zeroed([65]u8)
+        if image == null || !tool_hash.hex(&checksum, image.data, image.len) ||
+            !equal(&checksum[0], p.checksum) {
+            fatal(join(a, "tool executable checksum mismatch: ", path))
+        }
+    }
+    print("ok\t"); println(name)
+}
+
+fn tool_doctor(m: *ToolStore, name: *u8) -> i64 {
+    if name != null { inspect_tool(m, name); return 0 }
+    print("bin\t"); println(m.bin)
+    var p = installed_tools(m, true)
+    if p == null { return 0 }
+    // A malformed receipt terminates its reader. Keep each check in its
+    // own compiler process so every other command gets a result too.
+    let exe = host_path.executable(m.mem)
+    if exe == null { fatal("cannot locate jihoop for tool checks") }
+    var status = 0
+    while p != null {
+        var args = [exe, "tool", "doctor", p.name, null]
+        var cmd = host_process.command(&args[0], m.env)
+        let result = host_process.run(m.mem, &cmd)
+        if !result.started || result.error != 0 || result.code != 0 || result.signal != 0 {
+            print("broken\t"); println(p.name)
+            status = 1
+        }
+        p = p.next
+    }
+    status
+}
+
+// Match the owner's current declaration and pin just as tool update
+// would. Do not resolve imports, fetch a checkout or rewrite a lock.
+fn tool_owner_pin(m: *ToolStore, p: *Tool) -> *u8 {
+    let a = m.mem
+    let dir = project_directory(a, p.owner)
+    if dir == null || !equal(dir, p.owner) { return null }
+    let pr = new_project(a, m.env, true)
+    pr.manifest = manifest_in(a, dir, null)
+    if pr.manifest == null { return null }
+    pr.root = parse_manifest(a, dir, pr.manifest)
+    let d = dependency(pr.root, p.dep.name)
+    if d == null || !d.git { return null }
+    if equal(d.selector, "rev") { return d.reference }
+    read_lock(pr)
+    let pin = find_pin(pr.previous, d.name)
+    if pin == null || !same_request(pin.dep, d) { return null }
+    pin.commit
+}
+
+fn tool_remote_pin(m: *ToolStore, first: *Tool, p: *Tool) -> *u8 {
+    // One lookup per moving reference, even with several --entry commands.
+    var prior = first
+    while prior != p {
+        if prior.owner == null && prior.dep.git && same_request(&prior.dep, &p.dep) {
+            return prior.latest
+        }
+        prior = prior.next
+    }
+    let a = m.mem
+    let tmp = host_path.temp_dir(a, m.env)
+    if tmp == null { fatal("cannot locate the temporary directory") }
+    let env = git_environment(a, m.env, false)
+    remote_id(a, env, tmp, p.dep.location, requested_ref(a, &p.dep))
+}
+
+fn tool_outdated(m: *ToolStore) -> i64 {
+    let first = installed_tools(m, false)
+    var p = first
+    var status = 0
+    while p != null {
+        if p.dep.git && (p.owner != null || !equal(p.dep.selector, "rev")) {
+            if p.owner != null { p.latest = tool_owner_pin(m, p) }
+            else if !m.offline { p.latest = tool_remote_pin(m, first, p) }
+            if p.latest == null {
+                put(2, "jihoop: cannot check "); put(2, p.name)
+                if p.owner != null {
+                    put(2, ": no matching Git pin for @"); put(2, p.dep.name)
+                    put(2, " in "); put(2, p.owner)
+                } else if m.offline { put(2, ": cannot query a Git reference offline") }
+                else { put(2, ": cannot resolve "); put(2, requested_ref(m.mem, &p.dep)) }
+                put(2, "\n")
+                status = 1
+            } else if !equal(p.commit, p.latest) {
+                print(p.name); print("\t")
+                print(substring(m.mem, p.commit, 8)); print(" -> ")
+                println(substring(m.mem, p.latest, 8))
+            }
+        }
+        p = p.next
+    }
+    status
+}

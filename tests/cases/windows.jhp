@@ -1,0 +1,142 @@
+import "../../testing/fixtures.jhp" *
+
+fn check(ctx: *Context, source: str, code: i64, stderr: Match) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/proof.jhp"), source)
+    expect_command(ctx, [ctx.compiler, "check", format(ctx.mem, f"{ctx.tmp}/proof.jhp")],
+        code, exact(""), stderr)
+}
+
+// Reject a one-element overlap even when the lengths agree
+pub fn test_overlap(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn bad(a:[var]i64,n:i64)
+    requires n>0 && a.len==2*n
+    ensures true { copy(a[..n],a[n-1..2*n-1]) }`,
+        1, includes("call requires disjoint slices"))
+}
+
+// An intervening local view cannot hide a shared writable suffix
+pub fn test_alias(ctx: *Context) {
+    check(ctx, `import std.verified.slices { swap }
+verified fn bad(a:[var]i64,n:i64)
+    requires 0 <= n && n < a.len
+    ensures true { let t=a[n..]; swap(t,a[n..]) }`,
+        1, includes("call requires disjoint slices"))
+}
+
+// Endpoint checks alone leave an overlap possible
+pub fn test_ambiguous(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn bad(a:[var]i64,n:i64,m:i64)
+    requires 0 <= n && n <= a.len && 0 <= m && m <= a.len
+    ensures true { copy(a[..n],a[m..]) }`,
+        1, includes("call requires disjoint slices"))
+}
+
+// Both endpoints can fit the allocation but in the wrong order
+pub fn test_reversed(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64,l:i64,h:i64)
+    requires 0 <= l && l <= a.len && 0 <= h && h <= a.len
+    ensures true { let s=a[l..h] }`,
+        1, includes("slice index may exceed bounds"))
+}
+
+// Check the relative start before a nested offset is accumulated
+pub fn test_negative(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[var]i64,n:i64)
+    requires 0 < n && n <= a.len
+    ensures true { let t=a[n..]; let s=t[0-n..] }`,
+        1, includes("slice index may be negative"))
+}
+
+// Allow a view at the end but reject a dereference there
+pub fn test_one_past(ctx: *Context) {
+    check(ctx, `verified fn bad(a:[]i64) -> i64
+    ensures true { a[a.len..][0] }`,
+        1, includes("slice index may exceed bounds"))
+}
+
+// A zero-length writable argument may lie inside the other range
+pub fn test_empty(ctx: *Context) {
+    check(ctx, `verified fn noop(a:[var]i64,b:[]i64)
+    requires disjoint(a,b) requires a.len == 0 ensures true {}
+verified fn ok(a:[var]i64,l:i64)
+    requires 0 <= l && l <= a.len
+    ensures forall(k,0,a.len,a[k] == old(a[k])) { noop(a[l..l],a) }`,
+        0, exact(""))
+}
+
+// A store invalidates facts about the source before the call
+pub fn test_stale_store(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn bad(a:[var]i64,n:i64)
+    requires n>0 && a.len==2*n requires forall(k,n,a.len,a[k]==7)
+    ensures forall(k,0,n,a[k]==7) { a[n]=1; copy(a[..n],a[n..]) }`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// Never use a mutable entry fact after a callee changed the source
+pub fn test_stale_call(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn first(a:[var]i64) requires a.len>0 ensures true { a[0]=1 }
+verified fn bad(a:[var]i64,n:i64)
+    requires n>0 && a.len==2*n requires forall(k,n,a.len,a[k]==7)
+    ensures forall(k,0,n,a[k]==7) { first(a[n..]); copy(a[..n],a[n..]) }`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// A loop that can write the source must forget its initial contents
+pub fn test_stale_loop(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn bad(a:[var]i64,n:i64)
+    requires n>0 && a.len==2*n requires forall(k,n,a.len,a[k]==7)
+    ensures forall(k,0,n,a[k]==7) {
+    var i=0
+    while i < n invariant 0<=i && i<=n decreases n-i { a[n+i]=1; i+=1 }
+    copy(a[..n],a[n..])
+}`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// A fact about the overwritten half says nothing about the source
+pub fn test_other_half(ctx: *Context) {
+    check(ctx, `import std.verified.slices { copy }
+verified fn bad(a:[var]i64,n:i64)
+    requires n>0 && a.len==2*n requires forall(k,0,n,a[k]==7)
+    ensures forall(k,0,n,a[k]==7) { copy(a[..n],a[n..]) }`,
+        1, includes("could not prove integer postcondition"))
+}
+
+// A shifted guard still needs every selected source position
+pub fn test_uncovered(ctx: *Context) {
+    check(ctx, `import std.verified.slices { add }
+verified fn bad(d:[var]i64,a:[]i64,b:[]i64,n:i64)
+    requires disjoint(d,a) requires disjoint(d,b)
+    requires n > 0 && d.len==n && a.len==2*n && b.len==2*n
+    requires forall(k,0,n,a[k]+b[k]==0)
+    ensures true { add(d,a[n..],b[n..]) }`,
+        1, includes("could not prove precondition of add"))
+}
+
+// Equal relative indices do not imply equal absolute indices
+pub fn test_mismatched(ctx: *Context) {
+    check(ctx, `import std.verified.slices { add }
+verified fn bad(d:[var]i64,a:[]i64,b:[]i64,n:i64)
+    requires disjoint(d,a) requires disjoint(d,b)
+    requires n > 0 && d.len==n && a.len==2*n && b.len==2*n
+    requires forall(k,0,a.len,a[k]+b[k]==0)
+    ensures true { add(d,a[..n],b[n..]) }`,
+        1, includes("could not prove precondition of add"))
+}
+
+// A negative search sentinel cannot match the position just before a subview
+pub fn test_before(ctx: *Context) {
+    check(ctx, `import std.verified.search { binary_search }
+verified fn bad(a:[]i64,l:i64,key:i64) -> i64
+    requires sorted(a) requires 0 < l && l <= a.len
+    ensures result==key {
+    let j=binary_search(a[l..],key)
+    a[l+j]
+}`,
+        1, includes("could not prove integer postcondition"))
+}

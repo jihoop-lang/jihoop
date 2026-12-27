@@ -1,0 +1,204 @@
+import "../../testing/fixtures.jhp" *
+
+fn check(ctx: *Context, variant: str, source: str, stdout: Match) {
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/capture.jhp"), source)
+    expect_command(ctx, [ctx.compiler, "run", "--offline", variant, format(ctx.mem, f"{ctx.tmp}/capture.jhp")],
+        0, stdout, exact(""))
+}
+
+// Take both a constructor payload and a local factor into map
+pub fn test_pipeline(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `import std.option { Some, map }
+let factor = 2
+println(Some(21) |> map(fn n => n * factor))`, exact("Some(42)\n"))
+    }
+}
+
+// Take a new snapshot on each iteration, including the current loop variable
+pub fn test_loop(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `import std.slice { find, count }
+let scores = [1, 4, 9]
+for minimum in [2, 8, 12] {
+    println(scores |> find(fn n => n >= minimum), count(scores, fn n => n < minimum))
+}`, exact(`Some(4) 1
+Some(9) 2
+None 3
+`))
+    }
+}
+
+// Forward three lexical levels through callbacks with the same argument name
+pub fn test_nested(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn apply(n: i64, comptime f: fn(i64) -> i64) = f(n)
+let extra = 2
+println(apply(2, fn n => apply(4, fn m => apply(6, fn k => n * m * k + extra))))
+println(apply(2, fn n => apply(4, fn n => n + extra)))`, exact("50\n6\n"))
+    }
+}
+
+// Forward a captured function through multiple specializations with shadowing
+pub fn test_combine(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn apply(comptime T: type, x: T, comptime f: fn(T) -> T) -> T = f(x)
+fn twice(comptime T: type, delta: T, comptime f: fn(T) -> T) -> T = apply(delta, fn y => f(f(y)))
+fn outer(delta, comptime f: fn(i64) -> i64) = twice(delta, f)
+let delta = 2
+println(outer(38, fn n => n + delta), twice(10, fn x => x * delta))`, exact("42 40\n"))
+    }
+}
+
+// Forward a callback recursively and reuse a specialization at different call times
+pub fn test_fresh(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn repeat(x: i64, left: i64, comptime f: fn(i64) -> i64) -> i64 {
+    if left == 0 { return x }
+    repeat(f(x), left - 1, f)
+}
+fn plus(x, delta) = repeat(x, 3, fn n => n + delta)
+println(plus(12, 10), plus(20, 7), plus(0, -2))`, exact("42 41 -6\n"))
+    }
+}
+
+// Keep every aggregate word across earlier temporaries and over eight input words
+pub fn test_overlapping(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn call(comptime f: fn() -> i64) = f()
+let a = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+let b = [10, 11, 12, 13]
+let c = 3
+println(call(fn() => 7 + a[8] + a[0] + b[0] + c + b[3] + a[4]))`, exact("48\n"))
+    }
+}
+
+// Make all inputs available before the first branch and after the join
+pub fn test_branch(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn pick(x: bool, comptime f: fn(bool) -> i64) = f(x)
+let a = 41
+let b = 24
+let c = 1
+for bit in [true, false] {
+    println(pick(bit, fn ok => (if ok { 1 + a } else { 3 + b }) - c))
+}`, exact("41\n26\n"))
+    }
+}
+
+// Copy variables by value while leaving pointer targets and slice data shared
+pub fn test_snapshot(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn call(p: *i64, data: [var]i64, comptime f: fn() -> i64) = {
+    *p += 10
+    data[1] += 100
+    f() + f()
+}
+var n = 1
+let ptr = &n
+var data = [4, 5, 6]
+let view = data[..]
+println(call(ptr, view, fn() => n + *ptr + data[1] + view[1]))
+println(n, data)`, exact("244\n11 [4, 105, 6]\n"))
+    }
+}
+
+// Resolve a shorthand local, a local function pointer and a nonlocal constant
+pub fn test_binding(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `struct Row { x: i64, y: i64 }
+const amount = 9
+fn make(n, comptime f: fn(i64) -> Row) = f(n)
+fn scale(n) = n + 100
+let scale = fn(n: i64) => n * 3
+let x = 5
+println(make(11, fn n => Row { x, y: scale(n) + amount }))`, exact("Row { x: 5, y: 42 }\n"))
+    }
+}
+
+// Let several callbacks share a binding and use separate locals in the same call
+pub fn test_many(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn both(n, comptime f: fn(i64) -> i64, comptime g: fn(i64) -> i64) = f(n) + g(n)
+let x = 3
+let y = 5
+let z = 7
+println(both(10, fn n => (n + x) * y, fn n => n + x + z))`, exact("85\n"))
+    }
+}
+
+// Preserve packed data, a vector and floats in a generic callback
+pub fn test_wide(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn pick(n, comptime f: fn(i64) -> f64) = f(n)
+let ids = [5u8, 1u8, 2u8]
+let v = f64x2(3, 5)
+let scale = 1.5
+println(pick(1, fn i => v[i] * scale + (ids[i] as f64)))`, exact("8.5\n"))
+    }
+}
+
+// Stop a captured callback on failure without exiting the caller
+pub fn test_optional(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `import std.option { Option, Some, None, map }
+fn first(n) -> Option(i64) = if n == 0 { None } else { Some(n) }
+let factor = 7
+for n in [0, 6] {
+    println(Some(n) |> map(fn v => Some(first(v)? * factor)))
+}
+println("done")`, exact(`Some(None)
+Some(Some(42))
+done
+`))
+    }
+}
+
+// Interpret by-value captures in the ordinary bounded constant evaluator
+pub fn test_constant(ctx: *Context) {
+    for label in ["-O0", "-O3"] {
+        let variant = str(label)
+        var local = variant_context(ctx, variant)
+        check(&local, variant,
+            `fn use(n: i64, comptime f: fn(i64) -> i64) -> i64 = f(n)
+fn scaled(n: i64, k: i64) = use(n, fn x => x * k)
+const answer = scaled(6, 7)
+println(answer, comptime scaled(3, 4))`, exact("42 12\n"))
+    }
+}

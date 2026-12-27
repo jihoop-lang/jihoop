@@ -8,7 +8,7 @@ C로만 작성한 프로그램도 컴파일할 수 있습니다.
 타깃에서는 ELF 오브젝트와 정적 라이브러리도 쓸 수 있습니다. 이 빌드에는
 jihoop과 함께 설치한 라이브러리만 있으면 됩니다.
 
-저장소 최상위 디렉터리에서 `jbuild build`를 한 번 실행한 뒤 아래 명령을
+저장소 최상위 디렉터리에서 `./bootstrap/stage1`를 한 번 실행한 뒤 아래 명령을
 따라 해 보세요. 설치한 컴파일러를 쓸 때는 `out/jihoop` 자리에 `jihoop`을 쓰세요.
 
 ## C 헤더 가져오기
@@ -234,14 +234,14 @@ Jihoop에서 가져오는 헤더는 먼저 소스 파일 옆에서 찾습니다.
 헤더는 `-I` 디렉터리부터 찾습니다. 두 방법 모두 마지막으로
 [기본 제공 헤더](../../lib/libjihoop/include/)를 찾습니다.
 저장소 최상위 디렉터리에서 다음 명령으로 전처리 결과를 확인하고
-[혼합 프로젝트](../../examples/c/build.jbuild)를 실행할 수 있습니다.
+[혼합 프로젝트](../../examples/c/build.jhp)를 실행할 수 있습니다.
 
 ```sh
 out/jihoop cc -E examples/c/arithmetic.c
 out/jihoop cc -fsyntax-only examples/c/arithmetic.c
 (cd examples/c && ../../out/jihoop build --project -O3 arithmetic.c)
 examples/c/out/gcd
-JIHOOP="$PWD/out/jihoop" jbuild -C examples/c run shop
+out/jihoop -C examples/c build shop
 ```
 
 ## 부트스트랩 변환기 빌드하기
@@ -253,7 +253,7 @@ C로 변환할 수 있습니다.
 ```sh
 out/jihoop cc -std=c11 -O3 ../jihoop-boot/src/*.c -o out/jihoop-boot
 out/jihoop-boot compiler/main.jhp > out/compiler.c
-jbuild test cc-boot/translator
+out/jihoop test cc-boot/translator
 ```
 
 선택 테스트는 시스템 C 컴파일러로도 변환기를 빌드하고 두 변환기가 생성한

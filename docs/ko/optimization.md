@@ -6,7 +6,7 @@
 맞춘 바이너리를 빌드해 보세요.
 
 ```sh
-jbuild build
+./bootstrap/stage1
 out/jihoop emit-core -O0 examples/option.jhp
 out/jihoop emit-core -O3 examples/option.jhp
 out/jihoop build -O3 -march=native bench/kernels.jhp -o out/fast
@@ -208,30 +208,39 @@ Wasm 열은 압축하지 않은 모듈 전체의 바이트 수입니다. 이 측
 | `bench/throughput.jhp` | 9,936 | 4,412 | 14,018 | 6,500 |
 | `compiler/main.jhp` | 773,548 | 292,660 | 897,183 | 454,989 |
 
-현재 소스의 코드 크기는 [코드 크기 비교 도구](../../bench/code_size.jhps)로
+현재 소스의 코드 크기는 [코드 크기 비교 도구](../../bench/code_size.jhp)로
 측정할 수 있습니다. 현재 소스를 빌드할 수 있는 이전 컴파일러의 실행 파일을
 첫 인자로 전달하세요. 둘째 컴파일러의 기본값은 `out/jihoop`입니다.
 다른 컴파일러와 비교하려면 첫 인자 뒤에 `--current PATH`를 추가하세요.
 
 ```sh
-jbuild build
-jihoop-script bench/code_size.jhps path/to/previous/jihoop
+./bootstrap/stage1
+out/jihoop bench/code_size.jhp -- path/to/previous/jihoop
 ```
 
-현재 `bench/common.jhps`와 `bench/code_size.jhps`를 `$HOME/size-tools`에 함께 저장한 뒤
-0.5.0 태그가 로컬에 있는 0.6.0 체크아웃에서 다음을 실행하세요.
+현재 체크아웃에서 측정 도구를 독립 실행 파일로 빌드하세요.
 
 ```sh
-jbuild build
+mkdir -p "$HOME/size-tools"
+out/jihoop build --offline bench/code_size.jhp -o "$HOME/size-tools/code_size"
+```
+
+과거 소스를 측정하려면 0.5.0 태그가 로컬에 있는 0.6.0 체크아웃에서
+다음을 실행하세요.
+
+```sh
+mkdir -p out
+./bootstrap/stage1 "$(uname -m)" out
+mv out/stage1 out/jihoop
 git show "v0.5.0:bootstrap/jihoop-$(uname -m)-linux.gz" | gzip -dc > out/jihoop-0.5.0
 chmod +x out/jihoop-0.5.0
-jihoop-script "$HOME/size-tools/code_size.jhps" out/jihoop-0.5.0
+"$HOME/size-tools/code_size" out/jihoop-0.5.0
 ```
 
 ## 검증
 
-`jbuild test`는 인터프리터와 생성한 프로그램의 결과를 독립적으로 계산한 결과와
-비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `jbuild test cross`는 두
+`out/jihoop test`는 인터프리터와 생성한 프로그램의 결과를 독립적으로 계산한 결과와
+비교하고 최적화를 켜서 컴파일러를 다시 빌드합니다. `out/jihoop test cross`는 두
 리눅스 타깃과 WASI의 기본 빌드와 최적화 빌드를 검사하고 나눗셈 및 나머지의 트랩을 검증하며 각
 호스트에서 생성한 AVX-512 코드를 비교합니다.
 리눅스에서 [macOS와 Windows](targets.md#macos와-windows)용 프로그램을
