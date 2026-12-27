@@ -223,6 +223,13 @@ argument and result words contiguous in memory.
 Frames contain the words that still need memory, including spilled live
 values. A function with no frame leaves the stack pointer untouched.
 
+For counted loops that copy bytes or 64-bit words, the
+[Wasm backend](../compiler/wasm/transfer.jhp) can use `memory.copy`.
+It uses `memory.fill` for byte fills and constant words made of one
+repeated byte. Short runs and forward copies that read earlier stores
+keep the scalar loop. So do ranges that might run past the end of
+linear memory. This preserves any stores before a trap.
+
 ## Code size
 
 For 0.7.0, see the [empty Linux program](benchmarks.md#linux-runtime)

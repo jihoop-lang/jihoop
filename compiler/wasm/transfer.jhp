@@ -1,0 +1,87 @@
+// Pointer arithmetic wraps at 32 bits, even when the index is negative.
+fn wasm_transfer_address(w: *Wasm, b: *Buffer, l: *Counted, base: i64, zero: bool) {
+    wasm_ptr(w, b, base)
+    if zero { return }
+    wasm_ptr(w, b, l.index)
+    if l.width == 8 { wasm_i32(b, 3); push(b, 0x74) }
+    push(b, 0x6a)
+}
+
+// A bulk operation checks the entire range before the first store. If it
+// might trap, keep the scalar loop so earlier stores still take effect.
+// Use i64 for the exclusive end and for memories reaching exactly 4 GiB.
+fn wasm_transfer_bounds(w: *Wasm, b: *Buffer, l: *Counted, base: i64, zero: bool) {
+    wasm_transfer_address(w, b, l, base, zero)
+    push(b, 0xad)
+    wasm_index(b, 0x20, 0)
+    push(b, 0xad)
+    push(b, 0x7c)
+    wasm_index(b, 0x3f, 0) // memory.size
+    push(b, 0xad)
+    wasm_i64(b, 16)
+    push(b, 0x86)
+    push(b, 0x56) // i64.gt_u
+    wasm_index(b, 0x0d, 0)
+}
+
+// Inside the loop's exit block, branch to depth 0 to run the original
+// loop or depth 1 to skip it. Local 0 held the argument pointer, which
+// is dead after the prologue. Reuse it for the checked byte count.
+fn wasm_transfer_loop(w: *Wasm, b: *Buffer, head: *Ins, previous: *Ins) {
+    var l = zeroed(Counted)
+    let s = w.loc.slots
+    if !counted_loop(s, head, &l) || !array_transfer(s, &l, true) { return }
+    let copy = l.op == OP_LOAD
+    if !copy && l.width == 8 {
+        if !known(s + l.other) { return }
+        let word = s[l.other].definition.x
+        if word != (word & 255) * 0x0101010101010101 { return }
+    }
+    // A short run costs less as a few scalar stores. Check both limits
+    // before scaling, since the positive difference may need all 64 bits.
+    let minimum = 32
+    let zero = previous != null && previous.kind == OP_IMM && previous.dst == l.index && previous.x == 0
+    if zero && known(s + l.limit) && s[l.limit].definition.x < minimum { return }
+    wasm_index(b, 0x02, 0x40)
+    wasm_get(w, b, l.limit)
+    if !zero { wasm_get(w, b, l.index); push(b, 0x7d) }
+    wasm_i64(b, minimum)
+    push(b, 0x7d)
+    wasm_i64(b, 0xffffffff / l.width - minimum)
+    push(b, 0x56)
+    wasm_index(b, 0x0d, 0)
+    // A negative difference can wrap to a small positive value.
+    if !zero {
+        wasm_get(w, b, l.index)
+        wasm_get(w, b, l.limit)
+        push(b, 0x59) // i64.ge_s
+        wasm_index(b, 0x0d, 1)
+    }
+    wasm_ptr(w, b, l.limit)
+    if !zero { wasm_ptr(w, b, l.index); push(b, 0x6b) }
+    if l.width == 8 { wasm_i32(b, 3); push(b, 0x74) }
+    wasm_index(b, 0x21, 0)
+
+    if copy {
+        // memory.copy snapshots the source. A forward loop may instead
+        // read a value just written. The common index cancels in the gap.
+        wasm_ptr(w, b, l.base)
+        wasm_ptr(w, b, l.other)
+        push(b, 0x6b)
+        wasm_index(b, 0x20, 0)
+        push(b, 0x49) // i32.lt_u
+        wasm_index(b, 0x0d, 0)
+        wasm_transfer_bounds(w, b, &l, l.other, zero)
+    }
+    wasm_transfer_bounds(w, b, &l, l.base, zero)
+    wasm_transfer_address(w, b, &l, l.base, zero)
+    if copy { wasm_transfer_address(w, b, &l, l.other, zero) }
+    else { wasm_ptr(w, b, l.other) }
+    wasm_index(b, 0x20, 0)
+    if copy { wasm_memory_copy(b) } else { wasm_fill(b) }
+    wasm_prepare(w, b, l.index)
+    wasm_get(w, b, l.limit)
+    wasm_put(w, b, l.index)
+    wasm_index(b, 0x0c, 1)
+    push(b, 0x0b)
+}
