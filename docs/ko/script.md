@@ -65,8 +65,11 @@ printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/ave
 읽을 수 있습니다. 수량이 음수이거나 누적 합계가 정수 범위를 넘게 되는
 행은 건너뛰고 다음 줄을 읽습니다.
 
-이 예제들은 파일이나 입력 스트림 하나당 최대 16 MiB를 읽습니다.
-[라이브러리 참조](api.md)에서 `std.file.read_stream`, `std.json`,
+JSON Lines와 [단어 빈도 예제](../../examples/script/top.jhp)는 입력을
+한 줄씩 읽습니다. 한 줄에 16 MiB를 넘으면 JSON Lines는 줄 번호를 알리고
+해당 줄을 건너뜁니다. 단어별로 횟수를 저장하는 단어 빈도 예제는 너무 긴
+줄을 만나면 중단합니다. 위의 다른 예제들은 파일이나 입력 스트림 하나당
+최대 16 MiB를 읽습니다. [라이브러리 참조](api.md)에서 `std.input.next_line`, `std.json`,
 `std.counter`를 살펴보세요. 소스 저장소에서
 `jihoop test --offline script_examples`로 예제 출력을 확인할 수 있습니다.
 

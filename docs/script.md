@@ -65,8 +65,12 @@ line and sends diagnostics to standard error, so another command can read
 the JSON result from standard output. It skips negative quantities and
 rows that would overflow the running total, then continues with the next line.
 
-These examples read up to 16 MiB per file or input stream. See
-[the library reference](api.md) for `std.file.read_stream`, `std.json`
+The JSON Lines and [word frequency](../examples/script/top.jhp) examples
+stream input up to 16 MiB per line. JSON Lines skips longer records and
+reports their line numbers. Word frequency stops on an overlong line and
+keeps a count for each distinct word. The other reports above read up
+to 16 MiB per file or input stream. See
+[the library reference](api.md) for `std.input.next_line`, `std.json`
 and `std.counter`. Run `jihoop test --offline script_examples` in the
 source checkout to check the example outputs.
 

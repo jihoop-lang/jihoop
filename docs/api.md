@@ -121,6 +121,22 @@ before returning `LineTooLong` or `EmbeddedNul`, so the next call starts
 on a fresh line. Interrupted reads retry. Other system errors give
 `ReadFailed(code)` with the negative status from `os_read`.
 
+For many lines from an open file or pipe, create one reader with
+`let r = line_reader(mem, fd, limit)`. Use `0` for standard input. The
+limit counts bytes per line, excluding LF or CRLF. A null arena, negative
+descriptor or limit outside 0 through 536870911 returns a null pointer.
+
+- `next_line(r)` returns `Ok(line)` with a borrowed `str`, preserving
+  embedded zeros and a final line without LF. Consume or copy it before
+  the next call. Keep the reader's arena alive throughout the loop.
+- After `Err(LineTooLong)`, continue with the next line. `Err(EndOfInput)`
+  and `Err(ReadFailed(code))` end the stream.
+- The reader buffers ahead. Use it exclusively until finished, then close
+  your file descriptor. For a prompt that shares stdin, use `read_line`.
+
+The [JSON Lines report](../examples/script/jsonl.jhp) uses a second arena
+for decoded values and resets it after each record.
+
 ## Work with text
 
 [Add up the scores](../examples/learn/scoreboard.jhp) for each player.
