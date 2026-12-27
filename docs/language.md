@@ -624,6 +624,11 @@ type controls element writes. Reading a pointer element still lets you
 follow the pointer. Both views store a pointer and an aligned length in
 16 bytes on all targets. Passing a slice copies those two words.
 
+With `let grid = [[1, 2], [3, 4]]`, the expression
+`[for i in 0..2 => grid[i][..]]` gives a separate view of each row.
+`let copy = grid[i]` instead copies a complete row. Take a view of
+the original row if later updates should be visible.
+
 You can pass `xs` directly to a parameter declared as `[]T`. This borrows
 the storage just like `xs[..]`. Later arguments can still change its
 elements through another reference. The caller must keep the array alive
