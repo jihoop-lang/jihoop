@@ -121,6 +121,25 @@ is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
   sets the numeric type, so write `0.0 < 1 < 2.5` to start with floats.
   The operators `==` and `!=` do not join a chain.
 
+### Compare two values
+
+Use `==` for equality and `!=` for the opposite test. For example,
+`[1, 2, 3][1..] == [2, 3]` is `true`. After importing `Some` and `None`
+from `std.option`, `Some(42) != None` is also `true`.
+
+- Constructors such as `Red` and `Green` compare by case. For matching
+  cases, Jihoop compares the active payload. Records compare their fields.
+- Arrays and SIMD vectors compare element by element. Two fixed arrays
+  must have the same type, including the length. A slice can also be
+  compared with a slice or array of the same element type. Different
+  slice lengths give `false`.
+- Both operands run once, left to right. Comparisons stop at the first
+  difference. Floats retain their usual rules. Even inside a record,
+  `NaN` differs from itself and negative zero equals positive zero.
+- `str` compares bytes. Pointer fields compare addresses. For a union,
+  choose its active field. For private fields, define the comparison in
+  their module. Recursive views need an explicit comparison function.
+
 ### Count or visit values with `for`
 
 What will this print? In `1..10`, the first number is included and the

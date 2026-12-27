@@ -1,0 +1,139 @@
+// Equality follows the type's observable values. Padding, inactive
+// constructors and the unused high bits of a packed field are not data.
+fn composite_type(ty: *Ty) -> bool {
+    ty.kind == TY_RECORD || ty.kind == TY_SUM || fixed_sequence(ty) ||
+        ty.kind == TY_SLICE || ty.kind == TY_WRITABLE_SLICE
+}
+
+fn array_or_slice(ty: *Ty) -> bool {
+    ty.kind == TY_ARRAY || ty.kind == TY_SLICE || ty.kind == TY_WRITABLE_SLICE
+}
+
+struct ComparisonPath { ty: *Ty, parent: *ComparisonPath }
+struct Comparison { op: *Token, failed: *Ins }
+
+fn comparable_path(site: *Token, ty: *Ty, outer: *ComparisonPath) {
+    var p = outer
+    var depth = 0
+    while p != null {
+        if p.ty == ty { error(site, "recursive views need an explicit comparison function") }
+        if depth >= 64 { error(site, "too many nested values to compare") }
+        depth += 1
+        p = p.parent
+    }
+}
+
+fn compare_fields(c: *Compiler, test: *Comparison, path: *ComparisonPath, a: *Value, b: *Value, fields: *Field) {
+    var p = fields
+    while p != null {
+        if p.hidden && !field_visible(p, test.op) {
+            error(test.op, "compare private fields inside their declaring module")
+        }
+        let x = freeze(c, field_place(c, a, p))
+        let y = freeze(c, field_place(c, b, p))
+        compare_part(c, test, path, x, y)
+        p = p.next
+    }
+}
+
+fn compare_sum(c: *Compiler, test: *Comparison, path: *ComparisonPath, a: *Value, b: *Value) {
+    branch(c, OP_FALSE, binary(c, OP_EQ, a.pos, b.pos), test.failed)
+    if a.ty.size == 8 { return }
+    // A payload containing a slice or pointer must not be read under
+    // the wrong tag. Even an invalid tag cannot select an arbitrary arm.
+    let done = label(c)
+    var arm = a.ty.fields
+    while arm != null {
+        let next = label(c)
+        branch(c, OP_FALSE, binary(c, OP_EQ, a.pos, immediate(c, arm.index)), next)
+        compare_fields(c, test, path, a, b, arm.payload)
+        branch(c, OP_JUMP, 0, done)
+        add_ins(c, next)
+        arm = arm.next
+    }
+    branch(c, OP_JUMP, 0, test.failed)
+    add_ins(c, done)
+}
+
+fn compare_element(c: *Compiler, test: *Comparison, path: *ComparisonPath, a: *Value, b: *Value, i: *Value) {
+    let x = iteration_value(c, a, test.op, i)
+    let y = iteration_value(c, b, test.op, i)
+    compare_part(c, test, path, x, y)
+}
+
+fn compare_sequence(c: *Compiler, test: *Comparison, path: *ComparisonPath, a: *Value, b: *Value) {
+    // When only one side has a fixed length, use its count after checking
+    // the view once. Each operand's descriptor was captured in source order.
+    let first = if fixed_sequence(b.ty) { b } else { a }
+    let second = if first == a { b } else { a }
+    let fixed = fixed_sequence(first.ty)
+    if slice_kind(second.ty) {
+        let n = if fixed { immediate(c, first.ty.count) } else { first.pos + 1 }
+        branch(c, OP_FALSE, binary(c, OP_EQ, n, second.pos + 1), test.failed)
+    }
+    // Integer vectors fill both words exactly. Floating-point lanes
+    // still need numeric equality, including the NaN and signed-zero rules.
+    if a.ty.kind == TY_VECTOR && a.ty.base.kind != TY_FLOAT {
+        branch(c, OP_FALSE, binary(c, OP_EQ, a.pos, b.pos), test.failed)
+        branch(c, OP_FALSE, binary(c, OP_EQ, a.pos + 1, b.pos + 1), test.failed)
+        return
+    }
+    let symbolic = symbolic_function(c.body.func)
+    if symbolic && (!fixed || first.ty.count > 32) {
+        error(test.op, "use an explicit loop with an invariant to compare variable-length slices in verified code")
+    }
+    if fixed && (symbolic || (first.ty.count <= 4 && first.ty.size <= 64)) {
+        var i = 0
+        while i < first.ty.count {
+            compare_element(c, test, path, a, b, literal(c, i))
+            i += 1
+        }
+        return
+    }
+    // Large aggregates use a single loop, regardless of their length.
+    let counter = alloc_one(ForCounter, c.mem)
+    collection_counter(c, counter, first)
+    let loop = start_iteration(c, counter)
+    compare_element(c, test, path, a, b, value(c, c.int_ty, counter.slot))
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
+}
+
+fn compare_part(c: *Compiler, test: *Comparison, outer: *ComparisonPath, a: *Value, b: *Value) {
+    let ty = a.ty
+    if !composite_type(ty) {
+        var ok = 0
+        if ty == c.str_ty { ok = text_equal(c, a, b) }
+        else if ty.kind == TY_FLOAT { ok = math_value(c, OP_EQ, ty, c.bool_ty, a.pos, b.pos).pos }
+        else {
+            if !equality_type(ty) { equality_error(test.op, ty) }
+            ok = binary(c, OP_EQ, a.pos, b.pos)
+        }
+        branch(c, OP_FALSE, ok, test.failed)
+        return
+    }
+    comparable_path(test.op, ty, outer)
+    var path = ComparisonPath { ty: ty, parent: outer }
+    if ty.kind == TY_RECORD {
+        if ty.overlap { error(test.op, "choose the active field of the union to compare") }
+        if ty.c_record != null { error(test.op, "choose a field of the C record to compare") }
+        compare_fields(c, test, &path, a, b, ty.fields)
+    } else if ty.kind == TY_SUM { compare_sum(c, test, &path, a, b) }
+    else { compare_sequence(c, test, &path, a, b) }
+}
+
+fn compare_composite(c: *Compiler, op: *Token, k: i64, a: *Value, b: *Value) -> *Value {
+    if a.ty != b.ty {
+        if !array_or_slice(a.ty) || !array_or_slice(b.ty) || a.ty.base != b.ty.base ||
+            (a.ty.kind == TY_ARRAY && b.ty.kind == TY_ARRAY) { bad_type(op, a.ty, b.ty) }
+    }
+    if a.ty.kind == TY_SUM && a.ty.size == 8 {
+        return value(c, c.bool_ty, binary(c, k, a.pos, b.pos))
+    }
+    let result = immediate(c, (k == OP_NE) as i64)
+    var test = Comparison { op: op, failed: label(c) }
+    compare_part(c, &test, null, a, b)
+    emit(c, OP_IMM, result, (k == OP_EQ) as i64, 0)
+    add_ins(c, test.failed)
+    value(c, c.bool_ty, result)
+}
