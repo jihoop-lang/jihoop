@@ -305,6 +305,9 @@ tactic if replacing `?` makes the whole file pass a fresh check.
 Type `println(` on the first line to see signature help. Hover over `print`
 or `println` to see how they separate values and handle newlines. If you
 declare or import your own function, the editor shows its signature.
+In `format(mem, "score", 42)`, both `"score"` and `42` highlight `values...`.
+If you type `mem |> format(`, the pipe already supplies the arena.
+
 In a file with top-level statements, completion and navigation use the
 names you wrote. The generated `main` stays out of the symbol list.
 
