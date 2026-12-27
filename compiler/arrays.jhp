@@ -76,6 +76,7 @@ fn index_array(c: *Compiler, obj: *Value, site: *Token, index: *Value) -> *Value
 }
 
 fn array_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
+    if begins_for(c.tok) { return array_comprehension(c, site, expected) }
     var base: *Ty = null
     var first: *Arg = null
     var link = &first
@@ -106,5 +107,85 @@ fn array_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
         n += 1
         first = first.next
     }
+    return result
+}
+
+// A comprehension has a fixed layout before it runs. Accept a literal,
+// an array length, or one immediate produced by this endpoint (including
+// a const or comptime expression). Never infer from a local's prior store.
+struct ArrayRange { count: i64, offset: *Value }
+
+fn fixed_endpoint(site: *Token, v: *Value, before: *Ins, after: *Ins) -> i64 {
+    if v.is_literal { return v.number }
+    if before != after && after != null && after.kind == OP_IMM && after.dst == v.pos { return after.x }
+    error(site, "array length must be known at compile time. Use a constant bound or a for loop")
+    return 0
+}
+
+// Each trip writes every byte of one element into an unnameable
+// destination. Only the padding of a partial final word needs clearing.
+// Its slot is known after the element has been typed. Place the clear
+// before the first trip so that it cannot overwrite an earlier element.
+fn array_storage(c: *Compiler, ty: *Ty, before: *Ins) -> *Value {
+    let count = words(ty)
+    let result = value(c, ty, slots(c, count))
+    if ty.size % 8 != 0 {
+        let clear = instruction(c, OP_IMM, result.pos + count - 1, 0, 0)
+        clear.next = before.next
+        before.next = clear
+    }
+    return result
+}
+
+fn array_comprehension(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
+    let start = take(c)
+    let name = identifier(c)
+    expect(c, "in")
+    let source = c.tok
+    let counter = alloc_one(ForCounter, c.mem)
+    var fixed = zeroed(ArrayRange)
+    let items = for_source(c, counter, &fixed)
+    expect(c, "=>")
+    let before = c.body.last
+    let loop = start_iteration(c, counter)
+    if symbolic_function(c.body.func) {
+        if fixed.count > 64 || c.body.func.contract_item.contract.integer.sorting {
+            error(site, "use an explicit for loop with an invariant for this verified array")
+        }
+        // The existing verifier checks each iteration, including the
+        // exit test. This hint does not create a new trusted proof rule.
+        let spec = record_int_loop(c, loop, start, counter.slot + 1)
+        spec.limit = fixed.count
+    }
+    let index = value(c, c.int_ty, counter.slot)
+    var entry = index
+    if items != null { entry = iteration_value(c, items, source, index) }
+    else if fixed.offset != null { entry = value(c, c.int_ty, binary(c, OP_ADD, index.pos, fixed.offset.pos)) }
+    let saved = c.body.locals
+    let outer = c.body.loops
+    // The expression must produce a value on every trip. Neither break
+    // nor continue may target this generated loop or an enclosing loop.
+    c.body.loops = null
+    push_local(c, name, entry.ty, entry.pos, false)
+    let body = c.tok
+    if name.src.index != null { index_local(name, entry.ty, false, body, site.close) }
+    var base: *Ty = null
+    if expected != null && expected.kind == TY_ARRAY { base = expected.base }
+    let element = freeze(c, typed_expr(c, base))
+    c.body.locals = saved
+    c.body.loops = outer
+    expect(c, "]")
+    if base == null { base = element.ty }
+    if base == c.null_ty || base == c.unit || base == c.never {
+        error(body, "array needs a concrete element type")
+    }
+    let ty = array_type(c, base, fixed.count, site)
+    layout(c, ty, site, 0)
+    let result = array_storage(c, ty, before)
+    result.mode = LOCAL
+    store_value(c, body, index_array(c, result, site, index), element)
+    result.mode = VAL
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
     return result
 }

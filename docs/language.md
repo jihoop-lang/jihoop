@@ -255,6 +255,29 @@ after adding `None` to the import list.
   address. A `comptime` callback such as the one in `map` becomes a
   direct call with no function pointer argument.
 
+### Build an array with one expression
+
+The `for` inside `[ ]` makes one element per step. Read the first line
+as "for each n from 1 up to 4, put n times n in the array."
+
+```jihoop run
+let squares = [for n in 1..4 => n * n]
+println(squares)
+println([for n in squares => n + 1])
+```
+
+The output is `[1, 4, 9]` followed by `[2, 5, 10]`. Try starting at
+`-2`, or use a variable from the surrounding code instead of `1` in
+the second calculation.
+
+An array comprehension takes a fixed array or a nonempty range with
+compile-time bounds. Literals, `const` names and array lengths work.
+Each expression runs once per element in order. A runtime-sized slice
+needs a `for` loop or a [slice operation](#count-and-combine-values).
+The result uses the same fixed layout as an array literal. In a verified
+integer function, up to 64 iterations use the existing bounded loop
+checker. See [a checked reversal](../examples/learn/reverse.jhp).
+
 ### Count and combine values
 
 Count the lanterns in three gardens. The first line adds the numbers.
@@ -362,8 +385,8 @@ index order. Both ranges must have room for all `n` elements.
 is a positive integer literal or a named `i64` constant. In type signatures
 use a constant defined directly by a literal, such as `const N = 4`.
 `[2][3]i16` stores two rows of three integers. Use `zeroed([4]f32)`
-or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment
-and calls copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
+or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment and
+array parameters copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
 Read `a.len` for the number of elements, here `3`.
 
 Indices are zero-based `i64` values. A literal outside the array is
