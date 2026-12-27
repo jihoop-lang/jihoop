@@ -1,5 +1,5 @@
 // A DWARF 4 compilation unit describes the code emitted in this invocation.
-// Section offsets use DWARF32, machine addresses are always 64 bits.
+// Section offsets use DWARF32. Addresses follow the target pointer size.
 struct DwarfFile { name: *u8, id: i64, next: *DwarfFile }
 struct DwarfFiles { table: *Buffer, first: *DwarfFile, count: i64 }
 
@@ -104,8 +104,8 @@ include "dwarf_frame.jhp"
 fn dwarf_location(t: *DwarfTypes, start: i64, end: i64, displacement: i64) {
     let loc = t.locations
     le(t.info, loc.len, 4)
-    le(loc, start, 8)
-    le(loc, end, 8)
+    le(loc, start, t.c.pointer_bytes)
+    le(loc, end, t.c.pointer_bytes)
     let at = loc.len
     le(loc, 0, 2)
     push(loc, 0x91) // DW_OP_fbreg
@@ -114,7 +114,7 @@ fn dwarf_location(t: *DwarfTypes, start: i64, end: i64, displacement: i64) {
     loc.len = at
     le(loc, next - at - 2, 2)
     loc.len = next
-    le(loc, 0, 16)
+    le(loc, 0, 2 * t.c.pointer_bytes)
 }
 
 fn dwarf_parameter(p: *Field) -> bool {
@@ -194,7 +194,7 @@ fn dwarf_locals(t: *DwarfTypes, r: *DebugRange, files: *DwarfFiles, base: i64) {
             block.outer = scope
             scope = block
             push(b, DW_SCOPE)
-            le(b, base + start, 8)
+            le(b, base + start, t.c.pointer_bytes)
             le(b, end - start, 4)
         }
         push(b, DW_LOCAL)
@@ -210,6 +210,24 @@ fn dwarf_locals(t: *DwarfTypes, r: *DebugRange, files: *DwarfFiles, base: i64) {
     }
 }
 
+fn dwarf_frame_base(b: *Buffer, r: *DebugRange, target: i64) {
+    if target == WASM32 {
+        // DW_OP_WASM_location names the i32 base of this invocation's
+        // frame in linear memory. The first two locals are ABI inputs.
+        uleb(b, 4)
+        push(b, 0xed)
+        uleb(b, 0)
+        uleb(b, 2)
+        push(b, 0x9f) // DW_OP_stack_value
+        return
+    }
+    uleb(b, 1)
+    if r.unwind.startup {
+        // No caller CFA. Use DW_OP_reg29 (X29) or reg6 (RBP).
+        push(b, if target == AARCH64 { 0x6d } else { 0x56 })
+    } else { push(b, 0x9c) } // DW_OP_call_frame_cfa
+}
+
 fn dwarf_info(d: *DebugInfo, files: *DwarfFiles, base: i64, locations: *Buffer) -> *Buffer {
     let b = buffer(d.mem)
     var types = zeroed(DwarfTypes)
@@ -219,13 +237,13 @@ fn dwarf_info(d: *DebugInfo, files: *DwarfFiles, base: i64, locations: *Buffer) 
     le(b, 0, 4)
     le(b, 4, 2) // version
     le(b, 0, 4) // abbreviation table offset
-    push(b, 8) // address size
+    push(b, d.compiler.pointer_bytes)
     push(b, 1)
     dwarf_string(b, "Jihoop")
     dwarf_string(b, d.path)
     dwarf_string(b, compilation_directory(d.mem))
     le(b, 0, 4) // line table offset
-    le(b, base, 8)
+    le(b, base, d.compiler.pointer_bytes)
     le(b, d.compiled, 4)
     var r = d.first
     while r != null && r.start < d.compiled {
@@ -237,15 +255,9 @@ fn dwarf_info(d: *DebugInfo, files: *DwarfFiles, base: i64, locations: *Buffer) 
                 uleb(b, dwarf_file(files, r.decl.src.path))
                 uleb(b, r.decl.line)
             }
-            le(b, base + r.start, 8)
+            le(b, base + r.start, d.compiler.pointer_bytes)
             le(b, r.end - r.start, 4)
-            if r.decl != null {
-                uleb(b, 1)
-                if r.unwind.startup {
-                    // No caller CFA. Use DW_OP_reg29 (X29) or reg6 (RBP).
-                    push(b, if d.compiler.target == AARCH64 { 0x6d } else { 0x56 })
-                } else { push(b, 0x9c) } // DW_OP_call_frame_cfa
-            }
+            if r.decl != null { dwarf_frame_base(b, r, d.compiler.target) }
             let children = b.len
             dwarf_arguments(&types, r)
             dwarf_locals(&types, r, files, base)
@@ -286,13 +298,13 @@ fn dwarf_row(b: *Buffer, state: *DwarfState, site: *Token, file: i64, pc: i64) {
 
 // End each function's sequence at the first byte after its body. Padding,
 // callback adapters and other linked objects must not inherit its last line.
-fn dwarf_sequence(b: *Buffer, files: *DwarfFiles, base: i64, r: *DebugRange) {
+fn dwarf_sequence(b: *Buffer, files: *DwarfFiles, base: i64, width: i64, r: *DebugRange) {
     if r.end <= r.start || (r.decl == null && r.first == null) { return }
     var state = DwarfState { pc: r.start, file: 1, line: 1 }
     push(b, 0)
-    push(b, 9)
+    push(b, 1 + width)
     push(b, 2) // DW_LNE_set_address
-    le(b, base + r.start, 8)
+    le(b, base + r.start, width)
     var row = r.first
     if r.decl != null && (row == null || row.pc > r.start) {
         dwarf_row(b, &state, r.decl, dwarf_file(files, r.decl.src.path), r.start)
@@ -311,7 +323,7 @@ fn dwarf_lines(d: *DebugInfo, files: *DwarfFiles, base: i64) -> *Buffer {
     let program = buffer(d.mem)
     var r = d.first
     while r != null {
-        dwarf_sequence(program, files, base, r)
+        dwarf_sequence(program, files, base, d.compiler.pointer_bytes, r)
         r = r.next
     }
     let b = buffer(d.mem)
@@ -335,16 +347,23 @@ fn dwarf_lines(d: *DebugInfo, files: *DwarfFiles, base: i64) -> *Buffer {
     b
 }
 
-fn dwarf_sections(d: *DebugInfo, t: *SectionTable, base: i64) {
+struct DwarfTables { abbrev: *Buffer, info: *Buffer, lines: *Buffer, locations: *Buffer }
+
+fn dwarf_tables(d: *DebugInfo, base: i64) -> DwarfTables {
     var files = zeroed(DwarfFiles)
     files.table = buffer(d.mem)
     dwarf_file(&files, d.path)
     let locations = buffer(d.mem)
     let info = dwarf_info(d, &files, base, locations)
     let lines = dwarf_lines(d, &files, base)
-    object_section(t, ".debug_abbrev", dwarf_abbrev(d.mem), 1, 0, 1, 0, 0, 0)
-    object_section(t, ".debug_info", info, 1, 0, 1, 0, 0, 0)
-    object_section(t, ".debug_line", lines, 1, 0, 1, 0, 0, 0)
+    DwarfTables { abbrev: dwarf_abbrev(d.mem), info: info, lines: lines, locations: locations }
+}
+
+fn dwarf_sections(d: *DebugInfo, t: *SectionTable, base: i64) {
+    let tables = dwarf_tables(d, base)
+    object_section(t, ".debug_abbrev", tables.abbrev, 1, 0, 1, 0, 0, 0)
+    object_section(t, ".debug_info", tables.info, 1, 0, 1, 0, 0, 0)
+    object_section(t, ".debug_line", tables.lines, 1, 0, 1, 0, 0, 0)
     object_section(t, ".debug_frame", dwarf_frames(d, base), 1, 0, 8, 0, 0, 0)
-    if locations.len != 0 { object_section(t, ".debug_loc", locations, 1, 0, 1, 0, 0, 0) }
+    if tables.locations.len != 0 { object_section(t, ".debug_loc", tables.locations, 1, 0, 1, 0, 0, 0) }
 }

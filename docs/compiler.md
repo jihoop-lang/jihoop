@@ -26,6 +26,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop emit-core examples/choice.jhp` | Print instructions for functions reachable from the entry point. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | Write a native executable. |
 | `out/jihoop build -g examples/tree.jhp -o out/tree` | [Step through source lines](#debug-a-linux-executable) in a Linux debugger. |
+| `out/jihoop build -g --target wasm32 examples/tree.jhp -o out/tree.wasm` | [Find the source line](#debug-a-wasi-module) for a WebAssembly instruction. |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [Compile C](c.md) to a native executable. |
 | `out/jihoop cc -E examples/c/arithmetic.c` | Print expanded C tokens after includes and macro substitution. |
 | `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | Generate an editable list of [header imports](c.md#import-a-c-header). |
@@ -227,6 +228,32 @@ prints the function, file and line.
   a breakpoint lands. Multiple specializations can have the same name.
 - The tables cover sources compiled in this invocation. Prebuilt objects
   and archives contribute no source lines. `-c` and `--pcc` do not support `-g`.
+
+## Debug a WASI module
+
+Use `build -g` or `cc -g` with `--target wasm32-wasi`. Runtimes that read
+the `name` section can show function names in a trap's stack trace. To
+look up a file offset from that trace, find `Code start` with WABT's
+`wasm-objdump -h` and pass it to LLVM's `llvm-addr2line` as `--adjust-vma`.
+DWARF addresses count from the start of the Code section payload.
+
+This example prints `42`, then finds the multiplication in
+[tree.jhp](../examples/tree.jhp) using its file offset from `wasm-objdump -d`.
+The lookup prints `eval` and the path ending in `tree.jhp:10`.
+
+```sh
+out/jihoop build --target wasm32-wasi -g examples/tree.jhp -o out/tree.wasm
+node --no-warnings scripts/wasi.cjs out/tree.wasm
+base=$(wasm-objdump -h out/tree.wasm | awk '$1=="Code" {print substr($2,7)}')
+pc=$(wasm-objdump -d out/tree.wasm | awk '$NF=="i64.mul" {sub(/:$/, "", $1); print "0x" $1; exit}')
+llvm-addr2line --functions=short --adjust-vma="$base" -e out/tree.wasm "$pc"
+```
+
+The DWARF 4 sections include source paths and the compilation directory.
+At `-O0` they also describe parameters and locals in linear memory. Reading
+their values requires a debugger that understands `DW_OP_WASM_location`.
+Optimized modules omit variables. Without `-g` the compiler leaves out
+all these custom sections.
 
 ## Interactive prompt
 

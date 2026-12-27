@@ -26,6 +26,7 @@
 | `out/jihoop emit-core examples/choice.jhp` | 진입점에서 도달 가능한 함수들의 명령어를 출력합니다. |
 | `out/jihoop build examples/hello.jhp -o out/hello` | 네이티브 실행 파일을 만듭니다. |
 | `out/jihoop build -g examples/tree.jhp -o out/tree` | 리눅스 디버거에서 [소스를 한 줄씩 따라갑니다](#리눅스-실행-파일-디버깅). |
+| `out/jihoop build -g --target wasm32 examples/tree.jhp -o out/tree.wasm` | 웹어셈블리 명령어에 해당하는 [소스 줄을 찾습니다](#wasi-모듈-디버깅). |
 | `out/jihoop cc examples/c/hello.c -o out/hello-c` | [C 소스를 컴파일](c.md)해 네이티브 실행 파일을 만듭니다. |
 | `out/jihoop cc -E examples/c/arithmetic.c` | 헤더를 포함하고 매크로를 확장한 뒤 C 토큰을 출력합니다. |
 | `out/jihoop translate-c examples/c/arithmetic.h -o out/arithmetic.jhp` | 편집할 수 있는 [헤더 가져오기](c.md#c-헤더-가져오기) 목록을 만듭니다. |
@@ -222,6 +223,32 @@ GDB가 `match *e`에서 멈추고 호출 스택에 `main`에서 호출한 줄이
 - 이번에 컴파일한 소스의 위치를 기록합니다. 미리 빌드한 오브젝트와
   아카이브의 소스 줄은 포함하지 않습니다.
   `-c`나 `--pcc`와 함께 `-g`를 쓸 수 없습니다.
+
+## WASI 모듈 디버깅
+
+`--target wasm32-wasi`와 함께 `build -g`나 `cc -g`를 쓰세요.
+`name` 섹션을 읽는 런타임에서는 실행 중 트랩이 발생했을 때 호출 스택에
+함수 이름이 표시됩니다. 스택에 나온 파일 오프셋으로 소스 줄을 찾으려면
+WABT의 `wasm-objdump -h`로 `Code start`를 확인하고 그 값을 LLVM의
+`llvm-addr2line`에 `--adjust-vma`로 전달하세요. DWARF 주소는 Code 섹션의
+내용이 시작되는 위치를 기준으로 합니다.
+
+아래 예제는 `42`를 출력한 뒤 `wasm-objdump -d`에서 곱셈 명령어의 파일
+오프셋을 읽어 [tree.jhp](../../examples/tree.jhp)의 해당 줄을 찾습니다.
+조회 결과로 `eval`과 `tree.jhp:10`으로 끝나는 경로가 나옵니다.
+
+```sh
+out/jihoop build --target wasm32-wasi -g examples/tree.jhp -o out/tree.wasm
+node --no-warnings scripts/wasi.cjs out/tree.wasm
+base=$(wasm-objdump -h out/tree.wasm | awk '$1=="Code" {print substr($2,7)}')
+pc=$(wasm-objdump -d out/tree.wasm | awk '$NF=="i64.mul" {sub(/:$/, "", $1); print "0x" $1; exit}')
+llvm-addr2line --functions=short --adjust-vma="$base" -e out/tree.wasm "$pc"
+```
+
+DWARF 4 섹션에는 소스 경로와 컴파일한 디렉터리가 들어갑니다. `-O0`에서는
+선형 메모리에 있는 매개변수와 지역 변수의 위치도 기록합니다. 값을 보려면
+`DW_OP_WASM_location`을 지원하는 디버거가 필요합니다. 최적화한 모듈에서는
+변수 정보를 생략합니다. `-g`를 생략하면 이 사용자 정의 섹션들을 넣지 않습니다.
 
 ## 대화형 입력
 
