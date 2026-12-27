@@ -109,6 +109,11 @@ clause needs a word to count, it uses zero. Each proof uses the usual
 arithmetic limits and trust rules. For a different count, a slice or an
 extra premise, write `omega [certificate(...)(...)]` inside a tactic block.
 
+A goal like `Path(Int64, flip(a)[0], a[2])` asks you to show that the
+first output word equals the last input word. Fixed arrays use the same
+brackets here as in the theorem. A large repeated expression may end in
+`...`. This shortens the display only.
+
 ## Inspect goals and search for lemmas
 
 In the [search example](../examples/proof_search.jhp), line 13 needs a

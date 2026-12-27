@@ -41,6 +41,8 @@ struct DisplayScope {
     earlier: *Assumption
     outer: *DisplayScope
     variable: *Term
+    domain: *Term
+    room: *i64
     text: *u8
 }
 
@@ -85,7 +87,7 @@ fn display_capture(t: *Term, x: *Term, text: *u8, remaining: *i64) -> bool {
     return t.kind != K_AT && display_capture(t.c, x, text, remaining)
 }
 
-fn display_used(scope: *DisplayScope, term: *Term, text: *u8) -> bool {
+fn display_shadowed(scope: *DisplayScope, text: *u8) -> bool {
     var b = scope
     while b != null {
         if b.text != null && equal(b.text, text) { return true }
@@ -97,6 +99,11 @@ fn display_used(scope: *DisplayScope, term: *Term, text: *u8) -> bool {
         }
         b = b.outer
     }
+    false
+}
+
+fn display_used(scope: *DisplayScope, term: *Term, text: *u8) -> bool {
+    if display_shadowed(scope, text) { return true }
     var remaining = 128
     return display_capture(term.a, term.x, text, &remaining)
 }
@@ -105,6 +112,8 @@ fn display_bind(scope: *DisplayScope, b: *DisplayScope, term: *Term) {
     let x = term.x
     b.outer = scope
     b.variable = x
+    if scope != null { b.room = scope.room }
+    if term.kind == K_PI || term.kind == K_SIGMA { b.domain = term.b }
     if x.name != null && x.name.text[0] != '$' && !spelled(x.name, "_") &&
         !display_used(scope, term, x.name.text) {
         b.text = x.name.text
@@ -188,11 +197,131 @@ fn display_projection(scope: *DisplayScope, term: *Term) -> bool {
     false
 }
 
+// Recover a subscript only when a stored type determines the entire
+// tuple. In particular snd(a) is a tail, not a[1], for a triple.
+fn displayed_width(scope: *DisplayScope, root: *Term) -> i64 {
+    if root.kind == K_INTEGER_MODEL {
+        let model = root.symbol.definition.contract.integer.signed
+        if model == null { return 0 }
+        return word_array_width(model.result_type, true)
+    }
+    if root.kind != K_VAR { return 0 }
+    var binder = scope
+    while binder != null {
+        if binder.variable == root { return word_array_width(binder.domain, true) }
+        if binder.context != null {
+            var local = binder.context.locals
+            while local != null {
+                if local.term.val == root && visible_assumption(binder.context, local) {
+                    return word_array_width(local.term.ty, true)
+                }
+                local = local.next
+            }
+        }
+        binder = binder.outer
+    }
+    0
+}
+
+fn display_index(scope: *DisplayScope, t: *Term, depth: i64) -> bool {
+    var root = t
+    if t.kind == K_FST { root = t.a }
+    var i = 0
+    while root.kind == K_SND && i < LIN_VARS {
+        i += 1
+        root = root.a
+    }
+    let width = displayed_width(scope, root)
+    if width < 2 || i >= width || (i == width - 1) != (t.kind == K_SND) { return false }
+    scoped_term(scope, root, depth - 1)
+    put(2, "[")
+    put_int(2, i)
+    put(2, "]")
+    true
+}
+
+// Only flatten a fully constructed tuple under a known word type.
+// A neutral tail can still be a tuple, so keep its ordinary pair form.
+fn display_array(scope: *DisplayScope, value: *Term, ty: *Term, depth: i64) {
+    let n = word_array_width(ty, true)
+    if n < 2 || value.kind != K_PAIR || depth <= 1 { scoped_term(scope, value, depth); return }
+    var part = value
+    var i = 1
+    while i < n {
+        if part.kind != K_PAIR { scoped_term(scope, value, depth); return }
+        part = part.b
+        i += 1
+    }
+    put(2, "[")
+    part = value
+    i = 1
+    while i < n {
+        scoped_term(scope, part.a, depth - 1)
+        put(2, ", ")
+        part = part.b
+        i += 1
+    }
+    scoped_term(scope, part, depth - 1)
+    put(2, "]")
+}
+
+fn display_call(scope: *DisplayScope, t: *Term, depth: i64) -> bool {
+    if display_shadowed(scope, t.symbol.name) { return false }
+    var ty: *Term = null
+    if t.kind == K_INTEGER_MODEL {
+        let law = t.symbol.definition.contract.integer
+        if law.buffer != null || law.resources != null || law.signed == null || law.signed.model == null { return false }
+        ty = law.signed.model.ty
+    }
+    put_global(2, t.symbol)
+    put(2, "(")
+    var p = t.a
+    while p != null {
+        if ty != null && ty.kind == K_PI {
+            display_array(scope, p.a, ty.b, depth - 1)
+            ty = ty.a
+        } else { scoped_term(scope, p.a, depth - 1) }
+        p = p.b
+        if p != null { put(2, ", ") }
+    }
+    put(2, ")")
+    true
+}
+
 fn scoped_term(scope: *DisplayScope, t: *Term, depth: i64) {
     if t == null { put(2, "<absent>"); return }
     if depth == 0 { put(2, "..."); return }
+    // A small shared term can expand exponentially in a goal even at
+    // depth six. Bound each displayed local and the target separately.
+    if scope != null && scope.room != null {
+        if *scope.room <= 0 { put(2, "..."); return }
+        *scope.room -= 1
+    }
     let tag = t.kind
     if (tag == K_FST || tag == K_SND) && display_projection(scope, t) { return }
+    if scope != null {
+        if (tag == K_FST || tag == K_SND) && display_index(scope, t, depth) { return }
+        if (tag == K_INTEGER_MODEL || tag == K_BITS_MODEL) && display_call(scope, t, depth) { return }
+        if tag == K_SIGMA {
+            let n = word_array_width(t, true)
+            if n > 1 {
+                put(2, "[")
+                put_int(2, n)
+                put(2, "]Int64")
+                return
+            }
+        }
+        if tag == K_PATH && word_array_width(t.a, true) > 1 {
+            put(2, "Path(")
+            scoped_term(scope, t.a, depth - 1)
+            put(2, ", ")
+            display_array(scope, t.b, t.a, depth - 1)
+            put(2, ", ")
+            display_array(scope, t.c, t.a, depth - 1)
+            put(2, ")")
+            return
+        }
+    }
     if tag == K_BITS_TYPE { put(2, bits_type_name(t.data)); return }
     if tag == K_BITS {
         var digits = zeroed(NumberBuffer)
@@ -569,9 +698,12 @@ fn goal_error(q: *Logic, site: *Token, wanted: *Term, message: *u8) {
 fn print_goal(q: *Logic, wanted: *Term) {
     var scope = zeroed(DisplayScope)
     scope.context = q
+    var room = 0
+    scope.room = &room
     var it = q.locals
     while it != null {
         if visible_assumption(q, it) {
+            room = 256
             scope.earlier = it.next
             put(2, "  ")
             put(2, it.name.text)
@@ -588,6 +720,7 @@ fn print_goal(q: *Logic, wanted: *Term) {
     }
     put(2, "  goal: ")
     scope.earlier = q.locals
+    room = 512
     scoped_term(&scope, wanted, 6)
     put(2, "\n")
 }
