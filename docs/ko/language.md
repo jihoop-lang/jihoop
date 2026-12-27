@@ -555,6 +555,22 @@ fn main() {
 있습니다. 실수 레인에는 `/`와 `float_sqrt`가 있습니다.
 [최적화 문서](optimization.md)에서 생성되는 명령어를 설명합니다.
 
+여러 표본에 같은 계산을 하고 싶다면 벡터를 써 보세요.
+
+```jihoop run
+let samples = f32x4(14, 28, 42, 56)
+let louder = samples * 1.5
+println(louder)
+println([for x in louder => x / 3])
+```
+
+한쪽에 숫자를 쓰면 같은 값을 모든 레인에 적용합니다.
+`samples * 1.5`는 `samples * f32x4(1.5)`와 같은 레인 연산을 합니다.
+숫자는 한 번만 계산하며 레인 타입에 맞아야 합니다. 첫 출력은
+`[21.0, 42.0, 63.0, 84.0]`입니다. 마지막 줄은 고정 배열을 만듭니다.
+`for x in louder`로 레인을 차례로 읽고 `louder.len`으로 개수를
+얻을 수 있습니다. 벡터는 슬라이스로 빌릴 수 없습니다.
+
 ## 문자열 만들기
 
 `equal_bytes(left, right, count)`는 중간에 0이 있어도 지정한 바이트 수만큼

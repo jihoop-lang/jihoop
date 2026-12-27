@@ -566,6 +566,22 @@ like array elements. `+`, `-` and `*` work lane by lane on matching vectors.
 Integer lanes also support `&`, `|` and `^`. Float lanes support `/` and
 `float_sqrt`. The [target notes](optimization.md) cover generated instructions.
 
+What if the same operation applies to every sample?
+
+```jihoop run
+let samples = f32x4(14, 28, 42, 56)
+let louder = samples * 1.5
+println(louder)
+println([for x in louder => x / 3])
+```
+
+A scalar on either side acts like a single-argument vector constructor.
+`samples * 1.5` uses the same lane operations as `samples * f32x4(1.5)`.
+The scalar runs once and must fit the lane type. The first line of output
+is `[21.0, 42.0, 63.0, 84.0]`. The comprehension builds a fixed array.
+You can use `for x in louder` and `louder.len` to visit or count the four
+lanes. A vector does not provide a slice view.
+
 ## Building strings
 
 Use `std.bytes.has_prefix`, `has_suffix` and `compare` with NUL-terminated

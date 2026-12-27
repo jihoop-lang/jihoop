@@ -1,0 +1,88 @@
+group lanes "Use scalars, loops and output with explicitly typed SIMD lanes" {
+    matrix "-O0" "-O3"
+    before { needs build }
+    each {
+        write "${tmp}/lanes.jhp" source
+        exec "${bin}" "run" "${variant}" "${tmp}/lanes.jhp" expect
+    }
+    case float "Multiply or divide using a scalar on the left or right"
+        `let v = f32x4(1, 2, 4, 8)
+println(1.5 * v, v * 1.5)
+println(8 / v, v / 2)
+println(v.len, [for n in v => n + 1])
+println(-1.5 * f64x2(2, 4))`
+        stdout "[1.5, 3.0, 6.0, 12.0] [1.5, 3.0, 6.0, 12.0]\n[8.0, 4.0, 2.0, 1.0] [0.5, 1.0, 2.0, 4.0]\n4 [2.0, 3.0, 5.0, 9.0]\n[-3.0, -6.0]\n"
+    case wrapping "Apply integer width and signedness to each lane"
+        `var a = i16x8(-32768, -1, 0, 1, 2, 3, 32766, 32767)
+a += 1
+println(a, 4 - a)
+let b = u64x2(0, 7)
+println(b ^ 0xffff_ffff_ffff_ffff, b | 1, 3 & b)
+println((u8x16(255) + 3)[15], (i8x16(-64) * 3)[0])`
+        stdout "[-32767, 0, 1, 2, 3, 4, 32767, -32768] [-32765, 4, 3, 2, 1, 0, -32763, -32764]\n[18446744073709551615, 18446744073709551608] [1, 7] [0, 3]\n2 64\n"
+    case order "Capture the left operand before a later call changes its storage"
+        `fn change(x: *i32x4) -> i32 { print("S"); *x = i32x4(50); 2 }
+fn next(n: *i32) -> i32x4 { print("V"); *n = 42; i32x4(4) }
+var v = i32x4(1, 2, 3, 4)
+var n = 6i32
+println(v * change(&v), v, n - next(&n), n)`
+        stdout "SV[2, 4, 6, 8] [50, 50, 50, 50] [2, 2, 2, 2] 42\n"
+    case iteration "Use current elements of a nested place and compute with lanes at compile time"
+        `struct Item { lanes: i32x4 }
+const values = [for n in i32x4(0, 1, 2, 3) * 3 => n + 1]
+var xs = [Item { lanes: i32x4(1, 2, 3, 4) }]
+var total = 0
+for lane in xs[0].lanes {
+    xs[0].lanes[2] = 5
+    total += lane as i64
+}
+println(total, xs, values)
+println([for i in 0..xs[0].lanes.len => xs[0].lanes[i]])`
+        stdout "12 [Item { lanes: [1, 2, 5, 4] }] [1, 4, 7, 10]\n[1, 2, 5, 4]\n"
+}
+
+group lane-errors "Preserve lane types, bounds and permissions" {
+    before { needs build }
+    each { exec "${bin}" "check" "-e" "${source}" expect }
+    case narrow "Do not narrow an integer variable implicitly"
+        "let x = 3\nprintln(i32x4(1) + x)" status 1 diagnostic "expected i32, found i64"
+    case decimal "Respect an explicit floating-point suffix"
+        "println(1.5f64 * f32x4(3))" status 1 diagnostic "expected f32, found f64"
+    case exact "Use the scalar precision check when repeating over lanes"
+        "println(f32x4(3) * 16777217)" status 1 diagnostic "integer literal is not exact in f32"
+    case overflow "Check each literal against the lane width"
+        "println(256 + u8x16(1))" status 1 diagnostic "expected u8, found i64"
+    case div "Keep integer division unavailable for vectors"
+        "println(i16x8(4) / 2)" status 1 diagnostic "unsupported operator for i16x8"
+    case binding "Keep each loop variable immutable"
+        "for x in i64x2(5) { x += 1 }" status 1 diagnostic "writable place"
+    case size "Reject assignment to a lane count"
+        "var v = i32x4(1)\nv.len = 2" status 1 diagnostic "writable place"
+    case borrow "Keep value lanes separate from slice views"
+        "let v = i16x8(1)\nprintln(v[..])" status 1 diagnostic "cannot slice a SIMD vector"
+    case implicit "Keep arrays as the only implicit view source"
+        "fn consume(v: []f32) {}\nconsume(f32x4(1))" status 1 diagnostic "expected []f32, found f32x4"
+}
+
+group lane-code "Use the existing vector lowering for a scalar operand" {
+    before { needs build }
+    test parity "Match explicit broadcasts on every optimized backend" {
+        write "${tmp}/short.jhp" `fn scale(a: f32x4, gain: f32) = a * gain + 2
+fn main(n: i64) -> i64 = scale(f32x4(4), n as f32)[0] as i64`
+        write "${tmp}/long.jhp" `fn scale(a: f32x4, gain: f32) = a * f32x4(gain) + f32x4(2.0)
+fn main(n: i64) -> i64 = scale(f32x4(4), n as f32)[0] as i64`
+        exec "${bin}" "run" "-O3" "${tmp}/short.jhp" status 6
+        script `import "testing/driver.jhps" { compiler, invoke }
+let dir = args[0] + "/"
+for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+    for version in ["short", "long"] {
+        invoke([compiler, "build", "-O3", "--target", target, dir + version + ".jhp", "-o", dir + version])
+    }
+    assert(read_bytes(dir + "short") == read_bytes(dir + "long"), target)
+}` "${tmp}"
+    }
+    test lesson "Use a complete four-line SIMD example" {
+        exec "${bin}" "fmt" "--check" "examples/learn/lanes.jhp"
+        exec "${bin}" "run" "examples/learn/lanes.jhp" stdout "[21.0, 42.0, 63.0, 84.0]\n[7.0, 14.0, 21.0, 28.0]\n"
+    }
+}
