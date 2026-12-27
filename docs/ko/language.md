@@ -1210,6 +1210,11 @@ fn main() {
 이런 단서가 됩니다. `if ready { None } else { Some(42) }`의 결과는
 `Option(i64)`입니다. 양쪽이 모두 `None`이라면 타입을 적어 주세요.
 
+한쪽이 `None`이어도 다른 갈래의 함수 호출에서 기대 타입을 쓸 수
+있습니다. `read()`가 `Option(T)`를 돌려준다고 합시다.
+`let n: i64 = value_or(if offline { None } else { read() }, 0u8)`에서
+`read()`는 어느 갈래에 있든 `T`를 `i64`로 추론합니다.
+
 제네릭 함수 앞에는 `comptime T: type, comptime U: type` 같은 매개변수를
 여러 개 둘 수 있습니다. 앞부분의 타입 인자만 직접 지정해도 됩니다.
 `map(i64, Some(21), double)`에서는 출력 타입을 추론합니다. 컴파일러는

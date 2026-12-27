@@ -1217,6 +1217,11 @@ arms and returns in one function. For example, `if ready { None } else
 { Some(42) }` gives `Option(i64)`. If both branches give `None`, supply
 the type yourself.
 
+An empty branch also leaves the expected type available to a call in
+another branch. Suppose `read()` returns `Option(T)`. In
+`let n: i64 = value_or(if offline { None } else { read() }, 0u8)`,
+`read()` can infer `T` as `i64` in either branch order.
+
 A generic function can start with several parameters such as
 `comptime T: type, comptime U: type`. You can supply a leading prefix of
 the type arguments explicitly. For example, `map(i64, Some(21), double)`
