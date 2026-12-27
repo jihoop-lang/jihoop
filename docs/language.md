@@ -59,17 +59,30 @@ allocate at runtime. You cannot save it in a variable.
   and call `io.println` to keep both forms available.
 
 In the entry file you can leave out `fn main() {` and the matching
-`}`. Put the calls and local bindings after the declarations. For example,
-save these two lines and run `jihoop run demo.jhp`.
+`}`. For example, save these two lines and run `jihoop run demo.jhp`.
 
 ```text
 import std.io
 io.println("Hello, jihoop!")
 ```
 
-The compiler treats the statements as the body of a zero-argument
-`main` that exits with status zero. Its local names stay in that body.
-Imported files contain declarations only. Use an explicit entry when
+Calls and declarations can appear in either order. The statements run
+from top to bottom and share local variables across declarations. Here
+the first call prints `36` and the last prints `42`.
+
+```jihoop run
+let n = 6
+println(square(n))
+
+fn square(x) = x * x
+
+println(square(n) + n)
+```
+
+The compiler puts the statements in a zero-argument `main` that exits
+with status zero. Its local `n` is in scope in both calls. `square`
+has its own scope, so pass `n` as an argument. Imported and included
+files contain declarations only. Use an explicit entry when
 you need arguments, an exit code or a custom `_start`.
 
 Every module has its own scope. Use `pub` to expose a declaration and

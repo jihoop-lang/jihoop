@@ -1,4 +1,4 @@
-group entry "Run statements at the end of the entry source" {
+group entry "Run statements throughout the entry source" {
     matrix "-O0" "-O3"
     before { needs build }
     test code "Emit exactly the code of an explicit unit main, with no runtime wrapper" {
@@ -60,8 +60,8 @@ group entry-errors "Entry source boundaries and diagnostics" {
         "fn main() {}\nlet n = 1" status 1 diagnostic ":2:1: error: move these statements inside"
     case startup "Keep a custom process entry unambiguous"
         "fn _start() {}\nlet n = 1" status 1 diagnostic "inside the existing main or _start"
-    case order "Explain where functions belong when code comes first"
-        "let n = 42\nfn main() {}" status 1 diagnostic "put function declarations before top-level statements"
+    case order "Keep an explicit main unambiguous even after statements"
+        "let n = 42\nfn main() {}" status 1 diagnostic "move these statements inside the existing main or _start function"
     case location "Read the user's byte offsets through comments and CRLF"
         "// 시작\r\nlet n = 41\r\nlet x = n + missing" status 1 diagnostic ":3:13: error: unknown name missing"
     case no-entry "Keep a declaration-only library distinct from a program"
@@ -71,4 +71,133 @@ group entry-errors "Entry source boundaries and diagnostics" {
     case import "Never turn imported statements into module initialization"
         `import "lib.jhp" as lib
 fn main() {}` status 1 diagnostic "lib.jhp:1:1: error: top-level statements belong in the entry file"
+}
+
+group entry-mixed "Keep declarations at module scope between executable statements" {
+    before { needs jproof }
+    test code "Produce the same five target images at both optimization levels as an explicit main" {
+        write "${tmp}/short.jhp" `var score = square(6)
+println(score)
+fn square(n) = n * n
+score += bonus
+const bonus = 6
+println(Ticket { score })
+struct Ticket { score: i64 }
+`
+        write "${tmp}/long.jhp" `fn square(n) = n * n
+const bonus = 6
+struct Ticket { score: i64 }
+fn main() {
+    var score = square(6)
+    println(score)
+    score += bonus
+    println(Ticket { score })
+}
+`
+        exec "${bin}" "fmt" "--check" "${tmp}/short.jhp"
+        exec "${bin}" "run" "-O3" "${tmp}/short.jhp" stdout "36\nTicket { score: 42 }\n"
+        script `import "testing/driver.jhps" { compiler, invoke }
+for target in ["x86_64", "aarch64", "macos", "windows", "wasm32"] {
+    for opt in ["-O0", "-O3"] {
+        for id in ["short", "long"] {
+            invoke([compiler, "build", "--target", target, opt, args[0] + "/{id}.jhp", "-o", args[0] + "/{id}"])
+        }
+        assert(read_bytes(args[0] + "/short") == read_bytes(args[0] + "/long"), [target, opt])
+    }
+}` "${tmp}"
+    }
+    test proof "Prove a rule just below the call that motivated it" {
+        write "${tmp}/demo.jhp" `let n = 6
+verified fn price(n: i64) -> i64
+    requires 1 <= n <= 6
+    ensures result == 7 * n
+= 7 * n
+println(price(n))
+theorem fullHouse: price(6) == 42 by refl
+let on = true
+def flip(b: Bool) = !b
+println(flip(on))
+theorem twice(b: Bool) -> flip(flip(b)) == b by decide
+`
+        exec "${bin}" "run" "${tmp}/demo.jhp" stdout "42\nfalse\n"
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/demo.jhp"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/demo.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" stdout "checked cubical theorems: 2\nmatched expected cubical goals\n"
+        exec "${bin}" "check" "--vc-proof" "${tmp}/v" "${tmp}/demo.jhp"
+        exec "${bin}" "check" "--vc-core" "${tmp}/c" "${tmp}/demo.jhp"
+        exec "out/jproof" "${tmp}/v" "${tmp}/c" contains "matched expected Core"
+    }
+    test semicolons "Support one-line programs and a computed final result in eval" {
+        exec "${bin}" "eval" "let x = 6; fn times(n) = n * k; const k = 7; times(x)" stdout "42\n"
+        exec "${bin}" "eval" "fn square(n) = n * n\n[for i in 1..4 => square(i)]" stdout "[1, 4, 9]\n"
+        exec "${bin}" "eval" "--type" "let x = 2.5\nconst k = 2.0\nx * k" stdout "f64\n"
+        exec "${bin}" "eval" "let x = 4\ntype Choice = A | B(i64)\nmatch B(x) { A => 0, B(n) => n }" stdout "4\n"
+        exec "${bin}" "run" "-" stdin "println(message())\r\nfn message() -> i64 { 42 }\r\n" stdout "42\n"
+    }
+    test lexical "Keep callbacks, nested braces, pattern variables and namespaces in their own scopes" {
+        exec "${bin}" "run" "-e" `import std.slice { count }
+let scores = [1, 2, 3]
+let total = scores |> count(
+    fn n => n >= 2
+)
+module Math { pub fn product(x: i64, y: i64) -> i64 { x * y } }
+var values = [1, 2]
+for i, x in scores {
+    if x < 3 { values[i] += x }
+}
+fn twice(n) = if n == 0 { 0 }
+else { n + n }
+values[0] = twice(values[1])
+println(f"{total} {Math.product(values[0], values[1])}")` stdout "2 32\n"
+    }
+    test include "Allow an included declaration but never an included executable statement" {
+        write "${tmp}/lib.jhp" "fn square(n) = n * n"
+        write "${tmp}/test.jhp" `let n = 6
+include "lib.jhp"
+println(square(n))`
+        exec "${bin}" "run" "${tmp}/test.jhp" stdout "36\n"
+        write "${tmp}/effect.jhp" "println(123)\nfn square(n) = n * n"
+        write "${tmp}/bad.jhp" `let n = 6
+include "effect.jhp"
+println(square(n))`
+        exec "${bin}" "check" "${tmp}/bad.jhp" status 1 diagnostic "effect.jhp:1:1: error: top-level statements belong in the entry file"
+    }
+    test editor "Keep a main local across declaration gaps, out of completion in the middle and independent on rename" {
+        use lsp_client
+        script `
+            let uri = "file://" + tmp + "/scores.jhp"
+            let code = "let score = 6\nprintln(square(score))\nfn square(n: i64) -> i64 {{ n * n }}\nprintln(score)\n"
+            let msgs = l.session(bin, [l.opened(uri, code),
+                l.query(1, "definition", uri, 1, 9), l.query(2, "definition", uri, 3, 9),
+                l.query(3, "completion", uri, 2, 27), l.query(4, "completion", uri, 3, 0),
+                l.query(5, "rename", uri, 0, 5, {"newName": "n"}), l.query(6, "documentSymbol", uri)])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            assert(l.result(msgs, 1).range == l.span(2, 3, 9))
+            assert(l.result(msgs, 2).range == l.span(0, 4, 9))
+            let middle = [x.label for x in l.result(msgs, 3)]
+            let after = [x.label for x in l.result(msgs, 4)]
+            assert("n" in middle && !("score" in middle), middle)
+            assert("score" in after && !("n" in after), after)
+            assert(len(l.result(msgs, 5).changes[uri]) == 3, str(msgs))
+            assert([s.name for s in l.result(msgs, 6)] == ["square"])
+        `
+    }
+}
+
+group entry-mixed-errors "Reject captures and ambiguous entry points without moving the user's source" {
+    before { needs build }
+    each { exec "${bin}" "check" "-e" "${source}" expect }
+    case capture "A function has no implicit access to locals of the entry point"
+        "let value = 7\nfn hidden() -> i64 = value\nprintln(hidden())"
+        status 1 diagnostic ":2:22: error: unknown name value"
+    case startup "Require a single startup route in either order"
+        "println(1)\nfn _start() {}" status 1 diagnostic "move these statements inside the existing main or _start function"
+    case gap "Never complete a missing initializer with a later statement"
+        "let value =\nfn cost(n) = n * 7\ncost(6)" status 1 diagnostic "expected an expression"
+    case nested "Never hoist a declaration from a nested block"
+        "if true { fn local() {} }\nlocal()" status 1 diagnostic ":1:11: error: a named function belongs at file scope"
+    case proof "Never skip a failed proof after the final effect"
+        "println(42)\ntheorem wrong: true == false by refl" status 1 diagnostic "refl endpoints differ"
+    case position "Retain byte positions in the statement after a declaration"
+        "let n = 6\r\nfn square(n) = n * n\r\nprintln(square(other))" status 1 diagnostic ":3:16: error: unknown name other"
 }

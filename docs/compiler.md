@@ -42,8 +42,8 @@ out/jihoop eval 'let n = 7; [n, n * n]'
 out/jihoop eval --type 'fn square(n) = n * n; square(1.5)'
 ```
 
-Pass one argument or use `eval -` for standard input. Put a semicolon
-between declarations and the expression. The examples above print `42`,
+Pass one argument or use `eval -` for standard input. Separate a declaration
+and the next expression with a newline or a semicolon. The examples above print `42`,
 `[7, 49]` and `f64`. To run a complete program or check a proof without
 creating a file, use these commands.
 
