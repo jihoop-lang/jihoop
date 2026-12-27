@@ -83,19 +83,20 @@ struct FreeVars {
 }
 
 struct Term {
+    // Keep the fields read together during substitution in the first 64 bytes.
     node_id: i64
     kind: i64
     height: i64
-    n: i64
-    data: *Ty
-    symbol: *Global
-    name: *Token
     x: *Term
     a: *Term
     b: *Term
     c: *Term
     // Exact free variables, computed once for the whole subgraph.
     free: *FreeVars
+    n: i64
+    data: *Ty
+    symbol: *Global
+    name: *Token
 }
 
 // Use construction order for the cache index. Addresses vary between
@@ -201,10 +202,15 @@ fn free_cons(k: *Kernel, block: i64, bits: i64, rest: *FreeVars) -> *FreeVars {
     return v
 }
 
-fn free_union(k: *Kernel, l: *FreeVars, r: *FreeVars) -> *FreeVars {
-    if l == null || l == r { return r }
-    if r == null { return l }
-    if l.block < r.block { return free_union(k, r, l) }
+fn free_union(k: *Kernel, left: *FreeVars, right: *FreeVars) -> *FreeVars {
+    if left == null || left == right { return right }
+    if right == null { return left }
+    var l = left
+    var r = right
+    if left.block < right.block {
+        l = right
+        r = left
+    }
     // A shared suffix needs no traversal when one head subsumes
     // the other or the smaller set is already the tail.
     if l.next == r { return l }
@@ -280,8 +286,12 @@ fn k_bind(k: *Kernel, tag: i64, x: *Term, a: *Term, b: *Term, c: *Term) -> *Term
         c.kind == K_BITS_TYPE || c.kind == K_WORD_TYPE || c.kind == K_MATH_TYPE) {
         return shared_node(k, tag, x, a, b, null, null)
     }
-    if x != null || tag == K_APP || tag == K_FST || tag == K_SND || tag == K_PAIR || tag == K_AT ||
-        tag == K_FIELD || tag == K_REC_FIELD || tag == K_ELIM || tag == K_BRANCH ||
+    // Most new terms are binders or applications.
+    if x != null || tag == K_APP { return shared_node(k, tag, x, a, b, c, null) }
+    if tag == K_FST || tag == K_SND || tag == K_PAIR || tag == K_AT {
+        return shared_node(k, tag, x, a, b, c, null)
+    }
+    if tag == K_FIELD || tag == K_REC_FIELD || tag == K_ELIM || tag == K_BRANCH ||
         tag == K_SIDE || tag == K_COMP || tag == K_HCOMP || tag == K_UBOX || tag == K_CAP ||
         tag == K_HBOX || tag == K_HTRANS || tag == K_ICOE || tag == K_REV || tag == K_MEET || tag == K_JOIN ||
         tag == K_GLUE || tag == K_PACK || tag == K_UNGLUE ||
@@ -445,10 +455,14 @@ fn block_bits(k: *Kernel, root: *FreeVars, block: i64) -> i64 {
 }
 
 fn k_free(k: *Kernel, t: *Term, x: *Term) -> bool {
-    if t == null || t.free == null { return false }
-    let bit = 1 << (x.n & 63)
-    if (t.free.mask & bit) == 0 { return false }
-    return (block_bits(k, t.free, x.n / 64) & bit) != 0
+    if t == null { return false }
+    let root = t.free
+    if root == null { return false }
+    let id = x.n
+    let bit = 1 << (id & 63)
+    if (root.mask & bit) == 0 { return false }
+    let block = id / 64
+    return (block_bits(k, root, block) & bit) != 0
 }
 
 // Goal frames can outlive the active kernel. Diagnostics read the
@@ -614,7 +628,13 @@ fn compare_terms(k: *Kernel, left: *Term, right: *Term, d: *Difference) -> bool 
 fn k_sub(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
     if t == null || x == v { return t }
     if t == x { return v }
-    if t.free == null || t.height == 1 { return t }
+    let root = t.free
+    if root == null || t.height == 1 { return t }
+    // A substitution is cached only for an actual free occurrence. A
+    // missing bit proves that neither the cache nor traversal can help.
+    let id = x.n
+    let bit = 1 << (id & 63)
+    if (root.mask & bit) == 0 { return t }
     let hash = t.node_id * 2654435761 + x.node_id * 2246822519 + v.node_id * 3266489917
     let index = (hash >> (32 - SUBSTITUTION_BITS)) & (SUBSTITUTION_SLOTS - 1)
     let slot = k.substitutions + index
@@ -622,7 +642,9 @@ fn k_sub(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
         k.counts.substitution_hits += 1
         return slot.result
     }
-    if !k_free(k, t, x) { return t }
+    let block = id / 64
+    let bits = block_bits(k, root, block)
+    if (bits & bit) == 0 { return t }
     let result = rebuild(k, t, x, v)
     slot.source = t
     slot.variable = x
@@ -678,6 +700,11 @@ fn rebuild(k: *Kernel, t: *Term, x: *Term, v: *Term) -> *Term {
 fn rebuild_node(k: *Kernel, t: *Term, binder: *Term, a: *Term, b: *Term, c: *Term) -> *Term {
     let tag = t.kind
     if a == t.a && b == t.b && c == t.c && binder == t.x { return t }
+    if tag == K_APP { return k_app(k, a, b) }
+    if tag == K_LAM { return k_lambda(k, binder, a) }
+    if (tag == K_PI || tag == K_SIGMA || tag == K_PATH || tag == K_LINE) && t.symbol == null {
+        return k_bind(k, tag, binder, a, b, c)
+    }
     if tag == K_SIDE { return add_side(k, a, b, c) }
     if tag == K_ARITHMETIC_PROOF { return arithmetic_proof(k, a, b) }
     if tag == K_BITS_MODEL { return bit_call(k, t.symbol, a) }
@@ -685,8 +712,6 @@ fn rebuild_node(k: *Kernel, t: *Term, binder: *Term, a: *Term, b: *Term, c: *Ter
     if tag == K_EMBED { return embed_word(k, a) }
     if tag == K_BITS_OP { return bits_op(k, t.n, t.data, a, b, c) }
     if tag == K_INTEGER_OP { return k_integer_op(k, t.n, a, b, t.data) }
-    if tag == K_APP { return k_app(k, a, b) }
-    if tag == K_LAM { return k_lambda(k, binder, a) }
     if tag == K_AT { return k_at(k, a, b, c) }
     if tag == K_PAIR { return k_pair(k, a, b) }
     if tag == K_FST || tag == K_SND { return k_proj(k, tag, a) }
