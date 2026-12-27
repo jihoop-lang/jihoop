@@ -226,6 +226,50 @@ array or object. Object members keep their input order and any repeated
 keys. Read the name with `str(item.key)`. Missing values and scalars
 yield no children. See the [city averages](../examples/script/averages.jhp).
 
+## Read CSV records
+
+[`std.csv`](../lib/std/csv.jhp) reads comma-separated fields, including
+quoted commas, doubled quotes and embedded newlines. The
+[city example](../examples/learn/records.jhp) prints `city count` followed
+by `Seoul, KR 42`. Both records in this input have two fields.
+
+```jihoop run
+import std.arena { arena, release }
+import std.csv
+import std.result { Ok, Err }
+
+let mem = arena()
+let input = csv.rows(mem, "city,count\n\"Seoul, KR\",42")
+while true {
+    match csv.read_row(input) {
+        Ok(fields) => { println(fields[0], fields[1]) }
+        Err(reason) => {
+            if reason != csv.EndOfCsv { println(reason) }
+            break
+        }
+    }
+}
+release(mem)
+```
+
+- `csv.rows(mem, text)` borrows the input. For an open file or stdin,
+  use `csv.stream(mem, fd, limit)`. Keep the arena alive and close your
+  file when finished. A null arena, negative descriptor or limit outside
+  0 through 536870911 gives a null reader.
+- `csv.read_row(input)` returns `Result([]str, CsvError)`. Copy any fields
+  you need to keep before the next call. Records end with LF, CRLF, CR
+  or the end of input. An initial UTF-8 BOM and blank lines are skipped.
+  `input.record` counts records from 1, including the header.
+- The stream limit counts encoded bytes in a record, including quotes,
+  commas and quoted newlines. It excludes the outer line ending.
+  `RecordTooLong` indicates overflow. `QuoteInField`, `UnterminatedQuote`
+  and `InvalidDelimiter` report malformed quoting. `ReadFailed(code)`
+  reports a system error. A missing reader gives `InvalidReader`.
+  All errors stop the reader. Only `EndOfCsv` signals normal completion.
+
+The [sales report](../examples/script/sales.jhp) checks the header and
+row width before using field indices.
+
 ## Numbers, bytes and native code
 
 - [`std.number`](../lib/std/number.jhp) formats `f32`, `f64` and `u64`.

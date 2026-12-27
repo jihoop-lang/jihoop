@@ -1,0 +1,90 @@
+import libjihoop.platform { os_open, os_close }
+import std.csv
+import std.result { Ok, Err }
+import std.string { to_c }
+import std.task { Context, write }
+import std.testing { expect, expect_equal }
+import std.text { repeat }
+
+fn row(r: *csv.Reader, expected: []str) {
+    expect_equal(csv.read_row(r), Ok(expected))
+}
+
+// Preserve empty fields, doubled quotes, embedded zeros and all three line endings.
+pub fn test_fields(ctx: *Context) {
+    let r = csv.rows(ctx.mem, "\r\n,,\n\n\"A,\r\nB\",\"one \"\"two\"\"\",x\0y\r\"\", 끝 ,\n\"tail\"")
+    row(r, ["", "", ""])
+    row(r, ["A,\r\nB", "one \"two\"", "x\0y"])
+    row(r, ["", " 끝 ", ""])
+    row(r, ["tail"])
+    expect_equal(r.record, 4)
+    expect_equal(csv.read_row(r), Err(csv.EndOfCsv))
+    expect_equal(csv.read_row(r), Err(csv.EndOfCsv))
+    expect_equal(csv.read_row(csv.rows(ctx.mem, "")), Err(csv.EndOfCsv))
+    expect_equal(csv.read_row(csv.rows(ctx.mem, "\r\n\r\n")), Err(csv.EndOfCsv))
+    row(csv.rows(ctx.mem, ","), ["", ""])
+}
+
+// Treat a byte-order mark as a signature only at the start of the input.
+pub fn test_bom(ctx: *Context) {
+    let bom = str([0xefu8, 0xbbu8, 0xbfu8])
+    let r = csv.rows(ctx.mem, format(ctx.mem, f"{bom}\"첫째\",{bom}\n{bom},둘째"))
+    row(r, ["첫째", bom])
+    row(r, [bom, "둘째"])
+    expect_equal(csv.read_row(csv.rows(ctx.mem, bom)), Err(csv.EndOfCsv))
+    let partial = str(bom[..2])
+    row(csv.rows(ctx.mem, partial), [partial])
+}
+
+// Syntax failures are terminal and expose no partial row.
+pub fn test_errors(ctx: *Context) {
+    let quoted = csv.rows(ctx.mem, "one,two\n\nthree,fo\"ur\nfive,six")
+    row(quoted, ["one", "two"])
+    expect_equal(csv.read_row(quoted), Err(csv.QuoteInField))
+    expect_equal(quoted.record, 2)
+    expect_equal(csv.read_row(quoted), Err(csv.QuoteInField))
+    for s in ["\"", "\"a\"\"", "\"\r\n", "a,\"b\nc"] {
+        expect_equal(csv.read_row(csv.rows(ctx.mem, str(s))), Err(csv.UnterminatedQuote))
+    }
+    for s in ["\"a\"b", "a,\"x\" ,", "\"\"\0"] {
+        expect_equal(csv.read_row(csv.rows(ctx.mem, str(s))), Err(csv.InvalidDelimiter))
+    }
+}
+
+// Carry a doubled quote across a refill, with a quoted newline and a growing row buffer.
+pub fn test_stream(ctx: *Context) {
+    let left = repeat(ctx.mem, "a", 16382)
+    let right = repeat(ctx.mem, "많이", 6500)
+    let path = format(ctx.mem, f"{ctx.tmp}/crossing.csv")
+    write(ctx, path, format(ctx.mem, f"\"{left}\"\"\r\n{right}\",tail,\n앞,{right},뒤\r\nlast,row"))
+    let fd = os_open(to_c(ctx.mem, path))
+    expect(fd >= 0)
+    let r = csv.stream(ctx.mem, fd, 65536)
+    row(r, [format(ctx.mem, f"{left}\"\r\n{right}"), "tail", ""])
+    row(r, ["앞", right, "뒤"])
+    row(r, ["last", "row"])
+    expect_equal(csv.read_row(r), Err(csv.EndOfCsv))
+    expect_equal(os_close(fd), 0)
+}
+
+// Bound encoded bytes per logical record without charging the BOM or outer CRLF.
+pub fn test_limits(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/limits.csv")
+    let bom = str([0xefu8, 0xbbu8, 0xbfu8])
+    write(ctx, path, format(ctx.mem, f"{bom}\"a\r\nb\",x\r\n\"a\r\nb\",xy\n"))
+    let fd = os_open(to_c(ctx.mem, path))
+    let r = csv.stream(ctx.mem, fd, 8)
+    row(r, ["a\r\nb", "x"])
+    expect_equal(csv.read_row(r), Err(csv.RecordTooLong))
+    expect_equal(csv.read_row(r), Err(csv.RecordTooLong))
+    expect_equal(r.record, 2)
+    let closed = csv.stream(ctx.mem, fd, 1)
+    expect_equal(os_close(fd), 0)
+    expect_equal(csv.read_row(closed), Err(csv.ReadFailed(-9)))
+    expect_equal(csv.read_row(null), Err(csv.InvalidReader))
+    expect(csv.rows(null, "") == null)
+    expect(csv.stream(null, 0, 4) == null)
+    expect(csv.stream(ctx.mem, -1, 1) == null)
+    expect(csv.stream(ctx.mem, 0, -1) == null)
+    expect(csv.stream(ctx.mem, 0, 0x20000000) == null)
+}

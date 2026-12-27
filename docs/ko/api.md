@@ -231,6 +231,51 @@ for row in lines(results) {
 `str(item.key)`로 이름을 읽을 수 있습니다. 값이 없거나 스칼라이면
 반복하지 않습니다. [도시별 평균 예제](../../examples/script/averages.jhp)를 참고하세요.
 
+## CSV 레코드 읽기
+
+[`std.csv`](../../lib/std/csv.jhp)는 쉼표로 구분한 필드를 읽습니다.
+큰따옴표 안에 쉼표와 줄바꿈을 넣을 수 있고, 큰따옴표 두 개는 하나로 읽습니다.
+[도시 예제](../../examples/learn/records.jhp)는 `city count` 다음 줄에
+`Seoul, KR 42`를 출력합니다. 이 입력에서는 두 레코드 모두 필드가 두 개입니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.csv
+import std.result { Ok, Err }
+
+let mem = arena()
+let input = csv.rows(mem, "city,count\n\"Seoul, KR\",42")
+while true {
+    match csv.read_row(input) {
+        Ok(fields) => { println(fields[0], fields[1]) }
+        Err(reason) => {
+            if reason != csv.EndOfCsv { println(reason) }
+            break
+        }
+    }
+}
+release(mem)
+```
+
+- `csv.rows(mem, text)`는 입력 문자열을 빌립니다. 이미 연 파일이나
+  표준 입력에는 `csv.stream(mem, fd, limit)`을 쓰세요. 읽는 동안
+  아레나를 유지하고 직접 연 파일은 다 읽은 뒤 닫으세요. 아레나가 널이거나
+  디스크립터가 음수이거나 한도가 0부터 536870911까지의 범위를 벗어나면
+  널 포인터를 반환합니다.
+- `csv.read_row(input)`은 `Result([]str, CsvError)`를 반환합니다. 보관할
+  필드는 다음 호출 전에 복사하세요. 레코드는 LF, CRLF, CR 또는 입력 끝에서
+  끝납니다. 입력 맨 앞의 UTF-8 BOM과 빈 줄은 건너뜁니다. `input.record`는
+  헤더를 포함해 1부터 세는 레코드 번호입니다.
+- 스트림 한도에는 큰따옴표, 쉼표, 따옴표 안의 줄바꿈 바이트를 모두 포함하며
+  레코드 끝의 줄바꿈은 제외합니다. 한도를 넘으면 `RecordTooLong`입니다.
+  따옴표가 잘못되면 `QuoteInField`, `UnterminatedQuote`, `InvalidDelimiter`
+  중 하나를 반환합니다. 시스템 오류는 `ReadFailed(code)`, 리더가 없으면
+  `InvalidReader`입니다. 오류가 나면 읽기가 중단됩니다. 정상적으로 입력을
+  모두 읽은 경우에만 `EndOfCsv`가 나옵니다.
+
+[매출 예제](../../examples/script/sales.jhp)는 필드를 인덱스로 읽기 전에
+헤더와 각 행의 필드 수를 확인합니다.
+
 ## 숫자, 바이트와 네이티브 코드
 
 - [`std.number`](../../lib/std/number.jhp)는 `f32`, `f64`와 `u64`를

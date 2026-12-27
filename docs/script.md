@@ -57,6 +57,9 @@ printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/ave
 
 The [sales report](../examples/script/sales.jhp) adds up sales by product.
 It accepts multiple CSV files with `product`, `quantity` and `price` columns.
+An initial UTF-8 BOM is allowed. Quote a product name containing a comma
+or newline and double any quotes inside. Syntax errors include the input
+name and record number, with the header counted as record 1.
 `--top` limits the rows displayed. The total includes every product.
 If an order amount, product total or grand total exceeds the signed
 64-bit range, the script stops before printing any prices.
@@ -68,10 +71,11 @@ rows that would overflow the running total, then continues with the next line.
 The JSON Lines and [word frequency](../examples/script/top.jhp) examples
 stream input up to 16 MiB per line. JSON Lines skips longer records and
 reports their line numbers. Word frequency stops on an overlong line and
-keeps a count for each distinct word. The other reports above read up
-to 16 MiB per file or input stream. See
-[the library reference](api.md) for `std.input.next_line`, `std.json`
-and `std.counter`. Run `jihoop test --offline script_examples` in the
+keeps a count for each distinct word. Sales accepts up to 16 MiB per
+CSV record, including quoted newlines. Invoices and averages read up to
+16 MiB per file or input stream. See [the library reference](api.md) for
+`std.input.next_line`, `std.csv`, `std.json` and `std.counter`.
+Run `jihoop test --offline script_examples` in the
 source checkout to check the example outputs.
 
 ## Pass arguments to another program

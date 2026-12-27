@@ -1,15 +1,18 @@
 // Sum orders from CSV files and stdin. Try --top 1 --json with the sample.
-import "csv.jhp" as csv
-import "input.jhp" { input }
-import std.arena { Arena, arena, buffer, push }
+import "input.jhp" { open_input }
+import libjihoop.platform { os_close }
+import std.arena { Arena, arena, buffer, push, reset_arena }
 import std.counter
+import std.csv
+import std.csv { EndOfCsv, InvalidReader, QuoteInField, UnterminatedQuote, InvalidDelimiter, RecordTooLong, ReadFailed }
+import std.hashmap as map
 import std.input { parse_int }
-import std.io { exit, fatal, put }
+import std.io { exit, fatal, put, put_int }
 import std.json { encode_string }
 import std.number { checked_add, checked_mul }
-import std.option { Some, None }
+import std.option { Option, Some, None }
 import std.result { Ok, Err }
-import std.string { view }
+import std.string { hash, to_c, view }
 import std.text { join, starts_with }
 import std.vec
 
@@ -74,33 +77,71 @@ fn options(mem: *Arena, argc: i64, argv: **u8) -> Options {
     opts
 }
 
-fn number(text: str) -> i64 {
-    match parse_int(text) {
-        Ok(value) => value
-        Err(_) => { fatal("expected a whole number for quantity or price"); 0 }
+struct Table { name: *u8, rows: *csv.Reader }
+
+fn invalid(t: Table, message: *u8) {
+    put(2, t.name)
+    put(2, ": record ")
+    put_int(2, t.rows.record)
+    put(2, ": ")
+    put(2, message)
+    put(2, "\n")
+    exit(1)
+}
+
+fn next_order(t: Table) -> Option([]str) {
+    match csv.read_row(t.rows) {
+        Ok(row) => Some(row)
+        Err(reason) => {
+            match reason {
+                EndOfCsv => { return None }
+                InvalidReader => { fatal("invalid CSV reader") }
+                ReadFailed(_) => { fatal("cannot read CSV file") }
+                RecordTooLong => { invalid(t, "record exceeds 16 MiB") }
+                QuoteInField => { invalid(t, "unexpected quote in unquoted field") }
+                UnterminatedQuote => { invalid(t, "unterminated quoted field") }
+                InvalidDelimiter => { invalid(t, "expected a delimiter after the closing quote") }
+            }
+            None
+        }
     }
 }
 
-fn add_orders(mem: *Arena, sales: *counter.Counter, source: str) {
-    var rows = csv.rows(mem, source)
-    let header = match csv.next(&rows) {
+fn number(t: Table, text: str) -> i64 {
+    match parse_int(text) {
+        Ok(value) => value
+        Err(_) => { invalid(t, "expected a whole number for quantity or price"); 0 }
+    }
+}
+
+fn column(t: Table, columns: *map.Map(str, i64), key: str) -> i64 {
+    if let Some(index) = map.get(columns, key) { return index }
+    invalid(t, "expected product, quantity and price columns")
+    0
+}
+
+fn add_orders(mem: *Arena, sales: *counter.Counter, t: Table) {
+    let header = match next_order(t) {
         Some(values) => values
         None => { return }
     }
+    // Resolve names before the reader reuses the header's storage.
+    let columns = map.new(str, i64, mem, fn key => hash(key), fn(a, b) => a == b)
     for i, key in header {
-        if key == "" { fatal("empty CSV header") }
-        for other in header[..i] { if key == other { fatal("duplicate CSV header") } }
+        if key == "" { invalid(t, "empty CSV header") }
+        if !map.put(columns, key, i) { invalid(t, "duplicate CSV header") }
     }
-    let product = csv.column(header, "product")
-    let quantity = csv.column(header, "quantity")
-    let price = csv.column(header, "price")
-    for row in rows {
-        if row.len != header.len { fatal("wrong number of CSV fields") }
-        match checked_mul(number(row[quantity]), number(row[price])) {
+    let width = header.len
+    let product = column(t, columns, "product")
+    let quantity = column(t, columns, "quantity")
+    let price = column(t, columns, "price")
+    while let Some(row) = next_order(t) {
+        if row.len != width { invalid(t, "wrong number of CSV fields") }
+        match checked_mul(number(t, row[quantity]), number(t, row[price])) {
             Some(amount) => {
-                if !counter.try_add(sales, row[product], amount) { fatal("product total out of range") }
+                if !counter.try_add(sales, row[product], amount) { invalid(t, "product total out of range") }
             }
-            None => { fatal("order amount out of range") }
+            None => { invalid(t, "order amount out of range") }
         }
     }
 }
@@ -120,14 +161,23 @@ fn main(argc: i64, argv: **u8) {
     let mem = arena()
     let opts = options(mem, argc, argv)
     let sales = counter.new(mem)
+    let scratch = arena()
     if opts.files.len == 0 {
-        add_orders(mem, sales, `product,quantity,price
+        let sample: str = `product,quantity,price
 "노트, A5",2,3500
 연필,3,800
 "노트, A5",1,3500
-`)
+`
+        add_orders(scratch, sales, Table { name: "sample", rows: csv.rows(scratch, sample) })
     }
-    for path in opts.files { add_orders(mem, sales, input(mem, path)) }
+    for path in opts.files {
+        reset_arena(scratch)
+        let name = to_c(scratch, path)
+        let fd = open_input(name)
+        let rows = csv.stream(scratch, fd, 16 * 1024 * 1024)
+        add_orders(scratch, sales, Table { name, rows })
+        if path != "-" { os_close(fd) }
+    }
     var total = 0
     for item in counter.items(sales) {
         match checked_add(total, item.count) {

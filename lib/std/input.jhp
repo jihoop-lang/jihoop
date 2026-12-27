@@ -1,23 +1,18 @@
 // The compiler's prompt needs only the seed-compatible line reader.
 pub import "internal/line.jhp" *
-import "../libjihoop/platform.jhp" { os_read }
-import "arena.jhp" { Arena, Buffer, alloc, alloc_one, append, buffer }
+import "internal/chunks.jhp" as chunks
+import "arena.jhp" { Arena, Buffer, alloc_one, buffer }
 import "bytes.jhp" { ascii_digit, ascii_space }
 import "internal/binary.jhp" { Precision, precision, decimal_bits }
-import "string.jhp" { trim_ascii }
+import "string.jhp" { append, trim_ascii, view }
 
 const LINE_STORAGE = LINE_LIMIT + 1
-const CHUNK = 16384
 
 // An arena-backed cursor over a borrowed descriptor. It can read ahead,
 // so use the same reader for the whole stream.
 pub struct LineReader {
-    private fd: i64
+    private input: chunks.Source
     private limit: i64
-    private data: *u8
-    private start: i64
-    private end: i64
-    private done: bool
     private partial: *Buffer
 }
 
@@ -26,18 +21,17 @@ pub struct LineReader {
 pub fn line_reader(mem: *Arena, fd: i64, limit: i64) -> *LineReader {
     if mem == null || fd < 0 || limit < 0 || limit > 0x1fffffff { return null }
     let r = alloc_one(LineReader, mem)
-    r.fd = fd
+    r.input = chunks.stream(mem, fd)
     r.limit = limit
-    r.data = alloc(mem, CHUNK)
     r.partial = buffer(mem)
     r
 }
 
-fn line_view(data: *u8, size: i64, limit: i64, lf: bool) -> Result(str, InputError) {
-    var len = size
+fn line_view(data: str, limit: i64, lf: bool) -> Result(str, InputError) {
+    var len = data.len
     if lf && len > 0 && data[len - 1] == '\r' { len -= 1 }
     if len > limit { return Err(LineTooLong) }
-    Ok(str(slice_from(data, len)))
+    Ok(str(data[..len]))
 }
 
 // Borrow a counted line, including embedded NULs, until the next call.
@@ -51,42 +45,29 @@ fn line_view(data: *u8, size: i64, limit: i64, lf: bool) -> Result(str, InputErr
 // > release(mem)
 pub fn next_line(r: *LineReader) -> Result(str, InputError) {
     if r == null || r.partial == null { return Err(MissingStorage) }
-    if r.done {
-        if r.end < 0 { return Err(ReadFailed(r.end)) }
-        return Err(EndOfInput)
-    }
+    let s = &r.input
     let b = r.partial
     b.len = 0
     var over = false
     var lf = false
-    while true {
-        if r.start == r.end {
-            let n = os_read(r.fd, r.data, CHUNK)
-            if n == -4 { continue }
-            r.start = 0
-            r.end = n
-            if n <= 0 {
-                r.done = true
-                if n < 0 { return Err(ReadFailed(n)) }
-                if b.len == 0 && !over { return Err(EndOfInput) }
-                break
-            }
-        }
-        let start = r.start
+    while chunks.available(s) {
+        let start = s.pos
         var stop = start
-        while stop < r.end && r.data[stop] != '\n' { stop += 1 }
-        let size = stop - start
-        lf = stop < r.end
-        r.start = if lf { stop + 1 } else { stop }
+        while stop < s.data.len && s.data[stop] != '\n' { stop += 1 }
+        let part = str(s.data[start..stop])
+        lf = stop < s.data.len
+        s.pos = if lf { stop + 1 } else { stop }
         // Most lines fit in one read and can borrow the input buffer directly.
-        if lf && !over && b.len == 0 { return line_view(r.data + start, size, r.limit, true) }
+        if lf && !over && b.len == 0 { return line_view(part, r.limit, true) }
         // Reserve one byte for a possible CR at the end of a chunk.
-        if size > r.limit + 1 - b.len { over = true }
-        if !over && size > 0 { append(b, r.data + start, size) }
+        if part.len > r.limit + 1 - b.len { over = true }
+        if !over { append(b, part) }
         if lf { break }
     }
+    if s.error < 0 { return Err(ReadFailed(s.error)) }
     if over { return Err(LineTooLong) }
-    line_view(b.data, b.len, r.limit, lf)
+    if !lf && b.len == 0 { return Err(EndOfInput) }
+    line_view(str(view(b)), r.limit, lf)
 }
 
 // A NUL ends a C string. Inside a counted view it must be rejected

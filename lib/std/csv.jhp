@@ -1,0 +1,118 @@
+// Comma-separated records from a counted string or an open descriptor.
+// Reader storage is reused. Copy fields that must outlive the next read.
+import "arena.jhp" { Arena, Buffer, alloc_one, buffer, push }
+import "internal/chunks.jhp" as chunks
+import "result.jhp" { Result, Ok, Err }
+import "string.jhp" { view }
+import "vec.jhp" as vec
+
+pub type CsvError = EndOfCsv | InvalidReader | QuoteInField | UnterminatedQuote
+| InvalidDelimiter | RecordTooLong | ReadFailed(i64)
+
+pub struct Reader {
+    record: i64
+    private source: chunks.Source
+    private limit: i64
+    private bytes: *Buffer
+    private fields: *vec.Vec(str)
+    private stopped: bool
+    private reason: CsvError
+}
+
+// Borrow text, skipping an initial UTF-8 BOM and empty lines between records.
+pub fn rows(mem: *Arena, text: str) -> *Reader {
+    if mem == null { return null }
+    let r = alloc_one(Reader, mem)
+    r.source.data = text
+    r.limit = text.len
+    r.bytes = buffer(mem)
+    r.fields = vec.new(str, mem)
+    r
+}
+
+// Borrow fd and buffer reads. Count bytes per record, including commas,
+// quotes and embedded newlines, excluding the terminating LF, CR or CRLF.
+pub fn stream(mem: *Arena, fd: i64, limit: i64) -> *Reader {
+    if mem == null || fd < 0 || limit < 0 || limit > 0x1fffffff { return null }
+    let r = rows(mem, "")
+    r.source = chunks.stream(mem, fd)
+    r.limit = limit
+    r
+}
+
+fn newline(c: u8) -> bool { c == '\n' || c == '\r' }
+
+fn stop(r: *Reader, reason: CsvError) -> Result([]str, CsvError) {
+    r.stopped = true
+    r.reason = reason
+    Err(reason)
+}
+
+fn finish_field(r: *Reader, start: i64) {
+    // Arena growth leaves previous fields in place until the next read.
+    let data = str(view(r.bytes))
+    vec.push(r.fields, str(data[start..]))
+}
+
+type State = Start | Plain | Quoted | Closed
+
+// Read one record, preserving embedded newlines and decoding doubled
+// quotes. A row and its fields are borrowed until the next call. All
+// errors, including EndOfCsv, are terminal for this reader.
+// > import std.arena { arena, release }
+// > import std.csv { rows }
+// > import std.result { Ok }
+// > let mem = arena()
+// > let input = rows(mem, "city,count\n\"Seoul, KR\",42")
+// > while let Ok(row) = read_row(input) { println(row[0], row[1]) }
+// > release(mem)
+pub fn read_row(r: *Reader) -> Result([]str, CsvError) {
+    if r == null || r.fields == null { return Err(InvalidReader) }
+    if r.stopped { return Err(r.reason) }
+    let s = &r.source
+    if r.record == 0 && chunks.available(s) && s.data[s.pos] == 0xef &&
+        chunks.ensure(s, 3) && s.data[1] == 0xbb && s.data[2] == 0xbf { s.pos = 3 }
+    while chunks.available(s) && newline(s.data[s.pos]) { s.pos += 1 }
+    if s.error < 0 { return stop(r, ReadFailed(s.error)) }
+    if s.pos == s.data.len { return stop(r, EndOfCsv) }
+    r.record += 1
+    vec.clear(r.fields)
+    let b = r.bytes
+    b.len = 0
+    var start = 0
+    var size = 0
+    var state = Start
+    while chunks.available(s) {
+        let data = s.data
+        while s.pos < data.len {
+            let c = data[s.pos]
+            s.pos += 1
+            if state != Quoted && newline(c) {
+                finish_field(r, start)
+                return Ok(vec.view(r.fields))
+            }
+            if size == r.limit { return stop(r, RecordTooLong) }
+            size += 1
+            if state == Quoted {
+                if c == '"' { state = Closed }
+                else { push(b, c as i64) }
+            } else if c == ',' {
+                finish_field(r, start)
+                start = b.len
+                state = Start
+            } else if c == '"' {
+                if state == Plain { return stop(r, QuoteInField) }
+                if state == Closed { push(b, '"') }
+                state = Quoted
+            } else {
+                if state == Closed { return stop(r, InvalidDelimiter) }
+                push(b, c as i64)
+                state = Plain
+            }
+        }
+    }
+    if s.error < 0 { return stop(r, ReadFailed(s.error)) }
+    if state == Quoted { return stop(r, UnterminatedQuote) }
+    finish_field(r, start)
+    Ok(vec.view(r.fields))
+}

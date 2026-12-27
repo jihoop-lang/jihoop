@@ -57,6 +57,9 @@ printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/ave
 
 [매출 예제](../../examples/script/sales.jhp)는 `product`, `quantity`,
 `price` 열이 있는 CSV 파일을 여러 개 읽어 상품별 매출을 집계합니다.
+파일 앞에 UTF-8 BOM이 있어도 됩니다. 상품명에 쉼표나 줄바꿈이 있으면
+큰따옴표로 감싸고 안에 있는 큰따옴표는 두 번 쓰세요. 구문 오류에는 입력
+이름과 레코드 번호가 나옵니다. 헤더가 1번입니다.
 `--top`으로 표시할 행 수를 제한해도 합계에는 모든 상품이 포함됩니다.
 주문 금액, 상품별 합계, 전체 합계 중 하나라도 부호 있는 64비트 정수
 범위를 벗어나면 금액을 출력하기 전에 중단합니다.
@@ -68,9 +71,10 @@ printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/ave
 JSON Lines와 [단어 빈도 예제](../../examples/script/top.jhp)는 입력을
 한 줄씩 읽습니다. 한 줄에 16 MiB를 넘으면 JSON Lines는 줄 번호를 알리고
 해당 줄을 건너뜁니다. 단어별로 횟수를 저장하는 단어 빈도 예제는 너무 긴
-줄을 만나면 중단합니다. 위의 다른 예제들은 파일이나 입력 스트림 하나당
-최대 16 MiB를 읽습니다. [라이브러리 참조](api.md)에서 `std.input.next_line`, `std.json`,
-`std.counter`를 살펴보세요. 소스 저장소에서
+줄을 만나면 중단합니다. 매출 예제는 따옴표 안의 줄바꿈을 포함해 CSV 레코드
+하나당 최대 16 MiB를 읽습니다. 청구서와 도시별 평균 예제의 한도는 파일이나
+입력 스트림 하나당 16 MiB입니다. [라이브러리 참조](api.md)에서
+`std.input.next_line`, `std.csv`, `std.json`, `std.counter`를 살펴보세요. 소스 저장소에서
 `jihoop test --offline script_examples`로 예제 출력을 확인할 수 있습니다.
 
 ## 다른 프로그램에 인자 전달하기
