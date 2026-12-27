@@ -23,6 +23,7 @@ for (const h of guidance) {
   assert(h.text[0] && h.text[1] && h.text[0] !== h.text[1])
 }
 for (const [source, en, ko] of [
+  ['println(f"{}")', 'literal {', '중괄호'],
   ['let a = 3\na += 1', 'declaration line', '처음 선언한 줄'],
   ['if 1 { println(2) }', 'n != 0', 'n != 0'],
   ['println(true + 1)', 'both operands', '연산자 양쪽'],
@@ -82,6 +83,7 @@ for (const name of checkOnly) {
 }
 const firstPrograms = {
   first: '[1, 4, 9]',
+  receipt: 'Item 1: $12\nItem 2: $11\nItem 3: $19\nTotal: $42',
   scores: '4\nno score',
   half: '2 2.5',
   gardens: '14\n2\n36',
@@ -231,7 +233,7 @@ const outputs = {
   'compiler.md': ['36 2.25'],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
   'language.md': [
-    '42', '45', firstPrograms.half, '36 2.25', firstPrograms.double,
+    '42', '1 * 1 = 1\n2 * 2 = 4\n3 * 3 = 9', '45', firstPrograms.half, '36 2.25', firstPrograms.double,
     firstPrograms.lanterns, '[1, 4, 9]\n[2, 5, 10]', firstPrograms.gardens,
     '42', '52', '21.0 42.0 63.0 84.0', firstPrograms.lanes, 'score = -42',
     '42', 'none one many', firstPrograms.scores, '42', '42', '42', '42',

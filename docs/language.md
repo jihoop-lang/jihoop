@@ -15,6 +15,26 @@ Try `println("answer", 6 * 7)`. It prints `answer 42`. The compiler picks
 a standard library function for each value. There is no runtime type lookup.
 Use `print` to stay on the same line and `println()` for a blank line.
 
+To put a calculation inside a sentence, add `f` before the opening quote
+and enclose each expression in braces. This prints three lines, starting
+with `1 * 1 = 1` and ending with `3 * 3 = 9`.
+
+```jihoop run
+fn square(n) = n * n
+for n in 1..4 {
+    println(f"{n} * {n} = {square(n)}")
+}
+```
+
+Inside `f"..."` you choose the spacing. Double the braces to print
+them literally. For example, `println(f"{{{6 * 7}}}")` prints `{42}`.
+Without the `f`, `"{n}"` prints `{n}`. Try changing the prices in the
+[receipt example](../examples/learn/receipt.jhp) to see a different total.
+
+Write this form on one line directly inside the built-in `print` or
+`println`. It emits calls for each piece, with no combined string to
+allocate at runtime. You cannot save it in a variable.
+
 - Arguments are evaluated once from left to right before the call prints
   anything. Adjacent values have one space between them.
 - You can print zero-terminated text (`*u8`), integers, floats, booleans,
