@@ -742,7 +742,9 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
   all three bytes and a newline.
 - `str(bytes)` borrows a `u8` array or slice. Keep the underlying storage
   alive as long as you use the view. Edits to that storage are visible.
-  Pass a `str` to a function expecting `[]u8` to read its bytes.
+  Pass a `str` or a quote to a function expecting `[]u8` to read its
+  bytes. For example, `let bytes: []u8 = "A\0B"` gives `[65, 0, 66]`.
+  A byte slice compares with text by content.
 - A list of quotes such as `["Ada", "Lin"]` becomes `[2]str`. An
   untyped parameter in `fn size(s) = s.len` receives a `str` when
   you call `size("Ada")`. An inferred function result, an `if` or a
@@ -750,8 +752,10 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
 - Write `var name: str = "Ada"` for editable text. An unannotated
   `var name = "Ada"` keeps the C pointer type `*u8` and can later hold
   an arbitrary pointer. An immutable `let` or `const` that names a
-  literal keeps its length for text operations. Its pointer still lets
-  you read the terminator. Annotate it as `str` for checked indexing.
+  literal keeps its length for text operations. Indexing a known literal
+  checks the bounds and lets you read the terminator at `name.len`.
+  With `str` or `[]u8` the last readable byte is at `name.len - 1`.
+  Raw pointer operations still require you to check the bounds.
 - For a C interface, use `fn title() -> *u8 = "Game"` and
   `let args: [2]*u8 = ["one", "two"]`. A list ending in `null` also
   infers pointers. A literal or an immutable choice of literals can fill
