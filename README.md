@@ -1,141 +1,86 @@
 # jihoop 0.18.1
 
-[The Jihoop Project](https://jihoop-lang.github.io/) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
+[한국어로 시작하기](docs/ko/start.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
-jihoop is a small self-hosted language for Linux, macOS, Windows and WebAssembly.
-Its core has C-style values, records, fixed arrays, unions and typed function
-pointers. Sum types, pattern matching and compile-time specialization give it an ML-style way to
-organize those values.
+Write a short program, then prove a rule about it in the same file.
+Jihoop compiles to native code on Linux, macOS and Windows, and to
+WebAssembly for WASI.
 
-Read the manual in [English](https://jihoop-lang.github.io/jihoop/docs/)
-or [한국어](https://jihoop-lang.github.io/jihoop/docs/ko/),
-[try jihoop in your browser](https://jihoop-lang.github.io/jihoop/#playground)
-or [install jihoop](#get-the-compiler).
+## Start here
 
-The [compiler](compiler/main.jhp) is written in jihoop. Its
+리눅스에서는 아래 첫 줄로 컴파일러를 만들고 `out/jihoop learn --ko`를
+실행하세요. 한 줄씩 고치다 보면 마지막엔 직접 증명을 완성할 수 있어요.
+
+On x86-64 or AArch64 Linux, run these commands from the checkout.
+The first builds the compiler offline. The second starts six interactive
+challenges. Use `:hint` for a clue and `:quit` to leave.
+
+```sh
+./bootstrap/stage1
+out/jihoop learn --en
+```
+
+Or try `out/jihoop run -e 'println(6 * 7)'`. You should see `42`.
+
+### Make a list of squares
+
+Run `out/jihoop run examples/learn/first.jhp`. In this
+[two-line program](examples/learn/first.jhp), `제곱` means square
+and `수` means number.
+
+```jihoop
+fn 제곱(수) = 수 * 수
+println([for 수 in 1..4 => 제곱(수)])
+```
+
+The range starts at 1 and stops before 4. You'll see `[1, 4, 9]`.
+Change `4` to `6`. What are the last two values?
+
+### Check a promise
+
+A switch should return to its original position after two flips.
+Run `out/jihoop run examples/learn/switch.jhp`.
+
+```jihoop
+def flip(on: Bool) = !on
+
+theorem twice(on: Bool) -> Path(flip(flip(on)), on) by decide
+
+let light = true
+println(light, flip(light), flip(flip(light)))
+```
+
+You get `true false true`. The program tries one starting position.
+The theorem covers both. Replace `!on` with `false` and try again.
+The checker shows the input that breaks the rule. Restore the function
+and replace `decide` with `?` to see the goal.
+
+- [Try a traffic light](docs/start.md) with three possible colors.
+- [Use arrays and pipelines](docs/language.md) or [check array reversal](examples/learn/reverse.jhp).
+- [Explore the cubical kernel](#the-jihoop-kernel), including computational
+  univalence and proofs you can replay with `jproof`.
+- [Set up your editor](docs/compiler.md#language-server) to see types, jump
+  to a declaration or inspect an unfinished goal as you write.
+
+## How it runs
+
+The [compiler](compiler/main.jhp) is written in Jihoop. Its
 [tinyasm port](compiler/tinyasm/) emits ELF for Linux x86-64 and AArch64,
 Mach-O for Apple Silicon and PE32+ for Windows x64.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
-The [jbuild](https://github.com/jihoop-lang/jbuild) plan builds offline with
-a shell, gzip and standard Linux utilities. The Linux compiler and ordinary Linux programs run without a C
-toolchain, libc or LLVM. macOS and Windows programs use the system loader.
+The Linux compiler and ordinary Linux programs run without a C toolchain,
+libc or LLVM. macOS and Windows programs use the system loader.
 
 On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 `main` and exits with its result. Its Linux interface uses native
 [`asm` blocks](docs/language.md#inline-assembly). You can also
-[write your own entry point](examples/native/start.jhp). After `jbuild build`,
-run `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
-
-[Version 0.18.1](docs/releases.md) lets you [recheck cubical proofs](docs/kernel.md#independent-cubical-replay)
-with `jproof`. Try the [stable sort example](https://jihoop-lang.github.io/jihoop/?example=verified_agreement#playground)
-to see why sorting and searching in one call finds the same occurrences
-as two separate calls. From this checkout, run the example and check
-its four theorems against a separate list of goals.
-
-```sh
-jbuild build jproof
-out/jihoop run examples/verified_agreement.jhp
-out/jihoop check --cubical-proof out/sort.jcube examples/verified_agreement.jhp
-out/jihoop check --cubical-goals out/sort.jgoals examples/verified_agreement.jhp
-out/jproof out/sort.jcube out/sort.jgoals
-```
-
-Version 0.17.0 added a native
-[language server](docs/compiler.md#language-server). Start `jihoop lsp`
-from an editor to check unsaved code, navigate imports and inspect proof
-goals. For projects using both `.jhp` and `.jhps`, use `jihoop-script lsp`
-from Jihoop Script 0.3.0.
-
-Version 0.16.1 cleans up temporary files and checkouts
-when Git cannot start. Fix `PATH` and retry the [package command](docs/packages.md).
-
-Version 0.16.0 checks [module signatures](docs/modules.md#module-signatures),
-specializes functions over whole modules and supports private fields and
-[multiple compile-time callbacks](examples/callbacks.jhp). The
-[reader example](examples/modules/reader.jhp) runs one algorithm over two
-different cursor types. Linux, macOS and Windows share APIs for
-[processes, paths, time](docs/targets.md#native-processes-and-paths),
-[threads and terminals](docs/targets.md#native-threads-and-terminals).
-
-Version 0.15.0 brought `jihoop` and `jproof` to
-[Apple Silicon Macs and Windows x64](#macos-and-windows). Use
-`--target macos` or `--target windows` to cross-compile a program.
-On either system, `jihoop run` builds and runs it directly.
-
-Version 0.14.2 added support for building the
-[jihoop-boot translator](docs/c.md#build-the-bootstrap-translator)
-from its original C sources with `jihoop cc`. To [check the Linux seeds independently](docs/bootstrap.md#independent-seed-comparison),
-build the translator with a trusted system C compiler.
-
-Version 0.14.1 fixed Git wrapper execution and
-[local package updates](docs/packages.md#testing-changes-across-repositories)
-with shared dependencies. It also added UTF-8 encoding and a buffered
-[Unix socket stream](docs/targets.md#unix-sockets-and-shared-memory).
-
-Version 0.14.0 added support for [importing C headers](docs/c.md)
-and calling their functions from Jihoop. Try [`strtol` in the playground](https://jihoop-lang.github.io/jihoop/?example=c_import#playground)
-or read a JSON value with the unmodified [jsmn header](examples/c/json/jsmn.h).
-
-```sh
-jbuild build
-out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
-```
-
-The parser runs on Linux and WASI. On Linux the compiler can also
-[build and link static libraries](#compile-c) from both languages.
-
-Version 0.13.0 added [signed integer contracts](docs/kernel.md#signed-integer-contracts-as-theorems)
-in theorems and [proof goal inspection](docs/tactics.md#inspect-goals-and-search-for-lemmas).
-Run the example below to see `apply?` choose the certificate
-for `next` and `exact?` prove its precondition.
-
-```sh
-jbuild build
-out/jihoop check --goals examples/signed_certificate.jhp
-```
-
-Try [lower bound in the playground](https://jihoop-lang.github.io/jihoop/?example=lower_bound#playground)
-to see why changing `<` to `<=` skips equal keys. Download the proof and
-expected Core to [recheck the verification conditions](docs/separation.md#reconstruct-verification-conditions-from-core)
-with `jproof`.
-
-Version 0.12.0 introduces checked
-[slices](docs/language.md#slices), verified functions, an independent
-proof checker and [source formatting](docs/compiler.md#format-source).
-Try [binary search in the playground](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)
-or run the same proof locally. Change `lo = mid + 1` to `lo = mid` in
-[the implementation](lib/std/verified/search.jhp) to see the failed termination check.
-
-```sh
-jbuild build jproof
-out/jihoop check --explain --proof out/search.jpc examples/verified_search.jhp
-out/jproof out/search.jpc
-out/jihoop run -O3 examples/verified_search.jhp
-```
-
-Version 0.11.0 adds [floating point and fixed-width integers](docs/language.md#scalars-and-operators),
-[fixed arrays and unions](docs/language.md#fixed-arrays-and-unions),
-[function pointers and SIMD](docs/language.md#function-pointers-and-simd)
-and [typed C calls and callbacks](docs/targets.md#calling-c-on-linux).
-Try `out/jihoop run examples/samples.jhp` on Linux or build it for Wasm.
-`out/jihoop run examples/native/scale.jhp` calls `ldexp` from libm.
-
-Version 0.10.0 adds [Linux C calls](docs/targets.md#calling-c-on-linux),
-dynamic symbol lookup and C record layout tools. Try
-`out/jihoop run examples/native/ffi.jhp` on glibc 2.34 or later.
-
-Version 0.9.0 adds [parameterized modules](docs/modules.md#parameterized-modules).
-The [switch example](examples/modules/switch.jhp) proves one law for
-both colors and booleans. Run `jihoop check --watch examples/modules/switch.jhp`
-on Linux to [check your edits](docs/compiler.md#check-sessions) as you save.
-
-Use `import std.io` for `io.println`, or `import std` for `std.io.println`.
-Inside a block, `open std.io` brings `println` into scope.
-The [libraries](lib/README.md) include [child processes and paths](docs/targets.md#native-processes-and-paths),
-threads, atomic operations and raw terminal I/O on Linux, macOS and Windows. See the [release notes](docs/releases.md)
-for examples and upgrade instructions.
+[write your own entry point](examples/native/start.jhp). Run
+`out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
 
 ## Get the compiler
+
+These downloads track `main`. For the exercises and syntax in this
+checkout, use [the local build](#start-here) until it reaches `main`.
 
 On **Linux x86-64 or AArch64**, install the compiler, proof checker,
 libraries and manual together. The [installer](https://jihoop-lang.github.io/jihoop/install.sh)
@@ -435,6 +380,22 @@ out/jihoop prove examples/separation.jsl -o out/example.jpc
 out/jproof out/example.jpc examples/separation.jsl
 ```
 
+### Replay a proof independently
+
+Read about [cubical replay with jproof](docs/kernel.md#independent-cubical-replay).
+Try the [stable sort example](https://jihoop-lang.github.io/jihoop/?example=verified_agreement#playground)
+to see why sorting and searching in one call finds the same occurrences
+as two separate calls. From this checkout, run the example and check
+its four theorems against a separate list of goals.
+
+```sh
+jbuild build jproof
+out/jihoop run examples/verified_agreement.jhp
+out/jihoop check --cubical-proof out/sort.jcube examples/verified_agreement.jhp
+out/jihoop check --cubical-goals out/sort.jgoals examples/verified_agreement.jhp
+out/jproof out/sort.jcube out/sort.jgoals
+```
+
 ## Related projects
 
 [Jihoop Script](https://github.com/jihoop-lang/jihoop-script) has its
@@ -501,9 +462,10 @@ See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 This is an experimental compiler. Memory management is explicit, pointers
 are unchecked, and the language has no garbage collector or ownership
-checker. Templates accept multiple type parameters and named compile-time
-callbacks. There is no implicit closure allocation, general type inference
-across functions or external object linker. The syntax and ABI may change.
+checker. Templates accept multiple type parameters and compile-time callbacks.
+Expression functions can infer parameter and result types at each call.
+Anonymous functions cannot capture local variables. There is no external
+object linker. The syntax and ABI may change.
 
 Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
 or [documentation index](docs/README.md). The code is distributed under

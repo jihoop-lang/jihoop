@@ -184,7 +184,7 @@ function lessons(dir, file) {
 
 const outputs = {
   'c.md': ['42 ms'],
-  'start.md': ['green', 'red -> green -> amber -> red'],
+  'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
   'language.md': ['42', '45', '36 2.25', '42', '[1, 4, 9]\n[2, 5, 10]', '14\n2\n36', '42', '52', '21.0 42.0 63.0 84.0', 'score = -42', '42', 'none one many', '42', '42', '42', '42'],
   'api.md': ['42', 'yes'],
   'modules.md': ['42', '3\n42', 'red\non'],
@@ -216,8 +216,8 @@ for (const file of readdirSync('docs').filter(name => name.endsWith('.md'))) {
   }
   assert.deepEqual(actual, outputs[file] || [], file)
 }
-const proof = lessons('docs/', 'start.md')[1]
-const unfinished = await compile({...proof, source: proof.source.replace('    refl', '')})
+const proof = lessons('docs/', 'start.md').find(b => b.mode === 'check')
+const unfinished = await compile({...proof, source: proof.source.replace('by decide', 'by ?')})
 assert.ok(unfinished.error)
 assert.match(unfinished.output, /unsolved goal/)
 const excessive = await compile({source: 'import "@std/io.jhp" *\nfn main() { while true { println("a lot of output") } }'})

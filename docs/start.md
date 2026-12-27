@@ -1,126 +1,113 @@
 # Your first program and proof
 
-A traffic light should return to its starting color after three changes.
-We'll run one transition, check that rule for every starting color, then
-use the checked function in a program.
+What will this line print? On the web, choose **Run** or press Ctrl+Enter
+or Cmd+Enter. The compiler runs in your browser.
 
-On the web, edit a block and choose **Run** or **Check**. The compiler
-runs in your browser. Use Ctrl+Enter or Cmd+Enter to try a change and the
-reset button to restore the example. Each block is a complete file.
+```jihoop run
+println(6 * 7)
+```
+
+Once you see `42`, change `*` to `+` and try again. `println` evaluates
+the expression in parentheses and prints the answer on its own line.
+Each example is independent. Reset restores the original code.
 
 ## Change the light
 
-What comes after red? Run this program, then change `tick(Red)` to
+What comes after red? Run the example, then change `tick(Red)` to
 `tick(Amber)` on the last line.
 
 ```jihoop run
-import "@std/io.jhp" { println }
-
 type Light = Red | Green | Amber
 
-def tick(x: Light) -> Light {
-    match x { Red => Green, Green => Amber, Amber => Red }
+def tick(x: Light) = match x {
+    Red => Green,
+    Green => Amber,
+    Amber => Red
 }
 
-fn name(x: Light) -> *u8 {
-    match x { Red => "red", Green => "green", Amber => "amber" }
-}
-
-fn main() { println(name(tick(Red))) }
+println(tick(Red))
 ```
 
-The original prints `green`. The edit prints `red`. The type `Light`
-lists every possible value. Both matches cover all three cases. The
-`fn` declarations handle output. We wrote `tick` with `def` so it can
-also be evaluated while checking a proof.
+The original prints `Green`. The edit prints `Red`.
+
+- `type Light` lists the three possible colors.
+- `tick` takes one color and returns the next. In `match`, find the input
+  on the left and follow the arrow to the result.
+- We used `def` so the checker can also evaluate `tick` inside proofs.
 
 ## Check every starting color
 
-Starting at `Red`, three calls to `tick` complete one cycle.
-
-This trace covers one starting color. We want the following rule for
-every light $x$.
+From red we pass through green and amber, then return to red.
+Does this work for every starting color $x$?
 
 $$
 \forall x : \mathrm{Light},\qquad
 \operatorname{tick}^{3}(x) = x
 $$
 
-In jihoop, `Path(Light, a, b)` expresses an equality between two lights.
-The first expression below applies `tick` three times. The second is
-the original light.
+`Path(a, b)` says that `a` and `b` are equal. The left side applies
+`tick` three times. The right side is the starting color. Choose **Check**.
+Here `by decide` checks all three possible starting colors.
 
 ```jihoop check
 type Light = Red | Green | Amber
 
-def tick(x: Light) -> Light {
-    match x { Red => Green, Green => Amber, Amber => Red }
+def tick(x: Light) = match x {
+    Red => Green,
+    Green => Amber,
+    Amber => Red
 }
 
-theorem threeTicks : (x: Light) ->
-    Path(Light, tick(tick(tick(x))), x) by {
-    intro x
-    cases x
-    refl
-}
+theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
 ```
 
-Choose **Check**. There is no `main` here. The compiler checks the
-theorem without running a program.
+Two experiments show what the checker does.
 
-- `intro x` gives a name to the starting color.
-- `cases x` checks the remaining steps for red, green and amber.
-- `refl` succeeds when the two ends compute to the same value.
-
-Try changing `Amber => Red` to `Amber => Green`. Starting at red now
-gives red, green, amber, green. The compiler rejects the proof. Reset
-the code and try removing just `refl` to see an unfinished goal.
+1. Change `Amber => Red` to `Amber => Green`. The checker gives a
+   counterexample, `x : Light = Amber`. From amber you end up at green
+   after three changes. Look for `left = Green, right = Amber`.
+2. Reset and replace `by decide` with `by ?`. The question mark shows
+   the goal you still need to prove. Try the suggested `decide` to finish.
 
 ## Run the checked transition
 
-For a small finite domain, `decide` can check all the cases. This time
-the program and the theorem use the very same `tick`.
+Now check the theorem and run `tick` in the same file. `var` names a
+value you can change. The range `0..3` contains 0, 1 and 2, so the two
+lines inside `for` run three times.
 
 ```jihoop run
-import "@std/io.jhp" { print, println }
-
 type Light = Red | Green | Amber
 
-def tick(x: Light) -> Light {
-    match x { Red => Green, Green => Amber, Amber => Red }
+def tick(x: Light) = match x {
+    Red => Green,
+    Green => Amber,
+    Amber => Red
 }
 
-theorem threeTicks : (x: Light) ->
-    Path(Light, tick(tick(tick(x))), x) by { decide }
+theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
 
-fn name(x: Light) -> *u8 {
-    match x { Red => "red", Green => "green", Amber => "amber" }
+var light = Red
+print(light)
+for i in 0..3 {
+    light = tick(light)
+    print(" ->", light)
 }
-
-fn main() {
-    var x = Red
-    print(name(x))
-    var n = 0
-    while n < 3 {
-        x = tick(x)
-        print(" -> ")
-        print(name(x))
-        n += 1
-    }
-    println("")
-}
+println()
 ```
 
-You'll see `red -> green -> amber -> red`. Change the initial value of
-`x` and compare the first and last colors. If you change the loop bound
-to two, the program still compiles. The theorem is about three calls to
-`tick`. It makes no claim about how many calls the loop performs.
+You'll see `Red -> Green -> Amber -> Red`. Try `var light = Green`.
+The first and last colors still match. Now shorten `0..3` to `0..2`.
+The colors differ and the proof still passes. The theorem guarantees
+the result of three calls to `tick`. The loop controls how many calls
+you actually make.
 
 ## Work locally
 
-[Install jihoop on Linux](https://jihoop-lang.github.io/jihoop/#install) or
-get a [macOS or Windows build](targets.md#macos-and-windows).
-Save the final block as `light.jhp` in an empty directory.
+For this source version, [build on Linux](bootstrap.md) and try
+`out/jihoop learn` for interactive practice. The commands below assume
+`jihoop` is on `PATH`. Use `out/jihoop` in a checkout.
+Save [the last example](../examples/learn/light.jhp) as `light.jhp`
+in an empty directory.
 
 ```sh
 jihoop check light.jhp

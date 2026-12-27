@@ -1,9 +1,8 @@
 # jihoop documentation
 
-[Start with a traffic light](start.md). Write a program, change a transition
-and ask the compiler to check that three ticks bring you back to the start.
-The examples run in your browser. You can also [install jihoop](https://jihoop-lang.github.io/jihoop/#install)
-and follow along in a terminal.
+Start with `jihoop learn` for six short exercises in your terminal.
+Try `jihoop learn --ko` for Korean. In your browser, try
+[your first program and proof](start.md) with a traffic light.
 
 Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
 or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).

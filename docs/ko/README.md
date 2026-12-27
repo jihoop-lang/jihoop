@@ -1,10 +1,8 @@
 # jihoop 문서
 
-[신호등 예제로 시작해 보세요](start.md). 프로그램을 작성하고 신호가
-바뀌는 순서를 고친 뒤, 세 번 바꾸면 처음 색으로 돌아온다는 주장을
-컴파일러로 확인합니다. 웹에서는 브라우저에서 직접 실행할 수 있고
-[jihoop을 설치](https://jihoop-lang.github.io/jihoop/#install)하면
-터미널에서도 따라 할 수 있습니다.
+터미널에서 `jihoop learn --ko`를 실행하면 한 줄씩 고쳐 보는 실습이
+시작됩니다. 브라우저에서 바로 [첫 프로그램과 증명](start.md)을 열어
+신호등의 규칙을 확인해 봐도 좋아요.
 
 `jihoop doc`은 목차를 보여 주고 `jihoop doc start`는 첫 수업을 엽니다.
 `jihoop search 검색어`로 [문서를 검색](compiler.md#터미널에서-문서-읽기)할 수 있습니다.

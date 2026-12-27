@@ -1,127 +1,111 @@
 # 첫 프로그램과 증명
 
-신호등의 색을 세 번 바꾸면 처음 색으로 돌아올까요? 먼저 한 번 바꿔 보고,
-어떤 색에서 출발해도 규칙이 성립하는지 증명해 봅시다. 마지막으로 증명에
-사용한 함수를 그대로 프로그램에서 실행합니다.
+첫 줄을 실행하면 뭐가 나올까요? 웹에서는 **실행**을 누르거나
+Ctrl+Enter 또는 Cmd+Enter를 누르세요. 코드가 브라우저 안에서 실행됩니다.
 
-웹에서는 코드를 고치고 **실행** 또는 **검사**를 누르세요. 컴파일러가
-브라우저 안에서 동작합니다. Ctrl+Enter나 Cmd+Enter를 눌러도 됩니다.
-초기화 버튼을 누르면 원래 코드로 돌아갑니다. 각 예제는 파일 하나로
-완결됩니다.
+```jihoop run
+println(6 * 7)
+```
+
+`42`가 나오면 `*`를 `+`로 바꿔서 다시 실행해 보세요.
+`println`은 괄호 안의 값을 계산해서 한 줄로 보여 줍니다.
+예제마다 코드를 따로 고칠 수 있고 초기화 버튼으로 되돌릴 수 있어요.
 
 ## 신호등 바꾸기
 
-빨간불 다음에는 어떤 색이 나올까요? 예제를 실행해 보고 마지막 줄의
+빨간불 다음에는 어떤 색이 올까요? 코드를 실행한 뒤 마지막 줄의
 `tick(Red)`를 `tick(Amber)`로 바꿔 보세요.
 
 ```jihoop run
-import "@std/io.jhp" { println }
-
 type Light = Red | Green | Amber
 
-def tick(x: Light) -> Light {
-    match x { Red => Green, Green => Amber, Amber => Red }
+def tick(x: Light) = match x {
+    Red => Green,
+    Green => Amber,
+    Amber => Red
 }
 
-fn name(x: Light) -> *u8 {
-    match x { Red => "red", Green => "green", Amber => "amber" }
-}
-
-fn main() { println(name(tick(Red))) }
+println(tick(Red))
 ```
 
-처음에는 `green`이, 바꾼 뒤에는 `red`가 출력됩니다.
-`Light` 타입에는 신호등이 가질 수 있는 값이 모두 나열되어 있습니다.
-두 `match` 식 모두 세 경우를 빠짐없이 다룹니다. 출력은 `fn`으로 선언한
-함수가 맡습니다. `tick`은 증명을 검사하는 도중에도 계산할 수 있게
-`def`로 선언했습니다.
+처음에는 `Green`, 바꾼 뒤에는 `Red`가 나옵니다.
+
+- `type Light`는 신호등에 올 수 있는 색을 세 가지로 한정합니다.
+- `tick`은 색 하나를 받아 다음 색을 돌려줍니다. `match`에서
+  입력과 일치하는 줄을 찾아 화살표 오른쪽의 값을 고릅니다.
+- `def`로 정의한 `tick`은 증명을 검사하는 동안에도 계산할 수 있습니다.
 
 ## 모든 출발 색에서 확인하기
 
-`Red`에서 시작해 `tick`을 세 번 적용하면 한 바퀴를 돕니다.
-
-여기서는 빨간불에서 출발했습니다. 우리가 확인할 규칙은 모든 출발 색 $x$에
-대해 성립해야 합니다.
+빨강에서 출발하면 초록, 주황을 거쳐 다시 빨강입니다.
+어떤 색 $x$에서 출발해도 세 번 뒤에 같은 색으로 돌아올까요?
 
 $$
 \forall x : \mathrm{Light},\qquad
 \operatorname{tick}^{3}(x) = x
 $$
 
-jihoop에서 `Path(Light, a, b)`는 두 색 `a`와 `b`가 같다는 명제입니다.
-아래 경로의 한쪽 끝은 `tick`을 세 번 적용한 값이고 반대쪽 끝은 처음 색입니다.
+`Path(a, b)`는 `a`와 `b`가 같다는 주장입니다. 아래 정리의 왼쪽은
+`tick`을 세 번 적용한 결과이고 오른쪽은 처음 색입니다.
+**검사**를 누르면 `by decide`가 출발 색 세 가지를 모두 확인합니다.
 
 ```jihoop check
 type Light = Red | Green | Amber
 
-def tick(x: Light) -> Light {
-    match x { Red => Green, Green => Amber, Amber => Red }
+def tick(x: Light) = match x {
+    Red => Green,
+    Green => Amber,
+    Amber => Red
 }
 
-theorem threeTicks : (x: Light) ->
-    Path(Light, tick(tick(tick(x))), x) by {
-    intro x
-    cases x
-    refl
-}
+theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
 ```
 
-**검사**를 눌러 보세요. 이 파일에는 `main`이 없습니다. 컴파일러는
-프로그램을 실행하지 않고도 정리를 검사합니다.
+직접 틀려 보면 검사기가 무엇을 하는지 알 수 있어요.
 
-- `intro x`로 처음 색에 이름을 붙입니다.
-- `cases x`로 빨강, 초록, 주황 각각에 대해 나머지 단계를 검사합니다.
-- `refl`은 양 끝을 계산한 결과가 같을 때 성공합니다.
-
-`Amber => Red`를 `Amber => Green`으로 바꿔 보세요. 빨강에서 출발하면
-초록, 주황을 거쳐 다시 초록이 됩니다. 이제 컴파일러가 증명을 거절합니다.
-코드를 초기화하고 `refl`만 지우면 아직 증명하지 않은 목표를 볼 수 있습니다.
+1. `Amber => Red`를 `Amber => Green`으로 바꾸고 검사해 보세요.
+   `x : Light = Amber`가 반례입니다. 주황에서 출발하면 세 번 뒤에
+   초록이 되죠. 오류 메시지에서 `left = Green, right = Amber`를 찾아보세요.
+2. 초기화한 다음 `by decide`를 `by ?`로 바꿔 보세요. `?`는 아직 풀지
+   못한 목표를 보여 줍니다. 제안에 따라 `decide`를 써서 완성하세요.
 
 ## 증명한 함수 실행하기
 
-입력의 경우가 유한하고 적을 때는 `decide`로 전부 확인할 수 있습니다.
-이번에는 정리와 프로그램이 같은 `tick`을 사용합니다.
+이제 같은 파일에서 정리를 검사하고 `tick`을 실행합니다.
+`var`는 바꿀 수 있는 값입니다. `0..3`은 0, 1, 2이므로
+`for` 안의 두 줄은 세 번 실행됩니다.
 
 ```jihoop run
-import "@std/io.jhp" { print, println }
-
 type Light = Red | Green | Amber
 
-def tick(x: Light) -> Light {
-    match x { Red => Green, Green => Amber, Amber => Red }
+def tick(x: Light) = match x {
+    Red => Green,
+    Green => Amber,
+    Amber => Red
 }
 
-theorem threeTicks : (x: Light) ->
-    Path(Light, tick(tick(tick(x))), x) by { decide }
+theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
 
-fn name(x: Light) -> *u8 {
-    match x { Red => "red", Green => "green", Amber => "amber" }
+var light = Red
+print(light)
+for i in 0..3 {
+    light = tick(light)
+    print(" ->", light)
 }
-
-fn main() {
-    var x = Red
-    print(name(x))
-    var n = 0
-    while n < 3 {
-        x = tick(x)
-        print(" -> ")
-        print(name(x))
-        n += 1
-    }
-    println("")
-}
+println()
 ```
 
-`red -> green -> amber -> red`가 출력됩니다. `x`의 초깃값을 바꾸고
-처음과 마지막 색을 비교해 보세요. 반복 횟수를 두 번으로 줄여도 컴파일은
-성공합니다. 정리가 보장하는 것은 `tick`을 **세 번** 호출한 결과입니다.
-실제 반복문이 몇 번 호출할지는 이 정리의 범위 밖입니다.
+`Red -> Green -> Amber -> Red`가 나옵니다. `var light = Green`으로
+바꿔도 처음과 마지막 색이 같죠. 이번에는 `0..3`을 `0..2`로 줄여 보세요.
+색이 달라도 검사는 통과합니다. 정리가 보장하는 것은 `tick`을 세 번
+호출한 결과입니다. 실제로 몇 번 호출할지는 반복문이 정합니다.
 
 ## 내 컴퓨터에서 실행하기
 
-[리눅스 설치 프로그램](https://jihoop-lang.github.io/jihoop/#install)이나
-[macOS와 Windows 빌드](targets.md#macos와-windows)로 jihoop을 설치하고
-마지막 예제를 빈 디렉터리에 `light.jhp`라는 이름으로 저장하세요.
+이 소스 버전을 내려받았다면 [리눅스에서 빌드](bootstrap.md)한 뒤
+`out/jihoop learn --ko`로 실습할 수 있습니다. 아래 명령은 `jihoop`이
+`PATH`에 있다고 가정합니다. 저장소에서는 `jihoop` 대신 `out/jihoop`을 쓰세요.
+[마지막 예제](../../examples/learn/light.jhp)를 빈 디렉터리에 `light.jhp`로 저장하세요.
 
 ```sh
 jihoop check light.jhp
