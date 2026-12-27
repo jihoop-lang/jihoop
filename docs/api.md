@@ -197,6 +197,19 @@ to `json.as_int` for an `Option(i64)` or to `json.as_string` for an
 point or exponent. A string borrows the decoded bytes, including zero
 bytes. `json.encode_string(mem, s)` quotes and escapes them for output.
 
+Use `json.as_f64(value)` for measurements written as integers, fractions
+or numbers with exponents. It returns `Some` with the nearest `f64`,
+including signed zero, or `None` on overflow or a type mismatch. Use
+`as_int` for exact integer identifiers that may exceed 53 bits.
+
+`json.at(items, 0)` returns the first array element. A negative index,
+an absent element or a non-array gives a null pointer. A JSON `null`
+element has a node whose kind is `json.NIL`. Each lookup walks from the
+start. Use `for item in json.children(items)` for a single pass over an
+array or object. Object members keep their input order and any repeated
+keys. Read the name with `str(item.key)`. Missing values and scalars
+yield no children. See the [city averages](../examples/script/averages.jhp).
+
 ## Numbers, bytes and native code
 
 - [`std.number`](../lib/std/number.jhp) formats `f32`, `f64` and `u64`.

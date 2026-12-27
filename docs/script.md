@@ -45,6 +45,16 @@ jihoop examples/script/sales.jhp --top 1 --json
 printf 'product,quantity,price\nbook,3,200\n' | jihoop examples/script/sales.jhp -
 ```
 
+The [city averages example](../examples/script/averages.jhp) takes a file,
+`-` or the built-in sample in the same way. Each city has an array of
+readings. It skips `null` and reports `null` for a city without a number.
+Invalid readings stop the report before it writes anything to stdout.
+This command prints `{"서울":19.75,"제주":null}`.
+
+```sh
+printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/averages.jhp -
+```
+
 The [sales report](../examples/script/sales.jhp) adds up sales by product.
 It accepts multiple CSV files with `product`, `quantity` and `price` columns.
 `--top` limits the rows displayed. The total includes every product.

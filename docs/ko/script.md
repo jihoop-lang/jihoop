@@ -45,6 +45,16 @@ jihoop examples/script/sales.jhp --top 1 --json
 printf 'product,quantity,price\nbook,3,200\n' | jihoop examples/script/sales.jhp -
 ```
 
+[도시별 평균 예제](../../examples/script/averages.jhp)도 파일, `-` 또는
+내장 데이터를 사용합니다. 도시마다 측정값 배열을 하나씩 받습니다. 평균을
+계산할 때 `null`은 건너뛰고 숫자가 하나도 없는 도시는 `null`을 출력합니다.
+측정값이 잘못되면 결과를 출력하기 전에 중단합니다. 다음 명령은
+`{"서울":19.75,"제주":null}`을 출력합니다.
+
+```sh
+printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/averages.jhp -
+```
+
 [매출 예제](../../examples/script/sales.jhp)는 `product`, `quantity`,
 `price` 열이 있는 CSV 파일을 여러 개 읽어 상품별 매출을 집계합니다.
 `--top`으로 표시할 행 수를 제한해도 합계에는 모든 상품이 포함됩니다.
