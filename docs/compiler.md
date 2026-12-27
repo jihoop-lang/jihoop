@@ -353,6 +353,24 @@ default, positions count UTF-16 code units. During initialization the server
 chooses the first supported entry in `general.positionEncodings`. For example,
 `🌱` takes four units in `utf-8`, two in `utf-16` and one in `utf-32`.
 
+| Editor action | LSP message |
+| --- | --- |
+| [Receive diagnostics](#diagnostics-and-unsaved-changes) | `textDocument/publishDiagnostics` |
+| [Find a declaration](#go-to-type-definition) | `textDocument/definition` |
+| [Open the type of a value](#go-to-type-definition) | `textDocument/typeDefinition` |
+| [Explore callers and callees](#call-hierarchy) | `textDocument/prepareCallHierarchy` |
+| [Color names by role](#semantic-highlighting) | `textDocument/semanticTokens/full` |
+| [Fix an error or add an import](#quick-fixes) | `textDocument/codeAction` |
+| [Check the current argument](#signature-help) | `textDocument/signatureHelp` |
+| [Show inferred types inline](#inlay-hints) | `textDocument/inlayHint` |
+| [Complete a name or field](#completion-in-expressions) | `textDocument/completion` |
+| [Inspect the type of a call](#generic-calls) | `textDocument/hover` |
+| [Find uses of a name](#references-and-rename) | `textDocument/references` |
+| [Rename a symbol](#references-and-rename) | `textDocument/rename` |
+| [Format the document](#format-source) | `textDocument/formatting` |
+
+### Diagnostics and unsaved changes
+
 Try opening `examples/modules/main.jhp` and jumping from an imported name to
 its definition. Change a name without saving to see the first compiler error.
 Undo the edit to clear it. Checks use unsaved buffers and the project's
@@ -368,6 +386,8 @@ If an editor sends a newer version with identical text, the server republishes
 diagnostics for that version without rechecking files that import it. Saving
 the document or notifying the server of file changes still triggers a check.
 
+### Go to type definition
+
 In [the reader example](../examples/modules/reader.jhp), place the cursor
 on `a` in `Counting.sum(&a)` and choose **Go to Type Definition**. This opens
 `Counter.Cursor`. Try `b` in `Fixed.sum(&b)` to find `Repeat.Cursor`.
@@ -378,6 +398,8 @@ field or call result to its record, union or sum type, including through
 pointers and import aliases. For a generic value, the server follows the
 declaration shared by the checked calls. It returns no location for
 built-in types, unresolved values or calls that disagree on the declaration.
+
+### Call hierarchy
 
 In [the modules example](../examples/modules/main.jhp), open **Call Hierarchy**
 on `main` and choose **Outgoing Calls**. Select `print_int` to see both call
@@ -394,10 +416,16 @@ Clients send `textDocument/prepareCallHierarchy` on a declaration or call,
 then pass the returned item to `callHierarchy/incomingCalls` or
 `callHierarchy/outgoingCalls`.
 
+### Semantic highlighting
+
 Enable **semantic highlighting** in the editor. In `println(f"Score {score}")`,
 `score` keeps its variable color inside the string. A theme can distinguish
 read-only bindings such as `let score = 42` from a mutable `var score = 42`.
 It can also distinguish a parameter from a field with the same name.
+
+If colors are missing, check `semanticTokensProvider.legend` in the
+`initialize` response. The client needs to support the `relative` format
+and share at least one token type with the server.
 
 The server supports `textDocument/semanticTokens/full` and
 `textDocument/semanticTokens/range` with relative positions in the negotiated
@@ -405,6 +433,8 @@ encoding. It splits multiline comments and raw strings into one token per
 nonempty line. Requests use the current buffer and checked names from its
 imports. If a check fails, the server still highlights complete literals,
 comments, reserved words and names resolved before the error.
+
+### Quick fixes
 
 Place the cursor on an underlined `scroe` and open **Quick Fix** in your
 editor to change it to `score`. For `.jhp` files this also works on names
@@ -424,6 +454,8 @@ In a proof, hover over [`?`](tactics.md#ask-for-the-next-proof-step) to
 inspect the current goal. Open **Quick Fix** on the same token to see a
 tactic if replacing `?` makes the whole file pass a fresh check.
 
+### Signature help
+
 Type `println(` on the first line to see signature help. Hover over `print`
 or `println` to see how they separate values and handle newlines. If you
 declare or import your own function, the editor shows its signature.
@@ -432,6 +464,8 @@ If you type `mem |> format(`, the pipe already supplies the arena.
 
 In a file with top-level statements, completion and navigation use the
 names you wrote. The generated `main` stays out of the symbol list.
+
+### Inlay hints
 
 Enable **Inlay Hints** in your editor to see inferred types beside names.
 For example, `let scores = [20, 22]` shows `: [2]i64` after `scores`.
@@ -444,6 +478,8 @@ In a generic function, a hint appears only when the checked calls agree
 on that binding's type. If the function lives in a library, open a file
 that calls it. With both `square(6)` and `square(1.5)`, hover over each
 call to see its own type.
+
+### Completion in expressions
 
 In `println(f"total={add(20, 22)}")`, place the cursor before `22` to see
 the second parameter of `add`. Completion and signature help also work
@@ -470,6 +506,8 @@ nested records. If `rows[0].point` is a `Point`, type `rows[0].point.` to
 see the fields of `Point` that are visible here. The same works after
 `make_point().`. Choosing a completion in the middle of a field name
 replaces the whole name.
+
+### Generic calls
 
 Try calling the same function with two number types.
 
@@ -507,6 +545,8 @@ Inside a `for`, the loop variable appears after the collection or range.
 In proofs, hover over a parameter to see its written type. For
 `def flip(b: Bool) = !b`, hover shows the declaration up to `=`.
 
+### References and rename
+
 Hover shows declarations, inferred local types and proof goals at tactics.
 Hover over a box or Glue operator to see its checked face diagram.
 The server also provides completion, call signatures, symbols, references,
@@ -538,6 +578,9 @@ Completion matches the exact spelling you type. You can rename `square` to
 `area` across open files. The new name must be a valid identifier of up to
 256 UTF-8 bytes. Both programs and [scripts](script.md) use `.jhp`.
 Opening a legacy `.jhps` file gives a migration diagnostic.
+
+### Session limits
+
 A session holds up to 128 open documents,
 16 MiB per document and 32 MiB of open text in total. Each check has a
 15-second timeout. The WASI build has no stdio server.

@@ -349,6 +349,24 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 `general.positionEncodings` 목록에서 서버가 지원하는 첫 번째 인코딩을 선택합니다.
 예를 들어 `🌱`은 `utf-8`에서 네 단위, `utf-16`에서 두 단위, `utf-32`에서 한 단위입니다.
 
+| 편집기 작업 | LSP 메시지 |
+| --- | --- |
+| [진단 받기](#진단과-저장-전-변경-사항) | `textDocument/publishDiagnostics` |
+| [선언 찾기](#타입-정의로-이동) | `textDocument/definition` |
+| [값의 타입 정의 열기](#타입-정의로-이동) | `textDocument/typeDefinition` |
+| [호출 관계 따라가기](#호출-계층-구조) | `textDocument/prepareCallHierarchy` |
+| [이름의 역할에 따라 색 입히기](#의미-기반-구문-강조) | `textDocument/semanticTokens/full` |
+| [오류 수정과 모듈 가져오기](#빠른-수정) | `textDocument/codeAction` |
+| [현재 인수 확인](#호출-도움말) | `textDocument/signatureHelp` |
+| [추론한 타입을 이름 옆에 표시](#인레이-힌트) | `textDocument/inlayHint` |
+| [이름과 필드 자동 완성](#식-안에서-자동-완성) | `textDocument/completion` |
+| [호출별 타입 확인](#제네릭-함수-호출) | `textDocument/hover` |
+| [사용처 찾기](#참조-찾기와-이름-변경) | `textDocument/references` |
+| [이름 바꾸기](#참조-찾기와-이름-변경) | `textDocument/rename` |
+| [문서 서식 정리](#소스-서식-정리) | `textDocument/formatting` |
+
+### 진단과 저장 전 변경 사항
+
 `examples/modules/main.jhp`에서 가져온 이름의 정의로 이동해 보세요. 저장하지 않고
 이름을 바꾸면 컴파일러가 처음 발견한 오류가 표시됩니다. 변경을 취소하면 오류가
 사라집니다. 검사에는 편집 중인 버퍼와 로컬에 있는 의존성을 사용합니다. 필요한
@@ -363,6 +381,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 보냅니다. 이때 해당 파일을 가져오는 파일은 다시 검사하지 않습니다. 문서를
 저장하거나 편집기가 파일 변경을 알리면 다시 검사합니다.
 
+### 타입 정의로 이동
+
 [Reader 예제](../../examples/modules/reader.jhp)에서 `Counting.sum(&a)`의
 `a`에 커서를 놓고 **타입 정의로 이동(Go to Type Definition)**을 선택하면
 `Counter.Cursor` 선언으로 이동합니다. `Fixed.sum(&b)`의 `b`에서는
@@ -374,6 +394,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 가리키는 타입과 별칭으로 가져온 타입도 찾습니다. 제네릭 함수에서는 검사한
 호출들이 공통으로 가리키는 선언을 보여 줍니다. 내장 타입이거나 타입을 아직
 알 수 없거나 호출마다 선언이 다르면 이동할 위치를 반환하지 않습니다.
+
+### 호출 계층 구조
 
 [모듈 예제](../../examples/modules/main.jhp)의 `main`에서 **호출 계층 구조
 (Call Hierarchy)**를 열고 **호출하는 함수(Outgoing Calls)**를 선택해 보세요.
@@ -390,16 +412,24 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 요청한 뒤 반환된 항목을 `callHierarchy/incomingCalls`나
 `callHierarchy/outgoingCalls`에 전달합니다.
 
+### 의미 기반 구문 강조
+
 편집기에서 **의미 기반 구문 강조(semantic highlighting)**를 켜 보세요.
 `println(f"점수 {score}")`에서 `score`는 문자열 안에서도 변수 색으로 표시됩니다.
 테마에 따라 읽기 전용인 `let score = 42`와 값을 바꿀 수 있는 `var score = 42`의
 색이 다를 수 있습니다. 이름이 같은 매개변수와 필드도 구별할 수 있습니다.
+
+색이 보이지 않으면 초기화 응답의 `semanticTokensProvider.legend`를 확인하세요.
+편집기가 지원하는 형식에 `relative`가 있고 서버와 공통으로 지원하는 토큰 종류가
+하나 이상이어야 합니다.
 
 서버는 `textDocument/semanticTokens/full`과 `textDocument/semanticTokens/range`를
 지원하며, 초기화할 때 선택한 인코딩으로 상대 위치를 계산합니다. 여러 줄에 걸친
 주석과 백틱 문자열은 빈 줄을 건너뛰고 한 줄씩 나누어 표시합니다. 저장하지 않은
 변경 사항과 가져온 모듈의 이름도 반영합니다. 검사에 실패해도 완성된 리터럴과
 주석, 예약어, 오류가 나기 전에 확인한 이름은 강조할 수 있습니다.
+
+### 빠른 수정
 
 밑줄이 그어진 `scroe`에 커서를 놓고 편집기에서 **빠른 수정**을 열어 `score`로
 바꿔 보세요. `.jhp` 파일에서는 증명에 쓰인 이름의 오타나 스칼라 값을 비교할 때 쓴
@@ -419,6 +449,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 목표를 볼 수 있습니다. 같은 자리에서 **빠른 수정**을 열어 보세요. `?`를
 전술로 바꾼 뒤 파일 전체가 검사를 통과할 때만 수정안이 표시됩니다.
 
+### 호출 도움말
+
 첫 줄에 `println(`을 입력해 호출 도움말을 확인해 보세요. `print`나 `println`에
 마우스를 올리면 여러 값을 구분하는 방법과 줄바꿈 여부를 볼 수 있습니다. 같은 이름의
 함수를 직접 선언하거나 가져왔다면 해당 함수의 시그니처를 보여 줍니다.
@@ -427,6 +459,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 
 최상위 문장에서도 작성한 이름으로 자동 완성과 정의 이동을 쓸 수 있습니다.
 컴파일러가 만든 `main`은 심벌 목록에 표시하지 않습니다.
+
+### 인레이 힌트
 
 편집기에서 **인레이 힌트(Inlay Hints)**를 켜면 이름 옆에 추론한 타입이
 보입니다. 예를 들어 `let 점수 = [20, 22]`를 쓰면 `점수` 뒤에 `: [2]i64`가
@@ -439,6 +473,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 표시됩니다. 라이브러리 함수라면 그 함수를 호출하는 파일도 열어 두세요.
 `square(6)`과 `square(1.5)`처럼 타입이 다르면 각 호출에 마우스를 올려
 타입을 확인할 수 있습니다.
+
+### 식 안에서 자동 완성
 
 `println(f"합계={add(20, 22)}")`에서 `22` 앞에 커서를 놓으면 `add`의 두 번째
 매개변수가 표시됩니다. 중괄호 안의 식을 작성하는 중에도 자동 완성과 호출 도움말을
@@ -464,6 +500,8 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 현재 위치에서 접근 가능한 `Point`의 필드를 확인하세요. `make_point().` 뒤에서도
 같은 방법을 쓸 수 있습니다. 필드 이름 중간에서 자동 완성을 선택하면 이름 전체를
 바꿉니다.
+
+### 제네릭 함수 호출
 
 같은 함수에 정수와 실수를 차례로 넣어 보세요.
 
@@ -501,6 +539,8 @@ println(square(6), square(1.5))
 `def flip(b: Bool) = !b`에서는 함수 이름에 마우스를 올리면 `=` 앞의 선언이
 보입니다.
 
+### 참조 찾기와 이름 변경
+
 이름 위에 마우스를 올리면 선언과 추론한 지역 변수 타입을, 전술 위에서는 증명 목표를
 볼 수 있습니다. 상자나 Glue 연산 위에 마우스를 올리면 검사한 면 조건을 표로
 보여 줍니다. 자동 완성, 호출 시그니처, 심벌 목록, 참조 찾기, 문서 내 강조,
@@ -529,7 +569,11 @@ println(square(6), square(1.5))
 한꺼번에 바꿀 수도 있습니다. 새 이름은 UTF-8로 256바이트 이하인 올바른 식별자여야
 합니다. `jihoop lsp`는 일반 프로그램과 [스크립트](script.md)에 같은
 `.jhp` 문법을 사용합니다. 이전 `.jhps` 파일에는 이전 방법을 안내하는
-진단을 표시합니다. 세션당 최대 128개 문서를 열 수 있고 문서 하나는 16 MiB,
+진단을 표시합니다.
+
+### 세션 제한
+
+세션당 최대 128개 문서를 열 수 있고 문서 하나는 16 MiB,
 열린 문서 합계는 32 MiB까지입니다. 검사 한 번의 제한 시간은 15초입니다.
 WASI 빌드에서는 언어 서버를 실행할 수 없습니다.
 
