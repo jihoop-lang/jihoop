@@ -15,8 +15,10 @@ fn argument(c: *Compiler, t: *Token, v: *Value) -> *Arg {
 
 fn ends_expression(end: *Token) -> bool {
     let t = end.next
-    return t == null || t.kind == TK_EOF || !same_line(end, t) ||
-        spelled(t, ")") || spelled(t, ",") || spelled(t, "}") || spelled(t, ";") || spelled(t, "]")
+    if t == null || t.kind == TK_EOF || !same_line(end, t) { return true }
+    if t.kind != TK_PUNCT { return false }
+    let ch = t.text[0]
+    ch == ')' || ch == ',' || ch == '}' || ch == ';' || ch == ']'
 }
 
 // Only the final names can be callbacks. Keep one token per parameter,
@@ -572,31 +574,42 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
     return null
 }
 
+// Both a reference and a pattern can have a qualified name followed by
+// one argument list. The delimiter links skip that list in constant time.
+fn named_operand_end(start: *Token) -> *Token {
+    var t = start
+    while t.next.kind == TK_PUNCT && t.next.text[0] == '.' && t.next.size == 1 &&
+        t.next.next.kind == TK_NAME { t = t.next.next }
+    if t.next.close != null && t.next.text[0] == '(' { return t.next.close }
+    return t
+}
+
 // Find the end of a context-sensitive operand without lowering it. In a
 // conditional the test can itself start with a block, if or match.
 fn operand_end(start: *Token, depth: i64) -> *Token {
     if depth > 128 { error(start, "expression nesting too deep") }
     var t = start
-    while spelled(t, "comptime") { t = t.next }
+    while t.kind == TK_NAME && t.text[0] == 'c' && spelled(t, "comptime") { t = t.next }
     if t.close != null { return t.close }
     if t.kind != TK_NAME { return t }
-    if spelled(t, "asm") && spelled(t.next, "{") && t.next.close != null { return t.next.close }
-    if !spelled(t, "if") && !spelled(t, "match") {
-        while spelled(t.next, ".") && t.next.next.kind == TK_NAME { t = t.next.next }
-        if spelled(t.next, "(") && t.next.close != null { return t.next.close }
-        return t
-    }
+    let ch = t.text[0]
+    if ch == 'a' && spelled(t, "asm") && spelled(t.next, "{") && t.next.close != null { return t.next.close }
+    let conditional = ch == 'i' && spelled(t, "if")
+    if !conditional && !(ch == 'm' && spelled(t, "match")) { return named_operand_end(t) }
     var next = t.next
-    if spelled(t, "if") && spelled(next, "let") {
-        let last = operand_end(next.next, depth + 1)
-        if last.next != null && spelled(last.next, "=") { next = last.next.next }
+    if conditional && spelled(next, "let") && next.next.kind == TK_NAME {
+        // A pattern is never another expression. Recursing into it here
+        // would scan a malformed sequence of "if let" prefixes twice at
+        // every level before the parser can diagnose the first bad name.
+        let last = named_operand_end(next.next)
+        if spelled(last.next, "=") { next = last.next.next }
     }
     var operand = true
     while next.kind != TK_EOF {
         if spelled(next, "{") && !operand {
             if next.close == null { return next }
             let end = next.close
-            if spelled(t, "if") && spelled(end.next, "else") {
+            if conditional && spelled(end.next, "else") {
                 return operand_end(end.next.next, depth + 1)
             }
             return end
@@ -615,10 +628,22 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
 // entire pipeline. Looking ahead must not evaluate x or any argument.
 fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token) -> *Ty {
     let pipe = end.next
+    if pipe == null { return wanted }
+    // The usual case is a separator or an operator with no effect on
+    // the expected type. Inspect only the relevant tokens below.
+    if pipe.kind == TK_NAME {
+        // An explicit pointer cast selects the C literal even inside str(...).
+        if spelled(pipe, "as") && literal_view(c, wanted) && spelled(pipe.next, "*") && same_line(end, pipe) {
+            return null
+        }
+        return wanted
+    }
+    if pipe.kind != TK_PUNCT { return wanted }
+    let ch = pipe.text[0]
     // In None == result or [1, 2] == bytes, a plain local on the
     // right already has a type. Borrow that information without even
     // reading the value, and still evaluate both sides in source order.
-    if pipe != null && (spelled(pipe, "==") || spelled(pipe, "!=")) && same_line(end, pipe) {
+    if (ch == '=' || ch == '!') && pipe.text[1] == '=' && same_line(end, pipe) {
         c.body.choice_end = end
         let right = pipe.next
         if right != null && right.kind == TK_NAME && (ends_expression(right) ||
@@ -627,13 +652,9 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token) -> *Ty {
             if local != null && composite_type(local.ty) { return local.ty }
         }
     }
-    // An explicit pointer cast selects the C literal even inside str(...).
-    if pipe != null && spelled(pipe, "as") && literal_view(c, wanted) && spelled(pipe.next, "*") && same_line(end, pipe) {
-        return null
-    }
     // The destination describes the extracted payload, not the wrapper.
-    if pipe != null && spelled(pipe, "?") && same_line(end, pipe) { return propagation_hint(c, wanted, pipe) }
-    if pipe != null && spelled(pipe, "|>") && same_line(end, pipe) {
+    if ch == '?' && same_line(end, pipe) { return propagation_hint(c, wanted, pipe) }
+    if ch == '|' && pipe.text[1] == '>' && same_line(end, pipe) {
         if pipe.next.kind != TK_NAME { return null }
         let name = function_token(c, pipe.next, false)
         let f = function_named(c, name)
@@ -664,28 +685,35 @@ fn typed_expr(c: *Compiler, wanted: *Ty) -> *Value {
 }
 
 fn atom(c: *Compiler) -> *Value {
-    var t = c.tok
-    var expected = c.expected
+    let t = c.tok
+    let expected = c.expected
     c.expected = null
-    if eat(c, "(") {
-        let v = if t.close != null && t.close == c.body.choice_end { choice_expr(c, expected, t.close) }
-            else { typed_expr(c, expected) }
-        expect(c, ")")
-        return v
-    }
-    if eat(c, "[") { return array_literal(c, t, expected) }
-    if spelled(t, "fn") { return function_address(c, lambda_function(c, expected, null, false, null, null), false, t) }
-    if eat(c, "true") { return value(c, c.bool_ty, immediate(c, 1)) }
-    if eat(c, "false") { return value(c, c.bool_ty, immediate(c, 0)) }
-    if eat(c, "null") { return value(c, c.null_ty, immediate(c, 0)) }
-    if eat(c, "if") { return if_expr(c, t, expected) }
-    if eat(c, "match") { return match_expr(c, t, expected) }
-    if eat(c, "asm") { return inline_assembly(c, t) }
-    if eat(c, "comptime") { return comptime_expr(c, t, expected) }
-    if spelled(t, "{") {
-        let result = block(c, expected)
-        result.read_only = null
-        return result
+    if t.kind == TK_PUNCT {
+        if eat(c, "(") {
+            let v = if t.close != null && t.close == c.body.choice_end { choice_expr(c, expected, t.close) }
+                else { typed_expr(c, expected) }
+            expect(c, ")")
+            return v
+        }
+        if eat(c, "[") { return array_literal(c, t, expected) }
+        if spelled(t, "{") {
+            let result = block(c, expected)
+            result.read_only = null
+            return result
+        }
+    } else if t.kind == TK_NAME {
+        let ch = t.text[0]
+        if ch == 'f' && spelled(t, "fn") {
+            return function_address(c, lambda_function(c, expected, null, false, null, null), false, t)
+        }
+        if ch == 't' && eat(c, "true") { return value(c, c.bool_ty, immediate(c, 1)) }
+        if ch == 'f' && eat(c, "false") { return value(c, c.bool_ty, immediate(c, 0)) }
+        if ch == 'n' && eat(c, "null") { return value(c, c.null_ty, immediate(c, 0)) }
+        if ch == 'i' && eat(c, "if") { return if_expr(c, t, expected) }
+        if ch == 'm' && eat(c, "match") { return match_expr(c, t, expected) }
+        if ch == 'a' && eat(c, "asm") { return inline_assembly(c, t) }
+        if ch == 'c' && eat(c, "comptime") { return comptime_expr(c, t, expected) }
+        return named(c, take(c), expected)
     }
     take(c)
     if t.kind == TK_FLOAT { return float_literal(c, t, expected) }
@@ -705,7 +733,6 @@ fn atom(c: *Compiler) -> *Value {
         return v
     }
     if t.kind == TK_FORMAT { error_guided(t, advice.FORMAT, "formatted output belongs directly inside a built-in print or println call") }
-    if t.kind == TK_NAME { return named(c, t, expected) }
     error_guided(t, advice.EXPRESSION, "expected an expression")
     return null
 }
@@ -784,62 +811,65 @@ fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
 }
 
 fn unary(c: *Compiler) -> *Value {
-    var t = c.tok
-    if eat(c, "-") || eat(c, "!") || eat(c, "*") || eat(c, "&") || eat(c, "~") {
-        if spelled(t, "&") && c.tok.kind == TK_NAME && value_local(c, c.tok) == null {
-            let name = function_token(c, c.tok, false)
-            if !spelled(name.next, "(") {
-                let target = function_named(c, name)
-                if target != null {
-                    function_token(c, take(c), true)
-                    return function_address(c, contextual_function(c, target, c.expected, null, name), false, name)
-                }
+    let t = c.tok
+    if t.kind != TK_PUNCT || t.size != 1 { return postfix(c, atom(c)) }
+    let ch = t.text[0]
+    if ch != '-' && ch != '!' && ch != '*' && ch != '&' && ch != '~' { return postfix(c, atom(c)) }
+    take(c)
+    if ch == '&' && c.tok.kind == TK_NAME && value_local(c, c.tok) == null {
+        let name = function_token(c, c.tok, false)
+        if !spelled(name.next, "(") {
+            let target = function_named(c, name)
+            if target != null {
+                function_token(c, take(c), true)
+                return function_address(c, contextual_function(c, target, c.expected, null, name), false, name)
             }
         }
-        if spelled(t, "-") && c.tok.kind == TK_SIZED { return sized_literal(c, take(c), true) }
-        if spelled(t, "-") && c.tok.kind == TK_WIDE { error(c.tok, "integer does not fit i64") }
-        if spelled(t, "-") && c.tok.kind == TK_NUM && c.tok.number < 0 {
-            let magnitude = take(c)
-            return number_literal(c, magnitude, magnitude.number)
-        }
-        let v = expr(c, 11)
-        if spelled(t, "&") { return value(c, pointer(c, v.ty), address(c, v, t)) }
-        if spelled(t, "*") { return deref(c, v, t) }
-        let x = freeze(c, v)
-        if spelled(t, "!") {
-            require_type(t, c.bool_ty, x)
-            return value(c, c.bool_ty, binary(c, OP_EQ, x.pos, immediate(c, 0)))
-        }
-        if x.ty.kind == TY_FLOAT && spelled(t, "-") { return negate_float(c, x) }
-        if !numeric(x.ty) { bad_type(t, c.int_ty, x.ty) }
-        if spelled(t, "~") {
-            let bits = binary(c, OP_XOR, x.pos, immediate(c, -1))
-            return value(c, x.ty, narrow_word(c, x.ty, bits))
-        }
-        if x.is_literal {
-            if x.literals != null { return number_literal(c, t, -x.number) }
-            return literal(c, -x.number)
-        }
-        let bits = binary(c, OP_SUB, immediate(c, 0), x.pos)
+    }
+    if ch == '-' && c.tok.kind == TK_SIZED { return sized_literal(c, take(c), true) }
+    if ch == '-' && c.tok.kind == TK_WIDE { error(c.tok, "integer does not fit i64") }
+    if ch == '-' && c.tok.kind == TK_NUM && c.tok.number < 0 {
+        let magnitude = take(c)
+        return number_literal(c, magnitude, magnitude.number)
+    }
+    let v = expr(c, 11)
+    if ch == '&' { return value(c, pointer(c, v.ty), address(c, v, t)) }
+    if ch == '*' { return deref(c, v, t) }
+    let x = freeze(c, v)
+    if ch == '!' {
+        require_type(t, c.bool_ty, x)
+        return value(c, c.bool_ty, binary(c, OP_EQ, x.pos, immediate(c, 0)))
+    }
+    if x.ty.kind == TY_FLOAT && ch == '-' { return negate_float(c, x) }
+    if !numeric(x.ty) { bad_type(t, c.int_ty, x.ty) }
+    if ch == '~' {
+        let bits = binary(c, OP_XOR, x.pos, immediate(c, -1))
         return value(c, x.ty, narrow_word(c, x.ty, bits))
     }
-    postfix(c, atom(c))
+    if x.is_literal {
+        if x.literals != null { return number_literal(c, t, -x.number) }
+        return literal(c, -x.number)
+    }
+    let bits = binary(c, OP_SUB, immediate(c, 0), x.pos)
+    return value(c, x.ty, narrow_word(c, x.ty, bits))
 }
 
 fn postfix(c: *Compiler, input_value: *Value) -> *Value {
     var v = input_value
-    while true {
-        if eat(c, ".") {
+    while c.tok.kind == TK_PUNCT && c.tok.size == 1 {
+        let ch = c.tok.text[0]
+        if ch == '.' {
+            take(c)
             if c.prev.src.index != null {
                 index_length(c.prev, c.tok, v)
             }
             v = select_field(c, v, field_name(c, v.ty))
-        } else if spelled(c.tok, "?") && !new_line(c) {
+        } else if ch == '?' && !new_line(c) {
             v = propagate_failure(c, take(c), v)
-        } else if callable_type(v.ty) && !new_line(c) && eat(c, "(") {
-            v = indirect_call(c, c.prev, freeze(c, v), false)
-        } else if !new_line(c) && eat(c, "[") {
-            let open = c.prev
+        } else if ch == '(' && callable_type(v.ty) && !new_line(c) {
+            v = indirect_call(c, take(c), freeze(c, v), false)
+        } else if ch == '[' && !new_line(c) {
+            let open = take(c)
             if v.quoted != null || slice_kind(v.ty) || fixed_sequence(v.ty) {
                 v = subscript(c, v, open)
             }
@@ -955,12 +985,13 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token) -> *Value
             call.func.lowering && call.func.infer_result { recursive_result_error(start, call.func) }
     }
     while !new_line(c) {
-        if minimum <= 10 && eat(c, "as") {
+        if c.tok.kind == TK_NAME && minimum <= 10 && eat(c, "as") {
             var pos = c.prev
             left = cast_value(c, pos, freeze(c, left), concrete_type(c))
             continue
         }
-        if minimum == 1 && eat(c, "|>") {
+        if c.tok.kind != TK_PUNCT { break }
+        if c.tok.text[0] == '|' && minimum == 1 && eat(c, "|>") {
             let name = function_token(c, identifier(c), true)
             let f = function_named(c, name)
             if f == null && output_name_token(name) &&
@@ -973,6 +1004,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token) -> *Value
             continue
         }
         let k = operator(c.tok)
+        if k == 0 { break }
         let prec = precedence(k)
         if prec < minimum { break }
         let op = take(c)
