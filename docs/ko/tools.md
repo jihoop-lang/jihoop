@@ -255,8 +255,13 @@ jihoop stage --offline --target windows --dest out/windows
 ```
 
 첫 디렉터리에는 `bin/hello`, `share/hello/manual.txt`와 `assets/`가 들어갑니다.
-Windows용 실행 파일은 `bin/hello.exe`입니다. 다른 플랫폼은
-[타깃 설명서](targets.md)를 참고하세요. 배포할 때마다 새 경로를 지정하세요.
+Windows용 실행 파일은 `bin/hello.exe`입니다. Windows용으로 준비할 때는
+호스트가 대소문자를 구분해도 ASCII 문자의 대소문자를 무시하고 경로 충돌을
+검사합니다. 예를 들어 `Bin/HELLO.EXE`를 리소스 경로로 쓰면 실행 파일과
+충돌합니다. ASCII 외의 문자도 모든 플랫폼에서 같은 표기로 쓰세요.
+
+다른 플랫폼은 [타깃 설명서](targets.md)를 참고하세요.
+배포할 때마다 새 경로를 지정하세요.
 없는 상위 디렉터리는 자동으로 만들고, 이미 있는 대상은 그대로 둡니다.
 
 이 작업에 이름을 붙이려면 `build.jhp`에서 `std.build`를 가져올 때 `stage`를

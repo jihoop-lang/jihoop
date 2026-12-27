@@ -256,8 +256,13 @@ jihoop stage --offline --target windows --dest out/windows
 ```
 
 The first bundle contains `bin/hello`, `share/hello/manual.txt` and
-`assets/`. The Windows bundle uses `bin/hello.exe`. See
-[targets](targets.md) for other platforms. Choose a fresh destination
+`assets/`. The Windows bundle uses `bin/hello.exe`. When staging for Windows,
+Jihoop checks for conflicting paths even on a case-sensitive host. It treats
+uppercase and lowercase ASCII letters alike, so a resource targeting
+`Bin/HELLO.EXE` would conflict with the program. Keep the spelling of
+non-ASCII names consistent across platforms too.
+
+See [targets](targets.md) for other platforms. Choose a fresh destination
 each time. Staging creates missing parent directories and leaves an
 existing destination alone.
 

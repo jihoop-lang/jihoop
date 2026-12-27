@@ -1,3 +1,6 @@
+import "../../lib/std/hashmap.jhp" as tool_names
+import "../../lib/std/option.jhp" { value_or as tool_value_or }
+
 // Source and destination paths have already been checked with package_file.
 // Check each parent separately and never follow a symlink in the tree.
 fn tool_member(a: *Arena, root: *u8, relative: *u8, create: bool) -> *u8 {
@@ -50,7 +53,8 @@ struct ToolCopy {
     mem: *Arena
     block: *u8
     root: FileInfo
-    windows: bool
+    windows: *tool_names.Map(*u8, *u8)
+    prefix: i64
     item: *PackageResource
     base: i64
 }
@@ -63,6 +67,39 @@ fn resource_error(c: *ToolCopy, src: *u8, reason: *u8) -> bool {
     put(2, " to "); put(2, c.item.dest); put(2, suffix)
     put(2, ": "); put(2, reason); put(2, "\n")
     false
+}
+
+fn tool_name_hash(path: *u8) -> i64 {
+    string_bytes.hash(string_bytes.from_c(path))
+}
+
+// A case-sensitive host can create two files that will have the same
+// Windows path. Keep the original spelling for diagnostics. Directories
+// may be shared, so mark them with a slash in the stored value.
+fn windows_entry(c: *ToolCopy, src: *u8, path: *u8, directory: bool) -> bool {
+    let key = substring(c.mem, path, length(path))
+    var i = 0
+    while key[i] != 0 { key[i] = ascii_lower(key[i]); i += 1 }
+    let previous = tool_value_or(tool_names.get(c.windows, key), null)
+    if previous != null {
+        if directory && has_suffix(previous, "/") { return true }
+        return resource_error(c, src, join(c.mem, "Windows destination conflicts with ", previous))
+    }
+    tool_names.put(c.windows, key, if directory { join(c.mem, path, "/") } else { path })
+}
+
+fn windows_destination(c: *ToolCopy, src: *u8, dst: *u8, directory: bool, depth: i64) -> bool {
+    let path = dst + c.prefix
+    // Register parents created by tool_member. Below a tree root each
+    // parent has already been visited by the recursive copy.
+    if depth == 0 {
+        var i = 0
+        while path[i] != 0 {
+            if path[i] == '/' && !windows_entry(c, src, substring(c.mem, path, i), true) { return false }
+            i += 1
+        }
+    }
+    windows_entry(c, src, path, directory)
 }
 
 fn tool_copy_file(c: *ToolCopy, src: *u8, dst: *u8) -> bool {
@@ -106,6 +143,7 @@ fn tool_copy(c: *ToolCopy, src: *u8, dst: *u8, depth: i64) -> bool {
     if depth == 0 && !c.item.tree && info.kind != REGULAR_FILE {
         return resource_error(c, src, "expected a regular source file")
     }
+    if c.windows != null && !windows_destination(c, src, dst, info.kind == DIRECTORY, depth) { return false }
     if info.kind == REGULAR_FILE { return tool_copy_file(c, src, dst) }
     if info.kind != DIRECTORY { return resource_error(c, src, "expected a regular file or directory") }
     if depth >= 32 { return resource_error(c, src, "resource tree is too deep") }
@@ -124,7 +162,7 @@ fn tool_copy(c: *ToolCopy, src: *u8, dst: *u8, depth: i64) -> bool {
         if name == null { break }
         let child = file_at(a, src, name)
         if !package_file(name) { ok = resource_error(c, child, "invalid resource name") }
-        else if c.windows && !windows_component(name, length(name)) {
+        else if c.windows != null && !windows_component(name, length(name)) {
             ok = resource_error(c, child, "invalid Windows name")
         } else { ok = tool_copy(c, child, file_at(a, dst, name), depth + 1) }
     }
@@ -143,12 +181,16 @@ fn tool_payload(s: *ToolSource, name: *u8, image: *Buffer, dst: *u8, target: i64
     if os_close(fd) != 0 || !ok { return false }
     if s.resources == null { return true }
     var copy = ToolCopy { mem: a, block: alloc(a, 65536), root: os_file_info(dst, false),
-        windows: target == WINDOWS, item: s.resources, base: 0 }
+        windows: null, prefix: length(dst) + 1, item: s.resources, base: 0 }
+    if target == WINDOWS {
+        copy.windows = tool_names.new(*u8, *u8, a, tool_name_hash, equal)
+        if !windows_destination(&copy, null, file, false, 0) { return false }
+    }
     while copy.item != null {
         let item = copy.item
         let src = tool_resource(s, item)
         if src == null { return resource_error(&copy, null, "cannot open source directory") }
-        if copy.windows && !tool_windows_name(item.dest) {
+        if copy.windows != null && !tool_windows_name(item.dest) {
             return resource_error(&copy, null, "invalid Windows name")
         }
         let out = tool_member(a, dst, item.dest, true)
