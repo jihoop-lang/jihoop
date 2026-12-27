@@ -1,4 +1,8 @@
 import "../../testing/fixtures.jhp" *
+import std.json
+import std.option { value_or }
+import std.text { contains }
+import std.build { mkdir }
 
 // List only public test functions and explicitly registered groups, even with missing imports
 pub fn test_catalog(ctx: *Context) {
@@ -111,6 +115,93 @@ FAIL  main/int  (tests/main.jhp:6, exit 1)
 `))
 }
 
+// Record each selected ID once in declaration order without parsing test output
+pub fn test_report(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", `import std.io
+// A "quoted" label and a backslash \
+pub fn test_인사() { println("FAIL  text from the child"); io.exit(17) }
+pub fn test_ignored() {}
+`)
+    write(ctx, "tests/optional.jhp", "pub import \"extra.jhp\" as extra\n")
+    write(ctx, "tests/extra.jhp", `import std.task { Context }
+pub fn test_args(ctx: *Context) = ctx.args.len == 1 && ctx.args[0] == "--report-json"
+`)
+    expect_command(ctx, [ctx.compiler, "test", "--offline", "-O3", "--report-json", "결과 1.json",
+            "extra", "main/인사", "extra/args", "--", "--report-json"], 1, includes(`RUN   main/인사
+FAIL  text from the child
+RUN   extra/args
+PASS  extra/args
+1 passed, 1 failed`), includes("FAIL  main/인사  (tests/main.jhp:3, exit 17)"))
+    let raw = read(ctx, "결과 1.json")
+    expect(!contains(raw, "text from the child") && !contains(raw, "--report-json"))
+    let report = json.decode(ctx.mem, raw)
+    expect_equal(json.integer(json.field(report, "version")), 1)
+    expect_equal(json.get(report, "optimization"), "-O3")
+    expect_equal(json.integer(json.field(report, "passed")), 1)
+    expect_equal(json.integer(json.field(report, "failed")), 1)
+    let cases = json.field(report, "cases")
+    let first = json.at(cases, 0)
+    expect_equal(json.get(first, "id"), "main/인사")
+    expect_equal(json.get(first, "description"), "A \"quoted\" label and a backslash \\")
+    expect_equal(json.get(first, "file"), "tests/main.jhp")
+    expect_equal(json.integer(json.field(first, "line")), 3)
+    expect_equal(json.get(first, "status"), "failed")
+    expect_equal(json.integer(json.field(first, "exit_code")), 17)
+    expect(value_or(json.as_int(json.field(first, "duration_ns")), -1) >= 0)
+    let second = json.at(cases, 1)
+    expect_equal(json.get(second, "id"), "extra/args")
+    expect_equal(json.get(second, "group"), "extra")
+    expect(json.enabled(second, "optional"))
+    expect_equal(json.get(second, "status"), "passed")
+    expect(json.field(second, "exit_code") == null && json.at(cases, 2) == null)
+}
+
+// Keep report paths private to this run and leave test-created files untouched
+pub fn test_report_paths(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "tests")
+    expect_command(ctx, [ctx.compiler, "init"], 0, AnyOutput, AnyOutput)
+    write(ctx, "tests/main.jhp", `import std.task { Context, write }
+pub fn test_writer(ctx: *Context) { write(ctx, "claimed.json", "child") }
+pub fn test_pass() {}
+`)
+    write(ctx, "old.json", "original")
+    for path in ["old.json", "tests", "missing/file", "missing/"] {
+        expect_command(ctx, [ctx.compiler, "test", "--report-json", path],
+            1, exact(""), includes("test report requires a new file"))
+    }
+    expect(!exists(ctx, "claimed.json"))
+    expect_equal(read(ctx, "old.json"), "original")
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "claimed.json", "main/writer"],
+        1, includes("1 passed, 0 failed"), includes("cannot create test report: claimed.json"))
+    expect_equal(read(ctx, "claimed.json"), "child")
+    expect_command(ctx, [ctx.compiler, "-C", "tests", "test", "--report-json", "local.json", "main/pass"],
+        0, includes("1 passed, 0 failed"), exact(""))
+    expect(!exists(ctx, "local.json") && exists(ctx, "tests/local.json"))
+}
+
+// Reject report options before discovery and leave no output on selection or build errors
+pub fn test_report_usage(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    for flag in ["--check", "--list", "--json", "--groups", "--show", "--report-json"] {
+        expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", flag],
+            2, exact(""), includes("usage: jihoop test"))
+    }
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", "--report-json", "other.json"],
+        2, exact(""), includes("usage: jihoop test"))
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "--all"],
+        2, exact(""), includes("usage: jihoop test"))
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", "pub fn test_bad() = absent()\n")
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json", "none"],
+        2, exact(""), includes("unknown test or group"))
+    expect_command(ctx, [ctx.compiler, "test", "--report-json", "out.json"],
+        1, exact(""), includes("absent"))
+    expect(!exists(ctx, "out.json"))
+}
+
 // Use a fresh scratch directory per case and clean all files even after failure
 pub fn test_scratch(ctx: *Context) {
     cd(ctx, ctx.tmp)
@@ -184,9 +275,14 @@ pub fn test_slow() { time.sleep_ms(5000); }
 pub fn test_later() {}
 `)
     ctx.timeout_ms = 4000
-    expect_command(ctx, [ctx.compiler, "test", "--timeout-ms", "250"],
+    expect_command(ctx, [ctx.compiler, "test", "--timeout-ms", "250", "--report-json", "timed.json"],
         1, includes(`PASS  main/later
 1 passed, 1 failed`), includes("FAIL  main/slow  (tests/main.jhp:2, timed out)"))
+    let report = json.decode(ctx.mem, read(ctx, "timed.json"))
+    expect_equal(json.get(report, "optimization"), "-O0")
+    let cases = json.field(report, "cases")
+    expect_equal(json.get(json.at(cases, 0), "status"), "timeout")
+    expect_equal(json.get(json.at(cases, 1), "status"), "passed")
 }
 
 // Bound nested invocations before launching a recursive test suite

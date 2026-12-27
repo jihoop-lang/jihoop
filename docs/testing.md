@@ -151,6 +151,38 @@ that case. Jihoop reports its ID and location and continues with the rest.
 The command exits with 0 on success, 1 on a build or test failure and 2
 for invalid options, an unknown selector or an empty selection.
 
+## Save test results
+
+Use `--report-json FILE` to record a run while keeping the usual terminal
+output. Pick a new file in an existing directory. Relative paths start
+where you invoked Jihoop, after any `-C` option. For example, after
+adding the `math` group above, run
+
+```sh
+jihoop test --offline --report-json results.json math
+```
+
+The runner writes the report after the last test, including when a case
+fails or times out. It never replaces a file. A report write error gives
+exit status 1. Selection and build errors leave no report. For a catalog
+without execution use `--json` on its own. The report option cannot be
+combined with `--check` or a catalog command.
+
+The JSON object has `version` (1), `optimization` (`"-O0"` or `"-O3"`),
+counts `passed` and `failed`, and an array `cases` in execution order.
+Each case includes the same fields as in the catalog, plus
+
+- `status`, one of `passed`, `failed`, `timeout`, `signal`, `process_error`,
+  `setup_error` or `cleanup_error`. A nonzero exit adds `exit_code`, a
+  signal adds `signal` and a process error adds `error`.
+- `duration_ns`, the elapsed time in nanoseconds from launching the case
+  to waiting for its exit, when the monotonic clock was available. This
+  excludes suite compilation and directory cleanup.
+
+If cleanup fails, `cleanup_failed` is true on the affected case or on
+the report for shared resources. The file omits test arguments, the
+environment and both output streams.
+
 ## Check a cross-compiled file
 
 To test a Windows build on any native host, create `tests/images.jhp`.
