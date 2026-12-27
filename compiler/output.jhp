@@ -4,6 +4,8 @@ fn output_name_token(t: *Token) -> bool {
     spelled(t, "print") || spelled(t, "println")
 }
 
+struct OutputSite { name: *Token, next: *OutputSite }
+
 // Remember only possible unqualified calls. Do not require an installed
 // library when building the compiler, a freestanding program or a client
 // using its own print functions.
@@ -11,7 +13,55 @@ fn note_output(m: *Module, s: *Source, a: *Arena, t: *Token) {
     let prev = m.tail
     if prev != null && (spelled(prev, ".") || spelled(prev, "fn")) { return }
     if (prev == null || !spelled(prev, "|>")) && !spelled(peek_token(a, s), "(") { return }
-    if spelled(t, "print") { m.print_site = t } else { m.println_site = t }
+    let site = alloc_one(OutputSite, a)
+    site.name = t
+    if m.last_output == null { m.output_sites = site } else { m.last_output.next = site }
+    m.last_output = site
+}
+
+fn unbound_output(first: *OutputSite) -> *OutputSite {
+    var site = first
+    while site != null && visible_name(site.name) != null { site = site.next }
+    return site
+}
+
+// Only discard calls covered throughout the body by a parameter or a
+// leading local alias such as "let println = write". A call in its own
+// initializer, a nested function or a more complex binding stays eligible.
+fn output_shadow(f: *Function, name: *Token) -> bool {
+    if find_field(f.args, name.text) != null || find_field(f.callbacks, name.text) != null { return true }
+    let first = f.start.next
+    if !spelled(f.start, "{") || (!spelled(first, "let") && !spelled(first, "var")) ||
+        !spelled(first.next, name.text) || !spelled(first.next.next, "=") { return false }
+    let init = first.next.next.next
+    // A newline alone does not finish a call. Its '(' can follow on
+    // the next line, with a genuine output call inside the initializer.
+    return init != name && init.kind == TK_NAME && !keyword(init) && init.next != null &&
+        (spelled(init.next, ";") || (!same_line(init, init.next) && spelled(init.next, name.text)))
+}
+
+// Use the collected scopes and function boundaries. Walk bodies only
+// where a known binding might cover the next unresolved call.
+fn filter_output_sites(m: *Module, items: *Item) {
+    var site = unbound_output(m.output_sites)
+    var item = items
+    while item != null && site != null {
+        if item.symbol != null && item.symbol.func != null {
+            let f = item.symbol.func
+            if f.start != null && output_shadow(f, site.name) {
+                var t = f.start.next
+                while t != null && t != f.finish && !spelled(t, "fn") {
+                    if t == site.name {
+                        site = unbound_output(site.next)
+                        if site == null || !output_shadow(f, site.name) { break }
+                    }
+                    t = t.next
+                }
+            }
+        }
+        item = item.next
+    }
+    m.output_sites = site
 }
 
 fn load_output(src: *Input, site: *Token) -> *Module {
@@ -37,8 +87,7 @@ fn declare_output(c: *Compiler) {
         var site: *Token = null
         while m != null && site == null {
             let origin = cached_origin(m)
-            if origin.print_site != null && binding(m, "print") == null { site = origin.print_site }
-            if origin.println_site != null && binding(m, "println") == null { site = origin.println_site }
+            if origin.output_sites != null { site = origin.output_sites.name }
             m = m.next
         }
         if site == null { return }
