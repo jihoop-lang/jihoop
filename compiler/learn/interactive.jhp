@@ -1,0 +1,155 @@
+// The terminal submits real programs to this installation's driver. Each
+// attempt gets a fresh process so a syntax error leaves the lesson open.
+import "../../lib/std/path.jhp" as path
+import "../../lib/std/process.jhp" as process
+import "../../lib/libjihoop/platform.jhp" { os_read }
+
+// Accept a whole edited line as well as the highlighted fragment. This
+// also lets readers paste a line from --solution, with its indentation.
+fn replacement(a: *Arena, e: *Lesson, line: *u8) -> *u8 {
+    var n = length(e.before)
+    while n > 0 && e.before[n - 1] != 10 { n -= 1 }
+    let prefix = e.before + n
+    var k = 0
+    while e.after[k] != 0 && e.after[k] != 10 { k += 1 }
+    let len = length(line)
+    let start = length(prefix)
+    if start + k == 0 || start + k > len { return line }
+    if !has_prefix(line, prefix) || !equal_bytes(line + len - k, e.after, k) { return line }
+    substring(a, line + start, len - k - start)
+}
+
+fn show(a: *Arena, n: i64, e: *Lesson, ko: bool) {
+    println("")
+    title(n, e)
+    println(e.task)
+    println("")
+    println(program(a, e, e.start))
+    println("")
+    if !e.proof {
+        println(if ko { "목표 출력" } else { "Target output" })
+        print(e.expected)
+    }
+    print(if ko { "바꿀 부분  " } else { "Replace  " })
+    println(e.start)
+}
+
+fn read_line(a: *Arena) -> *u8 {
+    let b = buffer(a)
+    while true {
+        var ch = zeroed(u8)
+        let n = os_read(0, &ch, 1)
+        if n == -4 { continue }
+        if n < 0 { fatal("cannot read a lesson answer") }
+        if n == 0 && b.len == 0 { return null }
+        if n == 0 || ch == 10 { break }
+        if ch == 0 { fatal("lesson answers cannot contain NUL") }
+        if b.len == 4096 { fatal("lesson answer exceeds 4096 bytes") }
+        push(b, ch)
+    }
+    if b.len > 0 && b.data[b.len - 1] == 13 { b.len -= 1 }
+    return as_c_string(b)
+}
+
+// Exclude the extra lines from the learner's output, but compare them
+// byte-for-byte. A successful check must also finish with status zero.
+fn grade(a: *Arena, e: *Lesson, output: *Buffer, ko: bool) -> bool {
+    let expected = join(a, e.expected, e.extra)
+    let correct = output.len == length(expected) && equal_bytes(output.data, expected, output.len)
+    let extra = length(e.extra)
+    var shown = output.len
+    if extra > 0 && shown > 0 {
+        // The last line is the exercise's own probe.
+        shown -= 1
+        while shown > 0 && output.data[shown - 1] != 10 { shown -= 1 }
+    }
+    if shown != 0 {
+        write_all(1, output.data, shown)
+        if output.data[shown - 1] != 10 { println("") }
+    }
+    if correct {
+        print(if ko { "통과!  " } else { "Passed!  " })
+        println(e.why)
+    } else if extra > 0 && shown == length(e.expected) && equal_bytes(output.data, e.expected, shown) {
+        println(if ko { "이 경우도 확인해 보세요." } else { "Check this case as well." })
+        println(e.probe)
+        print(if ko { "목표  " } else { "Target  " })
+        print(e.extra)
+    } else {
+        println(if ko { "아직 목표와 달라요. 다시 시도해 보세요." }
+            else { "That does not match the target yet. Try again." })
+    }
+    correct
+}
+
+fn attempt(a: *Arena, exe: *u8, env: **u8, e: *Lesson, answer: *u8, ko: bool) -> bool {
+    let text = program(a, e, replacement(a, e, answer))
+    let source = join(a, text, join(a, "\n", e.probe))
+    var args = [exe, if e.proof { "check" } else { "run" }, "-", null]
+    var cmd = process.command(&args[0], env)
+    cmd.program = exe
+    cmd.timeout_ms = 10000
+    cmd.group = true
+    let r = process.capture(a, &cmd, source, length(source), 65536)
+    if r.timed_out {
+        println(if ko { "10초가 지나 실행을 멈췄어요." } else { "Stopped after 10 seconds." })
+        return false
+    }
+    if r.error == -27 {
+        println(if ko { "출력이 너무 길어요." } else { "The output is too long." })
+        return false
+    }
+    if !r.started || r.error != 0 { fatal("could not start the lesson compiler") }
+    if r.stderr.len != 0 { write_all(2, r.stderr.data, r.stderr.len); }
+    if r.code != 0 || r.signal != 0 {
+        if r.stderr.len == 0 { println(if ko { "프로그램이 도중에 멈췄어요." } else { "The program stopped early." }) }
+        return false
+    }
+    grade(a, e, r.stdout, ko)
+}
+
+fn practice(a: *Arena, exe: *u8, env: **u8, first: i64, ko: bool) -> i64 {
+    println(if ko { "토끼 마을에 불을 켜 봅시다. 바꿀 부분만 입력하고 Enter를 누르세요." }
+        else { "Light up the meadow. Type just the replacement and press Enter." })
+    println(if ko { "Enter 기존 코드 실행   :hint 힌트   :show 예시 답   :quit 나가기" }
+        else { "Enter runs the starter   :hint gives a clue   :show shows an answer   :quit leaves" })
+    var n = first
+    let tmp = arena()
+    while n <= COUNT {
+        var e = lesson(n, ko)
+        show(a, n, &e, ko)
+        while true {
+            reset_arena(tmp)
+            print("> ")
+            var line = read_line(tmp)
+            if line == null || equal(line, ":quit") {
+                print(if ko { "\n이어서 하기  jihoop learn --ko " } else { "\nResume with  jihoop learn --en " })
+                print_int(n)
+                println("")
+                release(tmp)
+                return 0
+            }
+            if equal(line, ":hint") { println(e.hint); continue }
+            if equal(line, ":show") { println(program(tmp, &e, e.answer)); continue }
+            if line[0] == 0 { line = e.start }
+            if attempt(tmp, exe, env, &e, line, ko) { break }
+        }
+        n += 1
+    }
+    release(tmp)
+    println(if ko { "\n마지막 증명까지 통과했어요. 다음에는 jihoop doc start로 신호등에 도전해 보세요." }
+        else { "\nYour proof passed. Try the traffic light next with jihoop doc start." })
+    return 0
+}
+
+fn interactive(a: *Arena, env: **u8, step: i64, answer: *u8, ko: bool) -> i64 {
+    let exe = path.executable(a)
+    if exe == null { fatal("cannot locate the lesson compiler") }
+    if answer != null {
+        var e = lesson(step, ko)
+        if attempt(a, exe, env, &e, answer, ko) { return 0 }
+        println(e.hint)
+        return 1
+    }
+    practice(a, exe, env, step, ko)
+}
