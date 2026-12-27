@@ -69,6 +69,12 @@ jihoop install . --prefix "$PWD/out/tools"
 jihoop tool --prefix "$PWD/out/tools" run hello
 ```
 
+설치 도움말은 `jihoop tool --prefix "$PWD/out/tools" install --ko --help`로
+확인하세요. 영어로 보려면 `--ko`를 빼세요. 도움말을 볼 때는 설치
+디렉터리를 열지 않습니다. 설치한 프로그램에 `--help`를 전달하려면
+`jihoop tool --prefix "$PWD/out/tools" run hello -- --help`처럼
+`--` 뒤에 적으세요.
+
 `jihoop tool install`도 `jihoop install`과 같습니다. 프로젝트를 설치하면
 프로젝트에 선언한 이름, 버전, 진입점과 실행에 필요한 파일을 가져옵니다.
 파일 하나를 `jihoop install scripts/report.jhp`로 설치하면 명령 이름은

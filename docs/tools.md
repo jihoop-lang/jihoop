@@ -70,6 +70,11 @@ jihoop install . --prefix "$PWD/out/tools"
 jihoop tool --prefix "$PWD/out/tools" run hello
 ```
 
+For installation help, run `jihoop tool --prefix "$PWD/out/tools" install --help`.
+Use `--ko --help` for Korean. Help does not open the installation directory.
+To pass `--help` to the installed program, put it after `--`, as in
+`jihoop tool --prefix "$PWD/out/tools" run hello -- --help`.
+
 `jihoop tool install` is another spelling of `jihoop install`. A project
 supplies the command name, version, entry and runtime files. For a single
 file, `jihoop install scripts/report.jhp` uses the command name `report`.
