@@ -161,8 +161,7 @@ function goToLine(line) {
   scrollSource()
 }
 
-// Use only an actual compiler diagnostic. A program can print a line
-// that looks like one, even when it returns a nonzero exit status.
+// Show a location and a hint. Only compiler diagnostics can propose an edit.
 function showFailure() {
   const failure = $('#failure')
   failure.hidden = !failedLine
@@ -437,6 +436,7 @@ function execute(view = false) {
   controls()
   const source = course.active && !view ? course.start() : editor.value
   const request = {source, name: current, mode: check ? 'check' : 'run', goals: view}
+  if (!check) request.runtimeErrors = true
   if (!check && !inputPanel.hidden && stdin.value) request.stdin = stdin.value
   runner.start(request, data => {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
@@ -457,6 +457,14 @@ function execute(view = false) {
             if (file === current) { failedLine = Number(line); break }
           }
         }
+      }
+    } else if (data.status === 1 && data.stderr) {
+      // stdout can look like a compiler error. Runtime messages may link
+      // to this document, but must never enter the code action reviewer.
+      const failure = data.stderr.match(/^([^\n]+):(\d+):\d+: runtime error: [^\n]+\n  \| .*\n  \| [ \t]*\^ \[(JH1013|JH1037|JH1038)\]$/m)
+      if (failure && failure[1] === current && Number(failure[2]) <= source.split('\n').length) {
+        failedLine = Number(failure[2])
+        hintCode = failure[3]
       }
     }
     if (course.active && !view) {

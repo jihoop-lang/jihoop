@@ -51,6 +51,18 @@ for (const [source, code, en, ko] of [
   assert.equal(fixed.error, 0, fixed.output)
   assert.equal(fixed.output, '42\n')
 }
+for (const [source, id, detail] of [
+  ['print("first")\nlet i = 3\nprintln([42][i])', 'JH1013', 'index 3 is out of bounds for length 1'],
+  ['print("first")\nlet i = 0\nprintln(42 / i)', 'JH1037', 'integer division or remainder by zero'],
+  ['print("first")\nlet i = 4\nprintln([42][..i])', 'JH1038', 'slice endpoint 4 must be between 0 and 1']
+]) {
+  const result = await compile({source, mode: 'run', runtimeErrors: true})
+  assert.equal(result.error, 0, result.output)
+  assert.equal(result.status, 1, result.output)
+  assert.match(result.stderr, /^demo\.jhp:3:\d+: runtime error: /)
+  assert.equal(result.output, 'first' + result.stderr)
+  assert(result.stderr.includes(detail) && result.stderr.includes('^ [' + id + ']') && guidance[id])
+}
 const exercises = JSON.parse(read('lessons.json'))
 assert.equal(exercises.length, 6)
 for (const [i, e] of exercises.entries()) {
