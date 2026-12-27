@@ -717,6 +717,11 @@ type controls element writes. Reading a pointer element still lets you
 follow the pointer. Both views store a pointer and an aligned length in
 16 bytes on all targets. Passing a slice copies those two words.
 
+Given `var a = [1, 2]` and `let b = [3]`, both `[a[..], b[..]]` and
+`[b[..], a[..]]` hold two read-only `[]i64` views. Changes through `a`
+stay visible. Mixing a `str` and a `[]u8` in an array gives two byte
+slices, preserving the length of each.
+
 With `let grid = [[1, 2], [3, 4]]`, the expression
 `[for i in 0..2 => grid[i][..]]` gives a separate view of each row.
 `let copy = grid[i]` instead copies a complete row. Take a view of
