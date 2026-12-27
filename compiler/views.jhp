@@ -1,0 +1,360 @@
+// Check the lifetime of the storage that a slice or str borrows. Trace
+// only the pointer words of views, while Core still distinguishes copies
+// and array elements. A raw memory load, indirect call or external routine
+// has no known source here. This is not a general pointer lifetime checker.
+struct BorrowedItem {
+    store: *Ins
+    site: *Token
+    ty: *Ty
+    start: i64
+    frontier: i64
+    next: *BorrowedItem
+}
+
+fn view_word(ty: *Ty, word: i64) -> bool {
+    if !ty.has_view || word < 0 || word >= words(ty) { return false }
+    if slice_kind(ty) { return word == 0 }
+    if ty.kind == TY_ARRAY { return view_word(ty.base, word % words(ty.base)) }
+    var f = ty.fields
+    while f != null {
+        if ty.kind == TY_RECORD {
+            if view_word(f.ty, word - f.offset / 8) { return true }
+        } else {
+            var p = f.payload
+            while p != null {
+                if view_word(p.ty, word - p.offset / 8) { return true }
+                p = p.next
+            }
+        }
+        f = f.next
+    }
+    return false
+}
+
+// A returned view can come from more than one input on different paths.
+// Revisit a caller only when a new input-to-result connection is found.
+struct ViewInput { slot: i64, next: *ViewInput }
+struct ViewCaller { flow: *ViewFlow, next: *ViewCaller }
+struct ViewFlow {
+    body: *Body
+    sources: **ViewInput
+    callers: *ViewCaller
+    queued: bool
+    next: *ViewFlow
+}
+
+struct ViewEdge { tail: i64, next: *ViewEdge }
+struct ViewVisit { id: i64, slot: i64, next: *ViewVisit }
+struct ViewPoint {
+    ins: *Ins
+    boundary: i64
+    saved: i64
+    edges: *ViewEdge
+    seen: *ViewVisit
+}
+struct ViewPath { before: i64, slot: i64, next: *ViewPath }
+struct ViewScan {
+    mem: *Arena
+    graph: *Arena
+    flow: *ViewFlow
+    points: *ViewPoint
+    writes: **ViewEdge
+    todo: *ViewPath
+    id: i64
+    changed: bool
+}
+
+fn view_edge(mem: *Arena, link: **ViewEdge, tail: i64) {
+    let edge = alloc_one(ViewEdge, mem)
+    edge.tail = tail
+    edge.next = *link
+    *link = edge
+}
+
+// Index definitions in reverse order. A branch target joins every
+// predecessor. The first instruction has position 1, leaving 0 for entry.
+fn view_index(s: *ViewScan) {
+    let body = s.flow.body
+    var n = 0
+    var i = body.first
+    while i != null { n += 1; i = i.next }
+    s.points = alloc_array(ViewPoint, s.mem, n + 1)
+    s.writes = alloc_array(*ViewEdge, s.mem, body.slots)
+    var boundary = 0
+    var pos = 1
+    i = body.first
+    while i != null {
+        let point = s.points + pos
+        point.ins = i
+        point.saved = i.position
+        point.boundary = boundary
+        i.position = pos
+        let k = i.kind
+        if k == OP_LABEL || k == OP_JUMP || k == OP_RETURN || k == OP_INSERT {
+            boundary = pos
+        } else {
+            let count = if k == OP_EXTRACT { (i.y + 7) / 8 } else { written(i) }
+            var word = 0
+            while word < count {
+                view_edge(s.mem, &s.writes[i.dst + word], pos)
+                word += 1
+            }
+        }
+        pos += 1
+        i = i.next
+    }
+    i = body.first
+    while i != null {
+        if i.kind == OP_JUMP || i.kind == OP_FALSE {
+            view_edge(s.mem, &s.points[i.target.position].edges, i.position)
+        }
+        i = i.next
+    }
+}
+
+fn view_path(s: *ViewScan, pos: i64, slot: i64) {
+    let path = alloc_one(ViewPath, s.mem)
+    path.before = pos
+    path.slot = slot
+    path.next = s.todo
+    s.todo = path
+}
+
+// Stop a loop once this search has already followed the same slot
+// through its header. The arm that reaches a return never falls through.
+fn seen_view(s: *ViewScan, point: *ViewPoint, slot: i64) -> bool {
+    var visit = point.seen
+    while visit != null && visit.id == s.id {
+        if visit.slot == slot { return true }
+        visit = visit.next
+    }
+    let mark = alloc_one(ViewVisit, s.mem)
+    mark.slot = slot
+    mark.id = s.id
+    mark.next = point.seen
+    point.seen = mark
+    return false
+}
+
+fn record_view_input(s: *ViewScan, result: i64, slot: i64) {
+    if result < 0 || slot >= s.flow.body.inputs { return }
+    let link = &s.flow.sources[result]
+    var prev = *link
+    while prev != null {
+        if prev.slot == slot { return }
+        prev = prev.next
+    }
+    let input = alloc_one(ViewInput, s.graph)
+    input.slot = slot
+    input.next = *link
+    *link = input
+    s.changed = true
+}
+
+// Dynamic transfers can select any one element of a fixed array. Only
+// follow aligned words, and never confuse a store's source with its target.
+fn view_transfer(s: *ViewScan, i: *Ins, slot: i64) {
+    let part = i.dynamic
+    if part == null || part.stride < 8 || part.stride % 8 != 0 || i.x % 8 != 0 { return }
+    let start = i.x / 8
+    let stride = part.stride / 8
+    // A nested array's containing record can have more views after
+    // the final element. The index cannot reach those other fields.
+    let end = start + part.count * stride
+    if i.kind == OP_INSERT {
+        if slot < start || slot >= end { return }
+        let offset = (slot - start) % stride
+        if offset * 8 < i.y { view_path(s, i.position, i.dst + offset) }
+    } else {
+        var src = start + slot - i.dst
+        while src < end {
+            view_path(s, i.position, src)
+            src += stride
+        }
+    }
+}
+
+// For an unannotated parameter the concrete element type is known at
+// the offending call. Suggest the borrowed spelling at its declaration.
+// An editor validates the change against every other use before offering it.
+fn local_view_error(s: *ViewScan, i: *Ins) {
+    let f = s.flow.body.func
+    var param = f.args
+    var at = 0
+    while param != null && at <= i.x {
+        let name = param.name
+        let ty = param.ty
+        if at == i.x && ty.kind == TY_ARRAY && name != null && name.next != null &&
+            (spelled(name.next, ",") || spelled(name.next, ")")) && !spelled(f.start, "=>") &&
+            (numeric(ty.base) || ty.base.kind == TY_FLOAT || ty.base.kind == TY_BOOL || ty.base.kind == TY_STR) {
+            let text = join(s.mem, name.text, join(s.mem, ": []", ty.base.name))
+            let change = correction(name, advice.LOCAL_VIEW, name, text, facts.BORROW_PARAMETER)
+            put(2, "cannot return a view of local storage. This parameter copies the array. To borrow it, try '")
+            put(2, text)
+            put(2, "'.\n")
+            finish_diagnostic(name, advice.LOCAL_VIEW, change)
+        }
+        at += words(ty)
+        param = param.next
+    }
+    error_guided(i.token, advice.LOCAL_VIEW, "cannot return a view of local storage. Return the array or borrow a slice parameter such as xs: []i64")
+}
+
+fn view_source(s: *ViewScan, before: i64, source: i64, result: i64, frontier: i64, site: *Token) {
+    var pos = before
+    var slot = source
+    while true {
+        let boundary = s.points[pos].boundary
+        var d = s.writes[slot]
+        while d != null && d.tail >= pos { d = d.next }
+        if d == null || d.tail <= boundary {
+            if boundary == 0 { record_view_input(s, result, slot); return }
+            pos = boundary
+            let point = s.points + pos
+            if point.ins.kind == OP_INSERT {
+                view_transfer(s, point.ins, slot)
+                continue
+            }
+            if point.ins.kind != OP_LABEL || seen_view(s, point, slot) { return }
+            var edge = point.edges
+            while edge != null {
+                view_path(s, edge.tail, slot)
+                edge = edge.next
+            }
+            continue
+        }
+        pos = d.tail
+        let i = s.points[pos].ins
+        if i.kind == OP_ADDR {
+            if i.x < frontier { return }
+            if result < 0 {
+                error_guided(site, advice.ITEM_VIEW, "cannot keep a view of a temporary reused by the next iteration. Borrow the original row by index")
+            }
+            local_view_error(s, i)
+        } else if i.kind == OP_COPY {
+            slot = i.x + slot - i.dst
+        } else if i.kind == OP_ADD || i.kind == OP_SUB || i.kind == OP_AND {
+            // Offset arithmetic and the wasm32 pointer mask preserve the base.
+            slot = i.x
+        } else if i.kind == OP_CALL && i.func.code != null && i.func.code.view_flow != null {
+            // Several arguments may be copies of one prior call. Follow
+            // that call only once, even through a long chain of aliases.
+            if seen_view(s, s.points + pos, slot) { return }
+            var input = i.func.code.view_flow.sources[slot - i.dst]
+            while input != null {
+                view_path(s, pos, i.x + input.slot)
+                input = input.next
+            }
+            return
+        } else {
+            if i.kind == OP_EXTRACT { view_transfer(s, i, slot) }
+            return
+        }
+    }
+}
+
+fn view_result(s: *ViewScan, pos: i64, ty: *Ty, first: i64, frontier: i64, site: *Token) {
+    var word = 0
+    while word < words(ty) {
+        if view_word(ty, word) {
+            s.id += 1
+            let result = if frontier == 0 { word } else { -1 }
+            view_source(s, pos, first + word, result, frontier, site)
+            while s.todo != null {
+                let path = s.todo
+                s.todo = path.next
+                view_source(s, path.before, path.slot, result, frontier, site)
+            }
+        }
+        word += 1
+    }
+}
+
+fn check_view_flow(mem: *Arena, graph: *Arena, flow: *ViewFlow) -> bool {
+    var s = zeroed(ViewScan)
+    s.mem = mem
+    s.graph = graph
+    s.flow = flow
+    view_index(&s)
+    let body = flow.body
+    var item = body.borrowed_items
+    while item != null {
+        view_result(&s, item.store.position, item.ty, item.start, item.frontier, item.site)
+        item = item.next
+    }
+    var i = body.first
+    while i != null {
+        if i.kind == OP_RETURN && body.func.result.has_view {
+            view_result(&s, i.position, body.func.result, i.x, 0, i.token)
+        }
+        i = i.next
+    }
+    i = body.first
+    while i != null {
+        i.position = s.points[i.position].saved
+        i = i.next
+    }
+    return s.changed
+}
+
+fn enqueue_view(queue: **ViewFlow, flow: *ViewFlow) {
+    if flow.queued { return }
+    flow.queued = true
+    flow.next = *queue
+    *queue = flow
+}
+
+fn check_views(c: *Compiler) {
+    var graph: *Arena = null
+    var todo: *ViewFlow = null
+    var f = c.funcs
+    while f != null {
+        let body = f.code
+        if body != null && (f.result.has_view || body.borrowed_items != null) {
+            if graph == null { graph = arena() }
+            let flow = alloc_one(ViewFlow, graph)
+            body.view_flow = flow
+            flow.body = body
+            flow.sources = alloc_array(*ViewInput, graph, words(f.result))
+            enqueue_view(&todo, flow)
+        }
+        f = f.next
+    }
+    if graph == null { return }
+    var current = todo
+    while current != null {
+        var i = current.body.first
+        while i != null {
+            if i.kind == OP_CALL && i.func.code != null && i.func.code.view_flow != null {
+                let callee = i.func.code.view_flow
+                let caller = alloc_one(ViewCaller, graph)
+                caller.flow = current
+                caller.next = callee.callers
+                callee.callers = caller
+            }
+            i = i.next
+        }
+        current = current.next
+    }
+    let mem = arena()
+    while todo != null {
+        let job = todo
+        todo = job.next
+        job.queued = false
+        if check_view_flow(mem, graph, job) {
+            var caller = job.callers
+            while caller != null {
+                enqueue_view(&todo, caller.flow)
+                caller = caller.next
+            }
+        }
+        reset_arena(mem)
+    }
+    release(mem)
+    f = c.funcs
+    while f != null {
+        if f.code != null { f.code.view_flow = null }
+        f = f.next
+    }
+    release(graph)
+}

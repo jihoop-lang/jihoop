@@ -636,6 +636,19 @@ while any resulting view is in use. A parameter declared as `[var]T`
 always requires an explicit writable view. A plain generic parameter `T`
 still takes the whole array by value.
 
+If you plan to **return a slice**, write `fn tail(xs: []i64) = xs[1..]`.
+Then `tail([1, 2, 3])` borrows the caller's array. With `fn tail(xs)`,
+the parameter would be a private copy. Its storage goes away at return.
+Jihoop reports `JH1035` for a view of that copy or a local array.
+For a new array, return its elements together and slice the result in
+the caller. The same lifetime rule applies to `str(bytes)`.
+
+A comprehension also reuses the space for its loop variable. If you
+see `JH1036` for `[for row in grid => row[..]]`, borrow `grid[i][..]`
+by index as above. These checks follow copies, branches and direct
+calls. Keep track of storage yourself across raw memory accesses,
+indirect calls and foreign functions.
+
 Use `slice_from(p, count)` for a writable range at a raw `*T`. The
 compiler checks the byte count against the target limit and permits
 null only at length zero. A writable view exposes its raw pointer as

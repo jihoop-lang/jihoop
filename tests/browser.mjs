@@ -346,6 +346,7 @@ try {
     ['let n = 6\nn += 1\nprintln(n)', 'var n = 6\nn += 1\nprintln(n)'],
     ['if 1 = 1 { println(42) }', 'if 1 == 1 { println(42) }'],
     ['println(true | false)', 'println(true || false)'],
+    ['fn tail(xs) = xs[1..]\nprintln(tail([1,2]))', 'fn tail(xs: []i64) = xs[1..]\nprintln(tail([1,2]))'],
     ['import std.option as opt\nprintln(Some(2))','import std.option as opt\nprintln(opt.Some(2))']
   ]) {
     await exercise.fill(bad)
@@ -373,7 +374,8 @@ try {
   await p.waitForFunction(() => document.querySelector('#output').textContent === '42\n')
   await undoFix.click()
   assert.equal(await exercise.inputValue(), pipeline)
-  for (const bad of [pipeline + '\nprintln(missing)', 'theorem bad(b: bool) -> b == !b by ?']) {
+  for (const bad of [pipeline + '\nprintln(missing)', 'theorem bad(b: bool) -> b == !b by ?',
+    'fn tail(xs) = xs[1..]\nprintln(tail([1,2]), tail(["a","b"]))']) {
     await exercise.fill(bad)
     await find('#run').click()
     await find('#output.error').waitFor()
