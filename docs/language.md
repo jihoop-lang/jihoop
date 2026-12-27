@@ -1386,6 +1386,11 @@ as in `let n: i64 = count(last)?`. If `count` returns `Option(T)` and
 its input leaves `T` unknown, both calls select `i64` even inside a
 function that returns `Option(u8)`.
 
+If `T` defaults to `u8`, both `let n = count(last)?` and
+`let n = (count(last))?` keep that default, even in a function returning
+`Option(i64)`. The function can return a different success type. With
+`Result`, the error type must match, so it takes priority over a default.
+
 Both the operand and the surrounding function result must come from the
 same sum declaration. Its only two constructors must be `Some(T)` and
 `None`, or `Ok(T)` and `Err(E)`, in either order. The success type can
