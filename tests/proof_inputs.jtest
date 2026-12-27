@@ -1,0 +1,165 @@
+group proof-inputs "Omit a repeated closed type at the declaration, never a proof" {
+    before { needs jproof }
+    test replay "Match annotated inputs in Core, trust, goals, proof and optimized output" {
+        write "${tmp}/typed.jhp" `type Light = Red | Amber | Green
+def tick(x: Light) = match x { Red => Amber, Amber => Green, Green => Red }
+def flip(b: bool) = !b
+def choose(a: bool, b: bool) = if a { !b } else { b }
+def warm(x: Light) = x != Green
+def duplicate(n: i64) = [n, n]
+def word(v: u8) = v
+def same(k: MathInt) = k
+
+theorem twice(b: bool) -> flip(flip(b)) == b by decide
+theorem cycle(x: Light) -> tick(tick(tick(x))) == x by decide
+theorem toggle(a: bool, b: bool) -> choose(a, choose(a, b)) == b by decide
+theorem ready(x: Light) -> warm(x) == (x != Green) by decide
+theorem first(n: i64) -> duplicate(n)[0] == n by refl
+theorem identity(v: u8) -> word(v) == v by refl
+theorem add(k: MathInt) -> same(k) + 0 == k by ring
+println(tick(Green), flip(false), choose(true, false), warm(Amber))
+`
+        script `import "testing/driver.jhps" { compiler, invoke }
+let src = read_text(args[0]).replace(": bool", "").replace(": Light", "").replace(": i64", "")
+write_text(args[1], src.replace("identity(v: u8)", "identity(v)").replace("add(k: MathInt)", "add(k)"))
+let trust = []
+for path in args {
+    invoke([compiler, "fmt", "--check", path])
+    for kind in ["cubical-proof","cubical-goals"] {
+        invoke([compiler, "check", "--" + kind, path + kind, path])
+    }
+    trust.push(invoke([compiler, "check", "--trust-summary", path], error="trust add rules=ring").stderr)
+    for mode in ["-O0", "-O3"] {
+        invoke([compiler, "build", mode, path, "-o", path + mode])
+        invoke([path + mode], output="Red true true true\n")
+    }
+}
+assert(trust[0] == trust[1])
+for desc in ["cubical-proof","cubical-goals","-O0","-O3"] {
+    assert(read_bytes(args[0] + desc) == read_bytes(args[1] + desc), desc)
+}
+invoke(["out/jproof", args[1] + "cubical-proof", args[0] + "cubical-goals"], output="checked cubical theorems: 7\nmatched expected cubical goals\n")
+invoke([compiler, "check", "--deny-trust", "ring", args[1]], status=1, error="depends on denied rule ring")` "${tmp}/typed.jhp" "${tmp}/infer.jhp"
+    }
+    test guards "Infer signed words from calls in chains and preserve the preconditions of both steps" {
+        write "${tmp}/guards.jhp" `verified fn next(n: i64) -> i64
+    requires n < 9223372036854775807
+    ensures result == n + 1
+= n + 1
+theorem twice(n, safe: n < 9223372036854775806) -> next(next(n)) == n + 2 by contract
+theorem monotone(n, hi: n < 30) -> n < next(n) <= 30 by contract
+`
+        exec "${bin}" "check" "--trust-summary" "--cubical-proof" "${tmp}/p" "${tmp}/guards.jhp"
+            stderr "trust twice rules=omega,integer,vc\ntrust monotone rules=omega,integer,vc\n"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/guards.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" contains "matched expected cubical goals"
+        exec "${bin}" "check" "--deny-trust" "vc" "${tmp}/guards.jhp" status 1 diagnostic "depends on denied rule vc"
+    }
+    test words "Infer widths from the checked signature at each argument position" {
+        write "${tmp}/words.jhp" `verified fn add(x: u8, y: u16) -> u8 ensures result == x + (y as u8) = x + (y as u8)
+theorem same(x, y) -> add(x, y) == bv_model(add)(x, y) by refl
+`
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/words.jhp"
+        exec "${bin}" "check" "--cubical-goals" "${tmp}/g" "${tmp}/words.jhp"
+        exec "out/jproof" "${tmp}/p" "${tmp}/g" contains "matched expected cubical goals"
+        exec "${bin}" "check" "--deny-trust" "bits" "${tmp}/words.jhp" status 1 diagnostic "depends on denied rule bits"
+    }
+    test order "Allow forward declarations, mixed binders and explicit result annotations" {
+        exec "${bin}" "run" "-e" `theorem twice(b) -> flip(flip(b)) == b by decide
+theorem id(b) -> choose(b, b) == b by decide
+def choose(b, other: bool) = if b { true } else { other }
+def flip(b) -> bool { !b }
+println(choose(false, true), flip(true))` stdout "true false\n"
+    }
+    test import "Recover the correct nominal type through imported constructors and function names" {
+        write "${tmp}/lamp.jhp" `pub type Light = On | Off
+pub def swap(x) = match x { On => Off, Off => On }`
+        write "${tmp}/app.jhp" `import "lamp.jhp" as l
+type Other = On | Off
+def swap(x) = match x { l.On => l.Off, l.Off => l.On }
+theorem same(x) -> swap(x) == l.swap(x) by decide
+theorem back(x) -> l.swap(swap(x)) == x by decide
+println(swap(l.On), l.swap(l.Off))`
+        exec "${bin}" "run" "-O3" "${tmp}/app.jhp" stdout "Off On\n"
+        exec "${bin}" "check" "--cubical-proof" "${tmp}/p" "${tmp}/app.jhp"
+        exec "out/jproof" "${tmp}/p" contains "checked cubical theorems: 2"
+    }
+    test editor "Keep precise binder hovers, references and checked edits when the written annotation is absent" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/example.jhp"
+let defn = "def flip(b) = !b\n"
+let theorem = "theorem twice(b) -> flip(flip(b)) == b by ?"
+let src = defn + theorem
+let hole = l.span(1, theorem.find("?"), len(theorem))
+let msgs = l.session(bin,[l.opened(uri, src), l.actions(1, uri, hole),
+    l.changed(uri, 2, [{"range":hole, "text":"decide"}]),
+    l.query(2, "hover", uri, 0, 15), l.query(3, "hover", uri, 1, 14),
+    l.query(4, "definition", uri, 1, 30), l.query(5, "rename", uri, 0, 9, {"newName":"on"})])
+let ds = l.diagnostics(msgs,uri)
+assert("try by decide" in ds[0].diagnostics[0].message && ds[1].diagnostics == [], str(msgs))
+assert(l.result(msgs, 1)[0].edit.changes[uri] == [{"range": hole, "newText": "decide"}], str(msgs))
+for i in [2,3] { assert(l.result(msgs, i).contents.value == "b: bool", str(msgs)) }
+assert(l.result(msgs, 4).range == l.span(1,14,15), str(msgs))
+assert([e.range for e in l.result(msgs,5).changes[uri]] == [l.span(0,9,10),l.span(0,15,16)],str(msgs))`
+    }
+    test arrays "Update a fixed-array domain after a live edit, including its length in the editor" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/flip.jhp"
+let f = "verified fn flip(a: [2]i64) -> [2]i64 ensures result == [a[1], a[0]] = [a[1], a[0]]\n"
+let g = "verified fn flip(a: [3]i64) -> [3]i64 ensures result == [a[2], a[1], a[0]] = [a[2], a[1], a[0]]\n"
+let claim = "theorem twice(a) -> flip(flip(a)) == a by contract"
+let msgs = l.session(bin, [l.opened(uri, f + claim), l.query(1, "hover", uri, 1, 14),
+    l.changed(uri, 2, [{"text": g + claim}]), l.query(2, "hover", uri, 1, 14)])
+for d in l.diagnostics(msgs, uri) { assert(d.diagnostics == [], str(msgs)) }
+assert(l.result(msgs,1).contents.value == "a: [2]i64",str(msgs))
+assert(l.result(msgs,2).contents.value == "a: [3]i64",str(msgs))`
+    }
+}
+
+group proof-input-errors "Require evidence in the declaration and recheck all occurrences" {
+    before { needs build }
+    each { exec "${bin}" "check" "-e" "${source}" expect }
+    case identity "Reject a bare identity with no declared domain"
+        `def id(value) = value` status 1 diagnostic "cannot infer the type of proof input value. Add a type such as (value: bool)"
+    case unused "Do not choose a type for a constant function"
+        `def off(b) = false` status 1 diagnostic "cannot infer the type of proof input b"
+    case tactic "A script cannot decide the type of its input"
+        `theorem t(b) -> b == b by { cases b; refl }` status 1 diagnostic "cannot infer the type of proof input b"
+    case proof "A witness cannot choose the domain of a theorem"
+        `theorem f(b) -> bool { !b }` status 1 diagnostic "cannot infer the type of proof input b"
+    case numbers "Do not guess a word width or a mathematical integer from a bare numeral"
+        `theorem increasing(n) -> n + 1 > n by omega` status 1 diagnostic "cannot infer the type of proof input n"
+    case mixed "Check each use after choosing the domain"
+        `type Light = Green | Red
+def bad(x) = !x && (x == Green)` status 1 diagnostic "cubical type mismatch (Light != Bool)"
+    case call "Reject calling a runtime function inside a proof even without annotations"
+        `fn flip(b) = !b
+theorem twice(x) -> flip(flip(x)) == x by decide` status 1 diagnostic "runtime name is unavailable in a cubical term: flip"
+    case shadow "A shadowed global function does not provide evidence"
+        `def h(b: bool) = !b
+theorem f(h: bool -> bool, n) -> h(n) == n by refl` status 1 diagnostic "cannot infer the type of proof input n"
+    case qualified "An imported name that ends in x is not the input x"
+        `module Flags { pub def x = true }
+def flip(x) = !Flags.x` status 1 diagnostic "cannot infer the type of proof input x"
+    case local "A shadowing let prevents hints in its continuation"
+        `def flip(x) = { let x = true; !x }` status 1 diagnostic "cannot infer the type of proof input x"
+    case lambda "Do not borrow evidence across a local binder"
+        `def flip(x) = (fn (x: bool) => !x)(true)` status 1 diagnostic "cannot infer the type of proof input x"
+    case hidden "Require explicit types for the inputs of a polymorphic declaration"
+        `def id[A: Type](x) = x` status 1 diagnostic "expected :"
+    case dependent "Do not introduce a free variable from a dependent domain"
+        `def pass(A: Type, x: A) = x
+theorem test(b) -> pass(bool, b) == b by refl` status 1 diagnostic "cannot infer the type of proof input b"
+    case cycle "An inference request cannot break an ordinary recursion check"
+        `def a(x) = b(x)
+def b(y) = a(y)` status 1 diagnostic "recursive cubical declaration"
+    case false "Retain a concrete counterexample with an inferred type"
+        `def flip(on) = !on
+theorem wrong(b) -> flip(b) == b by decide` status 1 diagnostic "b : Bool = true"
+    case guard "Inferred words do not discharge the guard of a contract"
+        `verified fn next(n: i64) -> i64 requires n < 9223372036854775807 ensures result == n + 1 = n + 1
+theorem wrong(n) -> next(n) == n + 1 by contract` status 1 diagnostic "no linear refutation"
+    case unsound "Verification still checks the implementation before it can supply evidence"
+        `verified fn keep(n: i64) -> i64 ensures result > n = n
+theorem bad(n) -> keep(n) > n by contract` status 1 diagnostic "could not prove integer postcondition"
+}

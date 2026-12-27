@@ -47,18 +47,19 @@ A switch should return to its original position after two flips.
 Run `out/jihoop run examples/learn/switch.jhp`.
 
 ```jihoop
-def flip(on: Bool) = !on
+def flip(on) = !on
 
-theorem twice(on: Bool) -> flip(flip(on)) == on by decide
+theorem twice(on) -> flip(flip(on)) == on by decide
 
 let light = true
 println(light, flip(light), flip(flip(light)))
 ```
 
 You get `true false true`. The program tries one starting position.
-The theorem covers both. Replace `!on` with `false` and try again.
-The checker shows the input that breaks the rule. Restore the function
-and replace `decide` with `?` to see the goal.
+The theorem covers both. Jihoop learns from `!on` that `on` is a boolean.
+Change `flip(flip(on))` in the theorem to `flip(on)` and try again.
+The checker shows a starting position that breaks the rule. Restore the
+second flip and replace `decide` with `?` to see the goal.
 
 - [Try a traffic light](docs/start.md) with three possible colors.
 - [Use arrays and pipelines](docs/language.md) or [check array reversal](examples/learn/reverse.jhp).

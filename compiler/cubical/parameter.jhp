@@ -1,0 +1,157 @@
+// A missing input type is a request for a closed domain, never for a
+// witness. Look only at the statement of a theorem. Check the entire
+// declaration against that domain as usual, including all other uses.
+struct DomainSearch {
+    q: *Logic
+    params: *Syntax
+    name: *Token
+    runtime: *Token
+}
+
+fn input_name(search: *DomainSearch, s: *Syntax) -> bool {
+    s != null && s.kind == S_NAME && s.a == null && s.site.resolved == null &&
+        equal(s.site.text, search.name.text)
+}
+
+// No local can be mistaken for the global that happens to share its
+// spelling. All parameters are in scope in the body or conclusion.
+fn input_global(search: *DomainSearch, site: *Token) -> *Global {
+    if site.resolved != null { return site.resolved }
+    if named_assumption(search.q, site) != null { return null }
+    var p = search.params
+    while p != null {
+        if equal(site.text, p.name.text) { return null }
+        p = p.next
+    }
+    let b = visible_name(site)
+    if b == null { return null }
+    b.global
+}
+
+fn tag_domain(search: *DomainSearch, name: *Token) -> *Term {
+    let q = search.q
+    if spelled(name, "true") || spelled(name, "false") { return k_data(q.k, q.compiler.bool_ty) }
+    let g = input_global(search, name)
+    if g == null || g.variant == null || !logical_data(g.ty) { return null }
+    k_data(q.k, g.ty)
+}
+
+// Read a direct call's argument type. Never synthesize a dependent
+// domain, a proof, an implicit argument or a runtime implementation.
+// A verified call still has to pass the ordinary model and trust checks
+// when the complete statement is checked.
+fn call_domain(search: *DomainSearch, s: *Syntax, index: i64, depth: i64) -> *Term {
+    if s.a.kind != S_NAME || s.a.a != null || s.c != null { return null }
+    let g = input_global(search, s.site)
+    if g == null || g.definition == null { return null }
+    let q = search.q
+    let c = q.compiler
+    var n = index
+    if g.definition.contract != null && g.func != null {
+        var p = g.func.args
+        while n > 0 && p != null { p = p.next; n -= 1 }
+        if p == null { return null }
+        if logical_data(p.ty) { return k_data(q.k, p.ty) }
+        if bit_program(g.func) && unsigned_width(p.ty) > 1 { return bits_type(q.k, p.ty) }
+        if !signed_signature(c, g.func) { return null }
+        if p.ty == c.int_ty { return word_type(q.k) }
+        if int_array(c, p.ty) && p.ty.count <= LIN_VARS { return model_words(q.k, word_type(q.k), p.ty.count) }
+        return null
+    }
+    if g.func != null && spelled(g.definition.keyword, "fn") { search.runtime = s.site; return null }
+    if g.logic == null || g.logic.hidden != null || g.logic.universes != null ||
+        !spelled(g.definition.keyword, "def") { return null }
+    var scope = *q
+    scope.depth += depth + 1
+    var ty = check_definition(&scope, g).ty
+    while n > 0 && ty.kind == K_PI { ty = ty.a; n -= 1 }
+    if ty.kind != K_PI { return null }
+    let dom = ty.b
+    if dom.kind == K_DATA || dom.kind == K_BITS_TYPE || dom.kind == K_MATH_TYPE ||
+        word_array_width(dom, true) != 0 { return dom }
+    null
+}
+
+fn find_domain(search: *DomainSearch, s: *Syntax, depth: i64) -> *Term {
+    if s == null { return null }
+    let q = search.q
+    if q.depth + depth > 192 { error(s.site, "cubical expression or dependency chain too deep") }
+    spend(q.k)
+    if s.kind == S_CLAIM || s.kind == S_BITS_CAST || s.kind == S_WORD_INDEX {
+        return find_domain(search, s.a, depth + 1)
+    }
+    if s.kind == S_OP || s.kind == S_EQUATION {
+        let left = input_name(search, s.a)
+        let right = input_name(search, s.b)
+        if (left || right) && (spelled(s.site, "!") || spelled(s.site, "&&") || spelled(s.site, "||")) {
+            return k_data(q.k, q.compiler.bool_ty)
+        }
+        if (left || right) && (spelled(s.site, "==") || spelled(s.site, "!=")) {
+            let other = if left { s.b } else { s.a }
+            if other.kind == S_NAME && other.a == null { return tag_domain(search, other.site) }
+        }
+        let first = find_domain(search, s.a, depth + 1)
+        if first != null { return first }
+        return find_domain(search, s.b, depth + 1)
+    }
+    if s.kind == S_CHAIN || (s.kind == S_WORD_ARRAY && s.name == null) {
+        var item = s.a
+        while item != null {
+            if s.kind == S_WORD_ARRAY && input_name(search, item) { return word_type(q.k) }
+            let hint = find_domain(search, item, depth + 1)
+            if hint != null { return hint }
+            item = item.next
+        }
+    } else if s.kind == S_CALL {
+        let head = find_domain(search, s.a, depth + 1)
+        if head != null { return head }
+        var arg = s.b
+        var n = 0
+        while arg != null {
+            let hint = if input_name(search, arg) { call_domain(search, s, n, depth) }
+            else { find_domain(search, arg, depth + 1) }
+            if hint != null { return hint }
+            n += 1
+            arg = arg.next
+        }
+    } else if s.kind == S_CASE && s.motives == null {
+        if input_name(search, s.a) {
+            if s.c != null { return k_data(q.k, q.compiler.bool_ty) }
+            if s.b != null { return tag_domain(search, s.b.name) }
+        }
+        let subject = find_domain(search, s.a, depth + 1)
+        if subject != null { return subject }
+        if s.c != null {
+            let yes = find_domain(search, s.b, depth + 1)
+            if yes != null { return yes }
+            return find_domain(search, s.c, depth + 1)
+        }
+        var arm = s.b
+        while arm != null {
+            if arm.b == null && arm.c == null {
+                let hint = find_domain(search, arm.a, depth + 1)
+                if hint != null { return hint }
+            }
+            arm = arm.next
+        }
+    } else if s.kind == S_LET {
+        // The initializer still has the current scope. Stop at the binder.
+        return find_domain(search, s.b, depth + 1)
+    }
+    return null
+}
+
+fn inferred_domain(q: *Logic, g: *Global, p: *Syntax) -> *Term {
+    let d = g.logic
+    let source = if spelled(g.definition.keyword, "def") { d.body } else { d.result }
+    var search = DomainSearch { q: q, params: d.params, name: p.name, runtime: null }
+    q.k.site = p.name
+    if !spelled(p.name, "_") {
+        let dom = find_domain(&search, source, 0)
+        if dom != null && known_level(q, dom) != null { return dom }
+    }
+    if search.runtime != null { runtime_term_error(search.runtime) }
+    report_guided(p.name, advice.PARAMETER, "cannot infer the type of proof input ",
+        join(q.k.mem, p.name.text, join(q.k.mem, ". Add a type such as (", join(q.k.mem, p.name.text, ": bool)"))))
+    return null
+}

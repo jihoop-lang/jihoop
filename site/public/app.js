@@ -44,9 +44,9 @@ const contracts = {
 const experiments = {
   ...contracts,
   'examples/learn/switch.jhp': {
-    change: text => text.replace('!on', 'false'),
-    action: ['Jam the switch', '스위치 고장 내기'],
-    repair: ['Fix the switch', '스위치 고치기']
+    change: text => text.replace('flip(flip(on))', 'flip(on)'),
+    action: ['Try just one flip', '한 번만 누르기'],
+    repair: ['Flip twice again', '다시 두 번 누르기']
   },
   'examples/learn/light.jhp': {
     change: text => text.replace('Amber => Red', 'Amber => Green'),

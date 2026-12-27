@@ -226,7 +226,7 @@ for (const [name, report] of Object.entries(reports)) {
   assert.equal([...proof.matchAll(/^proof /gm)].length, report.count, name)
 }
 for (const [file, before, after, diagnostic] of [
-  ['learn/switch', '!on', 'false', 'on : Bool = true'],
+  ['learn/switch', 'flip(flip(on))', 'flip(on)', 'on : Bool = true'],
   ['learn/light', 'Amber => Red', 'Amber => Green', 'x : Light = Amber'],
   ['learn/price', 'count * 7', 'count * 8', 'counterexample: price(count = 6)\n  result = 48'],
   ['learn/reverse', 'a[2 - i]', 'a[i]', 'counterexample: flip(a = ['],

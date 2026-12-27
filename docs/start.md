@@ -19,7 +19,7 @@ What comes after red? Run the example, then change `tick(Red)` to
 ```jihoop run
 type Light = Red | Green | Amber
 
-def tick(x: Light) = match x {
+def tick(x) = match x {
     Red => Green,
     Green => Amber,
     Amber => Red
@@ -33,6 +33,8 @@ The original prints `Green`. The edit prints `Red`.
 - `type Light` lists the three possible colors.
 - `tick` takes one color and returns the next. In `match`, find the input
   on the left and follow the arrow to the result.
+- The colors tell Jihoop that `x` is a `Light`. You can also write
+  `def tick(x: Light)` to name the input type yourself.
 - We used `def` so the checker can also evaluate `tick` inside proofs.
 
 ## Check every starting color
@@ -54,13 +56,13 @@ sees the same claim as `Path(a, b)`, the general form you can use in
 ```jihoop check
 type Light = Red | Green | Amber
 
-def tick(x: Light) = match x {
+def tick(x) = match x {
     Red => Green,
     Green => Amber,
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
+theorem threeTicks(x) -> tick(tick(tick(x))) == x by decide
 ```
 
 Two experiments show what the checker does.
@@ -80,13 +82,13 @@ lines inside `for` run three times.
 ```jihoop run
 type Light = Red | Green | Amber
 
-def tick(x: Light) = match x {
+def tick(x) = match x {
     Red => Green,
     Green => Amber,
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
+theorem threeTicks(x) -> tick(tick(tick(x))) == x by decide
 
 var light = Red
 print(light)

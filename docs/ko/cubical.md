@@ -4,16 +4,16 @@
 아래 코드를 `switch.jhp`로 저장하고 `jihoop check switch.jhp`를 실행하세요.
 
 ```jihoop check
-def flip(b: Bool) = !b
+def flip(b) = !b
 
-theorem twice(b: Bool) -> flip(flip(b)) == b by decide
+theorem twice(b) -> flip(flip(b)) == b by decide
 theorem off: flip(true) == false by refl
 ```
 
 `decide`는 처음에 스위치가 켜진 경우와 꺼진 경우를 모두 검사합니다.
 `off`는 양쪽을 바로 계산해 같은지 확인할 수 있어서 `refl`로 증명합니다.
-`!b`를 `false`로 바꿔 보세요. 어느 입력에서 `twice`가 깨지나요?
-다시 `!b`로 돌리고 `decide` 대신 `?`를 쓰면 증명할 목표와 다음 단계에
+`flip(flip(b))`를 `flip(b)`로 바꿔 보세요. 어느 입력에서 `twice`가 깨지나요?
+두 번 뒤집게 복원하고 `decide` 대신 `?`를 쓰면 증명할 목표와 다음 단계에
 대한 힌트가 보입니다. 목표를 해결하는 [전술](tactics.md)로 `?`를 바꿔야
 증명이 완성됩니다.
 
@@ -151,14 +151,22 @@ out/jihoop emit-core examples/univalence.jhp
 | `transport(p, x)` | 타입 경로의 첫 끝점에서 두 번째 끝점으로 `x`를 옮깁니다. |
 | [`by { ... }`](tactics.md) | 검사기가 기대 타입을 아는 곳에서 증명 전술로 항을 만듭니다. |
 
-`def flip(on: Bool) = !on`처럼 쓸 수 있습니다. 검사기가 `!on`에서 결과 타입
-`Bool`을 알아냅니다. [스위치 예제](../../examples/learn/switch.jhp)는 프로그램과
+`def flip(on) = !on`에서 `!`를 보고 입력과 결과가 모두 불리언임을
+알 수 있습니다. `theorem twice(on)`에서도 `flip`을 호출하므로 `on`의 타입이
+정해집니다. [스위치 예제](../../examples/learn/switch.jhp)는 프로그램과
 증명 양쪽에서 같은 `flip`을 씁니다. `def start = true`처럼 외부 입력이 없는
 유한 값도 양쪽에서 이름으로 바로 쓸 수 있고, 유한 함수는 타입이 정해진
 콜백으로도 넘길 수 있습니다.
 
-`def`의 매개변수 타입은 항상 적습니다. 본문만으로 결과 타입을 정할 수 없을
-때는 `def id: Bool -> Bool = fn b => b`처럼 씁니다. `theorem`과 `opaque`에는
+일반적인 `def`와 `theorem`에서는 용도가 분명한 입력의 타입을 생략할 수
+있습니다. 불리언 연산, `if` 조건, 유한 타입의 `match`, 생성자와의 비교나
+직접 호출에서 타입을 알아냅니다. [배열 뒤집기](../../examples/learn/reverse.jhp)에서는
+`flip(a)`를 보고 `a`의 타입이 `[3]i64`임을 알아냅니다. 정리에서는 명제만
+보고 입력 타입을 정합니다. 어떤 전술을 쓰더라도 증명할 내용은 같습니다.
+
+`def keep(x: bool) = x`처럼 값을 그대로 돌려줄 때나 비트 폭을 정할 수 없는
+산술식에서는 입력 타입을 적으세요. 의존 타입과 다형성을 쓰거나 `opaque`로
+선언할 때도 직접 적으세요. 본문만으로 결과 타입을 정할 수 없을 때는 `def id: Bool -> Bool = fn b => b`처럼 씁니다. `theorem`과 `opaque`에는
 항상 검사할 명제를 명시하세요. 정의는 순서와 관계없이 쓸 수 있지만 순환하면
 거부됩니다. 결과 타입이 있으면 본문을 [전술 블록](tactics.md)이나
 중괄호로 감싼 식 하나로 씁니다. 식 앞에 불변 `let` 바인딩을 넣을 수 있고 지역

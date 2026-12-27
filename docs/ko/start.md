@@ -19,7 +19,7 @@ println(6 * 7)
 ```jihoop run
 type Light = Red | Green | Amber
 
-def tick(x: Light) = match x {
+def tick(x) = match x {
     Red => Green,
     Green => Amber,
     Amber => Red
@@ -33,6 +33,8 @@ println(tick(Red))
 - `type Light`는 신호등에 올 수 있는 색을 세 가지로 한정합니다.
 - `tick`은 색 하나를 받아 다음 색을 돌려줍니다. `match`에서
   입력과 일치하는 줄을 찾아 화살표 오른쪽의 값을 고릅니다.
+- 세 가지 색을 보고 컴파일러가 `x`의 타입이 `Light`임을 알아냅니다.
+  `def tick(x: Light)`처럼 입력 타입을 직접 써도 됩니다.
 - `def`로 정의한 `tick`은 증명을 검사하는 동안에도 계산할 수 있습니다.
 
 ## 모든 출발 색에서 확인하기
@@ -54,13 +56,13 @@ $$
 ```jihoop check
 type Light = Red | Green | Amber
 
-def tick(x: Light) = match x {
+def tick(x) = match x {
     Red => Green,
     Green => Amber,
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
+theorem threeTicks(x) -> tick(tick(tick(x))) == x by decide
 ```
 
 직접 틀려 보면 검사기가 무엇을 하는지 알 수 있어요.
@@ -80,13 +82,13 @@ theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
 ```jihoop run
 type Light = Red | Green | Amber
 
-def tick(x: Light) = match x {
+def tick(x) = match x {
     Red => Green,
     Green => Amber,
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
+theorem threeTicks(x) -> tick(tick(tick(x))) == x by decide
 
 var light = Red
 print(light)

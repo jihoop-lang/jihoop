@@ -4,15 +4,15 @@ Try proving that flipping a switch twice brings it back to its starting
 position. Save this as `switch.jhp` and run `jihoop check switch.jhp`.
 
 ```jihoop check
-def flip(b: Bool) = !b
+def flip(b) = !b
 
-theorem twice(b: Bool) -> flip(flip(b)) == b by decide
+theorem twice(b) -> flip(flip(b)) == b by decide
 theorem off: flip(true) == false by refl
 ```
 
 `decide` checks both starting positions. For `off`, the checker can compute
-both sides directly, so `refl` works. Try changing `!b` to `false`. Which
-input breaks `twice`? Restore `!b` and replace `decide` with `?` to see
+both sides directly, so `refl` works. Change `flip(flip(b))` to `flip(b)`.
+Which input breaks `twice`? Restore both flips and replace `decide` with `?` to see
 the goal and a suggested next step. The proof stays unfinished until
 you replace `?` with a [tactic](tactics.md) that works.
 
@@ -158,13 +158,23 @@ The generated program needs no interpreter for paths.
 | `transport(p, x)` | Move `x` from the first end of a path of types to the second. |
 | [`by { ... }`](tactics.md) | Build a term with proof tactics wherever the checker knows the expected type. |
 
-A transparent definition can be as short as `def flip(on: Bool) = !on`.
-The checker infers `Bool` from `!on`. The [switch example](../examples/learn/switch.jhp)
-uses `flip` in both a proof and a program. A closed finite value such as
-`def start = true` can be used directly in either one. A finite function can
-also be passed to a typed callback.
+In `def flip(on) = !on`, the `!` tells Jihoop that the input and result
+are both booleans. The call to `flip` in `theorem twice(on)` gives `on`
+the same type. The [switch example](../examples/learn/switch.jhp) uses
+`flip` in both a proof and a program. So can a closed finite value like
+`def start = true`. A finite function also works as a typed callback.
 
-Write the parameter types of `def`. When the expression needs a result type,
+For an ordinary `def` or `theorem` you can omit an input type when its
+use makes it clear. Boolean operators, an `if` condition, a finite
+`match`, a comparison with a constructor or a direct call can supply the
+type. In the [array reversal](../examples/learn/reverse.jhp), `flip(a)`
+determines that `a` has type `[3]i64`. Only the statement of a theorem
+contributes information about its inputs. Choosing a tactic cannot
+change what you are proving.
+
+Give an explicit type for an identity like `def keep(x: bool) = x`,
+for arithmetic that could use different widths and for dependent,
+polymorphic or opaque declarations. When an expression needs a result type,
 supply one, as in `def id: Bool -> Bool = fn b => b`. A `theorem` or `opaque`
 always needs an explicit statement. Definitions can appear in any order.
 Cycles are rejected. With a result type, a body can also be a
