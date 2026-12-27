@@ -317,13 +317,42 @@ fn resolve(c: *Compiler, f: *Function, g: *Global) {
     c.instance_depth = c.instance_depth - 1
 }
 
+// An annotated generic callee can close a cycle of inferred results.
+// Its signature suffices for the call. Check its body as soon as the
+// outermost result is known, even if the caller will be optimized away.
+struct PendingInstance {
+    target: *Function
+    depth: i64
+    next: *PendingInstance
+}
+
+fn resolve_function(c: *Compiler, f: *Function) {
+    if f.result != null || c.inference_tail != null {
+        resolve(c, f, null)
+        return
+    }
+    var pending: *PendingInstance = null
+    c.inference_tail = &pending
+    resolve(c, f, null)
+    c.inference_tail = null
+    let depth = c.instance_depth
+    while pending != null {
+        // Deferring a body must not reset the specialization depth limit.
+        // A comptime call may already have forced and checked this body.
+        c.instance_depth = pending.depth
+        resolve(c, pending.target, null)
+        pending = pending.next
+    }
+    c.instance_depth = depth
+}
+
 // A forward call can need the result before the normal lowering pass
 // reaches the definition. Resolve the body once and reuse its checked Core.
 // A cycle has no result to use as a starting point.
 fn function_result(c: *Compiler, f: *Function, site: *Token) -> *Ty {
     if f.result == null {
         if f.lowering { report(site, "add a return type with -> for recursive function ", f.name.text) }
-        resolve(c, f, null)
+        resolve_function(c, f)
     }
     return f.result
 }
@@ -451,6 +480,20 @@ fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCal
     f.sibling = proto.instances
     proto.instances = f
     register_func(c, f)
-    resolve(c, f, null)
+    if f.result != null && c.inference_tail != null && c.active != null && c.active.result == null {
+        // Slot counts and callback types are needed immediately, including
+        // for return values containing specialized records or arrays.
+        layout(c, f.result, f.name, 0)
+        var p = f.args
+        while p != null {
+            layout(c, p.ty, p.name, 0)
+            p = p.next
+        }
+        let deferred = alloc_one(PendingInstance, c.mem)
+        deferred.target = f
+        deferred.depth = c.instance_depth
+        *c.inference_tail = deferred
+        c.inference_tail = &deferred.next
+    } else { resolve_function(c, f) }
     return f
 }

@@ -224,6 +224,8 @@ when it is specialized.
   `let f: fn(i64) -> i64 = square` chooses the integer version.
 - Write the return type for recursion, as in
   `fn fact(n) -> i64 = if n < 2 { 1 } else { n * fact(n - 1) }`.
+  When two functions call each other, giving one a return type can
+  let the compiler infer the other, whichever you call first.
 - Use `fn show(x) { println(x) }` for a series of actions with no result.
   To return the last expression of a block, write its type after `->`.
   Verified functions use typed parameters and a block body.
