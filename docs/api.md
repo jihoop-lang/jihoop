@@ -8,6 +8,10 @@ The source link beside each name opens the implementation at its first line.
 A `*` for a module means all its public names. An alias such as `as io` in
 [the standard library root](../lib/std/mod.jhp) exposes a namespace.
 
+At a terminal, `jihoop doc sum` prints an import and a short example.
+Inside `jihoop repl`, try `:doc sum`. Use `jihoop doc std` to
+[browse public names](compiler.md#terminal-documentation) offline.
+
 ## Read a number or a line
 
 Run `out/jihoop run examples/learn/input.jhp`, type `42` and press Enter.

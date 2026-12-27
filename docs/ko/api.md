@@ -9,6 +9,10 @@
 [표준 라이브러리의 진입점](../../lib/std/mod.jhp)에 나오는 `as io`처럼
 별칭을 붙이면 그 이름으로 모듈을 사용할 수 있습니다.
 
+터미널에서 `jihoop doc sum`을 실행하면 가져오는 방법과 짧은 예제가 나옵니다.
+`jihoop repl` 안에서는 `:doc sum`을 입력하세요. `jihoop doc --ko std`로
+인터넷 연결 없이 [공개 이름을 찾아볼 수 있습니다](compiler.md#터미널에서-문서-읽기).
+
 ## 숫자나 글자를 한 줄씩 입력받기
 
 `out/jihoop run examples/learn/input.jhp`를 실행하고 `42`를 입력한 뒤

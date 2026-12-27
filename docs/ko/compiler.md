@@ -155,6 +155,9 @@ jihoop> square(1.5)
 남은 목표가 보입니다. `?`를 `decide`로 바꿔 다시 시도해 보세요.
 검사를 통과한 선언만 남습니다.
 
+- `:doc sum`은 `sum`을 가져오고 호출하는 방법을 보여 줍니다. `:doc`으로
+  표준 라이브러리를 둘러보거나 `:doc JH1002`로 오류 도움말을 읽어 보세요.
+  저장한 코드는 그대로 남습니다.
 - `:show`로 가져온 모듈과 저장한 코드를 확인하고 `:undo`로 마지막으로 저장한
   입력을 취소합니다. `:reset`은 모두 비우고 `:quit`은 종료합니다.
 - `let`만 따로 입력하면 `const`로 저장합니다. 숫자, 문자열 리터럴, 고정 길이
@@ -427,6 +430,25 @@ jihoop doc "Proof tactics"
 [문서 읽기 프로그램](../../compiler/docs.jhp)은 원본 Markdown을 표준 출력에
 씁니다. 긴 문서에는 `jihoop doc language | less`를 써 보세요.
 `jihoop doc README`는 전체 색인과 예제 표를 보여 줍니다.
+
+함수 이름을 안다면 `jihoop doc sum`을 써 보세요. 가져오는 방법, 예제,
+함수 선언과 소스 위치를 보여 줍니다. 컴파일러가 설치된
+[표준 라이브러리](api.md)에서 공개 이름과 주석을 읽습니다. 예제는 화면에
+표시만 합니다. 필요한 부분을 프로그램에 복사해서 실행해 보세요.
+
+```sh
+jihoop doc --ko std
+jihoop doc --ko std.slice
+jihoop doc --ko std.slice.get
+```
+
+순서대로 `std`가 공개한 공통 모듈 목록, 모듈의 공개 이름과 선언 하나를 봅니다.
+`get`처럼 여러 모듈에 같은 이름이 있으면 `jihoop doc get`이 후보를 보여 줍니다.
+문서 이름과 겹치면 문서가 먼저 나옵니다. 기본 출력은 `jihoop doc println`,
+문자열 하나를 받는 함수는 `jihoop doc std.io.println`으로 확인하세요.
+현재 프로젝트의 설정은 쓰지 않습니다. 다른 설치본은 `JIHOOP_LIB`로 선택하고
+WASI에서는 `lib/`가 있는 디렉터리를 미리 여세요. `--ko`를 써도 소스 주석과
+함수 선언은 원문으로 나옵니다.
 
 `jihoop search sum types`는 줄이 바뀌어도 하나의 구절을 그대로 검색합니다. ASCII
 영문자는 대소문자를 구분하지 않습니다. `|>` 같은 기호와 `-O3` 같은 컴파일러 옵션도

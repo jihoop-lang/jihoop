@@ -159,6 +159,8 @@ Try `def flip(b: Bool) = !b` and then
 The checker shows the goal. Try again with `decide` in place of `?`.
 Only accepted declarations stay in the session.
 
+- `:doc sum` shows how to import and call `sum`. Try `:doc` to browse the
+  standard library or `:doc JH1002` for a hint. These leave your session intact.
 - `:show` prints the saved source, including imports. `:undo` removes the
   last saved submission. `:reset` clears everything. `:quit` leaves.
 - A single `let` is saved as a `const`. It can hold a number, a string
@@ -441,6 +443,27 @@ jihoop doc "Proof tactics"
 The [reader](../compiler/docs.jhp) writes the original Markdown to standard
 output. For long pages, try `jihoop doc language | less`. Use
 `jihoop doc README` to see the full index and the examples table.
+
+Try `jihoop doc sum` when you know the function you want to use.
+It shows the import, an example, the signature and its source location.
+The local compiler reads public names and comments from the installed
+[standard library](api.md). The examples are plain text. Copy the ones
+you want into a program.
+
+```sh
+jihoop doc std
+jihoop doc std.slice
+jihoop doc std.slice.get
+```
+
+These commands list the portable modules exported by `std`, show a module's
+public names and inspect one declaration. If a name like `get` belongs to
+several modules, `jihoop doc get` lists the choices. Manual pages take
+priority. Use `jihoop doc println` for built-in output and
+`jihoop doc std.io.println` for the function that takes a single string.
+Lookups ignore the current project. Use `JIHOOP_LIB` to choose another
+installation, or preopen a directory containing `lib/` on WASI.
+`--ko` keeps the source comments and signatures in the original language.
 
 `jihoop search sum types` searches for one literal phrase, including
 across line wraps. ASCII letters match either case. Symbols such as
