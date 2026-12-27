@@ -317,7 +317,11 @@ shows `fn square(x: f64) -> f64`. In the declaration you still see
 on the call. If a call inside the body has several checked signatures,
 the editor can show up to eight of them together. When you work on a
 generic function in a library, keep a file that calls it open too.
-The editor uses those checked calls to show types and lengths in the body.
+The editor uses those checked calls to show types and lengths, jump to
+definitions and find references inside the body. For example, renaming
+`twice` also updates `fn wrap(x) = twice(x)` when a caller of `wrap` is open.
+If the callers resolve a field to different declarations, the server
+declines a rename that would change both.
 
 Signature help follows the same rule. As soon as you type `value |> add(`,
 the editor highlights the second parameter. The pipe already supplies

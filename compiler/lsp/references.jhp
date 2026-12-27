@@ -12,39 +12,42 @@ fn refers(link: *Link, target: *File, pos: i64) -> bool {
     link.target.file == target.id && link.target.start == pos
 }
 
-// An imported generic body may be checked only in the importing
-// document. Collect its references from the same source snapshot and
-// recheck any importer that contributed edits.
+// An imported generic body may be checked only in an importing document.
+// Keep each graph's local file IDs while grouping the same source snapshot.
 struct CheckedSource {
     file: *File, target: *File, recheck: *Document, next: *CheckedSource
 }
 
-fn imported_uses(u: *Uses, first: *CheckedSource) {
-    let f = first.file
-    if f != f.graph.root || !has_suffix(f.path, ".jhp") || (u.decl.kind != facts.FIELD &&
-        (u.decl.kind != facts.VARIABLE || f != first.target)) { return }
-    var i = 0
-    while i < u.server.count {
-        let g = u.server.documents[i].graph
-        if g != f.graph && g.complete {
-            let other = find_file(g, f.path)
-            if other != null && other.refs != null && same_snapshot(f, other) {
-                let s = alloc_one(CheckedSource, u.output.arena)
-                s.file = other
-                s.target = find_file(g, u.file.path)
-                if u.edited != null { s.recheck = &u.edited.documents[i] }
-                s.next = first.next
-                first.next = s
-            }
-        }
-        i += 1
+struct Sources {
+    by_path: *map.Map(*u8, *CheckedSource)
+    order: *vec.Vec(*CheckedSource)
+}
+
+fn collect_source(u: *Uses, sources: *Sources, f: *File, target: *File, i: i64) {
+    let first = value_or(map.get(sources.by_path, f.path), null)
+    if first != null && (!f.graph.complete || !same_snapshot(first.file, f)) { return }
+    if first == null && f != f.graph.root && target == null { return }
+    let s = alloc_one(CheckedSource, u.output.arena)
+    s.file = f
+    s.target = target
+    if u.edited != null { s.recheck = &u.edited.documents[i] }
+    if first == null {
+        map.put(sources.by_path, f.path, s)
+        vec.push(sources.order, s)
+    } else {
+        s.next = first.next
+        first.next = s
     }
 }
 
 fn use_ranges(u: *Uses, first: *CheckedSource) -> *vec.Vec(facts.Span) {
     let ranges = vec.new(facts.Span, u.output.arena)
+    let seen = map.new(i64, bool, u.output.arena, hash_offset, same_offset)
     let original = u.decl.site
-    if u.include_decl && first.target == first.file { vec.push(ranges, original) }
+    if u.include_decl && first.target == first.file {
+        map.put(seen, original.start, true)
+        vec.push(ranges, original)
+    }
     var source = first
     while source != null {
         let f = source.file
@@ -53,10 +56,9 @@ fn use_ranges(u: *Uses, first: *CheckedSource) -> *vec.Vec(facts.Span) {
             if refers(l, source.target, original.start) {
                 let s = l.site
                 let same = s.size == original.size && equal_bytes(f.text.data + s.start, u.decl.name, s.size)
-                if u.rename == null || same {
-                    vec.push(ranges, s)
-                    if source.recheck != null { source.recheck.dirty = true }
-                }
+                // A common library may be checked by every open document.
+                // Sort one span per token, independent of the caller count.
+                if (u.rename == null || same) && map.put(seen, s.start, true) { vec.push(ranges, s) }
             }
             l = l.next
         }
@@ -159,16 +161,13 @@ fn end_workspace_edit(b: *Buffer, w: *Server) {
     append_string(b, if w.versioned_edits { "]}" } else { "}}" })
 }
 
-fn use_file(u: *Uses, f: *File) {
+fn use_file(u: *Uses, sources: *CheckedSource) {
     if u.invalid { return }
     let w = u.server
     let b = u.output
-    var sources = zeroed(CheckedSource)
-    sources.file = f
-    sources.target = find_file(f.graph, u.file.path)
-    imported_uses(u, &sources)
     if sources.target == null && sources.next == null { return }
-    let ranges = use_ranges(u, &sources)
+    let f = sources.file
+    let ranges = use_ranges(u, sources)
     if ranges.len == 0 { return }
     let rename = u.rename != null
     var d: *Document = null
@@ -177,22 +176,28 @@ fn use_file(u: *Uses, f: *File) {
     var prev = 0
     if rename {
         d = find_doc(u.edited, f.path)
-        if !f.graph.complete || d == null || collision(f, u) { u.invalid = true; return }
-        shared = shared_sites(u, &sources, ranges)
+        if !f.graph.complete || d == null { u.invalid = true; return }
+        // A different specialization can use a builtin at the same site
+        // or introduce a local name absent from the library's own index.
+        var source = sources
+        while source != null {
+            if collision(source.file, u) { u.invalid = true; return }
+            source.recheck.dirty = true
+            source = source.next
+        }
+        shared = shared_sites(u, sources, ranges)
         if u.invalid { return }
         copy = buffer(b.arena)
         if u.count != 0 { push(b, 44) }
         begin_document_edits(b, w, d)
     }
     var count = 0
-    // Visit source offsets in order. A token can be resolved many times
-    // by type inference and proof search but yields exactly one edit.
+    // Visit source offsets in order to construct the proposed text.
     var i = 0
     while i < ranges.len {
         let site = ranges.data[i]
         let at = site.start
         i += 1
-        if i > 1 && ranges.data[i - 2].start == at { continue }
         if u.count >= 32768 || b.len > 0x1000000 { u.invalid = true; return }
         if count > 0 || (!rename && u.count > 0) { push(b, 44) }
         if rename || u.highlight {
@@ -221,26 +226,45 @@ fn use_file(u: *Uses, f: *File) {
 
 fn hash_name(s: *u8) -> i64 { strings.hash(strings.from_c(s)) }
 
-fn all_uses(u: *Uses) {
+fn all_uses(u: *Uses, focus: *File) {
     let w = u.server
-    let visited = map.new(*u8, bool, u.output.arena, hash_name, equal)
+    let a = u.output.arena
+    var sources = zeroed(Sources)
+    sources.by_path = map.new(*u8, *CheckedSource, a, hash_name, equal)
+    sources.order = vec.new(*CheckedSource, a)
+    let targets = alloc_array(*File, a, w.count)
+    // Prefer the open buffer, then merge references from its callers.
+    // Closed imports can have several distinct sets of checked calls too.
     var i = 0
     while i < w.count {
-        let f = w.documents[i].graph.root
-        if f != null && map.put(visited, f.path, true) { use_file(u, f) }
+        let g = w.documents[i].graph
+        let target = find_file(g, u.file.path)
+        if same_snapshot(u.file, target) { targets[i] = target }
+        if g.root != null && (focus == null || focus == g.root) {
+            collect_source(u, &sources, g.root, targets[i], i)
+        }
         i += 1
     }
     i = 0
     while i < w.count {
         let g = w.documents[i].graph
-        if find_file(g, u.file.path) != null {
+        // A shared field lookup can resolve to another type in a graph
+        // that does not even contain the original declaration.
+        if targets[i] != null || u.decl.kind == facts.FIELD {
             var j = 1
             while j <= g.count {
                 let f = g.files[j]
-                if map.put(visited, f.path, true) { use_file(u, f) }
                 j += 1
+                if f == g.root || (focus != null && !equal(f.path, focus.path)) { continue }
+                if u.decl.kind == facts.VARIABLE && f != targets[i] { continue }
+                collect_source(u, &sources, f, targets[i], i)
             }
         }
+        i += 1
+    }
+    i = 0
+    while i < sources.order.len {
+        use_file(u, sources.order.data[i])
         i += 1
     }
 }
@@ -308,8 +332,7 @@ fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8
         u.edited = alloc_one(Server, b.arena)
         *u.edited = *w
     } else { push(b, 91) }
-    if u.highlight { use_file(&u, d.graph.root) }
-    else { all_uses(&u) }
+    all_uses(&u, if u.highlight { d.graph.root } else { null })
     if u.invalid { return -32803 }
     if rename {
         if u.count == 0 || !checked_edit(u.edited) { return -32803 }

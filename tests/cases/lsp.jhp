@@ -608,6 +608,140 @@ pub fn test_library_signatures(ctx: *Context) {
     expect_equal(l.label(c, 8), "fn twice(n)")
 }
 
+// Keep calls in generic bodies checked only by other open files in references and renames.
+pub fn test_library_references(ctx: *Context) {
+    let lib = l.uri(ctx, "library.jhp")
+    let first = l.uri(ctx, "first.jhp")
+    let second = l.uri(ctx, "second.jhp")
+    let body: str = "pub fn wrap(v) = twice(v)"
+    let code = join(ctx.mem, ["fn twice(x) = x + x\n", body], "")
+    let header: str = "import \"library.jhp\" as l\n"
+    let at = l.index(body, "twice")
+    let c = l.session(ctx)
+    l.open(c, lib, code)
+    l.open(c, first, join(ctx.mem, [header, "println(l.wrap(3))"], ""))
+    l.open(c, second, join(ctx.mem, [header, "println(l.wrap(2.5))"], ""))
+    l.references(c, 1, lib, 0, 3)
+    l.query(c, 2, "documentHighlight", lib, 0, 3)
+    l.rename(c, 3, lib, 0, 3, "double")
+    l.references(c, 4, lib, 1, at)
+    l.close(c, first)
+    l.replace(c, second, 2, join(ctx.mem, [header, "println(l.wrap(false))"], ""))
+    l.references(c, 5, lib, 0, 3)
+    l.close(c, second)
+    l.references(c, 6, lib, 0, 3)
+    l.run(c)
+    l.counts(c, lib, [0])
+    l.counts(c, second, [0, 1, 0])
+    let decl = l.span(0, 3, 8)
+    let call = l.span(1, at, at + 5)
+    for id in [1, 2, 4] {
+        let hits = l.result(c, id)
+        expect_equal(l.count(hits), 2)
+        expect_equal(l.range(l.item(hits, 0)), decl)
+        expect_equal(l.range(l.item(hits, 1)), call)
+    }
+    l.renamed(c, 3, lib, "double", [decl, call])
+    for id in [5, 6] { expect_equal(l.count(l.result(c, id)), 1) }
+}
+
+// Navigate a fully typed helper inside a generic wrapper checked by another file.
+pub fn test_library_helper(ctx: *Context) {
+    let math = l.uri(ctx, "math.jhp")
+    let lib = l.uri(ctx, "wrap.jhp")
+    let entry = l.uri(ctx, "main.jhp")
+    let body: str = "pub fn wrap(x) = m.twice(x)"
+    let at = l.index(body, "twice")
+    let c = l.session(ctx)
+    l.open(c, math, "pub fn twice(x: i64) -> i64 { x + x }")
+    l.open(c, lib, join(ctx.mem, ["import \"math.jhp\" as m\n", body], ""))
+    l.open(c, entry, "import \"wrap.jhp\" as w\nprintln(w.wrap(21))")
+    l.query(c, 1, "definition", lib, 1, at)
+    l.query(c, 2, "hover", lib, 1, at + 5)
+    l.query(c, 3, "references", lib, 1, at)
+    l.rename(c, 4, math, 0, 7, "double")
+    l.rename(c, 5, lib, 1, at, "double")
+    l.close(c, entry)
+    l.query(c, 6, "references", lib, 1, at)
+    l.run(c)
+    l.counts(c, entry, [0, 0])
+    let decl = l.span(0, 7, 12)
+    let call = l.span(1, at, at + 5)
+    l.location(l.result(c, 1), math, decl)
+    expect_equal(l.hover(c, 2), "fn twice(x: i64) -> i64")
+    let refs = l.result(c, 3)
+    expect_equal(l.count(refs), 1)
+    l.location(l.item(refs, 0), lib, call)
+    for id in [4, 5] {
+        l.renamed(c, id, math, "double", [decl])
+        l.renamed(c, id, lib, "double", [call])
+    }
+    expect_equal(l.count(l.result(c, 6)), 0)
+}
+
+// Decline a rename when it would capture a builtin used only inside an imported body.
+pub fn test_library_collision(ctx: *Context) {
+    let lib = l.uri(ctx, "wrap.jhp")
+    let entry = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    l.open(c, lib, "fn show(x) {}\npub fn wrap(x) { println(1); show(x) }")
+    l.open(c, entry, "import \"wrap.jhp\" as w\nw.wrap(21)")
+    l.rename(c, 1, lib, 0, 3, "println")
+    l.run(c)
+    l.counts(c, entry, [0])
+    expect_equal(l.error(c, 1), -32803)
+}
+
+// Include a closed library's references even when only the second caller checks them.
+pub fn test_library_closed(ctx: *Context) {
+    let math = l.uri(ctx, "math.jhp")
+    let lib = l.uri(ctx, "wrap.jhp")
+    let body: str = "pub fn wrap(x) = m.twice(x)"
+    let at = l.index(body, "twice")
+    let source = join(ctx.mem, ["import \"math.jhp\" as m\npub fn same(x) = x\n", body], "")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/wrap.jhp"), source)
+    let c = l.session(ctx)
+    l.open(c, math, "pub fn twice(x) = x + x")
+    l.open(c, l.uri(ctx, "one.jhp"), "import \"wrap.jhp\" as w\nprintln(w.same(1))")
+    l.open(c, l.uri(ctx, "two.jhp"), "import \"wrap.jhp\" as w\nprintln(w.wrap(21))")
+    l.query(c, 1, "references", math, 0, 7)
+    l.rename(c, 2, math, 0, 7, "double")
+    l.run(c)
+    let refs = l.result(c, 1)
+    expect_equal(l.count(refs), 1)
+    l.location(l.item(refs, 0), lib, l.span(2, at, at + 5))
+    expect_equal(l.error(c, 2), -32803)
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/wrap.jhp")), source)
+}
+
+// Keep a field lookup distinct from a built-in length in another specialization.
+pub fn test_library_mixed_length(ctx: *Context) {
+    let lib = l.uri(ctx, "read.jhp")
+    let first = l.uri(ctx, "one.jhp")
+    let second = l.uri(ctx, "two.jhp")
+    let body: str = "pub fn read(x) = x.len"
+    let at = l.index(body, "len")
+    let c = l.session(ctx)
+    l.open(c, lib, join(ctx.mem, ["pub struct Box { len: i64 }\n", body], ""))
+    l.open(c, first, "import \"read.jhp\" { Box, read }\nprintln(read(Box { len: 1 }))")
+    l.query(c, 1, "definition", lib, 1, at)
+    l.open(c, second, "import \"read.jhp\" { read }\nprintln(read([1, 2]))")
+    l.query(c, 2, "definition", lib, 1, at)
+    l.query(c, 3, "hover", lib, 1, at)
+    l.query(c, 4, "prepareRename", lib, 1, at)
+    l.rename(c, 5, lib, 0, 17, "size")
+    l.close(c, second)
+    l.rename(c, 6, lib, 0, 17, "size")
+    l.run(c)
+    l.counts(c, first, [0])
+    l.counts(c, second, [0, 0])
+    let field = l.span(0, 17, 20)
+    l.location(l.result(c, 1), lib, field)
+    for id in [2, 3, 4] { expect_equal(l.result(c, id).kind, json.NIL) }
+    expect_equal(l.error(c, 5), -32803)
+    l.renamed(c, 6, lib, "size", [field, l.span(1, at, at + 3)])
+}
+
 // Follow the callee into a third unsaved module when reading an imported body.
 pub fn test_library_target(ctx: *Context) {
     let math = l.uri(ctx, "math.jhp")

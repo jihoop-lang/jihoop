@@ -2,7 +2,7 @@
 // definition can be in a different module or file.
 struct Selection {
     site: facts.Span, target: facts.Span, definition: *facts.Record
-    field: *facts.Record
+    field: *facts.Record, ambiguous: bool
 }
 
 fn inside(span: facts.Span, at: i64) -> bool {
@@ -105,11 +105,63 @@ fn name_byte(c: u8) -> bool {
     (ch >= 'a' && ch <= 'z') || ascii_digit(c) || ch == '_' || c >= 128
 }
 
-fn selected(f: *File, at: i64) -> Selection {
-    let s = selection_at(f, at)
-    if s.site.file == 0 && f != null && at > 0 && name_byte(f.text.data[at - 1]) &&
-        (at == f.text.size || !name_byte(f.text.data[at])) { return selection_at(f, at - 1) }
-    s
+// A library's own check may leave a generic body uninstantiated. Resolve
+// a missing token only if the callers that checked it agree, and the
+// declaration is present in the library's graph at the same revision.
+fn imported_selection(w: *Server, f: *File, at: i64) -> Selection {
+    var found = zeroed(Selection)
+    if !f.graph.complete || !has_suffix(f.path, ".jhp") || at >= f.text.size ||
+        !name_byte(f.text.data[at]) { return found }
+    let start = word_start(f.text.data, at)
+    var builtin = false
+    var conflict = zeroed(Selection)
+    conflict.ambiguous = true
+    var i = 0
+    while i < w.count {
+        let g = w.documents[i].graph
+        i += 1
+        if g == f.graph || !g.complete { continue }
+        let source = find_file(g, f.path)
+        if source == null { continue }
+        var ref = reference_at(source.refs, at)
+        // A built-in .len has no declaration. It must still disagree
+        // with a record field of the same spelling in another call.
+        var detail: *Entry = null
+        if source.details != null { detail = value_or(map.get(source.details, start), null) }
+        let property = detail != null && detail.record.tag == facts.BUILTIN
+        if (ref == null && !property) || !same_snapshot(f, source) { continue }
+        if property { builtin = true }
+        if builtin && (ref != null || found.definition != null) { return conflict }
+        while ref != null {
+            if inside(ref.site, at) {
+                let target = follow(g, ref.target)
+                if target.size == 0 { return conflict }
+                let other = g.files[target.file]
+                let dest = if other == source { f } else { find_file(f.graph, other.path) }
+                if !same_snapshot(other, dest) { return conflict }
+                let decl = declaration(dest, target.start)
+                if decl == null || (found.definition != null && found.definition != decl) { return conflict }
+                found.site = ref.site
+                found.site.file = f.id
+                found.target = decl.site
+                found.definition = decl
+            }
+            ref = ref.next
+        }
+    }
+    found
+}
+
+fn selected(w: *Server, f: *File, at: i64) -> Selection {
+    var s = selection_at(f, at)
+    if s.site.file != 0 || f == null || at < 0 || at > f.text.size { return s }
+    var pos = at
+    if at > 0 && name_byte(f.text.data[at - 1]) && (at == f.text.size || !name_byte(f.text.data[at])) {
+        pos -= 1
+        s = selection_at(f, pos)
+    }
+    if s.site.file != 0 { return s }
+    imported_selection(w, f, pos)
 }
 
 fn site_range(b: *Buffer, w: *Server, f: *File, s: facts.Span) {
@@ -175,7 +227,7 @@ fn details_at(a: *Arena, w: *Server, f: *File, start: i64) -> *Entry {
 // Keep the ordinary reference authoritative. Fill a missing selection
 // only for read-only requests, never for edits to the source.
 fn inspect_reference(a: *Arena, w: *Server, f: *File, hit: *Selection, at: i64) -> *Entry {
-    if f == null || at < 0 || at > f.text.size { return null }
+    if hit.ambiguous || f == null || at < 0 || at > f.text.size { return null }
     if hit.site.file != 0 && (hit.definition == null || hit.target.file == 0 ||
         (hit.site.file == hit.target.file && hit.site.start == hit.target.start)) { return null }
     let start = if hit.site.file != 0 { hit.site.start } else { word_start(f.text.data, at) }
