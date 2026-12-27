@@ -428,6 +428,8 @@ The [formatter](../compiler/format.jhp) uses four spaces per nesting
 level, adjusts operator spacing, trims trailing spaces on line comments
 and leaves at most one blank line between statements. It preserves literal
 spellings, nested block comments and the line breaks separating tokens.
+In a CRLF script, `fmt` ends the `#!/usr/bin/env jihoop` line with LF
+so Unix can find the interpreter. It keeps CRLF inside raw strings.
 It indents contract clauses separately from fields such as `invariant: *Expr`
 and keeps pointer array types together in `zeroed([8]*i64)`.
 Local `ghost` templates and values in a `verified fn` align with

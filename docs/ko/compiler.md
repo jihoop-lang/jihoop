@@ -415,6 +415,8 @@ jihoop fmt --write main.jhp
 [포매터](../../compiler/format.jhp)는 중첩 단계마다 네 칸을 들여쓰고 연산자 간격을
 조정합니다. 한 줄 주석 끝의 공백을 지우고 문장 사이에 빈 줄을 최대 한 줄만
 남깁니다. 리터럴 표기, 중첩 블록 주석과 토큰 사이의 줄바꿈은 보존합니다.
+줄바꿈이 CRLF인 스크립트에서는 Unix가 인터프리터를 찾을 수 있도록
+`#!/usr/bin/env jihoop` 줄을 LF로 끝냅니다. 원시 문자열 안의 CRLF는 유지합니다.
 계약 조항은 `invariant: *Expr` 같은 필드와 구분해 들여쓰고
 `zeroed([8]*i64)`의 포인터 배열 타입은 붙여 씁니다.
 `verified fn`의 지역 `ghost` 템플릿과 값은 `requires`에 맞춰 들여씁니다.
