@@ -182,13 +182,28 @@ over `len` in `[10, 20, 30].len` to see `len: i64 = 3`. The editor shows
 the size of a fixed array or vector when it is known. A slice can change
 length at runtime, so its hover shows `len: i64`.
 
-For `fn square(x) = x * x` and `def flip(b: Bool) = !b`, hover and
-signature help show the declaration up to `=`. Parameter names appear in
-completion inside the body. The compiler checks an inferred function when
-it is called. Then you can navigate and rename its parameters. If calls
-use different types, hover says that the type depends on the call.
+Try calling the same function with two number types.
+
+```jihoop
+fn square(x) = x * x
+println(square(6), square(1.5))
+```
+
+Hover over the first call to see `fn square(x: i64) -> i64`. The second
+shows `fn square(x: f64) -> f64`. In the declaration you still see
+`fn square(x)`. Hover over `x` in the body to see that its type depends
+on the call. If a call inside the body has several checked signatures,
+the editor can show them together.
+
+Signature help follows the same rule. For `value |> add(2)`, the pipe
+already supplies the first argument, so the editor highlights the second.
+When the arguments are incomplete, you may see the written signature.
+Parameter completion works before the first call. After the compiler
+checks the body you can navigate and rename its parameters.
+
 Inside a `for`, the loop variable appears after the collection or range.
-In proofs, hover over a parameter to see its written type.
+In proofs, hover over a parameter to see its written type. For
+`def flip(b: Bool) = !b`, hover shows the declaration up to `=`.
 
 Hover shows declarations, inferred local types and proof goals at tactics.
 Hover over a box or Glue operator to see its checked face diagram.

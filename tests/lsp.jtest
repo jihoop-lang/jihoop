@@ -292,27 +292,147 @@ group lsp "Jihoop language server" {
             }
         `
     }
-    test expression "Show the written signature and avoid guessing one parameter type for two calls" {
+    test expression "Infer a signature per call and preserve the source declaration and shared parameter" {
         use lsp_client
         script `
             let file = "file://" + tmp + "/square.jhp"
-            let source = 'fn square(x) = x * x\nprintln(square(6), square(1.5))'
+            let line = 'println(square(6), square(1.5), square(7))'
+            let source = 'fn square(x) = x * x\n' + line
             let msgs = l.session(bin, [l.opened(file, source),
                 l.query(1, "hover", file, 1, 10), l.query(2, "hover", file, 0, 15),
                 l.query(3, "definition", file, 0, 19), l.query(4, "signatureHelp", file, 1, 15),
                 l.query(5, "documentSymbol", file), l.query(6, "rename", file, 0, 15, {"newName": "side"}),
-                l.query(7, "completion", file, 1, 10)])
+                l.query(7, "completion", file, 1, 10), l.query(8, "hover", file, 1, line.find("square(1.5)")),
+                l.query(9, "hover", file, 1, line.find("square(7)")), l.query(10, "hover", file, 0, 3)])
             assert(msgs[0].params.diagnostics == [], str(msgs))
-            assert(l.result(msgs, 1).contents.value == "fn square(x)")
+            assert(l.result(msgs, 1).contents.value == "fn square(x: i64) -> i64", str(msgs))
+            assert(l.result(msgs, 8).contents.value == "fn square(x: f64) -> f64")
+            assert(l.result(msgs, 9).contents.value == l.result(msgs, 1).contents.value)
+            assert(l.result(msgs, 10).contents.value == "fn square(x)")
             assert(l.result(msgs, 2).contents.value == "x (type depends on the call)")
             assert(l.result(msgs, 3) == {"uri": file, "range": l.span(0, 10, 11)})
             let sig = l.result(msgs, 4).signatures[0]
-            assert(sig.label == "fn square(x)" && sig.parameters == [{"label": "x"}])
+            assert(sig.label == "fn square(x: i64) -> i64" && sig.parameters == [{"label": "x: i64"}])
             let symbols = l.result(msgs, 5)
-            assert(len(symbols) == 1 && symbols[0].detail == sig.label && symbols[0].range == l.span(0, 3, 20))
+            assert(len(symbols) == 1 && symbols[0].detail == "fn square(x)" && symbols[0].range == l.span(0, 3, 20))
             let edits = l.result(msgs, 6).changes[file]
             assert([e.range.start.character for e in edits] == [10, 15, 19])
-            assert(l.result(msgs, 7)[0].detail == sig.label)
+            assert(l.result(msgs, 7)[0].detail == "fn square(x)")
+        `
+    }
+    test nested-signatures "Keep each concrete nested use and show distinct types inside a shared template" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/nested.jhp"
+            let body = 'fn wrap(x) = twice(twice(x))'
+            let line = 'println(wrap(2), wrap(1.5), wrap(3))'
+            let source = join(['fn twice(v) = v + v', body, line], "\n")
+            let inner = body.find("twice(x)")
+            let msgs = l.session(bin, [l.opened(file, source),
+                l.query(1, "hover", file, 1, body.find("twice")), l.query(2, "signatureHelp", file, 1, inner + 6),
+                l.query(3, "hover", file, 2, line.find("wrap(1.5)")), l.query(4, "definition", file, 1, inner)])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            let types = ["fn twice(v: i64) -> i64", "fn twice(v: f64) -> f64"]
+            assert(l.result(msgs, 1).contents.value == join(types, "\n"), str(msgs))
+            assert([s.label for s in l.result(msgs, 2).signatures] == types)
+            assert(l.result(msgs, 3).contents.value == "fn wrap(x: f64) -> f64")
+            assert(l.result(msgs, 4).range == l.span(0, 3, 8))
+        `
+    }
+    test pipeline-signatures "Account for piped values and explicit or implicit type arguments" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/pipeline.jhp"
+            let plain = 'println(choose(1, 2))'
+            let pipe = 'println(3 |> choose(4))'
+            let typed = 'println(5 |> choose(i64, 6))'
+            let source = join(['fn choose(comptime T: type, first: T, second: T) = first',
+                'fn double(x: i64) = x + x', plain, pipe, typed, 'println(7 |> double)'], "\n")
+            let msgs = l.session(bin, [l.opened(file, source),
+                l.query(1, "signatureHelp", file, 2, plain.find("1")),
+                l.query(2, "signatureHelp", file, 3, pipe.find("4")),
+                l.query(3, "signatureHelp", file, 4, typed.find("i64")),
+                l.query(4, "signatureHelp", file, 4, typed.find("6)")),
+                l.query(5, "hover", file, 5, 14)])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            let plainType = "fn choose(first: i64, second: i64) -> i64"
+            let typedType = "fn choose(comptime T: type, first: i64, second: i64) -> i64"
+            assert([l.result(msgs, id).activeParameter for id in [1, 2, 3, 4]] == [0, 1, 0, 2], str(msgs))
+            assert([l.result(msgs, id).signatures[0].label for id in [1, 2, 3, 4]] == [plainType, plainType, typedType, typedType])
+            assert(l.result(msgs, 5).contents.value == "fn double(x: i64) -> i64")
+        `
+    }
+    test callback-signatures "Show bound and runtime callback types without capturing a global with the same name" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/callbacks.jhp"
+            let bound = 'fn run(x: i64, comptime square: fn(i64) -> i64) = square(x)'
+            let runtime = 'fn use(x: f64, square: fn(f64) -> f64) = square(x)'
+            let calls = 'println(run(3, square), use(1.5, square))'
+            let source = join(['fn square(x) = x * x', bound, runtime, calls], "\n")
+            let direct = bound.find("square(x)")
+            let indirect = runtime.find("square(x)")
+            let msgs = l.session(bin, [l.opened(file, source),
+                l.query(1, "hover", file, 3, calls.find("square")),
+                l.query(2, "hover", file, 3, calls.find("square))")),
+                l.query(3, "signatureHelp", file, 3, calls.find("square")),
+                l.query(4, "signatureHelp", file, 1, direct + 7), l.query(5, "definition", file, 1, direct),
+                l.query(6, "signatureHelp", file, 2, indirect + 7), l.query(7, "definition", file, 2, indirect),
+                l.query(8, "definition", file, 3, calls.find("square")), l.query(9, "hover", file, 1, direct)])
+            assert(msgs[0].params.diagnostics == [], str(msgs))
+            assert(l.result(msgs, 1).contents.value == "fn square(x: i64) -> i64", str(msgs))
+            assert(l.result(msgs, 2).contents.value == "fn square(x: f64) -> f64")
+            let run = l.result(msgs, 3)
+            assert(run.activeParameter == 1 && run.signatures[0].parameters[1].label == "comptime square: fn(i64) -> i64")
+            assert(l.result(msgs, 4).signatures[0].label == "square: fn(i64) -> i64")
+            assert(l.result(msgs, 5).range == l.span(1, bound.find("square"), bound.find("square") + 6))
+            assert(l.result(msgs, 6).signatures[0].label == "square: fn(f64) -> f64")
+            assert(l.result(msgs, 7).range == l.span(2, runtime.find("square"), runtime.find("square") + 6))
+            assert(l.result(msgs, 8).range == l.span(0, 3, 9) && l.result(msgs, 9).contents.value == "square: fn(i64) -> i64")
+        `
+    }
+    test imported-signatures "Keep each alias, original documentation and definition as an open module changes" {
+        use lsp_client
+        script `
+            let lib = "file://" + tmp + "/generic.jhp"
+            let file = "file://" + tmp + "/main.jhp"
+            let code = '// Return this value.\npub fn id(x) = x'
+            let line = 'println("🙂", 복사(true), g.id(1.5))'
+            let source = 'import "generic.jhp" as g\nimport "generic.jhp" { id as 복사 }\n' + line
+            for mode, extra, width in [["utf-16", 1, 2], ["utf-8", 3, 6]] {
+                let local = line.find("복사") + extra
+                let qualified = line.find("id(") + extra + width - 2
+                let msgs = l.session(bin, [l.opened(lib, code), l.opened(file, source),
+                    l.query(1, "hover", file, 2, local), l.query(2, "definition", file, 2, local),
+                    l.query(3, "signatureHelp", file, 2, local + width + 1), l.query(4, "hover", file, 2, qualified),
+                    l.changed(lib, 2, [{"text": 'pub fn id(value) = value'}]), l.query(5, "hover", file, 2, local),
+                    l.changed(file, 2, [{"text": source + '\nlet g = 0\ng.id('}]), l.query(6, "signatureHelp", file, 4, 5)], mode)
+                let hover = l.result(msgs, 1)
+                assert(hover.range == l.span(2, local, local + width), str(msgs))
+                assert(hover.contents.value == "fn 복사(x: bool) -> bool\n\nReturn this value.", str(msgs))
+                assert(l.result(msgs, 2) == {"uri": lib, "range": l.span(1, 7, 9)})
+                assert(l.result(msgs, 3).signatures[0].label == "fn 복사(x: bool) -> bool")
+                assert(l.result(msgs, 4).contents.value.starts_with("fn id(x: f64) -> f64\n"))
+                assert(l.result(msgs, 5).contents.value == "fn 복사(value: bool) -> bool")
+                assert(l.result(msgs, 6) == null && !exists(tmp + "/generic.jhp"), str(msgs))
+            }
+        `
+    }
+    test unfinished-signature "Check a temporary completion and keep the written signature until the arguments are known" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/partial.jhp"
+            let head = 'fn square(x) = x * x\n'
+            let empty = 'println(square('
+            let code = empty + "1.5"
+            let msgs = l.session(bin, [l.opened(file, head + empty),
+                l.query(1, "signatureHelp", file, 1, len(empty)), l.changed(file, 2, [{"text": head + code}]),
+                l.query(2, "signatureHelp", file, 1, len(code)), l.changed(file, 3, [{"text": head + code + "))"}]),
+                l.query(3, "signatureHelp", file, 1, len(code))])
+            assert(l.result(msgs, 1).signatures[0].label == "fn square(x)", str(msgs))
+            assert(l.result(msgs, 2).signatures[0].label == "fn square(x: f64) -> f64")
+            assert(l.result(msgs, 2) == l.result(msgs, 3))
+            assert([len(x.diagnostics) for x in l.diagnostics(msgs, file)] == [1, 1, 0])
         `
     }
     test parameters "Find uncalled parameters only in their body and navigate checked specializations" {
@@ -715,5 +835,26 @@ group lsp "Jihoop language server" {
             assert(len(ds) == 1 && ds[0].message.starts_with("composition side disagrees with base"), ds)
             assert("|   !   .   ." in l.result(msgs, 1).contents.value, msgs)
         `
+    }
+}
+
+group lsp-script "Use a matching Jihoop Script language checker" optional {
+    test signatures "Keep Script and native signatures separate when the names and call positions match" {
+        use lsp_client
+        script `
+            let native = "file://" + tmp + "/sample.jhp"
+            let script = "file://" + tmp + "/sample.jhps"
+            let call = "\nprintln(square(4))"
+            let msgs = l.session(bin, [l.opened(native, 'fn square(x) = x * x' + call),
+                l.opened(script, 'fn square(x) { x * x }' + call),
+                l.query(1, "signatureHelp", script, 1, 15), l.query(2, "hover", script, 1, 10),
+                l.query(3, "signatureHelp", native, 1, 15), l.query(4, "hover", native, 1, 10)],
+                vars={"JIHOOP_SCRIPT": args[0]})
+            assert(l.diagnostics(msgs, script)[0].diagnostics == [], str(msgs))
+            assert(l.result(msgs, 1).signatures[0].label == "fn square(x)")
+            assert(l.result(msgs, 2).contents.value == "fn square(x)")
+            assert(l.result(msgs, 3).signatures[0].label == "fn square(x: i64) -> i64")
+            assert(l.result(msgs, 4).contents.value == "fn square(x: i64) -> i64")
+        ` "${script}"
     }
 }

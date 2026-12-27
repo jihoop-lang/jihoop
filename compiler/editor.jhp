@@ -225,6 +225,114 @@ fn index_output(t: *Token) {
     facts.emit(t.src.index, &r)
 }
 
+// A signature belongs to this use and its resolved declaration, never to
+// the declaration alone. In particular, two uses can share an instance.
+fn index_signature(site: *Token, decl: *Token, detail: *u8, piped: i64) {
+    var r = zeroed(facts.Record)
+    r.tag = facts.SIGNATURE
+    r.site = index_span(site)
+    r.target = index_span(decl)
+    r.detail = detail
+    // One-based position supplied by |> after explicit type arguments.
+    // Ordinary calls do not skip a parameter.
+    r.scope = piped
+    facts.emit(site.src.index, &r)
+}
+
+fn index_supplied_types(types: *TypeBinding) -> i64 {
+    var count = 0
+    var t = types
+    while t != null && t.ty != null { count += 1; t = t.next }
+    count
+}
+
+// Type names can grow to 1 MiB. A long signature falls back to the
+// original declaration instead of copying an unbounded label per call.
+fn index_signature_text(b: *Buffer, text: *u8) -> bool {
+    if text == null || b.len + length(text) > 2048 { return false }
+    append_string(b, text)
+    true
+}
+
+fn index_signature_type(b: *Buffer, f: *Function, named: bool, supplied: i64) -> bool {
+    push(b, '(')
+    var t = f.type_args
+    var i = 0
+    while i < supplied {
+        if i > 0 { append_string(b, ", ") }
+        append_string(b, "comptime ")
+        if t == null || !index_signature_text(b, t.param.name) { return false }
+        append_string(b, ": type")
+        t = t.next
+        i += 1
+    }
+    var p = f.args
+    while p != null {
+        if i > 0 { append_string(b, ", ") }
+        if named {
+            if p.name == null || !index_signature_text(b, p.name.text) { return false }
+            append_string(b, ": ")
+        }
+        if !index_signature_text(b, p.ty.name) { return false }
+        p = p.next
+        i += 1
+    }
+    // Bound functions follow the ordinary values. Their public type
+    // does not include the caller's local parameter names.
+    var cb = f.bound
+    while named && cb != null {
+        if i > 0 { append_string(b, ", ") }
+        append_string(b, "comptime ")
+        if !index_signature_text(b, cb.parameter.name.text) { return false }
+        append_string(b, ": fn")
+        if !index_signature_type(b, cb.target, false, 0) { return false }
+        cb = cb.next
+        i += 1
+    }
+    push(b, ')')
+    if f.result == null { return false }
+    if f.result.kind != TY_UNIT {
+        append_string(b, " -> ")
+        if !index_signature_text(b, f.result.name) { return false }
+    }
+    b.len <= 2048
+}
+
+fn index_call(c: *Compiler, site: *Token, f: *Function, piped: bool, supplied: i64) {
+    if !index_name(site) { return }
+    var decl = f.name
+    var named = true
+    if c.active != null && site.resolved == null {
+        var cb = c.active.bound
+        while cb != null {
+            if cb.target == f && equal(cb.parameter.name.text, site.text) {
+                decl = cb.parameter.name
+                index_reference(site, decl)
+                named = false
+                break
+            }
+            cb = cb.next
+        }
+    }
+    if named && (f.start == null || (!piped && !f.infer_result && f.instantiation == null)) { return }
+    if !index_name(decl) || site.size > 2048 { return }
+    let b = buffer(site.src.index.mem)
+    if named { append_string(b, "fn ") }
+    append_string(b, site.text)
+    if !named { append_string(b, ": fn") }
+    if index_signature_type(b, f, named, supplied) {
+        index_signature(site, decl, as_c_string(b), if piped { supplied + 1 } else { 0 })
+    }
+}
+
+fn index_indirect(site: *Token, local: *Local) {
+    if !callable_type(local.ty) || !index_name(site) || !index_name(local.name) { return }
+    let b = buffer(site.src.index.mem)
+    if !index_signature_text(b, site.text) { return }
+    append_string(b, ": ")
+    if index_signature_text(b, local.ty.name) { index_signature(site, local.name, as_c_string(b), 0) }
+}
+
 // Keep the dot even before there is a valid member token. The compiler
 // already knows the type of a receiver such as matrix[i] or make_view().
 fn index_length(dot: *Token, member: *Token, receiver: *Ty) {
@@ -371,7 +479,7 @@ fn index_scope(start: *Token, end: *Token) -> i64 {
 
 // Collect parameter names even before a template has its first call.
 fn index_parameters(f: *Function) {
-    if f.args == null || (!spelled(f.start, "=") && !is_template(f)) { return }
+    if (f.args == null && f.callbacks == null) || (!spelled(f.start, "=") && !is_template(f)) { return }
     let s = f.name.src
     let first = index_offset(f.start) + 1
     let scope = index_scope(f.name, f.finish)
@@ -384,6 +492,14 @@ fn index_parameters(f: *Function) {
             let inferred = ty == null || (p.ty.kind == TY_PARAM && equal(name, ty))
             let title = if inferred { join(a, name, " (inferred at each call)") } else { join(a, name, join(a, ": ", ty)) }
             index_declaration(p.name, facts.PARAMETER, title, first, scope, index_owner(p.ty))
+        }
+        p = p.next
+    }
+    p = f.callbacks
+    while p != null {
+        if p.name.src == s {
+            let title = join(a, "comptime ", join(a, p.name.text, join(a, ": ", p.ty.name)))
+            index_declaration(p.name, facts.PARAMETER, title, first, scope, null)
         }
         p = p.next
     }
