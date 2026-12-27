@@ -136,7 +136,8 @@ theorem kept(b: Bool, x: Bool) ->
 
 ## 부호 있는 정수 계약을 정리로 사용하기
 
-`Int64`는 부호 있는 64비트 정수의 논리 타입입니다. 정수나 고정 배열을
+증명에서 `i64`와 `Int64`는 같은 부호 있는 64비트 정수 타입입니다.
+정수나 고정 배열을
 다루는 검증 함수는 증명에서도 프로그램과 같은 방식으로 호출합니다.
 `next(n)`은 `int_model(next)(n)`을, 인자가 없는 `f()`는 `int_model(f)`를
 뜻합니다. 슬라이스나 버퍼를 쓰는 함수는 논리 모델의 입력이 달라서
@@ -150,7 +151,7 @@ verified fn next(n: i64) -> i64
     ensures result == n + 1
 = n + 1
 
-theorem successor(n: Int64, safe: n < 9223372036854775807) -> next(n) == n + 1 by aesop
+theorem successor(n: i64, safe: n < 9223372036854775807) -> next(n) == n + 1 by aesop
 theorem negative: next(-2) == -1 by refl
 ```
 
@@ -234,7 +235,8 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 얻은 역함수 증거로 동치를 만들면 원을 한 바퀴 도는 운반이 벡터를 한 번
 회전시킵니다.
 
-프로그램의 `[3]i64`는 증명에서 `[3]Int64`로 씁니다. `[1, 2, 3]`과
+증명에서도 프로그램처럼 `[3]i64`를 씁니다. `[3]Int64`도 같은 타입입니다.
+`[1, 2, 3]`과
 `a[2]`도 그대로 쓸 수 있습니다. 증명에서는 부호 있는 정수 1개부터 32개까지
 허용하고, 인덱스에는 0부터 시작하는 정수 리터럴을 씁니다.
 [배열 뒤집기](../../examples/learn/reverse.jhp)에서 같은 입력을 정리와
@@ -263,8 +265,8 @@ verified fn flip(a: [2]i64) -> [2]i64
 = [a[1], a[0]]
 
 theorem computed: flip([4, -9]) == [-9, 4] by refl
-theorem twice(a: [2]Int64) -> flip(flip(a)) == a by contract
-theorem first(a: [2]Int64) -> flip(a)[0] == a[1] by {
+theorem twice(a: [2]i64) -> flip(flip(a)) == a by contract
+theorem first(a: [2]i64) -> flip(a)[0] == a[1] by {
     omega [certificate(flip)(a, 0)]
 }
 ```
@@ -348,7 +350,8 @@ theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
 
 ## 증명에 부호 없는 정수 쓰기
 
-`UInt8`, `UInt16`, `UInt32`, `UInt64`는 서로 다른 이산 타입입니다.
+`u8`, `u16`, `u32`, `u64`는 서로 다른 이산 타입입니다.
+각각 `UInt8`, `UInt16`, `UInt32`, `UInt64`로도 씁니다.
 산술 연산을 할 때마다 폭을 벗어나는 비트를 버립니다. `0xffffu16`처럼
 접미사로 폭을 고정하거나 기대하는 부호 없는 타입에서 폭을 추론하게 할 수
 있습니다. 형 변환은 `x as u32`로 씁니다. 부호 있는 범위 안의 정수 리터럴
@@ -364,12 +367,12 @@ theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
 ```jihoop check
 verified fn pred(x: u8) -> u8 requires x > 0 ensures result == x - 1 { x - 1 }
 
-theorem law(x: UInt8, ok: Path(Bool, bv_requires(pred)(x), true))
+theorem law(x: u8, ok: Path(Bool, bv_requires(pred)(x), true))
     -> Path(Bool, bv_spec(pred)(x, bv_model(pred)(x)), true) {
     certificate(pred)(x, ok)
 }
 
-theorem restore(x: UInt8, ok: Path(Bool, x > 0, true))
+theorem restore(x: u8, ok: Path(Bool, x > 0, true))
     -> pred(x) + 1 == x by {
     bv_decide [certificate(pred)(x, ok)]
 }

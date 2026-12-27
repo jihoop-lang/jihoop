@@ -144,10 +144,12 @@ The generated program needs no interpreter for paths.
 | --- | --- |
 | `Type`, `Type1`, `Type2` | Predicative universes. `Type` is `Type0` and belongs to `Type1`. Levels must match exactly. |
 | `Bool`, `bool` | The boolean type, shared with ordinary functions. |
+| `i64`, `Int64` | Signed 64-bit words. A sum of two such words in a proof has type `MathInt`. |
+| `u8`, `u16`, `u32`, `u64` | Unsigned words, also spelled `UInt8` through `UInt64`. Each operation wraps at the given width. |
 | `(x: A) -> B`, `A -> B` | A dependent function and its nondependent shorthand. Arrows associate to the right. |
 | `fn x => t`, `fn (x: A) => t` | A lambda checked against an expected function type, or one with an explicit domain. |
 | `Sigma(x: A, B)` | A dependent pair. Check `(x, y)` against a pair type and use `fst(p)` and `snd(p)` to project. |
-| `[3]Int64`, `[1, 2, 3]`, `a[2]` | A [fixed array of signed words](kernel.md#array-and-slice-certificates), its elements and a literal index. |
+| `[3]i64`, `[1, 2, 3]`, `a[2]` | A [fixed array of signed words](kernel.md#array-and-slice-certificates), its elements and a literal index. |
 | `x == y`, `Path(x, y)` | Use the equation in theorem assumptions and conclusions. Use `Path(x, y)` in other declarations too. |
 | `Path(A, x, y)` | A path in a single type. `refl` checks definitionally equal endpoints. `refl(x)` infers a constant path. |
 | `PathP(p, x, y)` | A dependent path over a path of types `p`. The endpoints live in `p(i0)` and `p(i1)`. |

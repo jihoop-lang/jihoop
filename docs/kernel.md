@@ -139,7 +139,8 @@ excluded ones. An empty precondition or a cycle fails verification.
 
 ## Signed integer contracts as theorems
 
-`Int64` is the logical type of signed 64-bit words. Call a verified
+In proofs, `i64` and `Int64` name the same signed 64-bit word type.
+Call a verified
 function on words or fixed arrays just as you do in a program. In a
 proof, `next(n)` means `int_model(next)(n)`. For a nullary function,
 `f()` denotes the value `int_model(f)`. Use the explicit model for a
@@ -153,7 +154,7 @@ verified fn next(n: i64) -> i64
     ensures result == n + 1
 = n + 1
 
-theorem successor(n: Int64, safe: n < 9223372036854775807) -> next(n) == n + 1 by aesop
+theorem successor(n: i64, safe: n < 9223372036854775807) -> next(n) == n + 1 by aesop
 theorem negative: next(-2) == -1 by refl
 ```
 
@@ -242,7 +243,8 @@ an executable permutation of three words. Its threefold iterate is the
 identity. The inverse witnesses give an equivalence, so transporting a
 vector once around a circle rotates it once.
 
-Write `[3]Int64` in a proof for the program type `[3]i64`. You can use
+Write `[3]i64` in both the proof and the program. The spelling
+`[3]Int64` in a proof denotes the same type. You can use
 `[1, 2, 3]` and `a[2]` directly. A proof accepts 1 to 32 signed words and
 literal indices starting at zero. The [reversal](../examples/learn/reverse.jhp)
 uses the same input in the theorem and the program.
@@ -272,8 +274,8 @@ verified fn flip(a: [2]i64) -> [2]i64
 = [a[1], a[0]]
 
 theorem computed: flip([4, -9]) == [-9, 4] by refl
-theorem twice(a: [2]Int64) -> flip(flip(a)) == a by contract
-theorem first(a: [2]Int64) -> flip(a)[0] == a[1] by {
+theorem twice(a: [2]i64) -> flip(flip(a)) == a by contract
+theorem first(a: [2]i64) -> flip(a)[0] == a[1] by {
     omega [certificate(flip)(a, 0)]
 }
 ```
@@ -361,7 +363,8 @@ to prove the same indices and values for two distinct models.
 
 ## Unsigned words in proofs
 
-`UInt8`, `UInt16`, `UInt32` and `UInt64` are distinct discrete types.
+`u8`, `u16`, `u32` and `u64` are distinct discrete types.
+You can also spell them `UInt8`, `UInt16`, `UInt32` and `UInt64`.
 Arithmetic wraps after each operation. Use a literal suffix such as
 `0xffffu16` to fix the width or let the expected unsigned type supply it.
 Cast with `x as u32`. An unsuffixed literal by itself still defaults to
@@ -377,12 +380,12 @@ a guard, a path from that guard to `true`.
 ```jihoop check
 verified fn pred(x: u8) -> u8 requires x > 0 ensures result == x - 1 { x - 1 }
 
-theorem law(x: UInt8, ok: Path(Bool, bv_requires(pred)(x), true))
+theorem law(x: u8, ok: Path(Bool, bv_requires(pred)(x), true))
     -> Path(Bool, bv_spec(pred)(x, bv_model(pred)(x)), true) {
     certificate(pred)(x, ok)
 }
 
-theorem restore(x: UInt8, ok: Path(Bool, x > 0, true))
+theorem restore(x: u8, ok: Path(Bool, x > 0, true))
     -> pred(x) + 1 == x by {
     bv_decide [certificate(pred)(x, ok)]
 }
