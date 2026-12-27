@@ -317,8 +317,11 @@ in an ordinary call. The result annotation can fill a missing type
 argument. It cannot change an already inferred payload type.
 
 If `gain` takes an `f32`, `-0.25 |> gain` rounds the input just as
-`gain(-0.25)` does. A stage that takes a `u64` accepts
-`18446744073709551615` without a suffix. A function address works too.
+`gain(-0.25)` does. In `comptime -0.25 |> gain`, the compiler evaluates
+the input and the program calls `gain` at runtime.
+
+A stage with a `u64` parameter accepts `18446744073709551615`
+without a suffix. You can pass a function address too.
 If `apply` takes a `fn(i64) -> i64`, `&twice |> apply` specializes
 `fn twice(x) = x + x` for integers.
 
