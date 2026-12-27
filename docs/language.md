@@ -1228,6 +1228,13 @@ parameters. In [map](../lib/std/option.jhp) the parameter
 name of a function with a matching signature. You can forward that name
 to another function taking a compile-time callback.
 
+An expected result can also fill a gap in a generic callback's signature.
+In `let total: Option(i64) = None |> map(slice.sum)`, the result tells
+[`slice.sum`](../lib/std/slice.jhp) to return an `i64`. It takes a
+slice of that same type, so the missing row has type `[]i64`. A callback
+such as `fn twice(x) = x + x` does not declare that relationship. Give
+the input type explicitly with `None |> map(i64, twice)`.
+
 In the [fold example](../examples/callbacks.jhp), `fold` takes two callbacks,
 `comptime success: fn(T) -> R` and `comptime failure: fn(E) -> R`.
 `Ok(21) |> fold(twice, fallback)` calls `twice` and returns `42`.
@@ -1242,8 +1249,10 @@ Give a type parameter a default when callers can leave it out entirely.
 For example, `fn blank(comptime T: type = i64) -> T = zeroed(T)` returns
 `0` for `blank()`. Writing `blank(bool)` or `let ready: bool = blank()`
 gives `false`. Explicit arguments, values and a known result type take
-priority. A default may use an earlier type parameter. A callback with
-untyped inputs needs its types when the compiler reaches it.
+priority. A default may use an earlier type parameter. When a named
+callback or a lambda still needs an input type, the compiler can use the
+enclosing call's result type or default. It keeps any type already
+selected by the callback's own signature and defaults.
 
 Inside the function, `if comptime T == bool { !x } else { x + 1 }`
 chooses a block using the exact type of `T`. You can use `!=` too. The
