@@ -189,6 +189,8 @@ A loop asks for one piece at a time and stops immediately on `break`.
 - `join(mem, values, separator)` copies a slice of strings into `mem`,
   preserving empty fields and NUL bytes. An empty slice produces `""`.
   For example, `join(mem, ["a", "", "b"], ":")` gives `"a::b"`.
+  Both `repeat` and `join` allocate the result once. They check the total
+  byte count against the arena's 1 GiB limit per allocation before copying.
 - `replace(mem, s, part, value)` copies the result into the arena `mem`.
   It replaces non-overlapping matches from left to right. An empty pattern
   inserts `value` at both ends and between the pieces produced by `chars`.
