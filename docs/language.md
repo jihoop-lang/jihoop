@@ -736,6 +736,8 @@ see `JH1036` for `[for row in grid => row[..]]`, borrow `grid[i][..]`
 by index as above. These checks follow copies, branches and direct
 calls. If a fixed table holds slices, returning `table[i][j]` requires
 every slice those indices can select to outlive the function.
+In a one-element array, a write to `rows[i]` that passes the bounds
+check always replaces `rows[0]`. Returning `rows[0]` then checks the new view.
 Keep track of storage yourself across raw memory accesses,
 indirect calls and foreign functions.
 
