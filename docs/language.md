@@ -20,6 +20,9 @@ Use `print` to stay on the same line and `println()` for a blank line.
 - You can print zero-terminated text (`*u8`), integers, floating-point
   numbers, booleans and constructors of an enum without payloads.
   To display a record, choose its fields. Use `match` to select a payload.
+- `println(["ok", null])` prints `[ok, null]`. Bare `print` and `println`
+  display both `null` and a null `*u8` as `null`. Every other `*u8` you
+  print must point to readable, zero-terminated text.
 - Try `println([2, 4, 6])`. Arrays and slices of printable values use
   brackets and commas. A nested array keeps its rows. An array argument
   copies its elements. A slice captures its location and length, so a
