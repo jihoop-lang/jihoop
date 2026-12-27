@@ -323,6 +323,39 @@ For mixed projects use `jihoop-script lsp` for both extensions, or set
 16 MiB per document and 32 MiB of open text in total. Each check has a
 15-second timeout. The WASI build has no stdio server.
 
+## Migrate a 0.18 project
+
+Run this on a clean checkout of **old** code. Update dependencies first.
+Use `jihoop fetch` once if the locked sources are missing. Migration works
+offline and never runs the application.
+
+```sh
+jihoop migrate src/main.jhp
+jihoop migrate src/main.jhp --write src/screen.jhp
+jihoop check --offline src/main.jhp
+git diff
+```
+
+Without `--write` you get a list of proposed insertions with file, line,
+and byte column. For example, a drawing helper that ended in `text(f, x)`
+used to discard the number of cells drawn. The new compiler infers that
+number as the result. A final `;` keeps the original procedure signature,
+including in callbacks. A local `var names = ["A", "B"]` gets the type
+`[2]*u8` to keep the previous table of C pointers.
+
+`--write FILE` updates **one** named local source using the same file
+checks as `fmt --write`. Repeat for other files. Omit the entry path to
+use the manifest. Check each relevant entry point and `--target ARCH` to
+cover different platform files and generic instantiations. Rerunning the
+same migration should report no further changes.
+
+The tool assumes a block function without a result annotation was a
+0.18 procedure. It cannot tell that from an intentionally inferred result
+in new code. Inspect the diff before keeping it. It covers direct lists
+of quoted strings and procedure tails seen by the checker. Resolve name
+conflicts such as an old `str` import alias by hand. Check and test the
+updated program with the normal commands.
+
 ## Format source
 
 ```sh

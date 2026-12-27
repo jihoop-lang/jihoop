@@ -1,0 +1,128 @@
+group migrate "Review source-level changes to 0.18 procedures and C string tables offline" {
+    before { needs build }
+    test report "Inspect inferred results without mutating a source or publishing an image" {
+        cwd "${tmp}"
+        write "tool.jhp" "fn clean() { 42 }"
+        exec "${bin}" "migrate" "tool.jhp" stdout "tool.jhp:1:16: insert `;` for clean\n" stderr ""
+        exec "cat" "tool.jhp" stdout "fn clean() { 42 }"
+        exec "${bin}" "migrate" "-o" "tool" "tool.jhp" status 2 diagnostic "usage: jihoop migrate"
+        exec "test" "!" "-e" "tool"
+    }
+    test exits "Keep early exits and discard a value exactly once even when it has effects" {
+        cwd "${tmp}"
+        write "old.jhp" `fn send(x: *i64) -> bool { *x += 1; true }
+fn maybe(x: *i64, skip: bool) {
+    if skip { return }
+    send(x) // ignored
+}
+fn main() -> i64 { var x = 41; maybe(&x, true); maybe(&x, false); x }`
+        exec "${bin}" "check" "old.jhp" status 1 diagnostic "not every path returns a value"
+        exec "${bin}" "migrate" "old.jhp" "--write" "old.jhp" stdout "old.jhp:4:12: insert `;` for maybe\n"
+        exec "grep" "-F" "send(x); // ignored" "old.jhp"
+        exec "${bin}" "migrate" "old.jhp" stdout "" stderr ""
+        exec "${bin}" "run" "-O3" "old.jhp" status 42
+    }
+    test api "Preserve a formerly silent procedure signature supplied as a callback" {
+        cwd "${tmp}"
+        write "unit.jhp" `fn drop(n: i64) { n * n }
+fn apply(f: fn(i64), n: i64) { f(n) }
+fn main() { apply(drop, 3) }`
+        exec "${bin}" "migrate" "--write" "unit.jhp" "unit.jhp" stdout "unit.jhp:1:24: insert `;` for drop\n"
+        exec "${bin}" "check" "unit.jhp"
+    }
+    test text "Spell out a mutable C table while retaining all its literal bytes" {
+        cwd "${tmp}"
+        write "old.jhp" `fn main() -> i64 {
+    var names = ["x", "a\x2a",]
+    let argv: **u8 = &names[0]
+    argv[1][1] as i64
+}`
+        exec "${bin}" "migrate" "--write" "old.jhp" "old.jhp" stdout "old.jhp:2:14: insert `: [2]*u8` for names\n"
+        exec "${bin}" "run" "old.jhp" status 42
+        exec "${bin}" "migrate" "old.jhp" stdout ""
+    }
+    test includes "Only write the requested file and report the same imported body once" {
+        cwd "${tmp}"
+        write "entry.jhp" `include "parts.jhp"
+fn main() { discard(1); discard(true) }`
+        write "parts.jhp" "fn discard(comptime T: type, x: T) { x }"
+        exec "${bin}" "migrate" "--write" "entry.jhp" "entry.jhp" stdout ""
+        exec "cat" "parts.jhp" stdout "fn discard(comptime T: type, x: T) { x }"
+        exec "${bin}" "migrate" "entry.jhp" "--write" "./parts.jhp"
+        exec "cat" "parts.jhp" stdout "fn discard(comptime T: type, x: T) { x; }"
+        exec "${bin}" "check" "entry.jhp"
+    }
+    test bytes "Insert after raw and escaped tokens, retaining comments, CRLF and mode" {
+        cwd "${tmp}"
+        write "two words.jhp" "fn raw() { `a\r\nb` }\r\nfn escape() { \"\\x2a\" /* ok */ }\r\n"
+        exec "chmod" "640" "two words.jhp"
+        exec "${bin}" "migrate" "two words.jhp" "--write" "two words.jhp"
+        exec "cat" "two words.jhp" stdout "fn raw() { `a\r\nb`; }\r\nfn escape() { \"\\x2a\"; /* ok */ }\r\n"
+        exec "stat" "-c" "%a" "two words.jhp" stdout "640\n"
+    }
+    test typed "Ignore explicit types, entry points, new expression functions and inferred inputs" {
+        cwd "${tmp}"
+        write "typed.jhp" `fn empty() { 42; }
+fn square(n) { n*n }
+fn old(n: i64) -> i64 { n }
+fn new(n: i64) = n+1
+fn ignore() -> () { 1 }
+fn main() { square(old(new(1))) }`
+        exec "${bin}" "migrate" "typed.jhp" stdout "" stderr ""
+    }
+    test targets "Check the actual imported target variant and leave the fallback unchanged" {
+        cwd "${tmp}"
+        write "entry.jhp" `import "device.jhp" { close }
+fn main() { close() }`
+        write "device.jhp" "pub fn close() { false }"
+        write "device.windows.jhp" "pub fn close() { true }"
+        exec "${bin}" "migrate" "--target" "windows" "entry.jhp" "--write" "device.windows.jhp"
+        exec "cat" "device.windows.jhp" stdout "pub fn close() { true; }"
+        exec "cat" "device.jhp" stdout "pub fn close() { false }"
+    }
+    test headers "Retain the result layout of a call through a C header" {
+        cwd "${tmp}"
+        write "native.h" "static inline int sample(void) { return 42; }"
+        write "entry.jhp" `import "native.h" as peer
+fn draw() { peer.sample() }
+fn main() { draw() }`
+        exec "${bin}" "migrate" "entry.jhp" "--write" "entry.jhp"
+        exec "grep" "-F" "peer.sample();" "entry.jhp"
+        exec "${bin}" "run" "entry.jhp" status 0
+    }
+    test alias "Keep existing code untouched on a name conflict with str" {
+        cwd "${tmp}"
+        write "alias.jhp" `import std.arena { as_c_string as str }
+fn skip() { 42 }`
+        exec "${bin}" "migrate" "alias.jhp" "--write" "alias.jhp" status 1 diagnostic "duplicate declaration of str"
+        exec "grep" "-F" "fn skip() { 42 }" "alias.jhp"
+    }
+    test links "Refuse a linked output before altering a declaration" {
+        cwd "${tmp}"
+        write "tool.jhp" "fn old() { 42 }"
+        exec "ln" "-s" "tool.jhp" "soft.jhp"
+        exec "${bin}" "migrate" "tool.jhp" "--write" "soft.jhp" status 1 diagnostic "regular file with one link"
+        exec "ln" "tool.jhp" "hard.jhp"
+        exec "${bin}" "migrate" "tool.jhp" "--write" "tool.jhp" status 1 diagnostic "regular file with one link"
+        exec "cat" "tool.jhp" stdout "fn old() { 42 }"
+    }
+    test foreign "Do not rewrite a dependency or an unrelated file even on request" {
+        cwd "${tmp}"
+        exec "mkdir" "dep"
+        write "dep/jihoop.jihoop" `package "dep" { entry "mod.jhp" }`
+        write "dep/mod.jhp" "pub fn f() -> i64 { 42 }"
+        write "jihoop.jihoop" `package "old" { entry "main.jhp" }
+dep dep path "dep"`
+        write "main.jhp" "import dep\nfn main() -> i64 { dep.f() }"
+        write "other.jhp" "fn old() { 42 }"
+        exec "${bin}" "migrate" "--write" "dep/mod.jhp" status 1 diagnostic "not a local source"
+        exec "${bin}" "migrate" "--write" "other.jhp" status 1 diagnostic "not a local source"
+        exec "cat" "other.jhp" stdout "fn old() { 42 }"
+    }
+    test error "Never apply a partial conversion when a later body fails to check" {
+        cwd "${tmp}"
+        write "invalid.jhp" "fn first() { 42 }\nfn bad() { missing }"
+        exec "${bin}" "migrate" "invalid.jhp" "--write" "invalid.jhp" status 1 diagnostic "unknown name missing"
+        exec "cat" "invalid.jhp" stdout "fn first() { 42 }\nfn bad() { missing }"
+    }
+}
