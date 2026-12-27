@@ -1268,6 +1268,12 @@ callback or a lambda still needs an input type, the compiler can use the
 enclosing call's result type or default. It keeps any type already
 selected by the callback's own signature and defaults.
 
+In `let n: i64 = (read()) + 1`, the annotation applies to the sum.
+Parentheses around the call leave its type arguments alone. If `read`
+defaults to `u8` and returns 255, both `read() + 1` and `(read()) + 1`
+give 0. Write `read(i64) + 1` to get 256. Supply the type explicitly
+when the call has no default or other way to infer it.
+
 Inside the function, `if comptime T == bool { !x } else { x + 1 }`
 chooses a block using the exact type of `T`. You can use `!=` too. The
 compiler checks and emits the selected block for that specialization.
