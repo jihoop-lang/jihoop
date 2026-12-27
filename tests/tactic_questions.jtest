@@ -41,20 +41,81 @@ ask(goal, "try by {{ exact? }}")
 write_text(file, line + goal.replace("?", "{{ exact? }}"))
 invoke([compiler, "check", file])`
     }
-    test editor "Expose the current goal on hover and clear the error after the suggested change" {
+    test editor "Keep the hovered goal until the user applies the checked suggestion" {
         use lsp_client
         script `
             let file = "file://" + tmp + "/draft.jhp"
             let text = "theorem 두번(값: Bool) -> Path(!(!값), 값) by ?"
             let at = text.find("?")
-            let msgs = l.session(bin, [l.opened(file, text), l.query(1, "hover", file, 0, at),
-                l.changed(file, 2, [{"range": l.span(0, at, at + 1), "text": "decide"}])])
+            let hole = l.span(0, at, at + 1)
+            let msgs = l.session(bin, [l.opened(file, text), l.actions(1, file, hole),
+                l.query(2, "hover", file, 0, at), l.actions(3, file, hole, version=0),
+                l.changed(file, 2, [{"range": hole, "text": "decide"}]), l.actions(4, file, hole)])
             let checks = l.diagnostics(msgs, file)
+            assert(len(checks) == 2 && checks[1].diagnostics == [])
             let issue = checks[0].diagnostics[0]
-            assert(issue.range == l.span(0, at, at + 1))
-            assert("try by decide" in issue.message && checks[1].diagnostics == [])
-            let hover = l.result(msgs, 1).contents.value
+            assert(issue.range == hole && "try by decide" in issue.message)
+            let action = l.result(msgs, 1)[0]
+            assert(action.title == "Change '?' to 'decide'" && action.kind == "quickfix")
+            assert(action.diagnostics == [issue] && action.edit.changes[file] == [{"range": hole, "newText": "decide"}])
+            let hover = l.result(msgs, 2).contents.value
             assert("goal in 두번 before ?" in hover && "값 : Bool" in hover)
+            assert(l.result(msgs, 3) == [] && l.result(msgs, 4) == [] && !exists(tmp + "/draft.jhp"))
+        `
+    }
+    test quick-fixes "Resolve a local proof, matching endpoints or a goal inside a tactic block" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/proof.jhp"
+            for goal, step in [
+                ['theorem same(x: Bool) -> Path(x, x) by ?', "refl"],
+                ['theorem copy(x: Bool, y: Bool, h: Path(x, y)) -> Path(x, y) by ?', "assumption"],
+                ['theorem same: (x: Bool) -> Path(x, x) by { intro x; ? }', "refl"],
+                ['theorem branch(b: Bool) -> Path(b, b) by { cases b { true => { refl }, false => { ? } } }', "refl"]
+            ] {
+                let at = goal.find("?")
+                let hole = l.span(0, at, at + 1)
+                let msgs = l.session(bin, [l.opened(file, goal), l.actions(1, file, hole),
+                    l.changed(file, 2, [{"range": hole, "text": step}])])
+                assert(l.result(msgs, 1)[0].edit.changes[file] == [{"range": hole, "newText": step}], goal)
+                assert(l.diagnostics(msgs, file)[1].diagnostics == [], goal)
+            }
+        `
+    }
+    test imported-fix "Check exact? using open imports and add a block only for a standalone tactic" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/proof.jhp"
+            let lib = "file://" + tmp + "/lib.jhp"
+            let lemma = 'pub theorem previous(b: Bool) -> Path(!(!b), b) by decide'
+            for tail, step in [["?", '{ exact? }'], ['{ ? }', "exact?"]] {
+                let goal = 'theorem again(b: Bool) -> Path(!(!b), b) by ' + tail
+                let at = goal.find("?")
+                let hole = l.span(1, at, at + 1)
+                let msgs = l.session(bin, [l.opened(lib, lemma), l.opened(file, 'import "lib.jhp" as lib\n' + goal),
+                    l.actions(1, file, hole), l.changed(file, 2, [{"range": hole, "text": step}])])
+                assert(l.result(msgs, 1)[0].edit.changes[file] == [{"range": hole, "newText": step}], str(msgs))
+                assert(l.diagnostics(msgs, file)[1].diagnostics == [] && !exists(tmp + "/lib.jhp"))
+            }
+        `
+    }
+    test no-fix "Keep the error without an edit for false goals, extra tactics and unfinished proofs" {
+        use lsp_client
+        script `
+            let file = "file://" + tmp + "/bad.jhp"
+            for text, message in [
+                ['theorem bad(b: Bool) -> Path(b, !b) by ?', "try by decide"],
+                ['theorem bad: Path(false, true) by ?', "replace ? with a tactic"],
+                ['theorem bad: Path(true, true) by { ?; refl }', "try refl"],
+                ['theorem bad: Path(true, true) by ?\ntheorem later: Path(true, true) by ?', "try by refl"]
+            ] {
+                let at = text.find("?")
+                let msgs = l.session(bin, [l.opened(file, text), l.actions(1, file, l.span(0, at, at + 1)),
+                    l.query(2, "hover", file, 0, at)])
+                let checks = l.diagnostics(msgs, file)
+                assert(len(checks) == 1 && message in checks[0].diagnostics[0].message, str(checks))
+                assert(l.result(msgs, 1) == [] && "goal in bad before ?" in l.result(msgs, 2).contents.value, text)
+            }
         `
     }
     test positive "Replay all suggested one-step and nested replacements" {

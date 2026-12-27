@@ -53,6 +53,12 @@ the local `b : Bool`, and suggests `by decide`. Replace `?` with `decide`
 and check again. Both `false` and `true` pass. Try removing one `flip`
 to see a failing input.
 
+With the [language server](compiler.md#language-server), hover over `?`
+to see the goal and open **Quick Fix** to try the suggestion.
+The editor checks a copy with your unsaved changes and offers the edit
+only if the entire file passes. With just one `flip`, `decide` finds a
+counterexample, so you can still read the hint but there is no edit to apply.
+
 Inside a block, `by { intro x; ? }` asks about the goal after introducing
 `x`. The checker can suggest `refl` for matching endpoints, `assumption`
 for a local proof or `exact?` for a matching lemma. Suggestions are

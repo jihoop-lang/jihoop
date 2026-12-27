@@ -149,6 +149,10 @@ last fix changes the declaration to `var`. The server offers edits in the
 open file and includes its checked version for clients that support
 `documentChanges`. You choose whether to apply them.
 
+In a proof, hover over [`?`](tactics.md#ask-for-the-next-proof-step) to
+inspect the current goal. Open **Quick Fix** on the same token to see a
+tactic if replacing `?` makes the whole file pass a fresh check.
+
 Type `println(` on the first line to see signature help. Hover over `print`
 or `println` to see how they separate values and handle newlines. If you
 declare or import your own function, the editor shows its signature.
