@@ -44,6 +44,25 @@ println(read_int())
   아레나를 초기화하거나 해제할 때까지 사용할 수 있습니다. 빈 줄을 읽으면
   `Ok("")`, 한 바이트도 읽기 전에 입력이 끝나면 `Err(EndOfInput)`을 반환합니다.
 
+[목록에서 숫자만 골라 더해 보세요](../../examples/learn/parse.jhp).
+가운데 값은 정수로 읽을 수 없어서 `14`와 `28`만 더합니다. `"oops"`를
+`"-2"`로 바꾸면 합계는 `40`이 됩니다.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+var total = 0
+for text in ["14", "oops", "28"] {
+    if let Ok(n) = parse_int(text) { total += n }
+}
+println(total)
+```
+
+이 목록의 원소는 `str`입니다. `u8` 배열이나 슬라이스도 전달할 수 있습니다.
+지정한 길이만큼만 읽으므로 `parse_int("42x"[..2])`의 결과는 `Ok(42)`입니다.
+그 안에 NUL이 있으면 오류가 납니다. 따옴표로 쓴 문자열을 그대로 넘기거나
+`*u8`를 쓰면 위에서 설명한 C 문자열 규칙을 따릅니다.
+
 ```jihoop run
 import std.arena { arena, release }
 import std.input { read_line, Ok, Err }

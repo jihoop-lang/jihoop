@@ -136,6 +136,7 @@ for (const name of checkOnly) {
 const firstPrograms = {
   first: '[1, 4, 9]',
   moves: '42',
+  parse: '42',
   receipt: 'Item 1: $12\nItem 2: $11\nItem 3: $19\nTotal: $42',
   scores: '4\nno score',
   half: '2 2.5',
@@ -289,7 +290,7 @@ const outputs = {
   'symbolic.md': [firstPrograms.price],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
   'language.md': JSON.parse(readFileSync('testing/language-output.json', 'utf8')),
-  'api.md': ['Err(EndOfInput)', 'EndOfInput', '42', 'yes'],
+  'api.md': ['Err(EndOfInput)', firstPrograms.parse, 'EndOfInput', '42', 'yes'],
   'modules.md': ['42', '3\n42', 'red\non'],
   'packages.md': ['42', '42']
 }

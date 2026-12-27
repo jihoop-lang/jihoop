@@ -41,6 +41,25 @@ also exports [`Result`, `Ok` and `Err`](../lib/std/result.jhp).
   reset or release it. A blank line yields `Ok("")`. Reaching EOF before
   any bytes yields `Err(EndOfInput)`.
 
+[Add the numbers in a list](../examples/learn/parse.jhp). The middle
+entry fails to parse, so only `14` and `28` count. Change `"oops"` to
+`"-2"` to get `40`.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+var total = 0
+for text in ["14", "oops", "28"] {
+    if let Ok(n) = parse_int(text) { total += n }
+}
+println(total)
+```
+
+Each element here is a `str`. You can also pass a `u8` array or slice.
+The parser stops at the view's end, so `parse_int("42x"[..2])` gives
+`Ok(42)`. An embedded NUL in a view is invalid. A plain quoted argument
+or a `*u8` uses the C string rule above.
+
 ```jihoop run
 import std.arena { arena, release }
 import std.input { read_line, Ok, Err }
