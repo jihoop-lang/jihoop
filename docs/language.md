@@ -1391,6 +1391,11 @@ or `items |> find(ready)?`. A question mark exits the innermost function,
 including an anonymous callback. At the entry point use `match` to decide
 what to show.
 
+A left operand with a known type can also guide a call through `?`.
+Suppose `rate(day)` returns `Option(T)` and `T` defaults to `f64`.
+Both `1f32 + rate(day)?` and `1f32 + (day |> rate)?` use `f32`.
+Writing `1 + rate(day)?` leaves the call at its default `f64`.
+
 In `let n: i64 = last |> count?`, the annotation guides `count` just
 as in `let n: i64 = count(last)?`. If `count` returns `Option(T)` and
 its input leaves `T` unknown, both calls select `i64` even inside a
