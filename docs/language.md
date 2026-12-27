@@ -1281,6 +1281,18 @@ In `let n: i64 = (if ready { read() } else { 0u8 }) + 1`, the selected
 byte is incremented before the result widens. With the same `read` as
 above, `n` is 0 when ready and 1 otherwise.
 
+Prefix operators also use the operand's width. For the same byte,
+`let n: i64 = -read()` gives 1 and `~read()` gives 0. To negate in
+`i64`, write `-read(i64)` and the result is `-255`.
+
+An `f32` or `u64` destination can still guide numeric literals, as in
+`let rate: f32 = 1 + 0.25` or `let next: u64 = 18446744073709551615 + 1`.
+This precision alone cannot supply a generic operand's type. Given
+`fn quarter(comptime T: type = f64) -> T = 0.25`, the `1` in
+`1 + quarter()` leaves the call at its default `f64`. In
+`1f32 + quarter() + 1`, the first operand supplies `f32` to the call.
+You can also write `1 + quarter(f32)`.
+
 Inside the function, `if comptime T == bool { !x } else { x + 1 }`
 chooses a block using the exact type of `T`. You can use `!=` too. The
 compiler checks and emits the selected block for that specialization.

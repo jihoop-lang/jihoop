@@ -177,8 +177,12 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
     let end = if parens { open.close } else { name }
     // A call just before |> is the next stage's first argument. A final
     // ? carries the wrapper hint, so a callback can also use its payload.
-    if expected_result != null && end != null && end != c.body.grouped_operand {
-        if ends_expression(end) || spelled(end.next, "|>") { destination = expected_result }
+    // For x + f() + y, the first + can resolve f's type even though
+    // another operator follows it. A literal precision cannot do that.
+    if expected_result != null && end != null && !precision_only(expected_result) {
+        if ends_expression(end) || spelled(end.next, "|>") || (piped == null && operator(end.next) != 0) {
+            destination = expected_result
+        }
         else if spelled(end.next, "?") && expected_result.kind == TY_HINT && expected_result.family != null {
             destination = expected_result
         }
@@ -541,7 +545,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
     if bound != null { return call(c, first, bound, null, expected) }
     let t = reference(c, first)
     if t.resolved == null {
-        if spelled(t, "float_sqrt") { return float_root(c, t, expected) }
+        if spelled(t, "float_sqrt") { return float_root(c, t, literal_type(expected)) }
         let builtin = primitive(c, t)
         if builtin != null { return builtin }
     }
@@ -689,20 +693,25 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
     return next
 }
 
-// Grouping and comptime preserve the operand's type. Stop at a
-// projection or a larger expression with its own source of context.
-fn branch_operand(site: *Token, end: *Token) -> bool {
-    var first = site
-    var last = end
-    while true {
-        if spelled(first, "comptime") { first = first.next; continue }
-        if !spelled(first, "(") || first.close != last { break }
-        first = first.next
-        let inner = operand_end(first, 0)
-        if inner.next != last { return false }
-        last = inner
+// An operation can pass precision to a decimal or an unsigned magnitude
+// without supplying a generic call's result type. Keep that distinction
+// through parentheses and branches. Only f32 and u64 affect literal input.
+fn precision_only(hint: *Ty) -> bool {
+    hint != null && hint.kind == TY_HINT && hint.base != null
+}
+
+fn literal_type(hint: *Ty) -> *Ty {
+    if precision_only(hint) { hint.base } else { hint }
+}
+
+fn operand_context(c: *Compiler, wanted: *Ty) -> *Ty {
+    if wanted == null || precision_only(wanted) { return wanted }
+    if wanted != c.single_ty && !wide_unsigned(wanted) { return null }
+    if wanted.precision_hint == null {
+        wanted.precision_hint = new_ty(c, wanted.name, TY_HINT, 0)
+        wanted.precision_hint.base = wanted
     }
-    spelled(first, "if") || spelled(first, "match")
+    wanted.precision_hint
 }
 
 // In x |> f(y), contextual typing of x comes from f's first ordinary
@@ -739,11 +748,9 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) 
     if ch == '|' && pipe.text[1] == '>' && same_line(end, pipe) {
         return pipeline_input(c, wanted, end, stages, true)
     }
-    // An if or match on the left of a binary operator chooses its own
-    // type, just like a call. Preserve precision for decimal literals
-    // and unsigned magnitudes that cannot be represented in i64.
-    if wanted != null && wanted.kind != TY_FLOAT && !wide_unsigned(wanted) && operator(pipe) != 0 &&
-        same_line(end, pipe) && branch_operand(c.tok, end) { return null }
+    if wanted != null && c.tok != c.body.resolved_operand && operator(pipe) != 0 && same_line(end, pipe) {
+        return operand_context(c, wanted)
+    }
     return wanted
 }
 
@@ -836,6 +843,7 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
     c.expected = null
     if t.kind == TK_PUNCT {
         if eat(c, "(") {
+            if c.body.resolved_operand == t { c.body.resolved_operand = c.tok }
             let hint = array_hint(t, expected, indices)
             let v = contextual_expr(c, hint.item, t.close != null && t.close == c.body.choice_end, t.close, hint.indices)
             expect(c, ")")
@@ -862,11 +870,12 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
         return named(c, take(c), expected)
     }
     take(c)
-    if t.kind == TK_FLOAT { return float_literal(c, t, expected) }
+    if t.kind == TK_FLOAT { return float_literal(c, t, literal_type(expected)) }
     if t.kind == TK_SIZED { return sized_literal(c, t, false) }
     if t.kind == TK_NUM || t.kind == TK_WIDE {
         if t.number < 0 {
-            if expected != null && wide_unsigned(expected) { return value(c, expected, immediate(c, t.number)) }
+            let ty = literal_type(expected)
+            if ty != null && wide_unsigned(ty) { return value(c, ty, immediate(c, t.number)) }
             error(t, "integer does not fit i64, use a u64 suffix for an unsigned magnitude")
         }
         return number_literal(c, t, t.number)
@@ -996,6 +1005,9 @@ fn unary(c: *Compiler, indices: i64) -> *Value {
         let magnitude = take(c)
         return number_literal(c, magnitude, magnitude.number)
     }
+    if ch == '*' || ch == '&' { c.expected = null }
+    else if c.body.resolved_operand == t { c.body.resolved_operand = c.tok }
+    else { c.expected = operand_context(c, c.expected) }
     let v = expr(c, 11)
     if ch == '&' { return value(c, pointer(c, v.ty), address(c, v, t)) }
     if ch == '*' {
@@ -1099,6 +1111,16 @@ fn logical(c: *Compiler, op: *Token, k: i64, left: *Value, prec: i64) -> *Value 
     return value(c, c.bool_ty, dst)
 }
 
+// A resolved left operand supplies the type of the right operand, even
+// through grouping or a prefix. Keep this evidence out of nested arguments.
+fn right_operand(c: *Compiler, minimum: i64) -> *Value {
+    let outer = c.body.resolved_operand
+    if c.expected != null && c.expected.kind != TY_HINT { c.body.resolved_operand = c.tok }
+    let v = freeze(c, expr(c, minimum))
+    c.body.resolved_operand = outer
+    v
+}
+
 // Each interior operand has already been evaluated and frozen. Keep its
 // chosen type as well as its slot. In particular a later float must never
 // rewrite an integer literal used by the preceding comparison.
@@ -1117,7 +1139,7 @@ fn more_comparisons(c: *Compiler, first: *Value, x: *Value, y: *Value, prec: i64
         let op = take(c)
         branch(c, OP_FALSE, test.pos, done)
         if ty.kind == TY_FLOAT || wide_unsigned(ty) { c.expected = ty }
-        let right = freeze(c, expr(c, prec + 1))
+        let right = right_operand(c, prec + 1)
         test = combine(c, op, k, value(c, ty, pos), right)
         pos = right.pos
     }
@@ -1158,15 +1180,13 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
         if !final_statement(end, close) {
             c.expected = null
             result_hint = null
-        } else if end.next != close && result_hint.kind != TY_FLOAT &&
-            !spelled(end.next, "|>") && !spelled(end.next, "?") {
+        } else if end.next != close && !spelled(end.next, "|>") && !spelled(end.next, "?") {
             // In x + y |> f, the block supplies the result of f. Keep
             // the independent operands free to select their own types.
-            c.expected = null
+            c.expected = operand_context(c, result_hint)
         }
     }
     let outer_choice = c.body.choice_end
-    let outer_operand = c.body.grouped_operand
     var stages: *PipelineHint = null
     if minimum == 1 && (c.tok.kind == TK_NAME || c.tok.kind == TK_FLOAT || c.tok.close != null ||
         (c.tok.kind == TK_STR && (literal_view(c, c.expected) || spelled(c.tok.next, "|>")))) {
@@ -1174,21 +1194,14 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
         if choices && ends_expression(end) && (close == null || end.next == close) {
             c.body.choice_end = end
         }
-        // In (read()) + 1 the sum's type belongs to the whole expression.
-        // Follow complete groups to the call, keeping the expected
-        // precision available to literals and float_sqrt.
-        if c.expected != null && close != null && end.next == close && spelled(close, ")") {
-            let op = close.next
-            if close == outer_operand || (op != null && operator(op) != 0 && same_line(close, op)) {
-                c.body.grouped_operand = end
-            }
-        }
         c.expected = operand_hint(c, c.expected, end, &stages)
     }
     let start = c.tok
     var left = unary(c, indices)
+    // Signed minima such as -128i8 are read directly by unary, bypassing
+    // atom. Consume their context before looking at the next operand.
+    c.expected = null
     c.body.choice_end = outer_choice
-    c.body.grouped_operand = outer_operand
     // A recursive procedure may be called as a statement. If the call
     // is an operand, explain the missing signature at the call itself.
     if left.ty == c.unit && (minimum > 1 || (!new_line(c) && operator(c.tok) != 0)) {
@@ -1242,12 +1255,11 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
             }
             else if x.ty.kind == TY_FLOAT || wide_unsigned(x.ty) || x.ty == c.str_ty { c.expected = x.ty }
             else if x.ty.kind == TY_VECTOR { c.expected = x.ty.base }
-            else if result_hint == c.single_ty && x.ty == c.int_ty && x.literals != null {
-                // The left literal has no precision of its own. Keep the
-                // single-precision context for a decimal on the right.
-                c.expected = c.single_ty
+            else if x.ty == c.int_ty && x.literals != null {
+                // The left literal has no precision of its own.
+                c.expected = operand_context(c, result_hint)
             }
-            let y = freeze(c, expr(c, prec + 1))
+            let y = right_operand(c, prec + 1)
             if x.ty.kind == TY_HINT { x = complete_choice(c, x, y.ty) }
             if (k == OP_ADD || k == OP_SUB) &&
                 (x.quoted != null || x.ty == c.str_ty || y.quoted != null || y.ty == c.str_ty) {
