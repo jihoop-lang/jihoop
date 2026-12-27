@@ -138,6 +138,11 @@ handle register cycles, stack arguments, fixed `asm` inputs and large returns.
 An `asm` block can overwrite all its permitted registers. The allocator
 keeps live values across the block in preserved registers or frame slots.
 
+At both optimization levels, [memory copies](../compiler/native.jhp) of
+16, 24 or 32 bytes can use unaligned SSE2 loads and stores. A 24-byte
+record uses a 16-byte move and an 8-byte move. The emitter reads the
+whole value before writing the destination.
+
 [Instruction selection](../compiler/opt/x86.jhp) folds scaled array indices
 and field displacements into memory operands. It can copy a short test to
 the back edge and convert simple branches to conditional moves. The latter
@@ -192,6 +197,12 @@ registers in use, in pairs when possible. A scalar leaf can omit the
 frame. Small constants can become instruction operands. A comparison
 used only by the following branch can feed it directly. Large functions
 use a conditional skip over a long branch to reach distant labels.
+
+At both optimization levels, [record copies](../compiler/tinyasm/aarch64.jhp)
+use pairs of 128-bit registers for each 32-byte block. The remaining
+bytes use one transfer per required width, from 16 bytes down to one.
+For example, a 19-byte array uses 16, 2 and 1-byte pieces, so the copy
+never reads or overwrites an adjacent byte.
 
 ## WebAssembly code generation
 
