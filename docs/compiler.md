@@ -341,7 +341,9 @@ and byte column. For example, a drawing helper that ended in `text(f, x)`
 used to discard the number of cells drawn. The new compiler infers that
 number as the result. A final `;` keeps the original procedure signature,
 including in callbacks. A local `var names = ["A", "B"]` gets the type
-`[2]*u8` to keep the previous table of C pointers.
+`[2]*u8` to keep the previous table of C pointers. An offset such as
+`"abc" + i` gets an explicit `as *u8` before the operator. Check that
+the offset stays within the original string. Use `"abc"[i..]` for text.
 
 `--write FILE` updates **one** named local source using the same file
 checks as `fmt --write`. Repeat for other files. Omit the entry path to

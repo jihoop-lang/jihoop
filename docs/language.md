@@ -14,6 +14,10 @@ println(6 * 7)
 Try `println("answer", 6 * 7)`. It prints `answer 42`. The compiler picks
 a standard library function for each value. There is no runtime type lookup.
 Use `print` to stay on the same line and `println()` for a blank line.
+For a label and a number, use `println("score", n)`. The `+` operator
+does not join text. If you need the part after the first two bytes,
+use `text[2..]`. Raw pointer offsets require an explicit pointer such
+as `let p: *u8 = "abc"`.
 
 To put a calculation inside a sentence, add `f` before the opening quote
 and enclose each expression in braces. This prints three lines, starting
@@ -741,7 +745,7 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
   is another `str` containing `"da"`. Slicing never copies the bytes.
 - `str` measures **bytes**. `"☀".len` is `3`. Indexing and iteration give
   `u8` values. `==` and `!=` compare every byte, including zeros, with no
-  case folding or Unicode normalization. `println(str("A\0B"))` writes
+  case folding or Unicode normalization. `println("A\0B")` writes
   all three bytes and a newline.
 - `str(bytes)` borrows a `u8` array or slice. Keep the underlying storage
   alive as long as you use the view. Edits to that storage are visible.

@@ -26,6 +26,7 @@ for (const [source, code, en, ko] of [
   ['println(sum([14, 28]))', 'JH1010', 'import', 'import'],
   ['println(f"{}")', 'JH1032', 'literal {', '중괄호'],
   ['fn square(n: i64) { n * n; }\nprintln(square(3))', 'JH1033', 'trailing semicolon', '세미콜론'],
+  ['println("item " + 3)', 'JH1034', 'text[n..]', '같이 출력'],
   ['let a = 3\na += 1', 'JH1002', 'declaration line', '처음 선언한 줄'],
   ['if 1 { println(2) }', 'JH1007', 'n != 0', 'n != 0'],
   ['println(true + 1)', 'JH1006', 'both operands', '연산자 양쪽'],
