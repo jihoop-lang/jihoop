@@ -761,7 +761,9 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
   Raw pointer operations still require you to check the bounds.
 - For a C interface, use `fn title() -> *u8 = "Game"` and
   `let args: [2]*u8 = ["one", "two"]`. A list ending in `null` also
-  infers pointers. A literal or an immutable choice of literals can fill
+  infers pointers. A `[]*u8` parameter accepts both `["git", "status"]`
+  and `["git", "status"][..]`. If you already have an array of `str`,
+  slicing it still produces `[]str`. A literal or an immutable choice of literals can fill
   a `*u8` parameter. A slice of text has no such guarantee.
 - Two ordinary `*u8` pointers compare addresses. If `p` points to a
   readable NUL-terminated string, `str(p)` scans to the first zero.

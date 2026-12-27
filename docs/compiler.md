@@ -351,8 +351,8 @@ same migration should report no further changes.
 
 The tool assumes a block function without a result annotation was a
 0.18 procedure. It cannot tell that from an intentionally inferred result
-in new code. Inspect the diff before keeping it. It covers direct lists
-of quoted strings and procedure tails seen by the checker. Resolve name
+in new code. Inspect the diff before keeping it. It handles procedure tails and direct
+lists of quotes, including choices like `if paused { "Play" } else { "Pause" }`. Resolve name
 conflicts such as an old `str` import alias by hand. Check and test the
 updated program with the normal commands.
 
