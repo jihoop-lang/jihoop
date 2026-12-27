@@ -193,6 +193,10 @@ function createCourse({editor, t, showSource}) {
     return shown
   }
 
+  function program() {
+    return current?.probe ? editor.value + '\n' + current.probe : editor.value
+  }
+
   return {
     get active() { return Boolean(current) },
     get checking() { return current?.proof },
@@ -215,8 +219,8 @@ function createCourse({editor, t, showSource}) {
     start() {
       result = null
       feedback.hidden = true
-      return current.probe ? editor.value + '\n' + current.probe : editor.value
+      return program()
     },
-    edit, grade, render
+    program, edit, grade, render
   }
 }

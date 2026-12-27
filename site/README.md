@@ -76,6 +76,12 @@ beside the compiler's caret. Rewording a message leaves the hint intact.
 New errors can omit a code. A missing translation uses the English hint.
 Program output never triggers a hint. Only visible lines get an editor link.
 
+[corrections.js](public/corrections.js) recognizes the compiler's `+` line
+by its code and byte coordinates. It checks an edited copy with the same
+worker and exercise probes. Only an explicit click changes the draft.
+Checking and undoing a suggestion never run the program, earn credit or
+restore a proof download.
+
 ## Write a chapter
 
 - Add matching files in [docs](../docs/) and [docs/ko](../docs/ko/).

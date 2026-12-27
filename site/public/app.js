@@ -142,6 +142,7 @@ const experiments = {
 const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
   .map(el => 'examples/' + (el.dataset.file || el.value) + '.jhp'))
 const course = createCourse({editor, t, showSource})
+const corrections = createCorrections({editor, t, goToLine})
 const checking = () => course.checking || proofs.has(current)
 let reports, checked = false, failedLine = 0, hintCode = ''
 let hints, loadingHints
@@ -269,7 +270,8 @@ function proofPanel() {
   }
 }
 
-function clearCheck() {
+function clearCheck(discardUndo = false) {
+  corrections.clear(discardUndo)
   checked = false
   failedLine = 0
   hintCode = ''
@@ -283,6 +285,7 @@ function edited() {
 }
 
 function controls() {
+  $('#undo-fix').disabled = Boolean(running)
   goals.hidden = !/\bby\b\s*(?:\{|\?|[a-z])/.test(editor.value)
   goals.disabled = Boolean(running)
   goals.title = t('Show goals at the cursor. Shift-click for all steps.',
@@ -321,6 +324,7 @@ function translate(language) {
   $('#examples').ariaLabel = t('Examples', '예제')
   moreExamples.ariaLabel = t('More examples', '예제 더 보기')
   course.render()
+  corrections.render()
   showFailure()
   proofPanel()
   controls()
@@ -403,13 +407,16 @@ function execute(view = false) {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
     checked = !data.error && !data.status
+    let column
     if (data.error === 1) {
-      const header = data.output.match(/^([^\n]+):(\d+):\d+: error: /m)
+      const header = data.output.match(/^([^\n]+):(\d+):(\d+): error: /m)
       if (header) {
         // Look up the compiler's code beside the caret, independent of the wording.
         hintCode = data.output.match(/^  \| .*\n  \| [ \t]*\^ \[(JH\d{4})\]$/m)?.[1] || ''
-        if (header[1] === current) failedLine = Number(header[2])
-        else {
+        if (header[1] === current) {
+          failedLine = Number(header[2])
+          column = Number(header[3])
+        } else {
           const notes = data.output.matchAll(/^([^\n]+):(\d+):\d+: note: while checking /gm)
           for (const [, file, line] of notes) {
             if (file === current) { failedLine = Number(line); break }
@@ -423,6 +430,9 @@ function execute(view = false) {
         failedLine = 0
         hintCode = ''
       }
+    }
+    if (column && failedLine && hintCode) {
+      data.output = corrections.review(current, course.program(), data.output, hintCode, failedLine, column)
     }
     showFailure()
     proofPanel()
@@ -450,7 +460,7 @@ editor.oninput = () => {
   if (course.active) course.edit()
   else drafts.set(current, editor.value)
   highlight()
-  clearCheck()
+  clearCheck(true)
   finish(edited())
 }
 
@@ -463,7 +473,7 @@ function showSource(filename, source) {
   editor.setSelectionRange(0, 0)
   editor.scrollTop = editor.scrollLeft = 0
   highlight()
-  clearCheck()
+  clearCheck(true)
   finish(edited())
 }
 

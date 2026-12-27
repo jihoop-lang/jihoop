@@ -126,6 +126,13 @@ Try `jihoop run --en -e 'let n = 6; n += 1; println(n)'`. The compiler
 marks `+=`. The hint points you back to `let`. Change it to `var` and
 run again to see `7`.
 
+A suggestion such as `+ 1:1 | let → var` gives the line and byte column
+of the token to change. An import on a `+` line goes at the top of the
+file. The terminal leaves your file alone. In the playground, **Apply**
+appears only if the proposed change passes a fresh check of the whole
+draft. You can undo it, edit it or run it yourself. A type check cannot
+tell whether a program prints the answer you meant.
+
 Use `--ko` or `--en` with `run`, `check`, `build`, `emit-core` or `eval`
 to get a short explanation after common Jihoop diagnostics. The original
 English message and source location stay available. A code beside the
