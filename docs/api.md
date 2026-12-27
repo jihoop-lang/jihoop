@@ -260,7 +260,10 @@ fn main() {
   for `i64`. For other types use `by(xs, less)` for in-place heapsort
   and `lower_bound(xs, key, less)` for the first insertion position.
   Supply the same strict ordering and keep the searched input sorted.
-  The generic `by` and `lower_bound` functions are also available from
+  Use `first_by(mem, xs, k, less)` for a sorted copy of just the first
+  `k` elements under that ordering. It leaves `xs` untouched and allocates
+  only the result. As with `by`, equivalent elements can change order.
+  All three functions are also available from
   [`std.sort.generic`](../lib/std/sort/generic.jhp) on their own.
 - [`std.hashmap`](../lib/std/hashmap.jhp) uses linear probing. Provide
   functions `fn(K) -> i64` and `fn(K, K) -> bool`. Equal keys must hash
@@ -275,7 +278,11 @@ fn main() {
   the arena. `counter.items(counts)` borrows the rows in first-seen order
   until the next addition. `counter.ranked(counts)` returns a copy in
   descending order by count, keeping ties in first-seen order. Each row
-  has a `name`, `count` and zero-based insertion `index`.
+  has a `name`, `count` and zero-based insertion `index`. To keep only
+  the [ten most frequent words](../examples/script/top.jhp), use
+  `counter.top(counts, 10)`. It copies at most ten rows and keeps the
+  same tie order. Both `top` and `first_by` return an empty slice for a
+  nonpositive limit.
 
 Treat collection metadata as read-only. Arena reset or release invalidates
 the collections and all borrowed storage. The generic map and heapsort
