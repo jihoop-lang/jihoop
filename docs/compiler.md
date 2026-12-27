@@ -163,6 +163,11 @@ declare or import your own function, the editor shows its signature.
 In a file with top-level statements, completion and navigation use the
 names you wrote. The generated `main` stays out of the symbol list.
 
+Type `.` after an array, slice or SIMD vector to complete `len`. Hover
+over `len` in `[10, 20, 30].len` to see `len: i64 = 3`. The editor shows
+the size of a fixed array or vector when it is known. A slice can change
+length at runtime, so its hover shows `len: i64`.
+
 For `fn square(x) = x * x` and `def flip(b: Bool) = !b`, hover and
 signature help show the declaration up to `=`. Parameter names appear in
 completion inside the body. The compiler checks an inferred function when
