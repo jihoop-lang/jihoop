@@ -1,0 +1,265 @@
+// Queue the types reached from source variables. A type can reference
+// itself through a pointer. Patch its forward references when it reaches
+// the head of the queue, without recursively walking the type graph.
+struct DwarfType {
+    ty: *Ty
+    payload: *Field
+    offset: i64
+    uses: *Fixup
+    sibling: *DwarfType
+    next: *DwarfType
+}
+
+struct DwarfTypes {
+    c: *Compiler
+    info: *Buffer
+    locations: *Buffer
+    buckets: **DwarfType
+    first: *DwarfType
+    last: *DwarfType
+}
+
+const DW_SCALAR = 6
+const DW_POINTER = 7
+const DW_RECORD = 8
+const DW_UNION = 9
+const DW_MEMBER = 10
+const DW_ARRAY = 11
+const DW_BOUNDS = 12
+const DW_OPAQUE = 13
+const DW_EMPTY = 14
+const DW_ADDRESS = 15
+const DW_ENUM = 16
+const DW_ENUMERATOR = 17
+const DW_VARIANTS = 18
+const DW_VARIANT = 19
+
+fn dwarf_record_abbrev(b: *Buffer, code: i64, tag: i64, children: bool) {
+    dwarf_abbreviation(b, code, tag, children)
+    dwarf_attribute(b, 0x03, 8) // name: string
+    dwarf_attribute(b, 0x0b, 0x0f) // byte_size: udata
+}
+
+fn dwarf_type_abbreviations(b: *Buffer) {
+    dwarf_record_abbrev(b, DW_SCALAR, 0x24, false) // base_type
+    dwarf_attribute(b, 0x3e, 0x0b) // encoding: data1
+    dwarf_abbreviation(b, DW_POINTER, 0x0f, false)
+    dwarf_attribute(b, 0x0b, 0x0f)
+    dwarf_attribute(b, 0x49, 0x13) // type: ref4
+    dwarf_record_abbrev(b, DW_RECORD, 0x13, true)
+    dwarf_record_abbrev(b, DW_UNION, 0x17, true)
+    dwarf_abbreviation(b, DW_MEMBER, 0x0d, false)
+    dwarf_attribute(b, 0x03, 8)
+    dwarf_attribute(b, 0x49, 0x13)
+    dwarf_attribute(b, 0x38, 0x0f) // data_member_location: udata
+    dwarf_abbreviation(b, DW_ARRAY, 0x01, true)
+    dwarf_attribute(b, 0x49, 0x13)
+    dwarf_abbreviation(b, DW_BOUNDS, 0x21, false) // subrange_type
+    dwarf_attribute(b, 0x49, 0x13)
+    dwarf_attribute(b, 0x37, 0x0f) // count: udata
+    dwarf_abbreviation(b, DW_OPAQUE, 0x13, false)
+    dwarf_attribute(b, 0x03, 8)
+    dwarf_attribute(b, 0x3c, 0x19) // declaration: flag_present
+    dwarf_record_abbrev(b, DW_EMPTY, 0x13, false)
+    dwarf_record_abbrev(b, DW_ADDRESS, 0x0f, false)
+    dwarf_abbreviation(b, DW_ENUM, 0x04, true)
+    dwarf_attribute(b, 0x0b, 0x0f)
+    dwarf_attribute(b, 0x49, 0x13)
+    dwarf_abbreviation(b, DW_ENUMERATOR, 0x28, false)
+    dwarf_attribute(b, 0x03, 8)
+    dwarf_attribute(b, 0x1c, 0x0d) // const_value: sdata
+    dwarf_abbreviation(b, DW_VARIANTS, 0x33, true)
+    dwarf_attribute(b, 0x15, 0x13) // discr: ref4 to the tag member
+    dwarf_abbreviation(b, DW_VARIANT, 0x19, true)
+    dwarf_attribute(b, 0x16, 0x0d) // discr_value: sdata
+}
+
+fn dwarf_enqueue(t: *DwarfTypes) -> *DwarfType {
+    let entry = alloc_one(DwarfType, t.c.mem)
+    if t.first == null { t.first = entry } else { t.last.next = entry }
+    t.last = entry
+    entry
+}
+
+fn dwarf_forward(t: *DwarfTypes, entry: *DwarfType) {
+    if entry.offset == 0 {
+        let fix = alloc_one(Fixup, t.c.mem)
+        fix.offset = t.info.len
+        fix.next = entry.uses
+        entry.uses = fix
+    }
+    le(t.info, entry.offset, 4)
+}
+
+fn dwarf_ref(t: *DwarfTypes, ty: *Ty) {
+    if t.buckets == null { t.buckets = alloc_array(*DwarfType, t.c.mem, NAME_BUCKETS) }
+    let bucket = hash_name(ty.name)
+    var entry = t.buckets[bucket]
+    while entry != null && entry.ty != ty { entry = entry.sibling }
+    if entry == null {
+        entry = dwarf_enqueue(t)
+        entry.ty = ty
+        entry.sibling = t.buckets[bucket]
+        t.buckets[bucket] = entry
+    }
+    dwarf_forward(t, entry)
+}
+
+fn dwarf_resolve(b: *Buffer, at: i64) {
+    let end = b.len
+    b.len = at
+    le(b, end, 4)
+    b.len = end
+}
+
+fn dwarf_member(t: *DwarfTypes, name: *u8, ty: *Ty, offset: i64) {
+    push(t.info, DW_MEMBER)
+    dwarf_string(t.info, name)
+    dwarf_ref(t, ty)
+    uleb(t.info, offset)
+}
+
+// A sum is an eight-byte tag followed by the active payload. The
+// discriminant selects a single variant, so a debugger need not interpret
+// unused bytes as pointers or print a value for every constructor.
+fn dwarf_sum(t: *DwarfTypes, ty: *Ty) {
+    let b = t.info
+    let tag = b.len
+    push(b, DW_MEMBER)
+    dwarf_string(b, "tag")
+    let ref = b.len
+    le(b, 0, 4)
+    uleb(b, 0)
+    if ty.size > 8 {
+        push(b, DW_VARIANTS)
+        le(b, tag, 4)
+        var f = ty.fields
+        while f != null {
+            if f.payload != null {
+                push(b, DW_VARIANT)
+                sleb(b, f.index)
+                push(b, DW_MEMBER)
+                dwarf_string(b, f.name.text)
+                let payload = dwarf_enqueue(t)
+                payload.payload = f
+                dwarf_forward(t, payload)
+                uleb(b, 8)
+                push(b, 0)
+            }
+            f = f.next
+        }
+        push(b, 0)
+    }
+    push(b, 0) // end of sum
+    dwarf_resolve(b, ref)
+    push(b, DW_ENUM)
+    uleb(b, 8)
+    dwarf_ref(t, t.c.int_ty)
+    var variant = ty.fields
+    while variant != null {
+        push(b, DW_ENUMERATOR)
+        dwarf_string(b, variant.name.text)
+        sleb(b, variant.index)
+        variant = variant.next
+    }
+    push(b, 0)
+}
+
+fn dwarf_payload(t: *DwarfTypes, variant: *Field) {
+    let b = t.info
+    push(b, DW_RECORD)
+    dwarf_string(b, variant.name.text)
+    var p = variant.payload
+    var size = 0
+    while p != null {
+        size = p.offset - 8 + 8 * words(p.ty)
+        p = p.next
+    }
+    uleb(b, size)
+    p = variant.payload
+    while p != null {
+        push(b, DW_MEMBER)
+        append_string(b, "arg")
+        append_int(b, p.index)
+        push(b, 0)
+        dwarf_ref(t, p.ty)
+        uleb(b, p.offset - 8)
+        p = p.next
+    }
+    push(b, 0)
+}
+
+fn dwarf_encoding(ty: *Ty) -> i64 {
+    if ty.kind == TY_BOOL { return 2 }
+    if ty.kind == TY_FLOAT { return 4 }
+    if ty.kind == TY_INT || ty.kind == TY_SIGNED { return 5 }
+    7 // unsigned
+}
+
+fn dwarf_type(t: *DwarfTypes, ty: *Ty) {
+    let b = t.info
+    if ty.kind == TY_PTR {
+        push(b, DW_POINTER)
+        uleb(b, ty.size)
+        dwarf_ref(t, ty.base)
+    } else if fixed_sequence(ty) {
+        push(b, DW_ARRAY)
+        dwarf_ref(t, ty.base)
+        push(b, DW_BOUNDS)
+        dwarf_ref(t, t.c.int_ty)
+        uleb(b, ty.count)
+        push(b, 0)
+    } else if ty.size == 0 {
+        // A pointer can target an incomplete or never laid out type.
+        // Debug output must not force a new layout after compilation.
+        push(b, DW_OPAQUE)
+        dwarf_string(b, ty.name)
+    } else if slice_kind(ty) {
+        push(b, DW_RECORD)
+        dwarf_string(b, ty.name)
+        uleb(b, ty.size)
+        dwarf_member(t, "data", pointer(t.c, ty.base), 0)
+        dwarf_member(t, "len", t.c.int_ty, 8)
+        push(b, 0)
+    } else if ty.kind == TY_SUM {
+        push(b, DW_RECORD)
+        dwarf_string(b, ty.name)
+        uleb(b, ty.size)
+        dwarf_sum(t, ty)
+    } else if ty.kind == TY_RECORD {
+        let code = if ty.overlap { DW_UNION } else { DW_RECORD }
+        push(b, if ty.fields == null { DW_EMPTY } else { code })
+        dwarf_string(b, ty.name)
+        uleb(b, ty.size)
+        var field = ty.fields
+        while field != null {
+            dwarf_member(t, field.name.text, field.ty, field.offset)
+            field = field.next
+        }
+        if ty.fields != null { push(b, 0) }
+    } else if callable_type(ty) || ty.kind == TY_NULL {
+        push(b, DW_ADDRESS)
+        dwarf_string(b, ty.name)
+        uleb(b, ty.size)
+    } else {
+        push(b, DW_SCALAR)
+        dwarf_string(b, ty.name)
+        uleb(b, ty.size)
+        push(b, dwarf_encoding(ty))
+    }
+}
+
+fn dwarf_types(t: *DwarfTypes) {
+    var entry = t.first
+    while entry != null {
+        entry.offset = t.info.len
+        var fix = entry.uses
+        while fix != null {
+            dwarf_resolve(t.info, fix.offset)
+            fix = fix.next
+        }
+        if entry.payload != null { dwarf_payload(t, entry.payload) }
+        else { dwarf_type(t, entry.ty) }
+        entry = entry.next
+    }
+}

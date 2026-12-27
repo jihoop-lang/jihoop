@@ -189,6 +189,12 @@ gdb -ex 'break eval' -ex run -ex bt out/tree
 ```
 
 GDB stops at `match *e`. The backtrace shows the call from `main`.
+At the default `-O0`, `info args` lists the parameters. Run `print *e`
+to see the active constructor `Mul` and its two pointers. Follow the
+left child with `print *e->Mul.arg0` to see `Add`. Fields in a constructor
+are numbered from `arg0`. For a slice or string `s`, use `print s.len`
+and, when the length is positive, `print s.data[0]@s.len`.
+
 Use `next` to advance a line, `continue` to reach another call and `quit`
 to leave. With an address from the same executable, `addr2line -f -e out/tree ADDRESS`
 prints the function, file and line.
@@ -199,12 +205,15 @@ prints the function, file and line.
 - The executable records the compilation directory and source paths.
   Keep the corresponding sources available. Omit `-g` for the usual
   compact output. The option leaves instructions and load addresses unchanged.
-- Start with the default `-O0`. With `-O3`, combined instructions, inlining
-  and removed code can change where a breakpoint lands. Multiple
-  specializations can have the same name.
-- The tables cover sources compiled in this invocation. They omit local
-  variables and types. Prebuilt objects and archives contribute no source
-  lines. `-c` and `--pcc` do not support `-g`.
+- At `-O0`, named parameters are available after the function prologue.
+  The tables describe their storage, including record fields, arrays and
+  pointers. C parameters use the compiler's equivalent scalar types.
+  Function pointers show addresses. Local bindings are omitted.
+- `-O3` emits only symbols and source positions. Combined instructions,
+  inlining and removed code can change where a breakpoint lands.
+  Multiple specializations can have the same name.
+- The tables cover sources compiled in this invocation. Prebuilt objects
+  and archives contribute no source lines. `-c` and `--pcc` do not support `-g`.
 
 ## Interactive prompt
 

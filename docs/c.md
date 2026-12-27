@@ -217,7 +217,7 @@ Pass multiple `.c` files together. Each keeps its own macros and file-local
 | `-o FILE` | Choose the output path. `cc` defaults to `a.exe` for Windows and `a.out` elsewhere. `cc -c src/math.c` writes `math.o`. |
 | `--target ARCH` | Select `x86_64`, `aarch64`, `macos`, `windows` or `wasm32`. The compiler defaults to its host. |
 | `-O0`, `-O3` | Use the default unoptimized build or enable optimization. |
-| `-g` | Add [function names and source lines](compiler.md#debug-a-linux-executable) to a Linux executable. |
+| `-g` | Add [function names and source lines](compiler.md#debug-a-linux-executable) to a Linux executable. At `-O0` GDB can also display named parameters. |
 | `-I DIR` | Search after the local directory for quoted includes and before the bundled headers. |
 | `-D NAME`, `-D NAME=VALUE`, `-U NAME` | Define or remove macros in command-line order. A bare definition expands to `1`. |
 | `-std=c99`, `-std=c11`, `-std=c17` | Set C feature macros, including `__STDC_VERSION__`. The default is C11. All three use the same language subset. |
