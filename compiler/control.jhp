@@ -2,9 +2,16 @@ include "returns.jhp"
 
 // Join expression results in a fresh slot. A path that has returned or
 // jumped out of the block contributes no value and imposes no result type.
-fn merge(c: *Compiler, t: *Token, prior: *Value, input: *Value, infer_text: bool) -> *Value {
-    if input.ty == c.never { return prior }
+fn merge(c: *Compiler, t: *Token, previous: *Value, input: *Value, infer_text: bool) -> *Value {
+    if input.ty == c.never { return previous }
+    var prior = previous
     var arm = input
+    if arm.ty.kind == TY_HINT {
+        if prior.ty == c.never { return arm }
+        if prior.ty.kind == TY_HINT { return join_choices(c, prior, arm) }
+        arm = complete_choice(c, arm, prior.ty)
+    }
+    if prior.ty.kind == TY_HINT { prior = complete_choice(c, prior, arm.ty) }
     var quotes = false
     if prior.text_choice || (infer_text && prior.ty == c.never) {
         if arm.text_choice || (arm.ty.kind == TY_PTR && arm.quoted != null) {
@@ -117,9 +124,10 @@ fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     let other = label(c)
     let saved = c.body.locals
     branch_condition(c, t, other, null, 0)
-    let yes = block(c, expected)
+    let yes = choice_block(c, expected)
     c.body.locals = saved
     if !eat(c, "else") {
+        if yes.ty.kind == TY_HINT { missing_constructor_type(yes.ty.choices.name, yes.ty.type_args) }
         add_ins(c, other)
         return value(c, c.unit, 0)
     }
@@ -139,11 +147,11 @@ fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         no = if_expr(c, pos, hint)
         c.depth = c.depth - 1
     } else {
-        no = block(c, hint)
+        no = choice_block(c, hint)
     }
     let joined = merge(c, pos, result, no, infer_text)
     add_ins(c, done)
-    return joined
+    return check_choice(c, joined)
 }
 
 fn bind_payload(c: *Compiler, subject: *Value, v: *Field, start: *Token) {
@@ -278,7 +286,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         var hint = expected
         if hint == null || (hint.kind == TY_HINT && result.ty != c.never) { hint = result.ty }
         if result.text_choice { hint = null }
-        let output = typed_expr(c, hint)
+        let output = choice_expr(c, hint, null)
         if arm.src.index != null && c.body.locals != outer {
             let end = index_scope(arm, c.tok)
             var l = c.body.locals
@@ -302,7 +310,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", missing.name.text)
     }
     add_ins(c, done)
-    return result
+    return check_choice(c, result)
 }
 
 fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
@@ -549,7 +557,8 @@ fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
         var v = value(c, c.unit, 0)
         if !new_line(c) && !spelled(c.tok, "}") && !spelled(c.tok, ";") {
             t = c.tok
-            v = typed_expr(c, return_hint(c))
+            if c.body.func.result == null { v = choice_expr(c, return_hint(c), null) }
+            else { v = typed_expr(c, c.body.func.result) }
         }
         if c.body.func.result == null { inferred_exit(c, t, v) }
         else { return_value(c, t, c.body.func.result, v) }
@@ -564,7 +573,9 @@ fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
             }
             if end.next == null || !spelled(end.next, "}") { hint = null }
         }
-        let dst = typed_expr(c, hint)
+        let dst = if c.body.choice_end != null && start.close == c.body.choice_end {
+            choice_expr(c, hint, start.close)
+        } else { typed_expr(c, hint) }
         var op = c.tok
         if new_line(c) || !(eat(c, "=") || eat(c, "+=") || eat(c, "-=") || eat(c, "*=")) {
             return dst
@@ -649,7 +660,8 @@ fn lower_function(c: *Compiler, f: *Function) {
     var result: *Value = null
     if eat(c, "=") || eat(c, "=>") {
         let site = c.tok
-        result = freeze(c, typed_expr(c, f.result))
+        let input = if f.result == null { choice_expr(c, null, null) } else { typed_expr(c, f.result) }
+        result = freeze(c, input)
         body.result_site = site
         if lambda {
             f.finish = c.tok
@@ -665,11 +677,12 @@ fn lower_function(c: *Compiler, f: *Function) {
         }
     } else if c.evaluation != null && f.name == c.evaluation.name {
         result = evaluate_block(c, f)
-    } else { result = block(c, f.result) }
+    } else if f.result == null { result = choice_block(c, null) }
+    else { result = block(c, f.result) }
     if c.tok != f.finish { error(c.tok, "extra tokens after function body") }
     if f.result == null {
         result = quoted_view(c, result)
-        finish_result(c, f, result)
+        result = finish_result(c, f, result)
     }
     if f.result == c.unit {
         if result.ty != c.never { emit(c, OP_RETURN, 0, 0, 0); }

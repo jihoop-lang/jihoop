@@ -986,6 +986,12 @@ supply them in order, as in `Pair(i64, u8)`. `Some(21)` gives
 `Option(i64)`. A payload-free constructor may use an expected type, as
 in `let x: Option(i64) = None`, or a qualifier such as `Option(i64).None`.
 
+In `[None, Some(42)]`, the second element tells the compiler what the
+first one could contain. The same rule works across `if` branches, `match`
+arms and returns in one function. For example, `if ready { None } else
+{ Some(42) }` gives `Option(i64)`. If both branches give `None`, supply
+the type yourself.
+
 A generic function can start with several parameters such as
 `comptime T: type, comptime U: type`. You can supply a leading prefix of
 the type arguments explicitly. For example, `map(i64, Some(21), double)`
@@ -1046,9 +1052,9 @@ A ticket costs seven credits. Before multiplying, check that enough
 seats are available.
 
 ```jihoop run
-import std.result { Result, Ok, Err }
+import std.result { Ok, Err }
 
-fn tickets(count: i64) -> Result(i64, *u8) {
+fn tickets(count) {
     if count < 1 { return Err("choose at least one seat") }
     if count > 6 { return Err("not enough seats") }
     Ok(count)
@@ -1064,7 +1070,8 @@ println(cost(8))
 You get `Ok(42)`, `Err(choose at least one seat)` and `Err(not enough seats)`.
 In `tickets(count)?` the call runs once. `Ok(n)` gives you `n`. An `Err`
 immediately returns from `cost` with the same error, skipping the
-multiplication. The compiler infers the error type from `tickets`.
+multiplication. In `tickets`, `Ok(count)` supplies the success type and
+the two `Err` returns supply the error type. `cost` inherits that error type.
 
 The same operator works for `Option`. Use `Some(x? + y?)` inside an
 option-returning function. If `x` is `None` the function returns `None`

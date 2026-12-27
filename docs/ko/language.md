@@ -973,6 +973,11 @@ fn main() {
 페이로드가 없는 생성자는 `let x: Option(i64) = None`처럼 기대 타입을
 이용하거나 `Option(i64).None`처럼 타입을 직접 지정할 수 있습니다.
 
+`[None, Some(42)]`에서는 두 번째 원소가 첫 번째 원소의 타입도
+알려 줍니다. `if`나 `match`의 다른 갈래, 같은 함수 안의 다른 반환값도
+이런 단서가 됩니다. `if ready { None } else { Some(42) }`의 결과는
+`Option(i64)`입니다. 양쪽이 모두 `None`이라면 타입을 적어 주세요.
+
 제네릭 함수 앞에는 `comptime T: type, comptime U: type` 같은 매개변수를
 여러 개 둘 수 있습니다. 앞부분의 타입 인자만 직접 지정해도 됩니다.
 `map(i64, Some(21), double)`에서는 출력 타입을 추론합니다. 컴파일러는
@@ -1032,9 +1037,9 @@ fn main() {
 입장권 한 장은 7원입니다. 가격을 곱하기 전에 좌석 수부터 확인해 볼게요.
 
 ```jihoop run
-import std.result { Result, Ok, Err }
+import std.result { Ok, Err }
 
-fn tickets(count: i64) -> Result(i64, *u8) {
+fn tickets(count) {
     if count < 1 { return Err("choose at least one seat") }
     if count > 6 { return Err("not enough seats") }
     Ok(count)
@@ -1050,7 +1055,8 @@ println(cost(8))
 출력은 차례로 `Ok(42)`, `Err(choose at least one seat)`, `Err(not enough seats)`입니다.
 `tickets(count)?`는 함수를 한 번 호출합니다. `Ok(n)`이면 `n`을 꺼냅니다.
 `Err`이면 곱셈을 건너뛰고 `cost`에서 같은 오류를 바로 돌려줍니다.
-컴파일러는 `tickets`에서 오류 타입을 알아냅니다.
+컴파일러는 `tickets`의 `Ok(count)`에서 성공할 때의 타입을, 두 `Err`에서
+오류 타입을 알아냅니다. `cost`도 같은 오류 타입을 씁니다.
 
 `Option`에서도 같은 기호를 씁니다. `Option`을 돌려주는 함수 안에서
 `Some(x? + y?)`라고 쓰면 `x`가 `None`일 때 `y`를 계산하지 않고 `None`을

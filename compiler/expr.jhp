@@ -262,6 +262,8 @@ fn emit_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, params:
     return value(c, output, dst)
 }
 
+include "choices.jhp"
+
 fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: *TypeBinding) -> *Value {
     var first: *Arg = null
     var last: *Arg = null
@@ -298,12 +300,14 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
             propagation_args(c, family, types)
         }
         var a = types
+        var complete = true
         while a != null {
             if a.ty == null { a.ty = a.fallback }
             a.fallback = null
-            if a.ty == null { report(name, "qualify this constructor with a concrete type, cannot infer ", a.param.name) }
+            if a.ty == null { complete = false }
             a = a.next
         }
+        if !complete { return delay_choice(c, name, family, variant, types, first) }
         ty = applied(c, family, types)
         layout(c, ty, name, 0)
         head = find_field(ty.fields, variant.name.text)
@@ -312,8 +316,13 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
 }
 
 fn constructor_value(c: *Compiler, ty: *Ty, variant: *Field, first: *Arg) -> *Value {
-    var p = variant.payload
     let dst = slots(c, words(ty))
+    write_constructor(c, ty, variant, first, dst)
+    value(c, ty, dst)
+}
+
+fn write_constructor(c: *Compiler, ty: *Ty, variant: *Field, first: *Arg, dst: i64) {
+    var p = variant.payload
     emit(c, OP_IMM, dst, variant.index, 0)
     var used = 1
     var arg = first
@@ -328,7 +337,6 @@ fn constructor_value(c: *Compiler, ty: *Ty, variant: *Field, first: *Arg) -> *Va
         emit(c, OP_IMM, dst + used, 0, 0)
         used = used + 1
     }
-    return value(c, ty, dst)
 }
 
 fn zero_value(c: *Compiler, ty: *Ty) -> *Value {
@@ -587,13 +595,13 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
 // In x |> f(y), contextual typing of x comes from f's first ordinary
 // parameter, exactly as in f(x, y). The result context belongs to the
 // entire pipeline. Looking ahead must not evaluate x or any argument.
-fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
-    let end = operand_end(c.tok, 0)
+fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token) -> *Ty {
     let pipe = end.next
     // In None == result or [1, 2] == bytes, a plain local on the
     // right already has a type. Borrow that information without even
     // reading the value, and still evaluate both sides in source order.
     if pipe != null && (spelled(pipe, "==") || spelled(pipe, "!=")) && same_line(end, pipe) {
+        c.body.choice_end = end
         let right = pipe.next
         if right != null && right.kind == TK_NAME && (ends_expression(right) ||
             spelled(right.next, "{") || spelled(right.next, "&&") || spelled(right.next, "||")) {
@@ -641,7 +649,8 @@ fn atom(c: *Compiler) -> *Value {
     var expected = c.expected
     c.expected = null
     if eat(c, "(") {
-        let v = typed_expr(c, expected)
+        let v = if t.close != null && t.close == c.body.choice_end { choice_expr(c, expected, t.close) }
+            else { typed_expr(c, expected) }
         expect(c, ")")
         return v
     }
@@ -898,14 +907,24 @@ fn more_comparisons(c: *Compiler, first: *Value, x: *Value, y: *Value, prec: i64
 }
 
 fn expr(c: *Compiler, minimum: i64) -> *Value {
+    read_expr(c, minimum, false, null)
+}
+
+fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token) -> *Value {
     c.depth = c.depth + 1
     if c.depth > 128 { error(c.tok, "expression nesting too deep") }
     let result_hint = c.expected
+    let outer_choice = c.body.choice_end
     if minimum == 1 && (c.tok.kind == TK_NAME || c.tok.kind == TK_FLOAT || c.tok.close != null ||
         (c.tok.kind == TK_STR && (c.expected == c.str_ty || spelled(c.tok.next, "|>")))) {
-        c.expected = operand_hint(c, c.expected)
+        let end = operand_end(c.tok, 0)
+        if choices && ends_expression(end) && (close == null || end.next == close) {
+            c.body.choice_end = end
+        }
+        c.expected = operand_hint(c, c.expected, end)
     }
     var left = unary(c)
+    c.body.choice_end = outer_choice
     while !new_line(c) {
         if minimum <= 10 && eat(c, "as") {
             var pos = c.prev
@@ -928,11 +947,11 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
         let prec = precedence(k)
         if prec < minimum { break }
         let op = take(c)
-        let x = freeze(c, left)
+        var x = freeze(c, left)
         if k == OP_BOTH || k == OP_EITHER {
             left = logical(c, op, k, x, prec)
         } else {
-            if (k == OP_EQ || k == OP_NE) && composite_type(x.ty) { c.expected = x.ty }
+            if (k == OP_EQ || k == OP_NE) && (composite_type(x.ty) || x.ty.kind == TY_HINT) { c.expected = x.ty }
             else if x.ty.kind == TY_FLOAT || wide_unsigned(x.ty) || x.ty == c.str_ty { c.expected = x.ty }
             else if x.ty.kind == TY_VECTOR { c.expected = x.ty.base }
             else if result_hint == c.single_ty && x.ty == c.int_ty && x.literals != null {
@@ -941,6 +960,7 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
                 c.expected = c.single_ty
             }
             let y = freeze(c, expr(c, prec + 1))
+            if x.ty.kind == TY_HINT { x = complete_choice(c, x, y.ty) }
             left = combine(c, op, k, x, y)
             if k >= OP_LT && k <= OP_GE && ordered_comparison(operator(c.tok)) && !new_line(c) {
                 left = more_comparisons(c, left, x, y, prec)

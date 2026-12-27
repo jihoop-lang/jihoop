@@ -1,0 +1,126 @@
+// A constructor can omit a type that is only used by another variant.
+// Check and freeze its payload at the original position. Delay just the
+// tag, copies and zero padding until another exit supplies the layout.
+struct Choice {
+    name: *Token
+    variant: *Field
+    args: *Arg
+    before: *Ins
+    next: *Choice
+}
+
+fn missing_constructor_type(site: *Token, args: *TypeBinding) {
+    var a = args
+    while a != null {
+        if a.ty == null {
+            report_guided(site, advice.TYPE_ARGUMENT, "qualify this constructor with a concrete type, cannot infer ", a.param.name)
+        }
+        a = a.next
+    }
+    error(site, "a constructor needs a concrete type")
+}
+
+fn delay_choice(c: *Compiler, name: *Token, family: *Ty, variant: *Field, types: *TypeBinding, args: *Arg) -> *Value {
+    if c.body.choice_end != c.prev { missing_constructor_type(name, types) }
+    let item = alloc_one(Choice, c.mem)
+    item.name = name
+    item.variant = variant
+    item.args = args
+    item.before = c.body.last
+    let pending = new_ty(c, family.name, TY_HINT, 0)
+    pending.family = family
+    pending.type_args = types
+    pending.choices = item
+    value(c, pending, 0)
+}
+
+// Permit an incomplete constructor only as an entire branch or return,
+// never inside its argument, an assignment, or an intermediate statement.
+fn choice_expr(c: *Compiler, expected: *Ty, close: *Token) -> *Value {
+    let saved = c.expected
+    c.expected = expected
+    let v = read_expr(c, 1, expected == null || expected.kind != TY_SUM, close)
+    c.expected = saved
+    v
+}
+
+fn choice_block(c: *Compiler, expected: *Ty) -> *Value {
+    let outer = c.body.choice_end
+    c.body.choice_end = c.tok.close
+    let v = block(c, expected)
+    c.body.choice_end = outer
+    v
+}
+
+fn check_choice(c: *Compiler, v: *Value) -> *Value {
+    if v.ty.kind == TY_HINT && c.body.choice_end != c.prev {
+        missing_constructor_type(v.ty.choices.name, v.ty.type_args)
+    }
+    v
+}
+
+// Write each pending alternative directly into the same destination.
+// Only move completed values, never an expression or a call. No new Core
+// instruction or dynamic tag dispatch survives this step.
+fn complete_choice(c: *Compiler, pending: *Value, ty: *Ty) -> *Value {
+    let hint = pending.ty
+    if ty.kind != TY_SUM || ty.family != hint.family { bad_type(hint.choices.name, ty, hint) }
+    var a = hint.type_args
+    var b = ty.type_args
+    while a != null {
+        if a.ty != null && a.ty != b.ty { bad_type(hint.choices.name, b.ty, a.ty) }
+        a = a.next
+        b = b.next
+    }
+    let body = c.body
+    let dst = slots(c, words(ty))
+    let saved = c.prev
+    var p = hint.choices
+    while p != null {
+        let tail = body.last
+        let rest = if p.before == null { body.first } else { p.before.next }
+        body.last = p.before
+        c.prev = p.name
+        let field = find_field(ty.fields, p.variant.name.text)
+        write_constructor(c, ty, field, p.args, dst)
+        if rest != null {
+            body.last.next = rest
+            body.last = tail
+        }
+        p = p.next
+    }
+    c.prev = saved
+    value(c, ty, dst)
+}
+
+// A common constructor family is nominal. Merge only missing type
+// arguments and keep its parameter order, even for user-defined sums.
+fn choice_type(c: *Compiler, x: *Ty, y: *Ty) -> *Ty {
+    if y.kind != TY_HINT { return y }
+    if x.family != y.family { bad_type(y.choices.name, x, y) }
+    var a = x.type_args
+    var b = y.type_args
+    var complete = true
+    while a != null {
+        if b.ty == null { b.ty = a.ty }
+        if b.ty == null { complete = false }
+        else if a.ty != null && a.ty != b.ty { bad_type(y.choices.name, a.ty, b.ty) }
+        a = a.next
+        b = b.next
+    }
+    if !complete { return y }
+    let ty = applied(c, y.family, y.type_args)
+    layout(c, ty, y.choices.name, 0)
+    ty
+}
+
+// The later arm received the earlier type arguments as its context.
+// A sequence of identical incomplete cases takes constant work per arm.
+fn join_choices(c: *Compiler, left: *Value, right: *Value) -> *Value {
+    let ty = choice_type(c, left.ty, right.ty)
+    var last = right.ty.choices
+    while last.next != null { last = last.next }
+    last.next = left.ty.choices
+    if ty.kind == TY_HINT { return right }
+    complete_choice(c, right, ty)
+}
