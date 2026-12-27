@@ -1,0 +1,76 @@
+import "../../compiler/lsp/facts.jhp" as facts
+import "../../testing/lsp.jhp" as l
+import "../../testing/cli.jhp" { absent }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+import std.build { mkdir }
+import std.string { to_c, view }
+import std.task { Context, cd, feed, set_env, write }
+import std.testing { expect, expect_equal }
+import std.text { contains }
+
+fn project(ctx: *Context, source: str) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "example", version: "1", entry: "main.jhp" }`)
+    write(ctx, "jihoop.lock", "lock 1\n")
+    write(ctx, "main.jhp", source)
+}
+
+// An unrelated body error never reaches lowering during a private include probe.
+pub fn test_unrelated(ctx: *Context) {
+    project(ctx, "fn main() { unknown() }")
+    let name = format(ctx.mem, f"{ctx.tmp}/other.jhp")
+    let code: str = "fn read() { missing() }"
+    let input = facts.output(ctx.mem)
+    facts.add_source(input, to_c(ctx.mem, name), to_c(ctx.mem, code), code.len)
+    let check = feed(ctx, [ctx.compiler, "--lsp-project", name], str(view(input.data)))
+    expect_equal(check.code, 0)
+    expect_equal(check.stderr, "")
+    expect_equal(check.stdout, str(view(facts.output(ctx.mem).data)))
+    let c = l.session(ctx)
+    let file = l.uri(ctx, "other.jhp")
+    l.open(c, file, code)
+    l.run(c)
+    l.counts(c, file, [1])
+    expect(contains(l.text(l.diagnostic(c, file, 0), "message"), "unknown name missing"))
+    absent(ctx, "other.jhp")
+}
+
+// Select an unsaved host-specific fragment through nested includes and keep its diagnostics.
+pub fn test_target(ctx: *Context) {
+    project(ctx, "include \"tree.jhp\"\nfn main() {}")
+    write(ctx, "tree.jhp", "include \"types.jhp\"\ninclude \"part.jhp\"")
+    write(ctx, "types.jhp", "struct Name { value: i64 }")
+    write(ctx, "part.jhp", "fn portable() {}")
+    let suffix = str(target_info(HOST_TARGET).suffix)
+    let name = format(ctx.mem, f"part.{suffix}.jhp")
+    let file = l.uri(ctx, name)
+    let c = l.session(ctx)
+    l.open(c, file, "fn get(n: Name) -> i64 { n.value }")
+    l.query(c, 1, "definition", file, 0, 11)
+    l.replace(c, file, 2, "fn get(n: Name) -> i64 { n.wrong }")
+    l.replace(c, file, 3, "fn get(n: Name) -> i64 { n.value }")
+    l.query(c, 2, "typeDefinition", file, 0, 7)
+    l.run(c)
+    l.counts(c, file, [0, 1, 0])
+    expect(contains(l.text(l.diagnostic(c, file, 1), "message"), "unknown field wrong"))
+    for id in [1, 2] { l.location(l.result(c, id), l.uri(ctx, "types.jhp"), l.span(0, 7, 11)) }
+    absent(ctx, name)
+}
+
+// A bare output call can load another module and its private includes during declaration.
+pub fn test_implicit(ctx: *Context) {
+    project(ctx, "fn main() { print() }")
+    mkdir(ctx, "lib/std/internal")
+    set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.tmp}/lib"))
+    write(ctx, "lib/std/internal/output.jhp", "include \"part.jhp\"\nstruct Name { value: i64 }")
+    let file = l.uri(ctx, "lib/std/internal/part.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "fn get(n: Name) -> i64 { n.value }")
+    l.query(c, 1, "definition", file, 0, 11)
+    l.run(c)
+    l.counts(c, file, [0])
+    l.location(l.result(c, 1), l.uri(ctx, "lib/std/internal/output.jhp"), l.span(1, 7, 11))
+    absent(ctx, "lib/std/internal/part.jhp")
+}

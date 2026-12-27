@@ -358,7 +358,9 @@ its definition. Change a name without saving to see the first compiler error.
 Undo the edit to clear it. Checks use unsaved buffers and the project's
 existing dependencies. Run `jihoop fetch` first if dependencies are missing.
 The server checks libraries without requiring `main` and retries private
-`include` fragments from the project entry when needed.
+`include` fragments from the project entry when needed. It follows nested
+includes and the selected target file, even before you save it. If the
+entry does not include the file, you see the file's own diagnostic.
 For native projects embedding a `jihoop` source dependency, the server
 uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
