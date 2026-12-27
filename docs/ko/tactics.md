@@ -67,6 +67,17 @@ theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?
 찾을 수 있어도 전술 자리에 `?`만 남겨 두면 오류가 납니다. 증명을 끝내야
 증명서를 내보낼 수 있습니다.
 
+다음 세 정리에서도 전술 이름을 `?`로 바꿔 보세요. 정수 다항식을
+비교할 때는 `ring`, 정수의 대소 관계를 다룰 때는 `omega`, 부호 없는
+고정 폭 정수를 검사할 때는 `bv_decide`를 제안할 수 있습니다.
+`--deny-trust`로 금지한 산술 전술은 제안하지 않습니다.
+
+```jihoop check
+theorem twice(x: MathInt) -> 2 * x == x + x by ring
+theorem bound(x: MathInt, h: x < 4) -> x <= 3 by omega
+theorem byte(x: UInt8) -> 0 <= x by bv_decide
+```
+
 ## 목표 확인과 보조정리 검색
 
 [검색 예제](../../examples/proof_search.jhp)의 13행에서는 두 함수 적용 결과를

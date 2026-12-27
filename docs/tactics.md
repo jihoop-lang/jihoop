@@ -66,6 +66,16 @@ bounded and a suggested tactic can still fail. A standalone `?` always
 leaves an error, even when a proof is available. The checker requires a
 completed proof before exporting a certificate.
 
+Replace each tactic below with `?`. The checker can suggest `ring` for
+integer polynomials, `omega` for integer conditions and `bv_decide` for
+unsigned words. It skips any of these rules you disabled with `--deny-trust`.
+
+```jihoop check
+theorem twice(x: MathInt) -> 2 * x == x + x by ring
+theorem bound(x: MathInt, h: x < 4) -> x <= 3 by omega
+theorem byte(x: UInt8) -> 0 <= x by bv_decide
+```
+
 ## Inspect goals and search for lemmas
 
 In the [search example](../examples/proof_search.jhp), line 13 needs a
