@@ -219,6 +219,11 @@ once per set of input types and emits ordinary, statically typed code.
 Each unannotated input has its own type. An unused generic body is checked
 when it is specialized.
 
+Now try `square(true)`. Look for `while checking square(x: bool)`.
+The first marker points at the multiplication that failed. The next one
+points at the call that supplied the boolean. For a template in an imported
+module, the editor highlights your call and can link to the failing line.
+
 - To accept only integers, write `fn square(x: i64) = x * x`.
 - A function can take another function. For example, a typed binding
   `let f: fn(i64) -> i64 = square` chooses the integer version.

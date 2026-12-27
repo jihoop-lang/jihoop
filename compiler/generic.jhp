@@ -266,6 +266,63 @@ fn read_types(c: *Compiler, args: *TypeBinding) {
     if args != null && (a == null || a.inferred) && explicit_type(c) { error(c.tok, "too many explicit type arguments") }
 }
 
+// Calls can be checked later than their callers. Keep the original
+// specialization chain on each instance, independent of the current stack.
+// A lambda inside the instance inherits its context without a new call.
+struct Instantiation {
+    func: *Function
+    site: *Token
+    parent: *Instantiation
+}
+
+fn instance_label(a: *Arena, f: *Function) -> *u8 {
+    let b = buffer(a)
+    append_string(b, "while checking ")
+    if f.name.size > 120 { append_string(b, "...") }
+    else { append_string(b, f.name.text) }
+    push(b, '(')
+    var p = f.args
+    while p != null {
+        if p != f.args { append_string(b, ", ") }
+        if p.name == null || p.ty.name == null || p.name.size > 120 || b.len + p.name.size + length(p.ty.name) > 320 {
+            append_string(b, "...")
+            break
+        }
+        append_string(b, p.name.text)
+        append_string(b, ": ")
+        append_string(b, p.ty.name)
+        p = p.next
+    }
+    push(b, ')')
+    as_c_string(b)
+}
+
+// Keep the immediate cause and the outermost call even in a long chain.
+fn next_instance(frame: *Instantiation, depth: i64) -> *Instantiation {
+    var next = frame.parent
+    if depth == 5 && next != null {
+        while next.parent != null { next = next.parent }
+    }
+    next
+}
+
+fn show_instantiations(t: *Token) {
+    var frame = t.src.checking
+    if frame == null { return }
+    let a = arena()
+    var depth = 0
+    while frame != null {
+        source_location(frame.site)
+        put(2, ": note: ")
+        put(2, instance_label(a, frame.func))
+        put(2, "\n")
+        show_excerpt(frame.site)
+        depth += 1
+        frame = next_instance(frame, depth)
+    }
+    release(a)
+}
+
 // A constant can call a later function, which can in turn name a constant.
 // Keep the caller's cursor and bindings separate from this nested request.
 fn resolve(c: *Compiler, f: *Function, g: *Global) {
@@ -290,6 +347,9 @@ fn resolve(c: *Compiler, f: *Function, g: *Global) {
     // expression at the caller's cursor. Its locals and Core are separate.
     let lambda = f != null && spelled(f.start, "=>")
     if !lambda { c.scope = null }
+    let source = if f != null { f.start.src } else { g.token.src }
+    let saved = source.checking
+    source.checking = if f == null { null } else { f.instantiation }
     c.active = f
     c.depth = 0
     c.expected = null
@@ -304,6 +364,7 @@ fn resolve(c: *Compiler, f: *Function, g: *Global) {
         lower_constant(c, g.definition)
         g.evaluating = false
     }
+    source.checking = saved
     c.active = active
     c.scope = scope
     c.expected = expected
@@ -469,6 +530,11 @@ fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCal
         b = b.next
     }
     let f = alloc_one(Function, c.mem)
+    let frame = alloc_one(Instantiation, c.mem)
+    frame.func = f
+    frame.site = site
+    if c.active != null { frame.parent = c.active.instantiation }
+    f.instantiation = frame
     f.name = proto.name
     f.start = proto.start
     f.finish = proto.finish

@@ -231,3 +231,77 @@ fn main() { if Red = Green {} }`
     case view "A let binding can still hold a writable slice"
         `fn main() { var a = [1, 2]; let view = a[..]; view[0] = 3 }`
 }
+
+group call-notes "Connect errors in specialized bodies to the source that chose their types" {
+    before { needs build }
+    test korean "Keep the primary diagnostic and show a Hangul call site" {
+        exec "${bin}" "check" "-e" "fn 제곱(수) = 수 * 수\nprintln(제곱(true))" status 1
+            stderr "<eval>:1:22: error: operator '*' does not accept bool and bool\n  | fn 제곱(수) = 수 * 수\n  |                  ^\n<eval>:2:9: note: while checking 제곱(수: bool)\n  | println(제곱(true))\n  |         ^\n"
+    }
+    test nested "Show the library specialization and both calls after argument inference" {
+        exec "${bin}" "check" "-e" "import std.slice\nfn pack(vals) = slice.sum(vals)\nprintln(pack([true,false]))" status 1
+            diagnostic "<eval>:2:23: note: while checking sum(xs: []bool)\n  | fn pack(vals) = slice.sum(vals)\n  |                       ^\n<eval>:3:9: note: while checking pack(vals: [2]bool)"
+    }
+    test deferred "Remember an inferred caller while checking an annotated body later" {
+        exec "${bin}" "check" "-e" "fn first(x) = second(x)\nfn second(x) -> i64 = x * x\nprintln(first(true))" status 1
+            diagnostic "<eval>:1:15: note: while checking second(x: bool)\n  | fn first(x) = second(x)\n  |               ^\n<eval>:3:9: note: while checking first(x: bool)"
+    }
+    test callback "Carry the enclosing call through a lambda and a typed function value" {
+        exec "${bin}" "check" "-e" "fn boom(x) = { let twice = fn(a: bool) => a * a; twice(x) }\nprintln(boom(true))" status 1
+            diagnostic "<eval>:2:9: note: while checking boom(x: bool)"
+        exec "${bin}" "check" "-e" "fn square(x) = x * x\nlet g: fn(bool) -> bool = square" status 1
+            diagnostic "<eval>:2:27: note: while checking square(x: bool)"
+    }
+    test restore "Never blame a completed call for a later error" {
+        exec "${bin}" "check" "-e" "fn id(x) = x\nlet n = id(true)\nprintln(n * n)" status 1
+            stderr "<eval>:3:11: error: operator '*' does not accept bool and bool\n  | println(n * n)\n  |           ^\n"
+    }
+    test limit "Keep the outermost call and cap repeated notes" {
+        script `import "testing/driver.jhps" { compiler, invoke }
+let defs = ["fn step0(x) = x * x"]
+for i in range(1, 17) { push(defs, "fn step{i}(x) = step{i-1}(x)") }
+push(defs, "println(step16(true))")
+let r = invoke([compiler, "check", "-e", join(defs, "\n")], status=1, error="while checking step0(x: bool)")
+assert(r.stderr.count(b": note: ") == 6 && b"while checking step16(x: bool)" in r.stderr)`
+    }
+    test operator "Offer the short-circuit operators only for booleans" {
+        exec "${bin}" "check" "-e" "println(true & false)" status 1 diagnostic "Use '&&' for booleans"
+        exec "${bin}" "check" "-e" "println(false | true)" status 1 diagnostic "Use '||' for booleans"
+        exec "${bin}" "run" "-e" "println(7 & 3, 4 | 2)" stdout "3 6\n"
+    }
+    test editor "Underline the triggering call in the editor and link to nested definitions" {
+        use lsp_client
+        script `let file = "file://" + tmp + "/main.jhp"
+let code = "import std.slice\nfn layers(xs) = slice.sum(xs)\nprintln(layers([true, false]))"
+let init = l.initialize()
+init.params.capabilities.textDocument.publishDiagnostics = {"relatedInformation": true}
+let msgs = l.exchange(bin, [init, l.request(null, "initialized", {}), l.opened(file, code),
+    l.changed(file, 2, [{"text": "fn 제곱(수) = 수 * 수\nprintln(제곱(true))"}]),
+    l.changed(file, 3, [{"text": "fn 제곱(수) = 수 * 수\nprintln(제곱(3))"}]),
+    l.request("done", "shutdown"), l.request(null, "exit")])
+let ds = l.diagnostics(msgs, file)
+let one = ds[0].diagnostics[0]
+assert(one.range == l.span(2, 8, 14) && "layers(xs: [2]bool)" in one.message, str(one))
+let notes = one.relatedInformation
+assert(len(notes) == 3 && "sum(xs: []bool)" in notes[1].message)
+assert(notes[1].location == {"uri": file, "range": l.span(1, 22, 25)})
+assert(notes[2].location.uri.ends_with("/std/slice.jhp"))
+let two = ds[1].diagnostics[0]
+assert(two.range == l.span(0, 13, 14) && "제곱(수: bool)" in two.message)
+assert(two.relatedInformation[0].location.range == l.span(1, 8, 10))
+assert(ds[2].diagnostics == [])`
+    }
+    test corrections "Preserve Quick Fix edits and omit optional links for a basic client" {
+        use lsp_client
+        script `let file = "file://" + tmp + "/main.jhp"
+let text = "fn binary(i) = i & true\nprintln(binary(true))"
+let op = l.span(0, 17, 18)
+let msgs = l.session(bin, [l.opened(file, text), l.actions(1, file, op),
+    l.changed(file, 2, [{"range": op, "text": "&&"}])])
+let ds = l.diagnostics(msgs, file)
+let d = ds[0].diagnostics[0]
+assert(d.range == op && "binary(i: bool)" in d.message && !("relatedInformation" in d))
+assert(l.result(msgs, 1)[0].edit.changes[file] == [{"range": op, "newText": "&&"}])
+assert(ds[1].diagnostics == [])`
+    }
+}
