@@ -162,8 +162,9 @@ Only accepted declarations stay in the session.
 - `:show` prints the saved source, including imports. `:undo` removes the
   last saved submission. `:reset` clears everything. `:quit` leaves.
 - A single `let` is saved as a `const`. It can hold a number, a string
-  literal or a fixed array computed by a loop. For a runtime result or
-  mutable state use one block such as `{ var n = 1; n += 1; n }`.
+  literal or a fixed array. Try `let moves = ["jump", "turn", "slide"]`
+  and then `[for move in moves => move.len]`. The result is `[4, 4, 5]`.
+  For a runtime result or mutable state use one block such as `{ var n = 1; n += 1; n }`.
 - Delimiters, raw strings and block comments can span several lines.
   Use `:begin` and `:end` to enter a whole group or `:cancel` to discard
   unfinished input. `:type EXPR` checks an expression without running it.
@@ -245,9 +246,12 @@ declare or import your own function, the editor shows its signature.
 In a file with top-level statements, completion and navigation use the
 names you wrote. The generated `main` stays out of the symbol list.
 
-Type `.` after an array, slice or SIMD vector to complete `len`. Hover
+Hover over `MOVES` in `const MOVES = ["turn", "slide"]` to see its
+inferred type `[2]str` beside the original expression. Type `.` after
+text, an array, a slice or a SIMD vector to complete `len`. Hover
 over `len` in `[10, 20, 30].len` to see `len: i64 = 3`. The editor shows
-the size of a fixed array or vector when it is known. A slice can change
+the size of a fixed array or vector and the byte count of a literal.
+A slice can change
 length at runtime, so its hover shows `len: i64`.
 
 Try calling the same function with two number types.

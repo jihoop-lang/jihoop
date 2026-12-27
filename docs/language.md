@@ -935,6 +935,12 @@ default type is `*u8`. Use `const HELLO: str = "Hello"` to keep the length
 with the address. The compiler emits the literal once when used and
 does no pointer arithmetic or memory reads at compile time.
 
+You can also name a whole list. With `const MOVES = ["jump", "turn", "slide"]`,
+the type of `MOVES` is `[3]str`. A literal index selects another constant,
+as in `const LAST = MOVES[2]`. Its byte count `LAST.len` is available at
+compile time. Nested lists work the same way. This support covers literal
+data and copies. Read the bytes themselves at runtime.
+
 The calculation supports local bindings, loops, recursive calls, matches,
 fixed arrays, union fields, floating-point arithmetic and explicit vectors. You can read and write fields of local records, including
 nested records. The following calculation returns a record by value.

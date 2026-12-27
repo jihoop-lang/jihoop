@@ -8,12 +8,120 @@ fn text_literal(c: *Compiler, t: *Token, location: *Label) -> *Value {
     return v
 }
 
-fn literal_storage(ty: *Ty, data: *Ins, pos: i64) -> bool {
-    if data == null || data.kind != OP_STRING || data.dst != pos { return false }
-    let n = data.next
-    if ty.kind == TY_PTR { return ty.base.kind == TY_BYTE && n == null }
-    ty.kind == TY_STR && n != null && n.next == null && n.kind == OP_IMM &&
-        n.dst == pos + 1 && n.x == data.x
+// A named literal shares its final data label with aliases, including
+// when it occurs inside one or more fixed arrays. The token preserves
+// the exact bytes without retaining the initializer's instructions.
+struct NamedText { token: *Token, label: *Label }
+
+fn name_literal(c: *Compiler, source: *Ins) -> NamedText {
+    if source.label == null { source.label = alloc_one(Label, c.mem) }
+    NamedText { token: source.token, label: source.label }
+}
+
+fn address_literal(i: *Ins) -> bool { i != null && i.kind == OP_STRING }
+
+// Trace each slot back to a literal. Initializing text allows only
+// literal writes and copies. For a numeric result, also allow ordinary
+// arithmetic when neither input can be an address. A load, a branch
+// or a call always falls through to the ordinary constant evaluator.
+fn literal_sources(mem: *Arena, body: *Body, arithmetic: bool) -> **Ins {
+    let src = alloc_array(*Ins, mem, body.slots)
+    var fuel = COMPTIME_FUEL - body.slots
+    var i = body.first
+    while i != null {
+        fuel -= 1
+        if fuel < 0 { return null }
+        if i.kind == OP_IMM || i.kind == OP_STRING { src[i.dst] = i }
+        else if i.kind == OP_COPY {
+            fuel -= i.y
+            if fuel < 0 { return null }
+            var n = 0
+            while n < i.y {
+                src[i.dst + n] = src[i.x + n]
+                n += 1
+            }
+        } else if arithmetic && alu(i.kind) {
+            if address_literal(src[i.x]) || address_literal(src[i.y]) { return null }
+            src[i.dst] = null
+        } else { return null }
+        i = i.next
+    }
+    src
+}
+
+// A calculation such as NAMES[0].len + 1 needs the count alone.
+// Replace unused addresses only after checking all uses and every
+// output word. The bounded evaluator still checks the calculation.
+fn discard_unused_addresses(body: *Body, v: *Value) {
+    if v.mode != VAL && v.mode != FITS_BYTE { return }
+    let mem = arena()
+    let src = literal_sources(mem, body, true)
+    var ok = src != null
+    var n = 0
+    while ok && n < words(v.ty) {
+        if address_literal(src[v.pos + n]) { ok = false }
+        n += 1
+    }
+    release(mem)
+    if !ok { return }
+    var i = body.first
+    while i != null {
+        if i.kind == OP_STRING {
+            i.kind = OP_IMM
+            i.x = 0
+        }
+        i = i.next
+    }
+}
+
+fn text_cells(c: *Compiler, g: *Global, src: **Ins) -> bool {
+    if src == null { return false }
+    let count = words(g.ty) / 2
+    var n = 0
+    while n < count {
+        let data = src[n * 2]
+        let size = src[n * 2 + 1]
+        if !address_literal(data) || size == null || size.kind != OP_IMM || size.x != data.x { return false }
+        n += 1
+    }
+    g.literal = alloc_array(NamedText, c.mem, count)
+    n = 0
+    while n < count {
+        g.literal[n] = name_literal(c, src[n * 2])
+        n += 1
+    }
+    true
+}
+
+fn named_literals(c: *Compiler, g: *Global, v: *Value) -> bool {
+    let first = c.body.first
+    if !c.body.has_strings || first == null || v.mode != VAL { return false }
+    if g.ty.kind == TY_PTR && g.ty.base == c.byte_ty && first.kind == OP_STRING &&
+        first.next == null && first.dst == v.pos {
+        g.literal = alloc_one(NamedText, c.mem)
+        *g.literal = name_literal(c, first)
+        return true
+    }
+    var base = g.ty
+    while base.kind == TY_ARRAY { base = base.base }
+    if base != c.str_ty { return false }
+    let scratch = arena()
+    let src = literal_sources(scratch, c.body, false)
+    let ok = src != null && text_cells(c, g, src + v.pos)
+    release(scratch)
+    ok
+}
+
+fn named_text_array(c: *Compiler, g: *Global) -> *Value {
+    let dst = slots(c, words(g.ty))
+    var i = 0
+    while i < words(g.ty) / 2 {
+        let item = g.literal[i]
+        emit_string(c, dst + i * 2, item.token, item.label)
+        emit(c, OP_IMM, dst + i * 2 + 1, item.token.size, 0)
+        i += 1
+    }
+    value(c, g.ty, dst)
 }
 
 // The operand was lowered without a str context, for example the left
