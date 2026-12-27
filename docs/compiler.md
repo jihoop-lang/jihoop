@@ -62,6 +62,11 @@ The native compiler rejects the same file even under another hard link.
 The WASI compiler cannot identify a redirected file. Pass its name directly
 to get the same protection.
 
+Try `jihoop check -e 'fn price(n: i64) { return n * 7 }'`.
+Both `check -e` and `check -` accept a declaration or expression on
+its own. A successful check prints nothing. Use `eval` to see a value.
+Generic bodies are checked when you call them with concrete inputs.
+
 These inputs run as standalone files with the installed libraries and
 relative imports from the working directory. They skip project discovery
 and dependency downloads. Use a file for `--watch`, `--incremental`, project
