@@ -648,8 +648,9 @@ array parameters copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
 Read `a.len` for the number of elements, here `3`.
 
 In `let pair: [2]u8 = [[7, 14], [28, 42]][1]`, the type describes one row.
-Jihoop checks all four numbers as bytes and selects `[28, 42]`. Indexing
-an existing array keeps the element type it already has.
+Jihoop checks all four numbers as bytes and selects `[28, 42]`. You can
+also write `([[7, 14], [28, 42]][1..])[0]` to take a slice and select its
+first row. Indexing an existing array keeps the element type it already has.
 
 Indices are zero-based `i64` values. A literal outside the array is
 a compile error. Other indices are checked before access and trap

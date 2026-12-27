@@ -102,24 +102,43 @@ fn range_subscript(open: *Token) -> bool {
 // A direct literal has a destination element type. In [[1, 2]][i] the
 // destination describes a whole row instead. Let it guide the row literal
 // but infer its actual layout, since a slice argument can borrow an array.
-struct ArrayHint { item: *Ty, storage: *Ty }
+struct ArrayHint { item: *Ty, storage: *Ty, indices: i64 }
 
-fn array_hint(site: *Token, expected: *Ty) -> ArrayHint {
+fn array_hint(site: *Token, expected: *Ty, outer: i64) -> ArrayHint {
     let none = zeroed(ArrayHint)
-    if expected == null || !array_or_slice(expected) { return none }
-    let open = array_subscript(site)
-    if open != null {
-        let after = open.close.next
-        if after != null && spelled(after, ".") { return none }
-        if after != null && same_line(open.close, after) &&
-            (spelled(after, "[") || spelled(after, "(") || spelled(after, "?") || spelled(after, "as")) { return none }
-        if !range_subscript(open) { return ArrayHint { item: expected, storage: null } }
-        // An explicit slice acts on an independently typed array. A []*u8
-        // destination still disambiguates the quotes in an argv literal.
-        let argv = expected.kind == TY_SLICE && expected.base.kind == TY_PTR && expected.base.base.kind == TY_BYTE
-        if expected.kind != TY_ARRAY && !(argv && (ends_expression(open.close) || spelled(after, "|>"))) { return none }
+    let group = spelled(site, "(")
+    if expected == null || !array_or_slice(expected) {
+        if group { return ArrayHint { item: expected, storage: null, indices: 0 } }
+        return none
     }
-    ArrayHint { item: expected.base, storage: expected.base }
+    // Indexing drops one dimension. A range keeps it, and a pair of
+    // parentheses can put some of the subscripts outside the literal.
+    var indices = outer
+    var sliced = false
+    var last = site
+    while true {
+        let open = array_subscript(last)
+        if open == null { break }
+        sliced = range_subscript(open)
+        if !sliced { indices += 1 }
+        last = open
+    }
+    if group && indices == 0 { return ArrayHint { item: expected, storage: null, indices: 0 } }
+    if last != site {
+        let after = last.close.next
+        if after != null && spelled(after, ".") { return none }
+        if after != null && same_line(last.close, after) &&
+            (spelled(after, "(") || spelled(after, "?") || spelled(after, "as")) { return none }
+        if sliced && outer == 0 && expected.kind != TY_ARRAY {
+            // An explicit slice acts on an independently typed array. A []*u8
+            // destination still disambiguates the quotes in an argv literal.
+            let argv = expected.kind == TY_SLICE && expected.base.kind == TY_PTR && expected.base.base.kind == TY_BYTE
+            if !argv || !(ends_expression(last.close) || spelled(after, "|>")) { return none }
+        }
+    }
+    if group { return ArrayHint { item: expected, storage: null, indices: indices } }
+    if indices > 0 { return ArrayHint { item: expected, storage: null, indices: indices - 1 } }
+    ArrayHint { item: expected.base, storage: expected.base, indices: 0 }
 }
 
 // For a plain list of quotes emit each (address, length) directly.
@@ -149,9 +168,8 @@ fn text_elements(c: *Compiler, first: *Arg, raw: bool) -> *Ty {
     ty
 }
 
-fn array_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
-    if begins_for(c.tok) { return array_comprehension(c, site, expected) }
-    let hint = array_hint(site, expected)
+fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
+    if begins_for(c.tok) { return array_comprehension(c, site, hint) }
     var base = hint.storage
     if base == null && quoted_elements(c.tok) { base = c.str_ty }
     var first: *Arg = null
@@ -161,7 +179,7 @@ fn array_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
     var quotes = false
     while !eat(c, "]") {
         let t = c.tok
-        let input = if base == null { choice_expr(c, hint.item, null) }
+        let input = if base == null { contextual_expr(c, hint.item, true, null, hint.indices) }
         else if base.kind == TY_HINT { choice_expr(c, base, null) }
         else { typed_expr(c, if quotes { null } else { base }) }
         let a = argument(c, t, input)
@@ -242,7 +260,7 @@ fn array_storage(c: *Compiler, ty: *Ty, before: *Ins) -> *Value {
     return result
 }
 
-fn array_comprehension(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
+fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     let start = take(c)
     let counter = alloc_one(ForCounter, c.mem)
     let name = for_names(c, counter)
@@ -297,9 +315,8 @@ fn array_comprehension(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
         dest = value(c, c.int_ty, kept)
     }
     let body = c.tok
-    let hint = array_hint(site, expected)
     var base = hint.storage
-    var element = freeze(c, typed_expr(c, hint.item))
+    var element = freeze(c, contextual_expr(c, hint.item, false, null, hint.indices))
     if base == null && element.quoted != null { element = quoted_view(c, element) }
     c.body.locals = saved
     c.body.loops = outer

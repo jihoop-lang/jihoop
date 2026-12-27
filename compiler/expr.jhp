@@ -593,9 +593,12 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
     if t.close != null {
         // A selected row can receive its type from a block result,
         // a pipeline parameter or the other side of a comparison.
-        if spelled(t, "[") {
-            let open = array_subscript(t)
-            if open != null { return open.close }
+        if spelled(t, "[") || spelled(t, "(") {
+            while true {
+                let open = array_subscript(t)
+                if open == null { break }
+                t = open
+            }
         }
         return t.close
     }
@@ -684,26 +687,37 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token) -> *Ty {
     return wanted
 }
 
-fn typed_expr(c: *Compiler, wanted: *Ty) -> *Value {
-    var saved = c.expected
+// Only pass a pending row type through a nested literal or group.
+// A call or pipeline may produce an array of any shape on its own.
+fn contextual_expr(c: *Compiler, wanted: *Ty, choices: bool, close: *Token, indices: i64) -> *Value {
+    let saved = c.expected
     c.expected = wanted
-    let v = expr(c, 1)
+    var remaining = indices
+    if indices > 0 && (!(spelled(c.tok, "[") || spelled(c.tok, "(")) || !ends_expression(operand_end(c.tok, 0))) {
+        c.expected = null
+        remaining = 0
+    }
+    let v = read_expr(c, 1, choices && (c.expected == null || c.expected.kind != TY_SUM), close, remaining)
     c.expected = saved
     return v
 }
 
-fn atom(c: *Compiler) -> *Value {
+fn typed_expr(c: *Compiler, wanted: *Ty) -> *Value {
+    contextual_expr(c, wanted, false, null, 0)
+}
+
+fn atom(c: *Compiler, indices: i64) -> *Value {
     let t = c.tok
     let expected = c.expected
     c.expected = null
     if t.kind == TK_PUNCT {
         if eat(c, "(") {
-            let v = if t.close != null && t.close == c.body.choice_end { choice_expr(c, expected, t.close) }
-            else { typed_expr(c, expected) }
+            let hint = array_hint(t, expected, indices)
+            let v = contextual_expr(c, hint.item, t.close != null && t.close == c.body.choice_end, t.close, hint.indices)
             expect(c, ")")
             return v
         }
-        if eat(c, "[") { return array_literal(c, t, expected) }
+        if eat(c, "[") { return array_literal(c, t, array_hint(t, expected, indices)) }
         if spelled(t, "{") {
             let result = block(c, expected)
             result.read_only = null
@@ -836,11 +850,11 @@ fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
     return field_result(c, obj, v)
 }
 
-fn unary(c: *Compiler) -> *Value {
+fn unary(c: *Compiler, indices: i64) -> *Value {
     let t = c.tok
-    if t.kind != TK_PUNCT || t.size != 1 { return postfix(c, atom(c)) }
+    if t.kind != TK_PUNCT || t.size != 1 { return postfix(c, atom(c, indices)) }
     let ch = t.text[0]
-    if ch != '-' && ch != '!' && ch != '*' && ch != '&' && ch != '~' { return postfix(c, atom(c)) }
+    if ch != '-' && ch != '!' && ch != '*' && ch != '&' && ch != '~' { return postfix(c, atom(c, indices)) }
     take(c)
     if ch == '&' && c.tok.kind == TK_NAME && value_local(c, c.tok) == null {
         let name = function_token(c, c.tok, false)
@@ -988,10 +1002,10 @@ fn more_comparisons(c: *Compiler, first: *Value, x: *Value, y: *Value, prec: i64
 }
 
 fn expr(c: *Compiler, minimum: i64) -> *Value {
-    read_expr(c, minimum, false, null)
+    read_expr(c, minimum, false, null, 0)
 }
 
-fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token) -> *Value {
+fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: i64) -> *Value {
     c.depth = c.depth + 1
     if c.depth > 128 { error(c.tok, "expression nesting too deep") }
     let result_hint = c.expected
@@ -1005,7 +1019,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token) -> *Value
         c.expected = operand_hint(c, c.expected, end)
     }
     let start = c.tok
-    var left = unary(c)
+    var left = unary(c, indices)
     c.body.choice_end = outer_choice
     // A recursive procedure may be called as a statement. If the call
     // is an operand, explain the missing signature at the call itself.
