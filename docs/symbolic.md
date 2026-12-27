@@ -568,6 +568,11 @@ the increment on `continue`. You can also use a checked `unroll` bound.
 For a slice parameter `a`, `for i in 0..a.len` uses the same bounds
 and prefix inference as `while i < a.len infer` below.
 
+For `for i in start..=last`, the measure is `last - i`. At `i == last`
+both fall-through and `continue` exit without adding one. For
+`for i, x in a`, the index `i` is in scope in the invariant. The element
+`x` is loaded after the bounds check and is only in scope in the body.
+
 ## Infer counter bounds and define local predicates
 
 Try `out/jihoop check --explain examples/verified_counter.jhp`.

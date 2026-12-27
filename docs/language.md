@@ -139,13 +139,17 @@ The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
 
 - `for i in start..stop` evaluates both `i64` bounds once, left to right.
   If `start >= stop`, the body never runs. No list of numbers is built.
+- To include the last number, use `..=`. Both `1..=3` and `1..4` visit
+  1, 2 and 3. A closed range with identical endpoints runs once, even
+  at the largest `i64`.
 - `for x in values` visits an array or slice in order. It picks the
   storage and length once, then copies one element at a time. Writes
   to later elements are visible. Reassigning a slice variable leaves
   the current loop on the original storage.
-- The loop name is read-only and local to the body. Use
-  `for i in 0..values.len` when you need the index, for example to
-  update `values[i]`.
+- `for i, x in values` gives you a zero-based index and a copy of the
+  element. For example, `for i, x in scores { scores[i] = x + 1 }`
+  adds one to each score in a `var` array. Both names are read-only
+  and local to the body. Use `for i in 0..values.len` for indices alone.
 - Use `while condition { ... }` when the number of steps depends on a
   condition. In either loop, `break` exits the innermost loop and
   `continue` skips to its next iteration. A `for` loop advances for you.
@@ -354,7 +358,8 @@ println([for n in squares => n + 1])
 
 The output is `[1, 4, 9]` followed by `[2, 5, 10]`. Try starting at
 `-2`, or use a variable from the surrounding code instead of `1` in
-the second calculation.
+the second calculation. For an index, try
+`[for i, x in squares => x + i]`. It gives `[1, 5, 11]`.
 
 An array comprehension takes a fixed array or a nonempty range with
 compile-time bounds. Literals, `const` names and array lengths work.
@@ -495,6 +500,10 @@ A slice borrows part of an array or another slice. Use `a[lo..hi]` for
 the half-open interval from `lo` up to but excluding `hi`. Either end
 can be omitted. `a[..]` borrows the whole array. The two endpoints are
 evaluated once, left to right. Both endpoints and indices are `i64`.
+To include the last element at a given index, use `a[lo..=last]`.
+For example, `a[..=1]` takes the first two elements. The last index
+must be present and satisfy `0 <= last < a.len`. As with `a[lo..last + 1]`,
+`lo == last + 1` gives an empty slice.
 An invalid literal array range is a compile error. Dynamic ranges must
 satisfy `0 <= lo <= hi <= length`. Indexing requires `0 <= i < s.len`.
 Violations trap even if the program discards the value.

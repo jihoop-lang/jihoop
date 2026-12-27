@@ -282,15 +282,23 @@ fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
     l.after = label(c)
     // Keep the lexical extent of each loop for structured backends.
     l.before.target = l.after
+    // The back edge of a closed range already establishes i <= last.
+    // Check it just once at entry. Leave the explicit header comparison
+    // in verified loops so infer_for and replay see the normal Core shape.
+    if counter != null && counter.inclusive && !symbolic_function(c.body.func) {
+        branch(c, OP_FALSE, binary(c, OP_LE, counter.slot, counter.stop), l.after)
+    }
     add_ins(c, l.before)
     return l
 }
 
 // Every back edge advances the counter, including an explicit continue.
-// Since the body runs only for i < stop, adding one cannot overflow.
+// A closed range can end at the largest i64. Test before incrementing
+// on every exit from the body, including a continue at the last value.
 fn next_iteration(c: *Compiler, l: *Loop) {
     if l.counter != null {
         let i = l.counter.slot
+        if l.counter.inclusive { branch(c, OP_FALSE, binary(c, OP_LT, i, l.counter.stop), l.after) }
         emit(c, OP_ADD, i, i, immediate(c, 1))
     }
     branch(c, OP_JUMP, 0, l.before)
@@ -320,17 +328,34 @@ fn begins_for(t: *Token) -> bool {
         same_line(t, t.next) && !spelled(t.next, "as")
 }
 
+fn for_names(c: *Compiler, counter: *ForCounter) -> *Token {
+    var name = identifier(c)
+    if eat(c, ",") {
+        counter.index_name = name
+        name = identifier(c)
+        if equal(name.text, counter.index_name.text) { error(name, "use different names for the index and element") }
+    }
+    expect(c, "in")
+    return name
+}
+
+fn range_marker(t: *Token) -> bool { spelled(t, "..") || spelled(t, "..=") }
+
 // Return the collection to index, or null for a numeric range.
 fn for_source(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> *Value {
     let site = c.tok
-    if spelled(site, "..") { error(site, "provide a start, as in 0..n") }
+    if range_marker(site) { error(site, "provide a start, as in 0..n") }
     let before = c.body.last
     let source = expr(c, 1)
-    if eat(c, "..") {
+    if range_marker(c.tok) {
+        if counter.index_name != null {
+            error(counter.index_name, "use one name for a range, as in for n in 1..4")
+        }
+        counter.inclusive = spelled(take(c), "..=")
         require_type(site, c.int_ty, source)
         counter.start = freeze(c, source)
         let end = c.tok
-        if spelled(end, "=") || spelled(end, ".") { error(end, "use start..stop, excluding stop") }
+        if spelled(end, "=") || spelled(end, ".") { error(end, "use start..stop or start..=last") }
         // A block can itself produce a bound, as in 0..{ n } { ... }.
         var after = end
         if spelled(end, "{") && end.close != null { after = end.close.next }
@@ -340,20 +365,28 @@ fn for_source(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> *Value 
         let middle = c.body.last
         let stop = freeze(c, expr(c, 1))
         require_type(end, c.int_ty, stop)
-        if spelled(c.tok, "..") { error(c.tok, "a for range takes just two endpoints, as in 0..n") }
+        if range_marker(c.tok) { error(c.tok, "a for range takes just two endpoints, as in 0..n") }
         counter.stop = stop.pos
         if fixed != null {
             let a = fixed_endpoint(site, counter.start, before, middle)
             let b = fixed_endpoint(end, stop, middle, c.body.last)
-            if a >= b { error(site, "an array comprehension needs a nonempty range") }
+            if a > b || (a == b && !counter.inclusive) { error(site, "an array comprehension needs a nonempty range") }
             fixed.count = b - a
+            if counter.inclusive { fixed.count += 1 }
             if fixed.count <= 0 || fixed.count > 0x100000 { error(site, "array comprehension is too large") }
-            // Index the result from zero, regardless of the lower bound.
+            // Always fill 0..count. Reconstruct the original induction
+            // value inside the loop, even for an inclusive maximum.
             if a != 0 {
                 fixed.offset = counter.start
                 counter.start = literal(c, 0)
-                counter.stop = immediate(c, fixed.count)
             }
+            if a != 0 || counter.inclusive { counter.stop = immediate(c, fixed.count) }
+            counter.inclusive = false
+        } else if counter.inclusive && stop.is_literal && stop.number < 9223372036854775807 &&
+            !symbolic_function(c.body.func) {
+            // A representable exclusive endpoint needs just one test.
+            counter.stop = immediate(c, stop.number + 1)
+            counter.inclusive = false
         }
         return null
     }
@@ -385,7 +418,10 @@ fn start_iteration(c: *Compiler, counter: *ForCounter) -> *Loop {
     counter.slot = slots(c, 1)
     copy_slots(c, counter.slot, counter.start.pos, 1)
     let l = begin_loop(c, counter)
-    branch(c, OP_FALSE, binary(c, OP_LT, counter.slot, counter.stop), l.after)
+    if !counter.inclusive || symbolic_function(c.body.func) {
+        let test = if counter.inclusive { OP_LE } else { OP_LT }
+        branch(c, OP_FALSE, binary(c, test, counter.slot, counter.stop), l.after)
+    }
     return l
 }
 
@@ -396,10 +432,9 @@ fn iteration_value(c: *Compiler, items: *Value, site: *Token, i: *Value) -> *Val
 
 fn for_loop(c: *Compiler, t: *Token) {
     take(c)
-    let name = identifier(c)
-    expect(c, "in")
-    let site = c.tok
     let counter = alloc_one(ForCounter, c.mem)
+    let name = for_names(c, counter)
+    let site = c.tok
     let items = for_source(c, counter, null)
     let l = start_iteration(c, counter)
     // Slots through the counter exist before the loop's comparison.
@@ -408,15 +443,16 @@ fn for_loop(c: *Compiler, t: *Token) {
     // The index is in scope for loop invariants. An element exists only
     // in the body, after the test and the ordinary checked subscript.
     let i = value(c, c.int_ty, counter.slot)
-    var scope_start = c.tok
-    if items == null { push_local(c, name, i.ty, i.pos, false) }
+    let scope_start = c.tok
+    let index = if items == null { name } else { counter.index_name }
+    if index != null { push_local(c, index, i.ty, i.pos, false) }
     loop_contract(c, l, t, frontier)
+    if index != null && index.src.index != null { index_local(index, i.ty, false, scope_start, c.tok.close) }
     if items != null {
-        scope_start = c.tok
         let item = iteration_value(c, items, site, i)
         push_local(c, name, item.ty, item.pos, false)
+        if name.src.index != null { index_local(name, item.ty, false, c.tok, c.tok.close) }
     }
-    if name.src.index != null { index_local(name, c.body.locals.ty, false, scope_start, c.tok.close) }
     loop_body(c, l)
     c.body.locals = saved
 }

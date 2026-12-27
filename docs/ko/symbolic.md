@@ -558,6 +558,11 @@ verified fn count(n: i64) -> i64
 슬라이스 매개변수 `a`에 대한 `for i in 0..a.len`은 아래에 나오는
 `while i < a.len infer`와 같은 방식으로 범위와 앞 구간의 조건을 추론합니다.
 
+`for i in start..=last`의 감소 척도는 `last - i`입니다. `i == last`일 때는
+본문 끝에 도달하거나 `continue`를 만나면 1을 더하지 않고 반복을 끝냅니다.
+`for i, x in a`에서는 불변식에 인덱스 `i`를 쓸 수 있습니다. 원소 `x`는
+범위를 검사한 뒤에 읽으므로 본문에서만 쓸 수 있습니다.
+
 ## 카운터 범위 추론과 지역 술어 정의
 
 `out/jihoop check --explain examples/verified_counter.jhp`로
