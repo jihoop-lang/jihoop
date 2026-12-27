@@ -340,7 +340,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         var hint = expected
         if hint == null || (hint.kind == TY_HINT && result.ty != c.never) { hint = result.ty }
         if result.text_choice { hint = null }
-        let output = choice_expr(c, hint, null)
+        let output = match_arm(c, hint)
         if arm.src.index != null && c.body.locals != outer {
             let end = index_scope(arm, c.tok)
             var l = c.body.locals
@@ -597,8 +597,59 @@ fn return_value(c: *Compiler, start: *Token, ty: *Ty, v: *Value) {
     emit(c, OP_RETURN, 0, x.pos, words(ty));
 }
 
-fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
+// Either a statement or a single match arm can leave its enclosing
+// loop or function. Such a path contributes no value to a join.
+fn transfer_control(c: *Compiler) -> *Value {
     var t = c.tok
+    if eat(c, "break") || eat(c, "continue") {
+        let l = c.body.loops
+        if l == null { error(t, "loop control outside a loop") }
+        if spelled(t, "break") { branch(c, OP_JUMP, 0, l.after) } else { next_iteration(c, l) }
+        return value(c, c.never, 0)
+    }
+    if eat(c, "return") {
+        if c.body.func == null { error(t, "return outside a function") }
+        var v = value(c, c.unit, 0)
+        if has_return_value(t) {
+            t = c.tok
+            if c.body.func.result == null { v = choice_expr(c, return_hint(c), null) }
+            else { v = typed_expr(c, c.body.func.result) }
+        }
+        if c.body.func.result == null { inferred_exit(c, t, v) }
+        else { return_value(c, t, c.body.func.result, v) }
+        return value(c, c.never, 0)
+    }
+    return null
+}
+
+// An assignment has a unit result and is allowed only at a statement
+// boundary. Freeze the old value before evaluating a compound update.
+fn assignment(c: *Compiler, dst: *Value) -> *Value {
+    let op = c.tok
+    if new_line(c) || !(eat(c, "=") || eat(c, "+=") || eat(c, "-=") || eat(c, "*=")) {
+        return dst
+    }
+    if spelled(op, "=") {
+        store_value(c, op, dst, typed_expr(c, dst.ty))
+    } else {
+        var k = OP_ADD
+        if spelled(op, "-=") { k = OP_SUB }
+        if spelled(op, "*=") { k = OP_MUL }
+        let old = freeze(c, dst)
+        let rhs = freeze(c, typed_expr(c, dst.ty))
+        store_value(c, op, dst, combine(c, op, k, old, rhs))
+    }
+    return value(c, c.unit, 0)
+}
+
+fn match_arm(c: *Compiler, hint: *Ty) -> *Value {
+    let exit = transfer_control(c)
+    if exit != null { return exit }
+    return assignment(c, choice_expr(c, hint, null))
+}
+
+fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
+    let t = c.tok
     if spelled(t, "fn") && t.next.kind == TK_NAME && spelled(t.next.next, "(") {
         error(t, "a named function belongs at file scope. Pass local values as parameters")
     }
@@ -609,23 +660,9 @@ fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
         while_loop(c, t)
     } else if begins_for(t) {
         for_loop(c, t)
-    } else if eat(c, "break") || eat(c, "continue") {
-        let l = c.body.loops
-        if l == null { error(t, "loop control outside a loop") }
-        if spelled(t, "break") { branch(c, OP_JUMP, 0, l.after) } else { next_iteration(c, l) }
-        return value(c, c.never, 0)
-    } else if eat(c, "return") {
-        if c.body.func == null { error(t, "return outside a function") }
-        var v = value(c, c.unit, 0)
-        if !new_line(c) && !spelled(c.tok, "}") && !spelled(c.tok, ";") {
-            t = c.tok
-            if c.body.func.result == null { v = choice_expr(c, return_hint(c), null) }
-            else { v = typed_expr(c, c.body.func.result) }
-        }
-        if c.body.func.result == null { inferred_exit(c, t, v) }
-        else { return_value(c, t, c.body.func.result, v) }
-        return value(c, c.never, 0)
     } else {
+        let exit = transfer_control(c)
+        if exit != null { return exit }
         var hint = expected
         // Only a block's final expression inherits its expected result.
         if hint != null && hint != c.unit && hint.kind != TY_FLOAT && !starts_lambda(t) {
@@ -638,20 +675,7 @@ fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
         let dst = if c.body.choice_end != null && start.close == c.body.choice_end {
             choice_expr(c, hint, start.close)
         } else { typed_expr(c, hint) }
-        var op = c.tok
-        if new_line(c) || !(eat(c, "=") || eat(c, "+=") || eat(c, "-=") || eat(c, "*=")) {
-            return dst
-        }
-        if spelled(op, "=") {
-            store_value(c, op, dst, typed_expr(c, dst.ty))
-        } else {
-            var k = OP_ADD
-            if spelled(op, "-=") { k = OP_SUB }
-            if spelled(op, "*=") { k = OP_MUL }
-            let old = freeze(c, dst)
-            let rhs = freeze(c, typed_expr(c, dst.ty))
-            store_value(c, op, dst, combine(c, op, k, old, rhs))
-        }
+        return assignment(c, dst)
     }
     return value(c, c.unit, 0)
 }

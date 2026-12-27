@@ -853,23 +853,24 @@ or pointer arguments and filling missing words with zero. Wasm uses WASI.
 ## Sum types and patterns
 
 ```jihoop run
-import "@std/io.jhp" { print_int, println }
-
 type Token = End | Number(i64) | Pair(i64, i64)
 
-fn score(t: Token) -> i64 {
-    match t {
-        End => 0
-        Number(n) => n
-        Pair(a, b) => a + b
+var total = 0
+for token in [Number(19), Pair(20, 3), End, Number(4)] {
+    match token {
+        Number(n) => total += n
+        Pair(a, b) => total += a + b
+        End => break
     }
 }
-
-fn main() {
-    print_int(score(Pair(19, 23)))
-    println("")
-}
+println(total)
 ```
+
+The loop stops at `End`, so it prints `42`. Move `End` past `Number(4)` to
+get `46`. Each arm can give a value, make one assignment or leave with
+`return`, `break` or `continue`. Use braces for several statements.
+An assignment has type `()`. Only arms that reach the end of the match
+have to agree on a result type.
 
 A constructor creates an ordinary value with a tag and enough inline space
 for the largest payload. No allocation is implicit. Use explicit pointers

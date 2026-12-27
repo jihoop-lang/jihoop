@@ -843,23 +843,24 @@ fn twice(n: i64) -> i64 {
 ## 합 타입과 패턴
 
 ```jihoop run
-import "@std/io.jhp" { print_int, println }
-
 type Token = End | Number(i64) | Pair(i64, i64)
 
-fn score(t: Token) -> i64 {
-    match t {
-        End => 0
-        Number(n) => n
-        Pair(a, b) => a + b
+var total = 0
+for token in [Number(19), Pair(20, 3), End, Number(4)] {
+    match token {
+        Number(n) => total += n
+        Pair(a, b) => total += a + b
+        End => break
     }
 }
-
-fn main() {
-    print_int(score(Pair(19, 23)))
-    println("")
-}
+println(total)
 ```
+
+`End`에서 반복을 멈추므로 `42`가 나옵니다. `End`를 `Number(4)` 뒤로
+옮기면 `46`이 됩니다. `=>` 뒤에는 값이나 대입문 하나를 쓰거나 `return`,
+`break`, `continue`로 빠져나갈 수 있습니다. 문장이 여러 개면 중괄호로
+묶으세요. 대입의 결과 타입은 `()`입니다. `match` 끝까지 도달하는
+경우끼리만 결과 타입이 일치해야 합니다.
 
 생성자가 만드는 값에는 태그와 가장 큰 페이로드를 담을 수 있는 공간이
 포함됩니다. 암묵적인 메모리 할당은 없습니다. 재귀 자료구조에는
