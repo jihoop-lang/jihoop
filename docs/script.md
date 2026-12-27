@@ -69,6 +69,9 @@ The [JSON Lines example](../examples/script/jsonl.jhp) reads one record per
 line and sends diagnostics to standard error, so another command can read
 the JSON result from standard output. It skips negative quantities and
 rows that would overflow the running total, then continues with the next line.
+For a syntax error it points to the line and column of the first bad
+token. The averages, invoices and test timing examples also name the
+input file or `stdin`. Columns count Unicode scalars from one.
 
 The JSON Lines and [word frequency](../examples/script/top.jhp) examples
 stream input up to 16 MiB per line. JSON Lines skips longer records and
