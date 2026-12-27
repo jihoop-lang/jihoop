@@ -36,10 +36,7 @@ pub fn digit_step(x: *Mantissa, factor: i64, extra: i64) {
 
 pub fn limb_bits(x: *Mantissa) -> i64 {
     if x.len == 0 { return 0 }
-    var bits = (x.len - 1) * LIMB_BITS
-    var high = x.data[x.len - 1]
-    while high != 0 { high = high >> 1; bits += 1 }
-    return bits
+    (x.len - 1) * LIMB_BITS + word_width(x.data[x.len - 1])
 }
 
 pub fn scale_power(x: *Mantissa, count: i64) {
@@ -143,6 +140,12 @@ pub fn decimal_digit(v: *Mantissa, s: *Mantissa) -> u8 {
     digit
 }
 
+fn pack_bits(p: Precision, e: i64, fraction: i64, halfway: i64, sticky: bool) -> i64 {
+    var bits = fraction
+    if halfway > 0 || (halfway == 0 && (sticky || (bits & 1) != 0)) { bits += 1 }
+    ((e + p.bias - 1) << p.fraction) + bits
+}
+
 // Round (x / y) * 2^power to nearest, ties to even. Long division keeps
 // the true remainder through the final retained bit, including subnormals.
 pub fn rounded_bits(p: Precision, x: *Mantissa, y: *Mantissa, power: i64, sticky: bool) -> i64 {
@@ -169,20 +172,88 @@ pub fn rounded_bits(p: Precision, x: *Mantissa, y: *Mantissa, power: i64, sticky
         digits -= 1
     }
     let halfway = magnitude_order(x, y)
-    if halfway > 0 || (halfway == 0 && (sticky || (bits & 1) != 0)) { bits += 1 }
-    return ((e + p.bias - 1) << p.fraction) + bits
+    pack_bits(p, e, bits, halfway, sticky)
+}
+
+// Number of bits in a nonnegative signed word.
+fn word_width(value: i64) -> i64 {
+    var n = value
+    var bits = 0
+    if n >= 0x100000000 { n = n >> 32; bits += 32 }
+    if n >= 0x10000 { n = n >> 16; bits += 16 }
+    if n >= 0x100 { n = n >> 8; bits += 8 }
+    if n >= 16 { n = n >> 4; bits += 4 }
+    if n >= 4 { n = n >> 2; bits += 2 }
+    if n >= 2 { n = n >> 1; bits += 1 }
+    bits + n
+}
+
+// Short decimals have numerator and denominator below 2^60, so their
+// ratio is normal at both precisions. Keep the exact remainder in a word.
+fn short_decimal(p: Precision, coefficient: i64, scale: i64) -> i64 {
+    var x = coefficient
+    var y = 1
+    var k = scale
+    while k > 0 { x *= 10; k -= 1 }
+    while k < 0 { y *= 10; k += 1 }
+    let a = word_width(x)
+    let b = word_width(y)
+    var e = a - b
+    if e < 0 { x = x << -e } else { y = y << e }
+    if x < y { x *= 2; e -= 1 }
+    // x/y is in [1, 2). Take the leading one, then as many quotient
+    // bits per division as fit in a signed word. The remainder is < y.
+    let width = 63 - (if a > b { a } else { b })
+    var rest = x - y
+    var bits = 1
+    var digits = p.fraction
+    while digits > 0 && rest != 0 {
+        let take = if digits < width { digits } else { width }
+        let scaled = rest << take
+        let part = scaled / y
+        rest = scaled - part * y
+        bits = (bits << take) | part
+        digits -= take
+    }
+    pack_bits(p, e, bits << digits, 2 * rest - y, false)
+}
+
+// 128 limbs cover 10^1123 (the largest denominator) and normalization.
+// Accumulate the remaining significant digits in groups of up to nine.
+const DECIMAL_LIMBS = 128
+
+fn long_decimal(p: Precision, coefficient: i64, tail: []u8, scale: i64, sticky: bool) -> i64 {
+    var scratch = zeroed([2][DECIMAL_LIMBS]i64)
+    var x = init_magnitude(&scratch[0][0], DECIMAL_LIMBS, coefficient)
+    var y = init_magnitude(&scratch[1][0], DECIMAL_LIMBS, 1)
+    var i = 0
+    var factor = 1
+    var extra = 0
+    while i < tail.len {
+        let c = tail[i]
+        if c != '.' && c != '_' {
+            extra = extra * 10 + (c as i64) - 48
+            factor *= 10
+            if factor == 1000000000 {
+                digit_step(&x, factor, extra)
+                factor = 1
+                extra = 0
+            }
+        }
+        i += 1
+    }
+    if factor != 1 { digit_step(&x, factor, extra) }
+    if scale > 0 { scale_decimal(&x, scale) }
+    else if scale < 0 { scale_decimal(&y, -scale) }
+    rounded_bits(p, &x, &y, 0, sticky)
 }
 
 // Parse an already checked unsigned decimal magnitude. The lexer also
-// admits digit separators and an optional f32 or f64 suffix. Keep the
-// scratch space local so a literal or input field needs no allocation.
-// 128 limbs cover 10^1123 (the largest denominator) and normalization.
-const DECIMAL_LIMBS = 128
-
+// admits digit separators and an optional f32 or f64 suffix.
 pub fn decimal_bits(p: Precision, text: []u8) -> i64 {
-    var scratch = zeroed([2][DECIMAL_LIMBS]i64)
-    var x = init_magnitude(&scratch[0][0], DECIMAL_LIMBS, 0)
-    var y = init_magnitude(&scratch[1][0], DECIMAL_LIMBS, 1)
+    var coefficient = 0
+    var start = 0
+    var end = 0
     var i = 0
     var dots = 0
     var kept = 0
@@ -198,8 +269,14 @@ pub fn decimal_bits(p: Precision, text: []u8) -> i64 {
             if d != 0 || kept != 0 {
                 // All binary64 midpoints terminate within 800 significant
                 // decimal digits. Further digits only break exact ties.
-                if kept < 800 { digit_step(&x, 10, d); kept += 1 }
-                else { scale += 1; if d != 0 { sticky = true } }
+                if kept < 800 {
+                    if kept < 18 { coefficient = coefficient * 10 + d }
+                    else {
+                        if kept == 18 { start = i }
+                        end = i + 1
+                    }
+                    kept += 1
+                } else { scale += 1; if d != 0 { sticky = true } }
             }
         }
         i += 1
@@ -220,7 +297,8 @@ pub fn decimal_bits(p: Precision, text: []u8) -> i64 {
     }
     if scale + kept > 309 { return p.infinity }
     if scale + kept < -323 { return 0 }
-    if scale > 0 { scale_decimal(&x, scale) }
-    else if scale < 0 { scale_decimal(&y, -scale) }
-    return rounded_bits(p, &x, &y, 0, sticky)
+    if kept <= 18 && scale >= -18 && scale + kept <= 18 {
+        return short_decimal(p, coefficient, scale)
+    }
+    long_decimal(p, coefficient, text[start..end], scale, sticky)
 }
