@@ -204,6 +204,12 @@ bytes use one transfer per required width, from 16 bytes down to one.
 For example, a 19-byte array uses 16, 2 and 1-byte pieces, so the copy
 never reads or overwrites an adjacent byte.
 
+At `-O3` the emitter also recognizes forward loops that copy bytes or
+64-bit words, or fill them with a fixed value. It processes full 32-byte
+groups with NEON and uses the original loop for the tail. If the
+destination starts less than 32 bytes ahead of the source, the original
+loop runs from the start so later reads can see earlier stores.
+
 ## WebAssembly code generation
 
 The same allocator assigns reusable i64 locals with one-byte indices.
