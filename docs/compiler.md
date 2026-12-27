@@ -205,8 +205,9 @@ to leave. With an address from the same executable, `addr2line -f -e out/tree AD
 prints the function, file and line.
 
 - `build -g` and `cc -g` add ELF function symbols and DWARF 4 line
-  information for x86-64 and AArch64 Linux executables. For the project
-  entry use `build --project -g`. The compiler writes the sections itself.
+  and call frame information for x86-64 and AArch64 Linux executables.
+  For the project entry use `build --project -g`. The compiler writes the
+  sections itself.
 - The executable records the compilation directory and source paths.
   Keep the corresponding sources available. Omit `-g` for the usual
   compact output. The option leaves instructions and load addresses unchanged.
@@ -219,9 +220,11 @@ prints the function, file and line.
   A name in a nested block can hide an outer variable until the block ends.
   GDB can show `<optimized out>` before a value is available. Variables
   with static storage and compiler temporaries are omitted.
-- `-O3` emits only symbols and source positions. Combined instructions,
-  inlining and removed code can change where a breakpoint lands.
-  Multiple specializations can have the same name.
+- `bt` can follow calls through C callback adapters and functions without a
+  frame pointer. Use `set backtrace past-main on` to see the process entry.
+  These stack traces also work at `-O3`. Optimized builds omit variables,
+  and combined instructions, inlining and removed code can change where
+  a breakpoint lands. Multiple specializations can have the same name.
 - The tables cover sources compiled in this invocation. Prebuilt objects
   and archives contribute no source lines. `-c` and `--pcc` do not support `-g`.
 

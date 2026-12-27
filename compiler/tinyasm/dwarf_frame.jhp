@@ -1,0 +1,183 @@
+// The call frame table is debug-only. Describe the actual prologue and
+// each return, including optimized leaves and C callback entry points.
+struct DebugFrame {
+    startup: bool
+    saved: i64
+    anchored: i64
+    preserved: i64
+    mask: i64
+    offset: i64
+    first: *Fixup
+    last: *Fixup
+}
+
+fn debug_anchor(d: *DebugInfo, saved: i64, anchored: i64) {
+    d.last.unwind.saved = saved
+    d.last.unwind.anchored = anchored
+}
+
+fn debug_preserved(d: *DebugInfo, pc: i64, mask: i64, offset: i64) {
+    let u = &d.last.unwind
+    u.preserved = pc
+    u.mask = mask
+    u.offset = offset
+}
+
+fn debug_restored(d: *DebugInfo, pc: i64) {
+    let u = &d.last.unwind
+    let restore = alloc_one(Fixup, d.mem)
+    restore.offset = pc
+    if u.first == null { u.first = restore } else { u.last.next = restore }
+    u.last = restore
+}
+
+fn frame_advance(b: *Buffer, delta: i64) {
+    if delta < 0 { fatal("out of order unwind instruction") }
+    if delta < 64 { push(b, 0x40 + delta) } // DW_CFA_advance_loc
+    else { push(b, 4); le(b, delta, 4) } // DW_CFA_advance_loc4
+}
+
+fn frame_length(b: *Buffer, at: i64) {
+    while (b.len & 7) != 0 { push(b, 0) } // DW_CFA_nop
+    dwarf_length(b, at)
+}
+
+// The canonical frame address (CFA) is the caller's SP just before the
+// call. On x86-64 CALL has pushed RIP. On AArch64 BL has set X30.
+fn frame_entry(b: *Buffer, arm: bool) {
+    push(b, 0x0c) // DW_CFA_def_cfa
+    push(b, if arm { 31 } else { 7 })
+    push(b, if arm { 0 } else { 8 })
+}
+
+fn frame_same(b: *Buffer, reg: i64) {
+    push(b, 8) // DW_CFA_same_value
+    push(b, reg)
+}
+
+fn frame_common(b: *Buffer, arm: bool) {
+    le(b, 0, 4)
+    le(b, -1, 4) // CIE ID in .debug_frame
+    push(b, 4)
+    push(b, 0) // no augmentation
+    push(b, 8) // address size
+    push(b, 0) // segment selector size
+    uleb(b, 1)
+    sleb(b, -8)
+    uleb(b, if arm { 30 } else { 16 })
+    frame_entry(b, arm)
+    if arm {
+        var reg = 19
+        while reg <= 30 { frame_same(b, reg); reg += 1 }
+    } else {
+        push(b, 0x80 + 16) // DW_CFA_offset RIP, CFA - 8
+        uleb(b, 1)
+        frame_same(b, 6) // RBP
+        var reg = RBX
+        while reg <= R15 {
+            if preserved(reg) { frame_same(b, reg) }
+            reg += 1
+        }
+    }
+    frame_length(b, 0)
+}
+
+// Callee-saved registers occupy consecutive words. The emitter stores
+// them from low to high addresses on AArch64 and high to low on x86-64.
+fn frame_registers(b: *Buffer, u: *DebugFrame, arm: bool, restore: bool) {
+    var words_from_cfa = (16 - u.offset) / 8
+    var reg = 0
+    var mask = u.mask
+    while mask != 0 {
+        if (mask & 1) != 0 {
+            if restore { push(b, 0xc0 + reg) } // DW_CFA_restore
+            else {
+                push(b, 0x80 + reg) // DW_CFA_offset
+                uleb(b, words_from_cfa)
+                words_from_cfa += if arm { -1 } else { 1 }
+            }
+        }
+        reg += 1
+        mask = mask >> 1
+    }
+}
+
+fn frame_body(b: *Buffer, r: *DebugRange, arm: bool) {
+    let u = &r.unwind
+    if u.startup {
+        push(b, 7) // DW_CFA_undefined: the kernel did not call _start
+        push(b, if arm { 30 } else { 16 })
+        // A source-defined _start can still have arguments and locals.
+        // On x86-64 its entry SP has no return address or saved RBP.
+        var pc = r.start
+        if arm && u.saved != 0 {
+            frame_advance(b, u.saved - pc)
+            pc = u.saved
+            push(b, 0x0e)
+            uleb(b, 16)
+        } else if !arm {
+            push(b, 0x0e)
+            uleb(b, 0)
+        }
+        if u.anchored != 0 {
+            frame_advance(b, u.anchored - pc)
+            push(b, 0x0d)
+            push(b, if arm { 29 } else { 6 })
+        }
+        return
+    }
+    if u.saved == 0 { return } // frameless leaf
+    let fp = if arm { 29 } else { 6 }
+    frame_advance(b, u.saved - r.start)
+    push(b, 0x0e) // DW_CFA_def_cfa_offset
+    uleb(b, 16)
+    push(b, 0x80 + fp)
+    uleb(b, 2)
+    if arm { push(b, 0x80 + 30); uleb(b, 1) }
+    frame_advance(b, u.anchored - u.saved)
+    push(b, 0x0d) // DW_CFA_def_cfa_register
+    push(b, fp)
+    var pc = u.anchored
+    if u.mask != 0 {
+        frame_advance(b, u.preserved - pc)
+        frame_registers(b, u, arm, false)
+        pc = u.preserved
+    }
+    var restore = u.first
+    while restore != null {
+        frame_advance(b, restore.offset - pc)
+        pc = restore.offset + (if arm { 4 } else { 1 }) // immediately after RET
+        // Another block can follow the return instruction. It still
+        // expects the original frame, including every saved register.
+        if pc < r.end { push(b, 0x0a) } // DW_CFA_remember_state
+        frame_entry(b, arm)
+        push(b, 0xc0 + fp)
+        if arm { push(b, 0xc0 + 30) }
+        frame_registers(b, u, arm, true)
+        if pc < r.end {
+            frame_advance(b, pc - restore.offset)
+            push(b, 0x0b) // DW_CFA_restore_state
+        }
+        restore = restore.next
+    }
+}
+
+fn dwarf_frames(d: *DebugInfo, base: i64) -> *Buffer {
+    let b = buffer(d.mem)
+    let arm = d.compiler.target == AARCH64
+    frame_common(b, arm)
+    var r = d.first
+    while r != null && r.start < d.compiled {
+        if r.end > r.start {
+            let at = b.len
+            le(b, 0, 4)
+            le(b, 0, 4) // section-relative offset of the shared CIE
+            le(b, base + r.start, 8)
+            le(b, r.end - r.start, 8)
+            frame_body(b, r, arm)
+            frame_length(b, at)
+        }
+        r = r.next
+    }
+    b
+}

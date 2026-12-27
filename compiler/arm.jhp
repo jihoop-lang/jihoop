@@ -1,6 +1,7 @@
 // Flatten values into 64-bit words. X0..X7 carry parameters and X8
 // carries an indirect result address. The stack stays 16-byte aligned.
 struct ArmCode {
+    debug: *DebugInfo
     b: *Buffer
     image: *Buffer
     loc: *Locations
@@ -88,6 +89,19 @@ fn arm_saved(a: *ArmCode, restore: bool) {
     if prev != 0 { arm_mem(a.b, restore, 8, prev, SP, pos * 8) }
 }
 
+fn arm_anchor(b: *Buffer, debug: *DebugInfo) {
+    arm_word(b, 0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+    let saved = b.len
+    arm_addr(b, FP, SP, 0)
+    if debug != null { debug_anchor(debug, saved, b.len) }
+}
+
+fn arm_leave(b: *Buffer, debug: *DebugInfo) {
+    arm_word(b, 0xa8c17bfd) // ldp x29, x30, [sp], #16
+    if debug != null { debug_restored(debug, b.len) }
+    arm_word(b, 0xd65f03c0) // ret
+}
+
 fn arm_return(a: *ArmCode, ins: *Ins) {
     let b = a.b
     if ins.y > 2 {
@@ -101,9 +115,8 @@ fn arm_return(a: *ArmCode, ins: *Ins) {
     if a.framed {
         if a.loc.saved != 0 { arm_saved(a, true) }
         arm_addr(b, SP, FP, 0)
-        arm_word(b, 0xa8c17bfd) // ldp x29, x30, [sp], #16
-    }
-    arm_word(b, 0xd65f03c0) // ret
+        arm_leave(b, a.debug)
+    } else { arm_word(b, 0xd65f03c0) }
 }
 
 // A short test branches directly to the destination. On large functions
@@ -316,7 +329,8 @@ fn arm_zero_stores(a: *ArmCode, run: *ZeroRun) {
     }
 }
 
-fn arm_function(a: *ArmCode, f: *Function, debug: *DebugInfo) {
+fn arm_function(a: *ArmCode, f: *Function) {
+    let debug = a.debug
     let b = a.b
     arm_bind(b, f.label)
     let body = f.code
@@ -337,11 +351,13 @@ fn arm_function(a: *ArmCode, f: *Function, debug: *DebugInfo) {
     // _start never returns to a caller, so BL need not preserve its LR.
     a.framed = p.slots == null || size != 0 || body.inputs > 8 || (p.calls != 0 && !f.startup)
     if a.framed {
-        arm_word(b, 0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
-        arm_addr(b, FP, SP, 0)
+        arm_anchor(b, debug)
         arm_addr(b, SP, SP, -align_up(size, 16))
         if indirect { arm_store(b, p.memory, 8) }
-        if p.saved != 0 { arm_saved(a, false) }
+        if p.saved != 0 {
+            arm_saved(a, false)
+            if debug != null { debug_preserved(debug, b.len, p.saved, a.save_at * 8 - align_up(size, 16)) }
+        }
     }
     var i = 0
     while i < body.inputs {
@@ -382,6 +398,7 @@ fn arm_function(a: *ArmCode, f: *Function, debug: *DebugInfo) {
 
 fn arm_image(c: *Compiler) -> *Buffer {
     var a = zeroed(ArmCode)
+    a.debug = c.debug
     let dynamic = needs_loader(c)
     a.image = if c.object == null { new_image(c, dynamic) } else { buffer(c.mem) }
     let b = buffer(c.mem)
@@ -392,9 +409,9 @@ fn arm_image(c: *Compiler) -> *Buffer {
         if f.live {
             if c.debug != null { debug_enter(c.debug, f, b.len) }
             a.loc = locations(work, f.code, c.optimize, false)
-            arm_function(&a, f, c.debug)
-            if f.callback_label != null { arm_callback(b, f); object_entry(f, b.len) }
-            if c.debug != null { debug_leave(c.debug, f, b.len) }
+            arm_function(&a, f)
+            if f.callback_label != null { arm_callback(b, f, c.debug); object_entry(f, b.len) }
+            if c.debug != null { debug_leave(c.debug, b.len) }
         }
         f = f.next
     }

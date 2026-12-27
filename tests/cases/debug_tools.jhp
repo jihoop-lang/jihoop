@@ -1,6 +1,6 @@
 import "../../testing/fixtures.jhp" *
-import "../../testing/driver.jhp" { silent, invoke }
-import "../../testing/targets.jhp" { tool, LINUX }
+import "../../testing/driver.jhp" { silent, invoke, machine }
+import "../../testing/targets.jhp" { tool, LINUX, LEVELS }
 import std.text { lines, words, starts_with, ends_with, contains }
 
 fn symbol(list: str, name: str) -> str {
@@ -61,11 +61,11 @@ pub fn test_parameters(ctx: *Context) {
         let info = invoke(ctx, [reader, "--debug-dump=info", path])
         for entry in ["DW_TAG_formal_parameter", "DW_TAG_pointer_type", "DW_TAG_structure_type",
             "DW_TAG_variant_part", "DW_AT_discr_value", "DW_TAG_enumerator", "Expr", "arg1",
-            "DW_TAG_variable", "DW_TAG_lexical_block", "product"] {
+            "DW_TAG_variable", "DW_TAG_lexical_block", "product", "DW_OP_call_frame_cfa"] {
             expect(contains(info, entry))
         }
         let locations = invoke(ctx, [reader, "--debug-dump=loc", path])
-        expect(contains(locations, if target == "aarch64" { "DW_OP_breg29" } else { "DW_OP_breg6" }))
+        expect(contains(locations, "DW_OP_fbreg"))
         silent(ctx, [ctx.compiler, "cc", "--target", target, "-O0", "-g", "tests/c/storage.c", "-o", path])
         expect(contains(invoke(ctx, [reader, "--debug-dump=info", path]), "DW_TAG_formal_parameter"))
         silent(ctx, [ctx.compiler, "build", "--target", target, "-O3", "-g", "examples/tree.jhp", "-o", path])
@@ -77,7 +77,7 @@ pub fn test_parameters(ctx: *Context) {
 fn inspect(ctx: *Context, path: str, commands: str) -> str {
     let gdb = tool(ctx, "GDB", "gdb")
     let script = format(ctx.mem, f"{ctx.tmp}/session.gdb")
-    write(ctx, script, commands)
+    replace_file(ctx, script, commands)
     invoke(ctx, [gdb, "-nx", "-batch", "-iex", "set auto-load off",
             "-ex", "set disable-randomization off", "-x", script, path])
 }
@@ -195,4 +195,98 @@ continue
 `)
     expect(contains(log, "inside 0 40\n"))
     expect(contains(log, "outside 42\n"))
+}
+
+const CALLBACK = `fn sum(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i64 {
+    if a < 0 { return -1 }
+    a + b + c + d + e + f + g + h + i
+}
+fn main() -> i64 {
+    let cb = c_callback(sum)
+    cb(1, 2, 3, 4, 5, 6, 7, 8, 9) - 45
+}
+`
+
+// Each compiled entry, including the C callback, has its own frame description.
+pub fn test_frames(ctx: *Context) {
+    let reader = tool(ctx, "READELF", "readelf")
+    let nm = tool(ctx, "NM", "nm")
+    let src = format(ctx.mem, f"{ctx.tmp}/frame.jhp")
+    let path = format(ctx.mem, f"{ctx.tmp}/frame")
+    write(ctx, src, CALLBACK)
+    for target in LINUX {
+        for opt in LEVELS {
+            silent(ctx, [ctx.compiler, "build", "--target", target, opt, "-g", src, "-o", path])
+            let frames = invoke(ctx, [reader, "--debug-dump=frames", path])
+            let names = invoke(ctx, [nm, "-n", path])
+            for entry in [" _start", " main", " sum", " sum$callback"] {
+                let address = symbol(names, entry)
+                expect(contains(frames, format(ctx.mem, f"pc={address}..")))
+            }
+            expect(contains(frames, if target == "aarch64" { "DW_CFA_undefined: r30" } else { "DW_CFA_undefined: r16" }))
+            if opt == "-O0" {
+                expect(contains(frames, "DW_CFA_remember_state"))
+                expect(contains(frames, "DW_CFA_restore_state"))
+            }
+        }
+    }
+}
+
+// The optimized stack unwinds through a callback adapter to the actual process entry.
+pub fn test_trace(ctx: *Context) {
+    let src = format(ctx.mem, f"{ctx.tmp}/frame.jhp")
+    let path = format(ctx.mem, f"{ctx.tmp}/frame")
+    write(ctx, src, CALLBACK)
+    for opt in LEVELS {
+        silent(ctx, [ctx.compiler, "build", opt, "-g", src, "-o", path])
+        let log = inspect(ctx, path, `set backtrace past-main on
+set backtrace past-entry on
+break sum
+run
+bt
+continue
+`)
+        for entry in ["in sum$callback", "in main", "in _start"] { expect(contains(log, entry)) }
+        expect(!contains(log, "corrupt stack") && !contains(log, "??"))
+    }
+}
+
+// Inspect the old frame at RET after the hardware frame pointer already belongs to the caller.
+pub fn test_return(ctx: *Context) {
+    let nm = tool(ctx, "NM", "nm")
+    let src = format(ctx.mem, f"{ctx.tmp}/return.jhp")
+    let path = format(ctx.mem, f"{ctx.tmp}/return")
+    write(ctx, src, `fn twice(input: i64) -> i64 {
+    let value = input * 2
+    value
+}
+fn main() -> i64 = twice(21) - 42
+`)
+    silent(ctx, [ctx.compiler, "build", "-O0", "-g", src, "-o", path])
+    let names = invoke(ctx, [nm, "-S", path])
+    let address = symbol(names, " twice")
+    let width = if machine() == "aarch64" { 4 } else { 1 }
+    for row in lines(names) {
+        if !ends_with(row, " twice") { continue }
+        for word in words(row) {
+            if word == address { continue }
+            let commands = format(ctx.mem, f"break *(0x{address}+0x{word}-{width})\nrun\nprint input\nprint value\ncontinue\n")
+            let log = inspect(ctx, path, commands)
+            expect(contains(log, "$1 = 21\n") && contains(log, "$2 = 42\n"))
+            return
+        }
+    }
+    fail("missing return instruction")
+}
+
+// A source-defined process entry has no caller but still has inspectable stack slots.
+pub fn test_start(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/start")
+    silent(ctx, [ctx.compiler, "build", "-O0", "-g", "examples/native/start.jhp", "-o", path])
+    let log = inspect(ctx, path, `break start.jhp:8
+run
+printf "count %ld %ld\n", argc, stack[0]
+continue
+`)
+    expect(contains(log, "count 1 1\n"))
 }
