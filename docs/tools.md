@@ -188,6 +188,11 @@ jihoop tool doctor
 
 ## Check installed commands
 
+If you have a command named `report`, `jihoop tool run repotr` can suggest
+`report`. Jihoop looks only in the selected prefix. It skips ambiguous
+matches and leaves the command untouched. Even `tool update` and
+`tool remove` leave a missing prefix alone.
+
 Run `jihoop tool doctor` to see the command directory and an `ok` or
 `broken` result for each installation. To check just one, use
 `jihoop tool doctor report-dev`. It reads the installation record, checks

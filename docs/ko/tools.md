@@ -188,6 +188,11 @@ jihoop tool doctor
 
 ## 설치한 명령 확인하기
 
+`report`를 설치한 뒤 `jihoop tool run repotr`를 입력하면
+`report`를 제안할 수 있습니다. 선택한 설치 경로에서만 찾고 후보가
+여럿이면 제안하지 않습니다. 설치된 명령은 그대로 둡니다.
+`tool update`나 `tool remove`도 설치 경로가 없으면 만들지 않습니다.
+
 `jihoop tool doctor`를 실행하면 명령 디렉터리와 함께 도구마다 `ok` 또는
 `broken`이 표시됩니다. 하나만 검사하려면 `jihoop tool doctor report-dev`를
 사용하세요. 설치 기록을 읽고 공개된 명령을 여전히 Jihoop이 관리하는지
