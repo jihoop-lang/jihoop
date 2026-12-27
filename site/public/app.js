@@ -53,6 +53,11 @@ const experiments = {
     action: ['Skip red', '빨간불 건너뛰기'],
     repair: ['Restore red', '빨간불 복원']
   },
+  'examples/learn/price.jhp': {
+    change: text => text.replace('count * 7', 'count * 8'),
+    action: ['Charge 8 per ticket', '한 장에 8로 올리기'],
+    repair: ['Restore the price of 7', '한 장에 7로 복원']
+  },
   'examples/learn/reverse.jhp': {
     change: text => text.replace('a[2 - i]', 'a[i]'),
     action: ['Keep the original order', '원래 순서 유지'],

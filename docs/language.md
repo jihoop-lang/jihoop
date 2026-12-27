@@ -282,7 +282,8 @@ module, the editor highlights your call and can link to the failing line.
   let the compiler infer the other, whichever you call first.
 - Use `fn show(x) { println(x) }` for a series of actions with no result.
   To return the last expression of a block, write its type after `->`.
-  Verified functions use typed parameters and a block body.
+- For a [verified function](symbolic.md), give the parameters and result
+  explicit types. After the contract, use `= expression` or a block.
 
 ### Pass a calculation to another function
 

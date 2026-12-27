@@ -9,6 +9,33 @@ Write `requires 0 <= n < 10` for `requires 0 <= n && n < 10`.
 Use `ensures 1 <= result <= 10` to bound the output. The same notation
 works in contracts over signed integers and unsigned words.
 
+## Check the price of six tickets
+
+Tickets cost 7 each. A group can buy one to six. Can the total ever
+exceed 42? `requires` describes the orders to check. `ensures` says
+what must be true of the price. The line starting with `=` computes it.
+
+```jihoop run
+verified fn price(count: i64) -> i64
+    requires 1 <= count <= 6
+    ensures 7 <= result <= 42
+= count * 7
+
+theorem fullHouse: int_model(price)(6) == 42 by refl
+
+println(price(1), price(6))
+```
+
+You should see `7 42`. Change `count * 7` to `count * 8` and run it
+again. The compiler stops at the upper bound and gives a counterexample,
+`price(count = 6)`. The theorem checks a particular order. The contract
+covers every order in the allowed range.
+
+You can also write `{ count * 7 }`. Both forms produce the same code and
+proofs. A verified caller must prove the precondition. When reading input
+in an ordinary program, check the range before calling `price`. A
+`requires` clause does not add a runtime check.
+
 ## Verify unsigned words
 
 A verified function with an unsigned return type, or a Boolean result and

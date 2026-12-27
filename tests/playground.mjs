@@ -93,6 +93,7 @@ const firstPrograms = {
   lanes: '[21.0, 42.0, 63.0, 84.0]\n[7.0, 14.0, 21.0, 28.0]',
   switch: 'true false true',
   light: 'Red -> Green -> Amber -> Red',
+  price: '7 42',
   reverse: '[3, 2, 1]'
 }
 for (const file of Object.keys(firstPrograms)) {
@@ -172,6 +173,7 @@ for (const [name, report] of Object.entries(reports)) {
 for (const [file, before, after, diagnostic] of [
   ['learn/switch', '!on', 'false', 'on : Bool = true'],
   ['learn/light', 'Amber => Red', 'Amber => Green', 'x : Light = Amber'],
+  ['learn/price', 'count * 7', 'count * 8', 'counterexample: price(count = 6)'],
   ['learn/reverse', 'a[2 - i]', 'a[i]', 'counterexample: flip(a = ['],
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
@@ -231,6 +233,7 @@ function lessons(dir, file) {
 const outputs = {
   'c.md': ['42 ms'],
   'compiler.md': ['36 2.25'],
+  'symbolic.md': [firstPrograms.price],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
   'language.md': [
     '42', '1 * 1 = 1\n2 * 2 = 4\n3 * 3 = 9', '45', firstPrograms.half, '36 2.25', firstPrograms.double,
