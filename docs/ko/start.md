@@ -45,9 +45,11 @@ $$
 \operatorname{tick}^{3}(x) = x
 $$
 
-`Path(a, b)`는 `a`와 `b`가 같다는 주장입니다. 아래 정리의 왼쪽은
+정리에서 `a == b`는 두 값이 같다는 뜻입니다. 아래 정리의 왼쪽은
 `tick`을 세 번 적용한 결과이고 오른쪽은 처음 색입니다.
 **검사**를 누르면 `by decide`가 출발 색 세 가지를 모두 확인합니다.
+커널은 `a == b`를 [다른 증명](cubical.md)에서도 쓸 수 있는 `Path(a, b)`로
+받아들입니다.
 
 ```jihoop check
 type Light = Red | Green | Amber
@@ -58,7 +60,7 @@ def tick(x: Light) = match x {
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
+theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
 ```
 
 직접 틀려 보면 검사기가 무엇을 하는지 알 수 있어요.
@@ -84,7 +86,7 @@ def tick(x: Light) = match x {
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
+theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
 
 var light = Red
 print(light)

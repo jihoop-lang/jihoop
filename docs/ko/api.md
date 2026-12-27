@@ -16,7 +16,9 @@ Enter를 누르세요. [두 줄짜리 프로그램](../../examples/learn/input.j
 `Ok(42)`를 출력합니다. 다시 실행해서 `4.2`를 입력하면
 `Err(InvalidInteger)`가 나옵니다.
 
-```jihoop
+이 페이지에서 실행하면 표준 입력이 비어 있으므로 `Err(EndOfInput)`이 나옵니다.
+
+```jihoop run
 import std.input { read_int }
 
 println(read_int())
@@ -38,7 +40,7 @@ println(read_int())
   아레나를 초기화하거나 해제할 때까지 사용할 수 있습니다. 빈 줄을 읽으면
   `Ok("")`, 한 바이트도 읽기 전에 입력이 끝나면 `Err(EndOfInput)`을 반환합니다.
 
-```jihoop
+```jihoop run
 import std.arena { arena, release }
 import std.input { read_line, Ok, Err }
 

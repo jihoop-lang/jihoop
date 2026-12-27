@@ -134,7 +134,7 @@ jihoop> square(1.5)
 ```
 
 이제 `def flip(b: Bool) = !b`를 입력한 뒤
-`theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?`를 입력하세요.
+`theorem twice(b: Bool) -> flip(flip(b)) == b by ?`를 입력하세요.
 남은 목표가 보입니다. `?`를 `decide`로 바꿔 다시 시도해 보세요.
 검사를 통과한 선언만 남습니다.
 
@@ -218,7 +218,7 @@ jihoop learn 6 --solution | jihoop check --goals -
 
 같은 함수에 정수와 실수를 차례로 넣어 보세요.
 
-```jihoop
+```jihoop run
 fn square(x) = x * x
 println(square(6), square(1.5))
 ```

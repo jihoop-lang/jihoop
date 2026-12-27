@@ -45,9 +45,11 @@ $$
 \operatorname{tick}^{3}(x) = x
 $$
 
-`Path(a, b)` says that `a` and `b` are equal. The left side applies
+In a theorem, `a == b` states that the two values are equal. The left side applies
 `tick` three times. The right side is the starting color. Choose **Check**.
-Here `by decide` checks all three possible starting colors.
+Here `by decide` checks all three possible starting colors. The kernel
+sees the same claim as `Path(a, b)`, the general form you can use in
+[other proofs](cubical.md).
 
 ```jihoop check
 type Light = Red | Green | Amber
@@ -58,7 +60,7 @@ def tick(x: Light) = match x {
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
+theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
 ```
 
 Two experiments show what the checker does.
@@ -84,7 +86,7 @@ def tick(x: Light) = match x {
     Amber => Red
 }
 
-theorem threeTicks(x: Light) -> Path(tick(tick(tick(x))), x) by decide
+theorem threeTicks(x: Light) -> tick(tick(tick(x))) == x by decide
 
 var light = Red
 print(light)

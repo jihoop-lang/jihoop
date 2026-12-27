@@ -139,7 +139,7 @@ try {
     await find('#next').click()
   }
   const starter = await exercise.inputValue()
-  assert.match(starter, /by \?$/)
+  assert.ok(starter.endsWith('flip(flip(on)) == on by ?'))
   await find('#goals').click()
   await find('#output.error').waitFor()
   assert(await find('#feedback').isHidden())

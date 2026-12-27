@@ -14,7 +14,9 @@ Run `out/jihoop run examples/learn/input.jhp`, type `42` and press Enter.
 This [two-line program](../examples/learn/input.jhp) prints `Ok(42)`.
 Try `4.2` on the next run to see `Err(InvalidInteger)`.
 
-```jihoop
+Running here with empty standard input gives `Err(EndOfInput)`.
+
+```jihoop run
 import std.input { read_int }
 
 println(read_int())
@@ -35,7 +37,7 @@ also exports [`Result`, `Ok` and `Err`](../lib/std/result.jhp).
   reset or release it. A blank line yields `Ok("")`. Reaching EOF before
   any bytes yields `Err(EndOfInput)`.
 
-```jihoop
+```jihoop run
 import std.arena { arena, release }
 import std.input { read_line, Ok, Err }
 

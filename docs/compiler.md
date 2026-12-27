@@ -136,7 +136,7 @@ jihoop> square(1.5)
 ```
 
 Try `def flip(b: Bool) = !b` and then
-`theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?`.
+`theorem twice(b: Bool) -> flip(flip(b)) == b by ?`.
 The checker shows the goal. Try again with `decide` in place of `?`.
 Only accepted declarations stay in the session.
 
@@ -220,7 +220,7 @@ length at runtime, so its hover shows `len: i64`.
 
 Try calling the same function with two number types.
 
-```jihoop
+```jihoop run
 fn square(x) = x * x
 println(square(6), square(1.5))
 ```

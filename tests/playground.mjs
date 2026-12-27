@@ -32,6 +32,7 @@ for (const [i, e] of exercises.entries()) {
   const starter = await attempt(e.before + e.start + e.after)
   assert.notDeepEqual(starter, solution, name)
   if (e.proof) {
+    assert.ok(completed.includes('flip(flip(on)) == on by decide'))
     assert.match(starter.output, /unsolved goal \(try by decide/)
     for (const incorrect of [
       'def flip(on: Bool) = !on',
@@ -184,9 +185,10 @@ function lessons(dir, file) {
 
 const outputs = {
   'c.md': ['42 ms'],
+  'compiler.md': ['36 2.25'],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
-  'language.md': ['42', '45', '2 2.5', '36 2.25', '42', 'Some(Lamp { name: Pine, charge: 5 })\nNone', '[1, 4, 9]\n[2, 5, 10]', '14\n2\n36', '42', '52', '21.0 42.0 63.0 84.0', '[21.0, 42.0, 63.0, 84.0]\n[7.0, 14.0, 21.0, 28.0]', 'score = -42', '42', 'none one many', '42', '42', '42', '42'],
-  'api.md': ['42', 'yes'],
+  'language.md': ['42', '45', '2 2.5', '36 2.25', '42', 'Some(Lamp { name: Pine, charge: 5 })\nNone', '[1, 4, 9]\n[2, 5, 10]', '14\n2\n36', '42', '52', '21.0 42.0 63.0 84.0', '[21.0, 42.0, 63.0, 84.0]\n[7.0, 14.0, 21.0, 28.0]', 'score = -42', '42', 'none one many', '42', '42', '42', '42', 'Ok(42)\nErr(choose at least one seat)\nErr(not enough seats)'],
+  'api.md': ['Err(EndOfInput)', 'EndOfInput', '42', 'yes'],
   'modules.md': ['42', '3\n42', 'red\non'],
   'packages.md': ['42', '42']
 }

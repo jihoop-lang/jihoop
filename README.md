@@ -46,7 +46,7 @@ Run `out/jihoop run examples/learn/switch.jhp`.
 ```jihoop
 def flip(on: Bool) = !on
 
-theorem twice(on: Bool) -> Path(flip(flip(on)), on) by decide
+theorem twice(on: Bool) -> flip(flip(on)) == on by decide
 
 let light = true
 println(light, flip(light), flip(flip(light)))
