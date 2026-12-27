@@ -58,9 +58,12 @@ printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/ave
 [매출 예제](../../examples/script/sales.jhp)는 `product`, `quantity`,
 `price` 열이 있는 CSV 파일을 여러 개 읽어 상품별 매출을 집계합니다.
 `--top`으로 표시할 행 수를 제한해도 합계에는 모든 상품이 포함됩니다.
+주문 금액, 상품별 합계, 전체 합계 중 하나라도 부호 있는 64비트 정수
+범위를 벗어나면 금액을 출력하기 전에 중단합니다.
 [JSON Lines 예제](../../examples/script/jsonl.jhp)는 한 줄에 한 건씩 읽어
 오류 메시지를 표준 오류로 보냅니다. 다른 명령은 표준 출력에서 JSON 결과만
-읽을 수 있습니다.
+읽을 수 있습니다. 수량이 음수이거나 누적 합계가 정수 범위를 넘게 되는
+행은 건너뛰고 다음 줄을 읽습니다.
 
 이 예제들은 파일이나 입력 스트림 하나당 최대 16 MiB를 읽습니다.
 [라이브러리 참조](api.md)에서 `std.file.read_stream`, `std.json`,

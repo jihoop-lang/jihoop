@@ -58,9 +58,12 @@ printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/ave
 The [sales report](../examples/script/sales.jhp) adds up sales by product.
 It accepts multiple CSV files with `product`, `quantity` and `price` columns.
 `--top` limits the rows displayed. The total includes every product.
+If an order amount, product total or grand total exceeds the signed
+64-bit range, the script stops before printing any prices.
 The [JSON Lines example](../examples/script/jsonl.jhp) reads one record per
 line and sends diagnostics to standard error, so another command can read
-the JSON result from standard output.
+the JSON result from standard output. It skips negative quantities and
+rows that would overflow the running total, then continues with the next line.
 
 These examples read up to 16 MiB per file or input stream. See
 [the library reference](api.md) for `std.file.read_stream`, `std.json`

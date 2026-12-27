@@ -214,6 +214,9 @@ yield no children. See the [city averages](../examples/script/averages.jhp).
 
 - [`std.number`](../lib/std/number.jhp) formats `f32`, `f64` and `u64`.
   Reuse a `NumberBuffer` after consuming its previous string.
+  For signed 64-bit amounts, use `number.checked_mul(quantity, price)`
+  and `number.checked_add(total, amount)`. Each returns `Some(result)`
+  if the exact result fits and `None` on overflow.
 - [`std.file.read`](../lib/std/file.jhp) reads a regular file into an
   arena up to a byte limit. It returns null on error. Use the buffer's
   `len` for binary data. The extra zero byte is outside that length.
@@ -309,7 +312,10 @@ fn main() {
 - [`std.counter`](../lib/std/counter.jhp) totals signed integers by string
   key. Start with `let counts = counter.new(mem)` and call
   `counter.add(counts, word, 1)` for each word. New keys are copied into
-  the arena. `counter.items(counts)` borrows the rows in first-seen order
+  the arena. `add` wraps on overflow like ordinary `i64` addition.
+  `counter.try_add(counts, name, amount)` returns `false` on overflow and
+  leaves the previous count unchanged.
+  `counter.items(counts)` borrows the rows in first-seen order
   until the next addition. `counter.ranked(counts)` returns a copy in
   descending order by count, keeping ties in first-seen order. Each row
   has a `name`, `count` and zero-based insertion `index`. To keep only

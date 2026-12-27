@@ -219,6 +219,9 @@ for row in lines(results) {
 
 - [`std.number`](../../lib/std/number.jhp)는 `f32`, `f64`와 `u64`를
   문자열로 만듭니다. 문자열을 다 쓴 뒤 `NumberBuffer`를 다시 사용하세요.
+  부호 있는 64비트 정수로 금액을 계산할 때는 `number.checked_mul(quantity, price)`와
+  `number.checked_add(total, amount)`를 쓰세요. 정확한 결과가 범위 안에
+  들어오면 `Some(result)`를, 범위를 벗어나면 `None`을 반환합니다.
 - [`std.file.read`](../../lib/std/file.jhp)는 일반 파일을 지정한 바이트
   한도 안에서 아레나에 읽고 오류가 나면 널을 반환합니다. 이진 데이터에는
   버퍼의 `len`을 쓰세요. 끝에 덧붙인 0 바이트는 길이에 포함되지 않습니다.
@@ -312,6 +315,9 @@ fn main() {
 - [`std.counter`](../../lib/std/counter.jhp)는 문자열 키별로 정수를 더합니다.
   `let counts = counter.new(mem)`으로 시작해 단어마다
   `counter.add(counts, word, 1)`을 호출하세요. 새 키는 아레나에 복사합니다.
+  `add`는 일반 `i64` 덧셈처럼 하위 64비트만 남깁니다.
+  `counter.try_add(counts, name, amount)`는 범위를 넘으면 `false`를
+  반환하고 이전 값을 그대로 둡니다.
   `counter.items(counts)`는 처음 나온 순서대로 행을 빌려 줍니다. 다음에
   값을 더하기 전까지 유효합니다. `counter.ranked(counts)`는 합계가 큰 순서로
   정렬한 복사본을 반환합니다. 동점이면 처음 나온 순서를 유지합니다.
