@@ -24,6 +24,24 @@ with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 - [Testing Jihoop programs](testing.md) shows how to write, inspect and select native tests.
 - [Install and stage programs](tools.md) builds commands from source and installs their runtime files.
 
+## Common commands
+
+These commands use the development compiler. In `jihoop repl`, use `:save`
+to write a new file. Use `:load` in a fresh session in the same directory.
+In the test example, replace `math` with a group from your project.
+
+| Task | Command |
+| --- | --- |
+| [Preview formatting changes](compiler.md#format-source) | `jihoop fmt --diff main.jhp` |
+| [Save and reload declarations](compiler.md#interactive-prompt) | `:save squares.jhp`, `:load squares.jhp` |
+| [Start the language server from an editor](compiler.md#language-server) | `jihoop lsp --stdio` |
+| [Save the math group's results in a new file](testing.md#save-test-results) | `jihoop test --offline --report-json results.json math` |
+| [Rerun failures from that report](testing.md#rerun-failed-tests) | `jihoop test --offline --failed-from results.json` |
+| [Check the local dependency cache](packages.md#inspect-the-cache-offline) | `jihoop deps --cache` |
+| [Fetch dependencies without changing the lock file](packages.md#check-a-lock-in-ci) | `jihoop fetch --locked` |
+| [Build with debug information on Linux](compiler.md#debug-a-linux-executable) | `jihoop build -g main.jhp -o demo` |
+| [Build a WASI module with debug information](compiler.md#debug-a-wasi-module) | `jihoop build -g --target wasm32-wasi main.jhp -o demo.wasm` |
+
 ## jihoop kernel
 
 - [jihoop kernel syntax](kernel.md) introduces declarations, dependent pairs, paths and proofs inside programs.

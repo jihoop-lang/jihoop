@@ -32,6 +32,24 @@ jihoop doc --ko "증명 전술"
 - [Jihoop 프로그램 테스트하기](testing.md)에서 테스트를 작성하고 목록에서 골라 실행합니다.
 - [프로그램 설치와 배포 준비](tools.md)에서 소스로 명령을 빌드하고 실행에 필요한 파일을 설치합니다.
 
+## 자주 쓰는 명령
+
+아래 명령은 개발 버전 기준입니다. `jihoop repl`에서 `:save`로 저장한 선언은
+같은 디렉터리에서 새 세션을 열어 `:load`로 불러오세요.
+테스트 예제의 `math`는 프로젝트에 있는 그룹 이름으로 바꾸세요.
+
+| 작업 | 명령 |
+| --- | --- |
+| [서식 변경 미리 보기](compiler.md#소스-서식-정리) | `jihoop fmt --diff main.jhp` |
+| [선언을 파일에 저장하고 다시 읽기](compiler.md#대화형-입력) | `:save squares.jhp`, `:load squares.jhp` |
+| [편집기에서 언어 서버 실행하기](compiler.md#언어-서버) | `jihoop lsp --stdio` |
+| [math 그룹 결과를 새 파일에 저장하기](testing.md#테스트-결과-저장하기) | `jihoop test --offline --report-json results.json math` |
+| [저장한 결과에서 실패한 테스트만 다시 실행하기](testing.md#실패한-테스트-다시-실행하기) | `jihoop test --offline --failed-from results.json` |
+| [로컬 의존성 캐시 확인하기](packages.md#오프라인에서-캐시-확인하기) | `jihoop deps --cache` |
+| [잠금 파일을 바꾸지 않고 의존성 받기](packages.md#ci에서-잠금-파일-확인하기) | `jihoop fetch --locked` |
+| [리눅스에서 디버그 정보를 넣어 빌드하기](compiler.md#리눅스-실행-파일-디버깅) | `jihoop build -g main.jhp -o demo` |
+| [WASI 모듈에 디버그 정보를 넣어 빌드하기](compiler.md#wasi-모듈-디버깅) | `jihoop build -g --target wasm32-wasi main.jhp -o demo.wasm` |
+
 ## jihoop 커널
 
 - [jihoop 커널 문법](kernel.md)에서 선언, 의존쌍, 경로와 프로그램 안의 증명을 다룹니다.
