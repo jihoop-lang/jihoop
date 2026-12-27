@@ -737,6 +737,12 @@ The compiler evaluates `const` initializers and explicit `comptime`
 expressions. Use parentheses or a block to include a whole calculation.
 The example computes `base` as 40 and then reads `argc` at runtime.
 
+To name a string, write `const HELLO = "Hello"`. A second name such as
+`const GREETING = HELLO` refers to the same zero-terminated bytes. The
+type is `*u8`. Treat the bytes as read-only and compare text with
+`equal(a, b)` after `import std.bytes { equal }`. The compiler emits the literal once when used and
+does no pointer arithmetic or memory reads at compile time.
+
 The calculation supports local bindings, loops, recursive calls, matches,
 fixed arrays, union fields, floating-point arithmetic and explicit vectors. You can read and write fields of local records, including
 nested records. The following calculation returns a record by value.
