@@ -339,13 +339,30 @@ module, the editor highlights your call and can link to the failing line.
 - To accept only integers, write `fn square(x: i64) = x * x`.
 - A function can take another function. For example, a typed binding
   `let f: fn(i64) -> i64 = square` chooses the integer version.
-- Write the return type for a recursive calculation, as in
-  `fn fact(n) -> i64 = if n < 2 { 1 } else { n * fact(n - 1) }`.
-  When two functions call each other, giving one a return type can
-  let the compiler infer the other, whichever you call first.
 - Use `fn show(x) { println(x) }` for a series of actions with no result.
 - For a [verified function](symbolic.md), give the parameters and result
   explicit types. After the contract, use `= expression` or a block.
+
+### Call a function from itself
+
+Build a [triangle of dots](../examples/learn/triangles.jhp). Start
+with one dot in the first row, two in the next and three in the third.
+How many dots do you have after each row?
+
+```jihoop run
+fn triangle(n) = if n <= 0 { 0 } else { n + triangle(n - 1) }
+println([for n in 1..=5 => triangle(n)])
+```
+
+You get `[1, 3, 6, 10, 15]`. To find `triangle(3)`, add three dots to
+`triangle(2)`. At zero rows there are no dots. This **base case** stops
+the calls. Try changing `5` to `6`. Which number comes next?
+
+Jihoop learns the result type from the first `0` returned by the function.
+An earlier `return` or a completed arm of a returned `if` or `match` can
+supply that type. All other results must fit it. If the recursive call
+comes first, write the type as in `fn triangle(n) -> i64 = ...`. For
+two functions that call each other, giving one a result type can be enough.
 
 ### Return early from a block
 
@@ -372,8 +389,8 @@ works the same way, as in `fn answer() { 42 }`.
 A trailing semicolon discards the last value. If an older procedure ends
 in a call like `write_all(fd, text, size)` and should still return nothing,
 write `write_all(fd, text, size);` or declare `-> ()`. Both `fn(i64)` and
-`fn(i64) -> ()` describe a callback with no result. Give a recursive
-calculation a result type. A recursive procedure can omit `-> ()`.
+`fn(i64) -> ()` describe a callback with no result. A recursive
+procedure can omit `-> ()`.
 A `main` block still needs `-> i64` to set an exit status.
 
 ### Pass a calculation to another function

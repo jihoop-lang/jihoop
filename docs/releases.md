@@ -12,6 +12,8 @@ twice restores the original array.
   `fn square(n) = n * n` and enter `[for n in 1..4 => square(n)]`.
   [Programs](start.md) can mix declarations with statements in the
   entry file. The compiler supplies `main` when you leave it out.
+  A [recursive function](../examples/learn/triangles.jhp) can infer its
+  result from a base case before the first recursive call.
 - Use [ranges and comprehensions](language.md) to transform arrays,
   filter with `if` or extract matching values with `if let`. Use `?` to
   pass a missing value or error back to the caller. A direct callback

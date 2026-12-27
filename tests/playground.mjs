@@ -152,6 +152,7 @@ for (const name of checkOnly) {
 const firstPrograms = {
   first: '[1, 4, 9]',
   moves: '42',
+  triangles: '[1, 3, 6, 10, 15]',
   message: '[Hello, Ada!, Hello, Lin!]\ntrue',
   input: 'Err(EndOfInput)',
   total: 'Total: 0',
