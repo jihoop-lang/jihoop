@@ -15,14 +15,15 @@
 
 ## 숫자나 글자를 한 줄씩 입력받기
 
-`out/jihoop run examples/learn/input.jhp`를 실행하고 `42`를 입력한 뒤
-Enter를 누르세요. [두 줄짜리 프로그램](../../examples/learn/input.jhp)이
-`Ok(42)`를 출력합니다. 다시 실행해서 `4.2`를 입력하면
-`Err(InvalidInteger)`가 나옵니다.
+**프로그램 입력** 칸에 `42`를 넣고 **실행**을 누르면 `Ok(42)`가 나옵니다.
+`4.2`로 바꾸면 `Err(InvalidInteger)`가 나옵니다. 입력 칸을 비우고 다시
+실행하면 `Err(EndOfInput)`이 나옵니다.
 
-이 페이지에서 실행하면 표준 입력이 비어 있으므로 `Err(EndOfInput)`이 나옵니다.
+터미널에서는 `out/jihoop run examples/learn/input.jhp`로
+[같은 프로그램](../../examples/learn/input.jhp)을 실행하고 `42`를 입력한 뒤
+Enter를 누르세요.
 
-```jihoop run
+```jihoop run stdin
 import std.input { read_int }
 
 println(read_int())
@@ -63,7 +64,11 @@ println(total)
 그 안에 NUL이 있으면 오류가 납니다. 따옴표로 쓴 문자열을 그대로 넘기거나
 `*u8`를 쓰면 위에서 설명한 C 문자열 규칙을 따릅니다.
 
-```jihoop run
+이번에는 이름을 받아 볼까요? 아래에 `Robin`을 입력하고 실행하면
+`Hello, Robin`이 나옵니다. 아레나는 `release(mem)`을 호출할 때까지
+읽어 온 한 줄을 보관합니다.
+
+```jihoop run stdin
 import std.arena { arena, release }
 import std.input { read_line, Ok, Err }
 

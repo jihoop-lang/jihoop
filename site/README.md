@@ -106,6 +106,7 @@ restore a proof download.
   the example so `jihoop search` can show it in the offline reader.
 - Mark self-contained examples with `jihoop run` for programs and
   `jihoop check` for proofs. Keep code and math identical in both languages.
+  Use `jihoop run stdin` to give readers a separate **Program input** field.
   Use `jihoop run project=local` or `project=release` for the two package
   lessons. Their additional files come from `projects.json`.
 - Change [folio.toml](folio.toml), the [layouts](layouts/) or the

@@ -292,9 +292,9 @@ const decode = html => html.replace(/&(?:amp|quot|#39|lt|gt);/g, key => entities
 function lessons(dir, file) {
   const url = dir + (file === 'README.md' ? '' : file.slice(0, -3) + '/') + 'index.html'
   const markup = read(url).toString()
-  const blocks = /<div class="folio-block" data-lang="jihoop"(?: data-project="(\w+)")? data-mode="(run|check)"><pre><code class="language-jihoop">([^<]*)<\/code><\/pre><\/div>/g
-  return Array.from(markup.matchAll(blocks), ([,project,mode,html]) => ({
-    project, mode, source: decode(html)
+  const blocks = /<div class="folio-block" data-lang="jihoop"(?: data-project="(\w+)")?( data-stdin)? data-mode="(run|check)"><pre><code class="language-jihoop">([^<]*)<\/code><\/pre><\/div>/g
+  return Array.from(markup.matchAll(blocks), ([,project,input,mode,html]) => ({
+    project, input: Boolean(input), mode, source: decode(html)
   }))
 }
 
@@ -312,10 +312,10 @@ let runs = 0, checks = 0
 for (const file of readdirSync('docs').filter(name => name.endsWith('.md'))) {
   const markdown = readFileSync('docs/' + file, 'utf8')
   const blocks = lessons('docs/', file)
-  const fences = /^```jihoop (run|check)(?: project=(\w+))?\n([\s\S]*?)^```$/gm
+  const fences = /^```jihoop (run|check)(?: project=(\w+))?( stdin)?\n([\s\S]*?)^```$/gm
   assert.equal((markdown.match(/^```jihoop/gm) || []).length, blocks.length, file)
   assert.deepEqual(blocks, Array.from(markdown.matchAll(fences),
-    ([,mode,project,source]) => ({mode,project,source})), file)
+    ([,mode,project,input,source]) => ({mode, project, input: Boolean(input), source})), file)
   assert.deepEqual(lessons('docs/ko/', file), blocks, 'ko/' + file)
   const actual = []
   for (const [i, block] of blocks.entries()) {

@@ -14,13 +14,14 @@ Inside `jihoop repl`, try `:doc sum`. Use `jihoop doc std` to
 
 ## Read a number or a line
 
-Run `out/jihoop run examples/learn/input.jhp`, type `42` and press Enter.
-This [two-line program](../examples/learn/input.jhp) prints `Ok(42)`.
-Try `4.2` on the next run to see `Err(InvalidInteger)`.
+Type `42` in **Program input** and press **Run**. You should see `Ok(42)`.
+Try `4.2` for `Err(InvalidInteger)`. Clear the input and run again to see
+`Err(EndOfInput)`.
 
-Running here with empty standard input gives `Err(EndOfInput)`.
+In a terminal, run `out/jihoop run examples/learn/input.jhp`, type `42`
+and press Enter. [The program](../examples/learn/input.jhp) is the same.
 
-```jihoop run
+```jihoop run stdin
 import std.input { read_int }
 
 println(read_int())
@@ -60,7 +61,10 @@ The parser stops at the view's end, so `parse_int("42x"[..2])` gives
 `Ok(42)`. An embedded NUL in a view is invalid. A plain quoted argument
 or a `*u8` uses the C string rule above.
 
-```jihoop run
+What if you want a name? Enter `Robin` below and run the program to see
+`Hello, Robin`. The arena holds the line until `release(mem)`.
+
+```jihoop run stdin
 import std.arena { arena, release }
 import std.input { read_line, Ok, Err }
 
