@@ -34,6 +34,11 @@ Check the URL and revision with `jihoop tool info jsh`. Updates use
 the source recorded at installation. A project or tool outside the
 catalog works with its normal path or Git URL on any supported host.
 
+If `foloi` is missing locally, `jihoop install foloi` suggests
+`jihoop install folio` and stops before creating an installation directory.
+If you have a local folder named `foloi`, Jihoop uses that folder.
+Suggestions never change the name or run a command for you.
+
 ## Try a local command
 
 This example keeps the installation inside a new project. You can run it

@@ -34,6 +34,11 @@ printf 'Code Jihoop code\n' | jihoop tool run jtop -- 1
 커밋을 확인하세요. 업데이트할 때는 설치 당시 기록한 출처를 사용합니다.
 목록에 없는 패키지도 경로나 지원하는 Git URL을 지정하면 됩니다.
 
+로컬에 `foloi`가 없을 때 `jihoop install foloi`를 실행하면
+`jihoop install folio`를 제안하고 설치 디렉터리를 만들기 전에 멈춥니다.
+`foloi`라는 폴더가 있으면 그 폴더를 사용합니다. 제안한 이름으로
+자동으로 바꾸거나 명령을 실행하지 않습니다.
+
 ## 로컬 명령 써 보기
 
 새 프로젝트 안에 도구를 설치해 봅시다. `PATH`를 바꾸지 않고도 실행할 수 있습니다.

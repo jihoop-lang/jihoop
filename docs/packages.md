@@ -242,6 +242,11 @@ jihoop remove release
 | `jihoop update` | Refresh all Git dependencies. An exact `rev` stays fixed. |
 | `jihoop remove NAME` | Remove the declaration and its lock entries. Source files and caches remain. |
 
+For example, if you declared `math`, `jihoop path maht` can suggest
+`math`. Jihoop checks only direct aliases and skips ambiguous matches.
+Even `jihoop remove maht` stops without editing the project. For a catalog
+name, `jihoop add libmtah` suggests the full command `jihoop add libmath`.
+
 ### Check a lock in CI
 
 After checking out a trusted project, run these commands in its root.

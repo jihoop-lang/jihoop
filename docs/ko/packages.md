@@ -240,6 +240,12 @@ jihoop remove release
 | `jihoop update` | 모든 Git 의존성을 갱신합니다. `rev`로 고정한 커밋은 유지됩니다. |
 | `jihoop remove NAME` | 선언과 잠금 항목을 지웁니다. 소스와 캐시는 유지합니다. |
 
+예를 들어 `math`를 선언한 뒤 `jihoop path maht`를 입력하면
+`math`를 제안합니다. 직접 선언한 별칭만 비교하며 후보가 여럿이면
+제안하지 않습니다. `jihoop remove maht`도 프로젝트를 수정하지 않고
+멈춥니다. 목록의 패키지 이름을 `jihoop add libmtah`처럼 잘못 입력하면
+`jihoop add libmath` 명령 전체를 제안합니다.
+
 ### CI에서 잠금 파일 확인하기
 
 신뢰하는 프로젝트를 내려받은 뒤 최상위 디렉터리에서 다음 명령을 실행하세요.
