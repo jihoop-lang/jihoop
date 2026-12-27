@@ -317,9 +317,16 @@ To refresh a damaged cache, move `.jihoop/`
 aside and run `jihoop fetch` again.
 
 `--offline` on `fetch`, `check`, `build`, `emit-core` or `run` prevents
-Git downloads. A missing pin or checkout produces a diagnostic. The flag
-only affects package resolution. Review a project's dependencies before
-building or running its code.
+Git downloads during package resolution. Review a project's dependencies
+before building or running its code.
+
+If `jihoop build --offline` fails, look for the dependency path in the error.
+For example, `widget/math` means `math` inside `widget`. If the lock is missing
+or its pin no longer matches the URL or selector, run `jihoop fetch` online
+and review the new lock. If the error names a checkout in `.jihoop/deps/`
+and the lock is current, `jihoop fetch --locked` can download that commit
+without changing the lock. To update a branch offline, supply a local Git
+directory, for example `jihoop update math --local ../libmath`.
 
 ## Resolving paths and selecting a target
 

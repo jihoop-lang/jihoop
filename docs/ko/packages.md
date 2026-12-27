@@ -316,9 +316,18 @@ jihoop build --offline
 `.jihoop/`을 다른 곳으로 옮기고 `jihoop fetch`를 실행하세요.
 
 `fetch`, `check`, `build`, `emit-core`, `run`에 `--offline`을 붙이면 Git
-다운로드를 막습니다. 고정된 커밋이나 체크아웃이 없으면 오류가 납니다.
+다운로드를 막습니다.
 이 옵션은 패키지 해석 단계에만 적용됩니다. 빌드하거나 실행하기 전에
 프로젝트의 의존성을 검토하세요.
+
+`jihoop build --offline`이 실패하면 오류 메시지에서 의존성 경로를
+확인하세요. 예를 들어 `widget/math`는 `widget`이 사용하는 `math`입니다.
+잠금 파일이 없거나 고정한 항목의 URL이나 선택자가 선언과 다르면 온라인에서
+`jihoop fetch`를 실행하고 새 잠금 파일을 검토하세요. 잠금 파일은 맞지만
+오류에 `.jihoop/deps/` 아래의 체크아웃이 나오면 `jihoop fetch --locked`로
+잠금 파일을 바꾸지 않고 해당 커밋을 받을 수 있습니다. 오프라인에서 브랜치를
+갱신하려면 `jihoop update math --local ../libmath`처럼 로컬 Git 디렉터리를
+지정하세요.
 
 ## 파일 가져오기와 타깃 선택
 
