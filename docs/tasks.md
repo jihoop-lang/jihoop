@@ -96,7 +96,9 @@ to compile the declared entry without calling `build.jhp` again.
 `stage(ctx, "out/dist")` prepares an optimized
 [distribution directory](tools.md) with runtime files.
 
-With no build file, `jihoop build` compiles the project entry.
+With no build file, `jihoop build` compiles the project entry. The single
+target shown by `jihoop build --list` also works by name. For example,
+`jihoop build build --target wasm32` compiles the same entry to WebAssembly.
 An explicit source, `-o` or low-level compiler options also select the
 compiler directly. `run`, `check`, `stage` and `install` skip the build file.
 

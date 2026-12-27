@@ -97,6 +97,8 @@ jihoop check --lib build.jhp
 실행에 필요한 자료를 담은 [배포 디렉터리](tools.md)를 만듭니다.
 
 빌드 파일이 없으면 `jihoop build`는 프로젝트 진입점을 컴파일합니다.
+`jihoop build --list`에 표시되는 유일한 대상을 이름으로 실행할 수도 있습니다.
+예를 들어 `jihoop build build --target wasm32`는 같은 진입점을 WebAssembly로 컴파일합니다.
 소스 파일, `-o` 또는 저수준 컴파일러 옵션을 명시해도 컴파일러가 직접
 처리합니다. `run`, `check`, `stage`, `install`은 빌드 파일을 실행하지 않습니다.
 
