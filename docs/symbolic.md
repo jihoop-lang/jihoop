@@ -28,7 +28,8 @@ println(price(1), price(6))
 
 You should see `7 42`. Change `count * 7` to `count * 8` and run it
 again. The compiler stops at the upper bound and gives a counterexample,
-`price(count = 6)`. The theorem checks a particular order. The contract
+`price(count = 6)` with `result = 48`. The theorem checks a particular
+order. The contract
 covers every order in the allowed range.
 
 You can also write `{ count * 7 }`. Both forms produce the same code and
@@ -482,7 +483,9 @@ function and which loops used induction or an unroll bound.
 
 For scalar and fixed-array arguments the checker tries to construct
 integers from the projected bounds and checks every original path
-inequality, including the violated obligation. If simple values and
+inequality, including the violated obligation. When a postcondition
+fails on a confirmed path, the checker evaluates the returned word or
+array at those inputs. It never runs the failing program. If simple values and
 endpoints fail, the checker can retry a path with at most eight
 variables and 24 inequalities. For example, try to prove that
 `47*x + 53*y + 61*z != 281` for nonnegative inputs. At `x = 0` the

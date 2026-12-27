@@ -173,7 +173,7 @@ for (const [name, report] of Object.entries(reports)) {
 for (const [file, before, after, diagnostic] of [
   ['learn/switch', '!on', 'false', 'on : Bool = true'],
   ['learn/light', 'Amber => Red', 'Amber => Green', 'x : Light = Amber'],
-  ['learn/price', 'count * 7', 'count * 8', 'counterexample: price(count = 6)'],
+  ['learn/price', 'count * 7', 'count * 8', 'counterexample: price(count = 6)\n  result = 48'],
   ['learn/reverse', 'a[2 - i]', 'a[i]', 'counterexample: flip(a = ['],
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
