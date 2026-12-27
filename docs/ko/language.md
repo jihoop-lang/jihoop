@@ -35,9 +35,10 @@ for n in 1..4 {
 `f`가 없는 `"{n}"`은 그대로 `{n}`이에요. [영수증 예제](../../examples/learn/receipt.jhp)에서는
 가격 목록을 바꿔 가며 합계를 출력해 볼 수 있습니다.
 
-이 표기는 기본 `print`와 `println`의 인자 자리에 한 줄로 씁니다.
-컴파일러가 각 부분을 출력하는 코드를 만들기 때문에 실행 중에 문자열을
-합칠 공간이 필요하지 않습니다. 변수에 저장할 수 있는 값은 아닙니다.
+이 표기는 기본 `print`, `println`, `format` 안에 한 줄로 씁니다.
+앞의 두 함수는 각 부분을 바로 출력하므로 문자열을 합칠 공간이 필요하지 않습니다.
+나중에 [다시 쓸 문자열](#문자열-만들기)은 `format(mem, f"score={n}")`으로
+만들어 보세요. 아레나 `mem`이 결과를 보관합니다.
 
 - 인자를 왼쪽부터 한 번씩 모두 계산한 뒤 출력합니다. 값 사이에는 공백이
   하나 들어갑니다.
@@ -811,6 +812,34 @@ println(total)
   쓰는 식으로 범위를 정하세요.
 
 ## 문자열 만들기
+
+이름마다 [인사말 한 줄](../../examples/learn/message.jhp)을 만들어 볼게요.
+배열의 `Ada`를 `Jo`로 바꾸면 출력의 두 번째 줄은 어떻게 달라질까요?
+
+```jihoop run
+import std.arena { arena, release }
+
+fn greet(mem, name) = format(mem, f"Hello, {name}!")
+
+let mem = arena()
+let greetings = [for name in ["Ada", "Lin"] => greet(mem, name)]
+println(greetings)
+println(greetings[0] == "Hello, Ada!")
+release(mem)
+```
+
+`format`을 호출할 때마다 새 문자열을 `mem`에 저장합니다. 결과는 `str`이라서
+비교하거나 잘라 쓸 수 있고 함수의 결과로 돌려줄 수도 있습니다.
+`release(mem)`이나 `reset_arena(mem)`을 부르기 전에 사용을 마치세요.
+위 예제는 `[Hello, Ada!, Hello, Lin!]`과 `true`를 출력합니다.
+첫 이름을 바꾸면 두 번째 줄이 `false`로 바뀝니다.
+
+`format(mem, "answer", 42)`의 결과는 `"answer 42"`입니다. `print`와 같은
+방식으로 값 사이에 공백을 넣고, 길이가 있는 문자열 안의 0바이트도 유지합니다.
+공백 없이 이어 붙일 때는 `format(mem, f"{left}{right}")`을 쓰세요.
+화면에 바로 보여 줄 때는 아레나 없이 `print`만 쓰면 됩니다.
+
+### C 문자열과 버퍼 다루기
 
 `equal_bytes(left, right, count)`는 중간에 0이 있어도 지정한 바이트 수만큼
 비교합니다. 양쪽 모두 최소 `count`바이트를 읽을 수 있어야 합니다.

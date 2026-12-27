@@ -35,9 +35,10 @@ them literally. For example, `println(f"{{{6 * 7}}}")` prints `{42}`.
 Without the `f`, `"{n}"` prints `{n}`. Try changing the prices in the
 [receipt example](../examples/learn/receipt.jhp) to see a different total.
 
-Write this form on one line directly inside the built-in `print` or
-`println`. It emits calls for each piece, with no combined string to
-allocate at runtime. You cannot save it in a variable.
+Write this form on one line inside the built-in `print`, `println` or
+`format`. The first two write each piece without allocating a combined
+string. To [keep the text](#building-strings) for later, use
+`format(mem, f"score={n}")`. The arena `mem` owns the result.
 
 - Arguments are evaluated once from left to right before the call prints
   anything. Adjacent values have one space between them.
@@ -821,6 +822,33 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
   as in `str(buffer[..n])` after reading `n` bytes.
 
 ## Building strings
+
+[Make a greeting](../examples/learn/message.jhp) for each name. Change
+`Ada` to `Jo` in the array. What will the second line print?
+
+```jihoop run
+import std.arena { arena, release }
+
+fn greet(mem, name) = format(mem, f"Hello, {name}!")
+
+let mem = arena()
+let greetings = [for name in ["Ada", "Lin"] => greet(mem, name)]
+println(greetings)
+println(greetings[0] == "Hello, Ada!")
+release(mem)
+```
+
+Each call to `format` stores new text in `mem`. You can compare, slice
+and return that `str`. Use it before `release(mem)` or `reset_arena(mem)`.
+The example prints `[Hello, Ada!, Hello, Lin!]` and `true`. Changing the
+first name makes the second line `false`.
+
+`format(mem, "answer", 42)` produces `"answer 42"`. It spaces and formats
+the values exactly like `print` and preserves zero bytes in counted text.
+Use `format(mem, f"{left}{right}")` to join two pieces without a space.
+If you only need to display them, `print` needs no arena.
+
+### Working with C strings and buffers
 
 Use `std.bytes.has_prefix`, `has_suffix` and `compare` with NUL-terminated
 strings. An empty prefix or suffix always matches. The sign of `compare`

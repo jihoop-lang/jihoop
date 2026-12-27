@@ -1,7 +1,7 @@
-// Bare print and println are fallbacks. An explicit declaration or import
+// Bare print, println and format are fallbacks. An explicit declaration or import
 // has its usual type, and there is no new reserved name in source modules.
 fn output_name_token(t: *Token) -> bool {
-    spelled(t, "print") || spelled(t, "println")
+    spelled(t, "print") || spelled(t, "println") || spelled(t, "format")
 }
 
 struct OutputSite { name: *Token, next: *OutputSite }
@@ -13,6 +13,10 @@ fn note_output(m: *Module, s: *Source, a: *Arena, t: *Token) {
     let prev = m.tail
     if prev != null && (spelled(prev, ".") || spelled(prev, "fn")) { return }
     if (prev == null || !spelled(prev, "|>")) && !spelled(peek_token(a, s), "(") { return }
+    append_output_site(m, a, t)
+}
+
+fn append_output_site(m: *Module, a: *Arena, t: *Token) {
     let site = alloc_one(OutputSite, a)
     site.name = t
     if m.last_output == null { m.output_sites = site } else { m.last_output.next = site }
@@ -66,7 +70,10 @@ fn filter_output_sites(m: *Module, items: *Item) {
 
 fn load_output(src: *Input, site: *Token) -> *Module {
     src.output_site = site
-    src.output = load_helper(src, site, "@std/internal/output.jhp")
+    // The builder re-exports the printer. A plain print must not import an
+    // allocator or cause formatting calls in unused modules to be emitted.
+    let builder = site.kind == TK_NAME && spelled(site, "format")
+    src.output = load_helper(src, site, if builder { "@std/internal/format.jhp" } else { "@std/internal/output.jhp" })
     return src.output
 }
 
@@ -91,9 +98,14 @@ fn declare_helpers(c: *Compiler) {
         var m = src.modules
         var site: *Token = null
         if c.evaluation != null && !c.evaluation.type_only { site = c.evaluation.name }
-        while m != null && site == null {
-            let origin = cached_origin(m)
-            if origin.output_sites != null { site = origin.output_sites.name }
+        while m != null {
+            var call = cached_origin(m).output_sites
+            if call != null && site == null { site = call.name }
+            while call != null {
+                if spelled(call.name, "format") && visible_name(call.name) == null { break }
+                call = call.next
+            }
+            if call != null { site = call.name; break }
             m = m.next
         }
         if site != null {
@@ -155,7 +167,8 @@ fn output_argument(c: *Compiler, site: *Token, input: *Value) -> *Arg {
 }
 
 fn output_one(c: *Compiler, site: *Token, name: *u8, x: *Value, path: *OutputPath) {
-    let helper = if path == null { name } else { join(c.mem, "buffer_", name) }
+    let helper = if path == null { name }
+        else { join(c.mem, if path.saving { "save_" } else { "buffer_" }, name) }
     let b = binding(c.src.output, helper)
     if b == null || !b.public || b.global == null || b.global.func == null {
         report(site, "standard library is missing ", helper)
@@ -234,13 +247,13 @@ fn output_enum(c: *Compiler, site: *Token, x: *Value) -> *Value {
 
 // A slice can make its element type recursive. Check the active type
 // path during compilation instead of traversing arbitrary graphs at runtime.
-struct OutputPath { ty: *Ty, parent: *OutputPath, chunk: *Value }
+struct OutputPath { ty: *Ty, parent: *OutputPath, chunk: *Value, saving: bool }
 
 fn output_error(t: *Token, ty: *Ty, outer: *OutputPath, reason: *u8) {
     error_prefix(t)
     put(2, "cannot print ")
     put_type(2, ty)
-    if outer != null {
+    if outer != null && outer.ty != null {
         put(2, " inside ")
         put_type(2, outer.ty)
     }
@@ -253,7 +266,7 @@ fn output_error(t: *Token, ty: *Ty, outer: *OutputPath, reason: *u8) {
 fn check_output_path(t: *Token, ty: *Ty, outer: *OutputPath) {
     var prior = outer
     var depth = 0
-    while prior != null {
+    while prior != null && prior.ty != null {
         if prior.ty == ty { output_error(t, ty, outer, "Choose a field to print from this recursive type") }
         depth += 1
         if depth >= 64 { error(t, "too many nested values to print") }
@@ -356,7 +369,7 @@ fn output_value(c: *Compiler, arg: *Arg, newline: bool, outer: *OutputPath) {
     if fixed_sequence(ty) || slice_kind(ty) || ty.kind == TY_RECORD || ty.kind == TY_SUM {
         check_output_path(t, ty, outer)
         let chunk = if outer == null { output_chunk(c, t) } else { outer.chunk }
-        var path = OutputPath { ty: ty, parent: outer, chunk: chunk }
+        var path = OutputPath { ty: ty, parent: outer, chunk: chunk, saving: outer != null && outer.saving }
         if ty.kind == TY_RECORD { output_record(c, t, x, &path) }
         else if ty.kind == TY_SUM { output_sum(c, t, x, &path) }
         else { output_collection(c, t, x, &path) }
@@ -380,6 +393,7 @@ fn output_value(c: *Compiler, arg: *Arg, newline: bool, outer: *OutputPath) {
 
 fn require_output(c: *Compiler, name: *Token) {
     if c.src.output == null {
+        if spelled(name, "format") { error(name, "format needs the standard library. Install jihoop with lib/ or set JIHOOP_LIB") }
         error(name, "print and println need the standard library. Install jihoop with lib/ or set JIHOOP_LIB")
     }
 }
@@ -410,13 +424,38 @@ fn output_pieces(c: *Compiler) -> *Arg {
     args
 }
 
+// A fresh buffer belongs to the caller's arena. Keep its pointer inside
+// the generated code. Only finish_text can expose the counted result.
+fn text_call(c: *Compiler, name: *Token, arg: *Arg, finish: bool) -> *Value {
+    let helper = if finish { "finish_text" } else { "start_text" }
+    let b = binding(c.src.output, helper)
+    if b == null || !b.public || b.global == null || b.global.func == null {
+        report(name, "standard library is missing ", helper)
+    }
+    let f = b.global.func
+    if is_template(f) || f.args == null || f.args.next != null || f.args.ty.kind != TY_PTR {
+        report(name, "unexpected standard library signature for ", helper)
+    }
+    let result = function_result(c, f, name)
+    if (finish && result != c.str_ty) || (!finish && result.kind != TY_PTR) {
+        report(name, "unexpected standard library signature for ", helper)
+    }
+    if !finish && arg.v.ty != f.args.ty {
+        error(arg.t, "format needs an arena as its first argument. Import std.arena and pass the result of arena()")
+    }
+    emit_core_call(c, name, f, arg, f.args, result, 1, OP_CALL, false)
+}
+
 fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
     if name.src.index != null { index_output(name) }
     require_output(c, name)
     let newline = spelled(name, "println")
+    let saving = spelled(name, "format")
+    var mem: *Arg = null
     var groups: *OutputGroup = null
     var link = &groups
-    if piped != null {
+    if piped != null && saving { mem = argument(c, name, piped) }
+    else if piped != null {
         groups = alloc_one(OutputGroup, c.mem)
         groups.first = output_argument(c, name, piped)
         link = &groups.next
@@ -424,6 +463,14 @@ fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
     // Snapshot every argument before emitting any output from this call.
     if piped == null || (!new_line(c) && spelled(c.tok, "(")) {
         expect(c, "(")
+        if saving && mem == null {
+            let first = c.tok
+            if spelled(first, ")") || first.kind == TK_FORMAT {
+                error(first, "format needs an arena before the text. Try format(mem, value)")
+            }
+            mem = argument(c, first, typed_expr(c, null))
+            separator(c, ")")
+        }
         while !eat(c, ")") {
             let t = c.tok
             let group = alloc_one(OutputGroup, c.mem)
@@ -434,15 +481,22 @@ fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
             separator(c, ")")
         }
     }
+    var sink: *OutputPath = null
+    if saving {
+        sink = alloc_one(OutputPath, c.mem)
+        sink.saving = true
+        sink.chunk = text_call(c, name, mem, false)
+    }
     if groups == null && newline { output_one(c, name, "print", output_text(c, name, "\n"), null) }
     while groups != null {
         var arg = groups.first
         while arg != null {
-            output_value(c, arg, newline && groups.next == null && arg.next == null, null)
+            output_value(c, arg, newline && groups.next == null && arg.next == null, sink)
             arg = arg.next
         }
         groups = groups.next
-        if groups != null { output_one(c, name, "print", output_text(c, name, " "), null) }
+        if groups != null { output_part(c, name, sink, " ") }
     }
+    if saving { return text_call(c, name, argument(c, name, sink.chunk), true) }
     return value(c, c.unit, 0)
 }

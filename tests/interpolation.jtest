@@ -153,3 +153,158 @@ println(f"{1}")` status 1 diagnostic "formatted output belongs directly"
 fn echo(x: *u8) -> i64 = 42
 println(show(echo))` status 1 diagnostic "formatted output belongs directly"
 }
+
+group format-text "Keep formatted output in an explicit caller-owned arena" {
+    matrix "-O0" "-O3"
+    before { needs build }
+    each {
+        write "${tmp}/example.jhp" source
+        exec "${bin}" "run" "--offline" "${variant}" "${tmp}/example.jhp" expect
+    }
+    case greeting "Return a formatted str to the caller and use it in another expression"
+        `import std.arena { arena, release }
+fn greet(mem, name) = format(mem, f"Hello, {name}!")
+let mem = arena()
+let greetings = [for name in ["Ada", "Lin"] => greet(mem, name)]
+println(greetings)
+println(greetings[0] == "Hello, Ada!", greetings[1][7..])
+release(mem)`
+        stdout "[Hello, Ada!, Hello, Lin!]\ntrue Lin!\n" stderr ""
+    case bytes "Keep empty pieces, complete UTF-8 and embedded zero bytes"
+        `import std.arena *
+let mem = arena()
+let word = "A\0🌱"
+let line = format(mem, f"{word}", "Z\0", "", f"{{}}")
+println(line.len, line == "A\0🌱 Z\0  {}", format(mem) == "", format(mem,f"").len)
+release(mem)`
+        stdout "13 true true 0\n" stderr ""
+    case numbers "Reuse the normal decimal and signedness rules with a null C string"
+        `import std.arena *
+let mem = arena()
+let p: *u8 = null
+println(format(mem, 1.25f32, -3.5, -9223372036854775808, 0xffff_ffff_ffff_ffffu64, p, true))
+release(mem)`
+        stdout "1.25 -3.5 -9223372036854775808 18446744073709551615 null true\n" stderr ""
+    case nested "Recognize a nested builder in a print interpolation, including in incremental source"
+        `import std.arena *
+let mem = arena()
+println(f"({format(mem, f"{{{6 * 7}}}", [true,false])})")
+release(mem)`
+        stdout "({42} [true, false])\n" stderr ""
+    case collections "Keep different buffers alive through nesting and variable-length collections"
+        `import std.arena *
+let mem = arena()
+let first = mem |> format(f"price={42}")
+let second = format(mem, [for x in 1..6 if x % 2 == 0 => x], f"<{format(mem,first,3)}>")
+println(first, second, mem |> format("🪴").len)
+release(mem)`
+        stdout "price=42 [2, 4] <price=42 3> 4\n" stderr ""
+    case private "Redact private fields without reading them, even inside a payload"
+        `import std.arena *
+struct Card { value: i64, private pin: *u8 }
+type Data = Open(Card) | Closed
+let mem = arena()
+let card = Card { value: 42, pin: 1 as *u8 }
+let text = format(mem, [Open(card), Closed])
+println(text)
+release(mem)`
+        stdout "[Open(Card { value: 42, ... }), Closed]\n" stderr ""
+    case order "Capture arguments once in source order and copy the exact text at the call"
+        `import std.arena *
+fn bump(p: *i64) -> i64 { *p += 1; *p }
+let mem = arena()
+var raw = [65u8, 66u8]
+var n = 39
+let text = format(mem, n, f"{bump(&n)}:{bump(&n)}", bump(&n), str(raw))
+raw[0] = 67
+println(text, n, str(raw))
+release(mem)`
+        stdout "39 40:41 42 AB 42 CB\n" stderr ""
+    case grow "Grow past an ordinary output chunk and preserve a prior short string"
+        `import std.arena *
+let mem = arena()
+let old = format(mem, "remember")
+let data = [for n in 0..2048 => n % 10]
+let message = format(mem, data[..])
+println(message.len, message[..5], message[message.len-5..], old)
+release(mem)`
+        stdout "6144 [0, 1 6, 7] remember\n" stderr ""
+    case early "Allow early propagation before the builder allocates any text"
+        `import std.arena *
+import std.option { Option, Some, None }
+fn invite(mem: *Arena, id: Option(i64)) -> Option(str) {
+    Some(format(mem, f"ticket-{id?}"))
+}
+let mem = arena()
+println(invite(mem, None), invite(mem, Some(7)))
+release(mem)`
+        stdout "None Some(ticket-7)\n" stderr ""
+}
+
+group format-checks "Keep storage, resolution, indexing and print semantics explicit" {
+    before { needs build }
+    test types "Diagnose missing storage and prevent raw pointer conversions and writes" {
+        exec "${bin}" "check" "-e" "format()" status 1 diagnostic "format needs an arena before the text"
+        exec "${bin}" "check" "-e" `format(f"{42}")` status 1 diagnostic "Try format(mem, value)"
+        exec "${bin}" "check" "-e" `format(42, "abc")` status 1 diagnostic "format needs an arena as its first argument"
+        exec "${bin}" "check" "-e" `import std.arena *
+fn take(s: *u8) {}
+take(format(arena(), 42))` status 1 diagnostic "expected *u8, found str"
+        exec "${bin}" "check" "-e" `import std.arena *
+let x = format(arena(), "abc")
+x[1] = 1` status 1 diagnostic "assignment needs a writable place"
+        exec "${bin}" "check" "-e" `import std.arena *
+format(arena(), println(42))` status 1 diagnostic "cannot print ()"
+    }
+    test hints "Show a runnable example from the manual, prompt and error help" {
+        script `import "testing/driver.jhps" { compiler, invoke }
+let page = invoke([compiler, "doc", "format"], output=null).stdout.decode()
+assert(page.starts_with("format(mem: *Arena, values...) -> str\n"), page)
+invoke([compiler, "run", "--offline", "-e", page.split("\n\n")[1]], output="answer=42\n")`
+        exec "${bin}" "doc" "--ko" "JH1031" contains "jihoop doc format"
+        exec "${bin}" "eval" "--type" `import std.arena *
+format(arena(), f"{42}")` stdout "str\n" stderr ""
+        exec "${bin}" "repl" "--en" stdin `import std.arena *
+{ let mem = arena(); println(format(mem,"answer",42)); release(mem) }
+:quit
+` contains "jihoop> answer 42" stderr ""
+    }
+    test shadow "Leave user functions, aliases and methods named format independent of the runtime" {
+        env "JIHOOP_LIB" "${tmp}/missing"
+        exec "${bin}" "run" "-e" `fn format(n) = n * 2
+fn main() -> i64 = format(21)` status 42 stdout "" stderr ""
+        exec "${bin}" "run" "-e" `fn add(n: i64) = n + 1
+fn main() -> i64 { let format = add; format(41) }` status 42 stdout "" stderr ""
+        exec "${bin}" "check" "-e" `format(null, "test")` status 1 diagnostic "format needs the standard library"
+    }
+    test incremental "Load both helpers for imports and reuse an unchanged application" {
+        write "${tmp}/lib.jhp" `pub fn build(mem, n) = format(mem, f"#{n}")`
+        write "${tmp}/use.jhp" `import "lib.jhp" as item
+import std.arena { arena, release }
+let mem = arena()
+println(item.build(mem,42))
+release(mem)`
+        exec "${bin}" "check" "--incremental" "${tmp}/use.jhp" stdin "\n" diagnostic "check passed" stdout ""
+        exec "${bin}" "run" "${tmp}/use.jhp" stdout "#42\n" stderr ""
+    }
+    test editor "Explain the caller's arena and return type on the same call tracked by the checker" {
+        use lsp_client
+        script `let file = "file://" + tmp + "/message.jhp"
+let src = 'import std.arena *\nlet mem = arena()\nlet line = format(mem, 42)\nprintln(line)\nrelease(mem)\n'
+let msgs = l.session(bin, [l.opened(file, src), l.query(1, "hover", file, 2, 13),
+    l.query(2, "signatureHelp", file, 2, 23), l.query(3, "completion", file, 2, 14)])
+assert(l.diagnostics(msgs, file)[0].diagnostics == [], msgs)
+assert("format(mem: *Arena, values...) -> str" in l.result(msgs, 1).contents.value, msgs)
+let hint = l.result(msgs, 2)
+assert(hint.activeParameter == 1 && "release" in hint.signatures[0].documentation, hint)
+assert(any([x.label == "format" for x in l.result(msgs, 3)]), msgs)`
+    }
+    test targets "Build the greeting on every backend and verify a native run" {
+        script `import "testing/driver.jhps" { compiler, invoke }
+for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+    invoke([compiler, "build", "--offline", "-O3", "--target", target,
+        "examples/learn/message.jhp", "-o", args[0] + "/message"])
+}` "${tmp}"
+        exec "${bin}" "run" "examples/learn/message.jhp" stdout "[Hello, Ada!, Hello, Lin!]\ntrue\n" stderr ""
+    }
+}
