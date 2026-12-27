@@ -200,6 +200,27 @@ JSON 객체에는 `version`(1), `optimization`(`"-O0"` 또는 `"-O3"`), 통과�
 jihoop examples/script/slowest.jhp results.json 5
 ```
 
+## 실패한 테스트 다시 실행하기
+
+오류를 수정한 뒤 `--failed-from FILE`을 쓰면 이전에 실패한 테스트만
+선택합니다. 다시 실행하기 전에 목록을 확인할 수 있습니다.
+
+```sh
+jihoop test --list --failed-from results.json
+jihoop test --offline --failed-from results.json --report-json retry.json
+```
+
+Jihoop은 ID가 정확히 일치하는 테스트를 현재 소스의 선언 순서로 실행합니다.
+시간 초과나 준비·정리 단계의 오류도 실패에 포함됩니다. 그룹 이름이나 개별 ID,
+`--filter`로 범위를 더 좁힐 수 있습니다. 선택 그룹을 실행하려면 이름을
+지정하거나 `--all`을 덧붙이세요. 결과 파일에서 명령행 옵션을 읽지 않으므로
+필요한 인수, 최적화 수준과 시간 제한은 다시 지정하세요.
+
+실패한 ID가 사라졌거나 파일이 잘못되었거나 선택한 테스트가 없으면 빌드 전에
+상태 2로 종료합니다. 이전에 모두 통과했다면 아무 테스트도 실행하지 않습니다.
+버전 1 결과 파일을 사용하세요. 파일 크기는 16 MiB 이하여야 하며
+[JSON 읽기 제한](api.md#json-읽기)을 따릅니다.
+
 ## 교차 컴파일한 파일 검사하기
 
 현재 컴퓨터에서 Windows용 빌드를 확인하려면 `tests/images.jhp`를 만드세요.

@@ -194,6 +194,27 @@ limits the number of results, for example
 jihoop examples/script/slowest.jhp results.json 5
 ```
 
+## Rerun failed tests
+
+After fixing a failure, use `--failed-from FILE` to select just the cases
+that did not pass. Preview the selection before rerunning it.
+
+```sh
+jihoop test --list --failed-from results.json
+jihoop test --offline --failed-from results.json --report-json retry.json
+```
+
+Jihoop matches exact IDs and runs them in the current declaration order.
+Timeouts and setup or cleanup errors count as failures. Group names,
+case IDs and `--filter` narrow the selection further. To run optional
+cases, name them or add `--all`. Pass any required arguments, optimization
+level and time limit again. The report supplies no command-line options.
+
+A missing failed ID, an invalid report or an empty selection returns
+status 2 before building. A passing run therefore never causes the whole
+suite to run again. Use a version 1 report within the 16 MiB file limit
+and the [JSON reader's limits](api.md#decode-json).
+
 ## Check a cross-compiled file
 
 To test a Windows build on any native host, create `tests/images.jhp`.

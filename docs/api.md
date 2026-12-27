@@ -224,6 +224,10 @@ to `json.as_int` for an `Option(i64)` or to `json.as_string` for an
 point or exponent. A string borrows the decoded bytes, including zero
 bytes. `json.encode_string(mem, s)` quotes and escapes them for output.
 
+The reader accepts up to 131,072 values, counting each container as one
+value. The root has depth 0 and the deepest value can have depth 64.
+Object names must contain no NUL bytes. Strings must use valid UTF-8.
+
 Use `json.as_f64(value)` for measurements written as integers, fractions
 or numbers with exponents. It returns `Some` with the nearest `f64`,
 including signed zero, or `None` on overflow or a type mismatch. Use

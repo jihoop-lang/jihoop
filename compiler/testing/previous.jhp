@@ -1,0 +1,91 @@
+// Read only identities and outcomes. The current catalog owns source
+// paths, group membership, declaration order and optional status.
+import "../../lib/std/hashmap.jhp" as test_map
+import "../../lib/std/option.jhp" { value_or as test_value_or }
+
+fn test_id_hash(id: *u8) -> i64 { string_bytes.hash(string_bytes.from_c(id)) }
+
+// JSON permits repeated keys. A report must have exactly one value for
+// each field that affects selection, even when the keys use escapes.
+fn report_field(row: *test_json.Value, name: *u8) -> *test_json.Value {
+    let field = test_json.field(row, name)
+    if field == null { return null }
+    var other = field.next
+    while other != null {
+        if equal(other.key, name) { return null }
+        other = other.next
+    }
+    field
+}
+
+fn report_id(a: *Arena, id: *u8) -> bool {
+    if id == null { return false }
+    var i = 0
+    while id[i] != 0 && id[i] != '/' { i += 1 }
+    if id[i] == 0 || id[i + 1] == 0 { return false }
+    return identifier_chars.valid(substring(a, id, i)) && identifier_chars.valid(join(a, "test_", id + i + 1))
+}
+
+fn failure_status(status: *u8) -> bool {
+    return equal(status, test_status_name(TestFailed)) || equal(status, test_status_name(TestTimeout)) ||
+        equal(status, test_status_name(TestSignal)) || equal(status, test_status_name(TestProcessError)) ||
+        equal(status, test_status_name(TestSetupError)) || equal(status, test_status_name(TestCleanupError))
+}
+
+fn mark_previous_failures(a: *Arena, first: *TestGroup, doc: *test_json.Value) -> *u8 {
+    if test_json.integer(report_field(doc, "version")) != 1 { return "expected a version 1 test report" }
+    let cases = report_field(doc, "cases")
+    if cases == null || cases.kind != test_json.ARRAY { return "expected a cases array" }
+    let catalog = test_map.new(*u8, *TestCase, a, test_id_hash, equal)
+    var group = first
+    while group != null {
+        var test = group.cases
+        while test != null {
+            test_map.put(catalog, test.id, test)
+            test = test.next
+        }
+        group = group.next
+    }
+    let seen = test_map.new(*u8, bool, a, test_id_hash, equal)
+    var passed = 0
+    var failed = 0
+    var row = cases.first
+    while row != null {
+        let id = test_json.text(report_field(row, "id"))
+        let status = test_json.text(report_field(row, "status"))
+        if !report_id(a, id) { return "expected an exact GROUP/CASE ID" }
+        if !test_map.put(seen, id, true) { return join(a, "duplicate test ID ", id) }
+        if status == null { return join(a, "missing or invalid status for ", id) }
+        if equal(status, test_status_name(TestPassed)) { passed += 1 }
+        else {
+            if !failure_status(status) { return join(a, "unknown status for ", id) }
+            let test = test_value_or(test_map.get(catalog, id), null)
+            if test == null { return join(a, "failed test no longer in the catalog: ", id) }
+            test.failed_before = true
+            failed += 1
+        }
+        row = row.next
+    }
+    if test_json.integer(report_field(doc, "passed")) != passed ||
+        test_json.integer(report_field(doc, "failed")) != failed { return "case counts do not match" }
+    null
+}
+
+fn previous_failures(first: *TestGroup, path: *u8) -> bool {
+    let a = arena()
+    let raw = binary_file.read(a, path, 16 * 1024 * 1024)
+    if raw == null {
+        put(2, "jihoop: cannot read test report (limit 16 MiB): ")
+        put(2, path); put(2, "\n")
+        release(a)
+        return false
+    }
+    let problem = mark_previous_failures(a, first, test_json.parse(a, raw.data, raw.len))
+    let ok = problem == null
+    if !ok {
+        put(2, "jihoop: invalid test report "); put(2, path)
+        put(2, ": "); put(2, problem); put(2, "\n")
+    }
+    release(a)
+    ok
+}
