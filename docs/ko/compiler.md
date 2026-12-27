@@ -357,6 +357,10 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 `jihoop` 소스에 의존하는 네이티브 프로젝트는 해당 도구 모음의 라이브러리를
 사용합니다. `JIHOOP_LIB`를 직접 지정했다면 그 경로가 우선합니다.
 
+편집기가 같은 내용에 새 버전 번호를 붙여 보내면 서버는 그 버전의 진단을 다시
+보냅니다. 이때 해당 파일을 가져오는 파일은 다시 검사하지 않습니다. 문서를
+저장하거나 편집기가 파일 변경을 알리면 다시 검사합니다.
+
 [Reader 예제](../../examples/modules/reader.jhp)에서 `Counting.sum(&a)`의
 `a`에 커서를 놓고 **타입 정의로 이동(Go to Type Definition)**을 선택하면
 `Counter.Cursor` 선언으로 이동합니다. `Fixed.sum(&b)`의 `b`에서는

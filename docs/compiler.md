@@ -362,6 +362,10 @@ The server checks libraries without requiring `main` and retries private
 For native projects embedding a `jihoop` source dependency, the server
 uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
+If an editor sends a newer version with identical text, the server republishes
+diagnostics for that version without rechecking files that import it. Saving
+the document or notifying the server of file changes still triggers a check.
+
 In [the reader example](../examples/modules/reader.jhp), place the cursor
 on `a` in `Counting.sum(&a)` and choose **Go to Type Definition**. This opens
 `Counter.Cursor`. Try `b` in `Fixed.sum(&b)` to find `Repeat.Cursor`.
