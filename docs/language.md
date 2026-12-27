@@ -452,6 +452,34 @@ The result uses the same fixed layout as an array literal. In a verified
 integer function, up to 64 iterations use the existing bounded loop
 checker. See [a checked reversal](../examples/learn/reverse.jhp).
 
+### Pick the values you want
+
+Put `if` before `=>` to keep only the values that pass a test. Here
+only even numbers reach `n * n`. The second line with `for` uses
+`if let` to keep successful conversions and skip `"oops"`.
+
+```jihoop run
+import std.input { parse_int, Ok }
+import std.slice { sum }
+
+let even_squares = [for n in 1..=6 if n % 2 == 0 => n * n]
+let texts = ["14", "oops", "28"]
+let numbers = [for text in texts if let Ok(n) = parse_int(text) => n]
+println(even_squares)
+println(numbers, sum(numbers))
+```
+
+The first line prints `[4, 16, 36]`. The next prints `[14, 28] 42`.
+Try replacing `"oops"` with `"8"`. If nothing passes, the result is
+empty and `sum` returns zero.
+
+The input still has a fixed size. The result is a read-only slice
+(`[]i64` here) with the exact number of matches. Its elements stay in
+order, in space reserved in the current function. Use the slice there.
+To return the matches, you can take a writable slice from your caller
+and return `slice.retain(xs, fn n => n % 2 == 0)`. Verified array
+comprehensions require one result per input, so leave the guard out.
+
 ### Count and combine values
 
 Count the lanterns in three gardens. The first line adds the numbers.

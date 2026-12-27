@@ -155,3 +155,150 @@ assert(l.result(msgs, 3) == l.result(msgs, 1))
 assert(len(l.result(msgs, 4).changes[file]) == 3)`
     }
 }
+
+group filtered "Select a dense prefix in a single pass over fixed storage" {
+    matrix "-O0" "-O3"
+    before { needs build }
+    each {
+        write "${tmp}/case.jhp" source
+        exec "${bin}" "run" "--offline" "${variant}" "${tmp}/case.jhp" expect
+    }
+    case extremes "Support zero, one and all matches with signed endpoints"
+        `import std.slice { sum }
+let empty = [for n in 1..4 if false => n]
+println(empty, empty.len, sum(empty))
+println([for n in -3..4 if n == 0 => n])
+println([for n in 9223372036854775806..=9223372036854775807 if true => n])`
+        stdout "[] 0 0\n[0]\n[9223372036854775806, 9223372036854775807]\n"
+    case effects "Compute the source once, evaluate each guard in order and skip failing bodies"
+        `fn source() -> [4]i64 { print("source "); [0, 2, 0, 3] }
+var guards = 0
+var hits = 0
+let xs = [for n in source() if { guards += 1; n != 0 } => { hits += 1; 42 / n }]
+println(xs, guards, hits)` stdout "source [21, 14] 4 2\n"
+    case indexed "Preserve source positions while packing the matches"
+        `let labels = ["oak", "elm", "ash", "fir"]
+let xs = [for i, word in labels if i % 2 == 1 => word]
+println(xs, xs[0], xs[1], xs.len)
+println([for i, n in i32x4(1, 3, 5, 7) if i < 3 => n])` stdout "[elm, fir] elm fir 2\n[1, 3, 5]\n"
+    case shadow "Resolve the subject before a same-name payload and restore both outer bindings"
+        `import std.input { parse_int, Ok }
+let text = "x"
+let xs = [for text in ["1", "ignored", "3"] if let Ok(text) = parse_int(text) => text + 1]
+println(xs, text)` stdout "[2, 4] x\n"
+    case variants "Bind multiple fields or no fields and preserve the input"
+        `type Move = Step(i64, i64) | Stop
+let path = [Step(2, 3), Stop, Step(5, 4)]
+println([for s in path if let Step(x, y) = s => x + y])
+println([for i, s in path if let Stop = s => i])
+println(path)` stdout "[5, 9]\n[1]\n[Step(2, 3), Stop, Step(5, 4)]\n"
+    case context "Check literals against a read-only element type, including packed tails"
+        `fn show(bytes: []u8) { println(bytes) }
+let xs: []u8 = [for n in 0..11 if n % 4 != 2 => 255]
+println(xs, xs.len, xs[7])
+show([for n in 0..15 if n > 5 => 42])`
+        stdout "[255, 255, 255, 255, 255, 255, 255, 255] 8 255\n[42, 42, 42, 42, 42, 42, 42, 42, 42]\n"
+    case order "Evaluate the current element before a guard can change the original array"
+        `var xs = [1, 2, 3]
+let ys = [for n in xs if { xs[0] = 7; xs[2] = 4; n != 2 } => n]
+println(ys, xs)` stdout "[1, 4] [7, 2, 4]\n"
+    case bounded "Borrow the original rows and carry every word of the selected records"
+        `struct Row { label: str, values: []i64 }
+let grid = [[1, 2], [3, 4], [5, 6]]
+let rows = [for i in 0..3 if i != 1 => Row { label: "n", values: grid[i][..] }]
+println(rows[0].values, rows[1].label, rows[1].values)` stdout "[1, 2] n [5, 6]\n"
+    case nested "Reset the match count on every outer trip and consume each inner slice immediately"
+        `import std.slice { sum }
+println([for k in [3, 0, 2] => [for n in 1..4 if n <= k => n] |> sum])
+[for i in 1..=12 if i % 2 == 0 => i] |> sum |> println` stdout "[6, 0, 3]\n42\n"
+}
+
+group filtered-errors "Keep guard scopes, length and storage lifetime visible" {
+    before { needs build }
+    each {
+        write "${tmp}/bad.jhp" source
+        exec "${bin}" "check" "--offline" "${tmp}/bad.jhp" expect
+    }
+    case test "Require a boolean guard"
+        "let xs = [for n in 0..2 if n => n]" status 1 diagnostic "expected bool, found i64"
+    case compare "Report an accidental assignment in a guard"
+        "let xs = [for n in 0..2 if n = 1 => n]" status 1 diagnostic "use '==' to compare"
+    case subject "Require a sum when destructuring"
+        "let xs = [for n in 0..2 if let Some(x) = n => x]" status 1 diagnostic "a let condition needs a sum type"
+    case outside "Keep a pattern name out of the following statement"
+        `import std.input { parse_int, Ok }
+let xs = [for text in ["42"] if let Ok(number) = parse_int(text) => number]
+println(number)` status 1 diagnostic "unknown name number"
+    case arrow "Keep the mapping expression separate from the test"
+        "let xs = [for n in 0..2 if n == 0 n]" status 1 diagnostic "expected =>"
+    case jump "Keep outer loop control out of a guard"
+        "while false { let xs = [for n in 0..2 if { continue; true } => n] }" status 1 diagnostic "loop control outside a loop"
+    case fixed "The length is dynamic, even when every guard succeeds"
+        "let xs: [2]i64 = [for n in 0..2 if true => n]" status 1 diagnostic "expected [2]i64, found []i64"
+    case writable "An inferred view is read-only"
+        "var xs = [for n in 0..2 if true => n]\nxs[0] = 5" status 1 diagnostic "assignment needs a writable place"
+    case constant "An address of a local array is not a constant"
+        "const xs = [for n in 0..2 if n == 1 => n]\nprintln(xs)" status 1 diagnostic "constant value without an address"
+    case returns "Point to the filter when a function tries to return its temporary storage"
+        "fn evens(xs) = [for x in xs if x % 2 == 0 => x]\nprintln(evens([1, 2, 3]))"
+        status 1 diagnostic "cannot return a filtered slice of local storage"
+    case nested "Reject a filtered slice retained across outer trips"
+        "println([for n in 0..3 => [for m in 1..4 if n > 0 => n * m]])" status 1 diagnostic "[JH1036]"
+    case temporary "Reject reused storage within a filtered body"
+        "println([for n in 0..3 if n > 0 => [n][..]])" status 1 diagnostic "[JH1036]"
+    case verified "Preserve the fixed array shape of a verified loop"
+        `verified fn right(n: i64) -> i64 ensures result == 1 { [for i in 0..2 if i == n => i].len }
+fn main() {}` status 1 diagnostic "a filtered comprehension produces a slice"
+}
+
+group filtered-code "Use the existing loop and payload machinery for a filtered comprehension" {
+    before { needs build }
+    test compact "Emit a single bounded loop and no allocator for a large selection" {
+        write "${tmp}/prefix.jhp" `fn main(argc: i64) -> i64 {
+    let xs = [for n in 1..8193 if n % 2 == 0 => n * 21]
+    if xs.len == 4096 { xs[argc - 1] } else { 0 }
+}`
+        exec "${bin}" "run" "-O3" "${tmp}/prefix.jhp" status 42
+        script `import "testing/driver.jhps" { compiler, invoke }
+let tmp = args[0]
+let ir = invoke([compiler, "emit-core", "-O3", tmp + "/prefix.jhp"], output=null).stdout
+assert(len(ir) < 2600 && ir.split(b"fn _start ")[0].count(b"call ") == 0, str(ir))
+for target in ["x86_64", "aarch64", "windows", "macos", "wasm32"] {
+    for mode in ["-O0", "-O3"] {
+        invoke([compiler, "build", mode, "--target", target, tmp + "/prefix.jhp", "-o", tmp + "/image"])
+    }
+}` "${tmp}"
+    }
+    test example "Run and format the same program as the playground" {
+        exec "${bin}" "fmt" "--check" "examples/learn/filter.jhp"
+        exec "${bin}" "run" "examples/learn/filter.jhp" stdout "[4, 16, 36]\n[14, 28] 42\n"
+    }
+    test editor "Separate the element scope from the pattern scope in hover, completion and rename" {
+        use lsp_client
+        script `let file = "file://" + tmp + "/guard.jhp"
+let lines = [
+    "import std.input {{ parse_int, Ok }}",
+    "let vals = [for word in [\"42\"] if let Ok(number) = parse_int(word) => number]",
+    "println(vals)"
+]
+let row = lines[1]
+let n = row.find("number")
+let text = join(lines, "\n") + "\n"
+let at = row.find("=>") + 3
+let msgs = l.session(bin, [l.opened(file, text),
+    l.query(1, "definition", file, 1, at),
+    l.query(2, "hover", file, 1, at),
+    l.query(3, "completion", file, 1, row.find("parse_int")),
+    l.query(4, "completion", file, 1, at),
+    l.query(5, "completion", file, 2, 0),
+    l.query(6, "rename", file, 1, at, {"newName": "score"})])
+assert(l.diagnostics(msgs, file)[0].diagnostics == [], str(msgs))
+assert(l.result(msgs, 1).range == l.span(1, n, n + 6))
+assert("number: i64" in l.result(msgs, 2).contents.value)
+assert(any(l.result(msgs, 3), item => item.label == "word"))
+assert(!any(l.result(msgs, 3), item => item.label == "number"))
+assert(any(l.result(msgs, 4), item => item.label == "number"))
+assert(!any(l.result(msgs, 5), item => item.label in ["word", "number"]))
+assert(len(l.result(msgs, 6).changes[file]) == 2)`
+    }
+}

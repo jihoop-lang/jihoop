@@ -143,6 +143,7 @@ const firstPrograms = {
   input: 'Err(EndOfInput)',
   total: 'Total: 0',
   parse: '42',
+  filter: '[4, 16, 36]\n[14, 28] 42',
   scoreboard: 'Ada: 42\nLin: 37\nMax: 42',
   receipt: 'Item 1: $12\nItem 2: $11\nItem 3: $19\nTotal: $42',
   scores: '4\nno score',

@@ -448,6 +448,34 @@ println([for n in squares => n + 1])
 기존 반복문 검사기로 최대 64번의 반복을 검사합니다.
 [배열을 뒤집고 증명하는 예제](../../examples/learn/reverse.jhp)를 참고하세요.
 
+### 원하는 값만 고르기
+
+`=>` 앞에 `if`를 붙이면 조건을 통과한 값만 남습니다. 첫 번째 `for`는
+짝수만 제곱합니다. 두 번째 `for`는 `if let`으로 숫자 변환에 성공한
+값만 받아서 `"oops"`를 건너뜁니다.
+
+```jihoop run
+import std.input { parse_int, Ok }
+import std.slice { sum }
+
+let even_squares = [for n in 1..=6 if n % 2 == 0 => n * n]
+let texts = ["14", "oops", "28"]
+let numbers = [for text in texts if let Ok(n) = parse_int(text) => n]
+println(even_squares)
+println(numbers, sum(numbers))
+```
+
+첫 줄에는 `[4, 16, 36]`, 다음 줄에는 `[14, 28] 42`가 나옵니다.
+`"oops"`를 `"8"`로 바꿔 보세요. 조건을 통과한 값이 하나도 없으면
+결과는 비어 있고 `sum`은 0을 돌려줍니다.
+
+입력 크기는 여전히 컴파일할 때 정해집니다. 결과는 골라낸 개수만큼의
+길이를 가진 읽기 전용 슬라이스입니다. 여기서는 `[]i64`입니다.
+현재 함수에 마련한 공간에 순서대로 담으므로 그 함수 안에서 쓰세요.
+결과를 돌려줘야 한다면 호출자에게 쓰기 가능한 슬라이스를 받아
+`slice.retain(xs, fn n => n % 2 == 0)`을 반환할 수 있습니다.
+계약을 검증하는 함수에서는 입력마다 값이 하나씩 필요하므로 조건을 빼고 쓰세요.
+
 ### 여러 값을 세고 합치기
 
 화단 세 곳에 등불이 각각 몇 개 있는지 배열에 담았습니다. 첫 줄에는 합계,
