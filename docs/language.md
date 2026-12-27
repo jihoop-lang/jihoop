@@ -70,11 +70,10 @@ declarations. [Cubical declarations](cubical.md)
 use `def`, `theorem`, `opaque`, [`hit`](hit.md) and [`mutual` blocks](families.md)
 in the same files, with a separate type checker.
 
-You can name a function `제곱` (square) and its parameter `수` (number).
-Define `fn 제곱(수: i64) -> i64 { 수 * 수 }` before `main`. Inside `main`,
-write `let 사과 = 6`. Then `제곱(사과)` gives `36`.
+In `fn square(n) = n * n`, `square` is the name of the function and `n`
+is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
 
-- Start a name with a letter or `_`. You can add digits, as in `사과2`.
+- Start a name with a letter or `_`. You can add digits, as in `side2`.
   Jihoop and Jihoop Script use Unicode 18 `XID_Start` plus `_`, then
   `XID_Continue`. Both exclude default-ignorable characters such as
   zero-width joiners. Names are case-sensitive and keep their exact

@@ -39,8 +39,8 @@
 
 ```sh
 out/jihoop eval '6 * 7'
-out/jihoop eval 'let 수 = 7; [수, 수 * 수]'
-out/jihoop eval --type 'fn 제곱(수) = 수 * 수; 제곱(1.5)'
+out/jihoop eval 'let n = 7; [n, n * n]'
+out/jihoop eval --type 'fn square(n) = n * n; square(1.5)'
 ```
 
 코드를 인자 하나로 넘기거나 `eval -`로 표준 입력에서 읽습니다. 선언과 식
@@ -50,11 +50,11 @@ out/jihoop eval --type 'fn 제곱(수) = 수 * 수; 제곱(1.5)'
 
 ```sh
 out/jihoop run -e 'println(6 * 7)'
-out/jihoop check --goals -e 'theorem 그대로(빛: Bool) -> Path(빛, 빛) by refl'
+out/jihoop check --goals -e 'theorem keep(b: Bool) -> Path(b, b) by refl'
 out/jihoop run - < examples/learn/switch.jhp
 ```
 
-`run`, `check`, `build`, `emit-core`에서 파일명 자리에 `-e 코드` 또는 `-`를
+`run`, `check`, `build`, `emit-core`에서 파일명 자리에 `-e CODE` 또는 `-`를
 씁니다. `-e`를 쓰면 실행한 프로그램에서 표준 입력을 받을 수 있습니다.
 `-`를 쓰면 컴파일러가 표준 입력을 끝까지 읽어 소스 코드로 사용합니다.
 오류 메시지와 `argv[0]`에는 각각 `<eval>`과 `<stdin>`이 표시됩니다.
@@ -105,8 +105,7 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 이름에 오타가 있으면 그 자리에서 쓸 수 있는 이름을 알려 줍니다.
 예를 들어 `let score = 42`로 선언한 뒤 `scroe`라고 쓰면 첫 줄 끝에
 `unknown name scroe. Did you mean 'score'?`가 나옵니다.
-한글 이름도 마찬가지입니다. `let 점수 = 42` 뒤에 `점슈`라고 쓰면 `점수`를
-추천합니다. 이름을 바꿔서 가져왔다면 `as` 뒤에 쓴 이름을 확인하세요.
+유니코드 식별자에도 같은 규칙을 적용합니다. 이름을 바꿔서 가져왔다면 `as` 뒤에 쓴 이름을 확인하세요.
 모듈 이름 뒤에는 공개한 이름만 쓸 수 있습니다. `match`에서는 대상 타입의 생성자 중
 아직 쓰지 않은 이름을 찾습니다. 철자가 비슷한 후보가 여럿이면 특정 이름을
 추천하지 않습니다.
@@ -122,20 +121,20 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 `jihoop repl --ko`를 실행한 뒤 `jihoop>` 뒤의 코드만 한 줄씩 입력하세요.
 
 ```text
-jihoop> fn 제곱(수) = 수 * 수
+jihoop> fn square(n) = n * n
 저장했어요.
-jihoop> let 끝 = 4
+jihoop> let end = 4
 저장했어요.
-jihoop> [for 수 in 1..끝 => 제곱(수)]
+jihoop> [for n in 1..end => square(n)]
 [1, 4, 9]
-jihoop> :type 제곱(1.5)
+jihoop> :type square(1.5)
 f64
-jihoop> 제곱(1.5)
+jihoop> square(1.5)
 2.25
 ```
 
-이제 `def 뒤집기(빛: Bool) = !빛`을 입력한 뒤
-`theorem 두번(빛: Bool) -> Path(뒤집기(뒤집기(빛)), 빛) by ?`를 입력하세요.
+이제 `def flip(b: Bool) = !b`를 입력한 뒤
+`theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?`를 입력하세요.
 남은 목표가 보입니다. `?`를 `decide`로 바꿔 다시 시도해 보세요.
 검사를 통과한 선언만 남습니다.
 
@@ -143,10 +142,10 @@ jihoop> 제곱(1.5)
   입력을 취소합니다. `:reset`은 모두 비우고 `:quit`은 종료합니다.
 - `let`만 따로 입력하면 `const`로 저장합니다. 숫자, 문자열 리터럴, 반복문으로
   계산한 고정 길이 배열을 저장할 수 있어요. 실행해야 얻는 값이나 바뀌는 변수는
-  `{ var 수 = 1; 수 += 1; 수 }`처럼 블록 하나로 묶으세요.
+  `{ var n = 1; n += 1; n }`처럼 블록 하나로 묶으세요.
 - 괄호, 원시 문자열, 블록 주석을 열면 다음 줄에 이어 쓸 수 있습니다.
   여러 줄을 묶어 입력하려면 `:begin`과 `:end`를 쓰세요. `:cancel`은 입력을
-  취소합니다. `:type 식`은 실행하지 않고 타입을 보여 줍니다.
+  취소합니다. `:type EXPR`은 실행하지 않고 타입을 보여 줍니다.
 - 입력할 때마다 네이티브 컴파일러가 저장된 선언을 다시 검사합니다. 이전에
   실행한 호출이나 출력을 반복하지 않습니다. 프로그램은 이 컴퓨터에서 본인
   권한으로 실행되므로 신뢰하는 코드만 입력하세요. 실행 시간은 10초, 출력은
@@ -256,9 +255,9 @@ println(square(6), square(1.5))
 `x: left`가 됩니다. 필드 선언에서 이름을 바꾸면 `left: x`가 됩니다. 제네릭 함수를
 호출하는 다른 파일이 열려 있으면 그 파일을 검사할 때 찾은 참조도 함께 확인합니다.
 
-자동 완성은 입력한 철자를 그대로 찾습니다. 열린 파일에서 `square`를 `제곱`으로
+자동 완성은 입력한 철자를 그대로 찾습니다. 열린 파일에서 `square`를 `area`로
 한꺼번에 바꿀 수도 있습니다. 새 이름은 UTF-8로 256바이트 이하인 올바른 식별자여야
-합니다. Script에서 `.jhp` 파일의 한글 이름을 가져올 때는 유니코드 식별자를 지원하는
+합니다. Script에서 `.jhp` 파일의 유니코드 식별자을 가져올 때는 유니코드 식별자를 지원하는
 Jihoop으로 빌드한 Script 컴파일러를 사용하세요. 이전 Script 버전은 네이티브
 소스의 이름에 ASCII만 허용하는 파서를 내장합니다.
 

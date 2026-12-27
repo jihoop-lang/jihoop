@@ -105,9 +105,8 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 
 A spelling hint points to a name you can use at that location. For example,
 if you wrote `let score = 42` and then typed `scroe`, the first line ends
-with `unknown name scroe. Did you mean 'score'?`. A single Korean
-syllable can also be a typo, as in `점슈` for `점수`. Look at the spelling
-after `as` for a renamed import. Only exported names are available after a
+with `unknown name scroe. Did you mean 'score'?`. The same rule works for Unicode
+names. For a renamed import, check the spelling after `as`. Only exported names are available after a
 module prefix. In a `match`, the compiler looks for an unused constructor
 of the matched type. If several spellings are equally close, it leaves the
 choice to you.
@@ -260,7 +259,7 @@ writes `x: left`. Renaming the field at its declaration instead writes
 a generic function.
 
 Completion matches the exact spelling you type. You can rename `square` to
-`제곱` across open files. The new name must be a valid identifier of up to
+`area` across open files. The new name must be a valid identifier of up to
 256 UTF-8 bytes. If a Script file imports a Unicode name from a `.jhp`
 file, use a Script compiler built with a Jihoop version that supports
 Unicode identifiers. Older Script builds embed an ASCII-only native parser.

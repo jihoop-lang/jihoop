@@ -25,15 +25,14 @@ For a single calculation, try `out/jihoop eval '6 * 7'`. You should see
 `42`. To experiment with functions and proofs, [open the prompt](docs/compiler.md#interactive-prompt)
 with `out/jihoop repl --en`.
 
-### Make a list of squares
+### Make an array of squares
 
-Run `out/jihoop run examples/learn/first.jhp`. In this
-[two-line program](examples/learn/first.jhp), `제곱` means square
-and `수` means number.
+Run `out/jihoop run examples/learn/first.jhp`. The first line defines
+`square`. The second calls it for each number in the range.
 
 ```jihoop
-fn 제곱(수) = 수 * 수
-println([for 수 in 1..4 => 제곱(수)])
+fn square(n) = n * n
+println([for n in 1..4 => square(n)])
 ```
 
 The range starts at 1 and stops before 4. You'll see `[1, 4, 9]`.
