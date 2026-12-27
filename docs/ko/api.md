@@ -9,6 +9,62 @@
 [표준 라이브러리의 진입점](../../lib/std/mod.jhp)에 나오는 `as io`처럼
 별칭을 붙이면 그 이름으로 모듈을 사용할 수 있습니다.
 
+## 숫자나 글자를 한 줄씩 입력받기
+
+`out/jihoop run examples/learn/input.jhp`를 실행하고 `42`를 입력한 뒤
+Enter를 누르세요. [두 줄짜리 프로그램](../../examples/learn/input.jhp)이
+`Ok(42)`를 출력합니다. 다시 실행해서 `4.2`를 입력하면
+`Err(InvalidInteger)`가 나옵니다.
+
+```jihoop
+import std.input { read_int }
+
+println(read_int())
+```
+
+[`std.input`](../../lib/std/input.jhp)은 `Result(T, InputError)`를 반환합니다.
+`match`로 값과 오류를 각각 어떻게 처리할지 정할 수 있습니다.
+[`Result`, `Ok`, `Err`](../../lib/std/result.jhp)도 같은 모듈에서 가져올 수 있습니다.
+
+- `read_int()`는 표준 입력에서 한 줄을 읽습니다. 성공하면 `i64` 값을
+  돌려줍니다. 이미 문자열이 있다면 `parse_int("  -42 ")`로 `Ok(-42)`를
+  얻습니다. `*u8` 문자열의 끝은 처음 만나는 NUL 바이트입니다.
+- 두 함수 모두 앞뒤의 ASCII 공백을 무시합니다. `+`나 `-` 부호는 생략할
+  수 있고 `0`부터 `9`까지의 숫자가 한 자리 이상 있어야 합니다. 빈 문자열이나
+  공백뿐인 문자열은 `EmptyLine`, 형식이 잘못되었거나 포인터가 널이면
+  `InvalidInteger`가 나옵니다. −9223372036854775808부터
+  9223372036854775807까지의 범위를 벗어나면 `IntegerOutOfRange`가 나옵니다.
+- `read_line(mem)`은 끝에 NUL을 붙인 문자열을 아레나에 저장합니다.
+  아레나를 초기화하거나 해제할 때까지 사용할 수 있습니다. 빈 줄을 읽으면
+  `Ok("")`, 한 바이트도 읽기 전에 입력이 끝나면 `Err(EndOfInput)`을 반환합니다.
+
+```jihoop
+import std.arena { arena, release }
+import std.input { read_line, Ok, Err }
+
+let mem = arena()
+match read_line(mem) {
+    Ok(name) => println("Hello,", name)
+    Err(reason) => println(reason)
+}
+release(mem)
+```
+
+`read_line`과 `read_int`의 한 줄 길이 제한은 `LINE_LIMIT`(4096바이트)입니다.
+다른 크기가 필요하면 쓰기 가능한 슬라이스를 `read_line_into(storage)`에
+넘기세요. 마지막 NUL에 한 바이트를 남기고 그 앞에 쓴 바이트 수를 돌려줍니다.
+예를 들어 `var buf = zeroed([33]u8)`를 준비하면 `read_line_into(buf[..])`로
+32바이트까지 읽을 수 있습니다. 실패하면 첫 바이트를 0으로 바꿉니다.
+슬라이스가 비어 있거나 아레나 포인터가 널이면 입력을 읽지 않고
+`MissingStorage`를 반환합니다.
+
+세 함수 모두 줄 끝의 LF나 CRLF를 제거합니다. 마지막 줄에 줄바꿈이 없어도
+읽을 수 있고 CR만 있으면 그대로 둡니다. 줄이 너무 길거나 NUL이 들어 있으면
+그 줄을 끝까지 읽고 `LineTooLong`이나 `EmbeddedNul`을 반환합니다.
+다음 호출은 새 줄에서 시작합니다. 인터럽트로 읽기가 중단되면 다시 시도합니다.
+다른 시스템 오류는 `os_read`가 돌려준 음수 코드를 `ReadFailed(code)`에 담아
+반환합니다.
+
 ## 숫자, 바이트와 네이티브 코드
 
 - [`std.number`](../../lib/std/number.jhp)는 `f32`, `f64`와 `u64`를

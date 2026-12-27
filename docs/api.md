@@ -8,6 +8,59 @@ The source link beside each name opens the implementation at its first line.
 A `*` for a module means all its public names. An alias such as `as io` in
 [the standard library root](../lib/std/mod.jhp) exposes a namespace.
 
+## Read a number or a line
+
+Run `out/jihoop run examples/learn/input.jhp`, type `42` and press Enter.
+This [two-line program](../examples/learn/input.jhp) prints `Ok(42)`.
+Try `4.2` on the next run to see `Err(InvalidInteger)`.
+
+```jihoop
+import std.input { read_int }
+
+println(read_int())
+```
+
+[`std.input`](../lib/std/input.jhp) returns `Result(T, InputError)`.
+Use `match` to choose what to do with the answer or error. The module
+also exports [`Result`, `Ok` and `Err`](../lib/std/result.jhp).
+
+- `read_int()` reads one line from standard input and returns an `i64`
+  on success. For text you already have, `parse_int("  -42 ")` returns
+  `Ok(-42)`. Its `*u8` argument ends at the first NUL.
+- Both accept surrounding ASCII whitespace, an optional `+` or `-` and
+  one or more decimal digits `0` through `9`. Blank text gives `EmptyLine`.
+  Malformed text or a null pointer gives `InvalidInteger`. Values outside
+  −9223372036854775808 through 9223372036854775807 give `IntegerOutOfRange`.
+- `read_line(mem)` keeps a NUL-terminated string in the arena until you
+  reset or release it. A blank line yields `Ok("")`. Reaching EOF before
+  any bytes yields `Err(EndOfInput)`.
+
+```jihoop
+import std.arena { arena, release }
+import std.input { read_line, Ok, Err }
+
+let mem = arena()
+match read_line(mem) {
+    Ok(name) => println("Hello,", name)
+    Err(reason) => println(reason)
+}
+release(mem)
+```
+
+`read_line` and `read_int` accept up to `LINE_LIMIT` (4096) bytes per
+line. For a different limit, pass a writable slice to
+`read_line_into(storage)`. It reserves one byte for the NUL and returns
+the number of bytes before it. For example, `var buf = zeroed([33]u8)`
+gives `read_line_into(buf[..])` room for 32 bytes. On failure the first
+byte is cleared. An empty slice or null arena gives `MissingStorage`
+without consuming input.
+
+All three readers strip LF or CRLF, accept a final unterminated line
+and keep a lone CR as data. They consume the rest of a rejected line
+before returning `LineTooLong` or `EmbeddedNul`, so the next call starts
+on a fresh line. Interrupted reads retry. Other system errors give
+`ReadFailed(code)` with the negative status from `os_read`.
+
 ## Numbers, bytes and native code
 
 - [`std.number`](../lib/std/number.jhp) formats `f32`, `f64` and `u64`.
