@@ -51,6 +51,9 @@ allocate at runtime. You cannot save it in a variable.
   brackets and commas. A nested array keeps its rows. An array argument
   copies its elements. A slice captures its location and length, so a
   later argument can still change the elements before they are printed.
+- Arrays, slices and records share one 2 KiB output buffer in the current
+  stack frame. Nested fields use the same space. The compiler emits a flush
+  at the end of the value, including when you use `print` without a newline.
 - An explicit binding wins. For example, `import std.io { println }`
   brings in a function that takes just one string. Use `import std.io`
   and call `io.println` to keep both forms available.

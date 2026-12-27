@@ -141,16 +141,53 @@ fn output_argument(c: *Compiler, site: *Token, input: *Value) -> *Arg {
     return arg
 }
 
-fn output_one(c: *Compiler, site: *Token, name: *u8, x: *Value) {
-    let b = binding(c.src.output, name)
+fn output_one(c: *Compiler, site: *Token, name: *u8, x: *Value, path: *OutputPath) {
+    let helper = if path == null { name } else { join(c.mem, "buffer_", name) }
+    let b = binding(c.src.output, helper)
     if b == null || !b.public || b.global == null || b.global.func == null {
-        report(site, "standard library is missing ", name)
+        report(site, "standard library is missing ", helper)
     }
     let f = b.global.func
-    if is_template(f) || f.args == null || f.args.next != null || f.result != c.unit || f.args.ty != x.ty {
-        report(site, "unexpected standard library signature for ", name)
+    var args = argument(c, site, x)
+    var count = 1
+    if path != null {
+        let head = argument(c, site, path.chunk)
+        head.next = args
+        args = head
+        count = 2
     }
-    emit_core_call(c, site, f, argument(c, site, x), f.args, c.unit, 1, OP_CALL, false);
+    var actual = args
+    var param = f.args
+    while actual != null && param != null && actual.v.ty == param.ty {
+        actual = actual.next
+        param = param.next
+    }
+    if is_template(f) || actual != null || param != null || f.result != c.unit {
+        report(site, "unexpected standard library signature for ", helper)
+    }
+    emit_core_call(c, site, f, args, f.args, c.unit, count, OP_CALL, false);
+}
+
+// Output arguments are fully evaluated before formatting. Once the
+// outermost value has been flushed, another display in the same frame
+// can reuse its storage. Recompute the address in each control-flow
+// path and initialize the cursor before the library reads the chunk.
+fn output_chunk(c: *Compiler, site: *Token) -> *Value {
+    if c.body.output_buffer == null {
+        let b = binding(c.src.output, "Chunk")
+        if b == null || !b.public || b.global == null || b.global.ty == null || b.global.ty.kind != TY_RECORD {
+            error(site, "standard library is missing the output buffer")
+        }
+        let ty = b.global.ty
+        layout(c, ty, site, 0)
+        let buffer = value(c, ty, slots(c, words(ty)))
+        buffer.mode = LOCAL
+        c.body.output_buffer = buffer
+    }
+    let buffer = c.body.output_buffer
+    let chunk = value(c, pointer(c, buffer.ty), address(c, buffer, site))
+    output_one(c, site, "reset", chunk, null)
+    chunk
 }
 
 // A finite sum is represented by its tag. Select the constructor spelling
@@ -178,7 +215,7 @@ fn output_enum(c: *Compiler, site: *Token, x: *Value) -> *Value {
 
 // A slice can make its element type recursive. Check the active type
 // path during compilation instead of traversing arbitrary graphs at runtime.
-struct OutputPath { ty: *Ty, parent: *OutputPath }
+struct OutputPath { ty: *Ty, parent: *OutputPath, chunk: *Value }
 
 fn output_error(t: *Token, ty: *Ty, outer: *OutputPath, reason: *u8) {
     error_prefix(t)
@@ -205,8 +242,8 @@ fn check_output_path(t: *Token, ty: *Ty, outer: *OutputPath) {
     }
 }
 
-fn output_part(c: *Compiler, t: *Token, text: *u8) {
-    output_one(c, t, "print", output_text(c, t, text))
+fn output_part(c: *Compiler, t: *Token, path: *OutputPath, text: *u8) {
+    output_one(c, t, "print", output_text(c, t, text), path)
 }
 
 // Read only the selected constructor, including for invalid tags in
@@ -219,21 +256,21 @@ fn output_sum(c: *Compiler, t: *Token, x: *Value, path: *OutputPath) {
         let test = binary(c, OP_EQ, x.pos, immediate(c, arm.index))
         branch(c, OP_FALSE, test, next)
         var p = arm.payload
-        if p == null { output_part(c, t, arm.name.text) }
+        if p == null { output_part(c, t, path, arm.name.text) }
         else {
-            output_part(c, t, join(c.mem, arm.name.text, "("))
+            output_part(c, t, path, join(c.mem, arm.name.text, "("))
             while p != null {
                 output_value(c, output_argument(c, t, field_place(c, x, p)), false, path)
                 p = p.next
-                if p != null { output_part(c, t, ", ") }
+                if p != null { output_part(c, t, path, ", ") }
             }
-            output_part(c, t, ")")
+            output_part(c, t, path, ")")
         }
         branch(c, OP_JUMP, 0, done)
         add_ins(c, next)
         arm = arm.next
     }
-    output_part(c, t, "<invalid tag>")
+    output_part(c, t, path, "<invalid tag>")
     add_ins(c, done)
 }
 
@@ -244,8 +281,8 @@ fn output_record(c: *Compiler, t: *Token, x: *Value, path: *OutputPath) {
     if ty.overlap { output_error(t, ty, path.parent, "Choose the active field of the union") }
     if ty.c_record != null { output_error(t, ty, path.parent, "Choose a field of the C record") }
     let name = if ty.family == null { ty.name } else { ty.family.name }
-    if ty.fields == null { output_part(c, t, join(c.mem, name, " {}")); return }
-    output_part(c, t, join(c.mem, name, " { "))
+    if ty.fields == null { output_part(c, t, path, join(c.mem, name, " {}")); return }
+    output_part(c, t, path, join(c.mem, name, " { "))
     var f = ty.fields
     var any = false
     var hidden = false
@@ -253,33 +290,33 @@ fn output_record(c: *Compiler, t: *Token, x: *Value, path: *OutputPath) {
         if f.hidden { hidden = true }
         else {
             let label = join(c.mem, f.name.text, ": ")
-            output_part(c, t, if any { join(c.mem, ", ", label) } else { label })
+            output_part(c, t, path, if any { join(c.mem, ", ", label) } else { label })
             output_value(c, output_argument(c, t, field_place(c, x, f)), false, path)
             any = true
         }
         f = f.next
     }
-    if hidden { output_part(c, t, if any { ", ... }" } else { "... }" }) }
-    else { output_part(c, t, " }") }
+    if hidden { output_part(c, t, path, if any { ", ... }" } else { "... }" }) }
+    else { output_part(c, t, path, " }") }
 }
 
 // Generate one checked loop per dimension, independent of array length.
 // The argument snapshot owns fixed values, while views keep their normal
 // pointer-and-length semantics. There is no allocation in the program.
 fn output_collection(c: *Compiler, t: *Token, x: *Value, path: *OutputPath) {
-    output_part(c, t, "[")
+    output_part(c, t, path, "[")
     let counter = alloc_one(ForCounter, c.mem)
     let items = collection_counter(c, counter, x)
     let l = start_iteration(c, counter)
     let first = label(c)
     branch(c, OP_FALSE, binary(c, OP_NE, counter.slot, immediate(c, 0)), first)
-    output_part(c, t, ", ")
+    output_part(c, t, path, ", ")
     add_ins(c, first)
     let element = iteration_value(c, items, t, value(c, c.int_ty, counter.slot))
     output_value(c, output_argument(c, t, element), false, path)
     next_iteration(c, l)
     add_ins(c, l.after)
-    output_part(c, t, "]")
+    output_part(c, t, path, "]")
 }
 
 fn output_value(c: *Compiler, arg: *Arg, newline: bool, outer: *OutputPath) {
@@ -289,24 +326,30 @@ fn output_value(c: *Compiler, arg: *Arg, newline: bool, outer: *OutputPath) {
     if ty == pointer(c, c.byte_ty) || (ty.kind == TY_SUM && ty.size == 8) {
         var text = x
         if ty.kind == TY_SUM { text = output_enum(c, t, x) }
-        output_one(c, t, if newline { "println" } else { "print" }, text)
+        output_one(c, t, if newline { "println" } else { "print" }, text, outer)
         return
     }
     if fixed_sequence(ty) || slice_kind(ty) || ty.kind == TY_RECORD || ty.kind == TY_SUM {
         check_output_path(t, ty, outer)
-        var path = OutputPath { ty: ty, parent: outer }
+        let chunk = if outer == null { output_chunk(c, t) } else { outer.chunk }
+        var path = OutputPath { ty: ty, parent: outer, chunk: chunk }
         if ty.kind == TY_RECORD { output_record(c, t, x, &path) }
         else if ty.kind == TY_SUM { output_sum(c, t, x, &path) }
         else { output_collection(c, t, x, &path) }
+        if outer == null {
+            if newline { output_part(c, t, &path, "\n") }
+            output_one(c, t, "flush", chunk, null)
+        }
+        return
     }
     else if ty == c.unit { error(t, "cannot print (). To return a value, use fn f(x) = expression or give a block a result type with ->") }
-    else if ty == c.bool_ty { output_one(c, t, "print_bool", x) }
-    else if ty == c.single_ty { output_one(c, t, "print_f32", x) }
-    else if ty == c.double_ty { output_one(c, t, "print_f64", x) }
-    else if wide_unsigned(ty) { output_one(c, t, "print_u64", x) }
-    else if numeric(ty) { output_one(c, t, "print_int", cast_value(c, t, x, c.int_ty)) }
+    else if ty == c.bool_ty { output_one(c, t, "print_bool", x, outer) }
+    else if ty == c.single_ty { output_one(c, t, "print_f32", x, outer) }
+    else if ty == c.double_ty { output_one(c, t, "print_f64", x, outer) }
+    else if wide_unsigned(ty) { output_one(c, t, "print_u64", x, outer) }
+    else if numeric(ty) { output_one(c, t, "print_int", cast_value(c, t, x, c.int_ty), outer) }
     else { output_error(t, ty, outer, "Choose a printable field or convert the value to text") }
-    if newline { output_part(c, t, "\n") }
+    if newline { output_part(c, t, outer, "\n") }
 }
 
 fn require_output(c: *Compiler, name: *Token) {
@@ -363,7 +406,7 @@ fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
             separator(c, ")")
         }
     }
-    if groups == null && newline { output_one(c, name, "print", output_text(c, name, "\n")) }
+    if groups == null && newline { output_one(c, name, "print", output_text(c, name, "\n"), null) }
     while groups != null {
         var arg = groups.first
         while arg != null {
@@ -371,7 +414,7 @@ fn output_call(c: *Compiler, name: *Token, piped: *Value) -> *Value {
             arg = arg.next
         }
         groups = groups.next
-        if groups != null { output_one(c, name, "print", output_text(c, name, " ")) }
+        if groups != null { output_one(c, name, "print", output_text(c, name, " "), null) }
     }
     return value(c, c.unit, 0)
 }
