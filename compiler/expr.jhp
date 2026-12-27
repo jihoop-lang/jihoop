@@ -183,9 +183,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
         if ends_expression(end) || spelled(end.next, "|>") || (piped == null && operator(end.next) != 0) {
             destination = expected_result
         }
-        else if spelled(end.next, "?") && expected_result.kind == TY_HINT && expected_result.family != null {
-            destination = expected_result
-        }
+        else if spelled(end.next, "?") && expected_result.propagation != null { destination = expected_result }
     }
     if parens {
         expect(c, "(")
@@ -288,10 +286,20 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
             report(name, "missing comptime function ", callback.name.text)
         }
         if is_template(f) {
-            // A destination can determine a parameter absent from the
-            // arguments. It cannot change an inference already made.
-            if spelled(c.tok, "?") && !new_line(c) { infer_propagation(c, types, f, expected_result) }
-            else if destination != null { infer(types, f.result, destination) }
+            // In lift(x?)?, the argument can be the first indication
+            // of the enclosing function's error type.
+            if destination == null && spelled(c.tok, "?") && !new_line(c) {
+                destination = propagation_hint(c, null, c.tok)
+            }
+            if destination != null {
+                infer(types, f.result, destination)
+                // A question mark requires a matching error but the
+                // enclosing success type is only a last resort.
+                if same_sum(f.result, destination.propagation) {
+                    default_types(c, f, types)
+                    infer(types, f.result, destination.propagation)
+                }
+            }
             default_types(c, f, types)
             if pending { count += finish_arguments(c, types, f.args, first) }
             f = instance(c, f, types, bound, name)
@@ -345,13 +353,18 @@ fn emit_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, params:
 
 include "choices.jhp"
 
-fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: *TypeBinding) -> *Value {
+fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: *Ty) -> *Value {
     var first: *Arg = null
     var last: *Arg = null
     var p = variant.payload
     let types = fresh_args(c, family.params)
     var binding = types
-    var hint_arg = context
+    var hint_arg: *TypeBinding = null
+    var propagation: *Ty = null
+    if context != null {
+        hint_arg = context.type_args
+        propagation = context.propagation
+    }
     while hint_arg != null {
         binding.ty = hint_arg.ty
         if !hint_arg.result_only { binding.fallback = hint_arg.fallback }
@@ -377,18 +390,16 @@ fn construct(c: *Compiler, name: *Token, family: *Ty, variant: *Field, context: 
     var ty = family
     var head = variant
     if types != null {
-        if (spelled(c.tok, "?") && !new_line(c)) || (c.body.failures != null && c.body.func.result == null) {
-            propagation_args(c, family, types)
+        var dest: *Ty = null
+        if (spelled(c.tok, "?") && !new_line(c)) ||
+            (propagation == null && c.body.failures != null && c.body.func.result == null) {
+            dest = propagation_result(c)
         }
-        var a = types
-        var complete = true
-        while a != null {
-            if a.ty == null { a.ty = a.fallback }
-            a.fallback = null
-            if a.ty == null { complete = false }
-            a = a.next
+        if !fill_constructor_types(family, types, dest, propagation != null) {
+            let pending = delay_choice(c, name, family, variant, types, first)
+            pending.ty.propagation = propagation
+            return pending
         }
-        if !complete { return delay_choice(c, name, family, variant, types, first) }
         ty = applied(c, family, types)
         layout(c, ty, name, 0)
         head = find_field(ty.fields, variant.name.text)
@@ -580,7 +591,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
     }
     if g.variant != null {
         if expected != null && expected.family == g.ty {
-            if expected.kind == TY_HINT { return construct(c, t, g.ty, g.variant, expected.type_args) }
+            if expected.kind == TY_HINT { return construct(c, t, g.ty, g.variant, expected) }
             layout(c, expected, t, 0)
             return construct(c, t, expected, find_field(expected.fields, g.variant.name.text), null)
         }
@@ -748,7 +759,10 @@ fn operand_hint(c: *Compiler, wanted: *Ty, end: *Token, stages: **PipelineHint) 
         }
     }
     // The destination describes the extracted payload, not the wrapper.
-    if ch == '?' && same_line(end, pipe) { return propagation_hint(c, wanted, pipe) }
+    if ch == '?' && same_line(end, pipe) {
+        c.body.choice_end = end
+        return propagation_hint(c, wanted, pipe)
+    }
     if ch == '|' && pipe.text[1] == '>' && same_line(end, pipe) {
         return pipeline_input(c, wanted, end, stages, true)
     }
@@ -1206,6 +1220,10 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
             c.body.choice_end = end
         }
         c.expected = operand_hint(c, c.expected, end, &stages)
+    } else if c.tok.close != null && c.tok.close.next != null &&
+        spelled(c.tok.close.next, "?") && same_line(c.tok.close, c.tok.close.next) {
+        // A group can also end at ? after a prefix or binary operator.
+        c.expected = operand_hint(c, null, c.tok.close, &stages)
     }
     let start = c.tok
     var left = unary(c, indices)

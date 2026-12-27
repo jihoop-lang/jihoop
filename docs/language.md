@@ -1391,6 +1391,11 @@ If `T` defaults to `u8`, both `let n = count(last)?` and
 `Option(i64)`. The function can return a different success type. With
 `Result`, the error type must match, so it takes priority over a default.
 
+In a function returning `Result(bool, *u8)`, you can write
+`let n = (if ready { Ok(42) } else { Ok(0) })?`. The two arms supply
+`i64` and the function supplies the missing error type `*u8`.
+An explicit `Err` in either arm must carry that exact error type.
+
 Both the operand and the surrounding function result must come from the
 same sum declaration. Its only two constructors must be `Some(T)` and
 `None`, or `Ok(T)` and `Err(E)`, in either order. The success type can

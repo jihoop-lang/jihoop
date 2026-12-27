@@ -24,64 +24,35 @@ fn same_sum(left: *Ty, right: *Ty) -> bool {
         (left == right || (left.family != null && left.family == right.family))
 }
 
-// A call like Ok(n)? needs the caller's error type, while n continues
-// to determine its own type. Only fill holes after all direct evidence.
-fn propagation_args(c: *Compiler, family: *Ty, args: *TypeBinding) {
-    let dest = propagation_result(c)
-    if dest == null || dest.family != family { return }
-    var a = args
-    var t = dest.type_args
-    while a != null {
-        if a.ty == null && a.fallback == null { a.fallback = t.ty }
-        a = a.next
-        t = t.next
-    }
-}
-
 // Only a final question mark can inherit the expected unwrapped value.
-// Build a partial constructor hint, keeping e.g. the caller's error type
-// as a fallback. The payload of an explicit Err still has to agree.
+// Keep the enclosing result available through parentheses and branches.
 fn propagation_hint(c: *Compiler, wanted: *Ty, question: *Token) -> *Ty {
     let dest = propagation_result(c)
     if dest == null || dest.kind != TY_SUM || dest.family == null { return null }
-    if !ends_expression(question) || wanted == null || wanted == c.unit || wanted == c.never { return null }
+    let typed = ends_expression(question) && wanted != null && wanted != c.unit && wanted != c.never
     let family = dest.family
+    let err = find_field(family.fields, "Err")
     var ok = find_field(family.fields, "Some")
     if ok == null { ok = find_field(family.fields, "Ok") }
     if ok == null || ok.payload == null || ok.payload.next != null { return null }
     let hint = new_ty(c, family.name, TY_HINT, 0)
     hint.family = family
+    hint.propagation = dest
     hint.type_args = fresh_args(c, family.params)
-    infer(hint.type_args, ok.payload.ty, wanted)
-    propagation_args(c, family, hint.type_args)
+    if err != null && err.payload != null {
+        // Supply only the error to a grouped call. A constructor can
+        // still receive an explicit Err from another arm before the ?.
+        let pattern = err.payload.ty
+        infer(hint.type_args, pattern, substitute(c, pattern, dest.type_args))
+        var a = hint.type_args
+        while a != null {
+            a.fallback = a.ty
+            a.ty = null
+            a = a.next
+        }
+    }
+    if typed { infer(hint.type_args, ok.payload.ty, wanted) }
     hint
-}
-
-fn infer_propagation(c: *Compiler, args: *TypeBinding, f: *Function, hint: *Ty) {
-    let result = f.result
-    let dest = propagation_result(c)
-    if !same_sum(result, dest) { return }
-    if hint != null && hint.kind == TY_HINT && hint.family == dest.family {
-        var pattern = result.type_args
-        var known = hint.type_args
-        while pattern != null {
-            infer(args, pattern.ty, known.ty)
-            known = known.next
-            pattern = pattern.next
-        }
-    }
-    // Only the error must agree with the enclosing result. Without
-    // a payload annotation, keep the producer's defaults before using
-    // the caller's success type as a last resort.
-    if result.family != null {
-        let err = find_field(result.family.fields, "Err")
-        if err != null && err.payload != null {
-            let pattern = err.payload.ty
-            infer(args, substitute(c, pattern, result.type_args), substitute(c, pattern, dest.type_args))
-        }
-    }
-    default_types(c, f, args)
-    infer(args, result, dest)
 }
 
 fn propagation_error(site: *Token, source: *Ty, dest: *Ty, id: i64, message: *u8) {
@@ -117,9 +88,22 @@ fn option_payload(ty: *Ty) -> *Field {
     some
 }
 
-fn propagate_failure(c: *Compiler, site: *Token, v: *Value) -> *Value {
-    let ty = v.ty
+fn propagate_failure(c: *Compiler, site: *Token, input: *Value) -> *Value {
+    var v = input
     let dest = propagation_result(c)
+    // All arms have supplied their payloads. Fill only missing types
+    // before checking the actual error against the enclosing result.
+    if v.ty.kind == TY_HINT {
+        let hint = v.ty
+        let name = hint.choices.name
+        if !fill_constructor_types(hint.family, hint.type_args, dest, false) {
+            missing_constructor_type(name, hint.type_args)
+        }
+        let ty = applied(c, hint.family, hint.type_args)
+        layout(c, ty, name, 0)
+        v = complete_choice(c, v, ty)
+    }
+    let ty = v.ty
     var ok: *Field = null
     var failed: *Field = null
     if ty.kind == TY_SUM && ty.count == 2 {
