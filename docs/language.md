@@ -316,6 +316,9 @@ The first parameter of `f` provides the expected type of `x`, just as
 in an ordinary call. The result annotation can fill a missing type
 argument. It cannot change an already inferred payload type.
 
+You can start a program with a slice. After `import std.slice { sum }`,
+`[7, 14, 28][1..] |> sum |> println` prints `42`.
+
 ## Write a function with one expression
 
 Name the input between parentheses. Put the value you want back after `=`.
