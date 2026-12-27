@@ -39,7 +39,8 @@ import std.input { read_int }
 println(read_int())
 ```
 
-[`std.input`](../../lib/std/input.jhp)은 `Result(T, InputError)`를 반환합니다.
+[`std.input`](../../lib/std/input.jhp)에서 한 줄이나 정수를 읽는 함수는
+`Result(T, InputError)`를 반환합니다.
 `match`로 값과 오류를 각각 어떻게 처리할지 정할 수 있습니다.
 [`Result`, `Ok`, `Err`](../../lib/std/result.jhp)도 같은 모듈에서 가져올 수 있습니다.
 
@@ -73,6 +74,26 @@ println(total)
 지정한 길이만큼만 읽으므로 `parse_int("42x"[..2])`의 결과는 `Ok(42)`입니다.
 그 안에 NUL이 있으면 오류가 납니다. 따옴표로 쓴 문자열을 그대로 넘기거나
 `*u8`를 쓰면 위에서 설명한 C 문자열 규칙을 따릅니다.
+
+소수로 기록한 측정값은 `parse_f32`나 `parse_f64`로 읽으세요.
+[측정값 예제](../../examples/learn/readings.jhp)의
+마지막 값은 단위가 붙어 있어서 `Err(InvalidFloat)`가 나옵니다.
+
+```jihoop run
+import std.input { parse_f32, parse_f64 }
+
+println(parse_f32(".125"))
+for s in [" -2.5 ", "3e-2", "12kg"] { println(parse_f64(s)) }
+```
+
+두 함수 모두 `parse_int`와 같은 문자열과 바이트 입력을 받습니다.
+앞뒤의 ASCII 공백을 무시하고 부호, 소수점, `e`나 `E`로 시작하는 지수를
+읽습니다. 소수점 앞이나 뒤에 숫자가 한 자리 이상 있어야 합니다. 지수에도
+부호를 쓸 수 있고 숫자가 한 자리 이상 필요합니다. 빈 입력, 밑줄, 타입 접미사,
+`inf`, `nan`은 `InvalidFloat`가 됩니다. `FloatError`의 다른 경우인
+`FloatOutOfRange`는 오버플로를 뜻합니다. 지정한 정밀도로 한 번만 반올림하며
+정확히 중간이면 마지막 비트가 0인 쪽을 택합니다. 아주 작은 값은 부호를
+유지한 채 0으로 반올림될 수 있습니다.
 
 이번에는 이름을 받아 볼까요? 아래에 `Robin`을 입력하고 실행하면
 `Hello, Robin`이 나옵니다. 아레나는 `release(mem)`을 호출할 때까지

@@ -37,7 +37,8 @@ import std.input { read_int }
 println(read_int())
 ```
 
-[`std.input`](../lib/std/input.jhp) returns `Result(T, InputError)`.
+The line and integer readers in [`std.input`](../lib/std/input.jhp)
+return `Result(T, InputError)`.
 Use `match` to choose what to do with the answer or error. The module
 also exports [`Result`, `Ok` and `Err`](../lib/std/result.jhp).
 
@@ -70,6 +71,26 @@ Each element here is a `str`. You can also pass a `u8` array or slice.
 The parser stops at the view's end, so `parse_int("42x"[..2])` gives
 `Ok(42)`. An embedded NUL in a view is invalid. A plain quoted argument
 or a `*u8` uses the C string rule above.
+
+For decimal measurements use `parse_f32` or `parse_f64`. Try these
+[readings](../examples/learn/readings.jhp). The last one has an extra
+unit, so it gives `Err(InvalidFloat)`.
+
+```jihoop run
+import std.input { parse_f32, parse_f64 }
+
+println(parse_f32(".125"))
+for s in [" -2.5 ", "3e-2", "12kg"] { println(parse_f64(s)) }
+```
+
+Both functions accept the same text and byte inputs as `parse_int`.
+They allow surrounding ASCII whitespace, a leading sign, a decimal point
+and an optional `e` or `E` exponent with its own sign. Write at least one
+digit before or after the point. An exponent needs at least one digit.
+Blank input, underscores, type suffixes, `inf` and `nan` give `InvalidFloat`.
+The other `FloatError` case is `FloatOutOfRange` for overflow.
+Rounding goes directly to the requested precision, with ties to even.
+Very small values can round to signed zero.
 
 What if you want a name? Enter `Robin` below and run the program to see
 `Hello, Robin`. The arena holds the line until `release(mem)`.
