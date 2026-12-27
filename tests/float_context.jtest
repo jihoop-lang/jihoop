@@ -1,0 +1,103 @@
+group float-context "Use exact whole-number literals at a floating-point destination" {
+    matrix "-O0" "-O3"
+    before { needs build }
+    each {
+        write "${tmp}/demo.jhp" source
+        exec "${bin}" "run" "--offline" "${variant}" "${tmp}/demo.jhp" expect
+    }
+    case first "Keep integer division for two integers and infer floats from either side"
+        `fn half(x) = x / 2
+fn twice(x) = 2 * x
+println(half(5), half(5.0), half(5f32), twice(1.25), twice(-0.75f32))
+println(3 == 3.0, -1 < 0.5f32, 1.0 > -2, 1 / 2.0)` stdout "2 2.5 2.5 2.5 -1.5\ntrue true true 0.5\n"
+    case words "Encode signed extremes, binary32 precision gaps and signed zero"
+        `union Bits { f: f32, u: u32 }
+let small: f32 = -9223372036854775808
+let large: f64 = 9007199254740994
+println(small as i64, large as i64)
+println(Bits { f: 16777218 }.u, Bits { f: 0x1000002 }.u)
+println(Bits { f: -0 }.u, Bits { f: -0.0 }.u)` stdout "-9223372036854775808 9007199254740994\n1266679809 1266679809\n0 2147483648\n"
+    case contextual "Carry f32 through operators, square roots, pointers and pipelines"
+        `fn rate(x: f32) = x / 2
+let f: fn(f32) -> f32 = fn n => n * 3
+let distance: f32 = 1 + 0.5
+let velocity: f32 = float_sqrt(4)
+println(distance, velocity, float_sqrt(9), 1 |> rate, f(-2))` stdout "1.5 2.0 3.0 0.5 -6.0\n"
+    case storage "Write exact bits through assignments, vectors, arrays and packed fields"
+        `struct Point { x: f32, y: f32 }
+let p = Point { x: 1, y: -3 }
+var acc: f32 = 1
+acc *= 2
+acc += 3
+let v = f32x4(1, 2, 3, 4)
+let w = f32x4(3)
+let a: [3]f32 = [for i in 1..4 => if i == 1 { 0 } else { 2 }]
+println(p.x, p.y, acc, v[1], w[3], a)
+println([1, 2, 3.25f32], [1.25, 2, -3])`
+        stdout "1.0 -3.0 5.0 2.0 3.0 [0.0, 2.0, 2.0]\n[1.0, 2.0, 3.25] [1.25, 2.0, -3.0]\n"
+    case flow "Rewrite each incoming literal without touching side effects or reordering arms"
+        `fn choose(n: i64) -> f32 = match n { 0 => -1, 1 => 7, 2 => 3, _ => 4 }
+fn mixed(n: i64) = if n == 1 { 0 } else if n == 2 { 1 } else { 2.5 }
+var hits = 0
+let s: f64 = if false { hits += 1; 1 } else { hits += 3; 7 }
+println([for i in 0..4 => choose(i)], [for i in 0..4 => mixed(i)])
+println(s, hits, 0.5 * (match hits { 0 => 0, 3 => 7, _ => 4 }))`
+        stdout "[-1.0, 7.0, 3.0, 4.0] [2.5, 0.0, 1.0, 2.5]\n7.0 3 3.5\n"
+    case constant "Use identical bits at compile time and keep explicit rounding"
+        `const x: f32 = 0x100_0002
+const y: f64 = if x > 0 { 1 } else { 0 }
+const z = comptime (1.5 * 2)
+println(x, y, z, 16777217 as f32, (9007199254740993 as f64) as i64)`
+        stdout "16777218.0 1.0 3.0 16777216.0 9007199254740992\n"
+}
+
+group float-context-errors "Keep rounding and type changes explicit for other integers" {
+    before { needs build }
+    each {
+        exec "${bin}" "check" "-e" "${source}" expect
+    }
+    case single "Reject an inexact binary32 integer"
+        "let n: f32 = 16777217" status 1 diagnostic "integer literal is not exact in f32. Use 'as f32'"
+    case double "Reject an inexact binary64 integer on the left"
+        "println(-9007199254740993 + 1.0)" status 1 diagnostic "integer literal is not exact in f64"
+    case right "Reject the signed maximum even though a float-to-integer cast would saturate"
+        "println(1.0 == 9223372036854775807)" status 1 diagnostic "integer literal is not exact in f64"
+    case branch "Require exact values even on an untaken branch"
+        "let x: f32 = if true { 1 } else { 16777217 }" status 1 diagnostic "<eval>:1:35: error: integer literal is not exact in f32"
+    case array "Recheck earlier elements against the later precision"
+        "let xs = [16777217, 0.5f32]" status 1 diagnostic "integer literal is not exact in f32"
+    case cast "Respect an identity cast to an integer"
+        "let x: f64 = 1 as i64" status 1 diagnostic "expected f64, found i64"
+    case typed "Do not reinterpret a suffix"
+        "println(1i64 + 2.0)" status 1 diagnostic "expected i64, found f64"
+    case variable "Keep the type of a local variable"
+        "let n = 3\nprintln(n + 2.5)" status 1 diagnostic "expected i64, found f64"
+    case length "Do not change a fixed array length into a float"
+        "let xs = [3]\nlet n: f64 = xs.len" status 1 diagnostic "expected f64, found i64"
+    case mixed "Do not convert a branch containing an integer variable"
+        "let n = 3\nlet x: f32 = if true { 1 } else { n }" status 1 diagnostic "expected f32, found i64"
+    case arithmetic "Do not implicitly change integer division"
+        "let x: f64 = 1 / 2" status 1 diagnostic "expected f64, found i64"
+}
+
+group float-code "Keep inferred floating point literal conversions out of generated code" {
+    before { needs build }
+    test targets "Match explicitly typed constants at both optimization levels on every target" {
+        write "${tmp}/plain.jhp" `fn rate(x: f32) -> f32 = 3 * x / 2
+fn main(n: i64) -> i64 = rate(if n == 1 { 28 } else { 2 }) as i64`
+        write "${tmp}/typed.jhp" `fn rate(x: f32) -> f32 = 3f32 * x / 2f32
+fn main(n: i64) -> i64 = rate(if n == 1 { 28f32 } else { 2f32 }) as i64`
+        exec "${bin}" "run" "${tmp}/plain.jhp" status 42
+        exec "${bin}" "run" "${tmp}/plain.jhp" "--" "extra" status 3
+        script `import "testing/driver.jhps" { compiler, invoke }
+let dir = args[0] + "/"
+for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+    for opt in ["-O0", "-O3"] {
+        for source in ["typed", "plain"] {
+            invoke([compiler, "build", opt, "--target", target, dir + source + ".jhp", "-o", dir + source])
+        }
+        assert(read_bytes(dir + "plain") == read_bytes(dir + "typed"), target + opt)
+    }
+}` "${tmp}"
+    }
+}

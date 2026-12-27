@@ -23,11 +23,76 @@ fn float_root(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
     expect(c, "(")
     let v = freeze(c, typed_expr(c, expected))
     expect(c, ")")
+    if v.ty == c.int_ty {
+        float_context(if expected == c.single_ty { c.single_ty } else { c.double_ty }, v)
+    }
     let vector = v.ty.kind == TY_VECTOR && v.ty.base.kind == TY_FLOAT
     if !vector && v.ty.kind != TY_FLOAT { error(site, "float_sqrt expects a float or floating-point vector") }
     let result = math_value(c, SQUARE_ROOT, v.ty, v.ty, v.pos, v.pos)
     if vector { c.body.last.kind = OP_VECTOR }
     return result
+}
+
+// Retain the original spelling of an unsuffixed number until its first
+// consumer. An if or match can select one of several literal instructions.
+// No local read, arithmetic result, explicit cast or sized literal has this
+// permission. Each recorded immediate belongs only to this expression.
+struct NumberLiteral { site: *Token, code: *Ins, next: *NumberLiteral }
+
+fn number_source(c: *Compiler, site: *Token) -> *NumberLiteral {
+    let origin = alloc_one(NumberLiteral, c.mem)
+    origin.site = site
+    origin.code = c.body.last
+    origin
+}
+
+fn number_literal(c: *Compiler, site: *Token, n: i64) -> *Value {
+    let v = literal(c, n)
+    v.literals = number_source(c, site)
+    v
+}
+
+// An integer has no fractional or subnormal part. Normalize its magnitude
+// to the requested precision. Reject even a single discarded one bit.
+fn exact_float_bits(ty: *Ty, site: *Token, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    let p = precision(ty.size)
+    let implicit = 1 << p.fraction
+    let sign = if n < 0 { p.sign } else { 0 }
+    if n == -9223372036854775808 { return sign | ((63 + p.bias) << p.fraction) }
+    var m = if n < 0 { -n } else { n }
+    var exponent = p.fraction
+    while m < implicit { m *= 2; exponent -= 1 }
+    while m >= 2 * implicit {
+        if (m & 1) != 0 {
+            error_prefix(site)
+            put(2, "integer literal is not exact in ")
+            put_type(2, ty)
+            put(2, ". Use 'as ")
+            put_type(2, ty)
+            put(2, "' to round explicitly\n")
+            finish_error(site)
+        }
+        m = m >> 1
+        exponent += 1
+    }
+    sign | ((p.bias + exponent) << p.fraction) | (m - implicit)
+}
+
+// Change the immediate itself, including on either side of a branch.
+// Every later move still carries one word. No conversion runs at runtime.
+fn float_context(ty: *Ty, v: *Value) {
+    var origin = v.literals
+    if origin == null { return }
+    while origin != null {
+        origin.code.x = exact_float_bits(ty, origin.site, origin.code.x)
+        origin = origin.next
+    }
+    v.ty = ty
+    v.mode = VAL
+    v.literals = null
+    v.is_literal = false
+    v.has_range = false
 }
 
 fn float_literal(c: *Compiler, site: *Token, hint: *Ty) -> *Value {
@@ -40,7 +105,7 @@ fn float_literal(c: *Compiler, site: *Token, hint: *Ty) -> *Value {
     if bits == fmt.infinity { report(site, "float literal out of range for ", ty.name) }
     let v = value(c, ty, immediate(c, bits))
     if site.number == 0 && ty == c.double_ty {
-        v.float_site = site
+        v.literals = number_source(c, site)
         v.number = bits
     }
     return v
@@ -49,7 +114,7 @@ fn float_literal(c: *Compiler, site: *Token, hint: *Ty) -> *Value {
 fn negate_float(c: *Compiler, x: *Value) -> *Value {
     let sign = 1 << (x.ty.size * 8 - 1)
     let v = value(c, x.ty, binary(c, OP_XOR, x.pos, immediate(c, sign)))
-    v.float_site = x.float_site
+    v.literals = x.literals
     v.number = x.number ^ sign
     return v
 }

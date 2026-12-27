@@ -164,6 +164,26 @@ literal. `1.25` and `2e-3` default to IEEE binary64. Use `0.1f32`,
 rounds directly to the chosen precision, with ties going to even.
 Overflowing literals are errors. Tiny values can round to zero.
 
+Try the same function with a whole number and a decimal.
+
+```jihoop run
+fn half(x) = x / 2
+println(half(5), half(5.0))
+```
+
+You get `2 2.5`. Two integers give integer division. The second call
+uses `2` as a float because the other operand is already a float.
+
+- An integer literal with no suffix can fill an `f32` or `f64` position,
+  as in `let speed: f32 = 3`, `2 * 1.5`, `float_sqrt(9)` or `[1, 2.5]`.
+  All-literal branches in `if` and `match` work too.
+- This only happens for exact values. `16777217` would lose a bit in
+  `f32`. Use `16777217 as f32` to round it explicitly. Use `-0.0` to
+  write negative zero.
+- Variables, integer expressions, casts and suffixed integers keep their
+  types. Write `n as f64` to convert an integer variable. Try `1 / 2.0`
+  for a floating-point quotient.
+
 Use `+`, `-`, `*`, `/`, comparisons and `float_sqrt(x)` on floats.
 Convert between numeric types with `as`. Arithmetic keeps the same
 precision throughout. Division by zero can produce infinity or NaN.

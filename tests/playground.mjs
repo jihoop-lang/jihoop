@@ -185,7 +185,7 @@ function lessons(dir, file) {
 const outputs = {
   'c.md': ['42 ms'],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
-  'language.md': ['42', '45', '36 2.25', '42', '[1, 4, 9]\n[2, 5, 10]', '14\n2\n36', '42', '52', '21.0 42.0 63.0 84.0', 'score = -42', '42', 'none one many', '42', '42', '42', '42'],
+  'language.md': ['42', '45', '2 2.5', '36 2.25', '42', '[1, 4, 9]\n[2, 5, 10]', '14\n2\n36', '42', '52', '21.0 42.0 63.0 84.0', 'score = -42', '42', 'none one many', '42', '42', '42', '42'],
   'api.md': ['42', 'yes'],
   'modules.md': ['42', '3\n42', 'red\non'],
   'packages.md': ['42', '42']
