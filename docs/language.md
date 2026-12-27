@@ -278,15 +278,23 @@ after adding `None` to the import list.
 - The caller supplies the parameter type. Without that context, write
   `let twice = fn(n: i64) => n * 2` or name a generic function with
   `fn twice(n) = n * 2`. Use `fn(a, b) => a + b` for two parameters.
-- Function expressions can refer to constants and other functions.
-  Pass local values as arguments. A function pointer holds only a code
-  address. A `comptime` callback such as the one in `map` becomes a
-  direct call with no function pointer argument.
+- To use a local value, try `let factor = 2` above the calculation and
+  `map(fn n => n * factor)`. The compiler passes a read-only copy of
+  `factor` as an extra argument. This works with `comptime` callbacks
+  such as those in `map`, `find` and `fold`. They call the function directly
+  and need no heap allocation.
+- A copy of an array includes its elements. A pointer or slice still
+  refers to the same storage. A callback cannot reassign the captured
+  binding. If you need to update a total, use the accumulator in `fold`.
+- A function stored in a runtime function pointer can use constants,
+  named functions and its own arguments. It cannot keep a local value
+  from an enclosing call. Pass that value as an argument instead.
 
 ### See what a search found
 
 Each lamp has a name and a charge. `find` stops at the first lamp
-that meets the condition. Try changing the first threshold from 3 to 2.
+that meets the condition. Each search gets the current value of `minimum`.
+Try changing `[3, 8]` to `[2, 5]`.
 
 ```jihoop run
 import std.slice { find }
@@ -294,8 +302,9 @@ import std.slice { find }
 struct Lamp { name: *u8, charge: i64 }
 
 let lamps = [Lamp { name: "Oak", charge: 2 }, Lamp { name: "Pine", charge: 5 }]
-println(lamps |> find(fn lamp => lamp.charge >= 3))
-println(lamps |> find(fn lamp => lamp.charge >= 8))
+for minimum in [3, 8] {
+    println(lamps |> find(fn lamp => lamp.charge >= minimum))
+}
 ```
 
 The first search prints `Some(Lamp { name: Pine, charge: 5 })`.

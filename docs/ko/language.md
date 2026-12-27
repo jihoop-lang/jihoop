@@ -275,15 +275,21 @@ println(answer)
 - 위에서는 함수의 입력 타입을 호출하는 쪽에서 정합니다. 입력 타입을 알 수
   없다면 `let twice = fn(n: i64) => n * 2`처럼 적거나 `fn twice(n) = n * 2`로
   제네릭 함수를 만드세요. 입력이 두 개라면 `fn(a, b) => a + b`처럼 씁니다.
-- 함수 식 안에서는 상수와 다른 함수를 쓸 수 있습니다. 바깥의 지역 변수는
-  인자로 전달하세요. 함수 포인터에는 코드 주소만 담깁니다.
-  `map`처럼 `comptime`으로 콜백을 받으면 컴파일러가 직접 호출을 만들어
-  실행할 때 함수 포인터를 전달할 필요가 없습니다.
+- 계산하는 줄 위에 `let factor = 2`를 쓰고 `map(fn n => n * factor)`로
+  바꿔 보세요. 컴파일러가 `factor`의 값을 복사해 읽기 전용 인자로 전달합니다.
+  `map`, `find`, `fold`처럼 `comptime` 콜백을 받는 함수에서 쓸 수 있습니다.
+  콜백을 직접 호출하므로 힙에 따로 메모리를 할당할 필요가 없습니다.
+- 배열은 원소까지 복사합니다. 포인터나 슬라이스를 복사하면 원래의 메모리를
+  계속 가리킵니다. 콜백에서 바깥 변수에 새 값을 대입할 수는 없습니다.
+  합계를 바꾸고 싶다면 `fold`의 누적값을 써 보세요.
+- 함수 포인터에 저장할 함수 식은 상수, 이름이 있는 함수, 자신의 인자를
+  쓸 수 있습니다. 바깥의 지역 변수를 쓰려면 인자로 직접 넘겨주세요.
 
 ### 검색 결과 들여다보기
 
 등불마다 이름과 남은 전력이 있습니다. `find`는 조건을 처음 만족하는
-등불을 찾으면 멈춥니다. 첫 번째 조건의 `3`을 `2`로 바꾸면 어떤 이름이 나올까요?
+등불을 찾으면 멈춥니다. 검색할 때마다 그때의 `minimum` 값을 씁니다.
+`[3, 8]`을 `[2, 5]`로 바꾸면 어떤 이름이 나올까요?
 
 ```jihoop run
 import std.slice { find }
@@ -291,8 +297,9 @@ import std.slice { find }
 struct Lamp { name: *u8, charge: i64 }
 
 let lamps = [Lamp { name: "Oak", charge: 2 }, Lamp { name: "Pine", charge: 5 }]
-println(lamps |> find(fn lamp => lamp.charge >= 3))
-println(lamps |> find(fn lamp => lamp.charge >= 8))
+for minimum in [3, 8] {
+    println(lamps |> find(fn lamp => lamp.charge >= minimum))
+}
 ```
 
 첫 번째 검색 결과는 `Some(Lamp { name: Pine, charge: 5 })`입니다.
