@@ -187,7 +187,7 @@ fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     let saved = c.body.locals
     branch_condition(c, t, other, null, 0, null)
     let yes = choice_block(c, expected)
-    c.body.locals = saved
+    restore_locals(c.body, saved)
     if !eat(c, "else") {
         if yes.ty.kind == TY_HINT { missing_constructor_type(yes.ty.choices.name, yes.ty.type_args) }
         add_ins(c, other)
@@ -305,6 +305,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     while !eat(c, "}") {
         var outer = c.body.locals
         if complete { error(c.tok, "unreachable match arm") }
+        let before = c.body.last
         let next = label(c)
         if eat(c, "_") {
             complete = true
@@ -344,6 +345,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
             branch(c, OP_FALSE, ok, next)
             if v != null { bind_payload(c, subject, v, null, null) }
         }
+        if c.body.debug != null && c.body.last != before { debug_dispatch(c, before, t) }
         expect(c, "=>")
         var arm = c.tok
         var hint = branch_hint(c, expected, result)
@@ -361,7 +363,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         if c.body.tail == t { c.body.base_case = result }
         branch(c, OP_JUMP, 0, done)
         add_ins(c, next)
-        c.body.locals = outer
+        restore_locals(c.body, outer)
         separator(c, "}")
     }
     if !complete {
@@ -421,7 +423,7 @@ fn while_loop(c: *Compiler, t: *Token) {
     let saved = c.body.locals
     branch_condition(c, t, l.after, l, c.body.slots, null)
     loop_body(c, l)
-    c.body.locals = saved
+    restore_locals(c.body, saved)
 }
 
 // As with open, keep calls, fields and local variables named for or in.
@@ -564,7 +566,7 @@ fn for_loop(c: *Compiler, t: *Token) {
         if name.src.index != null { index_local(name, item.ty, false, c.tok, c.tok.close) }
     }
     loop_body(c, l)
-    c.body.locals = saved
+    restore_locals(c.body, saved)
 }
 
 fn bind_local(c: *Compiler, keyword: *Token) {
@@ -691,6 +693,12 @@ fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
     return value(c, c.unit, 0)
 }
 
+fn function_block(body: *Body, start: *Token) -> bool {
+    if body.func == null || body.func.start == null { return false }
+    let function = body.func.start
+    function == start || (function.next == start && (spelled(function, "=") || spelled(function, "=>")))
+}
+
 fn block(c: *Compiler, expected: *Ty) -> *Value {
     expect(c, "{")
     let start = c.prev
@@ -710,11 +718,8 @@ fn block(c: *Compiler, expected: *Ty) -> *Value {
         }
         site = c.tok
         var hint = expected
-        if hint == null && c.body.returns != null {
-            let function = c.body.func.start
-            if function == start || (function.next == start && (spelled(function, "=") || spelled(function, "=>"))) {
-                hint = return_hint(c)
-            }
+        if hint == null && c.body.returns != null && function_block(c.body, start) {
+            hint = return_hint(c)
         }
         last = statement(c, hint, start)
         if last.ty == c.never { exits = true }
@@ -725,7 +730,10 @@ fn block(c: *Compiler, expected: *Ty) -> *Value {
             error_guided(c.tok, advice.STATEMENT, "expected newline, semicolon or closing brace")
         }
     }
-    c.body.locals = saved
+    // Keep outer bindings visible through the implicit return, which
+    // lower_function emits after the final expression has been checked.
+    if c.body.debug != null && function_block(c.body, start) { c.body.locals = saved }
+    else { restore_locals(c.body, saved) }
     c.body.scope_end = outer_end
     c.scope = scope
     c.body.result_site = site
@@ -754,6 +762,7 @@ fn lower_function(c: *Compiler, f: *Function) {
     }
     if !lambda && f.captures != null { capture_inputs(c, f.captures) }
     body.inputs = body.slots
+    debug_bindings(c)
     var result: *Value = null
     if eat(c, "=") || eat(c, "=>") {
         let site = c.tok

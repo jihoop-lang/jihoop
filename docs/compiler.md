@@ -195,6 +195,11 @@ left child with `print *e->Mul.arg0` to see `Add`. Fields in a constructor
 are numbered from `arg0`. For a slice or string `s`, use `print s.len`
 and, when the length is positive, `print s.data[0]@s.len`.
 
+To inspect the caller, enter `up` and `info locals`. The binding `product`
+holds the same tree as `*e`. Return to `eval` with `down`. Try `disable 1`,
+`break tree.jhp:9` and `continue`. The breakpoint stops when `Add`
+matches. Use `print x->Lit.arg0` and `print y->Lit.arg0` to read 5 and 2.
+
 Use `next` to advance a line, `continue` to reach another call and `quit`
 to leave. With an address from the same executable, `addr2line -f -e out/tree ADDRESS`
 prints the function, file and line.
@@ -208,7 +213,12 @@ prints the function, file and line.
 - At `-O0`, named parameters are available after the function prologue.
   The tables describe their storage, including record fields, arrays and
   pointers. C parameters use the compiler's equivalent scalar types.
-  Function pointers show addresses. Local bindings are omitted.
+  Function pointers show addresses.
+- Use `print name` to inspect a local binding after its initializer.
+  This includes loop variables, match payloads and automatic C variables.
+  A name in a nested block can hide an outer variable until the block ends.
+  GDB can show `<optimized out>` before a value is available. Variables
+  with static storage and compiler temporaries are omitted.
 - `-O3` emits only symbols and source positions. Combined instructions,
   inlining and removed code can change where a breakpoint lands.
   Multiple specializations can have the same name.

@@ -82,6 +82,15 @@ fn dwarf_abbrev(a: *Arena) -> *Buffer {
     dwarf_attribute(b, 0x49, 0x13) // type: ref4 into this compilation unit
     dwarf_attribute(b, 0x02, 0x17) // location: sec_offset into .debug_loc
     dwarf_type_abbreviations(b)
+    dwarf_abbreviation(b, DW_LOCAL, 0x34, false) // DW_TAG_variable
+    dwarf_attribute(b, 0x03, 8)
+    dwarf_attribute(b, 0x3a, 0x0f)
+    dwarf_attribute(b, 0x3b, 0x0f)
+    dwarf_attribute(b, 0x49, 0x13)
+    dwarf_attribute(b, 0x02, 0x17)
+    dwarf_abbreviation(b, DW_SCOPE, 0x0b, true) // DW_TAG_lexical_block
+    dwarf_attribute(b, 0x11, 1)
+    dwarf_attribute(b, 0x12, 6)
     le(b, 0, 3) // end of attributes and abbreviations
     b
 }
@@ -111,12 +120,38 @@ fn dwarf_parameter(p: *Field) -> bool {
     p.name != null && !spelled(p.name, "_") && p.ty.size > 0
 }
 
+// Functions and bindings arrive in address order. Record the furthest
+// active end of each name. An inner scope can hide a name temporarily
+// without changing the end of the enclosing declaration.
+struct DwarfName { text: *u8, end: i64, next: *DwarfName }
+
+fn dwarf_shadowed(t: *DwarfTypes, name: *u8, start: i64, end: i64) -> bool {
+    if t.names == null { t.names = alloc_array(*DwarfName, t.c.mem, NAME_BUCKETS) }
+    let bucket = hash_name(name)
+    var entry = t.names[bucket]
+    while entry != null {
+        if equal(entry.text, name) {
+            let shadowed = entry.end > start
+            if entry.end < end { entry.end = end }
+            return shadowed
+        }
+        entry = entry.next
+    }
+    entry = alloc_one(DwarfName, t.c.mem)
+    entry.text = name
+    entry.end = end
+    entry.next = t.names[bucket]
+    t.names[bucket] = entry
+    false
+}
+
 fn dwarf_arguments(t: *DwarfTypes, r: *DebugRange) {
     if r.function == null || r.body >= r.end { return }
     var p = r.function.args
     var slot = 0
     while p != null {
         if dwarf_parameter(p) {
+            dwarf_shadowed(t, p.name.text, r.body, r.end);
             push(t.info, 5)
             dwarf_string(t.info, p.name.text)
             dwarf_ref(t, p.ty)
@@ -124,6 +159,53 @@ fn dwarf_arguments(t: *DwarfTypes, r: *DebugRange) {
         }
         slot += words(p.ty)
         p = p.next
+    }
+}
+
+const DW_LOCAL = 20
+const DW_SCOPE = 21
+struct DwarfScope { end: i64, outer: *DwarfScope }
+
+// Group bindings in the same scope. A shadowing declaration gets its own
+// nested block so that the outer name resolves again on leaving the block.
+// The location itself only becomes valid after the initializer has run.
+fn dwarf_locals(t: *DwarfTypes, r: *DebugRange, files: *DwarfFiles, base: i64) {
+    if r.function == null || r.function.code.debug == null { return }
+    let b = t.info
+    var root = DwarfScope { end: r.end, outer: null }
+    var scope = &root
+    var next = r.function.code.debug.first
+    while next != null {
+        let item = next
+        next = item.next
+        if item.ty == null || item.ty.size == 0 || !debug_source(item.name) || spelled(item.name, "_") { continue }
+        let start = if item.start == null { r.body } else { item.start.position }
+        let end = if item.end == null { r.end } else { item.end.position }
+        if start < r.body || start >= end || end > r.end { continue }
+        while start >= scope.end {
+            push(b, 0)
+            scope = scope.outer
+        }
+        let shadowed = dwarf_shadowed(t, item.name.text, start, end)
+        if end < scope.end || shadowed {
+            let block = alloc_one(DwarfScope, t.c.mem)
+            block.end = end
+            block.outer = scope
+            scope = block
+            push(b, DW_SCOPE)
+            le(b, base + start, 8)
+            le(b, end - start, 4)
+        }
+        push(b, DW_LOCAL)
+        dwarf_string(b, item.name.text)
+        uleb(b, dwarf_file(files, item.name.src.path))
+        uleb(b, item.name.line)
+        dwarf_ref(t, item.ty)
+        dwarf_location(t, start, end, r.frame + item.slot * 8)
+    }
+    while scope.outer != null {
+        push(b, 0)
+        scope = scope.outer
     }
 }
 
@@ -158,6 +240,7 @@ fn dwarf_info(d: *DebugInfo, files: *DwarfFiles, base: i64, locations: *Buffer) 
             le(b, r.end - r.start, 4)
             let children = b.len
             dwarf_arguments(&types, r)
+            dwarf_locals(&types, r, files, base)
             if b.len != children {
                 b.data[entry] = 4
                 push(b, 0)

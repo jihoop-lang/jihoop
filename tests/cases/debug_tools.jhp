@@ -60,7 +60,8 @@ pub fn test_parameters(ctx: *Context) {
         silent(ctx, [ctx.compiler, "build", "--target", target, "-O0", "-g", "examples/tree.jhp", "-o", path])
         let info = invoke(ctx, [reader, "--debug-dump=info", path])
         for entry in ["DW_TAG_formal_parameter", "DW_TAG_pointer_type", "DW_TAG_structure_type",
-            "DW_TAG_variant_part", "DW_AT_discr_value", "DW_TAG_enumerator", "Expr", "arg1"] {
+            "DW_TAG_variant_part", "DW_AT_discr_value", "DW_TAG_enumerator", "Expr", "arg1",
+            "DW_TAG_variable", "DW_TAG_lexical_block", "product"] {
             expect(contains(info, entry))
         }
         let locations = invoke(ctx, [reader, "--debug-dump=loc", path])
@@ -68,13 +69,21 @@ pub fn test_parameters(ctx: *Context) {
         silent(ctx, [ctx.compiler, "cc", "--target", target, "-O0", "-g", "tests/c/storage.c", "-o", path])
         expect(contains(invoke(ctx, [reader, "--debug-dump=info", path]), "DW_TAG_formal_parameter"))
         silent(ctx, [ctx.compiler, "build", "--target", target, "-O3", "-g", "examples/tree.jhp", "-o", path])
-        expect(!contains(invoke(ctx, [reader, "--debug-dump=info", path]), "DW_TAG_formal_parameter"))
+        let optimized = invoke(ctx, [reader, "--debug-dump=info", path])
+        expect(!contains(optimized, "DW_TAG_formal_parameter") && !contains(optimized, "DW_TAG_variable"))
     }
+}
+
+fn inspect(ctx: *Context, path: str, commands: str) -> str {
+    let gdb = tool(ctx, "GDB", "gdb")
+    let script = format(ctx.mem, f"{ctx.tmp}/session.gdb")
+    write(ctx, script, commands)
+    invoke(ctx, [gdb, "-nx", "-batch", "-iex", "set auto-load off",
+            "-ex", "set disable-randomization off", "-x", script, path])
 }
 
 // Inspect arguments spilled from registers and the stack, including a slice and active sum payload.
 pub fn test_values(ctx: *Context) {
-    let gdb = tool(ctx, "GDB", "gdb")
     let src = format(ctx.mem, f"{ctx.tmp}/args.jhp")
     let path = format(ctx.mem, f"{ctx.tmp}/program")
     write(ctx, src, `struct Node { small: i8, x: i32, next: *Node }
@@ -94,11 +103,96 @@ fn main() -> i64 {
 }
 `)
     silent(ctx, [ctx.compiler, "build", "-O0", "-g", src, "-o", path])
-    let log = invoke(ctx, [gdb, "-nx", "-batch", "-iex", "set auto-load off",
-            "-ex", "set disable-randomization off", "-ex", "break inspect", "-ex", "run",
-            "-ex", `printf "args %ld %d %d %d %ld %lu\n", first, node->next->x, items.data[2], sample[1], text.len, n`,
-            "-ex", `printf "stack %.2f %.2f %d %ld %d\n", small, large, pair.Wrap.arg0.small, pair.Wrap.arg1, lanes[1]`,
-            "-ex", "continue", path])
+    let log = inspect(ctx, path, `break inspect
+run
+printf "args %ld %d %d %d %ld %lu\n", first, node->next->x, items.data[2], sample[1], text.len, n
+printf "stack %.2f %.2f %d %ld %d\n", small, large, pair.Wrap.arg0.small, pair.Wrap.arg1, lanes[1]
+continue
+`)
     expect(contains(log, "args 41 55 255 -11 6 18446744073709551615\n"))
     expect(contains(log, "stack 0.25 1.50 -8 -4 42\n"))
+}
+
+// Inspect the caller across a loop and a nested binding that hides its parameter.
+pub fn test_locals(ctx: *Context) {
+    let src = format(ctx.mem, f"{ctx.tmp}/scope.jhp")
+    let path = format(ctx.mem, f"{ctx.tmp}/scope")
+    write(ctx, src, `fn observe(n: i64) -> i64 = n
+fn sum(seed: i64) -> i64 {
+    let original = seed
+    var total = seed
+    let values = [2, 4]
+    for i, item in values {
+        total += item
+        let seed = total + i
+        observe(seed)
+    }
+    observe(total)
+    total
+}
+fn main() -> i64 = sum(36) - 42
+`)
+    silent(ctx, [ctx.compiler, "build", "-O0", "-g", src, "-o", path])
+    let log = inspect(ctx, path, `break observe
+run
+up
+printf "first %ld %ld %ld %ld %ld\n", original, i, item, seed, total
+continue
+up
+printf "next %ld %ld %ld %ld\n", i, item, seed, total
+continue
+up
+printf "outer %ld %ld %ld\n", seed, total, values[1]
+continue
+`)
+    expect(contains(log, "first 36 0 2 38 38\n"))
+    expect(contains(log, "next 1 4 43 42\n"))
+    expect(contains(log, "outer 36 42 4\n"))
+}
+
+// Break only in the selected match arm and inspect its payload after dispatch.
+pub fn test_match_arm(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/tree")
+    silent(ctx, [ctx.compiler, "build", "-O0", "-g", "examples/tree.jhp", "-o", path])
+    let log = inspect(ctx, path, `break tree.jhp:9
+run
+printf "add %ld %ld\n", x->Lit.arg0, y->Lit.arg0
+up
+printf "mul %ld\n", y->Lit.arg0
+up
+printf "values %ld %ld %ld\n", five.Lit.arg0, two.Lit.arg0, six.Lit.arg0
+continue
+`)
+    expect(contains(log, "add 5 2\n"))
+    expect(contains(log, "mul 6\n"))
+    expect(contains(log, "values 5 2 6\n"))
+}
+
+// C loop declarations and block-local shadowing end at the closing brace.
+pub fn test_c_locals(ctx: *Context) {
+    let src = format(ctx.mem, f"{ctx.tmp}/program.c")
+    let path = format(ctx.mem, f"{ctx.tmp}/program")
+    write(ctx, src, `int mark(int value) { return value; }
+int demo(int n) {
+    int value = n + 2;
+    for (int i = 0; i < 1; ++i) {
+        int value = n + i;
+        mark(value);
+    }
+    return mark(value);
+}
+int main(void) { return demo(40) - 42; }
+`)
+    silent(ctx, [ctx.compiler, "cc", "-O0", "-g", src, "-o", path])
+    let log = inspect(ctx, path, `break mark
+run
+up
+printf "inside %d %d\n", i, value
+continue
+up
+printf "outside %d\n", value
+continue
+`)
+    expect(contains(log, "inside 0 40\n"))
+    expect(contains(log, "outside 42\n"))
 }
