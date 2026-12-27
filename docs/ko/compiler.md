@@ -384,6 +384,17 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 요청한 뒤 반환된 항목을 `callHierarchy/incomingCalls`나
 `callHierarchy/outgoingCalls`에 전달합니다.
 
+편집기에서 **의미 기반 구문 강조(semantic highlighting)**를 켜 보세요.
+`println(f"점수 {score}")`에서 `score`는 문자열 안에서도 변수 색으로 표시됩니다.
+테마에 따라 읽기 전용인 `let score = 42`와 값을 바꿀 수 있는 `var score = 42`의
+색이 다를 수 있습니다. 이름이 같은 매개변수와 필드도 구별할 수 있습니다.
+
+서버는 `textDocument/semanticTokens/full`과 `textDocument/semanticTokens/range`를
+지원하며, 초기화할 때 선택한 인코딩으로 상대 위치를 계산합니다. 여러 줄에 걸친
+주석과 백틱 문자열은 빈 줄을 건너뛰고 한 줄씩 나누어 표시합니다. 저장하지 않은
+변경 사항과 가져온 모듈의 이름도 반영합니다. 검사에 실패해도 완성된 리터럴과
+주석, 예약어, 오류가 나기 전에 확인한 이름은 강조할 수 있습니다.
+
 밑줄이 그어진 `scroe`에 커서를 놓고 편집기에서 **빠른 수정**을 열어 `score`로
 바꿔 보세요. `.jhp` 파일에서는 증명에 쓰인 이름의 오타나 스칼라 값을 비교할 때 쓴
 `=`도 고칠 수 있습니다. `let`으로 선언한 값을 바꾸려다 오류가 나면 선언의 `let`을

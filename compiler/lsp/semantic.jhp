@@ -1,0 +1,336 @@
+// Keep internal roles separate from the client-specific legend. Entries
+// in the legend are one-based so zero can represent an unsupported type.
+const SEM_NAMESPACE = 1
+const SEM_TYPE = 2
+const SEM_STRUCT = 3
+const SEM_ENUM = 4
+const SEM_INTERFACE = 5
+const SEM_PARAMETER = 6
+const SEM_VARIABLE = 7
+const SEM_PROPERTY = 8
+const SEM_MEMBER = 9
+const SEM_FUNCTION = 10
+const SEM_KEYWORD = 11
+const SEM_STRING = 12
+const SEM_NUMBER = 13
+const SEM_COMMENT = 14
+const SEM_OPERATOR = 15
+const MAX_HIGHLIGHTS = 262144
+
+struct Legend {
+    types: [16]i64, declaration: i64, readonly: i64, library: i64, enabled: bool
+}
+
+fn accepts_token(list: *json.Value, name: *u8) -> bool {
+    if list == null { return true }
+    if list.kind != json.ARRAY { return false }
+    var entry = list.first
+    while entry != null {
+        let value = json.text(entry)
+        if value != null && equal(value, name) { return true }
+        entry = entry.next
+    }
+    false
+}
+
+fn token_modifier(b: *Buffer, list: *json.Value, name: *u8, next: *i64) -> i64 {
+    if !accepts_token(list, name) { return 0 }
+    if *next != 1 { push(b, 44) }
+    json.quote(b, name)
+    let flag = *next
+    *next = flag << 1
+    flag
+}
+
+fn token_capabilities(b: *Buffer, legend: *Legend, client: *json.Value) {
+    if !accepts_token(json.field(client, "formats"), "relative") { return }
+    let names: [16]*u8 = ["namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property",
+        "enumMember", "function", "keyword", "string", "number", "comment", "operator", null]
+    let types = json.field(client, "tokenTypes")
+    let modifiers = json.field(client, "tokenModifiers")
+    let start = b.len
+    append_string(b, ",\"semanticTokensProvider\":{\"full\":true,\"range\":true,\"legend\":{\"tokenTypes\":[")
+    var i = 0
+    var count = 0
+    while names[i] != null {
+        let name = names[i]
+        i += 1
+        if !accepts_token(types, name) { continue }
+        if count > 0 { push(b, 44) }
+        json.quote(b, name)
+        count += 1
+        legend.types[i] = count
+    }
+    if count == 0 { b.len = start; return }
+    legend.enabled = true
+    append_string(b, "],\"tokenModifiers\":[")
+    var flag = 1
+    legend.declaration = token_modifier(b, modifiers, "declaration", &flag)
+    legend.readonly = token_modifier(b, modifiers, "readonly", &flag)
+    legend.library = token_modifier(b, modifiers, "defaultLibrary", &flag)
+    append_string(b, "]}}")
+}
+
+// Validate the worker's output once. A normal lexer error leaves an
+// ordered prefix followed by a diagnostic outside the cached stream.
+fn lexeme_prefix(result: *process.Result, size: i64) -> i64 {
+    if !result.started || result.timed_out || result.error != 0 || result.signal != 0 { return -1 }
+    var r = facts.reader(result.stdout.data, result.stdout.len)
+    var token = zeroed(facts.Record)
+    var next = 0
+    while r.pos < r.size {
+        let before = r.pos
+        if !facts.next(&r, &token) { return -1 }
+        if token.tag == facts.DIAGNOSTIC && result.code == 1 && r.pos == r.size { return before }
+        let start = token.site.start
+        if token.tag < facts.LEX_NAME || token.tag > facts.LEX_OPERATOR || token.site.size == 0 ||
+            start < next || start + token.site.size > size { return -1 }
+        next = start + token.site.size
+    }
+    if r.failed || result.code != 0 { return -1 }
+    r.size
+}
+
+// Text belongs to the document, resolution to its graph. A changed import
+// can change a token's role without changing its spelling or byte range.
+fn load_lexemes(w: *Server, d: *Document) -> bool {
+    if d.lexemes != null { return true }
+    let a = arena()
+    var args = [w.executable, "--lsp-lex", null]
+    var cmd = process.command(&args[0], w.env)
+    cmd.timeout_ms = 3000
+    var result = process.capture(a, &cmd, d.text.data, d.text.size, facts.LEX_LIMIT)
+    d.lexeme_size = lexeme_prefix(&result, d.text.size)
+    if d.lexeme_size >= 0 { d.lexemes = substring(d.mem, result.stdout.data, d.lexeme_size) }
+    release(a)
+    d.lexemes != null
+}
+
+struct Role { kind: i64, modifiers: i64 }
+
+struct Highlights {
+    roles: *map.Map(i64, Role)
+    legend: *Legend, start: i64, end: i64, first_name: i64, overflow: bool
+    sources: *SourceCopy
+}
+
+fn role_at(h: *Highlights, at: i64) -> Role {
+    value_or(map.get(h.roles, at), zeroed(Role))
+}
+
+fn record_role(h: *Highlights, at: i64, kind: i64, modifiers: i64) {
+    if at < h.first_name || at >= h.end || h.overflow { return }
+    let old = role_at(h, at)
+    if old.kind == 0 && h.roles.count >= MAX_HIGHLIGHTS { h.overflow = true; return }
+    var role = Role { kind: kind, modifiers: modifiers }
+    if old.kind == kind {
+        // An import alias is both a local declaration and a reference.
+        role.modifiers = (old.modifiers & modifiers) | ((old.modifiers | modifiers) & h.legend.declaration)
+    } else if old.kind != 0 {
+        // Shorthand Point { x } refers to both the value and the field.
+        if kind == SEM_PROPERTY && (old.kind == SEM_VARIABLE || old.kind == SEM_PARAMETER) { return }
+        if old.kind != SEM_PROPERTY || (kind != SEM_VARIABLE && kind != SEM_PARAMETER) {
+            role.kind = -1
+        }
+    }
+    map.put(h.roles, at, role);
+}
+
+fn declaration_role(h: *Highlights, at: i64, f: *File, r: *facts.Record, declaration: bool) {
+    let legend = h.legend
+    var flags = if declaration { legend.declaration } else { 0 }
+    var kind = 0
+    if r.kind == facts.MODULE { kind = SEM_NAMESPACE }
+    else if r.kind == facts.STRUCT { kind = SEM_STRUCT }
+    else if r.kind == facts.ENUM { kind = SEM_ENUM }
+    else if r.kind == facts.INTERFACE { kind = SEM_INTERFACE }
+    else if r.kind == facts.FIELD { kind = SEM_PROPERTY }
+    else if r.kind == facts.MEMBER { kind = SEM_MEMBER }
+    else if r.kind == facts.FUNCTION { kind = SEM_FUNCTION }
+    else if r.kind == facts.PARAMETER || (r.kind == facts.VARIABLE && f.arguments != null &&
+        value_or(map.get(f.arguments, r.site.start), false)) {
+        kind = SEM_PARAMETER
+        flags = flags | legend.readonly
+    } else if r.kind == facts.CONSTANT || r.kind == facts.VARIABLE {
+        kind = SEM_VARIABLE
+        if r.kind == facts.CONSTANT || has_prefix(r.detail, "let ") { flags = flags | legend.readonly }
+    }
+    if kind != 0 { record_role(h, at, kind, flags) }
+}
+
+fn checked_roles(h: *Highlights, f: *File) {
+    var entry = f.first
+    while entry != null {
+        let r = &entry.record
+        declaration_role(h, r.site.start, f, r, true)
+        entry = entry.next
+    }
+    var link = f.directives
+    while link != null {
+        record_role(h, link.site.start, SEM_NAMESPACE, 0)
+        link = link.next
+    }
+    entry = f.imports
+    while entry != null {
+        let r = &entry.record
+        entry = entry.next
+        if r.detail[0] != 0 {
+            record_role(h, r.site.start, SEM_NAMESPACE, h.legend.declaration)
+        } else {
+            let dest = f.graph.files[r.target.file]
+            let target = declaration(dest, r.target.start)
+            if target != null && !equal(r.name, target.name) {
+                declaration_role(h, r.site.start, dest, target, true)
+            }
+        }
+    }
+    link = f.refs
+    while link != null {
+        let at = link.site.start
+        let target = link.target
+        link = link.next
+        if at < h.first_name || at >= h.end { continue }
+        let dest = f.graph.files[target.file]
+        let decl = declaration(dest, target.start)
+        if decl != null { declaration_role(h, at, dest, decl, false) }
+        else if reference_at(dest.directives, target.start) != null { record_role(h, at, SEM_NAMESPACE, 0) }
+    }
+    entry = f.builtins
+    while entry != null {
+        let r = &entry.record
+        if r.kind == facts.FUNCTION { record_role(h, r.site.start, SEM_FUNCTION, h.legend.library) }
+        entry = entry.next
+    }
+}
+
+fn lexical_role(h: *Highlights, token: *facts.Record) -> Role {
+    var role = zeroed(Role)
+    let tag = token.tag
+    if tag == facts.LEX_NUMBER { role.kind = SEM_NUMBER }
+    else if tag == facts.LEX_STRING { role.kind = SEM_STRING }
+    else if tag == facts.LEX_COMMENT { role.kind = SEM_COMMENT }
+    else if tag == facts.LEX_OPERATOR { role.kind = SEM_OPERATOR }
+    else {
+        let at = token.site.start
+        role = role_at(h, at)
+        if role.kind != 0 { return role }
+        if tag == facts.LEX_KEYWORD { role.kind = SEM_KEYWORD }
+        if tag == facts.LEX_TYPE { role.kind = SEM_TYPE; role.modifiers = h.legend.library }
+        if tag == facts.LEX_PRIMITIVE { role.kind = SEM_FUNCTION; role.modifiers = h.legend.library }
+        // Built-in sequence length is stored with receiver details.
+        var source = h.sources
+        while tag == facts.LEX_NAME && source != null {
+            let f = source.file
+            source = source.next
+            if f.details == null { continue }
+            var e = value_or(map.get(f.details, at), null)
+            while e != null {
+                if e.record.tag == facts.BUILTIN && e.record.site.start == at {
+                    role.kind = SEM_PROPERTY
+                    role.modifiers = h.legend.library | h.legend.readonly
+                    return role
+                }
+                e = e.next
+            }
+        }
+    }
+    role
+}
+
+struct TokenWriter {
+    output: *Buffer, text: *wire.Text, encoding: wire.Encoding, cursor: wire.PositionCursor
+    line: i64, column: i64, count: i64
+}
+
+// LSP positions are relative to the previous token's start, including
+// the first token of a range, which is relative to document position 0:0.
+fn send_token(out: *TokenWriter, line: i64, start: i64, end: i64, kind: i64, flags: i64) -> bool {
+    let b = out.output
+    if out.count >= MAX_HIGHLIGHTS || b.len > 0x800000 { return false }
+    let column = wire.next_column(out.text, line, start, out.encoding, &out.cursor)
+    let stop = wire.next_column(out.text, line, end, out.encoding, &out.cursor)
+    if out.count != 0 { push(b, 44) }
+    append_int(b, line - out.line)
+    push(b, 44)
+    append_int(b, if line == out.line { column - out.column } else { column })
+    push(b, 44)
+    append_int(b, stop - column)
+    push(b, 44)
+    append_int(b, kind - 1)
+    push(b, 44)
+    append_int(b, flags)
+    out.line = line
+    out.column = column
+    out.count += 1
+    true
+}
+
+// Never include a line break in a token. Return whole token segments
+// intersecting the requested half-open viewport, in source order.
+fn send_lexeme(h: *Highlights, out: *TokenWriter, token: *facts.Record) -> bool {
+    let role = lexical_role(h, token)
+    if role.kind <= 0 { return true }
+    let kind = h.legend.types[role.kind]
+    if kind == 0 { return true }
+    let text = out.text
+    var start = token.site.start
+    let finish = start + token.site.size
+    var line = wire.line_at(text, if h.start > start { h.start } else { start })
+    if start < text.lines[line] { start = text.lines[line] }
+    while start < finish && start < h.end {
+        let last = wire.line_end(text, line)
+        let end = if last < finish { last } else { finish }
+        if start < end && end > h.start && !send_token(out, line, start, end, kind, role.modifiers) { return false }
+        line += 1
+        if line >= text.count { break }
+        start = text.lines[line]
+    }
+    true
+}
+
+fn semantic_tokens(w: *Server, b: *Buffer, d: *Document, params: *json.Value, viewport: bool) -> i64 {
+    if !w.legend.enabled { return -32601 }
+    var h = zeroed(Highlights)
+    h.legend = &w.legend
+    h.end = d.text.size
+    if viewport {
+        let range = json.field(params, "range")
+        h.start = wire.offset(&d.text, json.field(range, "start"), w.encoding)
+        h.end = wire.end_offset(&d.text, json.field(range, "end"), w.encoding)
+        if h.start < 0 || h.end < h.start { return -32602 }
+    }
+    if h.start == h.end { append_string(b, "{\"data\":[]}"); return 0 }
+    if !load_lexemes(w, d) { return -32803 }
+    // Include a checked name when the viewport starts inside it.
+    h.first_name = word_start(d.text.data, h.start)
+    h.roles = map.new(i64, Role, b.arena, hash_offset, same_offset)
+    if d.graph.root != null {
+        if d.graph.complete {
+            h.sources = checked_copies(b.arena, w, d.path)
+            if h.sources.file == null { h.sources = null }
+        } else {
+            h.sources = alloc_one(SourceCopy, b.arena)
+            h.sources.file = d.graph.root
+        }
+    }
+    var source = h.sources
+    while source != null {
+        checked_roles(&h, source.file)
+        if h.overflow { return -32803 }
+        source = source.next
+    }
+    var out = zeroed(TokenWriter)
+    out.output = b
+    out.text = &d.text
+    out.encoding = w.encoding
+    var r = facts.lexeme_reader(d.lexemes, d.lexeme_size, h.start)
+    var token = zeroed(facts.Record)
+    append_string(b, "{\"data\":[")
+    while facts.next(&r, &token) {
+        if token.site.start >= h.end { break }
+        if !send_lexeme(&h, &out, &token) { return -32803 }
+    }
+    if r.failed { return -32803 }
+    append_string(b, "]}")
+    0
+}

@@ -7,6 +7,7 @@ const MAX_TEXT = 33554432
 struct Server {
     env: **u8, executable: *u8
     phase: i64, encoding: wire.Encoding, hierarchical: bool, related: bool, versioned_edits: bool, failed: bool
+    legend: Legend
     documents: [128]Document, count: i64, total: i64
 }
 
@@ -15,6 +16,7 @@ struct Server {
 struct Document {
     mem: *Arena, path: *u8, uri: *u8, text: wire.Text, version: i64
     graph: *Graph, dirty: bool, fragment: bool
+    lexemes: *u8, lexeme_size: i64
 }
 
 struct Graph {
@@ -32,6 +34,7 @@ struct File {
     details: *map.Map(i64, *Entry)
     types: *map.Map(i64, *facts.Span)
     calls: *Call
+    arguments: *map.Map(i64, bool)
 }
 
 fn hash_offset(pos: i64) -> i64 { pos }
@@ -106,6 +109,35 @@ fn find_file(g: *Graph, path: *u8) -> *File {
 fn same_snapshot(f: *File, other: *File) -> bool {
     f == other || (other != null && f.text.size == other.text.size &&
         equal_bytes(f.text.data, other.text.data, f.text.size))
+}
+
+// Keep matching complete checks of one source. Generic bodies may be
+// checked only in an importer. A missing or inconsistent snapshot has
+// no canonical file, so callers must check the first file before use.
+struct SourceCopy { file: *File, next: *SourceCopy }
+
+fn checked_copies(a: *Arena, w: *Server, name: *u8) -> *SourceCopy {
+    let first = alloc_one(SourceCopy, a)
+    let d = find_doc(w, name)
+    if d != null {
+        if d.graph == null || !d.graph.complete { return first }
+        first.file = d.graph.root
+    }
+    var i = 0
+    while i < w.count {
+        let g = w.documents[i].graph
+        i += 1
+        if g == null || !g.complete || (d != null && d.graph == g) { continue }
+        let f = find_file(g, name)
+        if f == null { continue }
+        if first.file == null { first.file = f; continue }
+        if !same_snapshot(first.file, f) { first.file = null; break }
+        let copy = alloc_one(SourceCopy, a)
+        copy.file = f
+        copy.next = first.next
+        first.next = copy
+    }
+    first
 }
 
 fn valid(g: *Graph, s: facts.Span) -> bool {
@@ -240,6 +272,11 @@ fn add_record(g: *Graph, rec: *facts.Record, stderr: *Buffer) -> bool {
     if rec.tag == facts.DECLARATION {
         if s.size == 0 || s.size != length(rec.name) || !equal_bytes(f.text.data + s.start, rec.name, s.size) {
             return false
+        }
+        if rec.kind == facts.ARGUMENT {
+            if f.arguments == null { f.arguments = map.new(i64, bool, a, hash_offset, same_offset) }
+            map.put(f.arguments, s.start, true)
+            rec.kind = facts.VARIABLE
         }
         // A specialization supplies real types and references for a
         // template parameter. Keep the original bounds of its body.
@@ -528,6 +565,8 @@ fn replace(w: *Server, d: *Document, uri: *u8, path: *u8, version: i64, data: *u
     d.path = substring(a, path, length(path))
     d.mem = a
     d.text = wire.source(a, substring(a, data, size), size)
+    d.lexemes = null
+    d.lexeme_size = 0
     d.version = version
     invalidate(w, d.path, old == null)
     if old != null { release(old) }

@@ -388,6 +388,18 @@ Clients send `textDocument/prepareCallHierarchy` on a declaration or call,
 then pass the returned item to `callHierarchy/incomingCalls` or
 `callHierarchy/outgoingCalls`.
 
+Enable **semantic highlighting** in the editor. In `println(f"Score {score}")`,
+`score` keeps its variable color inside the string. A theme can distinguish
+read-only bindings such as `let score = 42` from a mutable `var score = 42`.
+It can also distinguish a parameter from a field with the same name.
+
+The server supports `textDocument/semanticTokens/full` and
+`textDocument/semanticTokens/range` with relative positions in the negotiated
+encoding. It splits multiline comments and raw strings into one token per
+nonempty line. Requests use the current buffer and checked names from its
+imports. If a check fails, the server still highlights complete literals,
+comments, reserved words and names resolved before the error.
+
 Place the cursor on an underlined `scroe` and open **Quick Fix** in your
 editor to change it to `score`. For `.jhp` files this also works on names
 in proofs, `=` in scalar comparisons and writes to a `let` binding. The
