@@ -233,6 +233,7 @@ jihoop remove release
 | Command | Effect |
 | --- | --- |
 | `jihoop deps [list]` | Show direct aliases, source locations and Git pins without fetching. |
+| `jihoop deps --cache` | Compare the Git pins in the lock with cached checkouts, including transitive pins. |
 | `jihoop add NAME` | Expand a [catalog package](tools.md) to its Git URL and `main` branch and lock the commit. |
 | `jihoop add NAME path DIR` | Add a directory of source files. |
 | `jihoop add NAME git URL [tag TAG]` | Add and fetch a Git dependency. The other selectors above work too. |
@@ -246,6 +247,32 @@ For example, if you declared `math`, `jihoop path maht` can suggest
 `math`. Jihoop checks only direct aliases and skips ambiguous matches.
 Even `jihoop remove maht` stops without editing the project. For a catalog
 name, `jihoop add libmtah` suggests the full command `jihoop add libmath`.
+
+### Inspect the cache offline
+
+Run `jihoop deps --cache` to see which recorded checkouts are missing
+before an offline build. It works without Git and leaves the project and
+cache untouched. It prints one tab-separated row per pin in lock order.
+The columns are status, dependency path (for example `widget/math`), full
+commit ID and source location. You can see the pins below `widget` even
+when its own checkout is missing.
+
+| Status | Meaning |
+| --- | --- |
+| `cached` | The checkout directory has a detached Git HEAD matching the pin. |
+| `missing` | There is no checkout directory at the expected path. |
+| `invalid` | The path or HEAD is unreadable, has the wrong type or does not match the pin. |
+
+The command returns status 1 for missing or invalid checkouts. It also
+fails and reports missing or stale direct Git pins and removed root aliases
+on standard error, even if all recorded commits are cached. With no
+dependencies and no pins, it prints nothing and succeeds. A missing
+`jihoop.lock` is an error for a direct Git dependency. With only direct
+path dependencies, it prints a note and succeeds.
+
+The inventory trusts working tree contents and skips nested manifests.
+Use `jihoop fetch --locked --offline` to check the entire graph against
+the lock, including dependencies of local directories.
 
 ### Check a lock in CI
 

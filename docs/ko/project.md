@@ -57,7 +57,9 @@ pub fn dependencies() = [
 `jihoop deps`는 프로젝트 코드 실행, 캐시 생성, 원격 접속 없이 선언과 잠금
 파일만 읽습니다. 각 줄에 별칭과 위치를 탭으로 구분해 출력합니다. Git
 의존성은 요청과 일치하는 잠긴 커밋이 있으면 그 ID를, 없으면 `unlocked`를
-함께 표시합니다. 의존성을 받기 전에도 `jihoop check --lib project.jhp`로
+함께 표시합니다. [`jihoop deps --cache`](packages.md#오프라인에서-캐시-확인하기)로
+간접 의존성까지 잠금 파일의 커밋과 캐시의 Git HEAD를 비교할 수 있습니다.
+의존성을 받기 전에도 `jihoop check --lib project.jhp`로
 선언이 `std.package`의 타입과 맞는지 확인할 수 있습니다.
 
 지원하는 Git 저장소라면 어느 호스팅 서비스를 이용하든 같은 `git` 생성자를

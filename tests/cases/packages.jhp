@@ -1,6 +1,6 @@
 import "../../testing/fixtures.jhp" *
 import "../../testing/driver.jhp" { isolated }
-import "../../testing/cli.jhp" { absent, failure, success, stdout, invoke, rename }
+import "../../testing/cli.jhp" { absent, failure, success, stdout, invoke, rename, expect_output }
 import "../../testing/packages.jhp" { git, commit, manifest, repository, git_path }
 import std.task { entries }
 import std.build { mkdir }
@@ -255,6 +255,94 @@ pub fn test_offline_reasons(ctx: *Context) {
     replace_file(ctx, "jihoop.lock", replace(mem, pins, "\"math\"", "\"widget/math\""))
     failure(&child, ["run", "--offline"], 1, "widget/math needs checkout ")
     absent(ctx, ".jihoop")
+}
+
+// Inspect every recorded checkout even when parents are absent, with no Git or manifest traversal.
+pub fn test_cache_markers(ctx: *Context) {
+    let mem = ctx.mem
+    var child = no_tools(ctx)
+    cd(ctx, ctx.tmp)
+    let ui = repeat(mem, "a", 40)
+    let math = repeat(mem, "b", 64)
+    let url: str = "https://example.invalid/ui"
+    let lib: str = "file:///path with spaces"
+    let declared = manifest(ctx, `git("ui", "https://example.invalid/ui", head()), path("client", "absent")`)
+    write(ctx, "project.jhp", declared)
+    let first = format(mem, f"pin \"ui\" git \"{url}\" commit \"{ui}\"\r\n")
+    let nested = format(mem, f"pin \"ui/math\" git \"{lib}\" commit \"{math}\"\r\n")
+    let shared = replace(mem, nested, "ui/math", "client/math")
+    let lock = format(mem, f"// preserve\r\nlock 1\r\n{first}{nested}{shared}")
+    write(ctx, "jihoop.lock", lock)
+    let cache: [2]str = ["deps", "--cache"]
+    let one = format(mem, f"\tui\t{ui}\t{url}\n")
+    let two = format(mem, f"\tui/math\t{math}\t{lib}\n")
+    let three = replace(mem, two, "ui/math", "client/math")
+    expect_output(&child, cache, 1, format(mem, f"missing{one}missing{two}missing{three}"), "")
+    absent(ctx, ".jihoop")
+
+    let dir = format(mem, f".jihoop/deps/{math}/.git")
+    let head = format(mem, f"{dir}/HEAD")
+    mkdir(ctx, dir)
+    write(ctx, head, "ref: refs/heads/main\n")
+    let invalid = format(mem, f"missing{one}invalid{two}invalid{three}")
+    expect_output(&child, cache, 1, invalid, "")
+    replace_file(ctx, head, format(mem, f"{ui}\n"))
+    expect_output(&child, cache, 1, invalid, "")
+    replace_file(ctx, head, format(mem, f"{math}\n"))
+    expect_output(&child, cache, 1, format(mem, f"missing{one}cached{two}cached{three}"), "")
+    let parent = format(mem, f".jihoop/deps/{ui}")
+    write(ctx, parent, "wrong file type")
+    expect_output(&child, cache, 1, format(mem, f"invalid{one}cached{two}cached{three}"), "")
+    rename(ctx, parent, "saved")
+    mkdir(ctx, format(mem, f"{parent}/.git"))
+    write(ctx, format(mem, f"{parent}/.git/HEAD"), format(mem, f"{ui}\n"))
+    write(ctx, format(mem, f"{parent}/project.jhp"), "import std.package *\ninvalid")
+    success(&child, cache, format(mem, f"cached{one}cached{two}cached{three}"))
+    success(&child, ["deps", "list"], format(mem, f"ui\t{url}\t{ui}\nclient\tabsent\n"))
+    expect_equal(read(ctx, "project.jhp"), declared)
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    absent(ctx, "absent")
+}
+
+// A missing or stale direct lock cannot pass as an empty cache inventory.
+pub fn test_cache_lock(ctx: *Context) {
+    let mem = ctx.mem
+    var child = no_tools(ctx)
+    cd(ctx, ctx.tmp)
+    let cache: [2]str = ["deps", "--cache"]
+    write(ctx, "project.jhp", manifest(ctx, ""))
+    success(&child, cache, "")
+    failure(&child, ["deps", "--cache", "list"], 2, "jihoop deps")
+    expect(contains(stdout(&child, ["help", "deps"]), "--cache"))
+    expect(contains(stdout(&child, ["help", "--ko", "deps"]), "--cache"))
+    let local = manifest(ctx, `path("ui", "absent")`)
+    replace_file(ctx, "project.jhp", local)
+    let paths = invoke(&child, cache)
+    expect_equal(paths.code, 0)
+    expect_equal(paths.stdout, "")
+    expect(contains(paths.stderr, "no jihoop.lock"))
+    replace_file(ctx, "project.jhp", manifest(ctx, `git("ui", "file:///ui", branch("main"))`))
+    failure(&child, cache, 1, "jihoop.lock is missing")
+    absent(ctx, "jihoop.lock")
+    write(ctx, "jihoop.lock", "lock 1\n")
+    failure(&child, cache, 1, "no matching pin for ui")
+    absent(ctx, ".jihoop")
+    let id = repeat(mem, "a", 40)
+    let dir = format(mem, f".jihoop/deps/{id}/.git")
+    mkdir(ctx, dir)
+    write(ctx, format(mem, f"{dir}/HEAD"), format(mem, f"{id}\n"))
+    let old = format(mem, f"lock 1\npin \"ui\" git \"file:///ui\" branch \"old\" commit \"{id}\"\n")
+    replace_file(ctx, "jihoop.lock", old)
+    let line = format(mem, f"cached\tui\t{id}\tfile:///ui\n")
+    expect_output(&child, cache, 1, line, "jihoop: jihoop.lock has no matching pin for ui\n")
+    success(&child, ["deps"], "ui\tfile:///ui\tunlocked\n")
+    replace_file(ctx, "project.jhp", local)
+    expect_output(&child, cache, 1, line, "jihoop: jihoop.lock has an unused pin for ui\n")
+    replace_file(ctx, "jihoop.lock", replace(mem, old, "\"ui\"", "\"gone/child\""))
+    let orphan = invoke(&child, cache)
+    expect_equal(orphan.code, 1)
+    expect(contains(orphan.stderr, "unused pin for gone/child"))
+    expect_equal(read(ctx, format(mem, f"{dir}/HEAD")), format(mem, f"{id}\n"))
 }
 
 // Fetch locked local commits and update one pin without changing sources.
