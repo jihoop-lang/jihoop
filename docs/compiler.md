@@ -322,6 +322,17 @@ The server checks libraries without requiring `main` and retries private
 For native projects embedding a `jihoop` source dependency, the server
 uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 
+In [the reader example](../examples/modules/reader.jhp), place the cursor
+on `a` in `Counting.sum(&a)` and choose **Go to Type Definition**. This opens
+`Counter.Cursor`. Try `b` in `Fixed.sum(&b)` to find `Repeat.Cursor`.
+**Go to Definition** takes you to the variable itself.
+
+The `textDocument/typeDefinition` request follows a binding, parameter,
+field or call result to its record, union or sum type, including through
+pointers and import aliases. For a generic value, the server follows the
+declaration shared by the checked calls. It returns no location for
+built-in types, unresolved values or calls that disagree on the declaration.
+
 Place the cursor on an underlined `scroe` and open **Quick Fix** in your
 editor to change it to `score`. For `.jhp` files this also works on names
 in proofs, `=` in scalar comparisons and writes to a `let` binding. The

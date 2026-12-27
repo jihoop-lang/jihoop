@@ -317,6 +317,18 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 `jihoop` 소스에 의존하는 네이티브 프로젝트는 해당 도구 모음의 라이브러리를
 사용합니다. `JIHOOP_LIB`를 직접 지정했다면 그 경로가 우선합니다.
 
+[Reader 예제](../../examples/modules/reader.jhp)에서 `Counting.sum(&a)`의
+`a`에 커서를 놓고 **타입 정의로 이동(Go to Type Definition)**을 선택하면
+`Counter.Cursor` 선언으로 이동합니다. `Fixed.sum(&b)`의 `b`에서는
+`Repeat.Cursor` 선언으로 이동합니다. **정의로 이동**을 선택하면 변수
+자체를 선언한 곳이 열립니다.
+
+`textDocument/typeDefinition` 요청으로 변수, 상수, 매개변수, 필드와 함수
+호출 결과의 레코드, 유니온 또는 합 타입 선언을 찾을 수 있습니다. 포인터가
+가리키는 타입과 별칭으로 가져온 타입도 찾습니다. 제네릭 함수에서는 검사한
+호출들이 공통으로 가리키는 선언을 보여 줍니다. 내장 타입이거나 타입을 아직
+알 수 없거나 호출마다 선언이 다르면 이동할 위치를 반환하지 않습니다.
+
 밑줄이 그어진 `scroe`에 커서를 놓고 편집기에서 **빠른 수정**을 열어 `score`로
 바꿔 보세요. `.jhp` 파일에서는 증명에 쓰인 이름의 오타나 스칼라 값을 비교할 때 쓴
 `=`도 고칠 수 있습니다. `let`으로 선언한 값을 바꾸려다 오류가 나면 선언의 `let`을

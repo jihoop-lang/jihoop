@@ -192,6 +192,94 @@ fn location(b: *Buffer, w: *Server, f: *File, s: facts.Span) {
     push(b, 125)
 }
 
+fn declared_type(g: *Graph, r: *facts.Record, owner: *facts.Span) -> bool {
+    if r == null { return false }
+    if r.kind == facts.STRUCT || r.kind == facts.ENUM { *owner = r.site; return true }
+    if r.kind == facts.VARIABLE || r.kind == facts.MEMBER || (r.kind == facts.PARAMETER && r.target.file != 0) {
+        *owner = r.target
+        return true
+    }
+    if r.kind == facts.CONSTANT {
+        let entry = type_at(g.files[r.site.file], r.site.start)
+        if entry != null { *owner = *entry }
+        return true
+    }
+    false
+}
+
+// Missing information is different from a checked scalar, which rules
+// out a named destination even if another caller supplied one.
+fn checked_type(f: *File, start: i64, owner: *facts.Span) -> bool {
+    // A built-in .len can share the same token with a user field even
+    // within one graph. It always returns i64.
+    if f.details != null {
+        var e = value_or(map.get(f.details, start), null)
+        while e != null {
+            if e.record.tag == facts.BUILTIN { return true }
+            e = e.next
+        }
+    }
+    if builtin_at(f, start) != null { return true }
+    let result = type_at(f, start)
+    if result != null { *owner = *result; return true }
+    let g = f.graph
+    let decl = declaration(f, start)
+    if decl != null { return declared_type(g, decl, owner) }
+    // R.Cursor in a module template can refer to several declarations
+    // in a single graph. Compare all the resolved targets at this byte.
+    var found = false
+    var ref = f.refs
+    while ref != null {
+        let link = ref
+        ref = ref.next
+        if link.site.start != start { continue }
+        let target = follow(g, link.target)
+        if !valid(g, target) || target.size == 0 { continue }
+        var next = zeroed(facts.Span)
+        if !declared_type(g, declaration(g.files[target.file], target.start), &next) { continue }
+        if found && !same_target(*owner, next) { *owner = zeroed(facts.Span); return true }
+        *owner = next
+        found = true
+    }
+    found
+}
+
+// A generic library can be given a record defined only in its caller.
+// Resolve in each graph's own file table and compare source identities
+// before returning a location, never a type name or a graph-local ID.
+fn type_definition(b: *Buffer, w: *Server, f: *File, at: i64) {
+    if f == null || at > f.text.size { return }
+    let start = word_start(f.text.data, at)
+    if start >= f.text.size || !name_byte(f.text.data[start]) { return }
+    var dest: *File = null
+    var span = zeroed(facts.Span)
+    let limit = if f.graph.complete { w.count } else { 0 }
+    var i = 0
+    while i <= limit {
+        let own = i == 0
+        let g = if own { f.graph } else { w.documents[i - 1].graph }
+        i += 1
+        if !own && (g == f.graph || !g.complete) { continue }
+        let source = if own { f } else { find_file(g, f.path) }
+        if !same_snapshot(f, source) { continue }
+        var owner = zeroed(facts.Span)
+        if !checked_type(source, start, &owner) { continue }
+        if !valid(g, owner) { return }
+        let file = g.files[owner.file]
+        let decl = declaration(file, owner.start)
+        if decl == null || (decl.kind != facts.STRUCT && decl.kind != facts.ENUM) { return }
+        if dest != null && (span.start != owner.start || !equal(dest.path, file.path) || !same_snapshot(dest, file)) {
+            return
+        }
+        dest = file
+        span = decl.site
+    }
+    if dest == null { return }
+    let open = find_doc(w, dest.path)
+    if open != null && !same_snapshot(dest, open.graph.root) { return }
+    location(b, w, dest, span)
+}
+
 // The library's own check can leave a generic body untouched. Its open
 // importers can supply checked signatures and lengths for these positions.
 // Look up the byte first, then compare snapshots only for actual hits.
