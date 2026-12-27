@@ -117,6 +117,16 @@ arm, make a writable copy with `var total = count`. In an `if` or `while`
 condition, use `==` to compare scalar values. To test a constructor such
 as `Red`, use `match`.
 
+Try `jihoop run --en -e 'let n = 6; n += 1; println(n)'`. The compiler
+marks `+=`. The hint points you back to `let`. Change it to `var` and
+run again to see `7`.
+
+Use `--ko` or `--en` with `run`, `check`, `build`, `emit-core` or `eval`
+to get a short explanation after common Jihoop diagnostics. The original
+English message and source location stay available. The prompt and
+lessons use their selected language automatically. In the playground,
+choose **Go to error** to select the line in your program.
+
 ## Interactive prompt
 
 Start `jihoop repl --en` and enter these lines one at a time. Only type

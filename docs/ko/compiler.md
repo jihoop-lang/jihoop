@@ -116,6 +116,15 @@ tests/missing.jhp:4:5: error: non-exhaustive match, missing None
 숫자나 불리언을 비교할 때는 `==`를 씁니다. 값이 `Red` 같은 생성자인지
 확인할 때는 `match`를 쓰세요.
 
+`jihoop run --ko -e 'let n = 6; n += 1; println(n)'`을 실행해 보세요.
+`+=`에 오류 표시가 뜨고 `let`을 고치라는 도움말이 나옵니다. `let`을
+`var`로 바꿔 다시 실행하면 `7`이 나옵니다.
+
+`run`, `check`, `build`, `emit-core`, `eval`에서 `--ko`나 `--en`을 쓰면
+자주 나는 오류에 짧은 설명을 덧붙입니다. 영어 오류 메시지와 소스 위치도
+그대로 볼 수 있습니다. 대화형 입력과 실습에서는 선택한 언어로 도움말이
+자동으로 나옵니다. 웹에서 **오류로 이동**을 누르면 해당 줄이 선택됩니다.
+
 ## 대화형 입력
 
 `jihoop repl --ko`를 실행한 뒤 `jihoop>` 뒤의 코드만 한 줄씩 입력하세요.
