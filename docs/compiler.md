@@ -308,6 +308,11 @@ declare or import your own function, the editor shows its signature.
 In a file with top-level statements, completion and navigation use the
 names you wrote. The generated `main` stays out of the symbol list.
 
+In `println(f"total={add(20, 22)}")`, place the cursor before `22` to see
+the second parameter of `add`. Completion and signature help also work
+while you are still writing the expression between braces. Literal text,
+including `{{total}}`, and comments get no identifier completions.
+
 Hover over `MOVES` in `const MOVES = ["turn", "slide"]` to see its
 inferred type `[2]str` beside the original expression. Type `.` after
 text, an array, a slice or a SIMD vector to complete `len`. Hover

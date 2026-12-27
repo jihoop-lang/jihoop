@@ -473,6 +473,94 @@ pub fn test_expression(ctx: *Context) {
     expect_equal(l.text(l.item(l.result(c, 7), 0), "detail"), "fn square(x)")
 }
 
+// Follow calls inside formatted output across literal braces, quoted commas and nested strings.
+pub fn test_interpolation_signatures(ctx: *Context) {
+    let file = l.uri(ctx, "합계.jhp")
+    let head: str = `import std.arena { arena }
+fn add(a: i64, b: i64) -> i64 { a + b }
+fn choose(label: str, first: i64, second: i64) -> i64 { first + second }
+let mem = arena()
+`
+    let line: str = `println(f"{{literal(,}} 합={choose("a,b}", add(1, 2), 39)}")`
+    let nested: str = `println(f"합={format(mem, f"{add(20, 22)}")}")`
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [head, line, "\n", nested], ""))
+    l.query(c, 1, "signatureHelp", file, 4, l.index(line, "2)"))
+    l.query(c, 2, "signatureHelp", file, 4, l.index(line, "39"))
+    l.query(c, 3, "signatureHelp", file, 5, l.index(nested, "22"))
+    l.query(c, 4, "completion", file, 4, l.index(line, "add") + 2)
+    l.run(c)
+    l.counts(c, file, [0])
+    for id in [1, 3] {
+        expect_equal(l.label(c, id), "fn add(a: i64, b: i64) -> i64")
+        expect_equal(l.active(c, id), 1)
+    }
+    expect_equal(l.active(c, 2), 2)
+    expect_equal(l.parameter(c, 2, 2), "second: i64")
+    expect(l.has_label(l.result(c, 4), "add"))
+}
+
+// Recover unfinished interpolation on the same line without publishing synthetic diagnostics.
+pub fn test_interpolation_partial(ctx: *Context) {
+    let file = l.uri(ctx, "draft.jhp")
+    let head: str = "struct Box { width: i64 }\r\nfn make() = zeroed(Box)\r\nfn add(a: i64, b: i64) -> i64 { a + b }\r\n"
+    let call: str = `println(f"합={add(20, `
+    let field: str = `println(f"폭={make().wi`
+    let done: str = `println(f"합={add(20, 22)} 폭={make().width}")`
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [head, call, "\r\n"], ""))
+    l.query(c, 1, "signatureHelp", file, 3, l.scalars(call))
+    l.replace(c, file, 2, join(ctx.mem, [head, field, "\r\n"], ""))
+    l.query(c, 2, "completion", file, 3, l.scalars(field))
+    l.query(c, 3, "definition", file, 3, l.index(field, "make"))
+    l.replace(c, file, 3, join(ctx.mem, [head, done, "\r\n"], ""))
+    l.query(c, 4, "definition", file, 3, l.index(done, "make"))
+    l.run(c)
+    l.counts(c, file, [1, 1, 0])
+    expect_equal(l.label(c, 1), "fn add(a: i64, b: i64) -> i64")
+    expect_equal(l.active(c, 1), 1)
+    l.strings(l.result(c, 2), "label", ["width"])
+    l.replacement(l.field(l.item(l.result(c, 2), 0), "textEdit"), l.span(3, l.index(field, "wi"), l.scalars(field)), "width")
+    expect_equal(l.result(c, 3).kind, json.NIL)
+    l.location(l.result(c, 4), file, l.span(1, 3, 7))
+}
+
+// Keep auto-paired closing quotes and declarations below an unfinished print call.
+pub fn test_interpolation_line(ctx: *Context) {
+    let file = l.uri(ctx, "output.jhp")
+    let head: str = "fn main() {\n    let total = 20\n    println(f\"합={"
+    let after: str = "\n    println(total)\n}\nfn add(a: i64, b: i64) -> i64 { a + b }\n"
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [head, "add(total, }\")", after], ""))
+    l.query(c, 1, "signatureHelp", file, 2, l.scalars("    println(f\"합={add(total, "))
+    l.replace(c, file, 2, join(ctx.mem, [head, "to", after], ""))
+    l.query(c, 2, "completion", file, 2, l.scalars("    println(f\"합={to"))
+    l.run(c)
+    l.counts(c, file, [1, 1])
+    expect_equal(l.label(c, 1), "fn add(a: i64, b: i64) -> i64")
+    expect_equal(l.active(c, 1), 1)
+    expect(l.has_label(l.result(c, 2), "total"))
+}
+
+// Avoid suggesting identifier edits in comments, quoted text and escaped braces.
+pub fn test_completion_text(ctx: *Context) {
+    let file = l.uri(ctx, "text.jhp")
+    let literal: str = `println(f"{{count}} {count}")`
+    let source = join(ctx.mem, ["let count = 42\n// pri\n/* /* nested */ pri */\nprintln(\"pri\")\nprintln(`line\npri`)\n", literal], "")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "completion", file, 1, 6)
+    l.query(c, 2, "completion", file, 2, 19)
+    l.query(c, 3, "completion", file, 3, 12)
+    l.query(c, 4, "completion", file, 5, 3)
+    l.query(c, 5, "completion", file, 6, l.index(literal, "count") + 2)
+    l.query(c, 6, "completion", file, 6, l.index(literal, " {count}") + 4)
+    l.run(c)
+    l.counts(c, file, [0])
+    for id in [1, 2, 3, 4, 5] { expect_equal(l.count(l.result(c, id)), 0) }
+    expect(l.has_label(l.result(c, 6), "count"))
+}
+
 // Keep each concrete nested use and show distinct types inside a shared template.
 pub fn test_nested_signatures(ctx: *Context) {
     let file = l.uri(ctx, "nested.jhp")
