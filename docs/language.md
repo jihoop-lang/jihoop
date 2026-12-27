@@ -391,6 +391,18 @@ and `fn square(n: i64) { n * n }` return the square. The second accepts
 only integer inputs that fit its parameter. A function without inputs
 works the same way, as in `fn answer() { 42 }`.
 
+A declared return type can fill in a missing type in the final call.
+Suppose `count` takes a byte and returns `T`, which defaults to `u8`.
+In `fn size(last: u8) -> i64 { last + 0 |> count }`, the call selects
+`i64`, just as in `return count(last + 0)`. The addition still uses
+the input's byte type.
+
+A call whose value is discarded gets no result type from the block.
+Given `fn blank(comptime T: type = i64) -> T = zeroed(T)`, the two calls
+in `fn amount() -> f32 { blank(); blank() }` select different types.
+The semicolon discards the first result, so that call uses its default
+`i64`. The second supplies the function's result and selects `f32`.
+
 A trailing semicolon discards the last value. If an older procedure ends
 in a call like `write_all(fd, text, size)` and should still return nothing,
 write `write_all(fd, text, size);` or declare `-> ()`. Both `fn(i64)` and
