@@ -334,7 +334,7 @@ module, the editor highlights your call and can link to the failing line.
 - To accept only integers, write `fn square(x: i64) = x * x`.
 - A function can take another function. For example, a typed binding
   `let f: fn(i64) -> i64 = square` chooses the integer version.
-- Write the return type for recursion, as in
+- Write the return type for a recursive calculation, as in
   `fn fact(n) -> i64 = if n < 2 { 1 } else { n * fact(n - 1) }`.
   When two functions call each other, giving one a return type can
   let the compiler infer the other, whichever you call first.
@@ -358,15 +358,18 @@ println(price(0), price(6))
 
 The first call returns `0` immediately. The second reaches the final
 expression and returns `42`. Writing `return count * each` also works.
-A block infers its result when you omit a parameter type or write
-`return` with a value. For example, `fn square(n) { n * n }` and
-`fn answer() { return 42 }` both return numbers for integer inputs.
 
-If all parameter types are written and the block has no value return,
-an omitted result still means `()`. That keeps existing procedures
-and callbacks working. Write `fn square(n: i64) -> i64 { n * n }`
-or `fn square(n: i64) = n * n` to return the final expression in that
-case. A block for `main` still needs `-> i64` to set an exit status.
+Adding an input type leaves that rule alone. Both `fn square(n) { n * n }`
+and `fn square(n: i64) { n * n }` return the square. The second accepts
+only integer inputs that fit its parameter. A function without inputs
+works the same way, as in `fn answer() { 42 }`.
+
+A trailing semicolon discards the last value. If an older procedure ends
+in a call like `write_all(fd, text, size)` and should still return nothing,
+write `write_all(fd, text, size);` or declare `-> ()`. Both `fn(i64)` and
+`fn(i64) -> ()` describe a callback with no result. Give a recursive
+calculation a result type. A recursive procedure can omit `-> ()`.
+A `main` block still needs `-> i64` to set an exit status.
 
 ### Pass a calculation to another function
 
