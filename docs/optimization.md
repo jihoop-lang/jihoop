@@ -164,8 +164,10 @@ Zero and `-1` retain hardware division to preserve possible traps.
   between input and output. A potential forward dependency within the
   vector group uses the scalar path. All vector paths accept unaligned
   starts and preserve a scalar tail.
-- Copies and fills of at least 32 bytes or 32 words can use forward
-  `REP MOVS` or `REP STOS` at the original element width.
+- Copies and fills can use forward `REP MOVS` or `REP STOS` at the original
+  element width. This keeps each element intact even if the two ranges
+  overlap by an odd byte count. The threshold is 64 elements for 2- and
+  4-byte values and 32 elements for 1- and 8-byte values.
 - The Euclidean update `(a, b) = (b, a % b)` can use binary GCD for
   positive inputs. Zero and negative inputs retain signed remainder
   semantics, including the overflow trap.
@@ -204,8 +206,8 @@ bytes use one transfer per required width, from 16 bytes down to one.
 For example, a 19-byte array uses 16, 2 and 1-byte pieces, so the copy
 never reads or overwrites an adjacent byte.
 
-At `-O3` the emitter also recognizes forward loops that copy bytes or
-64-bit words, or fill them with a fixed value. It processes full 32-byte
+At `-O3` the emitter also recognizes forward loops that copy elements
+of 1, 2, 4 or 8 bytes or fill them with a fixed value. It processes full 32-byte
 groups with NEON and uses the original loop for the tail. If the
 destination starts less than 32 bytes ahead of the source, the original
 loop runs from the start so later reads can see earlier stores.
@@ -223,9 +225,9 @@ argument and result words contiguous in memory.
 Frames contain the words that still need memory, including spilled live
 values. A function with no frame leaves the stack pointer untouched.
 
-For counted loops that copy bytes or 64-bit words, the
+For counted loops that copy elements of 1, 2, 4 or 8 bytes, the
 [Wasm backend](../compiler/wasm/transfer.jhp) can use `memory.copy`.
-It uses `memory.fill` for byte fills and constant words made of one
+It uses `memory.fill` for byte fills and constants made of one
 repeated byte. Short runs and forward copies that read earlier stores
 keep the scalar loop. So do ranges that might run past the end of
 linear memory. This preserves any stores before a trap.

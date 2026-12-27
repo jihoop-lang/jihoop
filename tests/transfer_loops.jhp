@@ -1,30 +1,19 @@
 // A forward copy reads each element after all earlier stores. Unlike
 // assignment of an entire array, overlapping copies can repeat a prefix.
-fn copy_bytes(dst: *u8, src: *u8, start: i64, end: i64) -> i64 {
+fn copy(comptime T: type, dst: *T, src: *T, start: i64, end: i64) -> i64 {
     var i = start
     while i < end { dst[i] = src[i]; i += 1 }
     i
 }
 
-fn copy_words(dst: *i64, src: *i64, start: i64, end: i64) -> i64 {
-    var i = start
-    while i < end { dst[i] = src[i]; i += 1 }
-    i
-}
-
-fn fill_bytes(dst: *u8, value: u8, start: i64, end: i64) -> i64 {
+fn fill(comptime T: type, dst: *T, value: T, start: i64, end: i64) -> i64 {
     var i = start
     while i < end { dst[i] = value; i += 1 }
     i
 }
 
-fn fill_words(dst: *i64, value: i64, start: i64, end: i64) -> i64 {
-    var i = start
-    while i < end { dst[i] = value; i += 1 }
-    i
-}
-
-fn check(width: i64, start: i64, n: i64, gap: i64, fill: bool) -> bool {
+fn check(comptime T: type, start: i64, n: i64, gap: i64, paint: bool) -> bool {
+    let width = size_of(T)
     let end = start + n
     let from = 101
     let to = from + gap
@@ -34,24 +23,18 @@ fn check(width: i64, start: i64, n: i64, gap: i64, fill: bool) -> bool {
         data[i] = (17 * i + 51) as u8
         model[i] = data[i]
     }
-    // Model even a misaligned word as eight bytes read before any store.
+    // Read all bytes of a possibly misaligned element before any store.
     let value = 0x123456789abcdef
     for i in start..end {
         var saved = zeroed([8]u8)
         for j in 0..width {
-            saved[j] = if fill { (value >> (j * 8)) as u8 } else { model[from + i * width + j] }
+            saved[j] = if paint { (value >> (j * 8)) as u8 } else { model[from + i * width + j] }
         }
         for j in 0..width { model[to + i * width + j] = saved[j] }
     }
-    let dst = &data[to]
-    let src = &data[from]
-    let after = if width == 1 {
-        if fill { fill_bytes(dst, value as u8, start, end) }
-        else { copy_bytes(dst, src, start, end) }
-    } else {
-        if fill { fill_words(dst as *i64, value, start, end) }
-        else { copy_words(dst as *i64, src as *i64, start, end) }
-    }
+    let dst = &data[to] as *T
+    let src = &data[from] as *T
+    let after = if paint { fill(T, dst, value as T, start, end) } else { copy(T, dst, src, start, end) }
     if after != (if start < end { end } else { start }) { return false }
     for i in 0..data.len {
         if data[i] != model[i] { return false }
@@ -59,22 +42,64 @@ fn check(width: i64, start: i64, n: i64, gap: i64, fill: bool) -> bool {
     true
 }
 
-fn main() -> i64 {
-    let high = 9223372036854775807
-    if copy_bytes(null, null, high, -7) != high { return 1 }
-    if fill_words(null, 1, high, -1) != high { return 2 }
-    // Subtracting these signed bounds would wrap the trip count to 32.
-    if fill_bytes(null, 9, high, -high + 30) != high { return 5 }
-    for width in [1, 8] {
-        let group = 32 / width
-        for start in [-3, 0, 2] {
-            for n in [-1, 0, 1, 31, 32, 33, group - 1, group, group + 1, 2 * group, 3 * group + 3] {
-                for gap in [-40, -1, 0, 1, 3, 7, 8, 15, 16, 31, 32, 33, 40] {
-                    if !check(width, start, n, gap, false) { return 3 }
-                }
-                if !check(width, start, n, 1, true) { return 4 }
+fn boundaries(comptime T: type) -> bool {
+    let group = 32 / size_of(T)
+    let threshold = if size_of(T) == 2 || size_of(T) == 4 { 64 } else { 32 }
+    for start in [-3, 0, 2] {
+        for n in [-1, 0, 1, 31, 32, 33, group - 1, group, group + 1, 2 * group, 3 * group + 3,
+            threshold - 1, threshold, threshold + 1] {
+            for gap in [-40, -1, 0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 33, 40] {
+                if !check(T, start, n, gap, false) { return false }
             }
+            if !check(T, start, n, 1, true) { return false }
         }
     }
+    true
+}
+
+// Extending a byte changes the upper half of the stored 16-bit value.
+fn convert(dst: *i16, src: *u16, n: i64) {
+    var i = 0
+    while i < n { dst[i] = (src[i] as i8) as i16; i += 1 }
+}
+
+// A narrow reduction needs its own arithmetic, even at the same stride.
+fn total(src: *u16, n: i64) -> i64 {
+    var i = 0
+    var sum = 0
+    while i < n { sum += src[i] as i64; i += 1 }
+    sum
+}
+
+fn conversions() -> bool {
+    var input = zeroed([64]u16)
+    var output = zeroed([64]i16)
+    var words = zeroed([64]u32)
+    var bits = zeroed([64]u32)
+    for i in 0..64 {
+        input[i] = (0x23e0 + i) as u16
+        words[i] = if i == 0 { 0x80000000u32 } else { (0x7fc00000 + i) as u32 }
+    }
+    convert(&output[0], &input[0], 64)
+    if total(&input[0], 64) != 64 * 0x23e0 + 63 * 32 { return false }
+    // Preserve every NaN payload and the sign of zero.
+    copy(f32, &bits[0] as *f32, &words[0] as *f32, 0, 64)
+    for i in 0..64 {
+        if (output[i] as i64) != i - 32 || bits[i] != words[i] { return false }
+    }
+    true
+}
+
+fn main() -> i64 {
+    let high = 9223372036854775807
+    if copy(u8, null, null, high, -7) != high { return 1 }
+    if fill(i64, null, 1, high, -1) != high { return 2 }
+    // Subtracting these signed bounds would wrap the trip count to 32.
+    if fill(u8, null, 9, high, -high + 30) != high { return 3 }
+    if !boundaries(u8) || !boundaries(i8) { return 4 }
+    if !boundaries(u16) || !boundaries(i16) { return 5 }
+    if !boundaries(u32) || !boundaries(i32) { return 6 }
+    if !boundaries(i64) { return 7 }
+    if !conversions() { return 8 }
     0
 }

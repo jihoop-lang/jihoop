@@ -180,11 +180,14 @@ fn optimize_loops(c: *Compiler, a: *Arena, body: *Body) {
     if edited { simplify(a, body) }
 }
 
-fn array_address(s: *Slot, l: *Counted, first: *Ins) -> *Ins {
+fn array_address(s: *Slot, l: *Counted, first: *Ins, width: *i64) -> *Ins {
     var add = first
     var offset = l.index
+    *width = 1
     if first.kind == OP_MUL {
-        if !transient(s, first) || first.x != l.index || !fixed_value(s, first.y, 8) { return null }
+        if !transient(s, first) || first.x != l.index || !known(s + first.y) { return null }
+        *width = s[first.y].definition.x
+        if !scalar_width(*width) { return null }
         offset = first.dst
         add = next_op(s, first)
     }
@@ -202,29 +205,40 @@ fn array_pointer(s: *Slot, add: *Ins, narrow: bool) -> *Ins {
 }
 
 fn array_read(s: *Slot, l: *Counted, first: *Ins, narrow: bool, writing: bool) -> *Ins {
-    let add = array_address(s, l, first)
+    var width = 0
+    let add = array_address(s, l, first, &width)
     if add == null { return null }
     let addr = array_pointer(s, add, narrow)
     if addr == null { return null }
     if s[addr.dst].reads != 1 + (writing as i64) { return null }
-    var width = 1
-    if first.kind == OP_MUL { width = 8 }
     let read = next_op(s, addr)
     if read.kind != OP_LOAD || read.x != addr.dst || read.y != width || !transient(s, read) { return null }
     return read
 }
 
+// A signed load can extend its high bit before a same-width store.
+// Both shifts must be private to this element and preserve every bit
+// that the store will write.
+fn copied_value(s: *Slot, read: *Ins) -> *Ins {
+    let left = next_op(s, read)
+    if left.kind != OP_SHL { return read }
+    let shift = 64 - read.y * 8
+    if !transient(s, left) || left.x != read.dst || !fixed_value(s, left.y, shift) { return null }
+    let right = next_op(s, left)
+    if right.kind != OP_SHR || !transient(s, right) || right.x != left.dst ||
+        !fixed_value(s, right.y, shift) { return null }
+    return right
+}
+
 // Only a direct copy or a store of the same invariant value qualifies.
 // In particular, reading the running index as the value is not a fill.
 fn array_transfer(s: *Slot, l: *Counted, narrow: bool) -> bool {
-    let add = array_address(s, l, l.body)
+    let add = array_address(s, l, l.body, &l.width)
     if add == null { return false }
     let dst = array_pointer(s, add, narrow)
     if dst == null || !transient(s, dst) { return false }
     l.acc = -1
     l.base = add.x
-    l.width = 1
-    if l.body.kind == OP_MUL { l.width = 8 }
     var store = next_op(s, dst)
     if store.kind == OP_STORE {
         l.op = OP_STORE
@@ -232,8 +246,10 @@ fn array_transfer(s: *Slot, l: *Counted, narrow: bool) -> bool {
     } else {
         let src = array_read(s, l, store, narrow, false)
         if src == null || src.y != l.width { return false }
-        store = next_op(s, src)
-        if store.kind != OP_STORE || store.dst != src.dst { return false }
+        let value = copied_value(s, src)
+        if value == null { return false }
+        store = next_op(s, value)
+        if store.kind != OP_STORE || store.dst != value.dst { return false }
         l.op = OP_LOAD
         l.other = array_base(s, src)
     }
@@ -268,7 +284,7 @@ fn reverse_comparison(k: i64) -> i64 {
 
 fn reduction(s: *Slot, l: *Counted, narrow: bool) -> bool {
     let first = array_read(s, l, l.body, narrow, false)
-    if first == null { return false }
+    if first == null || (first.y != 1 && first.y != 8) { return false }
     l.width = first.y
     l.base = array_base(s, first)
     var term = first.dst
