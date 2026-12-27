@@ -89,21 +89,55 @@ fn array_hint(site: *Token, expected: *Ty) -> *Ty {
     expected.base
 }
 
+// For a plain list of quotes emit each (address, length) directly.
+// A raw pointer or a null terminator can instead make an argv table.
+fn quoted_elements(start: *Token) -> bool {
+    var t = start
+    while t.kind == TK_STR {
+        let prev = t
+        t = t.next
+        if spelled(t, ",") { t = t.next }
+        else if !spelled(t, "]") && same_line(prev, t) { return false }
+        if spelled(t, "]") { return true }
+    }
+    false
+}
+
+// A prefix of quotes may include choices with different lengths. Wait
+// for the first unambiguous element to settle the layout of the prefix.
+fn text_elements(c: *Compiler, first: *Arg, raw: bool) -> *Ty {
+    let ty = if raw { pointer(c, c.byte_ty) } else { c.str_ty }
+    var item = first
+    while item != null {
+        if !raw { item.v = quoted_view(c, item.v) }
+        else if item.v.text_choice { item.v = value(c, ty, item.v.pos) }
+        item = item.next
+    }
+    ty
+}
+
 fn array_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
     if begins_for(c.tok) { return array_comprehension(c, site, expected) }
     var base = array_hint(site, expected)
+    if base == null && quoted_elements(c.tok) { base = c.str_ty }
     var first: *Arg = null
     var link = &first
     var n = 0
     let inferred = base == null
+    var quotes = false
     while !eat(c, "]") {
         let t = c.tok
-        let a = argument(c, t, typed_expr(c, base))
+        let a = argument(c, t, typed_expr(c, if quotes { null } else { base }))
+        let quoted = a.v.text_choice || (a.v.ty.kind == TY_PTR && a.v.quoted != null)
         if base == null {
             base = a.v.ty
+            quotes = quoted
             if base.kind == TY_NULL || base.kind == TY_UNIT || base.kind == TY_NEVER {
                 error(t, "array needs a concrete element type")
             }
+        } else if quotes && !quoted {
+            base = text_elements(c, first, a.v.ty == c.null_ty || a.v.ty == pointer(c, c.byte_ty))
+            quotes = false
         } else if inferred && base == c.int_ty && a.v.ty.kind == TY_FLOAT {
             // A later float can set the precision of earlier literals.
             var prior = first
@@ -113,13 +147,14 @@ fn array_literal(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
             }
             base = a.v.ty
         }
-        require_value(t, base, a.v)
+        if !quotes { require_value(t, base, a.v) }
         *link = a
         link = &a.next
         n += 1
         separator(c, "]")
     }
     if first == null { error(site, "empty array literal") }
+    if quotes { base = text_elements(c, first, false) }
     let ty = array_type(c, base, n, site)
     layout(c, ty, site, 0)
     let result = zero_value(c, ty)
@@ -196,7 +231,8 @@ fn array_comprehension(c: *Compiler, site: *Token, expected: *Ty) -> *Value {
     push_local(c, name, entry.ty, entry.pos, false)
     if name.src.index != null { index_local(name, entry.ty, false, body, site.close) }
     var base = array_hint(site, expected)
-    let element = freeze(c, typed_expr(c, base))
+    var element = freeze(c, typed_expr(c, base))
+    if base == null && element.quoted != null { element = quoted_view(c, element) }
     c.body.locals = saved
     c.body.loops = outer
     expect(c, "]")

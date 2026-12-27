@@ -1,7 +1,20 @@
 // Join expression results in a fresh slot. A path that has returned or
 // jumped out of the block contributes no value and imposes no result type.
-fn merge(c: *Compiler, t: *Token, prior: *Value, arm: *Value) -> *Value {
-    if arm.ty == c.never { return prior }
+fn merge(c: *Compiler, t: *Token, prior: *Value, input: *Value, infer_text: bool) -> *Value {
+    if input.ty == c.never { return prior }
+    var arm = input
+    var quotes = false
+    if prior.text_choice || (infer_text && prior.ty == c.never) {
+        if arm.text_choice || (arm.ty.kind == TY_PTR && arm.quoted != null) {
+            arm = quoted_view(c, arm)
+            quotes = true
+        } else if prior.text_choice && (arm.ty == c.null_ty || arm.ty == pointer(c, c.byte_ty)) {
+            // Earlier quotes have stored an address followed by a length.
+            // A raw pointer or null forces an address-only result. Its
+            // first word already has the correct representation.
+            prior.ty = pointer(c, c.byte_ty)
+        }
+    }
     var result = prior
     if prior.ty == c.int_ty && arm.ty.kind == TY_FLOAT { float_context(arm.ty, prior) }
     if prior.ty == c.never {
@@ -41,6 +54,7 @@ fn merge(c: *Compiler, t: *Token, prior: *Value, arm: *Value) -> *Value {
             if arm.upper > result.upper { result.upper = arm.upper }
         }
     }
+    result.text_choice = quotes
     copy_slots(c, result.pos, freeze(c, arm).pos, words(result.ty))
     return result
 }
@@ -107,7 +121,8 @@ fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         add_ins(c, other)
         return value(c, c.unit, 0)
     }
-    let result = merge(c, t, value(c, c.never, 0), yes)
+    let infer_text = expected == null || expected == c.never
+    let result = merge(c, t, value(c, c.never, 0), yes, infer_text)
     let done = label(c)
     branch(c, OP_JUMP, 0, done)
     add_ins(c, other)
@@ -115,6 +130,7 @@ fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     var no: *Value = null
     var hint = expected
     if hint == null || (hint.kind == TY_HINT && yes.ty != c.never) { hint = yes.ty }
+    if result.text_choice { hint = null }
     if eat(c, "if") {
         // The suffix following the last brace belongs to the whole chain.
         c.depth = c.depth + 1
@@ -123,7 +139,7 @@ fn if_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
     } else {
         no = block(c, hint)
     }
-    let joined = merge(c, pos, result, no)
+    let joined = merge(c, pos, result, no, infer_text)
     add_ins(c, done)
     return joined
 }
@@ -259,6 +275,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         var arm = c.tok
         var hint = expected
         if hint == null || (hint.kind == TY_HINT && result.ty != c.never) { hint = result.ty }
+        if result.text_choice { hint = null }
         let output = typed_expr(c, hint)
         if arm.src.index != null && c.body.locals != outer {
             let end = index_scope(arm, c.tok)
@@ -268,7 +285,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
                 l = l.next
             }
         }
-        result = merge(c, arm, result, output)
+        result = merge(c, arm, result, output, expected == null || expected == c.never)
         branch(c, OP_JUMP, 0, done)
         add_ins(c, next)
         c.body.locals = outer
@@ -477,7 +494,11 @@ fn bind_local(c: *Compiler, keyword: *Token) {
     expect(c, "=")
     let init = c.tok
     let inferred = ty == null
-    let v = freeze(c, typed_expr(c, ty))
+    var v = freeze(c, typed_expr(c, ty))
+    // An unannotated mutable C string may be assigned an arbitrary
+    // pointer later. Keep its address-only layout. Use var s: str for
+    // checked text with a length that can change.
+    if writable && inferred && v.text_choice { v = value(c, pointer(c, c.byte_ty), v.pos) }
     if ty == null { ty = v.ty } else { require_value(init, ty, v) }
     if ty == c.unit || ty == c.never || ty == c.null_ty {
         error(name, "binding needs a value with a concrete type")
@@ -490,7 +511,10 @@ fn bind_local(c: *Compiler, keyword: *Token) {
     local(c, name, ty, slot, writable)
     if !writable {
         c.body.locals.let_site = keyword
-        if inferred { c.body.locals.quoted = v.quoted }
+        if inferred {
+            c.body.locals.quoted = v.quoted
+            c.body.locals.text_choice = v.text_choice
+        }
     }
 }
 
@@ -631,6 +655,7 @@ fn lower_function(c: *Compiler, f: *Function) {
             }
         }
         if f.result == null {
+            if result.quoted != null { result = quoted_view(c, result) }
             if result.ty == c.null_ty || result.ty == c.never {
                 error(site, "cannot infer a result type here. Add an explicit return type with ->")
             }

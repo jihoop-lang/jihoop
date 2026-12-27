@@ -664,19 +664,19 @@ lanes. A vector does not provide a slice view.
 
 ## Compare and slice text
 
-Give a move a score. The function takes a `str`, so it compares the
-bytes of each command. What happens if you replace `"slide"` with
-`"Slide"` in the array?
+Give a move a score. Jihoop infers an array of five `str` values and
+checks each command by its bytes. What happens if you replace `"slide"`
+with `"Slide"` in the array?
 
 ```jihoop run
-fn points(move: str) = match move {
+fn points(move) = match move {
     "jump" => 10,
     "turn" => 1,
     "slide" => 20,
     _ => 0
 }
 
-let moves: [5]str = ["jump", "turn", "slide", "jump", "turn"]
+let moves = ["jump", "turn", "slide", "jump", "turn"]
 var total = 0
 for move in moves {
     total += points(move)
@@ -699,12 +699,19 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
 - `str(bytes)` borrows a `u8` array or slice. Keep the underlying storage
   alive as long as you use the view. Edits to that storage are visible.
   Pass a `str` to a function expecting `[]u8` to read its bytes.
-- A plain literal still fits C code. Without a `str` context its type
-  defaults to `*u8`. An unannotated `let` or `const` that names the
-  literal keeps its length for `.len`, ranges, `for`, `match`, text
-  comparisons and `str` parameters. Ordinary pointer indexing still
-  exposes the terminator. Choose `str` for checked indices and to carry
-  the length through variables, functions, fields and arrays.
+- A list of quotes such as `["Ada", "Lin"]` becomes `[2]str`. An
+  untyped parameter in `fn size(s) = s.len` receives a `str` when
+  you call `size("Ada")`. An inferred function result, an `if` or a
+  `match` that chooses between quotes also keeps the length.
+- Write `var name: str = "Ada"` for editable text. An unannotated
+  `var name = "Ada"` keeps the C pointer type `*u8` and can later hold
+  an arbitrary pointer. An immutable `let` or `const` that names a
+  literal keeps its length for text operations. Its pointer still lets
+  you read the terminator. Annotate it as `str` for checked indexing.
+- For a C interface, use `fn title() -> *u8 = "Game"` and
+  `let args: [2]*u8 = ["one", "two"]`. A list ending in `null` also
+  infers pointers. A literal or an immutable choice of literals can fill
+  a `*u8` parameter. A slice of text has no such guarantee.
 - Two ordinary `*u8` pointers compare addresses. If `p` points to a
   readable NUL-terminated string, `str(p)` scans to the first zero.
   A null pointer traps. Use a byte slice when you already have a length,
