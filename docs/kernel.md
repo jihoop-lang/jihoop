@@ -267,7 +267,7 @@ element of an input tuple is unknown, use `certificate` instead.
 
 ```jihoop check
 verified fn flip(a: [2]i64) -> [2]i64
-    ensures result[0] == a[1] && result[1] == a[0]
+    ensures result == [a[1], a[0]]
     ensures permutation(result, old(a))
 = [a[1], a[0]]
 

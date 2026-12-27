@@ -258,7 +258,7 @@ theorem climb(f: Int64 -> Int64, lo: Int64, hi: Int64,
 
 ```jihoop check
 verified fn flip(a: [2]i64) -> [2]i64
-    ensures result[0] == a[1] && result[1] == a[0]
+    ensures result == [a[1], a[0]]
     ensures permutation(result, old(a))
 = [a[1], a[0]]
 

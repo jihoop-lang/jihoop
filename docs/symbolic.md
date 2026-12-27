@@ -655,6 +655,21 @@ Optional annotations `int` and `Prop` check integer and predicate results.
 A ghost without parameters, such as `ghost target: int = n`, still names
 an entry expression for preconditions and postconditions.
 
+## Compare fixed arrays
+
+The [reversal example](../examples/learn/reverse.jhp) describes all the
+outputs in the order you expect to see them. In a signed integer contract,
+`ensures result == [a[2], a[1], a[0]]` asks the checker to prove three
+equations. Change just the last index to `1`. The checker can show both
+the input and the actual result of the reversal.
+
+Both arrays must have the same length, from 1 through 32. Either side
+can be a fixed `i64` array or a list of integer expressions in brackets.
+`a != b` means at least one pair differs. You can use these comparisons
+in `requires`, `ensures` and `invariant`. In a postcondition, `old(a)`
+refers to the entire input at entry. To compare a range in a slice, use
+`forall` on its indices.
+
 ## Quantify over a fixed range
 
 The [maximum example](../examples/verified_quantifiers.jhp) uses both clauses
