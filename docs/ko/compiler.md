@@ -339,6 +339,11 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
   바꿀 수 있습니다. WASI에서는 목록과 코드를 출력할 수 있습니다. 대화형
   연습은 데스크톱용 컴파일러나 웹에서 할 수 있습니다.
 
+실습을 공유하려면 [첫걸음 2단계](https://jihoop-lang.github.io/jihoop/?lang=ko#learn/2)나
+[축제 도전 4단계](https://jihoop-lang.github.io/jihoop/?lang=ko#challenges/4)를 열고
+원하는 단계를 고른 뒤 주소를 복사하세요. 주소에 단계 번호가 들어갑니다.
+수정한 코드와 진행 상황은 현재 탭에만 남습니다.
+
 ## 언어 서버
 
 네이티브 컴파일러를 빌드한 뒤 편집기의 [LSP](https://microsoft.github.io/language-server-protocol/)

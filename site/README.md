@@ -85,6 +85,12 @@ editor accepts a complete program and the worker compiles the extra checks
 with it. Goals inspect the visible text only. A step passes only after a
 successful run with the expected output, or a successful proof check.
 
+Append a step number to open an exercise directly, as in `/#learn/2` or
+`/?lang=ko#challenges/4`. Choosing a step updates the address. Back and
+Forward revisit the steps you opened. A link without a number resumes
+the set in this tab. Out-of-range numbers also resume the set. The link
+contains no draft text, answers or completion marks.
+
 Drafts up to 65,536 UTF-16 code units and completion marks use the current
 tab's session storage when available. Each set has its own progress.
 The browser never runs a restored

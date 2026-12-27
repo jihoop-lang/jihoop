@@ -343,6 +343,11 @@ jihoop learn challenge 6 --solution | jihoop check --goals -
   choose. WASI supports listing lessons and printing their code. Use a
   native compiler or the web exercises for interactive practice.
 
+To share an exercise, open [step 2](https://jihoop-lang.github.io/jihoop/?lang=en#learn/2)
+or [festival challenge 4](https://jihoop-lang.github.io/jihoop/?lang=en#challenges/4)
+and choose a step. Copy the address from your browser. It includes the
+step number. Your edits and progress stay in your tab.
+
 ## Language server
 
 Build the native compiler and configure an [LSP](https://microsoft.github.io/language-server-protocol/) client

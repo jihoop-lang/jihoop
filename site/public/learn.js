@@ -10,7 +10,27 @@ function createCourse({editor, t, showSource}) {
   let chapter, prefix, passed, drafts
 
   function requested() {
-    return location.hash === '#learn' || location.hash === '#challenges'
+    return location.hash.match(/^(#learn|#challenges)(?:\/([0-9]+))?$/)
+  }
+
+  // Rapid history navigation can request several steps before the first
+  // response arrives. Share one download per set and retry on the next visit after a failure.
+  function load(name) {
+    if (!sets.has(name)) {
+      const file = name === '#challenges' ? 'challenges.json' : 'lessons.json'
+      const set = {}
+      set.ready = fetch(file).then(async response => {
+        if (!response.ok) throw Error('Could not load ' + file)
+        const lessons = await response.json()
+        if (!Array.isArray(lessons) || !lessons.length) throw Error('No exercises in ' + file)
+        set.lessons = lessons
+      }).catch(error => {
+        sets.delete(name)
+        throw error
+      })
+      sets.set(name, set)
+    }
+    return sets.get(name).ready
   }
 
   function save(key, value) {
@@ -47,7 +67,7 @@ function createCourse({editor, t, showSource}) {
     lessons.forEach((lesson, i) => {
       const button = document.createElement('button')
       button.textContent = i + 1
-      button.onclick = () => choose(i)
+      button.onclick = () => visit(i)
       steps.append(button)
     })
   }
@@ -126,8 +146,19 @@ function createCourse({editor, t, showSource}) {
     showSource(name + (i + 1) + '.jhp', drafts.get(i) ?? current.before + current.start + current.after)
   }
 
+  // Keep the first history entry on the step it actually displayed.
+  // A bare set URL normally resumes the most recently selected step.
+  function visit(i) {
+    const url = chapter + '/' + (i + 1)
+    if (location.hash === chapter) {
+      history.replaceState(history.state, '', chapter + '/' + (index + 1))
+    }
+    if (location.hash !== url) history.pushState(history.state, '', url)
+    choose(i)
+  }
+
   next.onclick = () => {
-    choose(following)
+    visit(following)
     $('#lesson-title').focus()
   }
 
@@ -200,17 +231,19 @@ function createCourse({editor, t, showSource}) {
   return {
     get active() { return Boolean(current) },
     get checking() { return current?.proof },
-    get requested() { return requested() },
+    get requested() { return Boolean(requested()) },
     async open() {
-      const hash = location.hash
-      if (!sets.has(hash)) {
-        const file = hash === '#challenges' ? 'challenges.json' : 'lessons.json'
-        const data = await fetch(file).then(r => r.json())
-        if (!sets.has(hash)) sets.set(hash, {lessons: data})
-      }
-      if (location.hash !== hash || (current && chapter === hash)) return
-      if (chapter !== hash) initialize(hash)
-      choose(index)
+      const route = requested()
+      if (!route) return
+      const [hash, name, step] = route
+      await load(name)
+      if (location.hash !== hash) return
+      if (chapter !== name) initialize(name)
+      const target = Number(step) - 1
+      const selected = lessons[target] ? target : index
+      if (current !== lessons[selected]) choose(selected)
+      // Numbered fragments don't have a matching element in the static page.
+      if (step) $('#learn').scrollIntoView({block: 'start'})
     },
     close() {
       current = null
