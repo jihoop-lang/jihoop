@@ -1,4 +1,4 @@
-# jihoop 0.18.1
+# jihoop 0.19.0
 
 [한국어로 시작하기](docs/ko/start.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -7,6 +7,8 @@ Jihoop compiles to native code on Linux, macOS and Windows, and to
 WebAssembly for WASI.
 
 ## Start here
+
+[Start in your browser](https://jihoop-lang.github.io/jihoop/#learn) · [Six challenges](https://jihoop-lang.github.io/jihoop/#challenges) · [Upgrade from 0.18](docs/compiler.md#migrate-a-018-project)
 
 리눅스에서는 아래 첫 줄로 컴파일러를 만들고 `out/jihoop learn --ko`를
 실행하세요. 한 줄씩 고치다 보면 마지막엔 직접 증명을 완성할 수 있어요.
@@ -85,8 +87,8 @@ On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
 
 ## Get the compiler
 
-These downloads track `main`. For the exercises and syntax in this
-checkout, use [the local build](#start-here) until it reaches `main`.
+These downloads track `main`. For a specific revision, use
+[the local build](#start-here).
 
 On **Linux x86-64 or AArch64**, install the compiler, proof checker,
 libraries and manual together. The [installer](https://jihoop-lang.github.io/jihoop/install.sh)
@@ -470,9 +472,11 @@ See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 This is an experimental compiler. Memory management is explicit, pointers
 are unchecked, and the language has no garbage collector or ownership
 checker. Templates accept multiple type parameters and compile-time callbacks.
-Expression functions can infer parameter and result types at each call.
-Anonymous functions cannot capture local variables. There is no external
-object linker. The syntax and ABI may change.
+Functions can infer parameter and result types at each call. Direct
+callbacks can [read captured locals](docs/language.md#pass-a-calculation-to-another-function).
+Runtime function pointers cannot carry captured state. Jihoop can link
+[Linux objects and archives](docs/c.md) with its built-in linker.
+The syntax and ABI may change.
 
 Read the [language guide](docs/language.md), [compiler notes](docs/compiler.md)
 or [documentation index](docs/README.md). The code is distributed under

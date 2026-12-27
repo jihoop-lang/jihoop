@@ -1,5 +1,60 @@
 # Release notes
 
+## 0.19.0
+
+Start with [six lessons](https://jihoop-lang.github.io/jihoop/#learn)
+or run `jihoop learn`. Each answer is a real Jihoop program. The
+[six challenges](https://jihoop-lang.github.io/jihoop/#challenges)
+take you from a list of numbers to a proof that reversing three items
+twice restores the original array.
+
+- Run `jihoop eval '6 * 7'` or try `jihoop repl`. Define
+  `fn square(n) = n * n` and enter `[for n in 1..4 => square(n)]`.
+  [Programs](start.md) can mix declarations with statements in the
+  entry file. The compiler supplies `main` when you leave it out.
+- Use [ranges and comprehensions](language.md) to transform arrays,
+  filter with `if` or extract matching values with `if let`. Use `?` to
+  pass a missing value or error back to the caller. A direct callback
+  can read a local variable without allocating a closure.
+- Read [program input](api.md), parse numbers and work with words,
+  lines and counted text. Use `println(f"score={n}")` for output or
+  [save a message](../examples/learn/message.jhp) with `format` in an
+  arena you own.
+- [Ask for a goal](tactics.md) with `by ?`. A failed finite decision
+  can show the inputs that break the claim. Use `by contract` with
+  verified calls and state claims over fixed integer arrays. The
+  [cubical kernel and independent checker](kernel.md) still check
+  the resulting proofs. The kernel can skip a cache lookup when it knows
+  a variable is absent. Its trust rules and work limits stay the same.
+- [Find a command](compiler.md) with `jihoop help run`. A source
+  excerpt marks the error. Look up a code with `jihoop help JH1002`.
+  Try the proposed fixes in the editor or playground. Interactive runs
+  can show the actual index and length or the operands of a failed
+  division. Use `--runtime-errors` to include those checks and excerpts
+  in a saved executable.
+- The compiler reuses temporary storage, simplifies fewer unchanged
+  instructions and can omit checks on proven array indices. Ordinary
+  optimized builds keep runtime excerpts out of the executable.
+  [Jihoop's C driver](c.md) can build the
+  [independent translator](https://github.com/jihoop-lang/jihoop-boot)
+  with `open_memstream` and `fwrite`.
+
+### Upgrading from 0.18
+
+Read the [migration guide](compiler.md#migrate-a-018-project) before
+running `jihoop migrate` on old source. The preview is offline and
+read-only. Review each file before using `--write FILE.jhp`.
+
+- A block function can infer its last value as the result. Use a final
+  `;` or `-> ()` when a procedure should discard that value.
+- A list of quoted strings can infer an array of `str`. Retain an explicit
+  `[2]*u8` for a pair of C pointers. Use `text[n..]` for a suffix.
+  Byte offsets on raw C pointers need an explicit pointer type.
+- Rename identifiers that conflict with new syntax or `str`. A function
+  returning a view of its own local array may now fail to compile. Return
+  the array by value or borrow the caller's storage. These checks cover
+  common mistakes, with raw pointer lifetimes still up to you.
+
 ## 0.18.1
 
 The 0.18.0 release check stopped before publishing downloads. Its test
