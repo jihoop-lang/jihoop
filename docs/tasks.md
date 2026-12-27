@@ -122,9 +122,10 @@ pub fn ci(ctx: *Context) {
 ```
 
 After checking out a trusted project and installing Jihoop, a CI worker
-can run `jihoop fetch` followed by `jihoop ci --offline`. Commit
-`jihoop.lock` so each worker fetches the same revisions. A project with
-only local dependencies can go straight to the second command. The
+can run [`jihoop fetch --locked`](packages.md#check-a-lock-in-ci) followed
+by `jihoop ci --offline`. Commit `jihoop.lock` so each worker fetches the
+same revisions. A project with only local dependencies can go straight
+to the second command. The
 [package example](../examples/packages/ci.jhp) works this way.
 
 Both commands `jihoop build NAME` and `jihoop ci NAME` accept `-O0`,

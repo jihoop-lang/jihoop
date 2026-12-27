@@ -10,7 +10,7 @@ fn package_syntax(fd: i64, cmd: *u8) {
     else if equal(cmd, "deps") { put(fd, " [list]\n") }
     else if equal(cmd, "add") {
         put(fd, " NAME [path DIRECTORY]\n       jihoop add NAME git URL [tag TAG | branch BRANCH | rev COMMIT]\n")
-    } else if equal(cmd, "fetch") { put(fd, " [--offline | --local NAME DIR ...]\n") }
+    } else if equal(cmd, "fetch") { put(fd, " [--locked] [--offline | --local NAME DIR ...]\n") }
     else if equal(cmd, "update") { put(fd, " [NAME [--local DIR]]\n") }
     else { put(fd, " NAME\n") }
 }
@@ -24,6 +24,10 @@ fn package_usage(fd: i64) {
 fn package_help(fd: i64, cmd: *u8, ko: bool) {
     put(fd, "usage: ")
     package_syntax(fd, cmd)
+    if equal(cmd, "fetch") {
+        put(fd, if ko { "--locked는 jihoop.lock을 변경하지 않고 모든 Git 의존성의 고정된 커밋을 확인합니다.\n" }
+            else { "Use --locked to require matching Git pins without writing jihoop.lock.\n" })
+    }
     put(fd, if ko { "프로젝트와 잠금 파일  jihoop doc --ko packages\n" }
         else { "Project declarations and lock files  jihoop doc packages\n" })
 }
@@ -246,10 +250,17 @@ fn local_source(pr: *Project, d: *Dependency, dir: *u8) {
     pr.offline = true
 }
 
-fn valid_package_args(cmd: *u8, n: i64, args: **u8, added: *Dependency) -> bool {
+struct PackageOptions {
+    added: Dependency
+    offline: bool
+    locked: bool
+    local: bool
+}
+
+fn valid_package_args(cmd: *u8, n: i64, args: **u8, opts: *PackageOptions) -> bool {
     if equal(cmd, "init") { return n == 0 || (n == 1 && args[0][0] != '-' && args[0][0] != 0) }
     if equal(cmd, "deps") { return n == 0 || (n == 1 && equal(args[0], "list")) }
-    if equal(cmd, "add") { return parse_add(n, args, added) }
+    if equal(cmd, "add") { return parse_add(n, args, &opts.added) }
     if equal(cmd, "remove") || equal(cmd, "path") { return n == 1 && valid_alias(args[0]) }
     if equal(cmd, "update") {
         if n == 0 { return true }
@@ -257,32 +268,35 @@ fn valid_package_args(cmd: *u8, n: i64, args: **u8, added: *Dependency) -> bool 
         return n == 1 || (n == 3 && equal(args[1], "--local") && plain_text(args[2]))
     }
     if !equal(cmd, "fetch") { return false }
-    if n % 3 != 0 { return false }
     var i = 0
     while i < n {
-        if !equal(args[i], "--local") || !valid_alias(args[i + 1]) || !plain_text(args[i + 2]) { return false }
-        i += 3
+        let arg = args[i]
+        i += 1
+        if equal(arg, "--locked") && !opts.locked { opts.locked = true }
+        else if equal(arg, "--offline") && !opts.offline { opts.offline = true }
+        else if equal(arg, "--local") && i + 1 < n && valid_alias(args[i]) && plain_text(args[i + 1]) {
+            opts.local = true
+            i += 2
+        } else { return false }
     }
-    return true
+    return !opts.offline || !opts.local
 }
 
 fn manage_packages(a: *Arena, env: **u8, argc: i64, argv: **u8) -> i64 {
     let cmd = argv[1]
     let args = argv + 2
-    var n = argc - 2
+    let n = argc - 2
     if n == 1 && equal(args[0], "--help") {
         package_help(1, cmd, false)
         return 0
     }
-    var added = zeroed(Dependency)
+    var opts = zeroed(PackageOptions)
     let fetch = equal(cmd, "fetch")
-    let offline = fetch && n == 1 && equal(args[0], "--offline")
-    if offline { n -= 1 }
     if equal(cmd, "add") && n == 1 && valid_alias(args[0]) {
         let item = catalog_lookup(a, args[0])
         if item == null || item.entry != null { fatal("expected a package name. Use 'jihoop tool search' or supply a path or Git URL") }
-        catalog_dependency(&added, item)
-    } else if !valid_package_args(cmd, n, args, &added) {
+        catalog_dependency(&opts.added, item)
+    } else if !valid_package_args(cmd, n, args, &opts) {
         package_help(2, cmd, false)
         return 2
     }
@@ -309,13 +323,13 @@ fn manage_packages(a: *Arena, env: **u8, argc: i64, argv: **u8) -> i64 {
         println(dependency_directory(project, project.root, d.name, d))
         return 0
     }
-    if HOST_TARGET == WASM32 && (!fetch || n > 0) { fatal("changing packages requires a native host") }
+    if HOST_TARGET == WASM32 && (!fetch || opts.local) { fatal("changing packages requires a native host") }
     if equal(cmd, "init") {
         init_project(a, if n == 0 { "." } else { args[0] })
         return 0
     }
-    if equal(cmd, "add") { return add_dependency(a, env, args[0], &added) }
-    let pr = current_project(a, env, offline)
+    if equal(cmd, "add") { return add_dependency(a, env, args[0], &opts.added) }
+    let pr = current_project(a, env, opts.offline)
     let root = pr.root
     if equal(cmd, "remove") {
         let d = direct_dependency(pr, args[0])
@@ -332,13 +346,15 @@ fn manage_packages(a: *Arena, env: **u8, argc: i64, argv: **u8) -> i64 {
             if n == 3 { local_source(pr, d, args[2]) }
         }
     } else if fetch {
+        pr.locked = opts.locked
         var i = 0
         while i < n {
+            if !equal(args[i], "--local") { i += 1; continue }
             local_source(pr, direct_git(pr, args[i + 1]), args[i + 2])
             i += 3
         }
     }
     resolve_project(pr)
-    save_project(pr, null, format_lock(pr))
+    if !pr.locked { save_project(pr, null, format_lock(pr)) }
     return 0
 }

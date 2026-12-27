@@ -237,9 +237,29 @@ jihoop remove release
 | `jihoop add NAME path DIR` | Add a directory of source files. |
 | `jihoop add NAME git URL [tag TAG]` | Add and fetch a Git dependency. The other selectors above work too. |
 | `jihoop fetch` | Resolve the graph without compiling. |
+| `jihoop fetch --locked` | Prepare the pinned checkouts and fail if the lock does not match the graph. |
 | `jihoop update NAME` | Refresh a direct Git dependency. |
 | `jihoop update` | Refresh all Git dependencies. An exact `rev` stays fixed. |
 | `jihoop remove NAME` | Remove the declaration and its lock entries. Source files and caches remain. |
+
+### Check a lock in CI
+
+After checking out a trusted project, run these commands in its root.
+
+```sh
+jihoop fetch --locked
+jihoop ci --offline
+```
+
+`fetch --locked` never creates or rewrites `jihoop.lock`. It checks the
+URL, selector and commit for every Git dependency, including transitive
+paths and exact `rev` requests. A project with only path dependencies
+needs no lock. If a pin is missing, obsolete or inconsistent, run
+`jihoop fetch` locally, review the changes and commit the updated lock.
+
+By default the first command can download missing checkouts at their
+pinned commits. Use `jihoop fetch --locked --offline` to check an existing
+cache without downloading, or combine `--locked` with `--local` below.
 
 ### Testing changes across repositories
 

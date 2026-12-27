@@ -235,9 +235,29 @@ jihoop remove release
 | `jihoop add NAME path DIR` | 소스 디렉터리를 추가합니다. |
 | `jihoop add NAME git URL [tag TAG]` | Git 의존성을 추가하고 가져옵니다. 위의 다른 선택자도 쓸 수 있습니다. |
 | `jihoop fetch` | 컴파일하지 않고 의존성 그래프를 해석합니다. |
+| `jihoop fetch --locked` | 고정한 커밋을 준비하고 잠금 파일이 의존성 그래프와 다르면 실패합니다. |
 | `jihoop update NAME` | 직접 선언한 Git 의존성 하나를 갱신합니다. |
 | `jihoop update` | 모든 Git 의존성을 갱신합니다. `rev`로 고정한 커밋은 유지됩니다. |
 | `jihoop remove NAME` | 선언과 잠금 항목을 지웁니다. 소스와 캐시는 유지합니다. |
+
+### CI에서 잠금 파일 확인하기
+
+신뢰하는 프로젝트를 내려받은 뒤 최상위 디렉터리에서 다음 명령을 실행하세요.
+
+```sh
+jihoop fetch --locked
+jihoop ci --offline
+```
+
+`fetch --locked`는 `jihoop.lock`을 만들거나 수정하지 않습니다. 간접 의존성과
+`rev`로 지정한 커밋까지 모든 Git 의존성 경로의 URL, 선택자, 커밋을 확인합니다.
+경로 의존성만 있는 프로젝트에는 잠금 파일이 필요 없습니다. 누락되거나 더 이상
+쓰지 않는 항목이 있거나 고정된 커밋이 서로 충돌하면 로컬에서 `jihoop fetch`를
+실행하고 변경 내용을 확인한 뒤 잠금 파일을 커밋하세요.
+
+첫 명령은 기본적으로 캐시에 없는 커밋을 잠금 파일에 따라 내려받을 수 있습니다.
+다운로드 없이 기존 캐시를 확인하려면 `jihoop fetch --locked --offline`을
+실행하세요. 아래의 `--local` 옵션도 `--locked`와 함께 쓸 수 있습니다.
 
 ### 여러 저장소의 변경을 함께 시험하기
 
