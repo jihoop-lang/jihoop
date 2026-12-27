@@ -1,3 +1,4 @@
+import "../lib/std/internal/normalize.jhp" as normal
 include "library_docs.jhp"
 
 // docs/README.md is both the reading order and the list of allowed files.
@@ -139,6 +140,14 @@ fn doc_same(s: *u8, name: *u8) -> bool {
     return s[i] == 0 && name[i] == 0
 }
 
+// Canonical equivalents share a search key. Keep the original spelling
+// for file names, exact language identifiers and text shown to the reader.
+fn doc_key(a: *Arena, s: *u8) -> *u8 {
+    let result = normal.normalize_if_needed(a, string_bytes.from_c(s), true)
+    if result == null { return s }
+    as_c_string(result)
+}
+
 // Help codes are part of the compiler, even when the manual is not
 // installed. Accept either a bare code or the whole marker by the caret.
 fn help_topic(name: *u8) -> advice.Topic {
@@ -199,9 +208,10 @@ fn documentation(a: *Arena, argc: i64, argv: **u8, tool: *u8) -> i64 {
     var name = argv[first]
     let n = length(name)
     if n > 3 && doc_same(name + n - 3, ".md") { name = substring(a, name, n - 3) }
+    let key = doc_key(a, name)
     var page = docs
     while page != null {
-        if doc_same(name, page.name) || doc_same(name, page.title) {
+        if doc_same(name, page.name) || doc_same(key, doc_key(a, page.title)) {
             print(doc_text(a, page))
             return 0
         }
@@ -218,13 +228,13 @@ fn documentation(a: *Arena, argc: i64, argv: **u8, tool: *u8) -> i64 {
 }
 
 // Treat a phrase split over a Markdown line wrap like one written on a
-// single line. Only fold ASCII letters, keeping UTF-8 and punctuation intact.
+// single line. Fold ASCII letters after canonical composition.
 fn doc_query(a: *Arena, argc: i64, argv: **u8, first: i64) -> *u8 {
     let b = buffer(a)
     var i = first
     if i < argc && equal(argv[i], "--") { i += 1 }
     while i < argc {
-        let arg = argv[i]
+        let arg = doc_key(a, argv[i])
         var j = 0
         while arg[j] != 0 {
             if arg[j] > 32 { push(b, ascii_lower(arg[j]) as i64) }
@@ -239,9 +249,10 @@ fn doc_query(a: *Arena, argc: i64, argv: **u8, first: i64) -> *u8 {
     return b.data
 }
 
+// The caller has already matched the first byte of a nonempty phrase.
 fn doc_match(text: *u8, query: *u8) -> i64 {
-    var i = 0
-    var j = 0
+    var i = 1
+    var j = 1
     while query[j] != 0 {
         if query[j] == ' ' {
             if text[i] > 32 || text[i] == 0 { return 0 }
@@ -255,7 +266,8 @@ fn doc_match(text: *u8, query: *u8) -> i64 {
     return i
 }
 
-fn doc_contains(s: *u8, query: *u8) -> bool {
+fn doc_contains(a: *Arena, text: *u8, query: *u8) -> bool {
+    let s = doc_key(a, text)
     var i = 0
     while s[i] != 0 {
         if ascii_lower(s[i]) == query[0] && doc_match(s + i, query) > 0 { return true }
@@ -277,38 +289,73 @@ const DOC_BODY: i64 = 2
 const DOC_HEADING: i64 = 3
 const DOC_TITLE: i64 = 4
 
+fn after_doc_line(s: *u8, start: i64) -> i64 {
+    var end = start
+    while s[end] != 0 && s[end] != 10 { end += 1 }
+    if s[end] == 10 { end += 1 }
+    end
+}
+
+// Canonical composition preserves line breaks, but can change byte offsets.
+// Recover the matching lines in the original spelling only for the best hit.
+fn doc_excerpt(a: *Arena, source: *u8, key: *u8, line: i64, first: i64, stop: i64) -> *u8 {
+    var start = first
+    var end = stop
+    if key != source {
+        start = 0
+        var row = 1
+        while row < line { start = after_doc_line(source, start); row += 1 }
+        end = start
+        var i = first
+        while i < stop {
+            if key[i] == 10 { end = after_doc_line(source, end) }
+            i += 1
+        }
+    }
+    while source[end] != 0 && source[end] != 10 { end += 1 }
+    if end > start && source[end - 1] == 13 { end -= 1 }
+    let excerpt = substring(a, source + start, end - start)
+    var j = 0
+    while j < end - start {
+        if excerpt[j] < 32 { excerpt[j] = ' ' }
+        j += 1
+    }
+    excerpt
+}
+
 // Keep one result per page. Prefer titles, then section headings, then
 // prose and code. Equal scores retain the order of the table of contents.
-fn doc_hit(a: *Arena, page: *DocPage, query: *u8) -> *DocHit {
+fn doc_hit(a: *Arena, scratch: *Arena, page: *DocPage, query: *u8) -> *DocHit {
     let hit = alloc_one(DocHit, a)
     hit.page = page
-    if doc_contains(page.name, query) || doc_contains(page.title, query) {
+    if doc_contains(scratch, page.name, query) || doc_contains(scratch, page.title, query) {
         hit.rank = DOC_TITLE
         return hit
     }
-    let s = doc_text(a, page)
+    let source = doc_text(scratch, page)
+    let s = doc_key(scratch, source)
     var line = 1
     var start = 0
+    var first = 0
+    var stop = 0
     var rank = DOC_TITLE
+    let lower = query[0]
+    var upper = lower
+    if lower >= 'a' && lower <= 'z' { upper = (lower as i64 - 32) as u8 }
     var i = 0
     while s[i] != 0 {
-        if rank > hit.rank && ascii_lower(s[i]) == query[0] {
+        let ch = s[i]
+        if (ch == lower || ch == upper) && rank > hit.rank {
             let size = doc_match(s + i, query)
             if size > 0 {
                 hit.rank = rank
                 hit.line = line
-                var end = i + size
-                while s[end] != 0 && s[end] != 10 && s[end] != 13 { end += 1 }
-                hit.excerpt = substring(a, s + start, end - start)
-                var j = 0
-                while j < end - start {
-                    if hit.excerpt[j] < 32 { hit.excerpt[j] = ' ' }
-                    j += 1
-                }
-                if rank == DOC_TITLE { break }
+                first = start
+                stop = i + size
+                if rank >= DOC_HEADING { break }
             }
         }
-        if s[i] == 10 {
+        if ch == 10 {
             line += 1
             start = i + 1
             rank = DOC_BODY
@@ -316,6 +363,7 @@ fn doc_hit(a: *Arena, page: *DocPage, query: *u8) -> *DocHit {
         }
         i += 1
     }
+    if stop > 0 { hit.excerpt = doc_excerpt(a, source, s, hit.line, first, stop) }
     return hit
 }
 
@@ -340,8 +388,10 @@ fn search_docs(a: *Arena, argc: i64, argv: **u8, tool: *u8) -> i64 {
     let docs = load_docs(a, argv + argc + 1, tool, ko, false)
     var page = docs
     var hits: *DocHit = null
+    let scratch = arena()
     while page != null {
-        let hit = doc_hit(a, page, query)
+        let hit = doc_hit(a, scratch, page, query)
+        reset_arena(scratch)
         if hit.rank > 0 {
             // The index repeats the page titles and descriptions.
             if page == docs { hit.rank = DOC_INDEX }
@@ -352,6 +402,7 @@ fn search_docs(a: *Arena, argc: i64, argv: **u8, tool: *u8) -> i64 {
         }
         page = page.next
     }
+    release(scratch)
     if hits == null {
         put(2, tool)
         if ko { put(2, ": 검색 결과가 없습니다. 'jihoop doc --ko'로 목차를 볼 수 있습니다.\n"); return 1 }

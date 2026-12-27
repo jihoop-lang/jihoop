@@ -11,6 +11,8 @@ and read [project declarations](project.md) directly. Neither runs
 The compiler includes a small bilingual catalog. Searching reads no
 configuration or checkout and works offline. A result shows the command,
 description, Git URL and any alternate entry point.
+Korean search terms work with both composed syllables and decomposed
+jamo, so `셸` and `셸` return the same commands.
 
 ```sh
 jihoop tool search

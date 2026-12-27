@@ -557,6 +557,10 @@ appears once with a command to open it. Matches in headings take priority
 over body text. A matching line includes its line number. An unknown page
 or an empty result returns status 1. A missing search term returns 2.
 
+Page titles in `jihoop doc` and phrases in `jihoop search` match
+canonically equivalent Unicode text. For example, `한글` and `한글`
+find the same lines. The output keeps the spelling used in the manual.
+
 Both commands work offline, including on first use. They read local files
 and never download or cache pages. On Linux, the [installer](https://jihoop-lang.github.io/jihoop/#install)
 provides the manual, compiler, standard library and [jproof](pcc.md).
