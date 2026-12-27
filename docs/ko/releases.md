@@ -1,5 +1,12 @@
 # 릴리스 노트
 
+## 0.20.1
+
+`jihoop migrate` 명령과 `jihoop init --migrate` 옵션을 제거했습니다.
+컴파일러는 프로젝트와 의존성을 찾을 때 [`project.jhp`](project.md)만
+프로젝트 선언으로 인식합니다. 기존 `jihoop.jihoop` 파일은 무시합니다.
+새 프로젝트는 `jihoop init hello`로 만들 수 있습니다.
+
 ## 0.20.0
 
 응용 프로그램과 빌드, 테스트를 모두 Jihoop으로 작성할 수 있습니다.
@@ -20,9 +27,8 @@ CI 작업은 프로그램을 검사하고 `-O0`와 `-O3`에서 인사말 테스�
 
 - `jihoop file.jhp`로 [스크립트](script.md)를 실행합니다. 확장 스크립트를
   포함해 기존 `.jhps` 코드를 앱과 같은 Jihoop 문법으로 옮기세요.
-- `jihoop init --migrate`로 변환 결과를 보고 `--write`를 추가하면
-  [project.jhp](project.md)를 만들고 원본을 백업합니다. Git URL은
-  `std.package.git`으로, 로컬 의존성은 `path`로 선언합니다.
+- [project.jhp](project.md)에 의존성을 선언하세요. Git URL에는
+  `std.package.git`을, 로컬 경로에는 `path`를 사용합니다.
 - jbuild 대상을 [build.jhp와 ci.jhp](tasks.md)로 옮기세요. `pub import`로
   [테스트 그룹](testing.md)을 등록한 뒤 `jihoop test --groups`와
   `jihoop ci`를 실행합니다.
@@ -73,10 +79,6 @@ CI 작업은 프로그램을 검사하고 `-O0`와 `-O3`에서 인사말 테스�
   [독립 부트스트랩 변환기](https://github.com/jihoop-lang/jihoop-boot)를 빌드할 수 있습니다.
 
 ### 0.18에서 옮겨 오기
-
-기존 코드에 `jihoop migrate`를 실행하기 전에 [이전 안내](compiler.md#018-프로젝트-옮기기)를
-읽어 보세요. 오프라인에서 변경 제안만 보여 줍니다. 파일별로 확인한 뒤
-`--write FILE.jhp`를 붙여 적용하세요.
 
 - 블록으로 쓴 함수도 마지막 값으로 반환 타입을 추론합니다. 값을 버리려면
   마지막에 `;`을 붙이거나 `-> ()`를 적으세요.

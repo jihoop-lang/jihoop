@@ -266,8 +266,7 @@ fn main(argc: i64, argv: **u8) {
 
 ## 기존 프로젝트 옮기기
 
-`jihoop init --migrate`로 [프로젝트 선언 변환 결과](project.md)를 먼저
-확인하세요. 필요한 빌드 대상을 `build.jhp`로 옮기고 검사를 `tests/main.jhp`에
+필요한 빌드 대상을 `build.jhp`로 옮기고 검사를 `tests/main.jhp`에
 등록합니다. `.jhps` 스크립트를 `.jhp`로 실행하려면 일반 Jihoop 문법으로
 옮겨야 합니다. [스크립트](script.md)에서 예제를 보고 [테스트](testing.md)에서
 테스트 선언 방법을 확인하세요. 소스에서 명령을 설치하는 방법은

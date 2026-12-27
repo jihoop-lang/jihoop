@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.20.1
+
+This release removes `jihoop migrate` and `jihoop init --migrate`.
+The compiler now looks only for [`project.jhp`](project.md) when finding
+a project or its dependencies. It ignores existing `jihoop.jihoop` files.
+Use `jihoop init hello` to start a new project.
+
 ## 0.20.0
 
 Write the application, its build and its tests in Jihoop. The native
@@ -20,9 +27,8 @@ and builds the executable. Edit `hello/ci.jhp` to change those steps.
 
 - Run [scripts](script.md) with `jihoop file.jhp`. Port old `.jhps` code,
   including extension scripts, to the same language as the application.
-- Preview `jihoop init --migrate` and apply it with `--write` to create
-  [project.jhp](project.md) and preserve the old declaration as a backup.
-  Use `std.package.git` with a Git URL or `path` for local dependencies.
+- Declare dependencies in [project.jhp](project.md). Use `std.package.git`
+  with a Git URL or `path` for local dependencies.
 - Move jbuild targets into [build.jhp and ci.jhp](tasks.md). Register
   [test groups](testing.md) with `pub import`, then run
   `jihoop test --groups` and `jihoop ci`.
@@ -77,10 +83,6 @@ twice restores the original array.
   with `open_memstream` and `fwrite`.
 
 ### Upgrading from 0.18
-
-Read the [migration guide](compiler.md#migrate-a-018-project) before
-running `jihoop migrate` on old source. The preview is offline and
-read-only. Review each file before using `--write FILE.jhp`.
 
 - A block function can infer its last value as the result. Use a final
   `;` or `-> ()` when a procedure should discard that value.

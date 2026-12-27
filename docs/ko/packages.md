@@ -73,14 +73,12 @@ out/hello
 애플리케이션을 검사하고 테스트한 다음 빌드합니다.
 
 현재 디렉터리에서 시작하려면 `jihoop init`의 디렉터리 인자를 생략하세요.
-기존 파일은 유지하며 `project.jhp`나 `jihoop.jihoop`을 덮어쓰지 않습니다.
+기존 파일은 그대로 두며 `project.jhp`가 이미 있으면 생성을 중단합니다.
 `src/main.jhp`를 새로 만들면서 `build.jhp`, `ci.jhp`, `tests/`가 모두
 없을 때만 빌드, 테스트, CI 예제 파일을 추가합니다. 새 `.gitignore`는
 `/.jihoop/`와 `/out/`을 제외합니다. 기존 파일이 있으면 두 줄을 직접 추가하세요.
 
 `project.jhp`에 생성된 [프로젝트 선언](project.md)을 살펴보세요.
-기존 프로젝트에서는 `jihoop init --migrate`로 파일을 바꾸지 않고
-`jihoop.jihoop`을 변환한 결과를 확인할 수 있습니다.
 
 ```text
 import std.package *
@@ -98,9 +96,9 @@ pub fn project() = Package {
 결정합니다. 진입점은 프로젝트 디렉터리 기준 상대 경로입니다.
 
 `run`, `build`, `check`, `emit-core`에서 소스 인자를 생략하면 현재
-디렉터리부터 상위 디렉터리로 올라가며 가장 가까운 `project.jhp`나 기존
-`jihoop.jihoop`을 찾습니다. 파일을 지정하면 그 파일의 디렉터리에서 탐색을
-시작합니다. 매니페스트가 없어도 단독 소스 파일은 사용할 수 있습니다.
+디렉터리부터 상위 디렉터리로 올라가며 가장 가까운 `project.jhp`를 찾습니다.
+파일을 지정하면 그 파일의 디렉터리에서 탐색을 시작합니다.
+매니페스트가 없어도 단독 소스 파일은 사용할 수 있습니다.
 네이티브 호스트에서 `jihoop build`는 `build.jhp`가 있으면 그 안의 공개 함수
 `build`를 실행합니다. 선언한 진입점을 직접 컴파일하려면
 `jihoop build --project`를 쓰세요.

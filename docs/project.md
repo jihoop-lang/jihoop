@@ -114,29 +114,3 @@ The [language server](compiler.md#language-server) checks the open
 `project.jhp` buffer without fetching dependencies or updating the lock.
 Save the file to change how other sources resolve their imports.
 On Linux, `jihoop check --watch` picks up saved entry and dependency changes.
-
-## Migrate an existing project
-
-The compiler can still read `jihoop.jihoop` in existing projects and pinned
-dependencies. Run `jihoop init --migrate` in its directory to print a preview
-without fetching dependencies or writing files. Review it before saving.
-
-```sh
-jihoop init --migrate --write
-jihoop check --lib --offline project.jhp
-jihoop deps
-```
-
-The command also accepts a directory as its last argument. It converts the
-name, entry, aliases, paths and Git selectors, using `head()` for any omitted
-selector. A missing name, version or entry becomes `app`, `0.1.0` or
-`src/main.jhp`, respectively.
-
-With `--write`, the compiler saves the original, including comments, as
-`jihoop.jihoop.bak`. It refuses to overwrite that file or `project.jhp`.
-It leaves `jihoop.lock`, sources and build files untouched. Only one active
-manifest can exist in each directory.
-
-Run `jihoop fetch --offline` if the checkouts are already cached. Matching pins
-stay fixed. Commit the new module, the removal of the old manifest and any
-updated lock together.

@@ -75,15 +75,13 @@ greeting. `jihoop ci` checks, tests and builds the application using the
 [steps in `ci.jhp`](tasks.md).
 
 Use `jihoop init` without a directory to start in the current directory.
-It keeps existing files and refuses to replace `project.jhp` or
-`jihoop.jihoop`. It writes the example build, test and CI files only when
+It keeps existing files and refuses to replace `project.jhp`.
+It writes the example build, test and CI files only when
 creating `src/main.jhp` in a project without `build.jhp`, `ci.jhp` or
 `tests/`. A new `.gitignore` excludes `/.jihoop/` and `/out/`. Add those
 lines yourself if you already have an ignore file.
 
 Open the generated [project declaration](project.md) in `project.jhp`.
-For existing projects, `jihoop init --migrate` previews a conversion
-from `jihoop.jihoop` without changing files.
 
 ```text
 import std.package *
@@ -101,11 +99,11 @@ dependencies. The version describes this package. Git selectors determine
 which dependencies to fetch. The entry is relative to the project directory.
 
 With no source argument, `run`, `build`, `check` and `emit-core` search
-the current directory and its parents for the nearest `project.jhp` or
-legacy `jihoop.jihoop`. With an explicit source, the search starts in the
-directory containing that file. A standalone file still works without a
-manifest. On a native host, `jihoop build` runs the public `build` function
-in `build.jhp` if present. Use `jihoop build --project` to compile the
+the current directory and its parents for the nearest `project.jhp`.
+With an explicit source, the search starts in the directory containing
+that file. A standalone file still works without a manifest.
+On a native host, `jihoop build` runs the public `build` function in
+`build.jhp` if present. Use `jihoop build --project` to compile the
 declared entry directly.
 
 ```sh

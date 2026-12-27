@@ -270,7 +270,6 @@ Run one publisher at a time for the same outputs.
 
 ## Move an existing project
 
-Preview a [manifest migration](project.md) with `jihoop init --migrate`.
 Move the build targets you need into `build.jhp` and register their
 checks in `tests/main.jhp`. Port `.jhps` scripts to ordinary Jihoop syntax
 before running them as `.jhp`. The compiler reads `.jhp` files directly.

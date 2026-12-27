@@ -1,4 +1,4 @@
-# jihoop 0.20.0
+# jihoop 0.20.1
 
 [한국어로 시작하기](docs/ko/start.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -6,18 +6,18 @@ Write a short program, then prove a rule about it in the same file.
 Jihoop compiles to native code on Linux, macOS and Windows, and to
 WebAssembly for WASI.
 
-Jihoop 0.20.0 runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
+Jihoop runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
 [tests](docs/testing.md) and [package management](docs/tools.md) with one
 compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)
 or build it from this checkout. Try `jihoop init hello` followed by
 `jihoop -C hello ci --offline`.
 
-Jihoop 0.20.0부터 스크립트와 빌드, 테스트, CI, 패키지 관리를 `jihoop`으로
-실행합니다. 기존 프로젝트는 [한국어 이전 안내](docs/ko/releases.md)를 참고하세요.
+스크립트와 빌드, 테스트, CI, 패키지 관리를 `jihoop`으로 실행하세요.
+[한국어 릴리스 노트](docs/ko/releases.md)에서 변경 사항을 확인할 수 있습니다.
 
 ## Start here
 
-[Start in your browser](https://jihoop-lang.github.io/jihoop/#learn) · [Six challenges](https://jihoop-lang.github.io/jihoop/#challenges) · [Upgrade from 0.18](docs/compiler.md#migrate-a-018-project)
+[Start in your browser](https://jihoop-lang.github.io/jihoop/#learn) · [Six challenges](https://jihoop-lang.github.io/jihoop/#challenges)
 
 리눅스에서는 아래 첫 줄로 컴파일러를 만들고 `out/jihoop learn --ko`를
 실행하세요. 한 줄씩 고치다 보면 마지막엔 직접 증명을 완성할 수 있어요.
@@ -173,8 +173,7 @@ are for users who supply their own files.
 
 From the repository root on Linux, build the compiler with the bundled
 seed. You can then run [scripts, build targets and CI jobs](docs/tasks.md)
-with the same executable. To move an existing project, first preview
-the [manifest migration](docs/project.md) with `jihoop init --migrate`.
+with the same executable.
 
 ```sh
 ./bootstrap/stage1
@@ -301,8 +300,7 @@ runs the [test](docs/testing.md) at two optimization levels and calls
 a direct build. Use `jihoop src/main.jhp` to run the file as a script.
 
 Declare local directories with `path` and Git repositories with `git`
-in [project.jhp](docs/project.md). To preview the conversion of an existing
-`jihoop.jihoop`, run `jihoop init --migrate` in its directory.
+in [project.jhp](docs/project.md).
 To call `io.println` use `import "@std/io.jhp" as io`. For the dependency
 `math` use `import "@math/double.jhp" as arithmetic` and call
 `arithmetic.double(21)`. The [module example](examples/modules/) uses
