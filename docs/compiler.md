@@ -233,9 +233,10 @@ the editor can show up to eight of them together. When you work on a
 generic function in a library, keep a file that calls it open too.
 The editor uses those checked calls to show types and lengths in the body.
 
-Signature help follows the same rule. For `value |> add(2)`, the pipe
-already supplies the first argument, so the editor highlights the second.
-When the arguments are incomplete, you may see the written signature.
+Signature help follows the same rule. As soon as you type `value |> add(`,
+the editor highlights the second parameter. The pipe already supplies
+the first argument. Until you finish typing, the editor may show the
+written signature.
 Parameter completion works before the first call. After the compiler
 checks the body you can navigate and rename its parameters.
 
