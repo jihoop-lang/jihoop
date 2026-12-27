@@ -1238,6 +1238,11 @@ the caller widens the result to `i64`. Arithmetic inside a generic
 function still uses the selected width. To use `i64` inside the function,
 pass it explicitly, as in `value_or(i64, None, 255u8)`.
 
+The fallback also selects `u8` after an earlier `?`. For example, if
+`x` has type `Option(i64)`, then `let prior = x?` followed by
+`let n = value_or(None, 255u8)` still gives a byte. When `x` is
+`Some(42)`, adding one to `n` gives 0.
+
 Declare one or more `comptime` function parameters after the ordinary
 parameters. In [map](../lib/std/option.jhp) the parameter
 `comptime f: fn(T) -> U` can change the element type. Pass a function expression or the
