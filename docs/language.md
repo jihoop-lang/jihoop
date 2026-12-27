@@ -1342,6 +1342,11 @@ or `items |> find(ready)?`. A question mark exits the innermost function,
 including an anonymous callback. At the entry point use `match` to decide
 what to show.
 
+In `let n: i64 = last |> count?`, the annotation guides `count` just
+as in `let n: i64 = count(last)?`. If `count` returns `Option(T)` and
+its input leaves `T` unknown, both calls select `i64` even inside a
+function that returns `Option(u8)`.
+
 Both the operand and the surrounding function result must come from the
 same sum declaration. Its only two constructors must be `Some(T)` and
 `None`, or `Ok(T)` and `Err(E)`, in either order. The success type can
