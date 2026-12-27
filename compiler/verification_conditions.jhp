@@ -226,7 +226,25 @@ fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
     append_string(b, "endfn\n")
 }
 
-struct VcContext { graph: *Graph, scope: *Logic }
+// A small reusable input buffer avoids clearing the same coefficients
+// twice per query. Larger contexts use the ordinary search arena.
+const VC_INPUTS = 32
+
+struct VcContext {
+    graph: *Graph
+    scope: *Logic
+    scratch: *Arena
+    inputs: *Linear
+}
+
+fn vc_context(mem: *Arena, scope: *Logic, graph: *Graph) -> VcContext {
+    var state = zeroed(VcContext)
+    state.graph = graph
+    state.scope = scope
+    state.scratch = arena()
+    state.inputs = alloc_array(Linear, mem, VC_INPUTS)
+    state
+}
 
 // Search is untrusted. The checker receives row positions, positive
 // weights and rounding divisors. A derived cut embeds its premises.
@@ -249,18 +267,25 @@ fn vc_factors(problem: *vc.Problem, facts: *Fact, weights: *Weight) -> *vc.Facto
     result
 }
 
-fn solve_linear_rows(scope: *Logic, owner: *Token, problem: *vc.Problem) {
+fn solve_linear_rows(state: *VcContext, owner: *Token, problem: *vc.Problem) {
+    // A certificate can request thousands of independent searches. Only
+    // the factors escape a search. vc_factors copies their row indices,
+    // weights and divisors into problem.mem, including nested cuts.
+    reset_arena(state.scratch)
     var v = zeroed(Prover)
     v.owner = owner
     v.site = owner
-    v.q = scope
-    v.mem = arena()
+    v.q = state.scope
+    v.mem = state.scratch
     v.variables = problem.width
     var facts: *Fact = null
     var link = &facts
     var source = problem.rows
+    var index = 0
     while source != null {
-        let a = alloc_one(Linear, v.mem)
+        let a = if index < VC_INPUTS { &state.inputs[index] } else { alloc_one(Linear, v.mem) }
+        index += 1
+        a.location = null
         a.hi = source.form.hi
         a.lo = source.form.lo
         a.coeff = source.form.coeff
@@ -276,13 +301,12 @@ fn solve_linear_rows(scope: *Logic, owner: *Token, problem: *vc.Problem) {
         collect_weights(&v, &c, row, 1)
         problem.factors = vc_factors(problem, facts, c.weights)
     }
-    release(v.mem)
 }
 
 fn solve_vc(context: *u8, problem: *vc.Problem) {
     let state = context as *VcContext
     let f = state.graph.functions[problem.function]
-    solve_linear_rows(state.scope, f.name, problem)
+    solve_linear_rows(state, f.name, problem)
     if problem.factors == null && problem.required {
         var i = f.code.first
         var pc = 0
@@ -329,11 +353,10 @@ fn vc_graph_artifact(mem: *Arena, c: *Compiler, graph: *Graph, core_only: bool) 
     var scope = zeroed(Logic)
     scope.compiler = c
     scope.k = c.kernel
-    var context = zeroed(VcContext)
-    context.graph = graph
-    context.scope = &scope
+    var context = vc_context(mem, &scope, graph)
     let saved = begin_work(scope.k, graph.functions[graph.count - 1].name, "VC replay")
     let proof = vc.certify(mem, core, &context as *u8, solve_vc)
+    release(context.scratch)
     vc.replay(mem, proof.data, proof.len, core);
     end_work(scope.k, saved)
     proof
