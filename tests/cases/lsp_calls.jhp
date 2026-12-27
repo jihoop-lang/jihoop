@@ -1,0 +1,291 @@
+import "../../testing/lsp.jhp" as l
+import std.json as json
+import std.task { Context, read, write }
+import std.testing { expect, expect_equal }
+import std.text { join }
+
+fn prepared(c: *l.Client, id: i64) -> *json.Value {
+    let result = l.result(c, id)
+    expect_equal(l.count(result), 1)
+    l.item(result, 0)
+}
+
+fn routine(item: *json.Value, file: str, name: str, selection: l.Span) {
+    expect_equal(l.text(item, "uri"), file)
+    expect_equal(l.text(item, "name"), name)
+    expect_equal(l.integer(item, "kind"), 12)
+    expect_equal(l.read_span(l.field(item, "selectionRange")), selection)
+}
+
+fn edge(row: *json.Value, key: *u8, item: *json.Value, expected: []l.Span) {
+    expect(l.same(l.field(row, key), item))
+    let ranges = l.field(row, "fromRanges")
+    expect_equal(l.count(ranges), expected.len)
+    for i, span in expected { expect_equal(l.read_span(l.item(ranges, i)), span) }
+}
+
+// Group nested calls in source order, including recursion but excluding function values and indirect calls.
+pub fn test_direct(ctx: *Context) {
+    let file = l.uri(ctx, "recursive.jhp")
+    let self: str = "fn step(x: i64) -> i64 { if x <= 0 { 0 } else { step(x - 1) } }"
+    let nested: str = "fn twice(x: i64) = step(step(x))"
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [self, nested, "fn main() -> i64 {",
+                "    let f: fn(i64) -> i64 = step", "    println(f(3))", "    twice(5)", "}"], "\n"))
+    l.query(c, 1, "prepareCallHierarchy", file, 0, 3)
+    l.query(c, 2, "prepareCallHierarchy", file, 1, 5)
+    l.query(c, 3, "prepareCallHierarchy", file, 2, 3)
+    let at = l.index(nested, "step")
+    l.query(c, 4, "prepareCallHierarchy", file, 1, at + 4)
+    l.query(c, 5, "prepareCallHierarchy", file, 3, 29)
+    l.query(c, 6, "prepareCallHierarchy", file, 4, 12)
+    l.query(c, 7, "prepareCallHierarchy", file, 4, 6)
+    l.exchange(c)
+    l.counts(c, file, [0])
+    expect(json.enabled(l.field(l.field(c.replies[0], "result"), "capabilities"), "callHierarchyProvider"))
+    let step = prepared(c, 1)
+    let twice = prepared(c, 2)
+    let main = prepared(c, 3)
+    routine(step, file, "step", l.span(0, 3, 7))
+    routine(twice, file, "twice", l.span(1, 3, 8))
+    routine(main, file, "main", l.span(2, 3, 7))
+    expect_equal(l.range(step), l.span(0, 3, self.len))
+    expect_equal(l.text(step, "detail"), "fn step(x: i64) -> i64")
+    expect_equal(l.integer(l.field(l.field(main, "range"), "end"), "line"), 6)
+    expect(l.same(prepared(c, 4), step))
+    for id in [5, 6, 7] { expect_equal(l.result(c, id).kind, json.NIL) }
+    l.calls(c, 8, "incoming", step)
+    l.calls(c, 9, "outgoing", step)
+    l.calls(c, 10, "outgoing", twice)
+    l.calls(c, 11, "outgoing", main)
+    l.run(c)
+    let start = l.index(self, "step(x - 1)")
+    let recursive = l.span(0, start, start + 4)
+    let calls = [l.span(1, at, at + 4), l.span(1, at + 5, at + 9)]
+    let incoming = l.result(c, 8)
+    expect_equal(l.count(incoming), 2)
+    edge(l.item(incoming, 0), "from", step, [recursive])
+    edge(l.item(incoming, 1), "from", twice, calls)
+    for id in [9, 10, 11] { expect_equal(l.count(l.result(c, id)), 1) }
+    edge(l.item(l.result(c, 9), 0), "to", step, [recursive])
+    edge(l.item(l.result(c, 10), 0), "to", step, calls)
+    edge(l.item(l.result(c, 11), 0), "to", twice, [l.span(5, 4, 9)])
+}
+
+// Follow a pipeline and a qualified call to the same Korean name in a closed import.
+pub fn test_positions(ctx: *Context) {
+    let file = l.uri(ctx, "시작.jhp")
+    let lib = l.uri(ctx, "연산.jhp")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/연산.jhp"), "pub fn 두배(x: i64) = x + x\r\n")
+    let line: str = `println("🌱", 4 |> 별칭, m.두배(5))`
+    let source = join(ctx.mem, [`import "연산.jhp" as m`, `import "연산.jhp" { 두배 as 별칭 }`, line], "\r\n")
+    for mode in ["utf-8", "utf-16", "utf-32"] {
+        let width = if mode == "utf-8" { 6 } else { 2 }
+        let plant = if mode == "utf-8" { 4 } else if mode == "utf-16" { 2 } else { 1 }
+        let alias = l.index(line, "별칭") + plant - 1
+        let member = l.index(line, "두배") + plant - 1 + width - 2
+        let c = l.start(ctx, mode, false)
+        l.open(c, file, source)
+        l.query(c, 1, "prepareCallHierarchy", file, 2, alias)
+        l.query(c, 2, "prepareCallHierarchy", file, 2, member + width)
+        l.exchange(c)
+        l.counts(c, file, [0])
+        let twice = prepared(c, 1)
+        routine(twice, lib, "두배", l.span(0, 7, 7 + width))
+        expect(l.same(prepared(c, 2), twice))
+        l.calls(c, 3, "incoming", twice)
+        l.exchange(c)
+        let incoming = l.result(c, 3)
+        expect_equal(l.count(incoming), 1)
+        let script = l.field(l.item(incoming, 0), "from")
+        expect_equal(l.text(script, "name"), "시작.jhp")
+        expect_equal(l.text(script, "uri"), file)
+        expect_equal(l.integer(script, "kind"), 1)
+        expect_equal(l.read_span(l.field(script, "selectionRange")), l.span(0, 0, 0))
+        let sites = [l.span(2, alias, alias + width), l.span(2, member, member + width)]
+        edge(l.item(incoming, 0), "from", script, sites)
+        l.calls(c, 4, "outgoing", script)
+        l.calls(c, 5, "incoming", script)
+        l.run(c)
+        expect_equal(l.count(l.result(c, 4)), 1)
+        edge(l.item(l.result(c, 4), 0), "to", twice, sites)
+        expect_equal(l.count(l.result(c, 5)), 0)
+    }
+}
+
+// Merge generic bodies checked by two importers, and refresh edges on unsaved edits and close.
+pub fn test_overlays(ctx: *Context) {
+    let lib = l.uri(ctx, "library.jhp")
+    let first = l.uri(ctx, "one.jhp")
+    let second = l.uri(ctx, "two.jhp")
+    let helper: str = "pub fn plus(x) = x + x"
+    let wrap: str = "pub fn wrap(x) = plus(x)"
+    let saved = join(ctx.mem, [helper, wrap], "\n")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/library.jhp"), saved)
+    let header: str = "import \"library.jhp\" as g\n"
+    let c = l.session(ctx)
+    l.open(c, first, join(ctx.mem, [header, "println(g.wrap(21))"], ""))
+    l.open(c, second, join(ctx.mem, [header, "println(g.wrap(1.5))"], ""))
+    l.query(c, 1, "prepareCallHierarchy", first, 1, 10)
+    l.exchange(c)
+    let wrapper = prepared(c, 1)
+    routine(wrapper, lib, "wrap", l.span(1, 7, 11))
+    l.calls(c, 2, "outgoing", wrapper)
+    l.calls(c, 3, "incoming", wrapper)
+    l.exchange(c)
+    let out = l.result(c, 2)
+    expect_equal(l.count(out), 1)
+    let plus = l.field(l.item(out, 0), "to")
+    routine(plus, lib, "plus", l.span(0, 7, 11))
+    let at = l.index(wrap, "plus")
+    let site = l.span(1, at, at + 4)
+    edge(l.item(out, 0), "to", plus, [site])
+    let callers = l.result(c, 3)
+    expect_equal(l.count(callers), 2)
+    let a = l.text(l.field(l.item(callers, 0), "from"), "uri")
+    let b = l.text(l.field(l.item(callers, 1), "from"), "uri")
+    expect((a == first && b == second) || (a == second && b == first))
+    l.calls(c, 4, "incoming", plus)
+    l.open(c, lib, saved)
+    l.calls(c, 5, "incoming", plus)
+    l.query(c, 6, "prepareCallHierarchy", lib, 1, at)
+    l.change(c, lib, 2, [l.edit(c, l.span(1, at, wrap.len), "x")])
+    l.calls(c, 7, "incoming", plus)
+    l.calls(c, 8, "outgoing", wrapper)
+    l.close(c, lib)
+    l.calls(c, 9, "incoming", plus)
+    l.calls(c, 10, "outgoing", wrapper)
+    l.close(c, first)
+    l.close(c, second)
+    l.calls(c, 11, "outgoing", wrapper)
+    l.run(c)
+    for id in [4, 5, 9] {
+        expect_equal(l.count(l.result(c, id)), 1)
+        edge(l.item(l.result(c, id), 0), "from", wrapper, [site])
+    }
+    expect(l.same(prepared(c, 6), plus))
+    for id in [7, 8, 11] { expect_equal(l.count(l.result(c, id)), 0) }
+    expect(l.same(l.result(c, 10), out))
+}
+
+// Follow a bound callback only when every checked specialization agrees on its declaration.
+pub fn test_callbacks(ctx: *Context) {
+    let lib = l.uri(ctx, "callback.jhp")
+    let first = l.uri(ctx, "one.jhp")
+    let second = l.uri(ctx, "two.jhp")
+    let body: str = "pub fn apply(x: i64, comptime op: fn(i64) -> i64) = op(x)"
+    let at = l.index(body, "op(x)")
+    let site = l.span(0, at, at + 2)
+    let caller: str = `import "callback.jhp" as g
+fn scale(x: i64) = x + x
+println(g.apply(4, scale))`
+    let c = l.session(ctx)
+    l.open(c, lib, body)
+    l.open(c, first, caller)
+    l.query(c, 1, "prepareCallHierarchy", lib, 0, 7)
+    l.query(c, 2, "prepareCallHierarchy", lib, 0, at)
+    l.query(c, 3, "definition", lib, 0, at)
+    l.exchange(c)
+    let apply = prepared(c, 1)
+    let scale = prepared(c, 2)
+    routine(scale, first, "scale", l.span(1, 3, 8))
+    let param = l.index(body, "op:")
+    l.location(l.result(c, 3), lib, l.span(0, param, param + 2))
+    l.calls(c, 4, "incoming", scale)
+    l.calls(c, 5, "outgoing", apply)
+    l.open(c, second, caller)
+    l.calls(c, 6, "incoming", scale)
+    l.calls(c, 7, "outgoing", apply)
+    l.query(c, 8, "prepareCallHierarchy", lib, 0, at)
+    l.close(c, second)
+    l.calls(c, 9, "outgoing", apply)
+    l.replace(c, first, 2, join(ctx.mem, [caller, "\nprintln(g.apply(5, fn(x) => x + 1))"], ""))
+    l.calls(c, 10, "incoming", scale)
+    l.calls(c, 11, "outgoing", apply)
+    l.query(c, 12, "prepareCallHierarchy", lib, 0, at)
+    l.run(c)
+    l.counts(c, first, [0, 0])
+    expect_equal(l.count(l.result(c, 4)), 1)
+    edge(l.item(l.result(c, 4), 0), "from", apply, [site])
+    for id in [5, 9] {
+        expect_equal(l.count(l.result(c, id)), 1)
+        edge(l.item(l.result(c, id), 0), "to", scale, [site])
+    }
+    for id in [6, 7, 10, 11] { expect_equal(l.count(l.result(c, id)), 0) }
+    for id in [8, 12] { expect_equal(l.result(c, id).kind, json.NIL) }
+}
+
+// Discard stale declarations and partial checks, and reject malformed requests without losing the session.
+pub fn test_stale(ctx: *Context) {
+    let file = l.uri(ctx, "editing.jhp")
+    let head: str = "fn/* public entry */leaf(x: i64) = x\n"
+    let body: str = "fn work(x: i64) = leaf(x)"
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, [head, body], ""))
+    l.query(c, 1, "prepareCallHierarchy", file, 1, 4)
+    l.exchange(c)
+    let work = prepared(c, 1)
+    l.change(c, file, 2, [l.edit(c, l.span(1, 3, 7), "copy")])
+    l.calls(c, 2, "outgoing", work)
+    l.replace(c, file, 3, "")
+    l.calls(c, 3, "outgoing", work)
+    l.replace(c, file, 4, join(ctx.mem, [head, body, " + missing"], ""))
+    l.query(c, 4, "prepareCallHierarchy", file, 1, l.index(body, "leaf"))
+    l.calls(c, 5, "outgoing", work)
+    l.request(c, "6", "callHierarchy/incomingCalls", `{"item":{}}`)
+    l.request(c, "7", "callHierarchy/outgoingCalls", "{}")
+    l.replace(c, file, 5, join(ctx.mem, [head, body], ""))
+    l.calls(c, 8, "outgoing", work)
+    l.run(c)
+    l.counts(c, file, [0, 0, 0, 1, 0])
+    for id in [2, 3, 5] { expect_equal(l.count(l.result(c, id)), 0) }
+    expect_equal(l.result(c, 4).kind, json.NIL)
+    for id in [6, 7] { expect_equal(l.error(c, id), -32602) }
+    expect_equal(l.count(l.result(c, 8)), 1)
+}
+
+// Keep two same-named functions separate through public re-exports in the modules example.
+pub fn test_modules(ctx: *Context) {
+    for name in ["units", "decimal", "binary"] {
+        write(ctx, format(ctx.mem, f"{ctx.tmp}/{name}.jhp"), read(ctx, format(ctx.mem, f"examples/modules/{name}.jhp")))
+    }
+    let file = l.uri(ctx, "main.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, read(ctx, "examples/modules/main.jhp"))
+    l.query(c, 1, "prepareCallHierarchy", file, 3, 3)
+    l.exchange(c)
+    l.counts(c, file, [0])
+    let main = prepared(c, 1)
+    l.calls(c, 2, "outgoing", main)
+    l.run(c)
+    let calls = l.result(c, 2)
+    expect_equal(l.count(calls), 5)
+    let print = l.item(calls, 1)
+    expect_equal(l.text(l.field(print, "to"), "name"), "print_int")
+    expect_equal(l.count(l.field(print, "fromRanges")), 2)
+    routine(l.field(l.item(calls, 2), "to"), l.uri(ctx, "decimal.jhp"), "bytes", l.span(2, 7, 12))
+    routine(l.field(l.item(calls, 4), "to"), l.uri(ctx, "binary.jhp"), "bytes", l.span(2, 7, 12))
+}
+
+// Group calls to the same template but hide the two incompatible Reader implementations in its body.
+pub fn test_instances(ctx: *Context) {
+    let file = l.uri(ctx, "reader.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, read(ctx, "examples/modules/reader.jhp"))
+    l.query(c, 1, "prepareCallHierarchy", file, 33, 27)
+    l.query(c, 2, "prepareCallHierarchy", file, 35, 24)
+    l.query(c, 3, "prepareCallHierarchy", file, 9, 23)
+    l.query(c, 4, "prepareCallHierarchy", file, 30, 4)
+    l.exchange(c)
+    l.counts(c, file, [0])
+    let sum = prepared(c, 1)
+    routine(sum, file, "sum", l.span(8, 11, 14))
+    expect(l.same(prepared(c, 2), sum))
+    expect_equal(l.result(c, 3).kind, json.NIL)
+    l.calls(c, 5, "incoming", sum)
+    l.calls(c, 6, "outgoing", sum)
+    l.run(c)
+    expect_equal(l.count(l.result(c, 5)), 1)
+    edge(l.item(l.result(c, 5), 0), "from", prepared(c, 4), [l.span(33, 26, 29), l.span(35, 23, 26)])
+    expect_equal(l.count(l.result(c, 6)), 0)
+}

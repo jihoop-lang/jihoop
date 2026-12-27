@@ -1,0 +1,286 @@
+// A hierarchy request uses only complete checks of the current buffers.
+// Keep all copies of a generic library. Different callers may have checked
+// different bodies, even when the library itself is not open.
+struct CallSources {
+    file: *File, next: *CallSources
+}
+
+struct Hierarchy {
+    server: *Server, output: *Buffer
+    sources: *map.Map(*u8, *CallSources)
+    count: i64
+}
+
+fn hierarchy(w: *Server, b: *Buffer) -> Hierarchy {
+    var h = zeroed(Hierarchy)
+    h.server = w
+    h.output = b
+    h.sources = map.new(*u8, *CallSources, b.arena, hash_name, equal)
+    h
+}
+
+// Compare bytes only once per path and graph. A missing or inconsistent
+// snapshot has no canonical file and cannot be used for navigation.
+fn call_sources(h: *Hierarchy, name: *u8) -> *CallSources {
+    let known = value_or(map.get(h.sources, name), null)
+    if known != null { return known }
+    let w = h.server
+    let first = alloc_one(CallSources, h.output.arena)
+    map.put(h.sources, name, first)
+    let d = find_doc(w, name)
+    if d != null {
+        if d.graph == null || !d.graph.complete { return first }
+        first.file = d.graph.root
+    }
+    var i = 0
+    while i < w.count {
+        let g = w.documents[i].graph
+        i += 1
+        if g == null || !g.complete || (d != null && d.graph == g) { continue }
+        let f = find_file(g, name)
+        if f == null { continue }
+        if first.file == null { first.file = f; continue }
+        if !same_snapshot(first.file, f) { first.file = null; break }
+        let copy = alloc_one(CallSources, h.output.arena)
+        copy.file = f
+        copy.next = first.next
+        first.next = copy
+    }
+    first
+}
+
+// A null declaration represents a script's top-level statements. Use
+// declaration pointers from the canonical copy so even self calls group
+// the same way as calls through a module or a selective import alias.
+struct Routine { file: *File, decl: *facts.Record }
+
+fn routine(f: *File, decl: *facts.Record) -> Routine {
+    var result = zeroed(Routine)
+    if f == null { return result }
+    if decl != null {
+        result.decl = function_at(f, decl.site.start)
+        if result.decl == null { return result }
+    }
+    result.file = f
+    result
+}
+
+fn same_routine(a: Routine, b: Routine) -> bool { a.file == b.file && a.decl == b.decl }
+
+fn routine_hash(r: Routine) -> i64 {
+    hash_name(r.file.path) ^ (if r.decl == null { 0 } else { r.decl.site.start })
+}
+
+fn write_routine(h: *Hierarchy, r: Routine) {
+    let b = h.output
+    let w = h.server
+    let f = r.file
+    let decl = r.decl
+    var site = zeroed(facts.Span)
+    var end = f.text.size
+    append_string(b, "{\"name\":")
+    if decl == null {
+        json.quote(b, path.base(f.path))
+        append_string(b, ",\"kind\":1")
+    } else {
+        site = decl.site
+        end = decl.finish
+        if end < site.start + site.size || end > f.text.size { end = site.start + site.size }
+        json.quote(b, decl.name)
+        append_string(b, ",\"kind\":12,\"detail\":")
+        json.quote(b, decl.detail)
+    }
+    append_string(b, ",\"uri\":")
+    json.quote(b, uri_of(w, b.arena, f))
+    append_string(b, ",\"range\":")
+    wire.range(b, &f.text, site.start, end, w.encoding)
+    append_string(b, ",\"selectionRange\":")
+    site_range(b, w, f, site)
+    push(b, 125)
+}
+
+struct CallSite { start: i64, size: i64, peer: Routine }
+
+fn earlier_call(a: *CallSite, b: *CallSite) -> bool { a.start < b.start }
+
+// Merge by the token in the calling source, before grouping by routine.
+// A comptime callback may resolve to a different function or to a lambda
+// at exactly the same byte. Even a nonmatching incoming call at that
+// token then rules out the edge, regardless of graph or instance order.
+fn call_sites(a: *Arena, h: *Hierarchy, origin: *CallSources, focus: Routine,
+    incoming: bool, at: i64) -> *vec.Vec(*CallSite) {
+    let sites = vec.new(*CallSite, a)
+    let seen = map.new(i64, *CallSite, a, hash_offset, same_offset)
+    let skipped = alloc_one(CallSite, a)
+    var source = origin
+    while source != null {
+        let f = source.file
+        source = source.next
+        let local = if incoming { find_file(f.graph, focus.file.path) } else { f }
+        let target = routine(local, focus.decl)
+        var next = f.calls
+        while next != null {
+            let c = next
+            next = c.next
+            if at >= 0 && c.start != at { continue }
+            var peer = zeroed(Routine)
+            if incoming {
+                if target.decl != null && c.callee == target.decl { peer = routine(origin.file, c.caller) }
+            } else {
+                if at < 0 && (target.file == null || c.caller != target.decl) { continue }
+                if c.callee != null {
+                    let dest = f.graph.files[c.callee.site.file]
+                    peer = routine(call_sources(h, dest.path).file, c.callee)
+                }
+            }
+            let prior = value_or(map.get(seen, c.start), null)
+            if prior != null {
+                if !same_routine(prior.peer, peer) { prior.peer.file = null }
+            } else if peer.file == null {
+                map.put(seen, c.start, skipped);
+            } else {
+                let site = alloc_one(CallSite, a)
+                site.start = c.start
+                site.size = c.size
+                site.peer = peer
+                map.put(seen, c.start, site)
+                vec.push(sites, site)
+            }
+        }
+    }
+    sort.by(vec.view(sites), earlier_call)
+    sites
+}
+
+fn prepare_calls(w: *Server, b: *Buffer, f: *File, at: i64) {
+    if f == null { return }
+    let start = word_start(f.text.data, at)
+    if start >= f.text.size || !name_byte(f.text.data[start]) { return }
+    var h = hierarchy(w, b)
+    let origin = call_sources(&h, f.path)
+    if origin.file == null { return }
+    var selected = routine(origin.file, function_at(origin.file, start))
+    if selected.decl == null {
+        let sites = call_sites(b.arena, &h, origin, selected, false, start)
+        if sites.len == 0 || sites.data[0].peer.file == null { return }
+        selected = sites.data[0].peer
+    }
+    push(b, 91)
+    write_routine(&h, selected)
+    push(b, 93)
+}
+
+struct CallGroup { peer: Routine, sites: *vec.Vec(*CallSite) }
+
+fn write_call_groups(a: *Arena, h: *Hierarchy, origin: *CallSources, focus: Routine, incoming: bool) -> bool {
+    if origin.file == null { return true }
+    let b = h.output
+    let sites = call_sites(a, h, origin, focus, incoming, -1)
+    let by_routine = map.new(Routine, *CallGroup, a, routine_hash, same_routine)
+    let order = vec.new(*CallGroup, a)
+    var i = 0
+    while i < sites.len {
+        let site = sites.data[i]
+        i += 1
+        if site.peer.file == null { continue }
+        var group = value_or(map.get(by_routine, site.peer), null)
+        if group == null {
+            group = alloc_one(CallGroup, a)
+            group.peer = site.peer
+            group.sites = vec.new(*CallSite, a)
+            map.put(by_routine, site.peer, group)
+            vec.push(order, group)
+        }
+        vec.push(group.sites, site)
+    }
+    i = 0
+    while i < order.len {
+        let group = order.data[i]
+        i += 1
+        if h.count != 0 { push(b, 44) }
+        append_string(b, if incoming { "{\"from\":" } else { "{\"to\":" })
+        write_routine(h, group.peer)
+        append_string(b, ",\"fromRanges\":[")
+        var cursor = zeroed(wire.PositionCursor)
+        var j = 0
+        while j < group.sites.len {
+            if h.count >= 32768 || b.len > 0x1000000 { return false }
+            if j != 0 { push(b, 44) }
+            let s = group.sites.data[j]
+            wire.next_range(b, &origin.file.text, s.start, s.start + s.size, h.server.encoding, &cursor)
+            h.count += 1
+            j += 1
+        }
+        append_string(b, "]}")
+    }
+    true
+}
+
+// Find candidate calling files by graph-local identity. Only those files
+// need a site table, and each is processed once across all entry points.
+fn incoming_calls(scratch: *Arena, h: *Hierarchy, copies: *CallSources, focus: Routine) -> bool {
+    if focus.decl == null { return true }
+    let seen = map.new(*u8, bool, h.output.arena, hash_name, equal)
+    var source = copies
+    while source != null {
+        let target = function_at(source.file, focus.decl.site.start)
+        let g = source.file.graph
+        source = source.next
+        if target == null { continue }
+        var i = 1
+        while i <= g.count {
+            let f = g.files[i]
+            i += 1
+            if value_or(map.get(seen, f.path), false) { continue }
+            var c = f.calls
+            while c != null && c.callee != target { c = c.next }
+            if c == null { continue }
+            map.put(seen, f.path, true)
+            if !write_call_groups(scratch, h, call_sources(h, f.path), focus, true) { return false }
+            // Reuse temporary tables one calling file at a time.
+            reset_arena(scratch)
+        }
+    }
+    true
+}
+
+// Follow-up requests may outlive the graph that produced the item.
+// Resolve the name and selection again. Never use a client-supplied
+// range to infer which calls are inside a function.
+fn hierarchy_calls(w: *Server, b: *Buffer, params: *json.Value, incoming: bool) -> i64 {
+    let item = json.field(params, "item")
+    let uri = json.get(item, "uri")
+    let name = json.get(item, "name")
+    let kind = json.integer(json.field(item, "kind"))
+    let selection = json.field(item, "selectionRange")
+    let begin = json.field(selection, "start")
+    let finish = json.field(selection, "end")
+    let line = json.integer(json.field(begin, "line"))
+    let column = json.integer(json.field(begin, "character"))
+    if uri == null || name == null || (kind != facts.FUNCTION && kind != 1) ||
+        line < 0 || line != json.integer(json.field(finish, "line")) ||
+        column < 0 || column > json.integer(json.field(finish, "character")) { return -32602 }
+    let file = request_path(b.arena, uri)
+    if file == null { return -32602 }
+    var h = hierarchy(w, b)
+    let copies = call_sources(&h, file)
+    let f = copies.file
+    if f == null || line >= f.text.count { append_string(b, "[]"); return 0 }
+    let start = wire.offset(&f.text, begin, w.encoding)
+    let end = wire.offset(&f.text, finish, w.encoding)
+    if start < 0 || end < start { return -32602 }
+    let decl = function_at(f, start)
+    let matches = if kind == 1 { start == 0 && end == 0 && equal(name, path.base(f.path)) }
+    else { decl != null && equal(decl.name, name) && start + decl.site.size == end }
+    if !matches { append_string(b, "[]"); return 0 }
+    let focus = routine(f, decl)
+    push(b, 91)
+    if incoming {
+        let scratch = arena()
+        let ok = incoming_calls(scratch, &h, copies, focus)
+        release(scratch)
+        if !ok { return -32803 }
+    } else if !write_call_groups(b.arena, &h, copies, focus, false) { return -32803 }
+    push(b, 93)
+    0
+}

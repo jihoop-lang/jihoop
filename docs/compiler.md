@@ -373,6 +373,21 @@ pointers and import aliases. For a generic value, the server follows the
 declaration shared by the checked calls. It returns no location for
 built-in types, unresolved values or calls that disagree on the declaration.
 
+In [the modules example](../examples/modules/main.jhp), open **Call Hierarchy**
+on `main` and choose **Outgoing Calls**. Select `print_int` to see both call
+sites. The two functions named `bytes` have separate entries because one
+comes from `decimal.jhp` and the other from `binary.jhp`. Choose **Incoming
+Calls** on either function to return to its caller.
+
+The server follows direct calls in successfully checked open files and
+their imports, including unsaved changes, aliases and pipelines. Top-level
+statements appear under the file name. A generic call site appears only
+when its checked specializations agree on the target. Passing a function
+as a value and calling through a runtime function pointer add no entries.
+Clients send `textDocument/prepareCallHierarchy` on a declaration or call,
+then pass the returned item to `callHierarchy/incomingCalls` or
+`callHierarchy/outgoingCalls`.
+
 Place the cursor on an underlined `scroe` and open **Quick Fix** in your
 editor to change it to `score`. For `.jhp` files this also works on names
 in proofs, `=` in scalar comparisons and writes to a `let` binding. The

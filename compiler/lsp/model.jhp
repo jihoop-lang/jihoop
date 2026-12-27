@@ -31,6 +31,7 @@ struct File {
     imports: *Entry, goals: *Entry, builtins: *Entry
     details: *map.Map(i64, *Entry)
     types: *map.Map(i64, *facts.Span)
+    calls: *Call
 }
 
 fn hash_offset(pos: i64) -> i64 { pos }
@@ -42,6 +43,20 @@ struct Entry {
 
 struct Link {
     site: facts.Span, target: facts.Span, next: *Link
+}
+
+// Only retain the token and pointers within this checked graph. A null
+// caller is the script body. A null callee has no addressable declaration.
+struct Call {
+    start: i64, size: i64, caller: *facts.Record, callee: *facts.Record, next: *Call
+}
+
+fn function_at(f: *File, start: i64) -> *facts.Record {
+    let r = declaration(f, start)
+    // Proof declarations also have SymbolKind.Function. The checked
+    // signature starts at its keyword, which can be followed by a comment.
+    if r != null && r.kind == facts.FUNCTION && has_prefix(r.detail, "fn") { return r }
+    null
 }
 
 fn find_doc(w: *Server, name: *u8) -> *Document {
@@ -178,9 +193,26 @@ fn add_record(g: *Graph, rec: *facts.Record, stderr: *Buffer) -> bool {
     }
     if !valid(g, s) { return false }
     let f = g.files[s.file]
-    if rec.tag == facts.TYPE_DEFINITION {
+    if rec.tag == facts.CALL || rec.tag == facts.TYPE_DEFINITION {
         if s.size == 0 || (rec.target.file != 0 && (!valid(g, rec.target) || rec.target.size == 0)) { return false }
-        record_type(f, s.start, rec.target)
+        if rec.tag == facts.TYPE_DEFINITION {
+            record_type(f, s.start, rec.target)
+            return true
+        }
+        let call = alloc_one(Call, a)
+        call.start = s.start
+        call.size = s.size
+        if rec.scope != 0 {
+            call.caller = function_at(f, rec.scope - 1)
+            if call.caller == null || call.caller.site.start >= s.start || call.caller.finish < s.start + s.size {
+                return true
+            }
+        }
+        if rec.target.file != 0 {
+            call.callee = function_at(g.files[rec.target.file], rec.target.start)
+        }
+        call.next = f.calls
+        f.calls = call
         return true
     }
     if rec.tag == facts.DIAGNOSTIC {
@@ -507,7 +539,7 @@ fn opened(w: *Server, a: *Arena, td: *json.Value) {
     let text = json.get(td, "text")
     let version = json.integer(json.field(td, "version"))
     if path == null || !has_suffix(path, ".jhp") ||
-       text == null || version == json.INVALID || find_doc(w, path) != null { return }
+        text == null || version == json.INVALID || find_doc(w, path) != null { return }
     let n = length(text)
     if w.count >= MAX_DOCUMENTS || w.total + n > MAX_TEXT || n > wire.MAX_SOURCE { return }
     let d = &w.documents[w.count]

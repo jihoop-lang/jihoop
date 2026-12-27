@@ -369,6 +369,21 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 호출들이 공통으로 가리키는 선언을 보여 줍니다. 내장 타입이거나 타입을 아직
 알 수 없거나 호출마다 선언이 다르면 이동할 위치를 반환하지 않습니다.
 
+[모듈 예제](../../examples/modules/main.jhp)의 `main`에서 **호출 계층 구조
+(Call Hierarchy)**를 열고 **호출하는 함수(Outgoing Calls)**를 선택해 보세요.
+`print_int`를 선택하면 두 호출 위치가 보입니다. 이름이 같은 `bytes` 함수 두 개는
+각각 `decimal.jhp`와 `binary.jhp`에 선언되어 별도 항목으로 나옵니다. 둘 중
+하나에서 **호출한 함수(Incoming Calls)**를 선택하면 `main`으로 돌아갈 수 있습니다.
+
+서버는 열린 파일과 그 파일에서 가져온 모듈 중 검사를 통과한 코드의 직접 호출을
+따라갑니다. 저장하지 않은 변경 사항과 별칭, 파이프라인도 반영합니다. 최상위
+문장에서 호출하면 함수 이름 대신 파일 이름으로 표시합니다. 제네릭 함수 안에서는
+검사한 모든 특수화가 같은 함수를 호출하는 위치만 보여 줍니다. 함수를 값으로
+넘기거나 실행 중에 함수 포인터로 호출하는 경우는 목록에 넣지 않습니다.
+클라이언트는 선언이나 호출 위치에서 `textDocument/prepareCallHierarchy`를
+요청한 뒤 반환된 항목을 `callHierarchy/incomingCalls`나
+`callHierarchy/outgoingCalls`에 전달합니다.
+
 밑줄이 그어진 `scroe`에 커서를 놓고 편집기에서 **빠른 수정**을 열어 `score`로
 바꿔 보세요. `.jhp` 파일에서는 증명에 쓰인 이름의 오타나 스칼라 값을 비교할 때 쓴
 `=`도 고칠 수 있습니다. `let`으로 선언한 값을 바꾸려다 오류가 나면 선언의 `let`을
