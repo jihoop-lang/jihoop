@@ -368,11 +368,19 @@ A session holds up to 128 open documents,
 ```sh
 jihoop fmt examples/slices.jhp
 jihoop fmt --check examples/slices.jhp examples/verified_search.jhp
+jihoop fmt --diff main.jhp
 jihoop fmt --write main.jhp
 ```
 
 `fmt` prints a single file to standard output. Use `-` for standard input.
 `--check` prints each path that needs formatting and returns 1 if any differ.
+Use `--diff` to preview the same changes as a unified diff with three lines
+of context. It returns 1 for differences and prints nothing for clean files.
+Both modes leave the input untouched and accept several files or a single `-`.
+For example, `printf 'let n=42\n' | jihoop fmt --diff -` shows the spaces
+that would be added around `=`. The formatter runs without an external
+`diff` command, including on WASI.
+
 Use `--write` on native hosts to replace changed files one by one.
 It requires writable regular files with a single link and refuses symbolic
 links. Linux and macOS preserve the Unix access bits and reject special

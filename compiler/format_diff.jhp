@@ -1,0 +1,178 @@
+// Formatting preserves the order of nonblank lines. Only blank lines
+// can disappear between tokens. Align them as we go, without building a
+// line table or searching for a general edit script.
+struct FormatLines {
+    data: *u8, size: i64
+    at: i64, end: i64, number: i64, blank: bool
+}
+struct FormatPair { left: FormatLines, right: FormatLines }
+
+fn scan_format_line(lines: *FormatLines) {
+    lines.at = lines.end
+    lines.blank = true
+    while lines.end < lines.size {
+        let c = lines.data[lines.end]
+        lines.end += 1
+        if c == '\n' { break }
+        if !ascii_space(c) { lines.blank = false }
+    }
+}
+
+fn advance_format_line(lines: *FormatLines) {
+    lines.number += 1
+    scan_format_line(lines)
+}
+
+// Advance at least one side and report an exact match, including its LF.
+fn format_pair_step(p: *FormatPair) -> bool {
+    let x = &p.left
+    let y = &p.right
+    if x.at == x.size || (y.at < y.size && y.blank && !x.blank) {
+        advance_format_line(y)
+        return false
+    }
+    if y.at == y.size || (x.blank && !y.blank) {
+        advance_format_line(x)
+        return false
+    }
+    let n = x.end - x.at
+    // Prefer the following intact blank line to rewriting a whitespace-only one.
+    if x.blank && y.blank && n > 1 && y.end == y.at + 1 &&
+        x.end < x.size && x.data[x.end] == '\n' {
+        advance_format_line(x)
+        return false
+    }
+    let same = n == y.end - y.at && equal_bytes(x.data + x.at, y.data + y.at, n)
+    advance_format_line(x)
+    advance_format_line(y)
+    same
+}
+
+fn flush_format_diff(b: *Buffer) {
+    if !write_all(1, b.data, b.len) { fatal("cannot write formatting diff") }
+    b.len = 0
+}
+
+// Git understands C-quoted paths. Keep printable UTF-8 readable.
+fn format_diff_path(b: *Buffer, side: *u8, path: *u8) {
+    var quote = false
+    var i = 0
+    while path[i] != 0 {
+        let c = path[i]
+        if c <= 32 || c == 127 || c == '"' || c == '\\' { quote = true; break }
+        i += 1
+    }
+    if quote { push(b, '"') }
+    let relative = path[0] != '/' && !(HOST_TARGET == WINDOWS && (path[0] == '\\' || path[1] == ':'))
+    if relative { append_string(b, side) }
+    i = 0
+    while path[i] != 0 {
+        // A relative ./ component would make git apply reject the path.
+        // Leave .. intact since a parent may be a symbolic link.
+        if relative && (i == 0 || path[i - 1] == '/') {
+            if path[i] == '.' && path[i + 1] == '/' { i += 2; continue }
+            if path[i] == '/' { i += 1; continue }
+        }
+        let c = path[i] as i64
+        if c < 32 || c == 127 {
+            push(b, '\\')
+            push(b, 48 + (c >> 6))
+            push(b, 48 + ((c >> 3) & 7))
+            push(b, 48 + (c & 7))
+        } else {
+            if c == 34 || c == 92 { push(b, '\\') }
+            push(b, c)
+        }
+        i += 1
+    }
+    if quote { push(b, '"') }
+    push(b, 10)
+}
+
+fn format_diff_range(b: *Buffer, before: i64, after: i64) {
+    let count = after - before
+    append_int(b, if count == 0 { before } else { before + 1 })
+    if count != 1 { push(b, ','); append_int(b, count) }
+}
+
+fn format_diff_lines(b: *Buffer, prefix: i64, data: *u8, start: i64, end: i64) {
+    var i = start
+    while i < end {
+        let first = i
+        while i < end && data[i] != '\n' { i += 1 }
+        if i < end { i += 1 }
+        push(b, prefix)
+        append(b, data + first, i - first)
+        if data[i - 1] != '\n' { append_string(b, "\n\\ No newline at end of file\n") }
+        if b.len >= 65536 { flush_format_diff(b) }
+    }
+}
+
+// Replay just this hunk, grouping deletions before additions. Every line
+// belongs to at most one hunk, even when adjacent changes share context.
+fn format_diff_hunk(b: *Buffer, start: *FormatPair, finish: *FormatPair) {
+    append_string(b, "@@ -")
+    format_diff_range(b, start.left.number, finish.left.number)
+    append_string(b, " +")
+    format_diff_range(b, start.right.number, finish.right.number)
+    append_string(b, " @@\n")
+    var p = *start
+    var x = p.left.at
+    var y = p.right.at
+    while p.left.at < finish.left.at || p.right.at < finish.right.at {
+        let left = p.left.at
+        let right = p.right.at
+        if format_pair_step(&p) {
+            format_diff_lines(b, '-', p.left.data, x, left)
+            format_diff_lines(b, '+', p.right.data, y, right)
+            format_diff_lines(b, ' ', p.left.data, left, p.left.at)
+            x = p.left.at
+            y = p.right.at
+        }
+    }
+    format_diff_lines(b, '-', p.left.data, x, p.left.at)
+    format_diff_lines(b, '+', p.right.data, y, p.right.at)
+}
+
+fn format_diff(a: *Arena, source: *Source, result: *Buffer) {
+    let b = buffer(a)
+    append_string(b, "--- ")
+    format_diff_path(b, "a/", source.path)
+    append_string(b, "+++ ")
+    format_diff_path(b, "b/", source.path)
+    var p = zeroed(FormatPair)
+    p.left.data = source.data
+    p.left.size = source.len
+    p.right.data = result.data
+    p.right.size = result.len
+    scan_format_line(&p.left)
+    scan_format_line(&p.right)
+    var start = p
+    var finish = p
+    // Remember three preceding context lines. A gap of seven or more
+    // unchanged lines leaves at least one line between two hunks.
+    var previous = zeroed([3]FormatPair)
+    var gap = 0
+    var active = false
+    while p.left.at < p.left.size || p.right.at < p.right.size {
+        let before = p
+        if format_pair_step(&p) {
+            previous[gap % 3] = before
+            gap += 1
+            if active && gap <= 3 { finish = p }
+            if active && gap == 7 {
+                format_diff_hunk(b, &start, &finish)
+                active = false
+            }
+        } else {
+            if !active {
+                start = if gap == 0 { before } else { previous[if gap < 3 { 0 } else { gap % 3 }] }
+                active = true
+            }
+            gap = 0
+            finish = p
+        }
+    }
+    if active { format_diff_hunk(b, &start, &finish) }
+    flush_format_diff(b)
+}

@@ -358,12 +358,19 @@ WASI 빌드에서는 언어 서버를 실행할 수 없습니다.
 ```sh
 jihoop fmt examples/slices.jhp
 jihoop fmt --check examples/slices.jhp examples/verified_search.jhp
+jihoop fmt --diff main.jhp
 jihoop fmt --write main.jhp
 ```
 
 `fmt`는 파일 하나를 정리해 표준 출력으로 보냅니다. 표준 입력을 읽으려면
 `-`를 사용하세요. `--check`는 정리가 필요한 파일 경로를 출력하고 차이가 하나라도
-있으면 1을 반환합니다. 네이티브 호스트에서 `--write`는 변경된 파일을 하나씩 교체합니다.
+있으면 1을 반환합니다. `--diff`로 변경 내용과 앞뒤 세 줄을 통합 diff 형식으로
+미리 볼 수 있습니다. 차이가 있으면 1을 반환하고, 정리할 곳이 없는 파일은
+출력하지 않습니다. 두 모드 모두 입력을 변경하지 않으며 파일 여러 개나 `-`
+하나를 받습니다. 예를 들어 `printf 'let n=42\n' | jihoop fmt --diff -`로
+`=` 양쪽에 추가될 공백을 확인하세요. WASI에서도 외부 `diff` 명령 없이 동작합니다.
+
+네이티브 호스트에서 `--write`는 변경된 파일을 하나씩 교체합니다.
 쓰기 가능하고 링크 수가 하나인 일반 파일만 지원하며 심볼릭 링크는 거부합니다.
 리눅스와 macOS에서는 유닉스 접근 권한을 보존하고 특수 모드 비트가 있으면
 거부합니다. Windows에서는 읽기 전용 파일과 재분석 지점을 거부합니다. 교체하면
