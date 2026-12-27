@@ -647,6 +647,11 @@ or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment and
 array parameters copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
 Read `a.len` for the number of elements, here `3`.
 
+In `let codes = [0, 1, 65535u16]`, the last element sets the type to
+`[3]u16` because both earlier literals fit. A variable or a suffixed
+integer keeps its own type. A `u8` already fits an `i64` destination,
+so `[250, 10u8]` gives `[2]i64`. Write `[250u8, 10]` for two bytes.
+
 In `let pair: [2]u8 = [[7, 14], [28, 42]][1]`, the type describes one row.
 Jihoop checks all four numbers as bytes and selects `[28, 42]`. You can
 also write `([[7, 14], [28, 42]][1..])[0]` to take a slice and select its
