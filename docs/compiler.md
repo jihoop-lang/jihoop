@@ -8,7 +8,10 @@ chosen action. The paths below are relative to the repository root.
 
 | Example | Effect |
 | --- | --- |
-| `out/jihoop --help` | Show usage. |
+| `out/jihoop help` | Find a first command, lesson or example. `-h` opens the same short list. |
+| `out/jihoop help run` | See how to run a file or a snippet. `jihoop run --help` shows the same examples. |
+| `out/jihoop help JH1002` | Look up a diagnostic code. For a library name or manual page, try `jihoop help sum` or `jihoop help start`. |
+| `out/jihoop --help` | Show the full reference, including proof options and target names. |
 | `out/jihoop --version` | Print the compiler version. |
 | `out/jihoop lsp` | Start the [language server](#language-server) on standard input and output. |
 | `out/jihoop doc` | List documentation pages in reading order. |
