@@ -21,15 +21,16 @@ fn formatting(w: *Server, b: *Buffer, d: *Document) -> i64 {
     0
 }
 
-// A useful tactic to try can still expose a counterexample or leave a
-// later goal unsolved. Check the whole draft with the same open imports,
-// keeping its index and any new diagnostics out of the live document.
-fn checked_tactic(w: *Server, a: *Arena, d: *Document) -> bool {
-    let name = d.graph.replacement
-    if !equal(name, "assumption") && !equal(name, "refl") && !equal(name, "decide") &&
-        !equal(name, "aesop") && !equal(name, "omega") && !equal(name, "ring") && !equal(name, "bv_decide") &&
-        !equal(name, "contract") && !equal(name, "exact?") && !equal(name, "{ exact? }") { return false }
-    let edit = d.graph.edit
+fn tactic_candidate(name: *u8) -> bool {
+    equal(name, "assumption") || equal(name, "refl") || equal(name, "decide") ||
+        equal(name, "aesop") || equal(name, "omega") || equal(name, "ring") || equal(name, "bv_decide") ||
+        equal(name, "contract") || equal(name, "exact?") || equal(name, "{ exact? }")
+}
+
+// A tactic, qualification or import can expose a second error. Check
+// the whole draft with the same open imports, keeping its index and
+// any new diagnostics out of the live document.
+fn draft_passes(w: *Server, a: *Arena, d: *Document, edit: facts.Span, name: *u8) -> bool {
     let extra = length(name) - edit.size
     if d.text.size + extra > wire.MAX_SOURCE || w.total + extra > MAX_TEXT { return false }
     let text = buffer(a)
@@ -41,12 +42,43 @@ fn checked_tactic(w: *Server, a: *Arena, d: *Document) -> bool {
     draft.text.data = as_c_string(text)
     draft.text.size = text.len
     let g = analyze(w, &draft, d.fragment)
-    let ok = g.complete && g.root.text.size == text.len && equal_bytes(g.root.text.data, text.data, text.len)
+    let ok = g.complete && g.root != null && g.root.text.size == text.len && equal_bytes(g.root.text.data, text.data, text.len)
     release(g.mem)
     ok
 }
 
-// The checker supplies a single token replacement for this snapshot.
+fn qualified_name(a: *Arena, text: *u8, member: *u8) -> bool {
+    if identifier(text) { return true }
+    var n = 0
+    while text[n] != 0 && text[n] != '.' { n += 1 }
+    text[n] == '.' && equal(text + n + 1, member) && identifier(substring(a, text, n))
+}
+
+// Only a selective import of simple public names can be inserted.
+// The first name must be exactly the one underlined in this snapshot.
+fn selective_import(a: *Arena, text: *u8, first: *u8) -> bool {
+    let prefix: *u8 = "import std."
+    if !has_prefix(text, prefix) || length(text) > 256 { return false }
+    var pos = length(prefix)
+    let start = pos
+    while name_byte(text[pos]) { pos += 1 }
+    if !identifier(substring(a, text + start, pos - start)) || !has_prefix(text + pos, " { ") { return false }
+    pos += 3
+    var n = 0
+    while n < 8 {
+        let begin = pos
+        while name_byte(text[pos]) { pos += 1 }
+        let member = substring(a, text + begin, pos - begin)
+        if !identifier(member) || (n == 0 && !equal(member, first)) { return false }
+        if equal(text + pos, " }") { return true }
+        if !has_prefix(text + pos, ", ") { return false }
+        pos += 2
+        n += 1
+    }
+    false
+}
+
+// The checker supplies the token and edit category for this snapshot.
 // Never interpret a client diagnostic or the compiler's prose as an edit.
 fn quick_fix(b: *Buffer, w: *Server, d: *Document, start: i64, end: i64) {
     let g = d.graph
@@ -56,20 +88,37 @@ fn quick_fix(b: *Buffer, w: *Server, d: *Document, start: i64, end: i64) {
     if start == end {
         if start < s.start || start > s.start + s.size { return }
     } else if start >= s.start + s.size || end <= s.start { return }
-    let edit = g.edit
-    let name = g.replacement
+    var edit = g.edit
+    var name = g.replacement
     if edit.size > 256 { return }
     let before = substring(b.arena, d.text.data + edit.start, edit.size)
-    if equal(before, "?") {
-        if edit.start != s.start || edit.size != s.size || !checked_tactic(w, b.arena, d) { return }
-    } else if equal(name, "==") || equal(name, "&&") || equal(name, "||") {
-        if edit.size != 1 || before[0] != name[0] { return }
-    } else if !identifier(name) || !identifier(before) { return }
     let title = buffer(b.arena)
-    append_string(title, "Change '")
-    append_string(title, before)
-    append_string(title, "' to '")
-    append_string(title, name)
+    if g.edit_kind == facts.ADD_IMPORT {
+        if edit.start != s.start || edit.size != s.size || !selective_import(b.arena, name, before) { return }
+        let line = name
+        let crlf = d.text.count > 1 && d.text.lines[1] - wire.line_end(&d.text, 0) == 2
+        name = join(b.arena, line, if crlf { "\r\n" } else { "\n" })
+        edit.start = 0
+        edit.size = 0
+        if !draft_passes(w, b.arena, d, edit, name) { return }
+        append_string(title, "Add '")
+        append_string(title, line)
+    } else {
+        if g.edit_kind == facts.USE_VISIBLE {
+            if !identifier(before) || !qualified_name(b.arena, name, before) ||
+                !draft_passes(w, b.arena, d, edit, name) { return }
+        } else if g.edit_kind != 0 { return }
+        else if equal(before, "?") {
+            if edit.start != s.start || edit.size != s.size || !tactic_candidate(name) ||
+                !draft_passes(w, b.arena, d, edit, name) { return }
+        } else if equal(name, "==") || equal(name, "&&") || equal(name, "||") {
+            if edit.size != 1 || before[0] != name[0] { return }
+        } else if !identifier(name) || !identifier(before) { return }
+        append_string(title, "Change '")
+        append_string(title, before)
+        append_string(title, "' to '")
+        append_string(title, name)
+    }
     push(title, 39)
     append_string(b, `{"title":`)
     json.quote(b, as_c_string(title))

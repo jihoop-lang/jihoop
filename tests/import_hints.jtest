@@ -1,0 +1,141 @@
+group import-hints "Make an unresolved name actionable without changing import resolution" {
+    before { needs build }
+    each { exec "${bin}" "check" "-e" "${source}" expect }
+    case slice "Suggest a selective import for a missing collection function"
+        `println(sum([14, 28]))` status 1 diagnostic "unknown name sum. Try 'import std.slice { sum }'"
+    case pipeline "Collect the needed names of a short pipeline, without duplicates"
+        `println(Some(21) |> map(fn n => n * 2) |> map(fn n => n + 1) |> value_or(0))`
+        status 1 diagnostic "Try 'import std.option { Some, map, value_or }'"
+    case empty "A bare constructor can need a helper from the same module"
+        `println(None |> value_or(42))` status 1 diagnostic "Try 'import std.option { None, value_or }'"
+    case type "Start from the omitted type and include its constructor"
+        `let n: Option(i64) = None
+println(n)` status 1 diagnostic "unknown type Option. Try 'import std.option { Option, None }'"
+    case input "Suggest the module that owns the input reader"
+        `println(read_int())` status 1 diagnostic "Try 'import std.input { read_int }'"
+    case pattern "Recover both constructors of the actual standard sum"
+        `import std.input { parse_int }
+println(match parse_int("42") { Ok(n) => n, Err(e) => 0 })`
+        status 1 diagnostic "Try 'import std.result { Ok, Err }'"
+    case stage "Explain a missing stage at its own token"
+        `println([2, 3] |> sum)` status 1 diagnostic "expected a function after |> but found sum. Try 'import std.slice { sum }'"
+    case qualified "Use an existing module alias before suggesting a new import"
+        `import std.slice as numbers
+println(sum([1, 2]))` status 1 diagnostic "unknown name sum. Try 'numbers.sum'."
+    case selective "Respect a local name chosen for an import"
+        `import std.slice { sum as total }
+println(sum([1, 2]))` status 1 diagnostic "unknown name sum. Try 'total'."
+    case skip-existing "Skip imported names and qualified members after the problem"
+        `import std.option { value_or }
+module opt { pub fn map(x) = x }
+println(Some(21) |> opt.map() |> value_or(0))`
+        status 1 diagnostic "Try 'import std.option { Some }'"
+    case type-alias "Find a public type under its existing prefix"
+        `import std.option as opt
+let x: Option(i64) = opt.None` status 1 diagnostic "unknown type Option. Try 'opt.Option'."
+    case pattern-alias "Use the same nominal family in a missing pattern"
+        `import std.option as opt
+let x = opt.Some(42)
+println(match x { Some(n) => n, opt.None => 0 })` status 1 diagnostic "Try 'opt.Some'."
+    case local "Prefer a misspelled local function to a new import"
+        `fn sun(n) = n + 1
+println(sum(41))` status 1 diagnostic "Did you mean 'sun'?"
+    case shadow "A shadowed alias cannot qualify the name"
+        `import std.slice as numbers
+let numbers = [14, 28]
+println(sum(numbers))` status 1 diagnostic "Try 'import std.slice { sum }'"
+    case unknown "Do not mistake an ordinary value for a library call"
+        `println(count)` status 1 diagnostic "unknown name count\n"
+    case duplicate "Two eligible prefixes leave the choice to the author"
+        `module A { pub fn score(n:i64) -> i64 = n + 1 }
+module B { pub fn score(n:i64) -> i64 = n + 2 }
+println(score(40))` status 1 diagnostic "unknown name score\n"
+    case private "Do not expose a private declaration under an alias"
+        `module A { fn score(n:i64) -> i64 = n + 1 }
+println(score(41))` status 1 diagnostic "unknown name score\n"
+    case family "Never suggest a standard constructor for a different sum"
+        `type Mine(T) = Item(T) | Empty
+println(match Item(42) { Some(n) => n, Empty => 0 })`
+        status 1 diagnostic "unknown constructor in pattern: Some\n"
+    case ambiguous "Several standard modules export get"
+        `println(get([42], 0))` status 1 diagnostic "unknown name get\n"
+}
+
+group import-actions "Validate imports against the open program before offering them" {
+    before { needs build }
+    test catalog "Keep the short list of beginner names usable with the installed library" {
+        exec "${bin}" "check" "--lib" "-e" `import std.slice { sum, count, any, all, find, fold, retain, reverse }
+import std.option { Option, Some, None, map, value_or }
+import std.result { Result, Ok, Err, is_ok, is_err, map_ok, map_err, and_then, result_or }
+import std.input { InputError, parse_int, read_int, read_line, read_line_into }` stdout "" stderr ""
+    }
+    test run "Paste the proposed import into the original program" {
+        exec "${bin}" "run" "-e" `import std.option { Some, map, value_or }
+println(Some(21) |> map(fn n => n * 2) |> value_or(0))` stdout "42\n"
+        exec "${bin}" "run" "-e" `import std.result { Ok, Err }
+import std.input { parse_int }
+println(match parse_int("42") { Ok(n) => n, Err(e) => 0 })` stdout "42\n"
+    }
+    test insert "Insert a versioned selective import and preserve CRLF in a UTF-16 client" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/names.jhp"
+let source = '// Words\r\nprintln("🎟", Some(21) |> map(fn n => n * 2) |> value_or(0))\r\n'
+let line = 'import std.option { Some, map, value_or }'
+let insert = {"range": l.span(0, 0, 0), "text": line + "\r\n"}
+let init = l.initialize()
+init.params.capabilities.workspace = {"workspaceEdit": {"documentChanges": true}}
+let word = l.span(1, 14, 18)
+let msgs = l.exchange(bin, [init, l.request(null, "initialized", {}),
+    l.opened(uri, source, 5), l.actions(1, uri, word, ["quickfix"]),
+    l.actions(2, uri, word, version=3), l.actions(3, uri, l.span(0, 0, 3)),
+    l.changed(uri, 6, [insert]), l.actions(4, uri, word),
+    l.request(7, "shutdown"), l.request(null, "exit")])
+let ds = l.diagnostics(msgs, uri)
+assert(len(ds) == 2 && ds[0].diagnostics[0].range == word && ds[1].diagnostics == [], str(ds))
+let fix = l.result(msgs, 1)[0]
+assert(fix.title == "Add '" + line + "'" && fix.diagnostics == ds[0].diagnostics, str(msgs))
+assert(fix.edit == {"documentChanges": [{"textDocument": {"uri": uri, "version": 5},
+    "edits": [{"range": insert.range, "newText": insert.text}]}]}, str(msgs))
+for i in [2, 3, 4] { assert(l.result(msgs, i) == []) }
+assert(!exists(tmp + "/names.jhp"))`
+    }
+    test alias "Use Unicode module prefixes and selective aliases as checked replacements" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/use.jhp"
+let src = 'import std.slice as 점수\nprintln(sum([14, 28]))'
+let renamed = 'import std.slice { sum as total }\nprintln(sum([14, 28]))'
+let word = l.span(1, 8, 11)
+let msgs = l.session(bin, [l.opened(uri, src), l.actions(1, uri, word),
+    l.changed(uri, 2, [{"text": renamed}]), l.actions(2, uri, word),
+    l.changed(uri, 3, [{"range": word, "text": "total"}])], "utf-8")
+for id, value in [[1,"점수.sum"], [2,"total"]] {
+    let fix = l.result(msgs, id)[0]
+    assert(fix.edit.changes[uri] == [{"range": word, "newText": value}], str(msgs))
+}
+assert(l.diagnostics(msgs, uri)[2].diagnostics == [], str(msgs))`
+    }
+    test safety "A second error or an incompatible call suppresses the edit" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/errors.jhp"
+let src = 'println(sum([1, 2]))\nprintln(missing)'
+let word = l.span(0, 8, 11)
+let msgs = l.session(bin, [l.opened(uri, src), l.actions(1, uri, word),
+    l.changed(uri, 2, [{"text":"println(sum(false))"}]), l.actions(2, uri, word),
+    l.changed(uri, 3, [{"text":"println(sum([14, 28]))"}]), l.actions(3, uri, word)])
+assert(l.result(msgs, 1) == [] && l.result(msgs, 2) == [], str(msgs))
+assert(l.result(msgs, 3)[0].edit.changes[uri] == [{"range": l.span(0, 0, 0), "newText": 'import std.slice { sum }\n' }], str(msgs))
+assert(len(l.diagnostics(msgs, uri)) == 3)`
+    }
+    test overlay "Check a live imported signature and never alter an unopened file" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/use.jhp"
+let dep = "file://" + tmp + "/lib.jhp"
+let src = 'import "lib.jhp" as m\nprintln(score(21))'
+let word = l.span(1, 8, 13)
+let msgs = l.session(bin, [l.opened(dep, 'pub fn score(n:i64) -> i64 = n*2'), l.opened(uri, src),
+    l.actions(1, uri, word), l.changed(dep, 2, [{"text":'pub fn score(b:bool) -> bool = !b'}]),
+    l.actions(2, uri, word)])
+assert(l.result(msgs, 1)[0].edit.changes[uri][0].newText == "m.score", str(msgs))
+assert(l.result(msgs, 2) == [] && !exists(tmp + "/lib.jhp"), str(msgs))`
+    }
+}

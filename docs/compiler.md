@@ -236,6 +236,13 @@ last fix changes the declaration to `var`. The server offers edits in the
 open file and includes its checked version for clients that support
 `documentChanges`. You choose whether to apply them.
 
+Try typing just `println(sum([14, 28]))`. The diagnostic suggests adding
+`import std.slice { sum }` at the top. If you already have `import std.slice
+as numbers` it suggests `numbers.sum`. For names used in the lessons the
+compiler can group nearby uses from the same module. **Quick Fix** only
+offers these imports and qualifications after checking the proposed
+change against the current contents of the open files.
+
 In a proof, hover over [`?`](tactics.md#ask-for-the-next-proof-step) to
 inspect the current goal. Open **Quick Fix** on the same token to see a
 tactic if replacing `?` makes the whole file pass a fresh check.

@@ -1,0 +1,137 @@
+// Search visible aliases, never the compiler's global list of names.
+// "import lib as m" exposes m.f only when f is public. A selective
+// alias such as "f as run" exposes the local spelling run.
+fn visible_alternative(c: *Compiler, site: *Token, kind: i64, pattern: *Spelling) -> Spelling {
+    var result = zeroed(Spelling)
+    var probe = *site
+    var m = scope_of(site)
+    while m != null && !result.ambiguous {
+        var i = 0
+        while i < NAME_BUCKETS && !result.ambiguous {
+            var b = m.names[i]
+            while b != null {
+                let candidate = b
+                b = b.next
+                let prefix = candidate.alias
+                var selected = candidate
+                if prefix != null {
+                    if prefix.names == null { continue }
+                    selected = binding(prefix, site.text)
+                    if selected == null || !selected.public || selected.alias != null { continue }
+                } else if selected.global == null || selected.global.name == null || !equal(selected.global.name, site.text) { continue }
+                if !fits_reference(selected, site, kind, pattern) { continue }
+                probe.text = candidate.name
+                if visible_name(&probe) != candidate { continue }
+                if c.body != null && kind != HINT_TYPE && kind != HINT_PATTERN && has_local_value(c, &probe) { continue }
+                if prefix == null { add_spelling(&result, candidate.name) }
+                else { add_spelling(&result, join(c.mem, candidate.name, join(c.mem, ".", site.text))) }
+            }
+            i += 1
+        }
+        m = enclosing_module(m)
+    }
+    result
+}
+
+// Offer a short, selective import for the examples in the first lessons.
+// Common names such as get, new, view and append belong to several
+// modules. Do not guess a module for those names or for a local value.
+fn beginner_module(t: *Token, kind: i64) -> *u8 {
+    if kind == HINT_TYPE || kind == HINT_CALL {
+        if spelled(t, "Option") { return "option" }
+        if spelled(t, "Result") { return "result" }
+        if spelled(t, "InputError") { return "input" }
+    }
+    if kind == HINT_VALUE || kind == HINT_PATTERN {
+        if spelled(t, "None") { return "option" }
+    }
+    if kind == HINT_CALL || kind == HINT_PATTERN {
+        if spelled(t, "Some") { return "option" }
+        if spelled(t, "Ok") || spelled(t, "Err") { return "result" }
+    }
+    if kind != HINT_CALL && kind != HINT_STAGE { return null }
+    if spelled(t, "map") || spelled(t, "value_or") { return "option" }
+    if spelled(t, "is_ok") || spelled(t, "is_err") || spelled(t, "map_ok") || spelled(t, "map_err") ||
+        spelled(t, "and_then") || spelled(t, "result_or") { return "result" }
+    if spelled(t, "sum") || spelled(t, "count") || spelled(t, "any") || spelled(t, "all") ||
+        spelled(t, "find") || spelled(t, "fold") || spelled(t, "retain") || spelled(t, "reverse") { return "slice" }
+    if spelled(t, "parse_int") || spelled(t, "read_int") || spelled(t, "read_line") || spelled(t, "read_line_into") {
+        return "input"
+    }
+    null
+}
+
+// A short pipeline often needs several exports from the same module.
+// Include nearby unqualified uses, in source order, without evaluating
+// the expression or reading any library on the diagnostic path.
+fn suggested_import(c: *Compiler, site: *Token, part: *u8) -> *u8 {
+    let line = buffer(c.mem)
+    append_string(line, "import std.")
+    append_string(line, part)
+    append_string(line, " { ")
+    append_string(line, site.text)
+    var names = zeroed([8]*u8)
+    names[0] = site.text
+    var count = 1
+    var previous = site
+    var steps = 0
+    while count < 8 && steps < 256 {
+        let t = previous.next
+        if t == null || t.src != site.src || t.kind == TK_EOF || t.next == null { break }
+        if c.body != null && c.body.func != null && t == c.body.func.finish { break }
+        let before = previous
+        previous = t
+        steps += 1
+        if t.kind != TK_NAME || spelled(before, ".") || spelled(before, "let") || spelled(before, "var") { continue }
+        if (spelled(t, "fn") && !starts_lambda(t)) || spelled(t, "const") || spelled(t, "type") ||
+            spelled(t, "def") || spelled(t, "theorem") || spelled(t, "module") { break }
+        let role = if spelled(before, "|>") { HINT_STAGE } else if spelled(t.next, "(") { HINT_CALL } else { HINT_VALUE }
+        let candidate = beginner_module(t, role)
+        if candidate == null || !equal(candidate, part) || visible_name(t) != null ||
+            (c.body != null && has_local_value(c, t)) { continue }
+        var i = 0
+        while i < count && !equal(names[i], t.text) { i += 1 }
+        if i != count { continue }
+        names[count] = t.text
+        count += 1
+        append_string(line, ", ")
+        append_string(line, t.text)
+    }
+    append_string(line, " }")
+    as_c_string(line)
+}
+
+fn import_advice(c: *Compiler, t: *Token, kind: i64, pattern: *Spelling, message: *u8) {
+    if c == null || t.resolved != null || visible_name(t) != null { return }
+    let visible = visible_alternative(c, t, kind, pattern)
+    if visible.ambiguous { return }
+    var suggestion = visible.name
+    var mode = facts.USE_VISIBLE
+    if suggestion == null {
+        let part = beginner_module(t, kind)
+        if part == null || c.src == null || c.src.project == null || t.src.scope != c.src.root { return }
+        let pr = c.src.project
+        if pr.root != null && dependency(pr.root, "std") != null { return }
+        // A user-defined sum with the same constructors must never
+        // receive a recommendation for a different nominal family.
+        if kind == HINT_PATTERN {
+            let family = pattern.subject.family
+            if family == null || family.symbol == null || pr.libraries == null ||
+                !equal(family.symbol.token.src.path, file_at(c.mem, pr.libraries,
+                    join(c.mem, "std/", join(c.mem, part, ".jhp")))) { return }
+            let field = find_field(pattern.subject.fields, t.text)
+            if field == null || (pattern.seen != null && pattern.seen[field.index] != 0) { return }
+        }
+        suggestion = suggested_import(c, t, part)
+        mode = facts.ADD_IMPORT
+    }
+    index_fix(t, advice.NAME, t, suggestion, mode)
+    error_header(t)
+    put(2, message)
+    put(2, t.text)
+    put(2, ". Try '")
+    put(2, suggestion)
+    if mode == facts.ADD_IMPORT { put(2, "' at the top of the file.\n") }
+    else { put(2, "'.\n") }
+    finish_guided(t, advice.NAME)
+}

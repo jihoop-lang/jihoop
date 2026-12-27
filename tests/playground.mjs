@@ -23,6 +23,7 @@ for (const [code, [en, ko]] of Object.entries(guidance)) {
   assert(en && ko)
 }
 for (const [source, code, en, ko] of [
+  ['println(sum([14, 28]))', 'JH1010', 'import', 'import'],
   ['println(f"{}")', 'JH1032', 'literal {', '중괄호'],
   ['let a = 3\na += 1', 'JH1002', 'declaration line', '처음 선언한 줄'],
   ['if 1 { println(2) }', 'JH1007', 'n != 0', 'n != 0'],
@@ -35,6 +36,16 @@ for (const [source, code, en, ko] of [
   assert.equal(result.output.match(/^  \| [ \t]*\^ \[(JH\d{4})\]$/m)?.[1], code, result.output)
   const topic = guidance[code]
   assert(topic && topic[0].includes(en) && topic[1].includes(ko), code)
+}
+{
+  const source = 'println(Some(21) |> map(fn n => n * 2) |> value_or(0))'
+  const missing = await compile({source, mode: 'check'})
+  const suggested = 'import std.option { Some, map, value_or }'
+  assert.equal(missing.error, 1)
+  assert(missing.output.includes(suggested), missing.output)
+  const fixed = await compile({source: suggested + '\n' + source, mode: 'run'})
+  assert.equal(fixed.error, 0, fixed.output)
+  assert.equal(fixed.output, '42\n')
 }
 const exercises = JSON.parse(read('lessons.json'))
 assert.equal(exercises.length, 6)
