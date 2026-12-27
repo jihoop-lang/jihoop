@@ -44,13 +44,14 @@ struct ViewFlow {
 }
 
 struct ViewEdge { tail: i64, next: *ViewEdge }
-struct ViewVisit { id: i64, slot: i64, next: *ViewVisit }
+struct ViewMask { id: i64, bits: i64 }
+struct ViewMarks { block: i64, first: ViewMask, pages: **ViewMask }
 struct ViewPoint {
     ins: *Ins
     boundary: i64
     saved: i64
     edges: *ViewEdge
-    seen: *ViewVisit
+    seen: *ViewMarks
 }
 struct ViewPath { before: i64, slot: i64, next: *ViewPath }
 struct ViewScan {
@@ -61,6 +62,7 @@ struct ViewScan {
     writes: **ViewEdge
     todo: *ViewPath
     id: i64
+    inputs: ViewMarks
     changed: bool
 }
 
@@ -120,30 +122,51 @@ fn view_path(s: *ViewScan, pos: i64, slot: i64) {
     s.todo = path
 }
 
-// Stop a loop once this search has already followed the same slot
-// through its header. The arm that reaches a return never falls through.
-fn seen_view(s: *ViewScan, point: *ViewPoint, slot: i64) -> bool {
-    var visit = point.seen
-    while visit != null && visit.id == s.id {
-        if visit.slot == slot { return true }
-        visit = visit.next
+// A dynamic index can bring every element through the same loop header
+// or call. Keep the first 64-slot block inline and allocate further pages
+// only where needed. Each new search starts with logically empty masks.
+const VIEW_PAGE_BLOCKS = 16
+fn mark_view(s: *ViewScan, marks: *ViewMarks, slot: i64) -> bool {
+    let block = slot / 64
+    var mask = &marks.first
+    if mask.id != s.id {
+        marks.block = block
+    } else if marks.block != block {
+        if marks.pages == null {
+            let width = 64 * VIEW_PAGE_BLOCKS
+            marks.pages = alloc_array(*ViewMask, s.mem, (s.flow.body.slots + width - 1) / width)
+        }
+        let page = &marks.pages[block / VIEW_PAGE_BLOCKS]
+        if *page == null { *page = alloc_array(ViewMask, s.mem, VIEW_PAGE_BLOCKS) }
+        mask = *page + block % VIEW_PAGE_BLOCKS
     }
-    let mark = alloc_one(ViewVisit, s.mem)
-    mark.slot = slot
-    mark.id = s.id
-    mark.next = point.seen
-    point.seen = mark
+    let bit = 1 << (slot & 63)
+    if mask.id != s.id {
+        mask.id = s.id
+        mask.bits = bit
+    } else if (mask.bits & bit) != 0 { return true }
+    else { mask.bits = mask.bits | bit }
     return false
+}
+
+fn seen_view(s: *ViewScan, point: *ViewPoint, slot: i64) -> bool {
+    if point.seen == null { point.seen = alloc_one(ViewMarks, s.mem) }
+    return mark_view(s, point.seen, slot)
 }
 
 fn record_view_input(s: *ViewScan, result: i64, slot: i64) {
     if result < 0 || slot >= s.flow.body.inputs { return }
     let link = &s.flow.sources[result]
-    var prev = *link
-    while prev != null {
-        if prev.slot == slot { return }
-        prev = prev.next
+    // Index earlier returns and graph visits once per search. The scratch
+    // marks are reused across result words, unlike the published lists.
+    if s.inputs.first.id != s.id {
+        var prev = *link
+        while prev != null {
+            mark_view(s, &s.inputs, prev.slot)
+            prev = prev.next
+        }
     }
+    if mark_view(s, &s.inputs, slot) { return }
     let input = alloc_one(ViewInput, s.graph)
     input.slot = slot
     input.next = *link
