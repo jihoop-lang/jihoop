@@ -228,6 +228,25 @@ The reader accepts up to 131,072 values, counting each container as one
 value. The root has depth 0 and the deepest value can have depth 64.
 Object names must contain no NUL bytes. Strings must use valid UTF-8.
 
+Use `json.try_decode(mem, source)` for a `Result(*json.Value, json.JsonError)`.
+On failure, `offset` counts bytes from zero. `line` and `column` start at
+one. Each Unicode scalar counts as one column, including a tab. CRLF, CR
+and LF each count as one line break. The error's `message` is a static
+C string. This example prints `1 13 trailing comma`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.json
+import std.result { Ok, Err }
+
+let mem = arena()
+match json.try_decode(mem, `{"도시": ["🌒",]}`) {
+    Ok(_) => println("ok")
+    Err(e) => println(e.line, e.column, e.message)
+}
+release(mem)
+```
+
 Use `json.as_f64(value)` for measurements written as integers, fractions
 or numbers with exponents. It returns `Some` with the nearest `f64`,
 including signed zero, or `None` on overflow or a type mismatch. Use

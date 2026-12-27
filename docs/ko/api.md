@@ -233,6 +233,25 @@ for row in lines(results) {
 루트의 깊이는 0이며 가장 깊은 값의 깊이는 64까지 허용합니다.
 객체의 키에는 NUL 바이트를 쓸 수 없습니다. 문자열은 올바른 UTF-8이어야 합니다.
 
+`json.try_decode(mem, source)`는 `Result(*json.Value, json.JsonError)`를
+반환합니다. 실패하면 `offset`은 0부터 센 바이트 위치이며 `line`과 `column`은
+1부터 센 줄과 열입니다. 탭을 포함한 유니코드 스칼라 하나를 한 열로 셉니다.
+CRLF, CR, LF는 각각 줄바꿈 하나로 셉니다. `message`는 정적 C 문자열입니다.
+다음 예제는 `1 13 trailing comma`를 출력합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.json
+import std.result { Ok, Err }
+
+let mem = arena()
+match json.try_decode(mem, `{"도시": ["🌒",]}`) {
+    Ok(_) => println("ok")
+    Err(e) => println(e.line, e.column, e.message)
+}
+release(mem)
+```
+
 정수, 소수나 지수 표기로 적은 측정값은 `json.as_f64(value)`로 읽습니다.
 가장 가까운 `f64`를 `Some`에 담아 반환하며 0의 부호도 보존합니다.
 범위를 넘거나 타입이 맞지 않으면 `None`입니다. 53비트를 넘는 정수
