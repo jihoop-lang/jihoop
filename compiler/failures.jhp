@@ -1,0 +1,145 @@
+// Source-level errors for interactive runs. Do not require a library
+// for freestanding code. The ordinary checks remain the fallback when
+// the library is unavailable or the function already fills its frame.
+fn possible_failure(src: *Input) -> *Token {
+    var m = src.modules
+    while m != null {
+        var t = m.head
+        if !m.source.local_source { t = null }
+        while t != null && t.kind != TK_EOF {
+            if (t.kind == TK_PUNCT && (t.text[0] == '[' || t.text[0] == '/' || t.text[0] == '%')) ||
+                (t.kind == TK_NAME && (spelled(t, "str") || spelled(t, "slice_from"))) {
+                return t
+            }
+            t = t.next
+        }
+        m = m.next
+    }
+    null
+}
+
+// A conventional main and a custom _start keep the same fast execution
+// as a plain build. An implicit main has no name in the source.
+fn load_failures(c: *Compiler) {
+    let src = c.src
+    if src.implicit_diagnostics {
+        let main = root_symbol(c, "main")
+        if main == null || main.token.size != 0 { return }
+    }
+    src.failures = load_helper(src, src.failure_site, "@std/internal/failure.jhp")
+}
+
+fn failure_call(c: *Compiler, t: *Token, name: *u8, id: i64, x: i64, y: i64) {
+    let binding = binding(c.src.failures, name)
+    if binding == null || !binding.public || binding.global == null || binding.global.func == null {
+        report(t, "standard library is missing the runtime diagnostic ", name)
+    }
+    let f = binding.global.func
+    let head = buffer(c.mem)
+    append_string(head, t.src.path)
+    push(head, ':')
+    append_int(head, t.line)
+    push(head, ':')
+    append_int(head, t.col)
+    append_string(head, ": runtime error: ")
+    let detail = buffer(c.mem)
+    append_excerpt(detail, t, id)
+    append_advice(detail, t, id)
+    let args = argument(c, t, output_text(c, t, as_c_string(head)))
+    args.next = argument(c, t, output_text(c, t, as_c_string(detail)))
+    var count = 2
+    if x >= 0 {
+        args.next.next = argument(c, t, value(c, c.int_ty, x))
+        count = 3
+        if y >= 0 {
+            args.next.next.next = argument(c, t, value(c, c.int_ty, y))
+            count = 4
+        }
+    }
+    var param = f.args
+    var actual = args
+    while actual != null && param != null && actual.v.ty == param.ty {
+        actual = actual.next
+        param = param.next
+    }
+    if is_template(f) || actual != null || param != null || f.result != c.unit {
+        report(t, "unexpected standard library signature for ", name)
+    }
+    emit_core_call(c, t, f, args, f.args, c.unit, count, OP_CALL, false);
+}
+
+fn failure_site(i: *Ins) -> bool {
+    let k = i.kind
+    let t = i.token
+    if t == null || t.src == null || !t.src.local_source { return false }
+    if k == OP_BOUNDS || k == OP_INDEX || k == OP_END {
+        return (spelled(t, "[") && t.next != null && !begins_for(t.next)) ||
+            spelled(t, "str") || spelled(t, "slice_from")
+    }
+    (k == OP_DIV || k == OP_MOD || k == OP_UDIV || k == OP_UMOD) && (spelled(t, "/") || spelled(t, "%"))
+}
+
+// Both operands are existing slots. In particular, never replay the
+// index or the expression that supplied the divisor for diagnostics.
+fn failure_branch(c: *Compiler, i: *Ins) {
+    let t = i.token
+    let k = i.kind
+    let ok = label(c)
+    if k == OP_BOUNDS && !spelled(t, "[") {
+        branch(c, OP_FALSE, i.x, ok)
+        failure_call(c, t, "null_address", 0, -1, -1)
+    } else if k == OP_BOUNDS || k == OP_INDEX || k == OP_END {
+        let limit = if k == OP_BOUNDS { immediate(c, i.y) } else { i.y }
+        let negative = binary(c, OP_LT, i.x, immediate(c, 0))
+        let high = binary(c, if k == OP_END { OP_GT } else { OP_GE }, i.x, limit)
+        branch(c, OP_FALSE, binary(c, OP_OR, negative, high), ok)
+        if k != OP_END { failure_call(c, t, "index", advice.INDEX, i.x, limit) }
+        else if spelled(t, "slice_from") { failure_call(c, t, "length", 0, i.x, limit) }
+        else { failure_call(c, t, "endpoint", advice.SLICE_END, i.x, limit) }
+    } else {
+        var bad = binary(c, OP_EQ, i.y, immediate(c, 0))
+        if k == OP_DIV || k == OP_MOD {
+            let min = binary(c, OP_EQ, i.x, immediate(c, -9223372036854775808))
+            let minus = binary(c, OP_EQ, i.y, immediate(c, -1))
+            bad = binary(c, OP_OR, bad, binary(c, OP_AND, min, minus))
+        }
+        branch(c, OP_FALSE, bad, ok)
+        failure_call(c, t, "division", advice.INTEGER_DIVISION, i.y, -1)
+    }
+    add_ins(c, ok)
+}
+
+// Insert only after verification, before ordinary reachability and
+// optimization. Leave the original machine traps in place. All checks
+// share scratch slots that are dead on the edge back to the program.
+fn explain_failures(c: *Compiler) {
+    let saved = c.body
+    let prior = c.prev
+    var f = c.funcs
+    while f != null {
+        let body = f.code
+        f = f.next
+        if body == null || body.slots > MAX_SLOTS - 16 { continue }
+        let base = body.slots
+        var peak = base
+        c.body = body
+        var i = body.first
+        body.first = null
+        body.last = null
+        while i != null {
+            let next = i.next
+            if failure_site(i) {
+                c.prev = i.token
+                body.slots = base
+                failure_branch(c, i)
+                if body.slots > peak { peak = body.slots }
+            }
+            i.next = null
+            add_ins(c, i)
+            i = next
+        }
+        body.slots = peak
+    }
+    c.body = saved
+    c.prev = prior
+}

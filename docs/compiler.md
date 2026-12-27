@@ -143,6 +143,30 @@ the code with the diagnostic. The prompt and
 lessons use their selected language automatically. In the playground,
 choose **Go to error** to select the line in your program.
 
+## Understand an error during a run
+
+Try `out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`. Jihoop shows
+the index (`2`), the length (`2`) and a caret at `[`. The valid indices
+are `0` and `1`. Try again with `xs[i - 1]`. Use `--en` or `--ko` for
+an extra hint, or look up `jihoop doc JH1013`.
+
+- The prompt, `eval`, the playground and unoptimized `run` for top-level
+  statements, `-e` or standard input show these errors. With a named `main`,
+  try `jihoop run --en demo.jhp`. The report goes to standard error
+  and the process exits with status 1.
+- Invalid indices, slice endpoints, a null pointer in `str` or a nonempty
+  `slice_from`, and invalid integer division or remainder have reports.
+  These checks cover Jihoop source in the local project. They do not check
+  arbitrary pointer operations.
+- Ordinary builds, ordinary runs of a named `main` and `run -O3` keep
+  the original machine traps. For an instrumented executable, use
+  `jihoop build --runtime-errors demo.jhp -o demo`. This adds checks
+  and embeds paths and short source excerpts. You can also request
+  `run -O3 --runtime-errors`. Use these options on Jihoop programs
+  without C inputs, object output or `--pcc`. The ordinary trap remains
+  available when the standard library helper is missing or a function
+  has less than 16 words of frame space left.
+
 ## Interactive prompt
 
 Start `jihoop repl --en` and enter these lines one at a time. Only type
