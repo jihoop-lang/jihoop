@@ -1,0 +1,134 @@
+// The checker has already identified the binding and its type. Look only
+// for a written ':' after the name, including across nested comments.
+fn unannotated(text: *wire.Text, at: i64) -> bool {
+    let data = text.data
+    var i = at
+    var depth = 0
+    while i < text.size {
+        let c = data[i]
+        i += 1
+        if c == '/' && i < text.size && data[i] == '*' { depth += 1; i += 1 }
+        else if depth > 0 {
+            if c == '*' && i < text.size && data[i] == '/' { depth -= 1; i += 1 }
+        } else if c == '/' && i < text.size && data[i] == '/' {
+            while i < text.size && data[i] != 10 { i += 1 }
+        } else if !ascii_space(c) { return c != ':' }
+    }
+    false
+}
+
+// Reuse the checker's hover label. Only a concrete "name: type" suffix
+// qualifies. Constants may also carry their original initializer.
+fn type_label(a: *Arena, r: *facts.Record) -> *u8 {
+    var name = r.detail
+    if r.kind == facts.CONSTANT {
+        if !has_prefix(name, "const ") { return null }
+        name += 6
+    } else if has_prefix(name, "let ") || has_prefix(name, "var ") { name += 4 }
+    if !has_prefix(name, r.name) { return null }
+    let label = name + r.site.size
+    if !has_prefix(label, ": ") { return null }
+    var i = 2
+    while i <= 2048 && label[i] != 0 {
+        if label[i] == '?' || label[i] < 32 { return null }
+        if r.kind == facts.CONSTANT && has_prefix(label + i, " = ") {
+            if i == 2 { return null }
+            return substring(a, label, i)
+        }
+        i += 1
+    }
+    if i == 2 || i > 2048 { return null }
+    label
+}
+
+struct Binding {
+    file: *File, record: *facts.Record
+}
+
+fn before_binding(left: *Binding, right: *Binding) -> bool {
+    left.record.site.start < right.record.site.start
+}
+
+// Equal printed names can describe different records in two callers.
+// Graph-local file numbers cannot be compared across open entry points.
+fn same_binding(prior: *Binding, f: *File, r: *facts.Record) -> bool {
+    let other = prior.record
+    if r.kind != other.kind || !equal(r.detail, other.detail) || r.target.start != other.target.start { return false }
+    if r.target.file == 0 || other.target.file == 0 { return r.target.file == other.target.file }
+    if !valid(f.graph, r.target) || !valid(prior.file.graph, other.target) { return false }
+    let owner = f.graph.files[r.target.file]
+    let previous = prior.file.graph.files[other.target.file]
+    if owner == f && previous == prior.file { return true }
+    equal(owner.path, previous.path) && same_snapshot(owner, previous)
+}
+
+// Check each matching snapshot once per request. Some generic locals
+// exist only in an open caller. A disagreement hides that binding alone.
+fn bindings(a: *Arena, w: *Server, f: *File, start: i64, end: i64) -> *vec.Vec(*Binding) {
+    let seen = map.new(i64, *Binding, a, hash_offset, same_offset)
+    let list = vec.new(*Binding, a)
+    let limit = if f.graph.complete { w.count } else { 0 }
+    var i = 0
+    while i <= limit {
+        let own = i == 0
+        let g = if own { f.graph } else { w.documents[i - 1].graph }
+        i += 1
+        if !own && (g == f.graph || !g.complete) { continue }
+        let source = if own { f } else { find_file(g, f.path) }
+        if !same_snapshot(f, source) { continue }
+        var e = source.first
+        while e != null {
+            let r = &e.record
+            e = e.next
+            if r.kind != facts.VARIABLE && r.kind != facts.CONSTANT { continue }
+            let at = r.site.start + r.site.size
+            if at < start || at >= end { continue }
+            let prior = value_or(map.get(seen, r.site.start), null)
+            if prior != null {
+                if prior.file != null && !same_binding(prior, source, r) { prior.file = null }
+                continue
+            }
+            if list.len >= 8192 || equal(r.name, "_") || !unannotated(&f.text, at) { continue }
+            let item = alloc_one(Binding, a)
+            item.file = source
+            item.record = r
+            map.put(seen, r.site.start, item)
+            vec.push(list, item)
+        }
+    }
+    sort.by(vec.view(list), before_binding)
+    list
+}
+
+fn inlay_hints(w: *Server, b: *Buffer, d: *Document, params: *json.Value) -> i64 {
+    let range = json.field(params, "range")
+    let start = wire.offset(&d.text, json.field(range, "start"), w.encoding)
+    let last = json.field(range, "end")
+    // A whole-buffer viewport can end at column zero past the last line.
+    let end = if json.integer(json.field(last, "line")) == d.text.count &&
+        json.integer(json.field(last, "character")) == 0 { d.text.size }
+        else { wire.offset(&d.text, last, w.encoding) }
+    if start < 0 || end < start { return -32602 }
+    let f = d.graph.root
+    if start == end || f == null { append_string(b, "[]"); return 0 }
+    let list = bindings(b.arena, w, f, start, end)
+    push(b, 91)
+    var cursor = zeroed(wire.PositionCursor)
+    var i = 0
+    while i < list.len && b.len < 0x800000 {
+        let item = list.data[i]
+        i += 1
+        if item.file == null { continue }
+        let r = item.record
+        let label = type_label(b.arena, r)
+        if label == null { continue }
+        if b.len > 1 { push(b, 44) }
+        append_string(b, `{"position":`)
+        wire.next_position(b, &f.text, r.site.start + r.site.size, w.encoding, &cursor)
+        append_string(b, `,"kind":1,"label":`)
+        json.quote(b, label)
+        push(b, 125)
+    }
+    push(b, 93)
+    0
+}

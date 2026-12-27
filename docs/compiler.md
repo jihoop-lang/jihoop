@@ -311,6 +311,18 @@ If you type `mem |> format(`, the pipe already supplies the arena.
 In a file with top-level statements, completion and navigation use the
 names you wrote. The generated `main` stays out of the symbol list.
 
+Enable **Inlay Hints** in your editor to see inferred types beside names.
+For example, `let scores = [20, 22]` shows `: [2]i64` after `scores`.
+The hints also work on constants, mutable variables, loop variables and
+parameters. They leave the file unchanged and disappear when you write
+the type yourself. The server answers `textDocument/inlayHint` for the
+requested range of the current buffer, including unsaved edits.
+
+In a generic function, a hint appears only when the checked calls agree
+on that binding's type. If the function lives in a library, open a file
+that calls it. With both `square(6)` and `square(1.5)`, hover over each
+call to see its own type.
+
 In `println(f"total={add(20, 22)}")`, place the cursor before `22` to see
 the second parameter of `add`. Completion and signature help also work
 while you are still writing the expression between braces. Literal text,

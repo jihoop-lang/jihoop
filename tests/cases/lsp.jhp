@@ -15,6 +15,9 @@ pub fn test_strings() -> i64 { native.strings() }
 // Round trip file URIs and convert UTF-8, UTF-16 and UTF-32 positions across CRLF.
 pub fn test_positions() -> i64 { native.positions() }
 
+// Reuse a column cursor across adjacent, repeated and out-of-order source positions.
+pub fn test_position_cursor() -> i64 { native.position_cursor() }
+
 // Negotiate the first supported position encoding and default to UTF-16.
 pub fn test_encodings(ctx: *Context) {
     let options = [
@@ -462,6 +465,187 @@ pub fn test_implicit_names(ctx: *Context) {
         expect_equal(l.count(l.result(c, 3)), 1)
         l.location(l.item(l.result(c, 3), 0), file, word)
     }
+}
+
+// Show only inferred types in source order, even with annotations hidden behind comments.
+pub fn test_inlay_bindings(ctx: *Context) {
+    let file = l.uri(ctx, "bindings.jhp")
+    let code: str = `const MOVES = ["turn", "slide"]
+const LIMIT: i64 = 2
+def flip(on) = !on
+fn twice(n: i64) -> i64 {
+    let sum = n + n
+    sum
+}
+var index = 0
+let typed /* outer /* = */ */ : i64 = twice(index)
+let named // =
+    : bool = false
+let list /* : */ = [1, 2]
+for i, item in list {
+    let active = i < LIMIT
+    println(item, active)
+}`
+    let c = l.session(ctx)
+    l.open(c, file, code)
+    l.hints(c, 1, file, 0, 0, 16, 0)
+    l.hints(c, 2, file, 12, 5, 12, 11)
+    l.query(c, 3, "hover", file, 11, 5)
+    l.query(c, 4, "hover", file, 2, 9)
+    l.run(c)
+    l.counts(c, file, [0])
+    let caps = l.field(l.field(c.replies[0], "result"), "capabilities")
+    expect(json.enabled(caps, "inlayHintProvider"))
+    let hints = l.result(c, 1)
+    expect_equal(l.count(hints), 8)
+    l.type_hint(hints, 0, 0, 11, ": [2]str")
+    l.type_hint(hints, 1, 2, 11, ": bool")
+    l.type_hint(hints, 2, 4, 11, ": i64")
+    l.type_hint(hints, 3, 7, 9, ": i64")
+    l.type_hint(hints, 4, 11, 8, ": [2]i64")
+    l.type_hint(hints, 5, 12, 5, ": i64")
+    l.type_hint(hints, 6, 12, 11, ": i64")
+    l.type_hint(hints, 7, 13, 14, ": bool")
+    expect_equal(l.count(l.result(c, 2)), 1)
+    l.type_hint(l.result(c, 2), 0, 12, 5, ": i64")
+    expect_equal(l.hover(c, 3), "let list: [2]i64")
+    expect_equal(l.hover(c, 4), "on: bool")
+}
+
+// Place hints after Korean identifiers in every encoding and follow incremental CRLF edits.
+pub fn test_inlay_positions(ctx: *Context) {
+    let file = l.uri(ctx, "인라인.jhp")
+    let line: str = `let seed = true; println("🌱"); let 점수 = 42`
+    let source = join(ctx.mem, ["// 초안", line, "println(점수)"], "\r\n")
+    for mode in ["utf-8", "utf-16", "utf-32"] {
+        let at = l.index(line, " = 42") + if mode == "utf-8" { 7 } else if mode == "utf-16" { 1 } else { 0 }
+        let c = l.start(ctx, mode, false)
+        l.open(c, file, source)
+        l.hints(c, 1, file, 1, at, 1, at + 1)
+        l.hints(c, 2, file, 0, 0, 1, at)
+        l.hints(c, 3, file, 1, at, 1, at)
+        l.hints(c, 4, file, 1, at + 1, 1, at)
+        l.query(c, 5, "inlayHint", file, 1, at)
+        let invalid = if mode == "utf-32" { -1 } else { l.index(line, "🌱") + 1 }
+        l.hints(c, 6, file, 1, invalid, 1, at + 1)
+        l.change(c, file, 2, [l.edit(c, l.span(1, at + 3, at + 5), "false")])
+        l.replace(c, file, 1, source)
+        l.hints(c, 7, file, 0, 0, 3, 0)
+        l.change(c, file, 3, [l.edit(c, l.span(1, at, at), ": bool")])
+        l.hints(c, 8, file, 1, 0, 2, 0)
+        l.close(c, file)
+        l.hints(c, 9, file, 0, 0, 3, 0)
+        l.run(c)
+        l.counts(c, file, [0, 0, 0, 0])
+        expect_equal(l.count(l.result(c, 1)), 1)
+        l.type_hint(l.result(c, 1), 0, 1, at, ": i64")
+        for id in [2, 8] {
+            expect_equal(l.count(l.result(c, id)), 1)
+            l.type_hint(l.result(c, id), 0, 1, 8, ": bool")
+        }
+        expect_equal(l.count(l.result(c, 3)), 0)
+        for id in [4, 5, 6] { expect_equal(l.error(c, id), -32602) }
+        expect_equal(l.count(l.result(c, 7)), 2)
+        l.type_hint(l.result(c, 7), 0, 1, 8, ": bool")
+        l.type_hint(l.result(c, 7), 1, 1, at, ": bool")
+        expect_equal(l.result(c, 9).kind, json.NIL)
+    }
+}
+
+// Use checked bindings only. Conflicting calls suppress just the types they disagree about.
+pub fn test_inlay_templates(ctx: *Context) {
+    let file = l.uri(ctx, "keep.jhp")
+    let body: str = `fn keep(x) {
+    let copy = x
+    let fixed = true
+    copy
+}
+`
+    let c = l.session(ctx)
+    l.open(c, file, body)
+    l.hints(c, 1, file, 0, 0, 4, 0)
+    l.replace(c, file, 2, join(ctx.mem, [body, "println(keep(1), keep(2))"], ""))
+    l.hints(c, 2, file, 0, 0, 4, 0)
+    l.replace(c, file, 3, join(ctx.mem, [body, "println(keep(1), keep(2.5))"], ""))
+    l.hints(c, 3, file, 0, 0, 4, 0)
+    l.replace(c, file, 4, "let ok = true\nlet broken = unknown()\nlet late = 42")
+    l.hints(c, 4, file, 0, 0, 3, 0)
+    l.replace(c, file, 5, "let broken = [")
+    l.hints(c, 5, file, 0, 0, 1, 0)
+    l.run(c)
+    l.counts(c, file, [0, 0, 0, 1, 1])
+    expect_equal(l.count(l.result(c, 1)), 0)
+    let checked = l.result(c, 2)
+    expect_equal(l.count(checked), 3)
+    l.type_hint(checked, 0, 0, 9, ": i64")
+    l.type_hint(checked, 1, 1, 12, ": i64")
+    l.type_hint(checked, 2, 2, 13, ": bool")
+    expect_equal(l.count(l.result(c, 3)), 1)
+    l.type_hint(l.result(c, 3), 0, 2, 13, ": bool")
+    expect_equal(l.count(l.result(c, 4)), 1)
+    l.type_hint(l.result(c, 4), 0, 0, 6, ": bool")
+    expect_equal(l.count(l.result(c, 5)), 0)
+}
+
+// Merge generic parameter and local types across open callers of the same library snapshot.
+pub fn test_inlay_library(ctx: *Context) {
+    let lib = l.uri(ctx, "keep.jhp")
+    let first = l.uri(ctx, "first.jhp")
+    let second = l.uri(ctx, "second.jhp")
+    let body: str = "pub fn keep(x) { let copy = x; copy }"
+    let head: str = "import \"keep.jhp\" { keep }\n"
+    let ints = join(ctx.mem, [head, "println(keep(1))"], "")
+    let c = l.session(ctx)
+    l.open(c, lib, body)
+    l.open(c, first, ints)
+    l.open(c, second, ints)
+    l.hints(c, 1, lib, 0, 0, 0, body.len)
+    l.replace(c, second, 2, join(ctx.mem, [head, "println(keep(3.5))"], ""))
+    l.hints(c, 2, lib, 0, 0, 0, body.len)
+    l.replace(c, second, 3, join(ctx.mem, [head, "println(keep(3.5), unknown)"], ""))
+    l.hints(c, 3, lib, 0, 0, 0, body.len)
+    l.replace(c, lib, 2, join(ctx.mem, ["// edited\n", body], ""))
+    l.hints(c, 4, lib, 0, 0, 1, body.len)
+    l.close(c, first)
+    l.hints(c, 5, lib, 0, 0, 1, body.len)
+    l.close(c, second)
+    l.hints(c, 6, lib, 0, 0, 1, body.len)
+    l.run(c)
+    for id in [1, 3, 4] {
+        let list = l.result(c, id)
+        let line = if id == 4 { 1 } else { 0 }
+        expect_equal(l.count(list), 2)
+        l.type_hint(list, 0, line, 13, ": i64")
+        l.type_hint(list, 1, line, 25, ": i64")
+    }
+    for id in [2, 5, 6] { expect_equal(l.count(l.result(c, id)), 0) }
+}
+
+// Distinguish different callers' record types even when their names are identical.
+pub fn test_inlay_owner(ctx: *Context) {
+    let lib = l.uri(ctx, "library.jhp")
+    let first = l.uri(ctx, "first.jhp")
+    let second = l.uri(ctx, "second.jhp")
+    let body: str = "pub fn read(box) = box.value"
+    let caller: str = `import "library.jhp" as lib
+struct Box { value: i64 }
+println(lib.read(Box { value: 42 }))`
+    let c = l.session(ctx)
+    l.open(c, lib, body)
+    l.open(c, first, caller)
+    l.hints(c, 1, lib, 0, 0, 0, body.len)
+    l.open(c, second, caller)
+    l.hints(c, 2, lib, 0, 0, 0, body.len)
+    l.close(c, second)
+    l.hints(c, 3, lib, 0, 0, 0, body.len)
+    l.run(c)
+    l.counts(c, first, [0])
+    l.counts(c, second, [0, 0])
+    for id in [1, 3] {
+        expect_equal(l.count(l.result(c, id)), 1)
+        l.type_hint(l.result(c, id), 0, 0, 15, ": Box")
+    }
+    expect_equal(l.count(l.result(c, 2)), 0)
 }
 
 // Infer a signature per call and preserve the source declaration and shared parameter.
