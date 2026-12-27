@@ -261,11 +261,14 @@ uncommitted files. Other Git dependencies must already be cached. There is
 no remote fallback. Publish new commits to the declared URL before sharing
 the updated lock with someone who will fetch from that URL.
 
-For example, suppose an editor already pins `gui` and you add `jterm`
-after it in the manifest. If `jterm` requests the same HTTPS URL and
-branch for `gui`, `jihoop update jterm --local ../jterm` reuses the
-already resolved commit for the new `jterm/gui` entry. Existing matching
-pins on other paths stay fixed during a named update.
+For example, suppose an editor already pins `gui` and you add `jterm`.
+If `jterm` requests the same HTTPS URL and branch for `gui`,
+`jihoop update jterm --local ../jterm` reuses the pinned commit for the
+new `jterm/gui` entry, even when `jterm` comes first in the manifest.
+With an empty cache, `jihoop fetch --local jterm ../jterm --local gui ../gui`
+can fill both `gui` entries from one checkout. A named update keeps other
+matching pins fixed. If `jterm/gui` pins a different commit, that commit
+must already be in the cache.
 
 Use `jihoop path NAME` to print the directory of a direct dependency. For
 example, `math=$(jihoop path math)` gets its path without parsing a lock file.

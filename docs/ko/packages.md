@@ -259,11 +259,14 @@ jihoop build --offline
 있어야 하며 원격 다운로드로 재시도하지 않습니다. 다른 사람이 원격에서
 받을 수 있도록 새 커밋을 해당 URL에 올린 다음 잠금 파일을 공유하세요.
 
-예를 들어 편집기가 이미 `gui` 커밋을 고정했고 매니페스트에서 그 뒤에
-`jterm`을 추가했다고 합시다. `jterm`도 같은 HTTPS URL과 브랜치로 `gui`를
-요청하면 `jihoop update jterm --local ../jterm`은 앞에서 결정한 커밋을 새
-`jterm/gui` 항목에 재사용합니다. 이름을 지정해 갱신하면 다른 경로에서
-기존 요청과 일치하는 잠금 항목은 유지됩니다.
+예를 들어 편집기가 이미 `gui` 커밋을 고정한 상태에서 `jterm`을 추가했다고
+합시다. `jterm`도 같은 HTTPS URL과 브랜치로 `gui`를 요청하면
+`jihoop update jterm --local ../jterm`은 매니페스트에 `jterm`이 먼저 나와도
+새 `jterm/gui` 항목에 고정된 커밋을 재사용합니다. 캐시가 비어 있어도
+`jihoop fetch --local jterm ../jterm --local gui ../gui`로 두 `gui` 항목을
+같은 체크아웃에서 가져올 수 있습니다. 이름을 지정해 갱신하면 다른 경로에서
+기존 요청과 일치하는 잠금 항목은 유지됩니다. `jterm/gui`가 다른 커밋을
+가리키면 그 커밋은 이미 캐시에 있어야 합니다.
 
 `jihoop path NAME`은 직접 선언한 의존성의 디렉터리를 출력합니다.
 예를 들어 `math=$(jihoop path math)`로 잠금 파일을 직접 해석하지 않고

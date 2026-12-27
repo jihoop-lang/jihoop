@@ -229,40 +229,69 @@ fn share_pins(pr: *Project, from: *u8, to: *u8) {
     }
 }
 
+fn pinned_commit(pr: *Project, key: *u8, d: *Dependency) -> *u8 {
+    if equal(d.selector, "rev") { return d.reference }
+    if pr.update && (pr.selected == null || equal(pr.selected, key)) { return null }
+    let old = find_pin(pr.previous, key)
+    if old != null && same_request(old.dep, d) { return old.commit }
+    return null
+}
+
+// Relative Git paths only have meaning inside the declaring directory.
+fn shared_request(left: *Dependency, right: *Dependency) -> bool {
+    return same_request(left, right) &&
+        (left.location[0] != '.' || left.site.src == right.site.src)
+}
+
+// A consumer can appear before a shared library in project.jhp. Look ahead
+// only at current direct declarations with a matching lock entry or rev.
+// When finding a local source, require the exact commit on both edges.
+fn matching_direct(pr: *Project, d: *Dependency, commit: *u8) -> *Dependency {
+    var direct = pr.root.deps
+    while direct != null {
+        if direct != d && direct.git && (commit == null || direct.local != null) &&
+            shared_request(direct, d) {
+            let id = pinned_commit(pr, direct.name, direct)
+            if id != null && (commit == null || equal(id, commit)) { return direct }
+        }
+        direct = direct.next
+    }
+    return null
+}
+
 fn resolve_git(pr: *Project, owner: *Package, key: *u8, d: *Dependency) -> *u8 {
     let a = pr.mem
-    let old = find_pin(pr.previous, key)
-    let selected = pr.selected != null && equal(key, pr.selected)
-    var commit: *u8 = null
-    if equal(d.selector, "rev") {
-        commit = d.reference
-    } else if !pr.update || (pr.selected != null && !selected) {
-        if old != null && same_request(old.dep, d) { commit = old.commit }
-    }
+    var commit = pinned_commit(pr, key, d)
     if d.local != null && !pr.update && commit == null {
         report(d.site, "local fetch requires a matching pin or rev for ", key)
     }
-    // Always refresh the selected alias. Newly introduced dependencies
-    // can still share a decision made earlier in this traversal. Relative
-    // Git paths have meaning only inside the declaring directory.
-    if commit == null && !selected {
+    // Only share decisions during graph traversal. A 'path NAME' query
+    // must find a pin for that specific alias, even if others match.
+    if commit == null && pr.root.visiting && (pr.selected == null || !equal(key, pr.selected)) {
         var prior = pr.pins
         while prior != null {
-            if same_request(prior.dep, d) &&
-                (d.location[0] != '.' || prior.dep.site.src == d.site.src) {
+            if shared_request(prior.dep, d) {
                 commit = prior.commit
                 break
             }
             prior = prior.next
         }
+        if commit == null {
+            let direct = matching_direct(pr, d, null)
+            if direct != null { commit = pinned_commit(pr, direct.name, direct) }
+        }
     }
     var dir: *u8 = null
     if commit != null { dir = cached_package(pr, commit) }
     if dir == null {
+        var source = d
         if pr.offline && d.local == null {
-            report(d.site, "dependency unavailable offline. Run 'jihoop fetch' for ", key)
+            if commit != null { source = matching_direct(pr, d, commit) }
+            if source == null || source.local == null {
+                report(d.site, "dependency unavailable offline. Run 'jihoop fetch' for ", key)
+            }
         }
-        commit = fetch_git(pr, owner, d, commit)
+        commit = fetch_git(pr, owner, source, commit)
         dir = cached_package(pr, commit)
         if dir == null { error(d.site, "missing checkout after Git fetch") }
     }
