@@ -118,6 +118,43 @@ arm, make a writable copy with `var total = count`. In an `if` or `while`
 condition, use `==` to compare scalar values. To test a constructor such
 as `Red`, use `match`.
 
+## Interactive prompt
+
+Start `jihoop repl --en` and enter these lines one at a time. Only type
+what follows `jihoop>`.
+
+```text
+jihoop> fn square(n) = n * n
+Saved.
+jihoop> let end = 4
+Saved.
+jihoop> [for n in 1..end => square(n)]
+[1, 4, 9]
+jihoop> :type square(1.5)
+f64
+jihoop> square(1.5)
+2.25
+```
+
+Try `def flip(b: Bool) = !b` and then
+`theorem twice(b: Bool) -> Path(flip(flip(b)), b) by ?`.
+The checker shows the goal. Try again with `decide` in place of `?`.
+Only accepted declarations stay in the session.
+
+- `:show` prints the saved source, including imports. `:undo` removes the
+  last saved submission. `:reset` clears everything. `:quit` leaves.
+- A single `let` is saved as a `const`. It can hold a number, a string
+  literal or a fixed array computed by a loop. For a runtime result or
+  mutable state use one block such as `{ var n = 1; n += 1; n }`.
+- Delimiters, raw strings and block comments can span several lines.
+  Use `:begin` and `:end` to enter a whole group or `:cancel` to discard
+  unfinished input. `:type EXPR` checks an expression without running it.
+- The native compiler rechecks saved declarations for each submission.
+  Earlier calls and output are never replayed. Each program runs on your
+  computer with your permissions, with a ten-second timeout and a 64 KiB
+  output limit. Only enter trusted code. Lines can contain up to 4096 bytes.
+  Use `jihoop run` for larger programs and programs that read standard input.
+
 ## Practice in the terminal
 
 Run `jihoop learn` for six steps from counting lanterns to proving that

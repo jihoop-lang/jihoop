@@ -10,6 +10,7 @@ WebAssembly for WASI.
 
 리눅스에서는 아래 첫 줄로 컴파일러를 만들고 `out/jihoop learn --ko`를
 실행하세요. 한 줄씩 고치다 보면 마지막엔 직접 증명을 완성할 수 있어요.
+자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
 
 On x86-64 or AArch64 Linux, run these commands from the checkout.
 The first builds the compiler offline. The second starts six interactive
@@ -20,7 +21,9 @@ challenges. Use `:hint` for a clue and `:quit` to leave.
 out/jihoop learn --en
 ```
 
-Or try `out/jihoop run -e 'println(6 * 7)'`. You should see `42`.
+For a single calculation, try `out/jihoop eval '6 * 7'`. You should see
+`42`. To experiment with functions and proofs, [open the prompt](docs/compiler.md#interactive-prompt)
+with `out/jihoop repl --en`.
 
 ### Make a list of squares
 
