@@ -426,6 +426,29 @@ println(answer)
 - 함수 포인터에 저장할 함수 식은 상수, 이름이 있는 함수, 자신의 인자를
   쓸 수 있습니다. 바깥의 지역 변수를 쓰려면 인자로 직접 넘겨주세요.
 
+### 행마다 함수 적용하기
+
+제네릭 함수를 런타임 함수 포인터로 넘길 때 앞선 인자에서 입력 타입을
+알아낼 수 있습니다. 여기서는 `rows`를 보고 `T`를 `i64`로 정합니다.
+두 콜백 모두 정수 슬라이스를 받고, 각 콜백의 결과에 따라 `U`가 정해집니다.
+
+```jihoop run
+import std.slice
+
+fn map_rows(comptime T: type, comptime U: type, rows: [3][2]T, f: fn([]T) -> U) -> [3]U {
+    [for row in rows => f(row)]
+}
+
+fn increasing(row) = row[0] < row[1]
+
+let rows = [[1, 2], [4, 3], [5, 6]]
+println(map_rows(rows, slice.sum))
+println(rows |> map_rows(increasing))
+```
+
+`slice.sum`으로 각 행의 합을 구하면 `[3, 7, 11]`이 나옵니다. 두 번째 호출은
+각 행에서 두 번째 수가 첫 번째 수보다 큰지 확인해 `[true, false, true]`를 출력합니다.
+
 ### 검색 결과 들여다보기
 
 등불마다 이름과 남은 전력이 있습니다. `find`는 조건을 처음 만족하는

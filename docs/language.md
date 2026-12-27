@@ -428,6 +428,29 @@ after adding `None` to the import list.
   named functions and its own arguments. It cannot keep a local value
   from an enclosing call. Pass that value as an argument instead.
 
+### Apply a function to each row
+
+An earlier argument can supply the input type for a generic function
+passed as a runtime function pointer. Here `rows` sets `T` to `i64`, so
+each callback takes a slice of integers. Its result determines `U`.
+
+```jihoop run
+import std.slice
+
+fn map_rows(comptime T: type, comptime U: type, rows: [3][2]T, f: fn([]T) -> U) -> [3]U {
+    [for row in rows => f(row)]
+}
+
+fn increasing(row) = row[0] < row[1]
+
+let rows = [[1, 2], [4, 3], [5, 6]]
+println(map_rows(rows, slice.sum))
+println(rows |> map_rows(increasing))
+```
+
+`slice.sum` gives `[3, 7, 11]`. The second call checks whether the
+numbers in each row increase and prints `[true, false, true]`.
+
 ### See what a search found
 
 Each lamp has a name and a charge. `find` stops at the first lamp
