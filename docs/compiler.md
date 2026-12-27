@@ -343,6 +343,8 @@ document highlights, rename and `jihoop fmt` edits. Workspace symbols cover
 open documents. References also follow their imports. Open the declaration
 and files you want to rename together. The server checks the proposed edit
 and declines it if a known edit requires a closed file or fails to compile.
+If an open caller of the library has an error, fix it before renaming.
+Its partial check may have missed a reference.
 If your editor supports `documentChanges`, the rename includes the checked
 version of each file so the editor can detect intervening changes.
 Review public API changes in other consumers separately.
