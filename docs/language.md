@@ -1028,6 +1028,24 @@ Both calls share one specialization. The compiler uses the type arguments
 and the identity of each callback in argument order. It emits direct calls
 and passes no runtime arguments for the callbacks.
 
+### Choose code by type
+
+Give a type parameter a default when callers can leave it out entirely.
+For example, `fn blank(comptime T: type = i64) -> T = zeroed(T)` returns
+`0` for `blank()`. Writing `blank(bool)` or `let ready: bool = blank()`
+gives `false`. Explicit arguments, values and a known result type take
+priority. A default may use an earlier type parameter. A callback with
+untyped inputs needs its types when the compiler reaches it.
+
+Inside the function, `if comptime T == bool { !x } else { x + 1 }`
+chooses a block using the exact type of `T`. You can use `!=` too. The
+compiler checks and emits the selected block for that specialization.
+There is no type test at runtime. Test both cases because a call using
+one type leaves the other block unchecked.
+
+[Parsing an integer](api.md#read-a-number-or-a-line) uses this feature
+to handle both a text view with a known length and a C string.
+
 ## Returning a value or an error
 
 [Result](../lib/std/result.jhp) defines `type Result(T, E) = Ok(T) | Err(E)`.
