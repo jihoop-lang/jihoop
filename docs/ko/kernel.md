@@ -136,8 +136,11 @@ theorem kept(b: Bool, x: Bool) ->
 
 ## 부호 있는 정수 계약을 정리로 사용하기
 
-`Int64`는 부호 있는 64비트 정수의 논리 타입입니다. `int_model`에 검증한
-정수 스칼라 함수 이름을 넘기면 전체 입력 범위에서 모델을 쓸 수 있습니다.
+`Int64`는 부호 있는 64비트 정수의 논리 타입입니다. 정수나 고정 배열을
+다루는 검증 함수는 증명에서도 프로그램과 같은 방식으로 호출합니다.
+`next(n)`은 `int_model(next)(n)`을, 인자가 없는 `f()`는 `int_model(f)`를
+뜻합니다. 슬라이스나 버퍼를 쓰는 함수는 논리 모델의 입력이 달라서
+`int_model`을 명시합니다.
 [부호 있는 정수 증명서 예제](../../examples/signed_certificate.jhp)에는 두 수의
 최댓값을 구하는 함수와 사전조건이 있는 후속자 함수가 나옵니다.
 
@@ -145,17 +148,21 @@ theorem kept(b: Bool, x: Bool) ->
 verified fn next(n: i64) -> i64
     requires n < 9223372036854775807
     ensures result == n + 1
-{
-    n + 1
-}
+= n + 1
 
-theorem successor(n: Int64, safe: Path(Bool, n < 9223372036854775807, true))
-    -> Path(Bool, int_model(next)(n) == n + 1, true) {
-    certificate(next)(n, safe)
-}
-
-theorem negative: Path(Int64, int_model(next)(-2), -1) { refl }
+theorem successor(n: Int64, safe: n < 9223372036854775807) -> next(n) == n + 1 by aesop
+theorem negative: next(-2) == -1 by refl
 ```
+
+첫 정리에서 `aesop`을 `?`로 바꾸면 검증한 계약을 적용해 보라는
+제안이 나옵니다. 가정 `safe`가 계약의 사전조건을 보장합니다.
+`safe`를 지우면 증명을 완성할 수 없습니다.
+
+`next(n)`의 타입은 `Int64`이고 `n + 1`의 타입은 `MathInt`입니다.
+정리에서 `==`로 이 두 타입을 비교하면 비교 결과가 참임을 증명합니다.
+여기서 목표는 `Path(Bool, int_model(next)(n) == n + 1, true)`입니다.
+`by aesop` 대신 `{ certificate(next)(n, safe) }`를 써도 같은 증명서가
+나옵니다. `Path`를 직접 쓰면 두 끝점의 타입이 같아야 합니다.
 
 입력 `x`와 반환값 후보 `y`에 대해 `int_requires(f)(x)`는 사전조건을,
 `int_spec(f)(x, y)`는 사후조건을 불리언 식으로 나타냅니다. 입력이 여러 개면
@@ -336,8 +343,8 @@ theorem ordered(n: Int64, a: Int64 -> Int64, key: Int64,
 식의 값은 축약하지 않습니다. 검증 프로그램에서는 그런 나눗셈을 실행하지
 않음을 증명해야 합니다.
 
-[검증한 부호 없는 정수 함수](symbolic.md)의 논리 함수는 `bv_model(f)`,
-불리언 사전조건은 `bv_requires(f)`입니다. `bv_spec(f)`는 입력 뒤에 결과
+[검증한 부호 없는 정수 함수](symbolic.md)를 증명에서 `f(x)`로 호출하면
+`bv_model(f)(x)`를 뜻합니다. 불리언 사전조건은 `bv_requires(f)`입니다. `bv_spec(f)`는 입력 뒤에 결과
 후보를 한 개 더 받아 사후조건을 검사합니다. `certificate(f)`는 입력과 함께
 사전조건이 있을 때 그 조건에서 `true`까지의 경로를 받습니다.
 
@@ -350,7 +357,7 @@ theorem law(x: UInt8, ok: Path(Bool, bv_requires(pred)(x), true))
 }
 
 theorem restore(x: UInt8, ok: Path(Bool, x > 0, true))
-    -> Path(UInt8, bv_model(pred)(x) + 1, x) by {
+    -> pred(x) + 1 == x by {
     bv_decide [certificate(pred)(x, ok)]
 }
 ```

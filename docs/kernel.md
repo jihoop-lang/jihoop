@@ -139,8 +139,11 @@ excluded ones. An empty precondition or a cycle fails verification.
 
 ## Signed integer contracts as theorems
 
-`Int64` is the logical type of signed 64-bit words. Give a verified
-scalar function name to `int_model` to use it at every signed input.
+`Int64` is the logical type of signed 64-bit words. Call a verified
+function on words or fixed arrays just as you do in a program. In a
+proof, `next(n)` means `int_model(next)(n)`. For a nullary function,
+`f()` denotes the value `int_model(f)`. Use the explicit model for a
+function with slices or buffers, where the logical inputs differ.
 The [signed certificate example](../examples/signed_certificate.jhp)
 includes a two-argument maximum and a guarded successor.
 
@@ -148,17 +151,22 @@ includes a two-argument maximum and a guarded successor.
 verified fn next(n: i64) -> i64
     requires n < 9223372036854775807
     ensures result == n + 1
-{
-    n + 1
-}
+= n + 1
 
-theorem successor(n: Int64, safe: Path(Bool, n < 9223372036854775807, true))
-    -> Path(Bool, int_model(next)(n) == n + 1, true) {
-    certificate(next)(n, safe)
-}
-
-theorem negative: Path(Int64, int_model(next)(-2), -1) { refl }
+theorem successor(n: Int64, safe: n < 9223372036854775807) -> next(n) == n + 1 by aesop
+theorem negative: next(-2) == -1 by refl
 ```
+
+For the first theorem, replace `aesop` with `?`. The checker suggests
+applying the verified contract. The assumption `safe` supplies its
+precondition. Removing `safe` leaves the proof incomplete.
+
+The result of `next(n)` is an `Int64`. The expression `n + 1` has type
+`MathInt`. When a theorem's `==` compares these two types, it asks for
+the Boolean comparison to hold. Here this gives
+`Path(Bool, int_model(next)(n) == n + 1, true)`. The explicit proof
+`{ certificate(next)(n, safe) }` gives the same certificate as `by aesop`.
+Explicit `Path` endpoints still need a common type.
 
 For inputs `x` and candidate output `y`, `int_requires(f)(x)` and
 `int_spec(f)(x, y)` expose the precondition and postcondition as Boolean
@@ -348,8 +356,8 @@ Cast with `x as u32`. An unsuffixed literal by itself still defaults to
 `Int64` within its signed range. A quotient with zero divisor stays
 neutral. A verified program must rule out evaluation of such a division.
 
-For a [verified unsigned function](symbolic.md), `bv_model(f)` is its
-logical function, `bv_requires(f)` is its Boolean guard, and
+For a [verified unsigned function](symbolic.md), `f(x)` in a proof
+means `bv_model(f)(x)`. `bv_requires(f)` is its Boolean guard, and
 `bv_spec(f)` checks the postcondition with one extra argument for the
 candidate result. `certificate(f)` takes the inputs and, when there is
 a guard, a path from that guard to `true`.
@@ -363,7 +371,7 @@ theorem law(x: UInt8, ok: Path(Bool, bv_requires(pred)(x), true))
 }
 
 theorem restore(x: UInt8, ok: Path(Bool, x > 0, true))
-    -> Path(UInt8, bv_model(pred)(x) + 1, x) by {
+    -> pred(x) + 1 == x by {
     bv_decide [certificate(pred)(x, ok)]
 }
 ```

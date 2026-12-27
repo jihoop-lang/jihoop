@@ -16,7 +16,8 @@ input breaks `twice`? Restore `!b` and replace `decide` with `?` to see
 the goal and a suggested next step. The proof stays unfinished until
 you replace `?` with a [tactic](tactics.md) that works.
 
-In a theorem's conclusion, `left == right` means `Path(left, right)`.
+For endpoints of the same type, a theorem's `left == right` means
+`Path(left, right)`.
 The checker infers the common type of both sides. For `twice` the full
 statement is `Path(Bool, flip(flip(b)), b)`. Use `Path(A, left, right)`
 when both sides need a type, and `PathP` for a path whose type varies.

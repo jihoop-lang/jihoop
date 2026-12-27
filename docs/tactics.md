@@ -64,7 +64,9 @@ counterexample, so you can still read the hint but there is no edit to apply.
 
 Inside a block, `by { intro x; ? }` asks about the goal after introducing
 `x`. The checker can suggest `refl` for matching endpoints, `assumption`
-for a local proof or `exact?` for a matching lemma. Suggestions are
+for a local proof or `exact?` for a matching lemma. If a verified contract
+leaves a precondition to prove, try the suggested `aesop` to use your
+assumptions. Suggestions are
 bounded and a suggested tactic can still fail. A standalone `?` always
 leaves an error, even when a proof is available. The checker requires a
 completed proof before exporting a certificate.

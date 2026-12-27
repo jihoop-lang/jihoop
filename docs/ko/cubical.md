@@ -17,7 +17,7 @@ theorem off: flip(true) == false by refl
 대한 힌트가 보입니다. 목표를 해결하는 [전술](tactics.md)로 `?`를 바꿔야
 증명이 완성됩니다.
 
-정리의 결론에서 `left == right`는 `Path(left, right)`와 같은 뜻입니다.
+양쪽 타입이 같으면 정리의 `left == right`는 `Path(left, right)`와 같은 뜻입니다.
 검사기가 양쪽의 공통 타입을 추론합니다. `twice`의 결론을 풀어 쓰면
 `Path(Bool, flip(flip(b)), b)`입니다. 양쪽 모두 타입을 알려 줘야 할 때는
 `Path(A, left, right)`를, 경로를 따라 타입이 바뀔 때는 `PathP`를 씁니다.
