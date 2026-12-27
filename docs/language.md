@@ -228,6 +228,31 @@ when it is specialized.
   To return the last expression of a block, write its type after `->`.
   Verified functions use typed parameters and a block body.
 
+### Pass a calculation to another function
+
+`Some(21)` holds a number. `map` takes it out, applies `fn n => n * 2`
+and puts the result back. `value_or(0)` gives us the number to print.
+
+```jihoop run
+import std.option { Some, map, value_or }
+
+let answer = Some(21) |> map(fn n => n * 2) |> value_or(0)
+println(answer)
+```
+
+Try `fn n => n + 1` instead. You should see `22`. The `|>` operator
+passes the value on the left as the first ordinary argument on the right.
+An empty input needs a type here. Try `None |> map(i64, fn n => n * 2)`
+after adding `None` to the import list.
+
+- The caller supplies the parameter type. Without that context, write
+  `let twice = fn(n: i64) => n * 2` or name a generic function with
+  `fn twice(n) = n * 2`. Use `fn(a, b) => a + b` for two parameters.
+- Function expressions can refer to constants and other functions.
+  Pass local values as arguments. A function pointer holds only a code
+  address. A `comptime` callback such as the one in `map` becomes a
+  direct call with no function pointer argument.
+
 ## Records and memory
 
 ```jihoop run
@@ -638,7 +663,7 @@ A generic function can start with several parameters such as
 `comptime T: type, comptime U: type`. You can supply a leading prefix of
 the type arguments explicitly. For example, `map(i64, Some(21), double)`
 leaves the output type to inference. The compiler uses ordinary arguments
-in order, then the signatures of the named callbacks in order. An expected
+in order, then the callback signatures in order. An expected
 result type can fill remaining gaps. For a constructor argument, a
 callback can supply a type missing from the payload. For example, if
 `even` takes an `i64` and returns a `bool`, both `map(None, even)` and
@@ -647,8 +672,8 @@ Type-checking the body happens once for each concrete instance used.
 
 Declare one or more `comptime` function parameters after the ordinary
 parameters. In [map](../lib/std/option.jhp) the parameter
-`comptime f: fn(T) -> U` can change the element type. Pass the name of a
-concrete function with a matching signature. You can forward that name
+`comptime f: fn(T) -> U` can change the element type. Pass a function expression or the
+name of a function with a matching signature. You can forward that name
 to another function taking a compile-time callback.
 
 In the [fold example](../examples/callbacks.jhp), `fold` takes two callbacks,

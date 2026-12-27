@@ -1,0 +1,84 @@
+// An expression function lowers directly into its own ordinary Core body.
+// A comptime callback names that body, a runtime value holds its address.
+// Neither form needs an environment, a heap allocation or a new ABI.
+fn starts_lambda(t: *Token) -> bool {
+    if !spelled(t, "fn") { return false }
+    let next = t.next
+    if next.kind == TK_NAME { return spelled(next.next, "=>") }
+    return spelled(next, "(") && next.close != null && spelled(next.close.next, "=>")
+}
+
+// Look up a value before considering globals. A shadowing local must not
+// accidentally turn into a reference to a same-named global in a lambda.
+fn value_local(c: *Compiler, name: *Token) -> *Local {
+    let found = lookup_local(c, name.text)
+    if found != null { return found }
+    var outer = c.body.enclosing
+    while outer != null {
+        var l = outer.locals
+        while l != null {
+            if equal(l.name.text, name.text) {
+                report(name, "function expression cannot capture a local. Pass it as a parameter: ", name.text)
+            }
+            l = l.next
+        }
+        outer = outer.enclosing
+    }
+    return null
+}
+
+fn lambda_function(c: *Compiler, signature: *Ty, types: *TypeBinding) -> *Function {
+    let site = take(c)
+    let f = alloc_one(Function, c.mem)
+    let location = join(c.mem, int_string(c.mem, site.line), join(c.mem, "_", int_string(c.mem, site.col)))
+    f.name = entry_token(c.mem, site, TK_NAME, join(c.mem, "$lambda", location), site.next)
+    f.name.scope = site.scope
+    f.label = alloc_one(Label, c.mem)
+    f.type_args = c.bindings
+    if c.active != null { f.bound = c.active.bound }
+    let contextual = signature != null && signature.kind == TY_FN
+    var hint: *Field = null
+    if contextual { hint = signature.fields }
+    let parens = eat(c, "(")
+    var link = &f.args
+    var n = 0
+    while !parens || !eat(c, ")") {
+        let name = identifier(c)
+        if !spelled(name, "_") && find_field(f.args, name.text) != null {
+            report(name, "duplicate function parameter ", name.text)
+        }
+        if contextual && hint == null { error(name, "too many parameters in function expression") }
+        let p = alloc_one(Field, c.mem)
+        p.name = name
+        p.index = n
+        if parens && eat(c, ":") {
+            p.ty = concrete_type(c)
+            if hint != null { infer(types, hint.ty, p.ty) }
+        } else if hint != null { p.ty = substitute(c, hint.ty, types) }
+        if p.ty == null {
+            let start = join(c.mem, "cannot infer the type of parameter ", name.text)
+            error(name, join(c.mem, start, ". Use a typed parameter such as fn(x: i64) => ..."))
+        }
+        if hint != null {
+            let expected = substitute(c, hint.ty, types)
+            if expected != null && expected != p.ty { bad_type(name, expected, p.ty) }
+            hint = hint.next
+        }
+        *link = p
+        link = &p.next
+        n += 1
+        if !parens { break }
+        separator(c, ")")
+    }
+    if hint != null { error(site, "too few parameters in function expression") }
+    if contextual {
+        let result = substitute(c, signature.base, types)
+        if result != c.unit { f.result = result }
+    }
+    if !spelled(c.tok, "=>") { error(c.tok, "expected => before the function body") }
+    f.start = c.tok
+    f.infer_result = f.result == null
+    register_func(c, f)
+    resolve(c, f, null)
+    return f
+}
