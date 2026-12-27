@@ -138,7 +138,8 @@ const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
   .map(el => 'examples/' + (el.dataset.file || el.value) + '.jhp'))
 const course = createCourse({editor, t, showSource})
 const checking = () => course.checking || proofs.has(current)
-let reports, checked = false, failedLine = 0
+let reports, checked = false, failedLine = 0, diagnostic = ''
+let hints, loadingHints
 
 function goToLine(line) {
   const lines = editor.value.split('\n')
@@ -150,6 +151,26 @@ function goToLine(line) {
   editor.scrollLeft = 0
   scrollSource()
 }
+
+// Use only an actual compiler diagnostic. A program can print a line
+// that looks like one, even when it returns a nonzero exit status.
+function showFailure() {
+  const failure = $('#failure')
+  failure.hidden = !failedLine
+  failure.textContent = t('Go to error on line ' + failedLine, failedLine + '행의 오류로 이동')
+  const tip = $('#tip')
+  const topic = diagnostic && hints?.find(h => diagnostic.startsWith(h.prefix) && diagnostic.includes(h.part))
+  tip.hidden = !topic
+  tip.textContent = topic ? t(...topic.text) : ''
+  if (diagnostic && !loadingHints) {
+    loadingHints = fetch('hints.json').then(r => r.json()).then(data => {
+      hints = data
+      // A different file or language might be active by now.
+      showFailure()
+    }).catch(() => { loadingHints = null })
+  }
+}
+$('#failure').onclick = () => goToLine(failedLine)
 
 function proofPanel() {
   // Ignore comments and quoted text, preserving line numbers in the outline.
@@ -207,10 +228,6 @@ function proofPanel() {
     link.onclick = () => goToLine(line)
     links.append(link)
   })
-  const failure = $('#failure')
-  failure.hidden = !failedLine
-  failure.textContent = t('Go to error on line ' + failedLine, failedLine + '행의 오류로 이동')
-  failure.onclick = () => goToLine(failedLine)
   const report = reports?.[current]
   if (!checked || !report || sources[current] !== report.source || editor.value !== report.source.trimEnd()) return
   if (report.rules) {
@@ -250,6 +267,8 @@ function proofPanel() {
 function clearCheck() {
   checked = false
   failedLine = 0
+  diagnostic = ''
+  showFailure()
   proofPanel()
 }
 
@@ -297,6 +316,7 @@ function translate(language) {
   $('#examples').ariaLabel = t('Examples', '예제')
   moreExamples.ariaLabel = t('More examples', '예제 더 보기')
   course.render()
+  showFailure()
   proofPanel()
   controls()
 }
@@ -378,12 +398,27 @@ function execute(view = false) {
     if (data.stopped) return finish(t('Stopped.', '중지했습니다.'))
     if (data.timeout) return finish(t('Stopped after 10 seconds.', '10초가 지나 중지했습니다.'), '', true)
     checked = !data.error && !data.status
-    const location = data.output?.match(/^([^\n]+):(\d+):\d+: error:/m)
-    if (data.error && location?.[1] === current) failedLine = Number(location[2])
+    if (data.error === 1) {
+      const header = data.output.match(/^([^\n]+):(\d+):\d+: error: (.*)$/m)
+      if (header) {
+        diagnostic = header[3]
+        if (header[1] === current) failedLine = Number(header[2])
+        else {
+          const notes = data.output.matchAll(/^([^\n]+):(\d+):\d+: note: while checking /gm)
+          for (const [, file, line] of notes) {
+            if (file === current) { failedLine = Number(line); break }
+          }
+        }
+      }
+    }
     if (course.active && !view) {
       data.output = course.grade(data, failedLine)
-      if (failedLine > editor.value.split('\n').length) failedLine = 0
+      if (failedLine > editor.value.split('\n').length) {
+        failedLine = 0
+        diagnostic = ''
+      }
     }
+    showFailure()
     proofPanel()
     if (view) {
       const empty = t('Place the cursor on a tactic or Shift-click Goals for all steps.',

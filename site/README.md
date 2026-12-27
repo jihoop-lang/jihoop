@@ -67,6 +67,11 @@ read the counterexample. Fix it to restore the proof download. These
 proofs use a `learn-` prefix so that existing links to the parameterized
 module `switch` keep their meaning.
 
+[advice.jhp](../compiler/learn/advice.jhp) provides the same hints to the
+terminal and `hints.json`. The playground matches the first compiler error
+header. A program printing text that resembles an error never triggers
+a hint. Only lines in the visible source get an editor link.
+
 ## Write a chapter
 
 - Add matching files in [docs](../docs/) and [docs/ko](../docs/ko/).

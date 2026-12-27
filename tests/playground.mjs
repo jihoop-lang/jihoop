@@ -17,6 +17,24 @@ async function compile(data) {
   return result
 }
 
+const guidance = JSON.parse(read('hints.json'))
+for (const h of guidance) {
+  assert(h.prefix || h.part)
+  assert(h.text[0] && h.text[1] && h.text[0] !== h.text[1])
+}
+for (const [source, en, ko] of [
+  ['let a = 3\na += 1', 'declaration line', '처음 선언한 줄'],
+  ['if 1 { println(2) }', 'n != 0', 'n != 0'],
+  ['println(true + 1)', 'both operands', '연산자 양쪽'],
+  ['let score = 42\nprintln(scroe)', 'spelling', '대소문자'],
+  ['theorem twice(b: Bool) -> !(!b) == b by ?', 'remains to prove', '증명할 내용']
+]) {
+  const result = await compile({source, mode: 'check'})
+  assert.equal(result.error, 1, source)
+  const header = result.output.match(/: error: (.*)$/m)[1]
+  const topic = guidance.find(h => header.startsWith(h.prefix) && header.includes(h.part))
+  assert(topic && topic.text[0].includes(en) && topic.text[1].includes(ko), header)
+}
 const exercises = JSON.parse(read('lessons.json'))
 assert.equal(exercises.length, 6)
 for (const [i, e] of exercises.entries()) {
