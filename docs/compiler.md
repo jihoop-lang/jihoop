@@ -31,7 +31,21 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop run examples/hello.jhp -- world` | Run the result on this host. |
 | `out/jihoop run --offline examples/packages/src/main.jhp` | Resolve a local dependency and run the project. |
 
-Try a complete program or a proof without creating a file.
+To try an expression, run `eval`. It displays the last value using the
+same rules as `println`. A trailing semicolon discards it. A call that
+returns `()`, such as `println(42)`, needs no extra output. Use `--type`
+to inspect the type without running the program, including on WASI.
+
+```sh
+out/jihoop eval '6 * 7'
+out/jihoop eval 'let n = 7; [n, n * n]'
+out/jihoop eval --type 'fn square(n) = n * n; square(1.5)'
+```
+
+Pass one argument or use `eval -` for standard input. Put a semicolon
+between declarations and the expression. The examples above print `42`,
+`[7, 49]` and `f64`. To run a complete program or check a proof without
+creating a file, use these commands.
 
 ```sh
 out/jihoop run -e 'println(6 * 7)'
