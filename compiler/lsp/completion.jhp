@@ -101,6 +101,18 @@ fn local_owner(f: *File, name: *u8, at: i64) -> *facts.Span {
     owner
 }
 
+fn complete_members(c: *Choices, owner: facts.Span, type_file: *File, private_fields: bool) {
+    var field = type_file.first
+    while field != null {
+        let r = &field.record
+        if (r.kind == facts.FIELD || r.kind == facts.MEMBER) && r.target.start == owner.start &&
+            r.target.file == owner.file && (r.scope == 0 || private_fields) {
+            offer(c, r.name, r.detail, r.kind)
+        }
+        field = field.next
+    }
+}
+
 fn complete_file(c: *Choices, f: *File, at: i64, qualifier: *u8) {
     let qualified = qualifier[0] != 0
     let start = declaration_start(f, at)
@@ -110,15 +122,9 @@ fn complete_file(c: *Choices, f: *File, at: i64, qualifier: *u8) {
             // A scalar or an unresolved parameter still shadows an import.
             if !valid(f.graph, *owner) { return }
             let type_file = f.graph.files[owner.file]
-            var field = type_file.first
-            while field != null {
-                let r = &field.record
-                if (r.kind == facts.FIELD || r.kind == facts.MEMBER) && r.target.start == owner.start &&
-                    r.target.file == owner.file && (r.scope == 0 || f.module_id == type_file.module_id) {
-                    offer(c, r.name, r.detail, r.kind)
-                }
-                field = field.next
-            }
+            // Without a checked dot, the owner could be in a sibling
+            // module even when both declarations share one file.
+            complete_members(c, *owner, type_file, false)
             return
         }
     } else {
@@ -179,11 +185,17 @@ fn complete_module(c: *Choices, f: *File, part: *File, at: i64, qualifier: *u8, 
     }
 }
 
+fn access_dot(data: *u8, end: i64) -> bool {
+    end > 0 && data[end - 1] == '.' && (end < 2 || data[end - 2] != '.')
+}
+
 fn qualifier_at(a: *Arena, data: *u8, start: i64) -> *u8 {
     let end = before_space(data, start)
-    if end > 0 && data[end - 1] == '.' {
+    if access_dot(data, end) {
         let stop = before_space(data, end - 1)
         let name = word_start(data, stop)
+        // In row.child. the last field is not a standalone import alias.
+        if access_dot(data, before_space(data, name)) { return "" }
         return substring(a, data + name, stop - name)
     }
     ""
@@ -199,25 +211,29 @@ fn completions(w: *Server, b: *Buffer, d: *Document, at: i64) {
     c.seen = map.new(*u8, bool, b.arena, hash_name, equal)
     // Use the whole identifier at the cursor, even when a client has
     // different word boundaries for non-ASCII names. Encode it only once.
-    if at > start {
-        var end = at
-        while end - start <= 256 && end < d.text.size && name_byte(data[end]) { end += 1 }
-        if end - start <= 256 && identifier(substring(b.arena, data + start, end - start)) {
-            let range = buffer(b.arena)
-            wire.range(range, &d.text, start, end, w.encoding)
-            c.range = as_c_string(range)
-        }
+    var end = at
+    while end - start <= 256 && end < d.text.size && name_byte(data[end]) { end += 1 }
+    if end > start && end - start <= 256 && identifier(substring(b.arena, data + start, end - start)) {
+        let range = buffer(b.arena)
+        wire.range(range, &d.text, start, end, w.encoding)
+        c.range = as_c_string(range)
     }
     push(b, 91)
     let left = before_space(data, start)
-    var property: *u8 = null
-    if d.graph.root != null && left > 0 && data[left - 1] == '.' {
+    let dot = access_dot(data, left)
+    var receiver: *facts.Record = null
+    if d.graph.root != null && dot {
         let detail = details_at(b.arena, w, d.graph.root, left - 1)
-        if detail != null && detail.record.tag == facts.BUILTIN { property = detail.record.detail }
+        if detail != null { receiver = &detail.record }
     }
-    if property != null { offer(&c, "len", property, facts.FIELD) }
-    else if d.graph.root != null { complete_file(&c, d.graph.root, at, qualifier) }
-    if property == null && qualifier[0] == 0 {
+    if receiver != null && receiver.tag == facts.BUILTIN {
+        offer(&c, "len", receiver.detail, facts.FIELD)
+    } else if receiver != null && receiver.tag == facts.RECEIVER {
+        complete_members(&c, receiver.target, d.graph.files[receiver.target.file], receiver.scope != 0)
+    } else if d.graph.root != null && (!dot || qualifier[0] != 0) {
+        complete_file(&c, d.graph.root, at, qualifier)
+    }
+    if !dot && qualifier[0] == 0 {
         words(&c, "fn let var pub if else while for in break continue return true false null import as")
         words(&c, "const struct union type match module open include signature implements comptime verified requires ensures")
         words(&c, "def theorem opaque hit by exact apply intro refl Path Type Bool bool str i64 i32 u64 u32 u8 f32 f64")

@@ -316,6 +316,12 @@ the size of a fixed array or vector and the byte count of a literal.
 A slice can change
 length at runtime, so its hover shows `len: i64`.
 
+Field completion follows the checked type through calls, subscripts and
+nested records. If `rows[0].point` is a `Point`, type `rows[0].point.` to
+see the fields of `Point` that are visible here. The same works after
+`make_point().`. Choosing a completion in the middle of a field name
+replaces the whole name.
+
 Try calling the same function with two number types.
 
 ```jihoop run
