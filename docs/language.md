@@ -647,6 +647,10 @@ or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment and
 array parameters copy the array. Pass `&a` to a `*[3]i16` parameter to share it.
 Read `a.len` for the number of elements, here `3`.
 
+In `let pair: [2]u8 = [[7, 14], [28, 42]][1]`, the type describes one row.
+Jihoop checks all four numbers as bytes and selects `[28, 42]`. Indexing
+an existing array keeps the element type it already has.
+
 Indices are zero-based `i64` values. A literal outside the array is
 a compile error. Other indices are checked before access and trap
 when out of range. These checks cover `(*p)[i]` for a pointer to an
