@@ -295,6 +295,11 @@ can fill both `gui` entries from one checkout. A named update keeps other
 matching pins fixed. If `jterm/gui` pins a different commit, that commit
 must already be in the cache.
 
+Suppose a local `path("widget", "../widget")` adds a dependency on that
+same `gui` branch. If `widget/gui` has no pin yet, `jihoop update gui --local ../gui`
+can use the new commit for both paths, even when `widget` is listed first.
+The next named update leaves the existing `widget/gui` pin in place.
+
 Use `jihoop path NAME` to print the directory of a direct dependency. For
 example, `math=$(jihoop path math)` gets its path without parsing a lock file.
 The command reads only the requested dependency, never downloads anything

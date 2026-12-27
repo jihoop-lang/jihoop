@@ -294,6 +294,12 @@ jihoop build --offline
 기존 요청과 일치하는 잠금 항목은 유지됩니다. `jterm/gui`가 다른 커밋을
 가리키면 그 커밋은 이미 캐시에 있어야 합니다.
 
+로컬 의존성 `path("widget", "../widget")`이 같은 `gui` 브랜치를
+새로 사용한다고 합시다. 아직 `widget/gui`의 커밋을 고정하지 않았다면
+`widget`이 먼저 나와도 `jihoop update gui --local ../gui`로 두 경로에
+새 커밋을 쓸 수 있습니다. 다음에 같은 명령을 실행하면 이미 고정한
+`widget/gui` 커밋은 유지됩니다.
+
 `jihoop path NAME`은 직접 선언한 의존성의 디렉터리를 출력합니다.
 예를 들어 `math=$(jihoop path math)`로 잠금 파일을 직접 해석하지 않고
 경로를 얻을 수 있습니다. 요청한 의존성만 확인하며 다운로드하거나 프로젝트
