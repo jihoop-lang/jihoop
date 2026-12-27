@@ -256,7 +256,9 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 설정에서 `.jhp` 파일을 열 때 `jihoop lsp --stdio`를 실행하도록 지정합니다.
 저장소에서 빌드했다면 `out/jihoop`의 절대 경로를 사용합니다. `--stdio`는
 생략할 수 있습니다. 서버는 로컬 `file:` URI와 문서 전체 교체, 부분 변경을
-지원합니다. 위치 단위는 기본적으로 UTF-16이며 초기화할 때 UTF-8을 요청할 수 있습니다.
+지원합니다. 기본 위치 단위는 UTF-16 코드 단위입니다. 초기화할 때 편집기가 보낸
+`general.positionEncodings` 목록에서 서버가 지원하는 첫 번째 인코딩을 선택합니다.
+예를 들어 `🌱`은 `utf-8`에서 네 단위, `utf-16`에서 두 단위, `utf-32`에서 한 단위입니다.
 
 `examples/modules/main.jhp`에서 가져온 이름의 정의로 이동해 보세요. 저장하지 않고
 이름을 바꾸면 컴파일러가 처음 발견한 오류가 표시됩니다. 변경을 취소하면 오류가

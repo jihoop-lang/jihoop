@@ -260,8 +260,10 @@ jihoop learn challenge 6 --solution | jihoop check --goals -
 Build the native compiler and configure an [LSP](https://microsoft.github.io/language-server-protocol/) client
 to launch `jihoop lsp --stdio` for `.jhp` files. Use the absolute path to
 `out/jihoop` when running from a checkout. The `--stdio` flag is optional.
-The server accepts local `file:` URIs, full and incremental changes and UTF-16
-positions. A client can request UTF-8 positions during initialization.
+The server accepts local `file:` URIs and full or incremental changes. By
+default, positions count UTF-16 code units. During initialization the server
+chooses the first supported entry in `general.positionEncodings`. For example,
+`🌱` takes four units in `utf-8`, two in `utf-16` and one in `utf-32`.
 
 Try opening `examples/modules/main.jhp` and jumping from an imported name to
 its definition. Change a name without saving to see the first compiler error.
