@@ -243,6 +243,12 @@ start at the project root or a declared dependency, such as
 with no symbolic links or `..` components. Each output file, including
 the executable, must have its own name.
 
+If copying a tree fails, the error identifies the file and its destination.
+For example, if two resources would create `assets/dark/logo.svg`, you may
+see `cannot copy resource @icons/assets/dark/logo.svg to assets/dark/logo.svg: destination already exists`.
+Choose a different destination for one of the declarations in `resources()`.
+The failed copy leaves the previous installation in place.
+
 ```sh
 jihoop stage --offline --dest out/bundle
 out/bundle/bin/hello

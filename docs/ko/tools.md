@@ -242,6 +242,12 @@ pub fn resources() = [
 `icons`에서 파일을 가져옵니다. 심볼릭 링크와 `..`가 없는 일반 파일과 디렉터리를
 사용하세요. 실행 파일을 포함해 모든 출력 파일의 경로가 서로 달라야 합니다.
 
+디렉터리를 복사하다가 실패하면 문제가 된 파일과 대상 경로가 표시됩니다.
+예를 들어 두 리소스가 모두 `assets/dark/logo.svg`를 만들려고 하면
+`cannot copy resource @icons/assets/dark/logo.svg to assets/dark/logo.svg: destination already exists`라는
+오류가 나올 수 있습니다. `resources()`에서 한쪽의 대상 경로를 바꾸세요.
+복사가 실패해도 기존에 설치한 명령은 그대로 남습니다.
+
 ```sh
 jihoop stage --offline --dest out/bundle
 out/bundle/bin/hello
