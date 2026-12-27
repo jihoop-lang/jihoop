@@ -1,3 +1,5 @@
+import "../../lib/std/file.jhp" as files
+
 // Only the declarations live across submissions. Rechecking source in a
 // fresh child makes failures recoverable without sharing runtime memory.
 struct Session {
@@ -22,6 +24,7 @@ fn repl_help(ko: bool) {
         println("실행 중에 바뀌는 값은 { var n = 1; n += 1; n }처럼 묶으세요.")
         println(":doc NAME  사용법 보기    :doc sum    :doc JH1002")
         println(":type EXPR  실행 없이 타입 보기    :show 저장한 코드    :undo 마지막 선언 취소")
+        println(":save FILE.jhp  새 파일에 선언 저장    :load FILE.jhp  선언을 검사하고 추가")
         println(":begin 여러 줄 입력    :end 제출    :cancel 입력 취소    :reset 비우기    :quit 종료")
     } else {
         println("Enter an expression like 6 * 7 to see its last value.")
@@ -31,6 +34,7 @@ fn repl_help(ko: bool) {
         println("Keep runtime state inside one block, like { var n = 1; n += 1; n }.")
         println(":doc NAME  look up a name or help code    :doc sum    :doc JH1002")
         println(":type EXPR  inspect without running    :show saved code    :undo last declaration")
+        println(":save FILE.jhp  write a new file    :load FILE.jhp  check and add declarations")
         println(":begin several lines    :end submit    :cancel input    :reset clear    :quit exit")
     }
 }
@@ -90,10 +94,94 @@ fn scan_line(s: *Lines, line: *u8, nesting: i64) -> i64 {
     i
 }
 
+// Protect a final expression or line comment without writing the separator
+// into :show or :save output.
+fn session_code(a: *Arena, session: *Session, code: *u8) -> *u8 {
+    let saved = session.source
+    if saved.len == 0 { return code }
+    join(a, as_c_string(saved), join(a, ";\n", code))
+}
+
+type Submission = Declarations | Expression | Rejected
+
+fn classify(a: *Arena, session: *Session, source: *u8) -> Submission {
+    let lang = if session.ko { "--ko" } else { "--en" }
+    var checking = [session.compiler, "--repl-check", lang, null]
+    var declaration = true
+    let checked = submit(a, &checking[0], session.env, source, session.ko, &declaration)
+    if !declaration { return Expression }
+    if checked == null { return Rejected }
+    Declarations
+}
+
+// Only a successful declaration check can commit a submission. Loading a
+// file occupies one undo slot and preserves the source's original newlines.
+fn remember(session: *Session, code: *u8, loaded: bool) {
+    let saved = session.source
+    let n = length(code)
+    let lf = if n > 0 && code[n - 1] == '\n' { 0 } else { 1 }
+    if session.count == SESSION_ITEMS || saved.len + n + lf > SESSION_BYTES {
+        println(if session.ko { "공간이 가득 찼어요. :undo 또는 :reset을 쓰세요." }
+            else { "Session full. Use :undo or :reset." })
+        return
+    }
+    session.ends[session.count] = saved.len
+    session.count += 1
+    append(saved, code, n)
+    if lf != 0 { push(saved, 10) }
+    if loaded { println(if session.ko { "선언을 불러왔어요." } else { "Loaded declarations." }) }
+    else { println(if session.ko { "저장했어요." } else { "Saved." }) }
+}
+
+fn repl_file(a: *Arena, session: *Session, arg: *u8, load: bool) {
+    let ko = session.ko
+    var name = arg
+    while ascii_space(name[0]) { name += 1 }
+    if name[0] == 0 {
+        println(if ko { "예시  :save notes.jhp    :load notes.jhp" } else { "Try  :save notes.jhp    :load notes.jhp" })
+        return
+    }
+    let saved = session.source
+    if !load {
+        if saved.len == 0 { println(if ko { "아직 저장한 선언이 없어요." } else { "No saved declarations." }) }
+        else if files.write_new(name, saved.data, saved.len) {
+            println(if ko { "새 파일에 저장했어요." } else { "Wrote a new file." })
+        } else {
+            println(if ko { "새 파일을 만들 수 없어요. 기존 파일은 덮어쓰지 않습니다." }
+                else { "Cannot create a new file. Existing files are never replaced." })
+        }
+        return
+    }
+    let data = files.read(a, name, SESSION_BYTES)
+    if data == null || length(data.data) != data.len {
+        println(if ko { "파일을 읽을 수 없어요. NUL이 없는 1 MiB 이하의 소스 파일을 사용하세요." }
+            else { "Cannot read source. Use a file up to 1 MiB without NUL bytes." })
+        return
+    }
+    var i = 0
+    while i < data.len && ascii_space(data.data[i]) { i += 1 }
+    if i == data.len {
+        println(if ko { "빈 파일이에요." } else { "The file is empty." })
+        return
+    }
+    // A file never falls through to eval, even when it mixes declarations
+    // and a runnable statement. Check against the live session as a unit.
+    let kind = classify(a, session, session_code(a, session, data.data))
+    if kind == Declarations { remember(session, data.data, true) }
+    else if kind == Expression {
+        println(if ko { ":load는 선언만 받습니다. 파일을 실행하려면 jihoop run을 쓰세요." }
+            else { ":load accepts declarations only. Use jihoop run to execute a file." })
+    }
+}
+
 fn repl_command(a: *Arena, session: *Session, line: *u8) {
     let ko = session.ko
     if equal(line, ":help") { repl_help(ko) }
-    else if equal(line, ":show") || equal(line, ":undo") {
+    else if equal(line, ":save") || (has_prefix(line, ":save") && ascii_space(line[5])) {
+        repl_file(a, session, line + 5, false)
+    } else if equal(line, ":load") || (has_prefix(line, ":load") && ascii_space(line[5])) {
+        repl_file(a, session, line + 5, true)
+    } else if equal(line, ":show") || equal(line, ":undo") {
         if session.count == 0 {
             println(if ko { "아직 저장한 선언이 없어요." } else { "No saved declarations." })
         } else if equal(line, ":show") {
@@ -124,7 +212,6 @@ fn repl_command(a: *Arena, session: *Session, line: *u8) {
 
 fn repl_submit(a: *Arena, session: *Session, text: *u8, type_only: bool, single: bool) {
     let ko = session.ko
-    let saved = session.source
     var code = text
     while ascii_space(code[0]) { code += 1 }
     let binding = !type_only && single && has_prefix(code, "let") && ascii_space(code[3])
@@ -134,30 +221,16 @@ fn repl_submit(a: *Arena, session: *Session, text: *u8, type_only: bool, single:
             else { "Keep var in one block. Try  { var n = 1; n += 1; n }" })
         return
     }
-    // An explicit separator protects a final declaration ending in an
-    // expression or a line comment. Do not insert it into the saved code.
-    let source = if saved.len == 0 { code } else { join(a, as_c_string(saved), join(a, ";\n", code)) }
+    let source = session_code(a, session, code)
     let exe = session.compiler
     let lang = if ko { "--ko" } else { "--en" }
     if !type_only {
-        var checking = [exe, "--repl-check", lang, null]
-        var declaration = true
-        let checked = submit(a, &checking[0], session.env, source, ko, &declaration)
-        if declaration {
-            if checked == null {
-                if binding {
-                    println(if ko { "여기서 let은 const로 저장해요. 실행이 필요하면 { let x = ...; x }처럼 묶으세요." }
-                        else { "A single let is saved as const. For runtime values use { let x = ...; x }." })
-                }
-            } else if session.count == SESSION_ITEMS || saved.len + length(code) + 1 > SESSION_BYTES {
-                println(if ko { "공간이 가득 찼어요. :undo 또는 :reset을 쓰세요." }
-                    else { "Session full. Use :undo or :reset." })
-            } else {
-                session.ends[session.count] = saved.len
-                session.count += 1
-                append_string(saved, code)
-                push(saved, 10)
-                println(if ko { "저장했어요." } else { "Saved." })
+        let kind = classify(a, session, source)
+        if kind == Declarations { remember(session, code, false); return }
+        if kind == Rejected {
+            if binding {
+                println(if ko { "여기서 let은 const로 저장해요. 실행이 필요하면 { let x = ...; x }처럼 묶으세요." }
+                    else { "A single let is saved as const. For runtime values use { let x = ...; x }." })
             }
             return
         }

@@ -204,6 +204,16 @@ Only accepted declarations stay in the session.
   standard library or `:doc JH1002` for a hint. These leave your session intact.
 - `:show` prints the saved source, including imports. `:undo` removes the
   last saved submission. `:reset` clears everything. `:quit` leaves.
+- `:save squares.jhp` writes the same declarations to a new file. Calls and
+  their output stay out of the file. Existing files are never overwritten.
+  To pick up where you left off, start `jihoop repl` in the same directory,
+  enter `:load squares.jhp` and try `square(end)`.
+- `:load` checks the whole file with the current declarations. It accepts
+  declarations only and never runs a program. A failed check leaves the
+  session intact. One `:undo` removes the entire load. The session can hold
+  4096 submissions and 1 MiB of source, including line endings.
+- Type paths with spaces directly, as in `:save my notes.jhp`. Both file
+  commands and relative imports use the prompt's working directory.
 - A single `let` is saved as a `const`. It can hold a number, a string
   literal or a fixed array. Try `let moves = ["jump", "turn", "slide"]`
   and then `[for move in moves => move.len]`. The result is `[4, 4, 5]`.
@@ -214,7 +224,7 @@ Only accepted declarations stay in the session.
 - The native compiler rechecks saved declarations for each submission.
   Earlier calls and output are never replayed. Each program runs on your
   computer with your permissions, with a ten-second timeout and a 64 KiB
-  output limit. Only enter trusted code. Lines can contain up to 4096 bytes.
+  output limit. Only enter or load trusted code. Prompt lines can contain up to 4096 bytes.
   Use `jihoop run` for larger programs and programs that read standard input.
 
 ## Practice in the terminal
