@@ -531,6 +531,38 @@ To keep only the matches in a writable array, use
 `slice.retain(xs[..], fn n => n > 2)` with `import std.slice`. This moves
 the matches to the front. Use the returned slice for the new length.
 
+### Keep a new slice
+
+What if you only learn the length at runtime and want to keep the input?
+[Pick the readings](../examples/learn/alerts.jhp) above an alarm threshold
+with `filter`, then double each one with `transform`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.slice { filter, transform }
+
+let mem = arena()
+let readings = [2, 5, 1, 4]
+let alarm = 3
+let high = readings[..] |> filter(mem, fn n => n > alarm)
+let scores = high |> transform(mem, fn n => n * 2)
+println(scores)
+println(readings)
+release(mem)
+```
+
+The result is `[10, 8]` and the input still holds `[2, 5, 1, 4]`.
+Try changing `alarm` to `5`. With no matches, `high.len` is zero and
+`transform` never calls its function. Write `.len` without parentheses.
+
+Each step creates a writable slice in the [arena](#records-and-memory)
+`mem`. It reserves room for the input length, even when fewer items
+match. The callback sees each input once in order. `transform` can
+change the element type. Try `fn n => n > 4`. If an element contains
+a pointer or view, copying it still shares the underlying data.
+Finish using both slices before `release(mem)`. To return one, have
+the caller pass in the arena.
+
 ## Records and memory
 
 ```jihoop run

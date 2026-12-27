@@ -41,7 +41,8 @@ function suggestedEdit(source, output, code, row, column) {
     JH1009: before === '?' && (name(after) || after === 'exact?' || after === '{ exact? }'),
     JH1010: name(before) && (name(after) ||
       (after.endsWith('.' + before) && name(after.slice(0, -before.length - 1)))),
-    JH1035: name(before) && after.startsWith(before + ': []') && name(after.slice(before.length + 4))
+    JH1035: name(before) && after.startsWith(before + ': []') && name(after.slice(before.length + 4)),
+    JH1039: (before === 'length' || before === 'size') && after === 'len'
   }
   if (valid[code] === true) return {raw, line, label, start, before, after}
 }

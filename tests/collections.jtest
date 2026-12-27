@@ -109,3 +109,137 @@ for target in ["x86_64", "aarch64", "macos", "windows", "wasm32"] {
 }` "${tmp}"
     }
 }
+
+group slice-results "Build an owned result for a runtime number of items" {
+    matrix "-O0" "-O3"
+    before { needs build }
+    each { exec "${bin}" "run" "--offline" "${variant}" "-e" "${source}" expect }
+    case typed "Change element type across a filter and transform with a captured threshold"
+        `import std.arena { arena, release }
+import std.slice { filter, transform }
+let mem = arena()
+var readings = [2, 5, 1, 4]
+let alarm = 3
+let high = readings[..] |> filter(mem, fn n => n > alarm)
+let next = high |> transform(mem, fn n => [n, n + 1])
+readings[1] = 8
+high[0] = 0
+next[1][0] = 7
+println(high, readings, next)
+release(mem)` stdout "[0, 4] [2, 8, 1, 4] [[5, 6], [7, 5]]\n"
+    case empty "Neither execute a callback on an empty slice nor read beyond the matches"
+        `import std.arena { arena, release }
+import std.slice { filter, transform }
+let mem = arena()
+let empty = [1][..0]
+fn trap(n) = 6 / n
+let none = [0, 0] |> filter(mem, fn n => n > 0) |> transform(mem, trap)
+println(empty |> filter(mem, fn x => 1 / x != 0), none, none.len)
+release(mem)` stdout "[] [] 0\n"
+    case order "Visit a live item exactly once and take the selected value before its predicate mutates the source"
+        `import std.arena { arena, release }
+import std.slice { filter, transform }
+let mem = arena()
+var items = [3, 2, 1]
+let p = &items[0]
+let selected = items |> filter(mem, fn x => { println(x); *p += 1; x > 1 })
+fn twice(x) { println(x); x * 2 }
+let result = selected |> transform(mem, twice)
+println(items, selected, result)
+release(mem)` stdout "3\n2\n1\n3\n2\n[6, 2, 1] [3, 2] [6, 4]\n"
+    case returned "Use the caller's arena to return a value computed from a local array"
+        `import std.arena { arena, release }
+import std.slice { filter, transform }
+fn prices(mem, discount) {
+    let tags = [9, 2, 7]
+    let selected = tags |> filter(mem, fn n => n > discount)
+    selected |> transform(mem, fn n => n - discount)
+}
+let mem = arena()
+let a = prices(mem, 2)
+let b = prices(mem, 7)
+println(a, b)
+release(mem)` stdout "[7, 5] [2]\n"
+    case floats "Preserve exact float input and return a slice of booleans"
+        `import std.arena { arena, release }
+import std.slice { filter, transform }
+let mem = arena()
+let rates = [0.25f32, -0.5f32, 0.75f32]
+let flags = rates |> filter(mem, fn n => n > 0.0f32) |> transform(mem, fn n => n > 0.5f32)
+println(flags)
+release(mem)` stdout "[false, true]\n"
+    case user "Respect a user-defined len, a record field and a callable field"
+        `fn len(n) = n + 1
+fn answer() = 42
+struct Box { length: i64, len: fn() -> i64 }
+let box = Box { length: 4, len: answer }
+println(len(1), box.length, box.len())` stdout "2 4 42\n"
+    case newline "A following parenthesized expression can still begin a statement"
+        `let xs = [4, 5]
+let n = xs.len
+(n + 40) |> println` stdout "42\n"
+}
+
+group collection-advice "Show the collection syntax that fits the receiver" {
+    before { needs build }
+    each { exec "${bin}" "check" "--offline" "-e" "${source}" expect }
+    case length "Offer a single token fix for the length of an array"
+        `println([1, 2].length)` status 1 diagnostic "^ [JH1039]\n  + 1:16 | length → len"
+    case alias "Offer the same fix for the size of a slice"
+        `let view = [1, 2][..]
+println(view.size)` status 1 diagnostic "size → len"
+    case quote "Explain the length of a quoted string"
+        `println("abc".length)` status 1 diagnostic "length → len"
+    case called "Do not suggest a token edit that leaves an extra call"
+        `println([1, 2].len())` status 1 diagnostic "length is a value. Use .len without parentheses"
+    case text "Count bytes for a str even when the spelling came from another language"
+        `let s: str = "abc"
+println(s.length())` status 1 diagnostic "Use .len without parentheses"
+    case function "Explain an unknown length function"
+        `println(len([1, 2]))` status 1 diagnostic "To read a length, write xs.len"
+    case map "Show an array comprehension for map"
+        `println([1, 2].map(fn n => n * n))` status 1 diagnostic "try [for n in xs => n * n]"
+    case filter "Show an array condition for filter"
+        `println([1, 2].filter(fn n => n > 0))` status 1 diagnostic "try [for n in xs if n > 0 => n]"
+    case slice "Offer transform when a comprehension cannot accept the input"
+        `let ns = [4, 2][..]
+println(ns.map(fn n => n * n))` status 1 diagnostic "xs |> transform(mem, fn n => n * n)"
+    case selection "Offer the non-mutating filter for a read-only slice"
+        `println([4, 2][..].filter(fn n => n > 0))` status 1 diagnostic "xs |> filter(mem, fn n => n > 0)"
+    case sum "Explain both an import and a pipeline for addition"
+        `println([4, 2].sum())` status 1 diagnostic "'import std.slice { sum }' and write sum(xs) or xs |> sum"
+    case shadow "Give a nearby user-defined function priority over built-in advice"
+        `fn ten(x) = 10
+println(len([2, 3]))` status 1 diagnostic "Did you mean 'ten'?"
+    case stages "Suggest both functions and the reducer for an incomplete pipeline"
+        `import std.arena { arena }
+let mem = arena()
+println([2, 3] |> filter(mem, fn x => x > 1) |> transform(mem, fn n => n * n) |> sum)`
+        status 1 diagnostic "import std.slice { filter, transform, sum }"
+    case predicate "A filter predicate must return a boolean"
+        `import std.arena { arena }
+import std.slice { filter }
+println([1] |> filter(arena(), fn n => n))` status 1 diagnostic "expected bool, found i64"
+}
+
+group collection-editor "Keep collection hints and fixes consistent across clients" {
+    before { needs build }
+    test edit "Only offer a replacement when it leaves valid syntax" {
+        use lsp_client
+        script `let uri = "file://" + tmp + "/sizes.jhp"
+let src = 'println([4, 2].length)'
+let span = l.span(0, 15, 21)
+let msgs = l.session(bin, [l.opened(uri, src), l.actions(1, uri, span),
+    l.changed(uri, 2, [{"range": span, "text": "len"}]),
+    l.changed(uri, 3, [{"text": src.replace("length", "length()")}]), l.actions(2, uri, span)])
+let ds = l.diagnostics(msgs, uri)
+assert(ds[0].diagnostics[0].code == "JH1039" && ds[1].diagnostics == [] && ds[2].diagnostics[0].code == "JH1039", str(ds))
+assert(l.result(msgs, 1)[0].edit.changes[uri] == [{"range": span, "newText": "len"}], str(msgs))
+assert(l.result(msgs, 2) == [], str(msgs))`
+    }
+    test help "Explain lengths and transformations on request" {
+        exec "${bin}" "help" "--ko" "JH1039" contains "괄호 없이 xs.len"
+        exec "${bin}" "help" "JH1040" contains "[for n in xs if n > 0 => n * n]"
+        exec "${bin}" "check" "--ko" "-e" "println([1].length())" status 1 diagnostic "^ [JH1039]\n도움말  괄호 없이"
+    }
+}

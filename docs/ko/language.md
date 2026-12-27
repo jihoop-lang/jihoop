@@ -527,6 +527,39 @@ println(gardens |> fold(1, fn(product, n) => product * n))
 불러온 뒤 `slice.retain(xs[..], fn n => n > 2)`를 씁니다. 원소를 배열 앞쪽으로
 옮깁니다. 새 길이가 필요하면 반환된 슬라이스를 쓰세요.
 
+### 원본을 유지하면서 새 슬라이스 만들기
+
+길이를 실행 중에 알게 되고 원본도 남겨 두고 싶다면 어떻게 할까요?
+`filter`로 [기준을 넘은 측정값](../../examples/learn/alerts.jhp)을 고른 뒤
+`transform`으로 각각 두 배로 만들어 보세요.
+
+```jihoop run
+import std.arena { arena, release }
+import std.slice { filter, transform }
+
+let mem = arena()
+let readings = [2, 5, 1, 4]
+let alarm = 3
+let high = readings[..] |> filter(mem, fn n => n > alarm)
+let scores = high |> transform(mem, fn n => n * 2)
+println(scores)
+println(readings)
+release(mem)
+```
+
+결과는 `[10, 8]`이고 원본은 여전히 `[2, 5, 1, 4]`입니다.
+`alarm`을 `5`로 바꿔 보세요. 조건을 만족한 값이 없으면 `high.len`이
+0이라서 `transform`은 전달받은 함수를 한 번도 부르지 않습니다.
+길이를 읽을 때는 괄호 없이 `.len`만 씁니다.
+
+두 함수는 각각 [아레나](#레코드와-메모리) `mem`에 쓰기 가능한 슬라이스를
+만듭니다. 조건을 만족한 값이 적어도 입력 길이만큼 공간을 잡습니다.
+전달한 함수는 입력 순서대로 원소마다 한 번씩 실행됩니다. `transform`은
+원소 타입도 바꿀 수 있습니다. `fn n => n > 4`를 넣어 보세요.
+원소가 포인터나 뷰를 담고 있으면 복사한 원소도 같은 데이터를 가리킵니다.
+두 슬라이스를 다 쓴 다음에 `release(mem)`을 실행하세요. 슬라이스를
+함수 밖으로 돌려주려면 호출한 쪽에서 아레나를 받아 쓰세요.
+
 ## 레코드와 메모리
 
 ```jihoop run

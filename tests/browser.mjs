@@ -349,6 +349,8 @@ try {
     ['let n = 6\nn += 1\nprintln(n)', 'var n = 6\nn += 1\nprintln(n)'],
     ['if 1 = 1 { println(42) }', 'if 1 == 1 { println(42) }'],
     ['println(true | false)', 'println(true || false)'],
+    ['println("🐇", [4, 2].length)', 'println("🐇", [4, 2].len)'],
+    ['println([4, 2][..].size)', 'println([4, 2][..].len)'],
     ['fn tail(xs) = xs[1..]\nprintln(tail([1,2]))', 'fn tail(xs: []i64) = xs[1..]\nprintln(tail([1,2]))'],
     ['import std.option as opt\nprintln(Some(2))','import std.option as opt\nprintln(opt.Some(2))']
   ]) {

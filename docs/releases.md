@@ -18,6 +18,8 @@ twice restores the original array.
   filter with `if` or extract matching values with `if let`. Use `?` to
   pass a missing value or error back to the caller. A direct callback
   can read a local variable without allocating a closure.
+  Use `std.slice.filter` and `transform` to [keep a new slice](../examples/learn/alerts.jhp)
+  when you only know the input length at runtime.
 - Read [program input](api.md), parse numbers and work with words,
   lines and counted text. Use `println(f"score={n}")` for output or
   [save a message](../examples/learn/message.jhp) with `format` in an
