@@ -37,7 +37,7 @@ allocate at runtime. You cannot save it in a variable.
 
 - Arguments are evaluated once from left to right before the call prints
   anything. Adjacent values have one space between them.
-- You can print zero-terminated text (`*u8`), integers, floats, booleans,
+- You can print text (`str`), C strings (`*u8`), integers, floats, booleans,
   records and sum types. `Some(42)` displays the constructor and the value
   inside it. Only the active constructor's fields are read.
 - A record prints its public fields in declaration order. Private fields
@@ -442,7 +442,8 @@ a record automatically. `&place` takes the address of a writable place.
 `*p` reads or writes through a pointer, `p[i]` indexes it, and `p + n`
 advances by `n` elements.
 
-A string literal is a zero-terminated `*u8`. Treat its bytes as read-only. Source
+A string literal can supply [text](#compare-and-slice-text) or a
+zero-terminated `*u8`. Treat its bytes as read-only. Source
 text may contain UTF-8 inside strings. Escapes include `\n`, `\r`, `\t`,
 `\0`, `\\`, `\"`, `\'` and `\xNN`. A pair of backticks delimits a raw string
 that preserves newlines and backslashes. The next backtick ends it.
@@ -628,6 +629,54 @@ The scalar runs once and must fit the lane type. The first line of output
 is `[21.0, 42.0, 63.0, 84.0]`. The comprehension builds a fixed array.
 You can use `for x in louder` and `louder.len` to visit or count the four
 lanes. A vector does not provide a slice view.
+
+## Compare and slice text
+
+Give a move a score. The function takes a `str`, so it compares the
+bytes of each command. What happens if you replace `"slide"` with
+`"Slide"` in the array?
+
+```jihoop run
+fn points(move: str) = match move {
+    "jump" => 10,
+    "turn" => 1,
+    "slide" => 20,
+    _ => 0
+}
+
+let moves: [5]str = ["jump", "turn", "slide", "jump", "turn"]
+var total = 0
+for move in moves {
+    total += points(move)
+}
+println(total)
+```
+
+The five moves score `42`. The change takes the score down to `22`.
+An unrecognized command takes the `_` branch. Every string match needs
+a final wildcard. Two spellings of the same bytes, like `"A"` and
+`"\x41"`, count as the same pattern.
+
+- `let name: str = "Ada"` gives you a read-only view of three bytes.
+  Try `name == "Ada"`, `name.len` and `name[1..]`. The last expression
+  is another `str` containing `"da"`. Slicing never copies the bytes.
+- `str` measures **bytes**. `"☀".len` is `3`. Indexing and iteration give
+  `u8` values. `==` and `!=` compare every byte, including zeros, with no
+  case folding or Unicode normalization. `println(str("A\0B"))` writes
+  all three bytes and a newline.
+- `str(bytes)` borrows a `u8` array or slice. Keep the underlying storage
+  alive as long as you use the view. Edits to that storage are visible.
+  Pass a `str` to a function expecting `[]u8` to read its bytes.
+- A plain literal still fits C code. Without a `str` context its type
+  defaults to `*u8`. An unannotated `let` or `const` that names the
+  literal keeps its length for `.len`, ranges, `for`, `match`, text
+  comparisons and `str` parameters. Ordinary pointer indexing still
+  exposes the terminator. Choose `str` for checked indices and to carry
+  the length through variables, functions, fields and arrays.
+- Two ordinary `*u8` pointers compare addresses. If `p` points to a
+  readable NUL-terminated string, `str(p)` scans to the first zero.
+  A null pointer traps. Use a byte slice when you already have a length,
+  as in `str(buffer[..n])` after reading `n` bytes.
 
 ## Building strings
 
@@ -818,8 +867,8 @@ The example computes `base` as 40 and then reads `argc` at runtime.
 
 To name a string, write `const HELLO = "Hello"`. A second name such as
 `const GREETING = HELLO` refers to the same zero-terminated bytes. The
-type is `*u8`. Treat the bytes as read-only and compare text with
-`equal(a, b)` after `import std.bytes { equal }`. The compiler emits the literal once when used and
+default type is `*u8`. Use `const HELLO: str = "Hello"` to keep the length
+with the address. The compiler emits the literal once when used and
 does no pointer arithmetic or memory reads at compile time.
 
 The calculation supports local bindings, loops, recursive calls, matches,

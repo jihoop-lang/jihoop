@@ -439,13 +439,18 @@ fn local_reference(c: *Compiler, name: *Token, l: *Local) -> *Value {
         index_indirect(name, l)
     }
     let v = value(c, l.ty, l.slot)
+    if l.quoted != null { v.quoted = l.quoted; v.named_text = true }
     if l.writable { v.mode = LOCAL } else { v.read_only = l }
     return v
 }
 
 fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
     let l = value_local(c, first)
-    if l != null { return local_reference(c, first, l) }
+    if l != null {
+        let v = local_reference(c, first, l)
+        if expected == c.str_ty { return quoted_view(c, v) }
+        return v
+    }
     let bound = bound_function(c, first)
     if bound != null { return call(c, first, bound, null, expected) }
     let t = reference(c, first)
@@ -501,7 +506,15 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
             return string_value(c, g.init, null)
         }
         if g.value == null && g.literal == null { resolve(c, null, g) }
-        if g.literal != null { return string_value(c, g.literal.token, g.literal.label) }
+        if g.literal != null {
+            let inferred = g.definition != null && !spelled(g.definition.signature, ":")
+            if g.ty == c.str_ty || (inferred && expected == c.str_ty) {
+                return text_literal(c, g.literal.token, g.literal.label)
+            }
+            let v = string_value(c, g.literal.token, g.literal.label)
+            if inferred { v.quoted = g.literal.token; v.named_text = true }
+            return v
+        }
         let dst = slots(c, words(g.ty))
         var i = 0
         while i < words(g.ty) {
@@ -510,6 +523,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
         }
         return value(c, g.ty, dst)
     }
+    if g.ty == c.str_ty && spelled(c.tok, "(") { return text_constructor(c, t) }
     if g.ty.kind == TY_VECTOR { return vector_literal_value(c, g.ty, t) }
     if g.ty.kind == TY_SUM || g.ty.kind == TY_RECORD {
         var ty = g.ty
@@ -572,6 +586,10 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
 fn operand_hint(c: *Compiler, wanted: *Ty) -> *Ty {
     let end = operand_end(c.tok, 0)
     let pipe = end.next
+    // An explicit pointer cast selects the C literal even inside str(...).
+    if wanted == c.str_ty && pipe != null && spelled(pipe, "as") && spelled(pipe.next, "*") && same_line(end, pipe) {
+        return null
+    }
     // The destination describes the extracted payload, not the wrapper.
     if pipe != null && spelled(pipe, "?") && same_line(end, pipe) { return propagation_hint(c, wanted, pipe) }
     if pipe != null && spelled(pipe, "|>") && same_line(end, pipe) {
@@ -637,7 +655,12 @@ fn atom(c: *Compiler) -> *Value {
         return number_literal(c, t, t.number)
     }
     if t.kind == TK_BYTE { return value(c, c.byte_ty, immediate(c, t.number)) }
-    if t.kind == TK_STR { return string_value(c, t, null) }
+    if t.kind == TK_STR {
+        if expected == c.str_ty { return text_literal(c, t, null) }
+        let v = string_value(c, t, null)
+        v.quoted = t
+        return v
+    }
     if t.kind == TK_FORMAT { error_guided(t, advice.FORMAT, "formatted output belongs directly inside a built-in print or println call") }
     if t.kind == TK_NAME { return named(c, t, expected) }
     error_guided(t, advice.EXPRESSION, "expected an expression")
@@ -703,6 +726,10 @@ fn field_result(c: *Compiler, obj: *Value, place: *Value) -> *Value {
 
 fn select_field(c: *Compiler, input_value: *Value, t: *Token) -> *Value {
     var obj = input_value
+    if obj.ty == pointer(c, c.byte_ty) && spelled(t, "len") {
+        if obj.quoted != null { return literal(c, obj.quoted.size) }
+        error(t, "a *u8 pointer has no length. Use str(p).len for a NUL-terminated string")
+    }
     if obj.ty.kind == TY_PTR { obj = deref(c, obj, t) }
     if fixed_sequence(obj.ty) && spelled(t, "len") { return literal(c, obj.ty.count) }
     if slice_kind(obj.ty) { return slice_member(c, freeze(c, obj), t) }
@@ -758,7 +785,9 @@ fn postfix(c: *Compiler, input_value: *Value) -> *Value {
     var v = input_value
     while true {
         if eat(c, ".") {
-            if c.prev.src.index != null { index_length(c.prev, c.tok, v.ty) }
+            if c.prev.src.index != null {
+                index_length(c.prev, c.tok, if v.quoted == null { v.ty } else { c.str_ty })
+            }
             v = select_field(c, v, field_name(c, v.ty))
         } else if spelled(c.tok, "?") && !new_line(c) {
             v = propagate_failure(c, take(c), v)
@@ -766,7 +795,7 @@ fn postfix(c: *Compiler, input_value: *Value) -> *Value {
             v = indirect_call(c, c.prev, freeze(c, v), false)
         } else if !new_line(c) && eat(c, "[") {
             let open = c.prev
-            if slice_kind(v.ty) || fixed_sequence(v.ty) {
+            if v.quoted != null || slice_kind(v.ty) || fixed_sequence(v.ty) {
                 v = subscript(c, v, open)
             }
             else {
@@ -788,7 +817,7 @@ fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
     if symbolic_function(c.body.func) && (ty.kind == TY_PTR || from.kind == TY_PTR) && ty != from {
         error(t, "pointer casts are unavailable in symbolic verification")
     }
-    if from == ty { v.literals = null; v.read_only = null; return v }
+    if from == ty { v.literals = null; v.quoted = null; v.read_only = null; return v }
     if ty.kind == TY_CFN && (from.kind == TY_PTR || from.kind == TY_NULL) {
         return value(c, ty, v.pos)
     }
@@ -857,7 +886,8 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
     c.depth = c.depth + 1
     if c.depth > 128 { error(c.tok, "expression nesting too deep") }
     let result_hint = c.expected
-    if minimum == 1 && (c.tok.kind == TK_NAME || c.tok.kind == TK_FLOAT || c.tok.close != null) {
+    if minimum == 1 && (c.tok.kind == TK_NAME || c.tok.kind == TK_FLOAT || c.tok.close != null ||
+        (c.tok.kind == TK_STR && (c.expected == c.str_ty || spelled(c.tok.next, "|>")))) {
         c.expected = operand_hint(c, c.expected)
     }
     var left = unary(c)
@@ -887,7 +917,7 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
         if k == OP_BOTH || k == OP_EITHER {
             left = logical(c, op, k, x, prec)
         } else {
-            if x.ty.kind == TY_FLOAT || wide_unsigned(x.ty) { c.expected = x.ty }
+            if x.ty.kind == TY_FLOAT || wide_unsigned(x.ty) || x.ty == c.str_ty { c.expected = x.ty }
             else if x.ty.kind == TY_VECTOR { c.expected = x.ty.base }
             else if result_hint == c.single_ty && x.ty == c.int_ty && x.literals != null {
                 // The left literal has no precision of its own. Keep the

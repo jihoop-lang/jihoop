@@ -1,0 +1,164 @@
+// A str is a read-only view of bytes. Literals have a known byte count,
+// even when a zero inside the literal would terminate a C string.
+fn text_literal(c: *Compiler, t: *Token, location: *Label) -> *Value {
+    let data = string_value(c, t, location)
+    immediate(c, t.size)
+    let v = value(c, c.str_ty, data.pos)
+    v.quoted = t
+    return v
+}
+
+fn literal_storage(ty: *Ty, data: *Ins, pos: i64) -> bool {
+    if data == null || data.kind != OP_STRING || data.dst != pos { return false }
+    let n = data.next
+    if ty.kind == TY_PTR { return ty.base.kind == TY_BYTE && n == null }
+    ty.kind == TY_STR && n != null && n.next == null && n.kind == OP_IMM &&
+        n.dst == pos + 1 && n.x == data.x
+}
+
+// The operand was lowered without a str context, for example the left
+// literal of "yes" == answer. Reuse its storage instead of emitting it twice.
+fn quoted_view(c: *Compiler, x: *Value) -> *Value {
+    if x.quoted == null || x.ty == c.str_ty { return x }
+    let result = pack_slice(c, x, immediate(c, x.quoted.size), false)
+    result.ty = c.str_ty
+    result.quoted = x.quoted
+    return result
+}
+
+// Load a byte only inside the established length or under the caller's
+// explicit contract that the pointer addresses a NUL-terminated string.
+fn text_byte(c: *Compiler, data: i64, index: i64) -> i64 {
+    let addr = pointer_slot(c, binary(c, OP_ADD, data, index))
+    let dst = slots(c, 1)
+    emit(c, OP_LOAD, dst, addr, 1)
+    dst
+}
+
+fn terminated_text(c: *Compiler, t: *Token, data: *Value) -> *Value {
+    let zero = immediate(c, 0)
+    emit(c, OP_BOUNDS, 0, binary(c, OP_EQ, data.pos, zero), 1).token = t
+    let n = immediate(c, 0)
+    let loop = begin_loop(c, null)
+    branch(c, OP_FALSE, text_byte(c, data.pos, n), loop.after)
+    emit(c, OP_ADD, n, n, immediate(c, 1))
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
+    let result = pack_slice(c, data, n, false)
+    result.ty = c.str_ty
+    result
+}
+
+fn text_constructor(c: *Compiler, t: *Token) -> *Value {
+    expect(c, "(")
+    let arg = typed_expr(c, c.str_ty)
+    expect(c, ")")
+    if arg.ty.kind == TY_ARRAY && arg.ty.base == c.byte_ty {
+        let data = value(c, pointer(c, c.byte_ty), array_start(c, arg, t))
+        let result = pack_slice(c, data, immediate(c, arg.ty.count), false)
+        result.ty = c.str_ty
+        return result
+    }
+    let x = freeze(c, arg)
+    if x.ty == c.str_ty { return x }
+    if slice_kind(x.ty) && x.ty.base == c.byte_ty { return value(c, c.str_ty, x.pos) }
+    if x.ty == pointer(c, c.byte_ty) { return terminated_text(c, t, x) }
+    error(t, "str expects a string literal, bytes or a NUL-terminated *u8")
+    return null
+}
+
+// All current targets are little-endian. Compare at most two scalar
+// chunks for a short literal. They may overlap, but every byte loaded
+// belongs to the view. A failed length test precedes even the first load.
+fn text_chunk(c: *Compiler, data: i64, t: *Token, offset: i64, width: i64, same: i64) {
+    var bits = 0
+    var i = 0
+    while i < width {
+        bits = bits | ((t.text[offset + i] as i64) << (8 * i))
+        i += 1
+    }
+    var address = data
+    if offset != 0 { address = pointer_slot(c, binary(c, OP_ADD, data, immediate(c, offset))) }
+    let actual = slots(c, 1)
+    emit(c, OP_LOAD, actual, address, width)
+    emit(c, OP_EQ, same, actual, immediate(c, bits))
+}
+
+fn literal_test(c: *Compiler, a: *Value, t: *Token) -> i64 {
+    if t.size > 16 { return text_equal(c, a, text_literal(c, t, null)) }
+    let same = binary(c, OP_EQ, a.pos + 1, immediate(c, t.size))
+    if t.size == 0 { return same }
+    let done = label(c)
+    branch(c, OP_FALSE, same, done)
+    var width = 1
+    while width < 8 && 2 * width <= t.size { width *= 2 }
+    text_chunk(c, a.pos, t, 0, width, same)
+    if t.size > width {
+        branch(c, OP_FALSE, same, done)
+        text_chunk(c, a.pos, t, t.size - width, width, same)
+    }
+    add_ins(c, done)
+    same
+}
+
+// Both descriptors are already frozen. An unequal length, identical
+// addresses, or the first unequal byte each end the comparison early.
+fn text_equal(c: *Compiler, a: *Value, b: *Value) -> i64 {
+    let same = binary(c, OP_EQ, a.pos + 1, b.pos + 1)
+    let done = label(c)
+    branch(c, OP_FALSE, same, done)
+    branch(c, OP_FALSE, binary(c, OP_NE, a.pos, b.pos), done)
+    let i = immediate(c, 0)
+    let loop = begin_loop(c, null)
+    branch(c, OP_FALSE, binary(c, OP_LT, i, a.pos + 1), loop.after)
+    let left = text_byte(c, a.pos, i)
+    let right = text_byte(c, b.pos, i)
+    emit(c, OP_EQ, same, left, right)
+    branch(c, OP_FALSE, same, loop.after)
+    emit(c, OP_ADD, i, i, immediate(c, 1))
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
+    add_ins(c, done)
+    same
+}
+
+import "../lib/std/string.jhp" as string_bytes
+
+fn text_hash(t: *Token) -> i64 {
+    string_bytes.hash(slice_from(t.text, t.size))
+}
+
+fn same_literal(a: *Token, b: *Token) -> bool {
+    a.size == b.size && equal_bytes(a.text, b.text, a.size)
+}
+
+fn text_comparison(c: *Compiler, a: *Value, b: *Value) -> bool {
+    if a.ty == c.str_ty || b.ty == c.str_ty { return true }
+    if a.ty.kind != TY_PTR || b.ty != a.ty { return false }
+    // In pointer code, two named addresses retain pointer equality when
+    // either one lacks a known length. A direct quote is almost always
+    // an accidental comparison with a fresh address. Explain it instead.
+    if a.quoted != null && b.quoted != null { return true }
+    (a.quoted != null && !a.named_text) || (b.quoted != null && !b.named_text)
+}
+
+fn compare_text(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
+    if x.quoted != null && y.quoted != null {
+        let ok = same_literal(x.quoted, y.quoted)
+        return value(c, c.bool_ty, immediate(c, (ok == (k == OP_EQ)) as i64))
+    }
+    let a = quoted_view(c, x)
+    let b = quoted_view(c, y)
+    if a.ty != c.str_ty || b.ty != c.str_ty {
+        if a.ty == pointer(c, c.byte_ty) || b.ty == pointer(c, c.byte_ty) {
+            error(op, "a *u8 pointer compares addresses. Use str(p) for a NUL-terminated string or declare the value as str")
+        }
+        bad_type(op, c.str_ty, if a.ty != c.str_ty { a.ty } else { b.ty })
+    }
+    var ok = 0
+    if a.quoted != null && a.quoted.size <= 16 { ok = literal_test(c, b, a.quoted) }
+    else if b.quoted != null && b.quoted.size <= 16 { ok = literal_test(c, a, b.quoted) }
+    else { ok = text_equal(c, a, b) }
+    if k == OP_NE { ok = binary(c, OP_EQ, ok, immediate(c, 0)) }
+    value(c, c.bool_ty, ok)
+}

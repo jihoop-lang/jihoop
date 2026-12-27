@@ -83,6 +83,7 @@ for (const name of checkOnly) {
 }
 const firstPrograms = {
   first: '[1, 4, 9]',
+  moves: '42',
   receipt: 'Item 1: $12\nItem 2: $11\nItem 3: $19\nTotal: $42',
   scores: '4\nno score',
   half: '2 2.5',
@@ -238,7 +239,7 @@ const outputs = {
   'language.md': [
     '42', '1 * 1 = 1\n2 * 2 = 4\n3 * 3 = 9', '45', firstPrograms.half, '36 2.25', firstPrograms.double,
     firstPrograms.lanterns, '[1, 4, 9]\n[2, 5, 10]', firstPrograms.gardens,
-    '42', '52', '21.0 42.0 63.0 84.0', firstPrograms.lanes, 'score = -42',
+    '42', '52', '21.0 42.0 63.0 84.0', firstPrograms.lanes, firstPrograms.moves, 'score = -42',
     '42', 'none one many', firstPrograms.scores, '42', '42', '42', '42',
     firstPrograms.tickets
   ],

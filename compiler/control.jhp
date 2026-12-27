@@ -191,9 +191,10 @@ fn integer_pattern(c: *Compiler, ty: *Ty, cases: *patterns.Map(i64, bool)) -> i6
 }
 
 fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
-    let subject = freeze(c, expr(c, 1))
+    let subject = quoted_view(c, freeze(c, expr(c, 1)))
     let ty = subject.ty
     var total = ty.count
+    var texts: *patterns.Map(*Token, bool) = null
     var numbers: *patterns.Map(i64, bool) = null
     var seen: *u8 = null
     if ty == c.bool_ty { total = 2 }
@@ -201,8 +202,12 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         numbers = patterns.new(i64, bool, c.mem, pattern_hash, pattern_equal)
         // Larger domains always need a default within the source size limit.
         total = if ty.size <= 2 { 1 << (ty.size * 8) } else { 0 }
-    } else if ty.kind != TY_SUM { error(t, "match expects a sum type, bool or integer") }
-    if numbers == null { seen = alloc(c.mem, total) }
+    } else if ty == c.str_ty {
+        texts = patterns.new(*Token, bool, c.mem, text_hash, same_literal)
+    } else if ty == pointer(c, c.byte_ty) {
+        error(t, "match a str value. For a NUL-terminated pointer use match str(p) { ... }")
+    } else if ty.kind != TY_SUM { error(t, "match expects a sum type, bool or integer, or str") }
+    if numbers == null && texts == null { seen = alloc(c.mem, total) }
     expect(c, "{")
     var count = 0
     var complete = false
@@ -214,6 +219,12 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         let next = label(c)
         if eat(c, "_") {
             complete = true
+        } else if texts != null {
+            let token = c.tok
+            if token.kind != TK_STR { error(token, "expected a string literal or _ in this match") }
+            if !patterns.put(texts, token, true) { error(token, "duplicate string pattern") }
+            let test = literal_test(c, subject, take(c))
+            branch(c, OP_FALSE, test, next)
         } else {
             var tag = 0
             var v: *Field = null
@@ -264,6 +275,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         separator(c, "}")
     }
     if !complete {
+        if texts != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive string match, add a final _ => ... arm") }
         if numbers != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm") }
         if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
         var missing = ty.fields
@@ -346,7 +358,7 @@ fn for_source(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> *Value 
     let site = c.tok
     if range_marker(site) { error(site, "provide a start, as in 0..n") }
     let before = c.body.last
-    let source = expr(c, 1)
+    let source = quoted_view(c, expr(c, 1))
     if range_marker(c.tok) {
         if counter.index_name != null {
             error(counter.index_name, "use one name for a range, as in for n in 1..4")
@@ -391,7 +403,7 @@ fn for_source(c: *Compiler, counter: *ForCounter, fixed: *ArrayRange) -> *Value 
         return null
     }
     if !fixed_sequence(source.ty) && !slice_kind(source.ty) {
-        error_guided(site, advice.ITERATION, "for expects a range such as 0..n, an array, a slice or a SIMD vector")
+        error_guided(site, advice.ITERATION, "for expects a range such as 0..n, an array, a slice or a SIMD vector, or text")
     }
     if fixed != null {
         if !fixed_sequence(source.ty) {
@@ -464,6 +476,7 @@ fn bind_local(c: *Compiler, keyword: *Token) {
     if eat(c, ":") { ty = concrete_type(c) }
     expect(c, "=")
     let init = c.tok
+    let inferred = ty == null
     let v = freeze(c, typed_expr(c, ty))
     if ty == null { ty = v.ty } else { require_value(init, ty, v) }
     if ty == c.unit || ty == c.never || ty == c.null_ty {
@@ -475,7 +488,10 @@ fn bind_local(c: *Compiler, keyword: *Token) {
         copy_slots(c, slot, v.pos, words(ty))
     }
     local(c, name, ty, slot, writable)
-    if !writable { c.body.locals.let_site = keyword }
+    if !writable {
+        c.body.locals.let_site = keyword
+        if inferred { c.body.locals.quoted = v.quoted }
+    }
 }
 
 fn return_value(c: *Compiler, start: *Token, ty: *Ty, v: *Value) {
