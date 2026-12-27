@@ -6,6 +6,7 @@ Try `jihoop learn --ko` for Korean. In your browser, try
 
 Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
 or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
+To read or search in Korean, use `jihoop doc --ko start` or `jihoop search --ko 커널`.
 Examples use the installed libraries `@std` and `@libjihoop`. Commands beginning
 with `jbuild build` or `out/jihoop` assume a source checkout.
 

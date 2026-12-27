@@ -4,17 +4,18 @@
 시작됩니다. 브라우저에서 바로 [첫 프로그램과 증명](start.md)을 열어
 신호등의 규칙을 확인해 봐도 좋아요.
 
-`jihoop doc`은 목차를 보여 주고 `jihoop doc start`는 첫 수업을 엽니다.
-`jihoop search 검색어`로 [문서를 검색](compiler.md#터미널에서-문서-읽기)할 수 있습니다.
-기본 설치 위치에서 다음과 같이 한국어 문서 경로를 지정하세요.
+`jihoop doc --ko`는 목차를 보여 주고 `jihoop doc --ko start`는 첫 수업을 엽니다.
+`jihoop search --ko 검색어`로 [문서를 검색](compiler.md#터미널에서-문서-읽기)할 수 있습니다.
 
 ```sh
-export JIHOOP_DOCS="$(dirname "$(readlink -f "$(command -v jihoop)")")/../docs/ko"
-jihoop doc start
-jihoop search 커널
+jihoop doc --ko start
+jihoop search --ko 커널
+jihoop doc --ko "증명 전술"
 ```
 
-`unset JIHOOP_DOCS`로 기본 영문 문서로 돌아갑니다. 예제는 설치한
+영문 문서는 `--ko`를 빼고 읽으세요. 이전에 `JIHOOP_DOCS`로 한국어 문서
+위치를 지정했다면 `unset JIHOOP_DOCS`로 기본 설정을 복원할 수 있습니다.
+예제는 설치한
 `@std`, `@libjihoop` 라이브러리를 사용합니다. `jbuild build`나 `out/jihoop`으로
 시작하는 명령은 저장소를 내려받은 디렉터리에서 실행하세요.
 

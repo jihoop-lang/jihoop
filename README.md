@@ -295,6 +295,7 @@ or edit a proof and check it with the WebAssembly compiler. The
 a static site generator written in jihoop.
 
 Run `jihoop` after installation or `out/jihoop` after building from source.
+한국어 문서는 `jihoop doc --ko start`로 열고 `jihoop search --ko 커널`로 검색하세요.
 
 ```sh
 jihoop doc

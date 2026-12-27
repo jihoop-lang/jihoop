@@ -345,9 +345,11 @@ a different directory containing `README.md` and its linked pages. An
 unreadable index produces an error with its path. A missing page leaves
 the table of contents and other pages available.
 
-For the Korean manual in a Linux source checkout, run
-`JIHOOP_DOCS=docs/ko out/jihoop doc start`. The [Korean index](https://jihoop-lang.github.io/jihoop/docs/ko/)
-also shows how to use the installed files.
+Run `jihoop doc --ko start` for the first lesson in Korean.
+`jihoop search --ko 커널` keeps `--ko` in each command it prints. Use
+`jihoop search -- --ko` to look for the literal flag. With `--ko` the
+reader selects the `ko/` subdirectory, unless the path you supplied in
+`JIHOOP_DOCS` already ends in `ko`. See the [Korean index](https://jihoop-lang.github.io/jihoop/docs/ko/).
 
 On WASI, preopen a directory containing `docs/` with
 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`.

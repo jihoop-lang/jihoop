@@ -333,10 +333,12 @@ jihoop doc "Proof tactics"
 사용하려면 `JIHOOP_DOCS`를 지정하세요. 색인을 읽을 수 없으면 경로가 포함된 오류를
 표시합니다. 개별 문서가 빠져도 목차와 다른 문서는 읽을 수 있습니다.
 
-리눅스에서 소스를 내려받은 디렉터리에서는
-`JIHOOP_DOCS=docs/ko out/jihoop doc start`로 한국어 문서를 엽니다.
-[한국어 색인](README.md)에는 설치한 파일을 사용하는 방법도 있습니다. 한국어
-제목으로는 `jihoop doc "증명 전술"`을 쓸 수 있습니다.
+`jihoop doc --ko start`는 한국어 첫 수업을 엽니다.
+한국어 제목으로 `jihoop doc --ko "증명 전술"`을 써도 됩니다.
+`jihoop search --ko 커널`의 결과에는 `--ko`가 포함된 명령이 나옵니다.
+영문 문서에서 `--ko`라는 글자 자체를 찾으려면 `jihoop search -- --ko`를 쓰세요.
+`--ko`는 문서 디렉터리 아래의 `ko/`를 선택합니다. 이미 `JIHOOP_DOCS`로
+`ko` 디렉터리를 지정했다면 그 위치를 그대로 씁니다.
 
 WASI에서는 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`로
 `docs/`가 있는 디렉터리를 미리 엽니다. WASI에서는 이 로컬 파일만 사용합니다.

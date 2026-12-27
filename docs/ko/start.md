@@ -118,7 +118,7 @@ jihoop build light.jhp -o light
 처리합니다. 마지막 두 명령은 리눅스나 macOS에서 실행 파일을 만든 뒤 실행합니다.
 Windows에서는 PowerShell에서 `jihoop build light.jhp -o light.exe`와
 `.\light.exe`를 차례로 실행하세요.
-[한국어 문서 경로를 설정](README.md)하면 `jihoop doc start`로
+`jihoop doc --ko start`로
 이 글을 오프라인에서도 읽을 수 있습니다.
 
 ## 다음에 읽을 글
