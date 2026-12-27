@@ -1396,6 +1396,11 @@ In a function returning `Result(bool, *u8)`, you can write
 `i64` and the function supplies the missing error type `*u8`.
 An explicit `Err` in either arm must carry that exact error type.
 
+The two types can come from different places. Suppose `x` has type
+`Result(u8, *u8)` and `count` returns `Result(T, E)`. In
+`let n: i64 = count(x?)?`, the binding supplies `T` and the inner
+`?` supplies `E` as `*u8`, even when the function's result is inferred.
+
 Both the operand and the surrounding function result must come from the
 same sum declaration. Its only two constructors must be `Some(T)` and
 `None`, or `Ok(T)` and `Err(E)`, in either order. The success type can
