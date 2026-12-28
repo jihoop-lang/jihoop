@@ -66,9 +66,16 @@ the caller must establish its preconditions. Undeclared effects, loops
 in expanded callbacks and captured addresses are rejected. Ordinary
 calls to `std.slice.count` still allow effectful callbacks.
 
-The proof establishes bounds. Identifying the elements counted takes
-additional properties. [The example](../examples/verified_count.jhp)
-also covers two captured limits, an empty slice and duplicate values.
+[The example](../examples/verified_count.jhp) also covers two captured
+limits, an empty slice and duplicate values. For a caller with
+`requires sorted(xs)` and a quantified slice postcondition, the checker
+also tries to identify exactly which elements passed. Compare the element
+directly with a constant or a captured limit using `<`, `<=`, `>` or `>=`.
+For `x > k`, the first match is at `xs.len - result` when a match exists.
+For `x <= k`, the first failure is at `result` when a failure exists.
+Both cuts allow an empty side. The [binary search comparison](../examples/count_equivalence.jhp)
+uses this inferred partition to transport an existing proof to a new
+implementation. Other predicates keep the length bound.
 
 ## State what a callback computes
 

@@ -423,10 +423,10 @@ from the length. The [count example](../examples/count_equivalence.jhp)
 uses [two observations](tactics.md#compare-two-search-results) to prove
 `same_count` for every sorted input, including ties and empty slices.
 
-The scan calls `xs |> count_suffix(fn x => x > k)`. The checker verifies
-that specialization against the sorted-suffix contract. It exports `k`
-as a signed input alongside the slice in the checked Core. Changing
-`>` to `>=` in the pipeline violates the contract for equal keys.
+The scan calls `xs |> count(fn x => x > k)` from `std.slice`. The checker
+infers the matching suffix and verifies it against the library loop. It
+exports `k` as a signed input alongside the slice in the checked Core.
+Changing `>` to `>=` violates the caller's contract for equal keys.
 
 Name the old count `m` and the new count `n`. With a path between them,
 [`std.verified.transport`](../lib/std/verified/transport.jhp) lets callers
