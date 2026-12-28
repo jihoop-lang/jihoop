@@ -463,6 +463,26 @@ effect for each annotated function.
 See the [complete example](../examples/callback_effects.jhp) for a
 comparison with an upper bound search.
 
+A function that writes memory can still restrict one particular
+callback. Put `pure` or `readonly` before the callback's `fn` type.
+
+```jihoop run
+fn update(p: *i64, comptime step: pure fn(i64) -> i64) {
+    *p = step(*p)
+}
+
+var n = 40
+let k = 2
+update(&n, fn x => x + k)
+println(n)
+```
+
+This prints `42`. The callback may copy `k`. Reading through a captured
+pointer instead requires at least `readonly`. The compiler checks the
+selected callback even if the receiving function ignores the argument.
+The [example](../examples/callback_requirements.jhp) also uses a
+read-only observer.
+
 ### Call a function from itself
 
 Build a [triangle of dots](../examples/learn/triangles.jhp). Start

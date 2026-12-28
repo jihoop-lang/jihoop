@@ -1,0 +1,64 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/lsp.jhp" as l
+
+fn reject(ctx: *Context, source: str, why: str) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", source], 1, exact(""), includes(why))
+}
+
+// A writer can require a value-only transformer and a separate read-only observer.
+pub fn test_independent(ctx: *Context) {
+    let file = "examples/callback_requirements.jhp"
+    expect_command(ctx, [ctx.compiler, "run", "-O3", file], 0, exact("42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--explain", file], 0, exact(""),
+        includes("pure callback step in update\nreadonly callback read in inspect"))
+}
+
+// A read is allowed under readonly and disallowed under pure, including captures.
+pub fn test_reads(ctx: *Context) {
+    reject(ctx, `fn use(x:i64, comptime step:pure fn(i64)->i64) -> i64 = step(x)
+var n = 40
+let p = &n
+println(use(2, fn x => x + *p))`, "expected a pure callback for step")
+    let program: str = `fn use(x:i64, comptime step:readonly fn(i64)->i64) -> i64 = step(x)
+var n = 40
+let p = &n
+println(use(2, fn x => x + *p), use(1, fn x => x))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", program], 0, exact("42 1\n"), exact(""))
+}
+
+// Check even an unused argument and a write two edges below the callback.
+pub fn test_bound(ctx: *Context) {
+    reject(ctx, `fn drop(n:i64, comptime step:pure fn(i64)->i64) -> i64 = n
+fn noisy(n:i64) -> i64 { println(n); n }
+println(drop(5,noisy))`, "expected a pure callback for step")
+    reject(ctx, `fn run(p:*i64, comptime op:readonly fn(*i64)->i64) -> i64 = op(p)
+fn change(p:*i64) { *p = 0 }
+fn call(p:*i64) { change(p) }
+fn inspect(p:*i64) -> i64 { call(p); *p }
+var v = 2
+println(run(&v,inspect))`, "expected a readonly callback for op")
+}
+
+// A generic forwarder cannot erase the consumer's requirement.
+pub fn test_forward(ctx: *Context) {
+    reject(ctx, `fn consume(n:i64, comptime f:pure fn(i64)->i64) -> i64 = f(n)
+fn forward(n:i64, comptime op:fn(i64)->i64) -> i64 = consume(n,op)
+fn noisy(n:i64) -> i64 { println(n); n }
+println(forward(4,noisy))`, "while checking forward")
+}
+
+// The modifier remains visible on a specialized callback and its parameter.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "callback.jhp")
+    let header: str = "fn apply(n: i64, comptime step: pure fn(i64) -> i64) -> i64 = step(n)"
+    let call: str = "println(apply(2, square))"
+    let source = format(ctx.mem, f"{header}\nfn square(x:i64) -> i64 = x * x\n{call}\n")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "hover", file, 0, l.index(header, "step(n)"))
+    l.query(c, 2, "signatureHelp", file, 2, l.index(call, "square"))
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.hover(c, 1), "step: pure fn(i64) -> i64")
+    expect_equal(l.parameter(c, 2, 1), "comptime step: pure fn(i64) -> i64")
+}

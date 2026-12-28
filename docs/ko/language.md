@@ -455,6 +455,26 @@ println(agree([1, 2, 2, 5], 2))
 
 [전체 예제](../../examples/callback_effects.jhp)에서는 상한 검색 결과와 비교합니다.
 
+메모리를 변경하는 함수도 특정 콜백의 효과를 제한할 수 있습니다.
+콜백의 `fn` 타입 앞에 `pure` 또는 `readonly`를 씁니다.
+
+```jihoop run
+fn update(p: *i64, comptime step: pure fn(i64) -> i64) {
+    *p = step(*p)
+}
+
+var n = 40
+let k = 2
+update(&n, fn x => x + k)
+println(n)
+```
+
+결과는 `42`입니다. 콜백은 `k`의 값을 복사해서 쓸 수 있습니다. 캡처한
+포인터를 따라 값을 읽으려면 적어도 `readonly`가 필요합니다. 콜백을
+받는 함수가 해당 인자를 사용하지 않더라도 컴파일러는 효과를 확인합니다.
+[예제](../../examples/callback_requirements.jhp)에서는 값을 읽기만 하는
+콜백도 사용합니다.
+
 ### 함수 안에서 자기 자신 부르기
 
 점으로 [삼각형](../../examples/learn/triangles.jhp)을 만들어 볼게요.
