@@ -146,12 +146,13 @@ function createCourse({editor, t, showSource}) {
     showSource(name + (i + 1) + '.jhp', drafts.get(i) ?? current.before + current.start + current.after)
   }
 
-  // Keep the first history entry on the step it actually displayed.
-  // A bare set URL normally resumes the most recently selected step.
+  // Bare and out-of-range links resume the last step. Record the step
+  // they displayed before choosing another one changes the saved index.
   function visit(i) {
     const url = chapter + '/' + (i + 1)
-    if (location.hash === chapter) {
-      history.replaceState(history.state, '', chapter + '/' + (index + 1))
+    const previous = chapter + '/' + (index + 1)
+    if (requested()?.[1] === chapter && location.hash !== previous) {
+      history.replaceState(history.state, '', previous)
     }
     if (location.hash !== url) history.pushState(history.state, '', url)
     choose(i)

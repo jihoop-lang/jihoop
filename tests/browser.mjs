@@ -826,7 +826,11 @@ try {
   await shared.goto(base + '?lang=ko#learn/2')
   await step('step', 2)
   assert.equal(await shared.locator('html').getAttribute('lang'), 'ko')
-  assert(await shared.locator('#learn').evaluate(el => el.getBoundingClientRect().top < innerHeight))
+  // The page scrolls smoothly after loading the selected course.
+  await shared.waitForFunction(() => {
+    const rect = document.querySelector('#steps [aria-current=step]').getBoundingClientRect()
+    return rect.top >= 0 && rect.bottom <= innerHeight
+  })
   const sharedEditor = shared.locator('#editor')
   await sharedEditor.fill('println("my draft")')
   await shared.locator('#steps button').nth(4).click()
@@ -848,6 +852,10 @@ try {
   await shared.goBack()
   await step('step', 5)
   await shared.goto(base + '?lang=ko#learn/999')
+  await step('step', 5)
+  await shared.locator('#steps button').nth(2).click()
+  await step('step', 3)
+  await shared.goBack()
   await step('step', 5)
   await shared.close()
   console.log('Numbered exercise links, set progress and browser history passed')

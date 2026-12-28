@@ -160,6 +160,8 @@ const firstPrograms = {
   input: 'Err(EndOfInput)',
   total: 'Total: 0',
   parse: '42',
+  readings: 'Ok(0.125)\nOk(-2.5)\nOk(0.03)\nErr(InvalidFloat)',
+  records: 'city count\nSeoul, KR 42',
   filter: '[4, 16, 36]\n[14, 28] 42',
   scoreboard: 'Ada: 42\nLin: 37\nMax: 42',
   receipt: 'Item 1: $12\nItem 2: $11\nItem 3: $19\nTotal: $42',
@@ -202,7 +204,9 @@ for (const [name, source] of Object.entries(examples)) {
   if (name === 'examples/verified_interval.jhp') assert.equal(result.output, '-1\n')
   if (name === 'examples/verified_locations.jhp') assert.equal(result.output, '0 2 5\n')
   if (name.startsWith('examples/learn/')) {
-    assert.equal(result.output, firstPrograms[name.slice('examples/learn/'.length, -4)] + '\n', name)
+    const expected = firstPrograms[name.slice('examples/learn/'.length, -4)]
+    assert.notEqual(expected, undefined, 'Missing expected output for ' + name)
+    assert.equal(result.output, expected + '\n', name)
   }
   if (name === 'examples/c_import.jhp') assert.equal(result.output, '42 ms\n')
 }
@@ -334,7 +338,8 @@ const outputs = {
   'symbolic.md': [firstPrograms.price],
   'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
   'language.md': JSON.parse(readFileSync('testing/language-output.json', 'utf8')),
-  'api.md': ['Err(EndOfInput)', firstPrograms.parse, 'EndOfInput', firstPrograms.scoreboard, '42', 'yes'],
+  'api.md': [firstPrograms.input, firstPrograms.parse, firstPrograms.readings, 'EndOfInput',
+    firstPrograms.scoreboard, '1 13 trailing comma', firstPrograms.records, '42', 'yes'],
   'modules.md': ['42', '3\n42', 'red\non'],
   'packages.md': ['42', '42']
 }
