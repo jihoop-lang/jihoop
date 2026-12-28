@@ -90,6 +90,32 @@ jihoop test browser/home_page
 `--check` type-checks the selection and its imports without running any
 case. Omit runtime arguments and time limits when using this option.
 
+## Split tests across CI jobs
+
+Use `--shard INDEX/TOTAL` to divide the selected tests among workers.
+Number the workers from 1 to `TOTAL` and give each one a separate checkout
+and report path. For two jobs, preview the first and run one command per job.
+
+```sh
+jihoop test --list --shard 1/2
+jihoop test --offline --shard 1/2 --report-json part-1.json
+jihoop test --offline --shard 2/2 --report-json part-2.json
+```
+
+With the same sources, options and total, each selected case runs on exactly
+one worker. Assignment uses the exact `GROUP/CASE` ID, so reordering tests,
+adding a case, filtering or retrying failures keeps existing IDs on their
+workers. Each worker keeps declaration order. Case counts and run times may
+differ. Jihoop hashes the UTF-8 ID with 64-bit FNV-1a, clears the high bit
+and takes the remainder modulo `TOTAL` plus one. Both numbers are positive
+decimal integers up to 2147483647.
+
+With `--shard`, all catalog commands preview the runnable selection. Name
+optional groups or use `--all` to include them. If other workers have all
+the matches, the empty worker succeeds without fetching or compiling.
+It prints `0 passed, 0 failed` on a run and `[]` with `--json`. Unknown
+selectors and filters matching no cases anywhere still exit with status 2.
+
 ## Check values and commands
 
 [std.testing](../lib/std/testing.jhp) provides `expect(condition)`,
@@ -152,7 +178,7 @@ Return normally from a test with no result, return `true` from a `bool`
 test or return zero from an `i64` test to pass. A failed expectation stops
 that case. Jihoop reports its ID and location and continues with the rest.
 The command exits with 0 on success, 1 on a build or test failure and 2
-for invalid options, an unknown selector or an empty selection.
+for invalid options, an unknown selector or an empty selection before sharding.
 
 ## Save test results
 
@@ -173,6 +199,7 @@ combined with `--check` or a catalog command.
 
 The JSON object has `version` (1), `optimization` (`"-O0"` or `"-O3"`),
 counts `passed` and `failed`, and an array `cases` in execution order.
+With `--shard 1/2` it also includes `"shard":{"index":1,"total":2}`.
 Each case includes the same fields as in the catalog, plus
 
 - `status`, one of `passed`, `failed`, `timeout`, `signal`, `process_error`,
@@ -210,8 +237,8 @@ case IDs and `--filter` narrow the selection further. To run optional
 cases, name them or add `--all`. Pass any required arguments, optimization
 level and time limit again. The report supplies no command-line options.
 
-A missing failed ID, an invalid report or an empty selection returns
-status 2 before building. A passing run therefore never causes the whole
+A missing failed ID, an invalid report or an empty selection before
+sharding returns status 2 before building. A passing run never causes the whole
 suite to run again. Use a version 1 report within the 16 MiB file limit
 and the [JSON reader's limits](api.md#decode-json).
 
