@@ -194,6 +194,26 @@ The [collection examples](../examples/verified_collections.jhp) reuse
 an output slice and fold with a captured lower bound. Export with
 `--vc-proof` to replay the traversal against its Core independently.
 
+### Prove that two maps can run in one pass
+
+[Map fusion](../examples/verified_map_fusion.jhp) clamps signed words to
+the interval from 0 to 100. `twoPass` first replaces negative values with
+zero in a temporary slice. A second map caps the remaining values at 100.
+`onePass` applies both tests in a single map and needs no temporary slice.
+Both implementations require equal lengths and disjoint storage.
+
+`composed` uses `contract at [i]` to compare the three specialized maps
+at an arbitrary live index. `sameAt` compares the executable functions,
+even when their destinations start with different contents. The path in
+`fusion` covers the whole output as a function `Fin(n) -> Int64`.
+`reuse` transports a proof or data along this path. Callers that also
+observe the temporary slice need a separate argument about its contents.
+
+```sh
+out/jihoop run examples/verified_map_fusion.jhp
+out/jihoop test verified_map_fusion/replay
+```
+
 ## Check the price of six tickets
 
 Tickets cost 7 each. A group can buy one to six. Can the total ever
