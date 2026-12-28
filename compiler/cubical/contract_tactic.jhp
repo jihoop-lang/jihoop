@@ -11,6 +11,7 @@ struct ContractPlan {
     left: i64
     seen: [128]*Term
     reads: *ContractRead
+    requested: ContractIndices
 }
 
 struct ContractRead {
@@ -114,6 +115,20 @@ fn plan_contract(q: *Logic, p: *ContractPlan, site: *Token, wanted: *Term) -> *u
         return "contract supports up to eight signed scalar, array or slice calls, try explicit certificates"
     }
     if p.count == 0 { return "contract needs a verified call in the goal, try refl for a closed calculation" }
+    if p.requested.count != 0 {
+        var sampled = false
+        for i in 0..p.count {
+            if uses_sample(p.calls[i].symbol.definition.contract.integer.ensures) { sampled = true }
+        }
+        if !sampled { return "contract at needs a pointwise contract in the goal" }
+        // An explicit index may itself be computed by a guarded function.
+        // Include it in the same visibility, call count and guard checks.
+        for i in 0..p.requested.count {
+            if !contract_calls(q, p, p.requested.values[i], 0) {
+                return "contract supports up to eight calls including the observation indices"
+            }
+        }
+    }
     let certificate = proof_token(q, site, "certificate")
     if named_assumption(q, certificate) != null || visible_name(certificate) != null {
         return "contract needs the built-in certificate, which is shadowed in this scope"
@@ -218,6 +233,36 @@ fn contract_lookup(q: *Logic, t: *Term, lookup: *Term) -> bool {
     false
 }
 
+// This is only an index selection heuristic. Even an explicit lower
+// bound must be extracted from a checked receipt before using the value.
+fn contract_lower_bound(k: *Kernel, x: *IntExpr, slot: i64) -> bool {
+    spend(k)
+    if x.op == OP_BOTH {
+        return contract_lower_bound(k, x.left, slot) || contract_lower_bound(k, x.right, slot)
+    }
+    var value = x.left
+    var lower = x.right
+    if x.op == OP_LE || x.op == OP_LT { value = x.right; lower = x.left }
+    else if x.op != OP_GE && x.op != OP_GT { return false }
+    value.op == OP_COPY && value.value == slot && lower.op == OP_IMM && lower.value >= 0
+}
+
+// Two candidate cuts on the same slice can be compared by observing
+// both implementations at each cut. This also works for the one-past
+// position because the pointwise claims keep their own range tests.
+fn contract_cuts(q: *Logic, p: *ContractPlan, wanted: *Term) {
+    if p.count != 2 || wanted.a.kind != K_WORD_TYPE ||
+        wanted.b.kind != K_INTEGER_MODEL || wanted.c.kind != K_INTEGER_MODEL ||
+        !k_same(q.k, wanted.b.a, wanted.c.a) { return }
+    for i in 0..2 {
+        let law = p.calls[i].symbol.definition.contract.integer
+        if !uses_sample(law.ensures) || !contract_lower_bound(q.k, law.ensures, 2 * law.width) { return }
+    }
+    p.requested.values[0] = wanted.b
+    p.requested.values[1] = wanted.c
+    p.requested.count = 2
+}
+
 fn contract_binding(q: *Logic, site: *Token, prefix: *u8, i: i64, value: *Syntax) -> *Syntax {
     let binding = syntax(q.compiler, S_LET, site)
     binding.name = proof_token(q, site, join(q.k.mem, prefix, int_string(q.k.mem, i)))
@@ -239,8 +284,15 @@ fn contract_observe(q: *Logic, facts: *ContractFacts, r: *Rewrite, name: *Token,
 fn tactic_contract(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     let site = step.site
     var plan = zeroed(ContractPlan)
+    var point = step.a
+    while point != null {
+        let index = check_expr(q, point, word_type(q.k))
+        add_contract_index(q, site, &plan.requested, index.val)
+        point = point.next
+    }
     let issue = plan_contract(q, &plan, site, wanted)
     if issue != null { goal_error(q, site, wanted, issue) }
+    if plan.requested.count == 0 { contract_cuts(q, &plan, wanted) }
     var attempt = zeroed(QuoteAttempt)
     attempt.remaining = 2048
     var r = zeroed(Rewrite)
@@ -275,7 +327,9 @@ fn tactic_contract(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     i = 0
     while i < plan.count {
         var indices = zeroed(ContractIndices)
-        if observers[i] != null {
+        if observers[i] != null && plan.requested.count != 0 {
+            indices = plan.requested
+        } else if observers[i] != null {
             var read = plan.reads
             while read != null {
                 if contract_lookup(q, plan.calls[i], read.app.a) {

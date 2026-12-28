@@ -141,6 +141,35 @@ theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
 남아 있습니다. 위에서 `i < n`을 지우고 슬라이스 끝을 넘어선 값까지
 보장할 수 있는지 확인해 보세요.
 
+### 두 탐색 결과 비교하기
+
+[`k` 이상인 첫 위치를 찾는 두 탐색](../../examples/search_equivalence.jhp)은
+같은 위치를 반환합니다. 만약 두 위치가 다르다면 더 작은 위치의 원소가
+`k`보다 작으면서 동시에 `k` 이상이어야 합니다. 같은 인자에 대해 원소별
+계약이 있는 두 모델의 결과가 같음을 증명할 때, 두 계약 모두 결과의
+하한이 0 이상임을 명시하면 `by contract`가 두 결과를 인덱스로 사용해 봅니다.
+
+`contract at [i, j]`로 위치를 직접 고를 수도 있습니다. 이때 원소별 계약을
+가진 모든 모델에서 자동으로 찾은 위치 대신 지정한 목록을 사용합니다.
+아래에서는 `upper_bound` 결과 하나면 충분합니다. 이 위치가
+`lower_bound`보다 앞이라면 해당 원소가 `k`보다 크면서 동시에 작아야 합니다.
+
+```jihoop check
+import std.verified.ranges { lower_bound, upper_bound }
+
+theorem ordered(n: Int64, a: Int64 -> Int64, k: Int64, ok: int_requires(lower_bound)(n, a, k))
+    -> int_model(lower_bound)(n, a, k) <= int_model(upper_bound)(n, a, k) by {
+    contract at [int_model(upper_bound)(n, a, k)]
+}
+```
+
+인덱스는 각각 `Int64`여야 합니다. 목록 안의 검증된 함수 호출도 여덟 개
+한도에 포함하며 그 사전조건을 증명해야 합니다.
+[개수 비교 예제](../../examples/count_equivalence.jhp)에서는
+`contract at [cut(n, x), cut(n, y)]`로 선형 순회와 이진 탐색을 비교합니다.
+전술이 두 뺄셈 모두 표현 범위 안에 있음을 먼저 증명한 다음 계산한 위치를
+사용합니다. [구간의 양 끝점 예제](../../examples/verified_ranges.jhp)도 참고하세요.
+
 ## 목표 확인과 보조정리 검색
 
 [검색 예제](../../examples/proof_search.jhp)의 13행에서는 두 함수 적용 결과를

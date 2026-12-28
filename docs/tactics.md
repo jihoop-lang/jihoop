@@ -141,6 +141,36 @@ At each read it proves that the index is nonnegative. The resulting
 equation still has a range test. Try removing `i < n` above to see why
 a read past the end is unconstrained.
 
+### Compare two search results
+
+Two [searches for the first word at least `k`](../examples/search_equivalence.jhp)
+return the same position. If the positions differed, the word at the
+smaller one would have to be both below `k` and at least `k`. For an
+equality between two pointwise models on the same arguments, `by contract`
+tries both results as indices when each contract gives a nonnegative
+lower bound.
+
+Choose the indices yourself with `contract at [i, j]`. This list replaces
+the inferred reads for every pointwise model. Here the upper bound alone
+suffices. If it came before the lower bound, its word would be both
+greater than `k` and less than `k`.
+
+```jihoop check
+import std.verified.ranges { lower_bound, upper_bound }
+
+theorem ordered(n: Int64, a: Int64 -> Int64, k: Int64, ok: int_requires(lower_bound)(n, a, k))
+    -> int_model(lower_bound)(n, a, k) <= int_model(upper_bound)(n, a, k) by {
+    contract at [int_model(upper_bound)(n, a, k)]
+}
+```
+
+Each index must be an `Int64`. A verified call in the list contributes
+its own guard and counts toward the eight-call limit. The
+[count comparison](../examples/count_equivalence.jhp) uses
+`contract at [cut(n, x), cut(n, y)]` to compare a scan with binary
+search. The tactic proves both subtractions fit before using the
+resulting positions. See also the [two endpoints of a range](../examples/verified_ranges.jhp).
+
 ## Inspect goals and search for lemmas
 
 In the [search example](../examples/proof_search.jhp), line 13 needs a
