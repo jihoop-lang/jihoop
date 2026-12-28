@@ -232,8 +232,8 @@ theorem byte : Path(UInt8, runWith(fn b => if b { 1u8 } else { 0u8 }, true), 1u8
 theorem larger : Path(Type1, runWith(fn _ => Type, false), Type) { refl }
 ```
 
-This works in module arguments too. The checker uses previously
-inferred parameters in declaration order. The lambda's input type must
+This works in module arguments too. The checker can use earlier
+inferred parameters and explicit type arguments. The lambda's input type must
 already be available, and an inferred `B` must be independent of its
 local variable. If the body needs a goal, supply one with brackets,
 as in `runWith[Bool, Path(Bool, true, true)](fn _ => refl, false)`.
