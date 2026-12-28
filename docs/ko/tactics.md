@@ -102,17 +102,73 @@ theorem twice(n: Int64, room: n < 99) -> next(next(n)) == n + 2 by contract
 가능하지만 두 번째 호출에는 100이 들어갑니다. 검사기가 증명하지 못한
 사전조건을 보여 줍니다. `contract` 자리에 `?`를 써서 전술을 추천받아도 됩니다.
 
-`contract`는 현재 범위에서 볼 수 있는 부호 있는 정수와 고정 배열 함수의
-호출을 최대 여덟 개까지 모읍니다. 같은 호출은 한 번만 셉니다. 안쪽 호출부터
+`contract`는 현재 범위에서 볼 수 있는 부호 있는 정수, 고정 배열, 슬라이스,
+버퍼 함수의 호출을 최대 여덟 개까지 모읍니다. 같은 호출은 한 번만 셉니다. 안쪽 호출부터
 사전조건을 증명한 뒤 각 호출의 `certificate`를 이용합니다.
 [배열](kernel.md) 등식은 `ext`로 나누고 `omega`로 각 원소를 확인합니다.
 순열 조건에서 개수를 셀 값이 필요하면 0을 씁니다. 산술 검사의 한도와
-신뢰 규칙은 그대로 적용됩니다. 다른 값의 개수를 세거나 슬라이스나 추가
+신뢰 규칙은 그대로 적용됩니다. 다른 값의 개수를 세거나 추가
 가정이 필요하다면 전술 블록 안에 `omega [certificate(...)(...)]`를 직접 씁니다.
 
 목표가 `Path(Int64, flip(a)[0], a[2])`라면 출력의 첫 원소와 입력의 세 번째
 원소가 같음을 보이면 됩니다. 고정 배열은 정리에서처럼 대괄호로 표시됩니다.
 큰 식에서 `...`가 보여도 검사는 식 전체를 대상으로 합니다.
+
+### 읽는 위치에서 슬라이스 계약 사용하기
+
+[복사 함수](../../lib/std/verified/slices.jhp)는 범위 안의 모든 위치에서
+두 값이 같음을 보장합니다. `int_model`에 길이와 호출 전의 스냅숏을
+넘깁니다. 마지막 인자 `i`는 복사를 마친 뒤 목적지에서 읽을 위치입니다.
+
+```jihoop check
+import std.verified.slices { copy }
+
+theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
+    ok: int_requires(copy)(n, dst, n, src), i: Int64, live: 0 <= i < n)
+    -> int_model(copy)(n, dst, n, src, i) == src(i) by contract
+```
+
+전술은 같은 입력에 대한 `int_requires`의 증명을 지역 문맥에서 찾습니다.
+길이의 범위처럼 산술로 표현한 사전조건은 `omega`로 직접 증명할 수도
+있습니다. 정렬 조건이나 모든 원소에 관한 입력 조건이 있다면 사전조건
+전체의 증명을 가정이나 지역 `let`으로 제공하세요.
+[덧셈과 교환 예제](../../examples/slice_certificates.jhp)도 참고하세요.
+
+각 위치에서 성립하는 계약을 쓸 때는 목표에서 입력과 출력 스냅숏을 읽는
+인덱스를 호출당 최대 네 개까지 모읍니다. 빈 슬라이스에서도 먼저 인덱스
+0에 계약을 적용해 결과 범위처럼 위치에 무관한 사실을 얻습니다. 이어서
+각 인덱스가 음수가 아님을 증명합니다. 원소에 대한 등식에는 범위 조건이
+남아 있습니다. 위에서 `i < n`을 지우고 슬라이스 끝을 넘어선 값까지
+보장할 수 있는지 확인해 보세요.
+
+### 두 탐색 결과 비교하기
+
+[`k` 이상인 첫 위치를 찾는 두 탐색](../../examples/search_equivalence.jhp)은
+같은 위치를 반환합니다. 만약 두 위치가 다르다면 더 작은 위치의 원소가
+`k`보다 작으면서 동시에 `k` 이상이어야 합니다. 같은 인자에 대해 원소별
+계약이 있는 두 모델의 결과가 같음을 증명할 때, 두 계약 모두 결과의
+하한이 0 이상임을 명시하면 `by contract`가 두 결과를 인덱스로 사용해 봅니다.
+
+`contract at [i, j]`로 위치를 직접 고를 수도 있습니다. 이때 원소별 계약을
+가진 모든 모델에서 자동으로 찾은 위치 대신 지정한 목록을 사용합니다.
+아래에서는 `upper_bound` 결과 하나면 충분합니다. 이 위치가
+`lower_bound`보다 앞이라면 해당 원소가 `k`보다 크면서 동시에 작아야 합니다.
+
+```jihoop check
+import std.verified.ranges { lower_bound, upper_bound }
+
+theorem ordered(n: Int64, a: Int64 -> Int64, k: Int64, ok: int_requires(lower_bound)(n, a, k))
+    -> int_model(lower_bound)(n, a, k) <= int_model(upper_bound)(n, a, k) by {
+    contract at [int_model(upper_bound)(n, a, k)]
+}
+```
+
+인덱스는 각각 `Int64`여야 합니다. 목록 안의 검증된 함수 호출도 여덟 개
+한도에 포함하며 그 사전조건을 증명해야 합니다.
+[개수 비교 예제](../../examples/count_equivalence.jhp)에서는
+`contract at [cut(n, x), cut(n, y)]`로 선형 순회와 이진 탐색을 비교합니다.
+전술이 두 뺄셈 모두 표현 범위 안에 있음을 먼저 증명한 다음 계산한 위치를
+사용합니다. [구간의 양 끝점 예제](../../examples/verified_ranges.jhp)도 참고하세요.
 
 ## 목표 확인과 보조정리 검색
 

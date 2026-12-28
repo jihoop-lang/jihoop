@@ -136,6 +136,7 @@ fn main() -> i64 {
 | [scan](../../lib/std/verified/scan.jhp) | `next_match`는 읽기 전용 슬라이스의 접미 구간을 검색합니다. `next_start`는 키를 찾은 위치의 다음 인덱스를 구합니다. |
 | [stability](../../lib/std/verified/stability.jhp) | [안정 정렬의 유일성](structural.md#안정-정렬에서-위치가-유일한-이유)으로 중복된 키를 포함한 모든 값과 순열의 양방향 위치가 일치함을 보입니다. |
 | [agreement](../../lib/std/verified/agreement.jhp) | [한 번에 호출한 결과와 따로 호출한 결과](structural.md#한-번에-호출한-결과와-따로-호출한-결과-비교)를 양쪽 경계와 모든 유효한 위치에서 비교합니다. |
+| [transport](../../lib/std/verified/transport.jhp) | 두 구현의 결과를 잇는 경로로 [증명과 범위가 있는 인덱스를 재사용](kernel.md#함수-구현을-바꾼-뒤-증명-재사용하기)합니다. |
 | [locations](../../lib/std/verified/locations.jhp) | [커서 정리](structural.md)는 원본 검색 결과를 안정 순열 및 두 이진 탐색의 경계와 연결합니다. |
 | [cell](../../lib/std/verified/cell.jhp) | `exchange`는 서로 다른 두 쓰기 가능한 셀을 교환하고 첫 번째 셀의 새 값을 반환합니다. |
 

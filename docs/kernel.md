@@ -383,6 +383,49 @@ addresses are live or disjoint. The caller must provide the permissions
 in the [memory contract](memory.md). The bridge requires Core VC replay.
 Recursive heap predicates use a separate [structural proof](structural.md).
 
+### Reuse a proof after replacing a function
+
+Suppose a scan counts the words above a threshold in a sorted slice.
+Binary search can find the first such word and subtract its position
+from the length. The [count example](../examples/count_equivalence.jhp)
+uses [two observations](tactics.md#compare-two-search-results) to prove
+`same_count` for every sorted input, including ties and empty slices.
+
+Name the old count `m` and the new count `n`. With a path between them,
+[`std.verified.transport`](../lib/std/verified/transport.jhp) lets callers
+reuse data or evidence whose type depends on the old count.
+
+```jihoop check
+import std.verified.transport { reindex, castFin, castFinValue }
+
+theorem reuse(m: Int64, n: Int64, same: Path(Int64, m, n), P: Int64 -> Type, old: P(m))
+    -> P(n) { reindex(same, P, old) }
+
+theorem rank(m: Int64, n: Int64, same: Path(Int64, m, n), r: Fin(m))
+    -> fst(castFin(same, r)) == fst(r) { castFinValue(same, r) }
+```
+
+`reindex(same, P, old)` is `transport(path i => P(same(i)), old)`.
+For a rank, `castFin` moves the bound proof and keeps the numerical
+index. If the count is zero, the caller cannot supply a rank in the
+first place.
+
+* `reindexApply(same, P, f)` compares reusing `f(m)` with applying the
+  dependent function `f` to `n`.
+* `reindexRoundTrip(same, P, old)` proves that returning along the
+  reversed path recovers the original value.
+* `reindexEquiv(same, P)` packages both directions and their inverse
+  laws as `Equiv(P(m), P(n))`.
+
+The example exports six theorems. Replay them against the expected goals.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --cubical-proof out/count.jcube examples/count_equivalence.jhp
+out/jihoop check --cubical-goals out/count.jgoals examples/count_equivalence.jhp
+out/jproof out/count.jcube out/count.jgoals
+```
+
 ### Sorted output and equal keys
 
 [Insertion sort](structural.md#using-the-sorted-snapshot-in-a-theorem)
