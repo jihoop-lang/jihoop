@@ -131,7 +131,8 @@ is its parameter. After `let side = 6`, `square(side)` evaluates to `36`.
   result must agree across all exits, including the final expression.
 - `let` binds a copy of the value. `var` gives the copy writable storage.
   Passing a value copies it. A copied pointer still points at the same
-  storage. `=`, `+=`, `-=` and `*=` update writable places.
+  storage. Use `=` or a [compound assignment](#compound-assignments) to
+  update a writable place.
 - `if` takes a boolean condition. Its two branches can produce a value of
   the same type. A missing `else` gives the expression no value.
 - Use `0 <= i < items.len` to check both ends of an array. A chain of
@@ -249,6 +250,25 @@ according to the source's signedness. For example, `300 as u8` is 44.
 
 See [unsigned word verification](symbolic.md) for modular contracts and
 checks that rule out overflow.
+
+### Compound assignments
+
+Use `+=`, `-=`, `*=`, `/=` or `%=` for arithmetic, `&=`, `|=` or `^=` for
+bitwise operations and `<<=` or `>>=` for shifts. Each update follows the
+type and overflow rules of its binary operator. It produces `()`, so you
+can use it as a statement or a match arm.
+
+```jihoop run
+var flags = 0
+flags |= 1 << 3
+flags ^= 1 << 1
+flags &= ~(1 << 3)
+println(flags)
+```
+
+This prints `2`. In `items[next()] ^= mask()`, Jihoop calls `next()` once
+and reads the selected item before calling `mask()`. It writes the result
+back to that same place.
 
 ### Floating point
 
