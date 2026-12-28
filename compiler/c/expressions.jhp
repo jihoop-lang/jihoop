@@ -4,9 +4,7 @@ fn cc_value(u: *CUnit, v: *Value) -> *Value {
     let c = u.c
     let ty = cc_plain(u, v.ty)
     if ty.kind == TY_ARRAY {
-        var base = ty.base
-        if ty != v.ty { base = cc_const(u, base) }
-        return value(c, pointer(c, base), address(c, v, c.prev))
+        return value(c, pointer(c, ty.base), address(c, v, c.prev))
     }
     let frozen = freeze(c, v)
     if v.mode == LOCAL && ty.size < 8 && ty.kind != TY_SIGNED && ty.kind != TY_RECORD {
@@ -141,7 +139,12 @@ fn cc_constant(u: *CUnit) -> i64 {
     let site = c.tok
     let saved = c.body
     c.body = alloc_one(Body, c.mem)
+    // An array bound or enumerator still needs a real constant even
+    // inside an otherwise unevaluated type name.
+    let ignored = u.unevaluated
+    u.unevaluated = 0
     let v = cc_value(u, cc_expr(u, 3))
+    u.unevaluated = ignored
     if !cc_integer(u, v.ty) { error(site, "expected a C integer constant expression") }
     let n = constant_words(c, site, v)[0]
     c.body = saved
@@ -162,6 +165,22 @@ fn cc_string(c: *Compiler) -> *Token {
     result.text = as_c_string(b)
     result.size = b.len
     result
+}
+
+// Type-check an unevaluated operand in a private Core body. Keep the
+// enclosing function for __func__ and variadic operations. References in
+// this body never require storage or a definition at link time.
+fn cc_unevaluated(u: *CUnit) -> *Body {
+    let saved = u.c.body
+    u.c.body = alloc_one(Body, u.c.mem)
+    u.c.body.func = saved.func
+    u.unevaluated += 1
+    saved
+}
+
+fn cc_restore_body(u: *CUnit, saved: *Body) {
+    u.unevaluated -= 1
+    u.c.body = saved
 }
 
 // Keep 57 to 60 significant bits for a long hexadecimal coefficient.
@@ -256,6 +275,7 @@ fn cc_primary(u: *CUnit) -> *Value {
         return v
     }
     if t.kind != TK_NAME { error(t, "expected a C expression") }
+    if eat(c, "_Generic") { return cc_generic(u, t) }
     if eat(c, "__builtin_va_start") || eat(c, "__builtin_va_count") {
         if u.va_last == null || c.body.func == null { error(t, "va_start requires a variadic function") }
         expect(c, "(")
@@ -321,7 +341,10 @@ fn cc_primary(u: *CUnit) -> *Value {
         if u.unevaluated == 0 { fn_decl.used = t }
         if eat(c, "(") { return cc_call(u, t, n, null) }
         if fn_decl.variadic { error(t, "variadic C function pointers are unsupported") }
-        if u.unevaluated == 0 { fn_decl.addressed = true }
+        if u.unevaluated != 0 {
+            return value(c, callable(c, n.params, n.ty, elf_object(c), t), immediate(c, 0))
+        }
+        fn_decl.addressed = true
         if elf_object(c) {
             let ty = callable(c, n.params, n.ty, true, t)
             return value(c, ty, symbol_address(c, cc_export(c, fn_decl), 0))
@@ -409,13 +432,9 @@ fn cc_size(u: *CUnit, site: *Token) -> *Value {
     if spelled(c.tok, "(") && cc_type_start(u, c.tok.next) { ty = cc_parenthesized_type(u) }
     if alignment && ty == null { error(site, "_Alignof needs a C type name") }
     if ty == null || (!alignment && spelled(c.tok, "{")) {
-        let saved = c.body
-        c.body = alloc_one(Body, c.mem)
-        c.body.func = saved.func
-        u.unevaluated += 1
+        let saved = cc_unevaluated(u)
         ty = if ty == null { cc_expr(u, 14).ty } else { cc_compound(u, site, ty).ty }
-        u.unevaluated -= 1
-        c.body = saved
+        cc_restore_body(u, saved)
     }
     cc_object(u, ty, site)
     let n = if alignment { ty.align } else { ty.size }

@@ -219,6 +219,37 @@ node scripts/wasi.cjs out/hello-c.wasm Jihoop
 `static` 이름은 파일마다 독립적입니다. C 파일만 빌드하면 프로젝트 매니페스트를
 읽지 않습니다.
 
+## 타입에 따라 식 고르기
+
+C11의 `_Generic`으로 호출할 함수를 고를 수 있습니다. 다음 코드를
+`scale.c`로 저장하고 `out/jihoop run scale.c`를 실행하면 `42 2.5`를
+출력하고 종료 코드 0을 반환합니다.
+
+```c
+#include <stdio.h>
+
+static int twice(int x) { return 2 * x; }
+static double twice_real(double x) { return 2.0 * x; }
+#define SCALE(x) _Generic((x), double: twice_real, default: twice)(x)
+
+int main(void) {
+    int n = 21;
+    printf("%d %.1f\n", SCALE(n++), SCALE(1.25));
+    return n == 22 ? 0 : 1;
+}
+```
+
+첫 번째 식은 타입만 확인하고 실행하지 않습니다. `n`은 `twice`의 인자를
+계산할 때 한 번만 증가합니다. 배열과 함수는 포인터로 변환됩니다.
+최상위 `const`는 제거하지만 포인터가 가리키는 타입의 한정자는 유지합니다.
+예를 들어 `const char text[]`는 `const char *`와 일치합니다. `short`
+변수는 `int`로 승격하지 않고 `short`로 판별합니다.
+
+각 항목에는 서로 다른 완전한 객체 타입을 쓰세요. `default`는 어느 위치에나
+한 번 쓸 수 있습니다. 컴파일러는 모든 식을 검사하고 선택한 식의 코드만
+생성합니다. [선택한 변수에 대입하거나 배열 크기를 확인하는
+예제](../../tests/c/generic.c)도 살펴보세요.
+
 ## 옵션과 프로젝트
 
 | 옵션 | 동작 |

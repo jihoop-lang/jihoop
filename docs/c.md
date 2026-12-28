@@ -215,6 +215,37 @@ not need arguments. Falling off the end of `main` returns zero. Native
 Pass multiple `.c` files together. Each keeps its own macros and file-local
 `static` names. Pure C builds skip the project manifest.
 
+## Select an expression by type
+
+Use C11 `_Generic` to choose a function before calling it. Save this as
+`scale.c` and run `out/jihoop run scale.c`. It prints `42 2.5` and exits
+with status zero.
+
+```c
+#include <stdio.h>
+
+static int twice(int x) { return 2 * x; }
+static double twice_real(double x) { return 2.0 * x; }
+#define SCALE(x) _Generic((x), double: twice_real, default: twice)(x)
+
+int main(void) {
+    int n = 21;
+    printf("%d %.1f\n", SCALE(n++), SCALE(1.25));
+    return n == 22 ? 0 : 1;
+}
+```
+
+The controlling expression supplies a type without running. Only the
+argument to `twice` increments `n`. Arrays and functions decay to pointers.
+The match drops top-level `const` and keeps qualifiers on the pointee.
+For example, `const char text[]` matches `const char *`. A `short` variable
+matches `short` without promotion to `int`.
+
+Each association needs a distinct complete object type. A single
+`default` may appear anywhere. The compiler checks every expression and
+emits only the selected one. You can [assign through a selected variable
+or inspect a selected array's size](../tests/c/generic.c).
+
 ## Options and projects
 
 | Option | Effect |
