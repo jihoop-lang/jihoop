@@ -220,6 +220,24 @@ def run.{u}[A: Type.{u}](f: A -> A, x: A) -> A { f(x) }
 theorem later : Path(Type1, run(fn x => x, Type), Type) { refl }
 ```
 
+For a function `A -> B`, the checker can also infer `B` from a lambda
+body once it knows `A`. Here `true` fixes `A = Bool`, so the checker
+can bind `b` and infer `B = UInt8` from the two branches. The second
+call infers a different result universe.
+
+```jihoop check
+def runWith.{u,v}[A: Type.{u}, B: Type.{v}](f: A -> B, x: A) -> B { f(x) }
+
+theorem byte : Path(UInt8, runWith(fn b => if b { 1u8 } else { 0u8 }, true), 1u8) { refl }
+theorem larger : Path(Type1, runWith(fn _ => Type, false), Type) { refl }
+```
+
+This works in module arguments too. The checker uses previously
+inferred parameters in declaration order. The lambda's input type must
+already be available, and an inferred `B` must be independent of its
+local variable. If the body needs a goal, supply one with brackets,
+as in `runWith[Bool, Path(Bool, true, true)](fn _ => refl, false)`.
+
 A plain numeral can use a type determined by another argument. If it
 has to supply the type itself, the usual literal defaults apply. In
 `def second[A: Type, B: Type](x: A, y: B) -> B { y }`, the call
