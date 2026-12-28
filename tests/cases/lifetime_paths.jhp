@@ -1,0 +1,88 @@
+import "../../testing/fixtures.jhp" *
+import std.text { join, replace }
+
+fn check_paths(ctx: *Context, source: str, expected: str, from: str, to: str) {
+    let path = format(ctx.mem, f"{ctx.tmp}/paths.jhp")
+    write(ctx, path, source)
+    expect_command(ctx, [ctx.compiler, "run", "--offline", ctx.opt, path], 0, exact(expected), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "--target", "wasm32", path], 0, exact(""), exact(""))
+    replace_file(ctx, path, replace(ctx.mem, source, from, to))
+    for target in ["x86_64", "wasm32"] {
+        expect_command(ctx, [ctx.compiler, "check", "--offline", "--target", str(target), path],
+            1, exact(""), includes("use of released cell"))
+    }
+}
+
+// A record assignment can swap the low and high pointers of one wasm32 word.
+pub fn test_packed(ctx: *Context) {
+    check_paths(ctx, `import std.heap *
+struct Pair { left: *i64, right: *i64 }
+fn take_one(flip: bool) -> i64 {
+    let a = new_cell(10)
+    let b = new_cell(20)
+    var pair = Pair { left: a, right: b }
+    if flip { pair = Pair { left: b, right: a } }
+    let tail = pair.right
+    free_cell(pair.left)
+    let value = *tail
+    free_cell(tail)
+    value
+}
+println(take_one(false), take_one(true))`, "20 10\n", "let tail = pair.right", "let tail = b")
+}
+
+// Restore the caller's state between exits with different results and effects.
+pub fn test_exits(ctx: *Context) {
+    check_paths(ctx, `import std.heap *
+fn pick(choice: bool, a: *i64, b: *i64) -> *i64 {
+    if choice { free_cell(a); return b }
+    free_cell(b)
+    a
+}
+fn read(choice: bool) -> i64 {
+    let p = new_cell(12)
+    let q = new_cell(30)
+    let live = pick(choice, p, q)
+    let result = *live
+    free_cell(live)
+    result
+}
+println(read(true) + read(false))`, "42\n", "let result = *live", "let result = *q")
+}
+
+// A loop exchanges the same two cells on every trip around its back edge.
+pub fn test_swap(ctx: *Context) {
+    check_paths(ctx, `import std.heap *
+fn rotate(count: i64) -> i64 {
+    var p = new_cell(11)
+    var q = new_cell(22)
+    var i = 0
+    while i < count {
+        let temp = p
+        p = q
+        q = temp
+        i += 1
+    }
+    let result = *q
+    free_cell(p)
+    free_cell(q)
+    result
+}
+println(rotate(0), rotate(3), rotate(4))`, "22 11 22\n", "free_cell(q)", "free_cell(p)")
+}
+
+// Carry one live cell through hundreds of joins, then check a late alias.
+pub fn test_many(ctx: *Context) {
+    let cases = join(ctx.mem, [for i in 0..512 => format(ctx.mem, f"    if k == {i} {{ n += {i} }}")], "\n")
+    let source = format(ctx.mem, `import std.heap *
+fn choose(k: i64, p: *i64) -> i64 {
+    var n = 0
+`, cases, `
+    let q = p
+    n += *q
+    free_cell(p)
+    n
+}
+println(choose(0, new_cell(1)), choose(41, new_cell(1)), choose(511, new_cell(1)))`)
+    check_paths(ctx, source, "1 42 512\n", "n += *q\n    free_cell(p)", "free_cell(p)\n    n += *q")
+}

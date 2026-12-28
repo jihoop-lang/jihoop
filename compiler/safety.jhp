@@ -123,6 +123,9 @@ struct LifeDebt {
 struct LifeState {
     facts: LifeFacts
     words: **LifeWord
+    touched: *i64
+    marked: *bool
+    count: i64
     owed: *LifeDebt
     effects: *LifeEffect
     stores: *LifeStore
@@ -139,8 +142,6 @@ struct LifeScan {
     positions: *i64
     in_loop: *bool
     labels: **LifePath
-    live: *LifeSlots
-    indices: *i64
     todo: *LifePath
     budget: i64
     releases: bool
@@ -230,6 +231,27 @@ fn life_at(s: *LifeScan, base: i64, offset: i64) -> i64 {
     low
 }
 
+// A branch usually writes only a few of the function's slots. Keep every
+// slot assigned a word since the last restore, including both halves on
+// wasm32. Clearing a word can leave its index here until the next restore.
+fn life_set_word(s: *LifeScan, slot: i64, word: *LifeWord) {
+    let state = &s.state
+    if word != null && !state.marked[slot] {
+        state.marked[slot] = true
+        state.touched[state.count] = slot
+        state.count += 1
+    }
+    state.words[slot] = word
+}
+
+fn life_copy_words(s: *LifeScan, dst: i64, src: i64, count: i64) {
+    var j = 0
+    while j < count {
+        life_set_word(s, dst + j, s.state.words[src + j])
+        j += 1
+    }
+}
+
 fn life_clear(s: *LifeScan, first: i64, count: i64) {
     var j = first
     while j < first + count {
@@ -258,10 +280,10 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
             let flag = slots[i.x]
             let saved = s.state.facts
             let condition = if flag == null { life_condition(s, i.x) } else { -1 }
-            if condition >= 0 { slots[condition] = life_number(s, 0) }
+            if condition >= 0 { life_set_word(s, condition, life_number(s, 0)) }
             if life_branch(s, flag, false) { life_follow(s, i.target) }
             s.state.facts = saved
-            if condition >= 0 { slots[condition] = life_number(s, 1) }
+            if condition >= 0 { life_set_word(s, condition, life_number(s, 1)) }
             if !life_branch(s, flag, true) { return }
         } else if k == OP_RETURN {
             life_return(s, i)
@@ -269,33 +291,32 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
         } else if k == OP_CALL || k == OP_INVOKE {
             if life_call(s, i) || never_returns(i) { return }
         } else if k == OP_IMM {
-            slots[i.dst] = life_number(s, i.x)
+            life_set_word(s, i.dst, life_number(s, i.x))
             if s.compiler.pointer_bytes == 4 { slots[s.body.slots + i.dst] = null }
         } else if k == OP_STRING {
             life_clear(s, i.dst, written(i))
-            slots[i.dst] = life_word(s, LIFE_LITERAL, 0)
+            life_set_word(s, i.dst, life_word(s, LIFE_LITERAL, 0))
         } else if k == OP_FUNCTION {
             let v = life_word(s, LIFE_FUNCTION, i.dst)
             v.function = i.func
-            slots[i.dst] = v
+            life_set_word(s, i.dst, v)
         } else if k == OP_COPY {
-            copy_array(slots + i.dst, slots + i.x, i.y)
+            life_copy_words(s, i.dst, i.x, i.y)
             if i.memory != null && slice_kind(i.memory) {
                 let ptr = slots[i.dst]
                 if life_address(ptr) && !ptr.dynamic && (ptr.extent >= 0 || ptr.capacity > 0) {
                     let view = life_copy(s, ptr)
                     view.view = true
-                    slots[i.dst] = view
+                    life_set_word(s, i.dst, view)
                 }
             }
             if s.compiler.pointer_bytes == 4 {
-                let upper = slots + s.body.slots
-                copy_array(upper + i.dst, upper + i.x, i.y)
+                life_copy_words(s, s.body.slots + i.dst, s.body.slots + i.x, i.y)
             }
         } else if k == OP_ADDR {
             let ref = life_word(s, LIFE_LOCAL, i.x)
             ref.extent = if i.memory == null { i.y * 8 } else { i.memory.size }
-            slots[i.dst] = ref
+            life_set_word(s, i.dst, ref)
         } else if k == OP_LOAD || k == OP_STORE {
             life_access(s, i)
         } else if k == OP_EXTRACT || k == OP_INSERT {
@@ -303,7 +324,7 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
         } else if alu(k) {
             if i.slice_from != null { life_slice(s, i) }
             if i.subscript > 0 { life_subscript(s, i) }
-            slots[i.dst] = life_alu(s, i)
+            life_set_word(s, i.dst, life_alu(s, i))
         } else {
             if never_returns(i) { return }
             life_clear(s, i.dst, written(i))
@@ -322,13 +343,15 @@ fn life_body(c: *Compiler, graph: *Arena, mem: *Arena, body: *Body, releases: bo
     s.budget = 1000000
     s.width = if c.pointer_bytes == 4 { body.slots * 2 } else { body.slots }
     s.state.words = alloc_array(*LifeWord, mem, s.width)
+    s.state.marked = alloc_array(bool, mem, s.width)
+    s.state.touched = alloc_array(i64, mem, s.width)
     life_index(&s)
     if !precise { life_demand(&s) }
     var p = body.func.args
     var n = 0
     while p != null {
         if p.ty == c.bool_ty && n < 64 {
-            s.state.words[n] = life_word(&s, LIFE_FLAG, n)
+            life_set_word(&s, n, life_word(&s, LIFE_FLAG, n))
         }
         var j = 0
         while j < words(p.ty) {
@@ -336,11 +359,11 @@ fn life_body(c: *Compiler, graph: *Arena, mem: *Arena, body: *Body, releases: bo
                 let input = life_word(&s, LIFE_INPUT, n + j)
                 input.view = slice_kind(p.ty)
                 input.shape_input = life_node_result(c, p.ty)
-                s.state.words[n + j] = input
+                life_set_word(&s, n + j, input)
             }
             if c.pointer_bytes == 4 && life_pointer_at(p.ty, j * 8 + 4) {
                 let low = life_word(&s, LIFE_INPUT, n + j)
-                s.state.words[body.slots + n + j] = life_project(&s, low, -1, false)
+                life_set_word(&s, body.slots + n + j, life_project(&s, low, -1, false))
             }
             j += 1
         }
