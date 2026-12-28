@@ -62,11 +62,14 @@ can change in between.
 
 ### Replay word rewrites
 
-At `-O3`, a pair of adjacent operations such as `(x + y) - y`,
+At `-O3`, a pair of operations such as `(x + y) - y`,
 `x - (x - y)`, `(x ^ y) ^ y` or `(x | y) & x` can become a single copy.
 The intermediate slot must have one definition. Even when the final
 value no longer uses `y`, obtaining it can still call a function or trap.
-An intervening write or truncation blocks this rewrite.
+The operations must be adjacent except for loading a second copy of the
+same literal. For example, after inlining [two conversions](../examples/verified_composition.jhp),
+`(x + 42) - 42` becomes `x`. An intervening write to an operand or a
+truncation blocks this rewrite.
 
 The [word example](../examples/verified_rewrites.jhp) proves cancellation
 and absorption for all pairs of 64-bit words. It also transports a value
