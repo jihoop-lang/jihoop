@@ -224,7 +224,8 @@ for row in lines(results) {
 `json.decode(mem, source)`는 루트 값의 포인터를 반환합니다. 잘못된 입력이면
 널을 돌려줍니다. `json.field(root, "amount")`처럼 찾은 필드를 `json.as_int`에
 전달하면 `Option(i64)`를, `json.as_string`에 전달하면 `Option(str)`을
-얻습니다. 필드가 없거나 값이 JSON null이거나 타입이 맞지 않으면 `None`입니다.
+얻습니다. `json.as_bool`은 `Option(bool)`을 반환하며 `false`는 `Some(false)`가
+됩니다. 필드가 없거나 값이 JSON null이거나 타입이 맞지 않으면 `None`입니다.
 정수에는 소수점과 지수가 없어야 하며 부호 있는 64비트 범위에 들어야 합니다.
 문자열은 중간의 0 바이트를 포함해 디코딩한 바이트를 빌립니다.
 `json.encode_string(mem, s)`로 특수 문자를 이스케이프하고 따옴표를 붙이세요.
@@ -274,6 +275,38 @@ release(mem)
 쓰세요. 객체 필드는 키가 중복되어도 입력 순서대로 모두 나오며
 `str(item.key)`로 이름을 읽을 수 있습니다. 값이 없거나 스칼라이면
 반복하지 않습니다. [도시별 평균 예제](../../examples/script/averages.jhp)를 참고하세요.
+
+### JSON 값 선택하고 출력하기
+
+`json.pointer(root, path)`는 메모리를 새로 할당하지 않고 JSON 포인터
+(RFC 6901)를 따라가 디코딩한 트리의 노드를 빌립니다. 다음 예제는
+`{"n":1.20,"ok":false}`를 출력합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.json
+
+let mem = arena()
+let root = json.decode(mem, `{"a/b": [{"~key": {"n": 1.20, "ok": false}}]}`)
+let value = json.pointer(root, "/a~1b/0/~0key")
+if value != null { println(json.encode(mem, value)) }
+release(mem)
+```
+
+- `""`는 루트를 선택합니다. `/`마다 새 경로 요소가 시작되므로 `"/"`는
+  객체에서 이름이 빈 문자열인 필드를 선택합니다. `~`는 `~0`, `/`는 `~1`로
+  씁니다. 유니코드 정규화나 URL 디코딩 없이 이름을 그대로 비교합니다.
+- 배열 인덱스는 `0`부터 시작합니다. 부호나 공백 없이 십진 숫자로 쓰고
+  앞에 0을 붙이지 마세요. 객체에는 `"01"` 같은 이름도 쓸 수 있습니다.
+- 경로가 잘못되었거나 값이 없거나 찾는 이름이 같은 객체에 여러 번
+  나오면 널 포인터를 반환합니다. JSON `null`은 `kind`가 `json.NIL`인 노드입니다.
+
+`json.encode(mem, value)`는 선택한 하위 트리를 공백 없는 JSON으로
+`mem`에 복사합니다. 객체 필드의 순서와 중복된 이름, 숫자의 원래 표기,
+문자열 안의 0 바이트를 보존합니다. 문자열은 다시 이스케이프하므로 표기가
+바뀔 수 있습니다. 널 포인터는 빈 문자열로, JSON `null`은 `null`로 인코딩합니다.
+위의 깊이와 값 개수 제한 안에서 디코딩한 노드를 수정하지 않고 전달하세요.
+출력은 아레나의 단일 할당 한도(1 GiB) 안에 들어야 합니다.
 
 ## CSV 레코드 읽기
 

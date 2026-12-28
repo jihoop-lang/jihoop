@@ -218,8 +218,9 @@ A loop asks for one piece at a time and stops immediately on `break`.
 Use [`std.json`](../lib/std/json.jhp) to decode strings and inspect
 fields. `json.decode(mem, source)` returns a pointer to the root or
 null on invalid input. Pass a field such as `json.field(root, "amount")`
-to `json.as_int` for an `Option(i64)` or to `json.as_string` for an
-`Option(str)`. Missing fields, JSON null and mismatched types give
+to `json.as_int` for an `Option(i64)`, `json.as_string` for an `Option(str)`
+or `json.as_bool` for an `Option(bool)`. A boolean `false` gives
+`Some(false)`. Missing fields, JSON null and mismatched types give
 `None`. Integers must fit in a signed 64-bit word and have no decimal
 point or exponent. A string borrows the decoded bytes, including zero
 bytes. `json.encode_string(mem, s)` quotes and escapes them for output.
@@ -269,6 +270,38 @@ start. Use `for item in json.children(items)` for a single pass over an
 array or object. Object members keep their input order and any repeated
 keys. Read the name with `str(item.key)`. Missing values and scalars
 yield no children. See the [city averages](../examples/script/averages.jhp).
+
+### Select and print a JSON value
+
+`json.pointer(root, path)` follows a JSON Pointer (RFC 6901) without
+allocating. The result borrows a node from the decoded tree. This
+example prints `{"n":1.20,"ok":false}`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.json
+
+let mem = arena()
+let root = json.decode(mem, `{"a/b": [{"~key": {"n": 1.20, "ok": false}}]}`)
+let value = json.pointer(root, "/a~1b/0/~0key")
+if value != null { println(json.encode(mem, value)) }
+release(mem)
+```
+
+- `""` selects the root. Each `/` begins a new token, so `"/"` selects
+  the empty name in an object. Write `~0` for `~` and `~1` for `/`.
+  Names match exactly, without Unicode normalization or URL decoding.
+- Array indices start at `0`. Use decimal digits without signs, whitespace
+  or leading zeros. An object can still have a name such as `"01"`.
+- An invalid path, a missing value or a repeated name along the path
+  gives a null pointer. A JSON `null` gives a node of kind `json.NIL`.
+
+`json.encode(mem, value)` copies one decoded subtree into `mem` as compact
+JSON. It keeps object order, duplicate names, exact number spellings and
+embedded zero bytes in strings. It escapes strings again, so their spelling
+can change. A missing pointer gives an empty string. A JSON `null` encodes
+as `null`. Pass unmodified nodes from the reader, within its depth and
+value limits above. The output must fit in one arena allocation (1 GiB).
 
 ## Read CSV records
 
