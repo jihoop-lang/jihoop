@@ -85,7 +85,8 @@ def update(x: Option(Flags)) -> Option(Flags) {
 theorem back(x: Option(Flags)) -> update(update(x)) == x by decide
 ```
 
-반환 타입을 보면 `None`이 어느 타입의 값인지 알 수 있습니다. 생성자만 보고 타입
+반환 타입을 보면 `None`이 어느 타입의 값인지 알 수 있습니다. `Ok(b) == result`처럼
+등식에서는 양쪽 어느 끝점에서든 타입을 얻을 수 있습니다. 생성자만 보고 타입
 인자를 모두 알 수 없을 때는 `Option(Flags).None`이나
 `Result(Bool, Flags).Ok(true)`처럼 타입을 적으세요. 패턴에서는 생성자의
 필드를 차례로 바인딩합니다. 읽지 않는 필드 자리에 `_`를 써도 됩니다.
