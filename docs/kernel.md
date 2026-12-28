@@ -695,9 +695,11 @@ The [checker](../proof/cubical.jhp) reconstructs scopes, substitutions,
 universe maxima, dependent functions and pairs, finite cases, paths,
 dimension expressions and compositions. It compares both endpoints of
 each line, checks every side against its base and checks whole lines on
-overlaps. For each payload-free sum it records up to 128 constructors in tag
-order. Even two sums with the same cardinality have distinct types.
-Name collisions between sums prevent export. For a [Glue system](../examples/gluing.jhp)
+overlaps. Each finite record or sum has an `enum` table with up to 128
+complete values. For instance, `Option(Bool)` has the three entries
+`None_0`, `Some_false_1` and `Some_true_2`. Two declarations with the same
+number of values still have distinct types. Name collisions between
+tables prevent export. For a [Glue system](../examples/gluing.jhp)
 the checker derives both inverse laws from the local and global types,
 checks each forward image and compares the local equivalences and
 values on overlaps. The checker loads no
