@@ -243,8 +243,9 @@ Integer addition, subtraction and multiplication wrap at the operand width.
 Division truncates toward zero. The remainder has the dividend's sign.
 Integer division or remainder by zero and the smallest `i64` divided by
 `-1` trap at runtime and fail at compile time. Narrow signed division
-runs in a word and wraps back to its width. Shifts use the low six bits
-of the count. Right shift copies the sign bit for signed values and
+runs in a word and wraps back to its width. Every integer width accepts
+an `i64` shift count. Shifts use only its low six bits and keep the width
+of the left operand. Right shift copies the sign bit for signed values and
 shifts zeros into unsigned values. `as` narrows to the low bits or widens
 according to the source's signedness. For example, `300 as u8` is 44.
 
