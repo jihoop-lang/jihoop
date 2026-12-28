@@ -1,0 +1,202 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { absent, failure, scratch, stdout, success }
+import "../../testing/packages.jhp" { manifest, repository }
+import std.build { mkdir }
+import std.json
+import std.text { contains, count, lines, repeat, replace, starts_with }
+
+fn string_field(v: *json.Value, key: *u8) -> str {
+    let value = json.get(v, key)
+    expect(value != null)
+    str(value)
+}
+
+// Keep aliases and declaration order, including plain directories and escaped metadata.
+pub fn test_paths(ctx: *Context) {
+    scratch(ctx)
+    mkdir(ctx, "한 글")
+    mkdir(ctx, "plain")
+    mkdir(ctx, "src")
+    let project = manifest(ctx, `path("panel", "한 글"), path("other", "./한 글"), path("direct", "plain")`)
+    write(ctx, "project.jhp", project)
+    write(ctx, "한 글/project.jhp", `import std.package *
+pub fn project() = Package { name: "widget", version: "2 \"beta\"\\한", entry: "mod.jhp" }
+pub fn dependencies() = [path("helper", "../plain")]
+`)
+    write(ctx, "plain/project.jhp", "pub fn project() = 42")
+    write(ctx, "main.jhp", "invalid program")
+    write(ctx, "build.jhp", "invalid build script")
+    success(ctx, ["-C", "src", "deps", "--tree"], `demo "1"
+  panel path "한 글" (widget "2 \"beta\"\\한")
+    panel/helper path "../plain"
+  other path "./한 글" -> panel
+  direct path "plain" -> panel/helper
+`)
+    let graph = json.decode(ctx.mem, stdout(ctx, ["deps", "--json"]))
+    expect_equal(json.integer(json.field(graph, "version")), 1)
+    let root = json.field(graph, "root")
+    expect_equal(string_field(root, "name"), "demo")
+    expect_equal(string_field(root, "version"), "1")
+    expect_equal(string_field(root, "entry"), "main.jhp")
+    let deps = json.field(graph, "dependencies")
+    let panel = json.at(deps, 0)
+    expect_equal(string_field(panel, "key"), "panel")
+    expect_equal(string_field(panel, "kind"), "path")
+    expect_equal(string_field(panel, "location"), "한 글")
+    expect(json.field(panel, "commit") == null)
+    expect_equal(string_field(json.field(panel, "package"), "version"), `2 "beta"\한`)
+    let helper = json.at(deps, 1)
+    expect_equal(string_field(helper, "key"), "panel/helper")
+    expect_equal(string_field(helper, "location"), "../plain")
+    let plain = json.field(helper, "package")
+    expect(plain != null && plain.kind == json.NIL)
+    expect_equal(string_field(json.at(deps, 2), "shared"), "panel")
+    expect_equal(string_field(json.at(deps, 3), "shared"), "panel/helper")
+    expect(json.at(deps, 4) == null)
+    expect_equal(read(ctx, "project.jhp"), project)
+    absent(ctx, ".jihoop")
+    absent(ctx, "jihoop.lock")
+}
+
+// Resolve shared pinned packages once while retaining every declaring Git selector.
+pub fn test_git(ctx: *Context) {
+    let mem = ctx.mem
+    var remote = repository(ctx, ctx.tmp, "sha1")
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "app")
+    mkdir(ctx, "widget")
+    let dep = format(mem, f"git(\"math\", \"{remote.uri}\", branch(\"main\"))")
+    write(ctx, "widget/project.jhp", manifest(ctx, dep))
+    cd(ctx, "app")
+    let local: str = `path("panel", "../widget"), path("other", "../widget")`
+    let latest = format(mem, f"git(\"latest\", \"{remote.uri}\", head())")
+    let tagged = format(mem, f"git(\"tagged\", \"{remote.uri}\", tag(\"v1\"))")
+    let fixed = format(mem, f"git(\"fixed\", \"{remote.uri}\", rev(\"{remote.first}\"))")
+    write(ctx, "project.jhp", manifest(ctx, format(mem, f"{local}, {latest}, {tagged}, {fixed}")))
+    expect_command(&remote.child, [ctx.compiler, "fetch"], 0, exact(""), includes("fetching math"))
+    set_env(ctx, "PATH", "")
+    var pins: str = ""
+    for line in lines(read(ctx, "jihoop.lock")) {
+        if starts_with(line, "pin ") { pins = format(mem, f"{line}\r\n{pins}") }
+    }
+    let lock = format(mem, f"// preserve\r\nlock 1\r\n{pins}")
+    replace_file(ctx, "jihoop.lock", lock)
+    let tree = stdout(ctx, ["deps", "--tree"])
+    expect(contains(tree, format(mem, f"    panel/math git \"{remote.uri}\" branch \"main\" commit {remote.first}")))
+    expect(contains(tree, "      panel/math/op path \"lib\"\n"))
+    expect(contains(tree, "  other path \"../widget\" -> panel\n"))
+    let graph = json.decode(mem, stdout(ctx, ["deps", "--json"]))
+    let deps = json.field(graph, "dependencies")
+    let math = json.at(deps, 1)
+    expect_equal(string_field(math, "key"), "panel/math")
+    expect_equal(string_field(math, "kind"), "git")
+    expect_equal(string_field(math, "location"), remote.uri)
+    expect_equal(string_field(math, "selector"), "branch")
+    expect_equal(string_field(math, "reference"), "main")
+    expect_equal(string_field(math, "commit"), remote.first)
+    expect_equal(string_field(json.at(deps, 2), "key"), "panel/math/op")
+    expect_equal(string_field(json.at(deps, 3), "shared"), "panel")
+    for i, selector in ["head", "tag", "rev"] {
+        let alias = json.at(deps, 4 + i)
+        expect_equal(string_field(alias, "selector"), selector)
+        expect_equal(string_field(alias, "shared"), "panel/math")
+        expect_equal(string_field(alias, "commit"), remote.first)
+        expect(json.field(alias, "package") == null)
+    }
+    expect(json.field(json.at(deps, 4), "reference") == null)
+    expect_equal(string_field(json.at(deps, 5), "reference"), "v1")
+    expect_equal(string_field(json.at(deps, 6), "reference"), remote.first)
+    expect(json.at(deps, 7) == null)
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    // A pin under a collapsed subtree is still checked before printing.
+    replace_file(ctx, "jihoop.lock", replace(mem, lock, "other/math", "other/missing"))
+    failure(ctx, ["deps", "--tree"], 1, "no matching pin for other/math")
+    failure(ctx, ["deps", "--json"], 1, "no matching pin for other/math")
+}
+
+// Reject stale or incomplete graphs without a partial result, cache creation or lock edits.
+pub fn test_offline(ctx: *Context) {
+    scratch(ctx)
+    let mem = ctx.mem
+    mkdir(ctx, "nested")
+    let app = manifest(ctx, `path("nested", "nested")`)
+    write(ctx, "project.jhp", app)
+    write(ctx, "nested/project.jhp", manifest(ctx, `git("lib", "https://example.invalid/lib", head())`))
+    let id = repeat(mem, "a", 64)
+    let pin = format(mem, f"lock 1\npin \"nested/lib\" git \"https://example.invalid/lib\" commit \"{id}\"\n")
+    for mode in ["--tree", "--json"] {
+        failure(ctx, ["deps", mode], 1, "jihoop.lock has no matching pin for nested/lib")
+        absent(ctx, "jihoop.lock")
+    }
+    write(ctx, "jihoop.lock", pin)
+    for mode in ["--tree", "--json"] {
+        failure(ctx, ["deps", mode], 1, "nested/lib needs checkout")
+        absent(ctx, ".jihoop")
+    }
+    let dir = format(mem, f".jihoop/deps/{id}/.git")
+    mkdir(ctx, dir)
+    let head = format(mem, f"{dir}/HEAD")
+    write(ctx, head, "ref: refs/heads/main\n")
+    failure(ctx, ["deps", "--json"], 1, "invalid cached checkout")
+    expect_equal(read(ctx, head), "ref: refs/heads/main\n")
+    replace_file(ctx, head, format(mem, f"{id}\n"))
+    expect(contains(stdout(ctx, ["deps", "--json"]), id))
+    replace_file(ctx, "nested/project.jhp", manifest(ctx, ""))
+    failure(ctx, ["deps", "--tree"], 1, "unused pin for nested/lib")
+    replace_file(ctx, "nested/project.jhp", manifest(ctx, `path("bad", "absent")`))
+    failure(ctx, ["deps", "--json"], 1, "cannot open dependency directory absent")
+    replace_file(ctx, "nested/project.jhp", manifest(ctx, `path("back", "..")`))
+    failure(ctx, ["deps", "--tree"], 1, "cyclic package dependency nested/back")
+    expect_equal(read(ctx, "jihoop.lock"), pin)
+    expect_equal(read(ctx, "project.jhp"), app)
+}
+
+// A chain of shared subtrees has two declarations per level, regardless of path count.
+pub fn test_shared(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "project.jhp", manifest(ctx, `path("a", "0"), path("b", "0")`))
+    for i in 0..23 {
+        let folder = format(ctx.mem, f"{i}")
+        mkdir(ctx, folder)
+        let next = format(ctx.mem, f"../{i + 1}")
+        let deps = format(ctx.mem, f"path(\"a\", \"{next}\"), path(\"b\", \"{next}\")")
+        write(ctx, format(ctx.mem, f"{folder}/project.jhp"), manifest(ctx, deps))
+    }
+    mkdir(ctx, "23")
+    let tree = stdout(ctx, ["deps", "--tree"])
+    expect_equal(count(tree, " path "), 48)
+    expect_equal(count(tree, " -> "), 24)
+    let graph = json.decode(ctx.mem, stdout(ctx, ["deps", "--json"]))
+    let deps = json.field(graph, "dependencies")
+    expect(json.at(deps, 47) != null && json.at(deps, 48) == null)
+    expect_equal(string_field(json.at(deps, 47), "shared"), "a")
+}
+
+// A legal manifest may need more than 16 MiB when its strings are escaped.
+pub fn test_limit(ctx: *Context) {
+    scratch(ctx)
+    let slashes = repeat(ctx.mem, "\\", 8 * 1024 * 1024)
+    let version = format(ctx.mem, f"`{slashes}`")
+    write(ctx, "project.jhp", replace(ctx.mem, manifest(ctx, ""), "\"1\"", version))
+    for mode in ["--tree", "--json"] {
+        failure(ctx, ["deps", mode], 1, "dependency graph output exceeds 16 MiB")
+    }
+}
+
+// Show the root by itself and keep all four dependency views mutually exclusive.
+pub fn test_usage(ctx: *Context) {
+    scratch(ctx)
+    for flag in ["--tree", "--json", "--cache", "list", "--offline"] {
+        failure(ctx, ["deps", "--tree", flag], 2, "usage: jihoop deps")
+        failure(ctx, ["deps", "--json", flag], 2, "usage: jihoop deps")
+    }
+    expect(contains(stdout(ctx, ["help", "deps"]), "--tree"))
+    expect(contains(stdout(ctx, ["help", "--ko", "deps"]), "--json"))
+    write(ctx, "project.jhp", manifest(ctx, ""))
+    success(ctx, ["deps", "--tree"], "demo \"1\"\n")
+    success(ctx, ["deps", "--json"],
+        `{"version":1,"root":{"name":"demo","version":"1","entry":"main.jhp"},"dependencies":[]}
+`)
+    success(ctx, ["deps", "list"], "")
+    success(ctx, ["deps", "--cache"], "")
+}

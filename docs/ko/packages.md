@@ -232,6 +232,8 @@ jihoop remove release
 | --- | --- |
 | `jihoop deps [list]` | 소스를 받지 않고 직접 선언한 별칭, 위치와 고정된 Git 커밋을 출력합니다. |
 | `jihoop deps --cache` | 간접 의존성까지 잠금 파일의 Git 커밋과 캐시의 체크아웃을 비교합니다. |
+| `jihoop deps --tree` | 하위 경로와 고정된 Git 커밋을 포함한 의존성 트리를 보여 줍니다. |
+| `jihoop deps --json` | 같은 그래프를 형식 버전이 있는 JSON 객체로 출력합니다. |
 | `jihoop add NAME` | [목록의 패키지](tools.md)를 Git URL과 `main` 브랜치로 풀어 쓰고 커밋을 고정합니다. |
 | `jihoop add NAME path DIR` | 소스 디렉터리를 추가합니다. |
 | `jihoop add NAME git URL [tag TAG]` | Git 의존성을 추가하고 가져옵니다. 위의 다른 선택자도 쓸 수 있습니다. |
@@ -246,6 +248,43 @@ jihoop remove release
 제안하지 않습니다. `jihoop remove maht`도 프로젝트를 수정하지 않고
 멈춥니다. 목록의 패키지 이름을 `jihoop add libmtah`처럼 잘못 입력하면
 `jihoop add libmath` 명령 전체를 제안합니다.
+
+### 오프라인에서 의존성 그래프 확인하기
+
+어떤 패키지가 특정 의존성을 가져오는지 보려면 `jihoop deps --tree`를
+실행하세요. [examples/packages](../../examples/packages/project.jhp)에서 실행하면
+다음과 같이 나옵니다.
+
+```text
+answer "0.1.0"
+  math path "arithmetic"
+```
+
+각 줄은 최상위 프로젝트부터 이어지는 별칭 경로로 시작합니다.
+예를 들어 `panel/math`는 `panel`이 `math`를 선언했다는 뜻입니다.
+선언 순서대로 각 디렉터리의 의존성을 한 번씩만 펼칩니다.
+`-> panel/math`로 끝나는 줄은 `panel/math`와 같은 디렉터리와 하위
+의존성을 사용합니다. Git 의존성에는 요청한 선택자와 고정한 커밋의
+전체 ID가 표시됩니다.
+
+스크립트에서는 `jihoop deps --json`을 쓰세요. 형식 버전 1의 최상위
+객체에는 숫자 `version`, 프로젝트 정보 `root`, 트리와 같은 깊이 우선
+순서로 나열한 1차원 배열 `dependencies`가 있습니다. 각 항목에는
+별칭 경로 `key`, 종류 `kind`(`path` 또는 `git`), 선언한 위치 `location`이
+있습니다. Git 항목에는 `commit`과 `selector`(`head`, `branch`, `tag`,
+`rev`)가 있고 `head` 외에는 `reference`도 있습니다. 처음 방문한
+디렉터리의 `package`에는 `root`처럼 `name`, `version`, `entry`가
+들어갑니다. 일반 디렉터리면 `null`입니다. 다시 방문할 때는 첫 번째
+항목의 키를 `shared`에 기록합니다. 그 키로 하위 의존성을 찾을 수 있습니다.
+
+두 명령 모두 `jihoop fetch --locked --offline`과 같은 방식으로 전체
+그래프를 확인합니다. 여러 경로가 공유하거나 `rev`로 고정한 경우에도
+Git 별칭마다 선언에 맞는 잠금 항목과 캐시의 체크아웃이 필요합니다.
+로컬 경로 의존성만 있으면 잠금 파일이 없어도 됩니다. 선언을 읽을 때
+Git이나 프로젝트 코드를 실행하지 않으며 진입 파일을 검사하거나 파일을
+쓰지도 않습니다. 의존성 해석에 실패하거나 출력이 16 MiB를 넘으면
+표준 오류에 원인을 알리고 종료 상태 1을 반환합니다. 이때 표준 출력은
+비어 있습니다.
 
 ### 오프라인에서 캐시 확인하기
 
