@@ -37,6 +37,11 @@ Use `import std.verified as verified` for opt-in [checked collections](std/verif
 The [guide](../docs/separation.md) explains ownership, the strict BST
 precondition and how to check exported resource and arithmetic witnesses.
 
+For [functor laws](../docs/functors.md), import
+[`std.verified.functor`](std/verified/functor.jhp) directly. The pure
+[`Maybe` and `List` models](std/verified/functor_models.jhp) supply
+checked instances for composing maps and lifting equivalences.
+
 [Balanced sets](std/verified/balanced.jhp) and the [four-slot map](std/verified/hashmap.jhp)
 have separate [finite model checks](../docs/pcc.md) with `out/jproof --collections`.
 
