@@ -99,6 +99,39 @@ For example, `(x + 1) - 1` needs a proof that `x` is below the largest
 signed word. See [contract_callbacks.jhp](../examples/contract_callbacks.jhp)
 for a captured bound and a theorem about its caller.
 
+## Use verified collection operations
+
+```jihoop run
+import std.verified.functional as seq
+
+let xs = [1, 3, 3, 4, 5]
+let k = 3
+var out = [0, 0, 0, 0, 0]
+let n = xs |> seq.filter(out[..], fn x => x > k)
+println(n, out)
+println(xs |> seq.find(fn x => x > k))
+```
+
+This prints `2 [4, 5, 0, 0, 0]` and `3`. The module operates on signed
+word slices. Callers supply storage for the output and must prove it is
+disjoint from the input. Here is what the contracts establish.
+
+| Operation | Guarantee |
+| --- | --- |
+| `map` | Equal lengths. Each destination word equals the callback applied to the corresponding input. The caller establishes the callback domain on the whole input. |
+| `filter` | The returned prefix fits and passes the predicate. The rest of the destination is unchanged. A zero result implies that no input passed. |
+| `find` | First matching index, with the input length denoting absence. |
+| `count` | The result is between zero and the input length. At zero every input failed. At full length every input passed. |
+| `count_suffix` | On sorted input, every element before the cut fails and every element from the cut passes. A predicate that cannot establish this partition fails verification. |
+| `fold` | The reducer is safe for all admitted inputs and the empty slice returns the initial value. |
+| `fold_invariant` | The caller establishes a predicate on the initial accumulator and the reducer preserves it at every step. |
+
+The `filter` implementation copies in input order. Its contract leaves
+the order and multiplicities of matching words unspecified. See
+[verified_collections.jhp](../examples/verified_collections.jhp) for
+a captured offset, reuse of an output slice and a fold that preserves a
+lower bound. Export the program with `--vc-proof` for independent replay.
+
 ## Check the price of six tickets
 
 Tickets cost 7 each. A group can buy one to six. Can the total ever

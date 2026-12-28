@@ -137,6 +137,7 @@ fn main() -> i64 {
 | [buffer](../lib/std/verified/buffer.jhp) | `fill`, `reset` and `insertion_sort` require exclusive access to a valid contiguous buffer of nonnegative length. |
 | [interval](../lib/std/verified/interval.jhp) | A checked signed midpoint supports [induction in both directions](kernel.md#induction-over-signed-intervals) between ordered endpoints. |
 | [matches](../lib/std/verified/matches.jhp) | `sort_equal_range` sorts a writable slice in place and finds all copies of a key. |
+| [functional](../lib/std/verified/functional.jhp) | Verified signed slice operations with concrete predicates, mappers and reducers. |
 | [scan](../lib/std/verified/scan.jhp) | `next_match` searches a read-only suffix. `next_start` advances past a hit. |
 | [stability](../lib/std/verified/stability.jhp) | [Stable sorts agree](structural.md#why-a-stable-sort-has-unique-positions) on each value and both directions of the permutation, including ties. |
 | [agreement](../lib/std/verified/agreement.jhp) | [Compare the wrapper with two separate calls](structural.md#compare-the-wrapper-with-two-separate-calls) on both cuts and every live position. |

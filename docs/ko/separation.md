@@ -132,6 +132,7 @@ fn main() -> i64 {
 | [buffer](../../lib/std/verified/buffer.jhp) | `fill`, `reset`, `insertion_sort`에는 길이가 음수가 아닌 유효한 연속 버퍼의 독점 권한이 필요합니다. |
 | [interval](../../lib/std/verified/interval.jhp) | 검증한 중간값 계산으로 부호 있는 정수 구간에서 [양방향 귀납법](kernel.md#부호-있는-정수-구간에서의-귀납법)을 증명합니다. |
 | [matches](../../lib/std/verified/matches.jhp) | `sort_equal_range`는 쓰기 가능 슬라이스를 제자리에서 정렬하고 주어진 키가 있는 구간을 찾습니다. |
+| [functional](../../lib/std/verified/functional.jhp) | 구체화한 콜백으로 `i64` 슬라이스를 변환하고 검색하고 누적합니다. |
 | [scan](../../lib/std/verified/scan.jhp) | `next_match`는 읽기 전용 슬라이스의 접미 구간을 검색합니다. `next_start`는 키를 찾은 위치의 다음 인덱스를 구합니다. |
 | [stability](../../lib/std/verified/stability.jhp) | [안정 정렬의 유일성](structural.md#안정-정렬에서-위치가-유일한-이유)으로 중복된 키를 포함한 모든 값과 순열의 양방향 위치가 일치함을 보입니다. |
 | [agreement](../../lib/std/verified/agreement.jhp) | [한 번에 호출한 결과와 따로 호출한 결과](structural.md#한-번에-호출한-결과와-따로-호출한-결과-비교)를 양쪽 경계와 모든 유효한 위치에서 비교합니다. |
