@@ -86,6 +86,26 @@ const experiments = {
     action: ['Keep the original order', '원래 순서 유지'],
     repair: ['Reverse again', '다시 뒤집기']
   },
+  'examples/dependent_indices.jhp': {
+    change: text => text.replace('get(xs.len, xs, 0)', 'get(xs.len, xs, xs.len)'),
+    action: ['Read one past the end', '마지막 원소 다음 칸 읽기'],
+    repair: ['Read the first element', '첫 원소 읽기']
+  },
+  'examples/dependent_results.jhp': {
+    change: text => text.replace('else { n - 1 }', 'else { n }'),
+    action: ['Return n as the last index', '마지막 인덱스로 n 반환하기'],
+    repair: ['Return n − 1', 'n − 1 반환하기']
+  },
+  'examples/cubical_runtime.jhp': {
+    change: text => text.replace('[xs[1], xs[0]]', 'xs'),
+    action: ['Skip the swap', '두 값 바꾸기 생략'],
+    repair: ['Restore the swap', '두 값 바꾸기 복원']
+  },
+  'examples/dependent_sort.jhp': {
+    change: text => text.replace('a[1] = x }', 'a[1] = a[0] }'),
+    action: ['Duplicate the smaller value', '작은 값 복제하기'],
+    repair: ['Keep both values', '두 값 모두 보존하기']
+  },
   'examples/indexed_slide.jhp': {
     change: text => text.replace('p, i) => p(i)', 'p, i) => p(~i)'),
     action: ['Reverse the slide', '경로 방향 뒤집기'],

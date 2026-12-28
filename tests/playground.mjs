@@ -185,6 +185,7 @@ for (const file of Object.keys(firstPrograms)) {
 }
 const exampleStatuses = new Map([
   ['examples/choice.jhp', 40],
+  ['examples/manual_memory.jhp', 42],
   // With no additional arguments, argc includes only the program name.
   ['examples/pcc_flow.jhp', 3],
   ['examples/pcc_induction.jhp', 20],
@@ -200,6 +201,11 @@ for (const [name, source] of Object.entries(examples)) {
   const result = await compile({name, source})
   assert.equal(result.error, 0, name + '\n' + result.output)
   assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
+  if (name === 'examples/manual_memory.jhp') assert.equal(result.output, '')
+  if (name === 'examples/dependent_indices.jhp') assert.equal(result.output, '7 42 9\n')
+  if (name === 'examples/dependent_results.jhp') assert.equal(result.output, '7 42 42\n')
+  if (name === 'examples/cubical_runtime.jhp') assert.equal(result.output, '[1, 2]\n')
+  if (name === 'examples/dependent_sort.jhp') assert.equal(result.output, '[-3, 42, 42] 42\n')
   if (name === 'examples/verified_agreement.jhp') assert.equal(result.output, '1 2 3 3  [2, 4)\n')
   if (name === 'examples/verified_interval.jhp') assert.equal(result.output, '-1\n')
   if (name === 'examples/verified_locations.jhp') assert.equal(result.output, '0 2 5\n')
@@ -276,6 +282,10 @@ for (const [file, before, after, diagnostic] of [
   ['learn/light', 'Amber => Red', 'Amber => Green', 'x : Light = Amber'],
   ['learn/price', 'count * 7', 'count * 8', 'counterexample: price(count = 6)\n  result = 48'],
   ['learn/reverse', 'a[2 - i]', 'a[i]', 'counterexample: flip(a = ['],
+  ['dependent_indices', 'get(xs.len, xs, 0)', 'get(xs.len, xs, xs.len)', 'could not prove precondition of get'],
+  ['dependent_results', 'else { n - 1 }', 'else { n }', 'counterexample: clamp(n = 1, x = 1)'],
+  ['cubical_runtime', '[xs[1], xs[0]]', 'xs', 'no linear refutation'],
+  ['dependent_sort', 'a[1] = x }', 'a[1] = a[0] }', 'could not prove permutation of input elements'],
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
   ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],
