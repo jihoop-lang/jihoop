@@ -48,6 +48,7 @@ struct Function {
     name: *u8
     inputs: i64
     outputs: i64
+    boolean: bool
     slots: i64
     length: i64
     code: *Instruction
@@ -132,7 +133,7 @@ fn operation(s: *u8) -> i64 {
     0
 }
 
-fn expression(r: *Reader, f: *Function, slots: i64, depth: i64) -> *Expr {
+fn expression(r: *Reader, f: *Function, slots: i64, depth: i64, boolean_post: bool) -> *Expr {
     r.nodes += 1
     if depth > 100 || r.nodes > 131072 { fatal("VC expression limit exceeded") }
     expect(r, " ")
@@ -143,6 +144,9 @@ fn expression(r: *Reader, f: *Function, slots: i64, depth: i64) -> *Expr {
     if equal(s, "get") {
         x.op = GET
         x.n = natural(r, slots - 1)
+        // Only the postcondition contains the result slot. A loop
+        // local at the same position remains an ordinary word.
+        x.predicate = boolean_post && x.n == 2 * f.inputs
         return x
     }
     let indexed = equal(s, "cellat") || equal(s, "oldcellat")
@@ -164,19 +168,21 @@ fn expression(r: *Reader, f: *Function, slots: i64, depth: i64) -> *Expr {
         x.op = if equal(s, "at") { AT } else { SEARCH }
         x.n = natural(r, slots - 1)
         x.count = natural(r, VARIABLES)
-        if x.count == 0 || x.count + x.n > slots { fatal("invalid VC array predicate") }
+        let words = if boolean_post { slots - 1 } else { slots }
+        if x.count == 0 || x.count + x.n > words { fatal("invalid VC array predicate") }
     }
     if equal(s, "and") { x.op = BOTH }
     if equal(s, "or") { x.op = EITHER }
     if equal(s, "not") { x.op = NOT }
     if x.op == 0 || x.op == DIV { fatal("invalid VC expression") }
     x.predicate = x.op >= EQ
-    let logical = x.op >= BOTH && x.op <= NOT
-    x.left = expression(r, f, slots, depth + 1)
+    x.left = expression(r, f, slots, depth + 1, boolean_post)
+    let logical = (x.op >= BOTH && x.op <= NOT) ||
+        (boolean_post && (x.op == EQ || x.op == NE) && x.left.predicate)
     if x.left.predicate != logical { fatal("VC formula operand type mismatch") }
     x.observed = x.left.observed
     if x.op != NOT {
-        x.right = expression(r, f, slots, depth + 1)
+        x.right = expression(r, f, slots, depth + 1, boolean_post)
         if x.right.predicate != logical { fatal("VC formula operand type mismatch") }
         if x.right.observed { x.observed = true }
     }
@@ -194,7 +200,7 @@ fn read_measure(r: *Reader, f: *Function, slots: i64) -> *Measure {
     var link = &head
     while count > 0 {
         let m = alloc_one(Measure, r.mem)
-        m.part = expression(r, f, slots, 0)
+        m.part = expression(r, f, slots, 0, false)
         if m.part.predicate || m.part.observed { fatal("VC rank must be a scalar expression") }
         *link = m
         link = &m.next
@@ -203,8 +209,8 @@ fn read_measure(r: *Reader, f: *Function, slots: i64) -> *Measure {
     head
 }
 
-fn predicate(r: *Reader, f: *Function, slots: i64) -> *Expr {
-    let x = expression(r, f, slots, 0)
+fn predicate(r: *Reader, f: *Function, slots: i64, boolean_post: bool) -> *Expr {
+    let x = expression(r, f, slots, 0, boolean_post)
     if !x.predicate { fatal("VC predicate required") }
     x
 }
@@ -260,7 +266,7 @@ fn instruction(r: *Reader, all: *Function, f: *Function, pc: i64, bits: bool) {
             if ins.inner { ins.cursor = natural(r, last) }
         }
         if ins.y == 0 {
-            ins.invariant = predicate(r, f, f.slots)
+            ins.invariant = predicate(r, f, f.slots, false)
             ins.measure = read_measure(r, f, f.slots)
         }
     } else if equal(s, "copy") {
@@ -462,6 +468,11 @@ fn read_program(e: *Engine) {
             if !starts(r, "unit\n") { fatal("missing VC function result") }
             expect(r, "unit\n")
         }
+        if starts(r, "boolean\n") {
+            expect(r, "boolean\n")
+            if f.outputs != 1 || f.inputs == 0 || f.buffer >= 0 { fatal("invalid VC Boolean signature") }
+            f.boolean = true
+        }
         f.original = -1
         f.delegated = starts(r, "stable_call")
         f.stable = f.delegated || starts(r, "stable_permutation")
@@ -476,15 +487,16 @@ fn read_program(e: *Engine) {
         }
         if starts(r, "permutation") {
             if f.outputs == 0 { fatal("VC permutation requires a result") }
+            if f.boolean { fatal("invalid VC Boolean permutation") }
             expect(r, "permutation")
             f.original = natural(r, f.inputs - f.outputs)
             expect(r, "\n")
         }
         expect(r, "requires")
         if starts(r, " none") { expect(r, " none") }
-        else { f.guard = predicate(r, f, 2 * f.inputs) }
+        else { f.guard = predicate(r, f, 2 * f.inputs, false) }
         expect(r, "\nensures")
-        f.post = predicate(r, f, 2 * f.inputs + f.outputs)
+        f.post = predicate(r, f, 2 * f.inputs + f.outputs, f.boolean)
         if starts(r, "\ndecreases") {
             expect(r, "\ndecreases")
             f.measure = read_measure(r, f, 2 * f.inputs)
