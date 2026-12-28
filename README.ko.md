@@ -1,0 +1,57 @@
+# Jihoop
+
+[English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
+
+Jihoop에서는 프로그램을 작성하고 그 프로그램의 성질을 같은 파일에서 증명할 수 있습니다.
+Linux, macOS, Windows용 실행 파일과 WASI용 WebAssembly를 만듭니다.
+
+## 시작하기
+
+[브라우저 실습](https://jihoop-lang.github.io/jihoop/?lang=ko#learn)에서 코드를 한 줄씩 고치며
+첫 증명을 완성해 보세요. 실습을 마치면 [도전 문제 여섯 개](https://jihoop-lang.github.io/jihoop/?lang=ko#challenges)를 풀어 보세요.
+
+x86-64 또는 AArch64 Linux에서는 이 저장소에서 다음 명령으로
+[컴파일러를 빌드](docs/ko/bootstrap.md)하고 실습을 시작할 수 있습니다.
+
+```sh
+./bootstrap/stage1
+out/jihoop learn --ko
+```
+
+실습 중에는 `:hint`로 힌트를 보고 `:quit`으로 나갈 수 있습니다.
+도전 문제는 `out/jihoop learn --ko challenge`로 시작하세요.
+자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
+
+## 프로그램과 증명
+
+스위치를 두 번 누르면 처음 상태로 돌아옵니다. 다음 코드를
+[예제 파일](examples/learn/switch.jhp)에서 실행해 보세요.
+
+```jihoop
+def flip(on) = !on
+
+theorem twice(on) -> flip(flip(on)) == on by decide
+
+let light = true
+println(light, flip(light), flip(flip(light)))
+```
+
+`out/jihoop run examples/learn/switch.jhp`를 실행하면 `true false true`가 나옵니다.
+`twice`는 불이 꺼진 상태에서 시작해도 같은 성질이 성립함을 증명합니다.
+`decide`를 `?`로 바꾸면 증명할 목표를 볼 수 있습니다.
+
+## 프로젝트와 문서
+
+[스크립트](docs/ko/script.md)를 바로 실행하거나 [프로젝트](docs/ko/project.md)에
+의존성을 선언하고 [빌드와 CI](docs/ko/tasks.md), [테스트](docs/ko/testing.md),
+[명령 설치](docs/ko/tools.md)를 같은 컴파일러로 실행할 수 있습니다.
+C 코드와 함께 빌드하는 방법은 [C 컴파일](docs/ko/c.md)을 참고하세요.
+
+```sh
+export PATH="$PWD/out:$PATH"
+jihoop init hello
+jihoop -C hello run
+jihoop -C hello ci --offline
+jihoop doc --ko start
+jihoop search --ko 커널
+```

@@ -43,7 +43,7 @@ fn main(argc: i64, argv: **u8) {
 ```
 
 ```sh
-jihoop greet.jhp "Ada Lee" "지후"
+jihoop greet.jhp "Ada Lee" "Lin"
 jihoop -e 'println(6 * 7)'
 printf 'println(42)\n' | jihoop -
 ```

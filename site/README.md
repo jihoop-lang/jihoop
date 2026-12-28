@@ -120,15 +120,14 @@ restore a proof download.
 - Add matching files in [docs](../docs/) and [docs/ko](../docs/ko/).
   Start with one `# Title`. List the files under `## Group` headings in
   each `README.md` using `- [Title](name.md)` for the sidebar, reading
-  order and `jihoop doc`. Keep sections in the same order for the language
-  switch. Link to other chapters with `[text](name.md#section)`.
+  order and `jihoop doc`. Link to other chapters with `[text](name.md#section)`.
 - Use `$…$` for inline LaTeX and `$$` on separate lines for display math.
   The build checks the expressions with KaTeX and emits HTML and MathML.
   Text, math, code and navigation remain available without JavaScript.
 - Put a short explanation with the searchable name on one line before
   the example so `jihoop search` can show it in the offline reader.
 - Mark self-contained examples with `jihoop run` for programs and
-  `jihoop check` for proofs. Keep code and math identical in both languages.
+  `jihoop check` for proofs. Choose examples that suit each edition.
   Use `jihoop run stdin` to give readers a separate **Program input** field.
   Use `jihoop run project=local` or `project=release` for the two package
   lessons. Their additional files come from `projects.json`.
@@ -137,11 +136,12 @@ restore a proof download.
   directory from [lib](../lib/) and appends it to each `api.md`. Search
   loads the current language's index on demand with `/` or Ctrl+K.
 
-The [site test](builder/tests/main.jhp) checks internal links, translated
-anchors, math, library source locations and search coverage. The
-[worker test](../tests/playground.mjs) compares the rendered examples to
-the Markdown, runs them through the WebAssembly compiler and checks their
-output. The homepage and documentation share a browser worker with an
+Folio verifies internal links, language links and search indexes. The
+[site test](builder/tests/main.jhp) also checks repository links, playground
+URLs and redirects for old bookmarks. The
+[worker test](../tests/playground.mjs) runs playground programs, checks
+proofs and resolves project imports with the WebAssembly compiler.
+The homepage and documentation share a browser worker with an
 in-memory filesystem, a ten-second timeout and a 64 KiB output limit.
 Ctrl+Enter or Cmd+Enter runs or checks the current example.
 

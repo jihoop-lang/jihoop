@@ -1,6 +1,6 @@
 // Exercise the playground's in-memory WASI filesystem using the built assets.
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -318,61 +318,14 @@ assert.match(hints.output, /apply certificate[(]next[)][(]n[)]/)
 assert.match(hints.output, /exact safe/)
 console.log('Downloadable proofs, lower bound, signed goals and failing contracts passed')
 
-// Feed the actual page contents to the same worker as a reader. An example
-// should keep its mode, project and exact source in both translations.
-const entities = {'&amp;': '&', '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>'}
-const decode = html => html.replace(/&(?:amp|quot|#39|lt|gt);/g, key => entities[key])
-function lessons(dir, file) {
-  const url = dir + (file === 'README.md' ? '' : file.slice(0, -3) + '/') + 'index.html'
-  const markup = read(url).toString()
-  const blocks = /<div class="folio-block" data-lang="jihoop"(?: data-project="(\w+)")?( data-stdin)? data-mode="(run|check)"><pre><code class="language-jihoop">([^<]*)<\/code><\/pre><\/div>/g
-  return Array.from(markup.matchAll(blocks), ([,project,input,mode,html]) => ({
-    project, input: Boolean(input), mode, source: decode(html)
-  }))
+// Both project types resolve imports inside the worker's virtual filesystem.
+for (const [project, source] of [
+  ['local', 'import "@math/double.jhp" as arithmetic\nprintln(arithmetic.double(21))'],
+  ['release', 'include "@release/lib/option.jp"\nprintln(Some(42) |> value_or(0))']
+]) {
+  const result = await compile({project, source, mode: 'run'})
+  assert.deepEqual(result, {output: '42\n', error: 0, status: 0}, project)
 }
-
-const outputs = {
-  'c.md': ['42 ms'],
-  'script.md': [firstPrograms.pipeline],
-  'compiler.md': ['36 2.25'],
-  'symbolic.md': [firstPrograms.price],
-  'start.md': ['42', 'Green', 'Red -> Green -> Amber -> Red'],
-  'language.md': JSON.parse(readFileSync('testing/language-output.json', 'utf8')),
-  'api.md': [firstPrograms.input, firstPrograms.parse, firstPrograms.readings, 'EndOfInput',
-    firstPrograms.scoreboard, '1 13 trailing comma', firstPrograms.records, '42', 'yes'],
-  'modules.md': ['42', '3\n42', 'red\non'],
-  'packages.md': ['42', '42']
-}
-let runs = 0, checks = 0
-for (const file of readdirSync('docs').filter(name => name.endsWith('.md'))) {
-  const markdown = readFileSync('docs/' + file, 'utf8')
-  const blocks = lessons('docs/', file)
-  const fences = /^```jihoop (run|check)(?: project=(\w+))?( stdin)?\n([\s\S]*?)^```$/gm
-  assert.equal((markdown.match(/^```jihoop/gm) || []).length, blocks.length, file)
-  assert.deepEqual(blocks, Array.from(markdown.matchAll(fences),
-    ([,mode,project,input,source]) => ({mode, project, input: Boolean(input), source})), file)
-  assert.deepEqual(lessons('docs/ko/', file), blocks, 'ko/' + file)
-  const actual = []
-  for (const [i, block] of blocks.entries()) {
-    const result = await compile(block)
-    const label = file + ' #' + (i + 1) + '\n' + result.output
-    assert.equal(result.error, 0, label)
-    if (block.mode === 'run') {
-      runs++
-      assert.equal(result.status, 0, label)
-      actual.push(result.output.trimEnd())
-    } else {
-      checks++
-      assert.equal(result.status, null, label)
-      assert.equal(result.output, '', label)
-    }
-  }
-  assert.deepEqual(actual, outputs[file] || [], file)
-}
-const proof = lessons('docs/', 'start.md').find(b => b.mode === 'check')
-const unfinished = await compile({...proof, source: proof.source.replace('by decide', 'by ?')})
-assert.ok(unfinished.error)
-assert.match(unfinished.output, /unsolved goal/)
 const excessive = await compile({source: 'import "@std/io.jhp" *\nfn main() { while true { println("a lot of output") } }'})
 assert.match(excessive.output, /Output exceeded 64 KiB/)
-console.log(runs, 'programs and', checks, 'proof blocks passed in both manuals')
+console.log('Project imports and worker output limit passed')

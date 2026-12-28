@@ -67,10 +67,10 @@ parser's optional parent links. The imported token layout changes with it.
 
 ```sh
 out/jihoop run examples/c/json/main.jhp -- '{"answer":42}'
-out/jihoop run -O3 -DJSMN_PARENT_LINKS examples/c/json/main.jhp -- '{"text":"안녕"}'
+out/jihoop run -O3 -DJSMN_PARENT_LINKS examples/c/json/main.jhp -- '{"text":"Hello"}'
 ```
 
-The two results are `42` and `안녕`. A header import has its own macro
+The two results are `42` and `Hello`. A header import has its own macro
 state. Import the same file under different names or
 [re-export](modules.md) selected declarations with
 `pub import "arithmetic.h" { gcd as divisor }`. For a

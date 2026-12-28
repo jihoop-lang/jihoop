@@ -69,8 +69,8 @@ description. ASCII case is ignored. Both selectors and filters accept a
 hyphen in place of an underscore in IDs. For example, `--filter home-page`
 matches `browser/home_page`. In descriptions, punctuation is literal.
 Filters also match canonically equivalent Unicode spellings such as
-`한글` and `한글`. To select a case by its full ID, copy the spelling
-from `--list`.
+`é` and `e` followed by a combining acute accent. To select a case by its
+full ID, copy the spelling from `--list`.
 
 ## Register optional groups
 

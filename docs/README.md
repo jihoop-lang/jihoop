@@ -1,12 +1,10 @@
 # jihoop documentation
 
 Start with `jihoop learn` for six short exercises in your terminal.
-Try `jihoop learn --ko` for Korean. In your browser, try
-[your first program and proof](start.md) with a traffic light.
+In your browser, try [your first program and proof](start.md) with a traffic light.
 
 Use `jihoop doc` for the contents, `jihoop doc start` for the first lesson,
 or `jihoop search TEXT` to [find a page](compiler.md#terminal-documentation).
-To read or search in Korean, use `jihoop doc --ko start` or `jihoop search --ko 커널`.
 Examples use the installed libraries `@std` and `@libjihoop`. Commands beginning
 with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 

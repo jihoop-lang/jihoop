@@ -757,8 +757,9 @@ over body text. A matching line includes its line number. An unknown page
 or an empty result returns status 1. A missing search term returns 2.
 
 Page titles in `jihoop doc` and phrases in `jihoop search` match
-canonically equivalent Unicode text. For example, `한글` and `한글`
-find the same lines. The output keeps the spelling used in the manual.
+canonically equivalent Unicode text. For example, `café` finds the same
+lines whether you type `é` as one character or as `e` followed by a
+combining acute accent. The output keeps the spelling used in the manual.
 
 Both commands work offline, including on first use. They read local files
 and never download or cache pages. On Linux, the [installer](https://jihoop-lang.github.io/jihoop/#install)
@@ -772,11 +773,9 @@ a different directory containing `README.md` and its linked pages. An
 unreadable index produces an error with its path. A missing page leaves
 the table of contents and other pages available.
 
-Run `jihoop doc --ko start` for the first lesson in Korean.
-`jihoop search --ko 커널` keeps `--ko` in each command it prints. Use
-`jihoop search -- --ko` to look for the literal flag. With `--ko` the
-reader selects the `ko/` subdirectory, unless the path you supplied in
-`JIHOOP_DOCS` already ends in `ko`. See the [Korean index](https://jihoop-lang.github.io/jihoop/docs/ko/).
+With `--ko`, both commands read the `ko/` subdirectory unless `JIHOOP_DOCS`
+already ends in `ko`. Search results include `--ko` in the command to open
+each page. To search for the flag itself, use `jihoop search -- --ko`.
 
 On WASI, preopen a directory containing `docs/` with
 `node scripts/wasi.cjs --dir . out/jihoop.wasm doc language`.

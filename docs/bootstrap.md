@@ -10,7 +10,7 @@ out/jihoop learn
 
 The first command builds `out/jihoop` offline with the bundled seed.
 It uses a POSIX shell, common Linux utilities, gzip and SHA-256. The second
-opens six interactive exercises. Use `out/jihoop learn --ko` for Korean.
+opens six interactive exercises.
 
 ## Run native jobs
 
@@ -192,8 +192,8 @@ commands read the sources without running project code.
 ```sh
 out/jihoop test --groups
 out/jihoop test --list
-out/jihoop test --show programs/hello-ko
-out/jihoop test programs/hello-ko
+out/jihoop test --show programs/hello
+out/jihoop test programs/hello
 out/jihoop test programs
 out/jihoop test
 ```

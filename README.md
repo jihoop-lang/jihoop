@@ -1,6 +1,6 @@
 # jihoop 0.21.1
 
-[한국어로 시작하기](docs/ko/start.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
+[Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
 Write a short program, then prove a rule about it in the same file.
 Jihoop compiles to native code on Linux, macOS and Windows, and to
@@ -12,17 +12,9 @@ compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)
 or build it from this checkout. Try `jihoop init hello` followed by
 `jihoop -C hello ci --offline`.
 
-스크립트와 빌드, 테스트, CI, 패키지 관리를 `jihoop`으로 실행하세요.
-[한국어 릴리스 노트](docs/ko/releases.md)에서 변경 사항을 확인할 수 있습니다.
-
 ## Start here
 
 [Start in your browser](https://jihoop-lang.github.io/jihoop/#learn) · [Six challenges](https://jihoop-lang.github.io/jihoop/#challenges)
-
-리눅스에서는 아래 첫 줄로 컴파일러를 만들고 `out/jihoop learn --ko`를
-실행하세요. 한 줄씩 고치다 보면 마지막엔 직접 증명을 완성할 수 있어요.
-다음 여섯 문제는 `out/jihoop learn --ko challenge`로 시작하세요.
-자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
 
 On x86-64 or AArch64 Linux, run these commands from the checkout.
 The first builds the compiler offline. The second starts six interactive
@@ -268,14 +260,9 @@ out/jihoop run examples/c/shop.c -Lout -lquote
 
 This prints `Tea: 42.00`. The bundled headers, runtime, archiver and
 linker work without a system C toolchain. See [Compiling C](docs/c.md)
-or [C 컴파일](docs/ko/c.md) for cross-compilation, flags and limitations.
+for cross-compilation, flags and limitations.
 
 ## Projects and packages
-
-프로젝트 선언부터 빌드, 테스트, CI까지 Jihoop 코드로 작성할 수 있습니다.
-[`project.jhp`](docs/ko/project.md)에 의존성을 선언하고
-[빌드와 CI](docs/ko/tasks.md), [테스트](docs/ko/testing.md),
-[명령 설치](docs/ko/tools.md)를 같은 컴파일러로 실행하세요.
 
 After `./bootstrap/stage1`, run the [local package example](examples/packages/)
 or start an application. These commands use the compiler and its bundled
@@ -321,7 +308,6 @@ or edit a proof and check it with the WebAssembly compiler. The
 a static site generator written in jihoop.
 
 Run `jihoop` after installation or `out/jihoop` after building from source.
-한국어 문서는 `jihoop doc --ko start`로 열고 `jihoop search --ko 커널`로 검색하세요.
 
 ```sh
 jihoop doc
@@ -470,8 +456,8 @@ to compare a local build. Both suites check every timed result.
 | `out/jihoop ci playground` | Build the manuals and preview, run the browser worker and test both WASI tools. Requires Git and Node.js. |
 | `out/jihoop test --groups` | List the groups, counts and optional checks. |
 | `out/jihoop test --list programs` | Browse individual program checks with source locations. |
-| `out/jihoop test --show programs/hello-ko` | Show the greeting test without running it. |
-| `out/jihoop test programs/hello-ko` | Run this one case. Use `out/jihoop test programs` for the group. |
+| `out/jihoop test --show programs/hello` | Show the greeting test without running it. |
+| `out/jihoop test programs/hello` | Run this one case. Use `out/jihoop test programs` for the group. |
 | `out/jihoop test interfaces signature-errors private-fields callbacks callback-errors` | Check module contracts, field access and specialization over named functions. |
 | `out/jihoop test native-os native-fields` | Check target names, child processes, nonblocking I/O and native handle access. |
 | `out/jihoop test cc cc-driver cc-errors` | Exercise C programs, mixed builds and diagnostics. |

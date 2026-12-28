@@ -204,8 +204,8 @@ A loop asks for one piece at a time and stops immediately on `break`.
   Both forms of lowercase Greek sigma fold to `"σ"`. Folding preserves
   embedded zeros and malformed bytes and does not normalize the text.
 - `nfc(mem, text)` and `nfd(mem, text)` copy text into the arena in Unicode
-  18 canonical composed or decomposed form. For example, `nfc(mem, "한")`
-  gives `"한"`. `nfd(mem, "é")` gives `e` followed by a combining acute accent.
+  18 canonical composed or decomposed form. For example, `nfc(mem, "é")`
+  gives `"é"`. `nfd(mem, "é")` gives `e` followed by a combining acute accent.
   Both preserve embedded zeros and malformed bytes. Neither applies
   compatibility mappings, so `"①"` stays distinct from `"1"`.
 - Use `casefold_nfc(mem, text)` for a composed key that ignores case and
@@ -250,7 +250,7 @@ import std.json
 import std.result { Ok, Err }
 
 let mem = arena()
-match json.try_decode(mem, `{"도시": ["🌒",]}`) {
+match json.try_decode(mem, `{"id": ["🌒",]}`) {
     Ok(_) => println("ok")
     Err(e) => println(e.line, e.column, e.message)
 }

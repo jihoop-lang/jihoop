@@ -31,8 +31,8 @@ printf 'Code Jihoop code\n' | jihoop examples/script/top.jhp 1
 ```
 
 This prints `code 2`. Change `1` to `2` to see both words. The counter uses
-`std.text.casefold_nfc`, so `한글` and the same word pasted as separate
-jamo (`한글`) contribute to a single count.
+`std.text.casefold_nfc`, so `CAFÉ` and `café` count as the same word even
+when the second spelling uses a separate accent.
 
 ## Process JSON and CSV
 
@@ -43,18 +43,17 @@ omit the argument to try the sample. The first command prints `Pat 54`.
 
 ```sh
 printf '[{"customer":"Pat","amount":49}]\n' | jihoop examples/script/invoices.jhp -
-jihoop examples/script/sales.jhp --top 1 --json
-printf 'product,quantity,price\nbook,3,200\n' | jihoop examples/script/sales.jhp -
+printf 'product,quantity,price\nbook,3,200\npen,2,100\n' | jihoop examples/script/sales.jhp --top 1 --json -
 ```
 
 The [city averages example](../examples/script/averages.jhp) takes a file,
 `-` or the built-in sample in the same way. Each city has an array of
 readings. It skips `null` and reports `null` for a city without a number.
 Invalid readings stop the report before it writes anything to stdout.
-This command prints `{"서울":19.75,"제주":null}`.
+This command prints `{"Seoul":19.75,"Jeju":null}`.
 
 ```sh
-printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/averages.jhp -
+printf '{"Seoul":[18.5,null,2.1e1],"Jeju":[]}\n' | jihoop examples/script/averages.jhp -
 ```
 
 The [sales report](../examples/script/sales.jhp) adds up sales by product.
