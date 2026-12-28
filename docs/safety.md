@@ -124,6 +124,48 @@ unwind blocks. See the [language guide](language.md) for the call syntax.
 * For a linked structure, distinguish freeing a single node from dropping
   its children. See [list and tree lifetimes](separation.md).
 
+## Open and close a record
+
+An initializer can put a new arena in a caller's record and return a
+Boolean. Here only a successful call transfers a handle to `visit`.
+
+```jihoop run
+import std.arena { Arena, arena, release }
+
+struct Session { mem: *Arena }
+
+fn open(s: *Session, ready: bool) -> bool {
+    if !ready { return false }
+    s.mem = arena()
+    true
+}
+
+fn close(s: *Session) {
+    if s.mem == null { return }
+    release(s.mem)
+    s.mem = null
+}
+
+fn visit(ready: bool) {
+    var s = zeroed(Session)
+    if open(&s, ready) { close(&s) }
+    println(s.mem == null)
+}
+
+visit(true)
+visit(false)
+```
+
+Both visits print `true`. Delete the call to `close` and the successful
+path leaves an arena live. Clearing the field after release lets you call
+`close` again. A copy of the old handle still refers to the released arena.
+
+For a table populated in a loop, the analysis can treat insertion as a
+transfer to the table. It cannot follow every index or every replacement
+inside a complex event handler. The owner must release each live entry
+when the entry is replaced or the table is destroyed. Releasing the
+table's backing storage alone does not release its independent arenas.
+
 ## Keep the length with the allocation
 
 `alloc_slice` gives you a zero-filled writable slice. In ordinary code an

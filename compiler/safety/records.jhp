@@ -1,0 +1,149 @@
+// A pointer to storage and the handle that owns it are separate facts.
+// For example an image sequence can contain a bitmap with its own arena.
+fn life_arena_type(s: *LifeScan, ty: *Ty) -> bool {
+    ty.kind == TY_PTR && ty.base.symbol != null && ty.base.symbol.token != null &&
+        spelled(ty.base.symbol.token, "Arena") && arena_runtime(s.compiler, ty.base.symbol.token)
+}
+
+fn life_container(s: *LifeScan, input: i64) -> bool {
+    var arg = s.body.func.args
+    var n = 0
+    while arg != null && n < input {
+        n += words(arg.ty)
+        arg = arg.next
+    }
+    if n != input || arg == null || arg.ty.kind != TY_PTR || arg.ty.base.kind != TY_RECORD { return false }
+    var field = arg.ty.base.fields
+    while field != null {
+        if life_arena_type(s, field.ty) { return true }
+        field = field.next
+    }
+    false
+}
+
+fn life_child(s: *LifeScan, box: *LifeWord, v: *LifeWord) -> bool {
+    if !life_address(v) { return false }
+    if v.owner != box.owner {
+        return (v.kind == LIFE_INPUT && v.owner >= 0) || v.kind == LIFE_ARENA ||
+            v.kind == LIFE_CELL || life_handle(s, v) >= 0
+    }
+    // Follow a second record in the same arena if it has fields of its
+    // own. Ordinary byte buffers already share the parent's lifetime.
+    if v.kind != LIFE_STORAGE || v.object == box.object { return false }
+    var cell = s.state.stores
+    while cell != null {
+        if cell.object == v.object && life_address(cell.value) { return true }
+        cell = cell.next
+    }
+    false
+}
+
+// Append fields after their parent so the caller can reconstruct the
+// object identities. Visit each record once, even in a cyclic graph.
+fn life_children(s: *LifeScan, site: *Token, outputs: *LifeOutput) {
+    var link = &outputs.next
+    while *link != null { link = &(*link).next }
+    var parent = outputs
+    while parent != null {
+        let box = &parent.value
+        if box.kind == LIFE_STORAGE && box.expired == null {
+            var earlier = outputs
+            while earlier != parent && (earlier.value.kind != LIFE_STORAGE ||
+                earlier.value.object != box.object) { earlier = earlier.next }
+            if earlier == parent {
+                var field = s.state.stores
+                while field != null {
+                    let v = field.value
+                    if field.object == box.object && field.offset >= box.offset && v.kind == LIFE_LOCAL {
+                        error(site, "cannot leave a pointer to local storage in a returned object")
+                    }
+                    if field.object == box.object && field.offset >= box.offset && life_child(s, box, v) {
+                        life_use(site, v)
+                        let child = life_output(s, site, v, field.offset - box.offset, null)
+                        child.write = true
+                        child.nested = true
+                        child.target = box.object
+                        *link = child
+                        link = &child.next
+                    }
+                    field = field.next
+                }
+            }
+        }
+        parent = parent.next
+    }
+}
+
+fn life_transfer(s: *LifeScan, site: *Token, v: *LifeWord) {
+    if s.state.owed == null || !life_address(v) || v.expired != null { return }
+    if v.kind == LIFE_STORAGE || v.kind == LIFE_ARENA || v.kind == LIFE_CELL {
+        life_children(s, site, life_output(s, site, v, 0, null))
+    }
+}
+
+// A table can take ownership without giving this frame a fixed element
+// to read back. Forward transfers from an input to a direct table or to
+// an owning record's backing array. Keep these separate from fixed fields.
+fn life_table_store(s: *LifeScan, site: *Token, dest: *LifeWord, v: *LifeWord) {
+    if !life_address(v) || dest == null || (dest.kind != LIFE_INPUT && dest.kind != LIFE_STORAGE) { return }
+    // A single write to a temporary array does not discharge a debt.
+    // Repeated indexed writes form a table whose individual entries
+    // are managed by its owner, as in a frame history ring.
+    if !s.changing && dest.kind == LIFE_STORAGE && dest.owner >= s.body.inputs { return }
+    if v.kind == LIFE_LOCAL { error(site, "cannot leave a pointer to local storage in a caller's object") }
+    if v.owner >= s.body.inputs {
+        life_transfer(s, site, v)
+        return
+    }
+    if dest.kind != LIFE_INPUT || v.owner < 0 || v.owner == dest.owner { return }
+    let embedded = v.kind == LIFE_STORAGE && life_handle(s, v) >= 0
+    if !embedded && (v.kind != LIFE_INPUT || (dest.owner < 0 && !life_container(s, v.owner))) { return }
+    let table = if dest.origin == null { dest.object } else { dest.origin.input }
+    var stored = s.state.stores
+    while stored != null {
+        if stored.indexed && stored.object == table && stored.value.owner == v.owner { return }
+        stored = stored.next
+    }
+    let cell = alloc_one(LifeStore, s.mem)
+    cell.indexed = true
+    cell.external = true
+    cell.object = table
+    cell.value = if embedded { life_word(s, LIFE_INPUT, v.owner) } else { v }
+    cell.next = s.state.stores
+    s.state.stores = cell
+}
+
+fn life_writes(s: *LifeScan, site: *Token, stored: *LifeStore, outputs: *LifeOutput) -> *LifeOutput {
+    if !stored.external { return outputs }
+    let v = stored.value
+    if !life_address(v) && (stored.shape_input || (!life_empty(v) && v.kind != LIFE_LITERAL)) { return outputs }
+    if v.kind == LIFE_LOCAL { error(site, "cannot leave a pointer to local storage in a caller's object") }
+    // A private cache reached through an input pointer has no direct
+    // output slot. Its owner is responsible for the retained objects.
+    if stored.object < 0 && !stored.indexed {
+        life_transfer(s, site, v)
+        return outputs
+    }
+    var output: *LifeOutput = null
+    if v.expired != null {
+        // Releasing a record need not erase every field. Propagate the
+        // invalidation so a later use by the caller is still rejected.
+        output = alloc_one(LifeOutput, s.mem)
+        output.value = *v
+        output.handle = -1
+        output.index = stored.offset
+        output.next = outputs
+    } else if stored.indexed || life_empty(v) || v.kind == LIFE_LITERAL || v.owner >= s.body.inputs ||
+        (!stored.shape_input && v.kind == LIFE_INPUT && v.owner >= 0) || life_handle(s, v) >= 0 {
+        output = life_output(s, site, v, stored.offset, outputs)
+    } else {
+        if v.kind == LIFE_STORAGE { life_transfer(s, site, v) }
+        return outputs
+    }
+    output.write = true
+    output.indexed = stored.indexed
+    output.target = stored.object
+    output.destination = stored.destination
+    s.body.lifetimes.writes = true
+    output
+}

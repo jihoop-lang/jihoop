@@ -21,12 +21,110 @@ struct LifePath {
 // address selects the right effect. Unknown arguments explore both exits.
 struct LifeFacts { known: i64, truth: i64, local_null: i64 }
 
+// A close helper often checks a handle stored in a record. Use unused
+// argument bits for these projections so that a known live handle cannot
+// take the "already closed" exit. Untracked tests still explore both paths.
+struct LifeGuard { origin: *LifeOrigin, bit: i64, next: *LifeGuard }
+
+// Keep a callee's field tests in its caller only when the field can
+// receive a new resource or lead to a released resource. A UI event loop
+// can test many unrelated pointers before it changes even one handle.
+fn life_resource_inputs(summary: *LifeSummary) {
+    var exit = summary.exits
+    var mask = 0
+    var received = 0
+    var alternatives = 0
+    var retired = 0
+    while exit != null {
+        var effect = exit.effects
+        while effect != null {
+            var key = effect.input
+            var field = effect.origin
+            while field != null {
+                key = field.input
+                var guard = summary.guards
+                while guard != null && guard.origin != field { guard = guard.next }
+                if guard != null { mask = mask | (1 << guard.bit) }
+                field = field.parent
+            }
+            if key >= 0 && key < 64 {
+                mask = mask | (1 << key)
+                if effect.origin != null && (effect.operation == ARENA_RELEASE || effect.operation == ARENA_RESET) {
+                    retired = retired | (1 << key)
+                }
+            }
+            effect = effect.next
+        }
+        var out = exit.outputs
+        while out != null {
+            if out.write && out.fresh && !out.nested {
+                if out.target >= 0 && out.target < 64 {
+                    mask = mask | (1 << out.target)
+                    received = received | (1 << out.target)
+                }
+                var guard = summary.guards
+                while guard != null {
+                    if guard.origin.input == out.target && guard.origin.offset == out.index {
+                        mask = mask | (1 << guard.bit)
+                    }
+                    guard = guard.next
+                }
+            }
+            out = out.next
+        }
+        alternatives += 1
+        exit = exit.next
+    }
+    summary.resources = mask
+    // Keep up to two independent Boolean decisions exact, including a
+    // guarded replacement followed by a fallible operation. Beyond that
+    // a dispatcher can multiply the number of states on every call.
+    if (received & retired) != 0 && alternatives > 4 { summary.updates = true }
+}
+
+fn life_flag(s: *LifeScan, input: *LifeWord) -> *LifeWord {
+    if input.owner >= 0 {
+        if input.owner >= 64 { return null }
+        return life_word(s, LIFE_FLAG, input.owner)
+    }
+    if s.demand != null || s.changing || input.origin == null || input.shape_input { return null }
+    let summary = s.body.lifetimes
+    var g = summary.guards
+    while g != null && g.origin != input.origin { g = g.next }
+    if g == null {
+        let index = if summary.guards == null { s.body.inputs } else { summary.guards.bit + 1 }
+        if index >= 64 { return null }
+        g = alloc_one(LifeGuard, s.graph)
+        g.origin = input.origin
+        g.bit = index
+        g.next = summary.guards
+        summary.guards = g
+    }
+    life_word(s, LIFE_FLAG, g.bit)
+}
+
+// The same saved condition can guard both installing and removing a
+// temporary stack pointer. Follow only single-definition Boolean copies.
+// Unlike facts about inputs, the result stays inside this frame.
+fn life_condition(s: *LifeScan, start: i64) -> i64 {
+    var n = start
+    var slot = s.slots + n
+    while slot.writes == 1 && slot.definition != null && slot.definition.kind == OP_COPY &&
+        slot.definition.y == 1 && slot.definition.x < n {
+        let source = slot.definition.x
+        slot = s.slots + source
+        if slot.addressable || slot.writes > 1 || s.state.words[source] != null { break }
+        n = source
+    }
+    n
+}
+
 // A callee may select an exit on a null test. This predicts the effect
 // of that call but does not establish a fault in its caller. Only a
 // branch actually taken in this body establishes a local null test.
 fn life_branch(s: *LifeScan, value: *LifeWord, truth: bool) -> bool {
     if !life_assume(s, value, truth) { return false }
-    if value != null && value.kind == LIFE_FLAG && truth == (value.offset != 0) {
+    if value != null && value.kind == LIFE_FLAG && value.owner < s.body.inputs && truth == (value.offset != 0) {
         s.state.facts.local_null = s.state.facts.local_null | (1 << value.owner)
     }
     true
@@ -43,20 +141,41 @@ fn life_assume(s: *LifeScan, value: *LifeWord, truth: bool) -> bool {
     true
 }
 
-fn life_accept(s: *LifeScan, base: i64, facts: LifeFacts) -> bool {
+// Taking the address of an interior field of a valid record cannot yield
+// null. Do not use arbitrary or out-of-range pointer displacements as facts.
+fn life_interior(s: *LifeScan, v: *LifeWord) -> bool {
+    if !life_address(v) || v.dynamic || v.indirect || v.offset <= 0 { return false }
+    if v.kind != LIFE_INPUT { return v.offset < v.extent }
+    if v.owner < 0 || v.owner >= 64 || (s.state.facts.truth & (1 << v.owner)) == 0 { return false }
+    var arg = s.body.func.args
+    var slot = 0
+    while arg != null && slot < v.owner {
+        slot += words(arg.ty)
+        arg = arg.next
+    }
+    slot == v.owner && arg != null && arg.ty.kind == TY_PTR && v.offset < arg.ty.base.size
+}
+
+fn life_accept(s: *LifeScan, base: i64, body: *Body, facts: LifeFacts) -> bool {
     var n = 0
     var pending = facts.known
     while pending != 0 {
         let bit = 1 << n
         if (pending & bit) != 0 {
-            let arg = s.state.words[base + n]
+            var arg: *LifeWord = null
+            if n < body.inputs { arg = s.state.words[base + n] }
+            else {
+                var guard = body.lifetimes.guards
+                while guard != null && guard.bit != n { guard = guard.next }
+                if guard != null { arg = life_resolve(s, base, guard.origin.input, guard.origin, s.releases) }
+            }
             let yes = (facts.truth & bit) != 0
             if life_address(arg) && !arg.dynamic && arg.offset == 0 {
                 if arg.kind == LIFE_INPUT {
-                    if arg.owner >= 0 && arg.owner < 64 &&
-                        !life_assume(s, life_word(s, LIFE_FLAG, arg.owner), yes) { return false }
+                    if (arg.owner >= 0 || (body.lifetimes.resources & bit) != 0) &&
+                        !life_assume(s, life_flag(s, arg), yes) { return false }
                 } else if !yes && !arg.indirect { return false }
-            } else if !life_assume(s, arg, yes) { return false }
+            } else if (!yes && life_interior(s, arg)) || !life_assume(s, arg, yes) { return false }
             pending = pending ^ bit
         }
         n += 1
@@ -136,7 +255,7 @@ fn life_sources(s: *LifeScan, i: *Ins) -> bool {
     while exit != null {
         var out = exit.outputs
         while out != null {
-            if out.write {
+            if out.write && !out.nested {
                 let target = if out.destination == null { out.target } else { out.destination.input }
                 if target >= 0 && !s.demand[i.x + target] {
                     s.demand[i.x + target] = true
@@ -240,6 +359,7 @@ fn life_index(s: *LifeScan) {
     var n = 1
     while i != null { n += 1; i = i.next }
     s.positions = alloc_array(i64, s.mem, n)
+    s.in_loop = alloc_array(bool, s.mem, n)
     s.labels = alloc_array(*LifePath, s.mem, n)
     s.live = alloc_array(LifeSlots, s.mem, n)
     s.indices = alloc_array(i64, s.mem, s.width)
@@ -255,6 +375,7 @@ fn life_index(s: *LifeScan) {
     i = body.first
     while i != null {
         let k = i.kind
+        s.in_loop[i.position / 2] = loop != null
         if k == OP_LABEL {
             if loop != null && loop.after == i { loop = loop.outer }
             if i.target != null {

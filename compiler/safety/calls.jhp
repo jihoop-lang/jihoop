@@ -88,7 +88,11 @@ fn life_end(s: *LifeScan, site: *Token, op: i64, owner: *LifeWord, target: *Life
     if owner.kind == LIFE_INPUT {
         var effect = s.state.effects
         while effect != null && effect.input != owner.owner { effect = effect.next }
-        if effect == null || !reset || (target != null && effect.target != target.owner) {
+        // Repeated replacements of one external field in a loop describe
+        // the same input effect. A reset followed by a release still has
+        // to record the stronger operation.
+        if effect == null || (!reset && effect.operation != op) ||
+            (target != null && effect.target != target.owner) {
             effect = alloc_one(LifeEffect, s.mem)
             effect.input = owner.owner
             effect.origin = owner.origin
@@ -145,6 +149,9 @@ fn life_allocate(s: *LifeScan, i: *Ins, op: i64, base: i64, ty: *Ty) {
     if owner != null && owner.kind != LIFE_ARENA && owner.kind != LIFE_INPUT {
         error(i.token, "expected a live arena handle")
     }
+    if owner != null && owner.kind == LIFE_INPUT && owner.owner >= 0 {
+        life_describe_span(s, owner, s.compiler.pointer_bytes, 0, false)
+    }
     let data = life_word(s, LIFE_STORAGE, if owner != null { owner.owner } else { -1 })
     if owner != null { data.origin = owner.origin }
     data.object = i.dst
@@ -174,7 +181,9 @@ fn life_same_outputs(a: *LifeOutput, b: *LifeOutput) -> bool {
     var right = b
     while left != right {
         if left == null || right == null || left.index != right.index || left.fresh != right.fresh ||
-            left.handle != right.handle || left.write != right.write || left.target != right.target ||
+            left.handle != right.handle || left.write != right.write || left.nested != right.nested ||
+            left.indexed != right.indexed || left.borrowed != right.borrowed ||
+            left.target != right.target ||
             left.count_input != right.count_input || left.step_input != right.step_input ||
             left.subtract != right.subtract ||
             left.destination != right.destination || left.nodes != right.nodes ||
@@ -270,7 +279,15 @@ fn life_output(s: *LifeScan, site: *Token, v: *LifeWord, index: i64, outputs: *L
 
 fn life_return(s: *LifeScan, i: *Ins) {
     let f = s.body.func
+    let on_entry = s.state.owed
     var outputs: *LifeOutput = null
+    // On a failed open the caller gets no resource. Keep the success
+    // flag with each ownership outcome instead of taking both branches.
+    if f.result == s.compiler.bool_ty && s.demand == null && life_constant(s.state.words[i.x]) {
+        outputs = alloc_one(LifeOutput, s.mem)
+        outputs.value = *s.state.words[i.x]
+        outputs.handle = -1
+    }
     if f.result.has_address {
         var n = 0
         while n < f.result.size {
@@ -292,20 +309,20 @@ fn life_return(s: *LifeScan, i: *Ins) {
     }
     var stored = s.state.stores
     while stored != null {
-        let v = stored.value
-        if stored.external && life_address(v) {
-            if v.kind == LIFE_LOCAL { error(i.token, "cannot leave a pointer to local storage in a caller's object") }
-            if v.owner >= s.body.inputs || (stored.object >= 0 && !stored.shape_input &&
-                v.kind == LIFE_INPUT && v.owner >= 0) {
-                life_use(i.token, v)
-                outputs = life_output(s, i.token, v, stored.offset, outputs)
-                outputs.write = true
-                s.body.lifetimes.writes = true
-                outputs.target = stored.object
-                outputs.destination = stored.destination
-            }
-        }
+        outputs = life_writes(s, i.token, stored, outputs)
         stored = stored.next
+    }
+    if outputs != null { life_children(s, i.token, outputs) }
+    // Adding a record to an external table can return a borrowed pointer
+    // to that same record. Do not grant the caller a second obligation.
+    var output = outputs
+    while output != null {
+        if output.fresh && output.nodes == null {
+            var debt = on_entry
+            while debt != null && debt.owner != output.value.owner { debt = debt.next }
+            output.borrowed = debt == null
+        }
+        output = output.next
     }
     var d = s.state.owed
     while d != null {
@@ -327,7 +344,13 @@ fn life_return(s: *LifeScan, i: *Ins) {
 fn life_effects(s: *LifeScan, i: *Ins, base: i64, effect: *LifeEffect) {
     if effect == null { return }
     life_effects(s, i, base, effect.next)
-    let input = life_actual(s, base, effect.input, effect.origin)
+    let input = life_resolve(s, base, effect.input, effect.origin,
+        effect.operation == ARENA_RELEASE || effect.operation == HEAP_FREE)
+    // A loop may operate on a succession of objects through the same
+    // external field. Only a resolved handle identifies a fixed object.
+    if s.changing && i.func != null && (i.func.code.lifetimes.writes || i.func.code.lifetimes.updates) &&
+        input != null && input.kind == LIFE_INPUT && input.origin != null &&
+        !input.shape_input && (effect.operation == ARENA_RELEASE || effect.operation == ARENA_RESET) { return }
     if effect.operation == OBSERVE_NODE {
         life_use(i.token, input)
         life_observe_node(s, input)
@@ -355,6 +378,7 @@ struct LifeResolved {
     output: *LifeOutput
     target: *LifeWord
     value: *LifeWord
+    external: bool
     next: *LifeResolved
 }
 
@@ -372,14 +396,31 @@ fn life_inherit(s: *LifeScan, i: *Ins, base: i64, exit: *LifeExit) {
         result.output = output
         var index = life_at(s, i.dst, output.index)
         if output.write {
-            result.target = life_actual(s, base, output.target, output.destination)
+            if output.nested {
+                var parent = resolved
+                while parent != null && (parent.output.value.kind != LIFE_STORAGE ||
+                    parent.output.value.object != output.target) { parent = parent.next }
+                if parent != null {
+                    result.target = parent.value
+                    result.external = parent.external
+                }
+            } else {
+                let dest = life_actual(s, base, output.target, output.destination)
+                result.target = dest
+                // Keep a known field through a replacement. For an unknown
+                // slot managed inside a loop, the external record retains
+                // the object and the handles in its child records.
+                result.external = s.changing && dest != null && !dest.shape_input && !output.indexed &&
+                    (dest.kind == LIFE_INPUT || life_handle(s, dest) >= 0) &&
+                    life_load_word(s, dest, output.index) == null
+            }
             // Unit calls have no result slot. Use a distinct logical
             // identity for each field written through an input.
             index = (i.position + 1) * s.width + ordinal
             ordinal += 1
         }
         let original = &output.value
-        if life_constant(original) {
+        if original.expired != null || life_constant(original) || original.kind == LIFE_LITERAL {
             result.value = original
         } else if output.nodes != null {
             result.value = life_import_nodes(s, i, base, output, &nodes, &node_index)
@@ -392,6 +433,7 @@ fn life_inherit(s: *LifeScan, i: *Ins, base: i64, exit: *LifeExit) {
             if alias == null {
                 let kind = if original.kind == LIFE_CELL { LIFE_CELL } else { LIFE_ARENA }
                 ptr.owner = life_grant(s, i, kind, index).owner
+                if output.borrowed { life_spend(s, ptr.owner) }
             } else { ptr.owner = alias.value.owner }
             ptr.object = if ptr.kind == LIFE_STORAGE { index } else { ptr.owner }
             result.value = ptr
@@ -461,9 +503,33 @@ fn life_inherit(s: *LifeScan, i: *Ins, base: i64, exit: *LifeExit) {
         let ptr = resolved.value
         if output.write {
             let dest = resolved.target
+            // Output fields describe a surviving record. A destructor
+            // may have released that record after clearing the fields.
+            if dest != null && dest.expired == i.token {
+                resolved = resolved.next
+                continue
+            }
             life_use(i.token, dest)
             if life_constant(dest) { error(i.token, "output parameter requires writable storage") }
-            if life_address(dest) && !dest.dynamic {
+            if output.borrowed && !output.nested && life_address(dest) && dest.kind != LIFE_LOCAL {
+                // An alias of an indexed item can change without a write
+                // to this field. Retain no fixed table entry for it.
+                if !dest.dynamic { life_forget_object(s, dest.object, dest.offset + output.index) }
+                resolved = resolved.next
+                continue
+            }
+            if resolved.external && ptr != null && ptr.kind != LIFE_LOCAL && !life_node(ptr) {
+                if output.fresh && (ptr.kind != LIFE_STORAGE || output.handle >= 0) {
+                    life_spend(s, ptr.owner)
+                } else if ptr.kind == LIFE_STORAGE && ptr.owner < s.body.inputs {
+                    life_transfer(s, i.token, ptr)
+                }
+                resolved = resolved.next
+                continue
+            }
+            if output.indexed {
+                life_table_store(s, i.token, dest, ptr)
+            } else if life_address(dest) && !dest.dynamic {
                 let offset = dest.offset + output.index
                 life_check_span(i.token, dest, output.index + s.compiler.pointer_bytes)
                 let slot = life_stack_slot(s, dest, offset)
@@ -633,6 +699,7 @@ fn life_call(s: *LifeScan, i: *Ins) -> bool {
     }
     let summary = f.code.lifetimes
     if summary == null { return false }
+    if summary.updates { s.changing = true }
     if summary.operation != 0 {
         life_allocate(s, i, summary.operation, base, f.result)
         return false
@@ -643,10 +710,15 @@ fn life_call(s: *LifeScan, i: *Ins) -> bool {
         span = span.next
     }
     var exit = summary.exits
-    if exit == null || (exit.next == null && exit.effects == null && exit.outputs == null) { return false }
+    // A helper can return only on a null input and terminate the process
+    // otherwise. Even a single exit with no writes can carry that guard.
+    if exit == null || (exit.next == null && exit.effects == null && exit.outputs == null &&
+        exit.facts.known == 0) { return false }
     if !summary.writes && !life_needed(s, i.dst, width) { return false }
+    s.incoming = s.state.stores
+    s.invoking = i
     if exit.next == null {
-        if !life_accept(s, base, exit.facts) { return true }
+        if !life_accept(s, base, f.code, exit.facts) { return true }
         life_inherit(s, i, base, exit)
         return false
     }
@@ -654,7 +726,7 @@ fn life_call(s: *LifeScan, i: *Ins) -> bool {
     s.conditional = true
     let saved = life_snapshot(s, i)
     while exit != null {
-        if life_accept(s, base, exit.facts) {
+        if life_accept(s, base, f.code, exit.facts) {
             life_inherit(s, i, base, exit)
             life_follow(s, i.next)
         }

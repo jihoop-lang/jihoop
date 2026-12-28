@@ -10,7 +10,7 @@ struct LifeOrigin {
     next: *LifeOrigin
 }
 
-fn life_project(s: *LifeScan, ptr: *LifeWord, offset: i64) -> *LifeWord {
+fn life_project(s: *LifeScan, ptr: *LifeWord, offset: i64, nested: bool) -> *LifeWord {
     if ptr == null || ptr.dynamic { return null }
     // A structural result describes a whole tree, without promising any
     // particular topology. A child depends on that tree's lifetime.
@@ -24,13 +24,16 @@ fn life_project(s: *LifeScan, ptr: *LifeWord, offset: i64) -> *LifeWord {
     // If no exact store is known, the data may expire with the container.
     // Never use this dependence to justify bounds or disjointness.
     if ptr.kind == LIFE_STORAGE && life_arena_field(s, ptr) >= 0 {
+        // A possible data dependency is not an arena handle. A known
+        // field would already have been resolved from the store map.
+        if nested { return null }
         let data = life_copy(s, ptr)
         data.dynamic = true
         data.indirect = true
         data.extent = -1
         return data
     }
-    if ptr.kind != LIFE_INPUT || (ptr.owner < 0 && !ptr.shape_input) { return null }
+    if ptr.kind != LIFE_INPUT || (ptr.owner < 0 && !ptr.shape_input && !nested) { return null }
     let input = if ptr.origin != null { ptr.origin.input } else { ptr.owner }
     var origin = s.origins
     while origin != null && (origin.input != input || origin.parent != ptr.origin || origin.offset != offset) {
@@ -57,12 +60,19 @@ fn life_project(s: *LifeScan, ptr: *LifeWord, offset: i64) -> *LifeWord {
 }
 
 fn life_actual(s: *LifeScan, base: i64, input: i64, origin: *LifeOrigin) -> *LifeWord {
+    life_resolve(s, base, input, origin, false)
+}
+
+// A release and its guard may refer to a handle inside a child object.
+// Keep this path for the effect only. Projecting arbitrary callee results
+// would grow a fresh path on each iteration of a linked traversal.
+fn life_resolve(s: *LifeScan, base: i64, input: i64, origin: *LifeOrigin, nested: bool) -> *LifeWord {
     if origin == null {
         if input < 0 { return null }
         return s.state.words[base + input]
     }
     if origin.offset < 0 { return s.state.words[s.body.slots + base + origin.input] }
-    let arg = life_actual(s, base, origin.input, origin.parent)
+    let arg = life_resolve(s, base, origin.input, origin.parent, nested)
     // A projection denotes the incoming edge. Later writes are separate
     // effects. A saved child remains the same node across a swap or cut.
     let fields = if life_node(arg) || (arg != null && arg.shape_input) { s.incoming } else { s.state.stores }
@@ -73,12 +83,13 @@ fn life_actual(s: *LifeScan, base: i64, input: i64, origin: *LifeOrigin) -> *Lif
         if debt == null { error(s.invoking.token, "use of released or consumed heap node") }
     }
     if known != null || arg == null { return known }
-    life_project(s, arg, arg.offset + origin.offset)
+    life_project(s, arg, arg.offset + origin.offset, nested)
 }
 
 // The store map and its entries are immutable across control-flow edges.
 struct LifeStore {
     object: i64
+    indexed: bool
     external: bool
     shape_input: bool
     destination: *LifeOrigin
@@ -87,29 +98,60 @@ struct LifeStore {
     next: *LifeStore
 }
 
+fn life_store_key(a: *LifeStore, b: *LifeStore) -> bool {
+    a.object == b.object && a.offset == b.offset && a.indexed == b.indexed &&
+        (!a.indexed || a.value.owner == b.value.owner)
+}
+
+fn life_same_field(a: *LifeStore, b: *LifeStore) -> bool {
+    let x = a.value
+    let y = b.value
+    a.external == b.external && a.destination == b.destination && a.shape_input == b.shape_input &&
+        life_constant(x) == life_constant(y) && (!life_constant(x) || x.offset == y.offset) &&
+        life_buffer(x) == life_buffer(y) && (!life_buffer(x) ||
+        (x.offset == y.offset && x.dynamic == y.dynamic && x.extent == y.extent)) && life_compatible(x, y)
+}
+
+// Independent assignments in a loop may arrive in any order. Compare
+// their maps, with a fast path for shared tails and identical write order.
 fn life_same_stores(a: *LifeStore, b: *LifeStore) -> bool {
     var left = a
     var right = b
     while left != right {
-        if left == null || right == null || left.object != right.object || left.offset != right.offset ||
-            left.external != right.external || left.destination != right.destination ||
-            left.shape_input != right.shape_input || life_constant(left.value) != life_constant(right.value) ||
-            (life_constant(left.value) && left.value.offset != right.value.offset) ||
-            (life_buffer(left.value) && (!life_buffer(right.value) || left.value.offset != right.value.offset ||
-                left.value.dynamic != right.value.dynamic || left.value.extent != right.value.extent)) ||
-            !life_compatible(left.value, right.value) { return false }
+        if left == null || right == null { return false }
+        if !life_store_key(left, right) { break }
+        if !life_same_field(left, right) { return false }
         left = left.next
         right = right.next
     }
-    true
+    if left == right { return true }
+    let first = right
+    while left != null && right != null {
+        var field = first
+        while field != null && !life_store_key(left, field) { field = field.next }
+        if field == null || !life_same_field(left, field) { return false }
+        left = left.next
+        right = right.next
+    }
+    left == null && right == null
 }
 
 fn life_forget_object(s: *LifeScan, object: i64, offset: i64) {
     var prev = s.state.stores
+    var found = prev
+    while found != null && (found.object != object || (offset >= 0 && (found.indexed || found.offset != offset))) {
+        found = found.next
+    }
+    if found == null { return }
     var first: *LifeStore = null
     var link = &first
     while prev != null {
-        if prev.object != object || (offset >= 0 && prev.offset != offset) {
+        if offset >= 0 && prev == found {
+            *link = prev.next
+            s.state.stores = first
+            return
+        }
+        if prev.object != object || (offset >= 0 && (prev.indexed || prev.offset != offset)) {
             *link = alloc_one(LifeStore, s.mem)
             **link = *prev
             link = &(*link).next
@@ -126,9 +168,17 @@ fn life_store_pointer(s: *LifeScan, ptr: *LifeWord, offset: i64, v: *LifeWord) {
     if !life_node(ptr) || ptr.indirect || life_load_word(s, ptr, offset - ptr.offset) != null {
         life_forget_object(s, ptr.object, offset)
     }
-    if !life_address(v) && !((life_node(ptr) || ptr.shape_input) && v != null) { return }
+    if !life_address(v) && !((life_node(ptr) || ptr.shape_input) && v != null) &&
+        !(ptr.kind == LIFE_INPUT && ((s.state.effects != null && life_empty(v)) ||
+        (v != null && v.kind == LIFE_LITERAL && s.demand == null))) { return }
+    // Appending records in a borrowed arena can produce a different
+    // chain on every iteration. Keep handles and local allocations exact,
+    // without retaining every possible order of external list links.
+    if s.changing && v.kind == LIFE_STORAGE && v.owner < 0 && life_handle(s, v) < 0 &&
+        (ptr.kind == LIFE_INPUT || (ptr.kind == LIFE_STORAGE && ptr.owner == v.owner)) { return }
     if !s.releases && v.kind == LIFE_STORAGE && v.owner < s.body.inputs { return }
     if !s.releases && v.kind == LIFE_INPUT && v.owner != ptr.owner &&
+        !(ptr.kind == LIFE_STORAGE && v.owner >= 0 && s.state.owed != null) &&
         !(ptr.kind == LIFE_INPUT && ptr.owner >= 0 && v.owner >= 0) { return }
     let cell = alloc_one(LifeStore, s.mem)
     cell.object = ptr.object
@@ -438,7 +488,8 @@ fn life_track_store(s: *LifeScan, ptr: *LifeWord, value: *LifeWord) -> bool {
     if ptr.kind != LIFE_INPUT { return false }
     if s.state.owed != null || s.state.stores != null { return true }
     if value == null { return false }
-    value.kind == LIFE_LOCAL || (value.kind == LIFE_INPUT && value.owner >= 0)
+    value.kind == LIFE_LOCAL || (value.kind == LIFE_LITERAL && s.demand == null) ||
+        (value.kind == LIFE_INPUT && value.owner >= 0)
 }
 
 fn life_load_from(s: *LifeScan, ptr: *LifeWord, delta: i64, fields: *LifeStore) -> *LifeWord {
@@ -449,7 +500,7 @@ fn life_load_from(s: *LifeScan, ptr: *LifeWord, delta: i64, fields: *LifeStore) 
     if ptr.kind == LIFE_STORAGE || ptr.kind == LIFE_INPUT || (life_node(ptr) && !ptr.indirect) {
         var cell = fields
         while cell != null {
-            if cell.object == ptr.object && cell.offset == offset { return cell.value }
+            if !cell.indexed && cell.object == ptr.object && cell.offset == offset { return cell.value }
             cell = cell.next
         }
     }
@@ -468,10 +519,16 @@ fn life_access(s: *LifeScan, i: *Ins) {
             words[index] = life_load_word(s, ptr, offset)
             if words[index] == null && i.memory != null && life_pointer_at(i.memory, offset) && ptr != null &&
                 (s.demand == null || s.demand[i.dst + offset / 8]) {
-                words[index] = life_project(s, ptr, ptr.offset + offset)
+                words[index] = life_project(s, ptr, ptr.offset + offset, life_arena_type(s, i.memory))
             }
         } else {
-            let value = words[index]
+            var value = words[index]
+            // A zeroed record can clear two pointer fields in one wasm32 word.
+            if value == null && s.compiler.pointer_bytes == 4 && (offset & 4) != 0 {
+                let slot = s.slots + i.dst + offset / 8
+                if slot.writes == 1 && slot.definition != null && slot.definition.kind == OP_IMM &&
+                    slot.definition.x == 0 { value = life_number(s, 0) }
+            }
             life_use(i.token, value)
             life_check_callback(i.token, value)
             if life_address(ptr) {
@@ -480,7 +537,15 @@ fn life_access(s: *LifeScan, i: *Ins) {
                     words[slot] = value
                 } else if life_node(ptr) || ptr.shape_input {
                     life_node_store(s, i.token, ptr, ptr.offset + offset, value)
+                } else if (ptr.kind == LIFE_INPUT || ptr.kind == LIFE_STORAGE) && ptr.dynamic {
+                    life_table_store(s, i.token, ptr, value)
+                } else if ptr.kind == LIFE_INPUT && !ptr.dynamic && s.state.effects != null &&
+                    life_empty(value) && i.memory != null && life_pointer_at(i.memory, offset) {
+                    // A destructor may release an arena through a field and
+                    // then clear the record. Its caller must see both writes.
+                    life_store_pointer(s, ptr, ptr.offset + offset, value)
                 } else if life_track_store(s, ptr, value) {
+                    if life_empty(value) { value = null }
                     life_store_pointer(s, ptr, ptr.offset + offset, value)
                 }
             }
@@ -538,12 +603,14 @@ fn life_alu(s: *LifeScan, i: *Ins) -> *LifeWord {
         negative.offset = 1 - a.offset
         return negative
     }
+    if a != null && a.kind == LIFE_LITERAL && life_empty(b) && (op == OP_EQ || op == OP_NE) {
+        return life_number(s, (op == OP_NE) as i64)
+    }
     if !life_address(a) { return null }
     if op == OP_EQ || op == OP_NE {
-        if life_constant(b) && b.offset == 0 && a.kind == LIFE_INPUT && a.owner >= 0 &&
-            a.owner < 64 && !a.dynamic && a.offset == 0 {
-            let test = life_word(s, LIFE_FLAG, a.owner)
-            if op == OP_EQ { test.offset = 1 }
+        if life_constant(b) && b.offset == 0 && a.kind == LIFE_INPUT && !a.dynamic && a.offset == 0 {
+            let test = life_flag(s, a)
+            if test != null && op == OP_EQ { test.offset = 1 }
             return test
         }
         if life_constant(b) && b.offset == 0 && a.kind != LIFE_INPUT && !a.dynamic && !a.indirect && a.offset == 0 {

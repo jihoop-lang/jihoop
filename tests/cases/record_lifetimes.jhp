@@ -1,0 +1,249 @@
+import "../../testing/fixtures.jhp" *
+
+fn check(ctx: *Context, source: str, output: str) {
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact(output), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", source], 0, exact(""), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Closing a partially initialized record clears its fields on either outcome.
+pub fn test_open(ctx: *Context) {
+    check(ctx, `import std.arena *
+struct Session { mem: *Arena, data: *u8 }
+struct Window { id: i64, session: Session }
+fn close(s: *Session) {
+    if s == null || s.mem == null { return }
+    release(s.mem)
+    *s = zeroed(Session)
+}
+fn open(w: *Window, ok: bool) -> bool {
+    w.id = 42
+    w.session.mem = arena()
+    w.session.data = alloc(w.session.mem, 4)
+    if !ok { close(&w.session); return false }
+    true
+}
+fn visit(ok: bool) {
+    var w = zeroed(Window)
+    if open(&w, ok) { close(&w.session) }
+    println(w.id, w.session.mem == null, w.session.data == null)
+}
+visit(true)
+visit(false)`, "42 true true\n42 true true\n")
+}
+
+// A caller must still release a handle on the successful path.
+pub fn test_unclosed(ctx: *Context) {
+    reject(ctx, `import std.arena *
+struct Session { mem: *Arena }
+fn open(s: *Session, ok: bool) -> bool {
+    if !ok { return false }
+    s.mem = arena()
+    true
+}
+fn leak() { var s = zeroed(Session); open(&s, true); }`, "arena still live at return")
+}
+
+// Clearing a field cannot revive a pointer the caller saved before closing.
+pub fn test_stale(ctx: *Context) {
+    reject(ctx, `import std.arena *
+struct Page { mem: *Arena, data: *i64 }
+fn close(p: *Page) { release(p.mem); *p = zeroed(Page) }
+fn stale() -> i64 {
+    let a = arena()
+    var page = Page { mem: a, data: alloc_one(i64, a) }
+    let old = page.data
+    close(&page)
+    *old
+}`, "use of arena storage after reset or release")
+}
+
+// Returning a parent transfers the child arena and preserves both aliases.
+pub fn test_child(ctx: *Context) {
+    check(ctx, `import std.arena *
+struct Image { value: i64, mem: *Arena }
+struct Sequence { current: *Image, mem: *Arena }
+fn image() -> *Image {
+    let a = arena()
+    let p = alloc_one(Image, a)
+    p.mem = a
+    p.value = 42
+    p
+}
+fn sequence() -> *Sequence {
+    let a = arena()
+    let s = alloc_one(Sequence, a)
+    s.mem = a
+    s.current = image()
+    s
+}
+fn free(p: *Image) { if p != null { release(p.mem) } }
+fn close(s: *Sequence) { free(s.current); release(s.mem) }
+let s = sequence()
+println(s.current.value)
+close(s)`, "42\n")
+}
+
+// Releasing the parent alone leaves its separately allocated child live.
+pub fn test_child_leak(ctx: *Context) {
+    reject(ctx, `import std.arena *
+struct View { parent: *Arena, child: *Arena }
+fn make() -> *View {
+    let a = arena()
+    let v = alloc_one(View, a)
+    v.parent = a
+    v.child = arena()
+    v
+}
+fn leak() { let v = make(); release(v.parent) }`, "arena still live at return")
+}
+
+// Inserting through a helper returns a view of an item owned by the table.
+pub fn test_table(ctx: *Context) {
+    check(ctx, `import std.arena *
+struct Item { mem: *Arena, value: i64 }
+struct Table { entries: **Item, count: i64 }
+fn add(t: *Table, item: *Item) -> *Item {
+    t.entries[t.count] = item
+    t.count += 1
+    item
+}
+fn put(t: *Table) -> *Item {
+    let a = arena()
+    let item = alloc_one(Item, a)
+    item.mem = a
+    item.value = 42
+    add(t, item)
+}
+fn fill(t: *Table) { println(put(t).value) }
+fn clear(t: *Table) {
+    while t.count > 0 {
+        t.count -= 1
+        release(t.entries[t.count].mem)
+    }
+}
+var slots = zeroed([2]*Item)
+var t = Table { entries: &slots[0], count: 0 }
+fill(&t)
+fill(&t)
+clear(&t)`, "42\n42\n")
+}
+
+// A saved condition controls both installing and removing a temporary pointer.
+pub fn test_scoped(ctx: *Context) {
+    check(ctx, `struct State { enabled: bool, active: *i64 }
+fn use(s: *State) {
+    var n = 42
+    let outer = s.enabled && s.active == null
+    if outer { s.active = &n }
+    if outer { println(*s.active); s.active = null }
+}
+var s = State { enabled: true, active: null }
+use(&s)
+println(s.active == null)`, "42\ntrue\n")
+    reject(ctx, `struct State { active: *i64 }
+fn bad(s: *State) { var n = 42; s.active = &n }`, "cannot leave a pointer to local storage")
+}
+
+// A destructor may clear a field before it destroys the containing record.
+pub fn test_destroy(ctx: *Context) {
+    check(ctx, `import std.arena *
+struct Record { mem: *Arena, temp: *Arena }
+fn finish(r: *Record) {
+    release(r.temp)
+    r.temp = null
+    release(r.mem)
+}
+let a = arena()
+let r = alloc_one(Record, a)
+r.mem = a
+r.temp = arena()
+finish(r)
+println(42)`, "42\n")
+}
+
+// A destructor need not clear a field, but using the stale handle is an error.
+pub fn test_released_field(ctx: *Context) {
+    reject(ctx, `import std.arena *
+struct Record { mem: *Arena }
+fn retire(r: *Record) { r.mem = arena(); release(r.mem) }
+fn bad() { var r = zeroed(Record); retire(&r); release(r.mem) }`, "use of released arena")
+}
+
+// Replacing a field through a wrapper invalidates the previous handle.
+pub fn test_replace(ctx: *Context) {
+    reject(ctx, `import std.arena *
+struct Record { mem: *Arena }
+fn replace(r: *Record) { release(r.mem); r.mem = arena() }
+fn forward(r: *Record) { replace(r) }
+fn bad() {
+    let old = arena()
+    var r = Record { mem: old }
+    forward(&r)
+    release(old)
+}`, "use of released arena")
+}
+
+// A decoder assertion can return only when no allocation was delivered.
+pub fn test_guarded_return(ctx: *Context) {
+    let source: str = `import std.arena *
+import std.io { exit }
+struct Bitmap { owner: *Arena }
+fn make() -> *Bitmap {
+    let a = arena()
+    let b = alloc_one(Bitmap, a)
+    b.owner = a
+    b
+}
+fn free(b: *Bitmap) { if b != null { release(b.owner) } }
+fn reject(b: *Bitmap) {
+    let accepted = b != null
+    free(b)
+    if accepted { exit(42) }
+}
+reject(null)
+reject(make())`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 42, exact(""), exact(""))
+    reject(ctx, `import std.arena *
+import std.io { exit }
+fn require(a: *Arena) { if a == null { exit(42) } }
+fn bad() { require(arena()) }`, "arena still live at return")
+}
+
+// The static status text is non-null even when set before the arena.
+pub fn test_literal(ctx: *Context) {
+    check(ctx, `import std.arena *
+struct Record { mem: *Arena, status: *u8 }
+fn open(r: *Record) { r.status = "ready"; r.mem = arena() }
+var r = zeroed(Record)
+open(&r)
+if r.status != null { println(str(r.status)); release(r.mem) }`, "ready\n")
+}
+
+// A local table's backing allocation is separate from the items it holds.
+pub fn test_temporary(ctx: *Context) {
+    reject(ctx, `import std.arena *
+fn bad(index: i64) {
+    let a = arena()
+    let slots = alloc_array(*Arena, a, 2)
+    slots[index] = arena()
+    release(a)
+}`, "arena still live at return")
+}
+
+// A self-owned record must not carry a view of its creator's stack.
+pub fn test_escape(ctx: *Context) {
+    reject(ctx, `import std.arena *
+struct Record { mem: *Arena, data: *i64 }
+fn bad() -> *Record {
+    var local = 42
+    let a = arena()
+    let r = alloc_one(Record, a)
+    r.mem = a
+    r.data = &local
+    r
+}`, "cannot leave a pointer to local storage")
+}

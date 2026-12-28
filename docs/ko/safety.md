@@ -120,6 +120,49 @@ println(read(true), read(false))
 - 연결된 자료구조에서는 노드 하나를 해제할지 자식까지 해제할지 구분하세요.
   [리스트와 트리의 수명](separation.md)에서 다룹니다.
 
+## 레코드 초기화와 정리
+
+초기화 함수는 호출자가 넘긴 레코드에 아레나를 넣고 성공 여부를 반환할 수
+있습니다. 여기서는 `open`이 성공한 경우에만 `visit`이 핸들을 넘겨받습니다.
+
+```jihoop run
+import std.arena { Arena, arena, release }
+
+struct Session { mem: *Arena }
+
+fn open(s: *Session, ready: bool) -> bool {
+    if !ready { return false }
+    s.mem = arena()
+    true
+}
+
+fn close(s: *Session) {
+    if s.mem == null { return }
+    release(s.mem)
+    s.mem = null
+}
+
+fn visit(ready: bool) {
+    var s = zeroed(Session)
+    if open(&s, ready) { close(&s) }
+    println(s.mem == null)
+}
+
+visit(true)
+visit(false)
+```
+
+두 호출 모두 `true`를 출력합니다. `close` 호출을 지우면 초기화에 성공한 경로에서
+아레나가 해제되지 않아 컴파일 오류가 납니다. 해제한 뒤 필드를 비워 두면
+`close`를 다시 호출해도 안전합니다. 미리 복사해 둔 핸들은 여전히 해제된
+아레나를 가리킵니다.
+
+반복문에서 테이블에 항목을 추가하면 메모리 검사는 테이블이 그 항목의 소유권을
+넘겨받았다고 판단할 수 있습니다. 모든 인덱스나 복잡한 이벤트 처리 함수 안에서
+일어나는 모든 교체를 추적하지는 못합니다. 테이블 소유자는 항목을 교체하거나
+테이블을 없앨 때 각 항목의 아레나를 해제해야 합니다. 테이블을 담은 메모리만
+해제해도 별도로 할당한 아레나는 남습니다.
+
 ## 할당한 메모리와 길이를 함께 보관하기
 
 `alloc_slice`는 0으로 채운 쓰기 가능한 슬라이스를 반환합니다. 일반 코드에서

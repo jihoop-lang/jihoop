@@ -5,6 +5,7 @@
 include "safety/flow.jhp"
 include "safety/calls.jhp"
 include "safety/storage.jhp"
+include "safety/records.jhp"
 include "safety/shapes.jhp"
 include "safety/closed.jhp"
 
@@ -21,6 +22,7 @@ const LIFE_TREE = 10
 const LIFE_FOLDED_LIST = 11
 const LIFE_FOLDED_TREE = 12
 const LIFE_PAYLOAD = 13
+const LIFE_LITERAL = 14
 
 // The saved index is in elements, before scaling. After a call the site
 // and slot belong to the caller. No temporary from the callee escapes.
@@ -72,6 +74,9 @@ struct LifeOutput {
     // A write goes to the caller's object. Other outputs occupy the
     // return value. Both can convey the same allocation.
     write: bool
+    // A nested write targets a returned allocation, not an input.
+    nested: bool
+    indexed: bool
     target: i64
     destination: *LifeOrigin
     index: i64
@@ -81,6 +86,8 @@ struct LifeOutput {
     subtract: bool
     nodes: *LifeShape
     fresh: bool
+    // A table can take ownership before the inserted item is returned.
+    borrowed: bool
     handle: i64
     next: *LifeOutput
 }
@@ -99,6 +106,11 @@ struct LifeSummary {
     visiting: bool
     complete: bool
     exits: *LifeExit
+    guards: *LifeGuard
+    resources: i64
+    // Calls that can both acquire and retire fields of a caller-owned
+    // object may replace the object behind a projection.
+    updates: bool
 }
 
 struct LifeDebt {
@@ -125,6 +137,7 @@ struct LifeScan {
     width: i64
     slots: *Slot
     positions: *i64
+    in_loop: *bool
     labels: **LifePath
     live: *LifeSlots
     indices: *i64
@@ -132,6 +145,7 @@ struct LifeScan {
     budget: i64
     releases: bool
     conditional: bool
+    changing: bool
     origins: *LifeOrigin
     incoming: *LifeStore
     invoking: *Ins
@@ -232,6 +246,7 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
         s.budget -= 1
         if s.budget < 0 { error(i.token, "memory proof exceeds the control flow budget") }
         let k = i.kind
+        s.changing = s.in_loop[i.position / 2]
         if k == OP_LABEL {
             s.conditional = true
             if i != start { life_follow(s, i); return }
@@ -242,8 +257,11 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
             s.conditional = true
             let flag = slots[i.x]
             let saved = s.state.facts
+            let condition = if flag == null { life_condition(s, i.x) } else { -1 }
+            if condition >= 0 { slots[condition] = life_number(s, 0) }
             if life_branch(s, flag, false) { life_follow(s, i.target) }
             s.state.facts = saved
+            if condition >= 0 { slots[condition] = life_number(s, 1) }
             if !life_branch(s, flag, true) { return }
         } else if k == OP_RETURN {
             life_return(s, i)
@@ -253,6 +271,9 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
         } else if k == OP_IMM {
             slots[i.dst] = life_number(s, i.x)
             if s.compiler.pointer_bytes == 4 { slots[s.body.slots + i.dst] = null }
+        } else if k == OP_STRING {
+            life_clear(s, i.dst, written(i))
+            slots[i.dst] = life_word(s, LIFE_LITERAL, 0)
         } else if k == OP_FUNCTION {
             let v = life_word(s, LIFE_FUNCTION, i.dst)
             v.function = i.func
@@ -306,7 +327,7 @@ fn life_body(c: *Compiler, graph: *Arena, mem: *Arena, body: *Body, releases: bo
     var p = body.func.args
     var n = 0
     while p != null {
-        if precise && p.ty == c.bool_ty && n < 64 {
+        if p.ty == c.bool_ty && n < 64 {
             s.state.words[n] = life_word(&s, LIFE_FLAG, n)
         }
         var j = 0
@@ -319,7 +340,7 @@ fn life_body(c: *Compiler, graph: *Arena, mem: *Arena, body: *Body, releases: bo
             }
             if c.pointer_bytes == 4 && life_pointer_at(p.ty, j * 8 + 4) {
                 let low = life_word(&s, LIFE_INPUT, n + j)
-                s.state.words[body.slots + n + j] = life_project(&s, low, -1)
+                s.state.words[body.slots + n + j] = life_project(&s, low, -1, false)
             }
             j += 1
         }
@@ -334,6 +355,7 @@ fn life_body(c: *Compiler, graph: *Arena, mem: *Arena, body: *Body, releases: bo
         life_restore(&s, path)
         life_instructions(&s, path.start)
     }
+    life_resource_inputs(body.lifetimes)
     var i = body.first
     while i != null {
         i.position = s.positions[i.position / 2]
@@ -366,6 +388,7 @@ fn life_summary(c: *Compiler, graph: *Arena, mem: *Arena, f: *Function, depth: i
             life_summary(c, graph, mem, callee, depth + 1)
             let child = callee.code.lifetimes
             if child != null {
+                if child.updates && i.kind == OP_CALL { summary.updates = true }
                 if child.operation != 0 || child.writes || child.spans != null { relevant = true }
                 if child.operation >= NEW_LIST && child.operation <= DROP_TREE { releases = true }
                 if child.operation == HEAP_NEW || child.operation == ARENA_NEW { precise = true; allocated = true }
