@@ -131,10 +131,13 @@ jihoop test --list --failed-from combined.json
 Supply the files in any order. The result lists attempted cases in shard
 order, keeps their timings and adds the counts, including `not_run`. It
 preserves a shared cleanup failure if any worker reported one. Use reports
-from the same revision and selection. The command checks shard numbers,
-optimization levels, case IDs and counts. It cannot check the revision or
-the original filter. The combined file must fit the reader's 16 MiB and
-131,072 JSON value limits.
+from the same revision. The command checks shard numbers, optimization
+levels, case IDs and counts. It also compares the list of selected IDs
+before sharding by its digest. This catches mismatched filters even if
+both workers happened to run zero tests. Changing a test body without
+changing its ID is invisible to this check. Older reports without a
+digest can be combined only with each other. The combined file must fit
+the reader's 16 MiB and 131,072 JSON value limits.
 
 A successful merge exits with status 0 even when a test failed. Keep the
 CI jobs' exit codes. Invalid input exits with status 2 and empty standard
@@ -230,7 +233,11 @@ combined with `--check` or a catalog command.
 
 The JSON object has `version` (1), `optimization` (`"-O0"` or `"-O3"`),
 counts `passed` and `failed`, and an array `cases` in execution order.
-With `--shard 1/2` it also includes `"shard":{"index":1,"total":2}`.
+With `--shard 1/2` the `shard` object has `index` 1 and `total` 2.
+Its `selected` count and `selection_sha256` describe the entire selection
+before splitting it. The digest covers the UTF-8 bytes of the IDs in
+declaration order, each followed by one LF. The combined counts of
+passed, failed and unstarted tests must add up to `selected`.
 When `--fail-fast` leaves cases unstarted, `not_run` gives their count.
 Only attempted cases appear in `cases`, so `--failed-from` retries just
 the recorded failures. Run the original selection again to cover the rest.
