@@ -76,8 +76,8 @@ theorem fusion: Composition(Reader, post) by {
 module Read = Mapping(Reader, checked(Reader, post, unit, fusion))
 
 theorem observe(r: Reader(Bool), b: Bool)
-    -> Path(Bool, Read.map[Bool, Bool](fn x => x, r, b), r(b)) {
-    path i => Read.identity[Bool](r, i, b)
+    -> Path(Bool, Read.map(fn x => x, r, b), r(b)) {
+    path i => Read.identity(r, i, b)
 }
 ```
 
@@ -100,7 +100,7 @@ as a specification for a runtime function.
 import std.verified.functor_models { Optional, none, some }
 
 def flipped(bit: Bool) -> Bool {
-    match Optional.map[Bool, Bool](fn b => !b, some(Bool, bit)) {
+    match Optional.map(fn b => !b, some(Bool, bit)) {
         none => false
         some(value) => value
     }
@@ -110,8 +110,10 @@ verified fn fast(bit: bool) -> bool implements flipped { !bit }
 println(flipped(false), fast(false))
 ```
 
-This prints `true true`. Change the body of `fast` to `{ bit }` and
-the compiler reports the counterexample `fast(false)`.
+Here `some(Bool, bit)` gives `b` its type. The checker then
+[infers the result type](cubical.md#writing-terms) of `fn b => !b`, so the call
+needs no `[Bool, Bool]`. This prints `true true`. Change the body of
+`fast` to `{ bit }` and the compiler reports the counterexample `fast(false)`.
 
 ## Replay the proofs
 

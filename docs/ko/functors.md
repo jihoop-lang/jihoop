@@ -75,8 +75,8 @@ theorem fusion: Composition(Reader, post) by {
 module Read = Mapping(Reader, checked(Reader, post, unit, fusion))
 
 theorem observe(r: Reader(Bool), b: Bool)
-    -> Path(Bool, Read.map[Bool, Bool](fn x => x, r, b), r(b)) {
-    path i => Read.identity[Bool](r, i, b)
+    -> Path(Bool, Read.map(fn x => x, r, b), r(b)) {
+    path i => Read.identity(r, i, b)
 }
 ```
 
@@ -99,7 +99,7 @@ theorem observe(r: Reader(Bool), b: Bool)
 import std.verified.functor_models { Optional, none, some }
 
 def flipped(bit: Bool) -> Bool {
-    match Optional.map[Bool, Bool](fn b => !b, some(Bool, bit)) {
+    match Optional.map(fn b => !b, some(Bool, bit)) {
         none => false
         some(value) => value
     }
@@ -109,8 +109,11 @@ verified fn fast(bit: bool) -> bool implements flipped { !bit }
 println(flipped(false), fast(false))
 ```
 
-`true true`가 나옵니다. `fast`의 본문을 `{ bit }`로 바꾸면 컴파일러가
-`fast(false)`를 반례로 알려 줍니다.
+`some(Bool, bit)`에서 `b`의 타입을 알 수 있습니다. 이어서 검사기가
+`fn b => !b`의 [결과 타입을 추론](cubical.md#항-작성하기)하므로
+`[Bool, Bool]`을 생략해도 됩니다. 실행하면 `true true`가 나옵니다.
+`fast`의 본문을 `{ bit }`로 바꾸면 컴파일러가 `fast(false)`를
+반례로 알려 줍니다.
 
 ## 증명 재검사하기
 
