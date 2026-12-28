@@ -1,0 +1,153 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { alter }
+import std.text { contains, count }
+
+const EXAMPLE: str = "examples/verified_refund.jhp"
+const REFUND: str = "refund 2 1 4 1\ncode\nreturn 0 1"
+
+fn proof(ctx: *Context) -> str {
+    let file = format(ctx.mem, f"{ctx.tmp}/pair")
+    jihoop(ctx, ["check", "-O3", "--vc-proof", file, EXAMPLE])
+    file
+}
+
+fn reject(ctx: *Context, before: str, after: str, reason: str) {
+    let file = proof(ctx)
+    alter(ctx, file, before, after)
+    expect_command(ctx, [proof_checker(ctx), file], 1, exact(""), includes(reason))
+}
+
+// Compare the actual cancellation, inlined guard and folded loop across targets.
+pub fn test_targets(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    jihoop(ctx, ["fmt", "--check", EXAMPLE])
+    jihoop(ctx, ["run", EXAMPLE])
+    jihoop(ctx, ["run", "-O3", EXAMPLE])
+    for name in ["x86_64", "aarch64", "wasm32"] {
+        let target = str(name)
+        let before = format(ctx.mem, f"{ctx.tmp}/{target}.jvir")
+        let file = format(ctx.mem, f"{ctx.tmp}/{target}.jvc")
+        jihoop(ctx, ["check", "--target", target, "--vc-core", before, EXAMPLE])
+        jihoop(ctx, ["check", "--target", target, "-O3", "--vc-proof", file, EXAMPLE])
+        let pair = read(ctx, file)
+        expect(contains(pair, "JVC 2\noriginal\nJVC 1\n"))
+        expect(contains(pair, "sub 2 0 1\nadd 3 2 1"))
+        expect(contains(pair, REFUND))
+        expect_equal(count(pair, "\ncall "), 1)
+        expect_equal(count(pair, "\nloop "), 1)
+        expect(contains(pair, "lit 16 3\nadd 1 1 16"))
+        expect_command(ctx, [checker, file, before], 0,
+            includes("validated optimized integer Core\nmatched expected Core"), exact(""))
+    }
+}
+
+// A reference graph can pin either the original alone or both programs.
+pub fn test_binding(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let before = format(ctx.mem, f"{ctx.tmp}/before")
+    let both = format(ctx.mem, f"{ctx.tmp}/both")
+    let file = proof(ctx)
+    jihoop(ctx, ["check", "--vc-core", before, EXAMPLE])
+    jihoop(ctx, ["check", "-O3", "--vc-core", both, EXAMPLE])
+    expect_command(ctx, [checker, file, both], 0, includes("matched expected Core"), exact(""))
+    // Adding an unused slot is harmless but changes the optimized bytes.
+    alter(ctx, file, "refund 2 1 4 1", "refund 2 1 5 1")
+    expect_command(ctx, [checker, file, before], 0, includes("matched expected Core"), exact(""))
+    expect_command(ctx, [checker, file, both], 1, exact(""), includes("differs from expected Core"))
+    alter(ctx, file, "ensures le lit 0 get 4", "ensures le lit 1 get 4")
+    expect_command(ctx, [checker, file, before], 1, exact(""), includes("differs from expected Core"))
+}
+
+// The fee also satisfies the postcondition. It can still differ from the balance.
+pub fn test_result(ctx: *Context) {
+    reject(ctx, REFUND, "refund 2 1 4 1\ncode\nreturn 1 1", "linear coefficient did not cancel")
+}
+
+// Arithmetic in the optimized body receives independent safety checks.
+pub fn test_overflow(ctx: *Context) {
+    reject(ctx, "lit 16 3", "lit 16 4", "linear sum is not negative")
+}
+
+// A discarded quotient cannot introduce a division trap.
+pub fn test_trap(ctx: *Context) {
+    reject(ctx, REFUND, "refund 2 1 4 3\ncode\nlit 2 0\ndiv 3 0 2\nreturn 0 1", "zero VC divisor")
+}
+
+// The new frame contains only inputs, never an old temporary.
+pub fn test_frame(ctx: *Context) {
+    reject(ctx, REFUND, "refund 2 1 4 1\ncode\nreturn 3 1", "uninitialized VC slot")
+}
+
+// Original and optimized branches must agree on their shared inputs.
+pub fn test_branch(ctx: *Context) {
+    reject(ctx, "try_charge 2 1 9 6\ncode\nlt 2 0 1",
+        "try_charge 2 1 9 6\ncode\nlt 2 1 0", "linear coefficient did not cancel")
+}
+
+// Match the function identity even if its arity has not changed.
+pub fn test_signature(ctx: *Context) {
+    reject(ctx, REFUND, "other 2 1 4 1\ncode\nreturn 0 1", "optimized VC signature mismatch")
+}
+
+// Even unreachable instructions need an acyclic call graph.
+pub fn test_recursion(ctx: *Context) {
+    reject(ctx, REFUND, "refund 2 1 4 2\ncode\nreturn 0 1\ncall 0 2 0 2", "VC value out of range")
+}
+
+// A return path cannot simply disappear.
+pub fn test_missing_return(ctx: *Context) {
+    reject(ctx, REFUND, "refund 2 1 4 1\ncode\nlabel", "VC control path falls off")
+}
+
+// A second guard could discard the input that distinguishes two implementations.
+pub fn test_extra_guard(ctx: *Context) {
+    reject(ctx, REFUND, "refund 2 1 4 1\nrequires eq get 0 get 1\ncode\nreturn 0 1",
+        "invalid or truncated VC certificate")
+}
+
+// Require both directions of equality, including a syntactically identical return.
+pub fn test_evidence(ctx: *Context) {
+    reject(ctx, "ovc 7 0 0 equivalence 1 0 1 1", "ovc 7 0 0 equivalence 0", "missing required VC refutation")
+}
+
+// The original postcondition is still checked before comparison.
+pub fn test_postcondition(ctx: *Context) {
+    reject(ctx, "ensures le lit 0 get 4", "ensures le lit 1 get 4", "linear sum is not negative")
+}
+
+// Compare every word of a fixed-size result after splitting copies.
+pub fn test_array(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/sort")
+    let checker = proof_checker(ctx)
+    jihoop(ctx, ["check", "-O3", "--vc-proof", file, "examples/verified_sort.jhp"])
+    expect_command(ctx, [checker, file], 0, includes("validated optimized integer Core"), exact(""))
+    alter(ctx, file, "copy 66 7 1", "copy 66 6 1")
+    expect_command(ctx, [checker, file], 1, exact(""), includes("linear coefficient did not cancel"))
+}
+
+// Reuse a pure call with a weak contract only when all its arguments agree.
+pub fn test_call(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/calls")
+    let source = format(ctx.mem, f"{ctx.tmp}/lib.jhp")
+    let checker = proof_checker(ctx)
+    write(ctx, source, `verified fn weak(x: i64) -> i64 ensures result == result {
+    if x < 0 { return 0 }
+    x
+}
+verified fn same(x: i64, y: i64) -> i64 ensures result == result { weak(x) }`)
+    jihoop(ctx, ["check", "--lib", "-O3", "--vc-proof", file, source])
+    expect_command(ctx, [checker, file], 0, includes("validated optimized integer Core"), exact(""))
+    alter(ctx, file, "call 0 3 0 1", "call 0 3 1 1")
+    expect_command(ctx, [checker, file], 1, exact(""), includes("incorrect VC obligation position"))
+}
+
+// Unsupported translations must fail explicitly, including library exports.
+pub fn test_limits(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/proof")
+    expect_command(ctx, [ctx.compiler, "check", "-O3", "--vc-proof", file, "examples/verified_loops.jhp"],
+        1, AnyOutput, includes("optimized VC needs a bounded loop"))
+    expect_command(ctx, [ctx.compiler, "check", "-O3", "--vc-proof", file, "examples/verified_lower_bound.jhp"],
+        1, AnyOutput, includes("unsupported optimized VC memory operation"))
+    expect_command(ctx, [ctx.compiler, "check", "-O3", "--vc-proof", file, "examples/verified_halves.jhp"],
+        1, AnyOutput, includes("optimized VC requires an earlier verified callee"))
+}

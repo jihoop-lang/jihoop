@@ -85,7 +85,10 @@ out/jproof out/after.jbv out/before.jbv
 ```
 
 The first replay checks the identities. The second checks their application
-to these programs. The matcher and backend remain ordinary compiler code.
+to these programs. A general proof of the matcher and backend remains
+outside this check. For signed arithmetic, use
+[`-O3 --vc-proof`](separation.md#compare-optimized-integer-core) to compare
+each returned word under the original function's precondition.
 
 ### Recursion
 
