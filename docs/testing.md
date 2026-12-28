@@ -116,6 +116,30 @@ the matches, the empty worker succeeds without fetching or compiling.
 It prints `0 passed, 0 failed` on a run and `[]` with `--json`. Unknown
 selectors and filters matching no cases anywhere still exit with status 2.
 
+### Combine shard reports
+
+Collect one report per worker, including empty workers. The merge command
+reads the files without loading a project or running tests. It writes a
+single version 1 report to standard output. To inspect failures from all
+workers in a checkout, use the combined report with `--failed-from`.
+
+```sh
+jihoop test --merge-reports part-1.json part-2.json > combined.json
+jihoop test --list --failed-from combined.json
+```
+
+Supply the files in any order. The result lists attempted cases in shard
+order, keeps their timings and adds the counts, including `not_run`. It
+preserves a shared cleanup failure if any worker reported one. Use reports
+from the same revision and selection. The command checks shard numbers,
+optimization levels, case IDs and counts. It cannot check the revision or
+the original filter. The combined file must fit the reader's 16 MiB and
+131,072 JSON value limits.
+
+A successful merge exits with status 0 even when a test failed. Keep the
+CI jobs' exit codes. Invalid input exits with status 2 and empty standard
+output. The second command also exits with status 2 if no tests failed.
+
 ## Check values and commands
 
 [std.testing](../lib/std/testing.jhp) provides `expect(condition)`,

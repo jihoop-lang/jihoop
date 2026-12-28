@@ -229,6 +229,11 @@ It returns the number of bytes appended, including the two quotes.
 Pass `null` for `b` to measure the result without writing it. Both
 encoders replace each malformed UTF-8 byte with `\ufffd`.
 
+Use `json.append_value(b, value)` for any decoded node, including an
+object or array. It returns the byte count and accepts a null buffer
+to measure the output. A missing node adds nothing. A JSON null adds
+the four bytes `null`. Pass unmodified nodes from the reader.
+
 The reader accepts up to 131,072 values, counting each container as one
 value. The root has depth 0 and the deepest value can have depth 64.
 Object names must contain no NUL bytes. Strings must use valid UTF-8.
