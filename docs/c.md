@@ -296,6 +296,10 @@ uses this API to emit declarations before the functions that use them.
 
 - The preprocessor supports includes, `#pragma once`, conditional directives,
   `#error`, object and function macros, `__VA_ARGS__`, `#` and `##`.
+  A [macro](../tests/c/macros.c) can paste `0x` and `2A` to make `0x2A`.
+  Numeric fragments keep their spelling through `cc -E` and stringification.
+  Write `0xE + 28` with a space before `+`. Otherwise the preprocessor reads
+  `0xE+28` as one token.
   Use `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__` and
   target macros such as `__aarch64__` and `__wasm32__`.
 - Plain `char` is unsigned. `short`, `int` and `long long` have 16, 32 and
