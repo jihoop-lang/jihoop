@@ -234,6 +234,8 @@ jihoop remove release
 | --- | --- |
 | `jihoop deps [list]` | Show direct aliases, source locations and Git pins without fetching. |
 | `jihoop deps --cache` | Compare the Git pins in the lock with cached checkouts, including transitive pins. |
+| `jihoop deps --tree` | Show the dependency tree, including nested paths and pinned Git commits. |
+| `jihoop deps --json` | Print the same graph as a versioned JSON object. |
 | `jihoop add NAME` | Expand a [catalog package](tools.md) to its Git URL and `main` branch and lock the commit. |
 | `jihoop add NAME path DIR` | Add a directory of source files. |
 | `jihoop add NAME git URL [tag TAG]` | Add and fetch a Git dependency. The other selectors above work too. |
@@ -247,6 +249,39 @@ For example, if you declared `math`, `jihoop path maht` can suggest
 `math`. Jihoop checks only direct aliases and skips ambiguous matches.
 Even `jihoop remove maht` stops without editing the project. For a catalog
 name, `jihoop add libmtah` suggests the full command `jihoop add libmath`.
+
+### Inspect the dependency graph offline
+
+Run `jihoop deps --tree` to find out which package brings in a dependency.
+In [examples/packages](../examples/packages/project.jhp) it prints
+
+```text
+answer "0.1.0"
+  math path "arithmetic"
+```
+
+Each line starts with the alias path from the root. For example,
+`panel/math` means `panel` declares `math`. Jihoop follows declarations
+in order, expanding each directory once. A line ending in `-> panel/math`
+shares that directory and its dependencies. Git lines show the requested
+selector and the full pinned commit.
+
+Use `jihoop deps --json` for scripts. Version 1 has a numeric `version`,
+a `root` package and a flat `dependencies` array in the same depth-first
+order. Each entry has a `key` (the alias path), `kind` (`path` or `git`)
+and `location` as declared. Git entries add `commit`, `selector` (`head`,
+`branch`, `tag` or `rev`) and, except for `head`, `reference`. The first
+visit includes `package`, with the same `name`, `version` and `entry` fields
+as `root`, or `null` for a plain directory. Later visits have a `shared`
+key pointing to the first visit. Follow that key to find the children.
+
+Both views check the entire graph like `jihoop fetch --locked --offline`.
+Every Git alias, including a shared path or an exact `rev`, needs a matching
+pin and a cached checkout. A project with only path dependencies needs
+no lock. Jihoop reads declarations without running Git or project code.
+It skips entry file checks and writes no files. If resolution fails or the
+output exceeds 16 MiB, it reports the error on standard error and exits
+with status 1, leaving standard output empty.
 
 ### Inspect the cache offline
 

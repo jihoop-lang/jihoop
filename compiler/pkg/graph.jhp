@@ -1,0 +1,129 @@
+// Read only the declarations and pins used by the package resolver. Keep
+// paths as written so the graph is independent of the checkout location.
+import "../../lib/std/internal/json.jhp" as graph_json
+
+struct GraphOutput {
+    buffer: *Buffer
+    next_pin: *Pin
+    json: bool
+    started: bool
+}
+
+fn check_graph_size(b: *Buffer) {
+    if b.len > SOURCE_LIMIT { fatal("dependency graph output exceeds 16 MiB") }
+}
+
+fn graph_package(b: *Buffer, p: *Package, json: bool) {
+    if p.source == null { append_string(b, "null"); return }
+    if !json {
+        append_string(b, p.name)
+        push(b, 32)
+        quote_string(b, p.version)
+        return
+    }
+    append_string(b, `{"name":`)
+    graph_json.quote(b, p.name)
+    append_string(b, `,"version":`)
+    graph_json.quote(b, p.version)
+    append_string(b, `,"entry":`)
+    graph_json.quote(b, p.entry)
+    push(b, '}')
+}
+
+fn graph_tree_line(b: *Buffer, depth: i64, key: *u8, d: *Dependency, commit: *u8, shared: *u8) {
+    var i = 0
+    while i < depth { append_string(b, "  "); i += 1 }
+    append_string(b, key)
+    write_dependency(b, d)
+    if d.git {
+        if d.selector[0] == 0 { append_string(b, " head") }
+        append_string(b, " commit ")
+        append_string(b, commit)
+    }
+    if shared != null {
+        append_string(b, " -> ")
+        append_string(b, shared)
+    } else if d.resolved.source != null {
+        append_string(b, " (")
+        graph_package(b, d.resolved, false)
+        push(b, ')')
+    }
+    push(b, 10)
+}
+
+fn graph_json_edge(b: *Buffer, key: *u8, d: *Dependency, commit: *u8, shared: *u8) {
+    append_string(b, `{"key":`)
+    graph_json.quote(b, key)
+    append_string(b, `,"kind":`)
+    graph_json.quote(b, if d.git { "git" } else { "path" })
+    append_string(b, `,"location":`)
+    graph_json.quote(b, d.location)
+    if d.git {
+        append_string(b, `,"selector":`)
+        graph_json.quote(b, project_git_selector(d))
+        if d.selector[0] != 0 {
+            append_string(b, `,"reference":`)
+            graph_json.quote(b, d.reference)
+        }
+        append_string(b, `,"commit":`)
+        graph_json.quote(b, commit)
+    }
+    if shared != null {
+        append_string(b, `,"shared":`)
+        graph_json.quote(b, shared)
+    } else {
+        append_string(b, `,"package":`)
+        graph_package(b, d.resolved, true)
+    }
+    push(b, '}')
+}
+
+// The resolver records the first key plus a trailing slash on each package.
+// Expand that edge only. Repeating a shared subtree at every path can turn
+// even a small graph of path dependencies into exponentially many rows.
+fn graph_edges(out: *GraphOutput, p: *Package, depth: i64) {
+    let b = out.buffer
+    var d = p.deps
+    while d != null {
+        let key = join(b.arena, p.prefix, d.name)
+        let first = d.resolved.prefix
+        let n = length(first) - 1
+        var shared: *u8 = null
+        if n != length(key) || !equal_bytes(first, key, n) { shared = substring(b.arena, first, n) }
+        var commit: *u8 = null
+        if d.git {
+            // Resolved pins follow traversal order, even when the lock was
+            // reordered. Skip pins copied for the children of shared edges.
+            let pin = find_pin(out.next_pin, key)
+            if pin == null { fatal(join(b.arena, "missing resolved pin for ", key)) }
+            commit = pin.commit
+            out.next_pin = pin.next
+        }
+        if out.json {
+            if out.started { push(b, ',') }
+            graph_json_edge(b, key, d, commit, shared)
+            out.started = true
+        } else { graph_tree_line(b, depth, key, d, commit, shared) }
+        check_graph_size(b)
+        if shared == null { graph_edges(out, d.resolved, depth + 1) }
+        d = d.next
+    }
+}
+
+fn dependency_graph(pr: *Project, json: bool) -> i64 {
+    // The same checks as fetch --locked --offline, before any output.
+    pr.locked = true
+    resolve_project(pr)
+    let b = buffer(pr.mem)
+    if json { append_string(b, `{"version":1,"root":`) }
+    graph_package(b, pr.root, json)
+    if json { append_string(b, `,"dependencies":[`) }
+    else { push(b, 10) }
+    check_graph_size(b)
+    var out = GraphOutput { buffer: b, next_pin: pr.pins, json, started: false }
+    graph_edges(&out, pr.root, 1)
+    if json { append_string(b, "]}\n") }
+    check_graph_size(b)
+    if !write_all(1, b.data, b.len) { fatal("cannot write dependency graph") }
+    return 0
+}
