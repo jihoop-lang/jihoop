@@ -9,6 +9,33 @@ Write `requires 0 <= n < 10` for `requires 0 <= n && n < 10`.
 Use `ensures 1 <= result <= 10` to bound the output. The same notation
 works in contracts over signed integers and unsigned words.
 
+## Verify a generic function
+
+Give every parameter a type. A contract may use an explicit `comptime`
+type parameter. Each call selects a body and a proof engine. The integer,
+finite and bit-vector checks below are independent.
+
+```jihoop run
+verified fn keep(comptime T: type, n: T) -> T
+    ensures result == n
+= n
+
+theorem kept(n: Int64) -> keep[Int64](n) == n by contract
+theorem keptBool(n: Bool) -> Path(Bool, keep[Bool](n), n) { certificate(keep[Bool])(n) }
+
+println(keep(42), keep(true), keep(9u8))
+```
+
+An unused template has no certificate. A call from ordinary code or a
+proof creates a checked instance. An unsupported signature or a failed
+precondition stops the build. In the logic, put the types and any named
+`comptime` callbacks in brackets, in declaration order. For example,
+`bv_model(keep[UInt8])` uses the eight-bit instance. A different callback
+selects a fresh body even if its type is unchanged.
+
+See [verified_specializations.jhp](../examples/verified_specializations.jhp)
+for a named callback and independent proofs in all three domains.
+
 ## Check the price of six tickets
 
 Tickets cost 7 each. A group can buy one to six. Can the total ever

@@ -151,8 +151,11 @@ the result. Explicit contracts and `verified fn` keep their usual rules.
 Calls must have a contract the verifier can use, including calls in
 `const` initializers and `comptime` expressions.
 
-Give functions concrete parameter types and write the result type for
-functions that return a value. A procedure such as `fn idle() {}` returns
+Give parameters explicit types and write the result type for functions
+that return a value. You can use a declared `comptime T: type` in those
+annotations. The checker verifies each concrete instance on first use.
+See [verified specializations](symbolic.md#verify-a-generic-function).
+A procedure such as `fn idle() {}` returns
 `()`. The supported signatures include signed words and fixed arrays of
 `i64`, unsigned words and finite types. Each proof engine checks its own
 domain. Use `--vc-proof` for signed programs that call a unit procedure

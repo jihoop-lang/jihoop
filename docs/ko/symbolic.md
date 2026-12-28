@@ -9,6 +9,33 @@
 `ensures 1 <= result <= 10`처럼 결과에도 범위를 지정할 수 있습니다.
 부호가 있는 정수와 없는 정수의 계약에서 같은 표기를 씁니다.
 
+## 제네릭 함수 검증하기
+
+매개변수마다 타입을 씁니다. `comptime`으로 타입 매개변수를 선언하면
+계약이 있는 함수에서도 쓸 수 있습니다. 다음 예제에서 부호 있는 정수,
+유한 타입, 비트 벡터에 대한 검증은 각각 독립적으로 이루어집니다.
+
+```jihoop run
+verified fn keep(comptime T: type, n: T) -> T
+    ensures result == n
+= n
+
+theorem kept(n: Int64) -> keep[Int64](n) == n by contract
+theorem keptBool(n: Bool) -> Path(Bool, keep[Bool](n), n) { certificate(keep[Bool])(n) }
+
+println(keep(42), keep(true), keep(9u8))
+```
+
+쓰지 않은 템플릿에는 증명서가 없습니다. 일반 코드나 증명에서 호출할 때
+구체화한 함수를 검증합니다. 시그니처를 지원하지 않거나 사전조건을
+증명할 수 없으면 빌드가 중단됩니다. 증명에서는 타입과 이름이 있는
+`comptime` 콜백을 선언 순서대로 대괄호 안에 씁니다.
+`bv_model(keep[UInt8])`은 8비트 인스턴스를 가리킵니다.
+타입이 같아도 콜백이 바뀌면 본문을 따로 검증합니다.
+
+[verified_specializations.jhp](../../examples/verified_specializations.jhp)에서
+콜백을 지정하는 방법과 세 가지 타입의 증명을 볼 수 있습니다.
+
 ## 여섯 장의 표 값 검증하기
 
 한 장에 7인 표를 한 번에 한 장에서 여섯 장까지 살 수 있습니다.
