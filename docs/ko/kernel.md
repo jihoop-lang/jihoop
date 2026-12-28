@@ -185,12 +185,23 @@ verified fn flip(x: bool) -> bool implements invert {
 
 [검증한 옵션 예제](../../examples/verified_option.jhp)는 `Option(Flags)`와
 `Result(Flags, Fault)`를 사용합니다. 먼저 `Flags`에서 `Flags`로 가는 임의의
-함수에 대해 `map_option`이 항등함수와 합성을 보존함을 증명합니다. 이어서 검증한
-`swap_flags`를 사용해 `map_flags`를 구현합니다. 증명서는 가능한 다섯 가지
-입력에서 구현과 명세가 일치함을 보여 줍니다. 실행 코드에서는
-`std.option.map(x, swap_flags)`의 결과와도 비교합니다. 증명서는
-`map_flags`와 여기에서 호출하는 검증 함수를 다룹니다. 제네릭 라이브러리
-함수는 일반 코드에서 실행합니다.
+함수에 대해 `map_option`이 항등함수와 합성을 보존함을 증명합니다. 이어서
+`map_flags`에서 `std.option`의 `x |> map(swap_flags)`를 호출합니다.
+컴파일러는 `None`을 포함한 다섯 입력에 대해 이 특수화를 검사합니다.
+`std.result.map_ok`에 두 필드를 맞바꾸는 인라인 콜백을 넘겨도
+오류 값이 보존됨을 확인합니다.
+
+유한 타입을 검증하는 함수에서 결과 타입을 명시한 일반 고차 함수 템플릿을
+부를 수 있습니다. 검사기는 별도의 인스턴스를 만들어 콜백을 검사하고 Core를
+실행해 모든 입력의 결과표를 구합니다. 일반 코드에서 이미 호출한 인스턴스는
+이 결과표에 쓰지 않습니다. 도달할 수 있는 각 호출 지점에서 대상 함수의
+사전조건이 성립해야 합니다.
+
+[콜백 예제](../../examples/finite_callbacks.jhp)는 레코드 하나와 선택적
+레코드 하나를 캡처합니다. 입력 조합 `3 × 4 × 5 = 60`개를 모두 검사해
+`None`과 `Some(None)`을 구별합니다. 캡처한 값도 명시적 매개변수와 함께
+입력 조합 65,536개 제한에 포함됩니다. 유한 콜백에는 주소를 캡처하거나
+부수 효과가 있는 연산을 쓸 수 없습니다.
 
 ```sh
 out/jihoop run examples/verified_option.jhp

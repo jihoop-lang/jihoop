@@ -1,0 +1,80 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cubical_fixtures.jhp" { replay_goals }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", source], 1, exact(""), includes(message))
+}
+
+// Model the record and the larger sum in the same order as the emitted
+// argument words. None and Some(None) remain distinct.
+pub fn test_captures(ctx: *Context) {
+    let file: str = "examples/finite_callbacks.jhp"
+    let checker = proof_checker(ctx)
+    let proof = format(ctx.mem, f"{ctx.tmp}/cube")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    jihoop(ctx, ["fmt", "--check", file])
+    for mode in ["-O0", "-O3"] { jihoop(ctx, ["run", mode, file]) }
+    for arch in ["x86_64-linux", "wasm32"] {
+        jihoop(ctx, ["check", "--target", arch, "--cubical-proof", proof, file])
+        jihoop(ctx, ["check", "--target", arch, "--cubical-goals", goals, file])
+        expect_command(ctx, [checker, proof, goals], 0, exact(`checked cubical theorems: 3
+matched expected cubical goals
+`), exact(""))
+    }
+}
+
+// Explicit logical applications and executable calls use the same types.
+pub fn test_types(ctx: *Context) {
+    let source: str = `import std.option { Some, None, Option }
+struct Flags { x: bool, y: bool }
+verified fn keep(comptime T: type, x: T) -> T ensures result == x = x
+theorem opt(x: Option(Bool)) -> keep[Option(Bool)](x) == x by decide
+theorem pair(x: Flags) -> keep[Flags](x) == x by decide
+theorem both(x: Option(Flags)) -> keep[Option(Flags)](x) == x { certificate(keep[Option(Flags)])(x) }
+let p = Flags { x: true, y: false }
+println(keep(Some(p)) == Some(p), keep(Some(false)) == Some(false), keep(p) == p)`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact("true true true\n"), exact(""))
+    replay_goals(ctx, source)
+}
+
+// Share neither unchecked bodies nor assumed equations across call sites.
+pub fn test_order(ctx: *Context) {
+    let header: str = `import std.option { Option, Some, None, map }
+fn toggle(b: bool) -> bool = !b
+`
+    let checked: str = `verified fn twice(x: Option(bool)) -> Option(bool)
+    ensures result == x = x |> map(toggle) |> map(toggle)
+`
+    let plain: str = `fn once(x: Option(bool)) -> Option(bool) = map(x, toggle)
+`
+    for bodies in [format(ctx.mem, f"{plain}{checked}"), format(ctx.mem, f"{checked}{plain}")] {
+        let code = format(ctx.mem, f"{header}{bodies}println(once(Some(true)) == Some(false), twice(Some(false)) == Some(false))")
+        expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", code], 0, exact("true true\n"), exact(""))
+    }
+    reject(ctx, format(ctx.mem, f"{header}{plain}verified fn bad(x: Option(bool)) -> Option(bool) ensures result == x = map(x, toggle)"),
+        "counterexample: bad(Some(false))")
+}
+
+// Guarded callbacks keep their original domains. Hidden captures are
+// quantified even if all visible calls happen to supply a good value.
+pub fn test_domain(ctx: *Context) {
+    reject(ctx, `import std.option { Option, Some, None, map }
+verified fn yes(x: bool) -> bool requires x ensures result == x = x
+verified fn apply(x: Option(bool)) -> Option(bool) ensures result == x = map(x, yes)`,
+        "precondition failed: yes(false)")
+    reject(ctx, `verified fn keep(x: bool, comptime test: fn(bool) -> bool) -> bool ensures result == x = test(x)
+fn run(flag: bool) -> bool = keep(true, fn b => flag)
+println(run(true))`, "counterexample: keep(true, false)")
+}
+
+// Never erase an effectful call or a hidden pointer by projecting the result.
+pub fn test_unsupported(ctx: *Context) {
+    reject(ctx, `import std.option { Option, Some, None, map }
+fn debug(x: bool) -> bool { println(x); x }
+verified fn hold(x: Option(bool)) -> Option(bool) ensures result == x = map(x, debug)`,
+        "unsupported operation in verified callback")
+    reject(ctx, `verified fn apply(x: bool, comptime f: fn(bool) -> bool) -> bool ensures true = f(x)
+var flag = false
+let p = &flag
+println(apply(true, fn b => *p))`, "a finite callback can only capture finite values")
+}

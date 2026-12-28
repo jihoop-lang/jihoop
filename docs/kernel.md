@@ -189,11 +189,22 @@ Builds also check unused implementations before optimization.
 The [verified option example](../examples/verified_option.jhp) uses
 `Option(Flags)` and `Result(Flags, Fault)`. First it proves the identity and
 composition laws for `map_option` with arbitrary functions on `Flags`.
-Then `map_flags` implements one instance using the verified function
-`swap_flags`. Its certificate compares the body with the specification
-on all five inputs. The executable also compares a call with
-`std.option.map(x, swap_flags)`. The certificate covers `map_flags` and
-its verified callee. The generic library function runs in ordinary code.
+Then `map_flags` calls `x |> map(swap_flags)` from `std.option`. The
+compiler checks this specialization on all five inputs, including
+`None`. It also checks `std.result.map_ok` with an inline callback
+that swaps the packed fields and leaves errors alone.
+
+A finite caller can use an ordinary higher-order template with a
+declared result type. The checker builds a separate instance, checks
+the callback and computes a complete table of results from its Core.
+An existing ordinary call cannot supply this table. All preconditions
+of called functions have to hold at each reachable call.
+
+[The callback example](../examples/finite_callbacks.jhp) captures a
+record and an optional record. It checks all `3 × 4 × 5 = 60` input
+combinations and distinguishes `None` from `Some(None)`. Capture values
+count toward the same 65,536 combinations as explicit parameters.
+Addresses and effectful operations cannot enter a finite callback.
 
 ```sh
 out/jihoop run examples/verified_option.jhp
