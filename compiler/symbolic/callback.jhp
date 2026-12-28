@@ -1,0 +1,125 @@
+// A specialized callback can receive private, read-only snapshots after
+// the ordinary arguments. Verify a body for every possible snapshot.
+// These extra words participate in the contract frame and in VC replay.
+fn snapshot_width(f: *Function) -> i64 {
+    if f.captures == null { return 0 }
+    f.captures.size
+}
+
+fn check_snapshots(c: *Compiler, f: *Function) {
+    if snapshot_width(f) == 0 { return }
+    let law = f.contract_item.contract.integer
+    if law == null || law.shape != 0 || law.transform != 0 {
+        error(f.name, "verified captures need a signed integer contract")
+    }
+    var p = f.captures.first
+    while p != null {
+        if p.source.ty != c.int_ty {
+            report(p.source.name, "verified callbacks can only capture i64 values: ", p.source.name.text)
+        }
+        p = p.next
+    }
+}
+
+// Only the statically chosen callback is eligible. Keep a declared
+// contract as a normal call so the caller must establish its guard.
+fn needs_callback_body(c: *Compiler, f: *Function) -> bool {
+    if f == null || f.contract_item != null || c.active == null || c.active.contract_item == null { return false }
+    var b = c.active.bound
+    while b != null {
+        if b.target == f { return true }
+        b = b.next
+    }
+    false
+}
+
+struct CallbackLabel {
+    original: *Ins
+    local: *Ins
+    next: *CallbackLabel
+}
+
+fn callback_label(site: *Token, first: *CallbackLabel, target: *Ins) -> *Ins {
+    var b = first
+    while b != null {
+        if b.original == target { return b.local }
+        b = b.next
+    }
+    error(site, "missing callback branch target")
+    null
+}
+
+fn callback_scalar(c: *Compiler, ty: *Ty) -> bool {
+    ty == c.int_ty || unsigned_width(ty) > 0 || logical_data(ty)
+}
+
+// Expand the actual typed body before verification. Relocate the inputs,
+// temporaries and branch labels together. Execution, verification and the
+// independent proof exporter all see these same instructions. Loops and
+// side effects need their own contracts.
+fn expand_callback(c: *Compiler, site: *Token, f: *Function, inputs: i64, count: i64) -> *Ins {
+    if f.lowering || f.start == null { error(site, "a recursive or external callback needs its own contract") }
+    if !callback_scalar(c, f.result) { error(site, "expected a scalar callback result in verified code") }
+    var p = f.args
+    while p != null {
+        if !callback_scalar(c, p.ty) { error(site, "expected a scalar callback argument in verified code") }
+        p = p.next
+    }
+    resolve_function(c, f)
+    let code = f.code
+    if code.unstructured || code.inputs != count { error(site, "expected a direct scalar callback") }
+    var labels: *CallbackLabel = null
+    var i = code.first
+    var steps = 0
+    while i != null {
+        steps += 1
+        if steps > 512 { error(site, "callback is too large to expand. Give it a contract") }
+        if i.kind == OP_LABEL {
+            if i.target != null { error(site, "a callback with a loop needs its own contract") }
+            let b = alloc_one(CallbackLabel, c.mem)
+            b.original = i
+            b.local = label(c)
+            b.local.token = i.token
+            b.next = labels
+            labels = b
+        }
+        i = i.next
+    }
+    let base = slots(c, code.slots)
+    copy_slots(c, base, inputs, count)
+    let result = slots(c, 1)
+    let done = label(c)
+    var early = false
+    i = code.first
+    while i != null {
+        let op = i.kind
+        if op == OP_RETURN {
+            if i.y != 1 { error(site, "expected one scalar return from the callback") }
+            emit(c, OP_COPY, result, base + i.x, 1).token = i.token
+            if i.next != null {
+                early = true
+                branch(c, OP_JUMP, 0, done)
+            }
+        } else if op == OP_LABEL {
+            add_ins(c, callback_label(site, labels, i))
+        } else if op == OP_JUMP || op == OP_FALSE {
+            let condition = if op == OP_FALSE { base + i.x } else { 0 }
+            branch(c, op, condition, callback_label(site, labels, i.target))
+            c.body.last.token = i.token
+        } else if op == OP_IMM || op == OP_COPY || (op >= OP_ADD && op <= OP_GE) ||
+            (op == OP_CALL && i.func != null && i.func.contract_item != null) {
+            let x = if op == OP_IMM { i.x } else { base + i.x }
+            let y = if op >= OP_ADD { base + i.y } else { i.y }
+            let item = emit(c, op, base + i.dst, x, y)
+            item.token = i.token
+            item.func = i.func
+        } else {
+            report(i.token, "unsupported operation in verified callback: ", opcode(op))
+        }
+        i = i.next
+    }
+    if early { add_ins(c, done) }
+    let copy = instruction(c, OP_COPY, slots(c, 1), result, 1)
+    copy.token = site
+    copy
+}

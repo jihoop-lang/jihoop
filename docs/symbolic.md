@@ -36,6 +36,40 @@ selects a fresh body even if its type is unchanged.
 See [verified_specializations.jhp](../examples/verified_specializations.jhp)
 for a named callback and independent proofs in all three domains.
 
+## Check a slice pipeline
+
+```jihoop run
+import std.slice { count }
+
+fn above(xs: []i64, limit: i64) -> i64
+    ensures 0 <= result <= xs.len
+{
+    xs |> count(fn x => x > limit)
+}
+
+println(above([2, 3, 3, 5], 2))
+```
+
+This prints `3`. For an unannotated template taking an immutable
+`[]i64` and a `comptime fn(i64) -> bool`, returning `i64`, a verified
+integer caller asks the checker to prove a length bound. For a simple
+scan it also tries to bound mutable accumulators by the visited prefix.
+A failing candidate stops the check. The name of the function carries no
+proof. Use `--explain` to inspect the bounds and `--vc-proof` to export
+the scan together with its caller.
+
+The checker expands a concrete scalar callback into the checked body.
+Branches and early returns keep their control flow. Every captured
+`i64` is a separate input and each call copies its current value. A
+callback with a declared contract keeps its own proof obligations and
+the caller must establish its preconditions. Undeclared effects, loops
+in expanded callbacks and captured addresses are rejected. Ordinary
+calls to `std.slice.count` still allow effectful callbacks.
+
+The proof establishes bounds. Identifying the elements counted takes
+additional properties. [The example](../examples/verified_count.jhp)
+also covers two captured limits, an empty slice and duplicate values.
+
 ## Check the price of six tickets
 
 Tickets cost 7 each. A group can buy one to six. Can the total ever
