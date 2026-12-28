@@ -60,6 +60,33 @@ runs on the same path as before. A result used later keeps its value.
 Negating a comparison can invert the comparison directly when no operand
 can change in between.
 
+### Replay word rewrites
+
+At `-O3`, a pair of adjacent operations such as `(x + y) - y`,
+`x - (x - y)`, `(x ^ y) ^ y` or `(x | y) & x` can become a single copy.
+The intermediate slot must have one definition. Even when the final
+value no longer uses `y`, obtaining it can still call a function or trap.
+An intervening write or truncation blocks this rewrite.
+
+The [word example](../examples/verified_rewrites.jhp) proves cancellation
+and absorption for all pairs of 64-bit words. It also transports a value
+whose type depends on the result of one implementation. Check the
+theorems and then compare the actual Core of all six functions with the
+[bit-vector checker](symbolic.md#check-an-optimized-word-program).
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --cubical-proof out/rules.jcube examples/verified_rewrites.jhp
+out/jihoop check --cubical-goals out/rules.jgoals examples/verified_rewrites.jhp
+out/jproof out/rules.jcube out/rules.jgoals
+out/jihoop check --bv-proof out/before.jbv examples/verified_rewrites.jhp
+out/jihoop check -O3 --bv-proof out/after.jbv examples/verified_rewrites.jhp
+out/jproof out/after.jbv out/before.jbv
+```
+
+The first replay checks the identities. The second checks their application
+to these programs. The matcher and backend remain ordinary compiler code.
+
 ### Recursion
 
 A [pure recurrence](../compiler/opt/recurrence.jhp) can use a sliding window
