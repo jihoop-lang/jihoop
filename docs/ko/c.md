@@ -106,6 +106,11 @@ out/jihoop check --lib out/arithmetic.jhp
 | `extern` 객체 | 같은 저장 공간을 공유합니다. 상수 객체에 대입하면 오류가 납니다. |
 | 함수 원형과 `static inline` 함수 | 타입이 있는 함수입니다. `printf`, `fprintf`, `snprintf`와 `sprintf`는 리터럴 서식 문자열을 넘겨 직접 호출하세요. |
 
+C 선언은 정수의 폭과 타입이 모두 일치해야 합니다. 예를 들어 리눅스에서
+`long`과 `long long`은 모두 `i64`로 보이지만, 함수 원형과 정의에 각각
+다르게 쓰면 오류가 납니다. `char`와 `unsigned char`도 C에서 서로 다른
+타입이며 Jihoop에서는 둘 다 `u8`로 보입니다.
+
 [bridge.h](../../tests/c/bridge.h)와 [bridge.jhp](../../tests/c/bridge.jhp)에서
 재귀 구조체, 공용체, 콜백과 배열 길이로 쓰는 정수 매크로를 함께 볼 수 있습니다.
 프로그램 어디에서도 C 헤더를 가져오지 않는 경우에는 Jihoop 진입 모듈에서
@@ -214,6 +219,37 @@ node scripts/wasi.cjs out/hello-c.wasm Jihoop
 `static` 이름은 파일마다 독립적입니다. C 파일만 빌드하면 프로젝트 매니페스트를
 읽지 않습니다.
 
+## 타입에 따라 식 고르기
+
+C11의 `_Generic`으로 호출할 함수를 고를 수 있습니다. 다음 코드를
+`scale.c`로 저장하고 `out/jihoop run scale.c`를 실행하면 `42 2.5`를
+출력하고 종료 코드 0을 반환합니다.
+
+```c
+#include <stdio.h>
+
+static int twice(int x) { return 2 * x; }
+static double twice_real(double x) { return 2.0 * x; }
+#define SCALE(x) _Generic((x), double: twice_real, default: twice)(x)
+
+int main(void) {
+    int n = 21;
+    printf("%d %.1f\n", SCALE(n++), SCALE(1.25));
+    return n == 22 ? 0 : 1;
+}
+```
+
+첫 번째 식은 타입만 확인하고 실행하지 않습니다. `n`은 `twice`의 인자를
+계산할 때 한 번만 증가합니다. 배열과 함수는 포인터로 변환됩니다.
+최상위 `const`는 제거하지만 포인터가 가리키는 타입의 한정자는 유지합니다.
+예를 들어 `const char text[]`는 `const char *`와 일치합니다. `short`
+변수는 `int`로 승격하지 않고 `short`로 판별합니다.
+
+각 항목에는 서로 다른 완전한 객체 타입을 쓰세요. `default`는 어느 위치에나
+한 번 쓸 수 있습니다. 컴파일러는 모든 식을 검사하고 선택한 식의 코드만
+생성합니다. [선택한 변수에 대입하거나 배열 크기를 확인하는
+예제](../../tests/c/generic.c)도 살펴보세요.
+
 ## 옵션과 프로젝트
 
 | 옵션 | 동작 |
@@ -300,6 +336,10 @@ Jihoop이 개입하지 않도록 신뢰할 수 있는 시스템 컴파일러와 
 
 - 전처리기는 헤더 포함, `#pragma once`, 조건부 지시문, `#error`,
   객체형·함수형 매크로, `__VA_ARGS__`, `#`와 `##`를 지원합니다.
+  [매크로](../../tests/c/macros.c)에서 `0x`와 `2A`를 붙여 `0x2A`를 만들 수
+  있습니다. `cc -E`나 문자열 변환에서는 숫자 조각의 원래 표기를 유지합니다.
+  `0xE + 28`을 쓸 때는 `+` 앞에 공백을 넣으세요. 공백이 없으면 전처리기가
+  `0xE+28`을 토큰 하나로 읽습니다.
   `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__`와
   `__aarch64__`, `__wasm32__` 같은 타깃 매크로를 쓸 수 있습니다.
 - 기본 `char`는 부호가 없습니다. `short`, `int`, `long long`은 각각 16, 32,
@@ -311,6 +351,11 @@ Jihoop이 개입하지 않도록 신뢰할 수 있는 시스템 컴파일러와 
   고정 배열, [지정 초기화](../../tests/c/initialize.c),
   [복합 리터럴](../../tests/c/compound.c), `goto`, `switch`, `sizeof`,
   `_Alignof`와 `_Static_assert`를 지원합니다.
+- [16진 부동소수점 상수](../../tests/c/hex_float.c)는 2의 거듭제곱을 씁니다.
+  예를 들어 `0x1.5p5`는 1.3125에 2⁵를 곱한 42입니다. 기본 타입은 `double`이고
+  끝에 `f`나 `F`를 붙이면 곧바로 `float` 정밀도로 반올림합니다. 두 타입 모두
+  비정규화 수를 포함해 가장 가까운 값으로 반올림하며, 정확히 중간이면
+  마지막 비트가 0인 값을 택합니다.
 - [런타임](../../lib/libjihoop/c.jhp)은 버퍼 없는 입출력, 메모리와 문자열 연산,
   ASCII 문자 분류, 정수 변환과 단언을 제공합니다. 정수 변환 범위를 넘으면
   경곗값을 반환하고 `errno`를 `ERANGE`로 설정합니다. 같은 프로세스의 번역

@@ -103,6 +103,11 @@ out/jihoop check --lib out/arithmetic.jhp
 | `extern` objects | Shared storage. A const object rejects assignments. |
 | Function prototypes and `static inline` functions | Typed functions. Use a direct call with a literal format for `printf`, `fprintf`, `snprintf` and `sprintf`. |
 
+C declarations must agree on the integer type as well as its width. For
+example, `long` and `long long` both map to `i64` on Linux, but a prototype
+using one and a definition using the other conflict. Likewise, `char` and
+`unsigned char` are separate C types that both map to `u8`.
+
 See [bridge.h](../tests/c/bridge.h) and [bridge.jhp](../tests/c/bridge.jhp)
 for a recursive record, union, callback and integer macro used as an array
 bound. When a program imports no C headers, its Jihoop entry module can
@@ -210,6 +215,37 @@ not need arguments. Falling off the end of `main` returns zero. Native
 Pass multiple `.c` files together. Each keeps its own macros and file-local
 `static` names. Pure C builds skip the project manifest.
 
+## Select an expression by type
+
+Use C11 `_Generic` to choose a function before calling it. Save this as
+`scale.c` and run `out/jihoop run scale.c`. It prints `42 2.5` and exits
+with status zero.
+
+```c
+#include <stdio.h>
+
+static int twice(int x) { return 2 * x; }
+static double twice_real(double x) { return 2.0 * x; }
+#define SCALE(x) _Generic((x), double: twice_real, default: twice)(x)
+
+int main(void) {
+    int n = 21;
+    printf("%d %.1f\n", SCALE(n++), SCALE(1.25));
+    return n == 22 ? 0 : 1;
+}
+```
+
+The controlling expression supplies a type without running. Only the
+argument to `twice` increments `n`. Arrays and functions decay to pointers.
+The match drops top-level `const` and keeps qualifiers on the pointee.
+For example, `const char text[]` matches `const char *`. A `short` variable
+matches `short` without promotion to `int`.
+
+Each association needs a distinct complete object type. A single
+`default` may appear anywhere. The compiler checks every expression and
+emits only the selected one. You can [assign through a selected variable
+or inspect a selected array's size](../tests/c/generic.c).
+
 ## Options and projects
 
 | Option | Effect |
@@ -296,6 +332,10 @@ uses this API to emit declarations before the functions that use them.
 
 - The preprocessor supports includes, `#pragma once`, conditional directives,
   `#error`, object and function macros, `__VA_ARGS__`, `#` and `##`.
+  A [macro](../tests/c/macros.c) can paste `0x` and `2A` to make `0x2A`.
+  Numeric fragments keep their spelling through `cc -E` and stringification.
+  Write `0xE + 28` with a space before `+`. Otherwise the preprocessor reads
+  `0xE+28` as one token.
   Use `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__` and
   target macros such as `__aarch64__` and `__wasm32__`.
 - Plain `char` is unsigned. `short`, `int` and `long long` have 16, 32 and
@@ -306,6 +346,10 @@ uses this API to emit declarations before the functions that use them.
   Fixed arrays, [designated initializers](../tests/c/initialize.c),
   [compound literals](../tests/c/compound.c), `goto`, `switch`, `sizeof`,
   `_Alignof` and `_Static_assert` are supported.
+- [Hexadecimal floating constants](../tests/c/hex_float.c) use a binary
+  exponent. For example, `0x1.5p5` means 1.3125 times 2⁵, or 42. Append
+  `f` or `F` to round directly to `float`. The default is `double`.
+  Both use round to nearest, ties to even, including for subnormals.
 - The [runtime](../lib/libjihoop/c.jhp) covers unbuffered I/O, memory and
   string operations, ASCII character classes, integer conversion and
   assertions. Integer conversions saturate and set `errno` to `ERANGE` on
