@@ -57,6 +57,7 @@ omit the argument to try the sample. The first command prints `Pat 54`.
 ```sh
 printf '[{"customer":"Pat","amount":49}]\n' | jihoop examples/script/invoices.jhp -
 printf 'product,quantity,price\nbook,3,200\npen,2,100\n' | jihoop examples/script/sales.jhp --top 1 --json -
+jihoop examples/script/sales.jhp --csv --top 1
 ```
 
 The [city averages example](../examples/script/averages.jhp) takes a file,
@@ -74,9 +75,13 @@ It accepts multiple CSV files with `product`, `quantity` and `price` columns.
 An initial UTF-8 BOM is allowed. Quote a product name containing a comma
 or newline and double any quotes inside. Syntax errors include the input
 name and record number, with the header counted as record 1.
-`--top` limits the rows displayed. The total includes every product.
+`--top` limits the rows displayed. The total in text and JSON includes
+every product. For input to another tool, `--csv` prints a `product,amount`
+header and the selected rows in descending order of sales. Amounts are
+integers. This format omits the total and cannot be combined with `--json`.
 If an order amount, product total or grand total exceeds the signed
 64-bit range, the script stops before printing any prices.
+
 The [JSON Lines example](../examples/script/jsonl.jhp) reads one record per
 line and sends diagnostics to standard error, so another command can read
 the JSON result from standard output. It skips negative quantities and
