@@ -30,7 +30,9 @@ fn failure_status(status: *u8) -> bool {
         equal(status, test_status_name(TestSetupError)) || equal(status, test_status_name(TestCleanupError))
 }
 
-fn mark_previous_failures(a: *Arena, first: *TestGroup, doc: *test_json.Value) -> *u8 {
+// A retry matches failed IDs against today's catalog. A merge checks the
+// shard instead and can run on a machine without a source checkout.
+fn validate_test_report(a: *Arena, doc: *test_json.Value, first: *TestGroup, shard: *TestSelection) -> *u8 {
     if test_json.integer(report_field(doc, "version")) != 1 { return "expected a version 1 test report" }
     let cases = report_field(doc, "cases")
     if cases == null || cases.kind != test_json.ARRAY { return "expected a cases array" }
@@ -53,13 +55,16 @@ fn mark_previous_failures(a: *Arena, first: *TestGroup, doc: *test_json.Value) -
         let status = test_json.text(report_field(row, "status"))
         if !report_id(a, id) { return "expected an exact GROUP/CASE ID" }
         if !test_map.put(seen, id, true) { return join(a, "duplicate test ID ", id) }
+        if shard != null && !in_test_shard(shard, id) { return join(a, "test ID belongs to another shard: ", id) }
         if status == null { return join(a, "missing or invalid status for ", id) }
         if equal(status, test_status_name(TestPassed)) { passed += 1 }
         else {
             if !failure_status(status) { return join(a, "unknown status for ", id) }
-            let test = test_value_or(test_map.get(catalog, id), null)
-            if test == null { return join(a, "failed test no longer in the catalog: ", id) }
-            test.failed_before = true
+            if first != null {
+                let test = test_value_or(test_map.get(catalog, id), null)
+                if test == null { return join(a, "failed test no longer in the catalog: ", id) }
+                test.failed_before = true
+            }
             failed += 1
         }
         row = row.next
@@ -69,25 +74,37 @@ fn mark_previous_failures(a: *Arena, first: *TestGroup, doc: *test_json.Value) -
     null
 }
 
-fn previous_failures(first: *TestGroup, path: *u8) -> bool {
-    let a = arena()
-    let raw = binary_file.read(a, path, 16 * 1024 * 1024)
+const TEST_REPORT_LIMIT = 16 * 1024 * 1024
+
+fn invalid_test_report(path: *u8, problem: *u8, issue: *test_json.JsonError) {
+    put(2, "jihoop: invalid test report "); put(2, path)
+    if issue != null {
+        put(2, ":"); put_int(2, issue.line); put(2, ":"); put_int(2, issue.column)
+    }
+    put(2, ": "); put(2, problem); put(2, "\n")
+}
+
+fn read_test_report(a: *Arena, path: *u8) -> *test_json.Value {
+    let raw = binary_file.read(a, path, TEST_REPORT_LIMIT)
     if raw == null {
         put(2, "jihoop: cannot read test report (limit 16 MiB): ")
         put(2, path); put(2, "\n")
-        release(a)
-        return false
+        return null
     }
     var issue = zeroed(test_json.JsonError)
     let doc = test_json.parse_with_error(a, raw.data, raw.len, &issue)
-    let problem = if doc == null { issue.message } else { mark_previous_failures(a, first, doc) }
-    let ok = problem == null
-    if !ok {
-        put(2, "jihoop: invalid test report "); put(2, path)
-        if doc == null {
-            put(2, ":"); put_int(2, issue.line); put(2, ":"); put_int(2, issue.column)
-        }
-        put(2, ": "); put(2, problem); put(2, "\n")
+    if doc == null { invalid_test_report(path, issue.message, &issue) }
+    doc
+}
+
+fn previous_failures(first: *TestGroup, path: *u8) -> bool {
+    let a = arena()
+    let doc = read_test_report(a, path)
+    var ok = false
+    if doc != null {
+        let problem = validate_test_report(a, doc, first, null)
+        ok = problem == null
+        if !ok { invalid_test_report(path, problem, null) }
     }
     release(a)
     ok

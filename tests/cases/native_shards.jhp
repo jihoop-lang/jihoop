@@ -1,6 +1,7 @@
 import "../../testing/fixtures.jhp" *
 import std.build { mkdir }
 import std.json
+import std.text { repeat, replace }
 
 // Partition the exact IDs once, keeping declaration order and optional groups opt-in.
 pub fn test_catalog(ctx: *Context) {
@@ -108,4 +109,101 @@ pub fn test_usage(ctx: *Context) {
         2, exact(""), includes("--shard INDEX/TOTAL"))
     expect_command(ctx, [ctx.compiler, "help", "test"], 0, includes("--shard 1/3"), exact(""))
     expect_command(ctx, [ctx.compiler, "help", "--ko", "test"], 0, includes("--shard 1/3"), exact(""))
+}
+
+// Combine real reports in shard order and retry only the attempted failures.
+pub fn test_merge(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", `pub fn test_one() {}
+pub fn test_a() = false
+pub fn test_retry_me() {}
+pub fn test_한글() {}
+`)
+    for i in 1..4 {
+        let part = format(ctx.mem, f"part {i}.json")
+        expect_command(ctx, [ctx.compiler, "test", "--offline", ctx.opt, "--shard", format(ctx.mem, f"{i}/3"),
+                "--fail-fast", "--report-json", part],
+            if i == 1 { 1 } else { 0 }, AnyOutput, AnyOutput)
+    }
+    let cmd = [ctx.compiler, "test", "--merge-reports", "part 3.json", "part 1.json", "part 2.json"]
+    let result = output(ctx, cmd)
+    expect_equal(result.code, 0)
+    expect_equal(result.stderr, "")
+    let report = json.decode(ctx.mem, result.stdout)
+    expect_equal(json.integer(json.field(report, "passed")), 2)
+    expect_equal(json.integer(json.field(report, "failed")), 1)
+    expect_equal(json.integer(json.field(report, "not_run")), 1)
+    expect(json.field(report, "shard") == null)
+    let cases = json.field(report, "cases")
+    expect_equal(json.get(json.at(cases, 0), "id"), "main/a")
+    expect_equal(json.get(json.at(cases, 1), "id"), "main/한글")
+    expect_equal(json.get(json.at(cases, 2), "id"), "main/one")
+    expect(json.at(cases, 3) == null)
+    expect_command(ctx, [ctx.compiler, "test", "--merge-reports", "part 1.json", "part 2.json", "part 3.json"],
+        0, exact(result.stdout), exact(""))
+    write(ctx, "merged.json", result.stdout)
+    replace_file(ctx, "tests/main.jhp", "pub fn test_a() {}\npub fn test_retry_me() = false")
+    expect_command(ctx, [ctx.compiler, "test", "--offline", "--failed-from", "merged.json"],
+        0, exact("RUN   main/a\nPASS  main/a\n1 passed, 0 failed\n"), exact(""))
+}
+
+// An empty worker needs no checkout. Keep cleanup state, exact numbers and escaped data.
+pub fn test_merge_empty(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    set_env(ctx, "JIHOOP_LIB", "unavailable")
+    let empty = `{"version":1,"optimization":"-O3","shard":{"index":1,"total":2},"cases":[],"passed":0,"failed":0}`
+    write(ctx, "empty.json", empty)
+    write(ctx, "other.json", `{"version":1,"optimization":"-O3","shard":{"index":2,"total":2},
+"cases":[{"id":"main/one","description":"가\u0000나","status":"timeout","duration_ns":5000000000}],
+"passed":0,"failed":1,"cleanup_failed":true}`)
+    expect_command(ctx, [ctx.compiler, "test", "--merge-reports", "empty.json", "other.json"],
+        0, exact(`{"version":1,"optimization":"-O3","cases":[{"id":"main/one","description":"가\u0000나","status":"timeout","duration_ns":5000000000}],"passed":0,"failed":1,"cleanup_failed":true}
+`), exact(""))
+    replace_file(ctx, "other.json", replace(ctx.mem, empty, `"index":1`, `"index":2`))
+    expect_command(ctx, [ctx.compiler, "test", "--merge-reports", "empty.json", "other.json"],
+        0, exact(`{"version":1,"optimization":"-O3","cases":[],"passed":0,"failed":0}
+`), exact(""))
+}
+
+// Reject missing workers, duplicates, mismatched settings and misplaced IDs before writing.
+pub fn test_merge_invalid(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let empty = `{"version":1,"optimization":"-O0","shard":{"index":1,"total":2},"cases":[],"passed":0,"failed":0}`
+    let second = replace(ctx.mem, empty, `"index":1`, `"index":2`)
+    write(ctx, "one.json", empty)
+    let cmd = [ctx.compiler, "test", "--merge-reports", "one.json", "two.json"]
+    expect_command(ctx, [ctx.compiler, "test", "--merge-reports"], 2, exact(""), includes("usage: jihoop test"))
+    expect_command(ctx, [ctx.compiler, "test", "--merge-reports", "one.json", "--all"],
+        2, exact(""), includes("usage: jihoop test"))
+    expect_command(ctx, [ctx.compiler, "test", "--merge-reports", "one.json"],
+        2, exact(""), includes("one report per shard"))
+    expect_command(ctx, cmd, 2, exact(""), includes("cannot read test report"))
+    write(ctx, "two.json", empty)
+    expect_command(ctx, cmd, 2, exact(""), includes("duplicate shard index"))
+    replace_file(ctx, "two.json", replace(ctx.mem, second, "-O0", "-O3"))
+    expect_command(ctx, cmd, 2, exact(""), includes("different optimization levels"))
+    replace_file(ctx, "two.json", replace(ctx.mem, second, "[]", `[{"id":"main/a","status":"passed"}]`))
+    expect_command(ctx, cmd, 2, exact(""), includes("belongs to another shard"))
+    replace_file(ctx, "two.json", replace(ctx.mem, second, `"passed":0`, `"passed":1`))
+    expect_command(ctx, cmd, 2, exact(""), includes("case counts do not match"))
+    replace_file(ctx, "two.json", replace(ctx.mem, second, `"failed":0`, `"failed":0,"not_run":-1`))
+    expect_command(ctx, cmd, 2, exact(""), includes("invalid not_run"))
+    replace_file(ctx, "two.json", replace(ctx.mem, second, `"failed":0`, `"failed":0,"cleanup_failed":1`))
+    expect_command(ctx, cmd, 2, exact(""), includes("invalid cleanup_failed"))
+    replace_file(ctx, "two.json", replace(ctx.mem, second, `"index":2`, `"index":2,"\u0069ndex":2`))
+    expect_command(ctx, cmd, 2, exact(""), includes("expected a valid shard index"))
+}
+
+// Two individually readable reports can exceed the JSON node budget together.
+pub fn test_merge_limit(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let items = repeat(ctx.mem, "0,", 66000)
+    let first = format(ctx.mem, `{"version":1,"optimization":"-O0","shard":{"index":1,"total":2},
+"cases":[{"id":"main/a","status":"passed","values":[`, items, `0]}],"passed":1,"failed":0}`)
+    let other = replace(ctx.mem, replace(ctx.mem, first, `"index":1`, `"index":2`), "main/a", "main/one")
+    write(ctx, "one", first)
+    write(ctx, "two", other)
+    expect_command(ctx, [ctx.compiler, "test", "--merge-reports", "one", "two"],
+        2, exact(""), includes("merged test report exceeds reader limits"))
 }

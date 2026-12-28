@@ -1,0 +1,101 @@
+// Keep the encoded case arrays in shard order. Release each parsed
+// document before opening the next, including any extra metadata.
+struct TestMerge {
+    mem: *Arena
+    parts: *Buffer
+    total: i64
+    bytes: i64
+    optimization: *u8
+    counts: TestCounts
+    cleanup_failed: bool
+}
+
+fn add_test_shard(a: *Arena, m: *TestMerge, doc: *test_json.Value) -> *u8 {
+    let shard = report_field(doc, "shard")
+    var opts = zeroed(TestSelection)
+    opts.shard_index = test_json.integer(report_field(shard, "index"))
+    opts.shard_total = test_json.integer(report_field(shard, "total"))
+    if opts.shard_index < 1 || opts.shard_index > opts.shard_total { return "expected a valid shard index" }
+    if opts.shard_total != m.total { return "provide one report per shard" }
+    let part = m.parts + (opts.shard_index - 1)
+    if part.data != null { return "duplicate shard index" }
+    let opt = test_json.text(report_field(doc, "optimization"))
+    if opt == null || (!equal(opt, "-O0") && !equal(opt, "-O3")) { return "expected -O0 or -O3" }
+    if m.optimization != null && !equal(m.optimization, opt) { return "different optimization levels" }
+    m.optimization = if equal(opt, "-O3") { "-O3" } else { "-O0" }
+
+    // Distinct shards cannot overlap once every ID is known to belong
+    // to its reported shard. The shared validator checks each part too.
+    let issue = validate_test_report(a, doc, null, &opts)
+    if issue != null { return issue }
+    m.counts.passed += test_json.integer(report_field(doc, "passed"))
+    m.counts.failed += test_json.integer(report_field(doc, "failed"))
+    if test_json.field(doc, "not_run") != null {
+        let count = test_json.integer(report_field(doc, "not_run"))
+        if count < 0 || count > 2147483647 - m.counts.not_run { return "invalid not_run count" }
+        m.counts.not_run += count
+    }
+    if test_json.field(doc, "cleanup_failed") != null {
+        let flag = report_field(doc, "cleanup_failed")
+        if flag == null || flag.kind != test_json.BOOLEAN { return "invalid cleanup_failed flag" }
+        if flag.data[0] == 't' { m.cleanup_failed = true }
+    }
+    let cases = report_field(doc, "cases")
+    let size = test_json.append_value(null, cases)
+    if size - 2 > TEST_REPORT_LIMIT - m.bytes { return "merged test report exceeds 16 MiB" }
+    part.arena = m.mem
+    part.data = alloc(m.mem, size)
+    part.cap = size
+    test_json.append_value(part, cases);
+    m.bytes += size - 2
+    null
+}
+
+fn merge_test_reports(a: *Arena, total: i64, paths: **u8) -> i64 {
+    if total == 0 { return native_test_usage(2, false) }
+    var i = 0
+    while i < total {
+        if paths[i][0] == 0 || paths[i][0] == '-' { return native_test_usage(2, false) }
+        i += 1
+    }
+    var m = zeroed(TestMerge)
+    m.mem = a
+    m.parts = alloc_array(Buffer, a, total)
+    m.total = total
+    let scratch = arena()
+    i = 0
+    while i < total {
+        let doc = read_test_report(scratch, paths[i])
+        if doc == null { release(scratch); return 2 }
+        let problem = add_test_shard(scratch, &m, doc)
+        if problem != null {
+            invalid_test_report(paths[i], problem, null)
+            release(scratch)
+            return 2
+        }
+        reset_arena(scratch)
+        i += 1
+    }
+
+    let b = test_report_header(a, equal(m.optimization, "-O3"), 0, 0)
+    reserve(b, m.bytes + total + 128)
+    var comma = false
+    i = 0
+    while i < total {
+        let part = m.parts + i
+        if part.len > 2 {
+            if comma { push(b, ',') }
+            append(b, part.data + 1, part.len - 2)
+            comma = true
+        }
+        i += 1
+    }
+    test_report_totals(b, &m.counts, !m.cleanup_failed)
+    // A combined document must still fit the retry reader's byte and
+    // JSON node limits. Emit nothing until the entire set is valid.
+    let ok = b.len <= TEST_REPORT_LIMIT && test_json.parse(scratch, b.data, b.len) != null
+    release(scratch)
+    if !ok { put(2, "jihoop: merged test report exceeds reader limits\n"); return 2 }
+    if !write_all(1, b.data, b.len) { fatal("cannot write merged test report") }
+    0
+}
