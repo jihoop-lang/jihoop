@@ -37,9 +37,9 @@ struct Capture {
 struct Captures {
     first: *Capture
     size: i64
-    // Zero for a specialized callback. A closure reserves its whole
+    // Null for a specialized callback. A closure reserves its whole
     // environment in the function's inputs before lowering its body.
-    capacity: i64
+    closure: *Ty
 }
 
 fn find_capture(env: *Captures, source: *Local) -> *Capture {
@@ -83,16 +83,17 @@ fn captured_local(c: *Compiler, site: *Token, owner: *Body, source: *Local) -> *
     if saved != null { return &saved.local }
     if body.enclosing == null { error(site, "missing callback argument") }
     let item = add_capture(c, f.captures, owner, source)
-    if f.captures.capacity > 0 {
+    if f.captures.closure != null {
+        let capacity = closure_words(f.captures.closure)
         // A copied value may outlive this call. Check its complete layout
         // so a record, sum or array cannot hide a borrowed address.
         if source.ty.has_address && source.ty.kind != TY_CLOSURE && source.ty.kind != TY_FN {
             report(site, "a runtime closure cannot copy a borrowed address. Pass it as an argument: ", source.name.text)
         }
-        if f.captures.size > f.captures.capacity {
+        if f.captures.size > capacity {
             report(site, "closure capture exceeds its capacity. Increase the word count in fn[N] for ", source.name.text)
         }
-        item.local.slot = body.inputs - f.captures.capacity + item.offset
+        item.local.slot = body.inputs - capacity + item.offset
         return &item.local
     }
     let width = words(source.ty)
@@ -143,7 +144,14 @@ fn pass_captures(c: *Compiler, site: *Token, env: *Captures, base: i64) {
     var p = env.first
     while p != null {
         let source = captured_local(c, site, p.owner, p.source)
-        copy_slots(c, base + p.offset, source.slot, words(source.ty))
+        let width = words(source.ty)
+        if env.closure == null { copy_slots(c, base + p.offset, source.slot, width) }
+        else if width > 0 {
+            // Keep the capture boundary visible to the lifetime pass.
+            let save = emit(c, OP_COPY, base + p.offset, source.slot, width)
+            save.signature = env.closure
+            save.token = site
+        }
         p = p.next
     }
 }
@@ -154,7 +162,8 @@ fn runtime_lambda(c: *Compiler, signature: *Ty, types: *TypeBinding,
     let f = lambda_function(c, signature, types, false, callee, destination)
     let env = f.captures
     if env == null { return function_address(c, f, false, site) }
-    let ty = callable_signature(c, f.args, f.result, false, env.capacity, site)
+    let capacity = closure_words(env.closure)
+    let ty = callable_signature(c, f.args, f.result, false, capacity, site)
     let dst = slots(c, words(ty))
     let code = emit(c, OP_FUNCTION, dst, 0, 0)
     code.func = f
@@ -162,7 +171,7 @@ fn runtime_lambda(c: *Compiler, signature: *Ty, types: *TypeBinding,
     code.signature = ty
     pass_captures(c, site, env, dst + 1)
     var i = env.size
-    while i < env.capacity {
+    while i < capacity {
         emit(c, OP_IMM, dst + 1 + i, 0, 0)
         i += 1
     }
@@ -186,7 +195,7 @@ fn lambda_function(c: *Compiler, signature: *Ty, types: *TypeBinding, direct: bo
     if direct { f.captures = alloc_one(Captures, c.mem) }
     if signature != null && signature.kind == TY_CLOSURE {
         f.captures = alloc_one(Captures, c.mem)
-        f.captures.capacity = closure_words(signature)
+        f.captures.closure = signature
     }
     if c.active != null {
         f.bound = c.active.bound

@@ -626,6 +626,8 @@ closure to a second function that applies it to an array.
   capture another closure or a plain Jihoop function pointer. Pass
   pointers, slices, `str` and aggregates containing addresses as explicit
   arguments to avoid keeping a reference to storage that may expire.
+  The compiler also rejects known addresses cast to integers. Observe
+  the usual [raw memory rules](safety.md#know-what-was-proved).
 - `fn[N]` occupies `8 * (N + 1)` bytes, including the code address.
   Unused words are zero. It needs no heap allocation. The capacity is
   part of the type, so both branches can reserve the larger amount.
