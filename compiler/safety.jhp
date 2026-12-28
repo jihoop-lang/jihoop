@@ -208,6 +208,7 @@ fn life_use(site: *Token, v: *LifeWord) {
 fn life_pointer_at(ty: *Ty, offset: i64) -> bool {
     if !ty.has_address || offset < 0 || offset >= ty.size { return false }
     if ty.kind == TY_PTR || slice_kind(ty) { return offset == 0 }
+    if ty.kind == TY_BORROWED { return offset >= 8 && offset % 8 == 0 }
     if callable_type(ty) { return false }
     if ty.kind == TY_ARRAY { return life_pointer_at(ty.base, offset % ty.base.size) }
     if ty.by_offset != null {
@@ -278,11 +279,14 @@ fn life_clear(s: *LifeScan, first: i64, count: i64) {
 // A cast to i64 can hide a pointer from the capture type check while
 // leaving its provenance intact in Core. Check every saved word, including
 // aliases packed into an aggregate and effectful function pointers.
-fn life_capture(s: *LifeScan, i: *Ins) {
+fn life_closure_words(s: *LifeScan, i: *Ins) {
     var n = 0
     while n < i.y * 8 {
         let word = s.state.words[life_at(s, i.x, n)]
-        if life_address(word) { error(i.token, "a runtime closure cannot capture an address cast to an integer") }
+        if life_address(word) {
+            if i.kind == OP_RETURN { error(i.token, "a runtime closure cannot return an address cast to an integer") }
+            error(i.token, "a runtime closure cannot capture an address cast to an integer")
+        }
         life_check_callback(i.token, word)
         n += s.compiler.pointer_bytes
     }
@@ -313,6 +317,8 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
             if condition >= 0 { life_set_word(s, condition, life_number(s, 1)) }
             if !life_branch(s, flag, true) { return }
         } else if k == OP_RETURN {
+            let env = s.body.func.captures
+            if env != null && env.closure != null { life_closure_words(s, i) }
             life_return(s, i)
             return
         } else if k == OP_CALL || k == OP_INVOKE {
@@ -328,7 +334,7 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
             v.function = i.func
             life_set_word(s, i.dst, v)
         } else if k == OP_COPY {
-            if i.signature != null { life_capture(s, i) }
+            if i.signature != null { life_closure_words(s, i) }
             life_copy_words(s, i.dst, i.x, i.y)
             if i.memory != null && slice_kind(i.memory) {
                 let ptr = slots[i.dst]
@@ -342,6 +348,7 @@ fn life_instructions(s: *LifeScan, start: *Ins) {
                 life_copy_words(s, s.body.slots + i.dst, s.body.slots + i.x, i.y)
             }
         } else if k == OP_ADDR {
+            if i.signature != null { life_closure_words(s, i) }
             let ref = life_word(s, LIFE_LOCAL, i.x)
             ref.extent = if i.memory == null { i.y * 8 } else { i.memory.size }
             life_set_word(s, i.dst, ref)
@@ -432,11 +439,12 @@ fn life_summary(c: *Compiler, graph: *Arena, mem: *Arena, f: *Function, depth: i
     // A take operation can move a guarded handle out of a slot without
     // allocating or releasing anything itself.
     var precise = life_owner_type(c, f.result)
+    if f.captures != null && f.captures.closure != null { relevant = true; precise = true }
     var allocated = false
     var i = body.first
     while i != null {
         if i.kind == OP_LOAD || i.kind == OP_STORE || never_returns(i) { relevant = true }
-        if i.kind == OP_COPY && i.signature != null { relevant = true; precise = true }
+        if (i.kind == OP_COPY || i.kind == OP_ADDR) && i.signature != null { relevant = true; precise = true }
         if (i.kind == OP_CALL || i.kind == OP_FUNCTION) && i.func != null && i.func.code != null {
             let callee = i.func
             life_summary(c, graph, mem, callee, depth + 1)

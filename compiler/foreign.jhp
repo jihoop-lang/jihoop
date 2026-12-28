@@ -1,14 +1,42 @@
 // Function addresses are structurally typed. A Jihoop function passes
 // whole words. A cfn follows the target system's calling convention.
 fn function_pointer_type(ty: *Ty) -> bool { return ty.kind == TY_FN || ty.kind == TY_CFN }
-fn lambda_type(ty: *Ty) -> bool { return ty.kind == TY_FN || ty.kind == TY_CLOSURE }
-fn callable_type(ty: *Ty) -> bool { return function_pointer_type(ty) || ty.kind == TY_CLOSURE }
+fn closure_type(ty: *Ty) -> bool { return ty.kind == TY_CLOSURE || ty.kind == TY_BORROWED }
+fn lambda_type(ty: *Ty) -> bool { return ty.kind == TY_FN || closure_type(ty) }
+fn callable_type(ty: *Ty) -> bool { return function_pointer_type(ty) || closure_type(ty) }
 
 // The first word selects the code. Its private ABI takes the remaining
 // words after all explicit arguments, including unused padding.
 fn closure_words(ty: *Ty) -> i64 {
-    if ty.kind == TY_CLOSURE { return words(ty) - 1 }
+    if closure_type(ty) { return words(ty) - 1 }
     0
+}
+
+fn self_contained_value(ty: *Ty) -> bool {
+    !ty.has_address || ty.kind == TY_CLOSURE || ty.kind == TY_FN
+}
+
+// An indirect call has no known input-to-output lifetime relation. Read
+// plain data through a pointer or slice, but exclude an indirect return
+// or out parameter that could carry the address of a caller's local.
+// Check concrete layouts after generic substitution and forward references.
+fn check_closure_interface(c: *Compiler, ty: *Ty, site: *Token) {
+    layout(c, ty.base, site, 0)
+    if !self_contained_value(ty.base) {
+        error(site, "a runtime closure cannot return a pointer, view or aggregate containing addresses")
+    }
+    var p = ty.fields
+    while p != null {
+        let input = p.ty
+        layout(c, input, site, 0)
+        if input.kind == TY_PTR || slice_kind(input) {
+            layout(c, input.base, site, 0)
+            if input.base.has_address { error(site, "a closure parameter cannot point to data containing addresses") }
+        } else if !self_contained_value(input) {
+            error(site, "a closure parameter cannot contain borrowed addresses. Pass a pointer or slice of plain data")
+        }
+        p = p.next
+    }
 }
 
 fn c_argument(ty: *Ty) -> bool {
@@ -28,11 +56,11 @@ fn same_parameters(first: *Field, second: *Field) -> bool {
 }
 
 fn callable(c: *Compiler, params: *Field, result: *Ty, external: bool, site: *Token) -> *Ty {
-    callable_signature(c, params, result, external, 0, site)
+    callable_signature(c, params, result, if external { TY_CFN } else { TY_FN }, 0, site)
 }
 
-fn callable_signature(c: *Compiler, params: *Field, result: *Ty, external: bool, capacity: i64, site: *Token) -> *Ty {
-    let kind = if external { TY_CFN } else if capacity > 0 { TY_CLOSURE } else { TY_FN }
+fn callable_signature(c: *Compiler, params: *Field, result: *Ty, kind: i64, capacity: i64, site: *Token) -> *Ty {
+    let external = kind == TY_CFN
     if external && c.target == WASM32 { error(site, "C calls require a native target") }
     if external && result != c.unit && !c_argument(result) {
         error(site, "C result must be a scalar or pointer")
@@ -47,6 +75,7 @@ fn callable_signature(c: *Compiler, params: *Field, result: *Ty, external: bool,
     append_string(name, "fn")
     if capacity > 0 {
         push(name, '[')
+        if kind == TY_BORROWED { push(name, '&') }
         append_int(name, capacity)
         push(name, ']')
     }
@@ -144,9 +173,18 @@ fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
     return abi
 }
 
+fn require_callback_target(f: *Function, site: *Token) {
+    if f.c_format != null { error(site, "variadic C functions require a direct call") }
+    var p = f.args
+    while p != null {
+        if p.ty.kind == TY_BORROWED { error(site, "a function taking a borrowed closure requires a direct call") }
+        p = p.next
+    }
+}
+
 fn function_address(c: *Compiler, f: *Function, external: bool, site: *Token) -> *Value {
     if f == null || is_template(f) || f.startup { error(site, "expected a concrete non-entry function") }
-    if f.c_format != null { error(site, "variadic C functions require a direct call") }
+    require_callback_target(f, site)
     if f.captures != null { error(site, "a callback with captured values cannot become a function pointer") }
     let ty = callable(c, f.args, function_result(c, f, site), external, site)
     if external { callback_entry(c, f, ty, site) }
@@ -206,6 +244,7 @@ fn indirect_call(c: *Compiler, site: *Token, target: *Value, raw: bool) -> *Valu
 }
 
 fn emit_indirect(c: *Compiler, site: *Token, target: *Value, ty: *Ty, first: *Arg) -> *Value {
+    if closure_type(ty) { check_closure_interface(c, ty, site) }
     let abi = call_abi(c, ty, site)
     let base = slots(c, 1 + abi.count)
     copy_slots(c, base, target.pos, 1)
@@ -219,7 +258,7 @@ fn emit_indirect(c: *Compiler, site: *Token, target: *Value, ty: *Ty, first: *Ar
         arg = arg.next
         p = p.next
     }
-    if ty.kind == TY_CLOSURE {
+    if closure_type(ty) {
         // zeroed(T) can produce an empty closure even inside a record.
         // Trap here instead of jumping to address zero on a native host.
         let missing = binary(c, OP_EQ, base, immediate(c, 0))

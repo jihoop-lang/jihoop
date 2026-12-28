@@ -1,5 +1,7 @@
 import "../../testing/fixtures.jhp" *
 import "../../testing/driver.jhp" { build_targets, check_traps }
+import "../../testing/lsp.jhp" as l
+import std.text { contains }
 
 fn both(ctx: *Context, code: str, expected: str) {
     for level in ["-O0", "-O3"] {
@@ -91,7 +93,7 @@ type Row = Missing | Cell(Data)
 fn make(rows: [2]Row) -> fn[8]() -> i64 = fn() => match rows[0] { Missing => 0, Cell(d) => d.key }`, message)
     reject(ctx, `fn keep(comptime f: fn() -> i64) -> fn[2]() -> i64 = fn() => f()
 fn leak(xs: []i64) -> fn[2]() -> i64 = keep(fn() => xs[0])`, message)
-    reject(ctx, "fn make(a: [2]i64) -> fn[2]() -> []i64 = fn() => a[..]", "cannot return a view of local storage")
+    reject(ctx, "fn make(a: [2]i64) -> fn[2]() -> []i64 = fn() => a[..]", "a runtime closure cannot return a pointer")
 }
 
 // A known address stays borrowed after a cast. Erasing ownership effects is unsafe too.
@@ -160,4 +162,150 @@ fn main(argc: i64) -> i64 {
     q.jobs[argc - 1].run()
 }`)
     check_traps(ctx, path, format(ctx.mem, f"{ctx.tmp}/empty"), 2)
+}
+
+// One borrowed address can refer to a whole array. Observe changes between calls.
+pub fn test_borrowed_alias(ctx: *Context) {
+    let src: str = "examples/borrowed_closures.jhp"
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", "--offline", level, src], 0, exact("[40, 42]\n"), exact(""))
+    }
+    build_targets(ctx, src, ["-O0", "-O3"])
+}
+
+// Reload after evaluating later arguments, before the first expression of each invocation.
+pub fn test_borrowed_entry(ctx: *Context) {
+    both(ctx, `fn repeat(read: fn[&1](*i64) -> i64, p: *i64) -> [2]i64 = [read(p), read(p)]
+var n = 0
+println(repeat(fn p => { *p += 1; n }, { n = 40; &n }), n)`, "[40, 41] 42\n")
+}
+
+// A conditional first use still needs the snapshot on both paths, including sign extension.
+pub fn test_borrowed_layout(ctx: *Context) {
+    both(ctx, `struct Row { score: i64, data: [8]i64 }
+fn inspect(f: fn[&3](bool) -> i64) -> [2]i64 = [f(false), f(true)]
+fn apply(comptime T: type, comptime U: type, n: T, f: fn[&1](T) -> U) -> U = f(n)
+let row = Row { score: 42, data: [0, 1, 2, 3, 4, 5, 6, 7] }
+let delta: i8 = -2
+println(inspect(fn first => if first { row.score } else { row.data[7] + (delta as i64) }))
+println(apply(41, fn n => n < row.score))`, "[5, 42]\ntrue\n")
+}
+
+// A snapshot can be copied into a returned closure. No borrowed object crosses the return.
+pub fn test_borrowed_nested(ctx: *Context) {
+    both(ctx, `fn watch(f: fn[&1]() -> i64) -> i64 = f()
+fn run(comptime f: fn() -> i64) -> i64 = watch(fn() => f())
+fn copy(f: fn[&1]() -> fn[1]() -> i64) -> fn[1]() -> i64 = f()
+fn wrap(n: i64) -> fn[1]() -> i64 = fn() => watch(fn() => n)
+var x = 41
+let saved = copy(fn() => fn() => x)
+x = 42
+println(saved(), run(fn() => x), wrap(43)())`, "41 42 43\n")
+}
+
+// Only direct invocation is available for a borrowed parameter.
+pub fn test_borrowed_escape(ctx: *Context) {
+    let called: str = "borrowed closure parameter can only be called"
+    reject(ctx, "fn bad(f: fn[&1]()) = f", called)
+    reject(ctx, "fn bad(f: fn[&1]()) { let alias = f }", called)
+    reject(ctx, "fn bad(f: fn[&1]()) = [f]", called)
+    reject(ctx, "fn bad(f: fn[&1]()) = &f", called)
+    reject(ctx, "fn bad(f: fn[&1]()) = f as i64", called)
+    reject(ctx, `fn id(comptime T: type, x: T) -> T = x
+fn bad(f: fn[&1]()) = id(f)`, called)
+    let captured: str = "borrowed closure parameter cannot be captured"
+    reject(ctx, "fn bad(f: fn[&1]()) -> fn[1]() = fn() => f()", captured)
+    reject(ctx, `fn run(comptime cb: fn()) { cb() }
+fn bad(f: fn[&1]()) { run(fn() => f()) }`, captured)
+}
+
+// Neither a type alias nor an indirect or deferred call can extend the borrow.
+pub fn test_borrowed_context(ctx: *Context) {
+    let param: str = "fn[&N] is only allowed as a function parameter"
+    reject(ctx, "fn bad() -> fn[&1]() = fn() => {}", param)
+    reject(ctx, "struct Bad { run: fn[&1]() }", param)
+    reject(ctx, "fn bad() { let f = zeroed(fn[&1]()) }", param)
+    reject(ctx, "fn bad(f: fn(fn[&1]())) {}", param)
+    reject(ctx, "fn bad(comptime f: fn[&1]()) {}", param)
+    reject(ctx, "fn bad(f: fn[&0]()) {}", "closure capacity")
+    let direct: str = "taking a borrowed closure requires a direct call"
+    reject(ctx, `fn run(f: fn[&1]()) { f() }
+fn bad() = &run`, direct)
+    reject(ctx, `fn run(f: fn[&1]()) { f() }
+fn accept(comptime T: type, comptime g: fn(T)) {}
+fn bad() { accept(run) }`, direct)
+    reject(ctx, `fn run(f: fn[&1]()) { f() }
+fn bad() { defer run(fn() => {}) }`, "deferred call cannot borrow")
+    reject(ctx, `fn run(f: fn[&1]() -> i64) -> i64 = f()
+fn bad(n: i64) -> i64 = (fn() => n) |> run`, "function expression in the argument list")
+}
+
+// The frame owns the whole captured value. Aliased pointers and views have separate lifetimes.
+pub fn test_borrowed_inputs(ctx: *Context) {
+    let definition: str = "fn read(f: fn[&1]() -> i64) -> i64 = f()\n"
+    let message: str = "nonempty data without addresses"
+    reject(ctx, format(ctx.mem, f"{definition}fn bad(p: *i64) -> i64 = read(fn() => *p)"), message)
+    reject(ctx, format(ctx.mem, f"{definition}fn bad(a: []i64) -> i64 = read(fn() => a[0])"), message)
+    reject(ctx, `struct Page { id: i64, text: str }
+fn read(f: fn[&1]() -> i64) -> i64 = f()
+fn bad(a: Page) -> i64 = read(fn() => a.id)`, message)
+    reject(ctx, `fn read(f: fn[&1]() -> i64) -> i64 = f()
+fn bad(p: *i64) -> i64 { let bits = p as i64; read(fn() => bits) }`, "cannot capture an address cast")
+    reject(ctx, `fn read(f: fn[&1]() -> i64) -> i64 = f()
+fn bad(a: i64, b: i64) -> i64 = read(fn() => a + b)`, "too many borrowed locals")
+    reject(ctx, `fn read(f: fn[&1]() -> i64) -> i64 = f()
+fn bad(a: i64) -> i64 = read(fn() => { a += 1; a })`, "'a' is read-only")
+}
+
+// Explicit views and pointers can supply plain data, with no indirect path back to the caller.
+pub fn test_indirect_lifetimes(ctx: *Context) {
+    both(ctx, `let extra = 2
+let sum: fn[1]([]i64, *i64, str) -> i64 = fn(xs, p, s) => xs[1] + *p + s.len + extra
+var value = 4
+println(sum([1, 34], &value, "yo"))`, "42\n")
+    let result: str = "a runtime closure cannot return a pointer"
+    reject(ctx, `fn bad(f: fn[&1](*i64) -> *i64) -> *i64 { var x = 42; f(&x) }`, result)
+    reject(ctx, `fn bad(f: fn[1]([]i64) -> []i64) -> []i64 { let a = [1, 2]; f(a[..]) }`, result)
+    reject(ctx, `struct Row { cells: []i64 }
+type Maybe = Empty | Data(Row)
+fn bad() -> fn[1]([]i64) -> Maybe = fn a => Data(Row { cells: a })`, result)
+    reject(ctx, `fn bad(out: *[]i64, f: fn[&1](*[]i64, []i64)) { let a = [1, 2]; f(out, a[..]) }`,
+        "parameter cannot point to data containing addresses")
+    reject(ctx, `struct Out { dest: *[]i64 }
+fn bad() -> fn[1](Out, []i64) = fn(target, xs) => { *target.dest = xs }`,
+        "parameter cannot contain borrowed addresses")
+    reject(ctx, `fn bad() -> fn[1](*i64) -> i64 = fn p => p as i64`, "cannot return an address cast")
+}
+
+// Borrowing neither hides ownership effects nor discharges a precondition.
+pub fn test_borrowed_checks(ctx: *Context) {
+    reject(ctx, `import std.heap *
+fn apply(p: *i64, f: fn[&1](*i64)) { f(p) }
+fn bad() { let p = new_cell(0); apply(p, fn x => free_cell(x)); free_cell(p) }`,
+        "function pointer would lose memory effects")
+    reject(ctx, `fn positive(n: i64) -> i64 requires n > 0 = n
+fn read(f: fn[&1]() -> i64) -> i64 = f()
+fn bad(n: i64) -> i64 = read(fn() => positive(n))`, "could not prove precondition of positive")
+    reject(ctx, `fn read(f: fn[&1]() -> i64) -> i64 = f()
+fn bad(n: i64) -> i64 ensures result == n = read(fn() => n)`, "unsupported operation in verified i64 function")
+}
+
+// Hover and rename refer to the original binding from both kinds of closure.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "closures.jhp")
+    let text: str = `fn read(f: fn[&1]() -> i64) -> i64 = f()
+let count = 42
+let saved: fn[1]() -> i64 = fn() => count
+println(saved(), read(fn() => count))
+`
+    let c = l.session(ctx)
+    l.open(c, file, text)
+    l.query(c, 1, "definition", file, 3, 30)
+    l.query(c, 2, "hover", file, 2, 4)
+    l.rename(c, 3, file, 1, 4, "total")
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(1, 4, 9))
+    expect(contains(l.hover(c, 2), "fn[1]() -> i64"))
+    expect_equal(l.count(l.changes(c, 3, file)), 3)
 }
