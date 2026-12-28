@@ -36,6 +36,19 @@ when the second spelling uses a separate accent.
 
 ## Process JSON and CSV
 
+Use [json_get](../examples/script/json_get.jhp) to extract one value as
+compact JSON. Pass a [JSON Pointer](api.md#select-and-print-a-json-value)
+and an optional file name. The default input is stdin. This prints
+`{"name":"Mina","paid":false}`.
+
+```sh
+printf '{"orders":[{"name":"Mina","paid":false}]}\n' | jihoop examples/script/json_get.jhp /orders/0
+```
+
+Use `''` to compact the whole document. A selected `null` prints `null`.
+An invalid document, missing value, malformed path or ambiguous name
+produces a diagnostic on standard error and exits with status 1.
+
 The [invoice report](../examples/script/invoices.jhp) reads a JSON array,
 skips paid orders and uses [prices.jhp](../examples/script/prices.jhp)
 to calculate postage. Pass a file name, use `-` for standard input or
@@ -76,7 +89,7 @@ The JSON Lines and [word frequency](../examples/script/top.jhp) examples
 stream input up to 16 MiB per line. JSON Lines skips longer records and
 reports their line numbers. Word frequency stops on an overlong line and
 keeps a count for each distinct word. Sales accepts up to 16 MiB per
-CSV record, including quoted newlines. Invoices and averages read up to
+CSV record, including quoted newlines. Invoices, averages and `json_get` read up to
 16 MiB per file or input stream. See [the library reference](api.md) for
 `std.input.next_line`, `std.csv`, `std.json` and `std.counter`.
 Run `jihoop test --offline script_examples` in the
@@ -92,6 +105,9 @@ timing are skipped. In a source checkout try
 jihoop test --offline --report-json timings.json script_examples
 jihoop examples/script/slowest.jhp timings.json 3
 ```
+
+To inspect every field of the first recorded case, run
+`jihoop examples/script/json_get.jhp /cases/0 timings.json`.
 
 ## Pass arguments to another program
 
