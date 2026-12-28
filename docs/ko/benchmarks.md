@@ -80,6 +80,34 @@ out/jihoop bench/names.jhp -- "$indexed/out/jihoop" --cpu 2 --repeats 11 \
     --source out/perf/v0.22.1/compiler/main.jhp --json out/lifetimes.json
 ```
 
+## Jem에서 창을 닫는 코드
+
+[Jem 0.7.0 편집기](https://github.com/jihoop-lang/jem/tree/v0.7.0)에서
+창을 닫으면 포인터 필드가 수백 개 있는 레코드를 초기화합니다. 이전에는
+수명 검사기가 필드의 기존 값을 찾을 때 방금 쓴 필드까지 반복해 훑었습니다.
+이제는 방금 쓴 범위 밖의 오프셋을 찾을 때 그 부분을 건너뛰고, 레코드를
+초기화할 때는 기존 필드를 한 번에 지웁니다. 큰 레코드를 값으로 전달할 때
+포인터를 빨리 찾을 수 있도록 필드 오프셋에도 색인을 만들었습니다.
+
+Jem의 시작 파일과 잠금 파일에 고정된 의존성을 검사하는 시간의 중앙값이
+`fdc7ee4c`의 2,424.831 ms에서 `17e710bc`의 995.169 ms로 줄었습니다(2.44배).
+같은 CPU와 방식으로 [15회 측정](../../bench/results/lifetime-paths/jem-cpu2.json)했습니다.
+패키지를 받거나 실행 파일을 만들고 편집기를 실행하는 시간은 제외했습니다.
+
+`../jem-release`에 Jem `v0.7.0` 소스를 준비하고 위에서 빌드한 1단계
+컴파일러를 사용하세요. 패키지 캐시가 준비돼 있으면 `fetch`에 `--offline`을
+붙여도 됩니다.
+
+```sh
+previous=out/perf/joins
+mkdir -p "$previous"
+git archive fdc7ee4c bootstrap compiler lib proof | tar -xf - -C "$previous"
+(cd "$previous" && ./bootstrap/stage1)
+out/jihoop -C ../jem-release fetch --locked
+out/jihoop bench/names.jhp -- "$previous/out/jihoop" --cpu 2 --repeats 15 \
+    --source ../jem-release/src/main.jhp --json out/jem.json
+```
+
 ## 0.12.0 이진 탐색
 
 [측정 프로그램](../../bench/search.jhp)은 짝수 65,536개로 슬라이스를 채우고
