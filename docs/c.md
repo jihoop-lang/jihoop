@@ -310,6 +310,10 @@ uses this API to emit declarations before the functions that use them.
   Fixed arrays, [designated initializers](../tests/c/initialize.c),
   [compound literals](../tests/c/compound.c), `goto`, `switch`, `sizeof`,
   `_Alignof` and `_Static_assert` are supported.
+- [Hexadecimal floating constants](../tests/c/hex_float.c) use a binary
+  exponent. For example, `0x1.5p5` means 1.3125 times 2⁵, or 42. Append
+  `f` or `F` to round directly to `float`. The default is `double`.
+  Both use round to nearest, ties to even, including for subnormals.
 - The [runtime](../lib/libjihoop/c.jhp) covers unbuffered I/O, memory and
   string operations, ASCII character classes, integer conversion and
   assertions. Integer conversions saturate and set `errno` to `ERANGE` on
