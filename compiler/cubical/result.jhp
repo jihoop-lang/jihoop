@@ -1,0 +1,187 @@
+// The runtime implementation returns the first component. Keep the
+// dependent part with the declaration, even for an unused function.
+struct SigmaResult {
+    site: *Token
+    name: *Token
+    start: *Token
+    close: *Token
+    fiber: *Syntax
+}
+
+fn declared_result(c: *Compiler, item: *Item, f: *Function) -> *Ty {
+    let site = c.tok
+    if !spelled(site, "Sigma") || !spelled(site.next, "(") || site.next.next.kind != TK_NAME ||
+        !spelled(site.next.next.next, ":") { return result_type(c) }
+    let s = alloc_one(SigmaResult, c.mem)
+    s.site = take(c)
+    s.close = c.tok.close
+    expect(c, "(")
+    s.name = identifier(c)
+    if find_field(f.args, s.name.text) != null { error(s.name, "Sigma result shadows a parameter") }
+    if cubical_keyword(s.name) || spelled(s.name, "_") { error(s.name, "expected a name for the Sigma result") }
+    expect(c, ":")
+    var ty: *Ty = null
+    if spelled(c.tok, "Bool") { ty = c.bool_ty }
+    else if c.tok.kind == TK_NAME && visible_name(c.tok) == null {
+        if spelled(c.tok, "Int64") { ty = c.int_ty }
+        else { ty = logical_unsigned(c, c.tok) }
+    }
+    if ty == null { ty = type_ref(c) } else { take(c); }
+    if site.src.index != null { index_dependent_binder(s.name, c.prev, index_offset(s.close), false) }
+    expect(c, ",")
+    s.start = c.tok
+    if s.start == s.close { error(c.tok, "expected a property of the Sigma result") }
+    c.tok = s.close
+    expect(c, ")")
+    if item.contract == null {
+        item.contract = alloc_one(Contract, c.mem)
+        item.contract.direct = true
+    }
+    item.contract.sigma = s
+    ty
+}
+
+// Only the fiber binds the witness. It is neither a local of the
+// executable body nor a name available to an input precondition.
+fn result_name(f: *Function, t: *Token) -> bool {
+    if f != null && f.contract_item != null && f.contract_item.contract.sigma != null {
+        let name = f.contract_item.contract.sigma.name
+        if !equal(t.text, name.text) { return false }
+        index_reference(t, name)
+        return true
+    }
+    spelled(t, "result")
+}
+
+// For arithmetic the existing certificates prove the truth of a
+// predicate. Accept its explicit Path spelling without assuming that
+// arbitrary paths or equalities have Boolean endpoints.
+fn sigma_predicate(c: *Compiler, s: *SigmaResult) -> bool {
+    c.tok = s.start
+    if !eat(c, "Path") { return false }
+    expect(c, "(")
+    if !eat(c, "Bool") { error(c.tok, "use Path(Bool, condition, true) for an arithmetic result") }
+    expect(c, ",")
+    true
+}
+
+fn finish_predicate(c: *Compiler, s: *SigmaResult, path: bool) {
+    if path {
+        expect(c, ",")
+        expect(c, "true")
+        expect(c, ")")
+    }
+    if c.tok != s.close { error(c.tok, "expected the end of the Sigma predicate") }
+}
+
+fn sigma_condition(scope: *FormulaScope) -> *IntExpr {
+    let c = scope.c
+    let s = scope.f.contract_item.contract.sigma
+    let saved = c.tok
+    let prev = c.prev
+    let path = sigma_predicate(c, s)
+    scope.sigma = !path
+    var claim: *IntExpr = null
+    if !path && spelled(c.tok, "permutation") && spelled(c.tok.next, "(") {
+        permutation_clause(scope)
+        if eat(c, "&&") { claim = int_expr(scope, precedence(OP_BOTH), 0) }
+        else { claim = integer_truth(c, s.start, true) }
+    } else {
+        claim = int_expr(scope, 1, 0)
+        if !path && eat(c, "&&") { permutation_clause(scope) }
+    }
+    scope.sigma = false
+    if !claim.predicate { error(s.start, "a Sigma result needs an integer predicate") }
+    finish_predicate(c, s, path)
+    c.tok = saved
+    c.prev = prev
+    claim
+}
+
+fn sigma_bits(c: *Compiler, f: *Function, s: *SigmaResult) -> *BitExpr {
+    let saved = c.tok
+    let prev = c.prev
+    let path = sigma_predicate(c, s)
+    let claim = bit_formula(c, f, true, 1, 0)
+    if claim.width != 1 { error(s.start, "a Sigma result needs a Boolean bit-vector predicate") }
+    finish_predicate(c, s, path)
+    c.tok = saved
+    c.prev = prev
+    claim
+}
+
+fn sigma_signature(c: *Compiler, f: *Function, s: *SigmaResult) {
+    if spelled(c.tok, "ensures") || spelled(c.tok, "implements") {
+        error(c.tok, "a Sigma result already states the postcondition")
+    }
+    if bit_signature(f) { return }
+    if f.result == c.int_ty || int_array(c, f.result) {
+        var p = f.args
+        while p != null {
+            if p.ty != c.int_ty && !int_array(c, p.ty) && p.ty.kind != TY_SLICE {
+                error(p.name, "an integer Sigma result requires words, fixed arrays or read-only slices")
+            }
+            p = p.next
+        }
+        if shape_contract(c.tok) {
+            error(c.tok, "a Sigma result cannot use a shape contract")
+        }
+        return
+    }
+    if f.result.kind != TY_BOOL && f.result.kind != TY_SUM {
+        error(s.name, "expected a finite value, machine word or fixed i64 array in a Sigma result")
+    }
+    let saved = c.tok
+    let prev = c.prev
+    c.tok = s.start
+    s.fiber = pure_expr(c)
+    if c.tok != s.close { error(c.tok, "expected the end of the Sigma property") }
+    c.tok = saved
+    c.prev = prev
+}
+
+// A finite certificate gives a path from (if guard then left else right)
+// to right. Transport it along h : guard == true to recover the original
+// path. Check both ends before using the result as the second component.
+fn admit_finite(q: *Logic, site: *Token, receipt: *Judgment, guard: *Term, goal: *Term) -> *Judgment {
+    let k = q.k
+    let pre = truth_path(k, k_data(k, q.compiler.bool_ty), guard)
+    let h = k_var(k, null, false)
+    let i = k_var(k, null, true)
+    let left = boolean_case(q, k_at(k, h, i, pre), goal.b, goal.c)
+    let family = k_bind(k, K_PATH, goal.x, goal.a, left, goal.c)
+    require_same(k, site, k_sub(k, family, i, k.low), receipt.ty, "guarded Sigma certificate mismatch")
+    require_same(k, site, k_sub(k, family, i, k.high), goal, "guarded Sigma property mismatch")
+    let value = compose(k, k_line(k, i, family), receipt.val, null)
+    judgment(k, k_lambda(k, h, value), k_pi(k, h, pre, goal))
+}
+
+// Retain every input and, for guarded programs, the proof of entry.
+// Rebuild only ordinary functions and pairs, preserving the original
+// certificate and its standalone replay format.
+fn sigma_model(q: *Logic, site: *Token, model: *Judgment, receipt: *Judgment,
+    witness: *Term, property: *Term, finite_guard: *Term) -> *Judgment {
+    let k = q.k
+    let ty = model.ty
+    let proof = receipt.ty
+    // A quantified postcondition (for example permutation) belongs
+    // inside the pair. Only the program arguments and guard go outside.
+    if proof.kind == K_PI && (ty.kind == K_PI || !k_same(k, proof, k_sub(k, property, witness, model.val))) {
+        var next = model
+        if ty.kind == K_PI {
+            require_same(k, site, ty.b, proof.b, "Sigma model parameter mismatch")
+            next = apply_checked(k, model, proof.x)
+        }
+        let inner = sigma_model(q, site, next, apply_checked(k, receipt, proof.x), witness, property, finite_guard)
+        return judgment(k, k_lambda(k, proof.x, inner.val), k_pi(k, proof.x, proof.b, inner.ty))
+    }
+    if ty.kind == K_PI { error(site, "missing Sigma certificate argument") }
+    let goal = k_sub(k, property, witness, model.val)
+    if finite_guard != null {
+        let guarded = admit_finite(q, site, receipt, finite_guard, goal)
+        return sigma_model(q, site, model, guarded, witness, property, null)
+    }
+    require_same(k, site, proof, goal, "Sigma certificate mismatch")
+    let pair = k_pair(k, model.val, receipt.val)
+    judgment(k, pair, k_bind(k, K_SIGMA, witness, property, ty, null))
+}

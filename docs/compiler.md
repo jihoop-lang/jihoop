@@ -941,7 +941,10 @@ A partial sum type can guide a constructor while checking an argument.
 The compiler fills missing parameters from the callbacks and result
 after inferring the payload, then interns the complete type.
 [cubical/lower.jhp](../compiler/cubical/lower.jhp) emits ordinary Core
-instructions for calls to finite, first-order `def` functions.
+instructions for [executable definitions](cubical.md#scope-and-trust).
+Calls inside a verified body expose their operations to its verifier.
+[Dependent results](kernel.md#use-a-proof-in-a-program) keep proofs in
+the kernel and pass the value through the ordinary calling convention.
 
 [Verification](../compiler/cubical/verify.jhp) also runs before optimization
 for every remaining `verified fn`. The [contract checker](../compiler/cubical/contract.jhp)

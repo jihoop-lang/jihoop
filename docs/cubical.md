@@ -149,7 +149,7 @@ The generated program needs no interpreter for paths.
 | `(x: A) -> B`, `A -> B` | A dependent function and its nondependent shorthand. Arrows associate to the right. |
 | `fn x => t`, `fn (x: A) => t` | A lambda checked against an expected function type, or one with an explicit domain. |
 | `Sigma(x: A, B)` | A dependent pair. Check `(x, y)` against a pair type and use `fst(p)` and `snd(p)` to project. |
-| `[3]i64`, `[1, 2, 3]`, `a[2]` | A [fixed array of signed words](kernel.md#array-and-slice-certificates), its elements and a literal index. |
+| `[3]i64`, `[1, 2, 3]`, `a[2]`, `a[i]` | A [fixed array of signed words](kernel.md#array-and-slice-certificates) indexed by a literal or `i: Fin(3)`. |
 | `x == y`, `Path(x, y)` | Use the equation in theorem assumptions and conclusions. Use `Path(x, y)` in other declarations too. |
 | `Path(A, x, y)` | A path in a single type. `refl` checks definitionally equal endpoints. `refl(x)` infers a constant path. |
 | `PathP(p, x, y)` | A dependent path over a path of types `p`. The endpoints live in `p(i0)` and `p(i1)`. |
@@ -528,21 +528,33 @@ remaining faces.
   normalization and code generation have no machine-checked correctness
   proof. Checking the library establishes what this checker accepts under
   its rules. A proof about a logical function does not certify machine code.
-- Names for runtime functions, constants, pointers, raw memory, layout
-  queries, system calls and `comptime` are unavailable inside logical
-  terms. The logical fragment permits booleans and nongeneric, payload-free
-  sums with up to 128 constructors, along with user-defined higher
-  inductive types. General recursive calls remain unavailable.
-- The runtime can call a `def` whose arguments and result are finite
-  data. Wrap a polymorphic or higher-order operation in a concrete
-  definition first. Only `def` has a callable runtime entry. If a
-  returned bit depends on the hidden body of an `opaque` declaration,
-  lowering fails because the bit cannot be computed.
+- Logical terms can use [models of checked functions](kernel.md#use-a-proof-in-a-program).
+  Unchecked runtime functions, runtime constants, pointers, raw memory,
+  layout queries, system calls, general recursion and `comptime` remain unavailable.
+- Runtime code can call a concrete `def` on booleans, nongeneric
+  payload-free sums with up to 128 constructors, `Int64`, unsigned
+  words and fixed arrays of 1 to 32 signed words.
+  A `Sigma` result with a path as its second component returns just the
+  value. The same applies to a function returning a path in the second
+  component. A `Fin` argument uses a literal bound or an earlier signed word
+  and requires a signature of signed words or fixed signed arrays.
+  Its caller must prove the bound. These entries use the
+  [integer verifier](symbolic.md#limits). Each fixed array element and
+  the index count toward its limit of 32 independent integers per path.
+  `theorem` and `opaque` have no runtime
+  entry. Wrap higher-order operations in a concrete definition first.
+- The compiler can lower branches, projections, comparisons of signed
+  words, unsigned operations and calls to executable pure word models.
+  Each lowered call must satisfy its preconditions, including calls made
+  through `int_model` or `bv_model`. Unsigned division and remainder need a known
+  nonzero divisor. Mathematical integer arithmetic has no implicit
+  conversion to a machine word. Write a checked `fn` for those operations.
+  A verified caller must also be able to verify the lowered operations.
 - Composition computes on finite data, functions, pairs, paths and
   [boxes of types](#boxes-of-types). The gluing line supports transport
   between its ends. Open projections and compositions can remain symbolic.
   Checking may reject an equality it cannot reduce, or lowering may reject
-  a result it cannot turn into finite data.
+  a result it cannot compute, such as a word hidden by `opaque`.
 - The kernel caps normal forms at depth 256 and defaults to four million
   work units per declaration and sixteen million for the translation
   unit. See [work limits and statistics](compiler.md#cubical-work-limits).

@@ -1,0 +1,225 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cubical_fixtures.jhp" { replay_goals as replay }
+import "../../testing/cli.jhp" { success, failure }
+import "../../testing/lsp.jhp" as l
+import std.text { replace }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    failure(ctx, ["check", "--lib", "-e", source], 1, message)
+}
+
+// Check both directions of the bridge and replay both independent proof formats.
+pub fn test_clamp(ctx: *Context) {
+    let file: str = "examples/dependent_results.jhp"
+    for level in ["-O0", "-O3"] {
+        success(ctx, ["run", str(level), file], "7 42 42\n")
+    }
+    jihoop(ctx, ["check", "--target", "wasm32", file])
+    replay(ctx, read(ctx, file))
+    let proof = format(ctx.mem, f"{ctx.tmp}/integer")
+    jihoop(ctx, ["check", "--vc-proof", proof, file])
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked VC functions: 2"), exact(""))
+}
+
+// Reuse a checked def in each verifier, then call the resulting program from a def.
+pub fn test_models(ctx: *Context) {
+    let source: str = `def invert(x: Bool) -> Bool { !x }
+fn flip(x: bool) -> Sigma(y: Bool, Path(Bool, y, !x)) = invert(x)
+theorem yes(b: Bool) -> fst(flip(b)) == !b { snd(flip(b)) }
+def successor(x: UInt8) -> UInt8 { x + 1 }
+fn next(x: u8) -> Sigma(y: UInt8, y == x + 1) = successor(x)
+theorem eq(x: UInt8) -> Path(Bool, fst(next(x)) == x + 1, true) { snd(next(x)) }
+theorem receipt(x: UInt8) -> Path(Bool, bv_model(next)(x) == x + 1, true) { certificate(next)(x) }
+def again(x: UInt8) -> UInt8 { fst(next(x)) }
+fn larger(x: i64, y: i64) -> Sigma(z: Int64, z >= x && z >= y) = if x < y { y } else { x }
+theorem covers(x: Int64, y: Int64) -> fst(larger(x, y)) >= x && fst(larger(x, y)) >= y { snd(larger(x, y)) }
+theorem value(x: Int64, y: Int64) -> Path(Int64, fst(larger(x, y)), int_model(larger)(x, y)) { refl }
+def max(x: Int64, y: Int64) -> Int64 { fst(larger(x, y)) }
+println(flip(false), next(255), again(41), max(7, 42))`
+    success(ctx, ["run", "-O3", "-e", source], "true 0 42 42\n")
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "-e", source], 0, exact(""),
+        includes("trust covers rules=integer,vc"))
+    replay(ctx, source)
+}
+
+// The sorted pair keeps both words and admits a logical projection.
+pub fn test_arrays(ctx: *Context) {
+    let source: str = `fn sort2(xs: [2]i64) -> Sigma(ys: [2]i64, sorted(ys) &&
+    ((ys[0] == xs[0] && ys[1] == xs[1]) || (ys[0] == xs[1] && ys[1] == xs[0])))
+= if xs[0] <= xs[1] { xs } else { [xs[1], xs[0]] }
+theorem sorted(xs: [2]i64) -> fst(sort2(xs))[0] <= fst(sort2(xs))[1] by contract
+def first(xs: [2]i64) -> Int64 { fst(sort2(xs))[0] }
+println(sort2([7, -3]), sort2([9, 9]), first([42, 7]))`
+    success(ctx, ["run", "-e", source], "[-3, 7] [9, 9] 7\n")
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "[xs[1], xs[0]]", "[xs[1], xs[1]]"), "could not prove integer postcondition")
+}
+
+// Count every occurrence, keep the quantifier inside the pair and check the original Core.
+pub fn test_permutation(ctx: *Context) {
+    let file: str = "examples/dependent_sort.jhp"
+    let source = read(ctx, file)
+    success(ctx, ["run", "-O3", file], "[-3, 42, 42] 42\n")
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "a[0] = a[1]; a[1] = x", "a[0] = a[1]; a[1] = a[0]"),
+        "could not prove permutation")
+    let checked: str = `fn sort2(xs: [2]i64) -> Sigma(ys: [2]i64, sorted(ys) && permutation(xs, ys))
+= if xs[0] <= xs[1] { xs } else { [xs[1], xs[0]] }`
+    let plain = replace(ctx.mem, checked, "Sigma(ys: [2]i64, sorted(ys) && permutation(xs, ys))",
+        "[2]i64 ensures sorted(result) ensures permutation(result, old(xs))")
+    let proof = format(ctx.mem, f"{ctx.tmp}/integer")
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    jihoop(ctx, ["check", "--lib", "--vc-proof", proof, "-e", checked])
+    jihoop(ctx, ["check", "--lib", "--vc-core", core, "-e", plain])
+    expect_command(ctx, [proof_checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+    reject(ctx, replace(ctx.mem, checked, "&&", "||"), "separate top-level conjunct")
+    reject(ctx, replace(ctx.mem, checked, "sorted(ys) &&", "!"), "separate top-level conjunct")
+    reject(ctx, replace(ctx.mem, checked, "permutation(xs, ys)", "permutation(xs, xs)"), "expected the Sigma result")
+    reject(ctx, "fn f(a: [2]i64) -> Sigma(b: [1]i64, permutation(b, old(a))) = [a[0]]", "arrays of equal length")
+    let guarded: str = `fn perm(xs: [2]i64, x: i64) -> Sigma(ys: [2]i64, permutation(xs, ys)) requires x >= 0 = xs
+theorem count(xs: [2]i64, x: Int64, h: x >= 0, z: Int64)
+    -> int_spec(perm)(xs, x, fst(perm(xs, x, h)), z) { snd(perm(xs, x, h))(z) }`
+    replay(ctx, guarded)
+}
+
+// A finite guard must be established before the conditional receipt becomes a path.
+pub fn test_guards(ctx: *Context) {
+    let source: str = `fn must(b: bool) -> Sigma(y: bool, Path(Bool, y, true)) requires b = b
+theorem sound(b: Bool, h: Path(Bool, b, true)) -> Path(Bool, fst(must(b, h)), true) { snd(must(b, h)) }
+println(must(true))
+fn step(n: u8) -> Sigma(y: u8, Path(Bool, y == n + 1, true)) requires n < 255 = n + 1
+theorem next(n: UInt8, h: n < 255) -> Path(Bool, fst(step(n, h)) == n + 1, true) { snd(step(n, h)) }
+println(step(41))`
+    success(ctx, ["run", "-e", source], "true\n42\n")
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "must(true)", "must(false)"), "could not prove precondition of must")
+    reject(ctx, replace(ctx.mem, source, "step(41)", "step(255)"), "could not prove precondition of step")
+    reject(ctx, replace(ctx.mem, source, "must(b, h)", "must(false, refl)"), "refl endpoints differ")
+    reject(ctx, replace(ctx.mem, source, "step(n, h)", "step(255, refl)"), "refl endpoints differ")
+}
+
+// A checked result must prove the declared property for every admitted input.
+pub fn test_false(ctx: *Context) {
+    reject(ctx, "fn f(x: bool) -> Sigma(y: bool, y == x) = !x", "counterexample: f(false)")
+    reject(ctx, "fn f(x: u8) -> Sigma(y: u8, y == x) = x + 1", "bit-vector counterexample")
+    reject(ctx, "fn f(x: i64) -> Sigma(y: i64, y == x + 1) = x + 1", "possible i64 overflow")
+    reject(ctx, "fn f(x: i64) -> Sigma(y: i64, y > x) = x", "could not prove integer postcondition")
+    reject(ctx, `fn f(x: i64) -> Sigma(y: i64, y == x) = x
+theorem bad(x: Int64) -> Path(Bool, fst(f(x)) == 2, true) { snd(f(x)) }`, "cubical type mismatch")
+    reject(ctx, `def choose(x: Int64) -> Int64 { if x < 0 { 0 } else { x } }
+fn f(x: i64) -> Sigma(y: i64, y == x) = choose(x)`, "could not prove integer postcondition")
+}
+
+// The binder belongs only to the property. Ordinary generics retain their spelling.
+pub fn test_scope(ctx: *Context) {
+    success(ctx, ["run", "-e", `struct Sigma(T) { data: T }
+fn wrap(x: i64) -> Sigma(i64) = Sigma(i64) { data: x }
+println(wrap(42).data)`], "42\n")
+    reject(ctx, "fn f(x: i64) -> Sigma(x: i64, x > 0) = x", "Sigma result shadows a parameter")
+    reject(ctx, "fn f(x: i64) -> Sigma(y: i64, y == x) = y", "unknown name y")
+    reject(ctx, "fn f(x: i64) -> Sigma(y: i64, y == x) requires y > 0 = x", "unknown integer contract name: y")
+    reject(ctx, "fn f(x: i64) -> Sigma(y: i64, y == x) ensures result == x = x", "already states the postcondition")
+    reject(ctx, "fn f(x: i64) -> Sigma(y: i64, y + x) = x", "needs an integer predicate")
+    reject(ctx, "fn f(x: bool) -> Sigma(y: bool, Bool) = x", "needs a path between finite values")
+    reject(ctx, `fn f(x: i64) -> Sigma(y: i64, y == x) = x
+fn bad() -> i64 = snd(f(2))`, "unknown name snd")
+}
+
+// Preserve user names and dependent types in editor navigation and rename.
+pub fn test_editor(ctx: *Context) {
+    let file = l.uri(ctx, "indices.jhp")
+    let sig: str = "fn keep(n: i64, i: Fin(n)) -> Sigma(j: i64, 0 <= j < n)"
+    let source = format(ctx.mem, f"{sig} = i\nprintln(keep(2, 1))")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.query(c, 1, "hover", file, 1, 9)
+    l.query(c, 2, "definition", file, 0, l.index(sig, "n))"))
+    l.query(c, 3, "definition", file, 0, l.index(sig, "j <"))
+    l.rename(c, 4, file, 0, l.index(sig, "j <"), "index")
+    l.rename(c, 5, file, 0, l.index(sig, "n: i64"), "size")
+    l.query(c, 6, "hover", file, 0, sig.len + 3)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.hover(c, 1), sig)
+    let n = l.index(sig, "n: i64")
+    let j = l.index(sig, "j: i64")
+    l.location(l.result(c, 2), file, l.span(0, n, n + 1))
+    l.location(l.result(c, 3), file, l.span(0, j, j + 1))
+    expect_equal(l.count(l.changes(c, 4, file)), 2)
+    expect_equal(l.count(l.changes(c, 5, file)), 3)
+    expect_equal(l.hover(c, 6), "let i: Fin(n)")
+}
+
+// The native entry of a dependent def has the same guards and Core as an explicit contract.
+pub fn test_index(ctx: *Context) {
+    let source: str = `def identity(n: Int64, i: Fin(n)) -> Fin(n) { i }
+fn main() -> i64 = identity(2, 1)`
+    let plain: str = `fn identity(n: i64, i: i64) -> i64 requires 0 <= i < n ensures 0 <= result < n = i
+fn main() -> i64 = identity(2, 1)`
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    jihoop(ctx, ["check", "--vc-proof", proof, "-e", source])
+    jihoop(ctx, ["check", "--vc-core", core, "-e", plain])
+    expect_command(ctx, [proof_checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+    reject(ctx, replace(ctx.mem, source, "identity(2, 1)", "identity(2, 2)"), "could not prove precondition of identity")
+    reject(ctx, replace(ctx.mem, source, "identity(2, 1)", "comptime identity(2, -1)"), "could not prove precondition")
+    reject(ctx, replace(ctx.mem, source, "identity(2, 1)", "{ let f = identity; f(2, 2) }"),
+        "function pointer would lose the precondition")
+    reject(ctx, `def choose : (i: Int64) -> (i: Fin(2)) -> Int64 { fn x => fn y => fst(y) }
+fn bad() -> i64 = choose(1, 2)`, "could not prove precondition of choose")
+}
+
+// Carry bounds through a computed pair, a verified wrapper and a slice at runtime.
+pub fn test_composition(ctx: *Context) {
+    let source: str = `def choose(b: Bool) -> Fin(2) { if b { (0, refl) } else { (1, refl) } }
+def identity(n: Int64, i: Fin(n)) -> Fin(n) { i }
+fn mirror(n: i64, i: Fin(n)) -> Fin(n) = identity(n, n - 1 - i)
+theorem bound(n: Int64, i: Fin(n)) -> 0 <= fst(mirror(n, i)) < n { snd(mirror(n, i)) }
+fn pick(xs: Vec(i64, 2), i: Fin(2)) -> i64 = xs[mirror(2, i)]
+fn at(b: bool) -> i64 = pick([7, 42], choose(b))
+println(at(true), at(false))`
+    success(ctx, ["run", "-O3", "-e", source], "42 7\n")
+    replay(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "(1, refl)", "(2, refl)"), "refl endpoints differ")
+    reject(ctx, replace(ctx.mem, source, "n - 1 - i", "n - i"), "precondition")
+}
+
+// Both directions preserve input guards when the same index crosses two boundaries.
+pub fn test_roundtrip(ctx: *Context) {
+    let source: str = `fn mirror(n: i64, i: Fin(n)) -> Fin(n) = n - 1 - i
+def flip(n: Int64, i: Fin(n)) -> Fin(n) { mirror(n, i) }
+def choose(b: Bool) -> Sigma(i: Int64, 0 <= i < 2) { if b { (0, refl) } else { (1, refl) } }
+fn get(xs: [2]i64, i: Fin(2)) -> i64 = xs[i]
+def first(xs: [2]i64) -> Int64 { get(xs, (0, refl)) }
+fn pick(b: bool) -> i64 = get([42, 7], flip(2, choose(b)))
+println(pick(true), pick(false), first([8, 9]))`
+    success(ctx, ["run", "-e", source], "7 42 8\n")
+    success(ctx, ["run", "-O3", "-e", source], "7 42 8\n")
+    reject(ctx, `fn keep(i: Fin(2)) -> Fin(2) = i
+def bad(i: Fin(3)) -> Int64 { int_model(keep)(fst(i)) }
+fn wrong() -> i64 = bad(2)`, "could not prove precondition of keep")
+    reject(ctx, `fn keep(n: i64, i: Fin(n)) -> Fin(n) = i
+def bad(n: Int64, x: Int64) -> Int64 { int_model(keep)(n, x) }
+fn wrong() -> i64 = bad(2, 2)`, "could not prove precondition of keep")
+}
+
+// Erasure preserves emitted code and the proof audit still sees dependencies.
+pub fn test_erasure(ctx: *Context) {
+    let source: str = `opaque letter(x: Int64) -> Path(Int64, x, x) { refl }
+def id(x: Int64) -> Sigma(y: Int64, Path(Int64, y, x)) { (x, letter(x)) }
+fn f(x: i64) -> Sigma(y: i64, y == x) = id(x)
+theorem test(x: Int64) -> Path(Bool, fst(f(x)) == x, true) { snd(f(x)) }`
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "--trust-summary", "-e", source], 0,
+        exact(""), includes("trust test rules=opaque,integer,vc"))
+    failure(ctx, ["check", "--lib", "--deny-trust", "opaque", "-e", source], 1, "opaque")
+    let checked: str = `fn keep(x: i64) -> Sigma(y: i64, y == x) = x
+fn main(argc: i64) -> i64 = keep(argc)`
+    let plain = replace(ctx.mem, checked, "Sigma(y: i64, y == x)", "i64")
+    let a = format(ctx.mem, f"{ctx.tmp}/checked")
+    let b = format(ctx.mem, f"{ctx.tmp}/plain")
+    for level in ["-O0", "-O3"] {
+        jihoop(ctx, ["build", str(level), "-e", checked, "-o", a])
+        jihoop(ctx, ["build", str(level), "-e", plain, "-o", b])
+        expect_equal(read(ctx, a), read(ctx, b))
+    }
+}

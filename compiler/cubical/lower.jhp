@@ -1,4 +1,4 @@
-// Bridge from checked, first-order finite functions to ordinary Core.
+// Bridge from checked, first-order definitions to ordinary Core.
 // All interaction with layouts and slots is on this side of the checker.
 struct FiniteInput {
     variable: *Term
@@ -7,14 +7,210 @@ struct FiniteInput {
     next: *FiniteInput
 }
 
-fn finite_code(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
+struct RuntimeDef {
+    symbol: *Global
+    inputs: *FiniteInput
+    body: *Term
+    checked_word: bool
+}
+
+include "runtime_index.jhp"
+
+// Verify the generated operations at the call site. A pure definition
+// does not give the verifier permission to skip a call or to assume its
+// output. The same argument snapshots can feed multiple uses of a term.
+fn expand_runtime_def(c: *Compiler, site: *Token, d: *RuntimeDef, base: i64, width: i64) -> i64 {
+    let k = c.kernel
+    let saved = begin_work(k, d.symbol.token, "lower")
+    k.site = site
+    if c.active != null && c.active.contract_item != null {
+        var q = zeroed(Logic)
+        q.compiler = c
+        q.k = k
+        q.audit = implementation_trust(&q, c.active.contract_item)
+        trust_use(&q, &d.symbol.logic.audit, d.symbol.token, "def", 0);
+    }
+    var args: *FiniteInput = null
+    var link = &args
+    var it = d.inputs
+    while it != null {
+        let arg = alloc_one(FiniteInput, k.mem)
+        *arg = *it
+        arg.pos += base
+        *link = arg
+        link = &arg.next
+        it = it.next
+    }
+    let pos = runtime_code(c, args, d.body, width, null)
+    end_work(k, saved)
+    pos
+}
+
+// Only the anonymous products used by [N]i64 have an array layout.
+// The kernel identifies [1]i64 with Int64. Preserve a written singleton
+// annotation at the runtime boundary after checking the normalized type.
+fn runtime_data(c: *Compiler, ty: *Term, annotation: *Syntax, site: *Token, name: *u8) -> *Ty {
+    if ty.kind == K_DATA || ty.kind == K_BITS_TYPE { return ty.data }
+    let width = word_array_width(ty, true)
+    if width == 1 && (annotation == null || annotation.kind != S_WORD_ARRAY || annotation.name == null) {
+        return c.int_ty
+    }
+    if width > 0 {
+        let array = array_type(c, c.int_ty, width, site)
+        layout(c, array, site, 0)
+        return array
+    }
+    report(site, "runtime def requires Bool, a nullary enum, a machine word or a fixed i64 array: ", name)
+    null
+}
+
+// A source array occupies one parameter but supplies a separate logical
+// variable for each word, so projections reduce under substitution.
+fn runtime_argument(c: *Compiler, inputs: **FiniteInput, p: *Field) -> *Term {
+    var value: *Term = null
+    var i = words(p.ty)
+    while i > 0 {
+        i -= 1
+        let arg = alloc_one(FiniteInput, c.kernel.mem)
+        arg.pos = p.index + i
+        arg.ty = if p.ty.kind == TY_ARRAY { p.ty.base } else { p.ty }
+        arg.variable = k_var(c.kernel, p.name, false)
+        arg.next = *inputs
+        *inputs = arg
+        value = if value == null { arg.variable } else { k_pair(c.kernel, arg.variable, value) }
+    }
+    value
+}
+
+// A projection of a conditional pair is neutral until its branch is
+// known. Carry the projections into each arm without evaluating a
+// discarded component or changing the kernel's reduction rules.
+struct RuntimeProjection {
+    tag: i64
+    next: *RuntimeProjection
+}
+
+fn runtime_scalar(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
+    runtime_code(c, inputs, t, 1, null)
+}
+
+// An open application can call the pure program that supplied its
+// checked model. Emit a direct call so the verifier or ordinary guard
+// analysis must establish every precondition on the actual arguments.
+fn runtime_model(c: *Compiler, t: *Term) -> *Function {
+    let f = t.symbol.func
+    if f == null || f.lowering || f.verifying { return null }
+    var view: *ProgramModel = null
+    if t.kind == K_INTEGER_MODEL {
+        if !symbolic_function(f) || !signed_signature(c, f) { return null }
+        view = f.contract_item.contract.integer.signed
+        if view == null || !view.evaluates { return null }
+    } else {
+        if !bit_program(f) { return null }
+        view = f.contract_item.contract.bits.view
+        if view == null { return null }
+    }
+    // A reused module retains the checked term but has fresh functions.
+    // Recheck that exact declaration before binding it to this client.
+    if view.program != f {
+        if !c.incremental || view.program.contract_item != f.contract_item { return null }
+        var q = zeroed(Logic)
+        q.compiler = c
+        q.k = c.kernel
+        verify_implementation(&q, f.contract_item)
+        if t.kind == K_INTEGER_MODEL && !signed_program(c, f) { return null }
+        view.program = f
+    }
+    if f.code == null || !(if t.kind == K_INTEGER_MODEL { f.integer_checked } else { f.bits_checked }) { return null }
+    f
+}
+
+fn runtime_model_call(c: *Compiler, inputs: *FiniteInput, f: *Function, fields: *Term,
+    width: i64, project: *RuntimeProjection) -> i64 {
+    var first: *Arg = null
+    var link = &first
+    var arg = fields
+    var p = f.args
+    while p != null {
+        if arg == null || arg.kind != K_FIELD { error(c.prev, "missing runtime model argument") }
+        let pos = runtime_code(c, inputs, arg.a, words(p.ty), null)
+        let a = argument(c, c.prev, value(c, p.ty, pos))
+        *link = a
+        link = &a.next
+        arg = arg.b
+        p = p.next
+    }
+    if arg != null { error(c.prev, "extra runtime model argument") }
+    let result = emit_core_call(c, c.prev, f, first, f.args, f.result, f.code.inputs, OP_CALL, false)
+    // A fixed array result has the same order as its right-nested pair.
+    var pos = result.pos
+    var size = words(f.result)
+    var part = project
+    while part != null {
+        if size <= 1 { error(c.prev, "invalid runtime model projection") }
+        if part.tag == K_FST { size = 1 } else { pos += 1; size -= 1 }
+        part = part.next
+    }
+    if size != width { error(c.prev, "runtime model width mismatch") }
+    pos
+}
+
+fn runtime_code(c: *Compiler, inputs: *FiniteInput, t: *Term, width: i64, project: *RuntimeProjection) -> i64 {
     let k = c.kernel
     spend(k)
-    if t.kind == K_TAG { return immediate(c, t.n) }
-    var it = inputs
-    while it != null {
-        if t == it.variable { return it.pos }
-        it = it.next
+    if t.kind == K_FST || t.kind == K_SND {
+        var part = RuntimeProjection { tag: t.kind, next: project }
+        return runtime_code(c, inputs, t.a, width, &part)
+    }
+    if t.kind == K_PAIR {
+        if project != null {
+            let value = if project.tag == K_FST { t.a } else { t.b }
+            return runtime_code(c, inputs, value, width, project.next)
+        }
+        let result = slots(c, width)
+        var rest = t
+        var i = 0
+        while i + 1 < width && rest.kind == K_PAIR {
+            copy_slots(c, result + i, runtime_scalar(c, inputs, rest.a), 1)
+            rest = rest.b
+            i += 1
+        }
+        if i == 0 { error(c.prev, "unexpected runtime pair") }
+        copy_slots(c, result + i, runtime_code(c, inputs, rest, width - i, null), width - i)
+        return result
+    }
+    if t.kind == K_TAG || t.kind == K_WORD || t.kind == K_BITS { return immediate(c, t.n) }
+    if t.kind == K_VAR {
+        var it = inputs
+        while it != null {
+            if t == it.variable { return it.pos }
+            it = it.next
+        }
+    }
+    if t.kind == K_INTEGER_MODEL || t.kind == K_BITS_MODEL {
+        let f = runtime_model(c, t)
+        if f != null { return runtime_model_call(c, inputs, f, t.a, width, project) }
+    }
+    // Signed arithmetic computes mathematical integers. Only compare
+    // operands known to be exact embeddings, including the least i64.
+    if t.kind == K_INTEGER_OP && t.n >= OP_EQ && t.n <= OP_GE {
+        let x = embedded_operand(k, t.a)
+        let y = embedded_operand(k, t.b)
+        if x != null && y != null {
+            return binary(c, t.n, runtime_scalar(c, inputs, x), runtime_scalar(c, inputs, y))
+        }
+    }
+    if t.kind == K_BITS_OP {
+        if t.n == OP_EXTRACT { return narrow_word(c, t.data, runtime_scalar(c, inputs, t.a)) }
+        // The kernel leaves division by zero stuck. Never turn a neutral
+        // quotient into machine code that can trap or return another value.
+        if (t.n != OP_DIV && t.n != OP_MOD) || (t.b.kind == K_BITS && t.b.n != 0) {
+            let x = runtime_scalar(c, inputs, t.a)
+            let y = runtime_scalar(c, inputs, t.b)
+            let result = integer_operation(c, t.n, t.data, x, y)
+            if t.n >= OP_EQ && t.n <= OP_GE { return result }
+            return narrow_word(c, t.data, result)
+        }
     }
     // Elimination from a neutral function or a type family can get stuck
     // until an argument is known. Split just one remaining dependency.
@@ -23,7 +219,7 @@ fn finite_code(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
     var subject = 0
     var split: *FiniteInput = null
     if t.kind == K_CASE {
-        subject = finite_code(c, inputs, t.a)
+        subject = runtime_scalar(c, inputs, t.a)
         arms = t.b
         var arm = arms
         while arm != null {
@@ -32,12 +228,21 @@ fn finite_code(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
         }
     } else {
         split = inputs
-        while split != null && !k_free(k, t, split.variable) { split = split.next }
-        if split == null { error(c.prev, "cubical result does not reduce to finite data") }
+        while split != null && (!logical_data(split.ty) || !k_free(k, t, split.variable)) {
+            split = split.next
+        }
+        if split == null {
+            if t.kind == K_BITS_OP { error(c.prev, "runtime def needs a known nonzero divisor") }
+            if t.kind == K_INTEGER_OP { error(c.prev, "runtime def cannot narrow MathInt arithmetic to i64") }
+            if t.kind == K_INTEGER_MODEL || t.kind == K_BITS_MODEL {
+                report(c.prev, "runtime def needs an executable pure word model: ", t.symbol.name)
+            }
+            error(c.prev, "cubical result does not reduce to finite data")
+        }
         subject = split.pos
         count = finite_size(split.ty)
     }
-    let result = slots(c, 1)
+    let result = slots(c, width)
     let done = label(c)
     var n = 0
     while n < count {
@@ -53,7 +258,7 @@ fn finite_code(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
         } else {
             body = k_sub(k, t, split.variable, k_tag(k, split.ty, n))
         }
-        copy_slots(c, result, finite_code(c, inputs, body), 1)
+        copy_slots(c, result, runtime_code(c, inputs, body, width, project), width)
         if n + 1 < count {
             branch(c, OP_JUMP, 0, done)
             add_ins(c, other)
@@ -62,6 +267,13 @@ fn finite_code(c: *Compiler, inputs: *FiniteInput, t: *Term) -> i64 {
     }
     add_ins(c, done)
     return result
+}
+
+// Permutation certificates are paths quantified over the word to count.
+fn runtime_proof(ty: *Term) -> bool {
+    var t = ty
+    while t.kind == K_PI { t = t.a }
+    t.kind == K_PATH
 }
 
 // Materialize a function only if the program actually calls it. Pure
@@ -93,32 +305,68 @@ fn runtime_def(c: *Compiler, g: *Global, site: *Token) -> *Function {
     let instance = use_definition(&q, g, null)
     var ty = instance.ty
     var body = instance.val
-    while ty.kind == K_PI && ty.b.kind == K_DATA {
+    var declaration = g.logic
+    if declaration.origin != null { declaration = declaration.origin.logic }
+    var params = declaration.params
+    var result = declaration.result
+    while ty.kind == K_PI {
         let param = alloc_one(Field, c.mem)
         param.name = g.token
         if ty.x.name != null { param.name = ty.x.name }
-        param.index = slots(c, 1)
-        param.ty = ty.b.data
+        var annotation: *Syntax = null
+        if params != null && params.name == ty.x.name {
+            annotation = params.a
+            params = params.next
+        } else if params == null && result != null && result.kind == S_PI {
+            annotation = result.b
+            result = result.a
+        }
+        let index = runtime_index(&q, f, inputs, ty.b, annotation)
+        if index == null { param.ty = runtime_data(c, ty.b, annotation, site, g.name) }
+        else {
+            param.ty = c.int_ty
+            refine(c, f, param, annotation.site, index)
+        }
+        param.index = slots(c, words(param.ty))
         if last == null { f.args = param } else { last.next = param }
         last = param
-        let arg = alloc_one(FiniteInput, c.mem)
-        arg.pos = param.index
-        arg.ty = param.ty
-        arg.variable = k_var(k, param.name, false)
-        arg.next = inputs
-        inputs = arg
-        body = k_app(k, body, arg.variable)
-        ty = k_sub(k, ty.a, ty.x, arg.variable)
+        var arg = runtime_argument(c, &inputs, param)
+        if index != null {
+            // A fresh neutral witness has no runtime slot. Lowering
+            // fails if computing the result requires inspecting it.
+            arg = k_pair(k, arg, k_var(k, null, false))
+        }
+        body = k_app(k, body, arg)
+        ty = k_sub(k, ty.a, ty.x, arg)
     }
-    if ty.kind != K_DATA { report(site, "runtime def requires only Bool or nullary enum types: ", g.name) }
+    // The kernel has already checked both components. Project only the
+    // runtime result. Logical users can still observe the complete pair.
+    let index = runtime_index(&q, f, inputs, ty, result)
+    let checked_word = ty.kind == K_SIGMA && ty.b.kind == K_WORD_TYPE && runtime_proof(ty.a)
+    if index != null && f.refinements != null { refine(c, f, null, result.site, index) }
+    while ty.kind == K_SIGMA && runtime_proof(ty.a) {
+        body = k_proj(k, K_FST, body)
+        ty = ty.b
+        if result != null && result.kind == S_SIGMA { result = result.b }
+        else { result = null }
+    }
     f.code.inputs = f.code.slots
-    f.result = ty.data
-    let pos = finite_code(c, inputs, body)
-    emit(c, OP_RETURN, 0, pos, 1)
+    f.result = runtime_data(c, ty, result, site, g.name)
+    if f.refinements == null {
+        f.extracted = alloc_one(RuntimeDef, c.mem)
+        f.extracted.symbol = g
+        f.extracted.inputs = inputs
+        f.extracted.body = body
+        f.extracted.checked_word = checked_word
+    }
+    let width = words(f.result)
+    let pos = runtime_code(c, inputs, body, width, null)
+    emit(c, OP_RETURN, 0, pos, width)
     end_work(k, work)
     c.body = saved
     c.prev = prev
     register_func(c, f)
     g.func = f
+    if f.refinements != null { verify_runtime_indices(&q, g, f) }
     return f
 }

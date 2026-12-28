@@ -1,0 +1,226 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { success, failure }
+
+// A proved sort returns two ordinary words for both branches and equal inputs.
+pub fn test_sort(ctx: *Context) {
+    let file: str = "examples/cubical_runtime.jhp"
+    expect_command(ctx, [ctx.compiler, "run", file], 0, exact("[1, 2]\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", file, "--", "a"], 0, exact("[2, 2]\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", file, "--", "a", "b"], 0, exact("[2, 3]\n"), exact(""))
+}
+
+// Both the sorting lemma and the projection of the returned proof replay independently.
+pub fn test_replay(ctx: *Context) {
+    let file: str = "examples/cubical_runtime.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/sort.jcube")
+    let goals = format(ctx.mem, f"{ctx.tmp}/sort.jgoals")
+    success(ctx, ["check", "--cubical-proof", proof, file], "")
+    success(ctx, ["check", "--cubical-goals", goals, file], "")
+    expect_command(ctx, [proof_checker(ctx), proof, goals], 0,
+        exact("checked cubical theorems: 2\nmatched expected cubical goals\n"), exact(""))
+}
+
+// Int64 comparisons keep the sign at both limits and can produce ordinary enum tags.
+pub fn test_signed(ctx: *Context) {
+    let src: str = `type Sign = Below | Equal | Above
+def compare(x: Int64, y: i64) -> Sign {
+    if x < y { Below } else { if x == y { Equal } else { Above } }
+}
+def select(s: Sign, x: i64, y: i64) -> Int64 {
+    match s { Below => y, Equal => 0, Above => x }
+}
+def low: Int64 { -9223372036854775808 }
+def high: i64 { 9223372036854775807 }
+fn main(argc: i64) {
+    println(select(compare(low, argc), low, argc), select(compare(high, low), high, low))
+    println(compare(low, low), compare(low, high), compare(high, low))
+}`
+    success(ctx, ["run", "-e", src], "1 9223372036854775807\nEqual Below Above\n")
+}
+
+// Each unsigned operation keeps its own width, including wide comparisons and division.
+pub fn test_unsigned(ctx: *Context) {
+    let src: str = `def next(x: u8) -> UInt8 { x + 1 }
+def twice(x: UInt16) -> u16 { x * 2 }
+def cast(x: u32) -> UInt16 { (x >> 8) as u16 }
+def mask(x: UInt64) -> u64 { (x & 0x8000000000000000u64) >> 63 }
+def compare(x: u64, y: u64) -> Bool { x >= y }
+def divide(x: UInt64) -> UInt64 { x / 4 + x % 4 }
+fn main(argc: i64) {
+    let max = 0xffffffffffffffffu64
+    println(next(255), twice(32769), cast(0xABCDEF01u32))
+    println(mask(max), compare(max, argc as u64), divide(max))
+}`
+    for level in ["-O0", "-O3"] {
+        success(ctx, ["run", str(level), "-e", src], "0 2 52719\n1 true 4611686018427387906\n")
+    }
+}
+
+// A conditional array has ordinary word offsets during comptime and runtime evaluation.
+pub fn test_slots(ctx: *Context) {
+    let src: str = `def order(xs: [3]i64, high: Bool) -> [3]i64 {
+    if high { xs } else { [xs[2], xs[0], xs[1]] }
+}
+def choose(n: i64, xs: [3]i64, other: i64) -> [3]i64 {
+    let out = order(xs, n > other);
+    [out[1], other, out[2]]
+}
+fn main(argc: i64) {
+    let xs = comptime { order([7, 8, 9], false) }
+    println(choose(argc, xs, 2), choose(argc, xs, 0))
+}`
+    success(ctx, ["run", "-e", src], "[9, 2, 7] [7, 0, 8]\n")
+}
+
+// A written singleton annotation retains its array interface, even inside a Sigma.
+pub fn test_singleton(ctx: *Context) {
+    let src: str = `def id(xs: [1]i64) -> [1]i64 { xs }
+def check(xs: [1]Int64) -> Sigma(ys: [1]Int64, Path([1]Int64, ys, xs)) { (xs, refl) }
+def manual: [1]Int64 -> [1]Int64 { fn xs => xs }
+fn main(argc: i64) {
+    println(check(id([argc]))[0], manual([42])[0])
+}`
+    success(ctx, ["run", "-e", src], "1 42\n")
+}
+
+// A comparison can select the whole dependent pair before the caller sees its value.
+pub fn test_branches(ctx: *Context) {
+    let src: str = `opaque keep(x: i64) -> Path(i64, x, x) { refl }
+def checked(x: i64) -> Sigma(y: Int64, Path(i64, y, y)) {
+    if x < 0 { (0, keep(0)) } else { (x, keep(x)) }
+}
+theorem saved(x: i64) -> Path(i64, fst(checked(x)), fst(checked(x))) {
+    snd(checked(x))
+}
+fn main(argc: i64) { println(checked(-argc), checked(argc)) }`
+    success(ctx, ["run", "-O3", "-e", src], "0 1\n")
+}
+
+// A callback with a checked result has the same executable as its plain version.
+pub fn test_erasure(ctx: *Context) {
+    let program: str = `
+fn call(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+fn main(argc: i64) -> i64 { call(keep, argc) }`
+    let plain: str = "def keep(x: i64) -> i64 { x }"
+    let checked: str = `opaque witness(x: i64) -> Path(i64, x, x) { refl }
+def keep(x: i64) -> Sigma(y: i64, Path(i64, y, x)) { (x, witness(x)) }`
+    let a = format(ctx.mem, f"{ctx.tmp}/a")
+    let b = format(ctx.mem, f"{ctx.tmp}/b")
+    success(ctx, ["build", "-e", format(ctx.mem, f"{plain}{program}"), "-o", a], "")
+    success(ctx, ["build", "-e", format(ctx.mem, f"{checked}{program}"), "-o", b], "")
+    expect(read(ctx, a) == read(ctx, b))
+    expect_command(ctx, [b, "a", "b"], 3, exact(""), exact(""))
+}
+
+// An executable signed model and its receipt share the same verified program.
+pub fn test_integer_model(ctx: *Context) {
+    let src: str = `verified fn larger(x: i64, y: i64) -> i64
+    ensures result >= x && result >= y
+{
+    if x < y { y } else { x }
+}
+def choose(x: Int64, y: i64) -> Sigma(z: i64, Path(Bool, z >= x && z >= y, true)) {
+    (int_model(larger)(x, y), certificate(larger)(x, y))
+}
+theorem both(x: Int64, y: i64) -> fst(choose(x, y)) >= x && fst(choose(x, y)) >= y {
+    snd(choose(x, y))
+}
+fn main(argc: i64) { println(choose(argc, 42), choose(argc, -1)) }`
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "-e", src],
+        0, exact(""), includes("trust both rules=integer,vc"))
+    success(ctx, ["run", "-e", src], "42 1\n")
+}
+
+// A bit-vector certificate stays visible in a theorem after runtime projection.
+pub fn test_bit_model(ctx: *Context) {
+    let src: str = `verified fn inc(x: u8) -> u8
+    ensures result == x + 1
+{
+    x + 1
+}
+def bump(x: UInt8) -> Sigma(z: u8, Path(Bool, z == x + 1, true)) {
+    (bv_model(inc)(x), certificate(inc)(x))
+}
+theorem plus(x: u8) -> Path(Bool, fst(bump(x)) == x + 1, true) { snd(bump(x)) }
+fn main(argc: i64) { println(bump(argc as u8), bump(255)) }`
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "-e", src],
+        0, exact(""), includes("trust plus rules=bits"))
+    success(ctx, ["run", "-O3", "-e", src], "2 0\n")
+}
+
+// Pure model calls can return a whole array or project a single interior word.
+pub fn test_array_model(ctx: *Context) {
+    let src: str = `verified fn reverse(xs: [3]i64) -> [3]i64
+    ensures result == [xs[2], xs[1], xs[0]]
+{
+    [xs[2], xs[1], xs[0]]
+}
+def mirror(xs: [3]i64) -> [3]i64 { int_model(reverse)(xs) }
+def middle(xs: [3]i64) -> i64 { mirror(xs)[1] }
+fn main(argc: i64) {
+    println(mirror([argc, 42, -1]), middle([argc, 42, -1]))
+}`
+    success(ctx, ["run", "-e", src], "[-1, 42, 1] 42\n")
+}
+
+// Neither an unsigned nor a signed model can bypass a required precondition.
+pub fn test_guards(ctx: *Context) {
+    let signed: str = `verified fn small(n:i64) -> i64
+    requires n < 100
+    ensures result == n + 1
+{
+    n + 1
+}
+def bad(x:i64) -> i64 { int_model(small)(x) }
+fn main(argc:i64) { println(bad(argc)) }`
+    let bits: str = `verified fn small(n:u8) -> u8
+    requires n < 100
+    ensures result == n + 1
+{
+    n + 1
+}
+def bad(x:u8) -> u8 { bv_model(small)(x) }
+fn main(argc:i64) { println(bad(argc as u8)) }`
+    for src in [signed, bits] {
+        failure(ctx, ["check", "-e", src], 1, "could not prove precondition of small")
+    }
+    success(ctx, ["run", "-e", `fn small(n: u8) -> u8 requires n < 100 ensures result == n + 1 = n + 1
+def safe(x: UInt8) -> UInt8 { if x < 100 { bv_model(small)(x) } else { 0 } }
+println(safe(99), safe(255))`], "100 0\n")
+}
+
+// A definition and a verified program cannot justify one another recursively.
+pub fn test_cycle(ctx: *Context) {
+    failure(ctx, ["check", "-e", `verified fn circular(n: i64) -> i64 ensures result == n { reflected(n) }
+def reflected(x: i64) -> i64 { int_model(circular)(x) }
+fn main(argc: i64) { println(reflected(argc)) }`], 1, "recursive cubical declaration")
+}
+
+// Erasure neither fabricates evidence nor drops a second data field or premise.
+pub fn test_boundary(ctx: *Context) {
+    failure(ctx, ["check", "-e", `def falseClaim(x: i64) -> Sigma(y: i64, Path(i64, y, x)) { (0, refl) }
+fn main() { println(falseClaim(42)) }`], 1, "refl endpoints differ")
+    failure(ctx, ["check", "-e", `def pair(x: i64) -> Sigma(y: i64, i64) { (x, x) }
+fn main() { println(pair(3)) }`], 1, "runtime def requires")
+    failure(ctx, ["check", "-e", `def read(x: i64, p: Path(Bool, 0 <= x, true)) -> i64 { x }
+fn main() { println(read(-1)) }`], 1, "runtime def requires")
+    failure(ctx, ["check", "-e", `opaque hidden(x: i64) -> i64 { x }
+def keep(x: i64) -> Sigma(y: i64, Path(i64, y, y)) { (hidden(x), refl) }
+fn main() { println(keep(4)) }`], 1, "does not reduce to finite data")
+}
+
+// Comparisons with unbounded arithmetic must not silently use wrapping machine words.
+pub fn test_mathematical(ctx: *Context) {
+    failure(ctx, ["check", "-e", `def larger(x: i64) -> Bool { x + 1 > x }
+fn main() { println(larger(9223372036854775807)) }`], 1, "cannot narrow MathInt")
+    failure(ctx, ["check", "-e", `def within(x: i64) -> Bool { x < int_value(9223372036854775807) + 1 }
+fn main() { println(within(9223372036854775807)) }`], 1, "cannot narrow MathInt")
+}
+
+// A neutral quotient or remainder cannot generate a trapping machine instruction.
+pub fn test_divisor(ctx: *Context) {
+    failure(ctx, ["check", "-e", `def quotient(x: u64) -> u64 { x / 0 }
+fn main() { println(quotient(10)) }`], 1, "known nonzero divisor")
+    failure(ctx, ["check", "-e", `def residue(x: u8, y: u8) -> u8 { x % y }
+fn main() { println(residue(10, 0)) }`], 1, "known nonzero divisor")
+}

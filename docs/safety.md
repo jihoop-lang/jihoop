@@ -12,6 +12,7 @@ needed.
 | --- | --- |
 | An ordinary `fn` | Calls with preconditions, known memory lifetimes and allocation bounds. Some functions also get a symbolic proof automatically. |
 | A `fn` with `requires` or `ensures` | A proof of the body under its preconditions, including any stated result or memory properties. |
+| A `fn` with `Fin`, `Vec` or a `Sigma` result | The corresponding bounds, lengths or result property, even without `verified`. |
 | A `verified module` | Every member function, including private helpers and functions in nested namespaces. |
 | A source compiled with `--verified` | Every function in the input file and its `include` fragments, including `main`. |
 | `pub fn verified() = ["src"]` in [project.jhp](project.md) | Every function in modules loaded from that directory, on every build or check. |
@@ -49,6 +50,46 @@ and the call fails to compile. A helper in `Packet` with no clauses still
 has to prove operations such as signed addition safe. To promise a
 particular answer to its callers, give it an `ensures` clause. Find more
 examples in [symbolic verification](symbolic.md).
+
+## Check an index at the call site
+
+`Vec(i64, n)` is a read-only slice of length `n`. An index of type
+`Fin(n)` is an `i64` with `0 <= i < n`. The compiler checks both facts
+at each call. A function returning `Fin` must establish the bound on
+every return path.
+
+```jihoop run
+fn get(n: i64, xs: Vec(i64, n), i: Fin(n)) -> i64 = xs[i]
+
+fn last(xs: []i64) -> Fin(xs.len) requires xs.len > 0 = xs.len - 1
+
+fn end_value(xs: []i64) -> i64 {
+    if xs.len == 0 { return -1 }
+    get(xs.len, xs, last(xs))
+}
+
+let xs = [7, 42]
+println(end_value(xs), end_value(xs[..0]))
+```
+
+This prints `42 -1`. The early return establishes that `last` has a
+valid answer. Its result supplies the bound for `get`. Try replacing
+`last(xs)` with `xs.len` to see the failed precondition.
+
+Use a nonnegative literal, an earlier `i64` parameter or the length of
+an earlier `i64` slice or fixed array as the bound. Write the function's
+result type explicitly. Additional `requires` and `ensures` clauses apply
+alongside the bounds. The [reverse index example](../examples/dependent_indices.jhp)
+uses both and proves that reversing an index twice recovers the original.
+
+These annotations use the integer verifier. They work on concrete
+signatures with `i64`, fixed `i64` arrays and `i64` slices. `Vec` is a
+parameter type. The slice and index keep their usual runtime layouts.
+Pass guarded functions directly so the caller can prove the bounds.
+At `-O3` the compiler can omit a proven subscript check inside a private
+function with a refined input. Public entries and proof-carrying Core
+retain their checks. See [dependent results](kernel.md#use-a-proof-in-a-program)
+for the value and proof visible inside a theorem.
 
 ## Choose when to release storage
 

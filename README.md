@@ -70,6 +70,8 @@ second flip and replace `decide` with `?` to see the goal.
 
 - [Try a traffic light](docs/start.md) with three possible colors.
 - [Use arrays and pipelines](docs/language.md) or [check array reversal](examples/learn/reverse.jhp).
+- [Check an index with `Fin` and `Vec`](docs/safety.md#check-an-index-at-the-call-site)
+  or [return a value with a proof](examples/dependent_results.jhp) using `Sigma`.
 - [Explore the cubical kernel](#the-jihoop-kernel), including computational
   univalence and proofs you can replay with `jproof`.
 - [Set up your editor](docs/compiler.md#language-server) to see types, jump

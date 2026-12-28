@@ -1,0 +1,127 @@
+// Fin and Vec constrain a function boundary. Keep the ordinary i64 and
+// slice layouts so a proof never occupies a slot in the calling convention.
+struct Refinement {
+    site: *Token
+    field: *Field
+    bound: *Token
+    clause: *IntExpr
+    rest: *IntExpr
+    next: *Refinement
+}
+
+fn refine(c: *Compiler, f: *Function, field: *Field, site: *Token, bound: *Token) {
+    let r = alloc_one(Refinement, c.mem)
+    r.site = site
+    r.field = field
+    r.bound = bound
+    r.next = f.refinements
+    f.refinements = r
+}
+
+// Only parameters already in scope may determine a bound. Resolve the
+// actual Core slot later, once the complete signature is available.
+fn refined_type(c: *Compiler, f: *Function, earlier: *Field, field: *Field) -> *Ty {
+    let site = c.tok
+    let vector = spelled(site, "Vec")
+    if (!vector && !spelled(site, "Fin")) || !spelled(site.next, "(") ||
+        bound_type(c.bindings, site.text) != null || visible_name(site) != null { return null }
+    take(c)
+    expect(c, "(")
+    var ty = c.int_ty
+    if vector {
+        if field == null { error(site, "Vec is only available as a read-only slice parameter") }
+        let element = c.tok
+        if type_ref(c) != c.int_ty { error(element, "Vec requires i64 elements") }
+        expect(c, ",")
+        ty = slice_type(c, c.int_ty, false)
+    }
+    let bound = c.tok
+    if bound.kind == TK_NUM && bound.number >= 0 { take(c); }
+    else {
+        if bound.kind != TK_NAME { error(bound, "expected a nonnegative length or an earlier parameter") }
+        let p = find_field(earlier, identifier(c).text)
+        if p == null { error(bound, "a dependent bound must refer to an earlier parameter") }
+        if int_array(c, p.ty) || (slice_kind(p.ty) && p.ty.base == c.int_ty) {
+            expect(c, ".")
+            expect(c, "len")
+        } else if p.ty != c.int_ty { error(bound, "expected an i64 bound or the length of an i64 array or slice") }
+    }
+    expect(c, ")")
+    refine(c, f, field, site, bound)
+    ty
+}
+
+fn returns_fin(f: *Function) -> bool {
+    f.refinements != null && f.refinements.field == null
+}
+
+fn field_refinement(f: *Function, field: *Field) -> *Refinement {
+    var r = f.refinements
+    while r != null && r.field != field { r = r.next }
+    r
+}
+
+fn shape_contract(t: *Token) -> bool {
+    spelled(t, "predicate") || (spelled(t, "requires") &&
+        (spelled(t.next, "list") || spelled(t.next, "tree") || spelled(t.next, "bst")) &&
+        spelled(t.next.next, "("))
+}
+
+// Never let a refined declaration enter another proof engine that would
+// accept the erased signature without checking the dependent conditions.
+fn check_refinements(c: *Compiler, f: *Function) {
+    if f.refinements == null { return }
+    if f.result != c.int_ty && !int_array(c, f.result) && !slice_procedure(c, f) {
+        error(f.refinements.site, "Fin and Vec require an i64 result, a fixed i64 array or a slice procedure")
+    }
+    var p = f.args
+    while p != null {
+        if p.ty != c.int_ty && !int_array(c, p.ty) && !(slice_kind(p.ty) && p.ty.base == c.int_ty) {
+            error(p.name, "Fin and Vec require i64, fixed i64 array or i64 slice parameters")
+        }
+        p = p.next
+    }
+    if shape_contract(c.tok) {
+        error(c.tok, "Fin and Vec cannot be combined with a shape contract")
+    }
+}
+
+fn refinement_bound(scope: *FormulaScope, t: *Token) -> *IntExpr {
+    let c = scope.c
+    if t.kind == TK_NUM { return seq_atom(c, t, OP_IMM, t.number) }
+    let ty = find_field(scope.f.args, t.text).ty
+    let slot = parameter_slot(c, scope.f, t)
+    if int_array(c, ty) { return seq_atom(c, t, OP_IMM, ty.count) }
+    seq_atom(c, t, OP_COPY, if slice_kind(ty) { slot + 1 } else { slot })
+}
+
+// Expand into the same predicates as explicit requires and ensures. This
+// also exposes them to ordinary callers, certificates and Core replay.
+fn refinement_clauses(scope: *FormulaScope, explicit: *IntExpr) -> *IntExpr {
+    let c = scope.c
+    var all = explicit
+    var r = scope.f.refinements
+    while r != null {
+        let site = r.site
+        if (r.field == null) == scope.result {
+            let limit = refinement_bound(scope, r.bound)
+            var slot = 2 * scope.law.width
+            // Nested Pi binders in an extracted def can shadow one another.
+            if r.field != null { slot = parameter_offset(c, scope.f, r.field) }
+            var clause: *IntExpr = null
+            if r.field != null && slice_kind(r.field.ty) {
+                clause = int_node(c, site, OP_EQ, seq_atom(c, site, OP_COPY, slot + 1), limit)
+            } else {
+                let i = seq_atom(c, site, OP_COPY, slot)
+                let lower = int_node(c, site, OP_LE, seq_atom(c, site, OP_IMM, 0), i)
+                clause = int_node(c, site, OP_BOTH, lower, int_node(c, site, OP_LT, i, limit))
+            }
+            r.clause = clause
+            r.rest = all
+            if all == null { all = clause }
+            else { all = int_node(c, site, OP_BOTH, clause, all) }
+        }
+        r = r.next
+    }
+    all
+}

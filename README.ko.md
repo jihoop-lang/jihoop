@@ -44,6 +44,10 @@ println(light, flip(light), flip(flip(light)))
 `twice`는 불이 꺼진 상태에서 시작해도 같은 성질이 성립함을 증명합니다.
 `decide`를 `?`로 바꾸면 증명할 목표를 볼 수 있습니다.
 
+[`Fin`과 `Vec`으로 인덱스 범위를 검사](docs/ko/safety.md#호출할-때-인덱스-검사하기)하거나
+[`Sigma`로 값과 증명을 함께 반환](examples/dependent_results.jhp)할 수 있습니다.
+`out/jihoop run examples/dependent_results.jhp`를 실행하면 `7 42 42`가 나옵니다.
+
 ## 프로젝트와 문서
 
 [스크립트](docs/ko/script.md)를 바로 실행하거나 [프로젝트](docs/ko/project.md)에

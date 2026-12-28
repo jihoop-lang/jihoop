@@ -70,10 +70,60 @@ path so you can see which type the checker chose.
 
 ## Use a proof in a program
 
-A runtime function can call a `def` with finite inputs and outputs. The
-kernel computes the terms before the compiler generates machine code.
-`theorem` and `opaque` have no callable runtime entry. Follow the
-[traffic light](start.md) to see the two parts work together.
+A `fn` can call a checked `def` and promise a property of its own result.
+For example, clamp a requested index to the range of a nonempty array.
+
+```jihoop run
+def nonnegative(x: Int64) -> Int64 { if x < 0 { 0 } else { x } }
+
+fn clamp(n: i64, x: i64) -> Sigma(i: i64, 0 <= i < n)
+    requires n > 0
+= if x < n { nonnegative(x) } else { n - 1 }
+
+theorem bounded(n: Int64, x: Int64, h: n > 0) -> Fin(n) { clamp(n, x, h) }
+
+println(clamp(2, -5), clamp(2, 100))
+```
+
+The program prints `0 1`. At a runtime call the compiler proves `n > 0`
+and passes two integers. The result is one integer. Inside a proof,
+`clamp(n, x, h)` takes evidence for the same precondition and returns
+a pair. `fst` gives the index and `snd` proves its bounds. In the kernel
+`Fin(n)` abbreviates `Sigma(i: Int64, 0 <= i < n)`. See the
+[complete program](../examples/dependent_results.jhp) for a `def` that
+accepts the index and [checked indexing](safety.md#check-an-index-at-the-call-site)
+for a runtime slice.
+
+When a parameter has type `Fin(n)`, pass the pair itself inside a proof.
+For example, the [reverse index](../examples/dependent_indices.jhp) takes
+`i: Fin(n)` and gives back another `Fin(n)`. You can pass its result
+straight to a second call. Both `omega` and `by contract` can use `snd(i)`
+as a premise. In ordinary code the same argument is one `i64`.
+
+In a `fn` result, the binder in `Sigma(y: T, P)` is local to `P`. The
+body returns a `T` and the compiler must prove `P` for that value. Write
+any input preconditions after the result. The property takes the place
+of `ensures`. The verifier checks the function even if nobody calls it.
+
+- For integers, fixed `i64` arrays and unsigned words, write a predicate
+  from the corresponding contract language. A Boolean predicate stands
+  for `Path(Bool, P, true)`. The explicit spelling works too.
+- For a fixed array, `Sigma(ys: [3]i64, sorted(ys) && permutation(xs, ys))`
+  also checks that each word occurs equally often in the input and output.
+  Write `permutation` on its own or as a separate conjunct. In the
+  [sorting example](../examples/dependent_sort.jhp), `snd(sort3(xs))(z)`
+  proves the combined property for any word `z`.
+- For finite functions, the property can also be a path between two
+  finite values, such as `Path(Bool, y, !x)`.
+- A function over words or fixed arrays can be used by name in proofs.
+  `int_model(f)` and `bv_model(f)` still project the value alone, and
+  `certificate(f)` gives the original certificate. For slices, use the
+  [snapshot model](#array-and-slice-certificates).
+- A `def` supplies both parts of a pair itself. A runtime call keeps the
+  first component when the second is a path or a function returning a
+  path. The [two-element sort](../examples/cubical_runtime.jhp)
+  proves ordering and preservation of the inputs, then returns an ordinary
+  array. See [runtime limits](cubical.md#scope-and-trust) for supported operations.
 
 The [cubical guide](cubical.md) covers dimensions, transport, composition
 and gluing. For induction, continue with [nested recursion](nested.md)
@@ -140,11 +190,12 @@ excluded ones. An empty precondition or a cycle fails verification.
 ## Signed integer contracts as theorems
 
 In proofs, `i64` and `Int64` name the same signed 64-bit word type.
-Call a verified
-function on words or fixed arrays just as you do in a program. In a
-proof, `next(n)` means `int_model(next)(n)`. For a nullary function,
+For a verified function on ordinary words or fixed arrays, the call
+`next(n)` in a proof means `int_model(next)(n)`. For a nullary function,
 `f()` denotes the value `int_model(f)`. Use the explicit model for a
-function with slices or buffers, where the logical inputs differ.
+function with slices or buffers, where the logical inputs differ. For
+[`Fin` and `Sigma` signatures](#use-a-proof-in-a-program), the function
+name preserves the pairs. The explicit model takes and returns raw values.
 The [signed certificate example](../examples/signed_certificate.jhp)
 includes a two-argument maximum and a guarded successor.
 
@@ -246,7 +297,9 @@ vector once around a circle rotates it once.
 Write `[3]i64` in both the proof and the program. The spelling
 `[3]Int64` in a proof denotes the same type. You can use
 `[1, 2, 3]` and `a[2]` directly. A proof accepts 1 to 32 signed words and
-literal indices starting at zero. The [reversal](../examples/learn/reverse.jhp)
+literal indices starting at zero. For a variable index into a fixed
+array of length `n`, use `i: Fin(n)` and write `a[i]`. In a proof,
+`fst(i)` alone loses the bound. The [reversal](../examples/learn/reverse.jhp)
 uses the same input in the theorem and the program.
 
 The type `[3]Int64` expands to `Sigma(x: Int64, Sigma(y: Int64, Int64))`.
@@ -371,8 +424,9 @@ Cast with `x as u32`. An unsuffixed literal by itself still defaults to
 `Int64` within its signed range. A quotient with zero divisor stays
 neutral. A verified program must rule out evaluation of such a division.
 
-For a [verified unsigned function](symbolic.md), `f(x)` in a proof
-means `bv_model(f)(x)`. `bv_requires(f)` is its Boolean guard, and
+For a [verified unsigned function](symbolic.md) with a plain result,
+`f(x)` in a proof means `bv_model(f)(x)`. A `Sigma` result also exposes
+its proof through `snd`. `bv_requires(f)` is its Boolean guard, and
 `bv_spec(f)` checks the postcondition with one extra argument for the
 candidate result. `certificate(f)` takes the inputs and, when there is
 a guard, a path from that guard to `true`.
@@ -430,6 +484,9 @@ chosen tags are covered by this theorem. The full symbolic verification
 still runs even when the theorem mentions just one tag.
 
 ## Limits and trust
+
+The following limits apply to verification by finite enumeration.
+The [symbolic verifiers](symbolic.md) have separate limits.
 
 - Use up to 64 concrete parameters over booleans and payload-free sums
   with up to 128 constructors. The input product must contain 1 to 65,536

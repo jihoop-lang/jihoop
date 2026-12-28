@@ -905,8 +905,11 @@ ID가 64만큼 차이 나는 변수는 같은 비트를 쓰므로 비트가 켜�
 공유합니다. 인자를 검사할 때 일부만 알려진 합 타입으로도 생성자 검사를
 안내할 수 있습니다. 컴파일러는 페이로드를 추론한 뒤 콜백과 결과에서 빠진
 매개변수를 채우고 완성된 타입을 등록합니다.
-[cubical/lower.jhp](../../compiler/cubical/lower.jhp)는 유한한 일차 `def` 함수
-호출에 일반 Core 명령어를 생성합니다.
+[cubical/lower.jhp](../../compiler/cubical/lower.jhp)는
+[실행 가능한 정의](cubical.md#적용-범위와-신뢰)에 일반 Core 명령어를 생성합니다.
+검증하는 본문에서 호출하면 해당 검증기가 이 연산들도 검사합니다.
+[의존적인 반환 타입](kernel.md#함수에서-증명-사용하기)의 증명은 커널에 두고
+일반 함수 호출 규약으로 값만 전달합니다.
 
 아직 검사하지 않은 모든 `verified fn`도 최적화 전에 [검증](../../compiler/cubical/verify.jhp)합니다.
 [계약 검사기](../../compiler/cubical/contract.jhp)가 각 입력에 대해 성립해야 할 명제를 만들면
