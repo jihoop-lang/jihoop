@@ -337,8 +337,8 @@ imports. It supports integer contracts with products, direct calls and ranked
 self-calls, fixed arrays with selection and permutation, and one raw
 buffer or multiple slices per function. Unsupported contracts, including finite enum models, ownership
 of individual cells, arena operations and structural heap proofs,
-stop the export. Use one output option per check. Incremental sessions and
-`-O3` are excluded. Limits include 128 functions, 8,192 instructions per
+stop the export. Use one output option per check outside incremental
+sessions. Limits include 128 functions, 8,192 instructions per
 function, 32 independent integers per path, 100,000 queries and 8 MiB per
 file.
 
@@ -347,6 +347,47 @@ translation from source, the checker's rules and the stated input and
 memory conditions. It does not authenticate the source or validate a
 generated executable. See [proof-carrying commands](pcc.md) for executable
 checks.
+
+## Compare optimized integer Core
+
+Use `-O3 --vc-proof` to compare the actual Core before and after
+optimization. In the [refund example](../examples/verified_refund.jhp)
+either argument meets the postcondition `0 <= result`. Only the original
+balance is the correct refund. The same example inlines a guarded call
+and replaces three loop iterations with a single addition.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --vc-core out/refund.jvir examples/verified_refund.jhp
+out/jihoop check -O3 --vc-proof out/refund.jvc examples/verified_refund.jhp
+out/jproof out/refund.jvc out/refund.jvir
+out/jihoop check -O3 --vc-core out/pair.jvir examples/verified_refund.jhp
+out/jproof out/refund.jvc out/pair.jvir
+```
+
+The first replay pins the original program and contract. The second
+also pins the optimized instructions. Obtain the reference graph
+independently when checking someone else's proof. A `JVC 2` file includes
+the complete `JVC 1` graph followed by the optimized bodies in the same
+order. Only the original graph supplies preconditions.
+
+The [reader](../proof/vc/translation.jhp) rechecks each original path
+and its postcondition. At each possible return it runs the optimized body
+with the same symbolic inputs in a fresh frame. It checks arithmetic
+safety and call preconditions again, even for unused results. At each
+optimized return it rules out both strict inequalities for every result
+word. The `vc` and `ovc` records carry arithmetic evidence for the original
+and optimized paths respectively. No optimizer trace or pass name can
+establish equality.
+
+This mode accepts pure integer functions with branches, fixed-size
+word results, loops bounded by `unroll`, and calls to earlier checked
+functions. The reader can reuse a pure call on identical arguments.
+Inlining a function with a weak contract can still leave too little
+information to prove equality. Slices, dynamic array transfers,
+inductive loops and recursion are outside this mode. The usual resource
+limits apply across both graphs. With no `-O3`, the original `JVC 1`
+checks remain available. Neither mode checks machine code.
 
 ## Certificate formats and trust
 

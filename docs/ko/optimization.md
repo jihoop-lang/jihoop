@@ -60,6 +60,36 @@ out/fast 6 1000 424242
 결과는 값을 유지합니다. 비교를 부정할 때 그 사이에 피연산자가 바뀔 수 없다면 비교
 자체를 반대로 바꿀 수 있습니다.
 
+### 워드 식의 변환 검증하기
+
+`-O3`에서는 `(x + y) - y`, `x - (x - y)`, `(x ^ y) ^ y`, `(x | y) & x`처럼
+두 연산을 복사 하나로 줄일 수 있습니다. 중간 슬롯의 정의는 하나여야 합니다.
+결과가 `y`에 의존하지 않아도 `y`를 계산할 때 일어나는 함수 호출과 트랩은
+유지합니다. 두 연산 사이에는 같은 리터럴을 새 슬롯에 불러오는 명령만 허용합니다.
+예를 들어 [두 변환 함수](../../examples/verified_composition.jhp)를 인라인으로 바꾸면
+`(x + 42) - 42`를 `x`로 줄입니다. 중간에 피연산자를 덮어쓰거나 비트 폭을 줄이는
+연산이 있으면 이 변환을 적용하지 않습니다.
+
+[워드 예제](../../examples/verified_rewrites.jhp)는 모든 64비트 워드 쌍에 대해
+소거 법칙과 흡수 법칙을 증명합니다. 함수의 반환값에 타입이 의존하는 값도 경로를
+따라 운반합니다. 정리를 확인한 뒤 [비트 벡터 검사기](symbolic.md)로 여섯 함수의
+최적화 전후 Core를 비교해 보세요.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --cubical-proof out/rules.jcube examples/verified_rewrites.jhp
+out/jihoop check --cubical-goals out/rules.jgoals examples/verified_rewrites.jhp
+out/jproof out/rules.jcube out/rules.jgoals
+out/jihoop check --bv-proof out/before.jbv examples/verified_rewrites.jhp
+out/jihoop check -O3 --bv-proof out/after.jbv examples/verified_rewrites.jhp
+out/jproof out/after.jbv out/before.jbv
+```
+
+첫 번째 재검사는 항등식을 확인하고 두 번째 재검사는 예제에 적용된 변환을 확인합니다.
+패턴을 찾는 코드와 백엔드 전체의 정확성은 이 검사 범위 밖입니다. 부호 있는 정수
+연산은 [`-O3 --vc-proof`](separation.md#정수-core의-최적화-전후-비교하기)로 원래
+함수의 사전 조건 아래에서 반환값의 각 워드를 대조할 수 있습니다.
+
 ### 재귀
 
 [순수 점화식](../../compiler/opt/recurrence.jhp)은 이전 결과 중 일정 구간만 유지할

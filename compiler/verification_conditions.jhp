@@ -174,7 +174,7 @@ fn vc_function_name(b: *Buffer, name: *Token) {
     append_string(b, name.text)
 }
 
-fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
+fn vc_header(b: *Buffer, graph: *Graph, id: i64) {
     let f = graph.functions[id]
     let law = f.contract_item.contract.integer
     append_string(b, "function")
@@ -186,6 +186,12 @@ fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
     vc_number(b, f.code.slots)
     vc_number(b, graph_position(f, null))
     append_string(b, "\n")
+}
+
+fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
+    vc_header(b, graph, id)
+    let f = graph.functions[id]
+    let law = f.contract_item.contract.integer
     // A procedure with no buffer still needs an explicit result shape.
     if law.outputs == 0 && law.buffer == null { append_string(b, "unit\n") }
     var r = law.buffer
@@ -219,9 +225,21 @@ fn vc_function(b: *Buffer, graph: *Graph, id: i64) {
         append_string(b, "\ndecreases")
         vc_measure(b, law, law.measure)
     }
-    append_string(b, "\ncode\n")
+    append_string(b, "\n")
+    vc_body(b, graph, id, false)
+}
+
+fn vc_body(b: *Buffer, graph: *Graph, id: i64, optimized: bool) {
+    let f = graph.functions[id]
+    append_string(b, "code\n")
     var i = f.code.first
     while i != null {
+        if optimized {
+            if i.heap_op != 0 || i.subscript != 0 { error(i.token, "unsupported optimized VC memory operation") }
+            if i.kind == OP_CALL && (!symbolic_function(i.func) || function_id(graph, i.func) >= id) {
+                error(i.token, "optimized VC requires an earlier verified callee")
+            }
+        }
         vc_instruction(b, graph, f, i)
         i = i.next
     }
@@ -236,6 +254,7 @@ struct VcContext {
     graph: *Graph
     scope: *Logic
     inputs: *Linear
+    translation: bool
 }
 
 fn vc_context(mem: *Arena, scope: *Logic, graph: *Graph) -> VcContext {
@@ -307,6 +326,9 @@ fn solve_vc(context: *u8, problem: *vc.Problem) {
     let f = state.graph.functions[problem.function]
     solve_linear_rows(state, f.name, problem)
     if problem.factors == null && problem.required {
+        if problem.optimized { report(f.name, "could not validate optimized integer Core for ", problem.reason) }
+        // The optimizer may already have removed the original instruction.
+        if state.translation { report(f.name, "could not discharge independent VC for ", problem.reason) }
         var i = f.code.first
         var pc = 0
         while pc < problem.pc { i = i.next; pc += 1 }
@@ -314,7 +336,7 @@ fn solve_vc(context: *u8, problem: *vc.Problem) {
     }
 }
 
-fn vc_artifact(mem: *Arena, c: *Compiler, root: *Function, core_only: bool) -> *Buffer {
+fn vc_functions(mem: *Arena, c: *Compiler, root: *Function) -> *Graph {
     let graph = alloc_one(Graph, mem)
     if root != null { vc_collect(graph, root, 0) }
     else {
@@ -334,7 +356,11 @@ fn vc_artifact(mem: *Arena, c: *Compiler, root: *Function, core_only: bool) -> *
             f = f.next
         }
     }
-    vc_graph_artifact(mem, c, graph, core_only)
+    graph
+}
+
+fn vc_artifact(mem: *Arena, c: *Compiler, root: *Function, core_only: bool) -> *Buffer {
+    vc_graph_artifact(mem, c, vc_functions(mem, c, root), core_only)
 }
 
 fn vc_graph_artifact(mem: *Arena, c: *Compiler, graph: *Graph, core_only: bool) -> *Buffer {
@@ -358,11 +384,31 @@ fn vc_graph_artifact(mem: *Arena, c: *Compiler, graph: *Graph, core_only: bool) 
         id += 1
     }
     append_string(core, "end-core\n")
+    vc_finish(mem, c, graph, core, core_only, false)
+}
+
+fn vc_translation(mem: *Arena, c: *Compiler, graph: *Graph, original: *Buffer, core_only: bool) -> *Buffer {
+    let core = buffer(mem)
+    append_string(core, "JVC 2\noriginal\n")
+    append(core, original.data, original.len)
+    append_string(core, "optimized\n")
+    var id = 0
+    while id < graph.count {
+        vc_header(core, graph, id)
+        vc_body(core, graph, id, true)
+        id += 1
+    }
+    append_string(core, "end-core\n")
+    vc_finish(mem, c, graph, core, core_only, true)
+}
+
+fn vc_finish(mem: *Arena, c: *Compiler, graph: *Graph, core: *Buffer, core_only: bool, translation: bool) -> *Buffer {
     if core_only { vc.validate_core(mem, core); return core }
     var scope = zeroed(Logic)
     scope.compiler = c
     scope.k = c.kernel
     var context = vc_context(mem, &scope, graph)
+    context.translation = translation
     let saved = begin_work(scope.k, graph.functions[graph.count - 1].name, "VC replay")
     let proof = vc.certify(mem, core, &context as *u8, solve_vc)
     vc.replay(mem, proof.data, proof.len, core);
