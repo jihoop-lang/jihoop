@@ -1,0 +1,250 @@
+// The editor lexer already skips punctuation that receives no semantic
+// color. Match delimiters only in those gaps. In particular, a brace in
+// a comment or raw string is data, and an interpolation hole is code.
+const MAX_FOLDS = 8192
+const MAX_DELIMITERS = 512
+const FOLD_COMMENT = 1
+const FOLD_IMPORTS = 2
+
+struct FoldOptions {
+    lines: bool, comments: bool, imports: bool, limit: i64
+}
+
+fn folding_options(client: *json.Value) -> FoldOptions {
+    var limit = json.integer(json.field(client, "rangeLimit"))
+    if limit < 0 || limit > MAX_FOLDS { limit = MAX_FOLDS }
+    let kinds = json.field(json.field(client, "foldingRangeKind"), "valueSet")
+    FoldOptions {
+        lines: json.enabled(client, "lineFoldingOnly"), limit: limit,
+        comments: accepts_kind(kinds, "comment"), imports: accepts_kind(kinds, "imports")
+    }
+}
+
+struct Boundary { at: i64, line: i64, column: i64 }
+
+fn earlier_boundary(left: *Boundary, right: *Boundary) -> bool { left.at < right.at }
+
+// A single long line can close many nested groups in reverse order.
+// Decode it once for the whole batch, regardless of response order.
+fn locate_boundaries(t: *wire.Text, edges: *vec.Vec(*Boundary), encoding: wire.Encoding) {
+    sort.by(vec.view(edges), earlier_boundary)
+    var cursor = zeroed(wire.PositionCursor)
+    var i = 0
+    while i < edges.len {
+        let edge = edges.data[i]
+        edge.line = wire.line_at(t, edge.at)
+        edge.column = wire.next_column(t, edge.line, edge.at, encoding, &cursor)
+        i += 1
+    }
+}
+
+struct Fold { start: Boundary, end: Boundary, kind: i64 }
+
+struct ClosingLine { line: i64, content: i64, end: i64 }
+
+struct Structure {
+    text: *wire.Text, folds: *vec.Vec(Fold), lines: bool, closing: ClosingLine
+    carets: []*Caret
+}
+
+// Preserve lines with only closing delimiters or more code, e.g. "} else {".
+fn keep_closing_line(s: *Structure, line: i64, right: i64, end: i64) -> bool {
+    let t = s.text
+    if s.closing.line != line {
+        let stop = wire.line_end(t, line)
+        var i = t.lines[line]
+        while i < stop {
+            let ch = t.data[i]
+            if !ascii_space(ch) && ch != '}' && ch != ']' && ch != ')' { break }
+            i += 1
+        }
+        s.closing.line = line
+        s.closing.content = i
+        s.closing.end = before_space(t.data, stop)
+    }
+    right <= s.closing.content || end < s.closing.end
+}
+
+fn region(s: *Structure, start: i64, end: i64, edge: i64, kind: i64) {
+    if s.folds == null { select_region(s, start, end, edge); return }
+    if s.folds.len >= MAX_FOLDS || end <= start + edge * 2 { return }
+    let t = s.text
+    let first = wire.line_at(t, start)
+    if end <= wire.line_end(t, first) { return }
+    var last = wire.line_at(t, end - 1)
+    var left = start + edge
+    let right = end - edge
+    if edge == 0 { left = wire.line_end(t, first) }
+    if s.lines && edge != 0 && keep_closing_line(s, last, right, end) { last -= 1 }
+    if last > first {
+        let a = Boundary { at: left, line: first, column: 0 }
+        let b = Boundary { at: right, line: last, column: 0 }
+        vec.push(s.folds, Fold { start: a, end: b, kind: kind })
+    }
+}
+
+struct LineRun { start: i64, end: i64, line: i64, kind: i64 }
+
+fn add_line(s: *Structure, run: *LineRun, start: i64, kind: i64) {
+    let t = s.text
+    let line = wire.line_at(t, start)
+    if before_space(t.data, start) > t.lines[line] { return }
+    if kind != run.kind || line != run.line + 1 {
+        if run.end != 0 { region(s, run.start, run.end, 0, run.kind) }
+        run.start = start
+        run.kind = kind
+    }
+    run.end = wire.line_end(t, line)
+    run.line = line
+}
+
+// Only combine consecutive single-line imports. A list of imported names
+// that continues onto another line has its own brace range.
+struct ImportLine { start: i64, end: i64, depth: i64 }
+
+fn import_line(t: *wire.Text, at: i64, size: i64, depth: i64) -> ImportLine {
+    var line = zeroed(ImportLine)
+    if (size == 6 && equal_bytes(t.data + at, "import", 6)) ||
+        (size == 7 && equal_bytes(t.data + at, "include", 7)) {
+        let row = wire.line_at(t, at)
+        let prev = before_space(t.data, at)
+        line.start = at
+        if prev >= t.lines[row] + 3 && equal_bytes(t.data + prev - 3, "pub", 3) { line.start = prev - 3 }
+        line.end = wire.line_end(t, row)
+        line.depth = depth
+    }
+    line
+}
+
+struct Delimiter { start: i64, part: i64, close: u8 }
+
+fn read_structure(s: *Structure, d: *Document) {
+    let t = s.text
+    var run = zeroed(LineRun)
+    var pending = zeroed(ImportLine)
+    var stack = zeroed([MAX_DELIMITERS]Delimiter)
+    var pending_closes = zeroed([128]i64)
+    var depth = 0
+    var r = facts.lexeme_reader(d.lexemes, d.lexeme_size, 0)
+    var token = zeroed(facts.Record)
+    var more = facts.next(&r, &token)
+    var at = 0
+    while true {
+        if pending.end != 0 && at >= pending.end {
+            if depth == pending.depth { add_line(s, &run, pending.start, FOLD_IMPORTS) }
+            pending.end = 0
+        }
+        if at == t.size { break }
+        let ch = t.data[at]
+        if more && at == token.site.start {
+            let end = at + token.site.size
+            if pending.end != 0 && end > pending.end && wire.line_at(t, end - 1) != wire.line_at(t, at) {
+                pending.end = 0
+            }
+            if token.tag == facts.LEX_COMMENT && ch == '/' && t.data[at + 1] == '*' {
+                region(s, at, end, 2, FOLD_COMMENT)
+            } else if token.tag == facts.LEX_STRING && ch == 96 { region(s, at, end, 1, 0) }
+            else {
+                if s.folds == null { select_token(s, at, end, token.tag) }
+                if token.tag == facts.LEX_COMMENT && ch == '/' { add_line(s, &run, at, FOLD_COMMENT) }
+                else if token.tag == facts.LEX_KEYWORD && ch == 'i' && pending.end == 0 {
+                    pending = import_line(t, at, token.site.size, depth)
+                }
+            }
+            at = end
+            more = facts.next(&r, &token)
+            continue
+        }
+        if ch == '(' || ch == '[' || ch == '{' {
+            if depth < MAX_DELIMITERS {
+                let close: u8 = if ch == '(' { ')' } else if ch == '[' { ']' } else { '}' }
+                stack[depth] = Delimiter { start: at, part: at + 1, close: close }
+                pending_closes[close as i64] += 1
+            }
+            depth += 1
+        } else if ch == ')' || ch == ']' || ch == '}' {
+            if depth > MAX_DELIMITERS { depth -= 1 }
+            else if pending_closes[ch as i64] != 0 {
+                // A missing ')' should not swallow the enclosing function.
+                // Count unmatched groups so stray closers take constant time.
+                while depth > 0 {
+                    depth -= 1
+                    let close = stack[depth].close
+                    pending_closes[close as i64] -= 1
+                    if close == ch { break }
+                }
+                let group = stack[depth]
+                if s.folds == null && group.part > group.start + 1 { select_trimmed(s, group.part, at) }
+                region(s, group.start, at + 1, 1, 0)
+            }
+        } else if ch == ',' {
+            if s.folds == null && depth > 0 && depth <= MAX_DELIMITERS && stack[depth - 1].close != '}' {
+                select_trimmed(s, stack[depth - 1].part, at)
+                stack[depth - 1].part = at + 1
+            }
+        } else if ch == ';' { pending.end = 0 }
+        else if !ascii_space(ch) && ch != ':' && ch != '.' {
+            // A lexer error leaves the beginning of the bad literal or
+            // comment here. Nothing beyond it is known to be code.
+            break
+        }
+        at += 1
+    }
+    if run.end != 0 { region(s, run.start, run.end, 0, run.kind) }
+}
+
+fn earlier_fold(left: Fold, right: Fold) -> bool {
+    left.start.at < right.start.at || (left.start.at == right.start.at && left.end.at > right.end.at)
+}
+
+fn folding_ranges(w: *Server, b: *Buffer, d: *Document) -> i64 {
+    let options = w.folding
+    if options.limit == 0 { append_string(b, "[]"); return 0 }
+    if !load_lexemes(w, d) { return -32803 }
+    let folds = vec.new(Fold, b.arena)
+    var source = zeroed(Structure)
+    source.text = &d.text
+    source.folds = folds
+    source.lines = options.lines
+    read_structure(&source, d)
+    sort.by(vec.view(folds), earlier_fold)
+    if !options.lines {
+        let edges = vec.new(*Boundary, b.arena)
+        var i = 0
+        while i < folds.len && i < options.limit {
+            vec.push(edges, &folds.data[i].start)
+            vec.push(edges, &folds.data[i].end)
+            i += 1
+        }
+        locate_boundaries(&d.text, edges, w.encoding)
+    }
+    push(b, 91)
+    var count = 0
+    var previous = -1
+    var i = 0
+    while i < folds.len && count < options.limit {
+        let f = folds.data[i]
+        i += 1
+        // Two nested pairs can open on one line. A line-only editor can
+        // represent just the outermost one.
+        if options.lines && previous == f.start.line { continue }
+        previous = f.start.line
+        if count != 0 { push(b, 44) }
+        count += 1
+        append_string(b, `{"startLine":`)
+        append_int(b, f.start.line)
+        append_string(b, `,"endLine":`)
+        append_int(b, f.end.line)
+        if !options.lines {
+            append_string(b, `,"startCharacter":`)
+            append_int(b, f.start.column)
+            append_string(b, `,"endCharacter":`)
+            append_int(b, f.end.column)
+        }
+        if f.kind == FOLD_COMMENT && options.comments { append_string(b, `,"kind":"comment"`) }
+        if f.kind == FOLD_IMPORTS && options.imports { append_string(b, `,"kind":"imports"`) }
+        push(b, 125)
+    }
+    push(b, 93)
+    0
+}

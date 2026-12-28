@@ -1,0 +1,449 @@
+import "../../testing/lsp.jhp" as l
+import std.json as json
+import std.task { Context, read }
+import std.testing { expect, expect_equal }
+import std.text { join, repeat, contains, lines as text_lines }
+
+fn folds(c: *l.Client, id: i64, file: str) {
+    let mem = c.ctx.mem
+    l.request(c, format(mem, id), "textDocument/foldingRange", join(mem,
+            [`{"textDocument":{"uri":`, json.encode_string(mem, file), "}}"], ""))
+}
+
+fn lines(result: *json.Value, index: i64, first: i64, last: i64) -> *json.Value {
+    let f = l.item(result, index)
+    expect_equal(l.integer(f, "startLine"), first)
+    expect_equal(l.integer(f, "endLine"), last)
+    f
+}
+
+fn region(result: *json.Value, index: i64, first: i64, start: i64, last: i64, end: i64) {
+    let f = lines(result, index, first, last)
+    expect_equal(l.integer(f, "startCharacter"), start)
+    expect_equal(l.integer(f, "endCharacter"), end)
+}
+
+fn blocks() -> str {
+    `fn gain(x: i64) -> i64 {
+    if x > 0 {
+        let xs = [
+            10, 20
+        ]
+        xs[0]
+    } else {
+        0
+    }
+}
+println(
+    gain(1)
+)`
+}
+
+// Keep opening and closing delimiters visible and return outer blocks first.
+pub fn test_blocks(ctx: *Context) {
+    let file = l.uri(ctx, "gain.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, blocks())
+    folds(c, 1, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let caps = l.field(l.field(c.replies[0], "result"), "capabilities")
+    expect(json.enabled(caps, "foldingRangeProvider"))
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 5)
+    region(result, 0, 0, 24, 9, 0)
+    region(result, 1, 1, 14, 6, 4)
+    region(result, 2, 2, 18, 4, 8)
+    region(result, 3, 6, 12, 8, 4)
+    region(result, 4, 10, 8, 12, 0)
+}
+
+// Use the compiler's view of nested comments, escaped braces, quotes and raw text.
+pub fn test_literals(ctx: *Context) {
+    let file = l.uri(ctx, "strings.jhp")
+    let source = join(ctx.mem, ["// heading {[", " // second", "/// third ]", "", "// isolated",
+            "fn main() {", "    /* outer }", "       /* inner ] */", "       끝 */",
+            "    println(`hi {", "      ]) )", "    끝`)",
+            `    println(f"{{ ] }} {1 + 2}", '{', "\"}")`, "}"], "\r\n")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.tokens(c, 1, file)
+    folds(c, 2, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 2)
+    expect_equal(l.count(result), 5)
+    region(result, 0, 0, 13, 2, 11)
+    region(result, 1, 5, 11, 13, 0)
+    region(result, 2, 6, 6, 8, 9)
+    region(result, 3, 9, 12, 11, 6)
+    region(result, 4, 9, 13, 11, 5)
+    for i in [0, 2] { expect_equal(l.text(l.item(result, i), "kind"), "comment") }
+    for i in [1, 3, 4] { expect(json.field(l.item(result, i), "kind") == null) }
+}
+
+// Count both edges in the client's encoding, including astral characters and CRLF.
+pub fn test_fold_columns(ctx: *Context) {
+    let file = l.uri(ctx, "위치.jhp")
+    let source: str = "println(\"🌱\", [\r\n    \"끝🌱\"])"
+    for mode in ["utf-8", "utf-16", "utf-32"] {
+        let plant = if mode == "utf-8" { 4 } else if mode == "utf-16" { 2 } else { 1 }
+        let name = if mode == "utf-8" { 3 } else { 1 }
+        let c = l.start(ctx, mode, false)
+        l.open(c, file, source)
+        folds(c, 1, file)
+        l.run(c)
+        l.counts(c, file, [0])
+        let result = l.result(c, 1)
+        expect_equal(l.count(result), 2)
+        region(result, 0, 0, 8, 1, 7 + name + plant)
+        region(result, 1, 0, 13 + plant, 1, 6 + name + plant)
+    }
+}
+
+// Respect the editor's maximum, line-only mode and supported comment kinds.
+pub fn test_line_folds(ctx: *Context) {
+    let file = l.uri(ctx, "simple.jhp")
+    let c = l.client(ctx)
+    l.request(c, "0", "initialize", `{"capabilities":{"textDocument":{"foldingRange":{
+        "lineFoldingOnly":true,"rangeLimit":4,"foldingRangeKind":{"valueSet":["region"]}
+    }}}}`)
+    l.open(c, file, blocks())
+    folds(c, 1, file)
+    l.replace(c, file, 2, "// one\n// two\nprintln([\n 1, 2\n])")
+    folds(c, 2, file)
+    l.exchange(c)
+    l.counts(c, file, [0, 0])
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 4)
+    lines(result, 0, 0, 8)
+    lines(result, 1, 1, 5)
+    lines(result, 2, 2, 3)
+    lines(result, 3, 6, 7)
+    let edited = l.result(c, 2)
+    expect_equal(l.count(edited), 2)
+    let comment = lines(edited, 0, 0, 1)
+    expect(json.field(comment, "kind") == null)
+    lines(edited, 1, 2, 3)
+    for list in [result, edited] {
+        for f in json.children(list) {
+            expect(json.field(f, "startCharacter") == null)
+            expect(json.field(f, "endCharacter") == null)
+        }
+    }
+}
+
+// Retain matched groups before an unfinished literal, then refresh the changed text.
+pub fn test_fold_edits(ctx: *Context) {
+    let file = l.uri(ctx, "draft.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "fn main() {\n    println(\n}\n/* {\n  }\n")
+    folds(c, 1, file)
+    l.change(c, file, 2, [l.edit(c, l.span(1, 12, 12), ")"), l.edit(c, l.span(4, 3, 3), " */")])
+    folds(c, 2, file)
+    l.replace(c, file, 3, "")
+    folds(c, 3, file)
+    l.close(c, file)
+    folds(c, 4, file)
+    l.request(c, "5", "textDocument/foldingRange", "{}")
+    l.run(c)
+    l.counts(c, file, [1, 0, 0, 0])
+    expect_equal(l.count(l.result(c, 1)), 1)
+    region(l.result(c, 1), 0, 0, 11, 2, 0)
+    expect_equal(l.count(l.result(c, 2)), 2)
+    region(l.result(c, 2), 1, 3, 2, 4, 4)
+    expect_equal(l.count(l.result(c, 3)), 0)
+    expect_equal(l.result(c, 4).kind, json.NIL)
+    expect_equal(l.error(c, 5), -32602)
+}
+
+// Group adjacent imports independently of multiline lists and trailing comments.
+pub fn test_imports(ctx: *Context) {
+    let file = l.uri(ctx, "imports.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, `import std.io { print }
+pub import std.text as text
+import std.option {
+    Some,
+    None
+}
+import std.vec as vec
+import std.arena { arena } // for temporary data
+// Only one comment
+println(text.trim("  ✓ "))`)
+    folds(c, 1, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 3)
+    region(result, 0, 0, 23, 1, 27)
+    region(result, 1, 2, 19, 5, 0)
+    region(result, 2, 6, 21, 7, 48)
+    for i in [0, 2] { expect_equal(l.text(l.item(result, i), "kind"), "imports") }
+    expect(json.field(l.item(result, 1), "kind") == null)
+}
+
+// Keep real folds on both sides of a deeply nested or mismatched expression.
+pub fn test_fold_recovery(ctx: *Context) {
+    let file = l.uri(ctx, "deep.jhp")
+    let c = l.session(ctx)
+    let draft = join(ctx.mem, ["fn main() {\n", repeat(ctx.mem, "(", 600),
+            repeat(ctx.mem, ")", 600), "\n", repeat(ctx.mem, "]", 2000),
+            "\n}\nprintln(\n    42\n)"], "")
+    l.open(c, file, draft)
+    folds(c, 1, file)
+    l.run(c)
+    l.counts(c, file, [1])
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 2)
+    region(result, 0, 0, 11, 3, 0)
+    region(result, 1, 4, 8, 6, 0)
+}
+
+fn selections(c: *l.Client, id: i64, file: str, positions: str) {
+    let mem = c.ctx.mem
+    l.request(c, format(mem, id), "textDocument/selectionRange", join(mem,
+            [`{"textDocument":{"uri":`, json.encode_string(mem, file), `},"positions":`, positions, "}"], ""))
+}
+
+fn parent(step: *json.Value, first: i64, start: i64, last: i64, end: i64) -> *json.Value {
+    let range = l.field(step, "range")
+    let a = l.field(range, "start")
+    let b = l.field(range, "end")
+    expect_equal(l.integer(a, "line"), first)
+    expect_equal(l.integer(a, "character"), start)
+    expect_equal(l.integer(b, "line"), last)
+    expect_equal(l.integer(b, "character"), end)
+    json.field(step, "parent")
+}
+
+fn wider(step: *json.Value, line: i64, start: i64, end: i64) -> *json.Value {
+    parent(step, line, start, line, end)
+}
+
+// Expand from one index through its argument, nested calls, declaration and document.
+pub fn test_expand(ctx: *Context) {
+    let file = l.uri(ctx, "expand.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, `fn add(x: i64, y: i64) = x + y
+pub fn main() {
+    let xs = [1, 2]
+    println(add(xs[0] + 1, 3))
+}`)
+    selections(c, 1, file, `[{"line":3,"character":19}]`)
+    folds(c, 2, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let caps = l.field(l.field(c.replies[0], "result"), "capabilities")
+    expect(json.enabled(caps, "selectionRangeProvider"))
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 1)
+    var step = l.item(result, 0)
+    step = wider(step, 3, 19, 20)
+    step = wider(step, 3, 18, 21)
+    step = wider(step, 3, 16, 21)
+    step = wider(step, 3, 16, 25)
+    step = wider(step, 3, 16, 28)
+    step = wider(step, 3, 15, 29)
+    step = wider(step, 3, 12, 29)
+    step = wider(step, 3, 11, 30)
+    step = wider(step, 3, 4, 30)
+    step = parent(step, 2, 4, 3, 30)
+    step = parent(step, 1, 14, 4, 1)
+    step = parent(step, 1, 0, 4, 1)
+    expect(parent(step, 0, 0, 4, 1) == null)
+    region(l.result(c, 2), 0, 1, 15, 4, 0)
+}
+
+// Return one selection per cursor in client order in every negotiated encoding.
+pub fn test_multiple(ctx: *Context) {
+    let file = l.uri(ctx, "커서.jhp")
+    let line: str = `println("🌱", 이름, 14)`
+    let source = join(ctx.mem, ["let 이름 = 2", line, ""], "\r\n")
+    for mode in ["utf-8", "utf-16", "utf-32"] {
+        let plant = if mode == "utf-8" { 4 } else if mode == "utf-16" { 2 } else { 1 }
+        let name = if mode == "utf-8" { 6 } else { 2 }
+        let at = l.index(line, "이름") + plant - 1
+        let used = join(ctx.mem, [`{"line":1,"character":`, format(ctx.mem, at), "}"], "")
+        let cursors = join(ctx.mem, ["[", used, `,{"line":0,"character":4},{"line":1,"character":9},`,
+                used, `,{"line":2,"character":0}]`], "")
+        let c = l.start(ctx, mode, false)
+        l.open(c, file, source)
+        selections(c, 1, file, cursors)
+        l.run(c)
+        l.counts(c, file, [0])
+        let result = l.result(c, 1)
+        expect_equal(l.count(result), 5)
+        let outside = wider(l.item(result, 0), 1, at, at + name)
+        let call = wider(outside, 1, 8, at + name + 4)
+        let complete = wider(call, 1, 7, at + name + 5)
+        let whole = wider(complete, 1, 0, at + name + 5)
+        expect(parent(whole, 0, 0, 2, 0) == null)
+        wider(l.item(result, 1), 0, 4, 4 + name)
+        let literal = wider(l.item(result, 2), 1, 9, 9 + plant)
+        wider(literal, 1, 8, 10 + plant)
+        expect(l.same(l.item(result, 0), l.item(result, 3)))
+        expect(parent(l.item(result, 4), 0, 0, 2, 0) == null)
+    }
+}
+
+// Reject an invalid batch without splitting a scalar, then handle empty input.
+pub fn test_invalid_positions(ctx: *Context) {
+    let file = l.uri(ctx, "empty.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, `println("🌱")`)
+    selections(c, 1, file, `[{"line":0,"character":0},{"line":0,"character":10}]`)
+    selections(c, 2, file, `[{"line":1,"character":0}]`)
+    selections(c, 3, file, `[{"line":0,"character":-1}]`)
+    selections(c, 4, file, `[{"line":0}]`)
+    selections(c, 5, file, `{}`)
+    l.query(c, 6, "selectionRange", file, 0, 1)
+    selections(c, 7, file, "[]")
+    l.replace(c, file, 2, "")
+    selections(c, 8, file, `[{"line":0,"character":0}]`)
+    l.close(c, file)
+    selections(c, 9, file, `[{"line":0,"character":0}]`)
+    l.run(c)
+    for id in 1..7 { expect_equal(l.error(c, id), -32602) }
+    expect_equal(l.count(l.result(c, 7)), 0)
+    expect(wider(l.item(l.result(c, 8), 0), 0, 0, 0) == null)
+    expect_equal(l.result(c, 9).kind, json.NIL)
+}
+
+// Keep complete syntax in a draft and recalculate every parent after a batch of edits.
+pub fn test_selection_edits(ctx: *Context) {
+    let file = l.uri(ctx, "array.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "println([20, 22]\n")
+    selections(c, 1, file, `[{"line":0,"character":13}]`)
+    l.change(c, file, 2, [l.edit(c, l.span(0, 16, 16), ")"), l.edit(c, l.span(0, 9, 11), "123")])
+    selections(c, 2, file, `[{"line":0,"character":14}]`)
+    l.replace(c, file, 3, "let answer = 42\nprintln(\"broken [\n  ], 0)")
+    selections(c, 3, file, `[{"line":0,"character":5},{"line":2,"character":3}]`)
+    l.run(c)
+    l.counts(c, file, [1, 0, 1])
+    var step = wider(l.item(l.result(c, 1), 0), 0, 13, 15)
+    step = wider(step, 0, 9, 15)
+    step = wider(step, 0, 8, 16)
+    step = wider(step, 0, 0, 16)
+    expect(parent(step, 0, 0, 1, 0) == null)
+    step = wider(l.item(l.result(c, 2), 0), 0, 14, 16)
+    step = wider(step, 0, 9, 16)
+    step = wider(step, 0, 8, 17)
+    step = wider(step, 0, 7, 18)
+    step = wider(step, 0, 0, 18)
+    expect(parent(step, 0, 0, 1, 0) == null)
+    wider(l.item(l.result(c, 3), 0), 0, 4, 10)
+    step = wider(l.item(l.result(c, 3), 1), 2, 2, 7)
+    expect(parent(step, 0, 0, 2, 7) == null)
+}
+
+// Ignore punctuation in literal text and comments, but enter an interpolation expression.
+pub fn test_selection_text(ctx: *Context) {
+    let file = l.uri(ctx, "quoted.jhp")
+    let c = l.session(ctx)
+    let source = join(ctx.mem, ["// one (foo)", "// two ]", "println(`first ]", "f(42)", "last`)",
+            "fn twice(x) = x + x", `println(f"{{x}} {twice(21)}")`], "\r\n")
+    l.open(c, file, source)
+    selections(c, 1, file, `[{"line":0,"character":8},{"line":3,"character":2},{"line":6,"character":23}]`)
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 1)
+    var step = wider(l.item(result, 0), 0, 0, 12)
+    step = parent(step, 0, 0, 1, 8)
+    expect(parent(step, 0, 0, 6, 29) == null)
+    step = wider(l.item(result, 1), 3, 0, 5)
+    step = parent(step, 2, 9, 4, 4)
+    step = parent(step, 2, 8, 4, 5)
+    step = parent(step, 2, 7, 4, 6)
+    step = parent(step, 2, 0, 4, 6)
+    expect(parent(step, 0, 0, 6, 29) == null)
+    step = wider(l.item(result, 2), 6, 23, 25)
+    step = wider(step, 6, 22, 26)
+    step = wider(step, 6, 17, 26)
+    step = wider(step, 6, 16, 27)
+    step = wider(step, 6, 8, 28)
+    step = wider(step, 6, 7, 29)
+    step = wider(step, 6, 0, 29)
+    expect(parent(step, 0, 0, 6, 29) == null)
+}
+
+// Bound deeply nested selections while keeping a document parent and a live session.
+pub fn test_selection_limits(ctx: *Context) {
+    let file = l.uri(ctx, "limits.jhp")
+    let c = l.session(ctx)
+    let source = join(ctx.mem, ["println(", repeat(ctx.mem, "(", 96), "42", repeat(ctx.mem, ")", 97)], "")
+    let cursor: str = `{"line":0,"character":104}`
+    let extra = repeat(ctx.mem, join(ctx.mem, [cursor, ","], ""), 1024)
+    l.open(c, file, source)
+    selections(c, 1, file, join(ctx.mem, ["[", extra, cursor, "]"], ""))
+    selections(c, 2, file, join(ctx.mem, ["[", cursor, "]"], ""))
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(l.error(c, 1), -32803)
+    var step = l.item(l.result(c, 2), 0)
+    for n in 0..47 { step = wider(step, 0, 104 - n, 106 + n) }
+    expect(wider(step, 0, 0, source.len) == null)
+}
+
+// Expand through qualified calls in the reader example used by the editor guide.
+pub fn test_reader(ctx: *Context) {
+    let file = l.uri(ctx, "reader.jhp")
+    let source = read(ctx, "examples/modules/reader.jhp")
+    let call: str = "Counting.sum(&a)"
+    var line = -1
+    var start = -1
+    for row, text in text_lines(source) {
+        if contains(text, call) {
+            line = row
+            start = l.index(text, call)
+            break
+        }
+    }
+    expect(line >= 0)
+    let pos = start + call.len - 2
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    selections(c, 1, file, join(ctx.mem, [`[{"line":`, format(ctx.mem, line), `,"character":`, format(ctx.mem, pos), "}]"], ""))
+    l.run(c)
+    l.counts(c, file, [0])
+    var step = wider(l.item(l.result(c, 1), 0), line, pos, pos + 1)
+    step = wider(step, line, pos - 1, pos + 1)
+    step = wider(step, line, pos - 2, pos + 2)
+    step = wider(step, line, start, pos + 2)
+    step = wider(step, line, start - 1, pos + 3)
+    expect(wider(step, line, 4, pos + 3) != null)
+}
+
+// Reuse position conversions for a thousand cursors on one long UTF-16 line.
+pub fn test_many_positions(ctx: *Context) {
+    let file = l.uri(ctx, "many.jhp")
+    let c = l.session(ctx)
+    let source = join(ctx.mem, ["// ", repeat(ctx.mem, "🌱", 65536), "\nprintln(1)\n"], "")
+    let cursor: str = `{"line":0,"character":131075}`
+    let extra = repeat(ctx.mem, join(ctx.mem, [cursor, ","], ""), 1023)
+    l.open(c, file, source)
+    selections(c, 1, file, join(ctx.mem, ["[", extra, cursor, "]"], ""))
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 1024)
+    expect(l.same(l.item(result, 0), l.item(result, 1023)))
+    let step = wider(l.item(result, 0), 0, 0, 131075)
+    expect(parent(step, 0, 0, 2, 0) == null)
+}
+
+// Match every nested closing column when the final line has a long prefix.
+pub fn test_nested_folds(ctx: *Context) {
+    let file = l.uri(ctx, "nested.jhp")
+    let c = l.session(ctx)
+    let source = join(ctx.mem, ["println", repeat(ctx.mem, "(", 96), "\n",
+            repeat(ctx.mem, " ", 262144), "42", repeat(ctx.mem, ")", 96)], "")
+    l.open(c, file, source)
+    folds(c, 1, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 96)
+    for i in 0..96 { region(result, i, 0, 8 + i, 1, 262241 - i) }
+}
