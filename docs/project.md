@@ -1,8 +1,8 @@
 # Project declarations
 
 A `project.jhp` file is a Jihoop module. It names a package, describes its
-dependencies and lists any data to install with its program. You can import
-its public functions from a build, a test or the application itself.
+dependencies and lists any files or helpers to install with its program.
+You can import its public functions from a build, a test or the application.
 
 ## Read the project name
 
@@ -107,14 +107,20 @@ that supplied the code.
 pub fn resources() = [
     file("LICENSE", "share/hello/LICENSE"),
     tree("@colors/assets", "assets"),
+    companion("src/worker.jhp", "hello-worker"),
 ]
 ```
 
-The source starts at the project directory or a declared `@alias/`.
-The destination starts at the installation root. Both must stay inside
-their respective directories. Remove resource references to a dependency
-before removing that dependency. See [installing tools](tools.md) to stage
-the program and inspect its files.
+For `file` and `tree`, the source starts at the project directory or a
+declared `@alias/`. The destination starts at the installation root. Both
+must stay inside their respective directories. Remove resource references
+to a dependency before removing that dependency.
+
+Use `companion` for a helper program. Give a `.jhp` source inside this
+project and a command name without a directory or extension. The helper
+can import the project's dependencies. `jihoop stage` and `jihoop install`
+compile it alongside the main executable in `bin/`. See
+[installing tools](tools.md) to stage the program and inspect its files.
 
 ## How discovery works
 

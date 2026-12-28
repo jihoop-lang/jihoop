@@ -81,7 +81,8 @@ jihoop tool --prefix "$PWD/out/tools" run hello
 파일 하나를 `jihoop install scripts/report.jhp`로 설치하면 명령 이름은
 `report`입니다. 이름을 바꾸려면 `--name NAME`을 쓰세요. 같은 프로젝트의
 다른 프로그램을 고르려면 `--entry tools/check.jhp`를 사용합니다. 이때
-프로젝트의 의존성은 그대로 쓰고 기본 프로그램의 버전과 리소스는 생략합니다.
+프로젝트의 의존성은 그대로 쓰고 기본 프로그램의 버전, 데이터, 보조 프로그램은
+생략합니다.
 
 `./current`처럼 직접 지정한 로컬 디렉터리는 심볼릭 링크여도 됩니다.
 `jihoop install ./current`와 `jihoop install ./current/report.jhp` 모두
@@ -205,8 +206,8 @@ jihoop tool doctor
 사용하세요. 설치 기록을 읽고 공개된 명령을 여전히 Jihoop이 관리하는지
 확인합니다. SHA-256 기록이 있으면 설치된 실행 파일과 대조합니다.
 프로그램을 실행하거나 소스를 바꾸지 않으며 오프라인에서도 동작합니다.
-검사에 실패하면 종료 상태는 1입니다. 검사 범위는 명령과 실행 파일입니다.
-추가 데이터 파일이나 프로그램 자체의 신뢰도는 따로 확인하세요.
+검사에 실패하면 종료 상태는 1입니다. 검사 범위는 공개 명령과 기본 실행
+파일입니다. 보조 프로그램과 데이터 파일, 소스의 신뢰도는 따로 확인하세요.
 
 `jihoop tool outdated`는 Git 커밋이 바뀐 도구를
 `report-dev    a12bc345 -> 6789def0`처럼 한 줄씩 표시합니다.
@@ -244,20 +245,28 @@ jihoop tool run report
 
 ## 실행에 필요한 파일 포함하기
 
-`hello` 프로젝트에 `manual.txt`와 `assets` 디렉터리를 만들고
+`hello` 프로젝트에 `manual.txt`와 `assets` 디렉터리를 만드세요.
+간단한 보조 프로그램으로 `src/worker.jhp`에 `println(42)`를 저장하고
 `project.jhp`에 다음 함수를 추가하세요.
 
 ```text
 pub fn resources() = [
     file("manual.txt", "share/hello/manual.txt"),
     tree("assets", "assets"),
+    companion("src/worker.jhp", "hello-worker"),
 ]
 ```
 
-각 대상 경로는 배포 디렉터리를 기준으로 합니다. 원본은 프로젝트 디렉터리나
-선언한 의존성을 기준으로 지정합니다. 예를 들어 `tree("@icons/assets", "assets")`는
+`file`과 `tree`의 대상 경로는 배포 디렉터리를 기준으로 합니다. 원본은 프로젝트
+디렉터리나 선언한 의존성을 기준으로 지정합니다. 예를 들어 `tree("@icons/assets", "assets")`는
 `icons`에서 파일을 가져옵니다. 심볼릭 링크와 `..`가 없는 일반 파일과 디렉터리를
 사용하세요. 실행 파일을 포함해 모든 출력 파일의 경로가 서로 달라야 합니다.
+
+`companion`은 프로젝트 안의 `.jhp` 소스를 기본 프로그램과 같은 타깃,
+의존성, 최적화 설정으로 컴파일합니다. `jihoop install`은 설치 경로의 `bin`
+디렉터리에 기본 명령만 공개합니다. `--name`으로 이 명령의 이름을 바꿔도
+`hello-worker`는 그대로입니다.
+업데이트 중 보조 프로그램 컴파일에 실패하면 기존 설치가 유지됩니다.
 
 디렉터리를 복사하다가 실패하면 문제가 된 파일과 대상 경로가 표시됩니다.
 예를 들어 두 리소스가 모두 `assets/dark/logo.svg`를 만들려고 하면
@@ -268,11 +277,13 @@ pub fn resources() = [
 ```sh
 jihoop stage --offline --dest out/bundle
 out/bundle/bin/hello
+out/bundle/bin/hello-worker
 jihoop stage --offline --target windows --dest out/windows
 ```
 
-첫 디렉터리에는 `bin/hello`, `share/hello/manual.txt`와 `assets/`가 들어갑니다.
-Windows용 실행 파일은 `bin/hello.exe`입니다. Windows용으로 준비할 때는
+첫 디렉터리에는 `share/hello/manual.txt`와 `assets/`가 들어갑니다.
+`bin/hello-worker`를 실행하면 `42`가 출력됩니다. Windows용 실행 파일은
+`bin/hello.exe`와 `bin/hello-worker.exe`입니다. Windows용으로 준비할 때는
 호스트가 대소문자를 구분해도 ASCII 문자의 대소문자를 무시하고 경로 충돌을
 검사합니다. 예를 들어 `Bin/HELLO.EXE`를 리소스 경로로 쓰면 실행 파일과
 충돌합니다. ASCII 외의 문자도 모든 플랫폼에서 같은 표기로 쓰세요.

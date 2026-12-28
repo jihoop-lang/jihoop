@@ -2,6 +2,13 @@ struct ToolSource {
     project: *Project
     path: *u8
     resources: *PackageResource
+    companions: *ToolCompanion
+}
+
+struct ToolCompanion {
+    item: *PackageResource
+    image: *Buffer
+    next: *ToolCompanion
 }
 
 // A branch or tag can move. Resolve it once before staging and keep the
@@ -142,15 +149,44 @@ fn tool_source(a: *Arena, env: **u8, p: *Tool, location: *u8, offline: bool) -> 
     s
 }
 
-// Use the compiler's normal resolver and code generator. A project can
-// describe its data statically, but no build or CI program is run here.
-fn tool_compile(a: *Arena, s: *ToolSource, target: i64) -> *Buffer {
-    let opt = alloc_one(Options, a)
-    opt.project = s.project
-    opt.path = s.path
+// Resolve dependencies once and retain only the image of each program.
+// Its compiler state can be released before compiling the next entry.
+fn tool_program(pr: *Project, path: *u8, target: i64) -> *Buffer {
+    let work = arena()
+    let opt = alloc_one(Options, work)
+    opt.project = pr
+    opt.path = path
     opt.target = target
     opt.optimize = true
-    opt.offline = s.project.offline
-    let cc = alloc_one(COptions, a)
-    cc_generate(compile_sources(a, opt, cc, false), cc)
+    opt.offline = pr.offline
+    let cc = alloc_one(COptions, work)
+    let code = cc_generate(compile_sources(work, opt, cc, false), cc)
+    let image = buffer(pr.mem)
+    append(image, code.data, code.len)
+    release(work)
+    image
+}
+
+// Compile every executable before taking the store lock or creating the
+// staging directory. No project build or CI program runs here.
+fn tool_compile(a: *Arena, s: *ToolSource, target: i64) -> *Buffer {
+    let main = tool_program(s.project, s.path, target)
+    var link = &s.companions
+    var item = s.resources
+    while item != null {
+        if item.companion {
+            if target == WINDOWS && !windows_component(item.dest, length(item.dest)) {
+                report(item.site, "invalid Windows command name: ", item.dest)
+            }
+            let path = tool_member(a, s.project.root.dir, item.source, false)
+            if path == null || !regular_file(a, path) { report(item.site, "companion source not found: ", item.source) }
+            let entry = alloc_one(ToolCompanion, a)
+            entry.item = item
+            entry.image = tool_program(s.project, path, target)
+            *link = entry
+            link = &entry.next
+        }
+        item = item.next
+    }
+    main
 }

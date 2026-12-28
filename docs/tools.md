@@ -81,7 +81,7 @@ supplies the command name, version, entry and runtime files. For a single
 file, `jihoop install scripts/report.jhp` uses the command name `report`.
 Use `--name NAME` to choose a different name. To select another program
 in a project, use `--entry tools/check.jhp`. It uses the project's
-dependencies and skips the main program's version and runtime files.
+dependencies and skips the main program's version, data and companions.
 
 An explicit local directory such as `./current` can be a symbolic link.
 For both `jihoop install ./current` and `jihoop install ./current/report.jhp`,
@@ -205,8 +205,8 @@ Run `jihoop tool doctor` to see the command directory and an `ok` or
 that the public command still belongs to Jihoop and compares the installed
 executable with its recorded SHA-256 when available. It leaves the program
 and its sources alone and works offline. A failed check returns status 1.
-The check covers the command and executable. It does not verify extra data
-files or tell you whether to trust the program.
+The check covers the public command and main executable. Check companion
+programs and data files separately and decide whether you trust the source.
 
 `jihoop tool outdated` shows one line per changed Git revision, for example
 `report-dev    a12bc345 -> 6789def0`. It queries the default branch,
@@ -244,20 +244,28 @@ declare a [project dependency](packages.md) with
 ## Include runtime files
 
 In the `hello` project, create `manual.txt` and an `assets` directory.
+Save `println(42)` in `src/worker.jhp` for a small helper program.
 Add this function to `project.jhp`.
 
 ```text
 pub fn resources() = [
     file("manual.txt", "share/hello/manual.txt"),
     tree("assets", "assets"),
+    companion("src/worker.jhp", "hello-worker"),
 ]
 ```
 
-Each destination starts at the root of the staged directory. Sources
-start at the project root or a declared dependency, such as
+The `file` and `tree` destinations start at the root of the staged directory.
+Sources start at the project root or a declared dependency, such as
 `tree("@icons/assets", "assets")`. Use regular files and directories,
 with no symbolic links or `..` components. Each output file, including
-the executable, must have its own name.
+each executable, must have its own name.
+
+`companion` builds a local `.jhp` source with the same target, dependencies
+and optimization as the main program. `jihoop install` exposes only the
+main command in the prefix's `bin` directory. `--name` changes that command
+and leaves `hello-worker` unchanged. If a helper fails to compile, an
+update leaves the previous bundle in place.
 
 If copying a tree fails, the error identifies the file and its destination.
 For example, if two resources would create `assets/dark/logo.svg`, you may
@@ -268,11 +276,13 @@ The failed copy leaves the previous installation in place.
 ```sh
 jihoop stage --offline --dest out/bundle
 out/bundle/bin/hello
+out/bundle/bin/hello-worker
 jihoop stage --offline --target windows --dest out/windows
 ```
 
-The first bundle contains `bin/hello`, `share/hello/manual.txt` and
-`assets/`. The Windows bundle uses `bin/hello.exe`. When staging for Windows,
+The first bundle includes `share/hello/manual.txt` and `assets/`. Its
+`bin/hello-worker` prints `42`. The Windows bundle uses `bin/hello.exe`
+and `bin/hello-worker.exe`. When staging for Windows,
 Jihoop checks for conflicting paths even on a case-sensitive host. It treats
 uppercase and lowercase ASCII letters alike, so a resource targeting
 `Bin/HELLO.EXE` would conflict with the program. Keep the spelling of

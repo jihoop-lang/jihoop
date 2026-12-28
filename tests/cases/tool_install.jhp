@@ -222,6 +222,125 @@ pub fn test_resources(ctx: *Context) {
     tools.test_resources(ctx)
 }
 
+// Stage and update a private companion with the same dependencies as the public command.
+pub fn test_companion(ctx: *Context) {
+    cli.scratch(ctx)
+    set_env(ctx, "JIHOOP_PREFIX", format(ctx.mem, f"{ctx.tmp}/prefix 한글"))
+    mkdir(ctx, "lib")
+    mkdir(ctx, "src")
+    write(ctx, "lib/value.jhp", "pub fn answer() = 42")
+    write(ctx, "project.jhp", `import std.package { Package, path, companion, file }
+pub fn project() = Package { name: "demo", version: "1", entry: "main.jhp" }
+pub fn dependencies() = [path("words", "lib")]
+pub fn resources() = [companion("src/worker.jhp", "demo-worker"), file("data", "share/data")]`)
+    write(ctx, "main.jhp", "println(1)")
+    write(ctx, "src/worker.jhp", `import "@words/value.jhp" as words
+println(words.answer())`)
+    write(ctx, "data", "manual")
+    write(ctx, "build.jhp", "not a build")
+    write(ctx, "ci.jhp", "not a CI program")
+    cli.success(ctx, ["check", "--lib", "--offline", "project.jhp"], "")
+    cli.success(ctx, ["stage", "--offline", "--dest", "bundle"], "Staged bundle\n")
+    expect_command(ctx, ["bundle/bin/demo"], 0, exact("1\n"), exact(""))
+    expect_command(ctx, ["bundle/bin/demo-worker"], 0, exact("42\n"), exact(""))
+    expect_equal(read(ctx, "bundle/share/data"), "manual")
+    cli.success(ctx, ["install", ".", "--name", "app", "--offline"], "Installed app\n")
+    cli.success(ctx, ["tool", "list"], "app\t1\n")
+    cli.absent(ctx, "prefix 한글/bin/demo-worker")
+    let worker: str = "prefix 한글/share/jihoop-tools/apps/app/payload/bin/demo-worker"
+    expect_command(ctx, [worker], 0, exact("42\n"), exact(""))
+    replace_file(ctx, "main.jhp", "println(2)")
+    replace_file(ctx, "src/worker.jhp", "println(unknown_name)")
+    cli.failure(ctx, ["tool", "update", "app", "--offline"], 1, "unknown name")
+    cli.success(ctx, ["tool", "run", "app"], "1\n")
+    expect_command(ctx, [worker], 0, exact("42\n"), exact(""))
+    replace_file(ctx, "src/worker.jhp", "println(43)")
+    cli.success(ctx, ["tool", "update", "app", "--offline"], "Updated app\n")
+    cli.success(ctx, ["tool", "run", "app"], "2\n")
+    expect_command(ctx, [worker], 0, exact("43\n"), exact(""))
+}
+
+// Apply the selected target and optimization to every companion in the package.
+pub fn test_companion_targets(ctx: *Context) {
+    cli.scratch(ctx)
+    write(ctx, "main.jhp", "println(1)")
+    write(ctx, "worker.jhp", "println(42)")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "main.jhp" }
+pub fn resources() = [companion("worker.jhp", "first"), companion("worker.jhp", "second")]`)
+    for platform in ["windows", "wasm32"] {
+        let target = str(platform)
+        let suffix: str = if target == "windows" { "exe" } else { "wasm" }
+        let image = format(ctx.mem, f"worker.{suffix}")
+        cli.success(ctx, ["stage", "--offline", "--target", target, "--dest", target], format(ctx.mem, f"Staged {target}\n"))
+        cli.stdout(ctx, ["build", "--offline", "--target", target, "-O3", "worker.jhp", "-o", image]);
+        expect_equal(read(ctx, format(ctx.mem, f"{target}/bin/first.{suffix}")), read(ctx, image))
+        expect_equal(read(ctx, format(ctx.mem, f"{target}/bin/second.{suffix}")), read(ctx, image))
+    }
+}
+
+// Reject companion names that collide with the command, another executable or a file.
+pub fn test_companion_conflicts(ctx: *Context) {
+    cli.scratch(ctx)
+    set_env(ctx, "JIHOOP_PREFIX", format(ctx.mem, f"{ctx.tmp}/prefix 한글"))
+    write(ctx, "main.jhp", "println(1)")
+    write(ctx, "worker.jhp", "println(42)")
+    let project: str = `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "main.jhp" }
+pub fn resources() = `
+    write(ctx, "project.jhp", format(ctx.mem, f"{project}[companion(\"worker.jhp\", \"worker\")]"))
+    cli.failure(ctx, ["stage", "--offline", "--dest", "bundle", "--name", "worker"], 1, "destination already exists")
+    cli.absent(ctx, "bundle")
+    let duplicate: str = `[companion("worker.jhp", "worker"), companion("main.jhp", "worker")]`
+    replace_file(ctx, "project.jhp", format(ctx.mem, f"{project}{duplicate}"))
+    cli.failure(ctx, ["install", ".", "--offline"], 1, "destination already exists")
+    cli.success(ctx, ["tool", "list"], "")
+    let win = ["stage", "--offline", "--target", "windows", "--dest", "win"]
+    for conflict in [
+        `[companion("worker.jhp", "worker"), companion("main.jhp", "WORKER")]`,
+        `[file("main.jhp", "Bin/WORKER.exe"), companion("worker.jhp", "worker")]`,
+    ] {
+        let declarations = str(conflict)
+        replace_file(ctx, "project.jhp", format(ctx.mem, f"{project}{declarations}"))
+        cli.failure(ctx, win, 1, "Windows destination conflicts with bin/worker.exe")
+        cli.absent(ctx, "win")
+    }
+    replace_file(ctx, "project.jhp", format(ctx.mem, f"{project}[companion(\"worker.jhp\", \"con\")]"))
+    cli.failure(ctx, win, 1, "invalid Windows command name")
+    cli.absent(ctx, "win")
+}
+
+// Require a local regular source for the main program's companions and skip them for another entry.
+pub fn test_companion_sources(ctx: *Context) {
+    cli.scratch(ctx)
+    write(ctx, "main.jhp", "println(1)")
+    write(ctx, "other.jhp", "println(2)")
+    let project: str = `import std.package *
+pub fn project() = Package { name: "demo", version: "1", entry: "main.jhp" }
+pub fn resources() = `
+    write(ctx, "project.jhp", format(ctx.mem, f"{project}[companion(\"other.jhp\", \"bin/other\")]"))
+    cli.failure(ctx, ["deps"], 1, "invalid companion command name")
+    for invalid in ["../worker.jhp", "/worker.jhp", "@dep/main.jhp", "worker.txt"] {
+        let path = str(invalid)
+        replace_file(ctx, "project.jhp", format(ctx.mem, f"{project}[companion(\"{path}\", \"worker\")]"))
+        cli.failure(ctx, ["deps"], 1, "expected a companion .jhp source inside the package")
+    }
+    let stage = ["stage", "--offline", "--dest", "bundle"]
+    replace_file(ctx, "project.jhp", format(ctx.mem, f"{project}[companion(\"src/worker.jhp\", \"worker\")]"))
+    cli.failure(ctx, stage, 1, "companion source not found")
+    mkdir(ctx, "real")
+    expect_equal(os_symlink("../other.jhp", "real/worker.jhp"), 0)
+    expect_equal(os_symlink("real", "src"), 0)
+    cli.failure(ctx, stage, 1, "companion source not found")
+    cli.rename(ctx, "src", "old-link")
+    cli.rename(ctx, "real", "src")
+    cli.failure(ctx, stage, 1, "expected a regular file")
+    cli.absent(ctx, "bundle")
+    cli.success(ctx, ["stage", "--offline", "--entry", "other.jhp", "--dest", "bundle"], "Staged bundle\n")
+    expect_command(ctx, ["bundle/bin/other"], 0, exact("2\n"), exact(""))
+    cli.absent(ctx, "bundle/bin/worker")
+}
+
 // Keep the selected entry and leave the main entry's missing resources alone
 pub fn test_override(ctx: *Context) {
     tools.test_override(ctx)
