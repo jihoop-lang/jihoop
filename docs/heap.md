@@ -58,6 +58,67 @@ entry snapshots, other cell parameters
 and taking local addresses. The 32-element limit on by-value arrays
 does not apply here.
 
+## Local arenas
+
+[examples/verified_arena.jhp](../examples/verified_arena.jhp)
+
+The caller can allocate the storage, prove a buffer call safe and release
+the arena in the same function. The example reads back a value written by
+`fill`, then proves that the next allocation starts at zero.
+
+```jihoop check
+import std.arena { arena, alloc_array, reset_arena, release }
+import std.verified.buffer { fill }
+
+fn samples(n: i64, index: i64, value: i64) -> [2]i64
+    requires 0 <= index < n <= 134217728
+    ensures result == [value, 0]
+{
+    let mem = arena()
+    let first = alloc_array(i64, mem, n)
+    fill(first, n, value)
+    let before = first[index]
+    reset_arena(mem)
+    let second = alloc_array(i64, mem, n)
+    let after = second[index]
+    release(mem)
+    [before, after]
+}
+```
+
+Each allocation has a fresh identity in the proof. Copies of a pointer
+share its identity and see the latest write to the same index. Moving
+`let before = first[index]` below `reset_arena(mem)` fails verification,
+even if the allocator reuses the address. Reset leaves the handle live.
+Every return path must release it exactly once. These identities exist
+only during verification.
+
+`absorb(dst, src)` moves all live allocations from `src` to `dst` and
+keeps their addresses and contents. A reset or release of `dst` now
+invalidates those addresses. The empty `src` is reusable. Passing the
+same handle twice has no effect.
+
+The symbolic verifier supports `i64` arena cells and arrays from the
+installed `std.arena` module. Raw byte allocations, pointer casts and
+raw pointer arithmetic are outside these rules. For
+`alloc_array(i64, mem, n)` and `alloc_slice(i64, mem, n)`, prove
+`0 <= n <= 134217728` to meet
+the allocator's 1 GiB limit. An empty allocation has no readable element.
+`slice_from(first, n)` and subviews such as `view[2..]` must fit the
+allocation. For a single cell, `alloc_one(i64, mem)` supports `owns`
+and `reads` contracts.
+
+A call can operate on part of an arena array. For example, given a view
+of length `2 * n`, `swap(view[..n], view[n..])` from
+[`std.verified.slices`](../lib/std/verified/slices.jhp) proves both
+halves have equal length and do not overlap. Both `old` values refer to
+the state before the call. Later reads use the callee's postcondition
+inside each affected range and preserve previous writes outside it.
+The checker also proves quantified preconditions such as the overflow
+guard on `add`. All views in such a call must come from arena arrays.
+Read-only inputs can overlap. Calls requiring a sorted input are
+unsupported on arena views.
+
 ## Dynamic cells
 
 [examples/verified_heap.jhp](../examples/verified_heap.jhp)
@@ -90,6 +151,8 @@ verified fn choose(a: i64, b: i64) -> i64
 ```
 
 When `new_cell(x)` returns, the caller owns a fresh cell containing `x`.
+The pointer is non-null. `p[i]` and `*p` refer to the same word when
+the checker can prove `i == 0`. A slice over this cell has length at most one.
 After `exchange` returns both permissions, release each allocation exactly
 once with `free_cell`. Aliases identify the same allocation. Reuse of
 a physical address cannot revive an old alias. The checker rejects
@@ -182,19 +245,26 @@ an `i64`.
 ## Limits and trust
 
 The [standard heap module](../lib/std/heap.jhp) uses a separate page mapping per object.
-Ordinary callers are responsible for valid inputs, ownership and matching
-each object with the right release function. Never release arena objects
+The [ordinary memory checks](safety.md) track known allocations, aliases
+and releases. Callers must supply valid inputs and maintain the invariants
+of external storage. Never release arena objects
 through this module. Allocation failure terminates the program.
 
 [Symbolic verification](symbolic.md) limits work and allows 32 independent
-integers per path. Each proof path can track 32 cell allocations and
-28 node constructors. These limits do not bound the depth of an input
-structure. Proofs assume enough stack and memory. Use `unroll` for loops
-with allocation or release. Shared graphs and mutual recursion are unsupported.
+integers per path. Each proof path can track 32 allocations in total
+across dynamic cells, arena handles and arena allocations, plus 28 node
+constructors. These limits do not bound the depth of an input structure.
+Proofs assume enough stack and memory. Use `unroll` for loops with
+allocation, reset or release. Loop induction can prove arena accesses
+in bounds but may forget written values. Shared graphs and mutual
+recursion are unsupported.
 See [structural proofs](structural.md) for recursive payload guards,
 ownership transfers, list rewiring and heap certificate replay.
 
-Proofs target unoptimized Core. The kernel replays arithmetic witnesses.
-The observed-index abstraction, separation rules, lowering, installed
-heap module and underlying memory operations are trusted. Machine code
-correctness is outside the guarantee.
+Proofs target unoptimized Core. The kernel and `jproof` replay the
+[arithmetic witnesses and ownership traces](separation.md#certificate-formats-and-trust),
+including each arena transfer and the children spent at reset or release.
+Standalone replay trusts the compiler to extract every path from Core and
+to model array contents and calls correctly. The separation rules,
+lowering, installed heap and arena modules and underlying memory operations
+are trusted. Machine code correctness is outside the guarantee.

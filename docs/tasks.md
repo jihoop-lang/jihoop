@@ -34,10 +34,12 @@ Save this as `greet.jhp`. The first line is optional. Jihoop recognizes
 
 ```text
 #!/usr/bin/env jihoop
+import std.arena { release }
 import std.task { context }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     for name in ctx.args { println(f"Hello, {name}!") }
 }
 ```
@@ -56,10 +58,20 @@ can omit the extension and run an explicit path such as `./greet Ada`. Use
 from `-e`, `-c` or `-` skip project discovery. Standalone statements like
 `println(42)` need no `main` function.
 
+Calling `context(argc, argv)` creates an arena that holds the context,
+its argument list and temporary allocations. The script owns this arena.
+`defer release(ctx.mem)` releases it when `main` returns, including an
+early return. Keep the context and its data within that lifetime.
+
 ## Add a build target
 
 In `hello`, replace `build.jhp` with the following module. The public
 functions are targets. Private functions can share code between them.
+
+For build targets, CI jobs and tests, Jihoop generates the caller. It
+creates the context and releases its arena after your function returns.
+Use the supplied `ctx.mem` for temporary storage and leave its cleanup
+to that caller.
 
 ```text
 import std.build { Context, program, project }
@@ -245,11 +257,13 @@ directory inside `out/site`. Save this example as `site.jhp` and run
 `jihoop build site`.
 
 ```text
+import std.arena { release }
 import std.build { context, fresh_directory, mkdir, publish_file }
 import std.testing { expect }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     expect(ctx.args.len == 2)
     let work = ctx.args[1]
     expect(fresh_directory(ctx, "out/site", work))

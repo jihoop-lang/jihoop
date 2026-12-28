@@ -101,10 +101,12 @@ the script and stops if a check fails.
 
 ```text
 #!/usr/bin/env jihoop
+import std.arena { release }
 import std.task { context, jihoop }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     for path in ctx.args {
         jihoop(ctx, ["check", "--offline", path])
     }
@@ -121,6 +123,10 @@ including flags and a literal `--`. Use the second form for compiler
 options. On Unix the optional first line also lets you run `chmod +x
 check.jhp` and then `./check.jhp squares.jhp`.
 
+This script creates its own context, so it releases `ctx.mem` when
+`main` returns. In a [build target, CI job or test](tasks.md), Jihoop
+generates the caller that creates and releases the supplied context.
+
 For another executable, `run(ctx, ["git", "status", "--short"])` sends its
 output to your terminal. `output` returns a record with `code`, `stdout`
 and `stderr`. `feed` also supplies the child's standard input. These
@@ -135,7 +141,7 @@ old native bridge.
 
 | Old idiom | Jihoop equivalent |
 | --- | --- |
-| Implicit arguments | `context(argc, argv).args` in `main` |
+| Implicit arguments | Read `ctx.args` in `main` and arrange `defer release(ctx.mem)` as above |
 | A pipeline that filters numbers | A comprehension such as the squares example |
 | Word counting and case folding | `std.counter` and `std.text.casefold` |
 | Native bridge call | Import the function from a `.jhp` module |

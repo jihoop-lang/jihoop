@@ -1,17 +1,53 @@
 // Trust declarations from the installed runtime only. In particular a
 // project dependency named std or a local function cannot supply an axiom.
+fn installed_runtime(c: *Compiler, name: *Token, file: *u8, id: *SourceIdentity) -> bool {
+    if name == null || name.src == null || name.src.identity.key == null ||
+        c.src == null || c.src.project == null { return false }
+    if id.key == null {
+        // A relative import may reach the installed file before the
+        // project has resolved any package imports.
+        let pr = c.src.project
+        if pr.libraries == null { pr.libraries = try_resource_dir(pr.mem, pr.env, "lib", "JIHOOP_LIB") }
+        if pr.libraries == null { return false }
+        *id = source_identity(c.mem, file_at(c.mem, pr.libraries, file), null)
+    }
+    same_source(name.src.identity, *id)
+}
+
 fn heap_runtime(c: *Compiler, name: *Token) -> bool {
-    let root = c.src.project.libraries
-    if root == null { return false }
-    let path = file_at(c.mem, root, "std/heap.jhp")
-    return same_source(name.src.identity, source_identity(c.mem, path, null))
+    installed_runtime(c, name, "std/heap.jhp", &c.heap_identity)
+}
+
+fn arena_runtime(c: *Compiler, name: *Token) -> bool {
+    installed_runtime(c, name, "std/arena.jhp", &c.arena_identity)
 }
 
 const HEAP_NEW = 1
 const HEAP_FREE = 2
+const ARENA_NEW = 9
+const ARENA_ONE = 10
+const ARENA_ARRAY = 11
+const ARENA_RESET = 12
+const ARENA_RELEASE = 13
+const ARENA_ALLOC = 14
+const ARENA_ABSORB = 15
+
+fn arena_operation(c: *Compiler, f: *Function) -> i64 {
+    if f == null || f.name == null { return 0 }
+    var op = 0
+    if spelled(f.name, "arena") { op = ARENA_NEW }
+    if spelled(f.name, "alloc_one") { op = ARENA_ONE }
+    if spelled(f.name, "alloc_array") || spelled(f.name, "alloc_slice") { op = ARENA_ARRAY }
+    if spelled(f.name, "reset_arena") { op = ARENA_RESET }
+    if spelled(f.name, "release") { op = ARENA_RELEASE }
+    if spelled(f.name, "alloc") { op = ARENA_ALLOC }
+    if spelled(f.name, "absorb") { op = ARENA_ABSORB }
+    if op != 0 && arena_runtime(c, f.name) { return op }
+    0
+}
 
 fn heap_operation(c: *Compiler, f: *Function) -> i64 {
-    if f == null { return 0 }
+    if f == null || f.name == null { return 0 }
     var op = 0
     if spelled(f.name, "new_cell") { op = HEAP_NEW }
     if spelled(f.name, "free_cell") { op = HEAP_FREE }
@@ -23,19 +59,101 @@ fn heap_operation(c: *Compiler, f: *Function) -> i64 {
     return 0
 }
 
+fn integer_allocation(c: *Compiler, ty: *Ty) -> bool {
+    cell_type(c, ty) || (ty.kind == TY_WRITABLE_SLICE && ty.base == c.int_ty)
+}
+
+// The general memory pass also recognizes byte allocations. Only the
+// operations modeled by the symbolic executor may discharge a contract.
+fn verified_heap_operation(c: *Compiler, i: *Ins) -> i64 {
+    let heap = heap_operation(c, i.func)
+    if heap != 0 { return heap }
+    let op = arena_operation(c, i.func)
+    if op == 0 || op == ARENA_NEW || op == ARENA_RESET || op == ARENA_RELEASE || op == ARENA_ABSORB { return op }
+    if (op == ARENA_ONE || op == ARENA_ARRAY) && integer_allocation(c, i.func.result) { return op }
+    error(i.token, "verified arena allocation requires alloc_one, alloc_array or alloc_slice of i64")
+    return 0
+}
+
+include "arena.jhp"
+
 // Addresses are generative, even if a runtime allocator reuses storage.
 // Copies share the same slot, so release invalidates every alias on this
 // path without mutating sibling paths.
+fn fresh_allocation(v: *Prover, p: *IntPath, initial: *Linear, kind: i64, owner: *ArenaAllocation) -> *Linear {
+    if p.allocations >= LIN_VARS { error(v.site, "heap allocation proof limit exceeded") }
+    let slot = v.heap_base + p.allocations
+    if kind == HEAP_NEW { record_heap(v, p, GRANT, LIN_VARS + p.allocations) }
+    else if kind == ARENA_NEW { record_arena(v, p, OPEN_ARENA, slot, 0) }
+    else { record_arena(v, p, GRANT_CHILD, slot, owner.slot) }
+    p.owners[p.allocations] = owner
+    p.allocations += 1
+    p.frame[slot] = initial
+    location_word(v, slot, true)
+}
+
+fn borrow_allocation(v: *Prover, p: *IntPath, slot: i64) {
+    let owner = p.owners[slot - v.heap_base]
+    if owner == null { record_heap(v, p, BORROW, LIN_VARS + slot - v.heap_base) }
+    else { record_arena(v, p, USE_CHILD, slot, owner.slot) }
+}
+
+// A dynamic cell contains one i64. A zero subscript, including a
+// symbolic one proved zero, preserves the original identity.
+fn heap_cell_address(v: *Prover, p: *IntPath, i: *Ins) {
+    let ptr = read_word(v, p.frame, i.x)
+    let slot = require_cell(v, p.frame, ptr, false)
+    let index = read_int(v, p.frame, i.subscript - 1)
+    let message = if i.subview { "heap cell subview must start at zero" } else { "heap cell index must be zero" }
+    prove_nonnegative(v, p.facts, index, message)
+    prove_nonnegative(v, p.facts, linear_scale(v, index, -1), message)
+    borrow_allocation(v, p, slot)
+    p.frame[i.dst] = ptr
+}
+
+// Both allocation routines fail before returning a null address.
+// Keep this rule separate from the recursive null-root split, where
+// either case can occur. A slice_from check also needs an extent proof.
+fn allocation_null_test(v: *Prover, p: *IntPath, i: *Ins) -> bool {
+    var source = i.x
+    var other = i.y
+    if read_word(v, p.frame, source).location == null { source = i.y; other = i.x }
+    let ptr = read_word(v, p.frame, source)
+    let loc = ptr.location
+    if loc == null || (!loc.dynamic && loc.allocation == null) { return false }
+    if !null_word(v, read_word(v, p.frame, other)) {
+        error(i.token, "verified allocation pointers can only be compared with null")
+    }
+    if loc.dynamic {
+        let slot = require_cell(v, p.frame, ptr, false)
+        if i.slice_from != null {
+            let count = read_int(v, p.frame, i.slice_from.count)
+            prove_nonnegative(v, p.facts, count, "heap cell slice length may be negative")
+            let room = linear_add(v, linear_number(v, 1), count, -1)
+            prove_nonnegative(v, p.facts, room, "slice may exceed heap cell")
+        }
+        borrow_allocation(v, p, slot)
+    } else if loc.allocation.kind == ARENA_NEW {
+        let owner = live_arena(v, p, source)
+        record_arena(v, p, USE_ARENA, owner.slot, 0)
+    } else {
+        require_arena_storage(v, p.frame, loc.allocation)
+        if loc.start != null {
+            let room = linear_add(v, loc.allocation.length, loc.start, -1)
+            prove_nonnegative(v, p.facts, strict_form(v, room), "cannot prove a one-past arena address is non-null")
+        }
+        borrow_allocation(v, p, loc.slot)
+    }
+    p.frame[i.dst] = linear_number(v, (i.kind == OP_NE) as i64)
+    true
+}
+
 fn heap_call(e: *Execution, p: *IntPath, i: *Ins) {
     let v = e.prover
+    if i.heap_op >= ARENA_NEW { arena_call(e, p, i); return }
     if i.heap_op >= NEW_LIST { shape_operation(e, p, i); return }
     if i.heap_op == HEAP_NEW {
-        if p.allocations >= LIN_VARS { error(i.token, "heap allocation proof limit exceeded") }
-        let slot = v.heap_base + p.allocations
-        record_heap(v, p, GRANT, LIN_VARS + p.allocations)
-        p.allocations += 1
-        p.frame[slot] = read_int(v, p.frame, i.x)
-        let ptr = location_word(v, slot, true)
+        let ptr = fresh_allocation(v, p, read_int(v, p.frame, i.x), HEAP_NEW, null)
         ptr.location.dynamic = true
         p.frame[i.dst] = ptr
     } else {
@@ -48,6 +166,11 @@ fn heap_call(e: *Execution, p: *IntPath, i: *Ins) {
 }
 
 fn check_releases(e: *Execution, p: *IntPath, site: *Token) {
+    var object = p.arenas
+    while object != null {
+        if object.kind == ARENA_NEW && p.frame[object.slot] != null { error(site, "arena still live at return") }
+        object = object.next
+    }
     var n = 0
     while n < p.allocations {
         if p.frame[e.prover.heap_base + n] != null { error(site, "dynamic cell still live at return") }

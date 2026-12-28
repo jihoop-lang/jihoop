@@ -1,0 +1,102 @@
+import "../../testing/fixtures.jhp" *
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Callers must establish every clause even when the function promises no result property.
+pub fn test_call(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn price(n: i64) -> i64
+    requires 1 <= n
+    requires n <= 6
+    = n * 7
+fn quote(n: i64) -> i64 = if 1 <= n <= 6 { price(n) } else { 0 }
+println(quote(0), price(6), quote(7))`], 0, exact("0 42 0\n"), exact(""))
+    reject(ctx, `fn price(n: i64) -> i64 requires 1 <= n <= 6 = n * 7
+fn order(n: i64) -> i64 = price(n)`, "could not prove precondition of price")
+}
+
+// Check intermediate arithmetic and reject unsupported calls and impossible assumptions.
+pub fn test_body(ctx: *Context) {
+    reject(ctx, "fn add(n: i64) -> i64 requires n >= 0 = n + 1", "possible i64 overflow")
+    reject(ctx, "fn divide(n: i64, d: i64) -> i64 requires n > 0 { n / d }", "divisor may be zero")
+    reject(ctx, "fn empty(x: i64) -> i64 requires x < 0 requires x > 0 = 0", "requires excludes every input")
+    reject(ctx, `fn ordinary(n: i64) -> i64 = n
+fn use(n: i64) -> i64 requires n > 0 { ordinary(n) }`, "unsupported operation in verified i64 function")
+}
+
+// Verify the bounds of an array read and preserve a multiword result.
+pub fn test_arrays(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn pick(a: [2]i64, i: i64) -> i64
+    requires 0 <= i < a.len = a[i]
+fn swap(a: [2]i64) -> [2]i64 requires a[0] < a[1] { [a[1], a[0]] }
+println(pick(swap([7, 42]), 0))`], 0, exact("42\n"), exact(""))
+    reject(ctx, "fn pick(a: [2]i64, i: i64) -> i64 requires i >= 0 = a[i]", "array index may exceed bounds")
+}
+
+// A spatial clause alone is sufficient, and its permissions still constrain writes.
+pub fn test_memory(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn clear(p: *i64) -> i64 requires owns(p) {
+    let old = *p
+    *p = 0
+    old
+}
+fn read(p: *i64) -> i64 requires reads(p) = *p
+var n = 42
+println(clear(&n), read(&n))`], 0, exact("42 0\n"), exact(""))
+    reject(ctx, "fn write(p: *i64) -> i64 requires reads(p) { *p = 0; 0 }", "write requires exclusive cell ownership")
+    reject(ctx, "fn first(p: *i64, n: i64) -> i64 requires buffer(p, n) { p[0] }", "buffer index may exceed bounds")
+}
+
+// A procedure with a writable slice still has to prove its access is in range.
+pub fn test_slices(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn clear(xs: [var]i64) requires xs.len > 0 { xs[0] = 0 }
+fn first(xs: []i64) -> i64 requires xs.len > 0 = xs[0]
+var xs = [42, 7]
+println(first(xs[..]))
+clear(xs[..])
+println(xs[0])`], 0, exact("42\n0\n"), exact(""))
+    reject(ctx, `fn first(xs: []i64) -> i64 requires xs.len > 0 = xs[0]
+fn read(xs: []i64) -> i64 = first(xs)`, "could not prove precondition of first")
+}
+
+// Check unsigned division and finite conditions through their own proof engines.
+pub fn test_domains(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn quotient(n: u8, d: u8) -> u8 requires d > 0 = n / d
+fn allow(x: bool, y: bool) -> bool requires x requires !y = x
+println(quotient(84, 2), allow(true, false))`], 0, exact("42 true\n"), exact(""))
+    reject(ctx, "fn quotient(n: u8, d: u8) -> u8 requires n > 0 = n / d", "division by zero")
+    reject(ctx, `fn allow(x: bool, y: bool) -> bool requires x requires !y = x
+fn bad() -> bool = allow(true, true)`, "could not prove precondition of allow")
+}
+
+// Preserve explicit specifications on verified declarations and on shape transformations.
+pub fn test_explicit(ctx: *Context) {
+    reject(ctx, "verified fn f(p: *i64) -> i64 requires reads(p) = *p", "verified i64 function needs ensures")
+    reject(ctx, "verified fn f(n: u8) -> u8 requires n > 0 = n", "expected bit-vector ensures clause")
+    reject(ctx, "verified fn f(b: bool) -> bool requires b = b", "expected ensures")
+    reject(ctx, `import std.heap { ListNode }
+fn f(p: *ListNode) -> *ListNode requires list(p) { p }`, "expected ensures")
+    reject(ctx, `fn inc(n: i64) -> i64 requires 0 <= n < 100 = n + 1
+fn use(n: i64) -> i64 requires 0 <= n < 100 ensures result == n + 1 = inc(n)`,
+        "could not prove integer postcondition")
+}
+
+// Keep the equals in a local ghost distinct from the expression body and its next statement.
+pub fn test_context(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn requires(n: i64) -> i64 = n
+fn positive(n: i64) -> i64 ghost saved = n requires saved > 0 = n
+println(requires(positive(42)))`], 0, exact("42\n"), exact(""))
+    reject(ctx, "fn missing(n: i64) -> i64 requires n > 0", "expected a function body after requires")
+}
+
+// Replay the omitted postcondition against the Core of the explicit specification.
+pub fn test_replay(ctx: *Context) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    jihoop(ctx, ["check", "--lib", "--vc-proof", proof, "-e",
+            "fn quotient(n: i64, d: i64) -> i64 requires d > 0 = n / d"])
+    jihoop(ctx, ["check", "--lib", "--vc-core", core, "-e",
+            "fn quotient(n: i64, d: i64) -> i64 requires d > 0 ensures true = n / d"])
+    expect_command(ctx, [proof_checker(ctx), proof, core], 0, includes("matched expected Core"), exact(""))
+}

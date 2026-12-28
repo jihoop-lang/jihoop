@@ -1,0 +1,245 @@
+// Handles and child allocations have distinct, immutable identities.
+// The path's frame holds the liveness bit (null on release) and the
+// current word for alloc_one. Ownership can change on one branch only,
+// so the map from live children to their handle belongs to IntPath.
+struct ArenaAllocation {
+    kind: i64
+    slot: i64
+    length: *Linear
+    next: *ArenaAllocation
+}
+
+// Array contents are a persistent sequence of writes over zeroed storage.
+// The index and word retain their values even if a local is reassigned.
+struct ArenaWrite {
+    object: *ArenaAllocation
+    start: *Linear
+    end: *Linear
+    word: *Linear
+    call: *ArenaCall
+    slot: i64
+    next: *ArenaWrite
+}
+
+fn require_arena_storage(v: *Prover, frame: **Linear, object: *ArenaAllocation) {
+    if object.kind == ARENA_NEW { error(v.site, "cannot access arena metadata directly") }
+    if frame[object.slot] == null { error(v.site, "use of arena storage after reset or release") }
+}
+
+// A subview may start one past its last word. An element address always
+// designates a real word. Both offsets use the allocation's coordinates.
+fn arena_offset(loc: *Location) -> *Linear {
+    if loc.start != null { return loc.start }
+    loc.index
+}
+
+fn arena_span(v: *Prover, p: *IntPath, loc: *Location, count: *Linear, message: *u8) -> *SliceWindow {
+    require_arena_storage(v, p.frame, loc.allocation)
+    let start = arena_offset(loc)
+    let w = alloc_one(SliceWindow, v.mem)
+    w.actual = loc
+    w.start = if start == null { linear_number(v, 0) } else { start }
+    w.count = count
+    w.end = if start == null { count } else { linear_add(v, start, count, 1) }
+    prove_nonnegative(v, p.facts, count, "buffer length may be negative")
+    prove_nonnegative(v, p.facts, linear_add(v, loc.allocation.length, w.end, -1), message)
+    borrow_allocation(v, p, loc.slot)
+    w
+}
+
+fn arena_slice(e: *Execution, p: *IntPath, i: *Ins, loc: *Location) {
+    let v = e.prover
+    if i.slice_from.element != v.q.compiler.int_ty { error(i.token, "an arena slice must contain i64") }
+    arena_span(v, p, loc, read_int(v, p.frame, i.slice_from.count), "slice may exceed arena allocation");
+    // This comparison is used only by the null-and-nonempty trap.
+    // Every nonempty, in-bounds range of allocated storage is non-null.
+    p.frame[i.dst] = linear_number(v, 0)
+}
+
+fn live_arena(v: *Prover, p: *IntPath, slot: i64) -> *ArenaAllocation {
+    let loc = read_word(v, p.frame, slot).location
+    if loc == null || loc.allocation == null || loc.allocation.kind != ARENA_NEW {
+        error(v.site, "expected an arena handle")
+    }
+    let owner = loc.allocation
+    if p.frame[owner.slot] == null { error(v.site, "use of released arena") }
+    owner
+}
+
+fn move_arena_storage(v: *Prover, p: *IntPath, src: *ArenaAllocation, dst: *ArenaAllocation) {
+    if dst != null { record_arena(v, p, MOVE_CHILDREN, dst.slot, src.slot) }
+    if src == dst { return }
+    var child = p.arenas
+    while child != null {
+        let id = child.slot - v.heap_base
+        if p.owners[id] == src && p.frame[child.slot] != null {
+            if dst == null {
+                record_arena(v, p, SPEND_CHILD, child.slot, src.slot)
+                p.frame[child.slot] = null
+            }
+            p.owners[id] = dst
+        }
+        child = child.next
+    }
+}
+
+fn arena_call(e: *Execution, p: *IntPath, i: *Ins) {
+    let v = e.prover
+    var owner: *ArenaAllocation = null
+    if i.heap_op != ARENA_NEW {
+        owner = live_arena(v, p, i.x)
+        if i.heap_op == ARENA_ABSORB {
+            move_arena_storage(v, p, live_arena(v, p, i.x + 1), owner)
+            return
+        }
+        if i.heap_op == ARENA_RELEASE || i.heap_op == ARENA_RESET {
+            move_arena_storage(v, p, owner, null)
+            if i.heap_op == ARENA_RELEASE {
+                record_arena(v, p, CLOSE_ARENA, owner.slot, 0)
+                p.frame[owner.slot] = null
+            } else { record_arena(v, p, CLEAR_ARENA, owner.slot, 0) }
+            return
+        }
+    }
+    let block = alloc_one(ArenaAllocation, v.mem)
+    block.kind = i.heap_op
+    if i.heap_op == ARENA_ARRAY {
+        // Use the same upper bound as std.arena.array_bytes.
+        let count = read_int(v, p.frame, i.x + 1)
+        let limit = linear_number(v, ARENA_ALLOC_LIMIT / size_of(i64))
+        prove_nonnegative(v, p.facts, count, "arena allocation count may be negative")
+        prove_nonnegative(v, p.facts, linear_add(v, limit, count, -1), "arena allocation may exceed 1 GiB")
+        block.length = count
+        if i.func.result.kind == TY_WRITABLE_SLICE { p.frame[i.dst + 1] = count }
+    } else if i.heap_op == ARENA_ONE {
+        block.length = linear_number(v, 1)
+    }
+    let ptr = fresh_allocation(v, p, linear_number(v, 0), block.kind, owner)
+    block.slot = ptr.location.slot
+    block.next = p.arenas
+    p.arenas = block
+    ptr.location.allocation = block
+    p.frame[i.dst] = ptr
+}
+
+fn arena_address(e: *Execution, p: *IntPath, i: *Ins, base: *Location) {
+    let v = e.prover
+    let object = base.allocation
+    require_arena_storage(v, p.frame, object)
+    borrow_allocation(v, p, object.slot)
+    let step = read_int(v, p.frame, i.subscript - 1)
+    prove_nonnegative(v, p.facts, step, "arena index may be negative")
+    let start = arena_offset(base)
+    let index = if start == null { step } else { linear_add(v, start, step, 1) }
+    var remaining = linear_add(v, object.length, index, -1)
+    if !i.subview { remaining = strict_form(v, remaining) }
+    prove_nonnegative(v, p.facts, remaining, "arena index may exceed bounds")
+    let ptr = location_word(v, object.slot, true)
+    ptr.location.allocation = object
+    if i.subview { ptr.location.start = index }
+    else { ptr.location.index = index }
+    p.frame[i.dst] = ptr
+}
+
+fn arena_write(v: *Prover, p: *IntPath, object: *ArenaAllocation, start: *Linear, end: *Linear) -> *ArenaWrite {
+    let write = alloc_one(ArenaWrite, v.mem)
+    write.object = object
+    write.start = start
+    write.end = end
+    write.next = p.writes
+    p.writes = write
+    write
+}
+
+// A concrete store and the first observation of an unknown word both
+// establish its value until another write can reach this index.
+fn remember_arena_word(v: *Prover, p: *IntPath, object: *ArenaAllocation, index: *Linear, word: *Linear) {
+    let next = linear_add(v, index, linear_number(v, 1), 1)
+    arena_write(v, p, object, index, next).word = word
+}
+
+// Induction may summarize any number of stores, including through
+// aliases or calls. Retain identities and extents while forgetting all
+// earlier contents. Allocations made after the loop still start at zero.
+fn forget_arena_contents(e: *Execution, p: *IntPath) {
+    if p.arenas == null { return }
+    p.writes = null
+    p.unknown_before = e.prover.heap_base + p.allocations
+    var object = p.arenas
+    while object != null {
+        if object.kind == ARENA_ONE && p.frame[object.slot] != null { fresh_integer(e, p, object.slot) }
+        object = object.next
+    }
+}
+
+include "arena_windows.jhp"
+
+// Each possible address reads the most recent matching store. Only keep
+// looking on the paths where the indices may differ.
+fn arena_load(e: *Execution, p: *IntPath, dst: i64, object: *ArenaAllocation, index: *Linear) {
+    let v = e.prover
+    var pending = alternative(v, p.facts, null)
+    var write = p.writes
+    while write != null && pending != null {
+        linear_step(v)
+        if write.object == object {
+            var rest: *Alternatives = null
+            while pending != null {
+                let facts = pending.facts
+                pending = pending.next
+                if write.word != null && linear_equal(v, index, write.start) {
+                    enqueue_path(e, p, facts).frame[dst] = write.word
+                    continue
+                }
+                let from = relation(v, facts, OP_GE, index, write.start)
+                let inside = relation(v, from.facts, OP_LT, index, write.end)
+                if inconsistent(v, inside.facts) {
+                    rest = alternative(v, facts, rest)
+                    continue
+                }
+                load_arena_write(e, p, dst, write, index, inside.facts)
+                let left = relation(v, facts, OP_LT, index, write.start)
+                if !inconsistent(v, left.facts) { rest = alternative(v, left.facts, rest) }
+                let right = relation(v, facts, OP_GE, index, write.end)
+                if !inconsistent(v, right.facts) { rest = alternative(v, right.facts, rest) }
+            }
+            pending = rest
+        }
+        write = write.next
+    }
+    let variables = v.variables
+    while pending != null {
+        p.facts = pending.facts
+        let unknown = object.slot < p.unknown_before
+        let word = if unknown { fresh_word(e, p) } else { linear_number(v, 0) }
+        let branch = enqueue_path(e, p, p.facts)
+        branch.frame[dst] = word
+        if unknown { remember_arena_word(v, branch, object, index, word) }
+        v.variables = variables
+        pending = pending.next
+    }
+}
+
+fn arena_access(e: *Execution, p: *IntPath, i: *Ins, loc: *Location) -> bool {
+    let v = e.prover
+    let object = loc.allocation
+    require_arena_storage(v, p.frame, object)
+    borrow_allocation(v, p, object.slot)
+    var index = loc.index
+    if index == null {
+        index = if loc.start == null { linear_number(v, 0) } else { loc.start }
+        let room = linear_add(v, object.length, index, -1)
+        prove_nonnegative(v, p.facts, strict_form(v, room), "cannot dereference a possibly empty arena allocation")
+    }
+    if object.kind == ARENA_ONE {
+        if i.kind == OP_LOAD { p.frame[i.dst] = read_int(v, p.frame, object.slot) }
+        else { p.frame[object.slot] = read_int(v, p.frame, i.dst) }
+        return true
+    }
+    if i.kind == OP_LOAD {
+        arena_load(e, p, i.dst, object, index)
+        return false
+    }
+    remember_arena_word(v, p, object, index, read_int(v, p.frame, i.dst))
+    true
+}

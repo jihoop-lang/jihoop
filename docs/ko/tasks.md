@@ -32,10 +32,12 @@ Jihoop은 파일의 맨 처음에 있는 `#!`만 인식하고 이 줄을 1행으
 
 ```text
 #!/usr/bin/env jihoop
+import std.arena { release }
 import std.task { context }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     for name in ctx.args { println(f"Hello, {name}!") }
 }
 ```
@@ -55,11 +57,21 @@ printf 'println(42)\n' | jihoop -
 `-e`, `-c`, `-`로 입력한 코드는 프로젝트를 찾지 않습니다.
 `println(42)` 같은 문장은 `main` 함수 없이 실행할 수 있습니다.
 
+`context(argc, argv)`를 호출하면 컨텍스트와 인자 목록, 임시 데이터를
+담을 아레나가 생깁니다. 이 아레나를 소유한 스크립트에서
+`defer release(ctx.mem)`을 적어 두면 `main`이 일찍 반환해도 해제합니다.
+컨텍스트와 그 안의 데이터는 해제하기 전까지만 쓰세요.
+
 ## 빌드 대상 추가하기
 
 `hello` 디렉터리에서 `build.jhp`를 아래 코드로 바꿔 보세요.
 공개 함수가 빌드 대상이 됩니다. 여러 대상에서 쓰는 코드는 비공개 함수로
 묶을 수 있습니다.
+
+빌드 대상, CI 작업, 테스트는 Jihoop이 생성한 코드가 호출합니다. 이
+코드가 컨텍스트를 만들고 작업 함수가 반환하면 아레나를 해제합니다.
+함수에 전달받은 `ctx.mem`은 임시 데이터에 쓰고 해제는 호출한 쪽에
+맡기세요.
 
 ```text
 import std.build { Context, program, project }
@@ -241,11 +253,13 @@ Jihoop은 지정한 인자를 그대로 전달하고 마지막에 `out/site` 안
 `jihoop build site`를 실행하세요.
 
 ```text
+import std.arena { release }
 import std.build { context, fresh_directory, mkdir, publish_file }
 import std.testing { expect }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     expect(ctx.args.len == 2)
     let work = ctx.args[1]
     expect(fresh_directory(ctx, "out/site", work))

@@ -5,6 +5,10 @@
 Jihoop에서는 프로그램을 작성하고 그 프로그램의 성질을 같은 파일에서 증명할 수 있습니다.
 Linux, macOS, Windows용 실행 파일과 WASI용 WebAssembly를 만듭니다.
 
+[메모리 관리와 증명 범위](docs/ko/safety.md)에서 함수 하나부터 `verified module`과
+파일 전체까지 증명을 요구하는 방법을 살펴보세요. 컴파일러를 빌드한 뒤
+`out/jihoop check --verified --explain examples/manual_memory.jhp`로 실행해 볼 수 있습니다.
+
 ## 시작하기
 
 [브라우저 실습](https://jihoop-lang.github.io/jihoop/?lang=ko#learn)에서 코드를 한 줄씩 고치며

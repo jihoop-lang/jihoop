@@ -379,10 +379,11 @@ fn main() {
     vec.push(values, 8)
     let xs = vec.view(values)
     sort.insertion_sort(xs)
+    let index = sort.binary_search(xs, 42)
 
     let positions = map.new([]u8, i64, mem, string.hash, string.equal)
     let key = string.trim_ascii(string.from_c("  answer  "))
-    map.put(positions, key, sort.binary_search(xs, 42))
+    map.put(positions, key, index)
     let i = value_or(map.get(positions, string.from_c("answer")), -1)
     if i >= 0 { print_int(xs[i]); println("") }
     release(mem)

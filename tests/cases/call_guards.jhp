@@ -1,0 +1,210 @@
+import "../../testing/fixtures.jhp" *
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source],
+        1, exact(""), includes(message))
+}
+
+// A comparison chain, a returning branch and a bounded loop establish the price range
+pub fn test_range(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `verified fn price(n:i64) -> i64
+    requires 1 <= n <= 6 ensures result == n * 7 = n * 7
+fn quote(n:i64) -> i64 = if 1 <= n <= 6 { price(n) } else { 0 }
+fn successor(n:i64) -> i64 {
+    if n < 0 || n >= 6 { return 0 }
+    price(n + 1)
+}
+var total = 0
+for i in 1..7 { total += price(i) }
+println(price(4), quote(1), quote(7), successor(5), total)`],
+        0, exact("28 7 0 42 147\n"), exact(""))
+}
+
+// Reject both a violated bound and a caller that leaves its argument unconstrained
+pub fn test_missing(ctx: *Context) {
+    reject(ctx, `verified fn price(n:i64) -> i64 requires 1 <= n <= 6 ensures result == n * 7 = n * 7
+fn quote() -> i64 = price(7)`, "could not prove precondition of price")
+    reject(ctx, `verified fn price(n:i64) -> i64 requires 1 <= n <= 6 ensures result == n * 7 = n * 7
+fn quote(n:i64) -> i64 = price(n)`, "could not prove precondition of price")
+}
+
+// A write through an alias invalidates a branch's evidence
+pub fn test_alias(ctx: *Context) {
+    reject(ctx, `verified fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+fn reset(p:*i64) { *p = 0 }
+fn invoke(n:i64) -> i64 {
+    var x = n
+    if x <= 0 { return 0 }
+    reset(&x)
+    positive(x)
+}`, "could not prove precondition of positive")
+}
+
+// A read through a copied pointer identifies the same cell until a possible write.
+pub fn test_cells(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.heap { new_cell, free_cell }
+fn positive(p:*i64) -> i64 requires reads(p) requires *p > 0 = *p
+fn checked(n:i64) -> i64 {
+    let p = new_cell(n)
+    defer free_cell(p)
+    let alias = p
+    if *alias <= 0 { return 0 }
+    positive(p)
+}
+println(checked(-1), checked(42))`], 0, exact("0 42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", `fn positive(n:i64) -> i64 requires n > 0 = n
+fn read(p:*i64) -> i64 = if *p > 0 { positive(*p) } else { 0 }`], 0, exact(""), exact(""))
+    reject(ctx, `import std.heap { new_cell, free_cell }
+fn positive(p:*i64, k:i64) -> i64 requires reads(p) requires *p > 0 = *p
+fn reset(p:*i64) -> i64 { *p = 0; 1 }
+fn checked(n:i64) -> i64 {
+    let p = new_cell(n)
+    defer free_cell(p)
+    if *p <= 0 { return 0 }
+    positive(p, reset(p))
+}`, "could not prove precondition of positive")
+}
+
+// The automatic heap proof knows the value stored by new_cell.
+pub fn test_initialized(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.heap { new_cell, free_cell }
+fn positive(p:*i64) -> i64 requires reads(p) requires *p > 0 = *p
+fn answer() -> i64 {
+    let p = new_cell(42)
+    defer free_cell(p)
+    positive(p)
+}
+println(answer())`], 0, exact("42\n"), exact(""))
+    reject(ctx, `import std.heap { new_cell, free_cell }
+fn positive(p:*i64) -> i64 requires reads(p) requires *p > 0 = *p
+fn bad() -> i64 {
+    let p = new_cell(0)
+    defer free_cell(p)
+    positive(p)
+}`, "could not prove precondition of positive")
+}
+
+// A back edge can replace a value that was valid on the first iteration
+pub fn test_iteration(ctx: *Context) {
+    reject(ctx, `verified fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+fn invoke() -> i64 {
+    var n = 1
+    while n < 3 {
+        let result = positive(n)
+        n = 0
+    }
+    n
+}`, "could not prove precondition of positive")
+}
+
+// Ordinary addition can wrap before the contract sees its argument
+pub fn test_wrap(ctx: *Context) {
+    reject(ctx, `verified fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+fn invoke(n:i64) -> i64 = if n >= 0 { positive(n + 1) } else { 0 }`,
+        "could not prove precondition of positive")
+}
+
+// A function pointer type carries no precondition
+pub fn test_escape(ctx: *Context) {
+    reject(ctx, `verified fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+fn invoke() -> i64 {
+    let call = positive
+    call(0)
+}`, "a function pointer would lose the precondition")
+    reject(ctx, `verified fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+fn register() { let callback = c_callback(positive) }`,
+        "a guarded function needs a direct caller")
+    reject(ctx, `verified fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+fn apply(n:i64, comptime f:fn(i64) -> i64) -> i64 = f(n)
+fn invoke() -> i64 = apply(0, positive)`, "could not prove precondition of positive")
+}
+
+// A call evaluated while lowering a constant must also establish its guard
+pub fn test_constant(ctx: *Context) {
+    reject(ctx, `verified fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+const BAD = positive(0)
+fn invoke() -> i64 = BAD`, "could not prove precondition of positive")
+    reject(ctx, `fn positive(n:i64) -> i64 requires n > 0 = n
+fn invoke() -> i64 = comptime positive(0)`, "could not prove precondition of positive")
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn positive(n:i64) -> i64 requires n > 0 = n
+fn apply(n:i64, comptime f:fn(i64) -> i64) -> i64 = if n > 0 { f(n) } else { 0 }
+println(comptime positive(6), apply(0, positive), apply(42, positive))`], 0, exact("6 0 42\n"), exact(""))
+}
+
+// Boolean and unsigned guards use their declared finite and bitvector semantics
+pub fn test_domains(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", `verified fn yes(x:bool) -> bool requires x ensures result = true
+verified fn prev(x:u64) -> u64 requires x > 0 ensures result == x - 1 = x - 1
+fn confirm(x:bool) -> bool = x && yes(x)
+fn decrement(x:u64) -> u64 = if x > 0 { prev(x) } else { 0 }`],
+        0, exact(""), exact(""))
+    reject(ctx, `verified fn yes(x:bool) -> bool requires x ensures result = true
+fn invoke() -> bool = yes(false)`, "could not prove precondition of yes")
+    reject(ctx, `verified fn prev(x:u8) -> u8 requires x > 0 ensures result == x - 1 = x - 1
+fn invoke() -> u8 = prev(0)`, "could not prove precondition of prev")
+}
+
+// Only an actual ascending scan can establish sortedness for an unknown slice
+pub fn test_sorted(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.verified.bounds { is_sorted, lower_bound }
+fn search(a:[]i64) -> i64 = if is_sorted(a) { lower_bound(a, 2) } else { -1 }
+let a = [1, 2, 2, 4]
+let b = [2, 1]
+println(search(a[..]), search(b[..]))`], 0, exact("1 -1\n"), exact(""))
+    reject(ctx, `import std.verified.bounds { lower_bound }
+fn is_sorted(a:[]i64) -> bool {
+    for i in 1..a.len { if a[i - 1] < a[i] { return false } }
+    true
+}
+fn search(a:[]i64) -> i64 = if is_sorted(a) { lower_bound(a, 2) } else { -1 }`,
+        "could not prove sorted input")
+}
+
+// A sorted subview cannot justify searching a different or modified range
+pub fn test_subview(ctx: *Context) {
+    reject(ctx, `import std.sort
+fn search(a:[var]i64) -> i64 {
+    sort.insertion_sort(a[1..4])
+    sort.binary_search(a[0..3], 2)
+}`, "could not prove sorted input")
+    reject(ctx, `import std.verified.bounds { is_sorted, lower_bound }
+fn search(a:[var]i64) -> i64 {
+    let alias = a
+    if !is_sorted(a) || a.len < 2 { return -1 }
+    alias[1] = -1
+    lower_bound(a, 2)
+}`, "could not prove sorted input")
+}
+
+// Independent read-only scans preserve order for every contained range.
+pub fn test_windows(ctx: *Context) {
+    let source: str = `import std.verified.bounds { is_sorted, lower_bound }
+fn search(a:[]i64, b:[]i64, lo:i64, hi:i64) -> i64 {
+    if !is_sorted(a) || !is_sorted(b) { return -1 }
+    lower_bound(a[lo..hi], 3) + lower_bound(b[..hi], 3)
+}
+println(search([1, 2, 4, 8], [1, 1, 2, 3], 1, 3))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("4\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", source], 0, exact(""), exact(""))
+    reject(ctx, `import std.verified.bounds { is_sorted, lower_bound }
+fn search(a:[]i64, lo:i64, hi:i64) -> i64 {
+    if !is_sorted(a[lo..hi]) { return -1 }
+    lower_bound(a[lo+1..hi+1], 3)
+}`, "could not prove sorted input")
+}
+
+// Check the next pointwise guard against the updated elements
+pub fn test_elements(ctx: *Context) {
+    reject(ctx, `import std.verified.update { add_scalar }
+fn update() {
+    var a = [9223372036854775806]
+    add_scalar(a[..], 1)
+    add_scalar(a[..], 1)
+}`, "could not prove precondition of add_scalar")
+    reject(ctx, `import std.verified.update { add_assign }
+fn update() {
+    var a = [1, 2]
+    let b = [1]
+    add_assign(a[..], b[..])
+}`, "could not prove precondition of add_assign")
+}

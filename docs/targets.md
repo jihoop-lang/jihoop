@@ -267,13 +267,13 @@ import std.io
 
 fn main(argc: i64, argv: **u8) -> i64 {
     let a = arena.arena()
+    defer arena.release(a)
     var args = ["jihoop", "--version", null]
     var cmd = process.command(&args[0], argv + argc + 1)
     cmd.timeout_ms = 5000
     let r = process.capture(a, &cmd, "", 0, 4096)
     if r.error < 0 || r.timed_out { return 1 }
     io.write_all(1, r.stdout.data, r.stdout.len)
-    arena.release(a)
     r.code
 }
 ```

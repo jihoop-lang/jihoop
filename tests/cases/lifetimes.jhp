@@ -1,0 +1,568 @@
+import "../../testing/fixtures.jhp" *
+import std.text { replace }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// The Some arm carries the cell. The other arm has nothing to free.
+pub fn test_variant(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", `import std.heap { new_cell, free_cell }
+import std.option { Option, Some, None }
+fn make(x: i64) -> Option(*i64) {
+    if x < 0 { return None }
+    Some(new_cell(x))
+}
+fn close(p: *i64) { free_cell(p) }
+fn read(x: i64) -> i64 {
+    match make(x) {
+        Some(p) => { let n = *p; close(p); n }
+        None => 0
+    }
+}
+println(read(42), read(-1))`], 0, exact("42 0\n"), exact(""))
+}
+
+// Every returning branch, including an early exit from ?, must account for the cell.
+pub fn test_early(ctx: *Context) {
+    reject(ctx, `import std.heap *
+fn read(x: i64) -> i64 {
+    let p = new_cell(x)
+    if x == 0 { return 0 }
+    free_cell(p)
+    x
+}`, "dynamic cell still live at return")
+    reject(ctx, `import std.heap *
+import std.option { Option, Some }
+fn read(x: Option(i64)) -> Option(i64) {
+    let p = new_cell(0)
+    let n = x?
+    free_cell(p)
+    Some(n)
+}`, "dynamic cell still live at return")
+}
+
+// A generic wrapper and a load through a parameter preserve the same address.
+pub fn test_aliases(ctx: *Context) {
+    reject(ctx, `import std.heap *
+fn twice(x) = [x, x]
+fn close(p: *i64) { free_cell(p) }
+fn bad() {
+    let cells = twice(new_cell(1))
+    close(cells[1])
+    free_cell(cells[0])
+}`, "use of released cell")
+    reject(ctx, `import std.heap *
+fn get(p: **i64) -> *i64 = *p
+fn bad() -> i64 {
+    var p = new_cell(1)
+    let q = get(&p)
+    free_cell(p)
+    *q
+}`, "use of released cell")
+}
+
+// A stack address cannot become owned by a caller or a heap deallocator.
+pub fn test_stack(ctx: *Context) {
+    reject(ctx, `fn bad() -> *i64 { var local = 42; &local }`, "cannot return a pointer to local storage")
+    reject(ctx, `fn save(out: **i64) { var n = 42; *out = &n }`, "cannot leave a pointer to local storage")
+    reject(ctx, `import std.heap { free_cell }
+fn bad() { var local = 42; free_cell(&local) }`, "free_cell requires the base of a live dynamic cell")
+}
+
+// A reset retires existing views, even when the backing address is reused.
+pub fn test_reset(ctx: *Context) {
+    reject(ctx, `import std.arena *
+fn clear(a: *Arena) { reset_arena(a) }
+fn bad() -> i64 {
+    let mem = arena()
+    let a = alloc_array(i64, mem, 4)
+    let tail = slice_from(a, 4)[1..]
+    clear(mem)
+    let fresh = alloc_array(i64, mem, 4)
+    fresh[1] = 7
+    let n = tail[0]
+    release(mem)
+    n
+}`, "use of arena storage after reset or release")
+    reject(ctx, `import std.arena *
+fn bad() { let mem = arena(); let alias = mem; release(mem); reset_arena(alias) }`,
+        "use of released arena")
+}
+
+// An object may carry its arena out of a function. A data pointer alone cannot release it.
+pub fn test_owner(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.arena *
+struct Box { mem: *Arena, n: i64 }
+fn make() -> *Box {
+    let mem = arena()
+    let b = alloc_one(Box, mem)
+    b.mem = mem
+    b.n = 42
+    b
+}
+fn read() -> i64 {
+    let b = make()
+    let n = b.n
+    release(b.mem)
+    n
+}
+println(read())`], 0, exact("42\n"), exact(""))
+    reject(ctx, `import std.arena *
+fn bad() -> *i64 = alloc_one(i64, arena())`, "arena still live at return")
+}
+
+// The old pointer belongs to the destination, while the source can be reused.
+pub fn test_absorb(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", `import std.arena *
+fn commit(dst: *Arena, src: *Arena) { absorb(dst, src) }
+fn sample() -> i64 {
+    let dst = arena()
+    let src = arena()
+    let a = alloc_one(i64, dst)
+    let b = alloc_one(i64, src)
+    *a = 40
+    *b = 2
+    commit(dst, src)
+    absorb(dst, dst)
+    let fresh = alloc_one(i64, src)
+    let zero = *fresh
+    release(src)
+    let total = *a + *b + zero
+    release(dst)
+    total
+}
+println(sample())`], 0, exact("42\n"), exact(""))
+    reject(ctx, `import std.arena *
+fn bad() {
+    let dst = arena()
+    let src = arena()
+    let p = alloc_one(i64, src)
+    absorb(dst, src)
+    reset_arena(dst)
+    *p = 1
+    release(src)
+    release(dst)
+}`, "use of arena storage after reset or release")
+}
+
+// Consecutive generations may overlap briefly when the old one is released.
+pub fn test_rotate(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.heap *
+fn last(n: i64) -> i64 {
+    var p = new_cell(0)
+    for i in 1..n {
+        let next = new_cell(i)
+        free_cell(p)
+        p = next
+    }
+    let result = *p
+    free_cell(p)
+    result
+}
+println(last(1), last(43))`], 0, exact("0 42\n"), exact(""))
+    reject(ctx, `import std.heap *
+fn bad(n: i64) { for i in 0..n { let p = new_cell(i) } }`, "allocation still live")
+}
+
+// Constant counts are checked before doing the byte-size multiplication.
+pub fn test_count(ctx: *Context) {
+    reject(ctx, `import std.arena *
+fn bad() { let p = alloc_array(i64, arena(), -1) }`, "arena allocation count may be negative")
+    reject(ctx, `import std.arena *
+fn bad() { let p = alloc_array(i64, arena(), 1 << 61) }`, "arena allocation size is out of range")
+}
+
+// Pointer arithmetic and slice construction must fit known byte extents.
+pub fn test_extent(ctx: *Context) {
+    reject(ctx, `import std.arena *
+fn bad() {
+    let a = arena()
+    let p = alloc_array(i64, a, 3)
+    p[3] = 1
+    release(a)
+}`, "arena index may exceed bounds")
+    reject(ctx, `import std.arena *
+fn bad() {
+    let a = arena()
+    let p = alloc_array(i64, a, 4)
+    let tail = slice_from(p + 1, 4)
+    release(a)
+}`, "memory access exceeds the allocation bounds")
+}
+
+// Separate words in one array are disjoint. Two copies of one address are not.
+pub fn test_separation(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.verified.cell { exchange }
+var a = [1, 2]
+println(exchange(&a[0], &a[1]), a)`], 0, exact("2 [2, 1]\n"), exact(""))
+    reject(ctx, `import std.verified.cell { exchange }
+import std.heap *
+fn pair() { let p = new_cell(1); [p, p] }
+fn bad() {
+    let q = pair()
+    let value = exchange(q[0], q[1])
+    free_cell(q[0])
+}`, "could not prove disjoint storage for verified call")
+}
+
+// The pointer's allocation supplies an upper bound even when a caller builds a slice.
+pub fn test_call_extent(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.verified.buffer { fill }
+fn one(n: i64) -> i64 {
+    var x = 0
+    if 0 <= n <= 1 { fill(&x, n, 42) }
+    x
+}
+println(one(0), one(1), one(2))`], 0, exact("0 42 0\n"), exact(""))
+    reject(ctx, `import std.verified.buffer { fill }
+fn bad(n: i64) { var x = 0; fill(&x, n, 1) }`, "could not prove the access fits the allocation")
+    reject(ctx, `fn first(a: []i64) -> i64 requires a.len > 0 = a[0]
+fn bad(n: i64) -> i64 {
+    if n < 1 { return 0 }
+    var x = 0
+    first(slice_from(&x, n))
+}`, "could not prove the access fits the allocation")
+    reject(ctx, `fn peek(p: *i64) -> i64 requires reads(p) = *p
+fn unchecked(p: *i64) -> i64 = peek(p)`, "cannot prove the extent of a raw pointer")
+}
+
+// Keep the allocation count before reassignment and subtract the pointer displacement.
+pub fn test_dynamic_extent(ctx: *Context) {
+    let source: str = `import std.arena *
+import std.verified.buffer { fill }
+fn run(count: i64) {
+    let mem = arena()
+    defer release(mem)
+    let p = alloc_array(i64, mem, count)
+    if count > 1 {
+        fill(p + 1, count - 1, 42)
+        println(p[1])
+    }
+}
+run(2)`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact("42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", source], 0, exact(""), exact(""))
+    reject(ctx, `import std.arena *
+import std.verified.buffer { fill }
+fn bad(count: i64) {
+    let mem = arena()
+    defer release(mem)
+    var n = count
+    let p = alloc_array(i64, mem, n)
+    n += 1
+    println(n)
+    fill(p, n, 7)
+}`, "could not prove the access fits the allocation")
+}
+
+// An explicit and an implicit entry have the same release obligations.
+pub fn test_entry(ctx: *Context) {
+    for source in [`import std.arena *
+let mem = arena()
+println("hello")`, `import std.arena *
+fn main() { let mem = arena(); println("hello") }`] {
+        expect_command(ctx, [ctx.compiler, "check", "-e", source],
+            1, exact(""), includes("arena still live at return"))
+    }
+}
+
+// A returned string still depends on its backing buffer after intermediate calls.
+pub fn test_text(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, release }
+import std.text { replace }
+fn packed(text: str) -> str {
+    let mem = arena()
+    defer release(mem)
+    replace(mem, text, " ", "")
+}`, "use of arena storage after reset or release")
+}
+
+// Passing an ownership decision through a helper preserves both Boolean branches.
+pub fn test_conditional(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.heap *
+fn close(done: bool, p: *i64) { if done { free_cell(p) } }
+fn read(done: bool) -> i64 {
+    let p = new_cell(21)
+    let before = *p
+    close(done, p)
+    if !done { free_cell(p) }
+    before
+}
+println(read(true) + read(false))`], 0, exact("42\n"), exact(""))
+    reject(ctx, `import std.heap *
+fn close(done: bool, p: *i64) { if done { free_cell(p) } }
+fn bad() { let p = new_cell(1); close(true, p); free_cell(p) }`, "use of released cell")
+}
+
+// Local and comptime targets retain their effects, escaping callbacks would erase them.
+pub fn test_callback(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", `import std.heap *
+fn apply(p: *i64, comptime f: fn(*i64)) { f(p) }
+fn ok() {
+    let close = free_cell
+    close(new_cell(1))
+    apply(new_cell(2), free_cell)
+}`], 0, exact(""), exact(""))
+    reject(ctx, `import std.heap *
+fn apply(f: fn(*i64), p: *i64) { f(p) }
+fn bad() { let p = new_cell(0); apply(free_cell, p); free_cell(p) }`,
+        "function pointer would lose memory effects")
+}
+
+// On wasm32 both pointers occupy the same Core word. Each still needs a separate release.
+pub fn test_packed(ctx: *Context) {
+    let defs: str = `import std.heap *
+struct Pair { p: *i64, q: *i64 }
+fn pair() -> Pair { Pair { p: new_cell(1), q: new_cell(2) } }
+fn close(v: Pair) { free_cell(v.p); free_cell(v.q) }
+`
+    for target in ["x86_64", "wasm32"] {
+        expect_command(ctx, [ctx.compiler, "check", "--target", str(target), "-e",
+                format(ctx.mem, f"{defs}close(pair())")], 0, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "check", "--target", str(target), "-e",
+                format(ctx.mem, f"{defs}let v = pair(); free_cell(v.q); println(*v.q); free_cell(v.p)")],
+            1, exact(""), includes("use of released cell"))
+    }
+}
+
+// Assigning into the caller's storage passes on the release obligation.
+pub fn test_output(ctx: *Context) {
+    let source: str = `import std.heap *
+struct Pair { p: *i64, q: *i64 }
+fn make(out: *Pair) { out.p = new_cell(40); out.q = new_cell(2) }
+fn pass(out: *Pair) { make(out) }
+fn value() -> i64 {
+    var pair = zeroed(Pair)
+    pass(&pair)
+    defer free_cell(pair.p)
+    defer free_cell(pair.q)
+    *pair.p + *pair.q
+}
+println(value())`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact("42\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", source], 0, exact(""), exact(""))
+    reject(ctx, `import std.heap *
+fn make(out: **i64) { *out = new_cell(42) }
+fn leak() { var ptr: *i64 = null; make(&ptr) }`, "note: cell acquired here")
+    reject(ctx, `import std.arena *
+fn make(out: **Arena) { *out = arena() }
+fn leak() { var m: *Arena = null; make(&m) }`, "note: arena acquired here")
+}
+
+// A pointer placed in an output record and returned directly has one identity.
+pub fn test_output_alias(ctx: *Context) {
+    reject(ctx, `import std.heap *
+fn make(out: **i64) -> *i64 { *out = new_cell(42); *out }
+fn bad() {
+    var p: *i64 = null
+    let q = make(&p)
+    free_cell(p)
+    free_cell(q)
+}`, "note: this operation invalidated the pointer")
+    reject(ctx, `import std.arena *
+struct Page { mem: *Arena, data: *i64 }
+fn make(out: *Page) { out.mem = arena(); out.data = alloc_one(i64, out.mem) }
+fn bad() -> i64 {
+    var page = zeroed(Page)
+    make(&page)
+    release(page.mem)
+    *page.data
+}`, "use of arena storage after reset or release")
+}
+
+// Copies through output arguments keep the original identity and handle a missing output.
+pub fn test_assign(ctx: *Context) {
+    let source: str = `import std.heap *
+fn save(out: **i64, ptr: *i64) { if out != null { *out = ptr } }
+fn pass(out: **i64, ptr: *i64) { save(out, ptr) }
+fn read() -> i64 {
+    var alias: *i64 = null
+    let cell = new_cell(42)
+    pass(null, cell)
+    pass(&alias, cell)
+    defer free_cell(alias)
+    *cell
+}
+println(read())`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("42\n"), exact(""))
+    reject(ctx, `import std.heap *
+fn save(out: **i64, ptr: *i64) { *out = ptr }
+fn bad() -> i64 {
+    var alias: *i64 = null
+    let cell = new_cell(42)
+    save(&alias, cell)
+    free_cell(cell)
+    *alias
+}`, "use of released cell")
+}
+
+// A helper can require several bytes even when its result is a scalar.
+pub fn test_access(ctx: *Context) {
+    reject(ctx, "fn bad() -> i64 { let p: *i64 = null; *p }", "cannot access storage through a null pointer")
+    reject(ctx, `fn read(p: *i64) -> i64 { *p }
+fn pass(p: *i64) -> i64 { read(p) }
+fn bad() -> i64 { pass(null) }`, "cannot access storage through a null pointer")
+    reject(ctx, `fn read(p: *i64) -> i64 { p[1] }
+fn bad() -> i64 { var a = [1, 2]; read(&a[1]) }`, "memory access exceeds the allocation bounds")
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn read(p: *i64) -> i64 {
+    if p == null { return 0 }
+    *p
+}
+var x = 42
+println(read(null), read(&x))`], 0, exact("0 42\n"), exact(""))
+}
+
+// A raw subscript must fit before scaling to bytes, including in a function that performs I/O.
+pub fn test_index(ctx: *Context) {
+    let src: str = `import std.arena *
+fn show(i: i64) {
+    let mem = arena()
+    defer release(mem)
+    let xs = alloc_array(i64, mem, 3)
+    println(xs[i])
+}`
+    let message: str = "could not prove the access fits the allocation"
+    reject(ctx, src, message)
+    reject(ctx, replace(ctx.mem, src, "xs[i]", "xs[1 << 61]"), "memory access exceeds the allocation bounds")
+    let checked = replace(ctx.mem, src, "println(xs[i])", "if 0 <= i < 3 { println(xs[i]) }")
+    reject(ctx, replace(ctx.mem, checked, "xs[i]", "(xs - 1)[i]"), "memory access exceeds the allocation bounds")
+    reject(ctx, replace(ctx.mem, checked, "xs[i]", "(xs + 1)[i]"), message)
+    let view = replace(ctx.mem, src, "alloc_array", "alloc_slice")
+    reject(ctx, replace(ctx.mem, view, "xs[i]", "xs.data[i]"), message)
+    for source in [checked, view] {
+        expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", format(ctx.mem, f"{source}\nshow(2)")],
+            0, exact("0\n"), exact(""))
+    }
+}
+
+// A pointer may reach the end of a buffer, but a dereference needs a remaining element.
+pub fn test_displacement(ctx: *Context) {
+    let src: str = `import std.arena *
+fn show(n: i64, i: i64) {
+    let mem = arena()
+    defer release(mem)
+    let p = alloc_array(i64, mem, n)
+    if 0 <= i < n {
+        let q = p + i
+        *q = 42
+        println(*(p + i))
+    }
+}`
+    let message: str = "could not prove the access fits the allocation"
+    reject(ctx, replace(ctx.mem, src, "i < n", "i <= n"), message)
+    reject(ctx, replace(ctx.mem, src, "let q = p + i", "let q = p + n"), message)
+    reject(ctx, replace(ctx.mem, src, "let q = p + i", "var j = n; let q = p + j; j = i"), message)
+    reject(ctx, `import std.arena *
+fn first(n: i64) {
+    let a = arena()
+    defer release(a)
+    println(*alloc_array(i64, a, n))
+}`, message)
+    let end = replace(ctx.mem, src, "let q = p + i", "let q = (p + n) - 1")
+    for input in [src, end] {
+        let program = format(ctx.mem, f"{input}\nshow(3, 2)")
+        expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", program], 0, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", program], 0, exact("42\n"), exact(""))
+    }
+}
+
+// Re-entering the allocation site must not assign this iteration's length to a saved pointer.
+pub fn test_previous(ctx: *Context) {
+    let src: str = `import std.arena *
+fn shifted(n: i64) {
+    let a = arena()
+    defer release(a)
+    var prev = alloc_array(i64, a, 1)
+    var k = 0
+    while k < n {
+        let now = alloc_array(i64, a, k)
+        if k > 0 { println(prev[0]) }
+        prev = now
+        k += 1
+    }
+}`
+    reject(ctx, src, "cannot prove a previous allocation's extent")
+    let slices = replace(ctx.mem, src, "alloc_array", "alloc_slice")
+    let safe = replace(ctx.mem, slices, "k > 0", "prev.len > 0")
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", format(ctx.mem, f"{safe}\nshifted(3)")],
+        0, exact("0\n0\n"), exact(""))
+}
+
+// Keep a returned pointer's displacement even across a second helper.
+pub fn test_returned_offset(ctx: *Context) {
+    let src: str = `import std.arena *
+fn shift(p: *i64, k: i64) -> *i64 = p + k
+fn advance(p: *i64, k: i64) -> *i64 = shift(p, k)
+fn show(n: i64, k: i64) {
+    let a = arena()
+    defer release(a)
+    let p = alloc_array(i64, a, n)
+    if 0 <= k < n { println(*advance(p, k)) }
+}`
+    let access: str = "could not prove the access fits the allocation"
+    reject(ctx, replace(ctx.mem, src, "k < n", "k <= n"), access)
+    reject(ctx, replace(ctx.mem, src, "p + k", "p - k"), access)
+    reject(ctx, replace(ctx.mem, src, "p + k", "p + (k + 1)"), "cannot prove the returned pointer offset")
+    let fixed = replace(ctx.mem, src, "a, n)", "a, 3)")
+    for k in ["3", "1 << 61"] {
+        reject(ctx, replace(ctx.mem, fixed, "advance(p, k)", format(ctx.mem, f"advance(p, {k})")),
+            "memory access exceeds the allocation bounds")
+    }
+    let end = replace(ctx.mem, src, "println(*advance(p, k))",
+        "let end = advance(p, n); *advance(p, k) = 42; println(*(end - 1))")
+    let program = format(ctx.mem, f"{end}\nshow(3, 2)")
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", program], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", program], 0, exact("42\n"), exact(""))
+}
+
+// Return an allocation through a helper and pass its index through two ordinary calls.
+pub fn test_forwarded(ctx: *Context) {
+    let src: str = `import std.arena *
+fn make(a: *Arena, n: i64) -> *i64 = alloc_array(i64, a, n)
+fn item(p: *i64, k: i64) -> i64 = p[k]
+fn read(p: *i64, pos: i64) -> i64 = item(p, pos)
+fn value(n: i64, i: i64) -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let p = make(mem, n)
+    if i < 0 || i >= n { return 0 }
+    p[i] = 42
+    read(p, i)
+}`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", format(ctx.mem, f"{src}\nprintln(value(3, 2), value(3, 3))")],
+        0, exact("42 0\n"), exact(""))
+    let load_only = replace(ctx.mem, src, "    p[i] = 42\n", "")
+    let bad = replace(ctx.mem, load_only, "i >= n", "i > n")
+    reject(ctx, bad, "could not prove the access fits the allocation")
+    reject(ctx, replace(ctx.mem, bad, "p[k]", "*(p + k)"), "could not prove the access fits the allocation")
+    reject(ctx, replace(ctx.mem, load_only, "make(mem, n)", "make(mem, 0)"),
+        "could not prove the access fits the allocation")
+}
+
+// A function without clauses can produce replayable proofs of its local allocations.
+pub fn test_automatic(ctx: *Context) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/lookup.jpc")
+    let src: str = `import std.arena *
+fn lookup(index: i64) -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let data = alloc_array(i64, mem, 4)
+    if 0 <= index < 4 { data[index] } else { 0 }
+}
+fn choose(x: i64) -> i64 {
+    let mem = arena()
+    if x < 0 && x >= 0 { return 1 }
+    release(mem)
+    x
+}`
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "--proof", proof, "-e", src], 0, exact(""), exact(""))
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked heap paths:"), exact(""))
+    reject(ctx, `import std.arena *
+fn lookup(index: i64) -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let data = alloc_array(i64, mem, 4)
+    if 0 <= index <= 4 { data[index] } else { 0 }
+}`, "arena index may exceed bounds")
+}

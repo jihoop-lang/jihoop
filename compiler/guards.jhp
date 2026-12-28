@@ -1,0 +1,297 @@
+// Check calls from ordinary code after all imported and local contracts
+// have been proved, while argument snapshots and branch targets are still
+// exactly those of unoptimized Core. No check is added to the executable.
+fn guarded_call(f: *Function) -> bool {
+    if f == null || f.contract_item == null { return false }
+    let law = f.contract_item.contract
+    if law.integer != null {
+        var r = law.integer.buffer
+        while r != null {
+            if r.ordered { return true }
+            r = r.next
+        }
+        return (law.integer.requires != null || law.integer.input_points != null) &&
+            law.integer.shape == 0 && law.integer.transform == 0
+    }
+    if law.bits != null { return law.bits.guard != null }
+    law.guard != null
+}
+
+// Raw callbacks carry neither scalar premises nor spatial permissions.
+fn needs_direct_call(f: *Function) -> bool {
+    if guarded_call(f) { return true }
+    if !symbolic_function(f) { return false }
+    let law = f.contract_item.contract.integer
+    law.resources != null || law.shape != 0 || law.transform != 0
+}
+
+// Constants and comptime expressions have their own temporary Core. Keep
+// the actual argument words of calls made there until verification runs.
+struct ConstantGuard {
+    call: *Ins
+    args: *i64
+    next: *ConstantGuard
+}
+
+fn save_constant_guard(c: *Compiler, i: *Ins, args: *i64) {
+    if !guarded_call(i.func) { return }
+    let g = alloc_one(ConstantGuard, c.mem)
+    g.call = i
+    g.args = alloc_array(i64, c.mem, i.y)
+    copy_array(i64, g.args, args, i.y)
+    g.next = c.constant_guards
+    c.constant_guards = g
+}
+
+fn guard_error(i: *Ins) {
+    let f = i.func
+    let contract = f.contract_item.contract
+    var site = contract.site
+    if contract.integer != null {
+        if contract.integer.requires != null { site = contract.integer.requires.site }
+        else if contract.integer.input_points != null { site = contract.integer.input_points.site }
+    }
+    if site == null { site = f.name }
+    error_prefix(i.token)
+    put(2, "could not prove precondition of ")
+    put(2, f.name.text)
+    put(2, "\n")
+    show_excerpt(i.token)
+    source_location(site)
+    put(2, ": note: check the arguments before calling ")
+    put(2, f.name.text)
+    put(2, "\n")
+    show_excerpt(site)
+    exit(1)
+}
+
+// A negative constant makes a conjunction false even without any
+// hypotheses. Other contradictions go through kernel arithmetic replay.
+fn excluded(v: *Prover, assumptions: *Fact, facts: *Fact) -> bool {
+    var a = facts
+    var concrete = true
+    while a != assumptions {
+        if linear_constant(v, a.form) {
+            if a.form.hi < 0 { return true }
+        } else { concrete = false }
+        a = a.next
+    }
+    !concrete && inconsistent(v, facts)
+}
+
+fn guard_relation(v: *Prover, facts: *Fact, op: i64, x: *Linear, y: *Linear) -> bool {
+    var bad = relation(v, facts, opposite_relation(op), x, y)
+    while bad != null {
+        if !excluded(v, facts, bad.facts) { return false }
+        bad = bad.next
+    }
+    true
+}
+
+// A finite guard is already reduced for every constructor tuple. Prove
+// each excluded tuple incompatible with at least one actual argument.
+fn finite_guard(v: *Prover, facts: *Fact, f: *Function, args: **Linear) -> bool {
+    var count = 1
+    var field = f.args
+    while field != null {
+        count *= finite_size(field.ty)
+        field = field.next
+    }
+    var row = 0
+    while row < count {
+        if !f.verified_rows[row].admitted {
+            var rest = row
+            var n = 0
+            var test = facts
+            field = f.args
+            while field != null {
+                let size = finite_size(field.ty)
+                let tag = rest % size
+                if linear_constant(v, args[n]) {
+                    if word_operand(v, args[n]) != tag { break }
+                } else {
+                    test = relation(v, test, OP_EQ, args[n], linear_number(v, tag)).facts
+                }
+                rest = rest / size
+                n += 1
+                field = field.next
+            }
+            if field == null && !excluded(v, facts, test) { return false }
+        }
+        row += 1
+    }
+    true
+}
+
+fn guard_bit_operand(v: *Prover, x: *BitExpr, args: **Linear) -> *Linear {
+    if x.op == OP_COPY { return args[x.value] }
+    if x.op == OP_IMM { return linear_number(v, x.value) }
+    null
+}
+
+// Unsigned order is signed order after flipping the sign bit. In either
+// half of the word domain this is an exact affine translation.
+fn ordered_word(v: *Prover, facts: *Fact, a: *Linear) -> *Linear {
+    let sign = linear_number(v, -9223372036854775808)
+    let zero = linear_number(v, 0)
+    if guard_relation(v, facts, OP_GE, a, zero) { return linear_add(v, a, sign, 1) }
+    if guard_relation(v, facts, OP_LT, a, zero) { return linear_add(v, a, sign, -1) }
+    null
+}
+
+fn guard_bit_test(v: *Prover, facts: *Fact, x: *BitExpr, args: **Linear, truth: bool) -> bool {
+    let op = x.op
+    if op == OP_FALSE { return guard_bit_test(v, facts, x.left, args, !truth) }
+    if op == OP_BOTH || op == OP_EITHER {
+        let first = guard_bit_test(v, facts, x.left, args, truth)
+        if (op == OP_BOTH) == truth { return first && guard_bit_test(v, facts, x.right, args, truth) }
+        return first || guard_bit_test(v, facts, x.right, args, truth)
+    }
+    if op == OP_COPY || op == OP_IMM {
+        return guard_relation(v, facts, OP_EQ, guard_bit_operand(v, x, args), linear_number(v, truth as i64))
+    }
+    if op < OP_EQ || op > OP_GE { return false }
+    var a = guard_bit_operand(v, x.left, args)
+    var b = guard_bit_operand(v, x.right, args)
+    if a == null || b == null { return false }
+    if ordered_comparison(op) && x.left.width == 64 {
+        a = ordered_word(v, facts, a)
+        b = ordered_word(v, facts, b)
+        if a == null || b == null { return false }
+    }
+    guard_relation(v, facts, if truth { op } else { opposite_relation(op) }, a, b)
+}
+
+fn bit_guard(v: *Prover, facts: *Fact, f: *Function, args: **Linear) -> bool {
+    let test = f.contract_item.contract.bits.guard
+    var fields = zeroed([16]*Term)
+    var p = f.args
+    var n = 0
+    while p != null {
+        if !linear_constant(v, args[n]) { return guard_bit_test(v, facts, test, args, true) }
+        fields[n] = bits_value(v.q.k, p.ty, word_operand(v, args[n]))
+        p = p.next
+        n += 1
+    }
+    let ok = lift_bits(v.q, test, &fields[0])
+    ok.kind == K_TAG && ok.n == 1
+}
+
+fn guard_literals(v: *Prover, args: **Linear, count: i64) -> *i64 {
+    var n = 0
+    while n < count {
+        if !linear_constant(v, args[n]) { return null }
+        n += 1
+    }
+    let words = alloc_slice(i64, v.mem, count + 1)
+    n = 0
+    while n < count {
+        words[n] = word_operand(v, args[n])
+        n += 1
+    }
+    words.data
+}
+
+fn check_linear_guard(v: *Prover, facts: *Fact, i: *Ins, frame: **Linear, formula: *IntExpr) {
+    var bad = restrict_formula(v, facts, frame, formula, false)
+    while bad != null {
+        if !excluded(v, facts, bad.facts) { guard_error(i) }
+        bad = bad.next
+    }
+}
+
+fn check_guard_words(v: *Prover, i: *Ins, args: **Linear, facts: *Fact) {
+    let f = i.func
+    let law = f.contract_item.contract
+    v.site = i.token
+    if law.integer != null {
+        // Closed arithmetic uses the same arbitrary precision operations as
+        // int_requires. A product of two valid words can exceed a Linear.
+        let words = guard_literals(v, args, law.integer.width)
+        if words != null {
+            var ev = zeroed(Evaluation)
+            ev.mem = v.mem
+            ev.projection = v.q
+            if !closed_predicate(v.q, integer_arguments(&ev, law.integer, words), law.integer.requires) { guard_error(i) }
+            return
+        }
+        // At entry, old(x) and x are the same frozen value.
+        let frame = alloc_array(*Linear, v.mem, 2 * law.integer.width)
+        copy_array(*Linear, frame, args, law.integer.width)
+        copy_array(*Linear, frame + law.integer.width, args, law.integer.width)
+        check_linear_guard(v, facts, i, frame, law.integer.requires)
+    } else if law.bits != null {
+        if !bit_guard(v, facts, f, args) { guard_error(i) }
+    } else if !finite_guard(v, facts, f, args) { guard_error(i) }
+}
+
+include "guard_flow.jhp"
+include "guard_slices.jhp"
+
+fn check_call_guards(c: *Compiler) {
+    // The standalone arithmetic stream describes verified declarations.
+    // Ordinary branches still replay every refutation against the same
+    // kernel, without adding caller-local hypotheses to those receipts.
+    let exporting = c.cubical != null && c.cubical.full_proof
+    if exporting { c.cubical.full_proof = false }
+    var address = c.static_functions
+    while address != null {
+        if needs_direct_call(address.func) {
+            error(address.func.name, "a static function pointer would lose the precondition. Use a wrapper that checks its arguments")
+        }
+        address = address.next
+    }
+    var q = zeroed(Logic)
+    q.k = c.kernel
+    q.compiler = c
+    var g = c.constant_guards
+    while g != null {
+        let i = g.call
+        if symbolic_function(i.func) && i.func.contract_item.contract.integer.resources != null {
+            error(i.token, "a memory precondition needs a direct runtime caller")
+        }
+        let saved = begin_work(q.k, i.token, "precondition")
+        var proof = zeroed(Prover)
+        proof.q = &q
+        proof.mem = arena()
+        proof.owner = i.token
+        proof.site = i.token
+        let args = alloc_array(*Linear, proof.mem, i.y)
+        var j = 0
+        while j < i.y {
+            args[j] = linear_number(&proof, g.args[j])
+            j += 1
+        }
+        check_guard_words(&proof, i, args, null)
+        release(proof.mem)
+        end_work(q.k, saved)
+        g = g.next
+    }
+    var f = c.funcs
+    while f != null {
+        if f.contract_item != null {
+            if (f == c.entry || f.callback_label != null) && needs_direct_call(f) {
+                error(f.name, "a guarded function needs a direct caller to check its precondition")
+            }
+        } else if f.code != null {
+            var last: *Ins = null
+            var i = f.code.first
+            while i != null {
+                // The full integer proof of a closed memory body already
+                // checked each call with its exact heap contents.
+                if i.bounds != null || (!f.code.memory_proved && i.kind == OP_CALL && guarded_call(i.func)) { last = i }
+                if (i.kind == OP_FUNCTION && needs_direct_call(i.func)) ||
+                    (i.kind == OP_ASM && needs_direct_call(i.assembly.child)) {
+                    error(i.token, "a function pointer would lose the precondition. Use a wrapper that checks its arguments")
+                }
+                i = i.next
+            }
+            if last != null {
+                if q.k == null { q.k = checking_scope(c, f.name).k }
+                guard_flow(&q, f, last)
+            }
+        }
+        f = f.next
+    }
+    if exporting { c.cubical.full_proof = true }
+}

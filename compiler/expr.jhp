@@ -150,9 +150,14 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
 }
 
 fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty) -> *Value {
+    if proto != null && proto.c_format != null { return cc_format_import(c, name, proto.c_format, piped) }
+    lower_call(c, name, proto, piped, expected_result, null)
+}
+
+fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_result: *Ty,
+    deferred: *Cleanup) -> *Value {
     var f = proto
     if f != null && f.startup { error(name, "_start can only be entered by the kernel") }
-    if f != null && f.c_format != null { return cc_format_import(c, name, f.c_format, piped) }
     var first: *Arg = null
     var count = 0
     var pending = false
@@ -282,6 +287,7 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
             let id = host_builtin(name.text)
             if id == 0 { error(name, "syscall is unavailable on wasm32") }
             if count != host_arity(id) { report(name, "wrong number of arguments to ", name.text) }
+            if id == WASI_EXIT { output = c.never }
             k = OP_HOST
         } else {
             // Source compatibility with syscall(number, ...). The actual
@@ -319,19 +325,31 @@ fn call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expected_re
         param = f.args
         output = function_result(c, f, name)
     }
-    let result = emit_core_call(c, name, f, first, param, output, count, k, proto == null)
+    let ins = prepare_core_call(c, name, f, first, param, output, count, k, proto == null)
+    if deferred == null { add_ins(c, ins) }
+    else {
+        if output != c.unit { error(name, "a deferred function must return ()") }
+        deferred.call = ins
+    }
     if proto != null && name.src.index != null {
         index_invocation(c, name, f)
         if name.src.editor_open { index_type(name, output) }
         index_call(c, name, f, piped != null, supplied)
     }
-    return result
+    return value(c, output, ins.dst)
+}
+
+fn emit_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, params: *Field,
+    output: *Ty, count: i64, k: i64, host: bool) -> *Value {
+    let ins = prepare_core_call(c, name, f, first, params, output, count, k, host)
+    add_ins(c, ins)
+    value(c, output, ins.dst)
 }
 
 // Front ends supply checked argument snapshots in source order. Only
 // host operations can pad their word range or omit a formal signature.
-fn emit_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, params: *Field,
-    output: *Ty, count: i64, k: i64, host: bool) -> *Value {
+fn prepare_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, params: *Field,
+    output: *Ty, count: i64, k: i64, host: bool) -> *Ins {
     var param = params
     let captured = f != null && f.captures != null
     let total = if captured { count + f.captures.size } else { count }
@@ -358,10 +376,10 @@ fn emit_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, params:
     }
     if captured { pass_captures(c, name, f.captures, pos) }
     let dst = slots(c, words(output))
-    let ins = emit(c, k, dst, base, total)
+    let ins = instruction(c, k, dst, base, total)
     ins.token = name
     ins.func = f
-    return value(c, output, dst)
+    return ins
 }
 
 include "choices.jhp"
@@ -615,6 +633,7 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
             return string_value(c, g.init, null)
         }
         if g.value == null && g.literal == null { resolve(c, null, g) }
+        check_constant_use(c, t, g)
         if g.literal != null {
             if g.ty.kind == TY_ARRAY || byte_view(c, g.ty) { return named_text_array(c, g) }
             let inferred = g.definition != null && !spelled(g.definition.signature, ":")
@@ -1062,10 +1081,17 @@ fn unary(c: *Compiler, indices: i64) -> *Value {
         return value(c, x.ty, narrow_word(c, x.ty, bits))
     }
     if x.is_literal {
+        if x.ty == c.int_ty && x.number == -9223372036854775808 && track_constant(c, t) {
+            constant_issue(c, t, "i64 overflow in constant negation")
+        }
         if x.literals != null { return number_literal(c, t, -x.number) }
         return literal(c, -x.number)
     }
     let bits = binary(c, OP_SUB, immediate(c, 0), x.pos)
+    if c.body.func == null && x.ty == c.int_ty && track_constant(c, t) {
+        c.body.last.checked_constant = true
+        c.body.last.token = t
+    }
     return value(c, x.ty, narrow_word(c, x.ty, bits))
 }
 
@@ -1095,7 +1121,7 @@ fn postfix(c: *Compiler, input_value: *Value) -> *Value {
                 if base.ty.kind != TY_PTR { error(open, "indexing requires a pointer or array") }
                 let index = freeze(c, expr(c, 1))
                 expect(c, "]")
-                v = deref(c, pointer_step(c, base, index, OP_INDEX, open), open)
+                v = deref(c, pointer_step(c, base, index, OP_INDEX, false, open), open)
             }
         } else {
             break
@@ -1106,8 +1132,11 @@ fn postfix(c: *Compiler, input_value: *Value) -> *Value {
 
 fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
     let from = v.ty
-    if symbolic_function(c.body.func) && (ty.kind == TY_PTR || from.kind == TY_PTR) && ty != from {
-        error(t, "pointer casts are unavailable in symbolic verification")
+    if (ty.kind == TY_PTR || from.kind == TY_PTR) && ty != from {
+        c.body.raw_memory = true
+        if c.body.func != null && c.body.func.contract_item != null {
+            error(t, "pointer casts are unavailable in symbolic verification")
+        }
     }
     if from == ty { v.literals = null; v.quoted = null; v.text_choice = false; v.read_only = null; return v }
     if ty.kind == TY_CFN && (from.kind == TY_PTR || from.kind == TY_NULL) {
@@ -1136,7 +1165,9 @@ fn cast_value(c: *Compiler, t: *Token, v: *Value, ty: *Ty) -> *Value {
 fn logical(c: *Compiler, op: *Token, k: i64, left: *Value, prec: i64) -> *Value {
     require_type(op, c.bool_ty, left)
     let dst = slots(c, 1)
-    copy_slots(c, dst, left.pos, 1)
+    // The short-circuit edge has a known result. Keep that fact even
+    // when the value of the left operand was unknown at the branch.
+    emit(c, OP_IMM, dst, if k == OP_EITHER { 1 } else { 0 }, 0)
     let done = label(c)
     var cond = left.pos
     if k == OP_EITHER { cond = binary(c, OP_EQ, left.pos, immediate(c, 0)) }

@@ -38,7 +38,9 @@ pub struct Factor {
 }
 
 pub struct Problem {
+    // Store factors in mem. Scratch expires at the next search.
     mem: *Arena
+    scratch: *Arena
     function: i64
     pc: i64
     reason: *u8
@@ -64,12 +66,17 @@ struct Reader {
     instructions: i64
 }
 
+struct Search {
+    scratch: *Arena
+    context: *u8
+    solve: fn(*u8, *Problem)
+}
+
 struct Engine {
     mem: *Arena
     reader: *Reader
     output: *Buffer
-    context: *u8
-    solve: fn(*u8, *Problem)
+    search: *Search
     report: Report
     bytes: i64
     core_length: i64
@@ -126,12 +133,24 @@ pub fn certify(mem: *Arena, graph: *Buffer, context: *u8, solve: fn(*u8, *Proble
     if solve == null { fatal("missing VC search callback") }
     var engine = zeroed(Engine)
     engine.reader = input(mem, graph.data, graph.len)
-    engine.context = context
-    engine.solve = solve
+    var search = zeroed(Search)
+    search.context = context
+    search.solve = solve
+    search.scratch = arena()
+    engine.search = &search
     engine.output = buffer(mem)
     append(engine.output, graph.data, graph.len)
     run(&engine, null);
+    release(search.scratch)
     engine.output
+}
+
+// Both producers may request thousands of independent searches per
+// certificate. Reuse a single arena, separate from the rows and evidence.
+fn solve_query(search: *Search, q: *Problem) {
+    reset_arena(search.scratch)
+    q.scratch = search.scratch
+    search.solve(search.context, q)
 }
 
 pub fn replay(mem: *Arena, data: *u8, size: i64, expected: *Buffer) -> Report {
@@ -148,12 +167,15 @@ pub struct LinearProof {
     output: *Buffer
 }
 
-pub fn propose_linear(mem: *Arena, context: *u8, solve: fn(*u8, *Problem)) -> *LinearProof {
+pub fn propose_linear(mem: *Arena, scratch: *Arena, context: *u8, solve: fn(*u8, *Problem)) -> *LinearProof {
     if solve == null { fatal("missing linear search callback") }
+    if scratch == null || scratch == mem { fatal("linear search requires a separate scratch arena") }
     let p = alloc_one(LinearProof, mem)
     p.engine = alloc_one(Engine, mem)
-    p.engine.context = context
-    p.engine.solve = solve
+    p.engine.search = alloc_one(Search, mem)
+    p.engine.search.context = context
+    p.engine.search.solve = solve
+    p.engine.search.scratch = scratch
     p.output = buffer(mem)
     p
 }
@@ -200,8 +222,7 @@ pub fn try_linear(p: *LinearProof, mem: *Arena, rows: *Row, subset: *Row, width:
     q.rows = subset
     q.width = width
     q.reason = "arithmetic"
-    let e = p.engine
-    e.solve(e.context, &q)
+    solve_query(p.engine.search, &q)
     if q.factors == null { return false }
     if rows != subset { restore_indices(rows, subset, q.factors) }
     append_string(p.output, if products { "positive" } else { "close" })
@@ -312,7 +333,7 @@ pub fn replay_signed(mem: *Arena, data: *u8, size: i64) -> *SignedProgram {
         sig.permutation = f.original
         sig.sorting = f.sorting || f.delegated
         sig.stable = f.stable
-        sig.evaluates = f.buffer < 0 && frame_code(v, f)
+        sig.evaluates = f.outputs > 0 && f.buffer < 0 && frame_code(v, f)
         sig.guard = f.guard
         sig.post = f.post
         finish_frame_group(v, i)

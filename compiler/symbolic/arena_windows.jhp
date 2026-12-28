@@ -1,0 +1,175 @@
+// Every writable view in a simultaneous call observes the same entry
+// snapshot, including when both windows belong to one allocation.
+struct ArenaCall {
+    law: *IntContract
+    args: **Linear
+    windows: *SliceWindow
+    before: *ArenaWrite
+}
+
+// Check every actual range and separation requirement before using
+// any postcondition. No local writable range may overlap another input.
+fn arena_arguments(e: *Execution, p: *IntPath, i: *Ins, law: *IntContract) -> *ArenaCall {
+    let v = e.prover
+    let call = alloc_one(ArenaCall, v.mem)
+    call.law = law
+    call.before = p.writes
+    call.args = alloc_array(*Linear, v.mem, 2 * law.width + law.outputs)
+    copy_array(*Linear, call.args, p.frame + i.x, law.width)
+    var r = law.buffer
+    while r != null {
+        let loc = read_word(v, p.frame, i.x + r.slot).location
+        if loc == null || loc.allocation == null { error(i.token, "expected an arena array or subview") }
+        if loc.allocation.kind != ARENA_ARRAY { error(i.token, "use alloc_array to supply a buffer") }
+        if r.ordered { error(i.token, "callee needs a sorted input slice") }
+        let count = read_int(v, p.frame, i.x + r.length)
+        let w = arena_span(v, p, loc, count, "callee buffer may exceed arena allocation")
+        w.param = r
+        var a = call.windows
+        while a != null {
+            if a.actual.allocation == loc.allocation && (a.param.writable || r.writable) {
+                check_window_pair(v, p.facts, a, w)
+            }
+            a = a.next
+        }
+        w.next = call.windows
+        call.windows = w
+        call.args[r.slot] = fresh_word(e, p)
+        r = r.next
+    }
+    var n = 0
+    while n < law.width {
+        call.args[law.width + n] = read_int(v, call.args, n)
+        n += 1
+    }
+    call
+}
+
+fn apply_arena_buffer(e: *Execution, p: *IntPath, call: *ArenaCall) {
+    let v = e.prover
+    var w = call.windows
+    while w != null {
+        if w.param.writable {
+            let write = arena_write(v, p, w.actual.allocation, w.start, w.end)
+            write.call = call
+            write.slot = w.param.slot
+            call.args[write.slot] = fresh_word(e, p)
+        }
+        w = w.next
+    }
+    // One instance retains the scalar guarantees, including when the
+    // range is empty. Each later load instantiates the law at its index.
+    let saved = v.witness
+    v.witness = linear_number(v, 0)
+    assume_call_post(e, p, call.law, call.args)
+    v.witness = saved
+}
+
+fn observes_old_word(x: *IntExpr, slot: i64) -> bool {
+    if x == null { return false }
+    (x.op == FORM_SAMPLE && x.value == slot) || observes_old_word(x.left, slot) || observes_old_word(x.right, slot)
+}
+
+// Recover old(a[j]) by reading the history saved before this call.
+// These are logical reads, so later writes, resets and transfers cannot
+// change the answer. Each nested lookup uses a strictly older history.
+fn arena_input(e: *Execution, tail: *IntPath, dst: i64, w: *SliceWindow, j: *Linear, sample: *Linear) {
+    let v = e.prover
+    var p = e.todo
+    e.todo = tail
+    while p != tail {
+        v.variables = p.variables
+        v.products = p.products
+        if inconsistent(v, relation(v, p.facts, OP_GE, j, w.count).facts) {
+            let before = e.todo
+            arena_load(e, p, dst, w.actual.allocation, linear_add(v, w.start, j, 1))
+            var read = e.todo
+            while read != before {
+                v.variables = read.variables
+                read.facts = relation(v, read.facts, OP_EQ, read.frame[dst], sample).facts
+                read = read.next
+            }
+        } else {
+            // Only the queried destination is known to contain j. A
+            // different window may be shorter. Keep its word arbitrary.
+            enqueue_path(e, p, p.facts);
+        }
+        p = p.next
+    }
+}
+
+// The caller proved that the arbitrary relative index is in every
+// window. Read the actual words on temporary paths and discard all
+// facts mentioning this index after checking the precondition.
+fn check_arena_guard(e: *Execution, p: *IntPath, i: *Ins, law: *IntContract, windows: *SliceWindow,
+    view: **Linear, inside: *Fact) {
+    let v = e.prover
+    let tail = e.todo
+    enqueue_path(e, p, inside);
+    var w = windows
+    while w != null {
+        if observes_buffer(law, law.requires, w.param) {
+            arena_input(e, tail, i.x, w, v.witness, view[w.param.slot])
+        }
+        w = w.next
+    }
+    while e.todo != tail {
+        let path = e.todo
+        e.todo = path.next
+        v.variables = path.variables
+        v.products = path.products
+        check_call_guard(e, path.facts, i, law, view)
+    }
+}
+
+fn load_arena_write(e: *Execution, p: *IntPath, dst: i64, w: *ArenaWrite, index: *Linear, facts: *Fact) {
+    if w.word != null {
+        enqueue_path(e, p, facts).frame[dst] = w.word
+        return
+    }
+    let v = e.prover
+    let variables = v.variables
+    let products = v.products
+    let saved = v.witness
+    var branch = *p
+    branch.facts = facts
+    let call = w.call
+    branch.writes = call.before
+    let law = call.law
+    let width = 2 * law.width + law.outputs
+    let args = alloc_array(*Linear, v.mem, width)
+    copy_array(*Linear, args, call.args, width)
+    var r = law.buffer
+    while r != null {
+        let old = fresh_word(e, &branch)
+        args[r.slot + law.width] = old
+        args[r.slot] = if r.writable { fresh_word(e, &branch) } else { old }
+        r = r.next
+    }
+    v.witness = linear_add(v, index, w.start, -1)
+    let tail = e.todo
+    enqueue_path(e, &branch, branch.facts);
+    var input = call.windows
+    while input != null {
+        let param = input.param
+        let old = param.slot + law.width
+        if observes_old_word(law.ensures, old) || (!param.writable && observes_buffer(law, law.ensures, param)) {
+            arena_input(e, tail, dst, input, v.witness, args[old])
+        }
+        input = input.next
+    }
+    var current = e.todo
+    e.todo = tail
+    while current != tail {
+        v.variables = current.variables
+        v.products = current.products
+        current.writes = p.writes
+        current.frame[dst] = args[w.slot]
+        remember_arena_word(v, current, w.object, index, args[w.slot])
+        assume_call_post(e, current, law, args)
+        current = current.next
+    }
+    v.witness = saved
+    v.products = products
+    v.variables = variables
+}

@@ -119,6 +119,7 @@ struct Function {
     callback_label: *Label
     callback_abi: *CallABI
     export_symbol: *ObjectSymbol
+    c_declaration: bool
     c_format: *CFormatCall
 }
 
@@ -143,6 +144,7 @@ struct Global {
     evaluating: bool
     literal: *NamedText
     value: *i64
+    constant_issue: *ConstantIssue
     public: bool
     ambiguous: bool
     same_hash: *Global
@@ -177,6 +179,8 @@ struct Loop {
     after: *Ins
     outer: *Loop
     counter: *ForCounter
+    has_break: bool
+    cleanups: *Cleanup
 }
 
 struct ForCounter {
@@ -188,9 +192,14 @@ struct ForCounter {
 }
 
 struct Body {
+    initializer: *Global
+    cleanups: *Cleanup
     debug: *DebugBindings
     borrowed_items: *BorrowedItem
     view_flow: *ViewFlow
+    lifetimes: *LifeSummary
+    raw_memory: bool
+    memory_proved: bool
     choice_end: *Token
     // The choice can wait for another argument of a generic call.
     call_choice: bool
@@ -229,11 +238,37 @@ struct IndexOffset {
     span: i64
 }
 
+// The null test for slice_from also carries the checked extent request.
+// Its left operand is the source pointer. The ordinary runtime check is
+// unchanged by this metadata.
+struct SliceFrom {
+    count: i64
+    element: *Ty
+}
+
+// The storage analysis knows the extent, while integer path reasoning
+// knows the range of the value used at this instruction.
+struct SafetyBound {
+    slot: i64
+    minimum: i64
+    subtract: bool
+    // Zero for a constant limit. Otherwise use the argument snapshot
+    // of a successful i64 array allocation plus the signed limit.
+    capacity: i64
+    limit: i64
+    next: *SafetyBound
+}
+
 struct Ins {
+    bounds: *SafetyBound
+    slice_from: *SliceFrom
+    memory: *Ty
     edge: i64
     heap_op: i64
     subscript: i64
     subview: bool
+    checked_index: bool
+    checked_constant: bool
     position: i64
     kind: i64
     dst: i64
@@ -271,6 +306,7 @@ struct StaticFunction {
 }
 
 struct Compiler {
+    constant_guards: *ConstantGuard
     temporary_values: *ValuePool
     evaluation: *EvalRequest
     implementations: *Implementation
@@ -296,6 +332,8 @@ struct Compiler {
     kernel: *Kernel
     cubical: *CubicalOptions
     src: *Input
+    arena_identity: SourceIdentity
+    heap_identity: SourceIdentity
     tok: *Token
     prev: *Token
     scope: *Module
@@ -397,14 +435,16 @@ fn compiler(a: *Arena, src: *Input) -> *Compiler {
     vector_types(c)
     c.bool_ty = builtin_type(c, "bool", TY_BOOL, 1)
     c.null_ty = new_ty(c, "null", TY_NULL, c.pointer_bytes)
-    c.never = new_ty(c, "never", TY_NEVER, 0)
+    c.never = builtin_type(c, "never", TY_NEVER, 0)
     return c
 }
 
 fn take(c: *Compiler) -> *Token {
     var t = c.tok
     if t.kind == TK_EOF { error(t, "unexpected end of file") }
-    if c.scope != null && t.kind == TK_NAME { t.scope = c.scope }
+    // Operators folded during comptime need the same lexical proof rule
+    // as named calls, even after the declaration pass leaves a module.
+    if c.scope != null && (t.kind == TK_NAME || c.scope.proof_required) { t.scope = c.scope }
     c.prev = t
     c.tok = t.next
     return t
@@ -448,12 +488,14 @@ fn identifier(c: *Compiler) -> *Token {
     return take(c)
 }
 
-// () may be named as a function result. It is never a storage type.
+// A procedure returns (). A diverging call has no continuation. Neither
+// type describes storage, so keep both out of ordinary type expressions.
 fn result_type(c: *Compiler) -> *Ty {
     if eat(c, "(") {
         expect(c, ")")
         return c.unit
     }
+    if eat(c, "never") { return c.never }
     type_ref(c)
 }
 
@@ -501,6 +543,7 @@ fn type_atom(c: *Compiler) -> *Ty {
         return array_type(c, base, n, site)
     }
     let t = reference(c, identifier(c))
+    if spelled(t, "never") { error(t, "never can only appear as a function result after ->") }
     var ty: *Ty = null
     if t.resolved == null { ty = bound_type(c.bindings, t.text) }
     if ty == null {

@@ -11,6 +11,7 @@ with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 ## First steps
 
 - [Your first program and proof](start.md) checks a traffic light from every starting color.
+- [Memory and proof requirements](safety.md) shows how to manage storage and require proofs for an entire module or file.
 - [Language guide](language.md) covers numeric types, fixed arrays, unions,
   function pointers, SIMD, patterns and compile-time execution.
 - [Modules and visibility](modules.md) explains grouped imports, namespaces,

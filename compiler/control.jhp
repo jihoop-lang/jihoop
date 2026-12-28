@@ -1,5 +1,15 @@
 include "returns.jhp"
 include "iterator.jhp"
+include "defer.jhp"
+
+// A Core call can end a path even if its caller returns an ordinary
+// value on other paths. Only a checked result type or a trap can do so.
+fn never_returns(i: *Ins) -> bool {
+    if i.kind == OP_CALL { return i.func.result.kind == TY_NEVER }
+    if i.kind == OP_INVOKE { return i.signature.base.kind == TY_NEVER }
+    if i.kind == OP_ASM { return i.assembly.terminal }
+    i.kind == OP_HOST && host_builtin(i.token.text) == WASI_EXIT
+}
 
 // Join expression results in a fresh slot. A path that has returned or
 // jumped out of the block contributes no value and imposes no result type.
@@ -367,8 +377,10 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
         separator(c, "}")
     }
     if !complete {
-        if texts != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive string match, add a final _ => ... arm") }
-        if numbers != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm") }
+        if seen == null {
+            if texts != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive string match, add a final _ => ... arm") }
+            error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm")
+        }
         if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
         var missing = ty.fields
         while seen[missing.index] != 0 { missing = missing.next }
@@ -381,6 +393,7 @@ fn match_expr(c: *Compiler, t: *Token, expected: *Ty) -> *Value {
 fn begin_loop(c: *Compiler, counter: *ForCounter) -> *Loop {
     let l = alloc_one(Loop, c.mem)
     l.outer = c.body.loops
+    l.cleanups = c.body.cleanups
     l.counter = counter
     l.before = label(c)
     l.after = label(c)
@@ -418,12 +431,18 @@ fn loop_body(c: *Compiler, l: *Loop) {
     c.body.loops = l.outer
 }
 
-fn while_loop(c: *Compiler, t: *Token) {
+// A constant true condition with no break cannot fall through. Count
+// breaks at their actual target, even with nested loops or match arms.
+fn while_loop(c: *Compiler, t: *Token) -> bool {
     let l = begin_loop(c, null)
     let saved = c.body.locals
     branch_condition(c, t, l.after, l, c.body.slots, null)
+    let test = l.before.next
+    let forever = test.kind == OP_IMM && test.x == 1 && test.next == c.body.last &&
+        test.next.kind == OP_FALSE && test.next.x == test.dst
     loop_body(c, l)
     restore_locals(c.body, saved)
+    forever && !l.has_break
 }
 
 // As with open, keep calls, fields and local variables named for or in.
@@ -603,8 +622,10 @@ fn bind_local(c: *Compiler, keyword: *Token) {
 
 fn return_value(c: *Compiler, start: *Token, ty: *Ty, v: *Value) {
     if v.ty == c.never { return }
+    if ty == c.never { error(start, "a function declared -> never cannot return or reach the end of its body") }
     require_value(start, ty, v)
     let x = freeze(c, v)
+    emit_cleanups(c, null)
     emit(c, OP_RETURN, 0, x.pos, words(ty));
 }
 
@@ -615,7 +636,11 @@ fn transfer_control(c: *Compiler) -> *Value {
     if eat(c, "break") || eat(c, "continue") {
         let l = c.body.loops
         if l == null { error(t, "loop control outside a loop") }
-        if spelled(t, "break") { branch(c, OP_JUMP, 0, l.after) } else { next_iteration(c, l) }
+        emit_cleanups(c, l.cleanups)
+        if spelled(t, "break") {
+            l.has_break = true
+            branch(c, OP_JUMP, 0, l.after)
+        } else { next_iteration(c, l) }
         return value(c, c.never, 0)
     }
     if eat(c, "return") {
@@ -665,6 +690,7 @@ fn assignment(c: *Compiler, dst: *Value) -> *Value {
 }
 
 fn match_arm(c: *Compiler, hint: *Ty) -> *Value {
+    if begins_defer(c.tok) { error(c.tok, "put a defer statement in a braced match arm") }
     let exit = transfer_control(c)
     if exit != null { return exit }
     return assignment(c, choice_expr(c, hint, null))
@@ -678,8 +704,10 @@ fn statement(c: *Compiler, expected: *Ty, start: *Token) -> *Value {
     if eat(c, "let") || eat(c, "var") {
         bind_local(c, t)
         c.body.locals.outer_block = c.body.func != null && start == c.body.func.start
+    } else if begins_defer(t) {
+        defer_call(c)
     } else if eat(c, "while") {
-        while_loop(c, t)
+        if while_loop(c, t) { return value(c, c.never, 0) }
     } else if begins_for(t) {
         for_loop(c, t)
     } else {
@@ -703,18 +731,31 @@ fn function_block(body: *Body, start: *Token) -> bool {
     function == start || (function.next == start && (spelled(function, "=") || spelled(function, "=>")))
 }
 
+// Older sources may have fallback returns after calls whose result is
+// now inferred as never. Diagnose explicit transfers and contracts at
+// the point of use, and every dead statement in a declared never body.
+fn explicit_exit(c: *Compiler, site: *Token) -> bool {
+    if c.body.func != null && c.body.func.result == c.never { return true }
+    if spelled(site, "return") || spelled(site, "break") || spelled(site, "continue") { return true }
+    let i = c.body.last
+    i != null && never_returns(i) && (i.kind != OP_CALL || !i.func.infer_result)
+}
+
 fn block(c: *Compiler, expected: *Ty) -> *Value {
     expect(c, "{")
     let start = c.prev
     let outer_end = c.body.scope_end
     c.body.scope_end = start.close
+    let cleanups = c.body.cleanups
     let scope = c.scope
     var saved = c.body.locals
     var last = value(c, c.unit, 0)
     var site = c.tok
     var exits = false
+    var unreachable = false
     while !eat(c, "}") {
         if eat(c, ";") { continue }
+        if unreachable { error(c.tok, "unreachable statement") }
         if begins_open(c) {
             open_module(c, start, false)
             last = value(c, c.unit, 0)
@@ -726,7 +767,10 @@ fn block(c: *Compiler, expected: *Ty) -> *Value {
             hint = return_hint(c)
         }
         last = statement(c, hint, start)
-        if last.ty == c.never { exits = true }
+        if last.ty == c.never {
+            exits = true
+            unreachable = explicit_exit(c, site)
+        }
         if eat(c, ";") {
             last = value(c, c.unit, 0)
             site = c.prev
@@ -734,6 +778,13 @@ fn block(c: *Compiler, expected: *Ty) -> *Value {
             error_guided(c.tok, advice.STATEMENT, "expected newline, semicolon or closing brace")
         }
     }
+    // Save the block result before a cleanup can mutate or release it.
+    // Explicit transfers already emitted their own cleanups.
+    if !exits {
+        last = freeze(c, last)
+        emit_cleanups(c, cleanups)
+    }
+    c.body.cleanups = cleanups
     // Keep outer bindings visible through the implicit return, which
     // lower_function emits after the final expression has been checked.
     if c.body.debug != null && function_block(c.body, start) { c.body.locals = saved }
@@ -742,7 +793,7 @@ fn block(c: *Compiler, expected: *Ty) -> *Value {
     c.scope = scope
     c.body.result_site = site
     if exits { return value(c, c.never, 0) }
-    return freeze(c, last)
+    return last
 }
 
 fn lower_function(c: *Compiler, f: *Function) {
@@ -803,6 +854,9 @@ fn lower_function(c: *Compiler, f: *Function) {
         if result.ty != c.unit && result.ty != c.never { recursive_result_error(body.result_site, f) }
     }
     if f.result == c.unit {
+        if f.contract_item != null && f.contract_item.contract.implicit_unit && result.ty != c.unit && result.ty != c.never {
+            error(body.result_site, "write the result type for a value returned inside a verified module")
+        }
         if result.ty != c.never { emit(c, OP_RETURN, 0, 0, 0); }
     } else {
         return_value(c, body.result_site, f.result, result)

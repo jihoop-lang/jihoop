@@ -283,7 +283,7 @@ fn freeze(c: *Compiler, v: *Value) -> *Value {
     if v.mode == VAL || v.mode == FITS_BYTE { return v }
     let dst = slots(c, words(v.ty))
     if v.mode == INDIRECT {
-        emit(c, OP_LOAD, dst, v.pos, v.ty.size);
+        emit(c, OP_LOAD, dst, v.pos, v.ty.size).memory = v.ty
     } else if v.mode == FIELD {
         transfer_field(c, v, dst, false)
     } else {
@@ -316,12 +316,14 @@ fn address(c: *Compiler, v: *Value, t: *Token) -> i64 {
     }
     if v.mode != LOCAL { writable_error(t, v, "expected a writable place") }
     let dst = slots(c, 1)
-    emit(c, OP_ADDR, dst, v.pos, words(v.ty))
+    emit(c, OP_ADDR, dst, v.pos, words(v.ty)).memory = v.ty
     return dst
 }
 
 fn assignable(wanted: *Ty, v: *Value) -> bool {
-    if wanted == v.ty || v.ty.kind == TY_NEVER { return true }
+    // A terminating branch contributes no value at joins or returns.
+    // It cannot supply the words of an argument or a stored value.
+    if wanted == v.ty { return true }
     if wanted.kind == TY_SLICE && slice_kind(v.ty) && wanted.base == v.ty.base { return true }
     if (wanted.kind == TY_PTR || callable_type(wanted)) && v.ty.kind == TY_NULL { return true }
     if v.has_range && fixed_integer(wanted) { return fits_integer(wanted, v.number) && fits_integer(wanted, v.upper) }
@@ -348,7 +350,7 @@ fn store_value(c: *Compiler, t: *Token, dst: *Value, v: *Value) {
     require_value(t, dst.ty, v)
     let src = freeze(c, v)
     if dst.mode == INDIRECT {
-        emit(c, OP_STORE, src.pos, dst.pos, dst.ty.size);
+        emit(c, OP_STORE, src.pos, dst.pos, dst.ty.size).memory = dst.ty
     } else if dst.mode == FIELD {
         transfer_field(c, dst, src.pos, true)
     } else {
@@ -444,26 +446,34 @@ fn pointer_slot(c: *Compiler, pos: i64) -> i64 {
 }
 
 fn offset_ptr(c: *Compiler, ptr: *Value, index: *Value, subtract: bool, t: *Token) -> *Value {
-    pointer_step(c, ptr, index, if subtract { OP_SUB } else { OP_ADD }, t)
+    c.body.raw_memory = true
+    if c.body.func != null && c.body.func.contract_item != null {
+        error(t, "raw pointer arithmetic is unavailable in symbolic verification. Use an index or a subslice")
+    }
+    pointer_step(c, ptr, index, if subtract { OP_SUB } else { OP_ADD }, false, t)
 }
 
 // Subscripts (OP_INDEX) and one-past slice endpoints (OP_END) have
-// different proof obligations. A for loop also generates subscripts,
-// without a literal '[' token. Keep raw pointer arithmetic separate.
-fn pointer_step(c: *Compiler, ptr: *Value, index: *Value, op: i64, t: *Token) -> *Value {
+// different proof obligations. Preserve the original index before byte
+// scaling. A raw displacement may reach an endpoint until dereferenced.
+fn pointer_step(c: *Compiler, ptr: *Value, index: *Value, op: i64, checked: bool, t: *Token) -> *Value {
     require_type(t, c.int_ty, index)
     layout(c, ptr.ty.base, t, 0)
     let size = ptr.ty.base.size
     var offset = index.pos
-    if size != 1 { offset = binary(c, OP_MUL, offset, immediate(c, size)) }
+    if size != 1 {
+        offset = binary(c, OP_MUL, offset, immediate(c, size))
+        c.body.last.token = t
+    }
     let k = if op == OP_SUB { OP_SUB } else { OP_ADD }
     let addr = binary(c, k, ptr.pos, offset)
     let add = c.body.last
+    add.token = t
     let pos = pointer_slot(c, addr)
-    if (op == OP_INDEX || op == OP_END) && cell_type(c, ptr.ty) && symbolic_function(c.body.func) &&
-        c.body.func.contract_item.contract.integer.buffer != null {
+    if cell_type(c, ptr.ty) {
         add.subscript = index.pos + 1
-        add.subview = op == OP_END
+        add.subview = op != OP_INDEX
+        add.checked_index = checked
         if pos != addr { c.body.last.subscript = -1 }
     }
     return value(c, ptr.ty, pos)
@@ -511,6 +521,11 @@ fn combine(c: *Compiler, op: *Token, k: i64, x: *Value, y: *Value) -> *Value {
     }
     var dst = integer_operation(c, k, ty, x.pos, y.pos)
     c.body.last.token = op
+    // Compile-time folding erases the operation before symbolic replay.
+    // Keep the source distinction between signed and modular arithmetic.
+    if c.body.func == null && ty == c.int_ty && (k == OP_ADD || k == OP_SUB || k == OP_MUL) {
+        c.body.last.checked_constant = track_constant(c, op)
+    }
     if k >= OP_EQ && k <= OP_GE {
         ty = c.bool_ty
     } else {

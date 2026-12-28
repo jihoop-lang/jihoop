@@ -33,9 +33,71 @@ order. The contract
 covers every order in the allowed range.
 
 You can also write `{ count * 7 }`. Both forms produce the same code and
-proofs. A verified caller must prove the precondition. When reading input
-in an ordinary program, check the range before calling `price`. A
-`requires` clause does not add a runtime check.
+proofs.
+
+## Establish a precondition in ordinary code
+
+Jihoop checks the arguments at each call before optimization, including
+calls from ordinary functions and constant expressions. In the example
+above, `price(4)` passes. Both `price(7)` and an unconditional call to
+`price(n)` with an unrestricted `i64` fail with
+`could not prove precondition of price`. Decide how to handle invalid
+input in the caller.
+
+```jihoop run
+verified fn price(count: i64) -> i64
+    requires 1 <= count <= 6
+    ensures 7 <= result <= 42
+= count * 7
+
+fn quote(n: i64) -> i64 = if 1 <= n <= 6 { price(n) } else { 0 }
+
+println(quote(4), quote(7))
+```
+
+This prints `28 0`. Only the first branch reaches `price`. The compiler
+also understands early returns and simple increasing loop counters.
+It drops facts about values that may have changed through a pointer.
+For instance, after checking `n >= 0`, `n + 1` might still wrap at the
+largest signed word. Establish an upper bound too. A `requires` clause
+adds no runtime check.
+
+The compiler can check a sorted slice directly when it knows the elements,
+after a verified sort, or after a simple loop that fills consecutive
+positions with a nondecreasing expression such as `2 * i` without overflow.
+For external data, explicitly check the order before searching.
+
+```jihoop run
+import std.verified.bounds { is_sorted, lower_bound }
+
+fn insertion_point(a: []i64, key: i64) -> i64 {
+    if !is_sorted(a) { return -1 }
+    lower_bound(a, key)
+}
+
+let a = [1, 2, 2, 5]
+let b = [2, 1]
+println(insertion_point(a[..], 2), insertion_point(b[..], 2))
+```
+
+The result is `1 -1`. The explicit `is_sorted` scan allows ties. The
+compiler checks the adjacent comparisons in its body. A possible write
+through an alias invalidates the evidence even if you saved the Boolean.
+
+For a pointwise `requires forall(...)`, the checker can use known words
+of local arrays or reason about an arbitrary index of an unknown slice.
+For example, `std.verified.update.add_scalar` needs every sum to fit in
+`i64`. Adding one to a slice containing `9223372036854775807` fails at
+the call. A checked update can establish new element values for the
+next call when its postcondition gives concrete equalities.
+
+The analysis is conservative. It can reject valid calls when it loses
+track of a memory update, a loop invariant, or a complex unsigned
+expression. Give a wrapper an explicit branch, or use a verified caller
+with a suitable contract and invariants. Function pointer types and C
+callbacks cannot carry a precondition. Pass a wrapper that handles every
+input. The compiler checks ordinary call sites internally. The standalone
+`--proof` file still covers the verified declarations.
 
 ## Verify unsigned words
 
@@ -171,8 +233,8 @@ A verified integer function may directly call another verified integer
 function. The caller must prove the preconditions at the call. It can
 then use the callee's postconditions for a fresh symbolic result. See
 [advance](../examples/integers_verified.jhp) for a call to `next` after
-`maximum`. Ordinary callers must respect preconditions themselves.
-There are no runtime contract checks.
+`maximum`. [Ordinary callers](#establish-a-precondition-in-ordinary-code)
+also have to establish the precondition at compile time.
 
 ## Divide signed words
 

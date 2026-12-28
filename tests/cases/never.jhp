@@ -1,0 +1,116 @@
+import "../../testing/fixtures.jhp" *
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", source], 1, exact(""), includes(message))
+}
+
+// Only the returning arms of if and match contribute to the result.
+pub fn test_branches(ctx: *Context) {
+    let source: str = `import std.io { fatal, exit }
+import std.input { parse_int }
+import std.result { Err, Ok }
+fn bad() { fatal("invalid") }
+fn number(text: str) -> i64 {
+    match parse_int(text) {
+        Ok(n) => n
+        Err(_) => bad()
+    }
+}
+fn positive(n: i64) { if n > 0 { [n, n + 1] } else { exit(2) } }
+let pair = positive(number("41"))
+println(pair[1])`
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", str(level), "-e", source], 0, exact("42\n"), exact(""))
+    }
+}
+
+// Preserve the result and status through inferred wrappers and typed callbacks.
+pub fn test_exit(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "eval", "--type", `import std.io { fatal }
+fn bad() { fatal("invalid") }
+bad()`], 0, exact("never\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-e", `import std.io { fatal }
+fn main() -> never { fatal("invalid") }`], 1, exact(""), exact("jihoop: invalid\n"))
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", str(level), "-e", `import std.io { exit }
+fn stop(f: fn(i64) -> never) -> never { f(23) }
+stop(exit)`], 23, exact(""), exact(""))
+    }
+}
+
+// A returning path invalidates never, including implicit fallthrough and propagation.
+pub fn test_return(ctx: *Context) {
+    let message: str = "a function declared -> never cannot return"
+    reject(ctx, "fn f() -> never {}", message)
+    reject(ctx, "fn f() -> never { return }", message)
+    reject(ctx, "fn f() -> never = 42", message)
+    reject(ctx, "fn f(b: bool) -> never { if b { f(false) } }", message)
+    reject(ctx, "fn f(b: bool) -> never { if b { return 3 }; f(true) }", message)
+    reject(ctx, `import std.option { Some }
+fn f() -> never { let n = Some(1)?; f() }`, "? returns early")
+}
+
+// A certificate for a returned value requires a function that can return.
+pub fn test_contract(ctx: *Context) {
+    let message: str = "result contracts require a returning function"
+    reject(ctx, "fn stop() -> never ensures true { while true {} }", message)
+    reject(ctx, "verified fn stop() -> never ensures true { while true {} }", message)
+}
+
+// Break affects only the loop it targets. A conditional loop may run zero times.
+pub fn test_loop(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "eval", "--type", `fn f() {
+    while true { while true { break } }
+}
+f()`], 0, exact("never\n"), exact(""))
+    let message: str = "a function declared -> never cannot return"
+    reject(ctx, "fn f(b: bool) -> never { while true { if b { break } } }", message)
+    reject(ctx, "fn f(b: bool) -> never { while b { continue } }", message)
+    reject(ctx, "fn f() -> never { while true && false {} }", message)
+}
+
+// Never supplies no argument or storage, and ordinary callbacks may return.
+pub fn test_storage(ctx: *Context) {
+    reject(ctx, "fn f(n: never) {}", "never can only appear as a function result")
+    reject(ctx, "let n = zeroed(never)", "never can only appear as a function result")
+    reject(ctx, "struct never { x: i64 }", "duplicate declaration of never")
+    reject(ctx, "fn f(comptime never: type) {}", "never cannot be a type parameter")
+    reject(ctx, `import std.io { exit }
+let status: i64 = exit(3)`, "expected i64, found never")
+    reject(ctx, `import std.io { exit }
+fn take(n: i64) {}
+take(exit(3))`, "expected i64, found never")
+    reject(ctx, `fn f() {}
+let callback: fn() -> never = f`, "expected fn() -> never, found fn()")
+}
+
+// A later statement cannot turn a nonreturning function into a returning one.
+pub fn test_unreachable(ctx: *Context) {
+    reject(ctx, `import std.io { exit }
+fn f() -> never { exit(1); println("dead") }`, "unreachable statement")
+    reject(ctx, "fn f() { return; println(0) }", "unreachable statement")
+    reject(ctx, `fn stop() -> never { while true {} }
+fn f() { stop(); println(0) }`, "unreachable statement")
+    reject(ctx, "fn f() { while true { break; println(0) } }", "unreachable statement")
+}
+
+// Each startup path must call a never main without expecting a status word.
+pub fn test_targets(ctx: *Context) {
+    let source: str = `import std.io { exit, fatal }
+fn main(argc: i64, argv: **u8) -> never {
+    if argc == 1 { exit(23) } else { fatal("invalid") }
+}`
+    for name in ["x86_64", "aarch64", "macos", "windows", "wasm32"] {
+        let image = format(ctx.mem, f"{ctx.tmp}/{name}")
+        jihoop(ctx, ["build", "--offline", "--target", str(name), "-e", source, "-o", image])
+    }
+}
+
+// The compiler recognizes terminal traps, and rejects instructions after either one.
+pub fn test_traps(ctx: *Context) {
+    let message = includes("unreachable instruction after an asm trap")
+    expect_command(ctx, [ctx.compiler, "check", "--target", "x86_64", "-e",
+            "fn f() -> never { asm { ud2; nop } }"], 1, exact(""), message)
+    expect_command(ctx, [ctx.compiler, "check", "--target", "aarch64", "-e",
+            "fn f() -> never { asm { brk #0; nop } }"], 1, exact(""), message)
+}

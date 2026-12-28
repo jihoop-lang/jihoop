@@ -101,7 +101,9 @@ keeps the original filename, line and byte column for diagnostics.
 
 The `main` function can take no arguments, `argc: i64`, or `argc: i64, argv: **u8`.
 The argument count includes the program name. A returned `i64` becomes
-the exit status. A `main` without a result type exits with zero.
+the exit status. A `main` block without a result type exits with zero
+when it returns. A program that always exits directly can use
+`fn main() -> never`.
 Linux programs can also [define their own `_start`](targets.md#linux-process-entry).
 
 ## Names, values and expressions
@@ -360,8 +362,46 @@ module, the editor highlights your call and can link to the failing line.
 - A function can take another function. For example, a typed binding
   `let f: fn(i64) -> i64 = square` chooses the integer version.
 - Use `fn show(x) { println(x) }` for a series of actions with no result.
-- For a [verified function](symbolic.md), give the parameters and result
-  explicit types. After the contract, use `= expression` or a block.
+- To check a contract, give the parameters and result explicit types.
+  After the contract, use `= expression` or a block.
+
+### State what a function must prove
+
+Put the contract directly on `fn`. Suppose a room has at most 50 seats.
+To reserve one, the caller must show that at least one seat remains.
+
+```jihoop run
+fn reserve(seats: i64) -> i64
+    requires 1 <= seats <= 50
+    ensures result == seats - 1
+    ensures result >= 0
+= seats - 1
+
+fn remaining(seats: i64) -> i64 {
+    if 1 <= seats <= 50 { reserve(seats) } else { 0 }
+}
+
+println(remaining(0), remaining(43))
+```
+
+The output is `0 42`. The condition in `remaining` establishes the
+`requires` clause before the call. The compiler checks each `ensures`
+clause for every permitted input. Here `result` is the number returned by
+`reserve`. Try calling `reserve(0)` directly or changing the subtraction
+to addition. The first change fails at the call and the second fails
+when checking the function body.
+
+A plain `fn` with only `requires` gets the same checks as one ending its
+contract with `ensures true`. The compiler still checks the body for
+errors such as integer overflow or indexing outside an array. Callers
+can rely only on stated guarantees. An explicit `verified fn` still needs
+a result or memory specification. Both spellings use the same verifier.
+
+For [integer contracts](symbolic.md), put local `ghost` definitions before
+the clauses. They are available only in the proof. A [recursive heap
+predicate](heap.md) starts with `predicate` and needs explicit entry and
+exit conditions. For a [finite type](kernel.md), `implements` can name
+a transparent `def` that the function must agree with.
 
 ### Call a function from itself
 
@@ -423,7 +463,87 @@ in a call like `write_all(fd, text, size)` and should still return nothing,
 write `write_all(fd, text, size);` or declare `-> ()`. Both `fn(i64)` and
 `fn(i64) -> ()` describe a callback with no result. A recursive
 procedure can omit `-> ()`.
-A `main` block still needs `-> i64` to set an exit status.
+A `main` block needs `-> i64` to return an exit status.
+
+### Release storage when a block ends
+
+Put `defer release(mem)` beside the allocation. Both paths below release
+the arena, including the early return through `?` when the input is invalid.
+
+```jihoop run
+import std.arena { arena, release }
+import std.input { parse_int }
+import std.result { Ok }
+import std.text { replace }
+
+fn positive(text: str) {
+    let mem = arena()
+    defer release(mem)
+    let digits = replace(mem, text, "_", "")
+    let n = parse_int(digits)?
+    Ok(n > 0)
+}
+
+println(positive("42_000"), positive("oops"))
+```
+
+This prints `Ok(true) Err(InvalidInteger)`. The temporary text stays live
+through parsing. Jihoop saves the result before running the deferred call.
+The same rule applies to `return` and to the final expression of a block.
+
+Arguments are evaluated once, left to right, when execution reaches
+`defer`. A saved pointer still refers to the same storage. The call becomes
+pending only once every argument succeeds. Each block runs its pending
+calls in reverse order when it ends. A `break` or `continue` runs the calls
+in the blocks it leaves. Process exit and traps do not unwind blocks.
+
+Use a direct call to a Jihoop function that returns `()`, such as
+`defer free_cell(p)`. Wrap C calls, runtime callbacks and formatted output
+in a named Jihoop function. Use braces for a `match` arm that contains
+`defer`. The compiler inserts ordinary calls at each exit and applies the
+same checks as for a handwritten call.
+Returning `*p` can copy its value before the free. Returning `p` itself
+would leave the caller with a pointer to released storage.
+
+### Declare a function that never returns
+
+Use `-> never` when control cannot return to the caller. Here the error
+arm ends the process. Only the successful arm supplies an integer.
+
+```jihoop run
+import std.input { parse_int }
+import std.io { fatal }
+import std.result { Err, Ok }
+
+fn invalid() -> never { fatal("expected a whole number") }
+
+fn number(text: str) -> i64 {
+    match parse_int(text) {
+        Ok(n) => n
+        Err(_) => invalid()
+    }
+}
+
+println(number("42"))
+```
+
+Try `"four"` instead. The program prints the error to standard error and
+exits with status 1. Both `std.io.fatal` and `std.io.exit` have result type
+`never`. Jihoop can infer it for `invalid` too. Use `fn(i64) -> never` for
+a callback like `exit`. The type `never` is only for function results.
+Use a plain `fn` without a result contract. The compiler checks the
+absence of a returning path from the body itself.
+
+The compiler rejects a reachable return, a path to the end of the body
+or an early return through `?` in a `-> never` function. A `while true`
+loop qualifies if no `break` targets it. In an `if` or `match`, only paths
+that reach the end of the expression have to agree on a value.
+
+In a declared `-> never` body, the compiler also rejects statements after
+a terminating path in the same block. In ordinary blocks it diagnoses
+statements after `return`, `break`, `continue` and calls with an explicit
+`-> never` signature. Older fallback statements after calls with an
+inferred `never` result can still compile.
 
 ### Pass a calculation to another function
 
@@ -667,8 +787,10 @@ text may contain UTF-8 inside strings. Escapes include `\n`, `\r`, `\t`,
 that preserves newlines and backslashes. The next backtick ends it.
 The helpers in [io.jhp](../lib/std/io.jhp) stop at the first zero byte.
 
-**Pointers are unchecked.** A program must keep pointees alive, respect
-alignment and bounds, and only write through pointers to writable storage.
+**Pointer lifetimes.** Jihoop tracks known allocations, releases, aliases
+and byte extents across ordinary code. [Require a proof](safety.md) to
+check every function in a module or file. For raw memory, maintain
+alignment and bounds and only write through pointers to writable storage.
 A local's address expires when the function returns. The compiler uses
 [arena.jhp](../lib/std/arena.jhp) for longer-lived data. `arena()` creates an
 arena, `alloc(a, n)` reserves zeroed bytes and `release(a)` frees every
@@ -680,6 +802,11 @@ Use `alloc_one(Node, a)` for one zero-filled record in an arena, or
 `*Node` and `**Node`. The array helper checks the element count against
 the 1 GiB allocation limit before multiplying by the target's element size.
 A zero count is valid. Resetting or releasing `a` invalidates both results.
+Use `alloc_slice(Node, a, n)` to keep the count in a writable `[var]Node`
+with checked subscripts. Its elements have the same arena lifetime.
+See [allocation bounds](safety.md) for the proof rules.
+To move its blocks to another arena, call `absorb(dst, a)`. Existing
+pointers now depend on `dst`. Both handles still need a release.
 
 For a growing array, start with a null pointer `data` and zero capacity
 `cap`. Call `reserve_array(a, &data, len, &cap, need)` with the total number
@@ -712,7 +839,8 @@ first row. Indexing an existing array keeps the element type it already has.
 Indices are zero-based `i64` values. A literal outside the array is
 a compile error. Other indices are checked before access and trap
 when out of range. These checks cover `(*p)[i]` for a pointer to an
-array. `&a[0]` gives a raw element pointer whose indexing is unchecked.
+array. `&a[0]` gives a raw element pointer. The compiler checks known
+extents, but a raw pointer carries no runtime count.
 Types and the entire virtual frame of one function each have a 1 MiB
 limit. Use an arena and a pointer for large collections.
 
@@ -1162,6 +1290,26 @@ fn main(argc: i64) {
 The compiler evaluates `const` initializers and explicit `comptime`
 expressions. Use parentheses or a block to include a whole calculation.
 The example computes `base` as 40 and then reads `argc` at runtime.
+
+Functions with contracts and [verified modules](modules.md) can use
+compile-time results. Their constant expressions must call verified
+functions directly. The compiler follows dependencies through ordinary
+constants, imports and array lengths.
+
+```jihoop run
+fn columns(n: i64) -> i64 requires 0 <= n < 10 = n + 1
+const WIDTH = columns(5)
+const ROW = WIDTH * 2
+
+fn cells() -> i64 ensures result == 12 = comptime ROW
+println(cells())
+```
+
+This prints `12`. Remove the `requires` clause and `columns` becomes an
+ordinary function. The compiler then rejects the use of `ROW` in `cells`
+and names `WIDTH` as the source of the unchecked call. A signed `i64`
+overflow or raw pointer cast used to compute a constant also prevents
+its use in verified code. Unsigned arithmetic still wraps at its declared width.
 
 To name a string, write `const HELLO = "Hello"`. A second name such as
 `const GREETING = HELLO` refers to the same zero-terminated bytes. The

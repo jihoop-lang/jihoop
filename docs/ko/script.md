@@ -101,10 +101,12 @@ jihoop examples/script/slowest.jhp timings.json 3
 
 ```text
 #!/usr/bin/env jihoop
+import std.arena { release }
 import std.task { context, jihoop }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     for path in ctx.args {
         jihoop(ctx, ["check", "--offline", path])
     }
@@ -121,6 +123,10 @@ jihoop run --offline check.jhp -- squares.jhp
 유닉스에서는 첫 줄을 넣고 `chmod +x check.jhp`를 실행하면
 `./check.jhp squares.jhp`처럼 직접 실행할 수도 있습니다.
 
+이 스크립트는 컨텍스트를 직접 만들었으므로 `main`이 반환할 때
+`ctx.mem`을 해제합니다. [빌드 대상, CI 작업, 테스트](tasks.md)에
+전달되는 컨텍스트는 Jihoop이 생성한 호출 코드에서 만들고 해제합니다.
+
 다른 실행 파일을 호출할 때 `run(ctx, ["git", "status", "--short"])`은
 출력을 터미널로 보냅니다. `output`은 `code`, `stdout`, `stderr`가 담긴
 레코드를 돌려줍니다. `feed`로 자식 프로그램에 표준 입력도 줄 수 있습니다.
@@ -134,7 +140,7 @@ jihoop run --offline check.jhp -- squares.jhp
 
 | 예전 방식 | Jihoop에서 쓰는 방법 |
 | --- | --- |
-| 암묵적으로 주어지는 인자 | `main`에서 `context(argc, argv).args` 사용 |
+| 암묵적으로 주어지는 인자 | 위 예제처럼 `main`에서 `ctx.args`를 읽고 `defer release(ctx.mem)`으로 해제 예약 |
 | 수를 거르는 파이프라인 | 위 제곱 예제처럼 조건을 둔 컴프리헨션 |
 | 단어 빈도 계산과 대소문자 통일 | `std.counter`와 `std.text.casefold` |
 | 네이티브 브리지 호출 | `.jhp` 모듈에서 함수 가져오기 |

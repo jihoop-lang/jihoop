@@ -1,0 +1,159 @@
+# Memory and proof requirements
+
+Jihoop uses manual memory management. A handle returned by `arena()`
+owns a group of allocations. A cell from `new_cell` has its own lifetime.
+The compiler checks the program before optimization. It keeps its proof
+data out of the executable. No garbage collector or reference counts are
+needed.
+
+## Choose the scope of a proof
+
+| Scope | What the compiler checks |
+| --- | --- |
+| An ordinary `fn` | Calls with preconditions, known memory lifetimes and allocation bounds. Some functions also get a symbolic proof automatically. |
+| A `fn` with `requires` or `ensures` | A proof of the body under its preconditions, including any stated result or memory properties. |
+| A `verified module` | Every member function, including private helpers and functions in nested namespaces. |
+| A source compiled with `--verified` | Every function in the input file and its `include` fragments, including `main`. |
+| `pub fn verified() = ["src"]` in [project.jhp](project.md) | Every function in modules loaded from that directory, on every build or check. |
+
+Use `--verified` with `check`, `build`, `run` or `emit-core`. Write a named
+entry point. Imports keep their own scope. A verified body may call other
+verified functions and supported primitives such as arena operations.
+An ordinary imported helper with an unchecked implementation cannot
+supply a proof. An unsupported operation or an unfinished proof stops
+compilation in a proof-required scope.
+
+For a program with I/O, put the computation in a
+[verified module](modules.md). Keep interaction with the operating system
+in ordinary functions. For a packet with an eight-byte header and a
+1500-byte size limit, the caller must establish the size range.
+
+```jihoop run
+verified module Packet {
+    pub fn payload(total: i64) -> i64
+        requires 8 <= total <= 1500
+        ensures result == total - 8
+    = total - 8
+}
+
+fn payload_size(n: i64) -> i64 {
+    if n < 8 || n > 1500 { return 0 }
+    Packet.payload(n)
+}
+
+println(payload_size(50), payload_size(7))
+```
+
+The result is `42 0`. Removing the early return leaves `n` unrestricted
+and the call fails to compile. A helper in `Packet` with no clauses still
+has to prove operations such as signed addition safe. To promise a
+particular answer to its callers, give it an `ensures` clause. Find more
+examples in [symbolic verification](symbolic.md).
+
+## Choose when to release storage
+
+```jihoop run
+import std.heap { new_cell, free_cell }
+
+fn read(done: bool) -> i64 {
+    let p = new_cell(42)
+    defer free_cell(p)
+    if done { return 0 }
+    *p
+}
+
+println(read(true), read(false))
+```
+
+This prints `0 42`. The explicit `defer` captures the pointer once. The
+return value is evaluated before the call to `free_cell`. Normal exits
+from a block run its deferred calls in reverse order, including exits
+through `?`, `break` and `continue`. A trap or process exit does not
+unwind blocks. See the [language guide](language.md) for the call syntax.
+
+* Free a cell exactly once at its base address. Returning an owned cell
+  passes the obligation to the caller. Copies of a pointer still name
+  the same cell.
+* Use `reset_arena(a)` to retire all data while keeping the handle.
+  `release(a)` retires the handle too. Keep a returned view in storage
+  owned by the caller, or return its arena handle with it.
+* `absorb(dst, src)` transfers the blocks without copying the data.
+  Existing pointers now depend on `dst`. The emptied `src` is reusable
+  and must still be released. Passing the same handle twice has no effect.
+* For a linked structure, distinguish freeing a single node from dropping
+  its children. See [list and tree lifetimes](separation.md).
+
+## Keep the length with the allocation
+
+`alloc_slice` gives you a zero-filled writable slice. In ordinary code an
+invalid subscript traps before touching memory. In a verified function
+the compiler requires a proof that the subscript will succeed.
+
+```jihoop check
+import std.arena { arena, alloc_slice, release }
+
+fn put(n: i64, k: i64, value: i64) -> [2]i64
+    requires 0 <= k < n <= 4096
+    ensures result == [n, value]
+{
+    let mem = arena()
+    defer release(mem)
+    let xs = alloc_slice(i64, mem, n)
+    xs[k] = value
+    [xs.len, xs[k]]
+}
+```
+
+Changing `k < n` to `k <= n` permits a write just past the last element.
+The compiler rejects that write. The result copies both integers before
+the deferred release, so it remains valid after the function returns.
+
+Use `alloc_array` when you need a raw pointer. Ordinary code that indexes
+a known local `i64` allocation must justify the index. It can form the end
+pointer but cannot dereference it. Taking `xs.data` also gives you a raw
+pointer. Keep a slice when passing a variable length through a loop.
+
+## Replay a transfer
+
+In [manual_memory.jhp](../examples/manual_memory.jhp), `stage` allocates
+a cell in a temporary arena. After `absorb(store, scratch)` it releases
+`scratch` and reads the cell. The contract proves the returned value
+equals the input for every `i64`. Removing the transfer makes the read
+invalid. From the checkout, run these commands after the stage 1 build.
+
+```sh
+out/jihoop build jproof
+out/jihoop check --verified --explain --proof out/manual.jpc examples/manual_memory.jhp
+out/jproof out/manual.jpc
+```
+
+The compiler reports both `stage` and `main`. The checker replays the
+arithmetic witnesses and the heap path. Running the example with
+`out/jihoop run --verified examples/manual_memory.jhp` returns process
+status 42 and writes no output.
+
+## Know what was proved
+
+An ordinary named function that keeps its cells and arenas local can
+enter the integer prover automatically. This covers straight-line code
+and branches with supported integer and fixed-array signatures, typed
+`i64` storage and supported calls. A failed proof is an error. Adding
+operations outside that fragment, such as I/O, can change the analysis
+used for an unannotated function. Use a contract, a verified module,
+`--verified` or a project declaration wherever the proof must remain mandatory.
+
+The ordinary memory analysis follows known pointers through copies,
+branches, fields and direct calls. It can reject a leak on an early
+return, a stale alias, a known null dereference or a buffer too small
+for a verified call. Its summaries have limits. Arbitrary pointer
+arithmetic, external storage, recursive helpers, dynamic tables and
+foreign calls can hide aliases or effects. The programmer must maintain
+the validity and alignment of raw memory, including the storage behind
+`slice_from` and the invariants of mutable containers.
+
+These ordinary checks do not produce a certificate for the entire
+program. The [heap proof](heap.md) describes symbolic paths in
+unoptimized Core. Standalone replay trusts the compiler's extraction
+of paths and memory contents, the runtime operations and the backend.
+The proof assumes sufficient resources and says only what the
+specification and the checked operations establish.

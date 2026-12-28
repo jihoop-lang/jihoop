@@ -118,6 +118,56 @@ After `import "units.jhp" as units`, call `units.decimal.bytes(2)` and
 You can also select a namespace with `import "units.jhp" { binary as bin }`.
 An ordinary `import` keeps its alias private.
 
+## Check every function in a module
+
+Use `verified module` when every new helper must pass verification.
+The rule covers private and unused functions and follows ordinary modules
+nested inside the block. Use `pub verified module` to export the namespace.
+Each member you want to expose still needs `pub`.
+
+```jihoop run
+pub verified module Tickets {
+    fn price(n: i64) -> i64
+        requires 1 <= n <= 6
+        ensures result == n * 7
+    = n * 7
+
+    pub fn quote(n: i64) -> i64 {
+        if 1 <= n <= 6 { price(n) } else { 0 }
+    }
+}
+
+println(Tickets.quote(0), Tickets.quote(6))
+```
+
+The program prints `0 42`. The branch in `quote` establishes the
+precondition of `price`. Change the upper bound in that branch to `7`
+and the compiler rejects the call. Adding a private helper that computes
+`n + 1` for every `i64` also fails because the largest input would overflow.
+
+A plain function with no clauses gets the same body checks as one with
+`ensures true`. Write a stronger `ensures` when callers need a fact about
+the result. Explicit contracts and `verified fn` keep their usual rules.
+Calls must have a contract the verifier can use, including calls in
+`const` initializers and `comptime` expressions.
+
+Give functions concrete parameter types and write the result type for
+functions that return a value. A procedure such as `fn idle() {}` returns
+`()`. The supported signatures include signed words and fixed arrays of
+`i64`, unsigned words and finite types. Each proof engine checks its own
+domain. Use `--vc-proof` for signed programs that call a unit procedure
+without a writable buffer. Cubical export cannot model that procedure.
+
+You can declare types, records, definitions and theorems alongside the
+functions. Only plain module blocks can carry this rule. Module parameters,
+templates and instances are unsupported inside such a block.
+
+To apply the same rule to an entire source file and its `include` files,
+run `jihoop check --verified --lib numbers.jhp`. For an executable, declare
+`fn main()` and leave out `--lib`. Top-level statements would create an
+implicit entry point, so the compiler rejects them in this mode. Imports
+keep their own verification rules.
+
 ## Open names inside a block
 
 Use `open` at the start of a statement in a function, a pure expression

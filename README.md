@@ -6,6 +6,10 @@ Write a short program, then prove a rule about it in the same file.
 Jihoop compiles to native code on Linux, macOS and Windows, and to
 WebAssembly for WASI.
 
+[Manage memory and require proofs](docs/safety.md) for a function, a
+`verified module` or an entire source file. After building the compiler,
+try `out/jihoop check --verified --explain examples/manual_memory.jhp`.
+
 Jihoop runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
 [tests](docs/testing.md) and [package management](docs/tools.md) with one
 compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)

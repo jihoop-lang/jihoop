@@ -1,0 +1,194 @@
+import "../../testing/fixtures.jhp" *
+import std.text { replace }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// A client can use public nested names while the module proves the private call.
+pub fn test_import(ctx: *Context) {
+    let lib = format(ctx.mem, f"{ctx.tmp}/numbers.jhp")
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    write(ctx, lib, "pub  verified module Numbers{\nfn keep(n:i64)->i64=n\npub module Pairs{\npub fn pair(n:i64)->[2]i64=[keep(n),n]\n}\n}")
+    jihoop(ctx, ["fmt", "--write", lib])
+    expect_equal(read(ctx, lib), `pub verified module Numbers {
+    fn keep(n: i64) -> i64 = n
+    pub module Pairs {
+        pub fn pair(n: i64) -> [2]i64 = [keep(n), n]
+    }
+}
+`)
+    write(ctx, main, `import "numbers.jhp" as lib
+println(lib.Numbers.Pairs.pair(42))`)
+    expect_command(ctx, [ctx.compiler, "run", "-O3", main], 0, exact("[42, 42]\n"), exact(""))
+}
+
+// Even an unused helper in an ordinary nested module must establish body safety.
+pub fn test_private(ctx: *Context) {
+    let plain: str = "module M { module Private { fn bad(n: i64) -> i64 = n + 1 } }"
+    jihoop(ctx, ["check", "--lib", "-e", plain])
+    reject(ctx, format(ctx.mem, f"verified {plain}"), "possible i64 overflow")
+    reject(ctx, "verified module M { fn bad(n: i64) { let x = n + 1 } }", "possible i64 overflow")
+    reject(ctx, "verified module M { fn bad(n: u8) -> u8 = n / n }", "division by zero")
+    reject(ctx, "verified module M { fn bad(a: [2]i64, i: i64) -> i64 = a[i] }", "array index may be negative")
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "--lib", "-e", plain],
+        1, exact(""), includes("possible i64 overflow"))
+}
+
+// A body-only contract gives callers no specific equation for the result.
+pub fn test_contracts(ctx: *Context) {
+    let source: str = `verified fn keep(x: i64) -> i64 ensures result == x = x
+verified module M {
+    verified fn save(x: i64) -> i64 ensures result == x = keep(x)
+    pub fn read(x: i64) -> i64 requires x > 0 = save(x)
+}
+println(M.read(42))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("42\n"), exact(""))
+    reject(ctx, replace(ctx.mem, source, "println(M.read(42))", "fn bad() = M.read(0)"), "could not prove precondition of read")
+    reject(ctx, "verified module M { verified fn id(n: i64) -> i64 = n }", "verified fn needs a contract before =")
+    reject(ctx, `verified module M {
+    fn id(n: i64) -> i64 = n
+    fn claim(n: i64) -> i64 ensures result == n = id(n)
+}`, "could not prove integer postcondition")
+}
+
+// No arithmetic or finite call in the lowered body may rely on an ordinary function.
+pub fn test_calls(ctx: *Context) {
+    reject(ctx, "fn raw(n: i64) -> i64 = n\nverified module M { fn f(n: i64) -> i64 = if false { raw(n) } else { n } }",
+        "unsupported operation in verified i64 function: call")
+    reject(ctx, "fn raw(n: bool) -> bool = n\nverified module M { fn f(n: bool) -> bool = raw(n) }",
+        "unsupported operation in verified fn: call")
+    reject(ctx, "fn raw(n: u8) -> u8 = n\nverified module M { fn f(n: u8) -> u8 = raw(n) }",
+        "expected verified bit-vector callee")
+}
+
+// Verify constant expressions before evaluation erases their calls and signed arithmetic.
+pub fn test_constants(ctx: *Context) {
+    reject(ctx, "fn raw(n: i64) -> i64 = n\nverified module M { fn f() -> i64 = comptime raw(42) }",
+        "direct calls to verified functions")
+    reject(ctx, "fn raw(n: i64) -> i64 = n\nverified module M { const C = if false { raw(42) } else { 0 } }",
+        "direct calls to verified functions")
+    reject(ctx, "verified module M { const C = 9223372036854775807 * 2 }", "i64 overflow in constant expression")
+    reject(ctx, "verified module M { fn f() -> i64 = comptime (-9223372036854775808 - 1) }",
+        "i64 overflow in constant expression")
+    reject(ctx, "verified module M { fn f() -> i64 = -(-9223372036854775808) }", "i64 overflow in constant negation")
+    let source: str = `verified module Bits {
+    pub fn tick(n: u8) -> u8 = n + 1
+    pub fn wrap() -> u64 = comptime (18446744073709551615u64 + 1)
+}
+println(Bits.tick(255), Bits.wrap())`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("0 0\n"), exact(""))
+}
+
+// Arithmetic and verified calls can feed array lengths, while ordinary constants keep their ordinary behavior.
+pub fn test_values(ctx: *Context) {
+    let safe: str = `fn keep(n: i64) -> i64 ensures result == n = n
+const SIZE = comptime keep(2)
+const WORDS = SIZE + 1
+verified module Tables {
+    pub fn size() -> i64 = size_of([WORDS]i64)
+    pub fn at() -> i64 = comptime [7, 8, 9][SIZE]
+}
+println(Tables.size(), Tables.at())`
+    expect_command(ctx, [ctx.compiler, "run", "-e", safe], 0, exact("24 9\n"), exact(""))
+    let ordinary: str = `fn apply(n: i64, comptime f: fn(i64) -> i64) -> i64 = f(n)
+fn raw(n: i64) -> i64 = n + 1
+const BAD = apply(41, raw)
+const WRAPPED = 9223372036854775807 + 1
+println(BAD, WRAPPED)`
+    expect_command(ctx, [ctx.compiler, "run", "-e", ordinary], 0, exact("42 -9223372036854775808\n"), exact(""))
+    let library = replace(ctx.mem, ordinary, "println(BAD, WRAPPED)", "")
+    reject(ctx, format(ctx.mem, f"{library}fn f() -> i64 ensures true = BAD"), "depends on constant BAD")
+    reject(ctx, format(ctx.mem, f"{library}const ALIAS = WRAPPED\nverified fn f() -> i64 ensures true = ALIAS"),
+        "depends on constant WRAPPED: i64 overflow")
+    reject(ctx, "verified module M { fn f() -> i64 = comptime (if false { *(0 as *i64) } else { 42 }) }",
+        "pointer operations are unavailable in verified constant expressions")
+}
+
+// Follow the first unchecked dependency through imported data, aliases and local array lengths.
+pub fn test_dependencies(ctx: *Context) {
+    let lib = format(ctx.mem, f"{ctx.tmp}/widths.jhp")
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    write(ctx, lib, `fn raw(n: i64) -> i64 = n
+const WIDTH = comptime raw(2)
+pub const COUNT = WIDTH + 1`)
+    write(ctx, main, `import "widths.jhp" { COUNT }
+const LENGTH = comptime COUNT
+fn size() -> i64 = size_of([LENGTH]i64)`)
+    jihoop(ctx, ["check", "--lib", main])
+    expect_command(ctx, [ctx.compiler, "check", "--verified", "--lib", main],
+        1, exact(""), includes("depends on constant WIDTH"))
+    reject(ctx, `fn raw(n: i64) -> i64 = n
+const WIDTH = raw(2)
+verified module M { fn size() -> i64 = size_of([WIDTH]i64) }`, "depends on constant WIDTH")
+    reject(ctx, "const RAW = (42 as *i64) as i64\nfn f() -> i64 ensures true = RAW", "depends on constant RAW")
+}
+
+// Check finite functions beside types and theorems, then replay a theorem in the client.
+pub fn test_finite(ctx: *Context) {
+    let source: str = `verified module Flags {
+    pub type State = Off | On
+    struct Pair { x: i64, y: i64 }
+    def invert(x: Bool) = !x
+    pub fn flip(x: bool) -> bool implements invert = !x
+    pub fn keep(x: bool) -> bool = x
+    pub fn toggle(x: State) -> State { match x { Off => On, On => Off } }
+    theorem off: flip(true) == false by refl
+    theorem on: keep(true) == true by refl
+}
+theorem check: Flags.flip(true) == false by refl
+println(Flags.flip(true), Flags.keep(true), Flags.toggle(Flags.Off))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("false true On\n"), exact(""))
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    jihoop(ctx, ["check", "--cubical-proof", proof, "-e", source])
+    jihoop(ctx, ["check", "--cubical-goals", goals, "-e", source])
+    expect_command(ctx, [proof_checker(ctx), proof, goals], 0, includes("matched expected cubical goals"), exact(""))
+}
+
+// Replay a zero-slot return and a procedure call, rejecting a lost or contradictory signature.
+pub fn test_unit(ctx: *Context) {
+    let source: str = `verified module M {
+    fn touch(x: i64) { let n = x }
+    fn empty() {}
+    pub fn keep(x: i64) -> i64 ensures result == x {
+        empty()
+        touch(x)
+        x
+    }
+}
+println(M.keep(42))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("42\n"), exact(""))
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    jihoop(ctx, ["check", "--vc-proof", proof, "-e", source])
+    jihoop(ctx, ["check", "--vc-core", core, "-e", source])
+    let checker = proof_checker(ctx)
+    expect_command(ctx, [checker, proof, core], 0, includes("matched expected Core"), exact(""))
+    let data = read(ctx, proof)
+    let missing = format(ctx.mem, f"{ctx.tmp}/missing")
+    write(ctx, missing, replace(ctx.mem, data, "\nunit\n", "\n"))
+    expect_command(ctx, [checker, missing], 1, exact(""), includes("missing VC function result"))
+    let invalid = format(ctx.mem, f"{ctx.tmp}/invalid")
+    write(ctx, invalid, replace(ctx.mem, data, "return 0 0", "return 0 1"))
+    expect_command(ctx, [checker, invalid], 1, exact(""), includes("VC return signature mismatch"))
+    let theorem: str = `theorem same(x: Int64) -> Path(Bool, int_model(M.keep)(x) == x, true)
+    by { exact certificate(M.keep)(x) }`
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", format(ctx.mem, f"{ctx.tmp}/cube"),
+            "-e", replace(ctx.mem, source, "println(M.keep(42))", theorem)],
+        1, exact(""), includes("Use --vc-proof for a unit procedure"))
+}
+
+// Reject any declaration that cannot receive a checked contract in this scope.
+pub fn test_boundaries(ctx: *Context) {
+    reject(ctx, "verified module M(X: Type) {}", "a verified module needs a plain")
+    reject(ctx, "verified module M(comptime X: S) {}", "a verified module needs a plain")
+    reject(ctx, "verified module M = Make(X)", "a verified module needs a plain")
+    reject(ctx, "verified module M { module Child = Make(X) }", "a verified module needs a plain")
+    reject(ctx, "verified module M { println(42) }", "accepts declarations only")
+    reject(ctx, "verified module M { fn id(n) -> i64 = n }", "needs concrete parameter types")
+    reject(ctx, "verified module M { fn id(n: i64) = n }", "write the result type before =")
+    reject(ctx, "verified module M { fn id(n: i64) { n } }", "write the result type for a value")
+    reject(ctx, "verified module M { fn read(p: *i64) -> i64 = *p }", "pointer parameter needs owns or reads")
+    reject(ctx, "verified module M { fn stop() -> never { while true {} } }", "a function in a verified module must return")
+}

@@ -40,6 +40,29 @@ println(p.name, p.version, p.entry)
 in one place and run the program again. With no file argument, `jihoop run`
 uses the entry in the record.
 
+## Require proofs for a file or directory
+
+Use `verified()` in `project.jhp` to apply [proof requirements](safety.md)
+without passing a flag to each command. For example, put the calculations
+in `src/math/` and leave the entry point that prints their results in
+`src/main.jhp`. Add the following declaration after creating the directory
+and the named file.
+
+```text
+pub fn verified() = ["src/math", "src/packet.jhp"]
+```
+
+The compiler checks every function in a selected module when it loads
+that module, including unused private helpers. A directory includes its
+subdirectories. A file includes its selected target implementation.
+Selecting an `include` fragment covers the whole enclosing module. Each
+imported package can declare its own paths. The setting does not load
+unrelated files. Paths must exist inside the package and cannot contain
+`..`. To cover the whole application in `src/`, use `["src"]`.
+
+Save the manifest to update the editor and any live check session.
+Changing the selection invalidates cached checks of the affected modules.
+
 ## List dependencies
 
 The optional `dependencies()` function returns an array. Each item names a
@@ -102,8 +125,9 @@ It reads a small set of literal Jihoop declarations with the normal scanner.
   example `import std.package { Package, path }`. A leading comment is fine.
 - Define `pub fn project() = Package { … }` with all three fields. Use
   nonempty literal strings. Keep the entry relative to the project directory.
-- Use the same `pub fn name() =` form for the two optional arrays.
-  Omit an empty array. Each item must be one of the constructors above.
+- Use the same `pub fn name() =` form for the optional arrays.
+  Omit empty arrays. Use string literals in `verified()` and the
+  constructors above in `dependencies()` and `resources()`.
 - Separate fields, array items and arguments with commas or newlines.
   A trailing comma is optional.
 - Put loops, conditions and external commands in [build and CI tasks](tasks.md).

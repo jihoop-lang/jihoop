@@ -1,6 +1,10 @@
 // Execute unoptimized Core on affine values. Branches carry assumptions
 // about the input symbols. A path may be discarded only after replay.
 struct IntPath {
+    arenas: *ArenaAllocation
+    owners: [LIN_VARS]*ArenaAllocation
+    writes: *ArenaWrite
+    unknown_before: i64
     divisions: *IntDivision
     products: *IntProduct
     points: *PointFact
@@ -28,6 +32,7 @@ struct IntPath {
 }
 
 struct Execution {
+    cell_addresses: bool
     prover: *Prover
     body: *Body
     contract: *IntContract
@@ -99,7 +104,21 @@ fn split_comparison(e: *Execution, path: *IntPath, i: *Ins, list: *Alternatives,
     }
 }
 
+fn integer_step(i: *Ins, bounds: bool, shape: bool) -> bool {
+    let op = i.kind
+    if i.subscript != 0 || op == OP_LABEL || op == OP_IMM || op == OP_COPY || op == OP_BOUNDS { return true }
+    if op == OP_INDEX || op == OP_END { return bounds }
+    if op == OP_LOAD && shape && i.y == 4 { return true }
+    if op == OP_ADDR { return i.y == 1 }
+    if op == OP_LOAD || op == OP_STORE { return i.y == 8 }
+    if op == OP_EXTRACT || op == OP_INSERT { return i.dynamic != null && i.y == 8 }
+    op == OP_JUMP || op == OP_FALSE || op == OP_RETURN ||
+        op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_MOD || op == OP_AND ||
+        (op >= OP_EQ && op <= OP_GE)
+}
+
 fn check_int_core(e: *Execution) {
+    e.cell_addresses = e.contract.resources != null && e.contract.buffer == null
     var i = e.body.first
     while i != null {
         let op = i.kind
@@ -108,7 +127,8 @@ fn check_int_core(e: *Execution) {
         }
         if op == OP_STORE && e.contract.delegated { error(i.token, "direct store in a delegated stable sort") }
         if op == OP_CALL && e.contract.sorting { error(i.token, "calls inside insertion induction are unsupported") }
-        if op == OP_CALL { i.heap_op = heap_operation(e.prover.q.compiler, i.func) }
+        if op == OP_CALL { i.heap_op = verified_heap_operation(e.prover.q.compiler, i) }
+        if op == OP_ADDR || i.heap_op == HEAP_NEW { e.cell_addresses = true }
         if i.heap_op != 0 {
             e.prover.heap_base = e.body.slots + e.contract.width + 1
             e.slots = e.prover.heap_base + LIN_VARS
@@ -123,14 +143,7 @@ fn check_int_core(e: *Execution) {
             } else if i.func != e.body.func {
                 trust_use(e.prover.q, &i.func.contract_item.contract.audit, i.func.name, "verified", TRUST_INTEGER);
             }
-        } else if i.subscript == 0 && op != OP_LABEL && op != OP_IMM && op != OP_COPY && op != OP_BOUNDS &&
-            !((op == OP_INDEX || op == OP_END) && e.contract.buffer != null) &&
-            !(op == OP_LOAD && e.contract.shape != 0 && i.y == 4) &&
-            !(op == OP_ADDR && i.y == 1) && !((op == OP_LOAD || op == OP_STORE) && i.y == 8) &&
-            !((op == OP_EXTRACT || op == OP_INSERT) && i.dynamic != null && i.y == 8) &&
-            op != OP_JUMP && op != OP_FALSE && op != OP_RETURN &&
-            op != OP_ADD && op != OP_SUB && op != OP_MUL && op != OP_DIV && op != OP_MOD && op != OP_AND &&
-            !(op >= OP_EQ && op <= OP_GE) {
+        } else if !integer_step(i, e.contract.buffer != null || e.prover.heap_base != 0, e.contract.shape != 0) {
             report(i.token, "unsupported operation in verified i64 function: ", opcode(op))
         }
         i = i.next
@@ -169,8 +182,21 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
         }
         if id >= 1 && id <= 3 { path.zero_children[id] = law.zeros }
     }
-    let windows = pass_buffers(e, path, i, law)
-    let args = law_frame(v, law, path.frame, i.x)
+    var local: *ArenaCall = null
+    if law.buffer != null {
+        let loc = read_word(v, path.frame, i.x + law.buffer.slot).location
+        if loc != null && loc.allocation != null { local = arena_arguments(e, path, i, law) }
+    }
+    var windows: *SliceWindow = null
+    var args: **Linear = null
+    if local != null {
+        windows = local.windows
+        args = local.args
+    }
+    else {
+        windows = pass_buffers(e, path, i, law)
+        args = law_frame(v, law, path.frame, i.x)
+    }
     if law.requires != null {
         if windows != null && uses_sample(law.requires) { check_window_guard(e, path, i, law, windows, args) }
         else { check_call_guard(e, path.facts, i, law, args) }
@@ -184,7 +210,7 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
     path.approximation = "the call is summarized by its contract"
     // pass_buffers checked the arguments against their original bases.
     // Only a zero-offset, whole-buffer sort establishes global order.
-    var r = law.buffer
+    var r = if local == null { law.buffer } else { null }
     while r != null {
         if r.writable {
             let origin = path.frame[i.x + r.slot].location.buffer.slot
@@ -197,16 +223,20 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
         }
         r = r.next
     }
-    if windows != null {
+    if windows != null && local == null {
         apply_windows(e, path, i, law, windows, args)
         return
     }
-    apply_footprint(e, path, i, args)
+    if local == null { apply_footprint(e, path, i, args) }
     var n = 0
     while n < law.outputs {
         fresh_integer(e, path, i.dst + n)
         args[2 * law.width + n] = path.frame[i.dst + n]
         n += 1
+    }
+    if local != null {
+        apply_arena_buffer(e, path, local)
+        return
     }
     // A universally checked search_result also holds at its returned
     // index. Preserve that instance only for a shared immutable buffer.
@@ -275,9 +305,16 @@ fn execute_path(e: *Execution, path: *IntPath) {
         } else if op == OP_LOAD && i.y != 8 {
             error(i.token, "unsupported partial load")
         } else if i.subscript > 0 {
-            buffer_address(e, path, i)
+            let base = read_word(v, frame, i.x).location
+            if base != null && base.allocation != null { arena_address(e, path, i, base) }
+            else if base != null && base.dynamic { heap_cell_address(v, path, i) }
+            else if e.contract.buffer != null { buffer_address(e, path, i) }
+            else { error(i.token, "pointer used as symbolic integer") }
         } else if i.subscript < 0 {
             frame[i.dst] = read_word(v, frame, i.x)
+        } else if (op == OP_LOAD || op == OP_STORE) && frame[i.x].location != null &&
+            frame[i.x].location.allocation != null {
+            if !arena_access(e, path, i, frame[i.x].location) { return }
         } else if (op == OP_LOAD || op == OP_STORE) && read_word(v, frame, i.x).location != null &&
             frame[i.x].location.buffer != null {
             if e.contract.sorting {
@@ -293,13 +330,13 @@ fn execute_path(e: *Execution, path: *IntPath) {
             return
         } else if op == OP_LOAD {
             if frame[i.x] != null && frame[i.x].location != null && frame[i.x].location.dynamic {
-                record_heap(v, path, BORROW, LIN_VARS + frame[i.x].location.slot - v.heap_base)
+                borrow_allocation(v, path, frame[i.x].location.slot)
             }
             let slot = require_cell(v, frame, frame[i.x], false)
             frame[i.dst] = read_int(v, frame, slot)
         } else if op == OP_STORE {
             if frame[i.x] != null && frame[i.x].location != null && frame[i.x].location.dynamic {
-                record_heap(v, path, BORROW, LIN_VARS + frame[i.x].location.slot - v.heap_base)
+                borrow_allocation(v, path, frame[i.x].location.slot)
             }
             let slot = require_cell(v, frame, frame[i.x], true)
             frame[slot] = read_int(v, frame, i.dst)
@@ -330,7 +367,11 @@ fn execute_path(e: *Execution, path: *IntPath) {
                 if e.contract.sorting && it.loop.inner { begin_pair(e, path) }
                 check_rank_source(v, path.facts, it.rank, "loop measure may be negative")
             }
+        } else if i.slice_from != null && read_word(v, frame, i.x).location != null &&
+            frame[i.x].location.allocation != null {
+            arena_slice(e, path, i, frame[i.x].location)
         } else if op >= OP_EQ && op <= OP_GE {
+            if v.heap_base != 0 && (op == OP_EQ || op == OP_NE) && allocation_null_test(v, path, i) { continue }
             if node_id(read_word(v, frame, i.x)) != 0 || node_id(read_word(v, frame, i.y)) != 0 {
                 split_root(e, path, i)
                 return
@@ -403,8 +444,11 @@ fn execute_path(e: *Execution, path: *IntPath) {
             }
             // Do not use mathematical addition for the next instruction
             // until both signed bounds have been established on this path.
-            prove_bound(v, path.facts, linear_add(v, value, e.minimum, -1), "possible i64 underflow", advice.OVERFLOW)
-            prove_bound(v, path.facts, linear_add(v, e.maximum, value, -1), "possible i64 overflow", advice.OVERFLOW)
+            let index = op == OP_MUL && i.next != null && i.next.subscript == i.x + 1 && i.next.y == i.dst
+            prove_bound(v, path.facts, linear_add(v, value, e.minimum, -1),
+                if index { "array index may underflow the byte offset" } else { "possible i64 underflow" }, advice.OVERFLOW)
+            prove_bound(v, path.facts, linear_add(v, e.maximum, value, -1),
+                if index { "array index may overflow the byte offset" } else { "possible i64 overflow" }, advice.OVERFLOW)
             frame[i.dst] = value
         }
     }

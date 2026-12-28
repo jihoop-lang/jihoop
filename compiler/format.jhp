@@ -7,9 +7,11 @@ struct FormatState {
     comment_after_operand: bool
     tight: bool
     for_header: i64
-    after_verified: bool
+    after_fn: bool
     contract_depth: i64
-    postcondition: bool
+    clause_ready: bool
+    after_clause: bool
+    contract_binding: bool
     after_requires: bool
     permissions: bool
     separator: bool
@@ -47,15 +49,17 @@ fn format_size(t: *Token) -> i64 {
     n
 }
 
-fn format_clause(t: *Token) -> bool {
-    spelled(t, "requires") || spelled(t, "ensures") || spelled(t, "invariant") ||
-        spelled(t, "decreases") || spelled(t, "modifies")
+fn format_clause(f: *FormatState, t: *Token) -> bool {
+    if spelled(t, "invariant") || spelled(t, "decreases") || spelled(t, "modifies") { return true }
+    // A contract can follow a complete signature or clause. A type
+    // named ghost after -> and a call named requires stay ordinary names.
+    f.contract_depth == f.depth + 1 && f.clause_ready && !f.after_fn && contract_clause(t)
 }
 
 fn format_keyword(t: *Token) -> bool {
     spelled(t, "if") || spelled(t, "else") || spelled(t, "while") || spelled(t, "match") ||
         spelled(t, "return") || spelled(t, "with") || spelled(t, "as") ||
-        spelled(t, "comptime") || format_clause(t)
+        spelled(t, "comptime")
 }
 
 fn format_operand(f: *FormatState) -> bool {
@@ -63,7 +67,7 @@ fn format_operand(f: *FormatState) -> bool {
     if t.kind == TK_PUNCT { return spelled(t, ")") || spelled(t, "]") || spelled(t, "}") || spelled(t, "?") }
     // Outside a proof, exact and trans can name a function or a value.
     if f.proof_depth != 0 && (spelled(t, "exact") || spelled(t, "trans")) { return false }
-    t.kind != TK_COMMENT && !format_keyword(t)
+    t.kind != TK_COMMENT && !f.after_clause && !format_keyword(t)
 }
 
 fn format_has_left_operand(f: *FormatState) -> bool {
@@ -114,7 +118,7 @@ fn format_space(f: *FormatState, t: *Token) -> bool {
     if f.section_binders && spelled(t, "(") { return true }
     if spelled(t, "(") || spelled(t, "[") { return !format_operand(f) || f.for_header == 3 }
     if spelled(p, "]") && t.kind == TK_NAME && !spelled(t, "as") && !spelled(t, "by") &&
-        !(f.proof_depth > 0 && spelled(t, "at")) && !format_clause(t) {
+        !(f.proof_depth > 0 && spelled(t, "at")) && !format_clause(f, t) {
         return false
     }
     true
@@ -126,7 +130,7 @@ fn format_indent(f: *FormatState, t: *Token) -> i64 {
     let in_group = depth > 0 && f.delimiters[depth - 1] != '{' && !in_calculation(f)
     // These names are contextual. A following colon starts the type
     // of a record field or parameter, even across a block comment.
-    var clause = format_clause(t) || (spelled(t, "ghost") && f.contract_depth == depth + 1)
+    var clause = format_clause(f, t)
     if clause {
         var rest = *t.src
         skip_space(f.result.arena, &rest)
@@ -171,8 +175,8 @@ fn format_one(f: *FormatState, t: *Token) {
             while n > 0 { push(b, 32); n -= 1 }
         } else if format_space(f, t) { push(b, 32) }
     }
-    // A shared ghost starts a declaration. A ghost before the body of
-    // a verified function is a contract clause, even inside a module.
+    // Ignore comments when tracking a signature. A ghost or predicate
+    // definition has its own '=' before the executable body.
     if t.kind != TK_COMMENT {
         if ch == 123 && f.after_by && f.proof_depth == 0 { f.proof_depth = f.depth + 1 }
         f.after_by = spelled(t, "by")
@@ -181,22 +185,29 @@ fn format_one(f: *FormatState, t: *Token) {
         else if f.for_header == 2 && spelled(t, ",") { f.for_header = 1 }
         else if f.for_header == 2 && spelled(t, "in") { f.for_header = 3 }
         else { f.for_header = if spelled(t, "for") { 1 } else { 0 } }
-        if f.after_verified && spelled(t, "fn") {
+        let clause = format_clause(f, t)
+        if f.after_fn && t.kind == TK_NAME {
             f.contract_depth = f.depth + 1
-            f.postcondition = false
+            f.contract_binding = false
         }
+        if f.contract_depth > f.depth + 1 { f.contract_depth = 0 }
         if f.contract_depth == f.depth + 1 {
-            if spelled(t, "ensures") || spelled(t, "implements") { f.postcondition = true }
-            if ch == 123 || (ch == 61 && f.postcondition) { f.contract_depth = 0 }
+            if clause { f.contract_binding = spelled(t, "ghost") || spelled(t, "predicate") }
+            if ch == 123 || spelled(t, "=>") || (ch == 61 && !f.contract_binding) { f.contract_depth = 0 }
+            if ch == 61 { f.contract_binding = false }
         }
-        f.after_verified = spelled(t, "verified")
+        f.after_fn = spelled(t, "fn")
+        f.clause_ready = !clause && clause_boundary(t)
+        f.after_clause = clause
         if f.after_requires { f.permissions = spelled(t, "owns") || spelled(t, "reads") }
-        f.after_requires = f.contract_depth == f.depth + 1 && spelled(t, "requires")
-        if f.contract_depth == 0 || spelled(t, "ensures") { f.permissions = false }
+        f.after_requires = clause && spelled(t, "requires")
+        if clause { f.permissions = spelled(t, "predicate") }
+        if f.contract_depth == 0 { f.permissions = false }
     }
     // Only a spatial clause joins the stars in owns(p) ** reads(q).
     // Arithmetic such as x * *p retains its dereference.
-    f.separator = f.permissions && ch == 42 && f.previous != null && spelled(f.previous, ")")
+    f.separator = f.permissions && f.contract_depth == f.depth + 1 && ch == 42 &&
+        f.previous != null && spelled(f.previous, ")")
     if ch == 40 || ch == 91 || ch == 123 {
         if f.depth == 256 { error(t, "formatter nesting limit") }
         var open = ch as u8

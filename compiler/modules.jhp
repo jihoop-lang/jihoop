@@ -52,6 +52,7 @@ struct Token {
 
 struct Input {
     target: i64
+    proof_required: bool
     mem: *Arena
     project: *Project
     sources: *Source
@@ -94,6 +95,8 @@ fn spelled(t: *Token, word: *u8) -> bool {
 // A module has its own token stream and name table. Only include joins
 // streams. Imports are checked in dependency order, at most once per file.
 struct Module {
+    // A verified namespace and each of its lexical children check every fn.
+    proof_required: bool
     audit: *Trust
     source: *Source
     c_header: bool
@@ -335,8 +338,9 @@ fn append_token(m: *Module, t: *Token) {
 }
 
 // Use the same file identity for native and Script imports. A package alias
-// and a relative path can refer to the same file. Some WASI hosts report
-// zero inodes, so normalize paths there without changing diagnostics.
+// and a relative path can refer to the same file. Normalize WASI names
+// even when the host supplies inodes. Directory policy also uses the key.
+// Diagnostics keep the path as the user wrote it.
 fn source_identity(a: *Arena, path: *u8, site: *Token) -> SourceIdentity {
     let info = os_file_info(path, true)
     if site != null && site.text[0] == '@' && (info.status != 0 || info.kind != REGULAR_FILE) {
@@ -352,7 +356,8 @@ fn source_identity(a: *Arena, path: *u8, site: *Token) -> SourceIdentity {
     if info.status == 0 && info.inode != 0 {
         id.device = info.device
         id.inode = info.inode
-    } else if HOST_TARGET == WASM32 {
+    }
+    if HOST_TARGET == WASM32 {
         let normalized = path_below(a, ".", ".", path)
         if normalized != null { id.key = normalized }
     }
@@ -364,10 +369,45 @@ fn same_source(left: SourceIdentity, right: SourceIdentity) -> bool {
         (left.inode != 0 && left.device == right.device && left.inode == right.inode)
 }
 
+// Resolve verification paths only when a package supplies source code.
+// A directory must match at a component boundary. A file also covers a
+// target-specific implementation chosen by the ordinary import resolver.
+fn verified_source(src: *Input, owner: *Package, id: SourceIdentity) -> bool {
+    if owner == null || owner.verified == null { return false }
+    var item = owner.verified
+    var name: *u8 = null
+    var required = false
+    while item != null {
+        if item.resolved == null {
+            let path = file_at(src.project.mem, owner.dir, item.path)
+            let kind = stat_kind(src.mem, path, true)
+            if kind == DIRECTORY {
+                item.directory = true
+                item.resolved = project_directory(src.project.mem, path)
+            } else if kind == REGULAR_FILE || (src.project.overlay != null && overlay_file(src.project, path) != null) {
+                if !has_suffix(path, ".jhp") { error(item.site, "verified() expects a Jihoop source file or directory") }
+                item.resolved = path
+            }
+            if item.resolved == null { report(item.site, "cannot resolve verified source path ", item.path) }
+        }
+        if item.directory {
+            if name == null { name = editor_host.canonical(src.mem, id.key) }
+            if has_prefix(name, item.resolved) && path_separator(name[length(item.resolved)]) { required = true }
+        } else {
+            let path = item.resolved
+            if same_source(id, source_identity(src.mem, path, null)) ||
+                same_source(id, source_identity(src.mem, select_source(src, path), null)) { required = true }
+        }
+        item = item.next
+    }
+    required
+}
+
 fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module, depth: i64) -> *Module {
     if depth > 48 { fatal("too many levels of source inclusion or import") }
     if src.project.watch != null { watch_file(src.project.watch, src.mem, path) }
     let id = project_identity(src.mem, src.project, path, site)
+    let required = verified_source(src, owner, id) || (depth == 0 && src.proof_required)
     var prior = src.sources
     while prior != null {
         if same_source(id, prior.identity) {
@@ -377,6 +417,10 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
             }
             if fragment == null && prior.scope.source != prior {
                 error(site, "cannot import a source fragment, import its module")
+            }
+            if required && !prior.scope.proof_required {
+                if prior.scope.reused != null { error(site, "inconsistent verification scope for the same source") }
+                prior.scope.proof_required = true
             }
             if fragment != null && prior.index != null { index_include(site, prior, fragment.source) }
             return prior.scope
@@ -398,10 +442,12 @@ fn load(src: *Input, owner: *Package, path: *u8, site: *Token, fragment: *Module
         s.next_part = m.parts
         m.parts = s
     }
+    if required { m.proof_required = true }
     s.scope = m
     var old: *Module = null
     if fragment == null { old = previous_module(src, s) }
-    if old != null && old.parts == null && same_imports(src, owner, old, depth) {
+    if old != null && old.parts == null && old.proof_required == m.proof_required &&
+        same_imports(src, owner, old, depth) {
         m.reused = old
         m.head = old.head
         m.imports = old.imports
@@ -483,13 +529,18 @@ fn scan_source(src: *Input, owner: *Package, s: *Source, site: *Token, fragment:
     }
 }
 
-fn input(a: *Arena, path: *u8, target: i64, project: *Project, prior: *Compiler) -> *Input {
+// Ordinary, mixed and incremental checks share the same source policy.
+// It must be active before deciding whether an old module can be reused.
+fn input(a: *Arena, opt: *Options, allow_headers: bool, standalone: bool) -> *Input {
     let src = alloc_one(Input, a)
+    src.proof_required = opt.proof_required
     src.mem = a
-    src.target = target
-    src.project = project
-    if prior != null && prior.target == target { src.previous = prior.src.modules }
-    src.root = load(src, project.root, path, null, null, 0)
+    src.target = opt.target
+    src.project = opt.project
+    src.allow_headers = allow_headers
+    let prior = opt.prior
+    if prior != null && prior.target == opt.target { src.previous = prior.src.modules }
+    if !standalone { src.root = load(src, opt.project.root, opt.path, null, null, 0) }
     return src
 }
 
@@ -515,6 +566,20 @@ fn scope_of(t: *Token) -> *Module {
 fn enclosing_module(m: *Module) -> *Module {
     if m.lexical != null { return m.lexical }
     m.outer
+}
+
+// A comptime expression has a fresh Core body. Its enclosing declaration
+// stays active through nested evaluations, including direct fn contracts.
+fn proof_scope(c: *Compiler, t: *Token) -> bool {
+    if c.active != null && c.active.contract_item != null { return true }
+    if t == null || t.src == null { return false }
+    // A local open can add a scope inside a proof-required namespace.
+    var m = scope_of(t)
+    while m != null {
+        if m.proof_required { return true }
+        m = enclosing_module(m)
+    }
+    false
 }
 
 // Lexical lookup can see the enclosing module. Member selection and
@@ -559,6 +624,9 @@ fn bind_name(c: *Compiler, m: *Module, name: *u8, site: *Token, g: *Global, alia
     }
     if b != null {
         if b.global != g || b.alias != alias {
+            // Builtins have no source span to print.
+            if site == null { fatal("duplicate builtin declaration") }
+            if b.site == null { report(site, "duplicate declaration of ", name) }
             error_prefix(site)
             put(2, "duplicate declaration of ")
             put(2, name)

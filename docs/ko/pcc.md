@@ -628,6 +628,7 @@ import std.verified.hashmap as map
 
 fn main() -> i64 {
     let mem = arena()
+    defer release(mem)
     var a: *set.Node = null
     var b: *set.Node = null
     var k = -100
@@ -647,7 +648,6 @@ fn main() -> i64 {
         if set.contains(a, k) != even || set.contains(b, k) != even { return 1 }
         k += 1
     }
-    release(mem)
 
     var m = zeroed(map.Map)
     if !map.put(&m, -1, 10) || !map.put(&m, 3, 20) { return 2 }

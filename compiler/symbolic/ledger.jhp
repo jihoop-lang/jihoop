@@ -1,18 +1,36 @@
 // Persistent certificates share their prefix across control-flow splits.
 // A resource is either produced, borrowed or consumed. The replay does
 // not inspect the symbolic executor's frame, node states or allocation map.
-const GRANT = 0
-const BORROW = 1
-const SPEND_TOKEN = 2
+const GRANT: i64 = '+'
+const BORROW: i64 = '?'
+const SPEND_TOKEN: i64 = '-'
+const OPEN_ARENA: i64 = 'A'
+const USE_ARENA: i64 = 'H'
+const GRANT_CHILD: i64 = 'N'
+const USE_CHILD: i64 = 'U'
+const SPEND_CHILD: i64 = 'X'
+const CLEAR_ARENA: i64 = 'R'
+const CLOSE_ARENA: i64 = 'D'
+const MOVE_CHILDREN: i64 = 'T'
 
 struct HeapEvent {
     op: i64
     token: i64
+    peer: i64
     prev: *HeapEvent
     count: i64
 }
 
 fn record_heap(v: *Prover, p: *IntPath, op: i64, token: i64) {
+    record_event(v, p, op, token, 0)
+}
+
+fn record_arena(v: *Prover, p: *IntPath, op: i64, slot: i64, peer: i64) {
+    let other = if peer == 0 { 0 } else { LIN_VARS + peer - v.heap_base }
+    record_event(v, p, op, LIN_VARS + slot - v.heap_base, other)
+}
+
+fn record_event(v: *Prover, p: *IntPath, op: i64, token: i64, peer: i64) {
     linear_step(v)
     if token <= 0 || token >= 64 { error(v.site, "invalid heap certificate token") }
     let event = alloc_one(HeapEvent, v.mem)
@@ -21,7 +39,83 @@ fn record_heap(v: *Prover, p: *IntPath, op: i64, token: i64) {
     if event.prev != null { event.count += event.prev.count }
     event.op = op
     event.token = token
+    event.peer = peer
     p.history = event
+}
+
+fn plain_heap_event(op: i64) -> bool { op == GRANT || op == BORROW || op == SPEND_TOKEN }
+
+// One row per granted child. A true column names its current owner.
+// The kernel reconstructs the relation from the trace alone.
+struct ArenaProof {
+    handles: [64]*Term
+    owners: [64]**Term
+    pending: i64
+}
+
+fn replay_owner(v: *Prover, state: *ArenaProof, event: *HeapEvent) -> *Term {
+    let op = event.op
+    let id = event.token
+    let peer = event.peer
+    let yes = v.bits[1]
+    let no = v.bits[0]
+    let paired = op == GRANT_CHILD || op == USE_CHILD || op == SPEND_CHILD || op == MOVE_CHILDREN
+    if peer < 0 || peer >= 64 || paired != (peer != 0) { error(v.site, "malformed arena certificate") }
+    // A batch of child spends must end in one reset or release of
+    // that owner. No other operation may observe a partial reset.
+    if state.pending != 0 && !(op == SPEND_CHILD && peer == state.pending) &&
+        !((op == CLEAR_ARENA || op == CLOSE_ARENA) && id == state.pending) {
+        error(v.site, "incomplete arena reset or release")
+    }
+    if plain_heap_event(op) {
+        if state.owners[id] != null { return no }
+        return bit_select(v, state.handles[id], no, yes)
+    }
+    if op == OPEN_ARENA {
+        state.handles[id] = yes
+        return yes
+    }
+    if op == USE_ARENA { return state.handles[id] }
+    if op == GRANT_CHILD {
+        let row = alloc_array(*Term, v.mem, 64)
+        var j = 0
+        while j < 64 { row[j] = no; j += 1 }
+        row[peer] = yes
+        state.owners[id] = row
+        return state.handles[peer]
+    }
+    if op == USE_CHILD || op == SPEND_CHILD {
+        let row = state.owners[id]
+        if row == null { return no }
+        let valid = bit_select(v, state.handles[peer], row[peer], no)
+        if op == SPEND_CHILD {
+            row[peer] = no
+            state.pending = peer
+        }
+        return valid
+    }
+    var valid = state.handles[id]
+    if op == MOVE_CHILDREN {
+        valid = bit_select(v, state.handles[peer], valid, no)
+        if id == peer { return valid }
+    } else if op == CLEAR_ARENA || op == CLOSE_ARENA {
+        state.pending = 0
+        if op == CLOSE_ARENA { state.handles[id] = no }
+    } else { error(v.site, "unknown arena certificate event") }
+    var j = 1
+    while j < 64 {
+        let row = state.owners[j]
+        if row != null {
+            if op == MOVE_CHILDREN {
+                row[id] = bit_select(v, row[peer], yes, row[id])
+                row[peer] = no
+            } else {
+                valid = bit_select(v, row[id], no, valid)
+            }
+        }
+        j += 1
+    }
+    valid
 }
 
 fn require_bit(v: *Prover, valid: *Term) {
@@ -35,11 +129,15 @@ fn replay_heap(v: *Prover, p: *IntPath) {
     let count = p.history.count
     if count < 1 || count > 100000 { error(v.site, "invalid heap certificate length") }
     let events = alloc_array(*HeapEvent, v.mem, count)
+    var ownership: *ArenaProof = null
     var event = p.history
     var n = count
     while event != null {
         if n <= 0 || event.count != n || event.token <= 0 || event.token >= 64 ||
-            event.op < GRANT || event.op > SPEND_TOKEN { error(v.site, "malformed heap certificate") }
+            (plain_heap_event(event.op) && event.peer != 0) {
+            error(v.site, "malformed heap certificate")
+        }
+        if !plain_heap_event(event.op) && ownership == null { ownership = alloc_one(ArenaProof, v.mem) }
         n -= 1
         events[n] = event
         event = event.prev
@@ -50,6 +148,7 @@ fn replay_heap(v: *Prover, p: *IntPath) {
     while n < 64 {
         live[n] = v.bits[0]
         fresh[n] = v.bits[1]
+        if ownership != null { ownership.handles[n] = v.bits[0] }
         n += 1
     }
     var valid = v.bits[1]
@@ -58,8 +157,11 @@ fn replay_heap(v: *Prover, p: *IntPath) {
         linear_step(v)
         event = events[n]
         let id = event.token
-        let produce = v.bits[(event.op == GRANT) as i64]
-        let keep = v.bits[(event.op == BORROW) as i64]
+        let op = event.op
+        let produce = v.bits[(op == GRANT || op == OPEN_ARENA || op == GRANT_CHILD) as i64]
+        let keep = v.bits[(op == BORROW || op == USE_CHILD || op == USE_ARENA ||
+                op == CLEAR_ARENA || op == MOVE_CHILDREN) as i64]
+        if ownership != null { valid = bit_select(v, replay_owner(v, ownership, event), valid, v.bits[0]) }
         // Grant requires a never-used identity. A borrow or a transfer
         // requires a live one, even when its concrete address was reused.
         let ok = bit_select(v, produce, fresh[id], live[id])
@@ -68,6 +170,7 @@ fn replay_heap(v: *Prover, p: *IntPath) {
         live[id] = bit_select(v, keep, live[id], produce)
         n += 1
     }
+    if ownership != null && ownership.pending != 0 { error(v.site, "incomplete arena reset or release") }
     n = 1
     while n < 64 {
         valid = bit_select(v, live[n], v.bits[0], valid)
@@ -92,8 +195,14 @@ fn export_heap(v: *Prover, events: **HeapEvent, count: i64) {
     var i = 0
     while i < count {
         let event = events[i]
-        append_string(b, if event.op == GRANT { " +" } else if event.op == BORROW { " ?" } else { " -" })
+        if !plain_heap_event(event.op) { b.data[opt.trace_version_offset] = '2' }
+        push(b, ' ')
+        push(b, event.op)
         append_int(b, event.token)
+        if event.peer != 0 {
+            push(b, '@')
+            append_int(b, event.peer)
+        }
         i += 1
     }
     append_string(b, "\n")

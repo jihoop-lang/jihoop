@@ -19,6 +19,7 @@
 | `out/jihoop search sum types` | 영문 문서에서 “sum types”가 든 페이지를 찾습니다. |
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
+| `out/jihoop check --verified examples/manual_memory.jhp` | 파일과 `include`로 합친 모든 함수의 [증명을 요구](safety.md)합니다. `build`, `run`, `emit-core`에도 적용할 수 있습니다. |
 | `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일을 검사합니다. |
 | `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
 | `out/jihoop check --faces examples/filling.jhp` | [큐비컬 면 조건](cubical.md#면-조건-살펴보기)을 표로 그려 충돌 위치를 표시합니다. |

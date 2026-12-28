@@ -143,10 +143,47 @@ fn main() -> i64 {
 | [locations](../lib/std/verified/locations.jhp) | [Cursor laws](structural.md) connect the scan to the stable permutation and both binary search bounds. |
 | [cell](../lib/std/verified/cell.jhp) | `exchange` swaps two disjoint writable cells and returns the new first value. |
 
-Ordinary callers must uphold preconditions. After a consuming update,
-use the returned root. Allocate nodes with the matching [standard heap](../lib/std/heap.jhp)
-operations. The [structural proof](structural.md) restrictions and
-assumptions on stack and memory still apply.
+### Node lifetimes in ordinary functions
+
+`cons` and `fork_tree` each allocate one [heap node](../lib/std/heap.jhp).
+Every returning path must release it or transfer ownership. A shallow
+`free_list_node` or `free_tree_node` leaves the children live. In this
+example, `reverse` preserves the identity of both nodes. Freeing the new
+head leaves the original head available through its old pointer.
+
+```jihoop check
+import std.heap { cons, free_list_node }
+import std.verified.list { reverse, drop_list }
+
+fn main() -> i64 {
+    let last = cons(7, null)
+    let first = cons(3, last)
+    let root = reverse(first)
+    let ok = root == last && root.next == first
+    free_list_node(root)
+    drop_list(first)
+    if ok { 0 } else { 1 }
+}
+```
+
+The compiler follows known child links, checks for cycles and shared
+descendants, and invalidates aliases on a recursive drop. A BST update
+can replace nodes, so use its returned root. The compiler can track
+constant keys in sorted order across updates. It checks a custom recursive
+predicate against each known payload or a matching postcondition.
+
+An ordinary helper can return a structure whose individual links are
+unknown to the caller. Use the returned root in this case and release it
+with `drop_tree` or `drop_list`. A shallow free requires a separately
+tracked node.
+
+This analysis covers local allocations and the links and effects visible
+at a call. It can reject code when it cannot recover a link or prove
+the key order. It does not infer an invariant for an unbounded loop
+that builds a graph. A caller outside the analyzed program must still
+supply live, disjoint inputs satisfying the declared predicates.
+The ordinary lifetime checks run at compile time and do not add paths
+to the standalone [structural proof](structural.md).
 
 ## Reconstruct verification conditions from Core
 
@@ -178,6 +215,12 @@ A `JVC 1` file starts with the Core snapshot through `end-core`. The
 checker symbolically executes every listed function. Calls normally
 target an earlier declaration. A function with a `decreases` line can
 also call itself after proving progress from its entry arguments.
+
+For a procedure such as `fn idle() {}` in a [verified module](modules.md),
+the function header records zero result slots. When the procedure has no
+buffer, a separate `unit` line must follow the header. This makes an omitted
+result detectable. Even an empty frame can use `return 0 0`, since returning
+`()` reads no slots.
 
 For [mutual recursion](../examples/verified_halves.jhp), `mutual 2`
 groups the next two functions. Forward calls must stay inside the group.
@@ -291,7 +334,7 @@ The export includes all verified functions in the compilation, including
 imports. It supports integer contracts with products, direct calls and ranked
 self-calls, fixed arrays with selection and permutation, and one raw
 buffer or multiple slices per function. Unsupported contracts, including finite enum models, ownership
-of individual cells and structural heap proofs,
+of individual cells, arena operations and structural heap proofs,
 stop the export. Use one output option per check. Incremental sessions and
 `-O3` are excluded. Limits include 128 functions, 8,192 instructions per
 function, 32 independent integers per path, 100,000 queries and 8 MiB per
@@ -310,6 +353,8 @@ out/jihoop check --proof out/collections.jpc examples/verified_library.jhp
 out/jproof out/collections.jpc
 out/jihoop check --heap-proof out/paths.jpc examples/verified_bst.jhp
 out/jproof out/paths.jpc
+out/jihoop check --proof out/arena.jpc examples/verified_arena.jhp
+out/jproof out/arena.jpc
 ```
 
 - `JSEP 1` stores the normalized proof, a `uses` sequence of zero-based
@@ -332,8 +377,21 @@ out/jproof out/paths.jpc
   before weighting the result by `w`. Both formats require nonempty
   cuts and permit at most 32 levels. Older readers reject new rows.
 
-For `JHEAP 1` and `JPROOF 1` the checker verifies the included obligations.
-It trusts path coverage, extraction and structural induction rules. Machine
+Bundles containing [local arenas](heap.md#local-arenas) use `JHEAP 2` or
+`JPROOF 2`. Within a path, `A1` opens handle 1 and `H1` checks that it
+is live. `N3@1` grants child 3 to
+that handle and `U3@1` checks its use. With both handles live, `T2@1`
+moves every child of 1 to 2. A subsequent use must say `U3@2`.
+`X3@2` spends that child. All child spends for one handle must be
+consecutive and immediately followed by its reset (`R2`) or release
+(`D2`). Replay checks that no live child of that handle remains.
+Reset keeps the handle live. Plain `?` and `-` cannot act on arena tokens.
+A verified `exchange` between a dynamic cell and an arena child records
+both uses, such as `?4` for the cell and `U3@2` for the child.
+
+For both versions the reader verifies the included obligations. It trusts
+the compiler's extraction of all paths from source and Core, its model of
+memory contents and the structural induction rules. Machine
 code correctness is outside the guarantee. To check correspondence with
 source, regenerate using the same compiler and target and compare the files.
 Certificates carry no signature.

@@ -1,0 +1,439 @@
+import "../../testing/fixtures.jhp" *
+import std.text { contains, replace }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", source], 1, exact(""), includes(message))
+}
+
+// A filled buffer and a fresh one after reset have distinct observable contents.
+pub fn test_generations(ctx: *Context) {
+    let source: str = "examples/verified_arena.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/arena.jpc")
+    expect_command(ctx, [ctx.compiler, "run", "-O3", source], 0, exact("[42, 0]\n"), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--proof", proof, source], 0, exact(""), exact(""))
+    expect(contains(read(ctx, proof), "JPROOF 2\n"))
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked heap paths: 1"), exact(""))
+}
+
+// Fresh handles and their cells are non-null in the inferred proof.
+pub fn test_nonnull(ctx: *Context) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/fresh.jpc")
+    expect_command(ctx, [ctx.compiler, "check", "--proof", proof, "-e",
+            `import std.arena { arena, alloc_one, release }
+fn read(x: i64) -> i64 {
+    let mem = arena()
+    if mem == null { return 0 }
+    let p = alloc_one(i64, mem)
+    *p = x
+    let answer = if null != p { p[0] } else { 0 }
+    release(mem)
+    answer
+}`], 0, exact(""), exact(""))
+    expect(contains(read(ctx, proof), " H"))
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked heap paths: 1"), exact(""))
+}
+
+// Read the latest matching write for equal indices, and zero elsewhere.
+pub fn test_index(ctx: *Context) {
+    let source: str = `import std.arena { arena, alloc_array, release }
+fn lookup(n: i64, i: i64, j: i64, x: i64) -> i64
+    requires 0 <= i < n <= 134217728 && 0 <= j < n
+    ensures i != j || result == x
+    ensures i == j || result == 0
+{
+    let mem = arena()
+    let a = alloc_array(i64, mem, n)
+    let saved = &a[i]
+    a[i] = 1
+    *saved = x
+    let answer = a[j]
+    release(mem)
+    answer
+}`
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", source],
+        0, exact(""), exact(""))
+}
+
+// Resetting one arena preserves the other and allows two disjoint cell arguments.
+pub fn test_disjoint(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena { arena, alloc_one, reset_arena, release }
+import std.verified.cell { exchange }
+verified fn keep(x: i64) -> i64 ensures result == x {
+    let first = arena()
+    let second = arena()
+    let p = alloc_one(i64, first)
+    let q = alloc_one(i64, second)
+    *p = x
+    exchange(p, q)
+    reset_arena(first)
+    let saved = *q
+    release(first)
+    release(second)
+    saved
+}`], 0, exact(""), exact(""))
+}
+
+// Transferred addresses keep their values and belong to the destination on just that path.
+pub fn test_absorb(ctx: *Context) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/move.jpc")
+    expect_command(ctx, [ctx.compiler, "check", "--heap-proof", proof, "-e",
+            `import std.arena { arena, alloc_one, absorb, release }
+fn keep(x: i64) -> i64 ensures result == x {
+    let src = arena()
+    let dst = arena()
+    let p = alloc_one(i64, src)
+    *p = x
+    absorb(src, src)
+    if x > 0 {
+        absorb(dst, src)
+        let fresh = alloc_one(i64, src)
+        let empty = *fresh
+        release(src)
+        let answer = *p + empty
+        release(dst)
+        return answer
+    }
+    release(dst)
+    let answer = *p
+    release(src)
+    answer
+}`], 0, exact(""), exact(""))
+    expect(contains(read(ctx, proof), "JHEAP 2\n"))
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked heap paths: 2"), exact(""))
+    reject(ctx, `import std.arena { arena, alloc_one, absorb, release }
+fn bad() -> i64 ensures true {
+    let src = arena()
+    let dst = arena()
+    let p = alloc_one(i64, src)
+    absorb(dst, src)
+    release(dst)
+    let n = *p
+    release(src)
+    n
+}`, "use of arena storage after reset or release")
+}
+
+fn reject_change(ctx: *Context, trace: str, before: str, after: str, message: str) {
+    let file = format(ctx.mem, f"{ctx.tmp}/modified.jpc")
+    replace_file(ctx, file, replace(ctx.mem, trace, before, after))
+    expect_command(ctx, [proof_checker(ctx), file], 1, exact(""), includes(message))
+}
+
+// A call borrows both the dynamic cell and the transferred arena child.
+// Replay catches a premature free or use of the old owner in the emitted trace.
+pub fn test_mixed_call(ctx: *Context) {
+    let source: str = `import std.arena { arena, alloc_one, absorb, release, reset_arena }
+import std.heap { new_cell, free_cell }
+import std.verified.cell { exchange }
+fn transfer(k: i64) -> i64 ensures result == k {
+    let src = arena()
+    let dst = arena()
+    let p = alloc_one(i64, src)
+    let q = new_cell(k)
+    absorb(dst, src)
+    release(src)
+    exchange(p, q)
+    free_cell(q)
+    let answer = *p
+    release(dst)
+    answer
+}`
+    let file = format(ctx.mem, f"{ctx.tmp}/mixed.jpc")
+    expect_command(ctx, [ctx.compiler, "check", "--heap-proof", file, "-e", source], 0, exact(""), exact(""))
+    expect_command(ctx, [proof_checker(ctx), file], 0, exact("checked heap paths: 1\n"), exact(""))
+    let trace = read(ctx, file)
+    reject_change(ctx, trace, "?35", "-35", "missing or retired heap token")
+    reject_change(ctx, trace, "U34@33", "U34@32", "missing or retired arena handle")
+    reject(ctx, replace(ctx.mem, source, "exchange(p, q)", "reset_arena(dst)\n    exchange(p, q)"),
+        "use of arena storage after reset or release")
+}
+
+// Check transfer, reset and release independently of the compiler's memory map.
+pub fn test_replay(ctx: *Context) {
+    let trace: str = `JHEAP 2
+path move 12 A1 A2 N3@1 T2@1 U3@2 X3@2 R2 N4@2 U4@2 D1 X4@2 D2
+end 1
+`
+    let file = format(ctx.mem, f"{ctx.tmp}/move.jpc")
+    write(ctx, file, trace)
+    expect_command(ctx, [proof_checker(ctx), file], 0, exact("checked heap paths: 1\n"), exact(""))
+    reject_change(ctx, trace, "T2@1", "T1@2", "wrong arena owner")
+    reject_change(ctx, trace, "U3@2", "U3@1", "wrong arena owner")
+    reject_change(ctx, trace, "U4@2", "U3@2", "retired arena child")
+    reject_change(ctx, trace, "X3@2", "U3@2", "arena still owns a live child")
+    reject_change(ctx, trace, "R2", "A5", "incomplete arena reset or release")
+    reject_change(ctx, trace, "X4@2", "-4", "missing or retired heap token")
+    reject_change(ctx, trace, "X4@2", "H1", "retired arena handle")
+    reject_change(ctx, trace, "JHEAP 2", "JHEAP 1", "unknown heap event")
+}
+
+// A buffer call updates just the borrowed range of the arena array.
+pub fn test_window(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena { arena, alloc_array, release }
+import std.verified.buffer { fill, reset }
+fn keep(n: i64, i: i64, x: i64) -> i64
+    requires 1 <= i < n <= 134217728
+    ensures result == x
+{
+    let mem = arena()
+    let a = alloc_array(i64, mem, n)
+    fill(a, n, x)
+    reset(&a[1], n - 1)
+    let saved = a[0] + a[i]
+    release(mem)
+    saved
+}`], 0, exact(""), exact(""))
+}
+
+// A quantified slice postcondition follows a shifted view back to the original array.
+pub fn test_slice(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "-e", `import std.arena { arena, alloc_array, release }
+fn set(a: [var]i64, x: i64)
+    ensures forall(i, 0, a.len, a[i] == x)
+{
+    for i in 0..a.len { a[i] = x }
+}
+fn write(n: i64, x: i64) -> i64
+    requires 3 <= n <= 134217728
+    ensures result == x
+{
+    let mem = arena()
+    let a = alloc_array(i64, mem, n)
+    let view = slice_from(a, n)
+    set(view[2..], x)
+    let answer = view[0] + a[n - 1]
+    release(mem)
+    answer
+}`], 0, exact(""), exact(""))
+}
+
+// Both halves of a swap use the same pre-call snapshot. Overlap is rejected.
+pub fn test_swap(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena { arena, alloc_array, release }
+import std.verified.slices { swap }
+fn flip(n: i64, i: i64, x: i64, y: i64) -> [2]i64
+    requires 0 <= i < n <= 67108864
+    ensures result == [y, x]
+{
+    let mem = arena()
+    let view = slice_from(alloc_array(i64, mem, n + n), n + n)
+    view[i] = x
+    view[n + i] = y
+    swap(view[..n], view[n..])
+    let answer = [view[i], view[n + i]]
+    release(mem)
+    answer
+}`], 0, exact(""), exact(""))
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+import std.verified.slices { swap }
+fn overlap() -> i64 ensures true {
+    let mem = arena()
+    let view = slice_from(alloc_array(i64, mem, 4), 4)
+    swap(view[..3], view[1..])
+    release(mem)
+    0
+}`, "call requires disjoint slices")
+}
+
+// Prove a quantified overflow guard before sharing a read-only input twice.
+pub fn test_guard(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena { arena, alloc_array, release }
+import std.verified.slices { add }
+fn twice(n: i64, i: i64, x: i64) -> i64
+    requires 0 <= i < n <= 134217728 && 0 <= x <= 100
+    ensures result == x + x
+{
+    let src = arena()
+    let dst = arena()
+    let input = slice_from(alloc_array(i64, src, n), n)
+    let output = slice_from(alloc_array(i64, dst, n), n)
+    input[i] = x
+    add(output, input, input)
+    release(src)
+    let answer = output[i]
+    release(dst)
+    answer
+}`], 0, exact(""), exact(""))
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+import std.verified.slices { add }
+fn overflow(x: i64) -> i64 ensures true {
+    let mem = arena()
+    let a = slice_from(alloc_array(i64, mem, 2), 2)
+    let b = slice_from(alloc_array(i64, mem, 2), 2)
+    a[0] = x
+    add(b, a, a)
+    release(mem)
+    0
+}`, "could not prove precondition of add")
+}
+
+// Constructing a slice must be valid even if only its length is read.
+pub fn test_extent(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+fn bad() -> i64 ensures true {
+    let mem = arena()
+    let a = alloc_array(i64, mem, 4)
+    let view = slice_from(&a[1], 4)
+    release(mem)
+    view.len
+}`, "slice may exceed arena allocation")
+}
+
+// Counter induction checks every write and forgets values a loop could change.
+pub fn test_loop(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import std.arena { arena, alloc_array, release }
+fn write(n: i64) -> i64 requires 1 <= n <= 134217728 ensures result == n {
+    let mem = arena()
+    let a = alloc_array(i64, mem, n)
+    for i in 0..n { a[i] = i }
+    let alias = &a[0]
+    let delta = a[0] - *alias
+    release(mem)
+    n + delta
+}`], 0, exact(""), exact(""))
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+import std.verified.buffer { fill }
+fn stale(n: i64) -> i64 requires 0 < n <= 134217728 ensures result == 0 {
+    let mem = arena()
+    let a = alloc_array(i64, mem, n)
+    for i in 0..n { fill(a, n, 7) }
+    let x = a[0]
+    release(mem)
+    x
+}`, "could not prove integer postcondition")
+}
+
+// A reset on just one branch invalidates saved addresses on that branch.
+pub fn test_stale(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, alloc_array, reset_arena, release }
+fn stale(x: i64) -> i64 ensures true {
+    let mem = arena()
+    let a = alloc_array(i64, mem, 4)
+    let alias = &a[1]
+    if x == 0 { reset_arena(mem) }
+    let fresh = alloc_array(i64, mem, 4)
+    fresh[1] = x
+    let saved = *alias
+    release(mem)
+    saved
+}`, "use of arena storage after reset or release")
+}
+
+// Release is required even when a branch reset the arena first.
+pub fn test_return(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, reset_arena, release }
+fn leak(x: i64) -> i64 ensures result == x {
+    let mem = arena()
+    if x == 0 { reset_arena(mem); return 0 }
+    release(mem)
+    x
+}`, "arena still live at return")
+}
+
+// A released handle cannot be reused through another name.
+pub fn test_release(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, release }
+fn bad() -> i64 ensures true {
+    let mem = arena()
+    let alias = mem
+    release(mem)
+    release(alias)
+    0
+}`, "use of released arena")
+}
+
+// An allocation from an arena cannot be freed individually.
+pub fn test_allocator(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, alloc_one, release }
+import std.heap { free_cell }
+fn wrong() -> i64 ensures true {
+    let mem = arena()
+    free_cell(alloc_one(i64, mem))
+    release(mem)
+    0
+}`, "free requires a dynamic cell")
+}
+
+// The allocator's count limit applies even when the result is never accessed.
+pub fn test_size(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+fn oversized(n: i64) -> i64 requires n >= 0 ensures true {
+    let mem = arena()
+    let data = alloc_array(i64, mem, n)
+    release(mem)
+    0
+}`, "arena allocation may exceed 1 GiB")
+}
+
+// Bounds follow the allocation, including an interior pointer passed to a callee.
+pub fn test_bounds(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+fn write(n: i64) -> i64 requires 0 <= n <= 134217728 ensures true {
+    let mem = arena()
+    let a = alloc_array(i64, mem, n)
+    for i in 0..=n { a[i] = i }
+    release(mem)
+    n
+}`, "arena index may exceed bounds")
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+import std.verified.buffer { fill }
+fn bad() -> i64 ensures true {
+    let mem = arena()
+    let a = alloc_array(i64, mem, 2)
+    fill(&a[1], 2, 9)
+    release(mem)
+    0
+}`, "callee buffer may exceed arena allocation")
+}
+
+// A zero-length allocation grants no scalar read permission.
+pub fn test_empty(ctx: *Context) {
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+fn bad() -> i64 ensures true {
+    let mem = arena()
+    let p = alloc_array(i64, mem, 0)
+    let n = *p
+    release(mem)
+    n
+}`, "cannot dereference a possibly empty arena allocation")
+    reject(ctx, `import std.arena { arena, alloc_array, release }
+fn bad() -> i64 ensures true {
+    let mem = arena()
+    let a = alloc_array(i64, mem, 4)
+    let view = slice_from(a, 4)
+    let p = view[4..].data
+    let n = *p
+    release(mem)
+    n
+}`, "cannot dereference a possibly empty arena allocation")
+}
+
+// A relative path to the installed runtime has the same identity as a package import.
+pub fn test_relative(ctx: *Context) {
+    set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.root}/lib"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", `import "./lib/std/arena.jhp" { arena as create, alloc_one, release }
+import "./lib/std/heap.jhp" { new_cell, free_cell }
+fn copy(x: i64) -> i64 ensures result == x {
+    let mem = create()
+    let p = alloc_one(i64, mem)
+    *p = x
+    let q = new_cell(*p)
+    release(mem)
+    let saved = *q
+    free_cell(q)
+    saved
+}`], 0, exact(""), exact(""))
+}
+
+// A local declaration with the right name cannot act as the runtime.
+pub fn test_origin(ctx: *Context) {
+    reject(ctx, `import std.arena { Arena, arena as create, release }
+fn alloc_one(a: *Arena) -> *i64 { null }
+fn bad() -> i64 ensures true {
+    let mem = create()
+    let p = alloc_one(mem)
+    let n = *p
+    release(mem)
+    n
+}`, "unsupported operation in verified i64 function")
+}

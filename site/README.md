@@ -46,7 +46,11 @@ the native tests for bilingual links and installation before
 publishing on `main`. Keep asset and worker URLs relative for the `/jihoop/`
 prefix.
 
-The [builder](builder/) pins a commit of Folio. To try a sibling
+The [builder](builder/) pins a commit of Folio. That version can return
+from its CLI before releasing its arena. The site job applies a
+[cleanup patch](builder/folio-release.patch) to a private source copy.
+Remove the patch and the copy step when the lock includes this fix.
+`FOLIO_DIR` uses the supplied checkout directly. To try a sibling
 checkout, run `FOLIO_DIR=../folio out/jihoop ci playground`. After publishing
 Folio, run the following commands and commit the updated
 [lock file](builder/jihoop.lock) with the site changes.

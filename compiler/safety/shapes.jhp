@@ -1,0 +1,491 @@
+// A constructor grants one node. The ordinary store map holds its payload
+// and child links. Following those links recovers the footprint required
+// by a recursive contract without merging the identities of its nodes.
+struct LifeShape {
+    root: *LifeWord
+    value: *LifeWord
+    left: *LifeWord
+    right: *LifeWord
+    next: *LifeShape
+}
+
+// A BST contract promises an inorder sequence of keys, not a particular
+// choice of root. Keep literal sequences to decide emptiness after erase
+// and separation of key ranges at join_ordered.
+struct LifeKey { key: i64, next: *LifeKey }
+struct LifeOrder { first: *LifeKey, last: *LifeKey, unknown: bool }
+
+fn life_same_keys(a: *LifeKey, b: *LifeKey) -> bool {
+    var x = a
+    var y = b
+    while x != y {
+        if x == null || y == null || x.key != y.key { return false }
+        x = x.next
+        y = y.next
+    }
+    true
+}
+
+// Unlike the shallow std.heap primitives these effects cover an entire
+// input structure. Replay them at the ordinary caller with its own links.
+const RELEASE_LIST = 16
+const RELEASE_TREE = 17
+const OBSERVE_NODE = 18
+
+fn life_node(v: *LifeWord) -> bool {
+    v != null && v.kind >= LIFE_LIST && v.kind <= LIFE_FOLDED_TREE
+}
+
+fn life_list(v: *LifeWord) -> bool {
+    v != null && (v.kind == LIFE_LIST || v.kind == LIFE_FOLDED_LIST)
+}
+
+fn life_empty(v: *LifeWord) -> bool { life_constant(v) && v.offset == 0 }
+
+fn life_folded(v: *LifeWord) -> bool {
+    v != null && (v.kind == LIFE_FOLDED_LIST || v.kind == LIFE_FOLDED_TREE)
+}
+
+fn life_node_base(site: *Token, root: *LifeWord, list: bool) {
+    life_use(site, root)
+    if root == null || root.indirect || root.dynamic || root.offset != 0 ||
+        (root.kind != LIFE_INPUT && (!life_node(root) || life_list(root) != list)) {
+        error(site, "expected the base of a live heap node of the matching kind")
+    }
+}
+
+// Children precede their parent in the result. Collect both roots of a
+// separating conjunction into the same set so sharing at any depth fails.
+fn life_collect(s: *LifeScan, site: *Token, root: *LifeWord, list: bool, seen: *LifeShape,
+    depth: i64) -> *LifeShape {
+    if life_empty(root) { return seen }
+    if depth > 512 { error(site, "heap structure too deep for a local proof") }
+    life_node_base(site, root, list)
+    var prev = seen
+    while prev != null {
+        s.budget -= 1
+        if s.budget < 0 { error(site, "heap structure exceeds the local proof budget") }
+        if prev.root.owner == root.owner {
+            error(site, "heap structure must be acyclic with disjoint children and roots")
+        }
+        prev = prev.next
+    }
+    let node = alloc_one(LifeShape, s.mem)
+    node.root = root
+    node.next = seen
+    if root.kind == LIFE_INPUT { return node }
+    node.value = life_load_word(s, root, 0)
+    if life_folded(root) { return node }
+    node.left = life_load_word(s, root, 8)
+    let chain = life_collect(s, site, node.left, list, node, depth + 1)
+    if list { return chain }
+    node.right = life_load_word(s, root, 8 + s.compiler.pointer_bytes)
+    life_collect(s, site, node.right, false, chain, depth + 1)
+}
+
+fn life_construct(s: *LifeScan, i: *Ins, ty: *Ty, list: bool, value: *LifeWord, left: *LifeWord, right: *LifeWord) {
+    let children = life_collect(s, i.token, left, list, null, 0)
+    if !list { life_collect(s, i.token, right, false, children, 0) }
+    let ptr = life_grant(s, i, if list { LIFE_LIST } else { LIFE_TREE }, i.dst)
+    ptr.extent = ty.base.size
+    life_store_pointer(s, ptr, 0, value)
+    life_store_pointer(s, ptr, 8, left)
+    if !list { life_store_pointer(s, ptr, 8 + s.compiler.pointer_bytes, right) }
+    s.state.words[i.dst] = ptr
+}
+
+fn life_release_nodes(s: *LifeScan, site: *Token, nodes: *LifeShape, list: bool) {
+    var node = nodes
+    while node != null {
+        life_end(s, site, if list { RELEASE_LIST } else { RELEASE_TREE }, node.root, null)
+        node = node.next
+    }
+}
+
+// A list contract preserves the sequence of actual node identities. When
+// all links of the prefix are known, replay the rewiring on this path.
+fn life_rewire(s: *LifeScan, i: *Ins, first: *LifeWord, tail: *LifeWord) -> bool {
+    var ptr = first
+    while !life_empty(ptr) {
+        if ptr.kind != LIFE_LIST { return false }
+        ptr = life_load_word(s, ptr, 8)
+    }
+    ptr = first
+    var result = tail
+    while !life_empty(ptr) {
+        let next = life_load_word(s, ptr, 8)
+        life_store_pointer(s, ptr, 8, result)
+        result = ptr
+        ptr = next
+    }
+    s.state.words[i.dst] = result
+    true
+}
+
+// A folded result owns the entire structure. An empty result has no
+// resource to release. Keep both paths when the contract permits either.
+fn life_fold(s: *LifeScan, i: *Ins, ty: *Ty, list: bool, nullable: bool) -> *LifeWord {
+    if nullable {
+        s.state.words[i.dst] = life_number(s, 0)
+        life_follow(s, i.next)
+    }
+    let root = life_grant(s, i, if list { LIFE_FOLDED_LIST } else { LIFE_FOLDED_TREE }, i.dst)
+    root.extent = ty.base.size
+    s.state.words[i.dst] = root
+    root
+}
+
+fn life_key_append(s: *LifeScan, site: *Token, order: *LifeOrder, key: i64) {
+    if order.unknown || (order.last != null && key <= order.last.key) {
+        error(site, "could not establish strict BST key order")
+    }
+    let item = alloc_one(LifeKey, s.graph)
+    item.key = key
+    if order.last == null { order.first = item }
+    else { order.last.next = item }
+    order.last = item
+}
+
+fn life_order(s: *LifeScan, site: *Token, root: *LifeWord, order: *LifeOrder) {
+    if life_empty(root) { return }
+    let value = life_load_word(s, root, 0)
+    if root.kind == LIFE_TREE {
+        life_order(s, site, life_load_word(s, root, 8), order)
+    } else if life_folded(root) {
+        if value != null { error(site, "cannot assume BST order after changing a folded tree") }
+        var key = root.keys
+        while key != null {
+            life_key_append(s, site, order, key.key)
+            key = key.next
+        }
+        if root.keys != null { return }
+    }
+    if root.kind == LIFE_TREE && life_constant(value) {
+        life_key_append(s, site, order, value.offset)
+    } else {
+        if order.unknown || order.last != null { error(site, "could not establish strict BST key order") }
+        order.unknown = true
+    }
+    if root.kind == LIFE_TREE { life_order(s, site, life_load_word(s, root, 8 + s.compiler.pointer_bytes), order) }
+}
+
+fn life_edit_keys(s: *LifeScan, order: *LifeOrder, op: i64, key: *LifeWord) {
+    if op == JOIN_BST || order.unknown { return }
+    if !life_constant(key) { order.unknown = true; return }
+    var link = &order.first
+    while *link != null && (*link).key < key.offset { link = &(*link).next }
+    if *link != null && (*link).key == key.offset {
+        if op == DELETE_BST { *link = (*link).next }
+    } else if op == INSERT_BST {
+        let node = alloc_one(LifeKey, s.graph)
+        node.key = key.offset
+        node.next = *link
+        *link = node
+    }
+}
+
+// Retain the order of writes and calls on a parameter. In particular,
+// validation must see links established before a call to a recursive drop.
+fn life_shape_effect(s: *LifeScan, first: *LifeWord) -> *LifeEffect {
+    let effect = alloc_one(LifeEffect, s.mem)
+    effect.input = first.owner
+    effect.origin = first.origin
+    effect.target = -1
+    effect.next = s.state.effects
+    // Replaying a growing sequence at each loop edge must fit the same
+    // work budget as the rest of the path.
+    if effect.next != null { effect.shape_steps = effect.next.shape_steps + 1 }
+    s.budget -= effect.shape_steps
+    s.state.effects = effect
+    effect
+}
+
+// A shallow free may have expired a child while its parent remains live.
+// Replay even a scalar read through that child in statement order.
+fn life_observe_node(s: *LifeScan, ptr: *LifeWord) {
+    if ptr == null || !ptr.shape_input { return }
+    let prev = s.state.effects
+    if prev != null && prev.operation == OBSERVE_NODE && prev.input == ptr.owner { return }
+    life_shape_effect(s, ptr).operation = OBSERVE_NODE
+}
+
+fn life_shape_check(s: *LifeScan, first: *LifeWord, law: *IntContract, second: *LifeWord) {
+    let target = if second != null { second.owner } else { -1 }
+    let prev = s.state.effects
+    if prev != null && prev.shape == law && prev.input == first.owner && prev.target == target &&
+        (law.incoming == null || same_guard(law.incoming, law.outgoing)) { return }
+    let effect = life_shape_effect(s, first)
+    effect.shape = law
+    effect.target = target
+    if second != null { effect.destination = second.origin }
+}
+
+fn life_payload_guard(s: *LifeScan, site: *Token, guard: *IntExpr, key: i64) {
+    var q = zeroed(Logic)
+    q.compiler = s.compiler
+    q.k = s.compiler.kernel
+    if q.k == null { q.k = checking_scope(s.compiler, site).k }
+    let work = begin_work(q.k, site, "precondition")
+    var word = word_literal(q.k, key)
+    if !closed_predicate(&q, &word, guard) { error(site, "node payload violates the recursive predicate") }
+    end_work(q.k, work)
+}
+
+fn life_check_predicate(s: *LifeScan, site: *Token, node: *LifeShape, guard: *IntExpr) {
+    if guard == null || (node.value != null && same_guard(node.value.predicate, guard)) { return }
+    if life_constant(node.value) { life_payload_guard(s, site, guard, node.value.offset); return }
+    if node.value != null || node.root.keys == null {
+        error(site, "could not prove the recursive predicate for every heap node")
+    }
+    var key = node.root.keys
+    while key != null {
+        life_payload_guard(s, site, guard, key.key)
+        key = key.next
+    }
+}
+
+fn life_inspect(s: *LifeScan, site: *Token, law: *IntContract, first: *LifeWord, other: *LifeWord,
+    order: *LifeOrder) -> *LifeShape {
+    let op = law.transform
+    let list = law.shape == LIST || (op != 0 && op <= POP_LIST)
+    var nodes = life_collect(s, site, first, list, null, 0)
+    if op == REV_ACC || op == JOIN_BST {
+        nodes = life_collect(s, site, other, list, nodes, 0)
+    }
+    if op >= JOIN_BST {
+        if first.kind == LIFE_INPUT && (op != JOIN_BST || life_empty(other) || other.kind == LIFE_INPUT) {
+            let second = if op == JOIN_BST && !life_empty(other) { other } else { null }
+            life_shape_check(s, first, law, second)
+            order.unknown = true
+        } else {
+            life_order(s, site, first, order)
+            if op == JOIN_BST {
+                life_order(s, site, other, order)
+                if other.kind == LIFE_INPUT { life_shape_check(s, other, law, null) }
+            }
+        }
+    } else if (law.shape != 0 && (!law.consume || law.incoming != null)) || op == PUSH_LIST {
+        // Shape-preserving contracts leave the edges alone, but may
+        // change every payload, including those visible through aliases.
+        var node = nodes
+        while node != null {
+            if node.root.kind == LIFE_INPUT { life_shape_check(s, node.root, law, null) }
+            else if op != PUSH_LIST {
+                life_check_predicate(s, site, node, law.incoming)
+                if !law.consume {
+                    var value = if law.zeros { life_number(s, 0) } else { null }
+                    if law.outgoing != null {
+                        value = life_word(s, LIFE_PAYLOAD, 0)
+                        value.predicate = law.outgoing
+                    }
+                    if life_folded(node.root) && value != null {
+                        // Only a recursive postcondition constrains every
+                        // payload of a folded result.
+                        life_store_pointer(s, node.root, 0, value)
+                    } else { life_node_store(s, site, node.root, 0, value) }
+                }
+            }
+            node = node.next
+        }
+    }
+    nodes
+}
+
+fn life_structure(s: *LifeScan, i: *Ins, f: *Function, base: i64) {
+    let law = f.contract_item.contract.integer
+    let op = law.transform
+    let first = s.state.words[base]
+    let other = if law.width == 2 { s.state.words[base + 1] } else { life_number(s, 0) }
+    var order = zeroed(LifeOrder)
+    let nodes = life_inspect(s, i.token, law, first, other, &order)
+    if law.shape != 0 {
+        if law.consume { life_release_nodes(s, i.token, nodes, law.shape == LIST) }
+        return
+    }
+    if op == PUSH_LIST {
+        life_construct(s, i, f.result, true, other, first, null)
+        return
+    }
+    if op <= POP_LIST {
+        if op == POP_LIST {
+            if life_empty(first) { s.state.words[i.dst] = first; return }
+            if first.kind == LIFE_LIST {
+                let tail = life_load_word(s, first, 8)
+                life_end(s, i.token, DROP_LIST, first, null)
+                s.state.words[i.dst] = tail
+                return
+            }
+        } else if life_rewire(s, i, first, other) { return }
+        life_release_nodes(s, i.token, nodes, true)
+        life_fold(s, i, f.result, true, op == POP_LIST || first.kind == LIFE_INPUT)
+        return
+    }
+    if op == LOOKUP_BST { return }
+    if nodes == null && op == INSERT_BST {
+        life_construct(s, i, f.result, false, other, first, first)
+        return
+    }
+    if nodes == null && op != INSERT_BST { s.state.words[i.dst] = first; return }
+    life_edit_keys(s, &order, op, other)
+    life_release_nodes(s, i.token, nodes, false)
+    if !order.unknown {
+        if order.first == null { s.state.words[i.dst] = life_number(s, 0); return }
+        if order.first.next == null {
+            let empty = life_number(s, 0)
+            life_construct(s, i, f.result, false, life_number(s, order.first.key), empty, empty)
+            return
+        }
+    }
+    let root = life_fold(s, i, f.result, false, order.unknown && op != INSERT_BST)
+    if !order.unknown { root.keys = order.first }
+}
+
+fn life_node_store(s: *LifeScan, site: *Token, ptr: *LifeWord, offset: i64, value: *LifeWord) {
+    if ptr.dynamic { error(site, "cannot track a dynamic heap node field") }
+    if ptr.shape_input && (value == null || value.kind == LIFE_INPUT || value.kind == LIFE_PAYLOAD ||
+        life_constant(value)) {
+        let prev = s.state.effects
+        if prev == null || prev.input != ptr.owner || prev.field == null || prev.field.offset != offset ||
+            !life_compatible(prev.field.value, value) || (prev.field.value == null) != (value == null) ||
+            (value != null && (prev.field.value.kind != value.kind || prev.field.value.offset != value.offset)) {
+            let effect = life_shape_effect(s, ptr)
+            effect.field = alloc_one(LifeStore, s.graph)
+            effect.field.offset = offset
+            effect.field.value = life_saved_word(s, value)
+        }
+    }
+    if life_folded(ptr) {
+        if offset >= 8 { error(site, "cannot replace a child of a folded heap structure") }
+        // The old strict ordering is no longer available after a write.
+        life_store_pointer(s, ptr, 0, life_word(s, LIFE_PAYLOAD, 0))
+    } else {
+        life_store_pointer(s, ptr, offset, value)
+    }
+}
+
+fn life_apply_shape_effect(s: *LifeScan, i: *Ins, base: i64, effect: *LifeEffect, input: *LifeWord) {
+    if effect.field != null {
+        let delta = effect.field.offset
+        life_require(s, i, input, delta + s.compiler.pointer_bytes)
+        if !life_address(input) { return }
+        var value = effect.field.value
+        if value != null && value.kind == LIFE_INPUT { value = life_actual(s, base, value.owner, value.origin) }
+        life_use(i.token, value)
+        let offset = input.offset + delta
+        if life_node(input) || input.shape_input {
+            life_node_store(s, i.token, input, offset, value)
+        } else if !input.dynamic {
+            // A plain field setter also accepts stack and arena records.
+            let slot = life_stack_slot(s, input, offset)
+            if slot >= 0 { s.state.words[slot] = value }
+            else { life_store_pointer(s, input, offset, value) }
+        }
+    } else {
+        var order = zeroed(LifeOrder)
+        let other = if effect.target == -1 { life_number(s, 0) }
+        else { life_actual(s, base, effect.target, effect.destination) }
+        life_inspect(s, i.token, effect.shape, input, other, &order);
+    }
+}
+
+// Copy an outgoing graph before the function's scratch arena is reset.
+// Each fresh node travels with the root, while input tails remain references
+// to the caller. The same identity may appear in several return fields.
+fn life_saved_word(s: *LifeScan, word: *LifeWord) -> *LifeWord {
+    if word == null { return null }
+    let saved = alloc_one(LifeWord, s.graph)
+    *saved = *word
+    saved
+}
+
+fn life_export_nodes(s: *LifeScan, site: *Token, root: *LifeWord) -> *LifeShape {
+    var node = life_collect(s, site, root, life_list(root), null, 0)
+    var first: *LifeShape = null
+    var link = &first
+    while node != null {
+        if life_node(node.root) {
+            let saved = alloc_one(LifeShape, s.graph)
+            saved.root = life_saved_word(s, node.root)
+            saved.value = life_saved_word(s, node.value)
+            saved.left = life_saved_word(s, node.left)
+            saved.right = life_saved_word(s, node.right)
+            life_spend(s, node.root.owner)
+            *link = saved
+            link = &saved.next
+        }
+        node = node.next
+    }
+    first
+}
+
+struct LifeNodeMap { old: i64, ptr: *LifeWord, next: *LifeNodeMap }
+
+fn life_resolve_node(s: *LifeScan, base: i64, old: *LifeWord, map: *LifeNodeMap) -> *LifeWord {
+    if old == null || life_empty(old) { return old }
+    if old.kind == LIFE_INPUT { return life_actual(s, base, old.owner, old.origin) }
+    var entry = map
+    while entry != null {
+        if entry.old == old.owner { return entry.ptr }
+        entry = entry.next
+    }
+    null
+}
+
+fn life_import_nodes(s: *LifeScan, i: *Ins, base: i64, out: *LifeOutput, map: **LifeNodeMap,
+    ordinal: *i64) -> *LifeWord {
+    var node = out.nodes
+    while node != null {
+        if life_resolve_node(s, base, node.root, *map) == null {
+            s.budget -= *ordinal + 1
+            if s.budget < 0 { error(i.token, "heap structure exceeds the local proof budget") }
+            // A helper can return more nodes than the caller has slots.
+            // Give each node a row beyond the frame and output parameters,
+            // with one column for every call site.
+            let id = (s.body.last.position + 2) * (s.width + *ordinal) + i.position
+            *ordinal += 1
+            let p = life_grant(s, i, node.root.kind, id)
+            p.extent = node.root.extent
+            p.keys = node.root.keys
+            life_store_pointer(s, p, 0, node.value)
+            if !life_folded(p) {
+                life_store_pointer(s, p, 8, life_resolve_node(s, base, node.left, *map))
+                if !life_list(p) {
+                    let right = life_resolve_node(s, base, node.right, *map)
+                    life_store_pointer(s, p, 8 + s.compiler.pointer_bytes, right)
+                }
+            }
+            let entry = alloc_one(LifeNodeMap, s.mem)
+            entry.old = node.root.owner
+            entry.ptr = p
+            entry.next = *map
+            *map = entry
+        }
+        node = node.next
+    }
+    let root = life_resolve_node(s, base, &out.value, *map)
+    life_collect(s, i.token, root, life_list(root), null, 0)
+    root
+}
+
+fn life_node_result(c: *Compiler, ty: *Ty) -> bool {
+    ty.kind == TY_PTR && ty.base.kind == TY_RECORD && ty.base.symbol != null &&
+        (spelled(ty.base.symbol.token, "TreeNode") || spelled(ty.base.symbol.token, "ListNode")) &&
+        heap_runtime(c, ty.base.symbol.token)
+}
+
+// An ordinary helper receiving &node.value can change the integer through
+// that address without ever mentioning a node in its own signature.
+fn life_expose_nodes(s: *LifeScan, site: *Token, f: *Function, base: i64) {
+    var p = f.args
+    var slot = base
+    while p != null {
+        if (p.ty.kind == TY_PTR || slice_kind(p.ty)) && p.ty.base == s.compiler.int_ty {
+            let ptr = s.state.words[slot]
+            if life_node(ptr) || (ptr != null && ptr.shape_input) {
+                life_node_store(s, site, ptr, ptr.offset, null)
+            }
+        }
+        slot += words(p.ty)
+        p = p.next
+    }
+}

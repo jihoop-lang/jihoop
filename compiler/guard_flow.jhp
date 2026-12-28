@@ -1,0 +1,656 @@
+// The caller may contain arbitrary ordinary code. An unknown word always
+// ranges over the whole machine domain. Keep only the values that feed a
+// guarded argument or a branch and forget exposed storage across effects.
+struct GuardFlow {
+    exec: *Execution
+    last: *Ins
+    needed: *bool
+    addressable: *bool
+    addressed: bool
+    memory: bool
+    orders: *GuardEvidence
+    loads: *GuardEvidence
+}
+
+// Slots appended to each path retain an address and the value observed
+// there, or the base, length and result of an order check.
+struct GuardEvidence {
+    site: *Ins
+    slot: i64
+    next: *GuardEvidence
+}
+
+fn forget_observations(g: *GuardFlow, p: *IntPath) {
+    var item = g.orders
+    while item != null {
+        p.frame[item.slot] = null
+        item = item.next
+    }
+    item = g.loads
+    while item != null {
+        p.frame[item.slot] = null
+        item = item.next
+    }
+}
+
+fn guard_value(e: *Execution, p: *IntPath, slot: i64) -> *Linear {
+    if p.frame[slot] == null { fresh_integer(e, p, slot) }
+    p.frame[slot]
+}
+
+fn guard_writes(i: *Ins, first: *i64) -> i64 {
+    *first = i.dst
+    if i.kind == OP_EXTRACT { return (i.y + 7) / 8 }
+    if i.kind != OP_INSERT { return written(i) }
+    if i.dynamic != null {
+        *first = i.dynamic.start
+        return i.dynamic.span
+    }
+    *first = i.x / 8
+    (i.x % 8 + i.y + 7) / 8
+}
+
+fn guard_effect(g: *GuardFlow, i: *Ins) -> bool {
+    if never_returns(i) { return false }
+    if i.kind == OP_CALL && i.func.contract_item != null {
+        let law = i.func.contract_item.contract.integer
+        if law == null { return false }
+        if law.shape != 0 || law.transform != 0 { return true }
+        var r = law.resources
+        while r != null {
+            if r.writable { return true }
+            r = r.next
+        }
+        return false
+    }
+    if g.memory && i.kind == OP_CALL && decides_order(g.exec.prover.q.compiler, i.func) { return false }
+    i.kind == OP_STORE || i.kind == OP_CALL || i.kind == OP_INVOKE ||
+        i.kind == OP_ASM || i.kind == OP_HOST
+}
+
+fn forget_exposed(g: *GuardFlow, p: *IntPath) {
+    forget_observations(g, p)
+    if !g.addressed { return }
+    var slot = 0
+    while slot < g.exec.slots {
+        if g.addressable[slot] { p.frame[slot] = null }
+        slot += 1
+    }
+}
+
+fn guard_interest(g: *GuardFlow, i: *Ins) -> bool {
+    var first = 0
+    let n = guard_writes(i, &first)
+    var j = 0
+    while j < n {
+        if g.needed[first + j] { return true }
+        j += 1
+    }
+    false
+}
+
+fn guard_alloc_slice(c: *Compiler, f: *Function) -> bool {
+    f.result.kind == TY_WRITABLE_SLICE && arena_operation(c, f) == ARENA_ARRAY
+}
+
+fn guard_inputs(g: *GuardFlow) -> *Ins {
+    let e = g.exec
+    let a = e.prover.mem
+    var scan = e.body.first
+    while scan != null {
+        if scan.kind == OP_CALL && symbolic_function(scan.func) && guarded_call(scan.func) &&
+            scan.func.contract_item.contract.integer.resources != null { g.memory = true }
+        if scan.kind == OP_LOAD && scan.memory == e.prover.q.compiler.int_ty && scan.y == 8 {
+            let item = alloc_one(GuardEvidence, a)
+            item.site = scan
+            item.slot = e.slots
+            item.next = g.loads
+            g.loads = item
+            e.slots += 2
+        }
+        scan = scan.next
+    }
+    if g.memory {
+        scan = e.body.first
+        while scan != null {
+            if guard_order_call(e.prover.q.compiler, scan) {
+                let item = alloc_one(GuardEvidence, a)
+                item.site = scan
+                item.slot = e.slots
+                item.next = g.orders
+                g.orders = item
+                e.slots += 3
+            }
+            scan = scan.next
+        }
+    }
+    g.needed = alloc_array(bool, a, e.slots)
+    g.addressable = alloc_array(bool, a, e.slots)
+    var count = 0
+    var i = e.body.first
+    while i != null {
+        count += 1
+        i.position = count
+        if i.kind == OP_ADDR {
+            g.addressed = true
+            var j = 0
+            while j < i.y { g.addressable[i.x + j] = true; j += 1 }
+        }
+        i = i.next
+    }
+    let instructions = alloc_array(*Ins, a, count)
+    i = e.body.first
+    while i != null {
+        instructions[i.position - 1] = i
+        i = i.next
+    }
+    // A closed control-flow prefix with no definitions feeding the
+    // guarded calls can be forgotten. Begin at a top-level join with
+    // arbitrary words. No jump from the skipped prefix may bypass it.
+    let first = guard_dependencies(g, instructions, null)
+    var start = e.body.first
+    var arg = 0
+    while arg < e.body.inputs && !g.needed[arg] { arg += 1 }
+    if arg == e.body.inputs {
+        var end = 0
+        i = e.body.first
+        while i != first {
+            if i.kind == OP_LABEL && i.position >= end { start = i }
+            if i.target != null && i.target.position > end { end = i.target.position }
+            i = i.next
+        }
+    }
+    guard_dependencies(g, instructions, start)
+    start
+}
+
+fn guard_dependencies(g: *GuardFlow, instructions: **Ins, start: *Ins) -> *Ins {
+    let e = g.exec
+    let use = g.needed
+    var first = g.last
+    var k = g.last.position
+    while k > 0 {
+        k -= 1
+        let i = instructions[k]
+        let op = i.kind
+        var bound = i.bounds
+        while bound != null {
+            first = i
+            if bound.slot >= 0 { use[bound.slot] = true }
+            if bound.capacity > 0 { use[bound.capacity] = true }
+            bound = bound.next
+        }
+        if start != null {
+            if op == OP_FALSE { use[i.x] = true }
+            if op == OP_INDEX || op == OP_END { use[i.x] = true; use[i.y] = true }
+        }
+        if guard_interest(g, i) { first = i }
+        if op == OP_CALL && (guarded_call(i.func) || (g.memory && (symbolic_function(i.func) ||
+                    decides_order(e.prover.q.compiler, i.func))) || (symbolic_function(i.func) && guard_interest(g, i))) {
+            first = i
+            var j = 0
+            while j < i.y { use[i.x + j] = true; j += 1 }
+        } else if op == OP_CALL && guard_alloc_slice(e.prover.q.compiler, i.func) && use[i.dst + 1] {
+            use[i.x + 1] = true
+        } else if op == OP_LOAD && g.loads != null && use[i.dst] {
+            use[i.x] = true
+        } else if op == OP_ADDR && (g.memory || g.loads != null) && use[i.dst] {
+            var j = 0
+            while j < i.y { use[i.x + j] = true; j += 1 }
+        } else if op == OP_COPY {
+            var j = 0
+            while j < i.y {
+                if use[i.dst + j] { use[i.x + j] = true }
+                j += 1
+            }
+        } else if (alu(op) || unsigned_op(op)) && use[i.dst] {
+            use[i.x] = true
+            use[i.y] = true
+        }
+        if i == start { break }
+    }
+    first
+}
+
+// A for-loop continue has its own increment and back edge. Every write
+// to a counter must add exactly one then return to the same test.
+fn guard_increment(head: *Ins, i: *Ins, slot: i64) -> *Ins {
+    if i.kind == OP_IMM && i.x == 1 && i.dst != slot && i.next.kind == OP_ADD &&
+        i.next.y == i.dst && i.next.x == slot && i.next.dst == slot &&
+        i.next.next.kind == OP_JUMP && i.next.next.target == head { return i.next }
+    if i.kind != OP_COPY || i.x != slot || i.y != 1 || i.dst == slot ||
+        i.next.kind != OP_IMM || i.next.x != 1 || i.next.dst == slot { return null }
+    let step = i.next.next
+    if step.kind != OP_ADD || step.x != i.dst || step.y != i.next.dst || step.dst == slot { return null }
+    let write = step.next
+    if write.kind == OP_COPY && write.x == step.dst && write.dst == slot && write.y == 1 &&
+        write.next.kind == OP_JUMP && write.next.target == head { return write }
+    null
+}
+
+// A unit-step ascending index stays at least as large as its initial
+// value. A closed upper test is safe only below the largest word.
+fn guard_counter(g: *GuardFlow, head: *Ins) -> i64 {
+    let exit = head.target
+    var test = head.next
+    var source: *Ins = null
+    if test.kind == OP_COPY && test.y == 1 {
+        source = test
+        test = test.next
+    }
+    var inclusive = false
+    if test.kind == OP_IMM {
+        if test.next.y != test.dst { return -1 }
+        inclusive = test.next.kind == OP_LE && test.x < 9223372036854775807
+        test = test.next
+    }
+    if (!inclusive && test.kind != OP_LT) || test.next.kind != OP_FALSE || test.next.x != test.dst ||
+        test.next.target != exit { return -1 }
+    var slot = test.x
+    if source != null {
+        if source.dst != slot { return -1 }
+        slot = source.x
+    }
+    if g.addressable[slot] { return -1 }
+    var i = head.next
+    var wrote = false
+    var from = 0
+    while i != exit {
+        let write = guard_increment(head, i, slot)
+        if write != null {
+            wrote = true
+            i = write.next
+        } else {
+            let count = guard_writes(i, &from)
+            if from <= slot && slot < from + count { return -1 }
+        }
+        i = i.next
+    }
+    if wrote { slot } else { -1 }
+}
+
+// Execute an arbitrary iteration once. Forget every destination in the
+// loop including nested loops and the test, even on the first visit.
+fn guard_loop(g: *GuardFlow, p: *IntPath, head: *Ins) {
+    let e = g.exec
+    let v = e.prover
+    let counter = guard_counter(g, head)
+    var start: *Linear = null
+    if counter >= 0 { start = p.frame[counter] }
+    var i = head.next
+    var bounded = false
+    while i != head.target {
+        linear_step(v)
+        if i.bounds != null { bounded = true }
+        var first = 0
+        let count = guard_writes(i, &first)
+        var j = 0
+        while j < count {
+            if g.addressable[first + j] { forget_observations(g, p) }
+            p.frame[first + j] = null
+            j += 1
+        }
+        if guard_effect(g, i) { forget_exposed(g, p) }
+        i = i.next
+    }
+    if !bounded && ordered_fill(g, p, head, counter, start) { return }
+    if start != null && start.location == null {
+        let x = guard_value(e, p, counter)
+        p.facts = relation(v, p.facts, OP_GE, x, start).facts
+        var test = head.next
+        if test.kind == OP_COPY { test = test.next }
+        let bound = if test.kind == OP_IMM {
+            linear_number(v, test.x + ((test.next.kind == OP_LE) as i64))
+        } else { p.frame[test.y] }
+        if bound != null && bound.location == null && guard_relation(v, p.facts, OP_LE, start, bound) {
+            p.facts = relation(v, p.facts, OP_LE, x, bound).facts
+        }
+    }
+}
+
+fn guard_branch(e: *Execution, p: *IntPath, target: *Ins, op: i64, x: *Linear) {
+    let v = e.prover
+    var cases = relation(v, p.facts, op, x, linear_number(v, 0))
+    while cases != null {
+        if !inconsistent(v, cases.facts) {
+            enqueue_path(e, p, cases.facts).pc = target
+        }
+        cases = cases.next
+    }
+}
+
+fn guard_flip_sign(e: *Execution, p: *IntPath, slot: i64, x: *Linear) {
+    let v = e.prover
+    let zero = linear_number(v, 0)
+    let negative = relation(v, p.facts, OP_LT, x, zero)
+    let positive = relation(v, p.facts, OP_GE, x, zero)
+    if !inconsistent(v, negative.facts) {
+        enqueue_path(e, p, negative.facts).frame[slot] = linear_add(v, x, e.minimum, -1)
+    }
+    if !inconsistent(v, positive.facts) {
+        enqueue_path(e, p, positive.facts).frame[slot] = linear_add(v, x, e.minimum, 1)
+    }
+}
+
+// Constant arithmetic uses machine semantics. For symbolic ordinary
+// addition, subtraction or multiplication retain the mathematical value
+// only when it fits in a word. Wrapping must never prove a precondition.
+fn guard_operation(e: *Execution, p: *IntPath, i: *Ins) -> bool {
+    let v = e.prover
+    let a = guard_value(e, p, i.x)
+    let b = guard_value(e, p, i.y)
+    let op = i.kind
+    let left = linear_constant(v, a)
+    let right = linear_constant(v, b)
+    p.frame[i.dst] = null
+    if op == OP_ADD && i.subview && i.subscript > 0 {
+        let lo = guard_value(e, p, i.subscript - 1)
+        p.frame[i.dst] = guard_subview(v, a, lo)
+        return true
+    }
+    if a.location != null || b.location != null {
+        if a.location != null && b.location == null && right {
+            let offset = word_operand(v, b)
+            if op == OP_ADD && offset == 0 { p.frame[i.dst] = a }
+            else if op == OP_ADD && offset > 0 && offset % 8 == 0 && offset / 8 <= a.location.node {
+                p.frame[i.dst] = guard_address(v, a.location.slot + offset / 8, a.location.node - offset / 8)
+            }
+            if op == OP_AND && offset == 4294967295 && v.q.compiler.pointer_bytes == 4 { p.frame[i.dst] = a }
+        }
+        return true
+    }
+    if left && right {
+        let x = word_operand(v, a)
+        let y = word_operand(v, b)
+        if op == OP_DIV || op == OP_MOD {
+            if y == 0 || (x == -9223372036854775808 && y == -1) { return false }
+        } else if (op == OP_UDIV || op == OP_UMOD) && y == 0 { return false }
+        let word = if unsigned_op(op) { eval_unsigned(i, x, y) } else { eval_binary(i, x, y) }
+        p.frame[i.dst] = linear_number(v, word)
+    } else if op >= OP_EQ && op <= OP_GE {
+        split_comparison(e, p, i, relation(v, p.facts, op, a, b), true)
+        split_comparison(e, p, i, relation(v, p.facts, opposite_relation(op), a, b), false)
+        return false
+    } else if op == OP_ADD || op == OP_SUB || op == OP_MUL {
+        let y = linear_arithmetic(v, op, a, b)
+        if guard_relation(v, p.facts, OP_GE, y, e.minimum) && guard_relation(v, p.facts, OP_LE, y, e.maximum) {
+            p.frame[i.dst] = y
+        } else if op == OP_ADD && right {
+            // A repeated subview has the same address even when its base
+            // is opaque. Preserve identity only, with no local storage.
+            let offset = word_operand(v, b)
+            if offset >= 0 && offset % 8 == 0 {
+                let address = guard_address(v, offset / 8, 0)
+                address.location.start = a
+                p.frame[i.dst] = address
+            }
+        }
+    } else if op == OP_AND && (left || right) {
+        let mask = if right { b } else { a }
+        if mask.hi >= 0 {
+            let bits = word_operand(v, mask)
+            let source = if right { a } else { b }
+            if (bits & (bits + 1)) == 0 && guard_relation(v, p.facts, OP_GE, source, linear_number(v, 0)) &&
+                guard_relation(v, p.facts, OP_LE, source, mask) {
+                p.frame[i.dst] = source
+                return true
+            }
+            let x = guard_value(e, p, i.dst)
+            p.facts = linear_fact(v, x, p.facts)
+            p.facts = relation(v, p.facts, OP_LE, x, mask).facts
+        }
+    } else if op == OP_XOR && right && linear_equal(v, b, e.minimum) {
+        guard_flip_sign(e, p, i.dst, a)
+        return false
+    }
+    true
+}
+
+// For a closed leaf, the bounded Core evaluator can supply a more precise
+// answer than its postcondition. Do not try to evaluate memory or I/O.
+fn guard_leaf(v: *Prover, i: *Ins, frame: **Linear) -> bool {
+    let f = i.func
+    if !f.integer_checked || !signed_signature(v.q.compiler, f) { return false }
+    let args = guard_literals(v, frame + i.x, i.y)
+    if args == null { return false }
+    var pc = f.code.first
+    while pc != null {
+        if pc.kind != OP_IMM && pc.kind != OP_COPY && pc.kind != OP_LABEL &&
+            pc.kind != OP_FALSE && pc.kind != OP_JUMP && pc.kind != OP_RETURN && !alu(pc.kind) {
+            return false
+        }
+        pc = pc.next
+    }
+    var ev = zeroed(Evaluation)
+    ev.compiler = v.q.compiler
+    ev.partial = true
+    ev.mem = arena()
+    ev.site = i.token
+    ev.fuel = 32768
+    let count = words(f.result)
+    let result = alloc_slice(i64, ev.mem, count)
+    eval_body(&ev, f.code, args, result.data, 0)
+    if ev.fuel >= 0 {
+        var j = 0
+        while j < count {
+            frame[i.dst + j] = linear_number(v, result[j])
+            j += 1
+        }
+    }
+    release(ev.mem)
+    let work = 32768 - ev.fuel
+    v.q.k.work.fuel -= work
+    v.q.k.remaining -= work
+    spend(v.q.k)
+    ev.fuel >= 0
+}
+
+// The storage pass identifies the largest legal index or element count.
+// Check the actual word on each path, before the instruction can change it.
+fn guard_bounds(e: *Execution, p: *IntPath, i: *Ins) {
+    let v = e.prover
+    var bound = i.bounds
+    while bound != null {
+        let zero = linear_number(v, 0)
+        var n = if bound.slot < 0 { zero } else { guard_value(e, p, bound.slot) }
+        if n.location != null { error(i.token, "cannot determine the allocation index") }
+        if bound.subtract { n = linear_add(v, zero, n, -1) }
+        var facts = p.facts
+        var limit = linear_number(v, bound.limit)
+        if bound.capacity > 0 {
+            let count = guard_value(e, p, bound.capacity)
+            if count.location != null { error(i.token, "cannot determine the allocation length") }
+            // alloc_array(i64, ...) only returns for counts in this
+            // range. The premise is local to this particular obligation.
+            facts = linear_fact(v, count, facts)
+            facts = relation(v, facts, OP_LE, count, linear_number(v, ARENA_ALLOC_LIMIT / 8)).facts
+            limit = linear_add(v, count, limit, 1)
+        }
+        if !guard_relation(v, facts, OP_GE, n, linear_number(v, bound.minimum)) ||
+            !guard_relation(v, facts, OP_LE, n, limit) {
+            error(i.token, "could not prove the access fits the allocation")
+        }
+        bound = bound.next
+    }
+}
+
+fn guard_call(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
+    let e = g.exec
+    let v = e.prover
+    let f = i.func
+    let checked = guarded_call(f)
+    var law: *IntContract = null
+    if symbolic_function(f) { law = f.contract_item.contract.integer }
+    let summary = law != null && guard_interest(g, i) && (signed_signature(v.q.compiler, f) ||
+        (law.buffer != null && law.ensures != null && !uses_sample(law.ensures)))
+    if checked || summary || (g.memory && law != null && law.resources != null) {
+        var j = 0
+        while j < i.y {
+            let x = guard_value(e, p, i.x + j)
+            if x.location != null && (law == null || resource_at(law, j) == null) {
+                fresh_integer(e, p, i.x + j)
+            }
+            j += 1
+        }
+        if checked {
+            if law != null && law.resources != null { guard_resource(g, p, i, p.frame + i.x, law) }
+            else { check_guard_words(v, i, p.frame + i.x, p.facts) }
+        }
+    }
+    if i.bounds != null { guard_bounds(e, p, i) }
+    if i == g.last { return false }
+    if guard_effect(g, i) {
+        forget_observations(g, p)
+        if !update_guard_cells(g, p, i) { forget_exposed(g, p) }
+    }
+    remember_order(g, p, i)
+    if guard_alloc_slice(v.q.compiler, f) && guard_interest(g, i) {
+        // The length is the saved count, including when a later branch
+        // reassigns the source variable. Give the base a fresh identity.
+        if g.needed[i.dst] { fresh_integer(e, p, i.dst) }
+        if g.needed[i.dst + 1] { p.frame[i.dst + 1] = guard_value(e, p, i.x + 1) }
+    }
+    if !summary { return true }
+    if guard_leaf(v, i, p.frame) { return true }
+    let args = alloc_array(*Linear, v.mem, 2 * law.width + law.outputs)
+    copy_array(*Linear, args, p.frame + i.x, law.width)
+    copy_array(*Linear, args + law.width, args, law.width)
+    var j = 0
+    while j < law.outputs {
+        fresh_integer(e, p, i.dst + j)
+        args[2 * law.width + j] = p.frame[i.dst + j]
+        j += 1
+    }
+    assume_call_post(e, p, law, args)
+    false
+}
+
+fn guard_path(g: *GuardFlow, p: *IntPath) {
+    let e = g.exec
+    let v = e.prover
+    let frame = p.frame
+    while p.pc != null && p.pc.position <= g.last.position {
+        let i = p.pc
+        let op = i.kind
+        p.pc = i.next
+        v.site = i.token
+        v.q.k.site = i.token
+        linear_step(v)
+        if i.bounds != null && (op != OP_CALL || never_returns(i)) {
+            guard_bounds(e, p, i)
+            if i == g.last { return }
+        }
+        if op == OP_RETURN || never_returns(i) { return }
+        if g.orders != null || g.loads != null {
+            var start = 0
+            let n = guard_writes(i, &start)
+            var index = 0
+            while index < n {
+                if g.addressable[start + index] { forget_observations(g, p); break }
+                index += 1
+            }
+        }
+        if op == OP_LABEL {
+            if i.target != null { guard_loop(g, p, i) }
+        } else if op == OP_JUMP {
+            if i.target.position < i.position { return }
+            p.pc = i.target
+        } else if op == OP_FALSE {
+            var x = guard_value(e, p, i.x)
+            if x.location != null { x = fresh_word(e, p) }
+            if linear_constant(v, x) {
+                if x.lo == 0 && x.hi == 0 { p.pc = i.target }
+            } else {
+                guard_branch(e, p, i.target, OP_EQ, x)
+                guard_branch(e, p, i.next, OP_NE, x)
+                return
+            }
+        } else if op == OP_IMM {
+            if g.needed[i.dst] { frame[i.dst] = linear_number(v, i.x) }
+        } else if op == OP_ADDR && (g.memory || g.loads != null) {
+            frame[i.dst] = guard_address(v, i.x, i.y)
+        } else if op == OP_COPY {
+            var j = 0
+            while j < i.y {
+                if g.needed[i.dst + j] { frame[i.dst + j] = guard_value(e, p, i.x + j) }
+                j += 1
+            }
+        } else if op == OP_INDEX || op == OP_END {
+            let end = guard_value(e, p, i.y)
+            let zero = linear_number(v, 0)
+            if end.location == null && guard_relation(v, p.facts, OP_GE, end, zero) {
+                let index = guard_value(e, p, i.x)
+                if index.location != null { continue }
+                p.facts = linear_fact(v, index, p.facts)
+                let bound = if op == OP_INDEX { OP_LT } else { OP_LE }
+                p.facts = relation(v, p.facts, bound, index, end).facts
+            }
+        } else if alu(op) || unsigned_op(op) {
+            if g.needed[i.dst] && !guard_operation(e, p, i) { return }
+        } else {
+            var first = 0
+            let count = guard_writes(i, &first)
+            var j = 0
+            while j < count { frame[first + j] = null; j += 1 }
+            if op == OP_CALL {
+                if !guard_call(g, p, i) { return }
+            } else if op == OP_LOAD && g.loads != null && g.needed[i.dst] {
+                guard_load(g, p, i)
+            } else if guard_effect(g, i) { forget_exposed(g, p) }
+        }
+    }
+}
+
+fn guard_flow(q: *Logic, f: *Function, last: *Ins) {
+    if f.code.unstructured { error(last.token, "use a Jihoop wrapper for a guarded function in unstructured code") }
+    let saved = begin_work(q.k, f.name, "preconditions")
+    var v = zeroed(Prover)
+    v.function = f
+    v.owner = f.name
+    v.site = f.name
+    v.q = q
+    v.mem = arena()
+    init_gates(&v)
+    var e = zeroed(Execution)
+    e.prover = &v
+    e.body = f.code
+    e.slots = f.code.slots
+    e.minimum = linear_number(&v, -9223372036854775808)
+    e.maximum = linear_number(&v, 9223372036854775807)
+    var flow = zeroed(GuardFlow)
+    flow.exec = &e
+    flow.last = last
+    var first = zeroed(IntPath)
+    first.pc = guard_inputs(&flow)
+    first.frame = alloc_array(*Linear, v.mem, e.slots)
+    var field = f.args
+    var slot = 0
+    while field != null && first.pc == f.code.first {
+        let width = unsigned_width(field.ty)
+        var index = slot
+        var limit = -1
+        if slice_kind(field.ty) {
+            index += 1
+            let bytes = if q.compiler.pointer_bytes == 4 { 4294967295 } else { 9223372036854775807 }
+            limit = bytes / field.ty.base.size
+        } else if width > 0 && width < 64 { limit = (1 << width) - 1 }
+        if limit >= 0 && flow.needed[index] {
+            let n = guard_value(&e, &first, index)
+            first.facts = linear_fact(&v, n, first.facts)
+            first.facts = relation(&v, first.facts, OP_LE, n, linear_number(&v, limit)).facts
+        }
+        slot += words(field.ty)
+        field = field.next
+    }
+    first.variables = v.variables
+    e.todo = &first
+    while e.todo != null {
+        let path = e.todo
+        e.todo = path.next
+        v.variables = path.variables
+        v.products = path.products
+        guard_path(&flow, path)
+    }
+    release(v.mem)
+    end_work(q.k, saved)
+}
