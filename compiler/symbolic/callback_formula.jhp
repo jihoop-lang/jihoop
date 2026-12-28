@@ -1,0 +1,204 @@
+// A callback in a clause denotes its scalar Core expression. Requiring the
+// domain of every arithmetic step prevents wrapping from being mistaken
+// for mathematical addition, including inside a negation. Keep this
+// obligation inside the innermost slice quantifier.
+fn contract_predicate(scope: *FormulaScope, minimum: i64) -> *IntExpr {
+    let prior = scope.callback_domain
+    let active = scope.allow_callbacks
+    scope.callback_domain = null
+    scope.allow_callbacks = true
+    var result = int_expr(scope, minimum, 0)
+    if scope.callback_domain != null {
+        result = int_node(scope.c, result.site, OP_BOTH, scope.callback_domain, result)
+    }
+    scope.allow_callbacks = active
+    scope.callback_domain = prior
+    result
+}
+
+fn callback_requirement(scope: *FormulaScope, guard: *IntExpr) {
+    let previous = scope.callback_domain
+    scope.callback_domain = if previous == null { guard } else { int_node(scope.c, guard.site, OP_BOTH, previous, guard) }
+}
+
+fn callback_range(scope: *FormulaScope, value: *IntExpr) {
+    if value.op != OP_ADD && value.op != OP_SUB && value.op != OP_MUL { return }
+    let c = scope.c
+    let t = value.site
+    let min = seq_atom(c, t, OP_IMM, -9223372036854775808)
+    let max = seq_atom(c, t, OP_IMM, 9223372036854775807)
+    callback_requirement(scope, int_node(c, t, OP_BOTH, int_node(c, t, OP_LE, min, value), int_node(c, t, OP_LE, value, max)))
+}
+
+// The expression frame is private to this occurrence. Its input slots
+// hold resolved arguments and captures from the specialization environment.
+fn callback_formula(scope: *FormulaScope, t: *Token, f: *Function, depth: i64) -> *IntExpr {
+    let c = scope.c
+    if !scope.allow_callbacks || scope.template != null || scope.payload {
+        error(t, "use a callback in a contract predicate or loop invariant")
+    }
+    if f.lowering || f.start == null || (f.result != c.bool_ty && f.result != c.int_ty) {
+        error(t, "a contract callback needs a scalar definition")
+    }
+    resolve_function(c, f)
+    let code = f.code
+    if code.slots > 512 { error(t, "contract callback expression is too large") }
+    let values = alloc_array(*IntExpr, c.mem, code.slots + 1)
+    expect(c, "(")
+    var p = f.args
+    var n = 0
+    while p != null {
+        if n != 0 { expect(c, ",") }
+        if p.ty != c.int_ty { error(t, "contract callback parameters must be i64") }
+        let value = int_expr(scope, 1, depth + 1)
+        if value.predicate { error(value.site, "contract callback argument must be an integer") }
+        callback_range(scope, value)
+        values[n] = value
+        n += 1
+        p = p.next
+    }
+    expect(c, ")")
+    if n + snapshot_width(f) != code.inputs { error(t, "unexpected callback input layout") }
+    if snapshot_width(f) > 0 {
+        let host = scope.f
+        var cap = f.captures.first
+        while cap != null {
+            if cap.source.ty != c.int_ty || host.captures == null { error(t, "contract callbacks can only capture i64 values") }
+            let outer = find_capture(host.captures, cap.source)
+            if outer == null { error(t, "callback capture is outside the contract") }
+            var slot = scope.law.width - snapshot_width(host) + outer.offset
+            if scope.old && !scope.loop { slot += scope.law.width }
+            values[n + cap.offset] = seq_atom(c, cap.source.name, OP_COPY, slot)
+            cap = cap.next
+        }
+    }
+    // A declared guard is also part of the domain. In a precondition
+    // the caller establishes it. In a postcondition the body must prove
+    // it, even if this occurrence is not evaluated by the executable.
+    if guarded_call(f) {
+        if !symbolic_function(f) { error(t, "expected an integer callback guard") }
+        let law = f.contract_item.contract.integer
+        if law.resources != null || law.width != code.inputs || law.requires == null {
+            error(t, "unsupported contract callback guard")
+        }
+        let args = alloc_array(*IntExpr, c.mem, 2 * law.width + 1)
+        copy_array(*IntExpr, args, values, law.width)
+        copy_array(*IntExpr, args + law.width, values, law.width)
+        callback_requirement(scope, instantiate_ghost(c, law.requires, args))
+    }
+    var fuel = 2048
+    return callback_path(scope, f, code.first, values, 0, &fuel)
+}
+
+// A conditional word is local to expression elaboration. Distribute
+// arithmetic through it until a comparison turns it into ordinary logic.
+// No new opcode or inference rule reaches the solver or proof reader.
+const FORM_CHOICE = 105
+
+fn callback_choice(c: *Compiler, t: *Token, test: *IntExpr, yes: *IntExpr, no: *IntExpr) -> *IntExpr {
+    if yes == no { return yes }
+    if yes.predicate != no.predicate { error(t, "callback branches have different types") }
+    if yes.predicate {
+        // The constants below are the canonical output of integer_truth.
+        let literal_yes = (yes.op == OP_EQ || yes.op == OP_NE) && yes.left == yes.right
+        let literal_no = (no.op == OP_EQ || no.op == OP_NE) && no.left == no.right
+        if literal_no && no.op == OP_NE { return int_node(c, t, OP_BOTH, test, yes) }
+        if literal_yes && yes.op == OP_EQ { return int_node(c, t, OP_EITHER, test, no) }
+        let neg = negate_formula(c, t, test)
+        if literal_yes { return int_node(c, t, OP_BOTH, neg, no) }
+        if literal_no { return int_node(c, t, OP_EITHER, neg, yes) }
+        let left = int_node(c, t, OP_BOTH, test, yes)
+        let right = int_node(c, t, OP_BOTH, neg, no)
+        return int_node(c, t, OP_EITHER, left, right)
+    }
+    let x = int_node(c, t, FORM_CHOICE, null, null)
+    x.condition = test
+    x.left = yes
+    x.right = no
+    x.size += test.size + yes.size + no.size
+    x.height = 1 + higher(test.height, higher(yes.height, no.height))
+    if x.size > 65536 || x.height > 96 { error(t, "contract callback expression is too large") }
+    x
+}
+
+fn callback_truth(c: *Compiler, t: *Token, x: *IntExpr) -> *IntExpr {
+    if x != null {
+        if x.predicate { return x }
+        if x.op == OP_IMM && (x.value == 0 || x.value == 1) { return integer_truth(c, t, x.value == 1) }
+    }
+    error(t, "contract callback needs a Boolean value")
+    null
+}
+
+fn callback_comparison(c: *Compiler, i: *Ins, a: *IntExpr, b: *IntExpr) -> *IntExpr {
+    if (i.kind == OP_EQ || i.kind == OP_NE) && (a.predicate || b.predicate) {
+        let left = callback_truth(c, i.token, a)
+        let right = callback_truth(c, i.token, b)
+        if b.op == OP_IMM {
+            if (b.value == 1) == (i.kind == OP_EQ) { return left }
+            return negate_formula(c, i.token, left)
+        }
+        let other = negate_formula(c, i.token, right)
+        if i.kind == OP_EQ { return callback_choice(c, i.token, left, right, other) }
+        return callback_choice(c, i.token, left, other, right)
+    }
+    int_node(c, i.token, i.kind, a, b)
+}
+
+// Only the chosen arm must be defined. This also handles the short
+// circuit in x < MAX && x + 1 > limit without requiring x < MAX globally.
+fn callback_path(scope: *FormulaScope, f: *Function, first: *Ins, values: **IntExpr, depth: i64, fuel: *i64) -> *IntExpr {
+    let c = scope.c
+    let t = f.name
+    if depth > 32 { error(t, "too many branches in a contract callback") }
+    var i = first
+    while i != null {
+        *fuel -= 1
+        if *fuel < 0 { error(t, "contract callback expression is too large") }
+        let op = i.kind
+        if op == OP_IMM {
+            values[i.dst] = seq_atom(c, i.token, OP_IMM, i.x)
+        } else if op == OP_COPY && i.y == 1 {
+            values[i.dst] = values[i.x]
+        } else if op == OP_ADD || op == OP_SUB || op == OP_MUL || (op >= OP_EQ && op <= OP_GE) {
+            let a = values[i.x]
+            let b = values[i.y]
+            if a == null || b == null { error(t, "missing callback operand") }
+            let value = callback_comparison(c, i, a, b)
+            values[i.dst] = value
+            callback_range(scope, value)
+        } else if op == OP_FALSE {
+            let test = callback_truth(c, t, values[i.x])
+            let copy = alloc_array(*IntExpr, c.mem, f.code.slots + 1)
+            copy_array(*IntExpr, copy, values, f.code.slots)
+            let prior = scope.callback_domain
+            scope.callback_domain = null
+            let yes = callback_path(scope, f, i.next, copy, depth + 1, fuel)
+            let left = scope.callback_domain
+            scope.callback_domain = null
+            let no = callback_path(scope, f, i.target, values, depth + 1, fuel)
+            let right = scope.callback_domain
+            scope.callback_domain = prior
+            if left != null || right != null {
+                let ok = integer_truth(c, t, true)
+                let guard = callback_choice(c, t, test, if left == null { ok } else { left },
+                    if right == null { ok } else { right })
+                callback_requirement(scope, guard)
+            }
+            return callback_choice(c, t, test, yes, no)
+        } else if op == OP_JUMP {
+            i = i.target
+            continue
+        } else if op == OP_RETURN && i.y == 1 && values[i.x] != null {
+            let result = values[i.x]
+            if f.result == c.bool_ty { return callback_truth(c, t, result) }
+            if result.predicate { error(t, "contract callback result must be an integer") }
+            return result
+        } else if op != OP_LABEL || i.target != null {
+            report(i.token, "unsupported operation in contract callback: ", opcode(op))
+        }
+        i = i.next
+    }
+    error(t, "expected a contract callback result")
+    null
+}

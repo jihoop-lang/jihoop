@@ -70,6 +70,35 @@ The proof establishes bounds. Identifying the elements counted takes
 additional properties. [The example](../examples/verified_count.jhp)
 also covers two captured limits, an empty slice and duplicate values.
 
+## State what a callback computes
+
+```jihoop run
+pure fn clamp(x: i64) -> i64 = if x < 0 { 0 } else { x }
+
+verified fn apply(n: i64, comptime step: fn(i64) -> i64) -> i64
+    ensures result == step(n)
+= step(n)
+
+theorem nonnegative(n: Int64) -> 0 <= apply[clamp](n) by contract
+
+println(apply(-3, clamp))
+```
+
+A signed contract can use a `comptime` callback in `requires`, `ensures`
+and `invariant`, including inside a slice quantifier. Pass signed words.
+The result may be an `i64` or a `bool` predicate. The checker translates
+the selected body into arithmetic and logic. It supports comparisons,
+addition, subtraction, multiplication, branches and short circuiting.
+It rejects unsupported operations such as memory access, loops and
+nested calls inside the callback expression.
+
+An occurrence also requires the callback's precondition and the absence
+of signed overflow at each executed step. In a `requires` clause the caller
+proves those facts. In an `ensures` clause the implementation proves them.
+For example, `(x + 1) - 1` needs a proof that `x` is below the largest
+signed word. See [contract_callbacks.jhp](../examples/contract_callbacks.jhp)
+for a captured bound and a theorem about its caller.
+
 ## Check the price of six tickets
 
 Tickets cost 7 each. A group can buy one to six. Can the total ever

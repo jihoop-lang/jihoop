@@ -69,6 +69,33 @@ println(above([2, 3, 3, 5], 2))
 조건을 더 써야 합니다. [예제](../../examples/verified_count.jhp)에서
 두 경곗값을 캡처하는 경우와 빈 슬라이스, 중복 원소도 확인할 수 있습니다.
 
+## 콜백의 계산 결과를 계약에 쓰기
+
+```jihoop run
+pure fn clamp(x: i64) -> i64 = if x < 0 { 0 } else { x }
+
+verified fn apply(n: i64, comptime step: fn(i64) -> i64) -> i64
+    ensures result == step(n)
+= step(n)
+
+theorem nonnegative(n: Int64) -> 0 <= apply[clamp](n) by contract
+
+println(apply(-3, clamp))
+```
+
+부호 있는 정수 계약에서는 `requires`, `ensures`, `invariant`와 그 안의
+슬라이스 한정자에서 `comptime` 콜백을 호출할 수 있습니다. 인자는
+`i64`, 결과는 `i64` 또는 `bool`입니다. 검사기는 선택된 본문의 비교,
+덧셈, 뺄셈, 곱셈, 분기와 단락 평가를 산술식과 논리식으로 옮깁니다.
+콜백 식 안에 메모리 접근, 반복문, 다른 함수 호출이 있으면 거부합니다.
+
+계약에서 콜백을 쓰면 콜백의 사전조건과 실제 실행 경로의 중간 계산에서
+오버플로가 없다는 조건도 생깁니다. `requires`에 쓰면 호출자가,
+`ensures`에 쓰면 구현이 이 조건을 증명합니다. 가령 `(x + 1) - 1`도
+`x`가 부호 있는 정수의 최댓값보다 작아야 합니다.
+[예제](../../examples/contract_callbacks.jhp)에서 경곗값을 캡처한
+경우와 그 호출자에 대한 정리를 볼 수 있습니다.
+
 ## 여섯 장의 표 값 검증하기
 
 한 장에 7인 표를 한 번에 한 장에서 여섯 장까지 살 수 있습니다.
