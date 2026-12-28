@@ -1102,6 +1102,10 @@ release(mem)
 
 `equal_bytes(left, right, count)`는 중간에 0이 있어도 지정한 바이트 수만큼
 비교합니다. 양쪽 모두 최소 `count`바이트를 읽을 수 있어야 합니다.
+`copy_bytes(dst, src, count)`는 낮은 주소부터 복사합니다. `dst`가 `src`
+범위 안에서 시작하면 앞서 쓴 값을 다시 읽습니다. 예를 들어 쓰기 가능한
+버퍼 `p`에 `abcdef`가 들어 있을 때 `copy_bytes(p + 2, p, 4)`를 호출하면
+`ababab`가 됩니다. 두 함수 모두 바이트 정렬에 제약이 없습니다.
 
 0으로 끝나는 문자열은 `std.bytes`의 `has_prefix`, `has_suffix`, `compare`로
 비교합니다. 빈 접두사와 접미사는 항상 일치합니다. `compare` 결과의 부호는

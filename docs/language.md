@@ -1112,6 +1112,10 @@ only recognize ASCII digits and uppercase letters respectively.
 `ascii_space` accepts a space or a byte from 9 through 13.
 `equal_bytes(left, right, count)` compares a fixed number of bytes,
 including any zeros. Both ranges must contain at least `count` bytes.
+`copy_bytes(dst, src, count)` copies in increasing address order. If
+`dst` starts inside `src`, later reads see earlier writes. For example,
+`copy_bytes(p + 2, p, 4)` turns a writable buffer containing `abcdef`
+into `ababab`. Both functions accept any byte alignment.
 
 ```jihoop run
 import std.arena *
