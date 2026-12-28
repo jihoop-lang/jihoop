@@ -190,8 +190,10 @@ and spans `length` bytes. A zero length marks a position such as EOF.
 - A suggested `fix` gives a separate range in the same source and a
   `replacement` string. An insertion has length zero. Review the edit and
   check again. The compiler leaves the source unchanged.
-- For a generic function, `notes` can list up to six call sites with
-  their paths, ranges and messages.
+- Each entry in `notes` has its own path, range and message. It can
+  point to a previous declaration, a precondition or the operation
+  that invalidated a pointer. For a generic function, up to six call
+  sites can follow.
 
 ## Understand an error during a run
 
