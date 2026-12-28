@@ -278,6 +278,16 @@ theorem negative: next(-2) == -1 by refl
 펼칠 수 있어 정리에서 비교식을 직접 써도 됩니다. 사전조건이 없는 증명서에는
 입력만 넘깁니다. 입력이 없는 모델은 값입니다.
 
+[정수 술어](../../examples/verified_predicates.jhp)는 증명에서 `Bool`을
+돌려줍니다. `positive(n)`의 사후조건이 `ensures result == (n > 0)`이면
+`certificate(positive)(n)`은
+`Path(Bool, positive(n) == (n > 0), true)`를 증명합니다.
+`Path(Bool, positive(n), n >= 1)`은 `by contract`로 바로 증명할 수
+있습니다. 가정 `h: positive(n)`이 있을 때는
+`omega [certificate(positive)(n)]`으로 `n > 0`을 증명할 수 있습니다.
+증명서를 주지 않으면 산술 전술은 계산되지 않은 호출의 참과 거짓을 모두
+고려합니다.
+
 리터럴의 기본 타입은 `Int64`입니다. `int_value(x)`로 값을 `MathInt`에
 포함시킬 수 있습니다. `+`, `-`, `*` 연산은 이 변환을 거쳐 수학적 정수를
 돌려줍니다. 비교 연산에는 두 타입을 모두 쓸 수 있습니다. 정규화할 때 30비트
@@ -901,6 +911,14 @@ Core를 실행합니다. 중첩된 호출까지 포함해 사전 조건과 결�
 초과할 때에도 마찬가지입니다. 계산이 오래 걸려도 사전 조건만 만족하면 증명서를
 적용할 수 있습니다. 부호 있는 정수와 없는 정수를 통틀어 닫힌 호출은 최대
 2,048회입니다.
+
+부호 있는 정수를 다루는 JVC 함수에 `boolean` 행이 있으면 입력은 각각
+한 워드이고 결과는 불리언 하나입니다. `jproof`는 `ensures true`일 때도
+반환 경로마다 Core 워드에 대해 `0 <= result`와 `result <= 1`을
+확인합니다. 결과 슬롯은 사후조건 안에서만 술어로 해석합니다. 호출을
+재검사할 때는 사전조건을 증명한 뒤 두 반환값 각각에 사후조건을
+적용합니다. 배치를 명시한 그래프에서 입력이 하나인 술어의 배치는
+`layout bool word`입니다.
 
 ```sh
 out/jihoop check --theorem splitWord --cubical-proof out/split.jcube examples/verified_division.jhp

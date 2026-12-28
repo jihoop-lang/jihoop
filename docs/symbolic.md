@@ -9,6 +9,40 @@ Write `requires 0 <= n < 10` for `requires 0 <= n && n < 10`.
 Use `ensures 1 <= result <= 10` to bound the output. The same notation
 works in contracts over signed integers and unsigned words.
 
+## Verify a signed predicate
+
+A verified function with at least one input, all of type `i64`, can
+return `bool`. Write a Boolean postcondition describing both outcomes.
+
+```jihoop run
+verified fn positive(n: i64) -> bool
+    ensures result == (n > 0)
+= n > 0
+
+verified fn clamp(n: i64) -> i64
+    ensures result >= 0
+= if positive(n) { n } else { 0 }
+
+theorem threshold(n: Int64) -> positive(n) == (n >= 1) by contract
+
+println(positive(0), clamp(-3), clamp(4))
+```
+
+The program prints `false 0 4`. In a checked caller the true branch
+establishes `n > 0` and the false branch establishes `n <= 0`.
+Changing the predicate's clause to `ensures true` leaves both answers
+possible for every input. Neither `threshold` nor the postcondition of
+`clamp` follows from that weaker contract. The caller must
+also prove any `requires` clause before it can use the predicate.
+
+In the predicate's postcondition, use `result`, `!result`, `&&`, `||`,
+`==` and `!=`. Both sides of a Boolean equality must be predicates.
+Parenthesize a comparison such as `(n > 0)` on either side. Ordinary
+calls still return `bool`. In proofs the result is a
+[`Bool`](kernel.md#signed-integer-contracts-as-theorems).
+The [predicate example](../examples/verified_predicates.jhp) passes
+`positive` to a verified `comptime` callback and to `std.slice.count`.
+
 ## Verify a generic function
 
 Give every parameter a type. A contract may use an explicit `comptime`

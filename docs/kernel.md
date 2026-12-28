@@ -285,6 +285,15 @@ expressions. List multiple inputs in order. The last argument of
 so a theorem can spell out the comparison it needs. Without a precondition
 the certificate takes just the inputs. A nullary model is a value.
 
+A [signed predicate](../examples/verified_predicates.jhp) returns
+`Bool` in the logic. For `positive(n)` with `ensures result == (n > 0)`,
+`certificate(positive)(n)` proves
+`Path(Bool, positive(n) == (n > 0), true)`. Use `by contract` to prove
+`Path(Bool, positive(n), n >= 1)` directly. With a hypothesis
+`h: positive(n)`, the tactic `omega [certificate(positive)(n)]`
+can prove `n > 0`. Without the certificate, arithmetic treats the
+unevaluated call as an unknown Boolean.
+
 Literals have type `Int64` by default. `int_value(x)` embeds a word in
 `MathInt`. Arithmetic with `+`, `-` and `*` performs this conversion and
 returns a mathematical integer. Comparisons accept either type. The
@@ -958,6 +967,14 @@ slice dependency, more than 32,768 units of execution
 work or recursion beyond depth 128 leaves the call neutral. A receipt
 still applies to admitted inputs even if evaluation would take longer.
 Signed and unsigned specializations share a limit of 2,048 closed calls.
+
+In a signed JVC function the optional `boolean` line declares a single
+Boolean result with scalar word inputs. On every return `jproof` checks
+both `0 <= result` and `result <= 1` on the Core word, even for
+`ensures true`. Only the postcondition interprets the result slot as a
+predicate. For a call, replay proves the guard and checks both possible
+answers against the postcondition. A graph with explicit layouts records
+one such result and one input as `layout bool word`.
 
 ```sh
 out/jihoop check --theorem splitWord --cubical-proof out/split.jcube examples/verified_division.jhp
