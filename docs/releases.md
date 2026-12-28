@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.21.1
+
+Rebuild your [AArch64 Linux](targets.md#native-code) programs to get
+smaller executables. The starter from `jihoop init hello` shrinks from
+66,768 to 1,488 bytes with the default settings and from 65,964 to
+684 bytes with `-O3`. The new layout works on Linux systems with 4, 16
+or 64 KiB pages.
+
+The linker also preserves the alignment requested by input objects.
+Function pointers and C callbacks use the final code address even when
+the code starts partway through a page.
+
 ## 0.21.0
 
 ### Debug a program and follow its calls
