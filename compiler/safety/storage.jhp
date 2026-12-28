@@ -144,29 +144,33 @@ fn life_same_stores(a: *LifeStore, b: *LifeStore) -> bool {
 }
 
 fn life_forget_object(s: *LifeScan, object: i64, offset: i64) {
-    var prev = s.state.stores
-    var found = prev
-    while found != null && (found.object != object || (offset >= 0 && (found.indexed || found.offset != offset))) {
-        found = found.next
-    }
-    if found == null { return }
+    s.state.stores = life_without(s, s.state.stores, object, offset, 1)
+}
+
+// A negative offset forgets the whole object, including table entries.
+// Otherwise drop exactly the pointer slots the store visits. Share the
+// tail after the last change, including the entire list for a miss.
+fn life_without(s: *LifeScan, fields: *LifeStore, object: i64, offset: i64, size: i64) -> *LifeStore {
     var first: *LifeStore = null
     var link = &first
-    while prev != null {
-        if offset >= 0 && prev == found {
-            *link = prev.next
-            s.state.stores = first
-            return
+    var pending = fields
+    var field = fields
+    while field != null {
+        if field.object == object && (offset < 0 || (!field.indexed && field.offset >= offset &&
+            field.offset - offset < size && ((field.offset - offset) & (s.compiler.pointer_bytes - 1)) == 0)) {
+            while pending != field {
+                *link = alloc_one(LifeStore, s.mem)
+                **link = *pending
+                link = &(*link).next
+                pending = pending.next
+            }
+            pending = field.next
+            if offset >= 0 && size == 1 { break }
         }
-        if prev.object != object || (offset >= 0 && (prev.indexed || prev.offset != offset)) {
-            *link = alloc_one(LifeStore, s.mem)
-            **link = *prev
-            link = &(*link).next
-        }
-        prev = prev.next
+        field = field.next
     }
-    *link = null
-    s.state.stores = first
+    *link = pending
+    first
 }
 
 // Propagate a cleared field when a routine releases an input or moves
@@ -177,10 +181,27 @@ fn life_clears_owner(s: *LifeScan) -> bool {
 }
 
 fn life_store_pointer(s: *LifeScan, ptr: *LifeWord, offset: i64, v: *LifeWord) {
+    life_store_field(s, ptr, offset, v, null)
+}
+
+// An aggregate store or a callee's outputs can write a long run of
+// increasing or decreasing offsets. The prefix created in this one
+// instruction is private until control flow resumes. Only its tail link
+// may change. The older store map can be shared with other paths.
+struct LifeRun { first: *LifeStore, last: *LifeStore, low: i64, high: i64, cleared: bool }
+
+fn life_store_field(s: *LifeScan, ptr: *LifeWord, offset: i64, v: *LifeWord, run: *LifeRun) {
     // Initializing a fresh graph can add many new fields. Copy the
     // persistent map only when an entry actually needs replacement.
-    if !life_node(ptr) || ptr.indirect || life_load_word(s, ptr, offset - ptr.offset) != null {
-        life_forget_object(s, ptr.object, offset)
+    if (run == null || !run.cleared) &&
+        (!life_node(ptr) || ptr.indirect || life_load_word(s, ptr, offset - ptr.offset) != null) {
+        if run != null && run.first != null && run.first == s.state.stores && offset >= 0 &&
+            (offset < run.low || offset > run.high) {
+            run.last.next = life_without(s, run.last.next, ptr.object, offset, 1)
+        } else {
+            life_forget_object(s, ptr.object, offset)
+            if run != null { run.first = null }
+        }
     }
     if !life_address(v) && !((life_node(ptr) || ptr.shape_input) && v != null) &&
         !(ptr.kind == LIFE_INPUT && ((life_empty(v) && life_clears_owner(s)) ||
@@ -204,6 +225,15 @@ fn life_store_pointer(s: *LifeScan, ptr: *LifeWord, offset: i64, v: *LifeWord) {
     cell.value = v
     cell.next = s.state.stores
     s.state.stores = cell
+    if run != null && !run.cleared {
+        if run.first == null {
+            run.last = cell
+            run.low = offset
+            run.high = offset
+        } else if offset < run.low { run.low = offset }
+        else if offset > run.high { run.high = offset }
+        run.first = cell
+    }
 }
 
 fn life_check_span(site: *Token, ptr: *LifeWord, size: i64) {
@@ -522,11 +552,31 @@ fn life_load_from(s: *LifeScan, ptr: *LifeWord, delta: i64, fields: *LifeStore) 
     null
 }
 
+// Clearing a record can replace hundreds of fields. If every source
+// word is zero or unknown, none needs an alias from an earlier field.
+// Forget the old slots once. Still publish individual pointer clears
+// to callers, including those in the upper halves of wasm32 words.
+fn life_clear_record(s: *LifeScan, i: *Ins, ptr: *LifeWord) -> bool {
+    if i.y <= 8 || ptr == null || ptr.dynamic || ptr.shape_input || ptr.offset < 0 ||
+        ptr.offset > 0x7fffffffffffffff - i.y ||
+        (ptr.kind != LIFE_INPUT && ptr.kind != LIFE_STORAGE) { return false }
+    var offset = 0
+    while offset < i.y {
+        let value = s.state.words[life_at(s, i.dst, offset)]
+        if value != null && !life_empty(value) { return false }
+        offset += s.compiler.pointer_bytes
+    }
+    s.state.stores = life_without(s, s.state.stores, ptr.object, ptr.offset, i.y)
+    true
+}
+
 fn life_access(s: *LifeScan, i: *Ins) {
     let words = s.state.words
     let ptr = words[i.x]
     life_require(s, i, ptr, i.y)
     if i.kind == OP_LOAD { life_observe_node(s, ptr) }
+    var run = zeroed(LifeRun)
+    if i.kind == OP_STORE { run.cleared = life_clear_record(s, i, ptr) }
     var offset = 0
     while offset < i.y {
         let index = life_at(s, i.dst, offset)
@@ -559,10 +609,10 @@ fn life_access(s: *LifeScan, i: *Ins) {
                     i.memory != null && life_pointer_at(i.memory, offset) {
                     // An owner can be cleared before a release or moved out
                     // of a record. The caller must see the empty slot.
-                    life_store_pointer(s, ptr, ptr.offset + offset, value)
+                    life_store_field(s, ptr, ptr.offset + offset, value, &run)
                 } else if life_track_store(s, ptr, value) {
                     if life_empty(value) { value = null }
-                    life_store_pointer(s, ptr, ptr.offset + offset, value)
+                    life_store_field(s, ptr, ptr.offset + offset, value, &run)
                 }
             }
         }
