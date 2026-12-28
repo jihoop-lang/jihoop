@@ -1,4 +1,51 @@
-# Verification and runtime benchmarks
+# Compiler, verification and runtime benchmarks
+
+## Name lookup
+
+Indexing large sets of names reduced the median time for
+`check --offline` on [Jihoop 0.22.1's compiler](https://github.com/jihoop-lang/jihoop/tree/v0.22.1/compiler)
+from 3.35 s to 2.12 s. The [21 trials](../bench/results/name-lookup/compiler-cpu2.json)
+compare stage 1 binaries built from `v0.22.1` and `298a90d2`. Both check the
+same release source. Small scopes keep their linear lists. Starting at
+32 names, the compiler also indexes declarations by spelling.
+
+The [benchmark](../bench/names.jhp) also generates a record or a list of
+locals and adds up every value. It runs each generated program with both
+compilers and checks the sum before timing. The largest speedups here
+apply to unusually wide generated code. With only 16 names the differences
+are smaller than the variation between trials.
+
+| Names | v0.22.1 (ms) | Indexed (ms) | Time ratio |
+| --- | ---: | ---: | ---: |
+| 16 fields | 16.220 | 15.577 | 1.04× |
+| 16 locals | 16.242 | 16.571 | 0.98× |
+| 1,000 fields | 93.896 | 23.108 | 4.06× |
+| 1,000 locals | 46.485 | 24.698 | 1.88× |
+| 5,000 fields | 2,005.535 | 65.621 | 30.56× |
+| 5,000 locals | 796.881 | 58.888 | 13.53× |
+| 20,000 fields | 37,412.353 | 306.592 | 122.03× |
+| 20,000 locals | 13,336.900 | 225.216 | 59.22× |
+
+These are whole-process medians from [seven trials per input](../bench/results/name-lookup/names-cpu2.json).
+Both experiments discarded one warmup pair and alternated which compiler
+ran first. They ran on 28 December 2026 on x86-64 Linux, pinned to CPU 2
+of an AMD EPYC 9V74. The JSON files include compiler hashes and the
+individual samples in nanoseconds.
+
+To reproduce with the current checkout, use an allowed CPU number or omit
+`--cpu 2`. Add `--quick` to the first benchmark for just 16 and 1,000 names.
+The second command accepts any entry file both compilers can check.
+
+```sh
+./bootstrap/stage1
+prev=out/perf/v0.22.1
+mkdir -p "$prev"
+git archive v0.22.1 bootstrap compiler lib proof | tar -xf - -C "$prev"
+(cd "$prev" && ./bootstrap/stage1)
+out/jihoop bench/names.jhp -- "$prev/out/jihoop" --cpu 2 --repeats 7 --json out/names.json
+out/jihoop bench/names.jhp -- "$prev/out/jihoop" --cpu 2 --repeats 21 \
+    --source "$prev/compiler/main.jhp" --json out/compiler.json
+```
 
 ## Binary search in 0.12.0
 

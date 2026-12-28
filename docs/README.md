@@ -72,7 +72,7 @@ The [libmath guide](https://jihoop-lang.github.io/libmath/docs/) lives with its 
 - [Targets and cross-compilation](targets.md) covers Linux, macOS, Windows, WASI and cross-host tests.
 - [Optimization](optimization.md) describes the shared passes, target-specific
   code generation and code size measurements.
-- [Benchmarks against GCC](benchmarks.md) includes execution times and a separate study of verification cost.
+- [Benchmarks](benchmarks.md) cover compiler checks, verification costs and execution times against GCC.
 - [Bootstrap and testing](bootstrap.md) explains how to rebuild and verify
   the native compiler using the bundled Linux seeds.
 - [Release notes](releases.md) summarize changes since 0.4.0.
