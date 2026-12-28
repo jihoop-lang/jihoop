@@ -60,6 +60,7 @@ In the test example, replace `math` with a group from your project.
 - [Proof tactics](tactics.md) introduces `by` blocks, subgoals, finite
   case analysis, induction and rewriting along paths.
 - [Higher inductive types](hit.md) covers points, path constructors, boundaries and induction.
+- [Functor laws](functors.md) checks identity and composition, then reuses one proof for optional values, lists and nested data.
 - [Mutual and indexed families](families.md) covers simultaneous induction and length-indexed vectors.
 - [W-types and branching trees](w-types.md) builds one induction hypothesis per branch and proves a fold unique.
 - [Nested recursion](nested.md) covers folds over trees with children in user-defined containers.

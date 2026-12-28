@@ -326,6 +326,10 @@ opaque head. Changing `Right` to `Pointed(false)` makes `same` fail.
 Use `pub module` on an instance to export it, or on a family to let
 another file choose the arguments.
 
+Module arguments can include proofs. The [functor example](functors.md)
+passes a map with its identity and composition laws to a module that
+derives a round trip for every container.
+
 ## Share a declaration across proofs
 
 A re-export refers to the original declaration. Importing it twice does
