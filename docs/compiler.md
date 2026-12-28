@@ -156,6 +156,43 @@ the code with the diagnostic. The prompt and
 lessons use their selected language automatically. In the playground,
 choose **Go to error** to select the line in your program.
 
+## Read check diagnostics in CI
+
+Use `jihoop check --diagnostics-json` to collect Jihoop source errors as
+JSON Lines on standard output. The usual text stays on standard error.
+For example, this check exits with status 1 and writes one line to the file.
+
+```sh
+jihoop check --diagnostics-json -e 'let = 0' > diagnostics.jsonl
+```
+
+```json
+{"version":1,"severity":"error","path":"<eval>","line":1,"column":5,"offset":4,"length":1,"message":"expected a name"}
+```
+
+Use the exit status to decide whether the check passed. Success produces
+no events. Jihoop stops at the first error. Failures before checking source
+tokens, including bad options, project setup errors and files that cannot
+be opened, also produce no events. The flag works for a single Jihoop
+check on native hosts and WASI. It cannot be combined with `--incremental`,
+`--watch` or explicit C, object or archive inputs.
+
+In version 1, `path` names the source that contains the error, including
+imports and included files. Snippets use `<eval>` or `<stdin>`. The `line`
+and byte `column` start at 1. The range starts at zero-based byte `offset`
+and spans `length` bytes. A zero length marks a position such as EOF.
+
+- `message` is an optional English summary, omitted for some custom
+  diagnostics and summaries longer than 4,096 bytes. Keep standard error
+  for the full explanation.
+- When there is a help topic, `code` identifies it and `hint` gives the
+  advice in English or, with `--ko`, Korean.
+- A suggested `fix` gives a separate range in the same source and a
+  `replacement` string. An insertion has length zero. Review the edit and
+  check again. The compiler leaves the source unchanged.
+- For a generic function, `notes` can list up to six call sites with
+  their paths, ranges and messages.
+
 ## Understand an error during a run
 
 Try `out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`. Jihoop shows

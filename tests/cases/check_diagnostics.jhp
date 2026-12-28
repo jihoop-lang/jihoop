@@ -1,0 +1,134 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { absent, failure, scratch, stdout, success }
+import std.json
+import std.text { contains, count, ends_with, repeat }
+
+// Running the same check without the flag must give the same stderr and
+// exit status. Parse the complete output so that stray text fails the test.
+fn event(ctx: *Context, args: []str, input: str) -> *json.Value {
+    let plain = feed(ctx, arguments(ctx, [ctx.compiler, "check"], args), input)
+    let marked = feed(ctx, arguments(ctx, [ctx.compiler, "check", "--diagnostics-json"], args), input)
+    expect_equal(plain.code, 1)
+    expect_equal(plain.stdout, "")
+    expect(plain.stderr.len != 0)
+    expect_equal(marked.code, plain.code)
+    expect_equal(marked.stderr, plain.stderr)
+    expect(ends_with(marked.stdout, "\n") && count(marked.stdout, "\n") == 1)
+    let result = json.decode(ctx.mem, marked.stdout)
+    expect_equal(json.integer(json.field(result, "version")), 1)
+    expect_equal(json.get(result, "severity"), "error")
+    result
+}
+
+fn span(value: *json.Value, line: i64, column: i64, offset: i64, length: i64) {
+    expect_equal(json.integer(json.field(value, "line")), line)
+    expect_equal(json.integer(json.field(value, "column")), column)
+    expect_equal(json.integer(json.field(value, "offset")), offset)
+    expect_equal(json.integer(json.field(value, "length")), length)
+}
+
+// Preserve Korean filenames, count byte columns and distinguish the failed operator from the declaration to edit.
+pub fn test_source(ctx: *Context) {
+    scratch(ctx)
+    let path: str = "한 글.jhp"
+    let source: str = "let 값 = 6\r\n값 += 1\r\n"
+    write(ctx, path, source)
+    let result = event(ctx, ["--ko", "--offline", ctx.opt, path], "")
+    expect_equal(json.get(result, "path"), "한 글.jhp")
+    span(result, 2, 5, 17, 2)
+    expect_equal(json.get(result, "message"), "assignment needs a writable place")
+    expect_equal(json.get(result, "code"), "JH1002")
+    expect(contains(str(json.get(result, "hint")), "처음 선언한 줄"))
+    let fix = json.field(result, "fix")
+    span(fix, 1, 1, 0, 3)
+    expect_equal(json.get(fix, "replacement"), "var")
+    expect_equal(read(ctx, path), source)
+    absent(ctx, ".jihoop")
+    absent(ctx, "jihoop.lock")
+}
+
+// Keep snippet locations and optional fields useful for syntax, type and spelling failures.
+pub fn test_snippets(ctx: *Context) {
+    scratch(ctx)
+    let syntax = event(ctx, ["-"], "let = 0")
+    expect_equal(json.get(syntax, "path"), "<stdin>")
+    span(syntax, 1, 5, 4, 1)
+    expect_equal(json.get(syntax, "message"), "expected a name")
+    let optional: [4]*u8 = ["code", "hint", "fix", "notes"]
+    for key in optional { expect(json.field(syntax, key) == null) }
+    let eof = event(ctx, ["-"], "let x = \n")
+    span(eof, 2, 1, 9, 0)
+    expect_equal(json.get(eof, "code"), "JH1017")
+    let invalid = event(ctx, ["-"], "let x = \xff\n")
+    span(invalid, 1, 9, 8, 0)
+    expect_equal(json.get(invalid, "message"), "invalid UTF-8 in identifier")
+    let mismatch = event(ctx, ["--en", "-e", "let n: i64 = false"], "")
+    expect_equal(json.get(mismatch, "path"), "<eval>")
+    expect_equal(json.get(mismatch, "code"), "JH1008")
+    expect_equal(json.get(mismatch, "message"), "expected i64, found bool")
+    expect(contains(str(json.get(mismatch, "hint")), "branches"))
+    let typo = event(ctx, ["-e", "let score = 42; println(scroe)"], "")
+    expect_equal(json.get(typo, "message"), "unknown name scroe")
+    expect_equal(json.get(typo, "code"), "JH1001")
+    let fix = json.field(typo, "fix")
+    span(fix, 1, 25, 24, 5)
+    expect_equal(json.get(fix, "replacement"), "score")
+}
+
+// Insert suggested imports after a shebang and use the file's original line ending.
+pub fn test_import(ctx: *Context) {
+    let header: str = "#!/usr/bin/env jihoop\r\n"
+    let call: str = "println(sum([14,28]))\r\n"
+    let input = format(ctx.mem, f"{header}{call}")
+    let result = event(ctx, ["-"], input)
+    span(result, 2, 9, header.len + 8, 3)
+    let fix = json.field(result, "fix")
+    span(fix, 2, 1, header.len, 0)
+    let line = json.get(fix, "replacement")
+    expect_equal(line, "import std.slice { sum }\r\n")
+    let corrected = format(ctx.mem, f"{header}{line}{call}")
+    expect_input(ctx, [ctx.compiler, "check", "--diagnostics-json", "-"], corrected, 0, exact(""), exact(""))
+}
+
+// Locate a generic failure in the imported module and its instantiation at the call.
+pub fn test_generic(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "math lib.jhp", "pub fn twice(x) = x + x")
+    write(ctx, "main.jhp", "import \"math lib.jhp\" { twice }\nprintln(twice(true))")
+    let result = event(ctx, ["main.jhp"], "")
+    expect_equal(json.get(result, "path"), "math lib.jhp")
+    span(result, 1, 21, 20, 1)
+    expect_equal(json.get(result, "code"), "JH1006")
+    let notes = json.field(result, "notes")
+    let first = json.at(notes, 0)
+    expect_equal(json.get(first, "path"), "main.jhp")
+    span(first, 2, 9, 40, 5)
+    expect_equal(json.get(first, "message"), "while checking twice(x: bool)")
+    expect(json.at(notes, 1) == null)
+}
+
+// Keep proof output on stderr and avoid copying arbitrarily long source details into an event.
+pub fn test_bounds(ctx: *Context) {
+    let proof = event(ctx, ["--goals", "-e", "theorem t: true == true by ?"], "")
+    expect_equal(json.get(proof, "code"), "JH1009")
+    expect_equal(json.get(json.field(proof, "fix"), "replacement"), "refl")
+    let name = repeat(ctx.mem, "a", 8192)
+    let result = event(ctx, ["-"], format(ctx.mem, f"println({name})"))
+    span(result, 1, 9, 8, name.len)
+    expect_equal(json.get(result, "code"), "JH1010")
+    expect(json.field(result, "message") == null)
+}
+
+// Emit nothing for success or errors without a source token. Reject unsupported modes before reading stdin.
+pub fn test_usage(ctx: *Context) {
+    scratch(ctx)
+    success(ctx, ["check", "--diagnostics-json", "-e", "println(42)"], "")
+    success(ctx, ["check", "--diagnostics-json", "--lib", "-e", "pub fn ok() = true"], "")
+    failure(ctx, ["check", "--diagnostics-json", "not here.jhp"], 1, "cannot open source")
+    for flag in ["--diagnostics-json", "--incremental", "--watch", "file.c"] {
+        failure(ctx, ["check", "--diagnostics-json", flag], 2, "usage: jihoop check")
+    }
+    failure(ctx, ["run", "--diagnostics-json", "-e", "1"], 2, "usage: jihoop run")
+    expect(contains(stdout(ctx, ["help", "check"]), "--diagnostics-json"))
+    expect(contains(stdout(ctx, ["help", "--ko", "check"]), "표준 출력에 JSON"))
+}
