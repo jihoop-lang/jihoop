@@ -57,6 +57,7 @@ printf '{"orders":[{"name":"Mina","paid":false}]}\n' | jihoop examples/script/js
 ```sh
 printf '[{"customer":"Pat","amount":49}]\n' | jihoop examples/script/invoices.jhp -
 jihoop examples/script/sales.jhp --top 1 --json
+jihoop examples/script/sales.jhp --csv --top 1
 printf 'product,quantity,price\nbook,3,200\n' | jihoop examples/script/sales.jhp -
 ```
 
@@ -75,9 +76,13 @@ printf '{"서울":[18.5,null,2.1e1],"제주":[]}\n' | jihoop examples/script/ave
 파일 앞에 UTF-8 BOM이 있어도 됩니다. 상품명에 쉼표나 줄바꿈이 있으면
 큰따옴표로 감싸고 안에 있는 큰따옴표는 두 번 쓰세요. 구문 오류에는 입력
 이름과 레코드 번호가 나옵니다. 헤더가 1번입니다.
-`--top`으로 표시할 행 수를 제한해도 합계에는 모든 상품이 포함됩니다.
+`--top`으로 표시할 행 수를 제한해도 텍스트와 JSON의 합계에는 모든 상품이
+포함됩니다. 다른 도구에서 결과를 읽으려면 `--csv`를 쓰세요. `product,amount`
+헤더 다음에 선택한 상품과 정수 금액을 매출이 큰 순서대로 출력합니다.
+이 형식에서는 전체 합계를 생략하며 `--json`과 함께 쓸 수 없습니다.
 주문 금액, 상품별 합계, 전체 합계 중 하나라도 부호 있는 64비트 정수
 범위를 벗어나면 금액을 출력하기 전에 중단합니다.
+
 [JSON Lines 예제](../../examples/script/jsonl.jhp)는 한 줄에 한 건씩 읽어
 오류 메시지를 표준 오류로 보냅니다. 다른 명령은 표준 출력에서 JSON 결과만
 읽을 수 있습니다. 수량이 음수이거나 누적 합계가 정수 범위를 넘게 되는

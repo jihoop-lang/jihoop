@@ -350,8 +350,25 @@ release(mem)
   `InvalidReader`입니다. 오류가 나면 읽기가 중단됩니다. 정상적으로 입력을
   모두 읽은 경우에만 `EndOfCsv`가 나옵니다.
 
+`csv.encode_row(mem, fields)`는 레코드 한 건을 아레나에 복사합니다.
+끝의 줄바꿈은 직접 붙이세요. 다음 예제는 `"Seoul, KR",42`를 출력합니다.
+
+```jihoop run
+import std.arena { arena, release }
+import std.csv
+
+let mem = arena()
+println(csv.encode_row(mem, ["Seoul, KR", "42"]))
+release(mem)
+```
+
+쉼표, 큰따옴표, CR, LF가 들어 있는 필드는 큰따옴표로 감싸고 안에 있는
+큰따옴표는 두 번 씁니다. 다시 읽으면 공백, 0 바이트, 첫 필드 맨 앞의
+UTF-8 BOM도 유지됩니다. 목록이 비어 있으면 레코드를 만들지 않습니다.
+빈 필드 하나는 리더가 건너뛰지 않도록 `""`로 씁니다.
+
 [매출 예제](../../examples/script/sales.jhp)는 필드를 인덱스로 읽기 전에
-헤더와 각 행의 필드 수를 확인합니다.
+헤더와 각 행의 필드 수를 확인합니다. 결과를 CSV로 저장하려면 `--csv`를 쓰세요.
 
 ## 숫자, 바이트와 네이티브 코드
 

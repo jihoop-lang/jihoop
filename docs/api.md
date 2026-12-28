@@ -344,8 +344,25 @@ release(mem)
   reports a system error. A missing reader gives `InvalidReader`.
   All errors stop the reader. Only `EndOfCsv` signals normal completion.
 
+Use `csv.encode_row(mem, fields)` to copy one record into the arena.
+Add the line ending yourself. The following example prints `"Seoul, KR",42`.
+
+```jihoop run
+import std.arena { arena, release }
+import std.csv
+
+let mem = arena()
+println(csv.encode_row(mem, ["Seoul, KR", "42"]))
+release(mem)
+```
+
+Fields with a comma, quote, CR or LF are quoted. Inside a quoted field,
+each quote appears twice. Spaces, zero bytes and a leading UTF-8 BOM
+survive a round trip. An empty list produces no record. A single empty
+field produces `""`, so the reader keeps the row.
+
 The [sales report](../examples/script/sales.jhp) checks the header and
-row width before using field indices.
+row width before using field indices. Use `--csv` to export its results.
 
 ## Numbers, bytes and native code
 
