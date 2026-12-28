@@ -1,0 +1,121 @@
+// Infer on the actual Core graph, after callback and type specialization.
+// Each edge runs from a callee to a caller. A node can rise only three
+// times, including in a mutually recursive component. Unknown instructions
+// and missing bodies are barriers, never evidence of purity.
+const EFFECT_VALUE = 1
+const EFFECT_READ = 2
+const EFFECT_WRITE = 3
+const EFFECT_UNKNOWN = 4
+
+struct CallEffects {
+    level: i64
+    cause: *Ins
+    callers: *EffectUse
+    queued: bool
+    next: *CallEffects
+}
+
+struct EffectUse {
+    caller: *CallEffects
+    call: *Ins
+    next: *EffectUse
+}
+
+fn preserves_memory(f: *Function) -> bool {
+    f != null && !f.c_declaration && f.code != null && f.code.effects != null &&
+        f.code.effects.level >= EFFECT_VALUE && f.code.effects.level <= EFFECT_READ
+}
+
+fn local_effect(k: i64) -> i64 {
+    if k == OP_STORE { return EFFECT_WRITE }
+    // Treat creating an address conservatively. Its numerical value may
+    // depend on the frame, even when the program never dereferences it.
+    if k == OP_ADDR || k == OP_LOAD || k == OP_SYMBOL || k == OP_STRING || k == OP_FUNCTION {
+        return EFFECT_READ
+    }
+    if k == OP_LABEL || k == OP_IMM || k == OP_COPY || k == OP_JUMP || k == OP_FALSE ||
+        k == OP_RETURN || k == OP_EXTRACT || k == OP_INSERT || k == OP_BOUNDS ||
+        k == OP_INDEX || k == OP_END || k == OP_FLOAT || k == OP_VECTOR ||
+        (k >= OP_ADD && k <= OP_EITHER) || unsigned_op(k) { return EFFECT_VALUE }
+    EFFECT_UNKNOWN
+}
+
+fn raise_effect(queue: **CallEffects, e: *CallEffects, level: i64, cause: *Ins) {
+    if level <= e.level { return }
+    e.level = level
+    e.cause = cause
+    if !e.queued {
+        e.queued = true
+        e.next = *queue
+        *queue = e
+    }
+}
+
+fn check_effect_bound(c: *Compiler, f: *Function) {
+    let e = f.code.effects
+    let pure = spelled(f.effect_site, "pure")
+    if e.level > (if pure { EFFECT_VALUE } else { EFFECT_READ }) {
+        let i = e.cause
+        let detail = if i.kind == OP_CALL && i.func != null { i.func.name.text } else { opcode(i.kind) }
+        if pure { report(i.token, "pure fn requires value-only operations. Check ", detail) }
+        report(i.token, "readonly fn cannot write or call code with unknown effects. Check ", detail)
+    }
+    if c.cubical != null && c.cubical.explain {
+        put(2, if e.level == EFFECT_VALUE { "pure " } else { "readonly " })
+        put_declaration(2, f.name)
+        put(2, "\n")
+    }
+}
+
+fn infer_call_effects(c: *Compiler) {
+    var f = c.funcs
+    while f != null {
+        if f.code != null {
+            f.code.effects = alloc_one(CallEffects, c.mem)
+            f.code.effects.level = EFFECT_VALUE
+        }
+        f = f.next
+    }
+    let edges = arena()
+    var queue: *CallEffects = null
+    f = c.funcs
+    while f != null {
+        let body = f.code
+        if body != null {
+            var i = body.first
+            while i != null {
+                if i.kind == OP_CALL && i.func != null && i.func.code != null &&
+                    i.func.code.effects != null && !i.func.c_declaration {
+                    let callee = i.func.code.effects
+                    let use = alloc_one(EffectUse, edges)
+                    use.caller = body.effects
+                    use.call = i
+                    use.next = callee.callers
+                    callee.callers = use
+                } else { raise_effect(&queue, body.effects, local_effect(i.kind), i) }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    while queue != null {
+        let item = queue
+        queue = item.next
+        item.queued = false
+        item.next = null
+        var use = item.callers
+        while use != null {
+            raise_effect(&queue, use.caller, item.level, use.call)
+            use = use.next
+        }
+    }
+    f = c.funcs
+    while f != null {
+        if f.code != null {
+            f.code.effects.callers = null
+            if f.effect_site != null { check_effect_bound(c, f) }
+        }
+        f = f.next
+    }
+    release(edges)
+}

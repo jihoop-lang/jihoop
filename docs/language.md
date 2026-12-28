@@ -424,6 +424,45 @@ predicate](heap.md) starts with `predicate` and needs explicit entry and
 exit conditions. For a [finite type](kernel.md), `implements` can name
 a transparent `def` that the function must agree with.
 
+### Check which calls can change memory
+
+Use `pure fn` for a computation on values and `readonly fn` for a
+function that can also read through a pointer or a slice. For example,
+after checking a slice once, you can count values and then search it.
+
+```jihoop run
+import std.slice { count }
+import std.verified.bounds { is_sorted, lower_bound }
+
+pure fn below(x: i64, k: i64) -> bool = x < k
+
+readonly fn agree(xs: []i64, k: i64) -> bool {
+    if !is_sorted(xs) { return false }
+    let n = xs |> count(fn x => below(x, k))
+    n == lower_bound(xs, k)
+}
+
+println(agree([1, 2, 2, 5], 2))
+```
+
+The compiler infers effects for direct calls on unoptimized Core, including
+recursive calls and each specialization of a compile-time callback.
+The check works without annotations. Add a modifier to make the build fail
+if a later edit exceeds that limit. Use `check --explain` to see the inferred
+effect for each annotated function.
+
+- Both forms permit local assignments. A store through a pointer, an
+  indirect call, assembly or an unknown external call fails both checks.
+  A callback that changes the input through another view invalidates the
+  order check even when its own parameter is read-only.
+- `pure fn` also excludes indirect reads and creating addresses, including
+  addresses of local storage and string literals. An effect check alone
+  provides no guarantee about termination, arithmetic or bounds.
+  Use [contracts](symbolic.md) to prove those properties.
+
+See the [complete example](../examples/callback_effects.jhp) for a
+comparison with an upper bound search.
+
 ### Call a function from itself
 
 Build a [triangle of dots](../examples/learn/triangles.jhp). Start

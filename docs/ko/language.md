@@ -420,6 +420,41 @@ println(remaining(0), remaining(43))
 `implements` 뒤에 투명한 `def`의 이름을 적어 함수의 결과가 그 정의와
 일치하는지 검사할 수 있습니다.
 
+### 메모리를 바꿀 수 있는 호출 검사하기
+
+값으로 계산하는 함수에는 `pure fn`을 쓰고, 포인터나 슬라이스를 통해
+값을 읽을 수 있는 함수에는 `readonly fn`을 쓰세요. 예를 들어 슬라이스의
+정렬 상태를 한 번 확인하고 나서 원소를 세고 이어서 검색할 수 있습니다.
+
+```jihoop run
+import std.slice { count }
+import std.verified.bounds { is_sorted, lower_bound }
+
+pure fn below(x: i64, k: i64) -> bool = x < k
+
+readonly fn agree(xs: []i64, k: i64) -> bool {
+    if !is_sorted(xs) { return false }
+    let n = xs |> count(fn x => below(x, k))
+    n == lower_bound(xs, k)
+}
+
+println(agree([1, 2, 2, 5], 2))
+```
+
+컴파일러는 최적화 전 Core에서 직접 호출의 효과를 추론합니다. 재귀 호출과
+컴파일 시점에 콜백을 지정해 구체화한 함수도 검사합니다. 표기는 선택 사항입니다.
+표기를 추가하면 나중에 코드를 바꿔서 허용된 범위를 넘을 때 빌드가 실패합니다.
+`check --explain`으로 표기를 붙인 각 함수의 추론 결과를 확인할 수 있습니다.
+
+- 두 표기 모두 지역 변수 대입을 허용합니다. 포인터를 통한 쓰기, 간접 호출,
+  어셈블리와 효과를 알 수 없는 외부 호출은 거부합니다. 매개변수가 읽기 전용이어도
+  콜백이 다른 뷰로 같은 입력을 수정할 수 있다면 앞선 정렬 검사 결과를 사용할 수 없습니다.
+- `pure fn`은 간접 읽기와 주소 생성도 거부합니다. 지역 변수나 문자열 리터럴의
+  주소도 해당합니다. 효과 검사만으로 종료, 산술 연산, 인덱스 범위를 보장하지는
+  않습니다. 이런 성질을 증명하려면 [계약](symbolic.md)을 쓰세요.
+
+[전체 예제](../../examples/callback_effects.jhp)에서는 상한 검색 결과와 비교합니다.
+
 ### 함수 안에서 자기 자신 부르기
 
 점으로 [삼각형](../../examples/learn/triangles.jhp)을 만들어 볼게요.
