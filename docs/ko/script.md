@@ -36,6 +36,19 @@ printf 'Code Jihoop code\n' | jihoop examples/script/top.jhp 1
 
 ## JSON과 CSV 처리하기
 
+[json_get](../../examples/script/json_get.jhp)으로 값 하나를 골라 간결한
+JSON으로 출력할 수 있습니다. [JSON 포인터](api.md#json-값-선택하고-출력하기)
+뒤에 파일 이름을 붙이거나 생략해 표준 입력을 읽으세요. 다음 명령은
+`{"name":"Mina","paid":false}`를 출력합니다.
+
+```sh
+printf '{"orders":[{"name":"Mina","paid":false}]}\n' | jihoop examples/script/json_get.jhp /orders/0
+```
+
+전체 문서를 한 줄로 출력하려면 `''`를 넘기세요. 선택한 값이 `null`이면
+`null`을 출력합니다. 문서나 경로가 잘못되었거나 값이 없거나 이름이 중복되면
+표준 오류에 원인을 알리고 종료 상태 1을 반환합니다.
+
 [청구서 예제](../../examples/script/invoices.jhp)는 JSON 배열에서 결제한
 주문을 건너뛰고 [prices.jhp](../../examples/script/prices.jhp)의 함수를
 호출해 배송비를 더합니다. 파일 이름이나 표준 입력을 뜻하는 `-`를 넘기세요.
@@ -77,8 +90,8 @@ JSON Lines와 [단어 빈도 예제](../../examples/script/top.jhp)는 입력을
 한 줄씩 읽습니다. 한 줄에 16 MiB를 넘으면 JSON Lines는 줄 번호를 알리고
 해당 줄을 건너뜁니다. 단어별로 횟수를 저장하는 단어 빈도 예제는 너무 긴
 줄을 만나면 중단합니다. 매출 예제는 따옴표 안의 줄바꿈을 포함해 CSV 레코드
-하나당 최대 16 MiB를 읽습니다. 청구서와 도시별 평균 예제의 한도는 파일이나
-입력 스트림 하나당 16 MiB입니다. [라이브러리 참조](api.md)에서
+하나당 최대 16 MiB를 읽습니다. 청구서, 도시별 평균, `json_get` 예제는 파일이나
+입력 스트림 하나당 최대 16 MiB를 읽습니다. [라이브러리 참조](api.md)에서
 `std.input.next_line`, `std.csv`, `std.json`, `std.counter`를 살펴보세요. 소스 저장소에서
 `jihoop test --offline script_examples`로 예제 출력을 확인할 수 있습니다.
 
@@ -92,6 +105,9 @@ JSON Lines와 [단어 빈도 예제](../../examples/script/top.jhp)는 입력을
 jihoop test --offline --report-json timings.json script_examples
 jihoop examples/script/slowest.jhp timings.json 3
 ```
+
+처음 기록한 테스트의 모든 필드를 보려면
+`jihoop examples/script/json_get.jhp /cases/0 timings.json`을 실행하세요.
 
 ## 다른 프로그램에 인자 전달하기
 

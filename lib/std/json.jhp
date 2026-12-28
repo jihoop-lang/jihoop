@@ -1,9 +1,10 @@
 // The reader and emitter also serve the seed-compatible compiler.
 pub import "internal/json.jhp" *
-import "arena.jhp" { Arena, Buffer, alloc }
+import "arena.jhp" { Arena, Buffer, alloc, append, push }
+import "bytes.jhp" { ascii_digit }
 import "string.jhp" { view }
 import "input.jhp" { parse_int, parse_f64 }
-import "result.jhp" { Result, Ok, Err }
+import "result.jhp" { Result, Ok, Err, result_or }
 import "option.jhp" { Option, Some, None }
 
 // Parse a counted string. The result and decoded strings live in the arena.
@@ -73,6 +74,122 @@ pub fn at(value: *Value, index: i64) -> *Value {
         if i == index { return child }
     }
     null
+}
+
+// Compare the token in place. Decode each escape once so ~01 names
+// the two bytes ~1. Object keys have a terminator and tokens are counted.
+fn matches_token(key: *u8, token: str) -> bool {
+    var i = 0
+    var j = 0
+    while i < token.len {
+        var c = token[i]
+        i += 1
+        if c == '~' {
+            if i == token.len { return false }
+            if token[i] == '0' { c = '~' }
+            else if token[i] == '1' { c = '/' }
+            else { return false }
+            i += 1
+        }
+        if c == 0 || key[j] != c { return false }
+        j += 1
+    }
+    key[j] == 0
+}
+
+fn pointer_child(value: *Value, token: str) -> *Value {
+    if value.kind == ARRAY {
+        if token.len == 0 || (token.len > 1 && token[0] == '0') { return null }
+        // parse_int also accepts signs and surrounding whitespace.
+        for c in token { if !ascii_digit(c) { return null } }
+        return at(value, parse_int(token) |> result_or(-1))
+    }
+    if value.kind != OBJECT { return null }
+    var found: *Value = null
+    for child in children(value) {
+        if matches_token(child.key, token) {
+            if found != null { return null }
+            found = child
+        }
+    }
+    found
+}
+
+// Borrow a decoded value by an RFC 6901 JSON Pointer. An empty pointer
+// selects the root. Escape ~ as ~0 and / as ~1. A malformed pointer,
+// a missing value or an ambiguous name gives null. JSON null has kind NIL.
+// > import std.arena { arena, release }
+// > import std.json { decode, as_int }
+// > let mem = arena()
+// > let root = decode(mem, `{"a/b":[42]}`)
+// > println(as_int(pointer(root, "/a~1b/0")))
+// > release(mem)
+pub fn pointer(value: *Value, path: str) -> *Value {
+    var current = value
+    var i = 0
+    while i < path.len {
+        if current == null || path[i] != '/' { return null }
+        i += 1
+        let start = i
+        while i < path.len && path[i] != '/' { i += 1 }
+        current = pointer_child(current, str(path[start..i]))
+    }
+    current
+}
+
+// Use the same traversal to measure and write. Only a container walks
+// sibling links, so a selected field emits just its own value.
+fn emit_value(b: *Buffer, value: *Value) -> i64 {
+    if value.kind == STRING { return quote_slice(b, slice_from(value.data, value.size)) }
+    if value.kind != OBJECT && value.kind != ARRAY {
+        if b != null { append(b, value.data, value.size) }
+        return value.size
+    }
+    let object = value.kind == OBJECT
+    if b != null { push(b, if object { '{' } else { '[' }) }
+    var size = 2
+    for i, child in children(value) {
+        if i > 0 {
+            if b != null { push(b, ',') }
+            size += 1
+        }
+        if object {
+            size += quote_slice(b, str(child.key)) + 1
+            if b != null { push(b, ':') }
+        }
+        size += emit_value(b, child)
+    }
+    if b != null { push(b, if object { '}' } else { ']' }) }
+    size
+}
+
+// Copy a decoded subtree into the arena as compact JSON. Preserve
+// number spellings, field order and repeated names. A missing pointer
+// gives an empty string. A JSON null value gives the four bytes null.
+// Use unmodified nodes from the reader, with at most 64 nested levels.
+// > import std.arena { arena, release }
+// > import std.json { decode, pointer }
+// > let mem = arena()
+// > let root = decode(mem, `{"items": [1.20, null]}`)
+// > println(encode(mem, pointer(root, "/items")))
+// > release(mem)
+pub fn encode(a: *Arena, value: *Value) -> str {
+    if value == null { return "" }
+    let n = emit_value(null, value)
+    var b = Buffer { arena: a, data: alloc(a, n), len: 0, cap: n }
+    emit_value(&b, value);
+    str(view(&b))
+}
+
+// Preserve false as Some(false). Missing values and other types give None.
+// > import std.arena { arena, release }
+// > import std.json { decode }
+// > let mem = arena()
+// > println(as_bool(decode(mem, "false")))
+// > release(mem)
+pub fn as_bool(value: *Value) -> Option(bool) {
+    if value == null || value.kind != BOOLEAN { return None }
+    Some(value.data[0] == 't')
 }
 
 // Borrow the entire string, including embedded zeros. Missing fields

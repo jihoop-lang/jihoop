@@ -4,7 +4,7 @@ import std.testing { expect_equal, expect, expect_command, includes, exact, AnyO
 import std.path { file_path, file_uri }
 import libjihoop.platform { HOST_TARGET, os_file_info, os_create_mode, os_close }
 import libjihoop.target { WINDOWS }
-import std.arena { buffer }
+import std.arena { arena, buffer, release }
 import std.string { to_c, view, append }
 import std.text { replace, upper, lower, casefold, nfc, nfd, join, repeat, count, unicode_words, collect }
 import std.text { casefold_nfc }
@@ -566,10 +566,17 @@ pub fn test_json_limits(ctx: *Context) {
     let mem = ctx.mem
     let start = repeat(mem, "[", 64)
     let end = repeat(mem, "]", 64)
-    expect(json.decode(mem, format(mem, f"{start}0{end}")) != null)
+    let deep = format(mem, f"{start}0{end}")
+    let nested = json.decode(mem, deep)
+    expect_equal(json.as_int(json.pointer(nested, repeat(mem, "/0", 64))), Some(0))
+    expect_equal(json.encode(mem, nested), deep)
     json_issue(ctx, format(mem, f"{start}[0]{end}"), 65, 1, 66, "JSON nesting exceeds depth 64")
     let items = repeat(mem, "0,", 131070)
-    expect(json.decode(mem, format(mem, f"[{items}0]")) != null)
+    let wide = format(mem, f"[{items}0]")
+    let array = json.decode(mem, wide)
+    expect_equal(json.as_int(json.pointer(array, "/131070")), Some(0))
+    expect(json.pointer(array, "/131071") == null)
+    expect_equal(json.encode(mem, array), wide)
     json_issue(ctx, format(mem, f"[{items}0,0]"), 262143, 1, 262144, "JSON exceeds 131072 values")
 }
 
@@ -617,4 +624,67 @@ pub fn test_json_numbers(ctx: *Context) {
     expect_equal(json.as_f64(json.at(root, 4)), Some(9007199254740992.0))
     expect_equal(json.as_f64(json.at(root, 5)), Some(5e-324))
     for i in 6..13 { expect_equal(json.as_f64(json.at(root, i)), None) }
+}
+
+// Borrow the exact node, including empty names and literal slash, tilde and percent bytes.
+pub fn test_json_pointer(ctx: *Context) {
+    let root = json.decode(ctx.mem, `{
+        "foo":["bar","baz"], "":0, "a/b":1, "c%d":2, "e^f":3, "g|h":4,
+        "i\\j":5, "k\"l":6, " ":7, "m~n":8, "~1":9, "01":10, "-":11,
+        "한":12, "é":13, "e\u0301":14, "%2F":15, "~2":16, "x":{"":{"~":[null]}}
+    }`)
+    expect(root != null && json.pointer(root, "") == root)
+    let first = json.at(json.field(root, "foo"), 0)
+    expect(first != null && json.pointer(root, "/foo/0") == first)
+    for i, path in ["/", "/a~1b", "/c%d", "/e^f", "/g|h", "/i\\j", "/k\"l", "/ ", "/m~0n",
+        "/~01", "/01", "/-", "/한", "/é", "/é", "/%2F", "/~02"] {
+        expect_equal(json.as_int(json.pointer(root, path)), Some(i))
+    }
+    let empty = json.pointer(root, "/x/")
+    let nil = json.pointer(root, "/x//~0/0")
+    expect(nil != null && nil.kind == json.NIL && nil == json.pointer(empty, "/~0/0"))
+}
+
+// Require unique decoded names, well-formed escapes and canonical in-range array indices.
+pub fn test_json_pointer_errors(ctx: *Context) {
+    let root = json.decode(ctx.mem, `{"a":[null,1],"x":{"k":1},"\u0078":2,"~":3,"~2":4,"ok":42,"":0}`)
+    expect_equal(json.as_int(json.pointer(root, "/ok")), Some(42))
+    expect(json.pointer(null, "") == null && json.pointer(null, "/a") == null)
+    for path in ["a", "#/a", "/missing", "/x", "/x/k", "/~", "/~2", "/~9", "/ok/", "/ok\0", "/\0",
+        "/a/", "/a/-", "/a/-0", "/a/01", "/a/+1", "/a/ 1", "/a/1 ", "/a/1\0", "/a/1e0", "/a/０",
+        "/a/0/", "/a/1/k", "/a/2", "/a/9223372036854775808", "/a/18446744073709551616"] {
+        expect(json.pointer(root, path) == null)
+    }
+    let digits = repeat(ctx.mem, "9", 4096)
+    expect(json.pointer(root, format(ctx.mem, f"/a/{digits}")) == null)
+}
+
+// Emit only the chosen subtree and keep exact number tokens, repeated fields and all string bytes.
+pub fn test_json_encode(ctx: *Context) {
+    let storage = arena()
+    let root = json.decode(storage, `{
+      "data": { "n": [ -0, 9007199254740993, 1.2300E+999, true, false, null, {}, [], "a\u0000b" ],
+                "\u0061": "first", "a": "second", "\nkey\"\\": "\ud83c\udf12\b\f\n\t\r\/\\\"" },
+      "skip": "tail", "empty": ""
+    }`)
+    let mem = ctx.mem
+    let data = json.pointer(root, "/data")
+    expect_equal(json.encode(mem, json.pointer(data, "/n/0")), "-0")
+    expect_equal(json.encode(mem, json.pointer(data, "/n/5")), "null")
+    expect_equal(json.encode(mem, json.pointer(data, "/n/8")), `"a\u0000b"`)
+    expect_equal(json.encode(mem, json.pointer(root, "/empty")), `""`)
+    expect_equal(json.encode(mem, json.pointer(root, "/missing")), "")
+    let output = json.encode(mem, data)
+    release(storage)
+    expect_equal(output,
+        `{"n":[-0,9007199254740993,1.2300E+999,true,false,null,{},[],"a\u0000b"],"a":"first","a":"second","\nkey\"\\":"🌒\u0008\u000c\n\t\r/\\\""}`)
+    expect_equal(json.encode(mem, json.decode(mem, output)), output)
+}
+
+// Distinguish false from missing, null and values with the wrong type.
+pub fn test_json_bool(ctx: *Context) {
+    let values = json.decode(ctx.mem, `[true,false,null,0,1,"true",[],{}]`)
+    expect_equal(json.as_bool(json.at(values, 0)), Some(true))
+    expect_equal(json.as_bool(json.at(values, 1)), Some(false))
+    for i in 2..9 { expect_equal(json.as_bool(json.at(values, i)), None) }
 }
