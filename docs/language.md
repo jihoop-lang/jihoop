@@ -728,8 +728,9 @@ created. Both reads then give `40`.
   aggregate containing addresses. Return plain data, a `fn[N]` value
   or a Jihoop function pointer. This keeps references to local storage
   from escaping through an indirect result or an output parameter.
-  The compiler also rejects known addresses cast to integers in captures
-  and results. Follow the [raw memory rules](safety.md#know-what-was-proved).
+  The compiler also rejects known addresses cast to integers in captures,
+  results and writes through output parameters. Follow the
+  [raw memory rules](safety.md#know-what-was-proved).
 
 ### Apply a function to each row
 
