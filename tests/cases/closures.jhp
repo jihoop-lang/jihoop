@@ -1,0 +1,129 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { build_targets, check_traps }
+
+fn both(ctx: *Context, code: str, expected: str) {
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", "--offline", level, "-e", code],
+            0, exact(expected), exact(""))
+    }
+}
+
+fn reject(ctx: *Context, code: str, diagnostic: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "--lib", "-e", code],
+        1, exact(""), includes(diagnostic))
+}
+
+// Both choices must survive their creator's return and a second function call.
+pub fn test_choice(ctx: *Context) {
+    let src: str = "examples/closures.jhp"
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", level, src], 0, exact("[41, 42, 43]\n"), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", level, src, "--", "back"], 0, exact("[39, 38, 37]\n"), exact(""))
+    }
+    build_targets(ctx, src, ["-O0", "-O3"])
+}
+
+// A binding takes just one capture slot even if mentioned twice. Copy it at creation.
+pub fn test_snapshot(ctx: *Context) {
+    both(ctx, `const WIDTH = 1
+var n = 3
+let f: fn[WIDTH](i64) -> i64 = fn x => x + n + n
+n = 30
+let g: fn[1](i64) -> i64 = fn x => x - n
+println(f(1), g(1), size_of(fn[1](i64) -> i64), align_of(fn[1]() -> bool))`,
+        "7 -29 16 8\n")
+}
+
+// The target and environment must both be frozen before a later argument replaces them.
+pub fn test_before_argument(ctx: *Context) {
+    both(ctx, `let x = 40
+let y = 10
+var f: fn[1](i64) -> i64 = fn n => x + n
+println(f({ f = fn n => y - n; 2 }), f(2))`, "42 8\n")
+}
+
+// Use all register and stack argument paths, an aggregate result and a padded alternative.
+pub fn test_wide(ctx: *Context) {
+    let src: str = `fn make(t: [9]i64, wide: bool, k: i64) -> fn[9](i64, i64, i64) -> [4]i64 {
+    if wide { fn(a, b, c) => [t[0] + a, t[8] + b, t[1] + c, t[4]] }
+    else { fn(a, b, c) => [a, b, c, k] }
+}
+let t = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+println(make(t, true, 42)(10, 20, 30), make(t, false, 42)(1, 2, 3))`
+    both(ctx, src, "[10, 28, 31, 4] [1, 2, 3, 42]\n")
+    let path = format(ctx.mem, f"{ctx.tmp}/wide.jhp")
+    write(ctx, path, src)
+    build_targets(ctx, path, ["-O3"])
+}
+
+// Resolve generic input and result types and carry a closure through a sum and a record.
+pub fn test_generic(ctx: *Context) {
+    both(ctx, `struct Rule { step: fn[1](i64) -> i64 }
+type Choice = Empty | Item(fn[1]() -> i64)
+fn apply(comptime T: type, comptime U: type, x: T, f: fn[1](T) -> U) -> U = f(x)
+fn id(comptime T: type, x: T) -> T = x
+let k = 40
+let row: [2]fn[1](i64) -> i64 = [fn x => x + k, fn x => x * 2]
+let rule = Rule { step: id(fn[1](i64) -> i64, row[0]) }
+let value = Item(fn() => k)
+println(rule.step(2), apply(41, fn n => n > k), apply(21, row[1]))
+println(match value { Item(f) => f(), Empty => 0 })`, "42 true 42\n40\n")
+}
+
+// A direct callback can forward scalar inputs to a returned runtime closure.
+pub fn test_nested(ctx: *Context) {
+    both(ctx, `fn keep(comptime f: fn(i64) -> i64) -> fn[1](i64) -> i64 = fn x => f(x)
+fn add(n: i64) -> fn[1](i64) -> i64 = keep(fn x => x + n)
+fn twice(n: i64, extra: i64) -> fn[3](i64) -> i64 {
+    let f = add(n)
+    fn x => f(f(x)) + extra
+}
+println(twice(20, 1)(1))`, "42\n")
+}
+
+// Check the whole capture type, including fields never used by the lambda.
+pub fn test_lifetimes(ctx: *Context) {
+    let message: str = "cannot copy a borrowed address"
+    reject(ctx, "fn make(p: *i64) -> fn[1]() -> i64 = fn() => *p", message)
+    reject(ctx, "fn make(xs: []i64) -> fn[2]() -> i64 = fn() => xs[0]", message)
+    reject(ctx, `struct Data { key: i64, view: str }
+type Row = Missing | Cell(Data)
+fn make(rows: [2]Row) -> fn[8]() -> i64 = fn() => match rows[0] { Missing => 0, Cell(d) => d.key }`, message)
+    reject(ctx, `fn keep(comptime f: fn() -> i64) -> fn[2]() -> i64 = fn() => f()
+fn leak(xs: []i64) -> fn[2]() -> i64 = keep(fn() => xs[0])`, message)
+    reject(ctx, "fn make(a: [2]i64) -> fn[2]() -> []i64 = fn() => a[..]", "cannot return a view of local storage")
+}
+
+// Preserve the ordinary restrictions on capture assignment, width and pointer conversion.
+pub fn test_representation(ctx: *Context) {
+    reject(ctx, "fn make(a: i64) -> fn[1]() -> i64 = fn() => { a += 1; a }", "'a' is read-only")
+    reject(ctx, "fn make(a: [2]i64) -> fn[1]() -> i64 = fn() => a[0]", "capture exceeds its capacity")
+    reject(ctx, "fn f(a: fn[0]()) {}", "closure capacity")
+    reject(ctx, "fn f(a: fn[131072]()) {}", "closure capacity")
+    reject(ctx, "fn f(a: fn[1]()) -> fn[2]() = a", "expected fn[2](), found fn[1]()")
+    reject(ctx, "fn f(a: fn[1]()) -> fn() = a", "expected fn(), found fn[1]()")
+    reject(ctx, "fn f(a: fn[1]()) -> bool = a == a", "cannot compare values")
+    reject(ctx, "fn f(a: fn[1]()) -> fn[1]() = if true { null } else { a }", "expected null, found fn[1]()")
+    reject(ctx, "fn f(comptime a: fn[1]()) {}", "a closure is a runtime parameter")
+}
+
+// Verify each direct call inside the closure. No closure can bypass a proof obligation.
+pub fn test_preconditions(ctx: *Context) {
+    reject(ctx, `fn positive(n: i64) -> i64 requires n > 0 = n
+fn make(n: i64) -> fn[1]() -> i64 = fn() => positive(n)`, "could not prove precondition of positive")
+    both(ctx, `fn positive(n: i64) -> i64 requires n > 0 = n
+fn make(n: i64) -> fn[1]() -> i64 = fn() => if n > 0 { positive(n) } else { 0 }
+println(make(-1)(), make(42)())`, "0 42\n")
+    reject(ctx, `fn use(n: i64) -> i64 ensures result == n {
+    let f: fn[1]() -> i64 = fn() => n
+    f()
+}`, "unsupported operation in verified i64 function")
+}
+
+// A zero-filled aggregate has no code pointer. Calling it must trap before an indirect jump.
+pub fn test_empty(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/empty.jhp")
+    write(ctx, path, `struct Job { run: fn[1]() -> i64 }
+fn main() -> i64 = zeroed(Job).run()`)
+    check_traps(ctx, path, format(ctx.mem, f"{ctx.tmp}/empty"), 1)
+}

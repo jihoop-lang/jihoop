@@ -1,6 +1,15 @@
 // Function addresses are structurally typed. A Jihoop function passes
 // whole words. A cfn follows the target system's calling convention.
-fn callable_type(ty: *Ty) -> bool { return ty.kind == TY_FN || ty.kind == TY_CFN }
+fn function_pointer_type(ty: *Ty) -> bool { return ty.kind == TY_FN || ty.kind == TY_CFN }
+fn lambda_type(ty: *Ty) -> bool { return ty.kind == TY_FN || ty.kind == TY_CLOSURE }
+fn callable_type(ty: *Ty) -> bool { return function_pointer_type(ty) || ty.kind == TY_CLOSURE }
+
+// The first word selects the code. Its private ABI takes the remaining
+// words after all explicit arguments, including unused padding.
+fn closure_words(ty: *Ty) -> i64 {
+    if ty.kind == TY_CLOSURE { return words(ty) - 1 }
+    0
+}
 
 fn c_argument(ty: *Ty) -> bool {
     return numeric(ty) || ty.kind == TY_FLOAT || ty.kind == TY_BOOL ||
@@ -19,19 +28,29 @@ fn same_parameters(first: *Field, second: *Field) -> bool {
 }
 
 fn callable(c: *Compiler, params: *Field, result: *Ty, external: bool, site: *Token) -> *Ty {
-    let kind = if external { TY_CFN } else { TY_FN }
+    callable_signature(c, params, result, external, 0, site)
+}
+
+fn callable_signature(c: *Compiler, params: *Field, result: *Ty, external: bool, capacity: i64, site: *Token) -> *Ty {
+    let kind = if external { TY_CFN } else if capacity > 0 { TY_CLOSURE } else { TY_FN }
     if external && c.target == WASM32 { error(site, "C calls require a native target") }
     if external && result != c.unit && !c_argument(result) {
         error(site, "C result must be a scalar or pointer")
     }
     var it = result.callables
     while it != null {
-        if it.kind == kind && same_parameters(it.fields, params) { return it }
+        if it.kind == kind && closure_words(it) == capacity && same_parameters(it.fields, params) { return it }
         it = it.sibling
     }
     let name = buffer(c.mem)
     if external { push(name, 'c') }
-    append_string(name, "fn(")
+    append_string(name, "fn")
+    if capacity > 0 {
+        push(name, '[')
+        append_int(name, capacity)
+        push(name, ']')
+    }
+    push(name, '(')
     var p = params
     var arity = 0
     while p != null {
@@ -50,6 +69,10 @@ fn callable(c: *Compiler, params: *Field, result: *Ty, external: bool, site: *To
         append_string(name, result.name)
     }
     let ty = new_ty(c, as_c_string(name), kind, c.pointer_bytes)
+    if capacity > 0 {
+        ty.size = 8 * (capacity + 1)
+        ty.align = 8
+    }
     ty.fields = params
     ty.base = result
     ty.count = arity
@@ -70,6 +93,7 @@ struct CallABI { parts: *Placement, count: i64, floats: i64, stack_bytes: i64, v
 
 fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
     let abi = alloc_one(CallABI, c.mem)
+    abi.count = closure_words(ty)
     var p = ty.fields
     while p != null {
         layout(c, p.ty, site, 0)
@@ -85,12 +109,15 @@ fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
     var gp = 0
     var n = 0
     p = ty.fields
-    while p != null {
-        let fp = ty.kind == TY_CFN && p.ty.kind == TY_FLOAT
-        let end = n + words(p.ty)
+    while n < abi.count {
+        // Once explicit parameters run out, each captured word uses
+        // the same register or stack rule as an ordinary i64.
+        let input = if p == null { c.int_ty } else { p.ty }
+        let fp = ty.kind == TY_CFN && input.kind == TY_FLOAT
+        let end = n + words(input)
         while n < end {
             let part = abi.parts + n
-            part.ty = p.ty
+            part.ty = input
             if abi.win64 && n < 4 {
                 // Win64 assigns positions across both register banks.
                 part.bank = if fp { ARG_FP } else { ARG_GPR }
@@ -106,13 +133,13 @@ fn call_abi(c: *Compiler, ty: *Ty, site: *Token) -> *CallABI {
             } else {
                 part.bank = ARG_STACK
                 part.width = 8
-                if c.target == MACOS && ty.kind == TY_CFN { part.width = p.ty.size }
+                if c.target == MACOS && ty.kind == TY_CFN { part.width = input.size }
                 part.index = align_up(abi.stack_bytes, part.width)
                 abi.stack_bytes = part.index + part.width
             }
             n += 1
         }
-        p = p.next
+        if p != null { p = p.next }
     }
     return abi
 }
@@ -191,6 +218,13 @@ fn emit_indirect(c: *Compiler, site: *Token, target: *Value, ty: *Ty, first: *Ar
         pos += width
         arg = arg.next
         p = p.next
+    }
+    if ty.kind == TY_CLOSURE {
+        // zeroed(T) can produce an empty closure even inside a record.
+        // Trap here instead of jumping to address zero on a native host.
+        let missing = binary(c, OP_EQ, base, immediate(c, 0))
+        emit(c, OP_BOUNDS, 0, missing, 1).token = site
+        copy_slots(c, pos, target.pos + 1, closure_words(ty))
     }
     let result = ty.base
     let dst = slots(c, words(result))
