@@ -1,0 +1,164 @@
+// A traversal scans the source in increasing index order. The two
+// predicates see only original scalar arguments and the actual element.
+// A fold can additionally inspect the incoming and outgoing accumulator.
+fn traversal_operands(f: *Function, x: *Expr) {
+    if x == null { return }
+    if x.observed || x.op == AT || x.op == SEARCH ||
+        (x.op == GET && x.n < f.inputs && f.buffers[x.n] != null) {
+        fatal("VC traversal predicate requires scalar operands")
+    }
+    traversal_operands(f, x.left)
+    traversal_operands(f, x.right)
+}
+
+fn read_traversal(r: *Reader, f: *Function) {
+    expect(r, "traversal ")
+    let t = alloc_one(Traversal, r.mem)
+    let name = token(r)
+    if equal(name, "count") { t.kind = COUNT }
+    else if equal(name, "filter") { t.kind = FILTER }
+    else if equal(name, "fold") { t.kind = FOLD }
+    else { fatal("unknown VC traversal") }
+    t.source = natural(r, f.inputs - 1)
+    let src = f.buffers[t.source]
+    if src == null || src.writable { fatal("VC traversal needs a read-only source") }
+    if t.kind != COUNT { t.target = natural(r, f.inputs - 1) }
+    if t.kind == FILTER {
+        let dst = f.buffers[t.target]
+        if dst == null || !dst.writable { fatal("VC filter needs a writable destination") }
+    } else if t.kind == FOLD && f.buffers[t.target] != null { fatal("VC fold needs a scalar seed") }
+    var arg = f.first_buffer
+    while arg != null {
+        if arg.slot != t.source && (t.kind != FILTER || arg.slot != t.target) {
+            fatal("unexpected VC traversal buffer")
+        }
+        arg = arg.next
+    }
+    t.domain = predicate(r, f, f.inputs + (if t.kind == FOLD { 2 } else { 1 }), false)
+    t.step = predicate(r, f, f.inputs + (if t.kind == FOLD { 3 } else { 1 }), false)
+    traversal_operands(f, t.domain)
+    traversal_operands(f, t.step)
+    expect(r, "\n")
+    f.traversal = t
+}
+
+// Check even unreachable instructions. No other loop, memory effect
+// or recursive edge can contribute silently to this scan.
+fn traversal_body(all: *Function, f: *Function) {
+    if f.outputs != 1 || f.boolean || f.sorting || f.delegated || f.original >= 0 ||
+        f.measure != null || f.group_first != f.id || f.group_end != f.id + 1 {
+        fatal("invalid VC traversal signature")
+    }
+    var loop = false
+    for pc in 0..f.length {
+        let i = f.code + pc
+        if i.op == LOOP {
+            if loop { fatal("VC traversal needs exactly one loop") }
+            loop = true
+        } else if i.op == CALL {
+            let callee = all + i.target
+            if i.target >= f.id || callee.buffer >= 0 || callee.outputs != 1 || callee.measure != null {
+                fatal("VC traversal may only call earlier scalar functions")
+            }
+        } else if i.op == LOAD || i.op == STORE {
+            if i.parent < 0 || (i.op == STORE && f.traversal.kind != FILTER) {
+                fatal("invalid VC traversal access")
+            }
+        }
+    }
+    if !loop { fatal("VC traversal needs exactly one loop") }
+}
+
+// schedule copies this state with each path. Only the cursor and
+// accumulator at the abstract loop header describe a completed prefix.
+struct TraversalState {
+    cursor: *Form
+    before: *Form
+    element: *Form
+    stored: bool
+    complete: bool
+}
+
+fn traversal_equal(e: *Engine, rows: *Row, a: *Form, b: *Form, reason: *u8) {
+    if equal_form(e, a, b) { return }
+    require_bound(e, rows, sum(e, a, b, -1), reason)
+    require_bound(e, rows, sum(e, b, a, -1), reason)
+}
+
+fn traversal_entry(e: *Engine, p: *Path, loop: *Instruction) {
+    if p.scan.cursor != null { fatal("repeated VC traversal entry") }
+    let t = e.function.traversal
+    let zero = number(e, 0)
+    let initial = if t.kind == FOLD { word(e.entry.slots[t.target]) } else { zero }
+    traversal_equal(e, p.rows, word(p.frame[loop.cursor]), zero, "traversal_start")
+    traversal_equal(e, p.rows, word(p.frame[loop.accumulator]), initial, "traversal_seed")
+}
+
+fn traversal_access(e: *Engine, p: *Path, i: *Instruction, ptr: *Form) {
+    let t = e.function.traversal
+    let s = &p.scan
+    if s.cursor == null || s.complete { fatal("VC access outside traversal") }
+    // address() independently checked the displacement and bounds.
+    // ptr.index is absolute, including the start of any subview.
+    if i.op == LOAD {
+        if ptr.origin != t.source || s.element != null { fatal("VC traversal needs one source load per step") }
+        traversal_equal(e, p.rows, ptr.index, s.cursor, "traversal_index")
+        return
+    }
+    if t.kind != FILTER || ptr.origin != t.target || s.element == null || s.stored {
+        fatal("invalid VC filter store")
+    }
+    traversal_equal(e, p.rows, ptr.index, s.before, "filter_position")
+    traversal_equal(e, p.rows, word(p.frame[i.dst]), s.element, "filter_element")
+    s.stored = true
+}
+
+// Split the predicate and its complement independently of Core's
+// branches. Every surviving case fixes the change in the accumulator.
+// A filter must additionally store exactly on the matching cases.
+fn traversal_count(e: *Engine, p: *Path, v: *View, after: *Form, matches: bool) {
+    let t = e.function.traversal
+    var cases = refine(e, p.rows, v, t.step, matches, null)
+    let next = if matches { sum(e, p.scan.before, number(e, 1), 1) } else { p.scan.before }
+    while cases != null {
+        if t.kind == FILTER && matches != p.scan.stored {
+            discharge(e, cases.rows, "filter_predicate", true);
+        } else { traversal_equal(e, cases.rows, after, next, "traversal_count") }
+        cases = cases.next
+    }
+}
+
+fn traversal_step(e: *Engine, p: *Path, loop: *Instruction) {
+    let f = e.function
+    let t = f.traversal
+    if p.scan.element == null { fatal("missing VC traversal source load") }
+    let cursor = word(p.frame[loop.cursor])
+    let after = word(p.frame[loop.accumulator])
+    traversal_equal(e, p.rows, cursor, sum(e, p.scan.cursor, number(e, 1), 1), "traversal_advance")
+    var v = zeroed(View)
+    v.slots = slots(e, f.inputs + 3)
+    copy_array(*Form, v.slots, e.entry.slots, f.inputs)
+    v.slots[f.inputs] = p.scan.element
+    v.slots[f.inputs + 1] = p.scan.before
+    v.slots[f.inputs + 2] = after
+    prove(e, p.points, p.rows, &v, t.domain, "traversal_domain")
+    if t.kind == FOLD { prove(e, p.points, p.rows, &v, t.step, "traversal_fold") }
+    else {
+        traversal_count(e, p, &v, after, true)
+        traversal_count(e, p, &v, after, false)
+    }
+}
+
+fn traversal_exit(e: *Engine, p: *Path) {
+    if p.scan.cursor == null || p.scan.element != null || p.scan.stored {
+        fatal("VC traversal exit during a step")
+    }
+    let src = e.function.buffers[e.function.traversal.source]
+    traversal_equal(e, p.rows, p.scan.cursor, word(e.entry.slots[src.extent]), "traversal_length")
+    p.scan.complete = true
+}
+
+fn traversal_return(e: *Engine, p: *Path, result: *Form) {
+    if !p.scan.complete { fatal("incomplete VC traversal") }
+    traversal_equal(e, p.rows, result, p.scan.before, "traversal_result")
+}
