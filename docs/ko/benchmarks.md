@@ -1,5 +1,33 @@
 # 컴파일러, 검증, 실행 성능
 
+## 개발 버전의 검사 시간
+
+두 버전의 컴파일러로 같은 소스에 `check --offline`을 실행했습니다.
+Jihoop과 Jem은 릴리스 소스를 사용했고 Jem의 의존성은 잠금 파일에 맞췄습니다.
+마지막 두 입력은 한 범위에 이름이 많이 몰리도록 생성한 프로그램입니다.
+표는 전체 프로세스 실행 시간의 중앙값입니다.
+
+| 입력 | 횟수 | v0.22.1 (ms) | `0dcbf3d8` (ms) | 기존 시간 / 개선 후 시간 |
+| --- | ---: | ---: | ---: | ---: |
+| [Jihoop v0.22.1](../../bench/results/integrated/compiler-cpu2.json) | 21 | 3,829.834 | 1,848.699 | 2.07배 |
+| [Jem v0.7.0](../../bench/results/integrated/jem-cpu2.json) | 15 | 2,747.029 | 991.140 | 2.77배 |
+| [레코드 필드 20,000개](../../bench/results/integrated/names-cpu2.json) | 7 | 38,065.086 | 317.987 | 119.71배 |
+| [지역 변수 20,000개](../../bench/results/integrated/names-cpu2.json) | 7 | 13,749.034 | 228.976 | 60.05배 |
+
+입력 이름을 누르면 회차별 측정값을 볼 수 있습니다. [이름 찾기](#이름-찾기)와
+같은 방식으로 1단계 컴파일러를 빌드하고 CPU를 고정한 뒤 예열했습니다.
+비교를 재현하려면 `0dcbf3d8`에서 그 절의 명령을 실행하세요.
+[Jem v0.7.0](#jem에서-창을-닫는-코드)을 준비한 뒤 다음 명령으로 같은
+기준 버전과 비교할 수 있습니다.
+
+```sh
+out/jihoop bench/names.jhp -- out/perf/v0.22.1/out/jihoop --cpu 2 --repeats 15 \
+    --source ../jem-release/src/main.jhp --json out/combined-jem.json
+```
+
+아래에서는 변경별 효과를 따로 측정했습니다. 각 비율은 해당 행에서
+비교한 두 버전과 입력에만 적용됩니다.
+
 ## 이름 찾기
 
 이름이 많은 곳에 색인을 두자 [Jihoop 0.22.1 컴파일러 소스](https://github.com/jihoop-lang/jihoop/tree/v0.22.1/compiler)의

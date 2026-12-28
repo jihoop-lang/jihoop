@@ -441,9 +441,9 @@ Use `-O3` for any target. On x86-64 Linux,
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
 
-The [name lookup benchmark](docs/benchmarks.md#name-lookup) checks the
-compiler's own source and generated programs of increasing size. Use
-`--source FILE` to measure the effect on your own project.
+The [check time benchmark](docs/benchmarks.md#check-time-in-the-development-compiler)
+compares compiler versions on Jihoop, Jem and generated programs of
+increasing size. Use `--source FILE` to measure your own project.
 
 The [0.12.0 binary search benchmark](docs/benchmarks.md#binary-search-in-0120)
 measures checking, certificate replay and execution. The checked and

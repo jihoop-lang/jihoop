@@ -1,5 +1,32 @@
 # Compiler, verification and runtime benchmarks
 
+## Check time in the development compiler
+
+Both compilers checked the same inputs with `check --offline`. The two
+projects use release sources, including Jem's locked dependencies.
+The last two inputs are generated programs with unusually many names
+in one scope. The table gives median elapsed times for the whole process.
+
+| Source | Trials | v0.22.1 (ms) | `0dcbf3d8` (ms) | Time ratio |
+| --- | ---: | ---: | ---: | ---: |
+| [Jihoop v0.22.1](../bench/results/integrated/compiler-cpu2.json) | 21 | 3,829.834 | 1,848.699 | 2.07× |
+| [Jem v0.7.0](../bench/results/integrated/jem-cpu2.json) | 15 | 2,747.029 | 991.140 | 2.77× |
+| [20,000 record fields](../bench/results/integrated/names-cpu2.json) | 7 | 38,065.086 | 317.987 | 119.71× |
+| [20,000 local variables](../bench/results/integrated/names-cpu2.json) | 7 | 13,749.034 | 228.976 | 60.05× |
+
+The source links in the table give every sample. The runs used the
+stage 1 builds, CPU and warmup procedure in [Name lookup](#name-lookup).
+To repeat the comparison, run those commands at `0dcbf3d8`. For Jem,
+prepare [Jem v0.7.0](#closing-a-window-in-jem) and use the same baseline.
+
+```sh
+out/jihoop bench/names.jhp -- out/perf/v0.22.1/out/jihoop --cpu 2 --repeats 15 \
+    --source ../jem-release/src/main.jhp --json out/combined-jem.json
+```
+
+The following sections isolate individual changes at different revisions.
+Each ratio applies only to the two builds and input in its row.
+
 ## Name lookup
 
 Indexing large sets of names reduced the median time for

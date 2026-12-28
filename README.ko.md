@@ -68,3 +68,7 @@ jihoop -C hello ci --offline
 jihoop doc --ko start
 jihoop search --ko 커널
 ```
+
+[검사 시간 벤치마크](docs/ko/benchmarks.md#개발-버전의-검사-시간)에서는
+두 버전의 컴파일러로 Jihoop과 Jem의 같은 소스를 검사합니다. 측정 명령에
+`--source FILE`을 지정하면 내 프로젝트에서도 비교할 수 있습니다.
