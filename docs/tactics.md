@@ -101,18 +101,45 @@ Try changing `n < 99` to `n < 100`. The first call still fits, but if
 precondition it could not prove. You can replace `contract` with `?`
 to ask for a tactic.
 
-`contract` collects up to eight distinct visible calls on signed words
-and fixed arrays. It proves the guards from the inside out and reuses the
+`contract` collects up to eight distinct visible signed calls, including
+fixed arrays, slices and buffers. It proves guards from the inside out and reuses the
 checked `certificate` of each call. For [an array](kernel.md) it splits
 the goal with `ext` and checks each component with `omega`. If a permutation
 clause needs a word to count, it uses zero. Each proof uses the usual
-arithmetic limits and trust rules. For a different count, a slice or an
+arithmetic limits and trust rules. For a different count or an
 extra premise, write `omega [certificate(...)(...)]` inside a tactic block.
 
 A goal like `Path(Int64, flip(a)[0], a[2])` asks you to show that the
 first output word equals the last input word. Fixed arrays use the same
 brackets here as in the theorem. A large repeated expression may end in
 `...`. This shortens the display only.
+
+### Use a slice contract at a read
+
+The [copy function](../lib/std/verified/slices.jhp) promises equality
+at every live position. Supply the length and the entry snapshots to
+`int_model`. The final `i` reads the updated destination.
+
+```jihoop check
+import std.verified.slices { copy }
+
+theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
+    ok: int_requires(copy)(n, dst, n, src), i: Int64, live: 0 <= i < n)
+    -> int_model(copy)(n, dst, n, src, i) == src(i) by contract
+```
+
+The tactic uses a local proof of `int_requires` for the same inputs. It
+can also prove arithmetic guards, including valid lengths, with `omega`.
+For sortedness or quantified input conditions, provide the full guard
+as a hypothesis or a local `let`. See [addition and exchange](../examples/slice_certificates.jhp).
+
+For a pointwise contract, the tactic collects up to four distinct
+indices per call from reads of its input or output snapshots in the goal.
+It first obtains the contract at zero, even when the slice is empty.
+That gives access to unconditional facts such as the result bounds.
+At each read it proves that the index is nonnegative. The resulting
+equation still has a range test. Try removing `i < n` above to see why
+a read past the end is unconstrained.
 
 ## Inspect goals and search for lemmas
 

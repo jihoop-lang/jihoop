@@ -2,13 +2,30 @@
 // and omega. The checker still has to verify every guard and every leaf,
 // and replay receives no new term or trust rule.
 const CONTRACT_CALLS = 8
+const CONTRACT_POINTS = 4
+const CONTRACT_FACTS = 32 // CONTRACT_CALLS * CONTRACT_POINTS
 
 struct ContractPlan {
     calls: [CONTRACT_CALLS]*Term
-    names: [CONTRACT_CALLS]*Token
     count: i64
     left: i64
     seen: [128]*Term
+    reads: *ContractRead
+}
+
+struct ContractRead {
+    app: *Term
+    next: *ContractRead
+}
+
+struct ContractFacts {
+    names: [CONTRACT_FACTS]*Token
+    count: i64
+}
+
+struct ContractIndices {
+    values: [CONTRACT_POINTS]*Term
+    count: i64
 }
 
 // Only look through the syntax involved in a word claim. In particular,
@@ -25,12 +42,20 @@ fn contract_calls(q: *Logic, p: *ContractPlan, t: *Term, depth: i64) -> bool {
     } else if tag == K_CASE && t.data == q.compiler.bool_ty && t.c == null {
         if !contract_calls(q, p, t.a, depth + 1) || !contract_calls(q, p, t.b.a, depth + 1) ||
             !contract_calls(q, p, t.b.b.a, depth + 1) { return false }
+    } else if tag == K_APP {
+        // A lookup can be the input snapshot a(i) or an updated
+        // snapshot such as snd(int_model(fill)(a, n, x))(i).
+        let read = alloc_one(ContractRead, q.k.mem)
+        read.app = t
+        read.next = p.reads
+        p.reads = read
+        if !contract_calls(q, p, t.b, depth + 1) || !contract_calls(q, p, t.a, depth + 1) { return false }
     } else if tag == K_INTEGER_OP || tag == K_FIELD || tag == K_PAIR {
         if !contract_calls(q, p, t.a, depth + 1) || !contract_calls(q, p, t.b, depth + 1) { return false }
     }
     p.seen[t.node_id & 127] = t
     if tag != K_INTEGER_MODEL { return true }
-    if known_certificate(t.symbol) == null || !signed_signature(q.compiler, t.symbol.func) { return false }
+    if known_certificate(t.symbol) == null { return false }
     var i = 0
     while i < p.count {
         if k_same(q.k, t, p.calls[i]) { return true }
@@ -86,7 +111,7 @@ fn plan_contract(q: *Logic, p: *ContractPlan, site: *Token, wanted: *Term) -> *u
     }
     p.left = 2048
     if !contract_calls(q, p, wanted.b, 0) || !contract_calls(q, p, wanted.c, 0) {
-        return "contract supports up to eight signed scalar or fixed-array calls, try explicit certificates"
+        return "contract supports up to eight signed scalar, array or slice calls, try explicit certificates"
     }
     if p.count == 0 { return "contract needs a verified call in the goal, try refl for a closed calculation" }
     let certificate = proof_token(q, site, "certificate")
@@ -103,20 +128,42 @@ fn plan_contract(q: *Logic, p: *ContractPlan, site: *Token, wanted: *Term) -> *u
 
 // Use only earlier receipts when proving a precondition. A receipt is
 // never available to prove the guard for its own call.
-fn contract_arithmetic(q: *Logic, p: *ContractPlan, site: *Token, count: i64) -> *Syntax {
+fn contract_arithmetic(q: *Logic, facts: *ContractFacts, site: *Token) -> *Syntax {
     let step = syntax(q.compiler, S_TACTIC, proof_token(q, site, "omega"))
     var link = &step.a
     var i = 0
-    while i < count {
-        *link = syntax(q.compiler, S_NAME, p.names[i])
+    while i < facts.count {
+        *link = syntax(q.compiler, S_NAME, facts.names[i])
         link = &(*link).next
         i += 1
     }
     tactic_arithmetic(q, step)
 }
 
-fn contract_receipt(q: *Logic, p: *ContractPlan, site: *Token, i: i64, r: *Rewrite) -> *Syntax {
-    let t = p.calls[i]
+// The slice guard is a type. Arithmetic can establish its extent and
+// scalar conditions. A sorted or quantified input needs a real witness
+// of the instantiated guard, including the particular snapshots.
+fn contract_guard(q: *Logic, facts: *ContractFacts, site: *Token, t: *Term) -> *Syntax {
+    var guard = t.symbol.definition.contract.integer.signed.guard.val
+    var field = t.a
+    while field != null {
+        guard = k_app(q.k, guard, field.a)
+        field = field.b
+    }
+    var local = q.locals
+    while local != null {
+        if visible_assumption(q, local) && k_same(q.k, local.term.ty, guard) {
+            return syntax(q.compiler, S_NAME, local.name)
+        }
+        local = local.next
+    }
+    if arithmetic_path(q, guard, true) { return contract_arithmetic(q, facts, site) }
+    let need = join(q.k.mem, "contract needs a local proof of int_requires(", t.symbol.name)
+    goal_error(q, site, guard, join(q.k.mem, need, ") for these inputs"))
+    return null
+}
+
+fn contract_receipt(q: *Logic, facts: *ContractFacts, site: *Token, t: *Term, r: *Rewrite) -> *Syntax {
     let law = t.symbol.definition.contract.integer
     let head = proof_call(q, proof_token(q, site, "certificate"), rewrite_global(q, r, t.symbol))
     let call = syntax(q.compiler, S_CALL, site)
@@ -129,15 +176,64 @@ fn contract_receipt(q: *Logic, p: *ContractPlan, site: *Token, i: i64, r: *Rewri
         link = &(*link).next
         field = field.b
     }
-    if law.requires != null {
-        *link = contract_arithmetic(q, p, site, i)
+    if law.buffer != null {
+        *link = contract_guard(q, facts, site, t)
+        link = &(*link).next
+    } else if law.requires != null {
+        *link = contract_arithmetic(q, facts, site)
         link = &(*link).next
     }
     // A permutation receipt quantifies over a word to count. The
     // postcondition holds at every word, including zero.
     if law.permutation != null { *link = syntax(q.compiler, S_WORD, rewrite_number(q, r, 0)) }
+    if law.sorting { return proof_call(q, proof_token(q, site, "fst"), call) }
     if call.b == null { return head }
     call
+}
+
+fn add_contract_index(q: *Logic, site: *Token, indices: *ContractIndices, value: *Term) {
+    var i = 0
+    while i < indices.count {
+        if k_same(q.k, indices.values[i], value) { return }
+        i += 1
+    }
+    if i == CONTRACT_POINTS { error(site, "contract supports up to four observation indices per call") }
+    indices.values[i] = value
+    indices.count += 1
+}
+
+// Only instantiate a pointwise claim at reads of the same snapshot.
+// The guard on the resulting equation still restricts the live range.
+fn contract_lookup(q: *Logic, t: *Term, lookup: *Term) -> bool {
+    var root = lookup
+    while root.kind == K_FST || root.kind == K_SND { root = root.a }
+    if k_same(q.k, root, t) { return true }
+    var ty = t.symbol.definition.contract.integer.signed.model.ty
+    var field = t.a
+    while field != null {
+        if ty.b.kind == K_PI && k_same(q.k, field.a, lookup) { return true }
+        field = field.b
+        ty = ty.a
+    }
+    false
+}
+
+fn contract_binding(q: *Logic, site: *Token, prefix: *u8, i: i64, value: *Syntax) -> *Syntax {
+    let binding = syntax(q.compiler, S_LET, site)
+    binding.name = proof_token(q, site, join(q.k.mem, prefix, int_string(q.k.mem, i)))
+    binding.b = value
+    binding
+}
+
+fn contract_observe(q: *Logic, facts: *ContractFacts, r: *Rewrite, name: *Token, point: *Term) -> *Syntax {
+    let arg = rewrite_expr(q, r, point)
+    if r.attempt.failed { error(r.site, "could not reconstruct observation index, try an explicit certificate") }
+    if point.kind == K_WORD && point.n >= 0 {
+        arg.next = syntax(q.compiler, S_NAME, proof_token(q, r.site, "refl"))
+    } else {
+        arg.next = contract_arithmetic(q, facts, r.site)
+    }
+    proof_call(q, name, arg)
 }
 
 fn tactic_contract(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
@@ -152,24 +248,70 @@ fn tactic_contract(q: *Logic, step: *Syntax, wanted: *Term) -> *Syntax {
     r.attempt = &attempt
     var proof: *Syntax = null
     var link = &proof
+    var base = zeroed(ContractFacts)
+    var observers = zeroed([CONTRACT_CALLS]*Token)
+    let zero = word_literal(q.k, 0)
+    // Zero always satisfies the observation guard, even for an empty
+    // slice. The unconditional clauses can now justify later indices.
     var i = 0
     while i < plan.count {
-        let binding = syntax(q.compiler, S_LET, site)
-        binding.name = proof_token(q, site, join(q.k.mem, "$receipt", int_string(q.k.mem, i)))
-        binding.b = contract_receipt(q, &plan, site, i, &r)
-        plan.names[i] = binding.name
+        let call = plan.calls[i]
+        var value = contract_receipt(q, &base, site, call, &r)
+        if uses_sample(call.symbol.definition.contract.integer.ensures) {
+            let observer = contract_binding(q, site, "$observe", i, value)
+            *link = observer
+            link = &observer.c
+            observers[i] = observer.name
+            value = contract_observe(q, &base, &r, observer.name, zero)
+        }
+        let binding = contract_binding(q, site, "$receipt", i, value)
+        base.names[i] = binding.name
+        base.count += 1
         *link = binding
         link = &binding.c
+        i += 1
+    }
+    var facts = zeroed(ContractFacts)
+    i = 0
+    while i < plan.count {
+        var indices = zeroed(ContractIndices)
+        if observers[i] != null {
+            var read = plan.reads
+            while read != null {
+                if contract_lookup(q, plan.calls[i], read.app.a) {
+                    add_contract_index(q, site, &indices, read.app.b)
+                }
+                read = read.next
+            }
+        }
+        if indices.count == 0 {
+            facts.names[facts.count] = base.names[i]
+            facts.count += 1
+        }
+        var j = 0
+        while j < indices.count {
+            let point = indices.values[j]
+            if k_same(q.k, point, zero) { facts.names[facts.count] = base.names[i] }
+            else {
+                let value = contract_observe(q, &base, &r, observers[i], point)
+                let binding = contract_binding(q, site, "$point", facts.count, value)
+                *link = binding
+                link = &binding.c
+                facts.names[facts.count] = binding.name
+            }
+            facts.count += 1
+            j += 1
+        }
         i += 1
     }
     var ty = wanted.a
     while ty.kind == K_SIGMA {
         let split = syntax(q.compiler, S_PAIR_PATH, site)
-        split.a = contract_arithmetic(q, &plan, site, plan.count)
+        split.a = contract_arithmetic(q, &facts, site)
         *link = split
         link = &split.b
         ty = ty.a
     }
-    *link = contract_arithmetic(q, &plan, site, plan.count)
+    *link = contract_arithmetic(q, &facts, site)
     proof
 }
