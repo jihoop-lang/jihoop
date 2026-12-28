@@ -1,5 +1,44 @@
 # Release notes
 
+## 0.23.0
+
+### Check projects and generated code faster
+
+The compiler indexes large scopes and does less work when control-flow
+paths meet or a program copies a large record. In
+[paired measurements against 0.22.1](benchmarks.md#check-time-in-the-development-compiler),
+the median time for `check --offline` fell from 3.83 s to 1.85 s on
+Jihoop's source and from 2.75 s to 0.99 s on Jem. The much larger
+speedup for a record with 20,000 fields applies to generated code.
+
+### Work with the editor and CI
+
+- [Fold code and expand selections](compiler.md#fold-code) in editors
+  that request LSP folding and selection ranges. Restart your language
+  server after updating the compiler.
+- Collect [JSON Lines diagnostics](compiler.md#read-check-diagnostics-in-ci)
+  with `jihoop check --diagnostics-json main.jhp`. The usual explanation
+  stays on standard error. Use the exit code to detect failure.
+- [Split tests between workers](testing.md#split-tests-across-ci-jobs)
+  with `--shard 1/2` and `--shard 2/2`. Give each worker its own report.
+  Use `jihoop test --merge-reports one.json two.json > combined.json`
+  before retrying failures with `--failed-from combined.json`.
+  Use `--fail-fast` to stop a worker on its first failure.
+- Inspect [locked dependencies](packages.md#inspect-the-dependency-graph-offline)
+  offline with `jihoop deps --tree` or `jihoop deps --json`.
+
+### Update programs and scripts
+
+- [Compound assignments](language.md#compound-assignments) now include
+  `/=`, `%=`, `&=`, `|=`, `^=`, `<<=` and `>>=`. The destination is evaluated
+  once. A `u8` shift also accepts a computed `i64` count.
+- The C compiler supports [C11 generic selection](c.md#select-an-expression-by-type)
+  and hexadecimal floating constants. It distinguishes integer ranks even
+  when two types have the same size on the target.
+- Select a subtree with `std.json.pointer`, encode it with `std.json.encode`
+  and write CSV fields with `std.csv.encode_row`. Try the
+  [JSON and CSV examples](script.md#process-json-and-csv).
+
 ## 0.22.1
 
 Use this patch for the 0.22 release. Two outdated test expectations blocked

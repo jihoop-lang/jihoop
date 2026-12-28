@@ -1,4 +1,4 @@
-# jihoop 0.22.1
+# jihoop 0.23.0
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 

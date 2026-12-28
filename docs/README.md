@@ -25,7 +25,7 @@ with `./bootstrap/stage1` or `out/jihoop` assume a source checkout.
 
 ## Common commands
 
-These commands use the development compiler. In `jihoop repl`, use `:save`
+These commands use the compiler from this checkout. In `jihoop repl`, use `:save`
 to write a new file. Use `:load` in a fresh session in the same directory.
 In the test example, replace `math` with a group from your project.
 
