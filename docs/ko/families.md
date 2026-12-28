@@ -82,6 +82,34 @@ theorem same(F: Bool -> Type, i: Bool) -> (x: F(i)) -> Path(F(i), x, x) {
 }
 ```
 
+### 패턴 매칭에서 누산값 바꾸기
+
+`match n generalizing m`을 쓰면 재귀 결과에 새로운 `m`을 전달할 수 있습니다.
+각 분기는 `m`을 다시 인자로 받습니다. 결과 타입을 지정하고 일반화할 지역 변수의
+이름을 공백으로 구분해 적으세요.
+
+```jihoop check
+hit Nat { zero: Nat, suc(k: Nat): Nat }
+
+def total(n: Nat, m: Nat) -> Nat {
+    match n generalizing m {
+        zero => m
+        suc(_) with (go) => go(suc(m))
+    }
+}
+```
+
+[벡터 예제](../../examples/indexed_induction.jhp)의 `reverseOnto(xs, ys)`는
+`xs`의 원소를 하나씩 `ys`의 맨 앞에 붙입니다. 누산 벡터의 길이 `m`을 일반화하면
+`ys: Vec(A, m)`도 함께 일반화됩니다. `cons` 분기에서는
+`go(suc(m), cons(A, m, x, ys))`로 재귀 호출을 합니다. 새 벡터에 이전 길이를
+넘기면 인덱스 검사에서 거부됩니다. `reverseSize`의 증명은
+`cases xs generalizing m`으로 귀납 가설에 같은 두 인자를 전달합니다.
+
+검사기는 간접적으로 의존하는 지역 변수까지 모아서 선언 순서대로 전달합니다.
+패턴 변수는 이 인자들과 다른 이름을 쓰세요. 매칭 대상은 지역 변수여야 하고
+그 타입의 매개변수는 고정됩니다. 동기를 직접 지정할 때는 `return`을 따로 쓰세요.
+
 ## 동시 귀납법
 
 ```jihoop check

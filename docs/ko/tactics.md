@@ -349,6 +349,10 @@ theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by { induction 
 반환 절을 추론해 검사할 수 있습니다. 같은 첨자가 반복되거나 의존적인 동시
 귀납법이 필요할 때는 `cases ... return`으로 결과 타입을 지정하세요.
 
+패턴의 이름을 직접 정하려면 `cases t generalizing n { ... }`을 쓰고
+생성자마다 전술 블록을 하나씩 적으세요. 항 안의
+[`match`](families.md#패턴-매칭에서-누산값-바꾸기)에도 같은 규칙을 적용합니다.
+
 ### 생성자 사이의 경로
 
 양쪽 끝점이 같은 생성자로 시작하면 `injection p with h1 h2`로 필드

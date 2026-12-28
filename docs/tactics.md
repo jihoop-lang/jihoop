@@ -359,6 +359,10 @@ checked return clause as in [indexed families](families.md).
 For repeated indices or dependent simultaneous induction, supply
 the motives with `cases ... return`.
 
+To name the patterns yourself, use `cases t generalizing n { ... }`
+with a tactic block for each constructor. The same convention works
+in a term-level [`match`](families.md#change-an-accumulator-in-a-match).
+
 ### Paths between constructors
 
 Use `injection p with h1 h2` to extract field paths when both endpoints

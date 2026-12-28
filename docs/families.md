@@ -87,6 +87,36 @@ theorem same(F: Bool -> Type, i: Bool) -> (x: F(i)) -> Path(F(i), x, x) {
 }
 ```
 
+### Change an accumulator in a match
+
+Write `match n generalizing m` to let the recursive result take a new
+value of `m`. Each branch receives `m` again. Supply an expected result
+type and give the names of local variables separated by spaces.
+
+```jihoop check
+hit Nat { zero: Nat, suc(k: Nat): Nat }
+
+def total(n: Nat, m: Nat) -> Nat {
+    match n generalizing m {
+        zero => m
+        suc(_) with (go) => go(suc(m))
+    }
+}
+```
+
+In the [vector example](../examples/indexed_induction.jhp),
+`reverseOnto(xs, ys)` moves each element of `xs` to the front of `ys`.
+Generalizing the accumulator length `m` also generalizes `ys: Vec(A, m)`.
+In the `cons` branch the recursive call is
+`go(suc(m), cons(A, m, x, ys))`. Passing the old length with the new
+vector fails the index check. The proof `reverseSize` uses
+`cases xs generalizing m` with the same two arguments to its hypothesis.
+
+The checker collects dependent locals transitively and passes them in
+declaration order. Keep pattern names distinct from these arguments.
+The subject must be a local variable and its type parameters stay fixed.
+Use `return` separately when you want to supply the motive yourself.
+
 ## Simultaneous induction
 
 ```jihoop check
