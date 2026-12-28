@@ -47,6 +47,38 @@ out/jihoop bench/names.jhp -- "$prev/out/jihoop" --cpu 2 --repeats 21 \
     --source "$prev/compiler/main.jhp" --json out/compiler.json
 ```
 
+## Lifetime checks at control-flow joins
+
+When two paths meet, the compiler checks which pointers and resources
+are still live. Tracking the slots that held a value avoids scanning a
+whole function's temporaries at each join. The compiler still compares
+the contents of the candidate states before treating them as equal.
+
+Both builds in this experiment already include the name index. These
+are independent measurements of `check --offline` with the setup above.
+
+| Input | Trials | `0d07c812` (ms) | `fdc7ee4c` (ms) | Time ratio |
+| --- | ---: | ---: | ---: | ---: |
+| [Compiler source at v0.22.1](../bench/results/lifetime-paths/compiler-cpu2.json) | 11 | 2,066.478 | 1,648.452 | 1.25× |
+| [20,000 successive branches](../bench/results/lifetime-paths/branches-cpu2.json) | 7 | 56,712.054 | 387.894 | 146.21× |
+
+The [generated function](../bench/branches.jhp) has many temporary values
+and very few that survive each branch. Running the program prints
+`42 165 20041` for a miss, an early match and the last match. To repeat
+the experiment, keep the release source and stage 1 build from above.
+
+```sh
+indexed=out/perf/indexed
+mkdir -p "$indexed"
+git archive 0d07c812 bootstrap compiler lib proof | tar -xf - -C "$indexed"
+(cd "$indexed" && ./bootstrap/stage1)
+out/jihoop bench/branches.jhp >out/branches.jhp
+out/jihoop bench/names.jhp -- "$indexed/out/jihoop" --cpu 2 --repeats 7 \
+    --source out/branches.jhp --json out/branches.json
+out/jihoop bench/names.jhp -- "$indexed/out/jihoop" --cpu 2 --repeats 11 \
+    --source out/perf/v0.22.1/compiler/main.jhp --json out/lifetimes.json
+```
+
 ## Binary search in 0.12.0
 
 The [workload](../bench/search.jhp) fills a slice with 65,536 even numbers

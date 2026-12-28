@@ -47,6 +47,39 @@ out/jihoop bench/names.jhp -- "$prev/out/jihoop" --cpu 2 --repeats 21 \
     --source "$prev/compiler/main.jhp" --json out/compiler.json
 ```
 
+## 분기가 합쳐질 때의 수명 검사
+
+두 경로가 합쳐지면 컴파일러는 어떤 포인터와 자원이 아직 유효한지
+확인합니다. 값을 담았던 슬롯을 따로 기록하면 분기가 합쳐질 때마다
+함수의 임시 변수를 전부 훑을 필요가 없습니다. 두 상태가 같은지 판단할
+때는 여전히 후보의 내용을 직접 비교합니다.
+
+두 컴파일러 모두 이름 색인을 갖춘 상태에서 위와 같은 방식으로
+`check --offline`을 별도로 측정했습니다. 표의 시간은 중앙값입니다.
+
+| 입력 | 횟수 | `0d07c812` (ms) | `fdc7ee4c` (ms) | 기존 시간 / 개선 후 시간 |
+| --- | ---: | ---: | ---: | ---: |
+| [v0.22.1 컴파일러 소스](../../bench/results/lifetime-paths/compiler-cpu2.json) | 11 | 2,066.478 | 1,648.452 | 1.25배 |
+| [연속 분기 20,000개](../../bench/results/lifetime-paths/branches-cpu2.json) | 7 | 56,712.054 | 387.894 | 146.21배 |
+
+[측정용으로 만든 함수](../../bench/branches.jhp)에는 임시 변수가 많지만
+각 분기를 지나서도 유효한 값은 몇 개뿐입니다. 프로그램을 실행하면 일치하는
+조건이 없을 때, 앞쪽 조건과 마지막 조건에 각각 일치할 때의 결과로
+`42 165 20041`이 나옵니다. 재현하려면 위에서 준비한 릴리스 소스와
+1단계 컴파일러를 그대로 두고 아래 명령을 실행하세요.
+
+```sh
+indexed=out/perf/indexed
+mkdir -p "$indexed"
+git archive 0d07c812 bootstrap compiler lib proof | tar -xf - -C "$indexed"
+(cd "$indexed" && ./bootstrap/stage1)
+out/jihoop bench/branches.jhp >out/branches.jhp
+out/jihoop bench/names.jhp -- "$indexed/out/jihoop" --cpu 2 --repeats 7 \
+    --source out/branches.jhp --json out/branches.json
+out/jihoop bench/names.jhp -- "$indexed/out/jihoop" --cpu 2 --repeats 11 \
+    --source out/perf/v0.22.1/compiler/main.jhp --json out/lifetimes.json
+```
+
 ## 0.12.0 이진 탐색
 
 [측정 프로그램](../../bench/search.jhp)은 짝수 65,536개로 슬라이스를 채우고
