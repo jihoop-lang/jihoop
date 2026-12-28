@@ -1,0 +1,243 @@
+// A traversal witness records the cursor and the number kept (or the
+// running fold). Prove its initial state, every back edge and every exit.
+// In particular, no assumptions about the callback follow from its name.
+struct Traversal {
+    site: *Token
+    source: *Resource
+    destination: *Resource
+    fold: bool
+    initial: i64
+    domain: *IntExpr
+    step: *IntExpr
+    loop: *IntLoop
+    cursor: i64
+    accumulator: i64
+}
+
+fn traversal_name(t: *Token) -> bool {
+    spelled(t, "counted") || spelled(t, "filtered") || spelled(t, "folded")
+}
+
+fn traversal_kind(tr: *Traversal) -> *u8 {
+    if tr.fold { return "fold" }
+    if tr.destination != null { return "filter" }
+    "count"
+}
+
+// The extra slots denote the element, old accumulator and new
+// accumulator. A predicate takes only the element. A fold states an
+// equation over all three slots, guarded by the callback's domain.
+fn traversal_step_formula(scope: *FormulaScope, tr: *Traversal, t: *Token) {
+    let c = scope.c
+    let f = bound_function(c, t)
+    if f == null { error(t, "expected a comptime callback in the traversal contract") }
+    let p = f.args
+    if p == null || p.ty != c.int_ty { error(t, "a traversal callback needs an i64 argument") }
+    if tr.fold {
+        if p.next == null || p.next.ty != c.int_ty || p.next.next != null || f.result != c.int_ty {
+            error(t, "folded needs an (i64, i64) -> i64 callback")
+        }
+    } else if p.next != null || f.result != c.bool_ty {
+        error(t, "counted and filtered need an i64 -> bool callback")
+    }
+    let width = scope.law.width
+    let values = callback_frame(c, t, f)
+    if tr.fold { values[0] = seq_atom(c, t, OP_COPY, width + 1) }
+    values[if tr.fold { 1 } else { 0 }] = seq_atom(c, t, OP_COPY, width)
+    let prior = scope.callback_domain
+    scope.callback_domain = null
+    tr.step = callback_expression(scope, t, f, values, if tr.fold { 2 } else { 1 })
+    if tr.fold { tr.step = int_node(c, t, OP_EQ, seq_atom(c, t, OP_COPY, width + 2), tr.step) }
+    tr.domain = scope.callback_domain
+    if tr.domain == null { tr.domain = integer_truth(c, t, true) }
+    scope.callback_domain = prior
+}
+
+fn traversal_clause(scope: *FormulaScope, site: *Token) {
+    let c = scope.c
+    let law = scope.law
+    if law.traversal != null { error(site, "expected a single traversal postcondition") }
+    if scope.f.result != c.int_ty || law.sorting || law.delegated || law.permutation != null {
+        error(site, "a traversal needs a single i64 result")
+    }
+    let tr = alloc_one(Traversal, c.mem)
+    law.traversal = tr
+    tr.site = site
+    expect(c, "(")
+    tr.source = buffer_name(scope)
+    if tr.source.writable || !tr.source.view { error(site, "traversal input must be a read-only slice") }
+    expect(c, ",")
+    if spelled(site, "filtered") {
+        tr.destination = buffer_name(scope)
+        if !tr.destination.writable || !tr.destination.view { error(site, "filtered needs a writable destination slice") }
+        expect(c, ",")
+    } else if spelled(site, "folded") {
+        tr.fold = true
+        let t = identifier(c)
+        tr.initial = parameter_slot(c, scope.f, t)
+        if find_field(scope.f.args, t.text).ty != c.int_ty { error(t, "folded needs an initial i64 parameter") }
+        expect(c, ",")
+    }
+    var r = law.buffer
+    while r != null {
+        if r != tr.source && r != tr.destination { error(site, "unexpected extra slice in a traversal") }
+        r = r.next
+    }
+    traversal_step_formula(scope, tr, identifier(c))
+    expect(c, ")")
+}
+
+fn traversal_local(scope: *FormulaScope) -> i64 {
+    let t = identifier(scope.c)
+    let local = lookup_local(scope.c, t.text)
+    if local == null || local.ty != scope.c.int_ty || !local.writable {
+        error(t, "expected a mutable i64 traversal local")
+    }
+    index_reference(t, local.name)
+    local.slot
+}
+
+fn traversal_marker(scope: *FormulaScope, loop: *IntLoop) {
+    let c = scope.c
+    let tr = scope.law.traversal
+    if tr.loop != null { error(loop.site, "a traversal requires a single loop") }
+    tr.loop = loop
+    expect(c, "invariant")
+    expect(c, tr.site.text)
+    expect(c, "(")
+    tr.cursor = traversal_local(scope)
+    expect(c, ",")
+    tr.accumulator = traversal_local(scope)
+    if tr.cursor == tr.accumulator { error(c.prev, "traversal cursor and accumulator must be distinct") }
+    expect(c, ")")
+}
+
+fn check_traversal_body(e: *Execution) {
+    let tr = e.contract.traversal
+    if e.contract.measure != null || e.contract.permutation != null || mutual_group(e.body.func) != null {
+        error(tr.site, "traversal induction cannot be combined with a recursive or permutation contract")
+    }
+    if tr.loop == null || tr.loop != e.body.int_loops || tr.loop.next != null || tr.loop.limit != 0 {
+        error(tr.site, "a traversal requires one inductive loop")
+    }
+    var i = e.body.first
+    while i != null {
+        if i.kind == OP_CALL {
+            if !symbolic_function(i.func) { error(i.token, "expected a verified scalar call inside a traversal") }
+            let callee = i.func.contract_item.contract.integer
+            if callee.resources != null || callee.outputs != 1 || callee.measure != null ||
+                recursive_call(e.body.func, i.func) {
+                error(i.token, "a traversal can only call nonrecursive scalar functions")
+            }
+        }
+        if i.kind == OP_ADDR || i.kind == OP_INSERT || i.kind == OP_EXTRACT ||
+            (i.dst < e.body.inputs && written(i) > 0) { error(i.token, "unexpected storage operation in a traversal") }
+        i = i.next
+    }
+}
+
+// Copies of a path share immutable terms, never a mutable event list.
+// The load forks at an arbitrary observation, so record its value when
+// each successor resumes, before any instruction can reuse its slot.
+struct TraversalState {
+    index: *Linear
+    accumulator: *Linear
+    pending: i64
+    word: *Linear
+    stored: *Linear
+    complete: bool
+}
+
+fn traversal_equal(v: *Prover, facts: *Fact, a: *Linear, b: *Linear, message: *u8) {
+    prove_nonnegative(v, facts, linear_add(v, a, b, -1), message)
+    prove_nonnegative(v, facts, linear_add(v, b, a, -1), message)
+}
+
+fn traversal_entry(e: *Execution, path: *IntPath) {
+    let v = e.prover
+    let tr = e.contract.traversal
+    if path.traversal.index != null { error(tr.site, "unexpected traversal restart") }
+    let zero = linear_number(v, 0)
+    let initial = if tr.fold { read_int(v, v.entry, tr.initial) } else { zero }
+    traversal_equal(v, path.facts, read_int(v, path.frame, tr.cursor), zero, "traversal must start at index zero")
+    traversal_equal(v, path.facts, read_int(v, path.frame, tr.accumulator), initial, "incorrect initial traversal accumulator")
+}
+
+fn traversal_head(e: *Execution, path: *IntPath) {
+    let tr = e.contract.traversal
+    path.traversal.index = read_int(e.prover, path.frame, tr.cursor)
+    path.traversal.accumulator = read_int(e.prover, path.frame, tr.accumulator)
+}
+
+fn traversal_access(e: *Execution, p: *IntPath, i: *Ins, loc: *Location) {
+    let v = e.prover
+    let tr = e.contract.traversal
+    let s = &p.traversal
+    if s.index == null || s.complete || loc.index == null { error(i.token, "unexpected access outside a traversal step") }
+    if i.kind == OP_LOAD {
+        if loc.buffer != tr.source || s.word != null { error(i.token, "read exactly one input per traversal step") }
+        traversal_equal(v, p.facts, loc.index, s.index, "traversal read is out of order")
+        s.pending = i.dst + 1
+    } else {
+        if tr.destination != loc.buffer || s.word == null || s.stored != null {
+            error(i.token, "unexpected store in a traversal step")
+        }
+        traversal_equal(v, p.facts, loc.index, s.accumulator, "filter must append at the current output length")
+        s.stored = read_int(v, p.frame, i.dst)
+        traversal_equal(v, p.facts, s.stored, s.word, "filter must preserve the matching input word")
+    }
+}
+
+fn traversal_step(e: *Execution, p: *IntPath) {
+    let v = e.prover
+    let tr = e.contract.traversal
+    let s = &p.traversal
+    if s.word == null || s.complete { error(tr.site, "traversal step must consume one input") }
+    let one = linear_number(v, 1)
+    traversal_equal(v, p.facts, read_int(v, p.frame, tr.cursor), linear_add(v, s.index, one, 1),
+        "traversal must advance by one element")
+    let width = e.contract.width
+    let actual = read_int(v, p.frame, tr.accumulator)
+    let values = alloc_array(*Linear, v.mem, width + 3)
+    copy_array(*Linear, values, v.entry, width)
+    values[width] = s.word
+    values[width + 1] = s.accumulator
+    values[width + 2] = actual
+    prove_formula(e, p.facts, values, tr.domain, "traversal callback may be undefined")
+    if tr.fold {
+        prove_formula(e, p.facts, values, tr.step, "incorrect fold step")
+        return
+    }
+    let next = linear_add(v, s.accumulator, one, 1)
+    if tr.destination != null {
+        let test = if s.stored != null { tr.step } else { negate_formula(v.q.compiler, tr.site, tr.step) }
+        prove_formula(e, p.facts, values, test, "filter must store exactly the matching words")
+        let expected = if s.stored != null { next } else { s.accumulator }
+        traversal_equal(v, p.facts, actual, expected, "incorrect filter output length")
+        return
+    }
+    for bit in 0..2 {
+        let expected = if bit == 1 { next } else { s.accumulator }
+        var cases = restrict_formula(v, p.facts, values, tr.step, bit == 1)
+        while cases != null {
+            traversal_equal(v, cases.facts, actual, expected, "count must increment exactly on a match")
+            cases = cases.next
+        }
+    }
+}
+
+fn traversal_exit(e: *Execution, path: *IntPath) {
+    let tr = e.contract.traversal
+    let v = e.prover
+    let s = &path.traversal
+    if s.word != null || s.index == null || s.complete { error(tr.site, "incomplete traversal step at exit") }
+    traversal_equal(v, path.facts, s.index, read_int(v, v.entry, tr.source.length), "traversal stopped before the end")
+    s.complete = true
+}
+
+fn traversal_result(e: *Execution, path: *IntPath, i: *Ins) {
+    if !path.traversal.complete { error(i.token, "return before traversal is complete") }
+    let v = e.prover
+    traversal_equal(v, path.facts, read_int(v, path.frame, i.x), path.traversal.accumulator,
+        "return the final traversal accumulator")
+}

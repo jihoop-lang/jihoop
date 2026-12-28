@@ -160,18 +160,39 @@ disjoint from the input. Here is what the contracts establish.
 | Operation | Guarantee |
 | --- | --- |
 | `map` | Equal lengths. Each destination word equals the callback applied to the corresponding input. The caller establishes the callback domain on the whole input. |
-| `filter` | The returned prefix fits and passes the predicate. The rest of the destination is unchanged. A zero result implies that no input passed. |
+| `filter` | Exactly the matching words, in input order and with duplicates. Returns the number written and leaves the rest of the destination unchanged. |
 | `find` | First matching index, with the input length denoting absence. |
-| `count` | The result is between zero and the input length. At zero every input failed. At full length every input passed. |
+| `count` | Each matching occurrence contributes exactly one. The result is between zero and the input length. |
 | `count_suffix` | On sorted input, every element before the cut fails and every element from the cut passes. A predicate that cannot establish this partition fails verification. |
 | `fold` | The reducer is safe for all admitted inputs and the empty slice returns the initial value. |
-| `fold_invariant` | The caller establishes a predicate on the initial accumulator and the reducer preserves it at every step. |
+| `fold_invariant` | A left fold applies the reducer once per input in order and preserves the supplied accumulator predicate. |
 
-The `filter` implementation copies in input order. Its contract leaves
-the order and multiplicities of matching words unspecified. See
-[verified_collections.jhp](../examples/verified_collections.jhp) for
-a captured offset, reuse of an output slice and a fold that preserves a
-lower bound. Export the program with `--vc-proof` for independent replay.
+### Check every step of a traversal
+
+Each of these postconditions describes one complete loop. Pair it with
+the first invariant after `while i < xs.len infer`. The cursor and
+accumulator must be distinct mutable `i64` locals.
+
+| Postcondition | Loop invariant |
+| --- | --- |
+| `ensures counted(xs, test)` | `invariant counted(i, total)` |
+| `ensures filtered(xs, dst, test)` | `invariant filtered(i, kept)` |
+| `ensures folded(xs, initial, step)` | `invariant folded(i, acc)` |
+
+The compiler checks the initial state, reads at the current cursor,
+the update on every branch and the final return. A filter must append
+the actual input word at the next free position exactly when the test
+succeeds. A fold must return the accumulator that starts at `initial`
+and takes the step `step(acc, xs[i])` at each position. The callback
+is a `comptime` parameter. Its domain must hold wherever a step is due.
+The simple `fold` wrapper calls `fold_invariant` with a constant true
+predicate.
+
+Use the clauses alongside ordinary invariants such as `0 <= kept <= i`.
+Ordinary callers can use the explicit arithmetic and pointwise clauses.
+The [collection examples](../examples/verified_collections.jhp) reuse
+an output slice and fold with a captured lower bound. Export with
+`--vc-proof` to replay the traversal against its Core independently.
 
 ## Check the price of six tickets
 
