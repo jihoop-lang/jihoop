@@ -1,5 +1,55 @@
 # Release notes
 
+## 0.22.0
+
+### Upgrade code that manages memory
+
+Run `jihoop check` on existing projects. Even ordinary functions must
+establish the preconditions of calls. For example, guard against an empty
+slice before calling a function that requires `xs.len > 0`.
+
+The compiler can now reject leaks on early returns, uses after release
+and accesses outside known allocations. You still manage memory manually.
+Pointer arithmetic and foreign calls can hide aliases. See
+[what the checks cover](safety.md#know-what-was-proved).
+
+- For a local arena, replace separate cleanup calls on each return path
+  with `defer release(mem)` just after `let mem = arena()`.
+  [Deferred calls](language.md#release-storage-when-a-block-ends) run in
+  reverse order on normal block exits. Traps and process exits skip them.
+  Keep returned views in storage that outlives the call.
+- Use `std.arena.alloc_slice` for a writable allocation with a length.
+- `std.io.exit` and `std.io.fatal` now return `never`. Remove unreachable
+  fallback statements after those calls.
+
+### Choose where to require proofs
+
+Use a `verified module`, `--verified` for an input file and its includes,
+or `verified()` in [project.jhp](project.md) for selected files and
+directories. Imported modules keep their own proof requirements.
+A missing proof or unsupported operation in a required scope stops
+compilation. Try `jihoop check --verified --explain examples/manual_memory.jhp`
+in the checkout. `jproof` can [replay arena transfers](safety.md#replay-a-transfer).
+
+Use [`Fin(n)` and `Vec(i64, n)`](safety.md#check-an-index-at-the-call-site)
+to check an index and a slice length at a call. A [`Sigma` result](kernel.md#use-a-proof-in-a-program)
+gives a cubical proof access to both the value and its evidence. The
+executable returns just the value. At `-O3`, the compiler can omit a proven
+subscript check in a private function with a refined input. Public entries
+and proof-carrying Core keep it.
+
+### Install an application with a helper
+
+On Linux, `jihoop install jwc` installs JWC and its desktop shell together.
+Declare a [companion program](tools.md#include-runtime-files) with
+`companion("src/worker.jhp", "hello-worker")` in `resources()`.
+`jihoop stage` and `jihoop install` build both programs for the same target.
+Only the main command is public.
+
+Upgrade the compiler and standard library together before using the new
+manifest declarations. If you match every case of `std.package.Resource`,
+add a `companion` case.
+
 ## 0.21.1
 
 Rebuild your [AArch64 Linux](targets.md#native-code) programs to get

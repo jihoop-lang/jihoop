@@ -28,6 +28,10 @@ printf 'Code Jihoop code\n' | jihoop tool run jtop -- 1
 검사기는 `jihoop install jproof`로 설치하세요. 라이브러리는 프로젝트 안에서
 `jihoop add image`처럼 `jihoop add`로 추가합니다.
 
+리눅스에서 `jihoop install jwc`를 실행하면 [JWC Wayland 컴포지터](https://github.com/jihoop-lang/jwc)와
+[보조 프로그램](#실행에-필요한-파일-포함하기) `jwc-shell`이 함께 설치됩니다.
+기존 Wayland 세션에서 `jwc`를 실행하세요. 데스크톱은 Vulkan을 사용합니다.
+
 현재 디렉터리에 같은 이름의 폴더가 있어도 목록의 이름만 쓰면 Git 저장소를
 선택합니다. 로컬 폴더를 설치하려면 `jihoop install ./jsh`처럼 경로를
 적으세요. 목록의 기본 브랜치는 `main`입니다. 설치할 때 `--tag`,

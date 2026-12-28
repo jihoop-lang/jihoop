@@ -27,6 +27,10 @@ The last command prints `code 2`. `jtop`, `jsales` and `jlogs` are
 `jihoop install jproof` for the standalone proof checker. Library results
 use `jihoop add` inside a project, for example `jihoop add image`.
 
+On Linux, `jihoop install jwc` installs the [JWC Wayland compositor](https://github.com/jihoop-lang/jwc)
+and its [companion](#include-runtime-files) `jwc-shell`. Start `jwc` in
+an existing Wayland session. The desktop uses Vulkan.
+
 A bare catalog name selects its Git repository even when the current
 directory contains a folder with that name. Use `jihoop install ./jsh`
 to select the local folder. By default these names follow branch `main`.

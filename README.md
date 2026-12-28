@@ -1,4 +1,4 @@
-# jihoop 0.21.1
+# jihoop 0.22.0
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -6,9 +6,10 @@ Write a short program, then prove a rule about it in the same file.
 Jihoop compiles to native code on Linux, macOS and Windows, and to
 WebAssembly for WASI.
 
-[Manage memory and require proofs](docs/safety.md) for a function, a
-`verified module` or an entire source file. After building the compiler,
-try `out/jihoop check --verified --explain examples/manual_memory.jhp`.
+Choose where to [require proofs](docs/safety.md) with a function contract,
+a `verified module`, a compiler flag or a [project declaration](docs/project.md).
+After building the compiler, try
+`out/jihoop check --verified --explain examples/manual_memory.jhp`.
 
 Jihoop runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
 [tests](docs/testing.md) and [package management](docs/tools.md) with one
@@ -484,9 +485,12 @@ See [Bootstrap and testing](docs/bootstrap.md) for the build steps.
 
 ## Scope
 
-This is an experimental compiler. Memory management is explicit, pointers
-are unchecked, and the language has no garbage collector or ownership
-checker. Templates accept multiple type parameters and compile-time callbacks.
+This is an experimental compiler. You manage memory explicitly. The compiler
+checks call preconditions and tracks known allocation bounds and lifetimes
+before optimization. Raw pointer arithmetic and foreign calls can hide
+aliases. See [what the checks cover](docs/safety.md#know-what-was-proved).
+
+Templates accept multiple type parameters and compile-time callbacks.
 Functions can infer parameter and result types at each call. Direct
 callbacks can [read captured locals](docs/language.md#pass-a-calculation-to-another-function).
 Runtime function pointers cannot carry captured state. Jihoop can link

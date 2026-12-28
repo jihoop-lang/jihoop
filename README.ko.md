@@ -1,13 +1,13 @@
-# Jihoop
+# Jihoop 0.22.0
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
 Jihoop에서는 프로그램을 작성하고 그 프로그램의 성질을 같은 파일에서 증명할 수 있습니다.
 Linux, macOS, Windows용 실행 파일과 WASI용 WebAssembly를 만듭니다.
 
-[메모리 관리와 증명 범위](docs/ko/safety.md)에서 함수 하나부터 `verified module`과
-파일 전체까지 증명을 요구하는 방법을 살펴보세요. 컴파일러를 빌드한 뒤
-`out/jihoop check --verified --explain examples/manual_memory.jhp`로 실행해 볼 수 있습니다.
+함수 계약, `verified module`, 컴파일러 옵션이나 [프로젝트 선언](docs/ko/project.md)으로
+[증명을 요구할 범위](docs/ko/safety.md)를 정할 수 있습니다. 컴파일러를 빌드한 뒤
+`out/jihoop check --verified --explain examples/manual_memory.jhp`를 실행해 보세요.
 
 ## 시작하기
 
@@ -47,6 +47,11 @@ println(light, flip(light), flip(flip(light)))
 [`Fin`과 `Vec`으로 인덱스 범위를 검사](docs/ko/safety.md#호출할-때-인덱스-검사하기)하거나
 [`Sigma`로 값과 증명을 함께 반환](examples/dependent_results.jhp)할 수 있습니다.
 `out/jihoop run examples/dependent_results.jhp`를 실행하면 `7 42 42`가 나옵니다.
+
+메모리는 프로그래머가 직접 관리합니다. 컴파일러는 최적화 전에 호출의 전제조건을
+검사하고 추적할 수 있는 메모리의 수명과 할당 범위를 확인합니다. 원시 포인터 연산이나
+외부 함수 호출을 거치면 같은 메모리를 가리키는 포인터를 놓칠 수 있습니다.
+자세한 내용은 [검사의 보장 범위](docs/ko/safety.md#보장-범위-확인하기)를 참고하세요.
 
 ## 프로젝트와 문서
 
