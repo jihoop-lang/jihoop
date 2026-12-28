@@ -5,7 +5,7 @@ struct VerifiedRow {
     output: i64
 }
 
-fn verified_call(i: *Ins, args: *i64, enforce: bool) -> i64 {
+fn verified_call(i: *Ins, args: *i64, result: *i64, enforce: bool) {
     let f = i.func
     if f.certificate == null { error(i.token, "missing callee certificate") }
     var row = 0
@@ -13,12 +13,12 @@ fn verified_call(i: *Ins, args: *i64, enforce: bool) -> i64 {
     var p = f.args
     var n = 0
     while p != null {
-        let size = finite_size(p.ty)
-        if args[n] < 0 || args[n] >= size { error(i.token, "invalid finite argument") }
-        row += args[n] * stride
-        stride *= size
+        let rank = finite_rank(p.ty, args + n)
+        if rank < 0 { error(i.token, "invalid finite argument") }
+        row += rank * stride
+        stride *= finite_size(finite_view(p.ty))
+        n += words(p.ty)
         p = p.next
-        n += 1
     }
     let entry = f.verified_rows + row
     if enforce && !entry.admitted {
@@ -28,7 +28,7 @@ fn verified_call(i: *Ins, args: *i64, enforce: bool) -> i64 {
         put(2, "\n")
         finish_error(i.token)
     }
-    return entry.output
+    finite_words(f.result, entry.output, result)
 }
 
 // Reject unverified calls and memory operations even in dead branches.
@@ -39,6 +39,13 @@ fn verify_instructions(q: *Logic, f: *Function) {
         if op == OP_CALL && i.func != null && i.func.contract_item != null &&
             i.func.contract_item.contract.integer == null && !bit_program(i.func) {
             verify_implementation(q, i.func.contract_item)
+        } else if op == OP_EXTRACT || op == OP_INSERT {
+            // Packed fields in the current frame only. Neither address
+            // operations nor dynamic displacements enter this fragment.
+            if i.dynamic != null || i.y <= 0 || i.x < 0 || i.x > f.code.slots * 8 - i.y ||
+                i.dst < 0 || i.dst > f.code.slots - (i.y + 7) / 8 {
+                error(i.token, "expected a fixed local field in verified fn")
+            }
         } else if op != OP_LABEL && op != OP_IMM && op != OP_COPY &&
             op != OP_JUMP && op != OP_FALSE && op != OP_RETURN &&
             op != OP_EQ && op != OP_NE {
@@ -55,8 +62,8 @@ fn print_call(f: *Function, args: *i64) {
     var n = 0
     while p != null {
         if n > 0 { put(2, ", ") }
-        print_tag(p.ty, args[n])
-        n += 1
+        print_tag(finite_view(p.ty), finite_rank(p.ty, args + n))
+        n += words(p.ty)
         p = p.next
     }
     put(2, ")")
@@ -132,6 +139,8 @@ fn verify_concrete_implementation(parent: *Logic, item: *Item, f: *Function) {
     e.site = f.name
     e.fuel = 1000000
     let args = alloc_slice(i64, mem, f.code.inputs + 1)
+    let output = alloc_array(i64, mem, words(f.result))
+    var ranks = zeroed([64]i64)
     f.verified_rows = alloc_array(VerifiedRow, c.mem, o.count)
     var row = 0
     var admitted = false
@@ -143,16 +152,19 @@ fn verify_concrete_implementation(parent: *Logic, item: *Item, f: *Function) {
         var rest = row
         var p = f.args
         var n = 0
+        var slot = 0
         while p != null {
-            let size = finite_size(p.ty)
-            args[n] = rest % size
+            let size = finite_size(finite_view(p.ty))
+            ranks[n] = rest % size
             rest = rest / size
+            finite_words(p.ty, ranks[n], args.data + slot)
+            slot += words(p.ty)
             n += 1
             p = p.next
         }
         var arg = o.inputs
         while arg != null {
-            let tag = k_tag(k, arg.ty, args[arg.pos])
+            let tag = k_tag(k, arg.ty, ranks[arg.pos])
             guard = k_sub(k, guard, arg.variable, tag)
             left = k_sub(k, left, arg.variable, tag)
             right = k_sub(k, right, arg.variable, tag)
@@ -162,13 +174,14 @@ fn verify_concrete_implementation(parent: *Logic, item: *Item, f: *Function) {
         let entry = f.verified_rows + row
         entry.admitted = guard == null || guard.n != 0
         e.enforce_guard = entry.admitted
-        eval_body(&e, f.code, args.data, &entry.output, 0)
-        let actual = entry.output
-        if actual < 0 || actual >= finite_size(f.result) { error(f.name, "invalid finite result") }
+        eval_body(&e, f.code, args.data, output, 0)
+        let actual = finite_rank(f.result, output)
+        if actual < 0 { error(f.name, "invalid finite result") }
+        entry.output = actual
         row += 1
         if !entry.admitted { continue }
         admitted = true
-        let result = k_tag(k, f.result, actual)
+        let result = k_tag(k, finite_view(f.result), actual)
         left = k_sub(k, left, o.result, result)
         right = k_sub(k, right, o.result, result)
         if left.kind != K_TAG || right.kind != K_TAG {

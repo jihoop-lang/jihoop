@@ -180,7 +180,7 @@ occurrences, such as a function from a recursive path to a Boolean.
   Closed types with only point constructors and discrete fields, such as
   `Nat`, use the constant composition rule for discrete data.
 - The compiler accepts HITs only in the logical fragment. Ordinary code
-  can call a checked definition over booleans or payload-free sums after
+  can call a checked definition over booleans, finite records or sums after
   its internal higher computations normalize. The [limits and trust
   assumptions of the cubical checker](cubical.md#scope-and-trust) apply.
 

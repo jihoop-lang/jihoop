@@ -1,5 +1,5 @@
 import "../../testing/fixtures.jhp" *
-import "../../testing/mutation.jhp" { alter }
+import "../../testing/mutation.jhp" { alter, alter_proof }
 
 fn reject(ctx: *Context, source: str, message: str) {
     expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
@@ -75,4 +75,125 @@ pub fn test_limit(ctx: *Context) {
         "at most 128 values")
     reject(ctx, format(ctx.mem, f"{header}type OneMore = Absent | Present(Seven)\ntheorem bad(x: OneMore) -> x == x by refl"),
         "at most 128 values")
+}
+
+// Verify Option.map on packed records and propagate Result errors across two call sites
+pub fn test_map(ctx: *Context) {
+    let file: str = "examples/verified_option.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    let checker = proof_checker(ctx)
+    jihoop(ctx, ["fmt", "--check", file])
+    jihoop(ctx, ["run", file])
+    jihoop(ctx, ["run", "-O3", file])
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", proof, file], 0,
+        exact(""), exact(`trust map_some rules=none
+trust map_identity rules=none
+trust map_composition rules=none
+trust agrees rules=finite
+trust twice rules=finite
+trust preserve rules=finite
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "finite", file], 1,
+        exact(""), includes("theorem agrees depends on denied rule finite"))
+    jihoop(ctx, ["check", "-O3", "--cubical-goals", goals, file])
+    expect_command(ctx, [checker, proof, goals], 0, exact(`checked cubical theorems: 6
+matched expected cubical goals
+`), exact(""))
+    // Leave the goal intact but swap two payloads in the implementation witness.
+    alter_proof(ctx, proof, "lam line cases 1 v 1 tag 1 0 tag 1 1 tag 1 3 tag 1 2 tag 1 4",
+        "lam line cases 1 v 1 tag 1 0 tag 1 1 tag 1 2 tag 1 3 tag 1 4")
+    expect_command(ctx, [checker, proof, goals], 1, exact(""), includes("cubical path start differs"))
+}
+
+// Separate argument numbers from frame slots for multiword calls, Sigma results and constants
+pub fn test_slots(ctx: *Context) {
+    let file: str = "tests/finite_contracts.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    jihoop(ctx, ["fmt", "--check", file])
+    jihoop(ctx, ["run", file])
+    jihoop(ctx, ["run", "-O3", file])
+    jihoop(ctx, ["check", "--cubical-proof", proof, file])
+    expect_command(ctx, [proof_checker(ctx), proof], 0, exact("checked cubical theorems: 4\n"), exact(""))
+}
+
+// Check active fields, constructor identity and the original nominal parameter type
+pub fn test_mismatch(ctx: *Context) {
+    reject(ctx, `import std.option { Option, Some, None }
+verified fn wrong(x: Option(bool)) -> Option(bool) ensures result == x { None }`,
+        "counterexample: wrong(Some(false)) expected Some(false), got None")
+    reject(ctx, `import std.option { Option, Some, None }
+verified fn wrong(x: Option(bool)) -> Option(bool) ensures result == x {
+    match x { None => None, Some(p) => Some(!p) }
+}`, "counterexample: wrong(Some(false)) expected Some(false), got Some(true)")
+    reject(ctx, `struct Flags { left: bool, right: bool }
+verified fn bad(x: Flags) -> Flags ensures result == x { Flags { left: x.right, right: x.left } }`,
+        "counterexample: bad(Flags { left: true, right: false }) expected Flags { left: true, right: false }, got Flags { left: false, right: true }")
+    reject(ctx, `struct A { b: bool }
+struct B { b: bool }
+def spec(a: A) -> A { a }
+verified fn bad(a: B) -> B implements spec { a }`, "verified parameter must match the finite def domain")
+    reject(ctx, `struct Secret { private b: bool }
+verified fn bad(x: Secret) -> bool ensures true { x.b }`, "verified parameter must match the finite def domain")
+    reject(ctx, `struct Flags { left: bool, right: bool }
+fn plain(p: Flags) -> Flags { p }
+verified fn bad(x: Flags) -> Flags ensures result == x { if false { plain(x) } else { x } }`,
+        "unsupported operation in verified fn: call")
+}
+
+// Check guarded calls against the whole Option and the following Boolean argument
+pub fn test_guards(ctx: *Context) {
+    let header: str = `import std.option { Option, Some, None }
+verified fn allow(x: Option(bool), y: bool) -> bool requires x == Some(y) ensures result == y { y }
+`
+    jihoop(ctx, ["check", "--lib", "-e", format(ctx.mem, f"{header}fn ok() -> bool = allow(Some(true), true)")])
+    jihoop(ctx, ["check", "--lib", "-e", format(ctx.mem, f"{header}verified fn ok(y: bool) -> bool ensures result == y = allow(Some(y), y)")])
+    reject(ctx, format(ctx.mem, f"{header}verified fn bad(x: Option(bool), y: bool) -> bool ensures result == y = allow(x, y)"),
+        "precondition failed: allow(None, false)")
+    reject(ctx, format(ctx.mem, f"{header}fn bad() -> bool = allow(Some(true), false)"), "could not prove precondition of allow")
+    reject(ctx, format(ctx.mem, f"{header}fn bad() -> bool = comptime allow(Some(false), true)"), "could not prove precondition of allow")
+    reject(ctx, format(ctx.mem, f"{header}fn bad() -> bool = allow(None, false)"), "could not prove precondition of allow")
+}
+
+// Packed observations belong to one immutable value on one path
+pub fn test_packed(ctx: *Context) {
+    let header: str = `struct Flags { left: bool, right: bool }
+verified fn truth(p: Flags) -> bool requires p.left && !p.right ensures result { p.left }
+`
+    let ok: str = `fn literal() -> bool = truth(Flags { left: true, right: false })
+fn checked(p: Flags) -> bool = p.left && !p.right && truth(p)
+fn copy(f: Flags) -> bool {
+    var p = f
+    if p.left && !p.right {
+        let saved = p
+        p.left = false
+        return truth(saved)
+    }
+    false
+}`
+    jihoop(ctx, ["check", "--lib", "-e", format(ctx.mem, f"{header}{ok}")])
+    for body in [
+        "if p.right && !p.left { return truth(p) }",
+        "if p.left && !p.right { p.left = false; return truth(p) }",
+        "if p.left && !p.right { if cond { p.right = true }; return truth(p) }",
+        "if p.left && !p.right { let a = &p; a.right = true; return truth(p) }",
+        "if p.left && !p.right { let _ = write(&p); return truth(p) }",
+        "if p.left && !p.right { for i in 0..2 { if i == 1 { return truth(p) }; p.left = false } }"
+    ] {
+        let code = format(ctx.mem, f"{header}fn bad(f: Flags, write: fn(*Flags) -> bool, cond: bool) -> bool {{ var p = f; {body}; false }}")
+        reject(ctx, code, "could not prove precondition of truth")
+    }
+}
+
+// An integer projection uses consecutive ranks for every value of the active payload
+pub fn test_projection(ctx: *Context) {
+    jihoop(ctx, ["check", "--lib", "-e", `import std.option { Option, Some, None }
+verified fn cycle(x: i64) -> i64
+    requires 0 <= x && x <= 2
+    ensures (x == 2 && result == 0) || (x < 2 && result == x + 1)
+{ if x == 2 { 0 } else { x + 1 } }
+def advance: Option(Bool) -> Option(Bool) { int_model(cycle, Option(Bool)) }
+theorem first: advance(None) == Some(false) by refl
+theorem next: advance(Some(false)) == Some(true) by refl
+theorem last: advance(Some(true)) == None by refl`])
 }
