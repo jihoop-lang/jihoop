@@ -37,7 +37,38 @@ theorem lengthLaw[A: Type, n: Nat](xs: Vec(A, n)) -> Path(Nat, size(xs), n) {
 
 단일 타입족에서 대상과 인덱스가 모두 서로 다른 변수이면 검사기가 기대 타입에서
 의존적인 동기를 추론할 수 있습니다. 인덱스를 일반화할 때는 매개변수와 다른 지역
-가설의 타입이 보존되어야 합니다. 더 복잡한 경우에는 `return`을 쓰세요.
+가설의 타입이 보존되어야 합니다.
+
+### 길이가 정해진 벡터에 패턴 매칭하기
+
+지역 변수의 인덱스가 상수나 계산식 하나이고 기대 타입이 변수와 인덱스를 모두 참조하면
+검사기가 반환 절을 추론할 수 있습니다. 예를 들어 `xs: Vec(A, suc(n))`이고
+목표가 `Path(Nat, size(xs), suc(n))`이면
+`return { Vec(m, v) => Path(Nat, size(v), m) }`을 만듭니다.
+`suc(n)` 전체를 `m`으로 바꾸고 원래 `n`은 그대로 둡니다. 인덱스가
+`zero`여도 `size` 정의 안에 있는 기저 사례의 `zero`는 바뀌지 않습니다.
+
+검사기는 임의의 인덱스에서 제안된 타입을 검사하고 모든 생성자와 경계 조건을
+확인한 다음, `xs`에서의 결과가 기대 타입과 일치하는지 확인합니다. `xs`에
+의존하는 지역 가설이 있으면 매칭 결과의 타입을 고정합니다. `induction xs`로
+가설을 일반화할 수 있습니다. 같은 상수가 매개변수로도 쓰이는 등 다른 타입족이
+필요할 때는 `return`을 직접 적으세요.
+
+[벡터 증명 예제](../../examples/indexed_induction.jhp)는 길이가 `zero`,
+`suc(n)`, `plus(n, m)`인 경우를 다룹니다. 항등 함수를 매핑하면 원래 벡터가
+되고 두 매핑을 하나로 합칠 수 있으며 매핑이 이어 붙이기에 대해 분배된다는
+사실도 증명합니다. 빈 벡터를 끝에 붙이면 길이가 `plus(n, zero)`가 됩니다.
+`appendNil`은 `plusZero(n)`을 따라 원래 벡터로 돌아가는 의존 경로를 만듭니다.
+`transfer`는 항등 매핑에 대한 증명을 재사용해 벡터에 관한 증거를 옮깁니다.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --lib --cubical-proof out/vectors.jcube examples/indexed_induction.jhp
+out/jihoop check --lib --cubical-goals out/vectors.jgoals examples/indexed_induction.jhp
+out/jproof out/vectors.jcube out/vectors.jgoals
+```
+
+### 의존 인자를 범위 안에 유지하기
 
 `_`를 쓰면 이름이 가려집니다. 그 값은 여전히 목표나 다른 필드의 타입에
 나타날 수 있습니다. 아래 예에서 `x`의 타입은 `F(i)`입니다. `fn x`를

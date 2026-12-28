@@ -40,7 +40,40 @@ the entire vector.
 For a single family, the checker can infer a dependent motive from the
 expected type when the subject and its indices are distinct variables.
 Generalizing the indices must preserve the parameters and the types of
-other local hypotheses. Use `return` for more complicated cases.
+other local hypotheses.
+
+### Match a vector at a known length
+
+When a local variable has a single fixed or computed index and the
+expected type mentions both, the checker can also infer the return
+clause. For `xs: Vec(A, suc(n))` and a goal
+`Path(Nat, size(xs), suc(n))`, it proposes
+`return { Vec(m, v) => Path(Nat, size(v), m) }`. The entire expression
+`suc(n)` becomes `m`. The original `n` stays in scope. An index of
+`zero` leaves the base case inside the definition of `size` unchanged.
+
+The checker validates the proposed type at an arbitrary index, checks
+every constructor and its boundaries, and compares the result at `xs`
+with the expected type. A match with a local witness that depends on
+`xs` keeps its constant result. Use `induction xs` to generalize the
+witness or an explicit `return` to choose a different family, for example
+when the same constant also occurs as a parameter.
+
+The [vector proofs](../examples/indexed_induction.jhp) cover lengths
+`zero`, `suc(n)` and `plus(n, m)`. They also prove map identity, fusion
+and distribution over append. Appending an empty vector gives length
+`plus(n, zero)`. The theorem `appendNil` constructs a dependent path
+back to the original vector along the proof `plusZero(n)`. The theorem
+`transfer` uses map identity to move evidence about a vector.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --lib --cubical-proof out/vectors.jcube examples/indexed_induction.jhp
+out/jihoop check --lib --cubical-goals out/vectors.jgoals examples/indexed_induction.jhp
+out/jproof out/vectors.jcube out/vectors.jgoals
+```
+
+### Keep dependent arguments in scope
 
 A wildcard `_` hides a name. The field or argument can still occur in the
 goal or in the type of another field. For instance, `x` has type `F(i)`
