@@ -1,0 +1,133 @@
+import "../../testing/fixtures.jhp" *
+
+fn run_update(ctx: *Context, source: str, expected: str) {
+    let path = format(ctx.mem, f"{ctx.tmp}/update.jhp")
+    write(ctx, path, source)
+    expect_command(ctx, [ctx.compiler, "run", "--offline", ctx.opt, path], 0, exact(expected), exact(""))
+}
+
+// Preserve the sign of the remainder and select unsigned word division.
+pub fn test_division(ctx: *Context) {
+    run_update(ctx, `var n = -41
+n /= 1 + 2
+println(n)
+n %= 5
+println(n)
+var u: u64 = 18446744073709551615
+u /= 2
+println(u)
+u %= 16
+println(u)`, "-13\n-3\n9223372036854775807\n15\n")
+}
+
+// Narrow each update, mask the shift count and choose the correct right shift.
+pub fn test_bits(ctx: *Context) {
+    run_update(ctx, `var mask: u8 = 0xf0
+mask &= 0x3f
+mask |= 5
+mask ^= 0x10
+mask <<= 2
+mask >>= 66
+var s: i8 = -20
+s >>= 2
+var high: u64 = 15
+high <<= 59 + 1
+high >>= 63
+println(mask, s, high)`, "37 -5 1\n")
+}
+
+// Broadcast scalar operands and divide floating-point lanes at their own precision.
+pub fn test_vectors(ctx: *Context) {
+    run_update(ctx, `var x: f32 = 7.5
+x /= 2
+var lanes = i32x4(1, 3, 7, 15)
+lanes ^= 3
+var bytes = u8x16(255)
+bytes &= u8x16(15)
+var pair = f32x4(9.0)
+pair /= 2
+println(x == 3.75, lanes[0], lanes[3], bytes[0], pair[0] == 4.5)`, "true 2 12 15 true\n")
+}
+
+// Locate the element once and read it before the right side mutates the same element.
+pub fn test_evaluation(ctx: *Context) {
+    run_update(ctx, `fn next(i: *i64) -> i64 {
+    let old = *i
+    *i += 1
+    old
+}
+fn change(n: *i64) -> i64 {
+    *n = 98
+    7
+}
+var values = [13, 17]
+var i = 0
+values[next(&i)] ^= change(&values[0])
+println(i, values)`, "1 [10, 17]\n")
+}
+
+// Accept unit-valued updates in match arms both at compile time and at runtime.
+pub fn test_arms(ctx: *Context) {
+    run_update(ctx, `type Step = Set(i64) | Clear(i64)
+fn flags() -> i64 {
+    var bits = 0
+    for step in [Set(3), Set(2), Clear(3)] {
+        match step {
+            Set(n) => bits |= 1 << n
+            Clear(n) => bits &= ~(1 << n)
+        }
+    }
+    bits
+}
+println(flags(), comptime flags())`, "4 4\n")
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    let path = format(ctx.mem, f"{ctx.tmp}/invalid.jhp")
+    replace_file(ctx, path, source)
+    expect_command(ctx, [ctx.compiler, "check", "--offline", path], 1, exact(""), includes(diagnostic))
+}
+
+// Keep ordinary arithmetic, mutability and statement restrictions.
+pub fn test_types(ctx: *Context) {
+    reject(ctx, "let x = 7; x ^= 1", "assignment needs a writable place")
+    reject(ctx, "var x = true; x |= false", "operator '|=' does not accept bool and bool")
+    reject(ctx, "var x: u8 = 0; let y: u16 = 5; x &= y", "expected u8, found u16")
+    reject(ctx, "var x = 1.5; x %= 1.0", "invalid floating-point operator")
+    reject(ctx, "var x = i32x4(1); x >>= 1", "unsupported operator for i32x4")
+    reject(ctx, "var x = 2; let y = (x <<= 1)", "expected )")
+    reject(ctx, "fn q(n: i64) = { var x = n; x /= 0; x }\nprintln(comptime q(5))", "division by zero in comptime")
+}
+
+// Discharge a valid division contract and reject an unguarded divisor.
+pub fn test_verified(ctx: *Context) {
+    run_update(ctx, `verified fn half(x: i64) -> i64
+    requires 0 <= x <= 255
+    ensures 0 <= result <= 127
+{
+    var n = x
+    n /= 2
+    n
+}
+println(half(84))`, "42\n")
+    reject(ctx, "verified fn f(x: i64, d: i64) -> i64 ensures true { var n = x; n %= d; n }", "divisor may be zero")
+}
+
+// Report the original operator, including in optimized unsigned code.
+pub fn test_diagnostics(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/zero.jhp")
+    for op in ["/=", "%="] {
+        replace_file(ctx, path, format(ctx.mem, f"var n: u64 = 5\nn {op} 0"))
+        expect_command(ctx, [ctx.compiler, "run", "--offline", "--runtime-errors", ctx.opt, path],
+            1, exact(""), includes("zero.jhp:2:3: runtime error: integer division or remainder by zero"))
+    }
+}
+
+// Keep each compound token intact while indenting its continuation.
+pub fn test_format(ctx: *Context) {
+    let input: str = "var n=72\nn/=3\nn%=3\nn&=9\nn^=4\nn|=7\nn<<=\n1+2\nn>>=1\n"
+    let expected: str = "var n = 72\nn /= 3\nn %= 3\nn &= 9\nn ^= 4\nn |= 7\nn <<=\n    1 + 2\nn >>= 1\n"
+    for text in [input, expected] {
+        expect_input(ctx, [ctx.compiler, "fmt", "-"], text, 0, exact(expected), exact(""))
+    }
+}
