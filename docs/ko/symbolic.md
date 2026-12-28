@@ -9,6 +9,38 @@
 `ensures 1 <= result <= 10`처럼 결과에도 범위를 지정할 수 있습니다.
 부호가 있는 정수와 없는 정수의 계약에서 같은 표기를 씁니다.
 
+## 부호 있는 정수에 대한 술어 검증하기
+
+입력이 하나 이상이고 모두 `i64`인 검증 함수는 `bool`을 반환할 수 있습니다.
+참일 때와 거짓일 때를 모두 설명하는 사후조건을 적어 보세요.
+
+```jihoop run
+verified fn positive(n: i64) -> bool
+    ensures result == (n > 0)
+= n > 0
+
+verified fn clamp(n: i64) -> i64
+    ensures result >= 0
+= if positive(n) { n } else { 0 }
+
+theorem threshold(n: Int64) -> positive(n) == (n >= 1) by contract
+
+println(positive(0), clamp(-3), clamp(4))
+```
+
+실행 결과는 `false 0 4`입니다. `clamp`를 검증할 때 `positive(n)`이 참인
+분기에서는 `n > 0`을, 거짓인 분기에서는 `n <= 0`을 알 수 있습니다.
+술어의 사후조건을 `ensures true`로 바꾸면 어떤 입력에서도 두 결과가
+모두 가능해져 `threshold`와 `clamp`의 사후조건을 증명할 수 없습니다. 술어에
+`requires`가 있으면 호출하는 쪽에서 먼저 그 조건을 증명해야 합니다.
+
+술어의 사후조건에는 `result`, `!result`, `&&`, `||`, `==`, `!=`를 쓸 수
+있습니다. 불리언 등식의 양변은 모두 술어여야 합니다. 비교식을 등식의
+한쪽에 쓸 때는 `(n > 0)`처럼 괄호로 묶습니다. 일반 코드에서 반환값의
+타입은 `bool`이고 증명에서는 [`Bool`](kernel.md#부호-있는-정수-계약을-정리로-사용하기)입니다.
+[술어 예제](../../examples/verified_predicates.jhp)에서는 검증 함수의
+`comptime` 콜백과 `std.slice.count`에 `positive`를 넘깁니다.
+
 ## 제네릭 함수 검증하기
 
 매개변수마다 타입을 씁니다. `comptime`으로 타입 매개변수를 선언하면
