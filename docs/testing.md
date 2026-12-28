@@ -180,6 +180,13 @@ that case. Jihoop reports its ID and location and continues with the rest.
 The command exits with 0 on success, 1 on a build or test failure and 2
 for invalid options, an unknown selector or an empty selection before sharding.
 
+To stop a run at the first failure, including a timeout, use
+`jihoop test --fail-fast`. Jihoop still compiles the selection up front,
+cleans up temporary files and reports how many tests remain. For example,
+`1 passed, 1 failed, 2 not run` means that the last two cases never started.
+On CI, this option stops only the current shard. Use it for execution
+only, without `--check` or a catalog command.
+
 ## Save test results
 
 Use `--report-json FILE` to record a run while keeping the usual terminal
@@ -191,7 +198,7 @@ adding the `math` group above, run
 jihoop test --offline --report-json results.json math
 ```
 
-The runner writes the report after the last test, including when a case
+The runner writes the report after the last attempted test, even if a case
 fails or times out. It never replaces a file. A report write error gives
 exit status 1. Selection and build errors leave no report. For a catalog
 without execution use `--json` on its own. The report option cannot be
@@ -200,6 +207,9 @@ combined with `--check` or a catalog command.
 The JSON object has `version` (1), `optimization` (`"-O0"` or `"-O3"`),
 counts `passed` and `failed`, and an array `cases` in execution order.
 With `--shard 1/2` it also includes `"shard":{"index":1,"total":2}`.
+When `--fail-fast` leaves cases unstarted, `not_run` gives their count.
+Only attempted cases appear in `cases`, so `--failed-from` retries just
+the recorded failures. Run the original selection again to cover the rest.
 Each case includes the same fields as in the catalog, plus
 
 - `status`, one of `passed`, `failed`, `timeout`, `signal`, `process_error`,

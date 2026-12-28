@@ -1,4 +1,5 @@
 import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { absent }
 import std.json
 import std.option { value_or }
 import std.text { contains }
@@ -126,6 +127,64 @@ FAIL  main/bool  (tests/main.jhp:5, exit 1)
 test returned 256
 FAIL  main/int  (tests/main.jhp:6, exit 1)
 `))
+}
+
+// Stop across groups, clean shared resources and report only the cases attempted on this worker.
+pub fn test_fail_fast(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "tests")
+    write(ctx, "tests/main.jhp", `pub import "later.jhp" as later
+import std.task { Context, write }
+import std.testing { project_dir }
+pub fn test_skip() = false
+pub fn test_first(ctx: *Context) = ctx.args.len == 1 && ctx.args[0] == "--fail-fast"
+pub fn test_failure(ctx: *Context) -> bool {
+    write(ctx, "project-dir", project_dir(ctx))
+    write(ctx, "scratch-dir", ctx.tmp)
+    write(ctx, "work-dir", ctx.work)
+    write(ctx, format(ctx.mem, f"{ctx.work}/artifact"), "temporary")
+    false
+}
+pub fn test_last(ctx: *Context) { write(ctx, "last", "unexpected") }
+`)
+    write(ctx, "tests/later.jhp", `import std.task { Context, write }
+pub fn test_next(ctx: *Context) { write(ctx, "next", "unexpected") }
+`)
+    expect_command(ctx, [ctx.compiler, "test", "--fail-fast", ctx.opt, "--shard", "2/2",
+            "--report-json", "stop.json", "--", "--fail-fast"], 1, exact(`RUN   main/first
+PASS  main/first
+RUN   main/failure
+1 passed, 1 failed, 2 not run
+`), includes("FAIL  main/failure"))
+    for marker in ["project-dir", "scratch-dir", "work-dir"] { absent(ctx, read(ctx, marker)) }
+    absent(ctx, "last")
+    absent(ctx, "next")
+    let report = json.decode(ctx.mem, read(ctx, "stop.json"))
+    expect_equal(json.integer(json.field(report, "not_run")), 2)
+    expect_equal(json.integer(json.field(report, "passed")), 1)
+    expect_equal(json.integer(json.field(report, "failed")), 1)
+    let cases = json.field(report, "cases")
+    expect_equal(json.get(json.at(cases, 0), "id"), "main/first")
+    expect_equal(json.get(json.at(cases, 1), "id"), "main/failure")
+    expect(json.at(cases, 2) == null)
+    replace_file(ctx, "tests/main.jhp", "pub fn test_failure() {}\n")
+    expect_command(ctx, [ctx.compiler, "test", "--fail-fast", "--failed-from", "stop.json",
+            "--report-json", "retry.json"], 0, exact(`RUN   main/failure
+PASS  main/failure
+1 passed, 0 failed
+`), exact(""))
+    expect(json.field(json.decode(ctx.mem, read(ctx, "retry.json")), "not_run") == null)
+}
+
+// Reject execution controls for type checks and catalog views before discovery.
+pub fn test_fail_fast_usage(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    for flag in ["--check", "--list", "--show", "--json", "--groups", "--fail-fast"] {
+        expect_command(ctx, [ctx.compiler, "test", "--fail-fast", flag],
+            2, exact(""), includes("usage: jihoop test"))
+    }
+    expect_command(ctx, [ctx.compiler, "test", "--check", "--fail-fast"],
+        2, exact(""), includes("usage: jihoop test"))
 }
 
 // Record each selected ID once in declaration order without parsing test output
@@ -393,6 +452,8 @@ pub fn test_later() {}
     let cases = json.field(report, "cases")
     expect_equal(json.get(json.at(cases, 0), "status"), "timeout")
     expect_equal(json.get(json.at(cases, 1), "status"), "passed")
+    expect_command(ctx, [ctx.compiler, "test", "--timeout-ms", "250", "--fail-fast"],
+        1, exact("RUN   main/slow\n0 passed, 1 failed, 1 not run\n"), includes("timed out"))
 }
 
 // Bound nested invocations before launching a recursive test suite
