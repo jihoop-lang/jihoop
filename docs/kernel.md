@@ -86,7 +86,8 @@ def update(x: Option(Flags)) -> Option(Flags) {
 theorem back(x: Option(Flags)) -> update(update(x)) == x by decide
 ```
 
-The result type tells the checker which `None` you mean. Write
+The result type tells the checker which `None` you mean. An equality can
+also supply the type from either endpoint, as in `Ok(b) == result`. Write
 `Option(Flags).None` or `Result(Bool, Flags).Ok(true)` when the constructor
 alone leaves a type argument open. Each pattern binds the payload fields in
 order. Use `_` for a field you do not read.
