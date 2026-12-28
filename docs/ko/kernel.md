@@ -371,6 +371,49 @@ theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
 이 기능을 쓰려면 Core 검증 조건을 재검사할 수 있어야 합니다. 재귀 힙
 술어에는 별도의 [구조적 증명](structural.md)을 사용합니다.
 
+### 함수 구현을 바꾼 뒤 증명 재사용하기
+
+정렬된 슬라이스에서 기준값보다 큰 원소가 몇 개인지 선형 순회로 센다고
+합시다. 이진 탐색으로 조건을 만족하는 첫 위치를 구한 다음 전체 길이에서
+빼도 됩니다. [개수 비교 예제](../../examples/count_equivalence.jhp)는
+[두 위치에서 계약을 확인해](tactics.md#두-탐색-결과-비교하기) 중복 원소나
+빈 슬라이스를 포함한 모든 정렬 입력에 대해 `same_count`를 증명합니다.
+
+이전 구현이 센 개수를 `m`, 새 구현이 센 개수를 `n`이라고 합시다.
+둘 사이의 경로를 [`std.verified.transport`](../../lib/std/verified/transport.jhp)에
+넘기면 타입이 이전 개수에 의존하는 데이터나 증명을 재사용할 수 있습니다.
+
+```jihoop check
+import std.verified.transport { reindex, castFin, castFinValue }
+
+theorem reuse(m: Int64, n: Int64, same: Path(Int64, m, n), P: Int64 -> Type, old: P(m))
+    -> P(n) { reindex(same, P, old) }
+
+theorem rank(m: Int64, n: Int64, same: Path(Int64, m, n), r: Fin(m))
+    -> fst(castFin(same, r)) == fst(r) { castFinValue(same, r) }
+```
+
+`reindex(same, P, old)`는 `transport(path i => P(same(i)), old)`입니다.
+순번을 나타내는 `Fin`에 `castFin`을 쓰면 범위 증명을 옮기면서 인덱스의
+정숫값은 그대로 유지합니다. 개수가 0이면 처음부터 유효한 순번을 넘길 수
+없습니다.
+
+* `reindexApply(same, P, f)`는 `f(m)`을 옮긴 값이 의존 함수 `f`에
+  `n`을 적용한 값과 같음을 보입니다.
+* `reindexRoundTrip(same, P, old)`는 경로를 거슬러 돌아오면 원래 값을
+  얻는다고 증명합니다.
+* `reindexEquiv(same, P)`는 양방향 함수와 서로 역함수라는 증명을
+  `Equiv(P(m), P(n))`으로 묶습니다.
+
+예제에서 내보낸 여섯 정리를 예상한 목표와 대조해 재검사할 수 있습니다.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --cubical-proof out/count.jcube examples/count_equivalence.jhp
+out/jihoop check --cubical-goals out/count.jgoals examples/count_equivalence.jhp
+out/jproof out/count.jcube out/count.jgoals
+```
+
 ### 정렬된 결과와 같은 키의 순서
 
 [삽입 정렬](structural.md#정리에서-정렬된-결과-사용하기)은 정렬된 스냅샷과

@@ -140,6 +140,7 @@ fn main() -> i64 {
 | [scan](../lib/std/verified/scan.jhp) | `next_match` searches a read-only suffix. `next_start` advances past a hit. |
 | [stability](../lib/std/verified/stability.jhp) | [Stable sorts agree](structural.md#why-a-stable-sort-has-unique-positions) on each value and both directions of the permutation, including ties. |
 | [agreement](../lib/std/verified/agreement.jhp) | [Compare the wrapper with two separate calls](structural.md#compare-the-wrapper-with-two-separate-calls) on both cuts and every live position. |
+| [transport](../lib/std/verified/transport.jhp) | [Reuse proofs and bounded indices](kernel.md#reuse-a-proof-after-replacing-a-function) along a path between implementation results. |
 | [locations](../lib/std/verified/locations.jhp) | [Cursor laws](structural.md) connect the scan to the stable permutation and both binary search bounds. |
 | [cell](../lib/std/verified/cell.jhp) | `exchange` swaps two disjoint writable cells and returns the new first value. |
 
