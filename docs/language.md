@@ -595,8 +595,44 @@ after adding `None` to the import list.
   refers to the same storage. A callback cannot reassign the captured
   binding. If you need to update a total, use the accumulator in `fold`.
 - A function stored in a runtime function pointer can use constants,
-  named functions and its own arguments. It cannot keep a local value
-  from an enclosing call. Pass that value as an argument instead.
+  named functions and its own arguments. To keep a local value from
+  an enclosing call, give the function a closure type.
+
+### Return a closure
+
+Choose a calculation at runtime and keep it after `offset` returns.
+Both alternatives copy `origin` when you create the closure.
+
+```jihoop run
+fn offset(origin: i64, backwards: bool) -> fn[1](i64) -> i64 {
+    if backwards { fn n => origin - n } else { fn n => origin + n }
+}
+
+let add = offset(40, false)
+let subtract = offset(40, true)
+println(add(2), subtract(2))
+```
+
+This prints `42 38`. Try [the full example](../examples/closures.jhp)
+with `jihoop run examples/closures.jhp -- back`. It passes the chosen
+closure to a second function that applies it to an array.
+
+- The `1` in `fn[1](i64) -> i64` reserves one 64-bit word for captures.
+  Give the closure type on a binding, parameter, field or result.
+  Each distinct local takes its size rounded up to whole words, even
+  when the body reads it twice. Reading a field copies the whole record.
+- A closure owns a read-only copy of those values. Later assignments
+  to the original variables leave the copy unchanged. A closure can
+  capture another closure or a plain Jihoop function pointer. Pass
+  pointers, slices, `str` and aggregates containing addresses as explicit
+  arguments to avoid keeping a reference to storage that may expire.
+- `fn[N]` occupies `8 * (N + 1)` bytes, including the code address.
+  Unused words are zero. It needs no heap allocation. The capacity is
+  part of the type, so both branches can reserve the larger amount.
+- Call a closure with parentheses. It has no equality comparison or
+  implicit conversion to a plain `fn` or `cfn` pointer. Calling a
+  closure obtained from `zeroed` traps. A closure call is indirect,
+  so call a named function directly when a proof depends on its result.
 
 ### Apply a function to each row
 
