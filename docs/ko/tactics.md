@@ -377,15 +377,17 @@ def mirror(t: Tree) -> Tree by {
     { exact fork(ih2, ih) }
 }
 
-theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by {
-    induction t
-    simp
-}
+theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by { induction t }
 ```
 
 `fork(l, r)` 분기에서 `ih`와 `ih2`는 두 재귀 호출의 결과입니다.
-`mirrorTwice`를 증명할 때는 두 부분 나무에 대한 등식의 증명이 되며
-`simp`가 이들을 사용합니다. 공통 스크립트는 현재 블록의 나머지를 모두
+`mirrorTwice`를 증명할 때는 두 부분 나무에 대한 등식의 증명이 됩니다.
+`induction t`로 블록을 끝내면 각 분기에서 탐색 한도가 있는 `cubical` 전술을
+실행합니다. 이 예제에서는 잎의 경우 반사성을 사용하고 가지의 경우 합동성을
+이용해 두 경로를 결합합니다. 독립 검증기는 생성된 증명 항을 다시 검사합니다.
+
+자동 탐색으로 해결하지 못하는 경우 생성자별 블록을 모두 적거나 공통 스크립트를
+사용하세요. 일부 생성자의 블록만 적으면 오류가 납니다. 공통 스크립트는 현재 블록의 나머지를 모두
 사용합니다. 한 하위 목표 안에서만 쓰려면 `{ induction t; simp }`로 묶으세요.
 
 필드는 선언할 때의 이름을 유지합니다. 재귀 필드마다 귀납 가정(`ih`,
@@ -399,8 +401,13 @@ theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by {
 자동으로 일반화합니다. [잎 개수 세기](../../examples/structural_induction.jhp)처럼
 재귀 호출마다 다른 누산값을 넘기려면 `induction t generalizing n`을 쓰세요.
 이름을 여러 개 넣을 때는 공백으로 구분합니다. 귀납 가정의 인자 순서는
-문맥을 따릅니다. 첨자가 고정되어 있거나 의존적인 동시 귀납법을 쓸 때는
-[첨자족](families.md)의 `cases ... return`으로 결과 타입을 지정하세요.
+문맥을 따릅니다. 첨자가 상수나 계산식 하나이면 [첨자족](families.md)에서처럼
+반환 절을 추론해 검사할 수 있습니다. 같은 첨자가 반복되거나 의존적인 동시
+귀납법이 필요할 때는 `cases ... return`으로 결과 타입을 지정하세요.
+
+패턴의 이름을 직접 정하려면 `cases t generalizing n { ... }`을 쓰고
+생성자마다 전술 블록을 하나씩 적으세요. 항 안의
+[`match`](families.md#패턴-매칭에서-누산값-바꾸기)에도 같은 규칙을 적용합니다.
 
 ### 생성자 사이의 경로
 

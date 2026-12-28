@@ -1,0 +1,233 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cubical_fixtures.jhp" { replay_goals }
+import "../../testing/mutation.jhp" { alter_proof, alter_copy }
+
+const EXAMPLE: str = "examples/indexed_induction.jhp"
+const VECTOR: str = `hit Nat { zero: Nat, suc(k: Nat): Nat }
+hit Vec(A: Type): Nat -> Type {
+    nil: Vec(A, zero)
+    cons(k: Nat, x: A, xs: Vec(A, k)): Vec(A, suc(k))
+}
+def size[A: Type, n: Nat](xs: Vec(A, n)) -> Nat {
+    match xs { nil => zero, cons(_, _, _) with (p) => suc(p) }
+}`
+
+fn vector(ctx: *Context, declarations: str) -> str = format(ctx.mem, f"{VECTOR}\n{declarations}")
+
+fn reject(ctx: *Context, declarations: str, reason: str) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", vector(ctx, declarations)], 1, exact(""), includes(reason))
+}
+
+// Check all the inferred motives, the dependent append path and its consumers.
+pub fn test_example(ctx: *Context) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    jihoop(ctx, ["fmt", "--check", EXAMPLE])
+    jihoop(ctx, ["check", "--lib", "--cubical-proof", proof, EXAMPLE])
+    jihoop(ctx, ["check", "--lib", "--cubical-goals", goals, EXAMPLE])
+    expect_command(ctx, [proof_checker(ctx), proof, goals], 0,
+        includes("checked cubical theorems: 11\nmatched expected cubical goals"), exact(""))
+}
+
+// The new inferred clause agrees with cases and the explicit return form.
+pub fn test_explicit(ctx: *Context) {
+    replay_goals(ctx, vector(ctx, `theorem direct[A: Type, n: Nat](xs: Vec(A, suc(n)))
+    -> Path(Nat, size(xs), suc(n)) by {
+    cases xs { nil => { refl }, cons(_, _, _) with (p) => { exact path i => suc(p(i)) } }
+}
+theorem given[A: Type](xs: Vec(A, zero)) -> Path(Nat, size(xs), zero) {
+    match xs return { Vec(n, v) => Path(Nat, size(v), n) } {
+        nil => refl
+        cons(_, _, _) with (p) => path i => suc(p(i))
+    }
+}`))
+}
+
+// Generalize a predicate over the fixed fiber, then reintroduce its witness.
+pub fn test_context(ctx: *Context) {
+    replay_goals(ctx, vector(ctx, `theorem scoped[A: Type, n: Nat](xs: Vec(A, suc(n)),
+    P: Vec(A, suc(n)) -> Type, h: P(xs)) -> P(xs) by {
+    induction xs generalizing P
+    exact h
+}`))
+}
+
+// An ambient witness at the original fiber still gives a constant result.
+pub fn test_constant(ctx: *Context) {
+    replay_goals(ctx, `hit Tag: Bool -> Type { mark(b: Bool): Tag(b) }
+theorem original(t: Tag(true), P: Tag(true) -> Type, p: P(t)) -> P(t) {
+    match t { mark(_) => p }
+}`)
+}
+
+// Avoid capturing existing names in the generated return clause and methods.
+pub fn test_fresh(ctx: *Context) {
+    replay_goals(ctx, vector(ctx, `theorem fresh[A: Type](index: Nat, index_: Nat, ih: Nat, k: Nat, xs: Vec(A, suc(index)))
+    -> Path(Nat, size(xs), suc(index)) by { induction xs }`))
+}
+
+// Resolve both hypotheses when the recursive arguments occur in reverse order.
+pub fn test_tree(ctx: *Context) {
+    replay_goals(ctx, `hit Tree { leaf: Tree, fork(l: Tree, r: Tree): Tree }
+def mirror(t: Tree) -> Tree by { induction t { exact leaf } { exact fork(ih2, ih) } }
+theorem twice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by { induction t }`)
+}
+
+// A fixed zero index never excuses an omitted successor method.
+pub fn test_missing(ctx: *Context) {
+    reject(ctx, `theorem bad[A: Type](xs: Vec(A, zero)) -> Path(Nat, size(xs), zero) {
+    match xs { nil => refl }
+}`, "non-exhaustive higher inductive match, missing cons")
+}
+
+// A partially supplied focused script cannot fall back to automatic induction.
+pub fn test_partial(ctx: *Context) {
+    reject(ctx, `theorem bad[A: Type](xs: Vec(A, zero)) -> Path(Nat, size(xs), zero) by {
+    induction xs { refl }
+}`, "induction needs one block per constructor")
+}
+
+// Even the successor method at zero must account for the recursive result.
+pub fn test_method(ctx: *Context) {
+    reject(ctx, `theorem bad[A: Type](xs: Vec(A, zero)) -> Path(Nat, size(xs), zero) {
+    match xs { nil => refl, cons(_, _, _) => refl }
+}`, "refl endpoints differ")
+}
+
+// A hypothesis about the tail cannot be used at the successor index.
+pub fn test_hypothesis(ctx: *Context) {
+    reject(ctx, `theorem bad[A: Type, n: Nat](xs: Vec(A, suc(n))) -> Path(Nat, size(xs), suc(n)) {
+    match xs { nil => refl, cons(_, _, _) with (p) => p }
+}`, "cubical type mismatch")
+}
+
+// The fixed expression is suc(n), so its subterm n must remain fixed.
+pub fn test_index(ctx: *Context) {
+    reject(ctx, `theorem bad[A: Type, n: Nat](xs: Vec(A, suc(n))) -> Path(Nat, size(xs), n) by {
+    induction xs
+}`, "cubical could not construct a path")
+}
+
+// Abstracting an index must never change a uniform parameter.
+pub fn test_parameter(ctx: *Context) {
+    reject(ctx, `hit Id(A: Type, x: A): A -> Type { same: Id(A, x, x) }
+theorem bad(p: Id(Bool, true, true)) -> Path(Id(Bool, true, true), p, same(Bool, true)) by {
+    induction p
+    refl
+}`, "cubical type mismatch")
+}
+
+fn forged(ctx: *Context, theorem_name: str, before: str, after: str, reason: str) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    let checker = proof_checker(ctx)
+    jihoop(ctx, ["check", "--lib", "--theorem", theorem_name, "--cubical-proof", proof, EXAMPLE])
+    jihoop(ctx, ["check", "--lib", "--theorem", theorem_name, "--cubical-goals", goals, EXAMPLE])
+    expect_command(ctx, [checker, proof, goals], 0, includes("matched expected cubical goals"), exact(""))
+    alter_proof(ctx, proof, before, after)
+    expect_command(ctx, [checker, proof, goals], 1, exact(""), includes(reason))
+}
+
+// Keep the original goal and replace the tail path by a constant zero.
+pub fn test_forged_method(ctx: *Context) {
+    forged(ctx, "emptyLength", "line ctor 1 1 at v 1 d 0", "line ctor 1 0", "cubical path start differs")
+}
+
+// Fixing the motive at zero invalidates the successor endpoint.
+pub fn test_forged_motive(ctx: *Context) {
+    forged(ctx, "emptyLength", "ctor 1 1 v 0 v 1 line", "ctor 1 1 v 0 ctor 1 0 line", "cubical path end differs")
+}
+
+// Check the recursive field along the whole line of vector lengths.
+pub fn test_forged_path(ctx: *Context) {
+    forged(ctx, "appendNil", "d 0 v 3 at v 1 d 0", "d 0 v 3 v 2", "cubical replay type mismatch")
+}
+
+// Preserve the declaration order of explicit and indirect dependent arguments.
+pub fn test_generalizing_order(ctx: *Context) {
+    replay_goals(ctx, vector(ctx, `theorem direct(n: Nat, m: Nat, y: Nat, P: Nat -> Type, h: P(m),
+    Q: (z: Nat) -> P(z) -> Type, q: Q(m, h)) -> Q(m, h) {
+    match n generalizing y m {
+        zero => q
+        suc(_) with (ih) => ih(m, y, h, q)
+    }
+}`))
+}
+
+// A match inside an exact proof must leave only checked terms for replay.
+pub fn test_nested_script(ctx: *Context) {
+    replay_goals(ctx, vector(ctx, `def add(n: Nat, m: Nat) -> Nat {
+    match n { zero => m, suc(_) with (p) => suc(p) }
+}
+theorem nested(n: Nat, m: Nat) -> Path(Nat, add(n, m), add(n, m)) by {
+    exact match n generalizing m {
+        zero => by { refl }
+        suc(_) with (p) => by { exact path i => suc(p(m)(i)) }
+    }
+}`))
+}
+
+// Finite branches can also reintroduce a generalized variable.
+pub fn test_finite(ctx: *Context) {
+    replay_goals(ctx, `theorem both(b: Bool, x: Bool) -> Path(Bool, x, x) by {
+    cases b generalizing x { false => { refl }, true => { refl } }
+}`)
+}
+
+// Both the recursive implementation and its proof require the new length.
+pub fn test_accumulator(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/bad.jhp")
+    for name in ["go", "ih"] {
+        let f = str(name)
+        alter_copy(ctx, EXAMPLE, source, format(ctx.mem, f"{f}(suc(m), cons("), format(ctx.mem, f"{f}(m, cons("))
+        expect_command(ctx, [ctx.compiler, "check", "--lib", source], 1, exact(""),
+            includes("Vec(A, suc(m)) != Vec(A, m)"))
+    }
+}
+
+// The independent checker also reconstructs the changed accumulator index.
+pub fn test_forged_accumulator(ctx: *Context) {
+    forged(ctx, "reverseSize", "app app v 2 ctor 0 1 v 1 ctor 1 1 v 9",
+        "app app v 2 v 1 ctor 1 1 v 9", "cubical replay type mismatch")
+}
+
+// A named pattern cannot silently change which value the branch uses.
+pub fn test_shadow(ctx: *Context) {
+    reject(ctx, `def bad(n: Nat, m: Nat) -> Nat {
+    match n generalizing m { zero => m, suc(m) with (p) => p(m) }
+}`, "pattern shadows a generalized argument m")
+    reject(ctx, `def bad(n: Nat, m: Nat) -> Nat {
+    match n generalizing m { zero => m, suc(_) with (m) => m }
+}`, "pattern shadows a generalized argument m")
+}
+
+// Recheck coverage after inserting the dependent lambdas.
+pub fn test_coverage(ctx: *Context) {
+    reject(ctx, `def bad(n: Nat, m: Nat) -> Nat {
+    match n generalizing m { zero => m }
+}`, "non-exhaustive higher inductive match, missing suc")
+}
+
+// Reuse induction's restrictions on duplicate and uniform arguments.
+pub fn test_parameters(ctx: *Context) {
+    reject(ctx, `def bad(n: Nat, m: Nat) -> Nat {
+    match n generalizing m m { zero => m, suc(_) with (go) => go(m) }
+}`, "duplicate generalizing variable")
+    reject(ctx, `def bad[A: Type, n: Nat](xs: Vec(A, n), m: Nat) -> Nat {
+    match xs generalizing A { nil => m, cons(_, _, _) => m }
+}`, "cannot generalize the induction variable or its type parameters")
+}
+
+// Require a local subject and one unambiguous source for the motive.
+pub fn test_syntax(ctx: *Context) {
+    reject(ctx, `def bad(n: Nat, m: Nat) -> Nat {
+    match suc(n) generalizing m { zero => m, suc(_) with (go) => go(m) }
+}`, "generalizing needs a local match variable")
+    reject(ctx, `def bad(n: Nat, m: Nat) -> Nat {
+    match n generalizing m return { Nat(_) => Nat } { zero => m, suc(_) with (go) => go(m) }
+}`, "generalizing already infers the match return clause")
+    reject(ctx, `def bad(n: Nat, m: Nat) -> Nat {
+    let x = match n generalizing m { zero => m, suc(_) with (go) => go(m) }
+    x
+}`, "generalizing needs an expected match result type")
+}

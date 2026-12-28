@@ -385,15 +385,18 @@ def mirror(t: Tree) -> Tree by {
     { exact fork(ih2, ih) }
 }
 
-theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by {
-    induction t
-    simp
-}
+theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by { induction t }
 ```
 
 At `fork(l, r)`, the two recursive calls are `ih` and `ih2`. In the proof
-of `mirrorTwice` they instead prove the two smaller equations used by
-`simp`. The common script consumes the rest of the current block. Use
+of `mirrorTwice` they prove the two smaller equations. When `induction t`
+ends the block, it runs the bounded `cubical` tactic in each method.
+Here reflexivity solves the leaf and congruence combines the two paths
+at a fork. The independent checker replays the resulting proof terms.
+
+If automatic search cannot solve a method, give one block per constructor
+or write a common script. A partial list of blocks is an error.
+The common script consumes the rest of the current block. Use
 `{ induction t; simp }` to keep it inside one subgoal.
 
 Fields keep their declared names. The checker introduces a hypothesis
@@ -408,8 +411,14 @@ depend on the subject or its indices, including indirect dependencies.
 Use `induction t generalizing n` to let recursive calls take a different
 accumulator, as in [counting leaves](../examples/structural_induction.jhp).
 List several names with spaces. The hypotheses take arguments in context
-order. For fixed indices or dependent simultaneous induction, supply
-the motives with `cases ... return` as in [indexed families](families.md).
+order. For a single fixed or computed index, the tactic can infer a
+checked return clause as in [indexed families](families.md).
+For repeated indices or dependent simultaneous induction, supply
+the motives with `cases ... return`.
+
+To name the patterns yourself, use `cases t generalizing n { ... }`
+with a tactic block for each constructor. The same convention works
+in a term-level [`match`](families.md#change-an-accumulator-in-a-match).
 
 ### Paths between constructors
 
