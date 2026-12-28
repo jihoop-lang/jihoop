@@ -498,7 +498,9 @@ Templates accept multiple type parameters and compile-time callbacks.
 Functions can infer parameter and result types at each call. Direct
 callbacks can [read captured locals](docs/language.md#pass-a-calculation-to-another-function).
 Use [`fn[N]` closures](docs/language.md#return-a-closure) to store a copy
-of local values alongside a function chosen at runtime. Jihoop can link
+of local values alongside a function chosen at runtime. A
+[`fn[&N]` parameter](docs/language.md#borrow-a-local-for-one-call) can
+observe changes to a caller's variables during a call. Jihoop can link
 [Linux objects and archives](docs/c.md) with its built-in linker.
 The syntax and ABI may change.
 

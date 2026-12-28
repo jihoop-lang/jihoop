@@ -623,11 +623,9 @@ closure to a second function that applies it to an array.
   when the body reads it twice. Reading a field copies the whole record.
 - A closure owns a read-only copy of those values. Later assignments
   to the original variables leave the copy unchanged. A closure can
-  capture another closure or a plain Jihoop function pointer. Pass
-  pointers, slices, `str` and aggregates containing addresses as explicit
-  arguments to avoid keeping a reference to storage that may expire.
-  The compiler also rejects known addresses cast to integers. Observe
-  the usual [raw memory rules](safety.md#know-what-was-proved).
+  capture another `fn[N]` value or a plain Jihoop function pointer.
+  A pointer, slice, `str` or aggregate containing addresses could keep
+  a reference to expired storage, so the compiler rejects those captures.
 - `fn[N]` occupies `8 * (N + 1)` bytes, including the code address.
   Unused words are zero. It needs no heap allocation. The capacity is
   part of the type, so both branches can reserve the larger amount.
@@ -635,6 +633,44 @@ closure to a second function that applies it to an array.
   implicit conversion to a plain `fn` or `cfn` pointer. Calling a
   closure obtained from `zeroed` traps. A closure call is indirect,
   so call a named function directly when a proof depends on its result.
+
+### Borrow a local for one call
+
+Here `change` calls `read` twice. In between, it updates an array
+element through a pointer. Each call to `read` sees a fresh read-only
+copy of the array, so the result is `[40, 42]`.
+
+```jihoop run
+fn change(entry: *i64, read: fn[&1]() -> i64) -> [2]i64 {
+    let before = read()
+    *entry += 2
+    [before, read()]
+}
+
+var scores = [12, 14, 14]
+println(change(&scores[1], fn() => scores[0] + scores[1] + scores[2]))
+```
+
+In [this example](../examples/borrowed_closures.jhp) the `1` counts
+one borrowed binding, `scores`. Its three elements share one address.
+The copy happens when `read` starts. Try replacing `fn[&1]` with
+`fn[3]` to copy all three words when the function expression is
+created. Both reads then give `40`.
+
+- Reserve `fn[&N]` for a parameter and supply the function expression
+  directly in the argument list. The receiving function can invoke it
+  repeatedly. It cannot save, return, forward or capture it. Call the
+  receiver by name and keep that call out of `defer`.
+- Borrow only locals that contain no addresses. This includes arrays
+  and records of plain data. A borrowed binding is read-only even when
+  the caller declared it with `var`.
+- Both closure kinds can take a pointer or slice of plain data or a
+  `str` argument. They cannot take a pointer to another address or an
+  aggregate containing addresses. Return plain data, a `fn[N]` value
+  or a Jihoop function pointer. This keeps references to local storage
+  from escaping through an indirect result or an output parameter.
+  The compiler also rejects known addresses cast to integers in captures
+  and results. Follow the [raw memory rules](safety.md#know-what-was-proved).
 
 ### Apply a function to each row
 
