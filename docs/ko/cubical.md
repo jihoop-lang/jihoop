@@ -220,8 +220,8 @@ theorem byte : Path(UInt8, runWith(fn b => if b { 1u8 } else { 0u8 }, true), 1u8
 theorem larger : Path(Type1, runWith(fn _ => Type, false), Type) { refl }
 ```
 
-모듈 인자에도 같은 방식이 적용됩니다. 검사기는 선언 순서대로 앞서
-추론한 매개변수를 대입합니다. 람다의 입력 타입을 먼저 알아야 하고
+모듈 인자에도 같은 방식이 적용됩니다. 검사기는 앞서 추론한 매개변수와
+명시한 타입 인자를 사용합니다. 람다의 입력 타입을 먼저 알아야 하고
 추론한 `B`는 람다 안의 지역 변수에 의존할 수 없습니다. 본문을 검사할
 때 목표가 필요하면 `runWith[Bool, Path(Bool, true, true)](fn _ => refl, false)`처럼
 대괄호 안에 타입을 명시하세요.
