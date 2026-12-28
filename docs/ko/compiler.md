@@ -432,6 +432,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 괄호를 닫은 부분은 접을 수 있습니다. 편집기의 `lineFoldingOnly`와 `rangeLimit`
 설정에 맞춰 소스에 나오는 순서대로 최대 8,192개 범위를 반환합니다. 줄 단위로
 접는 편집기에서 첫 번째 분기를 접어도 `} else {` 줄은 그대로 보입니다.
+코드를 접거나 선택 영역을 확장할 때는 중첩된 괄호를 최대 512단계까지 추적합니다.
 
 ### 선택 영역 확장
 

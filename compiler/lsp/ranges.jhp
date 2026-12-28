@@ -20,23 +20,49 @@ fn folding_options(client: *json.Value) -> FoldOptions {
     }
 }
 
-struct Fold {
-    start: i64, end: i64, first: i64, last: i64, kind: i64
+struct Boundary { at: i64, line: i64, column: i64 }
+
+fn earlier_boundary(left: *Boundary, right: *Boundary) -> bool { left.at < right.at }
+
+// A single long line can close many nested groups in reverse order.
+// Decode it once for the whole batch, regardless of response order.
+fn locate_boundaries(t: *wire.Text, edges: *vec.Vec(*Boundary), encoding: wire.Encoding) {
+    sort.by(vec.view(edges), earlier_boundary)
+    var cursor = zeroed(wire.PositionCursor)
+    var i = 0
+    while i < edges.len {
+        let edge = edges.data[i]
+        edge.line = wire.line_at(t, edge.at)
+        edge.column = wire.next_column(t, edge.line, edge.at, encoding, &cursor)
+        i += 1
+    }
 }
 
+struct Fold { start: Boundary, end: Boundary, kind: i64 }
+
+struct ClosingLine { line: i64, content: i64, end: i64 }
+
 struct Structure {
-    text: *wire.Text, folds: *vec.Vec(Fold), lines: bool
+    text: *wire.Text, folds: *vec.Vec(Fold), lines: bool, closing: ClosingLine
     carets: []*Caret
 }
 
-fn just_closers(data: *u8, start: i64, end: i64) -> bool {
-    var i = start
-    while i < end {
-        let ch = data[i]
-        if !ascii_space(ch) && ch != '}' && ch != ']' && ch != ')' { return false }
-        i += 1
+// Preserve lines with only closing delimiters or more code, e.g. "} else {".
+fn keep_closing_line(s: *Structure, line: i64, right: i64, end: i64) -> bool {
+    let t = s.text
+    if s.closing.line != line {
+        let stop = wire.line_end(t, line)
+        var i = t.lines[line]
+        while i < stop {
+            let ch = t.data[i]
+            if !ascii_space(ch) && ch != '}' && ch != ']' && ch != ')' { break }
+            i += 1
+        }
+        s.closing.line = line
+        s.closing.content = i
+        s.closing.end = before_space(t.data, stop)
     }
-    true
+    right <= s.closing.content || end < s.closing.end
 }
 
 fn region(s: *Structure, start: i64, end: i64, edge: i64, kind: i64) {
@@ -49,12 +75,12 @@ fn region(s: *Structure, start: i64, end: i64, edge: i64, kind: i64) {
     var left = start + edge
     let right = end - edge
     if edge == 0 { left = wire.line_end(t, first) }
-    if s.lines && edge != 0 {
-        // Preserve a closing line such as "} else {" in line-based editors.
-        let stop = wire.line_end(t, last)
-        if just_closers(t.data, t.lines[last], right) || before_space(t.data, stop) > end { last -= 1 }
+    if s.lines && edge != 0 && keep_closing_line(s, last, right, end) { last -= 1 }
+    if last > first {
+        let a = Boundary { at: left, line: first, column: 0 }
+        let b = Boundary { at: right, line: last, column: 0 }
+        vec.push(s.folds, Fold { start: a, end: b, kind: kind })
     }
-    if last > first { vec.push(s.folds, Fold { start: left, end: right, first: first, last: last, kind: kind }) }
 }
 
 struct LineRun { start: i64, end: i64, line: i64, kind: i64 }
@@ -168,7 +194,7 @@ fn read_structure(s: *Structure, d: *Document) {
 }
 
 fn earlier_fold(left: Fold, right: Fold) -> bool {
-    left.start < right.start || (left.start == right.start && left.end > right.end)
+    left.start.at < right.start.at || (left.start.at == right.start.at && left.end.at > right.end.at)
 }
 
 fn folding_ranges(w: *Server, b: *Buffer, d: *Document) -> i64 {
@@ -182,30 +208,38 @@ fn folding_ranges(w: *Server, b: *Buffer, d: *Document) -> i64 {
     source.lines = options.lines
     read_structure(&source, d)
     sort.by(vec.view(folds), earlier_fold)
+    if !options.lines {
+        let edges = vec.new(*Boundary, b.arena)
+        var i = 0
+        while i < folds.len && i < options.limit {
+            vec.push(edges, &folds.data[i].start)
+            vec.push(edges, &folds.data[i].end)
+            i += 1
+        }
+        locate_boundaries(&d.text, edges, w.encoding)
+    }
     push(b, 91)
     var count = 0
     var previous = -1
-    var start = zeroed(wire.PositionCursor)
-    var end = zeroed(wire.PositionCursor)
     var i = 0
     while i < folds.len && count < options.limit {
         let f = folds.data[i]
         i += 1
         // Two nested pairs can open on one line. A line-only editor can
         // represent just the outermost one.
-        if options.lines && previous == f.first { continue }
-        previous = f.first
+        if options.lines && previous == f.start.line { continue }
+        previous = f.start.line
         if count != 0 { push(b, 44) }
         count += 1
         append_string(b, `{"startLine":`)
-        append_int(b, f.first)
+        append_int(b, f.start.line)
         append_string(b, `,"endLine":`)
-        append_int(b, f.last)
+        append_int(b, f.end.line)
         if !options.lines {
             append_string(b, `,"startCharacter":`)
-            append_int(b, wire.next_column(&d.text, f.first, f.start, w.encoding, &start))
+            append_int(b, f.start.column)
             append_string(b, `,"endCharacter":`)
-            append_int(b, wire.next_column(&d.text, f.last, f.end, w.encoding, &end))
+            append_int(b, f.end.column)
         }
         if f.kind == FOLD_COMMENT && options.comments { append_string(b, `,"kind":"comment"`) }
         if f.kind == FOLD_IMPORTS && options.imports { append_string(b, `,"kind":"imports"`) }

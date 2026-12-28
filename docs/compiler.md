@@ -435,7 +435,8 @@ fold intact.
 The server uses the current buffer, including complete groups before an
 unfinished string. It respects `lineFoldingOnly` and `rangeLimit` and returns
 up to 8,192 folds in source order. In line-only editors, a line such as
-`} else {` stays visible when you fold the first branch.
+`} else {` stays visible when you fold the first branch. Folding and selection
+track up to 512 open delimiters at a time.
 
 ### Expand a selection
 
