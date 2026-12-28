@@ -44,8 +44,12 @@ jihoop doc --ko "증명 전술"
 | [서식 변경 미리 보기](compiler.md#소스-서식-정리) | `jihoop fmt --diff main.jhp` |
 | [선언을 파일에 저장하고 다시 읽기](compiler.md#대화형-입력) | `:save squares.jhp`, `:load squares.jhp` |
 | [편집기에서 언어 서버 실행하기](compiler.md#언어-서버) | `jihoop lsp --stdio` |
+| [검사 결과를 JSON Lines로 읽기](compiler.md#ci에서-검사-결과-읽기) | `jihoop check --diagnostics-json main.jhp` |
 | [math 그룹 결과를 새 파일에 저장하기](testing.md#테스트-결과-저장하기) | `jihoop test --offline --report-json results.json math` |
+| [테스트를 둘로 나눠 첫 번째 목록 보기](testing.md#여러-ci-작업에-테스트-나누기) | `jihoop test --list --shard 1/2` |
+| [작업별 보고서 합치기](testing.md#작업별-보고서-합치기) | `jihoop test --merge-reports part-1.json part-2.json` |
 | [저장한 결과에서 실패한 테스트만 다시 실행하기](testing.md#실패한-테스트-다시-실행하기) | `jihoop test --offline --failed-from results.json` |
+| [직접 및 간접 의존성 살펴보기](packages.md#오프라인에서-의존성-그래프-확인하기) | `jihoop deps --tree` |
 | [로컬 의존성 캐시 확인하기](packages.md#오프라인에서-캐시-확인하기) | `jihoop deps --cache` |
 | [잠금 파일을 바꾸지 않고 의존성 받기](packages.md#ci에서-잠금-파일-확인하기) | `jihoop fetch --locked` |
 | [리눅스에서 디버그 정보를 넣어 빌드하기](compiler.md#리눅스-실행-파일-디버깅) | `jihoop build -g main.jhp -o demo` |

@@ -34,8 +34,12 @@ In the test example, replace `math` with a group from your project.
 | [Preview formatting changes](compiler.md#format-source) | `jihoop fmt --diff main.jhp` |
 | [Save and reload declarations](compiler.md#interactive-prompt) | `:save squares.jhp`, `:load squares.jhp` |
 | [Start the language server from an editor](compiler.md#language-server) | `jihoop lsp --stdio` |
+| [Read diagnostics as JSON Lines](compiler.md#read-check-diagnostics-in-ci) | `jihoop check --diagnostics-json main.jhp` |
 | [Save the math group's results in a new file](testing.md#save-test-results) | `jihoop test --offline --report-json results.json math` |
+| [List the first of two test shards](testing.md#split-tests-across-ci-jobs) | `jihoop test --list --shard 1/2` |
+| [Combine shard reports](testing.md#combine-shard-reports) | `jihoop test --merge-reports part-1.json part-2.json` |
 | [Rerun failures from that report](testing.md#rerun-failed-tests) | `jihoop test --offline --failed-from results.json` |
+| [Show direct and transitive dependencies](packages.md#inspect-the-dependency-graph-offline) | `jihoop deps --tree` |
 | [Check the local dependency cache](packages.md#inspect-the-cache-offline) | `jihoop deps --cache` |
 | [Fetch dependencies without changing the lock file](packages.md#check-a-lock-in-ci) | `jihoop fetch --locked` |
 | [Build with debug information on Linux](compiler.md#debug-a-linux-executable) | `jihoop build -g main.jhp -o demo` |
