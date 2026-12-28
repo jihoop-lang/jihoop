@@ -1,0 +1,184 @@
+import "../../testing/lsp.jhp" as l
+import std.json as json
+import std.task { Context }
+import std.testing { expect, expect_equal }
+import std.text { join }
+
+fn folds(c: *l.Client, id: i64, file: str) {
+    let mem = c.ctx.mem
+    l.request(c, format(mem, id), "textDocument/foldingRange", join(mem,
+            [`{"textDocument":{"uri":`, json.encode_string(mem, file), "}}"], ""))
+}
+
+fn lines(result: *json.Value, index: i64, first: i64, last: i64) -> *json.Value {
+    let f = l.item(result, index)
+    expect_equal(l.integer(f, "startLine"), first)
+    expect_equal(l.integer(f, "endLine"), last)
+    f
+}
+
+fn region(result: *json.Value, index: i64, first: i64, start: i64, last: i64, end: i64) {
+    let f = lines(result, index, first, last)
+    expect_equal(l.integer(f, "startCharacter"), start)
+    expect_equal(l.integer(f, "endCharacter"), end)
+}
+
+fn blocks() -> str {
+    `fn gain(x: i64) -> i64 {
+    if x > 0 {
+        let xs = [
+            10, 20
+        ]
+        xs[0]
+    } else {
+        0
+    }
+}
+println(
+    gain(1)
+)`
+}
+
+// Keep opening and closing delimiters visible and return outer blocks first.
+pub fn test_blocks(ctx: *Context) {
+    let file = l.uri(ctx, "gain.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, blocks())
+    folds(c, 1, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let caps = l.field(l.field(c.replies[0], "result"), "capabilities")
+    expect(json.enabled(caps, "foldingRangeProvider"))
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 5)
+    region(result, 0, 0, 24, 9, 0)
+    region(result, 1, 1, 14, 6, 4)
+    region(result, 2, 2, 18, 4, 8)
+    region(result, 3, 6, 12, 8, 4)
+    region(result, 4, 10, 8, 12, 0)
+}
+
+// Use the compiler's view of nested comments, escaped braces, quotes and raw text.
+pub fn test_literals(ctx: *Context) {
+    let file = l.uri(ctx, "strings.jhp")
+    let source = join(ctx.mem, ["// heading {[", " // second", "/// third ]", "", "// isolated",
+            "fn main() {", "    /* outer }", "       /* inner ] */", "       끝 */",
+            "    println(`hi {", "      ]) )", "    끝`)",
+            `    println(f"{{ ] }} {1 + 2}", '{', "\"}")`, "}"], "\r\n")
+    let c = l.session(ctx)
+    l.open(c, file, source)
+    l.tokens(c, 1, file)
+    folds(c, 2, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 2)
+    expect_equal(l.count(result), 5)
+    region(result, 0, 0, 13, 2, 11)
+    region(result, 1, 5, 11, 13, 0)
+    region(result, 2, 6, 6, 8, 9)
+    region(result, 3, 9, 12, 11, 6)
+    region(result, 4, 9, 13, 11, 5)
+    for i in [0, 2] { expect_equal(l.text(l.item(result, i), "kind"), "comment") }
+    for i in [1, 3, 4] { expect(json.field(l.item(result, i), "kind") == null) }
+}
+
+// Count both edges in the client's encoding, including astral characters and CRLF.
+pub fn test_fold_columns(ctx: *Context) {
+    let file = l.uri(ctx, "위치.jhp")
+    let source: str = "println(\"🌱\", [\r\n    \"끝🌱\"])"
+    for mode in ["utf-8", "utf-16", "utf-32"] {
+        let plant = if mode == "utf-8" { 4 } else if mode == "utf-16" { 2 } else { 1 }
+        let name = if mode == "utf-8" { 3 } else { 1 }
+        let c = l.start(ctx, mode, false)
+        l.open(c, file, source)
+        folds(c, 1, file)
+        l.run(c)
+        l.counts(c, file, [0])
+        let result = l.result(c, 1)
+        expect_equal(l.count(result), 2)
+        region(result, 0, 0, 8, 1, 7 + name + plant)
+        region(result, 1, 0, 13 + plant, 1, 6 + name + plant)
+    }
+}
+
+// Respect the editor's maximum, line-only mode and supported comment kinds.
+pub fn test_line_folds(ctx: *Context) {
+    let file = l.uri(ctx, "simple.jhp")
+    let c = l.client(ctx)
+    l.request(c, "0", "initialize", `{"capabilities":{"textDocument":{"foldingRange":{
+        "lineFoldingOnly":true,"rangeLimit":4,"foldingRangeKind":{"valueSet":["region"]}
+    }}}}`)
+    l.open(c, file, blocks())
+    folds(c, 1, file)
+    l.replace(c, file, 2, "// one\n// two\nprintln([\n 1, 2\n])")
+    folds(c, 2, file)
+    l.exchange(c)
+    l.counts(c, file, [0, 0])
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 4)
+    lines(result, 0, 0, 8)
+    lines(result, 1, 1, 5)
+    lines(result, 2, 2, 3)
+    lines(result, 3, 6, 7)
+    let edited = l.result(c, 2)
+    expect_equal(l.count(edited), 2)
+    let comment = lines(edited, 0, 0, 1)
+    expect(json.field(comment, "kind") == null)
+    lines(edited, 1, 2, 3)
+    for list in [result, edited] {
+        for f in json.children(list) {
+            expect(json.field(f, "startCharacter") == null)
+            expect(json.field(f, "endCharacter") == null)
+        }
+    }
+}
+
+// Retain matched groups before an unfinished literal, then refresh the changed text.
+pub fn test_fold_edits(ctx: *Context) {
+    let file = l.uri(ctx, "draft.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, "fn main() {\n    println(\n}\n/* {\n  }\n")
+    folds(c, 1, file)
+    l.change(c, file, 2, [l.edit(c, l.span(1, 12, 12), ")"), l.edit(c, l.span(4, 3, 3), " */")])
+    folds(c, 2, file)
+    l.replace(c, file, 3, "")
+    folds(c, 3, file)
+    l.close(c, file)
+    folds(c, 4, file)
+    l.request(c, "5", "textDocument/foldingRange", "{}")
+    l.run(c)
+    l.counts(c, file, [1, 0, 0, 0])
+    expect_equal(l.count(l.result(c, 1)), 1)
+    region(l.result(c, 1), 0, 0, 11, 2, 0)
+    expect_equal(l.count(l.result(c, 2)), 2)
+    region(l.result(c, 2), 1, 3, 2, 4, 4)
+    expect_equal(l.count(l.result(c, 3)), 0)
+    expect_equal(l.result(c, 4).kind, json.NIL)
+    expect_equal(l.error(c, 5), -32602)
+}
+
+// Group adjacent imports independently of multiline lists and trailing comments.
+pub fn test_imports(ctx: *Context) {
+    let file = l.uri(ctx, "imports.jhp")
+    let c = l.session(ctx)
+    l.open(c, file, `import std.io { print }
+pub import std.text as text
+import std.option {
+    Some,
+    None
+}
+import std.vec as vec
+import std.arena { arena } // for temporary data
+// Only one comment
+println(text.trim("  ✓ "))`)
+    folds(c, 1, file)
+    l.run(c)
+    l.counts(c, file, [0])
+    let result = l.result(c, 1)
+    expect_equal(l.count(result), 3)
+    region(result, 0, 0, 23, 1, 27)
+    region(result, 1, 2, 19, 5, 0)
+    region(result, 2, 6, 21, 7, 48)
+    for i in [0, 2] { expect_equal(l.text(l.item(result, i), "kind"), "imports") }
+    expect(json.field(l.item(result, 1), "kind") == null)
+}

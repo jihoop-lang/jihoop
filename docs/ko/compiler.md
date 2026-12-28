@@ -361,6 +361,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 | [선언 찾기](#타입-정의로-이동) | `textDocument/definition` |
 | [값의 타입 정의 열기](#타입-정의로-이동) | `textDocument/typeDefinition` |
 | [호출 관계 따라가기](#호출-계층-구조) | `textDocument/prepareCallHierarchy` |
+| [코드와 주석 접기](#코드-접기) | `textDocument/foldingRange` |
 | [이름의 역할에 따라 색 입히기](#의미-기반-구문-강조) | `textDocument/semanticTokens/full` |
 | [오류 수정과 모듈 가져오기](#빠른-수정) | `textDocument/codeAction` |
 | [현재 인수 확인](#호출-도움말) | `textDocument/signatureHelp` |
@@ -417,6 +418,19 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 클라이언트는 선언이나 호출 위치에서 `textDocument/prepareCallHierarchy`를
 요청한 뒤 반환된 항목을 `callHierarchy/incomingCalls`나
 `callHierarchy/outgoingCalls`에 전달합니다.
+
+### 코드 접기
+
+[Reader 예제](../../examples/modules/reader.jhp)에서 함수를 접으면 본문을
+건너뛰고 시그니처만 볼 수 있습니다. 여러 줄에 걸친 호출, 배열, 백틱 문자열,
+블록 주석도 접을 수 있습니다. 한 줄씩 연이어 쓴 `//` 주석이나 가져오기
+선언은 한 묶음으로 접습니다. 주석과 문자열 안의 중괄호는 접는 범위에
+영향을 주지 않습니다.
+
+서버는 저장 전의 내용으로 범위를 계산합니다. 문자열을 쓰는 도중에도 그 앞에서
+괄호를 닫은 부분은 접을 수 있습니다. 편집기의 `lineFoldingOnly`와 `rangeLimit`
+설정에 맞춰 소스에 나오는 순서대로 최대 8,192개 범위를 반환합니다. 줄 단위로
+접는 편집기에서 첫 번째 분기를 접어도 `} else {` 줄은 그대로 보입니다.
 
 ### 의미 기반 구문 강조
 

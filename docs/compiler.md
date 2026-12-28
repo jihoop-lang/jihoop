@@ -365,6 +365,7 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | [Find a declaration](#go-to-type-definition) | `textDocument/definition` |
 | [Open the type of a value](#go-to-type-definition) | `textDocument/typeDefinition` |
 | [Explore callers and callees](#call-hierarchy) | `textDocument/prepareCallHierarchy` |
+| [Fold code and comments](#fold-code) | `textDocument/foldingRange` |
 | [Color names by role](#semantic-highlighting) | `textDocument/semanticTokens/full` |
 | [Fix an error or add an import](#quick-fixes) | `textDocument/codeAction` |
 | [Check the current argument](#signature-help) | `textDocument/signatureHelp` |
@@ -421,6 +422,19 @@ as a value and calling through a runtime function pointer add no entries.
 Clients send `textDocument/prepareCallHierarchy` on a declaration or call,
 then pass the returned item to `callHierarchy/incomingCalls` or
 `callHierarchy/outgoingCalls`.
+
+### Fold code
+
+Open [the reader example](../examples/modules/reader.jhp) and fold a function
+to see its signature and skip the body. You can also fold multiline calls,
+arrays, raw strings, block comments and runs of consecutive `//` lines or
+single-line imports. Braces in comments and literal text leave the enclosing
+fold intact.
+
+The server uses the current buffer, including complete groups before an
+unfinished string. It respects `lineFoldingOnly` and `rangeLimit` and returns
+up to 8,192 folds in source order. In line-only editors, a line such as
+`} else {` stays visible when you fold the first branch.
 
 ### Semantic highlighting
 
