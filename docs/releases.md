@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.22.1
+
+Use this patch for the 0.22 release. Two outdated test expectations blocked
+the 0.22.0 release before packaging. The language and library APIs are
+unchanged from 0.22.0.
+
+The tree proofs now check the exact short-circuit code that returns false
+for a null link. The text tests check that the compiler rejects
+`zeroed(str)[0]` and that indexing an empty view selected at runtime traps.
+
 ## 0.22.0
 
 ### Upgrade code that manages memory
