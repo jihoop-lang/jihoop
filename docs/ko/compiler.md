@@ -362,6 +362,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 | [값의 타입 정의 열기](#타입-정의로-이동) | `textDocument/typeDefinition` |
 | [호출 관계 따라가기](#호출-계층-구조) | `textDocument/prepareCallHierarchy` |
 | [코드와 주석 접기](#코드-접기) | `textDocument/foldingRange` |
+| [선택 영역 확장](#선택-영역-확장) | `textDocument/selectionRange` |
 | [이름의 역할에 따라 색 입히기](#의미-기반-구문-강조) | `textDocument/semanticTokens/full` |
 | [오류 수정과 모듈 가져오기](#빠른-수정) | `textDocument/codeAction` |
 | [현재 인수 확인](#호출-도움말) | `textDocument/signatureHelp` |
@@ -431,6 +432,19 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 괄호를 닫은 부분은 접을 수 있습니다. 편집기의 `lineFoldingOnly`와 `rangeLimit`
 설정에 맞춰 소스에 나오는 순서대로 최대 8,192개 범위를 반환합니다. 줄 단위로
 접는 편집기에서 첫 번째 분기를 접어도 `} else {` 줄은 그대로 보입니다.
+
+### 선택 영역 확장
+
+[Reader 예제](../../examples/modules/reader.jhp)의
+`io.print_int(Counting.sum(&a))`에서 `a`에 커서를 놓고 **선택 영역 확장
+(Expand Selection)**을 여러 번 실행해 보세요. `a`, `&a`, `(&a)`,
+`Counting.sum(&a)` 순서로 선택한 뒤 바깥 코드까지 넓힐 수 있습니다.
+인수, 첨자, 블록이나 검사를 마친 선언도 선택할 수 있습니다.
+문자열 보간에서는 중괄호 안의 식을 따라 선택 영역을 넓힙니다.
+
+`textDocument/selectionRange`는 저장 전의 문서에서 최대 1,024개 위치를
+받습니다. 서버는 요청한 순서대로 각 커서의 선택 범위를 반환합니다.
+커서마다 문서 전체까지 최대 48단계로 확장할 수 있습니다.
 
 ### 의미 기반 구문 강조
 

@@ -26,6 +26,7 @@ struct Fold {
 
 struct Structure {
     text: *wire.Text, folds: *vec.Vec(Fold), lines: bool
+    carets: []*Caret
 }
 
 fn just_closers(data: *u8, start: i64, end: i64) -> bool {
@@ -38,7 +39,8 @@ fn just_closers(data: *u8, start: i64, end: i64) -> bool {
     true
 }
 
-fn fold(s: *Structure, start: i64, end: i64, edge: i64, kind: i64) {
+fn region(s: *Structure, start: i64, end: i64, edge: i64, kind: i64) {
+    if s.folds == null { select_region(s, start, end, edge); return }
     if s.folds.len >= MAX_FOLDS || end <= start + edge * 2 { return }
     let t = s.text
     let first = wire.line_at(t, start)
@@ -62,7 +64,7 @@ fn add_line(s: *Structure, run: *LineRun, start: i64, kind: i64) {
     let line = wire.line_at(t, start)
     if before_space(t.data, start) > t.lines[line] { return }
     if kind != run.kind || line != run.line + 1 {
-        if run.end != 0 { fold(s, run.start, run.end, 0, run.kind) }
+        if run.end != 0 { region(s, run.start, run.end, 0, run.kind) }
         run.start = start
         run.kind = kind
     }
@@ -88,7 +90,7 @@ fn import_line(t: *wire.Text, at: i64, size: i64, depth: i64) -> ImportLine {
     line
 }
 
-struct Delimiter { start: i64, close: u8 }
+struct Delimiter { start: i64, part: i64, close: u8 }
 
 fn read_structure(s: *Structure, d: *Document) {
     let t = s.text
@@ -113,12 +115,15 @@ fn read_structure(s: *Structure, d: *Document) {
             if pending.end != 0 && end > pending.end && wire.line_at(t, end - 1) != wire.line_at(t, at) {
                 pending.end = 0
             }
-            if token.tag == facts.LEX_COMMENT && ch == '/' {
-                if t.data[at + 1] == '*' { fold(s, at, end, 2, FOLD_COMMENT) }
-                else { add_line(s, &run, at, FOLD_COMMENT) }
-            } else if token.tag == facts.LEX_STRING && ch == 96 { fold(s, at, end, 1, 0) }
-            else if token.tag == facts.LEX_KEYWORD && ch == 'i' && pending.end == 0 {
-                pending = import_line(t, at, token.site.size, depth)
+            if token.tag == facts.LEX_COMMENT && ch == '/' && t.data[at + 1] == '*' {
+                region(s, at, end, 2, FOLD_COMMENT)
+            } else if token.tag == facts.LEX_STRING && ch == 96 { region(s, at, end, 1, 0) }
+            else {
+                if s.folds == null { select_token(s, at, end, token.tag) }
+                if token.tag == facts.LEX_COMMENT && ch == '/' { add_line(s, &run, at, FOLD_COMMENT) }
+                else if token.tag == facts.LEX_KEYWORD && ch == 'i' && pending.end == 0 {
+                    pending = import_line(t, at, token.site.size, depth)
+                }
             }
             at = end
             more = facts.next(&r, &token)
@@ -127,7 +132,7 @@ fn read_structure(s: *Structure, d: *Document) {
         if ch == '(' || ch == '[' || ch == '{' {
             if depth < MAX_DELIMITERS {
                 let close: u8 = if ch == '(' { ')' } else if ch == '[' { ']' } else { '}' }
-                stack[depth] = Delimiter { start: at, close: close }
+                stack[depth] = Delimiter { start: at, part: at + 1, close: close }
                 pending_closes[close as i64] += 1
             }
             depth += 1
@@ -142,17 +147,24 @@ fn read_structure(s: *Structure, d: *Document) {
                     pending_closes[close as i64] -= 1
                     if close == ch { break }
                 }
-                fold(s, stack[depth].start, at + 1, 1, 0)
+                let group = stack[depth]
+                if s.folds == null && group.part > group.start + 1 { select_trimmed(s, group.part, at) }
+                region(s, group.start, at + 1, 1, 0)
+            }
+        } else if ch == ',' {
+            if s.folds == null && depth > 0 && depth <= MAX_DELIMITERS && stack[depth - 1].close != '}' {
+                select_trimmed(s, stack[depth - 1].part, at)
+                stack[depth - 1].part = at + 1
             }
         } else if ch == ';' { pending.end = 0 }
-        else if !ascii_space(ch) && ch != ',' && ch != ':' && ch != '.' {
+        else if !ascii_space(ch) && ch != ':' && ch != '.' {
             // A lexer error leaves the beginning of the bad literal or
             // comment here. Nothing beyond it is known to be code.
             break
         }
         at += 1
     }
-    if run.end != 0 { fold(s, run.start, run.end, 0, run.kind) }
+    if run.end != 0 { region(s, run.start, run.end, 0, run.kind) }
 }
 
 fn earlier_fold(left: Fold, right: Fold) -> bool {
@@ -164,7 +176,10 @@ fn folding_ranges(w: *Server, b: *Buffer, d: *Document) -> i64 {
     if options.limit == 0 { append_string(b, "[]"); return 0 }
     if !load_lexemes(w, d) { return -32803 }
     let folds = vec.new(Fold, b.arena)
-    var source = Structure { text: &d.text, folds: folds, lines: options.lines }
+    var source = zeroed(Structure)
+    source.text = &d.text
+    source.folds = folds
+    source.lines = options.lines
     read_structure(&source, d)
     sort.by(vec.view(folds), earlier_fold)
     push(b, 91)

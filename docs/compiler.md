@@ -366,6 +366,7 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | [Open the type of a value](#go-to-type-definition) | `textDocument/typeDefinition` |
 | [Explore callers and callees](#call-hierarchy) | `textDocument/prepareCallHierarchy` |
 | [Fold code and comments](#fold-code) | `textDocument/foldingRange` |
+| [Expand a selection](#expand-a-selection) | `textDocument/selectionRange` |
 | [Color names by role](#semantic-highlighting) | `textDocument/semanticTokens/full` |
 | [Fix an error or add an import](#quick-fixes) | `textDocument/codeAction` |
 | [Check the current argument](#signature-help) | `textDocument/signatureHelp` |
@@ -435,6 +436,19 @@ The server uses the current buffer, including complete groups before an
 unfinished string. It respects `lineFoldingOnly` and `rangeLimit` and returns
 up to 8,192 folds in source order. In line-only editors, a line such as
 `} else {` stays visible when you fold the first branch.
+
+### Expand a selection
+
+In [the reader example](../examples/modules/reader.jhp), place the cursor on
+`a` in `io.print_int(Counting.sum(&a))`. Use **Expand Selection** repeatedly
+to select `a`, `&a`, `(&a)`, `Counting.sum(&a)` and then the surrounding
+code. The editor can also select an argument, a subscript, a block or a
+checked declaration. Inside a formatted string it follows the expression
+between braces.
+
+`textDocument/selectionRange` accepts up to 1,024 positions in the current
+buffer. The server returns a separate chain in request order for each
+cursor, with up to 48 nested ranges ending at the whole document.
 
 ### Semantic highlighting
 

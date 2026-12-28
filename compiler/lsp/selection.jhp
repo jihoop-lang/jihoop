@@ -1,0 +1,217 @@
+// Retain ranges only for the requested positions. A single walk serves
+// all the cursors, including repeated positions and unsorted requests.
+// Leave room in the JSON nesting limit for the response and each range.
+const MAX_CARETS = 1024
+const MAX_EXPANSIONS = 48
+
+struct Boundary { at: i64, line: i64, column: i64 }
+struct Expansion { start: Boundary, end: Boundary }
+struct Caret {
+    at: i64, line: i64, column: i64, count: i64
+    ranges: [MAX_EXPANSIONS]Expansion
+}
+
+fn earlier_caret(left: *Caret, right: *Caret) -> bool {
+    left.line < right.line || (left.line == right.line && left.column < right.column)
+}
+
+fn narrower(left: Expansion, right: Expansion) -> bool {
+    let a = left.end.at - left.start.at
+    let b = right.end.at - right.start.at
+    a < b || (a == b && left.start.at > right.start.at)
+}
+
+fn earlier_boundary(left: *Boundary, right: *Boundary) -> bool { left.at < right.at }
+
+fn offer_range(s: *Structure, start: i64, end: i64) {
+    let points = s.carets
+    if start >= end || start > points[points.len - 1].at || end < points[0].at { return }
+    var lo = 0
+    var hi = points.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if points[mid].at < start { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < points.len && points[lo].at <= end {
+        let c = points[lo]
+        lo += 1
+        // At an adjacent token, prefer its first byte to the end of the
+        // preceding token. Still allow a caret just before a delimiter.
+        if c.at == end && end < s.text.size {
+            let ch = s.text.data[end]
+            if !ascii_space(ch) && ch != ',' && ch != ';' && ch != ':' && ch != '.' &&
+                ch != '(' && ch != '[' && ch != '{' && ch != ')' && ch != ']' && ch != '}' { continue }
+        }
+        if c.count >= MAX_EXPANSIONS - 1 { continue }
+        if c.count > 0 && c.ranges[c.count - 1].start.at == start && c.ranges[c.count - 1].end.at == end { continue }
+        c.ranges[c.count].start.at = start
+        c.ranges[c.count].end.at = end
+        c.count += 1
+    }
+}
+
+fn select_trimmed(s: *Structure, start: i64, end: i64) {
+    let data = s.text.data
+    var a = start
+    var b = end
+    while a < b && ascii_space(data[a]) { a += 1 }
+    while b > a && ascii_space(data[b - 1]) { b -= 1 }
+    offer_range(s, a, b)
+}
+
+fn select_token(s: *Structure, start: i64, end: i64, tag: i64) {
+    let data = s.text.data
+    var stop = end
+    if tag == facts.LEX_COMMENT && data[end - 1] == 13 { stop -= 1 }
+    if tag == facts.LEX_STRING && end - start > 1 && (data[start] == 34 || data[start] == 39) &&
+        data[start] == data[end - 1] { offer_range(s, start + 1, end - 1) }
+    offer_range(s, start, stop)
+}
+
+fn select_region(s: *Structure, start: i64, end: i64, edge: i64) {
+    let data = s.text.data
+    if edge > 0 {
+        if data[start] == 96 { offer_range(s, start + 1, end - 1) }
+        else { select_trimmed(s, start + edge, end - edge) }
+    }
+    offer_range(s, start, end)
+    // Extend a call or subscript through the name, including a qualifier.
+    if edge != 1 || (data[start] != '(' && data[start] != '[') { return }
+    var name = word_start(data, start)
+    if name == start || ascii_digit(data[name]) { return }
+    while name > 1 && data[name - 1] == '.' && name_byte(data[name - 2]) {
+        name = word_start(data, name - 1)
+    }
+    offer_range(s, name, end)
+}
+
+// Use the checked end of a declaration, including expression bodies. The
+// symbol starts at its name, so include the keyword and public modifiers.
+fn select_declarations(s: *Structure, f: *File) {
+    if f == null { return }
+    let data = s.text.data
+    var item = f.first
+    while item != null {
+        let r = &item.record
+        item = item.next
+        if r.scope != 0 || r.finish <= r.site.start + r.site.size || r.finish > s.text.size { continue }
+        let keyword = before_space(data, r.site.start)
+        var start = word_start(data, keyword)
+        if start == keyword { start = r.site.start }
+        while start > 0 {
+            let end = before_space(data, start)
+            let prev = word_start(data, end)
+            if (end - prev == 3 && equal_bytes(data + prev, "pub", 3)) ||
+                (end - prev == 8 && equal_bytes(data + prev, "verified", 8)) { start = prev }
+            else { break }
+        }
+        offer_range(s, start, r.finish)
+    }
+}
+
+// A line can start inside one expression and end inside another. Keep
+// only strict parents of the innermost selection, ending at the document.
+fn nesting(c: *Caret, size: i64, edges: *vec.Vec(*Boundary)) {
+    let ranges = slice_from(&c.ranges[0], c.count)
+    sort.by(ranges, narrower)
+    var n = 0
+    var i = 0
+    while i < c.count {
+        let candidate = c.ranges[i]
+        i += 1
+        if candidate.start.at == 0 && candidate.end.at == size { continue }
+        if n != 0 {
+            let inner = &c.ranges[n - 1]
+            if inner.start.at < candidate.start.at || inner.end.at > candidate.end.at ||
+                (inner.start.at == candidate.start.at && inner.end.at == candidate.end.at) { continue }
+        }
+        c.ranges[n] = candidate
+        n += 1
+    }
+    c.ranges[n].start.at = 0
+    c.ranges[n].end.at = size
+    c.count = n + 1
+    i = 0
+    while i < c.count {
+        vec.push(edges, &c.ranges[i].start)
+        vec.push(edges, &c.ranges[i].end)
+        i += 1
+    }
+}
+
+fn write_selection(b: *Buffer, c: *Caret) {
+    var i = 0
+    while i < c.count {
+        let step = &c.ranges[i]
+        if i != 0 { append_string(b, `,"parent":`) }
+        append_string(b, `{"range":{"start":`)
+        wire.write_position(b, step.start.line, step.start.column)
+        append_string(b, `,"end":`)
+        wire.write_position(b, step.end.line, step.end.column)
+        push(b, 125)
+        i += 1
+    }
+    while i > 0 { push(b, 125); i -= 1 }
+}
+
+fn selection_ranges(w: *Server, b: *Buffer, d: *Document, params: *json.Value) -> i64 {
+    let positions = json.field(params, "positions")
+    if positions == null || positions.kind != json.ARRAY { return -32602 }
+    if positions.first == null { append_string(b, "[]"); return 0 }
+    let order = vec.new(*Caret, b.arena)
+    var pos = positions.first
+    while pos != null {
+        if order.len == MAX_CARETS { return -32803 }
+        let c = alloc_one(Caret, b.arena)
+        c.line = json.integer(json.field(pos, "line"))
+        c.column = json.integer(json.field(pos, "character"))
+        vec.push(order, c)
+        pos = pos.next
+    }
+    let sorted = vec.new(*Caret, b.arena)
+    vec.append(sorted, vec.view(order))
+    sort.by(vec.view(sorted), earlier_caret)
+    let t = &d.text
+    var s = zeroed(Structure)
+    s.text = t
+    s.carets = vec.view(sorted)
+    var cursor = zeroed(wire.PositionCursor)
+    var i = 0
+    while i < sorted.len {
+        let c = sorted.data[i]
+        c.at = wire.next_offset(t, c.line, c.column, w.encoding, &cursor)
+        if c.at < 0 { return -32602 }
+        i += 1
+    }
+    if !load_lexemes(w, d) { return -32803 }
+    read_structure(&s, d)
+    select_declarations(&s, d.graph.root)
+    let edges = vec.new(*Boundary, b.arena)
+    i = 0
+    while i < sorted.len {
+        let c = sorted.data[i]
+        if i == 0 || c.line != sorted.data[i - 1].line { select_trimmed(&s, t.lines[c.line], wire.line_end(t, c.line)) }
+        nesting(c, t.size, edges)
+        i += 1
+    }
+    // Decode a long line just once, even when many ranges share the same
+    // endpoints or the client asks about cursors in reverse order.
+    sort.by(vec.view(edges), earlier_boundary)
+    cursor = zeroed(wire.PositionCursor)
+    i = 0
+    while i < edges.len {
+        let edge = edges.data[i]
+        edge.line = wire.line_at(t, edge.at)
+        edge.column = wire.next_column(t, edge.line, edge.at, w.encoding, &cursor)
+        i += 1
+    }
+    push(b, 91)
+    i = 0
+    while i < order.len {
+        if i != 0 { push(b, 44) }
+        write_selection(b, order.data[i])
+        i += 1
+    }
+    push(b, 93)
+    0
+}
