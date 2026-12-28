@@ -1,5 +1,39 @@
 # Release notes
 
+## 0.21.0
+
+### Debug a program and follow its calls
+
+Build with `jihoop build -g examples/tree.jhp -o out/tree` to step through
+source lines on Linux. At the default optimization level, a debugger can
+also inspect parameters and local variables. For a WASI module, use
+`-g --target wasm32` to map instructions back to Jihoop and C source lines.
+See the [compiler guide](compiler.md) for worked examples.
+
+The language server now supports type definitions, call hierarchies,
+inlay hints and semantic highlighting. Editors can request references
+in batches and use UTF-8, UTF-16 or UTF-32 positions.
+
+### Inspect a change and rerun failures
+
+- Preview edits with `jihoop fmt --diff main.jhp`.
+- Save [test results and timings](testing.md) with
+  `jihoop test --report-json results.json`. After fixing a failure, run
+  `jihoop test --failed-from results.json` to retry the failed cases.
+- Use [`jihoop fetch --locked`](packages.md) to check and fetch the
+  recorded dependencies without changing the lock file. Inspect local
+  checkouts with `jihoop deps --cache`.
+
+### Read data and write generic functions
+
+Use `std.csv` to read quoted fields and `std.input.parse_f64` to read
+decimal measurements. JSON errors include the byte offset, line and
+column. Try the [decimal and CSV examples](api.md) in the playground.
+
+The compiler uses more type information from later pipeline stages,
+callbacks and the destination of an expression. Optimized builds also
+improve copies and fills on x86-64, AArch64 and WebAssembly.
+
 ## 0.20.1
 
 This release removes `jihoop migrate` and `jihoop init --migrate`.
