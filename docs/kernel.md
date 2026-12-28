@@ -185,6 +185,28 @@ Run `jihoop check --cubical-stats examples/verified.jhp` to see both
 checks in the [traffic light and Boolean example](../examples/verified.jhp).
 Builds also check unused implementations before optimization.
 
+The [verified option example](../examples/verified_option.jhp) uses
+`Option(Flags)` and `Result(Flags, Fault)`. First it proves the identity and
+composition laws for `map_option` with arbitrary functions on `Flags`.
+Then `map_flags` implements one instance using the verified function
+`swap_flags`. Its certificate compares the body with the specification
+on all five inputs. The executable also compares a call with
+`std.option.map(x, swap_flags)`. The certificate covers `map_flags` and
+its verified callee. The generic library function runs in ordinary code.
+
+```sh
+out/jihoop run examples/verified_option.jhp
+out/jihoop check --trust-summary --cubical-proof out/option.jcube examples/verified_option.jhp
+out/jihoop check --cubical-goals out/option.jgoals examples/verified_option.jhp
+out/jihoop build jproof
+out/jproof out/option.jcube out/option.jgoals
+```
+
+The first three theorems use only kernel rules. The last three depend on
+`finite`. The standalone checker replays the six proofs against the
+expected goals. It receives the finite models in the proofs. It never
+executes the original functions.
+
 ## State and reuse a contract
 
 Instead of naming a separate definition, write one optional `requires`
@@ -215,9 +237,12 @@ applied to the same inputs. With no arguments use `certificate(f)` directly.
 
 The [signal example](../examples/contracts.jhp) shows how a verified
 caller uses a branch to establish a callee's precondition. The compiler
-checks each direct Core call reached on an admitted caller input. Ordinary
-callers have no such check. The model still evaluates every input, including
-excluded ones. An empty precondition or a cycle fails verification.
+checks each direct Core call reached on an admitted caller input. For
+ordinary callers it uses the argument values and enclosing branches to
+prove the precondition. For example, a check of `p.left` before passing
+the record `p` can establish a Boolean guard on that field. A write to the
+record can invalidate the check. The model still evaluates every input,
+including excluded ones. An empty precondition or a cycle fails verification.
 
 ## Signed integer contracts as theorems
 
@@ -488,9 +513,11 @@ contracts. The cubical kernel checks the path and the use of the contracts.
 
 Run `jihoop check examples/verified_quantifiers.jhp` to check the
 [bit flip theorem](../examples/verified_quantifiers.jhp). For a verified
-`f` of type `i64 -> i64`, choose `T` as `Bool` or a payload-free finite sum
-with 1 to 32 tags. Constructors represent integers in declaration order
-starting at zero. The compiler checks the original symbolic contract first.
+`f` of type `i64 -> i64`, choose a finite `T` with 1 to 32 values.
+The values represent consecutive integers starting at zero. Constructors
+follow declaration order. In a product, the first field varies fastest.
+For example, `Option(Bool)` represents 0, 1 and 2 by `None`, `Some(false)`
+and `Some(true)`. The compiler checks the original symbolic contract first.
 Every tag must satisfy the precondition and its Core result must be a tag
 of the same type. Direct calls to other verified scalar integer functions
 can use intermediate values outside that range. Each call shares the
@@ -520,10 +547,11 @@ still runs even when the theorem mentions just one tag.
 The following limits apply to verification by finite enumeration.
 The [symbolic verifiers](symbolic.md) have separate limits.
 
-- Use up to 64 concrete parameters over booleans and payload-free sums
-  with up to 128 constructors. The input product must contain 1 to 65,536
+- Use up to 64 concrete parameters over booleans,
+  [finite records and sums](#use-finite-records-and-variants).
+  The input product must contain 1 to 65,536
   tuples. A function with no parameters has one tuple.
-- Core may use constants, slot copies, equality, inequality, labels,
+- Core may use constants, slot copies, fixed local field access, equality, inequality, labels,
   branches, returns and direct calls to verified functions. Unverified
   calls and pointer operations fail even in dead branches. All inputs
   share one million Core evaluation units per function. Kernel work and

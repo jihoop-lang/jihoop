@@ -278,10 +278,11 @@ the type of the next argument.
 
 ## Case analysis and induction
 
-On `Bool` and payload-free sums, `cases x` runs the rest of the current
-block separately for each constructor. Use `{ cases x; refl }` to keep
-the split inside one subgoal. For different proofs in each branch,
-write the patterns explicitly. This also supports the `return` clauses
+On `Bool`, [finite records and sums](kernel.md#use-finite-records-and-variants),
+`cases x` runs the rest of the current block separately for each value.
+Use `{ cases x; refl }` to keep the split inside one subgoal. For a sum,
+explicit patterns like `Some(p) => { decide }` bind each payload and
+let you give a different proof for each constructor. This also supports the `return` clauses
 and induction hypotheses of [higher inductive matches](hit.md).
 
 ```jihoop check

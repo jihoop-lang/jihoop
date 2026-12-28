@@ -8,6 +8,7 @@ struct GuardFlow {
     addressable: *bool
     addressed: bool
     memory: bool
+    packed: bool
     orders: *GuardEvidence
     loads: *GuardEvidence
 }
@@ -36,6 +37,65 @@ fn forget_observations(g: *GuardFlow, p: *IntPath) {
 fn guard_value(e: *Execution, p: *IntPath, slot: i64) -> *Linear {
     if p.frame[slot] == null { fresh_integer(e, p, slot) }
     p.frame[slot]
+}
+
+// An ordinary caller can branch on a field and pass the whole record
+// later. Retain the observation on that path, keyed by the immutable
+// value of the containing word. Copies share it, writes replace it.
+struct GuardByte {
+    word: *Linear
+    offset: i64
+    value: *Linear
+    next: *GuardByte
+}
+
+fn observed_byte(first: *GuardByte, word: *Linear, offset: i64) -> *Linear {
+    var item = first
+    while item != null {
+        if item.word == word && item.offset == offset { return item.value }
+        item = item.next
+    }
+    null
+}
+
+fn packed_transfer(i: *Ins) -> bool {
+    (i.kind == OP_INSERT || i.kind == OP_EXTRACT) && i.dynamic == null &&
+        i.y > 0 && i.y < 8 && i.x % 8 + i.y <= 8
+}
+
+fn guard_packed(g: *GuardFlow, p: *IntPath, i: *Ins) {
+    let e = g.exec
+    let v = e.prover
+    let index = i.x / 8
+    let insert = i.kind == OP_INSERT
+    let out = if insert { index } else { i.dst }
+    if !g.needed[out] { p.frame[out] = null; return }
+    let field = i.x % 8
+    let shift = 8 * field
+    let mask = (1 << (8 * i.y)) - 1
+    var word = p.frame[index]
+    if !insert && i.y == 1 { word = guard_value(e, p, index) }
+    let source = p.frame[i.dst]
+    p.frame[out] = null
+    if word == null || word.location != null { return }
+    if linear_constant(v, word) {
+        let value = word_operand(v, word)
+        if !insert {
+            p.frame[out] = linear_number(v, (value >> shift) & mask)
+        } else if source != null && source.location == null && linear_constant(v, source) {
+            let bits = word_operand(v, source) & mask
+            p.frame[out] = linear_number(v, (value & ~(mask << shift)) | (bits << shift))
+        }
+    } else if !insert && i.y == 1 {
+        let seen = observed_byte(p.guard_bytes, word, field)
+        if seen != null { p.frame[out] = seen; return }
+        let item = alloc_one(GuardByte, v.mem)
+        item.word = word
+        item.offset = field
+        item.value = guard_value(e, p, out)
+        item.next = p.guard_bytes
+        p.guard_bytes = item
+    }
 }
 
 fn guard_writes(i: *Ins, first: *i64) -> i64 {
@@ -98,6 +158,13 @@ fn guard_inputs(g: *GuardFlow) -> *Ins {
     let a = e.prover.mem
     var scan = e.body.first
     while scan != null {
+        if scan.kind == OP_CALL && guarded_call(scan.func) && scan.func.contract_item.contract.guard != null {
+            var field = scan.func.args
+            while field != null {
+                if field.ty.finite != null { g.packed = true; break }
+                field = field.next
+            }
+        }
         if scan.kind == OP_CALL && symbolic_function(scan.func) && guarded_call(scan.func) &&
             scan.func.contract_item.contract.integer.resources != null { g.memory = true }
         if scan.kind == OP_LOAD && scan.memory == e.prover.q.compiler.int_ty && scan.y == 8 {
@@ -203,6 +270,9 @@ fn guard_dependencies(g: *GuardFlow, instructions: **Ins, start: *Ins) -> *Ins {
                 if use[i.dst + j] { use[i.x + j] = true }
                 j += 1
             }
+        } else if g.packed && packed_transfer(i) {
+            if op == OP_INSERT && use[i.x / 8] { use[i.dst] = true }
+            if op == OP_EXTRACT && use[i.dst] { use[i.x / 8] = true }
         } else if (alu(op) || unsigned_op(op)) && use[i.dst] {
             use[i.x] = true
             use[i.y] = true
@@ -494,7 +564,7 @@ fn guard_call(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
         }
         if checked {
             if law != null && law.resources != null { guard_resource(g, p, i, p.frame + i.x, law) }
-            else { check_guard_words(v, i, p.frame + i.x, p.facts) }
+            else { check_guard_words(v, i, p.frame + i.x, p.facts, p.guard_bytes) }
         }
     }
     if i.bounds != null { guard_bounds(e, p, i) }
@@ -575,6 +645,8 @@ fn guard_path(g: *GuardFlow, p: *IntPath) {
                 if g.needed[i.dst + j] { frame[i.dst + j] = guard_value(e, p, i.x + j) }
                 j += 1
             }
+        } else if g.packed && packed_transfer(i) {
+            guard_packed(g, p, i)
         } else if op == OP_INDEX || op == OP_END {
             let end = guard_value(e, p, i.y)
             let zero = linear_number(v, 0)
