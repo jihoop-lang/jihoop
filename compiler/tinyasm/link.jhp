@@ -98,6 +98,7 @@ fn link_select(l: *Linker) {
 
 fn link_layout(l: *Linker, c: *Compiler) {
     let page = elf_page(l.target)
+    var align = elf_alignment(l.target)
     var file = l.files
     while file != null {
         var i = 1
@@ -110,9 +111,16 @@ fn link_layout(l: *Linker, c: *Compiler) {
             }
             if (s.flags & 0xc00) != 0 { link_error(file.path, "TLS and compressed sections are unsupported") }
             if (s.flags & 5) == 5 { link_error(file.path, "writable executable section") }
-            if (s.flags & 4) != 0 { s.segment = l.text }
-            else if (s.flags & 1) != 0 { s.segment = l.data }
-            else { s.segment = l.rodata }
+            if (s.flags & 4) != 0 {
+                s.segment = l.text
+                if s.alignment > align.text { align.text = s.alignment }
+            } else if (s.flags & 1) != 0 {
+                s.segment = l.data
+                if s.alignment > align.data { align.data = s.alignment }
+            } else {
+                s.segment = l.rodata
+                if s.alignment > align.literals { align.literals = s.alignment }
+            }
             s.offset = link_place(file.path, s.segment, s.size, s.alignment, page)
             if s.kind != 8 { copy_bytes(s.segment.data + s.offset, s.bytes, s.size) }
         }
@@ -120,6 +128,7 @@ fn link_layout(l: *Linker, c: *Compiler) {
         while i < file.symbol_count {
             let s = file.symbols + i
             if s.index == LINK_COMMON && s.global != null && s.global.definition == s {
+                if s.value > align.data { align.data = s.value }
                 s.value = link_place(file.path, l.data, s.size, s.value, page)
             }
             // The first object's code already has compiler ranges. Keep
@@ -135,20 +144,21 @@ fn link_layout(l: *Linker, c: *Compiler) {
         }
         file = file.next
     }
-    // Match the page boundaries used by finish_image. Even an empty read-only
-    // section needs a nonempty segment, and the executable always starts last.
+    // Each segment needs at least one byte. Use the writer's exact layout
+    // for relocations, including stronger alignments from external objects.
     if l.data.len == 0 { push(l.data, 0) }
     if l.rodata.len == 0 { push(l.rodata, 0) }
     c.static_data = l.data
-    let ro = literal_offset(c)
-    let text = align_up(ro + l.rodata.len, page)
+    l.layout = elf_layout(c, align)
+    let ro = l.layout.literals
+    let text = elf_text(&l.layout, ro.offset + l.rodata.len)
     file = l.files
     while file != null {
         var i = 1
         while i < file.count {
             let s = file.sections + i
-            let start = if s.segment == l.text { text } else if s.segment == l.data { page } else { ro }
-            s.address = ELF_BASE + start + s.offset
+            let start = if s.segment == l.text { text } else if s.segment == l.data { l.layout.data } else { ro }
+            s.address = start.address + s.offset
             i += 1
         }
         file = file.next
@@ -168,7 +178,7 @@ fn link_value(l: *Linker, sym: *LinkSymbol) -> i64 {
         }
     }
     if s.index == LINK_ABSOLUTE { return s.value }
-    if s.index == LINK_COMMON && s.global != null { return ELF_BASE + elf_page(l.target) + s.value }
+    if s.index == LINK_COMMON && s.global != null { return l.layout.data.address + s.value }
     if s.index == 0 && s == s.file.symbols { return 0 }
     if s.index >= s.file.count || s.file.sections[s.index].segment == null {
         link_error(s.file.path, "reference to a non-allocated symbol")
@@ -199,7 +209,7 @@ fn link_apply(l: *Linker) {
                 if link_uses_got(l.target, kind) {
                     let got = sym.got - 1
                     link_write(l.data.data + got, value, 8)
-                    value = ELF_BASE + elf_page(l.target) + got
+                    value = l.layout.data.address + got
                 }
                 let width = link_width(file.path, l.target, kind)
                 link_range(file.path, section.size, offset, width)
@@ -218,10 +228,9 @@ fn link_image(l: *Linker, c: *Compiler, startup: *Buffer) -> *Buffer {
     link_select(l)
     link_layout(l, c)
     link_apply(l)
-    let dynamic = needs_loader(c)
-    let image = new_image(c, dynamic)
-    image.len = literal_offset(c)
+    let image = new_image(c, &l.layout)
+    image.len = l.layout.literals.offset
     append(image, l.rodata.data, l.rodata.len)
-    finish_image(c, image, l.text, if c.target == AARCH64 { 183 } else { 62 }, dynamic)
+    finish_image(c, image, l.text, if c.target == AARCH64 { 183 } else { 62 }, &l.layout)
     image
 }

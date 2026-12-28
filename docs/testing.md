@@ -244,8 +244,10 @@ same bytes for further comparisons. Failure gives you a diagnostic.
 
 For Linux executables linked against system libraries, use
 `expect_dynamic_image(path, target)` or
-`check_dynamic_image(ctx.mem, bytes, target)`. Both validate the segments
-and entry point of Jihoop's dynamically linked ELF images.
+`check_dynamic_image(ctx.mem, bytes, target)`. Both validate the segments,
+entry point and loader page protected by RELRO. The static and dynamic
+ELF checks also verify that load segments have the target alignment and
+occupy separate virtual pages, even when they share a page in the file.
 
 To compare code size across compiler versions, call
 `image_code_size(ctx.mem, bytes, target)`. It returns `Result(i64, str)`.

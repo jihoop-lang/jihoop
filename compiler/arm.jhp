@@ -4,9 +4,47 @@ struct ArmCode {
     debug: *DebugInfo
     b: *Buffer
     image: *Buffer
+    literal_base: i64
+    addresses: *ArmAddress
     loc: *Locations
     save_at: i64
     framed: bool
+}
+
+// ADRP uses the actual 4 KiB pages of the instruction and its target.
+// Unlike a branch displacement, these depend on the final text address.
+struct ArmAddress { site: i64, target: *Label, next: *ArmAddress }
+
+fn arm_function_address(a: *ArmCode, target: *Label) {
+    let ref = alloc_one(ArmAddress, a.b.arena)
+    ref.site = a.b.len
+    ref.target = target
+    ref.next = a.addresses
+    a.addresses = ref
+    arm_local_address(a.b)
+}
+
+fn arm_resolve_addresses(a: *ArmCode, c: *Compiler, layout: *ElfLayout) {
+    var ref = a.addresses
+    if ref == null { return }
+    var section: *ObjectSymbol = null
+    var base = 0 // Mach-O text starts on a page boundary.
+    if elf_object(c) {
+        section = object_symbol(c.object, "", true, 3) // STT_SECTION
+        section.section = OBJ_TEXT
+    } else if c.target == AARCH64 { base = elf_text(layout, a.image.len).address }
+    while ref != null {
+        if !ref.target.bound { fatal("unresolved AArch64 function address") }
+        let offset = ref.target.offset
+        if section != null {
+            arm_local_relocations(section, ref.site, offset)
+        } else {
+            let dest = a.b.data + ref.site
+            link_arm("<text>", dest, 275, base + offset, base + ref.site, 4)
+            link_arm("<text>", dest + 4, 277, base + offset, base + ref.site + 4, 4)
+        }
+        ref = ref.next
+    }
 }
 
 fn arm_read(a: *ArmCode, reg: i64, pos: i64, extra: i64) {
@@ -259,7 +297,7 @@ fn arm_ins(a: *ArmCode, i: *Ins) {
         arm_write(a, i.dst, dst)
     } else if k == OP_STRING {
         let dst = arm_result(a, i.dst)
-        arm_imm(b, dst, ELF_BASE + place_string(a.image, i))
+        arm_imm(b, dst, a.literal_base + place_string(a.image, i))
         arm_write(a, i.dst, dst)
     } else if k == OP_COPY {
         if i.y <= 2 {
@@ -297,7 +335,7 @@ fn arm_ins(a: *ArmCode, i: *Ins) {
         arm_symbol_address(b, i)
         arm_write(a, i.dst, 9)
     } else if k == OP_FUNCTION {
-        arm_branch(b, 0x90000009, target_label(i))
+        arm_function_address(a, target_label(i))
         arm_write(a, i.dst, 9)
     } else if k == OP_INVOKE {
         arm_invoke(a, i)
@@ -434,8 +472,9 @@ fn arm_function(a: *ArmCode, f: *Function) {
 fn arm_image(c: *Compiler) -> *Buffer {
     var a = zeroed(ArmCode)
     a.debug = c.debug
-    let dynamic = needs_loader(c)
-    a.image = if c.object == null { new_image(c, dynamic) } else { buffer(c.mem) }
+    var layout = zeroed(ElfLayout)
+    a.image = direct_image(c, &layout)
+    a.literal_base = layout.literals.address - layout.literals.offset
     let b = buffer(c.mem)
     a.b = b
     let work = arena()
@@ -451,9 +490,10 @@ fn arm_image(c: *Compiler) -> *Buffer {
         f = f.next
     }
     release(work)
+    arm_resolve_addresses(&a, c, &layout)
     if c.target == MACOS { return macho_image(c, b) }
     if c.object != null { return finish_object(c, b, 183) }
-    finish_image(c, a.image, b, 183, dynamic)
+    finish_image(c, a.image, b, 183, &layout)
     return a.image
 }
 

@@ -6,7 +6,7 @@ import std.result { Ok, Err }
 import std.string { to_c, view }
 import std.task { Context, jihoop, read, write }
 import std.testing { check_image, expect_image, expect, expect_equal, fail, expect_command, exact, includes }
-import std.text { contains, count, index_of }
+import std.text { contains, count, index_of, repeat }
 
 fn build(ctx: *Context, target: str, command: str, source: str) -> *Buffer {
     let path = format(ctx.mem, f"{ctx.tmp}/output image")
@@ -49,6 +49,13 @@ fn rejects(ctx: *Context, data: []u8, target: str, reason: str) {
     }
 }
 
+fn rejects_dynamic(ctx: *Context, data: []u8, target: str, reason: str) {
+    match check_dynamic_image(ctx.mem, data, target) {
+        Ok(_) => fail(format(ctx.mem, f"accepted an invalid dynamic {target} image"))
+        Err(message) => if !contains(message, reason) { fail(message) }
+    }
+}
+
 // Check both Linux architectures with and without writable static data.
 pub fn test_linux(ctx: *Context) {
     for target in ["x86_64-linux", "aarch64-linux"] {
@@ -66,6 +73,72 @@ pub fn test_linux(ctx: *Context) {
         storage.data[64 + 56 + 4] = 4
         rejects(ctx, view(storage), name, "unexpected segment 1")
     }
+}
+
+// Keep the starter and literals around a 64 KiB boundary close to their payload size.
+pub fn test_aarch64_layout(ctx: *Context) {
+    let starter: str = "Hello, jihoop!"
+    let headers = 64 + 3 * 56
+    let boundary = 65536 - headers - 3 // two terminators and the newline
+    for n in [starter.len, boundary - 1, boundary, boundary + 1, 65536] {
+        let source = format(ctx.mem, f"{ctx.tmp}/greeting-{n}.jhp")
+        let text = if n == starter.len { starter } else { repeat(ctx.mem, "a", n) }
+        write(ctx, source, format(ctx.mem, f"println(\"{text}\")\n"))
+        let image = build(ctx, "aarch64", "build", source)
+        let overhead = image.len - code_size(ctx, view(image), "aarch64") - n
+        expect(overhead >= headers && overhead < 512)
+    }
+}
+
+// Keep writable globals and linked objects compact without dropping their mappings.
+pub fn test_aarch64_data(ctx: *Context) {
+    let storage = build(ctx, "aarch64", "cc", "tests/c/storage.c")
+    expect(storage.len - code_size(ctx, view(storage), "aarch64") < 12288)
+    let obj = format(ctx.mem, f"{ctx.tmp}/answer.o")
+    let path = format(ctx.mem, f"{ctx.tmp}/program")
+    jihoop(ctx, ["cc", "--offline", "--target", "aarch64", ctx.opt, "-c", "tests/c/object.c", "-o", obj])
+    jihoop(ctx, ["cc", "--offline", "--target", "aarch64", ctx.opt, "tests/c/object_peer.c", obj, "-o", path])
+    expect_image(path, "aarch64")
+    let linked = read(ctx, path)
+    expect(linked.len - code_size(ctx, linked, "aarch64") < 4096)
+}
+
+// Reserve the loader page in memory and place writable globals outside RELRO.
+pub fn test_aarch64_loader(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/dynamic")
+    jihoop(ctx, ["build", "--offline", "--target", "aarch64", ctx.opt,
+            "examples/native/ffi.jhp", "tests/c/globals.c", "-o", path])
+    expect_dynamic_image(path, "aarch64")
+    let image = file.read(ctx.mem, to_c(ctx.mem, path), 65536)
+    expect(image != null)
+    expect_equal(image.data[56] as i64, 9)
+    expect(image.len - code_size(ctx, view(image), "aarch64") < 4096)
+    let loader = 64 + 2 * 56
+    let relro = 64 + 6 * 56
+    for header in [loader, relro] {
+        expect_equal(str(view(image)[header + 40..header + 48]), "\0\0\x01\0\0\0\0\0")
+    }
+    for offset in [loader + 40, relro + 40, relro + 32, relro + 16] {
+        image.data[offset] = image.data[offset] ^ 1
+        rejects_dynamic(ctx, view(image), "aarch64", "extent")
+        image.data[offset] = image.data[offset] ^ 1
+    }
+}
+
+// Reject overlapping virtual pages even when both file offsets are congruent.
+pub fn test_aarch64_pages(ctx: *Context) {
+    let image = greeting(ctx, "aarch64")
+    let code = 64 + 56
+    image.data[code + 48 + 2] = 0
+    image.data[code + 48 + 1] = 16
+    rejects(ctx, view(image), "aarch64", "alignment")
+    image.data[code + 48 + 1] = 0
+    image.data[code + 48 + 2] = 1
+    for j in 2..8 {
+        image.data[code + 16 + j] = image.data[64 + 16 + j]
+        image.data[24 + j] = image.data[code + 16 + j]
+    }
+    rejects(ctx, view(image), "aarch64", "load pages")
 }
 
 fn debug_build(ctx: *Context, target: str, cmd: str, source: str, dynamic: bool) {
@@ -262,10 +335,8 @@ pub fn test_dynamic(ctx: *Context) {
         rejects(ctx, view(image), name, "expected a static")
         let size = code_size(ctx, view(image), name)
         expect(size > 0 && size < image.len)
+        if name == "aarch64-linux" { expect(image.len - size < 4096) }
         image.data[64 + 56 + 4] = 7
-        match check_dynamic_image(ctx.mem, view(image), name) {
-            Ok(_) => fail("accepted a writable, executable interpreter")
-            Err(reason) => expect(contains(reason, "unexpected segment 1"))
-        }
+        rejects_dynamic(ctx, view(image), name, "unexpected segment 1")
     }
 }

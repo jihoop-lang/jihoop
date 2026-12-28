@@ -24,17 +24,25 @@ fn elf_header(b: *Buffer, machine: i64, entry: i64, segments: i64,
     if b.len != 64 { fatal("ELF header size mismatch") }
 }
 
-fn segment(b: *Buffer, kind: i64, flags: i64, offset: i64, size: i64, alignment: i64) {
-    var address = ELF_BASE + offset
-    if size == 0 { address = 0 }
+struct ElfPosition { offset: i64, address: i64 }
+
+fn elf_position(offset: i64) -> ElfPosition {
+    ElfPosition { offset, address: ELF_BASE + offset }
+}
+
+fn mapped_segment(b: *Buffer, kind: i64, flags: i64, at: ElfPosition, size: i64, memory: i64, alignment: i64) {
     le(b, kind, 4)
     le(b, flags, 4)
-    le(b, offset, 8)
-    le(b, address, 8)
-    le(b, address, 8)
+    le(b, at.offset, 8)
+    le(b, at.address, 8)
+    le(b, at.address, 8)
     le(b, size, 8)
-    le(b, size, 8)
+    le(b, memory, 8)
     le(b, alignment, 8)
+}
+
+fn segment(b: *Buffer, kind: i64, flags: i64, at: ElfPosition, size: i64, alignment: i64) {
+    mapped_segment(b, kind, flags, at, size, size, alignment)
 }
 
 fn elf_page(target: i64) -> i64 {
@@ -42,64 +50,121 @@ fn elf_page(target: i64) -> i64 {
     4096
 }
 
-fn literal_offset(c: *Compiler) -> i64 {
-    let page = elf_page(c.target)
-    if c.static_data == null { return page }
-    align_up(page + c.static_data.len, page)
+// AArch64 keeps the file compact even on systems with 64 KiB pages.
+// PT_LOAD requires matching offsets within a page in the file and memory.
+// Always start the new mapping after the last virtual page of its peer.
+fn elf_next(prev: ElfPosition, size: i64, alignment: i64, page: i64) -> ElfPosition {
+    let offset = align_up(prev.offset + size, alignment)
+    ElfPosition { offset, address: align_up(prev.address + size, page) + offset % page }
 }
 
-fn new_image(c: *Compiler, dynamic: bool) -> *Buffer {
-    let image = buffer(c.mem)
-    reserve(image, HEADER_SIZE)
-    image.len = HEADER_SIZE
-    if dynamic || c.static_data != null {
-        // Leave the literal segment nonempty even with no strings.
-        let start = literal_offset(c)
-        reserve(image, start + 1)
-        if c.static_data != null {
-            copy_bytes(image.data + elf_page(c.target), c.static_data.data, c.static_data.len)
+struct ElfAlignment { data: i64, literals: i64, text: i64 }
+struct ElfLayout {
+    page: i64
+    headers: i64
+    loader_size: i64
+    data: ElfPosition
+    literals: ElfPosition
+    text_alignment: i64
+}
+
+fn elf_alignment(target: i64) -> ElfAlignment {
+    let n = if target == AARCH64 { 16 } else { elf_page(target) }
+    ElfAlignment { data: n, literals: n, text: n }
+}
+
+// Direct static addresses are already constants before we know whether
+// any loader calls survive. Leave room for the loader tables in either case.
+fn elf_loader_size(target: i64) -> i64 {
+    if target == AARCH64 { return ARM_INTERP_OFFSET + 32 }
+    elf_page(target)
+}
+
+fn elf_data(target: i64) -> ElfPosition {
+    elf_next(elf_position(0), elf_loader_size(target), 16, elf_page(target))
+}
+
+fn elf_layout(c: *Compiler, align: ElfAlignment) -> ElfLayout {
+    let page = elf_page(c.target)
+    var layout = zeroed(ElfLayout)
+    layout.page = page
+    layout.text_alignment = align.text
+    layout.headers = if c.static_data != null { 5 } else { 3 }
+    if needs_loader(c) {
+        layout.loader_size = elf_loader_size(c.target)
+        layout.headers = DYNAMIC_HEADERS
+        if c.static_data != null && c.target == AARCH64 { layout.headers += 1 }
+    }
+    layout.data = elf_data(c.target)
+    if c.static_data != null {
+        // Object references are relocated later, so only reserve tables
+        // that are actually present and honor each input's alignment.
+        if c.object != null {
+            let start = if layout.loader_size != 0 { layout.loader_size } else { 64 + layout.headers * 56 }
+            layout.data = elf_next(elf_position(0), start, align.data, page)
         }
-        image.len = start + 1
+        layout.literals = elf_next(layout.data, c.static_data.len, align.literals, page)
+    } else if layout.loader_size != 0 { layout.literals = layout.data }
+    else { layout.literals = elf_position(HEADER_SIZE) }
+    layout
+}
+
+fn elf_text(layout: *ElfLayout, end: i64) -> ElfPosition {
+    let ro = layout.literals
+    elf_next(ro, end - ro.offset, layout.text_alignment, layout.page)
+}
+
+fn new_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
+    let image = buffer(c.mem)
+    // Leave a separate literal segment nonempty even with no strings.
+    let start = layout.literals.offset + if layout.headers == 3 { 0 } else { 1 }
+    reserve(image, start)
+    image.len = start
+    if c.static_data != null {
+        copy_bytes(image.data + layout.data.offset, c.static_data.data, c.static_data.len)
     }
     return image
 }
 
-fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, dynamic: bool) {
-    let page = elf_page(c.target)
-    let literals = literal_offset(c)
-    var headers = 3
-    if dynamic { headers = DYNAMIC_HEADERS }
-    else if c.static_data != null { headers = 5 }
-    var end = image.len
-    let offset = align_up(end, page)
-    resolve_static_functions(c, image, page, ELF_BASE + offset)
+fn direct_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
+    if c.object != null { return buffer(c.mem) }
+    *layout = elf_layout(c, elf_alignment(c.target))
+    new_image(c, layout)
+}
+
+fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, layout: *ElfLayout) {
+    let page = layout.page
+    let headers = layout.headers
+    let end = image.len
+    let text = elf_text(layout, end)
+    let ro = layout.literals
+    let size = end - ro.offset
+    resolve_static_functions(c, image, layout.data.offset, text.address)
     var sections: *SectionTable = null
     if c.debug != null {
         sections = elf_sections(image)
-        loaded_section(sections, ".text", 1, 6, offset, code.len, 16, 0, 0, 0)
-        let ro = if dynamic || c.static_data != null { literals } else { HEADER_SIZE }
-        if end > ro { loaded_section(sections, ".rodata", 1, 2, ro, end - ro, 1, 0, 0, 0) }
+        loaded_section(sections, ".text", 1, 6, text, code.len, 16, 0, 0, 0)
+        if size > 0 { loaded_section(sections, ".rodata", 1, 2, ro, size, 1, 0, 0, 0) }
         if c.static_data != null {
-            loaded_section(sections, ".data", 1, 3, page, c.static_data.len, 16, 0, 0, 0)
+            loaded_section(sections, ".data", 1, 3, layout.data, c.static_data.len, 16, 0, 0, 0)
         }
     }
-    elf_header(image, machine, ELF_BASE + offset, headers, 0, 0, 0)
-    if dynamic { loader_headers(image, machine, page, literals, end, sections) }
+    elf_header(image, machine, text.address, headers, 0, 0, 0)
+    if layout.loader_size != 0 { loader_headers(image, machine, layout, c.static_data, size, sections) }
     else if c.static_data != null {
-        segment(image, 1, 4, 0, page, page)
-        segment(image, 1, 6, page, c.static_data.len, page)
-        segment(image, 1, 4, literals, end - literals, page)
-    } else { segment(image, 1, 4, 0, end, page) }
-    segment(image, 1, 5, offset, code.len, page)
-    segment(image, 0x6474e551, 6, 0, 0, 16)
+        segment(image, 1, 4, elf_position(0), layout.data.offset, page)
+        segment(image, 1, 6, layout.data, c.static_data.len, page)
+        segment(image, 1, 4, ro, size, page)
+    } else { segment(image, 1, 4, elf_position(0), end, page) }
+    segment(image, 1, 5, text, code.len, page)
+    segment(image, 0x6474e551, 6, zeroed(ElfPosition), 0, 16)
     if image.len != 64 + headers * 56 { fatal("ELF header size mismatch") }
     image.len = end
-    reserve(image, offset - end)
-    image.len = offset
+    pad_to(image, text.offset)
     append(image, code.data, code.len)
     if sections != null {
-        debug_sections(c.debug, sections, ELF_BASE + offset)
-        finish_sections(sections, machine, ELF_BASE + offset, headers)
+        debug_sections(c.debug, sections, text.address)
+        finish_sections(sections, machine, text.address, headers)
     }
 }
 
@@ -110,6 +175,8 @@ const INTERP_OFFSET: i64 = 64 + DYNAMIC_HEADERS * 56
 const GOT_OFFSET: i64 = INTERP_OFFSET + 64
 const DYNAMIC_OFFSET: i64 = GOT_OFFSET + 4 * 8
 const DYNAMIC_SIZE: i64 = 10 * 16
+// Aligned strings, five symbols, four relocations and the hash table.
+const ARM_INTERP_OFFSET = DYNAMIC_OFFSET + DYNAMIC_SIZE + 40 + 5 * 24 + 4 * 24 + 32
 
 fn loader_name(n: i64) -> *u8 {
     if n == 0 { return "dlopen" }
@@ -138,25 +205,41 @@ fn dynamic_entry(b: *Buffer, tag: i64, value: i64) {
     le(b, value, 8)
 }
 
-fn loader_headers(b: *Buffer, machine: i64, page: i64, literals: i64, end: i64, sections: *SectionTable) {
+fn loader_headers(b: *Buffer, machine: i64, layout: *ElfLayout, data: *Buffer, literal_size: i64, sections: *SectionTable) {
+    let page = layout.page
     var path: *u8 = "/lib64/ld-linux-x86-64.so.2"
     var relocation = 6 // R_X86_64_GLOB_DAT
+    var interp = INTERP_OFFSET
+    var limit = page
+    let relro = layout.loader_size
+    let table = layout.headers * 56
     if machine == 183 {
         path = "/lib/ld-linux-aarch64.so.1"
         relocation = 1025 // R_AARCH64_GLOB_DAT
+        // A ninth header for writable globals fits before the GOT when
+        // the interpreter name follows the other loader tables.
+        interp = ARM_INTERP_OFFSET
+        limit = interp
     }
-    segment(b, 6, 4, 64, DYNAMIC_HEADERS * 56, 8)
-    segment(b, 3, 4, INTERP_OFFSET, length(path) + 1, 1)
-    // GNU_RELRO protects just the loader page. Static objects follow it.
-    segment(b, 1, 6, 0, literals, page)
-    segment(b, 1, 4, literals, end - literals, page)
-    segment(b, 2, 6, DYNAMIC_OFFSET, DYNAMIC_SIZE, 8)
-    segment(b, 0x6474e552, 4, 0, page, 1)
+    let path_size = length(path) + 1
+    segment(b, 6, 4, elf_position(64), table, 8)
+    segment(b, 3, 4, elf_position(interp), path_size, 1)
+    if machine == 183 {
+        // Zero-fill the rest of the loader page in memory. RELRO must
+        // cover the whole page even when the file is much smaller.
+        mapped_segment(b, 1, 6, elf_position(0), relro, page, page)
+        if data != null { segment(b, 1, 6, layout.data, data.len, page) }
+    } else { segment(b, 1, 6, elf_position(0), layout.literals.offset, page) }
+    segment(b, 1, 4, layout.literals, literal_size, page)
+    segment(b, 2, 6, elf_position(DYNAMIC_OFFSET), DYNAMIC_SIZE, 8)
+    mapped_segment(b, 0x6474e552, 4, elf_position(0), relro, page, 1)
     let resume = b.len
-    b.len = INTERP_OFFSET
+    b.len = interp
     append_string(b, path)
     push(b, 0)
-    if b.len > GOT_OFFSET { fatal("interpreter path overlaps GOT") }
+    if b.len > relro || (interp < GOT_OFFSET && b.len > GOT_OFFSET) || 64 + table > GOT_OFFSET {
+        fatal("interpreter or program headers overlap loader data")
+    }
     b.len = DYNAMIC_OFFSET + DYNAMIC_SIZE
     let strings = b.len
     push(b, 0)
@@ -194,16 +277,16 @@ fn loader_headers(b: *Buffer, machine: i64, page: i64, literals: i64, end: i64, 
     le(b, 1, 4) // one empty bucket, no exports
     le(b, 5, 4)
     b.len += 24
-    if b.len > page { fatal("dynamic metadata exceeds first page") }
+    if b.len > limit { fatal("dynamic metadata exceeds loader reservation") }
     if sections != null {
-        loaded_section(sections, ".interp", 1, 2, INTERP_OFFSET, length(path) + 1, 1, 0, 0, 0)
-        loaded_section(sections, ".got", 1, 3, GOT_OFFSET, 32, 8, 8, 0, 0)
+        loaded_section(sections, ".interp", 1, 2, elf_position(interp), path_size, 1, 0, 0, 0)
+        loaded_section(sections, ".got", 1, 3, elf_position(GOT_OFFSET), 32, 8, 8, 0, 0)
         let strtab = sections.headers.len / 64
-        loaded_section(sections, ".dynstr", 3, 2, strings, size, 1, 0, 0, 0)
-        loaded_section(sections, ".dynsym", 11, 2, symbols, rela - symbols, 8, 24, strtab, 1)
-        loaded_section(sections, ".rela.dyn", 4, 2, rela, hash - rela, 8, 24, strtab + 1, 0)
-        loaded_section(sections, ".hash", 5, 2, hash, b.len - hash, 4, 4, strtab + 1, 0)
-        loaded_section(sections, ".dynamic", 6, 3, DYNAMIC_OFFSET, DYNAMIC_SIZE, 8, 16, strtab, 0)
+        loaded_section(sections, ".dynstr", 3, 2, elf_position(strings), size, 1, 0, 0, 0)
+        loaded_section(sections, ".dynsym", 11, 2, elf_position(symbols), rela - symbols, 8, 24, strtab, 1)
+        loaded_section(sections, ".rela.dyn", 4, 2, elf_position(rela), hash - rela, 8, 24, strtab + 1, 0)
+        loaded_section(sections, ".hash", 5, 2, elf_position(hash), b.len - hash, 4, 4, strtab + 1, 0)
+        loaded_section(sections, ".dynamic", 6, 3, elf_position(DYNAMIC_OFFSET), DYNAMIC_SIZE, 8, 16, strtab, 0)
     }
     b.len = DYNAMIC_OFFSET
     dynamic_entry(b, 1, 1) // DT_NEEDED

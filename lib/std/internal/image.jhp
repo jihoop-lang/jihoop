@@ -1,6 +1,6 @@
 // Check Jihoop executables independently of the compiler's image writers.
 // Validate header and table bounds before reading individual fields.
-import "../../libjihoop/target.jhp" { target_id, linux_target, X86_64, MACOS, WINDOWS, WASM32 }
+import "../../libjihoop/target.jhp" { target_id, linux_target, X86_64, AARCH64, MACOS, WINDOWS, WASM32 }
 import "../arena.jhp" { Arena }
 import "../result.jhp" { Result, Ok, Err }
 import "../string.jhp" { to_c }
@@ -33,21 +33,26 @@ fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str)
         Err(message) => return Err(message)
     }
     let count = headers.count
+    let page = if target == AARCH64 { 65536 } else { 4096 }
     if dynamic {
-        if field(data, 16, 2) != 2 || count != 8 { return Err("expected a dynamic Jihoop executable") }
+        if field(data, 16, 2) != 2 || (count != 8 && !(target == AARCH64 && count == 9)) {
+            return Err("expected a dynamic Jihoop executable")
+        }
     } else if field(data, 16, 2) != 2 || (count != 3 && count != 5) {
         return Err("expected a static Jihoop executable")
     }
     // Static objects add a writable segment and separate read-only literals.
     // Both layouts end with executable code and a non-executable stack.
     let flags = [4, 6, 4, 5, 6]
-    // Dynamic images also carry PHDR, INTERP, DYNAMIC and GNU_RELRO.
-    let dynamic_kinds = [6, 3, 1, 1, 2, 0x6474e552, 1, 0x6474e551]
-    let dynamic_flags = [4, 4, 6, 4, 6, 4, 5, 6]
+    // AArch64 may map writable globals separately from the loader page.
+    let dynamic_kinds = [6, 3, 1, 1, 1, 2, 0x6474e552, 1, 0x6474e551]
+    let dynamic_flags = [4, 4, 6, 6, 4, 6, 4, 5, 6]
+    var last_page = -1
     for i in 0..count {
         let base = headers.offset + i * headers.step
-        let kind = if dynamic { dynamic_kinds[i] } else if i == count - 1 { 0x6474e551 } else { 1 }
-        let permissions = if dynamic { dynamic_flags[i] } else { flags[5 - count + i] }
+        let index = if count == 8 && i >= 3 { i + 1 } else { i }
+        let kind = if dynamic { dynamic_kinds[index] } else if i == count - 1 { 0x6474e551 } else { 1 }
+        let permissions = if dynamic { dynamic_flags[index] } else { flags[5 - count + i] }
         if field(data, base, 4) != kind || field(data, base + 4, 4) != permissions {
             return Err(format(mem, f"unexpected segment {i}"))
         }
@@ -59,11 +64,29 @@ fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str)
         if i == count - 2 && field(data, 24, 8) != addr {
             return Err("entry point outside start of code")
         }
-        if pos < 0 || size < 0 || size != bytes || pos > data.len - size {
+        let loader = dynamic && target == AARCH64 && (i == 2 || kind == 0x6474e552)
+        let fill = loader && bytes == page && size > 0 && size < page
+        if pos < 0 || size < 0 || (size != bytes && !fill) || pos > data.len - size {
             return Err(format(mem, f"invalid file extent for segment {i}"))
         }
-        if alignment <= 0 || pos % alignment != addr % alignment {
+        if alignment <= 0 || (kind == 1 && alignment != page) || pos % alignment != addr % alignment {
             return Err(format(mem, f"invalid alignment for segment {i}"))
+        }
+        if kind == 1 {
+            if addr < 0 || bytes <= 0 || addr > 0x7fffffffffffffff - bytes || addr / page <= last_page {
+                return Err(format(mem, f"invalid load pages for segment {i}"))
+            }
+            last_page = (addr + bytes - 1) / page
+        } else if kind == 0x6474e552 {
+            // RELRO protects exactly the first page of the loader mapping,
+            // including any zero-filled tail beyond its bytes in the file.
+            let load = headers.offset + 2 * headers.step
+            let file_size = field(data, load + 32, 8)
+            let protected_size = if file_size < page { file_size } else { page }
+            if pos != 0 || field(data, load + 8, 8) != 0 || addr != field(data, load + 16, 8) ||
+                field(data, load + 40, 8) < page || bytes != page || size != protected_size {
+                return Err("invalid RELRO extent for the loader page")
+            }
         }
     }
     Ok(data)

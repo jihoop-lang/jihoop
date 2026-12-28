@@ -252,7 +252,10 @@ Windows PE의 섹션, macOS Mach-O의 로드 명령과 각 실행 파일의 진�
 시스템 라이브러리와 동적으로 연결한 Linux 실행 파일에는
 `expect_dynamic_image(path, target)` 또는
 `check_dynamic_image(ctx.mem, bytes, target)`을 쓰세요. 두 함수는
-Jihoop이 만든 동적 ELF의 세그먼트와 진입점을 검사합니다.
+Jihoop이 만든 동적 ELF의 세그먼트와 진입점, RELRO가 보호하는 로더
+페이지를 검사합니다. 정적 ELF와 동적 ELF 모두 로드 세그먼트가 대상에
+맞게 정렬되었는지, 파일에서 한 페이지를 공유하더라도 가상 메모리에서는
+서로 다른 페이지를 쓰는지 확인합니다.
 
 컴파일러 버전별 코드 크기를 비교할 때는
 `image_code_size(ctx.mem, bytes, target)`를 호출하세요. 결과 타입은

@@ -105,9 +105,15 @@ proof certificate with `jproof` on every native host.
 
 ## Native code
 
-The Linux backends emit a static ELF executable by default.
-AArch64 targets base ARMv8-A, uses a 64 KiB segment alignment and passes
-the first eight words in X0 through X7. Additional words go on the stack.
+The Linux backends emit a static ELF executable by default. AArch64 Linux
+executables work with 4, 16 and 64 KiB pages. The [ELF writer](../compiler/tinyasm/elf.jhp)
+packs the segments together in the file and maps code, constants and
+writable data on separate pages in memory. Each load segment's file offset
+and virtual address have the same low 16 bits. This keeps the 64 KiB
+alignment without padding small files to a full page.
+
+AArch64 targets base ARMv8-A and passes the first eight words in X0 through X7.
+Additional words go on the stack.
 Results occupy X0 and X1 or use a caller-provided destination in X8 for
 larger values. See [arm.jhp](../compiler/arm.jhp) and the
 [AArch64 encoder](../compiler/tinyasm/aarch64.jhp). Both Linux backends
