@@ -79,6 +79,34 @@ out/jihoop bench/names.jhp -- "$indexed/out/jihoop" --cpu 2 --repeats 11 \
     --source out/perf/v0.22.1/compiler/main.jhp --json out/lifetimes.json
 ```
 
+## Closing a window in Jem
+
+The [Jem 0.7.0 editor](https://github.com/jihoop-lang/jem/tree/v0.7.0)
+uses a window with hundreds of pointer fields. Closing it clears a whole
+record. The lifetime checker used to look for old field values by scanning
+the newly written fields over and over. It now skips offsets outside the
+range just written and clears old fields in one pass. Large records also
+have an offset index for finding pointers in values passed by copy.
+
+The median time to check Jem's entry file and its locked dependencies
+fell from 2,424.831 ms at `fdc7ee4c` to 995.169 ms at `17e710bc` (2.44×).
+The [15 trials](../bench/results/lifetime-paths/jem-cpu2.json) used the
+same CPU and timing method as above. They exclude fetching packages,
+generating executables and running the editor.
+
+Use a checkout of Jem at `v0.7.0` in `../jem-release` and the stage 1
+compiler from above. Add `--offline` to `fetch` if the cache is populated.
+
+```sh
+previous=out/perf/joins
+mkdir -p "$previous"
+git archive fdc7ee4c bootstrap compiler lib proof | tar -xf - -C "$previous"
+(cd "$previous" && ./bootstrap/stage1)
+out/jihoop -C ../jem-release fetch --locked
+out/jihoop bench/names.jhp -- "$previous/out/jihoop" --cpu 2 --repeats 15 \
+    --source ../jem-release/src/main.jhp --json out/jem.json
+```
+
 ## Binary search in 0.12.0
 
 The [workload](../bench/search.jhp) fills a slice with 65,536 even numbers
