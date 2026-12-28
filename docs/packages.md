@@ -313,6 +313,14 @@ uncommitted files. Other Git dependencies must already be cached. There is
 no remote fallback. Publish new commits to the declared URL before sharing
 the updated lock with someone who will fetch from that URL.
 
+For a dependency declared by another package, use `fetch --locked` and
+the full key from `jihoop deps --cache`. For example, if an app depends
+on `gui` and only `gui` depends on `image`, supply both checkouts with
+`jihoop fetch --locked --local gui ../gui --local gui/image ../image`.
+This fetches the recorded commits even if local branches have moved.
+It leaves the lock unchanged. A missing or unused key fails the fetch.
+Only a direct alias can be selected for `update`.
+
 For example, suppose an editor already pins `gui` and you add `jterm`.
 If `jterm` requests the same HTTPS URL and branch for `gui`,
 `jihoop update jterm --local ../jterm` reuses the pinned commit for the
@@ -320,7 +328,7 @@ new `jterm/gui` entry, even when `jterm` comes first in the manifest.
 With an empty cache, `jihoop fetch --local jterm ../jterm --local gui ../gui`
 can fill both `gui` entries from one checkout. A named update keeps other
 matching pins fixed. If `jterm/gui` pins a different commit, that commit
-must already be in the cache.
+must already be in the cache or have its own `--locked --local jterm/gui DIR` source.
 
 Suppose a local `path("widget", "../widget")` adds a dependency on that
 same `gui` branch. If `widget/gui` has no pin yet, `jihoop update gui --local ../gui`

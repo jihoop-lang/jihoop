@@ -311,6 +311,14 @@ jihoop build --offline
 있어야 하며 원격 다운로드로 재시도하지 않습니다. 다른 사람이 원격에서
 받을 수 있도록 새 커밋을 해당 URL에 올린 다음 잠금 파일을 공유하세요.
 
+다른 패키지가 선언한 의존성은 `fetch --locked`에 `jihoop deps --cache`로
+확인한 전체 키를 지정하세요. 예를 들어 앱이 `gui`에 의존하고 `gui`만
+`image`에 의존한다면 두 저장소를
+`jihoop fetch --locked --local gui ../gui --local gui/image ../image`로
+지정합니다. 로컬 브랜치가 바뀌어도 잠금 파일의 커밋을 가져오며 잠금 파일은
+그대로 둡니다. 키가 없거나 쓰이지 않으면 실패합니다. `update`에서는 직접
+선언한 별칭만 선택할 수 있습니다.
+
 예를 들어 편집기가 이미 `gui` 커밋을 고정한 상태에서 `jterm`을 추가했다고
 합시다. `jterm`도 같은 HTTPS URL과 브랜치로 `gui`를 요청하면
 `jihoop update jterm --local ../jterm`은 매니페스트에 `jterm`이 먼저 나와도
@@ -318,7 +326,8 @@ jihoop build --offline
 `jihoop fetch --local jterm ../jterm --local gui ../gui`로 두 `gui` 항목을
 같은 체크아웃에서 가져올 수 있습니다. 이름을 지정해 갱신하면 다른 경로에서
 기존 요청과 일치하는 잠금 항목은 유지됩니다. `jterm/gui`가 다른 커밋을
-가리키면 그 커밋은 이미 캐시에 있어야 합니다.
+가리키면 그 커밋이 이미 캐시에 있거나 `--locked --local jterm/gui DIR`로
+해당 경로의 저장소를 따로 지정해야 합니다.
 
 로컬 의존성 `path("widget", "../widget")`이 같은 `gui` 브랜치를
 새로 사용한다고 합시다. 아직 `widget/gui`의 커밋을 고정하지 않았다면

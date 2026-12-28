@@ -53,6 +53,12 @@ Core에는 검사를 유지합니다.
 `std.package.Resource`의 모든 경우를 나누어 처리하는 코드에는 `companion`을
 추가하세요.
 
+### 간접 의존성 오프라인으로 복원하기
+
+`jihoop deps --cache`로 캐시에 없는 Git 커밋을 확인하세요. 다른 패키지가
+선언한 의존성은 이제 `jihoop fetch --locked`에 `--local gui/image ../image`처럼
+전체 키로 지정할 수 있습니다. [로컬 Git 저장소 사용법](packages.md#여러-저장소의-변경을-함께-시험하기)을 참고하세요.
+
 ## 0.21.1
 
 [AArch64 리눅스](targets.md#네이티브-코드)용 프로그램을 다시 빌드하면

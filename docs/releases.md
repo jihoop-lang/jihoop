@@ -50,6 +50,13 @@ Upgrade the compiler and standard library together before using the new
 manifest declarations. If you match every case of `std.package.Resource`,
 add a `companion` case.
 
+### Restore transitive dependencies offline
+
+Use `jihoop deps --cache` to find a missing Git pin. If the pin belongs
+to another package, `jihoop fetch --locked` now accepts its full key in
+`--local`, such as `--local gui/image ../image`. See
+[local Git sources](packages.md#testing-changes-across-repositories).
+
 ## 0.21.1
 
 Rebuild your [AArch64 Linux](targets.md#native-code) programs to get
