@@ -141,6 +141,15 @@ fn cc_word(u: *CUnit, bytes: i64, unsigned: bool) -> *Ty {
     binding(c.builtins, "i8").global.ty
 }
 
+// Erase only the C-specific scalar identities at machine interfaces.
+fn cc_scalar_type(u: *CUnit, ty: *Ty) -> *Ty {
+    if ty == u.program.uchar { return u.c.byte_ty }
+    if ty == u.program.long_type || ty == u.program.ulong {
+        return cc_word(u, ty.size, ty.kind == TY_UNSIGNED)
+    }
+    ty
+}
+
 fn cc_base(u: *CUnit) -> *Ty {
     let c = u.c
     let site = c.tok
@@ -176,13 +185,12 @@ fn cc_base(u: *CUnit) -> *Ty {
         } else { ty = cc_lookup(u, take(c).text).ty }
     }
     if ty == null {
-        var bytes = 4
-        if short_type { bytes = 2 }
-        else if longs == 1 { bytes = c_long_bytes(c.target) }
-        else if longs == 2 { bytes = 8 }
-        else if character { bytes = 1; unsigned = !signed }
-        else if !integer_type && !signed && !unsigned { error(site, "expected a C type") }
-        ty = cc_word(u, bytes, unsigned)
+        if short_type { ty = cc_word(u, 2, unsigned) }
+        else if longs == 1 { ty = if unsigned { u.program.ulong } else { u.program.long_type } }
+        else if longs == 2 { ty = cc_word(u, 8, unsigned) }
+        else if character { ty = if unsigned { u.program.uchar } else { cc_word(u, 1, !signed) } }
+        else if integer_type || signed || unsigned { ty = cc_word(u, 4, unsigned) }
+        else { error(site, "expected a C type") }
     }
     if readonly { return cc_const(u, ty) }
     ty
@@ -399,9 +407,17 @@ fn cc_common(u: *CUnit, a: *Ty, b: *Ty, site: *Token) -> *Ty {
     if a == u.c.single_ty || b == u.c.single_ty { return u.c.single_ty }
     let x = cc_promote(u, a)
     let y = cc_promote(u, b)
+    if x == y { return x }
     if x.size != y.size { return if x.size > y.size { x } else { y } }
-    if x.kind == TY_UNSIGNED { return x }
-    y
+    // At equal widths choose the higher rank, with its unsigned variant
+    // if either operand is unsigned. int < long < long long on every ABI.
+    let unsigned = x.kind == TY_UNSIGNED || y.kind == TY_UNSIGNED
+    let left_long = x == u.program.long_type || x == u.program.ulong
+    let right_long = y == u.program.long_type || y == u.program.ulong
+    if (left_long && right_long) || (x.size == 4 && (left_long || right_long)) {
+        return if unsigned { u.program.ulong } else { u.program.long_type }
+    }
+    cc_word(u, x.size, unsigned)
 }
 
 fn cc_literal_type(u: *CUnit, t: *Token) -> *Ty {
@@ -418,12 +434,18 @@ fn cc_literal_type(u: *CUnit, t: *Token) -> *Ty {
     }
     let decimal = t.text[0] != '0'
     let n = t.number
+    if decimal && n < 0 && !unsigned { error(t, "decimal C literal exceeds signed long long") }
     // In preprocessing expressions signed and unsigned integers have the
     // width of intmax_t and uintmax_t, even for a 32-bit target.
-    if !u.preprocessing && (longs == 0 || (longs == 1 && c_long_bytes(u.c.target) == 4)) {
+    if u.preprocessing { return cc_word(u, 8, unsigned || n < 0) }
+    if longs == 0 {
         if n >= 0 && n <= 0x7fffffff && !unsigned { return u.program.integer }
         if n >= 0 && n <= 0xffffffff && (unsigned || !decimal) { return u.program.uint }
     }
-    if decimal && n < 0 && !unsigned { error(t, "decimal C literal exceeds signed long long") }
+    if longs < 2 {
+        let wide = u.program.long_type.size == 8
+        if !unsigned && n >= 0 && (wide || n <= 0x7fffffff) { return u.program.long_type }
+        if (unsigned || !decimal) && (wide || (n >= 0 && n <= 0xffffffff)) { return u.program.ulong }
+    }
     cc_word(u, 8, unsigned || n < 0)
 }

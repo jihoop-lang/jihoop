@@ -106,6 +106,11 @@ out/jihoop check --lib out/arithmetic.jhp
 | `extern` 객체 | 같은 저장 공간을 공유합니다. 상수 객체에 대입하면 오류가 납니다. |
 | 함수 원형과 `static inline` 함수 | 타입이 있는 함수입니다. `printf`, `fprintf`, `snprintf`와 `sprintf`는 리터럴 서식 문자열을 넘겨 직접 호출하세요. |
 
+C 선언은 정수의 폭과 타입이 모두 일치해야 합니다. 예를 들어 리눅스에서
+`long`과 `long long`은 모두 `i64`로 보이지만, 함수 원형과 정의에 각각
+다르게 쓰면 오류가 납니다. `char`와 `unsigned char`도 C에서 서로 다른
+타입이며 Jihoop에서는 둘 다 `u8`로 보입니다.
+
 [bridge.h](../../tests/c/bridge.h)와 [bridge.jhp](../../tests/c/bridge.jhp)에서
 재귀 구조체, 공용체, 콜백과 배열 길이로 쓰는 정수 매크로를 함께 볼 수 있습니다.
 프로그램 어디에서도 C 헤더를 가져오지 않는 경우에는 Jihoop 진입 모듈에서

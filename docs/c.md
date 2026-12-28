@@ -103,6 +103,11 @@ out/jihoop check --lib out/arithmetic.jhp
 | `extern` objects | Shared storage. A const object rejects assignments. |
 | Function prototypes and `static inline` functions | Typed functions. Use a direct call with a literal format for `printf`, `fprintf`, `snprintf` and `sprintf`. |
 
+C declarations must agree on the integer type as well as its width. For
+example, `long` and `long long` both map to `i64` on Linux, but a prototype
+using one and a definition using the other conflict. Likewise, `char` and
+`unsigned char` are separate C types that both map to `u8`.
+
 See [bridge.h](../tests/c/bridge.h) and [bridge.jhp](../tests/c/bridge.jhp)
 for a recursive record, union, callback and integer macro used as an array
 bound. When a program imports no C headers, its Jihoop entry module can
