@@ -531,8 +531,8 @@ remaining faces.
 - Logical terms can use [models of checked functions](kernel.md#use-a-proof-in-a-program).
   Unchecked runtime functions, runtime constants, pointers, raw memory,
   layout queries, system calls, general recursion and `comptime` remain unavailable.
-- Runtime code can call a concrete `def` on booleans, nongeneric
-  payload-free sums with up to 128 constructors, `Int64`, unsigned
+- Runtime code can call a concrete `def` on booleans,
+  [finite records and sums](kernel.md#use-finite-records-and-variants), `Int64`, unsigned
   words and fixed arrays of 1 to 32 signed words.
   A `Sigma` result with a path as its second component returns just the
   value. The same applies to a function returning a path in the second

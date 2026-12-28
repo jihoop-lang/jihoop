@@ -1,8 +1,8 @@
 # jihoop kernel syntax
 
 Programs and proofs can share a `.jhp` file. A `fn` defines executable code.
-A `def` or `theorem` defines a term whose type the kernel checks. Booleans
-and payload-free sums from the [language guide](language.md) work in both.
+A `def` or `theorem` defines a term whose type the kernel checks. Booleans,
+finite records and sums from the [language guide](language.md) work in both.
 
 ## Check a proof
 
@@ -67,6 +67,38 @@ Either endpoint can supply the type. If `n` has type `UInt8`, both
 endpoint determines a type and its universe, give the type explicitly,
 as in `Path(Bool -> Bool, fn x => x, fn y => y)`. Goals show the full
 path so you can see which type the checker chose.
+
+## Use finite records and variants
+
+Write the same record literals, field projections and constructor patterns
+in a definition as in a program. Here the outer `Option` has five possible
+values, one absent value and one for each of the four pairs of flags.
+
+```jihoop check
+import std.option { Option, Some, None }
+
+struct Flags { left: bool, right: bool }
+
+def swap(x: Flags) -> Flags { Flags { left: x.right, right: x.left } }
+def update(x: Option(Flags)) -> Option(Flags) {
+    match x { None => None, Some(p) => Some(swap(p)) }
+}
+theorem back(x: Option(Flags)) -> update(update(x)) == x by decide
+```
+
+The result type tells the checker which `None` you mean. Write
+`Option(Flags).None` or `Result(Bool, Flags).Ok(true)` when the constructor
+alone leaves a type argument open. Each pattern binds the payload fields in
+order. Use `_` for a field you do not read.
+
+Use concrete, nonrecursive types built from booleans, ordinary records
+with public fields and tagged sums. The checker enumerates up to 128
+complete values per type, with up to 64 fields per product and 64 runtime
+words per value. A pointer, a hidden field or an overlapping layout prevents
+enumeration. Each value becomes an ordinary finite constructor in the kernel
+and in exported proofs. At a runtime call the compiler uses the original
+record and variant layouts. Only the selected variant's payload contributes
+to its logical value.
 
 ## Use a proof in a program
 

@@ -2,7 +2,7 @@
 
 `.jhp` 한 파일 안에 프로그램과 증명을 함께 쓸 수 있습니다. `fn`은 실행할 함수를
 정의하고, `def`와 `theorem`은 커널이 타입을 검사할 항을 정의합니다.
-[언어 문법](language.md)에서 쓰는 불 값과 필드 없는 합 타입은 양쪽에서 공유합니다.
+[언어 문법](language.md)에서 쓰는 불 값, 유한한 레코드와 합 타입은 양쪽에서 공유합니다.
 
 ## 첫 번째 증명 검사하기
 
@@ -66,6 +66,37 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 `Path(0, n)`과 `Path(n, 0)` 모두 숫자 `0`을 한 바이트로 검사합니다. 두 끝점만으로
 타입과 우주를 알아낼 수 없다면 `Path(Bool -> Bool, fn x => x, fn y => y)`처럼
 타입을 직접 쓰세요. 목표에는 경로의 타입까지 표시되므로 추론 결과를 확인할 수 있습니다.
+
+## 유한한 레코드와 생성자 사용하기
+
+실행 코드에서 쓰는 레코드 리터럴, 필드 접근과 생성자 패턴을 정의에서도 그대로
+씁니다. 아래의 `Option(Flags)`에는 값이 없다는 뜻의 `None` 하나와 두 불 값의
+조합에 따라 만들어지는 `Some` 네 개가 있어 총 다섯 가지 값이 가능합니다.
+
+```jihoop check
+import std.option { Option, Some, None }
+
+struct Flags { left: bool, right: bool }
+
+def swap(x: Flags) -> Flags { Flags { left: x.right, right: x.left } }
+def update(x: Option(Flags)) -> Option(Flags) {
+    match x { None => None, Some(p) => Some(swap(p)) }
+}
+theorem back(x: Option(Flags)) -> update(update(x)) == x by decide
+```
+
+반환 타입을 보면 `None`이 어느 타입의 값인지 알 수 있습니다. 생성자만 보고 타입
+인자를 모두 알 수 없을 때는 `Option(Flags).None`이나
+`Result(Bool, Flags).Ok(true)`처럼 타입을 적으세요. 패턴에서는 생성자의
+필드를 차례로 바인딩합니다. 읽지 않는 필드 자리에 `_`를 써도 됩니다.
+
+불 값, 공개 필드를 가진 일반 레코드와 태그가 붙은 합 타입으로 만든 구체적인
+비재귀 타입을 사용하세요. 검사기는 타입마다 가능한 값을 최대 128개까지
+열거합니다. 곱 하나에 필드는 최대 64개, 값 하나의 실행 시 크기는 최대
+64워드입니다. 포인터나 비공개 필드가 있거나 필드가 겹치면 열거할 수 없습니다.
+커널과 내보낸 증명에서는 값 하나를 유한 타입의 생성자 하나로 나타냅니다.
+실행 코드에서 호출할 때는 원래 레코드와 합 타입의 메모리 배치를 씁니다.
+선택한 생성자의 필드만 논리 값에 반영합니다.
 
 ## 함수에서 증명 사용하기
 
