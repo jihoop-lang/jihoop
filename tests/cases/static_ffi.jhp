@@ -1,0 +1,140 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke, silent }
+import "../../testing/targets.jhp" { LEVELS }
+import std.text { contains, replace }
+
+fn reject_index(ctx: *Context, words: []str) {
+    expect_command(ctx, words, 1, exact(""), includes("could not prove the index is in bounds"))
+}
+
+// The C divisor is dynamic. Only the Jihoop index needs a proof.
+pub fn test_companion(ctx: *Context) {
+    let peer = format(ctx.mem, f"{ctx.tmp}/pick.c")
+    let bad = format(ctx.mem, f"{ctx.tmp}/bad.jhp")
+    let good = format(ctx.mem, f"{ctx.tmp}/good.jhp")
+    let image = format(ctx.mem, f"{ctx.tmp}/app")
+    write(ctx, peer, "int pick(int n) { return 42 / n; }")
+    let source: str = `fn main(argc: i64) -> i64 {
+    let xs = [0, pick(argc as i32) as i64]
+    xs[argc]
+}`
+    write(ctx, bad, source)
+    write(ctx, good, replace(ctx.mem, source, "xs[argc]", "xs[argc & 1]"))
+    reject_index(ctx, [ctx.compiler, "check", peer, bad])
+    for opt in LEVELS {
+        for arch in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+            let target = str(arch)
+            reject_index(ctx, [ctx.compiler, "build", opt, "--target", target, bad, peer, "-o", image])
+            expect(!exists(ctx, image))
+            let core = invoke(ctx, [ctx.compiler, "emit-core", opt, "--target", target, peer, good])
+            expect(!contains(core, "  bounds %"))
+        }
+        expect_command(ctx, [ctx.compiler, "run", opt, good, peer], 42, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", opt, "--runtime-checks", bad, peer], 42, exact(""), exact(""))
+    }
+}
+
+// Importing a header alone must not disable the caller's division proof.
+pub fn test_header(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    let image = format(ctx.mem, f"{ctx.tmp}/out")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/pick.h"), "static inline int pick(int n) { return 42 / n; }")
+    write(ctx, source, `import "pick.h" as c
+fn main(argc: i64) -> i64 { 1764 / (c.pick(argc as i32) as i64) }`)
+    write(ctx, image, "unchanged")
+    for opt in LEVELS {
+        expect_command(ctx, [ctx.compiler, "build", opt, source, "-o", image],
+            1, exact(""), includes("could not prove the divisor is nonzero"))
+        expect_equal(read(ctx, image), "unchanged")
+        expect_command(ctx, [ctx.compiler, "run", opt, "--runtime-checks", source], 42, exact(""), exact(""))
+    }
+}
+
+// Treat the value supplied by an imported ELF function as unknown.
+pub fn test_elf(ctx: *Context) {
+    let peer = format(ctx.mem, f"{ctx.tmp}/pick.c")
+    let obj = format(ctx.mem, f"{ctx.tmp}/pick.o")
+    let entry = format(ctx.mem, f"{ctx.tmp}/app.jhp")
+    let image = format(ctx.mem, f"{ctx.tmp}/app")
+    write(ctx, peer, "int pick(void) { return 1; }")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/pick.h"), "int pick(void);")
+    write(ctx, entry, `import "pick.h" { pick }
+fn main() -> i64 { [0, 42][pick() as i64] }`)
+    // A declaration without its definition must already be opaque at check time.
+    reject_index(ctx, [ctx.compiler, "check", entry])
+    silent(ctx, [ctx.compiler, "check", "--runtime-checks", entry])
+    silent(ctx, [ctx.compiler, "cc", "-c", peer, "-o", obj])
+    for opt in LEVELS {
+        reject_index(ctx, [ctx.compiler, "build", opt, entry, obj, "-o", image])
+        expect(!exists(ctx, image))
+        expect_command(ctx, [ctx.compiler, "run", opt, "--runtime-checks", entry, obj], 42, exact(""), exact(""))
+    }
+}
+
+// A Jihoop export has an open boundary in a relocatable object and a C entry program.
+pub fn test_export(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/export.jhp")
+    let peer = format(ctx.mem, f"{ctx.tmp}/entry.c")
+    let obj = format(ctx.mem, f"{ctx.tmp}/export.o")
+    let compat = format(ctx.mem, f"{ctx.tmp}/compat.o")
+    write(ctx, source, "pub fn select(n: i32) -> i64 { [0, 42][n as i64] }")
+    write(ctx, peer, `long long select(int n);
+int main(int argc, char **argv) { return (int)select(argc); }`)
+    for opt in LEVELS {
+        reject_index(ctx, [ctx.compiler, "build", opt, "-c", source, "-o", obj])
+        expect(!exists(ctx, obj))
+        reject_index(ctx, [ctx.compiler, "emit-core", opt, peer, source])
+        silent(ctx, [ctx.compiler, "build", opt, "--runtime-checks", "-c", source, "-o", compat])
+        expect_command(ctx, [ctx.compiler, "run", opt, peer, compat], 42, exact(""), exact(""))
+    }
+}
+
+// A C entry cannot turn the Jihoop file into an unchecked dependency.
+pub fn test_c_entry(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/peer.jhp")
+    let peer = format(ctx.mem, f"{ctx.tmp}/main.c")
+    write(ctx, peer, `long long select(long long n);
+int main(int argc, char **argv) { return (int)select(argc); }`)
+    write(ctx, source, `fn unused(n: i64) -> i64 { [0, 42][n] }
+pub fn select(n: i64) -> i64 { 42 }`)
+    reject_index(ctx, [ctx.compiler, "check", source, peer])
+    replace_file(ctx, source, "pub fn select(n: i64) -> i64 requires 0 <= n < 2 { [0, 42][n] }")
+    expect_command(ctx, [ctx.compiler, "check", source, peer],
+        1, exact(""), includes("could not prove precondition of select"))
+    // Put the guard at the actual boundary, then prove the call to the private helper.
+    replace_file(ctx, source, `fn pick(n: i64) -> i64 requires 0 <= n < 2 { [0, 42][n] }
+pub fn select(n: i64) -> i64 {
+    if n < 0 || n >= 2 { return 7 }
+    pick(n)
+}`)
+    for opt in LEVELS {
+        expect_command(ctx, [ctx.compiler, "run", opt, peer, source], 42, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", opt, peer, source, "--", "extra"], 7, exact(""), exact(""))
+    }
+}
+
+// A callback receives an index through C without a Jihoop direct caller.
+pub fn test_callback(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    let peer = format(ctx.mem, f"{ctx.tmp}/apply.c")
+    write(ctx, peer, "int apply(int n, int (*callback)(int)) { return callback(n); }")
+    write(ctx, source, `fn pick(n: i32) -> i32 { [0, 42][n as i64] as i32 }
+fn main(argc: i64) -> i64 { apply(argc as i32, pick) as i64 }`)
+    reject_index(ctx, [ctx.compiler, "check", source, peer])
+    for opt in LEVELS {
+        reject_index(ctx, [ctx.compiler, "emit-core", opt, source, peer])
+        expect_command(ctx, [ctx.compiler, "run", opt, "--runtime-checks", source, peer], 42, exact(""), exact(""))
+    }
+}
+
+// Pure C keeps C arithmetic for a divisor supplied at process startup.
+pub fn test_c(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/entry.c")
+    let image = format(ctx.mem, f"{ctx.tmp}/entry")
+    write(ctx, source, "int main(int argc, char **argv) { return 42 / argc; }")
+    for opt in LEVELS {
+        silent(ctx, [ctx.compiler, "cc", opt, source, "-o", image])
+        expect_command(ctx, [image], 42, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", opt, source, "--", "extra"], 21, exact(""), exact(""))
+    }
+}
