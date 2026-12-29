@@ -1,3 +1,63 @@
+// A single-definition temporary consumed in the same basic block
+// cannot carry information across an edge. Keep every input, escaped
+// word, group and multi-definition slot. Branch states are dense in
+// just these remaining slots, regardless of the number of temporaries.
+fn range_layout(g: *RangeFlow, body: *Body) {
+    let usage = alloc_array(Slot, g.mem, g.slots)
+    var group = 0
+    var i = body.first
+    while i != null {
+        let pos = i.position
+        let k = i.kind
+        if k == OP_LABEL { group += 1 }
+        // Use the register allocator's operand table with one pair of
+        // positions per block. A first touch at an odd position was a
+        // write, and any access in a later block increases the end.
+        i.position = 2 * group + 2
+        if k == OP_EXTRACT || k == OP_INSERT {
+            // These aggregate accesses have not been lowered yet.
+            var first = 0
+            let count = guard_writes(i, &first)
+            uses_range(usage, first, count, true, i, null)
+            if k == OP_INSERT { uses_range(usage, i.dst, (i.y + 7) / 8, true, i, null) }
+        } else { collect_uses(usage, i, null, false) }
+        i.position = pos
+        if k == OP_JUMP || k == OP_FALSE || k == OP_RETURN || k == OP_CALL || never_returns(i) {
+            group += 1
+        }
+        i = i.next
+    }
+    g.keep = alloc_array(i64, g.mem, g.slots)
+    var n = 0
+    while n < g.slots {
+        let u = usage + n
+        if n < body.inputs || u.grouped || g.exposed[n] || u.writes != 1 || (u.begin & 1) == 0 ||
+            u.begin != u.end {
+            g.keep[g.count] = n
+            g.count += 1
+        }
+        n += 1
+    }
+}
+
+fn range_restore(g: *RangeFlow, frame: *RangeCell, entry: *RangeCell) {
+    var j = 0
+    while j < g.count {
+        frame[g.keep[j]] = entry[j]
+        j += 1
+    }
+}
+
+fn range_fork(g: *RangeFlow, branch: *RangeCell, frame: *RangeCell, cond: i64) {
+    var j = 0
+    while j < g.count {
+        let n = g.keep[j]
+        branch[n] = frame[n]
+        j += 1
+    }
+    branch[cond] = frame[cond]
+}
+
 fn range_inputs(g: *RangeFlow, body: *Body) -> *RangeCell {
     let frame = alloc_array(RangeCell, g.mem, g.slots)
     var j = 0
@@ -9,7 +69,7 @@ fn range_inputs(g: *RangeFlow, body: *Body) -> *RangeCell {
     var field = body.func.args
     var slot = 0
     while field != null {
-        let width = unsigned_width(field.ty)
+        let width = stored_unsigned_width(field.ty)
         if slice_kind(field.ty) {
             let size = field.ty.base.size
             let bytes = if g.compiler.pointer_bytes == 4 { 4294967295 } else { RANGE_MAX }
@@ -26,6 +86,59 @@ fn range_inputs(g: *RangeFlow, body: *Body) -> *RangeCell {
     frame
 }
 
+// A small counted loop can have an exact result that an interval fixpoint
+// loses, e.g. the number of elements selected by a comprehension. Follow
+// the unique path only while the truth of each branch is established.
+// Every visit to a site has to succeed. An argument sample from a prefix
+// can only widen the set of callers. Return the first unresolved operation,
+// or null if we covered the whole execution.
+fn range_trace(g: *RangeFlow, body: *Body, frame: *RangeCell, limit: i64) -> *Ins {
+    var budget = limit
+    copy_array(RangeCell, frame, g.initial, g.slots)
+    var i = body.first
+    while i != null {
+        g.results[i.position] = true
+        i = i.next
+    }
+    i = body.first
+    while i != null && budget > 0 {
+        budget -= 1
+        let k = i.kind
+        if k == OP_RETURN {
+            range_return(g, i, frame)
+            return null
+        } else if k == OP_JUMP { i = i.target; continue }
+        else if k == OP_FALSE {
+            let value = frame[i.x].span
+            if value.low == 0 && value.high == 0 { i = i.target; continue }
+            if !value.nonzero { return i }
+        } else if (k == OP_CALL && range_call(g, i, frame)) || never_returns(i) { return null }
+        else if k != OP_LABEL {
+            let previous = g.results[i.position]
+            range_instruction(g, frame, i)
+            if !previous { g.results[i.position] = false }
+        }
+        i = i.next
+    }
+    i
+}
+
+// At a cut crossed by no backward edge, none of the operations
+// before the cut can execute again. Discard the entire unfinished loop,
+// including any inner loops that might run with different inputs.
+fn range_prefix(g: *RangeFlow, body: *Body, stop: *Ins) -> i64 {
+    var last = 0
+    var cut = 0
+    var i = body.first
+    while i != null && i.position <= stop.position {
+        if last <= i.position { cut = i.position }
+        let end = g.blocks[i.position].last_back
+        if last < end { last = end }
+        i = i.next
+    }
+    cut
+}
+
 // Flow is solved on original Core. Only loop headers need persistent
 // approximations. A forward join is rebuilt from the current traversal.
 // Never use a provisional result from a widening round as a proof.
@@ -40,13 +153,13 @@ fn range_round(g: *RangeFlow, body: *Body, inputs: *RangeCell, frame: *RangeCell
         if join.loop || join.seen {
             if live { merge_ranges(g, join, frame, false); }
             live = join.seen
-            if live { copy_array(RangeCell, frame, join.entry, g.slots) }
+            if live { range_restore(g, frame, join.entry) }
             if !join.loop { join.seen = false }
         }
         if k == OP_LABEL { i = i.next; continue }
         if live {
             if k == OP_FALSE {
-                copy_array(RangeCell, branch, frame, g.slots)
+                range_fork(g, branch, frame, i.x)
                 if range_assume(g, branch, i.x, false) { range_edge(g, branch, i) }
                 live = range_assume(g, frame, i.x, true)
             } else if k == OP_JUMP {
@@ -57,7 +170,11 @@ fn range_round(g: *RangeFlow, body: *Body, inputs: *RangeCell, frame: *RangeCell
                 live = false
             } else if (k == OP_CALL && range_call(g, i, frame)) || never_returns(i) { live = false }
             else { range_instruction(g, frame, i) }
-        } else { g.results[i.position] = false }
+        } else if bounds_check(i) || integer_division(i) {
+            // No input reaches this instruction in the current CFG
+            // approximation. Only a stable pass may commit that fact.
+            g.results[i.position] = true
+        }
         i = i.next
     }
 }
@@ -74,7 +191,7 @@ fn range_narrow(g: *RangeFlow, body: *Body, refine: bool) -> bool {
         if b.sampled {
             if refine {
                 var j = 0
-                while j < g.slots {
+                while j < g.count {
                     if range_strengthen(&b.entry[j].span, b.candidate + j, 1) { changed = true }
                     j += 1
                 }
@@ -97,9 +214,8 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
         if i.kind == OP_LABEL { labels += 1 }
         i = i.next
     }
-    // Decline unusually large Cartesian products, leaving the existing
-    // symbolic checker to establish every unresolved obligation.
-    if body.slots * (labels + 3) > 2000000 { return false }
+    // Bound the linear storage even when no branch states are needed.
+    if body.slots > 1000000 || total > 1000000 { return false }
     reset_arena(a)
     var flow = zeroed(RangeFlow)
     flow.summary = body.ranges
@@ -108,9 +224,12 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
     flow.slots = if body.slots == 0 { 1 } else { body.slots }
     flow.blocks = alloc_array(RangeBlock, a, total)
     flow.results = alloc_array(bool, a, total)
-    flow.exposed = alloc_array(bool, a, body.slots)
+    flow.exposed = alloc_array(bool, a, flow.slots)
+    var loop = false
+    var checks = false
     i = body.first
     while i != null {
+        if bounds_check(i) || integer_division(i) { checks = true }
         if i.kind == OP_BOUNDS {
             let t = alloc_one(RangeThreshold, a)
             t.length = i.y
@@ -126,16 +245,31 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
             }
         }
         if (i.kind == OP_JUMP || i.kind == OP_FALSE) && i.target.position <= i.position {
+            loop = true
             flow.blocks[i.target.position].loop = true
+            flow.blocks[i.target.position].last_back = i.position + 1
         }
         i = i.next
     }
+    range_layout(&flow, body)
     let inputs = range_inputs(&flow, body)
     flow.initial = inputs
     let frame = alloc_array(RangeCell, a, flow.slots)
+    var trace = body.first
+    if loop && checks { trace = range_trace(&flow, body, frame, 2 * total + 512) }
+    let traced = trace == null
+    var cut = 0
+    let prefix = flow.results
+    if !traced && trace != body.first {
+        cut = range_prefix(&flow, body, trace)
+        if cut > 0 { flow.results = alloc_array(bool, a, total) }
+    }
+    // Decline unusually large Cartesian products, leaving the existing
+    // symbolic checker to establish every unresolved obligation.
+    if !traced && flow.count * (labels + 3) > 2000000 { return false }
     let branch = alloc_array(RangeCell, a, flow.slots)
     var narrowed = 0
-    while true {
+    while !traced {
         range_round(&flow, body, inputs, frame, branch)
         if flow.round >= 2 && range_narrow(&flow, body, !flow.changed && narrowed < 2) {
             narrowed += 1
@@ -145,7 +279,9 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
     }
     i = body.first
     while i != null {
-        if bounds_check(i) || integer_division(i) { i.range_proved = flow.results[i.position] }
+        if bounds_check(i) || integer_division(i) {
+            i.range_proved = flow.results[i.position] || (i.position < cut && prefix[i.position])
+        }
         i = i.next
     }
     true

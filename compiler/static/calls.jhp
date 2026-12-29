@@ -3,6 +3,8 @@
 // previously established inputs and returns, including through recursion.
 // A cutoff loses precision but cannot introduce an unproved hypothesis.
 struct RangeSummary {
+    closure: *Function
+    next_closure: *RangeSummary
     open: bool
     inputs: i64
     outputs: i64
@@ -23,10 +25,13 @@ struct RangeSummary {
     bound: i64
     below: bool
     returned: bool
+    tail: bool
     skip: bool
 }
 
 struct RangeUse {
+    callee: *RangeSummary
+    alternative: *RangeUse
     caller: *RangeSummary
     next: *RangeUse
     other: *RangeUse
@@ -64,6 +69,25 @@ fn range_sample(out: *WordRange, count: i64, words: *RangeCell, seen: bool) {
     }
 }
 
+// An unchanged recursive result followed solely by labels, forward
+// jumps and whole-result copies has the range of some base return.
+// Induct on the finite chain of returning calls. No statement about the
+// original arguments or about termination follows from this observation.
+fn forwards_result(i: *Ins) -> bool {
+    let count = words(i.func.result)
+    if count == 0 { return false }
+    var slot = i.dst
+    var p = i.next
+    while p != null {
+        if p.kind == OP_RETURN { return p.x == slot && p.y == count }
+        if p.kind == OP_JUMP && p.target.position > p.position { p = p.target; continue }
+        if p.kind == OP_COPY && p.x == slot && p.y == count { slot = p.dst }
+        else if p.kind != OP_LABEL { return false }
+        p = p.next
+    }
+    false
+}
+
 fn range_call(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
     let f = i.func
     let s = f.code.ranges
@@ -84,6 +108,10 @@ fn range_call(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
         }
         use.seen = true
     }
+    if s == g.summary && forwards_result(i) {
+        s.tail = true
+        return true
+    }
     // A normal return can refine only the snapshots passed by value.
     // Later writes through a pointer invalidate any exposed copies.
     if !s.stops && i.y == s.inputs {
@@ -99,8 +127,9 @@ fn range_call(g: *RangeFlow, i: *Ins, frame: *RangeCell) -> bool {
                 if a.nonzero && !range_assume(g, frame, i.x + j, true) { return true }
                 if a.low == 0 && a.high == 0 && !range_assume(g, frame, i.x + j, false) { return true }
                 var n = 0
-                while n < g.slots {
-                    if frame[n].name == arg.name { intersect_range(&frame[n].span, a); }
+                while n < g.count {
+                    let word = frame + g.keep[n]
+                    if word.name == arg.name { intersect_range(&word.span, a); }
                     n += 1
                 }
             }
@@ -121,11 +150,12 @@ fn range_return(g: *RangeFlow, i: *Ins, frame: *RangeCell) {
         var j = 0
         while j < s.inputs {
             let arg = g.initial[j].name
-            if arg != null && (arg == result.name || arg == result.ceiling) {
+            if arg != null && arg == result.ceiling {
                 bound = j + 1
-                strict = arg == result.ceiling && result.strict
+                strict = result.strict
                 break
             }
+            if arg != null && arg == result.name { bound = j + 1 }
             j += 1
         }
         if !s.returned { s.bound = bound; s.below = strict }
@@ -156,7 +186,7 @@ fn range_call_result(g: *RangeFlow, i: *Ins, frame: *RangeCell) {
             range_limit(&out.span, if s.strict { OP_LT } else { OP_LE }, limit.span);
         }
     }
-    let width = unsigned_width(f.result)
+    let width = stored_unsigned_width(f.result)
     if width > 0 && width < 64 {
         intersect_range(&frame[i.dst].span, word_range(0, (1 << width) - 1));
     }
@@ -169,7 +199,7 @@ fn range_strengthen(old: *WordRange, new: *WordRange, n: i64) -> bool {
         let x = old[j]
         var y = x
         if intersect_range(&y, new[j]) && (x.low != y.low || x.high != y.high ||
-            x.nonzero != y.nonzero || x.not_minus_one != y.not_minus_one) {
+            x.nonzero != y.nonzero || x.not_minus_one != y.not_minus_one || x.target != y.target) {
             old[j] = y
             changed = true
         }
@@ -178,25 +208,63 @@ fn range_strengthen(old: *WordRange, new: *WordRange, n: i64) -> bool {
     changed
 }
 
+fn range_link(a: *Arena, from: *RangeSummary, to: *RangeSummary, i: *Ins) {
+    let use = alloc_one(RangeUse, a)
+    use.alternative = i.range_use
+    i.range_use = use
+    use.callee = to
+    use.caller = from
+    use.args = alloc_array(WordRange, a, to.inputs)
+    use.next = to.uses
+    to.uses = use
+    use.other = from.calls
+    from.calls = use
+}
+
+// The closed Jihoop closure ABI puts the code pointer first, followed
+// by arguments and captures. Include every invocation of the same width,
+// even when the address has escaped into a record or a slice. Narrow this
+// set only on a path carrying an exact function address. Unknown pointers
+// have no result guarantee.
+fn range_invoke(i: *Ins, frame: *RangeCell) {
+    let target = frame[i.x].span.target
+    var use = i.range_use
+    while use != null {
+        let s = use.callee
+        if target == null || target == s.closure {
+            if !s.open {
+                range_sample(use.args, s.inputs, frame + i.x + 1, use.seen)
+                use.seen = true
+            }
+            if target != null && s.outputs == words(i.signature.base) {
+                var j = 0
+                while j < s.outputs { frame[i.dst + j].span = s.result[j]; j += 1 }
+            }
+        }
+        use = use.alternative
+    }
+}
+
 // Never infer an input from a partial set of callers. In particular,
 // skip all the outgoing edges of a body too large for range analysis.
-fn range_open_edges(a: *Arena, body: *Body, all: bool) {
+fn range_open_edges(a: *Arena, body: *Body, closures: *RangeSummary, all: bool) {
     var i = body.first
     while i != null {
         if !all { i.range_proved = false }
-        if i.kind == OP_FUNCTION || (i.kind == OP_CALL && (all || i.y != i.func.code.inputs)) {
+        if (i.kind == OP_FUNCTION && i.func.code.ranges.closure == null) ||
+            (i.kind == OP_CALL && (all || i.y != i.func.code.inputs)) {
             i.func.code.ranges.open = true
         }
-        if !all && i.kind == OP_CALL {
-            let to = i.func.code.ranges
-            let use = alloc_one(RangeUse, a)
-            i.range_use = use
-            use.caller = body.ranges
-            use.args = alloc_array(WordRange, a, to.inputs)
-            use.next = to.uses
-            to.uses = use
-            use.other = body.ranges.calls
-            body.ranges.calls = use
+        if !all && i.kind == OP_CALL { range_link(a, body.ranges, i.func.code.ranges, i) }
+        if i.kind == OP_INVOKE {
+            var s = closures
+            while s != null {
+                if s.closure.code.inputs == i.y - 1 {
+                    if all || i.signature.kind == TY_CFN { s.open = true }
+                    else { range_link(a, body.ranges, s, i) }
+                }
+                s = s.next_closure
+            }
         }
         if i.kind == OP_ASM && i.assembly.child != null { i.assembly.child.code.ranges.open = true }
         i = i.next
@@ -236,14 +304,14 @@ fn update_ranges(s: *RangeSummary) -> bool {
     var notify = false
     if s.sampled {
         if s.returned {
-            if s.bound != 0 && (s.upper == 0 || (s.upper == s.bound && !s.strict && s.below)) {
+            if !s.tail && s.bound != 0 && (s.upper == 0 || (s.upper == s.bound && !s.strict && s.below)) {
                 s.upper = s.bound
                 s.strict = s.below
                 notify = true
             }
             if range_strengthen(s.result, s.outgoing, s.outputs) { notify = true }
-            if range_strengthen(s.after, s.observed, s.inputs) { notify = true }
-        } else if !s.stops { s.stops = true; notify = true }
+            if !s.tail && range_strengthen(s.after, s.observed, s.inputs) { notify = true }
+        } else if !s.tail && !s.stops { s.stops = true; notify = true }
         s.sampled = false
     }
     if notify {
@@ -256,15 +324,31 @@ fn update_ranges(s: *RangeSummary) -> bool {
     notify || s.dirty
 }
 
+fn range_private(f: *Function) -> bool {
+    if f.contract_item != null { return !f.contract_item.symbol.public }
+    let t = f.name
+    if t == null || t.src == null { return false }
+    let m = scope_of(t)
+    if m == null || m.names == null { return false }
+    let b = binding(m, t.text)
+    b != null && !b.public && b.global != null && !b.global.public && b.global.func == f
+}
+
 fn infer_ranges(c: *Compiler) {
     let a = arena()
     let work = arena()
+    var closures: *RangeSummary = null
     var f = c.funcs
     while f != null {
         if f.live {
             let s = range_signature(a, f)
             f.code.ranges = s
-            let external = c.entry == null && (f.contract_item == null || f.contract_item.symbol.public)
+            if c.entry != null && f.captures != null && f.captures.closure != null {
+                s.closure = f
+                s.next_closure = closures
+                closures = s
+            }
+            let external = c.entry == null && !range_private(f)
             s.open = external || f == c.entry || f.startup || f.export_symbol != null ||
                 f.callback_label != null || f.c_declaration
         }
@@ -277,7 +361,7 @@ fn infer_ranges(c: *Compiler) {
     }
     f = c.funcs
     while f != null {
-        if f.live { range_open_edges(a, f.code, false) }
+        if f.live { range_open_edges(a, f.code, closures, false) }
         f = f.next
     }
     var pass = 0
@@ -289,11 +373,12 @@ fn infer_ranges(c: *Compiler) {
                 s.dirty = false
                 s.sampled = true
                 s.returned = false
+                s.tail = false
                 var use = s.calls
                 while use != null { use.seen = false; use = use.other }
                 if !prove_ranges(c, f.code, work) {
                     f.code.ranges.skip = true
-                    range_open_edges(a, f.code, true)
+                    range_open_edges(a, f.code, closures, true)
                 }
             }
             f = f.next
@@ -313,7 +398,7 @@ fn infer_ranges(c: *Compiler) {
             f.code.ranges = null
             var i = f.code.first
             while i != null {
-                if i.kind == OP_CALL { i.range_use = null }
+                if i.kind == OP_CALL || i.kind == OP_INVOKE { i.range_use = null }
                 i = i.next
             }
         }

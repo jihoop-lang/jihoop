@@ -1,0 +1,182 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import std.text { contains, replace }
+
+fn accepted(ctx: *Context, source: str) {
+    for level in ["-O0", "-O3"] {
+        let core = invoke(ctx, [ctx.compiler, "emit-core", str(level), "-e", source])
+        for op in ["  bounds %", "  index %", "  endpoint %"] { expect(!contains(core, str(op))) }
+        expect_command(ctx, [ctx.compiler, "run", str(level), "-e", source], 42, exact(""), exact(""))
+    }
+}
+
+fn rejected(ctx: *Context, source: str) {
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "emit-core", str(level), "-e", source],
+            1, exact(""), includes("could not prove"))
+    }
+}
+
+// All direct calls contribute. A second unconstrained use invalidates the first proof.
+pub fn test_callers(ctx: *Context) {
+    let source: str = `fn at(i: i64) -> i64 = [0, 42][i]
+fn main(argc: i64) -> i64 = at(argc & 1) + at(0)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "at(0)", "at(argc)"))
+    rejected(ctx, replace(ctx.mem, source, "at(0)", "at(argc + 1)"))
+}
+
+// The returned word is bounded by the actual argument, including a dynamic length.
+pub fn test_result(ctx: *Context) {
+    let source: str = `import std.io { fatal }
+fn checked(n: i64, limit: i64) -> i64 {
+    if n < 0 || n >= limit { fatal("outside") }
+    n
+}
+fn lookup(xs: []i64, n: i64) -> i64 = xs[checked(n, xs.len)]
+fn main(argc: i64) -> i64 = lookup([0, 42], argc)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "n >= limit", "n > limit"))
+    rejected(ctx, replace(ctx.mem, source, "xs.len", "xs.len + 1"))
+}
+
+// A callee can establish facts about the argument on every normal return.
+pub fn test_predicate(ctx: *Context) {
+    let source: str = `import std.io { fatal }
+fn demand(ok: bool) { if !ok { fatal("outside") } }
+fn main(argc: i64) -> i64 {
+    demand(argc > 0 && argc < 3)
+    [10, 42, 3][argc] / argc
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "fatal(\"outside\")", "return"))
+    rejected(ctx, replace(ctx.mem, source, "argc > 0", "argc >= 0"))
+}
+
+// Bounds carried unchanged through recursion need an independent entry.
+pub fn test_forwarding(ctx: *Context) {
+    let source: str = `fn take(i: i64, n: i64) -> i64 {
+    if n <= 0 { return [0, 42][i] }
+    take(i, n - 1)
+}
+fn main(argc: i64) -> i64 = take(argc & 1, argc)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "take(i, n", "take(i + 1, n"))
+}
+
+// The exit count of the producer bounds the entire reverse walk.
+pub fn test_reverse(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    var stack = zeroed([60]i64)
+    var n = 0
+    while n < 60 && n < argc {
+        stack[n] = 42
+        n += 1
+    }
+    var sum = 0
+    while n > 0 {
+        n -= 1
+        sum += stack[n]
+    }
+    sum
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "n < 60", "n <= 60"))
+    rejected(ctx, replace(ctx.mem, source, "n -= 1", "n -= 2"))
+}
+
+// A nonempty half-open interval has a representable midpoint below its end.
+pub fn test_midpoint(ctx: *Context) {
+    let source: str = `fn find(xs: []i64, key: i64) -> i64 {
+    var lo = 0
+    var hi = xs.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let x = xs[mid]
+        if x == key { return 42 }
+        if x < key { lo = mid + 1 } else { hi = mid }
+    }
+    0
+}
+fn main(argc: i64) -> i64 = find([1, 2, 3], argc)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "/ 2", "/ 1"))
+    rejected(ctx, replace(ctx.mem, source, "lo < hi", "lo <= hi"))
+}
+
+// A checked unsigned index excludes every high-bit word.
+pub fn test_unsigned(ctx: *Context) {
+    let source: str = `fn at(n: u64) -> i64 {
+    if n >= 2 { return 0 }
+    [0, 42][n as i64]
+}
+fn main(argc: i64) -> i64 = at(argc as u64) + at(18446744073709551615)`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "n >= 2", "n > 2"))
+}
+
+// A store through a previously saved pointer invalidates the checked word.
+pub fn test_exposure(ctx: *Context) {
+    let source: str = `fn change(p: *i64) { *p = 0 }
+fn main(argc: i64) -> i64 {
+    var n = argc
+    let p = &n
+    if n < 1 { return 0 }
+    let saved = n
+    change(p)
+    42 / saved
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "42 / saved", "42 / n"))
+}
+
+// Boolean bytes can be reinterpreted without passing through a comparison.
+pub fn test_storage(ctx: *Context) {
+    let source: str = `union Byte { raw: u8, flag: bool }
+fn at(b: bool) -> i64 = [0, 42][b as i64]
+fn main() -> i64 { let v = Byte { raw: 7 }; at(v.flag) }`
+    rejected(ctx, source)
+    rejected(ctx, `union Byte { raw: u8, flag: bool }
+fn raw() -> bool { let v = Byte { raw: 7 }; v.flag }
+fn main() -> i64 = [0, 42][raw() as i64]`)
+}
+
+// The coordinate check must still hold after signed wrap and all incoming paths.
+pub fn test_wrap(ctx: *Context) {
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    if n < 0 { return 0 }
+    let i = n + 1
+    if i < 2 { return [1, 42][i] }
+    0
+}`)
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    let d = if n > 1 { 2 } else { -1 }
+    -9223372036854775808 / d
+}`)
+}
+
+// Proof replay can check a declaration under its contract. An open library
+// and a concrete call with an invalid input must independently justify it.
+pub fn test_declarations(ctx: *Context) {
+    let source: str = "pub verified fn at(i: i64) -> i64 requires 0 <= i < 2 ensures result >= 0 = [0, 42][i]"
+    let file = format(ctx.mem, f"{ctx.tmp}/contract.jhp")
+    write(ctx, file, source)
+    jihoop(ctx, ["check", file])
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source],
+        1, exact(""), includes("could not prove"))
+    expect_command(ctx, [ctx.compiler, "check", "-e", format(ctx.mem, f"{source}\nfn main() -> i64 = at(2)")],
+        1, exact(""), includes("precondition"))
+}
+
+// Short-circuit and constant branches can make an operation unreachable.
+// A data-dependent branch with the same expression must still be rejected.
+pub fn test_dead_edges(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    if false && 1 / 0 > 0 { return 1 }
+    if true || [0, 1][argc] == 2 { return 42 }
+    3 % 0
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "false &&", "argc < 1 &&"))
+    rejected(ctx, replace(ctx.mem, source, "true ||", "argc > 1 ||"))
+}
