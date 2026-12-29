@@ -9,6 +9,206 @@
 `ensures 1 <= result <= 10`처럼 결과에도 범위를 지정할 수 있습니다.
 부호가 있는 정수와 없는 정수의 계약에서 같은 표기를 씁니다.
 
+## 부호 있는 정수에 대한 술어 검증하기
+
+입력이 하나 이상이고 모두 `i64`인 검증 함수는 `bool`을 반환할 수 있습니다.
+참일 때와 거짓일 때를 모두 설명하는 사후조건을 적어 보세요.
+
+```jihoop run
+verified fn positive(n: i64) -> bool
+    ensures result == (n > 0)
+= n > 0
+
+verified fn clamp(n: i64) -> i64
+    ensures result >= 0
+= if positive(n) { n } else { 0 }
+
+theorem threshold(n: Int64) -> positive(n) == (n >= 1) by contract
+
+println(positive(0), clamp(-3), clamp(4))
+```
+
+실행 결과는 `false 0 4`입니다. `clamp`를 검증할 때 `positive(n)`이 참인
+분기에서는 `n > 0`을, 거짓인 분기에서는 `n <= 0`을 알 수 있습니다.
+술어의 사후조건을 `ensures true`로 바꾸면 어떤 입력에서도 두 결과가
+모두 가능해져 `threshold`와 `clamp`의 사후조건을 증명할 수 없습니다. 술어에
+`requires`가 있으면 호출하는 쪽에서 먼저 그 조건을 증명해야 합니다.
+
+술어의 사후조건에는 `result`, `!result`, `&&`, `||`, `==`, `!=`를 쓸 수
+있습니다. 불리언 등식의 양변은 모두 술어여야 합니다. 비교식을 등식의
+한쪽에 쓸 때는 `(n > 0)`처럼 괄호로 묶습니다. 일반 코드에서 반환값의
+타입은 `bool`이고 증명에서는 [`Bool`](kernel.md#부호-있는-정수-계약을-정리로-사용하기)입니다.
+[술어 예제](../../examples/verified_predicates.jhp)에서는 검증 함수의
+`comptime` 콜백과 `std.slice.count`에 `positive`를 넘깁니다.
+
+## 제네릭 함수 검증하기
+
+매개변수마다 타입을 씁니다. `comptime`으로 타입 매개변수를 선언하면
+계약이 있는 함수에서도 쓸 수 있습니다. 다음 예제에서 부호 있는 정수,
+유한 타입, 비트 벡터에 대한 검증은 각각 독립적으로 이루어집니다.
+
+```jihoop run
+verified fn keep(comptime T: type, n: T) -> T
+    ensures result == n
+= n
+
+theorem kept(n: Int64) -> keep[Int64](n) == n by contract
+theorem keptBool(n: Bool) -> Path(Bool, keep[Bool](n), n) { certificate(keep[Bool])(n) }
+
+println(keep(42), keep(true), keep(9u8))
+```
+
+쓰지 않은 템플릿에는 증명서가 없습니다. 일반 코드나 증명에서 호출할 때
+구체화한 함수를 검증합니다. 시그니처를 지원하지 않거나 사전조건을
+증명할 수 없으면 빌드가 중단됩니다. 증명에서는 타입과 이름이 있는
+`comptime` 콜백을 선언 순서대로 대괄호 안에 씁니다.
+`bv_model(keep[UInt8])`은 8비트 인스턴스를 가리킵니다.
+타입이 같아도 콜백이 바뀌면 본문을 따로 검증합니다.
+
+[verified_specializations.jhp](../../examples/verified_specializations.jhp)에서
+콜백을 지정하는 방법과 세 가지 타입의 증명을 볼 수 있습니다.
+
+## 슬라이스 파이프라인 검증하기
+
+```jihoop run
+import std.slice { count }
+
+fn above(xs: []i64, limit: i64) -> i64
+    ensures 0 <= result <= xs.len
+{
+    xs |> count(fn x => x > limit)
+}
+
+println(above([2, 3, 3, 5], 2))
+```
+
+결과는 `3`입니다. 검증하는 정수 함수에서 읽기 전용 `[]i64`와
+`comptime fn(i64) -> bool`을 받아 `i64`를 반환하는 템플릿을 호출한다고
+가정합시다. 템플릿에 계약이 없으면 검사기는 결과가 0 이상이고 입력 길이
+이하라는 명제를 세우고 검증합니다. 단순 순회에서는 누적값이 지금까지
+방문한 원소 수 이하인지도 검사합니다. 이름이 같은 함수라도 증명에 실패하면
+컴파일을 중단합니다. `--explain`으로 추론한 범위를 보고 `--vc-proof`로
+호출자와 순회의 증명을 함께 내보낼 수 있습니다.
+
+검사기는 구체화한 스칼라 콜백의 본문을 분기와 조기 반환까지 포함해 호출
+위치에 펼칩니다. 캡처한 `i64`는 각각 별도 입력이 되고, 호출 시점의 값이
+복사됩니다. 계약을 선언한 콜백은 따로 검증하며 호출자가 사전조건을
+증명합니다. 펼칠 콜백에 검사하지 않은 효과나 반복문이 있거나 주소를
+캡처하면 거부합니다. 일반 함수에서 `std.slice.count`를 부를 때는
+기존처럼 부수 효과가 있는 콜백도 쓸 수 있습니다.
+
+[예제](../../examples/verified_count.jhp)에서 두 경곗값을 캡처하는 경우와
+빈 슬라이스, 중복 원소도 확인할 수 있습니다. 호출자에게 `requires sorted(xs)`와
+슬라이스 원소를 한정하는 사후조건이 있으면 어떤 원소를 셌는지도 추론합니다.
+원소를 상수나 캡처한 경곗값과 `<`, `<=`, `>`, `>=`로 직접 비교할 수 있습니다.
+`x > k`이면 `xs.len - result`부터 끝까지 조건을 만족하고 `x <= k`이면
+처음부터 `result` 직전까지 만족합니다. 둘 다 빈 구간을 허용합니다.
+[이진 탐색과 비교하는 예제](../../examples/count_equivalence.jhp)는 이렇게 구한
+경계를 이용해 기존 증명을 새 구현으로 옮깁니다. 다른 술어에는 개수의 범위를
+추론합니다.
+
+## 콜백의 계산 결과를 계약에 쓰기
+
+```jihoop run
+pure fn clamp(x: i64) -> i64 = if x < 0 { 0 } else { x }
+
+verified fn apply(n: i64, comptime step: fn(i64) -> i64) -> i64
+    ensures result == step(n)
+= step(n)
+
+theorem nonnegative(n: Int64) -> 0 <= apply[clamp](n) by contract
+
+println(apply(-3, clamp))
+```
+
+부호 있는 정수 계약에서는 `requires`, `ensures`, `invariant`와 그 안의
+슬라이스 한정자에서 `comptime` 콜백을 호출할 수 있습니다. 인자는
+`i64`, 결과는 `i64` 또는 `bool`입니다. 검사기는 선택된 본문의 비교,
+덧셈, 뺄셈, 곱셈, 분기와 단락 평가를 산술식과 논리식으로 옮깁니다.
+콜백 식 안에 메모리 접근, 반복문, 다른 함수 호출이 있으면 거부합니다.
+
+계약에서 콜백을 쓰면 콜백의 사전조건과 실제 실행 경로의 중간 계산에서
+오버플로가 없다는 조건도 생깁니다. `requires`에 쓰면 호출자가,
+`ensures`에 쓰면 구현이 이 조건을 증명합니다. 가령 `(x + 1) - 1`도
+`x`가 부호 있는 정수의 최댓값보다 작아야 합니다.
+[예제](../../examples/contract_callbacks.jhp)에서 경곗값을 캡처한
+경우와 그 호출자에 대한 정리를 볼 수 있습니다.
+
+## 검증된 컬렉션 연산 사용하기
+
+```jihoop run
+import std.verified.functional as seq
+
+let xs = [1, 3, 3, 4, 5]
+let k = 3
+var out = [0, 0, 0, 0, 0]
+let n = xs |> seq.filter(out[..], fn x => x > k)
+println(n, out)
+println(xs |> seq.find(fn x => x > k))
+```
+
+실행 결과는 `2 [4, 5, 0, 0, 0]`과 `3`입니다. 이 모듈은 `i64` 슬라이스를
+다룹니다. 출력 저장 공간은 호출자가 준비하며 입력과 겹치지 않음을
+증명해야 합니다. 각 계약은 다음 성질을 보장합니다.
+
+| 연산 | 보장하는 성질 |
+| --- | --- |
+| `map` | 입력과 출력 길이가 같고 각 출력값이 해당 입력값에 콜백을 적용한 결과와 같습니다. 호출자가 모든 입력에서 콜백이 정의됨을 증명합니다. |
+| `filter` | 조건에 맞는 원소를 중복 횟수와 순서까지 보존해 복사합니다. 쓴 개수를 반환하며 나머지 공간은 그대로입니다. |
+| `find` | 조건을 만족하는 첫 인덱스입니다. 없으면 입력 길이를 반환합니다. |
+| `count` | 조건에 맞는 원소마다 정확히 1을 더합니다. 결과는 0 이상 입력 길이 이하입니다. |
+| `count_suffix` | 정렬된 입력에서 경계 앞의 모든 원소는 조건을 만족하지 않고 경계부터는 모두 만족합니다. 이 성질을 증명할 수 없는 조건은 거부합니다. |
+| `fold` | 초깃값에서 출발해 왼쪽부터 각 원소에 누적 함수를 한 번씩 적용합니다. 빈 슬라이스에서는 초깃값을 반환합니다. |
+| `fold_invariant` | 왼쪽부터 입력마다 누적 함수를 한 번씩 적용하고 누적값에 주어진 조건을 유지합니다. |
+
+### 순회의 각 단계 검증하기
+
+아래 사후조건은 각각 반복문 하나의 전체 순회를 기술합니다.
+`while i < xs.len infer` 바로 다음에 대응하는 불변식을 적습니다.
+인덱스와 누적값은 서로 다른 `i64` 지역 변수로 선언합니다.
+
+| 사후조건 | 반복문 불변식 |
+| --- | --- |
+| `ensures counted(xs, test)` | `invariant counted(i, total)` |
+| `ensures filtered(xs, dst, test)` | `invariant filtered(i, kept)` |
+| `ensures folded(xs, initial, step)` | `invariant folded(i, acc)` |
+
+컴파일러는 초깃값, 현재 위치에서 읽은 값, 각 분기의 갱신과 최종 반환을
+검사합니다. 필터는 조건을 만족할 때에만 현재 입력을 다음 출력 위치에
+그대로 써야 합니다. 왼쪽 접기는 `initial`부터 시작해 각 원소에
+`step(acc, xs[i])`를 적용한 누적값을 반환해야 합니다. 콜백은
+`comptime` 매개변수로 받으며 매 단계에서 정의되어야 합니다.
+`fold`와 `fold_invariant` 모두 [순회 증명서](kernel.md)를 제공합니다.
+다음 단계의 안전성을 증명하거나 호출자에게 결과의 성질을 보장하기 위해
+누적값에 관한 조건이 필요하다면 `fold_invariant`를 쓰세요.
+
+`0 <= kept <= i` 같은 일반 불변식도 함께 쓸 수 있습니다. 일반 호출자는
+명시한 산술 조건과 원소별 사후조건을 이용할 수 있습니다.
+[컬렉션 예제](../../examples/verified_collections.jhp)는 출력 슬라이스를
+재사용하고 캡처한 하한을 보존하며 왼쪽으로 접습니다.
+`--vc-proof`로 내보내면 실제 Core를 따라 순회를 독립적으로 검사할 수 있습니다.
+
+### 두 번의 map을 한 번으로 합쳐도 됨을 증명하기
+
+[map 합성 예제](../../examples/verified_map_fusion.jhp)는 부호 있는 정수의
+범위를 0부터 100까지로 제한합니다. `twoPass`는 먼저 음수를 0으로 바꿔
+임시 슬라이스에 저장하고, 두 번째 순회에서 100보다 큰 값을 100으로
+바꿉니다. `onePass`는 한 번의 `map`에서 두 조건을 모두 검사하므로
+임시 슬라이스가 필요 없습니다. 두 구현 모두 슬라이스의 길이가 같고
+저장 공간이 서로 겹치지 않아야 합니다.
+
+`composed`는 `contract at [i]`로 범위 안의 임의 위치에서 세 가지
+`map` 특수화를 비교합니다. `sameAt`은 두 실행 함수가 출력 슬라이스의
+초깃값이 달라도 같은 값을 쓰는지 확인합니다. `fusion`은 출력 전체를
+`Fin(n) -> Int64` 함수로 보고 두 함수 사이의 경로를 증명합니다.
+`reuse`는 이 경로를 따라 증명이나 데이터를 옮깁니다. 호출자가 임시
+슬라이스도 읽는다면 그 내용에 대해서는 별도의 증명이 필요합니다.
+
+```sh
+out/jihoop run examples/verified_map_fusion.jhp
+out/jihoop test verified_map_fusion/replay
+```
+
 ## 여섯 장의 표 값 검증하기
 
 한 장에 7인 표를 한 번에 한 장에서 여섯 장까지 살 수 있습니다.

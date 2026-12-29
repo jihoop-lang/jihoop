@@ -220,6 +220,24 @@ def run.{u}[A: Type.{u}](f: A -> A, x: A) -> A { f(x) }
 theorem later : Path(Type1, run(fn x => x, Type), Type) { refl }
 ```
 
+For a function `A -> B`, the checker can also infer `B` from a lambda
+body once it knows `A`. Here `true` fixes `A = Bool`, so the checker
+can bind `b` and infer `B = UInt8` from the two branches. The second
+call infers a different result universe.
+
+```jihoop check
+def runWith.{u,v}[A: Type.{u}, B: Type.{v}](f: A -> B, x: A) -> B { f(x) }
+
+theorem byte : Path(UInt8, runWith(fn b => if b { 1u8 } else { 0u8 }, true), 1u8) { refl }
+theorem larger : Path(Type1, runWith(fn _ => Type, false), Type) { refl }
+```
+
+This works in module arguments too. The checker can use earlier
+inferred parameters and explicit type arguments. The lambda's input type must
+already be available, and an inferred `B` must be independent of its
+local variable. If the body needs a goal, supply one with brackets,
+as in `runWith[Bool, Path(Bool, true, true)](fn _ => refl, false)`.
+
 A plain numeral can use a type determined by another argument. If it
 has to supply the type itself, the usual literal defaults apply. In
 `def second[A: Type, B: Type](x: A, y: B) -> B { y }`, the call
@@ -531,8 +549,8 @@ remaining faces.
 - Logical terms can use [models of checked functions](kernel.md#use-a-proof-in-a-program).
   Unchecked runtime functions, runtime constants, pointers, raw memory,
   layout queries, system calls, general recursion and `comptime` remain unavailable.
-- Runtime code can call a concrete `def` on booleans, nongeneric
-  payload-free sums with up to 128 constructors, `Int64`, unsigned
+- Runtime code can call a concrete `def` on booleans,
+  [finite records and sums](kernel.md#use-finite-records-and-variants), `Int64`, unsigned
   words and fixed arrays of 1 to 32 signed words.
   A `Sigma` result with a path as its second component returns just the
   value. The same applies to a function returning a path in the second

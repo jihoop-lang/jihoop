@@ -1,0 +1,192 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cubical_fixtures.jhp" { replay_goals, replay, AlsoOriginal }
+import "../../testing/driver.jhp" { build_targets }
+import "../../testing/cli.jhp" { invoke, stdout }
+import std.text { contains, count }
+
+const library: str = "lib/std/verified/functor.jhp"
+const models: str = "lib/std/verified/functor_models.jhp"
+const client: str = "examples/functor_laws.jhp"
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Replay the arbitrary-universe theorem, then replace the proof with a constant path.
+pub fn test_generic(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", library], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "--lib", "--trust-summary", library],
+        0, exact(""), exact("trust mapRoundTrip rules=none\n"))
+    replay(ctx, library, "mapRoundTrip", AlsoOriginal, "lam lam lam lam lam lam lam lam lam lam line v 1",
+        1, AnyOutput, includes("cubical path start differs"))
+}
+
+// Postcomposition maps the value read at each input. Equality follows by function extensionality.
+pub fn test_reader(ctx: *Context) {
+    replay_goals(ctx, `import std.verified.functor { Identity, Composition, checked, Mapping }
+def Reader(A: Type) -> Type { Bool -> A }
+def post(A: Type, B: Type, f: A -> B, r: Reader(A)) -> Reader(B) { fn b => f(r(b)) }
+theorem unit : Identity(Reader, post) by { intro A r; funext b; refl }
+theorem fusion : Composition(Reader, post) by { intro A B C f g r; refl }
+module Read = Mapping(Reader, checked(Reader, post, unit, fusion))
+theorem observe(r: Reader(Bool), b: Bool) -> Path(Bool, Read.map(fn x => x, r, b), r(b)) {
+    path i => Read.identity(r, i, b)
+}`)
+}
+
+// Discarding the input fails the identity law even when all output types are Bool.
+pub fn test_identity(ctx: *Context) {
+    reject(ctx, `import std.verified.functor { Identity }
+def Flag(A: Type) -> Type { Bool }
+def drop(A: Type, B: Type, f: A -> B, bit: Bool) -> Bool { false }
+theorem bad : Identity(Flag, drop) by { intro A x; refl }`, "refl endpoints differ")
+}
+
+// Flipping once for each map makes one pass disagree with two.
+pub fn test_composition(ctx: *Context) {
+    reject(ctx, `import std.verified.functor { Composition }
+def Flag(A: Type) -> Type { Bool }
+def invert(A: Type, B: Type, f: A -> B, bit: Bool) -> Bool { !bit }
+theorem bad : Composition(Flag, invert) by { intro A B C f g x; refl }`, "refl endpoints differ")
+}
+
+// A witness for a different map cannot satisfy either field of the checked package.
+pub fn test_mismatched(ctx: *Context) {
+    let defs: str = `import std.verified.functor { Identity, Composition, Functor, checked }
+def Flag(A: Type) -> Type { Bool }
+def keep(A: Type, B: Type, f: A -> B, bit: Bool) -> Bool { bit }
+def drop(A: Type, B: Type, f: A -> B, bit: Bool) -> Bool { false }
+theorem unit : Identity(Flag, keep) by { intro A x; refl }
+theorem fusion : Composition(Flag, drop) by { intro A B C f g x; refl }
+`
+    for op in ["keep", "drop"] {
+        reject(ctx, format(ctx.mem, f"{defs}def bad : Functor(Flag) {{ checked(Flag, {op}, unit, fusion) }}"),
+            "cubical type mismatch")
+    }
+}
+
+// Generate the proof and expected statements in separate compiler processes.
+fn check_goals(ctx: *Context, source: str, trust: str, total: i64) {
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "-O0", "--trust-summary", "--cubical-proof", proof, source],
+        0, exact(""), exact(trust))
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "-O3", "--target", "wasm32", "--cubical-goals", goals, source],
+        0, exact(""), exact(""))
+    expect_command(ctx, [proof_checker(ctx), proof, goals], 0,
+        exact(format(ctx.mem, f"checked cubical theorems: {total}\nmatched expected cubical goals\n")), exact(""))
+}
+
+// Replay both functor laws for Maybe and the inductive proofs for arbitrary lists.
+pub fn test_instances(ctx: *Context) {
+    check_goals(ctx, models, `trust maybeIdentity rules=hit
+trust maybeComposition rules=hit
+trust listIdentity rules=hit
+trust listComposition rules=hit
+`, 4)
+}
+
+// Check the three round trips, lifted transport and the concrete readings against independent goals.
+pub fn test_client(ctx: *Context) {
+    check_goals(ctx, client, `trust decoded rules=none
+trust optionalRoundTrip rules=hit
+trust listRoundTrip rules=hit
+trust batchRoundTrip rules=hit
+trust transportBatch rules=hit,glue
+trust mapped rules=hit
+trust observed rules=hit
+`, 7)
+}
+
+// Check the abstract proof once and specialize its interface for all three clients.
+pub fn test_reuse(ctx: *Context) {
+    let result = invoke(ctx, ["check", "--offline", "--cubical-stats", client])
+    expect_equal(result.code, 0)
+    expect_equal(count(result.stderr, "cubical theorem mapRoundTrip "), 1)
+    expect_equal(count(result.stderr, "cubical theorem Mapping::roundTrip "), 1)
+    for name in ["Optional", "Sequence", "Batch"] {
+        expect_equal(count(result.stderr, format(ctx.mem, f"cubical specialize {name}::roundTrip ")), 1)
+    }
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "--deny-trust", "glue", "--theorem", "batchRoundTrip", client],
+        0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "--deny-trust", "glue", "--theorem", "transportBatch", client],
+        1, exact(""), includes("transportBatch depends on denied rule glue"))
+}
+
+// Composition preserves the order of the two type constructors.
+pub fn test_order(ctx: *Context) {
+    reject(ctx, `import std.verified.functor { Mapping }
+import std.verified.functor_models { Maybe, List, Sequence, optional }
+module Wrong = Mapping(fn A => Maybe(List(A)), Sequence.compose(Maybe, optional))`, "module argument type mismatch")
+}
+
+// An element can itself be a type. Compose functors one universe higher.
+pub fn test_universes(ctx: *Context) {
+    replay_goals(ctx, `import std.verified.functor { Mapping }
+import std.verified.functor_models { Maybe, some, optional, List, lists }
+module Lift = Mapping.{1}(Maybe.{1}, optional.{1})
+module Sequences = Mapping.{1}(List.{1}, lists.{1})
+module Large = Mapping.{1}(fn A => List.{1}(Maybe.{1}(A)), Sequences.compose(Maybe.{1}, optional.{1}))
+theorem high : Path(Maybe.{1}(Type), Lift.map(fn X => X, some(Type, Bool)), some(Type, Bool)) {
+    Lift.identity(some(Type, Bool))
+}
+theorem nested(xs: List.{1}(Maybe.{1}(Type)))
+    -> Path(List.{1}(Maybe.{1}(Type)), Large.map(fn X => X, xs), xs) {
+    Large.identity(xs)
+}`)
+}
+
+// An inline map can change the element type of nested containers without brackets.
+pub fn test_inline_map(ctx: *Context) {
+    replay_goals(ctx, `import std.verified.functor { Mapping }
+import std.verified.functor_models { Maybe, some, optional, List, nil, cons, Sequence }
+module Batch = Mapping(fn A => List(Maybe(A)), Sequence.compose(Maybe, optional))
+def singleton[A: Type](x: A) -> List(Maybe(A)) {
+    cons(Maybe(A), some(A, x), nil(Maybe(A)))
+}
+theorem byte : Path(List(Maybe(UInt8)),
+    Batch.map(fn b => if b { 1u8 } else { 0u8 }, singleton(true)), singleton(1u8)) { refl }`)
+}
+
+// Keep both inverse witnesses separate, even when they are abstract functions.
+pub fn test_inverses(ctx: *Context) {
+    replay_goals(ctx, `import std.verified.functor_models { Maybe, Optional }
+theorem left(A: Type, B: Type, e: Equiv(A, B), ys: Maybe(B))
+    -> Path(Maybe(A), fst(fst(snd(Optional.lift(e))))(ys), Optional.map(fst(fst(snd(e))), ys)) { refl }
+theorem right(A: Type, B: Type, e: Equiv(A, B), ys: Maybe(B))
+    -> Path(Maybe(A), fst(snd(snd(Optional.lift(e))))(ys), Optional.map(fst(snd(snd(e))), ys)) { refl }`)
+}
+
+// Run the extracted observation and its verified implementation for both possible inputs.
+pub fn test_extraction(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "fmt", "--check", models, client], 0, exact(""), exact(""))
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", "--offline", level, client], 0, exact("Low Low\n"), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", "--offline", level, client, "--", "on"], 0, exact("High High\n"), exact(""))
+    }
+    let core = stdout(ctx, ["emit-core", "--offline", "-O3", client])
+    expect(contains(core, "fn first ") && contains(core, "fn direct "))
+    expect(!contains(core, "roundTrip") && !contains(core, "Batch") && !contains(core, "Maybe"))
+    build_targets(ctx, client, ["-O0", "-O3"])
+}
+
+// A wrong implementation must exhibit a failing input of the mapped specification.
+pub fn test_counterexample(ctx: *Context) {
+    reject(ctx, `import std.verified.functor_models { Maybe, none, some, Optional }
+def observed(b: Bool) -> Bool {
+    match Optional.map(fn x => !x, some(Bool, b)) { none => false, some(v) => v }
+}
+verified fn bad(b: bool) -> bool implements observed { b }`, "counterexample: bad(false) expected true, got false")
+}
+
+// The playground copies a single example file and supplies only the installed library.
+pub fn test_standalone(ctx: *Context) {
+    let copy = format(ctx.mem, f"{ctx.tmp}/example.jhp")
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    write(ctx, copy, read(ctx, client))
+    jihoop(ctx, ["check", "--offline", "--target", "wasm32", "--cubical-proof", proof, client])
+    jihoop(ctx, ["check", "--offline", "--target", "wasm32", "--cubical-goals", goals, copy])
+    expect_command(ctx, [proof_checker(ctx), proof, goals], 0, includes("matched expected cubical goals"), exact(""))
+}

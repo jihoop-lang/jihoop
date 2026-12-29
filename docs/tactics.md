@@ -101,18 +101,75 @@ Try changing `n < 99` to `n < 100`. The first call still fits, but if
 precondition it could not prove. You can replace `contract` with `?`
 to ask for a tactic.
 
-`contract` collects up to eight distinct visible calls on signed words
-and fixed arrays. It proves the guards from the inside out and reuses the
+`contract` collects up to eight distinct visible signed calls, including
+fixed arrays, slices and buffers. It proves guards from the inside out and reuses the
 checked `certificate` of each call. For [an array](kernel.md) it splits
 the goal with `ext` and checks each component with `omega`. If a permutation
 clause needs a word to count, it uses zero. Each proof uses the usual
-arithmetic limits and trust rules. For a different count, a slice or an
+arithmetic limits and trust rules. For a different count or an
 extra premise, write `omega [certificate(...)(...)]` inside a tactic block.
 
 A goal like `Path(Int64, flip(a)[0], a[2])` asks you to show that the
 first output word equals the last input word. Fixed arrays use the same
 brackets here as in the theorem. A large repeated expression may end in
 `...`. This shortens the display only.
+
+### Use a slice contract at a read
+
+The [copy function](../lib/std/verified/slices.jhp) promises equality
+at every live position. Supply the length and the entry snapshots to
+`int_model`. The final `i` reads the updated destination.
+
+```jihoop check
+import std.verified.slices { copy }
+
+theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
+    ok: int_requires(copy)(n, dst, n, src), i: Int64, live: 0 <= i < n)
+    -> int_model(copy)(n, dst, n, src, i) == src(i) by contract
+```
+
+The tactic uses a local proof of `int_requires` for the same inputs. It
+can also prove arithmetic guards, including valid lengths, with `omega`.
+For sortedness or quantified input conditions, provide the full guard
+as a hypothesis or a local `let`. See [addition and exchange](../examples/slice_certificates.jhp).
+
+For a pointwise contract, the tactic collects up to four distinct
+indices per call from reads of its input or output snapshots in the goal.
+It first obtains the contract at zero, even when the slice is empty.
+That gives access to unconditional facts such as the result bounds.
+At each read it proves that the index is nonnegative. The resulting
+equation still has a range test. Try removing `i < n` above to see why
+a read past the end is unconstrained.
+
+### Compare two search results
+
+Two [searches for the first word at least `k`](../examples/search_equivalence.jhp)
+return the same position. If the positions differed, the word at the
+smaller one would have to be both below `k` and at least `k`. For an
+equality between two pointwise models on the same arguments, `by contract`
+tries both results as indices when each contract gives a nonnegative
+lower bound.
+
+Choose the indices yourself with `contract at [i, j]`. This list replaces
+the inferred reads for every pointwise model. Here the upper bound alone
+suffices. If it came before the lower bound, its word would be both
+greater than `k` and less than `k`.
+
+```jihoop check
+import std.verified.ranges { lower_bound, upper_bound }
+
+theorem ordered(n: Int64, a: Int64 -> Int64, k: Int64, ok: int_requires(lower_bound)(n, a, k))
+    -> int_model(lower_bound)(n, a, k) <= int_model(upper_bound)(n, a, k) by {
+    contract at [int_model(upper_bound)(n, a, k)]
+}
+```
+
+Each index must be an `Int64`. A verified call in the list contributes
+its own guard and counts toward the eight-call limit. The
+[count comparison](../examples/count_equivalence.jhp) uses
+`contract at [cut(n, x), cut(n, y)]` to compare a scan with binary
+search. The tactic proves both subtractions fit before using the
+resulting positions. See also the [two endpoints of a range](../examples/verified_ranges.jhp).
 
 ## Inspect goals and search for lemmas
 
@@ -278,10 +335,11 @@ the type of the next argument.
 
 ## Case analysis and induction
 
-On `Bool` and payload-free sums, `cases x` runs the rest of the current
-block separately for each constructor. Use `{ cases x; refl }` to keep
-the split inside one subgoal. For different proofs in each branch,
-write the patterns explicitly. This also supports the `return` clauses
+On `Bool`, [finite records and sums](kernel.md#use-finite-records-and-variants),
+`cases x` runs the rest of the current block separately for each value.
+Use `{ cases x; refl }` to keep the split inside one subgoal. For a sum,
+explicit patterns like `Some(p) => { decide }` bind each payload and
+let you give a different proof for each constructor. This also supports the `return` clauses
 and induction hypotheses of [higher inductive matches](hit.md).
 
 ```jihoop check
@@ -328,15 +386,18 @@ def mirror(t: Tree) -> Tree by {
     { exact fork(ih2, ih) }
 }
 
-theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by {
-    induction t
-    simp
-}
+theorem mirrorTwice(t: Tree) -> Path(Tree, mirror(mirror(t)), t) by { induction t }
 ```
 
 At `fork(l, r)`, the two recursive calls are `ih` and `ih2`. In the proof
-of `mirrorTwice` they instead prove the two smaller equations used by
-`simp`. The common script consumes the rest of the current block. Use
+of `mirrorTwice` they prove the two smaller equations. When `induction t`
+ends the block, it runs the bounded `cubical` tactic in each method.
+Here reflexivity solves the leaf and congruence combines the two paths
+at a fork. The independent checker replays the resulting proof terms.
+
+If automatic search cannot solve a method, give one block per constructor
+or write a common script. A partial list of blocks is an error.
+The common script consumes the rest of the current block. Use
 `{ induction t; simp }` to keep it inside one subgoal.
 
 Fields keep their declared names. The checker introduces a hypothesis
@@ -351,8 +412,14 @@ depend on the subject or its indices, including indirect dependencies.
 Use `induction t generalizing n` to let recursive calls take a different
 accumulator, as in [counting leaves](../examples/structural_induction.jhp).
 List several names with spaces. The hypotheses take arguments in context
-order. For fixed indices or dependent simultaneous induction, supply
-the motives with `cases ... return` as in [indexed families](families.md).
+order. For a single fixed or computed index, the tactic can infer a
+checked return clause as in [indexed families](families.md).
+For repeated indices or dependent simultaneous induction, supply
+the motives with `cases ... return`.
+
+To name the patterns yourself, use `cases t generalizing n { ... }`
+with a tactic block for each constructor. The same convention works
+in a term-level [`match`](families.md#change-an-accumulator-in-a-match).
 
 ### Paths between constructors
 

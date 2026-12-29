@@ -98,7 +98,7 @@ fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     name: *Token, open: *Token, result: *Ty) -> *Ty {
     let exact = substitute(c, pattern, types)
     if exact != null { return exact }
-    if pattern.kind == TY_FN {
+    if lambda_type(pattern) {
         // In map(xs, f), xs may determine the input of fn(T) -> U
         // before f supplies its result. Preserve the available bindings
         // through groups, branches and &f without interning a partial type.
@@ -172,6 +172,9 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
         types = fresh_args(c, f.params)
     }
     if piped != null {
+        if formal != null && formal.ty.kind == TY_BORROWED {
+            error(name, "write a borrowed closure as a function expression in the argument list")
+        }
         first = call_argument(c, name, piped, formal, types)
         count = words(first.v.ty)
     }
@@ -251,10 +254,16 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             }
             var start = c.tok
             var input: *Value = null
-            if formal != null && formal.ty.kind == TY_FN && spelled(start, "fn") {
+            if formal != null && formal.ty.kind == TY_BORROWED {
+                if deferred != null { error(start, "a deferred call cannot borrow a closure") }
+                if !starts_lambda(start) {
+                    error(start, "write a borrowed closure as a function expression in the argument list")
+                }
+            }
+            if formal != null && lambda_type(formal.ty) && spelled(start, "fn") {
                 // A generic callback result can still be unknown while
                 // its parameter types are already available.
-                input = function_address(c, lambda_function(c, formal.ty, types, false, f, destination), false, start)
+                input = runtime_lambda(c, formal.ty, types, f, destination)
             } else {
                 var expected: *Ty = null
                 if formal != null { expected = argument_hint(c, f, formal.ty, hints, name, open, destination) }
@@ -320,7 +329,7 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             }
             default_types(c, f, types)
             if pending { count += finish_arguments(c, types, f.args, first) }
-            f = instance(c, f, types, bound, name)
+            f = call_instance(c, f, types, bound, name, first)
         }
         param = f.args
         output = function_result(c, f, name)
@@ -375,6 +384,7 @@ fn prepare_core_call(c: *Compiler, name: *Token, f: *Function, first: *Arg, para
         pos += 1
     }
     if captured { pass_captures(c, name, f.captures, pos) }
+    if k == OP_CALL && needs_callback_body(c, f) { return expand_callback(c, name, f, base, total) }
     if f != null && f.extracted != null && (f.extracted.checked_word || proof_scope(c, name)) {
         let width = words(output)
         let result = expand_runtime_def(c, name, f.extracted, base, width)
@@ -563,6 +573,11 @@ fn primitive(c: *Compiler, t: *Token) -> *Value {
 }
 
 fn local_reference(c: *Compiler, name: *Token, l: *Local, expected: *Ty) -> *Value {
+    // A borrowed parameter is consumed immediately by postfix(). It can
+    // never reach a generic argument, a local binding or a return value.
+    if l.ty.kind == TY_BORROWED && (!spelled(c.tok, "(") || new_line(c)) {
+        error(name, "a borrowed closure parameter can only be called here")
+    }
     if name.src != null && name.src.index != null {
         index_reference(name, l.name)
         index_indirect(name, l)
@@ -910,7 +925,7 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
     } else if t.kind == TK_NAME {
         let ch = t.text[0]
         if ch == 'f' && spelled(t, "fn") {
-            return function_address(c, lambda_function(c, expected, null, false, null, null), false, t)
+            return runtime_lambda(c, expected, null, null, null)
         }
         if ch == 't' && eat(c, "true") { return value(c, c.bool_ty, immediate(c, 1)) }
         if ch == 'f' && eat(c, "false") { return value(c, c.bool_ty, immediate(c, 0)) }

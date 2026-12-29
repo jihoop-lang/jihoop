@@ -49,6 +49,11 @@ const S_CHAIN = 48
 // A fixed word tuple, its type [n]Int64 or a constant projection.
 const S_WORD_ARRAY = 49
 const S_WORD_INDEX = 50
+// A match with an inferred return family over additional local arguments.
+const S_GENERAL_MATCH = 51
+// A finite product value or a checked field projection.
+const S_RECORD_VALUE = 52
+const S_RECORD_FIELD = 53
 
 struct Syntax {
     kind: i64
@@ -267,10 +272,29 @@ fn pure_cases(c: *Compiler, mode: i64) -> *Syntax {
     return head
 }
 
+fn generalizing_names(c: *Compiler) -> *Syntax {
+    var first: *Syntax = null
+    var link = &first
+    var count = 0
+    while true {
+        count += 1
+        if count > 128 { error(c.tok, "too many generalizing variables") }
+        *link = syntax(c, S_BIND, c.tok)
+        (*link).name = identifier(c)
+        link = &(*link).next
+        if new_line(c) || c.tok.kind != TK_NAME || spelled(c.tok, "return") { break }
+    }
+    first
+}
+
 fn pure_match(c: *Compiler, site: *Token, mode: i64) -> *Syntax {
     let s = syntax(c, S_CASE, site)
     s.a = pure_until(c, 1, true)
-    if eat(c, "return") {
+    if eat(c, "generalizing") {
+        s.kind = S_GENERAL_MATCH
+        s.c = generalizing_names(c)
+        if spelled(c.tok, "return") { error(c.tok, "generalizing already infers the match return clause") }
+    } else if eat(c, "return") {
         s.motives = pure_cases(c, S_CASE)
         if s.motives == null { error(c.prev, "empty match return clause") }
     } else if mode == S_BY && !spelled(c.tok, "{") {
@@ -362,6 +386,7 @@ fn pure_atom(c: *Compiler, before_block: bool) -> *Syntax {
     // A prefix such as path may also be a contextual keyword.
     if t.kind == TK_NAME && spelled(t.next, ".") && t.next.next.kind == TK_NAME {
         let s = syntax(c, S_NAME, pure_reference(c, take(c)))
+        c.last_selection.term = s
         s.a = universe_args(c, false)
         return s
     }
@@ -464,6 +489,42 @@ fn pure_atom(c: *Compiler, before_block: bool) -> *Syntax {
 
 fn pure_expr(c: *Compiler) -> *Syntax { return pure_until(c, 1, false) }
 
+// Distinguish a record literal before a body from the body itself.
+// In `-> Flags { p }` the braces delimit a definition. In
+// `-> p == Flags { left } by refl` the proof still follows the literal.
+fn starts_pure_record(c: *Compiler, left: *Syntax, before_block: bool) -> bool {
+    if (left.kind != S_NAME && left.kind != S_CALL) || !spelled(c.tok, "{") || c.tok.next.kind != TK_NAME {
+        return false
+    }
+    let sep = c.tok.next.next
+    if !spelled(sep, ":") && !spelled(sep, ",") && !spelled(sep, "}") { return false }
+    if !before_block { return true }
+    if c.tok.close == null || c.tok.close.next == null { return false }
+    let after = c.tok.close.next
+    pure_precedence(after) > 0 || spelled(after, "by") || spelled(after, "{") || spelled(after, "=") ||
+        spelled(after, ".") || spelled(after, "requires") || spelled(after, "ensures")
+}
+
+fn pure_record(c: *Compiler, ty: *Syntax) -> *Syntax {
+    let s = syntax(c, S_RECORD_VALUE, take(c))
+    s.a = ty
+    var link = &s.b
+    var count = 0
+    while !eat(c, "}") {
+        let name = identifier(c)
+        let item = syntax(c, S_BIND, name)
+        item.name = name
+        if eat(c, ":") { item.a = pure_expr(c) }
+        else { item.a = syntax(c, S_NAME, name) }
+        *link = item
+        link = &item.next
+        count += 1
+        if count > 64 { error(name, "too many cubical record fields") }
+        separator(c, "}")
+    }
+    s
+}
+
 fn pure_precedence(t: *Token) -> i64 {
     let p = precedence(operator(t))
     if p == 0 { return 0 }
@@ -505,6 +566,13 @@ fn pure_until(c: *Compiler, min_prec: i64, before_block: bool) -> *Syntax {
             expect(c, "(")
             s.b = pure_args(c, ")", false)
             left = s
+        } else if spelled(c.tok, ".") && c.tok.next.kind == TK_NAME {
+            take(c)
+            let field = syntax(c, S_RECORD_FIELD, identifier(c))
+            field.a = left
+            left = field
+        } else if starts_pure_record(c, left, before_block) {
+            left = pure_record(c, left)
         } else if eat(c, "as") {
             let s = syntax(c, S_BITS_CAST, c.prev)
             s.a = left

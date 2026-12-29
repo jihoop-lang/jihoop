@@ -132,9 +132,11 @@ fn main() -> i64 {
 | [buffer](../../lib/std/verified/buffer.jhp) | `fill`, `reset`, `insertion_sort`에는 길이가 음수가 아닌 유효한 연속 버퍼의 독점 권한이 필요합니다. |
 | [interval](../../lib/std/verified/interval.jhp) | 검증한 중간값 계산으로 부호 있는 정수 구간에서 [양방향 귀납법](kernel.md#부호-있는-정수-구간에서의-귀납법)을 증명합니다. |
 | [matches](../../lib/std/verified/matches.jhp) | `sort_equal_range`는 쓰기 가능 슬라이스를 제자리에서 정렬하고 주어진 키가 있는 구간을 찾습니다. |
+| [functional](../../lib/std/verified/functional.jhp) | 구체화한 콜백으로 `i64` 슬라이스를 변환하고 검색하고 누적합니다. |
 | [scan](../../lib/std/verified/scan.jhp) | `next_match`는 읽기 전용 슬라이스의 접미 구간을 검색합니다. `next_start`는 키를 찾은 위치의 다음 인덱스를 구합니다. |
 | [stability](../../lib/std/verified/stability.jhp) | [안정 정렬의 유일성](structural.md#안정-정렬에서-위치가-유일한-이유)으로 중복된 키를 포함한 모든 값과 순열의 양방향 위치가 일치함을 보입니다. |
 | [agreement](../../lib/std/verified/agreement.jhp) | [한 번에 호출한 결과와 따로 호출한 결과](structural.md#한-번에-호출한-결과와-따로-호출한-결과-비교)를 양쪽 경계와 모든 유효한 위치에서 비교합니다. |
+| [transport](../../lib/std/verified/transport.jhp) | 두 구현의 결과를 잇는 경로로 [증명과 범위가 있는 인덱스를 재사용](kernel.md#함수-구현을-바꾼-뒤-증명-재사용하기)합니다. |
 | [locations](../../lib/std/verified/locations.jhp) | [커서 정리](structural.md)는 원본 검색 결과를 안정 순열 및 두 이진 탐색의 경계와 연결합니다. |
 | [cell](../../lib/std/verified/cell.jhp) | `exchange`는 서로 다른 두 쓰기 가능한 셀을 교환하고 첫 번째 셀의 새 값을 반환합니다. |
 
@@ -320,14 +322,52 @@ out/jproof out/bounds.jvc out/bounds.jvir
 곱셈을 포함한 정수 계약, 직접 호출과 종료 척도를 쓰는 자기 호출, 고정 배열의 원소 선택과
 순열, 함수당 원시 버퍼 하나 또는 슬라이스 여러 개를 지원합니다. 유한 열거형 계약, 개별 셀 소유권,
 아레나 연산, 구조적 힙 증명처럼 지원하지 않는 계약이 있으면
-내보내기가 중단됩니다. 한 번에 출력 옵션 하나를 사용하세요. 증분 세션이나
-`-O3`와 함께 사용할 수 없습니다. 함수 128개, 함수당 명령 8,192개, 경로당
+내보내기가 중단됩니다. 증분 세션 밖에서 한 번에 출력 옵션 하나를 사용하세요.
+함수 128개, 함수당 명령 8,192개, 경로당
 독립 정수 32개, 질의 100,000개, 파일당 8 MiB 등의 한도가 있습니다.
 
 검사 결과는 내보낸 최적화 전 Core에 적용됩니다. 소스에서 Core로 옮기는 과정과
 검증 규칙을 신뢰하며 명시한 입력 및 메모리 조건이 성립해야 합니다. 소스의
 진위와 생성한 실행 파일은 검사 범위 밖입니다. 실행 파일 검사는
 [증명서를 포함한 명령](pcc.md)을 참고하세요.
+
+## 정수 Core의 최적화 전후 비교하기
+
+`-O3 --vc-proof`를 사용하면 실제 최적화 전후의 Core를 비교합니다.
+[환불 예제](../../examples/verified_refund.jhp)에서는 두 인자 중 어느 쪽을
+반환해도 사후 조건 `0 <= result`를 만족합니다. 하지만 환불하고 난 뒤의 잔액은
+원래 잔액과 같아야 합니다. 이 예제에서는 조건이 붙은 호출을 인라인으로 바꾸고
+세 번 반복하는 루프를 덧셈 한 번으로 줄이는 변환도 검사합니다.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --vc-core out/refund.jvir examples/verified_refund.jhp
+out/jihoop check -O3 --vc-proof out/refund.jvc examples/verified_refund.jhp
+out/jproof out/refund.jvc out/refund.jvir
+out/jihoop check -O3 --vc-core out/pair.jvir examples/verified_refund.jhp
+out/jproof out/refund.jvc out/pair.jvir
+```
+
+첫 번째 재검사는 원본 프로그램과 계약이 기준 파일과 일치하는지 확인합니다.
+두 번째는 최적화한 명령까지 대조합니다. 다른 사람이 만든 증명을 검사할 때는
+기준 그래프를 따로 확보하세요. `JVC 2` 파일에는 `JVC 1` 그래프 전체와 원본과
+같은 순서로 나열한 최적화된 함수 본문이 들어갑니다. 사전 조건은 원본 그래프에서만
+읽습니다.
+
+[검증기](../../proof/vc/translation.jhp)는 원본의 각 경로와 사후 조건을 확인합니다.
+반환 가능한 경로마다 같은 기호 입력으로 새 프레임에서 최적화된 본문을 실행합니다.
+결과를 버리는 연산까지 산술 안전성과 호출 사전 조건을 다시 검사합니다. 최적화된
+본문이 반환할 때마다 각 워드가 원본보다 클 가능성과 작을 가능성을 모두 배제합니다.
+`vc`와 `ovc`는 각각 원본과 최적화된 경로의 산술 증거를 기록합니다.
+동등성을 확인하는 과정은 최적화 단계의 이름이나 변환 기록에 의존하지 않습니다.
+
+이 모드에서는 순수 정수 함수의 분기, 크기가 고정된 반환값, `unroll`로 반복 횟수에
+상한을 둔 루프, 앞서 확인한 함수 호출을 지원합니다. 검증기는 같은 인자로 호출한
+순수 함수의 결과를 재사용할 수 있습니다. 계약이 약한 함수를 인라인으로 바꾸면
+동등성 증명에 필요한 정보가 부족할 수 있습니다. 슬라이스, 동적 배열 접근,
+귀납적 루프, 재귀는 지원하지 않습니다. 두 그래프에 기존 자원 한도를 함께 적용합니다.
+`-O3`를 생략하면 기존 `JVC 1` 검사를 사용할 수 있습니다. 두 모드 모두 기계어는
+검사 범위 밖입니다.
 
 ## 증명서와 신뢰 범위
 

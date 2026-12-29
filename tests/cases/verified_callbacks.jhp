@@ -1,0 +1,154 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { alter }
+
+const example = "examples/verified_count.jhp"
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "-e", source], 1, exact(""), includes(message))
+}
+
+// The original library implementation runs with zero, one and many matches.
+pub fn test_pipeline(ctx: *Context) {
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", mode, example], 0, exact("3 3 0\n0 6 0\n"), exact(""))
+    }
+    expect_command(ctx, [ctx.compiler, "check", "--explain", example], 0, exact(""),
+        includes("inferred and proved 0 <= result <= xs.len"))
+}
+
+// Replay both scan bodies, including the extra argument slots and loop counters.
+pub fn test_replay(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let proof = format(ctx.mem, f"{ctx.tmp}/p")
+    let core = format(ctx.mem, f"{ctx.tmp}/g")
+    for arch in ["x86_64-linux", "wasm32"] {
+        expect_command(ctx, [ctx.compiler, "check", "--target", arch, "--vc-proof", proof, example], 0, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "check", "--target", arch, "--vc-core", core, example], 0, exact(""), exact(""))
+        expect_command(ctx, [checker, proof, core], 0, includes("checked VC functions: 4"), exact(""))
+    }
+    alter(ctx, proof, "function 0 count 3 1", "function 0 count 2 1")
+    expect_command(ctx, [checker, proof], 1, exact(""), AnyOutput)
+}
+
+// The inferred interval is a goal. Unrelated functions can fail to prove it.
+pub fn test_no_axiom(ctx: *Context) {
+    reject(ctx, `fn count(xs: []i64, comptime test: fn(i64) -> bool) -> i64 = -1
+fn bad(xs: []i64) -> i64 ensures 0 <= result <= xs.len = xs |> count(fn x => x > 0)`,
+        "could not prove integer postcondition")
+    reject(ctx, `import std.slice { count }
+fn bad(xs: []i64) -> i64 ensures result == xs.len = xs |> count(fn x => x > 0)`,
+        "could not prove integer postcondition")
+}
+
+// Reusing a named callback from ordinary code must not bypass verification.
+pub fn test_order(ctx: *Context) {
+    let prefix: str = `import std.slice { count }
+fn positive(n: i64) -> bool = n > 0
+`
+    let ordinary: str = `fn plain(xs: []i64) -> i64 = count(xs, positive)
+`
+    let verified: str = `fn safe(xs: []i64) -> i64 ensures 0 <= result <= xs.len = count(xs, positive)
+`
+    for bodies in [format(ctx.mem, f"{ordinary}{verified}"), format(ctx.mem, f"{verified}{ordinary}")] {
+        let program = format(ctx.mem, f"{prefix}{bodies}println(plain([1,2,3]), safe([0,1]))")
+        expect_command(ctx, [ctx.compiler, "run", "-e", program], 0, exact("3 1\n"), exact(""))
+    }
+}
+
+// Instantiating a total function once at zero cannot hide overflow elsewhere.
+pub fn test_overflow(ctx: *Context) {
+    reject(ctx, `import std.slice { count }
+fn bad(xs: []i64) -> i64 ensures true = xs |> count(fn x => x + 1 > 0)`, "possible i64 overflow")
+    reject(ctx, `verified fn keep(n:i64, comptime f:fn(i64)->i64) -> i64 ensures result == n = f(n)
+let k = 0
+println(keep(0, fn x => k))`, "could not prove integer postcondition")
+}
+
+// A pointer capture or unchecked side effect cannot enter a verified specialization.
+pub fn test_effects(ctx: *Context) {
+    reject(ctx, `verified fn apply(n:i64, comptime f:fn(i64)->i64) -> i64 ensures true = f(n)
+var k = 1
+let p = &k
+println(apply(0, fn n => *p))`, "verified callbacks can only capture i64 values")
+    reject(ctx, `import std.slice { count }
+fn noisy(n:i64) -> bool { println(n); n > 0 }
+fn bad(xs: []i64) -> i64 ensures true = count(xs, noisy)`, "unsupported operation in verified callback")
+}
+
+// Relocate an early return and a branch, also checking finite and unsigned bodies.
+pub fn test_branch(ctx: *Context) {
+    let source: str = `verified fn keep(comptime T:type, x:T, comptime f:fn(T)->T) -> T ensures result == x = f(x)
+fn preserve(x:i64, k:i64) -> i64 ensures result == x = keep(x, fn n => { if n < k { return n }; n })
+theorem unchanged(x:Int64, k:Int64) -> preserve(x,k) == x by contract
+println(keep(true, fn x => x), keep(1u8, fn x => x), preserve(2,3), preserve(3,2))`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact("true 1 2 3\n"), exact(""))
+    let proof = format(ctx.mem, f"{ctx.tmp}/p")
+    expect_command(ctx, [ctx.compiler, "check", "--cubical-proof", proof, "-e", source], 0, exact(""), exact(""))
+    expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked cubical theorems: 1"), exact(""))
+}
+
+// Calling a verified callback still checks its precondition.
+pub fn test_guard(ctx: *Context) {
+    reject(ctx, `fn positive(n:i64) -> i64 requires n > 0 ensures result == n = n
+fn apply(n:i64, comptime f:fn(i64)->i64) -> i64 ensures result == n = f(n)
+println(apply(3,positive))`, "could not prove precondition of positive")
+}
+
+// A prefix and a suffix specialize the same source loop and preserve ties.
+pub fn test_ordered(ctx: *Context) {
+    let program: str = `import std.slice { count }
+fn at_most(k: i64, xs: []i64) -> i64
+    requires sorted(xs)
+    ensures 0 <= result <= xs.len
+    ensures forall(j, 0, result, xs[j] <= k)
+    ensures forall(j, result, xs.len, xs[j] > k)
+= xs |> count(fn n => k >= n)
+fn above(xs: []i64, k: i64) -> i64
+    requires sorted(xs)
+    ensures 0 <= result <= xs.len
+    ensures forall(j, 0, xs.len - result, xs[j] <= k)
+    ensures forall(j, xs.len - result, xs.len, xs[j] > k)
+= count(xs, fn n => k < n)
+let a = [-1, 0, 0, 1]
+println(at_most(0, a), above(a, 0), at_most(0, a[..0]), above(a[..0], 0))`
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", program], 0, exact("3 1 0 0\n"), exact(""))
+    for part in ["prefix", "suffix"] {
+        expect_command(ctx, [ctx.compiler, "check", "--explain", "-e", program],
+            0, exact(""), includes(format(ctx.mem, f"proved the matching {part} on sorted inputs")))
+    }
+    let proof = format(ctx.mem, f"{ctx.tmp}/vc")
+    let core = format(ctx.mem, f"{ctx.tmp}/core")
+    jihoop(ctx, ["check", "--vc-proof", proof, "-e", program])
+    jihoop(ctx, ["check", "--vc-core", core, "-e", program])
+    expect_command(ctx, [proof_checker(ctx), proof, core], 0, includes("checked VC functions: 4"), exact(""))
+}
+
+// Calling count on an unordered slice never inherits the sorted precondition.
+pub fn test_scan_instances(ctx: *Context) {
+    let prefix: str = `import std.slice { count }
+fn positive(n: i64) -> bool = n > 0
+`
+    let weak: str = `fn total(xs: []i64) -> i64 ensures 0 <= result <= xs.len = count(xs, positive)
+`
+    let strong: str = `fn sorted_total(xs: []i64) -> i64 requires sorted(xs)
+    ensures forall(j, 0, xs.len - result, xs[j] <= 0)
+    ensures forall(j, xs.len - result, xs.len, xs[j] > 0)
+= count(xs, positive)
+`
+    for bodies in [format(ctx.mem, f"{weak}{strong}"), format(ctx.mem, f"{strong}{weak}")] {
+        let source = format(ctx.mem, f"{prefix}{bodies}println(total([1,0,1]), sorted_total([0,0,1]))")
+        expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("2 1\n"), exact(""))
+    }
+}
+
+// Reject an incorrect cut or a predicate that splits a sorted input more than once.
+pub fn test_scan_partition(ctx: *Context) {
+    reject(ctx, `fn scan(xs: []i64, comptime p: fn(i64) -> bool) -> i64 = 0
+fn bad(xs: []i64) -> i64 requires sorted(xs)
+    ensures forall(j, 0, xs.len - result, xs[j] <= 0)
+= scan(xs, fn x => x > 0)`, "<eval>:1:4: error: could not prove integer postcondition")
+    reject(ctx, `import std.slice { count }
+fn bad(xs: []i64) -> i64 requires sorted(xs)
+    ensures forall(j, 0, xs.len - result, xs[j] != 0)
+= count(xs, fn x => x == 0)`, "could not prove integer postcondition")
+}

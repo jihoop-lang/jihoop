@@ -9,6 +9,10 @@ Linux, macOS, Windows용 실행 파일과 WASI용 WebAssembly를 만듭니다.
 [증명을 요구할 범위](docs/ko/safety.md)를 정할 수 있습니다. 컴파일러를 빌드한 뒤
 `out/jihoop check --verified --explain examples/manual_memory.jhp`를 실행해 보세요.
 
+[콜백에서 증명 재사용까지](docs/ko/verified-workflows.md)에서는
+`xs |> count(fn x => x > limit)`에서 출발해 순차 탐색을 이진 탐색으로
+바꾼 뒤에도 호출자가 쓰던 인덱스의 범위 증명을 유지하는 방법을 다룹니다.
+
 ## 시작하기
 
 [브라우저 실습](https://jihoop-lang.github.io/jihoop/?lang=ko#learn)에서 코드를 한 줄씩 고치며

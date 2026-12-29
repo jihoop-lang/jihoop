@@ -1,0 +1,77 @@
+import "../../testing/fixtures.jhp" *
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Retain a sorted view across a loop and a callback with a captured word.
+pub fn test_count(ctx: *Context) {
+    let file = "examples/callback_effects.jhp"
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", mode, file], 0, exact("2 0 -1\n"), exact(""))
+    }
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", file], 0, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "check", "--explain", file], 0, exact(""), includes("readonly "))
+}
+
+// A second specialization can write through an alias, even with read-only input.
+pub fn test_alias(ctx: *Context) {
+    reject(ctx, `import std.slice { count }
+import std.verified.bounds { is_sorted, lower_bound }
+fn search(xs: [var]i64, key: i64) -> i64 {
+    if xs.len == 0 || !is_sorted(xs) { return -1 }
+    let first = count(xs, fn x => x > key)
+    let cut = lower_bound(xs, key)
+    let alias = xs
+    let second = count(xs, fn x => { alias[0] = 42; x > key })
+    lower_bound(xs, key) + first + second + cut
+}`, "could not prove sorted input")
+}
+
+// Read-only callees preserve evidence from a previous load through a pointer.
+pub fn test_load(ctx: *Context) {
+    let source: str = `fn positive(n:i64) -> i64 requires n > 0 = n
+readonly fn peek(p:*i64) -> i64 = *p
+fn use(p:*i64) -> i64 {
+    if *p <= 0 { return 0 }
+    let copy = peek(p)
+    positive(*p)
+}
+var x = 42
+println(use(&x))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("42\n"), exact(""))
+    reject(ctx, "pure fn read(x:*i64) -> i64 = *x", "pure fn requires value-only")
+    reject(ctx, "readonly fn write(x:*i64) { *x = 1 }", "readonly fn cannot write")
+}
+
+// Propagate writes back through recursion independent of the declaration order.
+pub fn test_recursive(ctx: *Context) {
+    let source: str = `pure fn even(n:i64) -> bool = if n == 0 { true } else { odd(n-1) }
+fn odd(n:i64) -> bool = if n == 0 { false } else { even(n-1) }
+println(even(4), odd(4))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("true false\n"), exact(""))
+    reject(ctx, `readonly fn left(p:*i64, k:i64) { if k > 0 { right(p, k - 1) } }
+fn right(p:*i64, k:i64) { left(p, k); save(p) }
+fn save(p:*i64) { *p = 8 }`, "readonly fn cannot write")
+}
+
+// A direct callback can be checked. An indirect call has no effect contract.
+pub fn test_callbacks(ctx: *Context) {
+    let source: str = `pure fn apply(x:i64, comptime step:fn(i64) -> i64) -> i64 = step(x)
+fn run(x:i64, d:i64) -> i64 = apply(x, fn n => n + d)
+println(run(40, 2))`
+    expect_command(ctx, [ctx.compiler, "run", "-e", source], 0, exact("42\n"), exact(""))
+    reject(ctx, `pure fn apply(x:i64, comptime step:fn(i64) -> i64) -> i64 = step(x)
+fn run(p:*i64) -> i64 = apply(0, fn n => *p + n)`, "pure fn requires value-only")
+    reject(ctx, "readonly fn apply(x:i64, f:fn(i64) -> i64) -> i64 = f(x)", "readonly fn cannot write")
+    reject(ctx, "readonly fn print_it() { println(1) }", "readonly fn cannot write")
+}
+
+// Modifiers are contextual and a combined annotation checks both promises.
+pub fn test_words(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "run", "-e", `fn pure(readonly:i64) -> i64 = readonly
+pure verified fn keep(n:i64) -> i64 ensures result == n = n
+verified readonly fn other(n:i64) -> i64 ensures result == n = n
+println(keep(pure(42)), other(7))`], 0, exact("42 7\n"), exact(""))
+    reject(ctx, "pure fn forget(p:*i64) -> i64 requires reads(p) = *p", "pure fn requires value-only")
+}

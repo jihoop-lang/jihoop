@@ -2,7 +2,7 @@
 
 `.jhp` 한 파일 안에 프로그램과 증명을 함께 쓸 수 있습니다. `fn`은 실행할 함수를
 정의하고, `def`와 `theorem`은 커널이 타입을 검사할 항을 정의합니다.
-[언어 문법](language.md)에서 쓰는 불 값과 필드 없는 합 타입은 양쪽에서 공유합니다.
+[언어 문법](language.md)에서 쓰는 불 값, 유한한 레코드와 합 타입은 양쪽에서 공유합니다.
 
 ## 첫 번째 증명 검사하기
 
@@ -66,6 +66,38 @@ theorem example : Path(Bool, fst(checked(true)), false) { refl }
 `Path(0, n)`과 `Path(n, 0)` 모두 숫자 `0`을 한 바이트로 검사합니다. 두 끝점만으로
 타입과 우주를 알아낼 수 없다면 `Path(Bool -> Bool, fn x => x, fn y => y)`처럼
 타입을 직접 쓰세요. 목표에는 경로의 타입까지 표시되므로 추론 결과를 확인할 수 있습니다.
+
+## 유한한 레코드와 생성자 사용하기
+
+실행 코드에서 쓰는 레코드 리터럴, 필드 접근과 생성자 패턴을 정의에서도 그대로
+씁니다. 아래의 `Option(Flags)`에는 값이 없다는 뜻의 `None` 하나와 두 불 값의
+조합에 따라 만들어지는 `Some` 네 개가 있어 총 다섯 가지 값이 가능합니다.
+
+```jihoop check
+import std.option { Option, Some, None }
+
+struct Flags { left: bool, right: bool }
+
+def swap(x: Flags) -> Flags { Flags { left: x.right, right: x.left } }
+def update(x: Option(Flags)) -> Option(Flags) {
+    match x { None => None, Some(p) => Some(swap(p)) }
+}
+theorem back(x: Option(Flags)) -> update(update(x)) == x by decide
+```
+
+반환 타입을 보면 `None`이 어느 타입의 값인지 알 수 있습니다. `Ok(b) == result`처럼
+등식에서는 양쪽 어느 끝점에서든 타입을 얻을 수 있습니다. 생성자만 보고 타입
+인자를 모두 알 수 없을 때는 `Option(Flags).None`이나
+`Result(Bool, Flags).Ok(true)`처럼 타입을 적으세요. 패턴에서는 생성자의
+필드를 차례로 바인딩합니다. 읽지 않는 필드 자리에 `_`를 써도 됩니다.
+
+불 값, 공개 필드를 가진 일반 레코드와 태그가 붙은 합 타입으로 만든 구체적인
+비재귀 타입을 사용하세요. 검사기는 타입마다 가능한 값을 최대 128개까지
+열거합니다. 곱 하나에 필드는 최대 64개, 값 하나의 실행 시 크기는 최대
+64워드입니다. 포인터나 비공개 필드가 있거나 필드가 겹치면 열거할 수 없습니다.
+커널과 내보낸 증명에서는 값 하나를 유한 타입의 생성자 하나로 나타냅니다.
+실행 코드에서 호출할 때는 원래 레코드와 합 타입의 메모리 배치를 씁니다.
+선택한 생성자의 필드만 논리 값에 반영합니다.
 
 ## 함수에서 증명 사용하기
 
@@ -151,6 +183,38 @@ verified fn flip(x: bool) -> bool implements invert {
 [신호등과 불리언 예제](../../examples/verified.jhp)의 두 검증 결과를 확인하세요.
 빌드할 때도 최적화 전에 호출되지 않는 함수까지 검사합니다.
 
+[검증한 옵션 예제](../../examples/verified_option.jhp)는 `Option(Flags)`와
+`Result(Flags, Fault)`를 사용합니다. 먼저 `Flags`에서 `Flags`로 가는 임의의
+함수에 대해 `map_option`이 항등함수와 합성을 보존함을 증명합니다. 이어서
+`map_flags`에서 `std.option`의 `x |> map(swap_flags)`를 호출합니다.
+컴파일러는 `None`을 포함한 다섯 입력에 대해 이 특수화를 검사합니다.
+`std.result.map_ok`에 두 필드를 맞바꾸는 인라인 콜백을 넘겨도
+오류 값이 보존됨을 확인합니다.
+
+유한 타입을 검증하는 함수에서 결과 타입을 명시한 일반 고차 함수 템플릿을
+부를 수 있습니다. 검사기는 별도의 인스턴스를 만들어 콜백을 검사하고 Core를
+실행해 모든 입력의 결과표를 구합니다. 일반 코드에서 이미 호출한 인스턴스는
+이 결과표에 쓰지 않습니다. 도달할 수 있는 각 호출 지점에서 대상 함수의
+사전조건이 성립해야 합니다.
+
+[콜백 예제](../../examples/finite_callbacks.jhp)는 레코드 하나와 선택적
+레코드 하나를 캡처합니다. 입력 조합 `3 × 4 × 5 = 60`개를 모두 검사해
+`None`과 `Some(None)`을 구별합니다. 캡처한 값도 명시적 매개변수와 함께
+입력 조합 65,536개 제한에 포함됩니다. 유한 콜백에는 주소를 캡처하거나
+부수 효과가 있는 연산을 쓸 수 없습니다.
+
+```sh
+out/jihoop run examples/verified_option.jhp
+out/jihoop check --trust-summary --cubical-proof out/option.jcube examples/verified_option.jhp
+out/jihoop check --cubical-goals out/option.jgoals examples/verified_option.jhp
+out/jihoop build jproof
+out/jproof out/option.jcube out/option.jgoals
+```
+
+앞의 세 정리는 커널 규칙만 사용하고 뒤의 세 정리는 `finite`에 의존합니다.
+독립 검사기는 증명에 담긴 유한 모델을 받아 여섯 증명을 목표와 대조해
+다시 검사합니다. 원래 실행 함수를 직접 실행하지는 않습니다.
+
 ## 계약 작성과 증명 재사용
 
 별도 정의를 지정하는 대신 선택 사항인 `requires` 한 개와 필수인 `ensures` 한 개를
@@ -180,8 +244,11 @@ theorem kept(b: Bool, x: Bool) ->
 
 [신호등 예제](../../examples/contracts.jhp)에서는 호출하는 검증 함수가 분기문으로
 호출 대상의 사전조건을 충족합니다. 컴파일러는 호출자의 사전조건을 만족하는 입력으로
-실행되는 각 Core 직접 호출을 검사합니다. 일반 함수에서 호출할 때는 이 검사를
-하지 않습니다. 모델은 사전조건에서 제외된 입력도 모두 계산합니다. 모든 입력을
+실행되는 각 Core 직접 호출을 검사합니다. 일반 함수에서 호출할 때는 인자 값과
+주변 분기에서 사전조건을 증명합니다. 예를 들어 레코드 `p`를 넘기기 전에
+`p.left`를 검사하면 이 필드에 대한 불리언 사전조건을 충족할 수 있습니다.
+레코드를 수정하면 검사 결과가 무효가 될 수 있습니다.
+모델은 사전조건에서 제외된 입력도 모두 계산합니다. 모든 입력을
 제외하는 사전조건이나 순환 의존성이 있으면 검증에 실패합니다.
 
 ## 부호 있는 정수 계약을 정리로 사용하기
@@ -222,6 +289,16 @@ theorem negative: next(-2) == -1 by refl
 `Path(Bool, int_spec(f)(x, int_model(f)(x)), true)`입니다. 두 술어 모두
 펼칠 수 있어 정리에서 비교식을 직접 써도 됩니다. 사전조건이 없는 증명서에는
 입력만 넘깁니다. 입력이 없는 모델은 값입니다.
+
+[정수 술어](../../examples/verified_predicates.jhp)는 증명에서 `Bool`을
+돌려줍니다. `positive(n)`의 사후조건이 `ensures result == (n > 0)`이면
+`certificate(positive)(n)`은
+`Path(Bool, positive(n) == (n > 0), true)`를 증명합니다.
+`Path(Bool, positive(n), n >= 1)`은 `by contract`로 바로 증명할 수
+있습니다. 가정 `h: positive(n)`이 있을 때는
+`omega [certificate(positive)(n)]`으로 `n > 0`을 증명할 수 있습니다.
+증명서를 주지 않으면 산술 전술은 계산되지 않은 호출의 참과 거짓을 모두
+고려합니다.
 
 리터럴의 기본 타입은 `Int64`입니다. `int_value(x)`로 값을 `MathInt`에
 포함시킬 수 있습니다. `+`, `-`, `*` 연산은 이 변환을 거쳐 수학적 정수를
@@ -371,6 +448,89 @@ theorem copied(n: Int64, dst: Int64 -> Int64, src: Int64 -> Int64,
 이 기능을 쓰려면 Core 검증 조건을 재검사할 수 있어야 합니다. 재귀 힙
 술어에는 별도의 [구조적 증명](structural.md)을 사용합니다.
 
+### 순회 증명서 사용하기
+
+[순회 계약](symbolic.md#순회의-각-단계-검증하기)은 매 단계에서 누적값이
+어떻게 달라지는지 검증합니다. `certificate(f)`는 기존처럼 원소별 조건과
+산술 조건의 증명을 줍니다. `certificate(f, traversal)`는 그 증명과
+전체 순회 기록을 쌍으로 줍니다. 같은 입력과 반환값에
+`int_spec(f, traversal)`를 적용하면 이 쌍의 타입을 얻습니다.
+
+`t = snd(certificate(count[positive], traversal)(n, a, ok))`라고 합시다.
+
+* `fst(t)`는 `Int64 -> Int64` 함수입니다. `0 <= i <= n`일 때 위치
+  `i`의 값은 앞의 `i`개 원소에서 조건을 만족한 개수입니다.
+* `fst(snd(t))`는 개수가 0에서 시작해 반환값으로 끝난다는 증명입니다.
+* `snd(snd(t))`는 `0 <= i`, `j == i + 1`, `j <= n`인 모든 인접한
+  위치에서 콜백이 정의되고 개수가 어떻게 변하는지 증명합니다. 조건에
+  맞으면 1이 늘고, 그렇지 않으면 그대로입니다.
+
+필터에서는 마지막 성분이 쌍입니다. 추가 증명은 각 일치 원소가 이전까지의
+개수에 해당하는 출력 위치에 저장되며 입력값과 같음을 보여 줍니다. 왼쪽
+접기에서는 양 끝이 초깃값과 반환값이고, 누적값의 변화는 검증한 함수의
+계산식으로 표현됩니다. 독립 검사기는 내장된 Core의 초기 상태, 메모리 접근,
+각 분기의 갱신과 반환을 검사한 뒤 이 타입들을 재구성합니다.
+
+[개수와 필터를 비교하는 예제](../../examples/count_filter.jhp)는
+[`std.verified.traversal`](../../lib/std/verified/traversal.jhp)의 구간
+귀납법으로 두 순회 기록을 모든 위치에서 비교합니다. 정렬되지 않은 입력에
+같은 값이 여러 번 나와도 각각의 출력 위치를 알 수 있습니다.
+[최댓값 예제](../../examples/fold_maximum.jhp)는 왼쪽 접기의 결과가 초깃값과
+모든 입력 이상임을 증명합니다. `attained` 정리는 최댓값이 나오는 인덱스 또는
+초깃값을 뜻하는 `-1`을 돌려줍니다. 마지막 정리는 초깃값이 음수가 아닐 때
+`fold`와 `fold_invariant`를 비교합니다. 값이 같을 때 두 누적 함수가
+서로 다른 쪽을 고르더라도 각 단계의 결과가 같으면 라이브러리 정리
+`sameFold`로 최종 결과가 같음을 증명할 수 있습니다.
+
+### 함수 구현을 바꾼 뒤 증명 재사용하기
+
+정렬된 슬라이스에서 기준값보다 큰 원소가 몇 개인지 선형 순회로 센다고
+합시다. 이진 탐색으로 조건을 만족하는 첫 위치를 구한 다음 전체 길이에서
+빼도 됩니다. [개수 비교 예제](../../examples/count_equivalence.jhp)는
+[두 위치에서 계약을 확인해](tactics.md#두-탐색-결과-비교하기) 중복 원소나
+빈 슬라이스를 포함한 모든 정렬 입력에 대해 `same_count`를 증명합니다.
+
+선형 순회는 `std.slice`의 `xs |> count(fn x => x > k)`를 호출합니다.
+검사기는 조건을 만족하는 접미 구간을 추론한 뒤 라이브러리의 반복문이
+이 계약을 지키는지 확인합니다. 내보낸 Core에는 정수 입력 `k`도
+들어갑니다. 파이프라인의 `>`를 `>=`로 바꾸면 기준값과 같은 원소에서
+계약을 위반합니다.
+
+이전 구현이 센 개수를 `m`, 새 구현이 센 개수를 `n`이라고 합시다.
+둘 사이의 경로를 [`std.verified.transport`](../../lib/std/verified/transport.jhp)에
+넘기면 타입이 이전 개수에 의존하는 데이터나 증명을 재사용할 수 있습니다.
+
+```jihoop check
+import std.verified.transport { reindex, castFin, castFinValue }
+
+theorem reuse(m: Int64, n: Int64, same: Path(Int64, m, n), P: Int64 -> Type, old: P(m))
+    -> P(n) { reindex(same, P, old) }
+
+theorem rank(m: Int64, n: Int64, same: Path(Int64, m, n), r: Fin(m))
+    -> fst(castFin(same, r)) == fst(r) { castFinValue(same, r) }
+```
+
+`reindex(same, P, old)`는 `transport(path i => P(same(i)), old)`입니다.
+순번을 나타내는 `Fin`에 `castFin`을 쓰면 범위 증명을 옮기면서 인덱스의
+정숫값은 그대로 유지합니다. 개수가 0이면 처음부터 유효한 순번을 넘길 수
+없습니다.
+
+* `reindexApply(same, P, f)`는 `f(m)`을 옮긴 값이 의존 함수 `f`에
+  `n`을 적용한 값과 같음을 보입니다.
+* `reindexRoundTrip(same, P, old)`는 경로를 거슬러 돌아오면 원래 값을
+  얻는다고 증명합니다.
+* `reindexEquiv(same, P)`는 양방향 함수와 서로 역함수라는 증명을
+  `Equiv(P(m), P(n))`으로 묶습니다.
+
+예제에서 내보낸 여섯 정리를 예상한 목표와 대조해 재검사할 수 있습니다.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --cubical-proof out/count.jcube examples/count_equivalence.jhp
+out/jihoop check --cubical-goals out/count.jgoals examples/count_equivalence.jhp
+out/jproof out/count.jcube out/count.jgoals
+```
+
 ### 정렬된 결과와 같은 키의 순서
 
 [삽입 정렬](structural.md#정리에서-정렬된-결과-사용하기)은 정렬된 스냅샷과
@@ -442,9 +602,11 @@ theorem restore(x: u8, ok: Path(Bool, x > 0, true))
 
 `jihoop check examples/verified_quantifiers.jhp`로
 [비트 반전 정리](../../examples/verified_quantifiers.jhp)를 확인하세요.
-`i64 -> i64` 타입의 검증 함수 `f`에 대해 `T`로 `Bool`이나 데이터 없는
-생성자가 1~32개인 유한 합 타입을 선택합니다. 생성자는 선언 순서대로
-0부터 시작하는 정수를 나타냅니다. 컴파일러는 먼저 원래 기호 계약을 검증합니다.
+`i64 -> i64` 타입의 검증 함수 `f`에 대해 값이 1~32개인 유한 타입 `T`를
+선택합니다. 각 값은 0부터 시작하는 연속된 정수를 나타냅니다. 생성자는 선언
+순서대로 나열하며 곱 타입에서는 첫 필드가 가장 빨리 바뀝니다. 예를 들어
+`Option(Bool)`에서는 `None`, `Some(false)`, `Some(true)`가 각각 0, 1, 2를
+나타냅니다. 컴파일러는 먼저 원래 기호 계약을 검증합니다.
 모든 태그가 사전조건을 만족하고 Core 실행 결과가 같은 타입의 태그 범위에
 들어와야 합니다. 검증된 정수 스칼라 함수를 직접 호출할 때는 태그 범위를
 벗어난 중간값도 쓸 수 있습니다. 모든 호출이 평가 한도를 공유하며 각 호출에서
@@ -472,10 +634,10 @@ theorem restore(x: u8, ok: Path(Bool, x > 0, true))
 아래 한도는 유한한 입력을 열거하는 검증에 적용됩니다.
 [기호 검증기](symbolic.md)에는 별도 한도가 있습니다.
 
-- 제네릭이 아닌 함수에 최대 64개의 매개변수를 쓸 수 있습니다. 불리언과 데이터가
-  없는 생성자가 최대 128개인 합 타입을 지원합니다. 입력 조합은 1개부터
+- 제네릭이 아닌 함수에 최대 64개의 매개변수를 쓸 수 있습니다. 불리언과
+  [유한한 레코드와 합 타입](#유한한-레코드와-생성자-사용하기)을 지원합니다. 입력 조합은 1개부터
   65,536개까지 허용합니다. 인자가 없는 함수의 입력 조합은 1개입니다.
-- Core 명령 중 상수, 슬롯 복사, 동등·부등 비교, 레이블, 분기, 반환과 검증 함수의
+- Core 명령 중 상수, 슬롯 복사, 고정된 지역 필드 접근, 동등·부등 비교, 레이블, 분기, 반환과 검증 함수의
   직접 호출을 허용합니다. 실행되지 않는 분기에 있는 미검증 함수 호출과 포인터 연산도
   거부합니다. 함수당 모든 입력을 합쳐 Core 평가 비용의 상한은 100만 단위입니다.
   커널 작업량과 항 깊이에도 한도가 있으며 한도를 넘으면 컴파일을 멈춥니다.
@@ -544,8 +706,9 @@ ASCII를 사용하세요.
 변수 범위, 치환, 우주 레벨의 최댓값, 의존 함수와 쌍, 유한 분기, 경로,
 차원 식과 합성을 재구성합니다. 각 경로의 양 끝점을 대조하고 모든 옆면의
 시작점과 밑면이 일치하는지, 겹치는 면에서 경로 전체가 같은지 검사합니다.
-데이터가 없는 합 타입마다 최대 128개의 생성자를 태그 순서로 기록합니다.
-원소 수가 같은 두 합 타입도 서로 구분합니다. 타입 이름이 충돌하면 내보내지
+유한한 레코드와 합 타입마다 `enum` 표에 가능한 값을 최대 128개까지 기록합니다.
+예를 들어 `Option(Bool)`의 항목은 `None_0`, `Some_false_1`, `Some_true_2`입니다.
+원소 수가 같은 두 타입도 서로 구분합니다. 표의 이름이 충돌하면 내보내지
 않습니다. [Glue 시스템](../../examples/gluing.jhp)은 각 면의 타입과 공통 타입을
 바탕으로 양쪽 역함수 법칙의 타입을 재구성해 검사합니다. 각 면에서 순방향 함수의
 결괏값을 확인하고 겹치는 면에서 동치와 값이 같은지 대조합니다. Jihoop 컴파일러 모듈을 불러오거나 전술을 실행하지 않습니다.
@@ -795,6 +958,14 @@ Core를 실행합니다. 중첩된 호출까지 포함해 사전 조건과 결�
 초과할 때에도 마찬가지입니다. 계산이 오래 걸려도 사전 조건만 만족하면 증명서를
 적용할 수 있습니다. 부호 있는 정수와 없는 정수를 통틀어 닫힌 호출은 최대
 2,048회입니다.
+
+부호 있는 정수를 다루는 JVC 함수에 `boolean` 행이 있으면 입력은 각각
+한 워드이고 결과는 불리언 하나입니다. `jproof`는 `ensures true`일 때도
+반환 경로마다 Core 워드에 대해 `0 <= result`와 `result <= 1`을
+확인합니다. 결과 슬롯은 사후조건 안에서만 술어로 해석합니다. 호출을
+재검사할 때는 사전조건을 증명한 뒤 두 반환값 각각에 사후조건을
+적용합니다. 배치를 명시한 그래프에서 입력이 하나인 술어의 배치는
+`layout bool word`입니다.
 
 ```sh
 out/jihoop check --theorem splitWord --cubical-proof out/split.jcube examples/verified_division.jhp

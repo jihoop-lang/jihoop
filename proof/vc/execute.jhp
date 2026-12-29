@@ -12,7 +12,10 @@ struct Iteration {
 }
 
 struct Path {
+    original_result: **Form
+    calls: *OriginalCall
     sort: Insertion
+    scan: TraversalState
     sorted: [VARIABLES]bool
     divisions: *Division
     products: *Product
@@ -46,13 +49,17 @@ fn schedule(e: *Engine, p: *Path, rows: *Row) -> *Path {
     let next = alloc_one(Path, e.mem)
     *next = *p
     next.rows = rows
-    next.width = e.width
-    next.products = e.products
     next.frame = slots(e, e.function.slots)
     copy_array(*Form, next.frame, p.frame, e.function.slots)
+    enqueue(e, next)
+    next
+}
+
+fn enqueue(e: *Engine, next: *Path) {
+    next.width = e.width
+    next.products = e.products
     next.next = e.pending
     e.pending = next
-    next
 }
 
 fn follow(e: *Engine, p: *Path, list: *Cases, reason: *u8) {
@@ -139,6 +146,30 @@ fn call(e: *Engine, p: *Path, i: *Instruction) {
     if i.target >= e.function.group_first {
         descent(e, p.rows, rank(e, &e.entry, e.function.measure), f.measure, &v)
     }
+    if optimized_path(e) && reuse_call(e, p, i, f, &v) { return }
+    if f.boolean {
+        // Every verified Boolean return is 0 or 1. A weak postcondition
+        // can admit both, even when the implementation is deterministic.
+        let calls = p.calls
+        var bit = 0
+        while bit < 2 {
+            let result = number(e, bit)
+            p.frame[i.dst] = result
+            v.slots[2 * f.inputs] = result
+            if e.optimized != null && p.original_result == null {
+                // The two paths have identical inputs but opposite
+                // answers. Each replay must retain just its own answer.
+                var branch = v
+                branch.slots = slots(e, 2 * f.inputs + 1)
+                copy_array(*Form, branch.slots, v.slots, 2 * f.inputs + 1)
+                record_call(e, p, f, &branch)
+            }
+            follow(e, p, refine(e, p.rows, &v, f.post, true, null), "call_result")
+            p.calls = calls
+            bit += 1
+        }
+        return
+    }
     // Reconstruct coverage before trusting order at any later call.
     // A partial writable window invalidates order of its whole origin.
     var arg = f.first_buffer
@@ -174,6 +205,9 @@ fn call(e: *Engine, p: *Path, i: *Instruction) {
         p.frame[i.dst + n] = result
         v.slots[2 * f.inputs + n] = result
         n += 1
+    }
+    if e.optimized != null && p.original_result == null && f.outputs > 0 {
+        record_call(e, p, f, &v)
     }
     remember(e, p, f, f.post, v, false)
     follow(e, p, refine(e, p.rows, &v, f.post, true, null), "call_result")
@@ -248,13 +282,19 @@ fn header(e: *Engine, p: *Path, loop: *Instruction) {
             slot += 1
         }
         if e.function.sorting { insertion_step(e, p, loop) }
+        if e.function.traversal != null { traversal_step(e, p, loop) }
         prove(e, p.points, p.rows, &current, loop.invariant, "preservation")
         descent(e, p.rows, prev.rank, loop.measure, &current)
         return
     }
     if e.function.sorting { insertion_entry(e, p, loop) }
+    if e.function.traversal != null { traversal_entry(e, p, loop) }
     prove(e, p.points, p.rows, &current, loop.invariant, "initialization")
     let changed = havoc(e, p, loop)
+    if e.function.traversal != null {
+        p.scan.cursor = word(p.frame[loop.cursor])
+        p.scan.before = word(p.frame[loop.accumulator])
+    }
     current = live_view(e, p)
     if e.function.writable { remember_invariant(e, p, loop.invariant, &current) }
     allocate(e, size_of(Iteration))
@@ -321,6 +361,7 @@ fn execute(e: *Engine, p: *Path) {
             let it = p.iteration
             if it != null && f.code[it.header].target == e.pc {
                 if f.sorting { insertion_exit(e, p, f.code + it.header) }
+                if f.traversal != null { traversal_exit(e, p) }
                 p.iteration = it.outer
             }
         } else if op == LOOP {
@@ -343,8 +384,10 @@ fn execute(e: *Engine, p: *Path) {
             if test.hi == 0 && test.lo == 0 { p.pc = i.target }
         } else if op == CALL { call(e, p, i); return }
         else if op == RETURN {
+            if p.original_result != null { compare_result(e, p, i); return }
             if f.sorting && p.sort.phase != SORTED { fatal("incomplete VC sorted prefix") }
             if f.delegated && !p.sorted[f.buffer] { fatal("missing VC stable sort call") }
+            if f.traversal != null { traversal_return(e, p, word(frame[i.x])) }
             var view = e.entry
             view.samples = p.samples
             var j = 0
@@ -352,8 +395,14 @@ fn execute(e: *Engine, p: *Path) {
                 view.slots[2 * f.inputs + j] = word(frame[i.x + j])
                 j += 1
             }
+            if f.boolean {
+                let result = view.slots[2 * f.inputs]
+                require_bound(e, p.rows, result, "boolean_lower")
+                require_bound(e, p.rows, sum(e, number(e, 1), result, -1), "boolean_upper")
+            }
             if f.original >= 0 { permutation(e, &view) }
             prove(e, p.points, p.rows, &view, f.post, "postcondition")
+            if e.optimized != null { start_optimized(e, p, i) }
             return
         } else if op == ENDPOINT {
             check_endpoint(e, p, word(frame[i.x]), word(frame[i.y]))
@@ -444,6 +493,7 @@ fn verify(e: *Engine) {
         e.pending = p.next
         e.width = p.width
         e.products = p.products
+        e.function = if p.original_result == null { f } else { e.optimized + f.id }
         execute(e, p)
     }
 }

@@ -79,7 +79,7 @@ fn neutral_type(q: *Logic, t: *Term, scope: *LevelBinder) -> *Term {
     if t.kind == K_BITS_MODEL { return t.symbol.definition.contract.bits.view.result_type }
     if t.kind == K_INTEGER_PROOF {
         let model = t.symbol.definition.contract.integer.signed
-        if model.stable_certificate != null { return model.stable_certificate.ty }
+        if model.extended_certificate != null { return model.extended_certificate.ty }
         return model.certificate.ty
     }
     if t.kind == K_ARITHMETIC_PROOF { return t.a }
@@ -443,7 +443,9 @@ fn input_body(s: *Syntax) -> *Syntax {
 fn independent_input(t: *Syntax) -> bool {
     if t.kind == S_NAME { return !spelled(t.site, "refl") }
     if t.kind == S_WORD { return t.site.kind == TK_SIZED || t.site.kind == TK_WIDE }
-    if t.kind == S_WORD_ARRAY || t.kind == S_WORD_INDEX { return true }
+    if t.kind == S_WORD_ARRAY || t.kind == S_WORD_INDEX || t.kind == S_RECORD_VALUE || t.kind == S_RECORD_FIELD {
+        return true
+    }
     if t.kind == S_CASE || t.kind == S_ELIM { return t.motives != null }
     return t.kind == S_OP || t.kind == S_CHAIN || t.kind == S_BITS_CAST || t.kind == S_CALL || t.kind == S_PI ||
         t.kind == S_SIGMA || t.kind == S_SYSTEM_GLUE || (t.kind == S_COMP && t.a != null)
@@ -473,19 +475,26 @@ fn explicit_levels(q: *Logic, params: *UniverseParam, telescope: *Term, inputs: 
     var bounds: *LevelBound = null
     var domain = telescope
     var arg = inputs
+    var lambdas = false
     while arg != null && domain.kind == K_PI {
         if domain.b.kind == K_UNIV {
             if bounds == null { bounds = level_bounds(q.k, params) }
             arg.checked = pure_type(q, arg.syntax)
             constrain_sort(q.k, bounds, domain.b, arg.checked.ty)
-        } else if level_pattern(q.k, params, bounds, domain.b) && independent_input(input_body(arg.syntax)) {
-            if bounds == null { bounds = level_bounds(q.k, params) }
-            let t = synthesize_input(q, arg)
-            constrain_shape(q.k, bounds, domain.b, t.ty)
+        } else if level_pattern(q.k, params, bounds, domain.b) {
+            if independent_input(input_body(arg.syntax)) {
+                if bounds == null { bounds = level_bounds(q.k, params) }
+                let t = synthesize_input(q, arg)
+                constrain_shape(q.k, bounds, domain.b, t.ty)
+            } else if lambda_input(arg, domain.b) { lambdas = true }
         }
         domain = domain.a
         if domain.kind != K_PI { break }
         arg = next_input(q, arg)
+    }
+    if lambdas {
+        if bounds == null { bounds = level_bounds(q.k, params) }
+        lambda_levels(q, params, bounds, telescope, null, inputs)
     }
     return bound_arguments(q.k, bounds)
 }
@@ -523,6 +532,7 @@ fn implicit_levels(q: *Logic, params: *UniverseParam, ty: *Term, hidden: *Syntax
     var domain = first
     var arg = inputs
     var delayed = false
+    var lambdas = false
     while arg != null && domain.kind == K_PI {
         let body = input_body(arg.syntax)
         if domain.b.free != null && body == arg.syntax && independent_input(body) {
@@ -531,7 +541,7 @@ fn implicit_levels(q: *Logic, params: *UniverseParam, ty: *Term, hidden: *Syntax
         } else if domain.b.free != null && (body.kind != S_WORD || body != arg.syntax) && default_input(body) {
             arg.deferred = true
             delayed = true
-        }
+        } else if lambda_input(arg, domain.b) { lambdas = true }
         domain = domain.a
         if domain.kind != K_PI { break }
         arg = next_input(q, arg)
@@ -548,7 +558,103 @@ fn implicit_levels(q: *Logic, params: *UniverseParam, ty: *Term, hidden: *Syntax
             arg = arg.next
         }
     }
+    if lambdas { lambda_levels(q, params, bounds, ty, hidden, inputs) }
     return bound_arguments(k, bounds)
+}
+
+fn lambda_input(arg: *InferenceInput, pattern: *Term) -> bool {
+    let s = arg.syntax
+    return arg.checked == null && s.kind == S_LAMBDA && s.b == null && pattern.kind == K_PI &&
+        default_input(input_body(s.a))
+}
+
+// Only exact level constraints can be used to type a lambda binder.
+fn fixed_input_levels(k: *Kernel, ty: *Term, bounds: *LevelBound) -> *Term {
+    var domain = ty
+    var level = bounds
+    while level != null {
+        spend(k)
+        if k_free(k, domain, level.variable) {
+            if !level.determined { return null }
+            domain = k_sub(k, domain, level.variable, level.upper)
+        }
+        level = level.next
+    }
+    return domain
+}
+
+// A lambda may only use a domain in the caller's context. A preceding
+// explicit type operand, including a bracketed one, must itself check
+// at its required universe before we substitute it into the domain.
+fn infer_lambda_input(q: *Logic, scope: *Term, hidden: *Syntax, inputs: *InferenceInput,
+    signature: *Term, arg: *InferenceInput, bounds: *LevelBound) -> *Judgment {
+    let k = q.k
+    var domain = fixed_input_levels(k, signature.b.b, bounds)
+    if domain == null { return null }
+    var param = hidden
+    var earlier = inputs
+    var binder = scope
+    while binder != signature {
+        spend(k)
+        if k_free(k, domain, binder.x) {
+            if param != null || binder.b.kind != K_UNIV { return null }
+            let sort = fixed_input_levels(k, binder.b, bounds)
+            if sort == null { return null }
+            let supplied = synthesize_input(q, earlier)
+            if !k_same(k, supplied.ty, sort) { return null }
+            domain = k_sub(k, domain, binder.x, supplied.val)
+        }
+        if param != null { param = param.next } else { earlier = earlier.next }
+        binder = binder.a
+    }
+    arg.checked = check_input_expr(q, arg.syntax, null, domain)
+    return arg.checked
+}
+
+// A callback may be the only evidence for a result universe. Expose
+// its domain by substituting already checked type arguments, at most
+// once per hidden parameter. Never use default levels in the domain.
+// Ordinary hidden inference still validates every choice afterwards.
+fn lambda_levels(q: *Logic, params: *UniverseParam, bounds: *LevelBound, ty: *Term,
+    hidden: *Syntax, inputs: *InferenceInput) {
+    let k = q.k
+    var scope = ty
+    var param = hidden
+    while true {
+        var signature = after_hidden(scope, param)
+        var arg = inputs
+        var pending = false
+        var found: *Judgment = null
+        var numeral: *InferenceInput = null
+        while arg != null && signature.kind == K_PI {
+            spend(k)
+            if lambda_input(arg, signature.b) && missing_input_level(k, bounds, scope, param, signature.b) {
+                let actual = infer_lambda_input(q, scope, param, inputs, signature, arg, bounds)
+                if actual == null { pending = true } else {
+                    constrain_domain(q, bounds, scope, param, signature.b, actual.ty)
+                }
+            }
+            if param != null && scope.b.kind == K_UNIV && found == null && k_free(k, signature.b, scope.x) {
+                if arg.checked != null {
+                    found = implicit_candidate(q, scope, signature.b, arg.checked.ty)
+                } else if signature.b == scope.x && arg.syntax.kind == S_WORD { numeral = arg }
+            }
+            arg = arg.next
+            signature = signature.a
+        }
+        if !pending || param == null { return }
+        // Match hidden_value's default only after looking for an
+        // independent operand that could supply the literal's width.
+        if found == null && numeral != null {
+            found = implicit_candidate(q, scope, scope.x, synthesize_input(q, numeral).ty)
+            if found != null { constrain_sort(k, bounds, scope.b, found.ty) }
+        }
+        if found == null || found.ty.kind != K_UNIV { return }
+        let sort = specialize_levels(k, scope.b, params, bound_arguments(k, bounds))
+        if !k_same(k, sort, found.ty) { return }
+        scope = k_sub(k, scope.a, scope.x, found.val)
+        param = param.next
+    }
 }
 
 fn hidden_value(q: *Logic, ty: *Term, hidden: *Syntax, inputs: *InferenceInput) -> *Term {
@@ -577,7 +683,24 @@ fn hidden_value(q: *Logic, ty: *Term, hidden: *Syntax, inputs: *InferenceInput) 
         signature = signature.a
     }
     if delayed != null {
-        return implicit_value(q, ty, domain, synthesize_input(q, delayed).ty)
+        let value = implicit_value(q, ty, domain, synthesize_input(q, delayed).ty)
+        if value != null { return value }
+    }
+    // With earlier hidden parameters substituted, (A -> B) may now
+    // give a lambda its input type even though B is still unknown.
+    signature = after_hidden(ty, hidden)
+    arg = inputs
+    while signature.kind == K_PI && arg != null {
+        spend(q.k)
+        if lambda_input(arg, signature.b) && k_free(q.k, signature.b.a, ty.x) {
+            let actual = infer_lambda_input(q, ty, hidden, inputs, signature, arg, null)
+            if actual != null {
+                let value = implicit_value(q, ty, signature.b, actual.ty)
+                if value != null { return value }
+            }
+        }
+        arg = arg.next
+        signature = signature.a
     }
     return null
 }
@@ -685,16 +808,31 @@ fn finish_inputs(q: *Logic, f: *PendingApplication, signature: *Term, inputs: *I
     return judgment(k, applied_value(k, f), substitute_arguments(k, ty, types))
 }
 
-fn check_application(q: *Logic, s: *Syntax) -> *Judgment {
+fn check_application(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     var defn: *Definition = null
     var nullary = false
-    if s.a.kind == S_NAME && assumption(q, s.site) == null {
+    if s.a.kind == S_NAME && !shadowed_qualifier(q, s.a) && assumption(q, s.site) == null {
         if s.a.a == null {
             let prim = check_primitive(q, s)
             if prim != null { return prim }
         }
         let g = lookup(q.compiler, s.site)
         if g != null {
+            if s.c != null && s.a.a == null && g.definition != null && g.definition.contract != null && g.func != null {
+                let ref = specialized_program(q, g, s.c, s.site)
+                if s.b == null && ref.func.args != null { error(s.site, "missing cubical argument") }
+                return apply_inputs(q, checked_program(q, ref, s.site), supplied_inputs(q, null, s.b))
+            }
+            if s.a.a == null && g.ty != null && g.init == null {
+                if g.variant != null && !logical_data(g.ty) {
+                    return finite_constructor(q, s.site, g, s.b, s.c, wanted)
+                }
+                if g.ty.symbol == g && g.ty.params != null && s.c == null {
+                    let t = finite_instance(q, g.ty, s.site, s.b)
+                    let data = concrete_finite(q, t, s.site)
+                    return judgment(q.k, k_data(q.k, data), universe(q.k, 0))
+                }
+            }
             defn = g.logic
             nullary = g.definition != null && g.definition.contract != null && g.func != null && g.func.args == null
         }

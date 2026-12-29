@@ -1,0 +1,85 @@
+// Only the replayed JVC graph supplies these slots and equations. The
+// certificate cannot supply its own prefix map or a new callback.
+fn traversal_buffer(sig: *vc.SignedSignature, slot: i64) -> *vc.BufferArg {
+    var b = sig.buffers
+    while b != null {
+        if b.slot == slot { return b }
+        b = b.next
+    }
+    fatal("missing traversal buffer")
+    null
+}
+
+fn next_word(k: *State, after: *Expr, before: *Expr) -> *Expr {
+    let plus = integer_operation(k, vc.ADD, embedding(k, before), embedded_number(k, 1))
+    integer_operation(k, vc.EQ, embedding(k, after), plus)
+}
+
+fn traversal_callback(k: *State, sig: *vc.SignedSignature, slots: **Expr, depth: i64,
+    element: *Expr, before: *Expr, after: *Expr, condition: *vc.Expr) -> *Expr {
+    var values = zeroed([CONTRACT_SLOTS]*Expr)
+    for n in 0..sig.inputs { values[n] = shift(k, slots[sig.inputs + n], depth) }
+    values[sig.inputs] = element
+    values[sig.inputs + 1] = before
+    values[sig.inputs + 2] = after
+    var view = zeroed(ContractFrame)
+    view.slots = &values[0]
+    signed_predicate(k, condition, &view)
+}
+
+// Under the prefix and a single index i, a match is stored at
+// prefix(i). It must also lie in the writable destination.
+fn traversal_copy(k: *State, sig: *vc.SignedSignature, slots: **Expr) -> *Expr {
+    let t = sig.traversal
+    let src = traversal_buffer(sig, t.source)
+    let dst = traversal_buffer(sig, t.target)
+    let i = variable(k, 0)
+    let pos = apply(k, variable(k, 1), i)
+    let input = apply(k, shift(k, slots[src.slot], 2), i)
+    let test = traversal_callback(k, sig, slots, 2, input, null, null, t.step)
+    let lo = integer_operation(k, vc.LE, embedded_number(k, 0), embedding(k, i))
+    let hi = integer_operation(k, vc.LT, embedding(k, i), embedding(k, shift(k, slots[src.extent], 2)))
+    let guard = asserted(k, both(k, both(k, lo, hi), test))
+    let live = inside_segment(k, pos, shift(k, slots[dst.extent], 2))
+    let output = apply(k, shift(k, slots[dst.slot], 2), pos)
+    let same = node(k, PATH, k.signed, output, input, null)
+    node(k, PI, arrow(k, guard, receipt_pair(k, live, same)), k.signed, null, null)
+}
+
+// The step compares adjacent words. Under these binders the prefix
+// function has index 2. Arithmetic takes place in mathematical integers.
+fn traversal_advance(k: *State, sig: *vc.SignedSignature, slots: **Expr) -> *Expr {
+    let t = sig.traversal
+    let src = traversal_buffer(sig, t.source)
+    let i = variable(k, 1)
+    let j = variable(k, 0)
+    let lo = integer_operation(k, vc.LE, embedded_number(k, 0), embedding(k, i))
+    let hi = integer_operation(k, vc.LE, embedding(k, j), embedding(k, shift(k, slots[src.extent], 3)))
+    let live = asserted(k, both(k, both(k, lo, next_word(k, j, i)), hi))
+    let input = apply(k, shift(k, slots[src.slot], 3), i)
+    let before = apply(k, variable(k, 2), i)
+    let after = apply(k, variable(k, 2), j)
+    let domain = traversal_callback(k, sig, slots, 3, input, before, after, t.domain)
+    var step = traversal_callback(k, sig, slots, 3, input, before, after, t.step)
+    if t.kind != vc.FOLD {
+        let same = integer_operation(k, vc.EQ, embedding(k, after), embedding(k, before))
+        step = normalized(k, CASE, step, same, next_word(k, after, before), null)
+    }
+    let advance = arrow(k, live, asserted(k, both(k, domain, step)))
+    node(k, PI, node(k, PI, advance, k.signed, null, null), k.signed, null, null)
+}
+
+fn traversal_claim(k: *State, sig: *vc.SignedSignature, slots: **Expr) -> *Expr {
+    let t = sig.traversal
+    let src = traversal_buffer(sig, t.source)
+    let at_zero = apply(k, variable(k, 0), signed_word(k, 0))
+    let at_end = apply(k, variable(k, 0), shift(k, slots[src.extent], 1))
+    let seed = if t.kind == vc.FOLD { embedding(k, shift(k, slots[t.target], 1)) } else { embedded_number(k, 0) }
+    let start = integer_operation(k, vc.EQ, embedding(k, at_zero), seed)
+    let result = embedding(k, shift(k, slots[2 * sig.inputs], 1))
+    let final = integer_operation(k, vc.EQ, embedding(k, at_end), result)
+    let ends = asserted(k, both(k, start, final))
+    var steps = traversal_advance(k, sig, slots)
+    if t.kind == vc.FILTER { steps = receipt_pair(k, steps, traversal_copy(k, sig, slots)) }
+    node(k, SIGMA, receipt_pair(k, ends, steps), arrow(k, k.signed, k.signed), null, null)
+}

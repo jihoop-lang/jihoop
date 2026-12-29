@@ -11,6 +11,10 @@ a `verified module`, a compiler flag or a [project declaration](docs/project.md)
 After building the compiler, try
 `out/jihoop check --verified --explain examples/manual_memory.jhp`.
 
+[From a callback to a reusable proof](docs/verified-workflows.md) starts with
+`xs |> count(fn x => x > limit)` and shows how to keep a caller's index
+valid when replacing a scan with binary search.
+
 Jihoop runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
 [tests](docs/testing.md) and [package management](docs/tools.md) with one
 compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)
@@ -497,7 +501,10 @@ aliases. See [what the checks cover](docs/safety.md#know-what-was-proved).
 Templates accept multiple type parameters and compile-time callbacks.
 Functions can infer parameter and result types at each call. Direct
 callbacks can [read captured locals](docs/language.md#pass-a-calculation-to-another-function).
-Runtime function pointers cannot carry captured state. Jihoop can link
+Use [`fn[N]` closures](docs/language.md#return-a-closure) to store a copy
+of local values alongside a function chosen at runtime. A
+[`fn[&N]` parameter](docs/language.md#borrow-a-local-for-one-call) can
+observe changes to a caller's variables during a call. Jihoop can link
 [Linux objects and archives](docs/c.md) with its built-in linker.
 The syntax and ABI may change.
 

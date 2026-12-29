@@ -165,6 +165,12 @@ fn induction_match(q: *Logic, step: *Syntax, cursor: *Syntax, ty: *Term, g: *Gen
         shared = syntax(q.compiler, S_BY, step.site)
         shared.a = cursor.a
         shared.name = cursor.name
+        // Terminal induction tries bounded path search independently
+        // in each method. Congruence follows the indices of dependent
+        // constructors and can reuse the local induction hypotheses.
+        if shared.a == null {
+            shared.a = syntax(q.compiler, S_TACTIC, proof_token(q, step.site, "cubical"))
+        }
         if (finite && finite_size(ty.data) > 0) || (!finite && ty.symbol.higher.group.constructors > 0) {
             cursor.a = null
         }
@@ -232,20 +238,27 @@ fn induction_lambda(q: *Logic, t: *Token, g: *Generalization, a: *Assumption, bo
     return lambda
 }
 
-fn tactic_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
-    let t = step.site
-    let x = induction_variable(q, step.name)
+struct InductionPlan {
+    subject: *Assumption
+    indices: *InductionLocal
+    scope: *Generalization
+}
+
+fn prepare_induction(q: *Logic, t: *Token, name: *Token, extra: *Syntax, wanted: *Term) -> *InductionPlan {
+    let x = induction_variable(q, name)
     let ty = x.term.ty
     if ty.kind != K_HIT && ty.kind != K_DATA {
         goal_error(q, t, wanted, "induction needs a finite or higher inductive variable")
     }
-    induction_extra(q, step.a, x.term)
+    induction_extra(q, extra, x.term)
     var indices: *Term = null
     if ty.kind == K_HIT {
         if ty.symbol.higher.group.active {
             error(t, "cannot match a higher inductive type under construction")
         }
-        indices = ty.b
+        // A fixed index is abstracted by a checked return clause in
+        // check_hit_cases. Only variable indices belong in the telescope.
+        if !single_fixed_index(ty) { indices = ty.b }
     }
     var index = indices
     var inputs: *InductionLocal = null
@@ -262,14 +275,23 @@ fn tactic_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) ->
         inputs = input
         index = index.b
     }
-    let g = induction_scope(q, t, wanted, x.term.val, null, indices, step.a)
+    let g = induction_scope(q, t, wanted, x.term.val, null, indices, extra)
     if ty.kind == K_HIT && ty.symbol.higher.group.members > 1 &&
         induction_depends(q.k, g.ty, x.term.val, null, indices) {
         error(t, "dependent mutual induction needs cases with an explicit return clause")
     }
-    let proof = induction_match(q, step, cursor, ty, g)
+    let plan = alloc_one(InductionPlan, q.k.mem)
+    plan.subject = x
+    plan.indices = inputs
+    plan.scope = g
+    plan
+}
+
+fn apply_induction(q: *Logic, t: *Token, plan: *InductionPlan, proof: *Syntax) -> *Syntax {
+    let g = plan.scope
     if g.binders == null { return proof }
-    var body = induction_lambda(q, t, g, x, proof)
+    var body = induction_lambda(q, t, g, plan.subject, proof)
+    var inputs = plan.indices
     while inputs != null {
         body = induction_lambda(q, t, g, inputs.local_var, body)
         inputs = inputs.next
@@ -280,4 +302,47 @@ fn tactic_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) ->
     general.b = body
     general.c = proof_call(q, general.name, g.args)
     return general
+}
+
+fn tactic_induction(q: *Logic, step: *Syntax, cursor: *Syntax, wanted: *Term) -> *Syntax {
+    let plan = prepare_induction(q, step.site, step.name, step.a, wanted)
+    let proof = induction_match(q, step, cursor, plan.subject.term.ty, plan.scope)
+    apply_induction(q, step.site, plan, proof)
+}
+
+// Reintroducing an argument beneath a user pattern must not silently
+// redirect a reference to a field or an induction hypothesis.
+fn check_general_names(q: *Logic, g: *Generalization, names: *Syntax) {
+    var name = names
+    while name != null {
+        var item = g.binders
+        while item != null {
+            spend(q.k)
+            if equal(item.local_var.name.text, name.name.text) && visible_assumption(q, item.local_var) {
+                report(name.name, "pattern shadows a generalized argument ", name.name.text)
+            }
+            item = item.next
+        }
+        name = name.next
+    }
+}
+
+// Both term-level match and tactic-level cases use the same telescope
+// as induction. Explicit methods keep their ordinary coverage, field,
+// recursive hypothesis and boundary checks.
+fn generalized_match(q: *Logic, s: *Syntax, wanted: *Term) -> *Syntax {
+    if wanted == null { error(s.site, "generalizing needs an expected match result type") }
+    if s.a.kind != S_NAME || s.a.a != null { error(s.site, "generalizing needs a local match variable") }
+    let plan = prepare_induction(q, s.site, s.a.site, copy_operands(q, s.c, 0), wanted)
+    let result = syntax(q.compiler, S_CASE, s.site)
+    result.a = s.a
+    result.b = copy_operands(q, s.b, 0)
+    var arm = result.b
+    while arm != null {
+        check_general_names(q, plan.scope, arm.b)
+        check_general_names(q, plan.scope, arm.c)
+        arm.a = reintroduce(q, s.site, plan.scope.binders, arm.a)
+        arm = arm.next
+    }
+    apply_induction(q, s.site, plan, result)
 }

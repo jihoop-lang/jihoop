@@ -1,0 +1,253 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { alter, alter_proof }
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Enumerate all active payloads in declaration order and replay a dependent match
+pub fn test_values(ctx: *Context) {
+    let file: str = "tests/finite_values.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    let checker = proof_checker(ctx)
+    jihoop(ctx, ["fmt", "--check", file])
+    jihoop(ctx, ["check", "--cubical-proof", proof, file])
+    jihoop(ctx, ["check", "-O3", "--cubical-goals", goals, file])
+    expect_command(ctx, [checker, proof, goals], 0, exact(`checked cubical theorems: 9
+matched expected cubical goals
+`), exact(""))
+    expect_command(ctx, [checker, proof, "--show"], 0,
+        includes("enum Option_4_Bool 3 None_0 Some_false_1 Some_true_2"), exact(""))
+    alter(ctx, proof, "Some_false_1 Some_true_2", "Some_true_2 Some_false_1")
+    expect_command(ctx, [checker, proof, goals], 1, exact(""), includes("do not match expected goals"))
+}
+
+// Lower packed flags, multiword products and sums of different widths to ordinary Core
+pub fn test_lower(ctx: *Context) {
+    jihoop(ctx, ["run", "tests/finite_values.jhp"])
+    jihoop(ctx, ["run", "-O3", "tests/finite_values.jhp"])
+}
+
+// Preserve nominal identities across equal-size products and sums
+pub fn test_nominal(ctx: *Context) {
+    reject(ctx, `struct Left { flag: bool }
+struct Right { flag: bool }
+def bad(x: Left) -> Right { x }`, "cubical type mismatch")
+    reject(ctx, `import std.option { Option }
+type Answer = Yes | No
+def bad(x: Option(Bool)) -> Option(Answer) { x }`, "cubical type mismatch")
+}
+
+// Type check each record field and require it exactly once
+pub fn test_fields(ctx: *Context) {
+    let header: str = "struct Flags { left: bool, right: bool }\n"
+    reject(ctx, format(ctx.mem, f"{header}def bad: Flags {{ Flags {{ left: true }} }}"), "missing record field right")
+    reject(ctx, format(ctx.mem, f"{header}def bad: Flags {{ Flags {{ left: true, left: true }} }}"), "duplicate record field left")
+    reject(ctx, format(ctx.mem, f"{header}def bad(x: Flags) -> Bool {{ x.middle }}"), "unknown field middle")
+    reject(ctx, `struct Secret { private left: bool, right: bool }
+def bad(x: Secret) -> Bool { x.left }`, "public finite fields")
+}
+
+// A constructor must have the right payload arity, types and coverage
+pub fn test_payload(ctx: *Context) {
+    reject(ctx, `type Event = Clear | Set(bool, bool)
+def bad(x: Event) -> Bool { match x { Set(a, a) => a, Clear => false } }`, "duplicate finite pattern binding")
+    reject(ctx, `type Event = Clear | Set(bool, bool)
+def bad(x: Event) -> Bool { match x { Set(a) => a, Clear => false } }`, "wrong number of finite pattern arguments")
+    reject(ctx, `type Event = Clear | Set(bool, bool)
+def bad(x: Event) -> Bool { match x { Set(a, _) => a } }`, "non-exhaustive cubical match")
+    reject(ctx, `type Event = Clear | Set(bool, bool)
+def bad: Event { Set(true) }`, "wrong number of finite constructor arguments")
+    reject(ctx, `import std.option { Option, Some }
+type Color = Red | Green
+def bad: Option(Color) { Some(false) }`, "cubical type mismatch")
+    reject(ctx, `import std.option { Option }
+def bad(x: Option(Int64)) -> Bool { true }`, "expected a concrete finite type argument")
+}
+
+// Count products, add disjoint variants and honor the existing 128-tag limit
+pub fn test_limit(ctx: *Context) {
+    let fields: str = "a: bool, b: bool, c: bool, d: bool, e: bool, f: bool, g: bool"
+    let header = format(ctx.mem, f"struct Seven {{ {fields} }}\n")
+    jihoop(ctx, ["check", "--lib", "-e", format(ctx.mem, f"{header}theorem ok(x: Seven) -> x == x by refl")])
+    reject(ctx, format(ctx.mem, f"struct Eight {{ {fields}, h: bool }}\ntheorem bad(x: Eight) -> x == x by refl"),
+        "at most 128 values")
+    reject(ctx, format(ctx.mem, f"{header}type OneMore = Absent | Present(Seven)\ntheorem bad(x: OneMore) -> x == x by refl"),
+        "at most 128 values")
+}
+
+// Verify Option.map on packed records and propagate Result errors across two call sites
+pub fn test_map(ctx: *Context) {
+    let file: str = "examples/verified_option.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    let goals = format(ctx.mem, f"{ctx.tmp}/goals")
+    let checker = proof_checker(ctx)
+    jihoop(ctx, ["fmt", "--check", file])
+    jihoop(ctx, ["run", file])
+    jihoop(ctx, ["run", "-O3", file])
+    expect_command(ctx, [ctx.compiler, "check", "--trust-summary", "--cubical-proof", proof, file], 0,
+        exact(""), exact(`trust map_some rules=none
+trust map_identity rules=none
+trust map_composition rules=none
+trust agrees rules=finite
+trust twice rules=finite
+trust preserve rules=finite
+`))
+    expect_command(ctx, [ctx.compiler, "check", "--deny-trust", "finite", file], 1,
+        exact(""), includes("theorem agrees depends on denied rule finite"))
+    jihoop(ctx, ["check", "-O3", "--cubical-goals", goals, file])
+    expect_command(ctx, [checker, proof, goals], 0, exact(`checked cubical theorems: 6
+matched expected cubical goals
+`), exact(""))
+    // Leave the goal intact but swap two payloads in the implementation witness.
+    alter_proof(ctx, proof, "lam line cases 1 v 1 tag 1 0 tag 1 1 tag 1 3 tag 1 2 tag 1 4",
+        "lam line cases 1 v 1 tag 1 0 tag 1 1 tag 1 2 tag 1 3 tag 1 4")
+    expect_command(ctx, [checker, proof, goals], 1, exact(""), includes("cubical path start differs"))
+}
+
+// Separate argument numbers from frame slots for multiword calls, Sigma results and constants
+pub fn test_slots(ctx: *Context) {
+    let file: str = "tests/finite_contracts.jhp"
+    let proof = format(ctx.mem, f"{ctx.tmp}/proof")
+    jihoop(ctx, ["fmt", "--check", file])
+    jihoop(ctx, ["run", file])
+    jihoop(ctx, ["run", "-O3", file])
+    jihoop(ctx, ["check", "--cubical-proof", proof, file])
+    expect_command(ctx, [proof_checker(ctx), proof], 0, exact("checked cubical theorems: 4\n"), exact(""))
+}
+
+// Check active fields, constructor identity and the original nominal parameter type
+pub fn test_mismatch(ctx: *Context) {
+    reject(ctx, `import std.option { Option, Some, None }
+verified fn wrong(x: Option(bool)) -> Option(bool) ensures result == x { None }`,
+        "counterexample: wrong(Some(false)) expected Some(false), got None")
+    reject(ctx, `import std.option { Option, Some, None }
+verified fn wrong(x: Option(bool)) -> Option(bool) ensures result == x {
+    match x { None => None, Some(p) => Some(!p) }
+}`, "counterexample: wrong(Some(false)) expected Some(false), got Some(true)")
+    reject(ctx, `struct Flags { left: bool, right: bool }
+verified fn bad(x: Flags) -> Flags ensures result == x { Flags { left: x.right, right: x.left } }`,
+        "counterexample: bad(Flags { left: true, right: false }) expected Flags { left: true, right: false }, got Flags { left: false, right: true }")
+    reject(ctx, `struct A { b: bool }
+struct B { b: bool }
+def spec(a: A) -> A { a }
+verified fn bad(a: B) -> B implements spec { a }`, "verified parameter must match the finite def domain")
+    reject(ctx, `struct Secret { private b: bool }
+verified fn bad(x: Secret) -> bool ensures true { x.b }`, "verified parameter must match the finite def domain")
+    reject(ctx, `struct Flags { left: bool, right: bool }
+fn plain(p: Flags) -> Flags { p }
+verified fn bad(x: Flags) -> Flags ensures result == x { if false { plain(x) } else { x } }`,
+        "unsupported operation in verified fn: call")
+}
+
+// Check guarded calls against the whole Option and the following Boolean argument
+pub fn test_guards(ctx: *Context) {
+    let header: str = `import std.option { Option, Some, None }
+verified fn allow(x: Option(bool), y: bool) -> bool requires x == Some(y) ensures result == y { y }
+`
+    jihoop(ctx, ["check", "--lib", "-e", format(ctx.mem, f"{header}fn ok() -> bool = allow(Some(true), true)")])
+    jihoop(ctx, ["check", "--lib", "-e", format(ctx.mem, f"{header}verified fn ok(y: bool) -> bool ensures result == y = allow(Some(y), y)")])
+    reject(ctx, format(ctx.mem, f"{header}verified fn bad(x: Option(bool), y: bool) -> bool ensures result == y = allow(x, y)"),
+        "precondition failed: allow(None, false)")
+    reject(ctx, format(ctx.mem, f"{header}fn bad() -> bool = allow(Some(true), false)"), "could not prove precondition of allow")
+    reject(ctx, format(ctx.mem, f"{header}fn bad() -> bool = comptime allow(Some(false), true)"), "could not prove precondition of allow")
+    reject(ctx, format(ctx.mem, f"{header}fn bad() -> bool = allow(None, false)"), "could not prove precondition of allow")
+}
+
+// Packed observations belong to one immutable value on one path
+pub fn test_packed(ctx: *Context) {
+    let header: str = `struct Flags { left: bool, right: bool }
+verified fn truth(p: Flags) -> bool requires p.left && !p.right ensures result { p.left }
+`
+    let ok: str = `fn literal() -> bool = truth(Flags { left: true, right: false })
+fn checked(p: Flags) -> bool = p.left && !p.right && truth(p)
+fn copy(f: Flags) -> bool {
+    var p = f
+    if p.left && !p.right {
+        let saved = p
+        p.left = false
+        return truth(saved)
+    }
+    false
+}`
+    jihoop(ctx, ["check", "--lib", "-e", format(ctx.mem, f"{header}{ok}")])
+    for body in [
+        "if p.right && !p.left { return truth(p) }",
+        "if p.left && !p.right { p.left = false; return truth(p) }",
+        "if p.left && !p.right { if cond { p.right = true }; return truth(p) }",
+        "if p.left && !p.right { let a = &p; a.right = true; return truth(p) }",
+        "if p.left && !p.right { let _ = write(&p); return truth(p) }",
+        "if p.left && !p.right { for i in 0..2 { if i == 1 { return truth(p) }; p.left = false } }"
+    ] {
+        let code = format(ctx.mem, f"{header}fn bad(f: Flags, write: fn(*Flags) -> bool, cond: bool) -> bool {{ var p = f; {body}; false }}")
+        reject(ctx, code, "could not prove precondition of truth")
+    }
+}
+
+// An integer projection uses consecutive ranks for every value of the active payload
+pub fn test_projection(ctx: *Context) {
+    jihoop(ctx, ["check", "--lib", "-e", `import std.option { Option, Some, None }
+verified fn cycle(x: i64) -> i64
+    requires 0 <= x && x <= 2
+    ensures (x == 2 && result == 0) || (x < 2 && result == x + 1)
+{ if x == 2 { 0 } else { x + 1 } }
+def advance: Option(Bool) -> Option(Bool) { int_model(cycle, Option(Bool)) }
+theorem first: advance(None) == Some(false) by refl
+theorem next: advance(Some(false)) == Some(true) by refl
+theorem last: advance(Some(true)) == None by refl`])
+}
+
+// A typed endpoint supplies missing parameters inside nested constructors
+pub fn test_endpoints(ctx: *Context) {
+    jihoop(ctx, ["check", "--lib", "-e", `import std.option { Option, Some, None }
+import std.result { Result, Ok, Err }
+type Fault = Lost | Empty
+verified fn good(b: bool) -> Result(bool, Fault) ensures Ok(b) == result { Ok(b) }
+def same(b: Bool, x: Result(Bool, Fault)) -> Bool { Ok(b) == x }
+theorem agrees(b: Bool) -> Ok(b) == good(b) { certificate(good)(b) }
+theorem inside(b: Bool) -> same(b, good(b)) by decide
+theorem nested: Some(None) == Option(Option(Bool)).Some(None) by refl`])
+    reject(ctx, `import std.result { Result, Ok }
+type Fault = Lost | Empty
+theorem wrong(b: Bool) -> Ok(b) == Result(Fault, Bool).Ok(Lost) by decide`,
+        "cubical type mismatch")
+}
+
+// Resolve the module prefix and preserve local shadowing even for an exported member
+pub fn test_qualified(ctx: *Context) {
+    jihoop(ctx, ["check", "--lib", "-e", `import std.option as opt
+module M {
+    pub struct Flags { left: bool, map: bool }
+    pub def value: Flags { Flags { left: true, map: false } }
+}
+verified fn make(left: bool, map: bool) -> M.Flags
+    ensures result == M.Flags { left, map }
+{ M.Flags { left, map } }
+def id(p: M.Flags) -> M.Flags { p }
+def both(opt: M.Flags) -> Bool { opt.left && opt.map }
+theorem read: M.value.left == true by refl
+theorem literal(left: Bool, map: Bool) -> M.Flags { left, map } == make(left, map) by decide
+theorem local(opt: M.Flags) -> id(opt).left == opt.left by decide
+theorem test(a: Bool, b: Bool) -> both(make(a, b)) == (a && b) by decide`])
+    reject(ctx, `import std.option as opt
+def bad: Bool { opt.left }`, "module does not export left")
+    reject(ctx, `module M { def secret: Bool { true } }
+def bad: Bool { M.secret }`, "private module name secret")
+}
+
+// Suggest visible spellings and imports and report coverage in the source sum
+pub fn test_patterns(ctx: *Context) {
+    reject(ctx, `import std.option { Option, Some as Present, None }
+def bad(x: Option(Bool)) -> Bool { match x { None => false, Presnt(b) => b } }`,
+        "unknown cubical constructor Presnt. Did you mean 'Present'?")
+    reject(ctx, `import std.option { Option, None }
+def bad(x: Option(Bool)) -> Bool { match x { None => false, Some(b) => b } }`,
+        "Try 'import std.option { Some }'")
+    reject(ctx, `import std.option { Option, None }
+def bad(x: Option(Bool)) -> Bool { match x { None => false } }`,
+        "non-exhaustive cubical match, missing Some")
+    reject(ctx, `import std.option { Option, Some, None }
+def bad(x: Option(Bool)) -> Bool { match x { None => false, Some(b) => b, Some(_) => true } }`,
+        "duplicate pattern for Some")
+}

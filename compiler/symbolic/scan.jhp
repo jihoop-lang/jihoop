@@ -1,0 +1,131 @@
+// In a verified caller, try the common length bound for an otherwise
+// unannotated slice scan. Signature matching only proposes a contract.
+// Both the postcondition and every generated invariant must be proved
+// against the selected implementation, including its callback.
+fn scan_candidate(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCallback) -> bool {
+    if proto.contract_item != null || !symbolic_function(c.active) || proto.result != c.int_ty ||
+        proto.args == null || proto.args.next != null || bound == null || bound.next != null { return false }
+    let test = bound.target
+    if test.result != c.bool_ty || test.args == null || test.args.next != null || test.args.ty != c.int_ty {
+        return false
+    }
+    let view = substitute(c, proto.args.ty, args)
+    view.kind == TY_SLICE && view.base == c.int_ty
+}
+
+// Try a stronger contract only for a caller observing the contents of
+// a sorted input. A single comparison with a constant or one snapshot
+// selects a prefix or suffix. More general predicates keep the bound.
+fn ordered_scan_candidate(c: *Compiler, first: *Arg, f: *Function) -> *IntExpr {
+    let law = c.active.contract_item.contract.integer
+    if first == null || law.output_points == null || f.start == null || f.lowering { return null }
+    let r = resource_at(law, first.v.pos)
+    if r == null || !r.ordered || snapshot_width(f) > 1 { return null }
+    resolve_function(c, f)
+    let code = f.code
+    if code == null || code.slots > 64 || code.inputs != 1 + snapshot_width(f) { return null }
+    var values = zeroed([64]*IntExpr)
+    let word = seq_atom(c, f.name, FORM_SAMPLE, 0)
+    values[0] = word
+    // The scan has two explicit words (pointer, length) before its capture.
+    if code.inputs == 2 { values[1] = seq_atom(c, f.name, OP_COPY, 2) }
+    var i = code.first
+    while i != null {
+        if i.kind == OP_COPY && i.y == 1 { values[i.dst] = values[i.x] }
+        else if i.kind == OP_IMM { values[i.dst] = seq_atom(c, f.name, OP_IMM, i.x) }
+        else if ordered_comparison(i.kind) {
+            let a = values[i.x]
+            let b = values[i.y]
+            if a == null || b == null || a.predicate || b.predicate || (a == word) == (b == word) { return null }
+            if a == word { values[i.dst] = int_node(c, f.name, i.kind, word, b) }
+            else { values[i.dst] = int_node(c, f.name, reverse_comparison(i.kind), word, a) }
+        } else if i.kind == OP_RETURN && i.y == 1 {
+            let test = values[i.x]
+            if test != null && test.predicate { return test }
+            return null
+        } else { return null }
+        i = i.next
+    }
+    null
+}
+
+// At the loop header, finished - count is the first match of a suffix.
+// Once we have seen one match, sortedness forces the entire remaining
+// tail to match too. For a prefix, use the first failure symmetrically.
+fn scan_partition(scope: *FormulaScope, count: *IntExpr, finished: *IntExpr) -> *IntExpr {
+    let c = scope.c
+    let law = scope.law
+    let t = count.site
+    let zero = seq_atom(c, t, OP_IMM, 0)
+    let n = seq_atom(c, t, OP_COPY, law.buffer.length)
+    let j = seq_atom(c, t, FORM_WITNESS, 0)
+    var test = law.scan_test
+    if scope.loop { test = prefix_body(scope, test) }
+    let opposite = negate_formula(c, t, test)
+    let suffix = test.op == OP_GT || test.op == OP_GE
+    let cut = if suffix { int_node(c, t, OP_SUB, finished, count) } else { count }
+    let left = if suffix { opposite } else { test }
+    var right = if suffix { test } else { opposite }
+    if scope.loop {
+        let empty = int_node(c, t, OP_EQ, count, if suffix { zero } else { finished })
+        right = int_node(c, t, OP_EITHER, empty, right)
+    }
+    let before = bounded_segment(scope, t, zero, cut, left, universal_claim(c, t, j, zero, cut, left))
+    let after = bounded_segment(scope, t, cut, n, right, universal_claim(c, t, j, cut, n, right))
+    int_node(c, t, OP_BOTH, before, after)
+}
+
+fn infer_scan_contract(c: *Compiler, proto: *Function, f: *Function, test: *IntExpr) {
+    let original = lookup(c, proto.name)
+    if original == null || original.definition == null { error(f.name, "expected a named slice scan") }
+    let contract = instance_item(c, original.definition, f).contract
+    contract.site = f.name
+    let law = alloc_one(IntContract, c.mem)
+    contract.integer = law
+    law.inferred_range = true
+    law.width = int_width(c, f.args.ty, f.args.name) + snapshot_width(f)
+    law.outputs = 1
+    check_snapshots(c, f)
+    var scope = zeroed(FormulaScope)
+    scope.c = c
+    scope.f = f
+    scope.law = law
+    parameter_resources(&scope)
+    let result = seq_atom(c, f.name, OP_COPY, 2 * law.width)
+    let limit = seq_atom(c, f.args.name, OP_COPY, law.buffer.length)
+    law.ensures = scan_interval(c, f.name, result, limit)
+    if test != null {
+        law.buffer.ordered = true
+        law.scan_test = test
+        law.output_points = scan_partition(&scope, result, limit)
+        law.ensures = int_node(c, f.name, OP_BOTH, law.ensures, law.output_points)
+    }
+}
+
+fn scan_interval(c: *Compiler, t: *Token, value: *IntExpr, limit: *IntExpr) -> *IntExpr {
+    let zero = seq_atom(c, t, OP_IMM, 0)
+    let lower = int_node(c, t, OP_LE, zero, value)
+    int_node(c, t, OP_BOTH, lower, int_node(c, t, OP_LE, value, limit))
+}
+
+// At an ordinary while header, try bounding each mutable accumulator
+// by the number of elements already visited. Forgetting loop writes
+// and verifying the back edge remain the responsibility of the verifier.
+fn infer_scan_loop(scope: *FormulaScope, spec: *IntLoop) {
+    let c = scope.c
+    infer_counter(scope, spec, c.tok)
+    let done = spec.inferred.left
+    if done.op != OP_COPY || !counter_extent(spec.inferred.right.site) { return }
+    var l = c.body.locals
+    while l != null {
+        if l.writable && l.ty == c.int_ty && l.slot != done.value {
+            let count = seq_atom(c, l.name, OP_COPY, l.slot)
+            var candidate = scan_interval(c, l.name, count, done)
+            if scope.law.scan_test != null {
+                candidate = int_node(c, l.name, OP_BOTH, candidate, scan_partition(scope, count, done))
+            }
+            spec.invariant = int_node(c, l.name, OP_BOTH, spec.invariant, candidate)
+        }
+        l = l.next
+    }
+}

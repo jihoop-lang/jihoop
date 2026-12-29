@@ -424,6 +424,65 @@ predicate](heap.md) starts with `predicate` and needs explicit entry and
 exit conditions. For a [finite type](kernel.md), `implements` can name
 a transparent `def` that the function must agree with.
 
+### Check which calls can change memory
+
+Use `pure fn` for a computation on values and `readonly fn` for a
+function that can also read through a pointer or a slice. For example,
+after checking a slice once, you can count values and then search it.
+
+```jihoop run
+import std.slice { count }
+import std.verified.bounds { is_sorted, lower_bound }
+
+pure fn below(x: i64, k: i64) -> bool = x < k
+
+readonly fn agree(xs: []i64, k: i64) -> bool {
+    if !is_sorted(xs) { return false }
+    let n = xs |> count(fn x => below(x, k))
+    n == lower_bound(xs, k)
+}
+
+println(agree([1, 2, 2, 5], 2))
+```
+
+The compiler infers effects for direct calls on unoptimized Core, including
+recursive calls and each specialization of a compile-time callback.
+The check works without annotations. Add a modifier to make the build fail
+if a later edit exceeds that limit. Use `check --explain` to see the inferred
+effect for each annotated function.
+
+- Both forms permit local assignments. A store through a pointer, an
+  indirect call, assembly or an unknown external call fails both checks.
+  A callback that changes the input through another view invalidates the
+  order check even when its own parameter is read-only.
+- `pure fn` also excludes indirect reads and creating addresses, including
+  addresses of local storage and string literals. An effect check alone
+  provides no guarantee about termination, arithmetic or bounds.
+  Use [contracts](symbolic.md) to prove those properties.
+
+See the [complete example](../examples/callback_effects.jhp) for a
+comparison with an upper bound search.
+
+A function that writes memory can still restrict one particular
+callback. Put `pure` or `readonly` before the callback's `fn` type.
+
+```jihoop run
+fn update(p: *i64, comptime step: pure fn(i64) -> i64) {
+    *p = step(*p)
+}
+
+var n = 40
+let k = 2
+update(&n, fn x => x + k)
+println(n)
+```
+
+This prints `42`. The callback may copy `k`. Reading through a captured
+pointer instead requires at least `readonly`. The compiler checks the
+selected callback even if the receiving function ignores the argument.
+The [example](../examples/callback_requirements.jhp) also uses a
+read-only observer.
+
 ### Call a function from itself
 
 Build a [triangle of dots](../examples/learn/triangles.jhp). Start
@@ -595,8 +654,83 @@ after adding `None` to the import list.
   refers to the same storage. A callback cannot reassign the captured
   binding. If you need to update a total, use the accumulator in `fold`.
 - A function stored in a runtime function pointer can use constants,
-  named functions and its own arguments. It cannot keep a local value
-  from an enclosing call. Pass that value as an argument instead.
+  named functions and its own arguments. To keep a local value from
+  an enclosing call, give the function a closure type.
+
+### Return a closure
+
+Choose a calculation at runtime and keep it after `offset` returns.
+Both alternatives copy `origin` when you create the closure.
+
+```jihoop run
+fn offset(origin: i64, backwards: bool) -> fn[1](i64) -> i64 {
+    if backwards { fn n => origin - n } else { fn n => origin + n }
+}
+
+let add = offset(40, false)
+let subtract = offset(40, true)
+println(add(2), subtract(2))
+```
+
+This prints `42 38`. Try [the full example](../examples/closures.jhp)
+with `jihoop run examples/closures.jhp -- back`. It passes the chosen
+closure to a second function that applies it to an array.
+
+- The `1` in `fn[1](i64) -> i64` reserves one 64-bit word for captures.
+  Give the closure type on a binding, parameter, field or result.
+  Each distinct local takes its size rounded up to whole words, even
+  when the body reads it twice. Reading a field copies the whole record.
+- A closure owns a read-only copy of those values. Later assignments
+  to the original variables leave the copy unchanged. A closure can
+  capture another `fn[N]` value or a plain Jihoop function pointer.
+  A pointer, slice, `str` or aggregate containing addresses could keep
+  a reference to expired storage, so the compiler rejects those captures.
+- `fn[N]` occupies `8 * (N + 1)` bytes, including the code address.
+  Unused words are zero. It needs no heap allocation. The capacity is
+  part of the type, so both branches can reserve the larger amount.
+- Call a closure with parentheses. It has no equality comparison or
+  implicit conversion to a plain `fn` or `cfn` pointer. Calling a
+  closure obtained from `zeroed` traps. A closure call is indirect,
+  so call a named function directly when a proof depends on its result.
+
+### Borrow a local for one call
+
+Here `change` calls `read` twice. In between, it updates an array
+element through a pointer. Each call to `read` sees a fresh read-only
+copy of the array, so the result is `[40, 42]`.
+
+```jihoop run
+fn change(entry: *i64, read: fn[&1]() -> i64) -> [2]i64 {
+    let before = read()
+    *entry += 2
+    [before, read()]
+}
+
+var scores = [12, 14, 14]
+println(change(&scores[1], fn() => scores[0] + scores[1] + scores[2]))
+```
+
+In [this example](../examples/borrowed_closures.jhp) the `1` counts
+one borrowed binding, `scores`. Its three elements share one address.
+The copy happens when `read` starts. Try replacing `fn[&1]` with
+`fn[3]` to copy all three words when the function expression is
+created. Both reads then give `40`.
+
+- Reserve `fn[&N]` for a parameter and supply the function expression
+  directly in the argument list. The receiving function can invoke it
+  repeatedly. It cannot save, return, forward or capture it. Call the
+  receiver by name and keep that call out of `defer`.
+- Borrow only locals that contain no addresses. This includes arrays
+  and records of plain data. A borrowed binding is read-only even when
+  the caller declared it with `var`.
+- Both closure kinds can take a pointer or slice of plain data or a
+  `str` argument. They cannot take a pointer to another address or an
+  aggregate containing addresses. Return plain data, a `fn[N]` value
+  or a Jihoop function pointer. This keeps references to local storage
+  from escaping through an indirect result or an output parameter.
+  The compiler also rejects known addresses cast to integers in captures,
+  results and writes through output parameters. Follow the
+  [raw memory rules](safety.md#know-what-was-proved).
 
 ### Apply a function to each row
 

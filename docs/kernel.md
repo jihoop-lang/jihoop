@@ -1,8 +1,8 @@
 # jihoop kernel syntax
 
 Programs and proofs can share a `.jhp` file. A `fn` defines executable code.
-A `def` or `theorem` defines a term whose type the kernel checks. Booleans
-and payload-free sums from the [language guide](language.md) work in both.
+A `def` or `theorem` defines a term whose type the kernel checks. Booleans,
+finite records and sums from the [language guide](language.md) work in both.
 
 ## Check a proof
 
@@ -67,6 +67,39 @@ Either endpoint can supply the type. If `n` has type `UInt8`, both
 endpoint determines a type and its universe, give the type explicitly,
 as in `Path(Bool -> Bool, fn x => x, fn y => y)`. Goals show the full
 path so you can see which type the checker chose.
+
+## Use finite records and variants
+
+Write the same record literals, field projections and constructor patterns
+in a definition as in a program. Here the outer `Option` has five possible
+values, one absent value and one for each of the four pairs of flags.
+
+```jihoop check
+import std.option { Option, Some, None }
+
+struct Flags { left: bool, right: bool }
+
+def swap(x: Flags) -> Flags { Flags { left: x.right, right: x.left } }
+def update(x: Option(Flags)) -> Option(Flags) {
+    match x { None => None, Some(p) => Some(swap(p)) }
+}
+theorem back(x: Option(Flags)) -> update(update(x)) == x by decide
+```
+
+The result type tells the checker which `None` you mean. An equality can
+also supply the type from either endpoint, as in `Ok(b) == result`. Write
+`Option(Flags).None` or `Result(Bool, Flags).Ok(true)` when the constructor
+alone leaves a type argument open. Each pattern binds the payload fields in
+order. Use `_` for a field you do not read.
+
+Use concrete, nonrecursive types built from booleans, ordinary records
+with public fields and tagged sums. The checker enumerates up to 128
+complete values per type, with up to 64 fields per product and 64 runtime
+words per value. A pointer, a hidden field or an overlapping layout prevents
+enumeration. Each value becomes an ordinary finite constructor in the kernel
+and in exported proofs. At a runtime call the compiler uses the original
+record and variant layouts. Only the selected variant's payload contributes
+to its logical value.
 
 ## Use a proof in a program
 
@@ -153,6 +186,39 @@ Run `jihoop check --cubical-stats examples/verified.jhp` to see both
 checks in the [traffic light and Boolean example](../examples/verified.jhp).
 Builds also check unused implementations before optimization.
 
+The [verified option example](../examples/verified_option.jhp) uses
+`Option(Flags)` and `Result(Flags, Fault)`. First it proves the identity and
+composition laws for `map_option` with arbitrary functions on `Flags`.
+Then `map_flags` calls `x |> map(swap_flags)` from `std.option`. The
+compiler checks this specialization on all five inputs, including
+`None`. It also checks `std.result.map_ok` with an inline callback
+that swaps the packed fields and leaves errors alone.
+
+A finite caller can use an ordinary higher-order template with a
+declared result type. The checker builds a separate instance, checks
+the callback and computes a complete table of results from its Core.
+An existing ordinary call cannot supply this table. All preconditions
+of called functions have to hold at each reachable call.
+
+[The callback example](../examples/finite_callbacks.jhp) captures a
+record and an optional record. It checks all `3 × 4 × 5 = 60` input
+combinations and distinguishes `None` from `Some(None)`. Capture values
+count toward the same 65,536 combinations as explicit parameters.
+Addresses and effectful operations cannot enter a finite callback.
+
+```sh
+out/jihoop run examples/verified_option.jhp
+out/jihoop check --trust-summary --cubical-proof out/option.jcube examples/verified_option.jhp
+out/jihoop check --cubical-goals out/option.jgoals examples/verified_option.jhp
+out/jihoop build jproof
+out/jproof out/option.jcube out/option.jgoals
+```
+
+The first three theorems use only kernel rules. The last three depend on
+`finite`. The standalone checker replays the six proofs against the
+expected goals. It receives the finite models in the proofs. It never
+executes the original functions.
+
 ## State and reuse a contract
 
 Instead of naming a separate definition, write one optional `requires`
@@ -183,9 +249,12 @@ applied to the same inputs. With no arguments use `certificate(f)` directly.
 
 The [signal example](../examples/contracts.jhp) shows how a verified
 caller uses a branch to establish a callee's precondition. The compiler
-checks each direct Core call reached on an admitted caller input. Ordinary
-callers have no such check. The model still evaluates every input, including
-excluded ones. An empty precondition or a cycle fails verification.
+checks each direct Core call reached on an admitted caller input. For
+ordinary callers it uses the argument values and enclosing branches to
+prove the precondition. For example, a check of `p.left` before passing
+the record `p` can establish a Boolean guard on that field. A write to the
+record can invalidate the check. The model still evaluates every input,
+including excluded ones. An empty precondition or a cycle fails verification.
 
 ## Signed integer contracts as theorems
 
@@ -227,6 +296,15 @@ expressions. List multiple inputs in order. The last argument of
 `Path(Bool, int_spec(f)(x, int_model(f)(x)), true)`. Both predicates unfold,
 so a theorem can spell out the comparison it needs. Without a precondition
 the certificate takes just the inputs. A nullary model is a value.
+
+A [signed predicate](../examples/verified_predicates.jhp) returns
+`Bool` in the logic. For `positive(n)` with `ensures result == (n > 0)`,
+`certificate(positive)(n)` proves
+`Path(Bool, positive(n) == (n > 0), true)`. Use `by contract` to prove
+`Path(Bool, positive(n), n >= 1)` directly. With a hypothesis
+`h: positive(n)`, the tactic `omega [certificate(positive)(n)]`
+can prove `n > 0`. Without the certificate, arithmetic treats the
+unevaluated call as an unknown Boolean.
 
 Literals have type `Int64` by default. `int_value(x)` embeds a word in
 `MathInt`. Arithmetic with `+`, `-` and `*` performs this conversion and
@@ -383,6 +461,92 @@ addresses are live or disjoint. The caller must provide the permissions
 in the [memory contract](memory.md). The bridge requires Core VC replay.
 Recursive heap predicates use a separate [structural proof](structural.md).
 
+### Use a traversal certificate
+
+A [checked traversal](symbolic.md#check-every-step-of-a-traversal)
+proves how the accumulator changes on every step. The usual
+`certificate(f)` still supplies the pointwise and arithmetic
+postconditions. Use `certificate(f, traversal)` for a pair of that
+proof and the full traversal history. Its type is given by
+`int_spec(f, traversal)` applied to the same inputs and result.
+
+For example, let `t = snd(certificate(count[positive], traversal)(n, a, ok))`.
+
+* `fst(t)` is an `Int64 -> Int64` function. At cursor `i` it gives the
+  number of matches in the first `i` words. Only `0 <= i <= n` matters.
+* `fst(snd(t))` proves that the count starts at zero and ends at the
+  returned value.
+* `snd(snd(t))` describes the change for all adjacent positions
+  `0 <= i`, `j == i + 1`, `j <= n`. It includes the callback domain.
+  A match increments the count. A miss leaves it alone.
+
+For a filter the last component is a pair. The extra proof locates
+each match in the actual output at the prefix count and proves the
+stored word equals the input. For a fold the two endpoints are the
+seed and the answer, and the change is the checked reducer equation.
+The independent checker reconstructs these types only after replaying
+the initial state, memory accesses, branch updates and return against
+the embedded Core.
+
+The [count and filter example](../examples/count_filter.jhp) uses
+[`std.verified.traversal`](../lib/std/verified/traversal.jhp) to compare
+two histories at every cursor by interval induction. This identifies
+the exact position of each repeated word, even on unsorted input.
+The [maximum example](../examples/fold_maximum.jhp) shows that a left
+fold dominates the seed and every input. The theorem `attained` returns
+an index of a maximal input, or `-1` for the seed. The final theorem
+compares `fold` with `fold_invariant` on nonnegative seeds. The reducers
+choose opposite occurrences on ties. The library theorem `sameFold`
+proves equality of the results from agreement on each possible step.
+
+### Reuse a proof after replacing a function
+
+Suppose a scan counts the words above a threshold in a sorted slice.
+Binary search can find the first such word and subtract its position
+from the length. The [count example](../examples/count_equivalence.jhp)
+uses [two observations](tactics.md#compare-two-search-results) to prove
+`same_count` for every sorted input, including ties and empty slices.
+
+The scan calls `xs |> count(fn x => x > k)` from `std.slice`. The checker
+infers the matching suffix and verifies it against the library loop. It
+exports `k` as a signed input alongside the slice in the checked Core.
+Changing `>` to `>=` violates the caller's contract for equal keys.
+
+Name the old count `m` and the new count `n`. With a path between them,
+[`std.verified.transport`](../lib/std/verified/transport.jhp) lets callers
+reuse data or evidence whose type depends on the old count.
+
+```jihoop check
+import std.verified.transport { reindex, castFin, castFinValue }
+
+theorem reuse(m: Int64, n: Int64, same: Path(Int64, m, n), P: Int64 -> Type, old: P(m))
+    -> P(n) { reindex(same, P, old) }
+
+theorem rank(m: Int64, n: Int64, same: Path(Int64, m, n), r: Fin(m))
+    -> fst(castFin(same, r)) == fst(r) { castFinValue(same, r) }
+```
+
+`reindex(same, P, old)` is `transport(path i => P(same(i)), old)`.
+For a rank, `castFin` moves the bound proof and keeps the numerical
+index. If the count is zero, the caller cannot supply a rank in the
+first place.
+
+* `reindexApply(same, P, f)` compares reusing `f(m)` with applying the
+  dependent function `f` to `n`.
+* `reindexRoundTrip(same, P, old)` proves that returning along the
+  reversed path recovers the original value.
+* `reindexEquiv(same, P)` packages both directions and their inverse
+  laws as `Equiv(P(m), P(n))`.
+
+The example exports six theorems. Replay them against the expected goals.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --cubical-proof out/count.jcube examples/count_equivalence.jhp
+out/jihoop check --cubical-goals out/count.jgoals examples/count_equivalence.jhp
+out/jproof out/count.jcube out/count.jgoals
+```
+
 ### Sorted output and equal keys
 
 [Insertion sort](structural.md#using-the-sorted-snapshot-in-a-theorem)
@@ -456,9 +620,11 @@ contracts. The cubical kernel checks the path and the use of the contracts.
 
 Run `jihoop check examples/verified_quantifiers.jhp` to check the
 [bit flip theorem](../examples/verified_quantifiers.jhp). For a verified
-`f` of type `i64 -> i64`, choose `T` as `Bool` or a payload-free finite sum
-with 1 to 32 tags. Constructors represent integers in declaration order
-starting at zero. The compiler checks the original symbolic contract first.
+`f` of type `i64 -> i64`, choose a finite `T` with 1 to 32 values.
+The values represent consecutive integers starting at zero. Constructors
+follow declaration order. In a product, the first field varies fastest.
+For example, `Option(Bool)` represents 0, 1 and 2 by `None`, `Some(false)`
+and `Some(true)`. The compiler checks the original symbolic contract first.
 Every tag must satisfy the precondition and its Core result must be a tag
 of the same type. Direct calls to other verified scalar integer functions
 can use intermediate values outside that range. Each call shares the
@@ -488,10 +654,11 @@ still runs even when the theorem mentions just one tag.
 The following limits apply to verification by finite enumeration.
 The [symbolic verifiers](symbolic.md) have separate limits.
 
-- Use up to 64 concrete parameters over booleans and payload-free sums
-  with up to 128 constructors. The input product must contain 1 to 65,536
+- Use up to 64 concrete parameters over booleans,
+  [finite records and sums](#use-finite-records-and-variants).
+  The input product must contain 1 to 65,536
   tuples. A function with no parameters has one tuple.
-- Core may use constants, slot copies, equality, inequality, labels,
+- Core may use constants, slot copies, fixed local field access, equality, inequality, labels,
   branches, returns and direct calls to verified functions. Unverified
   calls and pointer operations fail even in dead branches. All inputs
   share one million Core evaluation units per function. Kernel work and
@@ -566,9 +733,11 @@ The [checker](../proof/cubical.jhp) reconstructs scopes, substitutions,
 universe maxima, dependent functions and pairs, finite cases, paths,
 dimension expressions and compositions. It compares both endpoints of
 each line, checks every side against its base and checks whole lines on
-overlaps. For each payload-free sum it records up to 128 constructors in tag
-order. Even two sums with the same cardinality have distinct types.
-Name collisions between sums prevent export. For a [Glue system](../examples/gluing.jhp)
+overlaps. Each finite record or sum has an `enum` table with up to 128
+complete values. For instance, `Option(Bool)` has the three entries
+`None_0`, `Some_false_1` and `Some_true_2`. Two declarations with the same
+number of values still have distinct types. Name collisions between
+tables prevent export. For a [Glue system](../examples/gluing.jhp)
 the checker derives both inverse laws from the local and global types,
 checks each forward image and compares the local equivalences and
 values on overlaps. The checker loads no
@@ -850,6 +1019,14 @@ slice dependency, more than 32,768 units of execution
 work or recursion beyond depth 128 leaves the call neutral. A receipt
 still applies to admitted inputs even if evaluation would take longer.
 Signed and unsigned specializations share a limit of 2,048 closed calls.
+
+In a signed JVC function the optional `boolean` line declares a single
+Boolean result with scalar word inputs. On every return `jproof` checks
+both `0 <= result` and `result <= 1` on the Core word, even for
+`ensures true`. Only the postcondition interprets the result slot as a
+predicate. For a call, replay proves the guard and checks both possible
+answers against the postcondition. A graph with explicit layouts records
+one such result and one input as `layout bool word`.
 
 ```sh
 out/jihoop check --theorem splitWord --cubical-proof out/split.jcube examples/verified_division.jhp

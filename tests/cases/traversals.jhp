@@ -1,0 +1,111 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { changed }
+
+const filter: str = `fn copy(xs: []i64, dst: [var]i64, comptime pass: fn(i64) -> bool) -> i64
+    requires disjoint(xs, dst)
+    requires xs.len <= dst.len
+    ensures filtered(xs, dst, pass)
+{
+    var i = 0
+    var n = 0
+    while i < xs.len infer
+        invariant filtered(i, n)
+        invariant 0 <= n <= i
+    {
+        let x = xs[i]
+        if pass(x) {
+            dst[n] = x
+            n += 1
+        }
+        i += 1
+    }
+    n
+}
+var out = [8, 8, 8, 8, 8]
+let lo = 2
+let hi = 5
+let used = copy([4, 3, 4, 8], out[..], fn x => lo < x && x < hi)
+println(used, out)`
+
+const count: str = `fn tally(xs: []i64, comptime test: fn(i64) -> bool) -> i64
+    ensures counted(xs, test)
+{
+    var i = 0
+    var n = 0
+    while i < xs.len infer
+        invariant counted(i, n)
+        invariant 0 <= n <= i
+    {
+        if test(xs[i]) { n += 1 }
+        i += 1
+    }
+    n
+}
+println(tally([1, 1, 2], fn x => x == 1))`
+
+const fold: str = `fn reduce(xs: []i64, seed: i64, comptime step: fn(i64, i64) -> i64) -> i64
+    ensures folded(xs, seed, step)
+{
+    var i = 0
+    var n = seed
+    while i < xs.len infer
+        invariant folded(i, n)
+    {
+        n = step(n, xs[i])
+        i += 1
+    }
+    n
+}
+println(reduce([9, 7, 42], 3, fn (a, b) => if b < a { a } else { b }))`
+
+fn reject(ctx: *Context, source: str, before: str, after: str, message: str) {
+    let program = changed(ctx, source, before, after)
+    expect_command(ctx, [ctx.compiler, "check", "-e", program], 1, exact(""), includes(message))
+}
+
+// The exact traversal clauses stand alone, without pointwise postconditions.
+pub fn test_complete(ctx: *Context) {
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", mode, "-e", filter], 0, exact("3 [4, 3, 4, 8, 8]\n"), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", mode, "-e", count], 0, exact("2\n"), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", mode, "-e", fold], 0, exact("42\n"), exact(""))
+    }
+    for kind in ["count", "filter", "fold"] {
+        expect_command(ctx, [ctx.compiler, "check", "--explain", "examples/verified_collections.jhp"],
+            0, exact(""), includes(format(ctx.mem, f"proved {kind} over every input in order")))
+    }
+}
+
+// Reject reordered reads, missing matches and incorrect writes in a filter.
+pub fn test_stable(ctx: *Context) {
+    reject(ctx, filter, "xs[i]", "xs[xs.len - 1 - i]", "traversal read is out of order")
+    reject(ctx, filter, "if pass(x)", "if pass(x) && x != 4", "filter must store exactly the matching words")
+    reject(ctx, filter, "dst[n] = x", "dst[n] = 3", "filter must preserve the matching input word")
+    reject(ctx, filter, "dst[n] = x", "dst[0] = x", "filter must append at the current output length")
+    reject(ctx, filter, "dst[n] = x", "dst[n] = x; dst[n] = x", "unexpected store")
+}
+
+// Reject skipped elements and totals unrelated to the number of matches.
+pub fn test_accumulator(ctx: *Context) {
+    reject(ctx, count, "if test(xs[i])", "if !test(xs[i])", "count must increment exactly on a match")
+    reject(ctx, count, "    n\n}", "    0\n}", "return the final traversal accumulator")
+    reject(ctx, count, "i < xs.len", "i + 1 < xs.len", "infer expects")
+    reject(ctx, count, "if test(xs[i])", "if i == 0 { return n }; if test(xs[i])", "return before traversal is complete")
+    reject(ctx, count, "n = 0", "n = 1", "incorrect initial traversal accumulator")
+}
+
+// Check the reducer on every reachable branch, including ones the sample input skips.
+pub fn test_reducer(ctx: *Context) {
+    reject(ctx, fold, "step(n, xs[i])", "xs[i]", "incorrect fold step")
+    reject(ctx, fold, "n = seed", "n = 0", "incorrect initial traversal accumulator")
+    reject(ctx, fold, "step(n, xs[i])", "step(n, xs[i]); n = seed", "incorrect fold step")
+    reject(ctx, fold, "if b < a { a } else { b }", "a + b", "possible i64 underflow")
+}
+
+// Only one traversal and one mutable counter pair can describe the loop.
+pub fn test_syntax(ctx: *Context) {
+    reject(ctx, count, "counted(i, n)", "counted(i, i)", "cursor and accumulator must be distinct")
+    reject(ctx, count, "counted(xs, test)", "counted(xs, test) ensures counted(xs, test)", "single traversal")
+    reject(ctx, count, "counted(xs, test)", "counted(xs, missing)", "expected a comptime callback")
+    reject(ctx, filter, "filtered(xs, dst, pass)", "filtered(dst, xs, pass)", "read-only slice")
+}

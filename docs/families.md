@@ -40,7 +40,40 @@ the entire vector.
 For a single family, the checker can infer a dependent motive from the
 expected type when the subject and its indices are distinct variables.
 Generalizing the indices must preserve the parameters and the types of
-other local hypotheses. Use `return` for more complicated cases.
+other local hypotheses.
+
+### Match a vector at a known length
+
+When a local variable has a single fixed or computed index and the
+expected type mentions both, the checker can also infer the return
+clause. For `xs: Vec(A, suc(n))` and a goal
+`Path(Nat, size(xs), suc(n))`, it proposes
+`return { Vec(m, v) => Path(Nat, size(v), m) }`. The entire expression
+`suc(n)` becomes `m`. The original `n` stays in scope. An index of
+`zero` leaves the base case inside the definition of `size` unchanged.
+
+The checker validates the proposed type at an arbitrary index, checks
+every constructor and its boundaries, and compares the result at `xs`
+with the expected type. A match with a local witness that depends on
+`xs` keeps its constant result. Use `induction xs` to generalize the
+witness or an explicit `return` to choose a different family, for example
+when the same constant also occurs as a parameter.
+
+The [vector proofs](../examples/indexed_induction.jhp) cover lengths
+`zero`, `suc(n)` and `plus(n, m)`. They also prove map identity, fusion
+and distribution over append. Appending an empty vector gives length
+`plus(n, zero)`. The theorem `appendNil` constructs a dependent path
+back to the original vector along the proof `plusZero(n)`. The theorem
+`transfer` uses map identity to move evidence about a vector.
+
+```sh
+out/jihoop build jproof --offline
+out/jihoop check --lib --cubical-proof out/vectors.jcube examples/indexed_induction.jhp
+out/jihoop check --lib --cubical-goals out/vectors.jgoals examples/indexed_induction.jhp
+out/jproof out/vectors.jcube out/vectors.jgoals
+```
+
+### Keep dependent arguments in scope
 
 A wildcard `_` hides a name. The field or argument can still occur in the
 goal or in the type of another field. For instance, `x` has type `F(i)`
@@ -53,6 +86,36 @@ theorem same(F: Bool -> Type, i: Bool) -> (x: F(i)) -> Path(F(i), x, x) {
     fn x => by { induction i; refl }
 }
 ```
+
+### Change an accumulator in a match
+
+Write `match n generalizing m` to let the recursive result take a new
+value of `m`. Each branch receives `m` again. Supply an expected result
+type and give the names of local variables separated by spaces.
+
+```jihoop check
+hit Nat { zero: Nat, suc(k: Nat): Nat }
+
+def total(n: Nat, m: Nat) -> Nat {
+    match n generalizing m {
+        zero => m
+        suc(_) with (go) => go(suc(m))
+    }
+}
+```
+
+In the [vector example](../examples/indexed_induction.jhp),
+`reverseOnto(xs, ys)` moves each element of `xs` to the front of `ys`.
+Generalizing the accumulator length `m` also generalizes `ys: Vec(A, m)`.
+In the `cons` branch the recursive call is
+`go(suc(m), cons(A, m, x, ys))`. Passing the old length with the new
+vector fails the index check. The proof `reverseSize` uses
+`cases xs generalizing m` with the same two arguments to its hypothesis.
+
+The checker collects dependent locals transitively and passes them in
+declaration order. Keep pattern names distinct from these arguments.
+The subject must be a local variable and its type parameters stay fixed.
+Use `return` separately when you want to supply the motive yourself.
 
 ## Simultaneous induction
 

@@ -1,6 +1,8 @@
 // Execute unoptimized Core on affine values. Branches carry assumptions
 // about the input symbols. A path may be discarded only after replay.
 struct IntPath {
+    traversal: TraversalState
+    guard_bytes: *GuardByte
     arenas: *ArenaAllocation
     owners: [LIN_VARS]*ArenaAllocation
     writes: *ArenaWrite
@@ -118,6 +120,7 @@ fn integer_step(i: *Ins, bounds: bool, shape: bool) -> bool {
 }
 
 fn check_int_core(e: *Execution) {
+    if e.contract.traversal != null { check_traversal_body(e) }
     e.cell_addresses = e.contract.resources != null && e.contract.buffer == null
     var i = e.body.first
     while i != null {
@@ -228,6 +231,19 @@ fn symbolic_call(e: *Execution, path: *IntPath, i: *Ins) {
         return
     }
     if local == null { apply_footprint(e, path, i, args) }
+    if law.boolean {
+        // The callee proves the two bounds on every return. Enumerate
+        // both possible words and keep each permitted by its contract.
+        var bit = 0
+        while bit < 2 {
+            let value = linear_number(v, bit)
+            path.frame[i.dst] = value
+            args[2 * law.width] = value
+            assume_call_post(e, path, law, args)
+            bit += 1
+        }
+        return
+    }
     var n = 0
     while n < law.outputs {
         fresh_integer(e, path, i.dst + n)
@@ -268,6 +284,10 @@ fn execute_path(e: *Execution, path: *IntPath) {
     let v = e.prover
     let frame = path.frame
     v.current = path
+    if path.traversal.pending != 0 {
+        path.traversal.word = read_int(v, frame, path.traversal.pending - 1)
+        path.traversal.pending = 0
+    }
     while path.pc != null {
         let i = path.pc
         path.pc = i.next
@@ -283,6 +303,7 @@ fn execute_path(e: *Execution, path: *IntPath) {
             }
             if it != null && i == it.loop.exit {
                 if e.contract.sorting { exit_sort(e, path, it.loop) }
+                if e.contract.traversal != null { traversal_exit(e, path) }
                 path.iteration = it.outer
             }
         } else if op == OP_IMM {
@@ -322,6 +343,7 @@ fn execute_path(e: *Execution, path: *IntPath) {
                 continue
             }
             let base = frame[i.x].location
+            if e.contract.traversal != null { traversal_access(e, path, i, base) }
             let tail = e.todo
             buffer_access(e, path, i, base)
             if op == OP_LOAD && (path.initial_points != null || (!base.writable && path.points != null)) {
@@ -408,6 +430,7 @@ fn execute_path(e: *Execution, path: *IntPath) {
             symbolic_call(e, path, i)
             return
         } else if op == OP_RETURN {
+            if e.contract.traversal != null { traversal_result(e, path, i) }
             if e.contract.sorting && path.sort.phase != SORTED_BUFFER {
                 error(i.token, "sorted buffer requires a complete prefix proof")
             }
@@ -423,6 +446,12 @@ fn execute_path(e: *Execution, path: *IntPath) {
             while n < e.contract.outputs {
                 view[2 * e.contract.width + n] = read_int(v, frame, i.x + n)
                 n += 1
+            }
+            if e.contract.boolean {
+                let value = view[2 * e.contract.width]
+                prove_nonnegative(v, path.facts, value, "Boolean return may be negative")
+                let remaining = linear_add(v, linear_number(v, 1), value, -1)
+                prove_nonnegative(v, path.facts, remaining, "Boolean return may exceed one")
             }
             if e.contract.permutation != null { prove_permutation(v, e.contract, view) }
             if e.contract.ensures != null {

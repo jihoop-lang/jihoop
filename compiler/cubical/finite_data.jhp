@@ -1,0 +1,536 @@
+// Give each complete runtime value one constructor of an ordinary
+// finite type. This is an elaboration into K_DATA, K_TAG and K_CASE.
+// Products enumerate their first field fastest. Sum constructors occupy
+// contiguous ranges in declaration order, with only the active payload.
+struct FiniteLayout {
+    runtime: *Ty
+    view: *Ty
+    rows: **FinitePiece
+}
+
+// Only live leaves are observable. A tag precedes all of its selected
+// payload's fields, even if another variant occupies more words.
+struct FinitePiece {
+    offset: i64
+    value: i64
+    byte: bool
+    next: *FinitePiece
+}
+
+fn finite_pieces(c: *Compiler, t: *Ty, rank: i64, offset: i64, tail: **FinitePiece) -> **FinitePiece {
+    var link = tail
+    var index = rank
+    var fields = t.fields
+    if t.kind != TY_RECORD {
+        let piece = alloc_one(FinitePiece, c.mem)
+        piece.offset = offset
+        piece.byte = t.kind == TY_BOOL
+        *link = piece
+        link = &piece.next
+        if logical_data(t) { piece.value = rank; return link }
+        let variant = variant_at(t, &index)
+        piece.value = variant.index
+        fields = variant.payload
+    }
+    while fields != null {
+        let size = finite_size(finite_view(fields.ty))
+        link = finite_pieces(c, fields.ty, index % size, offset + fields.offset, link)
+        index = index / size
+        fields = fields.next
+    }
+    link
+}
+
+fn finite_words(t: *Ty, rank: i64, dst: *i64) {
+    if t.finite == null { *dst = rank; return }
+    for i in 0..words(t) { dst[i] = 0 }
+    var p = t.finite.rows[rank]
+    while p != null {
+        if p.byte { (dst as *u8)[p.offset] = p.value as u8 }
+        else { dst[p.offset / 8] = p.value }
+        p = p.next
+    }
+}
+
+// The inverse uses the same description of active fields as lowering.
+// Inactive payloads and padding can contain arbitrary bytes.
+fn finite_rank(t: *Ty, src: *i64) -> i64 {
+    if t.finite == null {
+        if *src < 0 || *src >= finite_size(t) { return -1 }
+        return *src
+    }
+    for rank in 0..finite_size(t.finite.view) {
+        var p = t.finite.rows[rank]
+        while p != null {
+            let value = if p.byte { (src as *u8)[p.offset] as i64 } else { src[p.offset / 8] }
+            if value != p.value { break }
+            p = p.next
+        }
+        if p == null { return rank }
+    }
+    -1
+}
+
+fn finite_view(t: *Ty) -> *Ty {
+    if t.finite == null { return t }
+    t.finite.view
+}
+
+fn finite_runtime(t: *Ty) -> *Ty {
+    if t.finite == null { return t }
+    t.finite.runtime
+}
+
+fn field_product(first: *Field) -> i64 {
+    var f = first
+    var count = 1
+    while f != null {
+        count *= finite_size(finite_view(f.ty))
+        f = f.next
+    }
+    count
+}
+
+fn variant_start(ty: *Ty, variant: *Field) -> i64 {
+    var f = ty.fields
+    var start = 0
+    while f != variant {
+        start += field_product(f.payload)
+        f = f.next
+    }
+    start
+}
+
+// The payload-local code is left in index.
+fn variant_at(ty: *Ty, index: *i64) -> *Field {
+    var f = ty.fields
+    while f != null {
+        let size = field_product(f.payload)
+        if *index < size { return f }
+        *index -= size
+        f = f.next
+    }
+    fatal("invalid finite constructor index")
+    null
+}
+
+// JCUBE identifiers cannot contain spaces or punctuation. Include the
+// concrete argument lengths to distinguish nested generic instances.
+fn finite_label(c: *Compiler, t: *Ty) -> *u8 {
+    if t.kind == TY_BOOL { return "Bool" }
+    if t.family == null { return t.name }
+    let b = buffer(c.mem)
+    append_string(b, t.family.name)
+    var a = t.type_args
+    while a != null {
+        let name = finite_view(a.ty).symbol
+        var label: *u8 = "Bool"
+        if a.ty.kind != TY_BOOL { label = name.token.text }
+        push(b, '_')
+        append_int(b, length(label))
+        push(b, '_')
+        append_string(b, label)
+        a = a.next
+    }
+    as_c_string(b)
+}
+
+fn finite_tag_label(c: *Compiler, t: *Ty, rank: i64) -> *u8 {
+    let b = buffer(c.mem)
+    var index = rank
+    var fields = t.fields
+    if t.kind == TY_SUM {
+        let variant = variant_at(t, &index)
+        append_string(b, variant.name.text)
+        fields = variant.payload
+    } else { append_string(b, finite_label(c, t)) }
+    while fields != null {
+        let data = finite_view(fields.ty)
+        let size = finite_size(data)
+        let part = index % size
+        index = index / size
+        if t.kind == TY_RECORD {
+            push(b, '_')
+            append_string(b, fields.name.text)
+        }
+        push(b, '_')
+        if data.kind == TY_BOOL { append_string(b, if part == 0 { "false" } else { "true" }) }
+        else { append_string(b, data_tag_name(data, part).text) }
+        fields = fields.next
+    }
+    // User identifiers can already contain underscores.
+    push(b, '_')
+    append_int(b, rank)
+    as_c_string(b)
+}
+
+// Keep generated names out of lexical scope. Quotation uses their
+// declaration identity, so replay cannot capture an unrelated binding.
+fn finite_symbol(c: *Compiler, site: *Token, ty: *Ty, name: *u8, variant: *Field) -> *Global {
+    let g = alloc_one(Global, c.mem)
+    g.token = entry_token(c.mem, site, TK_NAME, name, null)
+    g.token.scope = site.scope
+    g.token.resolved = g
+    g.ty = ty
+    g.name = name
+    g.variant = variant
+    g
+}
+
+fn finite_fields(c: *Compiler, first: *Field, site: *Token, depth: i64) -> i64 {
+    var f = first
+    var count = 1
+    while f != null {
+        if f.hidden || f.index >= 64 { return 0 }
+        let data = finite_data(c, f.ty, site, depth + 1)
+        if data == null { return 0 }
+        count *= finite_size(data)
+        if count > 128 { return 0 }
+        f = f.next
+    }
+    count
+}
+
+fn finite_data(c: *Compiler, t: *Ty, site: *Token, depth: i64) -> *Ty {
+    if t == null { return null }
+    if t.finite != null { return t.finite.view }
+    if logical_data(t) { return t }
+    if (t.kind != TY_RECORD && t.kind != TY_SUM) || t.params != null || t.overlap ||
+        t.c_record != null || depth > 32 { return null }
+    layout(c, t, site, 0)
+    if t.fields == null || t.has_address || words(t) > 64 { return null }
+    var a = t.type_args
+    while a != null {
+        if finite_data(c, a.ty, site, depth + 1) == null { return null }
+        a = a.next
+    }
+    var count = 0
+    if t.kind == TY_RECORD {
+        count = finite_fields(c, t.fields, site, depth)
+        if count == 0 { return null }
+    } else {
+        var variant = t.fields
+        while variant != null {
+            let size = finite_fields(c, variant.payload, site, depth)
+            if size == 0 || count + size > 128 { return null }
+            count += size
+            variant = variant.next
+        }
+    }
+    let origin = if t.family != null { t.family.symbol } else { t.symbol }
+    if origin == null { return null }
+    let data = new_ty(c, t.name, TY_SUM, 8)
+    data.symbol = finite_symbol(c, origin.token, data, finite_label(c, t), null)
+    data.count = count
+    var link = &data.fields
+    for i in 0..count {
+        let field = alloc_one(Field, c.mem)
+        field.name = finite_symbol(c, origin.token, data, finite_tag_label(c, t, i), field).token
+        field.index = i
+        *link = field
+        link = &field.next
+    }
+    let mapping = alloc_one(FiniteLayout, c.mem)
+    mapping.runtime = t
+    mapping.view = data
+    mapping.rows = alloc_array(*FinitePiece, c.mem, count)
+    for i in 0..count { finite_pieces(c, t, i, 0, &mapping.rows[i]); }
+    t.finite = mapping
+    data.finite = mapping
+    data
+}
+
+fn concrete_finite(q: *Logic, t: *Ty, site: *Token) -> *Ty {
+    let data = finite_data(q.compiler, t, site, 0)
+    if data == null {
+        error(site, "expected a finite record or sum of up to 128 values with public Boolean or enum fields")
+    }
+    data
+}
+
+fn finite_instance(q: *Logic, family: *Ty, site: *Token, arguments: *Syntax) -> *Ty {
+    let types = fresh_args(q.compiler, family.params)
+    var next = types
+    var arg = arguments
+    while arg != null && next != null {
+        let ty = pure_type(q, arg)
+        if ty.val.kind != K_DATA { error(arg.site, "expected a concrete finite type argument") }
+        next.ty = finite_runtime(ty.val.data)
+        next = next.next
+        arg = arg.next
+    }
+    if next != null || arg != null { error(site, "wrong number of finite type arguments") }
+    applied(q.compiler, family, types)
+}
+
+// Let a typed right endpoint supply parameters missing from the left,
+// including the error type of Ok(x) or the element type of Some(None).
+// Infer against the declared payload itself to find which parameters
+// occur, without checking a payload twice or guessing a witness.
+fn constructor_needs_type(q: *Logic, s: *Syntax) -> bool {
+    if s.kind == S_CALL {
+        if s.c != null || s.a.kind != S_NAME || s.a.a != null { return false }
+    } else if s.kind != S_NAME || s.a != null { return false }
+    let head = if s.kind == S_CALL { s.a } else { s }
+    if shadowed_qualifier(q, head) || named_assumption(q, s.site) != null { return false }
+    let g = lookup(q.compiler, s.site)
+    if g == null || g.variant == null || g.ty.params == null { return false }
+    if s.kind == S_NAME { return true }
+    var types = fresh_args(q.compiler, g.ty.params)
+    var p = g.variant.payload
+    var arg = s.b
+    while p != null && arg != null {
+        if !constructor_needs_type(q, arg) { infer(types, p.ty, p.ty) }
+        p = p.next
+        arg = arg.next
+    }
+    while types != null {
+        if types.ty == null { return true }
+        types = types.next
+    }
+    false
+}
+
+// Build a constructor over open arguments with ordinary finite cases.
+// The result reduces to one tag as soon as its arguments are known.
+fn finite_product_term(q: *Logic, view: *Ty, field: *Field, args: **Term, start: i64, stride: i64) -> *Term {
+    let k = q.k
+    spend(k)
+    if field == null { return k_tag(k, view, start) }
+    let ty = finite_view(field.ty)
+    let count = finite_size(ty)
+    let arg = args[field.index]
+    if arg.kind == K_TAG {
+        return finite_product_term(q, view, field.next, args, start + stride * arg.n, stride * count)
+    }
+    var branches: *Term = null
+    var i = count
+    while i > 0 {
+        i -= 1
+        let body = finite_product_term(q, view, field.next, args, start + stride * i, stride * count)
+        branches = k_node(k, K_BRANCH, body, branches, if i == 0 { k_data(k, view) } else { null })
+    }
+    k_case(k, arg, branches, null, ty)
+}
+
+fn finite_constructor(q: *Logic, site: *Token, g: *Global, supplied: *Syntax,
+    explicit: *Syntax, wanted: *Term) -> *Judgment {
+    var t = g.ty
+    var provided = zeroed([64]*Judgment)
+    if explicit != null {
+        if t.params == null { error(site, "unexpected constructor type arguments") }
+        t = finite_instance(q, t, site, explicit)
+    } else if t.params != null {
+        if wanted != null && wanted.kind == K_DATA && finite_runtime(wanted.data).family == t {
+            t = finite_runtime(wanted.data)
+        } else {
+            let types = fresh_args(q.compiler, t.params)
+            var p = g.variant.payload
+            var arg = supplied
+            while p != null && arg != null {
+                if p.index >= 64 { error(site, "too many finite constructor arguments") }
+                let value = check_expr(q, arg, null)
+                if value.ty.kind != K_DATA { error(arg.site, "expected a finite constructor argument") }
+                provided[p.index] = value
+                infer(types, p.ty, finite_runtime(value.ty.data))
+                p = p.next
+                arg = arg.next
+            }
+            var a = types
+            while a != null {
+                if a.ty == null { error(site, "cannot infer constructor type, provide the expected finite type") }
+                a = a.next
+            }
+            t = applied(q.compiler, t, types)
+        }
+    }
+    let view = concrete_finite(q, t, site)
+    let variant = pattern_variant(t, g)
+    if variant == null { error(site, "constructor belongs to a different finite type") }
+    var fields = zeroed([64]*Term)
+    var p = variant.payload
+    var arg = supplied
+    while p != null && arg != null {
+        let ty = k_data(q.k, finite_view(p.ty))
+        let value = provided[p.index]
+        if value != null {
+            require_same(q.k, arg.site, value.ty, ty, "finite payload type mismatch")
+            fields[p.index] = value.val
+        } else { fields[p.index] = check_expr(q, arg, ty).val }
+        p = p.next
+        arg = arg.next
+    }
+    if p != null || arg != null { error(site, "wrong number of finite constructor arguments") }
+    let value = finite_product_term(q, view, variant.payload, &fields[0], variant_start(t, variant), 1)
+    judgment(q.k, value, k_data(q.k, view))
+}
+
+fn finite_record(q: *Logic, s: *Syntax) -> *Judgment {
+    let result = pure_type(q, s.a).val
+    if result.kind != K_DATA || finite_runtime(result.data).kind != TY_RECORD {
+        error(s.site, "expected a finite record type")
+    }
+    let runtime = finite_runtime(result.data)
+    var fields = zeroed([64]*Term)
+    var item = s.b
+    while item != null {
+        let field = record_field(runtime, item.name)
+        if fields[field.index] != null { report(item.name, "duplicate record field ", item.name.text) }
+        fields[field.index] = check_expr(q, item.a, k_data(q.k, finite_view(field.ty))).val
+        item = item.next
+    }
+    var field = runtime.fields
+    while field != null {
+        if fields[field.index] == null { report(s.site, "missing record field ", field.name.text) }
+        field = field.next
+    }
+    judgment(q.k, finite_product_term(q, result.data, runtime.fields, &fields[0], 0, 1), result)
+}
+
+// An explicit type fixes even parameters absent from this variant.
+// Expose the constructor as a function, e.g. Result(Bool, Error).Ok.
+fn finite_qualified(q: *Logic, site: *Token, data: *Ty) -> *Judgment {
+    let t = finite_runtime(data)
+    let variant = find_field(t.fields, site.text)
+    if variant == null { report(site, "unknown finite constructor ", site.text) }
+    index_reference(site, variant.name)
+    var args = zeroed([64]*Term)
+    var types = zeroed([64]*Term)
+    var n = 0
+    var field = variant.payload
+    while field != null {
+        args[n] = k_var(q.k, null, false)
+        types[n] = k_data(q.k, finite_view(field.ty))
+        n += 1
+        field = field.next
+    }
+    var ty = k_data(q.k, data)
+    var value = finite_product_term(q, data, variant.payload, &args[0], variant_start(t, variant), 1)
+    while n > 0 {
+        n -= 1
+        ty = k_pi(q.k, args[n], types[n], ty)
+        value = k_lambda(q.k, args[n], value)
+    }
+    judgment(q.k, value, ty)
+}
+
+fn finite_projection(q: *Logic, s: *Syntax) -> *Judgment {
+    if s.name != null && named_assumption(q, s.name) == null {
+        let b = selected_name(s.name, s.site)
+        if b.alias != null { report(s.site, "expected a member of module ", s.site.text) }
+    }
+    let input = check_expr(q, s.a, null)
+    if input.ty.kind == K_UNIV && input.val.kind == K_DATA && finite_runtime(input.val.data).kind == TY_SUM {
+        return finite_qualified(q, s.site, input.val.data)
+    }
+    if input.ty.kind != K_DATA || finite_runtime(input.ty.data).kind != TY_RECORD {
+        error(s.site, "field projection requires a finite record")
+    }
+    let data = input.ty.data
+    let runtime = finite_runtime(data)
+    let field = record_field(runtime, s.site)
+    let out = finite_view(field.ty)
+    let result = k_data(q.k, out)
+    var stride = 1
+    var p = runtime.fields
+    while p != field { stride *= finite_size(finite_view(p.ty)); p = p.next }
+    var branches: *Term = null
+    var i = finite_size(data)
+    while i > 0 {
+        spend(q.k)
+        i -= 1
+        let value = k_tag(q.k, out, (i / stride) % finite_size(out))
+        branches = k_node(q.k, K_BRANCH, value, branches, if i == 0 { result } else { null })
+    }
+    judgment(q.k, k_case(q.k, input.val, branches, null, data), result)
+}
+
+// Check a branch once with abstract payloads. Substitution into this
+// checked body gives the ordinary constructor table, including for a
+// dependent motive or a branch containing an elaborated proof.
+fn finite_payload_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term) -> *Judgment {
+    let k = q.k
+    let data = subject.ty.data
+    let t = finite_runtime(data)
+    if t.kind != TY_SUM { error(s.site, "use field projections for a finite record") }
+    var result = wanted
+    var motive: *Term = null
+    if s.motives != null {
+        motive = finite_motive(q, s.motives, subject.ty)
+        result = k_app(k, motive, subject.val)
+        if motive.kind == K_LAM && !k_free(k, motive.a, motive.x) { motive = null }
+    } else { motive = case_motive(q, s.site, subject.val, wanted) }
+    var table = zeroed([128]*Term)
+    // Suggestions and coverage use the user's variant names, never
+    // the generated constructors of the table.
+    var seen = zeroed([128]u8)
+    var arm = s.b
+    while arm != null {
+        let variant = pattern_variant(t, lookup(q.compiler, arm.name))
+        if variant == null { unknown_pattern(q.compiler, arm.name, t, &seen[0], "unknown cubical constructor ") }
+        if seen[variant.index] != 0 { report(arm.name, "duplicate pattern for ", arm.name.text) }
+        seen[variant.index] = 1
+        let start = variant_start(t, variant)
+        if arm.c != null { error(arm.name, "a finite constructor has no induction hypotheses") }
+        let saved = q.locals
+        var vars = zeroed([64]*Term)
+        var p = variant.payload
+        var arg = arm.b
+        while p != null && arg != null {
+            var prior = arm.b
+            while prior != arg {
+                if !spelled(arg.name, "_") && equal(prior.name.text, arg.name.text) {
+                    error(arg.name, "duplicate finite pattern binding")
+                }
+                prior = prior.next
+            }
+            vars[p.index] = dependent_local(q, arg.name, k_data(k, finite_view(p.ty)))
+            p = p.next
+            arg = arg.next
+        }
+        if p != null || arg != null { error(arm.name, "wrong number of finite pattern arguments") }
+        var expected = result
+        if motive != null {
+            let value = finite_product_term(q, data, variant.payload, &vars[0], start, 1)
+            expected = k_app(k, motive, value)
+            if s.motives == null { restrict_locals(q, subject.val, value) }
+        }
+        let body = check_expr(q, arm.a, expected)
+        q.locals = saved
+        if result == null {
+            result = body.ty
+            p = variant.payload
+            while p != null {
+                if k_free(k, result, vars[p.index]) { error(arm.name, "dependent match needs a return type") }
+                p = p.next
+            }
+        }
+        for i in 0..field_product(variant.payload) {
+            spend(k)
+            var code = i
+            var term = body.val
+            p = variant.payload
+            while p != null {
+                let ty = finite_view(p.ty)
+                term = k_sub(k, term, vars[p.index], k_tag(k, ty, code % finite_size(ty)))
+                code = code / finite_size(ty)
+                p = p.next
+            }
+            table[start + i] = term
+        }
+        arm = arm.next
+    }
+    var branches: *Term = null
+    var n = finite_size(data)
+    while n > 0 {
+        n -= 1
+        if table[n] == null {
+            var index = n
+            let missing = variant_at(t, &index)
+            report_guided(s.site, advice.MISSING_CASE, "non-exhaustive cubical match, missing ", missing.name.text)
+        }
+        let annotation = if n == 0 && motive == null { result } else { null }
+        branches = k_node(k, K_BRANCH, table[n], branches, annotation)
+    }
+    judgment(k, k_case(k, subject.val, branches, motive, data), result)
+}

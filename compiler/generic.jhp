@@ -162,7 +162,7 @@ fn substitute(c: *Compiler, ty: *Ty, args: *TypeBinding) -> *Ty {
             if p.ty == null { return null }
             p = p.next
         }
-        return callable(c, params, result, ty.kind == TY_CFN, c.prev)
+        return callable_signature(c, params, result, ty.kind, closure_words(ty), c.prev)
     }
     if ty.kind == TY_PTR || ty.kind == TY_ARRAY || slice_kind(ty) {
         let base = substitute(c, ty.base, args)
@@ -225,7 +225,7 @@ fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
         (slice_kind(pattern) && slice_kind(got)) ||
         (pattern.kind == TY_ARRAY && got.kind == TY_ARRAY && pattern.count == got.count) {
         infer(args, pattern.base, got.base)
-    } else if callable_type(pattern) && pattern.kind == got.kind {
+    } else if callable_type(pattern) && pattern.kind == got.kind && closure_words(pattern) == closure_words(got) {
         var p = pattern.fields
         var q = got.fields
         while p != null && q != null {
@@ -248,6 +248,7 @@ fn infer(args: *TypeBinding, pattern: *Ty, got: *Ty) {
 fn explicit_type(c: *Compiler) -> bool {
     var t = c.tok
     while spelled(t, "*") { t = t.next }
+    if spelled(t, "fn") && spelled(t.next, "[") { return true }
     if (spelled(t, "fn") || spelled(t, "cfn")) && spelled(t.next, "(") { return !starts_lambda(t) }
     if spelled(t, "[") && (spelled(t.next, "]") || spelled(t.next, "var")) { return true }
     if spelled(t, "[") && t.close != null && (t.close.next.kind == TK_NAME || spelled(t.close.next, "*")) { return true }
@@ -542,7 +543,7 @@ fn contextual_callback(c: *Compiler, target: *Function, signature: *Ty, types: *
 }
 
 fn infer_callback(args: *TypeBinding, parameter: *Field, target: *Function, site: *Token) {
-    if target.c_format != null { error(site, "variadic C functions require a direct call") }
+    require_callback_target(target, site)
     var p = parameter.ty.fields
     var q = target.args
     while p != null && q != null {
@@ -602,15 +603,33 @@ fn fill_defaults(c: *Compiler, proto: *Function, args: *TypeBinding, inherit: bo
 }
 
 fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCallback, site: *Token) -> *Function {
+    call_instance(c, proto, args, bound, site, null)
+}
+
+fn call_instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCallback, site: *Token, first: *Arg) -> *Function {
     var a = args
     while a != null {
         if a.ty == null && a.inferred { report_guided(site, advice.PARAMETER, "cannot infer the type of parameter ", a.param.name) }
         if a.ty == null { report_guided(site, advice.TYPE_ARGUMENT, "cannot infer type argument ", a.param.name) }
         a = a.next
     }
+    // An ordinary caller can supply an effectful callback. Never share
+    // such a body with a checked scan in either instantiation order.
+    let finite = bound != null && proto.contract_item == null && proto.result != null && finite_program(c.active)
+    let scan = scan_candidate(c, proto, args, bound)
+    var test: *IntExpr = null
+    if scan && bound != null { test = ordered_scan_candidate(c, first, bound.target) }
     var existing = proto.instances
     while existing != null {
-        if same_args(existing.type_args, args) && same_callbacks(existing.bound, bound) { return existing }
+        let checked_scan = symbolic_function(existing) && existing.contract_item.contract.integer.inferred_range
+        // Keep the precondition of a sorted specialization local to
+        // callers that can supply it. The same callback can serve both.
+        let ordered = checked_scan && existing.contract_item.contract.integer.scan_test != null
+        let checked_finite = proto.contract_item == null && finite_program(existing)
+        if scan == checked_scan && ordered == (test != null) && finite == checked_finite &&
+            same_args(existing.type_args, args) && same_callbacks(existing.bound, bound) {
+            return existing
+        }
         existing = existing.sibling
     }
     var b = bound
@@ -625,6 +644,7 @@ fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCal
     if c.active != null { frame.parent = c.active.instantiation }
     f.instantiation = frame
     f.name = proto.name
+    f.effect_site = proto.effect_site
     f.start = proto.start
     f.finish = proto.finish
     f.label = alloc_one(Label, c.mem)
@@ -634,6 +654,9 @@ fn instance(c: *Compiler, proto: *Function, args: *TypeBinding, bound: *BoundCal
     if bound != null { inherit_captures(c, f, bound) }
     f.args = specialize_fields(c, proto.args, args)
     if proto.result != null { f.result = substitute(c, proto.result, args) }
+    if proto.contract_item != null { instantiate_contract(c, proto, f) }
+    else if scan { infer_scan_contract(c, proto, f, test) }
+    else if finite { check_finite_instance(c, proto, f) }
     f.sibling = proto.instances
     proto.instances = f
     register_func(c, f)

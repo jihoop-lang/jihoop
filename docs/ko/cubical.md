@@ -208,6 +208,24 @@ def run.{u}[A: Type.{u}](f: A -> A, x: A) -> A { f(x) }
 theorem later : Path(Type1, run(fn x => x, Type), Type) { refl }
 ```
 
+함수 타입이 `A -> B`일 때 `A`를 알고 있으면 람다 본문에서 `B`도
+추론할 수 있습니다. 아래에서는 `true`로부터 `A = Bool`을 알아내므로
+`b`의 타입을 정하고 두 분기에서 `B = UInt8`을 추론합니다. 두 번째
+호출에서는 결과 타입이 속한 우주 수준도 달라집니다.
+
+```jihoop check
+def runWith.{u,v}[A: Type.{u}, B: Type.{v}](f: A -> B, x: A) -> B { f(x) }
+
+theorem byte : Path(UInt8, runWith(fn b => if b { 1u8 } else { 0u8 }, true), 1u8) { refl }
+theorem larger : Path(Type1, runWith(fn _ => Type, false), Type) { refl }
+```
+
+모듈 인자에도 같은 방식이 적용됩니다. 검사기는 앞서 추론한 매개변수와
+명시한 타입 인자를 사용합니다. 람다의 입력 타입을 먼저 알아야 하고
+추론한 `B`는 람다 안의 지역 변수에 의존할 수 없습니다. 본문을 검사할
+때 목표가 필요하면 `runWith[Bool, Path(Bool, true, true)](fn _ => refl, false)`처럼
+대괄호 안에 타입을 명시하세요.
+
 접미사가 없는 숫자는 다른 인자에서 알아낸 타입으로 검사할 수 있습니다.
 숫자 자체에서 타입을 정해야 할 때는 보통의 리터럴 기본값을 씁니다.
 예를 들어 `def second[A: Type, B: Type](x: A, y: B) -> B { y }`를
@@ -493,7 +511,7 @@ theorem rise[A: Type, B: Type](p: Path(Type, A, B), x: A)
 - 논리 항에서는 [검증한 함수의 모델](kernel.md#함수에서-증명-사용하기)을 쓸 수
   있습니다. 검증하지 않은 실행 함수, 런타임 상수, 포인터, 원시 메모리, 배치 질의,
   시스템 호출, 일반 재귀 호출과 `comptime`은 쓸 수 없습니다.
-- 일반 코드에서 불리언, 데이터가 없는 생성자가 최대 128개인 비제네릭 합 타입,
+- 일반 코드에서 불리언, [유한한 레코드와 합 타입](kernel.md#유한한-레코드와-생성자-사용하기),
   `Int64`, 부호 없는 정수,
   길이가 1부터 32까지인 고정 `i64` 배열을 다루는 구체적인 `def`를 호출할 수
   있습니다. `Sigma`의 두 번째 성분이 경로나 경로를 반환하는 함수이면 첫 번째 값만 반환합니다.

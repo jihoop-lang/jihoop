@@ -151,8 +151,11 @@ the result. Explicit contracts and `verified fn` keep their usual rules.
 Calls must have a contract the verifier can use, including calls in
 `const` initializers and `comptime` expressions.
 
-Give functions concrete parameter types and write the result type for
-functions that return a value. A procedure such as `fn idle() {}` returns
+Give parameters explicit types and write the result type for functions
+that return a value. You can use a declared `comptime T: type` in those
+annotations. The checker verifies each concrete instance on first use.
+See [verified specializations](symbolic.md#verify-a-generic-function).
+A procedure such as `fn idle() {}` returns
 `()`. The supported signatures include signed words and fixed arrays of
 `i64`, unsigned words and finite types. Each proof engine checks its own
 domain. Use `--vc-proof` for signed programs that call a unit procedure
@@ -325,6 +328,10 @@ Two applications of the same family to equal arguments share the same
 opaque head. Changing `Right` to `Pointed(false)` makes `same` fail.
 Use `pub module` on an instance to export it, or on a family to let
 another file choose the arguments.
+
+Module arguments can include proofs. The [functor example](functors.md)
+passes a map with its identity and composition laws to a module that
+derives a round trip for every container.
 
 ## Share a declaration across proofs
 

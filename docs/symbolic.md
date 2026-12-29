@@ -9,6 +9,212 @@ Write `requires 0 <= n < 10` for `requires 0 <= n && n < 10`.
 Use `ensures 1 <= result <= 10` to bound the output. The same notation
 works in contracts over signed integers and unsigned words.
 
+## Verify a signed predicate
+
+A verified function with at least one input, all of type `i64`, can
+return `bool`. Write a Boolean postcondition describing both outcomes.
+
+```jihoop run
+verified fn positive(n: i64) -> bool
+    ensures result == (n > 0)
+= n > 0
+
+verified fn clamp(n: i64) -> i64
+    ensures result >= 0
+= if positive(n) { n } else { 0 }
+
+theorem threshold(n: Int64) -> positive(n) == (n >= 1) by contract
+
+println(positive(0), clamp(-3), clamp(4))
+```
+
+The program prints `false 0 4`. In a checked caller the true branch
+establishes `n > 0` and the false branch establishes `n <= 0`.
+Changing the predicate's clause to `ensures true` leaves both answers
+possible for every input. Neither `threshold` nor the postcondition of
+`clamp` follows from that weaker contract. The caller must
+also prove any `requires` clause before it can use the predicate.
+
+In the predicate's postcondition, use `result`, `!result`, `&&`, `||`,
+`==` and `!=`. Both sides of a Boolean equality must be predicates.
+Parenthesize a comparison such as `(n > 0)` on either side. Ordinary
+calls still return `bool`. In proofs the result is a
+[`Bool`](kernel.md#signed-integer-contracts-as-theorems).
+The [predicate example](../examples/verified_predicates.jhp) passes
+`positive` to a verified `comptime` callback and to `std.slice.count`.
+
+## Verify a generic function
+
+Give every parameter a type. A contract may use an explicit `comptime`
+type parameter. Each call selects a body and a proof engine. The integer,
+finite and bit-vector checks below are independent.
+
+```jihoop run
+verified fn keep(comptime T: type, n: T) -> T
+    ensures result == n
+= n
+
+theorem kept(n: Int64) -> keep[Int64](n) == n by contract
+theorem keptBool(n: Bool) -> Path(Bool, keep[Bool](n), n) { certificate(keep[Bool])(n) }
+
+println(keep(42), keep(true), keep(9u8))
+```
+
+An unused template has no certificate. A call from ordinary code or a
+proof creates a checked instance. An unsupported signature or a failed
+precondition stops the build. In the logic, put the types and any named
+`comptime` callbacks in brackets, in declaration order. For example,
+`bv_model(keep[UInt8])` uses the eight-bit instance. A different callback
+selects a fresh body even if its type is unchanged.
+
+See [verified_specializations.jhp](../examples/verified_specializations.jhp)
+for a named callback and independent proofs in all three domains.
+
+## Check a slice pipeline
+
+```jihoop run
+import std.slice { count }
+
+fn above(xs: []i64, limit: i64) -> i64
+    ensures 0 <= result <= xs.len
+{
+    xs |> count(fn x => x > limit)
+}
+
+println(above([2, 3, 3, 5], 2))
+```
+
+This prints `3`. For an unannotated template taking an immutable
+`[]i64` and a `comptime fn(i64) -> bool`, returning `i64`, a verified
+integer caller asks the checker to prove a length bound. For a simple
+scan it also tries to bound mutable accumulators by the visited prefix.
+A failing candidate stops the check. The name of the function carries no
+proof. Use `--explain` to inspect the bounds and `--vc-proof` to export
+the scan together with its caller.
+
+The checker expands a concrete scalar callback into the checked body.
+Branches and early returns keep their control flow. Every captured
+`i64` is a separate input and each call copies its current value. A
+callback with a declared contract keeps its own proof obligations and
+the caller must establish its preconditions. Undeclared effects, loops
+in expanded callbacks and captured addresses are rejected. Ordinary
+calls to `std.slice.count` still allow effectful callbacks.
+
+[The example](../examples/verified_count.jhp) also covers two captured
+limits, an empty slice and duplicate values. For a caller with
+`requires sorted(xs)` and a quantified slice postcondition, the checker
+also tries to identify exactly which elements passed. Compare the element
+directly with a constant or a captured limit using `<`, `<=`, `>` or `>=`.
+For `x > k`, the first match is at `xs.len - result` when a match exists.
+For `x <= k`, the first failure is at `result` when a failure exists.
+Both cuts allow an empty side. The [binary search comparison](../examples/count_equivalence.jhp)
+uses this inferred partition to transport an existing proof to a new
+implementation. Other predicates keep the length bound.
+
+## State what a callback computes
+
+```jihoop run
+pure fn clamp(x: i64) -> i64 = if x < 0 { 0 } else { x }
+
+verified fn apply(n: i64, comptime step: fn(i64) -> i64) -> i64
+    ensures result == step(n)
+= step(n)
+
+theorem nonnegative(n: Int64) -> 0 <= apply[clamp](n) by contract
+
+println(apply(-3, clamp))
+```
+
+A signed contract can use a `comptime` callback in `requires`, `ensures`
+and `invariant`, including inside a slice quantifier. Pass signed words.
+The result may be an `i64` or a `bool` predicate. The checker translates
+the selected body into arithmetic and logic. It supports comparisons,
+addition, subtraction, multiplication, branches and short circuiting.
+It rejects unsupported operations such as memory access, loops and
+nested calls inside the callback expression.
+
+An occurrence also requires the callback's precondition and the absence
+of signed overflow at each executed step. In a `requires` clause the caller
+proves those facts. In an `ensures` clause the implementation proves them.
+For example, `(x + 1) - 1` needs a proof that `x` is below the largest
+signed word. See [contract_callbacks.jhp](../examples/contract_callbacks.jhp)
+for a captured bound and a theorem about its caller.
+
+## Use verified collection operations
+
+```jihoop run
+import std.verified.functional as seq
+
+let xs = [1, 3, 3, 4, 5]
+let k = 3
+var out = [0, 0, 0, 0, 0]
+let n = xs |> seq.filter(out[..], fn x => x > k)
+println(n, out)
+println(xs |> seq.find(fn x => x > k))
+```
+
+This prints `2 [4, 5, 0, 0, 0]` and `3`. The module operates on signed
+word slices. Callers supply storage for the output and must prove it is
+disjoint from the input. Here is what the contracts establish.
+
+| Operation | Guarantee |
+| --- | --- |
+| `map` | Equal lengths. Each destination word equals the callback applied to the corresponding input. The caller establishes the callback domain on the whole input. |
+| `filter` | Exactly the matching words, in input order and with duplicates. Returns the number written and leaves the rest of the destination unchanged. |
+| `find` | First matching index, with the input length denoting absence. |
+| `count` | Each matching occurrence contributes exactly one. The result is between zero and the input length. |
+| `count_suffix` | On sorted input, every element before the cut fails and every element from the cut passes. A predicate that cannot establish this partition fails verification. |
+| `fold` | Starts at the initial value and applies the reducer once per input from left to right. The empty slice returns the initial value. |
+| `fold_invariant` | A left fold applies the reducer once per input in order and preserves the supplied accumulator predicate. |
+
+### Check every step of a traversal
+
+Each of these postconditions describes one complete loop. Pair it with
+the first invariant after `while i < xs.len infer`. The cursor and
+accumulator must be distinct mutable `i64` locals.
+
+| Postcondition | Loop invariant |
+| --- | --- |
+| `ensures counted(xs, test)` | `invariant counted(i, total)` |
+| `ensures filtered(xs, dst, test)` | `invariant filtered(i, kept)` |
+| `ensures folded(xs, initial, step)` | `invariant folded(i, acc)` |
+
+The compiler checks the initial state, reads at the current cursor,
+the update on every branch and the final return. A filter must append
+the actual input word at the next free position exactly when the test
+succeeds. A fold must return the accumulator that starts at `initial`
+and takes the step `step(acc, xs[i])` at each position. The callback
+is a `comptime` parameter. Its domain must hold wherever a step is due.
+Both `fold` and `fold_invariant` expose a [traversal certificate](kernel.md#use-a-traversal-certificate).
+Choose `fold_invariant` when the next step needs a fact about the current
+accumulator or when callers need that fact for the result.
+
+Use the clauses alongside ordinary invariants such as `0 <= kept <= i`.
+Ordinary callers can use the explicit arithmetic and pointwise clauses.
+The [collection examples](../examples/verified_collections.jhp) reuse
+an output slice and fold with a captured lower bound. Export with
+`--vc-proof` to replay the traversal against its Core independently.
+
+### Prove that two maps can run in one pass
+
+[Map fusion](../examples/verified_map_fusion.jhp) clamps signed words to
+the interval from 0 to 100. `twoPass` first replaces negative values with
+zero in a temporary slice. A second map caps the remaining values at 100.
+`onePass` applies both tests in a single map and needs no temporary slice.
+Both implementations require equal lengths and disjoint storage.
+
+`composed` uses `contract at [i]` to compare the three specialized maps
+at an arbitrary live index. `sameAt` compares the executable functions,
+even when their destinations start with different contents. The path in
+`fusion` covers the whole output as a function `Fin(n) -> Int64`.
+`reuse` transports a proof or data along this path. Callers that also
+observe the temporary slice need a separate argument about its contents.
+
+```sh
+out/jihoop run examples/verified_map_fusion.jhp
+out/jihoop test verified_map_fusion/replay
+```
+
 ## Check the price of six tickets
 
 Tickets cost 7 each. A group can buy one to six. Can the total ever

@@ -1,6 +1,8 @@
 // An expression function lowers directly into its own ordinary Core body.
 // A direct callback can take additional inputs. A runtime function pointer
-// holds only a code address and can outlive the enclosing invocation.
+// holds only a code address. A closure stores a fixed number of input words
+// beside that address. A borrowing parameter keeps caller frame addresses
+// in these words only for the duration of the receiving call.
 fn starts_lambda(t: *Token) -> bool {
     if !spelled(t, "fn") { return false }
     let next = t.next
@@ -36,6 +38,9 @@ struct Capture {
 struct Captures {
     first: *Capture
     size: i64
+    // Null for a specialized callback. A closure reserves its whole
+    // environment in the function's inputs before lowering its body.
+    closure: *Ty
 }
 
 fn find_capture(env: *Captures, source: *Local) -> *Capture {
@@ -56,10 +61,27 @@ fn add_capture(c: *Compiler, env: *Captures, owner: *Body, source: *Local) -> *C
     item.local.quoted = source.quoted
     item.local.text_choice = source.text_choice
     item.offset = env.size
-    env.size += words(source.ty)
+    if env.closure != null && env.closure.kind == TY_BORROWED { env.size += 1 }
+    else { env.size += words(source.ty) }
     item.next = env.first
     env.first = item
     item
+}
+
+// Reload a read-only snapshot on every invocation. Discovery can happen
+// inside a branch. Prepend the load (and any needed sign extension) so
+// every use sees the same value, even if an alias changes mid-call.
+fn borrowed_input(c: *Compiler, ty: *Ty, input: i64) -> i64 {
+    let body = c.body
+    let first = body.first
+    let last = body.last
+    body.last = null
+    let src = value(c, ty, input)
+    src.mode = INDIRECT
+    let snapshot = freeze(c, src)
+    body.last.next = first
+    if last != null { body.last = last }
+    snapshot.pos
 }
 
 // Discover free variables while checking the actual expression, so a field
@@ -71,6 +93,7 @@ fn add_capture(c: *Compiler, env: *Captures, owner: *Body, source: *Local) -> *C
 fn captured_local(c: *Compiler, site: *Token, owner: *Body, source: *Local) -> *Local {
     let body = c.body
     if body == owner { return source }
+    if source.ty.kind == TY_BORROWED { error(site, "a borrowed closure parameter cannot be captured") }
     let f = body.func
     if f == null || f.captures == null {
         report_guided(site, advice.CAPTURE, "function pointer cannot capture a local. Use a comptime callback or pass it as a parameter: ", source.name.text)
@@ -79,6 +102,32 @@ fn captured_local(c: *Compiler, site: *Token, owner: *Body, source: *Local) -> *
     if saved != null { return &saved.local }
     if body.enclosing == null { error(site, "missing callback argument") }
     let item = add_capture(c, f.captures, owner, source)
+    if f.captures.closure != null {
+        let capacity = closure_words(f.captures.closure)
+        let input = body.inputs - capacity + item.offset
+        if f.captures.closure.kind == TY_BORROWED {
+            // Borrow only frame-owned data. A pointer inside such a value
+            // could be invalidated by an alias before the next invocation.
+            if source.ty.has_address || words(source.ty) == 0 {
+                report(site, "a borrowed closure needs nonempty data without addresses: ", source.name.text)
+            }
+            if f.captures.size > capacity {
+                report(site, "too many borrowed locals. Increase the count in fn[&N] for ", source.name.text)
+            }
+            item.local.slot = borrowed_input(c, source.ty, input)
+            return &item.local
+        }
+        // A copied value may outlive this call. Check its complete layout
+        // so a record, sum or array cannot hide a borrowed address.
+        if !self_contained_value(source.ty) {
+            report(site, "a runtime closure cannot copy a borrowed address. Pass it as an argument: ", source.name.text)
+        }
+        if f.captures.size > capacity {
+            report(site, "closure capture exceeds its capacity. Increase the word count in fn[N] for ", source.name.text)
+        }
+        item.local.slot = input
+        return &item.local
+    }
     let width = words(source.ty)
     let input = body.inputs
     body.inputs += width
@@ -127,9 +176,49 @@ fn pass_captures(c: *Compiler, site: *Token, env: *Captures, base: i64) {
     var p = env.first
     while p != null {
         let source = captured_local(c, site, p.owner, p.source)
-        copy_slots(c, base + p.offset, source.slot, words(source.ty))
+        let width = words(source.ty)
+        if env.closure == null { copy_slots(c, base + p.offset, source.slot, width) }
+        else if width > 0 {
+            // Keep the capture boundary visible to the lifetime pass.
+            let op = if env.closure.kind == TY_BORROWED { OP_ADDR } else { OP_COPY }
+            let save = emit(c, op, base + p.offset, source.slot, width)
+            if op == OP_ADDR { save.memory = source.ty }
+            save.signature = env.closure
+            save.token = site
+        }
         p = p.next
     }
+}
+
+fn runtime_lambda(c: *Compiler, signature: *Ty, types: *TypeBinding,
+    callee: *Function, destination: *Ty) -> *Value {
+    let site = c.tok
+    // In a pipeline, even a grouped expression can inherit a parameter's
+    // type. A borrow must come from the dedicated direct argument path.
+    if callee == null && signature != null {
+        let hint = if signature.callback == null { signature } else { signature.callback.signature }
+        if hint.kind == TY_BORROWED {
+            error(site, "write a borrowed closure as a function expression in the argument list")
+        }
+    }
+    let f = lambda_function(c, signature, types, false, callee, destination)
+    let env = f.captures
+    if env == null { return function_address(c, f, false, site) }
+    let capacity = closure_words(env.closure)
+    let ty = callable_signature(c, f.args, f.result, env.closure.kind, capacity, site)
+    check_closure_interface(c, ty, site)
+    let dst = slots(c, words(ty))
+    let code = emit(c, OP_FUNCTION, dst, 0, 0)
+    code.func = f
+    code.token = site
+    code.signature = ty
+    pass_captures(c, site, env, dst + 1)
+    var i = env.size
+    while i < capacity {
+        emit(c, OP_IMM, dst + 1 + i, 0, 0)
+        i += 1
+    }
+    value(c, ty, dst)
 }
 
 fn lambda_function(c: *Compiler, signature: *Ty, types: *TypeBinding, direct: bool,
@@ -147,11 +236,15 @@ fn lambda_function(c: *Compiler, signature: *Ty, types: *TypeBinding, direct: bo
     f.label = alloc_one(Label, c.mem)
     f.type_args = c.bindings
     if direct { f.captures = alloc_one(Captures, c.mem) }
+    if signature != null && closure_type(signature) {
+        f.captures = alloc_one(Captures, c.mem)
+        f.captures.closure = signature
+    }
     if c.active != null {
         f.bound = c.active.bound
         f.instantiation = c.active.instantiation
     }
-    let contextual = signature != null && signature.kind == TY_FN
+    let contextual = signature != null && lambda_type(signature)
     var hint: *Field = null
     if contextual { hint = signature.fields }
     let parens = eat(c, "(")
