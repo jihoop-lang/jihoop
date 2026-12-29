@@ -203,6 +203,9 @@ for (const [name, source] of Object.entries(examples)) {
   assert.equal(result.status, exampleStatuses.get(name) ?? 0, name)
   if (name === 'examples/manual_memory.jhp') assert.equal(result.output, '')
   if (name === 'examples/dependent_indices.jhp') assert.equal(result.output, '7 42 9\n')
+  if (name === 'examples/closures.jhp') assert.equal(result.output, '[41, 42, 43]\n')
+  if (name === 'examples/borrowed_closures.jhp') assert.equal(result.output, '[40, 42]\n')
+  if (name === 'examples/verified_count.jhp') assert.equal(result.output, '3 3 0\n0 6 0\n')
   if (name === 'examples/dependent_results.jhp') assert.equal(result.output, '7 42 42\n')
   if (name === 'examples/cubical_runtime.jhp') assert.equal(result.output, '[1, 2]\n')
   if (name === 'examples/dependent_sort.jhp') assert.equal(result.output, '[-3, 42, 42] 42\n')
@@ -289,6 +292,7 @@ for (const [file, before, after, diagnostic] of [
   ['indexed_slide', 'p, i) => p(i)', 'p, i) => p(~i)', 'constructor boundary mismatch at i0'],
   ['inductive_boxes', 'turn(i) => p(i)', 'turn(i) => p(~i)', 'first difference at base / argument'],
   ['glue_transport', 'fst(snd(snd(e)))', 'fst(fst(snd(e)))', 'refl endpoints differ'],
+  ['indexed_induction', 'Path(Nat, length(xs), n)', 'Path(Nat, length(xs), suc(n))', 'Path(Nat, zero, suc(zero))'],
   ['branch_lists', 'point(b, i)', 'point(!b, i)', 'path boundary mismatch at i0'],
   ['nested_induction', 'head(i), tail(i)', 'tail(i), head(i)', 'cubical type mismatch (List(Tree) != Tree)'],
   ['verified_ranges', 'else { r[1] - 1 }', 'else { r[0] }', 'could not prove integer postcondition'],
