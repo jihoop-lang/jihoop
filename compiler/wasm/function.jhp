@@ -37,11 +37,11 @@ fn wasm_get(w: *Wasm, b: *Buffer, slot: i64) {
     let reg = assigned(w.loc, slot)
     if reg != 0 {
         // A single-use temporary can stay on the operand stack. Retain
-        // the local for other readers and for -O0 instruction boundaries.
+        // the local for other readers, including loop-carried values.
         // Labels and other emitted code break the adjacency check.
         if w.last_set == b.len && w.last_slot == slot {
             let s = w.loc.slots + slot
-            if w.optimize && s.writes == 1 && s.reads == 1 {
+            if s.writes == 1 && s.reads == 1 {
                 b.len = w.set_at
                 w.pc = w.set_at
             } else { b.data[w.set_at] = 0x22 } // local.tee
@@ -71,7 +71,9 @@ fn wasm_put(w: *Wasm, b: *Buffer, slot: i64) {
         w.set_at = b.len
         wasm_index(b, 0x21, w.locals[reg])
         w.last_slot = slot
-        w.last_set = b.len
+        // A copy may itself consist solely of a local.set. Keep at
+        // least one instruction for each emitted debug line.
+        w.last_set = if w.set_at > w.pc { b.len } else { 0 }
     } else { wasm_mem(b, 0x37, 3, frame_word(w.loc, slot) * 8) }
 }
 
@@ -160,7 +162,7 @@ fn wasm_arithmetic(w: *Wasm, b: *Buffer, i: *Ins, k: i64) {
     }
     // Both operands have already been evaluated. If the right one is
     // still on the stack, consume it first for a commutative operation.
-    if w.optimize && w.last_set == b.len && w.last_slot == i.y && commutative(k) {
+    if w.last_set == b.len && w.last_slot == i.y && commutative(k) {
         wasm_get(w, b, i.y)
         wasm_get(w, b, i.x)
     } else {
@@ -327,8 +329,10 @@ fn wasm_region(w: *Wasm, b: *Buffer, frame: i64, start: *Ins, end: *Ins, outer: 
     }
     i = start
     var previous: *Ins = null
+    var emitted: *Ins = null
     while i != end {
-        w.pc = b.len
+        let pc = b.len
+        w.pc = pc
         let first = i
         if i.kind == OP_LABEL {
             if i.target != null {
@@ -349,7 +353,16 @@ fn wasm_region(w: *Wasm, b: *Buffer, frame: i64, start: *Ins, end: *Ins, outer: 
         } else {
             i = wasm_instruction(w, b, frame, depth, i)
         }
-        if w.debug != null { wasm_debug_instruction(w.debug, w.pc, b.len, first, i) }
+        if w.debug != null {
+            // Removing the preceding local.set shortens the previous
+            // instruction. Move its variable lifetime boundary and any
+            // intervening zero-width copies or constants with it.
+            if w.debug.variables && w.pc < pc {
+                while emitted != first { emitted.position = w.pc; emitted = emitted.next }
+            }
+            wasm_debug_instruction(w.debug, w.pc, b.len, first, i)
+            if b.len > w.pc { emitted = first }
+        }
         previous = i
         i = i.next
     }
@@ -439,6 +452,7 @@ fn wasm_function(w: *Wasm, code: *Buffer, body: *Body) {
     let b = buffer(code.arena)
     if w.debug != null { debug_enter(w.debug, body.func, 0) }
     w.last_set = 0
+    w.pc = 0
     let p = w.loc
     w.zeros = first_zero_run(body, p.slots)
     let frame = align_up(p.memory * 8, 16)
