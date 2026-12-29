@@ -493,8 +493,11 @@ The [count and filter example](../examples/count_filter.jhp) uses
 two histories at every cursor by interval induction. This identifies
 the exact position of each repeated word, even on unsorted input.
 The [maximum example](../examples/fold_maximum.jhp) shows that a left
-fold dominates the seed and every input. Its last theorem returns an
-index of a maximal input, or `-1` for the seed.
+fold dominates the seed and every input. The theorem `attained` returns
+an index of a maximal input, or `-1` for the seed. The final theorem
+compares `fold` with `fold_invariant` on nonnegative seeds. The reducers
+choose opposite occurrences on ties. The library theorem `sameFold`
+proves equality of the results from agreement on each possible step.
 
 ### Reuse a proof after replacing a function
 
