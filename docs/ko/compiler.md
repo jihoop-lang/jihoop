@@ -480,6 +480,14 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 요청한 뒤 반환된 항목을 `callHierarchy/incomingCalls`나
 `callHierarchy/outgoingCalls`에 전달합니다.
 
+호출 위치가 많다면 위 두 요청 중 사용하는 쪽에 문자열이나 정수 `partialResultToken`을
+넣으세요. 위치가 4,096개를 넘으면 서버가 순서대로 배열을 나누어
+`$/progress`로 보내고 마지막에 `null`을 반환합니다. 한 함수의 호출 위치가
+여러 배열에 걸쳐 이어지면 같은 항목의 `fromRanges`를 순서대로 연결하세요.
+토큰이 없거나 토큰을 배열마다 넣어 메시지 크기 한도를 넘게 되면
+함수별로 묶은 배열을 한 번에 반환합니다. 첫 배열을 보내기 전에 전체
+결과가 호출 위치 32,768개와 16 MiB 한도를 지키는지 확인합니다.
+
 ### 코드 접기
 
 [Reader 예제](../../examples/modules/reader.jhp)에서 함수를 접으면 본문을

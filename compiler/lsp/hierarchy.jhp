@@ -1,7 +1,11 @@
+// The largest item has a routine description and one range for each
+// call site. Bound both the number of JSON objects and the byte size.
+const CALL_BATCH = 4096
+
 struct Hierarchy {
     server: *Server, output: *Buffer
     sources: *map.Map(*u8, *SourceCopy)
-    count: i64
+    count: i64, in_batch: i64, parts: *vec.Vec(ResultBreak)
 }
 
 fn hierarchy(w: *Server, b: *Buffer) -> Hierarchy {
@@ -170,18 +174,30 @@ fn write_call_groups(a: *Arena, h: *Hierarchy, origin: *SourceCopy, focus: Routi
     while i < order.len {
         let group = order.data[i]
         i += 1
+        // Keep a whole caller or callee together whenever it fits.
+        if h.parts != null && h.in_batch > 0 && h.in_batch + group.sites.len > CALL_BATCH {
+            vec.push(h.parts, ResultBreak { end: b.len, reopen: 0, size: 0 })
+            h.in_batch = 0
+        }
         if h.count != 0 { push(b, 44) }
+        let start = b.len
         append_string(b, if incoming { "{\"from\":" } else { "{\"to\":" })
         write_routine(h, group.peer)
         append_string(b, ",\"fromRanges\":[")
+        let header = b.len - start
         var cursor = zeroed(wire.PositionCursor)
         var j = 0
         while j < group.sites.len {
             if h.count >= 32768 || b.len > 0x1000000 { return false }
+            if h.parts != null && h.in_batch == CALL_BATCH {
+                vec.push(h.parts, ResultBreak { end: b.len, reopen: start, size: header })
+                h.in_batch = 0
+            }
             if j != 0 { push(b, 44) }
             let s = group.sites.data[j]
             wire.next_range(b, &origin.file.text, s.start, s.start + s.size, h.server.encoding, &cursor)
             h.count += 1
+            h.in_batch += 1
             j += 1
         }
         append_string(b, "]}")
@@ -221,6 +237,8 @@ fn incoming_calls(scratch: *Arena, h: *Hierarchy, copies: *SourceCopy, focus: Ro
 // Resolve the name and selection again. Never use a client-supplied
 // range to infer which calls are inside a function.
 fn hierarchy_calls(w: *Server, b: *Buffer, params: *json.Value, incoming: bool) -> i64 {
+    let token = json.field(params, "partialResultToken")
+    if token != null && token.kind != json.STRING && json.integer(token) == json.INVALID { return -32602 }
     let item = json.field(params, "item")
     let uri = json.get(item, "uri")
     let name = json.get(item, "name")
@@ -247,6 +265,7 @@ fn hierarchy_calls(w: *Server, b: *Buffer, params: *json.Value, incoming: bool) 
     else { decl != null && equal(decl.name, name) && start + decl.site.size == end }
     if !matches { append_string(b, "[]"); return 0 }
     let focus = routine(f, decl)
+    if token != null { h.parts = vec.new(ResultBreak, b.arena) }
     push(b, 91)
     if incoming {
         let scratch = arena()
@@ -255,5 +274,7 @@ fn hierarchy_calls(w: *Server, b: *Buffer, params: *json.Value, incoming: bool) 
         if !ok { return -32803 }
     } else if !write_call_groups(b.arena, &h, copies, focus, false) { return -32803 }
     push(b, 93)
+    if b.len > 0x1000000 { return -32803 }
+    if token != null { partial_result(w, b, token, h.parts) }
     0
 }
