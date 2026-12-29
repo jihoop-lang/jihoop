@@ -674,6 +674,12 @@ WASI 빌드에서는 언어 서버를 실행할 수 없습니다.
 
 ## 소스 서식 정리
 
+편집기에서 **문서 서식 정리**를 실행하면 저장 전 변경 사항도 반영합니다.
+언어 서버는 달라진 공백과 줄바꿈만 편집하도록 요청합니다. 예를 들어
+LF로 끝나는 줄에 `let n=42`가 있으면 그 줄의 `=` 양쪽에 공백을 하나씩
+넣고 다른 줄은 그대로 둡니다. 변경할 곳이 수천 개라면 뒤쪽 편집을 하나로
+묶을 수 있습니다. 이미 정리된 문서에는 빈 목록을 반환합니다.
+
 ```sh
 jihoop fmt examples/slices.jhp
 jihoop fmt --check examples/slices.jhp examples/verified_search.jhp

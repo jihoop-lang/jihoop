@@ -682,6 +682,13 @@ A session holds up to 128 open documents,
 
 ## Format source
 
+In an editor, **Format Document** uses the current buffer, including unsaved
+changes. The language server returns edits for the whitespace that changed.
+For example, formatting `let n=42` on a line ending in LF inserts a space
+on each side of `=`. It leaves the surrounding lines in place. On a file
+with thousands of changes the server can combine later edits into one.
+A clean document returns an empty list.
+
 ```sh
 jihoop fmt examples/slices.jhp
 jihoop fmt --check examples/slices.jhp examples/verified_search.jhp
