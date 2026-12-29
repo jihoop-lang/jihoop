@@ -30,6 +30,8 @@ struct XCode {
     saved: i64
     saved_base: i64
     pad_saves: bool
+    epilogue: *Label
+    last_return: *Ins
     frameless: bool
     startup: bool
 }
@@ -122,6 +124,7 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     let next_slot = alloc_slice(i64, a, body.slots)
     var i = body.first
     var count = 0
+    var returns = 0
     var calls_function = false
     while i != null {
         if i.kind == OP_CALL {
@@ -133,6 +136,9 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
             }
         } else if i.kind == OP_INVOKE {
             calls_function = true
+        } else if i.kind == OP_RETURN {
+            x.last_return = i
+            returns += 1
         } else if i.kind == OP_ASM {
             var arg = 0
             while arg < i.y {
@@ -222,8 +228,14 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     }
     // No caller needs the preserved registers at process entry.
     if x.startup { saved = 0; x.saved = 0 }
-    x.frameless = memory == 0 && (!calls_function || x.startup) && body.inputs <= 6 && saved == 0 && words(body.func.result) <= 1
-    if words(body.func.result) > 2 { saved += 1 }
+    let result = words(body.func.result)
+    x.frameless = memory == 0 && (!calls_function || x.startup) && body.inputs <= 6 && saved == 0 && result <= 1
+    // Fall through on the final return. Share only sequences longer
+    // than a five-byte near JMP, even before shortening local branches.
+    if x.optimize && returns > 1 && (result > 2 || saved >= 3 || (saved != 0 && memory != 0)) {
+        x.epilogue = alloc_one(Label, a)
+    }
+    if result > 2 { saved += 1 }
     x.pad_saves = memory == 0 && (saved & 1) != 0
     x.base = -align_up((memory + saved) * 8, 16)
     var pos = 1
@@ -301,11 +313,14 @@ fn x_write(x: *XCode, pos: i64, reg: i64) {
 fn x_return(x: *XCode, i: *Ins) {
     if x.startup { le(x.b, 0x0b0f, 2); return } // ud2
     if i.y == 1 { x_read(x, RAX, i.x) }
-    // Finish reading the result while its source is still above RSP.
-    if i.y > 1 { x_result(x.b, x.base, x.s[i.x].frame, i.y) }
+    if i.y > 1 { x_result_source(x.b, x.base, x.s[i.x].frame, i.y) }
     if x.frameless { push(x.b, 0xc3); return }
-    if x.saved != 0 { x_restore_registers(x) }
-    x_leave(x.b, x.debug)
+    if x.epilogue != null {
+        // Loop rotation can emit a second copy of a return instruction.
+        if i != x.last_return || x.epilogue.bound { x_relative(x, 0xe9, x.epilogue); return }
+        bind(x.b, x.epilogue)
+    }
+    x_return_end(x, i.y)
 }
 
 fn save_live(x: *XCode, i: *Ins, restore: bool) {
