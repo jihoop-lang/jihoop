@@ -849,7 +849,9 @@ or an empty result returns status 1. A missing search term returns 2.
 Page titles in `jihoop doc` and phrases in `jihoop search` match
 canonically equivalent Unicode text. For example, `café` finds the same
 lines whether you type `é` as one character or as `e` followed by a
-combining acute accent. The output keeps the spelling used in the manual.
+combining acute accent. You can paste a title or phrase with nonbreaking
+or ideographic spaces. For example, `jihoop search --ko '커널　문법'`
+matches `커널 문법`. The output keeps the spelling used in the manual.
 
 Both commands work offline, including on first use. They read local files
 and never download or cache pages. On Linux, the [installer](https://jihoop-lang.github.io/jihoop/#install)
