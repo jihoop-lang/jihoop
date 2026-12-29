@@ -13,21 +13,62 @@ fn arm_move(b: *Buffer, dst: i64, src: i64) {
     if dst != src { arm_rrr(b, 0xaa000000, dst, 31, src) }
 }
 
-fn arm_imm(b: *Buffer, dst: i64, n: i64) {
-    var op = 0xd2800000
-    var fill = 0
-    if n < 0 {
-        op = 0x92800000
-        fill = 65535
+// A logical immediate repeats a power-of-two element containing one
+// rotated run of ones. Return its N, immr and imms fields, or -1.
+fn arm_bitmask(n: i64) -> i64 {
+    if n == 0 || n == -1 { return -1 }
+    var width = 64
+    while width > 2 {
+        let half = width / 2
+        if ((n ^ (n >> half)) & ((1 << half) - 1)) != 0 { break }
+        width = half
     }
-    arm_word(b, op | (((n & 65535) ^ fill) << 5) | dst)
-    var lane = 1
+    // Complement a wrapping run so bit zero is clear. Adding its low
+    // bit must carry past the entire run and leave no other set bits.
+    let inverted = (n & 1) != 0
+    var bits = if inverted { ~n } else { n }
+    if width < 64 { bits = bits & ((1 << width) - 1) }
+    if (bits & (bits + (bits & -bits))) != 0 { return -1 }
+    var first = 1
+    while (bits & (1 << first)) == 0 { first += 1 }
+    var end = first + 1
+    while end < width && (bits & (1 << end)) != 0 { end += 1 }
+    let start = if inverted { end } else { first }
+    let ones = if inverted { width - end + first } else { end - first }
+    let rotate = (width - start) & (width - 1)
+    let size = ((-2 * width) | (ones - 1)) & 63
+    let high = if width == 64 { 0x400000 } else { 0 }
+    high | (rotate << 16) | (size << 10)
+}
+
+fn arm_imm(b: *Buffer, dst: i64, n: i64) {
+    if n >= 0 && n <= 65535 { arm_word(b, 0xd2800000 | (n << 5) | dst); return }
+    if n < 0 && n >= -65536 { arm_word(b, 0x92800000 | (~n << 5) | dst); return }
+    let mask = arm_bitmask(n)
+    if mask >= 0 { arm_word(b, 0xb20003e0 | mask | dst); return } // orr dst, xzr, #mask
+
+    // Start MOVZ or MOVN at the first differing lane, choosing the
+    // initial fill that leaves fewer MOVK patches.
+    var balance = 0
+    var lane = 0
+    while lane < 4 {
+        let part = (n >> (16 * lane)) & 65535
+        if part == 0 { balance -= 1 }
+        if part == 65535 { balance += 1 }
+        lane += 1
+    }
+    let fill = if balance > 0 { 65535 } else { 0 }
+    var invert = fill
+    var op = if fill == 0 { 0xd2800000 } else { 0x92800000 }
+    lane = 0
     while lane < 4 {
         let part = (n >> (16 * lane)) & 65535
         if part != fill {
-            arm_word(b, 0xf2800000 | (lane << 21) | (part << 5) | dst)
+            arm_word(b, op | (lane << 21) | ((part ^ invert) << 5) | dst)
+            op = 0xf2800000
+            invert = 0
         }
-        lane = lane + 1
+        lane += 1
     }
 }
 
