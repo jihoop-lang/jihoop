@@ -42,6 +42,9 @@ To try an expression, run `eval`. It displays the last value using the
 same rules as `println`. A trailing semicolon discards it. A call that
 returns `()`, such as `println(42)`, needs no extra output. Use `--type`
 to inspect the type without running the program, including on WASI.
+By default, `eval` verifies indexing, slice bounds and integer division
+before it runs any part of an expression. For example, `eval '6 / 0'`
+fails during compilation, while `eval --type '6 / 0'` prints `i64`.
 
 ```sh
 out/jihoop eval '6 * 7'
@@ -198,10 +201,10 @@ and spans `length` bytes. A zero length marks a position such as EOF.
 
 ## Understand an error during a run
 
-Try `out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`. Jihoop shows
-the index (`2`), the length (`2`) and a caret at `[`. The valid indices
-are `0` and `1`. Try again with `xs[i - 1]`. Use `--en` or `--ko` for
-an extra hint, or look up `jihoop doc JH1013`.
+Try `out/jihoop eval 'let xs = [7, 9]; let i = 2; xs[i]'`. The compiler
+points to `[` and reports that it cannot prove the index is in bounds.
+The valid indices are `0` and `1`. Try again with `xs[i - 1]`. Use `--en`
+or `--ko` for an extra hint, or look up `jihoop doc JH1013`.
 
 - For pure Jihoop, `check`, `build`, `run` and `emit-core` require
   [static safety proofs](safety.md#require-bounds-at-compile-time) by
@@ -216,8 +219,11 @@ an extra hint, or look up `jihoop doc JH1013`.
 - For source locations, try `jihoop run --runtime-errors --en demo.jhp`
   or `jihoop build --runtime-errors demo.jhp -o demo`. The executable
   includes checks, paths and short source excerpts. On failure it
-  reports to standard error and exits with status 1. The prompt and
-  `eval` retain interactive runtime diagnostics.
+  reports to standard error and exits with status 1.
+- To see the actual index and length at runtime, try
+  `jihoop eval --runtime-checks 'let xs = [7, 9]; let i = 2; xs[i]'`.
+  This runs the snippet with diagnostics enabled. You cannot combine
+  `--runtime-checks` and `--type`.
 - Reports cover invalid indices, slice endpoints, a null pointer in
   `str` or a nonempty `slice_from`, and invalid integer division or
   remainder in local Jihoop source. The ordinary trap remains when the
@@ -351,9 +357,11 @@ Only accepted declarations stay in the session.
   Use `:begin` and `:end` to enter a whole group or `:cancel` to discard
   unfinished input. `:type EXPR` checks an expression without running it.
 - The native compiler rechecks saved declarations for each submission.
-  Earlier calls and output are never replayed. Each program runs on your
-  computer with your permissions, with a ten-second timeout and a 64 KiB
-  output limit. Only enter or load trusted code. Prompt lines can contain up to 4096 bytes.
+  If a safety proof fails, the prompt skips the submission and keeps your
+  previous declarations. Earlier calls and output are never replayed.
+  Each program runs on your computer with your permissions, with a
+  ten-second timeout and a 64 KiB output limit.
+  Only enter or load trusted code. Prompt lines can contain up to 4096 bytes.
   Use `jihoop run` for larger programs and programs that read standard input.
 
 ## Practice in the terminal

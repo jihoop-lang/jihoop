@@ -174,9 +174,10 @@ fn compact_loader(ctx: *Context, target: str, page: str) {
     expect(image.len - code_size(ctx, view(image), target) < 4096)
     let loader = 64 + 2 * 56
     let relro = 64 + 6 * 56
-    for header in [loader, relro] {
-        expect_equal(str(view(image)[header + 40..header + 48]), page)
-    }
+    let headers = view(image)
+    expect(headers.len >= relro + 48)
+    expect_equal(str(headers[loader + 40..loader + 48]), page)
+    expect_equal(str(headers[relro + 40..relro + 48]), page)
     for offset in [loader + 40, relro + 40, relro + 32, relro + 16] {
         image.data[offset] = image.data[offset] ^ 1
         rejects_dynamic(ctx, view(image), target, "extent")
@@ -240,11 +241,11 @@ pub fn test_aarch64_arguments(ctx: *Context) {
 
 // Use scaled indices and SP-relative field accesses for the four scalar widths.
 pub fn test_aarch64_indexed(ctx: *Context) {
-    let image = build(ctx, "aarch64", "build", "tests/arm_indexed.jhp")
+    let image = guarded_image(ctx, "aarch64", "tests/arm_indexed.jhp")
     // At -O0 the caller loads the slice words in order, while put reads
     // the index and length in reverse frame order for its bounds check.
     let limit = if ctx.opt == "-O3" { 84 } else { 113 }
-    expect(code_size(ctx, view(image), "aarch64") <= limit * 4)
+    expect(code_size(ctx, image, "aarch64") <= limit * 4)
 }
 
 fn debug_build(ctx: *Context, target: str, cmd: str, source: str, dynamic: bool) {
@@ -254,12 +255,12 @@ fn debug_build(ctx: *Context, target: str, cmd: str, source: str, dynamic: bool)
     jihoop(ctx, [cmd, "--offline", ctx.opt, "--target", target, "-g", source, "-o", path])
     if dynamic { expect_dynamic_image(path, target) } else { expect_image(path, target) }
     let debug = read(ctx, path)
-    expect(debug.len > plain.len)
+    if plain.len < 64 || debug.len <= plain.len { fail("expected an ELF file with extra debug sections") }
     // Only e_shoff, e_shentsize, e_shnum and e_shstrndx change in the
     // original bytes. All extra sections follow the executable segment.
     expect(str(debug[..40]) == str(plain[..40]))
     expect(str(debug[48..58]) == str(plain[48..58]))
-    expect(str(debug[64..plain.len]) == str(plain[64..]))
+    expect(starts_with(str(debug[64..]), str(plain[64..])))
     expect_equal(code_size(ctx, plain, target), code_size(ctx, debug, target))
     expect_equal(plain[58] as i64, 0)
     expect_equal(debug[58] as i64, 64)
@@ -306,6 +307,7 @@ pub fn test_debug_flags(ctx: *Context) {
 pub fn test_code_size(ctx: *Context) {
     let image = greeting(ctx, "x86_64")
     let data = view(image)
+    expect(data.len >= 100)
     let code = 64 + 56
     no_size(ctx, data, "aarch64", "target")
     no_size(ctx, data[..100], "x86_64", "header table")
@@ -331,6 +333,7 @@ pub fn test_code_size(ctx: *Context) {
 pub fn test_segments(ctx: *Context) {
     let image = greeting(ctx, "x86_64")
     let data = view(image)
+    expect(data.len >= 100)
     rejects(ctx, data, "aarch64", "target")
     rejects(ctx, data[..63], "x86_64", "header")
     rejects(ctx, data[..100], "x86_64", "header table")
@@ -353,6 +356,7 @@ pub fn test_desktop(ctx: *Context) {
         let mac = name == "aarch64-macos"
         let image = greeting(ctx, name)
         let data = view(image)
+        expect(data.len >= 32)
         accepts(ctx, data, if mac { "macos" } else { "windows" })
         let size = code_size(ctx, data, name)
         expect(size > 0 && size < data.len)
@@ -397,15 +401,23 @@ pub fn test_desktop_arguments(ctx: *Context) {
     }
 }
 
+fn no_bindings(data: str, rebase: bool) {
+    let offset = index_of(data, "\x22\0\0\x80\x30\0\0\0") |> value_or(-1)
+    if offset <= 0 || offset >= data.len { fail("missing dyld information") }
+    let command = data[offset..]
+    expect(command.len >= 48)
+    expect(!contains(data, "__got\0"))
+    if rebase { expect(command[12] != 0) }
+    expect_equal(str(command[16..24]), "\0\0\0\0\0\0\0\0")
+}
+
 // With no imports, omit the bind stream even if globals need rebasing.
 pub fn test_macho_no_imports(ctx: *Context) {
     let source = format(ctx.mem, f"{ctx.tmp}/loop.jhp")
     write(ctx, source, "fn main() -> never { while true {} }")
     let image = build(ctx, "macos", "build", source)
     let data = str(view(image))
-    let info = index_of(data, "\x22\0\0\x80\x30\0\0\0") |> value_or(-1)
-    expect(info > 0 && !contains(data, "__got\0"))
-    expect_equal(str(data[info + 16..info + 24]), "\0\0\0\0\0\0\0\0")
+    no_bindings(data, false)
     expect(macho.valid(image))
     let local = format(ctx.mem, f"{ctx.tmp}/local.c")
     write(ctx, local, `int x = 42;
@@ -414,10 +426,8 @@ unsigned char blank[65536];
 int main(void) { return *y + blank[65535]; }`)
     let storage = build(ctx, "macos", "cc", local)
     let bytes = str(view(storage))
-    let tables = index_of(bytes, "\x22\0\0\x80\x30\0\0\0") |> value_or(-1)
-    expect(tables > 0 && !contains(bytes, "__got\0") && contains(bytes, "__bss\0"))
-    expect(bytes[tables + 12] != 0) // rebase size
-    expect_equal(str(bytes[tables + 16..tables + 24]), "\0\0\0\0\0\0\0\0")
+    expect(contains(bytes, "__bss\0"))
+    no_bindings(bytes, true)
     expect(macho.valid(storage))
 }
 
@@ -458,8 +468,9 @@ pub fn test_pe_layout(ctx: *Context) {
     let file = image.data[next + 20 + 1] as i64
     let block = ((image.data[directory + 1] as i64) - page + file) * 256 + (image.data[directory] as i64)
     expect_equal(image.data[directory + 4] as i64, 12)
-    expect(block % 4 == 0 && block >= 256 * file && block + 12 <= data.len)
-    expect_equal(str(data[block..block + 12]), "\0\x10\0\0\x0c\0\0\0\0\0\0\0")
+    expect(block % 4 == 0 && block >= 256 * file)
+    if block < 0 || block >= data.len { fail("missing base relocation block") }
+    expect(starts_with(str(data[block..]), "\0\x10\0\0\x0c\0\0\0\0\0\0\0"))
     expect(data.len < code_size(ctx, data, target) + 4096)
     image.data[optional + 36 + 1] = 1
     rejects(ctx, data, target, "alignment")
@@ -491,6 +502,7 @@ pub fn test_wasm_storage(ctx: *Context) {
 pub fn test_wasm(ctx: *Context) {
     let image = greeting(ctx, "wasm32-wasi")
     let data = view(image)
+    expect(data.len >= 8)
     accepts(ctx, data, "wasm32")
     expect_equal(code_size(ctx, data, "wasm32-wasi"), data.len)
     no_size(ctx, data[..7], "wasm32", "Wasm header")
@@ -512,10 +524,17 @@ pub fn test_wasm_mask(ctx: *Context) {
     expect(contains(bytes, "\xa7\xad")) // wrap then zero extend
 }
 
+// These fixtures measure generated checks for indexing, remainder and bulk copies.
+fn guarded_image(ctx: *Context, target: str, source: str) -> str {
+    let path = format(ctx.mem, f"{ctx.tmp}/guarded")
+    jihoop(ctx, ["build", "--runtime-checks", "--offline", ctx.opt, "--target", target, source, "-o", path])
+    expect_image(path, target)
+    read(ctx, path)
+}
+
 // Pass eight words directly, retaining addressable -O0 parameters for DWARF.
 pub fn test_wasm_calls(ctx: *Context) {
-    let image = build(ctx, "wasm32", "build", "tests/wasm_calls.jhp")
-    let bytes = str(view(image))
+    let bytes = guarded_image(ctx, "wasm32", "tests/wasm_calls.jhp")
     let optimized = ctx.opt == "-O3"
     // Both levels keep the arithmetic temporaries out of linear memory.
     let budget = if optimized { 512 } else { 860 }
@@ -524,9 +543,10 @@ pub fn test_wasm_calls(ctx: *Context) {
     expect_equal(contains(bytes, "\x24\0"), !optimized) // global.set 0
     expect(contains(bytes, "args_sizes_get") && !contains(bytes, "args_get"))
     let path = format(ctx.mem, f"{ctx.tmp}/debug.wasm")
-    jihoop(ctx, ["build", "--target", "wasm32", "-g", ctx.opt, "tests/wasm_calls.jhp", "-o", path])
+    jihoop(ctx, ["build", "--runtime-checks", "--target", "wasm32", "-g", ctx.opt, "tests/wasm_calls.jhp", "-o", path])
     let debug = read(ctx, path)
-    expect(starts_with(debug, bytes))
+    expect(debug.len > bytes.len)
+    expect_equal(str(debug[..bytes.len]), bytes)
     expect_equal(count(str(debug[bytes.len..]), "\xed\0\x08\x9f"), 2) // frame base after eight inputs
     // combine takes eight words, then the destination pointer for a Pair.
     let pairs = build(ctx, "wasm32", "build", "tests/many_args.jhp")
@@ -553,7 +573,8 @@ pub fn test_wasm_binding(ctx: *Context) {
     let path = format(ctx.mem, f"{ctx.tmp}/debug.wasm")
     jihoop(ctx, ["cc", "--target", "wasm32", "-g", "-O0", source, "-o", path])
     let debug = read(ctx, path)
-    expect(starts_with(debug, bytes))
+    expect(debug.len > bytes.len)
+    expect_equal(str(debug[..bytes.len]), bytes)
     expect(contains(str(debug[bytes.len..]), "unused\0"))
 }
 
@@ -568,8 +589,7 @@ fn variable_transfers(bytes: str, op: str) -> i64 {
 
 // Emit bulk transfers for both byte and word loops and the three fills.
 pub fn test_wasm_transfers(ctx: *Context) {
-    let image = build(ctx, "wasm32", "build", "tests/wasm_transfers.jhp")
-    let bytes = str(view(image))
+    let bytes = guarded_image(ctx, "wasm32", "tests/wasm_transfers.jhp")
     let expected = if ctx.opt == "-O3" { 1 } else { 0 }
     expect_equal(variable_transfers(bytes, "\xfc\x0a\0\0"), 2 * expected)
     expect_equal(variable_transfers(bytes, "\xfc\x0b\0"), 3 * expected)
@@ -582,10 +602,11 @@ fn wasm_debug_build(ctx: *Context, cmd: str, source: str) {
     let plain = read(ctx, path)
     jihoop(ctx, [cmd, "--offline", ctx.opt, "--target", "wasm32", "-g", source, "-o", path])
     let debug = read(ctx, path)
-    expect(debug.len > plain.len && str(debug[..plain.len]) == plain)
+    expect(debug.len > plain.len)
+    expect_equal(str(debug[..plain.len]), plain)
     expect_image(path, "wasm32")
     let extra = str(debug[plain.len..])
-    expect(extra[0] == 0)
+    expect(extra.len > 0 && extra[0] == 0)
     for name in ["\x04name", "main", "_start", ".debug_info", ".debug_abbrev", ".debug_line", source] {
         expect(contains(extra, name))
     }

@@ -329,7 +329,10 @@ let mem = arena()
 let input = csv.rows(mem, "city,count\n\"Seoul, KR\",42")
 while true {
     match csv.read_row(input) {
-        Ok(fields) => { println(fields[0], fields[1]) }
+        Ok(fields) => {
+            if fields.len != 2 { println("expected two columns"); break }
+            println(fields[0], fields[1])
+        }
         Err(reason) => {
             if reason != csv.EndOfCsv { println(reason) }
             break

@@ -315,20 +315,40 @@ address, unstructured functions and larger or mismatched argument lists
 use two i32 pointers to contiguous argument and result words. A function
 with no frame leaves the stack pointer untouched.
 
-For counted loops that copy elements of 1, 2, 4 or 8 bytes, the
-[Wasm backend](../compiler/wasm/transfer.jhp) can use `memory.copy`.
-It uses `memory.fill` for byte fills and constants made of one
-repeated byte. Short runs and forward copies that read earlier stores
-keep the scalar loop. So do ranges that might run past the end of
-linear memory. This preserves any stores before a trap.
+### Linear-memory stack
 
-With `--static-safety`, the compiler keeps those scalar loops to avoid
-introducing new range tests. It also omits the per-frame stack guard.
-Before publishing the module it adds each aligned linear-memory frame
-size to the largest peak among its callees and checks the entry point
-against the stack budget. Sequential calls reuse the same space.
-A frameless self-call adds no bytes. With frames present, the analysis
-rejects indirect calls and other cycles it cannot bound.
+By default, a Jihoop module reserves 4 KiB for startup and allocator
+state, then 8 MiB for a downward-growing stack. Static data, command
+arguments and heap pages follow it. Each nonempty frame has a 16-byte
+header that saves the caller's stack offset. Returning loads this link
+to restore the caller, including after an indirect call.
+
+The [frame layout](../compiler/wasm/stack.jhp) keeps stack exhaustion
+from overwriting adjacent memory. Each frame fits in 8 MiB. If allocating
+one would subtract more bytes than remain, the unsigned 32-bit offset
+wraps into the highest 8 MiB of the address space. The module limits
+memory to 65,408 pages, so even after `memory.grow` that region stays
+out of bounds. Wasm adds the store's 4 KiB offset without wrapping.
+Saving the link therefore traps before the callee publishes its stack
+offset or accesses any slot. No per-call comparison or branch is needed.
+
+Use `--static-safety` to require a proof that the active call chain fits
+in 8 MiB. The compiler adds each aligned frame size to the largest peak
+among its callees. Sequential calls reuse space. It can follow a known
+function address and bound recursive calls using a verified, bounded
+`decreases` parameter. If it cannot establish a bound, compilation fails.
+This layout omits the frame links. The host engine sets its own limits
+on activations and the operand stack in every mode.
+
+### Copy and fill loops
+
+Default and `--static-safety` builds keep counted loops when a bulk
+transfer would require new range tests. With `--runtime-checks`, the
+[Wasm backend](../compiler/wasm/transfer.jhp) can use `memory.copy` for
+elements of 1, 2, 4 or 8 bytes and `memory.fill` for repeated bytes.
+Short runs, forward copies that read earlier stores and ranges that may
+run past linear memory keep the scalar loop. This preserves stores
+before a trap. This mode also checks each frame against the stack limit.
 
 ## Code size
 

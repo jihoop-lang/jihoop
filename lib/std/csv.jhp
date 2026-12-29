@@ -2,6 +2,7 @@
 // Reader storage is reused. Copy fields that must outlive the next read.
 import "arena.jhp" { Arena, Buffer, alloc_one, buffer, push }
 import "internal/chunks.jhp" as chunks
+import "io.jhp" { fatal }
 import "result.jhp" { Result, Ok, Err }
 import "string.jhp" { append, view }
 import "vec.jhp" as vec
@@ -42,15 +43,32 @@ pub fn stream(mem: *Arena, fd: i64, limit: i64) -> *Reader {
 
 fn newline(c: u8) -> bool { c == '\n' || c == '\r' }
 
+fn has_bom(text: str) -> bool {
+    text.len >= 3 && text[0] == 0xef && text[1] == 0xbb && text[2] == 0xbf
+}
+
 fn quote_field(text: str, first: bool, only: bool) -> bool {
     // Protect data that a reader would otherwise skip as a blank line
     // or a byte-order mark at the start of the file.
     if only && text.len == 0 { return true }
-    if first && text.len >= 3 && text[0] == 0xef && text[1] == 0xbb && text[2] == 0xbf { return true }
+    if first && has_bom(text) { return true }
     for c in text {
         if c == ',' || c == '"' || newline(c) { return true }
     }
     false
+}
+
+// Copy through the next quote, doubling it, then return the remaining bytes.
+fn append_run(out: *Buffer, text: str) -> str {
+    for i, c in text {
+        if c == '"' {
+            append(out, text[..i + 1])
+            push(out, '"')
+            return str(text[i + 1..])
+        }
+    }
+    append(out, text)
+    ""
 }
 
 // Encode a record without its line ending. An empty list gives no record.
@@ -70,15 +88,8 @@ pub fn encode_row(mem: *Arena, fields: []str) -> str {
             continue
         }
         push(out, '"')
-        var start = 0
-        for j, c in field {
-            if c == '"' {
-                append(out, field[start..j + 1])
-                push(out, '"')
-                start = j + 1
-            }
-        }
-        append(out, field[start..])
+        var rest = field
+        while rest.len > 0 { rest = append_run(out, rest) }
         push(out, '"')
     }
     str(view(out))
@@ -93,6 +104,7 @@ fn stop(r: *Reader, reason: CsvError) -> Result([]str, CsvError) {
 fn finish_field(r: *Reader, start: i64) {
     // Arena growth leaves previous fields in place until the next read.
     let data = str(view(r.bytes))
+    if start < 0 || start > data.len { fatal("invalid CSV field offset") }
     vec.push(r.fields, str(data[start..]))
 }
 
@@ -106,15 +118,23 @@ type State = Start | Plain | Quoted | Closed
 // > import std.result { Ok }
 // > let mem = arena()
 // > let input = rows(mem, "city,count\n\"Seoul, KR\",42")
-// > while let Ok(row) = read_row(input) { println(row[0], row[1]) }
+// > while let Ok(row) = read_row(input) { if row.len == 2 { println(row[0], row[1]) } }
 // > release(mem)
 pub fn read_row(r: *Reader) -> Result([]str, CsvError) {
     if r == null || r.fields == null { return Err(InvalidReader) }
     if r.stopped { return Err(r.reason) }
     let s = &r.source
-    if r.record == 0 && chunks.available(s) && s.data[s.pos] == 0xef &&
-        chunks.ensure(s, 3) && s.data[1] == 0xbb && s.data[2] == 0xbf { s.pos = 3 }
-    while chunks.available(s) && newline(s.data[s.pos]) { s.pos += 1 }
+    if r.record == 0 {
+        let first = chunks.unread(s)
+        if first.len > 0 && first[0] == 0xef && chunks.ensure(s, 3) {
+            if has_bom(chunks.unread(s)) { s.pos = 3 }
+        }
+    }
+    while true {
+        let line = chunks.unread(s)
+        if line.len == 0 || !newline(line[0]) { break }
+        s.pos += 1
+    }
     if s.error < 0 { return stop(r, CsvReadFailed(s.error)) }
     if s.pos == s.data.len { return stop(r, EndOfCsv) }
     r.record += 1
@@ -124,10 +144,10 @@ pub fn read_row(r: *Reader) -> Result([]str, CsvError) {
     var start = 0
     var size = 0
     var state = Start
-    while chunks.available(s) {
-        let data = s.data
-        while s.pos < data.len {
-            let c = data[s.pos]
+    while true {
+        let data = chunks.unread(s)
+        if data.len == 0 { break }
+        for c in data {
             s.pos += 1
             if state != Quoted && newline(c) {
                 finish_field(r, start)
