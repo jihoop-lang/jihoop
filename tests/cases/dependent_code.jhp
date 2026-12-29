@@ -2,6 +2,8 @@ import "../../testing/fixtures.jhp" *
 import "../../testing/driver.jhp" { invoke }
 import std.text { contains, count, replace }
 
+const TARGETS = ["x86_64", "aarch64", "wasm32", "macos", "windows"]
+
 fn access() -> str {
     `fn get(n: i64, xs: Vec(i64, n), i: Fin(n)) -> i64 = xs[i]
 fn at(xs: [3]i64, i: Fin(3)) -> i64 = xs[i]
@@ -17,15 +19,22 @@ fn contracts(ctx: *Context) -> str {
     replace(ctx.mem, slice, "Fin(3)) -> i64", "i64) -> i64 requires 0 <= i < 3")
 }
 
-// Keep the caller's branch while removing the proven checks for both layouts.
+fn ordinary(ctx: *Context) -> str {
+    let plain = replace(ctx.mem, access(), "Vec(i64, n), i: Fin(n)", "[]i64, i: i64")
+    replace(ctx.mem, plain, "Fin(3)", "i64")
+}
+
+// Keep the caller's branch and produce the same Core for refinements and explicit preconditions.
 pub fn test_arguments(ctx: *Context) {
     let source = access()
-    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+    let explicit = contracts(ctx)
+    for target in TARGETS {
         let plain = invoke(ctx, [ctx.compiler, "emit-core", "--target", str(target), "-O0", "-e", source])
         let fast = invoke(ctx, [ctx.compiler, "emit-core", "--target", str(target), "-O3", "-e", source])
         expect(contains(plain, "  index %") && contains(plain, "  bounds %"))
         expect(!contains(fast, "  index %") && !contains(fast, "  bounds %"))
         expect(contains(fast, "  unless %") && contains(fast, " = load %"))
+        expect_equal(invoke(ctx, [ctx.compiler, "emit-core", "--target", str(target), "-O3", "-e", explicit]), fast)
     }
     for level in ["-O0", "-O3"] {
         expect_command(ctx, [ctx.compiler, "run", str(level), "-e", source], 42, exact(""), exact(""))
@@ -34,22 +43,96 @@ pub fn test_arguments(ctx: *Context) {
     }
 }
 
-// Preserve checks at public boundaries and without a refined input.
+// Preserve checks at public boundaries and in helpers without proofs.
 pub fn test_boundary(ctx: *Context) {
-    let source = replace(ctx.mem, access(), "fn get", "pub fn get")
-    let public = replace(ctx.mem, source, "fn at", "pub fn at")
-    let plain = replace(ctx.mem, access(), "Vec(i64, n), i: Fin(n)", "[]i64, i: i64")
-    let regular = replace(ctx.mem, plain, "Fin(3)", "i64")
-    for code in [public, regular, contracts(ctx)] {
+    let refined = replace(ctx.mem, access(), "fn ", "pub fn ")
+    let explicit = replace(ctx.mem, contracts(ctx), "fn ", "pub fn ")
+    for code in [refined, explicit, ordinary(ctx)] {
         let core = invoke(ctx, [ctx.compiler, "emit-core", "-O3", "-e", code])
         expect(contains(core, "  index %") && contains(core, "  bounds %"))
     }
-    let result: str = `fn get(xs: []i64, i: i64) -> Fin(1) requires 0 <= i < xs.len { let x = xs[i]; 0 }
-fn main() -> i64 = get([8, 9], 1)`
-    expect(contains(invoke(ctx, [ctx.compiler, "emit-core", "-O3", "-e", result]), "  index %"))
     expect_command(ctx, [ctx.compiler, "emit-core", "-O3", "-e", `fn get(xs: []i64, i: Fin(xs.len)) -> i64 = xs[i]
 fn main() -> i64 { let call = get; call([7, 42][..], 1) }`],
         1, exact(""), includes("function pointer would lose the precondition"))
+}
+
+// A Fin result still needs an independent proof for the input and each caller.
+pub fn test_result(ctx: *Context) {
+    let source: str = `fn get(xs: []i64, i: i64) -> Fin(2) requires 0 <= i < xs.len =
+    if xs[i] == 42 { 1 } else { 0 }
+fn main(argc: i64) -> i64 = get([8, 42], argc & 1)`
+    let core = invoke(ctx, [ctx.compiler, "emit-core", "-O3", "-e", source])
+    expect(!contains(core, "  index %") && contains(core, "  unless %"))
+    let missing = replace(ctx.mem, source, " requires 0 <= i < xs.len", "")
+    expect_command(ctx, [ctx.compiler, "emit-core", "-O3", "-e", missing],
+        1, exact(""), includes("slice index may be negative"))
+    for input in ["argc", "{ var i = argc & 1; let alias = &i; *alias = 2; i }"] {
+        let bad = replace(ctx.mem, source, "argc & 1", str(input))
+        expect_command(ctx, [ctx.compiler, "emit-core", "-O3", "-e", bad],
+            1, exact(""), includes("could not prove precondition of get"))
+    }
+}
+
+// Prove both slice endpoints and the read and write through a nonempty subview.
+pub fn test_window(ctx: *Context) {
+    let source: str = `fn put(xs: [var]i64, lo: i64, hi: i64) -> i64 requires 0 <= lo < hi <= xs.len {
+    let ys = xs[lo..hi]
+    ys[0] = 42
+    ys[0]
+}
+fn main(argc: i64) -> i64 {
+    var xs = [1, 2, 3]
+    let value = put(xs[..], argc & 1, 2)
+    if xs[1] == value { value } else { 7 }
+}`
+    let plain = invoke(ctx, [ctx.compiler, "emit-core", "-O0", "-e", source])
+    expect_equal(count(plain, "  endpoint %"), 2)
+    expect_equal(count(plain, "  index %"), 2)
+    for target in TARGETS {
+        let fast = invoke(ctx, [ctx.compiler, "emit-core", "--target", str(target), "-O3", "-e", source])
+        expect(!contains(fast, "  endpoint %") && !contains(fast, "  index %"))
+        expect(contains(fast, "  store %"))
+    }
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 42, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source, "--", "x"], 7, exact(""), exact(""))
+    let empty = replace(ctx.mem, source, "lo < hi", "lo <= hi")
+    let inclusive = replace(ctx.mem, source, "lo..hi", "lo..=hi")
+    for bad in [empty, inclusive] {
+        expect_command(ctx, [ctx.compiler, "emit-core", "-O3", "-e", bad],
+            1, exact(""), includes("slice index may exceed bounds"))
+    }
+}
+
+// Use the verified loop invariant across continue, including the last iteration.
+pub fn test_loop(ctx: *Context) {
+    let source: str = `fn find(xs: []i64) -> i64 ensures -1 <= result < xs.len {
+    for i in 0..xs.len {
+        if i == 1 { continue }
+        if xs[i] == 42 { return i }
+    }
+    -1
+}
+fn main(argc: i64) -> i64 = find([argc, 42, 42])`
+    let fast = invoke(ctx, [ctx.compiler, "emit-core", "-O3", "-e", source])
+    expect(!contains(fast, "  index %") && contains(fast, "  unless %"))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 2, exact(""), exact(""))
+    let bad = replace(ctx.mem, source, "xs[i]", "xs[i + 1]")
+    expect_command(ctx, [ctx.compiler, "emit-core", "-O3", "-e", bad],
+        1, exact(""), includes("slice index may exceed bounds"))
+}
+
+// The entry point proves its own branch without relying on a caller.
+pub fn test_entry(ctx: *Context) {
+    let source: str = "fn main(argc: i64) -> i64 = if 0 <= argc < 2 { [10, 42][argc] } else { 0 }"
+    for target in TARGETS {
+        let core = invoke(ctx, [ctx.compiler, "emit-core", "--target", str(target), "-O3", "--verified", "-e", source])
+        expect(!contains(core, "  bounds %") && contains(core, "  unless %"))
+    }
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "--verified", "-e", source], 42, exact(""), exact(""))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "--verified", "-e", source, "--", "x"], 0, exact(""), exact(""))
+    let bad = replace(ctx.mem, source, "argc < 2", "argc <= 2")
+    expect_command(ctx, [ctx.compiler, "emit-core", "-O3", "--verified", "-e", bad],
+        1, exact(""), includes("array index may exceed bounds"))
 }
 
 // Keep checks on branches pruned by verification and reject reachable bad indices.
@@ -67,8 +150,11 @@ fn main() -> i64 = get([8, 9], 1)`
 pub fn test_replay(ctx: *Context) {
     let proof = format(ctx.mem, f"{ctx.tmp}/proof")
     let plain = format(ctx.mem, f"{ctx.tmp}/plain")
+    let reference = format(ctx.mem, f"{ctx.tmp}/reference")
     jihoop(ctx, ["check", "-O3", "--core-proof", proof, "-e", access()])
     jihoop(ctx, ["check", "-O3", "--core-proof", plain, "-e", contracts(ctx)])
+    jihoop(ctx, ["check", "-O3", "--core-proof", reference, "-e", ordinary(ctx)])
     expect_equal(read(ctx, proof), read(ctx, plain))
+    expect_equal(read(ctx, proof), read(ctx, reference))
     expect_command(ctx, [proof_checker(ctx), proof], 0, includes("checked control flow"), exact(""))
 }

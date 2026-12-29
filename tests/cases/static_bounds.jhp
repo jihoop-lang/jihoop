@@ -1,0 +1,268 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { invoke }
+import std.text { contains, count, replace }
+
+fn no_checks(core: str) {
+    expect(!contains(core, "  bounds %") && !contains(core, "  index %") && !contains(core, "  endpoint %"))
+}
+
+fn reject(ctx: *Context, source: str) {
+    for mode in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "emit-core", "--static-safety", str(mode), "-e", source],
+            1, exact(""), includes("--static-safety could not prove"))
+    }
+}
+
+// Keep the caller's early return and remove all three checks on every target.
+pub fn test_guard(ctx: *Context) {
+    let source: str = `fn change(xs: [var]i64, i: i64) -> i64 {
+    if i < 0 || i >= xs.len { return 7 }
+    xs[i] = xs[i] + 1
+    xs[i]
+}
+fn main(argc: i64) -> i64 {
+    var a = [0, 41]
+    change(a[..], argc)
+}`
+    let baseline = invoke(ctx, [ctx.compiler, "emit-core", "-O0", "-e", source])
+    expect(contains(baseline, "  index %"))
+    for mode in ["-O0", "-O3"] {
+        let level = str(mode)
+        for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+            let core = invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", level, "--target", str(target), "-e", source])
+            no_checks(core)
+            expect(contains(core, "  unless %") && contains(core, "  store %") && contains(core, " = load %"))
+        }
+        expect_command(ctx, [ctx.compiler, "run", level, "--static-safety", "-e", source], 42, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", level, "--static-safety", "-e", source, "--", "x"],
+            7, exact(""), exact(""))
+    }
+    reject(ctx, replace(ctx.mem, source, "i >= xs.len", "i > xs.len"))
+    reject(ctx, replace(ctx.mem, source, "i < 0 || ", ""))
+}
+
+// Check the half-open and inclusive endpoints before computing the length.
+pub fn test_ranges(ctx: *Context) {
+    let source: str = `fn view(xs: []i64, i: i64) -> i64 {
+    if 0 <= i < xs.len {
+        let one = xs[i..=i]
+        let empty = xs[i..i]
+        one[0] + empty.len
+    } else { 0 }
+}
+fn main(argc: i64) -> i64 = view([8, 42], argc)`
+    let plain = invoke(ctx, [ctx.compiler, "emit-core", "-O0", "-e", source])
+    expect(contains(plain, "  endpoint %") && contains(plain, "  index %"))
+    for mode in ["-O0", "-O3"] {
+        no_checks(invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", str(mode), "-e", source]))
+        expect_command(ctx, [ctx.compiler, "run", "--static-safety", str(mode), "-e", source],
+            42, exact(""), exact(""))
+    }
+    reject(ctx, replace(ctx.mem, source, "i < xs.len", "i <= xs.len"))
+    reject(ctx, replace(ctx.mem, source, "xs[i..i]", "xs[i + 1..i]"))
+    reject(ctx, replace(ctx.mem, source, "one[0]", "empty[0]"))
+    reject(ctx, "fn main(argc: i64) -> i64 = [1, 2][..=argc].len")
+}
+
+// Prove a guarded prefix with a continue and two back edges.
+pub fn test_loops(ctx: *Context) {
+    let source: str = `fn sum(xs: []i64, n: i64) -> i64 {
+    if n > xs.len { return 0 }
+    var result = 0
+    for i in 0..n {
+        if i == 1 { continue }
+        result += xs[i]
+    }
+    result
+}
+fn main(argc: i64) -> i64 {
+    let a = [20, 99, 22, 12]
+    var b = 0
+    for i in 0..3 { b += a[i] }
+    if b != 141 { return 1 }
+    sum(a, argc + 2)
+}`
+    for mode in ["-O0", "-O3"] {
+        no_checks(invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", str(mode), "-e", source]))
+        expect_command(ctx, [ctx.compiler, "run", "--static-safety", str(mode), "-e", source],
+            42, exact(""), exact(""))
+    }
+    reject(ctx, replace(ctx.mem, source, "xs[i]", "xs[i + 1]"))
+    reject(ctx, replace(ctx.mem, source, "0..n", "-1..n"))
+    reject(ctx, replace(ctx.mem, source, "if n > xs.len { return 0 }", ""))
+}
+
+// A filter advances its output at most once per input and may keep no items.
+pub fn test_filter(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    var a = [0, 0]
+    var kept = 0
+    for i in 0..2 {
+        if argc == 1 {
+            a[kept] = 21
+            kept += 1
+        }
+    }
+    let xs = a[..kept]
+    if xs.len == 2 { xs[0] + xs[1] } else { xs.len }
+}`
+    for mode in ["-O0", "-O3"] {
+        no_checks(invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", str(mode), "-e", source]))
+        expect_command(ctx, [ctx.compiler, "run", "--static-safety", str(mode), "-e", source],
+            42, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", "--static-safety", str(mode), "-e", source, "--", "x"],
+            0, exact(""), exact(""))
+    }
+    for step in ["kept += 2", "kept += 1; kept += 1", "for j in 0..2 { kept += 1 }",
+        "let p = &kept; *p = 3; kept += 1"] {
+        reject(ctx, replace(ctx.mem, source, "kept += 1", str(step)))
+    }
+    reject(ctx, replace(ctx.mem, source, "var kept = 0", "var kept = 1"))
+    reject(ctx, replace(ctx.mem, source, "0..2", "0..3"))
+}
+
+// Require a positive divisor and rule out negative signed remainders.
+pub fn test_remainder(ctx: *Context) {
+    let source: str = `fn get(xs: []i64, i: i64) -> i64 {
+    if xs.len == 0 || i < 0 { return 7 }
+    xs[i % xs.len]
+}
+fn main(argc: i64) -> i64 = get([10, 42], argc)`
+    let unsigned = replace(ctx.mem, source, "i % xs.len", "((i as u64) % (xs.len as u64)) as i64")
+    for program in [source, replace(ctx.mem, unsigned, " || i < 0", "")] {
+        no_checks(invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", "-e", program]))
+        expect_command(ctx, [ctx.compiler, "run", "--static-safety", "-e", program], 42, exact(""), exact(""))
+    }
+    reject(ctx, replace(ctx.mem, source, " || i < 0", ""))
+    reject(ctx, replace(ctx.mem, source, "i % xs.len", "i % 3"))
+}
+
+// Eliminate implicit checks on text, SIMD lanes and two-dimensional arrays.
+pub fn test_layouts(ctx: *Context) {
+    for body in [
+        "let s: str = \"a*\"; s[argc & 1] as i64",
+        "let v = i32x4(0, 42, 1, 0); v[argc & 3] as i64",
+        "let a = [[1, 42], [2, 3]]; a[(argc - 1) & 1][argc & 1]"
+    ] {
+        let source = format(ctx.mem, f"fn main(argc: i64) -> i64 {{ {body} }}")
+        for mode in ["-O0", "-O3"] {
+            no_checks(invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", str(mode), "-e", source]))
+            expect_command(ctx, [ctx.compiler, "run", "--static-safety", str(mode), "-e", source],
+                42, exact(""), exact(""))
+        }
+        reject(ctx, replace(ctx.mem, source, "argc &", "argc |"))
+    }
+}
+
+// Reject a bad branch, an aliased counter and arithmetic that can wrap.
+pub fn test_paths(ctx: *Context) {
+    for body in [
+        "var i = 0; if argc > 0 { i = 2 }; a[i]",
+        "var i = 2; if argc > 0 { i = 0 }; a[i]",
+        "var i = argc & 1; let p = &i; *p = 2; a[i]",
+        "var i = 0; while i < 2 { i += 1; a[i] }; 0",
+        "var i = 0; while i < 2 { if argc == 2 { i -= 1; continue }; a[i]; i += 1 }; 0",
+        "var xs = a[..]; if 0 <= argc < xs.len { xs = a[..0]; return xs[argc] }; 0",
+        "if argc >= 0 { return a[argc + 8] }; 0",
+        "a[argc]; a[argc]",
+        "a[argc & 3]"
+    ] {
+        reject(ctx, format(ctx.mem, f"fn main(argc: i64) -> i64 {{ let a = [3, 4]; {body} }}"))
+    }
+}
+
+// Require a caller proof in a program and retain the open library boundary.
+pub fn test_contract(ctx: *Context) {
+    let access: str = "pub fn get(xs: [2]i64, i: Fin(2)) -> i64 = xs[i]"
+    let source = format(ctx.mem, f"{access}\nfn main(argc: i64) -> i64 = get([10, 42], argc & 1)")
+    for mode in ["-O0", "-O3"] {
+        let level = str(mode)
+        let core = invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", "--verified", level, "-e", source])
+        no_checks(core)
+        expect(!contains(core, "  unless %") && contains(core, " = load %"))
+        expect_command(ctx, [ctx.compiler, "run", "--static-safety", "--verified", level, "-e", source],
+            42, exact(""), exact(""))
+    }
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "--static-safety", "-e", access],
+        1, exact(""), includes("--static-safety could not prove"))
+    let bad = replace(ctx.mem, source, "argc & 1", "argc")
+    expect_command(ctx, [ctx.compiler, "check", "--static-safety", "-e", bad],
+        1, exact(""), includes("could not prove precondition of get"))
+}
+
+// A public wrapper in an open library must establish its helper's precondition.
+pub fn test_wrapper(ctx: *Context) {
+    let source: str = `fn get(xs: [2]i64, i: i64) -> i64 requires 0 <= i < 2 = xs[i]
+pub fn api(xs: [2]i64, i: i64) -> i64 requires 0 <= i < 2 = get(xs, i)`
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "--static-safety", "-e", source],
+        1, exact(""), includes("could not prove precondition of get"))
+    let guarded = replace(ctx.mem, source, "= get(xs, i)", "= if 0 <= i < 2 { get(xs, i) } else { 0 }")
+    jihoop(ctx, ["check", "--lib", "--static-safety", "-e", guarded])
+}
+
+// Remove a proven null check and its comparisons only for known storage.
+pub fn test_pointer(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    var a = [1, 42]
+    let view = slice_from(&a[0], 2)
+    view[argc & 1]
+}`
+    for mode in ["-O0", "-O3"] {
+        let core = invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", str(mode), "-e", source])
+        no_checks(core)
+        expect(!contains(core, " = eq %") && !contains(core, " = ne %"))
+        expect_command(ctx, [ctx.compiler, "run", "--static-safety", str(mode), "-e", source],
+            42, exact(""), exact(""))
+    }
+    reject(ctx, "fn get(p: *i64) -> i64 = slice_from(p, 1)[0]\nfn main() {}")
+    reject(ctx, "fn get(p: *u8) -> str = str(p)\nfn main() {}")
+    let bad = replace(ctx.mem, source, "&a[0], 2", "&a[0], 3")
+    expect_command(ctx, [ctx.compiler, "check", "--static-safety", "-e", bad],
+        1, exact(""), includes("allocation"))
+}
+
+// A local closure has a concrete code address. An arbitrary one may be empty.
+pub fn test_closure(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    let f: fn[1](i64) -> i64 = fn x => argc + x
+    f(41)
+}`
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        let plain = invoke(ctx, [ctx.compiler, "emit-core", "--target", str(target), "-e", source])
+        let core = invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", "--target", str(target), "-e", source])
+        no_checks(core)
+        expect(contains(core, " = invoke %"))
+        // The Windows startup routine also compares its own result.
+        expect_equal(count(plain, " = eq %"), count(core, " = eq %") + 1)
+    }
+    expect_command(ctx, [ctx.compiler, "run", "--static-safety", "-e", source], 42, exact(""), exact(""))
+    reject(ctx, "fn use(f: fn[1](i64) -> i64) -> i64 = f(41)\nfn main() {}")
+}
+
+// Prove the platform's output path, including partial Windows console writes.
+pub fn test_output(ctx: *Context) {
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        for mode in ["-O0", "-O3"] {
+            let core = invoke(ctx, [ctx.compiler, "emit-core", "--target", str(target),
+                    "--static-safety", str(mode), "examples/learn/first.jhp"])
+            no_checks(core)
+        }
+    }
+}
+
+// Check the generated loops, imported buffer, ordered fill and verified search.
+pub fn test_examples(ctx: *Context) {
+    for file in ["examples/learn/first.jhp", "examples/learn/alerts.jhp", "examples/learn/pipeline.jhp",
+        "examples/verified_slices.jhp", "examples/verified_search.jhp"] {
+        for level in ["-O0", "-O3"] {
+            let core = invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", str(level), str(file)])
+            no_checks(core)
+            let answer = if str(file) == "examples/learn/first.jhp" { "[1, 4, 9]\n" }
+            else if str(file) == "examples/learn/alerts.jhp" { "[10, 8]\n[2, 5, 1, 4]\n" }
+            else if str(file) == "examples/learn/pipeline.jhp" { "20\n" }
+            else { "" }
+            expect_command(ctx, [ctx.compiler, "run", "--static-safety", str(level), str(file)],
+                0, exact(answer), exact(""))
+        }
+    }
+}

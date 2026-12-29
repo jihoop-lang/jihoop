@@ -20,6 +20,7 @@
 | `out/jihoop check examples/tree.jhp` | 선언, 본문과 컴파일 타임 식을 검사합니다. |
 | `out/jihoop check --lib lib/std/option.jhp` | `main` 함수가 없어도 라이브러리를 검사합니다. |
 | `out/jihoop check --verified examples/manual_memory.jhp` | 파일과 `include`로 합친 모든 함수의 [증명을 요구](safety.md)합니다. `build`, `run`, `emit-core`에도 적용할 수 있습니다. |
+| `out/jihoop emit-core --static-safety examples/static_bounds.jhp` | [컴파일할 때 범위를 증명](safety.md#컴파일할-때-범위-증명하기)하고 배열 원소를 읽는 코드를 확인합니다. `check`, `build`, `run`에서도 같은 옵션을 쓸 수 있습니다. |
 | `out/jihoop check examples/kernel.jhp` | 런타임 진입점이 없는 증명 파일을 검사합니다. |
 | `out/jihoop check --explain examples/verified_search.jhp` | [기호 증명과 실패한 분기](symbolic.md#증명-실패-이해하기)를 표준 오류로 출력합니다. |
 | `out/jihoop check --faces examples/filling.jhp` | [큐비컬 면 조건](cubical.md#면-조건-살펴보기)을 표로 그려 충돌 위치를 표시합니다. |
@@ -213,6 +214,10 @@ jihoop check --diagnostics-json -e 'let = 0' > diagnostics.jsonl
   `run -O3 --runtime-errors`로 실행할 수도 있습니다. C 입력, 오브젝트
   파일 출력, `--pcc` 없이 Jihoop 프로그램에 사용하세요. 표준 라이브러리의
   해당 모듈이 없거나 함수 프레임에 16워드보다 적게 남으면 기존 트랩을 씁니다.
+- `--static-safety`를 쓰면 `run`에서 실행 중 오류를 설명하는 코드를 자동으로
+  넣지 않습니다. 이 옵션은 Jihoop 소스에만 사용하세요. `--runtime-errors`,
+  `--pcc`, `--core-proof`, 오브젝트 출력(`-c`), C 헤더 가져오기, C 소스나
+  오브젝트 파일, 정적 라이브러리 입력과 함께 쓸 수 없습니다.
 
 ## 리눅스 실행 파일 디버깅
 

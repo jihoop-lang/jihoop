@@ -52,6 +52,10 @@ println(light, flip(light), flip(flip(light)))
 [`Sigma`로 값과 증명을 함께 반환](examples/dependent_results.jhp)할 수 있습니다.
 `out/jihoop run examples/dependent_results.jhp`를 실행하면 `7 42 42`가 나옵니다.
 
+`out/jihoop emit-core --static-safety examples/static_bounds.jhp`로
+[컴파일할 때 범위를 증명](docs/ko/safety.md#컴파일할-때-범위-증명하기)하고
+실행 시 인덱스 검사 없이 원소를 읽는 코드를 확인해 보세요.
+
 메모리는 프로그래머가 직접 관리합니다. 컴파일러는 최적화 전에 호출의 전제조건을
 검사하고 추적할 수 있는 메모리의 수명과 할당 범위를 확인합니다. 원시 포인터 연산이나
 외부 함수 호출을 거치면 같은 메모리를 가리키는 포인터를 놓칠 수 있습니다.

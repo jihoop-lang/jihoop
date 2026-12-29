@@ -20,6 +20,7 @@ chosen action. The paths below are relative to the repository root.
 | `out/jihoop check examples/tree.jhp` | Check declarations, bodies and compile-time expressions. |
 | `out/jihoop check --lib lib/std/option.jhp` | Check a library without requiring a `main` function. |
 | `out/jihoop check --verified examples/manual_memory.jhp` | [Require a proof](safety.md) of every function in the file and its includes. Also available with `build`, `run` and `emit-core`. |
+| `out/jihoop emit-core --static-safety examples/static_bounds.jhp` | [Require bounds at compile time](safety.md#require-bounds-at-compile-time) and inspect the array access. The same flag works with `check`, `build` and `run`. |
 | `out/jihoop check examples/kernel.jhp` | Check a proof without a runtime entry point. |
 | `out/jihoop check --explain examples/verified_search.jhp` | Show [symbolic proofs and failing branches](symbolic.md#understand-a-failed-proof) on standard error. |
 | `out/jihoop check --faces examples/filling.jhp` | Draw [cubical face diagrams](cubical.md#inspect-a-face-system) and locate conflicts. |
@@ -218,6 +219,10 @@ an extra hint, or look up `jihoop doc JH1013`.
   without C inputs, object output or `--pcc`. The ordinary trap remains
   available when the standard library helper is missing or a function
   has less than 16 words of frame space left.
+- `--static-safety` turns off automatic runtime diagnostics in `run`. Use it
+  with Jihoop sources only. It cannot be combined with `--runtime-errors`,
+  `--pcc`, `--core-proof`, object output (`-c`), C header imports or C,
+  object or archive inputs.
 
 ## Debug a Linux executable
 

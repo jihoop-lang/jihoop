@@ -86,10 +86,53 @@ These annotations use the integer verifier. They work on concrete
 signatures with `i64`, fixed `i64` arrays and `i64` slices. `Vec` is a
 parameter type. The slice and index keep their usual runtime layouts.
 Pass guarded functions directly so the caller can prove the bounds.
-At `-O3` the compiler can omit a proven subscript check inside a private
-function with a refined input. Public entries and proof-carrying Core
-retain their checks. See [dependent results](kernel.md#use-a-proof-in-a-program)
+At `-O3` the compiler can use a private function's verified contract,
+including an explicit `requires` clause, to remove proven index and slice
+range checks. Ordinary builds keep checks that still need a runtime
+decision. See [dependent results](kernel.md#use-a-proof-in-a-program)
 for the value and proof visible inside a theorem.
+
+## Require bounds at compile time
+
+Use `--static-safety` with `check`, `build`, `run` or `emit-core` to require
+a proof for each array or slice access. At both `-O0` and `-O3`, compilation
+stops if a check would remain. You can add `--verified` to require proofs
+of the functions themselves. On its own, `--verified` allows runtime checks.
+
+In [static_bounds.jhp](../examples/static_bounds.jhp), the argument count
+is unknown until the program runs. Its low bit is always 0 or 1.
+
+```jihoop check
+fn at(xs: [2]i64, i: i64) -> i64 requires 0 <= i < 2 = xs[i]
+
+fn main(argc: i64) -> i64 = at([10, 42], argc & 1)
+```
+
+Compare the two instruction lists. The second keeps the `load` in `at`
+and removes the `bounds` instruction.
+
+```sh
+out/jihoop emit-core examples/static_bounds.jhp
+out/jihoop emit-core --static-safety --verified examples/static_bounds.jhp
+```
+
+Passing `argc` directly fails to prove the precondition. To handle arbitrary
+input, branch on `0 <= argc < 2` before calling `at` and choose a result
+for the other case. Your branch still decides what happens at runtime.
+
+The compiler checks concrete functions in the input file and its includes,
+even unused helpers, and follows their references into imports. In a complete
+Jihoop program it can check every caller of a public function. For
+`check --lib` without an entry point, a public function must establish
+bounds in its own body even if it declares a precondition.
+
+Successful builds leave no `bounds`, `index` or `endpoint` instructions
+in emitted Core. These also cover text and SIMD indexing, length and null
+checks when constructing views, and checks for empty closures. An export
+with [`--vc-proof`](separation.md#compare-optimized-integer-core) records
+the original obligations before the compiler removes the checks. Raw
+storage validity remains the programmer's responsibility. Other traps,
+such as division by zero, can still occur.
 
 ## Choose when to release storage
 

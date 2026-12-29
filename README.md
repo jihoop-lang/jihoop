@@ -77,6 +77,8 @@ second flip and replace `decide` with `?` to see the goal.
 - [Use arrays and pipelines](docs/language.md) or [check array reversal](examples/learn/reverse.jhp).
 - [Check an index with `Fin` and `Vec`](docs/safety.md#check-an-index-at-the-call-site)
   or [return a value with a proof](examples/dependent_results.jhp) using `Sigma`.
+- [Require bounds at compile time](docs/safety.md#require-bounds-at-compile-time)
+  with `out/jihoop emit-core --static-safety examples/static_bounds.jhp`.
 - [Explore the cubical kernel](#the-jihoop-kernel), including computational
   univalence and proofs you can replay with `jproof`.
 - [Set up your editor](docs/compiler.md#language-server) to see types, jump

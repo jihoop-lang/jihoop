@@ -1,0 +1,93 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/cli.jhp" { absent, failure, scratch, stdout, success }
+import std.json
+import std.text { contains, replace }
+
+const UNPROVED: str = "--static-safety could not prove"
+const ITEMS: str = `pub fn bounded(i: i64) -> i64 = [10, 42][i & 1]
+pub fn unknown(i: i64) -> i64 = [10, 42][i]`
+
+// Reject modes that insert checks, replay standalone Core or bypass Jihoop lowering.
+pub fn test_conflicts(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "main.jhp", "fn main() -> i64 = 42")
+    for flag in ["--pcc", "--runtime-errors", "-c", "extra.c", "--static-safety"] {
+        failure(ctx, ["build", "--static-safety", str(flag), "main.jhp", "-o", "out"], 2, "usage: jihoop build")
+    }
+    absent(ctx, "out")
+    failure(ctx, ["check", "--core-proof", "proof", "--static-safety", "main.jhp"], 2, "usage: jihoop check")
+    absent(ctx, "proof")
+    failure(ctx, ["run", "--runtime-errors", "--static-safety", "main.jhp"], 2, "usage: jihoop run")
+    failure(ctx, ["check", "--static-safety", "-e", `import "part.h" as c`], 1, "C header imports")
+}
+
+// Read the dynamic index from a snippet and point to the failing bracket in a streamed source.
+pub fn test_snippets(ctx: *Context) {
+    scratch(ctx)
+    let source: str = "fn main(argc: i64) -> i64 = [10, 42][argc & 1]"
+    expect_command(ctx, [ctx.compiler, "run", "--static-safety", "--ko", "-e", source, "--", "--runtime-errors"],
+        10, exact(""), exact(""))
+    let core = stdout(ctx, ["emit-core", "--static-safety", "-e", source])
+    expect(contains(core, " = load %") && !contains(core, "  bounds %"))
+    let bad = replace(ctx.mem, source, "argc & 1", "argc")
+    let result = feed(ctx, [ctx.compiler, "check", "--diagnostics-json", "--static-safety", "-"], bad)
+    expect_equal(result.code, 1)
+    expect(contains(result.stderr, UNPROVED))
+    let event = json.decode(ctx.mem, result.stdout)
+    expect_equal(json.get(event, "path"), "<stdin>")
+    expect_equal(json.integer(json.field(event, "column")), 37)
+    expect(contains(str(json.get(event, "message")), UNPROVED))
+}
+
+// A library without main still checks its calls. An include makes even unused bodies local.
+pub fn test_library(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "items.jhp", ITEMS)
+    let lib: str = `import "items.jhp" as items
+pub fn at(i: i64) -> i64 = items.bounded(i)`
+    write(ctx, "lib.jhp", lib)
+    success(ctx, ["check", "--static-safety", "--lib", "lib.jhp"], "")
+    replace_file(ctx, "lib.jhp", replace(ctx.mem, lib, "bounded", "unknown"))
+    failure(ctx, ["check", "--static-safety", "--lib", "lib.jhp"], 1, "items.jhp:2:")
+    write(ctx, "part.jhp", "fn unused(i: i64) -> i64 = [10, 42][i]")
+    failure(ctx, ["check", "--static-safety", "-e", `include "part.jhp"
+fn main() -> i64 = 42`], 1, UNPROVED)
+}
+
+// Preserve the original bounds obligation in proofs before removing the trap in emitted Core.
+pub fn test_proof(ctx: *Context) {
+    let file: str = "examples/static_bounds.jhp"
+    let original = format(ctx.mem, f"{ctx.tmp}/original.jvir")
+    let proof = format(ctx.mem, f"{ctx.tmp}/strict.jvc")
+    jihoop(ctx, ["check", "--verified", "--vc-core", original, file])
+    expect(contains(read(ctx, original), "bounds "))
+    jihoop(ctx, ["check", "--verified", "--static-safety", "--vc-proof", proof, file])
+    expect_command(ctx, [proof_checker(ctx), proof, original], 0, includes("matched expected Core"), exact(""))
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", str(level), "--verified", "--static-safety", file],
+            42, exact(""), exact(""))
+    }
+}
+
+// A project may import an unused helper with runtime checks. Calling it must fail before publishing any output.
+pub fn test_project(ctx: *Context) {
+    scratch(ctx)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "sample", version: "1", entry: "main.jhp" }`)
+    write(ctx, "items.jhp", ITEMS)
+    let source: str = `import "items.jhp" as items
+fn main(argc: i64) -> i64 = items.bounded(argc)`
+    write(ctx, "main.jhp", source)
+    success(ctx, ["build", "--static-safety", "--offline", "-O3", "-o", "app"], "")
+    expect_command(ctx, ["./app"], 42, exact(""), exact(""))
+    let original = read(ctx, "app")
+    replace_file(ctx, "main.jhp", replace(ctx.mem, source, "bounded", "unknown"))
+    for cmd in ["check", "run", "emit-core"] {
+        failure(ctx, [str(cmd), "--static-safety", "--offline"], 1, UNPROVED)
+    }
+    for path in ["app", "fresh"] {
+        failure(ctx, ["build", "--static-safety", "--offline", "-O3", "-o", str(path)], 1, UNPROVED)
+    }
+    expect_equal(read(ctx, "app"), original)
+    absent(ctx, "fresh")
+}
