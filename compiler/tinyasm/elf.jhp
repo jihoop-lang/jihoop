@@ -50,9 +50,8 @@ fn elf_page(target: i64) -> i64 {
     4096
 }
 
-// AArch64 keeps the file compact even on systems with 64 KiB pages.
+// Pack segments in the file, but give each mapping its own virtual pages.
 // PT_LOAD requires matching offsets within a page in the file and memory.
-// Always start the new mapping after the last virtual page of its peer.
 fn elf_next(prev: ElfPosition, size: i64, alignment: i64, page: i64) -> ElfPosition {
     let offset = align_up(prev.offset + size, alignment)
     ElfPosition { offset, address: align_up(prev.address + size, page) + offset % page }
@@ -68,20 +67,14 @@ struct ElfLayout {
     text_alignment: i64
 }
 
-fn elf_alignment(target: i64) -> ElfAlignment {
-    let n = if target == AARCH64 { 16 } else { elf_page(target) }
-    ElfAlignment { data: n, literals: n, text: n }
+fn elf_alignment() -> ElfAlignment {
+    ElfAlignment { data: 16, literals: 16, text: 16 }
 }
 
 // Direct static addresses are already constants before we know whether
 // any loader calls survive. Leave room for the loader tables in either case.
-fn elf_loader_size(target: i64) -> i64 {
-    if target == AARCH64 { return ARM_INTERP_OFFSET + 32 }
-    elf_page(target)
-}
-
 fn elf_data(target: i64) -> ElfPosition {
-    elf_next(elf_position(0), elf_loader_size(target), 16, elf_page(target))
+    elf_next(elf_position(0), LOADER_SIZE, 16, elf_page(target))
 }
 
 fn elf_layout(c: *Compiler, align: ElfAlignment) -> ElfLayout {
@@ -91,9 +84,9 @@ fn elf_layout(c: *Compiler, align: ElfAlignment) -> ElfLayout {
     layout.text_alignment = align.text
     layout.headers = if c.static_data != null { 5 } else { 3 }
     if needs_loader(c) {
-        layout.loader_size = elf_loader_size(c.target)
+        layout.loader_size = LOADER_SIZE
         layout.headers = DYNAMIC_HEADERS
-        if c.static_data != null && c.target == AARCH64 { layout.headers += 1 }
+        if c.static_data != null { layout.headers += 1 }
     }
     layout.data = elf_data(c.target)
     if c.static_data != null {
@@ -128,7 +121,7 @@ fn new_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
 
 fn direct_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
     if c.object != null { return buffer(c.mem) }
-    *layout = elf_layout(c, elf_alignment(c.target))
+    *layout = elf_layout(c, elf_alignment())
     new_image(c, layout)
 }
 
@@ -171,12 +164,13 @@ fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, layou
 // The first page is relocated by ld.so and then protected by GNU_RELRO.
 // Keep literal addresses stable during emission by reserving it up front.
 const DYNAMIC_HEADERS: i64 = 8
-const INTERP_OFFSET: i64 = 64 + DYNAMIC_HEADERS * 56
-const GOT_OFFSET: i64 = INTERP_OFFSET + 64
+// The optional ninth header describes globals outside the RELRO page.
+const GOT_OFFSET: i64 = 64 + DYNAMIC_HEADERS * 56 + 64
 const DYNAMIC_OFFSET: i64 = GOT_OFFSET + 4 * 8
 const DYNAMIC_SIZE: i64 = 10 * 16
 // Aligned strings, five symbols, four relocations and the hash table.
-const ARM_INTERP_OFFSET = DYNAMIC_OFFSET + DYNAMIC_SIZE + 40 + 5 * 24 + 4 * 24 + 32
+const INTERP_OFFSET = DYNAMIC_OFFSET + DYNAMIC_SIZE + 40 + 5 * 24 + 4 * 24 + 32
+const LOADER_SIZE = INTERP_OFFSET + 32
 
 fn loader_name(n: i64) -> *u8 {
     if n == 0 { return "dlopen" }
@@ -209,35 +203,27 @@ fn loader_headers(b: *Buffer, machine: i64, layout: *ElfLayout, data: *Buffer, l
     let page = layout.page
     var path: *u8 = "/lib64/ld-linux-x86-64.so.2"
     var relocation = 6 // R_X86_64_GLOB_DAT
-    var interp = INTERP_OFFSET
-    var limit = page
     let relro = layout.loader_size
     let table = layout.headers * 56
     if machine == 183 {
         path = "/lib/ld-linux-aarch64.so.1"
         relocation = 1025 // R_AARCH64_GLOB_DAT
-        // A ninth header for writable globals fits before the GOT when
-        // the interpreter name follows the other loader tables.
-        interp = ARM_INTERP_OFFSET
-        limit = interp
     }
     let path_size = length(path) + 1
     segment(b, 6, 4, elf_position(64), table, 8)
-    segment(b, 3, 4, elf_position(interp), path_size, 1)
-    if machine == 183 {
-        // Zero-fill the rest of the loader page in memory. RELRO must
-        // cover the whole page even when the file is much smaller.
-        mapped_segment(b, 1, 6, elf_position(0), relro, page, page)
-        if data != null { segment(b, 1, 6, layout.data, data.len, page) }
-    } else { segment(b, 1, 6, elf_position(0), layout.literals.offset, page) }
+    segment(b, 3, 4, elf_position(INTERP_OFFSET), path_size, 1)
+    // Zero-fill the rest of the loader page in memory. RELRO must
+    // cover the whole page even when the file is much smaller.
+    mapped_segment(b, 1, 6, elf_position(0), relro, page, page)
+    if data != null { segment(b, 1, 6, layout.data, data.len, page) }
     segment(b, 1, 4, layout.literals, literal_size, page)
     segment(b, 2, 6, elf_position(DYNAMIC_OFFSET), DYNAMIC_SIZE, 8)
     mapped_segment(b, 0x6474e552, 4, elf_position(0), relro, page, 1)
     let resume = b.len
-    b.len = interp
+    b.len = INTERP_OFFSET
     append_string(b, path)
     push(b, 0)
-    if b.len > relro || (interp < GOT_OFFSET && b.len > GOT_OFFSET) || 64 + table > GOT_OFFSET {
+    if b.len > relro || 64 + table > GOT_OFFSET {
         fatal("interpreter or program headers overlap loader data")
     }
     b.len = DYNAMIC_OFFSET + DYNAMIC_SIZE
@@ -277,9 +263,9 @@ fn loader_headers(b: *Buffer, machine: i64, layout: *ElfLayout, data: *Buffer, l
     le(b, 1, 4) // one empty bucket, no exports
     le(b, 5, 4)
     b.len += 24
-    if b.len > limit { fatal("dynamic metadata exceeds loader reservation") }
+    if b.len > INTERP_OFFSET { fatal("dynamic metadata exceeds loader reservation") }
     if sections != null {
-        loaded_section(sections, ".interp", 1, 2, elf_position(interp), path_size, 1, 0, 0, 0)
+        loaded_section(sections, ".interp", 1, 2, elf_position(INTERP_OFFSET), path_size, 1, 0, 0, 0)
         loaded_section(sections, ".got", 1, 3, elf_position(GOT_OFFSET), 32, 8, 8, 0, 0)
         let strtab = sections.headers.len / 64
         loaded_section(sections, ".dynstr", 3, 2, elf_position(strings), size, 1, 0, 0, 0)

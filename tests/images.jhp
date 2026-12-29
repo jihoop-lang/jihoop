@@ -75,54 +75,90 @@ pub fn test_linux(ctx: *Context) {
     }
 }
 
-// Keep the starter and literals around a 64 KiB boundary close to their payload size.
-pub fn test_aarch64_layout(ctx: *Context) {
+fn compact_layout(ctx: *Context, target: str, page: i64) {
     let starter: str = "Hello, jihoop!"
     let headers = 64 + 3 * 56
-    let boundary = 65536 - headers - 3 // two terminators and the newline
-    for n in [starter.len, boundary - 1, boundary, boundary + 1, 65536] {
+    let boundary = page - headers - 3 // two terminators and the newline
+    for n in [starter.len, boundary - 1, boundary, boundary + 1, page] {
         let source = format(ctx.mem, f"{ctx.tmp}/greeting-{n}.jhp")
         let text = if n == starter.len { starter } else { repeat(ctx.mem, "a", n) }
         write(ctx, source, format(ctx.mem, f"println(\"{text}\")\n"))
-        let image = build(ctx, "aarch64", "build", source)
-        let overhead = image.len - code_size(ctx, view(image), "aarch64") - n
+        let image = build(ctx, target, "build", source)
+        let overhead = image.len - code_size(ctx, view(image), target) - n
         expect(overhead >= headers && overhead < 512)
     }
 }
 
-// Keep writable globals and linked objects compact without dropping their mappings.
-pub fn test_aarch64_data(ctx: *Context) {
-    let storage = build(ctx, "aarch64", "cc", "tests/c/storage.c")
-    expect(storage.len - code_size(ctx, view(storage), "aarch64") < 12288)
+// Keep the starter and literals around a 64 KiB boundary close to their payload size.
+pub fn test_aarch64_layout(ctx: *Context) {
+    compact_layout(ctx, "aarch64", 65536)
+}
+
+// Avoid padding even when the last literal ends just beyond a 4 KiB page.
+pub fn test_x86_layout(ctx: *Context) {
+    compact_layout(ctx, "x86_64", 4096)
+}
+
+fn compact_data(ctx: *Context, target: str) {
+    let storage = build(ctx, target, "cc", "tests/c/storage.c")
+    expect(storage.len - code_size(ctx, view(storage), target) < 12288)
     let obj = format(ctx.mem, f"{ctx.tmp}/answer.o")
     let path = format(ctx.mem, f"{ctx.tmp}/program")
-    jihoop(ctx, ["cc", "--offline", "--target", "aarch64", ctx.opt, "-c", "tests/c/object.c", "-o", obj])
-    jihoop(ctx, ["cc", "--offline", "--target", "aarch64", ctx.opt, "tests/c/object_peer.c", obj, "-o", path])
-    expect_image(path, "aarch64")
+    jihoop(ctx, ["cc", "--offline", "--target", target, ctx.opt, "-c", "tests/c/object.c", "-o", obj])
+    jihoop(ctx, ["cc", "--offline", "--target", target, ctx.opt, "tests/c/object_peer.c", obj, "-o", path])
+    expect_image(path, target)
     let linked = read(ctx, path)
-    expect(linked.len - code_size(ctx, linked, "aarch64") < 4096)
+    expect(linked.len - code_size(ctx, linked, target) < 4096)
+}
+
+// Keep writable globals and linked objects compact without dropping their mappings.
+pub fn test_aarch64_data(ctx: *Context) {
+    compact_data(ctx, "aarch64")
+}
+
+// Use the same compact file layout for direct builds and linked x86-64 objects.
+pub fn test_x86_data(ctx: *Context) {
+    compact_data(ctx, "x86_64")
+}
+
+fn compact_loader(ctx: *Context, target: str, page: str) {
+    let path = format(ctx.mem, f"{ctx.tmp}/dynamic")
+    jihoop(ctx, ["build", "--offline", "--target", target, ctx.opt,
+            "examples/native/ffi.jhp", "tests/c/globals.c", "-o", path])
+    expect_dynamic_image(path, target)
+    let image = file.read(ctx.mem, to_c(ctx.mem, path), 65536)
+    expect(image != null)
+    expect_equal(image.data[56] as i64, 9)
+    expect(image.len - code_size(ctx, view(image), target) < 4096)
+    let loader = 64 + 2 * 56
+    let relro = 64 + 6 * 56
+    for header in [loader, relro] {
+        expect_equal(str(view(image)[header + 40..header + 48]), page)
+    }
+    for offset in [loader + 40, relro + 40, relro + 32, relro + 16] {
+        image.data[offset] = image.data[offset] ^ 1
+        rejects_dynamic(ctx, view(image), target, "extent")
+        image.data[offset] = image.data[offset] ^ 1
+    }
 }
 
 // Reserve the loader page in memory and place writable globals outside RELRO.
 pub fn test_aarch64_loader(ctx: *Context) {
-    let path = format(ctx.mem, f"{ctx.tmp}/dynamic")
-    jihoop(ctx, ["build", "--offline", "--target", "aarch64", ctx.opt,
-            "examples/native/ffi.jhp", "tests/c/globals.c", "-o", path])
-    expect_dynamic_image(path, "aarch64")
-    let image = file.read(ctx.mem, to_c(ctx.mem, path), 65536)
-    expect(image != null)
-    expect_equal(image.data[56] as i64, 9)
-    expect(image.len - code_size(ctx, view(image), "aarch64") < 4096)
-    let loader = 64 + 2 * 56
-    let relro = 64 + 6 * 56
-    for header in [loader, relro] {
-        expect_equal(str(view(image)[header + 40..header + 48]), "\0\0\x01\0\0\0\0\0")
-    }
-    for offset in [loader + 40, relro + 40, relro + 32, relro + 16] {
-        image.data[offset] = image.data[offset] ^ 1
-        rejects_dynamic(ctx, view(image), "aarch64", "extent")
-        image.data[offset] = image.data[offset] ^ 1
-    }
+    compact_loader(ctx, "aarch64", "\0\0\x01\0\0\0\0\0")
+}
+
+// Protect the full loader page without storing its zero-filled tail on disk.
+pub fn test_x86_loader(ctx: *Context) {
+    compact_loader(ctx, "x86_64", "\0\x10\0\0\0\0\0\0")
+}
+
+// Match low address bits but reject a second mapping over the read-only segment.
+pub fn test_x86_pages(ctx: *Context) {
+    let image = greeting(ctx, "x86_64")
+    let code = 64 + 56
+    image.data[code + 17] = image.data[code + 17] ^ 16
+    image.data[25] = image.data[25] ^ 16
+    rejects(ctx, view(image), "x86_64", "load pages")
 }
 
 // Reject overlapping virtual pages even when both file offsets are congruent.
@@ -335,7 +371,7 @@ pub fn test_dynamic(ctx: *Context) {
         rejects(ctx, view(image), name, "expected a static")
         let size = code_size(ctx, view(image), name)
         expect(size > 0 && size < image.len)
-        if name == "aarch64-linux" { expect(image.len - size < 4096) }
+        expect(image.len - size < 4096)
         image.data[64 + 56 + 4] = 7
         rejects_dynamic(ctx, view(image), name, "unexpected segment 1")
     }

@@ -105,12 +105,14 @@ proof certificate with `jproof` on every native host.
 
 ## Native code
 
-The Linux backends emit a static ELF executable by default. AArch64 Linux
-executables work with 4, 16 and 64 KiB pages. The [ELF writer](../compiler/tinyasm/elf.jhp)
-packs the segments together in the file and maps code, constants and
-writable data on separate pages in memory. Each load segment's file offset
-and virtual address have the same low 16 bits. This keeps the 64 KiB
-alignment without padding small files to a full page.
+The Linux backends emit a static ELF executable by default. The
+[ELF writer](../compiler/tinyasm/elf.jhp) packs the segments together in
+the file and maps code, constants and writable data on separate virtual
+pages. Each load segment's file offset and virtual address agree modulo
+4 KiB on x86-64 and 64 KiB on AArch64. This lets small programs fit in
+less than a page on disk. AArch64 executables work with 4, 16 and 64 KiB
+pages. For dynamic calls, the loader can protect a full page with RELRO
+while ordinary globals stay writable.
 
 AArch64 targets base ARMv8-A and passes the first eight words in X0 through X7.
 Additional words go on the stack.
