@@ -87,7 +87,6 @@ const S_ONE = 15
 struct HeapRewrite {
     e: *Execution
     path: IntPath
-    frame: *i64
     rule: i64
     empty: bool
     order: i64
@@ -124,11 +123,9 @@ fn structural_compare(s: *HeapRewrite, op: i64, a: i64, b: i64) -> bool {
 // Induction over a strict child, or apply a separately checked lemma.
 // rev(x::xs) ++ ys = rev(xs) ++ (x::ys). In a strict BST trichotomy
 // chooses the only interval where the edited key can occur.
-fn structural_call(s: *HeapRewrite, i: *Ins) -> i64 {
+fn structural_call(s: *HeapRewrite, i: *Ins, a: i64, b: i64) -> i64 {
     let v = s.e.prover
     let f = i.func
-    let a = s.frame[i.x]
-    let b = s.frame[i.x + 1]
     if s.called { error(i.token, "only one structural rewrite per path") }
     s.called = true
     if f != s.e.body.func {
@@ -168,10 +165,7 @@ fn structural_call(s: *HeapRewrite, i: *Ins) -> i64 {
     return S_UPDATED
 }
 
-fn structural_fork(s: *HeapRewrite, i: *Ins) {
-    let pivot = s.frame[i.x]
-    let l = s.frame[i.x + 1]
-    let r = s.frame[i.x + 2]
+fn structural_fork(s: *HeapRewrite, i: *Ins, pivot: i64, l: i64, r: i64) {
     if s.built || s.rule < JOIN_BST || s.rule == LOOKUP_BST { error(i.token, "unexpected node constructor") }
     s.built = true
     if s.empty {
@@ -188,7 +182,6 @@ fn structural_fork(s: *HeapRewrite, i: *Ins) {
         structural_event(s, SPEND_TOKEN, r)
     }
     structural_event(s, GRANT, S_DONE)
-    s.frame[i.dst] = S_DONE
 }
 
 fn structural_return(s: *HeapRewrite, word: i64) {
@@ -231,7 +224,7 @@ fn structural_path(e: *Execution, empty: bool, order: i64) {
     s.empty = empty
     s.order = order
     let words = alloc_slice(i64, v.mem, e.body.slots)
-    s.frame = words.data
+    if words.len < 1 { error(v.site, "missing structural root") }
     words[0] = S_NULL
     if !empty {
         words[0] = S_ROOT
@@ -239,10 +232,12 @@ fn structural_path(e: *Execution, empty: bool, order: i64) {
         if s.rule != REVERSE_LIST && s.rule != PUSH_LIST { structural_event(s, GRANT, S_LEFT) }
         if s.rule >= JOIN_BST { structural_event(s, GRANT, S_RIGHT) }
     }
-    if s.rule == REV_ACC || s.rule == JOIN_BST {
-        words[1] = S_OTHER
-        structural_event(s, GRANT, S_OTHER)
-    } else if s.rule >= INSERT_BST || s.rule == PUSH_LIST { words[1] = S_KEY }
+    let other = s.rule == REV_ACC || s.rule == JOIN_BST
+    if other || s.rule >= INSERT_BST || s.rule == PUSH_LIST {
+        if words.len < 2 { error(v.site, "missing structural argument") }
+        words[1] = if other { S_OTHER } else { S_KEY }
+        if other { structural_event(s, GRANT, S_OTHER) }
+    }
     var pc = e.body.first
     while pc != null {
         linear_step(v)
@@ -252,53 +247,73 @@ fn structural_path(e: *Execution, empty: bool, order: i64) {
         let op = i.kind
         if op == OP_LABEL { continue }
         if op == OP_JUMP { pc = i.target; continue }
+        let dst = i.dst
+        let x = i.x
+        let y = i.y
         if op == OP_IMM {
-            words[i.dst] = if i.x == 0 { S_NULL } else if i.x == 1 { S_ONE } else { S_LITERAL }
-        } else if op == OP_COPY && i.y == 1 {
-            words[i.dst] = words[i.x]
-        } else if op == OP_FALSE {
-            if words[i.x] == S_FALSE { pc = i.target }
-            else if words[i.x] != S_TRUE { error(i.token, "unsupported structural guard") }
+            if dst < 0 || dst >= words.len { error(i.token, "invalid structural destination") }
+            words[dst] = if x == 0 { S_NULL } else if x == 1 { S_ONE } else { S_LITERAL }
+            continue
+        }
+        if x < 0 || x >= words.len { error(i.token, "invalid structural operand") }
+        let first = words[x]
+        if op == OP_FALSE {
+            if first == S_FALSE { pc = i.target }
+            else if first != S_TRUE { error(i.token, "unsupported structural guard") }
+            continue
+        }
+        if op == OP_RETURN { structural_return(s, first); return }
+        // Destructors consume a token without producing a result slot.
+        var runtime = 0
+        if op == OP_CALL {
+            runtime = heap_operation(v.q.compiler, i.func)
+            if first == S_ROOT && ((runtime == DROP_LIST && s.rule == POP_LIST) ||
+                (runtime == DROP_TREE && s.rule >= JOIN_BST && s.rule != LOOKUP_BST)) {
+                structural_event(s, SPEND_TOKEN, S_ROOT)
+                continue
+            }
+        }
+        if dst < 0 || dst >= words.len { error(i.token, "invalid structural destination") }
+        if op == OP_COPY && y == 1 {
+            words[dst] = first
         } else if op >= OP_EQ && op <= OP_GE {
-            let test = structural_compare(s, op, words[i.x], words[i.y])
-            words[i.dst] = if test { S_TRUE } else { S_FALSE }
+            if y < 0 || y >= words.len { error(i.token, "invalid structural comparison") }
+            let test = structural_compare(s, op, first, words[y])
+            words[dst] = if test { S_TRUE } else { S_FALSE }
         } else if i.edge != 0 {
-            if words[i.x] != S_ROOT || s.moved || s.rule == REVERSE_LIST || s.rule == PUSH_LIST { error(i.token, "expected an open root") }
-            words[i.dst] = if i.edge == 1 { S_LINK } else { S_SECOND }
+            if first != S_ROOT || s.moved || s.rule == REVERSE_LIST || s.rule == PUSH_LIST { error(i.token, "expected an open root") }
+            words[dst] = if i.edge == 1 { S_LINK } else { S_SECOND }
         } else if op == OP_LOAD {
             structural_event(s, BORROW, S_ROOT)
-            let addr = words[i.x]
             if s.moved || s.rule == REVERSE_LIST || s.rule == PUSH_LIST { error(i.token, "cannot read a folded root") }
-            if addr == S_ROOT && i.y == 8 { words[i.dst] = S_VALUE }
-            else if (addr == S_LINK || addr == S_SECOND) && i.y == v.q.compiler.pointer_bytes {
-                let child = if addr == S_LINK { S_LEFT } else { S_RIGHT }
+            if first == S_ROOT && y == 8 { words[dst] = S_VALUE }
+            else if (first == S_LINK || first == S_SECOND) && y == v.q.compiler.pointer_bytes {
+                let child = if first == S_LINK { S_LEFT } else { S_RIGHT }
                 structural_event(s, BORROW, child)
-                words[i.dst] = child
+                words[dst] = child
             } else { error(i.token, "invalid structural load") }
         } else if op == OP_STORE {
-            if s.rule != REV_ACC || s.moved || words[i.x] != S_LINK || words[i.dst] != S_OTHER ||
-                i.y != v.q.compiler.pointer_bytes { error(i.token, "link must prepend the root to the accumulator") }
+            if s.rule != REV_ACC || s.moved || first != S_LINK || words[dst] != S_OTHER ||
+                y != v.q.compiler.pointer_bytes { error(i.token, "link must prepend the root to the accumulator") }
             structural_event(s, BORROW, S_ROOT)
             structural_event(s, SPEND_TOKEN, S_OTHER)
             s.moved = true
         } else if op == OP_CALL {
-            let runtime = heap_operation(v.q.compiler, i.func)
+            let args = eval_span(words, x, y)
             if runtime == NEW_LIST && s.rule == PUSH_LIST {
-                if words[i.x] != S_KEY || words[i.x + 1] != S_ROOT { error(i.token, "expected a new head over the input list") }
+                if args.len != 2 { error(i.token, "invalid list constructor arity") }
+                if first != S_KEY || args[1] != S_ROOT { error(i.token, "expected a new head over the input list") }
                 structural_event(s, SPEND_TOKEN, S_ROOT)
                 structural_event(s, GRANT, S_DONE)
-                words[i.dst] = S_DONE
-            } else if runtime == DROP_LIST && s.rule == POP_LIST && words[i.x] == S_ROOT {
-                structural_event(s, SPEND_TOKEN, S_ROOT)
-            } else if runtime == NEW_TREE { structural_fork(s, i) }
-            else if runtime == DROP_TREE && s.rule >= JOIN_BST && s.rule != LOOKUP_BST && words[i.x] == S_ROOT {
-                structural_event(s, SPEND_TOKEN, S_ROOT)
-            } else if i.y == 2 && symbolic_function(i.func) && i.func.contract_item.contract.integer.transform != 0 {
-                words[i.dst] = structural_call(s, i)
+                words[dst] = S_DONE
+            } else if runtime == NEW_TREE {
+                if args.len != 3 { error(i.token, "invalid tree constructor arity") }
+                structural_fork(s, i, first, args[1], args[2])
+                words[dst] = S_DONE
+            } else if symbolic_function(i.func) && i.func.contract_item.contract.integer.transform != 0 {
+                if args.len != 2 { error(i.token, "unsupported call in structural proof") }
+                words[dst] = structural_call(s, i, first, args[1])
             } else { error(i.token, "unsupported call in structural proof") }
-        } else if op == OP_RETURN {
-            structural_return(s, words[i.x])
-            return
         } else { error(i.token, "unsupported structural operation") }
     }
     error(v.site, "missing structural return")

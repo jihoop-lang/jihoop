@@ -44,7 +44,7 @@ struct ClosingLine { line: i64, content: i64, end: i64 }
 
 struct Structure {
     text: *wire.Text, folds: *vec.Vec(Fold), lines: bool, closing: ClosingLine
-    carets: []*Caret
+    carets: []*Caret, probe: *Caret
 }
 
 // Preserve lines with only closing delimiters or more code, e.g. "} else {".
@@ -52,7 +52,7 @@ fn keep_closing_line(s: *Structure, line: i64, right: i64, end: i64) -> bool {
     let t = s.text
     if s.closing.line != line {
         let stop = wire.line_end(t, line)
-        var i = t.lines[line]
+        var i = wire.line_start(t, line)
         while i < stop {
             let ch = t.data[i]
             if !ascii_space(ch) && ch != '}' && ch != ']' && ch != ')' { break }
@@ -88,7 +88,7 @@ struct LineRun { start: i64, end: i64, line: i64, kind: i64 }
 fn add_line(s: *Structure, run: *LineRun, start: i64, kind: i64) {
     let t = s.text
     let line = wire.line_at(t, start)
-    if before_space(t.data, start) > t.lines[line] { return }
+    if before_space(t.data, start) > wire.line_start(t, line) { return }
     if kind != run.kind || line != run.line + 1 {
         if run.end != 0 { region(s, run.start, run.end, 0, run.kind) }
         run.start = start
@@ -109,7 +109,7 @@ fn import_line(t: *wire.Text, at: i64, size: i64, depth: i64) -> ImportLine {
         let row = wire.line_at(t, at)
         let prev = before_space(t.data, at)
         line.start = at
-        if prev >= t.lines[row] + 3 && equal_bytes(t.data + prev - 3, "pub", 3) { line.start = prev - 3 }
+        if prev >= wire.line_start(t, row) + 3 && equal_bytes(t.data + prev - 3, "pub", 3) { line.start = prev - 3 }
         line.end = wire.line_end(t, row)
         line.depth = depth
     }
@@ -123,7 +123,7 @@ fn read_structure(s: *Structure, d: *Document) {
     var run = zeroed(LineRun)
     var pending = zeroed(ImportLine)
     var stack = zeroed([MAX_DELIMITERS]Delimiter)
-    var pending_closes = zeroed([128]i64)
+    var pending_closes = zeroed([256]i64)
     var depth = 0
     var r = facts.lexeme_reader(d.lexemes, d.lexeme_size, 0)
     var token = zeroed(facts.Record)
@@ -156,7 +156,7 @@ fn read_structure(s: *Structure, d: *Document) {
             continue
         }
         if ch == '(' || ch == '[' || ch == '{' {
-            if depth < MAX_DELIMITERS {
+            if depth >= 0 && depth < MAX_DELIMITERS {
                 let close: u8 = if ch == '(' { ')' } else if ch == '[' { ']' } else { '}' }
                 stack[depth] = Delimiter { start: at, part: at + 1, close: close }
                 pending_closes[close as i64] += 1
@@ -169,18 +169,21 @@ fn read_structure(s: *Structure, d: *Document) {
                 // Count unmatched groups so stray closers take constant time.
                 while depth > 0 {
                     depth -= 1
-                    let close = stack[depth].close
-                    pending_closes[close as i64] -= 1
-                    if close == ch { break }
+                    let group = stack[depth]
+                    pending_closes[group.close as i64] -= 1
+                    if group.close != ch { continue }
+                    if s.folds == null && group.part > group.start + 1 { select_trimmed(s, group.part, at) }
+                    region(s, group.start, at + 1, 1, 0)
+                    break
                 }
-                let group = stack[depth]
-                if s.folds == null && group.part > group.start + 1 { select_trimmed(s, group.part, at) }
-                region(s, group.start, at + 1, 1, 0)
             }
         } else if ch == ',' {
-            if s.folds == null && depth > 0 && depth <= MAX_DELIMITERS && stack[depth - 1].close != '}' {
-                select_trimmed(s, stack[depth - 1].part, at)
-                stack[depth - 1].part = at + 1
+            if depth > 0 && depth <= MAX_DELIMITERS {
+                let top = &stack[depth - 1]
+                if s.folds == null && top.close != '}' {
+                    select_trimmed(s, top.part, at)
+                    top.part = at + 1
+                }
             }
         } else if ch == ';' { pending.end = 0 }
         else if !ascii_space(ch) && ch != ':' && ch != '.' {

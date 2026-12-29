@@ -9,7 +9,7 @@ import std.option { value_or }
 import std.path { file_uri }
 import std.process
 import std.result { result_or }
-import std.string { append, to_c, view }
+import std.string { append, from_c, to_c, view }
 import std.task { Context, command, feed, set_env }
 import std.terminal { wait_input }
 import std.testing { expect, expect_equal, fail }
@@ -36,13 +36,13 @@ pub fn scalars(line: str) -> i64 {
 // Count Unicode scalars before adding the encoding-specific adjustment.
 pub fn index(line: str, needle: str) -> i64 {
     let end = value_or(index_of(line, needle), -1)
-    expect(end >= 0)
+    if end < 0 || end > line.len { fail("missing source text") }
     scalars(line[..end])
 }
 
 pub fn uri(ctx: *Context, name: str) -> str {
     let path = format(ctx.mem, f"{ctx.tmp}/{name}")
-    str(file_uri(ctx.mem, to_c(ctx.mem, path)))
+    str(from_c(file_uri(ctx.mem, to_c(ctx.mem, path))))
 }
 
 pub fn client(ctx: *Context) -> *Client {
@@ -55,7 +55,7 @@ pub fn client(ctx: *Context) -> *Client {
 }
 
 fn quoted(c: *Client, value: str) -> str { json.encode_string(c.ctx.mem, value) }
-fn number(c: *Client, value: i64) -> str { str(mem.int_string(c.ctx.mem, value)) }
+fn number(c: *Client, value: i64) -> str { str(from_c(mem.int_string(c.ctx.mem, value))) }
 
 pub fn frame(c: *Client, body: str) {
     append(c.input, "Content-Length: ")
@@ -208,7 +208,7 @@ pub fn filtered_actions(c: *Client, id: i64, file: str, area: Span, only: str) {
 }
 
 fn length(header: str) -> i64 {
-    expect(starts_with(header, "Content-Length: "))
+    if header.len < 16 || header[..16] != "Content-Length: " { fail("missing LSP content length") }
     let n = result_or(parse_int(header[16..]), -1)
     expect(n > 0 && n <= 33554432)
     n
@@ -229,10 +229,12 @@ pub fn exchange(c: *Client) {
     var raw = reply.stdout
     while raw.len != 0 {
         let end = value_or(index_of(raw, "\r\n\r\n"), -1)
-        expect(end >= 16)
+        if end < 16 || end >= raw.len { fail("missing LSP response header") }
         let n = length(raw[..end])
-        raw = raw[end + 4..]
-        expect(n <= raw.len)
+        let next = end + 4
+        if next < 0 || next > raw.len { fail("truncated header delimiter") }
+        raw = raw[next..]
+        if n <= 0 || n > raw.len { fail("truncated LSP response") }
         vec.push(messages, decode(ctx, raw[..n]))
         raw = raw[n..]
     }
@@ -243,9 +245,10 @@ pub fn run(c: *Client) {
     request(c, `"done"`, "shutdown", "null")
     request(c, "", "exit", "null")
     exchange(c)
-    expect(c.replies.len >= 2)
-    let init = c.replies[0]
-    let done = c.replies[c.replies.len - 1]
+    let replies = c.replies
+    if replies.len < 2 { fail("missing LSP initialization or shutdown response") }
+    let init = replies[0]
+    let done = replies[replies.len - 1]
     expect_equal(text(init, "id"), "init")
     let result = field(init, "result")
     expect_equal(text(field(result, "capabilities"), "positionEncoding"), c.encoding)
@@ -282,7 +285,9 @@ pub fn partial_writes(ctx: *Context) {
         mem.push(reply, ch as i64)
         end = value_or(index_of(str(view(reply)), "\r\n\r\n"), -1)
     }
-    let n = length(str(view(reply)[..end]))
+    let bytes = view(reply)
+    if end < 0 || end > bytes.len { fail("invalid LSP response offset") }
+    let n = length(str(bytes[..end]))
     reply.len = 0
     mem.reserve(reply, n)
     while reply.len < n {
@@ -373,7 +378,7 @@ pub fn diagnostics(c: *Client, file: str) -> []*json.Value {
 
 pub fn counts(c: *Client, file: str, expected: []i64) {
     let ds = diagnostics(c, file)
-    expect_equal(ds.len, expected.len)
+    if ds.len != expected.len { fail("unexpected diagnostics count") }
     for i, n in expected {
         let list = field(ds[i], "diagnostics")
         if count(list) != n && count(list) != 0 { println(text(item(list, 0), "message")) }
@@ -382,7 +387,9 @@ pub fn counts(c: *Client, file: str, expected: []i64) {
 }
 
 pub fn diagnostic(c: *Client, file: str, index: i64) -> *json.Value {
-    item(field(diagnostics(c, file)[index], "diagnostics"), 0)
+    let ds = diagnostics(c, file)
+    if index < 0 || index >= ds.len { fail("missing diagnostics") }
+    item(field(ds[index], "diagnostics"), 0)
 }
 
 pub fn hover(c: *Client, id: i64) -> str { text(field(result(c, id), "contents"), "value") }
@@ -494,7 +501,8 @@ pub fn detail(array: *json.Value, name: str) -> str {
 pub fn same(left: *json.Value, right: *json.Value) -> bool {
     if left == null || right == null || left.kind != right.kind { return false }
     if left.kind != json.ARRAY && left.kind != json.OBJECT {
-        return str(slice_from(left.data, left.size)) == str(slice_from(right.data, right.size))
+        if left.kind == json.STRING { return json.as_string(left) == json.as_string(right) }
+        return str(from_c(left.data)) == str(from_c(right.data))
     }
     var a = left.first
     var b = right.first

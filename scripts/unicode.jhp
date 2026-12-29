@@ -2,8 +2,7 @@
 // jihoop scripts/unicode.jhp /usr/share/unicode/ucd /usr/share/licenses/unicode-ucd/license.txt [--check]
 import std.arena { Arena, Buffer, buffer, push }
 import std.string { append, view }
-import std.text { lines, words, split, trim, contains, index_of, starts_with, upper }
-import std.option { Some, None }
+import std.text { lines, words, split, trim, contains, starts_with, upper }
 import std.task { Context, context, read, publish_file }
 import std.testing { fail }
 import std.sort.generic { by }
@@ -19,8 +18,11 @@ fn table(mem: *Arena, width: i64) -> Table {
 
 fn record(t: *Table) {
     if t.count > 0 {
-        if t.body.len != t.width * t.count - 1 { fail("unexpected record width") }
-        push(t.body, if t.count % (96 / t.width) == 0 { 10 } else { 32 })
+        let width = t.width
+        if width <= 0 || t.body.len != width * t.count - 1 { fail("unexpected record width") }
+        let columns = 96 / width
+        if columns <= 0 { fail("Unicode record exceeds line width") }
+        push(t.body, if t.count % columns == 0 { 10 } else { 32 })
     }
     t.count += 1
 }
@@ -62,14 +64,14 @@ fn point(text: str) -> i64 {
 }
 
 fn fields(line: str, size: i64) -> [15]str {
-    let raw = match index_of(line, "#") {
-        Some(at) => str(line[..at])
-        None => line
+    var raw = line
+    for i in 0..line.len {
+        if line[i] == '#' { raw = line[..i]; break }
     }
     var row = zeroed([15]str)
     var n = 0
     for field in split(raw, ";") {
-        if n == row.len { fail("too many Unicode fields") }
+        if (n as u64) >= (row.len as u64) { fail("too many Unicode fields") }
         row[n] = trim(field)
         n += 1
     }
@@ -77,13 +79,16 @@ fn fields(line: str, size: i64) -> [15]str {
     row
 }
 
-fn data(ctx: *Context, name: str) -> str {
-    let dir = ctx.args[0]
+fn has_header(text: str, header: str) -> bool {
+    text.len > header.len && starts_with(text, header) &&
+        (text[header.len] == '\n' || text[header.len] == '\r')
+}
+
+fn data(ctx: *Context, dir: str, name: str) -> str {
     let text = read(ctx, format(ctx.mem, f"{dir}/{name}.txt"))
     if name != "UnicodeData" {
         let header = format(ctx.mem, f"# {name}-18.0.0.txt")
-        if text.len <= header.len || !starts_with(text, header) ||
-            (text[header.len] != '\n' && text[header.len] != '\r') {
+        if !has_header(text, header) {
             fail(format(ctx.mem, f"expected {name} 18.0.0"))
         }
     }
@@ -123,9 +128,9 @@ fn earlier(a: Change, b: Change) -> bool { a.cp < b.cp }
 
 // Sweep all interval ends at once. Every property starting or ending at
 // the same code point contributes to the mask before the next transition.
-fn properties(ctx: *Context, xid: *Table, context: *Table) {
+fn properties(ctx: *Context, dir: str, xid: *Table, context: *Table) {
     let changes = vec.new(Change, ctx.mem)
-    for line in lines(data(ctx, "DerivedCoreProperties")) {
+    for line in lines(data(ctx, dir, "DerivedCoreProperties")) {
         if line == "" || starts_with(line, "#") { continue }
         let row = fields(line, 2)
         let flag = property(row[1])
@@ -154,7 +159,7 @@ fn store(rows: *vec.Vec(Mapping), source: str, target: str, full: bool) {
     if cp < 128 { return }
     var dest = zeroed([3]i64)
     for i, value in words(target) {
-        if i == 3 { fail("unsupported Unicode expansion") }
+        if (i as u64) >= 3u64 { fail("unsupported Unicode expansion") }
         dest[i] = point(value)
         if dest[i] == 0 { fail("invalid Unicode expansion") }
     }
@@ -162,13 +167,13 @@ fn store(rows: *vec.Vec(Mapping), source: str, target: str, full: bool) {
     vec.push(rows, Mapping { cp, dest, full })
 }
 
-fn mappings(ctx: *Context, down: *vec.Vec(Mapping), up: *vec.Vec(Mapping), fold: *vec.Vec(Mapping)) {
-    for line in lines(data(ctx, "UnicodeData")) {
+fn mappings(ctx: *Context, dir: str, down: *vec.Vec(Mapping), up: *vec.Vec(Mapping), fold: *vec.Vec(Mapping)) {
+    for line in lines(data(ctx, dir, "UnicodeData")) {
         let row = fields(line, 15)
         store(up, row[0], row[12], false)
         store(down, row[0], row[13], false)
     }
-    for line in lines(data(ctx, "SpecialCasing")) {
+    for line in lines(data(ctx, dir, "SpecialCasing")) {
         if line == "" || starts_with(line, "#") { continue }
         let row = fields(line, 5)
         // The runtime checks Final_Sigma. Ignore language-specific casing.
@@ -176,7 +181,7 @@ fn mappings(ctx: *Context, down: *vec.Vec(Mapping), up: *vec.Vec(Mapping), fold:
         store(down, row[0], row[1], true)
         store(up, row[0], row[3], true)
     }
-    for line in lines(data(ctx, "CaseFolding")) {
+    for line in lines(data(ctx, dir, "CaseFolding")) {
         if line == "" || starts_with(line, "#") { continue }
         let row = fields(line, 3)
         if row[1] == "C" || row[1] == "F" { store(fold, row[0], row[2], true) }
@@ -192,10 +197,12 @@ fn precedes(a: Mapping, b: Mapping) -> bool {
 fn unique(rows: [var]Mapping) -> []Mapping {
     by(rows, precedes)
     var n = 0
-    for row in rows {
-        if n > 0 && rows[n - 1].cp == row.cp { continue }
-        rows[n] = row
-        n += 1
+    for i in 0..rows.len {
+        let row = rows[i]
+        if n == 0 || rows[n - 1].cp != row.cp {
+            rows[n] = row
+            n += 1
+        }
     }
     rows[..n]
 }
@@ -220,31 +227,33 @@ fn expansions(seen: *vec.Vec([3]i64), name: str, license: str) -> str {
 fn runs(rows: *vec.Vec(Mapping), seen: *vec.Vec([3]i64), name: str) -> str {
     let points = unique(vec.view(rows))
     var t = table(rows.mem, 16)
-    var i = 0
-    while i < points.len {
+    var consumed = 0
+    for i in 0..points.len {
+        if i < consumed { continue }
         let start = points[i].cp
         let dest = points[i].dest
+        var end = start
         var step = 1
         var target = dest[0]
         if dest[1] != 0 {
             step = 0
             target = expansion(seen, dest)
         } else {
-            if i + 1 < points.len && points[i + 1].cp - start == 2 { step = 2 }
-            while i + 1 < points.len {
-                let next = points[i + 1]
+            for j in i + 1..points.len {
+                let next = points[j]
                 let delta = next.cp - start
-                if next.cp - points[i].cp != step || delta > 255 { break }
+                if end == start && delta == 2 { step = 2 }
+                if next.cp - end != step || delta > 255 { break }
                 if next.dest[1] != 0 || next.dest[0] != target + delta { break }
-                i += 1
+                end = next.cp
+                consumed = j + 1
             }
         }
         record(&t)
         hex(t.body, start, 6)
-        hex(t.body, points[i].cp - start, 2)
+        hex(t.body, end - start, 2)
         hex(t.body, step, 1)
         hex(t.body, target, 6)
-        i += 1
     }
     render(rows.mem, &t, name, "")
 }
@@ -259,21 +268,22 @@ fn save(ctx: *Context, path: str, contents: str) {
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
-    if ctx.args.len < 2 || ctx.args.len > 3 || (ctx.args.len == 3 && ctx.args[2] != "--check") {
+    let args = ctx.args
+    if args.len < 2 || args.len > 3 || (args.len == 3 && args[2] != "--check") {
         fail("usage: jihoop scripts/unicode.jhp UCD_DIRECTORY LICENSE_FILE [--check]")
     }
     let mem = ctx.mem
-    let license = trim(read(ctx, ctx.args[1]))
+    let license = trim(read(ctx, args[1]))
     if !starts_with(license, "UNICODE LICENSE V3") || contains(license, "`") || contains(license, "\0") {
         fail("expected Unicode License v3")
     }
     var xid = table(mem, 8)
     var cases = table(mem, 8)
-    properties(ctx, &xid, &cases)
+    properties(ctx, args[0], &xid, &cases)
     let down = vec.new(Mapping, mem)
     let up = vec.new(Mapping, mem)
     let fold = vec.new(Mapping, mem)
-    mappings(ctx, down, up, fold)
+    mappings(ctx, args[0], down, up, fold)
     let names = render(mem, &xid, "xid_boundaries", license)
     let context = render(mem, &cases, "case_context", "")
     let seen = vec.new([3]i64, mem)
@@ -302,11 +312,11 @@ fn main(argc: i64, argv: **u8) {
 // Full default folding uses the common and full mappings.
 
 `
-    let normalization = normalization_data(ctx, license)
+    let normalization = normalization_data(ctx, args[0], license)
     save(ctx, "compiler/xid_data.jhp", format(mem, f"{identifier}{names}"))
     save(ctx, "lib/std/internal/case_data.jhp", format(mem, f"{casing}{context}\n{index}{lower}\n{uppercase}\n{parts}"))
     save(ctx, "lib/std/internal/fold_data.jhp", format(mem, f"{casefold}{index}{folding}\n{multi}"))
     save(ctx, "lib/std/internal/normal_data.jhp", normalization)
-    if ctx.args.len == 3 { check_normalization(ctx) }
+    if ctx.args.len == 3 { check_normalization(ctx, args[0]) }
     release(mem)
 }

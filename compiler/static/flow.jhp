@@ -1,0 +1,352 @@
+// One name stands for one snapshot, including all copies of that word.
+// Creating a name on demand gives unrelated unknowns distinct identities.
+// Branches retain facts only while the corresponding snapshot is live.
+struct RangeName {
+    op: i64
+    unsigned: bool
+    x: *RangeName
+    y: *RangeName
+    left: WordRange
+    right: WordRange
+}
+
+struct RangeCell {
+    span: WordRange
+    name: *RangeName
+    ceiling: *RangeName
+    strict: bool
+}
+
+struct RangeBlock {
+    entry: *RangeCell
+    candidate: *WordRange
+    sampled: bool
+    loop: bool
+    seen: bool
+}
+
+struct RangeFlow {
+    summary: *RangeSummary
+    initial: *RangeCell
+    compiler: *Compiler
+    mem: *Arena
+    slots: i64
+    blocks: *RangeBlock
+    exposed: *bool
+    addressed: bool
+    changed: bool
+    round: i64
+    thresholds: *RangeThreshold
+    results: *bool
+}
+
+// A fixed array length is a useful widening threshold, especially
+// when a loop fills the array and a second loop empties it.
+struct RangeThreshold {
+    length: i64
+    next: *RangeThreshold
+}
+
+fn range_threshold(g: *RangeFlow, n: i64) -> i64 {
+    var item = g.thresholds
+    var high = RANGE_MAX
+    while item != null {
+        if item.length >= n && item.length < high { high = item.length }
+        item = item.next
+    }
+    high
+}
+
+fn range_cell(span: WordRange) -> RangeCell {
+    var x = zeroed(RangeCell)
+    x.span = span
+    x
+}
+
+fn range_name(g: *RangeFlow, x: *RangeCell) -> *RangeName {
+    if x.name == null { x.name = alloc_one(RangeName, g.mem) }
+    x.name
+}
+
+// On each join the interval contains all incoming words. A saved
+// comparison or upper bound survives only if both edges agree on it.
+fn merge_ranges(g: *RangeFlow, target: *RangeBlock, frame: *RangeCell, widen: bool) -> bool {
+    if target.loop && g.round >= 2 {
+        if target.candidate == null { target.candidate = alloc_array(WordRange, g.mem, g.slots) }
+        range_sample(target.candidate, g.slots, frame, target.sampled)
+        target.sampled = true
+    }
+    if !target.seen {
+        if target.entry == null { target.entry = alloc_array(RangeCell, g.mem, g.slots) }
+        copy_array(RangeCell, target.entry, frame, g.slots)
+        target.seen = true
+        return true
+    }
+    var changed = false
+    var j = 0
+    while j < g.slots {
+        let a = target.entry + j
+        let b = frame + j
+        let grows = widen && g.round < 5 && b.span.high > a.span.high
+        if range_union(&a.span, b.span, widen) { changed = true }
+        if grows { a.span.high = range_threshold(g, b.span.high) }
+        // A loop variable initialized from the bound itself and then
+        // decreased remains at most the original bound.
+        if a.ceiling != null {
+            if a.ceiling == b.name {
+                if a.strict { a.strict = false; changed = true }
+            } else if a.ceiling != b.ceiling { a.ceiling = null; changed = true }
+            else if a.strict && !b.strict { a.strict = false; changed = true }
+        } else if a.name != null && a.name != b.name && a.name == b.ceiling {
+            a.ceiling = a.name
+            a.strict = false
+        }
+        if a.name != null && a.name != b.name { a.name = null; changed = true }
+        j += 1
+    }
+    changed
+}
+
+fn range_edge(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
+    // A short-circuit expression assigns a constant to the join word
+    // on one edge. Follow that known branch before merging either arm.
+    var label = i.target
+    while label.position > i.position && label.kind == OP_LABEL && label.next != null &&
+        !g.blocks[label.position].loop {
+        var test = label.next
+        // A further disjunction initializes its result to true and
+        // branches on the negation of the preceding result. Materialize
+        // the three pure instructions on the already decided path.
+        if test.kind == OP_IMM && test.x == 1 {
+            let zero = test.next
+            if zero == null || zero.kind != OP_IMM || zero.x != 0 { break }
+            let eq = zero.next
+            if eq == null || eq.kind != OP_EQ || eq.y != zero.dst || eq.x == zero.dst ||
+                eq.x == test.dst || !frame[eq.x].span.nonzero { break }
+            let jump = eq.next
+            if jump == null || jump.kind != OP_FALSE || jump.x != eq.dst ||
+                jump.target.position <= jump.position { break }
+            range_instruction(g, frame, test)
+            range_instruction(g, frame, zero)
+            range_instruction(g, frame, eq)
+            test = jump
+        }
+        if test.kind != OP_FALSE { break }
+        let value = frame[test.x].span
+        if value.nonzero && test.next != null { label = test.next }
+        else if value.low == 0 && value.high == 0 && test.target.position > test.position { label = test.target }
+        else { break }
+    }
+    let dest = g.blocks + label.position
+    let back = label.position <= i.position
+    if merge_ranges(g, dest, frame, back && g.round >= 2) && back { g.changed = true }
+}
+
+fn range_limit(x: *WordRange, op: i64, y: WordRange) -> bool {
+    if op == OP_EQ { return intersect_range(x, y) }
+    if op == OP_NE && y.low == y.high {
+        let n = y.low
+        if x.low == n && x.high == n { return false }
+        if n == 0 { x.nonzero = true }
+        if n == -1 { x.not_minus_one = true }
+        if x.low == n { x.low += 1 }
+        if x.high == n { x.high -= 1 }
+    }
+    if op == OP_LT && x.high >= y.high {
+        if y.high == RANGE_MIN { return false }
+        x.high = y.high - 1
+    }
+    if op == OP_LE && x.high > y.high { x.high = y.high }
+    if op == OP_GT && x.low <= y.low {
+        if y.low == RANGE_MAX { return false }
+        x.low = y.low + 1
+    }
+    if op == OP_GE && x.low < y.low { x.low = y.low }
+    range_normalize(x)
+}
+
+fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> bool {
+    let cond = frame + slot
+    if !range_limit(&cond.span, if truth { OP_NE } else { OP_EQ }, exact_range(0)) { return false }
+    let test = cond.name
+    if test == null || test.op < OP_EQ || test.op > OP_GE { return true }
+    let op = if truth { test.op } else { opposite_relation(test.op) }
+    let flipped = if op == OP_LT { OP_GT } else if op == OP_LE { OP_GE }
+        else if op == OP_GT { OP_LT } else if op == OP_GE { OP_LE } else { op }
+    // For an unsigned comparison to a nonnegative upper bound,
+    // the lesser operand necessarily lies in the signed positive half.
+    if test.unsigned {
+        if op == OP_LT || op == OP_LE {
+            if test.right.low < 0 { return true }
+        } else if test.left.low < 0 { return true }
+    }
+    var j = 0
+    while j < g.slots {
+        let z = frame + j
+        if z.name == test.x {
+            if test.unsigned && !range_limit(&z.span, OP_GE, exact_range(0)) { return false }
+            if !range_limit(&z.span, op, test.right) { return false }
+            if op == OP_LT || op == OP_LE { z.ceiling = test.y; z.strict = op == OP_LT }
+        }
+        if z.name == test.y {
+            if test.unsigned && !range_limit(&z.span, OP_GE, exact_range(0)) { return false }
+            if !range_limit(&z.span, flipped, test.left) { return false }
+            if flipped == OP_LT || flipped == OP_LE { z.ceiling = test.x; z.strict = flipped == OP_LT }
+        }
+        j += 1
+    }
+    true
+}
+
+fn range_binary(g: *RangeFlow, i: *Ins, x: *RangeCell, y: *RangeCell) -> RangeCell {
+    let k = i.kind
+    var out = range_cell(range_operation(i, x.span, y.span))
+    if k == OP_XOR && y.span.low == RANGE_MIN && y.span.high == RANGE_MIN {
+        let sign = range_name(g, &out)
+        sign.op = OP_XOR
+        sign.x = range_name(g, x)
+        sign.left = x.span
+    }
+    if k >= OP_EQ && k <= OP_GE {
+        let test = range_name(g, &out)
+        if (k == OP_EQ || k == OP_NE) && y.span.high == 0 && y.span.low == 0 &&
+            x.name != null && x.name.op >= OP_EQ && x.name.op <= OP_GE {
+            *test = *x.name
+            if k == OP_EQ { test.op = opposite_relation(test.op) }
+        } else {
+            test.op = k
+            test.x = range_name(g, x)
+            test.y = range_name(g, y)
+            test.left = x.span
+            test.right = y.span
+            if ordered_comparison(k) && test.x.op == OP_XOR && test.y.op == OP_XOR {
+                test.unsigned = true
+                test.left = test.x.left
+                test.right = test.y.left
+                test.x = test.x.x
+                test.y = test.y.x
+            }
+        }
+    }
+    if (k == OP_UMOD || k == OP_MOD) && y.span.low > 0 {
+        out.ceiling = range_name(g, y)
+        out.strict = true
+    }
+    // A successful mathematical increment preserves a strict upper
+    // bound as an inclusive one. A decrement strengthens it.
+    if k == OP_ADD && y.span.low == 1 && y.span.high == 1 && x.span.high < RANGE_MAX && x.strict {
+        out.ceiling = x.ceiling
+    }
+    if (k == OP_SHR || k == OP_USHR) && x.span.low >= 0 && y.span.low == y.span.high {
+        out.ceiling = x.ceiling
+        out.strict = x.strict
+    }
+    if k == OP_SUB && y.span.low >= 0 && x.span.low >= RANGE_MIN + y.span.high {
+        // The snapshot x - y cannot exceed x. If y was bounded by x
+        // on this path, subtraction also cannot produce a negative value.
+        if y.ceiling != null && y.ceiling == x.name {
+            range_limit(&out.span, if y.strict { OP_GT } else { OP_GE }, exact_range(0));
+            if y.strict && x.span.low > 0 && y.name != null {
+                let delta = range_name(g, &out)
+                delta.op = OP_SUB
+                delta.x = if x.ceiling != null { x.ceiling } else { x.name }
+                delta.y = y.name
+                delta.left = x.span
+            }
+        }
+        out.ceiling = if x.ceiling != null { x.ceiling } else { range_name(g, x) }
+        out.strict = y.span.low > 0 || (x.ceiling != null && x.strict)
+    }
+    // For 0 <= lo < hi, dividing hi - lo by at least two
+    // gives a nonnegative word strictly smaller than the difference.
+    // Adding the original lo cannot wrap and yields a valid midpoint.
+    if (k == OP_DIV || k == OP_UDIV) && y.span.low >= 2 &&
+        x.name != null && x.name.op == OP_SUB {
+        let part = range_name(g, &out)
+        part.op = OP_DIV
+        part.x = x.name
+    }
+    if k == OP_ADD && y.name != null && y.name.op == OP_DIV && x.name == y.name.x.y {
+        out.span = word_range(x.span.low, y.name.x.left.high - 1)
+        out.ceiling = y.name.x.x
+        out.strict = true
+    }
+    out
+}
+
+fn range_safe_index(i: *Ins, frame: *RangeCell) -> bool {
+    let index = frame + i.x
+    if index.span.low < 0 { return false }
+    if i.kind == OP_BOUNDS { return index.span.high < i.y }
+    let limit = frame + i.y
+    if index.span.high < limit.span.low { return true }
+    if i.kind == OP_END && (index.span.high == limit.span.low ||
+        (index.name != null && index.name == limit.name)) { return true }
+    index.ceiling != null && index.ceiling == limit.name && (i.kind == OP_END || index.strict)
+}
+
+// Calls and indirect writes can change any exposed word. Forget the
+// value, retaining only the immutable snapshots already copied elsewhere.
+fn range_clobber(g: *RangeFlow, frame: *RangeCell) {
+    if !g.addressed { return }
+    var j = 0
+    while j < g.slots {
+        if g.exposed[j] { frame[j] = range_cell(full_range()) }
+        j += 1
+    }
+}
+
+fn range_instruction(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
+    let k = i.kind
+    if bounds_check(i) {
+        g.results[i.position] = range_safe_index(i, frame)
+        return
+    }
+    if k == OP_IMM { frame[i.dst] = range_cell(exact_range(i.x)); return }
+    if k == OP_COPY {
+        var j = 0
+        while j < i.y {
+            range_name(g, frame + i.x + j)
+            frame[i.dst + j] = frame[i.x + j]
+            j += 1
+        }
+        return
+    }
+    if alu(k) || unsigned_op(k) {
+        if integer_division(i) {
+            g.results[i.position] = defined_division(k, frame[i.x].span, frame[i.y].span)
+        }
+        frame[i.dst] = range_binary(g, i, frame + i.x, frame + i.y)
+        return
+    }
+    var start = 0
+    let count = guard_writes(i, &start)
+    var j = 0
+    while j < count {
+        frame[start + j] = range_cell(full_range())
+        j += 1
+    }
+    if (k == OP_LOAD || k == OP_EXTRACT) && i.y > 0 && i.y < 8 {
+        frame[i.dst].span = word_range(0, (1 << (8 * i.y)) - 1)
+    }
+    if k == OP_STRING || k == OP_FUNCTION || (k == OP_ADDR && i.y > 0) {
+        frame[i.dst].span.nonzero = true
+    }
+    if k == OP_CALL { range_call_result(g, i, frame) }
+    if k == OP_CALL && guard_array_allocation(g.compiler, i) {
+        let size = i.func.result.base.size
+        if size <= 0 { return }
+        let n = frame + i.x + 1
+        let span = word_range(0, ARENA_ALLOC_LIMIT / size)
+        if !intersect_range(&n.span, span) { *n = range_cell(span) }
+        frame[i.dst].span.nonzero = true
+        if i.func.result.kind == TY_WRITABLE_SLICE {
+            range_name(g, n)
+            frame[i.dst + 1] = *n
+        }
+    }
+    if k == OP_STORE || k == OP_INVOKE || k == OP_ASM || k == OP_HOST ||
+        (k == OP_CALL && !preserves_memory(i.func)) {
+        range_clobber(g, frame)
+    }
+}

@@ -2,22 +2,11 @@
 // larger calls. A direct call can pass up to eight i64 words and return
 // one directly. Multiple results use a trailing i32 destination pointer.
 const WASM_VALUE_INPUTS = 8
+const WASM_SIGNATURES = (WASM_VALUE_INPUTS + 1) * 3
 
-// Direct command modules. The first page contains startup scratch space,
-// the arena free list and the beginning of literal data. The downward stack
-// ends at a page boundary. Arguments and heap storage grow above it.
-fn wasm_plan(c: *Compiler) -> *Wasm {
-    let w = alloc_one(Wasm, c.mem)
-    w.debug = c.debug
-    w.optimize = c.optimize
-    w.data = buffer(c.mem)
-    w.table = c.static_functions != null
-    if c.static_data != null { append(w.data, c.static_data.data, c.static_data.len) }
-    w.imports = alloc_array(i64, c.mem, WASI_LAST + 1)
-    if c.entry.result.kind != TY_NEVER { w.imports[WASI_EXIT] = 1 }
-    if c.entry.code.inputs > 0 { w.imports[WASI_SIZES] = 1 }
-    if c.entry.code.inputs > 1 { w.imports[WASI_ARGS] = 1 }
-    var end = WASM_DATA + w.data.len
+// Select the same call layout for preflight and final emission. The
+// private function indices are scratch values until imports are numbered.
+fn wasm_conventions(c: *Compiler, w: *Wasm) {
     var f = c.funcs
     while f != null {
         f.wasm_values = f.live && f != c.entry && !f.code.unstructured &&
@@ -32,6 +21,42 @@ fn wasm_plan(c: *Compiler) -> *Wasm {
     f = c.funcs
     while f != null {
         if f.live {
+            f.label.offset = w.count + w.functions
+            w.functions += 1
+            var i = f.code.first
+            while i != null {
+                if i.kind == OP_FUNCTION || (i.kind == OP_CALL && i.y != i.func.code.inputs) {
+                    i.func.wasm_values = false
+                }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    if c.static_safety && c.static_stack { w.stack = alloc_array(WasmStack, c.mem, w.count + w.functions) }
+}
+
+// The first 4096 bytes hold startup scratch and the arena free list.
+// With linked frames the downward stack comes next, followed by data.
+// Other layouts put the stack after data. In both cases top is the
+// first byte available to command arguments and the growing heap.
+fn wasm_plan(c: *Compiler) -> *Wasm {
+    let w = alloc_one(Wasm, c.mem)
+    w.debug = c.debug
+    w.optimize = c.optimize
+    w.data = buffer(c.mem)
+    w.table = c.static_functions != null
+    if c.static_data != null { append(w.data, c.static_data.data, c.static_data.len) }
+    w.imports = alloc_array(i64, c.mem, WASI_LAST + 1)
+    if c.entry.result.kind != TY_NEVER { w.imports[WASI_EXIT] = 1 }
+    if c.entry.code.inputs > 0 { w.imports[WASI_SIZES] = 1 }
+    if c.entry.code.inputs > 1 { w.imports[WASI_ARGS] = 1 }
+    w.linked = c.static_safety && !c.static_stack
+    w.data_start = wasm_data_start(c)
+    var end = w.data_start + w.data.len
+    var f = c.funcs
+    while f != null {
+        if f.live {
             var i = f.code.first
             while i != null {
                 if i.kind == OP_STRING && (i.label == null || !i.label.bound) {
@@ -39,9 +64,6 @@ fn wasm_plan(c: *Compiler) -> *Wasm {
                     if i.label != null { place_string(w.data, i) }
                 }
                 if i.kind == OP_FUNCTION || i.kind == OP_INVOKE { w.table = true }
-                if i.kind == OP_FUNCTION || (i.kind == OP_CALL && i.y != i.func.code.inputs) {
-                    i.func.wasm_values = false
-                }
                 if i.kind == OP_HOST {
                     let id = host_builtin(i.token.text)
                     if id <= WASI_LAST { w.imports[id] = 1 }
@@ -52,8 +74,11 @@ fn wasm_plan(c: *Compiler) -> *Wasm {
         f = f.next
     }
     if end > 0x40000000 { fatal("Wasm data section too large") }
-    w.low = align_up(end, 65536)
-    w.top = w.low + 8388608
+    w.top = align_up(end, 65536)
+    if !w.linked {
+        w.low = w.top
+        w.top += WASM_STACK_BYTES
+    }
     var id = 1
     while id <= WASI_LAST {
         if w.imports[id] != 0 {
@@ -64,14 +89,7 @@ fn wasm_plan(c: *Compiler) -> *Wasm {
         }
         id = id + 1
     }
-    f = c.funcs
-    while f != null {
-        if f.live {
-            f.label.offset = w.count + w.functions
-            w.functions = w.functions + 1
-        }
-        f = f.next
-    }
+    wasm_conventions(c, w)
     resolve_static_functions(c, w.data, 0, 1 - w.count)
     return w
 }
@@ -81,7 +99,7 @@ fn wasm_signatures(w: *Wasm, image: *Buffer, first: *Function) {
     let definitions = buffer(image.arena)
     let functions = buffer(image.arena)
     uleb(functions, w.functions + 1)
-    let signatures = alloc_slice(i64, image.arena, (WASM_VALUE_INPUTS + 1) * 3)
+    var signatures = zeroed([WASM_SIGNATURES]i64)
     signatures[0] = w.count + 1 // () -> () is also the startup signature
     var count = w.count + 2
     var f = first
@@ -90,10 +108,11 @@ fn wasm_signatures(w: *Wasm, image: *Buffer, first: *Function) {
             var index = w.count
             if f.wasm_values {
                 let inputs = f.code.inputs
+                if inputs < 0 || inputs > WASM_VALUE_INPUTS { fatal("invalid Wasm value-call arity") }
                 let result = words(f.result)
                 let pointer = (result > 1) as i64
                 let scalar = (result == 1) as i64
-                let key = inputs * 3 + pointer * 2 + scalar
+                let key = inputs * 3 + (if result > 1 { 2 } else { scalar })
                 if signatures[key] == 0 {
                     signatures[key] = count
                     count += 1
@@ -158,14 +177,15 @@ fn wasm_signatures(w: *Wasm, image: *Buffer, first: *Function) {
 fn wasm_memory(w: *Wasm, image: *Buffer) {
     let memory = buffer(image.arena)
     push(memory, 1)
-    push(memory, 0)
+    push(memory, if w.linked { 1 } else { 0 })
     uleb(memory, w.top / 65536)
+    if w.linked { uleb(memory, WASM_LINKED_PAGES) }
     wasm_section(image, 5, memory)
     let globals = buffer(image.arena)
     push(globals, 1)
     push(globals, 0x7f)
     push(globals, 1)
-    wasm_i32(globals, w.top)
+    wasm_i32(globals, if w.linked { WASM_STACK_BYTES } else { w.top })
     push(globals, 0x0b)
     wasm_section(image, 6, globals)
     let exports = buffer(image.arena)
@@ -246,9 +266,9 @@ fn wasm_start(w: *Wasm, code: *Buffer, entry: *Function) {
     }
 }
 
-fn wasm_segment(data: *Buffer, bytes: *Buffer, start: i64, end: i64) {
+fn wasm_segment(data: *Buffer, bytes: *Buffer, base: i64, start: i64, end: i64) {
     push(data, 0)
-    wasm_i32(data, WASM_DATA + start)
+    wasm_i32(data, base + start)
     push(data, 0x0b)
     uleb(data, end - start)
     append(data, bytes.data + start, end - start)
@@ -272,13 +292,13 @@ fn wasm_data(c: *Compiler, image: *Buffer, bytes: *Buffer) {
         while i < limit && bytes.data[i] == 0 { i += 1 }
         if i - gap < 32 { continue }
         if gap != start {
-            wasm_segment(data, bytes, start, gap)
+            wasm_segment(data, bytes, wasm_data_start(c), start, gap)
             count += 1
         }
         start = i
     }
     if start < bytes.len {
-        wasm_segment(data, bytes, start, bytes.len)
+        wasm_segment(data, bytes, wasm_data_start(c), start, bytes.len)
         count += 1
     }
     if count == 0 { return }
@@ -286,64 +306,10 @@ fn wasm_data(c: *Compiler, image: *Buffer, bytes: *Buffer) {
     wasm_section(image, 11, data)
 }
 
-// Indexed by the final Wasm function index. The iterative walk avoids
-// consuming the compiler's own call stack on a long chain of calls.
-struct WasmStack {
-    frame: i64
-    peak: i64
-    active: bool
-    done: bool
-    parent: *WasmStack
-    cursor: *Ins
-}
-
-// Each call returns its entire frame before the next one starts. Charge
-// only the largest callee peak, plus the caller's aligned frame. Use the
-// actual sizes from code generation and reject unknown peaks before the
-// module leaves the compiler.
-fn prove_wasm_stack(w: *Wasm, entry: *Function) {
-    var n = w.count
-    while n < w.count + w.functions && w.stack[n].frame == 0 { n += 1 }
-    if n == w.count + w.functions { return }
-    var node = w.stack + entry.label.offset
-    node.cursor = entry.code.first
-    node.active = true
-    while node != null {
-        let i = node.cursor
-        if i == null {
-            node.peak += node.frame
-            if node.peak > w.top - w.low {
-                fatal("--static-safety could not prove Wasm stack fits in 8 MiB")
-            }
-            node.done = true
-            node.active = false
-            node = node.parent
-            continue
-        }
-        if i.kind == OP_INVOKE {
-            fatal("--static-safety could not bound Wasm stack for indirect call")
-        }
-        if i.kind == OP_CALL {
-            let callee = w.stack + i.func.label.offset
-            if callee.active {
-                if callee != node || node.frame != 0 {
-                    fatal("--static-safety could not bound Wasm stack for recursive call")
-                }
-            } else if !callee.done {
-                callee.parent = node
-                callee.cursor = i.func.code.first
-                callee.active = true
-                node = callee
-                continue
-            } else if callee.peak > node.peak { node.peak = callee.peak }
-        }
-        node.cursor = i.next
-    }
-}
+include "stack.jhp"
 
 fn wasm_image(c: *Compiler) -> *Buffer {
     let w = wasm_plan(c)
-    if c.static_safety { w.stack = alloc_array(WasmStack, c.mem, w.count + w.functions) }
     let image = buffer(c.mem)
     le(image, 0x000000016d736100, 8)
     wasm_signatures(w, image, c.funcs)
@@ -355,6 +321,7 @@ fn wasm_image(c: *Compiler) -> *Buffer {
     while f != null {
         if f.live {
             w.loc = locations(work, f.code, c.optimize, true)
+            if w.stack != null { wasm_record_frame(c, w, work, f) }
             wasm_function(w, code, f.code)
         }
         f = f.next

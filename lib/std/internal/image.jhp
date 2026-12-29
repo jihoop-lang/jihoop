@@ -5,26 +5,39 @@ import "../arena.jhp" { Arena }
 import "../result.jhp" { Result, Ok, Err }
 import "../string.jhp" { to_c }
 
-fn field(data: []u8, offset: i64, width: i64) -> i64 {
+// Report a malformed external field at the read boundary. Subtract the
+// width first so even a hostile offset cannot wrap the end calculation.
+fn field(data: []u8, offset: i64, width: i64) -> Result(i64, str) {
+    if width < 1 || width > 8 || offset < 0 || offset > data.len - width {
+        return Err("invalid executable field extent")
+    }
     var value = 0
     for i in 0..width { value = value | (data[offset + i] as i64 << (8 * i)) }
-    value
+    Ok(value)
+}
+
+fn named(data: []u8, offset: i64, name: str) -> bool {
+    offset >= 0 && offset <= data.len - name.len && str(data[offset..offset + name.len]) == name
 }
 
 struct Headers { offset: i64, step: i64, count: i64 }
 
 fn elf_headers(data: []u8, target: i64) -> Result(Headers, str) {
     let machine = if target == X86_64 { 62 } else { 183 }
-    if data.len < 64 || field(data, 0, 7) != 0x010102464c457f || field(data, 18, 2) != machine {
+    if data.len < 64 || field(data, 0, 7)? != 0x010102464c457f || field(data, 18, 2)? != machine {
         return Err("unexpected ELF target or header")
     }
-    let offset = field(data, 32, 8)
-    let step = field(data, 54, 2)
-    let count = field(data, 56, 2)
+    let offset = field(data, 32, 8)?
+    let step = field(data, 54, 2)?
+    let count = field(data, 56, 2)?
     if step < 56 || offset < 64 || offset > data.len - count * step {
         return Err("invalid program header table")
     }
     Ok(Headers { offset, step, count })
+}
+
+fn elf_alignment(kind: i64, page: i64, alignment: i64, pos: i64, addr: i64) -> bool {
+    alignment > 0 && (kind != 1 || alignment == page) && pos % alignment == addr % alignment
 }
 
 fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str) {
@@ -35,33 +48,34 @@ fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str)
     let count = headers.count
     let page = if target == AARCH64 { 65536 } else { 4096 }
     if dynamic {
-        if field(data, 16, 2) != 2 || (count != 8 && count != 9) {
+        if field(data, 16, 2)? != 2 || (count != 8 && count != 9) {
             return Err("expected a dynamic Jihoop executable")
         }
-    } else if field(data, 16, 2) != 2 || (count != 3 && count != 5) {
+    } else if field(data, 16, 2)? != 2 || (count != 3 && count != 5) {
         return Err("expected a static Jihoop executable")
     }
-    // Static objects add a writable segment and separate read-only literals.
-    // Both layouts end with executable code and a non-executable stack.
-    let flags = [4, 6, 4, 5, 6]
-    // The ninth header is needed when globals have their own mapping.
-    let dynamic_kinds = [6, 3, 1, 1, 1, 2, 0x6474e552, 1, 0x6474e551]
-    let dynamic_flags = [4, 4, 6, 6, 4, 6, 4, 5, 6]
+    // The last five segment permissions match across static and dynamic
+    // images. Extra writable mappings precede those five in dynamic images.
     var last_page = -1
     for i in 0..count {
         let base = headers.offset + i * headers.step
-        let index = if count == 8 && i >= 3 { i + 1 } else { i }
-        let kind = if dynamic { dynamic_kinds[index] } else if i == count - 1 { 0x6474e551 } else { 1 }
-        let permissions = if dynamic { dynamic_flags[index] } else { flags[5 - count + i] }
-        if field(data, base, 4) != kind || field(data, base + 4, 4) != permissions {
+        let remaining = count - i
+        let kind = if remaining == 1 { 0x6474e551 }
+            else if !dynamic { 1 }
+            else if i == 0 { 6 } else if i == 1 { 3 }
+            else if remaining == 3 { 0x6474e552 } else if remaining == 4 { 2 } else { 1 }
+        let permissions = if remaining == 2 { 5 }
+            else if remaining == 1 || remaining == 4 || (dynamic && (i == 2 || remaining == 6)) { 6 }
+            else { 4 }
+        if field(data, base, 4)? != kind || field(data, base + 4, 4)? != permissions {
             return Err(format(mem, f"unexpected segment {i}"))
         }
-        let pos = field(data, base + 8, 8)
-        let addr = field(data, base + 16, 8)
-        let size = field(data, base + 32, 8)
-        let bytes = field(data, base + 40, 8)
-        let alignment = field(data, base + 48, 8)
-        if i == count - 2 && field(data, 24, 8) != addr {
+        let pos = field(data, base + 8, 8)?
+        let addr = field(data, base + 16, 8)?
+        let size = field(data, base + 32, 8)?
+        let bytes = field(data, base + 40, 8)?
+        let alignment = field(data, base + 48, 8)?
+        if i == count - 2 && field(data, 24, 8)? != addr {
             return Err("entry point outside start of code")
         }
         let loader = dynamic && (i == 2 || kind == 0x6474e552)
@@ -70,7 +84,7 @@ fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str)
         if pos < 0 || size < 0 || (size != bytes && !fill) || pos > data.len - size {
             return Err(format(mem, f"invalid file extent for segment {i}"))
         }
-        if alignment <= 0 || (kind == 1 && alignment != page) || pos % alignment != addr % alignment {
+        if !elf_alignment(kind, page, alignment, pos, addr) {
             return Err(format(mem, f"invalid alignment for segment {i}"))
         }
         if kind == 1 {
@@ -82,10 +96,10 @@ fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str)
             // RELRO protects exactly the first page of the loader mapping,
             // including any zero-filled tail beyond its bytes in the file.
             let load = headers.offset + 2 * headers.step
-            let file_size = field(data, load + 32, 8)
+            let file_size = field(data, load + 32, 8)?
             let protected_size = if file_size < page { file_size } else { page }
-            if pos != 0 || field(data, load + 8, 8) != 0 || addr != field(data, load + 16, 8) ||
-                field(data, load + 40, 8) < page || bytes != page || size != protected_size {
+            if pos != 0 || field(data, load + 8, 8)? != 0 || addr != field(data, load + 16, 8)? ||
+                field(data, load + 40, 8)? < page || bytes != page || size != protected_size {
                 return Err("invalid RELRO extent for the loader page")
             }
         }
@@ -97,44 +111,44 @@ fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str)
 // Earlier Jihoop executables also aligned sections on disk to 4 KiB.
 fn pe(data: []u8) -> Result(i64, str) {
     if data.len < 64 || str(data[..2]) != "MZ" { return Err("invalid PE header") }
-    let header = field(data, 60, 4)
+    let header = field(data, 60, 4)?
     let optional = header + 24
     let table = optional + 240
-    if header < 64 || table > data.len || field(data, header, 4) != 0x4550 ||
-        field(data, header + 4, 2) != 0x8664 || field(data, header + 20, 2) != 240 ||
-        (field(data, header + 22, 2) & 0x2002) != 2 || field(data, optional, 2) != 0x20b {
+    if header < 64 || table > data.len || field(data, header, 4)? != 0x4550 ||
+        field(data, header + 4, 2)? != 0x8664 || field(data, header + 20, 2)? != 240 ||
+        (field(data, header + 22, 2)? & 0x2002) != 2 || field(data, optional, 2)? != 0x20b {
         return Err("expected an x64 PE32+ executable")
     }
-    let count = field(data, header + 6, 2)
-    let page = field(data, optional + 32, 4)
-    let file = field(data, optional + 36, 4)
-    let limit = field(data, optional + 56, 4)
-    var end = field(data, optional + 60, 4)
-    if page != 4096 || (file != 512 && file != 4096) || end % file != 0 || limit % page != 0 {
+    let count = field(data, header + 6, 2)?
+    let page = field(data, optional + 32, 4)?
+    let file = field(data, optional + 36, 4)?
+    let limit = field(data, optional + 56, 4)?
+    var end = field(data, optional + 60, 4)?
+    if page != 4096 || (file != 512 && file != 4096) || (end & (file - 1)) != 0 || (limit & (page - 1)) != 0 {
         return Err("invalid PE alignment")
     }
     if count == 0 || table + count * 40 > end || end > data.len { return Err("invalid PE section table") }
     var mapped = end
-    let entry = field(data, optional + 16, 4)
+    let entry = field(data, optional + 16, 4)?
     var code = 0
     for i in 0..count {
         let section = table + i * 40
-        let size = field(data, section + 8, 4)
-        let address = field(data, section + 12, 4)
-        let padded = field(data, section + 16, 4)
-        let offset = field(data, section + 20, 4)
-        let flags = field(data, section + 36, 4)
-        let fill = flags == 0xc0000040 && str(data[section..section + 8]) == ".data\0\0\0"
+        let size = field(data, section + 8, 4)?
+        let address = field(data, section + 12, 4)?
+        let padded = field(data, section + 16, 4)?
+        let offset = field(data, section + 20, 4)?
+        let flags = field(data, section + 36, 4)?
+        let fill = flags == 0xc0000040 && named(data, section, ".data\0\0\0")
         let extent = if size > padded { size } else { padded }
-        if offset < end || offset % file != 0 || padded == 0 || padded % file != 0 || offset + padded > data.len ||
-            address < mapped || address % page != 0 || size == 0 || (size > padded && !fill) ||
+        if offset < end || (offset & (file - 1)) != 0 || padded == 0 || (padded & (file - 1)) != 0 || offset + padded > data.len ||
+            address < mapped || (address & (page - 1)) != 0 || size == 0 || (size > padded && !fill) ||
             address + extent > limit {
             return Err("invalid PE section extent")
         }
         end = offset + padded
         mapped = address + extent
         if (flags & 0x20000000) != 0 {
-            if code != 0 || str(data[section..section + 8]) != ".text\0\0\0" ||
+            if code != 0 || !named(data, section, ".text\0\0\0") ||
                 (flags & 0xc0000000) != 0x40000000 { return Err("invalid executable PE section") }
             if entry < address || entry >= address + size { return Err("PE entry outside code") }
             code = size
@@ -147,12 +161,12 @@ fn pe(data: []u8) -> Result(i64, str) {
 // The Mach-O __TEXT segment also contains constants. LC_MAIN must point
 // into its unique __text section, after all the load commands.
 fn macho(data: []u8) -> Result(i64, str) {
-    if data.len < 32 || field(data, 0, 4) != 0xfeedfacf ||
-        field(data, 4, 4) != 0x0100000c || field(data, 12, 4) != 2 {
+    if data.len < 32 || field(data, 0, 4)? != 0xfeedfacf ||
+        field(data, 4, 4)? != 0x0100000c || field(data, 12, 4)? != 2 {
         return Err("expected an arm64 Mach-O executable")
     }
-    let count = field(data, 16, 4)
-    let end = 32 + field(data, 20, 4)
+    let count = field(data, 16, 4)?
+    let end = 32 + field(data, 20, 4)?
     if end > data.len || count * 8 > end - 32 { return Err("invalid Mach-O command table") }
     var pos = 32
     var entry = -1
@@ -162,37 +176,37 @@ fn macho(data: []u8) -> Result(i64, str) {
     var file_end = 0
     for i in 0..count {
         if pos + 8 > end { return Err("missing Mach-O command") }
-        let command = field(data, pos, 4)
-        let length = field(data, pos + 4, 4)
+        let command = field(data, pos, 4)?
+        let length = field(data, pos + 4, 4)?
         if length < 8 || length % 8 != 0 || pos + length > end {
             return Err("invalid Mach-O command size")
         }
         if command == 0x19 {
-            if length < 72 || length != 72 + 80 * field(data, pos + 64, 4) {
+            if length < 72 || length != 72 + 80 * field(data, pos + 64, 4)? {
                 return Err("invalid Mach-O section table")
             }
-            let address = field(data, pos + 24, 8)
-            let memory = field(data, pos + 32, 8)
-            let offset = field(data, pos + 40, 8)
-            let extent = field(data, pos + 48, 8)
+            let address = field(data, pos + 24, 8)?
+            let memory = field(data, pos + 32, 8)?
+            let offset = field(data, pos + 40, 8)?
+            let extent = field(data, pos + 48, 8)?
             if offset < file_end || extent < 0 || offset > data.len - extent ||
                 address < mapped || memory < extent || address > 0x7fffffffffffffff - memory {
                 return Err("invalid Mach-O segment extent")
             }
             mapped = address + memory
             file_end = offset + extent
-            let flags = field(data, pos + 60, 4)
-            let sections = field(data, pos + 64, 4)
-            if str(data[pos + 8..pos + 15]) == "__DATA\0" {
+            let flags = field(data, pos + 60, 4)?
+            let sections = field(data, pos + 64, 4)?
+            if named(data, pos + 8, "__DATA\0") {
                 for j in 0..sections {
                     let section = pos + 72 + 80 * j
-                    let start = field(data, section + 32, 8)
-                    let bytes = field(data, section + 40, 8)
-                    let file = field(data, section + 48, 4)
+                    let start = field(data, section + 32, 8)?
+                    let bytes = field(data, section + 40, 8)?
+                    let file = field(data, section + 48, 4)?
                     if start < address || bytes < 0 || start > mapped - bytes {
                         return Err("invalid Mach-O data extent")
                     }
-                    if (field(data, section + 64, 4) & 255) == 1 {
+                    if (field(data, section + 64, 4)? & 255) == 1 {
                         if file != 0 || start < address + extent {
                             return Err("invalid Mach-O zero-fill section")
                         }
@@ -202,15 +216,15 @@ fn macho(data: []u8) -> Result(i64, str) {
                 }
             }
             if (flags & 4) != 0 {
-                if flags != 5 || str(data[pos + 8..pos + 15]) != "__TEXT\0" {
+                if flags != 5 || !named(data, pos + 8, "__TEXT\0") {
                     return Err("invalid executable Mach-O segment")
                 }
                 for j in 0..sections {
                     let section = pos + 72 + 80 * j
-                    if str(data[section..section + 7]) == "__text\0" {
+                    if named(data, section, "__text\0") {
                         if code != -1 { return Err("multiple Mach-O code sections") }
-                        code = field(data, section + 48, 4)
-                        size = field(data, section + 40, 8)
+                        code = field(data, section + 48, 4)?
+                        size = field(data, section + 40, 8)?
                         if size <= 0 || code < end || code < offset || code > offset + extent - size {
                             return Err("invalid Mach-O code extent")
                         }
@@ -219,7 +233,7 @@ fn macho(data: []u8) -> Result(i64, str) {
             }
         } else if command == 0x80000028 {
             if length != 24 || entry != -1 { return Err("invalid Mach-O entry command") }
-            entry = field(data, pos + 8, 8)
+            entry = field(data, pos + 8, 8)?
             if entry < 0 { return Err("Mach-O entry outside code") }
         }
         pos += length
@@ -252,9 +266,9 @@ pub fn image_code_size(mem: *Arena, data: []u8, name: str) -> Result(i64, str) {
     var code = 0
     for i in 0..headers.count {
         let base = headers.offset + i * headers.step
-        if field(data, base, 4) != 1 || (field(data, base + 4, 4) & 1) == 0 { continue }
-        let start = field(data, base + 8, 8)
-        let size = field(data, base + 32, 8)
+        if field(data, base, 4)? != 1 || (field(data, base + 4, 4)? & 1) == 0 { continue }
+        let start = field(data, base + 8, 8)?
+        let size = field(data, base + 32, 8)?
         if start < 0 || size <= 0 || start > data.len - size { return Err("invalid code segment") }
         if code != 0 { return Err("multiple executable load segments") }
         code = size

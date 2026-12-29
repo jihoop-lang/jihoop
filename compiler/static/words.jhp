@@ -1,0 +1,143 @@
+// A closed interval of signed machine words with the two exceptional
+// divisors tracked separately. Holes survive joins of disjoint paths.
+// These operations describe unoptimized Core, including wrapping arithmetic.
+const RANGE_MIN = -9223372036854775808
+const RANGE_MAX = 9223372036854775807
+
+struct WordRange {
+    low: i64
+    high: i64
+    nonzero: bool
+    not_minus_one: bool
+}
+
+fn word_range(low: i64, high: i64) -> WordRange {
+    WordRange { low, high, nonzero: low > 0 || high < 0, not_minus_one: low >= 0 || high < -1 }
+}
+
+fn full_range() -> WordRange = word_range(RANGE_MIN, RANGE_MAX)
+
+fn exact_range(n: i64) -> WordRange = word_range(n, n)
+
+fn range_normalize(x: *WordRange) -> bool {
+    if x.not_minus_one && x.low == -1 { x.low = 0 }
+    if x.nonzero && x.low == 0 { x.low = 1 }
+    if x.nonzero && x.high == 0 { x.high = -1 }
+    if x.not_minus_one && x.high == -1 { x.high = -2 }
+    if x.low > 0 || x.high < 0 { x.nonzero = true }
+    if x.low >= 0 || x.high < -1 { x.not_minus_one = true }
+    x.low <= x.high
+}
+
+fn intersect_range(x: *WordRange, y: WordRange) -> bool {
+    if y.low > x.low { x.low = y.low }
+    if y.high < x.high { x.high = y.high }
+    if y.nonzero { x.nonzero = true }
+    if y.not_minus_one { x.not_minus_one = true }
+    range_normalize(x)
+}
+
+fn range_union(x: *WordRange, y: WordRange, widen: bool) -> bool {
+    var changed = false
+    if y.low < x.low {
+        x.low = if widen { RANGE_MIN } else { y.low }
+        changed = true
+    }
+    if y.high > x.high {
+        x.high = if widen { RANGE_MAX } else { y.high }
+        changed = true
+    }
+    if x.nonzero && !y.nonzero { x.nonzero = false; changed = true }
+    if x.not_minus_one && !y.not_minus_one { x.not_minus_one = false; changed = true }
+    changed
+}
+
+fn defined_division(k: i64, x: WordRange, y: WordRange) -> bool {
+    y.nonzero && (k == OP_UDIV || k == OP_UMOD || x.low > RANGE_MIN || y.not_minus_one)
+}
+
+fn range_comparison(k: i64, x: WordRange, y: WordRange) -> WordRange {
+    if k == OP_GT || k == OP_GE {
+        return range_comparison(if k == OP_GT { OP_LT } else { OP_LE }, y, x)
+    }
+    if k == OP_LT {
+        if x.high < y.low { return exact_range(1) }
+        if x.low >= y.high { return exact_range(0) }
+    } else if k == OP_LE {
+        if x.high <= y.low { return exact_range(1) }
+        if x.low > y.high { return exact_range(0) }
+    } else {
+        var both = x
+        if !intersect_range(&both, y) { return exact_range((k == OP_NE) as i64) }
+        if x.low == x.high && y.low == y.high { return exact_range((k == OP_EQ) as i64) }
+    }
+    word_range(0, 1)
+}
+
+fn range_interval(x: WordRange) -> intervals.Interval {
+    intervals.Interval { has_low: true, has_high: true, low: x.low, high: x.high }
+}
+
+fn range_sum(k: i64, x: WordRange, y: WordRange) -> WordRange {
+    if k == OP_ADD {
+        let low = x.low + y.low
+        let high = x.high + y.high
+        if (y.low >= 0 || low <= x.low) && (y.high <= 0 || high >= x.high) {
+            return word_range(low, high)
+        }
+    } else {
+        let low = x.low - y.high
+        let high = x.high - y.low
+        if (y.high <= 0 || low <= x.low) && (y.low >= 0 || high >= x.high) {
+            return word_range(low, high)
+        }
+    }
+    full_range()
+}
+
+fn range_operation(i: *Ins, x: WordRange, y: WordRange) -> WordRange {
+    let k = i.kind
+    if integer_division(i) && !defined_division(k, x, y) { return full_range() }
+    if x.low == x.high && y.low == y.high {
+        if unsigned_op(k) { return exact_range(eval_unsigned(i, x.low, y.low)) }
+        return exact_range(eval_binary(i, x.low, y.low))
+    }
+    if k >= OP_EQ && k <= OP_GE { return range_comparison(k, x, y) }
+    if k == OP_ADD || k == OP_SUB { return range_sum(k, x, y) }
+    if k == OP_MUL {
+        let z = intervals.product_range(range_interval(x), range_interval(y), false)
+        if z.has_low && z.has_high { return word_range(z.low, z.high) }
+    }
+    if k == OP_DIV || (k == OP_UDIV && x.low >= 0 && y.low > 0) {
+        let q = intervals.quotient_range(range_interval(x), range_interval(y))
+        return word_range(q.low, q.high)
+    }
+    if (k == OP_MOD || k == OP_UMOD) && y.low > 0 {
+        let lower = if k == OP_MOD && x.low < 0 { 1 - y.high } else { 0 }
+        return word_range(lower, y.high - 1)
+    }
+    if k == OP_AND {
+        if x.low >= 0 && (y.low < 0 || x.high < y.high) { return word_range(0, x.high) }
+        if y.low >= 0 { return word_range(0, y.high) }
+    }
+    if k == OP_OR {
+        var z = full_range()
+        if x.low >= 0 && y.low >= 0 {
+            z = word_range(if x.low > y.low { x.low } else { y.low }, RANGE_MAX)
+        }
+        z.nonzero = x.nonzero || y.nonzero
+        return z
+    }
+    if k == OP_XOR && y.low == RANGE_MIN && y.high == RANGE_MIN && (x.low >= 0 || x.high < 0) {
+        return word_range(x.low ^ RANGE_MIN, x.high ^ RANGE_MIN)
+    }
+    if y.low == y.high {
+        let shift = y.low & 63
+        if k == OP_SHR { return word_range(x.low >> shift, x.high >> shift) }
+        if k == OP_USHR && shift != 0 { return word_range(0, RANGE_MAX >> (shift - 1)) }
+        if k == OP_SHL && x.low >= 0 && x.high <= RANGE_MAX >> shift {
+            return word_range(x.low << shift, x.high << shift)
+        }
+    }
+    full_range()
+}

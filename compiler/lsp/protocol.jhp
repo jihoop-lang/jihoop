@@ -2,6 +2,7 @@ import "../../lib/libjihoop/platform.jhp" { os_read }
 import "../../lib/std/arena.jhp" *
 import "../../lib/std/bytes.jhp" *
 import "../../lib/std/utf8.jhp" as utf8
+import "../../lib/std/sort/generic.jhp" as sort
 import "../../lib/std/io.jhp" { write_all }
 pub import "../../lib/std/path.jhp" { file_uri, file_path }
 import "../../lib/std/internal/json.jhp" as json
@@ -22,6 +23,18 @@ fn fill(r: *Reader) -> bool {
     while r.count == -4 { r.count = os_read(0, &r.data[0], 16384) }
     if r.count < 0 { r.failed = true }
     r.count > 0
+}
+
+// Validate one read as a unit. A request can end in the middle of this
+// chunk, leaving the following frame ready for the next receive.
+fn pending_bytes(r: *Reader) -> [var]u8 {
+    if !fill(r) { return zeroed([var]u8) }
+    let count = r.count
+    if count <= 0 || count > r.data.len { r.failed = true; return zeroed([var]u8) }
+    let chunk = r.data[..count]
+    let pos = r.pos
+    if pos < 0 || pos >= chunk.len { r.failed = true; return zeroed([var]u8) }
+    chunk[pos..]
 }
 
 fn key(s: *u8, n: i64, name: *u8) -> bool {
@@ -76,26 +89,33 @@ fn headers(data: *u8, n: i64) -> i64 {
 pub fn receive(a: *Arena, r: *Reader) -> *Buffer {
     var header = zeroed([4096]u8)
     var n = 0
-    while true {
-        if n == 4096 { r.failed = true; return null }
-        if !fill(r) {
+    var complete = false
+    while !complete {
+        if n >= header.len { r.failed = true; return null }
+        let chunk = pending_bytes(r)
+        if chunk.len == 0 {
             if n != 0 { r.failed = true }
             return null
         }
-        header[n] = r.data[r.pos]
-        r.pos += 1
-        n += 1
-        if n >= 4 && equal_bytes(&header[n - 4], "\r\n\r\n", 4) { break }
+        var i = 0
+        while i < chunk.len && n < header.len {
+            header[n] = chunk[i]
+            i += 1
+            n += 1
+            if n >= 4 && equal_bytes(&header[n - 4], "\r\n\r\n", 4) { complete = true; break }
+        }
+        r.pos += i
     }
     let size = headers(&header[0], n)
     if size < 0 { r.failed = true; return null }
     let b = buffer(a)
     reserve(b, size + 1)
     while b.len < size {
-        if !fill(r) { r.failed = true; return null }
-        var take = r.count - r.pos
+        let chunk = pending_bytes(r)
+        if chunk.len == 0 { r.failed = true; return null }
+        var take = chunk.len
         if take > size - b.len { take = size - b.len }
-        append(b, &r.data[r.pos], take)
+        append(b, chunk.data, take)
         r.pos += take
     }
     b
@@ -142,6 +162,13 @@ pub struct Text {
     data: *u8, size: i64, lines: []i64
 }
 
+fn next_line(data: *u8, start: i64, n: i64) -> i64 {
+    var i = start
+    while i < n && data[i] != 10 && data[i] != 13 { i += 1 }
+    if i < n && data[i] == 13 && i + 1 < n && data[i + 1] == 10 { i += 1 }
+    if i < n { i + 1 } else { n }
+}
+
 pub fn source(a: *Arena, data: *u8, n: i64) -> Text {
     var t = zeroed(Text)
     t.data = data
@@ -155,29 +182,35 @@ pub fn source(a: *Arena, data: *u8, n: i64) -> Text {
     let lines = alloc_slice(i64, a, count)
     var line = 1
     i = 0
-    while i < n {
-        if data[i] == 13 && i + 1 < n && data[i + 1] == 10 { i += 1 }
-        if data[i] == 10 || data[i] == 13 { lines[line] = i + 1; line += 1 }
-        i += 1
+    while line < lines.len {
+        i = next_line(data, i, n)
+        lines[line] = i
+        line += 1
     }
     t.lines = lines
     t
 }
 
+fn earlier_offset(a: i64, b: i64) -> bool { a < b }
+
 pub fn line_at(t: *Text, offset: i64) -> i64 {
-    var lo = 0
-    var hi = t.lines.len
-    while hi - lo > 1 {
-        let middle = (lo + hi) / 2
-        if t.lines[middle] > offset { hi = middle } else { lo = middle }
-    }
-    lo
+    if offset <= 0 || t.lines.len == 0 { return 0 }
+    if offset >= t.size { return t.lines.len - 1 }
+    sort.lower_bound(t.lines, offset + 1, earlier_offset) - 1
+}
+
+// Past-the-end positions denote the end of the document.
+pub fn line_start(t: *Text, line: i64) -> i64 {
+    let lines = t.lines
+    if line <= 0 { return 0 }
+    if line >= lines.len { return t.size }
+    lines[line]
 }
 
 pub fn line_end(t: *Text, line: i64) -> i64 {
-    if line + 1 >= t.lines.len { return t.size }
-    var end = t.lines[line + 1] - 1
-    if end > t.lines[line] && t.data[end - 1] == 13 { end -= 1 }
+    if line < 0 || line >= t.lines.len - 1 { return t.size }
+    var end = line_start(t, line + 1) - 1
+    if end > line_start(t, line) && t.data[end - 1] == 13 { end -= 1 }
     end
 }
 
@@ -202,7 +235,8 @@ pub fn next_offset(t: *Text, line: i64, ch: i64, encoding: Encoding, cursor: *Po
     let end = line_end(t, line)
     var i = cursor.offset
     var n = cursor.column
-    if i < t.lines[line] || i > end || n > ch { i = t.lines[line]; n = 0 }
+    let start = line_start(t, line)
+    if i < start || i > end || n > ch { i = start; n = 0 }
     while i < end && n < ch {
         let cp = utf8.decode(t.data + i, end - i)
         n += units(cp, encoding)
@@ -229,7 +263,8 @@ pub fn next_column(t: *Text, line: i64, at: i64, encoding: Encoding, cursor: *Po
     let end = line_end(t, line)
     var i = cursor.offset
     var n = cursor.column
-    if i < t.lines[line] || i > at { i = t.lines[line]; n = 0 }
+    let start = line_start(t, line)
+    if i < start || i > at { i = start; n = 0 }
     while i < at && i < end {
         let cp = utf8.decode(t.data + i, end - i)
         if i + cp.width > at { break }

@@ -10,12 +10,16 @@ struct SavedSlot {
     next: *SavedSlot
 }
 
+// Bucket heads are consumed before the same word is used for the
+// liveness event and eventually the mask in force at this position.
+struct XPosition { calls: i64, mask: i64 }
+
 struct XCode {
     debug: *DebugInfo
     refs: *x_vec.Vec(XReference)
     moves: *Move
     move_count: i64
-    live: [var]i64
+    live: [var]XPosition
     promoted: *i64
     restore_at: *Ins
     spills: *SavedSlot
@@ -48,21 +52,24 @@ fn clobbers(i: *Ins) -> bool {
     return (i.kind == OP_LOAD || i.kind == OP_STORE) && !scalar_width(i.y)
 }
 
-fn select_register(ends: []i64, begin: i64, across: bool, preferred: i64) -> i64 {
-    if allocatable(preferred) && ends[preferred] < begin && (!across || preserved(preferred)) {
-        return preferred
+struct XBank { regs: [16]PhysicalRegister }
+
+fn select_register(bank: *XBank, begin: i64, across: bool, preferred: i64) -> i64 {
+    if preferred == RBX && bank.regs[RBX].end < begin { return RBX }
+    if preferred >= RSI && preferred <= R15 {
+        if bank.regs[preferred].end < begin && (!across || preserved(preferred)) { return preferred }
     }
     if !across {
         var r = R11
         while r >= RSI {
-            if ends[r] < begin { return r }
+            if bank.regs[r].end < begin { return r }
             r = r - 1
         }
     }
-    if ends[RBX] < begin { return RBX }
+    if bank.regs[RBX].end < begin { return RBX }
     var r = R12
     while r <= R15 {
-        if ends[r] < begin { return r }
+        if bank.regs[r].end < begin { return r }
         r = r + 1
     }
     return 0
@@ -71,13 +78,13 @@ fn select_register(ends: []i64, begin: i64, across: bool, preferred: i64) -> i64
 // Allocate in first-touch order. If pressure is high, evict a value that
 // stays live longer than the incoming interval. Spills are decided before
 // emission, so an evicted slot consistently uses its frame location.
-fn victim(s: *Slot, owners: []i64, slot: *Slot, across: bool) -> i64 {
+fn victim(bank: *XBank, slot: *Slot, across: bool) -> i64 {
     var reg = 0
     var best = slot.end
     var r = RBX
     while r <= R15 {
         if allocatable(r) && (!across || preserved(r)) {
-            let old = s + owners[r]
+            let old = bank.regs[r].owner
             if old.end > best {
                 best = old.end
                 reg = r
@@ -99,12 +106,12 @@ fn register_candidate(slot: *Slot) -> bool {
 
 // Keep the argument snapshot and its final input in the same register
 // when both die at the copy or call. The allocator still checks overlaps.
-fn x_hint(s: *Slot, hints: [var]i64, i: *Ins, pos: i64, reg: i64) {
+fn x_hint(s: *Slot, i: *Ins, pos: i64, reg: i64) {
     if s[pos].end != i.position { return }
-    hints[pos] = reg
+    s[pos].scratch = reg
     let d = single_def(s + pos)
     if d != null && d.kind == OP_COPY && d.y == 1 && s[d.x].end == d.position {
-        hints[d.x] = reg
+        s[d.x].scratch = reg
     }
 }
 
@@ -144,23 +151,25 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     }
     let s = allocation_facts(a, body, x.optimize, false)
     x.s = s
-    let hints = alloc_slice(i64, a, body.slots)
-    let ends = alloc_slice(i64, a, 16)
-    let owners = alloc_slice(i64, a, 16)
+    let bank = alloc_one(XBank, a)
     let positions = body.last.position + 3
-    let calls = alloc_slice(i64, a, positions)
-    let starts = alloc_slice(i64, a, positions)
-    let next_slot = alloc_slice(i64, a, body.slots)
+    let points = alloc_slice(XPosition, a, positions)
     var i = body.first
     var count = 0
     var returns = 0
     var calls_function = false
-    while i != null {
+    // Read events precede the call's clobber, write events follow it.
+    var position = 1
+    while position < points.len {
+        points[position].calls = count
+        let read = position
+        position += 1
+        if i == null || read != i.position { continue }
         if i.kind == OP_CALL {
             calls_function = true
             var arg = 0
             while arg < i.y && arg < 6 {
-                x_hint(s, hints, i, i.x + arg, argument_register(arg))
+                x_hint(s, i, i.x + arg, argument_register(arg))
                 arg += 1
             }
         } else if i.kind == OP_INVOKE {
@@ -171,56 +180,62 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
         } else if i.kind == OP_ASM {
             var arg = 0
             while arg < i.y {
-                x_hint(s, hints, i, i.x + arg, i.assembly.inputs[arg])
+                x_hint(s, i, i.x + arg, i.assembly.inputs[arg])
                 arg += 1
             }
         }
-        // Operands are read before the call clobbers the caller's registers.
-        calls[i.position] = count
-        if clobbers(i) { count = count + 1 }
-        calls[i.position + 1] = count
+        if clobbers(i) { count += 1 }
         i = i.next
     }
+    if i != null { fatal("inconsistent x86 instruction positions") }
     var n = body.slots
     while n > 0 {
         n = n - 1
         let slot = s + n
         if x_accumulator(s, slot) { slot.frame = X_ACCUMULATOR }
         else if needs_location(slot, n, body.inputs) && register_candidate(slot) {
-            next_slot[n] = starts[slot.begin]
-            starts[slot.begin] = n + 1
+            let start = slot.begin
+            if start < 1 || start >= points.len { fatal("invalid register interval") }
+            slot.next_interval = points[start].mask
+            points[start].mask = n + 1
         }
     }
     var begin = 1
-    while begin <= body.last.position + 1 {
-        var node = starts[begin]
-        starts[begin] = 0
+    while begin < points.len {
+        let base = points[begin].calls
+        var node = points[begin].mask
+        points[begin].mask = 0
         while node != 0 {
             n = node - 1
             let slot = s + n
-            var preferred = hints[n]
+            var preferred = slot.scratch
             if n < body.inputs && n < 6 { preferred = argument_register(n) }
             else if !allocatable(preferred) && slot.definition != null && slot.definition.kind == OP_COPY {
                 preferred = s[slot.definition.x].reg
             }
-            let spans = calls[slot.end] - calls[begin]
-            var reg = select_register(ends, begin, spans != 0, preferred)
-            if reg == 0 && spans == 1 { reg = select_register(ends, begin, false, preferred) }
+            let end = slot.end
+            if end < 0 || end >= points.len { fatal("invalid x86 live interval") }
+            let spans = points[end].calls - base
+            slot.scratch = spans
+            var reg = select_register(bank, begin, spans != 0, preferred)
+            if reg == 0 && spans == 1 { reg = select_register(bank, begin, false, preferred) }
             if reg == 0 && !known(slot) {
-                reg = victim(s, owners, slot, spans > 1)
-                if reg != 0 { s[owners[reg]].reg = 0 }
+                reg = victim(bank, slot, spans > 1)
             }
             if reg != 0 {
+                if reg < RBX || reg > R15 { fatal("invalid x86 register allocation") }
+                let chosen = &bank.regs[reg]
+                if chosen.end >= begin { chosen.owner.reg = 0 }
                 slot.reg = reg
-                owners[reg] = n
-                ends[reg] = slot.end
+                chosen.owner = slot
+                chosen.end = slot.end
             }
-            node = next_slot[n]
+            node = slot.next_interval
         }
         begin = begin + 1
     }
     // Reuse the now-empty bucket heads for register liveness events.
-    x.live = starts
+    x.live = points
     x.promoted = alloc_array(i64, a, 16)
     // Assign consecutive frame positions to the words that actually
     // need storage. Scanning in slot order keeps each aggregate intact.
@@ -234,13 +249,17 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
             let reg = slot.reg
             var store = reg == 0
             if reg != 0 {
-                x.live[slot.begin] = x.live[slot.begin] ^ (1 << reg)
-                x.live[slot.end + 1] = x.live[slot.end + 1] ^ (1 << reg)
+                let start = slot.begin
+                let stop = slot.end + 1
+                if start < 1 || start >= points.len { fatal("invalid register entry") }
+                if stop < 1 || stop >= points.len { fatal("invalid register exit") }
+                points[start].mask = points[start].mask ^ (1 << reg)
+                points[stop].mask = points[stop].mask ^ (1 << reg)
             }
             if preserved(reg) {
                 if (x.saved & (1 << reg)) == 0 { saved += 1 }
                 x.saved = x.saved | (1 << reg)
-            } else if reg != 0 && calls[slot.end] != calls[slot.begin] {
+            } else if reg != 0 && slot.scratch != 0 {
                 let spill = alloc_one(SavedSlot, a)
                 spill.pos = n
                 spill.next = x.spills
@@ -267,8 +286,10 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     x.pad_saves = memory == 0 && (saved & 1) != 0
     x.base = -align_up((memory + saved) * 8, 16)
     var pos = 1
-    while pos <= body.last.position + 1 {
-        x.live[pos] = x.live[pos] ^ x.live[pos - 1]
+    var live = 0
+    while pos < points.len {
+        live = live ^ points[pos].mask
+        points[pos].mask = live
         pos += 1
     }
 }
@@ -371,6 +392,13 @@ fn save_live(x: *XCode, i: *Ins, restore: bool) {
     }
 }
 
+// Without a liveness map (unstructured control flow), conservatively
+// reserve every register before borrowing scratch storage.
+fn live_registers(points: []XPosition, pos: i64) -> i64 {
+    if pos < 0 || pos >= points.len { return -1 }
+    points[pos].mask
+}
+
 // A long interval spanning calls elsewhere in the function can spill
 // even when a loop has free registers. Borrow only registers that are
 // free for the whole interval, including instructions that define a
@@ -406,7 +434,7 @@ fn promote_loop(x: *XCode, l: *Counted) {
     var free = 0xfc0 | x.saved
     var p = head.position
     while p < head.target.position && free != 0 {
-        free = free & (-1 ^ x.live[p])
+        free = free & (-1 ^ live_registers(x.live, p))
         p += 1
     }
     i = head.next

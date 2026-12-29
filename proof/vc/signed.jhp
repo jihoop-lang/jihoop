@@ -5,10 +5,14 @@ fn signed_slots(f: *Function, x: *Expr) {
     if x == null { return }
     if x.op == GET || x.op == AT || x.op == SEARCH {
         let n = if x.op == GET { 1 } else { x.count }
-        var i = x.n
-        while i < x.n + n && i < 2 * f.inputs {
-            if f.buffers[i % f.inputs] != null { fatal("VC snapshot used as a signed word") }
-            i += 1
+        let count = input_count(f)
+        let end = x.n + n
+        // A buffer occupies the same position in the live and old frames.
+        for i in 0..count {
+            if f.buffers[i] == null { continue }
+            if (x.n <= i && i < end) || (x.n <= count + i && count + i < end) {
+                fatal("VC snapshot used as a signed word")
+            }
         }
     }
     signed_slots(f, x.left)
@@ -71,7 +75,11 @@ fn signed_binary(op: i64, a: i64, b: i64) -> i64 {
         return a * b
     }
     if op == DIV || op == REMAINDER {
-        if b == 0 || (a == min && b == -1) { fatal("invalid signed division") }
+        if b == 0 { fatal("invalid signed division") }
+        if b == -1 {
+            if a == min { fatal("invalid signed division") }
+            return if op == DIV { -a } else { 0 }
+        }
         if op == DIV { return a / b }
         return a % b
     }
@@ -104,6 +112,15 @@ fn same_counts(original: *i64, result: *i64, n: i64) -> bool {
     true
 }
 
+// Decode the entire operand before handing a copy or call to another
+// routine. A zero-width operand may begin immediately after the frame.
+fn signed_span(frame: [var]i64, start: i64, count: i64) -> [var]i64 {
+    if start < 0 || start > frame.len { fatal("invalid signed frame offset") }
+    let rest = frame[start..]
+    if count < 0 || count > rest.len { fatal("invalid signed frame width") }
+    rest[..count]
+}
+
 // Consume the same frame, instruction and copy budget as a compiler
 // specialization. On exhaustion even a partially executed call stays
 // neutral. No pointer or source-program address enters this evaluator.
@@ -116,7 +133,8 @@ fn eval_signed(e: *SignedEvaluation, f: *Function, args: *i64, out: *i64, depth:
     e.work += f.slots
     if e.work > 32768 { return false }
     let frame = alloc_slice(i64, e.mem, f.slots)
-    copy_array(i64, frame.data, args, f.inputs)
+    let inputs = signed_span(frame, 0, f.inputs)
+    copy_array(i64, inputs.data, args, inputs.len)
     var pc = 0
     while pc < f.length {
         e.work += 1
@@ -125,34 +143,35 @@ fn eval_signed(e: *SignedEvaluation, f: *Function, args: *i64, out: *i64, depth:
         pc += 1
         let op = i.op
         if op == LABEL || op == LOOP { continue }
-        if op == LIT { frame[i.dst] = i.x }
-        else if op == COPY {
+        let dst = i.dst
+        let x = i.x
+        let y = i.y
+        if op == COPY {
             e.work += i.writes
             if e.work > 32768 { return false }
-            var j = 0
-            while j < i.writes { frame[i.dst + j] = frame[i.x + j]; j += 1 }
-        } else if op == JUMP || op == UNLESS {
-            if op == JUMP || frame[i.x] == 0 { pc = i.target }
+            let src = signed_span(frame, x, i.writes)
+            let dest = signed_span(frame, dst, i.writes)
+            copy_array(i64, dest.data, src.data, src.len)
+        } else if op == JUMP {
+            pc = i.target
+        } else if op == UNLESS || op == BOUNDS {
+            if x < 0 || x >= frame.len { fatal("invalid signed test operand") }
+            let test = frame[x]
+            if op == UNLESS {
+                if test == 0 { pc = i.target }
+            } else if test < 0 || test >= y { fatal("signed array index out of bounds") }
         } else if op == CALL {
             let target = e.program.functions + i.target
-            if !eval_signed(e, target, frame[i.x..].data, frame[i.dst..].data, depth + 1) { return false }
-        } else if op == BOUNDS {
-            if frame[i.x] < 0 || frame[i.x] >= i.y { fatal("signed array index out of bounds") }
-        } else if op == EXTRACT || op == INSERT {
-            e.work += 1
-            if e.work > 32768 { return false }
-            let delta = frame[i.y]
-            if delta < 0 || delta >= f.slots * 8 || delta % 8 != 0 { fatal("invalid signed array offset") }
-            let pos = (i.x + delta) / 8
-            if pos < i.start || pos >= i.start + i.span { fatal("signed array index out of bounds") }
-            if op == INSERT { frame[pos] = frame[i.dst] }
-            else {
-                if pos == i.dst { fatal("overlapping signed array extraction") }
-                frame[i.dst] = frame[pos]
-            }
+            let params = signed_span(frame, x, target.inputs)
+            let dest = signed_span(frame, dst, target.outputs)
+            if !eval_signed(e, target, params.data, dest.data, depth + 1) { return false }
         } else if op == RETURN {
-            let result = frame[i.x..].data
-            if f.boolean && frame[i.x] != 0 && frame[i.x] != 1 { fatal("invalid signed Boolean result") }
+            let values = signed_span(frame, x, f.outputs)
+            if f.boolean {
+                if values.len != 1 { fatal("invalid signed Boolean width") }
+                if values[0] != 0 && values[0] != 1 { fatal("invalid signed Boolean result") }
+            }
+            let result = values.data
             if !e.holds(e.context, f.post, args, f.inputs, result, f.outputs) {
                 fatal("signed result failed its contract")
             }
@@ -167,7 +186,29 @@ fn eval_signed(e: *SignedEvaluation, f: *Function, args: *i64, out: *i64, depth:
             // Retain their original values until all checks are complete.
             copy_array(i64, out, result, f.outputs)
             return true
-        } else { frame[i.dst] = signed_binary(op, frame[i.x], frame[i.y]) }
+        } else {
+            if dst < 0 || dst >= frame.len { fatal("invalid signed destination") }
+            if op == LIT { frame[dst] = x; continue }
+            if y < 0 || y >= frame.len { fatal("invalid signed right operand") }
+            if op == EXTRACT || op == INSERT {
+                e.work += 1
+                if e.work > 32768 { return false }
+                let delta = frame[y]
+                if delta < 0 || delta >= f.slots * 8 || delta % 8 != 0 { fatal("invalid signed array offset") }
+                let array = signed_span(frame, i.start, i.span)
+                let slot = (x + delta) / 8
+                let pos = slot - i.start
+                if pos < 0 || pos >= array.len { fatal("signed array index out of bounds") }
+                if op == INSERT { array[pos] = frame[dst] }
+                else {
+                    if slot == dst { fatal("overlapping signed array extraction") }
+                    frame[dst] = array[pos]
+                }
+            } else {
+                if x < 0 || x >= frame.len { fatal("invalid signed left operand") }
+                frame[dst] = signed_binary(op, frame[x], frame[y])
+            }
+        }
     }
     fatal("signed execution fell off the program")
     false

@@ -9,6 +9,12 @@ struct Candidate {
     count: i64
 }
 
+fn candidate_equations(m: *Candidate) -> i64 {
+    let n = m.count
+    if n < 0 || n > CONGRUENCE_ROWS { fatal("invalid candidate equation count") }
+    n
+}
+
 // Return the signed high limb of the exact sum in base 2^32. For
 // division, also return the low digit. Each product adds at most 2^57+2^26
 // to the high limb. 32 such terms and LIN_HIGH still fit signed i64.
@@ -30,10 +36,11 @@ fn candidate_high(m: *Candidate, row: *Linear, count: i64, low: *i64) -> i64 {
 }
 
 fn valid_candidate(v: *Prover, m: *Candidate) -> bool {
+    let variables = linear_columns(v)
     var f = m.facts
     while f != null {
         m.remaining -= 1
-        if m.remaining <= 0 || candidate_high(m, f.form, v.variables, null) < 0 { return false }
+        if m.remaining <= 0 || candidate_high(m, f.form, variables, null) < 0 { return false }
         f = f.next
     }
     true
@@ -71,10 +78,12 @@ fn endpoint(m: *Candidate, rows: *Elimination, col: i64, lower: bool) -> i64 {
 // so a candidate for x must satisfy a*x = -C modulo g. Pick the
 // largest available stride and leave all other checks to the leaf.
 fn lift_residue(v: *Prover, m: *Candidate, col: i64, lo: i64, hi: i64) -> bool {
+    let variables = linear_columns(v)
+    let count = candidate_equations(m)
     var step = 1
     var residue = 0
     var k = 0
-    while k < m.count {
+    while k < count {
         m.remaining -= 1
         if m.remaining <= 0 { return false }
         let row = m.equations[k]
@@ -83,13 +92,13 @@ fn lift_residue(v: *Prover, m: *Candidate, col: i64, lo: i64, hi: i64) -> bool {
         if a == 0 { continue }
         var g = 0
         var i = col + 1
-        while i < v.variables {
+        while i < variables {
             let b = row.coeff[i]
             g = linear_gcd(g, if b < 0 { -b } else { b })
             i += 1
         }
         if g <= 1 { continue }
-        let d = linear_gcd(g, if a < 0 { -a } else { a })
+        let d = linear_divisor(g, if a < 0 { -a } else { a })
         // Reduce the prefix before each product, even at the signed endpoints.
         var c = linear_remainder(row, g)
         i = 0
@@ -105,6 +114,7 @@ fn lift_residue(v: *Prover, m: *Candidate, col: i64, lo: i64, hi: i64) -> bool {
     }
     // Walk away from zero on either side of the interval. Keep the
     // offsets small and check before adding them to a signed endpoint.
+    if step <= 0 { return false }
     let up = if lo > 0 { lo } else { 0 }
     let down = if hi < 0 { hi } else { -1 }
     var plus = (residue + step - up % step) % step
@@ -137,6 +147,7 @@ fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
     m.remaining -= 1
     if col == v.variables { return valid_candidate(v, m) }
     if col < v.projection { return false }
+    if col < 0 || col >= LIN_VARS { return false }
     let lo = endpoint(m, v.positive[col], col, true)
     let hi = endpoint(m, v.negative[col], col, false)
     if lo > hi || m.remaining <= 0 { return false }
@@ -159,16 +170,20 @@ fn lift_candidate(v: *Prover, m: *Candidate, col: i64) -> bool {
 // With every other coordinate fixed, solve a*x + C = 0 exactly.
 // Divide the high limb first. Its signed remainder times 2^32 fits
 // in i64 since |a| <= LIN_COEFF. Reject fractions and non-word roots.
-fn candidate_root(v: *Prover, m: *Candidate, eq: *Linear, col: i64) -> bool {
+fn candidate_root(v: *Prover, m: *Candidate, eq: *Linear, column: i64) -> bool {
+    let col = linear_column(column)
     m.value[col] = 0
     var digit = 0
-    let high = candidate_high(m, eq, v.variables, &digit)
-    let d = -eq.coeff[col]
-    if d == 0 { return false }
+    let high = candidate_high(m, eq, linear_columns(v), &digit)
+    let a = eq.coeff[col]
+    let d = if a < 0 { -a } else { a }
+    if d <= 0 { return false }
     let rest = (high % d) * LIN_BASE + digit
     if rest % d != 0 { return false }
-    let part = rest / d
-    let hi = high / d + (part >> 32)
+    // Apply the sign to both pieces before carrying the low limb.
+    let sign = if a > 0 { -1 } else { 1 }
+    let part = sign * (rest / d)
+    let hi = sign * (high / d) + (part >> 32)
     if hi < -2147483648 || hi > 2147483647 { return false }
     m.value[col] = hi * LIN_BASE + (part & 0xffffffff)
     true
@@ -181,15 +196,17 @@ const CANDIDATE_LIMIT = 4096
 // solve the widest coordinate last. Use only direct unit bounds here
 // since the elimination rows depend on the original column order.
 fn complete_candidate(v: *Prover, m: *Candidate) -> bool {
+    let count = candidate_equations(m)
+    let variables = gap_size(v.variables)
     var lower = zeroed([CONGRUENCE_VARS]i64)
     var upper = zeroed([CONGRUENCE_VARS]i64)
     var pivot = -1
     var widest = 0
     var eq: *Linear = null
     var col = 0
-    while col < v.variables {
-        let left = gap_bound(v, m.facts, col, 1)
-        let right = gap_bound(v, m.facts, col, -1)
+    while col < variables {
+        let left = gap_bound(variables, m.facts, col, 1)
+        let right = gap_bound(variables, m.facts, col, -1)
         var lo = -9223372036854775808
         var hi = 9223372036854775807
         // A unit row has its endpoint at the root. Leave a bound
@@ -206,7 +223,7 @@ fn complete_candidate(v: *Prover, m: *Candidate) -> bool {
         if lo > 9223372036854775807 - width || hi < lo + width { width = hi - lo }
         if width > widest {
             var k = 0
-            while k < m.count {
+            while k < count {
                 if m.equations[k].coeff[col] != 0 {
                     eq = m.equations[k]
                     pivot = col
@@ -225,11 +242,11 @@ fn complete_candidate(v: *Prover, m: *Candidate) -> bool {
     while tries < CANDIDATE_LIMIT && m.remaining > 0 {
         if candidate_root(v, m, eq, pivot) && valid_candidate(v, m) { return true }
         col = 0
-        while col < v.variables && (col == pivot || m.value[col] == upper[col]) {
+        while col < variables && (col == pivot || m.value[col] == upper[col]) {
             m.value[col] = lower[col]
             col += 1
         }
-        if col == v.variables { return false }
+        if col >= variables { return false }
         m.value[col] += 1
         tries += 1
     }
@@ -249,8 +266,10 @@ fn find_candidate(v: *Prover, m: *Candidate) -> bool {
         var b = a.next
         while b != null {
             if opposite_rows(v, a.form, b.form) && !linear_constant(v, a.form) {
-                m.equations[m.count] = a.form
-                m.count += 1
+                let count = m.count
+                if count < 0 || count >= CONGRUENCE_ROWS { return false }
+                m.equations[count] = a.form
+                m.count = count + 1
                 break
             }
             b = b.next
@@ -308,13 +327,13 @@ fn show_candidate(v: *Prover, m: *Candidate) {
             var i = 0
             while i < p.ty.count {
                 if i != 0 { put(2, ", ") }
-                put_int(2, m.value[slot + i])
+                put_int(2, m.value[linear_column(slot + i)])
                 i += 1
             }
             put(2, "]")
             slot += p.ty.count
         } else {
-            put_int(2, m.value[slot])
+            put_int(2, m.value[linear_column(slot)])
             slot += 1
         }
         if p.next != null { put(2, ", ") }
@@ -337,7 +356,7 @@ fn show_candidate_result(v: *Prover, m: *Candidate, law: *IntContract, frame: **
         let row = frame[2 * law.width + i]
         if row == null || row.location != null { return }
         var lo = 0
-        let hi = candidate_high(m, row, v.variables, &lo)
+        let hi = candidate_high(m, row, linear_columns(v), &lo)
         if hi < -2147483648 || hi > 2147483647 { return }
         words[i] = hi * LIN_BASE + lo
         i += 1

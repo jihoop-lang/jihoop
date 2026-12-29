@@ -7,7 +7,7 @@ import std.task { Context, context, write }
 import std.testing { expect, fail }
 import std.text { replace }
 import std.vec
-import "collection_core.jhp" { Core, Function, Edit, edit, signature, function, select, decode, label, slot, number, require }
+import "collection_core.jhp" { Core, Function, Edit, edit, signature, function, select, decode, label, map_slot, number, require }
 import "expressions.jhp" *
 
 fn program(ctx: *Context, change: Edit) -> Core {
@@ -21,7 +21,8 @@ fn program(ctx: *Context, change: Edit) -> Core {
         ], mutation, ["-O0"])
     // Give the specialized callees explicit names distinct from the
     // unqualified ones, then decode the normalized instructions.
-    for i, f in code.functions {
+    let functions = code.functions
+    for i, f in functions {
         let body = vec.new(str, ctx.mem)
         for row in f.body {
             var line = replace(ctx.mem, row, "call locate[i64, Payload] ", "call @locate ")
@@ -29,15 +30,18 @@ fn program(ctx: *Context, change: Edit) -> Core {
             line = replace(ctx.mem, line, "call alloc_array[Entry(i64, Payload)] ", "call @allocate ")
             vec.push(body, line)
         }
-        let name = f.sig.name[..f.sig.name.len - suffix.len]
-        code.functions[i] = decode(ctx.mem, signature(name, f.sig.count, f.sig.result), vec.view(body))
+        let full = f.sig.name
+        let end = full.len - suffix.len
+        require(end > 0 && end <= full.len && full[end..] == suffix, "invalid specialization")
+        let name = full[..end]
+        functions[i] = decode(ctx.mem, signature(name, f.sig.count, f.sig.result), vec.view(body))
     }
     code
 }
 
 const STRIDE = 40
 struct State {
-    mem: *Arena, code: Function, name: str, branch: str, reg: [var]Expr
+    mem: *Arena, code: Function, name: str, branch: str, reg: [128]Expr
     fields: [6]Expr, area: str, index: str, live: bool
     effects: *vec.Vec(Expr), tests: *vec.Vec(Expr)
 }
@@ -58,7 +62,6 @@ fn state(code: Core, name: str, branch: str) -> *State {
     s.name = name
     s.branch = branch
     s.code = function(code, name)
-    s.reg = alloc_slice(Expr, m, 128)
     s.reg[0] = map(m, 0)
     if name != "grow" { s.reg[1] = atom("query") }
     s.fields = [atom("arena"), area(m, "slots"), atom("count"), atom("cap"), atom("hashFn"), atom("equalFn")]
@@ -75,29 +78,42 @@ fn expose(s: *State, area: str, index: str, live: bool) {
 
 fn read(s: *State, first: str, n: i64) -> []Expr {
     expect(n >= 0 && n <= 5)
-    let base = slot(first)
-    let result = s.reg[base..base + n]
+    let base = map_slot(first)
+    let end = base + n
+    require(end >= base && end <= 128, "invalid dynamic register read")
+    let result = s.reg[base..end]
     for expr in result { require(expr.op != "", "read of unknown dynamic register") }
     result
 }
 
 fn assign(s: *State, first: str, values: []Expr) {
     expect(values.len <= 5)
-    let base = slot(first)
-    for i, value in clone(Expr, s.mem, values) { s.reg[base + i] = value }
+    let base = map_slot(first)
+    let end = base + values.len
+    require(end >= base && end <= 128, "invalid dynamic register assignment")
+    let target = s.reg[base..end]
+    let saved = clone(Expr, s.mem, values)
+    expect(target.len == saved.len)
+    for i, value in saved { target[i] = value }
 }
 
 fn valid_field(offset: Expr) -> bool {
     offset.op == "#" && offset.value >= 0 && offset.value <= 40 && offset.value % 8 == 0
 }
 
+fn field_index(offset: Expr) -> i64 {
+    let n = offset.value
+    if offset.op != "#" || n < 0 || n > 40 || n % 8 != 0 { fail("invalid map field") }
+    n / 8
+}
+
 fn load(s: *State, p: Expr, width: i64) -> []Expr {
     require(p.args.len > 0, "invalid dynamic map address")
     if p.op == "map" {
-        require(width == 8 && valid_field(p.args[0]), "invalid map field")
-        return clone(Expr, s.mem, [s.fields[p.args[0].value / 8]])
+        require(width == 8 && p.args.len == 1, "invalid map field")
+        return clone(Expr, s.mem, [s.fields[field_index(p.args[0])]])
     }
-    require(p.op == "entry" && p.args[0].op == s.area && p.args[1].op == s.index, "load outside dynamic entry")
+    require(p.op == "entry" && p.args.len == 3 && p.args[0].op == s.area && p.args[1].op == s.index, "load outside dynamic entry")
     let field = p.args[2].value
     require((field == 0 && (width == 1 || width == STRIDE)) || (field == 8 && width == 8) ||
         (field == 16 && width == 8) || (field == 24 && width == 16), "invalid dynamic entry field")
@@ -106,20 +122,22 @@ fn load(s: *State, p: Expr, width: i64) -> []Expr {
     let words = clone(Expr, s.mem, entry())
     if width == STRIDE { return words }
     if width == 16 { return words[3..] }
-    words[field / 8..field / 8 + 1]
+    if field == 0 { return words[..1] }
+    if field == 8 { return words[1..2] }
+    words[2..3]
 }
 
 fn store(s: *State, p: Expr, width: i64, values: []Expr) {
     require(p.args.len > 0, "invalid dynamic map store")
     if p.op == "temporary" {
         let i = p.args[0].value
-        require(width == 1 && is_num(s.reg[i], 0) && values.len == 1 && is_bit(values[0]), "invalid live flag store")
+        require(width == 1 && i >= 0 && i < 128 && is_num(s.reg[i], 0) && values.len == 1 && is_bit(values[0]), "invalid live flag store")
         s.reg[i] = values[0]
         return
     }
     if p.op == "map" {
-        require(width == 8 && valid_field(p.args[0]), "invalid map field store")
-        s.fields[p.args[0].value / 8] = values[0]
+        require(width == 8 && p.args.len == 1 && values.len == 1, "invalid map field store")
+        s.fields[field_index(p.args[0])] = values[0]
     } else {
         require(p.op == "entry", "invalid dynamic entry store")
         // No client reads an old value after a store. Close the exposed
@@ -155,15 +173,15 @@ fn scalar(s: *State, op: str, a: Expr, b: Expr) -> Expr {
     }
     if op == "add" {
         if a.op == "map" {
-            require(is_num(a.args[0], 0) && valid_field(b) && b.value != 0, "incorrect map field offset")
+            require(a.args.len == 1 && is_num(a.args[0], 0) && valid_field(b) && b.value != 0, "incorrect map field offset")
             return map(s.mem, b.value)
         }
         if a.op == "array" {
-            require(b.op == "bytes", "incorrect dynamic index")
+            require(a.args.len == 1 && b.op == "bytes" && b.args.len == 1, "incorrect dynamic index")
             return address(s.mem, a.args[0].op, b.args[0].op, 0)
         }
         if a.op == "entry" {
-            require(is_num(a.args[2], 0) && (is_num(b, 8) || is_num(b, 16) || is_num(b, 24)), "incorrect dynamic field offset")
+            require(a.args.len == 3 && is_num(a.args[2], 0) && (is_num(b, 8) || is_num(b, 16) || is_num(b, 24)), "incorrect dynamic field offset")
             return address(s.mem, a.args[0].op, a.args[1].op, b.value)
         }
     }
@@ -198,12 +216,12 @@ fn helper(s: *State, name: str, args: []Expr) -> Expr {
 }
 
 fn evaluate(s: *State, w: []str) -> []Expr {
-    expect(w[1] == "=")
+    expect(w.len >= 3 && w[1] == "=")
     let op = w[2]
     if op == "const" { expect(w.len == 4); return clone(Expr, s.mem, [num(number(w[3]))]) }
     if op == "addr" {
         expect(w.len == 4)
-        return clone(Expr, s.mem, [term(s.mem, "temporary", [num(slot(w[3]))])])
+        return clone(Expr, s.mem, [term(s.mem, "temporary", [num(map_slot(w[3]))])])
     }
     if op == "call" {
         expect(w.len == 6)
@@ -214,8 +232,8 @@ fn evaluate(s: *State, w: []str) -> []Expr {
     expect(w.len == 5)
     if op == "copy" { return read(s, w[3], number(w[4])) }
     if op == "invoke" { return clone(Expr, s.mem, [invoke(s, read(s, w[3], number(w[4])))]) }
-    if op == "load" { return load(s, s.reg[slot(w[3])], number(w[4])) }
-    clone(Expr, s.mem, [scalar(s, op, s.reg[slot(w[3])], s.reg[slot(w[4])])])
+    if op == "load" { return load(s, s.reg[map_slot(w[3])], number(w[4])) }
+    clone(Expr, s.mem, [scalar(s, op, s.reg[map_slot(w[3])], s.reg[map_slot(w[4])])])
 }
 
 type Exit = Edge | Returned([]Expr)
@@ -229,14 +247,15 @@ fn trace(s: *State, loop: str, inside: bool) -> Exit {
     let f = s.code
     let header = if loop == "" { -1 } else { label(f, loop) }
     var pc = if inside { header + 1 } else { 0 }
-    while pc < f.code.len {
+    while pc >= 0 && pc < f.code.len {
         if pc == header { return Edge }
         let w = f.code[pc]
+        expect(w.len >= 2)
         pc += 1
         if w[0] == "label" { continue }
         if w[0] == "jump" || w[0] == "unless" {
             if w[0] == "unless" {
-                let condition = s.reg[slot(w[1])]
+                let condition = s.reg[map_slot(w[1])]
                 expect(w.len == 3 && is_bit(condition))
                 if is_num(condition, 1) { continue }
             } else { expect(w.len == 2) }
@@ -251,7 +270,7 @@ fn trace(s: *State, loop: str, inside: bool) -> Exit {
             let width = number(w[3])
             require(width == 1 || width == 8 || width == 16 || width == STRIDE, "invalid dynamic store width")
             let n = if width == 16 { 2 } else if width == STRIDE { 5 } else { 1 }
-            store(s, s.reg[slot(w[2])], width, read(s, w[1], n))
+            store(s, s.reg[map_slot(w[2])], width, read(s, w[1], n))
         } else if w[0] == "call" {
             expect(w.len == 4 && helper(s, w[1], read(s, w[2], number(w[3]))).op == "")
         } else { assign(s, w[0], evaluate(s, w)) }

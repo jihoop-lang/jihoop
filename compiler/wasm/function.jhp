@@ -2,6 +2,11 @@
 // words directly. The frame base, if needed, follows the parameters.
 const WASM_DATA: i64 = 4096
 
+fn wasm_data_start(c: *Compiler) -> i64 {
+    if c.static_safety && !c.static_stack { return WASM_DATA + WASM_STACK_BYTES }
+    WASM_DATA
+}
+
 struct Wasm {
     debug: *DebugInfo
     data: *Buffer
@@ -10,6 +15,8 @@ struct Wasm {
     functions: i64
     table: bool
     stack: *WasmStack
+    linked: bool
+    data_start: i64
     low: i64
     top: i64
     loc: *Locations
@@ -18,7 +25,6 @@ struct Wasm {
     values: bool
     base: i64
     scratch: i64
-    locals: [128]i64
     pc: i64
     set_at: i64
     last_set: i64
@@ -47,7 +53,7 @@ fn wasm_get(w: *Wasm, b: *Buffer, slot: i64) {
                 w.pc = w.set_at
             } else { b.data[w.set_at] = 0x22 } // local.tee
             w.last_set = 0
-        } else { wasm_index(b, 0x20, w.locals[reg]) }
+        } else { wasm_index(b, 0x20, reg - 1) }
     } else if slot_literal(w.loc, slot) { wasm_i64(b, w.loc.slots[slot].definition.x) }
     else {
         wasm_index(b, 0x20, w.base)
@@ -70,7 +76,7 @@ fn wasm_put(w: *Wasm, b: *Buffer, slot: i64) {
     if reg != 0 {
         if w.loc.slots[slot].reads == 0 { push(b, 0x1a); return } // drop
         w.set_at = b.len
-        wasm_index(b, 0x21, w.locals[reg])
+        wasm_index(b, 0x21, reg - 1)
         w.last_slot = slot
         // A copy may itself consist solely of a local.set. Keep at
         // least one instruction for each emitted debug line.
@@ -242,7 +248,13 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
                 wasm_copy(b, i.y * 8)
             }
         }
-        if frame != 0 {
+        if frame != 0 && w.linked {
+            // Restore the caller through the saved link. The global
+            // contains a byte offset relative to the stack region.
+            wasm_index(b, 0x23, 0)
+            wasm_mem(b, 0x28, 2, WASM_DATA)
+            wasm_index(b, 0x24, 0)
+        } else if frame != 0 {
             wasm_index(b, 0x20, w.base)
             wasm_i32(b, frame)
             push(b, 0x6a)
@@ -286,7 +298,7 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
         } else if k == OP_FUNCTION {
             wasm_i64(b, i.func.label.offset - w.count + 1)
         } else if k == OP_STRING {
-            wasm_i64(b, WASM_DATA + place_string(w.data, i))
+            wasm_i64(b, w.data_start + place_string(w.data, i))
         } else if k == OP_COPY {
             wasm_get(w, b, i.x)
         } else if k == OP_ADDR {
@@ -348,7 +360,7 @@ fn wasm_region(w: *Wasm, b: *Buffer, frame: i64, start: *Ins, end: *Ins, outer: 
         } else if i.kind == OP_LABEL {
             if i.target != null {
                 // The bulk fast path would introduce fresh memory range tests.
-                if w.optimize && w.stack == null { wasm_transfer_loop(w, b, i, previous) }
+                if w.optimize && !w.linked && w.stack == null { wasm_transfer_loop(w, b, i, previous) }
                 wasm_index(b, 0x03, 0x40)
                 i.label.offset = depth + 1
                 if w.debug != null && w.debug.variables { i.position = b.len }
@@ -434,27 +446,27 @@ fn wasm_locals(w: *Wasm, b: *Buffer, body: *Body) {
     if w.values && words(body.func.result) > 1 { w.base += 1 }
     w.scratch = if w.values { w.base + 1 } else { 0 }
     let narrow = if body.unstructured || w.values { 2 } else { 1 }
-    var r = 3
-    while r < p.locals + 3 {
-        w.locals[r] = -1
-        r += 1
-    }
-    if w.values {
+    // Resolve each allocator location to a Wasm local once. Keep the
+    // one-based index on the slot so zero still denotes linear memory.
+    var locals = zeroed([128]i64)
+    var wide = 0
+    if p.slots != null {
         var n = 0
-        while n < body.inputs {
-            let reg = assigned(p, n)
-            if reg != 0 { w.locals[reg] = n }
+        while n < body.slots {
+            let reg = p.slots[n].reg
+            if reg != 0 {
+                if reg < 3 || reg >= 128 { fatal("invalid Wasm allocator location") }
+                if locals[reg] == 0 {
+                    if w.values && n < body.inputs { locals[reg] = n + 1 }
+                    else {
+                        locals[reg] = w.base + narrow + wide + 1
+                        wide += 1
+                    }
+                }
+                p.slots[n].reg = locals[reg]
+            }
             n += 1
         }
-    }
-    var wide = 0
-    r = 3
-    while r < p.locals + 3 {
-        if w.locals[r] < 0 {
-            w.locals[r] = w.base + narrow + wide
-            wide += 1
-        }
-        r += 1
     }
     push(b, if wide != 0 { 2 } else { 1 })
     wasm_index(b, narrow, 0x7f)
@@ -468,16 +480,18 @@ fn wasm_function(w: *Wasm, code: *Buffer, body: *Body) {
     w.pc = 0
     let p = w.loc
     w.zeros = first_zero_run(body, p.slots, 3)
-    let frame = align_up(p.memory * 8, 16)
+    let frame = wasm_frame(p)
     wasm_locals(w, b, body)
     if w.debug != null { w.debug.last.wasm_base = w.base }
-    if frame != 0 {
+    if frame != 0 && w.linked {
+        wasm_link_frame(w, b, frame, body.func.name)
+    } else if frame != 0 {
         if w.stack == null {
             wasm_index(b, 0x23, 0)
             wasm_i32(b, w.low + frame)
             push(b, 0x49) // i32.lt_u
             wasm_trap_if(b)
-        } else { w.stack[body.func.label.offset].frame = frame }
+        }
         wasm_index(b, 0x23, 0)
         wasm_i32(b, frame)
         push(b, 0x6b)

@@ -1,5 +1,6 @@
 import "../../testing/fixtures.jhp" *
-import std.text { contains }
+import "../../testing/driver.jhp" { invoke }
+import std.text { contains, replace }
 
 // Taking an address keeps a linear-memory frame even when the read is inlined.
 pub fn test_frame(ctx: *Context) {
@@ -17,20 +18,84 @@ fn main(argc: i64) -> i64 { var x = argc; read(&x) }`
     }
 }
 
-// Unbounded recursive frames and unresolved indirect calls must fail before writing a module.
-pub fn test_unknown(ctx: *Context) {
-    let recursion: str = `fn sum(n: i64) -> i64 = if n == 0 { 0 } else { n + sum(n - 1) }
-fn main(argc: i64) -> i64 = sum(argc)`
-    let indirect: str = `fn main(argc: i64) -> i64 {
+// A concrete closure and its copied captures keep the standard indirect
+// calling convention. The stack proof follows its known code address.
+pub fn test_closure(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
     let f: fn[1](i64) -> i64 = fn x => argc + x
     f(41)
 }`
+    let file = format(ctx.mem, f"{ctx.tmp}/closure.wasm")
+    for mode in ["-O0", "-O3"] {
+        let level = str(mode)
+        let core = invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", level, "--target", "wasm32", "-e", source])
+        expect(contains(core, " = invoke %"))
+        jihoop(ctx, ["build", level, "--target", "wasm32", "--static-safety", "-e", source, "-o", file])
+        expect(!contains(read(ctx, file), "\x49\x04\x40\0\x0b"))
+    }
+}
+
+// The integer verifier checks the rank drop across both recursive edges.
+// A finite rank may still require more frames than the Wasm stack allows.
+pub fn test_recursive(ctx: *Context) {
+    let source: str = `fn even(n: i64) -> i64
+    requires 0 <= n <= 100
+    ensures 0 <= result <= 1
+    decreases n
+{
+    if n == 0 { return 1 }
+    odd(n - 1)
+}
+fn odd(n: i64) -> i64
+    requires 0 <= n <= 100
+    ensures 0 <= result <= 1
+    decreases n
+{
+    if n == 0 { return 0 }
+    even(n - 1)
+}
+fn main(argc: i64) -> i64 = even(argc & 63)`
+    let file = format(ctx.mem, f"{ctx.tmp}/recursive.wasm")
+    let large = replace(ctx.mem, source, "n <= 100", "n <= 600000")
+    let open = replace(ctx.mem, source, "n <= 100", "n")
+    jihoop(ctx, ["build", "-O0", "--static-safety", "--target", "wasm32", "-e", source, "-o", file])
+    expect(!contains(read(ctx, file), "\x49\x04\x40\0\x0b"))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--static-safety", "-O0", "-e", large],
+        1, exact(""), includes("Wasm stack fits in 8 MiB"))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "wasm32", "--static-safety", "-O0", "-e", open],
+        1, exact(""), includes("recursive call"))
+}
+
+// Unknown stack costs fail at the source call in all three modes.
+pub fn test_unknown(ctx: *Context) {
+    let recursion: str = `fn sum(n: i64) -> i64 = if n == 0 { 0 } else { n + sum(n - 1) }
+fn main(argc: i64) -> i64 = sum(argc)`
+    let indirect: str = `fn inc(x: i64) -> i64 = x + 1
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 = f(x)
+fn main(argc: i64) -> i64 = apply(inc, argc)`
     let file = format(ctx.mem, f"{ctx.tmp}/unknown.wasm")
     for source in [recursion, indirect] {
+        let site = if str(source) == recursion { "<eval>:1:52:" } else { "<eval>:2:47:" }
+        for command in ["check", "emit-core"] {
+            expect_command(ctx, [ctx.compiler, str(command), "--target", "wasm32", "--static-safety", "-O0",
+                    "-e", str(source)], 1, exact(""), includes(site))
+        }
         expect_command(ctx, [ctx.compiler, "build", "--target", "wasm32", "--static-safety", "-O0",
                 "-e", str(source), "-o", file], 1, exact(""), includes("--static-safety could not bound Wasm stack"))
         expect(!exists(ctx, file))
     }
+}
+
+// Allocation can rewrite short-circuit branches at -O0. A stack preview
+// must leave the observable Core list unchanged.
+pub fn test_preview(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    let yes = argc > 1 && argc < 4
+    if yes { 41 } else { 42 }
+}`
+    let plain = invoke(ctx, [ctx.compiler, "emit-core", "--target", "wasm32", "-O0", "-e", source])
+    let strict = invoke(ctx, [ctx.compiler, "emit-core", "--target", "wasm32", "-O0", "--static-safety", "-e", source])
+    expect_equal(strict, plain)
 }
 
 // Each call keeps a 512 KiB array live. Only the active chain counts.

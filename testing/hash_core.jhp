@@ -6,7 +6,7 @@ import std.task { Context, context, write }
 import std.testing { expect, fail }
 import std.text { replace }
 import std.vec
-import "collection_core.jhp" { Core, Edit, edit, bodies, signature, function, label, number, slot, require }
+import "collection_core.jhp" { Core, Edit, edit, bodies, signature, function, label, number, map_slot, require }
 import "refinement.jhp" { check_body }
 import "model_files.jhp" { hash_models }
 
@@ -26,6 +26,7 @@ fn state(code: Core, i: i64, kind: str) -> *State {
     s.buckets = vec.new(Word, code.mem)
     s.fuel = 256
     if kind == "blank" || kind == "tomb" || kind == "hit" || kind == "miss" {
+        require(i >= 0 && i < 4, "invalid selected bucket")
         s.memory[3 * i] = if kind == "blank" { Num(0) } else if kind == "tomb" { Num(1) } else { Num(2) }
         if kind == "hit" || kind == "miss" { s.memory[3 * i + 1] = Key }
     }
@@ -44,6 +45,7 @@ fn address(p: Word) -> i64 {
 fn load(s: *State, name: str, p: Word, width: str) -> Word {
     require(pointer(p) && width == "8", "invalid map load")
     let offset = address(p)
+    require(offset >= 0 && offset <= 96 && offset % 8 == 0, "invalid map address")
     if offset == 96 && (name == "put" || name == "erase") {
         require(s.stores[12] == Unset, "reloaded changed count")
         return Count(0)
@@ -57,6 +59,7 @@ fn load(s: *State, name: str, p: Word, width: str) -> Word {
 fn store(s: *State, name: str, p: Word, width: str, value: Word) {
     require(pointer(p) && width == "8" && (name == "put" || name == "erase"), "unexpected map store")
     let offset = address(p)
+    require(offset >= 0 && offset <= 96 && offset % 8 == 0, "invalid map address")
     let field = offset - 24 * s.index
     require(s.searched && s.index >= 0 && (offset == 96 || field == 0 || field == 8 || field == 16), "store outside selected slot")
     require(s.stores[offset / 8] == Unset, "repeated map store")
@@ -115,10 +118,11 @@ fn execute(s: *State, name: str, start: i64, probes: i64, remembered: i64) -> Wo
         reg[6] = Num(probes)
         reg[9] = Num(remembered)
     }
-    while pc < f.code.len {
+    while pc >= 0 && pc < f.code.len {
         s.fuel -= 1
         require(s.fuel > 0, "nonterminating map block")
         let w = f.code[pc]
+        expect(w.len >= 2)
         if name == "find" && pc == label(f, "L0") {
             require(reg[0] == Map(0) && reg[1] == Query, "changed lookup arguments")
             return Header(integer(reg[4]), integer(reg[6]), integer(reg[9]))
@@ -127,7 +131,7 @@ fn execute(s: *State, name: str, start: i64, probes: i64, remembered: i64) -> Wo
         if w[0] == "label" { continue }
         if w[0] == "jump" || w[0] == "unless" {
             if w[0] == "unless" {
-                let condition = reg[slot(w[1])]
+                let condition = reg[map_slot(w[1])]
                 expect(w.len == 3 && (condition == Num(0) || condition == Num(1)))
                 if condition == Num(1) { continue }
             } else { expect(w.len == 2) }
@@ -136,16 +140,16 @@ fn execute(s: *State, name: str, start: i64, probes: i64, remembered: i64) -> Wo
             pc = next
         } else if w[0] == "return" {
             expect(w.len == 3 && w[2] == "1")
-            return reg[slot(w[1])]
+            return reg[map_slot(w[1])]
         } else if w[0] == "bounds" {
-            let i = integer(reg[slot(w[1])])
+            let i = integer(reg[map_slot(w[1])])
             require(w.len == 3 && w[2] == "4" && i >= 0 && i < 4, "map bounds check failed")
         } else if w[0] == "store" {
             expect(w.len == 4)
-            store(s, name, reg[slot(w[2])], w[3], reg[slot(w[1])])
+            store(s, name, reg[map_slot(w[2])], w[3], reg[map_slot(w[1])])
         } else {
-            expect(w[1] == "=")
-            let dst = slot(w[0])
+            expect(w.len >= 3 && w[1] == "=")
+            let dst = map_slot(w[0])
             let op = w[2]
             if op == "const" {
                 expect(w.len == 4)
@@ -154,7 +158,7 @@ fn execute(s: *State, name: str, start: i64, probes: i64, remembered: i64) -> Wo
                 reg[dst] = Num(n)
             } else if op == "call" {
                 expect(w.len == 6)
-                let first = slot(w[4])
+                let first = map_slot(w[4])
                 let arg = reg[first]
                 if name == "find" {
                     require(w[3] == "bucket" && w[5] == "1", "unexpected lookup helper")
@@ -170,7 +174,7 @@ fn execute(s: *State, name: str, start: i64, probes: i64, remembered: i64) -> Wo
                         reg[dst] = Num(n % 4)
                     }
                 } else {
-                    require(w[5] == "2" && arg == Map(0) && reg[first + 1] == Query && !s.searched, "invalid lookup arguments")
+                    require(first < 127 && w[5] == "2" && arg == Map(0) && reg[first + 1] == Query && !s.searched, "invalid lookup arguments")
                     if name == "erase" {
                         require(w[3] == "get", "erase must call get")
                         reg[dst] = execute(s, "get", 0, 0, 0)
@@ -182,11 +186,11 @@ fn execute(s: *State, name: str, start: i64, probes: i64, remembered: i64) -> Wo
                 }
             } else {
                 expect(w.len == 5)
-                let a = reg[slot(w[3])]
+                let a = reg[map_slot(w[3])]
                 expect(a != Unset)
                 if op == "copy" { expect(w[4] == "1"); reg[dst] = a }
                 else if op == "load" { reg[dst] = load(s, name, a, w[4]) }
-                else { reg[dst] = binary(s, op, a, reg[slot(w[4])]) }
+                else { reg[dst] = binary(s, op, a, reg[map_slot(w[4])]) }
             }
         }
     }
@@ -199,9 +203,15 @@ fn execute(s: *State, name: str, start: i64, probes: i64, remembered: i64) -> Wo
 // all cases, requiring exactly one surviving term for each branch.
 struct Options { values: [3]str, count: i64 }
 
+fn only(options: Options) -> str {
+    for value in options.values { if value != "" { return value } }
+    fail("missing observed index")
+    ""
+}
+
 fn admits(options: *Options, term: str) -> bool {
     if options.count == 0 { return true }
-    for i in 0..options.count { if options.values[i] == term { return true } }
+    for value in options.values { if value == term { return true } }
     false
 }
 
@@ -212,7 +222,7 @@ fn observe(m: *Arena, options: *Options, i: i64, j: i64, x: i64, more: bool) {
         if candidates[index] != x || (index != 0 && x < 0) { continue }
         let term = if more { format(m, f"tail({key})") } else { str(key) }
         if admits(options, term) {
-            valid.values[valid.count] = term
+            valid.values[index] = term
             valid.count += 1
         }
     }
@@ -257,8 +267,8 @@ fn loop(code: Core) -> [5]str {
     var rules = zeroed([5]str)
     for k, pair in options {
         require(pair[0].count == 1 && pair[1].count == 1, "ambiguous observed index")
-        let none = pair[0].values[0]
-        let some = pair[1].values[0]
+        let none = only(pair[0])
+        let some = only(pair[1])
         rules[k] = format(code.mem, f"match p {{ noSlot => {none}, pending(j) => {some} }}")
     }
     rules
@@ -285,7 +295,9 @@ fn mutation(s: *State, result: Word) -> str {
     }
     var heap: str = "h"
     if s.index >= 0 {
-        let offset = 3 * s.index
+        let index = s.index
+        require(index >= 0 && index < 4, "invalid selected bucket")
+        let offset = 3 * index
         let kind = s.stores[offset]
         let key = s.stores[offset + 1]
         let payload = s.stores[offset + 2]

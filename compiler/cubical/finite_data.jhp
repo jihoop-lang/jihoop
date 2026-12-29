@@ -17,6 +17,20 @@ struct FinitePiece {
     next: *FinitePiece
 }
 
+// Only populated products have ranks to decode. Their radices and
+// table sizes come from logical_data or the checked product layout.
+fn finite_radix(ty: *Ty) -> i64 {
+    let size = finite_size(ty)
+    if size <= 0 || size > 128 { fatal("invalid finite product radix") }
+    size
+}
+
+fn finite_field(field: *Field) -> i64 {
+    let i = field.index
+    if i < 0 || i >= 64 { error(field.name, "too many finite constructor arguments") }
+    i
+}
+
 fn finite_pieces(c: *Compiler, t: *Ty, rank: i64, offset: i64, tail: **FinitePiece) -> **FinitePiece {
     var link = tail
     var index = rank
@@ -33,7 +47,7 @@ fn finite_pieces(c: *Compiler, t: *Ty, rank: i64, offset: i64, tail: **FinitePie
         fields = variant.payload
     }
     while fields != null {
-        let size = finite_size(finite_view(fields.ty))
+        let size = finite_radix(finite_view(fields.ty))
         link = finite_pieces(c, fields.ty, index % size, offset + fields.offset, link)
         index = index / size
         fields = fields.next
@@ -146,7 +160,7 @@ fn finite_tag_label(c: *Compiler, t: *Ty, rank: i64) -> *u8 {
     } else { append_string(b, finite_label(c, t)) }
     while fields != null {
         let data = finite_view(fields.ty)
-        let size = finite_size(data)
+        let size = finite_radix(data)
         let part = index % size
         index = index / size
         if t.kind == TY_RECORD {
@@ -328,10 +342,10 @@ fn finite_constructor(q: *Logic, site: *Token, g: *Global, supplied: *Syntax,
             var p = g.variant.payload
             var arg = supplied
             while p != null && arg != null {
-                if p.index >= 64 { error(site, "too many finite constructor arguments") }
+                let i = finite_field(p)
                 let value = check_expr(q, arg, null)
                 if value.ty.kind != K_DATA { error(arg.site, "expected a finite constructor argument") }
-                provided[p.index] = value
+                provided[i] = value
                 infer(types, p.ty, finite_runtime(value.ty.data))
                 p = p.next
                 arg = arg.next
@@ -352,11 +366,12 @@ fn finite_constructor(q: *Logic, site: *Token, g: *Global, supplied: *Syntax,
     var arg = supplied
     while p != null && arg != null {
         let ty = k_data(q.k, finite_view(p.ty))
-        let value = provided[p.index]
+        let i = finite_field(p)
+        let value = provided[i]
         if value != null {
             require_same(q.k, arg.site, value.ty, ty, "finite payload type mismatch")
-            fields[p.index] = value.val
-        } else { fields[p.index] = check_expr(q, arg, ty).val }
+            fields[i] = value.val
+        } else { fields[i] = check_expr(q, arg, ty).val }
         p = p.next
         arg = arg.next
     }
@@ -375,13 +390,14 @@ fn finite_record(q: *Logic, s: *Syntax) -> *Judgment {
     var item = s.b
     while item != null {
         let field = record_field(runtime, item.name)
-        if fields[field.index] != null { report(item.name, "duplicate record field ", item.name.text) }
-        fields[field.index] = check_expr(q, item.a, k_data(q.k, finite_view(field.ty))).val
+        let i = finite_field(field)
+        if fields[i] != null { report(item.name, "duplicate record field ", item.name.text) }
+        fields[i] = check_expr(q, item.a, k_data(q.k, finite_view(field.ty))).val
         item = item.next
     }
     var field = runtime.fields
     while field != null {
-        if fields[field.index] == null { report(s.site, "missing record field ", field.name.text) }
+        if fields[finite_field(field)] == null { report(s.site, "missing record field ", field.name.text) }
         field = field.next
     }
     judgment(q.k, finite_product_term(q, result.data, runtime.fields, &fields[0], 0, 1), result)
@@ -399,6 +415,7 @@ fn finite_qualified(q: *Logic, site: *Token, data: *Ty) -> *Judgment {
     var n = 0
     var field = variant.payload
     while field != null {
+        if n >= args.len { error(site, "too many finite constructor arguments") }
         args[n] = k_var(q.k, null, false)
         types[n] = k_data(q.k, finite_view(field.ty))
         n += 1
@@ -436,10 +453,12 @@ fn finite_projection(q: *Logic, s: *Syntax) -> *Judgment {
     while p != field { stride *= finite_size(finite_view(p.ty)); p = p.next }
     var branches: *Term = null
     var i = finite_size(data)
+    if stride <= 0 { error(s.site, "invalid finite record stride") }
+    let size = finite_radix(out)
     while i > 0 {
         spend(q.k)
         i -= 1
-        let value = k_tag(q.k, out, (i / stride) % finite_size(out))
+        let value = k_tag(q.k, out, (i / stride) % size)
         branches = k_node(q.k, K_BRANCH, value, branches, if i == 0 { result } else { null })
     }
     judgment(q.k, k_case(q.k, input.val, branches, null, data), result)
@@ -468,13 +487,16 @@ fn finite_payload_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term
     while arm != null {
         let variant = pattern_variant(t, lookup(q.compiler, arm.name))
         if variant == null { unknown_pattern(q.compiler, arm.name, t, &seen[0], "unknown cubical constructor ") }
-        if seen[variant.index] != 0 { report(arm.name, "duplicate pattern for ", arm.name.text) }
-        seen[variant.index] = 1
+        let id = variant.index
+        if id < 0 || id >= seen.len { error(arm.name, "invalid finite variant") }
+        if seen[id] != 0 { report(arm.name, "duplicate pattern for ", arm.name.text) }
+        seen[id] = 1
         let start = variant_start(t, variant)
         if arm.c != null { error(arm.name, "a finite constructor has no induction hypotheses") }
         let saved = q.locals
         var vars = zeroed([64]*Term)
         var p = variant.payload
+        var arity = 0
         var arg = arm.b
         while p != null && arg != null {
             var prior = arm.b
@@ -484,7 +506,9 @@ fn finite_payload_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term
                 }
                 prior = prior.next
             }
-            vars[p.index] = dependent_local(q, arg.name, k_data(k, finite_view(p.ty)))
+            if arity >= vars.len || arity != p.index { error(arm.name, "invalid finite pattern layout") }
+            vars[arity] = dependent_local(q, arg.name, k_data(k, finite_view(p.ty)))
+            arity += 1
             p = p.next
             arg = arg.next
         }
@@ -499,29 +523,30 @@ fn finite_payload_cases(q: *Logic, s: *Syntax, subject: *Judgment, wanted: *Term
         q.locals = saved
         if result == null {
             result = body.ty
-            p = variant.payload
-            while p != null {
-                if k_free(k, result, vars[p.index]) { error(arm.name, "dependent match needs a return type") }
-                p = p.next
+            for j in 0..arity {
+                if k_free(k, result, vars[j]) { error(arm.name, "dependent match needs a return type") }
             }
         }
-        for i in 0..field_product(variant.payload) {
+        let end = start + field_product(variant.payload)
+        if start < 0 || end > table.len { error(arm.name, "invalid finite case range") }
+        for i in start..end {
             spend(k)
-            var code = i
+            var code = i - start
             var term = body.val
             p = variant.payload
-            while p != null {
+            for j in 0..arity {
                 let ty = finite_view(p.ty)
-                term = k_sub(k, term, vars[p.index], k_tag(k, ty, code % finite_size(ty)))
-                code = code / finite_size(ty)
+                let size = finite_radix(ty)
+                term = k_sub(k, term, vars[j], k_tag(k, ty, code % size))
+                code = code / size
                 p = p.next
             }
-            table[start + i] = term
+            table[i] = term
         }
         arm = arm.next
     }
     var branches: *Term = null
-    var n = finite_size(data)
+    var n = finite_radix(data)
     while n > 0 {
         n -= 1
         if table[n] == null {

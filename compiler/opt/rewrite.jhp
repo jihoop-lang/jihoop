@@ -156,7 +156,7 @@ fn simplify_operation(s: *Slot, i: *Ins) {
     }
 }
 
-fn propagate(s: *Slot, i: *Ins, delta: [var]i64) -> bool {
+fn propagate(s: *Slot, i: *Ins) -> bool {
     let k = i.kind
     if k == OP_IMM || k == OP_LABEL || k == OP_JUMP || k == OP_STRING { return false }
     let old_x = i.x
@@ -180,14 +180,14 @@ fn propagate(s: *Slot, i: *Ins, delta: [var]i64) -> bool {
     // Only scalar reads change here. A store reads its dst operand too.
     // Defer the adjustments so simplify_operation sees the original counts
     // throughout the pass. Definitions, grouping and control edges stay put.
-    delta[old_x] -= 1
-    if i.kind != OP_IMM { delta[i.x] += 1 }
+    s[old_x].scratch -= 1
+    if i.kind != OP_IMM { s[i.x].scratch += 1 }
     if alu(k) || k == OP_INDEX || k == OP_END {
-        delta[old_y] -= 1
-        if i.kind != OP_IMM && i.kind != OP_COPY { delta[i.y] += 1 }
+        s[old_y].scratch -= 1
+        if i.kind != OP_IMM && i.kind != OP_COPY { s[i.y].scratch += 1 }
     } else if k == OP_STORE && old_dst != i.dst {
-        delta[old_dst] -= 1
-        delta[i.dst] += 1
+        s[old_dst].scratch -= 1
+        s[i.dst].scratch += 1
     }
     return true
 }
@@ -266,28 +266,29 @@ fn thread_condition(s: *Slot, init: *Ins) -> bool {
     return true
 }
 
+struct PendingCondition { link: **Ins, next: *PendingCondition }
+
 // Work backwards: removing the last initializer in x || y || z exposes
 // the test after the preceding join. A rewrite only touches instructions
 // after its incoming link. Earlier links remain valid for the next test.
 fn thread_conditions(a: *Arena, body: *Body, s: *Slot) -> bool {
-    var conditions = zeroed([var]**Ins)
-    var count = 0
+    var conditions: *PendingCondition = null
     var link = &body.first
     while *link != null {
         let i = *link
         if (i.kind == OP_IMM || (i.kind == OP_COPY && i.y == 1)) && !i.boundary &&
             s[i.dst].writes == 2 && s[i.dst].reads == 1 && s[i.dst].definition != i {
-            // Only the first of two definitions qualifies, at most one per slot.
-            if conditions.len == 0 { conditions = alloc_slice(**Ins, a, body.slots) }
-            conditions[count] = link
-            count += 1
+            let pending = alloc_one(PendingCondition, a)
+            pending.link = link
+            pending.next = conditions
+            conditions = pending
         }
         link = &i.next
     }
     var changed = false
-    while count > 0 {
-        count -= 1
-        link = conditions[count]
+    while conditions != null {
+        link = conditions.link
+        conditions = conditions.next
         let i = *link
         if thread_condition(s, i) {
             *link = i.next
@@ -415,19 +416,18 @@ fn simplify(a: *Arena, body: *Body) {
         changed = false
         reset_arena(a)
         let s = rewrite_facts(a, body)
-        let delta = alloc_slice(i64, a, body.slots)
         var i = body.first
         // rewrite_facts cleared every label. Count incoming edges on the
         // way to pruning, the first operation that needs them.
         while i != null {
             if i.kind == OP_JUMP || i.kind == OP_FALSE { i.target.label.incoming += 1 }
-            if propagate(s, i, delta) { changed = true }
+            if propagate(s, i) { changed = true }
             i = i.next
         }
         if changed {
             var n = 0
             while n < body.slots {
-                s[n].reads += delta[n]
+                s[n].reads += s[n].scratch
                 n += 1
             }
         }

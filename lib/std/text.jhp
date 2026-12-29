@@ -1,7 +1,7 @@
 // Text views borrow their bytes. Keep the original storage alive while
 // using a view, a cursor, or a piece returned by the cursor.
 import "bytes.jhp" { ascii_space, copy_bytes }
-import "arena.jhp" { Arena, alloc_slice, buffer }
+import "arena.jhp" { Arena, alloc_array, Buffer, buffer }
 import "string.jhp" { trim_ascii, append, view }
 import "utf8.jhp" { decode_slice, decode_at }
 import "vec.jhp" as vec
@@ -66,98 +66,128 @@ pub fn ends_with(text: str, suffix: str) -> bool {
     suffix.len <= text.len && text[text.len - suffix.len..] == suffix
 }
 
-// For long needles, use two-way substring search. Compute the maximal
-// suffix in both byte orders and keep the later cut and its period.
-struct Factor { cut: i64, period: i64 }
+// Two-way substring search. Compare entire suffixes in both byte orders,
+// retaining the shorter maximal suffix and its period.
+struct Factor { suffix: str, period: i64 }
 
-fn maximal_suffix(pattern: str, reverse: bool) -> Factor {
-    var cut = 0
-    var right = 1
-    var matched = 0
+fn maximal_suffix(pattern: str, rest: str, reverse: bool) -> Factor {
+    var suffix = pattern
     var period = 1
-    while matched < pattern.len - right {
-        let a = pattern[right + matched]
-        let b = pattern[cut + matched]
-        if a == b {
-            matched += 1
-            if matched == period { right += period; matched = 0 }
-        } else if (a < b) != reverse {
-            right += matched + 1
-            matched = 0
-            period = right - cut
-        } else {
-            cut = right
-            right += 1
-            matched = 0
-            period = 1
+    var candidate = rest
+    while candidate.len > 0 {
+        let left = suffix
+        let right = candidate
+        let n = if left.len < right.len { left.len } else { right.len }
+        var advance = false
+        for matched in 0..n {
+            let a = right[matched]
+            let b = left[matched]
+            if a != b {
+                if (a < b) != reverse {
+                    candidate = right[matched + 1..]
+                    period = left.len - candidate.len
+                } else {
+                    suffix = candidate
+                    candidate = right[1..]
+                    period = 1
+                }
+                advance = true
+                break
+            }
+            if matched + 1 == period {
+                candidate = right[matched + 1..]
+                advance = true
+                break
+            }
         }
+        if !advance { break }
     }
-    Factor { cut, period }
+    Factor { suffix, period }
 }
 
-fn locate(text: str, pattern: str) -> i64 {
-    if pattern.len == 0 { return 0 }
-    if pattern.len > text.len { return -1 }
-    let last = text.len - pattern.len
-    var pos = 0
+// Keep the two borrowed views at the match site so a split cursor can
+// advance without reconstructing the end offset from separate lengths.
+struct Match { before: str, after: str, found: bool }
+
+fn locate(text: str, pattern: str) -> Match {
+    if pattern.len == 0 { return Match { before: text[..0], after: text, found: true } }
+    if pattern.len > text.len { return zeroed(Match) }
     if pattern.len == 1 {
         let ch = pattern[0]
-        while pos <= last {
-            if text[pos] == ch { return pos }
-            pos += 1
+        for pos in 0..text.len {
+            if text[pos] == ch { return Match { before: text[..pos], after: text[pos + 1..], found: true } }
         }
-        return -1
+        return zeroed(Match)
     }
     if pattern.len <= 8 {
-        while pos <= last {
-            if text[pos] == pattern[0] && text[pos..pos + pattern.len] == pattern { return pos }
-            pos += 1
+        for pos in 0..text.len {
+            if pattern.len > text.len - pos { break }
+            if text[pos] == pattern[0] && text[pos..pos + pattern.len] == pattern {
+                return Match { before: text[..pos], after: text[pos + pattern.len..], found: true }
+            }
         }
-        return -1
+        return zeroed(Match)
     }
-    let left = maximal_suffix(pattern, false)
-    let right = maximal_suffix(pattern, true)
-    let factor = if left.cut >= right.cut { left } else { right }
-    let cut = factor.cut
-    var jump = factor.period
+    let rest = pattern[1..]
+    let left = maximal_suffix(pattern, rest, false)
+    let right = maximal_suffix(pattern, rest, true)
+    let factor = if left.suffix.len <= right.suffix.len { left } else { right }
+    two_way(text, pattern, factor.suffix, factor.period)
+}
+
+fn repeats_at(pattern: str, cut: i64, period: i64) -> bool {
+    period > 0 && period <= pattern.len && cut >= 0 && cut <= pattern.len - period &&
+        pattern[..cut] == pattern[period..period + cut]
+}
+
+fn two_way(text: str, pattern: str, suffix: str, period: i64) -> Match {
+    let last = text.len - pattern.len
+    let cut = pattern.len - suffix.len
+    var jump = period
     var overlap = 0
-    if jump <= pattern.len - cut && pattern[..cut] == pattern[jump..jump + cut] {
+    if repeats_at(pattern, cut, jump) {
         overlap = pattern.len - jump
     } else {
-        jump = pattern.len - cut + 1
+        jump = suffix.len + 1
         if cut > jump { jump = cut }
     }
+    var pos = 0
+    var known = 0
     // A mismatch on the right rules out each intervening start. A
     // complete right half lets us remember the overlap after a shift.
-    var known = 0
-    while pos <= last {
+    while 0 <= pos <= last {
+        let window = text[pos..pos + pattern.len]
         var i = if known > cut { known } else { cut }
-        while i < pattern.len && pattern[i] == text[pos + i] { i += 1 }
+        while (i as u64) < (pattern.len as u64) && pattern[i] == window[i] { i += 1 }
         if i < pattern.len {
             pos += i - cut + 1
             known = 0
             continue
         }
-        i = cut
-        while i > known && pattern[i - 1] == text[pos + i - 1] { i -= 1 }
-        if i <= known { return pos }
+        var equal = true
+        for back in 0..cut {
+            let at = cut - back - 1
+            if at < known { break }
+            if pattern[at] != window[at] { equal = false; break }
+        }
+        if equal { return Match { before: text[..pos], after: text[pos + pattern.len..], found: true } }
         pos += jump
         known = overlap
     }
-    -1
+    zeroed(Match)
 }
 
 // Return the first byte offset, or None if the pattern is absent.
 // > println(index_of("go go", "go"), index_of("go", "stop"))
 pub fn index_of(text: str, pattern: str) -> Option(i64) {
-    let i = locate(text, pattern)
-    if i < 0 { return None }
-    Some(i)
+    let hit = locate(text, pattern)
+    if !hit.found { return None }
+    Some(hit.before.len)
 }
 
 // An empty pattern is present even in empty text.
 // > println(contains("14,28", ","))
-pub fn contains(text: str, pattern: str) -> bool { locate(text, pattern) >= 0 }
+pub fn contains(text: str, pattern: str) -> bool { locate(text, pattern).found }
 
 // Count the non-overlapping matches that replace would visit. The empty
 // pattern matches every character boundary, including both endpoints.
@@ -167,26 +197,25 @@ pub fn count(text: str, pattern: str) -> i64 {
     n
 }
 
-// Copy a counted string into an already sized result, including NUL bytes.
-fn put_text(dst: [var]u8, text: str) -> i64 {
-    for i, ch in text { dst[i] = ch }
-    text.len
+// Keep the exact allocation size while sharing the counted byte appender.
+fn sized_buffer(mem: *Arena, n: i64) -> Buffer {
+    Buffer { arena: mem, data: alloc_array(u8, mem, n), len: 0, cap: n }
 }
 
 // Concatenate copies in the arena. Nonpositive counts return empty text.
 pub fn repeat(mem: *Arena, text: str, times: i64) -> str {
     if times <= 0 || text.len == 0 { return "" }
     let n = value_or(checked_mul(text.len, times), -1)
-    let out = alloc_slice(u8, mem, n)
-    var written = put_text(out, text)
+    var out = sized_buffer(mem, n)
+    append(&out, text)
     // Double the written prefix with disjoint copies, then fill the tail.
-    while written < n {
-        let remaining = n - written
-        let size = if remaining < written { remaining } else { written }
-        copy_bytes(out.data + written, out.data, size)
-        written += size
+    while out.len < n {
+        let remaining = n - out.len
+        let size = if remaining < out.len { remaining } else { out.len }
+        copy_bytes(out.data + out.len, out.data, size)
+        out.len += size
     }
-    str(out)
+    str(view(&out))
 }
 
 // Copy the fields in order and place one separator between each pair.
@@ -200,13 +229,12 @@ pub fn join(mem: *Arena, values: []str, separator: str) -> str {
         if n < 0 { fatal("invalid array length") }
     }
     if n == 0 { return "" }
-    let out = alloc_slice(u8, mem, n)
-    var pos = 0
+    var out = sized_buffer(mem, n)
     for i, value in values {
-        if i != 0 { pos += put_text(out[pos..], separator) }
-        pos += put_text(out[pos..], value)
+        if i != 0 { append(&out, separator) }
+        append(&out, value)
     }
-    str(out)
+    str(view(&out))
 }
 
 // Copy text into the arena, replacing non-overlapping matches from left
@@ -279,46 +307,64 @@ pub fn collect(mem: *Arena, parts: Parts) -> [var]str {
     vec.view(result)
 }
 
+// Scan one word using the same byte cursor for ASCII and Unicode.
+// Only a scalar's leading byte can begin or end a Unicode word.
+fn next_word(cursor: *Parts, text: str, unicode: bool) -> Option(str) {
+    var through = 0
+    for start in 0..text.len {
+        if start < through { continue }
+        if unicode {
+            let ch = decode_at(text, start)
+            through = start + ch.width
+            if white_space(ch.code) { continue }
+        } else if ascii_space(text[start]) { continue }
+        for stop in start + 1..text.len {
+            if stop < through { continue }
+            if unicode {
+                let ch = decode_at(text, stop)
+                through = stop + ch.width
+                if !white_space(ch.code) { continue }
+            } else if !ascii_space(text[stop]) { continue }
+            cursor.rest = text[stop..]
+            return Some(text[start..stop])
+        }
+        cursor.mode = 0
+        return Some(text[start..])
+    }
+    cursor.mode = 0
+    None
+}
+
 // Advance a cursor explicitly. A finished cursor keeps returning None.
 pub fn next(cursor: *Parts) -> Option(str) {
     if cursor == null || cursor.mode == 0 { return None }
     let text = cursor.rest
     if cursor.mode != FIELDS && text.len == 0 { return None }
-    if cursor.mode == WORDS {
-        var start = 0
-        while start < text.len && ascii_space(text[start]) { start += 1 }
-        if start == text.len { cursor.mode = 0; return None }
-        var stop = start + 1
-        while stop < text.len && !ascii_space(text[stop]) { stop += 1 }
-        cursor.rest = text[stop..]
-        return Some(text[start..stop])
+    if cursor.mode == WORDS || cursor.mode == UNICODE_WORDS {
+        return next_word(cursor, text, cursor.mode == UNICODE_WORDS)
     }
     if cursor.mode == CHARS {
         let n = decode_slice(text).width
+        if n <= 0 || n >= text.len {
+            cursor.mode = 0
+            return Some(text)
+        }
         cursor.rest = text[n..]
         return Some(text[..n])
     }
-    if cursor.mode == UNICODE_WORDS {
-        var start = 0
-        var stop = 0
-        while stop < text.len {
-            let ch = decode_at(text, stop)
-            if white_space(ch.code) {
-                if stop > start { break }
-                start += ch.width
-            }
-            stop += ch.width
-        }
-        cursor.rest = text[stop..]
-        if stop == start { return None }
-        return Some(text[start..stop])
-    }
-    let i = locate(text, cursor.separator)
-    if i < 0 {
+    next_field(cursor, text)
+}
+
+fn next_field(cursor: *Parts, text: str) -> Option(str) {
+    let hit = locate(text, cursor.separator)
+    if !hit.found {
         cursor.mode = 0
         return Some(text)
     }
-    cursor.rest = text[i + cursor.separator.len..]
-    if cursor.mode == LINES && i > 0 && text[i - 1] == '\r' { return Some(text[..i - 1]) }
-    Some(text[..i])
+    cursor.rest = hit.after
+    let field = hit.before
+    if cursor.mode == LINES && field.len > 0 && field[field.len - 1] == '\r' {
+        return Some(field[..field.len - 1])
+    }
+    Some(field)
 }

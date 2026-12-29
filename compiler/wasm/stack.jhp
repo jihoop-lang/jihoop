@@ -1,0 +1,246 @@
+// Wasm linear memory has a private downward stack. This budget does not
+// bound the host engine's operand or activation stacks.
+const WASM_STACK_BYTES = 8388608
+
+fn wasm_frame(p: *Locations) -> i64 { align_up(p.memory * 8, 16) }
+
+// A linked frame has a saved caller offset and 16-byte aligned slots.
+// For a live stack offset S in [0, STACK_BYTES] reserve D bytes with
+// 0 < D <= STACK_BYTES. If D <= S the new link and slots occupy
+// [WASM_DATA + S - D, WASM_DATA + S), below the caller and above
+// startup scratch. If D > S, i32.sub yields at least 2^32 - STACK_BYTES.
+// Reserve that high range even across memory.grow. The store's Wasm
+// memarg offset is added without wrapping, so exhaustion cannot write
+// into a caller, static data or the heap. Only after the link is stored
+// do we publish S-D or form any slot address. This argument is local to
+// each activation, independent of recursion depth and indirect targets.
+const WASM_LINK_BYTES = 16
+const WASM_LINKED_PAGES = (4294967296 - WASM_STACK_BYTES) / 65536
+
+fn wasm_link_frame(w: *Wasm, b: *Buffer, frame: i64, site: *Token) {
+    if frame > WASM_STACK_BYTES - WASM_LINK_BYTES {
+        error(site, "Wasm frame does not fit in 8 MiB")
+    }
+    wasm_index(b, 0x23, 0)
+    wasm_i32(b, frame + WASM_LINK_BYTES)
+    push(b, 0x6b) // i32.sub
+    wasm_index(b, 0x22, w.base)
+    wasm_index(b, 0x23, 0)
+    wasm_mem(b, 0x36, 2, WASM_DATA)
+    wasm_index(b, 0x20, w.base)
+    wasm_index(b, 0x24, 0)
+    wasm_index(b, 0x20, w.base)
+    wasm_i32(b, WASM_DATA + WASM_LINK_BYTES)
+    push(b, 0x6a)
+    wasm_index(b, 0x21, w.base)
+}
+
+struct WasmCall {
+    site: *Token
+    target: *WasmStack
+    next: *WasmCall
+}
+
+struct WasmStack {
+    site: *Token
+    frame: i64
+    rank: i64
+    recursion: *Token
+    calls: *WasmCall
+    peak: i64
+    active: bool
+    done: bool
+    parent: *WasmStack
+}
+
+// The integer verifier checks a strict rank drop on each internal edge
+// of a measured component. Charge the heaviest frame for every activation
+// and take the maximum of the group's exits, regardless of which member
+// was called first.
+fn wasm_stack_node(w: *Wasm, f: *Function) -> *WasmStack {
+    let group = mutual_group(f)
+    if group != null {
+        var m = group.first
+        while !m.f.live { m = m.next }
+        return w.stack + m.f.label.offset
+    }
+    w.stack + f.label.offset
+}
+
+// Only a conjunct can establish an unconditional limit. Cap the result
+// before multiplying by a frame size. The cap represents an unknown or
+// unusably large bound, including a tuple without a finite rank estimate.
+fn wasm_rank_limit(x: *IntExpr, slot: i64) -> i64 {
+    if x.op == OP_BOTH {
+        let a = wasm_rank_limit(x.left, slot)
+        let b = wasm_rank_limit(x.right, slot)
+        return if a < b { a } else { b }
+    }
+    var lhs = x.left
+    var rhs = x.right
+    if x.op == OP_GE || x.op == OP_GT {
+        lhs = x.right
+        rhs = x.left
+    } else if x.op != OP_LE && x.op != OP_LT && x.op != OP_EQ { return WASM_STACK_BYTES }
+    if lhs.op != OP_COPY || lhs.value != slot || rhs.op != OP_IMM ||
+        rhs.value < 0 || rhs.value >= WASM_STACK_BYTES { return WASM_STACK_BYTES }
+    if x.op == OP_LT || x.op == OP_GT { return rhs.value - 1 }
+    rhs.value
+}
+
+fn wasm_recursive_rank(f: *Function) -> i64 {
+    if !f.integer_checked || !symbolic_function(f) || !guarded_call(f) { return WASM_STACK_BYTES }
+    let law = f.contract_item.contract.integer
+    if law.requires == null || law.measure == null || law.measure.next != null ||
+        law.measure.part.op != OP_COPY || law.shape != 0 { return WASM_STACK_BYTES }
+    wasm_rank_limit(law.requires, law.measure.part.value)
+}
+
+// Follow only unique definitions in this basic block. An escaped word
+// might have been overwritten through an alias, even with one Core write.
+fn wasm_invoke_target(slots: *Slot, start: i64, call: *Ins) -> *Function {
+    if slots == null { return null }
+    var before = call.position
+    var n = call.x
+    while slots[n].writes == 1 && !slots[n].addressable {
+        let d = slots[n].definition
+        if d == null || d.position < start || d.position >= before { return null }
+        if d.kind == OP_FUNCTION { return d.func }
+        if d.kind != OP_COPY { return null }
+        n = d.x + (n - d.dst)
+        before = d.position
+    }
+    null
+}
+
+fn wasm_record_frame(c: *Compiler, w: *Wasm, work: *Arena, f: *Function) {
+    let node = wasm_stack_node(w, f)
+    let bytes = wasm_frame(w.loc)
+    if node.site == null || bytes > node.frame { node.site = f.name; node.frame = bytes }
+    let rank = wasm_recursive_rank(f)
+    if rank > node.rank { node.rank = rank }
+    var slots: *Slot = null
+    var start = 0
+    var i = f.code.first
+    while i != null {
+        if i.kind == OP_LABEL { start = i.position }
+        if i.kind == OP_CALL || i.kind == OP_INVOKE {
+            var target = i.func
+            let site = if i.token != null { i.token } else { f.name }
+            if i.kind == OP_INVOKE {
+                // Ignore the extra addressability markers used for debug
+                // bindings. Keep every actual address escape.
+                if slots == null && !f.code.unstructured { slots = analyze_layout(work, f.code, true) }
+                target = wasm_invoke_target(slots, start, i)
+            }
+            let callee = if target == null { null } else { wasm_stack_node(w, target) }
+            if i.kind == OP_CALL && callee == node {
+                node.recursion = site
+            } else {
+                let edge = alloc_one(WasmCall, c.mem)
+                edge.site = site
+                edge.target = callee
+                edge.next = node.calls
+                node.calls = edge
+            }
+        }
+        i = i.next
+    }
+}
+
+// Each callee returns its entire frame before its sibling starts. Walk
+// iteratively so a deep source call chain cannot exhaust the compiler's
+// own stack. Unknown edges cannot be justified by sampling the table.
+fn prove_wasm_stack(w: *Wasm, entry: *Function) {
+    var n = w.count
+    while n < w.count + w.functions && w.stack[n].frame == 0 { n += 1 }
+    if n == w.count + w.functions { return }
+    var node = wasm_stack_node(w, entry)
+    node.active = true
+    while node != null {
+        let edge = node.calls
+        if edge == null {
+            var count = 1
+            if node.recursion != null && node.frame != 0 {
+                if node.rank == WASM_STACK_BYTES {
+                    error(node.recursion, "--static-safety could not bound Wasm stack for recursive call. Use a bounded decreases parameter")
+                }
+                // From rank r, at most r+1 nonnegative sources can call.
+                // The final target need not itself have nonnegative rank.
+                count = node.rank + 2
+            }
+            node.peak += count * node.frame
+            if node.peak > WASM_STACK_BYTES {
+                error(node.site, "--static-safety could not prove Wasm stack fits in 8 MiB")
+            }
+            node.done = true
+            node.active = false
+            node = node.parent
+            continue
+        }
+        let callee = edge.target
+        if callee == null {
+            error(edge.site, "--static-safety could not bound Wasm stack for indirect call")
+        }
+        if callee.active {
+            error(edge.site, "--static-safety could not bound Wasm stack for recursive call")
+        }
+        if !callee.done {
+            callee.parent = node
+            callee.active = true
+            node = callee
+            continue
+        }
+        if callee.peak > node.peak { node.peak = callee.peak }
+        node.calls = edge.next
+    }
+}
+
+// Location allocation can thread branches, rewrite copies and unlink
+// temporaries at -O0. Restore the original list for emit-core and proof
+// output. Save one function at a time, separately from allocation scratch.
+struct WasmSavedIns { ins: Ins, incoming: i64 }
+
+fn check_wasm_stack(c: *Compiler) {
+    let w = alloc_one(Wasm, c.mem)
+    wasm_conventions(c, w)
+    let saved = arena()
+    let work = arena()
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            let body = f.code
+            let first = body.first
+            let last = body.last
+            var count = 0
+            var i = first
+            while i != null { count += 1; i = i.next }
+            reset_arena(saved)
+            let copies = alloc_array(WasmSavedIns, saved, count)
+            i = first
+            var n = 0
+            while i != null {
+                copies[n].ins = *i
+                if i.kind == OP_LABEL { copies[n].incoming = i.label.incoming }
+                n += 1
+                i = i.next
+            }
+            w.loc = locations(work, body, c.optimize, true)
+            wasm_record_frame(c, w, work, f)
+            body.first = first
+            body.last = last
+            i = first
+            n = 0
+            while n < count {
+                *i = copies[n].ins
+                if i.kind == OP_LABEL { i.label.incoming = copies[n].incoming }
+                i = i.next
+                n += 1
+            }
+        }
+        f = f.next
+    }
+    release(work)
+    release(saved)
+    prove_wasm_stack(w, c.entry)
+}

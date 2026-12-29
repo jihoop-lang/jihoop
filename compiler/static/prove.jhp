@@ -1,0 +1,152 @@
+fn range_inputs(g: *RangeFlow, body: *Body) -> *RangeCell {
+    let frame = alloc_array(RangeCell, g.mem, g.slots)
+    var j = 0
+    while j < g.slots {
+        frame[j].span = full_range()
+        if j < body.inputs { range_name(g, frame + j) }
+        j += 1
+    }
+    var field = body.func.args
+    var slot = 0
+    while field != null {
+        let width = unsigned_width(field.ty)
+        if slice_kind(field.ty) {
+            let size = field.ty.base.size
+            let bytes = if g.compiler.pointer_bytes == 4 { 4294967295 } else { RANGE_MAX }
+            if size > 0 { frame[slot + 1].span = word_range(0, bytes / size) }
+        } else if width > 0 && width < 64 { frame[slot].span = word_range(0, (1 << width) - 1) }
+        slot += words(field.ty)
+        field = field.next
+    }
+    j = 0
+    while j < g.summary.inputs {
+        intersect_range(&frame[j].span, g.summary.args[j]);
+        j += 1
+    }
+    frame
+}
+
+// Flow is solved on original Core. Only loop headers need persistent
+// approximations. A forward join is rebuilt from the current traversal.
+// Never use a provisional result from a widening round as a proof.
+fn range_round(g: *RangeFlow, body: *Body, inputs: *RangeCell, frame: *RangeCell, branch: *RangeCell) {
+    g.changed = false
+    var live = true
+    copy_array(RangeCell, frame, inputs, g.slots)
+    var i = body.first
+    while i != null {
+        let k = i.kind
+        let join = g.blocks + i.position
+        if join.loop || join.seen {
+            if live { merge_ranges(g, join, frame, false); }
+            live = join.seen
+            if live { copy_array(RangeCell, frame, join.entry, g.slots) }
+            if !join.loop { join.seen = false }
+        }
+        if k == OP_LABEL { i = i.next; continue }
+        if live {
+            if k == OP_FALSE {
+                copy_array(RangeCell, branch, frame, g.slots)
+                if range_assume(g, branch, i.x, false) { range_edge(g, branch, i) }
+                live = range_assume(g, frame, i.x, true)
+            } else if k == OP_JUMP {
+                range_edge(g, frame, i)
+                live = false
+            } else if k == OP_RETURN {
+                range_return(g, i, frame)
+                live = false
+            } else if (k == OP_CALL && range_call(g, i, frame)) || never_returns(i) { live = false }
+            else { range_instruction(g, frame, i) }
+        } else { g.results[i.position] = false }
+        i = i.next
+    }
+}
+
+// Widening can lose the exit bound of a counted loop. The last stable
+// pass has collected every incoming interval before widening. Intersect
+// these with the invariant, then check the resulting invariant again.
+// The loop cap controls precision only. A non-convergent pass proves nothing.
+fn range_narrow(g: *RangeFlow, body: *Body, refine: bool) -> bool {
+    var changed = false
+    var i = body.first
+    while i != null {
+        let b = g.blocks + i.position
+        if b.sampled {
+            if refine {
+                var j = 0
+                while j < g.slots {
+                    if range_strengthen(&b.entry[j].span, b.candidate + j, 1) { changed = true }
+                    j += 1
+                }
+            }
+            b.sampled = false
+        }
+        i = i.next
+    }
+    changed
+}
+
+fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
+    if body.unstructured { return false }
+    var total = 0
+    var labels = 0
+    var i = body.first
+    while i != null {
+        i.position = total
+        total += 1
+        if i.kind == OP_LABEL { labels += 1 }
+        i = i.next
+    }
+    // Decline unusually large Cartesian products, leaving the existing
+    // symbolic checker to establish every unresolved obligation.
+    if body.slots * (labels + 3) > 2000000 { return false }
+    reset_arena(a)
+    var flow = zeroed(RangeFlow)
+    flow.summary = body.ranges
+    flow.compiler = c
+    flow.mem = a
+    flow.slots = if body.slots == 0 { 1 } else { body.slots }
+    flow.blocks = alloc_array(RangeBlock, a, total)
+    flow.results = alloc_array(bool, a, total)
+    flow.exposed = alloc_array(bool, a, body.slots)
+    i = body.first
+    while i != null {
+        if i.kind == OP_BOUNDS {
+            let t = alloc_one(RangeThreshold, a)
+            t.length = i.y
+            t.next = flow.thresholds
+            flow.thresholds = t
+        }
+        if i.kind == OP_ADDR {
+            flow.addressed = true
+            var j = 0
+            while j < i.y {
+                flow.exposed[i.x + j] = true
+                j += 1
+            }
+        }
+        if (i.kind == OP_JUMP || i.kind == OP_FALSE) && i.target.position <= i.position {
+            flow.blocks[i.target.position].loop = true
+        }
+        i = i.next
+    }
+    let inputs = range_inputs(&flow, body)
+    flow.initial = inputs
+    let frame = alloc_array(RangeCell, a, flow.slots)
+    let branch = alloc_array(RangeCell, a, flow.slots)
+    var narrowed = 0
+    while true {
+        range_round(&flow, body, inputs, frame, branch)
+        if flow.round >= 2 && range_narrow(&flow, body, !flow.changed && narrowed < 2) {
+            narrowed += 1
+        } else if !flow.changed { break }
+        flow.round += 1
+        if flow.round > 12 { return false }
+    }
+    i = body.first
+    while i != null {
+        if bounds_check(i) || integer_division(i) { i.range_proved = flow.results[i.position] }
+        i = i.next
+    }
+    true
+}

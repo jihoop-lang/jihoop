@@ -20,6 +20,7 @@ fn read_induction(r: *Reader, name: *u8) -> *Expr {
     var t = zeroed(Expr)
     t.kind = INDUCTION
     t.index = h.id
+    t.nominal = &h.nominal
     if nested {
         if h.slots == 0 { fatal("nested induction needs a container") }
         t.d = indexed(r.k, SLOT, number(r, h.slots), null, null, null)
@@ -81,8 +82,6 @@ fn at_parameters(k: *State, signature: *Expr, family: *Expr) -> *Expr {
 
 struct MotiveCheck {
     start: i64
-    levels: [MAX_SCOPE]i64
-    hypotheses: Hypotheses
     self: *Expr
     prior: *Expr
     fixed: bool
@@ -92,35 +91,37 @@ struct MotiveCheck {
 // that index under the earlier motives and bind its image immediately
 // after it. Only the original indices belong in the subject's type.
 fn check_motive(k: *State, c: *Context, m: *MotiveCheck, input: *Expr, header: *Expr,
-    n: i64, mask: i64) -> *Expr {
+    fields: *Hypotheses, mask: i64) -> *Expr {
     if input.kind != LAMBDA { fatal("missing inductive motive binder") }
     if header.kind == PI {
         var inner = enter(c, header.b)
-        m.levels[n] = c.depth
+        var field = zeroed(Hypotheses)
+        field.prior = fields
+        field.level = c.depth
         var body: *Expr = null
         if (mask & 1) == 0 {
-            body = check_motive(k, &inner, m, input.a, header.a, n + 1, mask >> 1)
+            body = check_motive(k, &inner, m, input.a, header.a, &field, mask >> 1)
         } else {
             if input.a.kind != LAMBDA { fatal("missing inductive index hypothesis binder") }
             let motive = lift(k, m.prior, inner.depth - m.start)
             let ty = shift(k, header.b, 1)
-            let ih = motive_result(k, motive, ty, variable(k, 0), null, &m.hypotheses, inner.depth)
-            m.hypotheses.types[c.depth] = ih
+            let ih = motive_result(k, motive, ty, variable(k, 0), null, fields, inner.depth)
+            field.ty = ih
             var scope = enter(&inner, ih)
-            let next = check_motive(k, &scope, m, input.a.a, shift(k, header.a, 1), n + 1, mask >> 1)
+            let next = check_motive(k, &scope, m, input.a.a, shift(k, header.a, 1), &field, mask >> 1)
             body = normalized(k, LAMBDA, next, null, null, null)
         }
         return normalized(k, LAMBDA, body, null, null, null)
     }
     var indices: *Expr = null
-    var i = n
-    while i > 0 {
-        i -= 1
-        let arg = variable(k, c.depth - m.levels[i] - 1)
+    var p = fields
+    while p.prior != null {
+        let arg = variable(k, c.depth - p.level - 1)
         indices = node(k, FIELD, arg, indices, null, null)
+        p = p.prior
     }
     let params = lift(k, m.self.a, c.depth - m.start)
-    let domain = indexed(k, INDUCTIVE, m.self.index, params, m.self.b, indices)
+    let domain = family_term(k, m.self.nominal.family, params, m.self.b, indices)
     var scope = enter(c, domain)
     let result = type_of(k, &scope, input.a).value
     if m.fixed && (result.free & 1) != 0 { fatal("recursor motive depends on its subject") }
@@ -140,7 +141,7 @@ fn motive_entry(k: *State, motive: *Expr, family: *Expr) -> *Expr {
 fn motive_result(k: *State, motive: *Expr, family: *Expr, value: *Expr,
     methods: *Expr, hypotheses: *Hypotheses, depth: i64) -> *Expr {
     var f = motive_entry(k, motive, family).a
-    var mask = k.families[family.index].recursive_indices
+    var mask = family.nominal.family.recursive_indices
     var p = family.c
     while p != null {
         f = apply(k, f, p.a)
@@ -154,10 +155,14 @@ fn motive_result(k: *State, motive: *Expr, family: *Expr, value: *Expr,
     apply(k, f, value)
 }
 
+// Each recursive call owns one field until its body has been checked.
+// The first frame is an empty context. A null context means ordinary
+// reduction with no local images. Only terms outlive these frames.
 struct Hypotheses {
-    // Absolute field levels index the types of their local hypotheses.
-    // Each type is in the context ending immediately after the field.
-    types: [MAX_SCOPE]*Expr
+    prior: *Hypotheses
+    level: i64
+    path: *Expr
+    ty: *Expr
 }
 
 fn local_image(k: *State, value: *Expr, hypotheses: *Hypotheses, depth: i64) -> Typed {
@@ -175,9 +180,11 @@ fn local_image(k: *State, value: *Expr, hypotheses: *Hypotheses, depth: i64) -> 
     if value.kind != VAR || value.index == 0 || value.index >= depth {
         fatal("missing recursive field on inductive boundary")
     }
-    let ty = hypotheses.types[depth - value.index - 1]
-    if ty == null { fatal("missing local induction hypothesis") }
-    typed(variable(k, value.index - 1), shift(k, ty, value.index))
+    let level = depth - value.index - 1
+    var field = hypotheses
+    while field.prior != null && field.level > level { field = field.prior }
+    if field.level != level || field.ty == null { fatal("missing local induction hypothesis") }
+    typed(variable(k, value.index - 1), shift(k, field.ty, value.index))
 }
 
 // Map function and path fields pointwise. The endpoints of a path come
@@ -257,7 +264,7 @@ fn induct(k: *State, v: *Expr, methods: *Expr, motive: *Expr,
     // the parameter itself, including after a container's own inputs.
     var actual: *Expr = null
     if slot_of(motive) != 0 {
-        let cell = k.families[head.a.index].cells + head.index
+        let cell = head.a.nominal.family.cells + head.index
         actual = at_parameters(k, cell.signature, head.a)
     }
     while field != null {
@@ -286,13 +293,9 @@ fn induct(k: *State, v: *Expr, methods: *Expr, motive: *Expr,
 struct ClauseCheck {
     id: i64
     start: i64
-    levels: [MAX_SCOPE]i64
-    paths: [MAX_SCOPE]*Expr
-    hypotheses: Hypotheses
     cell: *Constructor
     nested: *Nested
     traverse: bool
-    generic: [MAX_SCOPE]*Expr
     self: *Expr
     methods: *Expr
     motive: *Expr
@@ -300,14 +303,14 @@ struct ClauseCheck {
 
 // All fields precede all dimensions. Rebuild their de Bruijn indices
 // after inserting the induction hypotheses at their declared positions.
-fn generating_cell(k: *State, m: *ClauseCheck, depth: i64) -> *Expr {
+fn generating_cell(k: *State, m: *ClauseCheck, depth: i64, fields: *Hypotheses) -> *Expr {
     var args: *Expr = null
-    var i = m.cell.fields
-    while i > 0 {
-        i -= 1
-        let index = depth - m.levels[i] - 1
-        let path = lift(k, m.paths[i], index + 1)
+    var p = fields
+    while p.prior != null {
+        let index = depth - p.level - 1
+        let path = lift(k, p.path, index + 1)
         args = node(k, FIELD, variable(k, index), args, path, null)
+        p = p.prior
     }
     let family = shift(k, m.self, depth - m.start)
     indexed(k, CONSTRUCTOR, m.id, family, args, null)
@@ -315,63 +318,68 @@ fn generating_cell(k: *State, m: *ClauseCheck, depth: i64) -> *Expr {
 
 // Fix one dimension and leave all other dimensions of this constructor
 // free. Comparing just the corners would not check a generating square.
-fn method_face(k: *State, m: *ClauseCheck, depth: i64, value: *Expr, body: *Expr,
+fn method_face(k: *State, m: *ClauseCheck, fields: *Hypotheses, depth: i64, value: *Expr, body: *Expr,
     on: i64, off: i64) {
     let point = restrict(k, value, on, off)
     let methods = lift(k, m.methods, depth - m.start)
     let motive = shift(k, m.motive, depth - m.start)
-    let expected = induct(k, point, methods, motive, &m.hypotheses, depth)
+    let expected = induct(k, point, methods, motive, fields, depth)
     if !same(k, restrict(k, body, on, off), expected) {
         if on == 0 { fatal("inductive method disagrees on face i0") }
         fatal("inductive method disagrees on face i1")
     }
 }
 
-fn check_dimensions(k: *State, c: *Context, m: *ClauseCheck, t: *Expr,
+fn check_dimensions(k: *State, c: *Context, m: *ClauseCheck, fields: *Hypotheses, t: *Expr,
     v: *Expr, ty: *Expr, axes: i64) -> *Expr {
     if ty.kind == PATH {
         if t.kind != LINE { fatal("expected an inductive dimension binder") }
         var inner = enter(c, null)
         let p = normalized(k, AT, shift(k, v, 1), axis(k), shift(k, ty, 1), null)
-        let body = check_dimensions(k, &inner, m, t.a, p, ty.a, axes + 1)
+        let body = check_dimensions(k, &inner, m, fields, t.a, p, ty.a, axes + 1)
         return node(k, METHOD, body, null, null, null)
     }
     let motive = shift(k, m.motive, c.depth - m.start)
     let methods = lift(k, m.methods, c.depth - m.start)
-    let expected = motive_result(k, motive, ty, v, methods, &m.hypotheses, c.depth)
+    let expected = motive_result(k, motive, ty, v, methods, fields, c.depth)
     let body = check(k, c, t, expected)
     var i = 0
     while i < axes {
-        method_face(k, m, c.depth, v, body, 0, 1 << i)
-        method_face(k, m, c.depth, v, body, 1 << i, 0)
+        method_face(k, m, fields, c.depth, v, body, 0, 1 << i)
+        method_face(k, m, fields, c.depth, v, body, 1 << i, 0)
         i += 1
     }
     body
 }
 
-fn check_fields(k: *State, c: *Context, m: *ClauseCheck, t: *Expr, ty: *Expr, i: i64) -> *Expr {
+fn check_fields(k: *State, c: *Context, m: *ClauseCheck, fields: *Hypotheses,
+    t: *Expr, ty: *Expr, generic: *Expr, i: i64) -> *Expr {
     if i == m.cell.fields {
-        return check_dimensions(k, c, m, t, generating_cell(k, m, c.depth), ty, 0)
+        return check_dimensions(k, c, m, fields, t, generating_cell(k, m, c.depth, fields), ty, 0)
     }
     if t.kind != LAMBDA { fatal("expected an inductive field binder") }
     var inner = enter(c, ty.b)
-    m.levels[i] = c.depth
+    var field = zeroed(Hypotheses)
+    field.prior = fields
+    field.level = c.depth
+    let dom = if generic == null { null } else { generic.b }
+    let rest = if generic == null { null } else { generic.a }
     var body: *Expr = null
-    let target = child_slot(m.nested, m.cell, m.generic[i], i)
+    let target = child_slot(m.nested, m.cell, dom, i)
     var marker: *Expr = null
-    if !recursive_field(m.nested, m.cell, m.generic[i], i) || (target != null && !m.traverse) {
-        body = check_fields(k, &inner, m, t.a, ty.a, i + 1)
+    if !recursive_field(m.nested, m.cell, dom, i) || (target != null && !m.traverse) {
+        body = check_fields(k, &inner, m, &field, t.a, ty.a, rest, i + 1)
     } else {
         if t.a.kind != LAMBDA { fatal("expected an induction hypothesis binder") }
-        if ((m.cell.recursive >> i) & 1) != 0 && (ty.b.kind == PATH || ty.b.kind == PI) { m.paths[i] = ty.b }
+        if ((m.cell.recursive >> i) & 1) != 0 && (ty.b.kind == PATH || ty.b.kind == PI) { field.path = ty.b }
         let slot = if target == null { 0 } else { target.slot }
         marker = indexed(k, SLOT, slot, null, null, null)
         let motive = focus(k, shift(k, m.motive, inner.depth - m.start), slot)
         let methods = lift(k, m.methods, inner.depth - m.start)
-        let ih = hypothesis_type(k, variable(k, 0), shift(k, ty.b, 1), motive, methods, &m.hypotheses, inner.depth)
-        m.hypotheses.types[c.depth] = ih
+        let ih = hypothesis_type(k, variable(k, 0), shift(k, ty.b, 1), motive, methods, fields, inner.depth)
+        field.ty = ih
         var scope = enter(&inner, ih)
-        let result = check_fields(k, &scope, m, t.a.a, shift(k, ty.a, 1), i + 1)
+        let result = check_fields(k, &scope, m, &field, t.a.a, shift(k, ty.a, 1), rest, i + 1)
         body = node(k, METHOD, result, null, null, null)
     }
     node(k, METHOD, body, marker, null, null)
@@ -392,20 +400,13 @@ fn check_clauses(k: *State, c: *Context, n: *Nested, h: *Inductive, self: *Expr,
         m.cell = h.cells + id
         m.nested = n
         m.traverse = traverse
-        m.self = indexed(k, INDUCTIVE, m.cell.owner.id, self.a, self.b, null)
+        m.self = family_term(k, m.cell.owner, self.a, self.b, null)
         m.methods = checked
         m.motive = focus(k, motive, slot)
-        if n != null {
-            var generic = fields_of(m.cell)
-            var i = 0
-            while i < m.cell.fields {
-                m.generic[i] = generic.b
-                generic = generic.a
-                i += 1
-            }
-        }
+        var fields = zeroed(Hypotheses)
+        let generic = if n == null { null } else { fields_of(m.cell) }
         let signature = at_parameters(k, m.cell.signature, m.self)
-        let body = check_fields(k, c, &m, (*cursor).a, signature, 0)
+        let body = check_fields(k, c, &m, &fields, (*cursor).a, signature, generic, 0)
         checked = indexed(k, CLAUSE, slot * CELL_LIMIT + id, body, checked, null)
         *cursor = (*cursor).b
         id += 1
@@ -421,17 +422,24 @@ struct Eliminator {
 fn check_eliminator(k: *State, c: *Context, t: *Expr, h: *Inductive, root: *Expr) -> Eliminator {
     var motive: *Expr = null
     var entry = t.c
+    var member = h
     while entry != null {
         var m = zeroed(MotiveCheck)
         m.start = c.depth
         let n = nested_slot(h, entry.index / FAMILIES)
-        let family = k.families[entry.index % FAMILIES]
-        if n == null { m.self = indexed(k, INDUCTIVE, family.id, root.a, root.b, null) }
+        // read_induction lists the mutual block in declaration order,
+        // followed by the motives of its registered nested applications.
+        let family = if n == null { member } else { n.owner }
+        if n == null {
+            m.self = family_term(k, family, root.a, root.b, null)
+            member = member.next
+        }
         else { m.self = nested_instance(k, n, root) }
         m.prior = motive
         m.fixed = entry.c != null
         let header = at_parameters(k, family.header, m.self)
-        let body = check_motive(k, c, &m, entry.a, header, 0, family.recursive_indices)
+        var fields = zeroed(Hypotheses)
+        let body = check_motive(k, c, &m, entry.a, header, &fields, family.recursive_indices)
         motive = indexed(k, MOTIVE, entry.index, body, motive, entry.c)
         entry = entry.b
     }
@@ -496,7 +504,7 @@ fn eliminator(k: *State, c: *Context, t: *Expr, h: *Inductive, root: *Expr) -> E
 }
 
 fn infer_induction(k: *State, c: *Context, t: *Expr) -> Typed {
-    let h = k.families[t.index]
+    let h = t.nominal.family
     let subject = infer(k, c, t.a)
     let start = if t.d == null { 0 } else { t.d.index }
     let root = induction_root(k, h, nested_slot(h, start), subject.ty)

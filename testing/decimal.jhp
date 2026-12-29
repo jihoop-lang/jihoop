@@ -18,18 +18,20 @@ struct Program {
 }
 
 fn instruction(op: str, args: []i64) -> Instruction {
+    expect(args.len <= 5)
     var row = Instruction { op, count: args.len, args: zeroed([5]i64) }
     for i, arg in args { row.args[i] = arg }
     row
 }
 
 fn normal(w: []str, f: Function) -> Instruction {
+    if w.len < 2 { fail("missing decimal operand") }
     if w[0] == "label" { return instruction("label", zeroed([]i64)) }
     if w[0] == "jump" { expect(w.len == 2); return instruction("jump", [label(f, w[1])]) }
     if w[0] == "unless" { expect(w.len == 3); return instruction("unless", [slot(w[1]), label(f, w[2])]) }
     if w[0] == "return" { expect(w.len == 3); return instruction("return", [slot(w[1]), number(w[2])]) }
     if w[0] == "store" { expect(w.len == 4); return instruction("store", [slot(w[1]), slot(w[2]), number(w[3])]) }
-    expect(w[1] == "=")
+    expect(w.len >= 3 && w[1] == "=")
     if w[2] == "const" { expect(w.len == 4); return instruction("lit", [slot(w[0]), number(w[3])]) }
     expect(w.len == 5)
     let y = if w[2] == "copy" { number(w[4]) } else { slot(w[4]) }
@@ -49,7 +51,7 @@ fn formatter(ctx: *Context, target: str, opt: str, change: Edit) -> Program {
 
 fn words(mem: *Arena, source: str) -> Program {
     let header = index_of(source, "\ncode\n") |> value_or(-1)
-    expect(header > 0)
+    expect(header > 0 && header <= source.len - 6)
     let prefix = vec.new(str, mem)
     for row in lines(source[..header]) { vec.push(prefix, row) }
     let fields = vec.view(prefix)
@@ -59,15 +61,17 @@ fn words(mem: *Arena, source: str) -> Program {
         "incorrect decimal contract")
     let body = source[header + 6..]
     let end = index_of(body, "\nendfn\n") |> value_or(-1)
-    expect(end > 0 && trim(body[end + 7..]) == "end-core")
+    expect(end > 0 && end <= body.len - 7 && trim(body[end + 7..]) == "end-core")
     let raw = vec.new(Instruction, mem)
     let loops = vec.new(i64, mem)
     var parse = -1
     for line in lines(body[..end]) {
         var row = zeroed(Instruction)
-        for field in split(line, " ") {
-            if row.op == "" { row.op = field }
-            else { row.args[row.count] = number(field); row.count += 1 }
+        for i, field in split(line, " ") {
+            if i == 0 { row.op = field; continue }
+            require(i > 0 && i <= 5, "excess decimal operands")
+            row.args[i - 1] = number(field)
+            row.count = i
         }
         if row.op == "loop" { vec.push(loops, raw.len) }
         if row == instruction("copy", [111, 52, 1]) && parse < 0 { parse = raw.len }
@@ -76,14 +80,16 @@ fn words(mem: *Arena, source: str) -> Program {
     // The model owns 24 fresh words. The formatter need not initialize
     // anything before the returned pointer.
     let code = vec.view(raw)
+    require(code.len > 24, "missing decimal model prologue")
     for i in 0..24 { expect(code[i] == instruction("lit", [i + 1, 0])) }
     expect(code[24] == instruction("copy", [25, 1, 24]))
     expect(loops.len == 2)
     let head = loops.data[0]
     let scan = loops.data[1]
+    expect(head > 25 && head < code.len && scan > parse && scan < code.len)
     let exit = code[head].args[0]
     let done = code[scan].args[0]
-    expect(25 < head && head < exit && exit < parse && parse < scan && scan < done)
+    expect(head < exit && exit < parse && scan < done && done < code.len)
     expect(code[head].args[1] == 19 && code[scan].args[1] == 18)
     expect(code[exit] == instruction("label", zeroed([]i64)) && code[done] == code[exit])
     Program { mem, code, model: true, wasm: false, pos: 52, n: 57, head, exit, parse, scan, done, start: 25 }
@@ -101,10 +107,12 @@ fn scalar(f: Program, state: *Branch, op: str, a: Expr, b: Expr) -> Expr {
     if op == "sub" && is_num(a, 24) && is_num(b, 1) { return num(23) }
     if op == "eq" && is_bit(a) && is_num(b, 0) { return num(1 - a.value) }
     if op == "lt" || op == "gt" || op == "eq" || op == "ne" {
-        require(state.used < state.tests.len, "extra decimal branch")
-        let test = state.tests[state.used]
+        let used = state.used
+        let tests = state.tests
+        require(used >= 0 && used < tests.len, "extra decimal branch")
+        let test = tests[used]
         require(test.op == op && equal(test.a, a) && equal(test.b, b), "incorrect decimal guard")
-        state.used += 1
+        state.used = used + 1
         return num(test.bit)
     }
     if op == "div" || op == "mod" { require(a.op == "n" && is_num(b, 10), "incorrect decimal divisor") }
@@ -119,9 +127,16 @@ fn scalar(f: Program, state: *Branch, op: str, a: Expr, b: Expr) -> Expr {
     term(f.mem, op, [a, b])
 }
 
+// A word instruction mixes registers, immediates and jump targets.
+// Only register operands have to belong to the replay register file.
+fn register(index: i64) -> i64 {
+    if index < 0 || index >= 256 { fail("invalid decimal register") }
+    index
+}
+
 fn trial(f: Program, start: i64, inputs: []Binding, tests: []Guard, expected: Expr, effects: []Expr, after: []Binding) {
     let r = alloc_slice(Expr, f.mem, 256)
-    for b in inputs { r[b.index] = b.word }
+    for b in inputs { r[register(b.index)] = b.word }
     var state = Branch { tests, used: 0 }
     let writes = vec.new(Expr, f.mem)
     var pc = start
@@ -137,9 +152,9 @@ fn trial(f: Program, start: i64, inputs: []Binding, tests: []Guard, expected: Ex
         pc += 1
         let op = row.op
         let args = row.args
-        let dst = args[0]
         if op == "label" { continue }
-        if op == "jump" { pc = dst; continue }
+        if op == "jump" { pc = args[0]; continue }
+        let dst = register(args[0])
         if op == "unless" {
             expect(is_bit(r[dst]))
             if is_num(r[dst], 0) { pc = args[1] }
@@ -147,13 +162,15 @@ fn trial(f: Program, start: i64, inputs: []Binding, tests: []Guard, expected: Ex
         }
         if op == "return" {
             expect(args[1] == if f.model { 2 } else { 1 })
-            outcome = term(f.mem, "return", r[dst..dst + args[1]])
+            let end = dst + args[1]
+            require(end >= dst && end <= r.len, "invalid decimal result range")
+            outcome = term(f.mem, "return", r[dst..end])
             break
         }
         if op == "store" {
             require(!f.model && args[2] == 1, "incorrect decimal store width")
-            let p = r[args[1]]
-            require(p.op == "address", "invalid decimal byte address")
+            let p = r[register(args[1])]
+            require(p.op == "address" && p.args.len == 1, "invalid decimal byte address")
             vec.push(writes, store(f.mem, p.args[0], r[dst]))
             continue
         }
@@ -165,24 +182,27 @@ fn trial(f: Program, start: i64, inputs: []Binding, tests: []Guard, expected: Ex
         require(!f.model || dst > 48, "direct decimal model array access")
         if op == "insert" || op == "extract" {
             require(f.model && bound.op != "" && args[1] == 200 && row.count == 5 &&
-                args[3] == 25 && args[4] == 24 && equal(r[args[2]], term(f.mem, "mul", [bound, num(8)])),
+                args[3] == 25 && args[4] == 24 && equal(r[register(args[2])], term(f.mem, "mul", [bound, num(8)])),
                 "incorrect decimal displacement")
             if op == "insert" { vec.push(writes, store(f.mem, bound, r[dst])) }
             else if start >= f.parse { r[dst] = term(f.mem, "read", [bound]) }
             else {
-                require(writes.len == 1 && equal(writes.data[0].args[0], bound), "missing decimal digit write")
-                r[dst] = writes.data[0].args[1]
+                require(writes.len == 1, "missing decimal digit write")
+                let written = writes.data[0].args
+                require(written.len == 2 && equal(written[0], bound), "missing decimal digit write")
+                r[dst] = written[1]
             }
             bound = zeroed(Expr)
         } else if op == "copy" {
-            expect(args[2] == 1 && r[args[1]].op != "")
-            r[dst] = r[args[1]]
+            let src = r[register(args[1])]
+            expect(args[2] == 1 && src.op != "")
+            r[dst] = src
         } else if op == "lit" { r[dst] = num(args[1]) }
-        else { r[dst] = scalar(f, &state, op, r[args[1]], r[args[2]]) }
+        else { r[dst] = scalar(f, &state, op, r[register(args[1])], r[register(args[2])]) }
     }
     require(bound.op == "" && equal(outcome, expected) && state.used == tests.len, "incorrect decimal exit or result")
     require(same(vec.view(writes), effects), "incorrect decimal byte sequence")
-    for b in after { require(equal(r[b.index], b.word), "incorrect decimal continuation") }
+    for b in after { require(equal(r[register(b.index)], b.word), "incorrect decimal continuation") }
 }
 
 fn carry(f: Program, pos: Expr, n: Expr) -> []Binding {
@@ -213,7 +233,7 @@ fn encode(f: Program) {
         trial(f, f.head + 1, current, [guard("lt", digit, num(48), 1)], error, [store(m, step, digit)], zeroed([]Binding))
         trial(f, f.head + 1, current, [low, guard("gt", digit, num(57), 1)], error, [store(m, step, digit)], zeroed([]Binding))
     }
-    for bit in [0, 1] {
+    for bit in 0..2 {
         let initial = if bit == 1 { term(m, "sub", [num(0), value]) } else { value }
         trial(f, f.start, inputs, [guard("gt", value, num(0), bit)], num(f.head), [store(m, num(23), num(0))], carry(f, num(23), initial))
         let next = if bit == 1 { f.exit } else { f.head }
@@ -242,7 +262,7 @@ fn decoder(f: Program) {
     let error = term(m, "return", [num(0), num(0)])
     let none = zeroed([]Expr)
     let finished = zeroed([]Binding)
-    for bit in [0, 1] {
+    for bit in 0..2 {
         let first = if bit == 1 { term(m, "add", [pos, num(1)]) } else { pos }
         let sign = if bit == 1 { -1 } else { 1 }
         let lead = guard("eq", current, num(45), bit)

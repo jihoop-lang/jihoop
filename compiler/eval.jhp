@@ -90,7 +90,10 @@ fn eval_binary(i: *Ins, x: i64, y: i64) -> i64 {
     if k == OP_MUL { return x * y }
     if k == OP_DIV || k == OP_MOD {
         if y == 0 { error(i.token, "division by zero in comptime") }
-        if x == -9223372036854775807 - 1 && y == -1 { error(i.token, "division overflow in comptime") }
+        if y == -1 {
+            if x == -9223372036854775808 { error(i.token, "division overflow in comptime") }
+            return if k == OP_DIV { -x } else { 0 }
+        }
         if k == OP_DIV { return x / y }
         return x % y
     }
@@ -112,11 +115,17 @@ fn eval_binary(i: *Ins, x: i64, y: i64) -> i64 {
 // During static initialization the interpreter computes byte addends.
 // Track their unresolved bases separately. Two Wasm pointers may share
 // a word, so use the target pointer width as the unit for copies.
+fn address_width(c: *Compiler) -> i64 {
+    if c.pointer_bytes == 4 { return 4 }
+    if c.pointer_bytes == 8 { return 8 }
+    fatal("invalid target pointer width")
+}
+
 fn track_addresses(e: *Evaluation, i: *Ins, frame: *i64) {
     let c = e.compiler
     let bases = e.addresses
     let k = i.kind
-    let stride = 8 / c.pointer_bytes
+    let stride = 8 / address_width(c)
     let dst = i.dst * stride
     let x = i.x * stride
     if k == OP_SYMBOL || k == OP_FUNCTION { bases[dst] = i }
@@ -155,6 +164,16 @@ fn track_addresses(e: *Evaluation, i: *Ins, frame: *i64) {
     }
 }
 
+// Decode each multiword operand as a complete span of the local frame.
+// Empty calls can start at the one-past slot. Check the remaining length
+// before forming the end so a large count cannot wrap around.
+fn eval_span(frame: [var]i64, start: i64, count: i64) -> [var]i64 {
+    if start < 0 || start > frame.len { fatal("invalid Core frame offset") }
+    let rest = frame[start..]
+    if count < 0 || count > rest.len { fatal("invalid Core frame width") }
+    rest[..count]
+}
+
 fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
     if depth > 128 {
         if e.partial { e.fuel = -1; return }
@@ -162,11 +181,8 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
     }
     if !consume_fuel(e, b.slots) { return }
     let frame = alloc_slice(i64, e.mem, b.slots)
-    var n = 0
-    while n < b.inputs {
-        frame[n] = args[n]
-        n = n + 1
-    }
+    let inputs = eval_span(frame, 0, b.inputs)
+    for n in 0..inputs.len { inputs[n] = args[n] }
     var pc = b.first
     while pc != null {
         if !consume_fuel(e, 1) { return }
@@ -174,31 +190,35 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
         pc = i.next
         let k = i.kind
         if e.addresses != null { track_addresses(e, i, frame.data) }
-        if k == OP_IMM {
-            frame[i.dst] = i.x
-        } else if k == OP_SYMBOL {
-            if e.addresses == null { error(i.token, "expected a constant without a linker address") }
-            frame[i.dst] = i.x
-        } else if k == OP_FUNCTION && e.addresses != null {
-            frame[i.dst] = 0
+        let dst = i.dst
+        let x = i.x
+        let y = i.y
+        if k == OP_IMM || k == OP_SYMBOL || (k == OP_FUNCTION && e.addresses != null) {
+            if k == OP_SYMBOL && e.addresses == null { error(i.token, "expected a constant without a linker address") }
+            if dst < 0 || dst >= frame.len { fatal("invalid comptime destination") }
+            frame[dst] = if k == OP_FUNCTION { 0 } else { x }
         } else if k == OP_COPY {
             if !consume_fuel(e, i.y) { return }
-            n = 0
-            while n < i.y {
-                frame[i.dst + n] = frame[i.x + n]
-                n = n + 1
-            }
+            let src = eval_span(frame, x, y)
+            let dest = eval_span(frame, dst, y)
+            // Both decoded spans have y words. Preserve forward overlap.
+            copy_array(i64, dest.data, src.data, y)
         } else if k == OP_EXTRACT || k == OP_INSERT {
             // Local array displacements use the same bounds checks as
             // runtime indexing. They never represent host pointers.
             if !consume_fuel(e, (i.y + 7) / 8) { return }
-            var offset = i.x
-            if i.dynamic != null { offset += frame[i.dynamic.slot] }
+            var offset = x
+            if i.dynamic != null {
+                let index = i.dynamic.slot
+                if index < 0 || index >= frame.len { fatal("invalid comptime displacement slot") }
+                offset += frame[index]
+            }
             if offset < 0 || offset > b.slots * 8 - i.y { error_guided(i.token, advice.INDEX, "array index out of bounds") }
             let field = (frame.data as *u8) + offset
-            let data = (frame[i.dst..].data) as *u8
+            let region = eval_span(frame, dst, (y + 7) / 8)
+            let data = region.data as *u8
             if e.addresses != null {
-                let width = e.compiler.pointer_bytes
+                let width = address_width(e.compiler)
                 var byte = 0
                 while byte + width <= i.y {
                     let member = (offset + byte) / width
@@ -211,28 +231,35 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             if k == OP_INSERT {
                 copy_bytes(field, data, i.y)
             } else {
-                frame[i.dst + (i.y - 1) / 8] = 0
+                if region.len > 0 { region[region.len - 1] = 0 }
                 copy_bytes(data, field, i.y)
             }
-        } else if k == OP_JUMP || k == OP_FALSE {
-            if k == OP_JUMP || frame[i.x] == 0 { pc = i.target }
-        } else if k == OP_CALL && e.projection != null {
-            projected_call(e, i, frame[i.x..].data, frame[i.dst..].data, depth + 1)
-            if e.partial && e.fuel < 0 { return }
-        } else if k == OP_CALL && e.verifying {
-            verified_call(i, frame[i.x..].data, frame[i.dst..].data, e.enforce_guard)
+        } else if k == OP_JUMP {
+            pc = i.target
+        } else if k == OP_FALSE || k == OP_BOUNDS {
+            if x < 0 || x >= frame.len { fatal("invalid comptime test operand") }
+            let test = frame[x]
+            if k == OP_FALSE {
+                if test == 0 { pc = i.target }
+            } else if test < 0 || test >= y { error_guided(i.token, advice.INDEX, "array index out of bounds") }
         } else if k == OP_CALL {
             if spelled(i.token, "syscall") { error(i.token, "syscall is unavailable in comptime") }
-            if !e.partial && b.func == null { save_constant_guard(e.compiler, i, frame[i.x..].data) }
-            if i.func.code == null { resolve(e.compiler, i.func, null) }
-            if i.func.code == null { report(i.token, "cycle evaluating function ", i.func.name.text) }
-            eval_body(e, i.func.code, frame[i.x..].data, frame[i.dst..].data, depth + 1)
-        } else if k == OP_RETURN {
-            n = 0
-            while n < i.y {
-                out[n] = frame[i.x + n]
-                n = n + 1
+            let params = eval_span(frame, x, y)
+            let result = eval_span(frame, dst, words(i.func.result))
+            if e.projection != null {
+                projected_call(e, i, params.data, result.data, depth + 1)
+                if e.partial && e.fuel < 0 { return }
+            } else if e.verifying {
+                verified_call(i, params.data, result.data, e.enforce_guard)
+            } else {
+                if !e.partial && b.func == null { save_constant_guard(e.compiler, i, params.data) }
+                if i.func.code == null { resolve(e.compiler, i.func, null) }
+                if i.func.code == null { report(i.token, "cycle evaluating function ", i.func.name.text) }
+                eval_body(e, i.func.code, params.data, result.data, depth + 1)
             }
+        } else if k == OP_RETURN {
+            let result = eval_span(frame, x, y)
+            for n in 0..result.len { out[n] = result[n] }
             return
         } else if k == OP_HOST {
             error(i.token, "host calls are unavailable in comptime")
@@ -243,16 +270,16 @@ fn eval_body(e: *Evaluation, b: *Body, args: *i64, out: *i64, depth: i64) {
             error(i.token, "function addresses are unavailable in comptime")
         } else if k == OP_VECTOR {
             eval_vector(e, i, frame.data)
-        } else if k == OP_FLOAT {
-            frame[i.dst] = eval_float(e, i, frame[i.x], frame[i.y])
-        } else if unsigned_op(k) {
-            frame[i.dst] = eval_unsigned(i, frame[i.x], frame[i.y])
-        } else if k == OP_BOUNDS {
-            if frame[i.x] < 0 || frame[i.x] >= i.y { error_guided(i.token, advice.INDEX, "array index out of bounds") }
-        } else if i.checked_constant {
-            frame[i.dst] = checked_constant(e.compiler, i, frame[i.x], frame[i.y])
-        } else if k >= OP_ADD && k <= OP_GE {
-            frame[i.dst] = eval_binary(i, frame[i.x], frame[i.y])
+        } else if k == OP_FLOAT || unsigned_op(k) || i.checked_constant || (k >= OP_ADD && k <= OP_GE) {
+            if dst < 0 || dst >= frame.len { fatal("invalid comptime destination") }
+            if x < 0 || x >= frame.len { fatal("invalid comptime left operand") }
+            if y < 0 || y >= frame.len { fatal("invalid comptime right operand") }
+            let left = frame[x]
+            let right = frame[y]
+            if k == OP_FLOAT { frame[dst] = eval_float(e, i, left, right) }
+            else if unsigned_op(k) { frame[dst] = eval_unsigned(i, left, right) }
+            else if i.checked_constant { frame[dst] = checked_constant(e.compiler, i, left, right) }
+            else { frame[dst] = eval_binary(i, left, right) }
         } else if k != OP_LABEL {
             error(i.token, "pointer operations are unavailable in comptime")
         }
@@ -294,7 +321,7 @@ fn evaluate_words(c: *Compiler, site: *Token, v: *Value, static_offset: i64) -> 
     let mem = arena()
     let e = alloc_one(Evaluation, mem)
     if static_offset >= 0 {
-        e.addresses = alloc_array(*Ins, mem, c.body.slots * (8 / c.pointer_bytes))
+        e.addresses = alloc_array(*Ins, mem, c.body.slots * (8 / address_width(c)))
         e.static_offset = static_offset
     }
     e.compiler = c
