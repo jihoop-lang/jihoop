@@ -1,6 +1,6 @@
 // Let ordinary propagation and register allocation see the words of small
-// records and sums. Wasm passes arguments in memory and has memory.copy, so
-// keep its block copies above two words. Never split overlapping ranges.
+// records and sums. Wasm has memory.copy for larger transfers, so keep
+// its block copies above two words. Never split overlapping ranges.
 fn split_small_copies(c: *Compiler, body: *Body) {
     let limit = if c.target == WASM32 { 2 } else { 4 }
     var i = body.first
@@ -230,26 +230,34 @@ fn truth_test(s: *Slot, first: *Ins, pos: i64) -> *Ins {
     return cmp.next
 }
 
-// logical() copies the left value before branching around the right
-// expression. When only a test reads the joined result, branch directly
-// to its outcome. The right expression still runs on exactly one path.
-fn thread_condition(s: *Slot, copy: *Ins) -> bool {
-    if copy.y != 1 { return false }
-    let result = s + copy.dst
+// A short-circuit edge retains either the left value (C) or its known
+// truth value (Jihoop). When the only consumer is another test, redirect
+// that edge to the outcome and keep the right operand on its own path.
+fn thread_condition(s: *Slot, init: *Ins) -> bool {
+    if init.kind == OP_COPY && init.y != 1 { return false }
+    let result = s + init.dst
     if result.writes != 2 || result.reads != 1 || !scalar(result) { return false }
-    let first = truth_test(s, copy.next, copy.x)
+    var first = init.next
+    var zero = init.x == 0
+    if init.kind == OP_COPY {
+        first = truth_test(s, init.next, init.x)
+        zero = first == init.next
+    } else if first != null && first.kind != OP_FALSE {
+        if first.kind != OP_IMM || first.next == null || first.next.kind != OP_EQ { return false }
+        first = truth_test(s, first, first.next.x)
+    }
     if first == null { return false }
     let join_point = first.target
     if join_point.target != null || join_point.label.incoming != 1 { return false }
     let right = result.definition
     if right == null || right.position <= first.position || right.next != join_point { return false }
-    let last = truth_test(s, join_point.next, copy.dst)
+    let last = truth_test(s, join_point.next, init.dst)
     if last == null { return false }
-    // Two equal test polarities short-circuit to the false destination.
-    // Otherwise the existing join becomes the true destination.
-    let same = (first == copy.next) == (last == join_point.next)
+    // The final test may negate its input. Match the known value to
+    // its taken edge, otherwise use the join as a fall-through target.
+    let taken = zero == (last == join_point.next)
     right.next = join_point.next
-    if same {
+    if taken {
         first.target = last.target
         last.target.label.incoming += 1
     } else {
@@ -271,7 +279,7 @@ fn prune(body: *Body, s: *Slot, check_edges: *bool) -> bool {
             let y = s[i.y].definition.x
             drop = x >= 0 && (x < y || (i.kind == OP_END && x == y))
         }
-        if i.kind == OP_COPY && !drop {
+        if (i.kind == OP_COPY || i.kind == OP_IMM) && !drop {
             drop = thread_condition(s, i)
             if drop { *check_edges = true }
         }
