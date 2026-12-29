@@ -1,6 +1,7 @@
-// PE32+ console executables. Using the same alignment on disk and in
-// memory makes every section offset an RVA, including the import tables.
+// PE32+ console executables. Build the image at its virtual addresses for
+// relocation, then pack the sections at the PE minimum disk alignment.
 const PE_PAGE = 4096
+const PE_FILE = 512
 const PE_BASE = 0x140000000
 
 struct PeImports {
@@ -94,14 +95,20 @@ fn pe_rebases(out: *NativeImage) {
     }
 }
 
-fn pe_section(b: *Buffer, name: *u8, start: i64, size: i64, flags: i64) {
+fn pe_section(b: *Buffer, name: *u8, start: i64, size: i64, flags: i64, offset: i64) -> i64 {
+    let padded = align_up(size, PE_FILE)
     fixed_name(b, name, 8)
     le(b, size, 4)
     le(b, start, 4)
-    le(b, align_up(size, PE_PAGE), 4)
-    le(b, start, 4)
+    le(b, padded, 4)
+    le(b, offset, 4)
     le(b, 0, 12)
     le(b, flags, 4)
+    // Every destination precedes its source. The forward copy also
+    // handles a .text section wider than the gap between those offsets.
+    if b.len > PE_FILE || offset > start { fatal("invalid PE section layout") }
+    copy_bytes(b.data + offset, b.data + start, padded)
+    offset + padded
 }
 
 fn pe_image(c: *Compiler, code: *Buffer) -> *Buffer {
@@ -119,15 +126,13 @@ fn pe_image(c: *Compiler, code: *Buffer) -> *Buffer {
     let read_size = b.len - out.literals
     pad_to(b, align_up(b.len, PE_PAGE))
     place_data(c, &out)
-    if out.data_size == 0 { push(b, 0) }
-    let data_size = b.len - out.data
     relocate_image(c, &out)
     pad_to(b, align_up(b.len, PE_PAGE))
     let reloc = b.len
     pe_rebases(&out)
     let reloc_size = b.len - reloc
     let end = align_up(b.len, PE_PAGE)
-    pad_to(b, end)
+    pad_to(b, align_up(b.len, PE_FILE))
 
     b.len = 0
     le(b, 0x5a4d, 2) // MZ
@@ -135,27 +140,27 @@ fn pe_image(c: *Compiler, code: *Buffer) -> *Buffer {
     le(b, 64, 4)
     le(b, 0x4550, 4) // PE
     le(b, 0x8664, 2)
-    le(b, 4, 2)
+    le(b, if out.data_size == 0 { 3 } else { 4 }, 2)
     le(b, 0, 12) // timestamp and COFF symbols
     le(b, 240, 2)
     le(b, 0x22, 2) // executable, large-address aware
     let optional = b.len
     le(b, 0x20b, 2)
     le(b, 14, 2)
-    le(b, out.literals - out.text, 4)
-    le(b, end - out.literals, 4)
+    le(b, align_up(code.len, PE_FILE), 4)
+    le(b, align_up(read_size, PE_FILE) + align_up(out.data_size, PE_FILE) + align_up(reloc_size, PE_FILE), 4)
     le(b, 0, 4)
     le(b, out.text + c.entry.label.offset, 4)
     le(b, out.text, 4)
     le(b, out.base, 8)
     le(b, PE_PAGE, 4)
-    le(b, PE_PAGE, 4)
+    le(b, PE_FILE, 4)
     le(b, 6, 4) // minimum OS
     le(b, 0, 4)
     le(b, 6, 4) // minimum subsystem
     le(b, 0, 4)
     le(b, end, 4)
-    le(b, PE_PAGE, 4)
+    le(b, PE_FILE, 4)
     le(b, 0, 4)
     le(b, 3, 2) // console
     le(b, 0x8160, 2) // high-entropy ASLR, dynamic base, NX, terminal server aware
@@ -174,10 +179,11 @@ fn pe_image(c: *Compiler, code: *Buffer) -> *Buffer {
         i += 1
     }
     if b.len != optional + 240 { fatal("invalid PE32+ header size") }
-    pe_section(b, ".text", out.text, code.len, 0x60000020)
-    pe_section(b, ".rdata", out.literals, read_size, 0x40000040)
-    pe_section(b, ".data", out.data, data_size, 0xc0000040)
-    pe_section(b, ".reloc", reloc, reloc_size, 0x42000040)
-    b.len = end
+    var offset = pe_section(b, ".text", out.text, code.len, 0x60000020, PE_FILE)
+    offset = pe_section(b, ".rdata", out.literals, read_size, 0x40000040, offset)
+    if out.data_size != 0 {
+        offset = pe_section(b, ".data", out.data, out.data_size, 0xc0000040, offset)
+    }
+    b.len = pe_section(b, ".reloc", reloc, reloc_size, 0x42000040, offset)
     b
 }
