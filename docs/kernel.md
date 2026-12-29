@@ -461,6 +461,41 @@ addresses are live or disjoint. The caller must provide the permissions
 in the [memory contract](memory.md). The bridge requires Core VC replay.
 Recursive heap predicates use a separate [structural proof](structural.md).
 
+### Use a traversal certificate
+
+A [checked traversal](symbolic.md#check-every-step-of-a-traversal)
+proves how the accumulator changes on every step. The usual
+`certificate(f)` still supplies the pointwise and arithmetic
+postconditions. Use `certificate(f, traversal)` for a pair of that
+proof and the full traversal history. Its type is given by
+`int_spec(f, traversal)` applied to the same inputs and result.
+
+For example, let `t = snd(certificate(count[positive], traversal)(n, a, ok))`.
+
+* `fst(t)` is an `Int64 -> Int64` function. At cursor `i` it gives the
+  number of matches in the first `i` words. Only `0 <= i <= n` matters.
+* `fst(snd(t))` proves that the count starts at zero and ends at the
+  returned value.
+* `snd(snd(t))` describes the change for all adjacent positions
+  `0 <= i`, `j == i + 1`, `j <= n`. It includes the callback domain.
+  A match increments the count. A miss leaves it alone.
+
+For a filter the last component is a pair. The extra proof locates
+each match in the actual output at the prefix count and proves the
+stored word equals the input. For a fold the two endpoints are the
+seed and the answer, and the change is the checked reducer equation.
+The independent checker reconstructs these types only after replaying
+the initial state, memory accesses, branch updates and return against
+the embedded Core.
+
+The [count and filter example](../examples/count_filter.jhp) uses
+[`std.verified.traversal`](../lib/std/verified/traversal.jhp) to compare
+two histories at every cursor by interval induction. This identifies
+the exact position of each repeated word, even on unsorted input.
+The [maximum example](../examples/fold_maximum.jhp) shows that a left
+fold dominates the seed and every input. Its last theorem returns an
+index of a maximal input, or `-1` for the seed.
+
 ### Reuse a proof after replacing a function
 
 Suppose a scan counts the words above a threshold in a sorted slice.
