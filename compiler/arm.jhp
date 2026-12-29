@@ -217,6 +217,14 @@ fn arm_compare(a: *ArmCode, i: *Ins, branch: bool) {
     }
 }
 
+fn arm_scale(k: i64, n: i64) -> i64 {
+    if k == OP_SHL { return n & 63 }
+    if k != OP_MUL || n <= 0 || (n & (n - 1)) != 0 { return -1 }
+    var shift = 0
+    while (1 << shift) != n { shift += 1 }
+    shift
+}
+
 fn arm_operation(a: *ArmCode, i: *Ins, dst: i64) {
     let x = arm_input(a, i.x, 9)
     let k = i.kind
@@ -227,13 +235,13 @@ fn arm_operation(a: *ArmCode, i: *Ins, dst: i64) {
             else { arm_addr(a.b, dst, x, -n) }
             return
         }
-        if k == OP_SHL || k == OP_SHR {
-            arm_shift(a.b, dst, x, k == OP_SHL, n)
+        if k == OP_SHR || k == OP_USHR {
+            let op = if k == OP_SHR { 0x9340fc00 } else { 0xd340fc00 }
+            arm_word(a.b, op | ((n & 63) << 16) | (x << 5) | dst)
             return
         }
-        if k == OP_MUL && n > 0 && (n & (n - 1)) == 0 {
-            var shift = 0
-            while (1 << shift) != n { shift += 1 }
+        let shift = arm_scale(k, n)
+        if shift >= 0 {
             arm_shift(a.b, dst, x, true, shift)
             return
         }
@@ -249,24 +257,85 @@ fn arm_operation(a: *ArmCode, i: *Ins, dst: i64) {
 }
 
 fn arm_access(a: *ArmCode, i: *Ins, base: i64, offset: i64) {
-    if i.kind == OP_LOAD {
-        let dst = arm_result(a, i.dst)
-        arm_mem(a.b, true, i.y, dst, arm_input(a, base, 10), offset)
-        arm_write(a, i.dst, dst)
-    } else {
-        let addr = arm_input(a, base, 9)
-        arm_mem(a.b, false, i.y, arm_store_input(a, i.dst, 10), addr, offset)
-    }
+    let load_op = i.kind == OP_LOAD
+    let reg = if load_op { arm_result(a, i.dst) } else { arm_store_input(a, i.dst, 10) }
+    arm_mem(a.b, load_op, i.y, reg, base, offset)
+    if load_op { arm_write(a, i.dst, reg) }
 }
 
-fn arm_fold_address(a: *ArmCode, i: *Ins) -> bool {
-    let use = i.next
-    if use == null || (use.kind != OP_LOAD && use.kind != OP_STORE) || use.x != i.dst { return false }
-    if !scalar_width(use.y) || !slot_literal(a.loc, i.y) || !transient(a.loc.slots, i) { return false }
-    let n = a.loc.slots[i.y].definition.x
-    if n < 0 || n % use.y != 0 || n / use.y >= 4096 { return false }
-    arm_access(a, use, i.x, n)
-    return true
+fn arm_accesses(i: *Ins, pos: i64) -> bool {
+    return i != null && (i.kind == OP_LOAD || i.kind == OP_STORE) && i.x == pos && scalar_width(i.y)
+}
+
+// A field or array element can often be addressed directly from SP.
+// Skip only literals which have no instructions of their own.
+fn arm_frame_access(a: *ArmCode, i: *Ins) -> *Ins {
+    let s = a.loc.slots
+    if !transient(s, i) { return null }
+    var offset = frame_word(a.loc, i.x) * 8
+    var addr = i
+    var use = next_op(s, i)
+    if use != null && use.kind == OP_ADD && use.x == i.dst && known(s + use.y) && transient(s, use) {
+        offset += s[use.y].definition.x
+        addr = use
+        use = next_op(s, use)
+    }
+    if !arm_accesses(use, addr.dst) || arm_displacement(use.y, offset) < 0 { return null }
+    arm_access(a, use, SP, offset)
+    return use
+}
+
+// Combine only adjacent operations. The allocator can reuse an input
+// register immediately after its last read in the original sequence.
+fn arm_fold_address(a: *ArmCode, i: *Ins) -> *Ins {
+    if i.kind == OP_ADDR { return arm_frame_access(a, i) }
+    let s = a.loc.slots
+    var add = i
+    var frame: *Ins = null
+    var index = i.y
+    var shift = 0
+    if i.kind == OP_MUL || i.kind == OP_SHL {
+        add = i.next
+        // A fixed array takes its frame address after scaling the index.
+        // Rebuild that address in a scratch register to keep the index live.
+        if add != null && add.kind == OP_ADDR {
+            frame = add
+            add = add.next
+            if add == null || add.x != frame.dst || !transient(s, frame) { return null }
+        }
+        if add == null || add.kind != OP_ADD || add.y != i.dst { return null }
+        if !transient(s, i) || !known(s + i.y) { return null }
+        shift = arm_scale(i.kind, s[i.y].definition.x)
+        if shift < 0 { return null }
+        index = i.x
+    } else if i.kind != OP_ADD { return null }
+
+    let use = add.next
+    if arm_accesses(use, add.dst) && (shift == 0 || shift == lane_log2(use.y)) && transient(s, add) {
+        var base = 9
+        if frame == null { base = arm_input(a, add.x, 9) }
+        else if frame_word(a.loc, frame.x) == 0 { base = SP }
+        else { arm_slot_addr(a, base, frame.x) }
+        if known(s + index) {
+            let n = s[index].definition.x << shift
+            if arm_displacement(use.y, n) >= 0 {
+                arm_access(a, use, base, n)
+                return use
+            }
+        }
+        let offset = arm_input(a, index, 10)
+        let load_op = use.kind == OP_LOAD
+        let reg = if load_op { arm_result(a, use.dst) } else { arm_store_input(a, use.dst, 11) }
+        arm_indexed_mem(a.b, load_op, use.y, reg, base, offset, shift != 0)
+        if load_op { arm_write(a, use.dst, reg) }
+        return use
+    }
+    // ADD can shift the index even for a wider stride or a later use.
+    if add == i || frame != null { return null }
+    let dst = arm_result(a, add.dst)
+    arm_rrr(a.b, 0x8b000000 | (shift << 10), dst, arm_input(a, add.x, 9), arm_input(a, index, 10))
+    arm_write(a, add.dst, dst)
+    return add
 }
 
 // Run complete 32-byte groups before the original scalar loop. Its
@@ -342,7 +411,7 @@ fn arm_ins(a: *ArmCode, i: *Ins) {
         arm_write(a, i.dst, dst)
     } else if k == OP_LOAD || k == OP_STORE {
         if scalar_width(i.y) {
-            arm_access(a, i, i.x, 0)
+            arm_access(a, i, arm_input(a, i.x, 9), 0)
         } else if k == OP_LOAD {
             arm_read(a, 10, i.x, 0)
             if i.y % 8 != 0 { arm_store(b, frame_word(a.loc, i.dst) + i.y / 8, 31) }
@@ -374,8 +443,13 @@ fn arm_ins(a: *ArmCode, i: *Ins) {
         arm_write(a, i.dst, 9)
     } else if k == OP_BOUNDS || k == OP_INDEX || k == OP_END {
         let index = arm_input(a, i.x, 9)
-        if k == OP_BOUNDS { arm_imm(b, 10, i.y) } else { arm_read(a, 10, i.y, 0) }
-        arm_rrr(b, 0xeb000000, 31, index, 10)
+        if k == OP_BOUNDS && i.y >= 0 && i.y < 4096 {
+            arm_word(b, 0xf100001f | (i.y << 10) | (index << 5)) // cmp index, #length
+        } else {
+            var limit = 10
+            if k == OP_BOUNDS { arm_imm(b, 10, i.y) } else { limit = arm_input(a, i.y, 10) }
+            arm_rrr(b, 0xeb000000, 31, index, limit)
+        }
         arm_word(b, if k == OP_END { 0x54000049 } else { 0x54000043 }) // b.ls or b.lo +8
         arm_word(b, 0xd4200000)
     } else if k == OP_CALL {
@@ -493,10 +567,10 @@ fn arm_function(a: *ArmCode, f: *Function) {
         } else if p.slots != null && compare_branch(p.slots, ins) {
             arm_compare(a, ins, true)
             ins = ins.next
-        } else if ins.kind == OP_ADD && arm_fold_address(a, ins) {
-            ins = ins.next
         } else {
-            arm_ins(a, ins)
+            var used: *Ins = null
+            if p.slots != null { used = arm_fold_address(a, ins) }
+            if used != null { ins = used } else { arm_ins(a, ins) }
         }
         if debug != null { debug_instructions(debug, pc, b.len, first, ins) }
         ins = ins.next
