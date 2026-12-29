@@ -125,7 +125,7 @@ locals. For a small scalar body with a single recursive call remaining,
 
 ### Bounds checks
 
-At `-O3`, a verified private function can use a precondition such as
+With `--runtime-checks -O3`, a verified private function can use a precondition such as
 `0 <= i < xs.len` when each caller has proved it. The optimizer removes
 the corresponding trap and keeps the load or store. It can also use
 [local evidence](../compiler/opt/bounds.jhp) without a contract. For
@@ -141,8 +141,8 @@ valid length. The read in the success branch needs no second comparison.
 When the two sign-bit flips in Core serve only that branch, the backends
 can use an unsigned comparison directly.
 
-For a guaranteed result at either level, use
-[`--static-safety`](safety.md#require-bounds-at-compile-time). The
+Pure Jihoop builds default to
+[`--static-safety`](safety.md#require-bounds-at-compile-time) at both levels. The
 [compiler](../compiler/static_bounds.jhp) checks the original Core before
 erasing the checks and audits the emitted functions afterwards. It may
 reject a safe program if the analysis cannot establish a bound, including

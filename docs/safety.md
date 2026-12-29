@@ -88,16 +88,19 @@ parameter type. The slice and index keep their usual runtime layouts.
 Pass guarded functions directly so the caller can prove the bounds.
 At `-O3` the compiler can use a private function's verified contract,
 including an explicit `requires` clause, to remove proven index and slice
-range checks. Ordinary builds keep checks that still need a runtime
-decision. See [dependent results](kernel.md#use-a-proof-in-a-program)
+range checks. With `--runtime-checks`, the compiler keeps checks that
+still need a runtime decision. See [dependent results](kernel.md#use-a-proof-in-a-program)
 for the value and proof visible inside a theorem.
 
 ## Require bounds at compile time
 
-Use `--static-safety` with `check`, `build`, `run` or `emit-core` to require
-a proof for each array or slice access. At both `-O0` and `-O3`, compilation
-stops if a check would remain. You can add `--verified` to require proofs
-of the functions themselves. On its own, `--verified` allows runtime checks.
+Pure Jihoop source commands (`check`, `build`, `run`, `emit-core`) now
+require a proof for each array or slice access by default. At both
+`-O0` and `-O3`, compilation stops if a check would remain. You can
+add `--verified` to require proofs of the functions themselves. Use
+`--static-safety` explicitly in automation to reject incompatible inputs
+such as C files. To migrate code that still depends on runtime checks,
+see [compatibility and diagnostics](compiler.md#understand-an-error-during-a-run).
 
 In [static_bounds.jhp](../examples/static_bounds.jhp), the argument count
 is unknown until the program runs. Its low bit is always 0 or 1.
@@ -112,7 +115,7 @@ Compare the two instruction lists. The second keeps the `load` in `at`
 and removes the `bounds` instruction.
 
 ```sh
-out/jihoop emit-core examples/static_bounds.jhp
+out/jihoop emit-core --runtime-checks examples/static_bounds.jhp
 out/jihoop emit-core --static-safety --verified examples/static_bounds.jhp
 ```
 
@@ -134,7 +137,7 @@ the original obligations before the compiler removes the checks.
 
 ### Prove integer division safe
 
-The same flag requires a nonzero divisor for integer `/` and `%`, even
+The compiler also requires a nonzero divisor for integer `/` and `%`, even
 when the result is unused. For signed words it also rules out the pair
 `-9223372036854775808` and `-1`. A positive divisor satisfies both rules.
 
@@ -239,9 +242,9 @@ table's backing storage alone does not release its independent arenas.
 
 ## Keep the length with the allocation
 
-`alloc_slice` gives you a zero-filled writable slice. In ordinary code an
-invalid subscript traps before touching memory. In a verified function
-the compiler requires a proof that the subscript will succeed.
+`alloc_slice` gives you a zero-filled writable slice. The compiler requires
+a proof that the subscript will succeed. In ordinary code compiled with
+`--runtime-checks`, an invalid subscript traps before touching memory.
 
 ```jihoop check
 import std.arena { arena, alloc_slice, release }

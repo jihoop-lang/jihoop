@@ -203,26 +203,32 @@ the index (`2`), the length (`2`) and a caret at `[`. The valid indices
 are `0` and `1`. Try again with `xs[i - 1]`. Use `--en` or `--ko` for
 an extra hint, or look up `jihoop doc JH1013`.
 
-- The prompt, `eval`, the playground and unoptimized `run` for top-level
-  statements, `-e` or standard input show these errors. With a named `main`,
-  try `jihoop run --en demo.jhp`. The report goes to standard error
-  and the process exits with status 1.
-- Invalid indices, slice endpoints, a null pointer in `str` or a nonempty
-  `slice_from`, and invalid integer division or remainder have reports.
-  These checks cover Jihoop source in the local project. They do not check
-  arbitrary pointer operations.
-- Ordinary builds, ordinary runs of a named `main` and `run -O3` keep
-  the original machine traps. For an instrumented executable, use
-  `jihoop build --runtime-errors demo.jhp -o demo`. This adds checks
-  and embeds paths and short source excerpts. You can also request
-  `run -O3 --runtime-errors`. Use these options on Jihoop programs
-  without C inputs, object output or `--pcc`. The ordinary trap remains
-  available when the standard library helper is missing or a function
-  has less than 16 words of frame space left.
-- `--static-safety` turns off automatic runtime diagnostics in `run`. Use it
-  with Jihoop sources only. It cannot be combined with `--runtime-errors`,
-  `--pcc`, `--core-proof`, object output (`-c`), C header imports or C,
-  object or archive inputs.
+- For pure Jihoop, `check`, `build`, `run` and `emit-core` require
+  [static safety proofs](safety.md#require-bounds-at-compile-time) by
+  default. A failed proof stops compilation before the program can run.
+  This also applies to snippets, direct script execution and incremental
+  checks. The language options `--ko` and `--en` only change the hints.
+- To migrate an older project, try `jihoop check --runtime-checks`,
+  then `jihoop run --runtime-checks demo.jhp`. This mode keeps machine
+  traps for checks the optimizer cannot remove. Pass the flag on each
+  command, including `build --project --runtime-checks` to compile a
+  manifest entry directly. It also applies to imported dependencies.
+- For source locations, try `jihoop run --runtime-errors --en demo.jhp`
+  or `jihoop build --runtime-errors demo.jhp -o demo`. The executable
+  includes checks, paths and short source excerpts. On failure it
+  reports to standard error and exits with status 1. The prompt and
+  `eval` retain interactive runtime diagnostics.
+- Reports cover invalid indices, slice endpoints, a null pointer in
+  `str` or a nonempty `slice_from`, and invalid integer division or
+  remainder in local Jihoop source. The ordinary trap remains when the
+  standard library helper is missing or the function has less than 16
+  words of frame space left.
+- Choose at most one of `--static-safety`, `--runtime-checks` and
+  `--runtime-errors`. Explicit `--static-safety` also rejects C header
+  imports, C, object or archive inputs, object output (`-c`), `--pcc`
+  and `--core-proof`. Those paths have their own compilation rules.
+  Compiler-generated test and task runners, editor sessions and tool
+  installation retain their previous behavior.
 
 ## Debug a Linux executable
 

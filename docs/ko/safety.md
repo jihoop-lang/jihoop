@@ -85,16 +85,18 @@ println(end_value(xs), end_value(xs[..0]))
 씁니다. 실행할 때 슬라이스와 인덱스의 메모리 배치는 그대로입니다. 전제조건이
 있는 함수는 호출 지점에서 범위를 증명할 수 있도록 직접 호출하세요. `-O3`에서는
 비공개 함수의 `requires` 등 검증된 계약을 바탕으로 안전성이 증명된 인덱스와
-슬라이스 범위 검사를 제거할 수 있습니다. 일반 빌드에서는 실행할 때 판단해야
+슬라이스 범위 검사를 제거할 수 있습니다. `--runtime-checks`를 쓰면 실행할 때 판단해야
 하는 검사를 남겨 둡니다.
 정리에서 값과 증명을 함께 쓰는 방법은 [함수에서 증명 사용하기](kernel.md#함수에서-증명-사용하기)를 참고하세요.
 
 ## 컴파일할 때 범위 증명하기
 
-`check`, `build`, `run`, `emit-core`에 `--static-safety`를 붙이면 배열과
+순수 Jihoop 소스에서는 `check`, `build`, `run`, `emit-core`가 기본적으로 배열과
 슬라이스에 접근할 때마다 범위 증명을 요구합니다. `-O0`과 `-O3` 모두 범위
 검사가 하나라도 남으면 컴파일을 중단합니다. 함수 자체의 증명도 요구하려면
-`--verified`를 함께 쓰세요. `--verified`만 쓰면 실행 시 검사가 남을 수 있습니다.
+`--verified`를 함께 쓰세요. 자동화할 때 `--static-safety`를 명시하면 C 파일처럼
+호환되지 않는 입력을 거부합니다. 실행 시 검사에 의존하는 코드를 옮기려면
+[호환 옵션과 진단](compiler.md#실행하다가-오류가-났을-때)을 참고하세요.
 
 [static_bounds.jhp](../../examples/static_bounds.jhp)에서 인자 수는 실행할 때
 정해지지만 최하위 비트는 항상 0이나 1입니다.
@@ -109,7 +111,7 @@ fn main(argc: i64) -> i64 = at([10, 42], argc & 1)
 `load`가 남고 범위를 검사하는 `bounds`가 사라집니다.
 
 ```sh
-out/jihoop emit-core examples/static_bounds.jhp
+out/jihoop emit-core --runtime-checks examples/static_bounds.jhp
 out/jihoop emit-core --static-safety --verified examples/static_bounds.jhp
 ```
 
@@ -131,7 +133,7 @@ out/jihoop emit-core --static-safety --verified examples/static_bounds.jhp
 
 ### 정수 나눗셈의 안전성 증명하기
 
-같은 옵션을 쓰면 결과를 사용하지 않아도 정수 `/`와 `%`의 제수가 0이 아님을
+결과를 사용하지 않아도 정수 `/`와 `%`의 제수가 0이 아님을
 증명해야 합니다. 부호 있는 정수에서는 `-9223372036854775808`을 `-1`로
 나누는 경우도 배제해야 합니다. 제수가 양수이면 두 조건이 모두 성립합니다.
 
@@ -233,9 +235,10 @@ visit(false)
 
 ## 할당한 메모리와 길이를 함께 보관하기
 
-`alloc_slice`는 0으로 채운 쓰기 가능한 슬라이스를 반환합니다. 일반 코드에서
-범위를 벗어난 인덱스를 쓰면 메모리에 접근하기 전에 트랩이 발생합니다. 검증
-함수에서는 인덱스가 범위 안에 있음을 컴파일할 때 증명해야 합니다.
+`alloc_slice`는 0으로 채운 쓰기 가능한 슬라이스를 반환합니다. 기본적으로
+인덱스가 범위 안에 있음을 컴파일할 때 증명해야 합니다. 일반 코드를
+`--runtime-checks`로 컴파일하면 범위를 벗어난 인덱스를 쓸 때 메모리에
+접근하기 전에 트랩이 발생합니다.
 
 ```jihoop check
 import std.arena { arena, alloc_slice, release }
