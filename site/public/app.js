@@ -397,20 +397,28 @@ function translate(language) {
   controls()
 }
 
-function menu(open) {
-  $('#menu').setAttribute('aria-expanded', String(open))
-  $('#nav').classList.toggle('open', open)
-}
-$('#menu').onclick = () => menu(!$('#nav').classList.contains('open'))
+// Keep the button directly before its links so Tab follows the document order.
+const menu = $('#menu')
+const nav = $('#nav')
+const expanded = () => menu.getAttribute('aria-expanded') === 'true'
+const closeMenu = () => menu.setAttribute('aria-expanded', 'false')
+menu.onclick = () => menu.setAttribute('aria-expanded', String(!expanded()))
 document.addEventListener('click', e => {
-  if (!e.target.closest('#menu')) menu(false)
+  if (expanded() && !menu.contains(e.target)) closeMenu()
+})
+document.addEventListener('focusin', e => {
+  if (expanded() && !menu.contains(e.target) && !nav.contains(e.target)) closeMenu()
 })
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && $('#nav').classList.contains('open')) {
-    menu(false)
-    $('#menu').focus()
+  if (e.key === 'Escape' && expanded()) {
+    closeMenu()
+    menu.focus()
   }
 })
+matchMedia('(max-width: 800px)').addEventListener('change', closeMenu)
+menu.hidden = false
+$('#language').hidden = false
+
 let currentSearch = location.search
 $('#language').onclick = () => {
   const next = t('ko', 'en')
