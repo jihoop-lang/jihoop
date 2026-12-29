@@ -101,6 +101,7 @@ fn x_shift(x: *XCode, i: *Ins) {
     let right = x.s + i.y
     var subcode = 4
     if i.kind == OP_SHR { subcode = 7 }
+    if i.kind == OP_USHR { subcode = 5 }
     if known(right) {
         x_read(x, dst, i.x)
         shift_imm(x.b, subcode, dst, right.definition.x & 63)
@@ -249,7 +250,11 @@ fn x_arithmetic(x: *XCode, i: *Ins) {
 fn x_ins(x: *XCode, i: *Ins) {
     let b = x.b
     let k = i.kind
-    if k == OP_VECTOR {
+    if k == OP_LABEL {
+        bind(b, i.label)
+    } else if k == OP_JUMP {
+        x_relative(x, 0xe9, i.target.label)
+    } else if k == OP_VECTOR {
         x_vector(b, x.base, i.math, x.s[i.dst].frame, x.s[i.x].frame, x.s[i.y].frame)
     } else if k == OP_SYMBOL {
         x_symbol_address(b, i)
@@ -266,11 +271,14 @@ fn x_ins(x: *XCode, i: *Ins) {
         if i.math.op > CAST_NUMBER { x_read(x, RCX, i.y) }
         x_float(x, i.math)
         x_write(x, i.dst, RAX)
-    } else if unsigned_op(k) {
+    } else if k == OP_USHR {
+        x_shift(x, i)
+    } else if k == OP_UDIV || k == OP_UMOD {
         x_read(x, RAX, i.x)
-        x_read(x, RCX, i.y)
-        arithmetic(b, k)
-        x_write(x, i.dst, RAX)
+        let divisor = x_input(x, i.y, RCX)
+        reg_op(b, 0x31, RDX, RDX)
+        reg_op(b, 0xf7, 6, divisor)
+        x_write(x, i.dst, if k == OP_UMOD { RDX } else { RAX })
     } else if k == OP_INDEX || k == OP_END {
         x_dynamic_bounds(b, x_input(x, i.x, RAX), x_input(x, i.y, RCX), k == OP_END)
     } else if k == OP_BOUNDS {
@@ -320,11 +328,11 @@ fn x_ins(x: *XCode, i: *Ins) {
         slot_address(b, x.base, RSI, x.s[i.dst].frame)
         transfer(b, i.y)
     } else {
-        emit_ins(x, i)
+        fatal("unknown x86 instruction")
     }
 }
 
-fn optimized_function(x: *XCode, a: *Arena, f: *Function) {
+fn x_function(x: *XCode, a: *Arena, f: *Function) {
     let b = x.b
     allocate_registers(x, a, f.code)
     x_prologue(x, f)
@@ -333,16 +341,16 @@ fn optimized_function(x: *XCode, a: *Arena, f: *Function) {
     while i != null {
         let pc = b.len
         let first = i
-        if i.kind == OP_LABEL && i.target != null { accelerate_loop(x, i) }
+        if x.optimize && i.kind == OP_LABEL && i.target != null { accelerate_loop(x, i) }
         var combined: *Ins = null
         if i == zeros.first {
-            x_zero_stores(b, x.base, x.s, &zeros)
+            x_zero_stores(x, &zeros)
             combined = zeros.last
             zeros = next_zero_run(combined.next, x.s)
         }
         if i.kind == OP_ADD || i.kind == OP_MUL { combined = x_address(x, i) }
-        if i.kind == OP_DIV || i.kind == OP_MOD { combined = divide_pair(x, i) }
-        if compare_branch(x.s, i) { combined = select_arms(x, i) }
+        if x.optimize && (i.kind == OP_DIV || i.kind == OP_MOD) { combined = divide_pair(x, i) }
+        if x.optimize && compare_branch(x.s, i) { combined = select_arms(x, i) }
         if combined != null {
             i = combined
         } else if compare_branch(x.s, i) {
@@ -352,14 +360,19 @@ fn optimized_function(x: *XCode, a: *Arena, f: *Function) {
             i.label = local_label(b)
             bind(b, i.label)
         } else if i.kind == OP_JUMP {
-            if !falls_through(i.next, i.target) && !rotate_branch(x, i) { x_ins(x, i) }
+            if !falls_through(i.next, i.target) && (!x.optimize || !rotate_branch(x, i)) { x_ins(x, i) }
         } else {
             if clobbers(i) { save_live(x, i, false) }
             x_ins(x, i)
             if clobbers(i) { save_live(x, i, true) }
             if i == x.restore_at { restore_promoted(x) }
         }
-        if x.debug != null && b.len > pc { debug_row(x.debug, pc, first.token) }
+        // An immediate jump following a terminal cannot be reached.
+        // Stop at a label, including an unstructured C branch target.
+        while (i.kind == OP_RETURN || i.kind == OP_JUMP) && i.next != null && i.next.kind == OP_JUMP {
+            i = i.next
+        }
+        if x.debug != null { debug_instructions(x.debug, pc, b.len, first, i) }
         i = i.next
     }
 }

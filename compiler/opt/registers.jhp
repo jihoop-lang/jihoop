@@ -25,6 +25,7 @@ struct XCode {
     s: *Slot
     cpu: i64
     windows: bool
+    optimize: bool
     base: i64
     saved: i64
     saved_base: i64
@@ -95,9 +96,23 @@ fn register_candidate(slot: *Slot) -> bool {
 }
 
 fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
-    let s = analyze(a, body)
-    x.s = s
     x.moves = alloc_array(Move, a, MAX_ASM_INPUTS)
+    x.startup = body.func.startup
+    // A goto may enter a block without passing through its loop header.
+    // Retain every word in the frame instead of assuming nested lifetimes.
+    if body.unstructured {
+        x.s = alloc_array(Slot, a, body.slots)
+        for n in 0..body.slots {
+            x.s[n].frame = n
+            x.s[n].addressable = true
+        }
+        let extra = if words(body.func.result) > 2 { 8 } else { 0 }
+        x.base = -align_up(body.slots * 8 + extra, 16)
+        return
+    }
+    let s = analyze(a, body)
+    if !x.optimize { keep_stack_bindings(body, s) }
+    x.s = s
     let hints = alloc_slice(i64, a, body.slots)
     let ends = alloc_slice(i64, a, 16)
     let owners = alloc_slice(i64, a, 16)
@@ -178,7 +193,8 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     var saved = 0
     while n < body.slots {
         let slot = s + n
-        if needs_location(slot, n, body.inputs) && (slot.reg != 0 || !known(slot)) {
+        if ((!x.optimize && n < body.inputs) || needs_location(slot, n, body.inputs)) &&
+            (slot.reg != 0 || !known(slot)) {
             let reg = slot.reg
             var store = reg == 0
             if reg != 0 {
@@ -196,14 +212,15 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
                 store = true
             }
             if store {
-                slot.frame = memory
-                memory += 1
+                // Debug bindings use Core indices at -O0. Only trim
+                // register temporaries after the last memory word.
+                slot.frame = if x.optimize { memory } else { n }
+                memory = slot.frame + 1
             }
         }
         n = n + 1
     }
     // No caller needs the preserved registers at process entry.
-    x.startup = body.func.startup
     if x.startup { saved = 0; x.saved = 0 }
     x.frameless = memory == 0 && (!calls_function || x.startup) && body.inputs <= 6 && saved == 0 && words(body.func.result) <= 1
     if words(body.func.result) > 2 { saved += 1 }
@@ -254,6 +271,7 @@ fn x_restore_registers(x: *XCode) {
 fn x_prologue(x: *XCode, f: *Function) {
     x_frame_start(x, f)
     x_arguments(x, f.code.inputs)
+    if x.debug != null { debug_frame(x.debug, f, x.b.len, x.base) }
 }
 
 fn move_reg(b: *Buffer, dst: i64, src: i64) {
