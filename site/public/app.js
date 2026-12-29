@@ -1,8 +1,8 @@
 // A shared link can override the saved choice for this visit. Both the
 // homepage and redirects use the same language when loading a bookmark.
-const query = new URLSearchParams(location.search)
+const query = () => new URLSearchParams(location.search)
 function initialLanguage() {
-  const requested = query.get('lang')
+  const requested = query().get('lang')
   if (requested === 'en' || requested === 'ko') return requested
   try {
     const saved = localStorage.getItem('jihoop-lang')
@@ -11,7 +11,7 @@ function initialLanguage() {
   return navigator.language.startsWith('ko') ? 'ko' : 'en'
 }
 const language = initialLanguage()
-const example = query.get('example') || ''
+const example = query().get('example') || ''
 const mathExamples = new Set(['circle', 'winding', 'torus', 'eight', 'grove', 'sheets',
   'orientation', 'f2', 'modtwo', 'cardinal', 'scheme', 'node', 'differential', 'plane',
   'projective', 'derived', 'shift', 'yoneda', 'monad', 'rose', 'context'])
@@ -411,14 +411,16 @@ document.addEventListener('keydown', e => {
     $('#menu').focus()
   }
 })
+let currentSearch = location.search
 $('#language').onclick = () => {
   const next = t('ko', 'en')
   translate(next)
   try { localStorage.setItem('jihoop-lang', next) } catch {}
-  if (query.has('lang')) {
-    const url = new URL(location.href)
+  const url = new URL(location.href)
+  if (url.searchParams.has('lang')) {
     url.searchParams.set('lang', next)
     history.replaceState(history.state, '', url)
+    currentSearch = location.search
   }
 }
 
@@ -578,8 +580,31 @@ function select(button) {
     finish(t('Change the input or press Run to try the sample.', '입력값을 바꾸거나 바로 실행을 눌러 보세요.'))
   } else if (!drafts.has(current)) execute()
 }
-examples.forEach(button => { button.onclick = () => select(button) })
-moreExamples.onchange = () => select()
+
+// Resolve bookmarks against the menu, including on Back and Forward. Never
+// rerun the current file or reset its input for a language-only change.
+function openExample() {
+  if (!sources) return
+  const name = query().get('example')
+  const option = [...moreExamples.options].find(o => o.value === name && !o.disabled)
+  const button = option ? null : [...examples].find(b => b.dataset.file === name) || examples[0]
+  if (current === 'examples/' + (button?.dataset.file ?? option.value) + '.jhp') return
+  if (option) moreExamples.value = option.value
+  select(button)
+}
+
+function chooseExample(name) {
+  if (!sources) return
+  const url = new URL(location.href)
+  url.searchParams.set('lang', document.documentElement.lang)
+  url.searchParams.set('example', name)
+  url.hash = 'playground'
+  if (location.href !== url.href) history.pushState(history.state, '', url)
+  currentSearch = location.search
+  openExample()
+}
+examples.forEach(button => { button.onclick = () => chooseExample(button.dataset.file) })
+moreExamples.onchange = () => chooseExample(moreExamples.value)
 $('#restore').onclick = () => {
   if (course.active) return course.edit(true)
   drafts.delete(current)
@@ -595,19 +620,25 @@ function navigate() {
       finish(t('Could not load the exercises. Try the examples or reload.', '실습을 불러올 수 없어요. 예제를 선택하거나 새로고침해 주세요.'), '', true)
     })
   } else if (location.hash === '#playground' || !location.hash) {
-    if (!current || course.active) select($('#examples [aria-pressed=true]'))
+    openExample()
   }
 }
+// A history entry with a different query can change both the active language
+// and the lesson number without dispatching hashchange.
+window.addEventListener('popstate', () => {
+  if (location.search === currentSearch) return
+  currentSearch = location.search
+  const next = initialLanguage()
+  if (document.documentElement.lang !== next) translate(next)
+  if (course.requested) navigate()
+  else openExample()
+})
 window.addEventListener('hashchange', navigate)
 navigate()
 fetch('examples.json').then(r => r.json()).then(files => {
   sources = files
   moreExamples.disabled = false
-  const option = [...moreExamples.options].find(o => o.value === example && !o.disabled)
-  const button = option ? null : [...examples].find(b => b.dataset.file === example) || examples[0]
-  if (option) moreExamples.value = option.value
-  examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
-  if (!course.active && !course.requested) select(button)
+  if (!course.requested) openExample()
 }).catch(() => {
   if (!course.active) finish(t('Could not load examples. Reload to retry.', '예제를 불러올 수 없어요. 새로고침해 주세요.'), '', true)
 })
