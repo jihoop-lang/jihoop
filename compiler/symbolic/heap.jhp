@@ -1,5 +1,72 @@
-// Trust declarations from the installed runtime only. In particular a
-// project dependency named std or a local function cannot supply an axiom.
+// An installed compiler can rebuild itself in a separate checkout.
+// A copied allocator must have exactly the same bytes, includes and
+// resolved import graph as its installed counterpart. Comparing only the
+// allocator would let a replacement for e.g. os_map supply its contract.
+struct RuntimeCopy {
+    source: *Module
+    installed: *SourceIdentity
+    same: bool
+    next: *RuntimeCopy
+}
+
+struct RuntimePair { left: *Module, right: *Module, next: *RuntimePair }
+
+fn runtime_sources_match(a: *Source, b: *Source) -> bool {
+    a != null && b != null && a.len == b.len && equal_bytes(a.data, b.data, a.len)
+}
+
+fn runtime_modules_match(mem: *Arena, seen: **RuntimePair, a: *Module, b: *Module) -> bool {
+    var pair = *seen
+    while pair != null {
+        if pair.left == a || pair.right == b { return pair.left == a && pair.right == b }
+        pair = pair.next
+    }
+    if !runtime_sources_match(a.source, b.source) { return false }
+    let item = alloc_one(RuntimePair, mem)
+    *item = RuntimePair { left: a, right: b, next: *seen }
+    *seen = item
+    var x = a.parts
+    var y = b.parts
+    while x != null && y != null {
+        if !runtime_sources_match(x, y) { return false }
+        x = x.next_part
+        y = y.next_part
+    }
+    if x != null || y != null { return false }
+    var left = a.imports
+    var right = b.imports
+    while left != null && right != null {
+        if !runtime_modules_match(mem, seen, left.target, right.target) { return false }
+        left = left.next
+        right = right.next
+    }
+    left == null && right == null
+}
+
+fn runtime_copy(c: *Compiler, source: *Source, id: *SourceIdentity) -> bool {
+    if source.len == 0 || source.len != id.size_hint || source.scope == null ||
+        source.scope.source != source { return false }
+    var known = c.runtime_copies
+    while known != null {
+        if known.source == source.scope && known.installed == id { return known.same }
+        known = known.next
+    }
+    let scratch = arena()
+    var opts = zeroed(Options)
+    opts.path = id.key
+    opts.target = c.target
+    opts.project = new_project(scratch, c.src.project.env, true)
+    opts.project.libraries = c.src.project.libraries
+    let installed = input(scratch, &opts, false, false)
+    var seen: *RuntimePair = null
+    let same = runtime_modules_match(scratch, &seen, source.scope, installed.root)
+    release(scratch)
+    let entry = alloc_one(RuntimeCopy, c.mem)
+    *entry = RuntimeCopy { source: source.scope, installed: id, same, next: c.runtime_copies }
+    c.runtime_copies = entry
+    same
+}
+
 fn installed_runtime(c: *Compiler, name: *Token, file: *u8, id: *SourceIdentity) -> bool {
     if name == null || name.src == null || name.src.identity.key == null ||
         c.src == null || c.src.project == null { return false }
@@ -11,7 +78,8 @@ fn installed_runtime(c: *Compiler, name: *Token, file: *u8, id: *SourceIdentity)
         if pr.libraries == null { return false }
         *id = source_identity(c.mem, file_at(c.mem, pr.libraries, file), null)
     }
-    same_source(name.src.identity, *id)
+    if c.src.project.overlay == null && same_source(name.src.identity, *id) { return true }
+    runtime_copy(c, name.src, id)
 }
 
 fn heap_runtime(c: *Compiler, name: *Token) -> bool {

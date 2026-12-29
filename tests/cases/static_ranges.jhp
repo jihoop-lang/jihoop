@@ -180,3 +180,94 @@ pub fn test_dead_edges(ctx: *Context) {
     rejected(ctx, replace(ctx.mem, source, "false &&", "argc < 1 &&"))
     rejected(ctx, replace(ctx.mem, source, "true ||", "argc > 1 ||"))
 }
+
+// Observe the same length first as a scalar, then as part of a slice.
+// Reassigning the descriptor directly or through an alias invalidates it.
+pub fn test_reloads(ctx: *Context) {
+    let source: str = `struct Row { tag: i64, xs: []i64 }
+fn shorten(row: *Row) { row.xs = row.xs[..0] }
+fn read(row: *Row) -> i64 {
+    if row.xs.len != 2 { return 0 }
+    row.xs[1]
+}
+fn main() -> i64 {
+    let values = [0, 42]
+    var row = Row { tag: 1, xs: values[..] }
+    read(&row)
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "row.xs[1]", "shorten(row); row.xs[1]"))
+    rejected(ctx, replace(ctx.mem, source, "row.xs[1]", "row.xs = row.xs[..0]; row.xs[1]"))
+}
+
+// A constant trace can prove the selected length. A later visit to the
+// same site may fail even when both the first and last visits succeed.
+pub fn test_visits(ctx: *Context) {
+    let source: str = `fn main(n: i64) -> i64 {
+    let xs = [for i in 0..6 if i == 3 => i * 14]
+    var result = xs[0]
+    if n < 0 { result = 0 }
+    result
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "i == 3", "i == 6"))
+    rejected(ctx, `fn main() -> i64 {
+    var sum = 0
+    for i in 0..5 { sum += 1 / (i - 2) }
+    sum
+}`)
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    var k = 0
+    for i in 0..4 {
+        k += [0, 42][i]
+        if n == 0 { break }
+    }
+    k
+}`)
+}
+
+// The body has to work at every indirect call, including a second use
+// via a copy. A closure result must also be initialized on every path.
+pub fn test_closure_inputs(ctx: *Context) {
+    let source: str = `fn main() -> i64 {
+    let extra = 1
+    let get: fn[1]([]i64) -> i64 = fn xs => xs[1] + extra
+    let other = get
+    let xs = [0, 20]
+    get(xs[..]) + other(xs[..])
+}`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "other(xs[..])", "other(xs[..1])"))
+    rejected(ctx, `fn main(n: i64) -> i64 {
+    let f: fn[1]() -> i64 = if n == 0 { fn() => n } else { zeroed(fn[1]() -> i64) }
+    f()
+}`)
+}
+
+// A recursive path may reuse the result of the same function, but
+// must not apply a transformation before returning it.
+pub fn test_recursive_result(ctx: *Context) {
+    let source: str = `fn pos(n: i64) -> i64 = if n <= 0 { 1 } else { pos(n - 1) }
+fn main(argc: i64) -> i64 = [0, 42][pos(argc)]`
+    accepted(ctx, source)
+    rejected(ctx, replace(ctx.mem, source, "pos(n - 1)", "pos(n - 1) + 1"))
+    rejected(ctx, replace(ctx.mem, source, "{ 1 }", "{ 2 }"))
+}
+
+// Only a byte-identical copy of the complete runtime graph can supply
+// allocation facts to a compiler installed in a separate prefix.
+pub fn test_relocated_runtime(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    run(ctx, ["cp", "-R", format(ctx.mem, f"{ctx.root}/lib"), "copy"])
+    write(ctx, "sample.jhp", `import "copy/std/arena.jhp" *
+fn main(argc: i64) -> i64 {
+    let mem = arena()
+    defer release(mem)
+    alloc_slice(i64, mem, argc & 1).len
+}`)
+    jihoop(ctx, ["check", "--offline", "sample.jhp"])
+    let imported: str = "copy/std/bytes.jhp"
+    replace_file(ctx, imported, format(ctx.mem, f"{read(ctx, imported)}\n"))
+    expect_command(ctx, [ctx.compiler, "check", "--offline", "sample.jhp"],
+        1, exact(""), includes("could not prove"))
+}

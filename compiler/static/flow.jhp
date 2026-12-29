@@ -18,6 +18,8 @@ struct RangeCell {
 }
 
 struct RangeBlock {
+    reads: *RangeRead
+    read_count: i64
     last_back: i64
     entry: *RangeCell
     candidate: *WordRange
@@ -26,7 +28,20 @@ struct RangeBlock {
     seen: bool
 }
 
+// A full word read twice from the same address can reuse its first
+// snapshot until a possible write. The slot is only a cache key and
+// must still name that exact value.
+struct RangeRead {
+    base: *RangeName
+    offset: i64
+    slot: i64
+    value: *RangeName
+}
+
 struct RangeFlow {
+    reads: [8]RangeRead
+    read_count: i64
+    observe: bool
     summary: *RangeSummary
     initial: *RangeCell
     scratch: *RangeCell
@@ -178,6 +193,16 @@ fn range_edge(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     }
     let dest = g.blocks + label.position
     let back = label.position <= i.position
+    // The false arm of an early return often has a single predecessor.
+    // Preserve its observations only until a second path reaches the join.
+    if !back && !dest.loop {
+        if dest.seen || g.read_count == 0 { dest.read_count = 0 }
+        else {
+            if dest.reads == null { dest.reads = alloc_array(RangeRead, g.mem, g.reads.len) }
+            copy_array(RangeRead, dest.reads, &g.reads[0], g.reads.len)
+            dest.read_count = g.read_count
+        }
+    }
     if merge_ranges(g, dest, frame, back && g.round >= 2) && back { g.changed = true }
 }
 
@@ -211,7 +236,7 @@ fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> boo
     if test == null || test.op < OP_EQ || test.op > OP_GE { return true }
     let op = if truth { test.op } else { opposite_relation(test.op) }
     let flipped = if op == OP_LT { OP_GT } else if op == OP_LE { OP_GE }
-        else if op == OP_GT { OP_LT } else if op == OP_GE { OP_LE } else { op }
+    else if op == OP_GT { OP_LT } else if op == OP_GE { OP_LE } else { op }
     // For an unsigned comparison to a nonnegative upper bound,
     // the lesser operand necessarily lies in the signed positive half.
     if test.unsigned {
@@ -240,6 +265,16 @@ fn range_assume(g: *RangeFlow, frame: *RangeCell, slot: i64, truth: bool) -> boo
 fn range_binary(g: *RangeFlow, i: *Ins, x: *RangeCell, y: *RangeCell) -> RangeCell {
     let k = i.kind
     var out = range_cell(range_operation(i, x.span, y.span))
+    // Retain constant byte offsets separately from numeric bounds.
+    // Addition wraps just as a machine address does. Only equality of
+    // the full offset can justify reusing an earlier read.
+    if g.observe && k == OP_ADD && y.span.low == y.span.high && x.span.low != x.span.high {
+        let base = range_name(g, x)
+        let addr = range_name(g, &out)
+        addr.op = OP_ADD
+        addr.x = if base.op == OP_ADD { base.x } else { base }
+        addr.right = exact_range(if base.op == OP_ADD { base.right.low + y.span.low } else { y.span.low })
+    }
     if k == OP_XOR && y.span.low == RANGE_MIN && y.span.high == RANGE_MIN {
         let sign = range_name(g, &out)
         sign.op = OP_XOR
@@ -324,9 +359,50 @@ fn range_safe_index(i: *Ins, frame: *RangeCell) -> bool {
     index.ceiling != null && index.ceiling == limit.name && (i.kind == OP_END || index.strict)
 }
 
+// A narrow load is zero-extended and cannot stand for all eight bytes.
+// A descriptor's length is its second full word. The fixed cache size
+// limits precision only. A miss always gives a fresh, unrestricted word.
+fn range_load(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
+    if !g.observe || (i.y != 8 && i.y != 16) { return }
+    let addr = range_name(g, frame + i.x)
+    let base = if addr.op == OP_ADD { addr.x } else { addr }
+    let start = if addr.op == OP_ADD { addr.right.low } else { 0 }
+    var j = 0
+    while j < i.y / 8 {
+        let slot = i.dst + j
+        if g.exposed[slot] { j += 1; continue }
+        let offset = start + j * 8
+        var n = 0
+        while n < g.read_count && n < g.reads.len {
+            let prior = g.reads[n]
+            if prior.base == base && prior.offset == offset && frame[prior.slot].name == prior.value {
+                frame[slot] = frame[prior.slot]
+                break
+            }
+            n += 1
+        }
+        let value = range_name(g, frame + slot)
+        g.reads[g.read_count & 7] = RangeRead { base, offset, slot, value }
+        g.read_count += 1
+        j += 1
+    }
+}
+
+fn range_forget_writes(g: *RangeFlow, i: *Ins) {
+    if !g.addressed || g.read_count == 0 { return }
+    var start = 0
+    let count = guard_writes(i, &start)
+    var j = 0
+    while j < count {
+        if g.exposed[start + j] { g.read_count = 0; return }
+        j += 1
+    }
+}
+
 // Calls and indirect writes can change any exposed word. Forget the
 // value, retaining only the immutable snapshots already copied elsewhere.
 fn range_clobber(g: *RangeFlow, frame: *RangeCell) {
+    g.read_count = 0
     if !g.addressed { return }
     var j = 0
     while j < g.count {
@@ -342,6 +418,7 @@ fn range_instruction(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
         g.results[i.position] = range_safe_index(i, frame)
         return
     }
+    range_forget_writes(g, i)
     if k == OP_IMM { frame[i.dst] = range_cell(exact_range(i.x)); return }
     if k == OP_COPY {
         var j = 0
@@ -372,6 +449,7 @@ fn range_instruction(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     if k == OP_STRING || k == OP_FUNCTION || (k == OP_ADDR && i.y > 0) {
         frame[i.dst].span.nonzero = true
     }
+    if k == OP_LOAD { range_load(g, frame, i) }
     if k == OP_FUNCTION { frame[i.dst].span.target = i.func }
     if k == OP_INVOKE { range_invoke(i, frame) }
     if k == OP_CALL { range_call_result(g, i, frame) }
