@@ -16,8 +16,10 @@ fn range_layout(g: *RangeFlow, body: *Body) {
         // write, and any access in a later block increases the end.
         i.position = 2 * group + 2
         if k == OP_ADDR || k == OP_EXTRACT || k == OP_INSERT {
-            // These instructions define a pointer or clobber a range.
-            // No scalar fact flows from their storage to the result.
+            // An observed field needs the source word across branches
+            // and its result slot for subsequent range refinements.
+            let observe = g.observe && range_observable(i)
+            if observe { uses_slot(usage + i.x / 8, i, null) }
             var first = 0
             let count = guard_writes(i, &first)
             var n = 0
@@ -25,7 +27,7 @@ fn range_layout(g: *RangeFlow, body: *Body) {
                 let u = usage + first + n
                 touch(u, i.position + 1, null)
                 u.writes += 1
-                if k == OP_INSERT { u.grouped = true }
+                if k == OP_INSERT || observe { u.grouped = true }
                 n += 1
             }
         } else { collect_uses(usage, i, null, false) }
@@ -39,7 +41,7 @@ fn range_layout(g: *RangeFlow, body: *Body) {
     var n = 0
     while n < g.slots {
         let u = usage + n
-        let load = g.observe && u.definition != null && u.definition.kind == OP_LOAD && u.definition.y == 8
+        let load = g.observe && u.definition != null && range_observable(u.definition)
         let shared = load || u.grouped || g.exposed[n] || u.writes != 1 || (u.begin & 1) == 0 ||
             u.begin != u.end
         if n < body.inputs || (u.reads > 0 && shared) {
@@ -149,12 +151,19 @@ fn range_prefix(g: *RangeFlow, body: *Body, stop: *Ins) -> i64 {
     cut
 }
 
+fn range_restore_reads(cache: *RangeReads, saved: *RangeReads, keep: bool) {
+    cache.count = 0
+    if saved == null { return }
+    if keep && saved.count > 0 { *cache = *saved }
+    saved.count = 0
+}
+
 // Flow is solved on original Core. Only loop headers need persistent
 // approximations. A forward join is rebuilt from the current traversal.
 // Never use a provisional result from a widening round as a proof.
 fn range_round(g: *RangeFlow, body: *Body, inputs: *RangeCell, frame: *RangeCell, branch: *RangeCell) {
     g.changed = false
-    g.read_count = 0
+    range_forget_reads(g)
     var live = true
     copy_array(RangeCell, frame, inputs, g.slots)
     var i = body.first
@@ -162,12 +171,8 @@ fn range_round(g: *RangeFlow, body: *Body, inputs: *RangeCell, frame: *RangeCell
         let k = i.kind
         let join = g.blocks + i.position
         if join.loop || join.seen {
-            g.read_count = 0
-            if !live && !join.loop && join.read_count > 0 {
-                copy_array(RangeRead, &g.reads[0], join.reads, g.reads.len)
-                g.read_count = join.read_count
-            }
-            join.read_count = 0
+            range_restore_reads(&g.reads, join.reads, !live && !join.loop)
+            range_restore_reads(&g.narrow, join.narrow, !live && !join.loop)
             if live { merge_ranges(g, join, frame, false); }
             live = join.seen
             if live { range_restore(g, frame, join.entry) }
@@ -248,7 +253,7 @@ fn prove_ranges(c: *Compiler, body: *Body, a: *Arena) -> bool {
     i = body.first
     while i != null {
         if bounds_check(i) || integer_division(i) { checks = true }
-        if i.kind == OP_LOAD && (i.y == 8 || i.y == 16) { loads += 1 }
+        if range_observable(i) { loads += 1 }
         if i.kind == OP_BOUNDS {
             let t = alloc_one(RangeThreshold, a)
             t.length = i.y

@@ -18,8 +18,8 @@ struct RangeCell {
 }
 
 struct RangeBlock {
-    reads: *RangeRead
-    read_count: i64
+    reads: *RangeReads
+    narrow: *RangeReads
     last_back: i64
     entry: *RangeCell
     candidate: *WordRange
@@ -28,19 +28,29 @@ struct RangeBlock {
     seen: bool
 }
 
-// A full word read twice from the same address can reuse its first
-// snapshot until a possible write. The slot is only a cache key and
-// must still name that exact value.
+// A read can reuse a snapshot of the same bytes until a possible write.
+// Extracting a field from a word is distinct from loading through it as
+// an address. The slot must still name the exact value observed.
 struct RangeRead {
     base: *RangeName
     offset: i64
+    width: i64
+    packed: bool
     slot: i64
     value: *RangeName
 }
 
+// A sequence of byte reads must not evict a previously checked slice
+// length. Keep the same eight word observations and a separate set for
+// narrower reads. A branch only saves the sets it actually uses.
+struct RangeReads {
+    entries: [8]RangeRead
+    count: i64
+}
+
 struct RangeFlow {
-    reads: [8]RangeRead
-    read_count: i64
+    reads: RangeReads
+    narrow: RangeReads
     observe: bool
     summary: *RangeSummary
     initial: *RangeCell
@@ -158,6 +168,15 @@ fn range_stops_at_call(g: *RangeFlow, frame: *RangeCell, first: *Ins) -> bool {
     true
 }
 
+fn range_save_reads(g: *RangeFlow, target: **RangeReads, reads: *RangeReads, seen: bool) {
+    if seen || reads.count == 0 {
+        if *target != null { (*target).count = 0 }
+        return
+    }
+    if *target == null { *target = alloc_one(RangeReads, g.mem) }
+    **target = *reads
+}
+
 fn range_edge(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     // A short-circuit expression assigns a constant to the join word
     // on one edge. Follow that known branch before merging either arm.
@@ -196,12 +215,8 @@ fn range_edge(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     // The false arm of an early return often has a single predecessor.
     // Preserve its observations only until a second path reaches the join.
     if !back && !dest.loop {
-        if dest.seen || g.read_count == 0 { dest.read_count = 0 }
-        else {
-            if dest.reads == null { dest.reads = alloc_array(RangeRead, g.mem, g.reads.len) }
-            copy_array(RangeRead, dest.reads, &g.reads[0], g.reads.len)
-            dest.read_count = g.read_count
-        }
+        range_save_reads(g, &dest.reads, &g.reads, dest.seen)
+        range_save_reads(g, &dest.narrow, &g.narrow, dest.seen)
     }
     if merge_ranges(g, dest, frame, back && g.round >= 2) && back { g.changed = true }
 }
@@ -359,42 +374,57 @@ fn range_safe_index(i: *Ins, frame: *RangeCell) -> bool {
     index.ceiling != null && index.ceiling == limit.name && (i.kind == OP_END || index.strict)
 }
 
-// A narrow load is zero-extended and cannot stand for all eight bytes.
-// A descriptor's length is its second full word. The fixed cache size
-// limits precision only. A miss always gives a fresh, unrestricted word.
+fn range_observable(i: *Ins) -> bool {
+    if i.kind == OP_LOAD { return scalar_width(i.y) || i.y == 16 }
+    i.kind == OP_EXTRACT && packed_transfer(i)
+}
+
+// A descriptor's length is its second full word. Keep narrower reads
+// separate by width, even at the same offset. A cache miss retains the
+// initial range of the new read.
 fn range_load(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
-    if !g.observe || (i.y != 8 && i.y != 16) { return }
-    let addr = range_name(g, frame + i.x)
-    let base = if addr.op == OP_ADD { addr.x } else { addr }
-    let start = if addr.op == OP_ADD { addr.right.low } else { 0 }
+    if !g.observe || !range_observable(i) { return }
+    let packed = i.kind == OP_EXTRACT
+    let addr = range_name(g, frame + (if packed { i.x / 8 } else { i.x }))
+    let displaced = !packed && addr.op == OP_ADD
+    let base = if displaced { addr.x } else { addr }
+    let start = if packed { i.x % 8 } else if displaced { addr.right.low } else { 0 }
+    let width = if i.y < 8 { i.y } else { 8 }
+    let cache = if width == 8 { &g.reads } else { &g.narrow }
     var j = 0
-    while j < i.y / 8 {
+    while j * 8 < i.y {
         let slot = i.dst + j
         if g.exposed[slot] { j += 1; continue }
         let offset = start + j * 8
         var n = 0
-        while n < g.read_count && n < g.reads.len {
-            let prior = g.reads[n]
-            if prior.base == base && prior.offset == offset && frame[prior.slot].name == prior.value {
+        while n < cache.count && n < cache.entries.len {
+            let prior = cache.entries[n]
+            if prior.base == base && prior.offset == offset && prior.width == width &&
+                prior.packed == packed && frame[prior.slot].name == prior.value {
                 frame[slot] = frame[prior.slot]
                 break
             }
             n += 1
         }
         let value = range_name(g, frame + slot)
-        g.reads[g.read_count & 7] = RangeRead { base, offset, slot, value }
-        g.read_count += 1
+        cache.entries[cache.count & 7] = RangeRead { base, offset, width, packed, slot, value }
+        cache.count += 1
         j += 1
     }
 }
 
+fn range_forget_reads(g: *RangeFlow) {
+    g.reads.count = 0
+    g.narrow.count = 0
+}
+
 fn range_forget_writes(g: *RangeFlow, i: *Ins) {
-    if !g.addressed || g.read_count == 0 { return }
+    if !g.addressed || (g.reads.count == 0 && g.narrow.count == 0) { return }
     var start = 0
     let count = guard_writes(i, &start)
     var j = 0
     while j < count {
-        if g.exposed[start + j] { g.read_count = 0; return }
+        if g.exposed[start + j] { range_forget_reads(g); return }
         j += 1
     }
 }
@@ -402,7 +432,7 @@ fn range_forget_writes(g: *RangeFlow, i: *Ins) {
 // Calls and indirect writes can change any exposed word. Forget the
 // value, retaining only the immutable snapshots already copied elsewhere.
 fn range_clobber(g: *RangeFlow, frame: *RangeCell) {
-    g.read_count = 0
+    range_forget_reads(g)
     if !g.addressed { return }
     var j = 0
     while j < g.count {
@@ -449,7 +479,7 @@ fn range_instruction(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     if k == OP_STRING || k == OP_FUNCTION || (k == OP_ADDR && i.y > 0) {
         frame[i.dst].span.nonzero = true
     }
-    if k == OP_LOAD { range_load(g, frame, i) }
+    if k == OP_LOAD || k == OP_EXTRACT { range_load(g, frame, i) }
     if k == OP_FUNCTION { frame[i.dst].span.target = i.func }
     if k == OP_INVOKE { range_invoke(i, frame) }
     if k == OP_CALL { range_call_result(g, i, frame) }
