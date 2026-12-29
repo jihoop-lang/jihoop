@@ -113,3 +113,93 @@ pub fn test_rejected(ctx: *Context) {
     expect_equal(l.error(c, 3), -32803)
     l.location(l.result(c, 4), file, l.span(0, 4, 5))
 }
+
+fn hierarchy(c: *l.Client, id: str, item: *json.Value, direction: str, token: str) {
+    let a = c.ctx.mem
+    l.request(c, id, format(a, f"callHierarchy/{direction}Calls"),
+        join(a, [`{"item":`, json.encode(a, item), `,"partialResultToken":`, token, "}"], ""))
+}
+
+// Split one large caller without losing its identity, UTF-8 columns or source order.
+pub fn test_call_sites(ctx: *Context) {
+    let c = l.start(ctx, "utf-8", false)
+    let file = l.uri(ctx, "호출.jhp")
+    let n = 19000
+    l.open(c, file, join(ctx.mem, ["fn ping() {}\r\nfn main() {\r\n",
+        repeat(ctx.mem, "/*🌱*/ping()\r\n", n), "}\r\n"], ""))
+    l.query(c, 1, "prepareCallHierarchy", file, 0, 3)
+    l.query(c, 2, "prepareCallHierarchy", file, 1, 3)
+    l.exchange(c)
+    let key: str = `"부름\u0000\"🌱"`
+    hierarchy(c, "3", l.item(l.result(c, 1), 0), "incoming", key)
+    l.run(c)
+    l.counts(c, file, [0])
+    let token = json.decode(ctx.mem, key)
+    let caller = l.item(l.result(c, 2), 0)
+    let replies = c.replies
+    expect(replies.len == 11)
+    var line = 2
+    for msg in replies[4..replies.len - 2] {
+        let group = batch(msg, token)
+        expect_equal(l.count(group), 1)
+        expect(l.same(l.field(group.first, "from"), caller))
+        let ranges = l.field(group.first, "fromRanges")
+        expect(l.count(ranges) > 0 && l.count(ranges) <= 4096)
+        for span in json.children(ranges) {
+            expect_equal(l.read_span(span), l.span(line, 8, 12))
+            line += 1
+        }
+    }
+    expect_equal(line, n + 2)
+    expect_equal(l.result(c, 3).kind, json.NIL)
+}
+
+// Keep small groups whole and preserve the ordinary array for an identical untokened request.
+pub fn test_callees(ctx: *Context) {
+    let c = l.session(ctx)
+    let file = l.uri(ctx, "grouped.jhp")
+    l.open(c, file, join(ctx.mem, ["fn left() {}\nfn right() {}\nfn main() {\n",
+        repeat(ctx.mem, "left()\n", 4095), "right()\nright()\n}\n"], ""))
+    l.query(c, 1, "prepareCallHierarchy", file, 2, 3)
+    l.exchange(c)
+    let focus = l.item(l.result(c, 1), 0)
+    hierarchy(c, "2", focus, "outgoing", "-2147483648")
+    l.calls(c, 3, "outgoing", focus)
+    l.run(c)
+    l.counts(c, file, [0])
+    let token = json.decode(ctx.mem, "-2147483648")
+    let replies = c.replies
+    expect(replies.len == 8)
+    let first = batch(replies[3], token)
+    let second = batch(replies[4], token)
+    expect_equal(l.count(first), 1)
+    expect_equal(l.count(second), 1)
+    expect_equal(l.count(l.field(first.first, "fromRanges")), 4095)
+    expect_equal(l.count(l.field(second.first, "fromRanges")), 2)
+    expect_equal(l.result(c, 2).kind, json.NIL)
+    let ordinary = l.result(c, 3)
+    expect_equal(l.count(ordinary), 2)
+    expect(l.same(first.first, l.item(ordinary, 0)) && l.same(second.first, l.item(ordinary, 1)))
+}
+
+// Validate token types and the global limit before publishing any call sites.
+pub fn test_call_limit(ctx: *Context) {
+    let c = l.session(ctx)
+    let file = l.uri(ctx, "limit.jhp")
+    l.open(c, file, join(ctx.mem, ["fn ping() {}\nfn main() {\n",
+        repeat(ctx.mem, "ping()\n", 32769), "}\n"], ""))
+    l.query(c, 1, "prepareCallHierarchy", file, 1, 3)
+    l.exchange(c)
+    let focus = l.item(l.result(c, 1), 0)
+    hierarchy(c, "2", focus, "outgoing", "false")
+    hierarchy(c, "3", focus, "incoming", "2147483648")
+    hierarchy(c, "4", focus, "outgoing", "0")
+    l.query(c, 5, "definition", file, 2, 0)
+    l.run(c)
+    l.counts(c, file, [0])
+    expect_equal(c.replies.len, 8)
+    expect_equal(l.error(c, 2), -32602)
+    expect_equal(l.error(c, 3), -32602)
+    expect_equal(l.error(c, 4), -32803)
+    l.location(l.result(c, 5), file, l.span(0, 3, 7))
+}

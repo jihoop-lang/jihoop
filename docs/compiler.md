@@ -500,6 +500,15 @@ Clients send `textDocument/prepareCallHierarchy` on a declaration or call,
 then pass the returned item to `callHierarchy/incomingCalls` or
 `callHierarchy/outgoingCalls`.
 
+For a large hierarchy, include a string or integer `partialResultToken`
+in the incoming or outgoing request. When the result has more than
+4,096 call sites, the server sends ordered arrays via `$/progress` and
+finishes with `null`. A single large caller or callee may span batches.
+Append the `fromRanges` of consecutive entries for that same item.
+Without a token, or when repeating it would exceed the message budget,
+the server returns the grouped array directly. The limits of 32,768
+sites and 16 MiB apply before any batch is sent.
+
 ### Fold code
 
 Open [the reader example](../examples/modules/reader.jhp) and fold a function

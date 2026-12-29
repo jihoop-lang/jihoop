@@ -7,7 +7,7 @@ const USE_BYTES = 16777216
 struct Uses {
     server: *Server, output: *Buffer, file: *File, decl: *facts.Record
     rename: *u8, highlight: bool, include_decl: bool, count: i64
-    batch_ends: *i64
+    parts: *vec.Vec(ResultBreak)
     invalid: bool, edited: *Server
 }
 
@@ -210,6 +210,9 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
         let at = site.start
         i += 1
         if u.count >= USE_LIMIT || b.len > USE_BYTES { u.invalid = true; return }
+        if u.parts != null && u.count > 0 && u.count % USE_BATCH == 0 {
+            vec.push(u.parts, ResultBreak { end: b.len, reopen: 0, size: 0 })
+        }
         if count > 0 || (!rename && u.count > 0) { push(b, 44) }
         if uri == null { append_string(b, "{\"range\":") }
         else { begin_location(b, uri) }
@@ -225,9 +228,6 @@ fn use_file(u: *Uses, sources: *CheckedSource) {
         push(b, 125)
         count += 1
         u.count += 1
-        if u.batch_ends != null && u.count % USE_BATCH == 0 {
-            u.batch_ends[u.count / USE_BATCH - 1] = b.len
-        }
     }
     if rename {
         end_document_edits(b, w)
@@ -324,31 +324,44 @@ fn checked_edit(w: *Server) -> bool {
     true
 }
 
-// Validate the whole result before sending any partial result. Split at
-// recorded element boundaries, preserving the order across files and the
-// original position encoding. The final response is null after progress.
-fn partial_uses(u: *Uses, token: *json.Value) {
-    let b = u.output
-    let batches = (u.count + USE_BATCH - 1) / USE_BATCH
-    if batches <= 1 || token.size * batches > wire.MAX_BODY { return }
+// Each cut points at a comma in the complete, validated result array.
+// A cut inside fromRanges closes that group, then repeats its item and
+// opening bracket in the next frame. Store offsets while the buffer grows.
+struct ResultBreak { end: i64, reopen: i64, size: i64 }
+
+// Keep the original result intact until the budget permits every frame.
+// No-token requests and oversized progress tokens retain the same groups.
+fn partial_result(w: *Server, b: *Buffer, token: *json.Value, parts: *vec.Vec(ResultBreak)) {
+    if parts == null || parts.len == 0 { return }
+    let batches = parts.len + 1
+    if token.size * batches > wire.MAX_BODY { return }
     let frame = buffer(b.arena)
     append_string(frame, `{"jsonrpc":"2.0","method":"$/progress","params":{"token":`)
     if token.kind == json.STRING { json.quote_bytes(frame, token.data, token.size) }
     else { append_string(frame, token.data) }
     append_string(frame, `,"value":[`)
     let header = frame.len
-    // A token can itself be arbitrarily long. Prefer a single normal
-    // reply if repeating it would exceed the protocol buffer budget.
-    if (header + 3) * batches + b.len > wire.MAX_BODY { return }
-    u.batch_ends[batches - 1] = b.len - 1
-    var start = 1
+    var budget = (header + 3) * batches + b.len
     var i = 0
+    while i < parts.len {
+        let size = parts.data[i].size
+        if size != 0 { budget += size + 2 }
+        i += 1
+    }
+    if budget > wire.MAX_BODY { return }
+    var start = 1
+    i = 0
     while i < batches {
-        let end = u.batch_ends[i]
         frame.len = header
+        if i != 0 {
+            let previous = parts.data[i - 1]
+            if previous.size > 0 { append(frame, b.data + previous.reopen, previous.size) }
+        }
+        let end = if i < parts.len { parts.data[i].end } else { b.len - 1 }
         append(frame, b.data + start, end - start)
+        if i < parts.len && parts.data[i].size > 0 { append_string(frame, "]}") }
         append_string(frame, "]}}")
-        if !wire.send(frame) { u.server.failed = true; break }
+        if !wire.send(frame) { w.failed = true; break }
         start = end + 1
         i += 1
     }
@@ -396,7 +409,7 @@ fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8
         u.edited = alloc_one(Server, b.arena)
         *u.edited = *w
     } else {
-        if token != null { u.batch_ends = alloc_array(i64, b.arena, (USE_LIMIT + USE_BATCH - 1) / USE_BATCH) }
+        if token != null { u.parts = vec.new(ResultBreak, b.arena) }
         push(b, 91)
     }
     all_uses(&u, if u.highlight { d.graph.root } else { null })
@@ -407,7 +420,7 @@ fn references(b: *Buffer, w: *Server, d: *Document, hit: *Selection, method: *u8
     } else {
         push(b, 93)
         if b.len > USE_BYTES { return -32803 }
-        if token != null { partial_uses(&u, token) }
+        if token != null { partial_result(w, b, token, u.parts) }
     }
     0
 }
