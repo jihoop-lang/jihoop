@@ -136,8 +136,16 @@ fn wasm_host(w: *Wasm, b: *Buffer, i: *Ins) {
     }
 }
 
-fn wasm_arithmetic(w: *Wasm, b: *Buffer, i: *Ins) {
-    if i.kind == OP_MOD && may_overflow(w.loc, i) {
+// Use the opposite comparison for a branch on false. Branches consume
+// i32 directly. Only extend the result for expressions that need i64.
+fn wasm_arithmetic(w: *Wasm, b: *Buffer, i: *Ins, k: i64) {
+    if (k == OP_EQ || k == OP_NE) && w.loc.slots != null && fixed_value(w.loc.slots, i.y, 0) {
+        wasm_get(w, b, i.x)
+        push(b, 0x50) // i64.eqz
+        if k == OP_NE { push(b, 0x45) } // i32.eqz
+        return
+    }
+    if k == OP_MOD && may_overflow(w.loc, i) {
         // rem_s alone would silently return zero for MIN % -1.
         // The guard needs another read before the actual remainder.
         w.last_set = 0
@@ -150,13 +158,16 @@ fn wasm_arithmetic(w: *Wasm, b: *Buffer, i: *Ins) {
         push(b, 0x71)
         wasm_trap_if(b)
     }
-    wasm_get(w, b, i.x)
-    wasm_get(w, b, i.y)
-    if i.kind == OP_USHR { push(b, 0x88); return }
-    if i.kind == OP_UDIV { push(b, 0x80); return }
-    if i.kind == OP_UMOD { push(b, 0x82); return }
-    push(b, wasm_opcode(i.kind))
-    if i.kind >= OP_EQ { push(b, 0xad) }
+    // Both operands have already been evaluated. If the right one is
+    // still on the stack, consume it first for a commutative operation.
+    if w.optimize && w.last_set == b.len && w.last_slot == i.y && commutative(k) {
+        wasm_get(w, b, i.y)
+        wasm_get(w, b, i.x)
+    } else {
+        wasm_get(w, b, i.x)
+        wasm_get(w, b, i.y)
+    }
+    push(b, wasm_opcode(k))
 }
 
 // The allocator can reuse the same local when the source dies at this
@@ -281,7 +292,8 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
         } else if k == OP_HOST {
             wasm_host(w, b, i)
         } else {
-            wasm_arithmetic(w, b, i)
+            wasm_arithmetic(w, b, i, k)
+            if k >= OP_EQ && k <= OP_GE { push(b, 0xad) }
         }
         wasm_put(w, b, i.dst)
     }
@@ -331,13 +343,7 @@ fn wasm_region(w: *Wasm, b: *Buffer, frame: i64, start: *Ins, end: *Ins, outer: 
             push(b, 0x0b)
             depth = depth - 1
         } else if w.optimize && compare_branch(w.loc.slots, i) {
-            wasm_get(w, b, i.x)
-            if i.kind == OP_NE && fixed_value(w.loc.slots, i.y, 0) {
-                push(b, 0x50) // i64.eqz
-            } else {
-                wasm_get(w, b, i.y)
-                push(b, wasm_opcode(opposite(i.kind)))
-            }
+            wasm_arithmetic(w, b, i, opposite(i.kind))
             i = i.next
             wasm_index(b, 0x0d, depth - i.target.label.offset)
         } else {
