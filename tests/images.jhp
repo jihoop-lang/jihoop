@@ -7,6 +7,7 @@ import std.string { to_c, view }
 import std.task { Context, jihoop, read, write }
 import std.testing { check_image, expect_image, expect, expect_equal, fail, expect_command, exact, includes }
 import std.text { contains, count, index_of, repeat, starts_with }
+import "../testing/macho.jhp" as macho
 
 fn build(ctx: *Context, target: str, command: str, source: str) -> *Buffer {
     let path = format(ctx.mem, f"{ctx.tmp}/output image")
@@ -350,6 +351,57 @@ pub fn test_desktop(ctx: *Context) {
         rejects(ctx, data, name, "entry")
         no_size(ctx, data, name, "entry")
     }
+}
+
+// Only an entry receiving argv needs a UTF-8 vector and the environment.
+pub fn test_desktop_arguments(ctx: *Context) {
+    let none = format(ctx.mem, f"{ctx.tmp}/none.jhp")
+    let count = format(ctx.mem, f"{ctx.tmp}/count.jhp")
+    write(ctx, none, "fn main() -> i64 { 42 }")
+    write(ctx, count, "fn main(argc: i64) -> i64 { argc + 38 }")
+    for arch in ["windows", "macos"] {
+        let target = str(arch)
+        let no_args = build(ctx, target, "build", none)
+        let argc = build(ctx, target, "build", count)
+        let bare = str(view(no_args))
+        let one = str(view(argc))
+        let both = str(view(greeting(ctx, target)))
+        if target == "windows" {
+            expect(!contains(bare, "CommandLineToArgvW") && contains(one, "CommandLineToArgvW"))
+            expect(contains(one, "LocalFree") && !contains(one, "WideCharToMultiByte"))
+            expect(!contains(one, "GetEnvironmentStringsW") && contains(both, "GetEnvironmentStringsW"))
+            expect(bare.len == 1536 && one.len <= 2048)
+        } else {
+            expect(!contains(bare, "_calloc") && !contains(one, "_calloc") && contains(both, "_calloc"))
+            expect(!contains(bare, "__DATA\0") && !contains(one, "__DATA\0"))
+            expect(bare.len < 17408 && one.len < 17408)
+            expect(macho.valid(no_args) && macho.valid(argc))
+        }
+    }
+}
+
+// With no imports, omit the bind stream even if globals need rebasing.
+pub fn test_macho_no_imports(ctx: *Context) {
+    let source = format(ctx.mem, f"{ctx.tmp}/loop.jhp")
+    write(ctx, source, "fn main() -> never { while true {} }")
+    let image = build(ctx, "macos", "build", source)
+    let data = str(view(image))
+    let info = index_of(data, "\x22\0\0\x80\x30\0\0\0") |> value_or(-1)
+    expect(info > 0 && !contains(data, "__got\0"))
+    expect_equal(str(data[info + 16..info + 24]), "\0\0\0\0\0\0\0\0")
+    expect(macho.valid(image))
+    let local = format(ctx.mem, f"{ctx.tmp}/local.c")
+    write(ctx, local, `int x = 42;
+int *y = &x;
+unsigned char blank[65536];
+int main(void) { return *y + blank[65535]; }`)
+    let storage = build(ctx, "macos", "cc", local)
+    let bytes = str(view(storage))
+    let tables = index_of(bytes, "\x22\0\0\x80\x30\0\0\0") |> value_or(-1)
+    expect(tables > 0 && !contains(bytes, "__got\0") && contains(bytes, "__bss\0"))
+    expect(bytes[tables + 12] != 0) // rebase size
+    expect_equal(str(bytes[tables + 16..tables + 24]), "\0\0\0\0\0\0\0\0")
+    expect(macho.valid(storage))
 }
 
 // Keep the GOT and rebased pointers file-backed, then zero-fill full pages.

@@ -85,10 +85,14 @@ fn mach_linkedit(out: *NativeImage, file: *NativeObject, link: *MachLink) {
     }
     if b.len != link.start { push(b, 0); align_buffer(b, 8) }
     link.bind_at = b.len
-    push(b, 0x11) // dylib ordinal 1 (libSystem)
-    push(b, 0x51) // BIND_TYPE_POINTER
-    push(b, 0x72) // segment 2 (__DATA)
-    uleb(b, 0) // __got starts the writable segment
+    // A program with no imports has no GOT. Even a bind stream that
+    // performs no writes must not select a nonexistent segment.
+    if link.imports != 0 {
+        push(b, 0x11) // dylib ordinal 1 (libSystem)
+        push(b, 0x51) // BIND_TYPE_POINTER
+        push(b, 0x72) // segment 2 (__DATA)
+        uleb(b, 0) // __got starts the writable segment
+    }
     var s = file.symbols
     while s != null {
         if imported_function(s) {
@@ -102,8 +106,7 @@ fn mach_linkedit(out: *NativeImage, file: *NativeObject, link: *MachLink) {
         }
         s = s.next
     }
-    push(b, 0)
-    align_buffer(b, 8)
+    if link.imports != 0 { push(b, 0); align_buffer(b, 8) }
     link.symbols = b.len
     s = file.symbols
     while s != null {
@@ -128,7 +131,7 @@ fn mach_tables(b: *Buffer, link: *MachLink) {
     mach_command(b, 0x80000022, 48) // LC_DYLD_INFO_ONLY
     le(b, if link.bind_at == link.start { 0 } else { link.start }, 4)
     le(b, link.bind_at - link.start, 4)
-    le(b, link.bind_at, 4)
+    le(b, if link.imports != 0 { link.bind_at } else { 0 }, 4)
     le(b, link.symbols - link.bind_at, 4)
     le(b, 0, 24) // no weak or lazy binds or exports
     mach_command(b, 2, 24) // LC_SYMTAB
@@ -140,7 +143,7 @@ fn mach_tables(b: *Buffer, link: *MachLink) {
     le(b, 0, 20)
     le(b, link.imports, 4)
     le(b, 0, 24)
-    le(b, link.indirect, 4)
+    le(b, if link.imports != 0 { link.indirect } else { 0 }, 4)
     le(b, link.imports, 4)
     le(b, 0, 16)
 }
@@ -173,7 +176,8 @@ fn macho_image(c: *Compiler, code: *Buffer) -> *Buffer {
     le(b, 0x0100000c, 4) // CPU_TYPE_ARM64
     le(b, 0, 4)
     le(b, 2, 4) // MH_EXECUTE
-    le(b, 13, 4)
+    let writable = mapped_end > link.got
+    le(b, if writable { 13 } else { 12 }, 4)
     le(b, 0, 4) // size of load commands, filled below
     le(b, 0x200085, 4) // MH_PIE, MH_TWOLEVEL, MH_DYLDLINK, MH_NOUNDEFS
     le(b, 0, 4)
@@ -181,13 +185,16 @@ fn macho_image(c: *Compiler, code: *Buffer) -> *Buffer {
     mach_segment(b, "__TEXT", 0, link.got, MACH_BASE, link.got, 5, 2)
     mach_section(b, "__text", "__TEXT", out.text, code.len, 2, 0x80000400)
     mach_section(b, "__const", "__TEXT", out.literals, c.object.rodata.len, 0, 0)
-    let fill = mapped_end > link.start
-    mach_segment(b, "__DATA", link.got, link.start - link.got, MACH_BASE + link.got,
-        mapped_end - link.got, 3, if fill { 3 } else { 2 })
-    mach_section(b, "__got", "__DATA", link.got, link.imports * 8, 3, 6)
-    let initialized = if fill { link.start - out.data } else { out.data_size }
-    mach_section(b, "__data", "__DATA", out.data, initialized, 4, 0)
-    if fill { mach_section(b, "__bss", "__DATA", link.start, out.data_size - initialized, 4, 1) }
+    if writable {
+        let fill = mapped_end > link.start
+        let count = 1 + ((link.imports != 0) as i64) + (fill as i64)
+        mach_segment(b, "__DATA", link.got, link.start - link.got, MACH_BASE + link.got,
+            mapped_end - link.got, 3, count)
+        if link.imports != 0 { mach_section(b, "__got", "__DATA", link.got, link.imports * 8, 3, 6) }
+        let initialized = if fill { link.start - out.data } else { out.data_size }
+        mach_section(b, "__data", "__DATA", out.data, initialized, 4, 0)
+        if fill { mach_section(b, "__bss", "__DATA", link.start, out.data_size - initialized, 4, 1) }
+    }
     let bytes = link.signature + signature - link.start
     mach_segment(b, "__LINKEDIT", link.start, bytes, MACH_BASE + mapped_end, bytes, 1, 0)
     mach_tables(b, &link)
