@@ -1,0 +1,91 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/driver.jhp" { check_traps, invoke }
+import std.text { contains, count, replace }
+
+fn core(ctx: *Context, source: str, level: str) -> str {
+    invoke(ctx, [ctx.compiler, "emit-core", level, "-e", source])
+}
+
+// A successful check also covers the next read of the same index and length.
+pub fn test_repeat(ctx: *Context) {
+    let source: str = `fn twice(xs: []i64, i: i64) -> i64 = xs[i] + xs[i]
+fn main(argc: i64) -> i64 {
+    let a = [0, 11]
+    a[argc] + a[argc] + twice([0, 10], argc)
+}`
+    for target in ["x86_64", "aarch64", "wasm32", "macos", "windows"] {
+        for mode in ["-O0", "-O3"] {
+            let ir = invoke(ctx, [ctx.compiler, "emit-core", str(mode), "--target", str(target), "-e", source])
+            let checks = if str(mode) == "-O0" { 2 } else { 1 }
+            expect_equal(count(ir, "  bounds %"), checks)
+            expect_equal(count(ir, "  index %"), checks)
+        }
+    }
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 42, exact(""), exact(""))
+}
+
+// Both signed comparisons must reach the access on the same fall-through path.
+pub fn test_comparisons(ctx: *Context) {
+    let source: str = `fn get(xs: []i64, i: i64) -> i64 {
+    if 0 <= i < xs.len { xs[i] } else { 7 }
+}
+fn main(argc: i64) -> i64 = get([0, 42], argc)`
+    expect(contains(core(ctx, source, "-O0"), "  index %"))
+    for guard in ["0 <= i < xs.len", "xs.len > i && i >= 0"] {
+        let program = replace(ctx.mem, source, "0 <= i < xs.len", str(guard))
+        let fast = core(ctx, program, "-O3")
+        expect(!contains(fast, "  index %") && contains(fast, "  unless %"))
+        expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", program], 42, exact(""), exact(""))
+        expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", program, "--", "x"], 7, exact(""), exact(""))
+    }
+    for guard in ["0 <= i <= xs.len", "i < xs.len", "0 <= i", "0 <= i < 3"] {
+        let program = replace(ctx.mem, source, "0 <= i < xs.len", str(guard))
+        expect(contains(core(ctx, program, "-O3"), "  index %"))
+    }
+    let join = replace(ctx.mem, source, "else { 7 }", "else { 7 }; xs[i]")
+    expect_equal(count(core(ctx, join, "-O3"), "  index %"), 1)
+}
+
+// A bit mask must bound the entire result, including for negative input.
+pub fn test_mask(ctx: *Context) {
+    let source: str = "fn main(argc: i64) -> i64 = [1, 42][-argc & 1]"
+    expect(contains(core(ctx, source, "-O0"), "  bounds %"))
+    expect(!contains(core(ctx, source, "-O3"), "  bounds %"))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 42, exact(""), exact(""))
+    for mask in ["2", "3", "-2"] {
+        let changed = replace(ctx.mem, source, "& 1", format(ctx.mem, f"& {mask}"))
+        expect(contains(core(ctx, changed, "-O3"), "  bounds %"))
+    }
+}
+
+// An unsigned remainder is always below a positive constant divisor.
+pub fn test_remainder(ctx: *Context) {
+    let source: str = "fn main(argc: i64) -> i64 = [10, 42][((argc as u64) % 2u64) as i64]"
+    expect(contains(core(ctx, source, "-O0"), "  bounds %"))
+    expect(!contains(core(ctx, source, "-O3"), "  bounds %"))
+    expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 42, exact(""), exact(""))
+    for expr in ["((argc as u64) % 3u64) as i64", "argc % 2", "-argc % 2"] {
+        let bad = replace(ctx.mem, source, "((argc as u64) % 2u64) as i64", str(expr))
+        expect(contains(core(ctx, bad, "-O3"), "  bounds %"))
+    }
+}
+
+// Keep the first trap, narrower lengths and checks after reassignment or alias writes.
+pub fn test_traps(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/traps.jhp")
+    write(ctx, path, `fn twice(xs: []i64, i: i64) -> i64 = xs[i] + xs[i]
+fn main(argc: i64) -> i64 {
+    let a = [3, 4]
+    if argc == 1 { return twice(a, -argc) }
+    if argc == 2 { return a[argc] + a[argc] }
+    var i = argc & 1
+    if argc == 3 { let b = [1]; return a[i] + b[i] }
+    if argc == 4 { let x = a[i]; i += 2; return x + a[i] }
+    if argc == 5 { let p = &i; let x = a[i]; *p = 2; return x + a[i] }
+    var xs = a[..]
+    let x = xs[i]
+    xs = a[..0]
+    x + xs[i]
+}`)
+    check_traps(ctx, path, format(ctx.mem, f"{ctx.tmp}/program"), 6)
+}

@@ -123,6 +123,24 @@ associative bitwise operations. It skips functions taking addresses of
 locals. For a small scalar body with a single recursive call remaining,
 [bounded inlining](../compiler/opt/recursive.jhp) expands three levels.
 
+### Bounds checks
+
+At `-O3`, a verified private function can use a precondition such as
+`0 <= i < xs.len` when each caller has proved it. The optimizer removes
+the corresponding trap and keeps the load or store. It can also use
+[local evidence](../compiler/opt/bounds.jhp) without a contract. For
+example, `a[i & 3]` fits an array of four elements. In `xs[i] + xs[i]`
+one successful check covers both reads if the index and length stay fixed.
+Two comparisons in `if 0 <= i < xs.len` can cover a read inside the branch.
+They say nothing about a later read reached from both branches.
+
+For a guaranteed result at either level, use
+[`--static-safety`](safety.md#require-bounds-at-compile-time). The
+[compiler](../compiler/static_bounds.jhp) checks the original Core before
+erasing the checks and audits the emitted functions afterwards. It may
+reject a safe program if the analysis cannot establish a bound, including
+an access on a path it never visited.
+
 ### Counted loops
 
 [Loop analysis](../compiler/opt/loops.jhp) matches the operations and data
@@ -131,6 +149,10 @@ values can escape, preserves zero trips and leaves the original final
 index visible. The distance from a negative start to a positive limit can
 require all 64 bits even though the loop condition uses signed comparison.
 
+- A nonnegative, unit-step index can traverse a constant prefix of a
+  larger array or slice without a check at every element. The length
+  must cover the loop limit. Short x86-64 reductions and updates use
+  just the scalar loop when no complete SIMD block fits.
 - [Affine updates](../compiler/opt/affine.jhp) compose `x = a * x + b`
   modulo 2⁶⁴ by repeated squaring. A second sum of the updated states can
   advance with the same map. The coefficients can be runtime inputs if
