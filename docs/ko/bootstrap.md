@@ -100,7 +100,7 @@ sha256sum out/stage1 out/jihoop out/stage3
 
 Git, tar와 로컬 Git 이력이 있는 x86-64 또는 AArch64 리눅스에서
 `./bootstrap/verify`를 실행하세요. [검증 스크립트](../../bootstrap/verify)는
-[fb48471](https://github.com/jihoop-lang/jihoop/commit/fb484716e7cc18a419511cc260751f73e2f8e99d)에서
+[7fcb771](https://github.com/jihoop-lang/jihoop/commit/7fcb7714326eed1a5eeaad7b277fc7715d9b5017)에서
 프로젝트 선언, 컴파일러와 라이브러리, 증명 소스와 부트스트랩 파일을 꺼낸 뒤 그 안에서
 [비교 스크립트](../../bootstrap/compare)를 실행합니다. 이 커밋에는
 0.26.0 컴파일러 소스와 0.25.0 리눅스 시드 두 개가 있습니다. 이전 버전의
