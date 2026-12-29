@@ -1090,8 +1090,9 @@ occupy two consecutive words. The remaining call reads both.
 %14 = call score %12 2
 ```
 
-A slot is a virtual 64-bit word. Optimized code can keep it in a native
-register, a Wasm local or a compact frame position. A call names its callee,
+A slot is a virtual 64-bit word. At both optimization levels a temporary
+can live in a native register, a Wasm local or a compact frame position.
+A call names its callee,
 the first argument slot and the number of argument words. `copy` and
 `return` also count words. `load` and `store` count bytes. An `unless`
 jumps to a label when its condition is zero. Pattern matching uses
@@ -1136,6 +1137,7 @@ Type arguments can nest 64 levels deep. An expanded type application
 name is limited to 1 MiB.
 Expression depth is limited to 128 and a function's virtual slots occupy
 at most 1 MiB. Native recursion also depends on the process stack.
-The default emitter uses stack slots. [Optimization](optimization.md)
-is opt-in. See [the language guide](language.md)
+Default builds keep frame locations for parameters and named locals.
+Use [`-O3`](optimization.md) to enable Core optimizations such as
+inlining and loop transformations. See [the language guide](language.md)
 for the compile-time resource budget and pointer rules.

@@ -85,6 +85,18 @@ signature or notarization. The [PE writer](../compiler/tinyasm/pe.jhp)
 emits a console program with a loader import table and base relocations.
 Neither target needs an SDK or external linker to build a program.
 
+Mach-O places code after the load commands. An executable with no
+imports or writable globals can omit the 16 KiB data segment. Windows
+uses 512-byte section alignment in the file and 4 KiB in memory. An
+image without writable globals keeps its empty relocation block with
+the read-only data. Both formats can leave trailing zero-filled storage
+to the loader.
+
+The compiler selects startup code for the signature of `main`. With
+no parameters, startup skips argument handling. With just `argc`,
+macOS supplies the count directly and Windows parses the command line
+without converting the strings or copying the environment.
+
 Use `main` for the entry point. The [runtime](../lib/libjihoop/desktop.jhp)
 passes UTF-8 arguments and the environment after `argv[argc]`. Windows
 converts paths to UTF-16 for Win32 calls. `run` writes an executable in a
@@ -112,7 +124,9 @@ pages. Each load segment's file offset and virtual address agree modulo
 4 KiB on x86-64 and 64 KiB on AArch64. This lets small programs fit in
 less than a page on disk. AArch64 executables work with 4, 16 and 64 KiB
 pages. For dynamic calls, the loader can protect a full page with RELRO
-while ordinary globals stay writable.
+while ordinary globals stay writable. Both direct builds and linked
+objects reserve trailing zero-filled data in memory. With `-g` the
+section table describes that range as `.bss`.
 
 AArch64 targets base ARMv8-A and passes the first eight words in X0 through X7.
 Additional words go on the stack.
@@ -120,9 +134,9 @@ Results occupy X0 and X1 or use a caller-provided destination in X8 for
 larger values. See [arm.jhp](../compiler/arm.jhp) and the
 [AArch64 encoder](../compiler/tinyasm/aarch64.jhp). Both Linux backends
 align the stack to 16 bytes at calls. These are internal conventions.
-At `-O3`, [AArch64 register allocation](optimization.md#aarch64-code-generation)
-keeps short-lived values in X13 through X16 and longer-lived values in
-preserved registers or the frame.
+[AArch64 register allocation](optimization.md#aarch64-code-generation)
+can reuse X0 through X7 and X13 through X16 between calls. Values that
+survive a call can use preserved registers or the frame.
 
 ## Calling C on Linux
 
@@ -483,8 +497,11 @@ names containing a path separator are invalid.
 [The module writer](../compiler/wasm/module.jhp) emits `memory` and
 `_start` exports. Only required WASI functions are imported. The
 [function emitter](../compiler/wasm/function.jhp) uses structured blocks
-for forward branches and loops for back edges. Calls use two i32 pointers
-to argument and result words in linear memory. Slots hold i64 words.
+for forward branches and loops for back edges. Slots hold i64 words.
+Small direct calls can take up to eight words as parameters and return
+one word directly. Larger results use a final i32 destination pointer.
+The entry point, callbacks and calls that need the general convention
+use two i32 pointers to argument and result storage in linear memory.
 Floating-point arithmetic uses native Wasm `f32` and `f64` instructions.
 Converting a float to an integer needs non-trapping conversion support.
 Explicit vector arithmetic needs Wasm SIMD. Function addresses are
@@ -493,9 +510,11 @@ Pointer fields have four-byte storage, pointer casts truncate to 32 bits,
 and conversion to i64 zero-extends the address.
 
 The layout reserves startup space, literal data and an 8 MiB stack.
-Functions check the bound before allocating a frame. At `-O3`,
-[reusable locals](optimization.md#webassembly-code-generation) can hold
-all intermediate values in a scalar leaf, avoiding that allocation.
+Long zero-filled ranges in static storage can be gaps between active
+data segments. Functions check the bound before allocating a frame.
+[Reusable locals](optimization.md#webassembly-code-generation) can hold
+temporary values at both levels. At `-O3` a scalar leaf can often omit
+the frame altogether.
 Arguments and arena pages follow the stack.
 Released pages can be reused within the process. Treat literal storage
 as read-only. Wasm linear memory cannot enforce that rule per segment.

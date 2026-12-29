@@ -252,7 +252,7 @@ or inspect a selected array's size](../tests/c/generic.c).
 | --- | --- |
 | `-o FILE` | Choose the output path. `cc` defaults to `a.exe` for Windows and `a.out` elsewhere. `cc -c src/math.c` writes `math.o`. |
 | `--target ARCH` | Select `x86_64`, `aarch64`, `macos`, `windows` or `wasm32`. The compiler defaults to its host. |
-| `-O0`, `-O3` | Use the default unoptimized build or enable optimization. |
+| `-O0`, `-O3` | Keep stable frame locations for named variables by default, or optimize Core with `-O3`. |
 | `-g` | Add function names and source lines to a [Linux executable](compiler.md#debug-a-linux-executable) or [WASI module](compiler.md#debug-a-wasi-module). At `-O0` a compatible debugger can also display named parameters and automatic variables. |
 | `-I DIR` | Search after the local directory for quoted includes and before the bundled headers. |
 | `-D NAME`, `-D NAME=VALUE`, `-U NAME` | Define or remove macros in command-line order. A bare definition expands to `1`. |

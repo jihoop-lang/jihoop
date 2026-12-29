@@ -1,7 +1,9 @@
 # Optimization
 
-`-O0` is the default. It lowers Core instructions individually and keeps
-values in stack slots. Select `-O3` for optimized code. The flags apply to
+`-O0` is the default. Parameters and named locals keep stable frame
+locations so a debugger can inspect them. The backends can still put
+anonymous temporaries in registers or Wasm locals and combine adjacent
+instructions. Select `-O3` to optimize Core as well. The flags apply to
 `build`, `run`, `check` and `emit-core`. Compare these dumps and build a
 locally tuned binary on x86-64 Linux.
 
@@ -35,6 +37,15 @@ retain their traps even if the program discards the element.
 
 ## Shared passes
 
+At either level a single-use expression can write directly to its
+destination. The backends pack just the words that need storage into
+the frame. Consecutive zero initializers can use paired stores, a bulk
+fill or a loop. At `-O0` these decisions happen after Core verification
+and preserve source binding boundaries. C functions with unstructured
+control flow keep every word in the frame.
+
+### Optimizing Core at `-O3`
+
 The [Core optimizer](../compiler/opt/inline.jhp) inlines small straight-line
 leaves, propagates constants and copies, folds arithmetic, merges results
 with their destinations and removes unused calculations. [Slot analysis](../compiler/opt/facts.jhp)
@@ -51,12 +62,14 @@ disappear together with its string and the WASI import it needed.
 Small copies between disjoint slot ranges are split into individual words
 before propagation. This lets the compiler put the tag and payload of a sum
 directly in argument registers. The limit is four words on native targets
-and two on Wasm, where larger calls use contiguous memory and `memory.copy`.
+and two on Wasm, where larger copies can use `memory.copy`.
 [The copy tests](../tests/copies.jhp) cover aliases, argument order and loops.
 
 A short-circuit expression used only as a condition can branch straight
-to the outcome determined by its left operand. The right operand still
-runs on the same path as before. A result used later keeps its value.
+to the outcome determined by its left operand. The compiler follows
+[chains of tests](../tests/short_circuit.jhp) from the last join to
+the first. The right operand still runs on the same path as before.
+A result used later keeps its value.
 Negating a comparison can invert the comparison directly when no operand
 can change in between.
 
@@ -171,6 +184,13 @@ handle register cycles, stack arguments, fixed `asm` inputs and large returns.
 An `asm` block can overwrite all its permitted registers. The allocator
 keeps live values across the block in preserved registers or frame slots.
 
+The emitter can test a result in RAX or return it immediately. Stack
+arguments can be pushed directly from their register, frame position
+or literal. The [assembler](../compiler/tinyasm/assembler.jhp) shortens
+local branches that fit a signed byte and adjusts calls, relocations and
+debug addresses to the final offsets. At `-O3`, several return paths can
+share a long sequence of register restores.
+
 At both optimization levels, [memory copies](../compiler/native.jhp) of
 16, 24 or 32 bytes can use unaligned SSE2 loads and stores. A 24-byte
 record uses a 16-byte move and an 8-byte move. The emitter reads the
@@ -221,7 +241,8 @@ an instruction set supported by the machines that will run them.
 ## AArch64 code generation
 
 The [allocator](../compiler/opt/locations.jhp) scans scalar lifetimes in
-first-use order. X13 through X16 are available between calls. A value
+first-use order. It can reuse the argument registers X0 through X7
+between calls as well as X13 through X16. A value
 needed after a call can use X19 through X28 or a stack slot. Allocation
 finishes before emission, so a spilled value has one frame position
 throughout its lifetime. Values with an address and groups of words
@@ -229,7 +250,10 @@ used in a single copy keep their memory layout.
 
 The [emitter](../compiler/arm.jhp) saves and restores just the preserved
 registers in use, in pairs when possible. A scalar leaf can omit the
-frame. Small constants can become instruction operands. A comparison
+frame. Adjacent frame loads or stores on the same source line can share
+one instruction. A nearby literal can use a single `ADR`. The encoder
+also recognizes bit masks, shifted operands and constants that need
+only a few 16-bit pieces. A comparison
 used only by the following branch can feed it directly. Large functions
 use a conditional skip over a long branch to reach distant labels.
 
@@ -247,16 +271,20 @@ loop runs from the start so later reads can see earlier stores.
 
 ## WebAssembly code generation
 
-The same allocator assigns reusable i64 locals with one-byte indices.
-The [emitter](../compiler/wasm/function.jhp) combines an adjacent
-`local.set` and `local.get` of the same value into `local.tee`. A comparison
+The same allocator reuses i64 parameters and locals. Most local indices
+fit in one byte. The [emitter](../compiler/wasm/function.jhp) can leave
+a single-use value on the operand stack. If another reader still needs
+that value, it can combine `local.set` and `local.get` into `local.tee`. A comparison
 can feed `br_if` as an i32. A load or store wraps its address to 32 bits,
 so a mask used only for that address can disappear. When the masked
 value is also used as an integer, the emitter zero-extends the low 32 bits.
-A scalar return writes straight to the result pointer. Calls keep
-argument and result words contiguous in memory.
-Frames contain the words that still need memory, including spilled live
-values. A function with no frame leaves the stack pointer untouched.
+
+At both levels a [direct call](../compiler/wasm/module.jhp) can pass up
+to eight i64 words and return one word directly. A larger result uses
+a final i32 destination parameter. The entry point, functions used by
+address, unstructured functions and larger or mismatched argument lists
+use two i32 pointers to contiguous argument and result words. A function
+with no frame leaves the stack pointer untouched.
 
 For counted loops that copy elements of 1, 2, 4 or 8 bytes, the
 [Wasm backend](../compiler/wasm/transfer.jhp) can use `memory.copy`.
@@ -266,6 +294,36 @@ keep the scalar loop. So do ranges that might run past the end of
 linear memory. This preserves any stores before a trap.
 
 ## Code size
+
+### Whole files in 0.25.0
+
+Both compilers built the same sources and library from `v0.24.0` with
+the baseline instruction set and no `-g`. Each cell shows **0.24.0 →
+0.25.0** in bytes, including headers, data, padding and any embedded
+signature, before compression. The inputs are the greeting
+(`examples/hello.jhp`), the proof checker (`proof/main.jhp`) and the
+compiler (`compiler/main.jhp`).
+
+| Target | Level | Greeting | jproof | Compiler |
+| --- | --- | ---: | ---: | ---: |
+| `x86_64` | `-O0` | 5,595 → 818 | 1,339,212 → 347,335 | 8,686,529 → 2,136,060 |
+| `aarch64` | `-O0` | 1,768 → 828 | 965,448 → 314,684 | 6,210,600 → 1,948,544 |
+| `wasm32` | `-O0` | 2,157 → 1,224 | 1,095,030 → 415,028 | 6,513,652 → 2,463,171 |
+| `windows` | `-O0` | 28,672 → 4,608 | 1,376,256 → 360,960 | 8,749,056 → 2,194,432 |
+| `macos` | `-O0` | 33,344 → 33,344 | 1,007,728 → 347,248 | 6,276,992 → 2,016,896 |
+| `x86_64` | `-O3` | 4,520 → 550 | 420,790 → 283,188 | 2,498,656 → 1,748,481 |
+| `aarch64` | `-O3` | 776 → 604 | 415,324 → 270,740 | 2,457,300 → 1,652,100 |
+| `wasm32` | `-O3` | 1,224 → 769 | 534,691 → 285,336 | 3,108,646 → 1,710,977 |
+| `windows` | `-O3` | 20,480 → 4,096 | 450,560 → 296,448 | 2,568,192 → 1,806,848 |
+| `macos` | `-O3` | 33,344 → 33,344 | 462,832 → 297,712 | 2,545,280 → 1,719,680 |
+
+On macOS the greeting imports system functions. Its code and data
+still occupy one 16 KiB page each. With no imports or writable globals,
+`fn main() -> i64 { 42 }` drops from 33,264 to 16,688 bytes. For a
+specific program, measure both levels. Inlining and vectorization at
+`-O3` can trade extra bytes for speed.
+
+### Earlier measurements
 
 For 0.7.0, see the [empty Linux program](benchmarks.md#linux-runtime)
 and [compiler sizes](benchmarks.md#compiler-performance). The following
@@ -282,6 +340,8 @@ uncompressed module bytes. These measurements describe size only.
 | `bench/kernels.jhp` | 8,896 | 4,164 | 12,938 | 6,421 |
 | `bench/throughput.jhp` | 9,936 | 4,412 | 14,018 | 6,500 |
 | `compiler/main.jhp` | 773,548 | 292,660 | 897,183 | 454,989 |
+
+### Compare compilers
 
 Use the [code size comparison](../bench/code_size.jhp) to measure
 the current sources against a previous compiler that can build them.
@@ -303,6 +363,20 @@ Build a standalone copy of the comparison tool in the current checkout.
 ```sh
 mkdir -p "$HOME/size-tools"
 out/jihoop build --offline bench/code_size.jhp -o "$HOME/size-tools/code_size"
+cp out/jihoop "$HOME/size-tools/jihoop-0.25.0"
+```
+
+To repeat the first table, build the tools above in a 0.25.0 checkout,
+then run them from a separate 0.24.0 checkout. The tool points both
+compilers at that checkout's `lib`.
+
+```sh
+tools="$HOME/size-tools"
+cd ../jihoop-0.24.0
+./bootstrap/stage1
+for opt in -O0 -O3; do
+    "$tools/code_size" out/jihoop --current "$tools/jihoop-0.25.0" --files "$opt"
+done
 ```
 
 To measure the historical sources, run the following in a 0.6.0 checkout
