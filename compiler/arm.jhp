@@ -12,7 +12,10 @@ struct ArmCode {
     frame_words: i64
     framed: bool
     epilogue: Label
+    last: ArmSpill
 }
+
+struct ArmSpill { end: i64, word: i64, reg: i64, load: bool }
 
 // ADRP uses the actual 4 KiB pages of the instruction and its target.
 // Unlike a branch displacement, these depend on the final text address.
@@ -79,16 +82,47 @@ fn arm_resolve_addresses(a: *ArmCode, c: *Compiler, layout: *ElfLayout) {
     }
 }
 
+// Only the immediately preceding single frame access can participate.
+// Replace it in place, so labels, relocations and line offsets never move.
+// Two loads cannot share a destination register. Stores may both use XZR.
+fn arm_spill(a: *ArmCode, load_op: bool, reg: i64, word: i64) {
+    let b = a.b
+    let last = &a.last
+    if last.end == b.len {
+        if load_op && last.word == word && last.reg == reg { return }
+        if load_op == last.load && (!load_op || last.reg != reg) {
+            let forward = word == last.word + 1
+            let pos = if forward { last.word } else { word }
+            if pos < 64 && (forward || last.word == word + 1) {
+                let first = if forward { last.reg } else { reg }
+                let second = if forward { reg } else { last.reg }
+                link_write(b.data + b.len - 4, arm_pair_word(load_op, SP, pos, first, second), 4)
+                last.end = -1
+                return
+            }
+        }
+    }
+    arm_mem(b, load_op, 8, reg, SP, word * 8)
+    last.end = b.len
+    last.word = word
+    last.reg = reg
+    last.load = load_op
+}
+
 fn arm_read(a: *ArmCode, reg: i64, pos: i64, extra: i64) {
     let src = assigned(a.loc, pos) - 1
     if src >= 0 { arm_move(a.b, reg, src) }
     else if slot_literal(a.loc, pos) { arm_imm(a.b, reg, a.loc.slots[pos].definition.x) }
-    else { arm_load(a.b, reg, frame_word(a.loc, pos) + extra / 8) }
+    else { arm_spill(a, true, reg, frame_word(a.loc, pos) + extra / 8) }
 }
 
 fn arm_input(a: *ArmCode, pos: i64, scratch: i64) -> i64 {
     let reg = assigned(a.loc, pos) - 1
     if reg >= 0 { return reg }
+    // An argument register holding the last frame word can feed the next
+    // operation directly. The other operand may need a scratch register.
+    if a.last.end == a.b.len && a.last.reg < 8 && !slot_literal(a.loc, pos) &&
+        a.last.word == frame_word(a.loc, pos) { return a.last.reg }
     arm_read(a, scratch, pos, 0)
     return scratch
 }
@@ -102,7 +136,7 @@ fn arm_result(a: *ArmCode, pos: i64) -> i64 {
 fn arm_write(a: *ArmCode, pos: i64, reg: i64) {
     let dst = assigned(a.loc, pos) - 1
     if dst >= 0 { arm_move(a.b, dst, reg) }
-    else { arm_store(a.b, frame_word(a.loc, pos), reg) }
+    else { arm_spill(a, false, reg, frame_word(a.loc, pos)) }
 }
 
 // A store can take XZR directly. Do not return it for general operands:
@@ -569,17 +603,6 @@ fn arm_zero_stores(a: *ArmCode, run: *ZeroRun) {
     if count % 2 != 0 { arm_mem(b, false, 8, 31, 9, (count % 4 - 1) * 8) }
 }
 
-// A short initializer can still write two neighboring words at once.
-fn arm_zero_pair(a: *ArmCode, i: *Ins) -> bool {
-    let next = i.next
-    if next == null || i.token != next.token || next.dst != i.dst + 1 { return false }
-    if !stack_zero(i, a.loc.slots) || !stack_zero(next, a.loc.slots) { return false }
-    let pos = frame_word(a.loc, i.dst)
-    if pos >= 64 || frame_word(a.loc, next.dst) != pos + 1 { return false }
-    arm_pair(a.b, false, SP, pos, 31, 31)
-    true
-}
-
 fn arm_function(a: *ArmCode, f: *Function) {
     let debug = a.debug
     let b = a.b
@@ -587,6 +610,7 @@ fn arm_function(a: *ArmCode, f: *Function) {
     let body = f.code
     let p = a.loc
     a.epilogue = zeroed(Label)
+    a.last.end = -1
     if f.startup {
         if body.inputs != 0 { arm_addr(b, 0, SP, 0) }
         p.saved = 0
@@ -638,16 +662,20 @@ fn arm_function(a: *ArmCode, f: *Function) {
     }
     if debug != null && a.framed { debug_frame(debug, f, b.len, -a.frame_words * 8, p.slots) }
     var zeros = first_zero_run(body, p.slots)
+    var previous: *Token = null
     var ins = body.first
     while ins != null {
         let pc = b.len
         let first = ins
+        // Do not pair across a control-flow join or debugger stop.
+        if ins.kind == OP_LABEL || previous == null || ins.token == null || !same_line(previous, ins.token) {
+            a.last.end = -1
+        }
+        previous = if ins.kind == OP_LABEL { null } else { ins.token }
         if ins == zeros.first {
             arm_zero_stores(a, &zeros)
             ins = zeros.last
             zeros = next_zero_run(ins.next, p.slots)
-        } else if ins.kind == OP_IMM && arm_zero_pair(a, ins) {
-            ins = ins.next
         } else if f.startup && ins.kind == OP_RETURN {
             arm_word(b, 0xd4200000) // brk #0
         } else if p.slots != null && compare_branch(p.slots, ins) {
