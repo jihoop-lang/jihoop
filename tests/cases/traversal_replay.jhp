@@ -1,0 +1,158 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { changed }
+
+const example: str = "examples/verified_collections.jhp"
+
+fn receipt(ctx: *Context) -> str {
+    let proof = format(ctx.mem, f"{ctx.tmp}/verified.jvc")
+    jihoop(ctx, ["check", "--vc-proof", proof, example])
+    read(ctx, proof)
+}
+
+// Omit expected Core in negative cases. The checker must reconstruct
+// each failed obligation even without a separately saved program.
+fn reject(ctx: *Context, proof: str, before: str, after: str, why: str) {
+    let path = format(ctx.mem, f"{ctx.tmp}/bad.jvc")
+    replace_file(ctx, path, changed(ctx, proof, before, after))
+    expect_command(ctx, [proof_checker(ctx), path], 1, exact(""), includes(why))
+}
+
+// Replay all three contracts with both native and narrowed buffer addresses
+pub fn test_collections(ctx: *Context) {
+    let checker = proof_checker(ctx)
+    let core = format(ctx.mem, f"{ctx.tmp}/expected.jvir")
+    let proof = format(ctx.mem, f"{ctx.tmp}/verified.jvc")
+    for target in ["x86_64", "wasm32"] {
+        jihoop(ctx, ["check", "--target", target, "--vc-core", core, example])
+        jihoop(ctx, ["check", "--target", target, "--vc-proof", proof, example])
+        expect_command(ctx, [checker, proof, core], 0, includes("matched expected Core"), exact(""))
+        replace_file(ctx, core, changed(ctx, read(ctx, core), "traversal fold 0 2", "traversal fold 0 1"))
+        expect_command(ctx, [checker, proof, core], 1, exact(""), includes("VC program differs from expected Core"))
+    }
+}
+
+// Check the buffer roles and forbid a second destination or a pointer seed
+pub fn test_permissions(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "traversal filter 0 2", "traversal filter 2 0", "needs a read-only source")
+    reject(ctx, proof, "traversal filter 0 2", "traversal filter 0 3", "needs a writable destination")
+    reject(ctx, proof, "traversal filter 0 2", "traversal count 0", "unexpected VC traversal buffer")
+    reject(ctx, proof, "traversal fold 0 2", "traversal fold 0 0", "needs a scalar seed")
+}
+
+// Predicates can see the loaded word and scalar inputs, never a pointer or sample
+pub fn test_operands(ctx: *Context) {
+    let proof = receipt(ctx)
+    for operand in ["get 0", "get 2", "index", "cellat 0", "oldcellat 2"] {
+        reject(ctx, proof, "traversal filter 0 2 eq lit 0", format(ctx.mem, f"traversal filter 0 2 eq {operand}"),
+            "VC traversal predicate requires scalar operands")
+    }
+    reject(ctx, proof, "traversal filter 0 2 eq lit 0 lit 0", "traversal filter 0 2 at 1 1 lit 0 lit 0",
+        "VC traversal predicate requires scalar operands")
+}
+
+// A fold domain cannot inspect the updated accumulator, and a count cannot inspect either
+pub fn test_scope(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "traversal fold 0 2 eq lit 0", "traversal fold 0 2 eq get 6", "VC value out of range")
+    reject(ctx, proof, "traversal count 0 eq lit 0 lit 0 gt get 3", "traversal count 0 eq lit 0 lit 0 gt get 4",
+        "VC value out of range")
+    reject(ctx, proof, "copy 33 8 1", "copy 1 8 1", "invalid VC destination")
+}
+
+// Bind a single inductive scan to two distinct local words
+pub fn test_loop(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "loop 37 0 traversal", "loop 37 1 traversal", "requires an inductive loop")
+    for locals in ["6 6", "1 8", "6 4"] {
+        reject(ctx, proof, "loop 37 0 traversal 6 8", format(ctx.mem, f"loop 37 0 traversal {locals}"),
+            "VC traversal needs two distinct loop locals")
+    }
+    reject(ctx, proof, "copy 9 4 1\nindex 9 1", "loop 25 0 traversal 4 6 eq lit 0 lit 0 lit 0\nindex 9 1",
+        "VC traversal needs exactly one loop")
+}
+
+// A buffered callee and other memory effects cannot bypass the scan
+pub fn test_effects(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "copy 9 6 1\nlt 10 9 1\nunless 10 37", "call 0 9 0 3\nlt 10 9 1\nunless 10 37",
+        "VC traversal may only call earlier scalar functions")
+    reject(ctx, proof, "copy 33 8 1", "store 4 26", "invalid VC traversal access")
+    reject(ctx, proof, "traversal filter 0 2 eq lit 0 lit 0 gt get 5 get 4",
+        "traversal filter 0 2 eq lit 0 lit 0 gt get 5 get 4\npermutation 1", "invalid VC traversal signature")
+}
+
+// Even an array transfer equivalent to the final copy falls outside the traversal fragment
+pub fn test_storage(ctx: *Context) {
+    let proof = receipt(ctx)
+    for instruction in ["insert 8 264 5 33 1", "extract 33 64 5 8 1"] {
+        reject(ctx, proof, "copy 33 8 1", instruction, "unexpected local array operation in VC traversal")
+    }
+    reject(ctx, proof, "copy 33 8 1", "insert 8 8 5 1 1", "invalid VC array storage")
+}
+
+// Each back edge consumes one source load and advances exactly one input position
+pub fn test_progress(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "unless 10 37\ncopy 11 6 1", "unless 10 37\njump 4", "missing VC traversal source load")
+    reject(ctx, proof, "copy 16 15 1", "load 16 14", "VC traversal needs one source load per step")
+    reject(ctx, proof, "copy 6 32 1", "copy 6 30 1", "incorrect VC obligation kind")
+}
+
+// A changed test or a missed increment cannot establish the original count
+pub fn test_count(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "traversal count 0 eq lit 0 lit 0 gt get 3", "traversal count 0 eq lit 0 lit 0 ge get 3",
+        "linear sum is not negative")
+    reject(ctx, proof, "copy 6 23 1", "copy 6 21 1", "linear sum is not negative")
+}
+
+// Filter preserves the original occurrence and appends once at the current output length
+pub fn test_filter(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "traversal filter 0 2 eq lit 0 lit 0 gt", "traversal filter 0 2 eq lit 0 lit 0 ge",
+        "linear sum is not negative")
+    reject(ctx, proof, "copy 27 8 1", "store 15 26", "invalid VC filter store")
+    reject(ctx, proof, "copy 23 8 1", "copy 23 6 1", "linear coefficient did not cancel")
+    reject(ctx, proof, "store 15 26", "store 4 26", "incorrect VC obligation kind")
+}
+
+// Reusing a load slot is safe only if the stored value still equals the original element
+pub fn test_snapshot(ctx: *Context) {
+    let reused = changed(ctx, receipt(ctx), "copy 21 20 1\ncopy 22 21 1\nunless 22 31",
+        "lit 15 0\ncopy 22 20 1\nunless 22 31")
+    let path = format(ctx.mem, f"{ctx.tmp}/reused.jvc")
+    let preserved = changed(ctx, reused, "store 15 26", "store 16 26")
+    write(ctx, path, preserved)
+    expect_command(ctx, [proof_checker(ctx), path], 0, includes("checked VC functions"), exact(""))
+    reject(ctx, preserved, "store 16 26", "store 15 26", "incorrect VC obligation kind")
+}
+
+// Bind the original seed, the domain and both branches of the actual step
+pub fn test_fold(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "traversal fold 0 2", "traversal fold 0 1", "incorrect VC obligation kind")
+    reject(ctx, proof, "traversal fold 0 2 eq lit 0 lit 0", "traversal fold 0 2 eq lit 0 lit 1",
+        "linear sum is not negative")
+    reject(ctx, proof, "gt get 4 get 3 eq get 5 get 4", "gt get 4 get 3 eq get 5 get 3",
+        "linear coefficient did not cancel")
+}
+
+// Reject bypassing induction, leaving in the middle of an iteration or returning the cursor
+pub fn test_completion(ctx: *Context) {
+    let proof = receipt(ctx)
+    reject(ctx, proof, "lit 5 0\ncopy 6 5 1\nlit 7 0", "return 1 1\ncopy 6 5 1\nlit 7 0", "incomplete VC traversal")
+    reject(ctx, proof, "unless 22 31", "unless 22 37", "VC traversal exit during a step")
+    reject(ctx, proof, "copy 33 8 1", "copy 33 6 1", "incorrect VC obligation kind")
+}
+
+// All arithmetic witnesses remain mandatory when the source program is unchanged
+pub fn test_obligations(ctx: *Context) {
+    let proof = receipt(ctx)
+    for name in ["traversal_fold", "traversal_domain", "traversal_count"] {
+        reject(ctx, proof, format(ctx.mem, f"{name} 1 0 1 1"), format(ctx.mem, f"{name} 0"),
+            "missing required VC refutation")
+    }
+    reject(ctx, proof, "filter_predicate 2 0 1 1 1 1 1", "filter_predicate 0", "missing required VC refutation")
+    reject(ctx, proof, "traversal_length 2 1 1 1 0 1 1", "traversal_length 0", "missing required VC refutation")
+}
