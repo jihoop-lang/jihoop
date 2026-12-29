@@ -28,6 +28,7 @@ struct IntPath {
     variables: i64
     iteration: *Iteration
     frame: **Linear
+    saved: []GuardSlot
     facts: *Fact
     pc: *Ins
     next: *IntPath
@@ -57,10 +58,16 @@ fn fresh_integer(e: *Execution, path: *IntPath, slot: i64) {
     path.frame[slot] = fresh_word(e, path)
 }
 
+const FRAME_LIMIT = 1000000
+
+fn charge_frame(e: *Execution, words: i64) {
+    e.frame_words += words
+    if e.frame_words > FRAME_LIMIT { error(e.prover.site, "symbolic frame budget exceeded") }
+}
+
 fn copy_symbolic_frame(e: *Execution, source: **Linear) -> **Linear {
     let v = e.prover
-    e.frame_words += e.slots
-    if e.frame_words > 1000000 { error(v.site, "symbolic frame budget exceeded") }
+    charge_frame(e, e.slots)
     let copy = alloc_array(*Linear, v.mem, e.slots)
     copy_array(*Linear, copy, source, e.slots)
     copy
@@ -70,13 +77,26 @@ fn enqueue_path(e: *Execution, path: *IntPath, facts: *Fact) -> *IntPath {
     let v = e.prover
     let p = alloc_one(IntPath, v.mem)
     *p = *path
-    p.frame = copy_symbolic_frame(e, path.frame)
+    // Only ordinary callers restore a sparse snapshot before resuming.
+    // Verified bodies and heap proofs keep their independent arrays.
+    if e.contract != null || !save_guard_frame(e, p) {
+        p.frame = copy_symbolic_frame(e, path.frame)
+    }
     p.variables = v.variables
     p.products = v.products
     p.facts = facts
     p.next = e.todo
     e.todo = p
     return p
+}
+
+// Record a branch-specific result in the copy, then restore the input
+// so the next alternative starts from exactly the same frame.
+fn enqueue_word(e: *Execution, path: *IntPath, facts: *Fact, slot: i64, word: *Linear) {
+    let old = path.frame[slot]
+    path.frame[slot] = word
+    enqueue_path(e, path, facts)
+    path.frame[slot] = old
 }
 
 // Remove only the arms with a replayed refutation. If exactly one
@@ -99,8 +119,7 @@ fn split_comparison(e: *Execution, path: *IntPath, i: *Ins, list: *Alternatives,
     var cases = list
     while cases != null {
         if !inconsistent(v, cases.facts) {
-            let p = enqueue_path(e, path, cases.facts)
-            p.frame[i.dst] = linear_number(v, truth as i64)
+            enqueue_word(e, path, cases.facts, i.dst, linear_number(v, truth as i64))
         }
         cases = cases.next
     }
