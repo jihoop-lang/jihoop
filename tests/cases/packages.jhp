@@ -645,6 +645,138 @@ println(lib.answer())`)
     expect_equal(read(ctx, "jihoop.lock"), lock)
 }
 
+fn fixed_package(ctx: *Context, name: str, id: str) -> str {
+    manifest(ctx, format(ctx.mem, f"git(\"{name}\", \"https://example.invalid/{name}\", rev(\"{id}\"))"))
+}
+
+// Bootstrap three unpublished revisions in reverse option order, then move just the deepest leaf.
+pub fn test_local_revisions(ctx: *Context) {
+    let mem = ctx.mem
+    var tui = repository(ctx, ctx.tmp, "sha1")
+    var gui = repository(ctx, format(mem, f"{ctx.tmp}/gui"), "sha1")
+    var shell = repository(ctx, format(mem, f"{ctx.tmp}/shell"), "sha1")
+    let child = &tui.child
+    let gui_file = format(mem, f"{gui.repo}/project.jhp")
+    let shell_file = format(mem, f"{shell.repo}/project.jhp")
+    replace_file(ctx, gui_file, fixed_package(ctx, "tui", tui.first))
+    let mid = commit(&gui, 12)
+    replace_file(ctx, shell_file, fixed_package(ctx, "gui", mid))
+    let root = commit(&shell, 13)
+    let newer = commit(&tui, 14)
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "app")
+    cd(ctx, "app")
+    let project = fixed_package(ctx, "shell", root)
+    write(ctx, "project.jhp", project)
+    let sources = ["fetch", "--local", "shell/gui/tui", tui.repo, "--local", "shell/gui", gui.repo,
+        "--local", "shell", shell.repo]
+    failure(child, arguments(ctx, sources, ["--local", "shell/gui", gui.repo]), 1, "duplicate local source for shell/gui")
+    failure(child, arguments(ctx, sources, ["--local", "shell/asset", "absent"]), 1, "cannot open local directory")
+    absent(ctx, ".jihoop")
+    absent(ctx, "jihoop.lock")
+    let messages = fetched(child, sources, 0, "shell")
+    expect_equal(count(messages, "jihoop: fetching "), 3)
+    let lock = read(ctx, "jihoop.lock")
+    expect(contains(lock, "https://example.invalid/tui") && !contains(lock, tui.repo))
+    expect(contains(lock, tui.first) && !contains(lock, newer))
+    expect_equal(count(lock, "pin \""), 3)
+    expect_equal(read(ctx, "project.jhp"), project)
+    var offline = no_tools(ctx)
+    success(&offline, ["fetch", "--locked", "--offline"], "")
+    success(&offline, ["path", "shell/gui/tui"], format(mem, f"{ctx.tmp}/app/.jihoop/deps/{tui.first}\n"))
+    success(&offline, sources, "")
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    replace_file(ctx, gui_file, fixed_package(ctx, "tui", newer))
+    let next = commit(&gui, 15)
+    replace_file(ctx, shell_file, fixed_package(ctx, "gui", next))
+    let changed = fixed_package(ctx, "shell", commit(&shell, 16))
+    replace_file(ctx, "project.jhp", changed)
+    failure(child, ["fetch", "--local", "shell", shell.repo, "--local", "shell/gui", gui.repo],
+        1, "dependency unavailable offline: shell/gui/tui")
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    fetched(child, ["fetch", "--local", "shell/gui/tui", tui.repo], 0, "tui");
+    let updated = read(ctx, "jihoop.lock")
+    expect(contains(updated, newer) && !contains(updated, tui.first))
+    expect_equal(read(ctx, "project.jhp"), changed)
+    success(&offline, ["fetch", "--locked", "--offline"], "")
+}
+
+// Warm a shared package through its second path, rejecting unused sources even on a warm cache.
+pub fn test_local_nested_shared(ctx: *Context) {
+    let mem = ctx.mem
+    var ui = repository(ctx, ctx.tmp, "sha1")
+    let child = &ui.child
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "공통")
+    mkdir(ctx, "app")
+    write(ctx, "공통/project.jhp", fixed_package(ctx, "image", ui.first))
+    cd(ctx, "app")
+    write(ctx, "project.jhp", manifest(ctx, `path("a", "../공통"), path("b", "../공통")`))
+    fetched(child, ["fetch", "--local", "b/image", ui.repo], 0, "image");
+    let lock = read(ctx, "jihoop.lock")
+    expect(contains(lock, "a/image") && contains(lock, "b/image"))
+    expect_equal(entries(ctx, ".jihoop/deps").len, 1)
+    failure(child, ["fetch", "--local", "b/imgae", ui.repo], 1, "Did you mean 'b/image'?")
+    failure(child, ["fetch", "--local", "a/image/op", ui.repo], 1, "path dependencies already use the local files")
+    usage(ctx, ["fetch", "--local", "a/../ui", ui.repo])
+    usage(ctx, ["update", "a/ui", "--local", ui.repo])
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    success(child, ["fetch", "--locked", "--offline"], "")
+}
+
+// A moving branch still needs its own matching pin. Never follow a local HEAD implicitly.
+pub fn test_local_nested_pin(ctx: *Context) {
+    let mem = ctx.mem
+    var ui = repository(ctx, ctx.tmp, "sha1")
+    let child = &ui.child
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "widget")
+    mkdir(ctx, "app")
+    let dep: str = `git("ui", "https://example.invalid/ui", branch("main"))`
+    write(ctx, "widget/project.jhp", manifest(ctx, dep))
+    cd(ctx, "app")
+    write(ctx, "project.jhp", manifest(ctx, `path("widget", "../widget")`))
+    let source = ["fetch", "--local", "widget/ui", ui.repo]
+    failure(child, source, 1, "local fetch requires a matching pin or rev for widget/ui")
+    absent(ctx, ".jihoop")
+    absent(ctx, "jihoop.lock")
+    let lock = format(mem, f"lock 1\npin \"widget/ui\" git \"https://example.invalid/ui\" branch \"main\" commit \"{ui.first}\"\n")
+    let stale = replace(mem, lock, "main", "old")
+    write(ctx, "jihoop.lock", stale)
+    failure(child, source, 1, "requires a matching pin or rev")
+    expect_equal(read(ctx, "jihoop.lock"), stale)
+    replace_file(ctx, "jihoop.lock", lock)
+    let next = commit(&ui, 99)
+    fetched(child, source, 0, "ui");
+    let pinned = read(ctx, "jihoop.lock")
+    expect(contains(pinned, ui.first) && !contains(pinned, next))
+    success(child, ["fetch", "--locked", "--offline"], "")
+}
+
+// Explicitly named pins cannot disappear behind the first path to a shared directory.
+pub fn test_local_nested_conflict(ctx: *Context) {
+    let mem = ctx.mem
+    var ui = repository(ctx, ctx.tmp, "sha1")
+    let next = commit(&ui, 22)
+    let child = &ui.child
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "shared")
+    mkdir(ctx, "app")
+    write(ctx, "shared/project.jhp", manifest(ctx, `git("ui", "https://example.invalid/ui", head())`))
+    cd(ctx, "app")
+    write(ctx, "project.jhp", manifest(ctx, `path("a", "../shared"), path("b", "../shared")`))
+    let first = format(mem, f"pin \"a/ui\" git \"https://example.invalid/ui\" commit \"{ui.first}\"\n")
+    let second = format(mem, f"pin \"b/ui\" git \"https://example.invalid/ui\" commit \"{next}\"\n")
+    let lock = format(mem, f"lock 1\n{first}{second}")
+    write(ctx, "jihoop.lock", lock)
+    let args = ["fetch", "--local", "b/ui", ui.repo, "--local", "a/ui", ui.repo]
+    failure(child, args, 1, "conflicting pin for b/ui")
+    expect_equal(read(ctx, "jihoop.lock"), lock)
+    replace_file(ctx, "jihoop.lock", replace(mem, lock, next, ui.first))
+    success(child, args, "")
+    success(child, ["fetch", "--locked", "--offline"], "")
+}
+
 // Restore a transitive checkout from a sibling repository using only its lock key.
 pub fn test_locked_source(ctx: *Context) {
     let mem = ctx.mem
@@ -668,7 +800,8 @@ pub fn test_locked_source(ctx: *Context) {
     let both = arguments(ctx, fetch, source)
     failure(child, both, 1, "no locked dependency widget/ui")
     write(ctx, "jihoop.lock", lock)
-    failure(child, arguments(ctx, ["fetch"], source), 1, "requires fetch --locked")
+    // Omitting the uncached parent must not trigger a remote fetch.
+    failure(child, arguments(ctx, ["fetch"], source), 1, "dependency unavailable offline: widget needs checkout")
     failure(child, arguments(ctx, both, source), 1, "duplicate local source for widget/ui")
     failure(child, arguments(ctx, fetch, ["--local", "widget/other", ui.repo]), 1, "no locked dependency")
     usage(ctx, arguments(ctx, fetch, ["--local", "widget//ui", ui.repo]))

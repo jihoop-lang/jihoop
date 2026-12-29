@@ -333,8 +333,8 @@ jihoop ci --offline
 
 ### 여러 저장소의 변경을 함께 시험하기
 
-네이티브 호스트에서는 직접 선언한 의존성을 신뢰하는 로컬 Git 저장소에서 가져올 수
-있습니다. 프로젝트 파일과 잠금 파일에는 기존 URL이 유지됩니다.
+네이티브 호스트에서는 직접 의존성과 간접 의존성을 신뢰하는 로컬 Git 저장소에서
+가져올 수 있습니다. 프로젝트 파일과 잠금 파일에는 기존 URL이 유지됩니다.
 
 ```sh
 jihoop fetch --local math ../libmath --local tui ../tui
@@ -351,13 +351,27 @@ jihoop build --offline
 있어야 하며 원격 다운로드로 재시도하지 않습니다. 다른 사람이 원격에서
 받을 수 있도록 새 커밋을 해당 URL에 올린 다음 잠금 파일을 공유하세요.
 
-다른 패키지가 선언한 의존성은 `fetch --locked`에 `jihoop deps --cache`로
-확인한 전체 키를 지정하세요. 예를 들어 앱이 `gui`에 의존하고 `gui`만
-`image`에 의존한다면 두 저장소를
-`jihoop fetch --locked --local gui ../gui --local gui/image ../image`로
-지정합니다. 로컬 브랜치가 바뀌어도 잠금 파일의 커밋을 가져오며 잠금 파일은
-그대로 둡니다. 키가 없거나 쓰이지 않으면 실패합니다. `update`에서는 직접
-선언한 별칭만 선택할 수 있습니다.
+앱이 `gui`에 의존하고 `gui`만 `image`에 의존한다면 간접 의존성의 키는
+`gui/image`입니다. 새로 커밋한 `image`의 리비전을 `gui`의 `rev`에 지정하고
+그렇게 커밋한 `gui`의 리비전을 앱에서 지정했다고 합시다. 앱 디렉터리에서
+아래 명령을 실행하세요.
+
+```sh
+jihoop fetch --local gui/image ../image --local gui ../gui
+jihoop path gui/image
+jihoop fetch --locked --offline
+```
+
+첫 명령은 옵션 순서와 관계없이 먼저 상위 패키지에 커밋된 선언을 읽은 뒤
+하위 패키지를 가져옵니다. 선언한 커밋으로 앱의 `jihoop.lock`을 새로 만들거나
+갱신할 수 있습니다. 브랜치, 태그, HEAD에는 해당 키의 요청과 일치하는 잠금 항목이
+필요합니다. 키를 찾지 못하거나 같은 패키지에 서로 다른 커밋을 지정했거나 필요한
+체크아웃이 없으면 기존 잠금 파일이 유지됩니다. `update`는 직접 선언한 별칭만 받습니다.
+
+완성된 잠금 파일을 변경하지 않고 복원하려면
+`jihoop fetch --locked --local gui ../gui --local gui/image ../image`를
+실행하세요. `jihoop deps --cache`로 기록된 키를 확인할 수 있습니다.
+로컬 브랜치가 바뀌어도 잠금 파일에 지정한 커밋을 가져옵니다.
 
 예를 들어 편집기가 이미 `gui` 커밋을 고정한 상태에서 `jterm`을 추가했다고
 합시다. `jterm`도 같은 HTTPS URL과 브랜치로 `gui`를 요청하면
@@ -366,7 +380,7 @@ jihoop build --offline
 `jihoop fetch --local jterm ../jterm --local gui ../gui`로 두 `gui` 항목을
 같은 체크아웃에서 가져올 수 있습니다. 이름을 지정해 갱신하면 다른 경로에서
 기존 요청과 일치하는 잠금 항목은 유지됩니다. `jterm/gui`가 다른 커밋을
-가리키면 그 커밋이 이미 캐시에 있거나 `--locked --local jterm/gui DIR`로
+가리키면 그 커밋이 이미 캐시에 있거나 `--local jterm/gui DIR`로
 해당 경로의 저장소를 따로 지정해야 합니다.
 
 로컬 의존성 `path("widget", "../widget")`이 같은 `gui` 브랜치를

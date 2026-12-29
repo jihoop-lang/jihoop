@@ -332,8 +332,8 @@ cache without downloading, or combine `--locked` with `--local` below.
 
 ### Testing changes across repositories
 
-On native hosts you can use a trusted local Git repository as the source of a
-direct dependency. The manifest and the URL in the lock stay portable.
+On native hosts you can use trusted local Git repositories for direct
+and transitive dependencies. The manifest and the URL in the lock stay portable.
 
 ```sh
 jihoop fetch --local math ../libmath --local tui ../tui
@@ -350,13 +350,28 @@ uncommitted files. Other Git dependencies must already be cached. There is
 no remote fallback. Publish new commits to the declared URL before sharing
 the updated lock with someone who will fetch from that URL.
 
-For a dependency declared by another package, use `fetch --locked` and
-the full key from `jihoop deps --cache`. For example, if an app depends
-on `gui` and only `gui` depends on `image`, supply both checkouts with
+If an app depends on `gui` and only `gui` depends on `image`, use
+`gui/image` for the nested dependency. Suppose you committed a new
+`image` revision, pinned it with `rev` in `gui` and pinned that `gui`
+commit in the app. Run these commands from the app directory.
+
+```sh
+jihoop fetch --local gui/image ../image --local gui ../gui
+jihoop path gui/image
+jihoop fetch --locked --offline
+```
+
+The first command reads the parent's committed manifest before fetching
+the child, in either option order. It can create or refresh the app's
+`jihoop.lock` using the declared revisions. A branch, tag or HEAD still
+needs a matching pin for the supplied key. An unknown key, a conflicting
+pin on a shared path or a missing checkout leaves the old lock intact.
+Only direct aliases can be selected for `update`.
+
+To restore a complete lock without writing it, use
 `jihoop fetch --locked --local gui ../gui --local gui/image ../image`.
-This fetches the recorded commits even if local branches have moved.
-It leaves the lock unchanged. A missing or unused key fails the fetch.
-Only a direct alias can be selected for `update`.
+Find recorded keys with `jihoop deps --cache`. The command fetches the
+recorded commits even if local branches have moved.
 
 For example, suppose an editor already pins `gui` and you add `jterm`.
 If `jterm` requests the same HTTPS URL and branch for `gui`,
@@ -365,7 +380,7 @@ new `jterm/gui` entry, even when `jterm` comes first in the manifest.
 With an empty cache, `jihoop fetch --local jterm ../jterm --local gui ../gui`
 can fill both `gui` entries from one checkout. A named update keeps other
 matching pins fixed. If `jterm/gui` pins a different commit, that commit
-must already be in the cache or have its own `--locked --local jterm/gui DIR` source.
+must already be in the cache or have its own `--local jterm/gui DIR` source.
 
 Suppose a local `path("widget", "../widget")` adds a dependency on that
 same `gui` branch. If `widget/gui` has no pin yet, `jihoop update gui --local ../gui`
