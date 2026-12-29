@@ -5,7 +5,7 @@ struct ArmCode {
     optimize: bool
     b: *Buffer
     image: *Buffer
-    literal_base: i64
+    text_base: i64
     addresses: *ArmAddress
     loc: *Locations
     save_at: i64
@@ -18,13 +18,42 @@ struct ArmCode {
 // Unlike a branch displacement, these depend on the final text address.
 struct ArmAddress { site: i64, target: *Label, next: *ArmAddress }
 
-fn arm_function_address(a: *ArmCode, target: *Label) {
+// In a direct ELF image the text follows the complete literal pool.
+// Place strings in emission order, including tables from optimization,
+// and retain each address in the otherwise unused y field of OP_STRING.
+fn arm_literals(a: *ArmCode, c: *Compiler, layout: *ElfLayout) {
+    let base = layout.literals.address - layout.literals.offset
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            var i = f.code.first
+            while i != null {
+                if i.kind == OP_STRING { i.y = base + place_string(a.image, i) }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    a.text_base = elf_text(layout, a.image.len).address
+}
+
+fn arm_literal_address(a: *ArmCode, dst: i64, value: i64) {
+    let site = a.b.len
+    let pc = a.text_base + site
+    let delta = value - pc
+    if delta >= -1048576 && delta < 1048576 {
+        arm_word(a.b, 0x10000000 | dst) // adr
+        link_arm("<text>", a.b.data + site, 274, value, pc, 4)
+    } else { arm_imm(a.b, dst, value) }
+}
+
+fn arm_function_address(a: *ArmCode, target: *Label, dst: i64) {
     let ref = alloc_one(ArmAddress, a.b.arena)
     ref.site = a.b.len
     ref.target = target
     ref.next = a.addresses
     a.addresses = ref
-    arm_local_address(a.b)
+    arm_local_address(a.b, dst)
 }
 
 fn arm_resolve_addresses(a: *ArmCode, c: *Compiler, layout: *ElfLayout) {
@@ -403,7 +432,7 @@ fn arm_ins(a: *ArmCode, i: *Ins) {
         arm_write(a, i.dst, dst)
     } else if k == OP_STRING {
         let dst = arm_result(a, i.dst)
-        arm_imm(b, dst, a.literal_base + place_string(a.image, i))
+        arm_literal_address(a, dst, i.y)
         arm_write(a, i.dst, dst)
     } else if k == OP_COPY {
         if i.y == 2 && (i.dst + 2 <= i.x || i.x + 2 <= i.dst) {
@@ -443,11 +472,13 @@ fn arm_ins(a: *ArmCode, i: *Ins) {
     } else if k == OP_VECTOR {
         arm_vector(a, i)
     } else if k == OP_SYMBOL {
-        arm_symbol_address(b, i)
-        arm_write(a, i.dst, 9)
+        let dst = arm_result(a, i.dst)
+        arm_symbol_address(b, i, dst)
+        arm_write(a, i.dst, dst)
     } else if k == OP_FUNCTION {
-        arm_function_address(a, target_label(i))
-        arm_write(a, i.dst, 9)
+        let dst = arm_result(a, i.dst)
+        arm_function_address(a, target_label(i), dst)
+        arm_write(a, i.dst, dst)
     } else if k == OP_INVOKE {
         arm_invoke(a, i)
     } else if k == OP_FLOAT {
@@ -610,7 +641,7 @@ fn arm_image(c: *Compiler) -> *Buffer {
     a.optimize = c.optimize
     var layout = zeroed(ElfLayout)
     a.image = direct_image(c, &layout)
-    a.literal_base = layout.literals.address - layout.literals.offset
+    if c.object == null { arm_literals(&a, c, &layout) }
     let b = buffer(c.mem)
     a.b = b
     let work = arena()
