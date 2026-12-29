@@ -1,4 +1,5 @@
 import "../lib/std/internal/normalize.jhp" as normal
+import "../lib/std/internal/whitespace.jhp" { unicode_space }
 include "library_docs.jhp"
 
 // docs/README.md is both the reading order and the list of allowed files.
@@ -148,6 +149,31 @@ fn doc_key(a: *Arena, s: *u8) -> *u8 {
     as_c_string(result)
 }
 
+// Normalize short inputs once. Long pages keep their original line breaks
+// and need to decode whitespace only where a phrase actually matches.
+fn doc_terms(b: *Buffer, s: *u8) {
+    let normalized = doc_key(b.arena, s)
+    let bytes = string_bytes.from_c(normalized)
+    var gap = b.len != 0
+    var i = 0
+    while i >= 0 && i < bytes.len {
+        let ch = utf8.decode_at(bytes, i)
+        if unicode_space(ch.code) { gap = b.len != 0 }
+        else {
+            if gap { push(b, 32); gap = false }
+            if ch.width == 1 { push(b, ascii_lower(bytes[i]) as i64) }
+            else { append(b, normalized + i, ch.width) }
+        }
+        i += ch.width
+    }
+}
+
+fn doc_title(a: *Arena, s: *u8) -> *u8 {
+    let b = buffer(a)
+    doc_terms(b, s)
+    as_c_string(b)
+}
+
 // Help codes are part of the compiler, even when the manual is not
 // installed. Accept either a bare code or the whole marker by the caret.
 fn help_topic(name: *u8) -> advice.Topic {
@@ -208,10 +234,10 @@ fn documentation(a: *Arena, argc: i64, argv: **u8, tool: *u8) -> i64 {
     var name = argv[first]
     let n = length(name)
     if n > 3 && doc_same(name + n - 3, ".md") { name = substring(a, name, n - 3) }
-    let key = doc_key(a, name)
+    let key = doc_title(a, name)
     var page = docs
     while page != null {
-        if doc_same(name, page.name) || doc_same(key, doc_key(a, page.title)) {
+        if doc_same(name, page.name) || equal(key, doc_title(a, page.title)) {
             print(doc_text(a, page))
             return 0
         }
@@ -234,29 +260,27 @@ fn doc_query(a: *Arena, argc: i64, argv: **u8, first: i64) -> *u8 {
     var i = first
     if i < argc && equal(argv[i], "--") { i += 1 }
     while i < argc {
-        let arg = doc_key(a, argv[i])
-        var j = 0
-        while arg[j] != 0 {
-            if arg[j] > 32 { push(b, ascii_lower(arg[j]) as i64) }
-            else if b.len > 0 && b.data[b.len - 1] != ' ' { push(b, 32) }
-            j += 1
-        }
-        if b.len > 0 && b.data[b.len - 1] != ' ' { push(b, 32) }
+        doc_terms(b, argv[i])
         i += 1
     }
     if b.len == 0 { return null }
-    b.data[b.len - 1] = 0
-    return b.data
+    as_c_string(b)
 }
 
 // The caller has already matched the first byte of a nonempty phrase.
-fn doc_match(text: *u8, query: *u8) -> i64 {
+fn doc_match(text: []u8, query: *u8) -> i64 {
     var i = 1
     var j = 1
     while query[j] != 0 {
+        if i < 0 || i >= text.len { return 0 }
         if query[j] == ' ' {
-            if text[i] > 32 || text[i] == 0 { return 0 }
-            while text[i] != 0 && text[i] <= 32 { i += 1 }
+            let start = i
+            while i < text.len {
+                let ch = utf8.decode_at(text, i)
+                if !unicode_space(ch.code) { break }
+                i += ch.width
+            }
+            if i == start { return 0 }
         } else {
             if ascii_lower(text[i]) != query[j] { return 0 }
             i += 1
@@ -267,11 +291,9 @@ fn doc_match(text: *u8, query: *u8) -> i64 {
 }
 
 fn doc_contains(a: *Arena, text: *u8, query: *u8) -> bool {
-    let s = doc_key(a, text)
-    var i = 0
-    while s[i] != 0 {
-        if ascii_lower(s[i]) == query[0] && doc_match(s + i, query) > 0 { return true }
-        i += 1
+    let s = string_bytes.from_c(doc_key(a, text))
+    for i in 0..s.len {
+        if ascii_lower(s[i]) == query[0] && doc_match(s[i..], query) > 0 { return true }
     }
     return false
 }
@@ -316,10 +338,14 @@ fn doc_excerpt(a: *Arena, source: *u8, key: *u8, line: i64, first: i64, stop: i6
     if end > start && source[end - 1] == 13 { end -= 1 }
     let excerpt = substring(a, source + start, end - start)
     var j = 0
+    var count = 0
     while j < end - start {
-        if excerpt[j] < 32 { excerpt[j] = ' ' }
+        if excerpt[j] == 13 && excerpt[j + 1] == 10 { j += 1 }
+        excerpt[count] = if excerpt[j] < 32 { ' ' } else { excerpt[j] }
         j += 1
+        count += 1
     }
+    excerpt[count] = 0
     excerpt
 }
 
@@ -342,11 +368,11 @@ fn doc_hit(a: *Arena, scratch: *Arena, page: *DocPage, query: *u8) -> *DocHit {
     let lower = query[0]
     var upper = lower
     if lower >= 'a' && lower <= 'z' { upper = (lower as i64 - 32) as u8 }
-    var i = 0
-    while s[i] != 0 {
-        let ch = s[i]
+    let bytes = string_bytes.from_c(s)
+    for i in 0..bytes.len {
+        let ch = bytes[i]
         if (ch == lower || ch == upper) && rank > hit.rank {
-            let size = doc_match(s + i, query)
+            let size = doc_match(bytes[i..], query)
             if size > 0 {
                 hit.rank = rank
                 hit.line = line
@@ -361,7 +387,6 @@ fn doc_hit(a: *Arena, scratch: *Arena, page: *DocPage, query: *u8) -> *DocHit {
             rank = DOC_BODY
             if s[start] == '#' { rank = DOC_HEADING }
         }
-        i += 1
     }
     if stop > 0 { hit.excerpt = doc_excerpt(a, source, s, hit.line, first, stop) }
     return hit

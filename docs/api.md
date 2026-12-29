@@ -173,6 +173,9 @@ A loop asks for one piece at a time and stops immediately on `break`.
   both ends of the view.
 - `unicode_words(s)` splits on Unicode `White_Space`, including nonbreaking
   spaces and ideographic spaces. Punctuation stays attached to words.
+  Use `unicode_space(cp)` for the same test on one decoded scalar.
+  For example, `unicode_space(0x3000)` returns `true`, while a zero-width
+  space (`0x200b`) returns `false`.
 - `chars(s)` and `split(s, "")` yield one Unicode scalar at a time.
   A malformed byte makes a one-byte piece. A letter and a combining
   mark are two pieces. A loop directly over `s` visits bytes.
