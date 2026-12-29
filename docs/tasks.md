@@ -229,6 +229,9 @@ expansion.
 | `publish_file(ctx, name, data)` | Create or replace a regular file for publication (Unix mode `0644`) |
 
 Both replacement functions reject symbolic links at the destination.
+To replace an existing file, they finish writing a separate file in the
+same directory before renaming it. The temporary name is independent of
+the destination name, so even a maximum-length filename can be reused.
 On Unix the process umask can restrict the requested permissions. On
 Windows the new file inherits directory permissions.
 
