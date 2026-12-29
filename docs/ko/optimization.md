@@ -267,10 +267,15 @@ Wasm 열은 압축하지 않은 모듈 전체의 바이트 수입니다. 이 측
 측정할 수 있습니다. 현재 소스를 빌드할 수 있는 이전 컴파일러의 실행 파일을
 첫 인자로 전달하세요. 둘째 컴파일러의 기본값은 `out/jihoop`입니다.
 다른 컴파일러와 비교하려면 첫 인자 뒤에 `--current PATH`를 추가하세요.
+기본으로 `-O3`에서 두 리눅스 타깃의 코드 크기와 Wasm 모듈 전체 크기를 측정합니다.
+`--files`를 쓰면 Windows와 macOS를 포함한 다섯 타깃의 파일 전체 크기를
+측정합니다. 기본 빌드를 비교하려면 `-O0`을, 프로그램 하나만 비교하려면
+`--source PATH`를 추가하세요.
 
 ```sh
 ./bootstrap/stage1
 out/jihoop bench/code_size.jhp -- path/to/previous/jihoop
+out/jihoop bench/code_size.jhp -- path/to/previous/jihoop --files -O0 --source examples/hello.jhp
 ```
 
 현재 체크아웃에서 측정 도구를 독립 실행 파일로 빌드하세요.

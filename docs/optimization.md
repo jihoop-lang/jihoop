@@ -287,10 +287,15 @@ Use the [code size comparison](../bench/code_size.jhp) to measure
 the current sources against a previous compiler that can build them.
 Give its executable as the first argument. The second compiler defaults
 to `out/jihoop`. Pass `--current PATH` after the first argument to override it.
+By default the tool measures `-O3` code on both Linux targets and the
+whole Wasm module. Use `--files` for complete file sizes on all five
+targets, including Windows and macOS. Select `-O0` to compare default
+builds and `--source PATH` to measure just one program.
 
 ```sh
 ./bootstrap/stage1
 out/jihoop bench/code_size.jhp -- path/to/previous/jihoop
+out/jihoop bench/code_size.jhp -- path/to/previous/jihoop --files -O0 --source examples/hello.jhp
 ```
 
 Build a standalone copy of the comparison tool in the current checkout.
