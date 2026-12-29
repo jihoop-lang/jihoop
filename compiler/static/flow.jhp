@@ -28,6 +28,7 @@ struct RangeBlock {
 struct RangeFlow {
     summary: *RangeSummary
     initial: *RangeCell
+    scratch: *RangeCell
     compiler: *Compiler
     mem: *Arena
     slots: i64
@@ -107,6 +108,31 @@ fn merge_ranges(g: *RangeFlow, target: *RangeBlock, frame: *RangeCell, widen: bo
     changed
 }
 
+// On the short-circuit arm of require(a && b), a false argument
+// cannot reach the continuation if the callee proved it needs true
+// to return. Include that arm in the callee's inputs before dropping
+// it. Only argument materialization may intervene, never effects.
+fn range_stops_at_call(g: *RangeFlow, frame: *RangeCell, first: *Ins) -> bool {
+    var call = first
+    while call != null && (call.kind == OP_COPY || call.kind == OP_IMM || call.kind == OP_STRING) {
+        call = call.next
+    }
+    if call == null || call.kind != OP_CALL { return false }
+    let s = call.func.code.ranges
+    if s == null || s.inputs == 0 || s.inputs != call.y || !s.after[0].nonzero { return false }
+    if g.scratch == null { g.scratch = alloc_array(RangeCell, g.mem, g.slots) }
+    copy_array(RangeCell, g.scratch, frame, g.slots)
+    var i = first
+    while i != call {
+        range_instruction(g, g.scratch, i)
+        i = i.next
+    }
+    let arg = g.scratch[call.x].span
+    if arg.low != 0 || arg.high != 0 { return false }
+    range_call(g, call, g.scratch);
+    true
+}
+
 fn range_edge(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
     // A short-circuit expression assigns a constant to the join word
     // on one edge. Follow that known branch before merging either arm.
@@ -131,7 +157,10 @@ fn range_edge(g: *RangeFlow, frame: *RangeCell, i: *Ins) {
             range_instruction(g, frame, eq)
             test = jump
         }
-        if test.kind != OP_FALSE { break }
+        if test.kind != OP_FALSE {
+            if range_stops_at_call(g, frame, test) { return }
+            break
+        }
         let value = frame[test.x].span
         if value.nonzero && test.next != null { label = test.next }
         else if value.low == 0 && value.high == 0 && test.target.position > test.position { label = test.target }
