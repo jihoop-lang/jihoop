@@ -11,17 +11,17 @@ import std.path
 import std.result { result_or }
 import std.slice { clone }
 import std.sort { by }
-import std.string { append, to_c, view }
+import std.string { append, from_c, to_c, view }
 import std.task { Context, context, read, publish_file, jihoop, capture, output }
 import std.testing { fail }
-import std.text { contains, lines, next, replace, starts_with, trim, words }
+import std.text { contains, ends_with, lines, next, replace, starts_with, trim, words }
 import std.vec
 
-fn dest(ctx: *Context, name: str) = format(ctx.mem, f"{ctx.args[0]}/{name}")
+fn dest(ctx: *Context, dir: str, name: str) = format(ctx.mem, f"{dir}/{name}")
 
-fn installer(ctx: *Context) {
+fn installer(ctx: *Context, dir: str) {
     let version = trim(read(ctx, "bootstrap/VERSION"))
-    let sums = read(ctx, dest(ctx, "downloads/SHA256SUMS"))
+    let sums = read(ctx, dest(ctx, dir, "downloads/SHA256SUMS"))
     var script = replace(ctx.mem, read(ctx, "site/install.sh"), "@VERSION@", version)
     for row in [["x86_64", "@X86_64_SHA256@"], ["aarch64", "@AARCH64_SHA256@"]] {
         let archive = format(ctx.mem, f"jihoop-v{version}-{row[0]}-linux.tar.gz")
@@ -34,11 +34,11 @@ fn installer(ctx: *Context) {
         if digest.len != 64 { fail(format(ctx.mem, f"missing checksum for {archive}")) }
         script = replace(ctx.mem, script, row[1], digest)
     }
-    publish_file(ctx, dest(ctx, "install.sh"), script)
+    publish_file(ctx, dest(ctx, dir, "install.sh"), script)
 }
 
-fn save(ctx: *Context, name: str, b: *Buffer) {
-    publish_file(ctx, dest(ctx, name), str(view(b)))
+fn save(ctx: *Context, dir: str, name: str, b: *Buffer) {
+    publish_file(ctx, dest(ctx, dir, name), str(view(b)))
 }
 
 fn quote(b: *Buffer, s: str) {
@@ -81,14 +81,14 @@ fn sources(ctx: *Context, b: *Buffer, root: *u8, files: [var]*u8) {
     by(files, before)
     append_string(b, "{")
     for file in files {
-        member(b, str(file), read(ctx, str(path.join(ctx.mem, root, file))))
+        member(b, str(from_c(file)), read(ctx, str(from_c(path.join(ctx.mem, root, file)))))
     }
     append_string(b, "}")
 }
 
-fn projects(ctx: *Context) {
+fn projects(ctx: *Context, dir: str, folder: str) {
     let root = path.canonical(ctx.mem, "site/projects/release")
-    let release = path.canonical(ctx.mem, to_c(ctx.mem, ctx.args[1]))
+    let release = path.canonical(ctx.mem, to_c(ctx.mem, folder))
     if root == null || release == null { fail("cannot locate the release project") }
     let prefix = format(ctx.mem, f"{root}/")
     if !starts_with(str(release), prefix) { fail("the release example must be self-contained") }
@@ -102,18 +102,18 @@ fn projects(ctx: *Context) {
     append_string(b, ",\"release\":")
     sources(ctx, b, root, historical[..])
     append_string(b, "}")
-    save(ctx, "projects.json", b)
+    save(ctx, dir, "projects.json", b)
 }
 
 struct Example { name: str, source: str, published: bool }
 
-fn export_file(ctx: *Context, source: str, option: str, file: str) {
-    jihoop(ctx, ["check", "--offline", "--target", "wasm32", option, dest(ctx, file), source])
+fn export_file(ctx: *Context, dir: str, source: str, option: str, file: str) {
+    jihoop(ctx, ["check", "--offline", "--target", "wasm32", option, dest(ctx, dir, file), source])
 }
 
 fn replay_count(report: str, line: i64, prefix: str) -> i64 {
     for i, text in lines(report) {
-        if i == line && starts_with(text, prefix) {
+        if i == line && text.len >= prefix.len && starts_with(text, prefix) {
             let n = parse_int(text[prefix.len..]) |> result_or(-1)
             if n >= 0 { return n }
         }
@@ -131,7 +131,7 @@ fn start_proof(b: *Buffer, example: Example, proof: str) {
 
 // Some examples publish the verified library implementation under a
 // shorter menu name. Preserve the position of an existing example.
-fn verified(ctx: *Context, all: *vec.Vec(Example), b: *Buffer, name: str, file: str) {
+fn verified(ctx: *Context, dir: str, all: *vec.Vec(Example), b: *Buffer, name: str, file: str) {
     let example = Example { name: format(ctx.mem, f"examples/{name}.jhp"), source: read(ctx, file), published: true }
     var found = false
     for i, entry in vec.view(all) {
@@ -142,17 +142,17 @@ fn verified(ctx: *Context, all: *vec.Vec(Example), b: *Buffer, name: str, file: 
     if name == "lower_bound" {
         let proof = format(ctx.mem, f"proofs/{name}.jvc")
         let core = format(ctx.mem, f"proofs/{name}.jvir")
-        export_file(ctx, file, "--vc-proof", proof)
-        export_file(ctx, file, "--vc-core", core)
-        let replay = capture(ctx, ["out/jproof", dest(ctx, proof), dest(ctx, core)])
+        export_file(ctx, dir, file, "--vc-proof", proof)
+        export_file(ctx, dir, file, "--vc-core", core)
+        let replay = capture(ctx, ["out/jproof", dest(ctx, dir, proof), dest(ctx, dir, core)])
         if !contains(replay, "matched expected Core") { fail(replay) }
         count = replay_count(replay, 1, "required obligations: ")
         start_proof(b, example, proof)
         member(b, "core", core)
     } else {
         let proof = format(ctx.mem, f"proofs/{name}.jpc")
-        export_file(ctx, file, "--proof", proof)
-        let replay = capture(ctx, ["out/jproof", dest(ctx, proof)])
+        export_file(ctx, dir, file, "--proof", proof)
+        let replay = capture(ctx, ["out/jproof", dest(ctx, dir, proof)])
         count = replay_count(replay, 0, "checked linear proofs: ")
         start_proof(b, example, proof)
     }
@@ -163,7 +163,7 @@ fn verified(ctx: *Context, all: *vec.Vec(Example), b: *Buffer, name: str, file: 
 
 // Inspect every example, including executables that also export theorems.
 // Retain the compiler's order when recording the rules for each theorem.
-fn audit(ctx: *Context, example: Example, b: *Buffer) {
+fn audit(ctx: *Context, dir: str, example: Example, b: *Buffer) {
     let file = example.name
     let report = output(ctx, [ctx.compiler, "check", "--offline", "--target", "wasm32", "--trust-summary", file])
     if report.code != 0 { fail(report.stderr) }
@@ -175,7 +175,7 @@ fn audit(ctx: *Context, example: Example, b: *Buffer) {
         next(&fields);
         let theorem = next(&fields) |> value_or("")
         let uses = next(&fields) |> value_or("")
-        if !starts_with(uses, "rules=") || (next(&fields) |> value_or("")) != "" { fail(line) }
+        if uses.len < 6 || !starts_with(uses, "rules=") || (next(&fields) |> value_or("")) != "" { fail(line) }
         if count > 0 { append_string(rules, ",") }
         append_string(rules, "[")
         quote(rules, theorem)
@@ -188,16 +188,17 @@ fn audit(ctx: *Context, example: Example, b: *Buffer) {
     if example.published || example.source != read(ctx, file) { fail(file) }
     // Keep the modules/switch URL distinct from the learn/switch exercise.
     let prefix = if starts_with(file, "examples/learn/") { "learn-" } else { "" }
-    let base = str(path.base(to_c(ctx.mem, file)))
+    let base = str(from_c(path.base(to_c(ctx.mem, file))))
+    if base.len < 4 || !ends_with(base, ".jhp") { fail(file) }
     let name = format(ctx.mem, f"{prefix}{base[..base.len - 4]}")
     let proof = format(ctx.mem, f"proofs/{name}.jcube")
     let goals = format(ctx.mem, f"proofs/{name}.jgoals")
-    if os_file_info(to_c(ctx.mem, dest(ctx, proof)), false).status != -2 {
+    if os_file_info(to_c(ctx.mem, dest(ctx, dir, proof)), false).status != -2 {
         fail(format(ctx.mem, f"duplicate proof file {proof}"))
     }
-    export_file(ctx, file, "--cubical-proof", proof)
-    export_file(ctx, file, "--cubical-goals", goals)
-    let replay = capture(ctx, ["out/jproof", dest(ctx, proof), dest(ctx, goals)])
+    export_file(ctx, dir, file, "--cubical-proof", proof)
+    export_file(ctx, dir, file, "--cubical-goals", goals)
+    let replay = capture(ctx, ["out/jproof", dest(ctx, dir, proof), dest(ctx, dir, goals)])
     if !contains(replay, "matched expected cubical goals") ||
         replay_count(replay, 0, "checked cubical theorems: ") != count { fail(replay) }
     start_proof(b, example, proof)
@@ -209,7 +210,7 @@ fn audit(ctx: *Context, example: Example, b: *Buffer) {
     append_string(b, "]}")
 }
 
-fn examples(ctx: *Context) {
+fn examples(ctx: *Context, dir: str) {
     let files = vec.new(*u8, ctx.mem)
     collect(files, "examples", false)
     collect(files, "examples/learn", false)
@@ -218,48 +219,53 @@ fn examples(ctx: *Context) {
     by(vec.view(files), before)
     let all = vec.new(Example, ctx.mem)
     for path in vec.view(files) {
-        let name = str(path)
+        let name = str(from_c(path))
         let source = read(ctx, if name == "examples/hello.jhp" { "site/hello.jhp" } else { name })
         vec.push(all, Example { name, source, published: false })
     }
-    if os_mkdir(to_c(ctx.mem, dest(ctx, "proofs"))) != 0 { fail("cannot create proofs directory") }
+    if os_mkdir(to_c(ctx.mem, dest(ctx, dir, "proofs"))) != 0 { fail("cannot create proofs directory") }
     let proofs = buffer(ctx.mem)
     append_string(proofs, "{")
-    verified(ctx, all, proofs, "verified_increment", "examples/verified_increment.jhp")
-    verified(ctx, all, proofs, "binary_search", "lib/std/verified/search.jhp")
-    verified(ctx, all, proofs, "lower_bound", "lib/std/verified/bounds.jhp")
-    for entry in vec.view(all)[..files.len] { audit(ctx, entry, proofs) }
+    verified(ctx, dir, all, proofs, "verified_increment", "examples/verified_increment.jhp")
+    verified(ctx, dir, all, proofs, "binary_search", "lib/std/verified/search.jhp")
+    verified(ctx, dir, all, proofs, "lower_bound", "lib/std/verified/bounds.jhp")
+    let items = vec.view(all)
+    let count = files.len
+    if count < 0 || count > items.len { fail("missing playground examples") }
+    for entry in items[..count] { audit(ctx, dir, entry, proofs) }
     append_string(proofs, "}")
-    save(ctx, "proofs.json", proofs)
+    save(ctx, dir, "proofs.json", proofs)
     let b = buffer(ctx.mem)
     append_string(b, "{")
     for entry in vec.view(all) { member(b, entry.name, entry.source) }
     append_string(b, "}")
-    save(ctx, "examples.json", b)
+    save(ctx, dir, "examples.json", b)
 }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
-    if ctx.args.len < 2 || ctx.args.len > 3 ||
-        (ctx.args.len == 3 && ctx.args[2] != "site" && ctx.args[2] != "playground") {
+    let args = ctx.args
+    if args.len < 2 || args.len > 3 ||
+        (args.len == 3 && args[2] != "site" && args[2] != "playground") {
         fail("usage: jihoop site/assets.jhp DEST RELEASE [site|playground]")
     }
-    if ctx.args.len == 2 || ctx.args[2] == "site" { installer(ctx) }
+    let dir = args[0]
+    if args.len == 2 || args[2] == "site" { installer(ctx, dir) }
     let b = buffer(ctx.mem)
     course.exercises(b, false)
-    save(ctx, "lessons.json", b)
+    save(ctx, dir, "lessons.json", b)
     b.len = 0
     course.exercises(b, true)
-    save(ctx, "challenges.json", b)
+    save(ctx, dir, "challenges.json", b)
     b.len = 0
     course.hints(b)
-    save(ctx, "hints.json", b)
+    save(ctx, dir, "hints.json", b)
     b.len = 0
     let files = vec.new(*u8, ctx.mem)
     collect(files, "lib", true)
     sources(ctx, b, "", vec.view(files))
-    save(ctx, "lib.json", b)
-    examples(ctx)
-    projects(ctx)
+    save(ctx, dir, "lib.json", b)
+    examples(ctx, dir)
+    projects(ctx, dir, args[1])
     release(ctx.mem)
 }

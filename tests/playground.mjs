@@ -58,6 +58,11 @@ for (const [source, id, detail] of [
   ['print("first")\nlet i = 0\nprintln(42 / i)', 'JH1037', 'integer division or remainder by zero'],
   ['print("first")\nlet i = 4\nprintln([42][..i])', 'JH1038', 'slice endpoint 4 must be between 0 and 1']
 ]) {
+  const rejected = await compile({source, mode: 'run'})
+  assert.equal(rejected.error, 1, rejected.output)
+  assert.equal(rejected.status, null)
+  assert.match(rejected.output, /^demo\.jhp:3:\d+: error: --static-safety could not prove/)
+  assert(rejected.output.includes('^ [' + id + ']'), rejected.output)
   const result = await compile({source, mode: 'run', runtimeErrors: true})
   assert.equal(result.error, 0, result.output)
   assert.equal(result.status, 1, result.output)
@@ -187,6 +192,7 @@ const exampleStatuses = new Map([
   ['examples/choice.jhp', 40],
   ['examples/manual_memory.jhp', 42],
   // With no additional arguments, argc includes only the program name.
+  ['examples/static_bounds.jhp', 42],
   ['examples/pcc_flow.jhp', 3],
   ['examples/pcc_induction.jhp', 20],
   ['examples/pcc_helpers.jhp', 18],
