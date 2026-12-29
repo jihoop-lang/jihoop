@@ -13,10 +13,12 @@ struct Wasm {
     top: i64
     loc: *Locations
     zeros: ZeroRun
+    optimize: bool
     values: bool
     base: i64
     scratch: i64
     locals: [128]i64
+    pc: i64
     set_at: i64
     last_set: i64
     last_slot: i64
@@ -34,11 +36,15 @@ fn wasm_addr(w: *Wasm, b: *Buffer, slot: i64) {
 fn wasm_get(w: *Wasm, b: *Buffer, slot: i64) {
     let reg = assigned(w.loc, slot)
     if reg != 0 {
-        // local.set r followed immediately by local.get r is local.tee r.
-        // A label or other emitted code changes b.len and prevents
-        // combining across a control boundary.
+        // A single-use temporary can stay on the operand stack. Retain
+        // the local for other readers and for -O0 instruction boundaries.
+        // Labels and other emitted code break the adjacency check.
         if w.last_set == b.len && w.last_slot == slot {
-            b.data[w.set_at] = 0x22
+            let s = w.loc.slots + slot
+            if w.optimize && s.writes == 1 && s.reads == 1 {
+                b.len = w.set_at
+                w.pc = w.set_at
+            } else { b.data[w.set_at] = 0x22 } // local.tee
             w.last_set = 0
         } else { wasm_index(b, 0x20, w.locals[reg]) }
     } else if slot_literal(w.loc, slot) { wasm_i64(b, w.loc.slots[slot].definition.x) }
@@ -61,6 +67,7 @@ fn wasm_prepare(w: *Wasm, b: *Buffer, slot: i64) {
 fn wasm_put(w: *Wasm, b: *Buffer, slot: i64) {
     let reg = assigned(w.loc, slot)
     if reg != 0 {
+        if w.loc.slots[slot].reads == 0 { push(b, 0x1a); return } // drop
         w.set_at = b.len
         wasm_index(b, 0x21, w.locals[reg])
         w.last_slot = slot
@@ -132,6 +139,8 @@ fn wasm_host(w: *Wasm, b: *Buffer, i: *Ins) {
 fn wasm_arithmetic(w: *Wasm, b: *Buffer, i: *Ins) {
     if i.kind == OP_MOD && may_overflow(w.loc, i) {
         // rem_s alone would silently return zero for MIN % -1.
+        // The guard needs another read before the actual remainder.
+        w.last_set = 0
         wasm_get(w, b, i.x)
         wasm_i64(b, -9223372036854775807 - 1)
         push(b, 0x51)
@@ -150,16 +159,21 @@ fn wasm_arithmetic(w: *Wasm, b: *Buffer, i: *Ins) {
     if i.kind >= OP_EQ { push(b, 0xad) }
 }
 
+// The allocator can reuse the same local when the source dies at this
+// instruction. Forward the identity of the most recent local.set too.
+fn wasm_same_local(w: *Wasm, b: *Buffer, i: *Ins) -> bool {
+    let reg = assigned(w.loc, i.dst)
+    if reg == 0 || reg != assigned(w.loc, i.x) { return false }
+    if w.last_set == b.len && w.last_slot == i.x { w.last_slot = i.dst }
+    true
+}
+
 // A memory operand always wraps to i32 at the point of use. Only omit
 // zero extension when that is the entire use of the masked word.
 fn wasm_mask32(w: *Wasm, b: *Buffer, i: *Ins) {
     let s = w.loc.slots
     let address = s[i.dst].pointer_read && transient(s, i)
-    let reg = assigned(w.loc, i.dst)
-    if address && reg != 0 && reg == assigned(w.loc, i.x) {
-        if w.last_set == b.len && w.last_slot == i.x { w.last_slot = i.dst }
-        return
-    }
+    if address && wasm_same_local(w, b, i) { return }
     wasm_prepare(w, b, i.dst)
     wasm_get(w, b, i.x)
     if !address {
@@ -218,7 +232,7 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
             push(b, 0x6a)
             wasm_index(b, 0x24, 0)
         }
-        push(b, 0x0f)
+        if i.next != null || !w.optimize { push(b, 0x0f) }
     } else if k == OP_JUMP || k == OP_FALSE {
         let distance = depth - i.target.label.offset
         if k == OP_FALSE {
@@ -240,6 +254,7 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
         wasm_copy(b, i.y * 8)
     } else {
         if k == OP_IMM && slot_literal(w.loc, i.dst) { return i }
+        if k == OP_COPY && wasm_same_local(w, b, i) { return i }
         if i == w.zeros.first {
             let end = w.zeros.last
             wasm_addr(w, b, i.dst)
@@ -301,11 +316,11 @@ fn wasm_region(w: *Wasm, b: *Buffer, frame: i64, start: *Ins, end: *Ins, outer: 
     i = start
     var previous: *Ins = null
     while i != end {
-        let pc = b.len
+        w.pc = b.len
         let first = i
         if i.kind == OP_LABEL {
             if i.target != null {
-                if w.loc.slots != null { wasm_transfer_loop(w, b, i, previous) }
+                if w.optimize { wasm_transfer_loop(w, b, i, previous) }
                 wasm_index(b, 0x03, 0x40)
                 i.label.offset = depth + 1
                 if w.debug != null && w.debug.variables { i.position = b.len }
@@ -328,7 +343,7 @@ fn wasm_region(w: *Wasm, b: *Buffer, frame: i64, start: *Ins, end: *Ins, outer: 
         } else {
             i = wasm_instruction(w, b, frame, depth, i)
         }
-        if w.debug != null { wasm_debug_instruction(w.debug, pc, b.len, first, i) }
+        if w.debug != null { wasm_debug_instruction(w.debug, w.pc, b.len, first, i) }
         previous = i
         i = i.next
     }
@@ -456,7 +471,9 @@ fn wasm_function(w: *Wasm, code: *Buffer, body: *Body) {
     if w.debug != null { debug_frame(w.debug, body.func, b.len, 0) }
     if body.unstructured { wasm_dispatch(w, b, frame, body) }
     else { wasm_region(w, b, frame, body.first, null, 0) }
-    push(b, 0x00) // every valid path has returned
+    // A final return can fall through to end, leaving the value on the
+    // operand stack. Other endings must trap if they are ever reached.
+    if !w.optimize || body.last.kind != OP_RETURN { push(b, 0x00) }
     push(b, 0x0b)
     wasm_bytes(code, b)
     if w.debug != null { wasm_debug_function(w.debug, code.len - b.len, code.len) }
