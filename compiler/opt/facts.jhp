@@ -28,6 +28,8 @@ fn keep_stack_bindings(body: *Body, s: *Slot) {
     var item = body.debug.first
     while item != null {
         if item.ty != null {
+            if item.start != null { item.start.boundary = true }
+            if item.end != null { item.end.boundary = true }
             let end = item.slot + words(item.ty)
             n = item.slot
             while n >= 0 && n < end && n < body.slots {
@@ -40,14 +42,59 @@ fn keep_stack_bindings(body: *Body, s: *Slot) {
         }
         item = item.next
     }
+    var test = body.debug.tests
+    while test != null {
+        test.first.boundary = true
+        test.last.boundary = true
+        test = test.next
+    }
 }
 
-// A one-use literal copied into an argument snapshot can be emitted in
-// its final register or stack word. No load or mutable value is moved.
+fn same_source_line(i: *Ins, j: *Ins) -> bool {
+    return i.token == j.token || (i.token != null && j.token != null && same_line(i.token, j.token))
+}
+
+// Keep the default Core dump and verification input unchanged. At
+// emission we can branch directly on an anonymous short-circuit result
+// and write a single-use expression straight to its destination. Preserve
+// each binding or dispatch boundary used by the source debugger.
+fn direct_temporaries(a: *Arena, body: *Body, s: *Slot) -> bool {
+    var changed = thread_conditions(a, body, s)
+    var i = body.first
+    while i != null {
+        let next = i.next
+        if next != null && !i.boundary && !next.boundary && same_source_line(i, next) {
+            if feeds_copy(s, i) {
+                i.dst = next.dst
+                i.next = next.next
+                changed = true
+            } else if i.kind >= OP_EQ && i.kind <= OP_GE && transient(s, i) &&
+                next.kind == OP_IMM && next.x == 0 && transient(s, next) {
+                let test = next.next
+                if test != null && !test.boundary && same_source_line(i, test) &&
+                    test.kind == OP_EQ && test.x == i.dst && test.y == next.dst {
+                    i.kind = opposite(i.kind)
+                    i.dst = test.dst
+                    i.next = test.next
+                    changed = true
+                }
+            }
+        }
+        if i.next == null { body.last = i }
+        i = i.next
+    }
+    changed
+}
+
 fn allocation_facts(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Slot {
-    let s = analyze_layout(a, body, wasm)
+    var s = analyze_layout(a, body, wasm)
     if !optimize {
         keep_stack_bindings(body, s)
+        if direct_temporaries(a, body, s) {
+            s = analyze_layout(a, body, wasm)
+            keep_stack_bindings(body, s)
+        }
+        // A non-adjacent literal may still feed an argument snapshot.
         var i = body.first
         while i != null {
             if i.kind == OP_COPY && i.y == 1 && s[i.x].reads == 1 && known(s + i.x) {
@@ -77,8 +124,7 @@ fn next_zero_run(start: *Ins, slots: *Slot, minimum: i64) -> ZeroRun {
         if stack_zero(i, slots) {
             let first = i
             while i.next != null && stack_zero(i.next, slots) && i.next.dst == i.dst + 1 {
-                if i.token != i.next.token &&
-                    (i.token == null || i.next.token == null || !same_line(i.token, i.next.token)) { break }
+                if !same_source_line(i, i.next) { break }
                 if slots != null && slots[i.next.dst].frame != slots[i.dst].frame + 1 { break }
                 i = i.next
             }
