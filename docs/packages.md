@@ -168,22 +168,21 @@ The following example uses the public jihoop repository as a library.
 Run it in the `hello` project with Git on `PATH` and network access.
 
 ```sh
-jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.3.0
+jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.26.0
 ```
 
 You can also add this item to the `dependencies()` array in `project.jhp`.
 
 ```text
-git("release", "https://github.com/jihoop-lang/jihoop.git", tag("v0.3.0")),
+git("release", "https://github.com/jihoop-lang/jihoop.git", tag("v0.26.0")),
 ```
 
-Now `src/main.jhp` can use the pinned library. This tag predates the
-change to `.jhp` and the module system. Its `option.jp` declares no public
-names. Include it as a private fragment of the application.
+Import the public names from the pinned checkout in `src/main.jhp`. The
+`@release` prefix selects the dependency declared above.
 
 ```jihoop run project=release
 import "@std/io.jhp" { print_int, println }
-include "@release/lib/option.jp"
+import "@release/lib/std/option.jhp" { Some, value_or }
 
 fn main() {
     print_int(Some(42) |> value_or(0))
@@ -199,13 +198,13 @@ checks the entire declared dependency graph. Only files reached through
 
 | Git selector | What the first fetch resolves |
 | --- | --- |
-| `tag("v0.3.0")` | The commit pointed to by that tag |
+| `tag("v0.26.0")` | The commit pointed to by that tag |
 | `branch("main")` | The tip of the branch |
-| `rev("8ec2ef5f58777e12af9d0fc7c7fb890568c47b19")` | This exact commit |
+| `rev("c324885cd4a7c24cde647176a4fc7e0cfead4eea")` | This exact commit |
 | `head()` or no selector on `jihoop add` | The remote's default `HEAD` |
 
 On the command line, pass the selector and its value as separate arguments,
-such as `tag v0.3.0`, `branch main` or `rev COMMIT`.
+such as `tag v0.26.0`, `branch main` or `rev COMMIT`.
 Use a full lowercase 40- or 64-digit hexadecimal commit ID for `rev`.
 The [Git client](../compiler/pkg/git.jhp) supports public HTTPS URLs,
 absolute `file:///` URLs and local Git repositories with paths starting

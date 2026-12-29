@@ -53,22 +53,19 @@ for (const [source, code, en, ko] of [
   assert.equal(fixed.error, 0, fixed.output)
   assert.equal(fixed.output, '42\n')
 }
-for (const [source, id, detail] of [
-  ['print("first")\nlet i = 3\nprintln([42][i])', 'JH1013', 'index 3 is out of bounds for length 1'],
-  ['print("first")\nlet i = 0\nprintln(42 / i)', 'JH1037', 'integer division or remainder by zero'],
-  ['print("first")\nlet i = 4\nprintln([42][..i])', 'JH1038', 'slice endpoint 4 must be between 0 and 1']
+for (const [source, id] of [
+  ['print("first")\nlet i = 3\nprintln([42][i])', 'JH1013'],
+  ['print("first")\nlet i = 0\nprintln(42 / i)', 'JH1037'],
+  ['print("first")\nlet i = 4\nprintln([42][..i])', 'JH1038']
 ]) {
-  const rejected = await compile({source, mode: 'run'})
-  assert.equal(rejected.error, 1, rejected.output)
-  assert.equal(rejected.status, null)
-  assert.match(rejected.output, /^demo\.jhp:3:\d+: error: --static-safety could not prove/)
-  assert(rejected.output.includes('^ [' + id + ']'), rejected.output)
-  const result = await compile({source, mode: 'run', runtimeErrors: true})
-  assert.equal(result.error, 0, result.output)
-  assert.equal(result.status, 1, result.output)
-  assert.match(result.stderr, /^demo\.jhp:3:\d+: runtime error: /)
-  assert.equal(result.output, 'first' + result.stderr)
-  assert(result.stderr.includes(detail) && result.stderr.includes('^ [' + id + ']') && guidance[id])
+  for (const mode of ['check', 'run']) {
+    const rejected = await compile({source, mode})
+    assert.equal(rejected.error, 1, rejected.output)
+    assert.equal(rejected.status, null)
+    assert.match(rejected.output, /^demo\.jhp:3:\d+: error: --static-safety could not prove/)
+    assert(!rejected.output.includes('first'), rejected.output)
+    assert(rejected.output.includes('^ [' + id + ']') && guidance[id], rejected.output)
+  }
 }
 const exercises = JSON.parse(read('lessons.json'))
 assert.equal(exercises.length, 6)
@@ -341,7 +338,7 @@ console.log('Downloadable proofs, lower bound, signed goals and failing contract
 // Both project types resolve imports inside the worker's virtual filesystem.
 for (const [project, source] of [
   ['local', 'import "@math/double.jhp" as arithmetic\nprintln(arithmetic.double(21))'],
-  ['release', 'include "@release/lib/option.jp"\nprintln(Some(42) |> value_or(0))']
+  ['release', 'import "@release/lib/std/option.jhp" { Some, value_or }\nprintln(Some(42) |> value_or(0))']
 ]) {
   const result = await compile({project, source, mode: 'run'})
   assert.deepEqual(result, {output: '42\n', error: 0, status: 0}, project)

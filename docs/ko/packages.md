@@ -165,22 +165,21 @@ fn main() {
 `hello` 프로젝트 안에서 다음을 실행하세요.
 
 ```sh
-jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.3.0
+jihoop add release git https://github.com/jihoop-lang/jihoop.git tag v0.26.0
 ```
 
 또는 `project.jhp`의 `dependencies()` 배열에 다음 항목을 직접 추가하세요.
 
 ```text
-git("release", "https://github.com/jihoop-lang/jihoop.git", tag("v0.3.0")),
+git("release", "https://github.com/jihoop-lang/jihoop.git", tag("v0.26.0")),
 ```
 
-이제 `src/main.jhp`에서 해당 버전의 라이브러리를 사용할 수 있습니다.
-이 태그는 `.jhp` 확장자와 모듈 문법이 생기기 전 버전입니다. `option.jp`에는
-공개 선언이 없으므로 애플리케이션의 비공개 조각으로 포함합니다.
+이제 `src/main.jhp`에서 버전을 고정한 라이브러리의 공개 이름을 가져옵니다.
+`@release`는 앞에서 선언한 의존성을 가리킵니다.
 
 ```jihoop run project=release
 import "@std/io.jhp" { print_int, println }
-include "@release/lib/option.jp"
+import "@release/lib/std/option.jhp" { Some, value_or }
 
 fn main() {
     print_int(Some(42) |> value_or(0))
@@ -197,12 +196,12 @@ fn main() {
 
 | Git 선택자 | 처음 가져올 때 결정되는 커밋 |
 | --- | --- |
-| `tag("v0.3.0")` | 태그가 가리키는 커밋 |
+| `tag("v0.26.0")` | 태그가 가리키는 커밋 |
 | `branch("main")` | 브랜치의 최신 커밋 |
-| `rev("8ec2ef5f58777e12af9d0fc7c7fb890568c47b19")` | 지정한 커밋 |
+| `rev("c324885cd4a7c24cde647176a4fc7e0cfead4eea")` | 지정한 커밋 |
 | `head()` 또는 `jihoop add`에서 생략 | 원격 저장소의 기본 `HEAD` |
 
-명령줄에서는 `tag v0.3.0`, `branch main`, `rev COMMIT`처럼 선택자와
+명령줄에서는 `tag v0.26.0`, `branch main`, `rev COMMIT`처럼 선택자와
 값을 각각 별도 인자로 전달하세요.
 `rev`에는 소문자 16진수 40자리 또는 64자리의 전체 커밋 ID를 쓰세요.
 [Git 클라이언트](../../compiler/pkg/git.jhp)는 공개 HTTPS URL, 절대
