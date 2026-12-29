@@ -3,8 +3,8 @@
 // previously established inputs and returns, including through recursion.
 // A cutoff loses precision but cannot introduce an unproved hypothesis.
 struct RangeSummary {
-    closure: *Function
-    next_closure: *RangeSummary
+    indirect: *Function
+    next_target: *RangeSummary
     open: bool
     inputs: i64
     outputs: i64
@@ -223,7 +223,44 @@ fn range_link(a: *Arena, from: *RangeSummary, to: *RangeSummary, i: *Ins) {
     from.calls = use
 }
 
-// The closed Jihoop closure ABI puts the code pointer first, followed
+// Discover code addresses before connecting calls. Oversized sets of
+// candidates fall back to open inputs, as do all foreign boundaries.
+// Budget the full product, including duplicate call sites.
+fn range_indirect_targets(c: *Compiler) -> *RangeSummary {
+    if c.entry == null || c.foreign_peer != null { return null }
+    var targets: *RangeSummary = null
+    var addresses = 0
+    var invokes = 0
+    var f = c.funcs
+    while f != null {
+        if f.live {
+            var i = f.code.first
+            while i != null {
+                if i.kind == OP_INVOKE { invokes += 1 }
+                if i.kind == OP_FUNCTION && !i.func.c_declaration {
+                    let s = i.func.code.ranges
+                    if s.indirect == null && !s.open && i.func.code.inputs <= 64 {
+                        s.indirect = i.func
+                        s.next_target = targets
+                        targets = s
+                        addresses += 1
+                    }
+                }
+                i = i.next
+            }
+        }
+        f = f.next
+    }
+    if addresses * invokes > 32768 {
+        while targets != null {
+            targets.open = true
+            targets = targets.next_target
+        }
+    }
+    targets
+}
+
+// The closed Jihoop callable ABI puts the code pointer first, followed
 // by arguments and captures. Include every invocation of the same width,
 // even when the address has escaped into a record or a slice. Narrow this
 // set only on a path carrying an exact function address. Unknown pointers
@@ -233,7 +270,7 @@ fn range_invoke(i: *Ins, frame: *RangeCell) {
     var use = i.range_use
     while use != null {
         let s = use.callee
-        if target == null || target == s.closure {
+        if target == null || target == s.indirect {
             if !s.open {
                 range_sample(use.args, s.inputs, frame + i.x + 1, use.seen)
                 use.seen = true
@@ -249,7 +286,7 @@ fn range_invoke(i: *Ins, frame: *RangeCell) {
 
 // Never infer an input from a partial set of callers. In particular,
 // skip all the outgoing edges of a body too large for range analysis.
-fn range_open_edges(a: *Arena, body: *Body, closures: *RangeSummary, all: bool) {
+fn range_open_edges(a: *Arena, body: *Body, targets: *RangeSummary, all: bool) {
     var i = body.first
     while i != null {
         if !all { i.range_proved = false }
@@ -257,19 +294,19 @@ fn range_open_edges(a: *Arena, body: *Body, closures: *RangeSummary, all: bool) 
             i = i.next
             continue
         }
-        if (i.kind == OP_FUNCTION && i.func.code.ranges.closure == null) ||
+        if (i.kind == OP_FUNCTION && i.func.code.ranges.indirect == null) ||
             (i.kind == OP_CALL && (all || i.y != i.func.code.inputs)) {
             i.func.code.ranges.open = true
         }
         if !all && i.kind == OP_CALL { range_link(a, body.ranges, i.func.code.ranges, i) }
         if i.kind == OP_INVOKE {
-            var s = closures
+            var s = targets
             while s != null {
-                if s.closure.code.inputs == i.y - 1 {
+                if s.indirect.code.inputs == i.y - 1 {
                     if all || i.signature.kind == TY_CFN { s.open = true }
                     else { range_link(a, body.ranges, s, i) }
                 }
-                s = s.next_closure
+                s = s.next_target
             }
         }
         if i.kind == OP_ASM && i.assembly.child != null { i.assembly.child.code.ranges.open = true }
@@ -343,18 +380,12 @@ fn range_private(f: *Function) -> bool {
 fn infer_ranges(c: *Compiler) {
     let a = arena()
     let work = arena()
-    var closures: *RangeSummary = null
     var f = c.funcs
     while f != null {
         if f.live {
             let s = range_signature(a, f)
             f.code.ranges = s
             s.skip = f.c_declaration
-            if c.entry != null && c.foreign_peer == null && f.captures != null && f.captures.closure != null {
-                s.closure = f
-                s.next_closure = closures
-                closures = s
-            }
             let external = c.entry == null && !range_private(f)
             s.open = external || f == c.entry || f.startup || f.export_symbol != null ||
                 f.callback_label != null || f.c_declaration
@@ -366,10 +397,11 @@ fn infer_ranges(c: *Compiler) {
         if !ref.func.c_declaration { ref.func.code.ranges.open = true }
         ref = ref.next
     }
+    let targets = range_indirect_targets(c)
     f = c.funcs
     while f != null {
         // Calls from C must not supply inferred input assumptions.
-        if f.live { range_open_edges(a, f.code, closures, f.c_declaration) }
+        if f.live { range_open_edges(a, f.code, targets, f.c_declaration) }
         f = f.next
     }
     var pass = 0
@@ -386,7 +418,7 @@ fn infer_ranges(c: *Compiler) {
                 while use != null { use.seen = false; use = use.other }
                 if !prove_ranges(c, f.code, work) {
                     f.code.ranges.skip = true
-                    range_open_edges(a, f.code, closures, true)
+                    range_open_edges(a, f.code, targets, true)
                 }
             }
             f = f.next
