@@ -465,6 +465,10 @@ selected, including unsaved buffers and target-specific implementations.
 An unresolved import has no link. Earlier paths that loaded successfully
 remain available while you finish typing.
 
+For example, on x86-64 Linux, opening a new `math.x86_64.jhp` buffer
+redirects existing imports of `math.jhp` immediately. Close it without
+saving to return to the portable implementation.
+
 ### Go to type definition
 
 In [the reader example](../examples/modules/reader.jhp), place the cursor

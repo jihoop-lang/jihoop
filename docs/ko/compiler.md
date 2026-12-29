@@ -459,6 +459,10 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 플랫폼별 구현까지 고려해 컴파일러가 선택한 파일로 이동합니다. 경로를 입력하는
 도중에 파일을 찾지 못해도 앞에서 읽어 들인 파일의 링크는 계속 쓸 수 있습니다.
 
+예를 들어 x86-64 리눅스에서 `math.x86_64.jhp` 버퍼를 새로 열면 이미
+`math.jhp`를 가져오는 파일도 곧바로 새 구현을 사용합니다. 저장하지 않고
+버퍼를 닫으면 다시 공통 구현을 사용합니다.
+
 ### 타입 정의로 이동
 
 [Reader 예제](../../examples/modules/reader.jhp)에서 `Counting.sum(&a)`의
