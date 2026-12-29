@@ -59,6 +59,11 @@ out/jihoop run examples/hello.jhp -- world
 ## 컴파일러 재현하기
 
 평소에는 일반 빌드와 변경한 부분의 테스트만 실행하세요.
+태그를 붙이기 전에 릴리스 브랜치에서
+[Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)의
+`verify_release`를 선택해 실행하면 공개하지 않고도 리눅스 시드를 재현하고
+배포 파일 다섯 개를 검증할 수 있습니다.
+
 `bootstrap/VERSION`과 일치하는 `vX.Y.Z` 태그를 푸시하면
 [릴리스 CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml)가
 기본 테스트를 실행하고 리눅스에서 macOS와 Windows용 컴파일러와 증명 검사기를

@@ -60,6 +60,10 @@ inside another project. Each stage builds with `--offline`.
 ## Reproducing the compiler
 
 For routine development, use the ordinary build and focused tests.
+Before tagging, run [Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)
+on the release branch with `verify_release` selected to reproduce the Linux
+seeds and check the five downloads without publishing them.
+
 Pushing a tag of the form `vX.Y.Z` matching `bootstrap/VERSION` starts
 [release CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml).
 It runs the regular suite and cross-builds the optimized compiler and
