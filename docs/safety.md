@@ -130,9 +130,37 @@ Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
 checks when constructing views, and checks for empty closures. An export
 with [`--vc-proof`](separation.md#compare-optimized-integer-core) records
-the original obligations before the compiler removes the checks. Raw
-storage validity remains the programmer's responsibility. Other traps,
-such as division by zero, can still occur.
+the original obligations before the compiler removes the checks.
+
+### Prove integer division safe
+
+The same flag requires a nonzero divisor for integer `/` and `%`, even
+when the result is unused. For signed words it also rules out the pair
+`-9223372036854775808` and `-1`. A positive divisor satisfies both rules.
+
+```jihoop check
+fn quotient(x: i64, d: i64) -> i64 {
+    if d <= 0 { return 0 }
+    x / d
+}
+fn main(argc: i64) -> i64 = quotient(42, argc)
+```
+
+Try changing `d <= 0` to `d == 0`. The function would accept the exceptional
+pair, so `check --static-safety` rejects it. For contracts the compiler
+uses the same caller rules as for array indices. The backends omit the
+extra AArch64 division guards and the Wasm signed remainder guard.
+
+When emitting a Wasm module, the compiler also checks the maximum
+simultaneous use of its 8 MiB linear-memory stack. This step needs the
+final frame layout and runs during `build`. A call cycle or indirect call
+with an unknown stack bound can prevent the build. See
+[Wasm code generation](optimization.md#webassembly-code-generation).
+
+Raw storage validity, native stack capacity and host resources remain
+outside these proofs. Branches written by the program and error handling
+for WASI argument queries and memory growth still run. The platform can
+still trap, for example on an invalid raw memory access.
 
 ## Choose when to release storage
 

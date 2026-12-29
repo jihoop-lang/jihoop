@@ -286,8 +286,64 @@ fn wasm_data(c: *Compiler, image: *Buffer, bytes: *Buffer) {
     wasm_section(image, 11, data)
 }
 
+// Indexed by the final Wasm function index. The iterative walk avoids
+// consuming the compiler's own call stack on a long chain of calls.
+struct WasmStack {
+    frame: i64
+    peak: i64
+    active: bool
+    done: bool
+    parent: *WasmStack
+    cursor: *Ins
+}
+
+// Each call returns its entire frame before the next one starts. Charge
+// only the largest callee peak, plus the caller's aligned frame. Use the
+// actual sizes from code generation and reject unknown peaks before the
+// module leaves the compiler.
+fn prove_wasm_stack(w: *Wasm, entry: *Function) {
+    var n = w.count
+    while n < w.count + w.functions && w.stack[n].frame == 0 { n += 1 }
+    if n == w.count + w.functions { return }
+    var node = w.stack + entry.label.offset
+    node.cursor = entry.code.first
+    node.active = true
+    while node != null {
+        let i = node.cursor
+        if i == null {
+            node.peak += node.frame
+            if node.peak > w.top - w.low {
+                fatal("--static-safety could not prove Wasm stack fits in 8 MiB")
+            }
+            node.done = true
+            node.active = false
+            node = node.parent
+            continue
+        }
+        if i.kind == OP_INVOKE {
+            fatal("--static-safety could not bound Wasm stack for indirect call")
+        }
+        if i.kind == OP_CALL {
+            let callee = w.stack + i.func.label.offset
+            if callee.active {
+                if callee != node || node.frame != 0 {
+                    fatal("--static-safety could not bound Wasm stack for recursive call")
+                }
+            } else if !callee.done {
+                callee.parent = node
+                callee.cursor = i.func.code.first
+                callee.active = true
+                node = callee
+                continue
+            } else if callee.peak > node.peak { node.peak = callee.peak }
+        }
+        node.cursor = i.next
+    }
+}
+
 fn wasm_image(c: *Compiler) -> *Buffer {
     let w = wasm_plan(c)
+    if c.static_safety { w.stack = alloc_array(WasmStack, c.mem, w.count + w.functions) }
     let image = buffer(c.mem)
     le(image, 0x000000016d736100, 8)
     wasm_signatures(w, image, c.funcs)
@@ -304,6 +360,7 @@ fn wasm_image(c: *Compiler) -> *Buffer {
         f = f.next
     }
     release(work)
+    if w.stack != null { prove_wasm_stack(w, c.entry) }
     wasm_start(w, code, c.entry)
     wasm_section(image, 10, code)
     wasm_data(c, image, w.data)

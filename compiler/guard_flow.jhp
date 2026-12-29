@@ -4,7 +4,7 @@ include "effects.jhp"
 // ranges over the whole machine domain. Keep only the values that feed a
 // guarded argument or a branch and forget exposed storage across effects.
 struct GuardFlow {
-    static_bounds: bool
+    static_safety: bool
     exec: *Execution
     last: *Ins
     needed: *bool
@@ -223,7 +223,7 @@ fn guard_inputs(g: *GuardFlow) -> *Ins {
     while arg < e.body.inputs && !g.needed[arg] { arg += 1 }
     // A return in the prefix can constrain a later bound indirectly
     // through another branch, even without feeding its index slot.
-    if arg == e.body.inputs && !g.static_bounds {
+    if arg == e.body.inputs && !g.static_safety {
         var end = 0
         i = e.body.first
         while i != first {
@@ -252,7 +252,7 @@ fn guard_dependencies(g: *GuardFlow, instructions: **Ins, start: *Ins) -> *Ins {
             if bound.capacity > 0 { use[bound.capacity] = true }
             bound = bound.next
         }
-        if g.static_bounds && bounds_check(i) {
+        if g.static_safety && (bounds_check(i) || integer_division(i)) {
             first = i
             use[i.x] = true
             if op != OP_BOUNDS { use[i.y] = true }
@@ -267,7 +267,7 @@ fn guard_dependencies(g: *GuardFlow, instructions: **Ins, start: *Ins) -> *Ins {
             first = i
             var j = 0
             while j < i.y { use[i.x + j] = true; j += 1 }
-        } else if op == OP_CALL && g.static_bounds && guard_array_allocation(e.prover.q.compiler, i) {
+        } else if op == OP_CALL && g.static_safety && guard_array_allocation(e.prover.q.compiler, i) {
             use[i.x + 1] = true
         } else if op == OP_CALL && guard_alloc_slice(e.prover.q.compiler, i.func) && use[i.dst + 1] {
             use[i.x + 1] = true
@@ -314,7 +314,7 @@ fn guard_limit(g: *GuardFlow, head: *Ins) -> *Ins {
     let source = head.next
     if source.kind != OP_COPY || source.y != 1 { return source }
     var test = source.next
-    if g.static_bounds {
+    if g.static_safety {
         while test.kind == OP_ADDR || test.kind == OP_COPY || test.kind == OP_IMM {
             if test.kind == OP_IMM && ordered_comparison(test.next.kind) { break }
             var from = 0
@@ -410,7 +410,7 @@ fn guard_loop(g: *GuardFlow, p: *IntPath, head: *Ins) {
     let test = guard_limit(g, head)
     let counter = guard_counter(g, head, test)
     var kept = -1
-    if g.static_bounds && counter >= 0 { kept = filter_counter(g, p, head, counter) }
+    if g.static_safety && counter >= 0 { kept = filter_counter(g, p, head, counter) }
     var start: *Linear = null
     if counter >= 0 { start = p.frame[counter] }
     var i = head.next
@@ -493,7 +493,7 @@ fn guard_operation(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
             let offset = word_operand(v, b)
             // Only an address within a live frame object has a positive
             // remaining extent. An opaque pointer identity has none.
-            if g.static_bounds && op == OP_EQ && offset == 0 && a.location.node > 0 {
+            if g.static_safety && op == OP_EQ && offset == 0 && a.location.node > 0 {
                 p.frame[i.dst] = linear_number(v, 0)
             }
             if op == OP_ADD && offset == 0 { p.frame[i.dst] = a }
@@ -530,7 +530,7 @@ fn guard_operation(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
                 p.frame[i.dst] = address
             }
         }
-    } else if g.static_bounds && (op == OP_MOD || op == OP_UMOD) {
+    } else if g.static_safety && (op == OP_MOD || op == OP_UMOD) {
         // Signed remainders follow the dividend's sign. For either
         // instruction, a positive signed divisor bounds the result.
         let zero = linear_number(v, 0)
@@ -659,7 +659,7 @@ fn guard_call(g: *GuardFlow, p: *IntPath, i: *Ins) -> bool {
         if !update_guard_cells(g, p, i) { forget_exposed(g, p) }
     }
     remember_order(g, p, i)
-    if g.static_bounds && guard_array_allocation(v.q.compiler, i) {
+    if g.static_safety && guard_array_allocation(v.q.compiler, i) {
         return guard_array_result(g, p, i)
     }
     if guard_alloc_slice(v.q.compiler, f) && guard_interest(g, i) {
@@ -697,10 +697,11 @@ fn guard_path(g: *GuardFlow, p: *IntPath) {
         if i.bounds != null && (op != OP_CALL || never_returns(i)) {
             guard_bounds(e, p, i)
         }
-        if g.static_bounds && bounds_check(i) {
+        if g.static_safety && bounds_check(i) {
             prove_guarded_index(e, p, i)
             continue
         }
+        if g.static_safety && integer_division(i) { prove_guarded_division(e, p, i) }
         if i == g.last && op != OP_CALL { return }
         if op == OP_RETURN || never_returns(i) { return }
         if g.orders != null || g.loads != null {
@@ -729,7 +730,7 @@ fn guard_path(g: *GuardFlow, p: *IntPath) {
             }
         } else if op == OP_IMM {
             if g.needed[i.dst] { frame[i.dst] = linear_number(v, i.x) }
-        } else if op == OP_ADDR && (g.static_bounds || g.memory || g.loads != null) {
+        } else if op == OP_ADDR && (g.static_safety || g.memory || g.loads != null) {
             frame[i.dst] = guard_address(v, i.x, i.y)
         } else if op == OP_COPY {
             var j = 0
@@ -758,12 +759,12 @@ fn guard_path(g: *GuardFlow, p: *IntPath) {
             while j < count { frame[first + j] = null; j += 1 }
             if op == OP_CALL {
                 if !guard_call(g, p, i) { return }
-            } else if g.static_bounds && (op == OP_FUNCTION || op == OP_STRING) && g.needed[i.dst] {
+            } else if g.static_safety && (op == OP_FUNCTION || op == OP_STRING) && g.needed[i.dst] {
                 // Native code and data have real addresses. Wasm table
                 // index zero and the bottom of linear memory are reserved.
                 guard_branch(e, p, p.pc, OP_NE, guard_value(e, p, i.dst))
                 return
-            } else if op == OP_LOAD && g.static_bounds && g.needed[i.dst] &&
+            } else if op == OP_LOAD && g.static_safety && g.needed[i.dst] &&
                 (i.y == 1 || i.y == 2 || i.y == 4) {
                 // Core loads zero-extend a partial word. A signed source
                 // type has a separate shift pair for sign extension.
@@ -777,7 +778,7 @@ fn guard_path(g: *GuardFlow, p: *IntPath) {
     }
 }
 
-fn guard_flow(q: *Logic, f: *Function, last: *Ins, static_bounds: bool) {
+fn guard_flow(q: *Logic, f: *Function, last: *Ins, static_safety: bool) {
     if f.code.unstructured { error(last.token, "use a Jihoop wrapper for a guarded function in unstructured code") }
     let saved = begin_work(q.k, f.name, "preconditions")
     var v = zeroed(Prover)
@@ -795,7 +796,7 @@ fn guard_flow(q: *Logic, f: *Function, last: *Ins, static_bounds: bool) {
     e.maximum = linear_number(&v, 9223372036854775807)
     var flow = zeroed(GuardFlow)
     flow.exec = &e
-    flow.static_bounds = static_bounds
+    flow.static_safety = static_safety
     flow.last = last
     var first = zeroed(IntPath)
     first.pc = guard_inputs(&flow)

@@ -322,6 +322,14 @@ repeated byte. Short runs and forward copies that read earlier stores
 keep the scalar loop. So do ranges that might run past the end of
 linear memory. This preserves any stores before a trap.
 
+With `--static-safety`, the compiler keeps those scalar loops to avoid
+introducing new range tests. It also omits the per-frame stack guard.
+Before publishing the module it adds each aligned linear-memory frame
+size to the largest peak among its callees and checks the entry point
+against the stack budget. Sequential calls reuse the same space.
+A frameless self-call adds no bytes. With frames present, the analysis
+rejects indirect calls and other cycles it cannot bound.
+
 ## Code size
 
 ### Whole files in 0.25.0

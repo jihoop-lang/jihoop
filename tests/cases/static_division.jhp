@@ -1,0 +1,112 @@
+import "../../testing/fixtures.jhp" *
+import std.text { contains, replace }
+
+const SIGNED: str = `fn calculate(x: i64, d: i64) -> i64 {
+    if d <= 0 { return 7 }
+    x / d + x % d
+}
+fn main(argc: i64) -> i64 = calculate(83, 3 - argc)`
+
+fn reject(ctx: *Context, source: str) {
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "emit-core", "--static-safety", str(level), "-e", source],
+            1, exact(""), includes("--static-safety could not prove"))
+    }
+}
+
+// A positive signed divisor excludes zero and the overflowing pair. Unsigned division only needs nonzero.
+pub fn test_guard(ctx: *Context) {
+    let unsigned: str = `fn calculate(x: u64, d: u64) -> u64 {
+    if d == 0 { return 7 }
+    x / d + x % d
+}
+fn main(argc: i64) -> i64 = calculate(83, (3 - argc) as u64) as i64`
+    for source in [SIGNED, unsigned] {
+        for level in ["-O0", "-O3"] {
+            expect_command(ctx, [ctx.compiler, "run", str(level), "--static-safety", "-e", str(source)],
+                42, exact(""), exact(""))
+            expect_command(ctx, [ctx.compiler, "run", str(level), "--static-safety", "-e", str(source), "--", "a", "b"],
+                7, exact(""), exact(""))
+        }
+    }
+}
+
+// Both operations must prove the divisor nonzero and exclude MIN with -1 on signed words.
+pub fn test_traps(ctx: *Context) {
+    for op in ["/", "%"] {
+        let one = replace(ctx.mem, SIGNED, "x / d + x % d", format(ctx.mem, f"x {op} d"))
+        reject(ctx, replace(ctx.mem, one, "d <= 0", "d < 0"))
+        let min = replace(ctx.mem, one, "calculate(83,", "calculate(-9223372036854775808,")
+        reject(ctx, replace(ctx.mem, min, "d <= 0", "d == 0"))
+        reject(ctx, format(ctx.mem, f"fn main(argc: i64) -> i64 = (83u64 {op} ((1 - argc) as u64)) as i64"))
+    }
+}
+
+// Guarding an earlier value cannot justify a later remainder after a write.
+pub fn test_reassign(ctx: *Context) {
+    reject(ctx, `fn main(argc: i64) -> i64 {
+    var d = argc
+    if d <= 0 { return 7 }
+    let q = 83 / d
+    d -= 1
+    q + 83 % d
+}`)
+}
+
+// Compare the explicit machine guards for dynamic operands against a normal build.
+pub fn test_backends(ctx: *Context) {
+    let source = replace(ctx.mem, SIGNED, "calculate(83,", "calculate(argc,")
+    let file = format(ctx.mem, f"{ctx.tmp}/program")
+    for level in ["-O0", "-O3"] {
+        for target in ["aarch64", "wasm32"] {
+            let arm = str(target) == "aarch64"
+            // AArch64 B.NE then BRK, or Wasm i64.eq, i32.and, if, unreachable, end.
+            let overflow = if arm { "\x41\0\0\x54\0\0\x20\xd4" } else { "\x51\x71\x04\x40\0\x0b" }
+            let zero: str = "\0\0\xb5\0\0\x20\xd4" // CBNZ (any register) then BRK
+            jihoop(ctx, ["build", str(level), "--target", str(target), "-e", source, "-o", file])
+            let plain = read(ctx, file)
+            expect(contains(plain, overflow) && (!arm || contains(plain, zero)))
+            jihoop(ctx, ["build", str(level), "--target", str(target), "--static-safety", "-e", source, "-o", file])
+            let strict = read(ctx, file)
+            expect(!contains(strict, overflow) && (!arm || !contains(strict, zero)))
+        }
+    }
+}
+
+// Use a public contract only when the compiler can check every caller.
+pub fn test_contract(ctx: *Context) {
+    let api: str = "pub fn quotient(x: i64, d: i64) -> i64 requires d > 0 = x / d"
+    let main: str = "fn main(argc: i64) -> i64 { if argc <= 0 { return 7 }; quotient(42, argc) }"
+    let program = format(ctx.mem, f"{api}\n{main}")
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", str(level), "--static-safety", "-e", program],
+            42, exact(""), exact(""))
+    }
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "--static-safety", "-e", api],
+        1, exact(""), includes("--static-safety could not prove"))
+}
+
+// A dead quotient still needs a proof from every incoming path, regardless of their order.
+pub fn test_join(ctx: *Context) {
+    let source: str = `fn main(argc: i64) -> i64 {
+    var d = 0
+    if argc > 1 { d = argc }
+    let unused = 42 / d
+    42
+}`
+    reject(ctx, source)
+    reject(ctx, replace(ctx.mem, source, "argc > 1 { d = argc }", "argc <= 1 { d = 0 } else { d = argc }"))
+}
+
+// A signed divisor of -1 is valid for any dividend other than the minimum.
+pub fn test_pair(ctx: *Context) {
+    let source: str = `fn calculate(x: i64, d: i64) -> i64 {
+    if d == 0 || (x == -9223372036854775808 && d == -1) { return 7 }
+    x / d + x % d
+}
+fn main(argc: i64) -> i64 = calculate(-42, -argc)`
+    for level in ["-O0", "-O3"] {
+        expect_command(ctx, [ctx.compiler, "run", str(level), "--static-safety", "-e", source],
+            42, exact(""), exact(""))
+    }
+}
