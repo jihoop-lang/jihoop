@@ -47,6 +47,7 @@ In the test example, replace `math` with a group from your project.
 
 ## jihoop kernel
 
+- [From a callback to a reusable proof](verified-workflows.md) follows a slice through a checked scan, binary search and independent replay.
 - [jihoop kernel syntax](kernel.md) introduces declarations, dependent pairs, paths and proofs inside programs.
 - [Symbolic integer verification](symbolic.md) covers unsigned bit vectors, signed arithmetic, contracts, loop invariants and termination.
 - [Array and cell verification](memory.md) covers sorting, binary search, ownership and separation logic.

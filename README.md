@@ -11,6 +11,10 @@ a `verified module`, a compiler flag or a [project declaration](docs/project.md)
 After building the compiler, try
 `out/jihoop check --verified --explain examples/manual_memory.jhp`.
 
+[From a callback to a reusable proof](docs/verified-workflows.md) starts with
+`xs |> count(fn x => x > limit)` and shows how to keep a caller's index
+valid when replacing a scan with binary search.
+
 Jihoop runs [scripts](docs/script.md), [builds and CI](docs/tasks.md),
 [tests](docs/testing.md) and [package management](docs/tools.md) with one
 compiler. [Install Jihoop](https://jihoop-lang.github.io/jihoop/#install)
