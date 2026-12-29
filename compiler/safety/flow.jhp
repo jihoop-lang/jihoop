@@ -18,14 +18,21 @@ struct LifePath {
 }
 
 // A helper may release an input on just one branch. Relate its exits to
-// Boolean arguments and null checks on pointer inputs. A known flag or
-// address selects the right effect. Unknown arguments explore both exits.
+// Boolean arguments, pointer null checks and sum constructors. Known
+// arguments select the right effect. Unknown arguments explore both exits.
 struct LifeFacts { known: i64, truth: i64, local_null: i64 }
 
-// A close helper often checks a handle stored in a record. Use unused
-// argument bits for these projections so that a known live handle cannot
-// take the "already closed" exit. Untracked tests still explore both paths.
-struct LifeGuard { origin: *LifeOrigin, bit: i64, next: *LifeGuard }
+// Use unused argument bits for record projections and constructor tests.
+// A projection tests a handle for null. With no origin the guard tests
+// whether the sum argument at input has the given tag. Untracked tests
+// still explore both paths.
+struct LifeGuard {
+    origin: *LifeOrigin
+    input: i64
+    tag: i64
+    bit: i64
+    next: *LifeGuard
+}
 
 // Keep a callee's field tests in its caller only when the field can
 // receive a new resource or lead to a released resource. A UI event loop
@@ -65,7 +72,7 @@ fn life_resource_inputs(summary: *LifeSummary) {
                 }
                 var guard = summary.guards
                 while guard != null {
-                    if guard.origin.input == out.target && guard.origin.offset == out.index {
+                    if guard.origin != null && guard.origin.input == out.target && guard.origin.offset == out.index {
                         mask = mask | (1 << guard.bit)
                     }
                     guard = guard.next
@@ -89,14 +96,38 @@ fn life_flag(s: *LifeScan, input: *LifeWord) -> *LifeWord {
         return life_word(s, LIFE_FLAG, input.owner)
     }
     if s.demand != null || s.changing || input.origin == null || input.shape_input { return null }
+    life_guard(s, input.origin, -1, 0)
+}
+
+// Variants can share a payload word even when only one contains a pointer.
+// Keep its provenance, but apply a write or release only on the exits
+// reachable with the caller's constructor. Forward the test through helpers.
+fn life_tag_test(s: *LifeScan, value: *LifeWord, tag: i64) -> *LifeWord {
+    if life_constant(value) { return life_number(s, (value.offset == tag) as i64) }
+    if value == null || value.kind != LIFE_TAG { return null }
+    // Only one constructor can match repeated if-let tests of this input.
+    // Once it is known, a later test cannot split this path again.
+    var g = s.body.lifetimes.guards
+    while g != null {
+        if g.origin == null && g.input == value.owner && (s.state.facts.truth & (1 << g.bit)) != 0 {
+            return life_number(s, (g.tag == tag) as i64)
+        }
+        g = g.next
+    }
+    life_guard(s, null, value.owner, tag)
+}
+
+fn life_guard(s: *LifeScan, origin: *LifeOrigin, input: i64, tag: i64) -> *LifeWord {
     let summary = s.body.lifetimes
     var g = summary.guards
-    while g != null && g.origin != input.origin { g = g.next }
+    while g != null && (g.origin != origin || g.input != input || g.tag != tag) { g = g.next }
     if g == null {
         let index = if summary.guards == null { s.body.inputs } else { summary.guards.bit + 1 }
         if index >= 64 { return null }
         g = alloc_one(LifeGuard, s.graph)
-        g.origin = input.origin
+        g.origin = origin
+        g.input = input
+        g.tag = tag
         g.bit = index
         g.next = summary.guards
         summary.guards = g
@@ -168,7 +199,10 @@ fn life_accept(s: *LifeScan, base: i64, body: *Body, facts: LifeFacts) -> bool {
             else {
                 var guard = body.lifetimes.guards
                 while guard != null && guard.bit != n { guard = guard.next }
-                if guard != null { arg = life_resolve(s, base, guard.origin.input, guard.origin, s.releases) }
+                if guard != null {
+                    if guard.origin == null { arg = life_tag_test(s, s.state.words[base + guard.input], guard.tag) }
+                    else { arg = life_resolve(s, base, guard.origin.input, guard.origin, s.releases) }
+                }
             }
             let yes = (facts.truth & bit) != 0
             if life_address(arg) && !arg.dynamic && arg.offset == 0 {
@@ -185,7 +219,8 @@ fn life_accept(s: *LifeScan, base: i64, body: *Body, facts: LifeFacts) -> bool {
 }
 
 fn life_significant(v: *LifeWord) -> bool {
-    life_address(v) || (v != null && (v.kind == LIFE_FLAG || (v.kind == LIFE_FUNCTION && life_manages_memory(v.function))))
+    life_address(v) || (v != null && (v.kind == LIFE_FLAG || v.kind == LIFE_TAG ||
+        (v.kind == LIFE_FUNCTION && life_manages_memory(v.function))))
 }
 
 // The same slots may be assigned in different orders on two paths.
