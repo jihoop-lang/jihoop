@@ -371,25 +371,25 @@ own sources' changes. The output column above uses fixed inputs.
 
 ## Reproduce
 
-Use a current checkout with Git history, `taskset`, `sha256sum` and GCC on x86-64 Linux.
-The commands below measure the current tree. For the historical results, use the
-original runner at v0.7.0. The current [batch helper](../bench/batch.jhp) uses
-fork, exec and wait, so compare both revisions in the same run.
-Choose an allowed logical CPU. The older tree supplies its own library
-because its compiler predates `asm`. The runner verifies matching benchmark
-sources before timing. The [raw reports](../bench/results/0.7.0/) include
-all samples. [Earlier measurements](../bench/results/) remain available.
+Use a checkout with Git history, `taskset`, `sha256sum` and GCC on x86-64 Linux.
+For the historical results above, follow the
+[v0.7.0 instructions](https://github.com/jihoop-lang/jihoop/blob/v0.7.0/docs/benchmarks.md#reproduce).
+The [raw reports](../bench/results/0.7.0/) include all samples.
+[Earlier measurements](../bench/results/) remain available.
+
+To compare the current tree with v0.26.0, build each compiler with its own
+library. Copy the current workloads into the temporary tree so both
+compilers see the same loop conditions. The runner rejects different
+workloads before timing. The [batch helper](../bench/batch.jhp) measures
+both revisions in one run. Replace CPU 4 with an allowed logical CPU.
 
 ```sh
 ./bootstrap/stage1
-prev=out/perf/previous-0.7.0
-tag=out/perf/tag-0.6.0
-mkdir -p "$prev" "$tag"
-git archive 65e0576 compiler lib bootstrap bench | tar -xf - -C "$prev"
-git archive v0.6.0 compiler lib bootstrap bench | tar -xf - -C "$tag"
-for tree in "$prev" "$tag"; do
-    (cd "$tree" && mkdir -p out && ./bootstrap/stage1 "$(uname -m)" out && mv out/stage1 out/jihoop)
-done
+prev=$(mktemp -d out/bench-0.26.0.XXXXXXXX)
+git archive v0.26.0 compiler lib bootstrap proof project.jhp | tar -xf - -C "$prev"
+(cd "$prev" && ./bootstrap/stage1)
+mkdir "$prev/bench"
+cp bench/kernels.jhp bench/throughput.jhp "$prev/bench/"
 for suite in kernels throughput; do
     out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"
@@ -400,7 +400,6 @@ for suite in kernels throughput; do
 done
 out/jihoop bench/runtime.jhp -- "$prev" --cpu 4 --repeats 24 --json out/runtime.json
 out/jihoop bench/selfhost.jhp -- "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
-out/jihoop bench/selfhost.jhp -- "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
 ```
 
 For CPU 2 use `--cpu 2`, halve all repeat counts and use seed 20261216

@@ -2,8 +2,8 @@
 // before timing, then rotate the measured programs on each trial.
 import "common.jhp" *
 import "report.jhp" *
-import std.text { index_of }
-import std.option { value_or }
+import std.arena { alloc_slice }
+import std.text { replace }
 import std.slice { clone }
 import std.vec
 
@@ -51,10 +51,7 @@ include "../lib/arena.jhp"
     let current = `import "../lib/std/arena.jhp" { alloc, arena, release }
 import "../lib/std/io.jhp" { print_int, println }
 `
-    let text = read(ctx, file)
-    let i = index_of(text, old) |> value_or(-1)
-    if i < 0 { return text }
-    format(ctx.mem, f"{text[..i]}{current}{text[i + old.len..]}")
+    replace(ctx.mem, read(ctx, file), old, current)
 }
 
 struct Variant { name: str, command: []str, image: str }
@@ -93,72 +90,70 @@ fn one(ctx: *Context, program: Variant, id: i64, n: i64, seed: i64) -> Timing {
     result
 }
 
-fn measure(ctx: *Context, opts: Options, variants: []Variant, item: Work) -> Report {
-    let mem = ctx.mem
-    let id = item.id
-    var n = item.count
-    if opts.quick {
-        n = if item.name == "fib" { 24 } else { n / 64 }
-        if n < 1 { n = 1 }
-    }
+fn reference(ctx: *Context, opts: Options, variants: []Variant, item: Work, n: i64) -> str {
     var expected: str = ""
     for input in [[0, 37], [3, opts.seed + 1], [17, 12345], [n, opts.seed]] {
         for i, program in variants {
-            let result = one(ctx, program, id, input[0], input[1])
+            let result = one(ctx, program, item.id, input[0], input[1])
             if i == 0 { expected = result.stdout }
             if result.stdout != expected {
-                fail(format(mem, f"{item.name} {program.name} returned {result.stdout}expected {expected}"))
+                fail(format(ctx.mem, f"{item.name} {program.name} returned {result.stdout}expected {expected}"))
             }
         }
     }
+    expected
+}
 
-    // C supplies the reference even when only the two compilers are timed.
-    let paired = opts.pair != ""
-    let measured = if paired { variants[1..] } else { variants }
-    let samples = vec.new(Sample, mem)
-    for program in measured { vec.push(samples, sample(mem, program.name)) }
-    var trial = if paired { -1 } else { 0 }
+fn iterations(item: Work, quick: bool) -> i64 {
+    if !quick { return item.count }
+    if item.name == "fib" { return 24 }
+    let n = item.count / 64
+    if n < 1 { 1 } else { n }
+}
+
+fn measure(ctx: *Context, opts: Options, variants: []Variant, measured: []Variant, item: Work) -> Report {
+    let mem = ctx.mem
+    let n = iterations(item, opts.quick)
+    let count = measured.len
+    if count < 2 { fail("expected at least two benchmark variants") }
+    let expected = reference(ctx, opts, variants, item, n)
+    let samples = alloc_slice(Sample, mem, count)
+    for i, program in measured { samples[i] = sample(mem, program.name) }
+    var trial = if opts.pair != "" { -1 } else { 0 }
     while trial < opts.repeats {
-        let offset = (trial + measured.len) % measured.len
-        for step in 0..measured.len {
-            let i = (step + offset) % measured.len
-            let result = one(ctx, measured[i], id, n, opts.seed)
-            if result.stdout != expected { fail(format(mem, f"incorrect timed result from {measured[i].name}")) }
-            record(samples.data[i], trial, result.elapsed)
+        let offset = if trial < 0 { count - 1 } else { trial % count }
+        let until_wrap = count - offset
+        for step in 0..count {
+            let i = if step >= until_wrap { step - until_wrap } else { step + offset }
+            let program = measured[i]
+            let result = one(ctx, program, item.id, n, opts.seed)
+            if result.stdout != expected { fail(format(mem, f"incorrect timed result from {program.name}")) }
+            record(samples[i], trial, result.elapsed)
         }
         trial += 1
     }
     let data = report(mem)
-    put(data, "id", id)
+    put(data, "id", item.id)
     put(data, "n", n)
     put(data, "checksum", integer(trim(expected)))
-    let times = milliseconds(data, vec.view(samples))
+    milliseconds(data, samples)
     print(left(mem, item.name, 8), right(mem, format(mem, n), 8))
-    for t in times { print(fixed(mem, t, 10, 3)) }
-    println(f"{fixed(mem, times[0] / times[times.len - 1], 8, 3)}x")
+    for series in samples { print(fixed(mem, series.median, 10, 3)) }
+    let ratio = samples[0].median / samples[count - 1].median
+    println(f"{fixed(mem, ratio, 8, 3)}x")
     data
 }
 
-fn run_suite(ctx: *Context, options: Options, dir: str) {
-    let mem = ctx.mem
-    var opts = options
-    let jobs = suite(mem, opts.suite)
+fn validate(jobs: []Work, opts: Options, mem: *Arena) {
     for name in opts.only {
         var found = false
         for item in jobs { if item.name == name { found = true } }
         if !found { fail(format(mem, f"unknown workload {name}")) }
     }
-    let source = format(mem, f"bench/{opts.suite}.jhp")
-    let c = format(mem, f"bench/{opts.suite}.c")
-    var previous = source
-    if opts.baseline_root != "" {
-        opts.baseline = format(mem, f"{opts.baseline_root}/out/jihoop")
-        previous = format(mem, f"{opts.baseline_root}/{source}")
-        if workload(ctx, previous) != workload(ctx, source) { fail("benchmark sources differ") }
-    }
-    opts.compiler = executable(ctx, opts.compiler)
-    if opts.baseline != "" { opts.baseline = executable(ctx, opts.baseline) }
-    let variants = programs(ctx, opts, dir, source, c, previous)
+}
+
+fn metadata(ctx: *Context, opts: Options, variants: []Variant, source: str, c: str, previous: str) -> Report {
+    let mem = ctx.mem
     let data = report(mem)
     let cpu = model(ctx)
     let cc = version(ctx, opts.cc)
@@ -193,13 +188,35 @@ fn run_suite(ctx: *Context, options: Options, dir: str) {
     if opts.pair != "" { put(data, "pair", opts.pair) }
     println(f"{cpu}, CPU {opts.cpu}, {cc}, {compiler}")
     println(f"{opts.repeats} rotated trials, median milliseconds")
-    let measured = if opts.pair == "" { variants } else { variants[1..] }
+    data
+}
+
+fn run_suite(ctx: *Context, options: Options, dir: str) {
+    let mem = ctx.mem
+    var opts = options
+    let jobs = suite(mem, opts.suite)
+    validate(jobs, opts, mem)
+    let source = format(mem, f"bench/{opts.suite}.jhp")
+    let c = format(mem, f"bench/{opts.suite}.c")
+    var previous = source
+    if opts.baseline_root != "" {
+        opts.baseline = format(mem, f"{opts.baseline_root}/out/jihoop")
+        previous = format(mem, f"{opts.baseline_root}/{source}")
+        if workload(ctx, previous) != workload(ctx, source) { fail("benchmark sources differ") }
+    }
+    opts.compiler = executable(ctx, opts.compiler)
+    if opts.baseline != "" { opts.baseline = executable(ctx, opts.baseline) }
+    let variants = programs(ctx, opts, dir, source, c, previous)
+    let data = metadata(ctx, opts, variants, source, c, previous)
+    // C supplies the reference even when only the two compilers are timed.
+    let measured = if opts.pair != "" && variants.len > 0 { variants[1..] } else { variants }
+    if measured.len < 2 { fail("expected at least two benchmark variants") }
     print("workload        n")
     for program in measured { print(right(mem, program.name, 10)) }
     println(f"  {measured[0].name}/{measured[measured.len - 1].name}")
     let results = report(mem)
     for item in jobs {
-        if selected(opts.only, item.name) { put(results, item.name, measure(ctx, opts, variants, item)) }
+        if selected(opts.only, item.name) { put(results, item.name, measure(ctx, opts, variants, measured, item)) }
     }
     put(data, "results", results)
     save(ctx, opts.json, data)

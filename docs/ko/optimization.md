@@ -395,7 +395,7 @@ out/jihoop bench/code_size.jhp -- path/to/previous/jihoop
 out/jihoop bench/code_size.jhp -- path/to/previous/jihoop --files -O0 --source examples/hello.jhp
 ```
 
-현재 체크아웃에서 측정 도구를 독립 실행 파일로 빌드하세요.
+첫 표를 재현하려면 0.25.0 체크아웃에서 측정 도구를 독립 실행 파일로 빌드하세요.
 
 ```sh
 mkdir -p "$HOME/size-tools"
@@ -403,8 +403,7 @@ out/jihoop build --offline bench/code_size.jhp -o "$HOME/size-tools/code_size"
 cp out/jihoop "$HOME/size-tools/jihoop-0.25.0"
 ```
 
-첫 표를 재현할 때는 0.25.0 체크아웃에서 위 도구를 빌드한 뒤 별도의
-0.24.0 체크아웃에서 실행하세요. 도구가 두 컴파일러 모두 이 체크아웃의
+별도의 0.24.0 체크아웃에서 실행하세요. 도구가 두 컴파일러 모두 이 체크아웃의
 `lib`를 사용하도록 설정합니다.
 
 ```sh

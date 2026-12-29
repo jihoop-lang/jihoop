@@ -368,25 +368,25 @@ v0.6.0에서 292,668바이트, `65e0576`에서 314,474바이트, 0.7.0에서 328
 
 ## 재현하기
 
-Git 이력이 있는 최신 체크아웃과 `taskset`, `sha256sum`, GCC를 사용합니다.
-아래 명령은 현재 트리를 측정합니다. 과거 결과를 재현할 때는 v0.7.0의 실행기를 사용하세요.
-현재 [일괄 측정 도구](../../bench/batch.jhp)는 fork, exec, wait를 사용하므로
-두 버전을 한 번에 비교하세요. x86-64 리눅스에서 허용된
-논리 CPU를 선택하세요. 이전 컴파일러는 `asm`을 지원하지 않아 각 버전의
-라이브러리를 사용합니다. 실행기가 두 벤치마크 소스의 일치를 확인한 뒤 측정합니다.
+x86-64 리눅스에서 Git 이력이 있는 체크아웃과 `taskset`, `sha256sum`, GCC를 사용합니다.
+위의 과거 결과를 재현하려면
+[v0.7.0의 절차](https://github.com/jihoop-lang/jihoop/blob/v0.7.0/docs/ko/benchmarks.md#재현하기)를 따르세요.
 [원본 보고서](../../bench/results/0.7.0/)에서 개별 측정값을 볼 수 있고
 [기존 측정 결과](../../bench/results/)도 남아 있습니다.
 
+현재 트리와 v0.26.0을 비교하려면 각 버전의 라이브러리로 컴파일러를 빌드하세요.
+두 컴파일러가 같은 반복문 조건을 사용하도록 현재 벤치마크 소스를 임시 트리에 복사합니다.
+소스가 다르면 실행기가 측정을 시작하기 전에 중단합니다.
+[일괄 측정 도구](../../bench/batch.jhp)는 한 번의 실행에서 두 버전을 비교합니다.
+CPU 4는 사용 가능한 논리 CPU 번호로 바꾸세요.
+
 ```sh
 ./bootstrap/stage1
-prev=out/perf/previous-0.7.0
-tag=out/perf/tag-0.6.0
-mkdir -p "$prev" "$tag"
-git archive 65e0576 compiler lib bootstrap bench | tar -xf - -C "$prev"
-git archive v0.6.0 compiler lib bootstrap bench | tar -xf - -C "$tag"
-for tree in "$prev" "$tag"; do
-    (cd "$tree" && mkdir -p out && ./bootstrap/stage1 "$(uname -m)" out && mv out/stage1 out/jihoop)
-done
+prev=$(mktemp -d out/bench-0.26.0.XXXXXXXX)
+git archive v0.26.0 compiler lib bootstrap proof project.jhp | tar -xf - -C "$prev"
+(cd "$prev" && ./bootstrap/stage1)
+mkdir "$prev/bench"
+cp bench/kernels.jhp bench/throughput.jhp "$prev/bench/"
 for suite in kernels throughput; do
     out/jihoop bench/run.jhp -- --baseline-root "$prev" --suite "$suite" \
         --cpu 4 --repeats 24 --seed 424242 --json "out/$suite.json"
@@ -397,7 +397,6 @@ for suite in kernels throughput; do
 done
 out/jihoop bench/runtime.jhp -- "$prev" --cpu 4 --repeats 24 --json out/runtime.json
 out/jihoop bench/selfhost.jhp -- "$prev" --cpu 4 --repeats 24 --json out/selfhost.json
-out/jihoop bench/selfhost.jhp -- "$tag" --cpu 4 --repeats 24 --json out/selfhost-v0.6.0.json
 ```
 
 두 번째 측정은 `--cpu 2`를 사용하고 모든 반복 수를 절반으로 줄입니다.

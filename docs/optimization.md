@@ -419,7 +419,8 @@ out/jihoop bench/code_size.jhp -- path/to/previous/jihoop
 out/jihoop bench/code_size.jhp -- path/to/previous/jihoop --files -O0 --source examples/hello.jhp
 ```
 
-Build a standalone copy of the comparison tool in the current checkout.
+To repeat the first table, build a standalone comparison tool in a
+0.25.0 checkout.
 
 ```sh
 mkdir -p "$HOME/size-tools"
@@ -427,9 +428,8 @@ out/jihoop build --offline bench/code_size.jhp -o "$HOME/size-tools/code_size"
 cp out/jihoop "$HOME/size-tools/jihoop-0.25.0"
 ```
 
-To repeat the first table, build the tools above in a 0.25.0 checkout,
-then run them from a separate 0.24.0 checkout. The tool points both
-compilers at that checkout's `lib`.
+Run it from a separate 0.24.0 checkout. The tool points both compilers
+at that checkout's `lib`.
 
 ```sh
 tools="$HOME/size-tools"
