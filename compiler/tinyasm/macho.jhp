@@ -4,19 +4,23 @@ include "codesign.jhp"
 
 const MACH_PAGE = 16384
 const MACH_BASE = 0x100000000
+// 968 header bytes plus the optional 80-byte __bss section, rounded
+// up to 16 bytes. Both ADRP patching and LC_MAIN use this exact offset.
+const MACH_TEXT = 1056
 
 fn mach_command(b: *Buffer, kind: i64, size: i64) {
     le(b, kind, 4)
     le(b, size, 4)
 }
 
-fn mach_segment(b: *Buffer, name: *u8, start: i64, size: i64, prot: i64, sections: i64) {
+fn mach_segment(b: *Buffer, name: *u8, start: i64, bytes: i64, address: i64, memory: i64,
+    prot: i64, sections: i64) {
     mach_command(b, 0x19, 72 + 80 * sections)
     fixed_name(b, name, 16)
-    le(b, if prot == 0 { 0 } else { MACH_BASE + start }, 8)
-    le(b, if prot == 0 { MACH_BASE } else { align_up(size, MACH_PAGE) }, 8)
+    le(b, address, 8)
+    le(b, align_up(memory, MACH_PAGE), 8)
     le(b, start, 8)
-    le(b, size, 8)
+    le(b, bytes, 8)
     le(b, prot, 4)
     le(b, prot, 4)
     le(b, sections, 4)
@@ -28,7 +32,7 @@ fn mach_section(b: *Buffer, name: *u8, segment: *u8, start: i64, size: i64, alig
     fixed_name(b, segment, 16)
     le(b, MACH_BASE + start, 8)
     le(b, size, 8)
-    le(b, start, 4)
+    le(b, if flags == 1 { 0 } else { start }, 4) // S_ZEROFILL has no file offset
     le(b, alignment, 4)
     le(b, 0, 8)
     le(b, flags, 4)
@@ -74,7 +78,7 @@ fn mach_linkedit(out: *NativeImage, file: *NativeObject, link: *MachLink) {
         if out.rebases[i / 8] != 0 {
             if b.len == link.start { push(b, 0x11) } // REBASE_TYPE_POINTER
             push(b, 0x22) // segment 2 (__DATA)
-            uleb(b, i)
+            uleb(b, out.data - link.got + i)
             push(b, 0x51) // rebase one pointer
         }
         i += 8
@@ -84,7 +88,7 @@ fn mach_linkedit(out: *NativeImage, file: *NativeObject, link: *MachLink) {
     push(b, 0x11) // dylib ordinal 1 (libSystem)
     push(b, 0x51) // BIND_TYPE_POINTER
     push(b, 0x72) // segment 2 (__DATA)
-    uleb(b, link.got - out.data)
+    uleb(b, 0) // __got starts the writable segment
     var s = file.symbols
     while s != null {
         if imported_function(s) {
@@ -147,16 +151,20 @@ fn macho_image(c: *Compiler, code: *Buffer) -> *Buffer {
     let b = buffer(c.mem)
     out.bytes = b
     out.base = MACH_BASE
-    // AArch64 function address patches use 4 KiB ADRP boundaries.
-    out.text = 4096
+    out.text = MACH_TEXT
     pad_to(b, out.text)
     append(b, code.data, code.len)
     out.literals = b.len
     append(b, c.object.rodata.data, c.object.rodata.len)
     pad_to(b, align_up(b.len, MACH_PAGE))
-    place_data(c, &out)
+    // Keep the import slots file-backed, followed by the initialized
+    // globals. Only the last, zero-filled portion can have no file pages.
     mach_got(&out, c.object, &link)
+    align_buffer(b, 16)
+    place_data(c, &out)
     relocate_image(c, &out)
+    let mapped_end = align_up(b.len, MACH_PAGE)
+    b.len = out.data + static_file_size(b.data + out.data, out.data_size, 0)
     mach_linkedit(&out, c.object, &link)
 
     let signature = signature_size(link.signature)
@@ -169,14 +177,19 @@ fn macho_image(c: *Compiler, code: *Buffer) -> *Buffer {
     le(b, 0, 4) // size of load commands, filled below
     le(b, 0x200085, 4) // MH_PIE, MH_TWOLEVEL, MH_DYLDLINK, MH_NOUNDEFS
     le(b, 0, 4)
-    mach_segment(b, "__PAGEZERO", 0, 0, 0, 0)
-    mach_segment(b, "__TEXT", 0, out.data, 5, 2)
+    mach_segment(b, "__PAGEZERO", 0, 0, 0, MACH_BASE, 0, 0)
+    mach_segment(b, "__TEXT", 0, link.got, MACH_BASE, link.got, 5, 2)
     mach_section(b, "__text", "__TEXT", out.text, code.len, 2, 0x80000400)
     mach_section(b, "__const", "__TEXT", out.literals, c.object.rodata.len, 0, 0)
-    mach_segment(b, "__DATA", out.data, link.start - out.data, 3, 2)
-    mach_section(b, "__data", "__DATA", out.data, out.data_size, 4, 0)
+    let fill = mapped_end > link.start
+    mach_segment(b, "__DATA", link.got, link.start - link.got, MACH_BASE + link.got,
+        mapped_end - link.got, 3, if fill { 3 } else { 2 })
     mach_section(b, "__got", "__DATA", link.got, link.imports * 8, 3, 6)
-    mach_segment(b, "__LINKEDIT", link.start, link.signature + signature - link.start, 1, 0)
+    let initialized = if fill { link.start - out.data } else { out.data_size }
+    mach_section(b, "__data", "__DATA", out.data, initialized, 4, 0)
+    if fill { mach_section(b, "__bss", "__DATA", link.start, out.data_size - initialized, 4, 1) }
+    let bytes = link.signature + signature - link.start
+    mach_segment(b, "__LINKEDIT", link.start, bytes, MACH_BASE + mapped_end, bytes, 1, 0)
     mach_tables(b, &link)
     mach_command(b, 14, 32) // LC_LOAD_DYLINKER
     le(b, 12, 4)
@@ -210,6 +223,6 @@ fn macho_image(c: *Compiler, code: *Buffer) -> *Buffer {
     copy_bytes(b.data + uuid, &hash[0], 16)
     b.data[uuid + 6] = ((hash[6] as i64 & 15) | 0x50) as u8
     b.data[uuid + 8] = ((hash[8] as i64 & 63) | 0x80) as u8
-    sign_macho(b, out.data)
+    sign_macho(b, link.got)
     b
 }
