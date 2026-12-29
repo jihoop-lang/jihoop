@@ -1,5 +1,46 @@
 # Release notes
 
+## 0.24.0
+
+### Check a callback and reuse the proof
+
+You can now prove that `xs |> count(fn x => x > limit)` returns a
+number between zero and the length of the slice. The compiler checks
+the selected loop and predicate for every value of the captured limit.
+Run `out/jihoop check --explain examples/verified_count.jhp` in the
+source tree to see the inferred bounds.
+
+On sorted input, the [walkthrough](verified-workflows.md) replaces
+that scan with binary search. It proves that both implementations
+give the same count, then uses the equality to keep a caller's
+`Fin` index and its bounds proof.
+
+### Write and verify higher-order functions
+
+- [Runtime closures](language.md#return-a-closure) can copy captures
+  with `fn[N]` or borrow local values for a call with `fn[&N]`.
+  Use `pure` or `readonly` to restrict the effects of a function or
+  a compile-time callback. The compiler checks the bound through calls.
+- [Generic contracts](symbolic.md) are checked per specialization.
+  Use signed predicates and compile-time callbacks in contracts and
+  loop invariants. The [kernel](kernel.md) also supports finite records,
+  `Option` and `Result` in proofs.
+- Use `std.verified.functional` for `map`, `filter`, `find`, `count`
+  and left folds over `i64` slices. A traversal certificate records
+  the result at each prefix. See how [count and filter](../examples/count_filter.jhp)
+  agree on unsorted inputs with repeated values.
+- [Dependent pattern matching and induction](families.md) can
+  generalize a changing accumulator. [Functor laws](functors.md)
+  let you reuse proofs of identity and composition for nested data.
+
+### Check the result independently
+
+Use `jproof` to check a traversal against its Core and a cubical proof
+against its expected goals. For supported integer and bit-vector
+programs, [compare the original and optimized Core](optimization.md)
+before relying on a rewrite. This comparison stops at Core and does
+not verify the generated machine code.
+
 ## 0.23.0
 
 ### Check projects and generated code faster
