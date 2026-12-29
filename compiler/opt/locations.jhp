@@ -1,4 +1,4 @@
-// ARM64 uses X13..X16 between calls and X19..X28 across calls.
+// ARM64 uses X0..X7 and X13..X16 between calls and X19..X28 across calls.
 // Wasm has two pointer parameters and a frame base, followed by i64
 // locals. Keep their indices small enough for one-byte LEB128 operands.
 struct Locations {
@@ -24,9 +24,64 @@ fn slot_literal(p: *Locations, n: i64) -> bool {
     return p.slots != null && known(p.slots + n)
 }
 
+// At a read position, remember the last instruction that could have
+// clobbered an argument register, and the instruction reading it now.
+struct ArmClobber { call: i64, assembly: i64, read: *Ins }
+
+fn arm_argument_register(i: *Ins, n: i64) -> i64 {
+    let arg = n - i.x
+    if arg < 0 || arg >= i.y { return -1 }
+    let reg = if i.kind == OP_ASM { i.assembly.inputs[arg] } else { arg }
+    if reg < 8 { return reg }
+    -1
+}
+
+// Leave X0..X7 in place at both ends of a call. At entry, a parameter
+// can use only its own incoming register. At a call or asm, an argument
+// can use only its destination register. Conflicting requirements fall
+// back to registers outside the argument bank, avoiding parallel moves.
+fn arm_argument(ends: []i64, s: *Slot, n: i64, inputs: i64, clobbers: []ArmClobber) -> i64 {
+    let input = n < inputs && n < 8
+    let last = clobbers[s[n].end].read
+    if last != null && (last.kind == OP_CALL || last.kind == OP_ASM) {
+        let reg = arm_argument_register(last, n)
+        if input && reg != n { return -1 }
+        return reg
+    }
+    if input { return n }
+    // A call often receives a contiguous range of snapshots. A value
+    // used for the last time by its snapshot can already be in place.
+    if last != null && last.kind == OP_COPY {
+        let next = clobbers[s[last.dst].end].read
+        if next != null && (next.kind == OP_CALL || next.kind == OP_ASM) {
+            let reg = arm_argument_register(next, last.dst)
+            if reg >= 0 && ends[reg] < s[n].begin { return reg }
+        }
+    }
+    // Reuse a call result, a return register, or the source of a copy
+    // when its lifetime ends at this definition.
+    let d = s[n].definition
+    if last != null && last.kind == OP_RETURN { return 0 }
+    if d != null && d.kind == OP_CALL { return 0 }
+    if d != null && d.kind == OP_COPY && s[d.x].reg != 0 && s[d.x].reg <= 8 {
+        return s[d.x].reg - 1
+    }
+    // Allocate short-lived values from the high end first, leaving the
+    // first few registers free for the next call.
+    var r = 7
+    while r >= 0 && ends[r] >= s[n].begin { r -= 1 }
+    r
+}
+
 // Scan by first use. Under pressure, keep the interval that ends sooner.
 // A displaced value goes to the frame for its entire lifetime.
-fn place_slot(ends: [var]i64, owners: [var]*Slot, slot: *Slot, wasm: bool, across: bool) {
+fn place_slot(ends: [var]i64, owners: [var]*Slot, slot: *Slot, wasm: bool, across: bool, arg: i64) {
+    // Keep zero as the stack sentinel even when assigning X0.
+    if arg >= 0 && ends[arg] < slot.begin {
+        slot.reg = arg + 1
+        ends[arg] = slot.end
+        return
+    }
     var reg = 13
     var limit = 28
     if wasm {
@@ -49,7 +104,7 @@ fn place_slot(ends: [var]i64, owners: [var]*Slot, slot: *Slot, wasm: bool, acros
     }
     if best != 0 {
         if ends[best] >= slot.begin { owners[best].reg = 0 }
-        slot.reg = best
+        slot.reg = if wasm { best } else { best + 1 }
         owners[best] = slot
         ends[best] = slot.end
     }
@@ -65,7 +120,7 @@ fn locations(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Locations {
     let s = analyze_layout(a, body, wasm)
     p.slots = s
     let positions = body.last.position + 2
-    var calls = zeroed([var]i64)
+    var clobbers = zeroed([var]ArmClobber)
     let starts = alloc_slice(i64, a, positions)
     let next_slot = alloc_slice(i64, a, body.slots)
     let ends = alloc_slice(i64, a, 128)
@@ -82,24 +137,28 @@ fn locations(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Locations {
         }
     }
     if !wasm {
-        calls = alloc_slice(i64, a, positions)
+        clobbers = alloc_slice(ArmClobber, a, positions)
+        var last = zeroed(ArmClobber)
         // Bound the emitted ARM instruction count, allowing for spills,
         // copies, the prologue and the maximum number of saved registers.
         var bound = 64 + body.inputs * 8
         var i = body.first
         while i != null {
-            calls[i.position] = p.calls
+            clobbers[i.position] = last
+            clobbers[i.position].read = i
             bound += 64
             if i.kind == OP_CALL || i.kind == OP_INVOKE {
                 p.calls += 1
+                last.call = i.position
                 bound += i.y * 8
             } else if i.kind == OP_ASM {
-                // Inline operands use X0..X12, disjoint from allocated
-                // registers. Only the child path of clone links a call.
+                // X13..X16 survive inline assembly. Only the child path
+                // of clone links a call, without returning to this frame.
+                last.assembly = i.position
                 bound += i.y * 8 + i.assembly.code.len / 4
                 if i.assembly.child != null { bound += 7 }
             }
-            calls[i.position + 1] = p.calls
+            clobbers[i.position + 1] = last
             i = i.next
         }
         p.near = bound < 262144
@@ -118,7 +177,16 @@ fn locations(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Locations {
         var node = starts[pos]
         while node != 0 {
             let slot = s + node - 1
-            place_slot(ends, owners, slot, wasm, !wasm && calls[slot.end] != calls[pos])
+            var across = false
+            var arg = -1
+            if !wasm {
+                let last = clobbers[slot.end]
+                across = last.call >= pos
+                if !across && last.assembly < pos {
+                    arg = arm_argument(ends, s, node - 1, body.inputs, clobbers)
+                }
+            }
+            place_slot(ends, owners, slot, wasm, across, arg)
             node = next_slot[node - 1]
         }
         pos += 1
@@ -135,8 +203,8 @@ fn locations(a: *Arena, body: *Body, optimize: bool, wasm: bool) -> *Locations {
                 }
             } else if wasm {
                 if r - 2 > p.locals { p.locals = r - 2 }
-            } else if r >= 19 {
-                p.saved = p.saved | (1 << r)
+            } else if r - 1 >= 19 {
+                p.saved = p.saved | (1 << (r - 1))
             }
         }
         n += 1
