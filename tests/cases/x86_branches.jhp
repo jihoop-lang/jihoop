@@ -1,0 +1,56 @@
+import "../../testing/fixtures.jhp" *
+import std.text { contains, join, repeat, replace }
+
+fn encoding(ctx: *Context, opt: str, body: str, n: i64, prefix: str, suffix: str) {
+    let instructions = repeat(ctx.mem, "nop;", n)
+    let source = replace(ctx.mem, body, "PADDING", instructions)
+    let bytes = repeat(ctx.mem, "\x90", n)
+    let pattern = join(ctx.mem, [prefix, bytes, suffix], "")
+    let path = format(ctx.mem, f"{ctx.tmp}/program")
+    for target in ["x86_64", "windows"] {
+        jihoop(ctx, ["build", "--target", str(target), opt, "-e", source, "-o", path])
+        expect(contains(read(ctx, path), pattern))
+    }
+}
+
+// Shortening the jump over PAUSE brings a forward JE from +130 to +127.
+// One extra NOP must keep the four-byte displacement.
+pub fn test_forward(ctx: *Context) {
+    let body: str = `fn main(argc: i64) -> i64 {
+    if argc != 1 { asm { PADDING } } else { asm { pause } }
+    42
+}`
+    encoding(ctx, ctx.opt, body, 125, "\x74\x7f", "\xeb\x02\xf3\x90")
+    encoding(ctx, ctx.opt, body, 126, "\x0f\x84\x80\0\0\0", "\xeb\x02\xf3\x90")
+}
+
+// Measure the -128 limit from the end of the two-byte JMP itself.
+// A 127-byte loop body needs a five-byte JMP with displacement -132.
+pub fn test_backward(ctx: *Context) {
+    let body: str = `fn main() { while true { asm { PADDING } } }`
+    encoding(ctx, "-O3", body, 126, "", "\xeb\x80")
+    encoding(ctx, "-O3", body, 127, "", "\xe9\x7c\xff\xff\xff")
+}
+
+// Resolve calls and C callback addresses on both sides of a compacted loop.
+pub fn test_references(ctx: *Context) {
+    let src = format(ctx.mem, f"{ctx.tmp}/calls.jhp")
+    let exe = format(ctx.mem, f"{ctx.tmp}/calls")
+    write(ctx, src, `fn first(n: i64) -> i64 = n + 1
+fn main(argc: i64) -> i64 {
+    var total = 0
+    var i = argc + 1
+    while i > 0 {
+        if i == 1 { total += 20 }
+        let f: cfn(i64) -> i64 = if i == 2 { c_callback(first) } else { c_callback(last) }
+        total += f(i)
+        i -= 1
+    }
+    if argc == 1 { return total + last(8) }
+    total + first(4)
+}
+fn last(n: i64) -> i64 = n * 2`)
+    jihoop(ctx, ["build", "-g", ctx.opt, src, "-o", exe])
+    expect_command(ctx, [exe], 41, exact(""), exact(""))
+    expect_command(ctx, [exe, "extra"], 36, exact(""), exact(""))
+}

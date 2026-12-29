@@ -1,3 +1,5 @@
+import "../../lib/std/vec.jhp" as x_vec
+
 // Resolve rel32 displacements from the end of each branch instruction.
 // Labels here are objects, so distinct functions cannot collide by name.
 fn patch(b: *Buffer, offset: i64, target: i64) {
@@ -22,8 +24,9 @@ fn bind(b: *Buffer, l: *Label) {
     l.uses = null
 }
 
+// Function entries may still be forward references after the caller's
+// local branches have been resolved. Store fixups at their final offsets.
 fn rel32(b: *Buffer, opcode_byte: i64, l: *Label) {
-    if opcode_byte > 255 { push(b, opcode_byte >> 8) }
     push(b, opcode_byte)
     var offset = b.len
     le(b, 0, 4)
@@ -34,5 +37,152 @@ fn rel32(b: *Buffer, opcode_byte: i64, l: *Label) {
         f.offset = offset
         f.next = l.uses
         l.uses = f
+    }
+}
+
+// Local jumps are emitted into the same buffer as the surrounding code.
+// Reserve the near form first, so compaction only ever moves bytes down.
+// Record calls and RIP-relative function addresses too: their widths stay
+// fixed but the end of the instruction can move. No machine code is parsed.
+struct XReference {
+    end: i64
+    opcode: i64
+    target: *Label
+    short: bool
+    saved: i64 // cumulative reduction through this instruction
+}
+
+// CALL and the ModRM byte of a RIP-relative LEA use a fixed disp32.
+fn x_fixed(opcode: i64) -> bool { opcode == 0xe8 || opcode == 0x05 }
+fn x_near_size(opcode: i64) -> i64 { if opcode > 255 { 6 } else { 5 } }
+
+fn x_relative(x: *XCode, opcode: i64, target: *Label) {
+    let b = x.b
+    if x.refs.len == 0 && x_fixed(opcode) {
+        rel32(b, opcode, target)
+        return
+    }
+    let width = x_near_size(opcode)
+    reserve(b, width)
+    b.len += width
+    x_vec.push(x.refs, XReference { end: b.len, opcode, target, short: false, saved: 0 })
+}
+
+// Translate an original instruction boundary through the sorted end offsets.
+// The PC right after a shortened branch includes that branch's savings.
+fn x_pc(refs: []XReference, pc: i64) -> i64 {
+    var lo = 0
+    var hi = refs.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if refs[mid].end <= pc { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return pc }
+    pc - refs[lo - 1].saved
+}
+
+fn x_distance(refs: []XReference, i: i64) -> i64 {
+    let target = refs[i].target.offset
+    let end = refs[i].end
+    // A forward jump across straight-line code always keeps its distance.
+    if target >= end && (i + 1 == refs.len || refs[i + 1].end > target) { return target - end }
+    x_pc(refs, target) - (end - refs[i].saved)
+}
+
+// A shorter jump can only bring other targets closer. Use a complete
+// layout per round and bound the work on long chains of overlapping jumps.
+// A jump left in the near form after the last round is always valid.
+fn x_relax(refs: [var]XReference) {
+    for round in 0..4 {
+        var changed = false
+        for i in 0..refs.len {
+            let r = &refs[i]
+            if r.short || x_fixed(r.opcode) { continue }
+            if !r.target.bound { fatal("unbound local x86 label") }
+            var distance = if round == 0 { r.target.offset - r.end } else { x_distance(refs, i) }
+            // A forward target moves with the end of this instruction.
+            // A backward target stays put while the end moves toward it.
+            if r.target.offset < r.end { distance += x_near_size(r.opcode) - 2 }
+            if fits_i8(distance) {
+                r.short = true
+                changed = true
+            }
+        }
+        if !changed { return }
+        var saved = 0
+        for i in 0..refs.len {
+            if refs[i].short { saved += x_near_size(refs[i].opcode) - 2 }
+            refs[i].saved = saved
+        }
+    }
+}
+
+fn x_resolve(b: *Buffer, refs: [var]XReference, i: i64) {
+    let r = &refs[i]
+    if x_fixed(r.opcode) {
+        rel32(b, r.opcode, r.target)
+        return
+    }
+    let distance = x_distance(refs, i)
+    if r.short {
+        if !fits_i8(distance) { fatal("short x86 branch out of range") }
+        push(b, if r.opcode == 0xe9 { 0xeb } else { 0x70 + (r.opcode & 15) })
+        push(b, distance)
+    } else {
+        if !fits_i32(distance) { fatal("branch out of range") }
+        if r.opcode > 255 { push(b, 0x0f) }
+        push(b, r.opcode)
+        le(b, distance, 4)
+    }
+}
+
+fn x_debug_offsets(d: *DebugInfo, refs: []XReference, body: *Body) {
+    // The prologue precedes all jumps. Callback and end offsets are
+    // recorded after compaction, when the next function may start.
+    var row = d.last.first
+    while row != null {
+        row.pc = x_pc(refs, row.pc)
+        row = row.next
+    }
+    var restore = d.last.unwind.first
+    while restore != null {
+        restore.offset = x_pc(refs, restore.offset)
+        restore = restore.next
+    }
+    if d.variables {
+        var i = body.first
+        while i != null {
+            i.position = x_pc(refs, i.position)
+            i = i.next
+        }
+    }
+}
+
+fn x_compact(x: *XCode, body: *Body, file: *NativeObject, before: *Relocation) {
+    if x.refs.len == 0 { return }
+    let refs = x_vec.view(x.refs)
+    x_relax(refs)
+    let b = x.b
+    let end = b.len
+    var source = refs[0].end - x_near_size(refs[0].opcode)
+    b.len = source
+    for i in 0..refs.len {
+        let r = &refs[i]
+        let n = r.end - x_near_size(r.opcode) - source
+        if source != b.len { copy_bytes(b.data + b.len, b.data + source, n) }
+        b.len += n
+        x_resolve(b, refs, i)
+        source = r.end
+    }
+    if source == b.len { b.len = end; return }
+    copy_bytes(b.data + b.len, b.data + source, end - source)
+    b.len += end - source
+    if x.debug != null { x_debug_offsets(x.debug, refs, body) }
+    if file != null {
+        var rel = if before == null { file.first } else { before.next }
+        while rel != null {
+            if rel.section == OBJ_TEXT { rel.offset = x_pc(refs, rel.offset) }
+            rel = rel.next
+        }
     }
 }
