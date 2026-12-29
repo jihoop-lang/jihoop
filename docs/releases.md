@@ -26,6 +26,23 @@ test before the load. Compare `out/jihoop emit-core examples/static_bounds.jhp`
 with `out/jihoop emit-core --runtime-checks examples/static_bounds.jhp`.
 The default Core contains no `bounds`, `index` or `endpoint` instructions.
 
+On Linux x86-64, these are the combined counts of those three instructions
+when Jihoop 0.26.0 compiles its own `compiler/main.jhp`. Each instruction
+counts once regardless of how often it executes.
+
+| Core | `--runtime-checks` | Default |
+| --- | ---: | ---: |
+| `-O0` | 1,184 | 0 |
+| `-O3` | 967 | 0 |
+
+To reproduce a count, run the following command with or without
+`--runtime-checks`. Change `-O0` to `-O3` for optimized Core.
+
+```sh
+out/jihoop emit-core --offline -O0 --runtime-checks compiler/main.jhp |
+  awk '/^  (bounds|index|endpoint) %/ { n++ } END { print n + 0 }'
+```
+
 ### Moving an existing project
 
 - Run `jihoop check` first. The [proof rules](safety.md#require-bounds-at-compile-time)

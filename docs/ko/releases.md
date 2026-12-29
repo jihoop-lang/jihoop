@@ -27,6 +27,23 @@ fn main(argc: i64) -> i64 {
 `out/jihoop emit-core --runtime-checks examples/static_bounds.jhp`를
 비교해 보세요. 기본 Core에는 `bounds`, `index`, `endpoint`가 남지 않습니다.
 
+리눅스 x86-64에서 Jihoop 0.26.0이 자체 소스인 `compiler/main.jhp`를
+컴파일할 때 위 세 명령의 개수를 합한 결과입니다. 반복 실행 횟수와 관계없이
+중간 코드에 나타난 명령 하나를 한 번씩 셌습니다.
+
+| Core | `--runtime-checks` | 기본 설정 |
+| --- | ---: | ---: |
+| `-O0` | 1,184 | 0 |
+| `-O3` | 967 | 0 |
+
+아래 명령에서 `--runtime-checks`를 빼면 기본 설정을 확인할 수 있습니다.
+최적화한 Core를 보려면 `-O0`을 `-O3`로 바꾸세요.
+
+```sh
+out/jihoop emit-core --offline -O0 --runtime-checks compiler/main.jhp |
+  awk '/^  (bounds|index|endpoint) %/ { n++ } END { print n + 0 }'
+```
+
 ### 기존 프로젝트 옮기기
 
 - 먼저 `jihoop check`를 실행하세요. [범위 증명](safety.md#컴파일할-때-범위-증명하기)은
