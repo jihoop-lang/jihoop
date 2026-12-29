@@ -21,13 +21,30 @@ fn condition_code(k: i64) -> i64 {
     return 13
 }
 
+fn x_in_frame(slot: *Slot) -> bool {
+    return slot.reg == 0 && slot.frame != X_ACCUMULATOR && !known(slot)
+}
+
 fn x_compare(x: *XCode, i: *Ins) {
-    let left = x_input(x, i.x, RAX)
+    let lhs = x.s + i.x
     let right = x.s + i.y
     if known(right) && fits_i32(right.definition.x) {
-        if right.definition.x == 0 { reg_op(x.b, 0x85, left, left) }
-        else { immediate_op(x.b, 7, left, right.definition.x) }
+        let n = right.definition.x
+        if x_in_frame(lhs) {
+            let small = fits_i8(n)
+            mem_op(x.b, if small { 0x83 } else { 0x81 }, 7, RBP, x.base + lhs.frame * 8)
+            le(x.b, n, if small { 1 } else { 4 })
+            return
+        }
+        let left = x_input(x, i.x, RAX)
+        if n == 0 { reg_op(x.b, 0x85, left, left) }
+        else { immediate_op(x.b, 7, left, n) }
+    } else if x_in_frame(right) {
+        mem_op(x.b, 0x3b, x_input(x, i.x, RAX), RBP, x.base + right.frame * 8)
+    } else if x_in_frame(lhs) {
+        mem_op(x.b, 0x39, x_input(x, i.y, RCX), RBP, x.base + lhs.frame * 8)
     } else {
+        let left = x_input(x, i.x, RAX)
         reg_op(x.b, 0x39, x_input(x, i.y, RCX), left)
     }
 }
@@ -136,6 +153,11 @@ fn x_address(x: *XCode, i: *Ins) -> *Ins {
         index = i.x
     } else if i.kind != OP_ADD { return null }
 
+    // A scaled constant index is already a displacement, including
+    // wrapping multiplication and negative offsets from a pointer.
+    var disp = 0
+    let fixed = known(s + index)
+    if fixed { disp = s[index].definition.x << scale }
     let access = add.next
     if access != null && (access.kind == OP_LOAD || access.kind == OP_STORE) &&
         scalar_width(access.y) && access.x == add.dst && transient(s, add) {
@@ -146,8 +168,8 @@ fn x_address(x: *XCode, i: *Ins) -> *Ins {
             reg = x_input(x, access.dst, RAX)
             op = 0x89
         }
-        if scale == 0 && known(s + index) && fits_i32(s[index].definition.x) {
-            mem_width(x.b, op, access.y, reg, base, s[index].definition.x)
+        if fixed && fits_i32(disp) {
+            mem_width(x.b, op, access.y, reg, base, disp)
         } else {
             indexed_width(x.b, op, access.y, reg, base, x_input(x, index, RDX), scale)
         }
@@ -156,7 +178,9 @@ fn x_address(x: *XCode, i: *Ins) -> *Ins {
     }
     if scale == 0 { return null }
     let dst = s[add.dst].reg
-    indexed_mem(x.b, 0x8d, dst, x_input(x, add.x, RCX), x_input(x, index, RDX), scale)
+    if fixed && disp == 0 { x_read(x, dst, add.x) }
+    else if fixed && fits_i32(disp) { mem_op(x.b, 0x8d, dst, x_input(x, add.x, RCX), disp) }
+    else { indexed_mem(x.b, 0x8d, dst, x_input(x, add.x, RCX), x_input(x, index, RDX), scale) }
     x_write(x, add.dst, dst)
     return add
 }
@@ -204,7 +228,11 @@ fn x_binary(x: *XCode, i: *Ins) {
     }
     let b = x.b
     let slot = x.s + right
-    if known(slot) && fits_i32(slot.definition.x) {
+    if i.kind == OP_AND && fixed_value(x.s, right, 0xffffffff) {
+        let lhs = x.s + left
+        if x_in_frame(lhs) { mem_width(b, 0x8b, 4, dst, RBP, x.base + lhs.frame * 8) }
+        else { x_low_word(b, dst, x_input(x, left, RAX)) }
+    } else if known(slot) && fits_i32(slot.definition.x) {
         let n = slot.definition.x
         if (i.kind == OP_ADD || (i.kind == OP_SUB && fits_i32(-n))) &&
             x.s[left].reg != 0 && x.s[left].reg != dst {
@@ -214,15 +242,27 @@ fn x_binary(x: *XCode, i: *Ins) {
         } else if i.kind == OP_MUL {
             scale_word(b, dst, x_input(x, left, RAX), n, RCX)
         } else if i.kind == OP_AND && (n == 255 || n == 65535) {
-            var op = 0x0fb6
-            if n == 65535 { op = 0x0fb7 }
-            reg_op(b, op, dst, x_input(x, left, RAX))
+            let lhs = x.s + left
+            if x_in_frame(lhs) {
+                mem_width(b, 0x8b, if n == 255 { 1 } else { 2 }, dst, RBP, x.base + lhs.frame * 8)
+            } else {
+                reg_op(b, if n == 255 { 0x0fb6 } else { 0x0fb7 }, dst, x_input(x, left, RAX))
+            }
+        } else if (i.kind == OP_ADD || i.kind == OP_SUB) && (n == 1 || n == -1) {
+            // No subsequent Core operation consumes the carry flag.
+            x_read(x, dst, left)
+            let decrement = (i.kind == OP_SUB) != (n < 0)
+            reg_op(b, 0xff, decrement as i64, dst)
         } else {
             x_read(x, dst, left)
             immediate_op(b, x_math_code(i.kind), dst, n)
         }
     } else if i.kind == OP_ADD && dst != x.s[left].reg && x.s[left].reg != 0 && slot.reg != 0 {
         indexed_mem(b, 0x8d, dst, x.s[left].reg, slot.reg, 0)
+    } else if x_in_frame(slot) {
+        x_read(x, dst, left)
+        let op = if i.kind == OP_MUL { 0x0faf } else { 3 + 8 * x_math_code(i.kind) }
+        mem_op(b, op, dst, RBP, x.base + slot.frame * 8)
     } else {
         x_read(x, dst, left)
         let src = x_input(x, right, RCX)
