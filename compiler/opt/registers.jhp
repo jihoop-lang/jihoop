@@ -27,6 +27,8 @@ struct XCode {
     windows: bool
     base: i64
     saved: i64
+    saved_base: i64
+    pad_saves: bool
     frameless: bool
     startup: bool
 }
@@ -204,8 +206,8 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     x.startup = body.func.startup
     if x.startup { saved = 0; x.saved = 0 }
     x.frameless = memory == 0 && (!calls_function || x.startup) && body.inputs <= 6 && saved == 0 && words(body.func.result) <= 1
-    // Callee-saved registers start at -16, below the hidden result word.
-    if saved != 0 || words(body.func.result) > 2 { saved += 1 }
+    if words(body.func.result) > 2 { saved += 1 }
+    x.pad_saves = memory == 0 && (saved & 1) != 0
     x.base = -align_up((memory + saved) * 8, 16)
     var pos = 1
     while pos <= body.last.position + 1 {
@@ -214,25 +216,43 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     }
 }
 
-fn saved_registers(x: *XCode, restore: bool) {
-    var offset = -16
+fn x_save_registers(x: *XCode, top: i64) -> i64 {
+    // Put an otherwise empty frame's alignment word above the saves.
+    // Then POP can read the first register directly and LEAVE drops the pad.
+    var offset = top
+    if x.pad_saves { push(x.b, 0x50); offset -= 8 } // push rax
+    let first = offset - 8
     var r = RBX
     while r <= R15 {
         if (x.saved & (1 << r)) != 0 {
-            if restore { mem_op(x.b, 0x8b, r, RBP, offset) }
-            else { mem_op(x.b, 0x89, r, RBP, offset) }
-            offset = offset - 8
+            if r >= 8 { push(x.b, 0x41) }
+            push(x.b, 0x50 + (r & 7))
+            offset -= 8
         }
-        r = r + 1
+        r += 1
+    }
+    x.saved_base = offset
+    if x.debug != null { debug_preserved(x.debug, x.b.len, x.saved, first) }
+    offset
+}
+
+fn x_restore_registers(x: *XCode) {
+    // With locals and only one save, a single load beats LEA followed by POP.
+    let direct = x.base != x.saved_base && (x.saved & (x.saved - 1)) == 0
+    if x.base != x.saved_base && !direct { mem_op(x.b, 0x8d, RSP, RBP, x.saved_base) }
+    var r = R15
+    while r >= RBX {
+        if (x.saved & (1 << r)) != 0 {
+            if direct { mem_op(x.b, 0x8b, r, RBP, x.saved_base); return }
+            if r >= 8 { push(x.b, 0x41) }
+            push(x.b, 0x58 + (r & 7))
+        }
+        r -= 1
     }
 }
 
 fn x_prologue(x: *XCode, f: *Function) {
-    x_frame_start(x.b, f, x.base, x.frameless, x.windows, x.debug)
-    if x.saved != 0 {
-        saved_registers(x, false)
-        if x.debug != null { debug_preserved(x.debug, x.b.len, x.saved, -16) }
-    }
+    x_frame_start(x, f)
     x_arguments(x, f.code.inputs)
 }
 
@@ -263,11 +283,11 @@ fn x_write(x: *XCode, pos: i64, reg: i64) {
 fn x_return(x: *XCode, i: *Ins) {
     if x.startup { le(x.b, 0x0b0f, 2); return } // ud2
     if i.y == 1 { x_read(x, RAX, i.x) }
-    if !x.frameless { saved_registers(x, true) }
-    if i.y > 1 {
-        emit_return(x.b, x.base, x.s[i.x].frame, i.y, x.debug)
-    } else if x.frameless { push(x.b, 0xc3) }
-    else { x_leave(x.b, x.debug) }
+    // Finish reading the result while its source is still above RSP.
+    if i.y > 1 { x_result(x.b, x.base, x.s[i.x].frame, i.y) }
+    if x.frameless { push(x.b, 0xc3); return }
+    if x.saved != 0 { x_restore_registers(x) }
+    x_leave(x.b, x.debug)
 }
 
 fn save_live(x: *XCode, i: *Ins, restore: bool) {
