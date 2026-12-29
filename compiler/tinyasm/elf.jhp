@@ -52,9 +52,9 @@ fn elf_page(target: i64) -> i64 {
 
 // Pack segments in the file, but give each mapping its own virtual pages.
 // PT_LOAD requires matching offsets within a page in the file and memory.
-fn elf_next(prev: ElfPosition, size: i64, alignment: i64, page: i64) -> ElfPosition {
-    let offset = align_up(prev.offset + size, alignment)
-    ElfPosition { offset, address: align_up(prev.address + size, page) + offset % page }
+fn elf_next(prev: ElfPosition, file: i64, memory: i64, alignment: i64, page: i64) -> ElfPosition {
+    let offset = align_up(prev.offset + file, alignment)
+    ElfPosition { offset, address: align_up(prev.address + memory, page) + offset % page }
 }
 
 struct ElfAlignment { data: i64, literals: i64, text: i64 }
@@ -63,6 +63,7 @@ struct ElfLayout {
     headers: i64
     loader_size: i64
     data: ElfPosition
+    data_bytes: i64
     literals: ElfPosition
     text_alignment: i64
 }
@@ -74,10 +75,10 @@ fn elf_alignment() -> ElfAlignment {
 // Direct static addresses are already constants before we know whether
 // any loader calls survive. Leave room for the loader tables in either case.
 fn elf_data(target: i64) -> ElfPosition {
-    elf_next(elf_position(0), LOADER_SIZE, 16, elf_page(target))
+    elf_next(elf_position(0), LOADER_SIZE, LOADER_SIZE, 16, elf_page(target))
 }
 
-fn elf_layout(c: *Compiler, align: ElfAlignment) -> ElfLayout {
+fn elf_layout(c: *Compiler, align: ElfAlignment, keep: i64) -> ElfLayout {
     let page = elf_page(c.target)
     var layout = zeroed(ElfLayout)
     layout.page = page
@@ -94,9 +95,11 @@ fn elf_layout(c: *Compiler, align: ElfAlignment) -> ElfLayout {
         // that are actually present and honor each input's alignment.
         if c.object != null {
             let start = if layout.loader_size != 0 { layout.loader_size } else { 64 + layout.headers * 56 }
-            layout.data = elf_next(elf_position(0), start, align.data, page)
+            layout.data = elf_next(elf_position(0), start, start, align.data, page)
         }
-        layout.literals = elf_next(layout.data, c.static_data.len, align.literals, page)
+        let size = c.static_data.len
+        layout.data_bytes = static_file_size(c.static_data.data, size, keep)
+        layout.literals = elf_next(layout.data, layout.data_bytes, size, align.literals, page)
     } else if layout.loader_size != 0 { layout.literals = layout.data }
     else { layout.literals = elf_position(HEADER_SIZE) }
     layout
@@ -104,7 +107,8 @@ fn elf_layout(c: *Compiler, align: ElfAlignment) -> ElfLayout {
 
 fn elf_text(layout: *ElfLayout, end: i64) -> ElfPosition {
     let ro = layout.literals
-    elf_next(ro, end - ro.offset, layout.text_alignment, layout.page)
+    let size = end - ro.offset
+    elf_next(ro, size, size, layout.text_alignment, layout.page)
 }
 
 fn new_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
@@ -114,14 +118,20 @@ fn new_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
     reserve(image, start)
     image.len = start
     if c.static_data != null {
-        copy_bytes(image.data + layout.data.offset, c.static_data.data, c.static_data.len)
+        copy_bytes(image.data + layout.data.offset, c.static_data.data, layout.data_bytes)
     }
     return image
 }
 
 fn direct_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
     if c.object != null { return buffer(c.mem) }
-    *layout = elf_layout(c, elf_alignment())
+    var keep = 0
+    var ref = c.static_functions
+    while ref != null {
+        if ref.offset + c.pointer_bytes > keep { keep = ref.offset + c.pointer_bytes }
+        ref = ref.next
+    }
+    *layout = elf_layout(c, elf_alignment(), keep)
     new_image(c, layout)
 }
 
@@ -139,14 +149,19 @@ fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, layou
         loaded_section(sections, ".text", 1, 6, text, code.len, 16, 0, 0, 0)
         if size > 0 { loaded_section(sections, ".rodata", 1, 2, ro, size, 1, 0, 0, 0) }
         if c.static_data != null {
-            loaded_section(sections, ".data", 1, 3, layout.data, c.static_data.len, 16, 0, 0, 0)
+            let file = layout.data_bytes
+            loaded_section(sections, ".data", 1, 3, layout.data, file, 16, 0, 0, 0)
+            if file < c.static_data.len {
+                let bss = ElfPosition { offset: layout.data.offset + file, address: layout.data.address + file }
+                loaded_section(sections, ".bss", 8, 3, bss, c.static_data.len - file, 16, 0, 0, 0)
+            }
         }
     }
     elf_header(image, machine, text.address, headers, 0, 0, 0)
     if layout.loader_size != 0 { loader_headers(image, machine, layout, c.static_data, size, sections) }
     else if c.static_data != null {
         segment(image, 1, 4, elf_position(0), layout.data.offset, page)
-        segment(image, 1, 6, layout.data, c.static_data.len, page)
+        mapped_segment(image, 1, 6, layout.data, layout.data_bytes, c.static_data.len, page)
         segment(image, 1, 4, ro, size, page)
     } else { segment(image, 1, 4, elf_position(0), end, page) }
     segment(image, 1, 5, text, code.len, page)
@@ -215,7 +230,7 @@ fn loader_headers(b: *Buffer, machine: i64, layout: *ElfLayout, data: *Buffer, l
     // Zero-fill the rest of the loader page in memory. RELRO must
     // cover the whole page even when the file is much smaller.
     mapped_segment(b, 1, 6, elf_position(0), relro, page, page)
-    if data != null { segment(b, 1, 6, layout.data, data.len, page) }
+    if data != null { mapped_segment(b, 1, 6, layout.data, layout.data_bytes, data.len, page) }
     segment(b, 1, 4, layout.literals, literal_size, page)
     segment(b, 2, 6, elf_position(DYNAMIC_OFFSET), DYNAMIC_SIZE, 8)
     mapped_segment(b, 0x6474e552, 4, elf_position(0), relro, page, 1)
