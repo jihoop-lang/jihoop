@@ -1,5 +1,5 @@
-// The internal function ABI takes two i32 pointers, one to argument words
-// and one to the result. Local 2 is the base of this invocation's frame.
+// Memory calls take two i32 pointers. Small direct calls can pass i64
+// words directly. The frame base, if needed, follows the parameters.
 const WASM_DATA: i64 = 4096
 
 struct Wasm {
@@ -13,13 +13,18 @@ struct Wasm {
     top: i64
     loc: *Locations
     zeros: ZeroRun
+    values: bool
+    base: i64
+    scratch: i64
+    locals: [128]i64
+    set_at: i64
     last_set: i64
     last_slot: i64
 }
 
 fn wasm_addr(w: *Wasm, b: *Buffer, slot: i64) {
     let pos = frame_word(w.loc, slot)
-    wasm_index(b, 0x20, 2)
+    wasm_index(b, 0x20, w.base)
     if pos != 0 {
         wasm_i32(b, pos * 8)
         push(b, 0x6a)
@@ -30,15 +35,15 @@ fn wasm_get(w: *Wasm, b: *Buffer, slot: i64) {
     let reg = assigned(w.loc, slot)
     if reg != 0 {
         // local.set r followed immediately by local.get r is local.tee r.
-        // Allocated indices fit one byte. A label or other emitted code
-        // changes b.len and prevents combining across a control boundary.
+        // A label or other emitted code changes b.len and prevents
+        // combining across a control boundary.
         if w.last_set == b.len && w.last_slot == slot {
-            b.data[b.len - 2] = 0x22
+            b.data[w.set_at] = 0x22
             w.last_set = 0
-        } else { wasm_index(b, 0x20, reg) }
+        } else { wasm_index(b, 0x20, w.locals[reg]) }
     } else if slot_literal(w.loc, slot) { wasm_i64(b, w.loc.slots[slot].definition.x) }
     else {
-        wasm_index(b, 0x20, 2)
+        wasm_index(b, 0x20, w.base)
         wasm_mem(b, 0x29, 3, frame_word(w.loc, slot) * 8)
     }
 }
@@ -50,13 +55,14 @@ fn wasm_ptr(w: *Wasm, b: *Buffer, slot: i64) {
 
 // Only a store needs its base address under the result on the stack.
 fn wasm_prepare(w: *Wasm, b: *Buffer, slot: i64) {
-    if assigned(w.loc, slot) == 0 { wasm_index(b, 0x20, 2) }
+    if assigned(w.loc, slot) == 0 { wasm_index(b, 0x20, w.base) }
 }
 
 fn wasm_put(w: *Wasm, b: *Buffer, slot: i64) {
     let reg = assigned(w.loc, slot)
     if reg != 0 {
-        wasm_index(b, 0x21, reg)
+        w.set_at = b.len
+        wasm_index(b, 0x21, w.locals[reg])
         w.last_slot = slot
         w.last_set = b.len
     } else { wasm_mem(b, 0x37, 3, frame_word(w.loc, slot) * 8) }
@@ -181,6 +187,13 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
         if k == OP_BOUNDS { wasm_i64(b, i.y) } else { wasm_get(w, b, i.y) }
         push(b, if k == OP_END { 0x56 } else { 0x5a }) // i64.gt_u or i64.ge_u
         wasm_trap_if(b)
+    } else if k == OP_CALL && i.func.wasm_values {
+        let result = words(i.func.result) != 0
+        if result { wasm_prepare(w, b, i.dst) }
+        var n = 0
+        while n < i.y { wasm_get(w, b, i.x + n); n += 1 }
+        wasm_index(b, 0x10, i.func.label.offset)
+        if result { wasm_put(w, b, i.dst) }
     } else if k == OP_CALL {
         if i.y == 0 { wasm_i32(b, 0) }
         else { wasm_addr(w, b, i.x) }
@@ -188,7 +201,8 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
         else { wasm_addr(w, b, i.dst) }
         wasm_index(b, 0x10, i.func.label.offset)
     } else if k == OP_RETURN {
-        if i.y > 0 {
+        if w.values && i.y == 1 { wasm_get(w, b, i.x) }
+        else if i.y > 0 {
             wasm_index(b, 0x20, 1)
             if i.y == 1 && w.loc.slots != null {
                 wasm_get(w, b, i.x)
@@ -199,7 +213,7 @@ fn wasm_instruction(w: *Wasm, b: *Buffer, frame: i64, depth: i64, i: *Ins) -> *I
             }
         }
         if frame != 0 {
-            wasm_index(b, 0x20, 2)
+            wasm_index(b, 0x20, w.base)
             wasm_i32(b, frame)
             push(b, 0x6a)
             wasm_index(b, 0x24, 0)
@@ -364,6 +378,42 @@ fn wasm_dispatch(w: *Wasm, b: *Buffer, frame: i64, body: *Body) {
     push(b, 0x0b)
 }
 
+// The allocator numbers its reusable locations from 3. Reuse a parameter
+// itself as the local for its interval, even when the same location is
+// used again later. Parameters that escape still get a frame slot.
+fn wasm_locals(w: *Wasm, b: *Buffer, body: *Body) {
+    let p = w.loc
+    w.values = body.func.wasm_values
+    w.base = if w.values { body.inputs } else { 2 }
+    w.scratch = if w.values { body.inputs + 1 } else { 0 }
+    let narrow = if body.unstructured || w.values { 2 } else { 1 }
+    var r = 3
+    while r < p.locals + 3 {
+        w.locals[r] = -1
+        r += 1
+    }
+    if w.values {
+        var n = 0
+        while n < body.inputs {
+            let reg = assigned(p, n)
+            if reg != 0 { w.locals[reg] = n }
+            n += 1
+        }
+    }
+    var wide = 0
+    r = 3
+    while r < p.locals + 3 {
+        if w.locals[r] < 0 {
+            w.locals[r] = w.base + narrow + wide
+            wide += 1
+        }
+        r += 1
+    }
+    push(b, if wide != 0 { 2 } else { 1 })
+    wasm_index(b, narrow, 0x7f)
+    if wide != 0 { wasm_index(b, wide, 0x7e) }
+}
+
 fn wasm_function(w: *Wasm, code: *Buffer, body: *Body) {
     let b = buffer(code.arena)
     if w.debug != null { debug_enter(w.debug, body.func, 0) }
@@ -371,13 +421,8 @@ fn wasm_function(w: *Wasm, code: *Buffer, body: *Body) {
     let p = w.loc
     w.zeros = first_zero_run(body, p.slots)
     let frame = align_up(p.memory * 8, 16)
-    if p.locals != 0 { push(b, 2) }
-    else { push(b, 1) }
-    wasm_index(b, if body.unstructured { 2 } else { 1 }, 0x7f)
-    if p.locals != 0 {
-        uleb(b, p.locals)
-        push(b, 0x7e) // reusable i64 locals
-    }
+    wasm_locals(w, b, body)
+    if w.debug != null { w.debug.last.wasm_base = w.base }
     if frame != 0 {
         wasm_index(b, 0x23, 0)
         wasm_i32(b, w.low + frame)
@@ -386,20 +431,23 @@ fn wasm_function(w: *Wasm, code: *Buffer, body: *Body) {
         wasm_index(b, 0x23, 0)
         wasm_i32(b, frame)
         push(b, 0x6b)
-        wasm_index(b, 0x22, 2)
+        wasm_index(b, 0x22, w.base)
         wasm_index(b, 0x24, 0)
     }
-    if body.inputs > 8 || (body.inputs > 0 && p.slots == null) {
-        wasm_index(b, 0x20, 2)
+    if body.inputs > WASM_VALUE_INPUTS || (body.inputs > 0 && p.slots == null) {
+        wasm_index(b, 0x20, w.base)
         wasm_index(b, 0x20, 0)
         wasm_copy(b, body.inputs * 8)
     } else {
         var n = 0
         while n < body.inputs {
-            if p.slots[n].reads != 0 {
+            if p.slots[n].reads != 0 && (!w.values || assigned(p, n) == 0) {
                 wasm_prepare(w, b, n)
-                wasm_index(b, 0x20, 0)
-                wasm_mem(b, 0x29, 3, n * 8)
+                if w.values { wasm_index(b, 0x20, n) }
+                else {
+                    wasm_index(b, 0x20, 0)
+                    wasm_mem(b, 0x29, 3, n * 8)
+                }
                 wasm_put(w, b, n)
             }
             n += 1

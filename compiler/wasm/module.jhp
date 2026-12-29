@@ -1,3 +1,8 @@
+// Keep the two-pointer signature for the entry point, callbacks and
+// larger calls. A direct call can instead pass up to eight i64 words
+// and return one, without requiring multi-value Wasm or a memory frame.
+const WASM_VALUE_INPUTS = 8
+
 // Direct command modules. The first page contains startup scratch space,
 // the arena free list and the beginning of literal data. The downward stack
 // ends at a page boundary. Arguments and heap storage grow above it.
@@ -9,12 +14,21 @@ fn wasm_plan(c: *Compiler) -> *Wasm {
     if c.static_data != null { append(w.data, c.static_data.data, c.static_data.len) }
     w.imports = alloc_array(i64, c.mem, WASI_LAST + 1)
     if c.entry.result.kind != TY_NEVER { w.imports[WASI_EXIT] = 1 }
-    if c.entry.code.inputs > 0 {
-        w.imports[WASI_SIZES] = 1
-        w.imports[WASI_ARGS] = 1
-    }
+    if c.entry.code.inputs > 0 { w.imports[WASI_SIZES] = 1 }
+    if c.entry.code.inputs > 1 { w.imports[WASI_ARGS] = 1 }
     var end = WASM_DATA + w.data.len
     var f = c.funcs
+    while f != null {
+        f.wasm_values = c.optimize && f.live && f != c.entry && !f.code.unstructured &&
+            f.code.inputs <= WASM_VALUE_INPUTS && words(f.result) <= 1
+        f = f.next
+    }
+    var ref = c.static_functions
+    while ref != null {
+        ref.func.wasm_values = false
+        ref = ref.next
+    }
+    f = c.funcs
     while f != null {
         if f.live {
             var i = f.code.first
@@ -24,6 +38,9 @@ fn wasm_plan(c: *Compiler) -> *Wasm {
                     if i.label != null { place_string(w.data, i) }
                 }
                 if i.kind == OP_FUNCTION || i.kind == OP_INVOKE { w.table = true }
+                if i.kind == OP_FUNCTION || (i.kind == OP_CALL && i.y != i.func.code.inputs) {
+                    i.func.wasm_values = false
+                }
                 if i.kind == OP_HOST {
                     let id = host_builtin(i.token.text)
                     if id <= WASI_LAST { w.imports[id] = 1 }
@@ -58,10 +75,40 @@ fn wasm_plan(c: *Compiler) -> *Wasm {
     return w
 }
 
-fn wasm_signatures(w: *Wasm, image: *Buffer) {
+fn wasm_signatures(w: *Wasm, image: *Buffer, first: *Function) {
+    // Intern the small call signatures in the same order as live functions.
+    let definitions = buffer(image.arena)
+    let functions = buffer(image.arena)
+    uleb(functions, w.functions + 1)
+    let signatures = alloc_slice(i64, image.arena, (WASM_VALUE_INPUTS + 1) * 2)
+    var count = w.count + 2
+    var f = first
+    while f != null {
+        if f.live {
+            var index = w.count
+            if f.wasm_values {
+                let inputs = f.code.inputs
+                let results = words(f.result)
+                let key = inputs * 2 + results
+                if signatures[key] == 0 {
+                    signatures[key] = count
+                    count += 1
+                    wasm_index(definitions, 0x60, inputs)
+                    var n = 0
+                    while n < inputs { push(definitions, 0x7e); n += 1 }
+                    uleb(definitions, results)
+                    if results != 0 { push(definitions, 0x7e) }
+                }
+                index = signatures[key]
+            }
+            uleb(functions, index)
+        }
+        f = f.next
+    }
+    uleb(functions, w.count + 1)
     let types = buffer(image.arena)
     let imports = buffer(image.arena)
-    uleb(types, w.count + 2)
+    uleb(types, count)
     uleb(imports, w.count)
     var id = 1
     while id <= WASI_LAST {
@@ -82,23 +129,16 @@ fn wasm_signatures(w: *Wasm, image: *Buffer) {
         }
         id = id + 1
     }
-    // Internal calls use (i32, i32) -> (), startup uses () -> ().
+    // Memory calls use (i32, i32) -> (), startup uses () -> ().
     wasm_index(types, 0x60, 2)
     push(types, 0x7f)
     push(types, 0x7f)
     push(types, 0)
     wasm_index(types, 0x60, 0)
     push(types, 0)
+    append(types, definitions.data, definitions.len)
     wasm_section(image, 1, types)
     wasm_section(image, 2, imports)
-    let functions = buffer(image.arena)
-    uleb(functions, w.functions + 1)
-    var n = 0
-    while n < w.functions {
-        uleb(functions, w.count)
-        n = n + 1
-    }
-    uleb(functions, w.count + 1)
     wasm_section(image, 3, functions)
     if w.table {
         let table = buffer(image.arena)
@@ -205,7 +245,7 @@ fn wasm_image(c: *Compiler) -> *Buffer {
     let w = wasm_plan(c)
     let image = buffer(c.mem)
     le(image, 0x000000016d736100, 8)
-    wasm_signatures(w, image)
+    wasm_signatures(w, image, c.funcs)
     wasm_memory(w, image)
     let code = buffer(c.mem)
     uleb(code, w.functions + 1)
