@@ -235,6 +235,7 @@ jihoop remove release
 | `jihoop deps --cache` | Compare the Git pins in the lock with cached checkouts, including transitive pins. |
 | `jihoop deps --tree` | Show the dependency tree, including nested paths and pinned Git commits. |
 | `jihoop deps --json` | Print the same graph as a versioned JSON object. |
+| `jihoop path NAME` | Print the local directory for an alias or a path of aliases such as `gui/image`. |
 | `jihoop add NAME` | Expand a [catalog package](tools.md) to its Git URL and `main` branch and lock the commit. |
 | `jihoop add NAME path DIR` | Add a directory of source files. |
 | `jihoop add NAME git URL [tag TAG]` | Add and fetch a Git dependency. The other selectors above work too. |
@@ -245,7 +246,9 @@ jihoop remove release
 | `jihoop remove NAME` | Remove the declaration and its lock entries. Source files and caches remain. |
 
 For example, if you declared `math`, `jihoop path maht` can suggest
-`math`. Jihoop checks only direct aliases and skips ambiguous matches.
+`math`. Jihoop checks aliases declared by the current package and skips
+ambiguous matches. For `jihoop path gui/imgae`, it looks inside `gui`
+and can suggest `gui/image`.
 Even `jihoop remove maht` stops without editing the project. For a catalog
 name, `jihoop add libmtah` suggests the full command `jihoop add libmath`.
 
@@ -369,12 +372,18 @@ same `gui` branch. If `widget/gui` has no pin yet, `jihoop update gui --local ..
 can use the new commit for both paths, even when `widget` is listed first.
 The next named update leaves the existing `widget/gui` pin in place.
 
-Use `jihoop path NAME` to print the directory of a direct dependency. For
-example, `math=$(jihoop path math)` gets its path without parsing a lock file.
-The command reads only the requested dependency, never downloads anything
-and leaves the manifest and lock untouched. A Git dependency needs a cached
-checkout matching the lock or a fixed `rev`. A native host normally prints an absolute
-path. WASI prints a path relative to the preopened directory.
+Use `jihoop path NAME` to get a directory in a script. For example,
+`math=$(jihoop path math)` gets a direct dependency. To follow a transitive
+dependency, copy its key from `jihoop deps --tree` or `jihoop deps --json`.
+If your project uses `gui` and `gui` declares `image`, run
+`jihoop path gui/image`. Each name refers to a dependency of the preceding
+package. A direct `image` may point to a different commit.
+
+The command follows only the requested aliases. It works even if another
+dependency is missing. It never downloads files or changes the manifest
+or lock. Each Git step needs a cached checkout matching its full key in the
+root lock or a fixed `rev`. A native host normally prints an absolute path.
+WASI prints a path relative to the preopened directory.
 
 The cache lives in `.jihoop/deps/COMMIT/`. Treat this directory as
 disposable and leave its files unmodified. A warm build checks the

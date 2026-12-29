@@ -233,6 +233,7 @@ jihoop remove release
 | `jihoop deps --cache` | 간접 의존성까지 잠금 파일의 Git 커밋과 캐시의 체크아웃을 비교합니다. |
 | `jihoop deps --tree` | 하위 경로와 고정된 Git 커밋을 포함한 의존성 트리를 보여 줍니다. |
 | `jihoop deps --json` | 같은 그래프를 형식 버전이 있는 JSON 객체로 출력합니다. |
+| `jihoop path NAME` | 별칭이나 `gui/image` 같은 별칭 경로에 해당하는 로컬 디렉터리를 출력합니다. |
 | `jihoop add NAME` | [목록의 패키지](tools.md)를 Git URL과 `main` 브랜치로 풀어 쓰고 커밋을 고정합니다. |
 | `jihoop add NAME path DIR` | 소스 디렉터리를 추가합니다. |
 | `jihoop add NAME git URL [tag TAG]` | Git 의존성을 추가하고 가져옵니다. 위의 다른 선택자도 쓸 수 있습니다. |
@@ -243,8 +244,9 @@ jihoop remove release
 | `jihoop remove NAME` | 선언과 잠금 항목을 지웁니다. 소스와 캐시는 유지합니다. |
 
 예를 들어 `math`를 선언한 뒤 `jihoop path maht`를 입력하면
-`math`를 제안합니다. 직접 선언한 별칭만 비교하며 후보가 여럿이면
-제안하지 않습니다. `jihoop remove maht`도 프로젝트를 수정하지 않고
+`math`를 제안합니다. 각 패키지가 선언한 별칭만 비교하며 후보가 여럿이면
+제안하지 않습니다. `jihoop path gui/imgae`는 `gui`가 선언한 별칭을
+찾아 `gui/image`를 제안할 수 있습니다. `jihoop remove maht`도 프로젝트를 수정하지 않고
 멈춥니다. 목록의 패키지 이름을 `jihoop add libmtah`처럼 잘못 입력하면
 `jihoop add libmath` 명령 전체를 제안합니다.
 
@@ -373,12 +375,18 @@ jihoop build --offline
 새 커밋을 쓸 수 있습니다. 다음에 같은 명령을 실행하면 이미 고정한
 `widget/gui` 커밋은 유지됩니다.
 
-`jihoop path NAME`은 직접 선언한 의존성의 디렉터리를 출력합니다.
-예를 들어 `math=$(jihoop path math)`로 잠금 파일을 직접 해석하지 않고
-경로를 얻을 수 있습니다. 요청한 의존성만 확인하며 다운로드하거나 프로젝트
-파일과 잠금 파일을 변경하지 않습니다. Git 의존성은 잠금 항목이나 고정된
-`rev`와 일치하는 체크아웃이 캐시에 있어야 합니다. 네이티브 호스트에서는 보통 절대
-경로를, WASI에서는 미리 연 디렉터리 기준 상대 경로를 출력합니다.
+스크립트에서 의존성의 디렉터리를 구하려면 `jihoop path NAME`을 사용하세요.
+직접 선언한 의존성은 `math=$(jihoop path math)`처럼 조회합니다. 간접
+의존성은 `jihoop deps --tree`나 `jihoop deps --json`에 나오는 키를 그대로
+쓰세요. 예를 들어 프로젝트가 `gui`를 사용하고 `gui`가 `image`를 선언했다면
+`jihoop path gui/image`를 실행합니다. 각 이름은 바로 앞 패키지가 선언한
+의존성을 가리킵니다. 프로젝트가 직접 선언한 `image`는 다른 커밋일 수 있습니다.
+
+요청한 별칭만 따라가므로 다른 의존성이 없어도 조회할 수 있습니다. 파일을
+내려받거나 프로젝트 파일과 잠금 파일을 변경하지 않습니다. 각 Git 의존성은
+최상위 잠금 파일의 전체 키에 해당하는 커밋이나 고정된 `rev`와 일치하는
+체크아웃이 캐시에 있어야 합니다. 네이티브 호스트에서는 보통 절대 경로를,
+WASI에서는 미리 연 디렉터리 기준 상대 경로를 출력합니다.
 
 캐시는 `.jihoop/deps/COMMIT/`에 있습니다. 다시 만들 수 있는 디렉터리이므로
 안의 파일을 직접 수정하지 마세요. 캐시가 있으면 분리된 Git HEAD를 확인하고
