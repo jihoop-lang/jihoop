@@ -1,0 +1,105 @@
+import "../../testing/lsp.jhp" as l
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+import std.json as json
+import std.string { from_c }
+import std.task { Context, cd, write }
+import std.testing { expect, expect_equal }
+import std.text { ends_with, join }
+
+fn links(c: *l.Client, id: i64, file: str) {
+    let mem = c.ctx.mem
+    l.request(c, format(mem, id), "textDocument/documentLink", join(mem,
+            [`{"textDocument":{"uri":`, json.encode_string(mem, file), "}}"], ""))
+}
+
+fn target(list: *json.Value, index: i64, span: l.Span) -> str {
+    let link = l.item(list, index)
+    expect_equal(l.range(link), span)
+    l.text(link, "target")
+}
+
+// Link each path in source order, excluding aliases, ordinary strings and comments.
+pub fn test_paths(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "part.jhp", "fn local() = 42")
+    let entry = l.uri(ctx, "main.jhp")
+    let module = l.uri(ctx, "공유 #.jhp")
+    let source: str = `import "공유 #.jhp" as lib
+include "part.jhp"
+import std { io, text as strings }
+import "공유 #.jhp" { value as answer }
+// import "other.jhp" as other
+println("part.jhp", local(), lib.value(), answer())`
+    let c = l.session(ctx)
+    l.open(c, module, "pub fn value() = 21")
+    l.open(c, entry, source)
+    links(c, 1, entry)
+    links(c, 2, module)
+    l.query(c, 3, "definition", entry, 0, 21)
+    l.run(c)
+    l.counts(c, entry, [0])
+    let provider = l.field(l.capabilities(c), "documentLinkProvider")
+    expect_equal(provider.kind, json.OBJECT)
+    expect(!json.enabled(provider, "resolveProvider"))
+    let list = l.result(c, 1)
+    expect_equal(l.count(list), 5)
+    expect_equal(target(list, 0, l.span(0, 8, 16)), module)
+    expect_equal(target(list, 1, l.span(1, 9, 17)), l.uri(ctx, "part.jhp"))
+    expect(ends_with(target(list, 2, l.span(2, 13, 15)), "/std/io.jhp"))
+    expect(ends_with(target(list, 3, l.span(2, 17, 21)), "/std/text.jhp"))
+    expect_equal(target(list, 4, l.span(3, 8, 16)), module)
+    expect_equal(l.count(l.result(c, 2)), 0)
+    expect_equal(l.text(l.result(c, 3), "uri"), module)
+}
+
+// Resolve the selected target and follow fresh, unsaved changes in every encoding.
+pub fn test_snapshots(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "part.jhp", "fn portable() = 1")
+    let suffix = str(from_c(target_info(HOST_TARGET).suffix))
+    let variant = l.uri(ctx, format(ctx.mem, f"part.{suffix}.jhp"))
+    let entry = l.uri(ctx, "main.jhp")
+    for encoding in ["utf-8", "utf-16", "utf-32"] {
+        let c = l.start(ctx, encoding, false)
+        l.open(c, variant, "fn native() = 2")
+        l.open(c, entry, "/*🌱*/ include `part.jhp`\r\nprintln(native())")
+        links(c, 1, entry)
+        l.replace(c, entry, 2, "import std.io\nfn main() { missing() }")
+        links(c, 2, entry)
+        l.replace(c, entry, 3, "import \"absent.jhp\" as x")
+        links(c, 3, entry)
+        l.close(c, entry)
+        links(c, 4, entry)
+        l.request(c, "5", "textDocument/documentLink", "{}")
+        l.run(c)
+        l.counts(c, entry, [0, 1, 1, 0])
+        let start = if encoding == "utf-8" { 18 } else if encoding == "utf-16" { 16 } else { 15 }
+        expect_equal(target(l.result(c, 1), 0, l.span(0, start, start + 8)), variant)
+        expect(ends_with(target(l.result(c, 2), 0, l.span(0, 11, 13)), "/std/io.jhp"))
+        expect_equal(l.count(l.result(c, 3)), 0)
+        expect_equal(l.result(c, 4).kind, json.NIL)
+        expect_equal(l.error(c, 5), -32602)
+    }
+}
+
+// Keep earlier links through a failed load and measure the source escape, not the decoded path.
+pub fn test_partial(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "my file.jhp", "pub fn answer() = 42")
+    let entry = l.uri(ctx, "main.jhp")
+    let module = l.uri(ctx, "my file.jhp")
+    let c = l.session(ctx)
+    l.open(c, entry, `import "my\x20file.jhp" as a
+import "missing.jhp" as b`)
+    links(c, 1, entry)
+    l.query(c, 2, "definition", entry, 0, 11)
+    l.replace(c, entry, 2, "import \"my file.jhp\" as a\nprintln(a.answer())")
+    links(c, 3, entry)
+    l.run(c)
+    l.counts(c, entry, [1, 0])
+    expect_equal(l.count(l.result(c, 1)), 1)
+    expect_equal(target(l.result(c, 1), 0, l.span(0, 8, 22)), module)
+    expect_equal(l.text(l.result(c, 2), "uri"), module)
+    expect_equal(target(l.result(c, 3), 0, l.span(0, 8, 19)), module)
+}

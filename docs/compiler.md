@@ -422,6 +422,7 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | Editor action | LSP message |
 | --- | --- |
 | [Receive diagnostics](#diagnostics-and-unsaved-changes) | `textDocument/publishDiagnostics` |
+| [Open an imported or included file](#open-a-source-file) | `textDocument/documentLink` |
 | [Find a declaration](#go-to-type-definition) | `textDocument/definition` |
 | [Open the type of a value](#go-to-type-definition) | `textDocument/typeDefinition` |
 | [Explore callers and callees](#call-hierarchy) | `textDocument/prepareCallHierarchy` |
@@ -453,6 +454,16 @@ uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 If an editor sends a newer version with identical text, the server republishes
 diagnostics for that version without rechecking files that import it. Saving
 the document or notifying the server of file changes still triggers a check.
+
+### Open a source file
+
+In [the modules example](../examples/modules/main.jhp), follow `io` in
+`import std.io` or `units.jhp` in the next line. The language server links
+the last module name in each dotted or grouped import and the path inside
+the quotes of an `import` or `include`. Each link opens the file the compiler
+selected, including unsaved buffers and target-specific implementations.
+An unresolved import has no link. Earlier paths that loaded successfully
+remain available while you finish typing.
 
 ### Go to type definition
 

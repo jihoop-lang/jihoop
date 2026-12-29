@@ -418,6 +418,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 | 편집기 작업 | LSP 메시지 |
 | --- | --- |
 | [진단 받기](#진단과-저장-전-변경-사항) | `textDocument/publishDiagnostics` |
+| [가져온 소스 파일 열기](#가져온-소스-파일-열기) | `textDocument/documentLink` |
 | [선언 찾기](#타입-정의로-이동) | `textDocument/definition` |
 | [값의 타입 정의 열기](#타입-정의로-이동) | `textDocument/typeDefinition` |
 | [호출 관계 따라가기](#호출-계층-구조) | `textDocument/prepareCallHierarchy` |
@@ -448,6 +449,15 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 편집기가 같은 내용에 새 버전 번호를 붙여 보내면 서버는 그 버전의 진단을 다시
 보냅니다. 이때 해당 파일을 가져오는 파일은 다시 검사하지 않습니다. 문서를
 저장하거나 편집기가 파일 변경을 알리면 다시 검사합니다.
+
+### 가져온 소스 파일 열기
+
+[모듈 예제](../../examples/modules/main.jhp)에서 `import std.io`의 `io`나
+다음 줄의 `units.jhp` 링크를 열어 보세요. 점으로 구분하거나 묶어서 가져온 모듈은
+각각 마지막 이름에 링크가 생깁니다. `import`나 `include`에 경로를 적었다면
+따옴표 안의 경로가 링크가 됩니다. 링크를 열면 저장하지 않은 버퍼와 대상
+플랫폼별 구현까지 고려해 컴파일러가 선택한 파일로 이동합니다. 경로를 입력하는
+도중에 파일을 찾지 못해도 앞에서 읽어 들인 파일의 링크는 계속 쓸 수 있습니다.
 
 ### 타입 정의로 이동
 
