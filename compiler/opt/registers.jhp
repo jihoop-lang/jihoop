@@ -97,6 +97,36 @@ fn register_candidate(slot: *Slot) -> bool {
     return !slot.loop_def && slot.reads > 1 && !fits_i32(slot.definition.x)
 }
 
+// Keep the argument snapshot and its final input in the same register
+// when both die at the copy or call. The allocator still checks overlaps.
+fn x_hint(s: *Slot, hints: [var]i64, i: *Ins, pos: i64, reg: i64) {
+    if s[pos].end != i.position { return }
+    hints[pos] = reg
+    let d = single_def(s + pos)
+    if d != null && d.kind == OP_COPY && d.y == 1 && s[d.x].end == d.position {
+        hints[d.x] = reg
+    }
+}
+
+// RAX is the normal result scratch. Its value can survive into the
+// next operation if that operation reads it before using any scratch
+// registers. A known scalar literal in between is either elided or
+// written to its own allocated register. Discarded results need no slot.
+const X_ACCUMULATOR: i64 = -1
+
+fn x_accumulator(s: *Slot, slot: *Slot) -> bool {
+    let d = single_def(slot)
+    if d == null || d.kind == OP_IMM { return false }
+    if slot.reads == 0 { return true }
+    let use = next_op(s, d)
+    if slot.reads != 1 || use == null || use.x != d.dst || slot.end != use.position { return false }
+    let k = use.kind
+    if k == OP_COPY && use.y == 1 {
+        return !scalar(s + use.dst) || d.kind == OP_CALL || d.kind == OP_ASM || d.kind == OP_FLOAT
+    }
+    return (k == OP_RETURN && use.y == 1) || k == OP_FALSE || k == OP_BOUNDS || (k >= OP_EQ && k <= OP_GE)
+}
+
 fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     x.moves = alloc_array(Move, a, MAX_ASM_INPUTS)
     x.startup = body.func.startup
@@ -130,7 +160,7 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
             calls_function = true
             var arg = 0
             while arg < i.y && arg < 6 {
-                if s[i.x + arg].end == i.position { hints[i.x + arg] = argument_register(arg) }
+                x_hint(s, hints, i, i.x + arg, argument_register(arg))
                 arg += 1
             }
         } else if i.kind == OP_INVOKE {
@@ -141,7 +171,7 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
         } else if i.kind == OP_ASM {
             var arg = 0
             while arg < i.y {
-                if s[i.x + arg].end == i.position { hints[i.x + arg] = i.assembly.inputs[arg] }
+                x_hint(s, hints, i, i.x + arg, i.assembly.inputs[arg])
                 arg += 1
             }
         }
@@ -155,7 +185,8 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     while n > 0 {
         n = n - 1
         let slot = s + n
-        if needs_location(slot, n, body.inputs) && register_candidate(slot) {
+        if x_accumulator(s, slot) { slot.frame = X_ACCUMULATOR }
+        else if needs_location(slot, n, body.inputs) && register_candidate(slot) {
             next_slot[n] = starts[slot.begin]
             starts[slot.begin] = n + 1
         }
@@ -199,7 +230,7 @@ fn allocate_registers(x: *XCode, a: *Arena, body: *Body) {
     while n < body.slots {
         let slot = s + n
         if ((!x.optimize && n < body.inputs) || needs_location(slot, n, body.inputs)) &&
-            (slot.reg != 0 || !known(slot)) {
+            slot.frame != X_ACCUMULATOR && (slot.reg != 0 || !known(slot)) {
             let reg = slot.reg
             var store = reg == 0
             if reg != 0 {
@@ -295,6 +326,7 @@ fn x_read(x: *XCode, reg: i64, pos: i64) {
     let slot = x.s + pos
     if slot.reg != 0 { move_reg(x.b, reg, slot.reg) }
     else if known(slot) { x_constant(x.b, reg, slot.definition.x) }
+    else if slot.frame == X_ACCUMULATOR { move_reg(x.b, reg, RAX) }
     else { slot_load(x.b, x.base, reg, slot.frame) }
 }
 
@@ -306,9 +338,11 @@ fn x_input(x: *XCode, pos: i64, scratch: i64) -> i64 {
 }
 
 fn x_write(x: *XCode, pos: i64, reg: i64) {
-    let dst = x.s[pos].reg
-    if dst != 0 { move_reg(x.b, dst, reg) }
-    else { slot_store(x.b, x.base, x.s[pos].frame, reg) }
+    let slot = x.s + pos
+    if slot.reg != 0 { move_reg(x.b, slot.reg, reg) }
+    else if slot.frame == X_ACCUMULATOR {
+        if slot.reads != 0 { move_reg(x.b, RAX, reg) }
+    } else { slot_store(x.b, x.base, slot.frame, reg) }
 }
 
 fn x_return(x: *XCode, i: *Ins) {
