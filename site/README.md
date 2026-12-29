@@ -11,7 +11,7 @@ the library reference and the search indexes.
 
 Start in the repository root on Linux x86-64 or AArch64 with Git and
 Node.js. The first build fetches Folio and a historical library for the
-package tutorial. The site includes fonts, scripts and KaTeX.
+package tutorial. The site includes the Gori fonts and its own scripts.
 
 ```sh
 ./bootstrap/stage1
@@ -46,7 +46,7 @@ the native tests for bilingual links and installation before
 publishing on `main`. Keep asset and worker URLs relative for the `/jihoop/`
 prefix.
 
-The [builder](builder/) pins Folio 0.4.2. The site job builds the CLI
+The [builder](builder/) pins Folio 0.5.0. The site job builds the CLI
 and reads the runtime from the same checkout. To try a sibling
 checkout, run `FOLIO_DIR=../folio out/jihoop ci playground`. After publishing
 Folio, run the following commands and commit the updated
@@ -122,8 +122,9 @@ restore a proof download.
   Start with one `# Title`. List the files under `## Group` headings in
   each `README.md` using `- [Title](name.md)` for the sidebar, reading
   order and `jihoop doc`. Link to other chapters with `[text](name.md#section)`.
-- Use `$…$` for inline LaTeX and `$$` on separate lines for display math.
-  The build checks the expressions with KaTeX and emits HTML and MathML.
+- Use `$…$` for inline math and `$$` on separate lines for display math.
+  Folio checks its [TeX subset](https://jihoop-lang.github.io/folio/writing/#formulas)
+  and writes MathML with the original TeX annotation.
   Text, math, code and navigation remain available without JavaScript.
 - Put a short explanation with the searchable name on one line before
   the example so `jihoop search` can show it in the offline reader.
@@ -225,8 +226,9 @@ an offline starter project, failed updates and unrelated files in `bin/`.
 
 ## Credits
 
-Space Grotesk, JetBrains Mono and Inter are bundled under their respective
-Open Font Licenses in [public/assets](public/assets/).
+Folio bundles [Jihoop Gori and Gori Mono](https://github.com/jihoop-lang/fonts)
+for text and code. The published site includes their SIL Open Font License
+at `folio/gori/OFL.txt`.
 The [meadow illustration](public/assets/meadow.webp)
 was generated with the built-in imagegen tool using the following prompt.
 

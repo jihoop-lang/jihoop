@@ -34,7 +34,7 @@ try {
   }
 
   await visit('docs/start/')
-  assert(!requests.some(path => /jihoop\.wasm|lib\.json|worker\.js|katex\.min\.js|search\.json/.test(path)))
+  assert(!requests.some(path => /jihoop\.wasm|lib\.json|worker\.js|search\.json/.test(path)))
   const first = find('[data-mode=run]').first()
   const code = first.locator('.folio-editor textarea')
   const saved = await code.inputValue()
@@ -865,7 +865,7 @@ try {
 
   const plain = await browser.newPage({javaScriptEnabled: false, viewport: {width: 375, height: 810}})
   await plain.goto(base + 'docs/ko/start/')
-  assert(await plain.locator('.katex math').count() > 0)
+  assert(await plain.locator('.folio-math math semantics annotation[encoding="application/x-tex"]').count() > 0)
   assert.equal(await plain.locator('textarea').count(), 0)
   assert(await plain.locator('.folio-block[data-mode=check] code').first().isVisible())
   assert(await plain.locator('.folio-menu nav').isVisible())
