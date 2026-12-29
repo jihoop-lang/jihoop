@@ -134,6 +134,13 @@ one successful check covers both reads if the index and length stay fixed.
 Two comparisons in `if 0 <= i < xs.len` can cover a read inside the branch.
 They say nothing about a later read reached from both branches.
 
+The [integer parser](../lib/std/input.jhp) uses a single unsigned
+comparison to decide whether another byte is available. Casting both
+`i` and `text.len` to `u64` makes a negative index compare above every
+valid length. The read in the success branch needs no second comparison.
+When the two sign-bit flips in Core serve only that branch, the backends
+can use an unsigned comparison directly.
+
 For a guaranteed result at either level, use
 [`--static-safety`](safety.md#require-bounds-at-compile-time). The
 [compiler](../compiler/static_bounds.jhp) checks the original Core before
