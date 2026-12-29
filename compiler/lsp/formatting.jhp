@@ -3,6 +3,7 @@
 // Stop after each line break, keeping CRLF indivisible in editor coordinates.
 struct FormatGap { horizontal: i64, end: i64 }
 struct FormatEdit { start: i64, end: i64, from: i64, to: i64 }
+struct FormatChanges { first: i64, limit: i64, edits: *vec.Vec(FormatEdit) }
 const FORMAT_EDIT_LIMIT = 2048
 
 fn format_gap(data: *u8, size: i64, start: i64) -> FormatGap {
@@ -14,8 +15,12 @@ fn format_gap(data: *u8, size: i64, start: i64) -> FormatGap {
     FormatGap { horizontal, end: i }
 }
 
-fn add_format_edit(edits: *vec.Vec(FormatEdit), start: i64, end: i64, from: i64, to: i64) {
+fn add_format_edit(changes: *FormatChanges, start: i64, end: i64, from: i64, to: i64) {
     if start == end && from == to { return }
+    // Each edit is contained in one original line and its terminator.
+    // Filter before coalescing so edits never cross the selection edges.
+    if start < changes.first || start >= changes.limit { return }
+    let edits = changes.edits
     if edits.len < FORMAT_EDIT_LIMIT {
         vec.push(edits, FormatEdit { start, end, from, to })
     } else {
@@ -27,7 +32,7 @@ fn add_format_edit(edits: *vec.Vec(FormatEdit), start: i64, end: i64, from: i64,
     }
 }
 
-fn compare_gap(edits: *vec.Vec(FormatEdit), src: *u8, i: i64, left: FormatGap,
+fn compare_gap(changes: *FormatChanges, src: *u8, i: i64, left: FormatGap,
     dst: *u8, j: i64, right: FormatGap) {
     var start = i
     var from = j
@@ -46,10 +51,10 @@ fn compare_gap(edits: *vec.Vec(FormatEdit), src: *u8, i: i64, left: FormatGap,
             to -= 1
         }
     }
-    add_format_edit(edits, start, end, from, to)
+    add_format_edit(changes, start, end, from, to)
 }
 
-fn format_changes(edits: *vec.Vec(FormatEdit), text: *wire.Text, formatted: *Buffer) -> bool {
+fn format_changes(changes: *FormatChanges, text: *wire.Text, formatted: *Buffer) -> bool {
     let src = text.data
     let dst = formatted.data
     var i = 0
@@ -65,7 +70,7 @@ fn format_changes(edits: *vec.Vec(FormatEdit), text: *wire.Text, formatted: *Buf
         // Deleted blank lines precede the next line's indentation. Keep
         // that indentation available until we reach its original line.
         while left.end != left.horizontal && right.end == right.horizontal {
-            add_format_edit(edits, i, left.end, j, j)
+            add_format_edit(changes, i, left.end, j, j)
             i = left.end
             left = format_gap(src, text.size, i)
         }
@@ -76,7 +81,7 @@ fn format_changes(edits: *vec.Vec(FormatEdit), text: *wire.Text, formatted: *Buf
             j += 1
             continue
         }
-        compare_gap(edits, src, i, left, dst, j, right)
+        compare_gap(changes, src, i, left, dst, j, right)
         i = left.end
         j = right.end
     }
@@ -84,6 +89,24 @@ fn format_changes(edits: *vec.Vec(FormatEdit), text: *wire.Text, formatted: *Buf
 }
 
 fn formatting(w: *Server, b: *Buffer, d: *Document) -> i64 {
+    format_lines(w, b, d, 0, d.text.size)
+}
+
+fn range_formatting(w: *Server, b: *Buffer, d: *Document, params: *json.Value) -> i64 {
+    let range = json.field(params, "range")
+    let text = &d.text
+    let start = wire.offset(text, json.field(range, "start"), w.encoding)
+    let end = wire.end_offset(text, json.field(range, "end"), w.encoding)
+    if start < 0 || end < start { return -32602 }
+    if start == end { append_string(b, "[]"); return 0 }
+    // Expand to complete touched lines. At column zero the final line is
+    // outside the half-open selection. Format in context, never as a snippet.
+    let first = wire.line_start(text, wire.line_at(text, start))
+    let after = wire.line_start(text, wire.line_at(text, end - 1) + 1)
+    format_lines(w, b, d, first, after)
+}
+
+fn format_lines(w: *Server, b: *Buffer, d: *Document, first: i64, after: i64) -> i64 {
     var args = [w.executable, "fmt", "-", null]
     var cmd = process.command(&args[0], w.env)
     cmd.timeout_ms = 5000
@@ -97,7 +120,10 @@ fn formatting(w: *Server, b: *Buffer, d: *Document) -> i64 {
         return 0
     }
     let edits = vec.new(FormatEdit, b.arena)
-    if !format_changes(edits, text, formatted) { return -32803 }
+    // Include an insertion at EOF when formatting the final line.
+    let limit = if after == text.size { after + 1 } else { after }
+    var changes = FormatChanges { first, limit, edits }
+    if !format_changes(&changes, text, formatted) { return -32803 }
     var cursor = zeroed(wire.PositionCursor)
     push(b, 91)
     for i, edit in vec.view(edits) {

@@ -436,6 +436,7 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | [Find uses of a name](#references-and-rename) | `textDocument/references` |
 | [Rename a symbol](#references-and-rename) | `textDocument/rename` |
 | [Format the document](#format-source) | `textDocument/formatting` |
+| [Format selected lines](#format-source) | `textDocument/rangeFormatting` |
 
 ### Diagnostics and unsaved changes
 
@@ -688,6 +689,13 @@ For example, formatting `let n=42` on a line ending in LF inserts a space
 on each side of `=`. It leaves the surrounding lines in place. On a file
 with thousands of changes the server can combine later edits into one.
 A clean document returns an empty list.
+
+**Format Selection** formats the complete lines touched by a nonempty
+selection. For instance, select from the middle of line 3 to the start of
+line 5 to format lines 3 and 4. The server uses the whole document to
+determine indentation, so the selection can start inside a block. It
+leaves other lines unchanged. An unmatched delimiter anywhere in the
+buffer can prevent formatting.
 
 ```sh
 jihoop fmt examples/slices.jhp
