@@ -1,5 +1,45 @@
 # Release notes
 
+## 0.26.0
+
+### Prove bounds and division before running
+
+**Breaking change.** Jihoop now rejects a program when it cannot prove
+an array index, slice range, required non-null pointer or closure call
+safe. It also checks integer division and remainder for a zero divisor
+and signed overflow. The default applies at both `-O0` and `-O3`, including
+scripts, `eval`, project tasks, tests and Jihoop code linked with C.
+
+For example, an argument count can be larger than a two-element array.
+Choose a result for that case before reading the element.
+
+```jihoop check
+fn main(argc: i64) -> i64 {
+    let values = [7, 42]
+    if argc < 0 || argc >= values.len { return 0 }
+    values[argc]
+}
+```
+
+The branch you wrote stays in the program. The compiler adds no second
+test before the load. Compare `out/jihoop emit-core examples/static_bounds.jhp`
+with `out/jihoop emit-core --runtime-checks examples/static_bounds.jhp`.
+The default Core contains no `bounds`, `index` or `endpoint` instructions.
+
+### Moving an existing project
+
+- Run `jihoop check` first. The [proof rules](safety.md#require-bounds-at-compile-time)
+  follow branches, loops, argument ranges and results. If the compiler
+  cannot prove a bound, handle the other case explicitly or give a
+  function a precondition that every caller can prove.
+- To run older code during migration, request `--runtime-checks` explicitly.
+  Use `--runtime-errors` with `build` or `run` for [source diagnostics](compiler.md#understand-an-error-during-a-run).
+- On Wasm, the default [stack layout](optimization.md#webassembly-code-generation)
+  isolates frames without an extra limit branch. Pass `--static-safety`
+  to also require a finite bound on linear-memory stack use. The compiler
+  cannot guarantee native stack capacity, raw storage validity, C behavior
+  or successful host calls.
+
 ## 0.25.0
 
 ### Smaller programs with the usual build command

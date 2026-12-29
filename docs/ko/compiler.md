@@ -203,7 +203,7 @@ jihoop check --diagnostics-json -e 'let = 0' > diagnostics.jsonl
 `--ko`나 `--en`으로 힌트를 덧붙일 수 있습니다. `jihoop doc --ko JH1013`으로
 나중에 찾아볼 수도 있습니다.
 
-- 순수 Jihoop 소스에서는 `check`, `build`, `run`, `emit-core`가 기본적으로
+- Jihoop 소스에서는 `check`, `build`, `run`, `emit-core`가 기본적으로
   [정적 안전성 증명](safety.md#컴파일할-때-범위-증명하기)을 요구합니다.
   증명에 실패하면 실행하기 전에 컴파일이 중단됩니다. 짧은 코드, 스크립트
   직접 실행, 증분 검사에도 적용됩니다. `--ko`와 `--en`은 힌트만 바꿉니다.
@@ -227,8 +227,11 @@ jihoop check --diagnostics-json -e 'let = 0' > diagnostics.jsonl
 - `--static-safety`, `--runtime-checks`, `--runtime-errors` 중 하나만
   선택하세요. `--static-safety`를 명시하면 C 헤더 가져오기, C 소스나 오브젝트
   파일 및 정적 라이브러리 입력, 오브젝트 출력(`-c`), `--pcc`, `--core-proof`를
-  거부합니다. 이 경로는 각자 별도 컴파일 규칙을 따릅니다. 컴파일러가 생성하는
-  테스트 및 작업 실행기와 편집기 세션, 도구 설치에는 기존 동작을 유지합니다.
+  거부합니다. 이 옵션 없이 혼합 빌드해도 Jihoop 함수는 계속 검증합니다.
+  독립된 Core 증명은 별도로 재검사합니다.
+- 테스트와 작업 실행기, 도구 설치, 편집기에도 기본 안전성 검사를 적용합니다.
+  편집기는 저장 전의 변경까지 검사합니다. REPL은 선언을 저장하기 전에,
+  식은 실행하기 전에 검사합니다.
 
 ## 리눅스 실행 파일 디버깅
 

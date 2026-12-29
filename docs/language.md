@@ -241,8 +241,10 @@ generic containers keep their exact types.
 
 Integer addition, subtraction and multiplication wrap at the operand width.
 Division truncates toward zero. The remainder has the dividend's sign.
-Integer division or remainder by zero and the smallest `i64` divided by
-`-1` trap at runtime and fail at compile time. Narrow signed division
+Before compiling integer `/` and `%`, Jihoop proves the divisor cannot
+be zero and the smallest `i64` cannot be paired with `-1`. An unresolved
+case is a [compile error](safety.md#prove-integer-division-safe).
+Narrow signed division
 runs in a word and wraps back to its width. Every integer width accepts
 an `i64` shift count. Shifts use only its low six bits and keep the width
 of the left operand. Right shift copies the sign bit for signed values and
@@ -689,9 +691,10 @@ closure to a second function that applies it to an array.
   Unused words are zero. It needs no heap allocation. The capacity is
   part of the type, so both branches can reserve the larger amount.
 - Call a closure with parentheses. It has no equality comparison or
-  implicit conversion to a plain `fn` or `cfn` pointer. Calling a
-  closure obtained from `zeroed` traps. A closure call is indirect,
-  so call a named function directly when a proof depends on its result.
+  implicit conversion to a plain `fn` or `cfn` pointer. The compiler must
+  prove that the closure has a code address. It rejects calls through a
+  closure from `zeroed`. It can follow a known closure through copies
+  and direct calls. Call a named function when you need its contract.
 
 ### Borrow a local for one call
 
@@ -992,9 +995,9 @@ also write `([[7, 14], [28, 42]][1..])[0]` to take a slice and select its
 first row. Indexing an existing array keeps the element type it already has.
 
 Indices are zero-based `i64` values. A literal outside the array is
-a compile error. Other indices are checked before access and trap
-when out of range. These checks cover `(*p)[i]` for a pointer to an
-array. `&a[0]` gives a raw element pointer. The compiler checks known
+a compile error. For a dynamic index the compiler must establish
+`0 <= i < a.len` on every path to the access. This also applies to
+`(*p)[i]` for an array pointer. `&a[0]` gives a raw element pointer. The compiler checks known
 extents, but a raw pointer carries no runtime count.
 Types and the entire virtual frame of one function each have a 1 MiB
 limit. Use an arena and a pointer for large collections.
@@ -1018,7 +1021,7 @@ must be present and satisfy `0 <= last < a.len`. As with `a[lo..last + 1]`,
 `lo == last + 1` gives an empty slice.
 An invalid literal array range is a compile error. Dynamic ranges must
 satisfy `0 <= lo <= hi <= length`. Indexing requires `0 <= i < s.len`.
-Violations trap even if the program discards the value.
+The compiler requires both proofs even when the result is unused.
 
 [This example](../examples/slices.jhp) prints `52`. The write through
 `middle` also changes `xs[1]` to 22.
@@ -1094,10 +1097,10 @@ keep it alive. Never return a view into a local array or use a view after
 its arena is released or reset. A view cannot track storage moved by a
 growing collection. Reacquire it after growth.
 
-At `-O3` the compiler can remove checks with known valid bounds and the
-redundant check in the unit-step loop above. Compare the `index`
-instructions in `jihoop emit-core examples/slices.jhp` and
-`jihoop emit-core -O3 examples/slices.jhp`.
+To see what changed in 0.26.0, compare
+`jihoop emit-core --runtime-checks -O0 examples/slices.jhp` with
+`jihoop emit-core -O0 examples/slices.jhp`. The default output has
+no `index` instructions. See [bounds proofs](safety.md#require-bounds-at-compile-time).
 
 ## Function pointers and SIMD
 
@@ -1228,7 +1231,7 @@ a final wildcard. Two spellings of the same bytes, like `"A"` and
   a `*u8` parameter. A slice of text has no such guarantee.
 - Two ordinary `*u8` pointers compare addresses. If `p` points to a
   readable NUL-terminated string, `str(p)` scans to the first zero.
-  A null pointer traps. Use a byte slice when you already have a length,
+  The compiler requires proof that `p` is non-null. Use a byte slice when you already have a length,
   as in `str(buffer[..n])` after reading `n` bytes.
 
 ## Building strings

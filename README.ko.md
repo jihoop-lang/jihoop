@@ -1,9 +1,14 @@
-# Jihoop 0.25.0
+# Jihoop 0.26.0
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
 Jihoop에서는 프로그램을 작성하고 그 프로그램의 성질을 같은 파일에서 증명할 수 있습니다.
 Linux, macOS, Windows용 실행 파일과 WASI용 WebAssembly를 만듭니다.
+
+기본 설정에서는 컴파일러가 배열과 슬라이스의 범위, 뷰를 만들 때 필요한
+포인터 조건과 정수 나눗셈의 안전성을 컴파일할 때 증명합니다.
+[인덱스 예제](docs/ko/safety.md#컴파일할-때-범위-증명하기)에서 입력이 범위를
+벗어날 때 프로그램이 어떻게 처리할지 정하는 방법을 살펴보세요.
 
 함수 계약, `verified module`, 컴파일러 옵션이나 [프로젝트 선언](docs/ko/project.md)으로
 [증명을 요구할 범위](docs/ko/safety.md)를 정할 수 있습니다. 컴파일러를 빌드한 뒤

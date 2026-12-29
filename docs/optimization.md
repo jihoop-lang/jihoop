@@ -141,12 +141,16 @@ valid length. The read in the success branch needs no second comparison.
 When the two sign-bit flips in Core serve only that branch, the backends
 can use an unsigned comparison directly.
 
-Pure Jihoop builds default to
-[`--static-safety`](safety.md#require-bounds-at-compile-time) at both levels. The
-[compiler](../compiler/static_bounds.jhp) checks the original Core before
-erasing the checks and audits the emitted functions afterwards. It may
-reject a safe program if the analysis cannot establish a bound, including
-an access on a path it never visited.
+Jihoop source uses [static bounds proofs](safety.md#require-bounds-at-compile-time)
+at both optimization levels. The [analysis](../compiler/static/prove.jhp)
+follows word ranges and branch conditions. It can follow each iteration of
+a short loop and uses a stable bound for longer loops. The
+[call analysis](../compiler/static/calls.jhp) combines all possible inputs
+before specializing a bound. A value read from memory is forgotten on a
+possible write through any alias. If an interval is insufficient, the
+symbolic checker tries to prove the remaining obligation. A safe program
+can still be rejected. The [final audit](../compiler/static_bounds.jhp)
+checks the emitted functions again after optimization.
 
 ### Counted loops
 

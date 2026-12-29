@@ -1,10 +1,15 @@
-# jihoop 0.25.0
+# jihoop 0.26.0
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
 Write a short program, then prove a rule about it in the same file.
 Jihoop compiles to native code on Linux, macOS and Windows, and to
 WebAssembly for WASI.
+
+By default the compiler proves array and slice bounds, non-null
+constructors and safe integer division before your program runs.
+[See a working example](docs/safety.md#require-bounds-at-compile-time)
+and how to handle an input outside the valid range.
 
 Choose where to [require proofs](docs/safety.md) with a function contract,
 a `verified module`, a compiler flag or a [project declaration](docs/project.md).

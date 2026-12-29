@@ -86,21 +86,23 @@ These annotations use the integer verifier. They work on concrete
 signatures with `i64`, fixed `i64` arrays and `i64` slices. `Vec` is a
 parameter type. The slice and index keep their usual runtime layouts.
 Pass guarded functions directly so the caller can prove the bounds.
-At `-O3` the compiler can use a private function's verified contract,
-including an explicit `requires` clause, to remove proven index and slice
-range checks. With `--runtime-checks`, the compiler keeps checks that
-still need a runtime decision. See [dependent results](kernel.md#use-a-proof-in-a-program)
+At both optimization levels the compiler uses verified preconditions at
+closed call sites. In compatibility mode (`--runtime-checks`), `-O3` can
+also remove checks justified by a private function's contract. See [dependent results](kernel.md#use-a-proof-in-a-program)
 for the value and proof visible inside a theorem.
 
 ## Require bounds at compile time
 
-Pure Jihoop source commands (`check`, `build`, `run`, `emit-core`) now
-require a proof for each array or slice access by default. At both
-`-O0` and `-O3`, compilation stops if a check would remain. You can
-add `--verified` to require proofs of the functions themselves. Use
-`--static-safety` explicitly in automation to reject incompatible inputs
-such as C files. To migrate code that still depends on runtime checks,
-see [compatibility and diagnostics](compiler.md#understand-an-error-during-a-run).
+By default `check`, `build`, `run` and `emit-core` require a proof for every
+Jihoop array or slice access. At `-O0` and `-O3`, an unresolved obligation
+stops compilation. The same rule applies to Jihoop code in a mixed build.
+A value returned by C needs an independent bound in Jihoop. C code itself
+follows the [C front end](c.md).
+
+Use `--verified` to require proofs of the functions themselves. For a
+Jihoop-only build, `--static-safety` also rejects foreign inputs and asks
+for a stack bound on Wasm. To migrate an older project, see
+[compatibility and diagnostics](compiler.md#understand-an-error-during-a-run).
 
 In [static_bounds.jhp](../examples/static_bounds.jhp), the argument count
 is unknown until the program runs. Its low bit is always 0 or 1.
@@ -127,7 +129,17 @@ The compiler checks concrete functions in the input file and its includes,
 even unused helpers, and follows their references into imports. In a complete
 Jihoop program it can check every caller of a public function. For
 `check --lib` without an entry point, a public function must establish
-bounds in its own body even if it declares a precondition.
+bounds in its own body even if it declares a precondition. A check of
+declarations alone, or a proof export without an entry point, can verify
+a theorem under its declared assumptions. This produces no executable.
+An explicit `--static-safety` checks the open boundary as well.
+
+The compiler follows ranges through copies, branches, loop counters,
+direct calls and known closure targets. It accounts for wrapping
+arithmetic. A write through an alias can invalidate a previous length
+test. For a mutable field, save the slice in a local variable and
+check that snapshot before indexing it. If a proof fails, the program
+may still be safe. The diagnostic identifies the condition to establish.
 
 Successful builds leave no `bounds`, `index` or `endpoint` instructions
 in emitted Core. These also cover text and SIMD indexing, length and null
@@ -146,19 +158,22 @@ fn quotient(x: i64, d: i64) -> i64 {
     if d <= 0 { return 0 }
     x / d
 }
-fn main(argc: i64) -> i64 = quotient(42, argc)
+fn main(argc: i64) -> i64 = quotient(-9223372036854775808, argc)
 ```
 
-Try changing `d <= 0` to `d == 0`. The function would accept the exceptional
-pair, so `check --static-safety` rejects it. For contracts the compiler
-uses the same caller rules as for array indices. The backends omit the
-extra AArch64 division guards and the Wasm signed remainder guard.
+Try changing `d <= 0` to `d == 0`. The remaining path permits `-1` with
+the minimum signed dividend, so the compiler rejects it. If all callers
+pass `42` as the dividend, excluding zero is enough. The backends omit
+the extra AArch64 division guards and the Wasm signed remainder guard.
 
-When emitting a Wasm module, the compiler also checks the maximum
-simultaneous use of its 8 MiB linear-memory stack. This step needs the
-final frame layout and runs during `build`. A call cycle or indirect call
-with an unknown stack bound can prevent the build. See
-[Wasm code generation](optimization.md#webassembly-code-generation).
+### Wasm stack and host boundaries
+
+Default Wasm builds isolate the 8 MiB linear-memory stack and link each
+frame to its caller without adding a stack-limit branch. An exhausted
+stack can still trap in the Wasm engine. Add `--static-safety` to require
+a finite bound after frame layout. This works with `check`, `emit-core`
+and `build`. Unbounded recursion or an unresolved indirect call can
+prevent that proof. See [Wasm code generation](optimization.md#webassembly-code-generation).
 
 Raw storage validity, native stack capacity and host resources remain
 outside these proofs. Branches written by the program and error handling

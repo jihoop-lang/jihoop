@@ -206,7 +206,7 @@ points to `[` and reports that it cannot prove the index is in bounds.
 The valid indices are `0` and `1`. Try again with `xs[i - 1]`. Use `--en`
 or `--ko` for an extra hint, or look up `jihoop doc JH1013`.
 
-- For pure Jihoop, `check`, `build`, `run` and `emit-core` require
+- For Jihoop source, `check`, `build`, `run` and `emit-core` require
   [static safety proofs](safety.md#require-bounds-at-compile-time) by
   default. A failed proof stops compilation before the program can run.
   This also applies to snippets, direct script execution and incremental
@@ -232,9 +232,11 @@ or `--ko` for an extra hint, or look up `jihoop doc JH1013`.
 - Choose at most one of `--static-safety`, `--runtime-checks` and
   `--runtime-errors`. Explicit `--static-safety` also rejects C header
   imports, C, object or archive inputs, object output (`-c`), `--pcc`
-  and `--core-proof`. Those paths have their own compilation rules.
-  Compiler-generated test and task runners, editor sessions and tool
-  installation retain their previous behavior.
+  and `--core-proof`. Without the flag, a mixed build still verifies the
+  Jihoop functions. Standalone Core proofs use an independent replay.
+- Tests, task runners, tool installation and the editor use the default
+  safety analysis. The editor checks unsaved changes. The REPL checks
+  declarations before saving them and expressions before running them.
 
 ## Debug a Linux executable
 

@@ -446,7 +446,7 @@ fn main() {
     let key = string.trim_ascii(string.from_c("  answer  "))
     map.put(positions, key, index)
     let i = value_or(map.get(positions, string.from_c("answer")), -1)
-    if i >= 0 { print_int(xs[i]); println("") }
+    if i >= 0 && i < xs.len { print_int(xs[i]); println("") }
     release(mem)
 }
 ```
