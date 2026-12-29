@@ -49,6 +49,19 @@ try {
   await first.locator('.folio-reset').click()
   assert.equal(await code.inputValue(), saved)
   assert(await first.locator('.folio-output').isHidden())
+  const greeting = '한글 🤔 👋🏽 👩🏽‍🔬 ☀️'
+  await code.fill(`println("${greeting}")`)
+  assert.equal(await activate(first), greeting)
+  for (const layer of [code, first.locator('.folio-output')]) {
+    assert(await layer.evaluate(async el => {
+      await document.fonts.ready
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.font = '20px ' + getComputedStyle(el).fontFamily
+      const width = text => ctx.measureText(text).width
+      return [...document.fonts].some(f => f.family === 'Jihoop Gori Mono Emoji' && f.status === 'loaded') &&
+        ['한', '🤔', '👋🏽', '👩🏽‍🔬', '☀️'].every(s => Math.abs(width(s) - width('AA')) < .1)
+    }), 'Korean and joined emoji stay aligned in the editor and its output')
+  }
   await code.fill('let x = 0\nprintln(6 / x)')
   assert.match(await activate(first, 'error'), /demo\.jhp:2:11: error: .*[\s\S]*\[JH1037\]/)
   await first.locator('.folio-reset').click()
@@ -866,6 +879,13 @@ try {
   const plain = await browser.newPage({javaScriptEnabled: false, viewport: {width: 375, height: 810}})
   await plain.goto(base + 'docs/ko/start/')
   assert(await plain.locator('.folio-math math semantics annotation[encoding="application/x-tex"]').count() > 0)
+  assert.equal(await plain.locator('.folio-math annotation:visible').count(), 0)
+  assert(await plain.locator('div.folio-math msup').first().evaluate(async power => {
+    await document.fonts.ready
+    const [tick, exponent] = [...power.children].map(n => n.getBoundingClientRect())
+    return tick.width > 0 && exponent.width > 0 && exponent.top < tick.top &&
+      document.documentElement.scrollWidth <= innerWidth
+  }), 'The exponent on tick is raised in the static guide')
   assert.equal(await plain.locator('textarea').count(), 0)
   assert(await plain.locator('.folio-block[data-mode=check] code').first().isVisible())
   assert(await plain.locator('.folio-menu nav').isVisible())
