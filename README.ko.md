@@ -1,4 +1,4 @@
-# Jihoop 0.24.0
+# Jihoop 0.25.0
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
@@ -72,6 +72,10 @@ jihoop -C hello ci --offline
 jihoop doc --ko start
 jihoop search --ko 커널
 ```
+
+기본 설정으로 빌드한 `examples/hello.jhp`는 리눅스 x86-64에서 818바이트,
+AArch64에서 828바이트입니다. 다섯 타깃에서 인사 예제와 증명 검사기,
+컴파일러를 빌드한 [전체 파일 크기](docs/ko/optimization.md#코드-크기)를 비교해 보세요.
 
 [검사 시간 벤치마크](docs/ko/benchmarks.md#개발-버전의-검사-시간)에서는
 두 버전의 컴파일러로 Jihoop과 Jem의 같은 소스를 검사합니다. 측정 명령에

@@ -1,5 +1,36 @@
 # Release notes
 
+## 0.25.0
+
+### Smaller programs with the usual build command
+
+Run `out/jihoop build examples/hello.jhp -o out/hello` on Linux x86-64.
+The complete executable now takes 818 bytes, down from 5,595 in 0.24.0.
+With `-O3` it takes 550 bytes, down from 4,520. Building the same 0.24.0
+compiler sources produces files 62–75% smaller at the default level and
+30–45% smaller at `-O3` across the five targets, rounded to whole percentages.
+See the [file sizes and commands](optimization.md#code-size) to compare
+your own program using the `--files` option in `bench/code_size.jhp`.
+
+Default builds keep named variables in stable frame locations for
+debugging. Anonymous values can use registers, Wasm locals or the operand
+stack. Both levels can combine short-circuit tests, reuse a result
+directly and initialize consecutive words together.
+
+### What changed on each target
+
+- Linux puts less padding between file segments while keeping separate
+  memory pages for code, literals and writable data. Native executables
+  can leave trailing zero-filled data to the loader.
+- x86-64 uses shorter branches and memory operands. AArch64 can reuse
+  argument registers, pair frame accesses and load constants in fewer
+  instructions.
+- Windows packs sections on 512-byte file boundaries. Windows and macOS
+  skip argument conversion when `main` does not receive `argv`. On macOS
+  a program without imports or writable globals can omit a 16 KiB page.
+- Wasm can pass up to eight words directly to a known function and leave
+  long runs of zeros out of the data segments.
+
 ## 0.24.0
 
 ### Check a callback and reuse the proof

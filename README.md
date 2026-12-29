@@ -1,4 +1,4 @@
-# jihoop 0.24.0
+# jihoop 0.25.0
 
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
@@ -444,6 +444,10 @@ Use `-O3` for any target. On x86-64 Linux,
 `out/jihoop build -O3 -march=native examples/tree.jhp -o out/tree` also
 allows the compiler to use local vector instructions. The default is
 `-O0`. See [optimization](docs/optimization.md) for portability constraints.
+
+The default build of `examples/hello.jhp` is 818 bytes on Linux x86-64
+and 828 bytes on Linux AArch64. [Compare whole files](docs/optimization.md#code-size)
+for the greeting, proof checker and compiler on all five targets.
 
 The [check time benchmark](docs/benchmarks.md#check-time-in-the-development-compiler)
 compares compiler versions on Jihoop, Jem and generated programs of
