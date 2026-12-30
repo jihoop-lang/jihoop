@@ -1,0 +1,167 @@
+import "../../testing/fixtures.jhp" *
+import libjihoop.target as target
+import libjihoop.uefi as efi
+import std.text { contains, repeat }
+
+// Recognize only x86-64 firmware and select its machine, file format and foreign ABI.
+pub fn test_target() {
+    expect_equal(target.target_id("uefi"), target.UEFI)
+    expect_equal(target.target_id("x86_64-uefi"), target.UEFI)
+    expect_equal(target.target_id("aarch64-uefi"), 0)
+    let t = target.target_info(target.UEFI)
+    expect_equal(t.cpu, "x86_64")
+    expect_equal(t.os, "uefi")
+    expect_equal(t.abi, "win64")
+    expect_equal(t.format, "pe")
+    expect_equal(t.extension, ".efi")
+    expect(target.x86_target(target.UEFI) && target.win64_target(target.UEFI))
+    expect_equal(target.c_long_bytes(target.UEFI), 4)
+    expect(!target.desktop_target(target.UEFI) && !target.linux_target(target.UEFI))
+}
+
+// Bootstrapping an application with raw pointers needs no libraries, literals or linker.
+pub fn test_standalone(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    set_env(ctx, "PATH", "")
+    set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.tmp}/missing"))
+    write(ctx, "raw.jhp", `fn efi_main(image: *u8, system: *u8) -> u64 { 0 }`)
+    jihoop(ctx, ["build", "--offline", "--target", "uefi", ctx.opt, "raw.jhp", "-o", "raw.efi"])
+    expect_image("raw.efi", "uefi")
+    let image = str(read(ctx, "raw.efi"))
+    expect(contains(image, ".reloc") && !contains(image, ".rdata"))
+}
+
+// The project stem gets .efi and both target names select the .uefi.jhp sibling.
+pub fn test_project(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    set_env(ctx, "PATH", "")
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "loader", version: "1", entry: "main.jhp" }`)
+    write(ctx, "main.jhp", `import "machine.jhp" as machine
+fn efi_main(image: *u8, system: *u8) -> u64 { machine.status() }`)
+    write(ctx, "machine.jhp", "invalid")
+    write(ctx, "machine.uefi.jhp", `import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { UEFI }
+pub fn status() -> u64 {
+    asm { pause }
+    if HOST_TARGET == UEFI { 0u64 } else { 1u64 }
+}`)
+    jihoop(ctx, ["build", "--project", "--target", "uefi", ctx.opt])
+    expect_image("out/loader.efi", "x86_64-uefi")
+    let app = read(ctx, "out/loader.efi")
+    jihoop(ctx, ["build", "--target", "x86_64-uefi", ctx.opt, "main.jhp", "-o", "manual.efi"])
+    expect_equal(app, read(ctx, "manual.efi"))
+    write(ctx, "build.jhp", `import std.build { Context, executable, program }
+import "project.jhp" as config
+pub fn boot(ctx: *Context) {
+    program(ctx, config.project().entry, "out/bin/loader");
+    executable(ctx, config.project().entry, "out/uefi/esp/EFI/BOOT/BOOTX64.EFI")
+}`)
+    jihoop(ctx, ["build", "boot", "--offline", "--target", "uefi", ctx.opt])
+    expect_equal(app, read(ctx, "out/bin/loader.efi"))
+    expect_equal(app, read(ctx, "out/uefi/esp/EFI/BOOT/BOOTX64.EFI"))
+    let core = output(ctx, [ctx.compiler, "emit-core", "--target", "uefi", "main.jhp"])
+    expect_equal(core.code, 0)
+    expect(contains(core.stdout, "efi_main") && !contains(core.stdout, "_start"))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    let file = format(ctx.mem, f"{ctx.tmp}/bad.jhp")
+    replace_file(ctx, file, source)
+    expect_command(ctx, [ctx.compiler, "check", "--target", "uefi", file], 1, exact(""), includes(diagnostic))
+}
+
+// Require a concrete two-pointer firmware entry and a full EFI_STATUS result.
+pub fn test_entry(ctx: *Context) {
+    reject(ctx, "fn main() {}", "UEFI requires fn efi_main")
+    reject(ctx, "fn _start() {}", "Use efi_main")
+    reject(ctx, "let x = 42", "inside fn efi_main")
+    for source in [
+        "const efi_main = 0",
+        "fn efi_main() -> u64 { 0 }",
+        "fn efi_main(handle: *u8) -> u64 { 0 }",
+        "fn efi_main(handle: i64, table: *u8) -> u64 { 0 }",
+        "fn efi_main(handle: *u8, table: u64) -> u64 { 0 }",
+        "fn efi_main(handle: *u8, table: *u8, extra: i64) -> u64 { 0 }",
+        "fn efi_main(handle: *u8, table: *u8) -> i32 { 0 }",
+        "fn efi_main(handle: *u8, table: *u8) {}",
+        "fn efi_main(comptime T: type, handle: *u8, table: *T) -> u64 { 0 }"
+    ] { reject(ctx, str(source), "expected fn efi_main") }
+    jihoop(ctx, ["check", "--target", "uefi", "--lib", "lib/libjihoop/uefi.jhp"])
+    jihoop(ctx, ["check", "--target", "x86_64-uefi", "examples/native/uefi.jhp"])
+}
+
+// Keep Linux calls, desktop imports and hosted execution out of a firmware build.
+pub fn test_host(ctx: *Context) {
+    reject(ctx, "fn efi_main(h:*u8, s:*u8) -> u64 { syscall(1) as u64 }", "syscall requires a Linux target")
+    reject(ctx, "fn efi_main(h:*u8, s:*u8) -> u64 { asm { syscall }; 0 }", "raw system calls require a Linux target")
+    reject(ctx, "fn efi_main(h:*u8, s:*u8) -> u64 { __jihoop_import(ExitProcess); 0 }", "system imports require")
+    reject(ctx, "fn efi_main(h:*u8, s:*u8) -> u64 { c_loader(dlopen); 0 }", "dynamic loader is unavailable on UEFI")
+    reject(ctx, "fn efi_main(h:*u8, s:*u8) -> u64 { println(42); 0 }", "libjihoop.uefi.write")
+    reject(ctx, `import "stdio.h" *
+fn efi_main(h:*u8, s:*u8) -> u64 { 0 }`, "UEFI requires Jihoop source")
+    let src: str = "examples/native/uefi.jhp"
+    let path = format(ctx.mem, f"{ctx.tmp}/preserved")
+    write(ctx, path, "keep")
+    expect_command(ctx, [ctx.compiler, "run", "--target", "uefi", src], 1, exact(""), includes("native host target"))
+    expect_command(ctx, [ctx.compiler, "cc", "--target", "uefi", "tests/c/desktop.c", "-o", path],
+        1, exact(""), includes("UEFI requires Jihoop source"))
+    expect_command(ctx, [ctx.compiler, "build", "--target", "uefi", src, "tests/c/object.c", "-o", path],
+        1, exact(""), includes("UEFI requires Jihoop source"))
+    for flag in ["--pcc", "-g", "-c", "--runtime-errors"] {
+        expect_command(ctx, [ctx.compiler, "build", "--target", "uefi", src, str(flag), "-o", path],
+            1, exact(""), includes("requires"))
+    }
+    expect_equal(read(ctx, path), "keep")
+}
+
+// Match the x64 system table, service slots and padded memory descriptors.
+pub fn test_layout() {
+    expect_equal(size_of(efi.TableHeader), 24)
+    expect_equal(size_of(efi.SystemTable), 120)
+    expect_equal(offset_of(efi.SystemTable, con_out), 64)
+    expect_equal(offset_of(efi.SystemTable, runtime_services), 88)
+    expect_equal(offset_of(efi.SystemTable, boot_services), 96)
+    expect_equal(offset_of(efi.SimpleTextOutput, output_string), 8)
+    expect_equal(offset_of(efi.BootServices, get_memory_map), 56)
+    expect_equal(offset_of(efi.BootServices, exit_boot_services), 232)
+    expect_equal(offset_of(efi.RuntimeServices, reset_system), 104)
+    expect_equal(size_of(efi.MemoryDescriptor), 40)
+    expect_equal(offset_of(efi.MemoryDescriptor, physical_start), 8)
+}
+
+struct Console { protocol: efi.SimpleTextOutput, calls: i64, count: i64, last: u16, status: u64 }
+
+fn record(console: *efi.SimpleTextOutput, text: *u16) -> u64 {
+    let mock = console as *Console
+    mock.calls += 1
+    var i = 0
+    while i < 128 && text[i] != 0 {
+        mock.last = text[i]
+        mock.count += 1
+        i += 1
+    }
+    if i == 128 { return efi.INVALID_PARAMETER }
+    mock.status
+}
+
+// Keep UCS-2 scalars intact across chunks and propagate the full firmware status.
+pub fn test_console(ctx: *Context) {
+    var mock = zeroed(Console)
+    let out = &mock.protocol
+    expect_equal(efi.write(null, "x"), efi.INVALID_PARAMETER)
+    expect_equal(efi.write(out, "x"), efi.INVALID_PARAMETER)
+    out.output_string = c_callback(record)
+    expect_equal(efi.write(out, ""), efi.SUCCESS)
+    for bad in ["\0", "\xff", "😀"] { expect_equal(efi.write(out, str(bad)), efi.INVALID_PARAMETER) }
+    expect_equal(mock.calls, 0)
+    let full = repeat(ctx.mem, "a", 127)
+    mock.status = 1
+    expect_equal(efi.write(out, format(ctx.mem, f"{full}한")), 1u64)
+    expect_equal(mock.calls, 2)
+    expect_equal(mock.count, 128)
+    expect_equal(mock.last, 0xd55cu16)
+    mock.status = efi.BUFFER_TOO_SMALL
+    expect_equal(efi.write(out, format(ctx.mem, f"{full}b")), efi.BUFFER_TOO_SMALL)
+    expect_equal(mock.calls, 3)
+}

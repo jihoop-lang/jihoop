@@ -75,7 +75,7 @@ The [libmath guide](https://jihoop-lang.github.io/libmath/docs/) lives with its 
 - [Compiler and command line](compiler.md) describes the driver, the
   intermediate instructions and the tinyasm backend.
 - [Compiling C](c.md) covers header imports, calls in both directions and static libraries.
-- [Targets and cross-compilation](targets.md) covers Linux, macOS, Windows, WASI and cross-host tests.
+- [Targets and cross-compilation](targets.md) covers Linux, macOS, Windows, x86-64 UEFI, WASI and cross-host tests.
 - [Optimization](optimization.md) describes the shared passes, target-specific
   code generation and code size measurements.
 - [Benchmarks](benchmarks.md) cover compiler checks, verification costs and execution times against GCC.

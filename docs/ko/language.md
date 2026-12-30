@@ -1335,8 +1335,9 @@ fn twice(n: i64) -> i64 {
 다시 값을 쓴 뒤에 읽어야 합니다. `comptime`과 wasm32에서는 인라인
 어셈블리를 쓸 수 없습니다.
 
-`import "@std/prelude.jhp" *`로 모든 타깃에서 입출력과 메모리 할당을
-사용할 수 있습니다. [리눅스 함수](../../lib/libjihoop/linux.jhp)는
+호스트 타깃에서는 `import "@std/prelude.jhp" *`로 입출력과 메모리 할당을
+사용할 수 있습니다. [x86-64 UEFI](targets.md#x86-64-uefi)에서는 펌웨어 콘솔과
+부트 서비스를 사용하세요. [리눅스 함수](../../lib/libjihoop/linux.jhp)는
 [타깃별 어셈블리 코드](../../lib/libjihoop/crt.jhp)를 호출합니다. 기존의
 `syscall(number, ...)`도 이 코드를 거칩니다. 번호 뒤에 정수나 포인터 인자를
 최대 여섯 개까지 받으며 남는 자리는 0으로 채웁니다. Wasm은 WASI를 사용합니다.

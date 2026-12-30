@@ -1,7 +1,8 @@
 # 타깃과 교차 컴파일
 
-모든 jihoop 컴파일러에서 `build`, `cc`, `check`와 `emit-core`에 `--target`을
-지정할 수 있습니다. 기본값은 컴파일러가 실행 중인 운영체제와 아키텍처입니다.
+`build`, `check`와 `emit-core`에 `--target`을 지정할 수 있습니다.
+호스트 타깃에서는 `cc`도 지원합니다. 기본값은 컴파일러가 실행 중인
+운영체제와 아키텍처입니다.
 `run`은 현재 네이티브 호스트용 프로그램을 실행합니다. 다른 타깃이나 WASI 모듈에는
 `build`를 쓰세요. 네이티브 호스트에서는 [`jihoop stage`](tools.md)에도
 `--target`을 지정해 실행 파일과 필요한 리소스를 함께 묶을 수 있습니다.
@@ -12,6 +13,7 @@
 | `aarch64-linux` (`aarch64`) | ELF64 | 8 | 리눅스 AArch64 시스템 호출 |
 | `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
 | `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows 콘솔, Win32 |
+| `x86_64-uefi` (`uefi`) | PE32+ EFI 애플리케이션 | 8 | x64 펌웨어, EFIAPI |
 | `wasm32-wasi` (`wasm32`) | WebAssembly 명령 모듈 | 4 | WASI Preview 1과 대량 메모리 연산 |
 
 두 이름으로 같은 코드를 생성합니다. `libjihoop.target.target_id(name)`은
@@ -42,6 +44,87 @@ node scripts/wasi.cjs out/hello.wasm world
 세 명령 모두 `Hello, world`를 출력합니다. 빌드에는 jihoop만 있으면 됩니다.
 에뮬레이터와 런타임은 다른 타깃의 바이너리를 실행할 때 씁니다. AArch64
 리눅스에서는 `out/hello.arm`을 직접 실행합니다.
+
+## x86-64 UEFI
+
+저장소에서 [펌웨어 인사 예제](../../examples/native/uefi.jhp)를 빌드해 보세요.
+FAT 볼륨의 [이동식 미디어 기본 경로](https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html)에
+파일을 두면 펌웨어가 애플리케이션을 찾을 수 있습니다.
+
+```sh
+mkdir -p out/uefi/esp/EFI/BOOT
+out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+```
+
+Jihoop은 DLL을 가져오지 않고 재배치할 수 있는 서명 없는 EFI 애플리케이션을
+만듭니다. SDK나 외부 링커가 필요 없습니다.
+[Secure Boot](https://uefi.org/specs/UEFI/2.10/32_Secure_Boot_and_Driver_Signing.html)
+정책에 따라 신뢰할 수 있는 서명이 필요할 수 있습니다.
+
+펌웨어는 [진입점](https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html)에
+이미지 핸들과 시스템 테이블 포인터를 넘깁니다. 두 번째 인자는 `*u8`이나 직접
+정의한 테이블의 포인터로도 받을 수 있습니다. 호출자에게 제어를 돌려줄 때는
+EFI 상태 코드 64비트를 그대로 `u64`로 반환하세요.
+
+```text
+import libjihoop.uefi as efi
+
+fn efi_main(image: *u8, system: *efi.SystemTable) -> u64 {
+    efi.write(system.con_out, "Hello from Jihoop on x86-64 UEFI!\r\n")
+}
+```
+
+`jihoop init`으로 만든 새 프로젝트에서는 이 코드를 `src/main.jhp`에 넣으세요.
+`jihoop build --project --target uefi`는 `out/NAME.efi`를 만듭니다.
+부팅 경로에 바로 저장하려면 `build.jhp`를 아래처럼 작성하고
+`jihoop build boot --target uefi`를 실행하세요. 두 [작업](tasks.md) 모두
+`project.jhp`에 선언한 진입 파일을 사용합니다.
+
+```text
+import std.build { Context, executable, project }
+import "project.jhp" as config
+
+pub fn build(ctx: *Context) {
+    project(ctx)
+}
+
+pub fn boot(ctx: *Context) {
+    executable(ctx, config.project().entry, "out/uefi/esp/EFI/BOOT/BOOTX64.EFI")
+}
+```
+
+[펌웨어 인터페이스](../../lib/libjihoop/uefi.jhp)에는 콘솔, 메모리 할당,
+메모리 맵, `ExitBootServices`와 시스템 재설정이 있습니다. `efi.write`는 스택에서
+UTF-8을 NUL로 끝나는 UCS-2로 변환합니다. 잘못된 UTF-8, 문자열 안의 NUL,
+U+FFFF를 넘는 문자는 거부합니다. 줄을 바꿀 때는 `\r\n`을 쓰세요.
+펌웨어 함수는 `cfn` 필드로 호출하고 콜백은 `c_callback`으로 전달합니다.
+둘 다 [x64 펌웨어 호출 규약](https://uefi.org/specs/UEFI/2.10/02_Overview.html)을 따릅니다.
+
+이 타깃은 Jihoop 소스만 받습니다. C 소스 파일과 C 헤더 가져오기는 지원하지
+않습니다. 프로세스 시작 코드, `std.io`, `std.arena`, 리눅스 시스템 호출과
+동적 로더가 없습니다. 콘솔 출력은 부트 서비스를 종료하기 전에 마치세요.
+[`ExitBootServices`](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)가
+성공하면 운영체제가 시스템을 제어합니다. 이후에는 펌웨어로 반환하거나
+부트 서비스와 콘솔 프로토콜을 다시 호출하면 안 됩니다.
+
+QEMU에서 부팅하려면 같은 버전의 OVMF 코드 파일과 변수 파일을 준비하세요.
+아래 명령은 Debian 경로를 사용합니다. 가상 머신은 부팅 디렉터리를 읽기 전용으로
+열고 변수 저장소의 변경 사항은 임시 스냅샷에 기록합니다.
+
+```sh
+qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
+  -display none -serial stdio -monitor none \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+  -drive if=pflash,format=raw,snapshot=on,file=/usr/share/OVMF/OVMF_VARS_4M.fd \
+  -drive if=virtio,format=raw,readonly=on,file=fat:out/uefi/esp
+```
+
+시리얼 콘솔에 `Hello from Jihoop on x86-64 UEFI!`가 출력된 뒤 펌웨어로
+돌아갑니다. Ctrl+C로 QEMU를 종료하세요. `out/jihoop test uefi images/uefi`는
+에뮬레이터 없이 실행됩니다. 선택 테스트 `out/jihoop test uefi_boot/handoff`는
+[테스트 전용 이미지](../../tests/uefi_boot.jhp)로 부팅해 메모리 맵을 읽고,
+부트 서비스를 종료한 뒤 가상 머신의 전원을 끕니다. 실행 파일과 펌웨어 경로는
+`QEMU_SYSTEM_X86_64`, `OVMF_CODE`, `OVMF_VARS`로 바꿀 수 있습니다.
 
 ## macOS와 Windows
 
@@ -140,7 +223,7 @@ X0부터 X7까지와 X13부터 X16까지를 재사용할 수 있습니다. 호�
 
 ## 리눅스에서 C 호출하기
 
-C 헤더 가져오기, 모든 타깃의 혼합 소스 빌드, 리눅스 오브젝트와 정적
+C 헤더 가져오기, 호스트용 혼합 소스 빌드, 리눅스 오브젝트와 정적
 라이브러리 링크는 [C 컴파일](c.md)을 참고하세요. 이 절에서는 이미 빌드된
 공유 라이브러리를 다룹니다.
 
@@ -537,17 +620,18 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 경로에는 이 규칙을 적용하지 않습니다. [x86-64 기본 구현](../../lib/libjihoop/platform.jhp),
 [AArch64 리눅스](../../lib/libjihoop/platform.aarch64.jhp),
 [macOS](../../lib/libjihoop/platform.macos.jhp),
-[Windows](../../lib/libjihoop/platform.windows.jhp)와
-[WASI 구현](../../lib/libjihoop/platform.wasm32.jhp)을 참고하세요. 애플리케이션 코드에는
+[Windows](../../lib/libjihoop/platform.windows.jhp),
+[UEFI](../../lib/libjihoop/platform.uefi.jhp)와
+[WASI 구현](../../lib/libjihoop/platform.wasm32.jhp)을 참고하세요. 호스트용 애플리케이션에는
 이식 가능한 [io](../../lib/std/io.jhp)와 [arena](../../lib/std/arena.jhp) 도우미를 쓰세요.
 
 아직 `.jp`를 쓰는 의존성에서도 같은 규칙으로 `include "platform.jp"`에 대해
 `platform.ARCH.jp`를 선택합니다. 두 버전이 모두 있어도 로더는 가져올 경로의
 확장자를 유지합니다.
 
-아키텍처를 명시한 별칭을 쓰더라도 접미사는 `.macos.jhp`와 `.windows.jhp`입니다.
-[두 타깃의 테스트](../../tests/cases/desktop.jhp)는 파일 선택과 리눅스 전용 기능의
-오류 진단을 검사합니다.
+아키텍처를 명시한 별칭을 쓰더라도 접미사는 `.macos.jhp`, `.windows.jhp`, `.uefi.jhp`입니다.
+[데스크톱 테스트](../../tests/cases/desktop.jhp)와 [UEFI 테스트](../../tests/cases/uefi.jhp)에서
+파일 선택과 리눅스 전용 기능의 오류 진단을 검사합니다.
 
 Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `out/jihoop test cross`를
 실행하세요. 실행 파일 경로는 `NODE`, `QEMU_AARCH64`, `QEMU_X86_64`로 지정할 수

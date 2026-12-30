@@ -3,7 +3,8 @@
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
 Jihoop에서는 프로그램을 작성하고 그 프로그램의 성질을 같은 파일에서 증명할 수 있습니다.
-Linux, macOS, Windows용 실행 파일과 WASI용 WebAssembly를 만듭니다.
+Linux, macOS, Windows용 실행 파일과 [x86-64 UEFI 애플리케이션](docs/ko/targets.md#x86-64-uefi),
+WASI용 WebAssembly를 만듭니다.
 
 기본 설정에서는 컴파일러가 배열과 슬라이스의 범위, 뷰를 만들 때 필요한
 포인터 조건과 정수 나눗셈의 안전성을 컴파일할 때 증명합니다.
@@ -34,6 +35,19 @@ out/jihoop learn --ko
 실습 중에는 `:hint`로 힌트를 보고 `:quit`으로 나갈 수 있습니다.
 도전 문제는 `out/jihoop learn --ko challenge`로 시작하세요.
 자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
+
+## x86-64 UEFI 부팅
+
+[펌웨어 예제](examples/native/uefi.jhp)를 빌드하고
+[QEMU와 OVMF로 부팅](docs/ko/targets.md#x86-64-uefi)해 보세요.
+
+```sh
+mkdir -p out/uefi/esp/EFI/BOOT
+out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+```
+
+예제는 펌웨어 콘솔에 인사를 출력한 뒤 반환합니다. `out/jihoop test uefi_boot/handoff`는
+QEMU와 OVMF에서 메모리 맵을 읽고 부트 서비스를 종료하는 과정까지 검사합니다.
 
 ## 프로그램과 증명
 
@@ -83,7 +97,7 @@ jihoop search --ko 커널
 ```
 
 기본 설정으로 빌드한 `examples/hello.jhp`는 리눅스 x86-64에서 818바이트,
-AArch64에서 828바이트입니다. 다섯 타깃에서 인사 예제와 증명 검사기,
+AArch64에서 828바이트입니다. 다섯 호스트 타깃에서 인사 예제와 증명 검사기,
 컴파일러를 빌드한 [전체 파일 크기](docs/ko/optimization.md#코드-크기)를 비교해 보세요.
 
 [검사 시간 벤치마크](docs/ko/benchmarks.md#개발-버전의-검사-시간)에서는

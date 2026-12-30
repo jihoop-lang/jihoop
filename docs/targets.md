@@ -1,7 +1,8 @@
 # Targets and cross-compilation
 
-Use `--target` with `build`, `cc`, `check` or `emit-core`. The default is the
-compiler's own operating system and architecture. `run` executes a program
+Use `--target` with `build`, `check` or `emit-core`. The hosted targets
+also support `cc`. The default is the compiler's own operating system
+and architecture. `run` executes a program
 on the current native host. Use `build` for another target or a WASI module.
 On a native host, [`jihoop stage`](tools.md) also accepts `--target` and
 packages the binary together with its runtime files.
@@ -12,6 +13,7 @@ packages the binary together with its runtime files.
 | `aarch64-linux` (`aarch64`) | ELF64 | 8 | Linux AArch64 syscalls |
 | `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
 | `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows console, Win32 |
+| `x86_64-uefi` (`uefi`) | PE32+ EFI application | 8 | x64 firmware, EFIAPI |
 | `wasm32-wasi` (`wasm32`) | WebAssembly command module | 4 | WASI Preview 1 and bulk memory |
 
 Both names generate the same code. `libjihoop.target.target_id(name)`
@@ -41,6 +43,88 @@ node scripts/wasi.cjs out/hello.wasm world
 All three print `Hello, world`. Building these artifacts requires only
 jihoop. The emulators and runtime are for executing non-native binaries.
 On AArch64 Linux, execute `out/hello.arm` directly.
+
+## x86-64 UEFI
+
+Build the [firmware greeting](../examples/native/uefi.jhp) in a checkout.
+The [removable media path](https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html)
+lets the firmware find the application on a FAT volume.
+
+```sh
+mkdir -p out/uefi/esp/EFI/BOOT
+out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+```
+
+Jihoop emits an unsigned, relocatable EFI application with no DLL imports.
+It needs no SDK or external linker.
+[Secure Boot](https://uefi.org/specs/UEFI/2.10/32_Secure_Boot_and_Driver_Signing.html)
+may require a trusted signature.
+
+The [entry point](https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html)
+takes an opaque image handle and a pointer to the system table. The
+second parameter can also be a raw `*u8` or a pointer to your own table
+definition. Return the full `u64` EFI status to resume the caller.
+
+```text
+import libjihoop.uefi as efi
+
+fn efi_main(image: *u8, system: *efi.SystemTable) -> u64 {
+    efi.write(system.con_out, "Hello from Jihoop on x86-64 UEFI!\r\n")
+}
+```
+
+In a new `jihoop init` project, put that code in `src/main.jhp`.
+`jihoop build --project --target uefi` writes `out/NAME.efi`. To build
+the boot volume layout, use this `build.jhp` and run
+`jihoop build boot --target uefi`. Both [tasks](tasks.md) use the
+entry declared in `project.jhp`.
+
+```text
+import std.build { Context, executable, project }
+import "project.jhp" as config
+
+pub fn build(ctx: *Context) {
+    project(ctx)
+}
+
+pub fn boot(ctx: *Context) {
+    executable(ctx, config.project().entry, "out/uefi/esp/EFI/BOOT/BOOTX64.EFI")
+}
+```
+
+The [bindings](../lib/libjihoop/uefi.jhp) expose the console, memory
+allocation, memory map, `ExitBootServices` and system reset. `efi.write`
+uses stack storage to convert UTF-8 to NUL-terminated UCS-2. It rejects
+invalid UTF-8, embedded NUL and scalars above U+FFFF. Use `\r\n` for a
+new line. Call firmware through `cfn` fields and pass callbacks with
+`c_callback`. Both use the [x64 firmware calling convention](https://uefi.org/specs/UEFI/2.10/02_Overview.html).
+
+This freestanding target accepts Jihoop source only. C source files and
+C header imports are unsupported. It has no process startup, `std.io`,
+`std.arena`, Linux system calls or dynamic loader. Use the firmware
+console before leaving boot services. After a successful
+[`ExitBootServices`](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html),
+the OS owns the machine. Do not return to the firmware or call boot
+services or console protocols again.
+
+To boot the greeting in QEMU, use a matching OVMF code and variables
+pair. The following paths are for Debian. The VM reads the boot directory
+and keeps changes to the variable store in a temporary snapshot.
+
+```sh
+qemu-system-x86_64 -machine q35,accel=tcg -m 128M -nic none \
+  -display none -serial stdio -monitor none \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+  -drive if=pflash,format=raw,snapshot=on,file=/usr/share/OVMF/OVMF_VARS_4M.fd \
+  -drive if=virtio,format=raw,readonly=on,file=fat:out/uefi/esp
+```
+
+Look for `Hello from Jihoop on x86-64 UEFI!` on the serial console.
+The greeting returns to the firmware. Stop QEMU with Ctrl+C.
+Run `out/jihoop test uefi images/uefi` without an emulator. The optional
+`out/jihoop test uefi_boot/handoff` boots a [separate test image](../tests/uefi_boot.jhp),
+reads the memory map, exits boot services and powers off the VM.
+Set `QEMU_SYSTEM_X86_64`, `OVMF_CODE` and `OVMF_VARS` to override its paths.
 
 ## macOS and Windows
 
@@ -140,8 +224,8 @@ survive a call can use preserved registers or the frame.
 
 ## Calling C on Linux
 
-See [Compiling C](c.md) to import a C header, build sources together for
-any target, or link Linux objects and archives. This section covers
+See [Compiling C](c.md) to import a C header, build sources together on
+hosted targets, or link Linux objects and archives. This section covers
 existing shared libraries.
 
 Use `std.ffi` on x86-64 or AArch64 with glibc 2.34 or newer.
@@ -545,17 +629,19 @@ rule does not change the root path supplied on the command line. See
 [the x86-64 default](../lib/libjihoop/platform.jhp),
 [AArch64 Linux](../lib/libjihoop/platform.aarch64.jhp),
 [macOS](../lib/libjihoop/platform.macos.jhp),
-[Windows](../lib/libjihoop/platform.windows.jhp) and
-[the WASI implementation](../lib/libjihoop/platform.wasm32.jhp). Use the portable
+[Windows](../lib/libjihoop/platform.windows.jhp),
+[UEFI](../lib/libjihoop/platform.uefi.jhp) and
+[the WASI implementation](../lib/libjihoop/platform.wasm32.jhp). On hosted targets use the portable
 [io](../lib/std/io.jhp) and [arena](../lib/std/arena.jhp) helpers in application code.
 
 For a dependency that still uses `.jp`, the same rule selects
 `platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
 extension in the source path even when both versions exist.
 
-Use `.macos.jhp` and `.windows.jhp` even with an architecture-qualified
-alias. [The desktop tests](../tests/cases/desktop.jhp) check both selectors
-and the diagnostics for Linux-only features.
+Use `.macos.jhp`, `.windows.jhp` and `.uefi.jhp` even with an architecture-qualified
+alias. The [desktop tests](../tests/cases/desktop.jhp) and
+[UEFI tests](../tests/cases/uefi.jhp) check file selection and diagnostics
+for Linux-only features.
 
 Run `out/jihoop test cross` with Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the

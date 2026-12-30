@@ -3,8 +3,8 @@
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
 Write a short program, then prove a rule about it in the same file.
-Jihoop compiles to native code on Linux, macOS and Windows, and to
-WebAssembly for WASI.
+Jihoop compiles to native code on Linux, macOS and Windows, to
+[x86-64 UEFI applications](docs/targets.md#x86-64-uefi) and to WebAssembly for WASI.
 
 By default the compiler proves array and slice bounds, non-null
 constructors and safe integer division before your program runs.
@@ -165,7 +165,7 @@ Get an archive and `SHA256SUMS` from
 Save them in an empty directory and run
 `sha256sum --ignore-missing -c SHA256SUMS` before extracting the archive.
 Keep `bin/`, `lib/` and `docs/` together. Each compiler in this tree
-can build for all five targets.
+can cross-compile for every [target](docs/targets.md).
 
 On Linux, add the extracted `bin/` directory to your `PATH`. For WASI
 Preview 1, run [Wasmtime](https://docs.wasmtime.dev/cli-options.html#run)
@@ -214,7 +214,13 @@ node scripts/wasi.cjs out/tree.wasm
 ```
 
 See [targets and cross-compilation](docs/targets.md) to run the compiler
-itself under WASI.
+itself under WASI. To boot the [UEFI example](examples/native/uefi.jhp)
+in [QEMU with OVMF](docs/targets.md#x86-64-uefi), build its EFI application.
+
+```sh
+mkdir -p out/uefi/esp/EFI/BOOT
+out/jihoop build --target x86_64-uefi -O3 examples/native/uefi.jhp -o out/uefi/esp/EFI/BOOT/BOOTX64.EFI
+```
 
 Run `out/jihoop check --watch examples/modules/switch.jhp` on Linux to
 recheck edits and reuse verified dependencies. An editor can also start
@@ -454,7 +460,7 @@ allows the compiler to use local vector instructions. The default is
 
 The default build of `examples/hello.jhp` is 818 bytes on Linux x86-64
 and 828 bytes on Linux AArch64. [Compare whole files](docs/optimization.md#code-size)
-for the greeting, proof checker and compiler on all five targets.
+for the greeting, proof checker and compiler on the five hosted targets.
 
 The [check time benchmark](docs/benchmarks.md#check-time-in-the-development-compiler)
 compares compiler versions on Jihoop, Jem and generated programs of
@@ -492,6 +498,8 @@ to compare a local build. Both suites check every timed result.
 | `out/jihoop test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
 | `out/jihoop test` | Test the compiler and generated programs. Fetch the session helpers once with `out/jihoop -C testing/terminal fetch`. |
 | `out/jihoop test desktop` | Cross-compile macOS and Windows programs and check target diagnostics. |
+| `out/jihoop test uefi images/uefi` | Check the firmware entry, console, target selection and PE32+ image. |
+| `out/jihoop test uefi_boot/handoff` | Boot with QEMU and OVMF, exit boot services and power off the VM. |
 | `out/jihoop ci desktop --offline -O3` | Cross-build both toolchains on Linux and verify the Apple Silicon binaries' signed pages. CI also runs the Windows tools on Windows. |
 | `out/jihoop test cross` | Run both Linux targets and WASI and compare all nine compiler builds. Requires Node and QEMU. |
 | `out/jihoop test abi` | Check layouts, mixed arguments and callbacks with a C compiler and glibc 2.34 or later. |

@@ -1121,6 +1121,8 @@ combines text and constant data in memory. For macOS and Windows the
 builds system import tables and records absolute pointers for rebasing.
 [Mach-O](../compiler/tinyasm/macho.jhp) and [PE32+](../compiler/tinyasm/pe.jhp)
 use the same instruction encoders as their corresponding Linux targets.
+For [x86-64 UEFI](targets.md#x86-64-uefi), the PE writer omits system
+imports and points the loader at the x64 callback adapter for `efi_main`.
 
 On Linux, [entry selection](../compiler/entry.jhp) prefers a user-defined
 `_start`. Otherwise it adds [libjihoop's startup function](../lib/libjihoop/crt.jhp)

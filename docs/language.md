@@ -1344,7 +1344,8 @@ count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
 before reading them. Inline assembly is unavailable in `comptime` and
 on wasm32.
 
-`import "@std/prelude.jhp" *` provides I/O and allocation on all targets.
+`import "@std/prelude.jhp" *` provides I/O and allocation on hosted targets.
+On [x86-64 UEFI](targets.md#x86-64-uefi), use the firmware console and boot services.
 The [Linux wrappers](../lib/libjihoop/linux.jhp) use the target's
 [assembly routine](../lib/libjihoop/crt.jhp). Existing Linux calls to
 `syscall(number, ...)` use the same routine, accepting up to six integer

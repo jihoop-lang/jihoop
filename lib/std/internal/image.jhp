@@ -1,6 +1,6 @@
 // Check Jihoop executables independently of the compiler's image writers.
 // Validate header and table bounds before reading individual fields.
-import "../../libjihoop/target.jhp" { target_id, linux_target, X86_64, AARCH64, MACOS, WINDOWS, WASM32 }
+import "../../libjihoop/target.jhp" { target_id, linux_target, X86_64, AARCH64, MACOS, WINDOWS, UEFI, WASM32 }
 import "../arena.jhp" { Arena }
 import "../result.jhp" { Result, Ok, Err }
 import "../string.jhp" { to_c }
@@ -109,7 +109,7 @@ fn elf(mem: *Arena, data: []u8, target: i64, dynamic: bool) -> Result([]u8, str)
 
 // PE file offsets and virtual addresses have independent alignments.
 // Earlier Jihoop executables also aligned sections on disk to 4 KiB.
-fn pe(data: []u8) -> Result(i64, str) {
+fn pe(data: []u8, firmware: bool) -> Result(i64, str) {
     if data.len < 64 || str(data[..2]) != "MZ" { return Err("invalid PE header") }
     let header = field(data, 60, 4)?
     let optional = header + 24
@@ -118,6 +118,16 @@ fn pe(data: []u8) -> Result(i64, str) {
         field(data, header + 4, 2)? != 0x8664 || field(data, header + 20, 2)? != 240 ||
         (field(data, header + 22, 2)? & 0x2002) != 2 || field(data, optional, 2)? != 0x20b {
         return Err("expected an x64 PE32+ executable")
+    }
+    if field(data, optional + 68, 2)? != (if firmware { 10 } else { 3 }) {
+        return Err("unexpected PE subsystem")
+    }
+    if firmware {
+        if field(data, optional + 108, 4)? != 16 || field(data, optional + 120, 8)? != 0 ||
+            field(data, optional + 208, 8)? != 0 {
+            return Err("expected an EFI application without imports")
+        }
+        if (field(data, header + 22, 2)? & 1) != 0 { return Err("stripped EFI relocations") }
     }
     let count = field(data, header + 6, 2)?
     let page = field(data, optional + 32, 4)?
@@ -131,6 +141,7 @@ fn pe(data: []u8) -> Result(i64, str) {
     var mapped = end
     let entry = field(data, optional + 16, 4)?
     var code = 0
+    var has_reloc = false
     for i in 0..count {
         let section = table + i * 40
         let size = field(data, section + 8, 4)?
@@ -147,6 +158,35 @@ fn pe(data: []u8) -> Result(i64, str) {
         }
         end = offset + padded
         mapped = address + extent
+        if firmware && named(data, section, ".reloc\0\0") {
+            if has_reloc || flags != 0x42000040 ||
+                field(data, optional + 152, 4)? != address || field(data, optional + 156, 4)? != size {
+                return Err("invalid EFI relocation directory")
+            }
+            // Each block describes one image page. Jihoop emits DIR64
+            // fixups and ABSOLUTE padding, including for an empty block.
+            var pos = offset
+            while pos < offset + size {
+                let remaining = offset + size - pos
+                if remaining < 8 { return Err("short EFI relocation block") }
+                let base = field(data, pos, 4)?
+                let bytes = field(data, pos + 4, 4)?
+                if base % page != 0 || base >= limit || bytes < 8 || bytes % 4 != 0 || bytes > remaining {
+                    return Err("invalid EFI relocation block")
+                }
+                let next = pos + bytes
+                pos += 8
+                while pos < next {
+                    let fixup = field(data, pos, 2)?
+                    let kind = fixup >> 12
+                    if kind != 0 && (kind != 10 || base + (fixup & 4095) > limit - 8) {
+                        return Err("invalid EFI relocation entry")
+                    }
+                    pos += 2
+                }
+            }
+            has_reloc = true
+        }
         if (flags & 0x20000000) != 0 {
             if code != 0 || !named(data, section, ".text\0\0\0") ||
                 (flags & 0xc0000000) != 0x40000000 { return Err("invalid executable PE section") }
@@ -155,6 +195,7 @@ fn pe(data: []u8) -> Result(i64, str) {
         }
     }
     if code == 0 { return Err("missing PE code section") }
+    if firmware && !has_reloc { return Err("missing EFI relocation directory") }
     Ok(code)
 }
 
@@ -244,7 +285,7 @@ fn macho(data: []u8) -> Result(i64, str) {
 }
 
 fn non_elf_size(mem: *Arena, data: []u8, name: str, target: i64) -> Result(i64, str) {
-    if target == WINDOWS { return pe(data) }
+    if target == WINDOWS || target == UEFI { return pe(data, target == UEFI) }
     if target == MACOS { return macho(data) }
     if target == WASM32 {
         if data.len < 8 || str(data[..8]) != "\0asm\x01\0\0\0" { return Err("invalid Wasm header") }
