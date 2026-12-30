@@ -303,8 +303,8 @@ pub fn test_windows(ctx: *Context) {
 Add `pub import "images.jhp" as images` to `tests/main.jhp` and run
 `jihoop test images/windows`. `expect_image` checks the file without
 running it. Both short and qualified [target names](targets.md) work.
-It checks Jihoop's static Linux and Jihoox ELF segments, Windows and UEFI PE sections
-and macOS Mach-O load commands, including the entry point. For
+It checks Linux static ELF segments, Jihoox JX64 images, Windows and UEFI
+PE sections and macOS Mach-O load commands, including the entry point. For
 [`uefi`](targets.md#x86-64-uefi) it also checks the EFI application
 subsystem, empty import directories and relocation directory.
 For Wasm it checks the magic bytes and version only.
@@ -312,6 +312,11 @@ For Wasm it checks the magic bytes and version only.
 For an in-memory image, `check_image(ctx.mem, bytes, target)` accepts
 a `[]u8` slice and returns `Result([]u8, str)`. Success gives you the
 same bytes for further comparisons. Failure gives you a diagnostic.
+On [Jihoox](targets.md#x86-64-jihoox) the check uses
+[`libjihoop.jx.inspect`](../lib/libjihoop/jx.jhp). It verifies both
+versions, the entry kind and code offset, service bits, segment bounds
+and exact file length. Use `jihoop test jihoox/header` to exercise
+these checks with a hand-built image.
 
 For Linux executables linked against system libraries, use
 `expect_dynamic_image(path, target)` or
@@ -322,7 +327,8 @@ occupy separate virtual pages, even when they share a page in the file.
 
 To compare code size across compiler versions, call
 `image_code_size(ctx.mem, bytes, target)`. It returns `Result(i64, str)`.
-The count covers the single executable load segment on Linux and Jihoox, the unpadded
+The count covers the executable load segment on Linux, the code bytes
+before the debug area on Jihoox, the unpadded
 `.text` section on Windows or UEFI, the `__text` section on macOS or the whole Wasm
 module. Linux measurements also accept older layouts. Use `check_image`
 or `check_dynamic_image` to check the current layout and entry point.

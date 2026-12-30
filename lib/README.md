@@ -71,14 +71,20 @@ provides mathematical structures and proofs as a Git dependency.
 
 On Linux and [Jihoox](../docs/targets.md#x86-64-jihoox) the compiler carries the startup code, termination and the raw
 system call interface. Even a standalone compiler can build a program
-with only `main`. Applications can [supply their own entry point](../examples/native/start.jhp).
+with only `main`. A [custom Linux entry](../examples/native/start.jhp) can
+read the initial stack. A [custom Jihoox entry](../docs/targets.md#x86-64-jihoox)
+can take a pointer to [`Launch`](libjihoop/jihoox.jhp).
 The Linux wrappers use [x86-64](libjihoop/numbers.jhp) or
 [AArch64](libjihoop/numbers.aarch64.jhp) constants. Raw failures are
 negative Linux error numbers. The compiler links reachable definitions
 from source. No separate archive, external assembler or C runtime is
 required.
 
-Jihoox shares the x86-64 Linux syscall numbers for common operations.
+JX64 programs use [Jihoox service numbers](libjihoop/jihoox.jhp).
+Use [`libjihoop.kernel`](libjihoop/kernel.jihoox.jhp) to query the
+current process with `kernel.services()` or inspect a program with
+`kernel.inspect(path)`. The [JX64 reader](libjihoop/jx.jhp) also works
+on other targets when the file bytes are already in memory.
 Use `std.thread.cpu_count()` for the calling thread's available CPUs and
 `std.thread.current_cpu()` for its current CPU. `std.process` uses the
 [Jihoox spawn call](libjihoop/jihoox.jhp) to launch a child with its own

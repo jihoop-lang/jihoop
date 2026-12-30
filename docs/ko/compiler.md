@@ -98,8 +98,10 @@ WASI 컴파일러에서는 표준 입력에 연결된 파일을 식별할 수 �
 프로젝트를 검사합니다. `jihoop install .`으로 [명령을 설치](tools.md)할 수 있습니다.
 
 `build`는 목적지 옆에 임시 파일을 쓰고 성공하면 이름을 바꿉니다. 입력 파일을
-목적지로 지정할 수 없습니다. `run`은 `argv[0]`에 소스 경로를 넣습니다.
-리눅스와 Jihoox에서는 `memfd_create`와 `execveat`를 사용합니다.
+목적지로 지정할 수 없습니다. `run`은 소스 경로를 프로그램 이름으로 씁니다.
+리눅스에서는 `memfd_create`와 `execveat`를 사용합니다.
+[Jihoox](targets.md#x86-64-jihoox)에서는 실행 중인 프로그램을 메모리에
+만든 JX64 이미지로 교체합니다.
 [macOS와 Windows](targets.md#macos와-windows)에서는 임시 실행 파일로
 자식 프로세스를 시작하고 자식이 종료되면 파일을 지웁니다. 실행이 제한된 환경에서는
 `build`로 저장한 바이너리를 실행하세요. 소스나 입출력 오류의 종료 상태는 1, 사용법
@@ -260,8 +262,10 @@ GDB가 `match *e`에서 멈추고 호출 스택에 `main`에서 호출한 줄이
 `quit`로 종료합니다. 같은 실행 파일의 주소를 알고 있다면
 `addr2line -f -e out/tree ADDRESS`로 함수와 파일, 줄 번호를 확인할 수 있습니다.
 
-- `build -g`와 `cc -g`는 리눅스와 Jihoox 실행 파일에 ELF 함수 심벌과
-  DWARF 4 소스 줄 및 호출 프레임 정보를 추가합니다. 프로젝트 진입점은
+- `build -g`와 `cc -g`는 리눅스 실행 파일에 ELF 함수 심벌과
+  DWARF 4 소스 줄 및 호출 프레임 정보를 추가합니다. [Jihoox](targets.md#x86-64-jihoox)는
+  함수 이름과 DWARF 정보를 JX64 디버그 영역에 저장합니다. 이 정보를
+  읽으려면 JX64 레코드 형식을 지원하는 도구가 필요합니다. 프로젝트 진입점은
   `build --project -g`로 빌드하세요. 컴파일러가 이 섹션들을 직접 작성합니다.
 - 실행 파일에 컴파일한 디렉터리와 소스 경로가 들어갑니다. 해당 소스 파일을
   보관하세요. `-g`를 생략하면 기존의 작은 실행 파일을 얻습니다.
@@ -1155,8 +1159,10 @@ ID가 64만큼 차이 나는 변수는 같은 비트를 쓰므로 비트가 켜�
 [정수 인코더](../../compiler/tinyasm/encoder.jhp),
 [부동소수점 인코더](../../compiler/tinyasm/float.jhp)와
 [SIMD 인코더](../../compiler/tinyasm/simd.jhp)가 tinyasm 명령어를 출력합니다. [어셈블러](../../compiler/tinyasm/assembler.jhp)는 상대 호출과 분기를
-수정합니다. [ELF 작성기](../../compiler/tinyasm/elf.jhp)는 텍스트와
-상수 데이터를 메모리에서 합칩니다. macOS와 Windows의
+수정합니다. [이미지 배치 코드](../../compiler/tinyasm/image.jhp)는 직접
+빌드할 때와 정적 링크를 할 때 모두 주소를 정합니다. 리눅스 실행 파일은
+[ELF 작성기](../../compiler/tinyasm/elf.jhp)가, Jihoox 프로그램은
+[JX64 작성기](../../compiler/tinyasm/jx.jhp)가 만듭니다. macOS와 Windows의
 [이미지 생성기](../../compiler/tinyasm/desktop.jhp)는 내부 참조를 해결하고
 시스템 함수 가져오기 표와 주소 재배치에 필요한 포인터 목록을 만듭니다.
 [Mach-O](../../compiler/tinyasm/macho.jhp)와 [PE32+](../../compiler/tinyasm/pe.jhp)는
@@ -1221,11 +1227,16 @@ Core의 `function`은 타입이 지정된 함수 주소를 구합니다. `invoke
   스택에 놓습니다. 호출은 16바이트 스택 정렬을 유지합니다. 결과가 두 워드 이하면
   RAX와 RDX를 쓰고 더 크면 호출자가 R10으로 전달한 목적지를 씁니다. 내부
   ABI입니다.
-- 리눅스와 Jihoox 출력은 `0x400000`에 고정된 ELF64 실행 파일입니다. 헤더와 리터럴은 읽기 전용입니다.
+- 리눅스 출력은 `0x400000`에 고정된 ELF64 실행 파일입니다. 헤더와 리터럴은 읽기 전용입니다.
   C 전역 변수나 블록 안의 정적 변수가 있으면 쓰기 가능한 데이터를 별도 페이지에
   둡니다. 코드는 읽고 실행할 수 있으며 스택은 실행할 수 없습니다.
   실행 세그먼트의 시작에는 [`_start`](targets.md#리눅스-프로세스-진입점)가
   있습니다. 요청하면 초기 스택 포인터를 받으며 복귀할 호출자는 없습니다.
+- [Jihoox](targets.md#x86-64-jihoox)는 JX64를 사용합니다. 로더는 `0x400000`부터
+  쓰기 가능한 데이터와 리터럴, 코드를 서로 다른 페이지에 배치합니다.
+  시작 코드는 스택의 `Launch` 레코드를 읽어 `main(args: []str)`에 인수를
+  그대로 전달하거나 `argc`와 `argv`를 쓰는 프로그램에 맞게 C 방식으로
+  인수를 구성합니다.
 - 리눅스에서 실행 가능한 로더 호출이 있으면 glibc 인터프리터와 재배치 표, GNU RELRO로
   보호되는 로더 페이지를 추가합니다. 나머지 프로그램은 정적으로 빌드합니다.
 

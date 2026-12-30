@@ -1,0 +1,127 @@
+// Jihoox program metadata and workspace jobs. A Job stores only the
+// current evaluation's closures. The kernel keeps the process and output.
+import "jihoox.jhp" as jx
+import "jx.jhp" as image
+import "platform.jhp" { os_open_private, os_close }
+import "../std/bytes.jhp" { copy_into }
+pub import "jihoox.jhp" { JobState, Missing, Running, Waiting, Input, Done, Failed, Stopping, JobExit }
+
+pub struct Services {
+    console: bool
+    files: bool
+    clock: bool
+    threads: bool
+    tasks: bool
+}
+
+fn granted(mask: i64) -> Services {
+    Services { console: (mask & jx.CONSOLE) != 0, files: (mask & jx.FILES) != 0,
+        clock: (mask & jx.CLOCK) != 0, threads: (mask & jx.THREADS) != 0,
+        tasks: (mask & jx.TASKS) != 0 }
+}
+
+pub fn services() -> Services { granted(syscall(jx.NR_SERVICES)) }
+
+pub struct Program {
+    error: i64
+    format: str
+    version: i64
+    entry: str
+    services: Services
+    code: i64
+    literals: i64
+    data: i64
+    zeroed_bytes: i64
+    debug: i64
+}
+
+// The result owns all its data. Inspection never runs the program.
+pub fn inspect(path: str) -> Program {
+    var result = zeroed(Program)
+    var name = zeroed([4096]u8)
+    if path.len >= name.len { result.error = -36; return result }
+    for ch in path { if ch == 0 { result.error = -22; return result } }
+    copy_into(name[..], path);
+    let fd = os_open_private(&name[0])
+    if fd < 0 { result.error = fd; return result }
+    var info = zeroed(jx.ImageInfo)
+    result.error = syscall(jx.NR_INSPECT, fd, &info)
+    os_close(fd);
+    if result.error != 0 { return result }
+    result.format = if info.version == 0 { "ELF64" } else { "JX64" }
+    result.version = info.version
+    result.entry = image.signature(info.kind)
+    result.services = granted(info.services)
+    result.code = info.text
+    result.literals = info.literals
+    result.data = info.initialized
+    result.zeroed_bytes = info.memory - info.initialized
+    result.debug = info.debug
+    result
+}
+
+pub struct Job {
+    private token: i64
+    status: fn[1]() -> JobState
+    output: fn[1]()
+    wait: fn[1]() -> JobExit
+    foreground: fn[1]() -> JobExit
+    cancel: fn[1]() -> JobExit
+}
+
+fn state(token: i64) -> JobState {
+    var result = Missing
+    if token > 0 { syscall(jx.NR_JOB_STATUS, token, &result); }
+    result
+}
+
+fn output(token: i64) { syscall(jx.NR_JOB_OUTPUT, token); }
+
+fn finish(token: i64, operation: i64) -> JobExit {
+    var result = zeroed(JobExit)
+    let status = if token < 0 { token } else { syscall(operation, token, &result) }
+    if status < 0 { result.code = status }
+    result
+}
+
+// Reclaim a reference to an unnamed job listed by jobs(). Tokens
+// belong to this boot and are never reassigned to a different job.
+pub fn job(token: i64) -> Job {
+    Job { token, status: fn() => state(token), output: fn() => output(token),
+        wait: fn() => finish(token, jx.NR_JOB_WAIT),
+        foreground: fn() => finish(token, jx.NR_JOB_FOREGROUND),
+        cancel: fn() => finish(token, jx.NR_JOB_CANCEL) }
+}
+
+pub fn rebuild() -> Job { job(syscall(jx.NR_REBUILD)) }
+pub fn run(path: str) -> Job { launch(path, zeroed([]str)) }
+
+pub fn launch(path: str, args: []str) -> Job {
+    var request = jx.Arguments { program: path, args, environment: zeroed([]str) }
+    job(syscall(jx.NR_JOB_RUN, &request))
+}
+
+pub fn build(path: str) -> Job {
+    var request = path
+    job(syscall(jx.NR_JOB_BUILD, &request))
+}
+
+pub fn test(path: str) -> Job {
+    var request = path
+    job(syscall(jx.NR_JOB_TEST, &request))
+}
+
+pub fn jobs() { syscall(jx.NR_JOBS); }
+
+// The prompt invokes these for persistent bindings. A missing name
+// resolves to a Job reporting Missing without starting another program.
+pub fn named(name: str) -> Job {
+    var request = name
+    job(syscall(jx.NR_JOB_NAMED, &request))
+}
+
+pub fn bind(name: str, value: Job) {
+    var request = name
+    if syscall(jx.NR_JOB_BIND, value.token, &request) == 0 { print("Bound "); print(name); println(".") }
+    else { println("Cannot bind job.") }
+}

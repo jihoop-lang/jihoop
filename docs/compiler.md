@@ -98,8 +98,9 @@ to run the project's checks and `jihoop install .` to [install the command](tool
 
 `build` writes a temporary file beside the destination, then renames it
 after the write succeeds. It rejects a destination that is an input file.
-`run` sets `argv[0]` to the source path. On Linux and Jihoox it uses `memfd_create`
-and `execveat`. On [macOS and Windows](targets.md#macos-and-windows)
+`run` uses the source path as the program name. Linux uses `memfd_create`
+and `execveat`. [Jihoox](targets.md#x86-64-jihoox) replaces the running
+program with a JX64 image held in memory. On [macOS and Windows](targets.md#macos-and-windows)
 it starts a child from a temporary executable and deletes the file when
 the child exits. If the host restricts this, use `build` and run the saved binary. The driver reports source and I/O
 failures with status 1 and usage errors with status 2. A successful
@@ -265,7 +266,9 @@ to leave. With an address from the same executable, `addr2line -f -e out/tree AD
 prints the function, file and line.
 
 - `build -g` and `cc -g` add ELF function symbols and DWARF 4 line
-  and call frame information for Linux and Jihoox executables.
+  and call frame information on Linux. [Jihoox](targets.md#x86-64-jihoox)
+  stores function names and DWARF in a JX64 debug area. Reading it
+  requires a tool that understands the JX64 record format.
   For the project entry use `build --project -g`. The compiler writes the
   sections itself.
 - The executable records the compilation directory and source paths.
@@ -1198,8 +1201,11 @@ it between functions.
 The [integer encoder](../compiler/tinyasm/encoder.jhp),
 [scalar floating-point encoder](../compiler/tinyasm/float.jhp) and
 [SIMD encoder](../compiler/tinyasm/simd.jhp) emit tinyasm instructions. The [assembler](../compiler/tinyasm/assembler.jhp) patches
-relative calls and branches. The [ELF writer](../compiler/tinyasm/elf.jhp)
-combines text and constant data in memory. For macOS and Windows the
+relative calls and branches. The [image layout](../compiler/tinyasm/image.jhp)
+assigns addresses for both direct builds and static links. The
+[ELF writer](../compiler/tinyasm/elf.jhp) emits Linux executables and the
+[JX64 writer](../compiler/tinyasm/jx.jhp) emits Jihoox programs.
+For macOS and Windows the
 [image writer](../compiler/tinyasm/desktop.jhp) resolves local references,
 builds system import tables and records absolute pointers for rebasing.
 [Mach-O](../compiler/tinyasm/macho.jhp) and [PE32+](../compiler/tinyasm/pe.jhp)
@@ -1265,12 +1271,17 @@ in the dump. Try `jihoop emit-core examples/samples.jhp`.
   registers. Remaining words go on the stack. Calls keep 16-byte stack
   alignment. Results of up to two words use RAX and RDX. Larger results
   use a caller-supplied destination passed in R10. This is an internal ABI.
-- Linux and Jihoox output is a fixed-address ELF64 executable at `0x400000`. Headers
+- Linux output is a fixed-address ELF64 executable at `0x400000`. Headers
   and literals are read-only. Programs with C globals or block statics put
   writable data on separate pages. Code is read-execute and the stack is
   non-executable. [`_start`](targets.md#linux-process-entry)
   begins the executable segment. It receives the initial stack pointer
   on request and has no caller to return to.
+- [Jihoox](targets.md#x86-64-jihoox) uses JX64. The loader maps writable
+  data, literals and code on distinct pages starting at `0x400000`.
+  The entry adapter reads a `Launch` record from the stack. It can pass
+  the arguments directly to `main(args: []str)` or construct C-style
+  arguments for a program using `argc` and `argv`.
 - On Linux, reachable loader operations add the glibc interpreter, a relocation table
   and a loader page protected by GNU RELRO. Other programs stay static.
 

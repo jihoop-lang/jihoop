@@ -92,17 +92,21 @@ second flip and replace `decide` with `?` to see the goal.
 ## How it runs
 
 The [compiler](compiler/main.jhp) is written in Jihoop. Its
-[tinyasm port](compiler/tinyasm/) emits ELF for Linux x86-64, Linux AArch64
-and Jihoox, Mach-O for Apple Silicon and PE32+ for Windows x64 and UEFI.
+[tinyasm port](compiler/tinyasm/) emits ELF for Linux x86-64 and AArch64,
+[JX64 for Jihoox](docs/targets.md#x86-64-jihoox), Mach-O for Apple Silicon
+and PE32+ for Windows x64 and UEFI.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
 The Linux and Jihoox compilers and ordinary programs run without a C toolchain,
 libc or LLVM. macOS and Windows programs use the system loader.
 
 On Linux and Jihoox, [libjihoop](lib/README.md) supplies a small `_start` that calls
 `main` and exits with its result. The syscall interface uses native
-[`asm` blocks](docs/language.md#inline-assembly). You can also
-[write your own entry point](examples/native/start.jhp). Run
+[`asm` blocks](docs/language.md#inline-assembly). On Linux, try the
+[custom entry point](examples/native/start.jhp) with
 `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
+On Jihoox, `fn main(args: []str)` receives the arguments after the program
+name. A [custom Jihoox entry](docs/targets.md#x86-64-jihoox) can read the
+full `Launch` record.
 
 ## Get the compiler
 
@@ -208,6 +212,12 @@ x86-64 Linux to AArch64 Linux. Run
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
 Build a user program for Jihoox with
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`.
+JX64 requires the compiler and library from a matching checkout.
+The `v0.28.0` tag predates JX64 and emits ELF for Jihoox. Use
+`./bootstrap/stage1` from this checkout to build a compiler with JX64 support.
+At the Jihoox prompt, try `kernel.inspect("/bin/jihoop").format` to
+check the executable format. See how to [inspect programs and run
+workspace jobs](docs/targets.md#inspect-programs-and-run-workspace-jobs).
 To try WebAssembly, run
 
 ```sh

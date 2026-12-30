@@ -100,11 +100,15 @@ sibling file. The compiler reads each source once, reports cycles and
 keeps the original filename, line and byte column for diagnostics.
 
 The `main` function can take no arguments, `argc: i64`, or `argc: i64, argv: **u8`.
-The argument count includes the program name. A returned `i64` becomes
+The argument count includes the program name. On
+[Jihoox](targets.md#x86-64-jihoox), `fn main(args: []str)` receives a
+read-only slice of the arguments after the program name. A returned `i64` becomes
 the exit status. A `main` block without a result type exits with zero
 when it returns. A program that always exits directly can use
 `fn main() -> never`.
-Linux and Jihoox programs can also [define their own `_start`](targets.md#linux-process-entry).
+Linux and Jihoox programs can also define their own `_start`. Its optional parameter is
+`stack: *i64` on [Linux](targets.md#linux-process-entry) and
+`launch: *Launch` on [Jihoox](targets.md#x86-64-jihoox).
 
 ## Names, values and expressions
 

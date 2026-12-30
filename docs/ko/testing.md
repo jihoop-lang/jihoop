@@ -310,7 +310,7 @@ pub fn test_windows(ctx: *Context) {
 `tests/main.jhp`에 `pub import "images.jhp" as images`를 추가한 뒤
 `jihoop test images/windows`를 실행하세요. `expect_image`는 파일을
 실행하지 않고 검사합니다. [대상 이름](targets.md)은 짧은 이름과 전체
-이름을 모두 쓸 수 있습니다. Jihoop이 만든 Linux와 Jihoox 정적 ELF의 세그먼트,
+이름을 모두 쓸 수 있습니다. Linux 정적 ELF의 세그먼트, Jihoox JX64 이미지,
 Windows와 UEFI PE의 섹션, macOS Mach-O의 로드 명령과 각 실행 파일의 진입점을
 확인합니다. [`uefi`](targets.md#x86-64-uefi)는 EFI 애플리케이션 하위 시스템,
 비어 있는 가져오기 표와 재배치 디렉터리도 검사합니다.
@@ -320,6 +320,11 @@ Wasm은 처음의 식별 바이트와 버전만 확인합니다.
 `[]u8` 슬라이스로 전달하세요. 결과 타입은 `Result([]u8, str)`입니다.
 성공하면 비교에 쓸 수 있는 원래 바이트를 돌려주고 실패하면 이유를
 문자열로 돌려줍니다.
+[Jihoox](targets.md#x86-64-jihoox)에서는
+[`libjihoop.jx.inspect`](../../lib/libjihoop/jx.jhp)로 파일 형식과 시작 ABI의
+버전, 진입점의 종류와 코드 오프셋, 서비스 비트, 세그먼트 범위, 파일 전체
+길이를 검사합니다. `jihoop test jihoox/header`로 바이트를 직접 채운 이미지에
+이 검사를 적용해 볼 수 있습니다.
 
 시스템 라이브러리와 동적으로 연결한 Linux 실행 파일에는
 `expect_dynamic_image(path, target)` 또는
@@ -331,8 +336,8 @@ Jihoop이 만든 동적 ELF의 세그먼트와 진입점, RELRO가 보호하는 
 
 컴파일러 버전별 코드 크기를 비교할 때는
 `image_code_size(ctx.mem, bytes, target)`를 호출하세요. 결과 타입은
-`Result(i64, str)`입니다. Linux와 Jihoox에서는 실행 권한이 있는 유일한 로드
-세그먼트, Windows와 UEFI에서는 패딩을 뺀 `.text` 섹션, macOS에서는 `__text`
+`Result(i64, str)`입니다. Linux에서는 실행 권한이 있는 로드 세그먼트,
+Jihoox에서는 디버그 영역 앞의 코드, Windows와 UEFI에서는 패딩을 뺀 `.text` 섹션, macOS에서는 `__text`
 섹션, Wasm에서는 모듈 전체의 바이트 수를 셉니다. Linux에서는 이전
 버전의 파일 배치도 허용합니다. 현재 배치와 진입점은 `check_image` 또는
 `check_dynamic_image`로 검사하세요.

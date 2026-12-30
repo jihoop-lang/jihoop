@@ -24,13 +24,11 @@ fn elf_header(b: *Buffer, machine: i64, entry: i64, segments: i64,
     if b.len != 64 { fatal("ELF header size mismatch") }
 }
 
-struct ElfPosition { offset: i64, address: i64 }
-
-fn elf_position(offset: i64) -> ElfPosition {
-    ElfPosition { offset, address: ELF_BASE + offset }
+fn elf_position(offset: i64) -> ImagePosition {
+    ImagePosition { offset, address: ELF_BASE + offset }
 }
 
-fn mapped_segment(b: *Buffer, kind: i64, flags: i64, at: ElfPosition, size: i64, memory: i64, alignment: i64) {
+fn mapped_segment(b: *Buffer, kind: i64, flags: i64, at: ImagePosition, size: i64, memory: i64, alignment: i64) {
     le(b, kind, 4)
     le(b, flags, 4)
     le(b, at.offset, 8)
@@ -41,7 +39,7 @@ fn mapped_segment(b: *Buffer, kind: i64, flags: i64, at: ElfPosition, size: i64,
     le(b, alignment, 8)
 }
 
-fn segment(b: *Buffer, kind: i64, flags: i64, at: ElfPosition, size: i64, alignment: i64) {
+fn segment(b: *Buffer, kind: i64, flags: i64, at: ImagePosition, size: i64, alignment: i64) {
     mapped_segment(b, kind, flags, at, size, size, alignment)
 }
 
@@ -52,21 +50,12 @@ fn elf_page(target: i64) -> i64 {
 
 // Pack segments in the file, but give each mapping its own virtual pages.
 // PT_LOAD requires matching offsets within a page in the file and memory.
-fn elf_next(prev: ElfPosition, file: i64, memory: i64, alignment: i64, page: i64) -> ElfPosition {
+fn elf_next(prev: ImagePosition, file: i64, memory: i64, alignment: i64, page: i64) -> ImagePosition {
     let offset = align_up(prev.offset + file, alignment)
-    ElfPosition { offset, address: align_up(prev.address + memory, page) + (offset & (page - 1)) }
+    ImagePosition { offset, address: align_up(prev.address + memory, page) + (offset & (page - 1)) }
 }
 
 struct ElfAlignment { data: i64, literals: i64, text: i64 }
-struct ElfLayout {
-    page: i64
-    headers: i64
-    loader_size: i64
-    data: ElfPosition
-    data_bytes: i64
-    literals: ElfPosition
-    text_alignment: i64
-}
 
 fn elf_alignment() -> ElfAlignment {
     ElfAlignment { data: 16, literals: 16, text: 16 }
@@ -74,13 +63,13 @@ fn elf_alignment() -> ElfAlignment {
 
 // Direct static addresses are already constants before we know whether
 // any loader calls survive. Leave room for the loader tables in either case.
-fn elf_data(target: i64) -> ElfPosition {
+fn elf_data(target: i64) -> ImagePosition {
     elf_next(elf_position(0), LOADER_SIZE, LOADER_SIZE, 16, elf_page(target))
 }
 
-fn elf_layout(c: *Compiler, align: ElfAlignment, keep: i64) -> ElfLayout {
+fn elf_layout(c: *Compiler, align: ElfAlignment, keep: i64) -> ImageLayout {
     let page = elf_page(c.target)
-    var layout = zeroed(ElfLayout)
+    var layout = zeroed(ImageLayout)
     layout.page = page
     layout.text_alignment = align.text
     layout.headers = if c.static_data != null { 5 } else { 3 }
@@ -105,49 +94,12 @@ fn elf_layout(c: *Compiler, align: ElfAlignment, keep: i64) -> ElfLayout {
     layout
 }
 
-fn elf_text(layout: *ElfLayout, end: i64) -> ElfPosition {
-    let ro = layout.literals
-    let size = end - ro.offset
-    elf_next(ro, size, size, layout.text_alignment, layout.page)
-}
-
-fn new_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
-    let image = buffer(c.mem)
-    // Leave a separate literal segment nonempty even with no strings.
-    let start = layout.literals.offset + if layout.headers == 3 { 0 } else { 1 }
-    reserve(image, start)
-    image.len = start
-    if c.static_data != null {
-        copy_bytes(image.data + layout.data.offset, c.static_data.data, layout.data_bytes)
-    }
-    return image
-}
-
-fn direct_image(c: *Compiler, layout: *ElfLayout) -> *Buffer {
-    if c.object != null { return buffer(c.mem) }
-    var keep = 0
-    var ref = c.static_functions
-    while ref != null {
-        if ref.offset + c.pointer_bytes > keep { keep = ref.offset + c.pointer_bytes }
-        ref = ref.next
-    }
-    *layout = elf_layout(c, elf_alignment(), keep)
-    new_image(c, layout)
-}
-
-fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, layout: *ElfLayout) {
+fn finish_elf(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, layout: *ImageLayout, text: ImagePosition) {
     let page = layout.page
     let headers = layout.headers
     let end = image.len
-    let text = elf_text(layout, end)
-    // Text follows all loadable data, including zero-filled storage.
-    // Debug sections appended after the code do not consume guest pages.
-    if c.target == JIHOOX && (ELF_BASE < jihoox.IMAGE_START || text.address > jihoox.IMAGE_LIMIT - code.len) {
-        fatal("Jihoox ELF segments exceed the user image window (4 to 16 MiB)")
-    }
     let ro = layout.literals
     let size = end - ro.offset
-    resolve_static_functions(c, image, layout.data.offset, text.address)
     var sections: *SectionTable = null
     if c.debug != null {
         sections = elf_sections(image)
@@ -157,7 +109,7 @@ fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, layou
             let file = layout.data_bytes
             loaded_section(sections, ".data", 1, 3, layout.data, file, 16, 0, 0, 0)
             if file < c.static_data.len {
-                let bss = ElfPosition { offset: layout.data.offset + file, address: layout.data.address + file }
+                let bss = ImagePosition { offset: layout.data.offset + file, address: layout.data.address + file }
                 loaded_section(sections, ".bss", 8, 3, bss, c.static_data.len - file, 16, 0, 0, 0)
             }
         }
@@ -170,7 +122,7 @@ fn finish_image(c: *Compiler, image: *Buffer, code: *Buffer, machine: i64, layou
         segment(image, 1, 4, ro, size, page)
     } else { segment(image, 1, 4, elf_position(0), end, page) }
     segment(image, 1, 5, text, code.len, page)
-    segment(image, 0x6474e551, 6, zeroed(ElfPosition), 0, 16)
+    segment(image, 0x6474e551, 6, zeroed(ImagePosition), 0, 16)
     if image.len != 64 + headers * 56 { fatal("ELF header size mismatch") }
     image.len = end
     pad_to(image, text.offset)
@@ -219,7 +171,7 @@ fn dynamic_entry(b: *Buffer, tag: i64, value: i64) {
     le(b, value, 8)
 }
 
-fn loader_headers(b: *Buffer, machine: i64, layout: *ElfLayout, data: *Buffer, literal_size: i64, sections: *SectionTable) {
+fn loader_headers(b: *Buffer, machine: i64, layout: *ImageLayout, data: *Buffer, literal_size: i64, sections: *SectionTable) {
     let page = layout.page
     var path: *u8 = "/lib64/ld-linux-x86-64.so.2"
     var relocation = 6 // R_X86_64_GLOB_DAT

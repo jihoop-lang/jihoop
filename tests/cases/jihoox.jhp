@@ -1,15 +1,18 @@
 import "../../testing/fixtures.jhp" *
+import libjihoop.jihoox as os
+import libjihoop.jx as jx
 import libjihoop.platform { HOST_TARGET }
 import libjihoop.target as target
+import "../../lib/libjihoop/socket.jihoox.jhp" as unavailable
+import std.bytes { copy_into }
 import std.testing { check_image, check_dynamic_image, image_code_size }
 import std.internal.release { native_image }
 import std.result { Ok, Err }
-import std.text { contains }
+import std.text { contains, starts_with }
 
-// These programs use only operations shared by the two x86-64 ELF hosts.
-fn can_run() -> bool { HOST_TARGET == target.X86_64 || HOST_TARGET == target.JIHOOX }
+fn can_run() -> bool { HOST_TARGET == target.JIHOOX }
 
-// Give Jihoox a separate OS identity with the x86-64 SysV ELF layout.
+// Jihoox uses JX64 executables and accepts x86-64 SysV ELF objects as linker inputs.
 pub fn test_target(ctx: *Context) {
     expect_equal(target.target_id("jihoox"), target.JIHOOX)
     expect_equal(target.target_id("x86_64-jihoox"), target.JIHOOX)
@@ -20,11 +23,18 @@ pub fn test_target(ctx: *Context) {
     expect_equal(info.cpu, "x86_64")
     expect_equal(info.os, "jihoox")
     expect_equal(info.abi, "sysv")
-    expect_equal(info.format, "elf")
+    expect_equal(info.format, "jx")
     expect_equal(info.extension, "")
     expect_equal(target.c_long_bytes(target.JIHOOX), 8)
-    expect(target.x86_target(target.JIHOOX) && target.elf_target(target.JIHOOX))
+    expect(target.x86_target(target.JIHOOX) && target.elf_object_target(target.JIHOOX))
+    expect(!target.elf_target(target.JIHOOX) && target.elf_target(target.X86_64))
     expect(!target.linux_target(target.JIHOOX) && !target.win64_target(target.JIHOOX))
+    expect_equal(jx.signature(jx.NO_ARGS), "main()")
+    expect_equal(jx.signature(jx.COUNT), "main(argc)")
+    expect_equal(jx.signature(jx.ARGV), "main(argc, argv)")
+    expect_equal(jx.signature(jx.ARGS), "main(args: []str)")
+    expect_equal(jx.signature(jx.CUSTOM), "_start")
+    expect_equal(jx.signature(-1), "")
     expect_command(ctx, [ctx.compiler, "--help"], 0, includes("x86_64-jihoox"), exact(""))
 }
 
@@ -49,8 +59,14 @@ pub fn name() -> str { str(target_info(HOST_TARGET).name) }`)
     expect(native_image(ctx.mem, read(ctx, "bundle/bin/sample"), "x86_64-jihoox"))
     let data = read(ctx, "out/sample")
     expect_equal(data, read(ctx, "manual"))
+    expect(!native_image(ctx.mem, data, "x86_64-linux"))
+    let image = jx.inspect(data)
+    expect_equal(image.kind, jx.NO_ARGS)
+    expect_equal(image.services, os.SERVICES)
+    expect_equal(image.entry, image.text.address)
+    expect(contains(data, "x86_64-jihoox"))
     match image_code_size(ctx.mem, data, "jihoox") {
-        Ok(size) => expect(size > 0 && size < data.len)
+        Ok(size) => expect_equal(size, image.text.size)
         Err(message) => fail(message)
     }
     match check_dynamic_image(ctx.mem, data, "jihoox") {
@@ -62,14 +78,105 @@ pub fn name() -> str { str(target_info(HOST_TARGET).name) }`)
     }
 }
 
-// A custom ELF entry receives the original stack and uses the x86-64 assembler.
+// Record the source interface for every entry adapter, including a custom Launch reader.
 pub fn test_startup(ctx: *Context) {
     let program = format(ctx.mem, f"{ctx.tmp}/entry")
-    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "examples/native/start.jhp", "-o", program])
-    expect_image(program, "jihoox")
-    if can_run() {
-        expect_command(ctx, [program, "answer"], 0, exact("answer = 42\n"), exact(""))
+    let custom: str = `import libjihoop.jihoox { Launch }
+import std.io { exit }
+fn _start(launch: *Launch) { exit(launch.args.len) }`
+    let sources: [5]str = ["fn main() -> i64 = 1", "fn main(argc: i64) -> i64 = argc - 1",
+        "fn main(argc: i64, argv: **u8) -> i64 = argc - 1", custom,
+        "fn main(args: []str) -> i64 = args.len"]
+    for kind, source in sources {
+        jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "none",
+                "-e", source, "-o", program])
+        expect_image(program, "jihoox")
+        let image = jx.inspect(read(ctx, program))
+        expect_equal(image.kind, kind)
+        expect_equal(image.services, 0)
+        if can_run() { expect_command(ctx, [program, "a b"], 1, exact(""), exact("")) }
     }
+}
+
+fn rejected(ctx: *Context, bytes: []u8) {
+    expect_equal(jx.inspect(bytes).entry, 0)
+    expect(!native_image(ctx.mem, bytes, "x86_64-jihoox"))
+    match image_code_size(ctx.mem, bytes, "jihoox") {
+        Ok(_) => fail("measured invalid JX64 code")
+        Err(reason) => expect(contains(reason, "JX64"))
+    }
+}
+
+// Decode an unaligned v1 image independently of the compiler and reject malformed fields.
+pub fn test_header(ctx: *Context) {
+    var words = zeroed([6]u64)
+    let file = slice_from(&words as *u8, 48)
+    let bytes = file[1..44]
+    if bytes.len != 43 { return expect(false) }
+    expect(copy_into(bytes, "JX64\x01\x01\x04\0"))
+    bytes[8] = 1
+    bytes[17] = 16 // One full page of zero-filled storage
+    bytes[20] = 1
+    bytes[24] = 2
+    bytes[32] = 5
+    expect(copy_into(bytes[40..], "A\x90\xc3"))
+    let image = jx.inspect(bytes)
+    expect_equal(image.entry, 0x402001)
+    expect_equal(image.kind, jx.ARGS)
+    expect_equal(image.services, os.CONSOLE | os.CLOCK)
+    expect(image.data.writable && !image.data.executable && image.data.size == 0)
+    expect(!image.literals.writable && !image.literals.executable && image.literals.offset == 40)
+    expect(!image.text.writable && image.text.executable && image.text.offset == 41)
+    expect(native_image(ctx.mem, bytes, "x86_64-jihoox"))
+    for end in 0..bytes.len { rejected(ctx, bytes[..end]) }
+    rejected(ctx, file[1..45])
+    for at in [0, 4, 5, 6, 7, 8, 15, 19, 23, 27, 31, 32, 36] {
+        if at < 0 || at >= bytes.len { return expect(false) }
+        let saved = bytes[at]
+        bytes[at] = 255
+        rejected(ctx, bytes)
+        bytes[at] = saved
+    }
+}
+
+// Debug records follow the mapped payload and preserve unpadded code and literals.
+pub fn test_debug(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/tree")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "console,files",
+            "examples/tree.jhp", "-o", path])
+    let plain = read(ctx, path)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "console,files",
+            "-g", "examples/tree.jhp", "-o", path])
+    let debug = read(ctx, path)
+    let image = jx.inspect(debug)
+    if plain.len < 40 || debug.len <= plain.len { return fail("missing JX64 debug records") }
+    expect_equal(image.services, os.CONSOLE | os.FILES)
+    expect_equal(image.debug.len, debug.len - plain.len)
+    expect_equal(str(debug[..28]), str(plain[..28]))
+    expect_equal(str(debug[32..plain.len]), str(plain[32..]))
+    let sections: [6]str = [".names", ".debug_abbrev", ".debug_info", ".debug_line", ".debug_frame", ".debug_loc"]
+    var at = 0
+    for name in sections {
+        if name == ".debug_loc" && ctx.opt != "-O0" { continue }
+        let extra = image.debug
+        let start = at + 1
+        let end = start + name.len
+        if at < 0 || at >= extra.len || start < 0 || end < start || end > extra.len - 4 {
+            return fail("short JX64 record")
+        }
+        expect_equal(extra[at] as i64, name.len)
+        expect_equal(str(extra[start..end]), name)
+        var length = 0u32
+        expect(copy_into(slice_from(&length as *u8, 4), extra[end..end + 4]))
+        let next = end + 4 + length as i64
+        if next <= end + 4 || next > extra.len { return fail("invalid debug length") }
+        let payload = str(extra[end + 4..next])
+        if name == ".names" { expect(contains(payload, "main\0")) }
+        if name == ".debug_line" { expect(contains(payload, "examples/tree.jhp")) }
+        at = next
+    }
+    expect_equal(at, image.debug.len)
+    rejected(ctx, debug[..debug.len - 1])
 }
 
 // Cross-build process APIs and exercise threads, clocks, CPU queries and stream descriptors.
@@ -90,9 +197,10 @@ import std.terminal
 import std.arena { release }
 import std.process { scratch }
 import libjihoop.platform { os_close }
-import libjihoop.numbers as nr
+import libjihoop.jihoox as jx
 fn main(argc: i64, argv: **u8) -> i64 {
-    if thread.id() != syscall(nr.LINUX_NR_GETTID) { return 1 }
+    if thread.id() != syscall(jx.NR_GETTID) { return 1 }
+    if syscall(jx.NR_SERVICES) != jx.SERVICES { return 7 }
     if thread.cpu_count() < 1 || thread.current_cpu() < 0 { return 2 }
     let before = time.millis()
     if before < 0 || time.sleep_ms(10) != 0 || time.millis() - before < 10 { return 3 }
@@ -118,15 +226,39 @@ pub fn test_window(ctx: *Context) {
     }
     write(ctx, "large.c", format(ctx.mem, f"{declarations}int main(void) {{ return data11[0]; }}"))
     expect_command(ctx, [ctx.compiler, "cc", ctx.opt, "--target", "jihoox", "large.c", "-o", "guest"],
-        1, exact(""), includes("Jihoox ELF segments exceed the user image window"))
+        1, exact(""), includes("Jihoox JX64 segments exceed the user image window"))
     jihoop(ctx, ["cc", ctx.opt, "--target", "x86_64", "large.c", "-o", "linux"])
     expect_image("linux", "x86_64")
     let image = read(ctx, "linux")
     expect(image.len < 4096)
     match check_image(ctx.mem, image, "jihoox") {
-        Ok(_) => fail("accepted an image outside the guest address range")
-        Err(message) => expect(contains(message, "outside the Jihoox image window"))
+        Ok(_) => fail("accepted Linux ELF as JX64")
+        Err(message) => expect(contains(message, "invalid Jihoox JX64 image"))
     }
+}
+
+// Preserve a relocated function pointer while omitting an all-zero tail on disk.
+pub fn test_data(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "main.c", `static int answer(void) { return 42; }
+int (*call)(void) = answer;
+char storage[8192];
+int main(void) { return call() + storage[8191]; }`)
+    jihoop(ctx, ["cc", ctx.opt, "--target", "jihoox", "main.c", "-o", "main"])
+    let bytes = read(ctx, "main")
+    let image = jx.inspect(bytes)
+    expect_equal(image.kind, jx.NO_ARGS)
+    expect_equal(image.data.address, os.IMAGE_START)
+    expect_equal(image.data.offset, 40)
+    expect_equal(image.data.size, 8)
+    expect_equal(image.data.memory, 8200)
+    expect_equal(image.text.address, 0x403000)
+    expect_equal(image.text.offset, 48)
+    if bytes.len < 48 { return fail("missing static function address") }
+    var address = 0
+    expect(copy_into(slice_from(&address as *u8, 8), bytes[40..48]))
+    expect(address >= image.text.address && address < image.text.address + image.text.size)
+    if can_run() { expect_command(ctx, ["./main"], 42, exact(""), exact("")) }
 }
 
 // Use the Jihoox C macros and link an LP64 static library through the x86 relocator.
@@ -135,14 +267,39 @@ pub fn test_objects(ctx: *Context) {
     write(ctx, "answer.c", `#if !defined(__jihoox__) || !defined(__x86_64__) || !defined(__LP64__) || defined(__linux__)
 #error wrong target macros
 #endif
-long answer(long value) { return 2 * value; }`)
+long factor = 2;
+long *where = &factor;
+char zeros[8192];
+long answer(long value) { return *where * value + zeros[8191]; }`)
     write(ctx, "main.c", `long answer(long);
-int main(void) { return answer(21); }`)
+int main(int argc, char **argv) { return answer(20 + argc); }`)
     jihoop(ctx, ["cc", ctx.opt, "--target", "jihoox", "-c", "answer.c", "-o", "answer.o"])
+    let object = read(ctx, "answer.o")
+    if object.len < 18 { return fail("missing ELF object header") }
+    expect(starts_with(object, "\x7fELF") && object[16] == 1 && object[17] == 0)
+    expect_equal(jx.inspect(object).entry, 0)
     jihoop(ctx, ["ar", "rcs", "libanswer.a", "answer.o"])
-    jihoop(ctx, ["cc", ctx.opt, "--target", "x86_64-jihoox", "-g", "main.c", "-L.", "-lanswer", "-o", "main"])
+    jihoop(ctx, ["cc", ctx.opt, "--target", "x86_64-jihoox", "--services", "none",
+            "-g", "main.c", "-L.", "-lanswer", "-o", "main"])
     expect_image("main", "jihoox")
+    let image = jx.inspect(read(ctx, "main"))
+    expect_equal(image.kind, jx.ARGV)
+    expect_equal(image.services, 0)
+    expect(image.data.size > 0 && image.data.memory >= image.data.size + 8192)
+    expect(contains(str(image.debug), "answer\0"))
     if can_run() { expect_command(ctx, ["./main"], 42, exact(""), exact("")) }
+
+    // A source-defined _start wins over main even with an external C object.
+    write(ctx, "answer.h", "long answer(long);")
+    write(ctx, "custom.jhp", `import libjihoop.jihoox { Launch }
+import std.io { exit }
+import "answer.h" as lib
+fn _start(launch: *Launch) { exit(lib.answer(launch.args.len)) }
+fn main() -> i64 = 99`)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "none",
+            "custom.jhp", "answer.o", "-o", "custom"])
+    expect_equal(jx.inspect(read(ctx, "custom")).kind, jx.CUSTOM)
+    if can_run() { expect_command(ctx, ["./custom", "one argument"], 2, exact(""), exact("")) }
 }
 
 // Keep firmware-only instructions, system loaders and host execution out of a cross build.
@@ -164,6 +321,9 @@ pub fn test_compiler(ctx: *Context) {
     let guest = format(ctx.mem, f"{ctx.tmp}/guest compiler")
     jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "compiler/main.jhp", "-o", guest])
     expect_image(guest, "jihoox")
+    let built = jx.inspect(read(ctx, guest))
+    expect_equal(built.kind, jx.ARGV)
+    expect_equal(built.services, os.SERVICES)
     if !can_run() { return }
     set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.root}/lib"))
     expect_command(ctx, [guest, "eval", `import libjihoop.platform { HOST_TARGET }
@@ -173,4 +333,80 @@ str(target_info(HOST_TARGET).name)`], 0, exact("x86_64-jihoox\n"), exact(""))
     expect_command(ctx, [guest, "build", "--offline", "--target", "uefi", "examples/native/uefi.jhp", "-o", image],
         0, exact(""), exact(""))
     expect_image(image, "uefi")
+}
+
+// Both Jihoop and C ask Jihoox for a complete descriptor path without procfs.
+pub fn test_paths(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    let source: str = `import libjihoop.descriptor { descriptor_path }
+import libjihoop.platform { os_open_private, os_close }
+import std.arena { arena, release }
+import std.path { canonical, executable }
+import std.bytes { equal }
+fn main() -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let fd = os_open_private(".")
+    if fd < 0 { return 1 }
+    var path = zeroed([4096]u8)
+    let n = descriptor_path(fd, path[..])
+    if n < 1 || n >= path.len || path[n] != 0 { return 2 }
+    if descriptor_path(fd, path[..n]) != -34 { return 3 }
+    if descriptor_path(fd, path[..n + 1]) != n { return 4 }
+    if os_close(fd) != 0 { return 5 }
+    let cwd = canonical(mem, ".")
+    if cwd == null || !equal(cwd, &path[0]) { return 6 }
+    let exe = executable(mem)
+    if exe == null || descriptor_path(-1, path[..]) <= 0 || !equal(exe, &path[0]) { return 7 }
+    0
+}`
+    if target.linux_target(HOST_TARGET) {
+        jihoop(ctx, ["run", "--offline", ctx.opt, "-e", source])
+    }
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-e", source, "-o", "paths"])
+    write(ctx, "paths.c", `#include <stdlib.h>
+#include <string.h>
+int main(void) {
+    char name[4096];
+    if (realpath("paths.c", name) != name || name[0] != '/') return 1;
+    char *copy = realpath("./paths.c", NULL);
+    if (!copy) return 2;
+    int different = strcmp(name, copy);
+    free(copy);
+    return different != 0;
+}`)
+    jihoop(ctx, ["cc", ctx.opt, "--target", "jihoox", "paths.c", "-o", "c-paths"])
+    for file in ["./paths", "./c-paths"] {
+        expect_image(str(file), "jihoox")
+        expect(!contains(read(ctx, str(file)), "/proc/self/"))
+        if can_run() { expect_command(ctx, [str(file)], 0, exact(""), exact("")) }
+    }
+}
+
+// Unsupported Jihoox sockets never return live descriptors or descriptor counts.
+pub fn test_sockets(ctx: *Context) {
+    var pair = zeroed([2]i32)
+    expect_equal(unavailable.pair(&pair), -38)
+    expect_equal(pair[0], -1i32)
+    expect_equal(pair[1], -1i32)
+    var count = 3
+    expect_equal(unavailable.receive_fds(0, null, 0, null, 0, &count), -38)
+    expect_equal(count, 0)
+    var fd = 7
+    expect_equal(unavailable.receive(0, null, 0, &fd), -38)
+    expect_equal(fd, -1)
+    let program = format(ctx.mem, f"{ctx.tmp}/sockets")
+    let source: str = `import libjihoop.socket
+import std.socket_stream as stream
+import std.time
+fn main() -> i64 {
+    var pair = zeroed([2]i32)
+    if socket.pair(&pair) != -38 || pair[0] != -1 || pair[1] != -1 { return 1 }
+    let before = time.millis()
+    if before < 0 || stream.deadline(1) <= before { return 2 }
+    0
+}`
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-e", source, "-o", program])
+    expect_image(program, "jihoox")
+    if can_run() { expect_command(ctx, [program], 0, exact(""), exact("")) }
 }

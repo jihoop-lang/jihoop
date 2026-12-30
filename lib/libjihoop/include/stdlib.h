@@ -22,7 +22,7 @@ void *calloc(size_t count, size_t size);
 void *realloc(void *p, size_t n);
 void free(void *p);
 
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__) || defined(__jihoox__)
 char *realpath(const char *path, char *resolved);
 #endif
 #endif

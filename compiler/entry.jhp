@@ -171,8 +171,42 @@ fn main_arity(c: *Compiler, main_fn: *Function) -> i64 {
         if args.next == null { return 1 }
         if args.next.ty == pointer(c, pointer(c, c.byte_ty)) && args.next.next == null { return 2 }
     }
+    if c.target == JIHOOX {
+        if args.ty == slice_type(c, c.str_ty, false) && args.next == null { return 1 }
+        error(main_fn.name, "Jihoox main takes (), (args: []str), (argc: i64) or (argc: i64, argv: **u8)")
+    }
     error(main_fn.name, "main takes (), (argc: i64) or (argc: i64, argv: **u8)")
     return 0
+}
+
+fn launch_field(ty: *Ty, name: *u8, expected: *Ty, offset: i64) -> bool {
+    let field = find_field(ty.fields, name)
+    field != null && field.ty == expected && field.offset == offset
+}
+
+// The entry stub supplies SP as a single pointer. Check its pointee even
+// when _start never reads it, including the compiler's built-in adapter.
+fn launch_parameter(c: *Compiler, arg: *Field, site: *Token) -> bool {
+    if arg == null { return true }
+    if arg.next != null || arg.ty.kind != TY_PTR { return false }
+    let ty = arg.ty.base
+    if ty.kind != TY_RECORD { return false }
+    layout(c, ty, site, 0)
+    let word = binding(c.builtins, "u32").global.ty
+    let words = slice_type(c, c.str_ty, false)
+    ty.size == size_of(jihoox.Launch) && ty.count == 6 &&
+        launch_field(ty, "magic", word, offset_of(jihoox.Launch, magic)) &&
+        launch_field(ty, "version", word, offset_of(jihoox.Launch, version)) &&
+        launch_field(ty, "services", c.int_ty, offset_of(jihoox.Launch, services)) &&
+        launch_field(ty, "program", c.str_ty, offset_of(jihoox.Launch, program)) &&
+        launch_field(ty, "args", words, offset_of(jihoox.Launch, args)) &&
+        launch_field(ty, "environment", words, offset_of(jihoox.Launch, environment))
+}
+
+fn runtime_number(c: *Compiler, name: *u8, n: i64) {
+    let t = entry_token(c.mem, c.tok, TK_NAME, name, null)
+    t.size = 0
+    integer_binding(c, t, c.int_ty, n, false)
 }
 
 // Use the ordinary parser and lowering pipeline. These definitions have
@@ -199,6 +233,14 @@ fn link_runtime(c: *Compiler, text: *u8, main_fn: *Global) {
         *link = t
         if t.kind == TK_EOF { break }
         link = &t.next
+    }
+    if c.target == JIHOOX {
+        runtime_number(c, "JX_EXIT_GROUP", jihoox.NR_EXIT_GROUP)
+        runtime_number(c, "JX_CLONE", jihoox.NR_CLONE)
+        runtime_number(c, "JX_MAGIC", jihoox.LAUNCH_MAGIC as i64)
+        runtime_number(c, "JX_VERSION", jihoox.LAUNCH_VERSION as i64)
+        runtime_number(c, "JX_WORDS", jihoox.LAUNCH_WORDS)
+        runtime_number(c, "JX_SLOTS", 2 * jihoox.LAUNCH_WORDS + 2)
     }
     let items = c.items
     c.items = null
@@ -269,8 +311,10 @@ fn select_entry(c: *Compiler, optional: bool) {
         if main_fn != null { c.entry = binding(c.runtime, "_start").global.func }
         return
     }
-    var runtime = libjihoop_x86_64()
-    if c.target == AARCH64 { runtime = libjihoop_aarch64() }
+    var runtime = if c.target == AARCH64 { libjihoop_aarch64() } else {
+        let calls = if c.target == JIHOOX { libjihoop_jx() } else { libjihoop_x86_64() }
+        join(c.mem, calls, libjihoop_syscall_x86_64())
+    }
     if c.object != null && c.object.library {
         // An external C driver owns startup and the process entry point.
         link_runtime(c, runtime, null)
@@ -278,19 +322,37 @@ fn select_entry(c: *Compiler, optional: bool) {
     }
     if start != null {
         let f = start.func
-        if f == null || is_template(f) || (f.result != c.unit && f.result != c.never) ||
-            (f.args != null && (f.args.next != null || f.args.ty != pointer(c, c.int_ty))) {
+        let valid = f != null && !is_template(f) && (f.result == c.unit || f.result == c.never)
+        if c.target == JIHOOX {
+            if !valid || !launch_parameter(c, f.args, start.token) {
+                error(start.token, "expected fn _start() or fn _start(launch: *Launch) without a result on Jihoox. Import Launch from libjihoop.jihoox")
+            }
+            c.entry_kind = jx.CUSTOM
+        } else if !valid || (f.args != null && (f.args.next != null || f.args.ty != pointer(c, c.int_ty))) {
             error(start.token, "expected fn _start() or fn _start(stack: *i64) without a result")
         }
     } else if main_fn != null {
         let arity = main_arity(c, main_fn)
-        runtime = join(c.mem, runtime, libjihoop_start(arity, main_fn.result == c.int_ty, main_fn.result == c.never))
+        let status = main_fn.result == c.int_ty
+        let diverges = main_fn.result == c.never
+        if c.target == JIHOOX && arity != 0 {
+            let typed = main_fn.args.ty.kind == TY_SLICE
+            c.entry_kind = if typed { jx.ARGS } else if arity == 1 { jx.COUNT } else { jx.ARGV }
+            let startup = if typed { jx_arguments(status, diverges) }
+            else { join(c.mem, jx_compat(arity), desktop.invoke(arity, status, diverges)) }
+            runtime = join(c.mem, runtime, join(c.mem, jx_launch(), startup))
+        } else {
+            runtime = join(c.mem, runtime, libjihoop_start(arity, status, diverges))
+        }
     } else if !optional {
         error(c.src.root.head, "missing main function or _start")
     }
     link_runtime(c, runtime, main_symbol)
     if start == null && main_fn != null {
         start = binding(c.runtime, "_start").global
+        if c.target == JIHOOX && !launch_parameter(c, start.func.args, start.token) {
+            error(start.token, "internal Jihoox startup does not match libjihoop.jihoox.Launch")
+        }
         if binding(c.src.root, "_start") == null {
             bind_name(c, c.src.root, "_start", start.token, start, null, false)
         }
@@ -301,7 +363,7 @@ fn select_entry(c: *Compiler, optional: bool) {
     }
 }
 
-// The ELF entry is the beginning of the text segment. Move the selected
+// The native entry is the beginning of the text segment. Move the selected
 // function only after optimization, leaving source order intact for Core.
 fn entry_first(c: *Compiler) {
     if c.funcs == c.entry { return }

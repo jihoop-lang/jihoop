@@ -11,7 +11,7 @@
 | --- | --- | --- | --- |
 | `x86_64-linux` (`x86_64`) | ELF64 | 8 | 리눅스 x86-64 시스템 호출 |
 | `aarch64-linux` (`aarch64`) | ELF64 | 8 | 리눅스 AArch64 시스템 호출 |
-| `x86_64-jihoox` (`jihoox`) | 정적 ELF64 | 8 | Jihoox x86-64 시스템 호출, System V ABI |
+| `x86_64-jihoox` (`jihoox`) | JX64 | 8 | Jihoox 서비스, System V C 호출 규약 |
 | `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
 | `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows 콘솔, Win32 |
 | `x86_64-uefi` (`uefi`) | PE32+ EFI 애플리케이션 | 8 | x64 펌웨어, EFIAPI |
@@ -50,7 +50,10 @@ node scripts/wasi.cjs out/hello.wasm world
 ## x86-64 Jihoox
 
 사용자 프로그램은 `--target jihoox`로, 커널의 펌웨어 진입점은 `--target uefi`로
-빌드합니다. Jihoop 저장소에서 `out/jihoop build --offline -O3 --target jihoox`를
+빌드합니다. JX64를 사용하려면 같은 소스 버전의 컴파일러와 라이브러리가
+필요합니다. `v0.28.0` 태그는 JX64 도입 전 버전이라 ELF를 만듭니다.
+현재 소스에서 `./bootstrap/stage1`으로 컴파일러를 빌드하세요.
+이어서 `out/jihoop build --offline -O3 --target jihoox`를
 실행하면 게스트에서 쓸 `jihoop`과 `jproof`가 `out/native/jihoox/bin/`에 생깁니다.
 게스트 컴파일러의 기본 타깃은 `x86_64-jihoox`입니다. Jihoox 프롬프트에서
 다음 코드를 한 줄씩 입력해 타깃과 사용할 수 있는 CPU 수를 확인해 보세요.
@@ -64,10 +67,32 @@ thread.cpu_count()
 thread.current_cpu()
 ```
 
-Jihoox는 [리눅스 프로세스 진입점](#리눅스-프로세스-진입점)의 스택 배치를 따르며
-x86-64 리눅스 시스템 호출 ABI의 일부를 구현합니다. 0으로 채우는 데이터까지
-포함해 메모리에 적재할 세그먼트가 주소 4 MiB부터 16 MiB 사이에 들어가야 합니다.
-큰 버퍼는 실행 중에 `std.arena`로 할당하세요.
+명령행 인수를 콘솔에 한 줄씩 출력하는 JX64 프로그램을 빌드해 보세요.
+
+```sh
+out/jihoop build --target jihoox --services console -e 'fn main(args: []str) { for arg in args { println(arg) } }' -o out/show-args
+```
+
+`args`에는 프로그램 이름이 빠지고 빈 인수는 그대로 남습니다. 커널은 초기
+스택 포인터가 가리키는 곳에 [`Launch` 레코드](../../lib/libjihoop/jihoox.jhp)를
+둡니다. 이 레코드에는 허용한 서비스와 프로그램 이름, 인수, 환경 변수가
+들어 있습니다. [시작 코드](../../lib/libjihoop/crt.jhp)는 `main()`과
+`main(argc: i64)`, `main(argc: i64, argv: **u8)`도 지원합니다. 뒤의 두
+방식에서는 프로그램 이름도 셉니다. 시작 코드를 직접 작성할 때는
+`fn _start()`를 정의하거나 `libjihoop.jihoox`에서 `Launch`를 가져와
+`fn _start(launch: *Launch)`를 정의하세요. 직접 작성한 시작 코드는
+프로세스를 스스로 종료해야 합니다.
+
+### 서비스 요청하기
+
+Jihoox 실행 파일을 만들 때 `build`, `cc`, Jihoox에서의 `run`에
+`--services`를 지정할 수 있습니다. 기본값인 `all`이나 `none`을 쓰거나
+`console`, `files`, `clock`, `threads`, `tasks` 중 필요한 이름을 쉼표로
+구분해 나열하세요. 예를 들어 표준 출력이 파일로 연결될 수 있는 프로그램에는
+`--services console,files`를 지정하세요. 커널은 스트림이 실제로 연결된
+대상을 확인합니다. 자식 프로세스를 시작하거나 현재 프로그램을 교체하려면
+`files`와 `tasks`가 모두 필요합니다. 새 프로그램이 호출자에게 없는 서비스를
+요청하면 로더가 실행을 거부합니다.
 
 RAM 파일 시스템은 `std.file`과 `std.directory`로 다룹니다. `std.time`으로 시간을 읽거나
 대기하고 `std.thread.spawn`과 `join`으로 병렬 작업을 실행하세요.
@@ -80,13 +105,95 @@ RAM 파일 시스템은 `std.file`과 `std.directory`로 다룹니다. `std.time
 
 [`std.task`](tasks.md)와 [`std.process`](#네이티브-프로세스와-경로)는 [Jihoox 시스템 호출](../../lib/libjihoop/jihoox.jhp)로
 자식 프로세스를 시작합니다. 자식은 지정한 세 표준 스트림을 전달받습니다.
-인자와 환경 변수는 각각 최대 64개까지 전달할 수 있습니다. 두 배열과 문자열,
-초기 스택 헤더가 모두 4 KiB 페이지 하나에 들어가야 합니다.
+프로그램 이름과 인수는 합쳐서 최대 64개, 환경 변수는 별도로 최대 64개까지
+전달할 수 있습니다. 서술자, 문자열, 시작 레코드가 모두 4 KiB 페이지 하나에
+들어가야 합니다.
 `capture`는 메모리에 만든 파일을 사용합니다. 부모가 종료되면 커널이 남은
 하위 프로세스도 종료하므로 `main`에서 반환하기 전에 자식의 종료를 기다리세요.
 `cc`에서는 정적 라이브러리를 사용하세요. Jihoox는 동적 로더, `fork`, 파이프, 유닉스
 소켓과 `--watch`를 지원하지 않습니다. 지원하지 않는 시스템 호출은
 `-38`(`ENOSYS`)을 반환합니다.
+
+### 프로그램 검사와 작업 실행
+
+Jihoox 프롬프트에서는 [`libjihoop.kernel`](../../lib/libjihoop/kernel.jihoox.jhp)을
+자동으로 가져옵니다. 소스 파일에서는 직접 가져오세요. 다음 프로그램을
+`--target jihoox --services console,files`로 빌드해 보세요.
+
+```text
+import libjihoop.kernel
+
+fn main() -> i64 {
+    let current = kernel.services()
+    if !current.files { return 1 }
+    let info = kernel.inspect("/bin/jihoop")
+    if info.error != 0 { return 2 }
+    println(info.format, info.entry, info.code)
+    0
+}
+```
+
+`kernel.services() -> Services`는 현재 프로세스가 사용할 수 있는 서비스를
+불리언 값 다섯 개로 알려 줍니다. `kernel.inspect(path: str) -> Program`은
+프로그램을 실행하지 않고 정보를 읽으며 `files` 서비스가 필요합니다. 먼저 `error`가
+0인지 확인하세요. 성공하면 `format`, `version`, `entry`, `services`에서
+파일 형식, 버전, 진입점, 요청한 서비스를 확인할 수 있습니다. `code`,
+`literals`, `data`, `zeroed_bytes`, `debug`의 단위는 바이트입니다.
+
+커널을 백그라운드에서 다시 빌드하려면 `jihoox>`에 한 줄씩 입력하세요.
+프롬프트는 다음 줄에서도 `work`라는 이름으로 같은 작업을 찾습니다.
+
+```text
+let work = kernel.rebuild()
+kernel.jobs()
+work.status()
+work.output()
+work.wait()
+```
+
+`work.` 뒤에 **Tab**을 누르면 사용할 수 있는 기능이 보입니다.
+`status()`는 `JobState`를 반환하고 `output()`은 모아 둔 출력을 보여 줍니다.
+`wait()`는 작업이 끝나면 결과를 회수하고 `JobExit`을 반환합니다.
+`code`와 `signal`은 종료 상태와 신호를, `compared`는 커널 이미지에서 일치한
+바이트 수를 나타냅니다. 작업 상태가 `Input`이면 `work.foreground()`로
+키보드 입력을 넘기세요. `work.cancel()`은 작업을 중단하고 결과를
+회수합니다. 결과를 회수하면 이름을 다시 쓸 수 있습니다.
+
+프로그램은 `kernel.run(path)`나 `kernel.launch(path, args)`로 실행합니다.
+`kernel.build(dir)`와 `kernel.test(dir)`는 프로젝트 빌드와 테스트를
+오프라인으로 실행합니다. 이 작업 제어 기능은 프롬프트에서 포그라운드로
+실행하는 식에 제공됩니다. 독립 프로그램의 자식 프로세스는 `std.process`로
+관리하세요.
+
+### JX64 실행 파일 배치
+
+`target_info`가 알려 주는 `format`은 `"jx"`이고 확장자는 빈 문자열입니다.
+[JX64 작성기](../../compiler/tinyasm/jx.jhp)는 소스에서 직접 빌드할 때와
+정적 링크를 할 때 같은 형식의 실행 파일을 만듭니다. `cc -c`는 재배치
+가능한 ELF 오브젝트를 만듭니다. 정적 링커는 개별 파일이나 아카이브에서
+이 오브젝트를 읽습니다.
+
+버전 1의 첫 40바이트는 리틀 엔디언 헤더입니다. 처음 4바이트 `JX64` 뒤에
+파일 형식 버전, 시작 ABI 버전, 진입점 종류, 플래그가 각각 1바이트씩
+이어집니다. 그다음 32비트 워드 8개에는 코드 내 진입점 오프셋, 초기 데이터
+크기, 메모리에서의 데이터 크기, 리터럴 크기, 코드 크기, 디버그 데이터
+크기, 서비스 마스크, 예약 값 0이 들어갑니다. 모든 크기는 바이트 단위입니다.
+
+파일에는 초기 데이터, 리터럴, 코드, 선택적 디버그 데이터가 빈틈없이
+이어집니다. 로더는 쓰기 가능한 데이터, 읽기 전용 리터럴, 실행 가능한 코드를
+각각 별도의 4 KiB 페이지에 배치합니다. 0으로 채우는 데이터까지 포함해
+메모리에 적재할 영역이 주소 4 MiB부터 16 MiB 사이에 들어가야 합니다.
+큰 버퍼는 실행 중에 `std.arena`로 할당하세요. 헤더와 디버그 영역은
+메모리에 매핑하지 않습니다.
+
+`-g`를 쓰면 디버그 레코드마다 이름 길이 1바이트, 이름 바이트, 32비트 본문
+길이와 본문이 들어갑니다. `.names`의 각 항목은 코드 시작 주소를 기준으로
+한 함수 오프셋과 크기를 32비트 워드 2개에 기록하고 그 뒤에 NUL로 끝나는
+이름을 붙입니다. 나머지 레코드는 메모리에 적재한 주소를 쓰는 DWARF
+표입니다. [`libjihoop.jx.inspect(bytes)`](../../lib/libjihoop/jx.jhp)로
+헤더를 읽고 디버그 영역을 찾을 수 있습니다. 진입점 주소가 0이면 잘못된
+이미지입니다. [이미지 검사](testing.md)와
+[Jihoox 테스트](../../tests/cases/jihoox.jhp)를 참고하세요.
 
 ## x86-64 UEFI
 
@@ -543,8 +650,9 @@ fn main() -> i64 {
 성공하면 0을, 실패하면 음수 오류 번호를 반환합니다. 작업 함수에서 반환하면
 그 스레드가 끝납니다. `main`에서 반환하거나 `exit`을 호출하면 프로세스 전체가 종료됩니다.
 
-리눅스와 Jihoox에서 `thread.cpu_count()`는 최대 8192비트의 CPU 선호도
-마스크를 읽어 호출한 스레드가 사용할 수 있는 CPU 수를 셉니다.
+리눅스에서 `thread.cpu_count()`는 최대 8192비트의 CPU 선호도 마스크를
+읽어 호출한 스레드가 사용할 수 있는 CPU 수를 셉니다. Jihoox에서는
+커널에 온라인 CPU 수를 요청합니다.
 `thread.current_cpu()`는 호출 시점의 CPU 번호를 반환합니다. 스케줄러가 곧바로
 스레드를 다른 CPU로 옮길 수 있고 CPU 번호가 연속적이지 않을 수 있습니다.
 두 함수는 실패하면 음수 오류 번호를 반환합니다.

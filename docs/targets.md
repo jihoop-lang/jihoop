@@ -11,7 +11,7 @@ packages the binary together with its runtime files.
 | --- | --- | --- | --- |
 | `x86_64-linux` (`x86_64`) | ELF64 | 8 | Linux x86-64 syscalls |
 | `aarch64-linux` (`aarch64`) | ELF64 | 8 | Linux AArch64 syscalls |
-| `x86_64-jihoox` (`jihoox`) | static ELF64 | 8 | Jihoox x86-64 syscalls, System V ABI |
+| `x86_64-jihoox` (`jihoox`) | JX64 | 8 | Jihoox services, System V C calls |
 | `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
 | `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows console, Win32 |
 | `x86_64-uefi` (`uefi`) | PE32+ EFI application | 8 | x64 firmware, EFIAPI |
@@ -49,7 +49,9 @@ On AArch64 Linux, execute `out/hello.arm` directly.
 ## x86-64 Jihoox
 
 Use `--target jihoox` for user programs and `--target uefi` for the
-kernel's firmware entry. In a Jihoop checkout,
+kernel's firmware entry. JX64 requires a matching compiler and library.
+The `v0.28.0` tag predates JX64 and emits ELF. Run `./bootstrap/stage1`
+from this checkout to build the compiler. Then
 `out/jihoop build --offline -O3 --target jihoox` writes the guest tools
 `jihoop` and `jproof` to `out/native/jihoox/bin/`. The guest compiler
 defaults to `x86_64-jihoox`. Enter these lines at the Jihoox prompt to
@@ -64,10 +66,31 @@ thread.cpu_count()
 thread.current_cpu()
 ```
 
-Jihoox uses the [Linux process entry](#linux-process-entry) layout and
-implements a subset of the x86-64 Linux syscall ABI. All loadable segments,
-including zero-filled data, must fit between 4 MiB and 16 MiB. For larger
-buffers allocate memory at runtime with `std.arena`.
+Build a JX64 program that prints one line per argument on the console.
+
+```sh
+out/jihoop build --target jihoox --services console -e 'fn main(args: []str) { for arg in args { println(arg) } }' -o out/show-args
+```
+
+`args` excludes the program name and preserves empty arguments. The
+kernel supplies a [`Launch` record](../lib/libjihoop/jihoox.jhp) at the
+initial stack pointer. It contains the granted services, program name,
+arguments and environment. The [startup code](../lib/libjihoop/crt.jhp)
+also supports `main()`, `main(argc: i64)` and
+`main(argc: i64, argv: **u8)`. The last two count the program name.
+For custom startup use `fn _start()` or import `Launch` from
+`libjihoop.jihoox` and define `fn _start(launch: *Launch)`. A custom
+entry must exit the process itself.
+
+### Request services
+
+`build`, `cc` and native `run` accept `--services` for Jihoox executables.
+Choose `all` (the default), `none` or a comma-separated list of `console`,
+`files`, `clock`, `threads` and `tasks`. For example, use
+`--services console,files` for a program that may write to a redirected
+file. The kernel checks the actual destination of a stream. Starting a
+child or replacing a program needs both `files` and `tasks`. The loader
+rejects a child or replacement requesting any service the caller lacks.
 
 Use `std.file` and `std.directory` for the RAM filesystem, `std.time` for clocks and sleep,
 and `std.thread.spawn` and `join` for parallel work. `std.time.unix_ns()`
@@ -81,13 +104,91 @@ redirected stdin may be reading from a file.
 
 [`std.task`](tasks.md) and [`std.process`](#native-processes-and-paths) start children with a
 [Jihoox syscall](../lib/libjihoop/jihoox.jhp). Each child receives the
-three specified standard streams. Arguments and environment variables
-are limited to 64 entries each. Both vectors, their strings and the
-initial stack header must fit in one 4 KiB page. `capture` uses memory-backed files.
+three specified standard streams. The program name and arguments together
+allow 64 strings, plus up to 64 environment entries. Their descriptors,
+strings and the launch record must fit in one 4 KiB page. `capture` uses memory-backed files.
 Wait for children before returning from `main` because the kernel stops
 remaining descendants when the parent exits. Use static libraries with
 `cc`. Jihoox lacks a dynamic loader, `fork`, pipes, Unix sockets and `--watch`.
 Unsupported syscalls return `-38` (`ENOSYS`).
+
+### Inspect programs and run workspace jobs
+
+The Jihoox prompt imports [`libjihoop.kernel`](../lib/libjihoop/kernel.jihoox.jhp)
+for you. In a source file, add the import yourself. For example, build
+the following program with `--target jihoox --services console,files`.
+
+```text
+import libjihoop.kernel
+
+fn main() -> i64 {
+    let current = kernel.services()
+    if !current.files { return 1 }
+    let info = kernel.inspect("/bin/jihoop")
+    if info.error != 0 { return 2 }
+    println(info.format, info.entry, info.code)
+    0
+}
+```
+
+`kernel.services() -> Services` reports the running process's grants as
+five booleans. `kernel.inspect(path: str) -> Program` needs `files` and
+reads metadata without starting the program. Check `error` first.
+On success, `format`, `version` and `entry` describe the selected file.
+`services` lists the services it requests. `code`, `literals`, `data`,
+`zeroed_bytes` and `debug` are byte counts.
+
+To rebuild the kernel in the background, enter one line at a time at
+`jihoox>`. The prompt keeps the job under the name `work` across lines.
+
+```text
+let work = kernel.rebuild()
+kernel.jobs()
+work.status()
+work.output()
+work.wait()
+```
+
+Press **Tab** after `work.` to see the available operations.
+`status()` returns a `JobState` and `output()` shows captured output.
+`wait()` collects a completed job and returns a `JobExit` with `code`,
+`signal` and the number of matching kernel bytes in `compared`. If the
+job reaches `Input`, use `work.foreground()` to give it the keyboard.
+`work.cancel()` stops and collects it. Collecting a job frees its name.
+
+Use `kernel.run(path)` or `kernel.launch(path, args)` for a program.
+`kernel.build(dir)` and `kernel.test(dir)` run a project's build or
+tests offline. These workspace operations are available to foreground
+prompt evaluations. Use `std.process` for a standalone program's children.
+
+### JX64 executable layout
+
+`target_info` reports `format` as `"jx"` and an empty file extension.
+The [JX64 writer](../compiler/tinyasm/jx.jhp) emits the same format for
+direct builds and static links. `cc -c` still produces relocatable ELF
+objects that the static linker can read from a file or archive.
+
+Version 1 starts with a 40-byte little-endian header. After the four
+bytes `JX64` come one byte each for the format version, launch ABI version,
+entry kind and flags. Eight 32-bit words give the entry offset within code,
+initialized data size, data size in memory, literal size, code size, debug
+size, service mask and a reserved zero. All sizes are byte counts.
+
+The file packs initialized data, literals, code and optional debug data
+in order. The loader maps writable data, read-only literals and executable
+code on separate 4 KiB pages. The entire mapping, including zero-filled
+data, must fit between 4 MiB and 16 MiB. Allocate larger buffers at runtime
+with `std.arena`. The header and debug area stay outside the mappings.
+
+With `-g`, each debug record holds a one-byte name length, the name bytes,
+a 32-bit payload length and the payload. Each entry in `.names` gives
+the function offset from the code base and its size as two 32-bit words,
+then a NUL-terminated name. The remaining records carry DWARF tables
+with addresses from the loaded image. Use
+[`libjihoop.jx.inspect(bytes)`](../lib/libjihoop/jx.jhp) to read the
+header and locate the debug area. An entry address of zero indicates an
+invalid image. See the [image checks](testing.md) and
+[Jihoox tests](../tests/cases/jihoox.jhp).
 
 ## x86-64 UEFI
 
@@ -540,8 +641,9 @@ for completion, releases the thread resources and returns
 zero or a negative errno. A worker returns to end its thread. Returning
 from `main` or calling `exit` ends the whole process.
 
-On Linux and Jihoox, `thread.cpu_count()` counts CPUs available to the
-calling thread in an affinity mask of up to 8192 bits. `thread.current_cpu()`
+On Linux, `thread.cpu_count()` counts CPUs available to the calling thread
+in an affinity mask of up to 8192 bits. On Jihoox, it asks the kernel
+for the online CPU count. `thread.current_cpu()`
 samples the CPU number. The scheduler may move the thread immediately
 afterwards, and CPU numbers may have gaps. Both calls return a negative
 errno on failure.
