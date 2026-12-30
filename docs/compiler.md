@@ -422,6 +422,7 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | Editor action | LSP message |
 | --- | --- |
 | [Receive diagnostics](#diagnostics-and-unsaved-changes) | `textDocument/publishDiagnostics` |
+| [Open an imported or included file](#open-a-source-file) | `textDocument/documentLink` |
 | [Find a declaration](#go-to-type-definition) | `textDocument/definition` |
 | [Open the type of a value](#go-to-type-definition) | `textDocument/typeDefinition` |
 | [Explore callers and callees](#call-hierarchy) | `textDocument/prepareCallHierarchy` |
@@ -436,6 +437,7 @@ chooses the first supported entry in `general.positionEncodings`. For example,
 | [Find uses of a name](#references-and-rename) | `textDocument/references` |
 | [Rename a symbol](#references-and-rename) | `textDocument/rename` |
 | [Format the document](#format-source) | `textDocument/formatting` |
+| [Format selected lines](#format-source) | `textDocument/rangeFormatting` |
 
 ### Diagnostics and unsaved changes
 
@@ -453,6 +455,20 @@ uses that toolchain's libraries unless you set `JIHOOP_LIB` explicitly.
 If an editor sends a newer version with identical text, the server republishes
 diagnostics for that version without rechecking files that import it. Saving
 the document or notifying the server of file changes still triggers a check.
+
+### Open a source file
+
+In [the modules example](../examples/modules/main.jhp), follow `io` in
+`import std.io` or `units.jhp` in the next line. The language server links
+the last module name in each dotted or grouped import and the path inside
+the quotes of an `import` or `include`. Each link opens the file the compiler
+selected, including unsaved buffers and target-specific implementations.
+An unresolved import has no link. Earlier paths that loaded successfully
+remain available while you finish typing.
+
+For example, on x86-64 Linux, opening a new `math.x86_64.jhp` buffer
+redirects existing imports of `math.jhp` immediately. Close it without
+saving to return to the portable implementation.
 
 ### Go to type definition
 
@@ -483,6 +499,15 @@ as a value and calling through a runtime function pointer add no entries.
 Clients send `textDocument/prepareCallHierarchy` on a declaration or call,
 then pass the returned item to `callHierarchy/incomingCalls` or
 `callHierarchy/outgoingCalls`.
+
+For a large hierarchy, include a string or integer `partialResultToken`
+in the incoming or outgoing request. When the result has more than
+4,096 call sites, the server sends ordered arrays via `$/progress` and
+finishes with `null`. A single large caller or callee may span batches.
+Append the `fromRanges` of consecutive entries for that same item.
+Without a token, or when repeating it would exceed the message budget,
+the server returns the grouped array directly. The limits of 32,768
+sites and 16 MiB apply before any batch is sent.
 
 ### Fold code
 
@@ -682,6 +707,20 @@ A session holds up to 128 open documents,
 
 ## Format source
 
+In an editor, **Format Document** uses the current buffer, including unsaved
+changes. The language server returns edits for the whitespace that changed.
+For example, formatting `let n=42` on a line ending in LF inserts a space
+on each side of `=`. It leaves the surrounding lines in place. On a file
+with thousands of changes the server can combine later edits into one.
+A clean document returns an empty list.
+
+**Format Selection** formats the complete lines touched by a nonempty
+selection. For instance, select from the middle of line 3 to the start of
+line 5 to format lines 3 and 4. The server uses the whole document to
+determine indentation, so the selection can start inside a block. It
+leaves other lines unchanged. An unmatched delimiter anywhere in the
+buffer can prevent formatting.
+
 ```sh
 jihoop fmt examples/slices.jhp
 jihoop fmt --check examples/slices.jhp examples/verified_search.jhp
@@ -849,7 +888,9 @@ or an empty result returns status 1. A missing search term returns 2.
 Page titles in `jihoop doc` and phrases in `jihoop search` match
 canonically equivalent Unicode text. For example, `café` finds the same
 lines whether you type `é` as one character or as `e` followed by a
-combining acute accent. The output keeps the spelling used in the manual.
+combining acute accent. You can paste a title or phrase with nonbreaking
+or ideographic spaces. For example, `jihoop search --ko '커널　문법'`
+matches `커널 문법`. The output keeps the spelling used in the manual.
 
 Both commands work offline, including on first use. They read local files
 and never download or cache pages. On Linux, the [installer](https://jihoop-lang.github.io/jihoop/#install)

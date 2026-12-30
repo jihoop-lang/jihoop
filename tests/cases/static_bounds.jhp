@@ -221,6 +221,80 @@ pub fn test_pointer(ctx: *Context) {
         1, exact(""), includes("allocation"))
 }
 
+fn check_fields(ctx: *Context, source: str) {
+    for target in ["x86_64", "wasm32"] {
+        no_checks(invoke(ctx, [ctx.compiler, "emit-core", "--static-safety", ctx.opt,
+            "--target", str(target), "-e", source]))
+    }
+    expect_command(ctx, [ctx.compiler, "run", "--static-safety", ctx.opt, "-e", source],
+        42, exact(""), exact(""))
+}
+
+fn reject_fields(ctx: *Context, source: str, message: str) {
+    for target in ["x86_64", "wasm32"] {
+        expect_command(ctx, [ctx.compiler, "check", "--lib", "--static-safety",
+            "--target", str(target), "-e", source], 1, exact(""), includes(message))
+    }
+}
+
+// The two pointers share a word on wasm32. Check the same field through
+// both a record copy and a pointer, and forget it on writes or aliasing.
+pub fn test_packed_pointer(ctx: *Context) {
+    let source: str = `struct Slot { first: *u8, label: *u8 }
+fn clear(s: *Slot) { s.label = null }
+fn length(s: Slot) -> i64 {
+    var copy = s
+    if copy.label == null { return 0 }
+    str(copy.label).len
+}
+fn borrowed(s: *Slot) -> i64 {
+    if s.label != null { return str(s.label).len }
+    0
+}
+fn main() -> i64 {
+    var s = Slot { first: null, label: "abc" }
+    var empty = Slot { first: "other", label: null }
+    36 + length(s) + borrowed(&s) + length(empty) + borrowed(&empty)
+}`
+    check_fields(ctx, source)
+    let message: str = "could not prove the pointer is non-null"
+    for guard in ["copy.first == null", "copy.label != null"] {
+        reject_fields(ctx, replace(ctx.mem, source, "copy.label == null", str(guard)), message)
+    }
+    for edit in ["copy.label = null", "clear(&copy)"] {
+        let changed = replace(ctx.mem, source, "str(copy.label)", format(ctx.mem, f"{edit}; str(copy.label)"))
+        reject_fields(ctx, changed, message)
+    }
+    reject_fields(ctx, replace(ctx.mem, source, "return str(s.label)", "clear(s); return str(s.label)"), message)
+}
+
+// A proof about a single byte does not bound a wider read at offset zero,
+// or a byte reached by dereferencing a pointer stored in the same word.
+pub fn test_packed_width(ctx: *Context) {
+    let source: str = `union Row { low: u8, index: u32 }
+fn at(row: Row) -> i64 {
+    if row.index >= 2 { return 0 }
+    [0, 21][row.index as i64]
+}
+fn indirect(ptr: *Row) -> i64 {
+    if ptr.index >= 2 { return 0 }
+    [0, 21][ptr.index as i64]
+}
+fn main(argc: i64) -> i64 {
+    var row = Row { index: argc as u32 }
+    at(row) + indirect(&row)
+}`
+    check_fields(ctx, source)
+    let message: str = "could not prove the index is in bounds"
+    reject_fields(ctx, replace(ctx.mem, source, "row.index >=", "row.low >="), message)
+    reject_fields(ctx, replace(ctx.mem, source, "ptr.index >=", "ptr.low >="), message)
+    reject_fields(ctx, `union Field { data: *u8, low: u8 }
+fn at(row: Field) -> i64 {
+    if row.low >= 2 { return 0 }
+    [17, 42][(*row.data) as i64]
+}`, message)
+}
+
 // A local closure has a concrete code address. An arbitrary one may be empty.
 pub fn test_closure(ctx: *Context) {
     let source: str = `fn main(argc: i64) -> i64 {

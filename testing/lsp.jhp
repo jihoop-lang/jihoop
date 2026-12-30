@@ -15,6 +15,7 @@ import std.terminal { wait_input }
 import std.testing { expect, expect_equal, fail }
 import std.text { chars, index_of, join, starts_with }
 import std.vec
+import std.utf8
 
 pub struct Client {
     ctx: *Context
@@ -523,4 +524,52 @@ pub fn same(left: *json.Value, right: *json.Value) -> bool {
         b = b.next
     }
     a == null && b == null
+}
+
+// Replay sorted edits against the original bytes. Check that the server
+// never splits a scalar or CRLF and never revisits a range it already used.
+struct Cursor { line: i64, column: i64, at: i64 }
+
+fn advance(cursor: *Cursor, encoding: str, source: str, position: *json.Value) -> i64 {
+    let line = integer(position, "line")
+    let column = integer(position, "character")
+    while cursor.line < line || (cursor.line == line && cursor.column < column) {
+        let at = cursor.at
+        if at < 0 || at >= source.len { fail("edit extends past end of source") }
+        if source[at] == 13 || source[at] == 10 {
+            cursor.at += if source[at] == 13 && at + 1 < source.len && source[at + 1] == 10 { 2 } else { 1 }
+            cursor.line += 1
+            cursor.column = 0
+        } else {
+            let cp = utf8.decode_at(source, at)
+            cursor.at += cp.width
+            cursor.column += if encoding == "utf-8" { cp.width }
+            else if encoding == "utf-16" && cp.code > 65535 { 2 } else { 1 }
+        }
+    }
+    expect_equal(cursor.line, line)
+    expect_equal(cursor.column, column)
+    cursor.at
+}
+
+pub fn apply_edits(c: *Client, id: i64, source: str) -> str {
+    let edits = result(c, id)
+    expect_equal(edits.kind, json.ARRAY)
+    let b = mem.buffer(c.ctx.mem)
+    var cursor = zeroed(Cursor)
+    var edit = edits.first
+    while edit != null {
+        let previous = cursor.at
+        let area = field(edit, "range")
+        let start = advance(&cursor, c.encoding, source, field(area, "start"))
+        if previous < 0 || start < previous || start > source.len { fail("unordered text edits") }
+        append(b, source[previous..start])
+        append(b, text(edit, "newText"))
+        advance(&cursor, c.encoding, source, field(area, "end"));
+        edit = edit.next
+    }
+    let rest = cursor.at
+    if rest < 0 || rest > source.len { fail("invalid end of last edit") }
+    append(b, source[rest..])
+    str(view(b))
 }

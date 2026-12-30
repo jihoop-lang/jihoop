@@ -178,6 +178,9 @@ for row in lines(results) {
   ASCII 공백을 지웁니다.
 - `unicode_words(s)`는 줄 바꿈 없는 공백과 전각 공백을 포함해 유니코드
   `White_Space` 문자로 단어를 나눕니다. 문장 부호는 그대로 둡니다.
+  스칼라 하나에 같은 판정을 적용하려면 `unicode_space(cp)`를 씁니다.
+  전각 공백은 `unicode_space(0x3000)`이 `true`를, 폭이 없는 공백은
+  `unicode_space(0x200b)`가 `false`를 돌려줍니다.
 - `chars(s)`와 `split(s, "")`는 유니코드 스칼라 하나씩 돌려줍니다.
   잘못된 바이트도 하나씩 돌려줍니다. 글자와 결합 기호는 따로 나옵니다.
   `s` 자체에 `for`를 쓰면 바이트 단위로 읽습니다.

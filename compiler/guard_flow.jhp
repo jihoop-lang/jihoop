@@ -24,6 +24,48 @@ struct GuardEvidence {
     next: *GuardEvidence
 }
 
+// Large local arrays may contribute thousands of slots but no facts.
+// Save every non-null word, including observations beyond the Core slots.
+// Keep the dense representation when packing would not pay for itself.
+struct GuardSlot { index: i64, word: *Linear }
+const GUARD_FRAME_BLOCK = 512
+
+fn save_guard_frame(e: *Execution, p: *IntPath) -> bool {
+    if e.slots < GUARD_FRAME_BLOCK || e.slots > FRAME_LIMIT { return false }
+    let width = size_of(GuardSlot) / size_of(*Linear)
+    // Even an empty snapshot takes work to scan and restore.
+    var left = e.slots
+    while left > 0 { linear_step(e.prover); left -= GUARD_FRAME_BLOCK }
+    var count = 0
+    for slot in 0..e.slots {
+        if p.frame[slot] == null { continue }
+        count += 1
+        if width * count >= e.slots { return false }
+    }
+    charge_frame(e, width * count)
+    let saved = alloc_slice(GuardSlot, e.prover.mem, count)
+    var slot = 0
+    for i in 0..saved.len {
+        while p.frame[slot] == null { slot += 1 }
+        saved[i] = GuardSlot { index: slot, word: p.frame[slot] }
+        slot += 1
+    }
+    p.saved = saved
+    p.frame = null
+    true
+}
+
+fn restore_guard_frame(e: *Execution, p: *IntPath, frame: **Linear) {
+    // The scratch frame may still contain observations from a sibling.
+    for i in 0..e.slots { frame[i] = null }
+    let saved = p.saved
+    for i in 0..saved.len {
+        let item = saved[i]
+        frame[item.index] = item.word
+    }
+    p.frame = frame
+}
+
 fn forget_observations(g: *GuardFlow, p: *IntPath) {
     var item = g.orders
     while item != null {
@@ -464,10 +506,10 @@ fn guard_flip_sign(e: *Execution, p: *IntPath, slot: i64, x: *Linear) {
     let negative = relation(v, p.facts, OP_LT, x, zero)
     let positive = relation(v, p.facts, OP_GE, x, zero)
     if !inconsistent(v, negative.facts) {
-        enqueue_path(e, p, negative.facts).frame[slot] = linear_add(v, x, e.minimum, -1)
+        enqueue_word(e, p, negative.facts, slot, linear_add(v, x, e.minimum, -1))
     }
     if !inconsistent(v, positive.facts) {
-        enqueue_path(e, p, positive.facts).frame[slot] = linear_add(v, x, e.minimum, 1)
+        enqueue_word(e, p, positive.facts, slot, linear_add(v, x, e.minimum, 1))
     }
 }
 
@@ -828,6 +870,7 @@ fn guard_flow(q: *Logic, f: *Function, last: *Ins, static_safety: bool) {
         e.todo = path.next
         v.variables = path.variables
         v.products = path.products
+        if path.frame == null { restore_guard_frame(&e, path, first.frame) }
         guard_path(&flow, path)
     }
     release(v.mem)

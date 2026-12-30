@@ -418,6 +418,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 | 편집기 작업 | LSP 메시지 |
 | --- | --- |
 | [진단 받기](#진단과-저장-전-변경-사항) | `textDocument/publishDiagnostics` |
+| [가져온 소스 파일 열기](#가져온-소스-파일-열기) | `textDocument/documentLink` |
 | [선언 찾기](#타입-정의로-이동) | `textDocument/definition` |
 | [값의 타입 정의 열기](#타입-정의로-이동) | `textDocument/typeDefinition` |
 | [호출 관계 따라가기](#호출-계층-구조) | `textDocument/prepareCallHierarchy` |
@@ -432,6 +433,7 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 | [사용처 찾기](#참조-찾기와-이름-변경) | `textDocument/references` |
 | [이름 바꾸기](#참조-찾기와-이름-변경) | `textDocument/rename` |
 | [문서 서식 정리](#소스-서식-정리) | `textDocument/formatting` |
+| [선택한 줄 서식 정리](#소스-서식-정리) | `textDocument/rangeFormatting` |
 
 ### 진단과 저장 전 변경 사항
 
@@ -448,6 +450,19 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 편집기가 같은 내용에 새 버전 번호를 붙여 보내면 서버는 그 버전의 진단을 다시
 보냅니다. 이때 해당 파일을 가져오는 파일은 다시 검사하지 않습니다. 문서를
 저장하거나 편집기가 파일 변경을 알리면 다시 검사합니다.
+
+### 가져온 소스 파일 열기
+
+[모듈 예제](../../examples/modules/main.jhp)에서 `import std.io`의 `io`나
+다음 줄의 `units.jhp` 링크를 열어 보세요. 점으로 구분하거나 묶어서 가져온 모듈은
+각각 마지막 이름에 링크가 생깁니다. `import`나 `include`에 경로를 적었다면
+따옴표 안의 경로가 링크가 됩니다. 링크를 열면 저장하지 않은 버퍼와 대상
+플랫폼별 구현까지 고려해 컴파일러가 선택한 파일로 이동합니다. 경로를 입력하는
+도중에 파일을 찾지 못해도 앞에서 읽어 들인 파일의 링크는 계속 쓸 수 있습니다.
+
+예를 들어 x86-64 리눅스에서 `math.x86_64.jhp` 버퍼를 새로 열면 이미
+`math.jhp`를 가져오는 파일도 곧바로 새 구현을 사용합니다. 저장하지 않고
+버퍼를 닫으면 다시 공통 구현을 사용합니다.
 
 ### 타입 정의로 이동
 
@@ -479,6 +494,14 @@ jihoop learn --ko challenge 6 --solution | jihoop check --goals -
 클라이언트는 선언이나 호출 위치에서 `textDocument/prepareCallHierarchy`를
 요청한 뒤 반환된 항목을 `callHierarchy/incomingCalls`나
 `callHierarchy/outgoingCalls`에 전달합니다.
+
+호출 위치가 많다면 위 두 요청 중 사용하는 쪽에 문자열이나 정수 `partialResultToken`을
+넣으세요. 위치가 4,096개를 넘으면 서버가 순서대로 배열을 나누어
+`$/progress`로 보내고 마지막에 `null`을 반환합니다. 한 함수의 호출 위치가
+여러 배열에 걸쳐 이어지면 같은 항목의 `fromRanges`를 순서대로 연결하세요.
+토큰이 없거나 토큰을 배열마다 넣어 메시지 크기 한도를 넘게 되면
+함수별로 묶은 배열을 한 번에 반환합니다. 첫 배열을 보내기 전에 전체
+결과가 호출 위치 32,768개와 16 MiB 한도를 지키는지 확인합니다.
 
 ### 코드 접기
 
@@ -674,6 +697,18 @@ WASI 빌드에서는 언어 서버를 실행할 수 없습니다.
 
 ## 소스 서식 정리
 
+편집기에서 **문서 서식 정리**를 실행하면 저장 전 변경 사항도 반영합니다.
+언어 서버는 달라진 공백과 줄바꿈만 편집하도록 요청합니다. 예를 들어
+LF로 끝나는 줄에 `let n=42`가 있으면 그 줄의 `=` 양쪽에 공백을 하나씩
+넣고 다른 줄은 그대로 둡니다. 변경할 곳이 수천 개라면 뒤쪽 편집을 하나로
+묶을 수 있습니다. 이미 정리된 문서에는 빈 목록을 반환합니다.
+
+**선택 영역 서식 정리**는 선택한 내용이 있는 줄 전체를 정리합니다.
+예를 들어 3번째 줄 중간부터 5번째 줄 맨 앞까지 선택하면 3번째와 4번째
+줄만 정리합니다. 들여쓰기를 정할 때 문서 전체를 참고하므로 블록 중간부터
+선택해도 됩니다. 선택하지 않은 줄은 그대로 둡니다. 문서에 짝이 맞지 않는
+괄호가 있으면 선택 영역 밖에 있어도 서식 정리가 실패할 수 있습니다.
+
 ```sh
 jihoop fmt examples/slices.jhp
 jihoop fmt --check examples/slices.jhp examples/verified_search.jhp
@@ -829,8 +864,10 @@ WASI에서는 `lib/`가 있는 디렉터리를 미리 여세요. `--ko`를 써�
 
 `jihoop doc`으로 문서 제목을 찾거나 `jihoop search`로 구절을 검색할 때
 유니코드 정규화 결과가 같은 표기는 같은 글자로 봅니다. 예를 들어 완성형
-`한글`과 자모로 나뉜 `한글`은 같은 줄을 찾습니다. 결과에는 문서의
-표기가 그대로 나옵니다.
+`한글`과 자모로 나뉜 `한글`은 같은 줄을 찾습니다. 줄 바꿈 없는 공백이나
+전각 공백이 들어간 제목과 구절도 그대로 붙여 넣을 수 있습니다. 예를 들어
+`jihoop search --ko '커널　문법'`으로 `커널 문법`을 찾을 수 있습니다.
+결과에는 문서의 표기가 그대로 나옵니다.
 
 두 명령은 처음 쓸 때부터 오프라인으로 동작합니다. 로컬 파일을 읽으며 문서를
 내려받거나 캐시하지 않습니다. 리눅스에서는

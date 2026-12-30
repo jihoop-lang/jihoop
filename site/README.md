@@ -156,7 +156,15 @@ Use `data-mode="check"` on a menu option or button to check a source
 without running it. A program with a `main` and theorems can run and
 offer its proofs in the same view. The worker test reads this menu
 and runs the remaining examples.
-Each example keeps a local draft until reset or reload. The kernel,
+
+Choose a button or an item under **More examples** to update the address.
+For instance, [the running total in Korean](https://jihoop-lang.github.io/jihoop/?lang=ko&example=learn/total#playground)
+opens with the original source and sample input. Back and Forward restore
+the example and language in each link. Each example keeps a draft in the
+current page until reset or reload. Returning to an edit never runs it
+automatically, and switching examples clears changes to program input.
+
+The kernel,
 [overflow](https://jihoop-lang.github.io/jihoop/?example=verified_increment#playground)
 and [binary search](https://jihoop-lang.github.io/jihoop/?example=binary_search#playground)
 lessons use `check`. Contract buttons select lines in the current edit.

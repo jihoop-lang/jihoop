@@ -1,4 +1,5 @@
 import "../../testing/fixtures.jhp" *
+import std.text { replace }
 
 fn check(ctx: *Context, source: str, output: str) {
     expect_command(ctx, [ctx.compiler, "run", "-O3", "-e", source], 0, exact(output), exact(""))
@@ -274,6 +275,77 @@ fn bad() -> *Record {
     r.mem = a
     r.data = &local
     r
+}`, "cannot leave a pointer to local storage")
+}
+
+// A text pointer shares a payload slot with a key code. Only the key arm
+// writes to the queue, even when the event is forwarded by another helper.
+pub fn test_match_write(ctx: *Context) {
+    let source = `type Event = Text(*u8) | Key(i64) | Save(*u8)
+type Action = Stroke(i64)
+struct State { actions: [2]Action, saved: *u8 }
+fn receive(s: *State, e: Event, i: i64) {
+    match e {
+        Key(code) => { s.actions[i] = Stroke(code) }
+        Save(data) => { s.saved = data }
+        _ => {}
+    }
+}
+fn forward(e: Event, s: *State) { receive(s, e, 1) }
+fn send(s: *State) {
+    var byte = 65u8
+    forward(Text(&byte), s)
+    forward(Key(42), s)
+}`
+    check(ctx, format(ctx.mem, source, `
+var s = zeroed(State)
+send(&s)
+match s.actions[1] { Stroke(n) => { println(n, s.saved == null) } }`), "42 true\n")
+    for event in ["Save(&byte)", "Key((&byte) as i64)"] {
+        reject(ctx, replace(ctx.mem, source, "Text(&byte)", str(event)), "cannot leave a pointer to local storage")
+    }
+}
+
+// Constructor and record-field guards work together. Opening a live slot
+// changes the label while a close invalidates its existing allocations.
+pub fn test_match_guard(ctx: *Context) {
+    let source = `import std.arena *
+struct Slot { mem: *Arena, label: *u8 }
+type Request = Open(*u8) | Close
+fn update(s: *Slot, req: Request) {
+    match req {
+        Open(label) => {
+            if s.mem == null { s.mem = arena() }
+            s.label = label
+        }
+        Close => { if s.mem != null { release(s.mem); s.mem = null } }
+    }
+}
+fn run() {
+    var s = zeroed(Slot)
+    update(&s, Open("first"))
+    let p = alloc_one(i64, s.mem)
+    *p = 42
+    update(&s, Open("again"))
+    let label = s.label
+    if label != null { println(str(label), *p) }
+    update(&s, Close)
+    update(&s, Close)
+}`
+    check(ctx, format(ctx.mem, source, "\nrun()"), "again 42\n")
+    reject(ctx, replace(ctx.mem, source, `Open("again")`, "Close"), "use of arena storage after reset or release")
+}
+
+// A wide argument list can leave no spare bits for constructor tests.
+// The checker must still consider the arm that retains the pointer.
+pub fn test_match_limit(ctx: *Context) {
+    reject(ctx, `type Event = Key(i64) | Save(*u8)
+fn receive(buffer: [61]i64, e: Event, out: **u8) {
+    if let Save(p) = e { *out = p }
+}
+fn send(out: **u8) {
+    var byte = 65u8
+    receive(zeroed([61]i64), Save(&byte), out)
 }`, "cannot leave a pointer to local storage")
 }
 
