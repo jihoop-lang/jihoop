@@ -1,5 +1,48 @@
 # Release notes
 
+## 0.28.0
+
+### Complete a line at the prompt
+
+Start [`jihoop repl`](compiler.md#interactive-prompt) in a terminal and
+enter `fn twice(n) = n + n`. Type `twi` and press **Tab** to complete
+`twice`. Add `(` and press **Tab** again to see the parameters. Finish
+the call with `21)` and press Enter to get `42`.
+
+Tab also completes module names, public imports, fields with a visible
+type, commands and file paths. Press **Ctrl+R** to search the last 32
+lines, or **Right** at the end of a line to accept a suggestion. Set
+`NO_COLOR` to turn off syntax colors. Piped input still works line by line.
+
+Applications can use `std.repl` for completion, history and multiline
+input. Use `jihoop repl --check` to classify a submission without running it.
+
+### Build for Jihoox and UEFI
+
+From a Jihoop checkout, build a user program and a firmware application.
+
+```sh
+out/jihoop build --offline --target jihoox examples/hello.jhp -o out/hello.jihoox
+out/jihoop build --offline --target uefi examples/native/uefi.jhp -o out/hello.efi
+```
+
+- [Jihoox](targets.md#x86-64-jihoox) runs static x86-64 ELF programs.
+  The guest compiler selects `x86_64-jihoox` by default. Use `std.thread`
+  to start workers and `std.process` or `std.task` to run children.
+  The library also supports RAM files, clocks and raw console input.
+- [UEFI](targets.md#x86-64-uefi) applications start at `efi_main`.
+  Use `libjihoop.uefi` for files, graphics, the firmware clock, the memory
+  map and the handoff to a kernel. The compiler emits a relocatable
+  PE32+ image and supports x86-64 device I/O in inline assembly.
+
+### Other changes
+
+- On Linux and Jihoox, `std.thread.cpu_count()` counts available CPUs
+  and `std.thread.current_cpu()` reports where the caller is running.
+  On x86-64, `std.atomic.exchange` swaps a word and returns its old value.
+- Compiler self-updates work when the installed and incoming runtime
+  libraries differ.
+
 ## 0.27.0
 
 ### Navigate a project from the editor

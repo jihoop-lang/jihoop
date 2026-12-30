@@ -1,5 +1,49 @@
 # 릴리스 노트
 
+## 0.28.0
+
+### 대화형 입력에서 코드 자동완성하기
+
+터미널에서 [`jihoop repl`](compiler.md#대화형-입력)을 실행하고
+`fn twice(n) = n + n`을 입력하세요. 다음 줄에서 `twi`를 쓰고 **Tab**을
+누르면 `twice`가 완성됩니다. `(`를 붙이고 **Tab**을 다시 누르면
+매개변수가 보입니다. 이어서 `21)`을 쓰고 Enter를 누르면 `42`가 나옵니다.
+
+Tab으로 모듈 이름과 가져온 공개 이름, 소스에서 타입을 알 수 있는 필드,
+명령과 파일 경로도 완성할 수 있습니다. **Ctrl+R**로 최근 32줄을 검색하거나
+줄 끝에서 **오른쪽 방향키**로 제안을 받아들이세요. `NO_COLOR`를 설정하면
+구문 색상이 꺼집니다. 파이프를 연결하면 기존처럼 한 줄씩 읽습니다.
+
+다른 프로그램에서도 `std.repl`로 자동완성, 입력 기록과 여러 줄 입력을
+구현할 수 있습니다. `jihoop repl --check`는 코드를 실행하지 않고 입력의
+종류를 판별합니다.
+
+### Jihoox와 UEFI용 프로그램 빌드하기
+
+Jihoop 저장소에서 사용자 프로그램과 펌웨어 애플리케이션을 빌드해 보세요.
+
+```sh
+out/jihoop build --offline --target jihoox examples/hello.jhp -o out/hello.jihoox
+out/jihoop build --offline --target uefi examples/native/uefi.jhp -o out/hello.efi
+```
+
+- [Jihoox](targets.md#x86-64-jihoox)는 정적 x86-64 ELF 프로그램을
+  실행합니다. 게스트 컴파일러의 기본 대상은 `x86_64-jihoox`입니다.
+  `std.thread`로 작업 스레드를 만들고 `std.process`나 `std.task`로
+  자식 프로세스를 실행하세요. RAM 파일, 시계와 콘솔의 키 입력도 지원합니다.
+- [UEFI](targets.md#x86-64-uefi) 애플리케이션은 `efi_main`에서 시작합니다.
+  `libjihoop.uefi`로 파일, 그래픽, 펌웨어 시계와 메모리 맵에 접근하고
+  커널로 제어를 넘길 수 있습니다. 컴파일러는 재배치 가능한 PE32+ 이미지를
+  만들며 인라인 어셈블리에서 x86-64 장치 입출력을 지원합니다.
+
+### 그 밖의 변경
+
+- Linux와 Jihoox에서 `std.thread.cpu_count()`로 사용할 수 있는 CPU 수를,
+  `std.thread.current_cpu()`로 현재 실행 중인 CPU 번호를 확인합니다.
+  x86-64의 `std.atomic.exchange`는 한 워드의 값을 교체하고 이전 값을 반환합니다.
+- 설치된 런타임 라이브러리와 새 버전의 라이브러리가 달라도 컴파일러가
+  자체 업데이트를 할 수 있도록 고쳤습니다.
+
 ## 0.27.0
 
 ### 편집기에서 프로젝트 탐색하기
