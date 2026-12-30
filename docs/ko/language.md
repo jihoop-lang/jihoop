@@ -1362,7 +1362,7 @@ fn twice(n: i64) -> i64 {
 
 | 타깃 | 레지스터 | 명령어 |
 | --- | --- | --- |
-| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov xchg add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov movzx xchg add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
 | AArch64 | `x0`부터 `x12`까지 | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
 x86-64 리눅스와 Jihoox에서는 `syscall`을, AArch64 리눅스에서는 `svc`를 사용하세요.
@@ -1372,6 +1372,13 @@ x86-64 리눅스와 Jihoox에서는 `syscall`을, AArch64 리눅스에서는 `sv
 `#`을 붙일 수 있습니다. x86-64의 `syscall`은 `rcx`와 `r11`을 덮어쓰므로
 다시 값을 쓴 뒤에 읽어야 합니다. `comptime`과 wasm32에서는 인라인
 어셈블리를 쓸 수 없습니다.
+
+x86-64에서 8비트 또는 16비트 장치 레지스터를 읽을 때는
+`movzx eax, byte [rcx]` 또는 `movzx eax, word [rcx]`를 씁니다. 지정한 폭만
+읽고 `rax`의 나머지 상위 비트를 모두 0으로 채웁니다. 결과는 `out rax`로
+반환합니다. 쓸 때는 값을 `rax`에 바인딩하고 하위 8비트는 `mov [rcx], al`,
+하위 16비트는 `mov [rcx], ax`로 저장합니다. 두 명령 모두 저장할 위치를
+먼저 읽지 않습니다.
 
 x86-64에서 32비트 장치 레지스터처럼 정확히 4바이트만 읽거나 써야 할 때는
 `mov eax, [rcx]`와 `mov [rcx], eax`를 씁니다. 읽으면 `rax`의 상위 32비트가

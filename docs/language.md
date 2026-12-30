@@ -1373,7 +1373,7 @@ The [AArch64 version](../examples/native/double.aarch64.jhp) uses
 
 | Target | Registers | Instructions |
 | --- | --- | --- |
-| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov xchg add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov movzx xchg add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
 | AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
 Use `syscall` on x86-64 Linux or Jihoox and `svc` on AArch64 Linux.
@@ -1383,6 +1383,12 @@ count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
 `syscall` overwrites `rcx` and `r11`. The block must define them again
 before reading them. Inline assembly is unavailable in `comptime` and
 on wasm32.
+
+For an 8-bit or 16-bit x86-64 device register, use `movzx eax, byte [rcx]`
+or `movzx eax, word [rcx]`. Both read only the requested width and
+zero-extend the result to all of `rax`. Use `out rax` to return it.
+For a store, bind the value to `rax` and use `mov [rcx], al` for its low
+byte or `mov [rcx], ax` for its low 16 bits. Neither reads the destination.
 
 On x86-64, use `mov eax, [rcx]` or `mov [rcx], eax` to access exactly
 four bytes, for example a 32-bit device register. The load clears the
