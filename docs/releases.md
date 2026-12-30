@@ -1,5 +1,50 @@
 # Release notes
 
+## 0.27.0
+
+### Navigate a project from the editor
+
+Open an `import` or `include` path through a document link. When an editor
+opens or closes an override for a target-specific file, the [language
+server](compiler.md#language-server) refreshes the definitions and
+diagnostics that depend on it.
+
+Select a few lines to format them in their surrounding block. The server
+edits only the whitespace that needs to change, leaving other lines alone.
+Editors that request partial call hierarchy results can receive up to
+4,096 call sites at a time. Clients using a single response still work.
+
+### Check a nested dependency locally
+
+For an app that imports `gui`, which in turn uses `image`, try the
+following commands after committing the revisions in both libraries.
+
+```sh
+jihoop fetch --local gui/image ../image --local gui ../gui
+jihoop path gui/image
+jihoop fetch --locked --offline
+```
+
+The [package manager](packages.md) resolves the child through the parent's
+manifest. A revision can populate a new lockfile. A moving branch or tag
+still needs a matching lock entry. The order of the two `--local`
+arguments does not matter.
+
+### Other changes
+
+- The compiler accepts more valid matches on borrowed values and keeps
+  range information for small packed fields across repeated loads.
+  Writes through an alias invalidate the affected information.
+- Functions with large arrays use less of the symbolic execution budget
+  at branches. The existing storage and work limits still apply.
+- Builds, `fmt --write` and task file replacement support long filenames
+  without extending the destination name to make a temporary file.
+- Searches for documentation, tools and tests split terms on Unicode
+  whitespace. The standard library exposes `std.text.unicode_space`.
+- The browser playground remembers edited examples when you switch
+  languages or use Back and Forward. The address contains the lesson
+  and language, keeping your code out of the link.
+
 ## 0.26.0
 
 ### Prove bounds and division before running
