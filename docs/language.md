@@ -612,7 +612,8 @@ println(number("42"))
 Try `"four"` instead. The program prints the error to standard error and
 exits with status 1. Both `std.io.fatal` and `std.io.exit` have result type
 `never`. Jihoop can infer it for `invalid` too. Use `fn(i64) -> never` for
-a callback like `exit`. The type `never` is only for function results.
+a callback like `exit`. A native `c_callback` can also carry a type such
+as `cfn(i64) -> never`. The type `never` is only for function results.
 Use a plain `fn` without a result contract. The compiler checks the
 absence of a returning path from the body itself.
 
@@ -1275,6 +1276,25 @@ including any zeros. Both ranges must contain at least `count` bytes.
 `copy_bytes(p + 2, p, 4)` turns a writable buffer containing `abcdef`
 into `ababab`. Both functions accept any byte alignment.
 
+For slices, `std.bytes.copy_into(dst, src)` accepts a writable `[var]u8`
+destination and a read-only `[]u8` source, including a `str`. It copies
+all source bytes in the same forward order, including embedded zeros,
+and leaves the remaining destination bytes alone. A short destination
+returns `false` before the first write.
+
+```jihoop run
+import std.bytes { copy_into }
+
+var packet = [0u8, 0, 0, '!']
+let source: str = "abc"
+let replacement: str = "xyz"
+println(copy_into(packet[..], source), str(packet[..]))
+println(copy_into(packet[..2], replacement), str(packet[..]))
+```
+
+This prints `true abc!` followed by `false abc!`. The second destination
+has space for just two bytes.
+
 ```jihoop run
 import std.arena *
 import std.io { println }
@@ -1296,9 +1316,20 @@ next mutation. It writes a trailing zero without changing `b.len`. Use
 that can contain zeros. To keep a copy, use `substring(a, b.data, b.len)`.
 
 `int_string(a, value)` returns an arena-owned decimal string. For a local
-temporary, pass the address of a `std.bytes.IntBuffer` to `format_int`.
-The returned pointer refers to that storage. All three integer helpers
-handle the entire signed 64-bit range.
+temporary, pass the address of a `std.bytes.IntBuffer` to
+`std.bytes.format_int` for a NUL-terminated pointer or
+`std.bytes.format_int_text` for a `str`. Both results borrow the buffer
+until its next use and handle the entire signed 64-bit range.
+
+```jihoop run
+import std.bytes { IntBuffer, format_int_text }
+
+var digits = zeroed(IntBuffer)
+let text = format_int_text(&digits, -42)
+println(text, text.len)
+```
+
+This prints `-42 3`. The length counts the sign and digits.
 
 ## Inline assembly
 
@@ -1320,7 +1351,7 @@ The [AArch64 version](../examples/native/double.aarch64.jhp) uses
 `in x1 = n`, `add x0, x1, x1` and `out x0`. Use a target-specific
 [source file](targets.md) when building for both architectures.
 
-- Each `in` takes an `i64`, `u8`, `bool` or pointer expression. The compiler
+- Each `in` takes an integer, boolean or pointer expression. The compiler
   evaluates and copies inputs once from left to right before loading the
   registers together. Each register can have one input.
 - Separate instructions with newlines or semicolons. Explicit register
@@ -1328,8 +1359,8 @@ The [AArch64 version](../examples/native/double.aarch64.jhp) uses
   `i64` result. Omitting it gives the block no value.
 - The compiler treats every block as having side effects, including
   possible memory writes. The caller is responsible for addresses and
-  the operating system's register conventions. Labels, jumps, function
-  calls and stack manipulation are unavailable.
+  the operating system's register conventions. Ordinary inline blocks
+  have no labels, jumps, calls or stack manipulation.
 
 | Target | Registers | Instructions |
 | --- | --- | --- |
@@ -1343,6 +1374,49 @@ count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
 `syscall` overwrites `rcx` and `r11`. The block must define them again
 before reading them. Inline assembly is unavailable in `comptime` and
 on wasm32.
+
+### x86-64 system instructions and entry points
+
+The UEFI target also accepts `cli`, `sti`, `hlt`, `int n`, `lgdt [reg]`,
+`lidt [reg]`, `ltr ax`, `invlpg [reg]`, `mov` to and from `cr0`, `cr2`,
+`cr3` and `cr4`, `rdmsr` and `wrmsr`. Set `rcx` to the MSR number and
+use `rdx:rax` for its high and low 32-bit halves. For port I/O use
+`outb dx, al`, `outl dx, eax` or `inb al, dx`. The last zero-extends
+the byte into `rax`. Bind the full registers in each case.
+
+```text
+fn read_byte(port: u16) -> u8 {
+    asm { in rdx = port; inb al, dx; out rax } as u8
+}
+```
+
+Use `asm entry` for a hardware entry point that needs to save registers
+before a function prologue. Evaluating it returns a `*u8` pointing to its
+first instruction. The compiler skips the body during evaluation.
+
+```text
+fn switch_stack() -> *u8 {
+    asm entry {
+        mov [-4096], rsp
+        mov rsp, [-4088]
+        jmp [-4080]
+    }
+}
+```
+
+This example presumes an OS has mapped the last virtual page with a slot
+for the old stack, a new stack pointer and a continuation address. The
+entry receives all 16 integer registers directly, without `in` or `out`.
+It can use `[base + displacement]` and `[displacement]` with signed
+32-bit displacements, `push` (register, memory or signed 32-bit value),
+`pop` (register), `cld`, `mov` from `ax` to `ds`, `es` or `ss`,
+`fxsave64` and `fxrstor64` on aligned memory, and `call reg` or
+`call [address]`. A callback received in `r8` can be invoked with
+`call r8`. End the entry with `ret`, `retfq`, `iretq`, `jmp reg`,
+`jmp [address]` or `ud2`.
+The caller supplies a valid stack, alignment and saved state. A call to
+a UEFI `c_callback` requires the x64 calling convention, including
+32 bytes of home space. The compiler cannot verify this contract.
 
 `import "@std/prelude.jhp" *` provides I/O and allocation on hosted targets.
 On [x86-64 UEFI](targets.md#x86-64-uefi), use the firmware console and boot services.

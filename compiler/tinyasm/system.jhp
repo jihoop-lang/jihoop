@@ -1,0 +1,147 @@
+// Freestanding x86-64 instructions. Raw entries also need to reach a
+// per-CPU slot before the stack or any general register is available.
+struct AsmAddress { base: i64, offset: i64 }
+
+fn asm_disp32(c: *Compiler) -> i64 {
+    let n = asm_immediate(c)
+    if !fits_i32(n) { error(c.prev, "asm displacement must fit i32") }
+    n
+}
+
+fn asm_memory(c: *Compiler, a: *Assembly) -> AsmAddress {
+    var m = zeroed(AsmAddress)
+    if a.entry && (c.tok.kind == TK_NUM || spelled(c.tok, "-")) {
+        m.base = -1
+        m.offset = asm_disp32(c)
+    } else {
+        m.base = asm_read(c, a)
+        if a.entry && (eat(c, "+") || spelled(c.tok, "-")) { m.offset = asm_disp32(c) }
+    }
+    expect(c, "]")
+    m
+}
+
+fn asm_address(b: *Buffer, reg: i64, m: AsmAddress) {
+    if m.base >= 0 { encode_memory(b, reg, m.base, m.offset); return }
+    push(b, pack_fields(0, reg, 4))
+    push(b, 0x25) // SIB with no index or base, sign-extended disp32.
+    le(b, m.offset, 4)
+}
+
+fn asm_move_memory(b: *Buffer, op: i64, reg: i64, m: AsmAddress) {
+    memory_opcode(b, op, 8, reg, m.base, 0)
+    asm_address(b, reg, m)
+}
+
+fn control_register(t: *Token) -> i64 {
+    if spelled(t, "cr0") { return 0 }
+    if spelled(t, "cr2") { return 2 }
+    if spelled(t, "cr3") { return 3 }
+    if spelled(t, "cr4") { return 4 }
+    -1
+}
+
+fn asm_needs(a: *Assembly, t: *Token, reg: i64) {
+    if (a.defined & (1 << reg)) == 0 { report(t, "undefined asm register for ", t.text) }
+}
+
+fn x86_system_destination(c: *Compiler, a: *Assembly) -> bool {
+    let cr = control_register(c.tok)
+    if cr >= 0 {
+        take(c)
+        expect(c, ",")
+        reg_op(a.code, 0x0f22, cr, asm_read(c, a))
+        return true
+    }
+    if !a.entry { return false }
+    var segment = -1
+    if eat(c, "ds") { segment = 3 }
+    else if eat(c, "es") { segment = 0 }
+    else if eat(c, "ss") { segment = 2 }
+    if segment < 0 { return false }
+    expect(c, ",")
+    expect(c, "ax")
+    push(a.code, 0x8e)
+    push(a.code, pack_fields(3, segment, RAX))
+    true
+}
+
+fn x86_entry_instruction(c: *Compiler, a: *Assembly, op: *Token) -> bool {
+    let b = a.code
+    if spelled(op, "iretq") { le(b, 0xcf48, 2) }
+    else if spelled(op, "retfq") { le(b, 0xcb48, 2) }
+    else if spelled(op, "ret") { push(b, 0xc3) }
+    else if spelled(op, "cld") { push(b, 0xfc) }
+    else if spelled(op, "push") && (c.tok.kind == TK_NUM || spelled(c.tok, "-")) {
+        let n = asm_disp32(c)
+        if fits_i8(n) { push(b, 0x6a); push(b, n) }
+        else { push(b, 0x68); le(b, n, 4) }
+    } else if (spelled(op, "push") || spelled(op, "call") || spelled(op, "jmp")) && eat(c, "[") {
+        let m = asm_memory(c, a)
+        if m.base >= 8 { push(b, 0x41) }
+        push(b, 0xff)
+        let ext = if spelled(op, "push") { 6 } else if spelled(op, "call") { 2 } else { 4 }
+        asm_address(b, ext, m)
+    } else if spelled(op, "call") || spelled(op, "jmp") {
+        let reg = asm_read(c, a)
+        if reg >= 8 { push(b, 0x41) }
+        push(b, 0xff)
+        push(b, pack_fields(3, if spelled(op, "call") { 2 } else { 4 }, reg))
+    } else if spelled(op, "push") || spelled(op, "pop") {
+        let reg = asm_read(c, a)
+        if reg >= 8 { push(b, 0x41) }
+        push(b, (if spelled(op, "push") { 0x50 } else { 0x58 }) + (reg & 7))
+    } else if spelled(op, "fxsave64") || spelled(op, "fxrstor64") {
+        expect(c, "[")
+        let m = asm_memory(c, a)
+        push(b, rex(true, false, false, m.base >= 8))
+        le(b, 0xae0f, 2)
+        asm_address(b, if spelled(op, "fxsave64") { 0 } else { 1 }, m)
+    } else { return false }
+    true
+}
+
+fn x86_system_instruction(c: *Compiler, a: *Assembly, op: *Token) -> bool {
+    let b = a.code
+    if spelled(op, "cli") { push(b, 0xfa) }
+    else if spelled(op, "sti") { push(b, 0xfb) }
+    else if spelled(op, "hlt") { push(b, 0xf4) }
+    else if spelled(op, "int") { push(b, 0xcd); push(b, asm_unsigned(c, 255)) }
+    else if spelled(op, "inb") {
+        expect(c, "al"); expect(c, ","); expect(c, "dx")
+        asm_needs(a, op, RDX)
+        push(b, 0xec)
+        reg_op(b, 0x0fb6, RAX, RAX)
+        a.defined = a.defined | (1 << RAX)
+    } else if spelled(op, "outb") || spelled(op, "outl") {
+        expect(c, "dx"); expect(c, ",")
+        let byte = spelled(op, "outb")
+        expect(c, if byte { "al" } else { "eax" })
+        asm_needs(a, op, RDX)
+        asm_needs(a, op, RAX)
+        push(b, if byte { 0xee } else { 0xef })
+    } else if spelled(op, "rdmsr") || spelled(op, "wrmsr") {
+        asm_needs(a, op, RCX)
+        if spelled(op, "rdmsr") {
+            le(b, 0x320f, 2)
+            a.defined = a.defined | (1 << RAX) | (1 << RDX)
+        } else {
+            asm_needs(a, op, RDX)
+            asm_needs(a, op, RAX)
+            le(b, 0x300f, 2)
+        }
+    } else if spelled(op, "ltr") {
+        expect(c, "ax")
+        asm_needs(a, op, RAX)
+        le(b, 0xd8000f, 3)
+    } else if spelled(op, "lgdt") || spelled(op, "lidt") || spelled(op, "invlpg") {
+        expect(c, "[")
+        let m = asm_memory(c, a)
+        if m.base >= 8 { push(b, 0x41) }
+        le(b, 0x010f, 2)
+        let ext = if spelled(op, "lgdt") { 2 } else if spelled(op, "lidt") { 3 } else { 7 }
+        asm_address(b, ext, m)
+    } else if a.entry { return x86_entry_instruction(c, a, op) }
+    else { return false }
+    true
+}

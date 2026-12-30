@@ -100,6 +100,33 @@ U+FFFF를 넘는 문자는 거부합니다. 줄을 바꿀 때는 `\r\n`을 쓰�
 펌웨어 함수는 `cfn` 필드로 호출하고 콜백은 `c_callback`으로 전달합니다.
 둘 다 [x64 펌웨어 호출 규약](https://uefi.org/specs/UEFI/2.10/02_Overview.html)을 따릅니다.
 
+`locate_protocol`로 현재 [그래픽 출력](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)을
+찾을 수 있습니다. 모드 정보는 펌웨어가 소유합니다. `efi.PIXEL_RGB`나
+`efi.PIXEL_BGR`이면 부트 서비스를 종료하기 전에 프레임버퍼 주소, 바이트 크기,
+해상도, 픽셀 형식과 `pixels_per_scan_line`을 저장하세요. 한 줄에는 여백이
+포함될 수 있습니다. 다른 모드에는 선형 프레임버퍼가 없을 수도 있습니다.
+
+```text
+import libjihoop.uefi as efi
+
+fn current_mode(boot: *efi.BootServices) -> *efi.GraphicsMode {
+    var guid = efi.GRAPHICS_OUTPUT_GUID
+    var raw: *u8 = null
+    if boot.locate_protocol(&guid, null, &raw) != efi.SUCCESS || raw == null { return null }
+    (raw as *efi.GraphicsOutput).mode
+}
+```
+
+[같은 볼륨의 파일](https://uefi.org/specs/UEFI/2.10/13_Protocols_Media_Access.html)을
+열려면 이미지 핸들과 `efi.LOADED_IMAGE_GUID`를 `handle_protocol`에 넘기세요.
+그다음 `LoadedImage.device_handle`과 `efi.SIMPLE_FILE_SYSTEM_GUID`로 같은 함수를
+호출하세요. `SimpleFileSystem.open_volume`으로 루트를 열고
+`efi.ucs2(buf[..], path)`로 NUL로 끝나는 경로를 준비한 다음
+`efi.FILE_MODE_READ`를 지정해 `File.open`으로 파일을 여세요.
+각 단계에서 상태 코드를 확인하세요. 마지막 메모리 맵을 얻기 전에 파일과
+루트 핸들을 모두 닫아야 합니다. `efi.configuration(system, efi.ACPI_TABLE_GUID)`는
+ACPI 2.0 이상 루트 포인터를 찾습니다. 없으면 `null`을 반환합니다.
+
 이 타깃은 Jihoop 소스만 받습니다. C 소스 파일과 C 헤더 가져오기는 지원하지
 않습니다. 프로세스 시작 코드, `std.io`, `std.arena`, 리눅스 시스템 호출과
 동적 로더가 없습니다. 콘솔 출력은 부트 서비스를 종료하기 전에 마치세요.

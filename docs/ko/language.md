@@ -607,6 +607,7 @@ println(number("42"))
 1로 끝납니다. `std.io.fatal`과 `std.io.exit`의 반환 타입은 모두
 `never`입니다. `invalid`의 반환 타입도 생략하면 컴파일러가 `never`로
 추론합니다. `exit` 같은 콜백의 타입은 `fn(i64) -> never`입니다.
+네이티브 `c_callback`에도 `cfn(i64) -> never` 같은 타입을 쓸 수 있습니다.
 `never`는 함수의 반환 타입으로만 쓸 수 있습니다. 결과에 대한 계약 없이
 일반 `fn`으로 선언하세요. 컴파일러가 본문을 검사해 호출한 곳으로
 돌아오는 경로가 없는지 확인합니다.
@@ -1266,6 +1267,24 @@ release(mem)
 ASCII 숫자만 판별하고 `ascii_lower`는 ASCII 대문자만 소문자로 바꿉니다.
 `ascii_space`는 스페이스 또는 바이트 값이 9부터 13까지인 공백 문자를 판별합니다.
 
+슬라이스를 복사할 때는 `std.bytes.copy_into(dst, src)`를 사용하세요.
+대상은 쓰기 가능한 `[var]u8`, 원본은 `str`을 포함한 읽기 전용 `[]u8`입니다.
+앞에서 설명한 순서로 중간의 0을 포함한 원본 바이트 전체를 복사하고
+대상의 나머지 부분은 그대로 둡니다. 대상이 너무 짧으면 아무것도 쓰지 않고
+`false`를 반환합니다.
+
+```jihoop run
+import std.bytes { copy_into }
+
+var packet = [0u8, 0, 0, '!']
+let source: str = "abc"
+let replacement: str = "xyz"
+println(copy_into(packet[..], source), str(packet[..]))
+println(copy_into(packet[..2], replacement), str(packet[..]))
+```
+
+`true abc!`와 `false abc!`를 차례로 출력합니다. 두 번째 대상에는 2바이트만 들어갑니다.
+
 ```jihoop run
 import std.arena *
 import std.io { println }
@@ -1288,9 +1307,20 @@ fn main() {
 `substring(a, b.data, b.len)`으로 만듭니다.
 
 `int_string(a, value)`는 아레나에 10진 문자열을 만듭니다. 잠깐 사용할 때는
-`std.bytes.IntBuffer` 지역 변수의 주소를 `format_int`에 넘기세요. 결과는
-그 변수 안을 가리킵니다. 세 정수 변환 함수 모두 부호 있는 64비트 정수의
-전체 범위를 처리합니다.
+`std.bytes.IntBuffer` 지역 변수의 주소를 넘기세요. `std.bytes.format_int`는
+NUL로 끝나는 문자열의 포인터를, `std.bytes.format_int_text`는 `str`을
+반환합니다. 둘 다 버퍼를 다시 사용하기 전까지 그 공간을 빌리며
+부호 있는 64비트 정수의 전체 범위를 처리합니다.
+
+```jihoop run
+import std.bytes { IntBuffer, format_int_text }
+
+var digits = zeroed(IntBuffer)
+let text = format_int_text(&digits, -42)
+println(text, text.len)
+```
+
+`-42 3`을 출력합니다. 길이에는 부호와 숫자가 포함됩니다.
 
 ## 인라인 어셈블리
 
@@ -1312,7 +1342,7 @@ fn twice(n: i64) -> i64 {
 `in x1 = n`, `add x0, x1, x1`, `out x0`을 씁니다. 두 아키텍처용으로
 빌드하려면 [타깃별 파일](targets.md)을 `include`로 불러오세요.
 
-- `in`에는 `i64`, `u8`, `bool` 또는 포인터 타입의 식을 씁니다. 컴파일러는
+- `in`에는 정수, 불리언 또는 포인터 타입의 식을 씁니다. 컴파일러는
   입력식을 위에서부터 한 번씩 평가해 값을 복사한 뒤 레지스터에 한꺼번에
   배치합니다. 같은 레지스터를 입력으로 두 번 지정할 수 없습니다.
 - 줄바꿈이나 세미콜론으로 명령어를 구분합니다. 명시적으로 읽는 레지스터에는
@@ -1320,7 +1350,7 @@ fn twice(n: i64) -> i64 {
   `i64`이고 생략하면 값이 없습니다.
 - 컴파일러는 모든 블록에 메모리 쓰기 같은 부수 효과가 있다고 가정합니다.
   주소의 유효성과 운영체제의 레지스터 규약은 작성자가 책임집니다.
-  라벨, 점프, 함수 호출, 스택 조작은 지원하지 않습니다.
+  일반 인라인 블록에서는 라벨, 점프, 함수 호출, 스택 조작을 지원하지 않습니다.
 
 | 타깃 | 레지스터 | 명령어 |
 | --- | --- | --- |
@@ -1334,6 +1364,47 @@ fn twice(n: i64) -> i64 {
 `#`을 붙일 수 있습니다. x86-64의 `syscall`은 `rcx`와 `r11`을 덮어쓰므로
 다시 값을 쓴 뒤에 읽어야 합니다. `comptime`과 wasm32에서는 인라인
 어셈블리를 쓸 수 없습니다.
+
+### x86-64 시스템 명령과 진입점
+
+UEFI 타깃에서는 `cli`, `sti`, `hlt`, `int n`, `lgdt [reg]`, `lidt [reg]`,
+`ltr ax`, `invlpg [reg]`, `cr0`, `cr2`, `cr3`, `cr4`를 읽고 쓰는 `mov`,
+`rdmsr`와 `wrmsr`도 사용할 수 있습니다. MSR 번호는 `rcx`에 넣고 상하위
+32비트는 각각 `rdx`와 `rax`에 둡니다. 포트 입출력에는 `outb dx, al`,
+`outl dx, eax`, `inb al, dx`를 씁니다. 마지막 명령은 읽은 바이트를
+`rax`로 0 확장합니다. 레지스터를 바인딩할 때는 전체 이름을 씁니다.
+
+```text
+fn read_byte(port: u16) -> u8 {
+    asm { in rdx = port; inb al, dx; out rax } as u8
+}
+```
+
+함수 프롤로그가 실행되기 전에 레지스터를 저장해야 하는 하드웨어 진입점에는
+`asm entry`를 사용합니다. 이 식을 평가하면 명령들을 건너뛰고 첫 명령의
+주소를 `*u8`로 반환합니다.
+
+```text
+fn switch_stack() -> *u8 {
+    asm entry {
+        mov [-4096], rsp
+        mov rsp, [-4088]
+        jmp [-4080]
+    }
+}
+```
+
+이 예제는 운영체제가 가상 주소 공간의 마지막 페이지에 기존 스택 저장 공간,
+새 스택 포인터, 다음 실행 주소를 마련했다고 가정합니다. 진입점은 `in`과
+`out` 없이 정수 레지스터 16개를 그대로 받습니다. 부호 있는 32비트 변위를
+쓰는 `[base + displacement]`와 `[displacement]`, `push`(레지스터, 메모리,
+부호 있는 32비트 값), `pop`(레지스터), `cld`, `ax`에서 `ds`, `es`, `ss`로
+쓰는 `mov`, 정렬된 메모리에 사용하는 `fxsave64`와 `fxrstor64`, `call reg`,
+`call [address]`를 사용할 수 있습니다. 예를 들어 `r8`에 전달된 콜백은
+`call r8`로 호출합니다. 마지막 명령은 `ret`, `retfq`, `iretq`, `jmp reg`, `jmp [address]`
+또는 `ud2`입니다. 호출자가 스택, 정렬과 레지스터 보존을 책임집니다.
+UEFI의 `c_callback`을 호출하면 32바이트 홈 공간을 포함해 x64 호출 규약을
+지켜야 합니다. 컴파일러가 이 조건을 검증하지는 않습니다.
 
 호스트 타깃에서는 `import "@std/prelude.jhp" *`로 입출력과 메모리 할당을
 사용할 수 있습니다. [x86-64 UEFI](targets.md#x86-64-uefi)에서는 펌웨어 콘솔과

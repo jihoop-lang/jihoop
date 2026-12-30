@@ -99,6 +99,32 @@ invalid UTF-8, embedded NUL and scalars above U+FFFF. Use `\r\n` for a
 new line. Call firmware through `cfn` fields and pass callbacks with
 `c_callback`. Both use the [x64 firmware calling convention](https://uefi.org/specs/UEFI/2.10/02_Overview.html).
 
+Use `locate_protocol` to find the active [graphics output](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html).
+The protocol points to a firmware-owned mode. For `efi.PIXEL_RGB` and
+`efi.PIXEL_BGR`, save the framebuffer address, byte size, dimensions,
+pixel format and `pixels_per_scan_line` before exiting boot services.
+The stride can include padding. Other modes may have no linear framebuffer.
+
+```text
+import libjihoop.uefi as efi
+
+fn current_mode(boot: *efi.BootServices) -> *efi.GraphicsMode {
+    var guid = efi.GRAPHICS_OUTPUT_GUID
+    var raw: *u8 = null
+    if boot.locate_protocol(&guid, null, &raw) != efi.SUCCESS || raw == null { return null }
+    (raw as *efi.GraphicsOutput).mode
+}
+```
+
+For a [file on the same volume](https://uefi.org/specs/UEFI/2.10/13_Protocols_Media_Access.html),
+call `handle_protocol` with the image handle and `efi.LOADED_IMAGE_GUID`,
+then with `LoadedImage.device_handle` and `efi.SIMPLE_FILE_SYSTEM_GUID`.
+Use `SimpleFileSystem.open_volume` for the root, `efi.ucs2(buf[..], path)`
+for a terminated path and `File.open` with `efi.FILE_MODE_READ`.
+Check the status at each step. Close both file and root handles before
+the final memory map. Use `efi.configuration(system, efi.ACPI_TABLE_GUID)`
+to find the ACPI 2.0 or newer root pointer, or `null` when absent.
+
 This freestanding target accepts Jihoop source only. C source files and
 C header imports are unsupported. It has no process startup, `std.io`,
 `std.arena`, Linux system calls or dynamic loader. Use the firmware

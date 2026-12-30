@@ -1,0 +1,135 @@
+import "../../testing/fixtures.jhp" *
+import std.text { contains }
+
+// Separate instruction operands while keeping ordinary array subscripts tight.
+pub fn test_format(ctx: *Context) {
+    let raw: str = `fn store(mov:[]i64){
+asm{in rax=mov [0];mov[rax],rax}
+}
+fn gate()->*u8=asm entry{
+push -1
+mov[-4096],rsp
+call[r12+8];jmp[-4080]
+}
+fn get(call:[]i64)->i64=call [0]`
+    let formatted: str = `fn store(mov: []i64) {
+    asm { in rax = mov[0]; mov [rax], rax }
+}
+fn gate() -> *u8 = asm entry {
+    push -1
+    mov [-4096], rsp
+    call [r12 + 8]; jmp [-4080]
+}
+fn get(call: []i64) -> i64 = call[0]
+`
+    let cmd = [ctx.compiler, "fmt", "-"]
+    expect_input(ctx, cmd, raw, 0, exact(formatted), exact(""))
+    expect_input(ctx, cmd, formatted, 0, exact(formatted), exact(""))
+}
+
+// Encode port I/O, CPU state and address invalidation in a firmware image.
+pub fn test_machine(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "cpu.jhp", `fn efi_main(h: *u8, s: *u8) -> u64 {
+    let value = asm {
+        in rdx = 0x60
+        in rcx = 0xc0000080
+        in r8 = h
+        cli
+        inb al, dx
+        outb dx, al
+        outl dx, eax
+        rdmsr
+        wrmsr
+        mov rax, cr2
+        mov cr3, rax
+        lgdt [r8]
+        lidt [rdx]
+        ltr ax
+        invlpg [r8]
+        sti
+        hlt
+        int 129
+        out rax
+    }
+    value as u64
+}`)
+    jihoop(ctx, ["build", "--target", "uefi", ctx.opt, "cpu.jhp", "-o", "cpu.efi"])
+    let data = read(ctx, "cpu.efi")
+    expect(contains(data, "\xfa\xec\x0f\xb6\xc0\xee\xef\x0f\x32\x0f\x30"))
+    expect(contains(data, "\x48\x0f\x20\xd0\x48\x0f\x22\xd8"))
+    expect(contains(data, "\x41\x0f\x01\x10\x0f\x01\x1a\x0f\x00\xd8\x41\x0f\x01\x38\xfb\xf4\xcd\x81"))
+}
+
+// Skip the handler at evaluation and return its exact address without a prologue.
+pub fn test_entry(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "gate.jhp", `fn handler() -> *u8 {
+    asm entry {
+        push r15
+        mov [-4096], rsp
+        mov rsp, [r12 + 8]
+        fxsave64 [rsp]
+        call [-4080]
+        fxrstor64 [rsp]
+        pop r15
+        iretq
+    }
+}
+fn efi_main(h: *u8, s: *u8) -> u64 {
+    let gate = handler()
+    let again = handler()
+    if again != gate { return 1 }
+    gate as i64 as u64
+}`)
+    jihoop(ctx, ["build", "--target", "uefi", ctx.opt, "gate.jhp", "-o", "gate.efi"])
+    let data = read(ctx, "gate.efi")
+    expect(contains(data, "\xe9\x24\0\0\0\x41\x57\x48\x89\x24\x25\x00\xf0\xff\xff\x49\x8b\x64\x24\x08"))
+    expect(contains(data, "\x48\x0f\xae\x04\x24\xff\x14\x25\x10\xf0\xff\xff\x48\x0f\xae\x0c\x24"))
+    expect(contains(data, "\x41\x5f\x48\xcf\x48\x8d\x05\xd5\xff\xff\xff"))
+    let core = output(ctx, [ctx.compiler, "emit-core", "--target", "uefi", "gate.jhp"])
+    expect_equal(core.code, 0)
+    expect(contains(core.stdout, "asm entry { push r15"))
+}
+
+// Transfer a native callback directly in a register without an extra stack slot.
+pub fn test_register(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "register.jhp", `fn efi_main(h: *u8, s: *u8) -> u64 {
+    let entry = asm entry {
+        sub rsp, 40
+        call r8
+        add rsp, 40
+        jmp rax
+    }
+    entry as i64 as u64
+}`)
+    jihoop(ctx, ["build", "--target", "uefi", ctx.opt, "register.jhp", "-o", "register.efi"])
+    expect(contains(read(ctx, "register.efi"), "\x48\x83\xec\x28\x41\xff\xd0\x48\x83\xc4\x28\xff\xe0"))
+}
+
+fn reject(ctx: *Context, text: str, target: str, message: str) {
+    let file = format(ctx.mem, f"{ctx.tmp}/bad.jhp")
+    replace_file(ctx, file, text)
+    expect_command(ctx, [ctx.compiler, "check", "--lib", "--target", target, file], 1,
+        exact(""), includes(message))
+}
+
+// Restrict privileged operations and check both explicit and implicit operands.
+pub fn test_reject(ctx: *Context) {
+    reject(ctx, "fn bad() { asm { hlt } }", "x86_64", "unsupported x86_64 asm instruction")
+    reject(ctx, "fn bad() -> *u8 = asm entry { ret }", "windows", "asm entry requires")
+    reject(ctx, "fn bad() { asm { mov rsp, rax } }", "uefi", "invalid x86_64 asm register")
+    reject(ctx, "fn bad() { asm { push rax } }", "uefi", "unsupported x86_64")
+    reject(ctx, "fn bad() { asm { call r8 } }", "uefi", "unsupported x86_64")
+    reject(ctx, "fn bad() -> *u8 = asm entry { jmp 12 }", "uefi", "expected an asm register")
+    reject(ctx, "fn bad() { asm { in rdx = 1; outb dx, al } }", "uefi", "undefined asm register")
+    reject(ctx, "fn bad() { asm { rdmsr } }", "uefi", "undefined asm register")
+    reject(ctx, "fn bad() { asm { mov cr3, rax } }", "uefi", "undefined asm register")
+    reject(ctx, "fn bad() { asm { int 256 } }", "uefi", "out of range")
+    reject(ctx, "fn bad() -> *u8 = asm entry { push 1 }", "uefi", "must end")
+    reject(ctx, "fn bad() -> *u8 = asm entry { in rdx = 1; ret }", "uefi", "without in")
+    reject(ctx, "fn bad() -> *u8 = asm entry { nop; out rax }", "uefi", "without an out")
+    reject(ctx, "fn bad() -> *u8 = asm entry { ret; nop }", "uefi", "unreachable")
+    reject(ctx, "fn bad() -> *u8 = asm entry { jmp [0x80000000] }", "uefi", "must fit i32")
+}

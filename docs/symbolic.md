@@ -892,9 +892,11 @@ verified fn increment(a: [var]i64)
 }
 ```
 
-The [update library](../lib/std/verified/update.jhp) accepts any
-representable per-element sum. `add_scalar(dst, delta)` adds a common
-offset. `add_assign(dst, src)` adds a disjoint slice of the same length.
+The [update library](../lib/std/verified/update.jhp) works on writable
+`i64` slices. Use `fill(dst[lo..hi], value)` to replace every element in
+that range while preserving those outside it. `add_scalar(dst, delta)`
+adds a common offset. `add_assign(dst, src)` adds a disjoint slice of the
+same length. Both additions accept any representable per-element sum.
 The [comparison](../examples/verified_update.jhp) uses one precondition
 to prove that `add_assign` and `add` give equal values at every valid
 index. It also checks both signed limits and empty slices at runtime.

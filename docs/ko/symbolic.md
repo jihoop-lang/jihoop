@@ -876,10 +876,13 @@ verified fn increment(a: [var]i64)
 }
 ```
 
-[제자리 갱신 라이브러리](../../lib/std/verified/update.jhp)는 각 위치의 합이
-표현 범위 안에 있으면 사용할 수 있습니다. `add_scalar(dst, delta)`는
-모든 원소에 같은 값을 더합니다. `add_assign(dst, src)`는 길이가 같고
-겹치지 않는 슬라이스를 더합니다. [비교 예제](../../examples/verified_update.jhp)는
+[제자리 갱신 라이브러리](../../lib/std/verified/update.jhp)는 쓰기 가능한
+`i64` 슬라이스를 다룹니다. `fill(dst[lo..hi], value)`는 해당 구간의 모든
+원소를 지정한 값으로 바꾸고 구간 밖의 원소는 그대로 둡니다.
+`add_scalar(dst, delta)`는 모든 원소에 같은 값을 더합니다.
+`add_assign(dst, src)`는 길이가 같고 겹치지 않는 슬라이스를 더합니다.
+두 덧셈은 각 위치의 합이 표현 범위 안에 있으면 사용할 수 있습니다.
+[비교 예제](../../examples/verified_update.jhp)는
 사전조건 하나로 모든 유효한 위치에서 `add_assign`과 `add`의 결과가 같음을
 증명합니다. 실행 시에는 부호 있는 정수의 양 끝값과 빈 슬라이스도 검사합니다.
 
