@@ -332,8 +332,10 @@ jihoop> square(1.5)
 2.25
 ```
 
-In a terminal, type `squ` and press **Tab** to complete `square`. Add
-`(` and press **Tab** to see the parameters. Press Tab after
+At a fresh prompt, type `p` and press **Tab** to get `print`. If you
+have also defined `path`, Tab shows the alternatives. Type `squ` and
+press **Tab** to complete `square`. Add `(` and press **Tab** to see the
+parameters. Press Tab after
 `import std.ti` to complete `time`. Finish the line with ` as clock`
 and press Tab after `clock.` on the next line. Tab uses the current
 block, saved declarations, public names from imports, keywords and
@@ -418,7 +420,11 @@ result is a byte count, or `-1` if the buffer is too small. Send
 For Tab completion, `prompt.preview(dst, saved, pending, line)` combines
 the source without changing the session. Include the newline after each
 pending line. Pass the resulting text and a byte offset to
-`prompt.complete(source, cursor, names, suffix, load, list)`. Supply writable
+`prompt.complete_prompt(source, cursor, names, suffix, load, list)`.
+This is the policy used in both `jihoop repl` and Jihoox. For example,
+`print` and `println` agree on `print` even though `pub` and `pure` also
+start with `p`. In a source editor use `prompt.complete` with the same
+arguments to give keywords equal weight. Supply writable
 `str` slots for the candidates and a loader of type `fn(str) -> str`.
 For example, with suffix `"jihoox"`, a request for `std.time` tries
 `@std/time.jihoox.jhp` then `@std/time.jhp`. Return `""` for missing
@@ -432,8 +438,13 @@ entries did not fit, or `-1` when directory lookup is unavailable.
 
 Insert `result.insert` at the cursor, then advance over `result.skip`
 bytes already in the line. `result.names` holds the matches and
-`result.hint` can show a call signature. A full candidate buffer or
-an import search exceeding 16 modules or six levels can set `result.truncated`. This lexical
+`result.hint` can show a call signature. To wrap a list of choices,
+start with `var used = 0`. Before each name, print the separator from
+`prompt.choice_gap(&used, name.len, columns, "\n")`. Include any directory
+slash in the byte count. Use `"\r\n"` if the terminal is in raw mode.
+
+A full candidate buffer or an import search exceeding 16 modules or
+six levels can set `result.truncated`. This lexical
 search never executes a program or accepts a declaration. For history,
 use `zeroed(prompt.History([4096]u8))` with `prompt.remember`,
 `prompt.recall` and `prompt.suggestion`.

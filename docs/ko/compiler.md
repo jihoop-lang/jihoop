@@ -327,8 +327,10 @@ jihoop> square(1.5)
 2.25
 ```
 
-터미널에서 `squ`를 쓰고 **Tab**을 눌러 `square`를 완성해 보세요. `(`를 붙이고
-**Tab**을 다시 누르면 매개변수가 보입니다. `import std.ti` 뒤에서 Tab을 누르면
+빈 프롬프트에서 `p`를 입력한 뒤 **Tab**을 누르면 `print`가 완성됩니다.
+`path`도 정의했다면 후보 목록을 보여 줍니다. `squ`를 쓰고 **Tab**을 눌러
+`square`를 완성해 보세요. `(`를 붙이고 **Tab**을 다시 누르면 매개변수가
+보입니다. `import std.ti` 뒤에서 Tab을 누르면
 `time`이 완성됩니다. 이어서 ` as clock`을 입력하고 다음 줄에 `clock.`을 쓴 뒤
 Tab을 눌러 보세요. 현재 블록, 저장한 선언, 가져온 모듈의 공개 이름,
 키워드와 내장 함수에서 이름을 찾습니다. 소스에서 타입을 알 수 있으면
@@ -410,7 +412,12 @@ printf '%s\n' 'fn twice(x) = x + x' | jihoop repl --check
 
 자동 완성을 구현할 때는 `prompt.preview(dst, saved, pending, line)`으로 세션을
 바꾸지 않고 소스를 합칩니다. 작성 중인 앞줄마다 끝에 줄바꿈을 넣으세요.
-`prompt.complete(source, cursor, names, suffix, load, list)`에 합친 소스와 바이트
+`jihoop repl`과 Jihoox는 `prompt.complete_prompt`를 사용합니다. `p`로 시작하는
+키워드 `pub`과 `pure`가 있어도 `print`와 `println`에 공통으로 들어가는 이름인
+`print`를 완성합니다. 소스 편집기에서는 같은 인수로 `prompt.complete`를 호출하면
+키워드도 동등하게 취급합니다.
+
+`prompt.complete_prompt(source, cursor, names, suffix, load, list)`에 합친 소스와 바이트
 단위의 커서 위치, 후보를 담을 쓰기 가능한 `str` 슬라이스, 대상 접미사와
 `fn(str) -> str` 타입의 파일 읽기 함수, 디렉터리 조회 함수를 넘깁니다. 예를 들어 접미사가
 `"jihoox"`이면 `std.time`을 찾을 때 `@std/time.jihoox.jhp`, `@std/time.jhp`
@@ -424,8 +431,14 @@ printf '%s\n' 'fn twice(x) = x + x' | jihoop repl --check
 
 커서에 `result.insert`를 삽입한 뒤 줄에 이미 있는 `result.skip`바이트만큼
 앞으로 이동합니다. `result.names`는 후보 목록이고 `result.hint`에는 호출할
-함수의 시그니처가 담길 수 있습니다. 후보 버퍼가 부족하거나 모듈 탐색이
-16개 또는 6단계를 넘으면 `result.truncated`가 참이 될 수 있습니다. 소스에서 이름을 찾는 동안
+함수의 시그니처가 담길 수 있습니다. 후보 목록을 터미널 폭에 맞춰 줄을
+바꾸며 표시하려면 `var used = 0`으로 시작하세요. 이름마다 앞에
+`prompt.choice_gap(&used, name.len, columns, "\n")`이 반환한 구분자를
+출력합니다. 디렉터리 이름 끝의 슬래시도 바이트 수에 포함합니다.
+원시 모드에서는 줄바꿈에 `"\r\n"`을 쓰세요.
+
+후보 버퍼가 부족하거나 모듈 탐색이 16개 또는 6단계를 넘으면
+`result.truncated`가 참이 될 수 있습니다. 소스에서 이름을 찾는 동안
 프로그램을 실행하거나 선언을 저장하지 않습니다. 입력 기록은
 `zeroed(prompt.History([4096]u8))`로 만들고 `prompt.remember`,
 `prompt.recall`, `prompt.suggestion`으로 관리하세요.
