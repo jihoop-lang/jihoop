@@ -11,6 +11,7 @@ packages the binary together with its runtime files.
 | --- | --- | --- | --- |
 | `x86_64-linux` (`x86_64`) | ELF64 | 8 | Linux x86-64 syscalls |
 | `aarch64-linux` (`aarch64`) | ELF64 | 8 | Linux AArch64 syscalls |
+| `x86_64-jihoox` (`jihoox`) | static ELF64 | 8 | Jihoox x86-64 syscalls, System V ABI |
 | `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
 | `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows console, Win32 |
 | `x86_64-uefi` (`uefi`) | PE32+ EFI application | 8 | x64 firmware, EFIAPI |
@@ -27,6 +28,7 @@ accepts either spelling and returns zero for an unknown target.
 ./bootstrap/stage1
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox
 out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
 out/jihoop build --target windows examples/hello.jhp -o out/hello.exe
 out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
@@ -43,6 +45,49 @@ node scripts/wasi.cjs out/hello.wasm world
 All three print `Hello, world`. Building these artifacts requires only
 jihoop. The emulators and runtime are for executing non-native binaries.
 On AArch64 Linux, execute `out/hello.arm` directly.
+
+## x86-64 Jihoox
+
+Use `--target jihoox` for user programs and `--target uefi` for the
+kernel's firmware entry. In a Jihoop checkout,
+`out/jihoop build --offline -O3 --target jihoox` writes the guest tools
+`jihoop` and `jproof` to `out/native/jihoox/bin/`. The guest compiler
+defaults to `x86_64-jihoox`. Enter these lines at the Jihoox prompt to
+check the target and see how many CPUs the program can use.
+
+```text
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+str(target_info(HOST_TARGET).name)
+import std.thread
+thread.cpu_count()
+thread.current_cpu()
+```
+
+Jihoox uses the [Linux process entry](#linux-process-entry) layout and
+implements a subset of the x86-64 Linux syscall ABI. All loadable segments,
+including zero-filled data, must fit between 4 MiB and 16 MiB. For larger
+buffers allocate memory at runtime with `std.arena`.
+
+Use `std.file` and `std.directory` for the RAM filesystem, `std.time` for clocks and sleep,
+and `std.thread.spawn` and `join` for parallel work. `std.time.unix_ns()`
+returns `-61` if the firmware clock was unavailable at boot. Use `monotonic_ns()`
+for elapsed time.
+
+On the console, [`std.terminal`](#native-threads-and-terminals) supports
+raw input, waiting for a key and reading the window size. Check
+`terminal.is_terminal(0)` before changing input mode. A child with
+redirected stdin may be reading from a file.
+
+[`std.task`](tasks.md) and [`std.process`](#native-processes-and-paths) start children with a
+[Jihoox syscall](../lib/libjihoop/jihoox.jhp). Each child receives the
+three specified standard streams. Arguments and environment variables
+are limited to 64 entries each. Both vectors, their strings and the
+initial stack header must fit in one 4 KiB page. `capture` uses memory-backed files.
+Wait for children before returning from `main` because the kernel stops
+remaining descendants when the parent exits. Use static libraries with
+`cc`. Jihoox lacks a dynamic loader, `fork`, pipes, Unix sockets and `--watch`.
+Unsupported syscalls return `-38` (`ENOSYS`).
 
 ## x86-64 UEFI
 
@@ -98,6 +143,13 @@ uses stack storage to convert UTF-8 to NUL-terminated UCS-2. It rejects
 invalid UTF-8, embedded NUL and scalars above U+FFFF. Use `\r\n` for a
 new line. Call firmware through `cfn` fields and pass callbacks with
 `c_callback`. Both use the [x64 firmware calling convention](https://uefi.org/specs/UEFI/2.10/02_Overview.html).
+
+To read the [firmware clock](https://uefi.org/specs/UEFI/2.10/08_Services_Runtime_Services.html#time-services),
+call `system.runtime_services.get_time(&value, null)` with a zeroed
+`efi.Time`. Pass a pointer to `efi.TimeCapabilities` as the second
+argument to request clock details. On `efi.SUCCESS`, add `value.timezone`
+minutes to the reported local time to get UTC. With
+`efi.UNSPECIFIED_TIMEZONE` the firmware supplies no offset.
 
 Use `locate_protocol` to find the active [graphics output](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html).
 The protocol points to a firmware-owned mode. For `efi.PIXEL_RGB` and
@@ -246,7 +298,8 @@ uses `qsort` with both libraries. The C ABI on Windows assigns the first four
 arguments by position and reserves 32 bytes of home space. Apple arm64 packs
 small arguments on the stack at their natural alignment.
 
-Custom `_start`, Linux system calls, `--watch`, the Unix socket module, and ELF object linking remain Linux-specific.
+Linux and Jihoox support custom `_start`, raw system calls and ELF object linking.
+The Unix socket module and `--watch` require Linux.
 `build --pcc` supports Linux and WASI images. You can check a separate
 proof certificate with `jproof` on every native host.
 
@@ -276,7 +329,7 @@ survive a call can use preserved registers or the frame.
 ## Calling C on Linux
 
 See [Compiling C](c.md) to import a C header, build sources together on
-hosted targets, or link Linux objects and archives. This section covers
+hosted targets, or link Linux and Jihoox objects and archives. This section covers
 existing shared libraries.
 
 Use `std.ffi` on x86-64 or AArch64 with glibc 2.34 or newer.
@@ -405,7 +458,7 @@ On wasm32, define `main` and let the WASI backend supply the exported `_start`.
 
 ## Native processes and paths
 
-Use [`std.process`](../lib/std/process.jhp) on Linux, macOS and Windows.
+Use [`std.process`](../lib/std/process.jhp) on Linux, Jihoox, macOS and Windows.
 Pass the arguments and environment as separate NUL-terminated pointer
 arrays. `command` inherits the three standard streams. `run` waits for the
 child. `capture` takes input bytes and limits each output stream separately.
@@ -486,6 +539,12 @@ false after a successful join. `finished` polls for completion. `join` waits
 for completion, releases the thread resources and returns
 zero or a negative errno. A worker returns to end its thread. Returning
 from `main` or calling `exit` ends the whole process.
+
+On Linux and Jihoox, `thread.cpu_count()` counts CPUs available to the
+calling thread in an affinity mask of up to 8192 bits. `thread.current_cpu()`
+samples the CPU number. The scheduler may move the thread immediately
+afterwards, and CPU numbers may have gaps. Both calls return a negative
+errno on failure.
 
 [terminal.raw](../lib/std/terminal.jhp) takes a file descriptor and a
 pointer to a zeroed `RawMode`. Use `terminal.save(fd, &mode)` to take a
@@ -570,7 +629,7 @@ Windows represents the read-only attribute with `0o444` or `0o666`
 in the low bits of `mode`, reports `uid` as -1 and treats a final
 reparse point as a link when `follow` is false.
 
-Use `os_set_permissions(fd, mode)` on Linux and macOS to set the access bits of an
+Use `os_set_permissions(fd, mode)` on Linux, Jihoox and macOS to set the access bits of an
 open file. A mode between `0` and `0o777` is independent of the process
 umask. Success returns zero. Other modes return -22. Windows and WASI return -38.
 
@@ -603,7 +662,7 @@ returns a retryable error from `os_read` (`-11` on Linux and Windows,
 `-35` on macOS). Once the last writer closes and the buffer is empty,
 a read returns zero.
 
-On Linux, `os_wait_fd(fd, POLLIN, ms)` waits for input or EOF. Use `POLLOUT` for
+On Linux and Jihoox, `os_wait_fd(fd, POLLIN, ms)` waits for input or EOF. Use `POLLOUT` for
 output. It returns 1 for readiness, 0 for a timeout and a negative error
 for a bad descriptor or a failed call. Negative timeouts wait indefinitely.
 For several descriptors build adjacent `PollFd` entries with
@@ -679,6 +738,7 @@ if that sibling is absent. The same rule applies to `include`. This
 rule does not change the root path supplied on the command line. See
 [the x86-64 default](../lib/libjihoop/platform.jhp),
 [AArch64 Linux](../lib/libjihoop/platform.aarch64.jhp),
+[Jihoox](../lib/libjihoop/platform.jihoox.jhp),
 [macOS](../lib/libjihoop/platform.macos.jhp),
 [Windows](../lib/libjihoop/platform.windows.jhp),
 [UEFI](../lib/libjihoop/platform.uefi.jhp) and
@@ -689,10 +749,12 @@ For a dependency that still uses `.jp`, the same rule selects
 `platform.ARCH.jp` for `include "platform.jp"`. The loader preserves the
 extension in the source path even when both versions exist.
 
-Use `.macos.jhp`, `.windows.jhp` and `.uefi.jhp` even with an architecture-qualified
-alias. The [desktop tests](../tests/cases/desktop.jhp) and
-[UEFI tests](../tests/cases/uefi.jhp) check file selection and diagnostics
-for Linux-only features.
+Use `.jihoox.jhp`, `.macos.jhp`, `.windows.jhp` and `.uefi.jhp` even with
+an architecture-qualified alias. For example, if `platform.jihoox.jhp`
+is absent, Jihoox falls back directly to `platform.jhp`. The
+[Jihoox](../tests/cases/jihoox.jhp), [desktop](../tests/cases/desktop.jhp)
+and [UEFI tests](../tests/cases/uefi.jhp) check file selection and
+diagnostics for platform-specific features.
 
 Run `out/jihoop test cross` with Node and QEMU for the foreign Linux
 architecture. Set `NODE`, `QEMU_AARCH64` or `QEMU_X86_64` to override the

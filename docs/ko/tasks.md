@@ -174,7 +174,7 @@ pub fn release(ctx: *Context) {
 ```
 
 두 리눅스 대상을 모두 포함하세요. 프로그램이 지원한다면 배열에
-`aarch64-macos`나 `x86_64-windows`를 추가할 수 있습니다. 패키지를 만들지
+`aarch64-macos`, `x86_64-windows`나 `x86_64-jihoox`를 추가할 수 있습니다. 패키지를 만들지
 않고 코드만 검사하려면 `jihoop check --lib ci.jhp`를 실행하세요.
 
 Git, GNU tar, gzip, `sha256sum`을 갖춘 리눅스 CI 환경에서 먼저 태그를

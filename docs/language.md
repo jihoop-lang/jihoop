@@ -104,7 +104,7 @@ The argument count includes the program name. A returned `i64` becomes
 the exit status. A `main` block without a result type exits with zero
 when it returns. A program that always exits directly can use
 `fn main() -> never`.
-Linux programs can also [define their own `_start`](targets.md#linux-process-entry).
+Linux and Jihoox programs can also [define their own `_start`](targets.md#linux-process-entry).
 
 ## Names, values and expressions
 
@@ -1141,7 +1141,7 @@ for a function returning no value. You can store a pointer in a record,
 put it in an array, return it or call it with ordinary parentheses.
 Check nullable pointers before calling them. A function pointer carries
 no captured variables. Use [`cfn`](targets.md#calling-c-on-linux) for
-a C calling convention on Linux, macOS or Windows.
+a C calling convention on Linux, Jihoox, macOS or Windows.
 
 | Lanes | Vector types |
 | --- | --- |
@@ -1369,10 +1369,10 @@ The [AArch64 version](../examples/native/double.aarch64.jhp) uses
 
 | Target | Registers | Instructions |
 | --- | --- | --- |
-| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov xchg add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
 | AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
-Only Linux targets accept `syscall` and `svc`.
+Use `syscall` on x86-64 Linux or Jihoox and `svc` on AArch64 Linux.
 Operands default to 64 bits. Use `mov rax, [rdi]` or `ldr x0, [x1]` for a load,
 and `mov [rdi], rax` or `str x0, [x1]` for a store. An immediate shift
 count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
@@ -1384,6 +1384,11 @@ On x86-64, use `mov eax, [rcx]` or `mov [rcx], eax` to access exactly
 four bytes, for example a 32-bit device register. The load clears the
 upper half of `rax`. The store writes its low 32 bits. Bind `rax` for
 inputs and results. Use `mfence` to order memory reads and writes.
+
+On x86-64, `xchg [rcx], rax` atomically replaces an aligned 64-bit word
+with the value in `rax` and returns the previous word in `rax`. Both
+registers need initial values. Use [`std.atomic.exchange`](../lib/std/atomic.jhp)
+for the same operation in Jihoop code on x86-64.
 
 `rdtsc` puts the high and low halves of the time-stamp counter in
 `rdx` and `rax`. It does not serialize instruction execution. See the

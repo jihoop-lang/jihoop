@@ -4,8 +4,9 @@ Jihoop에서 C 헤더를 가져오거나 두 언어의 소스를 함께 빌드�
 C로만 작성한 프로그램도 컴파일할 수 있습니다.
 [C 프런트엔드](../../compiler/c/driver.jhp)가 C의 일부 문법을 Jihoop Core로
 변환하면 두 언어가 같은 [최적화기](optimization.md)와 백엔드를 거칩니다.
-리눅스 x86-64와 AArch64, macOS arm64, Windows x64와 WASI용 소스 빌드를 지원합니다. 리눅스
-타깃에서는 ELF 오브젝트와 정적 라이브러리도 쓸 수 있습니다. 이 빌드에는
+리눅스 x86-64와 AArch64, [Jihoox x86-64](targets.md#x86-64-jihoox), macOS arm64,
+Windows x64와 WASI용 소스 빌드를 지원합니다. 리눅스와 Jihoox에서는
+ELF 오브젝트와 정적 라이브러리도 쓸 수 있습니다. 이 빌드에는
 jihoop과 함께 설치한 라이브러리만 있으면 됩니다.
 
 저장소 최상위 디렉터리에서 `./bootstrap/stage1`를 한 번 실행한 뒤 아래 명령을
@@ -33,7 +34,7 @@ fn main() -> i64 {
 ```
 
 컴파일러는 [기본 제공 헤더](../../lib/libjihoop/include/stdlib.h)에서
-`strtol` 선언을 읽습니다. 반환 타입인 C의 `long`은 리눅스와 macOS에서 `i64`,
+`strtol` 선언을 읽습니다. 반환 타입인 C의 `long`은 리눅스, Jihoox, macOS에서 `i64`,
 Windows와 WASI에서 `i32`입니다. `printf`의 `%ld`는 해당 타깃의 `long`을 받습니다.
 `0x2a`를 `0x10`으로 바꾸면 `16 ms`가 출력됩니다.
 
@@ -146,14 +147,14 @@ node scripts/wasi.cjs out/shop.wasm
 ```
 
 두 실행 결과 모두 `Tea: 42.00`입니다. 소스를 함께 컴파일하면 C 함수 포인터는
-Jihoop의 `fn` 호출 규약을 따릅니다. 리눅스 오브젝트를 만들거나 `.o`, `.a`를
+Jihoop의 `fn` 호출 규약을 따릅니다. 리눅스와 Jihoox에서 오브젝트를 만들거나 `.o`, `.a`를
 링크할 때는 가져온 함수 포인터의 타입이 [`cfn`](targets.md#리눅스에서-c-호출하기)이
 됩니다. 이때 Jihoop 함수를 넘기려면 `c_callback(read)`처럼 쓰세요.
 예제는 `c.Discount`라는 타입 이름을 써서 두 방식 모두로 콜백을 받습니다.
 
 ## 정적 라이브러리 만들고 링크하기
 
-리눅스용 `build -c`는 Jihoop 진입 모듈에 정의한 제네릭이 아닌 공개 함수를
+리눅스와 Jihoox용 `build -c`는 Jihoop 진입 모듈에 정의한 제네릭이 아닌 공개 함수를
 내보냅니다. `cc -c`는 C 파일 하나를 컴파일합니다. 두 명령 모두 시동 코드가
 없는 위치 독립적인 ELF64 오브젝트를 만듭니다. 네이티브 C ABI 경계에서는
 스칼라와 포인터를 쓰고 구조체는 포인터로 넘기세요.
@@ -255,16 +256,19 @@ int main(void) {
 | 옵션 | 동작 |
 | --- | --- |
 | `-o FILE` | 출력 경로를 정합니다. `cc`의 기본값은 Windows에서 `a.exe`, 그 외 타깃에서 `a.out`입니다. `cc -c src/math.c`는 `math.o`를 만듭니다. |
-| `--target ARCH` | `x86_64`, `aarch64`, `macos`, `windows`, `wasm32` 중에서 고릅니다. 기본값은 컴파일러의 호스트입니다. |
+| `--target ARCH` | `x86_64`, `aarch64`, `jihoox`, `macos`, `windows`, `wasm32` 중에서 고릅니다. 기본값은 컴파일러의 호스트입니다. |
 | `-O0`, `-O3` | 기본 빌드에서는 이름이 있는 변수의 프레임 위치를 유지합니다. `-O3`에서는 Core도 최적화합니다. |
-| `-g` | [리눅스 실행 파일](compiler.md#리눅스-실행-파일-디버깅)이나 [WASI 모듈](compiler.md#wasi-모듈-디버깅)에 함수 이름과 소스 줄 정보를 추가합니다. `-O0`에서는 호환 디버거로 이름이 있는 매개변수와 자동 변수도 확인할 수 있습니다. |
+| `-g` | [리눅스와 Jihoox 실행 파일](compiler.md#리눅스-실행-파일-디버깅)이나 [WASI 모듈](compiler.md#wasi-모듈-디버깅)에 함수 이름과 소스 줄 정보를 추가합니다. `-O0`에서는 호환 디버거로 이름이 있는 매개변수와 자동 변수도 확인할 수 있습니다. |
 | `-I DIR` | 헤더 검색 경로를 추가합니다. 큰따옴표로 감싼 헤더는 로컬 디렉터리 다음, 기본 제공 헤더보다 먼저 찾습니다. |
 | `-D NAME`, `-D NAME=VALUE`, `-U NAME` | 명령줄 순서에 따라 매크로를 정의하거나 지웁니다. 이름만 정의하면 `1`로 확장됩니다. |
 | `-std=c99`, `-std=c11`, `-std=c17` | `__STDC_VERSION__` 등 기능 매크로를 설정합니다. 기본값은 C11이고 세 옵션에서 지원하는 문법은 같습니다. |
 | `cc -E` | `.c`나 `.h` 파일 하나를 전처리한 결과를 출력합니다. `-o`를 쓰면 파일에 저장합니다. |
 | `cc -fsyntax-only` | `main`이나 외부 심벌의 정의가 없어도 선언과 본문을 검사합니다. |
-| `-c`, `-fPIC` | 리눅스 오브젝트를 만듭니다. 기본으로 위치 독립 코드를 생성합니다. |
+| `-c`, `-fPIC` | 리눅스와 Jihoox용 오브젝트를 만듭니다. 기본으로 위치 독립 코드를 생성합니다. |
 | `--project` | 명시적으로 지정한 C 입력과 매니페스트의 Jihoop 진입점을 함께 사용합니다. |
+
+`--target jihoox`에서 전처리기는 `__jihoox__`, `__x86_64__`, `__LP64__`를
+정의합니다. `__linux__`는 정의하지 않습니다.
 
 `-Iinclude`와 `-DCOUNT=4`처럼 붙여 써도 됩니다. 큰따옴표로 감싼 헤더와
 Jihoop에서 가져오는 헤더는 먼저 소스 파일 옆에서 찾습니다. 꺾쇠괄호로 감싼
@@ -343,7 +347,7 @@ Jihoop이 개입하지 않도록 신뢰할 수 있는 시스템 컴파일러와 
   `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__`와
   `__aarch64__`, `__wasm32__` 같은 타깃 매크로를 쓸 수 있습니다.
 - 기본 `char`는 부호가 없습니다. `short`, `int`, `long long`은 각각 16, 32,
-  64비트입니다. 리눅스와 macOS는 LP64를 씁니다. Windows x64는 LLP64로
+  64비트입니다. 리눅스, Jihoox, macOS는 LP64를 씁니다. Windows x64는 LLP64로
   `long`은 32비트, 포인터와 `size_t`는 64비트입니다. WASI에서 셋 모두
   32비트입니다. 크기는 `__SIZEOF_LONG__`과 `__SIZEOF_POINTER__`로 확인할 수
   있습니다. macOS에서는 `__APPLE__`과 `__MACH__`, Windows에서는 `_WIN32`와

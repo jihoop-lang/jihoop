@@ -20,7 +20,7 @@ For the available declarations, run `jihoop translate-c stdlib.h`.
 | Root | Contents |
 | --- | --- |
 | [`@std`](std/) | Portable [I/O](std/io.jhp), [bytes](std/bytes.jhp), [arenas](std/arena.jhp), [heap objects](std/heap.jhp), [Option](std/option.jhp) and [Result](std/result.jhp) |
-| [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp), [macOS](libjihoop/macos.jhp), [Windows](libjihoop/windows.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
+| [`@libjihoop`](libjihoop/) | [Process startup](libjihoop/crt.jhp), [target selection](libjihoop/platform.jhp), [Linux](libjihoop/linux.jhp), [Jihoox](libjihoop/platform.jihoox.jhp), [macOS](libjihoop/macos.jhp), [Windows](libjihoop/windows.jhp), [UEFI](libjihoop/uefi.jhp) and [WASI](libjihoop/platform.wasm32.jhp) operations |
 
 [Slice helpers](std/slice.jhp), [arena vectors](std/vec.jhp),
 [byte strings](std/string.jhp) and [hash maps](std/hashmap.jhp) are available
@@ -61,7 +61,7 @@ Use [byte string comparisons](std/bytes.jhp) for NUL-terminated strings.
 [Buffer operations](std/arena.jhp) append strings and integers or borrow a
 NUL-terminated view of the bytes. See [strings and buffers](../docs/language.md#building-strings).
 Read [file metadata](libjihoop/file.jhp) with `platform.os_file_info`.
-On Linux and macOS, `platform.os_set_permissions(fd, 0o640)` changes access bits on
+On Linux, Jihoox and macOS, `platform.os_set_permissions(fd, 0o640)` changes access bits on
 an open file.
 See [files and directories](../docs/targets.md#files-and-directories) for
 error handling, link resolution and directory entry lifetimes.
@@ -69,7 +69,7 @@ error handling, link resolution and directory entry lifetimes.
 The [libmath package](https://jihoop-lang.github.io/libmath/docs/math/)
 provides mathematical structures and proofs as a Git dependency.
 
-On Linux the compiler carries the startup code, termination and the raw
+On Linux and [Jihoox](../docs/targets.md#x86-64-jihoox) the compiler carries the startup code, termination and the raw
 system call interface. Even a standalone compiler can build a program
 with only `main`. Applications can [supply their own entry point](../examples/native/start.jhp).
 The Linux wrappers use [x86-64](libjihoop/numbers.jhp) or
@@ -78,12 +78,18 @@ negative Linux error numbers. The compiler links reachable definitions
 from source. No separate archive, external assembler or C runtime is
 required.
 
+Jihoox shares the x86-64 Linux syscall numbers for common operations.
+Use `std.thread.cpu_count()` for the calling thread's available CPUs and
+`std.thread.current_cpu()` for its current CPU. `std.process` uses the
+[Jihoox spawn call](libjihoop/jihoox.jhp) to launch a child with its own
+arguments, environment, working directory and standard streams.
+
 [Native startup on macOS and Windows](libjihoop/desktop.jhp) converts the
 host's arguments and environment into the same pointer vectors. Use
 `import libjihoop.platform as os` for the file, I/O and memory interfaces.
 `os.HOST_TARGET` is the target of the program. Compare it with the named
 constants in [libjihoop.target](libjihoop/target.jhp). For separate source
-implementations use `.macos.jhp` or `.windows.jhp` siblings.
+implementations use siblings such as `.jihoox.jhp`, `.macos.jhp` or `.windows.jhp`.
 
 Use relative imports within a library so it also works in a dependency
 checkout. `JIHOOP_LIB` selects the directory containing both roots.

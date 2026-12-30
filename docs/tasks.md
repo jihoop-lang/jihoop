@@ -175,7 +175,7 @@ pub fn release(ctx: *Context) {
 }
 ```
 
-Keep both Linux targets. Add `aarch64-macos` or `x86_64-windows` to
+Keep both Linux targets. Add `aarch64-macos`, `x86_64-windows` or `x86_64-jihoox` to
 the array when the application supports those hosts. Check the module
 without assembling a release with `jihoop check --lib ci.jhp`.
 

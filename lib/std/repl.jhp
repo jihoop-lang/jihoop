@@ -1,6 +1,8 @@
 // Prompt helpers for hosted and freestanding terminals. Callers own their
 // storage. Only the compiler can approve a declaration for a session.
-import "bytes.jhp" { ascii_space, copy_into }
+import "bytes.jhp" { ascii_space, ascii_digit, copy_into }
+import "repl/labels.jhp" as labels
+import "utf8.jhp" as utf8
 
 // Exit status of jihoop repl --check for a checked expression.
 pub const EXPRESSION = 3
@@ -163,4 +165,101 @@ pub fn prepare(dst: [var]u8, saved: str, text: str, single: bool) -> i64 {
         copy_into(tail[5..], text[3..]);
     } else { copy_into(tail, text); }
     start + text.len + extra
+}
+
+pub import "repl/history.jhp" *
+
+// The accepted source and preceding draft lines stay untouched. Pass
+// pending with its final newline to keep line comments from hiding line.
+pub fn preview(dst: [var]u8, saved: str, pending: str, line: str) -> str {
+    let n = prepare(dst, saved, pending, false)
+    let end = n + line.len
+    if n < 0 || end < n || end > dst.len || !copy_into(dst[n..], line) { return "" }
+    str(dst[..end])
+}
+
+// Keep common command, path and identifier prefixes on UTF-8 boundaries.
+pub fn common(a: str, b: str) -> str {
+    var i = 0
+    while i >= 0 && i < a.len && i < b.len && a[i] == b[i] { i += 1 }
+    while i > 0 && i < a.len && (a[i] & 0xc0) == 0x80 { i -= 1 }
+    if i < 0 || i > a.len { return "" }
+    a[..i]
+}
+
+// The language server and lightweight terminals share this vocabulary.
+// Field-only modifiers get syntax colors without entering global suggestions.
+pub const KEYWORDS: str = "fn let var pub if else while for in break continue return defer import as asm const struct union type match module open include signature implements comptime verified requires ensures pure readonly def theorem opaque hit by exact apply intro refl"
+pub const VALUES: str = "true false null Path Type Bool bool str i8 i16 i32 i64 u8 u16 u32 u64 f32 f64"
+pub const BUILTINS: str = "zeroed size_of align_of offset_of slice_from"
+
+pub type WordStyle = Plain | Keyword | Value | Builtin
+
+// Classify a Word span for display. Comments and literals are separate spans.
+pub fn word_style(text: str) -> WordStyle {
+    if text.len == 0 { return Plain }
+    if ascii_digit(text[0]) || listed(VALUES, text) { return Value }
+    if text == "private" || listed(KEYWORDS, text) { return Keyword }
+    if labels.output(text) != null || listed(BUILTINS, text) { return Builtin }
+    Plain
+}
+
+// Reject malformed UTF-8 and terminal controls in filenames and signatures.
+pub fn printable(text: str) -> bool {
+    var at = 0
+    while at >= 0 && at < text.len {
+        let scalar = utf8.decode_at(text, at)
+        if !scalar.valid || scalar.code < 32 || (scalar.code >= 127 && scalar.code < 160) { return false }
+        at += scalar.width
+    }
+    true
+}
+
+// Names and insert borrow the source, a module returned by load, or a
+// literal. Insert at the cursor, then move across skip bytes already present.
+// A nonempty hint describes a call. A truncated list never implies uniqueness.
+pub struct Completion {
+    names: []str
+    insert: str
+    skip: i64
+    hint: str
+    truncated: bool
+    indent: bool
+}
+
+include "repl/completion.jhp"
+include "repl/imports.jhp"
+
+// Query an editable file or the session source followed by its current
+// draft. A module loader receives a path such as @std/time.jhp and can
+// return "" when unavailable. Its text must outlive the result. A nonempty
+// target suffix requests the matching sibling first. For "import std.",
+// list("std", dst) supplies library filenames. Return their count or -1.
+// Completion is lexical.
+// It never runs the code and never commits a declaration.
+pub fn complete(source: str, cursor: i64, names: [var]str, suffix: str,
+    comptime load: fn(str) -> str, comptime list: fn(str, [var]str) -> i64) -> Completion {
+    var query = zeroed(Query)
+    query.at = cursor
+    query.suffix = suffix
+    query.names = names
+    if !locate(&query, source) { return query.result }
+    if query.importing {
+        if query.receiver.len != 0 { modules(&query, list) }
+        else { offers(&query, "std libjihoop") }
+        return finish(&query)
+    }
+    if query.receiver.len != 0 { find_owner(&query, source) }
+    collect(&query, source, false, load)
+    if query.receiver.len == 0 {
+        offers(&query, KEYWORDS)
+        offers(&query, VALUES)
+        offers(&query, BUILTINS)
+        offers(&query, "print println format")
+        let signature = labels.output(query.call)
+        if query.result.hint.len == 0 && signature != null { query.result.hint = str(signature) }
+    } else if query.owner.name == "[]" || query.owner.name == "str" {
+        offer(&query, "len")
+    }
+    finish(&query)
 }

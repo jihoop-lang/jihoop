@@ -3,7 +3,8 @@
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
 Jihoop에서는 프로그램을 작성하고 그 프로그램의 성질을 같은 파일에서 증명할 수 있습니다.
-Linux, macOS, Windows용 실행 파일과 [x86-64 UEFI 애플리케이션](docs/ko/targets.md#x86-64-uefi),
+Linux, macOS, Windows, [Jihoox](docs/ko/targets.md#x86-64-jihoox)용 실행 파일과
+[x86-64 UEFI 애플리케이션](docs/ko/targets.md#x86-64-uefi),
 WASI용 WebAssembly를 만듭니다.
 
 기본 설정에서는 컴파일러가 배열과 슬라이스의 범위, 뷰를 만들 때 필요한
@@ -35,6 +36,9 @@ out/jihoop learn --ko
 실습 중에는 `:hint`로 힌트를 보고 `:quit`으로 나갈 수 있습니다.
 도전 문제는 `out/jihoop learn --ko challenge`로 시작하세요.
 자유롭게 실험하려면 `out/jihoop repl --ko`에서 `6 * 7`을 입력해 보세요.
+
+Jihoox용 사용자 프로그램은
+`out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`로 빌드하세요.
 
 ## x86-64 UEFI 부팅
 

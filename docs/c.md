@@ -4,8 +4,9 @@ Jihoop can import a C header, compile C and Jihoop sources together, or
 build a program entirely in C. The [C front end](../compiler/c/driver.jhp)
 lowers a subset of C to Jihoop Core. Both languages use the same
 [optimizer](optimization.md) and backends. Source builds work on Linux x86-64
-and AArch64, macOS arm64, Windows x64 and WASI. Linux targets also support ELF objects and
-static libraries. These builds need only jihoop and its libraries.
+and AArch64, [Jihoox x86-64](targets.md#x86-64-jihoox), macOS arm64, Windows x64
+and WASI. Linux and Jihoox also support ELF objects and static libraries.
+These builds need only jihoop and its libraries.
 
 From a checkout, run `./bootstrap/stage1` once. With an installed compiler, use
 `jihoop` in place of `out/jihoop`. Run commands from the repository root.
@@ -32,7 +33,7 @@ fn main() -> i64 {
 ```
 
 The compiler reads the [bundled declaration](../lib/libjihoop/include/stdlib.h)
-of `strtol`. Its C `long` result is `i64` on Linux and macOS and `i32`
+of `strtol`. Its C `long` result is `i64` on Linux, Jihoox and macOS and `i32`
 on Windows and WASI.
 The `%ld` conversion in `printf` expects that target's `long`.
 Change `0x2a` to `0x10` and the same program prints `16 ms`.
@@ -144,14 +145,14 @@ node scripts/wasi.cjs out/shop.wasm
 
 Both commands that run the program print `Tea: 42.00`. When compiling
 sources together, a C function pointer uses Jihoop's `fn` calling
-convention. For Linux object builds and links that include `.o` or `.a`
+convention. For Linux and Jihoox object builds and links that include `.o` or `.a`
 inputs, the imported type becomes [`cfn`](targets.md#calling-c-on-linux).
 Use `c_callback(read)` to pass a concrete Jihoop function in that case.
 Using the typedef `c.Discount` lets the example receive either kind.
 
 ## Build and link a static library
 
-On Linux, `build -c` exports concrete public functions defined in the
+On Linux and Jihoox, `build -c` exports concrete public functions defined in the
 Jihoop entry module. `cc -c` compiles one C file. Both produce
 position-independent ELF64 objects without startup code. At the native
 C ABI boundary use scalars and pointers, passing records by pointer.
@@ -251,16 +252,19 @@ or inspect a selected array's size](../tests/c/generic.c).
 | Option | Effect |
 | --- | --- |
 | `-o FILE` | Choose the output path. `cc` defaults to `a.exe` for Windows and `a.out` elsewhere. `cc -c src/math.c` writes `math.o`. |
-| `--target ARCH` | Select `x86_64`, `aarch64`, `macos`, `windows` or `wasm32`. The compiler defaults to its host. |
+| `--target ARCH` | Select `x86_64`, `aarch64`, `jihoox`, `macos`, `windows` or `wasm32`. The compiler defaults to its host. |
 | `-O0`, `-O3` | Keep stable frame locations for named variables by default, or optimize Core with `-O3`. |
-| `-g` | Add function names and source lines to a [Linux executable](compiler.md#debug-a-linux-executable) or [WASI module](compiler.md#debug-a-wasi-module). At `-O0` a compatible debugger can also display named parameters and automatic variables. |
+| `-g` | Add function names and source lines to a [Linux or Jihoox executable](compiler.md#debug-a-linux-executable) or [WASI module](compiler.md#debug-a-wasi-module). At `-O0` a compatible debugger can also display named parameters and automatic variables. |
 | `-I DIR` | Search after the local directory for quoted includes and before the bundled headers. |
 | `-D NAME`, `-D NAME=VALUE`, `-U NAME` | Define or remove macros in command-line order. A bare definition expands to `1`. |
 | `-std=c99`, `-std=c11`, `-std=c17` | Set C feature macros, including `__STDC_VERSION__`. The default is C11. All three use the same language subset. |
 | `cc -E` | Print expanded tokens for one `.c` or `.h` file, or save them with `-o`. |
 | `cc -fsyntax-only` | Check declarations and bodies without requiring `main` or external definitions. |
-| `-c`, `-fPIC` | Emit a Linux object. Position-independent code is the default for objects. |
+| `-c`, `-fPIC` | Emit a Linux or Jihoox object. Position-independent code is the default for objects. |
 | `--project` | Use the manifest's Jihoop entry alongside explicit C inputs. |
+
+For `--target jihoox`, the preprocessor defines `__jihoox__`,
+`__x86_64__` and `__LP64__`. It leaves `__linux__` undefined.
 
 `-Iinclude` and `-DCOUNT=4` also work. Quoted includes and header
 imports look beside their source file first. Angle includes start with
@@ -339,7 +343,7 @@ uses this API to emit declarations before the functions that use them.
   Use `__FILE__`, `__LINE__`, `__JIHOOP__`, `__SIZEOF_POINTER__` and
   target macros such as `__aarch64__` and `__wasm32__`.
 - Plain `char` is unsigned. `short`, `int` and `long long` have 16, 32 and
-  64 bits. Linux and macOS use LP64. Windows x64 uses LLP64 with a 32-bit
+  64 bits. Linux, Jihoox and macOS use LP64. Windows x64 uses LLP64 with a 32-bit
   `long` and 64-bit pointers and `size_t`. WASI uses 32 bits for all three.
   Inspect `__SIZEOF_LONG__` and `__SIZEOF_POINTER__`. macOS defines
   `__APPLE__` and `__MACH__`, Windows defines `_WIN32` and `_WIN64`.

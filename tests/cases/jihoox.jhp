@@ -1,0 +1,176 @@
+import "../../testing/fixtures.jhp" *
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target as target
+import std.testing { check_image, check_dynamic_image, image_code_size }
+import std.internal.release { native_image }
+import std.result { Ok, Err }
+import std.text { contains }
+
+// These programs use only operations shared by the two x86-64 ELF hosts.
+fn can_run() -> bool { HOST_TARGET == target.X86_64 || HOST_TARGET == target.JIHOOX }
+
+// Give Jihoox a separate OS identity with the x86-64 SysV ELF layout.
+pub fn test_target(ctx: *Context) {
+    expect_equal(target.target_id("jihoox"), target.JIHOOX)
+    expect_equal(target.target_id("x86_64-jihoox"), target.JIHOOX)
+    expect_equal(target.target_id("aarch64-jihoox"), 0)
+    let info = target.target_info(target.JIHOOX)
+    expect_equal(info.name, "x86_64-jihoox")
+    expect_equal(info.suffix, "jihoox")
+    expect_equal(info.cpu, "x86_64")
+    expect_equal(info.os, "jihoox")
+    expect_equal(info.abi, "sysv")
+    expect_equal(info.format, "elf")
+    expect_equal(info.extension, "")
+    expect_equal(target.c_long_bytes(target.JIHOOX), 8)
+    expect(target.x86_target(target.JIHOOX) && target.elf_target(target.JIHOOX))
+    expect(!target.linux_target(target.JIHOOX) && !target.win64_target(target.JIHOOX))
+    expect_command(ctx, [ctx.compiler, "--help"], 0, includes("x86_64-jihoox"), exact(""))
+}
+
+// Both target names select .jihoox.jhp, even beside an x86_64 Linux sibling.
+pub fn test_project(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "project.jhp", `import std.package *
+pub fn project() = Package { name: "sample", version: "1", entry: "main.jhp" }`)
+    write(ctx, "main.jhp", `import "host.jhp" as host
+fn main() { println(host.name()) }`)
+    write(ctx, "main.jihoox.jhp", "invalid root")
+    write(ctx, "host.jhp", "invalid fallback")
+    write(ctx, "host.x86_64.jhp", "invalid Linux sibling")
+    write(ctx, "host.jihoox.jhp", `import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+pub fn name() -> str { str(target_info(HOST_TARGET).name) }`)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--project"])
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "x86_64-jihoox", "main.jhp", "-o", "manual"])
+    expect_command(ctx, [ctx.compiler, "stage", "--offline", "--target", "jihoox", "--dest", "bundle"],
+        0, exact("Staged bundle\n"), exact(""))
+    expect_image("out/sample", "x86_64-jihoox")
+    expect(native_image(ctx.mem, read(ctx, "bundle/bin/sample"), "x86_64-jihoox"))
+    let data = read(ctx, "out/sample")
+    expect_equal(data, read(ctx, "manual"))
+    match image_code_size(ctx.mem, data, "jihoox") {
+        Ok(size) => expect(size > 0 && size < data.len)
+        Err(message) => fail(message)
+    }
+    match check_dynamic_image(ctx.mem, data, "jihoox") {
+        Ok(_) => fail("accepted dynamic linking on Jihoox")
+        Err(message) => expect(contains(message, "Linux target"))
+    }
+    if can_run() {
+        expect_command(ctx, ["./manual"], 0, exact("x86_64-jihoox\n"), exact(""))
+    }
+}
+
+// A custom ELF entry receives the original stack and uses the x86-64 assembler.
+pub fn test_startup(ctx: *Context) {
+    let program = format(ctx.mem, f"{ctx.tmp}/entry")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "examples/native/start.jhp", "-o", program])
+    expect_image(program, "jihoox")
+    if can_run() {
+        expect_command(ctx, [program, "answer"], 0, exact("answer = 42\n"), exact(""))
+    }
+}
+
+// Cross-build process APIs and exercise threads, clocks, CPU queries and stream descriptors.
+pub fn test_services(ctx: *Context) {
+    let program = format(ctx.mem, f"{ctx.tmp}/services")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "tests/process.jhp", "-o", program])
+    expect_image(program, "jihoox")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "tests/threads.jhp", "-o", program])
+    expect_image(program, "jihoox")
+    if can_run() {
+        ctx.timeout_ms = 10000
+        expect_command(ctx, [program], 0, exact(""), exact(""))
+    }
+    let source: str = `import std.thread
+import std.time
+import std.task
+import std.terminal
+import std.arena { release }
+import std.process { scratch }
+import libjihoop.platform { os_close }
+import libjihoop.numbers as nr
+fn main(argc: i64, argv: **u8) -> i64 {
+    if thread.id() != syscall(nr.LINUX_NR_GETTID) { return 1 }
+    if thread.cpu_count() < 1 || thread.current_cpu() < 0 { return 2 }
+    let before = time.millis()
+    if before < 0 || time.sleep_ms(10) != 0 || time.millis() - before < 10 { return 3 }
+    let ctx = task.context(argc, argv)
+    defer release(ctx.mem)
+    if ctx.root.len == 0 || terminal.is_terminal(1) { return 4 }
+    if os_close(0) < 0 { return 5 }
+    let fd = scratch(ctx.mem, task.environment(ctx))
+    if fd < 3 || os_close(fd) < 0 || os_close(0) != -9 { return 6 }
+    0
+}`
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-e", source, "-o", program])
+    expect_image(program, "jihoox")
+    if can_run() { expect_command(ctx, [program], 0, exact(""), exact("")) }
+}
+
+// Include zero-filled storage when validating the 4 to 16 MiB user image window.
+pub fn test_window(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    var declarations: str = ""
+    for i in 0..12 {
+        declarations = format(ctx.mem, f"{declarations}char data{i}[1048576];\n")
+    }
+    write(ctx, "large.c", format(ctx.mem, f"{declarations}int main(void) {{ return data11[0]; }}"))
+    expect_command(ctx, [ctx.compiler, "cc", ctx.opt, "--target", "jihoox", "large.c", "-o", "guest"],
+        1, exact(""), includes("Jihoox ELF segments exceed the user image window"))
+    jihoop(ctx, ["cc", ctx.opt, "--target", "x86_64", "large.c", "-o", "linux"])
+    expect_image("linux", "x86_64")
+    let image = read(ctx, "linux")
+    expect(image.len < 4096)
+    match check_image(ctx.mem, image, "jihoox") {
+        Ok(_) => fail("accepted an image outside the guest address range")
+        Err(message) => expect(contains(message, "outside the Jihoox image window"))
+    }
+}
+
+// Use the Jihoox C macros and link an LP64 static library through the x86 relocator.
+pub fn test_objects(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    write(ctx, "answer.c", `#if !defined(__jihoox__) || !defined(__x86_64__) || !defined(__LP64__) || defined(__linux__)
+#error wrong target macros
+#endif
+long answer(long value) { return 2 * value; }`)
+    write(ctx, "main.c", `long answer(long);
+int main(void) { return answer(21); }`)
+    jihoop(ctx, ["cc", ctx.opt, "--target", "jihoox", "-c", "answer.c", "-o", "answer.o"])
+    jihoop(ctx, ["ar", "rcs", "libanswer.a", "answer.o"])
+    jihoop(ctx, ["cc", ctx.opt, "--target", "x86_64-jihoox", "-g", "main.c", "-L.", "-lanswer", "-o", "main"])
+    expect_image("main", "jihoox")
+    if can_run() { expect_command(ctx, ["./main"], 42, exact(""), exact("")) }
+}
+
+// Keep firmware-only instructions, system loaders and host execution out of a cross build.
+pub fn test_limits(ctx: *Context) {
+    expect_command(ctx, [ctx.compiler, "check", "--target", "jihoox", "-e", "fn main() { c_loader(dlopen); }"],
+        1, exact(""), includes("dynamic loader is unavailable on Jihoox"))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "jihoox", "-e", "fn main() { asm entry { ret }; }"],
+        1, exact(""), includes("asm entry requires x86-64 UEFI"))
+    expect_command(ctx, [ctx.compiler, "check", "--target", "aarch64-jihoox", "examples/hello.jhp"],
+        1, exact(""), includes("unknown target"))
+    if HOST_TARGET != target.JIHOOX {
+        expect_command(ctx, [ctx.compiler, "run", "--target", "jihoox", "examples/hello.jhp"],
+            1, exact(""), includes("run requires the native host target"))
+    }
+}
+
+// A compiler built for Jihoox defaults to user programs and can still rebuild a UEFI image.
+pub fn test_compiler(ctx: *Context) {
+    let guest = format(ctx.mem, f"{ctx.tmp}/guest compiler")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "compiler/main.jhp", "-o", guest])
+    expect_image(guest, "jihoox")
+    if !can_run() { return }
+    set_env(ctx, "JIHOOP_LIB", format(ctx.mem, f"{ctx.root}/lib"))
+    expect_command(ctx, [guest, "eval", `import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+str(target_info(HOST_TARGET).name)`], 0, exact("x86_64-jihoox\n"), exact(""))
+    let image = format(ctx.mem, f"{ctx.tmp}/firmware.efi")
+    expect_command(ctx, [guest, "build", "--offline", "--target", "uefi", "examples/native/uefi.jhp", "-o", image],
+        0, exact(""), exact(""))
+    expect_image(image, "uefi")
+}

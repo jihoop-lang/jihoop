@@ -98,7 +98,7 @@ to run the project's checks and `jihoop install .` to [install the command](tool
 
 `build` writes a temporary file beside the destination, then renames it
 after the write succeeds. It rejects a destination that is an input file.
-`run` sets `argv[0]` to the source path. On Linux it uses `memfd_create`
+`run` sets `argv[0]` to the source path. On Linux and Jihoox it uses `memfd_create`
 and `execveat`. On [macOS and Windows](targets.md#macos-and-windows)
 it starts a child from a temporary executable and deletes the file when
 the child exits. If the host restricts this, use `build` and run the saved binary. The driver reports source and I/O
@@ -265,7 +265,7 @@ to leave. With an address from the same executable, `addr2line -f -e out/tree AD
 prints the function, file and line.
 
 - `build -g` and `cc -g` add ELF function symbols and DWARF 4 line
-  and call frame information for x86-64 and AArch64 Linux executables.
+  and call frame information for Linux and Jihoox executables.
   For the project entry use `build --project -g`. The compiler writes the
   sections itself.
 - The executable records the compilation directory and source paths.
@@ -332,6 +332,24 @@ jihoop> square(1.5)
 2.25
 ```
 
+In a terminal, type `squ` and press **Tab** to complete `square`. Add
+`(` and press **Tab** to see the parameters. Press Tab after
+`import std.ti` to complete `time`. Finish the line with ` as clock`
+and press Tab after `clock.` on the next line. Tab uses the current
+block, saved declarations, public names from imports, keywords and
+built-ins. It can suggest fields when the type is visible
+in the source. It also completes commands and paths for `:load` and
+`:save`. If several names match, it extends their common prefix or
+lists the choices.
+
+**Up** and **Down** browse the last 32 input lines and restore your
+draft. To search, type any part of a line and press **Ctrl+R**. Repeat
+for older matches. At the end of a line, **Right** or **Ctrl+F** accepts
+the dim suggestion. **Ctrl+C** cancels the current submission. **Ctrl+D**
+on an empty line leaves the prompt. Set `NO_COLOR` to disable syntax
+colors. Pipes, `TERM=dumb` and terminals without raw input use plain
+line input.
+
 Try `def flip(b: Bool) = !b` and then
 `theorem twice(b: Bool) -> flip(flip(b)) == b by ?`.
 The checker shows the goal. Try again with `decide` in place of `?`.
@@ -396,6 +414,29 @@ into `const`. Use `false` for groups, file loads and type queries. The
 result is a byte count, or `-1` if the buffer is too small. Send
 `dst[..n]` to `repl --check`. Only on status 0, append
 `dst[prompt.prefix(saved)..n]` and a final newline to the session.
+
+For Tab completion, `prompt.preview(dst, saved, pending, line)` combines
+the source without changing the session. Include the newline after each
+pending line. Pass the resulting text and a byte offset to
+`prompt.complete(source, cursor, names, suffix, load, list)`. Supply writable
+`str` slots for the candidates and a loader of type `fn(str) -> str`.
+For example, with suffix `"jihoox"`, a request for `std.time` tries
+`@std/time.jihoox.jhp` then `@std/time.jhp`. Return `""` for missing
+files and keep the loaded source alive while using the result. The
+scanner follows public re-exports, resolving quoted paths relative to
+the module that declared them. For instance, `std.input` publishes
+`read_line_into` from `@std/internal/line.jhp`.
+For `import std.`, `list("std", dst)` fills the writable `str` slots
+with filenames such as `time.jhp`. Return the total count, even if some
+entries did not fit, or `-1` when directory lookup is unavailable.
+
+Insert `result.insert` at the cursor, then advance over `result.skip`
+bytes already in the line. `result.names` holds the matches and
+`result.hint` can show a call signature. A full candidate buffer or
+an import search exceeding 16 modules or six levels can set `result.truncated`. This lexical
+search never executes a program or accepts a declaration. For history,
+use `zeroed(prompt.History([4096]u8))` with `prompt.remember`,
+`prompt.recall` and `prompt.suggestion`.
 
 ## Practice in the terminal
 
@@ -1155,7 +1196,7 @@ use the same instruction encoders as their corresponding Linux targets.
 For [x86-64 UEFI](targets.md#x86-64-uefi), the PE writer omits system
 imports and points the loader at the x64 callback adapter for `efi_main`.
 
-On Linux, [entry selection](../compiler/entry.jhp) prefers a user-defined
+On Linux and Jihoox, [entry selection](../compiler/entry.jhp) prefers a user-defined
 `_start`. Otherwise it adds [libjihoop's startup function](../lib/libjihoop/crt.jhp)
 for the signature of `main`. The ordinary parser, type checker and optimizer
 process this source alongside the application. [Inline assembly](../compiler/asm.jhp)
@@ -1213,7 +1254,7 @@ in the dump. Try `jihoop emit-core examples/samples.jhp`.
   registers. Remaining words go on the stack. Calls keep 16-byte stack
   alignment. Results of up to two words use RAX and RDX. Larger results
   use a caller-supplied destination passed in R10. This is an internal ABI.
-- Linux output is a fixed-address ELF64 executable at `0x400000`. Headers
+- Linux and Jihoox output is a fixed-address ELF64 executable at `0x400000`. Headers
   and literals are read-only. Programs with C globals or block statics put
   writable data on separate pages. Code is read-execute and the stack is
   non-executable. [`_start`](targets.md#linux-process-entry)

@@ -410,6 +410,9 @@ row width before using field indices. Use `--csv` to export its results.
 
 - See [processes and paths](targets.md#native-processes-and-paths) for `std.process`,
   `std.path`, `std.time` and `std.env.with_value`.
+- On Linux and [Jihoox](targets.md#x86-64-jihoox), use `std.thread.cpu_count()` and
+  `std.thread.current_cpu()` to inspect CPU availability and placement.
+  See [native threads](targets.md#native-threads-and-terminals) for `spawn` and `join`.
 - `std.path.file_uri(mem, path)` percent-encodes an absolute path for a
   language server. `std.path.file_path(mem, uri)` decodes a local file URI
   and returns null for an invalid escape, invalid UTF-8 or a remote host.

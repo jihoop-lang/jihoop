@@ -303,7 +303,7 @@ pub fn test_windows(ctx: *Context) {
 Add `pub import "images.jhp" as images` to `tests/main.jhp` and run
 `jihoop test images/windows`. `expect_image` checks the file without
 running it. Both short and qualified [target names](targets.md) work.
-It checks Jihoop's static Linux ELF segments, Windows and UEFI PE sections
+It checks Jihoop's static Linux and Jihoox ELF segments, Windows and UEFI PE sections
 and macOS Mach-O load commands, including the entry point. For
 [`uefi`](targets.md#x86-64-uefi) it also checks the EFI application
 subsystem, empty import directories and relocation directory.
@@ -322,7 +322,7 @@ occupy separate virtual pages, even when they share a page in the file.
 
 To compare code size across compiler versions, call
 `image_code_size(ctx.mem, bytes, target)`. It returns `Result(i64, str)`.
-The count covers the single executable load segment on Linux, the unpadded
+The count covers the single executable load segment on Linux and Jihoox, the unpadded
 `.text` section on Windows or UEFI, the `__text` section on macOS or the whole Wasm
 module. Linux measurements also accept older layouts. Use `check_image`
 or `check_dynamic_image` to check the current layout and entry point.

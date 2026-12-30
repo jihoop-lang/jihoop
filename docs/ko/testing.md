@@ -310,7 +310,7 @@ pub fn test_windows(ctx: *Context) {
 `tests/main.jhp`에 `pub import "images.jhp" as images`를 추가한 뒤
 `jihoop test images/windows`를 실행하세요. `expect_image`는 파일을
 실행하지 않고 검사합니다. [대상 이름](targets.md)은 짧은 이름과 전체
-이름을 모두 쓸 수 있습니다. Jihoop이 만든 Linux 정적 ELF의 세그먼트,
+이름을 모두 쓸 수 있습니다. Jihoop이 만든 Linux와 Jihoox 정적 ELF의 세그먼트,
 Windows와 UEFI PE의 섹션, macOS Mach-O의 로드 명령과 각 실행 파일의 진입점을
 확인합니다. [`uefi`](targets.md#x86-64-uefi)는 EFI 애플리케이션 하위 시스템,
 비어 있는 가져오기 표와 재배치 디렉터리도 검사합니다.
@@ -331,7 +331,7 @@ Jihoop이 만든 동적 ELF의 세그먼트와 진입점, RELRO가 보호하는 
 
 컴파일러 버전별 코드 크기를 비교할 때는
 `image_code_size(ctx.mem, bytes, target)`를 호출하세요. 결과 타입은
-`Result(i64, str)`입니다. Linux에서는 실행 권한이 있는 유일한 로드
+`Result(i64, str)`입니다. Linux와 Jihoox에서는 실행 권한이 있는 유일한 로드
 세그먼트, Windows와 UEFI에서는 패딩을 뺀 `.text` 섹션, macOS에서는 `__text`
 섹션, Wasm에서는 모듈 전체의 바이트 수를 셉니다. Linux에서는 이전
 버전의 파일 배치도 허용합니다. 현재 배치와 진입점은 `check_image` 또는

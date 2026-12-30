@@ -105,7 +105,7 @@ println(square(n) + n)
 `i64`가 종료 상태가 됩니다. 결과 타입이 없는 `main` 블록에서 돌아오면
 종료 상태는 0입니다. 항상 프로그램을 직접 종료한다면 `fn main() -> never`로
 선언할 수 있습니다.
-리눅스에서는 [`_start`를 직접 정의](targets.md#리눅스-프로세스-진입점)할 수도 있습니다.
+리눅스와 Jihoox에서는 [`_start`를 직접 정의](targets.md#리눅스-프로세스-진입점)할 수도 있습니다.
 
 ## 이름과 값, 표현식
 
@@ -1128,7 +1128,7 @@ fn main() {
 반환값이 없으면 화살표와 결과를 생략합니다. 포인터를 레코드나 배열에
 담거나 반환할 수 있고 일반 함수처럼 괄호로 호출합니다. 널일 수 있는
 포인터는 호출 전에 확인하세요. 함수 포인터는 외부 변수를 캡처하지 않습니다.
-리눅스, macOS, Windows에서 C 호출 규약을 쓰려면 [`cfn`](targets.md#리눅스에서-c-호출하기)을 사용하세요.
+리눅스, Jihoox, macOS, Windows에서 C 호출 규약을 쓰려면 [`cfn`](targets.md#리눅스에서-c-호출하기)을 사용하세요.
 
 | 레인 수 | 벡터 타입 |
 | --- | --- |
@@ -1358,10 +1358,10 @@ fn twice(n: i64) -> i64 {
 
 | 타깃 | 레지스터 | 명령어 |
 | --- | --- | --- |
-| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov xchg add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
 | AArch64 | `x0`부터 `x12`까지 | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
-`syscall`과 `svc`는 리눅스 타깃에서만 사용할 수 있습니다.
+x86-64 리눅스와 Jihoox에서는 `syscall`을, AArch64 리눅스에서는 `svc`를 사용하세요.
 피연산자의 기본 크기는 64비트입니다. 메모리를 읽을 때는 `mov rax, [rdi]` 또는
 `ldr x0, [x1]`을, 쓸 때는 `mov [rdi], rax` 또는 `str x0, [x1]`을 씁니다.
 시프트 횟수를 상수로 쓸 때는 0부터 63까지 허용합니다. AArch64 즉시값 앞에는
@@ -1373,6 +1373,11 @@ x86-64에서 32비트 장치 레지스터처럼 정확히 4바이트만 읽거�
 `mov eax, [rcx]`와 `mov [rcx], eax`를 씁니다. 읽으면 `rax`의 상위 32비트가
 0이 되고 쓸 때는 하위 32비트만 저장합니다. 입력과 결과는 `rax`에 바인딩하세요.
 메모리 읽기와 쓰기의 순서를 보장하려면 `mfence`를 씁니다.
+
+x86-64에서 `xchg [rcx], rax`는 정렬된 64비트 메모리의 값과 `rax`의 값을
+원자적으로 교환합니다. 두 레지스터 모두 초기값이 필요합니다.
+같은 연산을 Jihoop 코드에서 사용하려면 x86-64용
+[`std.atomic.exchange`](../../lib/std/atomic.jhp)를 쓰세요.
 
 `rdtsc`는 타임스탬프 카운터의 상위 32비트를 `rdx`에, 하위 32비트를
 `rax`에 넣습니다. 이 명령 자체는 명령어 실행을 직렬화하지 않습니다.

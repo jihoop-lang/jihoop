@@ -413,6 +413,9 @@ UTF-8 BOM도 유지됩니다. 목록이 비어 있으면 레코드를 만들지 
 
 - [프로세스와 경로](targets.md#네이티브-프로세스와-경로)에서 `std.process`, `std.path`,
   `std.time`과 `std.env.with_value` 사용법을 설명합니다.
+- 리눅스와 [Jihoox](targets.md#x86-64-jihoox)에서는 `std.thread.cpu_count()`와
+  `std.thread.current_cpu()`로 사용할 수 있는 CPU 수와 현재 CPU 번호를 확인합니다.
+  `spawn`과 `join`은 [네이티브 스레드](targets.md#네이티브-스레드와-터미널)를 참고하세요.
 - `std.path.file_uri(mem, path)`는 언어 서버에 보낼 절대 경로를 퍼센트 인코딩합니다.
   `std.path.file_path(mem, uri)`는 로컬 파일 URI를 경로로 되돌립니다. 이스케이프나
   UTF-8이 잘못됐거나 호스트가 원격이면 null을 돌려줍니다. 두 함수 모두 널로

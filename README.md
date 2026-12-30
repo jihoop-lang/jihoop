@@ -3,7 +3,7 @@
 [Korean](README.ko.md) · [First program and proof](docs/start.md) · [Manual](docs/README.md) · [Release notes](docs/releases.md) · [Contributing](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.md)
 
 Write a short program, then prove a rule about it in the same file.
-Jihoop compiles to native code on Linux, macOS and Windows, to
+Jihoop compiles to native code on Linux, macOS, Windows and [Jihoox](docs/targets.md#x86-64-jihoox), to
 [x86-64 UEFI applications](docs/targets.md#x86-64-uefi) and to WebAssembly for WASI.
 
 By default the compiler proves array and slice bounds, non-null
@@ -92,14 +92,14 @@ second flip and replace `decide` with `?` to see the goal.
 ## How it runs
 
 The [compiler](compiler/main.jhp) is written in Jihoop. Its
-[tinyasm port](compiler/tinyasm/) emits ELF for Linux x86-64 and AArch64,
-Mach-O for Apple Silicon and PE32+ for Windows x64.
+[tinyasm port](compiler/tinyasm/) emits ELF for Linux x86-64, Linux AArch64
+and Jihoox, Mach-O for Apple Silicon and PE32+ for Windows x64 and UEFI.
 The [Wasm backend](compiler/wasm/) writes WASI Preview 1 modules.
-The Linux compiler and ordinary Linux programs run without a C toolchain,
+The Linux and Jihoox compilers and ordinary programs run without a C toolchain,
 libc or LLVM. macOS and Windows programs use the system loader.
 
-On Linux, [libjihoop](lib/README.md) supplies a small `_start` that calls
-`main` and exits with its result. Its Linux interface uses native
+On Linux and Jihoox, [libjihoop](lib/README.md) supplies a small `_start` that calls
+`main` and exits with its result. The syscall interface uses native
 [`asm` blocks](docs/language.md#inline-assembly). You can also
 [write your own entry point](examples/native/start.jhp). Run
 `out/jihoop run examples/native/start.jhp -- answer` to print `answer = 42`.
@@ -206,6 +206,8 @@ The compiler can also cross-compile from
 x86-64 Linux to AArch64 Linux. Run
 `out/jihoop build --target aarch64 examples/tree.jhp -o out/tree.arm64`
 and execute the binary on AArch64 or with `qemu-aarch64 out/tree.arm64`.
+Build a user program for Jihoox with
+`out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`.
 To try WebAssembly, run
 
 ```sh
@@ -460,7 +462,7 @@ allows the compiler to use local vector instructions. The default is
 
 The default build of `examples/hello.jhp` is 818 bytes on Linux x86-64
 and 828 bytes on Linux AArch64. [Compare whole files](docs/optimization.md#code-size)
-for the greeting, proof checker and compiler on the five hosted targets.
+for the greeting, proof checker and compiler on five hosted targets.
 
 The [check time benchmark](docs/benchmarks.md#check-time-in-the-development-compiler)
 compares compiler versions on Jihoop, Jem and generated programs of
@@ -498,7 +500,8 @@ to compare a local build. Both suites check every timed result.
 | `out/jihoop test cc-objects` | Link native objects with system `cc` and glibc, then test AArch64 with GNU binutils and QEMU. |
 | `out/jihoop test` | Test the compiler and generated programs. Fetch the session helpers once with `out/jihoop -C testing/terminal fetch`. |
 | `out/jihoop test desktop` | Cross-compile macOS and Windows programs and check target diagnostics. |
-| `out/jihoop test uefi images/uefi` | Check the firmware entry, console, target selection and PE32+ image. |
+| `out/jihoop test jihoox` | Cross-build the compiler, user programs and static C objects for Jihoox. |
+| `out/jihoop test uefi images/uefi` | Check the firmware entry, clock, console, target selection and PE32+ image. |
 | `out/jihoop test uefi_boot/handoff` | Boot with QEMU and OVMF, exit boot services and power off the VM. |
 | `out/jihoop ci desktop --offline -O3` | Cross-build both toolchains on Linux and verify the Apple Silicon binaries' signed pages. CI also runs the Windows tools on Windows. |
 | `out/jihoop test cross` | Run both Linux targets and WASI and compare all nine compiler builds. Requires Node and QEMU. |

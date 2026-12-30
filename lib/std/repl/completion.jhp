@@ -1,0 +1,390 @@
+// Scan one source at a time using the prompt's own lexical state. The
+// iterator remembers the line end so a long line is still linear work.
+struct Stream {
+    code: str
+    lines: Lines
+    start: i64
+    end: i64
+    pos: i64
+}
+
+struct Token { text: str, start: i64, depth: i64, kind: Kind }
+
+fn tokens(code: str) -> Stream {
+    var stream = zeroed(Stream)
+    stream.code = code
+    stream
+}
+
+fn token(s: *Stream) -> Token {
+    let code = s.code
+    while s.pos >= 0 && s.pos < code.len {
+        let pos = s.pos
+        if pos < 0 || pos >= code.len { break }
+        if code[pos] == 10 { s.pos += 1; continue }
+        if pos >= s.end {
+            s.start = pos
+            var end = pos
+            while end >= 0 && end < code.len && code[end] != 10 { end += 1 }
+            s.end = end
+        }
+        let line = s.start
+        let last = s.end
+        if line < 0 || line > pos || pos >= last || last > code.len { break }
+        let depth = s.lines.depth
+        let span = next(&s.lines, code[line..last], pos - line)
+        let end = line + span.end
+        if end <= pos || end > code.len { break }
+        s.pos = end
+        if span.kind == Symbol && ascii_space(code[pos]) { continue }
+        return Token { text: code[pos..end], start: pos, depth, kind: span.kind }
+    }
+    zeroed(Token)
+}
+
+fn read(s: *Stream) -> Token {
+    var t = token(s)
+    while t.kind == Comment { t = token(s) }
+    t
+}
+
+fn peek(s: *Stream) -> Token {
+    var look = *s
+    read(&look)
+}
+
+struct Owner { module: str, name: str }
+
+struct Query {
+    at: i64
+    suffix: str
+    importing: bool
+    left: str
+    right: str
+    receiver: str
+    call: str
+    owner: Owner
+    opens: [64]i64
+    depth: i64
+    names: [var]str
+    count: i64
+    result: Completion
+    modules: i64
+    path: [6]str
+    level: i64
+}
+
+fn prev_word(code: str, at: i64) -> i64 {
+    var i = at
+    while i > 0 && i <= code.len && word(code[i - 1]) { i -= 1 }
+    i
+}
+
+fn prev_space(code: str, at: i64) -> i64 {
+    var i = at
+    while i > 0 && i <= code.len && ascii_space(code[i - 1]) { i -= 1 }
+    i
+}
+
+// Only treat a single dot as access. Do not guess a receiver for an
+// arbitrary expression or offer globals in a qualified lookup.
+fn follows_import(code: str, first: i64) -> bool {
+    let end = prev_space(code, first)
+    let start = prev_word(code, end)
+    start >= 0 && start < end && end < first && end <= code.len && code[start..end] == "import"
+}
+
+fn receiver(q: *Query, code: str, first: i64) -> bool {
+    let dot = prev_space(code, first) - 1
+    if dot < 0 || dot >= code.len || code[dot] != '.' || (dot > 0 && code[dot - 1] == '.') { return true }
+    let stop = prev_space(code, dot)
+    let start = prev_word(code, stop)
+    if start < 0 || start >= stop || stop > code.len { return false }
+    let prev = prev_space(code, start)
+    if prev > 0 && prev <= code.len && code[prev - 1] == '.' { return false }
+    q.receiver = code[start..stop]
+    q.importing = follows_import(code, start)
+    true
+}
+
+fn active(q: *Query, code: str) -> bool {
+    var stream = tokens(code)
+    while true {
+        let t = token(&stream)
+        if t.text.len == 0 { break }
+        if (t.kind == Literal || t.kind == Comment) && stream.pos == code.len { return false }
+        if t.kind != Symbol { continue }
+        let i = t.depth
+        if t.text == "(" || t.text == "[" || t.text == "{" {
+            if i < 0 || i >= q.opens.len { return false }
+            q.opens[i] = t.start
+        }
+    }
+    q.depth = stream.lines.depth
+    q.depth >= 0 && q.depth <= q.opens.len
+}
+
+fn call_site(q: *Query, code: str) -> bool {
+    for i in 0..q.depth {
+        let j = q.depth - i - 1
+        if j < 0 || j >= q.opens.len { return false }
+        let open = q.opens[j]
+        if open < 0 || open >= code.len || code[open] != '(' { continue }
+        let stop = prev_space(code, open)
+        let first = prev_word(code, stop)
+        if first < 0 || first >= stop || stop > code.len { continue }
+        q.call = code[first..stop]
+        return receiver(q, code, first)
+    }
+    false
+}
+
+fn split_word(q: *Query, code: str, first: i64) -> bool {
+    let at = q.at
+    if first < 0 || first > at || at > code.len { return false }
+    if first < code.len && ascii_digit(code[first]) { return false }
+    var last = at
+    while last >= 0 && last < code.len && word(code[last]) { last += 1 }
+    if last < at || last > code.len { return false }
+    q.left = code[first..at]
+    q.right = code[at..last]
+    true
+}
+
+fn locate(q: *Query, code: str) -> bool {
+    let at = q.at
+    if at < 0 || at > code.len || (at < code.len && (code[at] & 0xc0) == 0x80) { return false }
+    q.result.indent = true
+    if at == 0 || !active(q, code[..at]) { return false }
+    let first = prev_word(code, at)
+    if first < 0 || first > at { return false }
+    if !receiver(q, code, first) { return false }
+    if q.receiver.len == 0 { q.importing = follows_import(code, first) }
+    if first == at && q.receiver.len == 0 && !q.importing {
+        if !call_site(q, code) { return false }
+    } else if !split_word(q, code, first) { return false }
+    q.result.indent = false
+    true
+}
+
+fn listed(list: str, text: str) -> bool {
+    var start = 0
+    for i, ch in list {
+        if ch != ' ' { continue }
+        if start >= 0 && start <= i && list[start..i] == text { return true }
+        start = i + 1
+    }
+    start >= 0 && start <= list.len && list[start..] == text
+}
+
+fn offers(q: *Query, list: str) {
+    var start = 0
+    for i, ch in list {
+        if ch != ' ' { continue }
+        if start >= 0 && start <= i { offer(q, list[start..i]) }
+        start = i + 1
+    }
+    if start >= 0 && start <= list.len { offer(q, list[start..]) }
+}
+
+fn offer(q: *Query, name: str) {
+    if q.call.len != 0 || name.len == 0 || name.len > 256 { return }
+    let first = q.left.len
+    let last = name.len - q.right.len
+    if first < 0 || first > last || last > name.len || name[..first] != q.left || name[last..] != q.right { return }
+    for ch in name { if !word(ch) { return } }
+    if !printable(name) { return }
+    accept(q, name, name[first..last])
+}
+
+fn accept(q: *Query, name: str, add: str) {
+    let n = q.count
+    let out = q.names
+    if n < 0 || n > out.len { return }
+    for i in 0..n { if out[i] == name { return } }
+    if n >= out.len { q.result.truncated = true; return }
+    out[n] = name
+    q.count += 1
+    q.result.insert = if n == 0 { add } else { common(q.result.insert, add) }
+}
+
+fn finish(q: *Query) -> Completion {
+    let names = q.names
+    let n = q.count
+    if n < 0 || n > names.len { return zeroed(Completion) }
+    q.result.names = names[..n]
+    if q.result.truncated { q.result.insert = "" }
+    else if n == 1 { q.result.skip = q.right.len }
+    q.result
+}
+
+// The stack of groups open at the cursor distinguishes earlier, closed
+// blocks from the current scope without building a persistent symbol table.
+fn visible(q: *Query, t: Token) -> bool {
+    if t.depth == 0 { return true }
+    let level = t.depth - 1
+    level >= 0 && level < q.depth && level < q.opens.len &&
+        q.opens[level] < t.start && t.start < q.at
+}
+
+fn indexed(t: Token) -> bool {
+    t.text == "[" || t.text == "str" || (t.kind == Literal && t.text.len > 0 && t.text[0] != 39)
+}
+
+fn binding_type(s: *Stream) -> Owner {
+    let sep = read(s).text
+    let unknown = Owner { module: "", name: "-" }
+    if sep != ":" && sep != "=" { return unknown }
+    var t = read(s)
+    if sep == "=" && t.text == "zeroed" && peek(s).text == "(" {
+        read(s);
+        t = read(s)
+    }
+    while t.text == "*" { t = read(s) }
+    if indexed(t) {
+        return Owner { module: "", name: "[]" }
+    }
+    if t.kind != Word || t.text.len == 0 { return unknown }
+    if peek(s).text != "." { return Owner { module: "", name: t.text } }
+    read(s);
+    Owner { module: t.text, name: read(s).text }
+}
+
+// An expression body without braces ends on its line for this lightweight
+// lookup. Let the checker settle scope and visibility in incomplete code.
+fn body(q: *Query, s: *Stream) -> bool {
+    var look = *s
+    let code = s.code
+    while look.pos < q.at {
+        let t = read(&look)
+        if t.text.len == 0 || t.start >= q.at { break }
+        if t.depth != 0 { continue }
+        if t.text == "{" { return q.depth > 0 && q.opens[0] == t.start }
+        if t.text == "=" {
+            if t.start < 0 || q.at > code.len { return false }
+            for ch in code[t.start..q.at] { if ch == 10 || ch == ';' { return false } }
+            return true
+        }
+        if t.text == "fn" || t.text == ";" { break }
+    }
+    false
+}
+
+fn parameters(q: *Query, s: *Stream, finding: bool) {
+    if s.pos >= q.at || !body(q, s) { return }
+    var look = *s
+    if read(&look).text != "(" { return }
+    var next_name = true
+    while true {
+        let t = read(&look)
+        if t.text.len == 0 || t.depth <= 0 || (t.depth == 1 && t.text == ")") { return }
+        if t.depth != 1 || t.text == "comptime" { continue }
+        if next_name && t.kind == Word {
+            if !finding { offer(q, t.text) }
+            else if t.text == q.receiver { var tail = look; q.owner = binding_type(&tail) }
+        }
+        next_name = t.text == ","
+    }
+}
+
+fn find_owner(q: *Query, code: str) {
+    var stream = tokens(code)
+    while stream.pos < q.at {
+        let t = read(&stream)
+        if t.text.len == 0 { break }
+        if !visible(q, t) { continue }
+        if t.text == "fn" && t.depth == 0 {
+            read(&stream);
+            parameters(q, &stream, true)
+        } else if t.text == "var" || t.text == "let" || t.text == "const" {
+            let name = read(&stream)
+            if name.text == q.receiver && name.start < q.at {
+                var look = stream
+                q.owner = binding_type(&look)
+            }
+        }
+    }
+}
+
+fn fields(q: *Query, s: *Stream, external: bool) {
+    var look = *s
+    while true {
+        let t = read(&look)
+        if t.text.len == 0 { return }
+        if t.depth == 0 {
+            if t.text == "{" { break }
+            if t.text != "(" { return }
+        }
+    }
+    var hidden = false
+    while true {
+        let t = read(&look)
+        if t.text.len == 0 || t.depth < 1 || (t.depth == 1 && t.text == "}") { return }
+        if t.depth != 1 || t.kind != Word { continue }
+        if t.text == "private" { hidden = true; continue }
+        if peek(&look).text == ":" {
+            if !hidden || !external { offer(q, t.text) }
+            hidden = false
+        }
+    }
+}
+
+// Signature hints are single-line source excerpts. Never copy terminal
+// controls from an imported source file to the display.
+fn header(s: *Stream, first: i64) -> str {
+    let code = s.code
+    var end = first
+    while end >= 0 && end < code.len && end - first < 256 {
+        let ch = code[end]
+        if ch < 32 || ch == 127 || ch == '{' || ch == '=' { break }
+        end += 1
+    }
+    let last = prev_space(code, end)
+    if first < 0 || first > last || last > code.len { return "" }
+    let signature = code[first..last]
+    if printable(signature) { signature } else { "" }
+}
+
+fn declaration(t: str) -> bool {
+    t == "fn" || t == "def" || t == "theorem" || t == "opaque" || t == "let" ||
+        t == "var" || t == "const" || t == "struct" || t == "union" ||
+        t == "type" || t == "module" || t == "signature" || t == "hit"
+}
+
+fn binding_name(q: *Query, s: *Stream, t: Token, external: bool) {
+    let name = read(s)
+    if name.kind != Word || name.text.len == 0 { return }
+    if q.receiver.len != 0 && (!external || q.owner.name.len != 0) {
+        if !external && q.owner.module.len != 0 { return }
+        if q.owner.name == name.text && (t.text == "struct" || t.text == "union") {
+            fields(q, s, external)
+        }
+        return
+    }
+    if !external && name.start <= q.at && s.pos >= q.at { return }
+    if (t.text == "let" || t.text == "var") && name.start >= q.at { return }
+    offer(q, name.text)
+    if q.call == name.text && (t.text == "fn" || t.text == "def" || t.text == "theorem") {
+        q.result.hint = header(s, name.start)
+    }
+    if t.text == "fn" && !external { parameters(q, s, false) }
+}
+
+fn collect(q: *Query, code: str, external: bool, comptime load: fn(str) -> str) {
+    var stream = tokens(code)
+    var public = false
+    while true {
+        let t = read(&stream)
+        let kind = t.text
+        if kind.len == 0 { break }
+        if external {
+            if t.depth != 0 { continue }
+            if kind == "pub" { public = true; continue }
+            if !public { continue }
+            if kind == "verified" || kind == "readonly" || kind == "pure" { continue }
+            public = false
+        } else if !visible(q, t) { continue }
+        if kind == "import" { imports(q, &stream, external, load) }
+        else if declaration(kind) { binding_name(q, &stream, t, external) }
+    }
+}

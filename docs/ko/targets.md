@@ -11,6 +11,7 @@
 | --- | --- | --- | --- |
 | `x86_64-linux` (`x86_64`) | ELF64 | 8 | 리눅스 x86-64 시스템 호출 |
 | `aarch64-linux` (`aarch64`) | ELF64 | 8 | 리눅스 AArch64 시스템 호출 |
+| `x86_64-jihoox` (`jihoox`) | 정적 ELF64 | 8 | Jihoox x86-64 시스템 호출, System V ABI |
 | `aarch64-macos` (`macos`) | Mach-O arm64 | 8 | Apple Silicon, libSystem |
 | `x86_64-windows` (`windows`) | PE32+ x64 | 8 | Windows 콘솔, Win32 |
 | `x86_64-uefi` (`uefi`) | PE32+ EFI 애플리케이션 | 8 | x64 펌웨어, EFIAPI |
@@ -28,6 +29,7 @@
 ./bootstrap/stage1
 out/jihoop build --target x86_64 examples/hello.jhp -o out/hello.x86
 out/jihoop build --target aarch64 examples/hello.jhp -o out/hello.arm
+out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox
 out/jihoop build --target macos examples/hello.jhp -o out/hello-mac
 out/jihoop build --target windows examples/hello.jhp -o out/hello.exe
 out/jihoop build --target wasm32 examples/hello.jhp -o out/hello.wasm
@@ -44,6 +46,47 @@ node scripts/wasi.cjs out/hello.wasm world
 세 명령 모두 `Hello, world`를 출력합니다. 빌드에는 jihoop만 있으면 됩니다.
 에뮬레이터와 런타임은 다른 타깃의 바이너리를 실행할 때 씁니다. AArch64
 리눅스에서는 `out/hello.arm`을 직접 실행합니다.
+
+## x86-64 Jihoox
+
+사용자 프로그램은 `--target jihoox`로, 커널의 펌웨어 진입점은 `--target uefi`로
+빌드합니다. Jihoop 저장소에서 `out/jihoop build --offline -O3 --target jihoox`를
+실행하면 게스트에서 쓸 `jihoop`과 `jproof`가 `out/native/jihoox/bin/`에 생깁니다.
+게스트 컴파일러의 기본 타깃은 `x86_64-jihoox`입니다. Jihoox 프롬프트에서
+다음 코드를 한 줄씩 입력해 타깃과 사용할 수 있는 CPU 수를 확인해 보세요.
+
+```text
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+str(target_info(HOST_TARGET).name)
+import std.thread
+thread.cpu_count()
+thread.current_cpu()
+```
+
+Jihoox는 [리눅스 프로세스 진입점](#리눅스-프로세스-진입점)의 스택 배치를 따르며
+x86-64 리눅스 시스템 호출 ABI의 일부를 구현합니다. 0으로 채우는 데이터까지
+포함해 메모리에 적재할 세그먼트가 주소 4 MiB부터 16 MiB 사이에 들어가야 합니다.
+큰 버퍼는 실행 중에 `std.arena`로 할당하세요.
+
+RAM 파일 시스템은 `std.file`과 `std.directory`로 다룹니다. `std.time`으로 시간을 읽거나
+대기하고 `std.thread.spawn`과 `join`으로 병렬 작업을 실행하세요.
+`std.time.unix_ns()`는 부팅할 때 펌웨어에서 유효한 시각을 받지 못하면 `-61`을 반환합니다.
+경과 시간을 잴 때는 `monotonic_ns()`를 사용하세요.
+
+콘솔에서는 [`std.terminal`](#네이티브-스레드와-터미널)로 원시 모드를 설정하거나
+키 입력을 기다리고 화면 크기를 읽을 수 있습니다. 자식 프로세스의 표준 입력이
+파일로 리디렉션될 수 있으므로 모드를 바꾸기 전에 `terminal.is_terminal(0)`을 확인하세요.
+
+[`std.task`](tasks.md)와 [`std.process`](#네이티브-프로세스와-경로)는 [Jihoox 시스템 호출](../../lib/libjihoop/jihoox.jhp)로
+자식 프로세스를 시작합니다. 자식은 지정한 세 표준 스트림을 전달받습니다.
+인자와 환경 변수는 각각 최대 64개까지 전달할 수 있습니다. 두 배열과 문자열,
+초기 스택 헤더가 모두 4 KiB 페이지 하나에 들어가야 합니다.
+`capture`는 메모리에 만든 파일을 사용합니다. 부모가 종료되면 커널이 남은
+하위 프로세스도 종료하므로 `main`에서 반환하기 전에 자식의 종료를 기다리세요.
+`cc`에서는 정적 라이브러리를 사용하세요. Jihoox는 동적 로더, `fork`, 파이프, 유닉스
+소켓과 `--watch`를 지원하지 않습니다. 지원하지 않는 시스템 호출은
+`-38`(`ENOSYS`)을 반환합니다.
 
 ## x86-64 UEFI
 
@@ -99,6 +142,13 @@ UTF-8을 NUL로 끝나는 UCS-2로 변환합니다. 잘못된 UTF-8, 문자열 �
 U+FFFF를 넘는 문자는 거부합니다. 줄을 바꿀 때는 `\r\n`을 쓰세요.
 펌웨어 함수는 `cfn` 필드로 호출하고 콜백은 `c_callback`으로 전달합니다.
 둘 다 [x64 펌웨어 호출 규약](https://uefi.org/specs/UEFI/2.10/02_Overview.html)을 따릅니다.
+
+[펌웨어 시계](https://uefi.org/specs/UEFI/2.10/08_Services_Runtime_Services.html#time-services)를
+읽으려면 0으로 초기화한 `efi.Time`을 준비하고
+`system.runtime_services.get_time(&value, null)`을 호출하세요. 시계의 세부 정보도
+받으려면 두 번째 인자로 `efi.TimeCapabilities`의 포인터를 넘기세요. 결과가
+`efi.SUCCESS`이면 현지 시각에 `value.timezone`분을 더해 UTC로 변환합니다.
+`efi.UNSPECIFIED_TIMEZONE`이면 펌웨어가 시차를 제공하지 않은 것입니다.
 
 `locate_protocol`로 현재 [그래픽 출력](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)을
 찾을 수 있습니다. 모드 정보는 펌웨어가 소유합니다. `efi.PIXEL_RGB`나
@@ -246,7 +296,8 @@ Windows에서는 명령줄을 파싱하고 문자열 변환과 환경 변수 복
 Windows C ABI는 처음 네 인자를 위치에 따라 레지스터에 배정하고 스택에 32바이트를
 예약합니다. Apple arm64는 작은 스택 인자를 각 타입의 정렬에 맞춰 배치합니다.
 
-사용자 정의 `_start`, 리눅스 시스템 호출, `--watch`, 유닉스 소켓 모듈, ELF 오브젝트 링크는 리눅스 전용입니다. `build --pcc`는
+리눅스와 Jihoox에서는 사용자 정의 `_start`, 직접 시스템 호출과 ELF 오브젝트
+링크를 지원합니다. `--watch`와 유닉스 소켓 모듈은 리눅스 전용입니다. `build --pcc`는
 리눅스와 WASI 이미지를 지원합니다. 별도 증명 인증서는 모든 네이티브 호스트에서
 `jproof`로 검사할 수 있습니다.
 
@@ -275,7 +326,7 @@ X0부터 X7까지와 X13부터 X16까지를 재사용할 수 있습니다. 호�
 
 ## 리눅스에서 C 호출하기
 
-C 헤더 가져오기, 호스트용 혼합 소스 빌드, 리눅스 오브젝트와 정적
+C 헤더 가져오기, 호스트용 혼합 소스 빌드, 리눅스와 Jihoox용 오브젝트와 정적
 라이브러리 링크는 [C 컴파일](c.md)을 참고하세요. 이 절에서는 이미 빌드된
 공유 라이브러리를 다룹니다.
 
@@ -408,7 +459,7 @@ fn _start(stack: *i64) {
 
 ## 네이티브 프로세스와 경로
 
-리눅스, macOS, Windows에서 [`std.process`](../../lib/std/process.jhp)를 사용할 수 있습니다.
+리눅스, Jihoox, macOS, Windows에서 [`std.process`](../../lib/std/process.jhp)를 사용할 수 있습니다.
 인자와 환경 변수는 각각 널로 끝나는 포인터 배열로 넘깁니다. `command`는 기본적으로
 세 표준 스트림을 상속합니다. `run`은 자식이 종료될 때까지 기다립니다. `capture`는
 표준 입력을 바이트로 받고 표준 출력과 오류의 크기를 각각 제한합니다. 입력으로
@@ -492,6 +543,12 @@ fn main() -> i64 {
 성공하면 0을, 실패하면 음수 오류 번호를 반환합니다. 작업 함수에서 반환하면
 그 스레드가 끝납니다. `main`에서 반환하거나 `exit`을 호출하면 프로세스 전체가 종료됩니다.
 
+리눅스와 Jihoox에서 `thread.cpu_count()`는 최대 8192비트의 CPU 선호도
+마스크를 읽어 호출한 스레드가 사용할 수 있는 CPU 수를 셉니다.
+`thread.current_cpu()`는 호출 시점의 CPU 번호를 반환합니다. 스케줄러가 곧바로
+스레드를 다른 CPU로 옮길 수 있고 CPU 번호가 연속적이지 않을 수 있습니다.
+두 함수는 실패하면 음수 오류 번호를 반환합니다.
+
 [terminal.raw](../../lib/std/terminal.jhp)에 파일 디스크립터와 0으로 초기화한
 `RawMode`의 포인터를 넘기세요. 중단한 작업을 재개할 때처럼 현재 설정만 저장하려면
 `terminal.save(fd, &mode)`를 사용하세요. 둘 중 하나가 성공했다면 어떤 경로로 종료하든 디스크립터를
@@ -570,7 +627,7 @@ Windows 콘솔에서는 `read_input(fd, buf, size)`로 UTF-8 문자를 읽을 �
 Windows에서 `mode`의 하위 비트는 읽기 전용 속성에 따라 `0o444` 또는 `0o666`이고
 `uid`는 -1입니다. `follow`가 거짓이면 마지막 경로 요소의 재분석 지점을 링크로 봅니다.
 
-리눅스와 macOS에서 `os_set_permissions(fd, mode)`는 열린 파일의 접근 권한을 지정합니다.
+리눅스, Jihoox, macOS에서 `os_set_permissions(fd, mode)`는 열린 파일의 접근 권한을 지정합니다.
 `0`부터 `0o777`까지의 값을 프로세스의 umask와 관계없이 설정합니다. 성공하면
 0, 범위를 벗어나면 -22를 반환합니다. Windows와 WASI에서는 -38을 반환합니다.
 
@@ -600,7 +657,7 @@ Windows에서 `mode`의 하위 비트는 읽기 전용 속성에 따라 `0o444` 
 `os_read`가 재시도 가능한 오류를 반환합니다. 리눅스와 Windows에서는 `-11`,
 macOS에서는 `-35`입니다. 쓰는 쪽이 모두 닫히고 남은 데이터가 없으면 0을 반환합니다.
 
-리눅스에서 `os_wait_fd(fd, POLLIN, ms)`는 입력이나 EOF를 기다립니다. 쓰기에는
+리눅스와 Jihoox에서 `os_wait_fd(fd, POLLIN, ms)`는 입력이나 EOF를 기다립니다. 쓰기에는
 `POLLOUT`을 사용하세요. 준비되면 1, 시간 초과면 0, 잘못된 파일 번호나
 호출 실패에는 음수 오류를 반환합니다. 대기 시간이 음수면 계속 기다립니다.
 여러 파일을 기다리려면 `poll_fd(fd, events)`로 `PollFd` 항목을 연속해서
@@ -671,6 +728,7 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 `include`에도 같은 규칙을 적용합니다. 명령줄에 지정한 루트
 경로에는 이 규칙을 적용하지 않습니다. [x86-64 기본 구현](../../lib/libjihoop/platform.jhp),
 [AArch64 리눅스](../../lib/libjihoop/platform.aarch64.jhp),
+[Jihoox](../../lib/libjihoop/platform.jihoox.jhp),
 [macOS](../../lib/libjihoop/platform.macos.jhp),
 [Windows](../../lib/libjihoop/platform.windows.jhp),
 [UEFI](../../lib/libjihoop/platform.uefi.jhp)와
@@ -681,9 +739,11 @@ WASI 호스트는 실행 권한 없이 파일을 만들 수도 있습니다. WAS
 `platform.ARCH.jp`를 선택합니다. 두 버전이 모두 있어도 로더는 가져올 경로의
 확장자를 유지합니다.
 
-아키텍처를 명시한 별칭을 쓰더라도 접미사는 `.macos.jhp`, `.windows.jhp`, `.uefi.jhp`입니다.
-[데스크톱 테스트](../../tests/cases/desktop.jhp)와 [UEFI 테스트](../../tests/cases/uefi.jhp)에서
-파일 선택과 리눅스 전용 기능의 오류 진단을 검사합니다.
+아키텍처를 명시한 별칭을 쓰더라도 접미사는 `.jihoox.jhp`, `.macos.jhp`,
+`.windows.jhp`, `.uefi.jhp`입니다. 예를 들어 Jihoox에서 `platform.jihoox.jhp`가
+없으면 바로 `platform.jhp`를 사용합니다. [Jihoox](../../tests/cases/jihoox.jhp),
+[데스크톱](../../tests/cases/desktop.jhp), [UEFI 테스트](../../tests/cases/uefi.jhp)에서
+파일 선택과 플랫폼별 기능의 오류 진단을 검사합니다.
 
 Node와 다른 리눅스 아키텍처용 QEMU를 준비하고 `out/jihoop test cross`를
 실행하세요. 실행 파일 경로는 `NODE`, `QEMU_AARCH64`, `QEMU_X86_64`로 지정할 수
