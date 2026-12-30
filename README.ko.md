@@ -1,4 +1,4 @@
-# Jihoop 0.28.0
+# Jihoop 0.29.0
 
 [English](README.md) · [첫 프로그램과 증명](docs/ko/start.md) · [사용 설명서](docs/ko/README.md) · [릴리스 노트](docs/ko/releases.md) · [기여 안내](https://github.com/jihoop-lang/.github/blob/main/CONTRIBUTING.ko.md)
 
@@ -39,10 +39,10 @@ out/jihoop learn --ko
 
 Jihoox용 사용자 프로그램은
 `out/jihoop build --target jihoox examples/hello.jhp -o out/hello.jihoox`로 빌드하세요.
-JX64를 사용하려면 같은 소스 버전의 컴파일러와 라이브러리가 필요합니다.
-`v0.28.0` 태그는 JX64 도입 전 버전이라 Jihoox용 ELF를 만듭니다.
-현재 소스에서 `./bootstrap/stage1`을 실행하면 JX64를 지원하는 컴파일러가
-생깁니다. `fn main(args: []str)`은 프로그램 이름 뒤에 오는 인수를 받습니다.
+Jihoop 0.29.0은 JX64 실행 파일을 만듭니다. 기존 `v0.28.0` 태그의 소스는
+Jihoox용 ELF를 만듭니다. `./bootstrap/stage1`으로 컴파일러를 빌드하고
+같은 소스 버전의 라이브러리를 쓰세요. `fn main(args: []str)`은 프로그램
+이름 뒤에 오는 인수를 받습니다.
 Jihoox 프롬프트에서 `kernel.inspect("/bin/jihoop").format`으로 실행 파일
 형식을 확인해 보세요. [프로그램 검사와 작업 실행](docs/ko/targets.md#프로그램-검사와-작업-실행)에서
 백그라운드 작업을 다루는 방법도 볼 수 있습니다.

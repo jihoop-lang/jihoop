@@ -1,6 +1,49 @@
 # 릴리스 노트
 
+## 0.29.0
+
+### Jihoox에서 Jihoop 프로그램 실행하기
+
+`--target jihoox`로 빌드하면 [JX64 실행 파일](targets.md#jx64-실행-파일-배치)이
+생깁니다. 같은 소스 버전의 컴파일러와 라이브러리를 사용하고
+[Jihoox 부팅 파일](https://github.com/jihoop-lang/jihoox/blob/main/README.ko.md#워크스페이스에서-부팅하기)
+두 개를 함께 다시 빌드하세요. 이전 커널은 ELF만 읽을 수 있습니다.
+새 커널에서도 호환되는 정적 ELF 프로그램을 실행할 수 있습니다.
+펌웨어 빌드에는 계속 `--target uefi`를 쓰세요.
+
+`fn main(args: []str)`으로 프로그램 이름 뒤에 오는 인수를 받으세요.
+진입점을 직접 작성할 때는 `libjihoop.jihoox`에서 `Launch`를 가져와
+`fn _start(launch: *Launch)`를 정의합니다. Jihoox 실행 파일에 필요한
+[서비스](targets.md#서비스-요청하기)를 `--services console,files`처럼 지정할 수
+있습니다. 기본값은 `all`입니다.
+
+Jihoox 프롬프트에서 프로그램의 진입점을 살펴보고 실행 중인 커널을
+다시 빌드해 보세요. 한 줄씩 입력하고 `build.` 뒤에서 **Tab**을 누르면
+사용할 수 있는 기능이 보입니다.
+
+```jihoop
+kernel.inspect("/hello").entry
+let build = kernel.rebuild()
+build.status()
+build.wait().code
+```
+
+게스트 안에서 프로젝트를 테스트하고 빌드할 때는
+[`kernel.test(dir)`와 `kernel.build(dir)`](targets.md#프로그램-검사와-작업-실행)를 쓰세요.
+`kernel.launch(path, args)`는 공백이 든 문자열이나 빈 문자열도 그대로 전달합니다.
+
+### 프롬프트에서 이름 자동완성하기
+
+`jihoop repl`과 Jihoox의 새 프롬프트에서 `p`를 쓰고 **Tab**을 누르면
+`print`가 완성됩니다. `path`를 정의한 뒤 다시 시도하면 후보가 보입니다.
+긴 목록은 이름 사이에서 줄을 바꿉니다. 두 프롬프트는 `std.repl.complete_prompt`를
+사용합니다. 소스 편집기에서는 계속 `std.repl.complete`를 쓸 수 있습니다.
+
 ## 0.28.0
+
+[소스 태그](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)만 있고
+배포 파일은 게시되지 않았습니다. 0.29.0에는 아래 변경 사항이 포함되며
+Jihoox 실행 파일 형식이 JX64로 바뀌었습니다.
 
 ### 대화형 입력에서 코드 자동완성하기
 

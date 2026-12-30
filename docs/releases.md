@@ -1,6 +1,46 @@
 # Release notes
 
+## 0.29.0
+
+### Run a Jihoop program on Jihoox
+
+`--target jihoox` now writes [JX64 executables](targets.md#jx64-executable-layout).
+Use the compiler and library from the same checkout and rebuild the
+[Jihoox boot files](https://github.com/jihoop-lang/jihoox#boot-from-the-workspace)
+together. Earlier kernels can only load ELF. The new kernel can still run
+compatible static ELF programs. The firmware target stays `--target uefi`.
+
+Use `fn main(args: []str)` to receive the words after the program name.
+For custom startup, import `Launch` from `libjihoop.jihoox` and use
+`fn _start(launch: *Launch)`. A Jihoox executable can [request services](targets.md#request-services)
+such as `--services console,files`. The default is `all`.
+
+At the Jihoox prompt, inspect a program and rebuild the running kernel.
+Enter one line at a time. Press **Tab** after `build.` to see the operations.
+
+```jihoop
+kernel.inspect("/hello").entry
+let build = kernel.rebuild()
+build.status()
+build.wait().code
+```
+
+Use [`kernel.test(dir)` and `kernel.build(dir)`](targets.md#inspect-programs-and-run-workspace-jobs)
+to test and build a project in the guest. `kernel.launch(path, args)`
+preserves spaces and empty arguments.
+
+### Complete a name at the prompt
+
+At a fresh `jihoop repl` or Jihoox prompt, type `p` and press **Tab** to
+get `print`. Define `path` and try again to see the choices. Long lists
+wrap between names. Both prompts use `std.repl.complete_prompt`. Source
+editors can keep using `std.repl.complete`.
+
 ## 0.28.0
+
+The [source tag](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)
+has no published downloads. Version 0.29.0 includes the changes below
+and updates the Jihoox executable format.
 
 ### Complete a line at the prompt
 
