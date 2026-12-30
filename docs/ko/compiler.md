@@ -362,6 +362,36 @@ jihoop> square(1.5)
   64 KiB, 프롬프트 입력 한 줄은 4096바이트까지입니다. 더 긴 프로그램이나 표준 입력이
   필요한 프로그램에는 `jihoop run`을 쓰세요.
 
+### 한 번에 입력한 코드 검사하기
+
+`jihoop repl --check`는 표준 입력이 끝날 때까지 Jihoop 소스를 읽고
+전체를 검사합니다. 프로그램을 실행하거나 상태를 저장하지 않습니다.
+오류 도움말의 언어를 고르려면 뒤에 `--ko`나 `--en`을 붙이세요.
+
+```sh
+printf '%s\n' 'fn twice(x) = x + x' | jihoop repl --check
+```
+
+| 종료 코드 | 의미 |
+| --- | --- |
+| 0 | `import`나 함수 등 선언이 검사를 통과했습니다. 빈 입력과 주석만 있는 입력도 0입니다. |
+| 1 | 소스에 오류가 있습니다. 표준 오류로 나오는 진단을 확인하세요. |
+| 2 | 명령 인자가 잘못됐습니다. |
+| 3 (`std.repl.EXPRESSION`) | 식이나 문장이 검사를 통과했습니다. `let`을 그대로 입력해도 여기에 해당합니다. |
+
+프롬프트를 만들 때는 `import std.repl as prompt`로 모듈을 가져오세요.
+새 입력마다 `var lines = zeroed(prompt.Lines)`로 시작합니다.
+명령을 처리하기 전에 `prompt.commands(&lines)`를 확인하고 소스는 줄바꿈을
+뺀 한 줄씩 `prompt.scan(&lines, line)`에 넘기세요. `prompt.more(&lines)`가
+참이면 다음 줄을 받습니다. `prompt.has_code(&lines)`가 거짓이면 건너뜁니다.
+
+기존 선언과 앞쪽 공백을 뺀 새 입력을 `prompt.prepare(dst, saved, text, single)`에
+넘기세요. 일반 입력에서는 `single`에 `!prompt.compound(&lines)`를 넘겨
+단독으로 쓴 `let`을 `const`로 바꿉니다. 여러 줄을 묶은 입력, 파일 불러오기,
+타입 조회에는 `false`를 쓰세요. 반환값은 기록한 바이트 수이며 버퍼가 작으면
+`-1`입니다. `dst[..n]`을 `repl --check`에 보내고 종료 코드가 0일 때만
+`dst[prompt.prefix(saved)..n]`과 마지막 줄바꿈을 세션에 추가하세요.
+
 ## 터미널에서 연습하기
 
 `jihoop learn --ko`를 실행하면 등불 수를 세는 첫 단계부터 스위치를 두 번

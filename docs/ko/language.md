@@ -1273,6 +1273,10 @@ ASCII 숫자만 판별하고 `ascii_lower`는 ASCII 대문자만 소문자로 �
 대상의 나머지 부분은 그대로 둡니다. 대상이 너무 짧으면 아무것도 쓰지 않고
 `false`를 반환합니다.
 
+두 영역이 겹쳐도 원래 바이트를 그대로 옮기려면 `std.bytes.move_within(data, to, from, count)`를
+사용하세요. 예를 들어 `abcdef`의 앞 네 바이트를 오른쪽으로 두 칸 옮기면
+`ababcd`가 됩니다. 대상의 길이 검사와 남은 부분의 처리는 `copy_into`와 같습니다.
+
 ```jihoop run
 import std.bytes { copy_into }
 
@@ -1354,25 +1358,42 @@ fn twice(n: i64) -> i64 {
 
 | 타깃 | 레지스터 | 명령어 |
 | --- | --- | --- |
-| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause syscall ud2` |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
 | AArch64 | `x0`부터 `x12`까지 | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
 `syscall`과 `svc`는 리눅스 타깃에서만 사용할 수 있습니다.
-피연산자는 64비트입니다. 메모리를 읽을 때는 `mov rax, [rdi]` 또는
+피연산자의 기본 크기는 64비트입니다. 메모리를 읽을 때는 `mov rax, [rdi]` 또는
 `ldr x0, [x1]`을, 쓸 때는 `mov [rdi], rax` 또는 `str x0, [x1]`을 씁니다.
 시프트 횟수를 상수로 쓸 때는 0부터 63까지 허용합니다. AArch64 즉시값 앞에는
 `#`을 붙일 수 있습니다. x86-64의 `syscall`은 `rcx`와 `r11`을 덮어쓰므로
 다시 값을 쓴 뒤에 읽어야 합니다. `comptime`과 wasm32에서는 인라인
 어셈블리를 쓸 수 없습니다.
 
+x86-64에서 32비트 장치 레지스터처럼 정확히 4바이트만 읽거나 써야 할 때는
+`mov eax, [rcx]`와 `mov [rcx], eax`를 씁니다. 읽으면 `rax`의 상위 32비트가
+0이 되고 쓸 때는 하위 32비트만 저장합니다. 입력과 결과는 `rax`에 바인딩하세요.
+메모리 읽기와 쓰기의 순서를 보장하려면 `mfence`를 씁니다.
+
+`rdtsc`는 타임스탬프 카운터의 상위 32비트를 `rdx`에, 하위 32비트를
+`rax`에 넣습니다. 이 명령 자체는 명령어 실행을 직렬화하지 않습니다.
+두 값을 합치는 방법은 [UEFI 시간 측정 예제](targets.md#x86-64-uefi)를 참고하세요.
+
 ### x86-64 시스템 명령과 진입점
 
 UEFI 타깃에서는 `cli`, `sti`, `hlt`, `int n`, `lgdt [reg]`, `lidt [reg]`,
 `ltr ax`, `invlpg [reg]`, `cr0`, `cr2`, `cr3`, `cr4`를 읽고 쓰는 `mov`,
 `rdmsr`와 `wrmsr`도 사용할 수 있습니다. MSR 번호는 `rcx`에 넣고 상하위
-32비트는 각각 `rdx`와 `rax`에 둡니다. 포트 입출력에는 `outb dx, al`,
-`outl dx, eax`, `inb al, dx`를 씁니다. 마지막 명령은 읽은 바이트를
-`rax`로 0 확장합니다. 레지스터를 바인딩할 때는 전체 이름을 씁니다.
+32비트는 각각 `rdx`와 `rax`에 둡니다.
+
+포트 입출력에서는 포트 번호를 `rdx`에, 쓸 값을 `rax`에 바인딩하세요.
+읽은 값은 상위 비트를 0으로 채워 `rax`에 넣습니다. 장치 레지스터의
+크기에 맞는 명령어를 고르세요.
+
+| 크기 | 읽기 | 쓰기 |
+| --- | --- | --- |
+| 8비트 | `inb al, dx` | `outb dx, al` |
+| 16비트 | `inw ax, dx` | `outw dx, ax` |
+| 32비트 | `inl eax, dx` | `outl dx, eax` |
 
 ```text
 fn read_byte(port: u16) -> u8 {

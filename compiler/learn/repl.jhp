@@ -1,4 +1,5 @@
 import "../../lib/std/file.jhp" as files
+import "../../lib/std/string.jhp" { from_c, view }
 
 // Only the declarations live across submissions. Rechecking source in a
 // fresh child makes failures recoverable without sharing runtime memory.
@@ -39,74 +40,26 @@ fn repl_help(ko: bool) {
     }
 }
 
-// A continuation prompt is a convenience. The compiler still decides
-// whether the submission is valid and checks the actual delimiter kinds.
-struct Lines {
-    depth: i64
-    comments: i64
-    raw: bool
-    separator: bool
-    compound: bool
-    code: bool
-}
+struct Prepared { source: *u8, addition: *u8 }
 
-// Inside an output expression even a quote containing an unmatched
-// parenthesis is just text. Keep its delimiters local to that expression.
-fn scan_line(s: *Lines, line: *u8, nesting: i64) -> i64 {
-    var i = 0
-    while line[i] != 0 {
-        let ch = line[i]
-        i += 1
-        if s.raw {
-            if ch == 96 { s.raw = false }
-        } else if ch == '/' && line[i] == '*' {
-            s.comments += 1
-            i += 1
-        } else if s.comments != 0 {
-            if ch == '*' && line[i] == '/' { s.comments -= 1; i += 1 }
-        } else if ch == '/' && line[i] == '/' {
-            return length(line)
-        } else if !ascii_space(ch) {
-            s.code = true
-            if s.separator && ch != ';' { s.compound = true }
-            if ch == 96 { s.raw = true }
-            else if ch == 34 || ch == 39 {
-                let formatted = ch == 34 && i >= 2 && line[i - 2] == 'f' && nesting < 32
-                while line[i] != 0 {
-                    let c = line[i]
-                    i += 1
-                    if c == ch { break }
-                    if c == 92 && line[i] != 0 { i += 1 }
-                    else if formatted && c == '{' {
-                        if line[i] == '{' { i += 1 }
-                        else {
-                            var hole = zeroed(Lines)
-                            i += scan_line(&hole, line + i, nesting + 1)
-                        }
-                    }
-                }
-            } else if ch == '(' || ch == '[' || ch == '{' { s.depth += 1 }
-            else if ch == '}' && nesting != 0 && s.depth == 0 { return i }
-            else if ch == ')' || ch == ']' || ch == '}' { s.depth -= 1 }
-            else if ch == ';' && s.depth == 0 { s.separator = true }
-        }
-    }
-    i
-}
-
-// Protect a final expression or line comment without writing the separator
-// into :show or :save output.
-fn session_code(a: *Arena, session: *Session, code: *u8) -> *u8 {
-    let saved = session.source
-    if saved.len == 0 { return code }
-    join(a, as_c_string(saved), join(a, ";\n", code))
+// The host uses NUL-terminated strings for compiler input. Keep the
+// declaration separate from the prefix used to check the submission.
+fn session_code(a: *Arena, session: *Session, text: str, single: bool) -> Prepared {
+    let saved = str(view(session.source))
+    let offset = prompt.prefix(saved)
+    // Two extra bytes for let -> const and one byte for the terminator.
+    let dst = alloc_slice(u8, a, offset + text.len + 3)
+    let n = prompt.prepare(dst, saved, text, single)
+    if n < 0 || n >= dst.len { fatal("invalid prompt source length") }
+    dst[n] = 0
+    Prepared { source: dst.data, addition: dst.data + offset }
 }
 
 type Submission = Declarations | Expression | Rejected
 
 fn classify(a: *Arena, session: *Session, source: *u8) -> Submission {
     let lang = if session.ko { "--ko" } else { "--en" }
-    var checking = [session.compiler, "--repl-check", lang, null]
+    var checking = [session.compiler, "repl", "--check", lang, null]
     var declaration = true
     let checked = submit(a, &checking[0], session.env, source, session.ko, &declaration)
     if !declaration { return Expression }
@@ -166,7 +119,7 @@ fn repl_file(a: *Arena, session: *Session, arg: *u8, load: bool) {
     }
     // A file never falls through to eval, even when it mixes declarations
     // and a runnable statement. Check against the live session as a unit.
-    let kind = classify(a, session, session_code(a, session, data.data))
+    let kind = classify(a, session, session_code(a, session, str(view(data)), false).source)
     if kind == Declarations { remember(session, data.data, true) }
     else if kind == Expression {
         println(if ko { ":load는 선언만 받습니다. 파일을 실행하려면 jihoop run을 쓰세요." }
@@ -210,25 +163,24 @@ fn repl_command(a: *Arena, session: *Session, line: *u8) {
     }
 }
 
-fn repl_submit(a: *Arena, session: *Session, text: *u8, type_only: bool, single: bool) {
+fn repl_submit(a: *Arena, session: *Session, text: str, type_only: bool, single: bool) {
     let ko = session.ko
     var code = text
-    while ascii_space(code[0]) { code += 1 }
-    let binding = !type_only && single && has_prefix(code, "let") && ascii_space(code[3])
-    if binding { code = join(a, "const", code + 3) }
-    if !type_only && single && has_prefix(code, "var") && ascii_space(code[3]) {
+    while code.len > 0 && ascii_space(code[0]) { code = code[1..] }
+    if !type_only && single && code.len > 3 && code[..3] == "var" && ascii_space(code[3]) {
         println(if ko { "var는 한 번만 실행하는 블록 안에 넣으세요.  { var n = 1; n += 1; n }" }
             else { "Keep var in one block. Try  { var n = 1; n += 1; n }" })
         return
     }
-    let source = session_code(a, session, code)
+    let prepared = session_code(a, session, code, !type_only && single)
+    let source = prepared.source
     let exe = session.compiler
     let lang = if ko { "--ko" } else { "--en" }
     if !type_only {
         let kind = classify(a, session, source)
-        if kind == Declarations { remember(session, code, false); return }
+        if kind == Declarations { remember(session, prepared.addition, false); return }
         if kind == Rejected {
-            if binding {
+            if single && prompt.binding(code) {
                 println(if ko { "여기서 let은 const로 저장해요. 실행이 필요하면 { let x = ...; x }처럼 묶으세요." }
                     else { "A single let is saved as const. For runtime values use { let x = ...; x }." })
             }
@@ -247,7 +199,7 @@ fn repl_submit(a: *Arena, session: *Session, text: *u8, type_only: bool, single:
 fn repl_read(a: *Arena, session: *Session) -> bool {
     let ko = session.ko
     let input = buffer(a)
-    var lines = zeroed(Lines)
+    var lines = zeroed(prompt.Lines)
     var group = false
     var type_only = false
     while true {
@@ -264,7 +216,7 @@ fn repl_read(a: *Arena, session: *Session) -> bool {
             while n > 0 && ascii_space(command[n - 1]) { n -= 1 }
             command = substring(a, command, n)
             if equal(command, ":cancel") { return true }
-            if !lines.raw && lines.comments == 0 {
+            if prompt.commands(&lines) {
                 if equal(command, ":quit") { return false }
                 if !first && equal(command, ":end") { break }
                 if first && equal(command, ":begin") { group = true; continue }
@@ -274,18 +226,19 @@ fn repl_read(a: *Arena, session: *Session) -> bool {
                 } else if first { repl_command(a, session, command); return true }
             }
         }
-        if input.len + length(line) + 1 > SUBMISSION_BYTES {
+        let text = str(from_c(line))
+        if input.len + text.len + 1 > SUBMISSION_BYTES {
             println(if ko { "한 번에 64 KiB까지 입력할 수 있어요." } else { "Use up to 64 KiB per submission." })
             return true
         }
-        append_string(input, line)
+        append(input, line, text.len)
         push(input, 10)
-        scan_line(&lines, line, 0);
-        if !group && !lines.raw && lines.comments == 0 && lines.depth <= 0 { break }
+        prompt.scan(&lines, text)
+        if !group && !prompt.more(&lines) { break }
     }
-    if lines.code {
+    if prompt.has_code(&lines) {
         input.len -= 1
-        repl_submit(a, session, as_c_string(input), type_only, !group && !lines.compound)
+        repl_submit(a, session, str(view(input)), type_only, !group && !prompt.compound(&lines))
     }
     true
 }

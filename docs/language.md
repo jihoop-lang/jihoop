@@ -1282,6 +1282,11 @@ all source bytes in the same forward order, including embedded zeros,
 and leaves the remaining destination bytes alone. A short destination
 returns `false` before the first write.
 
+Use `std.bytes.move_within(data, to, from, count)` when an overlapping copy must preserve
+the original source bytes. For example, shifting the first four bytes of
+`abcdef` two places to the right produces `ababcd`. The length check and
+the treatment of any unused destination bytes are the same as for `copy_into`.
+
 ```jihoop run
 import std.bytes { copy_into }
 
@@ -1364,25 +1369,42 @@ The [AArch64 version](../examples/native/double.aarch64.jhp) uses
 
 | Target | Registers | Instructions |
 | --- | --- | --- |
-| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause syscall ud2` |
+| x86-64 | `rax rcx rdx rdi rsi r8 r9 r10 r11` | `mov add sub imul and or xor shl sar neg not nop pause mfence rdtsc syscall ud2` |
 | AArch64 | `x0` through `x12` | `mov add sub mul and orr eor lsl asr neg mvn ldr str ldar stlr nop yield svc brk` |
 
 Only Linux targets accept `syscall` and `svc`.
-Operands are 64 bits. Use `mov rax, [rdi]` or `ldr x0, [x1]` for a load,
+Operands default to 64 bits. Use `mov rax, [rdi]` or `ldr x0, [x1]` for a load,
 and `mov [rdi], rax` or `str x0, [x1]` for a store. An immediate shift
 count is in 0–63. AArch64 immediates accept an optional `#`. On x86-64
 `syscall` overwrites `rcx` and `r11`. The block must define them again
 before reading them. Inline assembly is unavailable in `comptime` and
 on wasm32.
 
+On x86-64, use `mov eax, [rcx]` or `mov [rcx], eax` to access exactly
+four bytes, for example a 32-bit device register. The load clears the
+upper half of `rax`. The store writes its low 32 bits. Bind `rax` for
+inputs and results. Use `mfence` to order memory reads and writes.
+
+`rdtsc` puts the high and low halves of the time-stamp counter in
+`rdx` and `rax`. It does not serialize instruction execution. See the
+[UEFI timing example](targets.md#x86-64-uefi) for how to combine the halves.
+
 ### x86-64 system instructions and entry points
 
 The UEFI target also accepts `cli`, `sti`, `hlt`, `int n`, `lgdt [reg]`,
 `lidt [reg]`, `ltr ax`, `invlpg [reg]`, `mov` to and from `cr0`, `cr2`,
 `cr3` and `cr4`, `rdmsr` and `wrmsr`. Set `rcx` to the MSR number and
-use `rdx:rax` for its high and low 32-bit halves. For port I/O use
-`outb dx, al`, `outl dx, eax` or `inb al, dx`. The last zero-extends
-the byte into `rax`. Bind the full registers in each case.
+use `rdx:rax` for its high and low 32-bit halves.
+
+For port I/O, bind the port number to `rdx` and any value to write to
+`rax`. Reads zero-extend the result into `rax`. Choose the width that
+matches the register.
+
+| Width | Read | Write |
+| --- | --- | --- |
+| 8 bits | `inb al, dx` | `outb dx, al` |
+| 16 bits | `inw ax, dx` | `outw dx, ax` |
+| 32 bits | `inl eax, dx` | `outl dx, eax` |
 
 ```text
 fn read_byte(port: u16) -> u8 {

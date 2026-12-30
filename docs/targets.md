@@ -93,7 +93,7 @@ pub fn boot(ctx: *Context) {
 ```
 
 The [bindings](../lib/libjihoop/uefi.jhp) expose the console, memory
-allocation, memory map, `ExitBootServices` and system reset. `efi.write`
+allocation, memory map, `Stall`, `ExitBootServices` and system reset. `efi.write`
 uses stack storage to convert UTF-8 to NUL-terminated UCS-2. It rejects
 invalid UTF-8, embedded NUL and scalars above U+FFFF. Use `\r\n` for a
 new line. Call firmware through `cfn` fields and pass callbacks with
@@ -124,6 +124,31 @@ for a terminated path and `File.open` with `efi.FILE_MODE_READ`.
 Check the status at each step. Close both file and root handles before
 the final memory map. Use `efi.configuration(system, efi.ACPI_TABLE_GUID)`
 to find the ACPI 2.0 or newer root pointer, or `null` when absent.
+
+To estimate how far the time-stamp counter advances in 10 ms, read it
+on both sides of `boot.stall(10000)`. The delay is in microseconds and
+can exceed the requested interval. Take the sample before the final
+memory map and keep the elapsed count for use after handoff.
+
+```text
+import libjihoop.uefi as efi
+
+fn timestamp() -> u64 {
+    asm {
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+        out rax
+    } as u64
+}
+
+fn sample(boot: *efi.BootServices) -> u64 {
+    if boot.stall == null { return 0 }
+    let start = timestamp()
+    if boot.stall(10000) != efi.SUCCESS { return 0 }
+    timestamp() - start
+}
+```
 
 This freestanding target accepts Jihoop source only. C source files and
 C header imports are unsupported. It has no process startup, `std.io`,

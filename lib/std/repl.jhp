@@ -1,0 +1,166 @@
+// Prompt helpers for hosted and freestanding terminals. Callers own their
+// storage. Only the compiler can approve a declaration for a session.
+import "bytes.jhp" { ascii_space, copy_into }
+
+// Exit status of jihoop repl --check for a checked expression.
+pub const EXPRESSION = 3
+
+// Start each submission with zeroed(Lines). A continuation prompt is a
+// convenience. The compiler checks the actual delimiter kinds.
+pub struct Lines {
+    private depth: i64
+    private comments: i64
+    private raw: bool
+    private separator: bool
+    private compound: bool
+    private code: bool
+}
+
+// Recognize a command at the next line only outside raw strings and block comments.
+pub fn commands(s: *Lines) -> bool { !s.raw && s.comments == 0 }
+
+// Request another line for an open delimiter, raw string or block comment.
+pub fn more(s: *Lines) -> bool { !commands(s) || s.depth > 0 }
+
+// Skip submissions containing only whitespace and comments.
+pub fn has_code(s: *Lines) -> bool { s.code }
+
+// A top-level semicolon followed by code starts another statement.
+pub fn compound(s: *Lines) -> bool { s.compound }
+
+// These spans are for display and indentation. The compiler is still
+// responsible for lexing numbers and checking the source.
+pub type Kind = Word | Symbol | Literal | Comment
+pub struct Span { end: i64, kind: Kind }
+
+fn word(ch: u8) -> bool {
+    ch == '_' || ch >= 128 || (ch >= 'a' && ch <= 'z') ||
+        (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+}
+
+fn comment(s: *Lines, line: str, at: i64) -> Span {
+    var i = at
+    while i >= 0 && i < line.len {
+        let a = line[i]
+        i += 1
+        let b = if i < line.len { line[i] } else { 0u8 }
+        if a == '/' && b == '*' { s.comments += 1; i += 1 }
+        else if a == '*' && b == '/' {
+            s.comments -= 1
+            i += 1
+            if s.comments == 0 { break }
+        }
+    }
+    return Span { end: i, kind: Comment }
+}
+
+fn raw_string(s: *Lines, line: str, at: i64) -> Span {
+    var i = at + 1
+    if s.raw { i = at }
+    s.raw = true
+    while i >= 0 && i < line.len {
+        let c = line[i]
+        i += 1
+        if c == 96 { s.raw = false; break }
+    }
+    return Span { end: i, kind: Literal }
+}
+
+fn quoted(line: str, at: i64, nesting: i64) -> Span {
+    if at < 0 || at >= line.len { return Span { end: line.len, kind: Literal } }
+    let ch = line[at]
+    var i = at + 1
+    let formatted = ch == 34 && at > 0 && line[at - 1] == 'f' && nesting < 32
+    while i >= 0 && i < line.len {
+        let c = line[i]
+        i += 1
+        if c == ch { break }
+        if c == 92 && i < line.len { i += 1 }
+        else if formatted && c == '{' {
+            if i < line.len && line[i] == '{' { i += 1 }
+            else {
+                var hole = zeroed(Lines)
+                i += scan_part(&hole, line[i..], nesting + 1)
+            }
+        }
+    }
+    return Span { end: i, kind: Literal }
+}
+
+fn part(s: *Lines, line: str, at: i64, nesting: i64) -> Span {
+    if at < 0 || at >= line.len { return Span { end: line.len, kind: Symbol } }
+    let ch = line[at]
+    var i = at + 1
+    let next = if i >= 0 && i < line.len { line[i] } else { 0u8 }
+    if !s.raw && (s.comments != 0 || (ch == '/' && next == '*')) {
+        return comment(s, line, at)
+    }
+    if !s.raw && ch == '/' && next == '/' { return Span { end: line.len, kind: Comment } }
+    if !s.raw && ascii_space(ch) { return Span { end: i, kind: Symbol } }
+    s.code = true
+    if s.separator && ch != ';' { s.compound = true }
+    if s.raw || ch == 96 {
+        return raw_string(s, line, at)
+    }
+    if ch == 34 || ch == 39 {
+        return quoted(line, at, nesting)
+    }
+    if word(ch) {
+        while i >= 0 && i < line.len && word(line[i]) { i += 1 }
+        return Span { end: i, kind: Word }
+    }
+    if ch == '(' || ch == '[' || ch == '{' { s.depth += 1 }
+    else if ch == ')' || ch == ']' || ch == '}' { s.depth -= 1 }
+    else if ch == ';' && s.depth == 0 { s.separator = true }
+    Span { end: i, kind: Symbol }
+}
+
+// Pass each line in order. Start at zero and advance to the exclusive
+// end of the returned span. This updates the same state as scan.
+pub fn next(s: *Lines, line: str, at: i64) -> Span { part(s, line, at, 0) }
+
+// Quoted delimiters inside a formatted string's output expression are
+// local to that expression. Every lookahead stops at the slice boundary.
+fn scan_part(s: *Lines, line: str, nesting: i64) -> i64 {
+    var i = 0
+    while i >= 0 && i < line.len {
+        if nesting != 0 && line[i] == '}' && commands(s) && s.depth == 0 { return i + 1 }
+        i = part(s, line, i, nesting).end
+    }
+    i
+}
+// Scan one source line without its trailing newline.
+pub fn scan(s: *Lines, line: str) { scan_part(s, line, 0); }
+
+// Pass left-trimmed source. A standalone let is checked as a constant.
+pub fn binding(text: str) -> bool {
+    text.len > 3 && text[..3] == "let" && ascii_space(text[3])
+}
+
+// A final line comment must end before the separator. Keep the separator
+// out of the source stored by :show and :save.
+fn separator(saved: str) -> str {
+    if saved.len == 0 { return "" }
+    if saved[saved.len - 1] == 10 { ";\n" } else { "\n;\n" }
+}
+
+// The new submission starts here in the buffer filled by prepare.
+pub fn prefix(saved: str) -> i64 { saved.len + separator(saved).len }
+
+// Write saved declarations and left-trimmed input into separate storage.
+// Set single to rewrite an initial let to const for standalone submissions.
+// Return the byte count without a NUL, or -1 without writing on overflow.
+pub fn prepare(dst: [var]u8, saved: str, text: str, single: bool) -> i64 {
+    let start = prefix(saved)
+    let rewrite = single && binding(text)
+    let extra = if rewrite { 2 } else { 0 }
+    if start < saved.len || start > dst.len || text.len > dst.len - start - extra { return -1 }
+    copy_into(dst, saved);
+    copy_into(dst[saved.len..], separator(saved));
+    let tail = dst[start..]
+    if rewrite && text.len >= 3 && tail.len >= 5 {
+        copy_into(tail, "const");
+        copy_into(tail[5..], text[3..]);
+    } else { copy_into(tail, text); }
+    start + text.len + extra
+}

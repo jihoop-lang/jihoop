@@ -366,6 +366,37 @@ Only accepted declarations stay in the session.
   Only enter or load trusted code. Prompt lines can contain up to 4096 bytes.
   Use `jihoop run` for larger programs and programs that read standard input.
 
+### Check one submission
+
+`jihoop repl --check` reads Jihoop source from standard input through EOF.
+It checks the whole submission without running the program or saving any
+state. Append `--ko` or `--en` to choose the language of diagnostic hints.
+
+```sh
+printf '%s\n' 'fn twice(x) = x + x' | jihoop repl --check
+```
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | Accepted declarations, including imports and functions. Empty input and comments also return 0. |
+| 1 | The compiler rejected the source. Read the diagnostic on standard error. |
+| 2 | Invalid command arguments. |
+| 3 (`std.repl.EXPRESSION`) | A checked expression or statement, including a literal `let` statement. |
+
+To build a prompt, `import std.repl as prompt`. Start each submission with
+`var lines = zeroed(prompt.Lines)`. Call `prompt.commands(&lines)` before
+recognizing a command and `prompt.scan(&lines, line)` for each source line
+without its newline. Continue while `prompt.more(&lines)` is true. Skip a
+submission if `prompt.has_code(&lines)` is false.
+
+Pass the saved declarations and the left-trimmed submission to
+`prompt.prepare(dst, saved, text, single)`. Set `single` to
+`!prompt.compound(&lines)` for ordinary input to turn a standalone `let`
+into `const`. Use `false` for groups, file loads and type queries. The
+result is a byte count, or `-1` if the buffer is too small. Send
+`dst[..n]` to `repl --check`. Only on status 0, append
+`dst[prompt.prefix(saved)..n]` and a final newline to the session.
+
 ## Practice in the terminal
 
 Run `jihoop learn` for six steps from counting lanterns to proving that

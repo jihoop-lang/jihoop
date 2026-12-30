@@ -94,7 +94,7 @@ pub fn boot(ctx: *Context) {
 ```
 
 [펌웨어 인터페이스](../../lib/libjihoop/uefi.jhp)에는 콘솔, 메모리 할당,
-메모리 맵, `ExitBootServices`와 시스템 재설정이 있습니다. `efi.write`는 스택에서
+메모리 맵, `Stall`, `ExitBootServices`와 시스템 재설정이 있습니다. `efi.write`는 스택에서
 UTF-8을 NUL로 끝나는 UCS-2로 변환합니다. 잘못된 UTF-8, 문자열 안의 NUL,
 U+FFFF를 넘는 문자는 거부합니다. 줄을 바꿀 때는 `\r\n`을 쓰세요.
 펌웨어 함수는 `cfn` 필드로 호출하고 콜백은 `c_callback`으로 전달합니다.
@@ -126,6 +126,31 @@ fn current_mode(boot: *efi.BootServices) -> *efi.GraphicsMode {
 각 단계에서 상태 코드를 확인하세요. 마지막 메모리 맵을 얻기 전에 파일과
 루트 핸들을 모두 닫아야 합니다. `efi.configuration(system, efi.ACPI_TABLE_GUID)`는
 ACPI 2.0 이상 루트 포인터를 찾습니다. 없으면 `null`을 반환합니다.
+
+10밀리초 동안 타임스탬프 카운터가 얼마나 증가하는지 추정하려면
+`boot.stall(10000)`을 호출하기 전과 후에 카운터를 읽으세요. 대기 시간의
+단위는 마이크로초이며 실제로는 더 오래 걸릴 수 있습니다. 마지막 메모리 맵을
+받기 전에 측정을 마치고 증가량을 저장해 두면 부트 서비스 종료 후에도 쓸 수 있습니다.
+
+```text
+import libjihoop.uefi as efi
+
+fn timestamp() -> u64 {
+    asm {
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+        out rax
+    } as u64
+}
+
+fn sample(boot: *efi.BootServices) -> u64 {
+    if boot.stall == null { return 0 }
+    let start = timestamp()
+    if boot.stall(10000) != efi.SUCCESS { return 0 }
+    timestamp() - start
+}
+```
 
 이 타깃은 Jihoop 소스만 받습니다. C 소스 파일과 C 헤더 가져오기는 지원하지
 않습니다. 프로세스 시작 코드, `std.io`, `std.arena`, 리눅스 시스템 호출과
