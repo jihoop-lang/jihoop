@@ -1884,7 +1884,29 @@ println(price("6"), price("9"), price("?"))
 조건을 만족하지 않으므로 다음 분기에서 같은 `Ok(9)`를 처리합니다.
 `"?"`는 정수로 변환할 수 없어서 조건을 검사하지 않고 `Err(_)`로 넘어갑니다.
 
-조건식에는 패턴에서 붙인 이름을 쓸 수 있고 결과는 `bool`이어야 합니다.
+조건에서 다른 값도 패턴과 맞춰 보려면 `if let`을 씁니다. 구매 요청인
+`Buy`에만 수량이 필요하므로 취소 요청이 오면 `parse_int`를 호출하지 않습니다.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+type Request = Buy(str) | Cancel
+
+fn price(request: Request) = match request {
+    Buy(text) if let Ok(n) = parse_int(text), 1 <= n <= 6 => n * 7
+    Buy(_) => 0
+    Cancel => -1
+}
+
+println(price(Buy("6")), price(Buy("9")), price(Buy("?")), price(Cancel))
+```
+
+결과는 `42 0 0 -1`입니다. `=>` 앞에서 쉼표로 조건을 나누면 왼쪽부터
+`bool` 식이나 `let` 패턴을 한 번씩 검사합니다. 하나라도 실패하면 남은
+조건을 건너뛰고 다음 분기로 넘어갑니다. `let` 패턴이 맞으면 뒤따르는
+조건과 이 분기의 본문에서 새 이름을 쓸 수 있습니다. 여기서는 수량을
+확인할 때도 가격을 계산할 때도 `n`을 씁니다.
+
 `_`를 포함한 모든 패턴에 조건을 붙일 수 있습니다. 컴파일러는 조건이 없는
 분기만으로 모든 경우를 처리할 수 있는지 확인합니다. 조건 없이 처리한
 패턴을 뒤에서 다시 쓰면 오류가 납니다.

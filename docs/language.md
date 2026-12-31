@@ -1895,9 +1895,32 @@ This prints `42 0 -1`. The guard runs only when the pattern matches.
 For `"9"`, the guard is false, so the next arm handles the same `Ok(9)`.
 For `"?"`, the parser returns an error and the guard never runs.
 
-A guard can use the pattern's bindings and must give a `bool`. You can
-guard any pattern, including `_`. Only unguarded arms count toward
-coverage. After an unguarded arm, repeating its pattern is an error.
+Use `if let` to match another value in a guard. Here only a `Buy` request
+needs a number, so a cancellation skips the call to `parse_int`.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+type Request = Buy(str) | Cancel
+
+fn price(request: Request) = match request {
+    Buy(text) if let Ok(n) = parse_int(text), 1 <= n <= 6 => n * 7
+    Buy(_) => 0
+    Cancel => -1
+}
+
+println(price(Buy("6")), price(Buy("9")), price(Buy("?")), price(Cancel))
+```
+
+This prints `42 0 0 -1`. Before `=>`, commas separate the guard's clauses.
+Jihoop checks each `bool` expression or `let` pattern once, from left to
+right. The first failure skips the remaining clauses and tries the next
+arm. A successful `let` makes its names available to later clauses and
+the body of this arm. In this example, both the quantity check and the
+price calculation use `n`.
+
+You can guard any pattern, including `_`. Only unguarded arms count
+toward coverage. After an unguarded arm, repeating its pattern is an error.
 
 ### Share an arm across patterns
 
