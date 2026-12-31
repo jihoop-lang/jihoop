@@ -1,4 +1,5 @@
 import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
 
 fn both(ctx: *Context, source: str, expected: str) {
     for level in ["-O0", "-O3"] {
@@ -81,4 +82,105 @@ const N = keep(3)
 fn bytes() = size_of([N + 1]i64)`, "could not prove precondition of keep")
     reject(ctx, `fn bytes() -> i64 ensures true =
     size_of([9223372036854775807 + 2 + 9223372036854775807 + 3]u8)`, "i64 overflow in constant expression")
+}
+
+// Forward dependencies set field, argument, result and constant types.
+pub fn test_forward(ctx: *Context) {
+    both(ctx, `fn same(xs: [N + 1]i64) -> [2 * WIDTH]i64 = xs
+const TABLE: [2 * WIDTH]i64 = [1, 2, 3, 4, 5, 6, 7, 8]
+struct Grid { rows: [WIDTH][N + 1]Cell }
+struct Cell { a: i64, b: i64 }
+const N: i64 = WIDTH * 2 - 1
+const WIDTH = BASE + BASE
+const BASE: i64 = 1 + 1
+println(same(TABLE).len, size_of(Grid), N, WIDTH, BASE)`, "8 512 7 4 2\n")
+    both(ctx, `const WIDTH = 2 + 2
+struct Row(T) { items: [WIDTH + 1]T }
+fn first(comptime T: type, items: [WIDTH + 1]T) -> T = items[0]
+let r = Row(i64) { items: [1, 2, 3, 4, 5] }
+println(first(r.items), WIDTH)`, "1 4\n")
+}
+
+// Resolve imported constants in their defining module, including private names.
+pub fn test_imports(ctx: *Context) {
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/columns.jhp"), `const BASE = 1 + 1
+pub const WIDTH: i64 = BASE * 2
+pub module Matrix { pub const HEIGHT = WIDTH - 1 }`)
+    write(ctx, main, `import "columns.jhp" as lib
+import "columns.jhp" { WIDTH }
+const BASE = 100
+const N = lib.Matrix.HEIGHT * WIDTH
+struct Grid { cols: [2 * lib.WIDTH]u8, rows: [N + 1]u8 }
+fn main() {
+    let WIDTH = 9
+    let xs: [2 * WIDTH]u8 = zeroed([lib.WIDTH + WIDTH]u8)
+    println(WIDTH, xs.len, N, size_of(Grid), BASE)
+}`)
+    expect_command(ctx, [candidate(ctx), "run", "--offline", main], 0, exact("9 8 12 21 100\n"), exact(""))
+}
+
+// Compare module signatures by their computed types.
+pub fn test_interfaces(ctx: *Context) {
+    both(ctx, `signature S { fn take(xs: [N + 1]i64) -> [2 * WIDTH]i64 }
+module M { pub fn take(x: [4]i64) -> [4]i64 = x }
+implements S for M
+const WIDTH = 1 + 1
+const N = 2 * WIDTH - 1
+println(M.take([10, 20, 30, 40]))`, "[10, 20, 30, 40]\n")
+    reject(ctx, `signature S { fn take(xs: [N + 1]u8) -> [N + 1]u8 }
+module M { pub fn take(xs: [3]u8) -> [3]u8 = xs }
+implements S for M
+const N = 2 + 1`, "signature mismatch for S.take: expected fn([4]u8) -> [4]u8")
+}
+
+// Check the same capacities on owned and borrowed callbacks.
+pub fn test_callbacks(ctx: *Context) {
+    both(ctx, `fn take(f: fn[&SIZE - 1](i64) -> i64) -> i64 = f(2)
+fn own(n: i64) -> fn[SIZE - 1](i64) -> i64 = fn x => x + n
+const SIZE = 1 + 1
+let x = 40
+let f = own(x)
+println(take(fn n => n + x), f(2))`, "42 42\n")
+    reject(ctx, "fn take(f: fn[&N - 2]()) {}\nconst N = 1 + 1", "closure capacity")
+}
+
+// Never lower a function or inspect unfinished record layout from a signature.
+pub fn test_dependencies(ctx: *Context) {
+    reject(ctx, "struct S { xs: [A]u8 }\nconst A = B + 1\nconst B = A - 1", "cycle evaluating constant A")
+    reject(ctx, "const A = A + 1\nfn take(xs: [A]u8) {}", "cycle evaluating constant A")
+    reject(ctx, "struct S { xs: [N + 1]S }\nconst N = 1 + 1", "recursive value needs a pointer to S")
+    reject(ctx, `struct S { xs: [A]u8 }
+const A = B + 1
+const B = size_of(Later)
+struct Later { n: i64 }`, "expected a fixed array length")
+    reject(ctx, `fn n() = 3
+const N = n()
+const WIDTH = N * 2
+struct S { xs: [WIDTH]u8 }`, "expected a fixed array length")
+    reject(ctx, "fn take(xs: [A]i64) {}\nconst A: u8 = 3", "expected an i64 constant in a type signature")
+}
+
+// A shared signature must never erase signed overflow or an invalid division.
+pub fn test_arithmetic(ctx: *Context) {
+    both(ctx, `const N = 9223372036854775807 + 2 + 9223372036854775807 + 3
+println(size_of([N]u8), size_of([N + 1]u8), N)`, "3 4 3\n")
+    reject(ctx, `struct S { xs: [9223372036854775807 + 2 + 9223372036854775807 + 3]u8 }`,
+        "i64 overflow in constant expression")
+    reject(ctx, `struct S { xs: [A]u8 }
+const A = B + 1
+const B = 9223372036854775807 + 2 + 9223372036854775807 + 3`, "i64 overflow in constant expression")
+    reject(ctx, "fn take(xs: [A]u8) {}\nconst A = 3 / (N - 1)\nconst N = 1", "division by zero in comptime")
+    reject(ctx, "struct S { xs: [(1 << 17) + 1]i64 }", "array exceeds 1 MiB")
+}
+
+// Replay the actual argument layout and reject access one past the computed width.
+pub fn test_proofs(ctx: *Context) {
+    let source: str = `verified fn count(xs: [SIZE + 1]i64) -> i64 ensures result == 4 = xs.len
+const SIZE = 1 + 2
+fn main() { println(count([1, 2, 3, 4])) }`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, `verified fn take(xs: [SIZE + 1]i64, i: i64) -> i64
+    requires 0 <= i && i <= 4 ensures true = xs[i]
+const SIZE = 1 + 2`, "array index may exceed bounds")
 }

@@ -24,6 +24,15 @@ fn array_type(c: *Compiler, base: *Ty, count: i64, site: *Token) -> *Ty {
 // indexing. Only an array can be borrowed as a slice.
 fn fixed_sequence(ty: *Ty) -> bool { ty.kind == TY_ARRAY || ty.kind == TY_VECTOR }
 
+// collect has found all declarations, but a later constant's type and
+// initializer may not have been read yet. Never lay out a type here.
+fn length_initializer(g: *Global) -> *Token {
+    var t = g.definition.signature
+    if spelled(t, ":") && spelled(t.next, "i64") { t = t.next.next }
+    if spelled(t, "=") { return t.next }
+    return null
+}
+
 // Keep type expressions independent of runtime locals and captures. A
 // same-named local has never shadowed a constant in a fixed array type.
 fn length_name(c: *Compiler) -> i64 {
@@ -32,11 +41,14 @@ fn length_name(c: *Compiler) -> i64 {
         let g = lookup(c, reference(c, identifier(c)))
         if g != null && g.definition == null && g.value != null && numeric(g.ty) { return g.value[0] }
         if g != null && g.definition != null && spelled(g.definition.keyword, "const") {
-            // A literal length is available even in a forward reference.
-            var t = g.definition.signature
-            if spelled(t, ":") && spelled(t.next, "i64") { t = t.next.next }
-            if spelled(t, "=") && t.next.kind == TK_NUM && t.next.next == g.definition.end { return t.next.number }
-            if c.body != null && g.init != null {
+            let init = length_initializer(g)
+            if init != null && init.kind == TK_NUM && init.next == g.definition.end { return init.number }
+            if c.body.signature_length {
+                if init == null { error(site, "expected an i64 constant in a type signature") }
+                resolve(c, null, g)
+                return g.length_value[0]
+            }
+            if g.init != null {
                 if g.value == null { resolve(c, null, g) }
                 check_constant_use(c, site, g)
                 if g.ty == c.int_ty { return g.value[0] }
@@ -49,21 +61,42 @@ fn length_name(c: *Compiler) -> i64 {
 
 // Reuse the ordinary expression parser and constant evaluator. The temporary
 // body has no runtime slots, but keeps the enclosing constant's dependencies.
-fn array_length(c: *Compiler) -> i64 {
-    let site = c.tok
-    if c.body == null || (site.next != null && spelled(site.next, "]") && site.kind != TK_SIZED) {
-        if site.kind == TK_NUM { return take(c).number }
-        return length_name(c)
-    }
+fn evaluate_length(c: *Compiler, site: *Token) -> *i64 {
     let saved = c.body
     c.body = alloc_one(Body, c.mem)
     c.body.length_expr = true
-    c.body.initializer = saved.initializer
+    c.body.signature_length = saved == null || saved.signature_length
+    if saved != null { c.body.initializer = saved.initializer }
     let v = freeze(c, typed_expr(c, c.int_ty))
     require_type(site, c.int_ty, v)
-    let n = constant_words(c, site, v)[0]
+    let n = constant_words(c, site, v)
     c.body = saved
     return n
+}
+
+fn array_length(c: *Compiler) -> i64 {
+    let site = c.tok
+    if site.next != null && spelled(site.next, "]") {
+        if site.kind == TK_NUM { return take(c).number }
+        if site.kind == TK_NAME && c.body != null { return length_name(c) }
+    }
+    evaluate_length(c, site)[0]
+}
+
+// Keep early evaluation separate from ordinary constant lowering, including
+// in an incremental session that has already lowered an imported constant.
+fn signature_constant(c: *Compiler, g: *Global) {
+    c.tok = length_initializer(g)
+    g.length_value = evaluate_length(c, g.token)
+    if c.tok != g.definition.end { error(c.tok, "expected an integer expression for a type signature") }
+    if g.value != null || g.literal != null { check_length_value(c, g) }
+}
+
+fn check_length_value(c: *Compiler, g: *Global) {
+    if g.ty != c.int_ty || g.value == null || g.value[0] != g.length_value[0] {
+        error(g.token, "a constant used in a type signature must have the same i64 value")
+    }
+    if g.constant_issue != null { error(g.constant_issue.origin, g.constant_issue.message) }
 }
 
 fn element_place(c: *Compiler, obj: *Value, index: i64) -> *Value {

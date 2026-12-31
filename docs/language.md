@@ -1065,14 +1065,30 @@ index order. Both ranges must have room for all `n` elements.
 ## Fixed arrays and unions
 
 `[4]f32` stores four consecutive values, aligned like one `f32`. A length
-must be a positive `i64` known at compile time. In a function body you can
-combine integer literals and named constants with arithmetic, bitwise
-operators and parentheses. Given `const WIDTH = 2 + 2`, both
-`zeroed([2 * WIDTH]u8)` and `zeroed([WIDTH + 4]u8)` produce `[8]u8`.
-Closure capacities such as `fn[WIDTH - 1](i64) -> i64` follow the same rule.
-Length expressions use constant names even when a local has the same name.
-Put calls and more complex calculations in a `const` initializer.
-In type signatures use a literal or a constant defined directly by a literal.
+must be a positive `i64` known at compile time. Combine integer literals
+and named constants with arithmetic, bitwise operators and parentheses.
+The input and output types below both depend on `WIDTH`.
+
+```jihoop run
+fn with_border(row: [WIDTH]i64) -> [WIDTH + 2]i64 {
+    var result = zeroed([WIDTH + 2]i64)
+    for i, x in row { result[i + 1] = x }
+    result
+}
+
+const WIDTH = 2 + 2
+println(with_border([1, 2, 3, 4]))
+```
+
+This prints `[0, 1, 2, 3, 4, 0]`. Fields, function signatures and typed
+constants can use earlier, later or imported `i64` constants. Each
+initializer they depend on must itself use integer expressions of this
+form. Jihoop reads those types before checking function bodies and
+laying out records, so calls and `size_of` are unavailable and signed
+overflow is an error. Inside a function, a length may also refer to a
+`const` computed by a call. Length expressions use constant names even
+when a local has the same name. Closure capacities such as
+`fn[WIDTH - 1](i64) -> i64` follow the same rules.
 
 `[2][3]i16` stores two rows of three integers. Use `zeroed([4]f32)`
 or list all elements, as in `var a: [3]i16 = [-1, 0, 1]`. Assignment and
