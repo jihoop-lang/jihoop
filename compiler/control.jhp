@@ -421,10 +421,10 @@ fn for_source(c: *Compiler, counter: *ForCounter, element: ForBinding, fixed: *A
     let before = c.body.last
     let start_slot = c.body.slots
     let source = quoted_view(c, expr(c, 1))
-    if spelled(c.tok, "by") { error(c.tok, "by requires a numeric range, as in 0..n by 2") }
     // A group creates its shared counter after evaluating every source.
     // A single fixed input can bound the rest, in either order.
     if counter == null || spelled(c.tok, ",") {
+        if spelled(c.tok, "by") { grouped_step_error(c.tok) }
         if range_marker(c.tok) || (!fixed_sequence(source.ty) && !slice_kind(source.ty)) { lockstep_error(site) }
         if fixed_sequence(source.ty) { return source }
         return freeze(c, source)
@@ -453,6 +453,7 @@ fn for_source(c: *Compiler, counter: *ForCounter, element: ForBinding, fixed: *A
         let last = c.body.last
         if eat(c, "by") {
             let step = range_step(c)
+            if spelled(c.tok, ",") { lockstep_error(site) }
             if step != 1 { counter.stride = step }
             if fixed == null && symbolic_lowering(c.body.func) {
                 let input = endpoint_source(null, null)
@@ -488,31 +489,30 @@ fn for_source(c: *Compiler, counter: *ForCounter, element: ForBinding, fixed: *A
         return null
     }
     if source.ty.kind == TY_RECORD {
+        if spelled(c.tok, "by") { error(c.tok, "by requires an indexable source. Iterate a custom iterator without by") }
         if fixed != null { error(site, "an array comprehension needs a fixed length. Use a for loop for an iterator") }
         return source
     }
     if !fixed_sequence(source.ty) && !slice_kind(source.ty) {
         error_guided(site, advice.ITERATION, "for expects a range such as 0..n, an array, a slice or a SIMD vector, or text")
     }
+    let items = collection_counter(c, counter, source)
+    let step = if eat(c, "by") { range_step(c) } else { 1 }
+    if spelled(c.tok, ",") { grouped_step_error(c.tok) }
     if fixed != null {
-        if fixed_sequence(source.ty) { fixed.count = source.ty.count }
-        else if source.view_extent != null {
-            let capacity = source.view_extent.capacity
-            // A known empty view still needs addressable result storage.
-            fixed.count = if capacity == 0 { 1 } else { capacity }
-            fixed.bounded_view = capacity == 0 || !source.view_extent.exact
-            if fixed.bounded_view && symbolic_lowering(c.body.func) {
-                error(site, "a variable-length comprehension produces a slice. Use a fixed array or an explicit loop in a verified function")
-            }
-        } else {
+        let length = input_length(items)
+        if length >= 0 { fixed.count = length }
+        else if items.view_extent != null { fixed.count = items.view_extent.capacity }
+        else {
             error(site, "an array comprehension needs a fixed length or a bounded array view. Use a for loop for a slice with no known capacity")
         }
+        fixed.bounded_view = length <= 0
+        if fixed.bounded_view && symbolic_lowering(c.body.func) {
+            error(site, "a variable-length comprehension produces a slice. Use a fixed array or an explicit loop in a verified function")
+        }
+        if step == 1 && !fixed_sequence(items.ty) { counter.stop = immediate(c, fixed.count) }
     }
-    let items = collection_counter(c, counter, source)
-    if fixed != null && source.view_extent != null {
-        counter.stop = immediate(c, fixed.count)
-        if !fixed.bounded_view { counter.trips = fixed.count }
-    }
+    if step != 1 { collection_step(c, counter, items, fixed, step) }
     return items
 }
 
@@ -581,7 +581,7 @@ fn for_loop(c: *Compiler, t: *Token) {
     let l = start_iteration(c, counter)
     // A trip begins only when all inputs have an element. Save the
     // final length test for verification, before matching or filtering.
-    if input.next != null { lockstep_checks(c, &input, l) }
+    check_input_lengths(c, &input, l)
     // Slots through the counter exist before the loop's comparison.
     let frontier = counter.slot + 1
     let saved = c.body.locals

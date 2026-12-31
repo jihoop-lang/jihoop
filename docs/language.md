@@ -236,6 +236,34 @@ With multiple `for` clauses, a range with a step other than 1 needs
 fixed endpoints independent of earlier indices. Its index cannot
 determine a later range bound either.
 
+### Step through a collection
+
+Use `by` with one array, slice, SIMD vector or string. A positive step
+starts at index zero. A negative step starts at the last element, so
+`by -1` visits every element in reverse order. An empty input makes
+no visits. For strings, the step and index count bytes.
+
+```jihoop run
+let samples = [12, 3, 20, 8, 10, 4]
+let values = fold total = 0 for x in samples by 2 => total + x
+let recent = [for i, x in samples by -2 => [i, x]]
+println(values, recent)
+```
+
+The output is `42 [[5, 4], [3, 8], [1, 3]]`. The first expression adds
+the even positions. The second starts at index 5 and keeps the original
+indices. A failed pattern or guard and a `continue` each advance by
+one step. The source is evaluated once and elements are read as the
+loop reaches them. Use a separate loop for a custom iterator or
+comma-separated inputs.
+
+A step of magnitude `k` visits the input length divided by `k`, rounded
+up. A comprehension uses this count for a fixed array or applies the
+same rule to a known capacity for a bounded slice. A string literal
+has an exact byte count, even with embedded zeros. Converting a fixed
+byte array or bounded byte slice with `str` keeps its bound. For a slice
+or string parameter of unknown length, use a loop or `fold`.
+
 ### Read several sources together
 
 Separate sources with commas to take one element from each at the same
@@ -1145,7 +1173,8 @@ the second calculation. For an index, try
 `[for i, x in squares => x + i]`. It gives `[1, 5, 11]`.
 
 An array comprehension takes a fixed array, a bounded view of one, a SIMD
-vector or a nonempty range with compile-time bounds. You can combine
+vector, text with a known byte bound or a nonempty range with compile-time
+bounds. You can combine
 integer literals, `const` names and fixed array lengths with `i64` arithmetic.
 For example, an array of four readings has three differences between
 consecutive readings.
