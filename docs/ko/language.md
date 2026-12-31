@@ -2415,6 +2415,23 @@ println(cost(8))
 성공 타입은 달라도 되기 때문입니다. `Result`의 오류 타입은 반드시
 일치해야 하므로 기본 타입보다 우선합니다.
 
+함수의 결과 타입을 생략하면 `?` 뒤에서 먼저 `None`이나 `Err`를 돌려줘도
+나중에 나오는 성공 값으로 타입을 정합니다. 아래 함수의 결과 타입은
+`Option(bool)`입니다. 모든 경로에서 `None`을 돌려주면 `?` 앞에 있는
+값의 타입으로 빠진 부분을 채웁니다.
+
+```jihoop
+import std.option { Option, Some, None }
+
+fn positive(x: Option(i64)) {
+    let n = x?
+    if n == 0 { return None }
+    Some(n > 0)
+}
+
+println(positive(Some(42)), positive(Some(0)), positive(None))
+```
+
 `Result(bool, *u8)`를 돌려주는 함수 안에서
 `let n = (if ready { Ok(42) } else { Ok(0) })?`라고 쓸 수 있습니다.
 두 분기에서 성공 타입 `i64`를 알아내고, 빠진 오류 타입 `*u8`은

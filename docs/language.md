@@ -2427,6 +2427,23 @@ If `T` defaults to `u8`, both `let n = count(last)?` and
 `Option(i64)`. The function can return a different success type. With
 `Result`, the error type must match, so it takes priority over a default.
 
+When a function infers its result, an early `None` or `Err` after `?`
+can wait for a later success. For example, this function returns
+`Option(bool)`. If every return is `None`, the input to `?` supplies
+the missing type.
+
+```jihoop
+import std.option { Option, Some, None }
+
+fn positive(x: Option(i64)) {
+    let n = x?
+    if n == 0 { return None }
+    Some(n > 0)
+}
+
+println(positive(Some(42)), positive(Some(0)), positive(None))
+```
+
 In a function returning `Result(bool, *u8)`, you can write
 `let n = (if ready { Ok(42) } else { Ok(0) })?`. The two arms supply
 `i64` and the function supplies the missing error type `*u8`.
