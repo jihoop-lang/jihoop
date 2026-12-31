@@ -872,7 +872,7 @@ verified fn count(n: i64) -> i64
 ```
 
 1. The initial value `0` satisfies the invariant because `n >= 0`.
-2. At an arbitrary iteration the verifier gives each modified slot a
+2. At an arbitrary iteration the verifier gives each modified integer slot a
    fresh signed value and assumes the invariant. With `i < n` it can
    prove `i + 1 <= n`, so the increment is safe and preserves the invariant.
 3. The mathematical measure `n - i` is nonnegative when the body starts.
@@ -881,6 +881,13 @@ verified fn count(n: i64) -> i64
 4. A false guard gives `i >= n`. Together with `i <= n` this proves the
    return value is `n`. A `break` leaves with its own path facts. A
    `return` must satisfy the postconditions immediately.
+
+When `for` or `fold` reads a slice, it saves the source address and
+length before the first iteration. Assigning a different slice to the
+local variable in the body leaves that saved source unchanged. At an
+inductive loop header, the proof checker forgets the address of a local
+view that the loop can reassign. To access a new view in the body,
+assign it on every path to that access. Unchanged copies remain usable.
 
 A loop can use a [checked unroll bound](memory.md). In
 [verified_span.jhp](../examples/verified_span.jhp), a single loop
