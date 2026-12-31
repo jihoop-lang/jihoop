@@ -1,0 +1,204 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import std.text { join, replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source], 0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, message: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source], 1, exact(""), includes(message))
+}
+
+// Cover all lengths and byte ranges, including a borrowed UTF-8 string in comptime.
+pub fn test_shapes(ctx: *Context) {
+    check(ctx, `fn decode(xs: []i64) = match xs {
+    [] => 0
+    [one] => one
+    [first, ..mid, last] => first + last + mid.len
+}
+fn size(text: str) = match text {
+    "" => 0
+    "skip" => -1
+    ['<', ..inside, '>'] => inside.len
+    [_, ..] => -2
+}
+fn yes(text: str) = match text {
+    [] => 0
+    [0..128, ..] => 1
+    [128..=255, ..] => 2
+}
+const EMPTY = size("")
+const OK = size("<지후>")
+let xs = [20, 17, 21]
+println(decode(xs[..0]), decode(xs[..1]), decode(xs))
+println(EMPTY, size("skip"), OK, size("x"), size("<<>"))
+println(yes(""), yes("abc"), yes("지후"))
+`, "0 20 42\n0 -1 6 -2 1\n0 1 2\n")
+}
+
+// String and byte patterns also work under constructors. A guard may change the backing array.
+pub fn test_guards(ctx: *Context) {
+    check(ctx, `type Packet = Frame(str) | End
+fn read(p: Packet) = match p {
+    Frame("GET") => 7
+    Frame([]) | End => 0
+    Frame(['#', ..text]) => text.len
+    Frame([_, ..]) => 8
+}
+fn classify(bytes: []u8) = match bytes {
+    "ok" | "yes" => 1
+    [] => 2
+    [_, .., 0] => 3
+    [_, ..] => 4
+}
+fn main() {
+    println(read(Frame("GET")), read(Frame("#abc")), read(Frame("")), read(End))
+    println(classify("ok"), classify(""), classify("a\0"), classify("foo"))
+    var xs = [false]
+    println(match xs[..] {
+        [true, ..] => 1
+        _ if { xs[0] = true; false } => 2
+        [false, ..] => 3
+        [] => 4
+        [true, ..] => 5
+    })
+    var bytes = ['a']
+    println(match str(bytes) {
+        "b" => 0
+        _ if { bytes[0] = 'b'; false } => 1
+        "b" => 2
+        _ => 3
+    })
+}
+`, "7 3 0 0\n1 2 3 4\n5\n2\n")
+}
+
+// Relative and absolute element positions coincide at only one length.
+pub fn test_positions(ctx: *Context) {
+    check(ctx, `fn pick(xs: []u8) = match xs {
+    [] => 0
+    [.., 0] => 1
+    [1..=255] => 2
+    [_, _, ..] => 3
+}
+fn back(xs: []u8) = match xs {
+    [] => 0
+    [_, 0, ..] => 1
+    [_, .., 1..=255] => 2
+    [_, _, _, ..] => 3
+    [_] => 4
+}
+println(pick(""), pick("\0"), pick("x"), pick("\0x"), pick("x\0"))
+println(back(""), back("x\0"), back("xx"), back("xx\0"), back("x"))`, "0 1 2 3 1\n0 1 2 3 4\n")
+    reject(ctx, "fn f(xs: []u8) = match xs { [.., 0] => 1, [0] => 2, _ => 3 }", ":1:43: error: unreachable pattern")
+    reject(ctx, "fn f(xs: []u8) = match xs { [] => 0, [.., 0] => 1, [2..=255] => 2, [_, _, ..] => 3 }",
+        "missing [1]")
+}
+
+// Nested lengths split independently, including through two different suffixes.
+pub fn test_nested(ctx: *Context) {
+    check(ctx, `fn classify(xs: [][]bool) = match xs {
+    [] => 0
+    [.., [.., true]] => 1
+    [[false]] => 2
+    [[]] => 3
+    [[_, _, ..]] => 4
+    [_, _, ..] => 5
+}
+let pair = [true, false]
+let a = [pair[..0], pair[..1], pair[1..], pair[..]]
+println(classify(a), classify(a[..1]), classify(a[1..2]), classify(a[2..3]), classify(a[3..4]))`, "5 3 1 2 4\n")
+    reject(ctx, `type Packet = Frame([]bool) | End
+fn f(xs: Packet) = match xs { Frame([]) | End => 0, Frame([.., true]) => 1, Frame([_, _, ..]) => 2 }`,
+        "missing Frame([false])")
+}
+
+// Each arm is necessary. Rotating the order does not change the partition.
+pub fn test_partitions(ctx: *Context) {
+    let cases: [4]str = ["[] => 0", "[.., true] => 1", "[false] => 2", "[_, .., false] => 3"]
+    let head: str = "fn f(xs: []bool) = match xs { "
+    let tail: str = " }\nlet a = [true, false, false]\nprintln(f(a[..0]), f(a[..1]), f(a[1..2]), f(a))"
+    for i in 0..4 {
+        let order = [for j in 0..4 => cases[(i + j) % 4]]
+        check(ctx, format(ctx.mem, head, join(ctx.mem, order, ", "), tail), "0 1 2 3\n")
+        reject(ctx, format(ctx.mem, head, join(ctx.mem, order[1..], ", "), " }"), "non-exhaustive match")
+    }
+}
+
+// Take the descriptor once. Preserve its permissions and borrow the named rest.
+pub fn test_borrows(ctx: *Context) {
+    check(ctx, `fn view(xs: [var]i64, calls: *i64) -> [var]i64 { *calls += 1; xs }
+var data = [1, 20, 22, 2]
+var calls = 0
+let body = match view(data[..], &calls) {
+    [_, ..inside, _] => inside
+    [..all] => all
+}
+match body {
+    [0, ..rest, a] | [a, ..rest] if rest.len > 0 => { rest[0] += a }
+    _ => {}
+}
+println(data, calls)`, "[1, 20, 42, 2] 1\n")
+    reject(ctx, "fn f(xs: []i64) { match xs { [_, ..tail] if tail.len > 0 => { tail[0] = 1 }, _ => {} } }",
+        "writable place")
+    reject(ctx, "fn f() -> []i64 { let xs = [1, 2]; match xs[..] { [..tail] => tail } }", "view of local storage")
+}
+
+// A failed guard can replace an element but cannot rebind the frozen descriptor.
+pub fn test_mutation(ctx: *Context) {
+    reject(ctx, `fn f(xs: [var]bool) = match xs {
+    [true, ..] => 1
+    [_] if { xs[0] = true; false } => 2
+    [false, ..] => 3
+    [] => 4
+}`, "non-exhaustive match")
+    reject(ctx, `fn change(xs: [var]bool) -> bool { if xs.len > 0 { xs[0] = true }; false }
+fn f(xs: [var]bool) = match xs {
+    [true, ..] => 1
+    _ if change(xs) => 2
+    [false, ..] => 3
+    [] => 4
+}`, "non-exhaustive match")
+    check(ctx, `let xs = [true]
+var view = xs[..]
+println(match view {
+    [] => 1
+    [_] if { view = xs[..0]; false } => 2
+    [head, ..] => if head { 42 } else { 0 }
+}, view.len)
+fn read(s: str, flag: bool) = match s {
+    [] => 0
+    [0..128, ..] => 1
+    [_, ..] if flag => 2
+    [128..=255, ..] => 3
+}
+println(read("x", false), read("지", true), read("지", false))`, "42 0\n1 2 3\n")
+}
+
+// Compare literal bytes and patterns in either order, even across alternatives.
+pub fn test_strings(ctx: *Context) {
+    check(ctx, `fn f(s: str) = match s { "" | ['a', 0] => 1, "abc" => 2, [_, ..] => 3 }
+fn g(s: str) -> i64 { let "ok" = s else { return -1 }; 42 }
+println(f("a\0"), f("abc"), f("x"), f(""), g("ok"), g("xx"))
+if let "on" = "on" { println(42) }`, "1 2 3 1 42 -1\n42\n")
+    reject(ctx, `fn f(s: str) = match s { "a\0" => 0, ['a', 0] => 1, _ => 2 }`, "unreachable pattern")
+    reject(ctx, `fn f(s: str) = match s { ['A', ..] => 0, "\x41bc" => 1, _ => 2 }`, "duplicate string pattern")
+    reject(ctx, `fn f(s: str) = match s { "" | [] => 0, _ => 1 }`, "unreachable pattern")
+    reject(ctx, `fn f(s: []i64) = match s { "" => 0, _ => 1 }`, "a string pattern needs str or a byte slice")
+    reject(ctx, `fn f(s: str) { let "a" = s }`, "this literal can fail to match")
+}
+
+// Replay a last-element postcondition and reject substituting the first element.
+pub fn test_contract(ctx: *Context) {
+    let source: str = `fn last(xs: []i64) -> i64
+    requires xs.len > 0
+    ensures forall(i, xs.len - 1, xs.len, result == xs[i])
+{
+    match xs { [] => 0, [.., value] => value }
+}
+fn main() -> i64 { let a = [20, 42]; last(a) }`
+    expect_command(ctx, [candidate(ctx), "run", "--verified", ctx.opt, "-e", source], 42, exact(""), exact(""))
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, str(target)); }
+    reject(ctx, replace(ctx.mem, source, "[.., value]", "[value, ..]"), "postcondition")
+}

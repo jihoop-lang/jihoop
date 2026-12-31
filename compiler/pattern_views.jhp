@@ -1,0 +1,134 @@
+// A borrowed view has a fixed length throughout a match. Its contents
+// can still change through an alias while a guard runs.
+fn constrain_length(c: *Compiler, pattern: *LocalPattern, count: i64, rest: bool) {
+    let high = if rest { RANGE_MAX } else { count }
+    constrain_pattern(c, pattern, pattern_interval(0, RANGE_MAX), pattern_interval(count, high))
+}
+
+// A string literal is equivalent to a byte pattern with an exact length.
+// Keep literal_test for code generation, including its small packed loads.
+fn constrain_text(c: *Compiler, pattern: *LocalPattern, t: *Token) {
+    constrain_length(c, pattern, t.size, false)
+    let parent = pattern.path
+    var i = 0
+    while i < t.size {
+        pattern.path = pattern_child(c, parent, null, i, true)
+        let byte = t.text[i] as i64
+        constrain_pattern(c, pattern, pattern_interval(0, 255), pattern_interval(byte, byte))
+        i += 1
+    }
+    pattern.path = parent
+}
+
+fn bind_text(c: *Compiler, pattern: *LocalPattern, source: *Value) {
+    let t = take(c)
+    let input = quoted_view(c, freeze(c, source))
+    if !byte_descriptor(c, input.ty) { report(t, "a string pattern needs str or a byte slice, found ", input.ty.name) }
+    if pattern.failure == null { error(t, "this literal can fail to match. Add else { return ... } or use if let") }
+    binding_test(c, pattern, literal_test(c, input, t))
+    if pattern.item != null { constrain_text(c, pattern, t) }
+}
+
+// A string-only match uses the existing linear hash table. Keep a list
+// of its unguarded literals in case a later arm introduces a byte pattern.
+struct TextPattern { t: *Token, next: *TextPattern }
+
+fn remember_text_patterns(c: *Compiler, cases: *MatchCoverage, first: *MatchPattern) {
+    var p = first
+    while p != null {
+        let entry = alloc_one(TextPattern, c.mem)
+        entry.t = p.site
+        entry.next = cases.literals
+        cases.literals = entry
+        p = p.next
+    }
+}
+
+fn select_text_patterns(c: *Compiler, cases: *MatchCoverage) {
+    var t = c.tok
+    while t.kind == TK_STR && spelled(t.next, "|") { t = t.next.next }
+    if !spelled(t, "[") { return }
+    cases.structural = true
+    cases.texts = null
+    cases.total = 1
+    cases.count = 0
+    cases.seen = alloc(c.mem, 1)
+    var entry = cases.literals
+    while entry != null {
+        var pattern = zeroed(LocalPattern)
+        var item = zeroed(MatchPattern)
+        item.site = entry.t
+        pattern.item = &item
+        constrain_text(c, &pattern, entry.t)
+        product_coverage(c, cases, &item, false)
+        entry = entry.next
+    }
+    cases.literals = null
+}
+
+// New temporaries cannot be the backing storage of an earlier view.
+// A store, call or a write to any pre-existing slot might affect it.
+fn guard_changes_storage(first: *Ins, frontier: i64) -> bool {
+    var i = first
+    while i != null {
+        let k = i.kind
+        if k == OP_STORE || k == OP_CALL || k == OP_INVOKE || k == OP_ASM || k == OP_HOST { return true }
+        var dst = 0
+        if guard_writes(i, &dst) > 0 && dst < frontier { return true }
+        i = i.next
+    }
+    false
+}
+
+// Project each remaining region onto facts about the snapshot. Keep the
+// order of repeated restrictions on a field. A mutation through a view can
+// replace nested descriptors too, including their inner lengths.
+fn stable_pattern(c: *Compiler, cases: *MatchCoverage, site: *Token, limits: *PatternLimit) -> *PatternLimit {
+    var test = limits
+    var head: *PatternLimit = null
+    var last: *PatternLimit = null
+    while test != null {
+        pattern_step(cases, site)
+        if test.path == null || !test.path.borrowed {
+            let copy = alloc_one(PatternLimit, c.mem)
+            copy.path = test.path
+            copy.interval = test.interval
+            if last == null { head = copy } else { last.next = copy }
+            last = copy
+        }
+        test = test.next
+    }
+    head
+}
+
+fn forget_pattern_reads(c: *Compiler, cases: *MatchCoverage, site: *Token) {
+    if cases.texts != null {
+        var entry = cases.literals
+        cases.literals = null
+        while entry != null {
+            let next = entry.next
+            if entry.t.size == 0 {
+                entry.next = null
+                cases.literals = entry
+            } else { patterns.erase(cases.texts, entry.t); }
+            entry = next
+        }
+        return
+    }
+    if !cases.borrowed { return }
+    cases.borrowed = false
+    var i = 0
+    while i < cases.total {
+        pattern_step(cases, site)
+        var region = cases.partial[i]
+        while region != null {
+            region.limits = stable_pattern(c, cases, site, region.limits)
+            if region.limits == null {
+                cases.partial[i] = null
+                break
+            }
+            region = region.next
+        }
+        i += 1
+    }
+}

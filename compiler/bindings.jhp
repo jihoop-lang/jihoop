@@ -8,11 +8,13 @@ struct LocalPattern {
     test: *Ins
     writable: bool
     item: *MatchPattern
+    last_limit: *PatternLimit
     path: *PatternPath
     seen: *u8
 }
 
 fn binding_end(open: *Token) -> *Token {
+    if open.kind == TK_STR { return open }
     if open.kind == TK_NAME { return named_operand_end(open) }
     if spelled(open, "{") || spelled(open, "[") { return open.close }
     if integer_pattern_start(open) { return integer_pattern_end(open) }
@@ -37,16 +39,11 @@ fn binding_test(c: *Compiler, pattern: *LocalPattern, test: i64) {
 
 // In a match, the coverage checker needs to distinguish tests on different
 // fields of the same type. Plain binders add no tests and need no path.
-fn bind_child(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64, field: *Field, index: i64) {
+fn bind_child(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64, field: *Field, index: i64, view: bool) {
     let parent = pattern.path
     let t = c.tok
     if pattern.item != null && (t.kind != TK_NAME || boolean_pattern(t) || spelled(t.next, "(") || spelled(t.next, ".")) {
-        let path = alloc_one(PatternPath, c.mem)
-        path.parent = parent
-        path.field = field
-        path.index = index
-        path.depth = depth + 1
-        pattern.path = path
+        pattern.path = pattern_child(c, parent, field, index, view)
     }
     bind_parts(c, pattern, input, depth + 1)
     pattern.path = parent
@@ -120,7 +117,7 @@ fn bind_variant(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64)
         // still needs a private copy, even from a let subject.
         let part = if input.mode == VAL && !pattern.writable { value(c, p.ty, input.pos + p.offset / 8) }
         else { field_place(c, input, p) }
-        bind_child(c, pattern, part, depth, p, 0)
+        bind_child(c, pattern, part, depth, p, 0, false)
         p = p.next
         separator(c, ")")
     }
@@ -165,6 +162,7 @@ fn match_length(c: *Compiler, pattern: *LocalPattern, open: *Token, obj: *Value,
     if pattern.failure != null {
         let op = if shape.rest { OP_LE } else { OP_EQ }
         binding_test(c, pattern, binary(c, op, width, len))
+        if pattern.item != null { constrain_length(c, pattern, shape.count, shape.rest) }
         return
     }
     if shape.count > 0 {
@@ -216,7 +214,6 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
     } else {
         obj = quoted_view(c, freeze(c, source))
         if !slice_kind(obj.ty) { report(open, "an array pattern needs an array, vector, slice or str, found ", obj.ty.name) }
-        if pattern.item != null { error(open, "use if let to test the length of a borrowed slice") }
         match_length(c, pattern, open, obj, shape)
     }
     var i = 0
@@ -233,11 +230,12 @@ fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
                     if suffix { position += obj.ty.count - shape.count }
                     part = element_place(c, obj, position)
                 } else {
+                    if suffix { position -= shape.count }
                     let len = obj.pos + 1
                     let index = if suffix { from_end(c, len, shape.count - i) } else { literal(c, i) }
                     part = slice_element_place(c, obj, c.tok, index, len)
                 }
-                bind_child(c, pattern, part, depth, null, position)
+                bind_child(c, pattern, part, depth, null, position, slice_kind(obj.ty))
             }
             i += 1
         }
@@ -249,6 +247,7 @@ fn bind_parts(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
     if depth > 128 { error(c.tok, "binding pattern nesting too deep") }
     let site = c.tok
     if spelled(site, "[") { bind_array(c, pattern, source, depth); return }
+    if site.kind == TK_STR { bind_text(c, pattern, source); return }
     if boolean_pattern(site) || integer_pattern_start(site) { bind_literal(c, pattern, source); return }
     if site.kind == TK_NAME && (depth == 0 || spelled(site.next, "(") || spelled(site.next, ".")) {
         bind_variant(c, pattern, source, depth)
@@ -272,7 +271,7 @@ fn bind_parts(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
         if seen[f.index] != 0 { report(name, "duplicate field in pattern: ", name.text) }
         seen[f.index] = 1
         let part = field_place(c, source, f)
-        if eat(c, ":") { bind_child(c, pattern, part, depth, f, 0) }
+        if eat(c, ":") { bind_child(c, pattern, part, depth, f, 0, false) }
         else { bind_part(c, pattern, name, part) }
         separator(c, "}")
     }

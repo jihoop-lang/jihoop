@@ -1243,6 +1243,27 @@ an unmatched pattern without `else` traps. The
 [packet example](../examples/slice_patterns.jhp) checks the frame first
 and passes its middle to a function that accepts `Vec(i64, 2)`.
 
+Use `match` to cover several lengths at once. For example, `[]`, `[x]`
+and `[first, ..middle, last]` cover every possible slice. You can combine
+string literals and byte patterns on a `str`, `[]u8` or `[var]u8`.
+
+```jihoop run
+fn body(text: str) = match text {
+    "" | "skip" => ""
+    ['<', ..inside, '>'] => inside
+    [_, ..] => text
+}
+
+println(body("<go>"), body("skip").len, body("ready"))
+```
+
+This prints `go 0 ready`. The last arm covers every remaining nonempty
+string. A one-byte string has the same first and last byte, so `[.., 0]`
+also covers `[0]`. The subject is evaluated once. A guard can still change
+the underlying storage. If a guard might write, later arms read the updated
+elements and the compiler keeps only coverage that survives such changes,
+including checks on the original length.
+
 Given `var a = [1, 2]` and `let b = [3]`, both `[a[..], b[..]]` and
 `[b[..], a[..]]` hold two read-only `[]i64` views. Changes through `a`
 stay visible. Mixing a `str` and a `[]u8` in an array gives two byte
@@ -1382,8 +1403,8 @@ println(total)
 ```
 
 The five moves score `42`. The change takes the score down to `22`.
-An unrecognized command takes the `_` branch. Every string match needs
-a final wildcard without a guard. Two spellings of the same bytes, like `"A"` and
+An unrecognized command takes the `_` branch. When matching only string
+literals, finish with an unguarded wildcard. Two spellings of the same bytes, like `"A"` and
 `"\x41"`, count as the same pattern.
 
 - `let name: str = "Ada"` gives you a read-only view of three bytes.
