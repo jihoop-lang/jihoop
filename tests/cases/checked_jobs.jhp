@@ -2,6 +2,9 @@ import "../../testing/fixtures.jhp" *
 import libjihoop.jx as image
 import libjihoop.jihoox as os
 import std.slice { clone }
+import std.text { repeat }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { linux_target }
 
 fn reject(ctx: *Context, source: str, why: str) {
     expect_command(ctx, [candidate(ctx), "check", "--offline", "--checked", "-e", source],
@@ -103,6 +106,58 @@ def main() : Unit ! {IO, Files, Clock, Tasks} {
         0, exact("true\ntrue\n"), exact(""))
 }
 
+// Limit each stream separately, including input. Accept the exact bound
+// and fail with a typed error when a child would return a partial stream.
+pub fn test_streams(ctx: *Context) {
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "large", repeat(ctx.mem, "z", 1048577))
+    write(ctx, "child.jhp", `import std.io { write_all }
+fn main(argc: i64) -> i64 {
+    var data = zeroed([4096]u8)
+    for i in 0..256 {
+        if !write_all(1, &data[0], data.len) || !write_all(2, &data[0], data.len) { return 1 }
+    }
+    if argc > 1 {
+        let fd = if argc == 2 { 1 } else { 2 }
+        if !write_all(fd, &data[0], 1) { return 1 }
+    }
+    0
+}`)
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "child.jhp", "-o", "child"],
+        0, exact(""), exact(""))
+    let source: str = `def large(r : TaskResult) : Bool = match r { taskError(n) => n == -27, _ => false }
+def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let input = readFile("large")
+    let bad = captureTask("./missing", [], valueOr(input, ""), 3000)
+    let ok = captureTask("./child", [], "", 3000)
+    let out = captureTask("./child", ["out"], "", 3000)
+    let err = captureTask("./child", ["out", "err"], "", 3000)
+    println(large(bad) && large(out) && large(err))
+    println(match ok { taskExited(code, _) => code == 0u32, _ => false })
+}`
+    expect_command(ctx, [exe, "run", "--checked", "--offline", ctx.opt, "-e", source],
+        0, exact("true\ntrue\n"), exact(""))
+}
+
+// A child terminated by a signal is distinct from an exit code or timeout.
+pub fn test_signal(ctx: *Context) {
+    if !linux_target(HOST_TARGET) { return }
+    let exe = candidate(ctx)
+    cd(ctx, ctx.tmp)
+    write(ctx, "child.jhp", `import libjihoop.platform { os_id }
+import libjihoop.numbers { LINUX_NR_KILL }
+fn main() -> i64 = syscall(LINUX_NR_KILL, os_id(), 9)`)
+    expect_command(ctx, [exe, "build", "--offline", ctx.opt, "child.jhp", "-o", "child"],
+        0, exact(""), exact(""))
+    let source: str = `def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let result = captureTask("./child", [], "", 3000)
+    println(match result { taskSignaled(n) => n == 9u32, _ => false })
+}`
+    expect_command(ctx, [exe, "run", "--checked", "--offline", ctx.opt, "-e", source],
+        0, exact("true\n"), exact(""))
+}
+
 // The same launch-page budget applies on the host and inside Jihoox.
 pub fn test_limits(ctx: *Context) {
     expect_equal(os.launch_room(1, 0), 4096 - 64)
@@ -178,6 +233,9 @@ pub fn test_inspect(ctx: *Context) {
 }`
     expect_command(ctx, [exe, "run", "--checked", "--offline", ctx.opt, "-e", source],
         0, exact("4\n99\n99\n99\n"), exact(""))
+    expect_command(ctx, [exe, "build", "--checked", "--offline", ctx.opt, "--target", "wasm32",
+            "-e", source, "-o", "inspect.wasm"], 0, exact(""), exact(""))
+    expect_image("inspect.wasm", "wasm32")
 }
 
 // The generated host adapter links on each native target without an external runtime.
