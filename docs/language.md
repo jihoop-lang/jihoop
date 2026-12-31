@@ -1903,41 +1903,61 @@ for minimum in [3, 10] {
 The first search prints `4`. No score reaches 10, so the second search
 prints `no score`. Change `10` to `9` and predict the next result.
 
-- The expression after `=` runs once. Only the matching block can use
-  `score`. The `else` is optional. Use `match` to check every case.
+- The expression after `=` runs once. A successful match makes `score`
+  available to later conditions and the body. The `else` is optional.
+  Use `match` to check every case.
 - Use one pattern, including nested fields, elements or constructors.
   For example, `if let Some([x, _]) = p { println(x) }` picks the first
   element of a pair. A type after the pattern describes the entire
   subject, as in `if let Some(n): Option(u8) = read() { println(n) }`.
-  Use `match` for alternatives or guards.
+  Use `match` for alternatives with `|`.
 - `while let` repeats the test before every iteration. With `read_int`
   and `Ok` from [`std.input`](api.md#read-a-number-or-a-line),
   `while let Ok(n) = read_int() { println(n) }` echoes integers up to
   the first invalid line or end of input. Use `match` for a distinct
   error message on invalid input.
 
+Separate conditions in `if` or `while` with commas. Tests run from left
+to right and stop at the first failure. Here the second number is parsed
+only if the first one is positive.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+fn add(a: str, b: str) {
+    if let Ok(x) = parse_int(a), x > 0, let Ok(y) = parse_int(b) {
+        x + y
+    } else { 0 }
+}
+println(add("20", "22"), add("0", "oops"))
+```
+
+This prints `42 0`. Each condition keeps the usual operator precedence.
+For instance, `let false = p && q` tests the result of `p && q`.
+
 For a slice, `while let` can borrow a shorter view on each iteration.
-The first call prints `42`. The second input is empty, so the first
-test fails and the result is `0`.
+The first call stops at zero and returns `42`. The second input is
+empty, so the first test fails and the result is `0`.
 
 ```jihoop run
 fn total(readings: []i64) {
     var remaining = readings
     var sum = 0
-    while let [head, ..tail] = remaining {
+    while let [head, ..tail] = remaining, head != 0 {
         sum += head
         remaining = tail
     }
     sum
 }
 
-let readings = [20, 22]
+let readings = [20, 22, 0, 9]
 println(total(readings), total(readings[..0]))
 ```
 
-The update `remaining = tail` advances the loop. A loop invariant refers
-to `remaining` before the test. The names `head` and `tail` exist only in
-the body. A comprehension can use them in later filters and its result.
+The update `remaining = tail` advances the loop. An invariant or
+`decreases` clause sees the state before the tests, so it can use
+`remaining` but cannot use `head` or `tail`. In a comprehension, repeat
+`if` before each filter.
 
 ### Keep a binding after a successful match
 

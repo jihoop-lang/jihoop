@@ -1891,43 +1891,61 @@ for minimum in [3, 10] {
 첫 번째 검색은 `4`를 출력합니다. 10 이상인 점수는 없어서 두 번째 검색은
 `no score`를 출력합니다. `10`을 `9`로 바꾸면 무엇이 나올까요?
 
-- `=` 오른쪽 식을 한 번 계산합니다. 값이 일치한 블록 안에서만 `score`를
-  쓸 수 있습니다. `else`는 생략해도 됩니다. 모든 경우를 빠짐없이 처리하려면
+- `=` 오른쪽 식을 한 번 계산합니다. 값이 일치하면 뒤에 오는 조건과 본문에서
+  `score`를 쓸 수 있습니다. `else`는 생략해도 됩니다. 모든 경우를 빠짐없이 처리하려면
   `match`를 쓰세요.
 - 한 패턴 안에서 필드, 원소, 생성자를 중첩할 수 있습니다.
   `if let Some([x, _]) = p { println(x) }`는 두 원소 중 첫 번째를 꺼냅니다.
   `if let Some(n): Option(u8) = read() { println(n) }`에서 패턴 뒤의
   타입은 `=` 오른쪽 값 전체의 타입입니다.
-  여러 패턴을 묶거나 조건을 붙이려면 `match`를 쓰세요.
+  여러 패턴을 `|`로 묶으려면 `match`를 쓰세요.
 - `while let`은 반복할 때마다 조건을 다시 검사합니다.
   [`std.input`](api.md#숫자나-글자를-한-줄씩-입력받기)에서 `read_int`와
   `Ok`를 가져와 `while let Ok(n) = read_int() { println(n) }`을 써 보세요.
   정수를 읽고 출력하다가 정수가 아닌 줄을 만나거나 입력이 끝나면 멈춥니다.
   잘못된 입력에 따로 오류 메시지를 보여 주려면 `match`를 쓰세요.
 
+`if`와 `while`에서 여러 조건을 쉼표로 구분할 수 있습니다. 왼쪽부터
+검사하다가 처음 실패한 조건에서 멈춥니다. 다음 예제는 첫 번째 수가
+양수일 때만 두 번째 문자열을 정수로 바꿉니다.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+fn add(a: str, b: str) {
+    if let Ok(x) = parse_int(a), x > 0, let Ok(y) = parse_int(b) {
+        x + y
+    } else { 0 }
+}
+println(add("20", "22"), add("0", "oops"))
+```
+
+결과는 `42 0`입니다. 각 조건 안에서는 연산자 우선순위가 그대로 적용됩니다.
+예를 들어 `let false = p && q`는 `p && q`의 결과를 검사합니다.
+
 슬라이스에 `while let`을 쓰면 반복할 때마다 한 칸 짧은 뷰를 빌려 쓸 수
-있습니다. 첫 번째 호출은 `42`를 돌려줍니다. 두 번째 입력은 비어 있어
-첫 검사에서 반복이 끝나고 결과는 `0`입니다.
+있습니다. 첫 번째 호출은 0을 만나면 멈추고 `42`를 돌려줍니다. 두 번째
+입력은 비어 있어 첫 검사에서 반복이 끝나고 결과는 `0`입니다.
 
 ```jihoop run
 fn total(readings: []i64) {
     var remaining = readings
     var sum = 0
-    while let [head, ..tail] = remaining {
+    while let [head, ..tail] = remaining, head != 0 {
         sum += head
         remaining = tail
     }
     sum
 }
 
-let readings = [20, 22]
+let readings = [20, 22, 0, 9]
 println(total(readings), total(readings[..0]))
 ```
 
-`remaining = tail`이 다음 원소로 넘어가는 부분입니다. 반복문 불변식에서는
-검사 전의 `remaining`을 쓰고, `head`와 `tail`은 본문 안에서만 씁니다.
-배열 컴프리헨션에서는 `if let`으로 받은 이름을 그 뒤의 조건과 결과 식에서
-쓸 수 있습니다.
+`remaining = tail`이 다음 원소로 넘어가는 부분입니다. 반복문 불변식과
+`decreases`는 검사 전의 상태를 가리킵니다. 따라서 `remaining`은 쓸 수
+있지만 `head`와 `tail`은 쓸 수 없습니다. 배열 내포식에서는 각 조건 앞에
+`if`를 붙이세요.
 
 ### 패턴이 맞으면 다음 줄에서 값 쓰기
 
