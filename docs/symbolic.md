@@ -1134,6 +1134,19 @@ Each array or record must fit in 32 adjacent `i64` words. The integer
 model uses one flat tuple in declaration and row order. For example,
 a `[2][3]i64` parameter corresponds to `[6]Int64` in a theorem.
 
+### Borrow two rows
+
+The [row exchange example](../examples/exchange_rows.jhp) calls
+`swap(changed[0][..], changed[2][..])` on a mutable copy of a grid.
+The verifier checks that the two slices have equal lengths and do not
+overlap. The postcondition `result == [rows[2], rows[1], rows[0]]` also
+proves that the middle row stays unchanged.
+
+Use a literal index to borrow a row of a fixed array in a verified
+function. The grid can be a parameter or a function-scope local.
+Pass `rows[1]` directly to a read-only slice parameter. A writable
+slice needs a `var` owner and explicit `[..]`.
+
 ## Quantify over a slice
 
 The verified [lower bound](../lib/std/verified/bounds.jhp) splits a sorted
