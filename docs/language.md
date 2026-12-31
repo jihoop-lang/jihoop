@@ -207,6 +207,36 @@ The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
   condition. In either loop, `break` exits the innermost loop and
   `continue` skips to its next iteration. A `for` loop advances for you.
 
+### Get a value from a loop
+
+Use `loop { ... }` when the body decides both when to stop and which
+value to produce. This search returns the first digit's byte index, or
+`-1` if it reaches the end of the text.
+
+```jihoop run
+let text: str = "ID42"
+var i = 0
+let first_digit = loop {
+    if i >= text.len { break -1 }
+    if '0' <= text[i] <= '9' { break i }
+    i += 1
+}
+println(first_digit)
+```
+
+This prints `2`. Start the value on the same line as `break`. All breaks
+that exit the same loop must agree on a type, just like arms of a `match`.
+A bare `break` gives the loop type `()`. Reaching the end of the body or
+using `continue` starts another iteration. Only the innermost loop receives
+the break. In a `while` or `for`, use a bare `break`. A visible variable
+or record named `loop` keeps its meaning before `{`.
+
+The value is saved before deferred calls run. If no `break` can exit the
+loop, its type is `never`. In a verified integer function, use
+`loop unroll 2 { ... }` to prove that at most two iterations run, including
+the one that breaks. You can also prove termination with an
+[invariant and a decreasing measure](symbolic.md).
+
 ### Walk an iterator
 
 Try `import std.text { words }` and `for word in words("red blue") { println(word) }`.
@@ -631,8 +661,8 @@ Use a plain `fn` without a result contract. The compiler checks the
 absence of a returning path from the body itself.
 
 The compiler rejects a reachable return, a path to the end of the body
-or an early return through `?` in a `-> never` function. A `while true`
-loop qualifies if no `break` targets it. In an `if` or `match`, only paths
+or an early return through `?` in a `-> never` function. Both `loop` and
+`while true` qualify if no `break` targets them. In an `if` or `match`, only paths
 that reach the end of the expression have to agree on a value.
 
 In a declared `-> never` body, the compiler also rejects statements after

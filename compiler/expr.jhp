@@ -811,7 +811,7 @@ fn named_operand_end(start: *Token) -> *Token {
 // as part of an operand only when the name denotes a record template.
 // This lets a final literal see a block result or a pipeline parameter.
 fn contextual_end(c: *Compiler, start: *Token) -> *Token {
-    let end = operand_end(start, 0)
+    let end = operand_end(c, start, 0)
     if end.kind != TK_NAME || !spelled(end.next, "{") || end.next.close == null { return end }
     var name = start
     while spelled(name, "comptime") { name = name.next }
@@ -824,8 +824,8 @@ fn contextual_end(c: *Compiler, start: *Token) -> *Token {
 }
 
 // Find the end of a context-sensitive operand without lowering it. In a
-// conditional the test can itself start with a block, if or match.
-fn operand_end(start: *Token, depth: i64) -> *Token {
+// conditional the test can itself start with a block, if, match or loop.
+fn operand_end(c: *Compiler, start: *Token, depth: i64) -> *Token {
     if depth > 128 { error(start, "expression nesting too deep") }
     var t = start
     while t.kind == TK_NAME && t.text[0] == 'c' && spelled(t, "comptime") { t = t.next }
@@ -843,6 +843,7 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
     }
     if t.kind != TK_NAME { return t }
     let ch = t.text[0]
+    if ch == 'l' && loop_operand(c, t) { return loop_end(t) }
     if ch == 'a' && spelled(t, "asm") {
         let open = if spelled(t.next, "entry") { t.next.next } else { t.next }
         if spelled(open, "{") && open.close != null { return open.close }
@@ -863,12 +864,12 @@ fn operand_end(start: *Token, depth: i64) -> *Token {
             if next.close == null { return next }
             let end = next.close
             if conditional && spelled(end.next, "else") {
-                return operand_end(end.next.next, depth + 1)
+                return operand_end(c, end.next.next, depth + 1)
             }
             return end
         }
         if spelled(next, "}") || spelled(next, ";") { return next }
-        let last = operand_end(next, depth + 1)
+        let last = operand_end(c, next, depth + 1)
         if last.kind == TK_EOF { return last }
         operand = operator(last) != 0 || spelled(last, "!") || spelled(last, "~")
         next = last.next
@@ -1014,7 +1015,7 @@ fn contextual_expr(c: *Compiler, wanted: *Ty, choices: bool, close: *Token, indi
     let saved = c.expected
     c.expected = wanted
     var remaining = indices
-    if indices > 0 && (!(spelled(c.tok, "[") || spelled(c.tok, "(")) || !ends_expression(operand_end(c.tok, 0))) {
+    if indices > 0 && (!(spelled(c.tok, "[") || spelled(c.tok, "(")) || !ends_expression(operand_end(c, c.tok, 0))) {
         c.expected = null
         remaining = 0
     }
@@ -1055,6 +1056,7 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
         if ch == 'n' && eat(c, "null") { return value(c, c.null_ty, immediate(c, 0)) }
         if ch == 'i' && eat(c, "if") { return if_expr(c, t, expected) }
         if ch == 'm' && eat(c, "match") { return match_expr(c, t, expected) }
+        if ch == 'l' && loop_operand(c, t) { return loop_expr(c, take(c), expected) }
         if ch == 'a' && eat(c, "asm") { return inline_assembly(c, t) }
         if ch == 'c' && eat(c, "comptime") { return comptime_expr(c, t, expected) }
         return named(c, take(c), expected)
@@ -1378,7 +1380,7 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
 
 // Look through operators without evaluating anything. Only the expression
 // ending at this block's own closing brace contributes its result.
-fn final_statement(first: *Token, close: *Token) -> bool {
+fn final_statement(c: *Compiler, first: *Token, close: *Token) -> bool {
     var end = first
     while end.next != null {
         let next = end.next
@@ -1390,7 +1392,7 @@ fn final_statement(first: *Token, close: *Token) -> bool {
         }
         if !same_line(end, next) && operator(end) == 0 && !spelled(end, "|>") &&
             !spelled(end, "as") && !spelled(end, "!") && !spelled(end, "~") { return false }
-        end = operand_end(next, 0)
+        end = operand_end(c, next, 0)
     }
     false
 }
@@ -1402,7 +1404,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
     var end: *Token = null
     if close != null && spelled(close, "}") && result_hint != null && result_hint != c.unit && !starts_lambda(c.tok) {
         end = contextual_end(c, c.tok)
-        if !final_statement(end, close) {
+        if !final_statement(c, end, close) {
             c.expected = null
             result_hint = null
         } else if end.next != close && !spelled(end.next, "|>") && !spelled(end.next, "?") {
@@ -1428,7 +1430,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
             // an adjacent |> so an intervening operator keeps its operands.
             var first = end
             while prefix_operator(first) || spelled(first, "comptime") { first = first.next }
-            let last = operand_end(first, 0)
+            let last = operand_end(c, first, 0)
             if last.next != null && spelled(last.next, "|>") && same_line(last, last.next) {
                 // A stage with no known input type leaves existing
                 // literal precision in place, as in -0.25 |> id.
@@ -1447,7 +1449,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
         // A resolved right operand supplies its type to the payload
         // of a call or group ending in ?. comptime_expr already forwards
         // the type, so never rescan the remaining keywords at each one.
-        let subject = if start.close != null { start.close } else { operand_end(start, 0) }
+        let subject = if start.close != null { start.close } else { operand_end(c, start, 0) }
         if subject.next != null && spelled(subject.next, "?") && same_line(subject, subject.next) {
             c.expected = operand_hint(c, c.expected, subject, &stages)
         }
