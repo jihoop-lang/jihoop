@@ -463,7 +463,8 @@ when moving the installation. For development builds, the
 [Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)
 workflow provides `jihoop-macos-arm64.tar.gz` and `jihoop-windows-x64.zip`.
 Linux cross-compiles the Apple Silicon tools and checks their embedded
-signatures before packaging. CI runs the Windows tools on Windows.
+signatures before packaging. Release checks run both tools on Apple
+Silicon and Windows x64. Each host must reproduce both executables.
 
 On Apple Silicon, the website download ends in `aarch64-macos.tar.gz`.
 

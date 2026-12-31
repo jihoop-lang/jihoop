@@ -93,7 +93,8 @@ out/jihoop run examples/hello.jhp -- world
 [릴리스 CI](https://github.com/jihoop-lang/jihoop/actions/workflows/release.yml)가
 기본 테스트를 실행하고 리눅스에서 macOS와 Windows용 컴파일러와 증명 검사기를
 최적화해 교차 빌드합니다. 리눅스에서 Apple Silicon 실행 파일과 서명에 들어 있는
-페이지별 해시를 검사합니다. Windows에서는 두 도구를 다시 빌드해 리눅스에서
+페이지별 해시를 검사합니다. Apple Silicon에서는 빈 `PATH`로 셀프호스팅
+빌드를 실행합니다. macOS와 Windows에서 두 도구를 다시 빌드해 리눅스에서
 교차 빌드한 결과와 바이트 단위로 비교합니다.
 이후 리눅스 시드 두 개를 재현하고 태그가 가리키는 커밋을 패키징하면서
 2단계와 3단계 결과를 비교합니다. 배포 파일을 별도로 검증한 뒤 컴파일러

@@ -463,7 +463,8 @@ x64 호출 규약은 신뢰합니다. 서명하면 파일이 바뀌므로 서명
 `jihoop-macos-arm64.tar.gz`와 `jihoop-windows-x64.zip`은
 [Test jihoop](https://github.com/jihoop-lang/jihoop/actions/workflows/test.yml)에서
 받을 수 있습니다. CI는 리눅스에서 Apple Silicon용 도구를 교차 컴파일하고
-내장 서명을 확인한 뒤 압축합니다. Windows용 도구는 Windows에서 실행해 검사합니다.
+내장 서명을 확인한 뒤 압축합니다. 릴리스 검사에서는 Apple Silicon과 Windows
+x64에서 두 도구를 실행하고 각 실행 파일을 바이트 단위로 재현합니다.
 
 웹사이트의 Apple Silicon Mac용 파일은 이름이 `aarch64-macos.tar.gz`로 끝납니다.
 
