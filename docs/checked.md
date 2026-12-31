@@ -245,6 +245,31 @@ Each source must be a pure `List` expression. In a comprehension with
 several `for` clauses, each clause uses one checked `foldList`. The
 inner fold prepends its results to the outer fold's accumulated list.
 
+## Keep source positions in a comprehension
+
+In `[for i, x in xs => ...]`, `i` is the zero-based position of `x` in
+`xs`. Its type is `Nat`. A failed test or pattern skips the element and
+leaves later positions unchanged.
+
+Here `i` counts rows, including the empty one. Each row starts its own
+`j` at zero. The program prints `0:1=14`, `2:0=28` and `2:2=42`.
+
+```jihoop run --checked
+def offsets(rows : List (List (Option Nat))) : List String =
+    [for i, row in rows
+        for j, let some(n) in row if n > 0 =>
+            showNat(i) ++ ":" ++ showNat(j) ++ "=" ++ showNat(n)]
+
+def main() : Unit ! IO {
+    let rows = [[none, some(14)], [], [some(28), some(0), some(42)]]
+    for entry in offsets(rows) { println(entry) }
+}
+```
+
+Write `for i, let pattern in xs` to bind both the position and the
+matching fields. To keep just the positions, use `[for i, _ in xs => i]`.
+The checked fold advances the position once for every input element.
+
 ## Run an action for each list element
 
 In an action block, `for x in xs { ... }` visits the elements from

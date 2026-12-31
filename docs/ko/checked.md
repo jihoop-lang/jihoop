@@ -246,6 +246,32 @@ def main() : Unit ! IO {
 각 `for`는 검사를 마친 `foldList` 호출 하나로 변환됩니다. 안쪽 호출은
 바깥쪽 호출이 모아 둔 리스트 앞에 결과를 바로 붙입니다.
 
+## 리스트 내포식에서 원래 위치 유지하기
+
+`[for i, x in xs => ...]`에서 `i`는 리스트 `xs`에서 원소 `x`가 있던
+위치입니다. 타입은 `Nat`이고 0부터 시작합니다. 조건이나 패턴에
+맞지 않는 원소를 건너뛰어도 그 뒤 원소의 위치는 그대로입니다.
+
+아래 예제에서 `i`는 빈 행까지 포함해 행 번호를 셉니다. `j`는 각
+행에서 다시 0부터 시작합니다. 실행하면 `0:1=14`, `2:0=28`,
+`2:2=42`가 차례로 출력됩니다.
+
+```jihoop run --checked
+def offsets(rows : List (List (Option Nat))) : List String =
+    [for i, row in rows
+        for j, let some(n) in row if n > 0 =>
+            showNat(i) ++ ":" ++ showNat(j) ++ "=" ++ showNat(n)]
+
+def main() : Unit ! IO {
+    let rows = [[none, some(14)], [], [some(28), some(0), some(42)]]
+    for entry in offsets(rows) { println(entry) }
+}
+```
+
+`for i, let pattern in xs`로 위치와 패턴의 필드를 함께 꺼낼 수 있습니다.
+위치만 모으려면 `[for i, _ in xs => i]`를 씁니다. 검사를 마친
+`foldList`는 입력 원소마다 위치를 한 번씩 늘립니다.
+
 ## 리스트의 각 원소에 작업 수행하기
 
 작업 블록에서 `for x in xs { ... }`는 첫 원소부터 차례로 순회합니다.

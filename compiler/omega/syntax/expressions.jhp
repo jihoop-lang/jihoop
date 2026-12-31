@@ -64,11 +64,18 @@ fn om_infix(p: *OmReader, minimum: i64) -> *OmTokens {
 }
 
 // A local function named for can still be applied to a let-in expression.
-// In particular, [for let x = value in x] has no generator.
+// In particular, [for let x = value in x] and [for x, let y = 1 in y]
+// have no generator.
 fn om_generator_start(t: *Token, end: *Token) -> bool {
     if t == end || !begins_for(t) || t.next == end || t.next.next == end { return false }
-    let name = t.next.next
-    if !spelled(t.next, "let") { return spelled(name, "in") }
+    var item = t.next
+    if item.kind == TK_NAME && spelled(item.next, ",") {
+        item = item.next.next
+        if item == end || item.next == end { return false }
+        if spelled(item, "in") { return true }
+    }
+    let name = item.next
+    if !spelled(item, "let") { return spelled(name, "in") }
     if name.kind != TK_NAME || name.next == end { return true }
     let op = name.next
     !spelled(op, "=") && !spelled(op, ":=") && (!spelled(op, ":") || om_pair(op, end, ":", ":"))
@@ -203,6 +210,7 @@ struct OmGuard {
 
 struct OmGenerator {
     site: *Token
+    index: *Token
     name: *Token
     input: *OmTokens
     guards: *OmGuard
@@ -274,6 +282,11 @@ fn om_guarded_body(p: *OmReader, last: *OmGuard, fallback: *Token,
 fn om_guarded_step(p: *OmReader, g: *OmGenerator, rest: *Token, next: *OmTokens) -> *OmTokens {
     let site = g.site
     let step = om_output(p)
+    if g.index != null {
+        om_write(p, step, site, "fn")
+        om_emit(p, step, g.index)
+        om_write(p, step, site, "=>")
+    }
     om_write(p, step, site, "fn")
     om_emit(p, step, rest)
     om_write(p, step, site, "=>")
@@ -304,7 +317,8 @@ fn om_guarded_list(p: *OmReader, last: *OmGenerator, result: *OmTokens) -> *OmTo
         }
         om_write(p, args, g.site, ",")
         om_join(args, g.input)
-        body = om_list_call(p, g.site, "$foldList", g.name, step, args)
+        let op = if g.index == null { "$foldList" } else { "$foldIndexedList" }
+        body = om_list_call(p, g.site, op, g.name, step, args)
         g = g.previous
     }
     body
@@ -319,10 +333,19 @@ fn om_for_pattern(p: *OmReader, pat: *OmPattern) {
     if pat.tag == null { error(pat.first, "expected a constructor pattern after for let") }
 }
 
+fn om_for_index(p: *OmReader) -> *Token {
+    if p.tok == p.end || p.tok.next == p.end || !spelled(p.tok.next, ",") { return null }
+    let index = om_name(p)
+    om_take(p);
+    if p.tok == p.end || om_at(p, "in") { error(p.tok, "expected a name or let pattern after the index") }
+    index
+}
+
 fn om_generator(p: *OmReader, previous: *OmGenerator) -> *OmGenerator {
     let g = alloc_one(OmGenerator, p.mem)
     g.site = om_take(p)
     g.previous = previous
+    g.index = om_for_index(p)
     if om_eat(p, "let") {
         // Match a fresh element as the first guard of this generator.
         g.name = om_fresh(p, g.site)
@@ -339,6 +362,15 @@ fn om_generator(p: *OmReader, previous: *OmGenerator) -> *OmGenerator {
     p.before_guard = true
     g.input = om_infix(p, 0)
     if p.tok != p.end && range_marker(p.tok) { error(p.tok, "a checked comprehension takes a List") }
+    // Both names are new in this generator. Its own source still
+    // sees any outer variables with the same names.
+    if g.index != null {
+        var names: *OmName = null
+        om_pattern_name(p, g.index, &names)
+        if g.guards == null { om_pattern_name(p, g.name, &names) }
+        else { om_binding_names(p, &g.guards.pattern, &names) }
+        om_shadow(p, g.index)
+    }
     om_shadow(p, g.name)
     if g.guards != null { om_if_shadow(p, &g.guards.pattern) }
     while om_at(p, "if") {
@@ -379,7 +411,7 @@ fn om_comprehension(p: *OmReader, open: *Token) -> *OmTokens {
     if q.tok == q.end { error(arrow, "expected a list element after =>") }
     let body = om_expr(&q, q.tok, q.end)
     let last = g.guards
-    if g.previous != null || (last != null && (last.pattern.tag != null || last.previous != null)) {
+    if g.index != null || g.previous != null || (last != null && (last.pattern.tag != null || last.previous != null)) {
         return om_guarded_list(&q, g, body)
     }
     var input = g.input
