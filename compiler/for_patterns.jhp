@@ -7,16 +7,25 @@ struct ForBinding {
     after: *Token
 }
 
-// Keep calls, fields, record literals and subscripts named for. During
-// entry collection delimiter links have not been built yet.
+// During entry collection delimiter links have not been built yet.
+// Patterns after an initial sequence, record or literal can have aliases.
+fn for_pattern_end(open: *Token) -> *Token {
+    var t = open
+    while pattern_alias(t) { t = t.next.next }
+    if t.close == null && (spelled(t, "{") || spelled(t, "[")) { return entry_group_end(t) }
+    single_pattern_end(t)
+}
+
+// Require the final in even after | so bitwise expressions such as
+// for[0] | mask and calls, records and fields named for keep working.
 fn begins_for(t: *Token) -> bool {
     if !spelled(t, "for") || t.next == null || !same_line(t, t.next) { return false }
     let open = t.next
     if open.kind == TK_NAME { return !spelled(open, "as") }
-    if !spelled(open, "{") && !spelled(open, "[") { return false }
     if open.src != null && open.src.omega { return false }
-    let end = if open.close == null { entry_group_end(open) } else { open.close }
-    end.next != null && same_line(end, end.next) && spelled(end.next, "in")
+    var end = for_pattern_end(open)
+    while end != null && end.next != null && pattern_separator(end.next) { end = for_pattern_end(end.next.next) }
+    end != null && end.next != null && same_line(end, end.next) && spelled(end.next, "in")
 }
 
 fn for_names(c: *Compiler, counter: *ForCounter) -> ForBinding {
@@ -30,7 +39,7 @@ fn for_names(c: *Compiler, counter: *ForCounter) -> ForBinding {
     let name = c.tok
     var item = ForBinding { name: name, keyword: keyword, after: null }
     if !filter && name.kind == TK_NAME && !pattern_alias(name) &&
-        !spelled(name.next, "(") && !spelled(name.next, ".") {
+        !spelled(name.next, "(") && !spelled(name.next, ".") && !pattern_separator(name.next) {
         identifier(c)
         if counter.index_name != null && equal(name.text, counter.index_name.text) {
             error(name, "use different names for the index and element")
@@ -38,6 +47,9 @@ fn for_names(c: *Compiler, counter: *ForCounter) -> ForBinding {
     } else {
         let last = binding_end(name)
         if last == null { error(name, "expected an element name or a binding pattern") }
+        if spelled(last, "in") && !spelled(last.next, "in") && spelled(single_pattern_end(name).next, "|") {
+            error(last, "expected a pattern after |")
+        }
         item.after = last.next
         c.prev = last
         c.tok = last.next
@@ -60,7 +72,7 @@ fn iteration_entry(c: *Compiler, binding: ForBinding, items: *Value, site: *Toke
 }
 
 // A comprehension shares its skip label with later guards. A statement
-// loop needs a new label only if a pattern can actually fail.
+// loop only skips the body if a pattern can actually fail.
 fn bind_iteration(c: *Compiler, counter: *ForCounter, item: ForBinding, entry: *Value,
     end: *Token, skip: *Ins) -> *Ins {
     let name = item.name
@@ -73,8 +85,8 @@ fn bind_iteration(c: *Compiler, counter: *ForCounter, item: ForBinding, entry: *
     // Ask the binding checker to record every fallible test, including
     // dynamic length tests. A plain iteration always runs its body.
     pattern.failure = if skip == null { label(c) } else { skip }
-    read_binding(c, &pattern, item.keyword, name, item.after, entry)
-    if pattern.test != null && !spelled(item.keyword, "let") {
+    let fallible = read_binding(c, &pattern, item.keyword, name, item.after, entry)
+    if fallible && !spelled(item.keyword, "let") {
         error(name, "this pattern can fail. Put let before the element pattern to skip nonmatching items")
     }
     if counter.index_name != null {
@@ -87,6 +99,11 @@ fn bind_iteration(c: *Compiler, counter: *ForCounter, item: ForBinding, entry: *
         }
     }
     install_bindings(c, &pattern, c.tok, end)
-    if pattern.test == null { return null }
+    if !fallible {
+        // An exhaustive set still emitted its final failure edge. A
+        // filtered comprehension owns its skip label in the enclosing loop.
+        if pattern.test != null && skip == null { add_ins(c, pattern.failure) }
+        return null
+    }
     pattern.failure
 }

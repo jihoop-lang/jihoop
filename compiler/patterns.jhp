@@ -7,61 +7,48 @@ fn pattern_variant(ty: *Ty, g: *Global) -> *Field {
     return find_field(ty.fields, g.variant.name.text)
 }
 
-// The first alternative declares all its bindings in shared slots.
-// Use their consecutive depths to track which names a later pattern has
-// supplied, without rescanning the other alternatives for each binding.
-struct AlternativeBindings {
-    depth: i64
+// Give corresponding names one slot per binding, regardless of order.
+// Keep this table separate from lexical locals. A binding with an else
+// block introduces its names only after the block has been checked.
+struct AlternativeBinding {
+    arg: *Arg
     site: *Token
-    used: **Token
 }
 
-fn bind_alternative(c: *Compiler, shared: *AlternativeBindings, name: *Token, ty: *Ty, src: i64) {
-    let local = lookup_local(c, name.text)
-    if local == null || local.depth <= shared.depth {
-        report(name, "first alternative does not bind ", name.text)
-    }
-    let index = local.depth - shared.depth - 1
-    if shared.used[index] == shared.site { report(name, "duplicate binding ", name.text) }
-    shared.used[index] = shared.site
-    if local.ty != ty { bad_type(name, local.ty, ty) }
-    if name.src.index != null { index_reference(name, local.name) }
-    copy_slots(c, local.slot, src, words(ty))
-}
-
-fn check_alternative(c: *Compiler, shared: *AlternativeBindings) {
-    var l = c.body.locals
-    if l == null || l.depth == shared.depth { return }
-    if shared.site == null {
-        shared.used = alloc_array(*Token, c.mem, l.depth - shared.depth)
-        return
-    }
-    while l != null && l.depth > shared.depth {
-        if shared.used[l.depth - shared.depth - 1] != shared.site {
-            report(shared.site, "alternative must also bind ", l.name.text)
+fn share_bindings(c: *Compiler, names: *patterns.Map(*u8, *AlternativeBinding),
+    first: *Arg, bindings: *Arg, site: *Token) {
+    var arg = bindings
+    var count = 0
+    while arg != null {
+        let name = arg.t
+        let v = arg.v
+        if site == null {
+            let entry = alloc_one(AlternativeBinding, c.mem)
+            entry.arg = arg
+            if !patterns.put(names, name.text, entry) { report(name, "duplicate binding ", name.text) }
+            let slot = slots(c, words(v.ty))
+            copy_slots(c, slot, v.pos, words(v.ty))
+            arg.v = value(c, v.ty, slot)
+        } else {
+            let entry = name_or(patterns.get(names, name.text), null)
+            if entry == null { report(name, "first alternative does not bind ", name.text) }
+            if entry.site == site { report(name, "duplicate binding ", name.text) }
+            entry.site = site
+            let dst = entry.arg.v
+            if dst.ty != v.ty { bad_type(name, dst.ty, v.ty) }
+            if name.src.index != null { index_reference(name, entry.arg.t) }
+            copy_slots(c, dst.pos, v.pos, words(v.ty))
         }
-        l = l.next
+        count += 1
+        arg = arg.next
     }
-}
-
-// A shared guard or body must receive each value at the same location,
-// independent of which path through the subject provided the binding.
-fn match_bindings(c: *Compiler, pattern: *LocalPattern, shared: *AlternativeBindings) {
-    if shared != null {
-        var arg = pattern.first
-        while arg != null {
-            let v = arg.v
-            if shared.site == null {
-                let slot = slots(c, words(v.ty))
-                copy_slots(c, slot, v.pos, words(v.ty))
-                arg.v = value(c, v.ty, slot)
-            } else { bind_alternative(c, shared, arg.t, v.ty, v.pos) }
-            arg = arg.next
-        }
-        if shared.site != null { return }
+    if count == names.count { return }
+    arg = first
+    while arg != null {
+        let entry = name_or(patterns.get(names, arg.t.text), null)
+        if entry.site != site { report(site, "alternative must also bind ", arg.t.text) }
+        arg = arg.next
     }
-    // match_expr records the precise scope once it has parsed the body.
-    install_bindings(c, pattern, null, null)
 }
 
 struct MatchCoverage {
@@ -100,24 +87,29 @@ fn match_coverage(c: *Compiler, t: *Token, ty: *Ty) -> MatchCoverage {
     cases
 }
 
-fn missing_pattern(c: *Compiler, t: *Token, ty: *Ty, cases: *MatchCoverage) {
+fn missing_pattern(c: *Compiler, t: *Token, ty: *Ty, cases: *MatchCoverage, binding: bool) {
+    let message = if binding { "add else { return ... } to handle a missing case such as " }
+    else { "non-exhaustive match, missing " }
     let seen = cases.seen
     if seen == null {
+        if binding { error(t, "these alternatives can fail to match. Add else { return ... } or use if let") }
         if cases.texts != null { error_guided(t, advice.MISSING_CASE, "non-exhaustive string match, add a final _ => ... arm") }
         error_guided(t, advice.MISSING_CASE, "non-exhaustive integer match, add a final _ => ... arm")
     }
-    if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", if seen[0] == 0 { "false" } else { "true" }) }
+    if ty == c.bool_ty { report_guided(t, advice.MISSING_CASE, message, if seen[0] == 0 { "false" } else { "true" }) }
     if ty.kind != TY_SUM {
-        missing_product(c, t, ty, cases, 0)
+        missing_product(c, t, ty, cases, 0, message)
+        if binding { error(t, "these alternatives can fail to match. Add else { return ... } or use if let") }
         error_guided(t, advice.MISSING_CASE, "non-exhaustive match, add a final _ => ... arm")
     }
     var missing = ty.fields
     while seen[missing.index] != 0 { missing = missing.next }
     if cases.partial != null && cases.partial[missing.index] != null {
-        missing_product(c, t, ty, cases, missing.index)
+        missing_product(c, t, ty, cases, missing.index, message)
+        if binding { report(t, "add else { return ... } for a missing case inside ", missing.name.text) }
         report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing a case inside ", missing.name.text)
     }
-    report_guided(t, advice.MISSING_CASE, "non-exhaustive match, missing ", missing.name.text)
+    report_guided(t, advice.MISSING_CASE, message, missing.name.text)
 }
 
 struct MatchPattern {
@@ -168,11 +160,13 @@ fn release_patterns(cases: *MatchCoverage, first: *MatchPattern) {
     }
 }
 
-fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *Ins) -> bool {
+fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *Ins,
+    captures: *LocalPattern) -> bool {
     if cases.texts != null { select_text_patterns(c, cases) }
     var first = zeroed(MatchPattern)
     var item = &first
-    var shared: *AlternativeBindings = null
+    var shared: *patterns.Map(*u8, *AlternativeBinding) = null
+    var alternative: *Token = null
     var join: *Ins = null
     var count = 0
     while true {
@@ -180,14 +174,15 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
         if pattern_alias(c.tok) { bind_aliases(c, &pattern, subject); }
         if eat(c, "_") {
             if shared != null || spelled(c.tok, "|") { error(c.prev, "use _ in its own match arm") }
-            install_bindings(c, &pattern, null, null)
+            captures.first = pattern.first
+            captures.last = pattern.last
             return !spelled(c.tok, "if")
         }
         var ok = 0
         var after = c.tok
         if cases.structural {
             item.site = c.tok
-            let last = binding_end(c.tok)
+            let last = single_pattern_end(c.tok)
             if last == null { error(c.tok, "expected a constructor, record or array pattern") }
             after = last.next
         } else {
@@ -198,8 +193,7 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
         let more = spelled(after, "|")
         if more && join == null {
             join = label(c)
-            shared = alloc_one(AlternativeBindings, c.mem)
-            if c.body.locals != null { shared.depth = c.body.locals.depth }
+            shared = patterns.new(*u8, *AlternativeBinding, c.mem, spelling_hash, equal)
         }
         let miss = if more { label(c) } else { next }
         if cases.structural {
@@ -215,8 +209,11 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
                 branch(c, OP_FALSE, upper, miss)
             }
         }
-        match_bindings(c, &pattern, shared)
-        if shared != null { check_alternative(c, shared) }
+        if alternative == null {
+            captures.first = pattern.first
+            captures.last = pattern.last
+        }
+        if shared != null { share_bindings(c, shared, captures.first, pattern.first, alternative) }
         count += 1
         if !more { break }
         expect(c, "|")
@@ -226,11 +223,14 @@ fn match_patterns(c: *Compiler, subject: *Value, cases: *MatchCoverage, next: *I
         }
         branch(c, OP_JUMP, 0, join)
         add_ins(c, miss)
-        shared.site = c.tok
+        alternative = c.tok
         item.next = alloc_one(MatchPattern, c.mem)
         item = item.next
     }
-    if join != null { add_ins(c, join) }
+    if join != null {
+        add_ins(c, join)
+        captures.test = join
+    }
     if cases.structural { return product_coverage(c, cases, &first, spelled(c.tok, "if")) }
     if cases.numbers != null { return integer_coverage(c, cases, &first) }
     if spelled(c.tok, "if") {

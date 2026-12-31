@@ -1,0 +1,375 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { join, replace }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, "-e", source],
+        0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--offline", "--lib", "-e", source],
+        1, exact(""), includes(diagnostic))
+}
+
+// Evaluate one source per clause and stop at the first failure
+pub fn test_choices(ctx: *Context) {
+    check(ctx, `type Part = Left(i64) | Right(str, i64) | Absent
+fn read(item: Part) { print("r"); item }
+fn positive(n: i64) { print("p"); n > 0 }
+fn choose(item: Part) = if let Left(x) | Right(_, x) = read(item), positive(x),
+    let Left(y) | Right(_, y) = read(Left(x + 1)) { x + y } else { 0 }
+for p in [Left(1), Right("W", 20), Right("E", -1), Absent] {
+    let n = choose(p)
+    println("=", n)
+}`, "rpr= 3\nrpr= 41\nrp= 0\nr= 0\n")
+}
+
+// Use the first successful pattern even if a later condition fails
+pub fn test_order(ctx: *Context) {
+    check(ctx, `fn first(pair: [2]i64) {
+    let x = 99
+    if let [x, 1..=100] | [1..=100, x] = pair, { print(x); x >= 10 } { x } else { x }
+}
+for pair in [[2, 22], [20, 1], [42, 0], [0, 0], [2, 120]] {
+    let n = first(pair)
+    println("=", n)
+}
+var n = 42
+if let x @ 1..10 | x @ 40..50 = n, { n = 0; true } { println(n, x) }`, "2= 99\n20= 20\n0= 99\n= 99\n120= 120\n0 42\n")
+}
+
+// Keep outer names visible in the initializer and fallback, and run cleanups on a miss
+pub fn test_fallback(ctx: *Context) {
+    check(ctx, `type Step = Go(i64) | Back(str, i64) | Stop
+fn step(s: Step, n: i64) -> i64 {
+    let Go(n) | Back(_, n) = { print(n); s } else { return n }
+    n
+}
+for item in [Go(20), Back("up", 22), Stop] { let x = step(item, 9); println("=", x) }
+let pairs = [[1, 20], [2, 100], [0, 0], [22, 1]]
+fn mark() { print(".") }
+for p in pairs {
+    defer mark()
+    let [1, x] | [x, 1] = p else { continue }
+    print(x)
+}
+println()`, "9= 20\n9= 22\n9= 9\n20...22.\n")
+}
+
+// Copy writable aliases and reordered payloads into distinct slots
+pub fn test_mutable(ctx: *Context) {
+    check(ctx, `type Input = Left(i64, [2]i64) | Right([2]i64, bool, i64)
+fn change(item: Input) {
+    var full @ Left(n, pair) | full @ Right(pair, _, n) = item
+    n += 1
+    pair[0] += 10
+    println(full, n, pair)
+    full = Left(0, [0, 0])
+    println(item, n, pair)
+}
+change(Left(20, [1, 2]))
+change(Right([3, 4], true, 22))`, "Left(20, [1, 2]) 21 [11, 2]\nLeft(20, [1, 2]) 21 [11, 2]\nRight([3, 4], true, 22) 23 [13, 4]\nRight([3, 4], true, 22) 23 [13, 4]\n")
+}
+
+// Cover a whole annotated type and distinguish nullary cases from ordinary names
+pub fn test_typed(ctx: *Context) {
+    check(ctx, `import std.option as opt
+type Color = Red | Blue
+let Red | Blue = Blue
+let true | false = false
+let 0..128 | 128..=255: u8 = 42
+let n @ 0..128 | n @ 128..=255: u8 = 255
+let yes @ true | yes @ false = true
+let opt.Some(x @ 1..10) | opt.Some(x @ 20..=22): opt.Option(u8) = opt.Some(22) else { return }
+println(n + 1, yes, x)
+let values = [Red, Blue]
+for i, Red | Blue in values { print(i) }
+println()
+for 0..128 | 128..=255 in [0u8, 255u8] { print("b") }
+for "" | [_, ..] in ["", "x", "xy"] { print("s") }
+println()`, "0 true 22\n01\nbbsss\n")
+}
+
+// Reevaluate a chained condition and allow any final pattern to enter the loop
+pub fn test_loop(ctx: *Context) {
+    check(ctx, `type Step = Go(i64) | Tick(i64) | Stop
+fn read(i: i64) -> Step {
+    print(i)
+    match i { 0 => Go(20), 1 => Tick(22), _ => Stop }
+}
+var i = 0
+var total = 0
+while let Go(n) | Tick(n) = read(i), n > 0 {
+    total += n
+    i += 1
+}
+println("=", total)
+var k = 3
+while let n @ 2..=3 | n @ 1 = k { print(n); k = n - 1 }
+println("=", k)`, "012= 42\n321= 0\n")
+}
+
+// Share names through loop filters and both kinds of comprehension
+pub fn test_iteration(ctx: *Context) {
+    check(ctx, `type Item = Left(i64) | Right(str, i64) | Empty
+let items = [Left(20), Empty, Right("west", 22), Left(-1)]
+fn mark(i: i64) { print(i) }
+var total = 0
+for i, let Left(x) | Right(_, x) in items {
+    defer mark(i)
+    if x < 0 { continue }
+    total += x
+}
+println("=", total)
+let a = [for i, let Left(x) | Right(_, x) in items if x > 0 => x + i]
+let b = [for item in items if let Left(x) | Right(_, x) = item if x > 0 => x]
+println(a, b)
+let rows = [[1, 20], [2, 22]]
+println([for [1, n] | [_, n] in rows => n])
+for [1, n] | [_, n] in rows { println(n) }
+let for = [40, 2]
+println(for[0] | for[1])`, "023= 42\n[20, 24] [20, 22]\n[20, 22]\n20\n22\n42\n")
+}
+
+// Keep the matched slice and skip short inputs before accessing either endpoint
+pub fn test_views(ctx: *Context) {
+    check(ctx, `fn part(s: str) -> str {
+    let ['(', ..inside, ')'] | ['[', ..inside, ']'] = s else { return "?" }
+    inside
+}
+for text in ["", "a", "(hi)", "[OK]", "[bad)"] { println(part(text)) }
+let words = ["", "yes", "y", "no"]
+println([for i, let "yes" | ['y'] in words => i])
+fn trim(xs: []i64) -> []i64 {
+    let [0, ..tail] | [..tail, 0] = xs else { return xs }
+    tail
+}
+println(trim([0, 20, 22][..]), trim([20, 22, 0][..]))`, "?\n?\nhi\nOK\n?\n[1, 2]\n[20, 22] [20, 22]\n")
+}
+
+// Skip all pattern groups during contextual lookahead in calls and match arms
+pub fn test_context(ctx: *Context) {
+    check(ctx, `struct Reading { high: bool, first: i64, last: i64 }
+fn choose(r: Reading) -> i64 {
+    let { high: true, first: x, .. } | { high: false, last: x, .. } = r
+    x
+}
+let a = Reading { high: true, first: 20, last: 5 }
+let b = Reading { high: false, first: 6, last: 22 }
+println(choose(a) + choose(b))
+for { high: true, first: x, .. } | { high: false, last: x, .. } in [a, b] { print(x) }
+println()
+fn take(byte: u8) -> u8 = byte
+let n = take((if let { high: true, first: 20, .. }
+        | { high: false, last: 22, .. } = a { 42 } else { 1 }))
+println(n)
+println(match false {
+        true => 0
+        false => if let { high: true, .. } | { last: 22, .. } = b { 42 } else { 0 }
+    })`, "42\n2022\n42\n42\n")
+}
+
+// Evaluate byte alternatives on read-only strings at compile time
+pub fn test_constant(ctx: *Context) {
+    check(ctx, `fn parse(s: str) {
+    if let ['+', n @ '0'..='9'] | [n @ '0'..='9'] = s { n - '0' } else { 0 }
+}
+const first = parse("+4")
+const second = parse("2")
+println(first, second)`, "4 2\n")
+}
+
+// Reject mismatched or duplicate captures at the offending alternative
+pub fn test_names(ctx: *Context) {
+    reject(ctx, `type Step = Left(i64) | Right(i64)
+let y = 42
+if let Left(x) | Right(y) = Left(1) {}`,
+        ":3:24: error: first alternative does not bind y")
+    reject(ctx, `type Step = Left(i64) | Right(i64)
+if let Left(x) | Right(_) = Left(1) {}`,
+        ":2:18: error: alternative must also bind x")
+    reject(ctx, `type Step = Left(i64) | Right(str)
+let Left(x) | Right(x) = Left(1)`,
+        ":2:21: error: expected i64, found str")
+    reject(ctx, `if let [x, x, 1] | [x, _, 2] = [20, 22, 1] {}`,
+        ":1:12: error: duplicate binding x")
+    reject(ctx, `if let [x, _, 1] | [x, x, 2] = [20, 22, 1] {}`,
+        ":1:24: error: duplicate binding x")
+}
+
+// Show a missing case for a partial binding and reject unreachable alternatives
+pub fn test_coverage(ctx: *Context) {
+    reject(ctx, `type Step = Left(i64) | Right(i64) | Stop
+fn get(p: Step) { let Left(x) | Right(x) = p; x }`,
+        ":2:23: error: add else { return ... } to handle a missing case such as Stop")
+    reject(ctx, `type Step = Value(bool, i64) | Done
+fn get(p: Step) { let Value(true, _) | Done = p }`,
+        "a missing case such as Value(false, _)")
+    reject(ctx, `let n @ 1..128 | n @ 128..=255: u8 = 42`,
+        "these alternatives can fail to match")
+    reject(ctx, `let "yes" | "ok" = "ok"`,
+        "these alternatives can fail to match")
+    reject(ctx, `type Step = Left(i64) | Right(i64)
+if let Left(x) | Left(x) = Left(1) {}`,
+        ":2:18: error: duplicate pattern for Left")
+    reject(ctx, `if let 0..10 | 1..9 = 42 {}`,
+        "unreachable range pattern")
+    reject(ctx, `if let 0..10 | 200..=256: u8 = 42 {}`,
+        "pattern does not fit u8")
+}
+
+// Require an exiting fallback exactly when needed and an explicit filter on partial loops
+pub fn test_exits(ctx: *Context) {
+    reject(ctx, `type Step = Left(i64) | Right(i64)
+let Left(x) | Right(x) = Left(1) else { return }`,
+        "this pattern always matches")
+    reject(ctx, `type Step = Left(i64) | Right(i64) | Stop
+let Left(x) | Right(x) = Left(1) else { println("bad") }`,
+        "the else block must exit")
+    reject(ctx, `type Step = Left(i64) | Right(i64) | Stop
+for Left(x) | Right(x) in [Left(1), Stop] {}`,
+        "Put let before the element pattern")
+    reject(ctx, `for x, let [1, x] | [x, 1] in [[1, 2]] {}`,
+        "use different names for the index and element")
+    reject(ctx, `verified fn bad(xs: [2]i64) -> i64 ensures result == 1 {
+    let vals = [for let n @ 0 | n @ 1 in xs => n]
+    vals.len
+}`,
+        "a filtered comprehension produces a slice")
+}
+
+// Keep names out of the source and failure paths, and keep let immutable
+pub fn test_scope(ctx: *Context) {
+    reject(ctx, `type Step = Left(i64) | Right(i64)
+let Left(x) | Right(x) = Left(x)`,
+        "unknown name x")
+    reject(ctx, `fn f(n: i64) { let x @ 1 | x @ 2 = n else { return x }; x }`,
+        "unknown name x")
+    reject(ctx, `if let x @ 1 | x @ 2 = 42 {} else { println(x) }`,
+        "unknown name x")
+    reject(ctx, `for let [1, x] | [x, 1] in [[1, 2]] {}
+println(x)`,
+        "unknown name x")
+    reject(ctx, `let x @ true | x @ false = true
+x = false`,
+        "'x' is read-only")
+}
+
+// Preserve lifetimes, permissions and index bounds on every path
+pub fn test_borrows(ctx: *Context) {
+    reject(ctx, `type Line = Left([]i64) | Right([]i64)
+fn bad(xs: []i64, flag: bool) -> []i64 {
+    let ys = [1, 2]
+    let Left(out) | Right(out) = if flag { Left(xs) } else { Right(ys[..]) }
+    out
+}`,
+        "cannot return a view of local storage")
+    reject(ctx, `let xs = [[1, 2], [3, 4]]
+let borrowed = [for row @ [1, n] | row @ [_, n] in xs => row[..]]`,
+        "cannot keep a view of a temporary reused by the next iteration")
+    reject(ctx, `fn bad(xs: [var]i64) { if let all @ [1, ..] | all @ [2, ..]: []i64 = xs { all[0] = 0 } }`,
+        "assignment needs a writable place")
+    reject(ctx, `fn bad(xs: []i64) { if let all @ [x] | all @ [x, _, ..] = xs { println(all[1]) } }`,
+        "could not prove the index is in bounds")
+}
+
+// Diagnose malformed separators and top-level wildcards
+pub fn test_syntax(ctx: *Context) {
+    reject(ctx, `if let true || false = true {}`,
+        "use | between pattern alternatives")
+    reject(ctx, `if let 1 | = 42 {}`,
+        ":1:12: error: expected a pattern after |")
+    reject(ctx, `for let [1, x] | in [[1, 2]] {}`,
+        ":1:18: error: expected a pattern after |")
+    reject(ctx, `if let _ | 1 = 42 {}`,
+        "a top-level _ cannot be combined")
+    reject(ctx, `if let n @ 1 | n @ _ = 42 {}`,
+        ":1:20: error: a top-level _ cannot be combined")
+}
+
+// Replay both success paths, including loops that only enter through the first pattern
+pub fn test_proof(ctx: *Context) {
+    let code: str = `verified fn clip(n: i64) -> i64 ensures -5 <= result && result <= 5 {
+    let x @ -5..0 | x @ 1..=5 = n else { return 0 }
+    x
+}
+verified fn preserve(n: i64) -> i64 ensures result == n {
+    let x @ -9223372036854775808..0 | x @ 0..=9223372036854775807 = n
+    x
+}
+verified fn total() -> i64 ensures result == 42 {
+    let rows = [[1, 20], [0, 88], [2, 22]]
+    var total = 0
+    for let [1, n] | [2, n] in rows unroll 4 { total += n }
+    total
+}
+verified fn values() -> [2]i64 ensures result[0] == 20 && result[1] == 22 {
+    [for [1, n] | [_, n] in [[1, 20], [2, 22]] => n]
+}
+verified fn three() -> i64 ensures result == 0 {
+    var n = 3
+    while let x @ 1..=3 | x @ 6 = n unroll 3 { n = x - 1 }
+    n
+}
+verified fn count(xs: []i64) -> i64 ensures result == xs.len {
+    var n = 0
+    while let [h] | [h, _, ..] = xs[n..]
+        invariant 0 <= n && n <= xs.len
+        decreases xs.len - n
+    {
+        n += 1
+    }
+    n
+}`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, code, str(target)); }
+    reject(ctx, replace(ctx.mem, code, "x @ 1..=5", "x @ 1..=6"), "counterexample: clip(n = 6)")
+    reject(ctx, replace(ctx.mem, code, "unroll 3", "unroll 2"), "loop may exceed unroll bound")
+    reject(ctx, replace(ctx.mem, code, "unroll 4", "unroll 2"), "loop may exceed unroll bound")
+    reject(ctx, replace(ctx.mem, code, "decreases xs.len - n", "decreases n"), "does not strictly decrease")
+}
+
+// Resolve both binding sites to one name with a scope starting after the initializer
+pub fn test_editor(ctx: *Context) {
+    let uri = l.uri(ctx, "main.jhp")
+    let lines: [6]str = [
+        "type T = A(i64) | B(i64) | None",
+        "let item = A(42)",
+        "if let A(n) | B(n) = item, n > 0 {",
+        "    println(n)",
+        "} else { println(item) }",
+        "println(item)",
+    ]
+    let c = l.session(ctx)
+    l.open(c, uri, join(ctx.mem, lines, "\n"))
+    let first = l.index(lines[2], "A(n)") + 2
+    let second = l.index(lines[2], "B(n)") + 2
+    l.query(c, 1, "definition", uri, 2, second)
+    l.query(c, 2, "completion", uri, 2, l.index(lines[2], "item"))
+    l.query(c, 3, "completion", uri, 2, l.index(lines[2], "n >"))
+    l.query(c, 4, "completion", uri, 3, l.index(lines[3], "println"))
+    l.query(c, 5, "completion", uri, 4, l.index(lines[4], "println"))
+    l.query(c, 6, "completion", uri, 5, 0)
+    l.rename(c, 7, uri, 2, second, "amount")
+    l.run(c)
+    l.counts(c, uri, [0])
+    expect_equal(l.range(l.result(c, 1)), l.span(2, first, first + 1))
+    for id in 2..=6 { expect_equal(l.has_label(l.result(c, id), "n"), id == 3 || id == 4) }
+    expect_equal(l.count(l.changes(c, 7, uri)), 4)
+}
+
+// Recognize the final in while preserving ordinary subscripts and bitwise expressions
+pub fn test_format(ctx: *Context) {
+    expect_input(ctx, [ctx.compiler, "fmt", "-"], `for[1,x]|[_,x]in[[1,2]]{println(x)}
+for let A(x)|B(x)in[a,b]{}
+if let Left(x)|Right(x)=item,x>0{println(x)}
+let for=[1,2]
+println(for[0]|for[1])`,
+        0, exact(`for [1, x] | [_, x] in [[1, 2]] { println(x) }
+for let A(x) | B(x) in [a, b] {}
+if let Left(x) | Right(x) = item, x > 0 { println(x) }
+let for = [1, 2]
+println(for[0] | for[1])
+`), exact(""))
+}

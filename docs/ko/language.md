@@ -1999,7 +1999,6 @@ for minimum in [3, 10] {
   `if let Some([x, _]) = p { println(x) }`는 두 원소 중 첫 번째를 꺼냅니다.
   `if let Some(n): Option(u8) = read() { println(n) }`에서 패턴 뒤의
   타입은 `=` 오른쪽 값 전체의 타입입니다.
-  여러 패턴을 `|`로 묶으려면 `match`를 쓰세요.
 - `while let`은 반복할 때마다 조건을 다시 검사합니다.
   [`std.input`](api.md#숫자나-글자를-한-줄씩-입력받기)에서 `read_int`와
   `Ok`를 가져와 `while let Ok(n) = read_int() { println(n) }`을 써 보세요.
@@ -2079,6 +2078,36 @@ println(total)
 `let None = item else { return }`으로 검사합니다. 항상 맞는 패턴에는
 `else`를 생략합니다. 가령 `type Pair = Both(i64, i64)`라면
 `let Both(a, b) = p`로 두 값을 꺼냅니다.
+
+### 여러 패턴에서 같은 이름으로 값 꺼내기
+
+완성된 패턴을 `|`로 이을 수 있습니다. 왼쪽이나 오른쪽으로 움직이면
+이동 거리를 꺼냅니다. 제자리에 있으면 함수는 0을 돌려주고 배열
+내포식은 그 원소를 건너뜁니다.
+
+```jihoop run
+type Move = Left(i64) | Right(i64) | Wait
+
+fn distance(step: Move) {
+    let Left(n) | Right(n) = step else { return 0 }
+    n
+}
+
+let steps = [Left(20), Wait, Right(22)]
+println([for let Left(n) | Right(n) in steps => n], distance(Wait))
+```
+
+실행하면 `[20, 22] 0`이 나옵니다. 각 패턴은 같은 이름에 같은 타입의
+값을 바인딩해야 합니다. 입력을 한 번 계산한 뒤 처음 맞은 패턴에서
+꺼낸 값을 씁니다.
+`if let Left(n) | Right(n) = step, n > 0 { … }`에서 조건은 한 번만
+검사합니다. 조건이 거짓이어도 다른 패턴을 다시 시도하지 않습니다.
+`while let`과 배열 내포식의 조건에도 같은 규칙을 적용합니다.
+
+`Move`에 `Left`와 `Right`만 있다면 두 패턴으로 모든 값을 처리할 수
+있습니다. 이때는 `else` 없이 `let Left(n) | Right(n) = step`으로 쓰거나
+`for Left(n) | Right(n) in steps { … }`로 반복할 수 있습니다. 꺼낸
+복사본을 바꾸려면 `var`를 쓰세요.
 
 ## 컴파일 타임 실행
 

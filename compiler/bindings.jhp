@@ -5,7 +5,7 @@ struct LocalPattern {
     first: *Arg
     last: *Arg
     failure: *Ins
-    test: *Ins
+    test: *Ins // final branch or the success label shared by alternatives
     writable: bool
     item: *MatchPattern
     last_limit: *PatternLimit
@@ -27,12 +27,35 @@ fn alias_target(first: *Token) -> *Token {
     t
 }
 
-fn binding_end(first: *Token) -> *Token {
+fn single_pattern_end(first: *Token) -> *Token {
     let open = alias_target(first)
     if open.kind == TK_STR { return open }
     if open.kind == TK_NAME { return named_operand_end(open) }
     if spelled(open, "{") || spelled(open, "[") { return open.close }
     if integer_pattern_start(open) { return integer_pattern_end(open) }
+    null
+}
+
+fn pattern_separator(t: *Token) -> bool { spelled(t, "|") || spelled(t, "||") }
+
+// Only the outer level accepts alternatives, as in a match arm. Braces
+// and brackets of later alternatives belong to the pattern too.
+fn binding_end(first: *Token) -> *Token {
+    var start = first
+    while true {
+        let end = single_pattern_end(start)
+        if end == null {
+            if start == first { return null }
+            error(start, "expected a pattern after |")
+        }
+        if spelled(end.next, "||") { error(end.next, "use | between pattern alternatives") }
+        let more = spelled(end.next, "|")
+        if (more || start != first) && spelled(end, "_") && spelled(alias_target(start), "_") {
+            error(end, "a top-level _ cannot be combined with other patterns")
+        }
+        if !more { return end }
+        start = end.next.next
+    }
     null
 }
 
@@ -180,7 +203,7 @@ fn sequence_pattern(open: *Token) -> SequencePattern {
             if t.next.kind == TK_NAME && same_line(t, t.next) { t = t.next }
         } else if !spelled(t, ",") {
             shape.count += 1
-            let last = binding_end(t)
+            let last = single_pattern_end(t)
             if last != null { t = last }
             else if t.close != null { t = t.close }
         }
@@ -327,15 +350,32 @@ fn bind_parts(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64) {
     }
 }
 
-fn read_binding(c: *Compiler, pattern: *LocalPattern, keyword: *Token, open: *Token, after: *Token, source: *Value) {
+// Return whether some input can miss every alternative. A shared join
+// replaces the final test when several paths can enter a loop body.
+fn read_binding(c: *Compiler, pattern: *LocalPattern, keyword: *Token, open: *Token,
+    after: *Token, source: *Value) -> bool {
     let last = c.prev
     let rest = c.tok
     c.tok = open
     c.prev = keyword
-    bind_parts(c, pattern, source, 0)
+    var fallible = false
+    if single_pattern_end(open).next == after {
+        bind_parts(c, pattern, source, 0)
+        fallible = pattern.test != null
+    } else {
+        let subject = quoted_view(c, freeze(c, source))
+        var cases = match_coverage(c, open, subject.ty)
+        let miss = if pattern.failure == null { label(c) } else { pattern.failure }
+        fallible = !match_patterns(c, subject, &cases, miss, pattern)
+        if pattern.failure == null {
+            if fallible { missing_pattern(c, open, subject.ty, &cases, true) }
+            add_ins(c, miss)
+        }
+    }
     if c.tok != after { error(c.tok, "expected = after the binding pattern") }
     c.tok = rest
     c.prev = last
+    fallible
 }
 
 fn install_bindings(c: *Compiler, pattern: *LocalPattern, start: *Token, end: *Token) {
@@ -358,9 +398,9 @@ fn finish_binding(c: *Compiler, keyword: *Token, open: *Token, after: *Token, so
     pattern.writable = spelled(keyword, "var")
     let rest = c.tok
     if spelled(rest, "else") { pattern.failure = label(c) }
-    read_binding(c, &pattern, keyword, open, after, source)
+    let fallible = read_binding(c, &pattern, keyword, open, after, source)
     if eat(c, "else") {
-        if pattern.test == null { error(rest, "this pattern always matches. Remove the else block") }
+        if !fallible { error(rest, "this pattern always matches. Remove the else block") }
         let success = label(c)
         branch(c, OP_JUMP, 0, success)
         add_ins(c, pattern.failure)
@@ -382,13 +422,13 @@ fn binding_source(c: *Compiler, open: *Token, hint: *Ty) -> *Value {
     let input = typed_expr(c, hint)
     let source = if input.mode == INDIRECT { freeze(c, input) } else { input }
     if hint != null {
-        let capture = pattern_alias(open)
-        if capture { require_value(init, hint, source) }
+        let whole = pattern_alias(open) || spelled(single_pattern_end(open).next, "|")
+        if whole { require_value(init, hint, source) }
         else { require_type(init, hint, source) }
-        // A []T annotation can drop write permission. A whole-value
-        // binding must also see the declared width of a literal or
-        // the explicit pointer type of a quoted string or null.
-        if prefer_read_only_slice(source.ty, hint) || (capture && (source.ty != hint || source.quoted != null)) {
+        // A []T annotation can drop write permission. Aliases and
+        // coverage checks also need the declared width of a literal
+        // or the explicit pointer type of a quoted string or null.
+        if prefer_read_only_slice(source.ty, hint) || (whole && (source.ty != hint || source.quoted != null)) {
             return value(c, hint, freeze(c, source).pos)
         }
     }

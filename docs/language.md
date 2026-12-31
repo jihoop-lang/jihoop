@@ -2005,11 +2005,10 @@ prints `no score`. Change `10` to `9` and predict the next result.
 - The expression after `=` runs once. A successful match makes `score`
   available to later conditions and the body. The `else` is optional.
   Use `match` to check every case.
-- Use one pattern, including nested fields, elements or constructors.
+- A pattern can contain nested fields, elements or constructors.
   For example, `if let Some([x, _]) = p { println(x) }` picks the first
   element of a pair. A type after the pattern describes the entire
   subject, as in `if let Some(n): Option(u8) = read() { println(n) }`.
-  Use `match` for alternatives with `|`.
 - `while let` repeats the test before every iteration. With `read_int`
   and `Ok` from [`std.input`](api.md#read-a-number-or-a-line),
   `while let Ok(n) = read_int() { println(n) }` echoes integers up to
@@ -2087,6 +2086,35 @@ value, so write `Some(None())` or `Some(opt.None)` to test a nested
 constructor with no payload. At the top level `let None = item else { return }`
 tests the constructor directly. If the pattern always matches, omit `else`.
 For example, given `type Pair = Both(i64, i64)`, use `let Both(a, b) = p`.
+
+### Bind the same names in several patterns
+
+Use `|` between complete patterns. Either direction gives a distance.
+For a `Wait` step, the function returns zero and the comprehension
+skips the step.
+
+```jihoop run
+type Move = Left(i64) | Right(i64) | Wait
+
+fn distance(step: Move) {
+    let Left(n) | Right(n) = step else { return 0 }
+    n
+}
+
+let steps = [Left(20), Wait, Right(22)]
+println([for let Left(n) | Right(n) in steps => n], distance(Wait))
+```
+
+This prints `[20, 22] 0`. Each alternative must bind the same names with
+the same types. Jihoop evaluates the input once and uses the first match.
+In `if let Left(n) | Right(n) = step, n > 0 { … }`, a failed condition
+ends the test without trying another pattern. The same rule applies to
+`while let` and comprehension filters.
+
+If `Move` had only `Left` and `Right`, the two patterns would cover every
+value. You could then write `let Left(n) | Right(n) = step` without an
+`else` or use `for Left(n) | Right(n) in steps { … }`. Use `var` for
+writable copies.
 
 ## Compile-time execution
 
