@@ -1082,6 +1082,23 @@ Jihoop checks all four numbers as bytes and selects `[28, 42]`. You can
 also write `([[7, 14], [28, 42]][1..])[0]` to take a slice and select its
 first row. Indexing an existing array keeps the element type it already has.
 
+Use a pattern to pick several elements in one step.
+
+```jihoop run
+let readings = [7, 20, 22, 9]
+let [first, ..middle, last] = readings
+let [a, b] = middle
+println(first, a + b, last)
+```
+
+This prints `7 42 9`. The compiler knows that `middle` has type `[2]i64`.
+Each binding gets a copy. Use `var` to change the copies. A pattern
+with no `..` must cover every element. Use `_` to skip one element,
+`..` to skip any number or `..name` to copy one or more into a fixed
+array. A pattern can have one `..`, anywhere. These rules also apply
+to SIMD lanes. You can nest patterns, as in
+`let [[x, _], [_, y]] = [[10, 2], [7, 32]]`.
+
 Indices are zero-based `i64` values. A literal outside the array is
 a compile error. For a dynamic index the compiler must establish
 `0 <= i < a.len` on every path to the access. This also applies to

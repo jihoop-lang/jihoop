@@ -13,16 +13,64 @@ fn bind_part(c: *Compiler, pattern: *LocalPattern, name: *Token, part: *Value) {
     if prior != null && (pattern.outer == null || prior.depth > pattern.outer.depth) {
         report(name, "duplicate binding ", name.text)
     }
-    // Each field is a place in the original value. Snapshot it into its
+    // Each part is a place in the original value. Snapshot it into its
     // own slots for both let and var, even when the input is immutable.
     let v = freeze(c, part)
     push_local(c, name, v.ty, v.pos, pattern.writable)
     if name.src.index != null { index_local(name, v.ty, pattern.writable, pattern.start, c.body.scope_end) }
 }
 
+// Count only the patterns after .. at this level. Delimiter links skip
+// a whole nested pattern, including any rest of its own, in one step.
+fn pattern_suffix(start: *Token, close: *Token) -> i64 {
+    var t = start
+    var size = 0
+    while t != close {
+        if spelled(t, "..") { error(t, "an array pattern can contain only one ..") }
+        if !spelled(t, ",") {
+            size += 1
+            if t.close != null { t = t.close }
+        }
+        t = t.next
+    }
+    size
+}
+
+fn bind_array(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) {
+    let open = take(c)
+    let ty = source.ty
+    if !fixed_sequence(ty) { report(open, "an array pattern needs a fixed array or vector, found ", ty.name) }
+    var i = 0
+    while !eat(c, "]") {
+        if eat(c, "..") {
+            let rest = c.prev
+            var name: *Token = null
+            if !new_line(c) && c.tok.kind == TK_NAME { name = identifier(c) }
+            let count = ty.count - i - pattern_suffix(c.tok, open.close)
+            if count < 0 { report(rest, "too many elements in pattern for ", ty.name) }
+            if name != null && !spelled(name, "_") {
+                if count == 0 { error(name, "a named array rest needs at least one element. Use .. to skip an empty rest") }
+                var field = zeroed(Field)
+                field.ty = array_type(c, ty.base, count, name)
+                layout(c, field.ty, name, 0)
+                field.offset = i * ty.base.size
+                bind_part(c, pattern, name, field_place(c, source, &field))
+            }
+            i += count
+        } else {
+            if i >= ty.count { report(c.tok, "too many elements in pattern for ", ty.name) }
+            bind_parts(c, pattern, element_place(c, source, i), depth + 1)
+            i += 1
+        }
+        separator(c, "]")
+    }
+    if i < ty.count { report(open, "use .. or bind every element of ", ty.name) }
+}
+
 fn bind_parts(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) {
     if depth > 128 { error(c.tok, "binding pattern nesting too deep") }
     let site = c.tok
+    if spelled(site, "[") { bind_array(c, pattern, source, depth); return }
     if !eat(c, "{") {
         bind_part(c, pattern, identifier(c), source)
         return
@@ -65,7 +113,11 @@ fn bind_pattern(c: *Compiler, writable: bool) {
     if eat(c, ":") { hint = concrete_type(c) }
     expect(c, "=")
     let init = c.tok
-    let source = freeze(c, typed_expr(c, hint))
+    // No user expression runs between the individual copies. A local
+    // already has stable storage, even when declared with var. Avoid a
+    // second full-sized array just to select its first or last element.
+    let input = typed_expr(c, hint)
+    let source = if input.mode == LOCAL { input } else { freeze(c, input) }
     if hint != null { require_type(init, hint, source) }
     var pattern = LocalPattern { outer: c.body.locals, start: c.tok, writable }
     let last = c.prev
