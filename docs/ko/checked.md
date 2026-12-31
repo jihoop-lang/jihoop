@@ -151,6 +151,34 @@ def main() : Unit ! IO {
 `match`에서도 모든 분기에 같은 타입이 적용됩니다. `42`를 `256`으로
 바꿔 보세요. 한 바이트에 담을 수 없는 값을 적은 위치에 오류가 표시됩니다.
 
+## 리스트 길이에 따라 패턴 맞추기
+
+`match`나 함수 정의의 패턴에서 `[src, dst]`는 원소가 정확히 두 개인
+리스트와 일치합니다. 앞쪽 원소를 적은 뒤 `..extra`를 붙이면 나머지
+리스트에 이름을 붙일 수 있고, `..`만 쓰면 나머지를 무시합니다. 패턴을
+위에서부터 검사하므로 아래의 마지막 분기에는 원소가 세 개 이상인
+리스트만 도달합니다.
+
+```jihoop run --checked
+def describe(words : List(String)) : String =
+    match words {
+        [] => "missing file"
+        [file] => file
+        [src, dst] => src ++ " -> " ++ dst
+        [_, _, ..extra] => "extra arguments = " ++ showNat(lengthList(extra))
+    }
+
+def main() : Unit ! IO {
+    println(describe(["a", "b"]))
+    println(describe(["a", "b", "c"]))
+}
+```
+
+실행하면 `a -> b`와 `extra arguments = 1`이 출력됩니다. `[x, ..xs]`는
+`x :: xs`와 같습니다. `xs`는 첫 원소만 떼어 낸 꼬리이므로 재귀 호출의
+인자로 쓸 수 있습니다. `[x, y, ..ys]`의 `ys`는 두 원소를 떼어 낸
+리스트이므로 직접 재귀 호출의 인자로 쓸 수 없습니다.
+
 ## 버퍼 밖으로 값 복사하기
 
 다음 프로그램을 `out/prefix.jihoop`로 저장하고 `out/jihoop out/prefix.jihoop`를

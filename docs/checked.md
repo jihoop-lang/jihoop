@@ -150,6 +150,32 @@ def main() : Unit ! IO {
 The same type applies to every branch of a `match`. Try replacing `42`
 with `256`. The compiler points to the literal that does not fit in a byte.
 
+## Match a list by length
+
+In a `match` or a function equation, `[src, dst]` matches exactly two
+elements. Add `..extra` after the prefix to bind the rest as a list,
+or use `..` to discard it. Patterns are tried in order, so the last arm
+here sees only lists with at least three elements.
+
+```jihoop run --checked
+def describe(words : List(String)) : String =
+    match words {
+        [] => "missing file"
+        [file] => file
+        [src, dst] => src ++ " -> " ++ dst
+        [_, _, ..extra] => "extra arguments = " ++ showNat(lengthList(extra))
+    }
+
+def main() : Unit ! IO {
+    println(describe(["a", "b"]))
+    println(describe(["a", "b", "c"]))
+}
+```
+
+This prints `a -> b` and `extra arguments = 1`. The pattern `[x, ..xs]`
+means `x :: xs`. You can recurse on `xs` because it is the immediate
+tail. In `[x, y, ..ys]`, `ys` is two steps into the list.
+
 ## Copy bytes out of a scope
 
 Save this program as `out/prefix.jihoop` and run
