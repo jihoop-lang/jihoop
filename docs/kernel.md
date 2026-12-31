@@ -394,8 +394,10 @@ Write `[3]i64` in both the proof and the program. The spelling
 `[3]Int64` in a proof denotes the same type. You can use
 `[1, 2, 3]` and `a[2]` directly. A proof accepts 1 to 32 signed words and
 literal indices starting at zero. For a variable index into a fixed
-array of length `n`, use `i: Fin(n)` and write `a[i]`. In a proof,
-`fst(i)` alone loses the bound. The [reversal](../examples/learn/reverse.jhp)
+array of length `n`, use `i: Fin(n)` and write `a[i]`. A smaller positive
+bound works too. For example, `i: Fin(2)` selects one of the first two
+words of a `[4]i64` array. In a proof, `fst(i)` alone loses the bound.
+The [reversal](../examples/learn/reverse.jhp)
 uses the same input in the theorem and the program.
 
 The type `[3]Int64` expands to `Sigma(x: Int64, Sigma(y: Int64, Int64))`.
