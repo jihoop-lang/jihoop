@@ -111,11 +111,17 @@ When the only `comptime` parameters are lengths, a direct call in a
 proof can infer them from fixed `i64` array arguments. In the
 [finite lookup example](../examples/finite_lookup.jhp), `xs: [4]i64`
 selects the same instance for `get(xs, i)`, `get[4](xs, i)` and the
-executable call `get([14, 28, 42, 56], 2)`. The index still needs type
-`Fin(4)`. The same length equations apply to proofs and executable calls.
+executable call `get([14, 28, 42, 56], 2)`. The index is checked against
+`Fin(4)`. A smaller positive constant bound also fits.
+The same length equations apply to proofs and executable calls.
 Five elements in `[2 * N + 1]i64` give `N = 2`.
 
-For a nested array the proof can supply the words in row order. Six
+An argument of type `[2][3]i64` supplies both lengths for `[H][W]i64`.
+A nested literal such as `[[1, 2, 3], [4, 5, 6]]` does the same.
+Each axis can have its own equation. A `[3][4]i64` argument to
+`[H + 1][2 * W]i64` determines `H = 2` and `W = 2`.
+
+The proof can also supply the words in row order. Six
 words determine `H = 2` in `[H][3]i64`. In `[H][W]i64` a second argument
 of type `[W]i64` can supply the missing row width. A repeated parameter
 must give the exact total, so nine words fit `[N][N]i64` with `N = 3`
@@ -1237,6 +1243,8 @@ fn cell(comptime H: i64, comptime W: i64, rows: [H][W]i64,
     ensures result == rows[i][j]
 = rows[i][j]
 
+theorem lookup(rows: [2][3]i64, i: Fin(2), j: Fin(3)) -> cell(rows, i, j) == rows[i][j] by contract
+
 println(cell([[1, 2], [3, 42]], 1, 1))
 ```
 
@@ -1248,8 +1256,10 @@ The same rule applies to a `Fin` result in a postcondition, as in
 `ensures xs[result] == key`. A result is unavailable in `old(...)`.
 
 Each array or record must fit in 32 adjacent `i64` words. The integer
-model uses one flat tuple in declaration and row order. For example,
-a `[2][3]i64` parameter corresponds to `[6]Int64` in a theorem.
+model uses one flat tuple in declaration and row order. In a theorem,
+keep `[2][3]i64` for two-dimensional indexing, or write `[6]Int64` for
+the flat input. A function returning `[2][3]i64` now exposes the rows
+directly. Use `f(xs)[1][2]` to read the last word of the result.
 
 ### Borrow two rows
 
