@@ -19,6 +19,8 @@ pub fn test_scores(ctx: *Context) {
     for mode in ["--static-safety", "--runtime-checks"] {
         expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "examples/lockstep.jhp"],
             0, exact("[8, 14, 20] 42\n"), exact(""))
+        expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "examples/paired_readings.jhp"],
+            0, exact("inlet 17 20 3\noutlet 22 21 -1\ninlet 18 20 2\n"), exact(""))
     }
 }
 
@@ -470,6 +472,128 @@ show([1, 2, 3, 4], [10, -20, 30])`,
     reject(ctx, `let failed = [for x in [1, 2], y in 0..2 => x + y]`, "lockstep iteration needs arrays")
     reject(ctx, `struct R { step: i64 }
 fn bad(value: R) = [for x in value, y in [1, 2] => x + y]`, "lockstep iteration needs arrays")
+}
+
+// Check public functions with no concrete callers first. A single
+// sample length at all known call sites can hide a missing loop bound.
+fn check_public(ctx: *Context, source: str, calls: str, answer: str) {
+    for target in ["x86_64", "wasm32"] {
+        expect_command(ctx, [candidate(ctx), "check", "--offline", "--static-safety", "--lib", "--target", target,
+                "-e", source], 0, exact(""), exact(""))
+    }
+    check(ctx, join(ctx.mem, [source, calls], "\n"), answer)
+}
+
+pub fn test_result_positions(ctx: *Context) {
+    check_public(ctx, `pub fn inspect(xs: []i64, ys: []i64) {
+    let pairs = [for x in xs, y in ys, _ in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, xs[i], ys[i]) }
+    println(xs[..pairs.len], ys[..pairs.len])
+}`, `inspect([1, 2, 3, 4], [10, 20])
+inspect([4], [40, 50, 60, 70])
+inspect([1][..0], [10])`,
+        "11 1 10\n22 2 20\n[1, 2] [10, 20]\n44 4 40\n[4] [40]\n[] []\n")
+    check_public(ctx, `pub fn inspect(xs: []i64, ys: []i64, name: str) {
+    let pairs = [for x in xs, y in ys, c in name, n in [1, 2, 3] if x > 0 => x + y + n]
+    for i, v in pairs { println(v, xs[i], ys[i], name[i]) }
+}`, `inspect([1, 2, 3, 4], [10, 20, 30], "ab")
+inspect([-1, 2, 3], [10], "bcd")`,
+        "12 1 10 97\n24 2 20 98\n")
+    check_public(ctx, `pub fn inspect(xs: []i64, ys: []i64) {
+    var n = 0
+    for x in xs, y in ys if x > 1 { n += 1 }
+    for i in 0..n { println(xs[i], ys[i]) }
+}`, "inspect([1, 2, 3], [10, 20])", "1 10\n")
+}
+
+// After a filter the output index is in range for each input, even
+// when it no longer points to the row that contributed that value.
+pub fn test_result_views(ctx: *Context) {
+    check_public(ctx, `pub fn inspect(a: [4]i64, b: [4]i64) {
+    let xs = [for x in a if x > 0 => x]
+    let ys = [for y in b if y > 0 => y]
+    let pairs = [for x in xs, y in ys if x % 2 == 0 => x + y]
+    for i, v in pairs { println(v, xs[i], ys[i]) }
+}`, `inspect([1, 2, 3, -1], [10, -1, 20, 30])
+inspect([4, -2, -3, -4], [40, 50, 60, 70])`, "22 1 10\n44 4 40\n")
+    check_public(ctx, `pub fn inspect(lo: i64, hi: i64) {
+    let a = [1, 2, 3, 4]
+    let b = [10, 20, 30, 40]
+    if lo < 0 || lo > a.len || hi < 0 || hi > b.len { return }
+    let xs = a[lo..]
+    let ys = b[..hi]
+    let pairs = [for x in xs, y in ys => x + y]
+    let check = [for i, v in pairs => v - xs[i] - ys[i]]
+    println(check)
+}`, `inspect(1, 2)
+inspect(3, 4)
+inspect(4, 3)`, "[0, 0]\n[0]\n[]\n")
+}
+
+pub fn test_result_aliases(ctx: *Context) {
+    check_public(ctx, `pub fn inspect(xs: []i64, ys: []i64) {
+    var view = xs
+    let saved = view
+    let pairs = [for x in view, y in { view = xs[..0]; ys }, _ in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, saved[i], ys[i], view.len) }
+}`, "inspect([1, 2, 3], [10, 20])", "11 1 10 0\n22 2 20 0\n")
+    check_public(ctx, `pub fn inspect(xs: [var]i64, ys: [var]i64) {
+    let pairs = [for x in xs, y in ys, _ in [1, 2, 3] => x + y]
+    for i, v in pairs {
+        xs[i] = v
+        ys[i] = v * 2
+    }
+}`, `var a = [1, 2, 3]
+var b = [10, 20]
+inspect(a[..], b[..])
+println(a, b)`, "[11, 22, 3] [22, 44]\n")
+}
+
+// An old length remains a fact about its captured word. Never transfer
+// the fact to a reassigned source or result descriptor.
+pub fn test_result_rebinding(ctx: *Context) {
+    let why = "could not prove the index is in bounds"
+    let source: str = `fn reset(view: *[]i64) { *view = (*view)[..0] }
+pub fn inspect(xs: []i64, ys: []i64) {
+    var view = xs
+    var pairs = [for x in view, y in ys, _ in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, view[i], ys[i]) }
+}`
+    for update in ["view = xs[..0]", "reset(&view)", "pairs = ys"] {
+        reject(ctx, replace(ctx.mem, source, "for i, v", join(ctx.mem, [update, "for i, v"], "\n    ")), why)
+    }
+    reject(ctx, replace(ctx.mem, source, "y in ys", "y in { view = xs[..0]; ys }"), why)
+    reject(ctx, replace(ctx.mem, source, "=> x + y", "if { reset(&view); true } => x + y"), why)
+    reject(ctx, replace(ctx.mem, source, "println(v", "view = xs[..0]; println(v"), why)
+}
+
+// The reverse inequality does not follow. Nor does the same upper
+// bound apply when a nested loop can produce two values per position.
+pub fn test_result_counterexamples(ctx: *Context) {
+    let why = "could not prove the index is in bounds"
+    let source: str = `pub fn inspect(xs: []i64, ys: []i64) {
+    let pairs = [for x in xs, y in ys, _ in [1, 2, 3] => x + y]
+    for i, v in pairs { println(v, xs[i], ys[i]) }
+}`
+    reject(ctx, replace(ctx.mem, source, "xs[i]", "xs[i + 1]"), why)
+    reject(ctx, replace(ctx.mem, source, "ys[i]", "ys[pairs.len]"), why)
+    reject(ctx, replace(ctx.mem, source, "ys[i]", "ys[..pairs.len + 1]"), "could not prove the slice range")
+    reject(ctx, replace(ctx.mem, source, "in pairs { println(v", "in xs { println(pairs[i]"), why)
+    reject(ctx, replace(ctx.mem, source, "=> x + y", "for j in 0..2 => x + y"), why)
+    reject(ctx, replace(ctx.mem, source, "for x in xs", "for j in 0..2 for x in xs"), why)
+    reject(ctx, `pub fn inspect(xs: []i64, ys: []i64) {
+    var n = 0
+    for x in xs, y in ys { n += 2 }
+    for i in 0..n { println(ys[i]) }
+}`, why)
+    reject(ctx, `pub fn inspect(xs: []i64, ys: []i64, stop: bool) {
+    var n = 0
+    for i in 0..3 {
+        if stop { if i >= xs.len || i >= ys.len { break } }
+        n += 1
+    }
+    for i in 0..n { println(xs[i]) }
+}`, why)
 }
 
 pub fn test_group_proof(ctx: *Context) {

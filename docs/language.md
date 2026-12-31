@@ -1152,6 +1152,24 @@ An `if` guard or a `let` pattern on any input can skip the whole row.
 The index in `[for i, x in xs, y in ys if x < y => i]` still refers
 to the original position in both inputs.
 
+Every index of the result of one group fits all the original inputs.
+Jihoop can prove this for slice parameters and bounded local views.
+Here the third input limits the result to three sums.
+
+```jihoop run
+fn show(xs: []i64, ys: []i64) {
+    let sums = [for x in xs, y in ys, _ in [1, 2, 3] => x + y]
+    for i, sum in sums { println(xs[i], ys[i], sum) }
+}
+show([2, 4, 6], [10, 20])
+```
+
+This prints `2 10 12` and `4 20 24`. A filter can shorten the result
+further. Its positions still fit each input, but a skipped row changes
+which items correspond. To keep the original position, collect
+`[i, x + y]` with `for i, x in xs, y in ys`. A slice you reassign later
+can have a different length. See [paired readings](../examples/paired_readings.jhp).
+
 ### Combine several inputs
 
 Repeat `for` to put the elements of several rows in one array. The
