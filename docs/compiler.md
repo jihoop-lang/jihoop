@@ -821,6 +821,11 @@ jihoop fmt --diff main.jhp
 jihoop fmt --write main.jhp
 ```
 
+For `.jihoop`, the formatter preserves block indentation and the space in
+list application such as `f [42]`. Editors use the extension even for unsaved
+changes. Use `jihoop fmt --checked -` for standard input or
+`jihoop fmt --checked name.jhp` for an unmarked checked file.
+
 `fmt` prints a single file to standard output. Use `-` for standard input.
 `--check` prints each path that needs formatting and returns 1 if any differ.
 Use `--diff` to preview the same changes as a unified diff with three lines
