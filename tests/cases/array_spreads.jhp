@@ -105,6 +105,84 @@ println(rows, xs)`,
         "[[31, 31], [31, 31], [31, 31], [31, 31], [1, 2]] [0, 0, 1, 2, 3, 4, 7, 7, 7, 8]\n")
 }
 
+// Recover row lengths and element types through a generic result.
+pub fn test_project_rows(ctx: *Context) {
+    check(ctx, `fn zeros(comptime N: i64, comptime T: type) -> [N]T = zeroed([N]T)
+fn grow(comptime N: i64, comptime T: type, xs: [N]T) -> [N + 1]T = [..xs, xs[0]]
+fn transpose(comptime H: i64, comptime W: i64, comptime T: type, rows: [H][W]T) -> [W][H]T =
+    [for j in 0..W => [for i in 0..H => rows[i][j]]]
+let a: [6]u8 = grow([1, ..zeros(), 255])
+let b: [3]bool = zeros() |> grow
+let c: [3][2]u8 = transpose([[1, ..zeros()], [..zeros(), 2]])
+println(a, b, c)`,
+        "[1, 0, 0, 0, 255, 1] [false, false, false] [[1, 0], [0, 0], [0, 2]]\n")
+}
+
+// A result can contain a row or describe the input to a record or sum literal.
+pub fn test_project_wrappers(ctx: *Context) {
+    check(ctx, `import std.option { Option, Some, None }
+struct Row(comptime N: i64, T) { data: [N]T }
+fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+fn keep(comptime T: type, a: Option(T)) -> Option(T) = a
+fn id(comptime T: type, row: T) -> T = row
+fn box(comptime M: i64, comptime T: type, value: [M]T) -> Row(M, T) = Row { data: value }
+fn pass_row(comptime N: i64, comptime T: type, xs: Row(N, T)) -> Row(N, T) = xs
+let a: Option([4]u8) = Some([1, ..zeros()]) |> keep |> id
+let b: Row(3, u8) = box([..zeros(), 2])
+let c: Row(5, u8) = pass_row(Row { data: [3, ..zeros(), 4] })
+println(a, b.data, c.data)`,
+        "Some([1, 0, 0, 0]) [0, 0, 2] [3, 0, 0, 0, 4]\n")
+    check(ctx, `type Batch(comptime N: i64, T) = Samples([N]T) | Empty
+fn keep(comptime N: i64, comptime T: type, x: Batch(N, T)) -> Batch(N, T) = x
+fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+let sample: Batch(3, u8) = keep(Samples([1, ..zeros()]))
+let empty: Batch(3, u8) = keep(Empty)
+println(sample, empty)`, "Samples([1, 0, 0]) Empty\n")
+}
+
+// Earlier dimensions can settle a calculated row width. A byte still widens after the call.
+pub fn test_project_prior(ctx: *Context) {
+    check(ctx, `fn fill(comptime N: i64) -> [N][3]u8 = zeroed([N][3]u8)
+fn keep(comptime M: i64, comptime N: i64, a: [M]i64, rows: [N][M + 1]u8) -> [N][M + 1]u8 = rows
+fn first(comptime T: type, a: [1]T) -> T = a[0] + 1
+let grid: [2][3]u8 = keep([1, 2], [..fill()])
+let byte: i64 = first([255u8])
+println(grid, byte)`, "[[0, 0, 0], [0, 0, 0]] 0\n")
+}
+
+// Retain explicit inputs and avoid evaluating N - 1 with a provisional N of 1.
+pub fn test_project_conflicts(ctx: *Context) {
+    reject(ctx, `fn keep(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T = xs
+fn bad() -> [3]u8 = keep(i64, [1, 2, 3])`, "expected [3]u8, found [3]i64")
+    reject(ctx, `fn keep(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T = xs
+fn bad(xs: [2]i64) -> [3]u8 = keep(xs)`, "expected [3]u8, found [2]i64")
+    reject(ctx, `fn grow(comptime N: i64, comptime T: type, xs: [N - 1]T) -> [N]T = [..xs, xs[0]]
+fn bad() -> [1]u8 = grow([1u8])`, "expected [1]u8, found [2]u8")
+    reject(ctx, `struct Row(comptime N: i64) { data: [N]u8 }
+fn grow(comptime N: i64, row: Row(N - 1)) -> Row(N) = Row { data: [..row.data, 0] }
+fn bad(row: Row(2)) -> Row(1) = grow(row)`, "expected Row(1), found Row(3)")
+    reject(ctx, `fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+fn grow(comptime N: i64, comptime T: type, xs: [N - 1]T) -> [N]T = [..xs, xs[0]]
+fn bad() -> [4]u8 = grow([1, ..zeros()])`, "cannot infer array length N")
+}
+
+// Verify every copied position through a call with an inferred length and element type.
+pub fn test_project_proof(ctx: *Context) {
+    let source: str = `verified fn keep(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T
+    ensures forall(i, 0, N, result[i] == xs[i])
+    = xs
+verified fn fill(comptime N: i64, x: i64) -> [N]i64
+    ensures forall(i, 0, N, result[i] == x)
+    = [for _ in 0..N => x]
+verified fn frame(x: i64) -> [5]i64
+    ensures result[0] == 1 && result[4] == 255
+    ensures forall(i, 1, 4, result[i] == x)
+    = keep([1, ..fill(x), 255])
+fn main(argc: i64) -> i64 = frame(argc)[0] - 1`
+    for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
+    reject(ctx, replace(ctx.mem, source, "..fill(x)", "..fill(0)"), "could not prove integer postcondition")
+}
+
 // Count outer expressions across newlines, grouped values and commas in conditions.
 pub fn test_width_lines(ctx: *Context) {
     check(ctx, `fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)

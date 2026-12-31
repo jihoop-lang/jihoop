@@ -148,8 +148,56 @@ fn input_hint(c: *Compiler, pattern: *Ty, types: *TypeBinding, rows: *i64,
 
 fn initializer_expr(c: *Compiler, pattern: *Ty, types: *TypeBinding) -> *Value {
     var rows = 0
-    let hint = input_hint(c, pattern, types, &rows, null, null)
+    var hint = input_hint(c, pattern, types, &rows, null, null)
+    if types != null && can_project_input(pattern, hint, &rows) {
+        // Some([..zeros()]) can use a row shape without binding T.
+        // Keep ordinary scalar payload inference, as in Some(42).
+        let extra = literal_arguments(c, types)
+        if extra != types {
+            let ty = substitute(c, pattern, extra)
+            if ty != null && (ty.kind == TY_ARRAY || ty.kind == TY_RECORD || ty.kind == TY_SUM) {
+                hint = ty
+                rows = 0
+            }
+        }
+    }
     contextual_expr(c, hint, false, null, rows)
+}
+
+// An input can use bare dimensions from a result. Do not evaluate
+// [N - 1] with a provisional N before seeing the actual argument.
+fn direct_dimensions(ty: *Ty) -> bool {
+    if ty.dimension != null && ty.dimension.param == null { return false }
+    if ty.base != null && !direct_dimensions(ty.base) { return false }
+    if callable_type(ty) {
+        var p = ty.fields
+        while p != null {
+            if p.ty != null && !direct_dimensions(p.ty) { return false }
+            p = p.next
+        }
+    }
+    var a = ty.type_args
+    while a != null {
+        if a.dimension != null && a.dimension.param == null { return false }
+        if a.ty != null && !direct_dimensions(a.ty) { return false }
+        a = a.next
+    }
+    true
+}
+
+fn can_project_input(pattern: *Ty, known: *Ty, rows: *i64) -> bool {
+    if pattern.kind == TY_PARAM { return known == null }
+    if pattern.kind == TY_RECORD && pattern.family != null {
+        return (known == null || known.kind == TY_HINT) && direct_dimensions(pattern)
+    }
+    if pattern.kind != TY_ARRAY && pattern.kind != TY_ARRAY_PATTERN { return false }
+    if known != null {
+        if known.kind != TY_SLICE { return false }
+        // A known element can already include a resolved expression.
+        if pattern.kind == TY_ARRAY_PATTERN && pattern.dimension.param != null &&
+            (rows == null || *rows == 0) { return true }
+    }
+    direct_dimensions(pattern)
 }
 
 // A constructor such as Ok(42) supplies T but says nothing about E.
@@ -158,36 +206,26 @@ fn initializer_expr(c: *Compiler, pattern: *Ty, types: *TypeBinding) -> *Value {
 fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     name: *Token, open: *Token, result: *Ty, rows: *i64) -> *Ty {
     let known = input_hint(c, pattern, types, rows, f, result)
-    // A result such as [N + 1]u8 can fill the missing width of an
-    // [N]u8 literal argument. The actual argument still binds N.
-    // Only read a bare count here. Evaluating a speculative [N - 1]
-    // could reject an explicit argument before seeing its real length.
-    if known != null && known.kind == TY_SLICE && pattern.kind == TY_ARRAY_PATTERN &&
-        pattern.dimension.param != null && (rows == null || *rows == 0) && result != null && result.kind == TY_ARRAY {
-        let extra = copy_evidence(c, types)
-        infer(c, extra, f.result, result)
-        let width = resolved_dimension(c, pattern.dimension, extra)
-        if width > 0 { return array_type(c, known.base, width, name) }
-    }
-    if known != null { return known }
-    if pattern.kind == TY_PARAM && result != null && f.result != null {
+    if types != null && result != null && f.result != null && can_project_input(pattern, known, rows) {
         if result.kind == TY_HINT {
             if f.result == pattern && result.propagation != null { return forwarded_propagation(c, result) }
-            return null
+            return known
         }
-        // Forward an exact result context through id(x: T) -> T. A
-        // byte can still widen and a fixed array can still be borrowed
+        // A byte can still widen and a fixed array can still be borrowed
         // by a slice consumer. Preserve the producer's defaults there.
-        if f.result == pattern {
-            if widening_result(c, f, result) || result.kind == TY_SLICE { return null }
-            return result
-        }
-        // In wrap(x: T) -> Option(T), look up the T described by the
-        // destination without committing the call to that specialization.
+        if widening_result(c, f, result) || (f.result.kind == TY_PARAM && result.kind == TY_SLICE) { return known }
+        if pattern.kind == TY_PARAM && f.result == pattern { return result }
+        // In wrap(x: T) -> Option(T) or grow(x: [N]T) -> [N + 1]T,
+        // recover a complete input shape without binding the actual call.
         let extra = copy_evidence(c, types)
         infer(c, extra, f.result, result)
-        return substitute(c, pattern, extra)
+        let shape = substitute(c, pattern, extra)
+        if shape != null {
+            if rows != null { *rows = 0 }
+            return shape
+        }
     }
+    if known != null { return known }
     if pattern.kind != TY_SUM || pattern.family == null { return null }
     let extra = copy_evidence(c, types)
     var end = name

@@ -935,17 +935,24 @@ second call supplies two.
 
 ```jihoop run
 fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+fn grow(comptime N: i64, comptime T: type, xs: [N]T) -> [N + 1]T = [..xs, xs[0]]
 
 let packet: [5]u8 = [1, ..zeros(), 255]
 let longer: [8]u8 = [..packet, ..zeros(), 42]
+let frame: [6]u8 = grow([1, ..zeros(), 255])
 println(packet)
 println(longer)
+println(frame)
 ```
 
-A function parameter or return type can also set the length. If a
-function takes `[N]u8` and returns `[N + 1]u8`, an expected `[6]u8`
-result can guide a five-byte literal argument. This works when the
-input length is a single parameter and the element type is known.
+The result type of `frame` tells `grow` that `N` is 5 and `T` is `u8`.
+Its argument therefore has room for three zeros. The last line prints
+`[1, 0, 0, 0, 255, 1]`. The same rule works for nested rows and for
+arrays inside records or constructors such as `Some([1, ..zeros()])`.
+For a calculated input length such as `[N - 1]T`, supply the length
+independently or let an earlier argument determine `N`.
+Scalar payloads still supply their own type. If a function takes
+`Option(T)`, use `Some(42u8)` to select a byte. `Some(42)` selects `i64`.
 
 Each earlier spread must have a length of its own, and the remaining
 length must be positive. For `[..zeros(), ..zeros()]`, give the first
