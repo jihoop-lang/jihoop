@@ -2540,6 +2540,29 @@ a length for `Missing`, as in the [daily readings example](../examples/series.jh
 When using `?`, any error payload must still have the same type,
 including its dimensions.
 
+When a parameter has type `T` and the declared result contains `T`,
+the expected result can guide a constructor, an array literal or another
+call passed as that argument. The same rule applies in a pipeline.
+
+```jihoop run
+import std.result { Result, Ok, Err }
+
+fn id(comptime T: type, x: T) -> T = x
+fn one(comptime T: type, x: T) -> [1]T = [x]
+fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+
+let packet: Result([2]u8, str) = id(Ok([1, 2]))
+let row: [5]u8 = id([1, ..zeros(), 255])
+let rows: [1][3]u8 = [7, ..zeros()] |> one
+println(packet, row, rows)
+```
+
+This prints `Ok([1, 2]) [1, 0, 0, 0, 255] [[7, 0, 0]]`. The result
+of `one` tells the compiler that its input is a row of three bytes.
+An explicit type argument or an already typed value still takes
+precedence. An `i64` result alone leaves room for a `u8` input, and
+a slice consumer can still borrow a fixed array.
+
 In `None |> value_or(42)`, the fallback `42` makes the missing value an
 `Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error
 for one type and the fallback for the other. The compiler checks all

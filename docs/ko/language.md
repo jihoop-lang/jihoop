@@ -2531,6 +2531,29 @@ println(width(readings(false)), width(sums), width(Series(2).Missing))
 `Missing`의 길이를 추론할 수도 있습니다. `?`를 쓸 때 오류 페이로드가 있다면
 배열 길이까지 타입이 일치해야 합니다.
 
+매개변수의 타입이 `T`이고 선언한 반환 타입에 `T`가 들어 있으면, 기대하는
+결과 타입을 바탕으로 인자 자리에 쓴 생성자, 배열 리터럴, 다른 호출의 타입을
+추론할 수 있습니다. 파이프라인에서도 같은 규칙을 적용합니다.
+
+```jihoop run
+import std.result { Result, Ok, Err }
+
+fn id(comptime T: type, x: T) -> T = x
+fn one(comptime T: type, x: T) -> [1]T = [x]
+fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+
+let packet: Result([2]u8, str) = id(Ok([1, 2]))
+let row: [5]u8 = id([1, ..zeros(), 255])
+let rows: [1][3]u8 = [7, ..zeros()] |> one
+println(packet, row, rows)
+```
+
+`Ok([1, 2]) [1, 0, 0, 0, 255] [[7, 0, 0]]`가 출력됩니다. `one`의 결과
+타입을 보면 입력이 바이트 세 개로 이루어진 행임을 알 수 있습니다.
+직접 적은 타입 인자나 이미 타입이 정해진 값이 우선합니다. 결과에
+`i64`가 필요해도 입력은 `u8`일 수 있고, 슬라이스를 받는 함수는
+고정 길이 배열을 빌릴 수 있습니다.
+
 `None |> value_or(42)`에서는 기본값 `42`가 `None`의 타입이 `Option(i64)`임을
 알려 줍니다. `result_or(Err("sold out"), 0)`에서는 오류 메시지로 오류 타입을,
 기본값으로 성공했을 때의 타입을 알아냅니다. 인자를 계산하는 순서는
