@@ -208,6 +208,31 @@ The answer is `45`. Change `1..10` to `1..4` to get `6`, or to
   condition. In either loop, `break` exits the innermost loop and
   `continue` skips to its next iteration. A `for` loop advances for you.
 
+### Read several sources together
+
+Separate sources with commas to take one element from each at the same
+index. The loop stops as soon as any source runs out.
+
+```jihoop run
+let names = ["oak", "elm", "pine"]
+let counts = [3, 7]
+for i, name in names, count in counts {
+    println(i, name, count)
+}
+```
+
+This prints `0 oak 3` and `1 elm 7`. There is no count for `"pine"`.
+You can combine arrays, SIMD vectors, slices and the bytes of a string.
+For a numeric range or a user-defined iterator, use a separate loop.
+
+Jihoop evaluates all sources once, left to right, even when the first
+is empty. Source expressions see the names from outside the loop.
+Patterns then match from left to right. A failed `let` pattern or an
+`if` guard skips the entire row. The optional shared index goes before
+the first element and keeps counting skipped rows.
+See [weighted scores](../examples/lockstep.jhp) for a function taking
+two slice parameters.
+
 ### Unpack each element
 
 Use a binding pattern in place of the element name in a `for` loop or

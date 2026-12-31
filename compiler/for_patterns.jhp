@@ -63,6 +63,71 @@ fn for_names(c: *Compiler, counter: *ForCounter) -> ForBinding {
     item
 }
 
+// One index advances every input in a comma-separated group. Evaluate
+// all sources before introducing any names from this iteration.
+struct ForInput {
+    binding: ForBinding
+    site: *Token
+    items: *Value
+    next: *ForInput
+}
+
+fn input_length(items: *Value) -> i64 {
+    if fixed_sequence(items.ty) { return items.ty.count }
+    if items.view_extent != null && items.view_extent.exact { return items.view_extent.capacity }
+    if items.ty.kind == TY_STR && items.quoted != null { return items.quoted.size }
+    -1
+}
+
+fn lockstep_error(site: *Token) {
+    error(site, "lockstep iteration needs arrays, SIMD vectors, slices or text. Use a separate loop for ranges or iterators")
+}
+
+fn for_inputs(c: *Compiler, counter: *ForCounter) -> ForInput {
+    var first = zeroed(ForInput)
+    first.binding = for_names(c, counter)
+    first.site = c.tok
+    first.items = for_source(c, counter, first.binding, null)
+    if !spelled(c.tok, ",") { return first }
+    if first.items == null || first.items.ty.kind == TY_RECORD { lockstep_error(first.site) }
+    var part = &first
+    var shortest = -1
+    var variable = false
+    while true {
+        let n = input_length(part.items)
+        if n < 0 { variable = true }
+        else if shortest < 0 || n < shortest { shortest = n }
+        if !eat(c, ",") { break }
+        if c.tok.kind == TK_NAME && spelled(c.tok.next, ",") {
+            error(c.tok, "put the shared index before the first element, as in for i, x in xs, y in ys")
+        }
+        part.next = alloc_one(ForInput, c.mem)
+        part = part.next
+        part.binding = for_names(c, counter)
+        part.site = c.tok
+        part.items = for_source(c, null, part.binding, null)
+    }
+    // Prefer the tightest static limit. With only dynamic inputs the
+    // first descriptor already supplies a nonnegative loop bound.
+    if shortest >= 0 { counter.stop = immediate(c, shortest) }
+    counter.trips = if variable { 0 } else { shortest }
+    first
+}
+
+// Check every remaining length before the first access. All exits
+// precede the patterns and any user guard, including a guard with effects.
+fn lockstep_checks(c: *Compiler, first: *ForInput, loop: *Loop) {
+    let counter = loop.counter
+    var part = first
+    while part != null {
+        let items = part.items
+        if input_length(items) < 0 && counter.stop != items.pos + 1 {
+            branch(c, OP_FALSE, binary(c, OP_LT, counter.slot, items.pos + 1), loop.after)
+        }
+        part = part.next
+    }
+}
+
 // A local array needs one checked subscript. Let the pattern snapshot
 // just its selected fields before the body runs. This also keeps each
 // signed word available to the verifier as an ordinary scalar extract.
@@ -108,4 +173,37 @@ fn bind_iteration(c: *Compiler, counter: *ForCounter, item: ForBinding, entry: *
         return null
     }
     pattern.failure
+}
+
+// Shadowing an outer name is fine, but a group binds each name once.
+// With the local name index, a long list of inputs stays linear.
+fn check_input_names(c: *Compiler, saved: *Local, outer: *Local) {
+    var bound = c.body.locals
+    while bound != saved {
+        var prior = bound.shadowed
+        if c.body.local_names == null {
+            prior = saved
+            while prior != outer && !equal(bound.name.text, prior.name.text) { prior = prior.next }
+        }
+        if prior != null && (outer == null || prior.depth > outer.depth) && !spelled(bound.name, "_") {
+            report(bound.name, "duplicate binding ", bound.name.text)
+        }
+        bound = bound.next
+    }
+}
+
+// Match in order, keeping one failure destination for every input.
+fn bind_inputs(c: *Compiler, counter: *ForCounter, first: *ForInput, i: *Value, end: *Token, skip: *Ins) -> *Ins {
+    let outer = c.body.locals
+    var part = first
+    var next = skip
+    while part != null {
+        let saved = c.body.locals
+        let entry = iteration_entry(c, part.binding, part.items, part.site, i)
+        let miss = bind_iteration(c, counter, part.binding, entry, end, next)
+        if miss != null { next = miss }
+        if saved != outer { check_input_names(c, saved, outer) }
+        part = part.next
+    }
+    next
 }
