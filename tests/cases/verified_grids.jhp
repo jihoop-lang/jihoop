@@ -1,6 +1,7 @@
 import "../../testing/fixtures.jhp" *
+import "../../testing/mutation.jhp" { alter_copy }
 import "../../testing/verified_fixtures.jhp" { check_candidate, replay_candidate_goals, replay_candidate_vc }
-import std.text { replace }
+import std.text { contains, replace }
 
 fn replay(ctx: *Context, source: str) {
     for target in ["x86_64", "wasm32"] { replay_candidate_vc(ctx, source, target); }
@@ -185,4 +186,61 @@ verified fn caller(x: i64) -> i64 ensures result == 1 || result == 2 = select(x,
     check_candidate(ctx, source, 0, exact(""))
     reject(ctx, replace(ctx.mem, source, " || result == 2", ""), "could not prove integer postcondition")
     reject(ctx, replace(ctx.mem, source, "result == 1 || ", ""), "could not prove integer postcondition")
+}
+
+// Prune the guard products independently in the producer and checker.
+pub fn test_call_replay(ctx: *Context) {
+    for target in ["x86_64", "wasm32"] {
+        let path = replay_candidate_vc(ctx, update, target)
+        let proof = read(ctx, path)
+        expect(contains(proof, "reduce-call\n") && contains(proof, " call_condition "))
+        expect(proof.len < 65536)
+    }
+}
+
+const selected: str = `verified fn select(x: i64) -> i64
+    ensures (x != 0 || result == 7) && (x == 0 || result == 9)
+= if x == 0 { 7 } else { 9 }
+verified fn fixed() -> i64 ensures result == 7 = select(0)`
+
+// A marker cannot replace a proof, alter its kind or remove a live path.
+pub fn test_call_rejections(ctx: *Context) {
+    let path = replay_candidate_vc(ctx, selected, "x86_64")
+    let core = format(ctx.mem, f"{ctx.tmp}/x86_64.jvir")
+    let bad = format(ctx.mem, f"{ctx.tmp}/bad.jvc")
+    let command = [checker(ctx), bad, core]
+    alter_copy(ctx, path, bad, "call_condition 1 0 1 1", "call_condition 0")
+    expect_command(ctx, command, 1, exact(""), includes("missing required VC refutation"))
+    alter_copy(ctx, path, bad, "call_condition", "call_result")
+    expect_command(ctx, command, 1, exact(""), includes("incorrect VC obligation kind"))
+    alter_copy(ctx, path, bad, "reduce-call\n", "")
+    expect_command(ctx, command, 1, exact(""), includes("incorrect VC obligation kind"))
+    alter_copy(ctx, path, bad, "reduce-call\n", "reduce-call\nreduce-call\n")
+    expect_command(ctx, command, 1, exact(""), includes("missing VC obligation"))
+    alter_copy(ctx, path, bad, "call_result 0", "call_result 1 0 1 1")
+    expect_command(ctx, command, 1, exact(""), includes("linear coefficient did not cancel"))
+}
+
+// Earlier certificates recorded all six call branches for this Core.
+// Recheck their full derivation against the current independent export.
+pub fn test_call_legacy(ctx: *Context) {
+    let path = replay_candidate_vc(ctx, selected, "x86_64")
+    let core = format(ctx.mem, f"{ctx.tmp}/x86_64.jvir")
+    let expanded = format(ctx.mem, f"{ctx.tmp}/expanded.jvc")
+    alter_copy(ctx, path, expanded, `reduce-call
+vc 21 1 2 call_condition 1 0 1 1
+vc 22 1 2 call_condition 1 0 1 1
+vc 23 1 2 call_result 0
+vc 24 1 3 postcondition 2 0 1 1 2 1 1
+vc 25 1 3 postcondition 2 1 1 1 0 1 1
+end 26 22`, `vc 21 1 2 call_result 0
+vc 22 1 2 call_result 2 0 1 1 3 1 1
+vc 23 1 2 call_result 1 2 1 1
+vc 24 1 2 call_result 1 2 1 1
+vc 25 1 2 call_result 1 2 1 1
+vc 26 1 2 call_result 1 2 1 1
+vc 27 1 3 postcondition 2 0 1 1 4 1 1
+vc 28 1 3 postcondition 2 3 1 1 0 1 1
+end 29 25`)
+    expect_command(ctx, [checker(ctx), expanded, core], 0, includes("matched expected Core"), exact(""))
 }

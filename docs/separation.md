@@ -230,6 +230,16 @@ checker symbolically executes every listed function. Calls normally
 target an earlier declaration. A function with a `decreases` line can
 also call itself after proving progress from its entry arguments.
 
+When several postconditions contain alternatives, a `reduce-call` line
+in the obligations selects a shorter derivation for one call. The checker
+substitutes the actual arguments and reconstructs the comparisons. An
+alternative that adds only true constant inequalities already covers
+the incoming path. To eliminate a false comparison, the proof must close
+each of its cases with a `call_condition` refutation. Other alternatives
+remain available to the caller. This leaves the expected Core unchanged.
+Use a matching `jproof` for new certificates. It also accepts earlier
+certificates that enumerate every combination.
+
 For a procedure such as `fn idle() {}` in a [verified module](modules.md),
 the function header records zero result slots. When the procedure has no
 buffer, a separate `unit` line must follow the header. This makes an omitted
