@@ -191,7 +191,13 @@ assumes the documented ABI and container layout.
 ### Output and target checks
 
 `JFLOW 1` can record literal bytes and typed reads of `i64` and `bool`.
-Fixed `i64` arrays expand into reads of each element and punctuation.
+You can print a fixed array, a signed record or a nested combination
+of up to 32 `i64` words. The checker sees the punctuation, labels and
+individual visible words of each argument snapshot. Private fields
+contribute only `...`, even inside the declaring module. For example,
+`jihoop run --certified examples/verified_split.jhp` prints
+`[[1, 2, 3], [4, 5, 6]]`.
+
 For a sum with no payloads, branches select the literal constructor name.
 An image with output needs the same bytes and a fixed result across all
 inputs. Linux, WASI and Jihoox request one write of up to 4096 bytes.
