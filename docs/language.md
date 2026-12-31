@@ -2586,6 +2586,11 @@ An explicit type argument or an already typed value still takes
 precedence. An `i64` result alone leaves room for a `u8` input, and
 a slice consumer can still borrow a fixed array.
 
+With `let data: Result([3]u8, str) = try { id(Ok([1, ..zeros()]))? }`,
+the three-byte success type determines the spread length. The enclosing
+result supplies the missing error type. An explicit error still has to
+match exactly, so `id(Err(1u8))?` cannot return an `i64` error.
+
 In `None |> value_or(42)`, the fallback `42` makes the missing value an
 `Option(i64)`. Likewise, `result_or(Err("sold out"), 0)` uses the error
 for one type and the fallback for the other. The compiler checks all
