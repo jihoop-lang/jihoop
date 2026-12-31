@@ -39,7 +39,7 @@ with the bundled seed.
 ./bootstrap/stage1
 out/jihoop check --offline examples/checked/counter.jihoop
 out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
-out/jihoop test --offline checked_sources checked_buffers checked_utf8 checked_jobs
+out/jihoop test --offline checked checked_state checked_sources checked_buffers checked_utf8 checked_jobs
 ```
 
 The counter prints `42`, `two words`, a blank line and `Jihoop`. The blank

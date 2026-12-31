@@ -39,7 +39,7 @@ x86-64 또는 AArch64 Linux에서 저장소 루트로 이동한 뒤 저장소에
 ./bootstrap/stage1
 out/jihoop check --offline examples/checked/counter.jihoop
 out/jihoop run --offline examples/checked/counter.jihoop -- "two words" "" Jihoop
-out/jihoop test --offline checked_sources checked_buffers checked_utf8 checked_jobs
+out/jihoop test --offline checked checked_state checked_sources checked_buffers checked_utf8 checked_jobs
 ```
 
 카운터는 `42`, `two words`, 빈 줄, `Jihoop`를 차례로 출력합니다. 빈 줄은
