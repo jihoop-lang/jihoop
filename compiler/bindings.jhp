@@ -5,22 +5,28 @@ struct LocalPattern {
     first: *Arg
     last: *Arg
     failure: *Ins
-    has_else: bool
+    test: *Ins
+    writable: bool
+}
+
+fn binding_end(open: *Token) -> *Token {
+    if open.kind == TK_NAME { return named_operand_end(open) }
+    if spelled(open, "{") || spelled(open, "[") { return open.close }
+    null
 }
 
 fn bind_part(c: *Compiler, pattern: *LocalPattern, name: *Token, part: *Value) {
     if spelled(name, "_") { return }
     if keyword(name) { report(name, "reserved word cannot be a name: ", name.text) }
-    // Each part is a place in the original value. Snapshot it into its
-    // own slots for both let and var, even when the input is immutable.
+    // Snapshot places before the body can change their storage.
     let arg = argument(c, name, part)
     if pattern.first == null { pattern.first = arg } else { pattern.last.next = arg }
     pattern.last = arg
 }
 
 fn binding_test(c: *Compiler, pattern: *LocalPattern, test: i64) {
-    if pattern.failure == null { pattern.failure = label(c) }
     branch(c, OP_FALSE, test, pattern.failure)
+    pattern.test = c.body.last
 }
 
 fn bind_variant(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64) {
@@ -30,7 +36,7 @@ fn bind_variant(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64)
     let v = pattern_variant(ty, lookup(c, name))
     if v == null { unknown_pattern(c, name, ty, null, "unknown constructor in pattern: ") }
     if ty.count > 1 {
-        if !pattern.has_else { error(name, "this constructor can fail to match. Add else { return ... } or use if let") }
+        if pattern.failure == null { error(name, "this constructor can fail to match. Add else { return ... } or use if let") }
         // The tag is the first word. A nested sum may have a very large
         // payload, only parts of which the pattern actually needs.
         var tag = input.pos
@@ -51,11 +57,16 @@ fn bind_variant(c: *Compiler, pattern: *LocalPattern, input: *Value, depth: i64)
     if !eat(c, "(") { report(c.tok, "bind the payload or use _ inside parentheses after ", name.text) }
     while p != null {
         if spelled(c.tok, ")") { report(c.tok, "too few bindings for ", name.text) }
-        bind_parts(c, pattern, field_place(c, input, p), depth + 1)
+        // A constructor stores each payload in whole words. A read-only
+        // name can share those words with an immutable subject. A var
+        // still needs a private copy, even from a let subject.
+        let part = if input.mode == VAL && !pattern.writable { value(c, p.ty, input.pos + p.offset / 8) }
+        else { field_place(c, input, p) }
+        bind_parts(c, pattern, part, depth + 1)
         p = p.next
         separator(c, ")")
     }
-    if !eat(c, ")") { report(c.tok, "too many bindings for ", name.text) }
+    if !eat(c, ")") { report(c.tok, "expected ) here, too many bindings for ", name.text) }
 }
 
 // Find the number of required elements before any reads, including
@@ -91,7 +102,7 @@ fn sequence_pattern(open: *Token) -> SequencePattern {
 fn match_length(c: *Compiler, pattern: *LocalPattern, open: *Token, len: i64, shape: SequencePattern) {
     if shape.rest && shape.count == 0 { return }
     let width = immediate(c, shape.count)
-    if pattern.has_else {
+    if pattern.failure != null {
         let op = if shape.rest { OP_LE } else { OP_EQ }
         binding_test(c, pattern, binary(c, op, width, len))
         return
@@ -210,19 +221,40 @@ fn bind_parts(c: *Compiler, pattern: *LocalPattern, source: *Value, depth: i64) 
     }
 }
 
-fn finish_binding(c: *Compiler, keyword: *Token, open: *Token, after: *Token, source: *Value) {
-    var pattern = zeroed(LocalPattern)
-    pattern.has_else = spelled(c.tok, "else")
+fn read_binding(c: *Compiler, pattern: *LocalPattern, keyword: *Token, open: *Token, after: *Token, source: *Value) {
     let last = c.prev
     let rest = c.tok
     c.tok = open
     c.prev = keyword
-    bind_parts(c, &pattern, source, 0)
+    bind_parts(c, pattern, source, 0)
     if c.tok != after { error(c.tok, "expected = after the binding pattern") }
     c.tok = rest
     c.prev = last
+}
+
+fn install_bindings(c: *Compiler, pattern: *LocalPattern, start: *Token, end: *Token) {
+    let outer = c.body.locals
+    var arg = pattern.first
+    while arg != null {
+        let name = arg.t
+        let prior = lookup_local(c, name.text)
+        if prior != null && (outer == null || prior.depth > outer.depth) {
+            report(name, "duplicate binding ", name.text)
+        }
+        push_local(c, name, arg.v.ty, arg.v.pos, pattern.writable)
+        if name.src.index != null { index_local(name, arg.v.ty, pattern.writable, start, end) }
+        arg = arg.next
+    }
+}
+
+fn finish_binding(c: *Compiler, keyword: *Token, open: *Token, after: *Token, source: *Value) {
+    var pattern = zeroed(LocalPattern)
+    pattern.writable = spelled(keyword, "var")
+    let rest = c.tok
+    if spelled(rest, "else") { pattern.failure = label(c) }
+    read_binding(c, &pattern, keyword, open, after, source)
     if eat(c, "else") {
-        if pattern.failure == null { error(rest, "this pattern always matches. Remove the else block") }
+        if pattern.test == null { error(rest, "this pattern always matches. Remove the else block") }
         let success = label(c)
         branch(c, OP_JUMP, 0, success)
         add_ins(c, pattern.failure)
@@ -233,19 +265,7 @@ fn finish_binding(c: *Compiler, keyword: *Token, open: *Token, after: *Token, so
         if failed.ty != c.never { error(rest, "the else block must exit with return, break, continue or a call that never returns") }
         add_ins(c, success)
     }
-    let writable = spelled(keyword, "var")
-    let outer = c.body.locals
-    var arg = pattern.first
-    while arg != null {
-        let name = arg.t
-        let prior = lookup_local(c, name.text)
-        if prior != null && (outer == null || prior.depth > outer.depth) {
-            report(name, "duplicate binding ", name.text)
-        }
-        push_local(c, name, arg.v.ty, arg.v.pos, writable)
-        if name.src.index != null { index_local(name, arg.v.ty, writable, c.tok, c.body.scope_end) }
-        arg = arg.next
-    }
+    install_bindings(c, &pattern, c.tok, c.body.scope_end)
 }
 
 fn binding_source(c: *Compiler, hint: *Ty) -> *Value {
@@ -265,7 +285,7 @@ fn binding_source(c: *Compiler, hint: *Ty) -> *Value {
 
 fn bind_pattern(c: *Compiler, keyword: *Token) {
     let open = c.tok
-    let end = if open.kind == TK_NAME { named_operand_end(open) } else { open.close }
+    let end = binding_end(open)
     if end == null { error(open, "unclosed binding pattern") }
     c.prev = end
     c.tok = end.next

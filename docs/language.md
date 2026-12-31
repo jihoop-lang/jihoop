@@ -1766,14 +1766,39 @@ prints `no score`. Change `10` to `9` and predict the next result.
 
 - The expression after `=` runs once. Only the matching block can use
   `score`. The `else` is optional. Use `match` to check every case.
-- Use one constructor pattern. For example,
-  `if let Pair(x, _) = p { println(x) }` ignores the second value.
+- Use one pattern, including nested fields, elements or constructors.
+  For example, `if let Some([x, _]) = p { println(x) }` picks the first
+  element of a pair. A type after the pattern describes the entire
+  subject, as in `if let Some(n): Option(u8) = read() { println(n) }`.
   Use `match` for alternatives or guards.
 - `while let` repeats the test before every iteration. With `read_int`
   and `Ok` from [`std.input`](api.md#read-a-number-or-a-line),
   `while let Ok(n) = read_int() { println(n) }` echoes integers up to
   the first invalid line or end of input. Use `match` for a distinct
   error message on invalid input.
+
+For a slice, `while let` can borrow a shorter view on each iteration.
+The first call prints `42`. The second input is empty, so the first
+test fails and the result is `0`.
+
+```jihoop run
+fn total(readings: []i64) {
+    var remaining = readings
+    var sum = 0
+    while let [head, ..tail] = remaining {
+        sum += head
+        remaining = tail
+    }
+    sum
+}
+
+let readings = [20, 22]
+println(total(readings), total(readings[..0]))
+```
+
+The update `remaining = tail` advances the loop. A loop invariant refers
+to `remaining` before the test. The names `head` and `tail` exist only in
+the body. A comprehension can use them in later filters and its result.
 
 ### Keep a binding after a successful match
 
