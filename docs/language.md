@@ -883,6 +883,29 @@ level, so spreading a matrix inserts whole rows. The same syntax accepts
 SIMD vectors in lane order. The element type must fit the destination
 without changing the storage layout.
 
+When the destination has a fixed length, the last spread can use the
+remaining space. In `packet`, the two ordinary elements leave three bytes
+for `zeros()`. In `longer`, `packet` already supplies five bytes, so the
+second call supplies two.
+
+```jihoop run
+fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+
+let packet: [5]u8 = [1, ..zeros(), 255]
+let longer: [8]u8 = [..packet, ..zeros(), 42]
+println(packet)
+println(longer)
+```
+
+A function parameter or return type can also set the length. If a
+function takes `[N]u8` and returns `[N + 1]u8`, an expected `[6]u8`
+result can guide a five-byte literal argument. This works when the
+input length is a single parameter and the element type is known.
+
+Each earlier spread must have a length of its own, and the remaining
+length must be positive. For `[..zeros(), ..zeros()]`, give the first
+call a type in a separate binding, such as `let prefix: [2]u8 = zeros()`.
+
 Use a `for` loop for a slice or filtered comprehension whose length is
 known only at runtime. See [three-point windows](../examples/array_spreads.jhp)
 for a generic function that joins arrays of different lengths.

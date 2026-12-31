@@ -158,6 +158,17 @@ fn initializer_expr(c: *Compiler, pattern: *Ty, types: *TypeBinding) -> *Value {
 fn argument_hint(c: *Compiler, f: *Function, pattern: *Ty, types: *TypeBinding,
     name: *Token, open: *Token, result: *Ty, rows: *i64) -> *Ty {
     let known = input_hint(c, pattern, types, rows, f, result)
+    // A result such as [N + 1]u8 can fill the missing width of an
+    // [N]u8 literal argument. The actual argument still binds N.
+    // Only read a bare count here. Evaluating a speculative [N - 1]
+    // could reject an explicit argument before seeing its real length.
+    if known != null && known.kind == TY_SLICE && pattern.kind == TY_ARRAY_PATTERN &&
+        pattern.dimension.param != null && (rows == null || *rows == 0) && result != null && result.kind == TY_ARRAY {
+        let extra = copy_evidence(c, types)
+        infer(c, extra, f.result, result)
+        let width = resolved_dimension(c, pattern.dimension, extra)
+        if width > 0 { return array_type(c, known.base, width, name) }
+    }
     if known != null { return known }
     if pattern.kind != TY_SUM || pattern.family == null { return null }
     let extra = copy_evidence(c, types)
@@ -380,7 +391,12 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
                     infer_family(c, types, f.result, destination, false)
                     resolve_choice_dimensions(c, types, f.args, first)
                 }
-                infer(c, types, f.result, destination)
+                if end == c.body.spread.end && f.result != null && array_or_slice(destination) &&
+                    (array_or_slice(f.result) || (f.result.kind == TY_ARRAY_PATTERN && slice_kind(destination))) {
+                    // An independent width still gets the element hint.
+                    // Let the literal check the total after all spreads.
+                    infer(c, types, f.result.base, destination.base)
+                } else { infer(c, types, f.result, destination) }
                 // A question mark requires a matching error but the
                 // enclosing success type is only a last resort.
                 if destination.propagation != null && same_sum(f.result, destination.propagation.result) {
@@ -391,6 +407,10 @@ fn lower_call(c: *Compiler, name: *Token, proto: *Function, piped: *Value, expec
             }
             if pending { resolve_choice_dimensions(c, types, f.args, first) }
             default_types(c, f, types)
+            if end == c.body.spread.end && c.body.spread.problem != null && f.result != null &&
+                f.result.kind == TY_ARRAY_PATTERN && missing_length(types) {
+                report(name, "cannot infer array length for this spread", c.body.spread.problem)
+            }
             if pending { count += finish_arguments(c, types, f.args, first) }
             f = call_instance(c, f, types, bound, name, first)
         }
@@ -834,12 +854,27 @@ fn named(c: *Compiler, first: *Token, expected: *Ty) -> *Value {
 
 // Both a reference and a pattern can have a qualified name followed by
 // one argument list. The delimiter links skip that list in constant time.
-fn named_operand_end(start: *Token) -> *Token {
+fn named_operand_end(start: *Token) -> *Token { reference_end(null, start) }
+
+fn reference_end(c: *Compiler, start: *Token) -> *Token {
     var t = start
     while t.next.kind == TK_PUNCT && t.next.text[0] == '.' && t.next.size == 1 &&
         t.next.next.kind == TK_NAME { t = t.next.next }
-    if t.next.close != null && t.next.text[0] == '(' { return t.next.close }
-    return t
+    if t.next.close == null || t.next.text[0] != '(' { return t }
+    // A named call can put its arguments on a new line. An indirect
+    // call cannot, so the group after a value starts another item.
+    if c != null && !same_line(t, t.next) {
+        if spelled(start, "true") || spelled(start, "false") || spelled(start, "null") ||
+            bound_length(c, start) != null { return t }
+        var body = c.body
+        while body != null {
+            if find_local(body, start.text) != null { return t }
+            body = body.enclosing
+        }
+        let b = visible_name(start)
+        if b != null && b.global != null && b.global.init != null { return t }
+    }
+    t.next.close
 }
 
 // The braces after a name can also be a control-flow body. Count them
@@ -908,7 +943,7 @@ fn operand_end(c: *Compiler, start: *Token, depth: i64) -> *Token {
         if spelled(open, "{") && open.close != null { return open.close }
     }
     let conditional = ch == 'i' && spelled(t, "if")
-    if !conditional && !(ch == 'm' && spelled(t, "match")) { return named_operand_end(t) }
+    if !conditional && !(ch == 'm' && spelled(t, "match")) { return reference_end(c, t) }
     var next = t.next
     var operand = true
     while next.kind != TK_EOF {
@@ -1098,6 +1133,7 @@ fn atom(c: *Compiler, indices: i64) -> *Value {
     if t.kind == TK_PUNCT {
         if eat(c, "(") {
             if c.body.resolved_operand == t { c.body.resolved_operand = c.tok }
+            if t.close != null && c.body.spread.end == t.close { c.body.spread.end = list_item_end(c, c.tok, t.close) }
             let hint = array_hint(t, expected, indices)
             let v = contextual_expr(c, hint.item, t.close != null && t.close == c.body.choice_end, t.close, hint.indices)
             expect(c, ")")
@@ -1442,23 +1478,27 @@ fn expr(c: *Compiler, minimum: i64) -> *Value {
     read_expr(c, minimum, false, null, 0)
 }
 
-// Look through operators without evaluating anything. Only the expression
-// ending at this block's own closing brace contributes its result.
-fn final_statement(c: *Compiler, first: *Token, close: *Token) -> bool {
+// Look through operators without evaluating anything. Grouped operands
+// and conditionals hide their own separators from the surrounding list.
+fn expression_end(c: *Compiler, first: *Token, close: *Token, list: bool) -> *Token {
     var end = first
     while end.next != null {
         let next = end.next
-        if next == close { return true }
-        if spelled(next, ";") || spelled(next, "}") { return false }
+        if next == close || spelled(next, ";") || spelled(next, "}") || (list && spelled(next, ",")) { break }
         if spelled(next, ".") && next.next.kind == TK_NAME {
             end = next.next
             continue
         }
         if !same_line(end, next) && operator(end) == 0 && !spelled(end, "|>") &&
-            !spelled(end, "as") && !spelled(end, "!") && !spelled(end, "~") { return false }
-        end = operand_end(c, next, 0)
+            !spelled(end, "as") && !spelled(end, "!") && !spelled(end, "~") { break }
+        // A cast names a type. A group on the next line is not its argument.
+        end = if spelled(end, "as") && next.kind == TK_NAME { next } else { operand_end(c, next, 0) }
     }
-    false
+    end
+}
+
+fn list_item_end(c: *Compiler, start: *Token, close: *Token) -> *Token {
+    expression_end(c, operand_end(c, start, 0), close, true)
 }
 
 fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: i64) -> *Value {
@@ -1468,7 +1508,7 @@ fn read_expr(c: *Compiler, minimum: i64, choices: bool, close: *Token, indices: 
     var end: *Token = null
     if close != null && spelled(close, "}") && result_hint != null && result_hint != c.unit && !starts_lambda(c.tok) {
         end = contextual_end(c, c.tok)
-        if !final_statement(c, end, close) {
+        if expression_end(c, end, close, false).next != close {
             c.expected = null
             result_hint = null
         } else if end.next != close && !spelled(end.next, "|>") && !spelled(end.next, "?") {

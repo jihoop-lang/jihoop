@@ -289,13 +289,13 @@ fn range_subscript(open: *Token) -> bool {
 // A direct literal has a destination element type. In [[1, 2]][i] the
 // destination describes a whole row instead. Let it guide the row literal
 // but infer its actual layout, since a slice argument can borrow an array.
-struct ArrayHint { item: *Ty, storage: *Ty, indices: i64 }
+struct ArrayHint { item: *Ty, storage: *Ty, indices: i64, width: i64 }
 
 fn array_hint(site: *Token, expected: *Ty, outer: i64) -> ArrayHint {
     let none = zeroed(ArrayHint)
     let group = spelled(site, "(")
     if expected == null || !array_or_slice(expected) {
-        if group { return ArrayHint { item: expected, storage: null, indices: 0 } }
+        if group { return ArrayHint { item: expected, storage: null, indices: 0, width: 0 } }
         return none
     }
     // Indexing drops one dimension. A range keeps it, and a pair of
@@ -310,7 +310,7 @@ fn array_hint(site: *Token, expected: *Ty, outer: i64) -> ArrayHint {
         if !sliced { indices += 1 }
         last = open
     }
-    if group && indices == 0 { return ArrayHint { item: expected, storage: null, indices: 0 } }
+    if group && indices == 0 { return ArrayHint { item: expected, storage: null, indices: 0, width: 0 } }
     if last != site {
         let after = last.close.next
         if after != null && spelled(after, ".") { return none }
@@ -323,9 +323,10 @@ fn array_hint(site: *Token, expected: *Ty, outer: i64) -> ArrayHint {
             if !argv || !(ends_expression(last.close) || spelled(after, "|>")) { return none }
         }
     }
-    if group { return ArrayHint { item: expected, storage: null, indices: indices } }
-    if indices > 0 { return ArrayHint { item: expected, storage: null, indices: indices - 1 } }
-    ArrayHint { item: expected.base, storage: expected.base, indices: 0 }
+    if group { return ArrayHint { item: expected, storage: null, indices: indices, width: 0 } }
+    if indices > 0 { return ArrayHint { item: expected, storage: null, indices: indices - 1, width: 0 } }
+    let width = if expected.kind == TY_ARRAY && last == site { expected.count } else { 0 }
+    ArrayHint { item: expected.base, storage: expected.base, indices: 0, width: width }
 }
 
 // For a plain list of quotes emit each (address, length) directly.
@@ -355,15 +356,48 @@ fn text_elements(c: *Compiler, first: *Arg, raw: bool) -> *Ty {
     ty
 }
 
-// A spread contributes a whole fixed sequence. A slice hint guides a
-// nested literal without fixing its length or borrowing the result.
-fn spread_input(c: *Compiler, site: *Token, base: *Ty, hint: ArrayHint) -> *Value {
+// The end token limits this hint to the producer, excluding its arguments.
+struct SpreadHint { end: *Token, width: i64, problem: *u8 }
+
+// Earlier fixed sequences already supplied their counts. Reserve one
+// element for each ordinary expression after this spread. A later spread
+// has its own width, so leave this one to independent inference.
+fn spread_hint(c: *Compiler, close: *Token, width: i64, prefix: i64) -> SpreadHint {
+    var hint = zeroed(SpreadHint)
+    hint.end = list_item_end(c, c.tok, close)
+    if width == 0 || close == null { return hint }
+    var count = width - prefix
+    var t = hint.end.next
+    while count > 0 {
+        if t == null || spelled(t, ";") || spelled(t, "}") { return hint }
+        if spelled(t, ",") { t = t.next }
+        if t == close { hint.width = count; return hint }
+        if spelled(t, "..") {
+            hint.problem = " because another spread follows. Bind this call to a fixed array first"
+            return hint
+        }
+        if t.kind == TK_EOF || spelled(t, ",") { return hint }
+        count -= 1
+        t = list_item_end(c, t, close).next
+    }
+    hint.problem = " because the destination has no room for a nonempty spread"
+    hint
+}
+
+// A fixed hint guides a generic producer. Otherwise a slice can still
+// guide a nested literal without borrowing the resulting array.
+fn spread_input(c: *Compiler, site: *Token, base: *Ty, hint: ArrayHint, close: *Token, prefix: i64) -> *Value {
     if spelled(c.tok, ",") || spelled(c.tok, "]") || spelled(c.tok, "..") {
         error(c.tok, "expected a fixed array or SIMD vector after ..")
     }
     var v: *Value = null
     if base != null && base.kind != TY_HINT {
-        v = typed_expr(c, slice_type(c, base, false))
+        let outer = c.body.spread
+        let spread = spread_hint(c, close, hint.width, prefix)
+        c.body.spread = spread
+        let wanted = if spread.width > 0 { array_type(c, base, spread.width, site) } else { slice_type(c, base, false) }
+        v = typed_expr(c, wanted)
+        c.body.spread = outer
     } else if hint.item != null {
         v = contextual_expr(c, hint.item, false, null, hint.indices + 1)
     } else { v = typed_expr(c, null) }
@@ -417,7 +451,7 @@ fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     while !eat(c, "]") {
         let t = c.tok
         let spread = eat(c, "..")
-        let input = if spread { spread_input(c, t, if quotes { null } else { base }, hint) }
+        let input = if spread { spread_input(c, t, if quotes { null } else { base }, hint, site.close, n) }
         else if base == null { contextual_expr(c, hint.item, true, null, hint.indices) }
         else if base.kind == TY_HINT { choice_expr(c, base, null) }
         else { typed_expr(c, if quotes { null } else { base }) }
