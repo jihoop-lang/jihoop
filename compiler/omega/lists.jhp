@@ -1,5 +1,97 @@
 fn omega_comprehension_call(t: *Token) -> bool {
-    spelled(t, "$mapList") || spelled(t, "$filterList")
+    spelled(t, "$mapList") || spelled(t, "$filterList") || spelled(t, "$foldList")
+}
+
+struct OmListProbe {
+    outer: *Assumption
+    serial: i64
+    leaf: *Syntax
+    unit: *Judgment
+    result: *Term
+    syntax: *Syntax
+    root: *OmListProbe
+    next: *OmListProbe
+}
+
+fn omega_comprehension(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
+    let name = s.site.text + 1
+    let member = omega_member(q, name)
+    let saved = q.list_probe
+    if saved == null && spelled(s.site, "$foldList") {
+        let root = alloc_one(OmListProbe, q.k.mem)
+        root.root = root
+        root.outer = q.locals
+        root.serial = q.k.serial
+        q.list_probe = root
+    }
+    let result = apply_implicit(q, s, omega_global(q.compiler, name).logic, member, wanted)
+    q.list_probe = saved
+    result
+}
+
+fn omega_fold_depends(q: *Logic, inner: *Assumption, probe: *OmListProbe, ty: *Term) -> bool {
+    var a = inner
+    while a != probe.outer {
+        if a == null { return true }
+        let x = a.term.val
+        if (x.kind == K_VAR || x.kind == K_DIM) && x.n > probe.serial && k_free(q.k, ty, x) { return true }
+        a = a.next
+    }
+    false
+}
+
+// The empty seed of a guarded fold cannot determine its element type.
+// Without an annotation, check the guards at Unit to learn the type of
+// the singleton under the successful bindings. Discard the trial term.
+// The ordinary application checker still checks every branch at List(B).
+fn omega_fold_type(q: *Logic, s: *Syntax, ty: *Term) -> *Term {
+    let root = q.list_probe.root
+    var known = root.next
+    while known != null {
+        spend(q.k)
+        if known.syntax == s { return known.result }
+        known = known.next
+    }
+    let step = s.b
+    let rest = step.a
+    if ty.kind != K_PI || ty.a.kind != K_PI || ty.a.b.kind != K_PI {
+        error(s.site, "invalid Jihoop foldList signature")
+    }
+    var leaf = rest.a
+    while leaf.kind == S_LET || leaf.kind == S_CASE {
+        if leaf.kind == S_LET { leaf = leaf.c }
+        else if leaf.c != null { leaf = leaf.b }
+        else { leaf = leaf.b.a }
+    }
+    if leaf.kind != S_CALL || !spelled(leaf.site, "++") { fatal("invalid checked comprehension expansion") }
+    let probe = alloc_one(OmListProbe, q.k.mem)
+    probe.root = root
+    probe.syntax = s
+    probe.outer = q.locals
+    probe.serial = q.k.serial
+    probe.leaf = leaf
+    probe.unit = omega_member(q, "unit")
+    var trial = *q
+    trial.list_probe = probe
+    new_local(&trial, step.name, ty.a.b.b);
+    assume(&trial, rest.name, probe.unit)
+    check_expr(&trial, rest.a, probe.unit.ty);
+    // Nested guards can themselves contain comprehensions. Reuse their
+    // type hints across passes only if no temporary binder can escape.
+    if !omega_fold_depends(q, probe.outer, root, probe.result) {
+        probe.next = root.next
+        root.next = probe
+    }
+    probe.result
+}
+
+fn omega_fold_element(q: *Logic, probe: *OmListProbe, element: *Syntax) -> *Judgment {
+    let value = check_expr(q, element, null)
+    if omega_fold_depends(q, q.locals, probe, value.ty) {
+        error(element.a.site, "a list element type cannot depend on a comprehension variable")
+    }
+    probe.result = value.ty
+    probe.unit
 }
 
 fn omega_empty_list(s: *Syntax) -> bool {
@@ -32,6 +124,7 @@ fn omega_append_evidence(q: *Logic, s: *Syntax) -> i64 {
 // appends must not synthesize their entire prefix twice.
 fn omega_append(q: *Logic, s: *Syntax, wanted: *Term) -> *Judgment {
     check_arity(s, 2)
+    if q.list_probe != null && s == q.list_probe.leaf { return omega_fold_element(q, q.list_probe, s.b) }
     let c = q.compiler
     let left = supplied_inputs(q, null, s.b)
     let right = next_input(q, left)

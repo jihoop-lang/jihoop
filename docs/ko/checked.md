@@ -173,6 +173,27 @@ def main() : Unit ! IO {
 `let args = getArgs()`로 먼저 읽은 뒤 `args`를 입력으로 쓰면 됩니다.
 이 구문은 검사를 마친 `mapList`와 `filterList` 정의를 사용합니다.
 
+## 패턴에 맞는 값만 모으기
+
+리스트를 만들 때 `if let`으로 계산 결과에 패턴을 맞출 수 있습니다.
+패턴에 맞지 않는 원소는 건너뜁니다. 패턴에서 꺼낸 이름은 뒤따르는
+조건과 결과 식에서 쓸 수 있습니다. 아래 예제는 각 문자열을 한 번씩
+숫자로 변환해 보고, `14`와 `28`을 한 줄씩 출력합니다.
+
+```jihoop run --checked
+def main() : Unit ! IO {
+    let words = ["14", "skip", "0", "28"]
+    let positive = [for s in words if let some(n) = parseNat(s) if n > 0 => n]
+    forEach(positive, printlnNat)
+}
+```
+
+리스트 패턴도 쓸 수 있습니다. `[for row in rows if let [a, b] = row => a + b]`는
+원소가 두 개인 행만 골라 각 행의 합을 구합니다. 패턴 조건이 들어간 식은
+검사를 마친 `foldList` 호출 하나로 변환됩니다.
+[숫자 예제](../../examples/checked/numbers.jihoop)는 명령줄 인자에서
+양수를 골라 합계도 출력합니다.
+
 ## 리스트 길이에 따라 패턴 맞추기
 
 `match`나 함수 정의의 패턴에서 `[src, dst]`는 원소가 정확히 두 개인

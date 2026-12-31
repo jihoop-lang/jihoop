@@ -172,6 +172,82 @@ fn om_list_call(p: *OmReader, site: *Token, op: *u8, name: *Token,
     out
 }
 
+struct OmGuard {
+    site: *Token
+    condition: *OmTokens
+    pattern: OmPattern
+    previous: *OmGuard
+}
+
+fn om_value_row(p: *OmReader, expression: *OmTokens) -> *OmRow {
+    let row = alloc_one(OmRow, p.mem)
+    row.source = row
+    row.body = p.tok
+    row.end = p.tok
+    row.expression = expression
+    row
+}
+
+// Each failed guard keeps the accumulated tail. Only the successful
+// path can use a pattern's bindings, including in the following guards.
+// A singleton append reduces to one checked cons without a source name.
+fn om_guarded_list(p: *OmReader, site: *Token, name: *Token, input: *OmTokens,
+    last: *OmGuard, result: *OmTokens) -> *OmTokens {
+    let rest = om_fresh(p, site)
+    var body = om_output(p)
+    om_push(body, entry_token(p.mem, site, TK_NAME, "++", null))
+    om_write(p, body, site, "(")
+    om_write(p, body, result.head, "[")
+    om_join(body, result)
+    om_write(p, body, site, "]")
+    om_write(p, body, site, ",")
+    om_emit(p, body, rest)
+    om_write(p, body, site, ")")
+    // Each pattern copies the following guards into its success arm.
+    // Bound the whole chain before parsing the generated case tree.
+    var budget = OM_MATRIX_STEPS
+    var matrix = *p
+    matrix.matrix_steps = &budget
+    var guard = last
+    while guard != null {
+        let token = guard.site
+        let choice = om_output(p)
+        if guard.pattern.tag == null {
+            om_emit(p, choice, token)
+            om_join(choice, guard.condition)
+            om_write(p, choice, token, "{")
+            om_join(choice, body)
+            om_write(p, choice, token, "}")
+            om_write(p, choice, token, "else")
+            om_write(p, choice, token, "{")
+            om_emit(p, choice, rest)
+            om_write(p, choice, token, "}")
+        } else {
+            let yes = om_value_row(p, body)
+            yes.patterns = &guard.pattern
+            let no = om_value_row(p, om_output(p))
+            // An irrefutable guard can still bind fields. There is
+            // no user-written else arm to diagnose as unreachable.
+            no.used = true
+            om_emit(p, no.expression, rest)
+            om_if_rows(&matrix, choice, token, guard.condition, yes, token, no)
+        }
+        body = choice
+        guard = guard.previous
+    }
+    let step = om_output(p)
+    om_write(p, step, site, "fn")
+    om_emit(p, step, rest)
+    om_write(p, step, site, "=>")
+    om_join(step, body)
+    let args = om_output(p)
+    om_write(p, args, site, "[")
+    om_write(p, args, site, "]")
+    om_write(p, args, site, ",")
+    om_join(args, input)
+    om_list_call(p, site, "$foldList", name, step, args)
+}
+
 fn om_comprehension(p: *OmReader, open: *Token) -> *OmTokens {
     let site = open.next
     var q = om_reader(p, site.next, open.close)
@@ -182,22 +258,35 @@ fn om_comprehension(p: *OmReader, open: *Token) -> *OmTokens {
     var input = om_infix(&q, 0)
     if q.tok != q.end && range_marker(q.tok) { error(q.tok, "a checked comprehension takes a List") }
     om_shadow(&q, name)
-    if om_at(&q, "if") {
-        let first = q.tok
-        let test = om_output(&q)
-        while om_at(&q, "if") {
-            let guard = om_take(&q)
-            if q.tok == q.end || om_at(&q, "=>") { error(q.tok, "expected a condition after if") }
-            if guard != first { om_write(&q, test, guard, "&&") }
-            om_write(&q, test, guard, "(")
-            om_join(test, om_infix(&q, 0))
-            om_write(&q, test, guard, ")")
+    var last: *OmGuard = null
+    var patterns = false
+    while om_at(&q, "if") {
+        let guard = alloc_one(OmGuard, q.mem)
+        let token = om_take(&q)
+        guard.site = token
+        guard.previous = last
+        if q.tok == q.end || om_at(&q, "=>") { error(q.tok, "expected a condition after if") }
+        let test = om_if_condition(&q, &guard.pattern)
+        if guard.pattern.tag != null {
+            om_if_shadow(&q, &guard.pattern)
+            guard.condition = test
+            patterns = true
+            last = guard
+        } else {
+            if last == null || last.pattern.tag != null {
+                guard.condition = om_output(&q)
+                last = guard
+            } else { om_write(&q, last.condition, token, "&&") }
+            om_write(&q, last.condition, token, "(")
+            om_join(last.condition, test)
+            om_write(&q, last.condition, token, ")")
         }
-        input = om_list_call(&q, first, "$filterList", name, test, input)
     }
     let arrow = om_expect(&q, "=>")
     if q.tok == q.end { error(arrow, "expected a list element after =>") }
     let body = om_expr(&q, q.tok, q.end)
+    if patterns { return om_guarded_list(&q, site, name, input, last, body) }
+    if last != null { input = om_list_call(&q, last.site, "$filterList", name, last.condition, input) }
     om_list_call(&q, site, "$mapList", name, body, input)
 }
 
@@ -248,7 +337,7 @@ fn om_lambda(p: *OmReader, out: *OmTokens, site: *Token) {
 // A braced subject is valid before 'then' or a second block. Report
 // an omitted subject at the opening brace of a lone action block.
 fn om_if_subject(t: *Token, end: *Token) {
-    if t == end || spelled(t, "then") || spelled(t, "else") ||
+    if t == end || spelled(t, "then") || spelled(t, "else") || spelled(t, "=>") ||
         (spelled(t, "{") && (t.close.next == end || spelled(t.close.next, "else"))) {
         error(t, "expected an expression after =")
     }

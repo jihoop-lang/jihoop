@@ -172,6 +172,27 @@ type with `nil(Nat)` or a typed binding. When reading arguments,
 bind `let args = getArgs()` before using `args` as the source.
 These comprehensions use the checked `mapList` and `filterList` definitions.
 
+## Keep values that match a pattern
+
+A comprehension can match the result of a computation with `if let`.
+It skips a failed match. A successful match binds names for later guards
+and the result expression. Each word below is parsed once. The program
+prints `14` and `28` on separate lines.
+
+```jihoop run --checked
+def main() : Unit ! IO {
+    let words = ["14", "skip", "0", "28"]
+    let positive = [for s in words if let some(n) = parseNat(s) if n > 0 => n]
+    forEach(positive, printlnNat)
+}
+```
+
+List patterns work too. `[for row in rows if let [a, b] = row => a + b]`
+sums only the rows with two elements. A comprehension with a pattern
+guard uses one checked `foldList`. Try the
+[numbers example](../examples/checked/numbers.jihoop) to read words
+from the command line and print their sum.
+
 ## Match a list by length
 
 In a `match` or a function equation, `[src, dst]` matches exactly two
