@@ -1,0 +1,119 @@
+import "../../testing/fixtures.jhp" *
+import "../../testing/verified_fixtures.jhp" { replay_candidate_vc }
+import "../../testing/lsp.jhp" as l
+import std.text { join }
+
+fn check(ctx: *Context, source: str, answer: str) {
+    expect_command(ctx, [candidate(ctx), "run", ctx.opt, "-e", source], 0, exact(answer), exact(""))
+}
+
+fn reject(ctx: *Context, source: str, diagnostic: str) {
+    expect_command(ctx, [candidate(ctx), "check", "--lib", "-e", source], 1, exact(""), includes(diagnostic))
+}
+
+// Evaluate a nested record once, rename fields and shadow only after the initializer.
+pub fn test_record(ctx: *Context) {
+    check(ctx, `struct Point(T) { x: T, y: T }
+struct Line(T) { a: Point(T), b: Point(T), tag: u8 }
+fn line(calls: *i64) {
+    *calls += 1
+    Line { a: Point { x: 40, y: 1 }, b: Point { x: 2, y: 3 }, tag: 0 }
+}
+var calls = 0
+let { a: { x, .. }, b: { x: width, y: _ }, .. } = line(&calls)
+println(x, width, calls)
+let { x, y }: Point(u8) = Point { x: (x + width) as u8, y: 214 }
+println(x + y)`, "40 2 1\n0\n")
+}
+
+// Writable copies can change independently, including fields that share a word.
+pub fn test_copies(ctx: *Context) {
+    check(ctx, `struct Duo { a: i8, b: u8 }
+struct Row { tag: u8, val: Duo, tail: [8]u8 }
+fn score(r: Row) -> i64 {
+    var { tag, val: { a, b }, tail } = r
+    tag += 1
+    a -= 1
+    b += 1
+    tail[7] += 1
+    tag as i64 + a as i64 + b as i64 + tail[7] as i64
+}
+const VALUE = Row { tag: 18, val: Duo { a: -4, b: 5 }, tail: [0,0,0,0,0,0,0,21] }
+const ANSWER = score(VALUE)
+println(score(VALUE), ANSWER, VALUE.val.a, VALUE.tail[7])`, "42 42 -4 21\n")
+}
+
+// An omitted private field stays hidden, even when its type is generic.
+pub fn test_visibility(ctx: *Context) {
+    let decl: str = `module M {
+    pub struct Ticket(T) { private id: T, amount: T }
+    pub fn make() = Ticket { id: 123, amount: 42 }
+}
+`
+    check(ctx, format(ctx.mem, decl, "let { amount, .. } = M.make()\nprintln(amount)"), "42\n")
+    reject(ctx, format(ctx.mem, decl, "fn f() { let { amount } = M.make() }"), "use .. to skip private fields")
+    reject(ctx, format(ctx.mem, decl, "fn f() { let { id: _, .. } = M.make() }"), "private field id")
+}
+
+// Each copied pointer still refers to its original allocation.
+pub fn test_lifetime(ctx: *Context) {
+    reject(ctx, `struct Ref { p: *i64 }
+fn bad() -> *i64 {
+    var n = 42
+    let { p } = Ref { p: &n }
+    p
+}`, "cannot return a pointer to local storage")
+    reject(ctx, `struct S { x: i64, y: i64 }
+fn bad(s: S) -> *i64 { var { x, y } = s; &x }`, "cannot return a pointer to local storage")
+}
+
+// Field access and binding disallow the same invalid names, types and assignments.
+pub fn test_record_errors(ctx: *Context) {
+    let decl: str = "struct S { x: i64, y: i64 }\n"
+    reject(ctx, format(ctx.mem, decl, "fn f(s: S) { let { x, x, .. } = s }"), "duplicate field in pattern: x")
+    reject(ctx, format(ctx.mem, decl, "fn f(s: S) { let { x: a, y: a } = s }"), "duplicate binding a")
+    reject(ctx, format(ctx.mem, decl, "fn f(s: S) { let { z, .. } = s }"), "unknown field z")
+    reject(ctx, format(ctx.mem, decl, "fn f(s: S) { let { x } = s }"), "use .. or bind the missing field y")
+    reject(ctx, format(ctx.mem, decl, "fn f(s: S) { let { .., y } = s }"), ".. must be last")
+    reject(ctx, format(ctx.mem, decl, "fn f(s: S) { let { x, .. } = s; x += 1 }"), "writable place")
+    reject(ctx, "fn f() { let { x } = 1 }", "a record pattern needs a struct, found i64")
+    reject(ctx, "union U { x: i64 }\nfn f(u: U) { let { x } = u }", "a record pattern needs a struct")
+}
+
+// Destructured values retain the caller's preconditions in a checked contract.
+pub fn test_verified(ctx: *Context) {
+    let source: str = `struct Bounds { lo: i64, hi: i64 }
+fn width(b: Bounds) -> i64
+    requires 0 <= b.lo <= b.hi
+    ensures result == b.hi - b.lo
+{
+    let { lo, hi } = b
+    hi - lo
+}
+fn main() -> i64 = width(Bounds { lo: 2, hi: 44 })`
+    expect_command(ctx, [candidate(ctx), "run", ctx.opt, "--verified", "-e", source], 42, exact(""), exact(""))
+    replay_candidate_vc(ctx, source, "wasm32");
+}
+
+// Make an alias visible from the next statement until the end of its block.
+pub fn test_scope(ctx: *Context) {
+    let file = l.uri(ctx, "parts.jhp")
+    let lines: [6]str = [
+        "struct Point { x: i64, y: i64 }",
+        "fn f(p: Point) {",
+        "    let { x: width, .. } = p",
+        "    println(width)",
+        "}",
+        "fn main() {}",
+    ]
+    let c = l.session(ctx)
+    l.open(c, file, join(ctx.mem, lines, "\n"))
+    l.query(c, 1, "completion", file, 2, l.index(lines[2], "= p") + 2)
+    l.query(c, 2, "completion", file, 3, 4)
+    l.query(c, 3, "completion", file, 5, 11)
+    l.query(c, 4, "definition", file, 3, l.index(lines[3], "width"))
+    l.run(c)
+    l.counts(c, file, [0])
+    for id in [1, 2, 3] { expect_equal(l.has_label(l.result(c, id), "width"), id == 2) }
+    expect_equal(l.range(l.result(c, 4)), l.span(2, 13, 18))
+}

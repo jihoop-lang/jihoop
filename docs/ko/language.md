@@ -976,6 +976,29 @@ println(a == b, b.second + 254)
 [`private`](modules.md#공개할-이름-정하기)를 붙입니다.
 [모듈 시그니처](modules.md#모듈-시그니처)에서 예제를 실행해 보세요.
 
+### 여러 필드를 한 번에 꺼내기
+
+`let`이나 `var` 뒤에 중괄호를 쓰고 필요한 필드를 적습니다. `x`처럼
+필드 이름을 그대로 쓰거나 `y: height`처럼 새 이름을 지정할 수 있습니다.
+끝에 `..`을 적으면 나머지 필드는 건너뜁니다.
+
+```jihoop run
+struct Point { x: i64, y: i64 }
+struct Label { at: Point, text: str }
+let label = Label { at: Point { x: 40, y: 2 }, text: "home" }
+let { at: { x, y: height }, .. } = label
+println(x + height)
+```
+
+결과는 `42`입니다. 새 이름을 쓰기 전에 오른쪽 식을 한 번만 평가합니다.
+각 이름에는 필드 값이 복사됩니다. `var { x, y } = label.at`으로 꺼낸
+`x`를 바꿔도 `label.at`은 그대로입니다. 포인터를 복사하면 같은 저장
+공간을 가리킵니다. 필드 하나를 무시할 때는 `y: _`를 쓰고, 타입을
+명시할 때는 `let { x, y }: Point = label.at`처럼 적습니다. 접근할 수 없는
+필드는 `..`으로 건너뛰세요. 유니온에는 이 패턴을 쓸 수 없습니다.
+
+### 메모리 배치와 포인터
+
 `zeroed(T)`는 모든 바이트가 0인 값을 만듭니다. 레코드 필드는 자연 정렬을
 지키며 선언 순서로 배치됩니다. `size_of(T)`와 `align_of(T)`의 단위는
 바이트입니다. 점 연산자는 레코드 포인터를 자동으로 따라갑니다. `&place`는

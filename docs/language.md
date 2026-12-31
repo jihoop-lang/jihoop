@@ -982,6 +982,29 @@ Use [`private` fields](modules.md#publish-an-interface) to keep a
 record or union member inside its defining module. For a complete
 example, see [module signatures](modules.md#module-signatures).
 
+### Bind several fields at once
+
+Put the fields inside braces after `let` or `var`. Write `x` to keep a
+field's name, `y: height` to choose a new one and `..` at the end to
+skip any fields you haven't named.
+
+```jihoop run
+struct Point { x: i64, y: i64 }
+struct Label { at: Point, text: str }
+let label = Label { at: Point { x: 40, y: 2 }, text: "home" }
+let { at: { x, y: height }, .. } = label
+println(x + height)
+```
+
+This prints `42`. The right side runs once, before any new name is in
+scope. Each name binds a copy, so changing `x` in
+`var { x, y } = label.at` leaves `label.at` alone. As with other copies,
+pointers still refer to the same storage. Write `y: _` to ignore one
+field or `let { x, y }: Point = label.at` to specify the record type.
+Use `..` for fields you cannot access. Unions have no record pattern.
+
+### Layout and pointers
+
 `zeroed(T)` returns a value whose bytes are zero. A record lays its fields
 out in declaration order with natural alignment. `size_of(T)` and
 `align_of(T)` produce byte counts. The dot operator follows a pointer to
