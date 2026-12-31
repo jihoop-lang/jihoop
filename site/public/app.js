@@ -182,8 +182,11 @@ const experiments = {
     repair: ['Use both bytes', '두 바이트 모두 사용']
   }
 }
+// Existing bookmarks use a bare stem. A checked example carries its
+// extension all the way to the compiler in the worker.
+const exampleFile = name => name.endsWith('.jihoop') ? name : name + '.jhp'
 const proofs = new Set([...$('#examples').querySelectorAll('[data-mode=check]')]
-  .map(el => 'examples/' + (el.dataset.file || el.value) + '.jhp'))
+  .map(el => 'examples/' + exampleFile(el.dataset.file || el.value)))
 const course = createCourse({editor, t, showSource})
 const corrections = createCorrections({editor, t, goToLine})
 const checking = () => course.checking || proofs.has(current)
@@ -580,7 +583,7 @@ function select(button) {
   if (course.active) course.close()
   examples.forEach(el => el.setAttribute('aria-pressed', String(el === button)))
   if (button) moreExamples.value = ''
-  const filename = (button?.dataset.file ?? moreExamples.value) + '.jhp'
+  const filename = exampleFile(button?.dataset.file ?? moreExamples.value)
   const path = 'examples/' + filename
   const sample = button ? '' : moreExamples.selectedOptions[0].dataset.stdin
   showSource(filename, drafts.get(path) ?? sources[path].trimEnd(), sample)
@@ -596,7 +599,7 @@ function openExample() {
   const name = query().get('example')
   const option = [...moreExamples.options].find(o => o.value === name && !o.disabled)
   const button = option ? null : [...examples].find(b => b.dataset.file === name) || examples[0]
-  if (current === 'examples/' + (button?.dataset.file ?? option.value) + '.jhp') return
+  if (current === 'examples/' + exampleFile(button?.dataset.file ?? option.value)) return
   if (option) moreExamples.value = option.value
   select(button)
 }

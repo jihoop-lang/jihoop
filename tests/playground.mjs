@@ -142,16 +142,36 @@ console.log('Practice exercises, additional inputs and theorem guards passed')
 
 const examples = JSON.parse(read('examples.json'))
 const homepage = read('index.html').toString()
+const examplePath = name => 'examples/' + (name.endsWith('.jihoop') ? name : name + '.jhp')
 const menu = new Set(Array.from(homepage.matchAll(/<(?:option value|button data-file)="([^"]+)"/g),
-  ([, name]) => 'examples/' + name + '.jhp'))
+  ([, name]) => examplePath(name)))
 for (const name of menu) assert(name in examples, name)
 const checkOnly = new Set(Array.from(homepage
   .matchAll(/<(?:option value|button data-file)="([^"]+)" data-mode="check"/g),
-  ([, name]) => 'examples/' + name + '.jhp'))
+  ([, name]) => examplePath(name)))
 for (const name of checkOnly) {
   assert(name in examples, name)
   // The increment lesson edits a contract and also has a runnable main.
   if (name !== 'examples/verified_increment.jhp') assert.doesNotMatch(examples[name], /\bfn main\s*\(/, name)
+}
+for (const [file, stdin, output] of [
+  ['counter', '', '42\n'],
+  ['buffers', '', 'ABCD\n266\n'],
+  ['hello', '지후\n', 'Name?\nHello, 지후!\n42\n'],
+  ['toggle', 'on\n', 'false\n']
+]) {
+  const name = 'examples/checked/' + file + '.jihoop'
+  assert(menu.has(name), name)
+  assert.equal(examples[name], readFileSync(name, 'utf8'))
+  const r = await compile({name, source: examples[name], stdin})
+  assert.deepEqual(r, {output, error: 0, status: 0}, name + '\n' + r.output)
+}
+{
+  const name = 'examples/checked/counter.jihoop'
+  const source = examples[name].replace('IO, State, Div', 'IO, State')
+  const r = await compile({name, source, mode: 'check'})
+  assert.equal(r.error, 1, r.output)
+  assert.match(r.output, /Div/)
 }
 const firstPrograms = {
   first: '[1, 4, 9]',
@@ -190,6 +210,8 @@ const exampleStatuses = new Map([
   ['examples/manual_memory.jhp', 42],
   // With no additional arguments, argc includes only the program name.
   ['examples/static_bounds.jhp', 42],
+  ['examples/pcc.jhp', 1],
+  ['examples/verified_specializations.jhp', 42],
   ['examples/pcc_flow.jhp', 3],
   ['examples/pcc_induction.jhp', 20],
   ['examples/pcc_helpers.jhp', 18],
@@ -270,8 +292,9 @@ for (const [name, report] of Object.entries(reports)) {
   if (!report.goals) continue
   assert(menu.has(name), name)
   assert.equal(report.source, examples[name], name)
-  const prefix = name.startsWith('examples/learn/') ? 'learn-' : ''
-  const stem = 'proofs/' + prefix + name.split('/').pop().replace(/\.jhp$/, '')
+  const prefix = name.startsWith('examples/learn/') ? 'learn-'
+    : name.startsWith('examples/checked/') ? 'checked-' : ''
+  const stem = 'proofs/' + prefix + name.split('/').pop().replace(/\.(jhp|jihoop)$/, '')
   assert.equal(report.file, stem + '.jcube')
   assert.equal(report.goals, stem + '.jgoals')
   const goals = read(report.goals).toString()
@@ -321,9 +344,9 @@ assert.equal(report.file, 'proofs/lower_bound.jvc')
 assert.equal(report.core, 'proofs/lower_bound.jvir')
 const core = read(report.core).toString()
 const boundProof = read(report.file).toString()
-assert(core.startsWith('JVC 1\nword 4\nfunctions 1\n'))
+assert(core.startsWith('JVC 1\nword 4\nfunctions 2\n'))
 assert(boundProof.startsWith(core + 'obligations\n'))
-assert.equal(report.count, 341)
+assert.equal(report.count, 497)
 const changed = examples[bound].replace('a[mid] < key', 'a[mid] <= key')
 const broken = await compile({name: bound, source: changed, mode: 'check'})
 assert.equal(broken.error, 1)
