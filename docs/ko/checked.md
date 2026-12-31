@@ -204,6 +204,33 @@ def main() : Unit ! IO {
 구조적 재귀를 정의할 때는 함수의 패턴별 등식이나 매개변수에 직접 적용한
 `match`를 사용합니다.
 
+`some(closed)`처럼 패턴을 중첩할 때 `closed`가 기본 생성자이거나 앞선
+`data` 선언에 나온 생성자이면 해당 생성자와 일치하는지 검사합니다.
+그 밖의 이름은 값을 가리키는 변수가 됩니다. 다른 모듈에서 가져온
+필드 없는 생성자는 `some(closed())`처럼 쓰거나 앞에 모듈 별칭을 붙이세요.
+
+## 작업 블록에서 요청 결과에 패턴 맞추기
+
+블록 안에서 `if let`은 값에 패턴을 맞추거나 요청을 한 번 실행한 뒤
+그 결과에 패턴을 맞춥니다. 다음 예제에서는 버퍼에 한 바이트만 들어
+있으므로 `65`와 `short header`가 차례로 출력됩니다.
+
+```jihoop run --checked
+def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("A") {
+        if let some(byte) = getByte(buf, 0) { println(byte) }
+        if let some(word) = getU16BE(buf, 0) { println(word) }
+        else { println("short header") }
+    } else { exit(1u8) }
+}
+```
+
+패턴 변수에는 새 이름을 쓰세요. 이 변수는 값을 바꿀 수 없고 패턴이
+맞은 블록 안에서만 쓸 수 있습니다. 바깥에서 선언한 `var`는 어느 분기에서나
+갱신할 수 있습니다. `else if let`으로 조건을 이어 쓸 수 있고, 결과 타입이
+`Unit`이면 마지막 `else`를 생략할 수 있습니다. 값을 돌려줄 때는 모든
+분기에서 값을 지정하세요.
+
 ## 버퍼 밖으로 값 복사하기
 
 다음 프로그램을 `out/prefix.jihoop`로 저장하고 `out/jihoop out/prefix.jihoop`를

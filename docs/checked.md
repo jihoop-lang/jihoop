@@ -196,9 +196,35 @@ def main() : Unit ! IO {
 
 Only the `then` expression can use `text`. The `else` expression handles
 every other case. You can also match a list, as in
-`if let [file] = args then file else ""`. For an action, first bind its
-result with `let contents = readFile(path)` and pass it to `describe`.
+`if let [file] = args then file else ""`. To call `describe` with the
+result of a request, first bind it with `let contents = readFile(path)`.
 Use function equations or a direct `match` to introduce structural recursion.
+
+In a nested pattern such as `some(closed)`, a bare name denotes a known
+constructor from the prelude or an earlier `data` declaration. Other
+bare names bind values. For an imported constructor with no fields,
+write `some(closed())` or qualify the constructor with its module alias.
+
+## Match a request in an action block
+
+In a block, `if let` can match a value or run a request once and match
+its result. This buffer holds one byte, so the program prints `65` and
+then `short header`.
+
+```jihoop run --checked
+def main() : Unit ! {Alloc, State, IO} {
+    with buf = bytes("A") {
+        if let some(byte) = getByte(buf, 0) { println(byte) }
+        if let some(word) = getU16BE(buf, 0) { println(word) }
+        else { println("short header") }
+    } else { exit(1u8) }
+}
+```
+
+Use fresh names for pattern variables. Each is immutable and available
+only in the success block. Either branch can update an outer `var`.
+You can continue with `else if let` and omit the final `else` for `Unit`.
+When returning a value, supply one on every path.
 
 ## Copy bytes out of a scope
 

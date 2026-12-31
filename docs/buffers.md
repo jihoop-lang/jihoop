@@ -4,7 +4,9 @@
 
 Use a scoped `Bytes` buffer for binary data. In
 [buffers.jihoop](../examples/checked/buffers.jihoop) a two-byte length
-selects the payload of a frame. Only the payload is passed to the writer.
+selects the payload of a frame. `if let some(length) = getU16BE(header, 0)`
+accepts a zero length and exits with status 1 if the read fails.
+Only the payload is passed to the writer.
 The program prints `ABCD` followed by its byte sum, `266`.
 
 ```sh
