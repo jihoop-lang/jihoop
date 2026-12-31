@@ -1,5 +1,59 @@
 # Release notes
 
+## 0.30.0
+
+### Build Jihoop directly from a checkout
+
+On x86-64 Linux run `./bootstrap/jihoop-x86_64-linux build selfhost --offline -O3`.
+Use `./bootstrap/jihoop-aarch64-linux` for AArch64 Linux. The included
+seed builds three generations of the compiler, checks that the last two
+match and replays a proof with the new `jproof`. This works with an empty
+`PATH`. The [bootstrap guide](bootstrap.md) explains the trust in the
+initial seed and two ways to reproduce it.
+
+### Add checked code one function at a time
+
+Run `jihoop init --checked hello`, then `jihoop -C hello ci --offline`.
+The project includes a proof you can break by changing the greeting.
+In the [checked language](checked.md), `def` defines values, proofs and
+actions. An action lists the effects it can use. For example, the type
+`Unit ! IO` permits printing but rejects a call to read a file. Diagnostic
+`JH1047` points to the call and the declaration. Try `jihoop repl --checked`
+to explore the types.
+
+Keep existing systems code in `.jhp` files. Use `.jihoop` or a leading
+`checked` line in a `.jhp` file for a checked module. If you used
+`.jihoop` for systems source, rename it to `.jhp` and update its imports.
+[Systems code can lend byte slices](buffers.md) to a checked function
+without copying them. Use `&Bytes` for shared reads or `&mut Bytes` for
+one writer. Bounded loops, disjoint windows and UTF-8 and endian operations
+cover common binary formats.
+
+A proof about an action checks its source semantics. The runtime still
+checks byte accesses. For systems programs in the [certified subset](safety.md),
+`--certified` now checks the full dependency graph, validates optimization
+and requires a replayable image when building. Programs that use raw
+system calls or an unsupported proof step can instead verify selected
+functions or modules.
+
+### Build for Jihoox
+
+[Checked jobs](checked-jobs.md) infer service requirements from the entry
+action and check the grants passed to child programs. Inspect a program on
+the host before running it in a guest.
+
+```sh
+jihoop build --offline -g --target jihoox examples/checked/counter.jihoop -o out/counter.jx
+jihoop run --offline examples/checked/inspect.jihoop -- out/counter.jx
+```
+
+Rebuild the kernel, compiler and boot files together. JX64 debug records
+now include source columns. Checked UEFI entry points can read the firmware
+revision and write to its console. See the [project tests](ecosystem.md)
+for the archive reader, image codecs, editor, compositor and other users
+of the compiler. The [benchmarks](benchmarks.md) give commands for comparing
+compiler and program performance on your machine.
+
 ## 0.29.0
 
 ### Run a Jihoop program on Jihoox
