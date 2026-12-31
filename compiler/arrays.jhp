@@ -374,6 +374,10 @@ fn spread_hint(c: *Compiler, close: *Token, width: i64, prefix: i64) -> SpreadHi
     var hint = zeroed(SpreadHint)
     hint.end = list_item_end(c, c.tok, close)
     if width == 0 || close == null { return hint }
+    if prefix < 0 {
+        hint.problem = " because an earlier spread has a variable length. Bind this call to a fixed array first"
+        return hint
+    }
     var count = width - prefix
     var t = hint.end.next
     while count > 0 {
@@ -392,11 +396,56 @@ fn spread_hint(c: *Compiler, close: *Token, width: i64, prefix: i64) -> SpreadHi
     hint
 }
 
+// A spread can follow the source words of borrowed views, but cannot
+// recover the lifetime of a raw pointer loaded through another pointer.
+fn view_spread_element(ty: *Ty) -> bool {
+    if !ty.has_address || ty.kind == TY_STR { return true }
+    if ty.kind == TY_SLICE { return !ty.base.has_address || ty.base.kind == TY_STR }
+    if ty.kind == TY_ARRAY { return view_spread_element(ty.base) }
+    if ty.kind != TY_SUM && ty.kind != TY_RECORD { return false }
+    var field = ty.fields
+    while field != null {
+        if ty.kind == TY_RECORD {
+            if !view_spread_element(field.ty) { return false }
+        } else {
+            var p = field.payload
+            while p != null {
+                if !view_spread_element(p.ty) { return false }
+                p = p.next
+            }
+        }
+        field = field.next
+    }
+    true
+}
+
+fn spread_view(c: *Compiler, site: *Token, input: *Value) -> *Value {
+    let v = freeze(c, input)
+    let extent = v.view_extent
+    if extent == null {
+        error(site, "a slice spread needs a bounded array view. Use a for loop for a slice with no known capacity")
+    }
+    if extent.capacity == 0 || !v.ty.base.has_view { return v }
+    let source = extent.storage
+    if source == null { error(site, "spreading borrowed elements needs a view of a local array") }
+    if extent.exact && source.known_start && source.outer == null {
+        // Freeze an exact local span immediately. The lifetime scan
+        // can then distinguish the individual source words.
+        let ty = array_type(c, v.ty.base, extent.capacity, site)
+        layout(c, ty, site, 0)
+        let place = value(c, ty, source.first_byte / 8)
+        place.mode = FIELD
+        place.offset = source.first_byte % 8
+        return freeze(c, place)
+    }
+    v
+}
+
 // A fixed hint guides a generic producer. Otherwise a slice can still
 // guide a nested literal without borrowing the resulting array.
 fn spread_input(c: *Compiler, site: *Token, base: *Ty, hint: ArrayHint, close: *Token, prefix: i64) -> *Value {
     if spelled(c.tok, ",") || spelled(c.tok, "]") || spelled(c.tok, "..") {
-        error(c.tok, "expected a fixed array or SIMD vector after ..")
+        error(c.tok, "expected a fixed array, SIMD vector or bounded array view after ..")
     }
     var v: *Value = null
     if base != null && base.kind != TY_HINT {
@@ -409,8 +458,8 @@ fn spread_input(c: *Compiler, site: *Token, base: *Ty, hint: ArrayHint, close: *
     } else if hint.item != null {
         v = contextual_expr(c, hint.item, false, null, hint.indices + 1)
     } else { v = typed_expr(c, null) }
-    if !fixed_sequence(v.ty) {
-        report(site, "array spread needs a fixed array or SIMD vector, found ", v.ty.name)
+    if !fixed_sequence(v.ty) && !slice_kind(v.ty) {
+        report(site, "array spread needs a fixed array, SIMD vector or bounded array view, found ", v.ty.name)
     }
     v
 }
@@ -423,25 +472,107 @@ fn check_element(a: *Arg, base: *Ty) {
     if item != base && !prefer_read_only_slice(item, base) { bad_type(a.t, base, item) }
 }
 
-// Every operand has already been frozen in source order. Reuse normal
-// field transfers for both aligned copies and packed, unaligned spans.
-fn array_elements(c: *Compiler, ty: *Ty, first: *Arg, spreads: bool) -> *Value {
-    if spreads && first.next == null { return value(c, ty, first.v.pos) }
-    let result = if spreads { array_storage(c, ty, null) } else { zero_value(c, ty) }
-    var item = first
+// A frozen slice still points to mutable storage. Reserve a distinct
+// loop start at each such operand, before evaluating the next one.
+struct ViewSpread { before: *Ins, start: *Value, next: *ViewSpread }
+
+struct ArrayParts {
+    first: *Arg, views: *ViewSpread, view_site: *Token
+    // With a variable-length operand, count is only the capacity.
+    spreads: bool, dynamic: bool, count: i64
+}
+
+fn array_iteration(c: *Compiler, counter: *ForCounter, site: *Token, start: *Token, total: i64, count: i64) -> *Loop {
+    let loop = start_iteration(c, counter)
+    if symbolic_lowering(c.body.func) {
+        let law = c.body.func.contract_item.contract.integer
+        if total > MAX_PROOF_UNROLL || (law != null && law.sorting) {
+            error(site, "use an explicit for loop with an invariant for this verified array")
+        }
+        // The verifier still checks each iteration, including the exit.
+        let spec = record_int_loop(c, loop, start, counter.slot + 1, c.body.last)
+        spec.limit = count
+    }
+    loop
+}
+
+fn spread_offset(c: *Compiler, offset: *Value, n: i64) -> *Value {
+    if n == 0 { return offset }
+    if offset == null { return literal(c, n) }
+    value(c, c.int_ty, binary(c, OP_ADD, offset.pos, immediate(c, n)))
+}
+
+// A fixed sequence also needs element stores after a variable prefix.
+// Iterate the captured length and check both subscripts normally. The
+// capacity sizes the private destination and never clips the source.
+fn copy_spread(c: *Compiler, result: *Value, a: *Arg, view: *ViewSpread, offset: *Value) {
+    let counter = alloc_one(ForCounter, c.mem)
+    let extent = a.v.view_extent
+    let count = if extent == null { a.v.ty.count } else { extent.capacity }
+    counter.start = if extent == null { literal(c, 0) } else { view.start }
+    counter.stop = if extent != null && !extent.exact { a.v.pos + 1 } else { immediate(c, count) }
+    let loop = array_iteration(c, counter, a.t, a.t, result.ty.count, count)
+    let index = value(c, c.int_ty, counter.slot)
+    let item = iteration_value(c, a.v, a.t, index)
+    let at = if offset == null { index } else { value(c, c.int_ty, binary(c, OP_ADD, offset.pos, index.pos)) }
+    store_value(c, a.t, index_array(c, result, a.t, at), item)
+    next_iteration(c, loop)
+    add_ins(c, loop.after)
+}
+
+// Once the layout is known, fill the private array at the saved points.
+// Reconnect the original instruction spans in order. No expression is
+// rerun, and no later side effect can change an earlier view's elements.
+fn array_elements(c: *Compiler, site: *Token, ty: *Ty, parts: *ArrayParts) -> *Value {
+    var view = parts.views
+    if view == null && parts.spreads && parts.first.next == null { return value(c, ty, parts.first.v.pos) }
+    let body = c.body
+    let tail = body.last
+    if view != null { body.last = view.before }
+    var rest = if view != null { view.before.next } else { null }
+    let result = if parts.spreads { array_storage(c, ty, null) } else { zero_value(c, ty) }
+    result.mode = LOCAL
+    var item = parts.first
+    // Keep fixed widths in n. Add the captured lengths themselves so
+    // later indexing can still use bounds known about the original views.
+    var offset: *Value = null
     var n = 0
     while item != null {
-        let dst = element_place(c, result, n)
-        if spelled(item.t, "..") {
+        if !spelled(item.t, "..") {
+            let dst = if offset == null { element_place(c, result, n) }
+            else { index_array(c, result, item.t, spread_offset(c, offset, n)) }
+            store_value(c, item.t, dst, item.v)
+            n += 1
+        } else if item.v.view_extent == null && offset == null {
+            // Reuse aligned and packed bulk transfers at static offsets.
+            let dst = element_place(c, result, n)
             dst.ty = item.v.ty
             transfer_field(c, dst, item.v.pos, true)
             n += item.v.ty.count
         } else {
-            if item.v.ty.kind == TY_HINT { item.v = complete_choice(c, item.v, ty.base) }
-            store_value(c, item.t, dst, item.v)
-            n += 1
+            let extent = item.v.view_extent
+            if extent == null || extent.capacity > 0 {
+                copy_spread(c, result, item, view, spread_offset(c, offset, n))
+                if extent == null { n += item.v.ty.count }
+                else if extent.exact { n += extent.capacity }
+                else if offset == null { offset = value(c, c.int_ty, item.v.pos + 1) }
+                else { offset = value(c, c.int_ty, binary(c, OP_ADD, offset.pos, item.v.pos + 1)) }
+            }
+            if extent != null {
+                view = view.next
+                if rest != null {
+                    body.last.next = rest
+                    body.last = if view == null { tail } else { view.before }
+                    rest = body.last.next
+                }
+            }
         }
         item = item.next
+    }
+    result.mode = VAL
+    if parts.dynamic || parts.count == 0 {
+        let length = if offset == null { immediate(c, 0) } else { spread_offset(c, offset, n).pos }
+        return array_view(c, result, site, length, parts.count)
     }
     result
 }
@@ -450,20 +581,23 @@ fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
     if begins_for(c.tok) { return array_comprehension(c, site, hint) }
     var base = hint.storage
     if base == null && quoted_elements(c.tok) { base = c.str_ty }
-    var first: *Arg = null
-    var link = &first
-    var n = 0
+    var parts = zeroed(ArrayParts)
+    var link = &parts.first
+    var next = &parts.views
     let inferred = base == null
     var quotes = false
-    var spreads = false
     while !eat(c, "]") {
         let t = c.tok
         let spread = eat(c, "..")
-        let input = if spread { spread_input(c, t, if quotes { null } else { base }, hint, site.close, n) }
+        let input = if spread {
+            spread_input(c, t, if quotes { null } else { base }, hint, site.close, if parts.dynamic { -1 } else { parts.count })
+        }
         else if base == null { contextual_expr(c, hint.item, true, null, hint.indices) }
         else if base.kind == TY_HINT { choice_expr(c, base, null) }
         else { typed_expr(c, if quotes { null } else { base }) }
-        let a = argument(c, t, input)
+        let sliced = spread && slice_kind(input.ty)
+        if sliced && parts.view_site == null { parts.view_site = t }
+        let a = argument(c, t, if sliced { spread_view(c, t, input) } else { input })
         let item = if spread { a.v.ty.base } else { a.v.ty }
         let quoted = !spread && (a.v.text_choice || (item.kind == TY_PTR && a.v.quoted != null))
         if base == null {
@@ -476,13 +610,13 @@ fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
             base = choice_type(c, base, item)
             if base.kind != TY_HINT && item.kind == TY_HINT { a.v = complete_choice(c, a.v, base) }
         } else if quotes && !quoted {
-            base = text_elements(c, first, item == c.null_ty || item == pointer(c, c.byte_ty))
+            base = text_elements(c, parts.first, item == c.null_ty || item == pointer(c, c.byte_ty))
             quotes = false
         } else if inferred && base == c.int_ty &&
             (fixed_integer(item) || item.kind == TY_FLOAT || (spread && item == c.byte_ty)) {
             // A later number or packed byte spread can set the type of
             // earlier literals that fit. A single byte can still widen.
-            var prior = first
+            var prior = parts.first
             while prior != null {
                 check_element(prior, item)
                 prior = prior.next
@@ -494,18 +628,41 @@ fn array_literal(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
         *link = a
         link = &a.next
         if spread {
-            spreads = true
-            n += a.v.ty.count
-            check_dimension(t, n)
-        } else { n += 1 }
+            parts.spreads = true
+            if slice_kind(a.v.ty) {
+                let view = alloc_one(ViewSpread, c.mem)
+                view.start = literal(c, 0)
+                view.before = c.body.last
+                *next = view
+                next = &view.next
+                parts.count += a.v.view_extent.capacity
+                if !a.v.view_extent.exact { parts.dynamic = true }
+            } else { parts.count += a.v.ty.count }
+            if parts.count != 0 { check_dimension(t, parts.count) }
+        } else { parts.count += 1 }
         separator(c, "]")
     }
-    if first == null { error(site, "empty array literal") }
-    if quotes { base = text_elements(c, first, false) }
+    if parts.first == null { error(site, "empty array literal") }
+    if quotes { base = text_elements(c, parts.first, false) }
     if base.kind == TY_HINT { base = finish_choice_type(c, base) }
-    let ty = array_type(c, base, n, site)
+    if parts.view_site != null && !view_spread_element(base) {
+        if base.kind == TY_WRITABLE_SLICE {
+            error(parts.view_site, "a slice spread of writable views needs a read-only element type. Use []T for [var]T rows")
+        }
+        error(parts.view_site, "a slice spread needs plain values or read-only views. For raw pointers, spread a fixed array")
+    }
+    if (parts.dynamic || parts.count == 0) && symbolic_lowering(c.body.func) {
+        error(site, "a variable-length spread produces a slice. Use a fixed array or an explicit loop in a verified function")
+    }
+    // Complete any deferred constructor writes before splitting the spans.
+    var item = parts.first
+    while item != null {
+        if item.v.ty.kind == TY_HINT { item.v = complete_choice(c, item.v, base) }
+        item = item.next
+    }
+    let ty = array_type(c, base, if parts.count == 0 { 1 } else { parts.count }, site)
     layout(c, ty, site, 0)
-    array_elements(c, ty, first, spreads)
+    array_elements(c, site, ty, &parts)
 }
 
 // A comprehension has a fixed layout before it runs. For a dependent
@@ -672,6 +829,16 @@ fn array_storage(c: *Compiler, ty: *Ty, before: *Ins) -> *Value {
     return result
 }
 
+// Only the checked prefix is visible. Keep the backing capacity for
+// later local operations without mistaking it for the runtime length.
+fn array_view(c: *Compiler, result: *Value, site: *Token, length: i64, capacity: i64) -> *Value {
+    let data = value(c, pointer(c, result.ty.base), array_start(c, result, site))
+    c.body.last.token = site
+    let view = pack_slice(c, data, length, false)
+    view.view_extent = slice_extent(c, result, 0, capacity, capacity == 0)
+    view
+}
+
 struct ArrayGenerator {
     loop: *Loop
     skip: *Ins
@@ -735,19 +902,9 @@ fn array_generator(c: *Compiler, site: *Token, build: *ArrayBuild) {
         build.dest = value(c, c.int_ty, slots(c, 1))
         clear_before_loop(c, build.dest.pos, build.before)
     }
-    let loop = start_iteration(c, counter)
+    let loop = array_iteration(c, counter, site, start, build.count, fixed.count)
     part.loop = loop
     if build.frontier == 0 && fixed.count > 1 { build.frontier = counter.slot + 1 }
-    if symbolic_lowering(c.body.func) {
-        let law = c.body.func.contract_item.contract.integer
-        if build.count > MAX_PROOF_UNROLL || (law != null && law.sorting) {
-            error(site, "use an explicit for loop with an invariant for this verified array")
-        }
-        // The existing verifier checks each iteration, including the
-        // exit test. This hint does not create a new trusted proof rule.
-        let spec = record_int_loop(c, loop, start, counter.slot + 1, c.body.last)
-        spec.limit = fixed.count
-    }
     let index = value(c, c.int_ty, counter.slot)
     // The capacity bounds the output cursor. Stop at the captured
     // length before reading an element or running any user expression.
@@ -834,15 +991,11 @@ fn array_comprehension(c: *Compiler, site: *Token, hint: ArrayHint) -> *Value {
         part = part.outer
     }
     if build.slice_site != null {
-        let data = value(c, pointer(c, base), array_start(c, result, site))
-        c.body.last.token = build.slice_site
         // Without a cursor, each source element produced exactly one
         // result. Reuse its length so the bounds checker can relate
         // indices on either view. Other builds count successful stores.
         let length = if build.cursor { build.dest.pos } else { build.source_length }
-        let view = pack_slice(c, data, length, false)
-        view.view_extent = slice_extent(c, result, 0, build.count, false)
-        return view
+        return array_view(c, result, build.slice_site, length, build.count)
     }
     return result
 }

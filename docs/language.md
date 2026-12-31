@@ -987,9 +987,39 @@ Each earlier spread must have a length of its own, and the remaining
 length must be positive. For `[..zeros(), ..zeros()]`, give the first
 call a type in a separate binding, such as `let prefix: [2]u8 = zeros()`.
 
-You cannot spread a slice of runtime length into a fixed array.
 See [three-point windows](../examples/array_spreads.jhp)
 for a generic function that joins arrays of different lengths.
+
+### Spread bounded array views
+
+A slice of a fixed array can also supply elements. If every length is
+known and the total is positive, the result is a fixed array like `tail`.
+
+```jihoop run
+let xs = [-2, 5, 0, 7]
+let tail: [2]i64 = [..xs[2..]]
+let pos = [for x in xs if x > 0 => x]
+let joined = [0, ..pos, 42]
+println(tail, joined)
+println([for x in joined => x * 2])
+```
+
+`joined` prints as `[0, 5, 7, 42]`. The filter can keep anywhere from
+zero to four values. Jihoop reserves six slots and exposes just the
+filled prefix as a read-only local slice. A later spread or comprehension
+can use that same capacity. A literal containing only empty views also
+gives an empty slice.
+
+Each spread copies its elements before the next expression runs.
+Slice bounds are checked against the actual length. A variable length
+cannot fill a fixed array or determine the width of a later `zeros()`.
+Keep the result local. For an arbitrary slice parameter or a reassignable
+slice binding, use a `for` loop.
+
+For borrowed rows of plain values or strings, use a read-only element
+type, as in `let joined: [][]i64 = [..rows[..k]]`. The copied rows still
+refer to the original data. Use fixed arrays for raw pointers and
+writable view elements. Verified functions require fixed results.
 
 ### Build an array with one expression
 

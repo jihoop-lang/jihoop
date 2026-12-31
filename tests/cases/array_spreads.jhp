@@ -17,7 +17,7 @@ fn reject(ctx: *Context, source: str, message: str) {
 pub fn test_windows(ctx: *Context) {
     for mode in ["--static-safety", "--runtime-checks"] {
         expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "examples/array_spreads.jhp"],
-            0, exact("[7, 9, 6, 8]\n[7, 7, 9] 23\n[7, 9, 6] 22\n[9, 6, 8] 23\n[6, 8, 8] 22\n"), exact(""))
+            0, exact("[7, 9, 6, 8]\n[7, 7, 9] 23\n[7, 9, 6] 22\n[9, 6, 8] 23\n[6, 8, 8] 22\n[0, 9, 8, 0]\n"), exact(""))
     }
 }
 
@@ -239,8 +239,8 @@ fn bad() -> [3]u8 = [1, ..push([7, 8]), 255]`, "expected [3]u8, found [5]u8")
     reject(ctx, "fn bad() -> [6]i64 = [1, ..i32x4(7), 8]", "expected i64, found i32")
     reject(ctx, "fn bad() -> [5]i32 = [1, ..i32x4(7), 8]", "expected [5]i32, found [6]i32")
     reject(ctx, `fn slice(comptime T: type) -> []T = zeroed([]T)
-fn bad() -> [3]u8 = [1, ..slice(), 2]`, "fixed array or SIMD vector, found []u8")
-    reject(ctx, "fn bad() -> [4]i64 = [1, ..[for i in 0..4 if i > 0 => i]]", "fixed array or SIMD vector, found []i64")
+fn bad() -> [3]u8 = [1, ..slice(), 2]`, "a slice spread needs a bounded array view")
+    reject(ctx, "fn bad() -> [4]i64 = [1, ..[for i in 0..4 if i > 0 => i]]", "expected [4]i64, found []i64")
 }
 
 // Verify the specialized call and all three interior positions against its contract.
@@ -281,6 +281,289 @@ println(add(None, &count), count)
 println(add(Some([4, 2]), &count), count)`, "None 0\nSome([0, 4, 2, 9]) 1\n")
 }
 
+fn check_view(ctx: *Context, source: str, answer: str) {
+    for mode in ["--static-safety", "--runtime-checks"] {
+        expect_command(ctx, [candidate(ctx), "run", "--offline", ctx.opt, mode, "-e", source],
+            0, exact(answer), exact(""))
+    }
+}
+
+// An exact view supplies its length to generic producers and callers.
+// The result is an independent value, even for a sole mutable source.
+pub fn test_fixed_views(ctx: *Context) {
+    check(ctx, `fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+fn wrap(comptime N: i64, comptime T: type, xs: [N]T) -> [N + 1]T {
+    let body = xs[1..]
+    [xs[0], ..body, xs[0]]
+}
+let a = [1u8, 2, 3]
+let b = a[1..]
+let c: [6]u8 = [9, ..b, ..zeros(), 42]
+println(c, wrap(a), wrap([7]), wrap([[1,2], [3,4]]))`,
+        "[9, 2, 3, 0, 0, 42] [1, 2, 3, 1] [7, 7] [[1, 2], [3, 4], [1, 2]]\n")
+    check(ctx, `var xs = [1, 2]
+let v = xs[..]
+var ys = [..v]
+xs[0] = 7
+ys[1] = 9
+println(xs, ys)`,
+        "[7, 2] [1, 9]\n")
+    check(ctx, `const data = [1, 2, 3]
+const body: [2]i64 = [..data[1..]]
+println(body)`,
+        "[2, 3]\n")
+}
+
+// An entirely empty result has a descriptor. An empty contribution
+// between known values still leaves a fixed array.
+pub fn test_empty_views(ctx: *Context) {
+    check_view(ctx, `fn show(k: i64) {
+    let xs = [4, 5, 6]
+    if k < 0 || k > 3 { return }
+    let empty = xs[..0]
+    let nothing: []i64 = [..empty]
+    let more: [2]i64 = [7, ..nothing, ..xs[2..2], 9]
+    let dynamic: []i64 = [..xs[..k], ..empty, ..nothing]
+    println(nothing, more, dynamic, [for n in nothing => n])
+}
+show(0)
+show(3)`,
+        "[] [7, 9] [] []\n[] [7, 9] [4, 5, 6] []\n")
+}
+
+// Neither an input capacity nor a prior result's capacity creates gaps.
+pub fn test_view_stages(ctx: *Context) {
+    check_view(ctx, `fn show(k: i64) {
+    if k < 0 || k > 3 { return }
+    let xs = [1, 2, 3]
+    let v = xs[..k]
+    let joined = [0, ..v, ..[11, 12], ..v, ..[for n in v if n > 1 => n], 42]
+    let more = [..[7, ..joined], ..v]
+    println(joined, [for n in more if n > 2 => n])
+}
+show(0)
+show(3)`,
+        "[0, 11, 12, 42] [7, 11, 12, 42]\n[0, 1, 2, 3, 11, 12, 1, 2, 3, 2, 3, 42] [7, 3, 11, 12, 3, 3, 42, 3]\n")
+    check(ctx, `fn head(comptime N: i64, comptime T: type, xs: [N]T) -> [N]T = [..xs[..]]
+let rows = [[1,2], [3,4], [5,6]]
+let picked = [for row in rows if row[0] != 3 => row]
+println([..picked, ..rows, [7,8], ..picked], head(rows))`,
+        "[[1, 2], [5, 6], [1, 2], [3, 4], [5, 6], [7, 8], [1, 2], [5, 6]] [[1, 2], [3, 4], [5, 6]]\n")
+}
+
+// A descriptor snapshot alone would read the updated value twice.
+pub fn test_view_order(ctx: *Context) {
+    check_view(ctx, `fn change(xs: [var]i64) -> i64 {
+    if xs.len > 1 { xs[1] += 10 }
+    42
+}
+fn show(k: i64) {
+    if k < 0 || k > 3 { return }
+    var xs = [1, 2, 3]
+    let v = xs[..k]
+    let row = [..v, change(v), ..v, ..v]
+    xs[0] = 100
+    println(row, xs)
+}
+show(0)
+show(3)`,
+        "[42] [100, 2, 3]\n[1, 2, 3, 42, 1, 12, 3, 1, 12, 3] [100, 12, 3]\n")
+    check_view(ctx, `fn source(trace: *i64) -> [3]i64 { *trace = *trace * 10 + 1; [10, 20, 30] }
+fn endpoint(trace: *i64, i: i64) -> i64 { *trace = *trace * 10 + i + 2; i }
+var trace = 0
+let out = [..source(&trace)[endpoint(&trace, 1)..endpoint(&trace, 3)], ..source(&trace)[..0]]
+println(out, trace)`,
+        "[20, 30] 1351\n")
+    check(ctx, `import std.option { Option, Some, None }
+fn show(choice: Option(i64), k: i64) -> Option(i64) {
+    if k < 0 || k > 3 { return None }
+    let xs = [1, 2, 3]
+    let v = xs[..k]
+    let row = [..v, choice?, ..v]
+    println(row)
+    Some(row.len)
+}
+println(show(Some(8), 2), show(None, 1))`,
+        "[1, 2, 8, 1, 2]\nSome(5) None\n")
+}
+
+// Preserve the element representation when a SIMD or packed operand
+// starts at a runtime offset. Pending constructors still resolve in place.
+pub fn test_view_layout(ctx: *Context) {
+    check_view(ctx, `fn show(k: i64) {
+    if k < 0 || k > 3 { return }
+    let xs = [1u8, 2, 3]
+    let ys = [0, ..xs[..k], ..u8x16(7), ..xs, ..xs[1..], 255]
+    let f = [-1i16, 2, -3]
+    println(ys.len, [for y in ys if y != 7 => y])
+    println([-9, ..f[..k], ..f, -42])
+}
+show(0)
+show(3)`,
+        "23 [0, 1, 2, 3, 2, 3, 255]\n[-9, -1, 2, -3, -42]\n26 [0, 1, 2, 3, 1, 2, 3, 2, 3, 255]\n[-9, -1, 2, -3, -1, 2, -3, -42]\n")
+    check(ctx, `import std.option { Some, None }
+let xs = [Some(1), Some(2)]
+let filtered = [for n in xs if true => n]
+println([None, ..filtered, None, ..xs[..], Some(42)])
+let words = ["one", "two"]
+let parts = [for w in words if true => w]
+println(["zero", ..parts, "three", ..words[..1]])`,
+        "[None, Some(1), Some(2), None, Some(1), Some(2), Some(42)]\n[zero, one, two, three, one]\n")
+}
+
+// Source lengths remain available to ordinary static bounds proofs.
+pub fn test_view_indices(ctx: *Context) {
+    check_view(ctx, `fn show(xs: [4]i64) {
+    let pos = [for x in xs if x > 0 => x]
+    let joined = [0, ..pos, 42]
+    println(joined[0], joined[pos.len + 1])
+    for i, n in pos { println(i, n - joined[i + 1]) }
+}
+show([1, -2, 3, 0])
+show([0, 0, 0, 0])`,
+        "0 42\n0 0\n1 0\n0 42\n")
+    check(ctx, `fn sync(xs: [4]i64) {
+    let selected = [for n in xs if n > 0 => n]
+    let copy = [..selected]
+    for i, n in copy { println(i, n - selected[i]) }
+}
+sync([-1, 2, 3, 0])`,
+        "0 0\n1 0\n")
+    reject(ctx, `pub fn bad(xs: [3]i64, k: i64) -> i64 {
+    let ys = [..xs[..k], 42]
+    ys.len
+}`, "could not prove the slice range")
+    reject(ctx, `pub fn bad(xs: [3]i64, k: i64) -> i64 {
+    if k < 0 || k > 3 { return 0 }
+    let row = [..xs[..k]]
+    row[k]
+}`, "could not prove the index is in bounds")
+}
+
+// The maximum length cannot substitute for a fixed type or an exact
+// remaining width. Nor can a descriptor that may have been rebound.
+pub fn test_view_widths(ctx: *Context) {
+    reject(ctx, `fn zeros(comptime N: i64) -> [N]u8 = zeroed([N]u8)
+fn bad(xs: [3]u8, k: i64) -> [8]u8 { [..xs[..k], ..zeros()] }`, "an earlier spread has a variable length")
+    reject(ctx, `fn bad(xs: [3]i64, k: i64) -> [2]i64 {
+    let v = xs[..k]
+    [..v[1..]]
+}`, "expected [2]i64, found []i64")
+    reject(ctx, `fn bad(x: [524289]u8) = [..x[..], ..x[..]]`, "array length must be between")
+    reject(ctx, `fn bad(xs: [3]i64, ys: [5]i64) {
+    var v = xs[..]
+    v = ys[..]
+    let out = [..v]
+}`, "a slice spread needs a bounded array view")
+    reject(ctx, `fn bad(xs: [var]i64) = [..slice_from(xs.data, 3)]`, "a slice spread needs a bounded array view")
+    reject(ctx, `fn id(v: []i64) -> []i64 = v
+fn bad(xs: [3]i64) = [..id(xs[..])]`, "a slice spread needs a bounded array view")
+    reject(ctx, `fn bad(xs: [3]u8, k: i64) {
+    let a: []i64 = [0, ..xs[..k], 42]
+}`, "expected i64, found u8")
+    reject(ctx, `fn bad(xs: [3]i64, k: i64) -> i64 {
+    if k < 0 || k > 3 { return 0 }
+    var ys = [0, ..xs[..k]]
+    ys[0] = 42
+    ys.len
+}`, "assignment needs a writable place")
+}
+
+// The outer copy is independent. An element that is itself a view keeps
+// its original borrow and cannot expose a pointer to a local through it.
+pub fn test_view_borrows(ctx: *Context) {
+    check_view(ctx, `let a = [10, 20]
+let b = [30, 40]
+var table = [a[..], a[1..]]
+let saved = table[..]
+let out = [..saved, { table[0] = b[..]; b[1..] }, ..saved]
+println(out)`,
+        "[[10, 20], [20], [40], [30, 40], [20]]\n")
+    check_view(ctx, `fn show(k: i64) {
+    if k < 0 || k > 2 { return }
+    var data = [1, 2, 3]
+    let all = [data[..], data[1..]]
+    let row: [][]i64 = [..all[..k], ..all[1..]]
+    data[1] = 42
+    println(row)
+}
+show(0)
+show(2)`,
+        "[[42, 3]]\n[[1, 42, 3], [42, 3], [42, 3]]\n")
+    check(ctx, `fn view(arg: []i64) -> []i64 {
+    var xs = [42]
+    let refs = [arg, xs[..]]
+    let copied = [..refs[..]]
+    copied[0]
+}
+println(view([10, 20]))`,
+        "[10, 20]\n")
+    reject(ctx, `fn bad(arg: []i64, k: i64) -> []i64 {
+    if k < 0 || k > 2 { return arg }
+    var xs = [42]
+    let v = [arg, xs[..]]
+    let all = [..v[..k], arg]
+    if all.len < 1 { return arg }
+    all[0]
+}`, "cannot return a view of local storage")
+    reject(ctx, `fn bad() -> [1][]i64 {
+    var xs = [42]
+    let refs = [xs[..]]
+    [..refs[..]]
+}`, "cannot return a view of local storage")
+    reject(ctx, `fn bad(xs: [3]i64) -> i64 {
+    let v = [for x in xs if x != 0 => x]
+    let rows = [for i in 0..2 => [i, ..v]]
+    rows.len
+}`, "cannot keep a view of a temporary")
+    reject(ctx, `fn bad(xs: [2]*i64, k: i64) -> i64 {
+    if k < 0 || k > 2 { return 0 }
+    [..xs[..k]].len
+}`, "For raw pointers, spread a fixed array")
+    reject(ctx, "fn bad(views: [2][var]i64) = [..views[..]]", "needs a read-only element type")
+    reject(ctx, "fn bad(ptrs: [2]*i64) = [..ptrs[..1]]", "For raw pointers, spread a fixed array")
+}
+
+// Copying a few thousand elements uses one loop per operand.
+pub fn test_view_code(ctx: *Context) {
+    let source: str = `fn joined(xs: [4096]i64, k: i64) -> i64 {
+    if k < 0 || k > xs.len { return 0 }
+    let view = xs[..k]
+    let both = [0, ..view, ..xs, ..view, 42]
+    both.len
+}
+fn main() -> i64 = joined([for i in 0..4096 => i], 17)`
+    let ir = driver.invoke(ctx, [candidate(ctx), "emit-core", "--offline", "-O0", "-e", source])
+    expect(ir.len < 4096)
+}
+
+// Reuse the checked array loop unrolling for known positive lengths.
+pub fn test_view_proof(ctx: *Context) {
+    let source: str = `verified fn tail(xs: [4]i64) -> [3]i64
+    ensures result[0] == xs[1] && result[1] == xs[2] && result[2] == xs[0] {
+    let view = xs[1..3]
+    [..view, xs[0]]
+}
+println(tail([2, 4, 6, 8]))`
+    let rotated: str = `verified fn rotate(xs: [4]i64) -> [4]i64
+    ensures result[0] == xs[2] && result[1] == xs[3]
+    ensures result[2] == xs[0] && result[3] == xs[1] {
+    [..xs[2..], ..xs[..2]]
+}
+println(rotate([2, 4, 6, 8]))`
+    for target in ["x86_64", "wasm32"] {
+        replay_candidate_vc(ctx, source, target)
+        replay_candidate_vc(ctx, rotated, target)
+    }
+    reject(ctx, replace(ctx.mem, source, "xs[1] &&", "xs[3] &&"), "could not prove integer postcondition")
+    reject(ctx, `verified fn bad(xs: [3]i64, k: i64) -> i64
+    requires 0 <= k && k <= 3
+    ensures result == k {
+    [..xs[..k]].len
+}`, "a variable-length spread produces a slice")
+    reject(ctx, "pure fn bad(xs: [4]i64) -> [2]i64 = [..xs[1..3]]", "pure fn requires value-only operations")
+}
+
 // An aligned copy spans thousands of elements in one Core instruction.
 pub fn test_compact(ctx: *Context) {
     let source: str = `fn join(xs: [4096]i64, ys: [4096]i64) -> [8192]i64 = [..xs, ..ys]
@@ -306,17 +589,17 @@ fn main(argc: i64) -> i64 = extend([argc, 2], 42)[2]`
 
 // A runtime count, including a filtered comprehension, is never a static width.
 pub fn test_lengths(ctx: *Context) {
-    reject(ctx, "fn bad(a: []i64) = [..a]", "fixed array or SIMD vector, found []i64")
-    reject(ctx, "fn bad() = [..[for i in 0..5 if i > 0 => i]]", "fixed array or SIMD vector, found []i64")
+    reject(ctx, "fn bad(a: []i64) = [..a]", "a slice spread needs a bounded array view")
+    reject(ctx, "fn bad() = [..[for i in 0..5 if i > 0 => i]]", "cannot return a view of local storage")
     reject(ctx, "fn bad(x: [2]i64) -> [2]i64 = [..x, 1]", "expected [2]i64, found [3]i64")
     reject(ctx, "fn bad(x: [1048576]u8) = [..x, ..x]", "array length must be between")
 }
 
 // A spread never reinterprets its source bytes as a different element type.
 pub fn test_types(ctx: *Context) {
-    reject(ctx, "fn bad() = [..]", "expected a fixed array or SIMD vector after ..")
-    reject(ctx, "fn bad() = [1, .., 2]", "expected a fixed array or SIMD vector after ..")
-    reject(ctx, "fn bad() = [..42]", "fixed array or SIMD vector, found i64")
+    reject(ctx, "fn bad() = [..]", "expected a fixed array, SIMD vector or bounded array view after ..")
+    reject(ctx, "fn bad() = [1, .., 2]", "expected a fixed array, SIMD vector or bounded array view after ..")
+    reject(ctx, "fn bad() = [..42]", "fixed array, SIMD vector or bounded array view, found i64")
     reject(ctx, "fn bad(a: [1]u8) -> [2]i64 = [..a, 0]", "expected i64, found u8")
     reject(ctx, "fn bad(a: [2]i64, b: [2]u8) = [..a, ..b]", "expected u8, found i64")
     reject(ctx, "fn bad(a: [2]i64, b: [2]bool) = [..a, ..b]", "expected i64, found bool")
