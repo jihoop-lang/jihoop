@@ -51,6 +51,7 @@ struct AlephArm {
     result: *Term
     fallback: *Judgment
     again: *Judgment
+    elements: bool
 }
 
 // An earlier request can mutate a scalar used by the next condition.
@@ -110,6 +111,9 @@ fn aleph_condition(arm: *AlephArm) -> *Judgment {
         require_same(q.k, line.site, yes.ty, fallback.ty, "incompatible branch effects")
         return judgment(q.k, boolean_case(q, cond.val, yes.val, fallback.val), yes.ty)
     }
+    // A pattern on a column matches the element itself. Even an
+    // IO-valued element is not an implicit request.
+    if arm.elements { return aleph_match(arm, check_expr(q, line.value, null)) }
     let value = aleph_operand(a, line.value, null)
     let request = aleph_request(a, line.site, value)
     if request == null { return aleph_match(arm, value) }
@@ -137,7 +141,7 @@ fn aleph_while(a: *AlephScope, line: *AlephLine) -> *Judgment {
     } else {
         let stop = judgment(q.k, k_tag(q.k, q.compiler.bool_ty, 0), boolean)
         let more = judgment(q.k, k_tag(q.k, q.compiler.bool_ty, 1), boolean)
-        var arm = AlephArm { scope: &body, line, result: a.unit,
+        var arm = AlephArm { scope: &body, line, result: a.unit, elements: false,
             fallback: aleph_done(a, line.site, stop), again: aleph_done(a, line.site, more) }
         aleph_arg(&f, aleph_with_reads(a, line.site, reads, aleph_condition(&arm)))
         q.locals = saved
@@ -176,13 +180,22 @@ fn aleph_for_list(a: *AlephScope, line: *AlephLine) -> *Judgment {
     }
     aleph_fresh_local(a, span.element)
     let x = new_local(q, span.element, element)
+    // Project each component as a pure alias, with the same freshness
+    // check as the single element. No projection executes an action.
+    var bind = span.projections
+    while bind != null && bind.kind == S_LET {
+        aleph_fresh_local(a, bind.name)
+        assume(q, bind.name, check_expr(q, bind.b, null))
+        bind = bind.c
+    }
     var inner = *a
     inner.tail = false
-    let body = if line.pattern == null { aleph_block(&inner, line.site, line.branch, a.unit) }
+    let body = if line.pattern == null && span.patterns == null { aleph_block(&inner, line.site, line.branch, a.unit) }
     else {
         let fallback = aleph_block(&inner, line.site, line.other, a.unit)
-        var arm = AlephArm { scope: &inner, line, result: a.unit, fallback, again: null }
-        aleph_match(&arm, judgment(k, x, element))
+        var arm = AlephArm { scope: &inner, line, result: a.unit, fallback, again: null, elements: true }
+        if span.patterns == null { aleph_match(&arm, judgment(k, x, element)) }
+        else { arm.line = span.patterns; aleph_condition(&arm) }
     }
     q.locals = saved
     var step = judgment(k, k_lambda(k, x, body.val), k_pi(k, x, element, body.ty))
@@ -192,6 +205,35 @@ fn aleph_for_list(a: *AlephScope, line: *AlephLine) -> *Judgment {
     aleph_bind(a, line.site, request, xs.val, f.head)
 }
 
+// Evaluate every source once, from left to right, before any length
+// test. A later input can see writes from an earlier request, but no
+// user-visible row binding is in scope until the group is complete.
+fn aleph_list_inputs(a: *AlephScope, line: *AlephLine, input: *AlephLine) -> *Judgment {
+    if input == null { return aleph_for_list(a, line) }
+    let q = a.q
+    let site = input.site
+    a.depth += 1
+    if a.depth > 160 { error(site, "effect block is too deeply nested") }
+    if site.kind == TK_NAME && site.next == input.until {
+        let v = aleph_find(a, site)
+        if v != null && aleph_type(q.compiler, v.place.ty, "AlephBytes") {
+            error(site, "lockstep iteration needs List inputs")
+        }
+    }
+    let saved = q.locals
+    let reads = aleph_snapshots(a, input)
+    let value = aleph_operand(a, input.value, null)
+    var request = aleph_request(a, site, value)
+    let ty = if request == null { value.ty } else { aleph_result(request.ty) }
+    if !omega_type(q.compiler, ty, "List") { error(site, "expected a List as the for source") }
+    if request == null { request = aleph_done(a, site, value) }
+    q.locals = saved
+    let x = new_local(q, input.name, ty)
+    let rest = aleph_list_inputs(a, line, input.next)
+    q.locals = saved
+    aleph_with_reads(a, site, reads, aleph_bind(a, site, request, x, rest))
+}
+
 // Bounds cannot grow in the loop body. A UTF-8 decoder consumes at least
 // one byte, even after a later byte was replaced by the preceding iteration.
 fn aleph_for(a: *AlephScope, line: *AlephLine) -> *Judgment {
@@ -199,6 +241,7 @@ fn aleph_for(a: *AlephScope, line: *AlephLine) -> *Judgment {
     let k = q.k
     let c = q.compiler
     let span = line.span
+    if span.inputs != null { return aleph_list_inputs(a, line, span.inputs) }
     if line.value != null {
         let name = span.buffer
         if name == null || aleph_find(a, name) == null {
@@ -275,7 +318,7 @@ fn aleph_value(a: *AlephScope, line: *AlephLine, hint: *Term) -> *Judgment {
         if line.region != null { return aleph_region(&scope, line, hint) }
         if line.span != null { return aleph_for(&scope, line) }
         let fallback = aleph_block(&scope, line.site, line.other, hint)
-        var arm = AlephArm { scope: &scope, line, result: hint, fallback, again: null }
+        var arm = AlephArm { scope: &scope, line, result: hint, fallback, again: null, elements: false }
         return aleph_condition(&arm)
     }
     aleph_operand(a, line.value, hint)
@@ -342,7 +385,7 @@ fn aleph_steps(a: *AlephScope, site: *Token, line: *AlephLine, stop: *AlephLine,
     if line.control && spelled(line.site, "while") {
         value = aleph_while(a, line)
     } else {
-        reads = aleph_snapshots(a, line)
+        if line.span == null || line.span.inputs == null { reads = aleph_snapshots(a, line) }
         value = aleph_value(a, line, hint)
     }
     q.locals = saved

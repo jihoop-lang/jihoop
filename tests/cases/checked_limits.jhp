@@ -55,6 +55,189 @@ pub fn test_word_operand_errors(ctx: *Context) {
     check_candidate(ctx, format(ctx.mem, f"def bad(x : u8) : u8 = x << ({count}1)"), 1, includes("chain too deep"))
 }
 
+// Snapshot each source at its own turn. Body writes leave the two
+// lists of snapshots unchanged. Even an empty first input runs load.
+pub fn test_lockstep_state(ctx: *Context) {
+    run_both(ctx, `def load(calls : &mut u8, mark : u8) : List u8 ! State {
+    calls.* = calls * 10 + mark
+    [calls, calls + 1]
+}
+def main() : Unit ! {State, IO} {
+    var calls : u8 = 0
+    for i, x in load(&mut calls, 1), y in [calls, calls],
+        z in load(&mut calls, 2), w in [calls, calls] {
+        println(i)
+        println(x)
+        println(y)
+        println(z)
+        println(w)
+        calls += 1
+    }
+    println(calls)
+    for a in nil(u8), b in load(&mut calls, 3) { println("bad") }
+    println(calls)
+}`, "0\n1\n1\n12\n12\n1\n2\n1\n13\n12\n14\n143\n")
+}
+
+// Each source releases its borrow before the following call.
+pub fn test_lockstep_borrows(ctx: *Context) {
+    run_both(ctx, `def get(buf : &Bytes) : List (Option u8) ! State {
+    let a = getByte(buf, 0)
+    let b = getByte(buf, 1)
+    [a, b]
+}
+def put(buf : &mut Bytes) : List u8 ! State {
+    let _ = putByte(buf, 0, 42)
+    [10, 20]
+}
+def main() : Unit ! {IO, Alloc, State} {
+    with buf = bytes("AB") {
+        for let some(x) in get(&buf), w in put(&mut buf), let some(y) in get(&buf) {
+            println(x)
+            println(w)
+            println(y)
+        }
+    } else { println("failed") }
+}`, "65\n10\n42\n66\n20\n66\n")
+    check_candidate(ctx, `def f(buf : &mut Bytes) : List u8 ! State { [1] }
+def bad(buf : &Bytes) : Unit ! State { for x in [2], y in f(&mut buf) {} }`,
+        1, includes("read-only buffer"))
+    check_candidate(ctx, `def f(a : &mut u8, b : &mut u8) : List u8 ! State { [1] }
+def bad() : Unit ! State { var n : u8 = 0; for x in [2], y in f(&mut n, &mut n) {} }`,
+        1, includes("overlapping mutable borrows"))
+}
+
+// Replay the group as ordered bindings followed by a single List
+// loop. The element patterns run before the conditional request.
+pub fn test_lockstep_proof(ctx: *Context) {
+    replay_candidate_goals(ctx, `def pairs {A B} : List A → List B → List(Sigma(_ : A, B))
+    | [], _ => []
+    | _, [] => []
+    | x :: xs, y :: ys => (x, y) :: pairs xs ys
+def source {A} (xs : List A) : List A ! IO { xs }
+def checked(xs : List (Option Nat), ys : List (List Nat)) : Unit ! IO {
+    for i, let some(x) in xs, let [y] | [_, y] in ys if x + y > 0,
+        let some(text) = readLineOption(), text != "" { println(showNat(i) ++ text) }
+}
+def explicit(xs : List (Option Nat), ys : List (List Nat)) : Unit ! IO {
+    let a = source(xs)
+    let b = source(ys)
+    for i, p in pairs(a, b) {
+        if let some(x) = fst(p), let [y] | [_, y] = snd(p) {
+            if x + y > 0, let some(text) = readLineOption(), text != "" { println(showNat(i) ++ text) }
+        }
+    }
+}
+pub def same : checked ≡ explicit by refl
+def requests() : Unit ! IO {
+    for x in getArgs(), y in getArgs() { println(x ++ y) }
+}
+def bound() : Unit ! IO {
+    let a = getArgs()
+    let b = getArgs()
+    for p in pairs(a, b) { println(fst(p) ++ snd(p)) }
+}
+pub def order : requests ≡ bound by refl
+def load(count : &mut u8) : List u8 ! State {
+    count.* += 1
+    [count, count + 1]
+}
+def hold(xs : List u8) : List u8 ! State { xs }
+def grouped(count : &mut u8) : Unit ! State {
+    for x in load(&mut count), y in [count] { count.* += x + y }
+}
+def manual(count : &mut u8) : Unit ! State {
+    let a = load(&mut count)
+    let b = hold([count])
+    for p in pairs(a, b) { count.* += fst(p) + snd(p) }
+}
+pub def snapshots : grouped ≡ manual by refl
+def main() : Unit ! IO { requests() }`);
+}
+
+// Requests in any source, test or body count even for zero rows.
+// A List of IO values can be inspected without performing any IO.
+pub fn test_lockstep_effects(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [1], y in [2] if x > 0, y > 0 { let z = x + y } }",
+        0, exact(""))
+    check_candidate(ctx, "def f() : Unit ! {} { for x in [readLineOption()], let readMaybe(_) in [readLineOption()] {} }",
+        0, exact(""))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in nil(Nat), y in getArgs() {} }",
+        1, includes(":1:49: error: missing IO effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in nil(Nat), y in [1] if false, let some(v) = readLineOption() {} }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in nil(Nat), y in [1] { println(y) } }",
+        1, includes("missing IO effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] { while false {} } }",
+        1, includes("missing Div effect"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] { return unit } }",
+        1, includes("only supported in tail position"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [true] if x {} }",
+        1, includes("Nat != Bool"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [readLineOption()], let some(y) in [readLineOption()] {} }",
+        1, includes("unexpected constructor some"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [readLineOption()] if let some(s) = y {} }",
+        1, includes("missing IO effect"))
+}
+
+// No input has access to the new index, items or pattern variables.
+pub fn test_lockstep_scope(ctx: *Context) {
+    check_candidate(ctx, "def f() : Unit ! {} { for _, _ in [1], _ in [2], _ in [3] {} }",
+        0, exact(""))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [x] {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for i, x in [1], y in [i] {} }",
+        1, includes("unknown cubical name i"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for let some(x) in [some(1)], y in [x] {} }",
+        1, includes("unknown cubical name x"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] {}; let z = y }",
+        1, includes("unknown cubical name y"))
+    check_candidate(ctx, "def bad() : Unit ! State { for x in [1], y in [2u8] { y += 1 } }",
+        1, includes("assignment needs a mutable location"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for i, x in [1], i in [2] {} }",
+        1, includes("duplicate pattern variable i"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], let some(x) in [some(1)] {} }",
+        1, includes("duplicate pattern variable x"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] if let some(y) = some(x) {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def bad() : Unit ! {} { let y = 2; for x in [1], y in [2] {} }",
+        1, includes("duplicate local"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], let some(z) | none in [some(1)] {} }",
+        1, includes("alternatives must bind the same names"))
+}
+
+// A comma before if starts a List input. One after it starts a test.
+pub fn test_lockstep_inputs(ctx: *Context) {
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in 0..3 {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in 0..3, y in [1] {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad() : Unit ! IO { for x in [1], y in readLine() {} }",
+        1, includes(":1:44: error: expected a List as the for source"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], i, y in [1] {} }",
+        1, includes("put the shared index before the first element"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in {} }",
+        1, includes(":1:44: error: expected a source after in"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1],, y in [2] {} }",
+        1, includes("expected an element name or let pattern after the comma"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] if true if true {} }",
+        1, includes("separate for conditions with commas"))
+    check_candidate(ctx, "def bad(buf : &Bytes) : Unit ! State { for i, x in buf, y in [1] {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad(buf : &Bytes) : Unit ! State { for i, x in [1], y in utf8(buf) {} }",
+        1, includes("lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad(buf : &Bytes) : Unit ! State { for i, x, valid in utf8(buf), y in [1] {} }",
+        1, includes(":1:50: error: lockstep iteration needs List inputs"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], let y in [1] {} }",
+        1, includes("expected a constructor pattern after for let"))
+    check_candidate(ctx, "def bad() : Unit ! {} { for x in [1], y in [2] if true, {} }",
+        1, includes("expected a condition after the comma"))
+    let start = repeat(ctx.mem, "for _ in xs, _ in xs { ", 56)
+    let finish = repeat(ctx.mem, "} ", 56)
+    check_candidate(ctx, format(ctx.mem, f"def f(xs : List Nat) : Unit ! {{}} {{ {start}{finish} }}"),
+        1, includes("effect block is too deeply nested"))
+}
+
 // Check each condition after the source request and after all
 // preceding writes. A failed test keeps the write that led to it.
 pub fn test_for_guard_state(ctx: *Context) {

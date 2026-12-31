@@ -372,6 +372,34 @@ def main() : Unit ! IO {
 }
 ```
 
+## Run one action per pair
+
+Use commas between List inputs to visit elements at the same position.
+Here the three weights produce a total of `42`. The last score has no
+weight, so the loop stops before it.
+
+```jihoop run --checked
+def main() : Unit ! {IO, State} {
+    let scores : List u64 = [8, 7, 10, 5]
+    let weights : List u64 = [1, 2, 2]
+    var total : u64 = 0
+    for score in scores, weight in weights if weight > 0 {
+        total += score * weight
+    }
+    println(total)
+}
+```
+
+The inputs can mix lists and requests that return lists. They run once
+from left to right before the first iteration, even if an earlier list
+is empty. Each input sees earlier writes. All use the scope outside the
+loop, and the index and element names must be fresh.
+
+In `for i, let some(x) in xs, let some(y) in ys if x > 0, y > 0 { ... }`,
+both patterns must match before the tests run. If either pattern or
+test fails, the next pair keeps its original zero-based index. The
+loop stops at the shortest list, even with three or more inputs.
+
 ## Skip iterations with a condition
 
 Put `if` after the source to run the body only for matching values.

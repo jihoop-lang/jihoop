@@ -24,6 +24,9 @@ struct AlephSpan {
     element: *Token
     utf8: bool
     valid: *Token
+    inputs: *AlephLine
+    projections: *Syntax
+    patterns: *AlephLine
 }
 
 struct AlephPattern {
@@ -218,14 +221,16 @@ fn aleph_condition_block(start: *Token, end: *Token) -> *Token {
     null
 }
 
-// Only an unmatched if starts a loop guard. A source may apply a
-// function to an unparenthesized if expression or use guarded arms.
+// Each input has its own condition scan. Commas in an if expression
+// or a guarded arm belong to that expression. Only an unmatched if
+// starts the loop guard, whose commas separate tests.
 fn aleph_for_source_end(start: *Token, open: *Token) -> *Token {
     var scan = zeroed(OmConditionScan)
     var guard = open
     var second = open
     var t = start
     while t != open {
+        if scan.depth == 0 && spelled(t, ",") { return t }
         if spelled(t, "if") {
             if scan.depth == 0 { guard = t }
             if scan.depth == 1 { second = t }
@@ -240,7 +245,8 @@ fn aleph_for_source_end(start: *Token, open: *Token) -> *Token {
 
 // A guard is an ordinary if inside the loop, after the element
 // pattern. Keep its mutable reads out of the source's snapshot.
-fn aleph_for_body(c: *Compiler, p: *OmReader, line: *AlephLine, pat: *OmPattern, end: *Token, open: *Token) {
+fn aleph_for_body(c: *Compiler, p: *OmReader, line: *AlephLine, pat: *OmPattern,
+    inputs: *OmGuard, end: *Token, open: *Token) {
     var header = *p
     header.tok = open
     var body = line
@@ -259,7 +265,63 @@ fn aleph_for_body(c: *Compiler, p: *OmReader, line: *AlephLine, pat: *OmPattern,
     aleph_branch(c, p, body, open)
     var budget = OM_MATRIX_STEPS
     if guards != null { aleph_conditions(c, &header, body, guards, &budget) }
-    if pat.tag != null { line.pattern = aleph_pattern(c, &header, line.site, pat, &budget) }
+    if inputs != null {
+        let patterns = alloc_one(AlephLine, c.mem)
+        patterns.branch = line.branch
+        aleph_conditions(c, &header, patterns, inputs, &budget)
+        line.span.patterns = patterns
+    } else if pat.tag != null { line.pattern = aleph_pattern(c, &header, line.site, pat, &budget) }
+}
+
+// Keep every source expression separate for effect checking. Its
+// private result name supplies one input to the same zip and pattern
+// expansion as a comprehension. Only a completed row binds the names.
+fn aleph_for_inputs(c: *Compiler, p: *OmReader, line: *AlephLine, first: *Token,
+    pat: *OmPattern, comma: *Token, open: *Token) -> *OmGuard {
+    let span = line.span
+    if span.valid != null { error(span.valid, "lockstep iteration needs List inputs") }
+    var group = zeroed(OmGenerator)
+    group.site = line.site
+    group.index = span.index
+    var q = om_reader(p, p.tok, open)
+    var link = &span.inputs
+    var pattern = *pat
+    var item = if first == null { om_fresh(&q, pat.first) } else { first }
+    var stop = comma
+    while true {
+        let start = q.tok
+        if start == stop { error(start, "expected a source after in") }
+        if spelled(start, "utf8") && start.next != stop && spelled(start.next, "(") {
+            error(start, "lockstep iteration needs List inputs")
+        }
+        var t = start
+        while t != stop {
+            if range_marker(t) { error(t, "lockstep iteration needs List inputs") }
+            t = om_skip(t)
+        }
+        let source = alloc_one(AlephLine, c.mem)
+        source.site = start
+        source.until = stop
+        source.name = om_fresh(&q, start)
+        source.value = aleph_expr(c, &q, start, stop)
+        *link = source
+        link = &source.next
+        let value = om_output(&q)
+        om_emit(&q, value, source.name)
+        om_generator_input(&q, &group, item, &pattern, value)
+        if !spelled(stop, ",") { break }
+        q.tok = stop.next
+        pattern = zeroed(OmPattern)
+        item = om_next_input(&q, &pattern)
+        stop = aleph_for_source_end(q.tok, open)
+    }
+    p.tok = stop
+    span.element = group.name
+    line.value = aleph_term(c, group.input, stop)
+    let row = om_output(&q)
+    om_emit(&q, row, group.name)
+    span.projections = aleph_term(c, om_generator_body(&q, &group, row), stop)
+    group.guards
 }
 
 // A range binds a u64. A buffer binds a byte or UTF-8 scalar, optionally
@@ -285,6 +347,11 @@ fn aleph_for_line(c: *Compiler, p: *OmReader, line: *AlephLine) {
     if open == p.end || !spelled(open, "{") { error(p.tok, "expected a block after the for source") }
     let end = aleph_for_source_end(p.tok, open)
     if p.tok == end { error(end, "expected a source after in") }
+    if spelled(end, ",") {
+        let guards = aleph_for_inputs(c, p, line, item, &pat, end, open)
+        aleph_for_body(c, p, line, &pat, guards, p.tok, open)
+        return
+    }
     var marker = p.tok
     while marker != end && !range_marker(marker) { marker = om_skip(marker) }
     if marker != end {
@@ -312,7 +379,7 @@ fn aleph_for_line(c: *Compiler, p: *OmReader, line: *AlephLine) {
         }
         span.element = item
     }
-    aleph_for_body(c, p, line, &pat, end, open)
+    aleph_for_body(c, p, line, &pat, null, end, open)
 }
 
 fn aleph_line(c: *Compiler, p: *OmReader) -> *AlephLine {
