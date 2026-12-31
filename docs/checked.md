@@ -150,6 +150,28 @@ def main() : Unit ! IO {
 The same type applies to every branch of a `match`. Try replacing `42`
 with `256`. The compiler points to the literal that does not fit in a byte.
 
+## Transform a list
+
+Write `[for x in xs => f(x)]` to apply `f` to each element in order.
+Add one or more `if` conditions to keep only elements that pass every
+test. This program prints `4` and `16` on separate lines.
+
+```jihoop run --checked
+def evenSquares(xs : List Nat) : List Nat =
+    [for n in xs if n > 0 if n % 2 == 0 => n * n]
+
+theorem example : evenSquares [0, 2, 3, 4] ≡ [4, 16] by refl
+
+def main() : Unit ! IO {
+    forEach(evenSquares([0, 2, 3, 4]), printlnNat)
+}
+```
+
+The source must be a `List`. For an empty source, give its element
+type with `nil(Nat)` or a typed binding. When reading arguments,
+bind `let args = getArgs()` before using `args` as the source.
+These comprehensions use the checked `mapList` and `filterList` definitions.
+
 ## Match a list by length
 
 In a `match` or a function equation, `[src, dst]` matches exactly two

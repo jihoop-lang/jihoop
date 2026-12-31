@@ -151,6 +151,28 @@ def main() : Unit ! IO {
 `match`에서도 모든 분기에 같은 타입이 적용됩니다. `42`를 `256`으로
 바꿔 보세요. 한 바이트에 담을 수 없는 값을 적은 위치에 오류가 표시됩니다.
 
+## 리스트 변환하기
+
+`[for x in xs => f(x)]`는 순서대로 각 원소에 `f`를 적용합니다.
+`if` 조건을 하나 이상 쓰면 모든 조건을 만족하는 원소만 남깁니다.
+다음 프로그램은 `4`와 `16`을 한 줄씩 출력합니다.
+
+```jihoop run --checked
+def evenSquares(xs : List Nat) : List Nat =
+    [for n in xs if n > 0 if n % 2 == 0 => n * n]
+
+theorem example : evenSquares [0, 2, 3, 4] ≡ [4, 16] by refl
+
+def main() : Unit ! IO {
+    forEach(evenSquares([0, 2, 3, 4]), printlnNat)
+}
+```
+
+입력은 `List`여야 합니다. 빈 리스트를 입력으로 쓰려면 `nil(Nat)`처럼
+원소 타입을 적거나 타입을 명시한 변수에 담으세요. 명령줄 인자는
+`let args = getArgs()`로 먼저 읽은 뒤 `args`를 입력으로 쓰면 됩니다.
+이 구문은 검사를 마친 `mapList`와 `filterList` 정의를 사용합니다.
+
 ## 리스트 길이에 따라 패턴 맞추기
 
 `match`나 함수 정의의 패턴에서 `[src, dst]`는 원소가 정확히 두 개인
