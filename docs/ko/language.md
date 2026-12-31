@@ -1659,6 +1659,38 @@ for minimum in [3, 10] {
   정수를 읽고 출력하다가 정수가 아닌 줄을 만나거나 입력이 끝나면 멈춥니다.
   잘못된 입력에 따로 오류 메시지를 보여 주려면 `match`를 쓰세요.
 
+### 패턴이 맞으면 다음 줄에서 값 쓰기
+
+패턴이 맞지 않을 때 현재 반복을 건너뛰거나 함수에서 바로 나가려면
+`let … else`를 씁니다. 아래에서 `"oops"`는 숫자로 바꿀 수 없어 덧셈을
+건너뜁니다. 나머지 두 수 20과 22를 더해 `42`를 출력합니다.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+var total = 0
+for text in ["20", "oops", "22"] {
+    let Ok(n) = parse_int(text) else { continue }
+    total += n
+}
+println(total)
+```
+
+`=` 오른쪽 식은 한 번만 실행합니다. 새 이름은 `else` 블록이 끝난
+다음부터 쓸 수 있습니다. 이 블록은 `return`, `break`, `continue` 또는
+돌아오지 않는 함수 호출로 빠져나가야 합니다. 바깥에 같은 이름의 `n`이
+있다면 오른쪽 식과 `else` 블록에서는 그 값을 씁니다. 꺼낸 복사본을
+바꾸려면 `var`를 쓰세요.
+
+`let Some({ point: [x, y], .. }) = entry else { return }`처럼 생성자,
+구조체 필드, 배열 원소를 한 패턴으로 꺼낼 수 있습니다. 어느 부분이든
+맞지 않으면 같은 `else` 블록을 실행합니다. 패턴 안에서 이름만 쓰면
+그 이름에 값을 바인딩합니다. 안쪽에서 값이 없는 생성자를 검사하려면
+`Some(None())` 또는 `Some(opt.None)`처럼 쓰세요. 가장 바깥에서는
+`let None = item else { return }`으로 검사합니다. 항상 맞는 패턴에는
+`else`를 생략합니다. 가령 `type Pair = Both(i64, i64)`라면
+`let Both(a, b) = p`로 두 값을 꺼냅니다.
+
 ## 컴파일 타임 실행
 
 ```jihoop run

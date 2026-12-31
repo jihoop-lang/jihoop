@@ -1670,6 +1670,36 @@ prints `no score`. Change `10` to `9` and predict the next result.
   the first invalid line or end of input. Use `match` for a distinct
   error message on invalid input.
 
+### Keep a binding after a successful match
+
+Use `let … else` when a failed match should leave the current iteration
+or function. Here `"oops"` skips the addition. The other lines contribute
+20 and 22, so the program prints `42`.
+
+```jihoop run
+import std.input { parse_int, Ok }
+
+var total = 0
+for text in ["20", "oops", "22"] {
+    let Ok(n) = parse_int(text) else { continue }
+    total += n
+}
+println(total)
+```
+
+The initializer runs once. The new names become available after the `else`
+block, which must exit with `return`, `break`, `continue` or a call that
+never returns. An outer `n` still denotes its old value in the initializer
+and the failure block. Use `var` for writable copies of the matched values.
+
+You can combine constructors, record fields and array elements in one
+pattern, as in `let Some({ point: [x, y], .. }) = entry else { return }`.
+Any mismatch takes the same exit. Inside a pattern a bare name binds a
+value, so write `Some(None())` or `Some(opt.None)` to test a nested
+constructor with no payload. At the top level `let None = item else { return }`
+tests the constructor directly. If the pattern always matches, omit `else`.
+For example, given `type Pair = Both(i64, i64)`, use `let Both(a, b) = p`.
+
 ## Compile-time execution
 
 ```jihoop run
